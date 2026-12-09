@@ -119,7 +119,7 @@ describe('住院 DRG 处方推演公共 HTTP', () => {
     expect(issued.status).toBe(200)
     const order = inpatientFullClinicalResponseSchema.parse(await issued.json()).data.orders[0]!
     const simulation = inpatientDrgSimulationSchema.parse(await (await s.request(s.doctor, `${s.path}/drg/simulation`, {})).json())
-    expect(simulation.committed.items).toEqual([{ kind: 'medication', id: order.id, display: order.display, quantity, estimatedFen: 120 * quantity }])
+    expect(simulation.committed.items).toEqual([{ kind: 'medication', id: order.id, display: order.display, quantity, estimatedFen: 60 * quantity }])
   })
   it('长期 QD 首次排程前保留未记费承诺，排程和发药后不重复计算', async () => {
     const s = await setup()
@@ -136,7 +136,7 @@ describe('住院 DRG 处方推演公共 HTTP', () => {
       expect(response.status).toBe(200)
       return inpatientDrgSimulationSchema.parse(await response.json())
     }
-    const expectedItem = { kind: 'medication', id: order.id, display: order.display, quantity: 1, estimatedFen: 1500 }
+    const expectedItem = { kind: 'medication', id: order.id, display: order.display, quantity: 1, estimatedFen: 50 }
     expect((await simulate()).committed.items).toEqual([expectedItem])
 
     const verified = await s.request(s.nurse, `${s.path}/orders/verify`, { orderId: order.id, expectedOrderVersion: order.version })
@@ -147,7 +147,7 @@ describe('住院 DRG 处方推演公共 HTTP', () => {
     expect(checked.dispenses).toEqual([])
     const beforeScheduling = await simulate()
     expect(beforeScheduling.committed.items).toEqual([expectedItem])
-    expect(beforeScheduling.coverage.estimatedTotalFen).toBe(1500)
+    expect(beforeScheduling.coverage.estimatedTotalFen).toBe(50)
 
     const admin = await s.login('admin')
     expect((await s.request(admin, '/api/sim/v1/scenario-runs/scenario-run-1/actions/advance-time', {
@@ -168,7 +168,7 @@ describe('住院 DRG 处方推演公共 HTTP', () => {
     expect(inpatientPharmacyResponseSchema.parse(await supplied.json()).data.executions[0]?.status).toBe('dispensed')
     const afterDispense = await simulate()
     expect(afterDispense.committed.items).toEqual([])
-    expect(afterDispense.formal.items).toContainEqual(expect.objectContaining({ kind: 'medication', quantity: 1, estimatedFen: 1500 }))
+    expect(afterDispense.formal.items).toContainEqual(expect.objectContaining({ kind: 'medication', quantity: 1, estimatedFen: 50 }))
     expect(afterDispense.coverage.estimatedTotalFen).toBe(afterDispense.formal.chargesFen)
   })
 

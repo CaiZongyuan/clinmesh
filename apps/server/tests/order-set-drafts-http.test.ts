@@ -706,11 +706,11 @@ describe('Cardiology Order Set Templates & Patient-Screened Draft Assembly HTTP'
         : [],
     )
     expect(prescriptionItems).toHaveLength(6)
-    expect(prescriptionItems.find(item => item.catalogItemId === 'medication-pci-aspirin')).toMatchObject({ courseDays: 30, quantity: 30, routeCode: 'PO' })
+    expect(prescriptionItems.find(item => item.catalogItemId === 'medication-pci-aspirin')).toMatchObject({ courseDays: 30, quantity: 1, routeCode: 'PO' })
     expect(prescriptionItems.find(item => item.catalogItemId === 'medication-nitroglycerin')).toMatchObject({
       courseDays: 30,
       instructions: '心绞痛发作时舌下含服，5 分钟不缓解可重复，最多 3 次',
-      quantity: 10,
+      quantity: 1,
       routeCode: 'SL',
     })
     const savedRx = prescriptionDraftResponseSchema.parse(await (await postJson(

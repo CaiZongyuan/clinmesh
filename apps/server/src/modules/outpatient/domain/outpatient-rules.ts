@@ -18,6 +18,7 @@ import {
 import {
   medicationPackageInsertSchema,
   medicationRouteSchema,
+  outpatientMedicationPackageSchema,
 } from '@clinmesh/contracts/medication-safety'
 import type { ReferenceConcept, ReferenceConceptSnapshot } from '@clinmesh/contracts/reference-data'
 import { scenarioProductMedicationCatalogItemSchema } from '@clinmesh/contracts/scenario'
@@ -677,6 +678,7 @@ const medicationScopeConfigSchema = z.object({
 }).strip()
 
 export const medicationPresentationSchema = z.object({
+  outpatientPackage: outpatientMedicationPackageSchema.optional(),
   packageInsert: medicationPackageInsertSchema.optional().catch(undefined),
   product: z.object({
     dosageForm: z.string().trim().min(1).optional(),
@@ -691,11 +693,15 @@ export function parseCatalogMedicationPresentation(configJson: string | undefine
   const presentation = medicationPresentationSchema.safeParse(rawConfig)
   const baseConfig = z.object({ dose: z.string().trim().min(1).optional() }).safeParse(rawConfig)
   const dose = baseConfig.success ? baseConfig.data.dose : undefined
+  const baseUnit = presentation.success ? (presentation.data.unit ?? undefined) : undefined
+  const outpatientPackage = presentation.success ? presentation.data.outpatientPackage : undefined
   return {
+    baseUnit,
     dosageForm: presentation.success ? presentation.data.product?.dosageForm : undefined,
+    outpatientPackage,
     packageDescription: presentation.success ? presentation.data.product?.packageDescription : undefined,
     strength: presentation.success ? (presentation.data.product?.strength ?? dose) : dose,
-    unit: presentation.success ? (presentation.data.unit ?? undefined) : undefined,
+    unit: outpatientPackage?.unit ?? baseUnit,
   }
 }
 

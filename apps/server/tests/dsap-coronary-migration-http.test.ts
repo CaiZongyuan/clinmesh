@@ -386,7 +386,7 @@ describe('Coronary Migration: Data Pack, Hospital Separation, Bedside Questionna
         expectedVersions: { [`Encounter/${visit.encounterId}`]: detail.encounter.versionId },
         input: {
           expectedDraftVersion: 0,
-          items: [{ catalogItemId: 'medication-metformin', courseDays: 7, doseText: '500mg', frequencyCode: 'BID', quantity: 14, routeCode: 'PO' }],
+          items: [{ catalogItemId: 'medication-metformin', courseDays: 7, doseText: '500mg', frequencyCode: 'BID', quantity: 1, routeCode: 'PO' }],
         },
       },
     )

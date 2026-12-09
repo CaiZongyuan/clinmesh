@@ -31,7 +31,7 @@ type PharmacyDraft = { note: string; lots: Record<string, string>; quantities: R
 const emptyDraft: PharmacyDraft = { note: '', lots: {}, quantities: {}, assisted: {} }
 type PreparedBase = { namespace: string; draftKey: string; draft: PharmacyDraft; prescription: PharmacyQueueItem; patientName: string; prescriptionNumber: string; idempotencyKey: string; workspaceId: string; epoch: string }
 type ReviewCommand = PreparedBase & { kind: 'review'; input: Parameters<typeof reviewPrescription>[0] }
-type DispenseCommand = PreparedBase & { kind: 'dispense'; input: Parameters<typeof dispensePrescription>[0]; rows: Array<{ name: string; lot: string; expiresOn: string; quantity: number }> }
+type DispenseCommand = PreparedBase & { kind: 'dispense'; input: Parameters<typeof dispensePrescription>[0]; rows: Array<{ name: string; lot: string; expiresOn: string; quantity: number; unit?: string | undefined }> }
 type PharmacyCommand = ReviewCommand | DispenseCommand
 type PharmacyAcknowledgement = { prescriptionVersion: number; completed: boolean }
 
@@ -163,7 +163,8 @@ export function PharmacyWorkspace({ locale, session }: PharmacyWorkspaceProps): 
       const lot = selectedLot(medication, selectedLotIds[medication.medicationRequestId])!
       return {
         name: locale === 'zh-CN' ? medication.nameZh : medication.nameEn, lot: lot.lotNumber, expiresOn: lot.expiresOn,
-        lotId: lot.id, expectedVersion: lot.version, quantity: Number(dispenseQuantities[medication.medicationRequestId] ?? medication.remainingQuantity)
+        lotId: lot.id, expectedVersion: lot.version, quantity: Number(dispenseQuantities[medication.medicationRequestId] ?? medication.remainingQuantity),
+        ...(medication.unit === undefined ? {} : { unit: medication.unit }),
       }
     })
     return { ...common, kind, input: { ...input, lotSelections: rows.map(({ lotId, expectedVersion, quantity }) => ({ lotId, expectedVersion, quantity })) }, rows }
@@ -299,7 +300,7 @@ export function PharmacyWorkspace({ locale, session }: PharmacyWorkspaceProps): 
 
 function PreparedSummary({ command, locale }: { command: PharmacyCommand; locale: WorkspaceLocale }) {
   return command.kind === 'review' ? <p className="break-words">{command.input.note}</p> : <ul className="flex flex-col gap-1">
-    {command.rows.map((row, index) => <li key={index}>{row.name} · {row.lot} · {locale === 'zh-CN' ? '有效期至' : 'Expires'} {row.expiresOn} · {locale === 'zh-CN' ? '本次' : 'Quantity'} {row.quantity}</li>)}
+    {command.rows.map((row, index) => <li key={index}>{row.name} · {row.lot} · {locale === 'zh-CN' ? '有效期至' : 'Expires'} {row.expiresOn} · {locale === 'zh-CN' ? '本次' : 'Quantity'} {row.quantity}{row.unit ? ` ${row.unit}` : ''}</li>)}
   </ul>
 }
 
@@ -368,18 +369,27 @@ function PrescriptionDetails({
       </TableRow></TableHeader>
       <TableBody>{item.medications.map(medication => {
         const name = locale === 'zh-CN' ? medication.nameZh : medication.nameEn
+        const unitSuffix = medication.unit ? ` ${medication.unit}` : ''
         const lot = selectedLot(medication, selectedLotIds[medication.medicationRequestId])
         const quantity = dispenseQuantities[medication.medicationRequestId] ?? String(medication.remainingQuantity)
         const error = lot && medication.remainingQuantity > 0 ? dispenseQuantityError(medication, lot, quantity, locale) : undefined
-        const lotItems = medication.lots.map(option => ({
-          label: <span className="min-w-0 truncate">{option.lotNumber} · {messages.inventoryOnHand} {option.quantityOnHand} · {messages.expiresOn} {option.expiresOn}</span>,
-          value: option.id,
-        }))
+        const lotItems = medication.lots.map(option => {
+          const available = availableLotPackages(medication, option)
+          const stockLabel = medication.packSize !== undefined && medication.packSize > 1 && medication.unit !== undefined
+            ? locale === 'zh-CN'
+              ? `可发 ${available} ${medication.unit}（余 ${option.quantityOnHand}${medication.baseUnit ? ` ${medication.baseUnit}` : ''}）`
+              : `${available} ${medication.unit} (${option.quantityOnHand}${medication.baseUnit ? ` ${medication.baseUnit}` : ''} left)`
+            : `${messages.inventoryOnHand} ${available}${unitSuffix}`
+          return {
+            label: <span className="min-w-0 truncate">{option.lotNumber} · {stockLabel} · {messages.expiresOn} {option.expiresOn}</span>,
+            value: option.id,
+          }
+        })
         return <TableRow key={medication.medicationRequestId}>
-          <TableCell><span className="font-medium">{name}</span><span className="mt-1 block text-xs text-muted-foreground">{medication.doseText} · {formatMedicationFrequency(medication.frequencyCode, locale)} · {formatMedicationRoute(medication.routeCode, locale)}</span><span className="mt-1 block text-xs text-muted-foreground tabular-nums">{messages.unitPrice} {formatFen(medication.unitPriceFen, locale)}</span></TableCell>
-          <TableCell className="text-xs font-medium tabular-nums"><span className="sr-only">{messages.quantity} </span>{medication.quantity}</TableCell>
-          <TableCell className="text-xs font-medium tabular-nums"><span className="sr-only">{messages.dispensedQuantity} </span>{medication.dispensedQuantity}</TableCell>
-          <TableCell className="text-xs font-medium text-primary tabular-nums"><span className="sr-only">{messages.remainingQuantity} </span>{medication.remainingQuantity}</TableCell>
+          <TableCell><span className="font-medium">{name}</span><span className="mt-1 block text-xs text-muted-foreground">{medication.doseText} · {formatMedicationFrequency(medication.frequencyCode, locale)} · {formatMedicationRoute(medication.routeCode, locale)}</span><span className="mt-1 block text-xs text-muted-foreground tabular-nums">{messages.unitPrice} {formatFen(medication.unitPriceFen, locale)}{medication.unit ? `/${medication.unit}` : ''}</span></TableCell>
+          <TableCell className="text-xs font-medium tabular-nums"><span className="sr-only">{messages.quantity} </span>{medication.quantity}{unitSuffix}</TableCell>
+          <TableCell className="text-xs font-medium tabular-nums"><span className="sr-only">{messages.dispensedQuantity} </span>{medication.dispensedQuantity}{unitSuffix}</TableCell>
+          <TableCell className="text-xs font-medium text-primary tabular-nums"><span className="sr-only">{messages.remainingQuantity} </span>{medication.remainingQuantity}{unitSuffix}</TableCell>
           {showReadonlyLot ? <TableCell className="text-xs text-muted-foreground tabular-nums">{lot ? `${lot.lotNumber} · ${messages.expiresOn} ${lot.expiresOn}` : '—'}</TableCell> : null}
           {editable ? <>
             <TableCell><AgentDraftField locale={locale} assisted={assisted[`lot:${medication.medicationRequestId}`] === true}>
@@ -391,7 +401,7 @@ function PrescriptionDetails({
             </AgentDraftField></TableCell>
             <TableCell>{medication.remainingQuantity > 0 && lot ? <AgentDraftField locale={locale} assisted={assisted[`quantity:${medication.medicationRequestId}`] === true}><Field data-invalid={!!error}>
               <Input aria-label={`${messages.dispenseQuantity} · ${name}`} disabled={disabled} aria-invalid={!!error} aria-describedby={error ? `quantity-error-${medication.medicationRequestId}` : undefined}
-                id={`dispense-quantity-${medication.medicationRequestId}`} max={Math.min(medication.remainingQuantity, lot.quantityOnHand)} min="1" required type="number" value={quantity}
+                id={`dispense-quantity-${medication.medicationRequestId}`} max={Math.min(medication.remainingQuantity, availableLotPackages(medication, lot))} min="1" required type="number" value={quantity}
                 onChange={event => onQuantityChange(medication.medicationRequestId, event.currentTarget.value)} />
               {error ? <p role="alert" id={`quantity-error-${medication.medicationRequestId}`} className="text-sm text-destructive">{error}</p> : null}
             </Field></AgentDraftField> : null}</TableCell>
@@ -410,11 +420,22 @@ function selectedLot(
   return selectedId === undefined ? medication.lots[0] : medication.lots.find(lot => lot.id === selectedId)
 }
 
+function availableLotPackages(
+  medication: PharmacyQueueItem['medications'][number],
+  lot: PharmacyQueueItem['medications'][number]['lots'][number],
+): number {
+  if (lot.availablePackages !== undefined) return lot.availablePackages
+  const packSize = medication.packSize ?? 1
+  return packSize > 1 ? Math.floor(lot.quantityOnHand / packSize) : lot.quantityOnHand
+}
+
 function dispenseQuantityError(medication: PharmacyQueueItem['medications'][number], lot: PharmacyQueueItem['medications'][number]['lots'][number], raw: string, locale: WorkspaceLocale): string | undefined {
   const quantity = Number(raw), t = (cn: string, en: string) => locale === 'zh-CN' ? cn : en
+  const available = availableLotPackages(medication, lot)
+  const unitSuffix = medication.unit ? ` ${medication.unit}` : ''
   if (!Number.isSafeInteger(quantity) || quantity <= 0) return t('请填写大于零的整数数量。', 'Enter a positive whole quantity.')
-  if (quantity > lot.quantityOnHand) return t(`库存仅剩 ${lot.quantityOnHand}，请减少数量或选择其他批次。`, `Only ${lot.quantityOnHand} remain in this lot. Reduce the quantity or select another lot.`)
-  if (quantity > medication.remainingQuantity) return t(`尚需发放 ${medication.remainingQuantity}，请核对本次数量。`, `${medication.remainingQuantity} remain to dispense. Check this quantity.`)
+  if (quantity > available) return t(`库存仅剩 ${available}${unitSuffix}，请减少数量或选择其他批次。`, `Only ${available}${unitSuffix} remain in this lot. Reduce the quantity or select another lot.`)
+  if (quantity > medication.remainingQuantity) return t(`尚需发放 ${medication.remainingQuantity}${unitSuffix}，请核对本次数量。`, `${medication.remainingQuantity}${unitSuffix} remain to dispense. Check this quantity.`)
   return undefined
 }
 
@@ -433,7 +454,7 @@ function hasValidDispense(
       && Number.isSafeInteger(quantity)
       && quantity > 0
       && quantity <= medication.remainingQuantity
-      && quantity <= lot.quantityOnHand
+      && quantity <= availableLotPackages(medication, lot)
   })
 }
 

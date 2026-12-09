@@ -12,6 +12,7 @@ import {
   medicationPackageInsertSchema,
   medicationRouteSchema,
   medicationSafetyRuleSchema,
+  outpatientMedicationPackageSchema,
 } from '@clinmesh/contracts/medication-safety'
 import { z } from 'zod'
 
@@ -120,6 +121,7 @@ export const baselineMedicationEntrySchema = z.object({
   }).strict(),
   restriction: z.string().min(1),
   unit: z.string().min(1),
+  outpatientPackage: outpatientMedicationPackageSchema.optional(),
   verifiedAt: z.iso.datetime({ offset: true }),
   workflow: z.object({
     allowedCombinationIds: z.array(z.string().min(1)),
@@ -157,6 +159,12 @@ export const standardMedicationDefSchema = z.object({
   defaultCourseDays: z.number().int().positive().default(1),
   defaultQuantity: z.number().int().positive().default(1),
   packageDescription: z.string().min(1).optional(),
+  outpatientPackage: z.object({
+    unit: z.string().trim().min(1),
+    packSize: z.number().int().positive(),
+    priceFen: z.number().int().nonnegative().optional(),
+    doseUnitsPerPackage: z.number().int().positive().optional(),
+  }).strict().optional(),
   restriction: z.string().min(1).optional(),
   insuranceCoverage: catalogInsuranceCoverageSchema,
 }).strict()
@@ -184,6 +192,12 @@ export const pciMedicationOverrideSchema = z.object({
     unit: z.string().min(1),
   }).strict(),
   route: z.string().min(1),
+  outpatientPackage: z.object({
+    unit: z.string().trim().min(1),
+    packSize: z.number().int().positive(),
+    priceFen: z.number().int().nonnegative().optional(),
+    doseUnitsPerPackage: z.number().int().positive().optional(),
+  }).strict().optional(),
   product: z.object({
     id: z.string().min(1),
     system: z.literal('urn:clinmesh:reference:nhsa-medication-product'),

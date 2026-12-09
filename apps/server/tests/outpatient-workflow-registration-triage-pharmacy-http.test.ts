@@ -803,7 +803,7 @@ describe('outpatient workflow HTTP contract: registration, triage, revisit, and 
               catalogItemId: 'medication-oseltamivir',
               doseText: '75 mg',
               frequencyCode: 'BID',
-              quantity: 10,
+              quantity: 1,
               routeCode: 'PO',
             }],
           },
@@ -891,7 +891,7 @@ describe('outpatient workflow HTTP contract: registration, triage, revisit, and 
               catalogItemId: 'medication-oseltamivir',
               doseText: '75 mg',
               frequencyCode: 'BID',
-              quantity: 20,
+              quantity: 2,
               routeCode: 'PO',
             }],
           },
@@ -920,7 +920,7 @@ describe('outpatient workflow HTTP contract: registration, triage, revisit, and 
         document: { plan: '口服抗病毒药物五日，对症处理，必要时复诊。', version: 2 },
         prescription: {
           id: draft.prescriptionId,
-          items: [{ medicationRequestId: draft.medicationRequestIds[0], quantity: 20, versionId: '2' }],
+          items: [{ medicationRequestId: draft.medicationRequestIds[0], quantity: 2, versionId: '2' }],
           version: 2,
         },
         revisit: { conditionId: draft.conditionId, conditionVersion: '2', version: 2 },
@@ -1038,7 +1038,7 @@ describe('outpatient workflow HTTP contract: registration, triage, revisit, and 
               catalogItemId: 'medication-oseltamivir',
               doseText: '75 mg',
               frequencyCode: 'BID',
-              quantity: 10,
+              quantity: 1,
               routeCode: 'PO',
             }],
           },
@@ -1261,9 +1261,9 @@ describe('outpatient workflow HTTP contract: registration, triage, revisit, and 
         },
         medications: [{
           medicationId: 'medication-oseltamivir',
-          quantity: 10,
+          quantity: 1,
           subtotalFen: 7600,
-          unitPriceFen: 760,
+          unitPriceFen: 7600,
         }],
       },
     })
@@ -1337,8 +1337,8 @@ describe('outpatient workflow HTTP contract: registration, triage, revisit, and 
       { headers: { cookie: testCase.doctorCookie } },
     )
     expect(fhirResourceSchema.parse(await medicationCharge.json())).toMatchObject({
-      quantity: { value: 10 },
-      unitPriceComponent: { amount: { currency: 'CNY', value: 7.6 } },
+      quantity: { value: 1 },
+      unitPriceComponent: { amount: { currency: 'CNY', value: 76 } },
     })
 
     const encounterResponse = await runtime.app.request(
@@ -1449,9 +1449,10 @@ describe('outpatient workflow HTTP contract: registration, triage, revisit, and 
         chargeItemId: signed.data.chargeItemId,
         lines: [{
           descriptionZh: '磷酸奥司他韦胶囊',
-          quantity: 10,
+          quantity: 1,
           subtotalFen: 7600,
-          unitPriceFen: 760,
+          unit: '盒',
+          unitPriceFen: 7600,
         }],
       }],
       total: 1,
@@ -1495,6 +1496,12 @@ describe('outpatient workflow HTTP contract: registration, triage, revisit, and 
         category: 'medication',
         chargeItemId: testCase.signed.chargeItemId,
         chargeVersion: 1,
+        lines: [{
+          quantity: 1,
+          subtotalFen: 7600,
+          unit: '盒',
+          unitPriceFen: 7600,
+        }],
       }],
       total: 1,
     })
@@ -1582,7 +1589,7 @@ describe('outpatient workflow HTTP contract: registration, triage, revisit, and 
             lotSelections: [{
               expectedVersion: pendingLot.version,
               lotId: pendingLot.id,
-              quantity: 10,
+              quantity: 1,
             }],
           },
         }),
@@ -1723,7 +1730,7 @@ describe('outpatient workflow HTTP contract: registration, triage, revisit, and 
             lotSelections: [{
               expectedVersion: input.expectedLotVersion ?? 1,
               lotId,
-              quantity: input.quantity ?? 10,
+              quantity: input.quantity ?? 1,
             }],
           },
         }),
@@ -1787,7 +1794,12 @@ describe('outpatient workflow HTTP contract: registration, triage, revisit, and 
     `).run(lotId)
     expect((await submit(valid)).status).toBe(409)
     runtime.database.driver.prepare(`
-      UPDATE inventory_lot SET location_id = 'location-pharmacist'
+      UPDATE inventory_lot SET location_id = 'location-pharmacist', quantity_on_hand = 5
+      WHERE workspace_id = 'workspace-demo' AND epoch = 'epoch-1' AND lot_id = ?
+    `).run(lotId)
+    expect((await submit(valid)).status).toBe(409)
+    runtime.database.driver.prepare(`
+      UPDATE inventory_lot SET quantity_on_hand = 1000
       WHERE workspace_id = 'workspace-demo' AND epoch = 'epoch-1' AND lot_id = ?
     `).run(lotId)
 
@@ -1848,7 +1860,15 @@ describe('outpatient workflow HTTP contract: registration, triage, revisit, and 
       syntheaProvider: new StubSyntheaProvider(),
     })
     runtimes.push(runtime)
-    await createPaidMedicationCase(runtime, password)
+    await createPaidMedicationCase(runtime, password, {
+      medications: [{
+        catalogItemId: 'medication-oseltamivir',
+        doseText: '75 mg',
+        frequencyCode: 'BID',
+        quantity: 2,
+        routeCode: 'PO',
+      }],
+    })
     const pharmacistCookie = await signIn(runtime, 'pharmacist@demo.clinmesh.local', password)
     const initialQueue = await runtime.app.request('/api/his/v1/pharmacy/queue?pageSize=20', {
       headers: { cookie: pharmacistCookie },
@@ -1891,7 +1911,7 @@ describe('outpatient workflow HTTP contract: registration, triage, revisit, and 
       expectedLotVersion: lot.version,
       expectedPrescriptionVersion: initial.prescriptionVersion,
       idempotencyKey: randomUUID(),
-      quantity: 4,
+      quantity: 1,
     })
     expect(firstResponse.status).toBe(200)
     const first = dispenseResponseSchema.parse(await firstResponse.json())
@@ -1905,7 +1925,7 @@ describe('outpatient workflow HTTP contract: registration, triage, revisit, and 
       { headers: { cookie: pharmacistCookie } },
     )
     expect(fhirResourceSchema.parse(await firstDispense.json())).toMatchObject({
-      quantity: { value: 4 },
+      quantity: { unit: '盒', value: 1 },
       status: 'completed',
     })
     const partialQueue = await runtime.app.request('/api/his/v1/pharmacy/queue?pageSize=20', {
@@ -1914,9 +1934,11 @@ describe('outpatient workflow HTTP contract: registration, triage, revisit, and 
     expect(pharmacyQueueSchema.parse(await partialQueue.json())).toMatchObject({
       items: [{
         medications: [{
-          dispensedQuantity: 4,
-          lots: [{ id: lot.id, quantityOnHand: 996, version: 2 }],
-          remainingQuantity: 6,
+          dispensedQuantity: 1,
+          lots: [{ availablePackages: 99, id: lot.id, quantityOnHand: 990, version: 2 }],
+          packSize: 10,
+          remainingQuantity: 1,
+          unit: '盒',
         }],
         prescriptionVersion: 5,
         status: 'partially-dispensed',
@@ -1932,7 +1954,7 @@ describe('outpatient workflow HTTP contract: registration, triage, revisit, and 
       expectedLotVersion: 2,
       expectedPrescriptionVersion: 5,
       idempotencyKey: randomUUID(),
-      quantity: 6,
+      quantity: 1,
     })
     expect(secondResponse.status).toBe(200)
     expect(dispenseResponseSchema.parse(await secondResponse.json())).toMatchObject({
@@ -1952,7 +1974,7 @@ describe('outpatient workflow HTTP contract: registration, triage, revisit, and 
     })
     expect(fhirResourceSchema.parse(await finalInventory.json())).toMatchObject({
       meta: { versionId: '3' },
-      netContent: { value: 990 },
+      netContent: { value: 980 },
     })
   })
 
@@ -2061,7 +2083,7 @@ describe('outpatient workflow HTTP contract: registration, triage, revisit, and 
         catalogItemId: 'medication-metformin',
         doseText: '0.5 g',
         frequencyCode: 'BID',
-        quantity: 60,
+        quantity: 1,
         routeCode: 'PO',
       },
       nameZh: '盐酸二甲双胍片',
@@ -2075,7 +2097,7 @@ describe('outpatient workflow HTTP contract: registration, triage, revisit, and 
         catalogItemId: 'medication-amlodipine',
         doseText: '5 mg',
         frequencyCode: 'QD',
-        quantity: 30,
+        quantity: 1,
         routeCode: 'PO',
       },
       nameZh: '苯磺酸氨氯地平片',
@@ -2214,14 +2236,14 @@ describe('outpatient workflow HTTP contract: registration, triage, revisit, and 
         catalogItemId: 'medication-oseltamivir',
         doseText: '75 mg',
         frequencyCode: 'BID',
-        quantity: 10,
+        quantity: 1,
         routeCode: 'PO',
       },
       {
         catalogItemId: 'medication-acetaminophen',
         doseText: '0.5 g',
         frequencyCode: 'PRN',
-        quantity: 6,
+        quantity: 1,
         routeCode: 'PO',
       },
       ],
@@ -2289,7 +2311,7 @@ describe('outpatient workflow HTTP contract: registration, triage, revisit, and 
         medication: {
           reference: { reference: `Medication/${medication.medicationId}` },
         },
-        quantity: { value: medication.quantity },
+        quantity: { unit: '盒', value: medication.quantity },
       })),
     ))
     const dispenseSearch = await runtime.app.request(
@@ -2335,8 +2357,8 @@ describe('outpatient workflow HTTP contract: registration, triage, revisit, and 
     const medication = prescription?.medications[0]
     const lot = medication?.lots[0]
     expect({ prescription, medication, lot }).toMatchObject({
-      lot: { quantityOnHand: 1000, version: 1 },
-      medication: { quantity: 10 },
+      lot: { availablePackages: 100, quantityOnHand: 1000, version: 1 },
+      medication: { packSize: 10, quantity: 1, unit: '盒' },
       prescription: {
         prescriptionId: testCase.draft.prescriptionId,
         prescriptionVersion: 4,

@@ -7,7 +7,7 @@ description: ClinMesh pharmacist CLI workflow for reading the pharmacy queue, re
 
 Read [`../clinmesh-shared/SKILL.md`](../clinmesh-shared/SKILL.md) first.
 
-Review and dispense are separate high-risk Commands. Read current Prescription, Encounter, MedicationRequest and Inventory Lot versions from `pharmacy queue list` before each action, verifying each medication's `doseText`, controlled `routeCode`, `frequencyCode`, `remainingQuantity` and `allergyWarnings`. Review only signed and paid prescriptions; dispense only an approved prescription with explicit lot selections and sufficient current quantity.
+Review and dispense are separate high-risk Commands. Read current Prescription, Encounter, MedicationRequest and Inventory Lot versions from `pharmacy queue list` before each action, verifying each medication's `doseText`, controlled `routeCode`, `frequencyCode`, whole-package `remainingQuantity` (`unit`, `packSize`), lot `availablePackages` / `quantityOnHand`, and `allergyWarnings`. Review only signed and paid prescriptions; dispense only an approved prescription with explicit lot selections (`lotSelections[].quantity` in whole dispense packages, bounded by `remainingQuantity` and `lot.availablePackages`) and sufficient current stock (`quantity * packSize` deducted from minimum-unit lot inventory).
 
 ```bash
 clinmesh pharmacy queue list --status pending

@@ -21,6 +21,7 @@ import {
 } from '@clinmesh/contracts/reference-data'
 import {
   deriveReferenceMedicationRoutes,
+  inferReferencePackageUnit,
   medicationCombinationConflict,
   medicationIndicationMatches,
   medicationQuantityAllowed,
@@ -55,11 +56,14 @@ import {
   medicationPresentationSchema,
   parseCatalogMedicationPresentation,
   patientSummary,
+  prescriptionItemOperationalSnapshotSchema,
   prescriptionMedicationCatalogConfigSchema,
   recommendationMedicationPresentationSchema,
+  resolveOutpatientMedicationPackage,
   type DoctorRecommendationMedicationCatalogItem,
   type MedicationRuleSelection,
   type PharmacyCatalogRow,
+  type ResolvedOutpatientMedicationPackage,
 } from '../domain/pharmacy-helpers.ts'
 import type { PharmacyRepository } from '../infra/pharmacy-repository.ts'
 import {
@@ -197,11 +201,11 @@ export class OutpatientPrescriptionService {
     rows?: Array<PharmacyCatalogRow & { config_json: string }>,
   ) {
     const sourceRows = rows ?? this.#catalog.listActiveOutpatientMedications(context.workspaceId, context.epoch)
-    const summary = (row: PharmacyCatalogRow) => ({
+    const summary = (row: PharmacyCatalogRow, priceFen: number) => ({
       id: row.item_id,
       nameEn: row.name_en,
       nameZh: row.name_zh,
-      priceFen: row.price_fen,
+      priceFen,
       version: row.version,
     })
     const medications = sourceRows.flatMap(row => {
@@ -212,6 +216,7 @@ export class OutpatientPrescriptionService {
       const presentation = medicationPresentationSchema.safeParse(rawConfig)
       return [{
         config: legacyMedicationCatalogConfigSchema.parse(rawConfig),
+        pkg: resolveOutpatientMedicationPackage(rawConfig, row.price_fen),
         presentation: presentation.success ? presentation.data : {},
         rawConfig,
         row,
@@ -220,16 +225,19 @@ export class OutpatientPrescriptionService {
     const medicationMetadata = (
       dose: string,
       presentation: z.infer<typeof medicationPresentationSchema>,
+      pkg: ResolvedOutpatientMedicationPackage,
     ) => ({
+      ...(pkg.explicit && pkg.baseUnit !== undefined ? { baseUnit: pkg.baseUnit } : {}),
       ...(presentation.product?.dosageForm === undefined
         ? {}
         : { dosageForm: presentation.product.dosageForm }),
+      ...(pkg.outpatientPackage === undefined ? {} : { outpatientPackage: pkg.outpatientPackage }),
       ...(presentation.product?.packageDescription === undefined
         ? {}
         : { packageDescription: presentation.product.packageDescription }),
       ...(presentation.packageInsert === undefined ? {} : { packageInsert: presentation.packageInsert }),
       strength: presentation.product?.strength ?? dose,
-      ...(presentation.unit === undefined || presentation.unit === null ? {} : { unit: presentation.unit }),
+      ...(pkg.unit === undefined ? {} : { unit: pkg.unit }),
     })
     const prescriptionConclusionSupported = this.prescriptionConclusionSupported(
       context,
@@ -237,11 +245,11 @@ export class OutpatientPrescriptionService {
     )
     if (!prescriptionConclusionSupported) {
       return {
-        medications: medications.map(({ config, presentation, row }) => {
+        medications: medications.map(({ config, pkg, presentation, row }) => {
           const routes = resolveCatalogMedicationRoutes({ ...config, product: presentation.product }, row.name_zh)
           return {
-            ...summary(row),
-            ...medicationMetadata(config.dose, presentation),
+            ...summary(row, pkg.priceFen),
+            ...medicationMetadata(config.dose, presentation, pkg),
             ...routes,
             allowedCombinationIds: config.allowedCombinationIds,
             ...(config.safety ? { safety: config.safety } : {}),
@@ -255,12 +263,12 @@ export class OutpatientPrescriptionService {
       }
     }
     return {
-      medications: medications.map(({ presentation, rawConfig, row }) => {
+      medications: medications.map(({ pkg, presentation, rawConfig, row }) => {
         const config = prescriptionMedicationCatalogConfigSchema.parse(rawConfig)
         const routes = resolveCatalogMedicationRoutes({ ...config, product: presentation.product }, row.name_zh)
         return {
-          ...summary(row),
-          ...medicationMetadata(config.dose, presentation),
+          ...summary(row, pkg.priceFen),
+          ...medicationMetadata(config.dose, presentation, pkg),
           ...routes,
           allowedCombinationIds: config.allowedCombinationIds,
           ...(config.safety ? { safety: config.safety } : {}),
@@ -884,8 +892,26 @@ export class OutpatientPrescriptionService {
       authoredByPractitionerRoleId: input.context.practitionerRoleId,
       authoredAt,
     })
-    const issuedItems = medications.map((medication) => {
+    const pricedMedications = medications.map((medication) => {
+      const pkg = medication.external
+        ? undefined
+        : resolveOutpatientMedicationPackage(
+            JSON.parse(medication.catalog.config_json ?? '{}') as unknown,
+            medication.catalog.price_fen,
+          )
+      const externalUnit = medication.external
+        ? inferReferencePackageUnit(medication.referenceProduct?.packageDescription)
+        : undefined
+      return {
+        ...medication,
+        effectivePriceFen: medication.external ? 0 : (pkg?.priceFen ?? medication.catalog.price_fen),
+        externalUnit,
+        pkg,
+      }
+    })
+    const issuedItems = pricedMedications.map((medication) => {
       const medicationResourceId = medication.external ? uuidv7() : medication.catalogItemId
+      const dispenseUnit = medication.external ? medication.externalUnit : medication.pkg?.unit
       if (medication.external) {
         transaction.fhir.create(input.context, {
           resourceType: 'Medication',
@@ -936,7 +962,12 @@ export class OutpatientPrescriptionService {
             },
           },
         }],
-        dispenseRequest: { quantity: { value: medication.quantity } },
+        dispenseRequest: {
+          quantity: {
+            value: medication.quantity,
+            ...(dispenseUnit === undefined ? {} : { unit: dispenseUnit }),
+          },
+        },
         groupIdentifier: {
           system: 'https://caizongyuan.github.io/clinmesh/fhir/prescription-number',
           value: prescriptionNumber,
@@ -967,14 +998,16 @@ export class OutpatientPrescriptionService {
         medicationRequestId: medicationRequest.id,
         medicationId: medication.catalogItemId,
         medicationSnapshotJson: JSON.stringify(storedReferenceProduct ?? {
+          ...(medication.pkg?.explicit && medication.pkg.baseUnit !== undefined ? { baseUnit: medication.pkg.baseUnit } : {}),
           code: medication.catalog.code,
           display: medication.catalog.name_zh,
           id: medication.catalogItemId,
+          ...(medication.pkg?.explicit ? { packSize: medication.pkg.packSize } : {}),
           ...(localPresentation?.packageDescription === undefined ? {} : { packageDescription: localPresentation.packageDescription }),
           sourceLocator: 'operational:outpatient_catalog',
           ...(localPresentation?.strength === undefined ? {} : { strength: localPresentation.strength }),
           system: 'urn:clinmesh:operational:medication',
-          ...(localPresentation?.unit === undefined ? {} : { unit: localPresentation.unit }),
+          ...(dispenseUnit === undefined ? {} : { unit: dispenseUnit }),
           version: String(medication.catalog.version),
         }),
         quantity: medication.quantity,
@@ -982,7 +1015,7 @@ export class OutpatientPrescriptionService {
         frequencyCode: medication.frequencyCode,
         routeCode: medication.routeCode,
         courseDays: medication.courseDays,
-        unitPriceFen: medication.external ? 0 : medication.catalog.price_fen,
+        unitPriceFen: medication.effectivePriceFen,
         coverageJson: medication.external
           ? null
           : freezeCatalogCoverageJson(
@@ -1005,24 +1038,26 @@ export class OutpatientPrescriptionService {
               packageDescription: medication.referenceProduct.packageDescription,
               referenceProduct: medication.referenceProduct,
               strength: medication.referenceProduct.strength,
+              ...(medication.externalUnit === undefined ? {} : { unit: medication.externalUnit }),
             }
           : {
+              ...(medication.pkg?.explicit ? { packSize: medication.pkg.packSize } : {}),
               ...(localPresentation?.packageDescription === undefined ? {} : { packageDescription: localPresentation.packageDescription }),
               ...(localPresentation?.strength === undefined ? {} : { strength: localPresentation.strength }),
-              ...(localPresentation?.unit === undefined ? {} : { unit: localPresentation.unit }),
+              ...(dispenseUnit === undefined ? {} : { unit: dispenseUnit }),
             }),
         quantity: medication.quantity,
         routeCode: medication.routeCode,
       }
     })
-    const isExternalPrescription = medications.every(medication => medication.external)
+    const isExternalPrescription = pricedMedications.every(medication => medication.external)
     let chargeEffect: { kind: 'created'; reference: string; versionId: string } | undefined
     if (!isExternalPrescription) {
-      const medicationTotalFen = medications.reduce(
-        (total, medication) => total + medication.catalog.price_fen * medication.quantity,
+      const medicationTotalFen = pricedMedications.reduce(
+        (total, medication) => total + medication.effectivePriceFen * medication.quantity,
         0,
       )
-      const totalQuantity = medications.reduce((total, medication) => total + medication.quantity, 0)
+      const totalQuantity = pricedMedications.reduce((total, medication) => total + medication.quantity, 0)
       const chargeItemId = uuidv7()
       const chargeId = uuidv7()
       const chargeItem = transaction.fhir.create(input.context, {
@@ -1035,10 +1070,10 @@ export class OutpatientPrescriptionService {
         account: [{ reference: `Account/${outpatientCase.account_id}` }],
         occurrenceDateTime: authoredAt,
         quantity: { value: totalQuantity },
-        ...(new Set(medications.map(medication => medication.catalog.price_fen)).size === 1
+        ...(new Set(pricedMedications.map(medication => medication.effectivePriceFen)).size === 1
           ? {
               unitPriceComponent: {
-                amount: { currency: 'CNY', value: (medications[0]?.catalog.price_fen ?? 0) / 100 },
+                amount: { currency: 'CNY', value: (pricedMedications[0]?.effectivePriceFen ?? 0) / 100 },
               },
             }
           : {}),
@@ -1051,7 +1086,7 @@ export class OutpatientPrescriptionService {
         chargeItemId,
         sourceReference: `Prescription/${prescriptionId}`,
         quantity: totalQuantity,
-        unitPriceFen: medications.length === 1 ? medications[0]?.catalog.price_fen ?? 0 : medicationTotalFen,
+        unitPriceFen: pricedMedications.length === 1 ? pricedMedications[0]?.effectivePriceFen ?? 0 : medicationTotalFen,
         totalFen: medicationTotalFen,
         createdAt: authoredAt,
       })
@@ -1494,6 +1529,18 @@ export class OutpatientPrescriptionService {
         const medications = rawItems.flatMap(item => {
           const catalog = catalogById.get(item.medication_id)
           if (catalog === undefined) return []
+          const parsedSnapshot = prescriptionItemOperationalSnapshotSchema.safeParse(
+            JSON.parse(item.medication_snapshot_json) as unknown,
+          )
+          const snapshot = parsedSnapshot.success ? parsedSnapshot.data : undefined
+          const rawConfig = JSON.parse(catalog.config_json ?? '{}') as unknown
+          const catalogPkg = resolveOutpatientMedicationPackage(rawConfig, catalog.price_fen)
+          const catalogPresentation = parseCatalogMedicationPresentation(catalog.config_json)
+          const packSize = snapshot?.packSize ?? catalogPkg.packSize
+          const unit = snapshot?.unit ?? catalogPkg.unit
+          const baseUnit = snapshot?.baseUnit ?? catalogPkg.baseUnit
+          const packageDescription = snapshot?.packageDescription ?? catalogPresentation.packageDescription
+          const unitPriceFen = item.unit_price_fen ?? catalogPkg.priceFen
           const medRequest = this.#fhir.read(input.context, 'MedicationRequest', item.medication_request_id)
           const lots = input.context.locationId === undefined
             ? []
@@ -1503,6 +1550,7 @@ export class OutpatientPrescriptionService {
                 input.context.locationId,
                 today,
               ).map(lot => ({
+                availablePackages: Math.floor(lot.quantity_on_hand / packSize),
                 expiresOn: lot.expires_on,
                 id: lot.lot_id,
                 locationId: lot.location_id,
@@ -1511,6 +1559,7 @@ export class OutpatientPrescriptionService {
                 version: lot.version,
               }))
           return [{
+            ...(baseUnit === undefined ? {} : { baseUnit }),
             doseText: item.dose_text,
             frequencyCode: item.frequency_code,
             medicationId: item.medication_id,
@@ -1518,11 +1567,14 @@ export class OutpatientPrescriptionService {
             medicationRequestVersion: String(medRequest.meta?.versionId ?? '1'),
             nameEn: catalog.name_en,
             nameZh: catalog.name_zh,
+            ...(packSize > 1 || snapshot?.packSize !== undefined ? { packSize } : {}),
+            ...(packageDescription === undefined ? {} : { packageDescription }),
             dispensedQuantity: item.dispensed_quantity,
             quantity: item.quantity,
             remainingQuantity: item.quantity - item.dispensed_quantity,
             routeCode: medicationRouteSchema.parse(item.route_code),
-            unitPriceFen: catalog.price_fen,
+            ...(unit === undefined ? {} : { unit }),
+            unitPriceFen,
             lots,
           }]
         })
@@ -1712,10 +1764,37 @@ export class OutpatientPrescriptionService {
       ) {
         throw this.#workflowError('WORKFLOW_CONFLICT', 'The prescription is not ready for dispensing')
       }
-      const items = this.#repository.listPrescriptionItemDispensingState(input.context, input.prescriptionId)
-      if (items.length === 0 || input.lotSelections.length === 0) {
+      const rawItems = this.#repository.listPrescriptionItemDispensingState(input.context, input.prescriptionId)
+      if (rawItems.length === 0 || input.lotSelections.length === 0) {
         throw this.#workflowError('WORKFLOW_CONFLICT', 'The prescription has no dispensable medication')
       }
+      const items = rawItems.map(item => {
+        const parsedSnapshot = prescriptionItemOperationalSnapshotSchema.safeParse(
+          JSON.parse(item.medication_snapshot_json) as unknown,
+        )
+        const snapshot = parsedSnapshot.success ? parsedSnapshot.data : undefined
+        if (snapshot?.packSize !== undefined) {
+          return {
+            ...item,
+            packSize: snapshot.packSize,
+            packageUnit: snapshot.unit,
+          }
+        }
+        const catalog = this.#catalog.findOutpatientMedicationItem(
+          input.context.workspaceId,
+          input.context.epoch,
+          item.medication_id,
+        )
+        const fallbackPkg = catalog === undefined
+          ? undefined
+          : resolveOutpatientMedicationPackage(JSON.parse(catalog.config_json ?? '{}') as unknown, catalog.price_fen)
+        return {
+          ...item,
+          packSize: fallbackPkg?.packSize ?? 1,
+          packageUnit: snapshot?.unit ?? fallbackPkg?.unit,
+        }
+      })
+      const itemByMedicationId = new Map(items.map(item => [item.medication_id, item]))
       this.#outpatient.assertExpectedVersions(input.expectedVersions, [
         `Encounter/${caseRow.encounter_id}`,
         ...items.map(item => `MedicationRequest/${item.medication_request_id}`),
@@ -1728,18 +1807,20 @@ export class OutpatientPrescriptionService {
           lot === undefined
           || lot.location_id !== input.context.locationId
           || lot.version !== selection.expectedVersion
-          || lot.quantity_on_hand < selection.quantity
           || lot.expires_on < today
         ) {
           throw this.#workflowError('WORKFLOW_CONFLICT', `Inventory lot ${selection.lotId} is unavailable`)
         }
-        return { ...selection, lot }
+        const matchedItem = itemByMedicationId.get(lot.medication_id)
+        if (matchedItem === undefined) {
+          throw this.#workflowError('WORKFLOW_CONFLICT', 'A selected lot is not part of the prescription')
+        }
+        const stockDeduction = selection.quantity * matchedItem.packSize
+        if (lot.quantity_on_hand < stockDeduction) {
+          throw this.#workflowError('WORKFLOW_CONFLICT', `Inventory lot ${selection.lotId} is unavailable`)
+        }
+        return { ...selection, lot, stockDeduction }
       })
-      if (selections.some(selection => !items.some(
-        item => item.medication_id === selection.lot.medication_id,
-      ))) {
-        throw this.#workflowError('WORKFLOW_CONFLICT', 'A selected lot is not part of the prescription')
-      }
       const selectedItems = items.map(item => ({
         ...item,
         selectedQuantity: selections
@@ -1747,10 +1828,7 @@ export class OutpatientPrescriptionService {
           .reduce((total, selection) => total + selection.quantity, 0),
       })).filter(item => item.selectedQuantity > 0)
       for (const item of selectedItems) {
-        const selectedQuantity = selections
-          .filter(selection => selection.lot.medication_id === item.medication_id)
-          .reduce((total, selection) => total + selection.quantity, 0)
-        if (selectedQuantity > item.quantity - item.dispensed_quantity) {
+        if (item.selectedQuantity > item.quantity - item.dispensed_quantity) {
           throw this.#workflowError(
             'WORKFLOW_CONFLICT',
             `Selected quantity exceeds the remainder for ${item.medication_request_id}`,
@@ -1764,7 +1842,7 @@ export class OutpatientPrescriptionService {
           lotId: selection.lotId,
           locationId: input.context.locationId,
           expectedVersion: selection.expectedVersion,
-          quantity: selection.quantity,
+          quantity: selection.stockDeduction,
           minExpiresOn: today,
         })
         if (!decremented) {
@@ -1783,7 +1861,7 @@ export class OutpatientPrescriptionService {
           ...inventoryItem,
           netContent: {
             ...netContent,
-            value: selection.lot.quantity_on_hand - selection.quantity,
+            value: selection.lot.quantity_on_hand - selection.stockDeduction,
           },
         }, String(selection.expectedVersion))
         const movementId = uuidv7()
@@ -1791,7 +1869,7 @@ export class OutpatientPrescriptionService {
           movementId,
           prescriptionId: input.prescriptionId,
           lotId: selection.lotId,
-          quantity: selection.quantity,
+          quantity: selection.stockDeduction,
           occurredAt: now,
         })
         movementIds.push(movementId)
@@ -1828,7 +1906,10 @@ export class OutpatientPrescriptionService {
           }],
           performer: [{ actor: { reference: `PractitionerRole/${input.context.practitionerRoleId}` } }],
           location: { reference: `Location/${input.context.locationId}` },
-          quantity: { value: item.selectedQuantity },
+          quantity: {
+            value: item.selectedQuantity,
+            ...(item.packageUnit === undefined ? {} : { unit: item.packageUnit }),
+          },
           whenPrepared: now,
           whenHandedOver: now,
         })
@@ -2015,7 +2096,11 @@ export class OutpatientPrescriptionService {
         && medication.courseDays !== undefined
         && config.safety
         && !medicationQuantityAllowed(
-          { allowedQuantities: [], safety: config.safety },
+          {
+            allowedQuantities: [],
+            outpatientPackage: config.outpatientPackage,
+            safety: config.safety,
+          },
           medication.quantity,
           medication.courseDays,
           medication.frequencyCode,
@@ -2231,11 +2316,7 @@ export class OutpatientPrescriptionService {
       )
       const rawSnapshot = JSON.parse(item.medication_snapshot_json) as unknown
       const referenceProduct = referenceMedicationProductSchema.safeParse(rawSnapshot)
-      const operationalSnapshot = z.object({
-        packageDescription: z.string().trim().min(1).optional(),
-        strength: z.string().trim().min(1).optional(),
-        unit: z.string().trim().min(1).optional(),
-      }).safeParse(rawSnapshot)
+      const operationalSnapshot = prescriptionItemOperationalSnapshotSchema.safeParse(rawSnapshot)
       const catalogFallback = catalog === undefined
         ? undefined
         : parseCatalogMedicationPresentation(catalog.config_json)
@@ -2246,8 +2327,11 @@ export class OutpatientPrescriptionService {
         ? referenceProduct.data.packageDescription
         : (operationalSnapshot.success ? operationalSnapshot.data.packageDescription : undefined) ?? catalogFallback?.packageDescription
       const unit = referenceProduct.success
-        ? undefined
+        ? inferReferencePackageUnit(referenceProduct.data.packageDescription)
         : (operationalSnapshot.success ? operationalSnapshot.data.unit : undefined) ?? catalogFallback?.unit
+      const packSize = referenceProduct.success
+        ? undefined
+        : (operationalSnapshot.success ? operationalSnapshot.data.packSize : undefined) ?? catalogFallback?.outpatientPackage?.packSize
       const instructions = request.dosageInstruction?.[0]?.patientInstruction
       return {
         catalogItemId: item.medication_id,
@@ -2261,6 +2345,7 @@ export class OutpatientPrescriptionService {
         ...(instructions === undefined ? {} : { instructions }),
         medicationRequestId: item.medication_request_id,
         medicationRequestVersion: resource.meta?.versionId ?? '1',
+        ...(packSize === undefined ? {} : { packSize }),
         ...(packageDescription === undefined ? {} : { packageDescription }),
         quantity: item.quantity,
         ...(referenceProduct.success

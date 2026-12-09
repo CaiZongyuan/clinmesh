@@ -129,7 +129,7 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
               courseDays: 5,
               doseText: '75 mg',
               frequencyCode: 'BID',
-              quantity: 10,
+              quantity: 1,
               routeCode: 'PO',
             }],
           },
@@ -858,7 +858,7 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
               catalogItemId: 'medication-oseltamivir',
               doseText: '75 mg',
               frequencyCode: 'BID',
-              quantity: 10,
+              quantity: 1,
               routeCode: 'PO',
             }],
           },
@@ -941,10 +941,12 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
     expect(catalog.medications).toEqual(expect.arrayContaining([
       expect.objectContaining({
         allowedCourseDays: expect.arrayContaining([5]),
-        allowedQuantities: expect.arrayContaining([1, 10]),
+        allowedQuantities: expect.arrayContaining([1]),
         defaultCourseDays: 5,
-        defaultQuantity: 10,
+        defaultQuantity: 1,
         id: 'medication-oseltamivir',
+        outpatientPackage: { packSize: 10, priceFen: 7600, unit: '盒' },
+        unit: '盒',
       }),
     ]))
     const medicationSearchPath
@@ -958,7 +960,7 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
         courseDays: 5,
         doseText: '75 mg',
         frequencyCode: 'BID',
-        quantity: 10,
+        quantity: 1,
         routeCode: 'PO',
       }],
     }
@@ -1055,7 +1057,7 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
         courseDays: 5,
         doseText: '75 mg',
         frequencyCode: 'BID',
-        quantity: 10,
+        quantity: 1,
         routeCode: 'PO',
       }],
     }
@@ -1111,7 +1113,7 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
     ).json())
     expect(medicationRequest).toMatchObject({
       authoredOn: '2026-08-24T09:00:00+08:00',
-      dispenseRequest: { quantity: { value: 10 } },
+      dispenseRequest: { quantity: { unit: '盒', value: 1 } },
       dosageInstruction: [{
         route: {
           coding: [{
@@ -1220,7 +1222,7 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
         courseDays: 5,
         doseText: '75 mg',
         frequencyCode: 'BID',
-        quantity: 10,
+        quantity: 1,
         routeCode: 'PO',
       }],
     }
@@ -1357,7 +1359,7 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
               courseDays: 5,
               doseText: '75 mg',
               frequencyCode: 'BID',
-              quantity: 10,
+              quantity: 1,
               routeCode: 'PO',
             }],
           },
@@ -1475,7 +1477,7 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
               courseDays: 3,
               doseText: '0.5 g',
               frequencyCode: 'PRN',
-              quantity: 6,
+              quantity: 1,
               routeCode: 'PO',
             }],
           },
@@ -1669,7 +1671,15 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
       syntheaProvider: new StubSyntheaProvider(),
     })
     runtimes.push(runtime)
-    const testCase = await createPaidMedicationCase(runtime, password)
+    const testCase = await createPaidMedicationCase(runtime, password, {
+      medications: [{
+        catalogItemId: 'medication-oseltamivir',
+        doseText: '75 mg',
+        frequencyCode: 'BID',
+        quantity: 2,
+        routeCode: 'PO',
+      }],
+    })
     const beforeWithdrawalResponse = await runtime.app.request(
       '/api/his/v1/pharmacy/queue?pageSize=20',
       { headers: { cookie: testCase.pharmacistCookie } },
@@ -1857,7 +1867,7 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
         courseDays: 5,
         doseText: '75 mg',
         frequencyCode: 'BID',
-        quantity: 10,
+        quantity: 1,
         routeCode: 'PO',
       }],
     }
@@ -1897,7 +1907,7 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
               catalogItemId: 'medication-oseltamivir',
               doseText: '75 mg',
               frequencyCode: 'BID',
-              quantity: 10,
+              quantity: 1,
               routeCode: 'PO',
             }],
           },
@@ -1958,7 +1968,7 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
               courseDays: 3,
               doseText: '0.5 g',
               frequencyCode: 'PRN',
-              quantity: 6,
+              quantity: 1,
               routeCode: 'PO',
             }],
           },
@@ -2205,7 +2215,15 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
       syntheaProvider: new StubSyntheaProvider(),
     })
     runtimes.push(runtime)
-    const testCase = await createPaidMedicationCase(runtime, password)
+    const testCase = await createPaidMedicationCase(runtime, password, {
+      medications: [{
+        catalogItemId: 'medication-oseltamivir',
+        doseText: '75 mg',
+        frequencyCode: 'BID',
+        quantity: 2,
+        routeCode: 'PO',
+      }],
+    })
     const queueResponse = await runtime.app.request('/api/his/v1/pharmacy/queue?pageSize=20', {
       headers: { cookie: testCase.pharmacistCookie },
     })
@@ -2229,7 +2247,7 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
             lotSelections: [{
               expectedVersion: lot.version,
               lotId: lot.id,
-              quantity: 5,
+              quantity: 1,
             }],
           },
         }),

@@ -728,7 +728,7 @@ export async function createCompletionReadyConsultation(
               courseDays: 5,
               doseText: '75 mg',
               frequencyCode: 'BID',
-              quantity: 10,
+              quantity: 1,
               routeCode: 'PO',
             }],
           },
@@ -965,7 +965,7 @@ export async function createIssuedIndependentPrescription(runtime: TestRuntime, 
       courseDays: 5,
       doseText: '75 mg',
       frequencyCode: 'BID',
-      quantity: 10,
+      quantity: 1,
       routeCode: 'PO',
     }],
   }
@@ -1177,7 +1177,7 @@ export async function createRevisitDraftCase(
     catalogItemId: 'medication-oseltamivir',
     doseText: '75 mg',
     frequencyCode: 'BID',
-    quantity: 10,
+    quantity: 1,
     routeCode: 'PO',
   }]
   const testCase = await createReportedCase(runtime, password)

@@ -835,7 +835,7 @@ const operationCliMetadataList = [
     },
     risk: 'write',
     roles: ['outpatient-doctor'],
-    summary: 'Save the version-protected single-source prescription draft (hospital pharmacy or national reference, never mixed) with required controlled routeCode (PO/IVGTT/IV/IM/IH/SL/TOP/INH, validated against allowedRouteCodes or rejected with PRESCRIPTION_ROUTE_NOT_ALLOWED) and optional administration instructions; hospital medications use shared indication, pharmacology and daily-dose limits',
+    summary: 'Save the version-protected single-source prescription draft (hospital pharmacy or national reference, never mixed) with required controlled routeCode (PO/IVGTT/IV/IM/IH/SL/TOP/INH, validated against allowedRouteCodes or rejected with PRESCRIPTION_ROUTE_NOT_ALLOWED), whole-package outpatient quantity (in 盒/瓶/支, ceiling-validated against course dose limits) and optional administration instructions; hospital medications use shared indication, pharmacology and daily-dose limits',
     version: 4,
   },
   {
@@ -861,7 +861,7 @@ const operationCliMetadataList = [
     },
     risk: 'high-risk-write',
     roles: ['outpatient-doctor'],
-    summary: 'Issue the current single-source prescription draft after verifying Consultation initial clinical document signature (CLINICAL_DOCUMENT_UNSIGNED) and confirmed primary diagnosis (DIAGNOSIS_UNCONFIRMED), with controlled routeCode (validated against allowedRouteCodes or rejected with PRESCRIPTION_ROUTE_NOT_ALLOWED), optional administration instructions, shared indication, allergy, pharmacology, daily-dose and two-tier clinical quality checks (eGFR<30 biguanide/SGLT2 red line vs missing creatinine or viral antibiotic CLINICAL_QUALITY_ALERT with clinicalOverride); issued prescription exposes optional authoredByName and item routeCode, strength, packageDescription and unit snapshots; hospital pharmacy items create ChargeItems while national reference items issue an external electronic prescription without hospital billing or pharmacy tasks',
+    summary: 'Issue the current single-source prescription draft after verifying Consultation initial clinical document signature (CLINICAL_DOCUMENT_UNSIGNED) and confirmed primary diagnosis (DIAGNOSIS_UNCONFIRMED), with controlled routeCode (validated against allowedRouteCodes or rejected with PRESCRIPTION_ROUTE_NOT_ALLOWED), whole-package outpatient quantity (in 盒/瓶/支, billed by outpatientPackage price), optional administration instructions, shared indication, allergy, pharmacology, daily-dose and two-tier clinical quality checks (eGFR<30 biguanide/SGLT2 red line vs missing creatinine or viral antibiotic CLINICAL_QUALITY_ALERT with clinicalOverride); issued prescription exposes optional authoredByName and item routeCode, strength, packageDescription, unit and packSize snapshots; hospital pharmacy items create ChargeItems while national reference items issue an external electronic prescription without hospital billing or pharmacy tasks',
     version: 7,
   },
   {
@@ -1569,7 +1569,7 @@ const operationCliMetadataList = [
     },
     risk: 'high-risk-write',
     roles: ['pharmacist'],
-    summary: 'Dispense a reviewed prescription from versioned inventory lots',
+    summary: 'Dispense a reviewed prescription from versioned inventory lots (lotSelections quantity is in outpatient dispense packages and deducts quantity * packSize base units from inventory lots)',
     version: 1,
   },
   {

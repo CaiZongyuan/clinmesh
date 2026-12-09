@@ -243,13 +243,16 @@ export function createBillingOutpatientContextAdapter(database: ClinMeshDatabase
     listPrescriptionChargeLines(context, prescriptionId) {
       return z.array(z.object({
         medication_request_id: z.string(),
+        medication_snapshot_json: z.string(),
         name_en: z.string(),
         name_zh: z.string(),
         price_fen: z.number().int().nonnegative(),
         quantity: z.number().int().positive(),
+        unit_price_fen: z.number().int().nonnegative().nullable(),
       })).parse(
         database.driver.prepare(`
-          SELECT item.medication_request_id, item.quantity, catalog.name_zh, catalog.name_en, catalog.price_fen
+          SELECT item.medication_request_id, item.medication_snapshot_json, item.quantity,
+            item.unit_price_fen, catalog.name_zh, catalog.name_en, catalog.price_fen
           FROM prescription_item AS item
           JOIN outpatient_catalog AS catalog
             ON catalog.workspace_id = item.workspace_id
@@ -258,14 +261,26 @@ export function createBillingOutpatientContextAdapter(database: ClinMeshDatabase
           WHERE item.workspace_id = ? AND item.epoch = ? AND item.prescription_id = ?
           ORDER BY item.medication_request_id
         `).all(context.workspaceId, context.epoch, prescriptionId),
-      ).map(row => ({
-        descriptionEn: row.name_en,
-        descriptionZh: row.name_zh,
-        quantity: row.quantity,
-        sourceReference: `MedicationRequest/${row.medication_request_id}`,
-        subtotalFen: row.price_fen * row.quantity,
-        unitPriceFen: row.price_fen,
-      }))
+      ).map(row => {
+        const unitPriceFen = row.unit_price_fen ?? row.price_fen
+        let unit: string | undefined
+        try {
+          const parsed = z.object({ unit: z.string().trim().min(1).optional() })
+            .safeParse(JSON.parse(row.medication_snapshot_json))
+          unit = parsed.success ? parsed.data.unit : undefined
+        } catch {
+          unit = undefined
+        }
+        return {
+          descriptionEn: row.name_en,
+          descriptionZh: row.name_zh,
+          quantity: row.quantity,
+          sourceReference: `MedicationRequest/${row.medication_request_id}`,
+          subtotalFen: unitPriceFen * row.quantity,
+          ...(unit === undefined ? {} : { unit }),
+          unitPriceFen,
+        }
+      })
     },
     markCaseAwaitingPaymentFollowUp(context, input) {
       outpatientCases.updateCaseStatus(context, {

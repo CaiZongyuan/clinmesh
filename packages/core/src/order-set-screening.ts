@@ -3,8 +3,12 @@ import type {
   OrderSetReason,
   OrderSetScreeningRule,
 } from '@clinmesh/contracts/order-set-templates'
-import type { MedicationFrequency } from '@clinmesh/contracts/medication-safety'
-import { medicationCombinationConflict, medicationDailyFrequency } from './medication-safety.ts'
+import type { MedicationFrequency, OutpatientMedicationPackage } from '@clinmesh/contracts/medication-safety'
+import {
+  medicationCombinationConflict,
+  medicationDailyFrequency,
+  medicationPackageDoseCapacity,
+} from './medication-safety.ts'
 
 /** 已落库客观事实；null 表示未记录，筛选时只能标注待核实，不能视为正常。 */
 export interface OrderSetScreeningFact {
@@ -228,21 +232,31 @@ function normalizedAmount(text: string): { amount: number; unit: string } | unde
 }
 
 /**
- * 门诊发药数量 = 每次制剂数 × 每日次数 × 疗程天数；PRN 使用模板声明的固定数量。
+ * 门诊发药数量 = ceil((每次制剂数 × 每日次数 × 疗程天数) / 单包装剂量容量)；
+ * PRN 使用模板声明的固定数量（配置门诊包装时同样按包装向上取整）。
  * 剂量不能被规格整除时返回 undefined，由调用方标为目录规则不符。
  */
 export function orderSetOutpatientQuantity(input: {
   courseDays: number
   doseText: string
   frequencyCode: MedicationFrequency
+  outpatientPackage?: Pick<OutpatientMedicationPackage, 'packSize' | 'doseUnitsPerPackage'> | undefined
   prnQuantity?: number | undefined
   strength: string
 }): number | undefined {
-  if (input.frequencyCode === 'PRN') return input.prnQuantity
+  const packageDoseUnits = medicationPackageDoseCapacity(input.outpatientPackage)
+  const roundToPackages = (doseUnits: number): number =>
+    packageDoseUnits > 1 ? Math.max(1, Math.ceil(doseUnits / packageDoseUnits)) : doseUnits
+
+  if (input.frequencyCode === 'PRN') {
+    if (input.prnQuantity === undefined) return undefined
+    return roundToPackages(input.prnQuantity)
+  }
   const dose = normalizedAmount(input.doseText), strength = normalizedAmount(input.strength)
   if (dose === undefined || strength === undefined || dose.unit !== strength.unit || strength.amount <= 0) return undefined
   const unitsPerDose = dose.amount / strength.amount
   if (Math.abs(unitsPerDose - Math.round(unitsPerDose)) > 1e-9 || Math.round(unitsPerDose) < 1) return undefined
   const days = input.frequencyCode === 'ONCE' ? 1 : input.courseDays
-  return Math.round(unitsPerDose) * medicationDailyFrequency(input.frequencyCode) * days
+  const totalDoseUnits = Math.round(unitsPerDose) * medicationDailyFrequency(input.frequencyCode) * days
+  return roundToPackages(totalDoseUnits)
 }

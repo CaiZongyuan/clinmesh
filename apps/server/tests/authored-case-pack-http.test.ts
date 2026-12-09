@@ -1029,7 +1029,7 @@ it('病例⑤（64 岁女性 T2DM+高血压+CKD 4 期）门诊算出 eGFR=26.0 �
 
   let rxDraftVersion = 0
   for (const med of [
-    { courseDays: 30, doseText: '0.5 g', frequencyCode: 'BID', id: 'medication-metformin', quantity: 60 },
+    { courseDays: 30, doseText: '0.5 g', frequencyCode: 'BID', id: 'medication-metformin', quantity: 1 },
     { courseDays: 1, doseText: '10 mg', frequencyCode: 'QD', id: 'medication-dapagliflozin', quantity: 1 },
   ]) {
     const cur = doctorCaseDetailSchema.parse(await (await s.get('doctor', `/api/his/v1/doctor/cases/${op.caseId}`)).json())
@@ -1075,7 +1075,7 @@ it('病例⑤（64 岁女性 T2DM+高血压+CKD 4 期）门诊算出 eGFR=26.0 �
         courseDays: 30,
         doseText: '5 mg',
         frequencyCode: 'QD',
-        quantity: 30,
+        quantity: 1,
         routeCode: 'PO',
       }],
     },

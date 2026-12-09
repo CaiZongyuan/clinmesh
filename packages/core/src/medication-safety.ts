@@ -4,6 +4,7 @@ import {
   type MedicationFrequency,
   type MedicationRoute,
   type MedicationSafetyRule,
+  type OutpatientMedicationPackage,
 } from '@clinmesh/contracts/medication-safety'
 
 export const MEDICATION_ROUTE_CODE_SYSTEM = 'https://caizongyuan.github.io/clinmesh/fhir/CodeSystem/medication-route' as const
@@ -184,14 +185,93 @@ export function medicationRegimenDoseAllowed(config: { safety?: MedicationSafety
   return parsed.success && medicationDoseConflict(config.safety.doseLimits, doseText, parsed.data) === undefined
 }
 
+const doseAmountPattern = /^\s*(\d+(?:\.\d+)?)\s*(mg|g|mL|IU)\b/i
+const referencePackageUnitPattern = /\/\s*([盒瓶支袋板桶贴管罐听樽包套])\s*$/
+
+function parseNormalizedDoseAmount(text: string): { amount: number; unit: string } | undefined {
+  const match = doseAmountPattern.exec(text)
+  if (match === null) return undefined
+  const unit = match[2]!.toLowerCase()
+  const amount = Number(match[1])
+  if (!Number.isFinite(amount) || amount <= 0) return undefined
+  return unit === 'g' ? { amount: amount * 1000, unit: 'mg' } : { amount, unit }
+}
+
+/** 单件门诊发药包装可覆盖的最小剂量基数（默认等于 packSize；多剂量笔等可由 doseUnitsPerPackage 单独声明）。 */
+export function medicationPackageDoseCapacity(
+  outpatientPackage?: Pick<OutpatientMedicationPackage, 'packSize' | 'doseUnitsPerPackage'> | undefined,
+): number {
+  const capacity = outpatientPackage?.doseUnitsPerPackage ?? outpatientPackage?.packSize ?? 1
+  return Number.isSafeInteger(capacity) && capacity > 0 ? capacity : 1
+}
+
+/** 从国家参考目录包装描述（如「铝塑包装；30片/盒」「100片/瓶」）提取末尾外包装单位。 */
+export function inferReferencePackageUnit(packageDescription?: string | null): string | undefined {
+  if (!packageDescription) return undefined
+  const segments = packageDescription.split(/[;；]/).map(segment => segment.trim()).filter(Boolean)
+  const tail = segments.at(-1)
+  if (!tail) return undefined
+  return referencePackageUnitPattern.exec(tail)?.[1]
+}
+
+/**
+ * 按单次剂量、频次、疗程与包装折算推荐门诊整包装数量（向上取整，支持半片/非整数制剂用量）。
+ * 无法解析剂量或规格单位不兼容时返回 undefined。
+ */
+export function recommendOutpatientPackageQuantity(input: {
+  courseDays: number
+  doseText: string
+  frequencyCode: string
+  strength?: string | undefined
+  outpatientPackage?: Pick<OutpatientMedicationPackage, 'packSize' | 'doseUnitsPerPackage'> | undefined
+  prnQuantity?: number | undefined
+}): number | undefined {
+  const parsedFreq = medicationFrequencySchema.safeParse(input.frequencyCode.trim().toUpperCase())
+  if (!parsedFreq.success) return undefined
+  const packageDoseUnits = medicationPackageDoseCapacity(input.outpatientPackage)
+  if (parsedFreq.data === 'PRN') {
+    if (input.prnQuantity === undefined) return 1
+    if (!Number.isFinite(input.prnQuantity) || input.prnQuantity <= 0) return undefined
+    return packageDoseUnits > 1
+      ? Math.max(1, Math.ceil(input.prnQuantity / packageDoseUnits))
+      : Math.max(1, Math.ceil(input.prnQuantity))
+  }
+  if (!Number.isSafeInteger(input.courseDays) || input.courseDays <= 0) return undefined
+  if (!input.strength) return undefined
+  const dose = parseNormalizedDoseAmount(input.doseText)
+  const strength = parseNormalizedDoseAmount(input.strength)
+  if (dose === undefined || strength === undefined || dose.unit !== strength.unit) return undefined
+  const unitsPerDose = dose.amount / strength.amount
+  if (!Number.isFinite(unitsPerDose) || unitsPerDose <= 0) return undefined
+  const days = parsedFreq.data === 'ONCE' ? 1 : input.courseDays
+  const totalDoseUnits = unitsPerDose * medicationDailyFrequency(parsedFreq.data) * days
+  const roundedTotal = Math.abs(totalDoseUnits - Math.round(totalDoseUnits)) < 1e-9
+    ? Math.round(totalDoseUnits)
+    : totalDoseUnits
+  const ratio = roundedTotal / packageDoseUnits
+  const cleanRatio = Math.abs(ratio - Math.round(ratio)) < 1e-9 ? Math.round(ratio) : ratio
+  return Math.max(1, Math.ceil(cleanRatio))
+}
+
 export function medicationQuantityAllowed(
-  config: { safety?: MedicationSafetyRule | undefined; allowedQuantities: readonly number[] },
+  config: {
+    safety?: MedicationSafetyRule | undefined
+    allowedQuantities: readonly number[]
+    outpatientPackage?: Pick<OutpatientMedicationPackage, 'packSize' | 'doseUnitsPerPackage'> | undefined
+  },
   quantity: number,
   courseDays: number,
   frequencyCode?: string,
 ): boolean {
+  if (!config.safety) return config.allowedQuantities.includes(quantity)
+  if (!Number.isSafeInteger(quantity) || quantity <= 0) return false
   const effectiveDays = frequencyCode === 'ONCE' ? 1 : courseDays
-  return config.safety
-    ? Number.isSafeInteger(quantity) && quantity > 0 && quantity <= Math.min(1000, config.safety.maximumDailyQuantity * effectiveDays)
-    : config.allowedQuantities.includes(quantity)
+  if (!Number.isSafeInteger(effectiveDays) || effectiveDays <= 0) return false
+  const maxDoseUnits = Math.min(1000, config.safety.maximumDailyQuantity * effectiveDays)
+  if (maxDoseUnits <= 0) return false
+  const packageDoseUnits = medicationPackageDoseCapacity(config.outpatientPackage)
+  const maxQuantity = packageDoseUnits > 1
+    ? Math.max(1, Math.ceil(maxDoseUnits / packageDoseUnits))
+    : maxDoseUnits
+  return quantity <= maxQuantity
 }

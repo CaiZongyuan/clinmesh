@@ -360,9 +360,9 @@ describe('品规级甲乙丙医保属性、混合处方明细结算与冻结快�
     const s = await setupOutpatient()
     await s.confirmDiagnoses(['diagnosis-coronary-heart-disease', 'diagnosis-dyslipidemia'])
     const issued = await s.issuePrescription([
-      { catalogItemId: 'medication-perindopril', courseDays: 10, doseText: '4 mg', frequencyCode: 'QD', quantity: 10 }, // 甲类 0%, 80*10=800
-      { catalogItemId: 'medication-ticagrelor', courseDays: 5, doseText: '90 mg', frequencyCode: 'BID', quantity: 10 }, // 乙类 15%, 150*10=1500
-      { catalogItemId: 'medication-ezetimibe', courseDays: 10, doseText: '10 mg', frequencyCode: 'QD', quantity: 10 }, // 丙类, 100*10=1000
+      { catalogItemId: 'medication-perindopril', courseDays: 10, doseText: '4 mg', frequencyCode: 'QD', quantity: 1 }, // 甲类 0%, 2400*1=2400 (30片/盒)
+      { catalogItemId: 'medication-ticagrelor', courseDays: 5, doseText: '90 mg', frequencyCode: 'BID', quantity: 1 }, // 乙类 15%, 2100*1=2100 (14片/盒)
+      { catalogItemId: 'medication-ezetimibe', courseDays: 10, doseText: '10 mg', frequencyCode: 'QD', quantity: 1 }, // 丙类, 1000*1=1000 (10片/盒)
     ])
     await s.completeEncounter()
 
@@ -389,18 +389,18 @@ describe('品规级甲乙丙医保属性、混合处方明细结算与冻结快�
     const rxCharge = (await s.readBill()).charges.find((c) => c.category === 'medication')!
     const rxAlloc = preview.settlement.allocations.find((a) => a.reference === `ChargeItem/${rxCharge.chargeItemId}`)!
     expect(rxAlloc).toMatchObject({
-      amountFen: 3300,
+      amountFen: 5500,
       outsideFen: 1000,
-      priorSelfPayFen: 225,
-      eligibleFen: 2075,
+      priorSelfPayFen: 315,
+      eligibleFen: 4185,
       deductibleFen: 1000,
-      fundFen: 752,
-      accountFen: 1548,
-      patientFen: 1000,
+      fundFen: 2229,
+      accountFen: 2000,
+      patientFen: 1271,
     })
     expect(rxAlloc.items).toEqual([
-      expect.objectContaining({ label: '培哚普利片', amountFen: 800, outsideFen: 0, priorSelfPayFen: 0, eligibleFen: 800 }),
-      expect.objectContaining({ label: '替格瑞洛片', amountFen: 1500, outsideFen: 0, priorSelfPayFen: 225, eligibleFen: 1275 }),
+      expect.objectContaining({ label: '培哚普利片', amountFen: 2400, outsideFen: 0, priorSelfPayFen: 0, eligibleFen: 2400 }),
+      expect.objectContaining({ label: '替格瑞洛片', amountFen: 2100, outsideFen: 0, priorSelfPayFen: 315, eligibleFen: 1785 }),
       expect.objectContaining({ label: '依折麦布片', amountFen: 1000, outsideFen: 1000, priorSelfPayFen: 0, eligibleFen: 0 }),
     ])
     expect(preview.settlement.source.charges.find((c) => c.reference === `ChargeItem/${rxCharge.chargeItemId}`)?.coverage.code).toBe(
@@ -412,11 +412,11 @@ describe('品规级甲乙丙医保属性、混合处方明细结算与冻结快�
     const confirmed = insuranceResponseSchema.parse(await confirmRes.json()).data
     const billAfterConfirm = await s.readBill()
     expect(billAfterConfirm.charges.find((c) => c.chargeItemId === rxCharge.chargeItemId)).toMatchObject({
-      insuranceFen: 2300,
-      remainingFen: 1000,
+      insuranceFen: 4229,
+      remainingFen: 1271,
     })
 
-    // Cancel settlement, apply cashier fee adjustment (-300 fen -> net 3000 fen), re-preview deterministically.
+    // Cancel settlement, apply cashier fee adjustment (-300 fen -> net 5200 fen), re-preview deterministically.
     const cancelRes = await s.write(`${path}/cancel`, {
       settlementId: confirmed.active!.id,
       expectedBalanceVersion: confirmed.balance.version,
@@ -436,9 +436,9 @@ describe('品规级甲乙丙医保属性、混合处方明细结算与冻结快�
     const adjustedAlloc = insurancePreviewResponseSchema
       .parse(await adjustedPreviewRes.json())
       .data.settlement.allocations.find((a) => a.reference === `ChargeItem/${rxCharge.chargeItemId}`)!
-    expect(adjustedAlloc.amountFen).toBe(3000)
-    expect(adjustedAlloc.items!.reduce((sum, item) => sum + item.amountFen, 0)).toBe(3000)
-    expect(adjustedAlloc.fundFen + adjustedAlloc.accountFen + adjustedAlloc.patientFen).toBe(3000)
+    expect(adjustedAlloc.amountFen).toBe(5200)
+    expect(adjustedAlloc.items!.reduce((sum, item) => sum + item.amountFen, 0)).toBe(5200)
+    expect(adjustedAlloc.fundFen + adjustedAlloc.accountFen + adjustedAlloc.patientFen).toBe(5200)
   }, 60000)
 
   it('门诊功能检查区分 ECG 甲类 0% 与 TTE 乙类 10%，且目录变更不影响已开立费用', async () => {
@@ -749,7 +749,7 @@ describe('品规级甲乙丙医保属性、混合处方明细结算与冻结快�
       .prepare("UPDATE outpatient_catalog SET config_json = json_remove(config_json, '$.insuranceCoverage') WHERE item_id = 'medication-acetaminophen'")
       .run()
     await s.issuePrescription([
-      { catalogItemId: 'medication-acetaminophen', courseDays: 3, doseText: '0.5 g', frequencyCode: 'PRN', quantity: 6 },
+      { catalogItemId: 'medication-acetaminophen', courseDays: 3, doseText: '0.5 g', frequencyCode: 'PRN', quantity: 1 },
     ])
     await s.completeEncounter()
     const deniedOutpatient = await s.write(`/api/his/v1/insurance/outpatient/${s.started.outpatientCaseId}/preview`, {

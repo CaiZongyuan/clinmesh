@@ -1,4 +1,11 @@
-import { formatMedicationFrequency, formatMedicationRoute, medicationRegimenDoseAllowed, medicationQuantityAllowed } from '@clinmesh/core/medication-safety'
+import {
+  formatMedicationFrequency,
+  formatMedicationRoute,
+  inferReferencePackageUnit,
+  medicationQuantityAllowed,
+  medicationRegimenDoseAllowed,
+  recommendOutpatientPackageQuantity,
+} from '@clinmesh/core/medication-safety'
 import { medicationRouteSchema } from '@clinmesh/contracts/medication-safety'
 import { OrderComposerLayout, OrderComposerFooter, OrderComposerSearch, OrderCatalogCandidate } from '../../shell/order-composer-layout.tsx'
 import type {
@@ -796,7 +803,11 @@ function formatLocalMedicationPresentation(item: PrescriptionMedication, locale:
   const packageSummary = item.packageDescription === undefined
     ? undefined
     : medicationPackageSummary(item.packageDescription)
-  const priceText = item.priceFen === undefined ? undefined : formatFen(item.priceFen, locale)
+  const priceText = item.priceFen === undefined
+    ? undefined
+    : item.unit
+      ? `${formatFen(item.priceFen, locale)}/${item.unit}`
+      : formatFen(item.priceFen, locale)
   return {
     packageSummary,
     priceText,
@@ -859,14 +870,49 @@ export function MedicationComposerDialog({
     : localMedication === undefined ? undefined : { kind: 'local', medication: localMedication }
   const doseText = draft?.fields.doseText ?? '', frequencyCode = draft?.fields.frequencyCode ?? '', routeCode = draft?.fields.routeCode ?? '', instructions = draft?.fields.instructions ?? ''
   const courseDays = draft?.fields.courseDays ?? null, quantity = draft?.fields.quantity ?? null
+  const [quantityManuallyEdited, setQuantityManuallyEdited] = useState(false)
+  const selectedMedication = selected?.kind === 'local' ? selected.medication : undefined
+  const selectedProduct = selected?.kind === 'reference' ? selected.product : undefined
   const changeField = <Field extends keyof MedicationComposerFields>(field: Field, value: MedicationComposerFields[Field]) => {
     if (!disabled) composer.save(previous => previous === null ? null : { ...previous, fields: { ...previous.fields, [field]: value } })
   }
-  const setDoseText = (value: string) => changeField('doseText', value)
-  const setFrequencyCode = (value: string) => changeField('frequencyCode', value)
+  const updateRegimenField = (patch: Partial<Pick<MedicationComposerFields, 'doseText' | 'frequencyCode' | 'courseDays'>>) => {
+    if (disabled) return
+    composer.save(previous => {
+      if (previous === null) return null
+      const nextFields = { ...previous.fields, ...patch }
+      if (
+        selectedMedication !== undefined
+        && selectedMedication.safety !== undefined
+        && selectedMedication.outpatientPackage !== undefined
+        && !quantityManuallyEdited
+      ) {
+        const recommended = recommendOutpatientPackageQuantity({
+          courseDays: nextFields.courseDays ?? 0,
+          doseText: nextFields.doseText,
+          frequencyCode: nextFields.frequencyCode,
+          outpatientPackage: selectedMedication.outpatientPackage,
+          strength: selectedMedication.strength ?? selectedMedication.defaultDoseText,
+        })
+        if (
+          recommended !== undefined
+          && nextFields.courseDays !== null
+          && medicationQuantityAllowed(selectedMedication, recommended, nextFields.courseDays, nextFields.frequencyCode)
+        ) {
+          nextFields.quantity = recommended
+        }
+      }
+      return { ...previous, fields: nextFields }
+    })
+  }
+  const setDoseText = (value: string) => updateRegimenField({ doseText: value })
+  const setFrequencyCode = (value: string) => updateRegimenField({ frequencyCode: value })
   const setRouteCode = (value: string) => changeField('routeCode', value)
-  const setCourseDays = (value: number | null) => changeField('courseDays', value)
-  const setQuantity = (value: number | null) => changeField('quantity', value)
+  const setCourseDays = (value: number | null) => updateRegimenField({ courseDays: value })
+  const setQuantity = (value: number | null) => {
+    setQuantityManuallyEdited(true)
+    changeField('quantity', value)
+  }
   const setInstructions = (value: string) => changeField('instructions', value || undefined)
   // latest-ref：打开瞬间读取当时的编辑目标，避免把易变 target 写进重置副作用的依赖。
   const targetRef = useRef(target)
@@ -875,6 +921,7 @@ export function MedicationComposerDialog({
   const openingRef = useRef({ open, editorIdentity })
   useEffect(() => {
     if (!composer.failed && open && (!openingRef.current.open || openingRef.current.editorIdentity !== editorIdentity)) {
+      setQuantityManuallyEdited(false)
       const current = targetRef.current
       composer.save(previous => current === undefined
         ? previous
@@ -885,13 +932,30 @@ export function MedicationComposerDialog({
     }
     openingRef.current = { open, editorIdentity }
   }, [editorIdentity, open])
-  const selectedMedication = selected?.kind === 'local' ? selected.medication : undefined
-  const selectedProduct = selected?.kind === 'reference' ? selected.product : undefined
   const allowedRouteCodes = selectedMedication?.allowedRouteCodes ?? selectedProduct?.allowedRouteCodes ?? []
+  const selectedUnit = selectedMedication?.unit
+    ?? (selectedProduct === undefined ? undefined : inferReferencePackageUnit(selectedProduct.packageDescription))
+  const recommendedPackageQuantity = selectedMedication?.outpatientPackage === undefined
+    ? undefined
+    : recommendOutpatientPackageQuantity({
+        courseDays: courseDays ?? 0,
+        doseText,
+        frequencyCode,
+        outpatientPackage: selectedMedication.outpatientPackage,
+        strength: selectedMedication.strength ?? selectedMedication.defaultDoseText,
+      })
+  const selectedPackageSummary = selectedMedication === undefined
+    ? undefined
+    : selectedMedication.packageDescription === undefined
+      ? (selectedMedication.outpatientPackage === undefined
+          ? undefined
+          : `${selectedMedication.outpatientPackage.packSize}${selectedMedication.baseUnit ?? ''}/${selectedMedication.outpatientPackage.unit}`)
+      : medicationPackageSummary(selectedMedication.packageDescription)
   const select = (selection: MedicationCatalogSelection | undefined) => {
     if (selection === undefined || disabled || atCapacity && target === undefined) return
     // 换选药品时剂量/频次/途径/疗程/数量的值域随药品变化，重置为该药品默认值；重复点选同一药品保留已填内容。
     if (selected === undefined || medicationComposerSelectionId(selected) !== medicationComposerSelectionId(selection)) {
+      setQuantityManuallyEdited(false)
       composer.save(() => ({ catalogItemId: medicationComposerSelectionId(selection),
         ...(selection.kind === 'reference' ? { referenceProduct: selection.product } : {}),
         fields: { doseText: selection.kind === 'local' ? selection.medication.defaultDoseText : '',
@@ -988,10 +1052,23 @@ export function MedicationComposerDialog({
                 </Field>
                 <Field data-invalid={invalidFields.has('quantity')}>
                   <FieldLabel htmlFor="medication-composer-quantity">{messages.quantity}</FieldLabel>
-                  {selectedMedication === undefined || selectedMedication.safety ? <Input aria-invalid={invalidFields.has('quantity')} id="medication-composer-quantity" max={1_000} min={1} onChange={event => setQuantity(event.currentTarget.value === '' ? null : Number(event.currentTarget.value))} step={1} type="number" value={quantity ?? ''} />
-                    : <WorkspaceSelect id="medication-composer-quantity" items={selectedMedication.allowedQuantities.map(value => ({ label: String(value), value: String(value) }))}
+                  {selectedMedication === undefined || selectedMedication.safety ? (
+                    <div className="flex items-center gap-2">
+                      <Input aria-invalid={invalidFields.has('quantity')} className="min-w-0 flex-1" id="medication-composer-quantity" max={1_000} min={1} onChange={event => setQuantity(event.currentTarget.value === '' ? null : Number(event.currentTarget.value))} step={1} type="number" value={quantity ?? ''} />
+                      {selectedUnit ? <span className="shrink-0 text-sm text-muted-foreground">{selectedUnit}</span> : null}
+                    </div>
+                  ) : (
+                    <WorkspaceSelect id="medication-composer-quantity" items={selectedMedication.allowedQuantities.map(value => ({ label: selectedUnit ? `${value} ${selectedUnit}` : String(value), value: String(value) }))}
                       onValueChange={value => { if (value !== null) { if (Number(value) !== quantity) markEdited('medication-composer-quantity'); setQuantity(Number(value)) } }}
-                      placeholder={messages.choose} value={quantity === null ? null : String(quantity)} />}
+                      placeholder={messages.choose} value={quantity === null ? null : String(quantity)} />
+                  )}
+                  {recommendedPackageQuantity !== undefined && selectedUnit !== undefined ? (
+                    <FieldDescription>
+                      {locale === 'zh-CN'
+                        ? `按当前用法推荐 ${recommendedPackageQuantity} ${selectedUnit}${selectedPackageSummary ? `（${selectedPackageSummary}）` : ''}`
+                        : `Recommended: ${recommendedPackageQuantity} ${selectedUnit}${selectedPackageSummary ? ` (${selectedPackageSummary})` : ''}`}
+                    </FieldDescription>
+                  ) : null}
                 </Field>
                 <Field className="col-span-2">
                   <FieldLabel htmlFor="medication-composer-instructions">{locale === 'zh-CN' ? '给药说明' : 'Instructions'}</FieldLabel>
@@ -1235,7 +1312,10 @@ export function resolveMedicationDisplayMeta(
 ) {
   const strength = item.referenceProduct?.strength ?? item.strength ?? catalogEntry?.strength
   const packageDescription = item.referenceProduct?.packageDescription ?? item.packageDescription ?? catalogEntry?.packageDescription
-  const unit = item.unit ?? (item.referenceProduct === undefined ? catalogEntry?.unit : undefined)
+  const unit = item.unit
+    ?? (item.referenceProduct === undefined
+      ? catalogEntry?.unit
+      : inferReferencePackageUnit(item.referenceProduct.packageDescription))
   return { packageDescription, specText: formatMedicationSpec(strength, packageDescription), unit }
 }
 

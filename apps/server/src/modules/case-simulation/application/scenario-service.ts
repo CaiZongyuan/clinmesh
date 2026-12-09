@@ -65,6 +65,7 @@ function installedMedicationConfigJson(
     allowedCombinationIds,
     safety: medication.workflow.safety,
     unit: medication.unit,
+    ...(medication.outpatientPackage === undefined ? {} : { outpatientPackage: medication.outpatientPackage }),
     inpatientDoseBasis: resolveDoseBasis(medication.id),
     inpatientMaxDoseQuantity: 100,
     inpatientDoses: [{ doseText: medication.defaultDose, quantity: 1 }],

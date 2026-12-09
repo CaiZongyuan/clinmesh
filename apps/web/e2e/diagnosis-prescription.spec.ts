@@ -172,7 +172,7 @@ for (const width of [1280, 390]) test(`keeps manual diagnosis and prescription i
   await medicationEntry.getByRole('button', { name: '添加药品', exact: true }).click()
   const medicationComposer = page.getByRole('dialog', { name: '选择药品', exact: true })
   await expect(medicationComposer.getByRole('tab', { name: '本院药房', exact: true })).toHaveAttribute('aria-selected', 'true')
-  await expect(medicationComposer.getByRole('button', { name: `选择 ${medication.nameZh}`, exact: true })).toContainText('¥1.20')
+  await expect(medicationComposer.getByRole('button', { name: `选择 ${medication.nameZh}`, exact: true })).toContainText('¥12.00/盒')
   await expect(medicationComposer.getByRole('button', { name: '选择 磷酸奥司他韦胶囊', exact: true })).toContainText('75 mg · 10粒/盒')
   await medicationComposer.getByRole('tab', { name: '国家参考目录', exact: true }).click()
   await expect(medicationComposer.getByText('国家参考目录药品仅生成电子外延处方，不在本院收费与药房发药。', { exact: true })).toBeVisible()
@@ -408,7 +408,7 @@ test('completes hospital pharmacy prescription billing and dispensing from defau
   await signInCashier(page, browserApp)
   const pendingBills = billingQueueSchema.parse(await (await page.request.get(`${browserApp.origin}/api/his/v1/billing/queue?category=medication&status=pending`)).json())
   const medicationBill = pendingBills.items.find(item => item.caseId === consultationCase.outpatientCaseId)
-  expect(medicationBill?.amountFen).toBe(720)
+  expect(medicationBill?.amountFen).toBe(1200)
   await page.getByRole('combobox', { name: '费用类别', exact: true }).click()
   await page.getByRole('option', { name: '药品费用', exact: true }).click()
   await page.locator(`[data-agent-selection="${medicationBill!.chargeItemId}"]`).click()
@@ -433,7 +433,7 @@ test('completes hospital pharmacy prescription billing and dispensing from defau
   await expect(page.getByText('本次发药', { exact: true })).toBeVisible()
   const completedPharmacy = pharmacyQueueSchema.parse(await (await page.request.get(`${browserApp.origin}/api/his/v1/pharmacy/queue?status=completed`)).json())
   expect(completedPharmacy.items.find(item => item.caseId === consultationCase.outpatientCaseId)?.medications[0]).toMatchObject({
-    dispensedQuantity: 6,
+    dispensedQuantity: 1,
     remainingQuantity: 0,
   })
 })

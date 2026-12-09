@@ -1,4 +1,9 @@
-import { medicationPackageInsertSchema, medicationRouteSchema, medicationSafetyRuleSchema } from './medication-safety.ts'
+import {
+  medicationPackageInsertSchema,
+  medicationRouteSchema,
+  medicationSafetyRuleSchema,
+  outpatientMedicationPackageSchema,
+} from './medication-safety.ts'
 import { clinicalOverrideInputSchema, clinicalQualityCheckSchema, clinicalQualityReceiptSchema } from './clinical-quality.ts'
 import { z } from 'zod'
 import { catalogInsuranceCoverageSchema, outpatientInvestigationBillingSchema, outpatientInvestigationPriceSchema } from './investigation-billing.ts'
@@ -228,7 +233,9 @@ const legacyMedicationCatalogItemSchema = catalogItemSchema.extend({
   defaultDoseText: z.string().min(1),
   defaultFrequencyCode: z.string().min(1),
   defaultRouteCode: medicationRouteSchema,
+  baseUnit: z.string().min(1).optional(),
   dosageForm: z.string().min(1).optional(),
+  outpatientPackage: outpatientMedicationPackageSchema.optional(),
   packageDescription: z.string().min(1).optional(),
   packageInsert: medicationPackageInsertSchema.optional(),
   strength: z.string().min(1).optional(),
@@ -714,7 +721,7 @@ export const prescriptionDraftItemSchema = z.object({
   frequencyCode: z.string().trim().min(1).max(32),
   instructions: z.string().trim().min(1).max(500).optional(),
   referenceProduct: referenceMedicationCatalogItemSchema.optional(),
-  quantity: z.number().int().min(1).max(1_000),
+  quantity: z.number().int().min(1).max(1_000).describe('门诊整包装发药数量（按盒、瓶、支等门诊发药包装单位计，按疗程向上取整）'),
   routeCode: medicationRouteSchema,
 }).strict()
 
@@ -766,6 +773,7 @@ export const issuedPrescriptionItemSchema = prescriptionDraftItemSchema.extend({
   display: z.string().min(1),
   medicationRequestId: z.string().min(1),
   medicationRequestVersion: z.string().regex(/^\d+$/),
+  packSize: z.number().int().positive().optional(),
   packageDescription: z.string().min(1).optional(),
   strength: z.string().min(1).optional(),
   unit: z.string().min(1).optional(),
@@ -2475,6 +2483,7 @@ export const billingQueueSchema = z.object({
       quantity: z.number().int().positive(),
       sourceReference: z.string().min(1),
       subtotalFen: z.number().int().nonnegative(),
+      unit: z.string().min(1).optional(),
       unitPriceFen: z.number().int().nonnegative(),
     })).min(1),
     patient: patientSummarySchema,
@@ -2625,6 +2634,7 @@ export const multiChargePaymentResponseSchema = commandResponseSchema(z.object({
 }).strict())
 
 const inventoryLotSchema = z.object({
+  availablePackages: z.number().int().nonnegative().optional(),
   expiresOn: z.iso.date(),
   id: z.string().min(1),
   locationId: z.string().min(1),
@@ -2642,6 +2652,7 @@ export const pharmacyQueueSchema = z.object({
     encounterStatus: z.string().optional(),
     encounterVersion: z.string().regex(/^\d+$/),
     medications: z.array(z.object({
+      baseUnit: z.string().min(1).optional(),
       doseText: z.string().min(1),
       dispensedQuantity: z.number().int().nonnegative(),
       frequencyCode: z.string().min(1),
@@ -2651,9 +2662,12 @@ export const pharmacyQueueSchema = z.object({
       medicationRequestVersion: z.string().regex(/^\d+$/),
       nameEn: z.string().min(1),
       nameZh: z.string().min(1),
+      packSize: z.number().int().positive().optional(),
+      packageDescription: z.string().min(1).optional(),
       quantity: z.number().int().positive(),
       remainingQuantity: z.number().int().nonnegative(),
       routeCode: medicationRouteSchema,
+      unit: z.string().min(1).optional(),
       unitPriceFen: z.number().int().nonnegative(),
     })),
     patient: patientSummarySchema,

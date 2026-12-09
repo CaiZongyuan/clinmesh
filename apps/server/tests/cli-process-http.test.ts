@@ -973,7 +973,7 @@ describe('clinmesh CLI process over real HTTP', () => {
           courseDays: 5,
           doseText: '75 mg',
           frequencyCode: 'BID',
-          quantity: 10,
+          quantity: 1,
           routeCode: 'PO',
         }],
       }),

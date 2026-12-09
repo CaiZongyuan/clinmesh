@@ -205,11 +205,11 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
     await signInitialOutpatientDocument(runtime, visit.doctor, visit.caseId)
     const encounterVersion = await confirmDiagnosis(runtime, visit.doctor, visit.encounterId, visit.encounterVersion, 'diagnosis-coronary-heart-disease')
     const regimen = [
-      { catalogItemId: 'medication-pci-aspirin', doseText: '100 mg', frequencyCode: 'QD', routeCode: 'PO', courseDays: 30, quantity: 30 },
-      { catalogItemId: 'medication-pci-clopidogrel', doseText: '75 mg', frequencyCode: 'QD', routeCode: 'PO', courseDays: 30, quantity: 30 },
-      { catalogItemId: 'medication-pci-atorvastatin', doseText: '20 mg', frequencyCode: 'QN', routeCode: 'PO', courseDays: 30, quantity: 60 },
-      { catalogItemId: 'medication-metoprolol', doseText: '47.5 mg', frequencyCode: 'QD', routeCode: 'PO', courseDays: 30, quantity: 30 },
-      { catalogItemId: 'medication-perindopril', doseText: '4 mg', frequencyCode: 'QD', routeCode: 'PO', courseDays: 30, quantity: 30 },
+      { catalogItemId: 'medication-pci-aspirin', doseText: '100 mg', frequencyCode: 'QD', routeCode: 'PO', courseDays: 30, quantity: 1 },
+      { catalogItemId: 'medication-pci-clopidogrel', doseText: '75 mg', frequencyCode: 'QD', routeCode: 'PO', courseDays: 30, quantity: 3 },
+      { catalogItemId: 'medication-pci-atorvastatin', doseText: '20 mg', frequencyCode: 'QN', routeCode: 'PO', courseDays: 30, quantity: 9 },
+      { catalogItemId: 'medication-metoprolol', doseText: '47.5 mg', frequencyCode: 'QD', routeCode: 'PO', courseDays: 30, quantity: 5 },
+      { catalogItemId: 'medication-perindopril', doseText: '4 mg', frequencyCode: 'QD', routeCode: 'PO', courseDays: 30, quantity: 1 },
     ]
     const save = (items: typeof regimen) => runtime.app.request(`/api/his/v1/encounters/${visit.encounterId}/prescription/draft`, {
       method: 'PUT', headers: commandHeaders(visit.doctor), body: JSON.stringify({ expectedVersions: { [visit.encounterRef]: encounterVersion }, input: { expectedDraftVersion: 0, items } }),
@@ -241,21 +241,26 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
     expect(catalog.prescriptionConclusionSupported).toBe(true)
     expect(catalog.medications).toEqual(expect.arrayContaining([
       expect.objectContaining({
+        baseUnit: '粒',
         dosageForm: '胶囊剂',
         id: 'medication-oseltamivir',
         nameZh: '磷酸奥司他韦胶囊',
+        outpatientPackage: { packSize: 10, priceFen: 7600, unit: '盒' },
         packageDescription: '10粒/盒',
-        priceFen: 760,
+        priceFen: 7600,
         strength: '75 mg',
-        unit: '粒',
+        unit: '盒',
       }),
       expect.objectContaining({
+        baseUnit: '片',
         dosageForm: '片剂',
         id: 'medication-acetaminophen',
         nameZh: '对乙酰氨基酚片',
+        outpatientPackage: { packSize: 20, priceFen: 1200, unit: '盒' },
         packageDescription: '20片/盒',
-        priceFen: 120,
+        priceFen: 1200,
         strength: '500 mg',
+        unit: '盒',
       }),
       expect.objectContaining({
         id: 'medication-sodium-chloride',
@@ -322,7 +327,7 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
               courseDays: 5,
               doseText: '75 mg',
               frequencyCode: 'BID',
-              quantity: 10,
+              quantity: 1,
               routeCode: 'PO',
             }],
           },
@@ -353,9 +358,10 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
       items: [{
         catalogItemId: 'medication-oseltamivir',
         display: '磷酸奥司他韦胶囊',
+        packSize: 10,
         packageDescription: '10粒/盒',
         strength: '75 mg',
-        unit: '粒',
+        unit: '盒',
       }],
     })
     expect(issued.items[0]?.referenceProduct).toBeUndefined()
@@ -373,9 +379,10 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
       authoredByName: '合成门诊医生',
       items: [{
         catalogItemId: 'medication-oseltamivir',
+        packSize: 10,
         packageDescription: '10粒/盒',
         strength: '75 mg',
-        unit: '粒',
+        unit: '盒',
       }],
     })
 
@@ -398,7 +405,7 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
     expect(detailLegacyFallback.medicationConclusion?.prescription?.items[0]).toMatchObject({
       packageDescription: '99粒/瓶',
       strength: '75 mg',
-      unit: '粒',
+      unit: '盒',
     })
   })
 
@@ -419,7 +426,7 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
       courseDays: 5,
       doseText: '75 mg',
       frequencyCode: 'BID',
-      quantity: 10,
+      quantity: 1,
       routeCode: 'PO',
     }
     const referenceItem = {
@@ -524,7 +531,7 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
       courseDays: 5,
       doseText: '75 mg',
       frequencyCode: 'BID',
-      quantity: 10,
+      quantity: 1,
       routeCode: 'PO',
     }
 
@@ -577,7 +584,7 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
       courseDays: 3,
       doseText: '0.5 g',
       frequencyCode: 'PRN',
-      quantity: 6,
+      quantity: 1,
       routeCode: 'PO',
     }, 9)
     expect(staleDraft.status).toBe(409)
@@ -613,7 +620,7 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
       courseDays: 3,
       doseText: '0.5 g',
       frequencyCode: 'PRN',
-      quantity: 6,
+      quantity: 1,
       routeCode: 'PO',
     })
     expect(allergyConflict.status).toBe(409)
@@ -667,7 +674,7 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
       courseDays: 5,
       doseText: '75 mg',
       frequencyCode: 'BID',
-      quantity: 10,
+      quantity: 1,
       routeCode: 'PO',
     }
     const noMedRes = await second.runtime.app.request(
@@ -1261,7 +1268,7 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
               courseDays: 30,
               doseText: '0.5 mg',
               frequencyCode: 'PRN',
-              quantity: 10,
+              quantity: 1,
               routeCode: 'PO',
             }],
           },
@@ -1286,7 +1293,7 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
               doseText: '0.5 mg',
               frequencyCode: 'PRN',
               instructions: '心绞痛发作时舌下含服',
-              quantity: 10,
+              quantity: 1,
               routeCode: 'SL',
             }],
           },

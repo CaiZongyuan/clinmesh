@@ -231,13 +231,13 @@ rules:
     alias: 药房发药资格规则
     ruleType: VALIDATION
     scope: CROSS_OBJECT
-    version: "1.0"
-    description: 门诊药房仅受理 Encounter 已完诊、未撤回、费用已全额结清的本院药房处方，调剂时按版本化库存批次条件更新并保证 quantity_on_hand >= quantity。
+    version: "2.0"
+    description: 门诊药房仅受理 Encounter 已完诊、未撤回、费用已全额结清的本院药房处方，调剂时按整包装提交并按版本化库存批次条件更新最小单位库存，保证 quantity_on_hand >= requestedPackages * packSize。
     referencedObjects:
       - AGG-DISPENSE
       - AGG-PRESCRIPTION
       - AGG-ENCOUNTER
-    expression: encounter.status == "completed" && prescription.catalogSource == "hospital-pharmacy" && prescription.status == "reviewed" && lot.quantityOnHand >= requestedQuantity
+    expression: encounter.status == "completed" && prescription.catalogSource == "hospital-pharmacy" && prescription.status == "reviewed" && lot.quantityOnHand >= requestedPackages * packSize
     violationMessage: 处方尚未满足已完诊、已缴费、已审方、未撤回或批次库存充足条件，禁止发药。
     reusedBy:
       - BEH-RX-REVIEW

@@ -274,3 +274,38 @@ it('keeps the last-page dispense result while offering the first remaining presc
   expect(screen.queryByText(/可用库存批次/)).toBeNull()
   expect(screen.queryByRole('combobox', { name: /批次/ })).toBeNull()
 })
+
+it('shows whole-package units and enforces availablePackages stock cap when packSize > 1', async () => {
+  const boxedItem = pharmacyQueueSchema.parse({ page: 1, pageSize: 20, total: 1, items: [{
+    allergyWarnings: [], authoredBy: 'synthetic-doctor', caseId: 'case-box', encounterId: 'encounter-box',
+    encounterStatus: 'completed', encounterVersion: '1',
+    medications: [{
+      baseUnit: '片', doseText: '90 mg', dispensedQuantity: 0, frequencyCode: 'BID',
+      lots: [{ availablePackages: 1, expiresOn: '2027-12-31', id: 'lot-box', locationId: 'pharmacy', lotNumber: 'SYN-BOX-01', quantityOnHand: 15, version: 1 }],
+      medicationId: 'medication-ticagrelor', medicationRequestId: 'medication-request-box', medicationRequestVersion: '1',
+      nameEn: 'Ticagrelor', nameZh: '替格瑞洛片', packSize: 14, packageDescription: '14片/盒',
+      quantity: 2, remainingQuantity: 2, routeCode: 'PO', unit: '盒', unitPriceFen: 2100,
+    }],
+    patient: { id: 'patient-box', identifier: 'SYN-BOX', name: '整盒患者', synthetic: true, versionId: '1' },
+    prescriptionId: 'prescription-box', prescriptionNumber: 'CM-RX-BOX-1', prescriptionStatus: 'paid', prescriptionVersion: 2,
+    review: { note: '审方通过', reviewId: 'review-box', reviewedAt: '2026-11-03T09:00:00+08:00', reviewedBy: 'pharmacist' },
+    status: 'awaiting-dispense',
+  }] }).items[0]!
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://localhost')
+    if (url.pathname === '/api/his/v1/pharmacy/queue') {
+      return Response.json({ page: 1, pageSize: 20, total: 1, items: [boxedItem] })
+    }
+    throw new Error(`Unexpected pharmacy request: ${url.pathname}`)
+  }))
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  const boxedSession = { ...session, actor: { ...session.actor, epoch: 'boxed-package-epoch' } }
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } }); clients.push(client)
+  render(<QueryClientProvider client={client}><PharmacyWorkspace locale="zh-CN" session={boxedSession} /></QueryClientProvider>)
+  expect(await screen.findByText(/单价 ¥21\.00\/盒/)).toBeTruthy()
+  expect(screen.getByText(/可发 1 盒（余 15 片）/)).toBeTruthy()
+  // Default input is remainingQuantity (2), which exceeds availablePackages (1) and blocks dispensing
+  expect(screen.getByText('库存仅剩 1 盒，请减少数量或选择其他批次。')).toBeTruthy()
+  const action = within(screen.getByRole('region', { name: '当前操作' }))
+  expect(action.getByRole('button', { name: '审阅发药' })).toHaveProperty('disabled', true)
+})

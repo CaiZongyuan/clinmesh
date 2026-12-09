@@ -782,7 +782,7 @@ describe('M3.4 L2 Pharmacy & Orders (modules/pharmacy) vertical module', () => {
       courseDays: 3,
       doseText: '500 mg',
       frequencyCode: 'TID',
-      quantity: 9,
+      quantity: 1,
       routeCode: 'PO',
     }
 

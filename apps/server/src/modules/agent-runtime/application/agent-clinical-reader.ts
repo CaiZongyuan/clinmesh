@@ -209,7 +209,8 @@ export function createVisibleCaseReader(
         const freq = readStringField(rawItem, 'frequencyCode') ?? '-'
         const route = readStringField(rawItem, 'routeCode') ?? '-'
         const qty = typeof rawItem.quantity === 'number' || typeof rawItem.quantity === 'string' ? String(rawItem.quantity) : '-'
-        lines.push(`  · 药品 ${med} · 剂量 ${dose} · 频次 ${freq} · 途径 ${route} · 数量 ${qty}`)
+        const unit = readStringField(rawItem, 'unit')
+        lines.push(`  · 药品 ${med} · 剂量 ${dose} · 频次 ${freq} · 途径 ${route} · 数量 ${unit ? `${qty} ${unit}` : qty}`)
       }
     } else if (detail.medicationConclusion !== undefined) {
       lines.push(`- 用药处置结论：${JSON.stringify(detail.medicationConclusion)}`)

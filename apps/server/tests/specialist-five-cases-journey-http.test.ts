@@ -1162,9 +1162,9 @@ describe('专病临床内核 CLI / Agent Capability Grant / DSH Surface 五例�
       encounterVersion: revDetailBeforeRx.encounter.versionId,
       expectedDraftVersion: 0,
       items: [
-        { catalogItemId: 'medication-pci-aspirin', courseDays: 30, doseText: '100 mg', frequencyCode: 'QD', quantity: 30, routeCode: 'PO' },
-        { catalogItemId: 'medication-pci-clopidogrel', courseDays: 30, doseText: '75 mg', frequencyCode: 'QD', quantity: 30, routeCode: 'PO' },
-        { catalogItemId: 'medication-pci-atorvastatin', courseDays: 30, doseText: '20 mg', frequencyCode: 'QD', quantity: 60, routeCode: 'PO' },
+        { catalogItemId: 'medication-pci-aspirin', courseDays: 30, doseText: '100 mg', frequencyCode: 'QD', quantity: 1, routeCode: 'PO' },
+        { catalogItemId: 'medication-pci-clopidogrel', courseDays: 30, doseText: '75 mg', frequencyCode: 'QD', quantity: 3, routeCode: 'PO' },
+        { catalogItemId: 'medication-pci-atorvastatin', courseDays: 30, doseText: '20 mg', frequencyCode: 'QD', quantity: 9, routeCode: 'PO' },
       ],
     }, prescriptionDraftResponseSchema)).data
     const revIssuedRx = (await grantOp('doctor', 'encounter.prescription.issue', {
@@ -1420,7 +1420,7 @@ describe('专病临床内核 CLI / Agent Capability Grant / DSH Surface 五例�
     // Hard Tier-1 red-line block on metformin & dapagliflozin EVEN when `clinicalOverride` is passed!
     let rxDraftVersion = 0
     for (const contra of [
-      { courseDays: 30, doseText: '0.5 g', frequencyCode: 'BID', id: 'medication-metformin', quantity: 60 },
+      { courseDays: 30, doseText: '0.5 g', frequencyCode: 'BID', id: 'medication-metformin', quantity: 1 },
       { courseDays: 1, doseText: '10 mg', frequencyCode: 'QD', id: 'medication-dapagliflozin', quantity: 1 },
     ] as const) {
       const cur = await grantOp('doctor', 'doctor.case.get', { caseId: op.caseId }, doctorCaseDetailSchema)
@@ -1466,7 +1466,7 @@ describe('专病临床内核 CLI / Agent Capability Grant / DSH Surface 五例�
       encounterVersion: dSafe.encounter.versionId,
       expectedDraftVersion: rxDraftVersion,
       items: [
-        { catalogItemId: 'medication-amlodipine', courseDays: 10, doseText: '5 mg', frequencyCode: 'QD', quantity: 10, routeCode: 'PO' },
+        { catalogItemId: 'medication-amlodipine', courseDays: 10, doseText: '5 mg', frequencyCode: 'QD', quantity: 1, routeCode: 'PO' },
         { catalogItemId: 'medication-valsartan', courseDays: 1, doseText: '80 mg', frequencyCode: 'QD', quantity: 1, routeCode: 'PO' },
         { catalogItemId: 'medication-ezetimibe', courseDays: 1, doseText: '10 mg', frequencyCode: 'QD', quantity: 1, routeCode: 'PO' },
       ],
@@ -1508,14 +1508,14 @@ describe('专病临床内核 CLI / Agent Capability Grant / DSH Surface 五例�
       planCode: 'employee-v1',
     }, insurancePreviewResponseSchema)).data
     const rxAlloc = insPrev.settlement.allocations.find(a => a.reference === `ChargeItem/${rxCharge.chargeItemId}`)!
-    expect(rxAlloc.outsideFen).toBe(100) // ezetimibe 100% outside
-    expect(rxAlloc.priorSelfPayFen).toBe(8) // valsartan 80 * 10% = 8
+    expect(rxAlloc.outsideFen).toBe(1000) // ezetimibe 100% outside (10片/盒 = 1000分)
+    expect(rxAlloc.priorSelfPayFen).toBe(56) // valsartan 560 * 10% = 56 (7粒/盒 = 560分)
     expect(rxAlloc.fundFen).toBeGreaterThan(0)
     expect(rxAlloc.accountFen).toBeGreaterThanOrEqual(0)
     expect(rxAlloc.items).toEqual([
       expect.objectContaining({ outsideFen: 0, priorSelfPayFen: 0 }),
-      expect.objectContaining({ outsideFen: 0, priorSelfPayFen: 8 }),
-      expect.objectContaining({ outsideFen: 100, priorSelfPayFen: 0 }),
+      expect.objectContaining({ outsideFen: 0, priorSelfPayFen: 56 }),
+      expect.objectContaining({ outsideFen: 1000, priorSelfPayFen: 0 }),
     ])
 
     await grantOp('cashier', 'insurance.confirm', {

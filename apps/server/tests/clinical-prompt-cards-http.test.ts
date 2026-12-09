@@ -600,7 +600,7 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
                 courseDays: 14,
                 doseText: '0.5 g',
                 frequencyCode: 'BID',
-                quantity: 28,
+                quantity: 1,
                 routeCode: 'PO',
               },
             ],

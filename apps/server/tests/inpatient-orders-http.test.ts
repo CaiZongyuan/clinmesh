@@ -393,7 +393,7 @@ describe('住院医嘱 HTTP 与真实 SQLite 合同', () => {
     expect(receipt.data.dispenses).toEqual([expect.objectContaining({ quantity: 2 })])
     expect(await (await s.request(s.pharmacist, `${s.path}/executions/dispense`, dispense, key)).json()).toEqual(receipt)
     const charges = inpatientChargesSchema.parse(await (await s.request(s.cashier, `${s.path}/charges`)).json())
-    expect(charges.charges).toEqual([expect.objectContaining({ amountFen: 3000, label: '苯磺酸氨氯地平片 2片' })])
+    expect(charges.charges).toEqual([expect.objectContaining({ amountFen: 100, label: '苯磺酸氨氯地平片 2片' })])
     const inventory = fhirResourceSchema.parse(await (await s.request(s.pharmacist, `/fhir/R5/InventoryItem/${lot.id}`)).json())
     expect(inventory.netContent).toMatchObject({ value: 998 })
     expect(inventory.meta?.versionId).toBe(String(lot.version + 1))

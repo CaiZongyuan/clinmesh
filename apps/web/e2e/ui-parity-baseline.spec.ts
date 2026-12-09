@@ -495,7 +495,7 @@ test('UI/UX 视觉基线与计算样式指纹冻结/对比', async ({ page, brow
       expectedVersions: { [`Encounter/${startedOp.encounterId}`]: d5.encounter.versionId },
       input: {
         expectedDraftVersion: 0,
-        items: [{ catalogItemId: 'medication-amlodipine', courseDays: 14, doseText: '5 mg', frequencyCode: 'QD', quantity: 14, routeCode: 'PO' }],
+        items: [{ catalogItemId: 'medication-amlodipine', courseDays: 14, doseText: '5 mg', frequencyCode: 'QD', quantity: 1, routeCode: 'PO' }],
       },
     },
     'PUT',

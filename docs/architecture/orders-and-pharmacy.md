@@ -10,8 +10,8 @@
 
 门诊药品来源显式划分为默认选中的「本院药房」（当前启用的门诊可用院内常备药目录）与「国家参考目录」（电子外延处方品规，在 `ReferenceDataService` 读取边界按剂型与通用名确定性派生 `defaultRouteCode` 与 `allowedRouteCodes`，不改动底层 Reference SQLite 物理列与发布 `content_hash`）。单张处方在草稿保存、直接正式开具与建议待办确认三个入口统一强制单一目录来源，混选两类来源一律返回 `CATALOG_CONFLICT`（`PRESCRIPTION_MIXED_CATALOG_SOURCES`）。正式开具按整张处方单笔 Command 原子执行：现代 `Consultation` 门诊病例统一先核验已签署首版根病历（`CLINICAL_DOCUMENT_UNSIGNED`）与有效已确认主诊断（`DIAGNOSIS_UNCONFIRMED`，见[门诊业务流程](outpatient-workflows.md#专科动态病史策略与不可变文书签署修订)），事务内重新读取目录与最新已确认正式诊断，核验药品联合禁忌、诊断适应证、有效药物过敏、单次／单日剂量、频次、允许给药途径（超范围返回 `PRESCRIPTION_ROUTE_NOT_ALLOWED`）、疗程与总数量（任一药品不满足即整单回滚并保留全部待开行；网络超时等结果未知时通过限定病例与 `prescription` 类别的医生 Session 回执接口恢复），由 `prescription_authorship` 通过 `workspace_actor` 与 `Practitioner Role` 复合外键记录负责身份，清空草稿正文并递增草稿版本：
 
-- **本院药房处方**：原子创建带稳定处方号的 `Prescription` 聚合、每种药品一条 `active` FHIR R5 `MedicationRequest`、药品 `ChargeItem` 与 `Charge Record`；当门诊 `Encounter` 已完诊且处方保持 `signed` 未撤回时向收费员开放收费与医保结算，全额收齐后移交本院药房调剂发药。
-- **国家参考目录外延处方**：同样创建稳定处方号、`Prescription` 与 `MedicationRequest`，满足门诊完诊的“用药结论已记录”门禁并支持未撤回时按统一规则撤回，但不创建 `0 元` `ChargeItem` 或 `Charge Record`，不进入本院收费队列与本院药房发药流转。分轨取舍见[门诊本院药房与国家外延处方分轨决策](../decisions/implemented/architecture/2026-11-05-outpatient-external-prescription-split.md)。
+- **本院药房处方**：门诊统一按整包装（`outpatientPackage.unit`，如 `盒`、`瓶`、`支`）开具、计费与调剂，目录返回整包装单价 `priceFen`、拆零最小单位 `baseUnit` 与换算关系 `outpatientPackage`（`packSize` 及多剂量笔等场景的 `doseUnitsPerPackage`）；签发时原子创建带稳定处方号的 `Prescription` 聚合、每种药品一条 `active` FHIR R5 `MedicationRequest`（`dispenseRequest.quantity` 携带整包装数量与单位）、冻结 `unit`/`packSize`/`baseUnit` 与整包装 `unit_price_fen` 的处方明细快照、以及按整包装计价的药品 `ChargeItem` 与 `Charge Record`。当门诊 `Encounter` 已完诊且处方保持 `signed` 未撤回时向收费员开放收费与医保结算，全额收齐后移交本院药房调剂发药。
+- **国家参考目录外延处方**：同样创建稳定处方号、`Prescription` 与 `MedicationRequest`（从 `packageDescription` 末尾推断外包装展示单位），满足门诊完诊的“用药结论已记录”门禁并支持未撤回时按统一规则撤回，但不创建 `0 元` `ChargeItem` 或 `Charge Record`，不进入本院收费队列与本院药房发药流转。分轨取舍见[门诊本院药房与国家外延处方分轨决策](../decisions/implemented/architecture/2026-11-05-outpatient-external-prescription-split.md)，门诊整包装与住院拆零双轨单位决策见[门诊整包装开方与住院最小单位拆零决策](../decisions/implemented/architecture/2026-12-09-outpatient-whole-package-dispensing.md)。
 
 ### 无需用药结论与受控处方撤回
 
@@ -51,7 +51,7 @@ Hospital Baseline 默认启用 22 种心血管及基础内科常备药并初始�
 - **受控给药途径与正交隔离**：门诊处方与住院药物医嘱共用八项受控给药途径编码（`PO` 口服、`IVGTT` 静脉滴注、`IV` 静脉注射、`IM` 肌内注射、`IH` 皮下注射、`SL` 舌下含服、`TOP` 外用、`INH` 吸入），每项院内药品声明 `defaultRouteCode` 与非空允许子集 `allowedRouteCodes`（如硝酸甘油支持 `SL`/`PO`、普通肝素支持 `IV`/`IVGTT`/`IH`），实际给药同步写入 `MedicationAdministration.dosage.route`；`routeCode` 与收费／医保指纹、住院 DRG 费用推演、住院指南参考意见指纹及病案归档来源哈希保持正交解耦（见[受控给药途径决策](../decisions/implemented/architecture/2026-11-23-controlled-medication-route.md)）。
 - **药理互斥与联合用药**：默认允许跨药理类别联合用药；明确拦截 `ACEI + ARB`、`ACEI + ARNI`、`ARB + ARNI`、双 `P2Y12` 受体拮抗剂、双他汀类以及同一药品有效期内重复开具。住院在用药校验仅以 `signed | verified` 在执医嘱为有效集合，已进入 `stop-requested` 待核停的医嘱（含 `stop-on-completion` 手术完成自动停嘱）立即释放重复／互斥阻断，允许医生在护士核停前即时重整开立术后药嘱。
 - **适应证前缀与过敏阻断**：适应证直接读取本次就诊／住院最新确认 `Condition` 冻结的 ICD-10 编码执行不区分大小写前缀匹配（Reference Data 诊断无需重复录入本院诊断目录，后续目录变更也不溯及已确认依据）；患者存在有效已确认药物过敏时硬性阻断开具。
-- **疗程、极量与 PRN 保守上界**：门诊处方疗程限定 1–30 天，发药总数量须为正整数且不超过单日制剂极量乘疗程（硬上限 1,000），单次剂量结合频次同步核验单次与单日极量；住院 `PRN` 医嘱开立按每日最多 4 次的保守上界核算单日极量，并在上海时区单个业务日内严格限制同一医嘱非取消 `PRN` 任务不超过 4 次且累计制剂不超过单日极量（临时 `PRN` 最多 1 次）。
+- **疗程、极量与 PRN 保守上界**：门诊处方疗程限定 1–30 天，发药总数量须为正整数；未声明 `outpatientPackage` 的旧基线按最小单位核算 `quantity <= min(1000, maximumDailyQuantity * effectiveDays)`，声明 `outpatientPackage` 时按单包装剂量容量（`doseUnitsPerPackage ?? packSize`）向上取整为整包装上限 `max(1, ceil(maxDoseUnits / packageDoseCapacity))`（允许 1 盒合理整包装余量，如 100 片/瓶硝酸甘油 3 天 PRN 允许 1 瓶、拒绝 2 瓶；甘精胰岛素预充笔以 `packSize = 1` 扣库、以 `doseUnitsPerPackage = 30` 核算 300 IU 笔容上限），单次剂量结合频次同步核验单次与单日极量；住院 `PRN` 医嘱开立按每日最多 4 次的保守上界核算单日极量，并在上海时区单个业务日内严格限制同一医嘱非取消 `PRN` 任务不超过 4 次且累计制剂不超过单日极量（临时 `PRN` 最多 1 次）。
 
 药事安全拒绝在门诊返回 `PRESCRIPTION_*`、在住院返回 `MEDICATION_*` 细分原因并保留用户输入；其中绝对药事／肾功能红线（不可越权）与缺血肌酐或无细菌指征抗菌药等第二层临床路径警示（支持受审计 `Clinical Override`）的分层边界见[临床决策支持与质控](clinical-decision-support.md#四大责任关口与红线警示双层规则)，共享规则设计见[共享声明式药事安全决策](../decisions/implemented/architecture/2026-11-13-shared-medication-safety.md)。
 
@@ -59,7 +59,7 @@ Hospital Baseline 默认启用 22 种心血管及基础内科常备药并初始�
 
 药房在调剂阶段按先到期先出或场景批次策略分配真实库存批次，不要求医生在处方或医嘱开立阶段绑定物理批号；每次实际调剂均原子创建 `MedicationDispense` 与不可变库存流水 `InventoryMovement`，严禁覆盖历史库存移动记录。
 
-门诊药房仅受理 `Encounter` 已完诊、未撤回且费用（含患者实收与有效医保覆盖）已收齐的本院处方；完成发药后触发统一的 `Scenario Run` 完成条件检查（若仍存在未完诊门诊、未归档住院、待转收住院证或未结清的门诊检查取消退款责任，则保持 `Scenario Run` 为 `active`）。已发药项目在办理退费前必须先满足退药或受控豁免条件。
+门诊药房仅受理 `Encounter` 已完诊、未撤回且费用（含患者实收与有效医保覆盖）已收齐的本院处方；共享药房批次库存 `inventory_lot` 与 `InventoryItem.netContent` 统一以最小制剂单位记账，门诊药房队列对每批次按冻结 `packSize` 投影可发整包装数 `availablePackages = floor(quantity_on_hand / packSize)`，调剂提交的 `lotSelections[].quantity` 与 `MedicationDispense.quantity` 按整包装计、同时原子按 `quantity * packSize` 扣减最小单位库存并写入 `InventoryMovement`，从而与住院最小单位拆零摆药共享同一库存账本而不互相破坏。完成发药后触发统一的 `Scenario Run` 完成条件检查（若仍存在未完诊门诊、未归档住院、待转收住院证或未结清的门诊检查取消退款责任，则保持 `Scenario Run` 为 `active`）。已发药项目在办理退费前必须先满足退药或受控豁免条件。
 
 住院药师可在同一患者、同次住院内集中核对最多 20 张待发药执行任务，逐项审阅药品、完整制剂剂量、目标库存批次与计划执行时点后按序调用 `inpatient.dispense` Command：每单独立校验医嘱有效状态、任务状态与批次库存 CAS，原子写入 `MedicationDispense`、库存扣减流水以及按 `dispense` 触发点计收的住院药品账项（归属发生时患者所在科室），但不生成 `MedicationAdministration` 给药事实。同一集中办理批次内的后续项目仅认可本批前序回执已证明成功的库存扣减增量；一旦检测到外部并发库存变动则要求刷新重审，遇到网络未知结果立即暂停余项并在查明原回执后重新核对。
 

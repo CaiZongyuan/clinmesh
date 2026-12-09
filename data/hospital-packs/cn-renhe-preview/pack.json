@@ -481,7 +481,7 @@
         "id": "medication-acetaminophen",
         "code": "ACETAMINOPHEN",
         "name": "对乙酰氨基酚片",
-        "priceFen": 120,
+        "priceFen": 60,
         "referenceProductCode": "CM-NHSA-PRODUCT-ACETAMINOPHEN",
         "availableScopes": [
           "outpatient"
@@ -505,6 +505,11 @@
         },
         "restriction": "注意总剂量及肝功能风险。",
         "unit": "片",
+        "outpatientPackage": {
+          "unit": "盒",
+          "packSize": 20,
+          "priceFen": 1200
+        },
         "verifiedAt": "2026-08-28T00:00:00+08:00",
         "workflow": {
           "allowedCombinationIds": [
@@ -525,13 +530,13 @@
             "PRN"
           ],
           "allowedQuantities": [
-            6
+            1
           ],
           "allowedRouteCodes": [
             "PO"
           ],
           "defaultCourseDays": 3,
-          "defaultQuantity": 6,
+          "defaultQuantity": 1,
           "defaultRouteCode": "PO"
         }
       },
@@ -539,7 +544,7 @@
         "id": "medication-metformin",
         "code": "METFORMIN",
         "name": "盐酸二甲双胍片",
-        "priceFen": 1200,
+        "priceFen": 20,
         "referenceProductCode": "CM-NHSA-PRODUCT-METFORMIN",
         "availableScopes": [
           "outpatient"
@@ -563,6 +568,11 @@
         },
         "restriction": "调整方案前评估肾功能。",
         "unit": "片",
+        "outpatientPackage": {
+          "unit": "盒",
+          "packSize": 60,
+          "priceFen": 1200
+        },
         "verifiedAt": "2026-08-28T00:00:00+08:00",
         "workflow": {
           "allowedCombinationIds": [],
@@ -579,13 +589,13 @@
             "BID"
           ],
           "allowedQuantities": [
-            60
+            1
           ],
           "allowedRouteCodes": [
             "PO"
           ],
           "defaultCourseDays": 30,
-          "defaultQuantity": 60,
+          "defaultQuantity": 1,
           "defaultRouteCode": "PO"
         }
       },
@@ -593,7 +603,7 @@
         "id": "medication-amlodipine",
         "code": "AMLODIPINE",
         "name": "苯磺酸氨氯地平片",
-        "priceFen": 1500,
+        "priceFen": 50,
         "referenceProductCode": "CM-NHSA-PRODUCT-AMLODIPINE",
         "availableScopes": [
           "outpatient"
@@ -617,6 +627,11 @@
         },
         "restriction": "开始或调整方案前评估血压和外周水肿。",
         "unit": "片",
+        "outpatientPackage": {
+          "unit": "盒",
+          "packSize": 30,
+          "priceFen": 1500
+        },
         "verifiedAt": "2026-08-28T00:00:00+08:00",
         "workflow": {
           "allowedCombinationIds": [],
@@ -633,13 +648,13 @@
             "QD"
           ],
           "allowedQuantities": [
-            30
+            1
           ],
           "allowedRouteCodes": [
             "PO"
           ],
           "defaultCourseDays": 30,
-          "defaultQuantity": 30,
+          "defaultQuantity": 1,
           "defaultRouteCode": "PO"
         }
       }
@@ -675,6 +690,10 @@
           "doseUnit": "mg",
           "dosageForm": "片剂",
           "defaultRouteDisplay": "口服",
+          "outpatientPackage": {
+            "unit": "盒",
+            "packSize": 10
+          },
           "insuranceCoverage": {
             "included": true,
             "priorSelfPayBps": 1000
@@ -702,6 +721,10 @@
           "doseUnit": "mg",
           "dosageForm": "片剂",
           "defaultRouteDisplay": "口服",
+          "outpatientPackage": {
+            "unit": "盒",
+            "packSize": 10
+          },
           "insuranceCoverage": {
             "included": true,
             "priorSelfPayBps": 1000
@@ -730,6 +753,10 @@
           "dosageForm": "片剂",
           "defaultRouteDisplay": "口服",
           "packageDescription": "14片/盒",
+          "outpatientPackage": {
+            "unit": "盒",
+            "packSize": 14
+          },
           "insuranceCoverage": {
             "included": true,
             "priorSelfPayBps": 1500
@@ -758,6 +785,10 @@
           "doseUnit": "mg",
           "dosageForm": "片剂",
           "defaultRouteDisplay": "口服",
+          "outpatientPackage": {
+            "unit": "盒",
+            "packSize": 10
+          },
           "insuranceCoverage": {
             "included": true,
             "priorSelfPayBps": 1000
@@ -787,6 +818,10 @@
           "dosageForm": "片剂",
           "defaultRouteDisplay": "口服",
           "packageDescription": "7片/盒",
+          "outpatientPackage": {
+            "unit": "盒",
+            "packSize": 7
+          },
           "insuranceCoverage": {
             "included": true,
             "priorSelfPayBps": 1000
@@ -814,6 +849,10 @@
           "dosageForm": "片剂",
           "defaultRouteDisplay": "口服",
           "packageDescription": "10片/盒",
+          "outpatientPackage": {
+            "unit": "盒",
+            "packSize": 10
+          },
           "insuranceCoverage": {
             "included": false,
             "priorSelfPayBps": 0
@@ -843,6 +882,10 @@
           "dosageForm": "片剂",
           "defaultRouteDisplay": "口服",
           "packageDescription": "30片/盒",
+          "outpatientPackage": {
+            "unit": "盒",
+            "packSize": 30
+          },
           "insuranceCoverage": {
             "included": true,
             "priorSelfPayBps": 0
@@ -870,6 +913,10 @@
           "dosageForm": "胶囊剂",
           "defaultRouteDisplay": "口服",
           "packageDescription": "7粒/盒",
+          "outpatientPackage": {
+            "unit": "盒",
+            "packSize": 7
+          },
           "insuranceCoverage": {
             "included": true,
             "priorSelfPayBps": 1000
@@ -893,6 +940,10 @@
           "dosageForm": "片剂",
           "defaultRouteDisplay": "口服",
           "packageDescription": "14片/盒",
+          "outpatientPackage": {
+            "unit": "盒",
+            "packSize": 14
+          },
           "insuranceCoverage": {
             "included": true,
             "priorSelfPayBps": 1500
@@ -923,6 +974,10 @@
           "dosageForm": "片剂",
           "defaultRouteDisplay": "口服",
           "packageDescription": "7片/盒",
+          "outpatientPackage": {
+            "unit": "盒",
+            "packSize": 7
+          },
           "insuranceCoverage": {
             "included": true,
             "priorSelfPayBps": 0
@@ -949,6 +1004,10 @@
           "dosageForm": "片剂",
           "defaultRouteDisplay": "口服",
           "packageDescription": "100片/瓶",
+          "outpatientPackage": {
+            "unit": "瓶",
+            "packSize": 100
+          },
           "insuranceCoverage": {
             "included": true,
             "priorSelfPayBps": 0
@@ -978,6 +1037,10 @@
           "doseUnit": "mL",
           "dosageForm": "注射剂",
           "defaultRouteDisplay": "注射",
+          "outpatientPackage": {
+            "unit": "盒",
+            "packSize": 10
+          },
           "insuranceCoverage": {
             "included": true,
             "priorSelfPayBps": 1000
@@ -1007,6 +1070,10 @@
           "dosageForm": "注射剂",
           "defaultRouteDisplay": "注射",
           "packageDescription": "2支/盒",
+          "outpatientPackage": {
+            "unit": "盒",
+            "packSize": 2
+          },
           "insuranceCoverage": {
             "included": true,
             "priorSelfPayBps": 1000
@@ -1037,6 +1104,10 @@
           "dosageForm": "注射剂",
           "defaultRouteDisplay": "注射",
           "packageDescription": "1瓶/盒",
+          "outpatientPackage": {
+            "unit": "瓶",
+            "packSize": 1
+          },
           "insuranceCoverage": {
             "included": true,
             "priorSelfPayBps": 0
@@ -1063,6 +1134,10 @@
           "dosageForm": "片剂",
           "defaultRouteDisplay": "口服",
           "packageDescription": "20片/盒",
+          "outpatientPackage": {
+            "unit": "盒",
+            "packSize": 20
+          },
           "insuranceCoverage": {
             "included": true,
             "priorSelfPayBps": 0
@@ -1089,6 +1164,10 @@
           "dosageForm": "片剂",
           "defaultRouteDisplay": "口服",
           "packageDescription": "20片/盒",
+          "outpatientPackage": {
+            "unit": "盒",
+            "packSize": 20
+          },
           "insuranceCoverage": {
             "included": true,
             "priorSelfPayBps": 0
@@ -1114,6 +1193,10 @@
           "dosageForm": "片剂",
           "defaultRouteDisplay": "口服",
           "packageDescription": "14片/盒",
+          "outpatientPackage": {
+            "unit": "盒",
+            "packSize": 14
+          },
           "insuranceCoverage": {
             "included": true,
             "priorSelfPayBps": 1500
@@ -1139,12 +1222,15 @@
           "dosageForm": "胶囊剂",
           "defaultRouteDisplay": "口服",
           "allowedQuantities": [
-            1,
-            10
+            1
           ],
           "defaultCourseDays": 5,
-          "defaultQuantity": 10,
+          "defaultQuantity": 1,
           "packageDescription": "10粒/盒",
+          "outpatientPackage": {
+            "unit": "盒",
+            "packSize": 10
+          },
           "insuranceCoverage": {
             "included": true,
             "priorSelfPayBps": 2000
@@ -1177,6 +1263,10 @@
           "dosageForm": "胶囊剂",
           "defaultRouteDisplay": "口服",
           "packageDescription": "24粒/盒",
+          "outpatientPackage": {
+            "unit": "盒",
+            "packSize": 24
+          },
           "insuranceCoverage": {
             "included": true,
             "priorSelfPayBps": 0
@@ -1211,6 +1301,12 @@
           "defaultCourseDays": 30,
           "defaultQuantity": 1,
           "packageDescription": "3mL:300IU/支",
+          "outpatientPackage": {
+            "unit": "支",
+            "packSize": 1,
+            "priceFen": 6800,
+            "doseUnitsPerPackage": 30
+          },
           "insuranceCoverage": {
             "included": true,
             "priorSelfPayBps": 1000
@@ -1379,6 +1475,10 @@
             "unit": "mg"
           },
           "route": "口服",
+          "outpatientPackage": {
+            "unit": "盒",
+            "packSize": 30
+          },
           "product": {
             "id": "nhsa-medication-product:nhsa-drugs@2026-01-09.r4:XB01ACA056A012010100002",
             "system": "urn:clinmesh:reference:nhsa-medication-product",
@@ -1400,6 +1500,10 @@
             "unit": "mg"
           },
           "route": "口服",
+          "outpatientPackage": {
+            "unit": "盒",
+            "packSize": 14
+          },
           "product": {
             "id": "nhsa-medication-product:nhsa-drugs@2026-01-09.r4:XB01ACL190A001010209639",
             "system": "urn:clinmesh:reference:nhsa-medication-product",
@@ -1421,6 +1525,10 @@
             "unit": "mg"
           },
           "route": "口服",
+          "outpatientPackage": {
+            "unit": "盒",
+            "packSize": 7
+          },
           "product": {
             "id": "nhsa-medication-product:nhsa-drugs@2026-01-09.r4:XC10AAA067A001010100042",
             "system": "urn:clinmesh:reference:nhsa-medication-product",
@@ -1442,6 +1550,10 @@
             "unit": "IU"
           },
           "route": "注射",
+          "outpatientPackage": {
+            "unit": "盒",
+            "packSize": 20
+          },
           "product": {
             "id": "nhsa-medication-product:nhsa-drugs@2026-01-09.r4:XB01ABG047B002010100651",
             "system": "urn:clinmesh:reference:nhsa-medication-product",

@@ -63,8 +63,8 @@ export function BillingCasePanel({ bill, chargeDetails = [], locale, messages, o
                 <p className="text-xs font-medium text-muted-foreground">{locale === 'zh-CN' ? '原处方明细' : 'Original prescription items'}</p>
                 <ul aria-label={locale === 'zh-CN' ? '原处方明细' : 'Original prescription items'}>{detail.lines.map((line, index) => <li key={`${line.sourceReference}:${index}`} className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-4 gap-y-1 border-b py-2 last:border-b-0 @min-[36rem]/bill-lines:grid-cols-[minmax(0,1fr)_auto_auto_auto]">
                   <span className="font-medium">{locale === 'zh-CN' ? line.descriptionZh : line.descriptionEn}</span>
-                  <span>{messages.quantity} {line.quantity}</span>
-                  <span>{locale === 'zh-CN' ? '原单价' : 'Original unit price'} {formatFen(line.unitPriceFen, locale)}</span>
+                  <span>{messages.quantity} {line.quantity}{line.unit ? ` ${line.unit}` : ''}</span>
+                  <span>{locale === 'zh-CN' ? '原单价' : 'Original unit price'} {formatFen(line.unitPriceFen, locale)}{line.unit ? `/${line.unit}` : ''}</span>
                   <span>{locale === 'zh-CN' ? '原小计' : 'Original subtotal'} {formatFen(line.subtotalFen, locale)}</span>
                 </li>)}</ul>
               </div>}

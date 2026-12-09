@@ -221,6 +221,7 @@ export interface BillingPrescriptionChargeLine {
   readonly quantity: number
   readonly sourceReference: string
   readonly subtotalFen: number
+  readonly unit?: string | undefined
   readonly unitPriceFen: number
 }
 

@@ -711,7 +711,7 @@ describe('DSAP FH Recognition Pack & Cross-Time Phenotype Matcher HTTP', () => {
               courseDays: 30,
               doseText: '100 mg',
               frequencyCode: 'QD',
-              quantity: 30,
+              quantity: 1,
               routeCode: 'PO',
             },
             {
@@ -719,7 +719,7 @@ describe('DSAP FH Recognition Pack & Cross-Time Phenotype Matcher HTTP', () => {
               courseDays: 30,
               doseText: '20 mg',
               frequencyCode: 'QN',
-              quantity: 30,
+              quantity: 9,
               routeCode: 'PO',
             },
           ],

@@ -561,10 +561,13 @@ export function compactHisOperationOutput(opId: string, raw: unknown): unknown {
     const items = Array.isArray(obj.items)
       ? (obj.items as Array<Record<string, unknown>>).slice(0, 20).map(m => ({
           id: m.id,
-          nameZh: m.nameZh ?? m.display,
-          specification: m.specification,
-          allowedDoseTexts: m.allowedDoseTexts,
-          allowedFrequencyCodes: m.allowedFrequencyCodes,
+          genericName: m.genericName ?? m.nameZh ?? m.display,
+          brandName: m.brandName,
+          dosageForm: m.dosageForm,
+          strength: m.strength,
+          packageDescription: m.packageDescription,
+          manufacturer: m.manufacturer,
+          defaultRouteCode: m.defaultRouteCode,
           allowedRouteCodes: m.allowedRouteCodes,
         }))
       : []
@@ -573,16 +576,23 @@ export function compactHisOperationOutput(opId: string, raw: unknown): unknown {
 
   if (opId === 'catalog.clinical.read') {
     const diagnoses = Array.isArray(obj.diagnoses)
-      ? (obj.diagnoses as Array<Record<string, unknown>>).slice(0, 20).map(d => ({
+      ? (obj.diagnoses as Array<Record<string, unknown>>).slice(0, 50).map(d => ({
           id: d.id,
           code: d.code,
           nameZh: d.nameZh ?? d.display,
         }))
       : []
     const medications = Array.isArray(obj.medications)
-      ? (obj.medications as Array<Record<string, unknown>>).slice(0, 20).map(m => ({
+      ? (obj.medications as Array<Record<string, unknown>>).slice(0, 50).map(m => ({
           id: m.id,
           nameZh: m.nameZh,
+          strength: m.strength,
+          packageDescription: m.packageDescription,
+          unit: m.unit,
+          outpatientPackage: m.outpatientPackage,
+          priceFen: m.priceFen,
+          defaultCourseDays: m.defaultCourseDays,
+          defaultQuantity: m.defaultQuantity,
           allowedDoseTexts: m.allowedDoseTexts,
           allowedFrequencyCodes: m.allowedFrequencyCodes,
           allowedRouteCodes: m.allowedRouteCodes,

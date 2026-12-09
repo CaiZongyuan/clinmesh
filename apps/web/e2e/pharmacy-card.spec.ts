@@ -3,7 +3,7 @@ import { expect, test } from './fixtures.ts'
 import { startPharmacyCardServer } from './pharmacy-card.fixture.ts'
 
 test('药师从真实入口原位审核、部分发药和发完后回查，保留库存和键盘操作', async ({ page, webRoot }) => {
-  const server = await startPharmacyCardServer(page, webRoot)
+  const server = await startPharmacyCardServer(page, webRoot, { courseDays: 10, quantity: 2 })
   try {
     await page.goto(`${server.origin}/pharmacy`)
     await expect(page.getByRole('heading', { name: '发药队列', exact: true })).toBeVisible()
@@ -26,17 +26,17 @@ test('药师从真实入口原位审核、部分发药和发完后回查，保�
     await expect.poll(async () => (await pending()).items[0]?.status).toBe('awaiting-dispense')
     const medication = server.item.medications[0]!
     const quantity = page.getByLabel(`本次发放数量 · ${medication.nameZh}`, { exact: true })
-    await quantity.fill('1001')
+    await quantity.fill('101')
     await expect(quantity).toHaveAttribute('aria-invalid', 'true')
-    await expect(page.getByText('库存仅剩 1000，请减少数量或选择其他批次。', { exact: true })).toBeVisible()
+    await expect(page.getByText('库存仅剩 100 盒，请减少数量或选择其他批次。', { exact: true })).toBeVisible()
     await expect(action.getByRole('button', { name: '审阅发药', exact: true })).toBeDisabled()
-    await quantity.fill('4')
+    await quantity.fill('1')
     await action.getByRole('button', { name: '审阅发药', exact: true }).click()
     await expect(action).toContainText('确认后按以上批次扣减库存')
     expect((await pending()).items[0]?.medications[0]?.dispensedQuantity).toBe(0)
     await action.getByRole('button', { name: '确认发药', exact: true }).click()
-    await expect.poll(async () => (await pending()).items[0]?.medications[0]?.remainingQuantity).toBe(6)
-    await expect(quantity).toHaveValue('6')
+    await expect.poll(async () => (await pending()).items[0]?.medications[0]?.remainingQuantity).toBe(1)
+    await expect(quantity).toHaveValue('1')
     await expect(page.getByText('部分已发', { exact: true })).toBeVisible()
     await action.getByRole('button', { name: '审阅发药', exact: true }).click()
     await action.getByRole('button', { name: '确认发药', exact: true }).click()
@@ -47,12 +47,12 @@ test('药师从真实入口原位审核、部分发药和发完后回查，保�
     await expect(page.getByRole('heading', { name: '请选择处方', exact: true })).toHaveCount(0)
     await page.getByRole('tab', { name: '已发药', exact: true }).click()
     await expect(page.getByRole('heading', { name: '处方与批次', exact: true })).toBeVisible()
-    await expect(page.getByText('库存 990', { exact: true })).toHaveCount(0)
+    await expect(page.getByText('库存 980', { exact: true })).toHaveCount(0)
     await expect(page.getByText('可用库存批次（只读）', { exact: false })).toHaveCount(0)
     await expect(page.getByRole('button', { name: '审阅发药', exact: true })).toHaveCount(0)
     const completed = pharmacyQueueSchema.parse(await (await page.request.get(`${server.origin}/api/his/v1/pharmacy/queue?status=completed`)).json())
-    expect(completed.items[0]?.medications[0]).toMatchObject({ dispensedQuantity: 10, remainingQuantity: 0 })
-    expect(completed.items[0]?.medications[0]?.lots[0]?.quantityOnHand).toBe(990)
+    expect(completed.items[0]?.medications[0]).toMatchObject({ dispensedQuantity: 2, remainingQuantity: 0 })
+    expect(completed.items[0]?.medications[0]?.lots[0]?.quantityOnHand).toBe(980)
     for (const width of [1101, 826, 400]) {
       await page.setViewportSize({ width, height: 900 })
       for (const [theme, label] of [['light', '亮色'], ['dark', '暗色']] as const) {

@@ -344,6 +344,17 @@ function buildStandardMedicationsFromPack(
     const routeConfig = std.specialRoutes[id] ?? { defaultRouteCode: 'PO' as const, allowedRouteCodes: ['PO' as const] }
     const insertKey = def.insertKey ?? def.suffix
     const packageInsert = packageInserts[id] ?? packageInserts[insertKey]
+    const rawOutpatientPackage = pci?.outpatientPackage ?? def.outpatientPackage
+    const outpatientPackage = rawOutpatientPackage === undefined
+      ? undefined
+      : {
+          unit: rawOutpatientPackage.unit,
+          packSize: rawOutpatientPackage.packSize,
+          priceFen: rawOutpatientPackage.priceFen ?? def.priceFen * rawOutpatientPackage.packSize,
+          ...(rawOutpatientPackage.doseUnitsPerPackage === undefined
+            ? {}
+            : { doseUnitsPerPackage: rawOutpatientPackage.doseUnitsPerPackage }),
+        }
     return {
       id,
       code: def.suffix.toUpperCase(),
@@ -359,6 +370,7 @@ function buildStandardMedicationsFromPack(
       defaultRoute: pci?.route ?? def.defaultRouteDisplay,
       dosageForm: snapshot.dosageForm,
       insuranceCoverage: { ...def.insuranceCoverage },
+      ...(outpatientPackage === undefined ? {} : { outpatientPackage }),
       ...(packageInsert === undefined ? {} : { packageInsert }),
       unit,
       restriction: def.restriction ?? std.defaultRestriction,
@@ -730,6 +742,7 @@ export function buildHospitalBaselineFromPack(
       regulatoryVerification: regulatoryVerification(product, med.verifiedAt),
       restriction: med.restriction,
       unit: med.unit,
+      ...(med.outpatientPackage === undefined ? {} : { outpatientPackage: { ...med.outpatientPackage } }),
       workflow: {
         allowedCombinationIds: [...med.workflow.allowedCombinationIds],
         allowedCourseDays: [...med.workflow.allowedCourseDays],

@@ -4,13 +4,16 @@ import {
   deriveReferenceMedicationRoutes,
   formatMedicationFrequency,
   formatMedicationRoute,
+  inferReferencePackageUnit,
   medicationCombinationConflict,
   medicationDoseConflict,
   medicationIndicationMatches,
+  medicationPackageDoseCapacity,
   medicationQuantityAllowed,
   medicationRouteAllowed,
   medicationRouteConcept,
   medicationScheduledHours,
+  recommendOutpatientPackageQuantity,
 } from './medication-safety.ts'
 
 describe('共享药事安全规则', () => {
@@ -42,6 +45,50 @@ describe('共享药事安全规则', () => {
     expect(medicationQuantityAllowed(config, 29, 14, 'QD')).toBe(false)
     expect(medicationQuantityAllowed(config, 2, 14, 'ONCE')).toBe(true)
     expect(medicationQuantityAllowed(config, 3, 14, 'ONCE')).toBe(false)
+  })
+  it('配置门诊包装时按整包装向上取整校验安全上限，并兼容大瓶装与多剂量笔', () => {
+    const boxed14 = {
+      allowedQuantities: [1],
+      outpatientPackage: { packSize: 14 },
+      safety: { pharmacologyClasses: ['p2y12'], indicationPrefixes: ['I25'], doseLimits: { unit: 'mg' as const, minimumSingleDose: 75, maximumSingleDose: 300, maximumDailyDose: 150 }, maximumDailyQuantity: 2 },
+    }
+    // 10 天最多 20 片，14 片/盒允许整盒向上取整到 2 盒，拒绝 3 盒
+    expect(medicationQuantityAllowed(boxed14, 2, 10, 'QD')).toBe(true)
+    expect(medicationQuantityAllowed(boxed14, 3, 10, 'QD')).toBe(false)
+
+    const nitroBottle = {
+      allowedQuantities: [1],
+      outpatientPackage: { packSize: 100 },
+      safety: { pharmacologyClasses: ['nitrate'], indicationPrefixes: ['I20'], doseLimits: { unit: 'mg' as const, minimumSingleDose: 0.5, maximumSingleDose: 1, maximumDailyDose: 4 }, maximumDailyQuantity: 8 },
+    }
+    // 3 天最多 24 片，100 片/瓶允许 1 瓶，拒绝 2 瓶
+    expect(medicationQuantityAllowed(nitroBottle, 1, 3, 'PRN')).toBe(true)
+    expect(medicationQuantityAllowed(nitroBottle, 2, 3, 'PRN')).toBe(false)
+
+    const insulinPen = {
+      allowedQuantities: [1, 2, 3],
+      outpatientPackage: { packSize: 1, doseUnitsPerPackage: 30 },
+      safety: { pharmacologyClasses: ['insulin'], indicationPrefixes: ['E11'], doseLimits: { unit: 'IU' as const, minimumSingleDose: 4, maximumSingleDose: 60, maximumDailyDose: 80 }, maximumDailyQuantity: 8 },
+    }
+    expect(medicationPackageDoseCapacity(insulinPen.outpatientPackage)).toBe(30)
+    // 30 天最多 240 个 10IU 剂量单位，每支 30 单位 → 上限 8 支
+    expect(medicationQuantityAllowed(insulinPen, 8, 30, 'QD')).toBe(true)
+    expect(medicationQuantityAllowed(insulinPen, 9, 30, 'QD')).toBe(false)
+  })
+  it('按单次用量、频次与疗程推荐门诊整包装数量（支持半片与多剂量笔），并从参考包装描述提取外包装单位', () => {
+    expect(recommendOutpatientPackageQuantity({ courseDays: 14, doseText: '90 mg', frequencyCode: 'BID', strength: '90 mg', outpatientPackage: { packSize: 14 } })).toBe(2)
+    expect(recommendOutpatientPackageQuantity({ courseDays: 14, doseText: '23.75 mg', frequencyCode: 'QD', strength: '47.5 mg', outpatientPackage: { packSize: 7 } })).toBe(1)
+    expect(recommendOutpatientPackageQuantity({ courseDays: 15, doseText: '23.75 mg', frequencyCode: 'QD', strength: '47.5 mg', outpatientPackage: { packSize: 7 } })).toBe(2)
+    expect(recommendOutpatientPackageQuantity({ courseDays: 30, doseText: '16 IU', frequencyCode: 'QD', strength: '10 IU', outpatientPackage: { packSize: 1, doseUnitsPerPackage: 30 } })).toBe(2)
+    expect(recommendOutpatientPackageQuantity({ courseDays: 14, doseText: '0.5 g', frequencyCode: 'BID', strength: '500 mg', outpatientPackage: { packSize: 60 } })).toBe(1)
+    expect(recommendOutpatientPackageQuantity({ courseDays: 3, doseText: '0.5 mg', frequencyCode: 'PRN', strength: '0.5 mg', outpatientPackage: { packSize: 100 } })).toBe(1)
+    expect(recommendOutpatientPackageQuantity({ courseDays: 14, doseText: '10 mg', frequencyCode: 'QD', strength: '10 mL', outpatientPackage: { packSize: 10 } })).toBeUndefined()
+
+    expect(inferReferencePackageUnit('铝塑包装；30片/盒')).toBe('盒')
+    expect(inferReferencePackageUnit('100片/瓶')).toBe('瓶')
+    expect(inferReferencePackageUnit('3mL:300IU/支')).toBe('支')
+    expect(inferReferencePackageUnit('12片/板×2板/盒')).toBe('盒')
+    expect(inferReferencePackageUnit('10片')).toBeUndefined()
   })
   it('使用声明的执行时点', () => {
     expect(medicationScheduledHours('QD')).toEqual([8])

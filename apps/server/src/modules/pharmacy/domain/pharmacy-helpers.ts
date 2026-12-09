@@ -6,7 +6,9 @@ import {
   medicationPackageInsertSchema,
   medicationRouteSchema,
   medicationSafetyRuleSchema,
+  outpatientMedicationPackageSchema,
   type MedicationRoute,
+  type OutpatientMedicationPackage,
 } from '@clinmesh/contracts/medication-safety'
 import type {
   OrderSetCandidate,
@@ -80,6 +82,7 @@ export function isOutpatientMedicationConfig(rawConfig: unknown): boolean {
 }
 
 export const medicationPresentationSchema = z.object({
+  outpatientPackage: outpatientMedicationPackageSchema.optional(),
   packageInsert: medicationPackageInsertSchema.optional().catch(undefined),
   product: z.object({
     dosageForm: z.string().trim().min(1).optional(),
@@ -89,21 +92,74 @@ export const medicationPresentationSchema = z.object({
   unit: z.string().trim().min(1).nullable().optional(),
 }).strip()
 
+export interface ResolvedOutpatientMedicationPackage {
+  readonly baseUnit: string | undefined
+  readonly doseUnitsPerPackage: number
+  readonly explicit: boolean
+  readonly outpatientPackage: OutpatientMedicationPackage | undefined
+  readonly packSize: number
+  readonly priceFen: number
+  readonly unit: string | undefined
+}
+
+/** 解析药品目录项的门诊整包装计价与扣库换算信息；未配置 outpatientPackage 时回退为按最小单位 1:1 计价发药。 */
+export function resolveOutpatientMedicationPackage(
+  rawConfig: unknown,
+  catalogPriceFen: number,
+): ResolvedOutpatientMedicationPackage {
+  const presentation = medicationPresentationSchema.safeParse(rawConfig)
+  const baseUnit = presentation.success ? (presentation.data.unit ?? undefined) : undefined
+  const outpatientPackage = presentation.success ? presentation.data.outpatientPackage : undefined
+  if (outpatientPackage !== undefined) {
+    return {
+      baseUnit,
+      doseUnitsPerPackage: outpatientPackage.doseUnitsPerPackage ?? outpatientPackage.packSize,
+      explicit: true,
+      outpatientPackage,
+      packSize: outpatientPackage.packSize,
+      priceFen: outpatientPackage.priceFen,
+      unit: outpatientPackage.unit,
+    }
+  }
+  return {
+    baseUnit,
+    doseUnitsPerPackage: 1,
+    explicit: false,
+    outpatientPackage: undefined,
+    packSize: 1,
+    priceFen: catalogPriceFen,
+    unit: baseUnit,
+  }
+}
+
+export const prescriptionItemOperationalSnapshotSchema = z.object({
+  baseUnit: z.string().trim().min(1).optional(),
+  packSize: z.number().int().positive().optional(),
+  packageDescription: z.string().trim().min(1).optional(),
+  strength: z.string().trim().min(1).optional(),
+  unit: z.string().trim().min(1).optional(),
+})
+
 export function parseCatalogMedicationPresentation(configJson: string | undefined) {
   const rawConfig = JSON.parse(configJson ?? '{}') as unknown
   const presentation = medicationPresentationSchema.safeParse(rawConfig)
   const baseConfig = z.object({ dose: z.string().trim().min(1).optional() }).safeParse(rawConfig)
   const dose = baseConfig.success ? baseConfig.data.dose : undefined
+  const baseUnit = presentation.success ? (presentation.data.unit ?? undefined) : undefined
+  const outpatientPackage = presentation.success ? presentation.data.outpatientPackage : undefined
   return {
+    baseUnit,
     dosageForm: presentation.success ? presentation.data.product?.dosageForm : undefined,
+    outpatientPackage,
     packageDescription: presentation.success ? presentation.data.product?.packageDescription : undefined,
     strength: presentation.success ? (presentation.data.product?.strength ?? dose) : dose,
-    unit: presentation.success ? (presentation.data.unit ?? undefined) : undefined,
+    unit: outpatientPackage?.unit ?? baseUnit,
   }
 }
 
 export const legacyMedicationCatalogConfigSchema = z.object({
   safety: medicationSafetyRuleSchema.optional(),
+  outpatientPackage: outpatientMedicationPackageSchema.optional(),
   allowedCombinationIds: z.array(z.string().min(1)),
   allowedDoseTexts: z.array(z.string().min(1)).min(1),
   allowedFrequencyCodes: z.array(z.string().min(1)).min(1),
@@ -174,6 +230,7 @@ export const orderSetMedicationConfigSchema = z.object({
   defaultRouteCode: medicationRouteSchema.optional(),
   drugConcept: z.object({ code: z.string().optional(), display: z.string().optional() }).optional(),
   inpatientDoseBasis: z.object({ amount: z.number().positive(), unit: z.string().min(1) }).optional(),
+  outpatientPackage: outpatientMedicationPackageSchema.optional(),
   product: z.object({
     code: z.string().optional(),
     dosageForm: z.string().optional(),

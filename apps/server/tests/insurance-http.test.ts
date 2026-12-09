@@ -511,7 +511,7 @@ async function issueMedication(s: Awaited<ReturnType<typeof setup>>) {
             courseDays: 5,
             doseText: '75 mg',
             frequencyCode: 'BID',
-            quantity: 10,
+            quantity: 1,
             routeCode: 'PO',
           },
         ],
@@ -544,7 +544,9 @@ async function completeMedicationEncounter(s: Awaited<ReturnType<typeof setup>>)
 it('未完诊处方即使可由个人账户全额覆盖，也拒绝医保预览且不进入药房', async () => {
   const s = await setup(0), path = `/api/his/v1/insurance/outpatient/${s.target.id}`
   await settle(s)
-  s.runtime.database.driver.prepare("UPDATE outpatient_catalog SET price_fen=100 WHERE item_id='medication-oseltamivir'").run()
+  s.runtime.database.driver.prepare(
+    "UPDATE outpatient_catalog SET price_fen=100, config_json=json_set(config_json, '$.outpatientPackage.priceFen', 1000) WHERE item_id='medication-oseltamivir'",
+  ).run()
   const signed = await issueMedication(s)
   const read = async () => insuranceStateSchema.parse(await (await s.runtime.app.request(path, { headers: { cookie: s.cashier } })).json())
   const before = await read()
@@ -607,7 +609,9 @@ it('零基金和账户支付的处方须先撤销待遇，补偿年度累计后�
     return insuranceResponseSchema.parse(await response.json()).data
   }
   await settleResident()
-  s.runtime.database.driver.prepare("UPDATE outpatient_catalog SET price_fen=100 WHERE item_id='medication-oseltamivir'").run()
+  s.runtime.database.driver.prepare(
+    "UPDATE outpatient_catalog SET price_fen=100, config_json=json_set(config_json, '$.outpatientPackage.priceFen', 1000) WHERE item_id='medication-oseltamivir'",
+  ).run()
   const signed = await issueMedication(s)
   await completeMedicationEncounter(s)
   const before = await settleResident()

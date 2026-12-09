@@ -492,6 +492,7 @@ export function PrescriptionPage({
             <ul className="flex flex-col gap-1.5 text-sm">
               {state.draft.items.map((item) => {
                 const medication = catalogById.get(item.catalogItemId)
+                const { unit } = resolveMedicationDisplayMeta(item, medication)
                 return (
                   <li className="flex flex-wrap justify-between gap-2" key={item.catalogItemId}>
                     <span className="font-medium">
@@ -500,7 +501,7 @@ export function PrescriptionPage({
                         ?? item.catalogItemId}
                     </span>
                     <span className="text-muted-foreground">
-                      {messages.quantity} {item.quantity}
+                      {messages.quantity} {item.quantity}{unit ? ` ${unit}` : ''}
                     </span>
                   </li>
                 )
@@ -565,14 +566,18 @@ export function PrescriptionPage({
             <p className="break-words text-sm font-medium">{detail.patient.name}</p>
             {items.length === 0 ? null : (
               <ul className="flex flex-col gap-2 text-sm">
-                {items.map(item => (
-                  <li className="flex flex-wrap justify-between gap-2" key={item.key}><DoctorDraftItem id={item.catalogItemId}><div className="flex min-w-0 items-center gap-1 pr-14">
-                    <span className="break-words">{item.referenceProduct?.genericName
-                      ?? (locale === 'zh-CN' ? catalogById.get(item.catalogItemId)?.nameZh : catalogById.get(item.catalogItemId)?.nameEn)
-                      ?? item.catalogItemId}</span>
-                    <span className="text-muted-foreground">{messages.quantity} {item.quantity}</span>
-                  </div></DoctorDraftItem></li>
-                ))}
+                {items.map(item => {
+                  const medication = catalogById.get(item.catalogItemId)
+                  const { unit } = resolveMedicationDisplayMeta(item, medication)
+                  return (
+                    <li className="flex flex-wrap justify-between gap-2" key={item.key}><DoctorDraftItem id={item.catalogItemId}><div className="flex min-w-0 items-center gap-1 pr-14">
+                      <span className="break-words">{item.referenceProduct?.genericName
+                        ?? (locale === 'zh-CN' ? medication?.nameZh : medication?.nameEn)
+                        ?? item.catalogItemId}</span>
+                      <span className="text-muted-foreground">{messages.quantity} {item.quantity}{unit ? ` ${unit}` : ''}</span>
+                    </div></DoctorDraftItem></li>
+                  )
+                })}
               </ul>
             )}
             <AlertDialogFooter>

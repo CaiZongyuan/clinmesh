@@ -307,7 +307,7 @@ describe('Two-tier clinical quality gates HTTP integration', () => {
     ])
     const afterDiag = await fixture.read('doctor', `/api/his/v1/doctor/cases/${renalVisit.caseId}`, doctorCaseDetailSchema)
     const savedMetformin = await saveOutpatientPrescriptionDraft(fixture, renalVisit.encounterId, afterDiag.encounter.versionId, [
-      { catalogItemId: 'medication-metformin', courseDays: 7, doseText: '500mg', frequencyCode: 'BID', quantity: 14 },
+      { catalogItemId: 'medication-metformin', courseDays: 7, doseText: '500mg', frequencyCode: 'BID', quantity: 1 },
     ])
 
     // Read-only preflight reports RENAL_CREATININE_MISSING (Tier-2 alert, NOT red-line) and writes audit entry

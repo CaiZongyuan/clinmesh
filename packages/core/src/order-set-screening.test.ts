@@ -78,6 +78,12 @@ describe('order set screening', () => {
     expect(orderSetOutpatientQuantity({ courseDays: 7, doseText: '1 g', frequencyCode: 'ONCE', strength: '500 mg' })).toBe(2)
     expect(orderSetOutpatientQuantity({ courseDays: 7, doseText: '30 mg', frequencyCode: 'QD', strength: '20 mg' })).toBeUndefined()
     expect(orderSetOutpatientQuantity({ courseDays: 7, doseText: '500 mL', frequencyCode: 'QD', strength: '10 mg' })).toBeUndefined()
+    // 门诊配置整包装时向上取整为包装数量（盒/瓶/支）
+    expect(orderSetOutpatientQuantity({ courseDays: 14, doseText: '20 mg', frequencyCode: 'QN', strength: '10mg(以阿托伐他汀计)', outpatientPackage: { packSize: 7 } })).toBe(4)
+    expect(orderSetOutpatientQuantity({ courseDays: 14, doseText: '90 mg', frequencyCode: 'BID', strength: '90 mg', outpatientPackage: { packSize: 14 } })).toBe(2)
+    expect(orderSetOutpatientQuantity({ courseDays: 10, doseText: '75 mg', frequencyCode: 'QD', strength: '75 mg', outpatientPackage: { packSize: 7 } })).toBe(2)
+    expect(orderSetOutpatientQuantity({ courseDays: 7, doseText: '0.5 mg', frequencyCode: 'PRN', prnQuantity: 10, strength: '0.5 mg', outpatientPackage: { packSize: 100 } })).toBe(1)
+    expect(orderSetOutpatientQuantity({ courseDays: 30, doseText: '10 IU', frequencyCode: 'QD', strength: '10 IU', outpatientPackage: { packSize: 1, doseUnitsPerPackage: 30 } })).toBe(1)
   })
 
   it('skips already-active orders, mutually-exclusive active medication classes, and in-flight investigations while keeping exclude higher priority than skip', () => {

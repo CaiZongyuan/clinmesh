@@ -722,6 +722,7 @@ export class OrderSetDraftService {
               courseDays: option.courseDays,
               doseText: option.doseText,
               frequencyCode: option.frequencyCode,
+              outpatientPackage: config.outpatientPackage,
               prnQuantity: option.prnQuantity,
               strength,
             })

@@ -49,7 +49,7 @@ export async function completeSyntheticOutpatient(runtime: Awaited<ReturnType<ty
     entries: [{ catalogItemId: 'diagnosis-influenza', role: 'primary' }], expectedDraftVersion: 0 }, undefined, 'PUT')).json()).data
   encounterVersion = confirmDiagnosisResponseSchema.parse(await (await command(doctor, `${encounterPath}/diagnosis/actions/confirm`, { expectedDraftVersion: diagnosis.draftVersion })).json()).data.encounterVersion
   const prescriptionDraft = prescriptionDraftResponseSchema.parse(await (await command(doctor, `${encounterPath}/prescription/draft`, { expectedDraftVersion: 0,
-    items: [{ catalogItemId: 'medication-oseltamivir', courseDays: 5, doseText: '75 mg', frequencyCode: 'BID', routeCode: 'PO', quantity: 10 }] }, undefined, 'PUT')).json()).data
+    items: [{ catalogItemId: 'medication-oseltamivir', courseDays: 5, doseText: '75 mg', frequencyCode: 'BID', routeCode: 'PO', quantity: 1 }] }, undefined, 'PUT')).json()).data
   const prescription = issuePrescriptionResponseSchema.parse(await (await command(doctor, `${encounterPath}/prescription/actions/issue`, { expectedDraftVersion: prescriptionDraft.draftVersion })).json()).data.prescription
   const completion = await runtime.app.request(`${encounterPath}/completion`, { headers: { cookie: doctor } })
   expect(completion.status).toBe(200)
@@ -70,7 +70,7 @@ export async function completeSyntheticOutpatient(runtime: Awaited<ReturnType<ty
   const reviewed = prescriptionReviewResponseSchema.parse(await (await command(pharmacist, `/api/his/v1/prescriptions/${item.prescriptionId}/actions/review`, {
     expectedPrescriptionVersion: item.prescriptionVersion, note: '合成公共流程处方审核通过。' }, expectedVersions)).json()).data
   const lotSelections = item.medications.map(medication => {
-    const lot = medication.lots.find(candidate => candidate.quantityOnHand >= medication.remainingQuantity)!
+    const lot = medication.lots.find(candidate => (candidate.availablePackages ?? candidate.quantityOnHand) >= medication.remainingQuantity)!
     expect(lot).toBeDefined()
     return { expectedVersion: lot.version, lotId: lot.id, quantity: medication.remainingQuantity }
   })

@@ -10,7 +10,11 @@ import { startBrowserServer } from '../../server/tests/browser-server.ts'
 import { persona, startConsultationCase, StubSyntheaProvider } from '../../server/tests/fixtures/consultation.ts'
 
 /** Synthetic providers only; clinical, payment and pharmacy prerequisites use public HTTP. */
-export async function startPharmacyCardServer(page: Page, webRoot: string) {
+export async function startPharmacyCardServer(
+  page: Page,
+  webRoot: string,
+  options: { courseDays?: number; quantity?: number } = {},
+) {
   const server = await startBrowserServer(webRoot, {
     patientPersonaModel: 'synthetic-persona', syntheaProvider: new StubSyntheaProvider(),
     chatCompletionsProvider: { async completeJson(input) {
@@ -53,7 +57,7 @@ export async function startPharmacyCardServer(page: Page, webRoot: string) {
     const diagnosis = diagnosisDraftResponseSchema.parse(await command(`${path}/diagnosis/draft`, { entries: [{ catalogItemId: 'diagnosis-influenza', role: 'primary' }], expectedDraftVersion: 0 }, undefined, 'PUT')).data
     encounterVersion = confirmDiagnosisResponseSchema.parse(await command(`${path}/diagnosis/actions/confirm`, { expectedDraftVersion: diagnosis.draftVersion })).data.encounterVersion
     const medication = prescriptionDraftResponseSchema.parse(await command(`${path}/prescription/draft`, { expectedDraftVersion: 0,
-      items: [{ catalogItemId: 'medication-oseltamivir', courseDays: 5, doseText: '75 mg', frequencyCode: 'BID', quantity: 10, routeCode: 'PO' }] }, undefined, 'PUT')).data
+      items: [{ catalogItemId: 'medication-oseltamivir', courseDays: options.courseDays ?? 5, doseText: '75 mg', frequencyCode: 'BID', quantity: options.quantity ?? 1, routeCode: 'PO' }] }, undefined, 'PUT')).data
     const prescription = issuePrescriptionResponseSchema.parse(await command(`${path}/prescription/actions/issue`, { expectedDraftVersion: medication.draftVersion })).data.prescription
     encounterVersion = encounterCompletionResponseSchema.parse(await command(`${path}/actions/complete`, {})).data.encounterVersion
     await signIn('cashier')

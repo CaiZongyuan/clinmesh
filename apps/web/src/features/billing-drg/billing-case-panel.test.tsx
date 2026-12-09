@@ -74,3 +74,18 @@ it('shows one accounting total row with outpatient charges, received funds and o
   expect(screen.queryByText('¥68.00', { selector: 'dd' })).toBeNull()
   expect(screen.getByText('挂号费已在挂号处收取，不计入本页待收。')).toBeTruthy()
 })
+
+it('shows whole-package unit on outpatient medication charge lines when present', () => {
+  const bill = medicationBill()
+  const details = billingQueueSchema.parse({ page: 1, pageSize: 20, total: 1, items: [{
+    ...bill.charges[0]!, accountId: bill.accountId, caseId: bill.caseId, encounterId: bill.encounterId, patient: bill.patient,
+    lines: [{
+      descriptionZh: '磷酸奥司他韦胶囊', descriptionEn: 'Oseltamivir capsule',
+      quantity: 1, sourceReference: 'MedicationRequest/request-1', subtotalFen: 7600, unit: '盒', unitPriceFen: 7600,
+    }],
+  }] }).items
+  render(<BillingCasePanel bill={bill} chargeDetails={details} locale="zh-CN" messages={getWorkspaceMessages('zh-CN')} onRefresh={vi.fn()} />)
+  const list = screen.getByRole('list', { name: '原处方明细' })
+  expect(within(list).getByText('数量 1 盒')).toBeTruthy()
+  expect(within(list).getByText('原单价 ¥76.00/盒')).toBeTruthy()
+})

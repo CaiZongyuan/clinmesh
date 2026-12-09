@@ -1714,4 +1714,55 @@ describe('处方页签布局整理', () => {
       }),
     ]))
   })
+
+  it('配置 outpatientPackage 的本院药在选药弹窗中按盒计价、展示单位并随疗程自动向上取整推荐盒数', async () => {
+    const ticagrelor: Medication = {
+      ...medication,
+      allowedCourseDays: [1, 7, 14, 30],
+      allowedDoseTexts: ['90 mg'],
+      allowedFrequencyCodes: ['QD', 'BID'],
+      allowedQuantities: [1],
+      allowedRouteCodes: ['PO'],
+      baseUnit: '片',
+      defaultCourseDays: 7,
+      defaultDoseText: '90 mg',
+      defaultFrequencyCode: 'BID',
+      defaultQuantity: 1,
+      defaultRouteCode: 'PO',
+      id: 'medication-ticagrelor',
+      nameEn: 'Ticagrelor tablet',
+      nameZh: '替格瑞洛片',
+      outpatientPackage: { packSize: 14, priceFen: 2100, unit: '盒' },
+      packageDescription: '14片/盒',
+      priceFen: 2100,
+      safety: {
+        doseLimits: { maximumDailyDose: 180, maximumSingleDose: 180, minimumSingleDose: 90, unit: 'mg' },
+        indicationPrefixes: ['I25'],
+        maximumDailyQuantity: 2,
+        pharmacologyClasses: ['p2y12'],
+      },
+      strength: '90 mg',
+      unit: '盒',
+    }
+    const mounted = renderPage({ catalog: [ticagrelor] })
+    const user = userEvent.setup()
+    const dialog = await openComposer(user)
+    expect(dialog.getByText('¥21.00/盒')).toBeTruthy()
+    await user.click(dialog.getByRole('button', { name: '选择 替格瑞洛片' }))
+    expect(dialog.getByText('按当前用法推荐 1 盒（14片/盒）')).toBeTruthy()
+    await user.click(dialog.getByRole('combobox', { name: '疗程' }))
+    await user.click(await screen.findByRole('option', { name: '14 天' }))
+    const quantityInput = dialog.getByRole('spinbutton', { name: '数量' }) as HTMLInputElement
+    expect(quantityInput.value).toBe('2')
+    expect(dialog.getByText('按当前用法推荐 2 盒（14片/盒）')).toBeTruthy()
+    await user.click(dialog.getByRole('button', { name: '加入处方' }))
+    await user.click(dialog.getByRole('button', { name: '完成选择' }))
+    await waitFor(() => expect(mounted.props.actions.saveDraft.onSubmit).toHaveBeenCalledWith([
+      expect.objectContaining({
+        catalogItemId: 'medication-ticagrelor',
+        courseDays: 14,
+        quantity: 2,
+      }),
+    ]))
+  })
 })

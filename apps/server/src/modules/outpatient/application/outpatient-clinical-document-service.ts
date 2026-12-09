@@ -370,9 +370,11 @@ export class OutpatientClinicalDocumentService {
           catalog,
           courseDays: config.defaultCourseDays ?? 1,
           snapshot: JSON.stringify({
+            ...(presentation.outpatientPackage !== undefined && presentation.baseUnit !== undefined ? { baseUnit: presentation.baseUnit } : {}),
             code: catalog.code,
             display: catalog.name_zh,
             id: catalog.item_id,
+            ...(presentation.outpatientPackage === undefined ? {} : { packSize: presentation.outpatientPackage.packSize }),
             ...(presentation.packageDescription === undefined ? {} : { packageDescription: presentation.packageDescription }),
             sourceLocator: 'operational:outpatient_catalog',
             ...(presentation.strength === undefined ? {} : { strength: presentation.strength }),
@@ -685,8 +687,12 @@ export class OutpatientClinicalDocumentService {
         [revisit.diagnosis.code],
       )
       this.#context.pharmacy.assertMedicationAllergies(input.context, outpatientCase.patient_id, medications)
-      const medicationTotalFen = medications.reduce(
-        (total, medication) => total + medication.price_fen * medication.quantity,
+      const pricedMedications = medications.map(medication => ({
+        ...medication,
+        effectivePriceFen: parseCatalogMedicationPresentation(medication.config_json).outpatientPackage?.priceFen ?? medication.price_fen,
+      }))
+      const medicationTotalFen = pricedMedications.reduce(
+        (total, medication) => total + medication.effectivePriceFen * medication.quantity,
         0,
       )
       const previewId = uuidv7()
@@ -695,14 +701,14 @@ export class OutpatientClinicalDocumentService {
       const summary = {
         diagnosis: { code: revisit.diagnosis.code, display: revisit.diagnosis.display },
         document: { assessment: document.assessment, plan: document.plan },
-        medications: medications.map(medication => ({
+        medications: pricedMedications.map(medication => ({
           medicationId: medication.medication_id,
           medicationRequestId: medication.medication_request_id,
           nameEn: medication.name_en,
           nameZh: medication.name_zh,
           quantity: medication.quantity,
-          subtotalFen: medication.price_fen * medication.quantity,
-          unitPriceFen: medication.price_fen,
+          subtotalFen: medication.effectivePriceFen * medication.quantity,
+          unitPriceFen: medication.effectivePriceFen,
         })),
       }
       this.#context.documents.insertLegacySignPreview(input.context, {
@@ -811,21 +817,25 @@ export class OutpatientClinicalDocumentService {
         undefined,
         [revisitDraft.diagnosis.code],
       )
-      const medicationTotalFen = medicationRows.reduce(
-        (total, medication) => total + medication.price_fen * medication.quantity,
+      const pricedMedicationRows = medicationRows.map(medication => ({
+        ...medication,
+        effectivePriceFen: parseCatalogMedicationPresentation(medication.config_json).outpatientPackage?.priceFen ?? medication.price_fen,
+      }))
+      const medicationTotalFen = pricedMedicationRows.reduce(
+        (total, medication) => total + medication.effectivePriceFen * medication.quantity,
         0,
       )
-      if (medicationTotalFen !== preview.medication_total_fen || medicationRows.length === 0) {
+      if (medicationTotalFen !== preview.medication_total_fen || pricedMedicationRows.length === 0) {
         throw new WorkflowError('CATALOG_CONFLICT', 'The medication catalog changed after preview')
       }
-      this.#context.pharmacy.assertMedicationAllergies(input.context, preview.patient_id, medicationRows)
+      this.#context.pharmacy.assertMedicationAllergies(input.context, preview.patient_id, pricedMedicationRows)
       const now = this.#context.virtualTime(input.context)
       const condition = transaction.fhir.read(input.context, 'Condition', revisitDraft.conditionId)
       const signedCondition = transaction.fhir.update(input.context, {
         ...condition,
         verificationStatus: { coding: [{ code: 'confirmed', system: 'http://terminology.hl7.org/CodeSystem/condition-ver-status' }] },
       }, condition.meta?.versionId ?? '1')
-      const signedMedicationRequests = medicationRows.map(medication => {
+      const signedMedicationRequests = pricedMedicationRows.map(medication => {
         const request = transaction.fhir.read(input.context, 'MedicationRequest', medication.medication_request_id)
         return transaction.fhir.update(input.context, {
           ...request,
@@ -833,12 +843,12 @@ export class OutpatientClinicalDocumentService {
         }, request.meta?.versionId ?? '1')
       })
       this.#context.pharmacy.markLegacyPrescriptionSigned(input.context, preview.prescription_id, now)
-      for (const medication of medicationRows) {
+      for (const medication of pricedMedicationRows) {
         this.#context.pharmacy.freezeLegacyPrescriptionItemCoverage(
           input.context,
           preview.prescription_id,
           medication.medication_request_id,
-          medication.price_fen,
+          medication.effectivePriceFen,
           freezeCatalogCoverageJson(
             `synthetic-med:${medication.medication_id}`,
             `item-v${medication.version}`,
@@ -857,11 +867,11 @@ export class OutpatientClinicalDocumentService {
         encounter: { reference: `Encounter/${preview.encounter_id}` },
         account: [{ reference: `Account/${preview.account_id}` }],
         occurrenceDateTime: now,
-        quantity: { value: medicationRows.reduce((total, medication) => total + medication.quantity, 0) },
-        ...(new Set(medicationRows.map(medication => medication.price_fen)).size === 1
+        quantity: { value: pricedMedicationRows.reduce((total, medication) => total + medication.quantity, 0) },
+        ...(new Set(pricedMedicationRows.map(medication => medication.effectivePriceFen)).size === 1
           ? {
               unitPriceComponent: {
-                amount: { currency: 'CNY', value: (medicationRows[0]?.price_fen ?? 0) / 100 },
+                amount: { currency: 'CNY', value: (pricedMedicationRows[0]?.effectivePriceFen ?? 0) / 100 },
               },
             }
           : {}),
@@ -946,8 +956,8 @@ export class OutpatientClinicalDocumentService {
         accountId: preview.account_id,
         chargeItemId,
         sourceReference: `Prescription/${preview.prescription_id}`,
-        quantity: medicationRows.reduce((total, medication) => total + medication.quantity, 0),
-        unitPriceFen: medicationRows.length === 1 ? medicationRows[0]?.price_fen ?? 0 : medicationTotalFen,
+        quantity: pricedMedicationRows.reduce((total, medication) => total + medication.quantity, 0),
+        unitPriceFen: pricedMedicationRows.length === 1 ? pricedMedicationRows[0]?.effectivePriceFen ?? 0 : medicationTotalFen,
         totalFen: medicationTotalFen,
         createdAt: now,
       })

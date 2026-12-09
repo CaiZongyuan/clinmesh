@@ -128,7 +128,12 @@ describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governanc
       'department-general-medicine',
       'department-laboratory',
     ])
-    expect(baseline.catalog.medications.find(m => m.id === 'medication-acetaminophen')?.priceFen).toBe(120)
+    expect(baseline.catalog.medications.find(m => m.id === 'medication-acetaminophen')?.priceFen).toBe(60)
+    expect(baseline.catalog.medications.find(m => m.id === 'medication-acetaminophen')?.outpatientPackage).toEqual({
+      unit: '盒',
+      packSize: 20,
+      priceFen: 1200,
+    })
     expect(baseline.catalog.medications.find(m => m.id === 'medication-pci-aspirin')?.priceFen).toBe(50)
   })
 
@@ -171,7 +176,7 @@ describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governanc
       ).get('workspace-demo', epoch, itemId),
     )
 
-    expect(readMedicationPrice('epoch-1', 'medication-acetaminophen').price_fen).toBe(120)
+    expect(readMedicationPrice('epoch-1', 'medication-acetaminophen').price_fen).toBe(60)
     expect(readMedicationPrice('epoch-1', 'medication-pci-aspirin').price_fen).toBe(50)
 
     // Attempting to mutate an epoch:* scope directly must be rejected with 409 EPOCH_BINDING_IMMUTABLE
@@ -238,7 +243,7 @@ describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governanc
 
     // CRITICAL INVARIANT: Active Epoch 1 snapshot & binding remain 100% untouched at v1!
     expect(readMedicationPrice('epoch-1', 'medication-acetaminophen')).toEqual({
-      price_fen: 120,
+      price_fen: 60,
       name_zh: '对乙酰氨基酚片',
     })
     expect(readMedicationPrice('epoch-1', 'medication-pci-aspirin').price_fen).toBe(50)
@@ -271,7 +276,7 @@ describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governanc
     })
 
     // Epoch 1 STILL remains frozen at v1 even after Epoch 2 is created!
-    expect(readMedicationPrice('epoch-1', 'medication-acetaminophen').price_fen).toBe(120)
+    expect(readMedicationPrice('epoch-1', 'medication-acetaminophen').price_fen).toBe(60)
     expect(readMedicationPrice('epoch-1', 'medication-pci-aspirin').price_fen).toBe(50)
     expect(runtime.hospitalCatalog.getEpochPackBinding('workspace-demo', 'epoch-1')?.hospitalPackVersion).toBe('2026-12-01.r1')
   })
@@ -689,7 +694,7 @@ describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governanc
         'SELECT price_fen FROM outpatient_catalog WHERE workspace_id = ? AND epoch = ? AND item_id = ?',
       ).get('workspace-demo', epoch, 'medication-acetaminophen'),
     ).price_fen
-    expect(readAcetaminophenPrice('epoch-1')).toBe(120)
+    expect(readAcetaminophenPrice('epoch-1')).toBe(60)
 
     const resetAfterProfileResp = await runtime.app.request('/api/sim/v1/scenario-runs/scenario-run-1/actions/reset', {
       method: 'POST',
@@ -703,7 +708,7 @@ describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governanc
     })
     expect(resetAfterProfileResp.status).toBe(200)
     expect(readAcetaminophenPrice('epoch-2')).toBe(310)
-    expect(readAcetaminophenPrice('epoch-1')).toBe(120)
+    expect(readAcetaminophenPrice('epoch-1')).toBe(60)
     expect(runtime.hospitalCatalog.getEpochPackBinding('workspace-demo', 'epoch-2')?.hospitalPackVersion).toBe('2.0.0')
     expect(runtime.hospitalCatalog.getEpochPackBinding('workspace-demo', 'epoch-1')?.hospitalPackVersion).toBe('2026-12-01.r1')
 
@@ -1011,7 +1016,7 @@ describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governanc
         'SELECT price_fen FROM outpatient_catalog WHERE workspace_id = ? AND epoch = ? AND item_id = ?',
       ).get('workspace-demo', epoch, 'medication-acetaminophen'),
     ).price_fen
-    expect(readPrice('epoch-1')).toBe(120)
+    expect(readPrice('epoch-1')).toBe(60)
 
     // 3. Resetting after restart picks up persisted v2 AND switched reference-package for Epoch 2 while Epoch 1 remains frozen at v1
     const resetResp = await runtime2.app.request('/api/sim/v1/scenario-runs/scenario-run-1/actions/reset', {
@@ -1026,7 +1031,7 @@ describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governanc
     })
     expect(resetResp.status).toBe(200)
     expect(readPrice('epoch-2')).toBe(290)
-    expect(readPrice('epoch-1')).toBe(120)
+    expect(readPrice('epoch-1')).toBe(60)
     expect(runtime2.hospitalCatalog.getEpochPackBinding('workspace-demo', 'epoch-2')).toMatchObject({
       hospitalPackVersion: '2.0.0',
       referencePackId: 'clinmesh-cn-health',

@@ -78,8 +78,10 @@ export const prescriptionQueueItemRowSchema = z.object({
   frequency_code: z.string(),
   medication_id: z.string(),
   medication_request_id: z.string(),
+  medication_snapshot_json: z.string(),
   quantity: z.number().int().positive(),
   route_code: z.string(),
+  unit_price_fen: z.number().int().nonnegative().nullable(),
 })
 
 export const inventoryLotRowSchema = z.object({
@@ -506,8 +508,8 @@ export class PharmacyRepository {
   listPrescriptionItemsForQueue(context: ScopeContext, prescriptionId: string): PrescriptionQueueItemRow[] {
     return z.array(prescriptionQueueItemRowSchema).parse(
       this.#database.driver.prepare(`
-        SELECT medication_request_id, medication_id, quantity, dispensed_quantity,
-          dose_text, frequency_code, route_code
+        SELECT medication_request_id, medication_id, medication_snapshot_json, quantity, dispensed_quantity,
+          dose_text, frequency_code, route_code, unit_price_fen
         FROM prescription_item
         WHERE workspace_id = ? AND epoch = ? AND prescription_id = ?
         ORDER BY medication_request_id
@@ -522,16 +524,18 @@ export class PharmacyRepository {
     dispensed_quantity: number
     medication_id: string
     medication_request_id: string
+    medication_snapshot_json: string
     quantity: number
   }> {
     return z.array(z.object({
       dispensed_quantity: z.number().int().nonnegative(),
       medication_id: z.string().min(1),
       medication_request_id: z.string().min(1),
+      medication_snapshot_json: z.string(),
       quantity: z.number().int().positive(),
     })).parse(
       this.#database.driver.prepare(`
-        SELECT medication_request_id, medication_id, quantity, dispensed_quantity
+        SELECT medication_request_id, medication_id, medication_snapshot_json, quantity, dispensed_quantity
         FROM prescription_item
         WHERE workspace_id = ? AND epoch = ? AND prescription_id = ?
         ORDER BY medication_request_id
