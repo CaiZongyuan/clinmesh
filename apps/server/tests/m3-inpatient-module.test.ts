@@ -235,6 +235,10 @@ describe('M3.6 Inpatient module (modules/inpatient)', () => {
       .map(match => match[1]!)
       .sort()
     expect(appHisRoutes).toEqual([
+      '/api/his/v1/agent-actions/proposals',
+      '/api/his/v1/agent-actions/proposals',
+      '/api/his/v1/agent-actions/proposals/:proposalId/actions/reject',
+      '/api/his/v1/agent-actions/proposals/actions/approve',
       '/api/his/v1/command-receipts',
       '/api/his/v1/inbound/dead-letters',
       '/api/his/v1/inbound/dead-letters/:deadLetterId/actions/discard',

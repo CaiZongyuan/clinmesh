@@ -4449,7 +4449,7 @@ export function isHumanOnlyNoAgentGrantOperation(operationId: string): boolean {
  * 判断某目录操作是否属于可由智能体经 `agent-action.propose` 提出的第 ② 档写操作。
  * 规则：
  * - 必须是 `mode: 'command'` 且 `risk: 'write'`；
- * - 排除 W0 例外 `encounter.clinical-document.sign.cancel`（本即可直调）；
+ * - 排除 `clinicalDocumentOperationIds.cancelSign`（本即可直调）；
  * - 排除 `clinical-changeset.*`、`agent-action.*`、`agent-write-approval.*` 本身；
  * - 排除人类/系统专属且禁止任何智能体代理的黑名单操作。
  */

@@ -2,11 +2,25 @@ import type {
   ArtifactRemoteConfig,
   ClinMeshAssetManifest,
 } from '@clinmesh/contracts/data-foundation'
+import { ASSEMBLY_PRESET_DEFINITIONS } from '@clinmesh/contracts/runtime-assembly'
 import type {
   AssemblyModuleStatus,
   AssemblyProfileView,
   ClinMeshModuleId,
 } from './schemas.ts'
+
+const DEFAULT_ENABLED_MODULE_SET = new Set<ClinMeshModuleId>(
+  ASSEMBLY_PRESET_DEFINITIONS['full-hospital'].defaultEnabledModules,
+)
+
+/**
+ * 判断模块是否为默认必选业务域模块（不含默认关闭、按需启用的可选域模块如 `clinical-proposal`）。
+ */
+export function isRequiredDomainModule(
+  module: Pick<AssemblyModuleStatus, 'id' | 'tier'>,
+): boolean {
+  return module.tier === 'domain' && DEFAULT_ENABLED_MODULE_SET.has(module.id)
+}
 
 export interface ClientToggleOffValidation {
   readonly canDisable: boolean
@@ -34,9 +48,12 @@ export interface AssemblySelectionViolation {
  * not yet wired into `ModuleHost` are locked OFF; only implemented `optional` modules can toggle.
  */
 export function isModuleToggleLocked(
-  module: Pick<AssemblyModuleStatus, 'tier' | 'implementedInModuleHost' | 'installed'>,
+  module: Pick<AssemblyModuleStatus, 'id' | 'tier' | 'implementedInModuleHost' | 'installed'>,
 ): boolean {
-  return module.tier !== 'optional' || !module.implementedInModuleHost || module.installed === false
+  if (module.tier === 'core' || isRequiredDomainModule(module)) {
+    return true
+  }
+  return !module.implementedInModuleHost || module.installed === false
 }
 
 export interface RemotePushGuardResult {
@@ -208,7 +225,7 @@ export function validateAssemblySelection(
       violations.push({ moduleId: mod.id, kind: 'core-disabled' })
       continue
     }
-    if (mod.tier === 'domain' && !enabledSet.has(mod.id)) {
+    if (isRequiredDomainModule(mod) && !enabledSet.has(mod.id)) {
       violations.push({ moduleId: mod.id, kind: 'required-domain-disabled' })
       continue
     }

@@ -155,6 +155,7 @@ export const CLINICAL_PROPOSAL_ERROR_CODES = {
   CHANGESET_CLOSED: 'CHANGESET_CLOSED',
   CHANGESET_INVALID_FIELD_PATH: 'CHANGESET_INVALID_FIELD_PATH',
   CHANGESET_DRAFT_NOT_FOUND: 'CHANGESET_DRAFT_NOT_FOUND',
+  CHANGESET_GROUP_MISMATCH: 'CHANGESET_GROUP_MISMATCH',
 } as const
 
 export function isEnabledChangesetSubjectKind(
@@ -279,6 +280,7 @@ export const prescriptionGroupItemSchema = z.object({
   routeCode: medicationRouteSchema,
   quantity: z.number().int().positive(),
   courseDays: z.number().int().positive().max(90).optional(),
+  instructions: z.string().trim().min(1).max(500).optional(),
 }).strict()
 export type PrescriptionGroupItem = z.infer<typeof prescriptionGroupItemSchema>
 

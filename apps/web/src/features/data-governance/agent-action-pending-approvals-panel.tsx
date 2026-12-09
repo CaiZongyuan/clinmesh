@@ -153,23 +153,31 @@ export function AgentActionPendingApprovalsPanel({
     },
   })
 
+  const MAX_BATCH_APPROVE_COUNT = 50
   const mutationPending = approveMutation.isPending || rejectMutation.isPending
+  const maxSelectableBatchCount = Math.min(batchEligibleItems.length, MAX_BATCH_APPROVE_COUNT)
+  const batchCapReached = validSelectedIds.length >= MAX_BATCH_APPROVE_COUNT
 
   const toggleSelection = (proposalId: string, checked: boolean) => {
     setSelectedBatchIds((current) => {
       if (checked) {
-        return current.includes(proposalId) ? current : [...current, proposalId]
+        if (current.includes(proposalId) || current.length >= MAX_BATCH_APPROVE_COUNT) {
+          return current
+        }
+        return [...current, proposalId]
       }
       return current.filter(id => id !== proposalId)
     })
   }
 
-  const allBatchSelected = batchEligibleItems.length > 0
-    && validSelectedIds.length === batchEligibleItems.length
+  const allBatchSelected = maxSelectableBatchCount > 0
+    && validSelectedIds.length === maxSelectableBatchCount
 
   const toggleAllBatch = (checked: boolean) => {
     if (checked) {
-      setSelectedBatchIds(batchEligibleItems.map(item => item.proposalId))
+      setSelectedBatchIds(
+        batchEligibleItems.slice(0, MAX_BATCH_APPROVE_COUNT).map(item => item.proposalId),
+      )
     } else {
       setSelectedBatchIds([])
     }
@@ -287,9 +295,13 @@ export function AgentActionPendingApprovalsPanel({
                 onCheckedChange={checked => toggleAllBatch(checked)}
               />
               <span>
-                {zh
-                  ? `全选可批量确认项（共 ${batchEligibleItems.length} 条支持批量批准）`
-                  : `Select all batch-approvable items (${batchEligibleItems.length})`}
+                {batchEligibleItems.length > MAX_BATCH_APPROVE_COUNT
+                  ? (zh
+                      ? `全选前 ${MAX_BATCH_APPROVE_COUNT} 条可批量确认项（单次批量批准上限 ${MAX_BATCH_APPROVE_COUNT} 条，共 ${batchEligibleItems.length} 条）`
+                      : `Select first ${MAX_BATCH_APPROVE_COUNT} batch-approvable items (max ${MAX_BATCH_APPROVE_COUNT} per batch, ${batchEligibleItems.length} total)`)
+                  : (zh
+                      ? `全选可批量确认项（共 ${batchEligibleItems.length} 条支持批量批准）`
+                      : `Select all batch-approvable items (${batchEligibleItems.length})`)}
               </span>
             </div>
           ) : null}
@@ -321,7 +333,7 @@ export function AgentActionPendingApprovalsPanel({
                               : `Select proposal ${proposal.operationId}`}
                             checked={isChecked}
                             data-testid={`proposal-select-${proposal.proposalId}`}
-                            disabled={!isBatchable || mutationPending}
+                            disabled={!isBatchable || mutationPending || (!isChecked && batchCapReached)}
                             onCheckedChange={checked => toggleSelection(proposal.proposalId, checked)}
                           />
                         </div>

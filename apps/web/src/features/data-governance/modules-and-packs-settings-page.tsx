@@ -88,6 +88,7 @@ import {
   evaluateModuleToggleOff,
   evaluateModuleToggleOn,
   isModuleToggleLocked,
+  isRequiredDomainModule,
   resolveAssemblyModules,
   validateAssemblySelection,
   type ClientToggleOffValidation,
@@ -1435,7 +1436,7 @@ export function ModulesAndPacksSettingsPage({
                       {tierModules.map(mod => {
                         const checked = effectiveDraftSet.has(mod.id)
                         const isCore = mod.tier === 'core'
-                        const isRequiredDomain = mod.tier === 'domain'
+                        const isRequiredDomain = isRequiredDomainModule(mod)
                         const isLocked = isModuleToggleLocked(mod)
                         const isBlockedByWritePolicy = mod.id === 'collaboration-canvas'
                           && !checked

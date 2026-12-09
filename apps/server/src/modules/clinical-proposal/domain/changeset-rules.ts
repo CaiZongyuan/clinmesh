@@ -631,6 +631,7 @@ export function legacyPrescriptionToGroupPayload(
       routeCode: item.routeCode,
       quantity: item.quantity,
       ...(item.courseDays === undefined ? {} : { courseDays: item.courseDays }),
+      ...(item.instructions === undefined ? {} : { instructions: item.instructions }),
     })),
   }
 }

@@ -1341,6 +1341,20 @@ export class ClinicalProposalService implements ClinicalProposalPort {
       if (input.groupIdHint !== undefined) {
         const existing = this.#repository.findGroupById(context, input.changesetId, input.groupIdHint)
         if (existing !== undefined) {
+          if (existing.group_kind !== input.groupKind || existing.order_action !== input.orderAction) {
+            throw new ClinicalProposalError(
+              'CHANGESET_GROUP_MISMATCH',
+              '指定的组编号与当前组类型或医嘱动作不一致',
+              409,
+              {
+                groupId: existing.group_id,
+                storedGroupKind: existing.group_kind,
+                requestedGroupKind: input.groupKind,
+                storedOrderAction: existing.order_action,
+                requestedOrderAction: input.orderAction,
+              },
+            )
+          }
           this.#assertGroupEditableForSlot(existing)
           return existing
         }
@@ -1416,6 +1430,20 @@ export class ClinicalProposalService implements ClinicalProposalPort {
       if (input.groupIdHint !== undefined) {
         const existing = this.#repository.findGroupById(context, input.changesetId, input.groupIdHint)
         if (existing !== undefined) {
+          if (existing.group_kind !== input.groupKind || existing.order_action !== input.orderAction) {
+            throw new ClinicalProposalError(
+              'CHANGESET_GROUP_MISMATCH',
+              '指定的组编号与当前组类型或医嘱动作不一致',
+              409,
+              {
+                groupId: existing.group_id,
+                storedGroupKind: existing.group_kind,
+                requestedGroupKind: input.groupKind,
+                storedOrderAction: existing.order_action,
+                requestedOrderAction: input.orderAction,
+              },
+            )
+          }
           this.#assertGroupEditableForSlot(existing)
           return { group: existing, importedLegacy: false }
         }

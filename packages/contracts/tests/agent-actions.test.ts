@@ -18,6 +18,7 @@ import {
   isTier2ProposableOperation,
   listTier2ProposableOperations,
 } from '@clinmesh/contracts/his-operations'
+import { clinicalDocumentOperationIds } from '../src/his-operations-runtime.ts'
 import {
   agentWriteApprovalConfigSchema,
   agentWriteApprovalModeSchema,
@@ -113,7 +114,7 @@ describe('Tier-2 agent action proposals & approval settings contracts', () => {
     expect(ids.has('laboratory-request.retry-generation')).toBe(true)
 
     for (const forbidden of [
-      'encounter.clinical-document.sign.cancel',
+      clinicalDocumentOperationIds.cancelSign,
       'agent-action.propose',
       'agent-action.list',
       'agent-action.approve',
