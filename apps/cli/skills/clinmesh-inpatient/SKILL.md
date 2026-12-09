@@ -941,11 +941,12 @@ clinmesh command receipt get --operation-id inpatient.drg.review.handoff --idemp
 
 ## 住院待签批变更与智能体草稿提案（`clinical-changeset.*`）
 
-当部署启用 `clinical-proposal` 模块时，住院医生与委托智能体可通过主归属 `clinmesh-doctor` 的 5 个 `clinical-changeset.*` 操作围绕 `inpatient-order`（按 `orderAction` 区分 `issue` / `request-stop` / `investigation-issue`，每条医嘱独立成组）与 `inpatient-discharge` 维护住院待签批变更（仍遵守病区单元池访问裁决、修订号并发控制 `CHANGESET_REV_CONFLICT`、过期草稿确认 `CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED` 与体格检查边界 `PHYSICAL_EXAM_SOURCE_NOT_ALLOWED`）。住院耗材预计与 PCI 选型的 2 个既有草稿操作不在旧草稿所有权守卫范围内，保持原有契约不受影响。
+当部署启用 `clinical-proposal` 模块时，住院医生与委托智能体可通过主归属 `clinmesh-doctor` 的 7 个 `clinical-changeset.*` 操作围绕 `inpatient-order`（按 `orderAction` 区分 `issue` / `request-stop` / `investigation-issue`，每条医嘱独立成组）与 `inpatient-discharge` 维护住院待签批变更（仍遵守病区单元池访问裁决、修订号并发控制 `CHANGESET_REV_CONFLICT`、过期草稿确认 `CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED`、体格检查边界 `PHYSICAL_EXAM_SOURCE_NOT_ALLOWED` 与预演／签批一致性约束 `CHANGESET_PREVIEW_STALE`、`CHANGESET_EXECUTING`、`CHANGESET_FENCING_LOST`）。住院耗材预计与 PCI 选型的 2 个既有草稿操作不在旧草稿所有权守卫范围内，保持原有契约不受影响。
 
 - 读取住院变更：`clinmesh clinical-changeset read --subject-kind inpatient --subject-id <admission-id>`（`clinical-changeset.read`）。
 - 住院智能体提案：`clinmesh clinical-changeset propose --input @inpatient-changeset-propose.json --idempotency-key <key>`（`clinical-changeset.propose`，仅 `agent`）。
 - 住院医生编辑、采纳与丢弃：`clinmesh clinical-changeset edit --input @inpatient-changeset-edit.json --idempotency-key <key>`、`clinmesh clinical-changeset adopt --input @inpatient-changeset-adopt.json --idempotency-key <key>`、`clinmesh clinical-changeset dismiss --input @inpatient-changeset-dismiss.json --idempotency-key <key>`（仅 `human`，支持 `inpatient-order` 与 `inpatient-discharge`）。
+- 住院医生签批前预演与签批：`clinmesh clinical-changeset sign preview --input @inpatient-changeset-sign-preview.json`（`clinical-changeset.sign.preview`，`preview · read`，仅 `human`）、`clinmesh clinical-changeset sign commit --input @inpatient-changeset-sign.json --idempotency-key <key> --yes`（`clinical-changeset.sign`，`command · high-risk-write`，仅 `human`）。
 
 ## 第 ② 档住院操作提议与审批（`agent-action.*`）
 

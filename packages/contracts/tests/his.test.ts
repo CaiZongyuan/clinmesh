@@ -247,6 +247,36 @@ describe('HIS contracts', () => {
     expect(encounterCompletionPreviewSchema.safeParse(preview).success).toBe(true)
     expect(encounterCompletionPreviewSchema.safeParse({
       ...preview,
+      items: [
+        ...preview.items,
+        {
+          code: 'no-unsigned-adopted-changeset',
+          status: 'incomplete',
+          statusText: '存在已采纳但未签批的变更内容',
+          target: 'clinical-document',
+        },
+      ],
+    }).success).toBe(true)
+    expect(encounterCompletionPreviewSchema.safeParse({
+      ...preview,
+      items: [
+        ...preview.items,
+        {
+          code: 'no-unsigned-adopted-changeset',
+          status: 'incomplete',
+          statusText: '存在已采纳但未签批的变更内容',
+          target: 'clinical-document',
+        },
+        {
+          code: 'no-unsigned-adopted-changeset',
+          status: 'complete',
+          statusText: '无已采纳未签批变更内容',
+          target: 'clinical-document',
+        },
+      ],
+    }).success).toBe(false)
+    expect(encounterCompletionPreviewSchema.safeParse({
+      ...preview,
       items: preview.items.slice(0, -1),
     }).success).toBe(false)
     expect(encounterCompletionPreviewSchema.safeParse({

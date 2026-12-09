@@ -1,0 +1,179 @@
+import type {
+  ChangesetSignGroupError,
+  ChangesetSignPreviewIssue,
+} from '@clinmesh/contracts/clinical-proposal'
+import type { ClinicalQualityCheck } from '@clinmesh/contracts/clinical-quality'
+import {
+  CommandNotPreviewableError,
+  ExpectedVersionConflictError,
+} from '../../../kernel/index.ts'
+import { ClinicalQualityError } from '../../cds/ports.ts'
+import { ClinicalProposalError } from '../domain/errors.ts'
+
+interface CodedErrorLike {
+  readonly clinicalQuality?: ClinicalQualityCheck | undefined
+  readonly code: string
+  readonly message: string
+  readonly reason?: string | undefined
+  readonly status?: number | undefined
+}
+
+export function isCodedDomainError(error: unknown): error is CodedErrorLike {
+  if (!(error instanceof Error)) return false
+  const candidate = error as Partial<CodedErrorLike>
+  return typeof candidate.code === 'string' && candidate.code.length > 0
+}
+
+const HARD_SAFETY_REASON_CODES = new Set([
+  'PRESCRIPTION_ALLERGY_CONFLICT',
+  'PRESCRIPTION_COMBINATION_CONFLICT',
+  'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED',
+  'PRESCRIPTION_DOSE_NOT_ALLOWED',
+  'PRESCRIPTION_MIXED_CATALOG_SOURCES',
+  'PRESCRIPTION_ROUTE_NOT_ALLOWED',
+])
+
+const HARD_SAFETY_ERROR_CODES = new Set([
+  'CLINICAL_QUALITY_RED_LINE',
+  'PRESCRIPTION_ALLERGY_CONFLICT',
+  'LABORATORY_ADULT_REFERENCE_NOT_APPLICABLE',
+])
+
+/**
+ * 判断异常是否属于不可通过临床理由（`clinicalOverride`）放行的药事／生理安全硬性拦截。
+ */
+export function isHardSafetyBlockError(error: unknown): boolean {
+  if (error instanceof ClinicalQualityError) {
+    return error.code === 'CLINICAL_QUALITY_RED_LINE'
+  }
+  if (!isCodedDomainError(error)) return false
+  if (HARD_SAFETY_ERROR_CODES.has(error.code)) return true
+  if (error.reason !== undefined && HARD_SAFETY_REASON_CODES.has(error.reason)) return true
+  if (
+    error.code === 'WORKFLOW_CONFLICT'
+    && error.message.toLowerCase().includes('contraindicated')
+  ) {
+    return true
+  }
+  return false
+}
+
+export function classifyPreviewExecutionError(error: unknown): {
+  readonly rethrow?: boolean | undefined
+  readonly issues: ChangesetSignPreviewIssue[]
+} {
+  // 不可预演操作、版本并发冲突与身份权限错误不在预演结果中静默吞掉
+  if (
+    error instanceof CommandNotPreviewableError
+    || error instanceof ExpectedVersionConflictError
+  ) {
+    return { rethrow: true, issues: [] }
+  }
+  if (
+    error instanceof ClinicalProposalError
+    && (error.status === 403 || error.status === 422)
+  ) {
+    return { rethrow: true, issues: [] }
+  }
+  if (isCodedDomainError(error) && error.status === 403) {
+    return { rethrow: true, issues: [] }
+  }
+
+  if (error instanceof ClinicalQualityError) {
+    const check = error.check
+    if (error.code === 'CLINICAL_QUALITY_RED_LINE') {
+      const issues: ChangesetSignPreviewIssue[] = check.redLines.length > 0
+        ? check.redLines.map(item => ({
+            severity: 'hard-block',
+            code: item.code,
+            message: item.message,
+            overridable: false,
+            source: 'cds',
+          }))
+        : [{
+            severity: 'hard-block',
+            code: error.code,
+            message: error.message,
+            overridable: false,
+            source: 'cds',
+          }]
+      return { issues }
+    }
+    const issues: ChangesetSignPreviewIssue[] = check.alerts.length > 0
+      ? check.alerts.map(item => ({
+          severity: 'warning',
+          code: item.code,
+          message: item.message,
+          overridable: true,
+          source: 'cds',
+        }))
+      : [{
+          severity: 'warning',
+          code: error.code,
+          message: error.message,
+          overridable: true,
+          source: 'cds',
+        }]
+    return { issues }
+  }
+
+  if (isCodedDomainError(error)) {
+    const code = error.reason ?? error.code
+    return {
+      issues: [{
+        severity: 'hard-block',
+        code,
+        message: error.message,
+        overridable: false,
+        source: error.clinicalQuality !== undefined ? 'cds' : 'executor',
+      }],
+    }
+  }
+
+  return {
+    issues: [{
+      severity: 'hard-block',
+      code: 'CHANGESET_PREVIEW_EXECUTION_FAILED',
+      message: error instanceof Error ? error.message : '签批预演执行失败',
+      overridable: false,
+      source: 'executor',
+    }],
+  }
+}
+
+export function summarizeSignGroupError(error: unknown): ChangesetSignGroupError {
+  if (error instanceof ClinicalProposalError) {
+    return {
+      code: error.code,
+      message: error.message,
+      httpStatus: error.status,
+    }
+  }
+  if (error instanceof ExpectedVersionConflictError) {
+    return {
+      code: error.code,
+      message: error.message,
+      httpStatus: 409,
+    }
+  }
+  if (error instanceof ClinicalQualityError) {
+    return {
+      code: error.code,
+      message: error.message,
+      httpStatus: error.status,
+    }
+  }
+  if (isCodedDomainError(error)) {
+    return {
+      code: error.code,
+      message: error.message,
+      ...(error.reason === undefined ? {} : { reason: error.reason }),
+      ...(typeof error.status === 'number' ? { httpStatus: error.status } : {}),
+    }
+  }
+  return {
+    code: 'CHANGESET_GROUP_EXECUTION_FAILED',
+    message: error instanceof Error ? error.message : '签批组执行失败',
+    httpStatus: 409,
+  }
+}

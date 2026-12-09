@@ -10,7 +10,7 @@ import type {
   ScenarioGenerationRequest,
   SyntheticPatientProfile,
 } from '@clinmesh/contracts/scenario'
-import { encounterCompletionItemCodeSchema } from '@clinmesh/contracts/his'
+import { coreEncounterCompletionItemCodeSchema } from '@clinmesh/contracts/his'
 import {
   CAPABILITY_PORT_KEYS,
   DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH,
@@ -290,11 +290,11 @@ export function commandResponse<Data>(data: Data) {
   }
 }
 
-/** 合法完诊预览：schema 要求恰好七项；completeCodes 命中的项记为已完成。 */
+/** 合法完诊预览：包含基础七项；completeCodes 命中的项记为已完成。 */
 export function completionPreview(encounterId: string, completeCodes: string[] = []) {
   return {
     canComplete: false, encounterId, encounterVersion: '1',
-    items: encounterCompletionItemCodeSchema.options.map(code => ({
+    items: coreEncounterCompletionItemCodeSchema.options.map(code => ({
       code,
       status: completeCodes.includes(code) ? 'complete' as const : 'incomplete' as const,
       statusText: completeCodes.includes(code) ? '已完成' : '待完成',

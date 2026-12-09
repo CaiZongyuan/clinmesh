@@ -183,12 +183,12 @@ rules:
       - EV-DOC-SIGN-CLINICAL-DOC
 
   - id: RULE-COMPLETION-SEVEN-GATES
-    name: 门诊七项完诊门禁（含用药结论端口与报告闭环扩展点）
-    alias: 七项完诊门禁规则
+    name: 门诊完诊门禁（七项基础条件与待签批变更扩展点）
+    alias: 完诊门禁规则
     ruleType: VALIDATION
     scope: CROSS_OBJECT
-    version: "3.0"
-    description: encounter.complete 在 BEGIN IMMEDIATE 事务内重算七项稳定完诊条件；其中用药结论条件经 OUTPATIENT_MEDICATION_CONCLUSION_PORT 判定（内置提供方覆盖本院处方或无需用药，关闭药房模块时默认不阻断，预留外部签批指令扩展点），报告条件经 OUTPATIENT_REPORT_CLOSURE_PORT 判定（内置提供方覆盖报告已出且已阅，预留在途检查结果闭环任务扩展点），并同步校验临床质控。
+    version: "3.1"
+    description: encounter.complete 在 BEGIN IMMEDIATE 事务内重算门诊完诊条件（含七项基础条件及 clinical-proposal 注入的 no-unsigned-adopted-changeset 已采纳未签批变更门禁）；完诊通过时同事务自动丢弃未采纳智能体草稿并关闭变更（encounter-completed）。
     referencedObjects:
       - AGG-ENCOUNTER
       - AGG-CLINICAL-DOCUMENT
@@ -196,8 +196,8 @@ rules:
       - AGG-INVESTIGATION-REQUEST
       - AGG-DIAGNOSTIC-REPORT
       - AGG-PRESCRIPTION
-    expression: primaryDiagnosisConfirmed && clinicalDocumentSigned && requiredReportsAcknowledged && medicationConclusionRecorded && noPendingDrafts && dispositionComplete && followUpComplete
-    violationMessage: 存在未满足的门诊七项完诊门禁条件（ENCOUNTER_COMPLETION_BLOCKED）或未处理临床质控警示（CLINICAL_QUALITY_ALERT）。
+    expression: primaryDiagnosisConfirmed && clinicalDocumentSigned && requiredReportsAcknowledged && medicationConclusionRecorded && noPendingDrafts && dispositionComplete && followUpComplete && noUnsignedAdoptedChangeset
+    violationMessage: 存在未满足的门诊完诊门禁条件（ENCOUNTER_COMPLETION_BLOCKED，含已采纳未签批变更 no-unsigned-adopted-changeset）或未处理临床质控警示（CLINICAL_QUALITY_ALERT）。
     reusedBy:
       - BEH-ENCOUNTER-COMPLETE
     triggeredByEvents: []

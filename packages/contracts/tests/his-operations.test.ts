@@ -880,7 +880,7 @@ describe('HIS operation catalog', () => {
     expect(counts).toEqual({
       'clinmesh-administrator': 35,
       'clinmesh-billing': 18,
-      'clinmesh-doctor': 92,
+      'clinmesh-doctor': 94,
       'clinmesh-fhir': 5,
       'clinmesh-inpatient': 128,
       'clinmesh-pharmacy': 3,
@@ -963,7 +963,7 @@ describe('HIS operation catalog', () => {
         expect(operation.identities, operation.id).toEqual(['human', 'system'])
       } else if (operation.id === 'clinical-changeset.propose' || operation.id === 'agent-action.propose') {
         expect(operation.identities, operation.id).toEqual(['agent'])
-      } else if (operation.id === 'agent-write-approval.read') {
+      } else if (operation.id === 'agent-write-approval.read' || operation.id === 'clinical-changeset.sign.preview') {
         expect(operation.identities, operation.id).toEqual(['human'])
       } else if (operation.mode === 'query' || operation.mode === 'preview' || operation.mode === 'propose') {
         expect(operation.identities, operation.id).toEqual(['agent', 'human'])
@@ -997,7 +997,12 @@ describe('HIS operation catalog', () => {
         ))
         .map(operation => operation.id)
         .sort(),
-    ).toEqual(['admin.model-usage.feature-quotas.read', 'agent-write-approval.read'])
+    ).toEqual([
+      'admin.model-usage.feature-quotas.read',
+      'agent-write-approval.read',
+      'clinical-changeset.sign.preview',
+    ])
+    expect(getHisOperation('clinical-changeset.sign.preview').identities).toEqual(['human'])
 
     const expectedSandboxOnlyIds = [
       'admin.authored-case-pack.prepare',

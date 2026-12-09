@@ -94,6 +94,7 @@ function outpatientErrorResponse(
         error.conflict,
         error.reason,
         error.clinicalQuality,
+        error.details,
       ),
       error.status,
     )

@@ -1,5 +1,10 @@
 // @vitest-environment jsdom
-import { encounterCompletionPreviewSchema, type EncounterCompletionItem, type EncounterCompletionPreview } from '@clinmesh/contracts/his'
+import {
+  coreEncounterCompletionItemCodeSchema,
+  encounterCompletionPreviewSchema,
+  type EncounterCompletionItem,
+  type EncounterCompletionPreview,
+} from '@clinmesh/contracts/his'
 import { cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -10,7 +15,9 @@ afterEach(cleanup)
 
 const messages = getWorkspaceMessages('zh-CN')
 
-const checklistExpectations: Record<EncounterCompletionItem['code'], [EncounterCompletionItem['status'], EncounterCompletionItem['target'], string]> = {
+type CoreCompletionCode = (typeof coreEncounterCompletionItemCodeSchema.options)[number]
+
+const checklistExpectations: Record<CoreCompletionCode, [EncounterCompletionItem['status'], EncounterCompletionItem['target'], string]> = {
   'primary-diagnosis-confirmed': ['incomplete', 'diagnosis', '尚未确认主诊断'],
   'clinical-document-signed': ['incomplete', 'clinical-document', '尚未签署病历'],
   'required-reports-acknowledged': ['complete', 'laboratory', '已查阅必需报告'],

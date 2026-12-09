@@ -1,3 +1,4 @@
+import { clinicalNoteGroupPayloadSchema } from '@clinmesh/contracts/clinical-proposal'
 import type { ClinicalOverrideInput } from '@clinmesh/contracts/clinical-quality'
 import { fhirResourceSchema, type FhirResource } from '@clinmesh/contracts/fhir'
 import {
@@ -13,6 +14,7 @@ import {
   clinicalSignResponseSchema,
   confirmClinicalVisitKindRequestSchema,
   confirmClinicalVisitKindResponseSchema,
+  coreEncounterCompletionItemCodeSchema,
   encounterCompletionResponseSchema,
   firstVisitDraftResponseSchema,
   revisitDraftResponseSchema,
@@ -57,6 +59,10 @@ import {
   xhtmlText,
 } from '../domain/outpatient-rules.ts'
 import { WorkflowError } from '../domain/workflow-error.ts'
+import type {
+  OutpatientChangesetExecutionResult,
+  OutpatientChangesetSignBaseline,
+} from '../ports.ts'
 import type { OutpatientCaseSourceService } from './outpatient-case-source-service.ts'
 import type { OutpatientWorkflowContext } from './outpatient-workflow-context.ts'
 
@@ -174,7 +180,7 @@ export class OutpatientClinicalDocumentService {
     const hasPendingDiagnosisDraft = diagnosisState?.draft_json !== null
       && diagnosisState?.draft_json !== undefined
       && storedDiagnosisDraftContentSchema.parse(JSON.parse(diagnosisState.draft_json)).entries.length > 0
-    return evaluateEncounterCompletionGate({
+    const basePolicy = evaluateEncounterCompletionGate({
       encounterId,
       encounterStatus: encounter.status,
       encounterVersion: encounter.meta.versionId,
@@ -188,6 +194,18 @@ export class OutpatientClinicalDocumentService {
       hasPendingDiagnosisDraft,
       hasPendingMedicationDraft: medicationConclusion.hasPendingDraft,
     })
+    const extraItems = this.#context.encounterCompletionExtension?.evaluateCompletionConditions(
+      context,
+      outpatientCase.case_id,
+    ) ?? []
+    if (extraItems.length === 0) return basePolicy
+    const allItems = [...basePolicy.items, ...extraItems]
+    return {
+      ...basePolicy,
+      canComplete: encounter.status === 'in-progress'
+        && allItems.every(item => item.status === 'complete'),
+      items: allItems,
+    }
   }
 
   encounterCompletionPreview(context: ActorContext, encounterId: string): EncounterCompletionPreview {
@@ -234,14 +252,22 @@ export class OutpatientClinicalDocumentService {
       this.#context.assertExpectedVersions(input.expectedVersions, [expectedReference])
       const policy = this.encounterCompletionPolicy(input.context, input.encounterId)
       if (!policy.canComplete) {
-        const missing = policy.items
-          .filter(item => item.status === 'incomplete')
-          .map(item => item.statusText)
+        const incompleteItems = policy.items.filter(item => item.status === 'incomplete')
+        const missing = incompleteItems.map(item => item.statusText)
+        const coreCodes = new Set<string>(coreEncounterCompletionItemCodeSchema.options)
+        const hasExtensionBlock = incompleteItems.some(item => !coreCodes.has(item.code))
+        const incompleteCodes = incompleteItems.map(item => item.code)
         throw new WorkflowError(
           'ENCOUNTER_COMPLETION_BLOCKED',
           missing.length === 0
             ? '该就诊当前不可完诊'
-            : `完诊条件未满足：${missing.join('；')}`,
+            : hasExtensionBlock
+              ? `完诊条件未满足：${missing.join('；')}（${incompleteCodes.join(', ')}）`
+              : `完诊条件未满足：${missing.join('；')}`,
+          undefined,
+          undefined,
+          undefined,
+          hasExtensionBlock ? { blockedConditions: incompleteCodes } : undefined,
         )
       }
       const outpatientCase = this.#context.caseByEncounter(input.context, input.encounterId)
@@ -279,6 +305,11 @@ export class OutpatientClinicalDocumentService {
         subjectKind: 'outpatient',
         subjectId: outpatientCase.case_id,
         expiredAt: completedAt,
+      })
+      this.#context.encounterCompletionExtension?.onEncounterCompleted(input.context, {
+        caseId: outpatientCase.case_id,
+        encounterId: input.encounterId,
+        completedAt,
       })
       if (
         !this.#context.requiresLocalPayment
@@ -1069,6 +1100,7 @@ export class OutpatientClinicalDocumentService {
   reviseClinicalDocument(input: {
     compositionId: string
     context: ActorContext
+    draftingAgentActorIds?: readonly string[] | undefined
     expectedVersions: Record<string, string>
     idempotencyKey: string
     reason: string
@@ -1212,7 +1244,9 @@ export class OutpatientClinicalDocumentService {
         recorded: now,
         activity: { text: 'Clinical document revision' },
         reason: [{ concept: { text: input.reason } }],
-        agent: provenanceAgents(input.context, 'Clinical document reviser'),
+        agent: provenanceAgents(input.context, 'Clinical document reviser', {
+          draftingAgentActorIds: input.draftingAgentActorIds,
+        }),
         entity: [{
           role: 'revision',
           what: { reference: `Composition/${input.compositionId}` },
@@ -1633,6 +1667,7 @@ export class OutpatientClinicalDocumentService {
   signStructuredClinicalDocument(input: {
     commitToken: string
     context: ActorContext
+    draftingAgentActorIds?: readonly string[] | undefined
     encounterId: string
     expectedVersions: Record<string, string>
     idempotencyKey: string
@@ -1744,7 +1779,9 @@ export class OutpatientClinicalDocumentService {
         ],
         recorded: now,
         activity: { text: 'Structured Clinical Document signing' },
-        agent: provenanceAgents(input.context, 'Author and signer'),
+        agent: provenanceAgents(input.context, 'Author and signer', {
+          draftingAgentActorIds: input.draftingAgentActorIds,
+        }),
       })
       const documentId = uuidv7()
       this.#context.documents.insertSignedClinicalDocument(input.context, {
@@ -1773,6 +1810,159 @@ export class OutpatientClinicalDocumentService {
         })),
       }
     })
+  }
+
+  readOutpatientSignBaseline(
+    context: ActorContext,
+    caseId: string,
+  ): OutpatientChangesetSignBaseline {
+    const outpatientCase = this.#context.cases.findCaseById(context, caseId)
+    if (outpatientCase === undefined) {
+      throw new WorkflowError('WORKFLOW_CONFLICT', 'The outpatient case was not found')
+    }
+    const encounter = encounterCompletionResourceSchema.parse(
+      this.#context.fhir.read(context, 'Encounter', outpatientCase.encounter_id),
+    )
+    const signedDocuments = this.structuredClinicalDocuments(context, outpatientCase.case_id)
+    const latestSigned = signedDocuments.at(-1)
+    const confirmedDiagnosis = this.#context.confirmedDiagnoses(context, outpatientCase.case_id)
+    return {
+      caseId: outpatientCase.case_id,
+      encounterId: outpatientCase.encounter_id,
+      patientId: outpatientCase.patient_id,
+      encounterVersion: encounter.meta.versionId,
+      hasSignedClinicalNote: latestSigned !== undefined,
+      ...(latestSigned === undefined
+        ? {}
+        : {
+            latestSignedCompositionId: latestSigned.compositionId,
+            latestSignedCompositionVersion: latestSigned.compositionVersion,
+          }),
+      hasConfirmedPrimaryDiagnosis: confirmedDiagnosis?.entries.some(entry => entry.role === 'primary') === true,
+    }
+  }
+
+  executeChangesetClinicalNoteGroup(input: {
+    readonly context: ActorContext
+    readonly caseId: string
+    readonly payload: Record<string, unknown>
+    readonly expectedVersions: Readonly<Record<string, string>>
+    readonly idempotencyKey: string
+    readonly draftingAgentActorIds?: readonly string[] | undefined
+    readonly onBeforeStep?: ((step: 'draft' | 'preview' | 'sign' | 'revise') => void) | undefined
+  }): OutpatientChangesetExecutionResult {
+    const baseline = this.readOutpatientSignBaseline(input.context, input.caseId)
+    const parsedPayload = clinicalNoteGroupPayloadSchema.parse(input.payload)
+    const encounterRef = `Encounter/${baseline.encounterId}`
+    const encounterVersion = input.expectedVersions[encounterRef]
+    if (encounterVersion === undefined) {
+      throw new WorkflowError('WORKFLOW_CONFLICT', `Expected versions must include ${encounterRef}`)
+    }
+    const measurementsSummary = (parsedPayload.physicalExamMeasurements ?? [])
+      .map(item => `${item.label ?? item.code} ${item.value}${item.unit}`)
+      .join('，')
+    const physicalExaminationText = parsedPayload.physicalExamination?.trim().length
+      ? parsedPayload.physicalExamination
+      : measurementsSummary.length > 0
+        ? measurementsSummary
+        : undefined
+
+    const latestSigned = this.structuredClinicalDocuments(input.context, baseline.caseId).at(-1)
+    const baseContent = latestSigned?.content
+    const assembledRaw = {
+      ...(baseContent === undefined ? {} : baseContent),
+      ...(parsedPayload.chiefComplaint !== undefined ? { chiefComplaint: parsedPayload.chiefComplaint } : {}),
+      ...(parsedPayload.presentIllness !== undefined ? { historyOfPresentIllness: parsedPayload.presentIllness } : {}),
+      ...(parsedPayload.pastHistory !== undefined ? { priorMedicalHistory: parsedPayload.pastHistory } : {}),
+      ...(parsedPayload.allergyHistory !== undefined ? { allergyHistory: parsedPayload.allergyHistory } : {}),
+      ...(parsedPayload.familyHistory !== undefined ? { familyHistory: parsedPayload.familyHistory } : {}),
+      ...(parsedPayload.menstrualHistory !== undefined ? { menstrualHistory: parsedPayload.menstrualHistory } : {}),
+      ...(parsedPayload.obstetricHistory !== undefined ? { obstetricHistory: parsedPayload.obstetricHistory } : {}),
+      ...(physicalExaminationText !== undefined ? { physicalExamination: physicalExaminationText } : {}),
+      ...(parsedPayload.auxiliaryExamination !== undefined ? { auxiliaryExamination: parsedPayload.auxiliaryExamination } : {}),
+      ...(parsedPayload.assessment !== undefined ? { assessment: parsedPayload.assessment } : {}),
+      ...(parsedPayload.disposition !== undefined ? { disposition: parsedPayload.disposition } : {}),
+      ...(parsedPayload.followUp !== undefined ? { followUp: parsedPayload.followUp } : {}),
+    }
+    const validatedDoc = clinicalDocumentContentSchema.safeParse(assembledRaw)
+    if (!validatedDoc.success) {
+      const issueSummary = validatedDoc.error.issues
+        .map(issue => (issue.path.length > 0 ? `${issue.path.join('.')}: ${issue.message}` : issue.message))
+        .join('；')
+      throw new WorkflowError('WORKFLOW_CONFLICT', `病历内容未达到签署完整度要求：${issueSummary}`)
+    }
+    const document = validatedDoc.data
+
+    if (latestSigned !== undefined) {
+      const compositionRef = `Composition/${latestSigned.compositionId}`
+      const compositionVersion = input.expectedVersions[compositionRef] ?? latestSigned.compositionVersion
+      input.onBeforeStep?.('revise')
+      const revised = this.reviseClinicalDocument({
+        compositionId: latestSigned.compositionId,
+        context: input.context,
+        draftingAgentActorIds: input.draftingAgentActorIds,
+        expectedVersions: {
+          [compositionRef]: compositionVersion,
+          [encounterRef]: encounterVersion,
+        },
+        idempotencyKey: input.idempotencyKey,
+        reason: '待签批变更修订签署',
+        revision: { document },
+      })
+      return {
+        catalogOperationId: 'clinical-document.revise',
+        commandOperation: 'clinical-document.revise',
+        data: revised.data as Record<string, unknown>,
+        effects: revised.effects,
+        warnings: revised.warnings,
+        updatedVersions: {
+          [`Composition/${revised.data.compositionId}`]: revised.data.compositionVersion,
+        },
+      }
+    }
+
+    const currentDraftVersion = this.#context.documents.findStructuredDocumentDraft(
+      input.context,
+      baseline.caseId,
+    )?.version ?? 0
+    input.onBeforeStep?.('draft')
+    const draftResult = this.saveClinicalDocumentDraft({
+      bypassChangesetOwnershipGuard: true,
+      context: input.context,
+      document,
+      encounterId: baseline.encounterId,
+      expectedDraftVersion: currentDraftVersion,
+      expectedVersions: { [encounterRef]: encounterVersion },
+      idempotencyKey: `${input.idempotencyKey}:draft`,
+    })
+    input.onBeforeStep?.('preview')
+    const previewResult = this.previewStructuredClinicalDocumentSign({
+      context: input.context,
+      encounterId: baseline.encounterId,
+      expectedDraftVersion: draftResult.data.draftVersion,
+      expectedVersions: { [encounterRef]: encounterVersion },
+      idempotencyKey: `${input.idempotencyKey}:preview`,
+    })
+    input.onBeforeStep?.('sign')
+    const signResult = this.signStructuredClinicalDocument({
+      commitToken: previewResult.data.commitToken,
+      context: input.context,
+      draftingAgentActorIds: input.draftingAgentActorIds,
+      encounterId: baseline.encounterId,
+      expectedVersions: { [encounterRef]: encounterVersion },
+      idempotencyKey: input.idempotencyKey,
+      previewId: previewResult.data.previewId,
+    })
+    return {
+      catalogOperationId: 'encounter.clinical-document.sign',
+      commandOperation: 'clinical-document.sign',
+      data: signResult.data as Record<string, unknown>,
+      effects: [...draftResult.effects, ...previewResult.effects, ...signResult.effects],
+      warnings: [...draftResult.warnings, ...previewResult.warnings, ...signResult.warnings],
+      updatedVersions: {
+        [`Composition/${signResult.data.compositionId}`]: signResult.data.compositionVersion,
+      },
+    }
   }
 
   clinicalExpectedReferences(

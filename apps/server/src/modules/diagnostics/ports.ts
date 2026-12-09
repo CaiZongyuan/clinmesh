@@ -1261,3 +1261,51 @@ export const DIAGNOSTICS_ASSET_LIBRARIES_PORT = createPortToken<DiagnosticsAsset
     description: 'Shared ImagingAssetLibrary and PathologyAssetLibrary handles owned by diagnostics',
   },
 )
+
+export interface DiagnosticsPreparedBatchContext {
+  readonly imagingReadyExamCodes?: ReadonlySet<ImagingExamCode> | undefined
+  readonly pathologyOffering?: {
+    readonly readyExamCodes: ReadonlySet<PathologyExamCode>
+    readonly sourceProcedures: ReadonlyMap<PathologyExamCode, PathologySourceProcedure[]>
+  } | undefined
+}
+
+export interface DiagnosticsChangesetExecutionResult {
+  readonly catalogOperationId: string
+  readonly commandOperation: string
+  readonly data: Record<string, unknown>
+  readonly effects: readonly CommandEffect[]
+  readonly warnings: readonly string[]
+  readonly updatedVersions: Readonly<Record<string, string>>
+}
+
+export interface DiagnosticsChangesetExecutorPort {
+  prepareOutpatientInvestigationBatch(
+    context: ActorContext,
+    input: {
+      readonly caseId: string
+      readonly investigationKind: ClinicalRequestKind
+    },
+  ): Promise<DiagnosticsPreparedBatchContext>
+  executeOutpatientInvestigationBatch(input: {
+    readonly context: ActorContext
+    readonly caseId: string
+    readonly encounterId: string
+    readonly investigationKind: ClinicalRequestKind
+    readonly payload: Record<string, unknown>
+    readonly expectedVersions: Readonly<Record<string, string>>
+    readonly idempotencyKey: string
+    readonly prepared?: DiagnosticsPreparedBatchContext | undefined
+    readonly clinicalOverride?: ClinicalOverrideInput | undefined
+    readonly draftingAgentActorIds?: readonly string[] | undefined
+    readonly onBeforeItemIssue?: ((index: number, item: unknown) => void) | undefined
+  }): DiagnosticsChangesetExecutionResult
+}
+
+export const DIAGNOSTICS_CHANGESET_EXECUTOR_PORT = createPortToken<DiagnosticsChangesetExecutorPort>(
+  'diagnostics.changeset-executor',
+  {
+    owner: 'diagnostics',
+    description: 'Internal changeset group executor for outpatient investigation-batch groups',
+  },
+)

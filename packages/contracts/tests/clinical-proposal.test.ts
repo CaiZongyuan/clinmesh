@@ -20,7 +20,7 @@ describe('clinical-proposal contracts', () => {
     }
   })
 
-  it('registers all 5 clinical-changeset operations with strict identity, mode, role, and world metadata', () => {
+  it('registers all 7 clinical-changeset operations with strict identity, mode, role, and world metadata', () => {
     const read = getHisOperation('clinical-changeset.read')
     expect(read.ownerModule).toBe('clinical-proposal')
     expect(read.mode).toBe('query')
@@ -49,6 +49,26 @@ describe('clinical-proposal contracts', () => {
       expect(op.worlds).toEqual(['sandbox', 'live'])
       expect(op.requirements.idempotency).toBe('required')
     }
+
+    const signPreview = getHisOperation('clinical-changeset.sign.preview')
+    expect(signPreview.ownerModule).toBe('clinical-proposal')
+    expect(signPreview.mode).toBe('preview')
+    expect(signPreview.risk).toBe('read')
+    expect(signPreview.identities).toEqual(['human'])
+    expect(signPreview.roles).toEqual(['outpatient-doctor', 'inpatient-doctor'])
+    expect(signPreview.worlds).toEqual(['sandbox', 'live'])
+    expect(signPreview.requirements.idempotency).toBe('none')
+    expect(signPreview.cliPath).toEqual(['clinical-changeset', 'sign', 'preview'])
+
+    const sign = getHisOperation('clinical-changeset.sign')
+    expect(sign.ownerModule).toBe('clinical-proposal')
+    expect(sign.mode).toBe('command')
+    expect(sign.risk).toBe('high-risk-write')
+    expect(sign.identities).toEqual(['human'])
+    expect(sign.roles).toEqual(['outpatient-doctor', 'inpatient-doctor'])
+    expect(sign.worlds).toEqual(['sandbox', 'live'])
+    expect(sign.requirements.idempotency).toBe('required')
+    expect(sign.cliPath).toEqual(['clinical-changeset', 'sign', 'commit'])
   })
 
   it('parses canonical field paths and classifies physical exam finding vs objective measurement paths', () => {

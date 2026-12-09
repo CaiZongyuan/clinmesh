@@ -15,7 +15,9 @@ import type {
   RepositoryContext,
 } from '../../../kernel/index.ts'
 import type {
+  OutpatientChangesetExecutorPort,
   OutpatientConsultationDialoguePort,
+  OutpatientEncounterCompletionExtension,
   OutpatientLegacyDraftOwnershipGuard,
   OutpatientPort,
   OutpatientSubjectSummary,
@@ -94,6 +96,24 @@ export class OutpatientService implements OutpatientPort {
 
   setLegacyDraftOwnershipGuard(guard: OutpatientLegacyDraftOwnershipGuard | undefined): void {
     this.context.setLegacyDraftOwnershipGuard(guard)
+  }
+
+  setEncounterCompletionExtension(extension: OutpatientEncounterCompletionExtension | undefined): void {
+    this.context.setEncounterCompletionExtension(extension)
+  }
+
+  createChangesetExecutor(): OutpatientChangesetExecutorPort {
+    return {
+      readOutpatientSignBaseline: (context, caseId) => (
+        this.clinicalDocuments.readOutpatientSignBaseline(context, caseId)
+      ),
+      executeClinicalNoteGroup: (input) => (
+        this.clinicalDocuments.executeChangesetClinicalNoteGroup(input)
+      ),
+      executeDiagnosisSetGroup: (input) => (
+        this.diagnoses.executeChangesetDiagnosisSetGroup(input)
+      ),
+    }
   }
 
   resolveOutpatientSubjectSummary(

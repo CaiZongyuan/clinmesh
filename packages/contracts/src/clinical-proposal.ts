@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { clinicalOverrideInputSchema } from './clinical-quality.ts'
 import { commandResponseSchema } from './his.ts'
 import { medicationRouteSchema } from './medication-safety.ts'
 
@@ -139,6 +140,23 @@ export const CHANGESET_GROUP_ROOT_PREFIX: Readonly<Record<EnabledChangesetGroupK
   'inpatient-discharge': 'inpatientDischarge',
 })
 
+export const CHANGESET_SAGA_DEFINITION_VERSION = 'changeset-sign-v1' as const
+export const CHANGESET_PREVIEW_BUDGET_MS = 80 as const
+export const CHANGESET_PREVIEW_DEGRADED_MESSAGE = '部分安全校验将在签批执行时进行' as const
+
+export function canonicalJsonStringify(value: unknown): string {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value)
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map(item => canonicalJsonStringify(item)).join(',')}]`
+  }
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, entryValue]) => entryValue !== undefined)
+    .toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+  return `{${entries.map(([key, entryValue]) => `${JSON.stringify(key)}:${canonicalJsonStringify(entryValue)}`).join(',')}}`
+}
+
 export const CLINICAL_PROPOSAL_ERROR_CODES = {
   CHANGESET_REV_CONFLICT: 'CHANGESET_REV_CONFLICT',
   CHANGESET_PREVIEW_STALE: 'CHANGESET_PREVIEW_STALE',
@@ -156,6 +174,7 @@ export const CLINICAL_PROPOSAL_ERROR_CODES = {
   CHANGESET_INVALID_FIELD_PATH: 'CHANGESET_INVALID_FIELD_PATH',
   CHANGESET_DRAFT_NOT_FOUND: 'CHANGESET_DRAFT_NOT_FOUND',
   CHANGESET_GROUP_MISMATCH: 'CHANGESET_GROUP_MISMATCH',
+  CHANGESET_NO_ADOPTED_CONTENT: 'CHANGESET_NO_ADOPTED_CONTENT',
 } as const
 
 export function isEnabledChangesetSubjectKind(
@@ -677,7 +696,52 @@ export const changesetAgentDraftEntrySchema = z.object({
 }).strict()
 export type ChangesetAgentDraftEntry = z.infer<typeof changesetAgentDraftEntrySchema>
 
-// ── Changeset & Group Read View DTOs ─────────────────────────────────────────
+// ── Sign Preview Snapshot & Changeset Read View DTOs ─────────────────────────
+
+export const changesetSignPreviewIssueSchema = z.object({
+  severity: z.enum(['hard-block', 'warning']),
+  code: z.string().min(1),
+  message: z.string().min(1),
+  fieldPath: z.string().min(1).optional(),
+  rowId: changesetRowIdSchema.optional(),
+  overridable: z.boolean(),
+  source: z.enum(['executor', 'cds', 'domain', 'schema']),
+}).strict()
+export type ChangesetSignPreviewIssue = z.infer<typeof changesetSignPreviewIssueSchema>
+
+export const changesetSignPreviewGroupResultSchema = z.object({
+  groupId: z.string().min(1),
+  groupKind: clinicalChangesetGroupKindSchema,
+  investigationKind: clinicalChangesetInvestigationKindSchema.nullable(),
+  orderAction: clinicalChangesetOrderActionSchema.nullable(),
+  stepNo: z.number().int().min(0).max(9),
+  executionBinding: clinicalChangesetExecutionBindingSchema,
+  catalogOperationId: z.string().min(1),
+  commandOperation: z.string().min(1),
+  payloadSha256: z.string().regex(/^[0-9a-f]{64}$/),
+  status: z.enum(['ready', 'warning', 'blocked', 'degraded']),
+  issues: z.array(changesetSignPreviewIssueSchema),
+  unadoptedAgentDraftCount: z.number().int().nonnegative(),
+}).strict()
+export type ChangesetSignPreviewGroupResult = z.infer<typeof changesetSignPreviewGroupResultSchema>
+
+export const clinicalChangesetSignPreviewResultSchema = z.object({
+  changesetId: z.string().min(1),
+  subjectKind: clinicalChangesetSubjectKindSchema,
+  subjectId: z.string().min(1),
+  rev: z.number().int().positive(),
+  selectedGroupIds: z.array(z.string().min(1)),
+  payloadDigest: z.string().regex(/^[0-9a-f]{64}$/),
+  expectedVersions: z.record(z.string(), z.string()),
+  canSign: z.boolean(),
+  degraded: z.boolean(),
+  degradedMessage: z.string().min(1).nullable(),
+  requiresSummaryConfirmation: z.boolean(),
+  unadoptedAgentDraftCount: z.number().int().nonnegative(),
+  checkedAt: z.iso.datetime({ offset: true }),
+  groups: z.array(changesetSignPreviewGroupResultSchema),
+}).strict()
+export type ClinicalChangesetSignPreviewResult = z.infer<typeof clinicalChangesetSignPreviewResultSchema>
 
 export const clinicalChangesetGroupViewSchema = z.object({
   groupId: z.string().min(1),
@@ -710,6 +774,7 @@ export const clinicalChangesetViewSchema = z.object({
   attentionReason: clinicalChangesetAttentionReasonSchema.nullable(),
   lastPreviewRev: z.number().int().positive().nullable(),
   lastPreviewAt: z.iso.datetime({ offset: true }).nullable(),
+  lastPreview: clinicalChangesetSignPreviewResultSchema.nullable().optional(),
   openedByActorId: z.string().min(1),
   closedReason: clinicalChangesetClosedReasonSchema.nullable(),
   createdAt: z.iso.datetime({ offset: true }),
@@ -942,3 +1007,88 @@ export const dismissClinicalChangesetResponseSchema = commandResponseSchema(
   dismissClinicalChangesetDataSchema,
 )
 export type DismissClinicalChangesetResponse = z.infer<typeof dismissClinicalChangesetResponseSchema>
+
+// ── Operation 6: clinical-changeset.sign.preview ─────────────────────────────
+
+const changesetExpectedVersionsSchema = z.record(
+  z.string().regex(/^[A-Za-z]+\/[A-Za-z0-9._-]{1,128}$/),
+  z.string().trim().min(1).max(64),
+)
+
+export const previewClinicalChangesetSignInputSchema = z.object({
+  subjectKind: clinicalChangesetSubjectKindSchema,
+  subjectId: z.string().trim().min(1).max(128),
+  expectedRev: z.number().int().positive(),
+  selectedGroupIds: z.array(z.string().trim().min(1).max(128)).min(1).max(32),
+  expectedVersions: changesetExpectedVersionsSchema.optional(),
+}).strict()
+export type PreviewClinicalChangesetSignInput = z.infer<typeof previewClinicalChangesetSignInputSchema>
+
+export const previewClinicalChangesetSignRequestSchema = z.object({
+  input: previewClinicalChangesetSignInputSchema,
+}).strict()
+
+export const previewClinicalChangesetSignResponseSchema = clinicalChangesetSignPreviewResultSchema
+export type PreviewClinicalChangesetSignResponse = z.infer<typeof previewClinicalChangesetSignResponseSchema>
+
+// ── Operation 7: clinical-changeset.sign ─────────────────────────────────────
+
+export const changesetGroupClinicalOverrideInputSchema = z.object({
+  groupId: z.string().trim().min(1).max(128),
+  override: clinicalOverrideInputSchema,
+}).strict()
+export type ChangesetGroupClinicalOverrideInput = z.infer<typeof changesetGroupClinicalOverrideInputSchema>
+
+export const signClinicalChangesetInputSchema = z.object({
+  subjectKind: clinicalChangesetSubjectKindSchema,
+  subjectId: z.string().trim().min(1).max(128),
+  expectedRev: z.number().int().positive(),
+  selectedGroupIds: z.array(z.string().trim().min(1).max(128)).min(1).max(32),
+  previewDigest: z.string().regex(/^[0-9a-f]{64}$/),
+  expectedVersions: changesetExpectedVersionsSchema.optional(),
+  clinicalOverride: clinicalOverrideInputSchema.optional(),
+  groupOverrides: z.array(changesetGroupClinicalOverrideInputSchema).max(32).optional(),
+}).strict()
+export type SignClinicalChangesetInput = z.infer<typeof signClinicalChangesetInputSchema>
+
+export const signClinicalChangesetRequestSchema = z.object({
+  input: signClinicalChangesetInputSchema,
+}).strict()
+
+export const changesetSignGroupErrorSchema = z.object({
+  code: z.string().min(1),
+  message: z.string().min(1),
+  reason: z.string().min(1).optional(),
+  httpStatus: z.number().int().optional(),
+}).strict()
+export type ChangesetSignGroupError = z.infer<typeof changesetSignGroupErrorSchema>
+
+export const changesetSignGroupOutcomeSchema = z.object({
+  groupId: z.string().min(1),
+  groupKind: clinicalChangesetGroupKindSchema,
+  investigationKind: clinicalChangesetInvestigationKindSchema.nullable(),
+  orderAction: clinicalChangesetOrderActionSchema.nullable(),
+  stepNo: z.number().int().min(0).max(9),
+  status: clinicalChangesetGroupStatusSchema,
+  executionBinding: clinicalChangesetExecutionBindingSchema.nullable(),
+  catalogOperationId: z.string().min(1).nullable(),
+  commandOperation: z.string().min(1).nullable(),
+  executionIdempotencyKey: z.string().min(1).nullable(),
+  frozenPayloadSha256: z.string().regex(/^[0-9a-f]{64}$/).nullable(),
+  receipt: z.record(z.string(), z.unknown()).nullable(),
+  error: changesetSignGroupErrorSchema.nullable(),
+}).strict()
+export type ChangesetSignGroupOutcome = z.infer<typeof changesetSignGroupOutcomeSchema>
+
+export const signClinicalChangesetDataSchema = z.object({
+  runId: z.string().min(1),
+  outcome: z.enum(['committed', 'partial-attention-required']),
+  changeset: clinicalChangesetViewSchema,
+  groups: z.array(changesetSignGroupOutcomeSchema),
+}).strict()
+export type SignClinicalChangesetData = z.infer<typeof signClinicalChangesetDataSchema>
+
+export const signClinicalChangesetResponseSchema = commandResponseSchema(
+  signClinicalChangesetDataSchema,
+)
+export type SignClinicalChangesetResponse = z.infer<typeof signClinicalChangesetResponseSchema>

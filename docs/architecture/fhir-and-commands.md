@@ -97,7 +97,7 @@ FHIR API 基路径固定为部署 origin 下的 `/fhir/R5`。`CapabilityStatemen
 - `Task` `focus`：接受 Encounter、ServiceRequest 或 MedicationRequest 引用。
 - `MedicationDispense` `prescription`：只接受 MedicationRequest 引用。
 - `MedicationAdministration` `request`：只接受 MedicationRequest 引用（`patient` 与 `encounter` 分别索引 `subject`、`encounter`；R5 `5.0.0` 字段名为 `occurenceDateTime`，`medication` 与 `performer.actor` 使用 `CodeableReference`，`partOf` 引用本次 `MedicationDispense`）。
-- `Provenance` `target`：接受 Bundle、Composition、Condition、DiagnosticReport、DocumentReference、Encounter、Observation、ServiceRequest、Specimen 或 Task 引用。
+- `Provenance` `target`：接受 Bundle、Composition、Condition、DiagnosticReport、DocumentReference、Encounter、MedicationRequest、Observation、ServiceRequest、Specimen 或 Task 引用。
 
 reference 参数只索引本地相对引用，写入时按注册表校验引用格式、目标资源类型及当前 Workspace/Epoch 存在性，任一失败整笔 Command 回滚。keyset cursor 绑定 Workspace、Epoch、resource type、规范化查询 hash、`lastUpdated`、resource ID tie-breaker 与五分钟有效期（弱一致分页语义，客户端按 `id + versionId` 去重，禁止跨上下文重放）。服务器固定采用严格搜索处理：未知参数、未知 modifier、不支持组合及未实现的 chain、`_include`、`_revinclude`、`_has`、`_sort`、`_summary`、`_elements`、FHIRPath filter 或 `Prefer: handling=lenient` 均返回 `400 OperationOutcome`；授权过滤下推 SQL，`Bundle.link` 返回完整同源 `self` 与 `next`。
 
