@@ -16,6 +16,28 @@ import type { ClinMeshDatabase } from '../../../kernel/index.ts'
 import { ModelUsageControlError } from '../ports.ts'
 
 const persistedCount = z.number().int().nonnegative().safe()
+const tableInfoColumnSchema = z.array(z.object({ name: z.string() }))
+const databasesWithFeatureQuotaSchema = new WeakSet<ClinMeshDatabase>()
+
+const legacyPolicyRowSchema = z.object({
+  scope_id: z.string(),
+  enabled: z.union([z.literal(0), z.literal(1)]),
+  request_limit: persistedCount.nullable(),
+  automatic_retries: z.union([z.literal(0), z.literal(1)]),
+  version: z.number().int().positive().safe(),
+  requests_started_at: z.iso.datetime().nullable(),
+  used: persistedCount,
+  reserved: persistedCount,
+})
+
+const legacyRejectionRowSchema = z.object({
+  code: z.string(),
+  scope: modelUsageControlScopeSchema,
+  rejected_at: z.string(),
+  dimension: modelUsageRejectionDimensionSchema.nullable(),
+  remaining: z.number().finite().nonnegative().nullable(),
+  required: z.number().finite().nonnegative().nullable(),
+})
 
 export const policyRowSchema = z.object({
   scope_id: z.string(),
@@ -98,7 +120,27 @@ export class ModelUsageControlRepository {
     return this.#database.driver.transaction(work)()
   }
 
+  #hasFeatureQuotaSchema(): boolean {
+    if (databasesWithFeatureQuotaSchema.has(this.#database)) return true
+    const columns = tableInfoColumnSchema.parse(
+      this.#database.driver.prepare('PRAGMA table_info(model_usage_control)').all(),
+    )
+    if (columns.some(column => column.name === 'scope_kind')) {
+      databasesWithFeatureQuotaSchema.add(this.#database)
+      return true
+    }
+    return false
+  }
+
   getLastRejection(workspaceId: string): RejectionRow | undefined {
+    if (!this.#hasFeatureQuotaSchema()) {
+      const legacy = legacyRejectionRowSchema.optional().parse(
+        this.#database.driver.prepare(
+          'SELECT code, scope, rejected_at, dimension, remaining, required FROM model_usage_control_rejection WHERE workspace_id = ?',
+        ).get(workspaceId),
+      )
+      return legacy === undefined ? undefined : { ...legacy, feature: null }
+    }
     return rejectionRowSchema.optional().parse(
       this.#database.driver.prepare(
         'SELECT code, scope, feature, rejected_at, dimension, remaining, required FROM model_usage_control_rejection WHERE workspace_id = ?',
@@ -238,6 +280,28 @@ export class ModelUsageControlRepository {
     remaining: number | null
     required: number | null
   }): void {
+    if (!this.#hasFeatureQuotaSchema()) {
+      this.#database.driver.prepare(`
+        INSERT INTO model_usage_control_rejection(workspace_id, code, scope, rejected_at, dimension, remaining, required)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(workspace_id) DO UPDATE SET
+          code = excluded.code,
+          scope = excluded.scope,
+          rejected_at = excluded.rejected_at,
+          dimension = excluded.dimension,
+          remaining = excluded.remaining,
+          required = excluded.required
+      `).run(
+        input.workspaceId,
+        input.code,
+        input.scope,
+        input.rejectedAt,
+        input.dimension,
+        input.remaining,
+        input.required,
+      )
+      return
+    }
     this.#database.driver.prepare(`
       INSERT INTO model_usage_control_rejection(workspace_id, code, scope, feature, rejected_at, dimension, remaining, required)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -268,9 +332,25 @@ export class ModelUsageControlRepository {
   }
 
   getPolicyRow(scope: string): PolicyRow {
-    const parsed = policyRowSchema.safeParse(
-      this.#database.driver.prepare('SELECT * FROM model_usage_control WHERE scope_id = ?').get(scope),
-    )
+    const raw = this.#database.driver.prepare('SELECT * FROM model_usage_control WHERE scope_id = ?').get(scope)
+    if (!this.#hasFeatureQuotaSchema()) {
+      const legacy = legacyPolicyRowSchema.safeParse(raw)
+      if (!legacy.success) {
+        throw new ModelUsageControlError('MODEL_LEDGER_UNAVAILABLE', scopeKindFromScopeId(scope), {
+          feature: featureFromScopeId(scope),
+        })
+      }
+      return {
+        ...legacy.data,
+        scope_kind: scopeKindFromScopeId(scope),
+        workspace_id: scope.startsWith('workspace:') ? scope.slice('workspace:'.length) : null,
+        feature: null,
+        priority: null,
+        concurrency_limit: null,
+        background_share_percent: DEFAULT_BACKGROUND_SHARE_PERCENT,
+      }
+    }
+    const parsed = policyRowSchema.safeParse(raw)
     if (!parsed.success) {
       throw new ModelUsageControlError('MODEL_LEDGER_UNAVAILABLE', scopeKindFromScopeId(scope), {
         feature: featureFromScopeId(scope),
@@ -280,6 +360,7 @@ export class ModelUsageControlRepository {
   }
 
   findFeaturePolicyRow(workspaceId: string, feature: ModelUsageFeature): PolicyRow | undefined {
+    if (!this.#hasFeatureQuotaSchema()) return undefined
     const scope = featureScopeId(workspaceId, feature)
     const raw = this.#database.driver.prepare('SELECT * FROM model_usage_control WHERE scope_id = ?').get(scope)
     if (raw === undefined) return undefined
@@ -291,6 +372,7 @@ export class ModelUsageControlRepository {
   }
 
   listFeaturePolicyRows(workspaceId: string): PolicyRow[] {
+    if (!this.#hasFeatureQuotaSchema()) return []
     const rows = this.#database.driver.prepare(`
       SELECT * FROM model_usage_control
       WHERE workspace_id = ? AND scope_kind = 'feature'
@@ -307,11 +389,15 @@ export class ModelUsageControlRepository {
 
   ensureWorkspacePolicyRow(workspaceId: string): PolicyRow {
     const scope = `workspace:${workspaceId}`
-    const created = this.#database.driver.prepare(`
-      INSERT OR IGNORE INTO model_usage_control(
-        scope_id, scope_kind, workspace_id, feature, priority, concurrency_limit, background_share_percent
-      ) VALUES (?, 'workspace', ?, NULL, NULL, NULL, ?)
-    `).run(scope, workspaceId, DEFAULT_BACKGROUND_SHARE_PERCENT)
+    const created = this.#hasFeatureQuotaSchema()
+      ? this.#database.driver.prepare(`
+          INSERT OR IGNORE INTO model_usage_control(
+            scope_id, scope_kind, workspace_id, feature, priority, concurrency_limit, background_share_percent
+          ) VALUES (?, 'workspace', ?, NULL, NULL, NULL, ?)
+        `).run(scope, workspaceId, DEFAULT_BACKGROUND_SHARE_PERCENT)
+      : this.#database.driver.prepare(
+          'INSERT OR IGNORE INTO model_usage_control(scope_id) VALUES (?)',
+        ).run(scope)
     if (created.changes > 0) {
       for (const dimension of DIMENSIONS) {
         this.#database.driver.prepare(
@@ -407,6 +493,26 @@ export class ModelUsageControlRepository {
       nowIso: string
     },
   ): void {
+    if (!this.#hasFeatureQuotaSchema()) {
+      this.#database.driver.prepare(`
+        UPDATE model_usage_control
+        SET enabled = ?,
+            request_limit = ?,
+            automatic_retries = ?,
+            version = ?,
+            requests_started_at = CASE WHEN requests_started_at IS NULL AND ? IS NOT NULL THEN ? ELSE requests_started_at END
+        WHERE scope_id = ?
+      `).run(
+        input.enabled ? 1 : 0,
+        input.requests,
+        input.automaticRetries ? 1 : 0,
+        input.nextVersion,
+        input.requests,
+        input.nowIso,
+        scope,
+      )
+      return
+    }
     this.#database.driver.prepare(`
       UPDATE model_usage_control
       SET enabled = ?,
