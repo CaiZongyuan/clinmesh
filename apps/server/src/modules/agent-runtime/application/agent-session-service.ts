@@ -4774,21 +4774,8 @@ export class AgentSessionService {
     stopReason: string
     errorMessage?: string
   }> {
+    this.#providers.assertSafeByokConfig(input.turnConfig)
     const { conversation, sessionId, providerSessionId } = await this.ensurePatientAgentConversation(input.scope)
-    try {
-      this.#providers.assertSafeByokConfig(input.turnConfig)
-    } catch (error) {
-      if (error instanceof ByokSsrfError) {
-        return {
-          text: '',
-          sessionId,
-          conversationId: conversation.id,
-          stopReason: 'error',
-          errorMessage: error.message,
-        }
-      }
-      throw error
-    }
     const turnConfigForBinding: ResolvedTurnConfig = input.turnConfig.isInjected
       ? input.turnConfig
       : this.#withUsageBinding(input.turnConfig, {

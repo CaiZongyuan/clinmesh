@@ -96,7 +96,7 @@ curl http://127.0.0.1:51868/api/health
 | 分组 | 关键变量 / 配置方式 | 摘要与生效条件 |
 | --- | --- | --- |
 | **基础必填与端口** | `CLINMESH_AUTH_SECRET`、`CLINMESH_CURSOR_SECRET`、`CLINMESH_DEMO_PASSWORD`、`CLINMESH_DATABASE_PATH`、`CLINMESH_HOST` / `CLINMESH_PORT` | 两个 Secret ≥32 字符、密码 ≥12 字符、数据库禁止 `:memory:`，默认 `127.0.0.1:51868`（见 [创建环境文件](docs/guides/deployment.md#2-创建环境文件)） |
-| **AI 模型（前端 BYOK）** | Web 界面「设置 → 模型与服务商」 | 免改 `.env`，直接选 `openai-compatible` / `anthropic` / `gemini` / `mock`；接本地 Ollama 或内网网关须配下方白名单 |
+| **AI 模型（前端 BYOK）** | Web 界面「设置 → 模型与服务商」 | 客户端 BYOK 仅在 `sandbox` 支持指定公网 HTTPS 端点。本地 Ollama 或内网网关须在服务端配置为默认模型或登记为院内端点。见[服务端端点登记](docs/guides/deployment.md#服务端端点登记) |
 | **本地/内网模型白名单** | `CLINMESH_LLM_ALLOW_PRIVATE_HOSTS` | 用于服务端选定的模型端点与院内只读探测。见[服务端端点登记](docs/guides/deployment.md#服务端端点登记) |
 | **本机 CLI 模型发现** | `CLINMESH_LOCAL_CLI_PROVIDERS=true` | 默认 `false`；开启重启后开放本机 `pi` / `claude` / `codex` CLI 模型源 |
 | **服务端默认 AI（可选）** | `CLINMESH_AI_BASE_URL`、`CLINMESH_AI_API_KEY`、`CLINMESH_AI_BRIEF_MODEL`、`CLINMESH_AI_INVESTIGATION_MODEL`（及可选 `CLINMESH_AI_CONSULTATION_MODEL`） | 启用服务端默认模型时**前四项必须同时配置**（见 [AI 模型配置](docs/guides/deployment.md#4-配置-ai-模型与语音交互可选)） |

@@ -28,6 +28,7 @@ export {
 
 export class ByokSsrfError extends Error {
   readonly code = 'LLM_SSRF_BLOCKED'
+  readonly status = 400 as const
 
   constructor(message: string) {
     super(`LLM_SSRF_BLOCKED: ${message}`)
@@ -70,7 +71,7 @@ function assertSafeLlmUrl(
     // Allowed by default if public, or if allowlisted
   } else if (parsed.protocol === 'http:') {
     if (!explicitlyAllowed) {
-      throw new ByokSsrfError('客户端模型端点必须使用 HTTPS。')
+      throw new ByokSsrfError('未登记或未列入白名单的模型端点必须使用 HTTPS。')
     }
   } else {
     throw new ByokSsrfError(`BYOK Base URL 不支持协议 "${parsed.protocol}"，仅允许 HTTPS。`)

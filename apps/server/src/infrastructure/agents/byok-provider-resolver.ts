@@ -120,6 +120,13 @@ export const PI_AGENT_RESERVATION_BOUNDARY: ModelUsageReservationBoundary = {
   reason: 'output-limit-unbounded',
 }
 
+type ResolvedInferenceEndpoint = {
+  baseUrl: string
+  apiKey: string
+  isByok: boolean
+  hasClientEndpoint: boolean
+} | 'missing-key' | 'custom-endpoint'
+
 export interface ResolvedTurnConfig {
   internalProviderId: InternalProviderId
   publicProvider: string
@@ -869,20 +876,74 @@ export class ClinMeshProviderRegistry {
     return this.#injectedChatCompletions !== undefined
   }
 
-  #ssrfGuardFor(hasClientEndpoint: boolean): ByokSsrfGuard {
-    return hasClientEndpoint && this.#deploymentPolicy?.worldMode !== 'live' ? this.#clientSsrfGuard : this.#serverSsrfGuard
+  #inferenceSsrfGuard(hasClientEndpoint: boolean): ByokSsrfGuard {
+    return hasClientEndpoint ? this.#clientSsrfGuard : this.#serverSsrfGuard
   }
 
-  #resolveByokBaseUrl(provider: LlmProviderKind, requestedBaseUrl: string | undefined): string {
-    if (this.#deploymentPolicy?.worldMode !== 'live') {
-      return requestedBaseUrl ?? defaultBaseUrlForProvider(provider)
+  #assertClientLlmEndpointAllowed(baseUrl: string | undefined): void {
+    this.#deploymentPolicy?.assertClientEndpointAllowed(baseUrl)
+    if (baseUrl !== undefined) assertSafeClientLlmUrl(baseUrl)
+  }
+
+  #clientInferenceSettings(
+    provider: Exclude<LlmProviderKind, 'mock'>,
+    callerApiKey: string | undefined,
+    callerBaseUrl: string | undefined,
+    actorId: string | undefined,
+  ) {
+    const stored = callerApiKey === undefined && actorId !== undefined
+      ? this.#credentials?.getLlmCredential(actorId, provider)
+      : undefined
+    this.#assertClientLlmEndpointAllowed(stored?.baseUrl)
+    this.#assertClientLlmEndpointAllowed(callerBaseUrl)
+    return {
+      apiKey: callerApiKey ?? stored?.apiKey,
+      requestedBaseUrl: callerBaseUrl ?? stored?.baseUrl,
     }
-    if (this.#serverDefault?.provider === provider) return this.#serverDefault.baseUrl
-    throw new DeploymentPolicyError({
-      policyKey: 'byok-model-keys',
-      worldMode: 'live',
-      message: '此模型服务商缺少服务端配置的默认端点。',
-    })
+  }
+
+  assertClientLlmEndpointOverrides(parsed: ParsedLlmHeaders, actorId: string): void {
+    if (parsed.mode === 'mock' || parsed.provider === 'mock'
+      || (parsed.mode === 'local' && parsed.localProviderId !== undefined)) {
+      this.#assertClientLlmEndpointAllowed(parsed.baseUrl)
+      return
+    }
+    this.#clientInferenceSettings(parsed.provider ?? 'openai-compatible', parsed.apiKey, parsed.baseUrl, actorId)
+  }
+
+  #resolveInferenceEndpoint(
+    provider: Exclude<LlmProviderKind, 'mock'>,
+    client: { apiKey: string | undefined; requestedBaseUrl: string | undefined },
+    useServerDefault = true,
+  ): ResolvedInferenceEndpoint {
+    const serverDefault = useServerDefault && provider === this.#serverDefault?.provider
+      ? this.#serverDefault
+      : undefined
+    if (client.apiKey !== undefined) {
+      this.#deploymentPolicy?.assertAllowed('byok-model-keys')
+      const useLiveDefault = this.#deploymentPolicy?.worldMode === 'live'
+      if (useLiveDefault && serverDefault === undefined) {
+        throw new DeploymentPolicyError({
+          policyKey: 'byok-model-keys',
+          worldMode: 'live',
+          message: '此模型服务商缺少服务端配置的默认端点。',
+        })
+      }
+      const baseUrl = useLiveDefault ? serverDefault!.baseUrl : client.requestedBaseUrl ?? defaultBaseUrlForProvider(provider)
+      this.#deploymentPolicy?.assertLlmEndpointAllowed({ baseUrl })
+      return { baseUrl, apiKey: client.apiKey, isByok: true, hasClientEndpoint: !useLiveDefault }
+    }
+    if (serverDefault === undefined || serverDefault.apiKey.trim().length === 0) return 'missing-key'
+    if (client.requestedBaseUrl !== undefined && !isSameConfiguredBaseUrl(client.requestedBaseUrl, serverDefault.baseUrl)) {
+      return 'custom-endpoint'
+    }
+    this.#deploymentPolicy?.assertLlmEndpointAllowed({ baseUrl: serverDefault.baseUrl })
+    return {
+      baseUrl: serverDefault.baseUrl,
+      apiKey: serverDefault.apiKey,
+      isByok: false,
+      hasClientEndpoint: client.requestedBaseUrl !== undefined,
+    }
   }
 
   assertSafeByokConfig(config: ResolvedTurnConfig): void {
@@ -890,7 +951,7 @@ export class ClinMeshProviderRegistry {
       return
     }
     if (config.baseUrl !== undefined) {
-      this.#ssrfGuardFor(config.isByok === true || config.hasClientEndpoint === true).assertSafeUrl(config.baseUrl)
+      this.#inferenceSsrfGuard(config.hasClientEndpoint === true).assertSafeUrl(config.baseUrl)
     }
   }
 
@@ -905,12 +966,11 @@ export class ClinMeshProviderRegistry {
     } = {},
   ): ResolvedTurnConfig | null {
     const parsed = parseLlmHeaders(headers)
-    this.#deploymentPolicy?.assertClientEndpointAllowed(parsed.baseUrl)
-    if (parsed.baseUrl !== undefined) assertSafeClientLlmUrl(parsed.baseUrl)
     const thinkingLevel: ModelThinkingLevel = parsed.reasoningEffort ?? 'off'
     const thinkingMode: LlmThinkingMode = parsed.thinkingMode ?? 'auto'
 
     if (parsed.mode === 'mock' || parsed.provider === 'mock') {
+      this.#assertClientLlmEndpointAllowed(parsed.baseUrl)
       return {
         internalProviderId: INTERNAL_PROVIDER_IDS.mock,
         publicProvider: 'mock',
@@ -925,6 +985,7 @@ export class ClinMeshProviderRegistry {
     }
 
     if (parsed.mode === 'local' && parsed.localProviderId !== undefined) {
+      this.#assertClientLlmEndpointAllowed(parsed.baseUrl)
       this.#deploymentPolicy?.assertAllowed('local-cli-credentials')
       if (options.allowLocalProviders === false || !this.#localProviders.enabled) return null
       const runtime = this.#localProviders.resolveModelRuntime(parsed.localProviderId, parsed.modelId)
@@ -952,36 +1013,33 @@ export class ClinMeshProviderRegistry {
       }
     }
 
-    const candidateByokProvider: Exclude<LlmProviderKind, 'mock'> = parsed.provider ?? 'openai-compatible'
-    const storedByok = parsed.apiKey === undefined && options.actorId !== undefined && this.#credentials !== undefined
-      ? this.#credentials.getLlmCredential(options.actorId, candidateByokProvider)
-      : undefined
-    this.#deploymentPolicy?.assertClientEndpointAllowed(storedByok?.baseUrl)
-    const effectiveByokKey = parsed.apiKey ?? storedByok?.apiKey
-
-    if (effectiveByokKey !== undefined) {
-      this.#deploymentPolicy?.assertAllowed('byok-model-keys')
-      const publicProvider = candidateByokProvider
-      const effectiveBaseUrl = this.#resolveByokBaseUrl(publicProvider, parsed.baseUrl ?? storedByok?.baseUrl)
-      this.#deploymentPolicy?.assertLlmEndpointAllowed({ baseUrl: effectiveBaseUrl })
-      const modelId = parsed.modelId ?? (
-        publicProvider === 'anthropic'
+    const candidateByokProvider = parsed.provider ?? 'openai-compatible'
+    const client = this.#clientInferenceSettings(candidateByokProvider, parsed.apiKey, parsed.baseUrl, options.actorId)
+    const publicProvider = client.apiKey !== undefined
+      ? candidateByokProvider
+      : parsed.provider ?? this.#serverDefault?.provider ?? 'openai-compatible'
+    const endpoint = this.#resolveInferenceEndpoint(
+      publicProvider, client, client.apiKey !== undefined || options.injectedInvocation === undefined,
+    )
+    if (typeof endpoint !== 'string') {
+      const modelId = endpoint.isByok
+        ? publicProvider === 'anthropic'
           ? 'claude-sonnet-4-5'
           : publicProvider === 'gemini'
             ? 'gemini-2.5-flash'
             : 'gpt-4.1-mini'
-      )
+        : (role === 'patient' ? this.#serverDefault?.patientModel : undefined)
+          ?? options.defaultModelOverride
+          ?? this.#serverDefault!.defaultModel
       return {
         internalProviderId: internalProviderIdFor(publicProvider),
         publicProvider,
-        modelId,
+        modelId: parsed.modelId ?? modelId,
         thinkingLevel,
         thinkingMode,
-        baseUrl: effectiveBaseUrl,
-        apiKey: effectiveByokKey,
+        ...endpoint,
         isMock: false,
         isInjected: false,
-        isByok: true,
         role,
       }
     }
@@ -998,35 +1056,6 @@ export class ClinMeshProviderRegistry {
         isByok: false,
         role,
         injectedInvocation: options.injectedInvocation,
-      }
-    }
-
-    if (this.#serverDefault !== undefined) {
-      const publicProvider = parsed.provider ?? this.#serverDefault.provider
-      if (publicProvider === this.#serverDefault.provider) {
-        if (parsed.baseUrl !== undefined && !isSameConfiguredBaseUrl(parsed.baseUrl, this.#serverDefault.baseUrl)) {
-          return null
-        }
-        this.#deploymentPolicy?.assertLlmEndpointAllowed({
-          baseUrl: this.#serverDefault.baseUrl,
-        })
-        return {
-          internalProviderId: internalProviderIdFor(publicProvider),
-          publicProvider,
-          modelId: parsed.modelId
-            ?? (role === 'patient' ? this.#serverDefault.patientModel : undefined)
-            ?? options.defaultModelOverride
-            ?? this.#serverDefault.defaultModel,
-          thinkingLevel,
-          thinkingMode,
-          baseUrl: this.#serverDefault.baseUrl,
-          hasClientEndpoint: parsed.baseUrl !== undefined,
-          apiKey: this.#serverDefault.apiKey,
-          isMock: false,
-          isInjected: false,
-          isByok: false,
-          role,
-        }
       }
     }
 
@@ -1514,82 +1543,43 @@ export class ClinMeshProviderRegistry {
     const liveProvider: Exclude<LlmProviderKind, 'mock'> = request.provider === 'anthropic' || request.provider === 'gemini'
       ? request.provider
       : 'openai-compatible'
-    const callerApiKey = parsedHeaders.apiKey?.trim()
-    const hasCallerApiKey = callerApiKey !== undefined && callerApiKey.length > 0
-    const storedCredential = !hasCallerApiKey && options.usageActor !== undefined && this.#credentials !== undefined
-      ? this.#credentials.getLlmCredential(options.usageActor.actorId, liveProvider)
-      : undefined
-    this.#deploymentPolicy?.assertClientEndpointAllowed(storedCredential?.baseUrl)
-    const isByok = hasCallerApiKey || storedCredential !== undefined
-    const requestedBaseUrl = request.baseUrl?.trim() || parsedHeaders.baseUrl?.trim() || storedCredential?.baseUrl?.trim() || undefined
-
-    if (requestedBaseUrl !== undefined) {
-      try {
-        this.#clientSsrfGuard.assertSafeUrl(requestedBaseUrl)
-      } catch (error) {
-        return {
-          ok: false,
-          provider: liveProvider,
-          modelId: request.modelId,
-          latencyMs: Math.max(0, Date.now() - startedAt),
-          errorCode: 'LLM_SSRF_BLOCKED',
-          message: error instanceof Error ? error.message : String(error),
-        }
+    const callerBaseUrl = request.baseUrl?.trim() || parsedHeaders.baseUrl
+    let endpoint: ResolvedInferenceEndpoint
+    try {
+      const client = this.#clientInferenceSettings(
+        liveProvider, parsedHeaders.apiKey, callerBaseUrl, options.usageActor?.actorId,
+      )
+      endpoint = this.#resolveInferenceEndpoint(liveProvider, client)
+      if (typeof endpoint !== 'string') this.#inferenceSsrfGuard(endpoint.hasClientEndpoint).assertSafeUrl(endpoint.baseUrl)
+    } catch (error) {
+      if (!(error instanceof ByokSsrfError)) throw error
+      return {
+        ok: false,
+        provider: liveProvider,
+        modelId: request.modelId,
+        latencyMs: Math.max(0, Date.now() - startedAt),
+        errorCode: error.code,
+        message: error.message,
       }
     }
-
-    let apiKey: string | undefined
-    let baseUrl: string
-    if (isByok) {
-      this.#deploymentPolicy?.assertAllowed('byok-model-keys')
-      apiKey = hasCallerApiKey ? callerApiKey : storedCredential!.apiKey
-      baseUrl = this.#resolveByokBaseUrl(liveProvider, requestedBaseUrl)
-      this.#deploymentPolicy?.assertLlmEndpointAllowed({ baseUrl })
-    } else if (liveProvider === this.#serverDefault?.provider && this.#serverDefault.apiKey.trim().length > 0) {
-      if (requestedBaseUrl !== undefined && !isSameConfiguredBaseUrl(requestedBaseUrl, this.#serverDefault.baseUrl)) {
-        return {
-          ok: false,
-          provider: liveProvider,
-          modelId: request.modelId,
-          latencyMs: 0,
-          errorCode: 'LLM_PROVIDER_UNCONFIGURED',
-          message: '使用自定义 Base URL 时必须同时提供对应的 API Key，不能复用服务端默认密钥。',
-        }
+    if (typeof endpoint === 'string') {
+      if (endpoint === 'missing-key') {
+        this.#deploymentPolicy?.assertLlmEndpointAllowed({
+          baseUrl: callerBaseUrl ?? defaultBaseUrlForProvider(liveProvider),
+        })
       }
-      this.#deploymentPolicy?.assertLlmEndpointAllowed({
-        baseUrl: this.#serverDefault.baseUrl,
-      })
-      apiKey = this.#serverDefault.apiKey
-      baseUrl = this.#serverDefault.baseUrl
-    } else {
-      apiKey = undefined
-      baseUrl = requestedBaseUrl ?? defaultBaseUrlForProvider(liveProvider)
-      this.#deploymentPolicy?.assertLlmEndpointAllowed({ baseUrl })
-    }
-
-    if (apiKey === undefined || apiKey.trim().length === 0) {
       return {
         ok: false,
         provider: liveProvider,
         modelId: request.modelId,
         latencyMs: 0,
         errorCode: 'LLM_PROVIDER_UNCONFIGURED',
-        message: '未配置 API Key，请填写密钥、选择本地 CLI 服务商或显式开启演示 / Mock 模式。',
+        message: endpoint === 'custom-endpoint'
+          ? '使用自定义 Base URL 时必须同时提供对应的 API Key，不能复用服务端默认密钥。'
+          : '未配置 API Key，请填写密钥、选择本地 CLI 服务商或显式开启演示 / Mock 模式。',
       }
     }
-    const hasClientEndpoint = requestedBaseUrl !== undefined
-    try {
-      this.#ssrfGuardFor(isByok || hasClientEndpoint).assertSafeUrl(baseUrl)
-    } catch (error) {
-      return {
-        ok: false,
-        provider: liveProvider,
-        modelId: request.modelId,
-        latencyMs: Math.max(0, Date.now() - startedAt),
-        errorCode: 'LLM_SSRF_BLOCKED',
-        message: error instanceof Error ? error.message : String(error),
-      }
-    }
+    const { apiKey, baseUrl, isByok } = endpoint
     const probeSessionId = `probe:${Date.now()}:${Math.random().toString(36).slice(2)}`
     const usage = buildProbeUsage(probeSessionId, isByok)
     const config: ResolvedTurnConfig = {
@@ -1598,12 +1588,9 @@ export class ClinMeshProviderRegistry {
       modelId: request.modelId,
       thinkingLevel: request.reasoningEffort ?? 'off',
       thinkingMode,
-      baseUrl,
-      apiKey,
+      ...endpoint,
       isMock: false,
       isInjected: false,
-      isByok,
-      hasClientEndpoint,
       role: 'assistant',
       ...(usage === undefined ? {} : { usage }),
     }
@@ -1902,7 +1889,7 @@ export class ClinMeshProviderRegistry {
         return this.#immediateErrorStream(model, message)
       }
 
-      const ssrfGuard = this.#ssrfGuardFor(binding?.config.isByok === true || binding?.config.hasClientEndpoint === true)
+      const ssrfGuard = this.#inferenceSsrfGuard(binding?.config.hasClientEndpoint === true)
       try {
         ssrfGuard.assertSafeUrl(resolvedBaseUrl)
       } catch (error) {

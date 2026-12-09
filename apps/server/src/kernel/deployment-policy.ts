@@ -149,32 +149,57 @@ function splitEndpointEntries(raw: string | undefined): string[] {
   return (raw ?? '').split(',').map(entry => entry.trim()).filter(entry => entry.length > 0)
 }
 
-function parseEndpointEntry(
+export function parseEndpointEntry(
   category: keyof typeof ENDPOINT_ENV_NAMES,
-  entry: string,
+  entry: string | { readonly baseUrl: string; readonly endpointId?: string | undefined },
   index: number,
-): { id: string; url: URL } {
-  const eqIndex = entry.indexOf('=')
-  const hasId = category !== 'llm' && eqIndex > 0 && !entry.slice(0, eqIndex).includes('://')
-  const explicitId = hasId ? entry.slice(0, eqIndex).trim() : undefined
-  const label = `${ENDPOINT_ENV_NAMES[category]} entry #${index + 1}${explicitId ? ` (${explicitId})` : ''}`
-  const url = parseEndpointUrl(hasId ? entry.slice(eqIndex + 1) : entry, category === 'speech')
-  if (url === null) {
+  usedIds?: { has(id: string): boolean },
+): { id: string; url: URL; explicitId?: string } | { url: null; explicitId?: string } {
+  let rawUrl: string
+  let explicitId: string | undefined
+  if (typeof entry === 'string') {
+    const trimmed = entry.trim()
+    const eqIndex = trimmed.indexOf('=')
+    const hasId = category !== 'llm' && eqIndex > 0 && !trimmed.slice(0, eqIndex).includes('://')
+    explicitId = hasId ? trimmed.slice(0, eqIndex).trim() : undefined
+    rawUrl = hasId ? trimmed.slice(eqIndex + 1) : trimmed
+  } else {
+    explicitId = entry.endpointId?.trim()
+    rawUrl = entry.baseUrl
+  }
+
+  const label = explicitId ? { explicitId } : {}
+  const url = parseEndpointUrl(rawUrl, category === 'speech')
+  if (url === null) return { url, ...label }
+  const hostSlug = stripIpv6Brackets(url.hostname).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48)
+  const port = url.port ? `-${url.port}` : ''
+  const id = explicitId || `${category}-${hostSlug || 'endpoint'}${port}-${index + 1}`
+  let uniqueId = id
+  for (let suffix = 2; usedIds?.has(uniqueId) === true; suffix += 1) {
+    uniqueId = `${id}-${suffix}`
+  }
+  return { id: uniqueId, url, ...label }
+}
+
+function assertValidEndpointEntry(
+  category: keyof typeof ENDPOINT_ENV_NAMES,
+  entry: ReturnType<typeof parseEndpointEntry>,
+  index: number,
+): asserts entry is Extract<ReturnType<typeof parseEndpointEntry>, { url: URL }> {
+  const label = `${ENDPOINT_ENV_NAMES[category]} entry #${index + 1}${entry.explicitId ? ` (${entry.explicitId})` : ''}`
+  if (entry.url === null) {
     const protocols = category === 'speech' ? 'HTTP/HTTPS/WS/WSS' : 'HTTP/HTTPS'
     throw new Error(`${label} must be a valid ${protocols} URL without embedded credentials`)
   }
-  const host = stripIpv6Brackets(url.hostname).toLowerCase().replace(/\.$/, '')
+  const host = stripIpv6Brackets(entry.url.hostname).toLowerCase().replace(/\.$/, '')
   if (isAlwaysBlockedMetadataHost(host) || (isIP(host) !== 0 && isAlwaysForbiddenIp(host))) {
     throw new Error(`${label} targets a forbidden link-local, metadata, reserved, or unspecified address`)
   }
-  const hostSlug = host.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48)
-  const port = url.port ? `-${url.port}` : ''
-  return { id: explicitId || `${category}-${hostSlug || 'endpoint'}${port}-${index + 1}`, url }
 }
 
 function parseEndpointEntriesEnv(category: keyof typeof ENDPOINT_ENV_NAMES, raw: string | undefined): string[] {
   const entries = splitEndpointEntries(raw)
-  entries.forEach((entry, index) => parseEndpointEntry(category, entry, index))
+  entries.forEach((entry, index) => assertValidEndpointEntry(category, parseEndpointEntry(category, entry, index), index))
   return entries
 }
 
@@ -197,12 +222,9 @@ export function parseIntegrationProbeEndpointsEnv(raw: string | undefined): stri
 function registerEndpoints(category: RegisteredEndpointCategory, entries: readonly string[] = []): ReadonlyMap<string, URL> {
   const endpoints = new Map<string, URL>()
   entries.map(entry => entry.trim()).filter(Boolean).forEach((entry, index) => {
-    const { id, url } = parseEndpointEntry(category, entry, index)
-    let uniqueId = id
-    for (let suffix = 2; endpoints.has(uniqueId); suffix += 1) {
-      uniqueId = `${id}-${suffix}`
-    }
-    endpoints.set(uniqueId, url)
+    const parsed = parseEndpointEntry(category, entry, index, endpoints)
+    assertValidEndpointEntry(category, parsed, index)
+    endpoints.set(parsed.id, parsed.url)
   })
   return endpoints
 }
@@ -228,7 +250,7 @@ export interface DeploymentPolicyGuard {
   getPolicy(): DeploymentPolicy
   isAllowed(key: DeploymentPolicyKey, options?: DeploymentPolicyCheckOptions): boolean
   assertAllowed(key: DeploymentPolicyKey, options?: DeploymentPolicyCheckOptions): void
-  assertClientEndpointAllowed(address: string | undefined): void
+  assertClientEndpointAllowed(endpointOverride: string | undefined): void
   getRegisteredEndpoint(category: RegisteredEndpointCategory, id: string): string | undefined
   isRegisteredEndpoint(category: RegisteredEndpointCategory, address: string): boolean
   assertRegisteredEndpoint(category: RegisteredEndpointCategory, address: string): void
@@ -305,8 +327,8 @@ export class DeploymentPolicyService implements MutableDeploymentPolicyGuard {
     })
   }
 
-  assertClientEndpointAllowed(address: string | undefined): void {
-    if (!address?.trim()) return
+  assertClientEndpointAllowed(endpointOverride: string | undefined): void {
+    if (!endpointOverride?.trim()) return
     if (this.worldMode === 'live') {
       throw new DeploymentPolicyError({
         policyKey: 'byok-model-keys',

@@ -20,6 +20,7 @@ import {
   isAlwaysForbiddenIp,
   isHospitalIntranetUrl,
   isPrivateOrNonPublicIp,
+  parseEndpointEntry,
   stripIpv6Brackets,
   type DeploymentPolicyGuard,
   type IntegrationProbeEgressPolicyKey,
@@ -193,21 +194,6 @@ function detectCapabilities(
   return tags
 }
 
-function deriveEndpointId(
-  source: IntegrationProbeEndpointSource,
-  parsed: URL,
-  index: number,
-): string {
-  const hostSlug = stripIpv6Brackets(parsed.hostname)
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 48)
-  const portPart = parsed.port.length > 0 ? `-${parsed.port}` : ''
-  const prefix = source === 'on-prem-llm' ? 'llm' : 'probe'
-  return `${prefix}-${hostSlug || 'endpoint'}${portPart}-${index + 1}`
-}
-
 function normalizeEndpointEntries(
   integrationProbeEndpoints: readonly IntegrationProbeEndpointEntry[],
   onPremLlmEndpoints: readonly string[],
@@ -217,52 +203,28 @@ function normalizeEndpointEntries(
 
   const pushEntry = (
     source: IntegrationProbeEndpointSource,
-    rawUrl: string,
-    explicitId: string | undefined,
-    requiredPolicyKey: IntegrationProbeEgressPolicyKey | undefined,
+    entry: IntegrationProbeEndpointEntry,
     index: number,
   ): void => {
-    const parsed = parseHttpUrlStrict(rawUrl)
-    if (parsed === null) return
-    const basePath = normalizePathPrefix(parsed.pathname)
-    const canonicalBaseUrl = `${parsed.origin}${basePath || ''}`
-    let endpointId = explicitId?.trim() || deriveEndpointId(source, parsed, index)
-    if (usedIds.has(endpointId)) {
-      let suffix = 2
-      while (usedIds.has(`${endpointId}-${suffix}`)) {
-        suffix += 1
-      }
-      endpointId = `${endpointId}-${suffix}`
-    }
+    const category = source === 'on-prem-llm' ? 'llm' : 'probe'
+    const endpoint = parseEndpointEntry(category, entry, index, usedIds)
+    if (endpoint.url === null) return
+    const { id: endpointId, url } = endpoint
+    const basePath = normalizePathPrefix(url.pathname)
+    const requiredPolicyKey = typeof entry === 'string' ? undefined : entry.requiredPolicyKey
     usedIds.add(endpointId)
     normalized.push({
       endpointId,
       source,
-      baseUrl: canonicalBaseUrl,
-      origin: parsed.origin.toLowerCase(),
+      baseUrl: `${url.origin}${basePath}`,
+      origin: url.origin.toLowerCase(),
       basePath,
       ...(requiredPolicyKey === undefined ? {} : { requiredPolicyKey }),
     })
   }
 
-  integrationProbeEndpoints.forEach((entry, index) => {
-    if (typeof entry === 'string') {
-      const trimmed = entry.trim()
-      if (trimmed.length === 0) return
-      const eqIndex = trimmed.indexOf('=')
-      const hasExplicitId = eqIndex > 0 && !trimmed.slice(0, eqIndex).includes('://')
-      const explicitId = hasExplicitId ? trimmed.slice(0, eqIndex).trim() : undefined
-      const urlPart = hasExplicitId ? trimmed.slice(eqIndex + 1).trim() : trimmed
-      pushEntry('integration-probe', urlPart, explicitId, undefined, index)
-      return
-    }
-    pushEntry('integration-probe', entry.baseUrl, entry.endpointId, entry.requiredPolicyKey, index)
-  })
-
-  onPremLlmEndpoints.forEach((rawUrl, index) => {
-    pushEntry('on-prem-llm', rawUrl, undefined, undefined, index)
-  })
-
+  integrationProbeEndpoints.forEach((entry, index) => pushEntry('integration-probe', entry, index))
+  onPremLlmEndpoints.forEach((entry, index) => pushEntry('on-prem-llm', entry, index))
   return normalized
 }
 

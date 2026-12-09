@@ -404,6 +404,7 @@ export {
   isDeploymentPolicyAllowed,
   isHospitalIntranetUrl,
   isServerDevelopmentMode,
+  parseEndpointEntry,
   parseIntegrationProbeEndpointsEnv,
   parseOnPremLlmEndpointsEnv,
   type DeploymentPolicyCheckOptions,

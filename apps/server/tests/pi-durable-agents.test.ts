@@ -2365,7 +2365,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
     }
   })
 
-  it('allows a port-pinned server default through guardedLookup while blocking client loopback addresses (#638 review fix #1)', async () => {
+  it('pins the server whitelist to the configured port and blocks client loopback addresses (#638 review fix #1)', async () => {
     const { createServer } = await import('node:http')
     let allowedPortHits = 0
     const allowedPortServer = createServer((_req, res) => {
@@ -2403,57 +2403,56 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
     const blockedPort = typeof blockedAddr === 'object' && blockedAddr !== null ? blockedAddr.port : 0
 
     try {
-      const { runtime: hostPortRuntime } = await createTestRuntime({
+      const bootPortRuntime = (port: number) => createTestRuntime({
         llmAllowPrivateHosts: [`localhost:${allowedPort}`],
         ai: {
           apiKey: 'synthetic-server-key',
-          baseUrl: `http://localhost:${allowedPort}/v1`,
+          baseUrl: `http://localhost:${port}/v1`,
           briefModel: 'gpt-4.1-mini',
           investigationModel: 'gpt-4.1-mini',
           maxResponseBytes: 64_000,
           timeoutMs: 5_000,
         },
       })
-      const hpDoctorCookie = await signIn(hostPortRuntime, 'doctor@demo.clinmesh.local')
-
-      const okRes = await hostPortRuntime.app.request('/api/agents/providers/test', {
-        method: 'POST',
-        headers: {
-          cookie: hpDoctorCookie,
-          origin,
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify({
-          mode: 'live',
-          provider: 'openai-compatible',
-          modelId: 'gpt-4.1-mini',
-        }),
-      })
+      const testProvider = async (runtime: Awaited<ReturnType<typeof bootPortRuntime>>['runtime'], clientBaseUrl?: string) => {
+        const cookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
+        return runtime.app.request('/api/agents/providers/test', {
+          method: 'POST',
+          headers: {
+            cookie,
+            origin,
+            'content-type': 'application/json',
+            ...(clientBaseUrl === undefined ? {} : { [LLM_RUNTIME_HEADERS.apiKey]: 'sk-synthetic-client' }),
+          },
+          body: JSON.stringify({
+            mode: 'live',
+            provider: 'openai-compatible',
+            modelId: 'gpt-4.1-mini',
+            ...(clientBaseUrl === undefined ? {} : { baseUrl: clientBaseUrl }),
+          }),
+        })
+      }
+      const { runtime: allowedRuntime } = await bootPortRuntime(allowedPort)
+      const okRes = await testProvider(allowedRuntime)
       expect(okRes.status).toBe(200)
       const okBody = testLlmProviderResponseSchema.parse(await okRes.json())
       expect(okBody.ok).toBe(true)
       expect(allowedPortHits).toBe(1)
 
-      const denyOtherPortRes = await hostPortRuntime.app.request('/api/agents/providers/test', {
-        method: 'POST',
-        headers: {
-          cookie: hpDoctorCookie,
-          origin,
-          'content-type': 'application/json',
-          [LLM_RUNTIME_HEADERS.apiKey]: 'sk-localhost-other-port',
-        },
-        body: JSON.stringify({
-          mode: 'live',
-          provider: 'openai-compatible',
-          baseUrl: `http://localhost:${blockedPort}/v1`,
-          modelId: 'gpt-4.1-mini',
-        }),
-      })
+      const { runtime: blockedRuntime } = await bootPortRuntime(blockedPort)
+      const denyOtherPortRes = await testProvider(blockedRuntime)
       expect(denyOtherPortRes.status).toBe(200)
       const denyOtherPortBody = testLlmProviderResponseSchema.parse(await denyOtherPortRes.json())
       expect(denyOtherPortBody.ok).toBe(false)
       expect(denyOtherPortBody.errorCode).toBe('LLM_SSRF_BLOCKED')
       expect(blockedPortHits).toBe(0)
+
+      const clientRes = await testProvider(allowedRuntime, `http://localhost:${allowedPort}/v1`)
+      expect(clientRes.status).toBe(200)
+      const clientBody = testLlmProviderResponseSchema.parse(await clientRes.json())
+      expect(clientBody.ok).toBe(false)
+      expect(clientBody.errorCode).toBe('LLM_SSRF_BLOCKED')
+      expect(allowedPortHits).toBe(1)
     } finally {
       allowedPortServer.closeAllConnections()
       blockedPortServer.closeAllConnections()

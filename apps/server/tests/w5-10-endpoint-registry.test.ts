@@ -1,11 +1,14 @@
 import type { LookupAddress, LookupAllOptions } from 'node:dns'
+import { once } from 'node:events'
 import { mkdtemp, rm } from 'node:fs/promises'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { LLM_RUNTIME_HEADERS, testLlmProviderResponseSchema } from '@clinmesh/contracts/agent-sessions'
 import { apiErrorSchema } from '@clinmesh/contracts/his'
-import { VOICE_RUNTIME_HEADERS } from '@clinmesh/contracts/voice'
+import { VOICE_RUNTIME_HEADERS, voiceSttServerMessageSchema } from '@clinmesh/contracts/voice'
 import { afterEach, expect, it, vi } from 'vitest'
+import WebSocket from 'ws'
 import {
   DEPLOYMENT_POLICY_PORT,
   DeploymentPolicyError,
@@ -16,10 +19,12 @@ import {
 import { readServerConfig } from '../src/config.ts'
 import { initializeLiveWorld } from '../src/live-init.ts'
 import { createClinMeshRuntime } from '../src/runtime.ts'
+import { startServer } from '../src/server.ts'
 import { rememberCookiePractitionerRole, practitionerRoleHeader } from './fixtures/request-role.ts'
 import { FAST_TEST_PASSWORD_HASHER } from './fixtures/test-runtime.ts'
 
 const syntheticDnsLookup = vi.hoisted(() => vi.fn())
+const registeredDnsLookup = vi.hoisted(() => vi.fn<(hostname: string) => LookupAddress[]>())
 
 vi.mock('node:dns', async importOriginal => {
   const actual = await importOriginal<typeof import('node:dns')>()
@@ -33,6 +38,10 @@ vi.mock('node:dns', async importOriginal => {
       if (hostname === 'synthetic-dns.example') {
         syntheticDnsLookup(hostname)
         queueMicrotask(() => callback(null, [{ address: '127.0.0.1', family: 4 }]))
+        return
+      }
+      if (hostname === 'hospital-model.internal' || hostname === 'hospital-blocked-model.internal') {
+        queueMicrotask(() => callback(null, registeredDnsLookup(hostname)))
         return
       }
       actual.lookup(hostname, options, callback)
@@ -132,6 +141,11 @@ it('rejects live inference addresses supplied in requests or saved credentials e
     headers: { ...headers, [LLM_RUNTIME_HEADERS.baseUrl]: serverBaseUrl },
     body: JSON.stringify(probe),
   }))
+  await expectDeploymentRejection(await runtime.app.request('/api/agents/providers/test', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ ...probe, provider: 'anthropic' }),
+  }))
   await expectDeploymentRejection(await runtime.app.request('/api/agents/side-question', {
     method: 'POST',
     headers: { ...headers, [LLM_RUNTIME_HEADERS.baseUrl]: serverBaseUrl },
@@ -158,6 +172,27 @@ it('rejects live inference addresses supplied in requests or saved credentials e
     headers,
     body: JSON.stringify({ question: '合成推理请求' }),
   }))
+  expect(upstream).not.toHaveBeenCalled()
+})
+
+it('rejects both live consultation operations at the world gate before model selection', async () => {
+  const upstream = vi.fn(() => new Response(null, { status: 502 }))
+  vi.stubGlobal('fetch', upstream)
+  const { runtime, headers } = await bootLive({
+    consultationModel: model,
+  })
+  for (const [action, input] of [
+    ['ask-consultation-question', { expectedConsultationVersion: 2, message: '合成问诊' }],
+    ['retry-consultation-reply', { expectedConsultationVersion: 2 }],
+  ] as const) {
+    const response = await runtime.app.request(`/api/his/v1/encounters/synthetic-encounter/actions/${action}`, {
+      method: 'POST',
+      headers: { ...headers, [LLM_RUNTIME_HEADERS.baseUrl]: serverBaseUrl, 'idempotency-key': action },
+      body: JSON.stringify({ expectedVersions: {}, input }),
+    })
+    expect(response.status, await response.clone().text()).toBe(403)
+    expect(apiErrorSchema.parse(await response.json()).error.code).toBe('OPERATION_WORLD_NOT_ALLOWED')
+  }
   expect(upstream).not.toHaveBeenCalled()
 })
 
@@ -242,6 +277,36 @@ it('rejects live voice endpoint selectors from HTTP requests and stored voice cr
   }))
   await expectDeploymentRejection(await runtime.app.request('/api/voice/config', { headers }))
   expect(voiceConnectUpstream).not.toHaveBeenCalled()
+})
+
+it('rejects a live STT start workspace override after an authenticated WebSocket upgrade', async () => {
+  const voiceConnectUpstream = vi.fn(() => Promise.reject(new Error('Unexpected voice dispatch')))
+  const { runtime, headers } = await bootLive({
+    voice: { bailianToken: 'synthetic-server-voice' },
+    voiceConnectUpstream,
+  })
+  const server = startServer({
+    app: runtime.app, identity: runtime.identity, voice: runtime.voice, hostname: '127.0.0.1', port: 0,
+  })
+  await once(server, 'listening')
+  const address = server.address()
+  if (address === null || typeof address === 'string') throw new Error('Expected a loopback listening socket')
+  const client = new WebSocket(`ws://127.0.0.1:${address.port}/api/voice/stt`, { headers })
+  try {
+    await once(client, 'open')
+    const response = once(client, 'message', { signal: AbortSignal.timeout(2_000) })
+    client.send(JSON.stringify({ type: 'start', mode: 'hold', sampleRate: 16_000, workspace: 'synthetic-workspace' }))
+    const [data] = await response
+    expect(voiceSttServerMessageSchema.parse(JSON.parse(String(data)))).toMatchObject({
+      type: 'error', code: 'DEPLOYMENT_POLICY_DISABLED',
+    })
+    expect(voiceConnectUpstream).not.toHaveBeenCalled()
+  } finally {
+    const closed = once(client, 'close')
+    client.terminate()
+    await closed
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
+  }
 })
 
 async function bootSandbox(options: Partial<Parameters<typeof createClinMeshRuntime>[0]> = {}) {
@@ -363,6 +428,66 @@ it('uses the registered live default without borrowing the private host allowlis
     new URL(`${serverBaseUrl}/chat/completions`),
     expect.objectContaining({ headers: expect.any(Headers) }),
   )
+})
+
+it('allows registered private DNS answers through the real connection and rejects a forbidden answer', async () => {
+  // Include the loopback fixture first so neither synthetic address requires an external connection.
+  registeredDnsLookup.mockImplementation(hostname => [
+    { address: '127.0.0.1', family: 4 },
+    { address: hostname === 'hospital-model.internal' ? '10.24.0.5' : '169.254.169.254', family: 4 },
+  ])
+  const upstream = vi.fn()
+  const server = createServer(async (request, response) => {
+    upstream(request.headers.host, request.url)
+    response.writeHead(200, { 'content-type': 'text/event-stream', connection: 'close' })
+    response.end(await syntheticModelReply().text())
+  }).listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  try {
+    const address = server.address()
+    if (address === null || typeof address === 'string') throw new Error('Expected a loopback listening socket')
+    const { port } = address
+    const allowedBaseUrl = `http://hospital-model.internal:${port}/v1`
+    const blockedBaseUrl = `http://hospital-blocked-model.internal:${port}/v1`
+    const { runtime, headers } = await bootLive({
+      ai: {
+        apiKey: 'synthetic-server-key', baseUrl: allowedBaseUrl, briefModel: model, investigationModel: model,
+        maxResponseBytes: 64_000, timeoutMs: 5_000,
+      },
+      llmAllowPrivateHosts: [],
+      onPremLlmEndpoints: [allowedBaseUrl, blockedBaseUrl],
+    })
+    const first = await runtime.app.request('/api/agents/providers/test', {
+      method: 'POST', headers,
+      body: JSON.stringify({ mode: 'live', provider: 'openai-compatible', modelId: model }),
+    })
+    expect(first.status).toBe(200)
+    expect(testLlmProviderResponseSchema.parse(await first.json())).toMatchObject({ ok: true, replyPreview: 'OK' })
+    expect(registeredDnsLookup).toHaveBeenCalledWith('hospital-model.internal')
+    expect(upstream).toHaveBeenCalledExactlyOnceWith(`hospital-model.internal:${port}`, '/v1/chat/completions')
+
+    const blocked = await bootLive({
+      ai: {
+        apiKey: 'synthetic-server-key', baseUrl: blockedBaseUrl, briefModel: model, investigationModel: model,
+        maxResponseBytes: 64_000, timeoutMs: 5_000,
+      },
+      llmAllowPrivateHosts: [],
+      onPremLlmEndpoints: [allowedBaseUrl, blockedBaseUrl],
+    })
+    const denied = await blocked.runtime.app.request('/api/agents/providers/test', {
+      method: 'POST', headers: blocked.headers,
+      body: JSON.stringify({ mode: 'live', provider: 'openai-compatible', modelId: model }),
+    })
+    expect(denied.status).toBe(200)
+    expect(testLlmProviderResponseSchema.parse(await denied.json())).toMatchObject({
+      ok: false, errorCode: 'LLM_SSRF_BLOCKED', message: expect.stringContaining('169.254.169.254'),
+    })
+    expect(registeredDnsLookup).toHaveBeenCalledWith('hospital-blocked-model.internal')
+    expect(upstream).toHaveBeenCalledTimes(1)
+  } finally {
+    server.closeAllConnections()
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
+  }
 })
 
 it('keeps a sandbox public BYOK endpoint usable and rejects a private DNS answer', async () => {
