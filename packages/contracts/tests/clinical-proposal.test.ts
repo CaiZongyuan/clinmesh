@@ -11,7 +11,8 @@ import {
   recoverClinicalChangesetInputSchema,
   validateChangesetGroupPayload,
 } from '../src/clinical-proposal.ts'
-import { getHisOperation } from '../src/his-operations.ts'
+import { isHardBlacklistedHisOperation } from '../src/agent-capabilities.ts'
+import { getHisOperation, isHumanOnlyNoAgentGrantOperation } from '../src/his-operations.ts'
 import { ASSEMBLY_PRESET_DEFINITIONS, CONTRACT_MODULE_IDS } from '../src/module-ids.ts'
 
 describe('clinical-proposal contracts', () => {
@@ -132,6 +133,8 @@ describe('clinical-proposal contracts', () => {
     expect(directiveAck.worlds).toEqual(['sandbox', 'live'])
     expect(directiveAck.requirements.idempotency).toBe('required')
     expect(directiveAck.cliPath).toEqual(['clinical-changeset', 'directive', 'acknowledge'])
+    expect(isHumanOnlyNoAgentGrantOperation('clinical-changeset.directive.acknowledge')).toBe(true)
+    expect(isHardBlacklistedHisOperation(directiveAck)).toBe(true)
     expect(acknowledgeClinicalDirectiveInputSchema.safeParse({
       subjectId: 'case-1',
       directiveId: 'dir-1',

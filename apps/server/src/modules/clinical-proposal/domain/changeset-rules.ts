@@ -714,6 +714,7 @@ export function computePreviewPayloadDigest(
     readonly groupKind: ClinicalChangesetGroupKind
     readonly investigationKind: ClinicalChangesetInvestigationKind | null
     readonly orderAction: ClinicalChangesetOrderAction | null
+    readonly executionBinding?: ClinicalChangesetExecutionBinding | null | undefined
     readonly payloadSha256: string
   }>,
 ): string {
@@ -724,6 +725,7 @@ export function computePreviewPayloadDigest(
       groupKind: group.groupKind,
       investigationKind: group.investigationKind,
       orderAction: group.orderAction,
+      ...(group.executionBinding === undefined ? {} : { executionBinding: group.executionBinding }),
       payloadSha256: group.payloadSha256,
     })),
   })).digest('hex')
@@ -743,7 +745,7 @@ export function mapGroupToExternalWriteKind(
     case 'clinical-note':
     case 'diagnosis-set':
     case 'inpatient-discharge':
-      // 病历、诊断与出院医嘱在 W3 仅走内部命令，不得降级为外部写端口或结构化指令
+      // 病历、诊断与出院医嘱仅走内部命令，不得降级为外部写端口或结构化指令
       return null
     case 'investigation-batch':
       return 'diagnostic-request-draft'
@@ -781,11 +783,11 @@ export interface ResolveGroupExecutionBindingInput {
 }
 
 /**
- * 按 A6 规则确定单组执行绑定（签批冻结时确定，冻结后不可更改）：
+ * 按规则确定单组执行绑定（签批冻结时确定，冻结后不可更改）：
  * 1. 病历（clinical-note）与诊断（diagnosis-set）只能走 internal-command；
  * 2. 负责该组的内置模块已启用 → internal-command；
  * 3. 否则，内核端口注册表中 external-clinical-write 的提供方不是 unconnected 且能力声明支持该类写入 → external-write-port；
- * 4. 否则，属于 W3 结构化指令覆盖范围（门诊处方、无需用药、门诊检查）→ structured-directive；
+ * 4. 否则，属于结构化指令覆盖范围（门诊处方、无需用药、门诊检查）→ structured-directive；
  * 5. 其余不可执行组合抛出 422 CHANGESET_GROUP_KIND_NOT_ENABLED。
  */
 export function resolveGroupExecutionBinding(

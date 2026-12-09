@@ -4497,6 +4497,7 @@ export const HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS: ReadonlySet<string> = new 
   'catalog.concept-mappings.approve',
   'catalog.concept-mappings.reject',
   'catalog.concept-mappings.deprecate',
+  'clinical-changeset.directive.acknowledge',
   'evidence.external-report.ingest',
   'evidence.finding-link.record',
   'evidence.finding-link.revoke',

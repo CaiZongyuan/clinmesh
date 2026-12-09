@@ -1724,24 +1724,28 @@ export class ClinicalProposalRepository {
     scope: ClinicalProposalScope,
     changesetId: string,
   ): ClinicalDirectiveReceiptRow[] {
-    return this.#database.driver.prepare(`
-      SELECT ${DIRECTIVE_SELECT_COLUMNS}
-      FROM clinical_directive_receipt
-      WHERE workspace_id = ? AND epoch = ? AND changeset_id = ?
-      ORDER BY created_at ASC, directive_id ASC
-    `).all(scope.workspaceId, scope.epoch, changesetId) as unknown as ClinicalDirectiveReceiptRow[]
+    return z.array(clinicalDirectiveReceiptRowSchema).parse(
+      this.#database.driver.prepare(`
+        SELECT ${DIRECTIVE_SELECT_COLUMNS}
+        FROM clinical_directive_receipt
+        WHERE workspace_id = ? AND epoch = ? AND changeset_id = ?
+        ORDER BY created_at ASC, directive_id ASC
+      `).all(scope.workspaceId, scope.epoch, changesetId),
+    )
   }
 
   findDirectiveReceiptById(
     scope: ClinicalProposalScope,
     directiveId: string,
   ): ClinicalDirectiveReceiptRow | undefined {
-    return this.#database.driver.prepare(`
-      SELECT ${DIRECTIVE_SELECT_COLUMNS}
-      FROM clinical_directive_receipt
-      WHERE workspace_id = ? AND epoch = ? AND directive_id = ?
-      LIMIT 1
-    `).get(scope.workspaceId, scope.epoch, directiveId) as ClinicalDirectiveReceiptRow | undefined
+    return clinicalDirectiveReceiptRowSchema.optional().parse(
+      this.#database.driver.prepare(`
+        SELECT ${DIRECTIVE_SELECT_COLUMNS}
+        FROM clinical_directive_receipt
+        WHERE workspace_id = ? AND epoch = ? AND directive_id = ?
+        LIMIT 1
+      `).get(scope.workspaceId, scope.epoch, directiveId),
+    )
   }
 
   findDirectiveReceiptByGroup(
@@ -1749,12 +1753,14 @@ export class ClinicalProposalRepository {
     changesetId: string,
     groupId: string,
   ): ClinicalDirectiveReceiptRow | undefined {
-    return this.#database.driver.prepare(`
-      SELECT ${DIRECTIVE_SELECT_COLUMNS}
-      FROM clinical_directive_receipt
-      WHERE workspace_id = ? AND epoch = ? AND changeset_id = ? AND group_id = ?
-      LIMIT 1
-    `).get(scope.workspaceId, scope.epoch, changesetId, groupId) as ClinicalDirectiveReceiptRow | undefined
+    return clinicalDirectiveReceiptRowSchema.optional().parse(
+      this.#database.driver.prepare(`
+        SELECT ${DIRECTIVE_SELECT_COLUMNS}
+        FROM clinical_directive_receipt
+        WHERE workspace_id = ? AND epoch = ? AND changeset_id = ? AND group_id = ?
+        LIMIT 1
+      `).get(scope.workspaceId, scope.epoch, changesetId, groupId),
+    )
   }
 
   acknowledgeDirectiveReceipt(
@@ -1785,25 +1791,25 @@ export class ClinicalProposalRepository {
     scope: ClinicalProposalScope,
     caseId: string,
   ): Pick<ClinicalChangesetGroupRow, 'changeset_id' | 'group_id' | 'group_kind' | 'execution_binding'> | undefined {
-    return this.#database.driver.prepare(`
-      SELECT g.changeset_id, g.group_id, g.group_kind, g.execution_binding
-      FROM clinical_changeset c
-      INNER JOIN clinical_changeset_group g
-        ON g.workspace_id = c.workspace_id
-        AND g.epoch = c.epoch
-        AND g.changeset_id = c.changeset_id
-      WHERE c.workspace_id = ? AND c.epoch = ?
-        AND c.subject_kind = 'outpatient' AND c.subject_id = ?
-        AND c.status != 'closed'
-        AND g.status = 'committed'
-        AND g.group_kind IN ('prescription-sheet', 'medication-conclusion')
-        AND g.execution_binding IN ('external-write-port', 'structured-directive')
-        AND (g.downstream_status IS NULL OR g.downstream_status NOT IN ('returned', 'cancelled'))
-      ORDER BY g.updated_at DESC, g.created_seq DESC
-      LIMIT 1
-    `).get(scope.workspaceId, scope.epoch, caseId) as
-      | Pick<ClinicalChangesetGroupRow, 'changeset_id' | 'group_id' | 'group_kind' | 'execution_binding'>
-      | undefined
+    return externalMedicationGroupRowSchema.optional().parse(
+      this.#database.driver.prepare(`
+        SELECT g.changeset_id, g.group_id, g.group_kind, g.execution_binding
+        FROM clinical_changeset c
+        INNER JOIN clinical_changeset_group g
+          ON g.workspace_id = c.workspace_id
+          AND g.epoch = c.epoch
+          AND g.changeset_id = c.changeset_id
+        WHERE c.workspace_id = ? AND c.epoch = ?
+          AND c.subject_kind = 'outpatient' AND c.subject_id = ?
+          AND (c.status != 'closed' OR c.closed_reason = 'encounter-completed')
+          AND g.status = 'committed'
+          AND g.group_kind IN ('prescription-sheet', 'medication-conclusion')
+          AND g.execution_binding IN ('external-write-port', 'structured-directive')
+          AND (g.downstream_status IS NULL OR g.downstream_status NOT IN ('returned', 'cancelled'))
+        ORDER BY g.updated_at DESC, g.created_seq DESC
+        LIMIT 1
+      `).get(scope.workspaceId, scope.epoch, caseId),
+    )
   }
 
   discardDraftGroupsAndCloseChangeset(

@@ -222,6 +222,7 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
       'catalog.concept-mappings.approve',
       'catalog.concept-mappings.reject',
       'catalog.concept-mappings.deprecate',
+      'clinical-changeset.directive.acknowledge',
       'evidence.finding-link.record',
       'evidence.finding-link.revoke',
       'identity.staff-account.create',

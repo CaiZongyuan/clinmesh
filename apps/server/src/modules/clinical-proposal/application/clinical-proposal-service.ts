@@ -66,11 +66,14 @@ import {
 } from '@clinmesh/contracts/clinical-proposal'
 import { clinicalOverrideInputSchema, type ClinicalOverrideInput } from '@clinmesh/contracts/clinical-quality'
 import type { EncounterCompletionItem } from '@clinmesh/contracts/his'
-import type {
-  ExternalClinicalWriteCapabilities,
-  ExternalClinicalWritePort,
-  OutboundWriteReceiptLookupResult,
-  OutboundWriteSubmitResult,
+import {
+  externalClinicalWriteCapabilitiesSchema,
+  outboundWriteReceiptLookupResultSchema,
+  outboundWriteSubmitResultSchema,
+  type ExternalClinicalWriteCapabilities,
+  type ExternalClinicalWritePort,
+  type OutboundWriteReceiptLookupResult,
+  type OutboundWriteSubmitResult,
 } from '@clinmesh/contracts/narrow-ports'
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
@@ -615,7 +618,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
   /**
    * 内核启动恢复步骤（全部模块启动完成后运行）：
    * 扫描残留 `executing` 状态的待签批变更，将内部执行中组置为 `failed` 并注明进程中断，
-   * 预留外部写端口组进入 `ambiguous` 对账冻结分支，并将尚未执行的 `queued` 组退回 `draft`，
+   * 将外部写端口组转入 `ambiguous` 对账冻结并标记待处理，并将尚未执行的 `queued` 组退回 `draft`，
    * 按 优先级更新变更状态至 `attention-required`（若未启动任何执行组则回到 `open`）。
    */
   recoverExecutingChangesetsOnStartup(): ExecutingChangesetStartupRecoverySummary {
@@ -2863,19 +2866,26 @@ export class ClinicalProposalService implements ClinicalProposalPort {
       }
     }
 
-    // 药事与生理安全硬性拦截不可通过临床理由放行（预演结果已有非可越权硬拦截时冻结前即拒绝）
-    if (!persistedPreview.degraded) {
-      for (const previewGroup of persistedPreview.groups) {
-        const hardBlock = previewGroup.issues.find(
-          issue => issue.severity === 'hard-block' && !issue.overridable,
+    // 药事与生理安全硬性拦截不可通过临床理由放行（预演结果已有非可越权硬拦截时冻结前即拒绝；
+    // 即使内部组预演超时触发熔断降级，外部写端口与结构化指令组的静态预检硬拦截仍须强制执行）
+    const nonInternalGroupIds = new Set(
+      orderedPlans
+        .filter(plan => plan.executionBinding !== 'internal-command')
+        .map(plan => plan.group.group_id),
+    )
+    for (const previewGroup of persistedPreview.groups) {
+      if (persistedPreview.degraded && !nonInternalGroupIds.has(previewGroup.groupId)) {
+        continue
+      }
+      const hardBlock = previewGroup.issues.find(
+        issue => issue.severity === 'hard-block' && !issue.overridable,
+      )
+      if (hardBlock !== undefined) {
+        throw new ChangesetSignHardBlockError(
+          hardBlock.code,
+          hardBlock.message,
+          { groupId: previewGroup.groupId, overridable: false },
         )
-        if (hardBlock !== undefined) {
-          throw new ChangesetSignHardBlockError(
-            hardBlock.code,
-            hardBlock.message,
-            { groupId: previewGroup.groupId, overridable: false },
-          )
-        }
       }
     }
 
@@ -3218,44 +3228,6 @@ export class ClinicalProposalService implements ClinicalProposalPort {
             }
 
             if (externalAttempt.kind === 'ambiguous') {
-              const frozenAtTs = this.#currentTime(input.context)
-              const applied = this.#commands.runInTransaction(() => {
-                const frozen = this.#repository.freezeExternalGroupAmbiguousWithLease(input.context, {
-                  changesetId: loaded.changeset.changeset_id,
-                  groupId: plan.group.group_id,
-                  leaseVersion,
-                  errorJson: JSON.stringify(externalAttempt.error),
-                  updatedAt: frozenAtTs,
-                })
-                if (!frozen) return false
-                this.#repository.revertRunQueuedGroupsAndMarkAttention(input.context, {
-                  changesetId: loaded.changeset.changeset_id,
-                  runId,
-                  attentionReason: 'outcome-ambiguous',
-                  updatedAt: frozenAtTs,
-                })
-                this.#commands.recordAuditEventInCurrentTransaction(
-                  input.context,
-                  'clinical-changeset.external-write-ambiguous',
-                  {
-                    changesetId: loaded.changeset.changeset_id,
-                    groupId: plan.group.group_id,
-                    idempotencyKey: groupIdempotencyKey,
-                    leaseVersion,
-                    code: externalAttempt.error.code,
-                  },
-                  'failed',
-                  {
-                    action: 'E',
-                    entityReference: `ClinicalChangesetGroup/${plan.group.group_id}`,
-                    entityRole: 'clinical-changeset-external-write',
-                  },
-                )
-                return true
-              })
-              if (!applied) {
-                throw new StaleExternalLeaseError(plan.group.group_id, leaseVersion)
-              }
               groupOutcomes.push({
                 groupId: plan.group.group_id,
                 groupKind: plan.groupKind,
@@ -3283,6 +3255,40 @@ export class ClinicalProposalService implements ClinicalProposalPort {
                 input: parsed,
                 operation: 'clinical-changeset.sign',
               }, () => {
+                const frozenAtTs = this.#currentTime(input.context)
+                const frozen = this.#repository.freezeExternalGroupAmbiguousWithLease(input.context, {
+                  changesetId: loaded.changeset.changeset_id,
+                  groupId: plan.group.group_id,
+                  leaseVersion,
+                  errorJson: JSON.stringify(externalAttempt.error),
+                  updatedAt: frozenAtTs,
+                })
+                if (!frozen) {
+                  throw new StaleExternalLeaseError(plan.group.group_id, leaseVersion)
+                }
+                this.#repository.revertRunQueuedGroupsAndMarkAttention(input.context, {
+                  changesetId: loaded.changeset.changeset_id,
+                  runId,
+                  attentionReason: 'outcome-ambiguous',
+                  updatedAt: frozenAtTs,
+                })
+                this.#commands.recordAuditEventInCurrentTransaction(
+                  input.context,
+                  'clinical-changeset.external-write-ambiguous',
+                  {
+                    changesetId: loaded.changeset.changeset_id,
+                    groupId: plan.group.group_id,
+                    idempotencyKey: groupIdempotencyKey,
+                    leaseVersion,
+                    code: externalAttempt.error.code,
+                  },
+                  'failed',
+                  {
+                    action: 'E',
+                    entityReference: `ClinicalChangesetGroup/${plan.group.group_id}`,
+                    entityRole: 'clinical-changeset-external-write',
+                  },
+                )
                 const refreshedView = this.#loadChangesetViewOrThrow(
                   input.context,
                   subject.subjectKind,
@@ -3302,44 +3308,6 @@ export class ClinicalProposalService implements ClinicalProposalPort {
             }
 
             // externalAttempt.kind === 'failed'（明确拒绝或查回执确认未执行，保留原键与绑定）
-            const failedAtTs = this.#currentTime(input.context)
-            const applied = this.#commands.runInTransaction(() => {
-              const failed = this.#repository.failExternalGroupWithLease(input.context, {
-                changesetId: loaded.changeset.changeset_id,
-                groupId: plan.group.group_id,
-                leaseVersion,
-                errorJson: JSON.stringify(externalAttempt.error),
-                updatedAt: failedAtTs,
-              })
-              if (!failed) return false
-              this.#repository.revertRunQueuedGroupsAndMarkAttention(input.context, {
-                changesetId: loaded.changeset.changeset_id,
-                runId,
-                attentionReason: 'group-failed',
-                updatedAt: failedAtTs,
-              })
-              this.#commands.recordAuditEventInCurrentTransaction(
-                input.context,
-                'clinical-changeset.external-write-failed',
-                {
-                  changesetId: loaded.changeset.changeset_id,
-                  groupId: plan.group.group_id,
-                  idempotencyKey: groupIdempotencyKey,
-                  leaseVersion,
-                  code: externalAttempt.error.code,
-                },
-                'failed',
-                {
-                  action: 'E',
-                  entityReference: `ClinicalChangesetGroup/${plan.group.group_id}`,
-                  entityRole: 'clinical-changeset-external-write',
-                },
-              )
-              return true
-            })
-            if (!applied) {
-              throw new StaleExternalLeaseError(plan.group.group_id, leaseVersion)
-            }
             groupOutcomes.push({
               groupId: plan.group.group_id,
               groupKind: plan.groupKind,
@@ -3367,6 +3335,40 @@ export class ClinicalProposalService implements ClinicalProposalPort {
               input: parsed,
               operation: 'clinical-changeset.sign',
             }, () => {
+              const failedAtTs = this.#currentTime(input.context)
+              const failed = this.#repository.failExternalGroupWithLease(input.context, {
+                changesetId: loaded.changeset.changeset_id,
+                groupId: plan.group.group_id,
+                leaseVersion,
+                errorJson: JSON.stringify(externalAttempt.error),
+                updatedAt: failedAtTs,
+              })
+              if (!failed) {
+                throw new StaleExternalLeaseError(plan.group.group_id, leaseVersion)
+              }
+              this.#repository.revertRunQueuedGroupsAndMarkAttention(input.context, {
+                changesetId: loaded.changeset.changeset_id,
+                runId,
+                attentionReason: 'group-failed',
+                updatedAt: failedAtTs,
+              })
+              this.#commands.recordAuditEventInCurrentTransaction(
+                input.context,
+                'clinical-changeset.external-write-failed',
+                {
+                  changesetId: loaded.changeset.changeset_id,
+                  groupId: plan.group.group_id,
+                  idempotencyKey: groupIdempotencyKey,
+                  leaseVersion,
+                  code: externalAttempt.error.code,
+                },
+                'failed',
+                {
+                  action: 'E',
+                  entityReference: `ClinicalChangesetGroup/${plan.group.group_id}`,
+                  entityRole: 'clinical-changeset-external-write',
+                },
+              )
               const refreshedView = this.#loadChangesetViewOrThrow(
                 input.context,
                 subject.subjectKind,
@@ -4119,6 +4121,9 @@ export class ClinicalProposalService implements ClinicalProposalPort {
             )
           }
 
+          const outpatientBaseline = this.#readOutpatientBaselineIfNeeded(input.context, subject)
+          const inpatientBaseline = this.#readInpatientBaselineIfNeeded(input.context, subject)
+
           await this.#testHooks?.onBeforeRecoverClaim?.({
             changesetId: changeset.changeset_id,
             groupId: group.group_id,
@@ -4217,18 +4222,16 @@ export class ClinicalProposalService implements ClinicalProposalPort {
             }
           })
 
-          await this.#testHooks?.onAfterRecoverClaim?.({
-            changesetId: changeset.changeset_id,
-            groupId: claimedExternal.lockedGroup.group_id,
-            action: 'retry-original-key',
-            runId: retryRunId,
-          })
-
-          const outpatientBaseline = this.#readOutpatientBaselineIfNeeded(input.context, subject)
-          const inpatientBaseline = this.#readInpatientBaselineIfNeeded(input.context, subject)
           const lockedGroup = claimedExternal.lockedGroup
           const leaseVersion = claimedExternal.leaseVersion
           const originalIdempotencyKey = lockedGroup.execution_idempotency_key!
+
+          await this.#testHooks?.onAfterRecoverClaim?.({
+            changesetId: changeset.changeset_id,
+            groupId: lockedGroup.group_id,
+            action: 'retry-original-key',
+            runId: retryRunId,
+          })
 
           const externalAttempt = await withChangesetTelemetryAsync(
             this.#telemetry,
@@ -4280,126 +4283,182 @@ export class ClinicalProposalService implements ClinicalProposalPort {
             },
           )
 
-          // 按 lease_version 条件更新：旧尝试晚到时不匹配则忽略且不触碰变更状态
-          const transitionApplied = this.#commands.runInTransaction(() => {
-            const now = this.#currentTime(input.context)
-            if (externalAttempt.kind === 'committed') {
-              const committed = this.#repository.commitExternalGroupWithLease(input.context, {
-                changesetId: changeset.changeset_id,
-                groupId: lockedGroup.group_id,
-                leaseVersion,
-                receiptJson: JSON.stringify(externalAttempt.receipt),
-                updatedAt: now,
-              })
-              if (!committed) return false
-              const currentGroups = this.#repository.listGroupsByChangeset(input.context, changeset.changeset_id)
-              const nextAttentionReason = resolveChangesetAttentionReason(currentGroups)
-              this.#repository.completeExecutionRun(input.context, {
-                changesetId: changeset.changeset_id,
-                runId: retryRunId,
-                nextStatus: nextAttentionReason === null ? 'open' : 'attention-required',
-                attentionReason: nextAttentionReason,
-                updatedAt: now,
-              })
-              return true
-            }
-            if (externalAttempt.kind === 'ambiguous') {
-              const frozen = this.#repository.freezeExternalGroupAmbiguousWithLease(input.context, {
-                changesetId: changeset.changeset_id,
-                groupId: lockedGroup.group_id,
-                leaseVersion,
-                errorJson: JSON.stringify(externalAttempt.error),
-                updatedAt: now,
-              })
-              if (!frozen) return false
-              const currentGroups = this.#repository.listGroupsByChangeset(input.context, changeset.changeset_id)
-              const nextAttentionReason = resolveChangesetAttentionReason(currentGroups) ?? 'outcome-ambiguous'
-              this.#repository.completeExecutionRun(input.context, {
-                changesetId: changeset.changeset_id,
-                runId: retryRunId,
-                nextStatus: 'attention-required',
-                attentionReason: nextAttentionReason,
-                updatedAt: now,
-              })
-              return true
-            }
-            const failed = this.#repository.failExternalGroupWithLease(input.context, {
-              changesetId: changeset.changeset_id,
-              groupId: lockedGroup.group_id,
-              leaseVersion,
-              errorJson: JSON.stringify(externalAttempt.error),
-              updatedAt: now,
-            })
-            if (!failed) return false
-            const currentGroups = this.#repository.listGroupsByChangeset(input.context, changeset.changeset_id)
-            const nextAttentionReason = resolveChangesetAttentionReason(currentGroups) ?? 'group-failed'
-            this.#repository.completeExecutionRun(input.context, {
-              changesetId: changeset.changeset_id,
-              runId: retryRunId,
-              nextStatus: 'attention-required',
-              attentionReason: nextAttentionReason,
-              updatedAt: now,
-            })
-            return true
-          })
-
-          if (!transitionApplied) {
-            recordMeta({
-              outcome: 'stale_lease_ignored',
-              changesetId: changeset.changeset_id,
-              groupId: lockedGroup.group_id,
-              groupKind,
-              executionBinding: 'external-write-port',
-            })
-            throw new ClinicalProposalError(
-              CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_FENCING_LOST,
-              `外部写入重试结果的租约版本已过期（groupId=${lockedGroup.group_id}, leaseVersion=${leaseVersion}），晚到结果已忽略`,
-              409,
-              { groupId: lockedGroup.group_id, leaseVersion, staleLeaseIgnored: true },
-            )
-          }
-
           const recoverOutcome = externalAttempt.kind === 'committed'
             ? (externalAttempt.reconciledViaLookup ? 'reconciled-from-receipt' as const : 'replayed-and-committed' as const)
             : externalAttempt.kind === 'ambiguous'
               ? 'frozen-ambiguous' as const
               : 'retry-failed' as const
 
-          const response = this.#commands.execute({
-            context: input.context,
-            dataSchema: recoverClinicalChangesetDataSchema,
-            expectedVersions: {},
-            idempotencyKey: input.idempotencyKey,
-            input: parsed,
-            operation: 'clinical-changeset.recover',
-          }, () => {
-            const refreshedView = this.#loadChangesetViewOrThrow(
-              input.context,
-              subject.subjectKind,
-              subject.subjectId,
-            )
-            const refreshedRow = this.#repository.findGroupById(
-              input.context,
-              changeset.changeset_id,
-              lockedGroup.group_id,
-            )!
-            return {
-              data: {
-                action: 'retry-original-key' as const,
-                outcome: recoverOutcome,
+          // 在同一事务内按 lease_version 条件更新、落库外部写入审计并写入命令回执
+          let response: RecoverClinicalChangesetResponse
+          try {
+            response = this.#commands.execute({
+              context: input.context,
+              dataSchema: recoverClinicalChangesetDataSchema,
+              expectedVersions: {},
+              idempotencyKey: input.idempotencyKey,
+              input: parsed,
+              operation: 'clinical-changeset.recover',
+            }, () => {
+              const now = this.#currentTime(input.context)
+              if (externalAttempt.kind === 'committed') {
+                const committed = this.#repository.commitExternalGroupWithLease(input.context, {
+                  changesetId: changeset.changeset_id,
+                  groupId: lockedGroup.group_id,
+                  leaseVersion,
+                  receiptJson: JSON.stringify(externalAttempt.receipt),
+                  updatedAt: now,
+                })
+                if (!committed) {
+                  throw new StaleExternalLeaseError(lockedGroup.group_id, leaseVersion)
+                }
+                const currentGroups = this.#repository.listGroupsByChangeset(input.context, changeset.changeset_id)
+                const nextAttentionReason = resolveChangesetAttentionReason(currentGroups)
+                this.#repository.completeExecutionRun(input.context, {
+                  changesetId: changeset.changeset_id,
+                  runId: retryRunId,
+                  nextStatus: nextAttentionReason === null ? 'open' : 'attention-required',
+                  attentionReason: nextAttentionReason,
+                  updatedAt: now,
+                })
+                this.#commands.recordAuditEventInCurrentTransaction(
+                  input.context,
+                  'clinical-changeset.external-write-committed',
+                  {
+                    changesetId: changeset.changeset_id,
+                    groupId: lockedGroup.group_id,
+                    idempotencyKey: originalIdempotencyKey,
+                    leaseVersion,
+                    externalReceiptId: externalAttempt.externalReceiptId,
+                    reconciledViaLookup: externalAttempt.reconciledViaLookup,
+                  },
+                  'success',
+                  {
+                    action: 'E',
+                    entityReference: `ClinicalChangesetGroup/${lockedGroup.group_id}`,
+                    entityRole: 'clinical-changeset-external-write',
+                  },
+                )
+              } else if (externalAttempt.kind === 'ambiguous') {
+                const frozen = this.#repository.freezeExternalGroupAmbiguousWithLease(input.context, {
+                  changesetId: changeset.changeset_id,
+                  groupId: lockedGroup.group_id,
+                  leaseVersion,
+                  errorJson: JSON.stringify(externalAttempt.error),
+                  updatedAt: now,
+                })
+                if (!frozen) {
+                  throw new StaleExternalLeaseError(lockedGroup.group_id, leaseVersion)
+                }
+                const currentGroups = this.#repository.listGroupsByChangeset(input.context, changeset.changeset_id)
+                const nextAttentionReason = resolveChangesetAttentionReason(currentGroups) ?? 'outcome-ambiguous'
+                this.#repository.completeExecutionRun(input.context, {
+                  changesetId: changeset.changeset_id,
+                  runId: retryRunId,
+                  nextStatus: 'attention-required',
+                  attentionReason: nextAttentionReason,
+                  updatedAt: now,
+                })
+                this.#commands.recordAuditEventInCurrentTransaction(
+                  input.context,
+                  'clinical-changeset.external-write-ambiguous',
+                  {
+                    changesetId: changeset.changeset_id,
+                    groupId: lockedGroup.group_id,
+                    idempotencyKey: originalIdempotencyKey,
+                    leaseVersion,
+                    code: externalAttempt.error.code,
+                  },
+                  'failed',
+                  {
+                    action: 'E',
+                    entityReference: `ClinicalChangesetGroup/${lockedGroup.group_id}`,
+                    entityRole: 'clinical-changeset-external-write',
+                  },
+                )
+              } else {
+                const failed = this.#repository.failExternalGroupWithLease(input.context, {
+                  changesetId: changeset.changeset_id,
+                  groupId: lockedGroup.group_id,
+                  leaseVersion,
+                  errorJson: JSON.stringify(externalAttempt.error),
+                  updatedAt: now,
+                })
+                if (!failed) {
+                  throw new StaleExternalLeaseError(lockedGroup.group_id, leaseVersion)
+                }
+                const currentGroups = this.#repository.listGroupsByChangeset(input.context, changeset.changeset_id)
+                const nextAttentionReason = resolveChangesetAttentionReason(currentGroups) ?? 'group-failed'
+                this.#repository.completeExecutionRun(input.context, {
+                  changesetId: changeset.changeset_id,
+                  runId: retryRunId,
+                  nextStatus: 'attention-required',
+                  attentionReason: nextAttentionReason,
+                  updatedAt: now,
+                })
+                this.#commands.recordAuditEventInCurrentTransaction(
+                  input.context,
+                  'clinical-changeset.external-write-failed',
+                  {
+                    changesetId: changeset.changeset_id,
+                    groupId: lockedGroup.group_id,
+                    idempotencyKey: originalIdempotencyKey,
+                    leaseVersion,
+                    code: externalAttempt.error.code,
+                  },
+                  'failed',
+                  {
+                    action: 'E',
+                    entityReference: `ClinicalChangesetGroup/${lockedGroup.group_id}`,
+                    entityRole: 'clinical-changeset-external-write',
+                  },
+                )
+              }
+              const refreshedView = this.#loadChangesetViewOrThrow(
+                input.context,
+                subject.subjectKind,
+                subject.subjectId,
+              )
+              const refreshedRow = this.#repository.findGroupById(
+                input.context,
+                changeset.changeset_id,
+                lockedGroup.group_id,
+              )!
+              return {
+                data: {
+                  action: 'retry-original-key' as const,
+                  outcome: recoverOutcome,
+                  groupId: lockedGroup.group_id,
+                  changeset: refreshedView,
+                  group: this.#toSignGroupOutcome(refreshedRow),
+                  supersededByGroupId: null,
+                  replacementGroup: null,
+                },
+                effects: [{
+                  kind: 'updated' as const,
+                  reference: `ClinicalChangesetGroup/${lockedGroup.group_id}`,
+                  versionId: String(refreshedView.rev),
+                }],
+              }
+            })
+          } catch (error) {
+            if (error instanceof StaleExternalLeaseError) {
+              recordMeta({
+                outcome: 'stale_lease_ignored',
+                changesetId: changeset.changeset_id,
                 groupId: lockedGroup.group_id,
-                changeset: refreshedView,
-                group: this.#toSignGroupOutcome(refreshedRow),
-                supersededByGroupId: null,
-                replacementGroup: null,
-              },
-              effects: [{
-                kind: 'updated' as const,
-                reference: `ClinicalChangesetGroup/${lockedGroup.group_id}`,
-                versionId: String(refreshedView.rev),
-              }],
+                groupKind,
+                executionBinding: 'external-write-port',
+              })
+              throw new ClinicalProposalError(
+                CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_FENCING_LOST,
+                `外部写入重试结果的租约版本已过期（groupId=${lockedGroup.group_id}, leaseVersion=${leaseVersion}），晚到结果已忽略`,
+                409,
+                { groupId: lockedGroup.group_id, leaseVersion, staleLeaseIgnored: true },
+              )
             }
-          })
+            throw error
+          }
           recordMeta({
             outcome: recoverOutcome,
             changesetId: changeset.changeset_id,
@@ -5458,7 +5517,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     )
   }
 
-  // ── Operation 9: clinical-changeset.directive.acknowledge (A6) ─────────────
+  // ── Operation 9: clinical-changeset.directive.acknowledge ─────────────
 
   acknowledgeDirective(input: {
     readonly context: ActorContext
@@ -5892,7 +5951,9 @@ export class ClinicalProposalService implements ClinicalProposalPort {
         return false
       })
       if (needsCapabilityLookup) {
-        externalWriteCapabilities = await externalPort.getCapabilities()
+        externalWriteCapabilities = externalClinicalWriteCapabilitiesSchema.parse(
+          await externalPort.getCapabilities(),
+        )
       }
     }
 
@@ -6459,7 +6520,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     let submitResult: OutboundWriteSubmitResult | undefined
     let submitThrownError: unknown
     try {
-      submitResult = await externalPort.submitCommand({
+      submitResult = outboundWriteSubmitResultSchema.parse(await externalPort.submitCommand({
         idempotencyKey: input.idempotencyKey,
         changesetId: input.changesetId,
         stepIndex: input.stepNo,
@@ -6470,7 +6531,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
         approvedAt: input.approvedAt,
         payload: externalPayload,
         leaseVersion: input.leaseVersion,
-      })
+      }))
     } catch (error) {
       submitThrownError = error
     }
@@ -6521,13 +6582,13 @@ export class ClinicalProposalService implements ClinicalProposalPort {
       }
     }
 
-    // 超时、抛出异常或对端返回 unknown：严禁换键重发，先按原确定性幂等键查询对端回执（A6）
+    // 超时、抛出异常或对端返回 unknown：严禁换键重发，先按原确定性幂等键查询对端回执
     let lookupResult: OutboundWriteReceiptLookupResult | undefined
     let lookupThrownError: unknown
     try {
-      lookupResult = await externalPort.lookupReceipt({
+      lookupResult = outboundWriteReceiptLookupResultSchema.parse(await externalPort.lookupReceipt({
         idempotencyKey: input.idempotencyKey,
-      })
+      }))
     } catch (error) {
       lookupThrownError = error
     }
