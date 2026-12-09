@@ -115,7 +115,7 @@ export interface UseVoiceCaptureResult {
   startContinuous: () => Promise<void>
   stop: () => void
   togglePause: () => void
-  beginHold: () => Promise<void>
+  beginHold: (startedAtMs?: number) => Promise<void>
   commitHold: () => void
   cancelHold: (reason?: string) => void
   clearError: () => void
@@ -536,10 +536,10 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
     }
   }, [options.disabled, startParaformer, startWebSpeech, teardownAll])
 
-  const beginHold = useCallback(async () => {
+  const beginHold = useCallback(async (startedAtMs?: number) => {
     if (options.disabled) return
     teardownAll('idle')
-    holdStartedAtRef.current = Date.now()
+    holdStartedAtRef.current = startedAtMs ?? Date.now()
     onSpeechStartRef.current?.()
     if (sttProviderRef.current === 'paraformer-realtime-v2') {
       await startParaformer('hold')

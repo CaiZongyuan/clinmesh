@@ -27,6 +27,7 @@ import {
 } from '../../shell/consultation-ambient-store.ts'
 import {
   useSpeechPlayback,
+  useUnifiedVoiceButton,
   useVoiceCapture,
   useVoiceConfig,
   useVoiceSettings,
@@ -104,10 +105,13 @@ function ConsultationCollapsedPill({
   const replyExecuting = unanswered && replyStatus === 'executing'
   const lastPatientTurn = consultation.turns.findLast(turn => turn.speaker === 'patient' && turn.kind === 'text')
 
-  const voiceActive = capture.isListening
-    || capture.status === 'connecting'
-    || capture.status === 'holding'
-    || capture.status === 'committing'
+  const voiceBtn = useUnifiedVoiceButton({
+    capture,
+    disabled: readOnly,
+    zh,
+    allowResumeWhenPaused: true,
+  })
+  const { holdingActive, slideCancelling, voiceActive } = voiceBtn
   const clampedLevel = Math.min(1, Math.max(0, capture.level))
   const recordingStyle: (CSSProperties & { '--voice-level'?: string }) | undefined = voiceActive
     ? { '--voice-level': clampedLevel.toFixed(3) }
@@ -118,14 +122,22 @@ function ConsultationCollapsedPill({
   if (capture.isPaused) {
     previewText = zh ? '已暂停收音 · 麦克风已关闭（点击右侧恢复）' : 'Microphone paused — click to resume'
     previewTone = 'text-warning'
+  } else if (slideCancelling) {
+    previewText = zh ? '松开即可取消本次语音发送' : 'Release to cancel this voice message'
+    previewTone = 'font-medium text-destructive'
   } else if (voiceActive || capture.interimText.length > 0) {
     previewText = capture.interimText.length > 0
       ? capture.interimText
-      : (zh ? '正在听写医生语音…' : 'Listening for clinician speech…')
+      : holdingActive
+        ? (zh ? '请说话，松开发送（上滑取消）…' : 'Speak now, release to send (slide up to cancel)…')
+        : (zh ? '正在听写医生语音…' : 'Listening for clinician speech…')
     previewTone = 'font-medium text-info'
   } else if (capture.error !== null) {
     previewText = capture.error
     previewTone = 'text-destructive'
+  } else if (capture.notice !== null) {
+    previewText = capture.notice
+    previewTone = 'text-muted-foreground'
   } else if (speech.isSpeaking) {
     previewText = zh ? '正在朗读患者回复…' : 'Reading patient reply aloud…'
     previewTone = 'text-info'
@@ -142,7 +154,7 @@ function ConsultationCollapsedPill({
   } else if (readOnly) {
     previewText = zh ? '点击展开只读查看诊室问诊记录' : 'Expand to review read-only consultation history'
   } else {
-    previewText = zh ? '可点击语音直接提问，或展开悬浮问诊窗' : 'Use voice or expand the floating consultation window'
+    previewText = zh ? '点击开启持续录音，长按可临时说话' : 'Click to toggle recording or hold to talk'
   }
 
   const pillContent = (
@@ -227,36 +239,59 @@ function ConsultationCollapsedPill({
           <Button
             aria-label={capture.isPaused
               ? (zh ? '恢复诊室语音收音' : 'Resume consultation microphone')
-              : voiceActive
-                ? (zh ? '停止诊室语音听写' : 'Stop consultation dictation')
-                : (zh ? '开始诊室语音听写' : 'Start consultation dictation')}
+              : holdingActive
+                ? (zh ? '松开发送诊室语音' : 'Release to send consultation voice')
+                : voiceActive
+                  ? (zh ? '停止诊室语音听写' : 'Stop consultation dictation')
+                  : (zh ? '开始诊室语音听写' : 'Start consultation dictation')}
             aria-pressed={voiceActive}
             className={cn(
-              'rounded-full gap-1',
-              voiceActive && 'border-info/60 bg-info/15 text-info ring-2 ring-info/30 hover:bg-info/20 hover:text-info',
+              'touch-pan-x select-none rounded-full gap-1',
+              voiceActive && !slideCancelling && !holdingActive && 'border-info/60 bg-info/15 text-info ring-2 ring-info/30 hover:bg-info/20 hover:text-info',
             )}
             data-consultation-pill-voice=""
+            data-voice-mode={capture.activeMode ?? 'idle'}
             data-voice-paused={capture.isPaused ? 'true' : 'false'}
-            onClick={() => {
-              if (capture.isPaused) capture.togglePause()
-              else if (voiceActive) capture.stop()
-              else void capture.startContinuous()
-            }}
+            onBlur={voiceBtn.onBlur}
+            onClick={voiceBtn.onClick}
+            onKeyDown={voiceBtn.onKeyDown}
+            onKeyUp={voiceBtn.onKeyUp}
+            onPointerCancel={voiceBtn.onPointerCancel}
+            onPointerDown={voiceBtn.onPointerDown}
+            onPointerMove={voiceBtn.onPointerMove}
+            onPointerUp={voiceBtn.onPointerUp}
             size="xs"
+            title={capture.isPaused
+              ? (zh ? '点击恢复诊室语音收音' : 'Click to resume microphone')
+              : (zh ? '点击开启/关闭持续录音；长按临时说话，松开发送（上滑取消）' : 'Click to toggle recording; hold to talk (slide up to cancel)')}
             type="button"
-            variant={capture.isPaused ? 'secondary' : 'outline'}
+            variant={slideCancelling
+              ? 'destructive'
+              : holdingActive
+                ? 'default'
+                : capture.isPaused
+                  ? 'secondary'
+                  : 'outline'}
           >
             {capture.isPaused
               ? <MicOffIcon aria-hidden="true" className="size-3.5" />
-              : voiceActive
-                ? <SquareIcon aria-hidden="true" className="size-3 fill-current" />
-                : <MicIcon aria-hidden="true" className="size-3.5" />}
+              : holdingActive || slideCancelling
+                ? <MicIcon aria-hidden="true" className="size-3.5" />
+                : voiceActive
+                  ? <SquareIcon aria-hidden="true" className="size-3 fill-current" />
+                  : <MicIcon aria-hidden="true" className="size-3.5" />}
             <span>
               {capture.isPaused
                 ? (zh ? '已暂停' : 'Paused')
-                : voiceActive
-                  ? (zh ? '停止' : 'Stop')
-                  : (zh ? '语音' : 'Voice')}
+                : slideCancelling
+                  ? (zh ? '松开取消' : 'Cancel')
+                  : holdingActive
+                    ? (zh ? '松开发送' : 'Release')
+                    : capture.status === 'committing'
+                      ? (zh ? '整理中…' : 'Saving…')
+                      : voiceActive
+                        ? (zh ? '停止' : 'Stop')
+                        : (zh ? '语音' : 'Voice')}
             </span>
           </Button>
         )}
@@ -432,6 +467,7 @@ export function FloatingConsultationWidget({
 
   // Single shared voice capture & patient TTS playback controller owned by FloatingConsultationWidget
   // so expanding / collapsing between C1 pill and C2 window never resets or tears down live audio.
+  const [voiceFollowBottomNonce, setVoiceFollowBottomNonce] = useState(0)
   const { config: voiceConfig } = useVoiceConfig()
   const voiceSettings = useVoiceSettings()
   const speech = useSpeechPlayback({
@@ -452,6 +488,7 @@ export function FloatingConsultationWidget({
       if (!action.pending && !unanswered) {
         speech.interrupt()
         action.onAsk(cleaned)
+        setVoiceFollowBottomNonce(current => current + 1)
       } else {
         const current = useFloatingConsultationStore.getState().draftsByCaseId[caseId] ?? ''
         setDraft(caseId, current.trim().length > 0 ? `${current.trim()} ${cleaned}` : cleaned)
@@ -680,7 +717,7 @@ export function FloatingConsultationWidget({
               patientGender={patientGender}
               patientName={patientName}
               readOnly={readOnly}
-              sharedVoice={{ capture, speech }}
+              sharedVoice={{ capture, speech, followBottomNonce: voiceFollowBottomNonce }}
             />
           </div>
 

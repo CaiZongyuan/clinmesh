@@ -254,7 +254,7 @@ describe('ConsultationPage voice bar & patient TTS playback', () => {
     expect(spokenUtterances.at(-1)?.text).toBe('历史记录：三天前开始咳嗽。')
   })
 
-  it('guards push-to-talk against short taps, supports slide-up cancel, commits >= 600ms speech, and shows privacy pause banner', async () => {
+  it('integrates click-to-toggle continuous recording and long-press hold-to-talk (with short-hold guard, slide-up cancel, commit, and privacy pause) into one button', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-11-28T10:00:00Z'))
 
@@ -272,32 +272,47 @@ describe('ConsultationPage voice bar & patient TTS playback', () => {
       />,
     )
 
-    const holdBtn = screen.getByTestId('voice-hold-btn')
+    const voiceBtn = screen.getByTestId('voice-continuous-btn')
+    expect(screen.queryByTestId('voice-hold-btn')).toBeNull()
 
-    // 1. Short tap (< 600ms) is discarded without calling onAsk
-    fireEvent.pointerDown(holdBtn, { button: 0, pointerId: 1, clientY: 200 })
-    act(() => { vi.advanceTimersByTime(250) })
-    fireEvent.pointerUp(holdBtn, { button: 0, pointerId: 1, clientY: 200 })
+    // 1. Short tap (< 280ms) toggles continuous recording ON, and a second short tap stops it
+    fireEvent.pointerDown(voiceBtn, { button: 0, pointerId: 10, clientY: 200 })
+    act(() => { vi.advanceTimersByTime(100) })
+    fireEvent.pointerUp(voiceBtn, { button: 0, pointerId: 10, clientY: 200 })
+    expect(voiceBtn.getAttribute('aria-pressed')).toBe('true')
+    expect(voiceBtn.getAttribute('data-voice-mode')).toBe('continuous')
+    fireEvent.pointerDown(voiceBtn, { button: 0, pointerId: 11, clientY: 200 })
+    act(() => { vi.advanceTimersByTime(80) })
+    fireEvent.pointerUp(voiceBtn, { button: 0, pointerId: 11, clientY: 200 })
+    expect(voiceBtn.getAttribute('aria-pressed')).toBe('false')
+    expect(onAsk).not.toHaveBeenCalled()
+
+    // 2. Brief hold (280ms <= duration < 600ms) enters hold mode and discards as too short
+    fireEvent.pointerDown(voiceBtn, { button: 0, pointerId: 1, clientY: 200 })
+    act(() => { vi.advanceTimersByTime(420) })
+    expect(voiceBtn.getAttribute('data-voice-mode')).toBe('hold')
+    fireEvent.pointerUp(voiceBtn, { button: 0, pointerId: 1, clientY: 200 })
     expect(onAsk).not.toHaveBeenCalled()
     expect(screen.getByTestId('voice-live-status').textContent).toContain('说话时间过短')
 
-    // 2. Slide up (> 48px) cancels cleanly without sending
-    fireEvent.pointerDown(holdBtn, { button: 0, pointerId: 2, clientY: 200 })
+    // 3. Long press + slide up (> 48px) cancels cleanly without sending
+    fireEvent.pointerDown(voiceBtn, { button: 0, pointerId: 2, clientY: 200 })
     act(() => { vi.advanceTimersByTime(800) })
     act(() => { MockSpeechRecognition.latest?.emitResult('不想发出的内容', true) })
-    fireEvent.pointerMove(holdBtn, { button: 0, pointerId: 2, clientY: 130 })
-    expect(holdBtn.textContent).toContain('松开取消')
-    fireEvent.pointerUp(holdBtn, { button: 0, pointerId: 2, clientY: 130 })
+    fireEvent.pointerMove(voiceBtn, { button: 0, pointerId: 2, clientY: 130 })
+    expect(voiceBtn.textContent).toContain('松开取消')
+    fireEvent.pointerUp(voiceBtn, { button: 0, pointerId: 2, clientY: 130 })
     expect(onAsk).not.toHaveBeenCalled()
 
-    // 3. Hold >= 600ms commits and sends utterance
-    fireEvent.pointerDown(holdBtn, { button: 0, pointerId: 3, clientY: 200 })
+    // 4. Long press >= 600ms commits and sends utterance, then returns to idle
+    fireEvent.pointerDown(voiceBtn, { button: 0, pointerId: 3, clientY: 200 })
     act(() => { vi.advanceTimersByTime(900) })
     act(() => { MockSpeechRecognition.latest?.emitResult('请问胸痛会向后背放射吗？', true) })
-    fireEvent.pointerUp(holdBtn, { button: 0, pointerId: 3, clientY: 200 })
+    fireEvent.pointerUp(voiceBtn, { button: 0, pointerId: 3, clientY: 200 })
     expect(onAsk).toHaveBeenCalledWith('请问胸痛会向后背放射吗？')
+    expect(voiceBtn.getAttribute('aria-pressed')).toBe('false')
 
-    // 4. Privacy pause stops capture and displays explicit banner
+    // 5. Privacy pause stops capture and displays explicit banner
     fireEvent.click(screen.getByTestId('voice-pause-btn'))
     expect(screen.getByTestId('voice-privacy-paused-banner').textContent).toContain('麦克风采集已完全关闭')
   })

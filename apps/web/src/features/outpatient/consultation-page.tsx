@@ -88,6 +88,7 @@ function ConsultationScrollToBottomController({
 export interface ConsultationSharedVoiceController {
   readonly capture: UseVoiceCaptureResult
   readonly speech: UseSpeechPlaybackResult
+  readonly followBottomNonce?: number | undefined
 }
 
 export interface ConsultationPageProps {
@@ -112,6 +113,7 @@ export function ConsultationPage(props: ConsultationPageProps): React.JSX.Elemen
     return (
       <ConsultationPageView
         {...props}
+        externalFollowBottomNonce={props.sharedVoice.followBottomNonce}
         sharedCapture={props.sharedVoice.capture}
         speech={props.sharedVoice.speech}
       />
@@ -159,7 +161,7 @@ function StandaloneConsultationPage(props: ConsultationPageProps): React.JSX.Ele
     }
   }, [caseId, props.consultation.turns, props.patientBirthDate, props.patientGender, props.readOnly, voiceSettings.autoSpeakPatient])
 
-  return <ConsultationPageView {...props} sharedCapture={undefined} speech={speech} />
+  return <ConsultationPageView {...props} externalFollowBottomNonce={0} sharedCapture={undefined} speech={speech} />
 }
 
 function ConsultationPageView({
@@ -168,6 +170,7 @@ function ConsultationPageView({
   compact = false,
   consultation,
   draft,
+  externalFollowBottomNonce = 0,
   locale,
   messages,
   onDraftChange,
@@ -178,11 +181,13 @@ function ConsultationPageView({
   sharedCapture,
   speech,
 }: ConsultationPageProps & {
+  externalFollowBottomNonce?: number | undefined
   sharedCapture: UseVoiceCaptureResult | undefined
   speech: UseSpeechPlaybackResult
 }): React.JSX.Element {
   const [uncontrolledMessage, setUncontrolledMessage] = useState('')
   const [followBottomNonce, setFollowBottomNonce] = useState(0)
+  const effectiveFollowBottomNonce = followBottomNonce + externalFollowBottomNonce
   const message = draft ?? uncontrolledMessage
   const setMessage = (updater: string | ((prev: string) => string)) => {
     const next = typeof updater === 'function' ? updater(message) : updater
@@ -223,7 +228,7 @@ function ConsultationPageView({
   return (
     <section aria-label={messages.consultationRecord} className={compact ? 'flex min-h-0 min-w-0 flex-1 flex-col gap-2' : 'flex min-h-0 min-w-0 flex-1 flex-col gap-3'}>
       <MessageScrollerProvider autoScroll defaultScrollPosition="end">
-        <ConsultationScrollToBottomController followBottomNonce={followBottomNonce} />
+        <ConsultationScrollToBottomController followBottomNonce={effectiveFollowBottomNonce} />
         <MessageScroller data-agent-consultation="" className="min-h-0 flex-1">
           <MessageScrollerViewport>
             <MessageScrollerContent className={compact ? 'gap-2.5 p-2' : 'gap-4 p-3'}>

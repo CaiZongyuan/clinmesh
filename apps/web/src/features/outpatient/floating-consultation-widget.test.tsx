@@ -400,6 +400,98 @@ describe('FloatingConsultationWidget C1 收起态与 C2 悬浮展开态', () => 
     expect(screen.getByTestId('voice-pause-btn').getAttribute('aria-pressed')).toBe('false')
   })
 
+  it('C1 收起胶囊单按钮同时支持长按临时录音（松开发送、上滑取消）与短按开关持续录音', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-09T09:00:00Z'))
+    type MockSpeechResultEvent = {
+      resultIndex: number
+      results: ArrayLike<{ isFinal: boolean; 0?: { transcript: string } }>
+    }
+    let activeOnResult: ((event: MockSpeechResultEvent) => void) | null = null
+
+    class MockPillSpeechRecognition {
+      lang = 'zh-CN'
+      continuous = false
+      interimResults = false
+      onstart: (() => void) | null = null
+      onresult: ((event: MockSpeechResultEvent) => void) | null = null
+      onerror: (() => void) | null = null
+      onend: (() => void) | null = null
+      start() {
+        activeOnResult = this.onresult
+        this.onstart?.()
+      }
+      stop() {
+        this.onend?.()
+      }
+      abort() {}
+    }
+
+    vi.stubGlobal('SpeechRecognition', MockPillSpeechRecognition)
+    const onAsk = vi.fn()
+    try {
+      renderWidget(
+        <FloatingConsultationWidget
+          action={{ error: null, onAsk, onRetry: vi.fn(), pending: false }}
+          caseId="case-pill-hold"
+          consultation={makeConsultation(2)}
+          documentUpdateCount={0}
+          locale="zh-CN"
+          messages={messages}
+          onOpenRecord={vi.fn()}
+          patientName="陈志远"
+          readOnly={false}
+        />,
+      )
+
+      const pill = screen.getByRole('region', { name: '诊室问诊收起胶囊条' })
+      const voiceBtn = pill.querySelector('[data-consultation-pill-voice]') as HTMLButtonElement
+
+      // 1. Long press >= 280ms enters hold mode; slide up cancels cleanly without sending
+      fireEvent.pointerDown(voiceBtn, { button: 0, pointerId: 1, clientY: 300 })
+      act(() => { vi.advanceTimersByTime(700) })
+      expect(voiceBtn.getAttribute('data-voice-mode')).toBe('hold')
+      expect(voiceBtn.textContent).toContain('松开发送')
+      act(() => {
+        activeOnResult?.({
+          resultIndex: 0,
+          results: [{ isFinal: true, 0: { transcript: '取消这条临时语音' } }],
+        })
+      })
+      fireEvent.pointerMove(voiceBtn, { button: 0, pointerId: 1, clientY: 220 })
+      expect(voiceBtn.textContent).toContain('松开取消')
+      fireEvent.pointerUp(voiceBtn, { button: 0, pointerId: 1, clientY: 220 })
+      expect(onAsk).not.toHaveBeenCalled()
+      expect(pill.getAttribute('data-recording')).toBe('false')
+
+      // 2. Long press >= 600ms without slide-up commits and stops recording automatically
+      fireEvent.pointerDown(voiceBtn, { button: 0, pointerId: 2, clientY: 300 })
+      act(() => { vi.advanceTimersByTime(800) })
+      act(() => {
+        activeOnResult?.({
+          resultIndex: 0,
+          results: [{ isFinal: true, 0: { transcript: '请问有胸痛伴出冷汗吗？' } }],
+        })
+      })
+      fireEvent.pointerUp(voiceBtn, { button: 0, pointerId: 2, clientY: 300 })
+      expect(onAsk).toHaveBeenCalledWith('请问有胸痛伴出冷汗吗？')
+      expect(pill.getAttribute('data-recording')).toBe('false')
+
+      // 3. Short click (< 280ms) toggles continuous recording ON and second click turns it OFF
+      fireEvent.pointerDown(voiceBtn, { button: 0, pointerId: 3, clientY: 300 })
+      act(() => { vi.advanceTimersByTime(100) })
+      fireEvent.pointerUp(voiceBtn, { button: 0, pointerId: 3, clientY: 300 })
+      expect(voiceBtn.getAttribute('data-voice-mode')).toBe('continuous')
+      expect(pill.getAttribute('data-recording')).toBe('true')
+      fireEvent.pointerDown(voiceBtn, { button: 0, pointerId: 4, clientY: 300 })
+      act(() => { vi.advanceTimersByTime(90) })
+      fireEvent.pointerUp(voiceBtn, { button: 0, pointerId: 4, clientY: 300 })
+      expect(pill.getAttribute('data-recording')).toBe('false')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('传入 pillContainer 时将 C1 胶囊内嵌渲染至底部操作栏宿主容器且不生成浮层包装', () => {
     const host = document.createElement('div')
     document.body.append(host)
