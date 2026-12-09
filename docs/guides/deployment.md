@@ -45,7 +45,7 @@ pnpm reference:sync
 
 开发态复用已验证的本地资料。某类资料缺失且对应资料源不可达时，该类输出一行跳过状态。未配置独立参考库时跳过参考目录与 DRG 同步，并可登录基础演示。
 
-绕过准备入口直接启动 Server 且参考库缺少当前 Release 时，进程以 `REFERENCE_RELEASE_NOT_FOUND` 失败关闭；仅显式移除 `CLINMESH_REFERENCE_DATABASE_PATH` 时才回退内置最小合成 fixture（诊断与检验为空，仅含 3 条合成药品）。
+在开发沙箱中，Server 启动校验发现已配置的参考库尚无任何发布时，临床目录使用内置最小合成夹具，诊断与检验目录为空，药品目录含 3 条合成药品。同步发布后重启 Server 即可使用外部临床目录。生产和 `live` 配置指向参考库时，找不到选定的 Release 仍会报告 `REFERENCE_RELEASE_NOT_FOUND`。开发沙箱中的参考库已有发布但找不到选定的 Release 时也会报告该错误。
 
 ### 离线 DRG 资料核对
 

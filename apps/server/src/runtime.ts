@@ -693,6 +693,7 @@ async function bootClinMeshRuntime(
     ?? preBootProfile?.worldMode
     ?? presetDefinition?.worldMode
     ?? 'sandbox'
+  const runtimeDevelopmentMode = options.isDevelopmentMode ?? isServerDevelopmentMode()
   const activeCapabilityScope: CapabilityScope = sliceMode
     ? (sliceAssembly?.capabilityScope ?? presetDefinition?.capabilityScope ?? 'specialist-lite')
     : (preBootProfile?.capabilityScope ?? presetDefinition?.capabilityScope ?? (configuredWorldMode === 'live' ? 'specialist-lite' : 'full-hospital'))
@@ -998,6 +999,9 @@ async function bootClinMeshRuntime(
         allowLocalEvaluation: options.guidelineLocalEvaluation === true,
       })
     }
+    let referenceDataReader: SqliteReferenceDataRepository | undefined
+    let offlineReferenceInventoryReader: SqliteReferenceDataRepository | undefined
+    let activeReferenceReleaseId = options.activeReferenceReleaseId
     if (options.referenceDatabasePath !== undefined) {
       referenceDatabase = openReferenceDatabase({
         busyTimeoutMs: 5_000,
@@ -1007,13 +1011,17 @@ async function bootClinMeshRuntime(
           : { performanceObserver: options.referencePerformanceObserver }),
         readonly: true,
       })
-      verifyReferenceDatabase(referenceDatabase, {
+      const { releaseCount } = verifyReferenceDatabase(referenceDatabase, {
         mode: options.referenceDatabaseVerifyMode ?? 'metadata',
       })
+      const reader = new SqliteReferenceDataRepository(referenceDatabase)
+      if (runtimeDevelopmentMode && configuredWorldMode === 'sandbox' && releaseCount === 0) {
+        offlineReferenceInventoryReader = reader
+        activeReferenceReleaseId = undefined
+      } else {
+        referenceDataReader = reader
+      }
     }
-    const referenceDataReader = referenceDatabase === undefined
-      ? undefined
-      : new SqliteReferenceDataRepository(referenceDatabase)
 
     if (isMemoryDb && options.dataGovernance?.runtimeDataDir === undefined) {
       ephemeralDataDir = mkdtempSync(join(tmpdir(), 'clinmesh-data-gov-'))
@@ -1126,7 +1134,6 @@ async function bootClinMeshRuntime(
           }
         : preBootProfile?.capabilityBindings
 
-    const runtimeDevelopmentMode = options.isDevelopmentMode ?? isServerDevelopmentMode()
     const effectiveInitialDeploymentPolicy: DeploymentPolicy = options.deploymentPolicy
       ?? resolveDeploymentPolicy(preBootProfile?.deploymentPolicy, configuredWorldMode, {
         isDevelopmentMode: runtimeDevelopmentMode,
@@ -1367,7 +1374,8 @@ async function bootClinMeshRuntime(
         }),
         createHospitalCatalogModule({
           ...(referenceDataReader === undefined ? {} : { referenceDataReader }),
-          ...(options.activeReferenceReleaseId === undefined ? {} : { activeReferenceReleaseId: options.activeReferenceReleaseId }),
+          ...(offlineReferenceInventoryReader === undefined ? {} : { offlineReferenceInventoryReader }),
+          ...(activeReferenceReleaseId === undefined ? {} : { activeReferenceReleaseId }),
           ...(options.dataGovernance?.initialHospitalPack === undefined
             ? {}
             : { initialHospitalPack: options.dataGovernance.initialHospitalPack }),
@@ -1477,9 +1485,7 @@ async function bootClinMeshRuntime(
           ? [createClinicalProposalModule({ ...clockOptions })]
           : []),
         createCaseSimulationModule({
-          ...(options.activeReferenceReleaseId === undefined
-            ? {}
-            : { activeReferenceReleaseId: options.activeReferenceReleaseId }),
+          ...(activeReferenceReleaseId === undefined ? {} : { activeReferenceReleaseId }),
           aiTimeoutMs,
           createBaselineRuntime: baselineRuntimeFactory,
           generationAbortSignal: generationAbort.signal,

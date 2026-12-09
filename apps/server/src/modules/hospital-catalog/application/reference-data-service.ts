@@ -92,6 +92,7 @@ function builtinReferenceData(): ReferenceDataReleaseList {
 
 export class ReferenceDataService {
   readonly #activeReleaseId: string | undefined
+  readonly #inventoryReader: Pick<ReferenceDataReader, 'offlineInventories'> | undefined
   readonly #reader: ReferenceDataReader | undefined
   readonly #auditInventoryRead: ((context: ActorContext, outcome: 'success' | 'failed', inventoryIds: string[]) => void) | undefined
 
@@ -99,8 +100,10 @@ export class ReferenceDataService {
     reader?: ReferenceDataReader,
     activeReleaseId?: string,
     auditInventoryRead?: (context: ActorContext, outcome: 'success' | 'failed', inventoryIds: string[]) => void,
+    inventoryReader: Pick<ReferenceDataReader, 'offlineInventories'> | undefined = reader,
   ) {
     this.#activeReleaseId = activeReleaseId
+    this.#inventoryReader = inventoryReader
     this.#reader = reader
     this.#auditInventoryRead = auditInventoryRead
   }
@@ -113,7 +116,7 @@ export class ReferenceDataService {
       }
       const query = offlineReferenceInventoryQuerySchema.parse(input)
       result = offlineReferenceInventoryListSchema.parse(
-        this.#reader?.offlineInventories?.(query) ?? { items: [], ...query, total: 0 },
+        this.#inventoryReader?.offlineInventories?.(query) ?? { items: [], ...query, total: 0 },
       )
     } catch (error) {
       this.#auditInventoryRead?.(context, 'failed', [])

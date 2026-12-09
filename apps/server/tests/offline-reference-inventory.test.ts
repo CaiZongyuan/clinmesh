@@ -76,16 +76,19 @@ describe('offline reference inventory maintenance CLI', () => {
     })
   })
 
-  it('exposes the prepared inventory to administrators through the reference-data HTTP query and rejects clinical roles', async () => {
+  it.each([true, false])('exposes the prepared inventory to administrators and rejects clinical roles with a clinical release present: %s', async (withClinicalRelease) => {
     const input = await fixture()
     await runReferenceDatabaseCli(['prepare-inventory', '--database', input.databasePath, '--manifest', input.lockPath, '--input-root', input.root])
-    await runReferenceDatabaseCli(['import', '--database', input.databasePath, '--manifest',
-      fileURLToPath(new URL('./fixtures/reference-data/hospital-reference-release.json', import.meta.url))])
+    if (withClinicalRelease) {
+      await runReferenceDatabaseCli(['import', '--database', input.databasePath, '--manifest',
+        fileURLToPath(new URL('./fixtures/reference-data/hospital-reference-release.json', import.meta.url))])
+    }
     const password = 'Synthetic-offline-inventory-test-2026!'
     const runtime = await createClinMeshRuntime({
       databasePath: join(input.root, 'operational.sqlite'), referenceDatabasePath: input.databasePath,
       authBaseUrl: 'http://localhost', trustedOrigins: ['http://localhost'], demoPassword: password,
       authSecret: 'test-auth-secret-with-at-least-32-characters',
+      isDevelopmentMode: true,
       cursorSecret: 'test-cursor-secret-with-at-least-32-characters', migrationMode: 'apply',
     })
     try {

@@ -1,12 +1,13 @@
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readServerStartupConfig } from './config.ts'
+import { isServerDevelopmentMode } from './kernel/deployment-policy.ts'
 import { createClinMeshServerRuntime } from './runtime.ts'
 import { createSupervisedRestartController, startMetricsServer, startServer } from './server.ts'
 
 async function main(): Promise<void> {
   const moduleDirectory = dirname(fileURLToPath(import.meta.url))
-  const { config, demoPasswordFile } = readServerStartupConfig(process.env)
+  const { config, environment, demoPasswordFile } = readServerStartupConfig(process.env)
   const defaultWebRoot = resolve(moduleDirectory, '../../web/dist')
   const webRoot = resolve(config.webRoot ?? defaultWebRoot)
   const databasePath = resolve(config.databasePath)
@@ -52,6 +53,7 @@ async function main(): Promise<void> {
     inboundReliability: {
       deadLetterRetentionDays: config.inboundDeadLetterRetentionDays,
     },
+    isDevelopmentMode: isServerDevelopmentMode(environment.NODE_ENV),
     ...(config.launch === undefined ? {} : { launch: config.launch }),
     pathologyAssetDirectory: resolve(config.pathologyAssetDirectory),
     pathologyCatalogDirectory: resolve(config.pathologyCatalogDirectory),
