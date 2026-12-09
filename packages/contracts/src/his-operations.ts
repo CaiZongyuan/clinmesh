@@ -1382,7 +1382,7 @@ const operationCliMetadataList = [
     },
     risk: 'read',
     roles: ['outpatient-doctor'],
-    summary: '列出本院已开展的 ECG 与 TTE 服务；报告为文字与结构化结果，无像素或素材依赖',
+    summary: '列出本院门诊功能检查目录及可用状态，含 ECG、TTE 和甲状腺及颈部淋巴结彩色多普勒超声。报告使用文字与结构化结果，无像素或素材依赖。',
     version: 1,
   },
   {

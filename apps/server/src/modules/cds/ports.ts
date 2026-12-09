@@ -37,6 +37,7 @@ import type {
   GuidelineTopicId,
   PackSourceSummary,
 } from '@clinmesh/contracts/guideline-topics'
+import type { ExaminationServiceSnapshot } from '@clinmesh/contracts/his'
 import type { CoronaryVesselFinding } from '@clinmesh/contracts/inpatient-angiography'
 import type { inpatientFullClinicalResponseSchema } from '@clinmesh/contracts/inpatient-clinical'
 import type { pciMeasurementSchema } from '@clinmesh/contracts/inpatient-pci-selection'
@@ -402,7 +403,7 @@ export interface CdsClinicalDataPort {
   ): ReadonlyArray<{
     readonly contentJson: string
     readonly diagnosticReportId: string
-    readonly examCode: 'ecg-12-lead' | 'tte'
+    readonly examCode: ExaminationServiceSnapshot['examCode']
   }>
   listCaseActiveLaboratoryReports(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
@@ -795,7 +796,7 @@ export interface CdsDiagnosticsPeerPort {
   ): Array<{
     readonly contentJson: string
     readonly diagnosticReportId: string
-    readonly examCode: 'ecg-12-lead' | 'tte'
+    readonly examCode: ExaminationServiceSnapshot['examCode']
   }>
   listCaseActiveLaboratoryReports(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,

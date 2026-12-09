@@ -328,7 +328,7 @@ function buildStandardMedicationsFromPack(
       },
     }
     const doseText = `${def.defaultDoseAmount} ${safety.doseLimits.unit}`
-    const snapshot = pci?.product ?? {
+    const snapshot = pci?.product ?? def.product ?? {
       id: `synthetic-medication-product-${def.suffix}`,
       code: `CM-NHSA-PRODUCT-${def.suffix.toUpperCase()}`,
       version: 'clinmesh-synthetic-medications-2026-11-13',

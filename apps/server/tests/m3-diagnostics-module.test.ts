@@ -709,7 +709,7 @@ describe('M3.3 L2 Diagnostics (modules/diagnostics) vertical module', () => {
     )
     expect(examCatalogRes.status).toBe(200)
     const examCatalog = caseExaminationServiceCatalogSchema.parse(await examCatalogRes.json())
-    expect(examCatalog.items.map(item => item.service.examCode)).toEqual(['ecg-12-lead', 'tte'])
+    expect(examCatalog.items.map(item => item.service.examCode)).toEqual(['ecg-12-lead', 'thyroid-neck-ultrasound', 'tte'])
 
     const currentDetail = doctorCaseDetailSchema.parse(await (await runtime.app.request(
       `/api/his/v1/doctor/cases/${visit.outpatientCaseId}`,

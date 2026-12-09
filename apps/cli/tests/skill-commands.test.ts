@@ -543,6 +543,21 @@ it('独立检查收费示例按原费用收款并保留取消退款与历史兼�
   for (const term of ['CATALOG_CONFLICT', 'legacy-unbilled', 'Ordinary cancellation rejects', 'insurance.cancel', 'no second charge', 'reviewedService', 'explicitly review again', 'no CLI command or Agent Grant']) expect(workflows).toContain(term)
 })
 
+it('门诊功能检查目录示例与 Catalog 同步列出甲状腺超声', async () => {
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const [skill, workflows] = await Promise.all([
+    readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8'),
+    readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/references/clinical-workflows.md'), 'utf8'),
+  ])
+  const line = commandLines(skill).find(line => line.startsWith('clinmesh doctor case examination-services list '))!
+  expect(line).toBe('clinmesh doctor case examination-services list --case-id <case-id>')
+  const operation = inspectExample(program, line).operation!
+  expect(operation.id).toBe('doctor.case.examination-services.list')
+  expect(operation.summary).toContain('甲状腺及颈部淋巴结彩色多普勒超声')
+  expect(skill).toContain('甲状腺及颈部淋巴结彩色多普勒超声')
+  expect(workflows).toContain('thyroid and neck lymph node color Doppler ultrasound')
+})
+
 it('keeps inpatient pharmacy and charge reads and receipts aligned with role-specific contracts', async () => {
   const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
   const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-inpatient/SKILL.md'), 'utf8')

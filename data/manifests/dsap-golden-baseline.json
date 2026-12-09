@@ -5166,7 +5166,7 @@
         "status": "generation-failed"
       },
       "singleLabTsh": {
-        "catalogCode": "1201004A",
+        "catalogCode": "1200604A",
         "generationError": {
           "code": "INVESTIGATION_UNSUPPORTED",
           "message": "本病例未预置该检查"

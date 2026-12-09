@@ -516,7 +516,7 @@ describe('outpatient workflow HTTP contract: registration, triage, revisit, and 
       ]),
       prescriptionConclusionSupported: true,
     })
-    expect(clinicalCatalog.medications).toHaveLength(22)
+    expect(clinicalCatalog.medications).toHaveLength(23)
 
     const detailResponse = await runtime.app.request(
       `/api/his/v1/doctor/cases/${testCase.caseId}`,

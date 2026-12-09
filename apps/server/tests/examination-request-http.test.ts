@@ -20,7 +20,7 @@ afterEach(async () => {
   }
 })
 
-it('offers pixel-free ECG/TTE and freezes a normal adult report after payment', async () => {
+it('lists the pixel-free examination services and freezes a normal adult ECG report after payment', async () => {
   const bundle = caseBundle({
     gender: 'male',
     index: [{ ...acuteBronchitis, resourceType: 'Condition' }],
@@ -39,7 +39,7 @@ it('offers pixel-free ECG/TTE and freezes a normal adult report after payment', 
   expect(catalog.status).toBe(200)
   expect(
     (await catalog.json()).items.map((entry: { service: { examCode: string } }) => entry.service.examCode),
-  ).toEqual(['ecg-12-lead', 'tte'])
+  ).toEqual(['ecg-12-lead', 'thyroid-neck-ultrasound', 'tte'])
   const prereq = await satisfyOutpatientOrderPrerequisites(item.runtime, visit.doctor, visit.outpatientCaseId)
   const saved = await item.runtime.app.request(
     `/api/his/v1/encounters/${visit.encounterId}/examination-request/draft`,

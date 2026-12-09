@@ -1,4 +1,5 @@
 import type { ClinicalQualityReceipt } from '@clinmesh/contracts/clinical-quality'
+import { examinationExamCodeSchema } from '@clinmesh/contracts/his'
 import type { ImagingExamCode } from '@clinmesh/contracts/imaging'
 import {
   inpatientInvestigationAcknowledgeInputSchema,
@@ -24,6 +25,7 @@ import { classifyInpatientLaboratoryCategory } from '../domain/inpatient-laborat
 import {
   examinationRequestPolicy,
   imagingRequestPolicy,
+  inpatientReadyExamCodes,
   laboratoryRequestPolicy,
 } from '../domain/request-policies.ts'
 import type { DiagnosticsRepository } from '../infra/diagnostics-repository.ts'
@@ -134,10 +136,10 @@ export class InpatientInvestigations {
         const raw: unknown = JSON.parse(row.config_json)
         const record = z.record(z.string(), z.unknown()).safeParse(raw)
         const config = record.success ? record.data : {}
-        const examination = z.object({ name: z.string(), examCode: z.enum(['ecg-12-lead', 'tte']) }).safeParse(config.examinationService)
+        const examination = z.object({ name: z.string(), examCode: examinationExamCodeSchema }).safeParse(config.examinationService)
         const imaging = z.object({ name: z.string(), examCode: z.enum(['chest-radiograph', 'chest-ct-plain']) }).safeParse(config.imagingService)
         const billing = inpatientInvestigationBillingSchema.safeParse(config.inpatientInvestigationBilling)
-        if (examination.success && billing.success) {
+        if (examination.success && inpatientReadyExamCodes.has(examination.data.examCode) && billing.success) {
           return [{
             id: row.service_id,
             kind: 'examination' as const,
@@ -263,7 +265,7 @@ export class InpatientInvestigations {
           expectedDraftVersion: saved.data.draftVersion,
           expectedVersions: versions,
           idempotencyKey,
-          readyExamCodes: new Set(['ecg-12-lead', 'tte']),
+          readyExamCodes: inpatientReadyExamCodes,
           ...(supportingInfo === undefined ? {} : { supportingInfo }),
         })
         requestId = issued.data.request.id

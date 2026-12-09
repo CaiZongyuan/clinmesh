@@ -334,6 +334,10 @@ export class ExaminationResultResolver {
       throw new InvestigationGenerationError('INVESTIGATION_UNSUPPORTED', '功能检查缺少固定合成病例来源')
     }
     const service = examinationServiceSnapshotSchema.parse(JSON.parse(requestRow.service_snapshot_json))
+    const { examCode } = service
+    if (examCode === 'thyroid-neck-ultrasound') {
+      throw new InvestigationGenerationError('INVESTIGATION_UNSUPPORTED', '本病例未预置该检查')
+    }
     const source = this.#cases.get(workspaceId, sourceCtx.syntheticCaseId)
     const truth = this.#cases.getTruthForSimulator(workspaceId, sourceCtx.syntheticCaseId)
     if (source === undefined || truth === undefined) {
@@ -358,7 +362,7 @@ export class ExaminationResultResolver {
     const hasPriorSigned = this.#diagnostics.hasPriorSignedExaminationReport(
       scope,
       requestRow.case_id,
-      service.examCode,
+      examCode,
       requestId,
     )
     const stagePriority = buildTruthStagePriority({
@@ -366,7 +370,7 @@ export class ExaminationResultResolver {
       isRepeat: hasPriorSigned,
       isRevisit: sourceCtx.isRevisit,
     })
-    const requested = definitions[service.examCode]
+    const requested = definitions[examCode]
     const finalizedHidden = hidden.filter(finalizedObservation)
     const allTaggedMeasurements = finalizedHidden.flatMap((item) => {
       const parentStage = readTruthStage(item)
@@ -381,9 +385,9 @@ export class ExaminationResultResolver {
     const isSpecificExamMeasurement = (measurement: z.infer<typeof measurementSchema>) =>
       requested.some(definition => matchesExamMetric(
         measurement,
-        service.examCode,
+        examCode,
         definition,
-        !(service.examCode === 'ecg-12-lead' && definition.code === 'ventricular-rate'),
+        !(examCode === 'ecg-12-lead' && definition.code === 'ventricular-rate'),
       ))
     const examSpecificBucket = selectStageBucket(
       allTaggedMeasurements.filter(entry => isSpecificExamMeasurement(entry.measurement)),
@@ -392,7 +396,7 @@ export class ExaminationResultResolver {
     )
     const selectedMetricStage: CaseTruthStage | undefined = examSpecificBucket?.stage
     const conclusionCandidates = finalizedHidden
-      .filter(item => matchesExamConclusion(item, service.examCode))
+      .filter(item => matchesExamConclusion(item, examCode))
       .map(item => ({ resource: item, stage: readTruthStage(item) }))
     const conclusionBucket = selectStageBucket(conclusionCandidates, entry => entry.stage, stagePriority)
     const resolvedStage = selectedMetricStage ?? conclusionBucket?.stage
@@ -425,12 +429,12 @@ export class ExaminationResultResolver {
         : rawUnit
     )
     const exact = requested.map((definition) => {
-      if (service.examCode === 'ecg-12-lead' && definition.code === 'ventricular-rate' && !hasEcgSpecificTruth) {
+      if (examCode === 'ecg-12-lead' && definition.code === 'ventricular-rate' && !hasEcgSpecificTruth) {
         return undefined
       }
       const directMatches = stageMeasurements.filter(measurement => matchesExamMetric(
         measurement,
-        service.examCode,
+        examCode,
         definition,
         false,
       ))
@@ -438,7 +442,7 @@ export class ExaminationResultResolver {
         ? directMatches
         : stageMeasurements.filter(measurement => matchesExamMetric(
             measurement,
-            service.examCode,
+            examCode,
             definition,
             true,
           ))
@@ -526,7 +530,7 @@ export class ExaminationResultResolver {
     const content: InvestigationResultContent = investigationResultContentSchema.parse({
       conclusion: hasExact
         ? (exactConclusion ?? '功能检查结果见结构化指标，请结合临床判断。')
-        : service.examCode === 'ecg-12-lead'
+        : examCode === 'ecg-12-lead'
           ? '窦性心律，未见明显 ST-T 异常（确定性合成成人基线）。'
           : '心脏结构及左室收缩、舒张功能未见明显异常（确定性合成成人基线）。',
       results: requested.map((definition, index) => {

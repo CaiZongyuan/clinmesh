@@ -5,6 +5,8 @@ import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import {
   apiErrorSchema,
+  billingCaseSchema,
+  caseExaminationServiceCatalogSchema,
   caseLaboratoryCatalogSearchSchema,
   commandResponseSchema,
   doctorCaseDetailSchema,
@@ -175,7 +177,7 @@ describe('DSAP Golden Case Pack & Strict Pre-populated Investigation Resolution 
       testItem('0500103A', '凝血酶原时间测定', '血浆', 's', 1, [rangeRule(11, 14)]),
       testItem('0500203A', '活化部分凝血活酶时间测定', '血浆', 's', 1, [rangeRule(25, 37)]),
       testItem('0501703A', 'D-二聚体测定', '血浆', 'mg/L', 2, [upperRule(0.5, 0.05)]),
-      testItem('1201004A', '促甲状腺激素测定', '血清、血浆', 'mIU/L', 2, [rangeRule(0.27, 4.2)]),
+      testItem('1200604A', '促甲状腺激素测定', '血清、血浆', 'mIU/L', 2, [rangeRule(0.27, 4.2)]),
     ]
     const panels = [
       panelItem('CN-LAB-CARDIAC', '心肌损伤标志物组合', '血清、血浆', ['2100104A', '2100304A', '2100404A', '2100504A', '2100604A', '2100704A']),
@@ -418,7 +420,7 @@ describe('DSAP Golden Case Pack & Strict Pre-populated Investigation Resolution 
       return (await fetchCaseDetail()).laboratoryRequests!.requests.find(req => req.id === issued.id)!
     }
 
-    const orderAndRunExam = async (serviceId: 'examination-ecg-12-lead' | 'examination-tte') => {
+    const orderAndRunExam = async (serviceId: string) => {
       const detailBefore = await fetchCaseDetail()
       const saved = examinationRequestDraftResponseSchema.parse(await (await postJson(
         `/api/his/v1/encounters/${started.encounterId}/examination-request/draft`,
@@ -442,6 +444,18 @@ describe('DSAP Golden Case Pack & Strict Pre-populated Investigation Resolution 
           input: { expectedDraftVersion: saved.draftVersion },
         },
       )).json()).data.request
+      if (serviceId === 'examination-thyroid-neck-ultrasound') {
+        const cashier = await signIn(ready, 'cashier@demo.clinmesh.local')
+        const billing = await ready.app.request(`/api/his/v1/billing/cases/${started.outpatientCaseId}`, {
+          headers: { cookie: cashier },
+        })
+        expect(billing.status, await billing.clone().text()).toBe(200)
+        const charges = billingCaseSchema.parse(await billing.json()).charges
+        expect(charges.find(charge => charge.chargeItemId === issued.billing?.chargeItemId)).toMatchObject({
+          descriptionZh: '甲状腺及颈部淋巴结彩色多普勒超声',
+          amountFen: 18000,
+        })
+      }
       await payOutpatientInvestigation(ready, {
         caseId: started.outpatientCaseId,
         category: 'examination',
@@ -460,7 +474,7 @@ describe('DSAP Golden Case Pack & Strict Pre-populated Investigation Resolution 
     const cardiacResult = await orderAndRunLab(cardiacService.id, cardiacService.allowedIndicationCodes[0]!)
     expect(cardiacResult.status).toBe('reported')
 
-    const tshItem = publishedLabs.items.find(entry => entry.referenceConcept.code === '1201004A')!
+    const tshItem = publishedLabs.items.find(entry => entry.referenceConcept.code === '1200604A')!
     expect(tshItem).toBeDefined()
     const tshResult = await orderAndRunLab(tshItem.id, tshItem.allowedIndicationCodes[0]!)
     expect(tshResult.status).toBe('generation-failed')
@@ -484,6 +498,31 @@ describe('DSAP Golden Case Pack & Strict Pre-populated Investigation Resolution 
       code: 'INVESTIGATION_UNSUPPORTED',
       message: '本病例未预置该检查',
     })
+
+    const servicesResponse = await ready.app.request(`/api/his/v1/doctor/cases/${started.outpatientCaseId}/examination-services`, {
+      headers: { cookie: cookies.doctor },
+    })
+    expect(servicesResponse.status, await servicesResponse.clone().text()).toBe(200)
+    const { items } = caseExaminationServiceCatalogSchema.parse(await servicesResponse.json())
+    const thyroid = items.find(item => item.service.name === '甲状腺及颈部淋巴结彩色多普勒超声')
+    expect(thyroid).toMatchObject({
+      available: true,
+      service: {
+        id: 'examination-thyroid-neck-ultrasound',
+        department: '超声科',
+        bodySite: '甲状腺及颈部淋巴结',
+        modality: 'US',
+        insuranceCoverage: { included: true, priorSelfPayBps: 1000 },
+        reportSections: ['technique', 'findings', 'impression'],
+        outpatientBilling: { priceFen: 18000 },
+      },
+    })
+    const thyroidResult = await orderAndRunExam(thyroid!.service.id)
+    expect(thyroidResult).toMatchObject({
+      status: 'generation-failed',
+      generationError: { code: 'INVESTIGATION_UNSUPPORTED', message: '本病例未预置该检查' },
+    })
+    expect(thyroidResult.report).toBeUndefined()
 
     expect(llmCallCount).toBe(0)
     expect(prereq.encounterId).toBe(started.encounterId)

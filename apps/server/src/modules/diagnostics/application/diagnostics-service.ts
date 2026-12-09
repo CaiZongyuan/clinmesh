@@ -229,10 +229,7 @@ export class DiagnosticsService implements DiagnosticsPort {
   }
 
   issueExaminationRequest(input: Parameters<DiagnosticsPort['issueExaminationRequest']>[0]) {
-    return this.#examination.issue({
-      ...input,
-      readyExamCodes: new Set(['ecg-12-lead', 'tte']),
-    })
+    return this.#examination.issue(input)
   }
 
   cancelExaminationRequest(input: Parameters<DiagnosticsPort['cancelExaminationRequest']>[0]) {

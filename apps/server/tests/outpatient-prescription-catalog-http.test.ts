@@ -230,6 +230,59 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
     expect(issuePrescriptionResponseSchema.parse(await issued.json()).data.prescription.items).toHaveLength(5)
   })
 
+  it('lets an outpatient doctor select the national thyroid diagnosis', async () => {
+    const { password, runtime } = await setupRuntime()
+    const visit = await startActiveVisit(runtime, password)
+    const response = await runtime.app.request('/api/his/v1/catalogs/clinical', { headers: { cookie: visit.doctor } })
+    expect(response.status, await response.clone().text()).toBe(200)
+    const { diagnoses } = clinicalCatalogSchema.parse(await response.json())
+    const thyroid = diagnoses.find(item => item.code === 'E04.100')
+    expect(thyroid).toMatchObject({ nameZh: '非毒性单个甲状腺结节' })
+    await signInitialOutpatientDocument(runtime, visit.doctor, visit.caseId)
+    await confirmDiagnosis(runtime, visit.doctor, visit.encounterId, visit.encounterVersion, thyroid!.id)
+  })
+
+  it('issues linagliptin 5 mg once daily and rejects excess single and daily doses', async () => {
+    const { password, runtime } = await setupRuntime()
+    const visit = await startActiveVisit(runtime, password)
+    const response = await runtime.app.request('/api/his/v1/catalogs/clinical', { headers: { cookie: visit.doctor } })
+    expect(response.status, await response.clone().text()).toBe(200)
+    const { medications } = clinicalCatalogSchema.parse(await response.json())
+    const linagliptin = medications.find(item => item.nameZh === '利格列汀片')
+    expect(linagliptin).toMatchObject({
+      defaultDoseText: '5 mg', defaultFrequencyCode: 'QD', defaultRouteCode: 'PO', dosageForm: '片剂', strength: '5mg',
+      safety: {
+        pharmacologyClasses: ['dpp4'], indicationPrefixes: ['E11'],
+        doseLimits: { unit: 'mg', maximumSingleDose: 5, maximumDailyDose: 5 },
+      },
+    })
+    expect(JSON.stringify(linagliptin?.packageInsert)).toContain('肾功能不全无需调整剂量')
+    await signInitialOutpatientDocument(runtime, visit.doctor, visit.caseId)
+    const encounterVersion = await confirmDiagnosis(runtime, visit.doctor, visit.encounterId, visit.encounterVersion, 'diagnosis-type-2-diabetes-hyperglycemia')
+    const expectedVersions = { [visit.encounterRef]: encounterVersion }
+    const regimen = { catalogItemId: linagliptin!.id, doseText: '5 mg', frequencyCode: 'QD', routeCode: 'PO', courseDays: 7, quantity: 7 }
+    const save = (item: typeof regimen) => runtime.app.request(`/api/his/v1/encounters/${visit.encounterId}/prescription/draft`, {
+      method: 'PUT', headers: commandHeaders(visit.doctor),
+      body: JSON.stringify({ expectedVersions, input: { expectedDraftVersion: 0, items: [item] } }),
+    })
+    for (const unsafe of [{ ...regimen, doseText: '10 mg' }, { ...regimen, frequencyCode: 'BID' }]) {
+      const rejected = await save(unsafe)
+      expect(rejected.status, await rejected.clone().text()).toBe(409)
+      expect(await rejected.json()).toMatchObject({ error: { reason: 'PRESCRIPTION_DOSAGE_NOT_ALLOWED' } })
+    }
+    const saved = await save(regimen)
+    expect(saved.status, await saved.clone().text()).toBe(200)
+    const draft = prescriptionDraftResponseSchema.parse(await saved.json()).data
+    const issued = await runtime.app.request(`/api/his/v1/encounters/${visit.encounterId}/prescription/actions/issue`, {
+      method: 'POST', headers: commandHeaders(visit.doctor),
+      body: JSON.stringify({ expectedVersions, input: { expectedDraftVersion: draft.draftVersion } }),
+    })
+    expect(issued.status, await issued.clone().text()).toBe(200)
+    const { prescription } = issuePrescriptionResponseSchema.parse(await issued.json()).data
+    expect(prescription.items).toHaveLength(1)
+    expect(prescription.items[0]).toMatchObject(regimen)
+  })
+
   it('exposes hospital pharmacy medication specifications and unit prices in clinicalCatalog', async () => {
     const { password, runtime } = await setupRuntime()
     const doctor = await signIn(runtime, 'doctor@demo.clinmesh.local', password)
@@ -1041,14 +1094,14 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
     const outpatientCatalog = clinicalCatalogSchema.parse(
       await (await runtime.app.request('/api/his/v1/catalogs/clinical', { headers: { cookie: doctor } })).json(),
     )
-    expect(outpatientCatalog.medications).toHaveLength(22)
+    expect(outpatientCatalog.medications).toHaveLength(23)
     expect(outpatientCatalog.medications.every(item => item.packageInsert !== undefined)).toBe(true)
 
     const doctorContext = z.object({ actor: z.any() }).parse(
       await (await runtime.app.request('/api/auth/context', { headers: { cookie: doctor } })).json(),
     )
     const recommendationMedications = runtime.workflow.doctorRecommendationMedications(doctorContext.actor)
-    expect(recommendationMedications).toHaveLength(22)
+    expect(recommendationMedications).toHaveLength(23)
     expect(recommendationMedications.every(item => !('packageInsert' in item))).toBe(true)
 
     const prepareRes = await runtime.app.request('/api/his/v1/inpatient/pci-data/prepare', {

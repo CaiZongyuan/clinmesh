@@ -107,7 +107,7 @@ clinmesh service complete --input @service-completion.json --idempotency-key <ke
 
 ## Functional examination requests
 
-ECG（12 导联心电图）与 TTE（经胸超声心动图）使用 examination 独立申请，不依赖影像或病理素材。先查当前病例服务目录，保存服务与指征草稿，再用其当前版本签发；收费员按原费用收款或办理医保，足额确定资金后才执行。报告中的 findings、impression 与 results 是可读的冻结结果，不提供波形、像素或任意报告正文写入。
+ECG（12 导联心电图）、TTE（经胸超声心动图）和甲状腺及颈部淋巴结彩色多普勒超声使用 `examination` 独立申请。先查当前病例服务目录，保存服务与指征草稿，再用草稿当前版本签发。收费员按原费用收款或办理医保，足额确定资金后才执行。报告只读，以冻结的 `findings`、`impression` 和 `results` 提供文字与结构化结果。甲状腺超声缺少预置仿真结果时，申请进入 `generation-failed` 并返回 `INVESTIGATION_UNSUPPORTED`，可按原申请办理取消。
 
 作者定义病例必须提供完整精确真值；普通 Synthea 成人病例缺少完整精确真值且存在心血管阳性事实时，申请进入 generation-failed，不会补造正常报告；INVESTIGATION_TRUTH_INCOMPATIBLE 与 INVESTIGATION_UNSUPPORTED 先保留原失败事实并重新评估检查需求，不通过重复开单绕过。其他可恢复执行故障按当前 Task 与申请版本重试原申请，保留原费用与结果快照。已签发报告用 examination-report acknowledge 确认已阅；该确认只表示阅读文字和结构化结果，完诊前必须处理所有未完成申请与未阅报告。取消与资金冲突按[共享收费与取消步骤](references/clinical-workflows.md#outpatient-investigation-billing-and-cancellation)处理。
 

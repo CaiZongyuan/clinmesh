@@ -20,8 +20,8 @@ describe('synthetic medication package inserts and clinical rule alignment', () 
     syntheticWstValueSetSnapshot,
   )
 
-  it('provides schema-valid synthetic package inserts for all 22 baseline medications plus PCI iohexol', () => {
-    expect(baseline.catalog.medications).toHaveLength(22)
+  it('provides schema-valid synthetic package inserts for all 23 baseline medications plus PCI iohexol', () => {
+    expect(baseline.catalog.medications).toHaveLength(23)
     for (const medication of baseline.catalog.medications) {
       expect(medication.packageInsert, medication.id).toBeDefined()
       const parsed = medicationPackageInsertSchema.parse(medication.packageInsert)
@@ -126,7 +126,7 @@ describe('synthetic medication package inserts and clinical rule alignment', () 
     }
   })
 
-  it('declares controlled defaultRouteCode and allowedRouteCodes for all 22 baseline medications plus PCI iohexol', () => {
+  it('declares controlled defaultRouteCode and allowedRouteCodes for all 23 baseline medications plus PCI iohexol', () => {
     const expectedNonOral: Record<string, { defaultRouteCode: string; allowedRouteCodes: string[] }> = {
       'medication-nitroglycerin': { defaultRouteCode: 'SL', allowedRouteCodes: ['SL', 'PO'] },
       'medication-pci-heparin': { defaultRouteCode: 'IV', allowedRouteCodes: ['IV', 'IVGTT', 'IH'] },

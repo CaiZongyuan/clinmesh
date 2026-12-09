@@ -108,7 +108,7 @@ describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governanc
     expect(cardiovascularMaterials).toHaveLength(231)
     expect(syntheticInpatientSurgeryCatalog.procedures).toHaveLength(8)
     expect(syntheticInpatientSurgeryCatalog.materials).toHaveLength(5 + 231)
-    expect(Object.keys(compiled.packageInserts)).toHaveLength(24)
+    expect(Object.keys(compiled.packageInserts)).toHaveLength(25)
     expect(standardMedicationPackageInsert('medication-acetaminophen')?.genericName).toBe('对乙酰氨基酚片')
     expect(standardMedicationPackageInsert('medication-pci-aspirin')?.genericName).toBe('阿司匹林肠溶片')
 
@@ -132,6 +132,13 @@ describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governanc
     ])
     expect(baseline.catalog.medications.find(m => m.id === 'medication-acetaminophen')?.priceFen).toBe(120)
     expect(baseline.catalog.medications.find(m => m.id === 'medication-pci-aspirin')?.priceFen).toBe(50)
+    expect(baseline.catalog.medications.find(m => m.id === 'medication-linagliptin')).toMatchObject({
+      product: {
+        id: 'nhsa-medication-product:nhsa-drugs@2026-01-09.r4:XA10BHL343A001010100638',
+        code: 'XA10BHL343A001010100638',
+        system: 'urn:clinmesh:reference:nhsa-medication-product',
+      },
+    })
   })
 
   it('enforces the Epoch Version Freeze Invariant across pack switch v1 -> v2 and Epoch reset', async () => {

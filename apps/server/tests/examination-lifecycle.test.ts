@@ -1,5 +1,6 @@
 import { rm } from 'node:fs/promises'
 import { afterEach, expect, it } from 'vitest'
+import { guidelineTopicBundleSchema } from '@clinmesh/contracts/guideline-topics'
 import {
   billingCaseSchema,
   doctorCaseDetailSchema,
@@ -10,6 +11,7 @@ import {
 } from '@clinmesh/contracts/his'
 import { inpatientCommandResponseSchema } from '@clinmesh/contracts/inpatient'
 import {
+  inpatientInvestigationCatalogSchema,
   inpatientInvestigationsSchema,
   inpatientInvestigationResponseSchema,
 } from '@clinmesh/contracts/inpatient-investigations'
@@ -131,6 +133,57 @@ async function dispatchAll(runtime: Awaited<ReturnType<typeof createImagingRunti
     /* Drain controlled deterministic outbox. */
   }
 }
+
+it('门诊病例已有甲状腺超声正式报告时仍可读取指南专题', async () => {
+  const s = await setup()
+  const request = await s.issue('examination-thyroid-neck-ultrasound')
+  await payOutpatientInvestigation(s.runtime, {
+    caseId: s.visit.outpatientCaseId,
+    category: 'examination',
+    chargeItemId: request.billing!.chargeItemId,
+  })
+  while ((await s.detail()).examinationRequests?.requests[0]?.status !== 'in-progress') {
+    expect(await s.runtime.dispatcher.dispatchOnce()).toBeDefined()
+  }
+
+  // 用 RIS 签发合成报告。当前仿真解析器没有该检查的预置结果。
+  const { data: report } = s.runtime.diagnostics.reportExaminationRequest({
+    context: s.runtime.identity.resolveSystemActor({
+      actorId: 'actor-ris-system',
+      epoch: 'epoch-1',
+      operation: 'examination-request.report',
+      resource: 'examination-request',
+      scenarioRunId: 'scenario-run-1',
+      workspaceId: 'workspace-demo',
+    }),
+    eventId: 'thyroid-ultrasound-report',
+    requestId: request.id,
+    result: { content: {
+      conclusion: '甲状腺合成检查结果：单个结节',
+      results: [{
+        code: 'thyroid-nodule',
+        display: '甲状腺结节',
+        interpretation: 'abnormal',
+        referenceRange: { text: '未见结节' },
+        value: '单个结节',
+      }],
+    } },
+  })
+  expect((await s.detail()).examinationRequests?.requests[0]).toMatchObject({
+    id: request.id,
+    status: 'reported',
+    service: { examCode: 'thyroid-neck-ultrasound' },
+    report: { diagnosticReportId: report.diagnosticReportId },
+  })
+
+  const topics = await s.runtime.app.request(
+    `/api/his/v1/doctor/cases/${s.visit.outpatientCaseId}/guideline-topics?topicId=acute-chest-pain-acs`,
+    { headers: { cookie: s.visit.doctor } },
+  )
+  expect(topics.status, await topics.clone().text()).toBe(200)
+  expect(guidelineTopicBundleSchema.parse(await topics.json()).items.map(item => item.topic.id))
+    .toEqual(['acute-chest-pain-acs'])
+})
 
 it('功能检查门诊合成医保按原申请分配，撤销待遇后才允许临床取消', async () => {
   const s = await setup(),
@@ -875,6 +928,21 @@ it('无素材包住院 ECG/TTE 由护士送检、执行计费并按功能检查�
       await request(nurse, `${path}/receive`, { encounterVersion: registration.versionId, bedId: 'bed-general-1' })
     ).json(),
   ).data.admission
+  const catalogResponse = await request(doctor, '/api/his/v1/inpatient/investigation-catalog')
+  expect(catalogResponse.status, await catalogResponse.clone().text()).toBe(200)
+  const catalog = inpatientInvestigationCatalogSchema.parse(await catalogResponse.json())
+  expect(catalog.items.filter(item => item.kind === 'examination').map(({ id, priceFen, available }) => ({ id, priceFen, available })))
+    .toEqual([
+      { id: 'examination-ecg-12-lead', priceFen: 3000, available: true },
+      { id: 'examination-tte', priceFen: 18000, available: true },
+    ])
+  const thyroid = await request(doctor, `${path}/investigations/issue`, {
+    encounterVersion: admission.versionId,
+    catalogVersion: 1,
+    selection: { kind: 'examination', serviceId: 'examination-thyroid-neck-ultrasound', indication: '甲状腺结节评估' },
+  })
+  expect(thyroid.status, await thyroid.clone().text()).toBe(409)
+  expect((await thyroid.json()).error.code).toBe('INPATIENT_INVESTIGATION_UNAVAILABLE')
   for (const serviceId of ['examination-ecg-12-lead', 'examination-tte']) {
     const response = await request(doctor, `${path}/investigations/issue`, {
       encounterVersion: admission.versionId,

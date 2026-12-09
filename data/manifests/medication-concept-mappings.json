@@ -1,5 +1,5 @@
 {
-  "contentHash": "6d2a98850fb9d3cf96be1cd40d9de7058201f9190f10acb77ca838f7e25a100d",
+  "contentHash": "60ce962bb463a609e6b3f1ff3d059507d199b5a212e78c6d020b96c9fb89c94d",
   "mappingSetId": "clinmesh-rxnorm-drug-concepts",
   "mappings": [
     {
@@ -18,6 +18,27 @@
         "code": "CM-DRUG-ACETAMINOPHEN-500MG-ORAL-TABLET",
         "conceptId": "drug-concept-acetaminophen-500mg-oral-tablet",
         "display": "对乙酰氨基酚 500 mg 口服片剂",
+        "kind": "drug-concept",
+        "system": "urn:clinmesh:reference:drug-concept",
+        "version": "clinmesh-drug-concepts-2026-08-28"
+      }
+    },
+    {
+      "direction": "source-to-target",
+      "evidence": ["ClinMesh #796；RxNorm 1100702；nhsa-drugs@2026-01-09.r4 XA10BHL343A001010100638"],
+      "mappingId": "rxnorm-linagliptin-tablet-to-drug-concept",
+      "relationship": "equivalent",
+      "source": {
+        "code": "1100702",
+        "display": "linagliptin 5 MG Oral Tablet",
+        "system": "http://www.nlm.nih.gov/research/umls/rxnorm",
+        "version": "rxnorm-2026-08-03"
+      },
+      "status": "active",
+      "target": {
+        "code": "CM-DRUG-LINAGLIPTIN",
+        "conceptId": "drug-concept-linagliptin",
+        "display": "利格列汀片",
         "kind": "drug-concept",
         "system": "urn:clinmesh:reference:drug-concept",
         "version": "clinmesh-drug-concepts-2026-08-28"
@@ -71,5 +92,5 @@
   "sourceVersion": "rxnorm-2026-08-03",
   "targetSystem": "urn:clinmesh:reference:drug-concept",
   "targetVersion": "clinmesh-drug-concepts-2026-08-28",
-  "version": "2026-08-28"
+  "version": "2026-12-09"
 }
