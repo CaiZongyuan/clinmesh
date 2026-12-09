@@ -2193,4 +2193,175 @@ describe('Preview W2-14: clinical room SSO launch context exchange', () => {
     expect(disabledCapRes.status).toBe(200)
     expect(capabilityMatrixResponseSchema.parse(await disabledCapRes.json()).launchSignature).toBe('disabled')
   })
+
+  it('rejects conflicting launch patientId and external patient-encounter-feed snapshot patient without opening a wrong chart or issuing a session', async () => {
+    const dir = await makeTempDir('clinmesh-w2-14-ext-patient-conflict-')
+    const { privateKey, publicKey } = await generateKeyPair('ES256')
+    const publicJwk = { ...(await exportJWK(publicKey)), alg: 'ES256', kid: 'conflict-kid', use: 'sig' }
+    const nowMs = Date.parse('2026-12-08T11:30:00.000Z')
+
+    const encounterFeedAdapter = createReferencePatientEncounterFeedAdapter({
+      now: () => new Date(nowMs),
+    })
+
+    const runtime = await createClinMeshRuntime({
+      authBaseUrl: 'http://localhost',
+      authSecret: AUTH_SECRET,
+      cursorSecret: CURSOR_SECRET,
+      databasePath: join(dir, 'his.sqlite'),
+      demoPassword: DEMO_PASSWORD,
+      launch: {
+        allowedIssuers: [TRUSTED_ISSUER],
+        audience: LAUNCH_AUDIENCE,
+        jwks: { keys: [publicJwk] },
+      },
+      migrationMode: 'apply',
+      now: () => new Date(nowMs),
+      trustedOrigins: ['http://localhost'],
+      assembly: {
+        capabilityScope: 'specialist-lite',
+        enabledModules: [
+          'identity',
+          'hospital-catalog',
+          'data-governance',
+          'clinical-evidence',
+          'cds',
+          'outpatient',
+        ],
+        externalPorts: [
+          {
+            implementation: encounterFeedAdapter,
+            providerModuleId: 'external',
+            token: PATIENT_ENCOUNTER_FEED_PORT,
+          },
+        ],
+      },
+    })
+    closeFns.push(() => runtime.close())
+
+    const scope = { workspaceId: 'workspace-demo', epoch: 'epoch-1' }
+    const patientA = `pat-conflict-a-${randomUUID()}`
+    const patientB = `pat-conflict-b-${randomUUID()}`
+    for (const [id, name, mrn] of [
+      [patientA, '冲突测试患者甲', 'MRN-W214-CONFLICT-A'],
+      [patientB, '冲突测试患者乙', 'MRN-W214-CONFLICT-B'],
+    ] as const) {
+      runtime.fhir.forModule('outpatient').create(scope, {
+        resourceType: 'Patient',
+        id,
+        active: true,
+        identifier: [{ system: 'urn:clinmesh:mrn', value: mrn }],
+        name: [{ text: name }],
+        gender: 'female',
+        birthDate: '1988-07-07',
+      })
+    }
+
+    // Emit external encounter for patient B
+    encounterFeedAdapter.emitEvent({
+      sourceId: 'ext-enc-belongs-to-b',
+      sourceSystem: TRUSTED_ISSUER,
+      payload: {
+        departmentCode: 'organization-clinmesh',
+        departmentName: '全科门诊',
+        encounterClass: 'outpatient',
+        encounterStatus: 'in-progress',
+        eventType: 'encounter-admitted',
+        externalEncounterId: 'ext-enc-belongs-to-b',
+        externalPatientId: patientB,
+        gender: 'female',
+        patientName: '冲突测试患者乙',
+        sourceSystem: TRUSTED_ISSUER,
+      },
+    })
+
+    // Emit external encounter matching patient A via patient A's MRN identifier
+    encounterFeedAdapter.emitEvent({
+      sourceId: 'ext-enc-belongs-to-a-mrn',
+      sourceSystem: TRUSTED_ISSUER,
+      payload: {
+        departmentCode: 'organization-clinmesh',
+        departmentName: '全科门诊',
+        encounterClass: 'outpatient',
+        encounterStatus: 'in-progress',
+        eventType: 'encounter-admitted',
+        externalEncounterId: 'ext-enc-belongs-to-a-mrn',
+        externalPatientId: 'MRN-W214-CONFLICT-A',
+        gender: 'female',
+        patientName: '冲突测试患者甲',
+        sourceSystem: TRUSTED_ISSUER,
+      },
+    })
+
+    const signTicket = (claims: Record<string, unknown>) =>
+      new SignJWT({
+        aud: LAUNCH_AUDIENCE,
+        exp: Math.floor(nowMs / 1_000) + 45,
+        iat: Math.floor(nowMs / 1_000),
+        iss: TRUSTED_ISSUER,
+        jti: randomUUID(),
+        ...claims,
+      })
+        .setProtectedHeader({ alg: 'ES256', kid: 'conflict-kid' })
+        .sign(privateKey)
+
+    // 1. Ticket specifies patientA + external encounter belonging to patientB -> 409 WORKFLOW_CONFLICT, zero session, zero case created!
+    const conflictABTicket = await signTicket({
+      encounter: 'Encounter/ext-enc-belongs-to-b',
+      fhirUser: 'Practitioner/practitioner-outpatient-doctor',
+      intent: 'outpatient-consultation',
+      patient: `Patient/${patientA}`,
+      sub: 'practitioner-outpatient-doctor',
+    })
+    const conflictABResp = await runtime.app.request('/api/his/v1/launch/context-exchange', {
+      body: JSON.stringify({ ticket: conflictABTicket }),
+      headers: { 'content-type': 'application/json' },
+      method: 'POST',
+    })
+    expect(conflictABResp.status).toBe(409)
+    expect(conflictABResp.headers.get('set-cookie')).toBeNull()
+    expect(apiErrorSchema.parse(await conflictABResp.json()).error.code).toBe('WORKFLOW_CONFLICT')
+
+    const casesAfterConflict = runtime.database.driver.prepare(`
+      SELECT case_id FROM outpatient_case WHERE patient_id IN (?, ?)
+    `).all(patientA, patientB)
+    expect(casesAfterConflict).toHaveLength(0)
+
+    // 2. Ticket specifies unknown patientId + external encounter belonging to patientB -> 409 WORKFLOW_CONFLICT (never silently falls back to patientB!)
+    const conflictUnknownTicket = await signTicket({
+      encounter: 'Encounter/ext-enc-belongs-to-b',
+      fhirUser: 'Practitioner/practitioner-outpatient-doctor',
+      intent: 'outpatient-consultation',
+      patient: 'Patient/nonexistent-patient-id',
+      sub: 'practitioner-outpatient-doctor',
+    })
+    const conflictUnknownResp = await runtime.app.request('/api/his/v1/launch/context-exchange', {
+      body: JSON.stringify({ ticket: conflictUnknownTicket }),
+      headers: { 'content-type': 'application/json' },
+      method: 'POST',
+    })
+    expect(conflictUnknownResp.status).toBe(409)
+    expect(conflictUnknownResp.headers.get('set-cookie')).toBeNull()
+    expect(apiErrorSchema.parse(await conflictUnknownResp.json()).error.code).toBe('WORKFLOW_CONFLICT')
+
+    // 3. Matching patientA + external encounter using patientA's MRN identifier succeeds (303) and creates case for patientA!
+    const consistentTicket = await signTicket({
+      encounter: 'Encounter/ext-enc-belongs-to-a-mrn',
+      fhirUser: 'Practitioner/practitioner-outpatient-doctor',
+      intent: 'outpatient-consultation',
+      patient: `Patient/${patientA}`,
+      sub: 'practitioner-outpatient-doctor',
+    })
+    const consistentResp = await runtime.app.request('/api/his/v1/launch/context-exchange', {
+      body: JSON.stringify({ ticket: consistentTicket }),
+      headers: { 'content-type': 'application/json' },
+      method: 'POST',
+    })
+    expect(consistentResp.status).toBe(303)
+    const redirectLocation = consistentResp.headers.get('location')
+    expect(redirectLocation).toBeTruthy()
+    const redirectUrl = new URL(redirectLocation!, 'http://localhost')
+    expect(redirectUrl.searchParams.get('patientId')).toBe(patientA)
+    expect(redirectUrl.searchParams.get('caseId')).toBeTruthy()
+  })
 })

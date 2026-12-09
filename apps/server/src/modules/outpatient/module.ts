@@ -827,10 +827,76 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
               }
               const scope = { workspaceId: input.workspaceId, epoch: input.epoch }
 
+              const resolveLocalPatient = (rawId: string | undefined): FhirResource | undefined => {
+                const trimmed = rawId?.trim()
+                if (trimmed === undefined || trimmed.length === 0) return undefined
+                const direct = fhir.tryRead(scope, 'Patient', trimmed)
+                if (direct !== undefined) return direct
+                const byIdentifier = fhir.searchAll(
+                  scope,
+                  'Patient',
+                  new URLSearchParams({ identifier: trimmed }),
+                )
+                return byIdentifier.length === 1 ? byIdentifier[0] : undefined
+              }
+
+              const explicitPatientId = input.patientId?.trim()
+              const hasExplicitPatient = explicitPatientId !== undefined && explicitPatientId.length > 0
+              const snapshotExternalPatientId = input.encounterSnapshot?.externalPatientId?.trim()
+              const hasSnapshotPatient = snapshotExternalPatientId !== undefined && snapshotExternalPatientId.length > 0
+
+              const explicitPatient = resolveLocalPatient(explicitPatientId)
+              const snapshotPatient = resolveLocalPatient(snapshotExternalPatientId)
+
+              // 同时携带显式患者标识与外部就诊快照时，必须分别解析并校验一致性，严禁在冲突时回落打开另一患者病历。
+              if (hasExplicitPatient && hasSnapshotPatient) {
+                if (explicitPatient !== undefined && snapshotPatient !== undefined && explicitPatient.id !== snapshotPatient.id) {
+                  throw new WorkflowError(
+                    'WORKFLOW_CONFLICT',
+                    'Launch patient and encounter refer to different patients',
+                  )
+                }
+                if (
+                  explicitPatient === undefined
+                  && snapshotPatient !== undefined
+                  && explicitPatientId !== snapshotExternalPatientId
+                ) {
+                  throw new WorkflowError(
+                    'WORKFLOW_CONFLICT',
+                    'Launch patient does not match the launch encounter patient',
+                  )
+                }
+                if (
+                  explicitPatient !== undefined
+                  && snapshotPatient === undefined
+                  && explicitPatientId !== snapshotExternalPatientId
+                ) {
+                  const explicitMatchesSnapshot =
+                    explicitPatient.id === snapshotExternalPatientId
+                    || (Array.isArray(explicitPatient.identifier)
+                      && explicitPatient.identifier.some(
+                        entry => typeof entry === 'object' && entry !== null && 'value' in entry && entry.value === snapshotExternalPatientId,
+                      ))
+                  if (!explicitMatchesSnapshot) {
+                    throw new WorkflowError(
+                      'WORKFLOW_CONFLICT',
+                      'Launch encounter patient does not match the requested patient',
+                    )
+                  }
+                }
+              }
+
               if (input.encounterId !== undefined) {
                 const byEncounter = cases.findCaseByEncounter(scope, input.encounterId)
                 if (byEncounter !== undefined) {
-                  if (input.patientId !== undefined && byEncounter.patient_id !== input.patientId) {
+                  const explicitMismatchesEncounter = hasExplicitPatient && (
+                    explicitPatient !== undefined
+                      ? byEncounter.patient_id !== explicitPatient.id
+                      : byEncounter.patient_id !== explicitPatientId
+                  )
+                  const snapshotMismatchesEncounter =
+                    snapshotPatient !== undefined && byEncounter.patient_id !== snapshotPatient.id
+                  if (explicitMismatchesEncounter || snapshotMismatchesEncounter) {
                     throw new WorkflowError(
                       'WORKFLOW_CONFLICT',
                       'Launch encounter does not belong to the requested patient',
@@ -844,28 +910,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
                 }
               }
 
-              const candidatePatientIds = [
-                input.patientId,
-                input.encounterSnapshot?.externalPatientId,
-              ].filter((value): value is string => value !== undefined && value.trim().length > 0)
-
-              let patient: FhirResource | undefined
-              for (const candidateId of candidatePatientIds) {
-                const direct = fhir.tryRead(scope, 'Patient', candidateId)
-                if (direct !== undefined) {
-                  patient = direct
-                  break
-                }
-                const byIdentifier = fhir.searchAll(
-                  scope,
-                  'Patient',
-                  new URLSearchParams({ identifier: candidateId }),
-                )
-                if (byIdentifier.length === 1) {
-                  patient = byIdentifier[0]
-                  break
-                }
-              }
+              const patient = explicitPatient ?? snapshotPatient
               if (patient === undefined) {
                 return undefined
               }
