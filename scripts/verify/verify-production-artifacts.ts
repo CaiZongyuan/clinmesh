@@ -15,6 +15,8 @@ import {
   type LoadedDiseasePackArtifact,
 } from '../../apps/server/src/modules/clinical-evidence/index.ts'
 
+import { OFFLINE_RUNTIME_ASSET_PATHS } from '../../apps/server/src/runtime-asset-paths.ts'
+
 const DEFAULT_REPO_ROOT = resolve(import.meta.dirname, '../..')
 
 const SCANNABLE_EXTENSIONS = new Set([
@@ -729,7 +731,7 @@ export async function verifyProductionArtifacts(
     rootDir,
     'server',
     'apps/server/dist',
-    ['index.js'],
+    ['index.js', ...OFFLINE_RUNTIME_ASSET_PATHS],
     violations,
   )
   verifyShippedOfficialDiseasePacks(rootDir, violations)

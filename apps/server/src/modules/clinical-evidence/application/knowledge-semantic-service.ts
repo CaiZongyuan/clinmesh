@@ -347,10 +347,13 @@ export class KnowledgeSemanticService {
     const verificationCache: RequestGuidelineReadCache = new Map()
     const createSourceVerifier = (referenceIso: string): KnowledgePassageVerifier => {
       const population = resolvePatientGuidelinePopulation(birthDate, referenceIso)
-      if (this.#guidelines === undefined && effective.trustLevel === 'builtin' && this.#guidelineAnchorFingerprints !== undefined) {
-        return this.#guidelineAnchorFingerprints.verifier(effective.contentHash, population)
-      }
-      return createRequestScopedPassageVerifier({ cache: verificationCache, guidelines: this.#guidelines, population })
+      const verify = createRequestScopedPassageVerifier({
+        cache: verificationCache,
+        fingerprints: this.#guidelineAnchorFingerprints,
+        guidelines: this.#guidelines,
+        population,
+      })
+      return anchor => verify(anchor, effective)
     }
 
     const snapshots = effective.pack.knowledgeSnapshots ?? []

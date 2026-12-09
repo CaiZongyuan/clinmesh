@@ -334,10 +334,18 @@ export const capabilityAgentWriteApprovalItemSchema = z.object({
 }).strict()
 export type CapabilityAgentWriteApprovalItem = z.infer<typeof capabilityAgentWriteApprovalItemSchema>
 
+export const referenceDataLevelSchema = z.enum(['full', 'builtin-seed', 'fixture'])
+export type ReferenceDataLevel = z.infer<typeof referenceDataLevelSchema>
+export const DEFAULT_REFERENCE_DATA_LEVEL = referenceDataLevelSchema.enum.fixture
+
+export const guidelineVerificationLevelSchema = z.enum(['full-text', 'anchor-fingerprint', 'unavailable'])
+export type GuidelineVerificationLevel = z.infer<typeof guidelineVerificationLevelSchema>
+export const DEFAULT_GUIDELINE_VERIFICATION_LEVEL = guidelineVerificationLevelSchema.enum.unavailable
+
 export const capabilityMatrixResponseSchema = z.object({
   items: z.array(capabilityMatrixItemSchema).length(CAPABILITY_PORT_KEYS.length),
-  referenceDataLevel: z.enum(['full', 'builtin-seed', 'fixture']).optional(),
-  guidelineVerificationLevel: z.enum(['full-text', 'anchor-fingerprint', 'unavailable']).optional(),
+  referenceDataLevel: referenceDataLevelSchema.default(DEFAULT_REFERENCE_DATA_LEVEL),
+  guidelineVerificationLevel: guidelineVerificationLevelSchema.default(DEFAULT_GUIDELINE_VERIFICATION_LEVEL),
   plugins: z.array(capabilityPluginStatusSchema),
   deploymentPolicy: z.array(capabilityDeploymentPolicyItemSchema).length(DEPLOYMENT_POLICY_KEYS.length),
   launchSignature: launchSignatureModeSchema,

@@ -54,6 +54,7 @@ import {
   evaluateKnowledgeSnapshotForPatient,
   verifyKnowledgeAnchor,
   type KnowledgePassageVerifier,
+  type PackKnowledgePassageVerifier,
 } from './knowledge-claims.ts'
 import { medicationCombinationConflict } from './medication-safety.ts'
 
@@ -81,7 +82,7 @@ export interface SafetyFilterInput {
   medicationCatalog?: ReadonlyMap<string, PromptMedicationDescriptor> | undefined
   renal?: RenalFunctionFact | undefined
   retiredOrInactiveClaimIds?: ReadonlySet<string> | undefined
-  verifySourcePassage?: KnowledgePassageVerifier | undefined
+  verifySourcePassage?: PackKnowledgePassageVerifier | undefined
 }
 
 export interface SafetyFilterResult {
@@ -395,8 +396,11 @@ export function filterPromptCardsBeforeDisplay(input: SafetyFilterInput): Safety
       )
       continue
     }
-    if (rawCard.source.citation && input.verifySourcePassage) {
-      const verified = verifyKnowledgeAnchor(rawCard.source.citation, input.verifySourcePassage)
+    const verifySourcePassage = input.verifySourcePassage
+    if (rawCard.source.citation && verifySourcePassage) {
+      const pack = rawCard.packId === null ? undefined : packById.get(rawCard.packId)
+      const effective = pack?.pack.manifest.version === rawCard.packVersion ? pack : undefined
+      const verified = verifyKnowledgeAnchor(rawCard.source.citation, anchor => verifySourcePassage(anchor, effective))
       if (!verified.valid) {
         recordCardBlock(
           rawCard,
@@ -791,7 +795,7 @@ export interface BuildTimingPromptCardsInput {
   /** 组套内药品项的目录项与药理类别，用于把风险提示挂靠到对应药品行。 */
   templateMedicationItemsByTemplateId?: ReadonlyMap<string, readonly { catalogItemId: string; classes: readonly string[] }[]> | undefined
   timing: ClinicalPromptTiming
-  verifySourcePassage?: KnowledgePassageVerifier | undefined
+  verifySourcePassage?: PackKnowledgePassageVerifier | undefined
 }
 
 function fnv1aHex(value: string): string {
@@ -1491,8 +1495,10 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
 
     const snapshots = effective.pack.knowledgeSnapshots ?? []
     const hasEligibleSnapshot = snapshots.some(s => isAtOrBeforeCutoff(s.effectiveFrom, input.asOf))
-    const effectiveVerifier: KnowledgePassageVerifier = input.verifySourcePassage
-      ?? (anchor => ({ passageText: anchor.quoteFragment, valid: true }))
+    const verifySourcePassage = input.verifySourcePassage
+    const effectiveVerifier: KnowledgePassageVerifier = verifySourcePassage === undefined
+      ? anchor => ({ passageText: anchor.quoteFragment, valid: true })
+      : anchor => verifySourcePassage(anchor, effective)
     const knowledgeEval = hasEligibleSnapshot
       ? evaluateKnowledgeSnapshotForPatient({
           asOf: input.asOf,

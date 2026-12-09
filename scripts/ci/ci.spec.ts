@@ -237,7 +237,7 @@ describe('CI stage execution contracts', () => {
   it('preserves every full check while separating unit-server, unit, browser, and sharded e2e', () => {
     const plan = createCiPlan('push')
     expect(ciCommands(plan, 'checks')).toEqual([
-      ['verify:boundaries'], ['typecheck'], ['lint'], ['lint:ui-consistency'], ['perf:ci'],
+      ['verify:boundaries'], ['typecheck'], ['lint'], ['lint:ui-consistency'], ['perf:ci'], ['--filter', '@clinmesh/server', 'guidelines:anchors', '--check'],
       ['doc-sync'], ['build'], ['verify:prod-artifacts'],
     ])
     expect(ciCommands(plan, 'unit-server', '1/4')).toEqual([
@@ -391,7 +391,7 @@ describe('CI docs portal and ontology path-based splitting', () => {
     expect(serverPlan.mode).toBe('full')
     expect(serverPlan.docsPortal).toBe(false)
     expect(ciCommands(serverPlan, 'checks')).toEqual([
-      ['verify:boundaries'], ['typecheck'], ['lint'], ['lint:ui-consistency'], ['perf:ci'],
+      ['verify:boundaries'], ['typecheck'], ['lint'], ['lint:ui-consistency'], ['perf:ci'], ['--filter', '@clinmesh/server', 'guidelines:anchors', '--check'],
       ['doc-sync'], skippedDocsBuild, ['verify:prod-artifacts'],
     ])
     expect(ciCommands(serverPlan, 'unit', '1/2')).toEqual([

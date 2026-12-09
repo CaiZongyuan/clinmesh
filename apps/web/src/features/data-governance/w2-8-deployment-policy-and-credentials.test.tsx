@@ -4,6 +4,8 @@ import {
   CAPABILITY_PORT_KEYS,
   DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH,
   DEPLOYMENT_POLICY_KEYS,
+  DEFAULT_GUIDELINE_VERIFICATION_LEVEL,
+  DEFAULT_REFERENCE_DATA_LEVEL,
   type CapabilityMatrixResponse,
   type DeploymentPolicy,
 } from '@clinmesh/contracts/runtime-assembly'
@@ -101,6 +103,8 @@ function buildCapabilityMatrix(
       allowed: overrides[item] ?? true,
     })),
     launchSignature,
+    referenceDataLevel: DEFAULT_REFERENCE_DATA_LEVEL,
+    guidelineVerificationLevel: DEFAULT_GUIDELINE_VERIFICATION_LEVEL,
     agentWriteApproval: [],
   }
 }

@@ -24,6 +24,8 @@ export const guidelineAnchorFingerprintManifestSchema = z.object({
   anchors: z.array(fingerprintSchema).min(1),
 }).strict()
 
+export type GuidelineAnchorFingerprintManifest = z.infer<typeof guidelineAnchorFingerprintManifestSchema>
+
 export type GuidelineAnchorFingerprint = z.infer<typeof fingerprintSchema>
 
 export function fingerprintCoordinates(anchor: KnowledgeAnchorCitation) {
@@ -44,8 +46,7 @@ function fingerprintKey(anchor: z.infer<typeof coordinatesSchema>, packContentHa
   return JSON.stringify([packContentHash, anchor.sourceId, anchor.version, anchor.sha256, anchor.page, anchor.locator ?? null, quoteSha256])
 }
 
-export function createGuidelineAnchorFingerprintIndex(raw: unknown) {
-  const manifest = guidelineAnchorFingerprintManifestSchema.parse(raw)
+export function createGuidelineAnchorFingerprintIndex(manifest: GuidelineAnchorFingerprintManifest) {
   const entries = new Map<string, GuidelineAnchorFingerprint['population']>()
   for (const anchor of manifest.anchors) {
     const key = fingerprintKey(anchor, anchor.packContentHash, anchor.quoteSha256)

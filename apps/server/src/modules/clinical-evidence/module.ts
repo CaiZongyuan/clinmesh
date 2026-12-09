@@ -51,7 +51,7 @@ import {
   KnowledgePipelineService,
   type KnowledgePipelineReadPort,
 } from './application/knowledge-pipeline-service.ts'
-import { createGuidelineAnchorFingerprintIndex } from './application/guideline-anchor-fingerprints.ts'
+import { type GuidelineAnchorFingerprintIndex } from './application/guideline-anchor-fingerprints.ts'
 import { KnowledgeSemanticService } from './application/knowledge-semantic-service.ts'
 import {
   LocalSourceIngestionService,
@@ -102,7 +102,7 @@ export interface CreateClinicalEvidenceSelfAssembleModuleOptions {
   readonly diseasePackDirs?: readonly string[] | undefined
   readonly diseasePackDirRoot?: string | undefined
   readonly guidelines?: GuidelineCorpus | undefined
-  readonly guidelineAnchorFingerprintManifest?: unknown
+  readonly guidelineAnchorFingerprints?: GuidelineAnchorFingerprintIndex | undefined
   readonly hospitalOverlays?: readonly unknown[] | undefined
   readonly includeBuiltinDraftDiseasePacks?: boolean | undefined
   readonly now?: (() => Date) | undefined
@@ -540,9 +540,9 @@ export function createClinicalEvidenceModule(
           diseasePacks,
           factLedger: clinicalFactLedger,
           fhir,
-          ...(options.guidelineAnchorFingerprintManifest === undefined
+          ...(options.guidelineAnchorFingerprints === undefined
             ? {}
-            : { guidelineAnchorFingerprints: createGuidelineAnchorFingerprintIndex(options.guidelineAnchorFingerprintManifest) }),
+            : { guidelineAnchorFingerprints: options.guidelineAnchorFingerprints }),
           ...(options.guidelines === undefined ? {} : { guidelines: options.guidelines }),
           outpatientContext,
         })

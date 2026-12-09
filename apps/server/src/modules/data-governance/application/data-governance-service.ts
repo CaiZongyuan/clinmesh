@@ -11,6 +11,7 @@ import {
   listTier2ProposableOperations,
 } from '@clinmesh/contracts/his-operations'
 import {
+  clinMeshAssetManifestSchema,
   safeSingleSegmentIdSchema,
   type ClinMeshAssetManifest,
   type PackKind,
@@ -34,7 +35,16 @@ import {
   type ProposeIntegrationAssessmentInput,
   type ProposeIntegrationAssessmentResponse,
 } from '@clinmesh/contracts/integration-assessment'
+import type { ReferenceDataReleaseSummary } from '@clinmesh/contracts/reference-data'
+import {
+  DEFAULT_GUIDELINE_VERIFICATION_LEVEL,
+  DEFAULT_REFERENCE_DATA_LEVEL,
+  type GuidelineVerificationLevel,
+  type ReferenceDataLevel,
+} from '@clinmesh/contracts/runtime-assembly'
+import { REFERENCE_DATA_PACKAGE_ID } from '@clinmesh/data-foundation/repo-inventory'
 import { z } from 'zod'
+import { BUILTIN_REFERENCE_SEED_PAYLOAD_PATH } from '../../../runtime-asset-paths.ts'
 import {
   CAPABILITY_PORT_KEYS,
   CLINMESH_MODULE_CATALOG,
@@ -255,12 +265,33 @@ function updateActivatedPackSlot(
   }
 }
 
+const BUILTIN_REFERENCE_SEED_SOURCE_ID = 'clinmesh-preview-reference-seed'
+
+export function createBuiltinReferenceSeedAsset(release: ReferenceDataReleaseSummary | undefined): ClinMeshAssetManifest {
+  const source = release?.sources.find(item => item.sourceId === BUILTIN_REFERENCE_SEED_SOURCE_ID)
+  if (release === undefined || source === undefined) throw new Error('内置参考种子发布缺少来源登记')
+  return clinMeshAssetManifestSchema.parse({
+    schemaVersion: 'clinmesh.asset.v1',
+    id: REFERENCE_DATA_PACKAGE_ID,
+    version: release.releaseId,
+    category: 'reference',
+    packKind: 'reference-package',
+    title: 'ClinMesh 内置参考种子',
+    classification: 'synthetic',
+    origin: 'authored-synthetic',
+    source: { publisher: 'ClinMesh', sourceId: source.sourceId, url: source.sourceUrl, retrievedAt: source.retrievedAt },
+    license: { id: source.licenseId, redistribution: true },
+    storage: { format: 'json', uri: BUILTIN_REFERENCE_SEED_PAYLOAD_PATH, sha256: source.checksum },
+    createdAt: release.createdAt,
+  })
+}
+
 export interface DataGovernanceServiceOptions extends DataFoundationAdapterOptions {
   readonly hospitalCatalog: HospitalCatalogPort
   readonly builtinReferenceAsset?: ClinMeshAssetManifest
   readonly mountedReferenceReleaseId?: string | undefined
-  readonly referenceDataLevel?: CapabilityMatrixResponse['referenceDataLevel']
-  readonly guidelineVerificationLevel?: CapabilityMatrixResponse['guidelineVerificationLevel']
+  readonly referenceDataLevel?: ReferenceDataLevel
+  readonly guidelineVerificationLevel?: GuidelineVerificationLevel
   readonly commands?: CommandExecutor
   readonly deploymentPolicy?: MutableDeploymentPolicyGuard
   readonly initialDeploymentPolicy?: DeploymentPolicy
@@ -290,8 +321,8 @@ export class DataGovernanceService implements DataGovernancePort {
   readonly #defaultWorkspaceId: string
   readonly #builtinReferenceAsset: ClinMeshAssetManifest | undefined
   readonly #mountedReferenceReleaseId: string | undefined
-  readonly #referenceDataLevel: CapabilityMatrixResponse['referenceDataLevel']
-  readonly #guidelineVerificationLevel: CapabilityMatrixResponse['guidelineVerificationLevel']
+  readonly #referenceDataLevel: ReferenceDataLevel
+  readonly #guidelineVerificationLevel: GuidelineVerificationLevel
   readonly #defaultWorkspaceScope: string
   readonly #hospitalCatalog: HospitalCatalogPort
   readonly #isPluginInstalled: (id: ClinMeshModuleId) => boolean
@@ -325,8 +356,8 @@ export class DataGovernanceService implements DataGovernancePort {
       this.#portSyncStatusProvider = options.portSyncStatusProvider
       this.#builtinReferenceAsset = options.builtinReferenceAsset
       this.#mountedReferenceReleaseId = options.mountedReferenceReleaseId
-      this.#referenceDataLevel = options.referenceDataLevel
-      this.#guidelineVerificationLevel = options.guidelineVerificationLevel
+      this.#referenceDataLevel = options.referenceDataLevel ?? DEFAULT_REFERENCE_DATA_LEVEL
+      this.#guidelineVerificationLevel = options.guidelineVerificationLevel ?? DEFAULT_GUIDELINE_VERIFICATION_LEVEL
       this.#launchSignatureModeProvider = options.launchSignatureModeProvider
       this.#now = options.now ?? (() => new Date())
 
@@ -510,7 +541,7 @@ export class DataGovernanceService implements DataGovernancePort {
     const defaultLayerSeeds = [
       {
         packKind: 'reference-package',
-        preferredAssetId: 'clinmesh-cn-health',
+        preferredAssetId: REFERENCE_DATA_PACKAGE_ID,
         notes: 'Initial workspace reference data package binding',
       },
       {
@@ -537,7 +568,7 @@ export class DataGovernanceService implements DataGovernancePort {
         const builtin = this.#builtinReferenceAsset
         const isAutomatic = current?.packId === seed.preferredAssetId && current.activatedBy === 'system-boot'
         const wasBuiltin = isAutomatic
-          && this.#adapter.catalog.getAsset(current.packId, current.version)?.manifest.origin === 'authored-synthetic'
+          && this.#adapter.catalog.getAsset(current.packId, current.version)?.manifest.source.sourceId === BUILTIN_REFERENCE_SEED_SOURCE_ID
         const effectiveVersion = builtin?.version ?? (wasBuiltin ? this.#mountedReferenceReleaseId : undefined)
         if (effectiveVersion !== undefined && (current === undefined || isAutomatic)) {
           if (current?.version !== effectiveVersion) {
@@ -1228,7 +1259,7 @@ export class DataGovernanceService implements DataGovernancePort {
     return capabilityMatrixResponseSchema.parse({
       items: this.#buildEffectiveCapabilityMatrix(bootedSet, scope),
       referenceDataLevel: this.#referenceDataLevel,
-      guidelineVerificationLevel: bootedSet.has('clinical-evidence') ? this.#guidelineVerificationLevel : 'unavailable',
+      guidelineVerificationLevel: bootedSet.has('clinical-evidence') ? this.#guidelineVerificationLevel : DEFAULT_GUIDELINE_VERIFICATION_LEVEL,
       plugins: this.#buildPluginCapabilities(bootedSet),
       deploymentPolicy: this.#deploymentPolicy.toCapabilityMatrixItems(options),
       launchSignature: this.#launchSignatureModeProvider?.() ?? 'disabled',

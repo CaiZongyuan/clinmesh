@@ -4,6 +4,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { OFFLINE_RUNTIME_ASSET_PATHS } from '../../apps/server/src/runtime-asset-paths.ts'
 import { verifyProductionArtifacts } from './verify-production-artifacts.ts'
 
 const tempDirs: string[] = []
@@ -164,6 +165,7 @@ function cleanFixtureFiles(): Record<string, string | Uint8Array> {
     'apps/server/dist/operator-sandbox.js': SHIPPED_OPERATOR_SANDBOX_ESM,
     'apps/server/dist/quickjs.wasm': SHIPPED_QUICKJS_WASM_BYTES,
     ...buildValidV2RecognitionPackFiles('sample-pack'),
+    ...Object.fromEntries(OFFLINE_RUNTIME_ASSET_PATHS.map(path => [`apps/server/dist/${path}`, '{}'])),
     'apps/web/dist/index.html': '<!doctype html><html><body><script src="/assets/main.js"></script></body></html>\n',
     'apps/web/dist/assets/main.js': 'export const routes = ["/", "/settings", "/settings/developer/canvas"];\n',
   }
@@ -181,7 +183,17 @@ describe('verifyProductionArtifacts', () => {
     const result = await verifyProductionArtifacts(root)
 
     expect(result.violations).toEqual([])
-    expect(result.scannedFiles).toEqual({ server: 8, web: 2 })
+    expect(result.scannedFiles).toEqual({ server: 11, web: 2 })
+  })
+
+  it.each(OFFLINE_RUNTIME_ASSET_PATHS)('requires offline runtime asset %s in server dist', async (path) => {
+    const files = cleanFixtureFiles()
+    const missingPath = `apps/server/dist/${path}`
+    delete files[missingPath]
+    const result = await verifyProductionArtifacts(createFixture(files))
+    expect(result.violations).toContainEqual(
+      expect.objectContaining({ file: missingPath, category: 'missing-build-artifact' }),
+    )
   })
 
   it('rejects missing entrypoint, missing/corrupted wasm, extra output fields, or inlined QuickJS artifacts', async () => {

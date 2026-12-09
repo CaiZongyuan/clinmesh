@@ -22,9 +22,12 @@ import {
   SIMULATION_TRIAL_DISCLAIMER_ZH,
   diseasePackKnowledgeEvaluationSchema,
 } from '@clinmesh/contracts/knowledge-claims'
+import { clinicalPromptBundleSchema } from '@clinmesh/contracts/clinical-prompt-cards'
+import { capabilityMatrixResponseSchema } from '@clinmesh/contracts/runtime-assembly'
 import { startSyntheticCaseResultSchema } from '@clinmesh/contracts/scenario'
 import { validateAndParseDiseasePack } from '@clinmesh/core/disease-pack'
-import { guidelineAnchorFingerprintManifestSchema } from '../src/modules/clinical-evidence/index.ts'
+import { GUIDELINE_ANCHOR_FINGERPRINT_MANIFEST_PATH } from '../src/runtime-asset-paths.ts'
+import { guidelineAnchorFingerprintManifestSchema, resolveServerPackageAsset } from '../src/modules/clinical-evidence/index.ts'
 import type { GuidelineDocument } from '../src/modules/cds/index.ts'
 import { GuidelineCorpus } from '../src/infrastructure/sqlite/guideline-corpus.ts'
 import {
@@ -153,8 +156,7 @@ describe('Concept Vocabulary & Knowledge Claims HTTP Contracts', () => {
       }
       const fixture = await createPciPaymentDrgFixture(prepared)
       cleanups.push(() => fixture.runtime.close())
-      const capabilities = await fixture.request('admin', '/api/assembly/v1/capabilities')
-      expect(capabilities.status).toBe(200)
+      const capabilities = await fixture.read('admin', '/api/assembly/v1/capabilities', capabilityMatrixResponseSchema)
       const stay = await fixture.preparePciAdmission([])
       const knowledge = await fixture.read(
         'inpatient-doctor',
@@ -162,7 +164,7 @@ describe('Concept Vocabulary & Knowledge Claims HTTP Contracts', () => {
         diseasePackKnowledgeEvaluationSchema,
       )
       results.push({
-        capabilities: await capabilities.json(),
+        capabilities,
         anchorValid: knowledge.claims.find(claim => claim.id === 'coronary-claim-acs-ecg-10min')?.anchorValid,
       })
       await fixture.runtime.close()
@@ -173,12 +175,35 @@ describe('Concept Vocabulary & Knowledge Claims HTTP Contracts', () => {
     ])
   })
 
+  it.each([false, true])('checks the official claim before displaying a clinical prompt card (tampered=%s)', async (tampered) => {
+    const prepared = await preparePciPaymentDrgFixture()
+    cleanups.push(() => rm(prepared.directory, { recursive: true, force: true }))
+    prepared.options.isDevelopmentMode = true
+    const claimId = 'coronary-claim-contrast-egfr-limit'
+    if (tampered) {
+      const manifest = guidelineAnchorFingerprintManifestSchema.parse(JSON.parse(await readFile(
+        resolveServerPackageAsset(GUIDELINE_ANCHOR_FINGERPRINT_MANIFEST_PATH), 'utf8',
+      )))
+      const fingerprint = manifest.anchors.find(item => item.sourceId === 'coronary-20-2021')
+      expect(fingerprint).toBeDefined()
+      fingerprint!.quoteSha256 = '0'.repeat(64)
+      prepared.options.guidelineAnchorFingerprintManifestPath = join(prepared.directory, 'fingerprints.json')
+      await writeFile(prepared.options.guidelineAnchorFingerprintManifestPath, JSON.stringify(manifest))
+    }
+    const fixture = await createPciPaymentDrgFixture(prepared)
+    cleanups.push(() => fixture.runtime.close())
+    const stay = await fixture.admitSyntheticCase(['I25.103'], 'bed-general-1')
+    const bundle = await fixture.read('inpatient-doctor', `${stay.path}/clinical-prompts?timing=encounter-open`, clinicalPromptBundleSchema)
+    expect(bundle.cards.some(card => card.packId === 'coronary-cad')).toBe(true)
+    expect(bundle.cards.some(card => card.source.claimId === claimId)).toBe(!tampered)
+  })
+
   it('disables the corresponding official claim when only its checked-in quote hash changes', async () => {
     const prepared = await preparePciPaymentDrgFixture()
     cleanups.push(() => rm(prepared.directory, { recursive: true, force: true }))
     prepared.options.isDevelopmentMode = true
     const manifest = guidelineAnchorFingerprintManifestSchema.parse(JSON.parse(await readFile(
-      resolve(import.meta.dirname, '../../../data/manifests/guideline-anchor-fingerprints.json'), 'utf8',
+      resolveServerPackageAsset(GUIDELINE_ANCHOR_FINGERPRINT_MANIFEST_PATH), 'utf8',
     )))
     const anchor = manifest.anchors.find(item => item.sourceId === 'coronary-24-2021')
     expect(anchor).toBeDefined()

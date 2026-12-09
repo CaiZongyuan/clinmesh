@@ -164,7 +164,9 @@ jobs:
           sudo unshare --net -- bash -c '
             set -e
             ip link set lo up
-            exec setpriv --reuid "$1" --regid "$2" --clear-groups env -i               PATH="$3" HOME="$4" pnpm_config_verify_deps_before_run=error               bash scripts/ci/offline-outpatient-smoke.sh
+            exec setpriv --reuid "$1" --regid "$2" --clear-groups env -i \
+              PATH="$3" HOME="$4" pnpm_config_verify_deps_before_run=error \
+              bash scripts/ci/offline-outpatient-smoke.sh
           ' bash "$(id -u)" "$(id -g)" "$PATH" "$HOME"
       - if: failure()
         uses: actions/upload-artifact@v4

@@ -15,6 +15,8 @@ import {
   CAPABILITY_PORT_KEYS,
   DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH,
   DEPLOYMENT_POLICY_KEYS,
+  DEFAULT_GUIDELINE_VERIFICATION_LEVEL,
+  DEFAULT_REFERENCE_DATA_LEVEL,
   type CapabilityMatrixResponse,
 } from '@clinmesh/contracts/runtime-assembly'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -65,6 +67,8 @@ function buildAllowedCapabilities(): CapabilityMatrixResponse {
     ],
     deploymentPolicy: DEPLOYMENT_POLICY_KEYS.map(item => ({ item, allowed: true })),
     launchSignature: 'disabled',
+    referenceDataLevel: DEFAULT_REFERENCE_DATA_LEVEL,
+    guidelineVerificationLevel: DEFAULT_GUIDELINE_VERIFICATION_LEVEL,
     agentWriteApproval: [],
   }
 }

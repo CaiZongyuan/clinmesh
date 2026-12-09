@@ -8,6 +8,10 @@ import type { ModelUsagePolicyConfig } from '@clinmesh/contracts/model-usage'
 import { LocalFsBlobStore, type BlobStorePort } from '@clinmesh/data-foundation/storage'
 import type { Hono } from 'hono'
 import { z } from 'zod'
+import {
+  BUILTIN_REFERENCE_SEED_MANIFEST_PATH,
+  GUIDELINE_ANCHOR_FINGERPRINT_MANIFEST_PATH,
+} from './runtime-asset-paths.ts'
 import { createApp } from './app.ts'
 import { createEphemeralExamHarness } from './dsap-exam-harness.ts'
 import type { CustomMockResponder } from './infrastructure/agents/byok-provider-resolver.ts'
@@ -147,6 +151,9 @@ import {
   ClinicalEvidenceService,
   PRIVATE_CLINICAL_OPERATORS_PORT,
   createClinicalEvidenceModule,
+  createGuidelineAnchorFingerprintIndex,
+  guidelineAnchorFingerprintManifestSchema,
+  resolveServerPackageAsset,
   type ClinicalEvidencePort,
   type PrivateClinicalOperatorsPort,
 } from './modules/clinical-evidence/index.ts'
@@ -154,6 +161,7 @@ import {
   DATA_GOVERNANCE_PORT,
   DataGovernanceService,
   createDataGovernanceModule,
+  createBuiltinReferenceSeedAsset,
   type IntegrationProbeEndpointEntry,
   type SupervisedRestartHandler,
 } from './modules/data-governance/index.ts'
@@ -171,7 +179,7 @@ import {
   type CompiledHospitalPack,
   type HospitalCatalogPort,
   type LaboratoryServicePublisher,
-  type ReferenceDataService,
+  ReferenceDataService,
 } from './modules/hospital-catalog/index.ts'
 import {
   ACCESS_JUDGMENT_PORT,
@@ -1015,10 +1023,6 @@ async function bootClinMeshRuntime(
     let activeReferenceReleaseId = options.activeReferenceReleaseId
     const developmentSandbox = runtimeDevelopmentMode && configuredWorldMode === 'sandbox'
     const offlineDevelopment = developmentSandbox && (serverMode || options.isDevelopmentMode === true || process.env.NODE_ENV !== 'test')
-    const guidelineAnchorFingerprintManifest: unknown = offlineDevelopment && guidelineCorpus === undefined
-      ? JSON.parse(readFileSync(options.guidelineAnchorFingerprintManifestPath
-        ?? resolve(import.meta.dirname, '../../../data/manifests/guideline-anchor-fingerprints.json'), 'utf8'))
-      : undefined
     if (options.referenceDatabasePath !== undefined
       && (!offlineDevelopment || existsSync(options.referenceDatabasePath))) {
       referenceDatabase = openReferenceDatabase({
@@ -1033,6 +1037,9 @@ async function bootClinMeshRuntime(
         mode: options.referenceDatabaseVerifyMode ?? 'metadata',
       })
       const reader = new SqliteReferenceDataRepository(referenceDatabase)
+      if (configuredWorldMode === 'live' && activeReferenceReleaseId !== undefined) {
+        new ReferenceDataService(reader, activeReferenceReleaseId).current()
+      }
       if (offlineDevelopment && releaseCount === 0) {
         offlineReferenceInventoryReader = reader
       } else {
@@ -1046,27 +1053,12 @@ async function bootClinMeshRuntime(
       applyReferenceMigrations(builtinReferenceDatabase)
       const seed = importReferenceDataRelease(
         builtinReferenceDatabase,
-        resolve(import.meta.dirname, '../../../data/manifests/preview-reference-seed.manifest.json'),
+        resolveServerPackageAsset(BUILTIN_REFERENCE_SEED_MANIFEST_PATH),
       )
       activeReferenceReleaseId = seed.releaseId
       referenceDataReader = new SqliteReferenceDataRepository(builtinReferenceDatabase)
       const release = referenceDataReader.list().items.find(item => item.releaseId === seed.releaseId)
-      const source = release?.sources[0]
-      if (release === undefined || source === undefined) throw new Error('内置参考种子发布缺少来源登记')
-      builtinReferenceAsset = {
-        schemaVersion: 'clinmesh.asset.v1',
-        id: 'clinmesh-cn-health',
-        version: release.releaseId,
-        category: 'reference',
-        packKind: 'reference-package',
-        title: 'ClinMesh 内置参考种子',
-        classification: 'synthetic',
-        origin: 'authored-synthetic',
-        source: { publisher: 'ClinMesh', sourceId: source.sourceId, url: source.sourceUrl, retrievedAt: source.retrievedAt },
-        license: { id: source.licenseId, redistribution: true },
-        storage: { format: 'json', uri: 'data/manifests/preview-reference-seed.json', sha256: source.checksum },
-        createdAt: release.createdAt,
-      }
+      builtinReferenceAsset = createBuiltinReferenceSeedAsset(release)
     }
 
     if (isMemoryDb && options.dataGovernance?.runtimeDataDir === undefined) {
@@ -1168,6 +1160,15 @@ async function bootClinMeshRuntime(
                   : [...preBootProfile.enabledModules, 'clinical-evidence']
             )
           : defaultSeedModules
+
+    const clinicalEvidenceEnabled = desiredEnabledModules.includes('clinical-evidence')
+    const guidelineAnchorFingerprints = clinicalEvidenceEnabled && offlineDevelopment && guidelineCorpus === undefined
+      ? createGuidelineAnchorFingerprintIndex(guidelineAnchorFingerprintManifestSchema.parse(JSON.parse(readFileSync(
+          options.guidelineAnchorFingerprintManifestPath
+            ?? resolveServerPackageAsset(GUIDELINE_ANCHOR_FINGERPRINT_MANIFEST_PATH),
+          'utf8',
+        ))))
+      : undefined
 
     const effectivePaymentGatePolicy = sliceAssembly?.paymentGatePolicy
       ?? preBootProfile?.paymentGatePolicy
@@ -1436,8 +1437,8 @@ async function bootClinMeshRuntime(
           bootedModuleHostModules: desiredEnabledModules,
           referenceDataLevel: builtinReferenceDatabase !== undefined ? 'builtin-seed'
             : referenceDataReader !== undefined ? 'full' : 'fixture',
-          guidelineVerificationLevel: guidelineCorpus !== undefined ? 'full-text'
-            : guidelineAnchorFingerprintManifest !== undefined ? 'anchor-fingerprint' : 'unavailable',
+          guidelineVerificationLevel: clinicalEvidenceEnabled && guidelineCorpus !== undefined ? 'full-text'
+            : guidelineAnchorFingerprints !== undefined ? 'anchor-fingerprint' : 'unavailable',
           ...(builtinReferenceAsset === undefined ? {} : { builtinReferenceAsset }),
           ...(referenceDataReader === undefined || builtinReferenceAsset !== undefined
             ? {}
@@ -1485,7 +1486,7 @@ async function bootClinMeshRuntime(
         }),
         createClinicalEvidenceModule({
           createExamHarness: createEphemeralExamHarness,
-          guidelineAnchorFingerprintManifest,
+          guidelineAnchorFingerprints,
           ...(options.diseasePacks === undefined ? {} : { diseasePacks: options.diseasePacks }),
           ...(options.diseasePackDirs === undefined ? {} : { diseasePackDirs: options.diseasePackDirs }),
           ...(options.diseasePackDirRoot === undefined ? {} : { diseasePackDirRoot: options.diseasePackDirRoot }),
@@ -1502,7 +1503,7 @@ async function bootClinMeshRuntime(
           verifyStartupActivePacks: !options.skipStartupExamVerification,
           ...clockOptions,
         }),
-        createCdsModule(guidelineCorpus === undefined ? {} : { guidelines: guidelineCorpus }),
+        createCdsModule({ guidelines: guidelineCorpus, guidelineAnchorFingerprints }),
         createBillingModule({
           tokenSecret: options.cursorSecret,
           closeOnShutdown: true,

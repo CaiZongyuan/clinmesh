@@ -85,7 +85,7 @@ pnpm guidelines:sync
 pnpm guidelines:sync -- --check
 ```
 
-开发沙箱在指南原文库缺失时，按官方专病包的版本指纹、来源文件哈希、版本、页码、定位及引文哈希核对知识主张和主题引文。能力矩阵显示「锚点指纹核验」。将指南原文库挂载到 `CLINMESH_GUIDELINE_DATABASE_PATH` 并重启 Server 后，状态切到「完整原文核验」，逐条执行既有指南用途、人群和原文匹配门禁。维护者可运行 `pnpm --filter @clinmesh/server guidelines:anchors --database <指南库路径>` 根据原文核验刷新清单。CI 用 `pnpm --filter @clinmesh/server guidelines:anchors --check` 比对仓内清单与官方包声明。
+开发沙箱在指南原文库缺失时，按官方专病包的版本指纹、来源文件哈希、版本、页码、定位及引文哈希核对知识主张和主题引文。能力矩阵显示「锚点指纹核验」。将指南原文库挂载到 `CLINMESH_GUIDELINE_DATABASE_PATH` 并重启 Server 后，状态切到「完整原文核验」，逐条执行既有指南用途、人群和原文匹配门禁。指纹清单的生成和检查步骤见[专病包制作手册](disease-pack-authoring.md#6-校验)。
 
 默认用途策略下固定包可检索全文为 `0`。内部测试环境可在 `.env` 显式设置 `CLINMESH_GUIDELINE_DEPLOYMENT_POLICY=internal-testing` 并重启 Server 启用锁定包中正文核验通过的可靠段落；`default` 策略下核实非商业科研用途后设置 `CLINMESH_GUIDELINE_NON_COMMERCIAL_USE=true` 仅启用 WHO 非商业许可段落。维护者对本地原始冠心病 PDF（按 `<sha256>.pdf` 放入目录并匹配 `data/manifests/local-guideline-sources.json`）做内部验证时，运行 `pnpm guidelines:local-sync -- --source-dir <原件目录> --database <指南库路径>` 并设置独立的 `CLINMESH_GUIDELINE_LOCAL_EVALUATION=true`。
 

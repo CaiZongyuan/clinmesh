@@ -87,6 +87,8 @@ import {
   expectedSystemRoleForReportCategory,
 } from './domain/external-report-rules.ts'
 
+export type { GuidelineAnchorFingerprintIndex } from './application/guideline-anchor-fingerprints.ts'
+
 export {
   ClinicalFactLedgerError,
   ClinicalFindingLinkError,

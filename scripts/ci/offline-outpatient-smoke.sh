@@ -12,9 +12,15 @@ export NODE_ENV=development
 export CLINMESH_HOST=127.0.0.1
 export CLINMESH_PORT=51868
 
-pnpm --filter @clinmesh/server guidelines:anchors --check >> "$server_log" 2>&1
+pnpm --filter @clinmesh/server guidelines:anchors --check 2>&1 | tee -a "$server_log"
 pnpm --filter @clinmesh/server db:prepare >> "$server_log" 2>&1
 node --import tsx apps/server/src/index.ts >> "$server_log" 2>&1 &
 server_pid=$!
 trap 'kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true' EXIT
-node --import tsx scripts/ci/offline-outpatient-smoke.ts
+if node --import tsx scripts/ci/offline-outpatient-smoke.ts "$server_pid"; then
+  exit 0
+else
+  status=$?
+  cat "$server_log" >&2
+  exit "$status"
+fi

@@ -328,7 +328,7 @@ describe('CI command execution boundary', () => {
     const fixture = commands()
     expect((await run(fixture.directory, ['run', 'checks'], { ...fixture.env, CI_PLAN: JSON.stringify(fullPlan) })).code).toBe(0)
     expect(fixture.calls().map(call => call.args)).toEqual([
-      ['verify:boundaries'], ['typecheck'], ['lint'], ['lint:ui-consistency'], ['perf:ci'], ['doc-sync'], ['build'], ['verify:prod-artifacts'],
+      ['verify:boundaries'], ['typecheck'], ['lint'], ['lint:ui-consistency'], ['perf:ci'], ['--filter', '@clinmesh/server', 'guidelines:anchors', '--check'], ['doc-sync'], ['build'], ['verify:prod-artifacts'],
     ])
   })
 
@@ -339,7 +339,7 @@ describe('CI command execution boundary', () => {
       ...checksFixture.env, CI_PLAN: JSON.stringify(businessFullPlan),
     })).code).toBe(0)
     expect(checksFixture.calls().map(call => call.args)).toEqual([
-      ['verify:boundaries'], ['typecheck'], ['lint'], ['lint:ui-consistency'], ['perf:ci'], ['doc-sync'],
+      ['verify:boundaries'], ['typecheck'], ['lint'], ['lint:ui-consistency'], ['perf:ci'], ['--filter', '@clinmesh/server', 'guidelines:anchors', '--check'], ['doc-sync'],
       ['exec', 'turbo', 'run', 'build', '--filter=!@clinmesh/docs', '--filter=!@clinmesh/ontology'],
       ['verify:prod-artifacts'],
     ])

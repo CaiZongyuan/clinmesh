@@ -1,7 +1,8 @@
-import { copyFileSync, cpSync, existsSync, rmSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, mkdirSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { resolve } from 'node:path'
+import { dirname, resolve } from 'node:path'
 import { defineConfig, type Plugin } from 'vite'
+import { OFFLINE_RUNTIME_ASSET_PATHS } from './src/runtime-asset-paths.ts'
 
 /**
  * 将官方内置 v2 专病包、医院基础层配置与 QuickJS 算子沙箱 WebAssembly 文件
@@ -23,6 +24,11 @@ function shipOfficialRuntimeAssetsPlugin(): Plugin {
       }
       const quickJsWasmSource = req.resolve('quickjs-wasi/quickjs.wasm')
       copyFileSync(quickJsWasmSource, resolve(distDir, 'quickjs.wasm'))
+      for (const path of OFFLINE_RUNTIME_ASSET_PATHS) {
+        const target = resolve(distDir, path)
+        mkdirSync(dirname(target), { recursive: true })
+        cpSync(resolve(packageRoot, '../..', path), target)
+      }
     },
   }
 }

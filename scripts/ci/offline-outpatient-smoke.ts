@@ -211,9 +211,20 @@ export async function runOfflineOutpatientSmoke(origin: string, password: string
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   const origin = `http://127.0.0.1:${process.env.CLINMESH_PORT ?? '51868'}`
+  const serverPid = Number(process.argv[2])
+  assert.ok(Number.isSafeInteger(serverPid) && serverPid > 0, '缺少裸环境服务端 PID')
+  const assertServerRunning = () => {
+    try {
+      process.kill(serverPid, 0)
+    } catch (cause) {
+      throw new Error(`裸环境服务端在启动期间退出 (PID ${serverPid})`, { cause })
+    }
+  }
   const deadline = Date.now() + 90_000
   for (;;) {
+    assertServerRunning()
     const health = await fetch(`${origin}/api/health`, { signal: AbortSignal.timeout(2_000) }).catch(() => undefined)
+    assertServerRunning()
     if (health?.ok) break
     assert.ok(Date.now() < deadline, '等待裸环境服务启动超时')
     await setTimeout(250)
