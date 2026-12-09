@@ -345,7 +345,7 @@ export function createCdsRouter(deps: CdsRouterDeps): Hono {
 
   router.get('/api/his/v1/doctor/cases/:caseId/clinical-prompts', async (context) => {
     try {
-      return context.json(cds.readOutpatientClinicalPrompts(
+      return context.json(await cds.readOutpatientClinicalPrompts(
         await actor(context),
         context.req.param('caseId'),
         context.req.query(),

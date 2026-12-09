@@ -25,7 +25,7 @@ import {
   type RejectHospitalConceptMappingsResponse,
 } from '@clinmesh/contracts/concept-vocabulary'
 import { shanghaiBusinessDate } from '@clinmesh/contracts/scenario'
-import { toShanghaiCalendarDate } from '@clinmesh/core/as-of-cutoff'
+import { parseIsoTimestampMs, toShanghaiCalendarDate } from '@clinmesh/core/as-of-cutoff'
 import {
   PUBLIC_CONCEPT_VOCABULARY,
   evaluateConceptMappingEligibility,
@@ -80,6 +80,26 @@ const PUBLIC_DIAGNOSIS_CONCEPT_CODES = new Set(
 function mappingKeyToken(key: MappingKey): string {
   return `${key.hospitalId}\u0000${key.sourceSystem}\u0000${key.sourceCode}\u0000${key.targetConceptCode}`
 }
+
+function exactSourceKeyToken(input: {
+  readonly domain: ConceptDomain
+  readonly hospitalId: string
+  readonly sourceCode: string
+  readonly sourceSystem: string
+}): string {
+  return `${input.hospitalId}\u0000${input.domain}\u0000${input.sourceSystem}\u0000${input.sourceCode}`
+}
+
+function isTimestampLaterThan(candidateIso: string, cutoffIso: string): boolean {
+  const candidateMs = parseIsoTimestampMs(candidateIso)
+  const cutoffMs = parseIsoTimestampMs(cutoffIso)
+  if (candidateMs !== null && cutoffMs !== null) {
+    return candidateMs > cutoffMs
+  }
+  return toShanghaiCalendarDate(candidateIso) > toShanghaiCalendarDate(cutoffIso)
+}
+
+const AMBIGUOUS_EXACT_MATCH = Symbol('AMBIGUOUS_EXACT_MATCH')
 
 function rowToConceptMapping(row: HospitalConceptMappingRow): ConceptMapping {
   return {
@@ -157,9 +177,10 @@ export class ConceptMappingService implements ConceptMappingPort {
       }
       this.#workspaces.assertCurrent(context, context.scenarioRunId)
       const query = hospitalConceptMappingListQuerySchema.parse(rawQuery ?? {})
+      const rawAsOf = query.asOf ?? this.#resolveVirtualTime(context)
       const asOfDate = query.asOf !== undefined
         ? toShanghaiCalendarDate(query.asOf)
-        : shanghaiBusinessDate(this.#resolveVirtualTime(context))
+        : shanghaiBusinessDate(rawAsOf)
       if (asOfDate.length === 0) {
         throw new ConceptMappingError('INVALID_INPUT', '无效的判断日期 asOf', 400)
       }
@@ -190,7 +211,7 @@ export class ConceptMappingService implements ConceptMappingPort {
         asOfDate,
         items: result.items.map(row => ({
           ...mapRowToConceptMappingRecord(row),
-          eligibility: evaluateConceptMappingEligibility(rowToConceptMapping(row), { asOfDate }),
+          eligibility: evaluateConceptMappingEligibility(rowToConceptMapping(row), { asOfDate: rawAsOf }),
         })),
         page,
         pageSize,
@@ -293,16 +314,21 @@ export class ConceptMappingService implements ConceptMappingPort {
                 404,
               )
             }
+            const sameTargetRevision = target.target_concept_code === item.targetConceptCode
+            const crossTargetExactReplacement = !sameTargetRevision
+              && item.relation === 'exact'
+              && target.relation === 'exact'
             if (
               target.review_status !== 'approved'
               || target.hospital_id !== hospitalId
+              || target.domain !== item.domain
               || target.source_system !== item.sourceSystem
               || target.source_code !== item.sourceCode
-              || target.target_concept_code !== item.targetConceptCode
+              || (!sameTargetRevision && !crossTargetExactReplacement)
             ) {
               throw new ConceptMappingError(
                 'CONCEPT_MAPPING_REVISION_CONFLICT',
-                `指定的被取代映射 ${item.supersedesMappingId} 不是同映射键下当前已批准记录`,
+                `指定的被取代映射 ${item.supersedesMappingId} 不是同源编码下可原子取代的当前已批准记录`,
                 409,
               )
             }
@@ -404,6 +430,7 @@ export class ConceptMappingService implements ConceptMappingPort {
         const deprecatedMappingIds: string[] = []
         const effects: CommandEffect[] = []
         const seenApprovedKeys = new Set<string>()
+        const seenApprovedExactSources = new Set<string>()
 
         for (const mappingId of input.mappingIds) {
           const row = this.#repository.findById(context, mappingId)
@@ -435,15 +462,60 @@ export class ConceptMappingService implements ConceptMappingPort {
           }
           seenApprovedKeys.add(keyToken)
 
+          if (row.relation === 'exact') {
+            const exactSourceToken = exactSourceKeyToken({
+              domain: row.domain,
+              hospitalId: row.hospital_id,
+              sourceCode: row.source_code,
+              sourceSystem: row.source_system,
+            })
+            if (seenApprovedExactSources.has(exactSourceToken)) {
+              throw new ConceptMappingError(
+                'CONCEPT_MAPPING_STATE_CONFLICT',
+                `同一批审核中包含同源编码 ${row.source_system}|${row.source_code}（域 ${row.domain}）的多个精确目标映射，禁止并发批准`,
+                409,
+              )
+            }
+            seenApprovedExactSources.add(exactSourceToken)
+          }
+
           const existingApproved = this.#repository.findApprovedByMappingKey(context, key)
+          const conflictingExactRows = row.relation === 'exact'
+            ? this.#repository
+                .listApprovedExactBySource(context, {
+                  domain: row.domain,
+                  hospitalId: row.hospital_id,
+                  sourceCode: row.source_code,
+                  sourceSystem: row.source_system,
+                })
+                .filter(other => other.mapping_id !== existingApproved?.mapping_id)
+            : []
+
+          let supersededRow: HospitalConceptMappingRow | undefined = existingApproved
+          if (conflictingExactRows.length > 0) {
+            const canAtomicallyReplaceTarget = existingApproved === undefined
+              && conflictingExactRows.length === 1
+              && row.supersedes_mapping_id !== null
+              && conflictingExactRows[0]!.mapping_id === row.supersedes_mapping_id
+            if (!canAtomicallyReplaceTarget) {
+              const conflict = conflictingExactRows[0]!
+              throw new ConceptMappingError(
+                'CONCEPT_MAPPING_REVISION_CONFLICT',
+                `同医院、域、源系统与源编码（${row.source_system}|${row.source_code}）已存在已批准精确目标 ${conflict.mapping_id}（-> ${conflict.target_concept_code}），禁止并存多个精确目标；如需原子更正请通过 supersedesMappingId 显式取代旧映射或先作废旧映射`,
+                409,
+              )
+            }
+            supersededRow = conflictingExactRows[0]
+          }
+
           if (
             row.supersedes_mapping_id !== null
-            && existingApproved !== undefined
-            && existingApproved.mapping_id !== row.supersedes_mapping_id
+            && supersededRow !== undefined
+            && supersededRow.mapping_id !== row.supersedes_mapping_id
           ) {
             throw new ConceptMappingError(
               'CONCEPT_MAPPING_REVISION_CONFLICT',
-              `改版映射 ${mappingId} 指向的旧行 ${row.supersedes_mapping_id} 已不是当前生效版本（当前为 ${existingApproved.mapping_id}），请刷新后重新提出改版`,
+              `改版映射 ${mappingId} 指向的旧行 ${row.supersedes_mapping_id} 已不是当前生效版本（当前为 ${supersededRow.mapping_id}），请刷新后重新提出改版`,
               409,
             )
           }
@@ -452,40 +524,53 @@ export class ConceptMappingService implements ConceptMappingPort {
           const supersededDeprecatedAt = row.effective_date > todayShanghai
             ? `${row.effective_date}T00:00:00+08:00`
             : nowIso
-          const cutoffDate = toShanghaiCalendarDate(supersededDeprecatedAt)
 
           let effectiveSupersedesId = row.supersedes_mapping_id
-          if (existingApproved !== undefined) {
+          if (supersededRow !== undefined) {
             // 同事务先作废旧批准行再批准新行；若新改版生效日期晚于当天，将旧行作废时间对齐至新改版生效零点，
             // 保证新改版生效前旧映射持续可用，生效日起无缝切换且无空窗期。
             this.#repository.markDeprecated({
               deprecatedAt: supersededDeprecatedAt,
               epoch: context.epoch,
-              mappingId: existingApproved.mapping_id,
-              notesZh: combineNotes(existingApproved.notes_zh, `已被改版映射 ${mappingId} 取代`),
+              mappingId: supersededRow.mapping_id,
+              notesZh: combineNotes(supersededRow.notes_zh, `已被改版映射 ${mappingId} 取代`),
               updatedAt: nowIso,
               workspaceId: context.workspaceId,
             })
-            deprecatedMappingIds.push(existingApproved.mapping_id)
+            deprecatedMappingIds.push(supersededRow.mapping_id)
             effects.push({
               kind: 'updated',
-              reference: `HospitalConceptMapping/${existingApproved.mapping_id}`,
+              reference: `HospitalConceptMapping/${supersededRow.mapping_id}`,
               versionId: '2',
             })
             if (
               effectiveSupersedesId === null
-              && this.#repository.findBySupersedesMappingId(context, existingApproved.mapping_id) === undefined
+              && this.#repository.findBySupersedesMappingId(context, supersededRow.mapping_id) === undefined
             ) {
-              effectiveSupersedesId = existingApproved.mapping_id
+              effectiveSupersedesId = supersededRow.mapping_id
             }
           }
 
-          // 若同键存在尚未到达原定切换日的计划作废旧行，且新改版生效更早，则收紧其作废截点以防重叠生效。
+          // 若同键（或同源精确编码）存在尚未到达原定切换日的计划作废旧行，且新改版生效更早，则收紧其作废截点以防重叠生效。
+          const priorDeprecatedCandidates = new Map<string, HospitalConceptMappingRow>()
           for (const priorDeprecated of this.#repository.listDeprecatedByMappingKey(context, key)) {
-            if (priorDeprecated.mapping_id === existingApproved?.mapping_id) continue
+            priorDeprecatedCandidates.set(priorDeprecated.mapping_id, priorDeprecated)
+          }
+          if (row.relation === 'exact') {
+            for (const priorExactDeprecated of this.#repository.listDeprecatedExactBySource(context, {
+              domain: row.domain,
+              hospitalId: row.hospital_id,
+              sourceCode: row.source_code,
+              sourceSystem: row.source_system,
+            })) {
+              priorDeprecatedCandidates.set(priorExactDeprecated.mapping_id, priorExactDeprecated)
+            }
+          }
+          for (const priorDeprecated of priorDeprecatedCandidates.values()) {
+            if (priorDeprecated.mapping_id === supersededRow?.mapping_id) continue
             if (
               priorDeprecated.deprecated_at !== null
-              && toShanghaiCalendarDate(priorDeprecated.deprecated_at) > cutoffDate
+              && isTimestampLaterThan(priorDeprecated.deprecated_at, supersededDeprecatedAt)
             ) {
               this.#repository.markDeprecated({
                 deprecatedAt: supersededDeprecatedAt,
@@ -633,7 +718,6 @@ export class ConceptMappingService implements ConceptMappingPort {
       }, () => {
         this.#assertUniqueMappingIds(input.mappingIds)
         const nowIso = normalizeUtcIso(this.#resolveVirtualTime(context))
-        const todayShanghai = toShanghaiCalendarDate(nowIso)
         const deprecatedItems: HospitalConceptMappingRecord[] = []
         const effects: CommandEffect[] = []
 
@@ -644,7 +728,7 @@ export class ConceptMappingService implements ConceptMappingPort {
           }
           const isScheduledDeprecatedStillActive = row.review_status === 'deprecated'
             && row.deprecated_at !== null
-            && toShanghaiCalendarDate(row.deprecated_at) > todayShanghai
+            && isTimestampLaterThan(row.deprecated_at, nowIso)
           if (row.review_status !== 'approved' && !isScheduledDeprecatedStillActive) {
             throw new ConceptMappingError(
               'CONCEPT_MAPPING_STATE_CONFLICT',
@@ -712,15 +796,18 @@ export class ConceptMappingService implements ConceptMappingPort {
     })
     if (candidates.length === 0) return undefined
 
+    const eligibleRows: HospitalConceptMappingRow[] = []
     for (const row of candidates) {
       const eligibility = evaluateConceptMappingEligibility(rowToConceptMapping(row), {
         asOfDate: input.asOfDate,
       })
       if (eligibility.eligibleForScoreAndRedLine) {
-        return mapRowToConceptMappingRecord(row)
+        eligibleRows.push(row)
       }
     }
-    return undefined
+    // Fail-closed：若同源编码在评估截点同时命中多条已批准精确映射，拒绝静默取首项。
+    if (eligibleRows.length !== 1) return undefined
+    return mapRowToConceptMappingRecord(eligibleRows[0]!)
   }
 
   resolveApprovedExactTargets(
@@ -745,9 +832,10 @@ export class ConceptMappingService implements ConceptMappingPort {
       return input.queries.map(() => undefined)
     }
 
-    // 按 sourceCode 与 (sourceSystem, sourceCode) 预索引，避免热路径对每条临床事实发起 N+1 查询。
-    const byCode = new Map<string, HospitalConceptMappingRecord>()
-    const bySystemAndCode = new Map<string, HospitalConceptMappingRecord>()
+    // 按 sourceCode 与 (sourceSystem, sourceCode) 预索引，避免热路径对每条临床事实发起 N+1 查询；
+    // 同一键命中多条同时生效的精确映射时标记为歧义并安全闭合返回 undefined，绝不静默取首项。
+    const byCode = new Map<string, HospitalConceptMappingRecord | typeof AMBIGUOUS_EXACT_MATCH>()
+    const bySystemAndCode = new Map<string, HospitalConceptMappingRecord | typeof AMBIGUOUS_EXACT_MATCH>()
     for (const row of candidates) {
       const eligibility = evaluateConceptMappingEligibility(rowToConceptMapping(row), {
         asOfDate: input.asOfDate,
@@ -756,18 +844,23 @@ export class ConceptMappingService implements ConceptMappingPort {
       const record = mapRowToConceptMappingRecord(row)
       if (!byCode.has(row.source_code)) {
         byCode.set(row.source_code, record)
+      } else {
+        byCode.set(row.source_code, AMBIGUOUS_EXACT_MATCH)
       }
       const sysKey = `${row.source_system}\u0000${row.source_code}`
       if (!bySystemAndCode.has(sysKey)) {
         bySystemAndCode.set(sysKey, record)
+      } else {
+        bySystemAndCode.set(sysKey, AMBIGUOUS_EXACT_MATCH)
       }
     }
 
-    return input.queries.map(query => (
-      query.sourceSystem === undefined
+    return input.queries.map(query => {
+      const matched = query.sourceSystem === undefined
         ? byCode.get(query.sourceCode)
         : bySystemAndCode.get(`${query.sourceSystem}\u0000${query.sourceCode}`)
-    ))
+      return matched === AMBIGUOUS_EXACT_MATCH ? undefined : matched
+    })
   }
 
   hasApprovedExactDiagnosisMapping(
@@ -786,15 +879,17 @@ export class ConceptMappingService implements ConceptMappingPort {
       sourceCode: input.sourceCode,
       sourceSystem: input.sourceSystem,
     })
+    const eligibleRows: HospitalConceptMappingRow[] = []
     for (const row of candidates) {
       const eligibility = evaluateConceptMappingEligibility(rowToConceptMapping(row), {
         asOfDate: input.asOfDate,
       })
-      if (eligibility.eligibleForScoreAndRedLine && this.#isDiagnosisStandardConcept(row.target_concept_code)) {
-        return true
+      if (eligibility.eligibleForScoreAndRedLine) {
+        eligibleRows.push(row)
       }
     }
-    return false
+    if (eligibleRows.length !== 1) return false
+    return this.#isDiagnosisStandardConcept(eligibleRows[0]!.target_concept_code)
   }
 
   #isDiagnosisStandardConcept(targetConceptCode: string): boolean {

@@ -1144,4 +1144,273 @@ describe('clinical-fact-ledger core transcription and evaluation', () => {
     expect(fact1?.relation.supersededByFactId).toBeNull()
     expect(fact2?.relation.supersedesFactId).toBeNull()
   })
+
+  it('excludes facts whose effectiveAt is later than evaluatedAsOf even when ingestedAt and reportedAt are at or before evaluatedAsOf', () => {
+    const candidates = transcribeLocalFhirFacts({
+      diagnosticReports: [
+        {
+          id: 'dr-future-eff-1',
+          status: 'final',
+          category: [{ coding: [{ code: 'LAB', display: 'Laboratory' }] }],
+          code: { coding: [{ code: 'LAB-K', display: '电解质' }] },
+          effectiveDateTime: '2026-08-24T12:00:00+08:00',
+          issued: '2026-08-24T09:00:00+08:00',
+          result: [{ reference: 'Observation/obs-future-eff-k' }],
+          meta: { versionId: '1', lastUpdated: '2026-08-24T09:00:00+08:00' },
+        },
+      ],
+      observations: [
+        {
+          id: 'obs-future-eff-k',
+          status: 'final',
+          category: [{ coding: [{ code: 'laboratory' }] }],
+          code: { coding: [{ code: '2823-3', system: 'http://loinc.org', display: '血清钾' }] },
+          effectiveDateTime: '2026-08-24T12:00:00+08:00',
+          issued: '2026-08-24T09:00:00+08:00',
+          valueQuantity: { value: 6.2, unit: 'mmol/L' },
+          meta: { versionId: '1', lastUpdated: '2026-08-24T09:00:00+08:00' },
+        },
+      ],
+      ingestedAtByObservationId: {
+        'obs-future-eff-k::1': '2026-08-24T09:05:00+08:00',
+      },
+    })
+
+    const beforeEffective = evaluateClinicalFactLedger({
+      patientId: 'pat-1',
+      subjectKind: 'patient',
+      subjectId: 'pat-1',
+      evaluatedAsOf: '2026-08-24T10:00:00+08:00',
+      candidates,
+    })
+    expect(beforeEffective.facts).toEqual([])
+
+    const atEffective = evaluateClinicalFactLedger({
+      patientId: 'pat-1',
+      subjectKind: 'patient',
+      subjectId: 'pat-1',
+      evaluatedAsOf: '2026-08-24T12:00:00+08:00',
+      candidates,
+    })
+    expect(atEffective.facts).toHaveLength(1)
+    expect(atEffective.facts[0]?.itemCode.code).toBe('2823-3')
+    expect(atEffective.facts[0]?.eligibleForScoringAndRedLine).toBe(true)
+  })
+
+  it('retires replaced or dropped ancestor observations on corrected/amended replacement revisions while preserving prior observations on appended revisions', () => {
+    // Chain:
+    // v1 (09:00, final): wrong code 2823-3 (K 6.1) + dropped code 2951-2 (Na 140)
+    // v2 (10:00, corrected): replaces with code 2160-0 (Cr 88) only (drops K and Na)
+    // v3 (11:00, appended): appends code 13457-7 (LDL-C 3.2) -> must keep Cr 88 active!
+    // v4 (12:00, corrected): replaces back with code 2823-3 (K 4.3) -> must retire Cr 88 and LDL-C 3.2 without breaking asOf=10:30!
+    const candidates = transcribeLocalFhirFacts({
+      diagnosticReports: [
+        {
+          id: 'dr-replace-chain',
+          status: 'final',
+          category: [{ coding: [{ code: 'LAB', display: 'Laboratory' }] }],
+          code: { coding: [{ code: 'LAB-BIO', display: '生化检验' }] },
+          effectiveDateTime: '2026-08-24T08:30:00+08:00',
+          issued: '2026-08-24T09:00:00+08:00',
+          result: [
+            { reference: 'Observation/obs-v1-k' },
+            { reference: 'Observation/obs-v1-na' },
+          ],
+          meta: { versionId: '1', lastUpdated: '2026-08-24T09:00:00+08:00' },
+        },
+        {
+          id: 'dr-replace-chain',
+          status: 'corrected',
+          category: [{ coding: [{ code: 'LAB', display: 'Laboratory' }] }],
+          code: { coding: [{ code: 'LAB-BIO', display: '生化检验' }] },
+          effectiveDateTime: '2026-08-24T08:30:00+08:00',
+          issued: '2026-08-24T10:00:00+08:00',
+          result: [{ reference: 'Observation/obs-v2-cr' }],
+          meta: { versionId: '2', lastUpdated: '2026-08-24T10:00:00+08:00' },
+        },
+        {
+          id: 'dr-replace-chain',
+          status: 'appended',
+          category: [{ coding: [{ code: 'LAB', display: 'Laboratory' }] }],
+          code: { coding: [{ code: 'LAB-BIO', display: '生化检验' }] },
+          effectiveDateTime: '2026-08-24T08:30:00+08:00',
+          issued: '2026-08-24T11:00:00+08:00',
+          result: [{ reference: 'Observation/obs-v3-ldl' }],
+          meta: { versionId: '3', lastUpdated: '2026-08-24T11:00:00+08:00' },
+        },
+        {
+          id: 'dr-replace-chain',
+          status: 'corrected',
+          category: [{ coding: [{ code: 'LAB', display: 'Laboratory' }] }],
+          code: { coding: [{ code: 'LAB-BIO', display: '生化检验' }] },
+          effectiveDateTime: '2026-08-24T08:30:00+08:00',
+          issued: '2026-08-24T12:00:00+08:00',
+          result: [{ reference: 'Observation/obs-v4-k' }],
+          meta: { versionId: '4', lastUpdated: '2026-08-24T12:00:00+08:00' },
+        },
+      ],
+      observations: [
+        {
+          id: 'obs-v1-k',
+          status: 'final',
+          category: [{ coding: [{ code: 'laboratory' }] }],
+          code: { coding: [{ code: '2823-3', system: 'http://loinc.org', display: '血清钾' }] },
+          effectiveDateTime: '2026-08-24T08:30:00+08:00',
+          issued: '2026-08-24T09:00:00+08:00',
+          valueQuantity: { value: 6.1, unit: 'mmol/L' },
+          meta: { versionId: '1', lastUpdated: '2026-08-24T09:00:00+08:00' },
+        },
+        {
+          id: 'obs-v1-na',
+          status: 'final',
+          category: [{ coding: [{ code: 'laboratory' }] }],
+          code: { coding: [{ code: '2951-2', system: 'http://loinc.org', display: '血清钠' }] },
+          effectiveDateTime: '2026-08-24T08:30:00+08:00',
+          issued: '2026-08-24T09:00:00+08:00',
+          valueQuantity: { value: 140, unit: 'mmol/L' },
+          meta: { versionId: '1', lastUpdated: '2026-08-24T09:00:00+08:00' },
+        },
+        {
+          id: 'obs-v2-cr',
+          status: 'corrected',
+          category: [{ coding: [{ code: 'laboratory' }] }],
+          code: { coding: [{ code: '2160-0', system: 'http://loinc.org', display: '血清肌酐' }] },
+          effectiveDateTime: '2026-08-24T08:30:00+08:00',
+          issued: '2026-08-24T10:00:00+08:00',
+          valueQuantity: { value: 88, unit: 'umol/L' },
+          meta: { versionId: '1', lastUpdated: '2026-08-24T10:00:00+08:00' },
+        },
+        {
+          id: 'obs-v3-ldl',
+          status: 'final',
+          category: [{ coding: [{ code: 'laboratory' }] }],
+          code: { coding: [{ code: '13457-7', system: 'http://loinc.org', display: 'LDL-C' }] },
+          effectiveDateTime: '2026-08-24T08:30:00+08:00',
+          issued: '2026-08-24T11:00:00+08:00',
+          valueQuantity: { value: 3.2, unit: 'mmol/L' },
+          meta: { versionId: '1', lastUpdated: '2026-08-24T11:00:00+08:00' },
+        },
+        {
+          id: 'obs-v4-k',
+          status: 'corrected',
+          category: [{ coding: [{ code: 'laboratory' }] }],
+          code: { coding: [{ code: '2823-3', system: 'http://loinc.org', display: '血清钾' }] },
+          effectiveDateTime: '2026-08-24T08:30:00+08:00',
+          issued: '2026-08-24T12:00:00+08:00',
+          valueQuantity: { value: 4.3, unit: 'mmol/L' },
+          meta: { versionId: '1', lastUpdated: '2026-08-24T12:00:00+08:00' },
+        },
+      ],
+    })
+
+    // At 09:30 (< v2): v1 K and Na are active & eligible
+    const atT1 = evaluateClinicalFactLedger({
+      patientId: 'pat-1',
+      subjectKind: 'patient',
+      subjectId: 'pat-1',
+      evaluatedAsOf: '2026-08-24T09:30:00+08:00',
+      candidates,
+    })
+    expect(atT1.facts.filter(f => f.eligibleForScoringAndRedLine).map(f => f.itemCode.code).toSorted())
+      .toEqual(['2823-3', '2951-2'])
+
+    // At 10:30 (>= v2 corrected, < v3): v1 K & Na MUST be retired (ineligible), ONLY Cr (2160-0) is active & eligible
+    const atT2 = evaluateClinicalFactLedger({
+      patientId: 'pat-1',
+      subjectKind: 'patient',
+      subjectId: 'pat-1',
+      evaluatedAsOf: '2026-08-24T10:30:00+08:00',
+      candidates,
+    })
+    expect(atT2.facts.filter(f => f.eligibleForScoringAndRedLine).map(f => f.itemCode.code))
+      .toEqual(['2160-0'])
+    expect(atT2.facts.filter(f => f.itemCode.code === '2823-3' && f.recordStatus !== 'entered-in-error'))
+      .toEqual([])
+    expect(atT2.facts.filter(f => f.itemCode.code === '2951-2' && f.recordStatus !== 'entered-in-error'))
+      .toEqual([])
+
+    // At 11:30 (>= v3 appended): BOTH Cr (2160-0) from v2 AND appended LDL-C (13457-7) from v3 are active & eligible!
+    const atT3 = evaluateClinicalFactLedger({
+      patientId: 'pat-1',
+      subjectKind: 'patient',
+      subjectId: 'pat-1',
+      evaluatedAsOf: '2026-08-24T11:30:00+08:00',
+      candidates,
+    })
+    expect(atT3.facts.filter(f => f.eligibleForScoringAndRedLine).map(f => f.itemCode.code).toSorted())
+      .toEqual(['13457-7', '2160-0'])
+
+    // At 12:30 (>= v4 corrected): Cr & LDL-C are retired, ONLY new K 4.3 is active & eligible!
+    const atT4 = evaluateClinicalFactLedger({
+      patientId: 'pat-1',
+      subjectKind: 'patient',
+      subjectId: 'pat-1',
+      evaluatedAsOf: '2026-08-24T12:30:00+08:00',
+      candidates,
+    })
+    const eligibleT4 = atT4.facts.filter(f => f.eligibleForScoringAndRedLine)
+    expect(eligibleT4).toHaveLength(1)
+    expect(eligibleT4[0]?.itemCode.code).toBe('2823-3')
+    expect(eligibleT4[0]?.value.normalizedValue).toEqual({ value: 4.3, unit: 'mmol/L' })
+
+    // Stable source Observation.identifier links code A -> code B directly across a corrected revision
+    const stableIdCandidates = transcribeLocalFhirFacts({
+      diagnosticReports: [
+        {
+          id: 'dr-stable-id',
+          status: 'final',
+          category: [{ coding: [{ code: 'LAB', display: 'Laboratory' }] }],
+          code: { coding: [{ code: 'LAB-1', display: '生化' }] },
+          effectiveDateTime: '2026-08-24T08:30:00+08:00',
+          issued: '2026-08-24T09:00:00+08:00',
+          result: [{ reference: 'Observation/obs-stable-v1' }],
+          meta: { versionId: '1', lastUpdated: '2026-08-24T09:00:00+08:00' },
+        },
+        {
+          id: 'dr-stable-id',
+          status: 'corrected',
+          category: [{ coding: [{ code: 'LAB', display: 'Laboratory' }] }],
+          code: { coding: [{ code: 'LAB-1', display: '生化' }] },
+          effectiveDateTime: '2026-08-24T08:30:00+08:00',
+          issued: '2026-08-24T10:00:00+08:00',
+          result: [{ reference: 'Observation/obs-stable-v2' }],
+          meta: { versionId: '2', lastUpdated: '2026-08-24T10:00:00+08:00' },
+        },
+      ],
+      observations: [
+        {
+          id: 'obs-stable-v1',
+          identifier: [{ system: 'urn:clinmesh:external-report-observation:lis:R1', value: 'row-1' }],
+          status: 'final',
+          category: [{ coding: [{ code: 'laboratory' }] }],
+          code: { coding: [{ code: '2823-3', system: 'http://loinc.org', display: '血清钾' }] },
+          effectiveDateTime: '2026-08-24T08:30:00+08:00',
+          issued: '2026-08-24T09:00:00+08:00',
+          valueQuantity: { value: 6.0, unit: 'mmol/L' },
+          meta: { versionId: '1', lastUpdated: '2026-08-24T09:00:00+08:00' },
+        },
+        {
+          id: 'obs-stable-v2',
+          identifier: [{ system: 'urn:clinmesh:external-report-observation:lis:R1', value: 'row-1' }],
+          status: 'corrected',
+          category: [{ coding: [{ code: 'laboratory' }] }],
+          code: { coding: [{ code: '2160-0', system: 'http://loinc.org', display: '血清肌酐' }] },
+          effectiveDateTime: '2026-08-24T08:30:00+08:00',
+          issued: '2026-08-24T10:00:00+08:00',
+          valueQuantity: { value: 92, unit: 'umol/L' },
+          meta: { versionId: '1', lastUpdated: '2026-08-24T10:00:00+08:00' },
+        },
+      ],
+    })
+    const stableAtV2 = evaluateClinicalFactLedger({
+      patientId: 'pat-1',
+      subjectKind: 'patient',
+      subjectId: 'pat-1',
+      evaluatedAsOf: '2026-08-24T10:05:00+08:00',
+      candidates: stableIdCandidates,
+    })
+    expect(stableAtV2.facts).toHaveLength(1)
+    expect(stableAtV2.facts[0]?.itemCode.code).toBe('2160-0')
+    expect(stableAtV2.facts[0]?.relation.supersedesFactId).toContain('obs-stable-v1')
+  })
 })

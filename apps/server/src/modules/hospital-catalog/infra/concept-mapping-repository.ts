@@ -282,6 +282,52 @@ export class ConceptMappingRepository {
     )
   }
 
+  listApprovedExactBySource(
+    scope: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    input: {
+      readonly domain: ConceptDomain
+      readonly hospitalId: string
+      readonly sourceCode: string
+      readonly sourceSystem: string
+    },
+  ): HospitalConceptMappingRow[] {
+    return z.array(hospitalConceptMappingRowSchema).parse(
+      this.#database.driver
+        .prepare(`
+          SELECT * FROM hospital_concept_mapping
+          WHERE workspace_id = ? AND epoch = ?
+            AND hospital_id = ? AND domain = ? AND source_system = ? AND source_code = ?
+            AND relation = 'exact'
+            AND review_status = 'approved'
+          ORDER BY approved_at DESC, mapping_id ASC
+        `)
+        .all(scope.workspaceId, scope.epoch, input.hospitalId, input.domain, input.sourceSystem, input.sourceCode),
+    )
+  }
+
+  listDeprecatedExactBySource(
+    scope: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    input: {
+      readonly domain: ConceptDomain
+      readonly hospitalId: string
+      readonly sourceCode: string
+      readonly sourceSystem: string
+    },
+  ): HospitalConceptMappingRow[] {
+    return z.array(hospitalConceptMappingRowSchema).parse(
+      this.#database.driver
+        .prepare(`
+          SELECT * FROM hospital_concept_mapping
+          WHERE workspace_id = ? AND epoch = ?
+            AND hospital_id = ? AND domain = ? AND source_system = ? AND source_code = ?
+            AND relation = 'exact'
+            AND review_status = 'deprecated'
+            AND deprecated_at IS NOT NULL
+        `)
+        .all(scope.workspaceId, scope.epoch, input.hospitalId, input.domain, input.sourceSystem, input.sourceCode),
+    )
+  }
+
   findBySupersedesMappingId(
     scope: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     supersedesMappingId: string,

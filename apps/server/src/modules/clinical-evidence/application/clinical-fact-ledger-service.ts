@@ -37,7 +37,6 @@ import {
   type FhirProcedureLike,
   type TranscribedClinicalFactCandidate,
 } from '@clinmesh/core/clinical-fact-ledger'
-import { shanghaiBusinessDate } from '@clinmesh/contracts/scenario'
 import { isAtOrBeforeCutoff, parseIsoTimestampMs } from '@clinmesh/core/as-of-cutoff'
 import { PUBLIC_CONCEPT_VOCABULARY } from '@clinmesh/core/concept-vocabulary'
 import { v7 as uuidv7 } from 'uuid'
@@ -1708,10 +1707,9 @@ export class ClinicalFactLedgerService {
     if (this.#conceptMappings === undefined || candidates.length === 0) {
       return [...candidates]
     }
-    const asOfDate = shanghaiBusinessDate(asOf)
     if (this.#conceptMappings.resolveApprovedExactTargets !== undefined) {
       const matches = this.#conceptMappings.resolveApprovedExactTargets(context, {
-        asOfDate,
+        asOfDate: asOf,
         queries: candidates.map(candidate => ({
           sourceCode: candidate.itemCode.code,
           ...(candidate.itemCode.system.trim().length > 0 ? { sourceSystem: candidate.itemCode.system } : {}),
@@ -1730,7 +1728,7 @@ export class ClinicalFactLedgerService {
     }
     return candidates.map(candidate => {
       const matched = this.#conceptMappings!.resolveApprovedExactTarget(context, {
-        asOfDate,
+        asOfDate: asOf,
         sourceCode: candidate.itemCode.code,
         ...(candidate.itemCode.system.trim().length > 0 ? { sourceSystem: candidate.itemCode.system } : {}),
       })
