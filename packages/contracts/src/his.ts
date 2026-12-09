@@ -1783,14 +1783,16 @@ export const correctLaboratoryReportResponseSchema = commandResponseSchema(z.obj
   status: z.literal('reported'),
 }).strict())
 
+const laboratoryGenerationErrorSchema = z.object({
+  code: z.string().min(1).max(128),
+  message: z.string().min(1).max(1_000),
+}).strict()
+
 export const laboratoryRequestSchema = z.object({
   billing: outpatientInvestigationBillingSchema.optional(),
   authoredAt: z.iso.datetime({ offset: true }).optional(),
   catalogItemId: laboratoryRequestCatalogItemIdSchema,
-  generationError: z.object({
-    code: z.string().min(1).max(128),
-    message: z.string().min(1).max(1_000),
-  }).strict().optional(),
+  generationError: laboratoryGenerationErrorSchema.optional(),
   id: z.string().min(1),
   indicationCode: z.string().min(1),
   laboratoryService: laboratoryServiceSnapshotSchema.optional(),
@@ -1849,8 +1851,9 @@ export const completedCaseLaboratoryRequestSchema = z.object({
   billing: outpatientInvestigationBillingSchema.optional(),
   authoredAt: z.iso.datetime({ offset: true }).optional(),
   catalogDisplay: z.string().min(1).optional(),
-  catalogItemId: referenceDataItemIdSchema.optional(),
+  catalogItemId: laboratoryRequestCatalogItemIdSchema.optional(),
   correctionSupported: z.boolean().default(false),
+  generationError: laboratoryGenerationErrorSchema.optional(),
   id: z.string().min(1),
   indicationCode: z.string().min(1),
   laboratoryService: laboratoryServiceSnapshotSchema.optional(),

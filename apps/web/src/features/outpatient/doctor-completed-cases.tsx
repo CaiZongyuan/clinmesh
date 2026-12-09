@@ -2,7 +2,6 @@ import { formatMedicationFrequency, formatMedicationRoute } from '@clinmesh/core
 import {
   type ClinicalCatalog,
   type DoctorCompletedCaseDetail,
-  type DoctorCompletedCaseTimelineEvent,
   type SessionContext,
 } from '@clinmesh/contracts/his'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
@@ -17,7 +16,6 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { useQuery } from '@tanstack/react-query'
 import {
   CircleAlertIcon,
-  Clock3Icon,
   FileClockIcon,
   FilePenLineIcon,
   FilterXIcon,
@@ -35,6 +33,7 @@ import {
   type DoctorCompletedCaseFilters,
 } from '../../shell/api-client.ts'
 import { resolveMedicationDisplayMeta } from './catalog-picker-dialogs.tsx'
+import { CompletedCaseTimeline } from './doctor-completed-timeline.tsx'
 import { ExaminationReportText } from '../diagnostics/index.ts'
 import { ImagingRequestList, useImagingViewState } from './imaging-page.tsx'
 import { PathologyRequestList } from './pathology-page.tsx'
@@ -83,41 +82,6 @@ const emptyFilters: FilterFormState = {
   diagnosisCatalogItemId: allDiagnoses,
   patientId: '',
 }
-
-const timelineMessageKeys = {
-  'clinical-document-revised': 'timeline_clinicalDocumentRevised',
-  'clinical-document-signed': 'timeline_clinicalDocumentSigned',
-  'consultation-recorded': 'timeline_consultationRecorded',
-  'diagnosis-confirmed': 'timeline_diagnosisConfirmed',
-  'encounter-completed': 'timeline_encounterCompleted',
-  'examination-report-acknowledged': 'timeline_examinationReportAcknowledged',
-  'examination-report-issued': 'timeline_examinationReportIssued',
-  'examination-request-cancelled': 'timeline_examinationRequestCancelled',
-  'examination-request-draft-deleted': 'timeline_examinationRequestDraftDeleted',
-  'examination-request-issued': 'timeline_examinationRequestIssued',
-  'imaging-report-acknowledged': 'timeline_imagingReportAcknowledged',
-  'imaging-report-issued': 'timeline_imagingReportIssued',
-  'imaging-report-revised': 'timeline_imagingReportRevised',
-  'imaging-request-cancelled': 'timeline_imagingRequestCancelled',
-  'imaging-request-draft-deleted': 'timeline_imagingRequestDraftDeleted',
-  'imaging-request-issued': 'timeline_imagingRequestIssued',
-  'laboratory-report-acknowledged': 'timeline_laboratoryReportAcknowledged',
-  'laboratory-report-issued': 'timeline_laboratoryReportIssued',
-  'laboratory-report-revised': 'timeline_laboratoryReportRevised',
-  'laboratory-request-draft-deleted': 'timeline_laboratoryRequestDraftDeleted',
-  'pathology-report-acknowledged': 'timeline_pathologyReportAcknowledged',
-  'pathology-report-issued': 'timeline_pathologyReportIssued',
-  'pathology-report-revised': 'timeline_pathologyReportRevised',
-  'pathology-request-cancelled': 'timeline_pathologyRequestCancelled',
-  'pathology-request-draft-deleted': 'timeline_pathologyRequestDraftDeleted',
-  'pathology-request-issued': 'timeline_pathologyRequestIssued',
-  'laboratory-request-cancelled': 'timeline_laboratoryRequestCancelled',
-  'laboratory-request-issued': 'timeline_laboratoryRequestIssued',
-  'no-medication-confirmed': 'timeline_noMedicationConfirmed',
-  'prescription-draft-deleted': 'timeline_prescriptionDraftDeleted',
-  'prescription-issued': 'timeline_prescriptionIssued',
-  'prescription-withdrawn': 'timeline_prescriptionWithdrawn',
-} satisfies Record<DoctorCompletedCaseTimelineEvent['kind'], WorkspaceMessageKey>
 
 const laboratoryStatusMessageKeys = {
   accepted: 'laboratoryRequestStatus_accepted',
@@ -595,7 +559,9 @@ function CompletedCaseDetailView({ canCorrectReports, catalog, detail, locale, o
                   <span className="text-sm font-medium">
                     {catalog?.laboratory.find(item => item.id === request.catalogItemId)?.[
                       locale === 'zh-CN' ? 'nameZh' : 'nameEn'
-                    ] ?? request.catalogDisplay ?? request.catalogItemId ?? '—'}
+                    ] ?? (locale === 'zh-CN'
+                      ? request.laboratoryService?.nameZh
+                      : (request.laboratoryService?.nameEn ?? request.laboratoryService?.nameZh)) ?? request.catalogDisplay ?? request.catalogItemId ?? '—'}
                   </span>
                   <Badge variant="outline">{messages[laboratoryStatusMessageKeys[request.status]]}</Badge>
                 </div>
@@ -649,27 +615,7 @@ function CompletedCaseDetailView({ canCorrectReports, catalog, detail, locale, o
         <MedicationConclusion catalog={catalog} detail={detail} locale={locale} />
       </CompletedCaseSection>
 
-      <section aria-label={messages.completedCaseTimeline} className="flex min-w-0 flex-col gap-4">
-        <div className="flex items-center gap-2">
-          <Clock3Icon aria-hidden="true" className="size-4 text-muted-foreground" />
-          <h3 className="text-sm font-semibold">{messages.completedCaseTimeline}</h3>
-        </div>
-        <ol className="relative flex min-w-0 flex-col gap-5 border-l pl-5">
-          {detail.timeline.map((event, index) => (
-            <li className="relative min-w-0" data-timeline-reference={event.reference} key={`${event.reference}:${event.kind}:${index}`}>
-              <span className="absolute top-1.5 -left-[1.56rem] size-2 rounded-full bg-primary" />
-              <div className="flex min-w-0 flex-col gap-1.5">
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <span className="text-sm font-medium">{messages[timelineMessageKeys[event.kind]]}</span>
-                  <time className="text-xs text-muted-foreground" dateTime={event.occurredAt}>
-                    {formatDateTime(event.occurredAt, locale)}
-                  </time>
-                </div>
-              </div>
-            </li>
-          ))}
-        </ol>
-      </section>
+      <CompletedCaseTimeline catalog={catalog} detail={detail} locale={locale} />
     </div>
   )
 }

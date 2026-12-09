@@ -1546,11 +1546,16 @@ export class OutpatientConsultationService {
       reference: `Encounter/${input.encounterId}`,
       relatedReferences: [],
     })
-    events.sort((left, right) => (
-      left.occurredAt.localeCompare(right.occurredAt)
-      || left.reference.localeCompare(right.reference)
-      || left.kind.localeCompare(right.kind)
-    ))
+    events.sort((left, right) => {
+      const leftTime = Date.parse(left.occurredAt)
+      const rightTime = Date.parse(right.occurredAt)
+      if (Number.isFinite(leftTime) && Number.isFinite(rightTime) && leftTime !== rightTime) {
+        return leftTime - rightTime
+      }
+      return left.occurredAt.localeCompare(right.occurredAt)
+        || left.reference.localeCompare(right.reference)
+        || left.kind.localeCompare(right.kind)
+    })
     return z.array(doctorCompletedCaseTimelineEventSchema).parse(events)
   }
 

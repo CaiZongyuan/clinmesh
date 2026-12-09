@@ -793,4 +793,28 @@ describe('HIS contracts', () => {
       correctionSupported: true,
     }).correctionSupported).toBe(true)
   })
+
+  it('accepts cancelled completed-case laboratory requests carrying generationError', () => {
+    const { request } = completedCaseLaboratoryRequestFixture()
+    const { report: _omittedReport, ...base } = request
+    const parsed = completedCaseLaboratoryRequestSchema.parse({
+      ...base,
+      correctionSupported: true,
+      generationError: {
+        code: 'INVESTIGATION_UNSUPPORTED',
+        message: '本病例未预置该检查',
+      },
+      status: 'cancelled',
+    })
+    expect(parsed.status).toBe('cancelled')
+    expect(parsed.generationError).toEqual({
+      code: 'INVESTIGATION_UNSUPPORTED',
+      message: '本病例未预置该检查',
+    })
+    expect(completedCaseLaboratoryRequestSchema.safeParse({
+      ...base,
+      generationError: { code: '', message: 'invalid' },
+      status: 'cancelled',
+    }).success).toBe(false)
+  })
 })

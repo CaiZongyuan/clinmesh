@@ -197,4 +197,257 @@ describe('DoctorCompletedCaseLibrary prescription check elements', () => {
     expect(within(fallbackRow!).getByText('必要时（PRN）')).toBeTruthy()
     expect(within(fallbackRow!).getByText('24 片')).toBeTruthy()
   })
+
+  it('sorts mixed UTC/offset timeline chronologically, enriches clinical details, groups consultation turns, and collapses draft deletions', async () => {
+    const patient = {
+      birthDate: '1968-04-12',
+      gender: 'male',
+      id: 'patient-timeline-1',
+      identifier: 'CM-SYN-TIMELINE-001',
+      name: '合成患者时间线核对',
+      synthetic: true,
+      versionId: '2',
+    } as const
+    const catalog = clinicalCatalogSchema.parse({
+      diagnoses: [],
+      laboratory: [],
+      medications: [],
+      prescriptionConclusionSupported: true,
+    })
+    const list = doctorCompletedCaseListSchema.parse({
+      items: [{
+        caseId: 'case-timeline-1',
+        completedAt: '2026-12-09T06:40:00.000Z',
+        encounterId: 'encounter-timeline-1',
+        encounterVersion: '8',
+        patient,
+      }],
+      page: 1,
+      pageSize: 20,
+      total: 1,
+    })
+    const baseDocContent = {
+      allergyHistory: '否认药物过敏史。',
+      assessment: '急性冠脉综合征待查。',
+      auxiliaryExamination: '待完善检查。',
+      chiefComplaint: '间断胸骨后闷痛 6 小时。',
+      disposition: '急查心电图及心肌标志物。',
+      familyHistory: '无特殊。',
+      followUp: '回报后复核。',
+      historyOfPresentIllness: '今天凌晨起胸骨后发闷发紧。',
+      menstrualHistory: '',
+      obstetricHistory: '',
+      physicalExamination: 'BP 148/90 mmHg，HR 96 次/分。',
+      priorMedicalHistory: '高血压 8 年。',
+    }
+    const detail = doctorCompletedCaseDetailSchema.parse({
+      caseId: 'case-timeline-1',
+      clinicalDocuments: [
+        {
+          bundleId: 'bundle-tl-1',
+          compositionId: 'composition-tl-1',
+          compositionVersion: '1',
+          content: baseDocContent,
+          correctionSupported: true,
+          documentId: 'doc-tl-1',
+          provenanceId: 'prov-tl-1',
+          revisionNumber: 1,
+          signedAt: '2026-12-09T06:33:00.000Z',
+        },
+        {
+          bundleId: 'bundle-tl-2',
+          compositionId: 'composition-tl-2',
+          compositionVersion: '1',
+          content: { ...baseDocContent, assessment: '急性非 ST 段抬高型心肌梗死。' },
+          correctionSupported: true,
+          documentId: 'doc-tl-2',
+          provenanceId: 'prov-tl-2',
+          revisionNumber: 2,
+          revisionOfCompositionId: 'composition-tl-1',
+          revisionReason: '结合肌钙蛋白与心电图回报更新诊断与处置',
+          signedAt: '2026-12-09T06:38:00.000Z',
+        },
+      ],
+      completedAt: '2026-12-09T06:40:00.000Z',
+      consultation: {
+        turns: [
+          {
+            id: 'turn-1',
+            kind: 'text',
+            messageText: '医生您好，我今天凌晨起胸口一阵阵发闷。',
+            personaRevision: 1,
+            recordedAt: '2026-12-09T14:30:00+08:00',
+            reportReference: null,
+            sequence: 1,
+            source: 'persona-opening',
+            speaker: 'patient',
+          },
+          {
+            id: 'turn-2',
+            kind: 'text',
+            messageText: '疼痛会向左肩或后背放射吗？',
+            personaRevision: null,
+            recordedAt: '2026-12-09T14:31:00+08:00',
+            reportReference: null,
+            sequence: 2,
+            source: 'doctor-typed',
+            speaker: 'doctor',
+          },
+          {
+            id: 'turn-3',
+            kind: 'text',
+            messageText: '有点向左肩放射，还出虚汗。',
+            personaRevision: 1,
+            recordedAt: '2026-12-09T14:32:00+08:00',
+            reportReference: null,
+            sequence: 3,
+            source: 'patient-agent',
+            speaker: 'patient',
+          },
+        ],
+        version: 3,
+      },
+      diagnosis: {
+        confirmedAt: '2026-12-09T06:34:00.000Z',
+        entries: [{
+          catalogItemId: 'diag-nstemi',
+          code: 'I21.4',
+          conditionId: 'condition-tl-1',
+          conditionVersion: '1',
+          display: '急性非 ST 段抬高型心肌梗死',
+          role: 'primary',
+          system: 'http://hl7.org/fhir/sid/icd-10',
+        }],
+        id: 'diag-conf-tl-1',
+        provenanceId: 'prov-diag-tl-1',
+      },
+      encounter: {
+        id: 'encounter-timeline-1',
+        status: 'completed',
+        versionId: '8',
+      },
+      examinationRequests: [],
+      imagingRequests: [],
+      laboratoryRequests: [
+        {
+          catalogDisplay: '高敏心肌肌钙蛋白 I',
+          catalogItemId: 'lab-hs-ctni',
+          correctionSupported: true,
+          id: 'lab-req-tl-1',
+          indicationCode: 'chest-pain',
+          previousReports: [],
+          report: {
+            acknowledgement: {
+              acknowledgedAt: '2026-12-09T06:37:00.000Z',
+              acknowledgedBy: 'practitioner-outpatient-doctor',
+              id: 'ack-tl-1',
+            },
+            conclusion: '高敏心肌肌钙蛋白 I 明显升高。',
+            diagnosticReportId: 'diag-rep-tl-1',
+            diagnosticReportVersion: '1',
+            issuedAt: '2026-12-09T06:36:00.000Z',
+            results: [{
+              code: '2100404B',
+              critical: true,
+              display: '高敏心肌肌钙蛋白 I',
+              interpretation: 'high',
+              observationId: 'obs-tl-1',
+              unit: { code: 'ng/mL', display: 'ng/mL', system: 'http://unitsofmeasure.org' },
+              value: 0.68,
+            }],
+            revisionNumber: 1,
+            specimenId: 'spec-tl-1',
+            status: 'final',
+          },
+          serviceRequestId: 'sr-tl-1',
+          serviceRequestVersion: '1',
+          status: 'acknowledged',
+          taskId: 'task-tl-1',
+          taskVersion: '2',
+          version: 3,
+        },
+      ],
+      medicationConclusion: {
+        noMedication: {
+          authoredAt: '2026-12-09T06:39:00.000Z',
+          authoredByActorId: 'actor-outpatient-doctor',
+          authoredByPractitionerRoleId: 'practitioner-role-outpatient-doctor',
+          id: 'no-med-tl-1',
+          version: 1,
+        },
+      },
+      pathologyRequests: [],
+      patient,
+      // Deliberately provide UTC Z events before +08:00 turns to verify chronological sorting
+      timeline: [
+        { kind: 'clinical-document-signed', occurredAt: '2026-12-09T06:33:00.000Z', reference: 'Composition/composition-tl-1', relatedReferences: [] },
+        { kind: 'diagnosis-confirmed', occurredAt: '2026-12-09T06:34:00.000Z', reference: 'DiagnosisConfirmation/diag-conf-tl-1', relatedReferences: [] },
+        { kind: 'prescription-draft-deleted', occurredAt: '2026-12-09T06:34:30.000Z', reference: 'ActionTrace/trace-draft-1', relatedReferences: [] },
+        { kind: 'laboratory-request-issued', occurredAt: '2026-12-09T06:35:00.000Z', reference: 'ServiceRequest/sr-tl-1', relatedReferences: [] },
+        { kind: 'laboratory-report-issued', occurredAt: '2026-12-09T06:36:00.000Z', reference: 'DiagnosticReport/diag-rep-tl-1', relatedReferences: [] },
+        { kind: 'laboratory-report-acknowledged', occurredAt: '2026-12-09T06:37:00.000Z', reference: 'ReportAcknowledgement/ack-tl-1', relatedReferences: [] },
+        { kind: 'clinical-document-revised', occurredAt: '2026-12-09T06:38:00.000Z', reference: 'Composition/composition-tl-2', relatedReferences: [] },
+        { kind: 'no-medication-confirmed', occurredAt: '2026-12-09T06:39:00.000Z', reference: 'NoMedicationConclusion/no-med-tl-1', relatedReferences: [] },
+        { kind: 'encounter-completed', occurredAt: '2026-12-09T06:40:00.000Z', reference: 'Encounter/encounter-timeline-1', relatedReferences: [] },
+        { kind: 'consultation-recorded', occurredAt: '2026-12-09T14:30:00+08:00', reference: 'ConsultationTurn/turn-1', relatedReferences: [] },
+        { kind: 'consultation-recorded', occurredAt: '2026-12-09T14:31:00+08:00', reference: 'ConsultationTurn/turn-2', relatedReferences: [] },
+        { kind: 'consultation-recorded', occurredAt: '2026-12-09T14:32:00+08:00', reference: 'ConsultationTurn/turn-3', relatedReferences: [] },
+      ],
+    })
+
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname === '/api/his/v1/catalogs/clinical') return Response.json(catalog)
+      if (url.pathname === '/api/his/v1/doctor/completed-cases') return Response.json(list)
+      if (url.pathname === '/api/his/v1/doctor/completed-cases/case-timeline-1') return Response.json(detail)
+      throw new Error(`Unexpected completed-cases request: ${url.pathname}`)
+    }))
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+    clients.push(client)
+    const user = userEvent.setup()
+    render(
+      <QueryClientProvider client={client}>
+        <DoctorCompletedCaseLibrary
+          locale="zh-CN"
+          navigation={null}
+          onOpenCorrection={() => {}}
+          session={doctorSession}
+        />
+      </QueryClientProvider>,
+    )
+
+    await user.click(await screen.findByRole('button', { name: `查看病例 ${patient.name}` }))
+    const timeline = await screen.findByRole('region', { name: '诊疗时间线' })
+    const items = within(timeline).getAllByRole('listitem')
+
+    // Consultation turns (14:30-14:32 +08:00) must sort FIRST (before 06:33Z = 14:33 +08:00) and collapse into 1 item;
+    // draft deletion must not clutter the main milestone list.
+    expect(items).toHaveLength(9)
+    expect(items[0]!.textContent).toContain('记录问诊')
+    expect(items[0]!.textContent).toContain('共 3 条对话')
+    expect(items[1]!.textContent).toContain('签署病历')
+    expect(items[1]!.textContent).toContain('第 1 版')
+    expect(items[2]!.textContent).toContain('确认诊断')
+    expect(items[2]!.textContent).toContain('急性非 ST 段抬高型心肌梗死 (I21.4)')
+    expect(items[3]!.textContent).toContain('开具检验申请')
+    expect(items[3]!.textContent).toContain('高敏心肌肌钙蛋白 I')
+    expect(items[4]!.textContent).toContain('签发检验报告')
+    expect(items[4]!.textContent).toContain('危急值')
+    expect(items[4]!.textContent).toContain('0.68 ng/mL ↑')
+    expect(items[6]!.textContent).toContain('修订病历')
+    expect(items[6]!.textContent).toContain('第 2 版')
+    expect(items[6]!.textContent).toContain('结合肌钙蛋白与心电图回报更新诊断与处置')
+    expect(items[8]!.textContent).toContain('完成门诊接诊')
+    expect(items[8]!.textContent).toContain('生效病历第 2 版')
+
+    // Draft deletion is collapsed into dedicated disclosure
+    const draftDisclosure = within(timeline).getByTestId('timeline-draft-actions')
+    expect(draftDisclosure.hasAttribute('open')).toBe(false)
+    expect(within(draftDisclosure).getByText('删除处方草稿')).toBeTruthy()
+    // Zero raw FHIR references leaked
+    expect(timeline.textContent).not.toContain('Composition/composition-tl-1')
+    expect(timeline.textContent).not.toContain('DiagnosticReport/diag-rep-tl-1')
+  })
 })
