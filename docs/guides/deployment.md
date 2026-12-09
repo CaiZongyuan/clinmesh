@@ -245,8 +245,9 @@ pnpm --filter @clinmesh/server db:restore --authority-database ./.data/clinmesh.
 真实世界不安装演示场景、不写入合成账号，且严禁设置 `CLINMESH_DEMO_PASSWORD`。首次部署必须在持久化空 SQLite 文件上执行 `pnpm --filter @clinmesh/server live:init`（禁止 `:memory:`），原子创建唯一 `world_mode = 'live'` 工作区、唯一常驻 Epoch、常驻场景运行、`wall` 模式业务时钟、4 个系统主体（`actor-system-background` 与检验／放射／病理系统主体）、基础医院机构／科室／病区与首位已激活管理员：
 
 ```sh
+# 在仓库根目录执行（pnpm --filter 会切入 apps/server 目录，必须使用绝对路径对齐根目录 .data/）
 pnpm --filter @clinmesh/server live:init \
-  --database ./.data/clinmesh-live.sqlite \
+  --database "$PWD/.data/clinmesh-live.sqlite" \
   --admin-email admin@hosp.example \
   --admin-name "信息科管理员" \
   --hospital-id org-hosp-01 \
@@ -255,9 +256,9 @@ pnpm --filter @clinmesh/server live:init \
   --ward ward-cardio-1:心内一病区:dept-cardio
 ```
 
-- **支持的初始化参数**：必填 `--database`（可由 `CLINMESH_DATABASE_PATH` 兜底）、`--admin-email`、`--admin-name`；可选 `--workspace-id`、`--workspace-name`、`--hospital-id`、`--hospital-name`、`--department-id`（管理员所属科室 ID）、`--department-name`、`--department <id:name>`（可重复）、`--ward <id:name:deptId>`（可重复）与 `--busy-timeout-ms`（`1–60000`，可由 `CLINMESH_BUSY_TIMEOUT_MS` 兜底）。
+- **支持的初始化参数**：必填 `--database`（可由 `CLINMESH_DATABASE_PATH` 兜底；因 `pnpm --filter @clinmesh/server` 工作目录为 `apps/server`，请传绝对路径如 `"$PWD/.data/clinmesh-live.sqlite"`，确保与服务端根目录 `.env` 指向同一数据库文件）、`--admin-email`、`--admin-name`；可选 `--workspace-id`、`--workspace-name`、`--hospital-id`、`--hospital-name`、`--department-id`（管理员所属科室 ID）、`--department-name`、`--department <id:name>`（可重复）、`--ward <id:name:deptId>`（可重复）与 `--busy-timeout-ms`（`1–60000`，可由 `CLINMESH_BUSY_TIMEOUT_MS` 兜底）。
 - **口令传递红线**：首位管理员密码（12–128 位，不设字符类别限制）仅支持交互式终端隐显输入（确认两次）或标准输入（`stdin` 首行）传入；显式拒绝 `--admin-password`、`--password`、`-p` 及环境变量 `CLINMESH_ADMIN_PASSWORD`、`CLINMESH_DEMO_PASSWORD`、`CLINMESH_INITIAL_ADMIN_PASSWORD`。
-- **装配配置与首次启动**：在数据库同级目录（或 `CLINMESH_RUNTIME_ASSEMBLY_PATH` 指定路径）准备 v2 装配配置 `.data/runtime-assembly.json`，将 `worldMode` 设为 `"live"`、`capabilityScope` 设为 `"specialist-lite"`、可选 `preset` 设为 `"p-01"` / `"p-02"` / `"p-03"`、`paymentGatePolicy` 设为 `"external"`，启用对应预设的核心与业务模块（全部 8 个可选插件默认关闭）。随后移除 `CLINMESH_DEMO_PASSWORD`，配置 `CLINMESH_AUTH_SECRET`、`CLINMESH_CURSOR_SECRET`、`CLINMESH_DATABASE_PATH` 与 `CLINMESH_CREDENTIAL_MASTER_KEY`（≥32 字符），运行 `pnpm build && pnpm --filter @clinmesh/server start` 经主入口 `createClinMeshServerRuntime` 直接启动。
+- **装配配置与首次启动**：在同一仓库根目录 `.data/` 下（即数据库文件同级目录，或 `CLINMESH_RUNTIME_ASSEMBLY_PATH` 显式指向该绝对路径）准备 v2 装配配置 `"$PWD/.data/runtime-assembly.json"`，将 `worldMode` 设为 `"live"`、`capabilityScope` 设为 `"specialist-lite"`、可选 `preset` 设为 `"p-01"` / `"p-02"` / `"p-03"`、`paymentGatePolicy` 设为 `"external"`，启用对应预设的核心与业务模块（全部 8 个可选插件默认关闭）。随后移除 `CLINMESH_DEMO_PASSWORD`，在仓库根 `.env` 中配置 `CLINMESH_DATABASE_PATH=.data/clinmesh-live.sqlite`（与初始化使用的 `"$PWD/.data/clinmesh-live.sqlite"` 一致）、`CLINMESH_RUNTIME_ASSEMBLY_PATH=.data/runtime-assembly.json`、`CLINMESH_AUTH_SECRET`、`CLINMESH_CURSOR_SECRET` 与 `CLINMESH_CREDENTIAL_MASTER_KEY`（≥32 字符），运行 `pnpm build && pnpm --filter @clinmesh/server start` 经主入口 `createClinMeshServerRuntime` 直接启动。
 - **启动前零写入拒绝守卫**：打开业务库之前服务端先以只读方式校验装配配置与数据库一致性：世界不一致抛出 `WORLD_MODE_MISMATCH`，组合 `live × full-hospital` 抛出 `LIVE_FULL_HOSPITAL_NOT_ALLOWED`，检测到 `CLINMESH_DEMO_PASSWORD` 抛出 `LIVE_DEMO_PASSWORD_FORBIDDEN`，未初始化或缺少已激活管理员抛出 `LIVE_ADMINISTRATOR_REQUIRED`；上述拒绝均不进入安全模式，对数据库与配置文件保持零字节写入。
 - **职工账号创建与激活**：首位管理员登录工作台设置页或通过人类 CLI 执行 `clinmesh admin staff-accounts create --input @staff-account.json --idempotency-key <key> --yes`（纯人类操作，禁止任何 Agent Grant 调用），为职工选定科室（医院本级标示“全院出诊”，住院医生与病区护士必选病区）并获取 24 小时一次性激活码（数据库仅存 SHA-256 哈希，回执与日志零明文）；职工访问 `/activate#code=...`（前端读取 Fragment 后立即擦除地址栏）自行设置至少 12 位口令完成激活，管理员始终不接触职工口令。
 
