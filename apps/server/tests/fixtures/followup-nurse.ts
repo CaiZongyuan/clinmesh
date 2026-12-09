@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { PRACTITIONER_ROLE_HEADER, sessionContextSchema } from '@clinmesh/contracts/his'
 import {
   createStaffAccountResponseSchema,
   staffActivationCompleteResponseSchema,
@@ -170,6 +171,7 @@ export interface CreateFollowupNurseAccountFixtureOptions {
   readonly adminCookie?: string | undefined
   readonly adminEmail?: string | undefined
   readonly adminPassword?: string | undefined
+  readonly adminPractitionerRoleId?: string | undefined
   readonly departmentId?: string | undefined
   readonly displayName?: string | undefined
   readonly email?: string | undefined
@@ -236,6 +238,23 @@ export async function createFollowupNurseAccountFixture(
     }
   }
 
+  let adminPractitionerRoleId = options.adminPractitionerRoleId
+  if (adminPractitionerRoleId === undefined) {
+    const adminContextResponse = await runtime.app.request('/api/auth/context', {
+      headers: { cookie: adminCookie },
+    })
+    if (adminContextResponse.status !== 200) {
+      throw new Error(`Failed to load administrator session context (${adminContextResponse.status})`)
+    }
+    const adminContext = sessionContextSchema.parse(await adminContextResponse.json())
+    adminPractitionerRoleId =
+      adminContext.availableRoles.find(role => role.code === 'administrator')?.id
+      ?? adminContext.actor.practitionerRoleId
+  }
+  if (adminPractitionerRoleId === undefined || adminPractitionerRoleId.length === 0) {
+    throw new Error('Administrator session context does not expose a practitionerRoleId')
+  }
+
   const createResponse = await runtime.app.request('/api/his/v1/identity/staff-accounts', {
     body: JSON.stringify({
       input: {
@@ -254,6 +273,7 @@ export async function createFollowupNurseAccountFixture(
       cookie: adminCookie,
       'idempotency-key': `fixture-followup-nurse-${randomUUID()}`,
       origin,
+      [PRACTITIONER_ROLE_HEADER]: adminPractitionerRoleId,
     },
     method: 'POST',
   })
