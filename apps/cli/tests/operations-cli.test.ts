@@ -71,7 +71,7 @@ describe('clinmesh operations', () => {
             properties: {
               page: { default: 1, type: 'integer' },
               pageSize: { default: 20, maximum: 50, type: 'integer' },
-              query: { maxLength: 100, minLength: 3, type: 'string' },
+              query: { maxLength: 100, minLength: 2, type: 'string' },
             },
             type: 'object',
           },

@@ -283,7 +283,7 @@ export const clinicalDocumentOperationIds = {
 const referenceCatalogSearchInputSchema = z.object({
   page: z.number().int().positive().default(1),
   pageSize: z.number().int().positive().max(50).default(20),
-  query: z.string().trim().min(3).max(100).optional(),
+  query: z.string().trim().min(2).max(100).optional(),
 }).strict()
 
 const referenceMedicationCatalogSearchInputSchema = referenceCatalogSearchInputSchema.extend({

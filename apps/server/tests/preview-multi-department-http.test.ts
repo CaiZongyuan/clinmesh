@@ -81,6 +81,11 @@ describe('Slice 1 (#671): Preview 多科室配置包、登录后选科与门诊�
       name: '心内一病区',
       organizationName: '心血管内科',
     })
+    for (const packName of ['cn-renhe-general', 'cn-renhe-preview'] as const) {
+      const pack = loadHospitalPackFromDir(resolveHospitalPackDir(packName))
+      const aspirin = pack.catalog.standardMedications.definitions.find(def => def.suffix === 'aspirin')
+      expect(aspirin?.indicationPrefixes).toContain('I24')
+    }
 
     // 非 Preview 默认模式保持既有基线不变
     const { password, runtime } = await createTestRuntime(false)

@@ -1258,3 +1258,12 @@ it('marks inpatient fact verification, disease-pack toggle, and prompt dismiss o
     })
   }
 })
+
+it('accepts two-character Chinese search keywords in reference diagnosis and laboratory catalog operations', () => {
+  for (const operationId of ['reference.diagnoses.search', 'reference.laboratory.search'] as const) {
+    const operation = getHisOperation(operationId)
+    expect(operation.input.safeParse({ page: 1, pageSize: 10, query: '胸痛' }).success).toBe(true)
+    expect(operation.input.safeParse({ page: 1, pageSize: 10, query: '血脂' }).success).toBe(true)
+    expect(operation.input.safeParse({ page: 1, pageSize: 10, query: '痛' }).success).toBe(false)
+  }
+})

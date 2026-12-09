@@ -846,9 +846,12 @@ export class OutpatientPrescriptionService {
           ? !medicationIndicationMatches(config.safety.indicationPrefixes, confirmedCodes)
           : !config.allowedDiagnosisCatalogItemIds.some(id => confirmedDiagnosisIds.has(id))
       ) {
+        const allowedHint = config.safety
+          ? ` (allowed ICD-10 prefixes: ${config.safety.indicationPrefixes.join(', ')}; confirmed: ${confirmedCodes.join(', ') || 'none'})`
+          : ` (allowed diagnosis IDs: ${config.allowedDiagnosisCatalogItemIds.join(', ')})`
         throw this.#workflowError(
           'CATALOG_CONFLICT',
-          `The confirmed diagnosis does not allow ${medication.catalogItemId}`,
+          `The confirmed diagnosis does not allow ${medication.catalogItemId}${allowedHint}`,
           undefined,
           'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED',
         )
@@ -2030,9 +2033,10 @@ export class OutpatientPrescriptionService {
         && config.safety
         && !medicationIndicationMatches(config.safety.indicationPrefixes, diagnosisCodes)
       ) {
+        const allowedHint = ` (allowed ICD-10 prefixes: ${config.safety.indicationPrefixes.join(', ')}; current: ${diagnosisCodes.join(', ') || 'none'})`
         throw this.#workflowError(
           'CATALOG_CONFLICT',
-          `The diagnosis does not allow ${medication.catalogItemId}`,
+          `The diagnosis does not allow ${medication.catalogItemId}${allowedHint}`,
           undefined,
           'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED',
         )

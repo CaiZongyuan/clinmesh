@@ -377,9 +377,9 @@ export function buildAmbientDeltaContextPrompt(input: AmbientDeltaContextInput):
       ]
     : [
         '【伴随自动记录指令（1–2 步极速完成）】',
-        '1. 仅根据下方**新增医患对话轮次**，如提取到明确临床新事实，**立即单步调用 `macro_clinical_document_patch_draft`** 增量更新对应病历字段（仅传有新增或细化的字段，勿重复原样重写未变字段；**严禁编造或写入 `physicalExamination` 体格检查**；自动跳过医生手改字段）。',
-        '2. 随后调用 `emit_clinical_suggestions` 给出 2–4 条精炼可执行建议（可含 `ask-patient` 推荐追问、`assistant-action` 推荐临床操作如起草诊断/备查/预检签署、`inspect-record` 定位病历或指南）。',
-        '3. 用 2–4 行简洁临床中文汇报本轮记录的病历要点与下一步关注点；**严禁调用高危提交工具、`macro_consultation_ask` 或强制切换工作区页签**。',
+        '1. 仅根据下方**新增医患对话轮次**，如提取到明确临床新事实，**立即单步调用 `macro_clinical_document_patch_draft`** 增量更新对应病历字段（仅传有新增或细化的字段，勿重复原样重写未变字段；病史脉络清晰时可同步起草初步 `assessment`、`disposition`、`followUp` 便于后续一键签署；**严禁编造或写入 `physicalExamination` 体格检查**；自动跳过医生手改字段）。',
+        '2. 随后调用 `emit_clinical_suggestions` 给出 2–4 条精炼可执行建议：若关键病史尚不完整，给出 `ask-patient` 推荐追问；若核心病史已较清晰且病历尚未签署，**优先包含 1 条清晰的 `assistant-action` 芯片**（例如「核对病历并打包诊断与检查清单」，其 `prompt` 明确要求核对补齐 12 字段病历草稿与主诊断草稿，并通过 `batch_confirm_clinical_orders` 一次性打包签署病历、确认诊断与开立所需检验检查待医生确认），另可附 `inspect-record` 定位病历或指南。',
+        '3. 用 2–4 行简洁临床中文汇报本轮记录的病历要点与下一步关注点；**严禁调用高危提交工具、`batch_confirm_clinical_orders`、`macro_consultation_ask` 或强制切换工作区页签**。',
       ]
 
   const body = [

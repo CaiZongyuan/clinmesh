@@ -546,9 +546,11 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
     )
     const diagnosisDisallowed = await confirmPrepared(encounterVersion, oseltamivir)
     expect(diagnosisDisallowed.status).toBe(409)
-    expect(apiErrorSchema.parse(await diagnosisDisallowed.json())).toMatchObject({
+    const diagnosisDisallowedError = apiErrorSchema.parse(await diagnosisDisallowed.json())
+    expect(diagnosisDisallowedError).toMatchObject({
       error: { code: 'CATALOG_CONFLICT', reason: 'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED' },
     })
+    expect(diagnosisDisallowedError.error.message).toContain('allowed ICD-10 prefixes: J09, J10, J11')
 
     // 3. Disallowed dose/frequency & disallowed course/quantity
     const doseDisallowed = await confirmPrepared(encounterVersion, {
