@@ -64,14 +64,20 @@ function expandConceptCodesWithApprovedExactMappings(
   }
   if (codes.size === 0) return codes
 
-  for (const mapping of vocabulary.mappings) {
-    if (mapping.reviewStatus !== 'approved' || mapping.relation !== 'exact') {
-      continue
-    }
-    if (codes.has(mapping.sourceCode)) {
-      codes.add(mapping.targetConceptCode)
-    } else if (codes.has(mapping.targetConceptCode)) {
-      codes.add(mapping.sourceCode)
+  const approvedExactMappings = vocabulary.mappings.filter(
+    mapping => mapping.reviewStatus === 'approved' && mapping.relation === 'exact',
+  )
+  let changed = true
+  while (changed) {
+    changed = false
+    for (const mapping of approvedExactMappings) {
+      if (codes.has(mapping.sourceCode) && !codes.has(mapping.targetConceptCode)) {
+        codes.add(mapping.targetConceptCode)
+        changed = true
+      } else if (codes.has(mapping.targetConceptCode) && !codes.has(mapping.sourceCode)) {
+        codes.add(mapping.sourceCode)
+        changed = true
+      }
     }
   }
   return codes
@@ -145,6 +151,10 @@ function matchesTriggerAnchors(
 
 export interface DiseasePackDeclarationReadServiceOptions {
   readonly registry: ClinicalEvidenceDiseasePackRegistryPort
+  readonly resolvePackVocabularyForContext?: (
+    context: DiseasePackDeclarationContext,
+    effective: EffectiveDiseasePack,
+  ) => ConceptVocabulary
 }
 
 /**
@@ -153,9 +163,11 @@ export interface DiseasePackDeclarationReadServiceOptions {
  */
 export class DiseasePackDeclarationReadService implements DiseasePackDeclarationReadPort {
   readonly #registry: ClinicalEvidenceDiseasePackRegistryPort
+  readonly #resolvePackVocabularyForContext: DiseasePackDeclarationReadServiceOptions['resolvePackVocabularyForContext']
 
   constructor(options: DiseasePackDeclarationReadServiceOptions) {
     this.#registry = options.registry
+    this.#resolvePackVocabularyForContext = options.resolvePackVocabularyForContext
   }
 
   #projectDeclaration(effective: EffectiveDiseasePack): DiseasePackDeclaration {
@@ -213,7 +225,9 @@ export class DiseasePackDeclarationReadService implements DiseasePackDeclaration
     for (const effective of enabledPacks) {
       const candidateCodes = new Set<string>()
       if (rawConceptCodes.length > 0) {
-        const effectiveVocab = this.#registry.resolvePackVocabulary(effective)
+        const effectiveVocab = this.#resolvePackVocabularyForContext !== undefined
+          ? this.#resolvePackVocabularyForContext(input.context, effective)
+          : this.#registry.resolvePackVocabulary(effective)
         for (const expanded of expandConceptCodesWithApprovedExactMappings(rawConceptCodes, effectiveVocab)) {
           candidateCodes.add(expanded)
         }

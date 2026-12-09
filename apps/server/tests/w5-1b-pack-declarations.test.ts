@@ -21,7 +21,11 @@ import {
   type ClinicalEvidencePort,
   type DiseasePackDeclarationReadPort,
 } from '../src/modules/clinical-evidence/index.ts'
-import { HOSPITAL_CATALOG_PORT, type HospitalCatalogPort } from '../src/modules/hospital-catalog/index.ts'
+import {
+  CONCEPT_MAPPING_PORT,
+  HOSPITAL_CATALOG_PORT,
+  type HospitalCatalogPort,
+} from '../src/modules/hospital-catalog/index.ts'
 import { IDENTITY_PORT, type IdentityPort } from '../src/modules/identity/index.ts'
 import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 
@@ -616,5 +620,211 @@ describe('W5-1b Disease Pack Declarations & Read Port', () => {
       () => readDiseasePackDirectory(missingOptDir),
       ['data/pre-visit-questions.json', 'not-tested'],
     )
+  })
+
+  it('expands conceptCodes using approved persisted hospital_concept_mapping per workspace and epoch while isolating unapproved, non-exact, and cross-scope mappings with zero DB writes', async () => {
+    const runtime = await bootRuntime()
+    const port = runtime.moduleHost.ports.resolve(DISEASE_PACK_DECLARATION_READ_PORT)
+    const conceptMappings = runtime.moduleHost.ports.resolve(CONCEPT_MAPPING_PORT)
+    const hospitalCatalog = runtime.moduleHost.ports.resolve(HOSPITAL_CATALOG_PORT)
+
+    const scopeRow = runtime.database.driver.prepare(`
+      SELECT scenario_run_id, workspace_id, epoch FROM scenario_run WHERE status = 'active' LIMIT 1
+    `).get() as { epoch: string; scenario_run_id: string; workspace_id: string }
+    const context = { epoch: scopeRow.epoch, workspaceId: scopeRow.workspace_id }
+    const hospitalId = hospitalCatalog.getActivePack(scopeRow.workspace_id).raw.hospital.id
+    const nowIso = '2026-08-25T01:00:00.000Z'
+
+    runtime.database.driver.prepare(`
+      INSERT OR IGNORE INTO workspace_actor (workspace_id, actor_id, kind, status, created_at)
+      VALUES
+        (?, 'actor-doctor-mapping-proposer', 'human', 'active', ?),
+        (?, 'actor-admin-mapping-approver', 'human', 'active', ?)
+    `).run(scopeRow.workspace_id, nowIso, scopeRow.workspace_id, nowIso)
+
+    const proposerContext = {
+      actorId: 'actor-doctor-mapping-proposer',
+      actorKind: 'human' as const,
+      epoch: scopeRow.epoch,
+      roleCode: 'outpatient-doctor',
+      scenarioRunId: scopeRow.scenario_run_id,
+      workspaceId: scopeRow.workspace_id,
+    }
+    const approverContext = {
+      actorId: 'actor-admin-mapping-approver',
+      actorKind: 'human' as const,
+      epoch: scopeRow.epoch,
+      roleCode: 'administrator',
+      scenarioRunId: scopeRow.scenario_run_id,
+      workspaceId: scopeRow.workspace_id,
+    }
+
+    const proposed = conceptMappings.propose(
+      proposerContext,
+      {
+        items: [
+          {
+            domain: 'laboratory',
+            effectiveDate: '2026-08-24',
+            relation: 'exact',
+            sourceCode: 'HOSP-HS-CTNI-APPROVED',
+            sourceDisplay: '院内专属高敏肌钙蛋白别名',
+            sourceSystem: 'urn:hosp:local:lab',
+            targetConceptCode: '89579-7',
+          },
+          {
+            domain: 'diagnosis',
+            effectiveDate: '2026-08-24',
+            relation: 'exact',
+            sourceCode: 'HOSP-CAD-DX-APPROVED',
+            sourceDisplay: '院内冠脉缺血本地诊断',
+            sourceSystem: 'urn:hosp:local:dx',
+            targetConceptCode: 'coronary-artery-disease',
+          },
+          {
+            domain: 'laboratory',
+            effectiveDate: '2026-08-24',
+            relation: 'exact',
+            sourceCode: 'HOSP-HS-CTNI-PENDING',
+            sourceDisplay: '院内待审高敏肌钙蛋白',
+            sourceSystem: 'urn:hosp:local:lab',
+            targetConceptCode: '89579-7',
+          },
+          {
+            domain: 'laboratory',
+            effectiveDate: '2026-08-24',
+            relation: 'broader',
+            sourceCode: 'HOSP-HS-CTNI-BROADER',
+            sourceDisplay: '院内宽泛心肌损伤谱',
+            sourceSystem: 'urn:hosp:local:lab',
+            targetConceptCode: '89579-7',
+          },
+        ],
+      },
+      `propose-w5-1b-${randomUUID()}`,
+    )
+
+    const idBySourceCode = new Map(proposed.data.items.map(item => [item.sourceCode, item.mappingId]))
+    conceptMappings.approve(
+      approverContext,
+      {
+        mappingIds: [
+          idBySourceCode.get('HOSP-HS-CTNI-APPROVED')!,
+          idBySourceCode.get('HOSP-CAD-DX-APPROVED')!,
+          idBySourceCode.get('HOSP-HS-CTNI-BROADER')!,
+        ],
+      },
+      `approve-w5-1b-${randomUUID()}`,
+    )
+
+    // Seed approved exact mappings in another workspace and another epoch to assert strict scope isolation
+    runtime.database.driver.prepare(`
+      INSERT INTO workspace (workspace_id, name, active_epoch, created_at)
+      VALUES ('workspace-other-isolated', '隔离测试工作区', ?, ?)
+    `).run(scopeRow.epoch, nowIso)
+    runtime.database.driver.prepare(`
+      INSERT INTO workspace_epoch (workspace_id, epoch, state, scenario_id, created_at, activated_at)
+      VALUES
+        ('workspace-other-isolated', ?, 'active', 'w5-1b-other-ws', ?, ?),
+        (?, 'epoch-other-isolated', 'closed', 'w5-1b-other-epoch', ?, ?)
+    `).run(scopeRow.epoch, nowIso, nowIso, scopeRow.workspace_id, nowIso, nowIso)
+    runtime.database.driver.prepare(`
+      INSERT INTO workspace_actor (workspace_id, actor_id, kind, status, created_at)
+      VALUES
+        ('workspace-other-isolated', 'actor-admin-other', 'human', 'active', ?),
+        ('workspace-other-isolated', 'actor-doc-other', 'human', 'active', ?)
+    `).run(nowIso, nowIso)
+    runtime.database.driver.prepare(`
+      INSERT INTO hospital_concept_mapping (
+        workspace_id, epoch, mapping_id, hospital_id, domain,
+        source_system, source_code, source_display, target_concept_code,
+        relation, review_status, reviewer_id, reviewer_actor_id, proposed_by_actor_id,
+        mapping_version, effective_date, supersedes_mapping_id,
+        approved_at, rejected_at, deprecated_at, notes_zh, source_kind,
+        created_at, updated_at
+      ) VALUES
+        ('workspace-other-isolated', ?, 'hcm-other-ws', ?, 'laboratory', 'urn:hosp:local:lab', 'HOSP-OTHER-WS-CTNI', '其他工作区肌钙蛋白', '89579-7',
+         'exact', 'approved', 'rev-other-ws', 'actor-admin-other', 'actor-doc-other',
+         '1.0.0', '2026-08-24', NULL, ?, NULL, NULL, NULL, 'manual', ?, ?),
+        (?, 'epoch-other-isolated', 'hcm-other-epoch', ?, 'laboratory', 'urn:hosp:local:lab', 'HOSP-OTHER-EPOCH-CTNI', '其他纪元肌钙蛋白', '89579-7',
+         'exact', 'approved', 'rev-other-epoch', 'actor-admin-mapping-approver', 'actor-doctor-mapping-proposer',
+         '1.0.0', '2026-08-24', NULL, ?, NULL, NULL, NULL, 'manual', ?, ?)
+    `).run(
+      scopeRow.epoch,
+      hospitalId,
+      nowIso,
+      nowIso,
+      nowIso,
+      scopeRow.workspace_id,
+      hospitalId,
+      nowIso,
+      nowIso,
+      nowIso,
+    )
+
+    const totalChangesBefore = readSqliteTotalChanges(runtime.database)
+    const allTablesHashBefore = readAllSqliteTablesHash(runtime.database)
+
+    // 1. Approved exact local lab code mapped to trigger anchor concept ('89579-7') hits coronary-cad
+    const labCandidates = port.findTriggerCandidates({
+      conceptCodes: ['HOSP-HS-CTNI-APPROVED'],
+      context,
+      scope: { kind: 'hospital' },
+    })
+    expect(labCandidates).toEqual([
+      {
+        matchedTriggerIds: ['acute-chest-pain-workup'],
+        packId: 'coronary-cad',
+        version: '2026-11-26.r1',
+      },
+    ])
+
+    // 2. Approved exact local diagnosis code mapped to standard concept ('coronary-artery-disease')
+    //    expands through exact equivalence to ICD anchor prefix ('I25.*') and hits coronary-cad
+    const dxCandidates = port.findTriggerCandidates({
+      conceptCodes: ['HOSP-CAD-DX-APPROVED'],
+      context,
+      scope: { kind: 'hospital' },
+    })
+    expect(dxCandidates.find(item => item.packId === 'coronary-cad')?.matchedTriggerIds).toEqual([
+      'cad-or-acs-diagnosis',
+    ])
+
+    // 3. Unapproved (pending) exact mapping MUST NOT hit
+    expect(port.findTriggerCandidates({
+      conceptCodes: ['HOSP-HS-CTNI-PENDING'],
+      context,
+      scope: { kind: 'hospital' },
+    })).toEqual([])
+
+    // 4. Approved non-exact (broader) mapping MUST NOT hit
+    expect(port.findTriggerCandidates({
+      conceptCodes: ['HOSP-HS-CTNI-BROADER'],
+      context,
+      scope: { kind: 'hospital' },
+    })).toEqual([])
+
+    // 5. Approved exact mapping in another workspace or another epoch MUST NOT hit
+    expect(port.findTriggerCandidates({
+      conceptCodes: ['HOSP-OTHER-WS-CTNI'],
+      context,
+      scope: { kind: 'hospital' },
+    })).toEqual([])
+    expect(port.findTriggerCandidates({
+      conceptCodes: ['HOSP-OTHER-EPOCH-CTNI'],
+      context,
+      scope: { kind: 'hospital' },
+    })).toEqual([])
+
+    // 6. Chief complaint matching still excludes hospital concept mappings (pack synonyms only)
+    expect(port.findTriggerCandidates({
+      chiefComplaintText: '患者检测院内专属高敏肌钙蛋白别名异常',
+      context,
+      scope: { kind: 'hospital' },
+    })).toEqual([])
+
+    // 7. Zero DB writes across all reads
+    expect(readSqliteTotalChanges(runtime.database)).toBe(totalChangesBefore)
+    expect(readAllSqliteTablesHash(runtime.database)).toBe(allTablesHashBefore)
   })
 })

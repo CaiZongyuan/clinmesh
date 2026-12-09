@@ -91,6 +91,9 @@ export class ClinicalEvidenceService implements ClinicalEvidencePort {
     this.diseasePackExam = options.diseasePackExam
     this.packDeclarations = options.packDeclarations ?? createDiseasePackDeclarationReadPort({
       registry: options.diseasePacks.registry,
+      resolvePackVocabularyForContext: (context, effective) => (
+        options.diseasePacks.resolvePackVocabularyForContext(context, effective)
+      ),
     })
     this.knowledgePipeline = options.knowledgePipeline
     this.knowledgeSemantics = options.knowledgeSemantics
