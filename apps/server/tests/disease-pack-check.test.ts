@@ -3,7 +3,7 @@ import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { inspectDiseasePackDirectory, readLockedGuidelineSources } from '../src/disease-pack-check.ts'
+import { inspectDiseasePackDirectory, readLockedGuidelineSources, runDiseasePackCheck } from '../src/disease-pack-check.ts'
 
 const SYNTHETIC_PACK_DIR = resolve(import.meta.dirname, 'fixtures/disease-packs/synthetic-test-syndrome-pack')
 const MANIFESTS_DIR = resolve(import.meta.dirname, '../../../data/manifests')
@@ -71,6 +71,22 @@ describe('disease pack authoring check', () => {
     const result = inspectDiseasePackDirectory(dir, { isNewPack: true, knownGuidelineSources })
     expect(result.problems).toEqual([expect.stringContaining('manifest.status 必须为 draft')])
     expect(inspectDiseasePackDirectory(dir, { isNewPack: false, knownGuidelineSources }).problems).toEqual([])
+  })
+
+  it('rejects an unlisted active pack from a source directory without Git metadata', async () => {
+    const pack = await copySyntheticPack(files => {
+      asDraft(files)
+      files['manifest.json']!.status = 'active'
+    })
+    const packsRoot = await mkdtemp(join(tmpdir(), 'clinmesh-pack-source-'))
+    directories.push(packsRoot)
+    await cp(pack, join(packsRoot, 'synthetic-test-syndrome'), { recursive: true })
+    await expect(runDiseasePackCheck(['synthetic-test-syndrome'], {
+      packsRoot, manifestsDirectory: MANIFESTS_DIR,
+    })).resolves.toMatchObject({
+      exitCode: 1,
+      summary: { isNewPack: true, problems: [expect.stringContaining('manifest.status 必须为 draft')] },
+    })
   })
 
   it('reports checksum mismatch when a data file changes without updating checksums.json', async () => {

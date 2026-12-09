@@ -15,6 +15,7 @@ import {
   NON_OPTIONAL_MODULE_IDS,
   type FhirRepository,
   type ModuleDefinition,
+  WorkspaceRepository,
 } from '../src/kernel/index.ts'
 import {
   AGENT_RUNTIME_PORT,
@@ -698,6 +699,7 @@ describe('M4b: L4 modules (agent-runtime, voice, fhir-interop), kernel cleanup &
     expect(healthViaClient.status).toBe(200)
 
     // 4. Read-only ClinicalReadPort (createVisibleCaseReader) reads clinician-visible case detail safely
+    const workspaces = new WorkspaceRepository(runtime.database)
     const visibleReader = createVisibleCaseReader((_actor, caseId) => ({
       caseId,
       status: 'first-visit',
@@ -718,7 +720,7 @@ describe('M4b: L4 modules (agent-runtime, voice, fhir-interop), kernel cleanup &
       examinationRequests: { requests: [] },
       imagingRequests: { requests: [] },
       pathologyRequests: { requests: [] },
-    }) as never)
+    }) as never, (workspaceId, epoch) => workspaces.getActiveScenarioRunId(workspaceId, epoch))
     const summary = visibleReader.readVisibleCaseSummary({
       workspaceId: 'workspace-demo',
       epoch: 'epoch-1',

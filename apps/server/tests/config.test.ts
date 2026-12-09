@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -10,8 +10,61 @@ import {
   defaultPathologyCatalogDirectory,
   readServerConfig,
   readServerEnvironment,
+  readServerStartupConfig,
 } from '../src/config.ts'
 import { DEFAULT_VOICE_RATE_LIMIT_CONFIG } from '../src/infrastructure/voice/voice-rate-limiter.ts'
+import { createDefaultRuntimeAssemblyProfile } from '../src/kernel/index.ts'
+
+describe('development startup configuration', () => {
+  it.each(['127.0.0.1', 'localhost', '192.168.8.4', '::1'])('persists private bootstrap configuration on %s', async (host) => {
+    const workspace = await mkdtemp(join(tmpdir(), 'clinmesh-dev-config-'))
+    try {
+      await writeFile(join(workspace, 'pnpm-workspace.yaml'), 'packages: []\n')
+      const environment = { CLINMESH_HOST: host }
+      const first = readServerStartupConfig(environment, workspace)
+      expect(first.config).toMatchObject({
+        authSecret: expect.stringMatching(/^[\w-]{43}$/),
+        cursorSecret: expect.stringMatching(/^[\w-]{43}$/),
+        credentialMasterKey: expect.stringMatching(/^[\w-]{43}$/),
+        databasePath: join(workspace, '.data/clinmesh.sqlite'),
+        demoPassword: expect.stringMatching(/^[\w-]{43}$/),
+      })
+      const { authSecret, cursorSecret, credentialMasterKey, demoPassword } = first.config
+      expect(new Set([authSecret, cursorSecret, credentialMasterKey, demoPassword]).size).toBe(4)
+      expect(first.demoPasswordFile).toBe(join(workspace, '.data/development.env'))
+      expect(await readFile(first.demoPasswordFile!, 'utf8')).toContain(`CLINMESH_DEMO_PASSWORD=${demoPassword}`)
+      if (process.platform !== 'win32') expect((await stat(first.demoPasswordFile!)).mode & 0o777).toBe(0o600)
+      expect(readServerStartupConfig(environment, workspace)).toEqual(first)
+      await writeFile(join(workspace, '.env'), 'CLINMESH_DEMO_PASSWORD=Explicit-demo-password\n')
+      const overridden = readServerStartupConfig(environment, workspace)
+      expect(overridden.config).toMatchObject({ authSecret, demoPassword: 'Explicit-demo-password' })
+      expect(overridden.demoPasswordFile).toBeUndefined()
+    } finally {
+      await rm(workspace, { recursive: true, force: true })
+    }
+  })
+
+  it.each([
+    { environment: { NODE_ENV: 'production' }, worldMode: 'sandbox' },
+    { environment: { CLINMESH_HOST: '0.0.0.0' }, worldMode: 'sandbox' },
+    { environment: { CLINMESH_HOST: '8.8.8.8' }, worldMode: 'sandbox' },
+    { environment: { CLINMESH_HOST: 'public.example' }, worldMode: 'sandbox' },
+    { environment: {}, worldMode: 'live' },
+  ])('preserves missing-configuration errors for %j', async ({ environment, worldMode }) => {
+    const workspace = await mkdtemp(join(tmpdir(), 'clinmesh-dev-config-'))
+    try {
+      await writeFile(join(workspace, 'pnpm-workspace.yaml'), 'packages: []\n')
+      if (worldMode === 'live') {
+        await mkdir(join(workspace, '.data'))
+        await writeFile(join(workspace, '.data/runtime-assembly.json'), JSON.stringify(createDefaultRuntimeAssemblyProfile({ worldMode })))
+      }
+      expect(() => readServerStartupConfig(environment, workspace)).toThrow(/CLINMESH_AUTH_SECRET/)
+      await expect(stat(join(workspace, '.data/development.env'))).rejects.toMatchObject({ code: 'ENOENT' })
+    } finally {
+      await rm(workspace, { recursive: true, force: true })
+    }
+  })
+})
 
 describe('Node.js server configuration', () => {
   it('requires an explicit review file alongside a DRG rules package and leaves offline downloads disabled', () => {

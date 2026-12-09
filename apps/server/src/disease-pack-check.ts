@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -16,6 +15,17 @@ import { createClinMeshRuntime } from './runtime.ts'
 const lockedGuidelineSourcesSchema = z.object({
   sources: z.array(z.object({ source: z.object({ id: z.string(), sha256: z.string() }) })),
 })
+const platformVersionSchema = z.string().min(1)
+const packBaselineSchema = z.strictObject({
+  platformVersion: platformVersionSchema,
+  packs: z.record(diseasePackSlugSchema, z.string().regex(/^[a-f0-9]{64}$/)),
+})
+
+function readPlatformVersion(): string {
+  if (typeof __CLINMESH_PLATFORM_VERSION__ !== 'undefined') return __CLINMESH_PLATFORM_VERSION__
+  const packageJson = z.object({ version: platformVersionSchema })
+  return packageJson.parse(JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))).version
+}
 
 /** Guideline sources a pack may cite: the locked release shipped with every deployment, keyed by id to file sha256. */
 export function readLockedGuidelineSources(manifestsDir: string): Map<string, Set<string>> {
@@ -62,20 +72,6 @@ export function inspectDiseasePackDirectory(
   return { contentHash: effective.contentHash, packId: pack.manifest.id, problems }
 }
 
-function isPackOnBase(repositoryRoot: string, base: string, packId: string): boolean {
-  try {
-    execFileSync('git', ['rev-parse', '--verify', '--quiet', `${base}^{commit}`], { cwd: repositoryRoot, stdio: 'ignore' })
-  } catch {
-    throw new Error(`找不到基线 ${base}；先 git fetch，或用 --base 指定`)
-  }
-  try {
-    execFileSync('git', ['cat-file', '-e', `${base}:apps/server/disease-packs/${packId}/manifest.json`], { cwd: repositoryRoot, stdio: 'ignore' })
-    return true
-  } catch {
-    return false
-  }
-}
-
 async function runExamOverAllPacks() {
   const directory = await mkdtemp(join(tmpdir(), 'clinmesh-disease-pack-check-'))
   const origin = 'http://localhost'
@@ -119,22 +115,26 @@ async function runExamOverAllPacks() {
   }
 }
 
-export async function runDiseasePackCheck(argv: readonly string[]) {
-  const { positionals, values } = parseArgs({
-    allowPositionals: true,
-    args: [...argv],
-    options: { base: { default: 'origin/main', type: 'string' } },
-  })
+export async function runDiseasePackCheck(argv: readonly string[], options: {
+  packsRoot?: string
+  manifestsDirectory?: string
+} = {}) {
+  const { positionals } = parseArgs({ allowPositionals: true, args: [...argv] })
   const packId = diseasePackSlugSchema.parse(positionals[0])
-  const packsRoot = resolveServerPackageAsset('disease-packs')
+  const packsRoot = options.packsRoot ?? resolveServerPackageAsset('disease-packs')
   const packDir = join(packsRoot, packId)
   if (!existsSync(join(packDir, 'manifest.json'))) throw new Error(`apps/server/disease-packs/${packId}/manifest.json 不存在`)
   if (!existsSync(join(packDir, 'checksums.json'))) throw new Error(`apps/server/disease-packs/${packId}/checksums.json 不存在`)
-  const repositoryRoot = resolve(packsRoot, '../../..')
-  const isNewPack = !isPackOnBase(repositoryRoot, values.base, packId)
+  const manifests = options.manifestsDirectory ?? resolve(packsRoot, '../../../data/manifests')
+  const baseline = packBaselineSchema.parse(JSON.parse(readFileSync(join(manifests, 'disease-pack-baseline.json'), 'utf8')))
+  const platformVersion = readPlatformVersion()
+  if (baseline.platformVersion !== platformVersion) {
+    throw new Error(`专病包基线适用于平台 ${baseline.platformVersion}，当前平台版本为 ${platformVersion}`)
+  }
+  const isNewPack = !Object.hasOwn(baseline.packs, packId)
   const inspection = inspectDiseasePackDirectory(packDir, {
     isNewPack,
-    knownGuidelineSources: readLockedGuidelineSources(join(repositoryRoot, 'data/manifests')),
+    knownGuidelineSources: readLockedGuidelineSources(manifests),
   })
   if (inspection.problems.length > 0) {
     return { exitCode: 1, summary: { exam: '静态检查未通过，未运行考卷', isNewPack, packId, problems: inspection.problems } }
@@ -169,7 +169,7 @@ export async function runDiseasePackCheck(argv: readonly string[]) {
   }
 }
 
-if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+async function main(): Promise<void> {
   try {
     const result = await runDiseasePackCheck(process.argv.slice(2))
     console.info(JSON.stringify(result.summary, null, 2))
@@ -178,4 +178,8 @@ if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(
     console.error(error instanceof Error ? error.message : String(error))
     process.exitCode = 1
   }
+}
+
+if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  void main()
 }

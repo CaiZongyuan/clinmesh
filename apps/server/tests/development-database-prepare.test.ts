@@ -94,13 +94,14 @@ describe('development database preparation', () => {
     expect(turboConfig.tasks.build?.dependsOn).toContain('^build')
     expect(turboConfig.tasks.build?.outputs).toContain('dist/**')
 
+    expect(rootPackageJson.scripts.dev).toBe('pnpm dev:server')
     expect(rootPackageJson.scripts['dev:server']).toBe('pnpm --filter @clinmesh/server dev')
     expect(rootPackageJson.scripts['dev:server:fast']).toBe('pnpm --filter @clinmesh/server dev:fast')
 
     for (const [scriptName, expectedPrepare, expectWatch] of [
       ['dev', 'pnpm db:prepare', true],
       ['dev:fast', 'pnpm db:prepare --migrations-only', true],
-      ['dev:prepared', 'pnpm db:prepare --migrations-only', false],
+      ['dev:prepared', 'pnpm db:prepare', false],
     ] as const) {
       const script = serverPackageJson.scripts[scriptName]
       expect(script).toBeDefined()
@@ -428,6 +429,55 @@ describe('development database preparation', () => {
     expect(await readdir(directory)).not.toContain('drg-reference')
     expect(await readdir(directory)).not.toContain('reference.sqlite')
   })
+
+  it('migrates the development database and reports each unavailable source only once offline', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-development-offline-'))
+    temporaryDirectories.push(directory)
+    const guidelines = await createGuidelineReleaseFixture(join(directory, 'guidelines'))
+    const drg = await createDrgReferenceFixture(join(directory, 'drg-input'))
+    const distributionPath = join(directory, 'drg-distribution.json')
+    const unavailable = 'http://127.0.0.1:29801/unreachable'
+    await writeFile(guidelines.lockPath, JSON.stringify({
+      ...guidelines.lock, artifact: { ...guidelines.lock.artifact, url: unavailable },
+    }))
+    await writeFile(distributionPath, JSON.stringify({
+      schemaVersion: 1, inventoryId: 'synthetic-inventory-v1',
+      offlineLockSha256: createHash('sha256').update(drg.lockBytes).digest('hex'),
+      artifact: { url: unavailable, sha256: '0'.repeat(64), sizeBytes: 1, unpackedSizeBytes: 1, fileCount: 1 },
+    }))
+    const launcher = join(directory, 'node_modules/cn-health/bin')
+    await mkdir(launcher, { recursive: true })
+    await writeFile(join(launcher, 'cn-health.js'), 'process.exitCode = 1\n')
+    const manifests = join(directory, 'data/manifests')
+    await mkdir(manifests, { recursive: true })
+    const lock: { registry: { url: string } } = JSON.parse(await readFile(
+      join(import.meta.dirname, '../../../data/manifests/reference-data.lock.json'), 'utf8',
+    ))
+    lock.registry.url = unavailable
+    await writeFile(join(manifests, 'reference-data.lock.json'), JSON.stringify(lock))
+    const databasePath = join(directory, 'operational.sqlite')
+    const referenceDatabasePath = join(directory, 'reference.sqlite')
+    const progress: string[] = []
+    await expect(prepareDevelopmentEnvironment({
+      allowOffline: true,
+      databasePath,
+      repositoryRoot: directory,
+      referenceDatabasePath,
+      drgReference: { lockPath: drg.lockPath, distributionPath },
+      guidelineDatabasePath: join(directory, 'guidelines.sqlite'),
+      guidelineReference: { lockPath: guidelines.lockPath },
+      onProgress: line => progress.push(line),
+    })).resolves.toMatchObject({
+      operational: { schemaVersion: expectedSchemaVersion() },
+      reference: { schemaVersion: 11 },
+    })
+    expect(progress).toHaveLength(3)
+    expect(progress).toEqual(expect.arrayContaining([
+      expect.stringMatching(/指南.*已跳过/),
+      expect.stringMatching(/参考目录.*已跳过/),
+      expect.stringMatching(/DRG.*已跳过/),
+    ]))
+  }, 30_000)
 
   it('attempts guidelines with an existing operational database and no configured Reference database', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'clinmesh-development-guidelines-'))

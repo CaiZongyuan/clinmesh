@@ -76,7 +76,7 @@ git status -s
 git diff --stat <PR 基线分支>...HEAD
 ```
 
-检查命令依次校验：v2 目录布局、`checksums.json` 逐文件 SHA-256 与整包 `contentHash` 计算、相对 `origin/main` 新增的包必须为 `draft`、知识引用在锁定指南库中且文件指纹一致；随后用临时库启动运行时跑全部包考卷、7 类公共陷阱与冻结基线。按输出中的 `problems`、`failedCases` 与 `migrationDiffDetails` 修改包，失败原因指向规则本身时回到第 4 步与人确认。
+检查命令校验 v2 目录布局与 `checksums.json` 中的逐文件 SHA-256，并计算整包 `contentHash`。当前平台版本基线中未登记的包须为 `draft`，知识引用须在锁定指南库中且文件指纹一致。随后用临时库运行全部包考卷、7 类公共陷阱与冻结基线。解压的源码包安装依赖后也可运行 `disease-pack:check`。按输出中的 `problems`、`failedCases` 与 `migrationDiffDetails` 修改包，失败原因指向规则本身时回到第 4 步与人确认。
 
 `<PR 基线分支>` 通常是 `origin/main`；基于未合并分支开包时用该分支。新建目录提交前不出现在 `git diff` 中，用 `git status -s` 确认。
 

@@ -6,7 +6,7 @@
 
 | 目标 | 需要的工具 |
 | --- | --- |
-| 基础运行（步骤 1–3、5） | Node.js `>=24.9.0`（`.npmrc` 开启 `engine-strict=true`，版本不符将直接中止安装；可通过 `pnpm runtime set node 24 -g`、`nvm` 或 `fnm` 切换）、pnpm `11.17.0`（可由 corepack 按 `packageManager` 自动切换）、Git；原生依赖 `better-sqlite3` 在缺少预编译产物时需本机 C++ 编译工具链（Linux `python3`/`make`/`g++` 或 macOS Xcode CLT）；首次启动需联网访问 cn-health Registry 与 GitHub Release（下载约 300–400 MB 离线资料，经代理访问公网时加 `NODE_USE_ENV_PROXY=1`） |
+| 基础运行（步骤 1–3、5） | Node.js `>=24.9.0`（`.npmrc` 开启 `engine-strict=true`，版本不符将直接中止安装；可通过 `pnpm runtime set node 24 -g`、`nvm` 或 `fnm` 切换）、pnpm `11.17.0`（可由 corepack 按 `packageManager` 自动切换）、Git；原生依赖 `better-sqlite3` 在缺少预编译产物时需本机 C++ 编译工具链（Linux `python3`/`make`/`g++` 或 macOS Xcode CLT）；配置完整参考库后的初次同步需联网访问 cn-health Registry 与 GitHub Release（下载约 300–400 MB 离线资料，经代理访问公网时加 `NODE_USE_ENV_PROXY=1`） |
 | 内置临床助手与自由问诊（步骤 4） | 同上，加 OpenAI-compatible / Anthropic / Gemini API key，或本机已配置的 `pi` / `claude` / `codex` CLI 模型源（固定 PCI 与专病病例包无需外部模型即可跑通完整门诊与住院闭环） |
 | 实时语音转写与患者朗读（步骤 4） | 可选阿里云百炼 `BAILIAN_TOKEN`（兼容 `DASHSCOPE_API_KEY`；未配置时自动降级为浏览器 Web Speech API） |
 
@@ -20,7 +20,11 @@ pnpm install
 
 依赖版本与允许执行的构建脚本均由 `pnpm-lock.yaml` 和根配置固定。
 
-## 2. 创建环境文件
+## 2. 配置开发或部署环境
+
+运行 `pnpm dev` 即可启动本地演示。源码开发启动只在 `sandbox`、非生产且 Server 监听回环或私有局域网地址时补齐缺项。认证密钥、游标密钥、凭据主密钥和演示口令分别随机生成，并与默认数据库路径 `.data/clinmesh.sqlite` 一起持久化到当前工作区 `.data/development.env`。该文件只允许当前用户读写，POSIX 权限为 `0600`，Windows 使用当前用户 ACL。重启复用原文件，启动输出仅提示口令读取位置。全接口监听地址、生产构建和 `live` 启动使用显式配置。
+
+自定义开发配置或部署时，可从模板创建配置文件。
 
 ```sh
 cp .env.example .env
@@ -30,12 +34,14 @@ cp .env.example .env
 
 ## 3. 参考目录、DRG 与指南同步
 
-`pnpm dev:server` 与 `pnpm dev:lan` 首次启动会自动按 `data/manifests/reference-data.lock.json` 同步 ICD-10 诊断、药品和 `laboratory-cn` 数据集到独立的 `.data/clinmesh-reference.sqlite`，并自动启用本院检验服务快照（总计需下载约 300–400 MB 参考目录、DRG 离线包与指南快照，耗时约数分钟；通过代理访问公网时在命令前设置 `NODE_USE_ENV_PROXY=1`）；Server 运行期以 `readonly: true` 只读挂载该库、不联网调用 `cn-health`，默认在启动期执行 `CLINMESH_REFERENCE_VERIFY_MODE=metadata` 轻量校验（核验迁移版本/校验和、离线清单登记哈希与发布元数据）。需要启动期强制复核全库 `PRAGMA integrity_check`、`foreign_key_check` 与全量流式 `contentHash` 时，可在 `.env` 或命令行设置 `CLINMESH_REFERENCE_VERIFY_MODE=full`，维护者也可随时显式执行只读核对（如当前 `laboratory-cn@2026-09-01.r1` 应报告 `laboratory_test=84`、`laboratory_reference=96`、`laboratory_panel=15`、`laboratory_panel_member=88`）或正式同步：
+`pnpm dev`、`pnpm dev:server` 与 `pnpm dev:lan` 共用开发数据库准备。配置了 `CLINMESH_REFERENCE_DATABASE_PATH` 时，首次启动会自动按 `data/manifests/reference-data.lock.json` 同步 ICD-10 诊断、药品和 `laboratory-cn` 数据集到独立的 `.data/clinmesh-reference.sqlite`，并自动启用本院检验服务快照（总计需下载约 300–400 MB 参考目录、DRG 离线包与指南快照，耗时约数分钟；通过代理访问公网时在命令前设置 `NODE_USE_ENV_PROXY=1`）；Server 运行期以 `readonly: true` 只读挂载该库、不联网调用 `cn-health`，默认在启动期执行 `CLINMESH_REFERENCE_VERIFY_MODE=metadata` 轻量校验（核验迁移版本/校验和、离线清单登记哈希与发布元数据）。需要启动期强制复核全库 `PRAGMA integrity_check`、`foreign_key_check` 与全量流式 `contentHash` 时，可在 `.env` 或命令行设置 `CLINMESH_REFERENCE_VERIFY_MODE=full`，维护者也可随时显式执行只读核对（如当前 `laboratory-cn@2026-09-01.r1` 应报告 `laboratory_test=84`、`laboratory_reference=96`、`laboratory_panel=15`、`laboratory_panel_member=88`）或正式同步：
 
 ```sh
 pnpm reference:sync -- --check
 pnpm reference:sync
 ```
+
+开发态复用已验证的本地资料。某类资料缺失且对应资料源不可达时，该类输出一行跳过状态。未配置独立参考库时跳过参考目录与 DRG 同步，并可登录基础演示。
 
 绕过准备入口直接启动 Server 且参考库缺少当前 Release 时，进程以 `REFERENCE_RELEASE_NOT_FOUND` 失败关闭；仅显式移除 `CLINMESH_REFERENCE_DATABASE_PATH` 时才回退内置最小合成 fixture（诊断与检验为空，仅含 3 条合成药品）。
 
@@ -146,20 +152,20 @@ BAILIAN_TTS_VOICE=sambert-zhida-v1
 ## 5. 启动并验证
 
 ```sh
-pnpm dev:server
+pnpm dev
 ```
 
-`pnpm dev:server` 通过 Turbo 缓存按需构建 Web（构建输入一致时与 `pnpm build` / `pnpm check` 共享缓存）、迁移 operational SQLite、准备参考与指南资料、seed 演示工作区与账号并监听 `http://127.0.0.1:51868/`。不同开发与运行入口的端口及依赖关系如下：
+`pnpm dev` 通过 Turbo 缓存按需构建 Web（构建输入一致时与 `pnpm build` / `pnpm check` 共享缓存）、迁移 operational SQLite、准备参考与指南资料、seed 演示工作区与账号并监听 `http://127.0.0.1:51868/`。不同开发与运行入口的端口及依赖关系如下：
 
 | 场景 | 命令 | 默认入口 | 说明与端口关系 |
 | --- | --- | --- | --- |
-| 快速体验 / 后端开发 | `pnpm dev:server` | `http://127.0.0.1:51868/` | 通过 Turbo 缓存按需构建 Web、并行准备并加密核验参考／DRG／指南资料后以 `tsx watch` 启动 Hono 后端（直接托管 Web 静态资源），单终端即可完整使用（前端改动不会热更新） |
+| 快速体验 / 后端开发 | `pnpm dev`（或 `pnpm dev:server`） | `http://127.0.0.1:51868/` | 通过 Turbo 缓存按需构建 Web、准备并核验参考／DRG／指南资料后以 `tsx watch` 启动 Hono 后端（直接托管 Web 静态资源），单终端即可完整使用（前端改动不会热更新） |
 | 后端日常快速热启动 | `pnpm dev:server:fast` | `http://127.0.0.1:51868/` | 通过 Turbo 缓存按需构建 Web、仅执行数据库迁移检查（`db:prepare --migrations-only`）并以 `tsx watch` 启动后端，适合离线参考／DRG／指南资料已就绪后的日常开发重启 |
 | 前后端联调（前端热更新） | 终端 1 `pnpm dev:server`，终端 2 `pnpm dev:web` | `http://127.0.0.1:51888/` | `dev:web` 仅运行 Vite HMR 并将 `/api` 与 `/fhir` 代理至 `127.0.0.1:51868`，不能脱离 `dev:server` 独立运行；联调前端时统一访问 `51888`（`51868` 仍保留静态构建入口） |
-| 二次快速重启后端（无 watch） | `pnpm --filter @clinmesh/server dev:prepared` | `http://127.0.0.1:51868/` | 通过 Turbo 缓存按需构建前端、仅执行数据库迁移并无 watch 启动后端（跳过参考库与指南同步核对），供 `dev:lan` 或无需热重载的受控重启复用 |
+| 局域网后端入口（无 watch） | `pnpm --filter @clinmesh/server dev:prepared` | `http://127.0.0.1:51868/` | 通过 Turbo 缓存按需构建前端、执行同一套数据库和资料准备，再无 watch 启动后端，供 `dev:lan` 复用 |
 | 局域网体验 | `pnpm dev:lan` | `http://<局域网IP>:51888/` | 单终端一体化拉起后端（`dev:prepared`）与 Vite（`0.0.0.0:51888`），勿与 `pnpm dev:server` 同时运行以免端口冲突 |
 
-启动后可执行 `curl http://127.0.0.1:51868/api/health` 核验返回 `{"service":"clinmesh-server","status":"ok","fhirVersion":"5.0.0"}`（FHIR 元数据位于 `/fhir/R5/metadata`，需登录后访问）。全部合成岗位账号共用 `.env` 中的 `CLINMESH_DEMO_PASSWORD`（默认 `ClinMesh-demo-password-2026!`）：
+启动后可执行 `curl http://127.0.0.1:51868/api/health` 核验返回 `{"service":"clinmesh-server","status":"ok","fhirVersion":"5.0.0"}`（FHIR 元数据位于 `/fhir/R5/metadata`，需登录后访问）。全部合成岗位账号共用 `CLINMESH_DEMO_PASSWORD`，零配置启动时从 `.data/development.env` 读取：
 
 | 岗位 | 账户邮箱 |
 | --- | --- |

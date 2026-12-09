@@ -715,6 +715,9 @@ describe('W2-7 × W2-8 插件出口部署策略接线与 8 插件能力矩阵端
         `Bearer ${encryptedApiKey}`,
         `Bearer ${encryptedApiKey}`,
       ])
+      runtime.database.driver.prepare("UPDATE scenario_run SET status = 'completed' WHERE workspace_id = 'workspace-demo'").run()
+      expect(await runtime.agentSessions.handleOpenArtifactWake(wakePayload('记录待确认的画布留言'))).toBe('drafted')
+      expect(capturedAuthHeaders).toHaveLength(3)
     } finally {
       globalThis.fetch = originalFetch
       await runtime.close()

@@ -52,24 +52,26 @@ ClinMesh 以医院真实岗位交接为核心，在单一共享业务内核上�
 ### 1. 环境准备与安装
 
 - **Node.js `>=24.9.0` 与 pnpm `11.17.0`**：仓库 [`.npmrc`](.npmrc) 开启了 `engine-strict=true`，Node 版本低于 `24.9.0` 时 `pnpm install` 会直接报错退出；系统默认若为旧版 Node，可用 `pnpm runtime set node 24 -g`（或 `nvm` / `fnm`）切换后再执行安装。
-- **原生模块与首次联网下载**：数据库驱动 `better-sqlite3` 在缺少预编译产物时需本机 C++ 编译工具链（Linux `python3`/`make`/`g++` 或 macOS Xcode CLT）。首次启动会自动同步约 300–400 MB 离线资料（ICD-10、医保药品、`laboratory-cn`、五目录 r3 / OpenDRG 离线包与 58 份锁定临床指南），耗时约数分钟；经代理访问公网时在命令前附加 `NODE_USE_ENV_PROXY=1`。
+- **原生模块与首次联网下载**：数据库驱动 `better-sqlite3` 在缺少预编译产物时需本机 C++ 编译工具链（Linux `python3`/`make`/`g++` 或 macOS Xcode CLT）。配置完整参考库后首次启动会同步约 300–400 MB 离线资料（ICD-10、医保药品、`laboratory-cn`、五目录 r3 / OpenDRG 离线包与 58 份锁定临床指南），耗时约数分钟；经代理访问公网时在命令前附加 `NODE_USE_ENV_PROXY=1`。
 
 ```sh
 git clone https://github.com/CaiZongyuan/clinmesh.git
 cd clinmesh
 pnpm install
-cp .env.example .env
+pnpm dev
 ```
+
+缺少必填配置时，回环或私有局域网监听上的非生产 `sandbox` 启动会复用工作区 `.data/development.env` 中由当前用户独占读写的配置。生产构建和 `live` 需显式配置。首次断网启动可登录演示账号，诊断和检验依赖完整参考目录。详见[部署指南](docs/guides/deployment.md#2-配置开发或部署环境)。
 
 ### 2. 按场景选择启动方式
 
 | 使用场景 | 启动命令 | 访问地址 | 说明与依赖关系 |
 | --- | --- | --- | --- |
-| **一键体验 / 后端开发** | `pnpm dev:server` | `http://127.0.0.1:51868/` | 通过 Turbo 缓存按需构建前端、执行 `db:prepare`（迁移并完整核验／同步离线目录与指南），随后以 `tsx watch` 启动 Hono 服务并 seed 演示账号；**单终端即可完整使用**，前端无热更新 |
+| **一键体验 / 后端开发** | `pnpm dev`（或 `pnpm dev:server`） | `http://127.0.0.1:51868/` | 通过 Turbo 缓存按需构建前端、执行 `db:prepare`（迁移并准备参考、DRG 与指南资料），随后以 `tsx watch` 启动 Hono 服务并 seed 演示账号；单终端启动，前端无热更新 |
 | **后端日常快速热重启** | `pnpm dev:server:fast` | `http://127.0.0.1:51868/` | 通过 Turbo 缓存按需构建前端、仅执行数据库迁移检查（`db:prepare --migrations-only`）并以 `tsx watch` 启动后端，跳过离线目录与指南重复核验；适合离线资料已就绪后的日常开发重启 |
 | **前端开发（热更新联调）** | 终端 1 `pnpm dev:server`（或 `pnpm dev:server:fast`）<br>终端 2 `pnpm dev:web` | `http://127.0.0.1:51888/` | `dev:web` 运行 Vite HMR 并将 `/api`、`/fhir` 代理至 `51868`，**不能脱离后端服务独立启动** |
 | **局域网体验（一体化）** | `pnpm dev:lan` | `http://<局域网IP>:51888/` | 单终端同时拉起后端与 Vite（`0.0.0.0:51888`）并注入 `CLINMESH_TRUSTED_ORIGINS`，多网卡/WSL 可设 `CLINMESH_LAN_IP`；**勿与 `dev:server` 同时运行** |
-| **二次快速重启后端（无 watch）** | `pnpm --filter @clinmesh/server dev:prepared` | `http://127.0.0.1:51868/` | 通过 Turbo 缓存按需构建前端、仅执行数据库迁移并无 watch 启动后端（跳过参考库与指南同步核对），供 `dev:lan` 或无需热重载的受控重启复用 |
+| **局域网后端入口（无 watch）** | `pnpm --filter @clinmesh/server dev:prepared` | `http://127.0.0.1:51868/` | 通过 Turbo 缓存按需构建前端、执行同一套数据库和资料准备，再无 watch 启动后端，供 `dev:lan` 复用 |
 | **生产构建直跑** | `pnpm build`<br>`pnpm --filter @clinmesh/server db:migrate`<br>`pnpm init:reference-data`（按需）<br>`pnpm --filter @clinmesh/server start` | `http://127.0.0.1:51868/` | `start` 仅启动 `node dist/index.js`（只校验 schema、不自动迁移也不同步离线资料，断网可直跑）；首次或更新离线 DRG 参考与指南时先显式运行 `pnpm init:reference-data` |
 | **本地文档门户预览** | `pnpm docs:dev` | 终端打印地址 | 本地预览 Rspress 交互式产品与文档门户（线上版见 [caizongyuan.github.io/clinmesh](https://caizongyuan.github.io/clinmesh/)） |
 
@@ -84,18 +86,18 @@ cp .env.example .env
 curl http://127.0.0.1:51868/api/health
 ```
 
-2. **首次登录准备患者数据（必做）**：全新数据库初始化后**没有待诊患者**，直接用医生登录会看到空诊室。全部 10 个演示账号共用 `.env` 中的 `CLINMESH_DEMO_PASSWORD`（默认 `ClinMesh-demo-password-2026!`），推荐按以下顺序上手：
+2. **首次登录准备患者数据（必做）**：全新数据库初始化后**没有待诊患者**，直接用医生登录会看到空诊室。合成岗位共用 `CLINMESH_DEMO_PASSWORD`，零配置启动时从终端提示的 `.data/development.env` 读取，推荐按以下顺序上手：
    - 先用管理员 `admin@demo.clinmesh.local` 登录，进入「模拟数据」一键准备 **固定 PCI 黄金病例** 或五例心肾专病 `Authored Case Pack`（无需外部 AI 模型即可走通完整门诊与住院闭环，完整演练见 [PCI 黄金病例演示](docs/guides/pci-demo.md)）。
    - 再切换岗位账号（如 `registrar`、`triage`、`doctor`、`cashier`、`pharmacist`、`inpatient-doctor`、`ward-nurse`、`medical-records`、`medical-insurance`，后缀均为 `@demo.clinmesh.local`，完整清单见 [部署指南](docs/guides/deployment.md#5-启动并验证)）体验院内交接。
 3. **配置 AI 助手与语音（可选）**：首次进入时默认未接入外部模型，打开界面「设置 → 模型与服务商」即可直接切换 `mock` 模式体验，或配置浏览器端 BYOK（OpenAI 兼容 / Anthropic / Gemini，密钥仅保存在浏览器本地并通过请求头转发，不写入服务端数据库）；也可按下方说明在 `.env` 开启服务端默认模型、本地 CLI 模型或阿里云百炼语音。
 
 ## 核心配置
 
-复制 `.env.example` 生成的 `.env` 即可零改动启动基础演示。高频开关速查如下，完整参数说明（含 13 项语音限流、DRG 审核配置、模型用量上限与 SQLite 运维）由唯一 owner [部署指南](docs/guides/deployment.md) 维护：
+需要自定义开发配置时可从 `.env.example` 创建 `.env`。高频开关速查如下，完整参数说明（含 13 项语音限流、DRG 审核配置、模型用量上限与 SQLite 运维）由唯一 owner [部署指南](docs/guides/deployment.md) 维护：
 
 | 分组 | 关键变量 / 配置方式 | 摘要与生效条件 |
 | --- | --- | --- |
-| **基础必填与端口** | `CLINMESH_AUTH_SECRET`、`CLINMESH_CURSOR_SECRET`、`CLINMESH_DEMO_PASSWORD`、`CLINMESH_DATABASE_PATH`、`CLINMESH_HOST` / `CLINMESH_PORT` | 两个 Secret ≥32 字符、密码 ≥12 字符、数据库禁止 `:memory:`，默认 `127.0.0.1:51868`（见 [创建环境文件](docs/guides/deployment.md#2-创建环境文件)） |
+| **基础必填与端口** | `CLINMESH_AUTH_SECRET`、`CLINMESH_CURSOR_SECRET`、`CLINMESH_DEMO_PASSWORD`、`CLINMESH_DATABASE_PATH`、`CLINMESH_HOST` / `CLINMESH_PORT` | 两个 Secret ≥32 字符、密码 ≥12 字符、数据库禁止 `:memory:`，默认 `127.0.0.1:51868`（见 [配置开发或部署环境](docs/guides/deployment.md#2-配置开发或部署环境)） |
 | **AI 模型（前端 BYOK）** | Web 界面「设置 → 模型与服务商」 | 客户端 BYOK 仅在 `sandbox` 支持指定公网 HTTPS 端点。本地 Ollama 或内网网关须在服务端配置为默认模型或登记为院内端点。见[服务端端点登记](docs/guides/deployment.md#服务端端点登记) |
 | **本地/内网模型白名单** | `CLINMESH_LLM_ALLOW_PRIVATE_HOSTS` | 用于服务端选定的模型端点与院内只读探测。见[服务端端点登记](docs/guides/deployment.md#服务端端点登记) |
 | **本机 CLI 模型发现** | `CLINMESH_LOCAL_CLI_PROVIDERS=true` | 默认 `false`；开启重启后开放本机 `pi` / `claude` / `codex` CLI 模型源 |

@@ -267,7 +267,8 @@ export function createHospitalCatalogModule(options: HospitalCatalogModuleOption
             const { workspaceId, epoch } = current
             if (clockState.hasEpochState(workspaceId, epoch)) continue
             const virtualTime = (options.now ?? (() => new Date()))().toISOString()
-            const scenarioRunId = workspaces.getActiveScenarioRunId(workspaceId, epoch) ?? 'scenario-run-1'
+            const scenarioRunId = workspaces.getActiveScenarioRunId(workspaceId, epoch)
+            if (scenarioRunId === undefined) continue
             const baseline = hospitalPackService.createBaselineForWorkspace(
               workspaceId,
               syntheticNhsaMedicationProductSnapshot,

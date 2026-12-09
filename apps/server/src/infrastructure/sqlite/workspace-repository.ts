@@ -777,7 +777,13 @@ export class WorkspaceRepository {
     const raw = this.#database.driver.prepare(`
       SELECT scenario_run_id
       FROM scenario_run
-      WHERE workspace_id = ? AND epoch = ?
+      WHERE workspace_id = ? AND epoch = ? AND status = 'active'
+        AND EXISTS (
+          SELECT 1 FROM workspace_epoch
+          WHERE workspace_epoch.workspace_id = scenario_run.workspace_id
+            AND workspace_epoch.epoch = scenario_run.epoch
+            AND workspace_epoch.state = 'active'
+        )
       ORDER BY started_at DESC, scenario_run_id DESC
       LIMIT 1
     `).get(workspaceId, epoch)

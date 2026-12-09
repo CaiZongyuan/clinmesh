@@ -1,6 +1,7 @@
 import { cpSync, existsSync, rmSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { defineConfig, type Plugin } from 'vite'
+import serverPackage from './package.json' with { type: 'json' }
 
 /**
  * 将官方内置 v2 专病包与医院基础层配置随服务端生产构建一并输出至 `dist/`，
@@ -26,6 +27,7 @@ function shipOfficialRuntimeAssetsPlugin(): Plugin {
 export default defineConfig({
   define: {
     __CLINMESH_PRODUCTION_BUILD__: 'true',
+    __CLINMESH_PLATFORM_VERSION__: JSON.stringify(serverPackage.version),
   },
   plugins: [shipOfficialRuntimeAssetsPlugin()],
   build: {
@@ -42,6 +44,7 @@ export default defineConfig({
       ],
       input: {
         'database-cli': 'src/database-cli.ts',
+        'disease-pack-check': 'src/disease-pack-check.ts',
         'live-init-cli': 'src/live-init-cli.ts',
         'drg-reference-sync': 'src/drg-reference-sync.ts',
         'guideline-prepare': 'src/guideline-prepare.ts',

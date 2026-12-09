@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs'
+import { isIPv6 } from 'node:net'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { parseEnv } from 'node:util'
 import { z } from 'zod'
@@ -8,6 +9,8 @@ import { sambertVoiceIdSchema, type SambertVoiceId } from '@clinmesh/contracts/v
 import {
   RuntimeAssemblyStore,
   WorldModeBootError,
+  DEFAULT_SANDBOX_MASTER_KEY_FILENAME,
+  isServerDevelopmentMode,
   type ModuleWorld,
   type TelemetryLogLevel,
 } from './kernel/index.ts'
@@ -22,6 +25,7 @@ import {
   parseOnPremRecognitionEndpointsEnv,
   parseOnPremSpeechEndpointsEnv,
 } from './kernel/deployment-policy.ts'
+import { developmentDatabasePath, isLocalDevelopmentListener, loadDevelopmentBootstrap } from './development-bootstrap.ts'
 import {
   DEFAULT_VOICE_RATE_LIMIT_CONFIG,
   type VoiceRateLimitConfig,
@@ -358,13 +362,10 @@ export const defaultPathologyCatalogDirectory = resolve(import.meta.dirname, '..
 export const defaultPathologyAssetDirectory = resolve(import.meta.dirname, '../../../.data/pathology-assets')
 export const defaultGuidelineDatabasePath = resolve(import.meta.dirname, '../../../.data/clinmesh-guidelines.sqlite')
 
-function findWorkspaceEnvironmentFile(startDirectory: string): string | undefined {
+function findWorkspaceRoot(startDirectory: string): string | undefined {
   let directory = resolve(startDirectory)
   while (true) {
-    if (existsSync(join(directory, 'pnpm-workspace.yaml'))) {
-      const environmentFile = join(directory, '.env')
-      return existsSync(environmentFile) ? environmentFile : undefined
-    }
+    if (existsSync(join(directory, 'pnpm-workspace.yaml'))) return directory
 
     const parent = dirname(directory)
     if (parent === directory) return undefined
@@ -399,8 +400,10 @@ export function readServerEnvironment(
   environment: NodeJS.ProcessEnv,
   startDirectory = process.cwd(),
 ): NodeJS.ProcessEnv {
-  const environmentFile = findWorkspaceEnvironmentFile(startDirectory)
-  if (environmentFile === undefined) return environment
+  const workspaceRoot = findWorkspaceRoot(startDirectory)
+  if (workspaceRoot === undefined) return environment
+  const environmentFile = join(workspaceRoot, '.env')
+  if (!existsSync(environmentFile)) return environment
 
   const fromFile: NodeJS.ProcessEnv = parseEnv(readFileSync(environmentFile, 'utf8'))
   const environmentDirectory = dirname(environmentFile)
@@ -434,7 +437,7 @@ export function readServerEnvironment(
 }
 
 function resolveConfiguredWorldMode(
-  parsed: z.infer<typeof serverEnvironmentSchema>,
+  parsed: Pick<z.infer<typeof serverEnvironmentSchema>, 'CLINMESH_DATABASE_PATH' | 'CLINMESH_RUNTIME_ASSEMBLY_PATH'>,
   startDirectory: string,
   explicitWorldMode: ModuleWorld | undefined,
 ): ModuleWorld {
@@ -445,6 +448,46 @@ function resolveConfiguredWorldMode(
   if (!existsSync(assemblyPath)) return 'sandbox'
   const profile = new RuntimeAssemblyStore({ filePath: assemblyPath }).read()
   return profile?.worldMode ?? 'sandbox'
+}
+
+export function readServerStartupConfig(
+  explicitEnvironment: NodeJS.ProcessEnv,
+  startDirectory = process.cwd(),
+): { config: ServerConfig; environment: NodeJS.ProcessEnv; demoPasswordFile?: string } {
+  const environment = readServerEnvironment(explicitEnvironment, startDirectory)
+  const workspaceRoot = findWorkspaceRoot(startDirectory)
+  if (workspaceRoot === undefined || !isServerDevelopmentMode(environment.NODE_ENV)
+    || !isLocalDevelopmentListener(environment.CLINMESH_HOST?.trim() ?? '127.0.0.1')) {
+    return { config: readServerConfig(environment, startDirectory), environment }
+  }
+  const defaultDatabasePath = join(workspaceRoot, developmentDatabasePath)
+  const databasePath = environment.CLINMESH_DATABASE_PATH ?? defaultDatabasePath
+  const required = [
+    'CLINMESH_AUTH_SECRET', 'CLINMESH_CURSOR_SECRET', 'CLINMESH_CREDENTIAL_MASTER_KEY',
+    'CLINMESH_DATABASE_PATH', 'CLINMESH_DEMO_PASSWORD',
+  ] as const
+  // Older sandboxes keep their existing credential-store key and encrypted credentials.
+  const legacyKey = join(dirname(resolve(startDirectory, databasePath)), DEFAULT_SANDBOX_MASTER_KEY_FILENAME)
+  const missing = required.filter(key => environment[key] === undefined
+    && (key !== 'CLINMESH_CREDENTIAL_MASTER_KEY' || !existsSync(legacyKey)))
+  if (missing.length === 0 || resolveConfiguredWorldMode({
+    CLINMESH_DATABASE_PATH: databasePath,
+    CLINMESH_RUNTIME_ASSEMBLY_PATH: environment.CLINMESH_RUNTIME_ASSEMBLY_PATH,
+  }, startDirectory, undefined) !== 'sandbox') {
+    return { config: readServerConfig(environment, startDirectory), environment }
+  }
+
+  const path = join(workspaceRoot, '.data/development.env')
+  const persisted = loadDevelopmentBootstrap(path)
+  const effectiveEnvironment = { ...environment }
+  for (const key of missing) {
+    effectiveEnvironment[key] = key === 'CLINMESH_DATABASE_PATH' ? defaultDatabasePath : persisted[key]
+  }
+  return {
+    config: readServerConfig(effectiveEnvironment, startDirectory),
+    environment: effectiveEnvironment,
+    ...(missing.includes('CLINMESH_DEMO_PASSWORD') ? { demoPasswordFile: path } : {}),
+  }
 }
 
 export function readServerConfig(
@@ -474,8 +517,8 @@ export function readServerConfig(
   }
   const referenceReleaseId = parsed.CLINMESH_REFERENCE_RELEASE_ID
     ?? findWorkspaceLockedReferenceReleaseId(startDirectory)
-  const authBaseUrl = parsed.CLINMESH_PUBLIC_ORIGIN
-    ?? `http://${parsed.CLINMESH_HOST}:${parsed.CLINMESH_PORT}`
+  const urlHost = isIPv6(parsed.CLINMESH_HOST) ? `[${parsed.CLINMESH_HOST}]` : parsed.CLINMESH_HOST
+  const authBaseUrl = parsed.CLINMESH_PUBLIC_ORIGIN ?? `http://${urlHost}:${parsed.CLINMESH_PORT}`
   const defaultTrustedOrigins = [authBaseUrl]
   if (parsed.CLINMESH_PUBLIC_ORIGIN === undefined && parsed.CLINMESH_HOST === '127.0.0.1') {
     defaultTrustedOrigins.push('http://127.0.0.1:51888')
