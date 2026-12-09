@@ -1137,6 +1137,7 @@ export const coreEncounterCompletionItemCodeSchema = z.enum([
 export const encounterCompletionItemCodeSchema = z.enum([
   ...coreEncounterCompletionItemCodeSchema.options,
   'no-unsigned-adopted-changeset',
+  'structured-directives-acknowledged',
 ])
 
 export const encounterCompletionTargetSchema = z.enum([

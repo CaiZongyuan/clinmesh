@@ -1423,6 +1423,7 @@ export const externalClinicalWriteSubmitInputSchema = z.object({
   approvedByActorId: nonBlankStringSchema,
   approvedAt: isoDatetimeSchema,
   payload: z.record(z.string(), z.unknown()),
+  leaseVersion: z.number().int().positive().optional(),
   timeoutMs: z.number().int().positive().max(120_000).optional(),
 }).strict()
 

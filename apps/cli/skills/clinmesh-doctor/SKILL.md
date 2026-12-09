@@ -372,9 +372,10 @@ clinmesh command receipt get --operation-id care-team.transfer --idempotency-key
 - `clinical-changeset.edit`（`draft · write`，仅 `human`，门诊医生与住院医生）：写入医生内容层并将对应字段路径加锁（清空字段、删除行与丢弃整组同样加锁）；直接修改智能体草稿视为采纳；首次编辑自动创建变更并导入旧路径未提交草稿；不触发签批预演。当待签批变更已持有对应门诊组内容时，直接调用对应的 12 个门诊旧草稿操作将返回 `409 CHANGESET_OWNS_DRAFT`。
 - `clinical-changeset.adopt`（`draft · write`，仅 `human`，门诊医生与住院医生）：逐条、逐字段、逐行或按区块采纳草稿移入医生内容并加锁，审计记录采纳条目、提出者与采纳人；当所引用资料更新或新报告入账导致草稿过期时，批量采纳自动跳过过期条目，单条采纳须显式传 `confirmStale: true`（否则返回 `409 CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED`）。
 - `clinical-changeset.dismiss`（`draft · write`，仅 `human`，门诊医生与住院医生）：按条目列表丢弃或按 `turnId` 一键撤销本轮全部未采纳草稿。
-- `clinical-changeset.sign.preview`（`preview · read`，仅 `human`，门诊医生与住院医生）：签批前在单一写事务内按步次以嵌套保存点静默预演所选组的可预演内部命令、在组间传导产生或更新的资源版本并无条件回滚（零回执、零审计、零轨迹与零业务残留）；单工作区串行且超 80ms 熔断降级至静态预检；门诊仅选检查或处方而病历或主诊断未签且未一并选择时返回 `409 CHANGESET_PREREQUISITE_UNSIGNED`；预演结果连同修订号与所选组载荷摘要持久化供刷新后显示。
-- `clinical-changeset.sign`（`command · high-risk-write`，仅 `human`，门诊医生与住院医生）：校验修订号与预演载荷摘要（不一致返回 `409 CHANGESET_PREVIEW_STALE`，存在 `failed` 或对账冻结组时返回 `409 CHANGESET_ATTENTION_REQUIRED`，仅因 `downstream-returned` 而待处理时不拒绝），药事与生理安全硬性拦截不可通过临床理由放行；短事务冻结步骤快照与流程定义版本并建立语义锁（执行期间并发编辑／提出／采纳／丢弃／再签／恢复与 `care-team.transfer` 均返回 `409 CHANGESET_EXECUTING`）；按步次逐组原子提交并在提交前校验栅栏（失败抛出 `409 CHANGESET_FENCING_LOST` 并整组回滚），任一组失败即停并把后续排队组退回草稿；完诊时存在已采纳未签批内容返回 `409 ENCOUNTER_COMPLETION_BLOCKED`（含 `no-unsigned-adopted-changeset`），完诊通过后自动丢弃未采纳智能体草稿并关闭变更；住院开立出院医嘱时提示未签批的住院医嘱草稿，患者离院时丢弃未签批草稿并关闭变更（`discharged`）。
-- `clinical-changeset.recover`（`command · high-risk-write`，仅 `human`，门诊医生与住院医生）：在待签批变更不处于 `executing` 且目标组未处于对账冻结态（对账冻结组返回 `409 CHANGESET_GROUP_RECONCILIATION_FROZEN`）时处理内部失败组，支持四种动作：`retry-original-key`（仅原执行医生本人，先核查原幂等键命令回执，命中即补记 `committed`，确认不存在且预期版本未漂移时以原键原载荷重放）、`return-to-draft`（仅原执行医生本人，就地复用原组清空冻结字段，改正后重新签批使用新幂等键）、`discard`（置为 `discarded` 并保留审计不可改删）与 `colleague-takeover`（同诊区／同病区其他有权限医生接手：若原医生回执实际已提交则接手自动作废并补记原组为 `committed`，否则在同一事务内先把原组条件置 `skipped` 并指向新承接组，再创建新草稿组由接手医生以本人身份与新幂等键签批）。所有失败组处理完毕后变更回到 `open`；进程异常中断残留的 `executing` 内部组在服务端重启时自动转为 `failed` 并进入 `attention-required`。
+- `clinical-changeset.sign.preview`（`preview · read`，仅 `human`，门诊医生与住院医生）：签批前按运行时装配与内核级 `external-clinical-write` 窄端口能力声明判定每组执行绑定（`internal-command`、`external-write-port` 或 `structured-directive`；病历与诊断仅限 `internal-command`，结构化指令仅覆盖门诊处方、无需用药与门诊检查），在单一写事务内按步次（同 `stepNo` 下内部命令先于外部写入）以嵌套保存点静默预演内部命令组并无条件回滚（零回执、零审计、零轨迹与零业务残留），外部写端口与结构化指令组不进入写事务真实预演，仅执行静态预检与前序门禁检查；单工作区串行且超 80ms 熔断降级至静态预检；门诊仅选检查或处方而病历或主诊断未签且未一并选择时返回 `409 CHANGESET_PREREQUISITE_UNSIGNED`；预演结果连同修订号与所选组载荷摘要持久化供刷新后显示。
+- `clinical-changeset.sign`（`command · high-risk-write`，仅 `human`，门诊医生与住院医生）：校验修订号与预演载荷摘要（不一致返回 `409 CHANGESET_PREVIEW_STALE`，存在 `failed` 或对账冻结组时返回 `409 CHANGESET_ATTENTION_REQUIRED`，仅因 `downstream-returned` 而待处理时不拒绝），药事与生理安全硬性拦截不可通过临床理由放行；短事务冻结步骤快照、每组不可更改的执行绑定与流程定义版本并建立语义锁（执行期间并发编辑／提出／采纳／丢弃／再签／恢复与 `care-team.transfer` 均返回 `409 CHANGESET_EXECUTING`）；按步次（不违反 `stepNo` 前提下内部命令优先于外部写入）逐组执行：内部命令组原子提交并在提交前校验栅栏（失败抛出 `409 CHANGESET_FENCING_LOST` 并整组回滚）；`external-write-port` 组携带冻结业务确定性幂等键与递增 `lease_version` 租约栅栏调用外部写端口，超时或结果不明先按原键查对端回执，仍不明则进入 `ambiguous` 对账冻结且变更转 `attention-required`（绝不自动回滚已提交组）；`structured-directive` 组生成结构化指令回执（`clinical_directive_receipt`）并即刻记为 `committed`；完诊时存在已采纳未签批内容（`no-unsigned-adopted-changeset`）或未确认录入的结构化指令（`structured-directives-acknowledged`）均返回 `409 ENCOUNTER_COMPLETION_BLOCKED`，关闭药房模块时已签批的外部处方或无需用药指令经用药结论扩展端口满足完诊用药条件；完诊通过后自动丢弃未采纳智能体草稿并关闭变更；住院开立出院医嘱时提示未签批的住院医嘱草稿，患者离院时丢弃未签批草稿并关闭变更（`discharged`）。
+- `clinical-changeset.recover`（`command · high-risk-write`，仅 `human`，门诊医生与住院医生）：处理失败组或对账冻结的外部写入组。处于 `executing` 或对账冻结态的外部组不可重试、放弃、退回草稿或同事接手（返回 `409 CHANGESET_GROUP_RECONCILIATION_FROZEN`，同槽位新建草稿返回 `409 CHANGESET_ATTENTION_REQUIRED`），仅支持医生人工核实后通过 `reconcile-verdict` 登记对账结论（`confirmed-applied` → `committed` 或 `confirmed-not-applied` → `failed`）离开冻结。内部失败组支持 `retry-original-key`（仅原执行医生本人，先查原键回执，命中补记 `committed`，否则原键原载荷重放）、`return-to-draft`（仅原执行医生本人）、`discard` 与 `colleague-takeover`（若原回执已存在则自动作废接手并补记 `committed`，否则同事务 `skipped` + 新承接草稿组）；外部失败组仅支持 `retry-original-key`（严禁换键，递增 `lease_version` 租约版本栅栏，旧尝试晚到结果不匹配则忽略）或 `discard`（重开须新建一组）。全部失败与冻结组处理完毕后变更回到 `open`；进程异常中断残留的 `executing` 组在服务端重启恢复时，内部组转为 `failed`，外部写端口组转为 `ambiguous` + 对账冻结，变更进入 `attention-required`。
+- `clinical-changeset.directive.acknowledge`（`command · high-risk-write`，仅 `human`，门诊医生）：记录门诊医生本人已将 `structured-directive` 生成的结构化临床指令录入医院系统的声明（写入 `copy_acknowledged_at` 与 `copy_acknowledged_by_actor_id`，要求幂等键与回执预期状态 `expectedStatus` 并发校验），全部结构化指令确认录入后方可解除 `structured-directives-acknowledged` 完诊阻断。
 
 ```bash
 clinmesh clinical-changeset read --subject-kind outpatient --subject-id <outpatient-case-id>
@@ -385,12 +386,14 @@ clinmesh clinical-changeset dismiss --input @changeset-dismiss.json --idempotenc
 clinmesh clinical-changeset sign preview --input @changeset-sign-preview.json
 clinmesh clinical-changeset sign commit --input @changeset-sign.json --idempotency-key <key> --yes
 clinmesh clinical-changeset recover --input @changeset-recover.json --idempotency-key <key> --yes
+clinmesh clinical-changeset directive acknowledge --input @changeset-directive-ack.json --idempotency-key <key> --yes
 clinmesh command receipt get --operation-id clinical-changeset.propose --idempotency-key <key>
 clinmesh command receipt get --operation-id clinical-changeset.edit --idempotency-key <key>
 clinmesh command receipt get --operation-id clinical-changeset.adopt --idempotency-key <key>
 clinmesh command receipt get --operation-id clinical-changeset.dismiss --idempotency-key <key>
 clinmesh command receipt get --operation-id clinical-changeset.sign --idempotency-key <key>
 clinmesh command receipt get --operation-id clinical-changeset.recover --idempotency-key <key>
+clinmesh command receipt get --operation-id clinical-changeset.directive.acknowledge --idempotency-key <key>
 ```
 
 `changeset-propose.json` 合成示例（仅限智能体调用）：
@@ -500,7 +503,7 @@ clinmesh command receipt get --operation-id clinical-changeset.recover --idempot
 }
 ```
 
-`changeset-recover.json` 合成示例（仅限人类医生调用，用于原键重试、退回草稿、放弃失败组或同事接手）：
+`changeset-recover.json` 合成示例（仅限人类医生调用，用于原键重试、退回草稿、放弃失败组、同事接手或登记外部对账结论 `reconcile-verdict`）：
 
 ```json
 {
@@ -509,6 +512,17 @@ clinmesh command receipt get --operation-id clinical-changeset.recover --idempot
   "groupId": "<failed-group-id>",
   "action": "retry-original-key",
   "expectedGroupStatus": "failed"
+}
+```
+
+`changeset-directive-ack.json` 合成示例（仅限人类门诊医生调用，声明已将结构化临床指令录入医院系统）：
+
+```json
+{
+  "subjectKind": "outpatient",
+  "subjectId": "<outpatient-case-id>",
+  "directiveId": "<directive-receipt-id>",
+  "expectedStatus": "pending-copy-acknowledgement"
 }
 ```
 

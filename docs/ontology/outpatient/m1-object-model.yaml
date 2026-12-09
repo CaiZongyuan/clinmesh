@@ -148,6 +148,10 @@ data_dictionaries:
             label: 无已采纳未签批变更
             enabled: true
             sortOrder: 80
+          - code: structured-directives-acknowledged
+            label: 结构化指令已确认录入
+            enabled: true
+            sortOrder: 90
       - typeCode: REGISTRATION_INTAKE_SOURCE
         typeName: 门诊接诊受理来源
         description: 挂号记录写入的受控接诊来源编码，区分窗口挂号、医生直入接诊、外部系统入站同步与复诊窗口直入。

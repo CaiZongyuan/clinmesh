@@ -19,7 +19,9 @@ import {
   type ClinicalChangesetGroupKind,
   type ClinicalChangesetInvestigationKind,
   type ClinicalChangesetOrderAction,
+  type ClinicalChangesetReconciliationVerdict,
   type ClinicalChangesetSubjectKind,
+  type ClinicalDirectiveKind,
 } from '@clinmesh/contracts/clinical-proposal'
 import { z } from 'zod'
 import type { ClinMeshDatabase, RepositoryContext } from '../../../kernel/index.ts'
@@ -119,6 +121,38 @@ const changesetIdRowSchema = z.object({
 const countRowSchema = z.object({
   cnt: z.number().int(),
 }).strict()
+
+const clinicalDirectiveReceiptRowSchema = z.object({
+  workspace_id: z.string().min(1),
+  epoch: z.string().min(1),
+  directive_id: z.string().min(1),
+  changeset_id: z.string().min(1),
+  group_id: z.string().min(1),
+  patient_id: z.string().min(1),
+  directive_kind: z.enum(['prescription-sheet', 'medication-conclusion', 'investigation-batch']),
+  authored_by_actor_id: z.string().min(1),
+  authored_by_practitioner_role_id: z.string().min(1),
+  structured_summary_json: z.string(),
+  copy_acknowledged_at: z.string().nullable(),
+  copy_acknowledged_by_actor_id: z.string().nullable(),
+  created_at: z.string().min(1),
+}).strict()
+
+export type ClinicalDirectiveReceiptRow = z.infer<typeof clinicalDirectiveReceiptRowSchema>
+
+const externalMedicationGroupRowSchema = z.object({
+  changeset_id: z.string().min(1),
+  group_id: z.string().min(1),
+  group_kind: z.enum(['prescription-sheet', 'medication-conclusion']),
+  execution_binding: z.enum(['external-write-port', 'structured-directive']),
+}).strict()
+
+const DIRECTIVE_SELECT_COLUMNS = `
+  workspace_id, epoch, directive_id, changeset_id, group_id, patient_id,
+  directive_kind, authored_by_actor_id, authored_by_practitioner_role_id,
+  structured_summary_json, copy_acknowledged_at, copy_acknowledged_by_actor_id,
+  created_at
+`
 
 const GROUP_SELECT_COLUMNS = `
   workspace_id, epoch, changeset_id, group_id, group_kind, investigation_kind,
@@ -753,6 +787,222 @@ export class ClinicalProposalRepository {
   }
 
   /**
+   * 外部写端口组开始执行：置为 `executing` 并递增 `lease_version` 作为本次尝试的栅栏令牌。
+   */
+  markExternalGroupExecuting(
+    scope: ClinicalProposalScope,
+    input: {
+      readonly changesetId: string
+      readonly groupId: string
+      readonly runId: string
+      readonly attemptActorId: string
+      readonly attemptPractitionerRoleId: string
+      readonly frozenActingContextJson: string
+      readonly frozenExpectedVersionsJson: string
+      readonly updatedAt: string
+    },
+  ): { readonly started: boolean; readonly leaseVersion: number } {
+    const result = this.#database.driver.prepare(`
+      UPDATE clinical_changeset_group
+      SET status = 'executing',
+          attempt_actor_id = ?,
+          attempt_practitioner_role_id = ?,
+          frozen_acting_context_json = ?,
+          frozen_expected_versions_json = ?,
+          lease_version = lease_version + 1,
+          updated_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND changeset_id = ? AND group_id = ?
+        AND status = 'queued' AND run_id = ? AND execution_binding = 'external-write-port'
+    `).run(
+      input.attemptActorId,
+      input.attemptPractitionerRoleId,
+      input.frozenActingContextJson,
+      input.frozenExpectedVersionsJson,
+      input.updatedAt,
+      scope.workspaceId,
+      scope.epoch,
+      input.changesetId,
+      input.groupId,
+      input.runId,
+    )
+    if (result.changes !== 1) {
+      return { started: false, leaseVersion: 0 }
+    }
+    const row = this.findGroupById(scope, input.changesetId, input.groupId)
+    return { started: true, leaseVersion: row?.lease_version ?? 1 }
+  }
+
+  /**
+   * 外部写端口结果按 `lease_version` 条件提交；旧尝试晚到因租约不匹配返回 false 且不修改状态。
+   */
+  commitExternalGroupWithLease(
+    scope: ClinicalProposalScope,
+    input: {
+      readonly changesetId: string
+      readonly groupId: string
+      readonly leaseVersion: number
+      readonly receiptJson: string
+      readonly updatedAt: string
+    },
+  ): boolean {
+    const result = this.#database.driver.prepare(`
+      UPDATE clinical_changeset_group
+      SET status = 'committed',
+          receipt_json = ?,
+          error_json = NULL,
+          reconciliation_state = NULL,
+          updated_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND changeset_id = ? AND group_id = ?
+        AND status = 'executing'
+        AND execution_binding = 'external-write-port'
+        AND lease_version = ?
+    `).run(
+      input.receiptJson,
+      input.updatedAt,
+      scope.workspaceId,
+      scope.epoch,
+      input.changesetId,
+      input.groupId,
+      input.leaseVersion,
+    )
+    return result.changes === 1
+  }
+
+  /**
+   * 外部写端口确认失败（明确拒绝或查回执确认未执行）：按 `lease_version` 条件置 `failed`（保留原幂等键与绑定）。
+   */
+  failExternalGroupWithLease(
+    scope: ClinicalProposalScope,
+    input: {
+      readonly changesetId: string
+      readonly groupId: string
+      readonly leaseVersion: number
+      readonly errorJson: string
+      readonly updatedAt: string
+    },
+  ): boolean {
+    const result = this.#database.driver.prepare(`
+      UPDATE clinical_changeset_group
+      SET status = 'failed',
+          error_json = ?,
+          updated_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND changeset_id = ? AND group_id = ?
+        AND status = 'executing'
+        AND execution_binding = 'external-write-port'
+        AND lease_version = ?
+    `).run(
+      input.errorJson,
+      input.updatedAt,
+      scope.workspaceId,
+      scope.epoch,
+      input.changesetId,
+      input.groupId,
+      input.leaseVersion,
+    )
+    return result.changes === 1
+  }
+
+  /**
+   * 外部写端口结果仍不明：按 `lease_version` 条件进入 `ambiguous` 且 `reconciliation_state = 'frozen'`。
+   */
+  freezeExternalGroupAmbiguousWithLease(
+    scope: ClinicalProposalScope,
+    input: {
+      readonly changesetId: string
+      readonly groupId: string
+      readonly leaseVersion: number
+      readonly errorJson: string
+      readonly updatedAt: string
+    },
+  ): boolean {
+    const result = this.#database.driver.prepare(`
+      UPDATE clinical_changeset_group
+      SET status = 'ambiguous',
+          reconciliation_state = 'frozen',
+          error_json = ?,
+          updated_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND changeset_id = ? AND group_id = ?
+        AND status = 'executing'
+        AND execution_binding = 'external-write-port'
+        AND lease_version = ?
+    `).run(
+      input.errorJson,
+      input.updatedAt,
+      scope.workspaceId,
+      scope.epoch,
+      input.changesetId,
+      input.groupId,
+      input.leaseVersion,
+    )
+    return result.changes === 1
+  }
+
+  /**
+   * 在外部组已按租约条件转为 `failed` 或 `ambiguous` 后，将同批剩余 `queued` 组退回 `draft`，并将变更置为 `attention-required`。
+   */
+  revertRunQueuedGroupsAndMarkAttention(
+    scope: ClinicalProposalScope,
+    input: {
+      readonly changesetId: string
+      readonly runId: string
+      readonly attentionReason: 'group-failed' | 'outcome-ambiguous' | 'fencing-lost'
+      readonly updatedAt: string
+    },
+  ): void {
+    this.#database.driver.prepare(`
+      UPDATE clinical_changeset_group
+      SET status = 'draft',
+          run_id = NULL,
+          saga_definition_version = NULL,
+          execution_binding = NULL,
+          catalog_operation_id = NULL,
+          command_operation = NULL,
+          execution_idempotency_key = NULL,
+          frozen_payload_sha256 = NULL,
+          approved_by_actor_id = NULL,
+          approved_by_practitioner_role_id = NULL,
+          approved_at = NULL,
+          clinical_override_json = NULL,
+          attempt_actor_id = NULL,
+          attempt_practitioner_role_id = NULL,
+          frozen_acting_context_json = NULL,
+          frozen_expected_versions_json = NULL,
+          lease_version = 0,
+          reconciliation_state = NULL,
+          receipt_json = NULL,
+          error_json = NULL,
+          updated_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND changeset_id = ?
+        AND run_id = ? AND status = 'queued'
+    `).run(
+      input.updatedAt,
+      scope.workspaceId,
+      scope.epoch,
+      input.changesetId,
+      input.runId,
+    )
+
+    this.#database.driver.prepare(`
+      UPDATE clinical_changeset
+      SET status = 'attention-required',
+          attention_reason = ?,
+          execution_run_id = NULL,
+          execution_started_at = NULL,
+          rev = rev + 1,
+          updated_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND changeset_id = ?
+        AND status = 'executing' AND execution_run_id = ?
+    `).run(
+      input.attentionReason,
+      input.updatedAt,
+      scope.workspaceId,
+      scope.epoch,
+      input.changesetId,
+      input.runId,
+    )
+  }
+
+  /**
    * 提交前栅栏条件更新：仅当本组仍在 `executing` 且执行者与运行批次与冻结快照一致时转为 `committed`。
    */
   commitGroupFenced(
@@ -1314,6 +1564,246 @@ export class ClinicalProposalRepository {
       input.changesetId,
     )
     return Number(result.changes)
+  }
+
+  claimFailedExternalGroupForRetry(
+    scope: ClinicalProposalScope,
+    input: {
+      readonly changesetId: string
+      readonly groupId: string
+      readonly runId: string
+      readonly startedAt: string
+    },
+  ): {
+    readonly changesetClaimed: boolean
+    readonly groupClaimed: boolean
+    readonly leaseVersion: number
+  } {
+    const csResult = this.#database.driver.prepare(`
+      UPDATE clinical_changeset
+      SET status = 'executing',
+          execution_run_id = ?,
+          execution_started_at = ?,
+          attention_reason = NULL,
+          updated_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND changeset_id = ?
+        AND status IN ('open', 'attention-required')
+    `).run(
+      input.runId,
+      input.startedAt,
+      input.startedAt,
+      scope.workspaceId,
+      scope.epoch,
+      input.changesetId,
+    )
+    if (csResult.changes !== 1) {
+      return { changesetClaimed: false, groupClaimed: false, leaseVersion: 0 }
+    }
+    const grpResult = this.#database.driver.prepare(`
+      UPDATE clinical_changeset_group
+      SET status = 'executing',
+          run_id = ?,
+          lease_version = lease_version + 1,
+          reconciliation_state = NULL,
+          error_json = NULL,
+          updated_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND changeset_id = ? AND group_id = ?
+        AND status = 'failed'
+        AND execution_binding = 'external-write-port'
+    `).run(
+      input.runId,
+      input.startedAt,
+      scope.workspaceId,
+      scope.epoch,
+      input.changesetId,
+      input.groupId,
+    )
+    if (grpResult.changes !== 1) {
+      return { changesetClaimed: true, groupClaimed: false, leaseVersion: 0 }
+    }
+    const row = this.findGroupById(scope, input.changesetId, input.groupId)
+    return {
+      changesetClaimed: true,
+      groupClaimed: true,
+      leaseVersion: row?.lease_version ?? 1,
+    }
+  }
+
+  applyExternalReconciliationVerdict(
+    scope: ClinicalProposalScope,
+    input: {
+      readonly changesetId: string
+      readonly groupId: string
+      readonly verdict: ClinicalChangesetReconciliationVerdict
+      readonly receiptJson: string | null
+      readonly errorJson: string | null
+      readonly updatedAt: string
+    },
+  ): boolean {
+    if (input.verdict === 'confirmed-applied') {
+      const result = this.#database.driver.prepare(`
+        UPDATE clinical_changeset_group
+        SET status = 'committed',
+            reconciliation_state = 'confirmed-applied',
+            receipt_json = ?,
+            error_json = NULL,
+            updated_at = ?
+        WHERE workspace_id = ? AND epoch = ? AND changeset_id = ? AND group_id = ?
+          AND status = 'ambiguous'
+          AND execution_binding = 'external-write-port'
+          AND reconciliation_state = 'frozen'
+      `).run(
+        input.receiptJson,
+        input.updatedAt,
+        scope.workspaceId,
+        scope.epoch,
+        input.changesetId,
+        input.groupId,
+      )
+      return result.changes === 1
+    }
+    const result = this.#database.driver.prepare(`
+      UPDATE clinical_changeset_group
+      SET status = 'failed',
+          reconciliation_state = 'confirmed-not-applied',
+          error_json = ?,
+          updated_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND changeset_id = ? AND group_id = ?
+        AND status = 'ambiguous'
+        AND execution_binding = 'external-write-port'
+        AND reconciliation_state = 'frozen'
+    `).run(
+      input.errorJson,
+      input.updatedAt,
+      scope.workspaceId,
+      scope.epoch,
+      input.changesetId,
+      input.groupId,
+    )
+    return result.changes === 1
+  }
+
+  // ── Structured Directive Receipts & External Medication Conclusion Queries ─
+
+  insertDirectiveReceipt(
+    scope: ClinicalProposalScope,
+    input: {
+      readonly directiveId: string
+      readonly changesetId: string
+      readonly groupId: string
+      readonly patientId: string
+      readonly directiveKind: ClinicalDirectiveKind
+      readonly authoredByActorId: string
+      readonly authoredByPractitionerRoleId: string
+      readonly structuredSummaryJson: string
+      readonly createdAt: string
+    },
+  ): void {
+    this.#database.driver.prepare(`
+      INSERT INTO clinical_directive_receipt (
+        workspace_id, epoch, directive_id, changeset_id, group_id, patient_id,
+        directive_kind, authored_by_actor_id, authored_by_practitioner_role_id,
+        structured_summary_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      scope.workspaceId,
+      scope.epoch,
+      input.directiveId,
+      input.changesetId,
+      input.groupId,
+      input.patientId,
+      input.directiveKind,
+      input.authoredByActorId,
+      input.authoredByPractitionerRoleId,
+      input.structuredSummaryJson,
+      input.createdAt,
+    )
+  }
+
+  listDirectiveReceiptsByChangeset(
+    scope: ClinicalProposalScope,
+    changesetId: string,
+  ): ClinicalDirectiveReceiptRow[] {
+    return this.#database.driver.prepare(`
+      SELECT ${DIRECTIVE_SELECT_COLUMNS}
+      FROM clinical_directive_receipt
+      WHERE workspace_id = ? AND epoch = ? AND changeset_id = ?
+      ORDER BY created_at ASC, directive_id ASC
+    `).all(scope.workspaceId, scope.epoch, changesetId) as unknown as ClinicalDirectiveReceiptRow[]
+  }
+
+  findDirectiveReceiptById(
+    scope: ClinicalProposalScope,
+    directiveId: string,
+  ): ClinicalDirectiveReceiptRow | undefined {
+    return this.#database.driver.prepare(`
+      SELECT ${DIRECTIVE_SELECT_COLUMNS}
+      FROM clinical_directive_receipt
+      WHERE workspace_id = ? AND epoch = ? AND directive_id = ?
+      LIMIT 1
+    `).get(scope.workspaceId, scope.epoch, directiveId) as ClinicalDirectiveReceiptRow | undefined
+  }
+
+  findDirectiveReceiptByGroup(
+    scope: ClinicalProposalScope,
+    changesetId: string,
+    groupId: string,
+  ): ClinicalDirectiveReceiptRow | undefined {
+    return this.#database.driver.prepare(`
+      SELECT ${DIRECTIVE_SELECT_COLUMNS}
+      FROM clinical_directive_receipt
+      WHERE workspace_id = ? AND epoch = ? AND changeset_id = ? AND group_id = ?
+      LIMIT 1
+    `).get(scope.workspaceId, scope.epoch, changesetId, groupId) as ClinicalDirectiveReceiptRow | undefined
+  }
+
+  acknowledgeDirectiveReceipt(
+    scope: ClinicalProposalScope,
+    input: {
+      readonly directiveId: string
+      readonly acknowledgedByActorId: string
+      readonly acknowledgedAt: string
+    },
+  ): boolean {
+    const result = this.#database.driver.prepare(`
+      UPDATE clinical_directive_receipt
+      SET copy_acknowledged_at = ?,
+          copy_acknowledged_by_actor_id = ?
+      WHERE workspace_id = ? AND epoch = ? AND directive_id = ?
+        AND copy_acknowledged_at IS NULL
+    `).run(
+      input.acknowledgedAt,
+      input.acknowledgedByActorId,
+      scope.workspaceId,
+      scope.epoch,
+      input.directiveId,
+    )
+    return result.changes === 1
+  }
+
+  findCommittedExternalMedicationGroupForOutpatientCase(
+    scope: ClinicalProposalScope,
+    caseId: string,
+  ): Pick<ClinicalChangesetGroupRow, 'changeset_id' | 'group_id' | 'group_kind' | 'execution_binding'> | undefined {
+    return this.#database.driver.prepare(`
+      SELECT g.changeset_id, g.group_id, g.group_kind, g.execution_binding
+      FROM clinical_changeset c
+      INNER JOIN clinical_changeset_group g
+        ON g.workspace_id = c.workspace_id
+        AND g.epoch = c.epoch
+        AND g.changeset_id = c.changeset_id
+      WHERE c.workspace_id = ? AND c.epoch = ?
+        AND c.subject_kind = 'outpatient' AND c.subject_id = ?
+        AND c.status != 'closed'
+        AND g.status = 'committed'
+        AND g.group_kind IN ('prescription-sheet', 'medication-conclusion')
+        AND g.execution_binding IN ('external-write-port', 'structured-directive')
+        AND (g.downstream_status IS NULL OR g.downstream_status NOT IN ('returned', 'cancelled'))
+      ORDER BY g.updated_at DESC, g.created_seq DESC
+      LIMIT 1
+    `).get(scope.workspaceId, scope.epoch, caseId) as
+      | Pick<ClinicalChangesetGroupRow, 'changeset_id' | 'group_id' | 'group_kind' | 'execution_binding'>
+      | undefined
   }
 
   discardDraftGroupsAndCloseChangeset(

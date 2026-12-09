@@ -822,7 +822,7 @@ const operationCliMetadataList = [
     },
     risk: 'read',
     roles: ['outpatient-doctor', 'inpatient-doctor'],
-    summary: '医生签批前预演所选待签批变更组：在单一写事务内按步次以嵌套保存点执行可预演内部命令、传导组间资源版本并无条件回滚；工作区串行且超 80ms 熔断降级至静态预检；门诊未签病历或主诊断而仅选检查／处方返回 409 CHANGESET_PREREQUISITE_UNSIGNED',
+    summary: '医生签批前预演所选待签批变更组：在单一写事务内按步次以嵌套保存点执行可预演内部命令、传导组间资源版本并无条件回滚；走外部写端口或结构化指令的组不进写事务预演，仅执行静态预检与前序门禁检查；工作区串行且超 80ms 熔断降级至静态预检；门诊未签病历或主诊断而仅选检查／处方返回 409 CHANGESET_PREREQUISITE_UNSIGNED',
     version: 1,
   },
   {
@@ -836,7 +836,7 @@ const operationCliMetadataList = [
     },
     risk: 'high-risk-write',
     roles: ['outpatient-doctor', 'inpatient-doctor'],
-    summary: '医生签批执行所选待签批变更组：校验修订号与预演载荷摘要（409 CHANGESET_PREVIEW_STALE），冻结执行快照与语义锁（执行期间并发写与转交返回 409 CHANGESET_EXECUTING），按步次逐组原子提交并在提交前校验栅栏（409 CHANGESET_FENCING_LOST），失败即停并保留已提交组',
+    summary: '医生签批执行所选待签批变更组：校验修订号与预演载荷摘要（409 CHANGESET_PREVIEW_STALE），冻结运行时执行绑定（internal-command / external-write-port / structured-directive）与语义锁（执行期间返回 409 CHANGESET_EXECUTING），按步次且同阶内部先于外部顺序执行；外部写端口以冻结原幂等键与租约版本栅栏提交并在结果不明时先查回执、仍不明则进对账冻结；结构化指令生成回执并即提交',
     version: 1,
   },
   {
@@ -850,7 +850,21 @@ const operationCliMetadataList = [
     },
     risk: 'high-risk-write',
     roles: ['outpatient-doctor', 'inpatient-doctor'],
-    summary: '医生按组状态并发校验恢复待签批变更异常组：支持内部失败组的原键重试（先查原回执补记、无回执且版本未漂移时原键重放）、就地回到草稿（改正后换键重签）、放弃失败组（签批过的组不可改删）以及同事接手（同事务将原失败组条件置为 skipped 并指向新建承接组，原医生事务已先提交时自动作废接手）',
+    summary: '医生按组状态并发校验恢复待签批变更异常组：内部失败组支持原键重试、就地回到草稿、放弃与同事接手；外部对账冻结组禁止重试、放弃或接手（409 CHANGESET_GROUP_RECONCILIATION_FROZEN），仅可经人工核实登记对账结论（confirmed-applied 或 confirmed-not-applied）离开冻结；外部失败组仅允许递增租约版本的原键重试或放弃',
+    version: 1,
+  },
+  {
+    cliPath: ['clinical-changeset', 'directive', 'acknowledge'],
+    id: 'clinical-changeset.directive.acknowledge',
+    identities: ['human'],
+    mode: 'command',
+    requirements: {
+      expectedVersions: false,
+      idempotency: 'required',
+    },
+    risk: 'high-risk-write',
+    roles: ['outpatient-doctor'],
+    summary: '门诊医生确认已将结构化临床指令回执录入医院系统（仅人类门诊医生，带幂等键与回执状态并发校验，记录确认时间与确认人后放行完诊结构化指令门禁）',
     version: 1,
   },
   {
@@ -3778,6 +3792,7 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
   'clinical-changeset.sign.preview': 'clinmesh-doctor',
   'clinical-changeset.sign': 'clinmesh-doctor',
   'clinical-changeset.recover': 'clinmesh-doctor',
+  'clinical-changeset.directive.acknowledge': 'clinmesh-doctor',
   'evidence.external-report.ingest': 'clinmesh-administrator',
   'evidence.external-report.list': 'clinmesh-administrator',
   'evidence.patient.clinical-fact-ledger.read': 'clinmesh-doctor',
@@ -4246,6 +4261,7 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   'clinical-changeset.sign.preview': 'clinical-proposal',
   'clinical-changeset.sign': 'clinical-proposal',
   'clinical-changeset.recover': 'clinical-proposal',
+  'clinical-changeset.directive.acknowledge': 'clinical-proposal',
   // fhir-interop
   'fhir.metadata.read': 'fhir-interop',
   'fhir.resource.read': 'fhir-interop',

@@ -1,4 +1,5 @@
 import {
+  acknowledgeClinicalDirectiveRequestSchema,
   adoptClinicalChangesetRequestSchema,
   dismissClinicalChangesetRequestSchema,
   editClinicalChangesetRequestSchema,
@@ -252,6 +253,22 @@ export function createClinicalProposalRouter(deps: ClinicalProposalRouterDeps): 
       }))
     } catch (error) {
       return clinicalProposalErrorResponse(c, error, '恢复待签批变更失败组输入无效')
+    }
+  })
+
+  router.post('/api/his/v1/clinical-changesets/directives/actions/acknowledge', async (c) => {
+    try {
+      deps.identity.assertTrustedMutation(c.req.raw.headers)
+      const actorContext = await actor(c)
+      const idempotencyKey = requestIdempotencyKey(c)
+      const { input } = acknowledgeClinicalDirectiveRequestSchema.parse(await c.req.json())
+      return c.json(deps.clinicalProposal.acknowledgeDirective({
+        context: actorContext,
+        body: input,
+        idempotencyKey,
+      }))
+    } catch (error) {
+      return clinicalProposalErrorResponse(c, error, '确认结构化指令录入输入无效')
     }
   })
 
