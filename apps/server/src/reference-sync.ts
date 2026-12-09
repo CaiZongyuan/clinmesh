@@ -10,6 +10,7 @@ import { z } from 'zod'
 import { runReferenceDatabaseCli } from './reference-database-cli.ts'
 import { readServerEnvironment } from './config.ts'
 import { runDrgReferenceSync, type DrgReferenceSyncOptions } from './drg-reference-sync.ts'
+import { isSourceUnreachable, ReferenceSourceUnreachable } from './infrastructure/reference-data/source-connectivity.ts'
 
 const maxCliOutputBytes = 2 * 1024 * 1024
 const sha256Schema = z.string().regex(/^[a-f0-9]{64}$/)
@@ -150,6 +151,8 @@ async function hashFile(path: string): Promise<{ sha256: string; sizeBytes: numb
  * line to `onProgress`; the CLI reports download and verification progress
  * on stderr while keeping stdout JSON-only.
  */
+class MaterializationCommandFailed extends Error {}
+
 function executeCli(input: {
   args: readonly string[]
   file: string
@@ -184,7 +187,7 @@ function executeCli(input: {
         return
       }
       const detail = output.trim().slice(0, 500)
-      reject(new Error(`cn-health CLI exited with ${signal ?? code}${detail === '' ? '' : `: ${detail}`}`))
+      reject(new MaterializationCommandFailed(`cn-health CLI exited with ${signal ?? code}${detail === '' ? '' : `: ${detail}`}`))
     }))
   })
 }
@@ -211,7 +214,26 @@ function assertReceipt(input: {
   }
 }
 
-export async function runReferenceSync(options: ReferenceSyncOptions) {
+export function runReferenceSync(options: ReferenceSyncOptions) {
+  return syncReference(options, (databasePath, repositoryRoot) => timedPhase({
+    label: 'DRG reference',
+    onProgress: options.onProgress,
+    run: () => runDrgReferenceSync({
+      ...options.drgReference, databasePath, repositoryRoot, checkOnly: options.checkOnly,
+      ...(options.onProgress === undefined ? {} : { onProgress: options.onProgress }),
+    }),
+  }))
+}
+
+export function runDevelopmentReferenceSync(options: ReferenceSyncOptions) {
+  return syncReference(options, async () => undefined, true)
+}
+
+async function syncReference<T>(
+  options: ReferenceSyncOptions,
+  prepareDrg: (databasePath: string, repositoryRoot: string) => Promise<T>,
+  allowOffline = false,
+) {
   const repositoryRoot = resolve(options.repositoryRoot ?? defaultRepositoryRoot)
   const lockPath = resolve(options.lockPath)
   const lock = referenceLockSchema.parse(JSON.parse(await readFile(lockPath, 'utf8')))
@@ -332,6 +354,15 @@ export async function runReferenceSync(options: ReferenceSyncOptions) {
       ? [{ datasetId: lock.datasets[index]!.datasetId, reason: outcome.reason }]
       : [])
     if (failures.length > 0) {
+      if (allowOffline && failures.every(failure => failure.reason instanceof MaterializationCommandFailed)) {
+        // The CLI may materialize a cached release while offline. Probe only after it fails.
+        try {
+          await fetch(lock.registry.url, { method: 'HEAD', signal: AbortSignal.timeout(5_000) })
+        } catch (error) {
+          if (!isSourceUnreachable(error)) throw error
+          throw new ReferenceSourceUnreachable('无法连接锁定参考目录', { cause: error })
+        }
+      }
       const first = failures[0]!
       throw new Error(`materialize 失败：${failures.map(failure => failure.datasetId).join(', ')}；`
         + `首个错误：${first.reason instanceof Error ? first.reason.message : String(first.reason)}`)
@@ -351,14 +382,7 @@ export async function runReferenceSync(options: ReferenceSyncOptions) {
     const databasePath = options.checkOnly
       ? join(staging, 'check-reference.sqlite')
       : resolve(options.databasePath)
-    const drg = await timedPhase({
-      label: 'DRG reference',
-      onProgress: options.onProgress,
-      run: () => runDrgReferenceSync({
-        ...options.drgReference, databasePath: resolve(options.databasePath), repositoryRoot, checkOnly: options.checkOnly,
-        ...(options.onProgress === undefined ? {} : { onProgress: options.onProgress }),
-      }),
-    })
+    const drg = await prepareDrg(resolve(options.databasePath), repositoryRoot)
     await mkdir(dirname(databasePath), { recursive: true })
     await timedPhase({
       label: 'migrate',

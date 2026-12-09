@@ -13,7 +13,7 @@ Status: implemented
 - 手册进版本库并由根 `AGENTS.md` 指向，每步写明产出、验证命令与人工确认点（定范围、确认证据与规则、PR 审查、内网启用审批）。
 - 新包以 `draft` 发布，管理员岗位的内置临床助手调用 `high-risk-write` 的 `admin.disease-packs.activate` 时弹出审批卡，人工批准后平台重跑考卷门禁才启用。
 - `packDir` 只接受随版本发布的包目录（运行时选项 `diseasePackDirRoot`，默认 `apps/server/disease-packs/`），其他路径返回 `400 PACK_DIR_NOT_ALLOWED`。
-- `pnpm disease-pack:check <pack-id>` 在开发环境校验加载与指纹、相对基线新增的包必须为 `draft`、知识引用须在锁定指南库中且文件指纹一致（医院部署只携带锁定发布包），再用临时库跑全部包考卷、公共陷阱与冻结基线。
+- `pnpm disease-pack:check <pack-id>` 通过 v2 加载器校验逐文件校验和并计算整包 `contentHash`。当前平台版本基线按包 ID 判断新增包，未登记的包须为 `draft`。知识引用须在锁定指南库中且文件指纹一致。通过静态检查后用临时库跑全部包考卷、公共陷阱与冻结基线。
 - 开发 Agent 产出的知识只到 `auto-verified`（试用版），不产出 `approved` 概念映射；触发条件直接列出数据中出现的全部编码。考卷病例在包内写病人与事实，不新增固化病例文件，加包保持平台代码零改动。
 
 ## Alternatives considered
@@ -25,4 +25,4 @@ Status: implemented
 
 ## Consequences
 
-加包的 PR 只改包文件夹，由 `disease-pack:check` 与 CI 证明考卷全过、已有包零回退。正式版知识与 `approved` 映射需要登记的临床审核人，属架构预留；指南库缺少所需来源时须先单独变更指南库。已有三个包保持 `active`，草稿约束只作用于相对基线新增的包。
+加包的 PR 只改包文件夹，由 `disease-pack:check` 与 CI 证明考卷全过、已有包零回退。正式版知识与 `approved` 映射需要登记的临床审核人，属架构预留。指南库缺少所需来源时须先单独变更指南库。使用平台版本基线后，解压的源码包也能运行制作检查。

@@ -48,6 +48,7 @@ export interface HospitalCatalogInjectedModuleOptions {
 
 export interface HospitalCatalogSelfAssembleModuleOptions {
   readonly referenceDataReader?: ReferenceDataReader
+  readonly offlineReferenceInventoryReader?: Pick<ReferenceDataReader, 'offlineInventories'>
   readonly activeReferenceReleaseId?: string
   readonly initialHospitalPack?: CompiledHospitalPack
   readonly initialHospitalPackDir?: string
@@ -124,6 +125,7 @@ export function createHospitalCatalogModule(options: HospitalCatalogModuleOption
           (actorContext, outcome, inventoryIds) => (
             commands.auditRead(actorContext, 'reference.offline-inventories.read', { inventoryIds }, outcome)
           ),
+          options.offlineReferenceInventoryReader,
         )
         const referenceProvider = new SqliteReferenceProvider({
           ...(options.referenceDataReader === undefined ? {} : { reader: options.referenceDataReader }),
@@ -267,7 +269,8 @@ export function createHospitalCatalogModule(options: HospitalCatalogModuleOption
             const { workspaceId, epoch } = current
             if (clockState.hasEpochState(workspaceId, epoch)) continue
             const virtualTime = (options.now ?? (() => new Date()))().toISOString()
-            const scenarioRunId = workspaces.getActiveScenarioRunId(workspaceId, epoch) ?? 'scenario-run-1'
+            const scenarioRunId = workspaces.getActiveScenarioRunId(workspaceId, epoch)
+            if (scenarioRunId === undefined) continue
             const baseline = hospitalPackService.createBaselineForWorkspace(
               workspaceId,
               syntheticNhsaMedicationProductSnapshot,

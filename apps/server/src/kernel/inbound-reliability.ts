@@ -98,6 +98,7 @@ export type InboundReliabilityErrorCode =
   | 'DEAD_LETTER_ALREADY_CLOSED'
   | 'DEAD_LETTER_NOT_FOUND'
   | 'DEAD_LETTER_RETRY_IN_PROGRESS'
+  | 'INBOUND_ACTIVE_SCENARIO_RUN_REQUIRED'
   | 'INBOUND_PORT_NOT_SUPPORTED'
   | 'INBOUND_PORT_UNAVAILABLE'
   | 'INBOUND_SYSTEM_ACTOR_RESOLVER_UNAVAILABLE'
@@ -1452,17 +1453,9 @@ export class InboundReliabilityService implements InboundReliabilityPort {
     if (explicitRunId !== undefined && explicitRunId.trim().length > 0) {
       return explicitRunId
     }
-    const row = this.#database.driver.prepare(`
-      SELECT scenario_run_id
-      FROM scenario_run
-      WHERE workspace_id = ? AND epoch = ?
-      ORDER BY CASE status WHEN 'active' THEN 0 ELSE 1 END, started_at DESC
-      LIMIT 1
-    `).get(workspaceId, epoch) as { scenario_run_id?: unknown } | undefined
-    if (typeof row?.scenario_run_id === 'string' && row.scenario_run_id.length > 0) {
-      return row.scenario_run_id
-    }
-    return 'scenario-run-1'
+    const activeRunId = this.#workspaces.getActiveScenarioRunId(workspaceId, epoch)
+    if (activeRunId !== undefined) return activeRunId
+    throw new InboundReliabilityError('INBOUND_ACTIVE_SCENARIO_RUN_REQUIRED', '当前工作区没有活动场景运行，无法处理入站消息', 409)
   }
 
   #resolveSystemActorOrThrow(input: InboundSystemActorResolverInput): ActorContext {

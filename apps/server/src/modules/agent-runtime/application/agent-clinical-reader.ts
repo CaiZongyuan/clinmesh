@@ -46,15 +46,18 @@ function formatVitalsLine(detail: ReadableDoctorCaseDetail): string {
  */
 export function createVisibleCaseReader(
   readDoctorCaseDetail: (actor: ActorContext, caseId: string) => ReadableDoctorCaseDetail,
+  getActiveScenarioRunId: (workspaceId: string, epoch: string) => string | undefined,
 ): VisibleCaseReader {
   const loadVisibleDetail = (scope: VisibleClinicalScope): ReadableDoctorCaseDetail | null => {
     if (scope.caseId === null) return null
     try {
+      const scenarioRunId = scope.scenarioRunId ?? getActiveScenarioRunId(scope.workspaceId, scope.epoch)
+      if (scenarioRunId === undefined) return null
       const actor: ActorContext = {
         actorId: scope.actorId ?? 'clinician-assistant-read',
         workspaceId: scope.workspaceId,
         epoch: scope.epoch,
-        scenarioRunId: scope.scenarioRunId ?? 'scenario-run-1',
+        scenarioRunId,
         roleCode: scope.roleCode,
         ...(scope.practitionerId ? { practitionerId: scope.practitionerId } : {}),
         ...(scope.practitionerRoleId ? { practitionerRoleId: scope.practitionerRoleId } : {}),

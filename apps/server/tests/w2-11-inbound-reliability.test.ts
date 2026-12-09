@@ -103,6 +103,43 @@ async function signIn(
   return setCookie!.split(';', 1)[0]!
 }
 
+it('resolves an implicit inbound run from the active workspace and rejects completed runs', async () => {
+  const dir = await makeTempDir('clinmesh-active-inbound-run-')
+  const now = () => new Date('2026-12-09T11:00:00.000Z')
+  const { runtimePromise } = createSliceRuntimeWithReferenceAdapters({ dir, now })
+  const runtime = await runtimePromise
+  closeFns.push(() => runtime.close())
+  const database = runtime.database.driver
+  database.prepare("UPDATE scenario_run SET status = 'completed' WHERE workspace_id = 'workspace-demo'").run()
+  database.prepare(`
+    INSERT INTO scenario_run (workspace_id, epoch, scenario_run_id, scenario_id, status, started_at)
+    VALUES ('workspace-demo', 'epoch-1', 'replacement-run', 'synthetic-run', 'active', '2026-12-09T10:00:00.000Z')
+  `).run()
+  const actorRuns: string[] = []
+  runtime.inboundReliability.registerMessageHandler('diagnostic-report-feed', context => {
+    actorRuns.push(context.systemActor.scenarioRunId)
+    return { outcome: 'accepted' }
+  })
+  const input = {
+    workspaceId: 'workspace-demo',
+    epoch: 'epoch-1',
+    portKey: 'diagnostic-report-feed' as const,
+    sourceSystem: 'source-active-run',
+    rawPayload: JSON.stringify({
+      sourceSystem: 'source-active-run', fillerReportNo: 'RPT-1', externalPatientId: 'EXT-P1',
+      category: 'laboratory', reportStatus: 'final', issuedAt: now().toISOString(), observations: [],
+    }),
+  }
+  expect(await runtime.inboundReliability.ingestRawMessage(input)).toMatchObject({ outcome: 'accepted' })
+  expect(actorRuns).toEqual(['replacement-run'])
+  database.prepare("UPDATE scenario_run SET status = 'completed' WHERE scenario_run_id = 'replacement-run'").run()
+  await expect(runtime.inboundReliability.ingestRawMessage(input)).rejects.toMatchObject({
+    code: 'INBOUND_ACTIVE_SCENARIO_RUN_REQUIRED',
+    status: 409,
+  })
+  expect(actorRuns).toEqual(['replacement-run'])
+})
+
 function createSliceRuntimeWithReferenceAdapters(options: {
   readonly dir: string
   readonly now: () => Date

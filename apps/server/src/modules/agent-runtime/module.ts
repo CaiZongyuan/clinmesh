@@ -399,8 +399,9 @@ export function createAgentRuntimeModule(
         virtualTime: actor => businessClock.now(actor),
       })
 
-      const visibleCaseReader = createVisibleCaseReader((actor, caseId) =>
-        attachableOutpatient.port.doctorCaseDetail(actor, caseId),
+      const visibleCaseReader = createVisibleCaseReader(
+        (actor, caseId) => attachableOutpatient.port.doctorCaseDetail(actor, caseId),
+        (workspaceId, epoch) => workspaces.getActiveScenarioRunId(workspaceId, epoch),
       )
 
       const scopeResolver = createAgentScopeResolverFromPorts({

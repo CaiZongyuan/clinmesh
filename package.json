@@ -8,6 +8,7 @@
     "node": ">=24.9.0"
   },
   "scripts": {
+    "dev": "pnpm dev:server",
     "dev:lan": "tsx scripts/dev/dev-lan.ts",
     "dev:web": "turbo run dev --filter=@clinmesh/web",
     "dev:server": "pnpm --filter @clinmesh/server dev",

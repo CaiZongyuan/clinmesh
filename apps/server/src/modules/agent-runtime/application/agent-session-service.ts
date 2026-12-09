@@ -128,6 +128,7 @@ import { ArtifactService } from './artifact-service.ts'
 import { ArtifactRepository } from '../infra/artifact-repository.ts'
 import {
   DeploymentPolicyError,
+  WorkspaceRepository,
   type ActorContext,
   type ClinMeshDatabase,
   type ClinMeshTelemetry,
@@ -1200,6 +1201,7 @@ export class AgentSessionService {
   readonly #usageRetryMeteringExtension: Extension
   readonly #assistantExtension: Extension
   readonly #baseAssistantExtensions: readonly Extension[]
+  readonly #workspaces: WorkspaceRepository
   readonly #baseAssistantTools: readonly ToolRegistration[]
   readonly #toolSearchTools: readonly ToolRegistration[]
   readonly #codemodeRuntimeLoader: CodemodeRuntimeLoader
@@ -1235,6 +1237,7 @@ export class AgentSessionService {
   #closed = false
 
   private constructor(
+    workspaces: WorkspaceRepository,
     scopeResolver: AgentScopeResolverPort | undefined,
     registry: ReturnType<typeof createRegistry>,
     harness: Harness,
@@ -1268,6 +1271,7 @@ export class AgentSessionService {
     visibleCaseReader: VisibleCaseReader | undefined,
     telemetry: ClinMeshTelemetry | undefined,
   ) {
+    this.#workspaces = workspaces
     this.#scopeResolver = scopeResolver
     this.#registry = registry
     this.#harness = harness
@@ -1882,6 +1886,7 @@ export class AgentSessionService {
     harness.resume()
 
       const service = new AgentSessionService(
+        new WorkspaceRepository(options.database),
         options.scopeResolver,
         registry,
         harness,
@@ -3983,6 +3988,9 @@ export class AgentSessionService {
       return draftPendingWake()
     }
 
+    const scenarioRunId = this.#workspaces.getActiveScenarioRunId(meta.workspaceId, meta.epoch)
+    if (scenarioRunId === undefined) return draftPendingWake()
+
     const isCompacting = (liveSnapshot?: { compactions?: readonly unknown[] } | null): boolean =>
       this.#compactingConversations.has(conversation.id) || (liveSnapshot?.compactions?.length ?? 0) > 0
 
@@ -4065,7 +4073,7 @@ export class AgentSessionService {
           epoch: meta.epoch,
           roleCode: meta.roleCode,
           organizationId: 'organization-clinmesh',
-          scenarioRunId: 'scenario-run-1',
+          scenarioRunId,
         }
         const approvedMemories = await this.#approvedMemoriesFor(actorScope)
         const resolvedWithUsage = this.#withUsageBinding(

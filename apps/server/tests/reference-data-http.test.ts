@@ -22,17 +22,22 @@ import {
 } from '@clinmesh/contracts/his'
 import { z } from 'zod'
 import { afterEach, describe, expect, it } from 'vitest'
+import { readServerStartupConfig } from '../src/config.ts'
+import { prepareDevelopmentDatabases } from '../src/development-database-prepare.ts'
+import { isServerDevelopmentMode } from '../src/kernel/deployment-policy.ts'
 import { runReferenceDatabaseCli } from '../src/reference-database-cli.ts'
+import { createClinMeshServerRuntime, type ClinMeshServerRuntime } from '../src/runtime.ts'
 import { openReferenceDatabase } from '../src/infrastructure/sqlite/reference-database.ts'
-import { syntheticNhsaMedicationProductSnapshot } from '../src/modules/hospital-catalog/index.ts'
 import {
+  REFERENCE_PROVIDER_PORT,
   syntheticNhcMedicalServiceSnapshot,
+  syntheticNhsaMedicationProductSnapshot,
   syntheticWstValueSetSnapshot,
 } from '../src/modules/hospital-catalog/index.ts'
 import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 
 describe('Reference Data HTTP contract', () => {
-  const runtimes: Array<Awaited<ReturnType<typeof createClinMeshRuntime>>> = []
+  const runtimes: Array<Pick<ClinMeshServerRuntime, 'close'>> = []
   const temporaryDirectories: string[] = []
 
   afterEach(async () => {
@@ -41,7 +46,7 @@ describe('Reference Data HTTP contract', () => {
   })
 
   async function signIn(
-    runtime: Awaited<ReturnType<typeof createClinMeshRuntime>>,
+    runtime: Pick<ClinMeshServerRuntime, 'app'>,
     password: string,
     email: string,
   ): Promise<string> {
@@ -675,6 +680,54 @@ describe('Reference Data HTTP contract', () => {
       'fe44f14ae5bf5c6587d6b09457524aaaeaa16ddcbbf60245cbadaadf272750e7',
       '36fc6be3ab504b8f48f1cacedaac2aaae42c648ee8cd2bb6cded99a130b05a13',
     ])
+  })
+
+  it.each(['development', 'production'])('handles an empty prepared reference database at Server startup in %s', async (nodeEnv) => {
+    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-empty-reference-http-'))
+    temporaryDirectories.push(directory)
+    const referenceDatabasePath = join(directory, 'reference.sqlite')
+    const databasePath = join(directory, 'operational.sqlite')
+    await prepareDevelopmentDatabases({ databasePath, referenceDatabasePath })
+
+    const password = 'Synthetic-empty-reference-http-password!'
+    const { config, environment } = readServerStartupConfig({
+      NODE_ENV: nodeEnv,
+      CLINMESH_AUTH_SECRET: 'test-auth-secret-with-at-least-32-characters',
+      CLINMESH_CURSOR_SECRET: 'test-cursor-secret-with-at-least-32-characters',
+      CLINMESH_DATABASE_PATH: databasePath,
+      CLINMESH_DEMO_PASSWORD: password,
+      CLINMESH_GUIDELINE_DATABASE_PATH: join(directory, 'guidelines.sqlite'),
+      CLINMESH_PUBLIC_ORIGIN: 'http://localhost',
+      CLINMESH_REFERENCE_DATABASE_PATH: referenceDatabasePath,
+      CLINMESH_REFERENCE_RELEASE_ID: 'synthetic-not-yet-installed-release',
+    }, directory)
+    const startup = createClinMeshServerRuntime({
+      ...config,
+      activeReferenceReleaseId: config.referenceReleaseId!,
+      isDevelopmentMode: isServerDevelopmentMode(environment.NODE_ENV),
+      migrationMode: 'verify',
+      referenceDatabaseVerifyMode: config.referenceVerifyMode,
+    }).then(runtime => {
+      runtimes.push(runtime)
+      return runtime
+    })
+    if (nodeEnv === 'production') {
+      await expect(startup).rejects.toMatchObject({ code: 'REFERENCE_RELEASE_NOT_FOUND' })
+      return
+    }
+    const runtime = await startup
+    const cookie = await signIn(runtime, password, 'doctor@demo.clinmesh.local')
+    const response = await runtime.app.request('/api/his/v1/reference-catalogs/medications?page=1&pageSize=10', {
+      headers: { cookie },
+    })
+    expect(response.status).toBe(200)
+    const catalog = referenceMedicationCatalogSearchSchema.parse(await response.json())
+    expect(catalog.releaseId).toBe('clinmesh-hospital-reference-fixture-2026-08-28')
+    expect(catalog.items).toHaveLength(3)
+    await expect(runtime.resolvePort(REFERENCE_PROVIDER_PORT).lookupMedication({})).resolves.toMatchObject({
+      releaseId: catalog.releaseId,
+      total: catalog.total,
+    })
   })
 
   it('derives all eight controlled routes at the Reference medication read boundary without changing reference_medication_product schema', async () => {

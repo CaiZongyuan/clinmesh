@@ -1,12 +1,13 @@
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { readServerConfig, readServerEnvironment } from './config.ts'
+import { readServerStartupConfig } from './config.ts'
+import { isServerDevelopmentMode } from './kernel/deployment-policy.ts'
 import { createClinMeshServerRuntime } from './runtime.ts'
 import { createSupervisedRestartController, startMetricsServer, startServer } from './server.ts'
 
 async function main(): Promise<void> {
   const moduleDirectory = dirname(fileURLToPath(import.meta.url))
-  const config = readServerConfig(readServerEnvironment(process.env))
+  const { config, environment, demoPasswordFile } = readServerStartupConfig(process.env)
   const defaultWebRoot = resolve(moduleDirectory, '../../web/dist')
   const webRoot = resolve(config.webRoot ?? defaultWebRoot)
   const databasePath = resolve(config.databasePath)
@@ -52,6 +53,7 @@ async function main(): Promise<void> {
     inboundReliability: {
       deadLetterRetentionDays: config.inboundDeadLetterRetentionDays,
     },
+    isDevelopmentMode: isServerDevelopmentMode(environment.NODE_ENV),
     ...(config.launch === undefined ? {} : { launch: config.launch }),
     pathologyAssetDirectory: resolve(config.pathologyAssetDirectory),
     pathologyCatalogDirectory: resolve(config.pathologyCatalogDirectory),
@@ -148,7 +150,9 @@ async function main(): Promise<void> {
   server.once('listening', () => {
     const address = server.address()
     const port = typeof address === 'object' && address !== null ? address.port : config.port
-    console.info(`ClinMesh listening on http://${config.hostname}:${port}`)
+    const host = config.hostname.includes(':') ? `[${config.hostname}]` : config.hostname
+    console.info(`ClinMesh listening on http://${host}:${port}`)
+    if (demoPasswordFile !== undefined) console.info(`开发演示口令读取位置：${demoPasswordFile}（CLINMESH_DEMO_PASSWORD）`)
   })
 
   metricsServer?.once('listening', () => {
