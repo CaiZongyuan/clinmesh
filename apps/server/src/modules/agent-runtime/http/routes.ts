@@ -182,14 +182,20 @@ export function createAgentRuntimeRouter(deps: AgentRuntimeRouterDeps): Hono {
   }
 
   async function resolveAgentActor(context: Context): Promise<AgentSessionActor> {
-    const session = await identity.resolveSessionContext(context.req.raw.headers)
+    const binding = identity.resolveDelegatedSessionBinding !== undefined
+      ? await identity.resolveDelegatedSessionBinding(context.req.raw.headers)
+      : { authSessionId: undefined, session: await identity.resolveSessionContext(context.req.raw.headers) }
+    const { session, authSessionId } = binding
+    const availableRoleCodes = session.availableRoles.map(role => role.code)
     const accessibleRoleCodes = resolveAccessibleDoctorSessionRoles(
       session.actor.roleCode,
-      session.availableRoles.map(role => role.code),
+      availableRoleCodes,
     )
     return {
       ...session.actor,
       accessibleRoleCodes,
+      availableRoleCodes,
+      ...(authSessionId === undefined ? {} : { delegatedSessionId: authSessionId }),
     }
   }
 

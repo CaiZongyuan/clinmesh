@@ -355,7 +355,7 @@ describe('W4-5 model usage feature quotas migration and STRICT table constraints
     // 真实升级至最新版本
     const upgradeResult = applyMigrations(legacyDb)
     expect(upgradeResult).toEqual({
-      applied: [TARGET_MIGRATION, '0150_clinical-changeset.sql', '0151_agent-action-proposal.sql'],
+      applied: [TARGET_MIGRATION, '0150_clinical-changeset.sql', '0151_agent-action-proposal.sql', '0152_clinician-assistant-actor.sql'],
       schemaVersion: expectedSchemaVersion(),
     })
     expect(legacyDb.diagnostics().foreignKeys).toBe(true)

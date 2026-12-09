@@ -90,8 +90,11 @@ function seedMinimalMigrationFixtures(db: ClinMeshDatabase): {
   `).run(ws, epoch, now, now)
   db.driver.prepare(`
     INSERT INTO workspace_actor (workspace_id, actor_id, kind, status, created_at)
-    VALUES (?, ?, 'human', 'active', ?)
-  `).run(ws, actorId, now)
+    VALUES
+      (?, ?, 'human', 'active', ?),
+      (?, 'actor-clinician-assistant', 'agent', 'active', ?)
+    ON CONFLICT (workspace_id, actor_id) DO NOTHING
+  `).run(ws, actorId, now, ws, now)
   db.driver.prepare(`
     INSERT INTO practitioner_role_binding (
       workspace_id, practitioner_role_id, practitioner_id, role_code,
@@ -326,7 +329,7 @@ describe('0150_clinical-changeset migration, CHECK constraints, unique indexes, 
 
     const upgradeApplied = applyMigrations(upgradeDb)
     expect(upgradeApplied).toEqual({
-      applied: [TARGET_MIGRATION, '0151_agent-action-proposal.sql'],
+      applied: [TARGET_MIGRATION, '0151_agent-action-proposal.sql', '0152_clinician-assistant-actor.sql'],
       schemaVersion: expectedSchemaVersion(),
     })
     expect(applyMigrations(upgradeDb)).toEqual({

@@ -255,6 +255,11 @@ function seedBaseWorkspaceForMigrationTest(db: ClinMeshDatabase): void {
     ) VALUES ('ws-0150', 'pr-admin-0150', 'prac-admin-0150', 'administrator', 'org-0150', 'loc-0150', 1)
   `).run()
   db.driver.prepare(`
+    INSERT INTO workspace_actor (workspace_id, actor_id, kind, status, created_at)
+    VALUES ('ws-0150', 'actor-clinician-assistant', 'agent', 'active', ?)
+    ON CONFLICT (workspace_id, actor_id) DO NOTHING
+  `).run(ts)
+  db.driver.prepare(`
     INSERT INTO agent_client (
       agent_client_id, workspace_id, actor_id, name, status, created_by_actor_id, created_at
     ) VALUES ('client-0150', 'ws-0150', 'actor-agent-0150', '合成运维代理', 'active', 'actor-admin-0150', ?)

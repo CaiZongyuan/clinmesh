@@ -57,6 +57,7 @@ import {
 } from './domain/accounts.ts'
 import {
   BACKGROUND_SYSTEM_PRINCIPAL,
+  BUILTIN_CLINICIAN_ASSISTANT_ACTOR_ID,
   DIAGNOSTIC_SYSTEM_PRINCIPALS,
   SYSTEM_BACKGROUND_ACTOR_ID,
   WORKSPACE_SYSTEM_PRINCIPALS,
@@ -82,6 +83,7 @@ export type RevokedAgentCapabilityGrant = z.infer<typeof revokedAgentCapabilityG
 
 export {
   BACKGROUND_SYSTEM_PRINCIPAL,
+  BUILTIN_CLINICIAN_ASSISTANT_ACTOR_ID,
   DEFAULT_DEMO_PASSWORD,
   DIAGNOSTIC_SYSTEM_PRINCIPALS,
   IdentityError,
@@ -244,6 +246,18 @@ export interface IdentityPort {
     headers: Headers,
     options?: ResolveSessionContextOptions,
   ): Promise<ResolvedSessionContext>
+  resolveDelegatedSessionBinding?(
+    headers: Headers,
+    options?: ResolveSessionContextOptions,
+  ): Promise<{ readonly authSessionId: string; readonly session: ResolvedSessionContext }>
+  verifyDelegatedSession?(input: {
+    readonly actorId: string
+    readonly delegatedSessionId: string
+    readonly delegatingActorId: string
+    readonly epoch: string
+    readonly practitionerRoleId: string
+    readonly workspaceId: string
+  }): boolean
   setBootedModules?(modules: readonly ContractModuleId[]): void
   listStaffAccounts(headers: Headers): Promise<StaffAccountListResponse>
   createStaffAccount(

@@ -22,7 +22,10 @@ import {
   BETTER_AUTH_CREDENTIAL_PROVIDER_ID,
   BETTER_AUTH_LOCAL_CREDENTIAL_ISSUER,
 } from './prehashed-demo-accounts.ts'
-import { WORKSPACE_SYSTEM_PRINCIPALS } from '../domain/system-principals.ts'
+import {
+  BUILTIN_CLINICIAN_ASSISTANT_ACTOR_ID,
+  WORKSPACE_SYSTEM_PRINCIPALS,
+} from '../domain/system-principals.ts'
 
 const agentClientRowSchema = z.object({
   actor_id: z.string().min(1),
@@ -287,12 +290,18 @@ export class IdentityRepository {
       const insertActor = this.#database.driver.prepare(`
         INSERT INTO workspace_actor (
           workspace_id, actor_id, kind, status, created_at
-        ) VALUES (?, ?, 'system', 'active', ?)
+        ) VALUES (?, ?, ?, 'active', ?)
         ON CONFLICT (workspace_id, actor_id) DO NOTHING
       `)
       for (const principal of WORKSPACE_SYSTEM_PRINCIPALS) {
-        insertActor.run(input.workspaceId, principal.actorId, input.createdAt)
+        insertActor.run(input.workspaceId, principal.actorId, 'system', input.createdAt)
       }
+      insertActor.run(
+        input.workspaceId,
+        BUILTIN_CLINICIAN_ASSISTANT_ACTOR_ID,
+        'agent',
+        input.createdAt,
+      )
     })
   }
 
@@ -1431,6 +1440,70 @@ export class IdentityRepository {
         AND role.active = 1
       ORDER BY role.practitioner_role_id ASC
     `).all(workspaceId, actorId))
+  }
+
+  /**
+   * 实时校验内置临床助手的委托会话是否有效：
+   * - 固定智能体主体 `actor-clinician-assistant` 处于 `active`；
+   * - 医生 Better Auth 会话仍存在且未过期（不查询 `auth_session_context`，医生在其他页面切岗不影响锁定会话）；
+   * - 委托医生账号及成员关系处于 `active`；
+   * - 锁定执业岗位仍归属该成员且处于 `active = 1`。
+   */
+  resolveActiveBuiltinDelegatedRole(input: {
+    readonly workspaceId: string
+    readonly actorId: string
+    readonly delegatingActorId: string
+    readonly delegatedSessionId: string
+    readonly practitionerRoleId: string
+    readonly nowMs: number
+  }): MembershipRoleRow | undefined {
+    if (input.actorId !== BUILTIN_CLINICIAN_ASSISTANT_ACTOR_ID) {
+      return undefined
+    }
+    return membershipRoleRowSchema.optional().parse(this.#database.driver.prepare(`
+      SELECT
+        membership.actor_id,
+        membership.membership_id,
+        membership.workspace_id,
+        role.practitioner_role_id,
+        role.practitioner_id,
+        role.role_code,
+        role.organization_id,
+        role.location_id
+      FROM workspace_actor AS assistant_actor
+      JOIN session AS auth_session
+        ON auth_session.id = ?
+       AND auth_session.expires_at > ?
+      JOIN workspace_membership AS membership
+        ON membership.workspace_id = assistant_actor.workspace_id
+       AND membership.user_id = auth_session.user_id
+       AND membership.actor_id = ?
+       AND membership.status = 'active'
+      JOIN workspace_actor AS human_actor
+        ON human_actor.workspace_id = membership.workspace_id
+       AND human_actor.actor_id = membership.actor_id
+       AND human_actor.kind = 'human'
+       AND human_actor.status = 'active'
+      JOIN membership_practitioner_role AS granted
+        ON granted.workspace_id = membership.workspace_id
+       AND granted.membership_id = membership.membership_id
+       AND granted.practitioner_role_id = ?
+      JOIN practitioner_role_binding AS role
+        ON role.workspace_id = granted.workspace_id
+       AND role.practitioner_role_id = granted.practitioner_role_id
+       AND role.active = 1
+      WHERE assistant_actor.workspace_id = ?
+        AND assistant_actor.actor_id = ?
+        AND assistant_actor.kind = 'agent'
+        AND assistant_actor.status = 'active'
+    `).get(
+      input.delegatedSessionId,
+      input.nowMs,
+      input.delegatingActorId,
+      input.practitionerRoleId,
+      input.workspaceId,
+      input.actorId,
+    ))
   }
 
   consumeLaunchTicketJti(input: {

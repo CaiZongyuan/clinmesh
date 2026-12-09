@@ -10,7 +10,9 @@ export {
 export {
   AGENT_ACTION_PROPOSAL_SUBJECT_LIFECYCLE_PORT,
   DELEGATED_SESSION_VERIFIER_PORT,
+  bindInProcessDelegatedSessionRequest,
   getActiveInProcessAutoProposalContext,
+  getInProcessDelegatedSessionRequest,
   getInProcessProposalDispatchContext,
   isVerifiedInProcessAutoProposalContext,
   runWithInProcessProposalDispatch,
@@ -19,6 +21,7 @@ export {
   type DelegatedSessionVerifierPort,
   type InProcessApprovedProposalDispatchContext,
   type InProcessAutoProposalDispatchContext,
+  type InProcessDelegatedSessionRequestContext,
   type InProcessProposalDispatchContext,
   type VerifiedDelegatedSession,
 } from './agent-action-proposal-context.ts'

@@ -283,6 +283,13 @@ async function executeBrowserUiBridgeRequest(request: AgentUiBridgeRequest): Pro
       })
       await waitVisualBeat(160)
       const staged = await bridge.stage(changes, { protectHumanEdits: true })
+      if (staged.applied.length === 0 && (staged.blockedBoundary?.length ?? 0) > 0) {
+        presence.finishUiAction(900)
+        return {
+          ok: false,
+          error: staged.blockedBoundary![0]!.message,
+        }
+      }
       if (typeof bridge.findTargetElement === 'function') {
         for (const applied of staged.applied) {
           const el = bridge.findTargetElement(applied.ref)
@@ -296,6 +303,9 @@ async function executeBrowserUiBridgeRequest(request: AgentUiBridgeRequest): Pro
           appliedCount: staged.applied.length,
           appliedRefs: staged.applied.map(a => a.ref),
           skippedHumanEdited: staged.skippedHumanEdited,
+          ...(staged.blockedBoundary && staged.blockedBoundary.length > 0
+            ? { blockedBoundary: staged.blockedBoundary }
+            : {}),
         }),
       }
     }

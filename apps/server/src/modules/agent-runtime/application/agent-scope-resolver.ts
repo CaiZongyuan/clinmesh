@@ -830,6 +830,19 @@ function assertSubResourceOwnership(
     return
   }
 
+  if (operationId === 'agent-action.propose') {
+    const proposedOpId = trimOrNull(input.operationId)
+    if (proposedOpId !== null) {
+      if (BOUND_SESSION_BLOCKED_CROSS_PATIENT_OPS.has(proposedOpId)) {
+        scopeConflict(`当前会话已绑定单一患者作用域，禁止通过 agent-action.propose 提出跨患者操作 ${proposedOpId}。`)
+      }
+      if (input.input !== null && input.input !== undefined && typeof input.input === 'object' && !Array.isArray(input.input)) {
+        assertSubResourceOwnership(ports, auth, bound, proposedOpId, input.input as Record<string, unknown>)
+      }
+    }
+    return
+  }
+
   if (operationId === 'command.receipt.get') {
     const targetOpId = trimOrNull(input.operationId)
     const idempotencyKey = trimOrNull(input.idempotencyKey)
@@ -1004,6 +1017,45 @@ function assertScopeWithPorts(
           ?? lookupInpatientAdmission(ports, ws, value)
           ?? lookupFhirResourceOwnership(ports, ws, 'Encounter', value)
         assertTargetMatchesBoundScope(bound, resolved, `${encField}=${value}`)
+      }
+    }
+
+    const subjectKind = trimOrNull(record.subjectKind)
+    const subjectId = trimOrNull(record.subjectId)
+    if (subjectKind !== null && subjectId !== null) {
+      if (subjectKind === 'outpatient-case' || subjectKind === 'outpatient') {
+        if (bound.caseId !== null) {
+          if (subjectId !== bound.caseId) {
+            scopeConflict(`当前会话已绑定患者作用域（caseId=${bound.caseId}），禁止跨患者访问 subjectId=${subjectId}。`)
+          }
+        } else {
+          if (ports === undefined || bound.patientId === null) {
+            scopeConflict(`当前会话仅绑定患者维度，无法验证 ${subjectKind}/${subjectId} 归属当前患者。`)
+          }
+          const resolved = resolveCaseOrAdmissionScope(ports, ws, subjectId)
+          assertTargetMatchesBoundScope(bound, resolved, `${subjectKind}/${subjectId}`)
+        }
+      } else if (subjectKind === 'inpatient-admission' || subjectKind === 'inpatient') {
+        const expectedAdm = bound.encounterId ?? bound.caseId
+        if (expectedAdm !== null) {
+          if (subjectId !== expectedAdm) {
+            scopeConflict(`当前会话已绑定患者作用域（admissionId=${expectedAdm}），禁止跨患者访问 subjectId=${subjectId}。`)
+          }
+        } else {
+          if (ports === undefined || bound.patientId === null) {
+            scopeConflict(`当前会话仅绑定患者维度，无法验证 ${subjectKind}/${subjectId} 归属当前患者。`)
+          }
+          const resolved = lookupInpatientAdmission(ports, ws, subjectId)
+            ?? lookupFhirResourceOwnership(ports, ws, 'Encounter', subjectId)
+          assertTargetMatchesBoundScope(bound, resolved, `${subjectKind}/${subjectId}`)
+        }
+      } else if (subjectKind === 'patient') {
+        if (bound.patientId === null) {
+          scopeConflict(`当前会话未解析到权威 patientId，拒绝访问 patient/${subjectId}。`)
+        }
+        if (subjectId !== bound.patientId) {
+          scopeConflict(`当前会话已绑定患者作用域（patientId=${bound.patientId}），禁止跨患者访问 patient/${subjectId}。`)
+        }
       }
     }
 

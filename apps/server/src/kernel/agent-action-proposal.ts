@@ -846,6 +846,19 @@ export class AgentActionProposalService implements AutoProposalVerifierPort, Age
           if (!this.#canActorReadProposalSubject(actor, row)) {
             continue
           }
+        } else if (actor.delegatedSessionId !== undefined && actor.delegatedSessionId !== null) {
+          // 内置助手共用固定主体，按锁定委托岗位及照护团队读取范围隔离提议列表
+          const targetOp = this.#operationsById.get(row.operation_id)
+          if (targetOp === undefined || !targetOp.roles.includes(actor.roleCode as RoleCode)) {
+            continue
+          }
+          if (row.patient_id === null && row.subject_kind === null && row.subject_id === null) {
+            if (row.delegating_actor_id !== actor.delegatingActorId) {
+              continue
+            }
+          } else if (!this.#canActorReadProposalSubject(actor, row)) {
+            continue
+          }
         }
         visible.push(this.#toProposalView(row))
       }

@@ -6,8 +6,11 @@ import {
   agentCapabilitiesManifestSchema,
   buildRoleAgentCapabilitiesManifest,
   classifyHisOperationPermission,
+  isBuiltinAssistantAllowedOperation,
+  isBuiltinAssistantFixedRuleOperation,
   isHardBlacklistedHisOperation,
   isHisOperationCallableFromCodeExecution,
+  listBuiltinAssistantDelegatedOperations,
   requiresClinicianConfirmation,
   toAgentHisToolName,
 } from '@clinmesh/contracts/agent-capabilities'
@@ -228,6 +231,9 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
       'admin.model-usage.feature-quotas.update',
       'agent-action.approve',
       'agent-action.reject',
+      'clinical-changeset.adopt',
+      'clinical-changeset.dismiss',
+      'clinical-changeset.edit',
     ] as const
     const humanOnlyBlacklistedReadIds = [
       'admin.model-usage.feature-quotas.read',
@@ -388,6 +394,58 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
       'admin.integration-assessment.confirm',
     ]) {
       expect(isHisOperationCallableFromCodeExecution(getHisOperation(excludedId)), excludedId).toBe(false)
+    }
+  })
+
+  it('enforces the built-in assistant fixed rule projection and excludes write-preview operations without changing catalog identities', () => {
+    const delegatedOps = listBuiltinAssistantDelegatedOperations()
+    const delegatedIds = new Set(delegatedOps.map(op => op.id))
+
+    // 必备新提出与读取工具全部落入内置助手委托工具投影
+    for (const requiredId of [
+      'clinical-changeset.read',
+      'clinical-changeset.propose',
+      'agent-action.propose',
+      'agent-action.list',
+      'care-team.list',
+      'doctor.case.get',
+      'encounter.completion.preview',
+      'inpatient.drg.simulate',
+    ]) {
+      const op = getHisOperation(requiredId)
+      expect(isBuiltinAssistantFixedRuleOperation(op), requiredId).toBe(true)
+      expect(isBuiltinAssistantAllowedOperation(op), requiredId).toBe(true)
+      expect(delegatedIds.has(requiredId), requiredId).toBe(true)
+    }
+
+    // 会写入预览记录的预检操作（mode: preview, risk: write）不得出现在内置助手投影中，但目录 identities 保持不变
+    const writePreviewOps = hisOperationCatalog.filter(op => op.mode === 'preview' && op.risk === 'write')
+    expect(writePreviewOps.length).toBeGreaterThan(0)
+    for (const op of writePreviewOps) {
+      expect(op.identities, op.id).toContain('agent')
+      expect(isBuiltinAssistantFixedRuleOperation(op), op.id).toBe(false)
+      expect(isBuiltinAssistantAllowedOperation(op), op.id).toBe(false)
+      expect(delegatedIds.has(op.id), op.id).toBe(false)
+    }
+
+    // 直接写命令／草稿／纯人类操作均不得出现在内置助手委托投影中
+    for (const blockedId of [
+      'encounter.clinical-document.sign.preview',
+      'encounter.clinical-document.sign.cancel',
+      'payment.preview',
+      'refund.preview',
+      'encounter.consultation.ask',
+      'encounter.diagnosis.confirm',
+      'clinical-changeset.edit',
+      'clinical-changeset.adopt',
+      'clinical-changeset.dismiss',
+      'agent-action.approve',
+      'agent-action.reject',
+      'agent-write-approval.read',
+    ]) {
+      const op = getHisOperation(blockedId)
+      expect(isBuiltinAssistantAllowedOperation(op), blockedId).toBe(false)
+      expect(delegatedIds.has(blockedId), blockedId).toBe(false)
     }
   })
 })
