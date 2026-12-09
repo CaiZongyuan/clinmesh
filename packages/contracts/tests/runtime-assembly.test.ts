@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { worldModeSchema as hisWorldModeSchema } from '../src/his.ts'
 import {
+  ASSEMBLY_PRESET_DEFINITIONS,
+  ASSEMBLY_PRESET_IDS,
   CAPABILITY_ACCESS_LEVELS,
   CAPABILITY_PORT_KEYS,
   CAPABILITY_PROVIDERS,
@@ -9,6 +11,7 @@ import {
   DEFAULT_UNCONNECTED_CAPABILITY_SOURCE_LABEL_ZH,
   DEPLOYMENT_POLICY_ERROR_CODE,
   DEPLOYMENT_POLICY_KEYS,
+  assemblyPresetIdSchema,
   capabilityAccessLevelSchema,
   capabilityBindingSchema,
   capabilityBindingsSchema,
@@ -21,6 +24,7 @@ import {
   createDefaultDeploymentPolicy,
   deploymentPolicyKeySchema,
   deploymentPolicySchema,
+  getAssemblyPresetDefinition,
   isDeploymentPolicyKeyAllowed,
   launchSignatureModeSchema,
   paymentGatePolicySchema,
@@ -202,5 +206,95 @@ describe('runtime-assembly contracts', () => {
       launchSignature: 'disabled',
       extra: true,
     }).success).toBe(false)
+  })
+
+  it('defines all 5 canonical assembly presets with aligned worldMode, capabilityScope, paymentGatePolicy, and default modules', () => {
+    expect([...ASSEMBLY_PRESET_IDS]).toEqual(['full-hospital', 'specialist-lite', 'p-01', 'p-02', 'p-03'])
+    expect(assemblyPresetIdSchema.options).toEqual([...ASSEMBLY_PRESET_IDS])
+
+    const fullHospital = getAssemblyPresetDefinition('full-hospital')
+    expect(fullHospital).toBe(ASSEMBLY_PRESET_DEFINITIONS['full-hospital'])
+    expect(fullHospital.worldMode).toBe('sandbox')
+    expect(fullHospital.capabilityScope).toBe('full-hospital')
+    expect(fullHospital.defaultPaymentGatePolicy).toBe('required')
+    expect(fullHospital.defaultEnabledModules).toEqual(expect.arrayContaining([
+      'identity',
+      'hospital-catalog',
+      'data-governance',
+      'clinical-evidence',
+      'cds',
+      'diagnostics',
+      'pharmacy',
+      'billing',
+      'outpatient',
+      'inpatient',
+      'case-simulation',
+      'agent-runtime',
+      'drg-cn',
+      'voice',
+      'fhir-interop',
+      'imaging-viewer',
+    ]))
+    expect(fullHospital.defaultEnabledModules).not.toContain('lakehouse')
+    expect(fullHospital.defaultEnabledModules).not.toContain('agent-mirage')
+
+    const specialistLite = getAssemblyPresetDefinition('specialist-lite')
+    expect(specialistLite.worldMode).toBe('sandbox')
+    expect(specialistLite.capabilityScope).toBe('specialist-lite')
+    expect(specialistLite.defaultPaymentGatePolicy).toBe('external')
+    expect(specialistLite.defaultEnabledModules).toEqual([
+      'identity',
+      'hospital-catalog',
+      'data-governance',
+      'clinical-evidence',
+      'cds',
+      'outpatient',
+      'agent-runtime',
+      'case-simulation',
+    ])
+
+    const p01 = getAssemblyPresetDefinition('p-01')
+    expect(p01.worldMode).toBe('live')
+    expect(p01.capabilityScope).toBe('specialist-lite')
+    expect(p01.defaultPaymentGatePolicy).toBe('external')
+    expect(p01.defaultEnabledModules).toEqual([
+      'identity',
+      'hospital-catalog',
+      'data-governance',
+      'clinical-evidence',
+      'cds',
+      'outpatient',
+      'agent-runtime',
+    ])
+
+    const p02 = getAssemblyPresetDefinition('p-02')
+    expect(p02.worldMode).toBe('live')
+    expect(p02.capabilityScope).toBe('specialist-lite')
+    expect(p02.defaultPaymentGatePolicy).toBe('external')
+    expect(p02.defaultEnabledModules).toEqual([
+      'identity',
+      'hospital-catalog',
+      'data-governance',
+      'clinical-evidence',
+      'cds',
+      'agent-runtime',
+    ])
+
+    const p03 = getAssemblyPresetDefinition('p-03')
+    expect(p03.worldMode).toBe('live')
+    expect(p03.capabilityScope).toBe('specialist-lite')
+    expect(p03.defaultPaymentGatePolicy).toBe('external')
+    expect(p03.optionalOutpatientSupported).toBe(true)
+    expect(p03.defaultEnabledModules).toEqual(p02.defaultEnabledModules)
+
+    // Invariant across all presets: live presets strictly require specialist-lite and never include sandbox-only modules.
+    for (const presetId of ASSEMBLY_PRESET_IDS) {
+      const def = getAssemblyPresetDefinition(presetId)
+      if (def.worldMode === 'live') {
+        expect(def.capabilityScope).toBe('specialist-lite')
+        expect(def.defaultEnabledModules).not.toContain('case-simulation')
+        expect(def.defaultEnabledModules).not.toContain('agent-mirage')
+      }
+    }
   })
 })

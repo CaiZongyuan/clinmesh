@@ -4,6 +4,7 @@ import {
   timingSafeEqual,
 } from 'node:crypto'
 import {
+  SIGNED_COMPOSITION_FHIR_STATUSES,
   fhirResourceSchema,
   type FhirResource,
 } from '@clinmesh/contracts/fhir'
@@ -1001,6 +1002,7 @@ export class FhirRepository {
     context: RepositoryContext,
     resourceType: string,
     parameters: URLSearchParams,
+    options?: { readonly excludeUnsignedCompositions?: boolean },
   ): { readonly bindings: Array<number | string>; readonly conditions: string[] } {
     const allowedControlParameters = new Set(['_count', '_cursor', '_total'])
     for (const parameter of parameters.keys()) {
@@ -1016,6 +1018,11 @@ export class FhirRepository {
       'resource.deleted = 0',
     ]
     const bindings: Array<number | string> = [context.workspaceId, context.epoch, resourceType]
+    if (options?.excludeUnsignedCompositions === true && resourceType === 'Composition') {
+      const placeholders = SIGNED_COMPOSITION_FHIR_STATUSES.map(() => '?').join(', ')
+      conditions.push(`json_extract(resource.content_json, '$.status') IN (${placeholders})`)
+      bindings.push(...SIGNED_COMPOSITION_FHIR_STATUSES)
+    }
 
     for (const [parameter, value] of parameters.entries()) {
       if (allowedControlParameters.has(parameter)) continue
@@ -1042,8 +1049,9 @@ export class FhirRepository {
     context: RepositoryContext,
     resourceType: string,
     parameters: URLSearchParams,
+    options?: { readonly excludeUnsignedCompositions?: boolean },
   ): FhirSearchPage {
-    const { conditions, bindings } = this.#buildSearchWhere(context, resourceType, parameters)
+    const { conditions, bindings } = this.#buildSearchWhere(context, resourceType, parameters, options)
 
     const countValue = parameters.get('_count') ?? '20'
     if (!/^\d+$/.test(countValue)) {
@@ -1063,7 +1071,11 @@ export class FhirRepository {
       .toSorted(([leftKey, leftValue], [rightKey, rightValue]) => (
         leftKey.localeCompare(rightKey) || leftValue.localeCompare(rightValue)
       ))
-    const queryHash = contentHash(JSON.stringify(normalizedQuery))
+    const excludeUnsignedCompositions = options?.excludeUnsignedCompositions === true && resourceType === 'Composition'
+    const queryHash = contentHash(JSON.stringify({
+      excludeUnsignedCompositions,
+      parameters: normalizedQuery,
+    }))
     const cursorValue = parameters.get('_cursor')
     const cursor = cursorValue === null
       ? undefined

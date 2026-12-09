@@ -307,4 +307,96 @@ describe('FHIR Resource Store', () => {
     expect(repository.history(workspaceA, 'Encounter', 'encounter-cross-workspace')).toEqual([])
     database.close()
   })
+
+  it('filters unsigned Compositions via parameterized SIGNED_COMPOSITION_FHIR_STATUSES and isolates cursor queryHash by excludeUnsignedCompositions', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-fhir-comp-cursor-'))
+    temporaryDirectories.push(directory)
+    const database = openClinMeshDatabase({
+      databasePath: join(directory, 'clinmesh.sqlite'),
+      busyTimeoutMs: 5_000,
+    })
+    applyMigrations(database)
+    const context = { epoch: 'epoch-comp', workspaceId: 'workspace-comp' }
+    new WorkspaceRepository(database).install({
+      ...context,
+      scenarioId: 'composition-filter',
+      scenarioRunId: 'run-comp',
+      workspaceName: '病历过滤测试工作区',
+    })
+    let ts = Date.parse('2026-12-09T01:00:00.000Z')
+    const repository = new FhirRepository(database, {
+      cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
+      now: () => new Date(ts += 1_000),
+    })
+    repository.create(context, { resourceType: 'Patient', id: 'pat-1', name: [{ text: '测试患者' }] })
+    repository.createImmutable(context, {
+      resourceType: 'Composition',
+      id: 'comp-final-1',
+      status: 'final',
+      type: { text: '门诊病历' },
+      subject: [{ reference: 'Patient/pat-1' }],
+      date: '2026-12-09T01:00:01Z',
+      title: '已签署1',
+    })
+    repository.createImmutable(context, {
+      resourceType: 'Composition',
+      id: 'comp-prelim-1',
+      status: 'preliminary',
+      type: { text: '门诊病历' },
+      subject: [{ reference: 'Patient/pat-1' }],
+      date: '2026-12-09T01:00:02Z',
+      title: '草稿1',
+    })
+    repository.createImmutable(context, {
+      resourceType: 'Composition',
+      id: 'comp-amended-1',
+      status: 'amended',
+      type: { text: '门诊病历' },
+      subject: [{ reference: 'Patient/pat-1' }],
+      date: '2026-12-09T01:00:03Z',
+      title: '已修订1',
+    })
+
+    const signedPage1 = repository.search(
+      context,
+      'Composition',
+      new URLSearchParams('_count=1&_total=accurate'),
+      { excludeUnsignedCompositions: true },
+    )
+    expect(signedPage1.total).toBe(2)
+    expect(signedPage1.resources.map(r => r.id)).toEqual(['comp-amended-1'])
+    expect(signedPage1.nextCursor).toBeDefined()
+
+    const signedPage2 = repository.search(
+      context,
+      'Composition',
+      new URLSearchParams(`_count=1&_total=accurate&_cursor=${signedPage1.nextCursor}`),
+      { excludeUnsignedCompositions: true },
+    )
+    expect(signedPage2.resources.map(r => r.id)).toEqual(['comp-final-1'])
+
+    // Replaying a signed-only cursor against unfiltered search (or vice versa) MUST fail queryHash check.
+    expect(() => repository.search(
+      context,
+      'Composition',
+      new URLSearchParams(`_count=1&_total=accurate&_cursor=${signedPage1.nextCursor}`),
+      { excludeUnsignedCompositions: false },
+    )).toThrow('Search cursor does not match the active context')
+
+    const unfilteredPage1 = repository.search(
+      context,
+      'Composition',
+      new URLSearchParams('_count=1&_total=accurate'),
+    )
+    expect(unfilteredPage1.total).toBe(3)
+    expect(unfilteredPage1.nextCursor).toBeDefined()
+    expect(() => repository.search(
+      context,
+      'Composition',
+      new URLSearchParams(`_count=1&_total=accurate&_cursor=${unfilteredPage1.nextCursor}`),
+      { excludeUnsignedCompositions: true },
+    )).toThrow('Search cursor does not match the active context')
+
+    database.close()
+  })
 })

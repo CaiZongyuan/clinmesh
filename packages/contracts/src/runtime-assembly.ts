@@ -1,22 +1,44 @@
 import { z } from 'zod'
-import { commandResponseSchema, roleCodeSchema, worldModeSchema, type RoleCode, type WorldMode } from './his.ts'
+import { commandResponseSchema, roleCodeSchema, type RoleCode } from './his.ts'
 import {
+  ASSEMBLY_PRESET_DEFINITIONS,
+  ASSEMBLY_PRESET_IDS,
   CONTRACT_MODULE_IDS,
-  contractModuleIdSchema,
   OPERATION_OWNER_MODULES,
+  assemblyPresetIdSchema,
+  capabilityScopeSchema,
+  contractModuleIdSchema,
+  getAssemblyPresetDefinition,
   operationOwnerModuleSchema,
+  paymentGatePolicySchema,
+  worldModeSchema,
+  type AssemblyPresetDefinition,
+  type AssemblyPresetId,
+  type CapabilityScope,
   type ContractModuleId,
   type OperationOwnerModule,
+  type PaymentGatePolicy,
+  type WorldMode,
 } from './module-ids.ts'
 
 export {
+  ASSEMBLY_PRESET_DEFINITIONS,
+  ASSEMBLY_PRESET_IDS,
   CONTRACT_MODULE_IDS,
-  contractModuleIdSchema,
   OPERATION_OWNER_MODULES,
+  assemblyPresetIdSchema,
+  capabilityScopeSchema,
+  contractModuleIdSchema,
+  getAssemblyPresetDefinition,
   operationOwnerModuleSchema,
+  paymentGatePolicySchema,
   worldModeSchema,
+  type AssemblyPresetDefinition,
+  type AssemblyPresetId,
+  type CapabilityScope,
   type ContractModuleId,
   type OperationOwnerModule,
+  type PaymentGatePolicy,
   type WorldMode,
 }
 
@@ -232,12 +254,6 @@ export const CAPABILITY_PORT_KEYS = [
 
 export const capabilityPortKeySchema = z.enum(CAPABILITY_PORT_KEYS)
 export type CapabilityPortKey = z.infer<typeof capabilityPortKeySchema>
-
-export const capabilityScopeSchema = z.enum(['full-hospital', 'specialist-lite'])
-export type CapabilityScope = z.infer<typeof capabilityScopeSchema>
-
-export const paymentGatePolicySchema = z.enum(['required', 'external', 'waived'])
-export type PaymentGatePolicy = z.infer<typeof paymentGatePolicySchema>
 
 export const CAPABILITY_PROVIDERS = ['internal', 'external-adapter', 'unconnected'] as const
 export const capabilityProviderSchema = z.enum(CAPABILITY_PROVIDERS)

@@ -48,10 +48,13 @@ import {
   FhirRepository,
   WorkspaceContextError,
   WorkspaceRepository,
+  readFromDatabaseFileReadOnly,
   type ActorContext,
   type ClinMeshDatabase,
   type CommandExecutor,
   type DeploymentPolicyGuard,
+  type ReadonlySqliteDriver,
+  type RepositoryContext,
 } from '../../../kernel/index.ts'
 import {
   DEFAULT_DEMO_PASSWORD,
@@ -87,6 +90,7 @@ import {
 } from '../infra/better-auth-adapter.ts'
 import {
   IdentityRepository,
+  hasActiveAdministratorOnDriver,
   type ActiveAgentTokenRow,
   type AgentClientRow,
   type AgentGrantBaseRow,
@@ -152,6 +156,30 @@ export function hasActiveWorkspaceAdministrator(
   workspaceId: string,
 ): boolean {
   return new IdentityRepository(database).hasActiveAdministrator(workspaceId)
+}
+
+/**
+ * 在既有只读驱动快照上校验指定真实工作区是否存在至少一名已激活人类管理员（供单次快照预检复用）。
+ */
+export function hasActiveWorkspaceAdministratorOnDriver(
+  driver: ReadonlySqliteDriver,
+  workspaceId: string,
+): boolean {
+  return hasActiveAdministratorOnDriver(driver, workspaceId)
+}
+
+/**
+ * 零写入只读启动前预检：不打开可写连接、不建 WAL/SHM 旁路文件，校验既有库文件内
+ * 指定真实工作区是否存在至少一名已激活人类管理员。
+ */
+export function hasActiveWorkspaceAdministratorInFileReadOnly(
+  databasePath: string,
+  workspaceId: string,
+): boolean {
+  return readFromDatabaseFileReadOnly(
+    databasePath,
+    driver => hasActiveWorkspaceAdministratorOnDriver(driver, workspaceId),
+  )
 }
 
 export function countIdentityUsers(database: ClinMeshDatabase): number {
@@ -735,15 +763,39 @@ export class IdentityService implements IdentityPort {
       operation: input.operation,
       resource: input.resource,
     })
+    const organizationId = this.#resolveSystemActorOrganizationId(
+      { workspaceId: input.workspaceId, epoch: input.epoch },
+      definition.organizationId,
+    )
     return {
       actorId: definition.actorId,
       actorKind: 'system',
       epoch: input.epoch,
-      organizationId: definition.organizationId,
+      ...(organizationId === undefined ? {} : { organizationId }),
       roleCode: definition.roleCode,
       scenarioRunId: input.scenarioRunId,
       workspaceId: input.workspaceId,
     }
+  }
+
+  #resolveSystemActorOrganizationId(
+    context: RepositoryContext,
+    fallbackOrganizationId: string,
+  ): string | undefined {
+    if (this.#fhir.exists(context, 'Organization', fallbackOrganizationId)) {
+      return fallbackOrganizationId
+    }
+    const organizations = this.#fhir.listActiveByType(context, 'Organization')
+    const rootOrg = organizations.find(resource => (
+      resource.active !== false && resource.partOf === undefined
+    )) ?? organizations.find(resource => resource.active !== false)
+    if (rootOrg !== undefined) {
+      return rootOrg.id
+    }
+    const worldMode = this.#currentWorldOverride
+      ?? this.#workspaces.getWorkspaceState(context.workspaceId)?.worldMode
+      ?? 'sandbox'
+    return worldMode === 'sandbox' ? fallbackOrganizationId : undefined
   }
 
   provisionWorkspaceSystemActors(input: ProvisionDiagnosticSystemActorsInput): void {

@@ -13,6 +13,8 @@ export {
   IdentityService,
   countIdentityUsers,
   hasActiveWorkspaceAdministrator,
+  hasActiveWorkspaceAdministratorInFileReadOnly,
+  hasActiveWorkspaceAdministratorOnDriver,
   provisionInitialAdministratorAccount,
   provisionWorkspaceDiagnosticSystemActors,
   provisionWorkspaceSystemActors,

@@ -36,7 +36,10 @@ export {
 export {
   WorkspaceContextError,
   WorkspaceRepository,
+  readFromDatabaseFileReadOnly,
   type InstallWorkspaceInput,
+  type ReadonlySqliteDriver,
+  type ReadonlySqliteStatement,
 } from '../infrastructure/sqlite/workspace-repository.ts'
 export {
   OutboxRepository,

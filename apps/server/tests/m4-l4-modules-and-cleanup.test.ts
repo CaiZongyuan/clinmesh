@@ -30,6 +30,7 @@ import {
 import {
   FHIR_INTEROP_PORT,
   createCapabilityStatement,
+  createFhirExposurePolicy,
   createFhirInteropModule,
   type FhirInteropPort,
 } from '../src/modules/fhir-interop/index.ts'
@@ -154,9 +155,15 @@ function createStubVoicePort(): VoicePort {
 }
 
 function createStubFhirInteropPort(): FhirInteropPort {
+  const policy = createFhirExposurePolicy({
+    capabilityScope: 'full-hospital',
+    bootedModules: ['fhir-interop'],
+  })
   return {
     repository: {} as FhirRepository,
     capabilityStatement: () => createCapabilityStatement({ includeResources: false }),
+    exposedResourceTypes: policy.exposedResourceTypes,
+    getExposurePolicy: () => policy,
     resolveContext: async () => ({ workspaceId: 'workspace-demo', epoch: 'epoch-1' }),
   }
 }

@@ -1,10 +1,25 @@
 import {
+  ASSEMBLY_PRESET_DEFINITIONS,
+  ASSEMBLY_PRESET_IDS,
+  assemblyPresetIdSchema,
+  getAssemblyPresetDefinition,
   worldModeSchema,
+  type AssemblyPresetDefinition,
+  type AssemblyPresetId,
   type CapabilityScope,
   type DeploymentPolicyKey,
   type WorldMode,
 } from '@clinmesh/contracts/runtime-assembly'
 import { z } from 'zod'
+
+export {
+  ASSEMBLY_PRESET_DEFINITIONS,
+  ASSEMBLY_PRESET_IDS,
+  assemblyPresetIdSchema,
+  getAssemblyPresetDefinition,
+  type AssemblyPresetDefinition,
+  type AssemblyPresetId,
+}
 
 export type ModuleLayer = 1 | 2 | 3 | 4
 export type ModuleTier = 'core' | 'domain' | 'optional'
@@ -234,38 +249,6 @@ export const DEFAULT_ENABLED_MODULE_IDS: readonly ClinMeshModuleId[] = CLINMESH_
   ))
   .map(entry => entry.id)
 
-export type AssemblyPresetId = 'full-hospital' | 'specialist-lite' | 'p-01' | 'p-02' | 'p-03'
-
-const SPECIALIST_LITE_SANDBOX_BASE_MODULES: readonly ClinMeshModuleId[] = [
-  'identity',
-  'hospital-catalog',
-  'data-governance',
-  'clinical-evidence',
-  'cds',
-  'outpatient',
-  'agent-runtime',
-  'case-simulation',
-] as const
-
-const LIVE_PILOT_P01_MODULES: readonly ClinMeshModuleId[] = [
-  'identity',
-  'hospital-catalog',
-  'data-governance',
-  'clinical-evidence',
-  'cds',
-  'outpatient',
-  'agent-runtime',
-] as const
-
-const LIVE_PILOT_P02_MODULES: readonly ClinMeshModuleId[] = [
-  'identity',
-  'hospital-catalog',
-  'data-governance',
-  'clinical-evidence',
-  'cds',
-  'agent-runtime',
-] as const
-
 export function getPresetDefaultEnabledModuleIds(options: {
   readonly preset?: AssemblyPresetId | undefined
   readonly worldMode?: ModuleWorld | undefined
@@ -276,18 +259,18 @@ export function getPresetDefaultEnabledModuleIds(options: {
     return [...DEFAULT_ENABLED_MODULE_IDS]
   }
   if (options.preset === 'specialist-lite') {
-    return [...SPECIALIST_LITE_SANDBOX_BASE_MODULES]
+    return [...ASSEMBLY_PRESET_DEFINITIONS['specialist-lite'].defaultEnabledModules]
   }
   if (options.preset === 'p-01') {
-    return [...LIVE_PILOT_P01_MODULES]
+    return [...ASSEMBLY_PRESET_DEFINITIONS['p-01'].defaultEnabledModules]
   }
   if (options.preset === 'p-02') {
-    return [...LIVE_PILOT_P02_MODULES]
+    return [...ASSEMBLY_PRESET_DEFINITIONS['p-02'].defaultEnabledModules]
   }
   if (options.preset === 'p-03') {
     return options.includeOutpatient === true
-      ? [...LIVE_PILOT_P01_MODULES]
-      : [...LIVE_PILOT_P02_MODULES]
+      ? [...ASSEMBLY_PRESET_DEFINITIONS['p-01'].defaultEnabledModules]
+      : [...ASSEMBLY_PRESET_DEFINITIONS['p-03'].defaultEnabledModules]
   }
 
   const worldMode = options.worldMode ?? 'sandbox'
@@ -296,9 +279,9 @@ export function getPresetDefaultEnabledModuleIds(options: {
     return [...DEFAULT_ENABLED_MODULE_IDS]
   }
   if (worldMode === 'sandbox' && capabilityScope === 'specialist-lite') {
-    return [...SPECIALIST_LITE_SANDBOX_BASE_MODULES]
+    return [...ASSEMBLY_PRESET_DEFINITIONS['specialist-lite'].defaultEnabledModules]
   }
-  return [...LIVE_PILOT_P01_MODULES]
+  return [...ASSEMBLY_PRESET_DEFINITIONS['p-01'].defaultEnabledModules]
 }
 
 function buildModuleRecord<TValue>(

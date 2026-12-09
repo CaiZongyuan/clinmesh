@@ -45,6 +45,7 @@ import { DIAGNOSTIC_SIMULATION_RESOLVER_PORT } from '../src/modules/diagnostics/
 import { OUTPATIENT_PORT, PATIENT_PERSONA_RESPONDER_PORT } from '../src/modules/outpatient/index.ts'
 import {
   createClinMeshRuntime,
+  createClinMeshServerRuntime,
   type ClinMeshSliceRuntime,
 } from '../src/runtime.ts'
 import { FAST_TEST_PASSWORD_HASHER } from './fixtures/test-runtime.ts'
@@ -1184,7 +1185,7 @@ describe('W2-2: full 17-module self-assembly, slice runtime overload, Outbox mis
     expect(noDrgAudits.some(row => row.operation === 'outbox.missing-consumer.acknowledged-ignored')).toBe(true)
   }, 45_000)
 
-  it('keeps slice boots from poisoning disk runtime-assembly.json, boots full-runtime overload cleanly even over a persisted specialist-lite profile omitting cds, and aligns Outbox lease with the 2x recommendation deadline', async () => {
+  it('keeps slice boots from poisoning disk runtime-assembly.json, rejects legacy full-runtime over persisted specialist-lite with zero writes while server runtime boots it cleanly, and aligns Outbox lease with the 2x recommendation deadline', async () => {
     // 1. Codex P1 Part A: file-backed slice boot does NOT persist runtime-assembly.json to disk,
     //    and subsequent default full-runtime boot on the same DB/data dir succeeds cleanly.
     const sharedDir = await mkdtemp(join(tmpdir(), 'clinmesh-w2-2-slice-then-full-'))
@@ -1221,31 +1222,50 @@ describe('W2-2: full 17-module self-assembly, slice runtime overload, Outbox mis
       await fullAfterSlice.close()
     }
 
-    // 2. Codex P1 Part B: even when a persisted specialist-lite profile omitting cds ALREADY
-    //    exists on disk, the default full-runtime overload still boots cleanly without crashing on CDS_PORT.
+    // 2. When a persisted specialist-lite profile omitting cds ALREADY exists on disk:
+    //    - legacy createClinMeshRuntime fails closed BEFORE ModuleHost.boot() with zero modification to runtime-assembly.json
+    //    - createClinMeshServerRuntime boots the persisted specialist-lite slice cleanly without crashing on CDS_PORT or inflating disabled domain modules
     const persistedSliceProfile = createDefaultRuntimeAssemblyProfile({
       worldMode: 'sandbox',
       capabilityScope: 'specialist-lite',
       enabledModules: ['identity', 'hospital-catalog', 'data-governance', 'clinical-evidence', 'outpatient'],
       now: () => fixedNow,
     })
-    await writeFile(assemblyPath, `${JSON.stringify(persistedSliceProfile, null, 2)}\n`, 'utf8')
+    const serializedPersistedSlice = `${JSON.stringify(persistedSliceProfile, null, 2)}\n`
+    await writeFile(assemblyPath, serializedPersistedSlice, 'utf8')
 
-    const fullOverPersistedSlice = await createClinMeshRuntime({
+    await expect(createClinMeshRuntime({
+      ...baseSliceOptions(sharedDbPath),
+      dataGovernance: { runtimeDataDir: sharedDir, runtimeAssemblyPath: assemblyPath, syncOnBoot: false },
+      now: () => fixedNow,
+    })).rejects.toThrow(/SLICE_OR_SERVER_RUNTIME_REQUIRED/)
+    expect(readFileSync(assemblyPath, 'utf8')).toBe(serializedPersistedSlice)
+
+    const serverOverPersistedSlice = await createClinMeshServerRuntime({
       ...baseSliceOptions(sharedDbPath),
       dataGovernance: { runtimeDataDir: sharedDir, runtimeAssemblyPath: assemblyPath, syncOnBoot: false },
       now: () => fixedNow,
     })
-    cleanups.push(() => fullOverPersistedSlice.close())
+    cleanups.push(() => serverOverPersistedSlice.close())
 
-    expect(fullOverPersistedSlice.moduleHost.bootedModules).toContain('cds')
-    expect(fullOverPersistedSlice.moduleHost.bootedModules).toContain('billing')
-    expect(fullOverPersistedSlice.moduleHost.bootedModules).toContain('diagnostics')
-    expect(fullOverPersistedSlice.moduleHost.bootedModules).toContain('pharmacy')
-    expect(fullOverPersistedSlice.moduleHost.bootedModules).toContain('inpatient')
-    expect(fullOverPersistedSlice.moduleHost.bootedModules).toContain('case-simulation')
-    expect(fullOverPersistedSlice.moduleHost.bootedModules).toContain('agent-runtime')
-    expect(fullOverPersistedSlice.cds).toBeDefined()
+    expect([...serverOverPersistedSlice.bootedModules].toSorted()).toEqual([
+      'clinical-evidence',
+      'data-governance',
+      'hospital-catalog',
+      'identity',
+      'outpatient',
+    ])
+    expect(serverOverPersistedSlice.bootedModules).not.toContain('cds')
+    expect(serverOverPersistedSlice.bootedModules).not.toContain('billing')
+    expect(serverOverPersistedSlice.bootedModules).not.toContain('case-simulation')
+    const diskAfterServerBoot = JSON.parse(readFileSync(assemblyPath, 'utf8')) as { enabledModules: string[] }
+    expect([...diskAfterServerBoot.enabledModules].toSorted()).toEqual([
+      'clinical-evidence',
+      'data-governance',
+      'hospital-catalog',
+      'identity',
+      'outpatient',
+    ])
 
     // 3. Codex P2: recommendation deadline & Outbox lease share a single source of truth (120s deadline -> 125s lease by default).
     expect(DEFAULT_AI_TIMEOUT_MS).toBe(60_000)
@@ -1256,7 +1276,7 @@ describe('W2-2: full 17-module self-assembly, slice runtime overload, Outbox mis
     expect(computeOutboxLeaseDurationMs(40_000)).toBe(85_000)
 
     const leaseDedupKey = `evt-lease-check-${randomUUID()}`
-    fullOverPersistedSlice.commands.execute({
+    serverOverPersistedSlice.commands.execute({
       context: {
         actorId: 'actor-admin',
         epoch: 'epoch-1',
@@ -1277,11 +1297,11 @@ describe('W2-2: full 17-module self-assembly, slice runtime overload, Outbox mis
       })
       return { data: { ok: true }, effects: [] }
     })
-    const leaseClaim = fullOverPersistedSlice.dispatcher.claimNext({
+    const leaseClaim = serverOverPersistedSlice.dispatcher.claimNext({
       kinds: ['test.lease.duration-check'],
     })
     expect(leaseClaim).toBeDefined()
-    const leaseRow = fullOverPersistedSlice.database.driver.prepare(`
+    const leaseRow = serverOverPersistedSlice.database.driver.prepare(`
       SELECT leased_until FROM outbox_event WHERE event_id = ?
     `).get(leaseClaim!.eventId) as { leased_until: string | null } | undefined
     expect(leaseRow?.leased_until).toBeTruthy()

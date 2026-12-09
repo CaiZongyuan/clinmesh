@@ -35,6 +35,8 @@ import {
   type InTransactionHookToken,
 } from './in-transaction-hooks.ts'
 import {
+  ASSEMBLY_PRESET_DEFINITIONS,
+  ASSEMBLY_PRESET_IDS,
   CLINMESH_MODULE_CATALOG,
   CLINMESH_MODULE_CATALOG_BY_ID,
   CLINMESH_MODULE_IDS,
@@ -44,11 +46,14 @@ import {
   NON_OPTIONAL_MODULE_IDS,
   OPTIONAL_PLUGIN_MODULE_IDS,
   SPECIALIST_LITE_DEFAULT_OPTIONAL_MODULE_IDS,
+  assemblyPresetIdSchema,
   clinMeshModuleIdSchema,
+  getAssemblyPresetDefinition,
   getClinMeshModuleCatalogEntry,
   getPresetDefaultEnabledModuleIds,
   isClinMeshModuleId,
   isOptionalPluginModuleId,
+  type AssemblyPresetDefinition,
   type AssemblyPresetId,
   type ClinMeshModuleCatalogEntry,
   type ClinMeshModuleCatalogItem,
@@ -84,6 +89,8 @@ import {
 } from './unit-of-work.ts'
 
 export {
+  ASSEMBLY_PRESET_DEFINITIONS,
+  ASSEMBLY_PRESET_IDS,
   CLINMESH_MODULE_CATALOG,
   CLINMESH_MODULE_CATALOG_BY_ID,
   CLINMESH_MODULE_IDS,
@@ -93,11 +100,14 @@ export {
   NON_OPTIONAL_MODULE_IDS,
   OPTIONAL_PLUGIN_MODULE_IDS,
   SPECIALIST_LITE_DEFAULT_OPTIONAL_MODULE_IDS,
+  assemblyPresetIdSchema,
   clinMeshModuleIdSchema,
+  getAssemblyPresetDefinition,
   getClinMeshModuleCatalogEntry,
   getPresetDefaultEnabledModuleIds,
   isClinMeshModuleId,
   isOptionalPluginModuleId,
+  type AssemblyPresetDefinition,
   type AssemblyPresetId,
   type ClinMeshModuleCatalogEntry,
   type ClinMeshModuleCatalogItem,
@@ -144,6 +154,7 @@ export interface ModuleRegistrationContext {
   readonly moduleId: ClinMeshModuleId
   readonly worldMode: ModuleWorld
   readonly capabilityScope?: CapabilityScope
+  readonly preset?: AssemblyPresetId
   readonly paymentGatePolicy?: PaymentGatePolicy
   readonly capabilityBindings?: CapabilityBindings
   readonly kernel: ModuleKernelServices
@@ -165,6 +176,7 @@ export interface ModuleLinkContext {
   readonly moduleId: ClinMeshModuleId
   readonly worldMode: ModuleWorld
   readonly capabilityScope?: CapabilityScope
+  readonly preset?: AssemblyPresetId
   readonly paymentGatePolicy?: PaymentGatePolicy
   readonly capabilityBindings?: CapabilityBindings
   readonly bootedModules: readonly ClinMeshModuleId[]
@@ -1724,6 +1736,7 @@ export class ModuleHost {
           moduleId: definition.id,
           worldMode,
           capabilityScope: baseProfile.capabilityScope,
+          ...(baseProfile.preset === undefined ? {} : { preset: baseProfile.preset }),
           paymentGatePolicy: baseProfile.paymentGatePolicy,
           capabilityBindings: frozenCapabilityBindings,
           kernel,
@@ -1831,6 +1844,7 @@ export class ModuleHost {
           moduleId: definition.id,
           worldMode,
           capabilityScope: baseProfile.capabilityScope,
+          ...(baseProfile.preset === undefined ? {} : { preset: baseProfile.preset }),
           paymentGatePolicy: baseProfile.paymentGatePolicy,
           capabilityBindings: frozenCapabilityBindings,
           bootedModules: sortedIds,
@@ -2138,6 +2152,7 @@ export class ModuleHost {
         schemaVersion: 2,
         worldMode,
         capabilityScope: baseProfile.capabilityScope,
+        ...(baseProfile.preset === undefined ? {} : { preset: baseProfile.preset }),
         enabledModules: bootedIds,
         paymentGatePolicy: baseProfile.paymentGatePolicy,
         capabilityBindings: baseProfile.capabilityBindings,
@@ -2171,6 +2186,7 @@ export class ModuleHost {
         schemaVersion: 2,
         worldMode,
         capabilityScope: baseProfile.capabilityScope,
+        ...(baseProfile.preset === undefined ? {} : { preset: baseProfile.preset }),
         enabledModules: fallbackBootedIds,
         paymentGatePolicy: baseProfile.paymentGatePolicy,
         capabilityBindings: baseProfile.capabilityBindings,

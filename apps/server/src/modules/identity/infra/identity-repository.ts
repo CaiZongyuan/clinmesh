@@ -9,7 +9,7 @@ import {
   type HisOperationWorld,
 } from '@clinmesh/contracts/his-operations'
 import { z } from 'zod'
-import type { ActorContext, ClinMeshDatabase } from '../../../kernel/index.ts'
+import type { ActorContext, ClinMeshDatabase, ReadonlySqliteDriver } from '../../../kernel/index.ts'
 import {
   STAFF_ACTIVATION_IDENTIFIER_PREFIX,
   getOperationCatalogIndex,
@@ -217,6 +217,52 @@ export type ActiveUserMembershipRow = z.infer<typeof activeUserMembershipRowSche
  * Cross-owner tables (`workspace`, `scenario_run`, `fhir_resource`) are never
  * queried directly here; callers resolve them via kernel repositories.
  */
+const MISSING_IDENTITY_TABLE_PATTERN = /no such table:/i
+
+/**
+ * 复用身份域权威查询逻辑，校验给定工作区是否至少存在一名已激活且已配置口令的人类管理员。
+ * 兼容只读预检驱动（库尚未迁移建表时返回 `false`）。
+ */
+export function hasActiveAdministratorOnDriver(
+  driver: ReadonlySqliteDriver,
+  workspaceId: string,
+): boolean {
+  try {
+    return driver.prepare(`
+      SELECT 1
+      FROM workspace_membership AS membership
+      JOIN workspace_actor AS actor
+        ON actor.workspace_id = membership.workspace_id
+       AND actor.actor_id = membership.actor_id
+       AND actor.kind = 'human'
+       AND actor.status = 'active'
+      JOIN user AS u
+        ON u.id = membership.user_id
+      JOIN account AS acct
+        ON acct.user_id = u.id
+       AND acct.provider_id = ?
+       AND acct.password IS NOT NULL
+       AND LENGTH(acct.password) > 0
+      JOIN membership_practitioner_role AS granted
+        ON granted.workspace_id = membership.workspace_id
+       AND granted.membership_id = membership.membership_id
+      JOIN practitioner_role_binding AS role
+        ON role.workspace_id = granted.workspace_id
+       AND role.practitioner_role_id = granted.practitioner_role_id
+       AND role.role_code = 'administrator'
+       AND role.active = 1
+      WHERE membership.workspace_id = ?
+        AND membership.status = 'active'
+      LIMIT 1
+    `).get(BETTER_AUTH_CREDENTIAL_PROVIDER_ID, workspaceId) !== undefined
+  } catch (error) {
+    if (error instanceof Error && MISSING_IDENTITY_TABLE_PATTERN.test(error.message)) {
+      return false
+    }
+    throw error
+  }
+}
+
 export class IdentityRepository {
   readonly #database: ClinMeshDatabase
 
@@ -568,33 +614,10 @@ export class IdentityRepository {
   }
 
   hasActiveAdministrator(workspaceId: string): boolean {
-    return this.#database.driver.prepare(`
-      SELECT 1
-      FROM workspace_membership AS membership
-      JOIN workspace_actor AS actor
-        ON actor.workspace_id = membership.workspace_id
-       AND actor.actor_id = membership.actor_id
-       AND actor.kind = 'human'
-       AND actor.status = 'active'
-      JOIN user AS u
-        ON u.id = membership.user_id
-      JOIN account AS acct
-        ON acct.user_id = u.id
-       AND acct.provider_id = ?
-       AND acct.password IS NOT NULL
-       AND LENGTH(acct.password) > 0
-      JOIN membership_practitioner_role AS granted
-        ON granted.workspace_id = membership.workspace_id
-       AND granted.membership_id = membership.membership_id
-      JOIN practitioner_role_binding AS role
-        ON role.workspace_id = granted.workspace_id
-       AND role.practitioner_role_id = granted.practitioner_role_id
-       AND role.role_code = 'administrator'
-       AND role.active = 1
-      WHERE membership.workspace_id = ?
-        AND membership.status = 'active'
-      LIMIT 1
-    `).get(BETTER_AUTH_CREDENTIAL_PROVIDER_ID, workspaceId) !== undefined
+    return hasActiveAdministratorOnDriver(
+      { prepare: sql => this.#database.driver.prepare<Array<string | number | null>>(sql) },
+      workspaceId,
+    )
   }
 
   createInitialAdministratorAccount(input: {

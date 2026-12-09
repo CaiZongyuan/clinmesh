@@ -3,10 +3,13 @@ import { FhirRepositoryError } from '../../../kernel/index.ts'
 import { IdentityError } from '../../identity/index.ts'
 import {
   createCapabilityStatement,
+  createFhirExposurePolicy,
   fhirErrorStatus,
   fhirIssueCode,
+  isSignedFhirComposition,
   isSupportedResourceType,
   operationOutcome,
+  type FhirExposurePolicy,
 } from '../domain/capabilities.ts'
 import type { FhirInteropRuntime } from '../ports.ts'
 
@@ -27,6 +30,17 @@ function fhirErrorResponse(context: Context, error: unknown) {
   throw error
 }
 
+function assertExposedResourceType(policy: FhirExposurePolicy, resourceType: string): void {
+  if (policy.isExposedResourceType(resourceType)) return
+  if (isSupportedResourceType(resourceType)) {
+    throw new FhirRepositoryError(
+      'NOT_SUPPORTED',
+      `Resource type ${resourceType} is not exposed in the active runtime assembly slice`,
+    )
+  }
+  throw new FhirRepositoryError('NOT_SUPPORTED', `Resource type ${resourceType} is not supported`)
+}
+
 export interface FhirInteropRouterDeps {
   readonly fhir?: FhirInteropRuntime | undefined
 }
@@ -34,15 +48,19 @@ export interface FhirInteropRouterDeps {
 export function createFhirInteropRouter(deps: FhirInteropRouterDeps = {}): Hono {
   const router = new Hono()
   const fhirRuntime = deps.fhir
+  const fallbackPolicy = createFhirExposurePolicy(fhirRuntime?.exposure)
+  const resolvePolicy = (): FhirExposurePolicy => fhirRuntime?.getExposurePolicy?.() ?? fallbackPolicy
 
   router.get('/fhir/R5/metadata', async (context) => {
     try {
       await fhirRuntime?.resolveContext(context.req.raw)
-      return context.json(
-        createCapabilityStatement({ includeResources: fhirRuntime !== undefined }),
-        200,
-        { 'Content-Type': 'application/fhir+json' },
-      )
+      const statement = fhirRuntime !== undefined
+        ? (fhirRuntime.capabilityStatement?.({ includeResources: true })
+          ?? resolvePolicy().capabilityStatement({ includeResources: true }))
+        : createCapabilityStatement({ includeResources: false })
+      return context.json(statement, 200, {
+        'Content-Type': 'application/fhir+json',
+      })
     } catch (error) {
       return fhirErrorResponse(context, error)
     }
@@ -52,30 +70,44 @@ export function createFhirInteropRouter(deps: FhirInteropRouterDeps = {}): Hono 
     return router
   }
 
-  router.put('/fhir/R5/:resourceType/:resourceId', (context) => {
-    const resourceType = context.req.param('resourceType')
-    const diagnostic = isSupportedResourceType(resourceType)
-      ? `Direct update of ${resourceType} is not supported; use the owning business command`
-      : `Resource type ${resourceType} is not supported`
-    return context.json(operationOutcome('not-supported', diagnostic), 405, {
-      Allow: 'GET',
-      'Content-Type': 'application/fhir+json',
-    })
+  router.put('/fhir/R5/:resourceType/:resourceId', async (context) => {
+    try {
+      await fhirRuntime.resolveContext(context.req.raw)
+      return context.json(
+        operationOutcome(
+          'not-supported',
+          'Direct FHIR PUT update is not supported; use the owning business command',
+        ),
+        405,
+        {
+          Allow: 'GET',
+          'Content-Type': 'application/fhir+json',
+        },
+      )
+    } catch (error) {
+      return fhirErrorResponse(context, error)
+    }
   })
 
   router.get('/fhir/R5/:resourceType/:resourceId/_history/:versionId', async (context) => {
     try {
-      const resourceType = context.req.param('resourceType')
-      if (!isSupportedResourceType(resourceType)) {
-        throw new FhirRepositoryError('NOT_SUPPORTED', `Resource type ${resourceType} is not supported`)
-      }
       const repositoryContext = await fhirRuntime.resolveContext(context.req.raw)
+      const resourceType = context.req.param('resourceType')
+      assertExposedResourceType(resolvePolicy(), resourceType)
+      const resourceId = context.req.param('resourceId')
+      const versionId = context.req.param('versionId')
       const resource = fhirRuntime.repository.vread(
         repositoryContext,
         resourceType,
-        context.req.param('resourceId'),
-        context.req.param('versionId'),
+        resourceId,
+        versionId,
       )
+      if (!isSignedFhirComposition(resource)) {
+        throw new FhirRepositoryError(
+          'NOT_FOUND',
+          `${resourceType}/${resourceId}/_history/${versionId} was not found`,
+        )
+      }
       return context.json(resource, 200, {
         'Content-Type': 'application/fhir+json',
         ETag: `W/"${resource.meta?.versionId}"`,
@@ -87,16 +119,12 @@ export function createFhirInteropRouter(deps: FhirInteropRouterDeps = {}): Hono 
 
   router.get('/fhir/R5/:resourceType/:resourceId/_history', async (context) => {
     try {
-      const resourceType = context.req.param('resourceType')
-      if (!isSupportedResourceType(resourceType)) {
-        throw new FhirRepositoryError('NOT_SUPPORTED', `Resource type ${resourceType} is not supported`)
-      }
       const repositoryContext = await fhirRuntime.resolveContext(context.req.raw)
-      const resources = fhirRuntime.repository.history(
-        repositoryContext,
-        resourceType,
-        context.req.param('resourceId'),
-      )
+      const resourceType = context.req.param('resourceType')
+      assertExposedResourceType(resolvePolicy(), resourceType)
+      const resources = fhirRuntime.repository
+        .history(repositoryContext, resourceType, context.req.param('resourceId'))
+        .filter(isSignedFhirComposition)
       const baseUrl = new URL(context.req.url)
       const body = {
         resourceType: 'Bundle' as const,
@@ -116,16 +144,18 @@ export function createFhirInteropRouter(deps: FhirInteropRouterDeps = {}): Hono 
 
   router.get('/fhir/R5/:resourceType/:resourceId', async (context) => {
     try {
-      const resourceType = context.req.param('resourceType')
-      if (!isSupportedResourceType(resourceType)) {
-        throw new FhirRepositoryError('NOT_SUPPORTED', `Resource type ${resourceType} is not supported`)
-      }
       const repositoryContext = await fhirRuntime.resolveContext(context.req.raw)
+      const resourceType = context.req.param('resourceType')
+      assertExposedResourceType(resolvePolicy(), resourceType)
+      const resourceId = context.req.param('resourceId')
       const resource = fhirRuntime.repository.read(
         repositoryContext,
         resourceType,
-        context.req.param('resourceId'),
+        resourceId,
       )
+      if (!isSignedFhirComposition(resource)) {
+        throw new FhirRepositoryError('NOT_FOUND', `${resourceType}/${resourceId} was not found`)
+      }
       return context.json(resource, 200, {
         'Content-Type': 'application/fhir+json',
         ETag: `W/"${resource.meta?.versionId}"`,
@@ -137,13 +167,21 @@ export function createFhirInteropRouter(deps: FhirInteropRouterDeps = {}): Hono 
 
   router.get('/fhir/R5/:resourceType', async (context) => {
     try {
-      const resourceType = context.req.param('resourceType')
-      if (!isSupportedResourceType(resourceType)) {
-        throw new FhirRepositoryError('NOT_SUPPORTED', `Resource type ${resourceType} is not supported`)
-      }
       const repositoryContext = await fhirRuntime.resolveContext(context.req.raw)
+      const resourceType = context.req.param('resourceType')
+      const policy = resolvePolicy()
+      assertExposedResourceType(policy, resourceType)
       const url = new URL(context.req.url)
-      const page = fhirRuntime.repository.search(repositoryContext, resourceType, url.searchParams)
+      const validation = policy.validateSearchParameters(resourceType, url.searchParams)
+      if (!validation.ok) {
+        throw new FhirRepositoryError(validation.code, validation.message)
+      }
+      const page = fhirRuntime.repository.search(
+        repositoryContext,
+        resourceType,
+        url.searchParams,
+        { excludeUnsignedCompositions: true },
+      )
       const links = [{ relation: 'self', url: url.toString() }]
       if (page.nextCursor !== undefined) {
         const nextUrl = new URL(url)

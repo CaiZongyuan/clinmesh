@@ -140,6 +140,7 @@ function mapKnownAdapterError(error: unknown): DataGovernanceError | undefined {
       ...(error.moduleId === undefined ? {} : { moduleId: error.moduleId }),
       ...(error.missingDependencies === undefined ? {} : { missingDependencies: [...error.missingDependencies] }),
       ...(error.cycle === undefined ? {} : { cycle: [...error.cycle] }),
+      ...(error.worldMode === undefined ? {} : { worldMode: error.worldMode }),
     })
   }
   if (error instanceof Error) {
@@ -1748,10 +1749,12 @@ export class DataGovernanceService implements DataGovernancePort {
       }
     }
 
-    // Enforce the truthful runtime toggle contract: all L1 core and unconditionally-booted
-    // domain modules must remain enabled so persisted profiles never diverge from runtime boot.
+    // Enforce the truthful runtime toggle contract:
+    // - `specialist-lite` only mandates L1 `core` modules (domain modules are slice-selectable).
+    // - `full-hospital` mandates both L1 `core` and all `domain` modules.
+    const isSpecialistLite = currentDesired.capabilityScope === 'specialist-lite'
     const missingRequiredModules = CANONICAL_MODULE_CATALOG.filter(
-      entry => entry.tier !== 'optional' && !nextEnabledSet.has(entry.id),
+      entry => (isSpecialistLite ? entry.tier === 'core' : entry.tier !== 'optional') && !nextEnabledSet.has(entry.id),
     )
     if (missingRequiredModules.length > 0) {
       const firstMissing = missingRequiredModules[0]!
@@ -1819,9 +1822,11 @@ export class DataGovernanceService implements DataGovernancePort {
       }
     }
 
-    // Validate complete enabled topology DAG.
+    // Validate complete enabled topology DAG and world compatibility.
     try {
-      validateAndSortModules(CANONICAL_MODULE_DEFINITIONS, nextEnabledModules)
+      validateAndSortModules(CANONICAL_MODULE_DEFINITIONS, nextEnabledModules, {
+        worldMode: lockedWorldMode,
+      })
     } catch (error) {
       rethrowMappedAdapterError(error)
     }
@@ -1919,6 +1924,7 @@ export class DataGovernanceService implements DataGovernancePort {
       schemaVersion: 2,
       worldMode: lockedWorldMode,
       capabilityScope: currentDesired.capabilityScope,
+      ...(currentDesired.preset === undefined ? {} : { preset: currentDesired.preset }),
       enabledModules: nextEnabledModules,
       paymentGatePolicy: currentDesired.paymentGatePolicy,
       capabilityBindings: currentDesired.capabilityBindings,

@@ -571,6 +571,27 @@ export class OutpatientWorkflowContext {
     return extractAllergyWarnings(this.#patientAllergies(context, patientId))
   }
 
+  /** 解析当前工作区根医院 Organization 引用（sandbox 优先 organization-clinmesh，live 取根医院机构）。 */
+  resolveHospitalOrganizationReference(
+    fhir: Pick<FhirRepository, 'exists' | 'listActiveByType'>,
+    context: ActorContext,
+  ): string {
+    if (fhir.exists(context, 'Organization', 'organization-clinmesh')) {
+      return 'Organization/organization-clinmesh'
+    }
+    const organizations = fhir.listActiveByType(context, 'Organization')
+    const rootOrg = organizations.find(resource => (
+      resource.active !== false && resource.partOf === undefined
+    )) ?? organizations.find(resource => resource.active !== false)
+    if (rootOrg !== undefined) {
+      return `Organization/${rootOrg.id}`
+    }
+    if (context.organizationId !== undefined && fhir.exists(context, 'Organization', context.organizationId)) {
+      return `Organization/${context.organizationId}`
+    }
+    throw new WorkflowError('CATALOG_CONFLICT', 'The active workspace does not have a configured hospital organization')
+  }
+
   resolvePractitionerRoleDisplayName(context: RepositoryContext, practitionerRoleId: string): string | undefined {
     const roleMap = this.fhir.readBatch(context, 'PractitionerRole', [practitionerRoleId])
     const roleResource = roleMap.get(practitionerRoleId)

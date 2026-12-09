@@ -2,7 +2,7 @@ import { mkdir } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readServerConfig, readServerEnvironment } from './config.ts'
-import { createClinMeshRuntime } from './runtime.ts'
+import { createClinMeshServerRuntime } from './runtime.ts'
 import { createSupervisedRestartController, startMetricsServer, startServer } from './server.ts'
 
 async function main(): Promise<void> {
@@ -25,7 +25,7 @@ async function main(): Promise<void> {
       },
     }),
   }
-  const runtime = await createClinMeshRuntime({
+  const runtime = await createClinMeshServerRuntime({
     ...(config.modelUsageControl === undefined ? {} : { modelUsageControl: config.modelUsageControl }),
     ...(config.modelPricing === undefined ? {} : { modelPricing: config.modelPricing }),
     ...(config.ai === undefined ? {} : { ai: config.ai }),

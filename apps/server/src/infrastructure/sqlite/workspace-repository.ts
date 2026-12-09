@@ -47,12 +47,19 @@ function isMissingWorkspaceTableError(error: unknown): boolean {
   return error instanceof Error && MISSING_WORKSPACE_TABLE_PATTERN.test(error.message)
 }
 
-interface ReadonlySqliteStatement {
-  all(): unknown[]
+export interface ReadonlySqliteStatement {
+  all(...params: Array<string | number | null>): unknown[]
+  get(...params: Array<string | number | null>): unknown
 }
 
-interface ReadonlySqliteDriver {
+export interface ReadonlySqliteDriver {
   prepare(sql: string): ReadonlySqliteStatement
+}
+
+function asReadonlySqliteDriver(driver: Database.Database): ReadonlySqliteDriver {
+  return {
+    prepare: sql => driver.prepare<Array<string | number | null>>(sql),
+  }
 }
 
 function queryWorkspaceWorldModesFromDriver(
@@ -209,31 +216,24 @@ function copyOptionalSqliteSidecar(sourcePath: string, targetPath: string): bool
 }
 
 /**
- * Reads all `workspace` world modes from an existing SQLite database file with
+ * Executes a read-only query against an existing SQLite database file with
  * strictly zero writes or `-wal`/`-shm` sidecar creation in the original
  * database directory.
  *
  * - **Fast path (no non-empty `-wal` and no non-empty `-journal`)**: opens the
  *   original database file directly via lazily loaded Node built-in `node:sqlite`
  *   (`DatabaseSync`) with URI `mode=ro&immutable=1`, verifies pre/post file stats
- *   are identical, and closes immediately — O(1), zero bytes copied, zero sidecars
- *   created, zero directory mtime modification, and zero `/tmp` exposure.
+ *   are identical, and closes immediately.
  * - **Sidecar fallback path (when a non-empty `-wal` or `-journal` exists, or a
  *   concurrent write invalidated the fast path)**: copies any `-wal`/`-journal`
  *   sidecars and the main DB into a private `0700` sibling directory inside
- *   `dirname(databasePath)` (prefixed `.clinmesh-world-preflight-<pid>-`, never
- *   `os.tmpdir()`) inside a stat-verified retry loop, reads without copying `-shm`,
- *   and deletes the directory in `finally`.
- *
- * Returns `[]` when the `workspace` table does not exist yet and defaults rows on
- * pre-0135 schemas (missing `world_mode` column) to `'sandbox'`.
+ *   `dirname(databasePath)`, reads without copying `-shm`, and deletes the
+ *   directory in `finally`.
  */
-export function readWorkspaceWorldModesFromFileReadOnly(
+export function readFromDatabaseFileReadOnly<T>(
   databasePath: string,
-): Array<{
-  readonly workspaceId: string
-  readonly worldMode: WorkspaceWorldMode
-}> {
+  query: (driver: ReadonlySqliteDriver) => T,
+): T {
   const resolvedPath = resolve(databasePath)
   const fastBefore = captureSqliteFilesFingerprint(resolvedPath)
   const hasNonEmptyWal = fastBefore.wal !== null && fastBefore.wal.size > 0n
@@ -243,26 +243,20 @@ export function readWorkspaceWorldModesFromFileReadOnly(
     immutableUrl.searchParams.set('mode', 'ro')
     immutableUrl.searchParams.set('immutable', '1')
     const { DatabaseSync } = loadNodeSqliteModule()
-    let fastResult: Array<{
-      readonly workspaceId: string
-      readonly worldMode: WorkspaceWorldMode
-    }> | undefined
-    let fastError: unknown
-    let hasFastError = false
+    let fastOutcome: { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: unknown }
     let driver: NodeDatabaseSync | undefined
     try {
       driver = new DatabaseSync(immutableUrl.href, { readOnly: true })
-      fastResult = queryWorkspaceWorldModesFromDriver(driver, { allowMissingTable: true })
+      fastOutcome = { ok: true, value: query(driver) }
     } catch (error) {
-      fastError = error
-      hasFastError = true
+      fastOutcome = { ok: false, error }
     } finally {
       driver?.close()
     }
     const fastAfter = captureSqliteFilesFingerprint(resolvedPath)
     if (sqliteFilesFingerprintsEqual(fastBefore, fastAfter)) {
-      if (hasFastError) throw fastError
-      return fastResult!
+      if (!fastOutcome.ok) throw fastOutcome.error
+      return fastOutcome.value
     }
   }
 
@@ -309,13 +303,76 @@ export function readWorkspaceWorldModesFromFileReadOnly(
       fileMustExist: true,
     })
     try {
-      return queryWorkspaceWorldModesFromDriver(driver, { allowMissingTable: true })
+      return query(asReadonlySqliteDriver(driver))
     } finally {
       driver.close()
     }
   } finally {
     rmSync(tempDir, { recursive: true, force: true })
   }
+}
+
+/**
+ * 在既有只读驱动快照上读取全部工作区及其 `world_mode`（缺表返回 `[]`，缺列回退为 `'sandbox'`）。
+ */
+export function readWorkspaceWorldModesFromDriver(
+  driver: ReadonlySqliteDriver,
+): Array<{
+  readonly workspaceId: string
+  readonly worldMode: WorkspaceWorldMode
+}> {
+  return queryWorkspaceWorldModesFromDriver(driver, { allowMissingTable: true })
+}
+
+/**
+ * 在既有只读驱动快照上校验指定工作区具备非空 `active_epoch`、活跃 `workspace_epoch` 及关联 `scenario_run` 记录。
+ * 兼容尚未完成迁移建表的库（缺表时返回 `false`）。
+ */
+export function hasActiveWorkspaceRunOnDriver(
+  driver: ReadonlySqliteDriver,
+  workspaceId: string,
+): boolean {
+  try {
+    return driver.prepare(`
+      SELECT 1
+      FROM workspace
+      JOIN workspace_epoch AS epoch
+        ON epoch.workspace_id = workspace.workspace_id
+       AND epoch.epoch = workspace.active_epoch
+       AND epoch.state = 'active'
+      JOIN scenario_run AS run
+        ON run.workspace_id = workspace.workspace_id
+       AND run.epoch = workspace.active_epoch
+      WHERE workspace.workspace_id = ?
+        AND workspace.active_epoch IS NOT NULL
+      LIMIT 1
+    `).get(workspaceId) !== undefined
+  } catch (error) {
+    if (error instanceof Error && /no such table:/i.test(error.message)) {
+      return false
+    }
+    throw error
+  }
+}
+
+/**
+ * Reads all `workspace` world modes from an existing SQLite database file with
+ * strictly zero writes or `-wal`/`-shm` sidecar creation in the original
+ * database directory.
+ *
+ * Returns `[]` when the `workspace` table does not exist yet and defaults rows on
+ * pre-0135 schemas (missing `world_mode` column) to `'sandbox'`.
+ */
+export function readWorkspaceWorldModesFromFileReadOnly(
+  databasePath: string,
+): Array<{
+  readonly workspaceId: string
+  readonly worldMode: WorkspaceWorldMode
+}> {
+  return readFromDatabaseFileReadOnly(
+    databasePath,
+    driver => readWorkspaceWorldModesFromDriver(driver),
+  )
 }
 
 /**
@@ -558,14 +615,17 @@ export class WorkspaceRepository {
     readonly workspaceId: string
     readonly worldMode: WorkspaceWorldMode
   }> {
-    return queryWorkspaceWorldModesFromDriver(this.#database.driver)
+    return queryWorkspaceWorldModesFromDriver(asReadonlySqliteDriver(this.#database.driver))
   }
 
   listWorkspaceWorldModesPreMigration(): Array<{
     readonly workspaceId: string
     readonly worldMode: WorkspaceWorldMode
   }> {
-    return queryWorkspaceWorldModesFromDriver(this.#database.driver, { allowMissingTable: true })
+    return queryWorkspaceWorldModesFromDriver(
+      asReadonlySqliteDriver(this.#database.driver),
+      { allowMissingTable: true },
+    )
   }
 
   isEpochActive(workspaceId: string, epoch: string): boolean {
