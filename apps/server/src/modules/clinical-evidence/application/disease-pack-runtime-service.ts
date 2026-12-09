@@ -12,12 +12,18 @@ import {
   diseasePackTaskReadinessResultSchema,
   diseasePackToggleBodySchema,
   diseasePackToolAuthorizeBodySchema,
+  formatOperatorVersionKey,
+  isOperatorVersionLockCompatible,
   type DeduplicatedQuestionnaireItem,
   type DiseasePack,
   type DiseasePackCatalogList,
+  type DiseasePackDegradationState,
+  type DiseasePackDegradedOperator,
   type DiseasePackFileChecksum,
-  type DiseasePackRuntimeBundle,
   type DiseasePackMatchedCondition,
+  type DiseasePackOperatorDeclaration,
+  type DiseasePackOperatorFailureReason,
+  type DiseasePackRuntimeBundle,
   type DiseasePackRuntimeEntry,
   type DiseasePackStatus,
   type DiseasePackTaskFactsResponse,
@@ -25,6 +31,9 @@ import {
   type DiseasePackToggleBody,
   type DiseasePackTrustLevel,
   type EffectiveDiseasePack,
+  type OperatorVersionLockRecord,
+  type PlatformOperatorInput,
+  type PlatformOperatorResult,
 } from '@clinmesh/contracts/disease-pack'
 import { type PackSourceSummary } from '@clinmesh/contracts/guideline-topics'
 import type { ClinicalReviewerRecord } from '@clinmesh/contracts/knowledge-claims'
@@ -64,6 +73,12 @@ import {
 import type { ConceptMappingPort } from '../../hospital-catalog/index.ts'
 import { DiseasePackRuntimeError } from '../domain/errors.ts'
 import {
+  CONSECUTIVE_WALL_CLOCK_TIMEOUT_DISABLE_THRESHOLD,
+  deriveOperatorSubject,
+  resolveOperatorParams,
+  selectScorableFactsForOperator,
+} from '../domain/operator-runtime-rules.ts'
+import {
   ClinicalEvidenceRepository,
   type DiseasePackOverrideRow,
 } from '../infra/clinical-evidence-repository.ts'
@@ -75,9 +90,11 @@ import {
   sha256HexBytes,
   type LoadedDiseasePackArtifact,
 } from '../infra/disease-pack-artifact-reader.ts'
+import { QuickJsOperatorSandbox } from '../infra/operator-sandbox.ts'
 import type {
   DsapInpatientHost,
   DsapOutpatientContext,
+  ExecuteDiseasePackOperatorInput,
   InpatientSubjectResolverPort,
   OutpatientSubjectResolverPort,
 } from '../ports.ts'
@@ -167,6 +184,8 @@ export function discoverDefaultDiseasePackDirs(moduleDir?: string): string[] {
 
 const MAX_DERIVED_CACHE_ENTRIES = 512
 const packVocabularyCache = new WeakMap<EffectiveDiseasePack, ConceptVocabulary>()
+const operatorSourceUtf8Decoder = new TextDecoder('utf-8', { fatal: true })
+const isoDateTimeWithOffsetSchema = z.iso.datetime({ offset: true })
 
 export class DiseasePackRegistry {
   readonly #entries = new Map<string, EffectiveDiseasePack>()
@@ -174,6 +193,9 @@ export class DiseasePackRegistry {
   readonly #checksumsByPackKey = new Map<string, readonly DiseasePackFileChecksum[]>()
   readonly #artifactFilesByPackKey = new Map<string, ReadonlyMap<string, Uint8Array>>()
   readonly #derivedCache = new Map<string, unknown>()
+  readonly #operatorLockByPackAndOp = new Map<string, OperatorVersionLockRecord>()
+  readonly #degradedOperatorsByPackKey = new Map<string, Map<string, DiseasePackDegradedOperator>>()
+  readonly #consecutiveWallClockTimeouts = new Map<string, number>()
   readonly #publicLayer: PublicLayerPolicyInput
   readonly #registeredClinicianReviewers: readonly ClinicalReviewerRecord[]
   readonly #startupDemotionReasons = new Map<string, readonly string[]>()
@@ -250,7 +272,35 @@ export class DiseasePackRegistry {
         cloned.#startupDemotionReasons.set(effective.pack.manifest.id, [...demotions])
       }
     }
+    for (const [lockKey, lockRecord] of this.#operatorLockByPackAndOp.entries()) {
+      cloned.#operatorLockByPackAndOp.set(lockKey, { ...lockRecord })
+    }
     return cloned
+  }
+
+  #operatorLockKey(packId: string, operatorId: string, operatorVersion: number): string {
+    return `${packId}\0${formatOperatorVersionKey(operatorId, operatorVersion)}`
+  }
+
+  #operatorTimeoutKey(packId: string, packVersion: string, operatorId: string, operatorVersion: number): string {
+    return `${this.#versionKey(packId, packVersion)}\0${formatOperatorVersionKey(operatorId, operatorVersion)}`
+  }
+
+  #seedOperatorLocks(pack: DiseasePack, artifactFiles?: ReadonlyMap<string, Uint8Array>): void {
+    const packId = pack.manifest.id
+    for (const op of pack.manifest.operators) {
+      const lockKey = this.#operatorLockKey(packId, op.id, op.version)
+      if (this.#operatorLockByPackAndOp.has(lockKey)) continue
+      if (artifactFiles !== undefined) {
+        const bytes = artifactFiles.get(op.entryFile)
+        if (bytes === undefined || sha256HexBytes(bytes) !== op.sha256) continue
+      }
+      this.#operatorLockByPackAndOp.set(lockKey, {
+        id: op.id,
+        implementationSha256: op.sha256,
+        version: op.version,
+      })
+    }
   }
 
   #storeEffective(
@@ -265,6 +315,117 @@ export class DiseasePackRegistry {
     this.#checksumsByPackKey.set(versionKey, checksums)
     if (artifactFiles !== undefined) {
       this.#artifactFilesByPackKey.set(versionKey, artifactFiles)
+    }
+    this.#seedOperatorLocks(merged.pack, artifactFiles)
+  }
+
+  getOperatorSourceBytes(packId: string, packVersion: string, entryFile: string): Uint8Array | undefined {
+    return this.#artifactFilesByPackKey.get(this.#versionKey(packId, packVersion))?.get(entryFile)
+  }
+
+  verifyAndRecordOperatorLock(
+    packId: string,
+    declaration: Pick<DiseasePackOperatorDeclaration, 'id' | 'version'>,
+    actualSha256: string,
+  ): { readonly ok: true } | { readonly detail: string; readonly ok: false } {
+    const lockKey = this.#operatorLockKey(packId, declaration.id, declaration.version)
+    const candidate: OperatorVersionLockRecord = {
+      id: declaration.id,
+      implementationSha256: actualSha256,
+      version: declaration.version,
+    }
+    const existing = this.#operatorLockByPackAndOp.get(lockKey)
+    if (existing === undefined) {
+      this.#operatorLockByPackAndOp.set(lockKey, candidate)
+      return { ok: true }
+    }
+    if (!isOperatorVersionLockCompatible(existing, candidate)) {
+      return {
+        detail: `Operator ${declaration.id}@${declaration.version} implementation hash ${actualSha256} conflicts with locked hash ${existing.implementationSha256}`,
+        ok: false,
+      }
+    }
+    return { ok: true }
+  }
+
+  isOperatorDisabled(packId: string, packVersion: string, operatorId: string, operatorVersion: number): boolean {
+    const versionKey = this.#versionKey(packId, packVersion)
+    const opKey = formatOperatorVersionKey(operatorId, operatorVersion)
+    return this.#degradedOperatorsByPackKey.get(versionKey)?.has(opKey) === true
+  }
+
+  recordOperatorSuccess(packId: string, packVersion: string, operatorId: string, operatorVersion: number): void {
+    this.#consecutiveWallClockTimeouts.delete(
+      this.#operatorTimeoutKey(packId, packVersion, operatorId, operatorVersion),
+    )
+  }
+
+  recordOperatorFailure(
+    packId: string,
+    packVersion: string,
+    operatorId: string,
+    operatorVersion: number,
+    failure: {
+      readonly detail?: string | undefined
+      readonly deterministic: boolean
+      readonly nowIso: string
+      readonly reason: DiseasePackOperatorFailureReason
+    },
+  ): { readonly disabled: boolean } {
+    const versionKey = this.#versionKey(packId, packVersion)
+    const opKey = formatOperatorVersionKey(operatorId, operatorVersion)
+    const timeoutKey = this.#operatorTimeoutKey(packId, packVersion, operatorId, operatorVersion)
+
+    if (!failure.deterministic && failure.reason === 'wall-clock-timeout') {
+      const consecutiveCount = (this.#consecutiveWallClockTimeouts.get(timeoutKey) ?? 0) + 1
+      this.#consecutiveWallClockTimeouts.set(timeoutKey, consecutiveCount)
+      if (consecutiveCount < CONSECUTIVE_WALL_CLOCK_TIMEOUT_DISABLE_THRESHOLD) {
+        return { disabled: false }
+      }
+    } else {
+      this.#consecutiveWallClockTimeouts.delete(timeoutKey)
+    }
+
+    let degradedByOp = this.#degradedOperatorsByPackKey.get(versionKey)
+    if (degradedByOp === undefined) {
+      degradedByOp = new Map<string, DiseasePackDegradedOperator>()
+      this.#degradedOperatorsByPackKey.set(versionKey, degradedByOp)
+    }
+    if (!degradedByOp.has(opKey)) {
+      const trimmedDetail = failure.detail?.trim().slice(0, 500)
+      degradedByOp.set(opKey, {
+        degradedAt: failure.nowIso,
+        ...(trimmedDetail && trimmedDetail.length > 0 ? { detail: trimmedDetail } : {}),
+        operatorId,
+        operatorVersion,
+        reason: failure.reason,
+      })
+    }
+    return { disabled: true }
+  }
+
+  getPackDegradation(packId: string, version?: string): DiseasePackDegradationState | undefined {
+    const resolvedVersion = version ?? this.#entries.get(packId)?.pack.manifest.version
+    if (resolvedVersion === undefined) return undefined
+    const degradedByOp = this.#degradedOperatorsByPackKey.get(this.#versionKey(packId, resolvedVersion))
+    if (degradedByOp === undefined || degradedByOp.size === 0) return undefined
+
+    const operators = [...degradedByOp.values()].sort((left, right) => {
+      if (left.operatorId !== right.operatorId) {
+        return left.operatorId < right.operatorId ? -1 : 1
+      }
+      return left.operatorVersion - right.operatorVersion
+    })
+    let earliestDegradedAt = operators[0]!.degradedAt
+    for (const op of operators) {
+      if (op.degradedAt < earliestDegradedAt) {
+        earliestDegradedAt = op.degradedAt
+      }
+    }
+    return {
+      degraded: true,
+      degradedAt: earliestDegradedAt,
+      operators,
     }
   }
 
@@ -491,21 +652,25 @@ export class DiseasePackRegistry {
 
   listCatalogSummaries(): DiseasePackCatalogList {
     return {
-      items: this.listEffective().map(entry => ({
-        contentHash: entry.contentHash,
-        fingerprint: entry.contentHash,
-        formatVersion: entry.pack.manifest.formatVersion,
-        id: entry.pack.manifest.id,
-        packType: entry.pack.manifest.packType,
-        publisher: entry.pack.manifest.publisher,
-        specialty: entry.pack.manifest.specialty,
-        status: resolveEffectivePackStatus(entry),
-        supportedTasks: [...entry.pack.manifest.supportedTasks],
-        titleEn: entry.pack.manifest.titleEn,
-        titleZh: entry.pack.manifest.titleZh,
-        trustLevel: entry.trustLevel,
-        version: entry.pack.manifest.version,
-      })),
+      items: this.listEffective().map((entry) => {
+        const degradation = this.getPackDegradation(entry.pack.manifest.id, entry.pack.manifest.version)
+        return {
+          contentHash: entry.contentHash,
+          ...(degradation === undefined ? {} : { degradation }),
+          fingerprint: entry.contentHash,
+          formatVersion: entry.pack.manifest.formatVersion,
+          id: entry.pack.manifest.id,
+          packType: entry.pack.manifest.packType,
+          publisher: entry.pack.manifest.publisher,
+          specialty: entry.pack.manifest.specialty,
+          status: resolveEffectivePackStatus(entry),
+          supportedTasks: [...entry.pack.manifest.supportedTasks],
+          titleEn: entry.pack.manifest.titleEn,
+          titleZh: entry.pack.manifest.titleZh,
+          trustLevel: entry.trustLevel,
+          version: entry.pack.manifest.version,
+        }
+      }),
     }
   }
 }
@@ -540,6 +705,8 @@ export interface DiseasePackRuntimeServiceOptions {
   factLedger: ClinicalFactLedgerService
   fhir: FhirRepository
   inpatientSubjectResolver?: InpatientSubjectResolverPort
+  now?: (() => Date) | undefined
+  operatorSandbox?: QuickJsOperatorSandbox | undefined
   outpatientContext: DsapOutpatientContext
   outpatientSubjectResolver?: OutpatientSubjectResolverPort
   readPort?: DiseasePackRuntimeReadPort
@@ -555,6 +722,8 @@ export class DiseasePackRuntimeService {
   readonly #factLedger: ClinicalFactLedgerService
   readonly #fhir: FhirRepository
   #inpatientSubjectResolver: InpatientSubjectResolverPort | undefined
+  readonly #now: () => Date
+  readonly #operatorSandbox: QuickJsOperatorSandbox
   readonly #outpatient: DsapOutpatientContext
   #outpatientSubjectResolver: OutpatientSubjectResolverPort | undefined
   readonly #readPort: DiseasePackRuntimeReadPort | undefined
@@ -567,10 +736,160 @@ export class DiseasePackRuntimeService {
     this.#factLedger = options.factLedger
     this.#fhir = options.fhir
     this.#inpatientSubjectResolver = options.inpatientSubjectResolver
+    this.#now = options.now ?? (() => new Date())
+    this.#operatorSandbox = options.operatorSandbox ?? new QuickJsOperatorSandbox()
     this.#outpatient = options.outpatientContext
     this.#outpatientSubjectResolver = options.outpatientSubjectResolver
     this.#readPort = options.readPort
     this.registry = options.registry ?? new DiseasePackRegistry()
+  }
+
+  /**
+   * 专病包算子宿主执行入口：
+   * - 仅执行清单中声明且落盘于该包版本制品中的算子，严禁绕过沙箱或走私有算子端口；
+   * - 宿主负责可评分事实过滤与确定性截取、主体人口学派生、调用参数校验、实现锁定核验、输出校验与进程内故障降级。
+   */
+  async executePackOperator(input: ExecuteDiseasePackOperatorInput): Promise<PlatformOperatorResult> {
+    const asOfParsed = isoDateTimeWithOffsetSchema.safeParse(input.asOf)
+    if (!asOfParsed.success) {
+      throw new DiseasePackRuntimeError(
+        'INVALID_INPUT',
+        `判断时点 asOf 必须为带时区偏移的 ISO 时间戳（收到 ${input.asOf}）`,
+        400,
+      )
+    }
+    const asOf = asOfParsed.data
+    const effective = this.registry.getEffective(input.packId, input.packVersion)
+    const matchingOperators = effective.pack.manifest.operators.filter((op) => (
+      op.id === input.operatorId
+      && (input.operatorVersion === undefined || op.version === input.operatorVersion)
+    ))
+    if (matchingOperators.length === 0) {
+      const opLabel = input.operatorVersion === undefined
+        ? input.operatorId
+        : `${input.operatorId}@${input.operatorVersion}`
+      throw new DiseasePackRuntimeError(
+        'DISEASE_PACK_OPERATOR_NOT_FOUND',
+        `专病包 ${input.packId}@${input.packVersion} 未声明算子 ${opLabel}`,
+        404,
+      )
+    }
+    if (matchingOperators.length > 1) {
+      throw new DiseasePackRuntimeError(
+        'DISEASE_PACK_OPERATOR_AMBIGUOUS',
+        `专病包 ${input.packId}@${input.packVersion} 存在多个版本的算子 ${input.operatorId}，请显式指定 operatorVersion`,
+        400,
+      )
+    }
+    const declaration = matchingOperators[0]!
+    const resolvedParams = resolveOperatorParams(declaration, input.params)
+
+    if (this.registry.isOperatorDisabled(input.packId, input.packVersion, declaration.id, declaration.version)) {
+      return { kind: 'unavailable', reason: 'operator-failed' }
+    }
+
+    const nowIso = this.#now().toISOString()
+    const sourceBytes = this.registry.getOperatorSourceBytes(input.packId, input.packVersion, declaration.entryFile)
+    if (sourceBytes === undefined) {
+      this.registry.recordOperatorFailure(input.packId, input.packVersion, declaration.id, declaration.version, {
+        detail: `Operator source file '${declaration.entryFile}' is missing from pack artifact`,
+        deterministic: true,
+        nowIso,
+        reason: 'lock-mismatch',
+      })
+      return { kind: 'unavailable', reason: 'operator-failed' }
+    }
+
+    const actualSha256 = sha256HexBytes(sourceBytes)
+    if (actualSha256 !== declaration.sha256) {
+      this.registry.recordOperatorFailure(input.packId, input.packVersion, declaration.id, declaration.version, {
+        detail: `Operator ${declaration.id}@${declaration.version} SHA-256 mismatch (expected ${declaration.sha256}, actual ${actualSha256})`,
+        deterministic: true,
+        nowIso,
+        reason: 'lock-mismatch',
+      })
+      return { kind: 'unavailable', reason: 'operator-failed' }
+    }
+
+    const lockCheck = this.registry.verifyAndRecordOperatorLock(input.packId, declaration, actualSha256)
+    if (!lockCheck.ok) {
+      this.registry.recordOperatorFailure(input.packId, input.packVersion, declaration.id, declaration.version, {
+        detail: lockCheck.detail,
+        deterministic: true,
+        nowIso,
+        reason: 'lock-mismatch',
+      })
+      return { kind: 'unavailable', reason: 'operator-failed' }
+    }
+
+    let sourceCode: string
+    try {
+      sourceCode = operatorSourceUtf8Decoder.decode(sourceBytes)
+    } catch {
+      this.registry.recordOperatorFailure(input.packId, input.packVersion, declaration.id, declaration.version, {
+        detail: `Operator source '${declaration.entryFile}' contains invalid UTF-8 bytes`,
+        deterministic: true,
+        nowIso,
+        reason: 'compile-error',
+      })
+      return { kind: 'unavailable', reason: 'operator-failed' }
+    }
+
+    const ledger = this.#factLedger.buildInternalLedger(
+      input.context,
+      { id: input.patientId, kind: 'patient', patientId: input.patientId },
+      { asOf, includeSuperseded: false },
+    )
+    const facts = selectScorableFactsForOperator(ledger.facts, declaration)
+    const patientResource = this.#safeReadPatientResource(input.context, input.patientId)
+    const subject = deriveOperatorSubject(patientResource, asOf)
+    const operatorInput: PlatformOperatorInput = {
+      asOf,
+      facts,
+      params: resolvedParams,
+      ...(subject === undefined ? {} : { subject }),
+    }
+
+    const outcome = await this.#operatorSandbox.execute({
+      expectedOutputKind: declaration.outputKind,
+      input: operatorInput,
+      operatorId: declaration.id,
+      operatorVersion: declaration.version,
+      packContentHash: effective.contentHash,
+      packId: input.packId,
+      packVersion: input.packVersion,
+      sourceCode,
+    })
+
+    if (outcome.ok) {
+      this.registry.recordOperatorSuccess(input.packId, input.packVersion, declaration.id, declaration.version)
+      return outcome.result
+    }
+
+    if (outcome.reason !== 'input-too-large') {
+      this.registry.recordOperatorFailure(input.packId, input.packVersion, declaration.id, declaration.version, {
+        detail: outcome.detail,
+        deterministic: outcome.deterministic,
+        nowIso,
+        reason: outcome.reason,
+      })
+    }
+    return { kind: 'unavailable', reason: 'operator-failed' }
+  }
+
+  #safeReadPatientResource(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    patientId: string,
+  ): Record<string, unknown> | null {
+    try {
+      const resource = this.#fhir.read(context, 'Patient', patientId)
+      if (resource === null || typeof resource !== 'object' || Array.isArray(resource)) {
+        return null
+      }
+      return resource as Record<string, unknown>
+    } catch {
+      return null
+    }
   }
 
   attachOutpatientSubjectResolver(resolver: OutpatientSubjectResolverPort | undefined): void {
@@ -1593,11 +1912,13 @@ export class DiseasePackRuntimeService {
     }
 
     const manualOverrideNote = override?.note?.trim()
+    const degradation = this.registry.getPackDegradation(effective.pack.manifest.id, effective.pack.manifest.version)
     return diseasePackRuntimeEntrySchema.parse({
       activationReason: activation.activationReason,
       activationStatus: activation.activationStatus,
       allowedTools: [...effective.effectiveAllowedTools],
       currentStageId: stageEval.currentStageId,
+      ...(degradation === undefined ? {} : { degradation }),
       ...(activation.exited ? { exitReasonZh: activation.exitReasonZh, exited: true } : {}),
       ...(followUpLdlSummary === null ? {} : { followUpLdlSummary }),
       forbiddenActions: [...effective.effectiveForbiddenActions],

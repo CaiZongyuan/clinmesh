@@ -352,6 +352,9 @@ importers:
       pino:
         specifier: 10.4.0
         version: 10.4.0
+      quickjs-wasi:
+        specifier: 3.6.2
+        version: 3.6.2
       tar:
         specifier: 7.5.14
         version: 7.5.14

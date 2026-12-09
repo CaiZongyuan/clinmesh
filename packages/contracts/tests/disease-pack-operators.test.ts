@@ -11,12 +11,14 @@ import {
 } from '../src/disease-pack.ts'
 import {
   OPERATOR_VERSION_LOCK_POLICY,
+  diseasePackDegradationStateSchema,
   diseasePackOperatorDeclarationSchema,
   formatOperatorVersionKey,
   isOperatorVersionLockCompatible,
   parsePlatformOperatorResult,
   platformOperatorInputSchema,
   platformOperatorResultSchema,
+  platformOperatorSubjectSchema,
   scorableFactSchema,
 } from '../src/disease-pack-operators.ts'
 
@@ -147,6 +149,55 @@ describe('disease-pack v2 format & platform operator contracts', () => {
     expect(scorableFactSchema.safeParse(sampleScorableFact({ presence: 'unknown' })).success).toBe(false)
     expect(scorableFactSchema.safeParse(sampleScorableFact({ eligibleForScoringAndRedLine: false })).success).toBe(false)
     expect(scorableFactSchema.safeParse(sampleScorableFact({ recordStatus: 'entered-in-error' })).success).toBe(false)
+  })
+
+  it('validates optional subject demographics on PlatformOperatorInput and rejects identity fields', () => {
+    const withSubject = {
+      asOf: '2026-12-09T10:00:00+08:00',
+      facts: [sampleScorableFact()],
+      params: {},
+      subject: {
+        ageYears: 62,
+        sex: 'male',
+      },
+    }
+    expect(platformOperatorInputSchema.parse(withSubject)).toEqual(withSubject)
+
+    expect(platformOperatorSubjectSchema.parse({ ageYears: null, sex: 'unknown' })).toEqual({
+      ageYears: null,
+      sex: 'unknown',
+    })
+    expect(platformOperatorSubjectSchema.parse({ ageYears: 0, sex: 'female' })).toEqual({
+      ageYears: 0,
+      sex: 'female',
+    })
+
+    // Must reject non-integer or out-of-range age and any extra PII/identity fields
+    expect(platformOperatorSubjectSchema.safeParse({ ageYears: 62.5, sex: 'male' }).success).toBe(false)
+    expect(platformOperatorSubjectSchema.safeParse({ ageYears: -1, sex: 'male' }).success).toBe(false)
+    expect(platformOperatorSubjectSchema.safeParse({ ageYears: 62, sex: 'other' }).success).toBe(false)
+    expect(platformOperatorSubjectSchema.safeParse({ ageYears: 62, sex: 'male', name: '张三' }).success).toBe(false)
+    expect(platformOperatorSubjectSchema.safeParse({ ageYears: 62, sex: 'male', patientId: 'p-1' }).success).toBe(false)
+    expect(platformOperatorSubjectSchema.safeParse({ ageYears: 62, sex: 'male', birthDate: '1964-01-01' }).success).toBe(false)
+  })
+
+  it('validates disease pack operator degradation metadata schema', () => {
+    const valid = {
+      degraded: true,
+      degradedAt: '2026-12-09T10:05:00+08:00',
+      operators: [
+        {
+          degradedAt: '2026-12-09T10:05:00+08:00',
+          detail: 'instruction budget exceeded',
+          operatorId: 'lipid-compare',
+          operatorVersion: 1,
+          reason: 'instruction-budget-exceeded',
+        },
+      ],
+    }
+    expect(diseasePackDegradationStateSchema.parse(valid)).toEqual(valid)
+    expect(diseasePackDegradationStateSchema.safeParse({ ...valid, operators: [] }).success).toBe(false)
+    expect(diseasePackDegradationStateSchema.safeParse({ ...valid, degraded: false }).success).toBe(false)
   })
 
   it('validates operator declarations, parameter roles, entryFile path safety, and version lock contract', () => {

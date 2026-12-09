@@ -1,9 +1,12 @@
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { extname, join, relative, resolve, sep } from 'node:path'
+import { dirname, extname, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import {
   DiseasePackRegistry,
+  QuickJsOperatorSandbox,
   discoverDefaultDiseasePackDirs,
   readDiseasePackDirectory,
   type LoadedDiseasePackArtifact,
@@ -282,6 +285,194 @@ function scanDistTarget(
 }
 
 const PRIVATE_KEY_FILENAME_RE = /\.(?:pem|key|p8|p12|pfx)$/i
+const INLINED_QUICKJS_INTERNALS_RE = /\bqjs_init2\b|\bqjs_eval_bytecode\b/
+
+const PROD_SANDBOX_SMOKE_OPERATOR = `
+function evaluate(inputJson) {
+  const input = JSON.parse(inputJson);
+  const val = input.facts[0]?.value?.normalizedValue?.value ?? 0;
+  return JSON.stringify({
+    kind: 'quantity',
+    unit: 'mmol/L',
+    value: Number((val - input.params.targetMmolL).toFixed(4)),
+  });
+}
+`
+
+const PROD_SANDBOX_SMOKE_INPUT = {
+  asOf: '2026-12-09T10:00:00+08:00',
+  facts: [
+    {
+      category: 'laboratory' as const,
+      effectiveAt: '2026-12-01T08:00:00+08:00',
+      eligibleForScoringAndRedLine: true as const,
+      factId: 'prod-smoke-fact-1',
+      ingestedAt: '2026-12-01T08:05:00+08:00',
+      institutionScope: 'local' as const,
+      itemCode: { code: '13457-7', display: 'LDL-C', system: 'http://loinc.org' },
+      presence: 'present' as const,
+      recordStatus: 'final' as const,
+      reportedAt: '2026-12-01T08:02:00+08:00',
+      specimenOrSite: null,
+      value: {
+        normalizedValue: { unit: 'mmol/L', value: 2.6 },
+        rawText: '2.6 mmol/L',
+      },
+    },
+  ],
+  params: { targetMmolL: 1.8 },
+  subject: { ageYears: 60, sex: 'male' as const },
+}
+
+async function verifyShippedOperatorSandbox(
+  rootDir: string,
+  violations: ProductionArtifactViolation[],
+): Promise<void> {
+  const distDir = resolve(rootDir, 'apps/server/dist')
+  const wasmFile = resolve(distDir, 'quickjs.wasm')
+  if (!existsSync(wasmFile) || !statSync(wasmFile).isFile()) {
+    violations.push({
+      target: 'server',
+      file: 'apps/server/dist/quickjs.wasm',
+      category: 'missing-operator-sandbox',
+      detail: 'shipped QuickJS WASM binary "apps/server/dist/quickjs.wasm" is missing',
+    })
+    return
+  }
+
+  const wasmHeader = readFileSync(wasmFile).subarray(0, 4)
+  if (
+    wasmHeader.byteLength < 4
+    || wasmHeader[0] !== 0x00
+    || wasmHeader[1] !== 0x61
+    || wasmHeader[2] !== 0x73
+    || wasmHeader[3] !== 0x6d
+  ) {
+    violations.push({
+      target: 'server',
+      file: 'apps/server/dist/quickjs.wasm',
+      category: 'invalid-operator-sandbox',
+      detail: 'shipped QuickJS WASM file does not have a valid WebAssembly magic header',
+    })
+    return
+  }
+
+  // 确认生产构建外置 quickjs-wasi，未将其内部实现打入 dist/*.js
+  for (const absFile of walkFiles(distDir)) {
+    if (!['.js', '.mjs', '.cjs'].includes(extname(absFile))) continue
+    const relFromDist = toPosix(relative(distDir, absFile))
+    if (relFromDist.startsWith('disease-packs/')) continue
+    const content = readFileSync(absFile, 'utf8')
+    const match = INLINED_QUICKJS_INTERNALS_RE.exec(content)
+    if (match !== null) {
+      violations.push({
+        target: 'server',
+        file: toPosix(relative(rootDir, absFile)),
+        category: 'inlined-operator-sandbox',
+        detail: `quickjs-wasi must stay externalized in server production bundles (found "${match[0]}")`,
+      })
+    }
+  }
+
+  // 在无源码树祖先的隔离临时目录中加载沙箱并执行夹具算子
+  const isolatedRoot = mkdtempSync(join(tmpdir(), 'clinmesh-prod-sandbox-verify-'))
+  try {
+    const isolatedDistDir = join(isolatedRoot, 'dist')
+    mkdirSync(isolatedDistDir, { recursive: true })
+    copyFileSync(wasmFile, join(isolatedDistDir, 'quickjs.wasm'))
+
+    const builtSandboxEntry = resolve(distDir, 'operator-sandbox.js')
+    if (existsSync(builtSandboxEntry) && statSync(builtSandboxEntry).isFile()) {
+      for (const entry of readdirSync(distDir, { withFileTypes: true })) {
+        if (entry.name === 'disease-packs' || entry.name === 'hospital-overlays' || entry.name === 'quickjs.wasm') continue
+        const src = join(distDir, entry.name)
+        const dst = join(isolatedDistDir, entry.name)
+        if (entry.isDirectory()) {
+          cpSync(src, dst, { dereference: false, recursive: true })
+        } else if (entry.isFile() && ['.js', '.mjs', '.cjs'].includes(extname(entry.name))) {
+          copyFileSync(src, dst)
+        }
+      }
+      const serverReq = createRequire(resolve(DEFAULT_REPO_ROOT, 'apps/server/package.json'))
+      const quickJsPkgDir = dirname(serverReq.resolve('quickjs-wasi/package.json'))
+      mkdirSync(join(isolatedRoot, 'node_modules'), { recursive: true })
+      symlinkSync(quickJsPkgDir, join(isolatedRoot, 'node_modules', 'quickjs-wasi'), 'junction')
+
+      const smokeScript = `
+        import { resolve } from 'node:path';
+        import { QuickJsOperatorSandbox } from './dist/operator-sandbox.js';
+        const sandbox = new QuickJsOperatorSandbox({
+          allowPackageFallback: false,
+          moduleDir: resolve('./dist'),
+        });
+        const outcome = await sandbox.execute({
+          expectedOutputKind: 'quantity',
+          input: ${JSON.stringify(PROD_SANDBOX_SMOKE_INPUT)},
+          operatorId: 'prod-smoke',
+          operatorVersion: 1,
+          packContentHash: '${'a'.repeat(64)}',
+          packId: 'prod-smoke-pack',
+          packVersion: '1.0.0',
+          sourceCode: ${JSON.stringify(PROD_SANDBOX_SMOKE_OPERATOR)},
+        });
+        if (!outcome.ok) {
+          console.error('SANDBOX_FAILED:' + outcome.reason + ':' + outcome.detail);
+          process.exit(1);
+        }
+        process.stdout.write(JSON.stringify(outcome.result));
+      `
+      const stdout = execFileSync(
+        process.execPath,
+        ['--input-type=module', '-e', smokeScript],
+        { cwd: isolatedRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 15_000 },
+      )
+      const parsed = JSON.parse(stdout) as { kind?: unknown; unit?: unknown; value?: unknown }
+      if (parsed.kind !== 'quantity' || parsed.unit !== 'mmol/L' || parsed.value !== 0.8) {
+        violations.push({
+          target: 'server',
+          file: 'apps/server/dist/operator-sandbox.js',
+          category: 'invalid-operator-sandbox',
+          detail: `isolated production sandbox smoke returned unexpected result: ${stdout}`,
+        })
+      }
+      return
+    }
+
+    const sandbox = new QuickJsOperatorSandbox({
+      allowPackageFallback: false,
+      moduleDir: isolatedDistDir,
+    })
+    const outcome = await sandbox.execute({
+      expectedOutputKind: 'quantity',
+      input: PROD_SANDBOX_SMOKE_INPUT,
+      operatorId: 'prod-smoke',
+      operatorVersion: 1,
+      packContentHash: 'a'.repeat(64),
+      packId: 'prod-smoke-pack',
+      packVersion: '1.0.0',
+      sourceCode: PROD_SANDBOX_SMOKE_OPERATOR,
+    })
+    if (!outcome.ok || outcome.result.kind !== 'quantity' || outcome.result.value !== 0.8) {
+      violations.push({
+        target: 'server',
+        file: 'apps/server/dist/quickjs.wasm',
+        category: 'invalid-operator-sandbox',
+        detail: outcome.ok
+          ? `isolated sandbox smoke returned unexpected result: ${JSON.stringify(outcome.result)}`
+          : `isolated sandbox smoke failed (${outcome.reason}): ${outcome.detail}`,
+      })
+    }
+  } catch (error) {
+    violations.push({
+      target: 'server',
+      file: 'apps/server/dist/quickjs.wasm',
+      category: 'invalid-operator-sandbox',
+      detail: `isolated production sandbox smoke threw: ${error instanceof Error ? error.message : String(error)}`,
+    })
+  } finally {
+    rmSync(isolatedRoot, { force: true, recursive: true })
+  }
+}
 
 function verifyShippedOfficialDiseasePacks(
   rootDir: string,
@@ -476,9 +667,9 @@ function verifyShippedOfficialDiseasePacks(
   }
 }
 
-export function verifyProductionArtifacts(
+export async function verifyProductionArtifacts(
   rootDir = DEFAULT_REPO_ROOT,
-): ProductionArtifactVerificationResult {
+): Promise<ProductionArtifactVerificationResult> {
   const violations: ProductionArtifactViolation[] = []
 
   checkPackageManifestForbiddenDeps(rootDir, 'apps/server/package.json', violations)
@@ -492,6 +683,7 @@ export function verifyProductionArtifacts(
     violations,
   )
   verifyShippedOfficialDiseasePacks(rootDir, violations)
+  await verifyShippedOperatorSandbox(rootDir, violations)
   const webScanned = scanDistTarget(
     rootDir,
     'web',
@@ -509,8 +701,8 @@ export function verifyProductionArtifacts(
   }
 }
 
-function main(): void {
-  const result = verifyProductionArtifacts(DEFAULT_REPO_ROOT)
+async function main(): Promise<void> {
+  const result = await verifyProductionArtifacts(DEFAULT_REPO_ROOT)
   if (result.violations.length > 0) {
     console.error(`Production build artifact verification failed (${result.violations.length} violation(s)):`)
     for (const violation of result.violations) {
@@ -526,5 +718,5 @@ function main(): void {
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  main()
+  await main()
 }

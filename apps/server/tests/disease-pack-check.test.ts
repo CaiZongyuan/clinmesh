@@ -1,11 +1,17 @@
 import { createHash } from 'node:crypto'
-import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import packBaseline from '../../../data/manifests/disease-pack-baseline.json' with { type: 'json' }
 import serverPackage from '../package.json' with { type: 'json' }
-import { inspectDiseasePackDirectory, readLockedGuidelineSources, runDiseasePackCheck } from '../src/disease-pack-check.ts'
+import {
+  inspectDiseasePackDirectory,
+  readLockedGuidelineSources,
+  readOfficialOperatorLocks,
+  runDiseasePackCheck,
+  updateOfficialOperatorLockFile,
+} from '../src/disease-pack-check.ts'
 import { readDiseasePackDirectory } from '../src/modules/clinical-evidence/index.ts'
 
 const SYNTHETIC_PACK_DIR = resolve(import.meta.dirname, 'fixtures/disease-packs/synthetic-test-syndrome-pack')
@@ -129,5 +135,107 @@ describe('disease pack authoring check', () => {
     expect(result.problems).toEqual([
       expect.stringContaining('unlisted-society-2024'),
     ])
+  })
+
+  it('rejects official pack operator implementation changes when version is not bumped and accepts bumped versions', async () => {
+    const opV1Source = `function evaluate() { return JSON.stringify({ kind: 'quantity', unit: 'u', value: 1 }); }\n`
+    const opV1ModifiedSource = `function evaluate() { return JSON.stringify({ kind: 'quantity', unit: 'u', value: 2 }); }\n`
+    const opV1Sha = createHash('sha256').update(opV1Source, 'utf8').digest('hex')
+    const opV1ModifiedSha = createHash('sha256').update(opV1ModifiedSource, 'utf8').digest('hex')
+
+    const makePackWithOperator = async (version: number, source: string, sha256: string) => {
+      const dir = await copySyntheticPack(files => {
+        asDraft(files)
+        files['manifest.json']!.operators = [
+          {
+            entryFile: 'operators/sample-op.js',
+            id: 'sample-op',
+            inputCategories: ['laboratory'],
+            maxInputFacts: 16,
+            outputKind: 'quantity',
+            params: [],
+            sha256,
+            version,
+          },
+        ]
+      }, false)
+      await mkdir(join(dir, 'operators'), { recursive: true })
+      await writeFile(join(dir, 'operators/sample-op.js'), source, 'utf8')
+      const checksumFiles: Array<{ path: string; sha256: string }> = [
+        { path: 'operators/sample-op.js', sha256 },
+      ]
+      for (const name of SPLIT_FILES) {
+        const content = await readFile(join(dir, 'data', name), 'utf8')
+        checksumFiles.push({
+          path: `data/${name}`,
+          sha256: createHash('sha256').update(content, 'utf8').digest('hex'),
+        })
+      }
+      checksumFiles.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+      await writeFile(join(dir, 'checksums.json'), `${JSON.stringify({ files: checksumFiles }, null, 2)}\n`, 'utf8')
+      return dir
+    }
+
+    const locked = [{ id: 'sample-op', implementationSha256: opV1Sha, version: 1 }]
+
+    // 1. Unchanged implementation matching lock passes
+    const matchingDir = await makePackWithOperator(1, opV1Source, opV1Sha)
+    expect(inspectDiseasePackDirectory(matchingDir, {
+      isNewPack: false,
+      knownGuidelineSources,
+      operatorLocks: locked,
+      requireLockedOperators: true,
+    }).problems).toEqual([])
+
+    // 2. Modified implementation WITHOUT bumping version fails
+    const tamperedDir = await makePackWithOperator(1, opV1ModifiedSource, opV1ModifiedSha)
+    const tamperedRes = inspectDiseasePackDirectory(tamperedDir, {
+      isNewPack: false,
+      knownGuidelineSources,
+      operatorLocks: locked,
+      requireLockedOperators: true,
+    })
+    expect(tamperedRes.problems).toEqual([
+      expect.stringContaining('sample-op@1'),
+    ])
+
+    // 3. Bumping version to 2 with new implementation is compatible, fails until lock is updated, then passes after lock update
+    const bumpedDir = await makePackWithOperator(2, opV1ModifiedSource, opV1ModifiedSha)
+    const missingLockRes = inspectDiseasePackDirectory(bumpedDir, {
+      isNewPack: false,
+      knownGuidelineSources,
+      operatorLocks: locked,
+      requireLockedOperators: true,
+    })
+    expect(missingLockRes.problems).toEqual([
+      expect.stringContaining('sample-op@2'),
+    ])
+
+    const tempLockDir = await mkdtemp(join(tmpdir(), 'clinmesh-op-lock-'))
+    directories.push(tempLockDir)
+    const lockPath = join(tempLockDir, 'disease-pack-operators.lock.json')
+    await writeFile(lockPath, `${JSON.stringify({ schemaVersion: 1, packs: { 'synthetic-test-syndrome': locked } }, null, 2)}\n`, 'utf8')
+
+    // Attempting to overwrite v1 hash via updateOfficialOperatorLockFile must fail
+    expect(() => updateOfficialOperatorLockFile(lockPath, 'synthetic-test-syndrome', [
+      { id: 'sample-op', implementationSha256: opV1ModifiedSha, version: 1 },
+    ])).toThrow(/sample-op@1/)
+
+    // Appending v2 succeeds while preserving v1 history
+    const updated = updateOfficialOperatorLockFile(lockPath, 'synthetic-test-syndrome', [
+      { id: 'sample-op', implementationSha256: opV1ModifiedSha, version: 2 },
+    ])
+    expect(updated.packs['synthetic-test-syndrome']).toEqual([
+      { id: 'sample-op', implementationSha256: opV1Sha, version: 1 },
+      { id: 'sample-op', implementationSha256: opV1ModifiedSha, version: 2 },
+    ])
+
+    const reloaded = readOfficialOperatorLocks(tempLockDir)
+    expect(inspectDiseasePackDirectory(bumpedDir, {
+      isNewPack: false,
+      knownGuidelineSources,
+      operatorLocks: reloaded.packs['synthetic-test-syndrome'],
+      requireLockedOperators: true,
+    }).problems).toEqual([])
   })
 })
