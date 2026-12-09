@@ -87,6 +87,7 @@ export {
   DiseasePackRegistry,
   DiseasePackRuntimeService,
   computeDiseasePackFingerprint,
+  computeLegacyV1DiseasePackFingerprint,
   discoverDefaultDiseasePackDirs,
   resolveServerPackageAsset,
   type DiseasePackRuntimeReadPort,

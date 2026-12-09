@@ -4,6 +4,7 @@ import {
   MANDATORY_FORBIDDEN_PACK_ACTIONS,
   diseasePackSchema,
   diseasePackSigningPayloadSchema,
+  diseasePackTriggerAnchorsSchema,
   effectiveDiseasePackSchema,
   hospitalOverlaySchema,
   type DiseasePack,
@@ -13,6 +14,7 @@ import {
   type DiseasePackReadinessItem,
   type DiseasePackSigningPayload,
   type DiseasePackStageState,
+  type DiseasePackStatus,
   type DiseasePackTaskReadinessResult,
   type DiseasePackTimestampField,
   type DiseasePackTriggerAnchor,
@@ -286,61 +288,104 @@ function expandSimpleAnchoredBranch(branch: string, maxExpansions = 32): string[
   return cleaned.length > 0 ? cleaned : null
 }
 
+/** 读取有效专病包的运行态状态投影（优先返回独立投影的 `effectiveStatus`，不修改原制品 `manifest.status`）。 */
+export function resolveEffectivePackStatus(effectivePack: EffectiveDiseasePack): DiseasePackStatus {
+  return effectivePack.effectiveStatus ?? effectivePack.pack.manifest.status
+}
+
+function findMatchingGroupEnd(expr: string, openIndex: number): number {
+  let depth = 0
+  let inBracket = false
+  let escaped = false
+  for (let i = openIndex; i < expr.length; i += 1) {
+    const ch = expr[i]!
+    if (escaped) {
+      escaped = false
+      continue
+    }
+    if (ch === '\\') {
+      escaped = true
+      continue
+    }
+    if (inBracket) {
+      if (ch === ']') inBracket = false
+      continue
+    }
+    if (ch === '[') {
+      inBracket = true
+      continue
+    }
+    if (ch === '(') depth += 1
+    else if (ch === ')') {
+      depth -= 1
+      if (depth === 0) return i
+    }
+  }
+  return -1
+}
+
+function isFollowedByZeroMinQuantifier(expr: string, nextIndex: number): boolean {
+  const next = expr[nextIndex]
+  return next === '?' || next === '*' || expr.slice(nextIndex).startsWith('{0')
+}
+
+function extractPrefixesFromAnchoredBody(body: string, depth = 0): string[] | null {
+  if (depth > 8 || body.length === 0) return null
+  let current = body
+  if (current.endsWith('$') && !current.endsWith('\\$')) {
+    current = current.slice(0, -1)
+  }
+  if (current.length === 0) return null
+
+  const branches = splitTopLevelAlternatives(current)
+  if (branches.length > 1) {
+    const combined = new Set<string>()
+    for (const branch of branches) {
+      const sub = extractPrefixesFromAnchoredBody(branch, depth + 1)
+      if (sub === null) return null
+      for (const prefix of sub) combined.add(prefix)
+    }
+    return combined.size > 0 ? [...combined] : null
+  }
+
+  const single = branches[0] ?? ''
+  if (single.length === 0) return null
+
+  if (single.startsWith('(')) {
+    const closeIdx = findMatchingGroupEnd(single, 0)
+    if (closeIdx === -1) return null
+    // 禁止前瞻/后瞻断言与可匹配空串的量词组（如 `(?:I20)?I21`）
+    if (single.startsWith('(?=') || single.startsWith('(?!') || single.startsWith('(?<=')) {
+      return null
+    }
+    if (isFollowedByZeroMinQuantifier(single, closeIdx + 1)) {
+      return null
+    }
+    const inner = single.startsWith('(?:')
+      ? single.slice(3, closeIdx)
+      : single.slice(1, closeIdx)
+    return extractPrefixesFromAnchoredBody(inner, depth + 1)
+  }
+
+  return expandSimpleAnchoredBranch(single)
+}
+
 /**
- * 从锚定正则（如 `^(?:I20|I21|36\.0[67])`、`^R07`）确定性提取编码前缀；
- * 若非行首锚定或无法确定性提取非空前缀，则返回 `null`。
+ * 从锚定正则（如 `^(?:I20|I21|36\.0[67])`、`^I20|^I21`、`^R07`）确定性提取编码前缀；
+ * 顶层分支必须全部带行首锚点 `^` 且每个匹配分支都可证明产出非空前缀，否则返回 `null` 要求显式声明 `anchors`。
  */
 export function extractAnchoredCodePrefixesFromPattern(pattern: string): string[] | null {
   const trimmed = pattern.trim()
-  if (!trimmed.startsWith('^')) return null
-  let body = trimmed.slice(1)
-  if (body.endsWith('$') && !body.endsWith('\\$')) {
-    body = body.slice(0, -1)
-  }
-  while (
-    (body.startsWith('(?:') || body.startsWith('('))
-    && body.endsWith(')')
-  ) {
-    const inner = body.startsWith('(?:') ? body.slice(3, -1) : body.slice(1, -1)
-    let depth = 0
-    let wrapsEntire = true
-    let inBracket = false
-    let escaped = false
-    for (let i = 0; i < inner.length; i += 1) {
-      const ch = inner[i]!
-      if (escaped) {
-        escaped = false
-        continue
-      }
-      if (ch === '\\') {
-        escaped = true
-        continue
-      }
-      if (inBracket) {
-        if (ch === ']') inBracket = false
-        continue
-      }
-      if (ch === '[') {
-        inBracket = true
-        continue
-      }
-      if (ch === '(') depth += 1
-      else if (ch === ')') {
-        depth -= 1
-        if (depth < 0) {
-          wrapsEntire = false
-          break
-        }
-      }
-    }
-    if (!wrapsEntire || depth !== 0) break
-    body = inner
-  }
-  const branches = splitTopLevelAlternatives(body)
-  if (branches.length === 0) return null
+  if (trimmed.length === 0) return null
+  const topLevelBranches = splitTopLevelAlternatives(trimmed)
+  if (topLevelBranches.length === 0) return null
   const result = new Set<string>()
-  for (const branch of branches) {
-    const expanded = expandSimpleAnchoredBranch(branch)
+  for (const rawBranch of topLevelBranches) {
+    if (!rawBranch.startsWith('^')) {
+      return null
+    }
+    const anchoredBody = rawBranch.slice(1)
+    const expanded = extractPrefixesFromAnchoredBody(anchoredBody)
     if (expanded === null) return null
     for (const prefix of expanded) {
       result.add(prefix)
@@ -354,81 +399,157 @@ export interface DerivedTriggerAnchorsResult {
   readonly unextractableReasons: string[]
 }
 
-/**
- * 从触发条件 AST 的正例叶子节点确定性推导召回索引锚点（概念码或编码前缀）。
- * 无法推导的节点（例如非锚定正则、纯文本匹配或纯否定条件）将记录在 `unextractableReasons`。
- */
-export function deriveTriggerRecallAnchors(node: DiseasePackTriggerNode): DerivedTriggerAnchorsResult {
-  const byCategory = new Map<string, {
-    category: DiseasePackFactTriggerNode['category']
-    codePrefixes: Set<string>
-    conceptCodes: Set<string>
-  }>()
-  const unextractableReasons: string[] = []
+interface AnchorBucket {
+  category: DiseasePackFactTriggerNode['category']
+  codePrefixes: Set<string>
+  conceptCodes: Set<string>
+}
 
-  const bucketFor = (category: DiseasePackFactTriggerNode['category']) => {
-    const key = category ?? '__any__'
-    let bucket = byCategory.get(key)
-    if (bucket === undefined) {
-      bucket = { category, codePrefixes: new Set(), conceptCodes: new Set() }
-      byCategory.set(key, bucket)
+interface NodeAnchorEvaluation {
+  readonly buckets: Map<string, AnchorBucket>
+  readonly covered: boolean
+  readonly reasons: string[]
+}
+
+function mergeAnchorBuckets(
+  target: Map<string, AnchorBucket>,
+  source: Map<string, AnchorBucket>,
+): void {
+  for (const [key, src] of source.entries()) {
+    let dst = target.get(key)
+    if (dst === undefined) {
+      dst = { category: src.category, codePrefixes: new Set(), conceptCodes: new Set() }
+      target.set(key, dst)
     }
-    return bucket
+    for (const code of src.conceptCodes) dst.conceptCodes.add(code)
+    for (const prefix of src.codePrefixes) dst.codePrefixes.add(prefix)
   }
+}
 
-  const walk = (current: DiseasePackTriggerNode): void => {
-    switch (current.kind) {
-      case 'fact': {
-        if (current.presence === 'absent') return
-        const bucket = bucketFor(current.category)
-        let extracted = false
-        if (current.itemCodes !== undefined && current.itemCodes.length > 0) {
-          for (const code of current.itemCodes) {
-            bucket.conceptCodes.add(code)
-          }
-          extracted = true
+function evaluateNodeAnchors(current: DiseasePackTriggerNode): NodeAnchorEvaluation {
+  switch (current.kind) {
+    case 'fact': {
+      if (current.presence === 'absent') {
+        return {
+          buckets: new Map(),
+          covered: false,
+          reasons: [`absent fact trigger (category=${current.category ?? 'any'}) cannot supply positive recall anchors`],
         }
-        if (current.itemCodePattern !== undefined) {
-          const prefixes = extractAnchoredCodePrefixesFromPattern(current.itemCodePattern)
-          if (prefixes === null) {
-            unextractableReasons.push(
-              `itemCodePattern '${current.itemCodePattern}' cannot be deterministically reduced to anchored codePrefixes`,
-            )
-          } else {
-            for (const prefix of prefixes) {
-              bucket.codePrefixes.add(prefix)
-            }
-            extracted = true
-          }
+      }
+      const buckets = new Map<string, AnchorBucket>()
+      const key = current.category ?? '__any__'
+      const bucket: AnchorBucket = { category: current.category, codePrefixes: new Set(), conceptCodes: new Set() }
+      let covered = false
+      const reasons: string[] = []
+
+      // `matchesFactLeaf` 对 itemCodes 与 itemCodePattern 取交集：存在 itemCodes 时其本身即为完备召回超集。
+      if (current.itemCodes !== undefined && current.itemCodes.length > 0) {
+        for (const code of current.itemCodes) {
+          bucket.conceptCodes.add(code)
         }
-        if (!extracted) {
-          unextractableReasons.push(
-            `fact trigger (category=${current.category ?? 'any'}) declares neither itemCodes nor an anchored itemCodePattern`,
+        covered = true
+      }
+      if (current.itemCodePattern !== undefined) {
+        const prefixes = extractAnchoredCodePrefixesFromPattern(current.itemCodePattern)
+        if (prefixes !== null) {
+          for (const prefix of prefixes) {
+            bucket.codePrefixes.add(prefix)
+          }
+          covered = true
+        } else if (!covered) {
+          reasons.push(
+            `itemCodePattern '${current.itemCodePattern}' cannot be deterministically reduced to anchored codePrefixes covering all branches`,
           )
         }
-        return
       }
-      case 'allOf':
-      case 'anyOf':
-        for (const child of current.nodes) {
-          walk(child)
+      if (!covered && reasons.length === 0) {
+        reasons.push(
+          `fact trigger (category=${current.category ?? 'any'}) declares neither itemCodes nor an anchored itemCodePattern`,
+        )
+      }
+      if (covered) {
+        buckets.set(key, bucket)
+      }
+      return { buckets, covered, reasons }
+    }
+    case 'anyOf': {
+      const buckets = new Map<string, AnchorBucket>()
+      const reasons: string[] = []
+      if (current.nodes.length === 0) {
+        return { buckets, covered: false, reasons: ['empty anyOf trigger cannot derive recall anchors'] }
+      }
+      let allCovered = true
+      for (const child of current.nodes) {
+        const res = evaluateNodeAnchors(child)
+        if (!res.covered) {
+          allCovered = false
+          reasons.push(...res.reasons)
+        } else {
+          mergeAnchorBuckets(buckets, res.buckets)
         }
-        return
-      case 'sequence':
-        walk(current.first)
-        walk(current.then)
-        return
-      case 'not':
-        return
+      }
+      return { buckets: allCovered ? buckets : new Map(), covered: allCovered, reasons }
+    }
+    case 'allOf': {
+      const buckets = new Map<string, AnchorBucket>()
+      const reasons: string[] = []
+      let anyCovered = false
+      for (const child of current.nodes) {
+        const res = evaluateNodeAnchors(child)
+        if (res.covered) {
+          anyCovered = true
+          mergeAnchorBuckets(buckets, res.buckets)
+        } else {
+          reasons.push(...res.reasons)
+        }
+      }
+      return {
+        buckets: anyCovered ? buckets : new Map(),
+        covered: anyCovered,
+        reasons: anyCovered ? [] : reasons,
+      }
+    }
+    case 'sequence': {
+      const firstRes = evaluateNodeAnchors(current.first)
+      const thenRes = evaluateNodeAnchors(current.then)
+      const buckets = new Map<string, AnchorBucket>()
+      if (firstRes.covered) mergeAnchorBuckets(buckets, firstRes.buckets)
+      if (thenRes.covered) mergeAnchorBuckets(buckets, thenRes.buckets)
+      const covered = firstRes.covered || thenRes.covered
+      return {
+        buckets: covered ? buckets : new Map(),
+        covered,
+        reasons: covered ? [] : [...firstRes.reasons, ...thenRes.reasons],
+      }
+    }
+    case 'not':
+      return {
+        buckets: new Map(),
+        covered: false,
+        reasons: ['negated trigger (not) cannot supply positive recall anchors'],
+      }
+  }
+}
+
+/**
+ * 从触发条件 AST 确定性推导可证明覆盖全部匹配分支的召回索引锚点（概念码或编码前缀）。
+ * 无法证明覆盖全部分支时返回空的 `anchors` 并在 `unextractableReasons` 记录原因。
+ */
+export function deriveTriggerRecallAnchors(node: DiseasePackTriggerNode): DerivedTriggerAnchorsResult {
+  const evaluated = evaluateNodeAnchors(node)
+  if (!evaluated.covered) {
+    return {
+      anchors: [],
+      unextractableReasons: evaluated.reasons.length > 0
+        ? evaluated.reasons
+        : ['trigger contains no positive fact condition covering all matching branches'],
     }
   }
 
-  walk(node)
-
   const anchors: DiseasePackTriggerAnchor[] = []
-  for (const [, bucket] of [...byCategory.entries()].toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
-    const conceptCodes = [...bucket.conceptCodes]
-    const codePrefixes = [...bucket.codePrefixes]
+  for (const [, bucket] of [...evaluated.buckets.entries()].toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    const conceptCodes = [...bucket.conceptCodes].toSorted()
+    const codePrefixes = [...bucket.codePrefixes].toSorted()
     if (conceptCodes.length === 0 && codePrefixes.length === 0) continue
     anchors.push({
       ...(bucket.category === undefined ? {} : { category: bucket.category }),
@@ -437,11 +558,14 @@ export function deriveTriggerRecallAnchors(node: DiseasePackTriggerNode): Derive
     })
   }
 
-  if (anchors.length === 0 && unextractableReasons.length === 0) {
-    unextractableReasons.push('trigger contains no positive fact condition with conceptCodes or anchored codePrefixes')
+  if (anchors.length === 0) {
+    return {
+      anchors: [],
+      unextractableReasons: ['trigger contains no positive fact condition with conceptCodes or anchored codePrefixes'],
+    }
   }
 
-  return { anchors, unextractableReasons }
+  return { anchors, unextractableReasons: [] }
 }
 
 function collectPositiveTriggerItemMatchers(
@@ -528,9 +652,20 @@ export function validateAndParseDiseasePack(
         `Disease pack ${pack.manifest.id} trigger '${trigger.id}' cannot deterministically derive recall anchors (${derived.unextractableReasons.join('; ')}); please explicitly declare anchors (conceptCodes or codePrefixes)`,
       )
     }
+    const validatedAnchors = diseasePackTriggerAnchorsSchema.safeParse(derived.anchors)
+    if (!validatedAnchors.success) {
+      const issueSummary = validatedAnchors.error.issues
+        .slice(0, 5)
+        .map(issue => `${issue.path.join('.') || '<root>'}: ${issue.message}`)
+        .join('; ')
+      throw new DiseasePackValidationError(
+        'PACK_SCHEMA_INVALID',
+        `Disease pack ${pack.manifest.id} trigger '${trigger.id}' derived recall anchors failed schema validation: ${issueSummary}`,
+      )
+    }
     return {
       ...trigger,
-      anchors: derived.anchors,
+      anchors: validatedAnchors.data,
     }
   })
   const normalizedPack: DiseasePack = {
@@ -614,6 +749,7 @@ function applyTightenedValidityOverrides(
  */
 export function mergeThreeLayerPack(input: {
   contentHash?: string | undefined
+  effectiveStatus?: DiseasePackStatus | undefined
   publicLayer?: PublicLayerPolicyInput | undefined
   diseasePack: DiseasePack
   hospitalOverlay?: unknown
@@ -756,11 +892,12 @@ export function mergeThreeLayerPack(input: {
     effectiveExamPassThreshold,
     effectiveForbiddenActions: forbiddenActions,
     effectiveRedLines: [...redLineById.values()],
+    ...(input.effectiveStatus === undefined ? {} : { effectiveStatus: input.effectiveStatus }),
     effectiveValidityDaysByItemCode: validityMap,
     ...(overlay === undefined ? {} : { hospitalOverlay: overlay }),
     localizations: overlay?.localizations ?? {},
     pack: effectivePack,
-    trustLevel: input.trustLevel ?? 'builtin',
+    trustLevel: input.trustLevel ?? 'dev-unsigned',
   })
 }
 
@@ -1116,7 +1253,9 @@ export function evaluatePackActivation(
   const matchedInapplicableIds = matchedInapplicables.map(item => item.id)
   const matchedTriggerIds = matchedTriggers.map(item => item.id)
 
-  if (effectivePack.pack.manifest.status === 'retired') {
+  const packStatus = resolveEffectivePackStatus(effectivePack)
+
+  if (packStatus === 'retired') {
     return {
       activationReason: 'pack-retired',
       activationStatus: 'inactive',
@@ -1164,7 +1303,7 @@ export function evaluatePackActivation(
     }
   }
 
-  if (effectivePack.pack.manifest.status === 'draft') {
+  if (packStatus === 'draft') {
     return {
       activationReason: 'pack-draft',
       activationStatus: 'inactive',

@@ -459,7 +459,7 @@ const operationCliMetadataList = [
     },
     risk: 'read',
     roles: ['administrator', 'outpatient-doctor', 'inpatient-doctor', 'ward-nurse', 'medical-records'],
-    summary: '列出已注册声明式专病包清单及其 SHA-256 指纹、包类型与支持任务列表；不修改业务事实',
+    summary: '列出已注册声明式专病包 v2 清单及其 formatVersion、publisher、trustLevel、contentHash（及兼容别名 fingerprint）、包类型与支持任务列表；不修改业务事实',
     version: 1,
   },
   {
@@ -2876,7 +2876,7 @@ const operationCliMetadataList = [
     requirements: { expectedVersions: false, idempotency: 'none' },
     risk: 'read',
     roles: ['administrator'],
-    summary: '运行专病包离线确定性回归考卷与 7 类公共陷阱套件（零模型调用、零真值泄漏），输出 5 层归因与标准化报告；packDir 仅限随版本发布的包目录，否则返回 400 PACK_DIR_NOT_ALLOWED',
+    summary: '运行专病包离线确定性回归考卷与 7 类公共陷阱套件（零模型调用、零真值泄漏），输出 5 层归因与标准化报告；packDir 仅限随版本发布的包目录（否则返回 400 PACK_DIR_NOT_ALLOWED），包归档或目录布局违规返回 422 PACK_ARCHIVE_REJECTED，checksums.json 或算子校验和/签名无效返回 422 PACK_SIGNATURE_INVALID',
     version: 1,
   },
   {
@@ -2886,7 +2886,7 @@ const operationCliMetadataList = [
     requirements: { expectedVersions: false, idempotency: 'required' },
     risk: 'high-risk-write',
     roles: ['administrator'],
-    summary: '执行纯机器回归与 7 类公共陷阱激活门禁；全部达标且既有激活包零回归时启用专病包，否则返回 409 DSAP_EXAM_GATE_FAILED 阻断启用；packDir 仅限随版本发布的包目录，否则返回 400 PACK_DIR_NOT_ALLOWED',
+    summary: '执行纯机器回归与 7 类公共陷阱激活门禁；全部达标且既有激活包零回归时启用专病包，否则返回 409 DSAP_EXAM_GATE_FAILED 阻断启用；packDir 仅限随版本发布的包目录（否则返回 400 PACK_DIR_NOT_ALLOWED），包归档或目录布局违规返回 422 PACK_ARCHIVE_REJECTED，checksums.json 或算子校验和/签名无效返回 422 PACK_SIGNATURE_INVALID',
     version: 1,
   },
   {

@@ -43,7 +43,7 @@ export function inspectDiseasePackDirectory(
 ): { contentHash?: string; packId: string; problems: string[] } {
   let effective
   try {
-    effective = new DiseasePackRegistry({ includeBuiltinDraftPacks: false }).loadDirectory(packDir, { verifyFingerprint: true })
+    effective = new DiseasePackRegistry({ includeBuiltinDraftPacks: false }).loadDirectory(packDir)
   } catch (error) {
     return { packId: basename(packDir), problems: [error instanceof Error ? error.message : String(error)] }
   }

@@ -37,6 +37,7 @@ import {
   evaluatePackTrigger,
   evaluateTaskReadiness,
   mergeThreeLayerPack,
+  resolveEffectivePackStatus,
   validateRuleOutCheckItemConsistency,
 } from '@clinmesh/core/disease-pack'
 import {
@@ -73,6 +74,7 @@ import type { ClinicalFactLedgerService } from './clinical-fact-ledger-service.t
 import {
   DiseasePackRegistry,
   DiseasePackRuntimeError,
+  computeLegacyV1DiseasePackFingerprint,
   resolveServerPackageAsset,
   type DiseasePackRuntimeService,
 } from './disease-pack-runtime-service.ts'
@@ -299,18 +301,28 @@ function defaultSystemForCategory(category: string): string {
 }
 
 function pickCandidatePackView(effectivePack: EffectiveDiseasePack): EffectiveDiseasePack {
-  if (effectivePack.pack.manifest.status !== 'draft') return effectivePack
-  const promotedPack = {
-    ...effectivePack.pack,
-    manifest: {
-      ...effectivePack.pack.manifest,
-      status: 'active' as const,
-    },
-  }
+  if (resolveEffectivePackStatus(effectivePack) !== 'draft') return effectivePack
   return mergeThreeLayerPack({
-    diseasePack: promotedPack,
+    contentHash: effectivePack.contentHash,
+    diseasePack: effectivePack.pack,
+    effectiveStatus: 'active',
     ...(effectivePack.hospitalOverlay === undefined ? {} : { hospitalOverlay: effectivePack.hospitalOverlay }),
+    trustLevel: effectivePack.trustLevel,
   })
+}
+
+function matchesApprovedSourceFingerprint(
+  effective: EffectiveDiseasePack,
+  row: Pick<PersistedPackActivationRow, 'pack_version' | 'source_fingerprint'>,
+): boolean {
+  if (effective.contentHash === row.source_fingerprint) {
+    return true
+  }
+  if (effective.pack.manifest.version !== row.pack_version) {
+    return false
+  }
+  const legacyV1Hash = computeLegacyV1DiseasePackFingerprint(effective.pack)
+  return legacyV1Hash !== null && legacyV1Hash === row.source_fingerprint
 }
 
 function materializeCueIntoFhir(
@@ -554,8 +566,9 @@ export class DiseasePackExamService {
     for (const row of rows) {
       if (this.#diseasePacks.registry.hasPack(row.pack_id)) {
         const current = this.#diseasePacks.registry.getEffective(row.pack_id)
-        if (current.pack.manifest.status === 'active') continue
-        if (current.pack.manifest.status === 'draft' && current.contentHash === row.source_fingerprint) {
+        const currentStatus = resolveEffectivePackStatus(current)
+        if (currentStatus === 'active') continue
+        if (currentStatus === 'draft' && matchesApprovedSourceFingerprint(current, row)) {
           this.#diseasePacks.registry.activatePack(row.pack_id)
           restoredPackIds.push(row.pack_id)
         } else {
@@ -569,13 +582,12 @@ export class DiseasePackExamService {
             includeBuiltinDraftPacks: false,
             packs: [],
             registeredClinicianReviewers: this.#diseasePacks.registry.listRegisteredClinicianReviewers(),
-            verifyFingerprint: true,
           })
-          const loaded = probe.loadDirectory(row.pack_dir, { verifyFingerprint: true })
+          const loaded = probe.loadDirectory(row.pack_dir)
           if (
             loaded.pack.manifest.id === row.pack_id
-            && loaded.pack.manifest.status === 'draft'
-            && loaded.contentHash === row.source_fingerprint
+            && resolveEffectivePackStatus(loaded) === 'draft'
+            && matchesApprovedSourceFingerprint(loaded, row)
           ) {
             this.#diseasePacks.registry.activatePack(row.pack_id, { packDir: row.pack_dir })
             restoredPackIds.push(row.pack_id)
@@ -598,7 +610,7 @@ export class DiseasePackExamService {
   verifyStartupActivePacks(): { demotedPackIds: string[]; verifiedPackIds: string[] } {
     const activeEntries = this.#diseasePacks.registry
       .listEffective()
-      .filter(entry => entry.pack.manifest.status === 'active')
+      .filter(entry => resolveEffectivePackStatus(entry) === 'active')
     if (activeEntries.length === 0) {
       return { demotedPackIds: [], verifiedPackIds: [] }
     }
@@ -648,7 +660,7 @@ export class DiseasePackExamService {
         }))
         const allActiveInRegistry = registry
           .listEffective()
-          .filter(entry => entry.pack.manifest.status === 'active')
+          .filter(entry => resolveEffectivePackStatus(entry) === 'active')
         publicTrapRun = this.#runSevenPublicTraps(harness, allActiveInRegistry, nowIso)
       } finally {
         harness.close()
@@ -836,7 +848,7 @@ export class DiseasePackExamService {
       }).run
 
       existingActiveRuns = allPacks
-        .filter(item => item.pack.manifest.id !== input.packId && item.pack.manifest.status === 'active')
+        .filter(item => item.pack.manifest.id !== input.packId && resolveEffectivePackStatus(item) === 'active')
         .map(item => this.#evaluateSinglePackExamSuite(harness, registry, item, { injectFault: 'none', nowIso }).run)
 
       publicTrapRun = this.#runSevenPublicTraps(harness, allPacks, nowIso)
@@ -917,7 +929,7 @@ export class DiseasePackExamService {
         previousStatus,
         publicTrapRun,
         regressionChecks: gate.regressionChecks,
-        status: effective.pack.manifest.status,
+        status: resolveEffectivePackStatus(effective),
       })
       return {
         data: payload,
@@ -953,20 +965,9 @@ export class DiseasePackExamService {
     packDir?: string | undefined
     packId?: string | undefined
   }): DiseasePackRegistry {
-    const existingPacks = this.#diseasePacks.registry.listEffective().map(item => item.pack)
-    const registry = new DiseasePackRegistry({
-      includeBuiltinDraftPacks: false,
-      packs: existingPacks,
-      registeredClinicianReviewers: this.#diseasePacks.registry.listRegisteredClinicianReviewers(),
-      verifyFingerprint: false,
-    })
-    for (const item of this.#diseasePacks.registry.listEffective()) {
-      if (item.hospitalOverlay !== undefined) {
-        registry.applyHospitalOverlay(item.hospitalOverlay)
-      }
-    }
+    const registry = this.#diseasePacks.registry.cloneForEvaluation()
     if (input.packDir !== undefined) {
-      registry.loadDirectory(input.packDir, { verifyFingerprint: true })
+      registry.loadDirectory(input.packDir)
     }
     if (input.packId !== undefined && !registry.hasPack(input.packId)) {
       throw new DiseasePackRuntimeError('DISEASE_PACK_NOT_FOUND', `未注册专病包 ${input.packId}`, 404)
@@ -1100,7 +1101,7 @@ export class DiseasePackExamService {
         layerFailures: summary.layerFailures,
         llmInvocationCount: 0,
         packId: effective.pack.manifest.id,
-        packStatus: effective.pack.manifest.status,
+        packStatus: resolveEffectivePackStatus(effective),
         packType: effective.pack.manifest.packType,
         packVersion: effective.pack.manifest.version,
         passRate: summary.passRate,

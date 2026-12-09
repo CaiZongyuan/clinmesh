@@ -610,8 +610,10 @@ export const diseasePackTriggerAnchorSchema = z.object({
 })
 export type DiseasePackTriggerAnchor = z.infer<typeof diseasePackTriggerAnchorSchema>
 
+export const diseasePackTriggerAnchorsSchema = z.array(diseasePackTriggerAnchorSchema).min(1).max(32)
+
 export const diseasePackTriggerRuleSchema = z.object({
-  anchors: z.array(diseasePackTriggerAnchorSchema).min(1).max(32).optional(),
+  anchors: diseasePackTriggerAnchorsSchema.optional(),
   condition: diseasePackTriggerNodeSchema,
   descriptionZh: nonEmptyText.optional(),
   id: diseasePackSlugSchema,
@@ -762,11 +764,12 @@ export const effectiveDiseasePackSchema = z.object({
   effectiveExamPassThreshold: z.number().min(0).max(1),
   effectiveForbiddenActions: z.array(boundedCode),
   effectiveRedLines: z.array(diseasePackRedLineRuleSchema),
+  effectiveStatus: diseasePackStatusSchema.optional(),
   effectiveValidityDaysByItemCode: z.record(boundedCode, z.number().int().positive()),
   hospitalOverlay: hospitalOverlaySchema.optional(),
   localizations: hospitalOverlayLocalizationsSchema,
   pack: diseasePackSchema,
-  trustLevel: diseasePackTrustLevelSchema.default('builtin'),
+  trustLevel: diseasePackTrustLevelSchema.default('dev-unsigned'),
 }).strict()
 export type EffectiveDiseasePack = z.infer<typeof effectiveDiseasePackSchema>
 

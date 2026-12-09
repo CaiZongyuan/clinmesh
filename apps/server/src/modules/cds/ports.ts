@@ -489,6 +489,11 @@ export interface GuidelineTopicSourceReadResult {
 
 export interface CdsDiseasePackRegistryPort {
   listEffective(): readonly EffectiveDiseasePack[]
+  getOrComputeDerived?<T>(
+    namespace: string,
+    effective: EffectiveDiseasePack,
+    compute: (effective: EffectiveDiseasePack) => T,
+  ): T
 }
 
 export interface CdsActiveRuntimeSummary {

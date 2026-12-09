@@ -80,7 +80,7 @@ function normalizePackInput(
   if ('pack' in raw && raw.pack !== undefined && 'effectiveAllowedTools' in raw) {
     const effective = raw as EffectiveDiseasePack
     return {
-      active: effective.pack.manifest.status !== 'retired',
+      active: (effective.effectiveStatus ?? effective.pack.manifest.status) !== 'retired',
       pack: effective.pack,
       vocabulary: fallbackVocabulary ?? resolveEffectiveConceptVocabulary({
         ...(effective.hospitalOverlay?.conceptVocabulary === undefined ? {} : { hospitalLayer: effective.hospitalOverlay.conceptVocabulary }),
@@ -102,7 +102,7 @@ function normalizePackInput(
     ? wrapper.active
     : wrapper.entry !== undefined
       ? wrapper.entry.activationStatus === 'active' && wrapper.entry.exited !== true && wrapper.entry.activationReason !== 'pack-exited'
-      : pack.manifest.status !== 'retired'
+      : (effective?.effectiveStatus ?? pack.manifest.status) !== 'retired'
   const vocabulary = wrapper.vocabulary ?? fallbackVocabulary ?? resolveEffectiveConceptVocabulary({
     ...(effective?.hospitalOverlay?.conceptVocabulary === undefined ? {} : { hospitalLayer: effective.hospitalOverlay.conceptVocabulary }),
     ...(pack.conceptVocabulary === undefined ? {} : { packLayer: pack.conceptVocabulary }),

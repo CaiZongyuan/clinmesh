@@ -29,13 +29,39 @@ const FORBIDDEN_PACK_OVERLAY_FILENAMES = new Set(['hospital-overlay.json', 'over
 const DATA_SECTION_FILENAME_SET = new Set<string>(DISEASE_PACK_DATA_SECTION_FILENAMES)
 const SCRIPT_OR_EXECUTABLE_EXT_RE = /\.(?:[cm]?[jt]s|jsx|tsx|py|sh|rb|php|pl|exe|dll|so|wasm)$/i
 const OPERATOR_MODULE_EXT_RE = /\.(?:[cm]?js)$/i
+const WINDOWS_DRIVE_PREFIX_RE = /^[A-Za-z]:/
 
 // 预留 512 个文件对应的 tar 头部与 512B 对齐填充余量，避免合法满载归档在 gunzip 阶段误杀，
 // 同时阻止任意规模 gzip 炸弹在内存中无限解压。
 const MAX_TAR_STREAM_BYTES =
   DISEASE_PACK_ARCHIVE_LIMITS.maxTotalUncompressedBytes
   + DISEASE_PACK_ARCHIVE_LIMITS.maxFileCount * 1024
-  + 64 * 1024
+  + 1024 * 1024
+
+const MAX_PAX_HEADER_BYTES = 64 * 1024
+const MAX_PAX_RECORDS_PER_HEADER = 64
+const MAX_PAX_TOTAL_HEADERS = 1024
+const MAX_PAX_TOTAL_BYTES = 512 * 1024
+const MAX_PAX_VALUE_BYTES = 4096
+const MAX_GNU_LONGNAME_BYTES = 4096
+
+const ALLOWED_PAX_KEYS = new Set([
+  'atime',
+  'ctime',
+  'gid',
+  'gname',
+  'mtime',
+  'path',
+  'size',
+  'uid',
+  'uname',
+])
+
+const utf8FatalDecoder = new TextDecoder('utf-8', { fatal: true })
+
+// 仅在全部文件字节与 SHA-256 校验通过后按内容哈希寻址复用已校验的 DiseasePack 对象，绝不跳过字节校验。
+const MAX_VERIFIED_PACK_CACHE_ENTRIES = 64
+const verifiedPackByContentHash = new Map<string, DiseasePack>()
 
 export interface LoadedDiseasePackArtifact {
   readonly checksums: readonly DiseasePackFileChecksum[]
@@ -48,8 +74,8 @@ export interface LoadedDiseasePackArtifact {
 }
 
 export interface ReadDiseasePackArtifactOptions {
+  /** 仅由服务端可信入口显式授予（例如内置官方包发现入口传 `'builtin'`）；普通读取一律默认 `'dev-unsigned'`。 */
   readonly trustLevel?: DiseasePackTrustLevel | undefined
-  readonly verifyChecksums?: boolean | undefined
 }
 
 export function sha256HexBytes(data: Uint8Array | string): string {
@@ -77,8 +103,16 @@ function rejectSchema(message: string): never {
   throw new DiseasePackValidationError('PACK_SCHEMA_INVALID', message, 400)
 }
 
+function decodeStrictUtf8(bytes: Uint8Array, contextLabel: string): string {
+  try {
+    return utf8FatalDecoder.decode(bytes)
+  } catch {
+    rejectArchive(`${contextLabel} 包含非法 UTF-8 字节序列`)
+  }
+}
+
 function parseJsonObjectStrict(bytes: Uint8Array, label: string): Record<string, unknown> {
-  const text = Buffer.from(bytes).toString('utf8')
+  const text = decodeStrictUtf8(bytes, label)
   let parsed: unknown
   try {
     parsed = JSON.parse(text)
@@ -113,6 +147,9 @@ function normalizeAndValidateTarPath(rawPath: string, isDirectory: boolean): str
   if (rawPath.startsWith('/')) {
     rejectArchive(`归档禁止绝对路径: ${rawPath}`)
   }
+  if (WINDOWS_DRIVE_PREFIX_RE.test(rawPath)) {
+    rejectArchive(`归档禁止 Windows 盘符或非 POSIX 绝对路径: ${rawPath}`)
+  }
 
   let normalized = rawPath
   if (isDirectory && normalized.endsWith('/')) {
@@ -127,7 +164,7 @@ function normalizeAndValidateTarPath(rawPath: string, isDirectory: boolean): str
   if (normalized.length === 0) {
     return isDirectory ? null : rejectArchive(`归档包含非法路径: ${rawPath}`)
   }
-  if (normalized.startsWith('/') || normalized.endsWith('/')) {
+  if (normalized.startsWith('/') || normalized.endsWith('/') || WINDOWS_DRIVE_PREFIX_RE.test(normalized)) {
     rejectArchive(`归档路径格式非法: ${rawPath}`)
   }
 
@@ -136,17 +173,20 @@ function normalizeAndValidateTarPath(rawPath: string, isDirectory: boolean): str
     if (segment.length === 0 || segment === '.' || segment === '..') {
       rejectArchive(`归档禁止路径穿越或非规范路径段: ${rawPath}`)
     }
+    if (WINDOWS_DRIVE_PREFIX_RE.test(segment)) {
+      rejectArchive(`归档路径段禁止非 POSIX 盘符形式: ${rawPath}`)
+    }
   }
   return normalized
 }
 
-function readTarString(header: Uint8Array, offset: number, length: number): string {
+function readTarString(header: Uint8Array, offset: number, length: number, label: string): string {
   let end = offset
   const limit = offset + length
   while (end < limit && header[end] !== 0) {
     end += 1
   }
-  return Buffer.from(header.subarray(offset, end)).toString('utf8')
+  return decodeStrictUtf8(header.subarray(offset, end), `归档头部 ${label}`)
 }
 
 function parseTarNumber(header: Uint8Array, offset: number, length: number, label: string): number {
@@ -165,7 +205,7 @@ function parseTarNumber(header: Uint8Array, offset: number, length: number, labe
     }
     return value
   }
-  const raw = readTarString(header, offset, length).trim()
+  const raw = readTarString(header, offset, length, label).trim()
   if (raw.length === 0) return 0
   if (!/^[0-7]+$/.test(raw)) {
     rejectArchive(`归档头部 ${label} 不是合法八进制数: ${raw}`)
@@ -191,55 +231,136 @@ function verifyTarHeaderChecksum(header: Uint8Array): void {
   }
 }
 
-function isZeroBlock(block: Uint8Array): boolean {
-  for (let i = 0; i < block.length; i += 1) {
-    if (block[i] !== 0) return false
+function isZeroBytes(bytes: Uint8Array): boolean {
+  for (let i = 0; i < bytes.length; i += 1) {
+    if (bytes[i] !== 0) return false
   }
   return true
 }
 
+/** 按字节线性解析 PAX 扩展记录：限制条数、单字段长度、允许字段白名单并强制严格 UTF-8。 */
 function parsePaxRecords(data: Uint8Array): Record<string, string> {
-  const text = Buffer.from(data).toString('utf8')
   const records: Record<string, string> = {}
-  let cursor = 0
-  while (cursor < text.length) {
-    const spaceIdx = text.indexOf(' ', cursor)
-    if (spaceIdx === -1) {
-      rejectArchive('归档 PAX 扩展头格式损坏')
+  let byteOffset = 0
+  let recordCount = 0
+
+  while (byteOffset < data.byteLength) {
+    recordCount += 1
+    if (recordCount > MAX_PAX_RECORDS_PER_HEADER) {
+      rejectArchive(`归档 PAX 扩展头记录数超过上限（最大 ${MAX_PAX_RECORDS_PER_HEADER} 条）`)
     }
-    const lenStr = text.slice(cursor, spaceIdx)
-    if (!/^\d+$/.test(lenStr)) {
-      rejectArchive('归档 PAX 扩展头长度字段非法')
+
+    let spaceOffset = byteOffset
+    const digitLimit = Math.min(data.byteLength, byteOffset + 12)
+    while (spaceOffset < digitLimit && data[spaceOffset] !== 0x20) {
+      const b = data[spaceOffset]!
+      if (b < 0x30 || b > 0x39) {
+        rejectArchive('归档 PAX 扩展头长度字段含非数字字节')
+      }
+      spaceOffset += 1
     }
+    if (spaceOffset === byteOffset || spaceOffset >= data.byteLength || data[spaceOffset] !== 0x20) {
+      rejectArchive('归档 PAX 扩展头格式损坏（缺少长度分隔空格）')
+    }
+
+    const lenStr = decodeStrictUtf8(data.subarray(byteOffset, spaceOffset), 'PAX 长度')
     const recordByteLen = Number.parseInt(lenStr, 10)
-    if (recordByteLen <= 0) {
-      rejectArchive('归档 PAX 扩展头长度必须为正数')
+    if (!Number.isSafeInteger(recordByteLen) || recordByteLen < (spaceOffset - byteOffset) + 4) {
+      rejectArchive(`归档 PAX 扩展头记录长度非法: ${lenStr}`)
     }
-    const recordBytes = Buffer.from(text.slice(cursor), 'utf8')
-    if (recordByteLen > recordBytes.length) {
+    const recordEnd = byteOffset + recordByteLen
+    if (recordEnd > data.byteLength) {
       rejectArchive('归档 PAX 扩展头截断')
     }
-    const recordText = recordBytes.subarray(0, recordByteLen).toString('utf8')
-    const eqIdx = recordText.indexOf('=', spaceIdx - cursor + 1)
-    if (eqIdx === -1 || !recordText.endsWith('\n')) {
+    if (data[recordEnd - 1] !== 0x0a) {
+      rejectArchive('归档 PAX 扩展头记录未以换行符结束')
+    }
+
+    const bodyStart = spaceOffset + 1
+    const bodyEnd = recordEnd - 1
+    let eqOffset = -1
+    for (let i = bodyStart; i < bodyEnd; i += 1) {
+      if (data[i] === 0x3d) {
+        eqOffset = i
+        break
+      }
+    }
+    if (eqOffset === -1 || eqOffset === bodyStart) {
       rejectArchive('归档 PAX 扩展头键值格式无效')
     }
-    const key = recordText.slice(spaceIdx - cursor + 1, eqIdx)
-    const value = recordText.slice(eqIdx + 1, -1)
+
+    const valueByteLen = bodyEnd - (eqOffset + 1)
+    if (valueByteLen > MAX_PAX_VALUE_BYTES) {
+      rejectArchive(`归档 PAX 扩展头字段值超出长度上限（最大 ${MAX_PAX_VALUE_BYTES} 字节）`)
+    }
+
+    const key = decodeStrictUtf8(data.subarray(bodyStart, eqOffset), 'PAX 键名')
+    if (!ALLOWED_PAX_KEYS.has(key)) {
+      rejectArchive(`归档 PAX 扩展头包含不支持的字段: ${key}`)
+    }
+    if (Object.hasOwn(records, key)) {
+      rejectArchive(`归档 PAX 扩展头包含重复字段: ${key}`)
+    }
+
+    const value = decodeStrictUtf8(data.subarray(eqOffset + 1, bodyEnd), `PAX 字段 ${key}`)
     records[key] = value
-    cursor += recordText.length
+    byteOffset = recordEnd
   }
+
   return records
 }
 
-/** 仅在内存中解析并校验 tar 字节流，严禁落盘、严禁符号链接／硬链接／设备文件／路径穿越／超限。 */
+function registerCaseFoldedPath(
+  caseFoldedPaths: Map<string, string>,
+  path: string,
+  allowExactMatch = false,
+): void {
+  const lower = path.toLowerCase()
+  const existing = caseFoldedPaths.get(lower)
+  if (existing !== undefined) {
+    if (allowExactMatch && existing === path) return
+    if (existing !== path) {
+      rejectArchive(`专病包包含仅大小写不同的冲突路径: ${existing} 与 ${path}`)
+    }
+  } else {
+    caseFoldedPaths.set(lower, path)
+  }
+}
+
+function registerAncestorsAndCheckCollisions(
+  normalizedPath: string,
+  files: ReadonlyMap<string, Uint8Array>,
+  implicitParentDirs: Set<string>,
+  caseFoldedPaths: Map<string, string>,
+): void {
+  const segments = normalizedPath.split('/')
+  let prefix = ''
+  for (let i = 0; i < segments.length - 1; i += 1) {
+    prefix = prefix.length === 0 ? segments[i]! : `${prefix}/${segments[i]!}`
+    if (files.has(prefix)) {
+      rejectArchive(`归档存在目录与文件同名冲突: ${prefix}`)
+    }
+    registerCaseFoldedPath(caseFoldedPaths, prefix, true)
+    implicitParentDirs.add(prefix)
+  }
+}
+
+/** 仅在内存中解析并校验 tar 字节流，严禁落盘、严禁符号链接／硬链接／设备文件／路径穿越／尾随数据／超限。 */
 function parseTarBufferInMemory(tarBytes: Uint8Array): Map<string, Uint8Array> {
   const files = new Map<string, Uint8Array>()
+  const seenDirs = new Set<string>()
+  const implicitParentDirs = new Set<string>()
+  const caseFoldedPaths = new Map<string, string>()
+
   let offset = 0
   let totalFileBytes = 0
-  let nextPaxPath: string | undefined
-  let nextPaxSize: number | undefined
-  let nextGnuLongName: string | undefined
+  let paxHeaderCount = 0
+  let paxTotalBytes = 0
+
+  let hasPendingPax = false
+  let pendingPaxPath: string | undefined
+  let pendingPaxSize: number | undefined
+  let pendingGnuLongName: string | undefined
 
   while (offset < tarBytes.byteLength) {
     if (offset + 512 > tarBytes.byteLength) {
@@ -248,12 +369,19 @@ function parseTarBufferInMemory(tarBytes: Uint8Array): Map<string, Uint8Array> {
     const header = tarBytes.subarray(offset, offset + 512)
     offset += 512
 
-    if (isZeroBlock(header)) {
-      // 标准 tar 结尾为两个连续全零块；允许结尾全零填充
-      if (offset + 512 <= tarBytes.byteLength && isZeroBlock(tarBytes.subarray(offset, offset + 512))) {
-        break
+    if (isZeroBytes(header)) {
+      if (hasPendingPax || pendingGnuLongName !== undefined) {
+        rejectArchive('归档扩展头缺少后续目标条目即到达结束块')
       }
-      continue
+      // 标准 tar 结束为两个连续全零 512B 块，其后仅允许全零填充；任何非零尾随数据必须拒绝。
+      if (offset + 512 > tarBytes.byteLength) {
+        rejectArchive('归档结束块不完整（缺少第二个 512 字节全零块）')
+      }
+      const trailing = tarBytes.subarray(offset)
+      if (!isZeroBytes(trailing)) {
+        rejectArchive('归档结束块后存在非零尾随数据')
+      }
+      break
     }
 
     verifyTarHeaderChecksum(header)
@@ -261,54 +389,73 @@ function parseTarBufferInMemory(tarBytes: Uint8Array): Map<string, Uint8Array> {
     const typeByte = header[156]!
     const typeFlag = typeByte === 0 ? '0' : String.fromCharCode(typeByte)
     const headerSize = parseTarNumber(header, 124, 12, 'size')
-    const effectiveSize = nextPaxSize ?? headerSize
 
-    const rawNameField = readTarString(header, 0, 100)
-    const rawPrefixField = readTarString(header, 345, 155)
+    const rawNameField = readTarString(header, 0, 100, 'name')
+    const rawPrefixField = readTarString(header, 345, 155, 'prefix')
     const combinedHeaderName = rawPrefixField.length > 0 ? `${rawPrefixField}/${rawNameField}` : rawNameField
-    const effectiveRawName = nextPaxPath ?? nextGnuLongName ?? combinedHeaderName
 
-    const paddedSize = Math.ceil(effectiveSize / 512) * 512
-    if (offset + effectiveSize > tarBytes.byteLength || offset + paddedSize > tarBytes.byteLength) {
-      rejectArchive(`归档条目 ${effectiveRawName} 数据截断`)
+    // 1. 先识别并处理扩展头类型：扩展头绝不消费上一条目的 PAX size，且不支持链式重复扩展头或全局扩展头。
+    if (typeFlag === 'g') {
+      rejectArchive('归档禁止 PAX 全局扩展头（type=g）')
     }
 
     if (typeFlag === 'x') {
-      if (effectiveSize > 64 * 1024) {
-        rejectArchive('归档 PAX 扩展头超出大小上限')
+      if (hasPendingPax) {
+        rejectArchive('归档禁止连续叠加多个 PAX 扩展头（type=x）')
       }
-      const pax = parsePaxRecords(tarBytes.subarray(offset, offset + effectiveSize))
-      if (pax.path !== undefined) nextPaxPath = pax.path
+      if (headerSize > MAX_PAX_HEADER_BYTES) {
+        rejectArchive(`归档 PAX 扩展头超出单头上限（最大 ${MAX_PAX_HEADER_BYTES} 字节）`)
+      }
+      paxHeaderCount += 1
+      paxTotalBytes += headerSize
+      if (paxHeaderCount > MAX_PAX_TOTAL_HEADERS || paxTotalBytes > MAX_PAX_TOTAL_BYTES) {
+        rejectArchive('归档 PAX 扩展头累计数量或体积超过上限')
+      }
+      const paddedHeaderSize = Math.ceil(headerSize / 512) * 512
+      if (offset + headerSize > tarBytes.byteLength || offset + paddedHeaderSize > tarBytes.byteLength) {
+        rejectArchive('归档 PAX 扩展头数据截断')
+      }
+      const pax = parsePaxRecords(tarBytes.subarray(offset, offset + headerSize))
+      hasPendingPax = true
+      if (pax.path !== undefined) pendingPaxPath = pax.path
       if (pax.size !== undefined) {
-        if (!/^\d+$/.test(pax.size)) rejectArchive(`归档 PAX size 非法: ${pax.size}`)
-        nextPaxSize = Number.parseInt(pax.size, 10)
+        if (!/^\d+$/.test(pax.size)) {
+          rejectArchive(`归档 PAX size 非法: ${pax.size}`)
+        }
+        const parsedPaxSize = Number.parseInt(pax.size, 10)
+        if (!Number.isSafeInteger(parsedPaxSize) || parsedPaxSize < 0) {
+          rejectArchive(`归档 PAX size 超出安全整数范围: ${pax.size}`)
+        }
+        pendingPaxSize = parsedPaxSize
       }
-      offset += paddedSize
-      continue
-    }
-
-    if (typeFlag === 'g') {
-      if (effectiveSize > 64 * 1024) {
-        rejectArchive('归档 PAX 全局扩展头超出大小上限')
-      }
-      offset += paddedSize
+      offset += paddedHeaderSize
       continue
     }
 
     if (typeFlag === 'L') {
-      if (effectiveSize > 64 * 1024) {
-        rejectArchive('归档 GNU 长文件名头超出大小上限')
+      if (pendingGnuLongName !== undefined || hasPendingPax) {
+        rejectArchive('归档禁止重复或混合叠加 GNU 长文件名扩展头（type=L）')
       }
-      const longNameBuf = tarBytes.subarray(offset, offset + effectiveSize)
-      nextGnuLongName = readTarString(longNameBuf, 0, longNameBuf.length)
-      offset += paddedSize
+      if (headerSize === 0 || headerSize > MAX_GNU_LONGNAME_BYTES) {
+        rejectArchive(`归档 GNU 长文件名头大小非法（上限 ${MAX_GNU_LONGNAME_BYTES} 字节）`)
+      }
+      const paddedHeaderSize = Math.ceil(headerSize / 512) * 512
+      if (offset + headerSize > tarBytes.byteLength || offset + paddedHeaderSize > tarBytes.byteLength) {
+        rejectArchive('归档 GNU 长文件名头数据截断')
+      }
+      const longNameBuf = tarBytes.subarray(offset, offset + headerSize)
+      pendingGnuLongName = readTarString(longNameBuf, 0, longNameBuf.length, 'GNU LongName')
+      offset += paddedHeaderSize
       continue
     }
 
-    // 重置单条目扩展头，避免泄漏到后续条目
-    nextPaxPath = undefined
-    nextPaxSize = undefined
-    nextGnuLongName = undefined
+    // 2. 消费并立即清空仅作用于“下一个条目”的扩展头覆写，避免泄漏到后续条目
+    const effectiveRawName = pendingPaxPath ?? pendingGnuLongName ?? combinedHeaderName
+    const consumedPaxSize = pendingPaxSize
+    hasPendingPax = false
+    pendingPaxPath = undefined
+    pendingPaxSize = undefined
+    pendingGnuLongName = undefined
 
     if (typeFlag === '1') {
       rejectArchive(`归档禁止硬链接: ${effectiveRawName}`)
@@ -320,17 +467,29 @@ function parseTarBufferInMemory(tarBytes: Uint8Array): Map<string, Uint8Array> {
       rejectArchive(`归档禁止设备文件或命名管道（type=${typeFlag}）: ${effectiveRawName}`)
     }
     if (typeFlag === '5') {
-      if (effectiveSize !== 0) {
+      if (headerSize !== 0 || (consumedPaxSize !== undefined && consumedPaxSize !== 0)) {
         rejectArchive(`归档目录条目含非零数据体: ${effectiveRawName}`)
       }
-      normalizeAndValidateTarPath(effectiveRawName, true)
-      offset += paddedSize
+      const normalizedDir = normalizeAndValidateTarPath(effectiveRawName, true)
+      if (normalizedDir !== null) {
+        if (seenDirs.has(normalizedDir)) {
+          rejectArchive(`归档包含重复目录路径: ${normalizedDir}`)
+        }
+        if (files.has(normalizedDir)) {
+          rejectArchive(`归档存在目录与文件同名冲突: ${normalizedDir}`)
+        }
+        registerCaseFoldedPath(caseFoldedPaths, normalizedDir, implicitParentDirs.has(normalizedDir))
+        registerAncestorsAndCheckCollisions(normalizedDir, files, implicitParentDirs, caseFoldedPaths)
+        seenDirs.add(normalizedDir)
+      }
       continue
     }
     if (typeFlag !== '0') {
       rejectArchive(`归档包含不支持的条目类型（type=${typeFlag}）: ${effectiveRawName}`)
     }
 
+    // 3. 普通文件条目：此时才应用 PAX size 覆写，并先做单文件体积上限校验再计算对齐块大小
+    const effectiveSize = consumedPaxSize ?? headerSize
     const normalizedPath = normalizeAndValidateTarPath(effectiveRawName, false)
     if (normalizedPath === null) {
       rejectArchive(`归档文件路径无效: ${effectiveRawName}`)
@@ -338,6 +497,12 @@ function parseTarBufferInMemory(tarBytes: Uint8Array): Map<string, Uint8Array> {
     if (files.has(normalizedPath)) {
       rejectArchive(`归档包含重复路径: ${normalizedPath}`)
     }
+    if (seenDirs.has(normalizedPath) || implicitParentDirs.has(normalizedPath)) {
+      rejectArchive(`归档存在目录与文件同名冲突: ${normalizedPath}`)
+    }
+    registerCaseFoldedPath(caseFoldedPaths, normalizedPath, false)
+    registerAncestorsAndCheckCollisions(normalizedPath, files, implicitParentDirs, caseFoldedPaths)
+
     if (files.size + 1 > DISEASE_PACK_ARCHIVE_LIMITS.maxFileCount) {
       rejectArchive(`归档文件数超过上限（最大 ${DISEASE_PACK_ARCHIVE_LIMITS.maxFileCount} 个）`)
     }
@@ -353,29 +518,47 @@ function parseTarBufferInMemory(tarBytes: Uint8Array): Map<string, Uint8Array> {
       )
     }
 
+    const paddedSize = Math.ceil(effectiveSize / 512) * 512
+    if (offset + effectiveSize > tarBytes.byteLength || offset + paddedSize > tarBytes.byteLength) {
+      rejectArchive(`归档条目 ${normalizedPath} 数据截断`)
+    }
+
     // 拷贝独立切片，避免引用整个 tar 缓冲区
     files.set(normalizedPath, Uint8Array.from(tarBytes.subarray(offset, offset + effectiveSize)))
     offset += paddedSize
   }
 
+  if (hasPendingPax || pendingGnuLongName !== undefined) {
+    rejectArchive('归档扩展头缺少后续目标条目')
+  }
+
   return files
 }
 
-/** 校验并装配内存文件集为专病包 v2 制品（目录形态与 tar.gz 归档形态共用）。 */
+/**
+ * 对内存文件映射执行完整的 v2 制品结构、安全边界与 SHA-256 校验，并产出规范化 `LoadedDiseasePackArtifact`。
+ * 所有文件字节均经过强制 SHA-256 校验后才允许命中按内容寻址的解析缓存；绝不提供关闭校验开关。
+ */
 export function assembleDiseasePackArtifact(
   files: ReadonlyMap<string, Uint8Array>,
   options?: ReadDiseasePackArtifactOptions,
 ): LoadedDiseasePackArtifact {
+  const caseFoldedFilePaths = new Map<string, string>()
   for (const filePath of files.keys()) {
-    const basename = filePath.split('/').at(-1) ?? filePath
+    const normalized = normalizeAndValidateTarPath(filePath, false)
+    if (normalized !== filePath) {
+      rejectArchive(`专病包文件路径未规范化: ${filePath}`)
+    }
+    registerCaseFoldedPath(caseFoldedFilePaths, filePath, false)
+    const basename = filePath.slice(filePath.lastIndexOf('/') + 1).toLowerCase()
     if (FORBIDDEN_PACK_OVERLAY_FILENAMES.has(basename)) {
-      rejectArchive(`专病包内禁止携带医院覆盖文件（${filePath}）；医院收紧仅允许来自医院配置与注入端口`)
+      rejectArchive(`专病包制品禁止携带医院叠覆文件（医院叠覆必须独立配置）: ${filePath}`)
     }
   }
 
   const manifestBytes = files.get('manifest.json')
   if (manifestBytes === undefined) {
-    rejectSchema('Missing manifest.json in disease pack v2 artifact')
+    rejectSchema('Disease pack artifact is missing manifest.json')
   }
   const manifestObj = parseJsonObjectStrict(manifestBytes, 'manifest.json')
   const manifestParsed = diseasePackManifestSchema.safeParse(manifestObj)
@@ -388,9 +571,15 @@ export function assembleDiseasePackArtifact(
   }
   const manifest = manifestParsed.data
 
+  // 检查声明算子路径大小写冲突
+  const caseFoldedOperatorPaths = new Map<string, string>()
+  for (const op of manifest.operators) {
+    registerCaseFoldedPath(caseFoldedOperatorPaths, op.entryFile, false)
+  }
+
   const checksumsBytes = files.get('checksums.json')
   if (checksumsBytes === undefined) {
-    rejectSignature('Missing checksums.json in disease pack v2 artifact')
+    rejectSchema('Disease pack artifact is missing checksums.json')
   }
   const checksumsObj = parseJsonObjectStrict(checksumsBytes, 'checksums.json')
   const checksumsParsed = diseasePackChecksumsSchema.safeParse(checksumsObj)
@@ -403,16 +592,15 @@ export function assembleDiseasePackArtifact(
   }
 
   const checksumsByPath = new Map<string, string>()
+  const caseFoldedChecksums = new Map<string, string>()
   for (const entry of checksumsParsed.data.files) {
-    if (checksumsByPath.has(entry.path)) {
-      rejectArchive(`文件校验清单包含重复路径: ${entry.path}`)
-    }
     if (ROOT_METADATA_FILENAMES.has(entry.path)) {
-      rejectArchive(`文件校验清单禁止收录根元数据文件: ${entry.path}`)
+      rejectArchive(`checksums.json 不得列出顶层元文件: ${entry.path}`)
     }
-    if (!entry.path.startsWith('data/') && !entry.path.startsWith('operators/')) {
-      rejectArchive(`文件校验清单包含非 data/ 或 operators/ 路径: ${entry.path}`)
+    if (checksumsByPath.has(entry.path)) {
+      rejectArchive(`checksums.json 包含重复文件路径: ${entry.path}`)
     }
+    registerCaseFoldedPath(caseFoldedChecksums, entry.path, false)
     checksumsByPath.set(entry.path, entry.sha256)
   }
 
@@ -458,20 +646,17 @@ export function assembleDiseasePackArtifact(
     }
   }
 
-  // 2. 校验 checksums.json 中的每一项 SHA-256 及算子声明中的 SHA-256
-  const verifyChecksums = options?.verifyChecksums !== false
+  // 2. 无条件校验 checksums.json 中的每一项 SHA-256 及算子声明中的 SHA-256
   for (const [entryPath, expectedSha256] of checksumsByPath.entries()) {
     const contentBytes = files.get(entryPath)
     if (contentBytes === undefined) {
       rejectSignature(`文件校验清单声明的文件缺失: ${entryPath}`)
     }
-    if (verifyChecksums) {
-      const actualSha256 = sha256HexBytes(contentBytes)
-      if (actualSha256 !== expectedSha256) {
-        rejectSignature(
-          `文件校验和不符 (${entryPath}): expected ${expectedSha256}, actual ${actualSha256}`,
-        )
-      }
+    const actualSha256 = sha256HexBytes(contentBytes)
+    if (actualSha256 !== expectedSha256) {
+      rejectSignature(
+        `文件校验和不符 (${entryPath}): expected ${expectedSha256}, actual ${actualSha256}`,
+      )
     }
   }
 
@@ -480,13 +665,11 @@ export function assembleDiseasePackArtifact(
     if (opBytes === undefined || !checksumsByPath.has(op.entryFile)) {
       rejectSignature(`清单声明的算子文件缺失或未登记校验和: ${op.entryFile}`)
     }
-    if (verifyChecksums) {
-      const actualSha256 = sha256HexBytes(opBytes)
-      if (actualSha256 !== op.sha256) {
-        rejectSignature(
-          `算子 ${op.id}@${op.version} 文件校验和不符 (${op.entryFile}): expected ${op.sha256}, actual ${actualSha256}`,
-        )
-      }
+    const actualSha256 = sha256HexBytes(opBytes)
+    if (actualSha256 !== op.sha256) {
+      rejectSignature(
+        `算子 ${op.id}@${op.version} 文件校验和不符 (${op.entryFile}): expected ${op.sha256}, actual ${actualSha256}`,
+      )
     }
   }
 
@@ -495,34 +678,42 @@ export function assembleDiseasePackArtifact(
   ))
   const contentHash = computeDiseasePackContentHash(manifest, sortedChecksums)
 
-  // 3. 对每个 data/<section>.json 分节做严格结构校验（不做字符串级代码扫描）
-  const assembled: Record<string, unknown> = { manifest }
-  for (const sectionFile of DISEASE_PACK_DATA_SECTION_FILENAMES) {
-    const sectionBytes = files.get(sectionFile)
-    if (sectionBytes === undefined) continue
-    const sectionObj = parseJsonObjectStrict(sectionBytes, sectionFile)
-    const sectionSchema = DISEASE_PACK_DATA_SECTION_SCHEMAS[sectionFile as DiseasePackDataSectionFilename]
-    const parsedSection = sectionSchema.safeParse(sectionObj)
-    if (!parsedSection.success) {
-      const summary = parsedSection.error.issues
-        .slice(0, 5)
-        .map(issue => `${sectionFile}#${issue.path.join('.') || '<root>'}: ${issue.message}`)
-        .join('; ')
-      rejectSchema(`Disease pack data section validation failed: ${summary}`)
-    }
-    const sectionData = parsedSection.data as Record<string, unknown>
-    for (const [key, value] of Object.entries(sectionData)) {
-      if (value === undefined) continue
-      if (Object.hasOwn(assembled, key)) {
-        rejectSchema(`Duplicate top-level section key '${key}' declared across data section files (${sectionFile})`)
+  // 3. 全部字节与校验和通过后，按内容哈希查询或构建已验证的 DiseasePack
+  let pack = verifiedPackByContentHash.get(contentHash)
+  if (pack === undefined) {
+    const assembled: Record<string, unknown> = { manifest }
+    for (const sectionFile of DISEASE_PACK_DATA_SECTION_FILENAMES) {
+      const sectionBytes = files.get(sectionFile)
+      if (sectionBytes === undefined) continue
+      const sectionObj = parseJsonObjectStrict(sectionBytes, sectionFile)
+      const sectionSchema = DISEASE_PACK_DATA_SECTION_SCHEMAS[sectionFile as DiseasePackDataSectionFilename]
+      const parsedSection = sectionSchema.safeParse(sectionObj)
+      if (!parsedSection.success) {
+        const summary = parsedSection.error.issues
+          .slice(0, 5)
+          .map(issue => `${sectionFile}#${issue.path.join('.') || '<root>'}: ${issue.message}`)
+          .join('; ')
+        rejectSchema(`Disease pack data section validation failed: ${summary}`)
       }
-      assembled[key] = value
+      const sectionData = parsedSection.data as Record<string, unknown>
+      for (const [key, value] of Object.entries(sectionData)) {
+        if (value === undefined) continue
+        if (Object.hasOwn(assembled, key)) {
+          rejectSchema(`Duplicate top-level section key '${key}' declared across data section files (${sectionFile})`)
+        }
+        assembled[key] = value
+      }
     }
+    pack = validateAndParseDiseasePack(assembled)
+    if (verifiedPackByContentHash.size >= MAX_VERIFIED_PACK_CACHE_ENTRIES) {
+      const oldestKey = verifiedPackByContentHash.keys().next().value
+      if (oldestKey !== undefined) verifiedPackByContentHash.delete(oldestKey)
+    }
+    verifiedPackByContentHash.set(contentHash, pack)
   }
 
-  const pack: DiseasePack = validateAndParseDiseasePack(assembled)
-  const inferredTrustLevel: DiseasePackTrustLevel = options?.trustLevel
-    ?? (manifest.signingKeyId === null && signature === undefined ? 'builtin' : 'dev-unsigned')
+  // builtin 仅可由服务端可信入口显式授予，普通目录/归档读取一律视为未验签/开发态（验签在 W5-3）
+  const trustLevel: DiseasePackTrustLevel = options?.trustLevel ?? 'dev-unsigned'
 
   return {
     checksums: sortedChecksums,
@@ -531,7 +722,7 @@ export function assembleDiseasePackArtifact(
     manifest: pack.manifest,
     pack,
     ...(signature === undefined ? {} : { signature }),
-    trustLevel: inferredTrustLevel,
+    trustLevel,
   }
 }
 
@@ -581,7 +772,7 @@ export function readDiseasePackArchiveFile(
   return readDiseasePackArchiveBytes(readFileSync(archivePath), options)
 }
 
-/** 安全读取目录形态的 v2 专病包（与归档形态使用相同的校验清单、结构与安全上限）。 */
+/** 安全读取目录形态的 v2 专病包（与归档形态使用相同的校验清单、结构、大小写冲突与安全上限）。 */
 export function readDiseasePackDirectory(
   dirPath: string,
   options?: ReadDiseasePackArtifactOptions,
@@ -595,6 +786,7 @@ export function readDiseasePackDirectory(
   }
 
   const files = new Map<string, Uint8Array>()
+  const caseFoldedPaths = new Map<string, string>()
   let totalBytes = 0
 
   const walk = (currentAbsDir: string, relativePrefix: string): void => {
@@ -610,18 +802,27 @@ export function readDiseasePackDirectory(
         rejectArchive(`专病包目录禁止符号链接: ${relEntry}`)
       }
       if (entryStat.isDirectory()) {
+        const normalizedDir = normalizeAndValidateTarPath(relEntry, true)
+        if (normalizedDir !== null) {
+          registerCaseFoldedPath(caseFoldedPaths, normalizedDir, false)
+        }
         walk(absEntry, relEntry)
         continue
       }
       if (!entryStat.isFile()) {
         rejectArchive(`专病包目录包含不支持的特殊文件: ${relEntry}`)
       }
+      const normalizedFile = normalizeAndValidateTarPath(relEntry, false)
+      if (normalizedFile === null) {
+        rejectArchive(`专病包目录包含非法文件路径: ${relEntry}`)
+      }
+      registerCaseFoldedPath(caseFoldedPaths, normalizedFile, false)
       if (files.size + 1 > DISEASE_PACK_ARCHIVE_LIMITS.maxFileCount) {
         rejectArchive(`专病包文件数超过上限（最大 ${DISEASE_PACK_ARCHIVE_LIMITS.maxFileCount} 个）`)
       }
       if (entryStat.size > DISEASE_PACK_ARCHIVE_LIMITS.maxSingleFileBytes) {
         rejectArchive(
-          `专病包单文件 ${relEntry} 超过上限（${entryStat.size} > ${DISEASE_PACK_ARCHIVE_LIMITS.maxSingleFileBytes} 字节）`,
+          `专病包单文件 ${normalizedFile} 超过上限（${entryStat.size} > ${DISEASE_PACK_ARCHIVE_LIMITS.maxSingleFileBytes} 字节）`,
         )
       }
       totalBytes += entryStat.size
@@ -630,7 +831,7 @@ export function readDiseasePackDirectory(
           `专病包总大小超过上限（最大 ${DISEASE_PACK_ARCHIVE_LIMITS.maxTotalUncompressedBytes} 字节）`,
         )
       }
-      files.set(relEntry, readFileSync(absEntry))
+      files.set(normalizedFile, readFileSync(absEntry))
     }
   }
 

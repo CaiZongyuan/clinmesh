@@ -508,6 +508,78 @@ describe('disease-pack contracts, validator, overlay & runtime evaluators', () =
       '88.56',
     ])
     expect(extractAnchoredCodePrefixesFromPattern('.*I20.*')).toBeNull()
+    expect(extractAnchoredCodePrefixesFromPattern('^I20|I21')).toBeNull()
+    expect(extractAnchoredCodePrefixesFromPattern('^I20|^I21')).toEqual(['I20', 'I21'])
+    expect(extractAnchoredCodePrefixesFromPattern('^(?:I20)?I21')).toBeNull()
+    expect(extractAnchoredCodePrefixesFromPattern('^(?:I20|.*I21)')).toBeNull()
+
+    // anyOf with an uncovered branch (absent fact or not) must NOT pretend to cover all matching branches
+    const partialAnyOf = deriveTriggerRecallAnchors({
+      kind: 'anyOf',
+      nodes: [
+        { category: 'diagnosis', itemCodes: ['I25.1'], kind: 'fact', presence: 'present', requireEligible: true },
+        { category: 'diagnosis', itemCodes: ['I20.0'], kind: 'fact', presence: 'absent', requireEligible: true },
+      ],
+    })
+    expect(partialAnyOf.anchors).toEqual([])
+    expect(partialAnyOf.unextractableReasons.length).toBeGreaterThan(0)
+
+    const anyOfWithNot = deriveTriggerRecallAnchors({
+      kind: 'anyOf',
+      nodes: [
+        { category: 'diagnosis', itemCodes: ['I25.1'], kind: 'fact', presence: 'present', requireEligible: true },
+        {
+          kind: 'not',
+          node: { category: 'diagnosis', itemCodes: ['Z99'], kind: 'fact', presence: 'present', requireEligible: true },
+        },
+      ],
+    })
+    expect(anyOfWithNot.anchors).toEqual([])
+    expect(anyOfWithNot.unextractableReasons.length).toBeGreaterThan(0)
+
+    // allOf with one anchored positive branch + not IS soundly covered by the positive branch
+    const coveredAllOf = deriveTriggerRecallAnchors({
+      kind: 'allOf',
+      nodes: [
+        { category: 'diagnosis', itemCodes: ['I25.1'], kind: 'fact', presence: 'present', requireEligible: true },
+        {
+          kind: 'not',
+          node: { category: 'diagnosis', itemCodes: ['Z99'], kind: 'fact', presence: 'present', requireEligible: true },
+        },
+      ],
+    })
+    expect(coveredAllOf.unextractableReasons).toEqual([])
+    expect(coveredAllOf.anchors).toEqual([{ category: 'diagnosis', conceptCodes: ['I25.1'] }])
+
+    // Derived anchors are re-validated against diseasePackTriggerAnchorsSchema (> 64 conceptCodes fails schema check)
+    const manyNodes = Array.from({ length: 65 }, (_, idx) => ({
+      category: 'diagnosis' as const,
+      itemCodes: [`SYN-OVERFLOW-${String(idx).padStart(3, '0')}`],
+      kind: 'fact' as const,
+      presence: 'present' as const,
+      requireEligible: true,
+    }))
+    try {
+      validateAndParseDiseasePack(sampleFullPack({
+        triggers: [{
+          condition: {
+            kind: 'anyOf',
+            nodes: [
+              { kind: 'anyOf', nodes: manyNodes.slice(0, 16) },
+              { kind: 'anyOf', nodes: manyNodes.slice(16, 32) },
+              { kind: 'anyOf', nodes: manyNodes.slice(32, 48) },
+              { kind: 'anyOf', nodes: manyNodes.slice(48, 64) },
+              manyNodes[64]!,
+            ],
+          },
+          id: 'overflow-derived-anchors',
+        }],
+      }))
+      expect.unreachable('Expected PACK_SCHEMA_INVALID when derived anchors violate anchor schema max limit')
+    } catch (err) {
+      expect((err as DiseasePackValidationError).code).toBe('PACK_SCHEMA_INVALID')
+      expect((err as Error).message).toContain('derived recall anchors failed schema validation')
+    }
 
     const parsed = validateAndParseDiseasePack(sampleFullPack())
     expect(parsed.triggers[0]?.anchors).toEqual([

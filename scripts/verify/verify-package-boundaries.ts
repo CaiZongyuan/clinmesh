@@ -191,6 +191,11 @@ export const WEB_PLUGIN_IDS: ReadonlySet<string> = new Set([
   'lakehouse',
 ])
 
+/** 仅允许经受控校验的可信内部加载入口使用非字面量动态 `import(...)`；其余服务端源码禁止动态导入以杜绝执行专病包算子脚本。 */
+const ALLOWED_SERVER_NON_LITERAL_DYNAMIC_IMPORT_FILES = new Set([
+  'apps/server/src/optional-plugin-loader.ts',
+])
+
 export interface ExtractedImport {
   readonly specifier: string
   readonly isTypeOnly: boolean
@@ -2891,10 +2896,13 @@ export function verifyPackageBoundaries(
         || /^packages\/[^/]+\/src\//.test(relPath))
       && !isTestFile(relPath)
     ) {
-      if (relPath.startsWith('apps/server/src/modules/clinical-evidence/')) {
+      if (
+        relPath.startsWith('apps/server/src/')
+        && !ALLOWED_SERVER_NON_LITERAL_DYNAMIC_IMPORT_FILES.has(relPath)
+      ) {
         for (const line of signals.nonLiteralDynamicImportLines) {
           errors.push(
-            `${relPath}:${line}: clinical-evidence must never dynamically import modules; pack operator scripts must only be read as bytes`,
+            `${relPath}:${line}: server runtime must never dynamically import non-literal module specifiers (only explicit allowlisted loaders may do so); pack operator scripts must only be read as bytes`,
           )
         }
       }

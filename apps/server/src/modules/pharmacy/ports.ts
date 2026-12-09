@@ -284,6 +284,11 @@ export interface PharmacyInpatientContextPort {
 
 export interface PharmacyDiseasePackRegistryPort {
   listEffective(): readonly EffectiveDiseasePack[]
+  getOrComputeDerived?<T>(
+    namespace: string,
+    effective: EffectiveDiseasePack,
+    compute: (effective: EffectiveDiseasePack) => T,
+  ): T
 }
 
 export interface PharmacyActiveRuntimeSummary {

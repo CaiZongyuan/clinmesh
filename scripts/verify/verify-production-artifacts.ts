@@ -1,7 +1,13 @@
-import { createHash } from 'node:crypto'
-import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { extname, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import {
+  DiseasePackRegistry,
+  discoverDefaultDiseasePackDirs,
+  readDiseasePackDirectory,
+  type LoadedDiseasePackArtifact,
+} from '../../apps/server/src/modules/clinical-evidence/index.ts'
 
 const DEFAULT_REPO_ROOT = resolve(import.meta.dirname, '../..')
 
@@ -275,7 +281,6 @@ function scanDistTarget(
   return scannedCount
 }
 
-const PACK_ROOT_METADATA = new Set(['manifest.json', 'checksums.json', 'signature.json'])
 const PRIVATE_KEY_FILENAME_RE = /\.(?:pem|key|p8|p12|pfx)$/i
 
 function verifyShippedOfficialDiseasePacks(
@@ -308,146 +313,166 @@ function verifyShippedOfficialDiseasePacks(
     return
   }
 
-  const sourcePacksDir = resolve(rootDir, 'apps/server/disease-packs')
-  if (existsSync(sourcePacksDir) && statSync(sourcePacksDir).isDirectory()) {
-    const sourceDirs = readdirSync(sourcePacksDir, { withFileTypes: true })
-      .filter(entry => entry.isDirectory())
-      .map(entry => entry.name)
-      .sort()
-    const shippedSet = new Set(shippedDirs)
-    for (const expectedPackId of sourceDirs) {
-      if (!shippedSet.has(expectedPackId)) {
-        violations.push({
-          target: 'server',
-          file: `apps/server/dist/disease-packs/${expectedPackId}`,
-          category: 'missing-official-disease-packs',
-          detail: `official disease pack "${expectedPackId}" was not copied into production dist`,
-        })
-      }
+  // 1. 核查交付目录内严禁携带任何私钥文件
+  for (const absFile of walkFiles(distPacksDir)) {
+    const relFromRoot = toPosix(relative(rootDir, absFile))
+    if (PRIVATE_KEY_FILENAME_RE.test(relFromRoot)) {
+      violations.push({
+        target: 'server',
+        file: relFromRoot,
+        category: 'forbidden-private-key',
+        detail: 'private key files must never be shipped inside disease packs',
+      })
     }
   }
 
-  for (const packDirName of shippedDirs) {
-    const packRoot = join(distPacksDir, packDirName)
-    const relPackRoot = `apps/server/dist/disease-packs/${packDirName}`
-    const manifestPath = join(packRoot, 'manifest.json')
-    const checksumsPath = join(packRoot, 'checksums.json')
+  // 2. 在仅含交付产物、无源码树祖先的隔离临时目录中，使用真实生产注册入口发现并校验官方包
+  const isolatedRoot = mkdtempSync(join(tmpdir(), 'clinmesh-prod-pack-verify-'))
+  try {
+    const isolatedDistDir = join(isolatedRoot, 'dist')
+    const isolatedPacksDir = join(isolatedDistDir, 'disease-packs')
+    cpSync(distPacksDir, isolatedPacksDir, { dereference: false, recursive: true })
 
-    if (!existsSync(manifestPath)) {
+    const discoveredDirs = discoverDefaultDiseasePackDirs(isolatedDistDir)
+    const discoveredNames = discoveredDirs.map(dir => toPosix(relative(isolatedPacksDir, dir))).sort()
+    if (discoveredNames.length !== shippedDirs.length || discoveredNames.some((name, idx) => name !== shippedDirs[idx])) {
       violations.push({
         target: 'server',
-        file: `${relPackRoot}/manifest.json`,
+        file: 'apps/server/dist/disease-packs',
         category: 'invalid-official-disease-pack',
-        detail: 'missing manifest.json in shipped v2 disease pack',
+        detail: `isolated dist discovery mismatch: expected [${shippedDirs.join(', ')}], discovered [${discoveredNames.join(', ')}]`,
       })
-      continue
-    }
-    if (!existsSync(checksumsPath)) {
-      violations.push({
-        target: 'server',
-        file: `${relPackRoot}/checksums.json`,
-        category: 'invalid-official-disease-pack',
-        detail: 'missing checksums.json in shipped v2 disease pack',
-      })
-      continue
+      return
     }
 
-    let manifest: Record<string, unknown>
-    let checksums: { files?: Array<{ path?: unknown; sha256?: unknown }> }
-    try {
-      manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<string, unknown>
-      checksums = JSON.parse(readFileSync(checksumsPath, 'utf8')) as {
-        files?: Array<{ path?: unknown; sha256?: unknown }>
-      }
-    } catch (error) {
-      violations.push({
-        target: 'server',
-        file: relPackRoot,
-        category: 'invalid-official-disease-pack',
-        detail: `failed to parse manifest.json or checksums.json: ${error instanceof Error ? error.message : String(error)}`,
-      })
-      continue
-    }
+    const loadedShippedById = new Map<string, LoadedDiseasePackArtifact>()
+    let perPackFailure = false
 
-    if (manifest.formatVersion !== 2 || typeof manifest.id !== 'string' || manifest.id.length === 0) {
-      violations.push({
-        target: 'server',
-        file: `${relPackRoot}/manifest.json`,
-        category: 'invalid-official-disease-pack',
-        detail: `shipped official disease pack must use formatVersion 2 with a valid id (got formatVersion=${String(manifest.formatVersion)})`,
-      })
-    }
-    if (manifest.signingKeyId !== null) {
-      violations.push({
-        target: 'server',
-        file: `${relPackRoot}/manifest.json`,
-        category: 'invalid-official-disease-pack',
-        detail: `builtin official disease pack must have signingKeyId=null (got ${String(manifest.signingKeyId)})`,
-      })
-    }
-
-    const declaredChecksums = new Map<string, string>()
-    if (!Array.isArray(checksums.files) || checksums.files.length === 0) {
-      violations.push({
-        target: 'server',
-        file: `${relPackRoot}/checksums.json`,
-        category: 'invalid-official-disease-pack',
-        detail: 'checksums.json must declare a non-empty files array',
-      })
-      continue
-    }
-
-    for (const entry of checksums.files) {
-      if (typeof entry.path !== 'string' || typeof entry.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(entry.sha256)) {
+    for (const packDir of discoveredDirs) {
+      const packDirName = toPosix(relative(isolatedPacksDir, packDir))
+      const relPackRoot = `apps/server/dist/disease-packs/${packDirName}`
+      try {
+        const artifact = readDiseasePackDirectory(packDir, { trustLevel: 'builtin' })
+        if (artifact.manifest.signingKeyId !== null) {
+          perPackFailure = true
+          violations.push({
+            target: 'server',
+            file: `${relPackRoot}/manifest.json`,
+            category: 'invalid-official-disease-pack',
+            detail: `builtin official disease pack must have signingKeyId=null (got ${artifact.manifest.signingKeyId})`,
+          })
+          continue
+        }
+        if (loadedShippedById.has(artifact.manifest.id)) {
+          perPackFailure = true
+          violations.push({
+            target: 'server',
+            file: relPackRoot,
+            category: 'invalid-official-disease-pack',
+            detail: `duplicate official disease pack id "${artifact.manifest.id}" shipped in dist`,
+          })
+          continue
+        }
+        loadedShippedById.set(artifact.manifest.id, artifact)
+      } catch (error) {
+        perPackFailure = true
         violations.push({
           target: 'server',
-          file: `${relPackRoot}/checksums.json`,
+          file: relPackRoot,
           category: 'invalid-official-disease-pack',
-          detail: `invalid checksum entry: ${JSON.stringify(entry)}`,
-        })
-        continue
-      }
-      declaredChecksums.set(entry.path, entry.sha256)
-      const targetFile = join(packRoot, entry.path)
-      if (!existsSync(targetFile) || lstatSync(targetFile).isSymbolicLink()) {
-        violations.push({
-          target: 'server',
-          file: `${relPackRoot}/${entry.path}`,
-          category: 'invalid-official-disease-pack',
-          detail: 'checksummed pack file is missing or is a symbolic link',
-        })
-        continue
-      }
-      const actualSha256 = createHash('sha256').update(readFileSync(targetFile)).digest('hex')
-      if (actualSha256 !== entry.sha256) {
-        violations.push({
-          target: 'server',
-          file: `${relPackRoot}/${entry.path}`,
-          category: 'invalid-official-disease-pack',
-          detail: `checksum mismatch (expected ${entry.sha256}, actual ${actualSha256})`,
+          detail: error instanceof Error ? error.message : String(error),
         })
       }
     }
 
-    for (const absFile of walkFiles(packRoot)) {
-      const relFromPack = toPosix(relative(packRoot, absFile))
-      if (PRIVATE_KEY_FILENAME_RE.test(relFromPack)) {
+    if (!perPackFailure) {
+      try {
+        const isolatedRegistry = new DiseasePackRegistry({ builtinPacksModuleDir: isolatedDistDir })
+        const registered = isolatedRegistry.listEffective()
+        const registeredIds = registered.map(item => item.pack.manifest.id).sort()
+        const expectedIds = [...loadedShippedById.keys()].sort()
+        if (
+          registeredIds.length !== expectedIds.length
+          || registeredIds.some((id, idx) => id !== expectedIds[idx])
+        ) {
+          violations.push({
+            target: 'server',
+            file: 'apps/server/dist/disease-packs',
+            category: 'invalid-official-disease-pack',
+            detail: `production registry registered [${registeredIds.join(', ')}], expected [${expectedIds.join(', ')}]`,
+          })
+        }
+        for (const item of registered) {
+          const expected = loadedShippedById.get(item.pack.manifest.id)
+          if (expected === undefined) continue
+          if (item.trustLevel !== 'builtin') {
+            violations.push({
+              target: 'server',
+              file: `apps/server/dist/disease-packs/${item.pack.manifest.id}`,
+              category: 'invalid-official-disease-pack',
+              detail: `expected builtin trustLevel for official pack "${item.pack.manifest.id}", got "${item.trustLevel}"`,
+            })
+          }
+          if (item.contentHash !== expected.contentHash) {
+            violations.push({
+              target: 'server',
+              file: `apps/server/dist/disease-packs/${item.pack.manifest.id}`,
+              category: 'invalid-official-disease-pack',
+              detail: `contentHash mismatch for "${item.pack.manifest.id}" (expected ${expected.contentHash}, actual ${item.contentHash})`,
+            })
+          }
+        }
+      } catch (error) {
         violations.push({
           target: 'server',
-          file: `${relPackRoot}/${relFromPack}`,
-          category: 'forbidden-private-key',
-          detail: 'private key files must never be shipped inside disease packs',
-        })
-      }
-      if (!PACK_ROOT_METADATA.has(relFromPack) && !declaredChecksums.has(relFromPack)) {
-        violations.push({
-          target: 'server',
-          file: `${relPackRoot}/${relFromPack}`,
+          file: 'apps/server/dist/disease-packs',
           category: 'invalid-official-disease-pack',
-          detail: 'unlisted file found inside shipped disease pack directory',
+          detail: `failed to boot DiseasePackRegistry from isolated dist: ${error instanceof Error ? error.message : String(error)}`,
         })
       }
     }
+
+    // 3. 若当前仓库存在源码专病包目录，核对交付集合与内容哈希与源码树完全一致
+    const sourcePacksDir = resolve(rootDir, 'apps/server/disease-packs')
+    if (existsSync(sourcePacksDir) && statSync(sourcePacksDir).isDirectory()) {
+      const sourceDirs = readdirSync(sourcePacksDir, { withFileTypes: true })
+        .filter(entry => entry.isDirectory())
+        .map(entry => entry.name)
+        .sort()
+      const shippedSet = new Set(shippedDirs)
+      for (const expectedPackDirName of sourceDirs) {
+        if (!shippedSet.has(expectedPackDirName)) {
+          violations.push({
+            target: 'server',
+            file: `apps/server/dist/disease-packs/${expectedPackDirName}`,
+            category: 'missing-official-disease-packs',
+            detail: `official disease pack "${expectedPackDirName}" was not copied into production dist`,
+          })
+          continue
+        }
+        try {
+          const sourceArtifact = readDiseasePackDirectory(join(sourcePacksDir, expectedPackDirName), { trustLevel: 'builtin' })
+          const shippedArtifact = loadedShippedById.get(sourceArtifact.manifest.id)
+          if (shippedArtifact !== undefined && shippedArtifact.contentHash !== sourceArtifact.contentHash) {
+            violations.push({
+              target: 'server',
+              file: `apps/server/dist/disease-packs/${expectedPackDirName}`,
+              category: 'invalid-official-disease-pack',
+              detail: `shipped official pack "${sourceArtifact.manifest.id}" contentHash (${shippedArtifact.contentHash}) differs from source (${sourceArtifact.contentHash})`,
+            })
+          }
+        } catch (error) {
+          violations.push({
+            target: 'server',
+            file: `apps/server/disease-packs/${expectedPackDirName}`,
+            category: 'invalid-official-disease-pack',
+            detail: `failed to verify source official pack "${expectedPackDirName}": ${error instanceof Error ? error.message : String(error)}`,
+          })
+        }
+      }
+    }
+  } finally {
+    rmSync(isolatedRoot, { force: true, recursive: true })
   }
 }
 

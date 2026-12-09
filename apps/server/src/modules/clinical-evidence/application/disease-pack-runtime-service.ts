@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, readdirSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
@@ -19,6 +19,7 @@ import {
   type DiseasePackRuntimeBundle,
   type DiseasePackMatchedCondition,
   type DiseasePackRuntimeEntry,
+  type DiseasePackStatus,
   type DiseasePackTaskFactsResponse,
   type DiseasePackTaskReadinessResult,
   type DiseasePackToggleBody,
@@ -45,6 +46,7 @@ import {
   evaluateTaskReadiness,
   filterLedgerForTaskView,
   mergeThreeLayerPack,
+  resolveEffectivePackStatus,
   validateAndParseDiseasePack,
   type PackMatchedCondition,
   type PublicLayerPolicyInput,
@@ -52,6 +54,7 @@ import {
 import { toFactVersionRefs } from '@clinmesh/core/clinical-prompt-cards'
 import {
   AuditQuery,
+  canonicalJsonHash,
   type ActorContext,
   type ClinMeshDatabase,
   type CommandExecutor,
@@ -97,6 +100,34 @@ function deriveSyntheticChecksumsForPack(pack: DiseasePack): DiseasePackFileChec
   }]
 }
 
+/**
+ * 计算与 v1 审批记录 `source_fingerprint` 对齐的规范内容指纹。
+ * 仅当 v2 包不携带任何算子（v1 无算子）时，按 v1 清单字段与无 `anchors` 触发器做确定性投影求 SHA-256；
+ * 含算子或任意临床内容变化均不会命中历史 v1 指纹。
+ */
+export function computeLegacyV1DiseasePackFingerprint(pack: DiseasePack): string | null {
+  if (pack.manifest.operators.length > 0) {
+    return null
+  }
+  const v1Manifest = {
+    dependencies: pack.manifest.dependencies,
+    id: pack.manifest.id,
+    packType: pack.manifest.packType,
+    specialty: pack.manifest.specialty,
+    status: pack.manifest.status,
+    supportedTasks: pack.manifest.supportedTasks,
+    titleEn: pack.manifest.titleEn,
+    titleZh: pack.manifest.titleZh,
+    version: pack.manifest.version,
+  }
+  const v1Triggers = pack.triggers.map(({ anchors: _anchors, ...rest }) => rest)
+  return canonicalJsonHash({
+    ...pack,
+    manifest: v1Manifest,
+    triggers: v1Triggers,
+  })
+}
+
 /** 计算内存专病包对象的确定性内容哈希（v2 形态：对 manifest 与规范化文件校验清单求 SHA-256）。 */
 export function computeDiseasePackFingerprint(pack: DiseasePack): string {
   return computeDiseasePackContentHash(pack.manifest, deriveSyntheticChecksumsForPack(pack))
@@ -134,90 +165,44 @@ export function discoverDefaultDiseasePackDirs(moduleDir?: string): string[] {
     .map(entry => join(defaultRoot, entry.name))
 }
 
-interface CachedDirectoryArtifact {
-  readonly artifact: LoadedDiseasePackArtifact
-  readonly checksumsMtimeMs: number
-  readonly manifestMtimeMs: number
-}
-
-const MAX_DIR_ARTIFACT_CACHE_ENTRIES = 64
-const directoryArtifactCache = new Map<string, CachedDirectoryArtifact>()
+const MAX_DERIVED_CACHE_ENTRIES = 512
 const packVocabularyCache = new WeakMap<EffectiveDiseasePack, ConceptVocabulary>()
-
-function readDirectoryArtifactWithCache(
-  dirPath: string,
-  options: { trustLevel?: DiseasePackTrustLevel | undefined; verifyChecksums: boolean },
-): LoadedDiseasePackArtifact {
-  const absDir = resolve(dirPath)
-  const manifestPath = join(absDir, 'manifest.json')
-  const checksumsPath = join(absDir, 'checksums.json')
-  if (options.verifyChecksums && existsSync(manifestPath) && existsSync(checksumsPath)) {
-    const manifestMtimeMs = statSync(manifestPath).mtimeMs
-    const checksumsMtimeMs = statSync(checksumsPath).mtimeMs
-    const cacheKey = `${absDir}|${options.trustLevel ?? 'auto'}`
-    const cached = directoryArtifactCache.get(cacheKey)
-    if (
-      cached !== undefined
-      && cached.manifestMtimeMs === manifestMtimeMs
-      && cached.checksumsMtimeMs === checksumsMtimeMs
-    ) {
-      return cached.artifact
-    }
-    const loaded = readDiseasePackDirectory(absDir, {
-      ...(options.trustLevel === undefined ? {} : { trustLevel: options.trustLevel }),
-      verifyChecksums: true,
-    })
-    if (directoryArtifactCache.size >= MAX_DIR_ARTIFACT_CACHE_ENTRIES) {
-      const oldestKey = directoryArtifactCache.keys().next().value
-      if (oldestKey !== undefined) directoryArtifactCache.delete(oldestKey)
-    }
-    directoryArtifactCache.set(cacheKey, {
-      artifact: loaded,
-      checksumsMtimeMs,
-      manifestMtimeMs,
-    })
-    return loaded
-  }
-  return readDiseasePackDirectory(absDir, {
-    ...(options.trustLevel === undefined ? {} : { trustLevel: options.trustLevel }),
-    verifyChecksums: options.verifyChecksums,
-  })
-}
 
 export class DiseasePackRegistry {
   readonly #entries = new Map<string, EffectiveDiseasePack>()
   readonly #entriesByVersion = new Map<string, EffectiveDiseasePack>()
   readonly #checksumsByPackKey = new Map<string, readonly DiseasePackFileChecksum[]>()
   readonly #artifactFilesByPackKey = new Map<string, ReadonlyMap<string, Uint8Array>>()
+  readonly #derivedCache = new Map<string, unknown>()
   readonly #publicLayer: PublicLayerPolicyInput
   readonly #registeredClinicianReviewers: readonly ClinicalReviewerRecord[]
   readonly #startupDemotionReasons = new Map<string, readonly string[]>()
 
   constructor(options?: {
+    /** 仅用于生产产物校验或显式指定官方内置包发现根目录；普通调用默认从当前服务端模块布局发现。 */
+    builtinPacksModuleDir?: string
     publicLayer?: PublicLayerPolicyInput
     includeBuiltinDraftPacks?: boolean
     packs?: readonly unknown[]
     packDirs?: readonly string[]
     overlays?: readonly unknown[]
     registeredClinicianReviewers?: readonly ClinicalReviewerRecord[]
-    verifyFingerprint?: boolean
   }) {
     this.#publicLayer = options?.publicLayer ?? DEFAULT_PUBLIC_DISEASE_PACK_LAYER
     this.#registeredClinicianReviewers = options?.registeredClinicianReviewers ?? []
-    const loadOptions = { verifyFingerprint: options?.verifyFingerprint !== false }
     const disableDefaultDirs =
       options?.includeBuiltinDraftPacks === false ||
       (options?.packDirs !== undefined && options.packDirs.length === 0)
     if (!disableDefaultDirs) {
-      for (const dir of discoverDefaultDiseasePackDirs()) {
-        this.loadDirectory(dir, { ...loadOptions, trustLevel: 'builtin' })
+      for (const dir of discoverDefaultDiseasePackDirs(options?.builtinPacksModuleDir)) {
+        this.loadDirectory(dir, { trustLevel: 'builtin' })
       }
     }
     for (const dir of options?.packDirs ?? []) {
-      this.loadDirectory(dir, loadOptions)
+      this.loadDirectory(dir)
     }
     for (const rawPack of options?.packs ?? []) {
-      this.registerRawPack(rawPack, loadOptions)
+      this.registerRawPack(rawPack)
     }
     for (const rawOverlay of options?.overlays ?? []) {
       this.applyHospitalOverlay(rawOverlay)
@@ -226,6 +211,46 @@ export class DiseasePackRegistry {
 
   #versionKey(packId: string, version: string): string {
     return `${packId}@${version}`
+  }
+
+  /** 按 `(namespace, packId, version, contentHash)` 统一缓存并淘汰各消费方（CDS/Pharmacy 等）派生结果。 */
+  getOrComputeDerived<T>(
+    namespace: string,
+    effective: EffectiveDiseasePack,
+    compute: (effective: EffectiveDiseasePack) => T,
+  ): T {
+    const key = `${namespace}:${effective.pack.manifest.id}@${effective.pack.manifest.version}:${effective.contentHash}`
+    if (this.#derivedCache.has(key)) {
+      return this.#derivedCache.get(key) as T
+    }
+    const built = compute(effective)
+    if (this.#derivedCache.size >= MAX_DERIVED_CACHE_ENTRIES) {
+      const oldestKey = this.#derivedCache.keys().next().value
+      if (oldestKey !== undefined) this.#derivedCache.delete(oldestKey)
+    }
+    this.#derivedCache.set(key, built)
+    return built
+  }
+
+  /** 为隔离考卷克隆当前注册表，完整保留原制品 contentHash、checksums、文件字节、信任等级、叠覆与运行态投影。 */
+  cloneForEvaluation(): DiseasePackRegistry {
+    const cloned = new DiseasePackRegistry({
+      includeBuiltinDraftPacks: false,
+      packs: [],
+      publicLayer: this.#publicLayer,
+      registeredClinicianReviewers: this.#registeredClinicianReviewers,
+    })
+    for (const effective of this.listEffective()) {
+      const versionKey = this.#versionKey(effective.pack.manifest.id, effective.pack.manifest.version)
+      const checksums = this.#checksumsByPackKey.get(versionKey) ?? deriveSyntheticChecksumsForPack(effective.pack)
+      const artifactFiles = this.#artifactFilesByPackKey.get(versionKey)
+      cloned.#storeEffective(effective, checksums, artifactFiles)
+      const demotions = this.#startupDemotionReasons.get(effective.pack.manifest.id)
+      if (demotions !== undefined) {
+        cloned.#startupDemotionReasons.set(effective.pack.manifest.id, [...demotions])
+      }
+    }
+    return cloned
   }
 
   #storeEffective(
@@ -309,7 +334,6 @@ export class DiseasePackRegistry {
       contentHash?: string
       overlay?: unknown
       trustLevel?: DiseasePackTrustLevel
-      verifyFingerprint?: boolean
     },
   ): EffectiveDiseasePack {
     const parsed = validateAndParseDiseasePack(rawPack)
@@ -321,7 +345,7 @@ export class DiseasePackRegistry {
       diseasePack: parsed,
       ...(options?.overlay === undefined ? {} : { hospitalOverlay: options.overlay }),
       publicLayer: this.#publicLayer,
-      trustLevel: options?.trustLevel ?? 'builtin',
+      trustLevel: options?.trustLevel ?? 'dev-unsigned',
     })
     this.#storeEffective(merged, checksums)
     return merged
@@ -329,34 +353,34 @@ export class DiseasePackRegistry {
 
   loadDirectory(
     dirPath: string,
-    options?: { overlay?: unknown; trustLevel?: DiseasePackTrustLevel; verifyFingerprint?: boolean },
+    options?: { overlay?: unknown; trustLevel?: DiseasePackTrustLevel },
   ): EffectiveDiseasePack {
-    const artifact = readDirectoryArtifactWithCache(dirPath, {
-      ...(options?.trustLevel === undefined ? {} : { trustLevel: options.trustLevel }),
-      verifyChecksums: options?.verifyFingerprint !== false,
-    })
+    const artifact = readDiseasePackDirectory(
+      dirPath,
+      options?.trustLevel === undefined ? undefined : { trustLevel: options.trustLevel },
+    )
     return this.registerArtifact(artifact, options?.overlay === undefined ? undefined : { overlay: options.overlay })
   }
 
   loadArchiveBytes(
     archiveBytes: Uint8Array,
-    options?: { overlay?: unknown; trustLevel?: DiseasePackTrustLevel; verifyFingerprint?: boolean },
+    options?: { overlay?: unknown; trustLevel?: DiseasePackTrustLevel },
   ): EffectiveDiseasePack {
-    const artifact = readDiseasePackArchiveBytes(archiveBytes, {
-      ...(options?.trustLevel === undefined ? {} : { trustLevel: options.trustLevel }),
-      verifyChecksums: options?.verifyFingerprint !== false,
-    })
+    const artifact = readDiseasePackArchiveBytes(
+      archiveBytes,
+      options?.trustLevel === undefined ? undefined : { trustLevel: options.trustLevel },
+    )
     return this.registerArtifact(artifact, options?.overlay === undefined ? undefined : { overlay: options.overlay })
   }
 
   loadArchiveFile(
     archivePath: string,
-    options?: { overlay?: unknown; trustLevel?: DiseasePackTrustLevel; verifyFingerprint?: boolean },
+    options?: { overlay?: unknown; trustLevel?: DiseasePackTrustLevel },
   ): EffectiveDiseasePack {
-    const artifact = readDiseasePackArchiveFile(archivePath, {
-      ...(options?.trustLevel === undefined ? {} : { trustLevel: options.trustLevel }),
-      verifyChecksums: options?.verifyFingerprint !== false,
-    })
+    const artifact = readDiseasePackArchiveFile(
+      archivePath,
+      options?.trustLevel === undefined ? undefined : { trustLevel: options.trustLevel },
+    )
     return this.registerArtifact(artifact, options?.overlay === undefined ? undefined : { overlay: options.overlay })
   }
 
@@ -371,6 +395,7 @@ export class DiseasePackRegistry {
     const merged = mergeThreeLayerPack({
       contentHash: existing.contentHash,
       diseasePack: existing.pack,
+      ...(existing.effectiveStatus === undefined ? {} : { effectiveStatus: existing.effectiveStatus }),
       hospitalOverlay: rawOverlay,
       publicLayer: this.#publicLayer,
       trustLevel: existing.trustLevel,
@@ -381,12 +406,6 @@ export class DiseasePackRegistry {
 
   listEffective(): readonly EffectiveDiseasePack[] {
     return [...this.#entries.values()].sort((a, b) => a.pack.manifest.id.localeCompare(b.pack.manifest.id))
-  }
-
-  listVersions(packId: string): readonly EffectiveDiseasePack[] {
-    return [...this.#entriesByVersion.values()]
-      .filter(entry => entry.pack.manifest.id === packId)
-      .sort((a, b) => a.pack.manifest.version.localeCompare(b.pack.manifest.version))
   }
 
   getEffective(packId: string, version?: string): EffectiveDiseasePack {
@@ -400,11 +419,6 @@ export class DiseasePackRegistry {
     return entry
   }
 
-  getArtifactFiles(packId: string, version?: string): ReadonlyMap<string, Uint8Array> | undefined {
-    const effective = this.getEffective(packId, version)
-    return this.#artifactFilesByPackKey.get(this.#versionKey(effective.pack.manifest.id, effective.pack.manifest.version))
-  }
-
   hasPack(packId: string, version?: string): boolean {
     if (version !== undefined) {
       return this.#entriesByVersion.has(this.#versionKey(packId, version))
@@ -415,9 +429,9 @@ export class DiseasePackRegistry {
   activatePack(
     packId: string,
     options?: { packDir?: string },
-  ): { previousStatus: 'draft' | 'active' | 'retired'; effective: EffectiveDiseasePack } {
+  ): { previousStatus: DiseasePackStatus; effective: EffectiveDiseasePack } {
     if (options?.packDir !== undefined && !this.#entries.has(packId)) {
-      const loaded = this.loadDirectory(options.packDir, { verifyFingerprint: true })
+      const loaded = this.loadDirectory(options.packDir)
       if (loaded.pack.manifest.id !== packId) {
         const wrongKey = this.#versionKey(loaded.pack.manifest.id, loaded.pack.manifest.version)
         this.#entries.delete(loaded.pack.manifest.id)
@@ -432,20 +446,14 @@ export class DiseasePackRegistry {
       }
     }
     const existing = this.getEffective(packId)
-    const previousStatus = existing.pack.manifest.status
+    const previousStatus = resolveEffectivePackStatus(existing)
     const versionKey = this.#versionKey(existing.pack.manifest.id, existing.pack.manifest.version)
     const checksums = this.#checksumsByPackKey.get(versionKey) ?? deriveSyntheticChecksumsForPack(existing.pack)
-    const promotedPack: DiseasePack = {
-      ...existing.pack,
-      manifest: {
-        ...existing.pack.manifest,
-        status: 'active',
-      },
-    }
-    const updatedContentHash = computeDiseasePackContentHash(promotedPack.manifest, checksums)
+    // 保持制品 manifest、contentHash 与文件集合完全一致，启用态通过独立字段 effectiveStatus 投影。
     const merged = mergeThreeLayerPack({
-      contentHash: updatedContentHash,
-      diseasePack: promotedPack,
+      contentHash: existing.contentHash,
+      diseasePack: existing.pack,
+      effectiveStatus: 'active',
       ...(existing.hospitalOverlay === undefined ? {} : { hospitalOverlay: existing.hospitalOverlay }),
       publicLayer: this.#publicLayer,
       trustLevel: existing.trustLevel,
@@ -459,17 +467,11 @@ export class DiseasePackRegistry {
     const existing = this.getEffective(packId)
     const versionKey = this.#versionKey(existing.pack.manifest.id, existing.pack.manifest.version)
     const checksums = this.#checksumsByPackKey.get(versionKey) ?? deriveSyntheticChecksumsForPack(existing.pack)
-    const demotedPack: DiseasePack = {
-      ...existing.pack,
-      manifest: {
-        ...existing.pack.manifest,
-        status: 'draft',
-      },
-    }
-    const updatedContentHash = computeDiseasePackContentHash(demotedPack.manifest, checksums)
+    // 保持制品 manifest、contentHash 与文件集合完全一致，降级态通过独立字段 effectiveStatus 投影。
     const merged = mergeThreeLayerPack({
-      contentHash: updatedContentHash,
-      diseasePack: demotedPack,
+      contentHash: existing.contentHash,
+      diseasePack: existing.pack,
+      effectiveStatus: 'draft',
       ...(existing.hospitalOverlay === undefined ? {} : { hospitalOverlay: existing.hospitalOverlay }),
       publicLayer: this.#publicLayer,
       trustLevel: existing.trustLevel,
@@ -497,7 +499,7 @@ export class DiseasePackRegistry {
         packType: entry.pack.manifest.packType,
         publisher: entry.pack.manifest.publisher,
         specialty: entry.pack.manifest.specialty,
-        status: entry.pack.manifest.status,
+        status: resolveEffectivePackStatus(entry),
         supportedTasks: [...entry.pack.manifest.supportedTasks],
         titleEn: entry.pack.manifest.titleEn,
         titleZh: entry.pack.manifest.titleZh,
@@ -921,7 +923,7 @@ export class DiseasePackRuntimeService {
     const effectiveList = this.registry.listEffective()
     if (effectiveList.length === 0) return
 
-    const hasNonDraft = effectiveList.some(entry => entry.pack.manifest.status !== 'draft')
+    const hasNonDraft = effectiveList.some(entry => resolveEffectivePackStatus(entry) !== 'draft')
     const hasEnabledOverride = hasNonDraft
       ? true
       : this.#evidence.hasEnabledPackOverride(input.context, input.subjectKind, input.subjectId)
@@ -1613,7 +1615,7 @@ export class DiseasePackRuntimeService {
       recognitionCard: effective.pack.recognitionCard ?? null,
       specialty: effective.pack.manifest.specialty,
       stages: stageEval.stages,
-      status: effective.pack.manifest.status,
+      status: resolveEffectivePackStatus(effective),
       titleEn: effective.pack.manifest.titleEn,
       titleZh: effective.pack.manifest.titleZh,
       version: effective.pack.manifest.version,
