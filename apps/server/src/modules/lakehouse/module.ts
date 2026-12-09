@@ -1,4 +1,7 @@
-import type { ModuleDefinition } from '../../kernel/index.ts'
+import {
+  DEPLOYMENT_POLICY_PORT,
+  type ModuleDefinition,
+} from '../../kernel/index.ts'
 import { AGENT_RUNTIME_PORT, type AgentRuntimePort } from '../agent-runtime/ports.ts'
 import { DATA_GOVERNANCE_PORT, REMOTE_DISTRIBUTION_PORT } from '../data-governance/ports.ts'
 import { IDENTITY_PORT } from '../identity/ports.ts'
@@ -31,6 +34,10 @@ export function createLakehouseModule(options: CreateLakehouseModuleOptions = {}
     register(context) {
       const identity = context.ports.resolve(IDENTITY_PORT)
       const dataGovernance = context.ports.resolve(DATA_GOVERNANCE_PORT)
+      const deploymentPolicy = context.deploymentPolicy ?? context.ports.tryResolve(DEPLOYMENT_POLICY_PORT)
+      const commands = context.commands ?? context.unitOfWork?.commands
+      const fhir = context.fhir ?? context.unitOfWork?.fhir
+      const businessClock = context.businessClock ?? context.unitOfWork?.businessClock
 
       const lakehouse = options.lakehouse ?? new LakehouseService({ dataGovernance })
 
@@ -38,6 +45,10 @@ export function createLakehouseModule(options: CreateLakehouseModuleOptions = {}
       context.mountRoutes('/', createLakehouseRouter({
         identity,
         lakehouse,
+        ...(deploymentPolicy === undefined ? {} : { deploymentPolicy }),
+        ...(commands === undefined ? {} : { commands }),
+        ...(fhir === undefined ? {} : { fhir }),
+        ...(businessClock === undefined ? {} : { businessClock }),
       }))
       options.onAttach?.(lakehouse)
 

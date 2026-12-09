@@ -1,5 +1,6 @@
 import { chmodSync, copyFileSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import type { DatabaseSync as NodeDatabaseSync } from 'node:sqlite'
 import { pathToFileURL } from 'node:url'
@@ -226,9 +227,9 @@ function copyOptionalSqliteSidecar(sourcePath: string, targetPath: string): bool
  *   are identical, and closes immediately.
  * - **Sidecar fallback path (when a non-empty `-wal` or `-journal` exists, or a
  *   concurrent write invalidated the fast path)**: copies any `-wal`/`-journal`
- *   sidecars and the main DB into a private `0700` sibling directory inside
- *   `dirname(databasePath)`, reads without copying `-shm`, and deletes the
- *   directory in `finally`.
+ *   sidecars and the main DB into a private `0700` temporary directory under
+ *   `os.tmpdir()` (zero entries created in `dirname(databasePath)`), reads
+ *   without copying `-shm`, and deletes the temporary directory in `finally`.
  */
 export function readFromDatabaseFileReadOnly<T>(
   databasePath: string,
@@ -260,8 +261,7 @@ export function readFromDatabaseFileReadOnly<T>(
     }
   }
 
-  const dbDir = dirname(resolvedPath)
-  const tempDir = mkdtempSync(join(dbDir, `${WORLD_PREFLIGHT_SNAPSHOT_DIR_PREFIX}${process.pid}-`))
+  const tempDir = mkdtempSync(join(tmpdir(), `${WORLD_PREFLIGHT_SNAPSHOT_DIR_PREFIX}${process.pid}-`))
   try {
     chmodSync(tempDir, 0o700)
     const snapshotPath = join(tempDir, 'preflight.sqlite')
@@ -376,31 +376,47 @@ export function readWorkspaceWorldModesFromFileReadOnly(
 }
 
 /**
- * Sweeps any leftover `.clinmesh-world-preflight-*` sibling directories inside
- * `dirname(databasePath)` left behind by a prior hard crash (e.g. `SIGKILL`),
- * skipping directories owned by a still-alive PID (`.clinmesh-world-preflight-<pid>-*`).
+ * Sweeps any leftover `.clinmesh-world-preflight-*` directories left behind by
+ * a prior hard crash (e.g. `SIGKILL`) in both `dirname(databasePath)` (legacy
+ * sibling layout) and `os.tmpdir()`, skipping directories owned by a still-alive
+ * PID (`.clinmesh-world-preflight-<pid>-*`).
  * Must only be called AFTER pre-boot world checks have succeeded so rejected
  * boots never mutate the database directory.
  */
 export function cleanupStaleWorldPreflightSnapshots(databasePath: string): void {
-  const dbDir = dirname(resolve(databasePath))
-  let entries
-  try {
-    entries = readdirSync(dbDir, { withFileTypes: true })
-  } catch (error) {
-    if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT') {
-      return
+  const sweepDir = (dirPath: string, requirePidPrefix: boolean): void => {
+    let entries
+    try {
+      entries = readdirSync(dirPath, { withFileTypes: true })
+    } catch (error) {
+      if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT') {
+        return
+      }
+      if (requirePidPrefix) return
+      throw error
     }
-    throw error
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !entry.name.startsWith(WORLD_PREFLIGHT_SNAPSHOT_DIR_PREFIX)) {
+        continue
+      }
+      if (requirePidPrefix) {
+        const suffix = entry.name.slice(WORLD_PREFLIGHT_SNAPSHOT_DIR_PREFIX.length)
+        if (!/^\d+-/.test(suffix)) continue
+      }
+      if (isPreflightSnapshotOwnerAlive(entry.name)) continue
+      try {
+        rmSync(join(dirPath, entry.name), { recursive: true, force: true })
+      } catch (error) {
+        if (!requirePidPrefix) throw error
+      }
+    }
   }
-  for (const entry of entries) {
-    if (
-      entry.isDirectory()
-      && entry.name.startsWith(WORLD_PREFLIGHT_SNAPSHOT_DIR_PREFIX)
-      && !isPreflightSnapshotOwnerAlive(entry.name)
-    ) {
-      rmSync(join(dbDir, entry.name), { recursive: true, force: true })
-    }
+
+  const dbDir = dirname(resolve(databasePath))
+  sweepDir(dbDir, false)
+  const osTmpDir = resolve(tmpdir())
+  if (osTmpDir !== dbDir) {
+    sweepDir(osTmpDir, true)
   }
 }
 

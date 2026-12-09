@@ -7,11 +7,11 @@ import { DataTable, type DataTableColumn } from '@clinmesh/ui/components/data-ta
 import { Input } from '@clinmesh/ui/components/input'
 import { SegmentedControl, SegmentedControlItem } from '@clinmesh/ui/components/segmented-control'
 import { TruncatedTooltip } from '@clinmesh/ui/components/truncated-tooltip'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { CircleAlertIcon, DownloadIcon, InfoIcon, RefreshCwIcon, SearchIcon, SparklesIcon } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { getSyntheticPatientProfiles, getWorkspaceClock, searchPatients, workspaceClockQueryKey } from '../../shell/api-client.ts'
-import { useRuntimeCapabilities } from '../../shell/runtime-capabilities.ts'
+import { runtimeCapabilityQueryKeys, useRuntimeCapabilities } from '../../shell/runtime-capabilities.ts'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import { getWorkspaceMessages, ROLE_MESSAGE_KEYS, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { useChatHandoffStore } from '../../shell/spaces/chat-handoff.ts'
@@ -50,11 +50,6 @@ function calculateAge(birthDate: string | null | undefined, referenceIso: string
   return years >= 0 && years < 130 ? years : null
 }
 
-function escapeCsvCell(value: string): string {
-  if (/[",\n]/.test(value)) return `"${value.replaceAll('"', '""')}"`
-  return value
-}
-
 export function ResearchSpace({
   locale,
   session,
@@ -66,12 +61,14 @@ export function ResearchSpace({
 }): React.JSX.Element {
   const zh = locale === 'zh-CN'
   const messages = getWorkspaceMessages(locale)
+  const queryClient = useQueryClient()
   const setChatHandoff = useChatHandoffStore(s => s.setHandoff)
   const [searchText, setSearchText] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
   const [genderFilter, setGenderFilter] = useState<GenderFilter>('all')
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set())
   const [exportPolicyError, setExportPolicyError] = useState<string | null>(null)
+  const [isExporting, setIsExporting] = useState(false)
   const capabilitiesQuery = useRuntimeCapabilities()
   const csvExportAllowed = isClinicalResearchCsvExportAllowed(capabilitiesQuery.data)
 
@@ -157,8 +154,8 @@ export function ResearchSpace({
 
   const cohortActionsDisabled = cohortRows.length === 0 || searchPending
 
-  const exportRowsCsv = (rowsToExport: readonly CohortRow[]) => {
-    if (searchPending || rowsToExport.length === 0) return
+  const exportRowsCsv = async (rowsToExport: readonly CohortRow[]) => {
+    if (searchPending || isExporting || rowsToExport.length === 0) return
     try {
       assertClinicalResearchCsvExportAllowed({
         roleCode: session.actor.roleCode,
@@ -173,25 +170,52 @@ export function ResearchSpace({
       return
     }
     setExportPolicyError(null)
-    const header = ['PatientID', 'Identifier', 'Name', 'Gender', 'BirthDate', 'Age']
-    const lines = [
-      header.join(','),
-      ...rowsToExport.map(r => [
-        r.id,
-        r.identifier,
-        r.name,
-        r.gender,
-        r.birthDate,
-        r.age === null ? '' : String(r.age),
-      ].map(escapeCsvCell).join(',')),
-    ]
-    const blob = new Blob([`\uFEFF${lines.join('\n')}`], { type: 'text/csv;charset=utf-8' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `clinmesh-synthetic-cohort-${rowsToExport.length}.csv`
-    a.click()
-    URL.revokeObjectURL(url)
+    setIsExporting(true)
+    try {
+      const response = await fetch('/api/data/v1/lakehouse/research/export.csv', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          accept: 'text/csv, application/json',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ rows: rowsToExport }),
+      })
+      if (!response.ok) {
+        let serverMessage: string | undefined
+        try {
+          const payload = await response.json() as { error?: { message?: unknown } }
+          if (typeof payload.error?.message === 'string' && payload.error.message.trim().length > 0) {
+            serverMessage = payload.error.message
+          }
+        } catch {
+          // 响应非 JSON 时回退到默认提示文案
+        }
+        setExportPolicyError(
+          serverMessage ?? (zh ? '导出到本机文件已被部署策略关闭。' : 'Local file export is closed by deployment policy.'),
+        )
+        if (response.status === 403) {
+          void queryClient.invalidateQueries({ queryKey: runtimeCapabilityQueryKeys.capabilities })
+        }
+        return
+      }
+      const csvText = await response.text()
+      const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8' })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `clinmesh-synthetic-cohort-${rowsToExport.length}.csv`
+      a.click()
+      URL.revokeObjectURL(url)
+    } catch (error) {
+      setExportPolicyError(
+        error instanceof Error
+          ? error.message
+          : (zh ? '科研 CSV 导出请求失败，请稍后重试。' : 'Failed to export research CSV.'),
+      )
+    } finally {
+      setIsExporting(false)
+    }
   }
 
   const sendRowsToChat = (rowsToAnalyze: readonly CohortRow[]) => {
@@ -387,8 +411,8 @@ export function ResearchSpace({
                   <>
                     <Button
                       data-testid="research-export-selected-csv-btn"
-                      disabled={searchPending || selectedRows.length === 0 || !csvExportAllowed}
-                      onClick={() => exportRowsCsv(selectedRows)}
+                      disabled={searchPending || isExporting || selectedRows.length === 0 || !csvExportAllowed}
+                      onClick={() => void exportRowsCsv(selectedRows)}
                       size="xs"
                       title={csvExportAllowed
                         ? undefined
@@ -460,8 +484,8 @@ export function ResearchSpace({
                     </Button>
                     <Button
                       data-testid="research-export-csv-btn"
-                      disabled={cohortActionsDisabled || !csvExportAllowed}
-                      onClick={() => exportRowsCsv(cohortRows)}
+                      disabled={cohortActionsDisabled || isExporting || !csvExportAllowed}
+                      onClick={() => void exportRowsCsv(cohortRows)}
                       size="sm"
                       title={csvExportAllowed
                         ? undefined

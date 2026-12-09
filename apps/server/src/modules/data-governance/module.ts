@@ -1,6 +1,12 @@
 import {
+  CAPABILITY_PORT_KEYS,
+  getCapabilityPortToken,
   getTablesByOwner,
+  type CapabilityPortKey,
+  type CapabilityProvider,
   type ModuleDefinition,
+  type ModuleStartContext,
+  type PortRegistry,
 } from '../../kernel/index.ts'
 import { HOSPITAL_CATALOG_PORT } from '../hospital-catalog/ports.ts'
 import { IDENTITY_PORT } from '../identity/ports.ts'
@@ -47,6 +53,23 @@ const DATA_GOVERNANCE_MODULE_METADATA = {
   consumesPorts: [IDENTITY_PORT, HOSPITAL_CATALOG_PORT],
 } as const satisfies Omit<ModuleDefinition, 'register'>
 
+function resolveSingleCapabilityPortProvider<K extends CapabilityPortKey>(
+  ports: PortRegistry,
+  portKey: K,
+): CapabilityProvider {
+  return ports.tryResolve(getCapabilityPortToken(portKey))?.provider ?? 'unconnected'
+}
+
+function resolveActualPortProviders(
+  startContext: ModuleStartContext,
+): Partial<Record<CapabilityPortKey, CapabilityProvider>> {
+  const actual: Partial<Record<CapabilityPortKey, CapabilityProvider>> = {}
+  for (const portKey of CAPABILITY_PORT_KEYS) {
+    actual[portKey] = resolveSingleCapabilityPortProvider(startContext.ports, portKey)
+  }
+  return actual
+}
+
 export function createDataGovernanceModule(options: CreateDataGovernanceModuleOptions): ModuleDefinition {
   return {
     ...DATA_GOVERNANCE_MODULE_METADATA,
@@ -86,7 +109,8 @@ export function createDataGovernanceModule(options: CreateDataGovernanceModuleOp
           }
           dataGovernance.setLaunchSignatureModeProvider?.(() => identity.getLaunchSignatureMode())
         },
-        start() {
+        start(startContext) {
+          dataGovernance.setActualPortProviders?.(resolveActualPortProviders(startContext))
           if (options.syncOnBoot !== false) {
             dataGovernance.syncCatalog()
           }
@@ -131,6 +155,9 @@ export const dataGovernanceModule: ModuleDefinition = {
           dataGovernance.setPortSyncStatusProvider?.(scope => inboundReliability.getPortSyncStatuses(scope))
         }
         dataGovernance.setLaunchSignatureModeProvider?.(() => identity.getLaunchSignatureMode())
+      },
+      start(startContext) {
+        dataGovernance.setActualPortProviders?.(resolveActualPortProviders(startContext))
       },
       healthCheck: () => ({
         ok: true,

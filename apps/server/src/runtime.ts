@@ -40,6 +40,7 @@ import {
 import type { ConnectVoiceUpstream, ServerVoiceConfig } from './infrastructure/voice/bailian-voice-config.ts'
 import type { VoiceRateLimitConfig } from './infrastructure/voice/voice-rate-limiter.ts'
 import {
+  CAPABILITY_PORT_KEYS,
   ClinMeshTelemetry,
   CommandExecutor,
   DEFAULT_AI_TIMEOUT_MS,
@@ -63,6 +64,7 @@ import {
   createDefaultRuntimeAssemblyProfile,
   createInboundReliabilityTelemetryObserver,
   getAssemblyPresetDefinition,
+  getCapabilityPortToken,
   getPresetDefaultEnabledModuleIds,
   isOptionalPluginModuleId,
   isServerDevelopmentMode,
@@ -71,6 +73,8 @@ import {
   type AssemblyPresetId,
   type BusinessClock,
   type CapabilityBindings,
+  type CapabilityPortKey,
+  type CapabilityProvider,
   type CapabilityScope,
   type ClinMeshModuleId,
   type ClinMeshTelemetryOptions,
@@ -88,6 +92,7 @@ import {
   type OutboxHandler,
   type OutboxMissingConsumerAuditEvent,
   type PaymentGatePolicy,
+  type PortRegistry,
   type PortToken,
   type RuntimeAssemblyProfile,
 } from './kernel/index.ts'
@@ -1518,9 +1523,18 @@ async function bootClinMeshRuntime(
     inboundReliability.attachPortRegistry(moduleHost.ports)
     inboundReliability.attachSystemActorResolver(input => identity.resolveSystemActor(input))
     const dataGovernance = moduleHost.ports.tryResolve(DATA_GOVERNANCE_PORT)
+    const resolveSinglePortProvider = <K extends CapabilityPortKey>(
+      ports: PortRegistry,
+      portKey: K,
+    ): CapabilityProvider => ports.tryResolve(getCapabilityPortToken(portKey))?.provider ?? 'unconnected'
+    const actualPortProviders: Partial<Record<CapabilityPortKey, CapabilityProvider>> = {}
+    for (const portKey of CAPABILITY_PORT_KEYS) {
+      actualPortProviders[portKey] = resolveSinglePortProvider(moduleHost.ports, portKey)
+    }
     dataGovernance?.syncActiveBootState?.({
       activeProfile: moduleHost.activeProfile,
       bootedModules: moduleHost.bootedModules,
+      actualPortProviders,
       safeMode: moduleHost.safeMode,
       ...(moduleHost.lastBootRollback === undefined
         ? {}

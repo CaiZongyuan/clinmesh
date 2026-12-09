@@ -286,6 +286,12 @@ describe('Frontend PluginRegistry & lazy plugin slots (W2-7)', () => {
           headers: { 'content-type': 'application/json' },
         })
       }
+      if (url.includes('/api/data/v1/lakehouse/research/export.csv')) {
+        return new Response('\uFEFFPatientID,Identifier,Name,Gender,BirthDate,Age\npat-1,MRN-001,张三,male,1980-01-01,46', {
+          status: 200,
+          headers: { 'content-type': 'text/csv; charset=utf-8' },
+        })
+      }
       if (url.includes('/api/sim/v1/scenario-runs/current')) {
         return new Response(JSON.stringify({
           epoch: 'epoch-1',
@@ -331,7 +337,9 @@ describe('Frontend PluginRegistry & lazy plugin slots (W2-7)', () => {
       roleCode: 'outpatient-doctor',
       capabilities: allowedCapabilities,
     })
-    expect(createObjectUrlSpy).toHaveBeenCalledTimes(1)
-    expect(revokeObjectUrlSpy).toHaveBeenCalledTimes(1)
+    await waitFor(() => {
+      expect(createObjectUrlSpy).toHaveBeenCalledTimes(1)
+      expect(revokeObjectUrlSpy).toHaveBeenCalledTimes(1)
+    })
   })
 })
