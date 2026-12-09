@@ -33,7 +33,9 @@ import {
 import {
   WorkspaceRepository,
   cleanupStaleWorldPreflightSnapshots,
-  readWorkspaceWorldModesFromFileReadOnly,
+  hasActiveWorkspaceRunOnDriver,
+  readFromDatabaseFileReadOnly,
+  readWorkspaceWorldModesFromDriver,
 } from './infrastructure/sqlite/workspace-repository.ts'
 import type { ConnectVoiceUpstream, ServerVoiceConfig } from './infrastructure/voice/bailian-voice-config.ts'
 import type { VoiceRateLimitConfig } from './infrastructure/voice/voice-rate-limiter.ts'
@@ -152,7 +154,7 @@ import {
   assertSystemActorOperationAllowed,
   createIdentityModule,
   hasActiveWorkspaceAdministrator,
-  hasActiveWorkspaceAdministratorInFileReadOnly,
+  hasActiveWorkspaceAdministratorOnDriver,
   provisionWorkspaceSystemActors,
   type BetterAuthPasswordHasher,
   type IdentityPort,
@@ -331,6 +333,8 @@ export interface CreateClinMeshSliceRuntimeOptions extends Omit<CreateClinMeshRu
   readonly assembly: ClinMeshSliceAssemblyOptions
 }
 
+export type CreateClinMeshServerRuntimeOptions = Omit<CreateClinMeshRuntimeOptions, 'enabledModules'>
+
 export interface ClinMeshSliceRuntime {
   readonly activeProfile: RuntimeAssemblyProfile
   readonly app: Hono
@@ -346,11 +350,14 @@ export interface ClinMeshSliceRuntime {
   readonly inboundReliability: InboundReliabilityService
   readonly moduleHost: ModuleHost
   readonly telemetry: ClinMeshTelemetry
+  readonly voice: RuntimeVoiceHandle | undefined
   readonly worldMode: ModuleWorld
   resolvePort<T>(token: PortToken<T>): T
   tryResolvePort<T>(token: PortToken<T>): T | undefined
   close(): Promise<void>
 }
+
+export type ClinMeshServerRuntime = ClinMeshSliceRuntime
 
 interface WorkflowCompatFacade {
   readonly businessClock: BusinessClock
@@ -586,10 +593,27 @@ function recordMissingConsumerAudit(
   )
 }
 
+/**
+ * 生产服务主入口：直接按持久化 `runtime-assembly.json`（缺失时回退为 `sandbox × full-hospital`）
+ * 启动全院、沙盒轻切面或真实世界预设（`p-01`/`p-02`/`p-03`），不强求加载被禁用的业务域端口。
+ */
+export async function createClinMeshServerRuntime(
+  options: CreateClinMeshServerRuntimeOptions,
+): Promise<ClinMeshServerRuntime> {
+  return bootClinMeshRuntime(options, 'server') as Promise<ClinMeshServerRuntime>
+}
+
 export function createClinMeshRuntime(options: CreateClinMeshSliceRuntimeOptions): Promise<ClinMeshSliceRuntime>
 export function createClinMeshRuntime(options: CreateClinMeshRuntimeOptions): Promise<ClinMeshFullRuntime>
 export async function createClinMeshRuntime(
   options: CreateClinMeshRuntimeOptions | CreateClinMeshSliceRuntimeOptions,
+): Promise<ClinMeshFullRuntime | ClinMeshSliceRuntime> {
+  return bootClinMeshRuntime(options, isSliceRuntimeOptions(options) ? 'slice' : 'full')
+}
+
+async function bootClinMeshRuntime(
+  options: CreateClinMeshRuntimeOptions | CreateClinMeshSliceRuntimeOptions,
+  runtimeMode: 'full' | 'server' | 'slice',
 ): Promise<ClinMeshFullRuntime | ClinMeshSliceRuntime> {
   if (
     options.autoDispatchIntervalMs !== undefined
@@ -600,66 +624,110 @@ export async function createClinMeshRuntime(
     )
   }
 
-  const sliceMode = isSliceRuntimeOptions(options)
-  const sliceAssembly = sliceMode ? options.assembly : undefined
+  const sliceMode = runtimeMode === 'slice'
+  const serverMode = runtimeMode === 'server'
+  const sliceAssembly = isSliceRuntimeOptions(options) ? options.assembly : undefined
 
   // Strictly zero-write pre-boot check BEFORE opening or creating the SQLite database:
-  // parse assembly profile read-only and enforce world-mode compatibility before any file creation or migration.
+  // parse assembly profile read-only and enforce world-mode/preset compatibility before any file creation or migration.
   const preBootAssemblyPath = resolvePreBootRuntimeAssemblyPath(options)
   const preBootProfile = preBootAssemblyPath === undefined
     ? undefined
     : new RuntimeAssemblyStore({ filePath: preBootAssemblyPath }).read()
 
+  const slicePresetDef = sliceAssembly?.preset === undefined
+    ? undefined
+    : getAssemblyPresetDefinition(sliceAssembly.preset)
+  const requestedSliceWorldMode: ModuleWorld | undefined = sliceAssembly?.worldMode ?? slicePresetDef?.worldMode
+
   if (
     preBootProfile !== undefined
-    && sliceAssembly?.worldMode !== undefined
-    && preBootProfile.worldMode !== sliceAssembly.worldMode
+    && requestedSliceWorldMode !== undefined
+    && preBootProfile.worldMode !== requestedSliceWorldMode
   ) {
     throw new WorldModeBootError(
       'WORLD_MODE_MISMATCH',
-      `Slice assembly worldMode "${sliceAssembly.worldMode}" does not match persisted assembly profile worldMode "${preBootProfile.worldMode}"`,
+      `Slice assembly worldMode "${requestedSliceWorldMode}" does not match persisted assembly profile worldMode "${preBootProfile.worldMode}"`,
       {
-        configuredWorldMode: sliceAssembly.worldMode,
+        configuredWorldMode: requestedSliceWorldMode,
         databaseWorldModes: [],
       },
     )
   }
 
-  const activePreset: AssemblyPresetId | undefined = sliceAssembly?.preset ?? preBootProfile?.preset
+  const activePreset: AssemblyPresetId | undefined = sliceMode
+    ? sliceAssembly?.preset
+    : preBootProfile?.preset
   const presetDefinition = activePreset === undefined ? undefined : getAssemblyPresetDefinition(activePreset)
-  const configuredWorldMode: ModuleWorld = sliceAssembly?.worldMode
+  const configuredWorldMode: ModuleWorld = requestedSliceWorldMode
     ?? preBootProfile?.worldMode
     ?? presetDefinition?.worldMode
     ?? 'sandbox'
   const activeCapabilityScope: CapabilityScope = sliceMode
-    ? (sliceAssembly!.capabilityScope ?? presetDefinition?.capabilityScope ?? 'specialist-lite')
+    ? (sliceAssembly?.capabilityScope ?? presetDefinition?.capabilityScope ?? 'specialist-lite')
     : (preBootProfile?.capabilityScope ?? presetDefinition?.capabilityScope ?? (configuredWorldMode === 'live' ? 'specialist-lite' : 'full-hospital'))
+
+  if (configuredWorldMode === 'live' && activeCapabilityScope === 'full-hospital') {
+    throw new WorldModeBootError(
+      'LIVE_FULL_HOSPITAL_NOT_ALLOWED',
+      'Configured runtime assembly cannot combine worldMode "live" with capabilityScope "full-hospital"; live world only supports "specialist-lite"',
+      {
+        configuredWorldMode: 'live',
+        databaseWorldModes: [],
+      },
+    )
+  }
+
+  if (presetDefinition !== undefined) {
+    if (configuredWorldMode !== presetDefinition.worldMode) {
+      throw new WorldModeBootError(
+        'WORLD_MODE_MISMATCH',
+        `Assembly preset "${presetDefinition.id}" requires worldMode "${presetDefinition.worldMode}", got "${configuredWorldMode}"`,
+        {
+          configuredWorldMode,
+          databaseWorldModes: [],
+        },
+      )
+    }
+    if (activeCapabilityScope !== presetDefinition.capabilityScope) {
+      throw new RangeError(
+        `PRESET_CAPABILITY_SCOPE_MISMATCH: Assembly preset "${presetDefinition.id}" requires capabilityScope "${presetDefinition.capabilityScope}", got "${activeCapabilityScope}"`,
+      )
+    }
+  }
+
   const demoPasswordConfigured = options.demoPassword !== undefined
   const isMemoryDb = isInMemorySqlitePath(options.databasePath)
   const resolvedDatabasePath = isMemoryDb ? options.databasePath : resolve(options.databasePath)
 
   if (!isMemoryDb) {
     if (existsSync(resolvedDatabasePath)) {
-      const preBootWorkspaces = readWorkspaceWorldModesFromFileReadOnly(resolvedDatabasePath)
+      const preBootSnapshot = readFromDatabaseFileReadOnly(resolvedDatabasePath, (driver) => {
+        const workspaces = readWorkspaceWorldModesFromDriver(driver)
+        if (configuredWorldMode !== 'live' || workspaces.length !== 1) {
+          return { workspaces, liveWorkspaceReady: false }
+        }
+        const liveWorkspace = workspaces[0]
+        if (liveWorkspace === undefined || liveWorkspace.worldMode !== 'live') {
+          return { workspaces, liveWorkspaceReady: false }
+        }
+        const hasActiveRun = hasActiveWorkspaceRunOnDriver(driver, liveWorkspace.workspaceId)
+        const hasAdmin = hasActiveRun && hasActiveWorkspaceAdministratorOnDriver(driver, liveWorkspace.workspaceId)
+        return { workspaces, liveWorkspaceReady: hasActiveRun && hasAdmin }
+      })
       assertBootWorldModeCompatible({
         configuredCapabilityScope: activeCapabilityScope,
         configuredWorldMode,
         demoPasswordConfigured,
-        workspaces: preBootWorkspaces,
+        workspaces: preBootSnapshot.workspaces,
       })
-      if (
-        configuredWorldMode === 'live'
-        && (
-          preBootWorkspaces.length !== 1
-          || !hasActiveWorkspaceAdministratorInFileReadOnly(resolvedDatabasePath, preBootWorkspaces[0]!.workspaceId)
-        )
-      ) {
+      if (configuredWorldMode === 'live' && !preBootSnapshot.liveWorkspaceReady) {
         throw new WorldModeBootError(
           'LIVE_ADMINISTRATOR_REQUIRED',
           '真实世界启动失败：数据库尚未完成初始化或缺少已激活的管理员账号，请先执行真实世界初始化命令',
           {
             configuredWorldMode: 'live',
-            databaseWorldModes: preBootWorkspaces,
+            databaseWorldModes: preBootSnapshot.workspaces,
           },
         )
       }
@@ -679,7 +747,6 @@ export async function createClinMeshRuntime(
         },
       )
     }
-    cleanupStaleWorldPreflightSnapshots(resolvedDatabasePath)
   } else if (configuredWorldMode === 'live') {
     assertBootWorldModeCompatible({
       configuredCapabilityScope: activeCapabilityScope,
@@ -699,6 +766,16 @@ export async function createClinMeshRuntime(
 
   if (configuredWorldMode === 'sandbox' && (options.demoPassword === undefined || options.demoPassword.length < 12)) {
     throw new Error('SANDBOX_DEMO_PASSWORD_REQUIRED: sandbox world requires demoPassword of at least 12 characters')
+  }
+
+  if (!sliceMode && !serverMode && (configuredWorldMode === 'live' || activeCapabilityScope === 'specialist-lite')) {
+    throw new Error(
+      `SLICE_OR_SERVER_RUNTIME_REQUIRED: Legacy createClinMeshRuntime(options) only supports sandbox full-hospital compatibility boots (got worldMode="${configuredWorldMode}", capabilityScope="${activeCapabilityScope}"); use createClinMeshServerRuntime(options) for persisted runtime-assembly.json profiles or createClinMeshRuntime({ ...options, assembly }) for explicit specialist-lite/live slices`,
+    )
+  }
+
+  if (!isMemoryDb) {
+    cleanupStaleWorldPreflightSnapshots(resolvedDatabasePath)
   }
 
   const database = openClinMeshDatabase({
@@ -781,6 +858,7 @@ export async function createClinMeshRuntime(
     if (configuredWorldMode === 'live') {
       const liveWorkspaces = workspaceRepo.listActiveWorkspaces().filter(ws => (
         workspaceRepo.getWorkspaceState(ws.workspaceId)?.worldMode === 'live'
+        && workspaceRepo.isEpochActive(ws.workspaceId, ws.epoch)
       ))
       if (liveWorkspaces.length !== 1 || !hasActiveWorkspaceAdministrator(database, liveWorkspaces[0]!.workspaceId)) {
         throw new WorldModeBootError(
@@ -952,7 +1030,9 @@ export async function createClinMeshRuntime(
       }),
     ]
 
-    const legacyExplicitModules = sliceMode ? undefined : options.enabledModules
+    const legacyExplicitModules = (sliceMode || serverMode)
+      ? undefined
+      : (isSliceRuntimeOptions(options) ? undefined : options.enabledModules)
     const initialEnabledModules: ClinMeshModuleId[] = sliceMode
       ? [...new Set<ClinMeshModuleId>([
           'identity',
@@ -961,7 +1041,14 @@ export async function createClinMeshRuntime(
           ...sliceAssembly!.enabledModules,
         ])]
       : legacyExplicitModules === undefined
-        ? defaultSeedModules
+        ? (preBootProfile !== undefined && activeCapabilityScope === 'specialist-lite'
+            ? [...new Set<ClinMeshModuleId>([
+                'identity',
+                'hospital-catalog',
+                'data-governance',
+                ...preBootProfile.enabledModules,
+              ])]
+            : defaultSeedModules)
         : [
             ...new Set<ClinMeshModuleId>([
               ...NON_OPTIONAL_MODULE_IDS,
@@ -975,9 +1062,16 @@ export async function createClinMeshRuntime(
         ? initialEnabledModules
         : preBootProfile !== undefined
           ? (
-              preBootProfile.enabledModules.includes('clinical-evidence')
-                ? [...preBootProfile.enabledModules]
-                : [...preBootProfile.enabledModules, 'clinical-evidence']
+              activeCapabilityScope === 'specialist-lite'
+                ? [...new Set<ClinMeshModuleId>([
+                    'identity',
+                    'hospital-catalog',
+                    'data-governance',
+                    ...preBootProfile.enabledModules,
+                  ])]
+                : preBootProfile.enabledModules.includes('clinical-evidence')
+                  ? [...preBootProfile.enabledModules]
+                  : [...preBootProfile.enabledModules, 'clinical-evidence']
             )
           : defaultSeedModules
 
@@ -1375,7 +1469,7 @@ export async function createClinMeshRuntime(
       ...(bootAssemblyStore === undefined ? {} : { assemblyStore: bootAssemblyStore }),
       profile: bootProfileForHost,
       enabledModules: desiredEnabledModules,
-      allowDomainSubset: sliceMode,
+      allowDomainSubset: sliceMode || activeCapabilityScope === 'specialist-lite',
       ...(externalPorts.length === 0 ? {} : { externalPorts }),
       ...(sliceAssembly?.externalOutboxHandlers === undefined
         ? {}
@@ -1709,7 +1803,7 @@ export async function createClinMeshRuntime(
       return closePromise
     }
 
-    if (sliceMode) {
+    if (sliceMode || serverMode) {
       const hostRef = moduleHost
       const sliceRuntime: ClinMeshSliceRuntime = {
         activeProfile: hostRef.activeProfile,
@@ -1727,6 +1821,9 @@ export async function createClinMeshRuntime(
         inboundReliability,
         moduleHost: hostRef,
         telemetry,
+        get voice(): RuntimeVoiceHandle | undefined {
+          return resolveVoice()
+        },
         worldMode: hostRef.worldMode,
         resolvePort: <T>(token: PortToken<T>): T => hostRef.ports.resolve(token),
         tryResolvePort: <T>(token: PortToken<T>): T | undefined => hostRef.ports.tryResolve(token),

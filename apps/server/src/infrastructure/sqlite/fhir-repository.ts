@@ -4,6 +4,7 @@ import {
   timingSafeEqual,
 } from 'node:crypto'
 import {
+  SIGNED_COMPOSITION_FHIR_STATUSES,
   fhirResourceSchema,
   type FhirResource,
 } from '@clinmesh/contracts/fhir'
@@ -1016,10 +1017,12 @@ export class FhirRepository {
       'resource.resource_type = ?',
       'resource.deleted = 0',
     ]
-    if (options?.excludeUnsignedCompositions === true && resourceType === 'Composition') {
-      conditions.push("json_extract(resource.content_json, '$.status') IN ('final', 'amended')")
-    }
     const bindings: Array<number | string> = [context.workspaceId, context.epoch, resourceType]
+    if (options?.excludeUnsignedCompositions === true && resourceType === 'Composition') {
+      const placeholders = SIGNED_COMPOSITION_FHIR_STATUSES.map(() => '?').join(', ')
+      conditions.push(`json_extract(resource.content_json, '$.status') IN (${placeholders})`)
+      bindings.push(...SIGNED_COMPOSITION_FHIR_STATUSES)
+    }
 
     for (const [parameter, value] of parameters.entries()) {
       if (allowedControlParameters.has(parameter)) continue
@@ -1068,7 +1071,11 @@ export class FhirRepository {
       .toSorted(([leftKey, leftValue], [rightKey, rightValue]) => (
         leftKey.localeCompare(rightKey) || leftValue.localeCompare(rightValue)
       ))
-    const queryHash = contentHash(JSON.stringify(normalizedQuery))
+    const excludeUnsignedCompositions = options?.excludeUnsignedCompositions === true && resourceType === 'Composition'
+    const queryHash = contentHash(JSON.stringify({
+      excludeUnsignedCompositions,
+      parameters: normalizedQuery,
+    }))
     const cursorValue = parameters.get('_cursor')
     const cursor = cursorValue === null
       ? undefined

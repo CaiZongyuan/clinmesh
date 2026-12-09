@@ -243,23 +243,20 @@ export function readFromDatabaseFileReadOnly<T>(
     immutableUrl.searchParams.set('mode', 'ro')
     immutableUrl.searchParams.set('immutable', '1')
     const { DatabaseSync } = loadNodeSqliteModule()
-    let fastResult: T | undefined
-    let fastError: unknown
-    let hasFastError = false
+    let fastOutcome: { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: unknown }
     let driver: NodeDatabaseSync | undefined
     try {
       driver = new DatabaseSync(immutableUrl.href, { readOnly: true })
-      fastResult = query(driver)
+      fastOutcome = { ok: true, value: query(driver) }
     } catch (error) {
-      fastError = error
-      hasFastError = true
+      fastOutcome = { ok: false, error }
     } finally {
       driver?.close()
     }
     const fastAfter = captureSqliteFilesFingerprint(resolvedPath)
     if (sqliteFilesFingerprintsEqual(fastBefore, fastAfter)) {
-      if (hasFastError) throw fastError
-      return fastResult!
+      if (!fastOutcome.ok) throw fastOutcome.error
+      return fastOutcome.value
     }
   }
 
@@ -316,6 +313,49 @@ export function readFromDatabaseFileReadOnly<T>(
 }
 
 /**
+ * 在既有只读驱动快照上读取全部工作区及其 `world_mode`（缺表返回 `[]`，缺列回退为 `'sandbox'`）。
+ */
+export function readWorkspaceWorldModesFromDriver(
+  driver: ReadonlySqliteDriver,
+): Array<{
+  readonly workspaceId: string
+  readonly worldMode: WorkspaceWorldMode
+}> {
+  return queryWorkspaceWorldModesFromDriver(driver, { allowMissingTable: true })
+}
+
+/**
+ * 在既有只读驱动快照上校验指定工作区具备非空 `active_epoch`、活跃 `workspace_epoch` 及关联 `scenario_run` 记录。
+ * 兼容尚未完成迁移建表的库（缺表时返回 `false`）。
+ */
+export function hasActiveWorkspaceRunOnDriver(
+  driver: ReadonlySqliteDriver,
+  workspaceId: string,
+): boolean {
+  try {
+    return driver.prepare(`
+      SELECT 1
+      FROM workspace
+      JOIN workspace_epoch AS epoch
+        ON epoch.workspace_id = workspace.workspace_id
+       AND epoch.epoch = workspace.active_epoch
+       AND epoch.state = 'active'
+      JOIN scenario_run AS run
+        ON run.workspace_id = workspace.workspace_id
+       AND run.epoch = workspace.active_epoch
+      WHERE workspace.workspace_id = ?
+        AND workspace.active_epoch IS NOT NULL
+      LIMIT 1
+    `).get(workspaceId) !== undefined
+  } catch (error) {
+    if (error instanceof Error && /no such table:/i.test(error.message)) {
+      return false
+    }
+    throw error
+  }
+}
+
+/**
  * Reads all `workspace` world modes from an existing SQLite database file with
  * strictly zero writes or `-wal`/`-shm` sidecar creation in the original
  * database directory.
@@ -331,7 +371,7 @@ export function readWorkspaceWorldModesFromFileReadOnly(
 }> {
   return readFromDatabaseFileReadOnly(
     databasePath,
-    driver => queryWorkspaceWorldModesFromDriver(driver, { allowMissingTable: true }),
+    driver => readWorkspaceWorldModesFromDriver(driver),
   )
 }
 

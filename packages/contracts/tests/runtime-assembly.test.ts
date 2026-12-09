@@ -286,5 +286,15 @@ describe('runtime-assembly contracts', () => {
     expect(p03.defaultPaymentGatePolicy).toBe('external')
     expect(p03.optionalOutpatientSupported).toBe(true)
     expect(p03.defaultEnabledModules).toEqual(p02.defaultEnabledModules)
+
+    // Invariant across all presets: live presets strictly require specialist-lite and never include sandbox-only modules.
+    for (const presetId of ASSEMBLY_PRESET_IDS) {
+      const def = getAssemblyPresetDefinition(presetId)
+      if (def.worldMode === 'live') {
+        expect(def.capabilityScope).toBe('specialist-lite')
+        expect(def.defaultEnabledModules).not.toContain('case-simulation')
+        expect(def.defaultEnabledModules).not.toContain('agent-mirage')
+      }
+    }
   })
 })

@@ -9,6 +9,7 @@ import {
   type PackKind,
 } from '@clinmesh/contracts/data-foundation'
 import {
+  ASSEMBLY_PRESET_IDS,
   CAPABILITY_ACCESS_LEVELS,
   CAPABILITY_PORT_KEYS,
   CAPABILITY_PROVIDERS,
@@ -16,6 +17,7 @@ import {
   DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH,
   DEFAULT_UNCONNECTED_CAPABILITY_SOURCE_LABEL_ZH,
   DEPLOYMENT_POLICY_KEYS,
+  assemblyPresetIdSchema,
   capabilityAccessLevelSchema,
   capabilityBindingSchema,
   capabilityBindingsSchema,
@@ -37,6 +39,7 @@ import {
   updateDeploymentPolicyRequestSchema,
   updateDeploymentPolicyResponseSchema,
   worldModeSchema,
+  type AssemblyPresetId,
   type CapabilityAccessLevel,
   type CapabilityBinding,
   type CapabilityBindings,
@@ -114,6 +117,7 @@ export const bootRollbackRecordSchema = z.object({
 })
 
 export {
+  ASSEMBLY_PRESET_IDS,
   CAPABILITY_ACCESS_LEVELS,
   CAPABILITY_PORT_KEYS,
   CAPABILITY_PROVIDERS,
@@ -121,6 +125,7 @@ export {
   DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH,
   DEFAULT_UNCONNECTED_CAPABILITY_SOURCE_LABEL_ZH,
   DEPLOYMENT_POLICY_KEYS,
+  assemblyPresetIdSchema,
   capabilityAccessLevelSchema,
   capabilityBindingSchema,
   capabilityBindingsSchema,
@@ -142,6 +147,7 @@ export {
   updateDeploymentPolicyRequestSchema,
   updateDeploymentPolicyResponseSchema,
   worldModeSchema,
+  type AssemblyPresetId,
   type CapabilityAccessLevel,
   type CapabilityBinding,
   type CapabilityBindings,
@@ -167,6 +173,7 @@ export const runtimeAssemblyProfileV2Schema = z.object({
   schemaVersion: z.literal(2),
   worldMode: worldModeSchema,
   capabilityScope: capabilityScopeSchema,
+  preset: assemblyPresetIdSchema.optional(),
   enabledModules: z.array(clinMeshModuleIdSchema),
   paymentGatePolicy: paymentGatePolicySchema.default('required'),
   capabilityBindings: capabilityBindingsSchema,

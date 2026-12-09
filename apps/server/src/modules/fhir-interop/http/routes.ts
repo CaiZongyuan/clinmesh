@@ -70,15 +70,23 @@ export function createFhirInteropRouter(deps: FhirInteropRouterDeps = {}): Hono 
     return router
   }
 
-  router.put('/fhir/R5/:resourceType/:resourceId', (context) => {
-    const resourceType = context.req.param('resourceType')
-    const diagnostic = resolvePolicy().isExposedResourceType(resourceType)
-      ? `Direct update of ${resourceType} is not supported; use the owning business command`
-      : `Resource type ${resourceType} is not supported`
-    return context.json(operationOutcome('not-supported', diagnostic), 405, {
-      Allow: 'GET',
-      'Content-Type': 'application/fhir+json',
-    })
+  router.put('/fhir/R5/:resourceType/:resourceId', async (context) => {
+    try {
+      await fhirRuntime.resolveContext(context.req.raw)
+      return context.json(
+        operationOutcome(
+          'not-supported',
+          'Direct FHIR PUT update is not supported; use the owning business command',
+        ),
+        405,
+        {
+          Allow: 'GET',
+          'Content-Type': 'application/fhir+json',
+        },
+      )
+    } catch (error) {
+      return fhirErrorResponse(context, error)
+    }
   })
 
   router.get('/fhir/R5/:resourceType/:resourceId/_history/:versionId', async (context) => {
@@ -166,7 +174,7 @@ export function createFhirInteropRouter(deps: FhirInteropRouterDeps = {}): Hono 
       const url = new URL(context.req.url)
       const validation = policy.validateSearchParameters(resourceType, url.searchParams)
       if (!validation.ok) {
-        throw new FhirRepositoryError('NOT_SUPPORTED', validation.message)
+        throw new FhirRepositoryError(validation.code, validation.message)
       }
       const page = fhirRuntime.repository.search(
         repositoryContext,

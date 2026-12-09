@@ -44,10 +44,11 @@ export function createFhirInteropModule(options: CreateFhirInteropModuleOptions 
       const identity = context.ports.resolve(IDENTITY_PORT)
       context.ports.resolve(HOSPITAL_CATALOG_PORT)
 
-      const hasExplicitFhir = options.fhir !== undefined
+      const explicitFhir = options.fhir
+      const hasExplicitFhir = explicitFhir !== undefined
       let fhirPort: FhirInteropPort
-      if (hasExplicitFhir) {
-        fhirPort = toFhirInteropPort(options.fhir!)
+      if (explicitFhir !== undefined) {
+        fhirPort = toFhirInteropPort(explicitFhir)
       } else {
         const repository = context.fhir ?? context.unitOfWork?.fhir
         if (repository === undefined) {

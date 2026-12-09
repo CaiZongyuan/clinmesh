@@ -276,6 +276,23 @@ export const runtimeAssemblyProfileV2Schema = runtimeAssemblyProfileV2BaseSchema
       message: 'LIVE_FULL_HOSPITAL_NOT_ALLOWED: worldMode "live" only supports capabilityScope "specialist-lite"',
     })
   }
+  if (profile.preset !== undefined) {
+    const presetDefinition = getAssemblyPresetDefinition(profile.preset)
+    if (profile.worldMode !== presetDefinition.worldMode) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['worldMode'],
+        message: `PRESET_WORLD_MODE_MISMATCH: preset "${profile.preset}" requires worldMode "${presetDefinition.worldMode}", got "${profile.worldMode}"`,
+      })
+    }
+    if (profile.capabilityScope !== presetDefinition.capabilityScope) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['capabilityScope'],
+        message: `PRESET_CAPABILITY_SCOPE_MISMATCH: preset "${profile.preset}" requires capabilityScope "${presetDefinition.capabilityScope}", got "${profile.capabilityScope}"`,
+      })
+    }
+  }
 })
 
 export type RuntimeAssemblyProfileV2 = z.infer<typeof runtimeAssemblyProfileV2Schema>
@@ -349,7 +366,7 @@ export function parseRuntimeAssemblyProfile(input: unknown): RuntimeAssemblyProf
       },
     )
   }
-  return base
+  return runtimeAssemblyProfileV2Schema.parse(base)
 }
 
 export type WorldModeBootErrorCode =
@@ -484,16 +501,24 @@ export function createDefaultRuntimeAssemblyProfile(
   } = {},
 ): RuntimeAssemblyProfile {
   const now = (options.now ?? (() => new Date()))().toISOString()
-  const worldMode = options.worldMode ?? 'sandbox'
+  const presetDefinition = options.preset === undefined
+    ? undefined
+    : getAssemblyPresetDefinition(options.preset)
+  const worldMode = options.worldMode ?? presetDefinition?.worldMode ?? 'sandbox'
   const capabilityScope = options.capabilityScope
+    ?? presetDefinition?.capabilityScope
     ?? (worldMode === 'live' ? 'specialist-lite' : 'full-hospital')
+  const paymentGatePolicy = options.paymentGatePolicy
+    ?? presetDefinition?.defaultPaymentGatePolicy
+    ?? 'required'
+  const enabledModules = options.enabledModules ?? presetDefinition?.defaultEnabledModules ?? []
   return runtimeAssemblyProfileV2Schema.parse({
     schemaVersion: 2,
     worldMode,
     capabilityScope,
     ...(options.preset === undefined ? {} : { preset: options.preset }),
-    enabledModules: [...new Set(options.enabledModules ?? [])],
-    paymentGatePolicy: options.paymentGatePolicy ?? 'required',
+    enabledModules: [...new Set(enabledModules)],
+    paymentGatePolicy,
     capabilityBindings: options.capabilityBindings ?? createDefaultInternalCapabilityBindings(),
     ...(options.deploymentPolicy === undefined ? {} : { deploymentPolicy: options.deploymentPolicy }),
     activatedPacks: options.activatedPacks ?? {},

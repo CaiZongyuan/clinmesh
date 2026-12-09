@@ -1332,8 +1332,80 @@ describe('W2-17: live world initialization, boot guards, W2-2 leftover closure, 
         expect.arrayContaining(['ward-cardio-1', 'ward-neuro-1']),
       )
       expect(wardIds.every(row => row.source_module === 'hospital-catalog')).toBe(true)
+
+      const catalogDeptIds = z.array(z.object({ item_id: z.string(), kind: z.string() })).parse(
+        db.driver.prepare(
+          'SELECT item_id, kind FROM outpatient_catalog ORDER BY item_id',
+        ).all(),
+      )
+      expect(catalogDeptIds.filter(row => row.kind === 'department').map(row => row.item_id)).toEqual(
+        expect.arrayContaining(['org-cli-hosp', 'department-administration', 'dept-cardio', 'dept-neuro']),
+      )
     } finally {
       db.close()
+    }
+  })
+
+  it('rejects duplicate, reserved visit-outpatient, and hospital/admin conflicting department IDs with LiveWorldInitError(LIVE_INIT_INVALID_INPUT) and zero DB creation', async () => {
+    const dir = makeTempDir('clinmesh-w2-17-invalid-depts-')
+
+    const invalidCases: Array<{
+      readonly label: string
+      readonly override: Partial<Parameters<typeof initializeLiveWorld>[0]>
+    }> = [
+      {
+        label: 'duplicate department IDs',
+        override: {
+          departments: [
+            { id: 'dept-cardio', name: '心内科一' },
+            { id: 'dept-cardio', name: '心内科二' },
+          ],
+        },
+      },
+      {
+        label: 'reserved visit-outpatient department ID',
+        override: {
+          departments: [{ id: 'visit-outpatient', name: '保留冲突科室' }],
+        },
+      },
+      {
+        label: 'reserved visit-outpatient hospitalOrganizationId',
+        override: {
+          hospitalOrganizationId: 'visit-outpatient',
+        },
+      },
+      {
+        label: 'department ID colliding with hospitalOrganizationId',
+        override: {
+          hospitalOrganizationId: 'org-hosp-main',
+          departments: [{ id: 'org-hosp-main', name: '重复医院编号' }],
+        },
+      },
+      {
+        label: 'department ID colliding with adminDepartmentId',
+        override: {
+          adminDepartmentId: 'dept-admin-office',
+          departments: [{ id: 'dept-admin-office', name: '重复管理科' }],
+        },
+      },
+    ]
+
+    for (const [index, testCase] of invalidCases.entries()) {
+      const dbPath = join(dir, `invalid-${index}.sqlite`)
+      await expect(
+        initializeLiveWorld({
+          databasePath: dbPath,
+          adminEmail: 'admin@invalid.example',
+          adminDisplayName: '校验管理员',
+          adminPassword: 'validpassword12',
+          passwordHasher: FAST_TEST_PASSWORD_HASHER,
+          ...testCase.override,
+        }),
+        testCase.label,
+      ).rejects.toSatisfy(
+        (error: unknown) => error instanceof LiveWorldInitError && error.code === 'LIVE_INIT_INVALID_INPUT',
+      )
+      expect(existsSync(dbPath), `${testCase.label} must not create SQLite file`).toBe(false)
     }
   })
 })

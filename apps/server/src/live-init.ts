@@ -34,6 +34,7 @@ import {
 const fhirIdSchema = z.string().trim().regex(/^[A-Za-z0-9.-]{1,64}$/)
 const emailSchema = z.string().trim().toLowerCase().pipe(z.email())
 const displayNameSchema = z.string().trim().min(1).max(100)
+const RESERVED_OUTPATIENT_CATALOG_IDS = new Set(['visit-outpatient'])
 
 export interface LiveInitDepartmentInput {
   readonly id: string
@@ -143,25 +144,67 @@ export async function initializeLiveWorld(
     '管理员工作地点编号',
   )
 
-  const departments = (input.departments ?? []).map((department, index) => ({
-    id: parseOrThrowInvalid(fhirIdSchema, department.id, `departments[${index}].id`),
-    name: parseOrThrowInvalid(displayNameSchema, department.name, `departments[${index}].name`),
-  }))
+  if (RESERVED_OUTPATIENT_CATALOG_IDS.has(hospitalOrganizationId)) {
+    throw new LiveWorldInitError(
+      'LIVE_INIT_INVALID_INPUT',
+      `医院机构编号 (${hospitalOrganizationId}) 与保留门诊目录编号冲突`,
+    )
+  }
+  if (RESERVED_OUTPATIENT_CATALOG_IDS.has(adminDepartmentId)) {
+    throw new LiveWorldInitError(
+      'LIVE_INIT_INVALID_INPUT',
+      `管理员科室编号 (${adminDepartmentId}) 与保留门诊目录编号冲突`,
+    )
+  }
+
+  const seenDepartmentIds = new Set<string>()
+  const departments = (input.departments ?? []).map((department, index) => {
+    const id = parseOrThrowInvalid(fhirIdSchema, department.id, `departments[${index}].id`)
+    const name = parseOrThrowInvalid(displayNameSchema, department.name, `departments[${index}].name`)
+    if (RESERVED_OUTPATIENT_CATALOG_IDS.has(id)) {
+      throw new LiveWorldInitError(
+        'LIVE_INIT_INVALID_INPUT',
+        `departments[${index}].id (${id}) 与保留门诊目录编号冲突`,
+      )
+    }
+    if (id === hospitalOrganizationId || id === adminDepartmentId) {
+      throw new LiveWorldInitError(
+        'LIVE_INIT_INVALID_INPUT',
+        `departments[${index}].id (${id}) 不得与医院机构或管理员科室编号重复`,
+      )
+    }
+    if (seenDepartmentIds.has(id)) {
+      throw new LiveWorldInitError(
+        'LIVE_INIT_INVALID_INPUT',
+        `departments[${index}].id (${id}) 存在重复科室编号`,
+      )
+    }
+    seenDepartmentIds.add(id)
+    return { id, name }
+  })
   const knownOrganizationIds = new Set<string>([
     hospitalOrganizationId,
     adminDepartmentId,
     ...departments.map(department => department.id),
   ])
+  const seenWardIds = new Set<string>()
   const wards = (input.wards ?? []).map((ward, index) => {
     const id = parseOrThrowInvalid(fhirIdSchema, ward.id, `wards[${index}].id`)
     const name = parseOrThrowInvalid(displayNameSchema, ward.name, `wards[${index}].name`)
     const departmentId = parseOrThrowInvalid(fhirIdSchema, ward.departmentId, `wards[${index}].departmentId`)
+    if (id === adminLocationId || seenWardIds.has(id)) {
+      throw new LiveWorldInitError(
+        'LIVE_INIT_INVALID_INPUT',
+        `wards[${index}].id (${id}) 与管理员工作地点或其它病区编号重复`,
+      )
+    }
     if (!knownOrganizationIds.has(departmentId)) {
       throw new LiveWorldInitError(
         'LIVE_INIT_INVALID_INPUT',
         `wards[${index}].departmentId (${departmentId}) 必须指向已声明的医院或科室机构`,
       )
     }
+    seenWardIds.add(id)
     return { id, name, departmentId }
   })
 
@@ -287,13 +330,23 @@ export async function initializeLiveWorld(
       })
 
       const catalogRepo = new HospitalCatalogRepository(database)
+      const catalogDepartmentMap = new Map<string, string>()
+      catalogDepartmentMap.set(hospitalOrganizationId, hospitalName)
+      if (!catalogDepartmentMap.has(adminDepartmentId)) {
+        catalogDepartmentMap.set(adminDepartmentId, adminDepartmentName)
+      }
+      for (const department of departments) {
+        if (!catalogDepartmentMap.has(department.id)) {
+          catalogDepartmentMap.set(department.id, department.name)
+        }
+      }
       const liveCatalogItems: Array<readonly [string, string, string, string, string, number, string]> = [
-        ...departments.map(department => [
-          department.id,
+        ...[...catalogDepartmentMap.entries()].map(([id, name]) => [
+          id,
           'department',
-          department.id.toUpperCase(),
-          department.name,
-          department.name,
+          id.toUpperCase(),
+          name,
+          name,
           0,
           JSON.stringify({ registrationAvailable: true }),
         ] as const),

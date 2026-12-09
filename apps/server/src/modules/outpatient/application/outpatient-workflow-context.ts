@@ -580,10 +580,9 @@ export class OutpatientWorkflowContext {
       return 'Organization/organization-clinmesh'
     }
     const organizations = fhir.listActiveByType(context, 'Organization')
-    const rootOrg = organizations.find((resource) => {
-      const record = resource as Record<string, unknown>
-      return record.active !== false && record.partOf === undefined
-    }) ?? organizations.find(resource => (resource as Record<string, unknown>).active !== false)
+    const rootOrg = organizations.find(resource => (
+      resource.active !== false && resource.partOf === undefined
+    )) ?? organizations.find(resource => resource.active !== false)
     if (rootOrg !== undefined) {
       return `Organization/${rootOrg.id}`
     }

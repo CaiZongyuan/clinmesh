@@ -38,7 +38,7 @@ import {
 } from '../src/kernel/index.ts'
 import { DEFAULT_ENABLED_MODULE_IDS } from '../src/modules/data-governance/index.ts'
 import { initializeLiveWorld } from '../src/live-init.ts'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+import { createClinMeshRuntime, createClinMeshServerRuntime } from '../src/runtime.ts'
 import { FAST_TEST_PASSWORD_HASHER } from './fixtures/test-runtime.ts'
 
 const TEST_PASSWORD = 'synthetic-w1-4-password'
@@ -248,6 +248,73 @@ describe('Runtime Assembly Profile v2 schema, v1 read-upgrade, and capability ma
       ...parsed,
       extraField: true,
     })).toThrow()
+
+    // createDefaultRuntimeAssemblyProfile({ preset }) derives worldMode, capabilityScope, paymentGatePolicy, and default modules.
+    const p01Default = createDefaultRuntimeAssemblyProfile({
+      preset: 'p-01',
+      now: () => new Date('2026-12-08T01:00:00.000Z'),
+    })
+    expect(p01Default).toMatchObject({
+      schemaVersion: 2,
+      preset: 'p-01',
+      worldMode: 'live',
+      capabilityScope: 'specialist-lite',
+      paymentGatePolicy: 'external',
+      enabledModules: [
+        'identity',
+        'hospital-catalog',
+        'data-governance',
+        'clinical-evidence',
+        'cds',
+        'outpatient',
+        'agent-runtime',
+      ],
+    })
+    const p02WithFhir = createDefaultRuntimeAssemblyProfile({
+      preset: 'p-02',
+      enabledModules: ['identity', 'hospital-catalog', 'data-governance', 'fhir-interop'],
+      now: () => new Date('2026-12-08T01:00:00.000Z'),
+    })
+    expect(p02WithFhir.worldMode).toBe('live')
+    expect(p02WithFhir.capabilityScope).toBe('specialist-lite')
+    expect(p02WithFhir.paymentGatePolicy).toBe('external')
+    expect(p02WithFhir.enabledModules).toEqual(['identity', 'hospital-catalog', 'data-governance', 'fhir-interop'])
+
+    // Contradictory preset + worldMode / capabilityScope MUST be rejected by schema & parseRuntimeAssemblyProfile
+    // while preserving WorldModeBootError('LIVE_FULL_HOSPITAL_NOT_ALLOWED') priority for live × full-hospital.
+    expect(() => runtimeAssemblyProfileV2Schema.parse({
+      ...p01Default,
+      worldMode: 'sandbox',
+    })).toThrow(/PRESET_WORLD_MODE_MISMATCH/)
+    expect(() => parseRuntimeAssemblyProfile({
+      ...p01Default,
+      worldMode: 'sandbox',
+    })).toThrow(/PRESET_WORLD_MODE_MISMATCH/)
+
+    expect(() => runtimeAssemblyProfileV2Schema.parse({
+      ...parsed,
+      preset: 'specialist-lite',
+      capabilityScope: 'full-hospital',
+    })).toThrow(/PRESET_CAPABILITY_SCOPE_MISMATCH/)
+    expect(() => parseRuntimeAssemblyProfile({
+      ...parsed,
+      preset: 'specialist-lite',
+      capabilityScope: 'full-hospital',
+    })).toThrow(/PRESET_CAPABILITY_SCOPE_MISMATCH/)
+
+    expect(() => parseRuntimeAssemblyProfile({
+      ...parsed,
+      preset: 'full-hospital',
+      worldMode: 'live',
+      capabilityScope: 'full-hospital',
+    })).toThrow(expect.objectContaining({
+      name: 'WorldModeBootError',
+      code: 'LIVE_FULL_HOSPITAL_NOT_ALLOWED',
+    }))
+    expect(() => createDefaultRuntimeAssemblyProfile({
+      preset: 'p-01',
+      worldMode: 'sandbox',
+    })).toThrow(/PRESET_WORLD_MODE_MISMATCH/)
   })
 
   it('reads historical v1 profiles as sandbox × full-hospital v2 in memory without modifying disk, then upgrades on disk once on first write', () => {
@@ -1365,7 +1432,7 @@ describe('Pre-boot zero-write world mode enforcement and assembly HTTP endpoints
     })
     writeFileSync(assemblyPath, `${JSON.stringify(seededV2, null, 2)}\n`, 'utf8')
 
-    const runtime = await createClinMeshRuntime({
+    const runtime = await createClinMeshServerRuntime({
       authBaseUrl: 'http://localhost',
       authSecret: 'test-auth-secret-32-bytes-minimum-w14',
       cursorSecret: 'test-cursor-secret-32-bytes-minimum-w14',
@@ -1560,5 +1627,73 @@ describe('Pre-boot zero-write world mode enforcement and assembly HTTP endpoints
     } finally {
       await runtime.close()
     }
+  })
+
+  it('rejects contradictory slice preset + worldMode / capabilityScope and preset-vs-persisted-profile worldMode mismatches BEFORE opening DB', async () => {
+    const dir = makeTempDir('clinmesh-preset-mismatch-')
+    const untouchedDb = join(dir, 'never-opened.sqlite')
+
+    // 1. Slice preset: 'p-01' (live) + explicit worldMode: 'sandbox' -> WORLD_MODE_MISMATCH before DB open
+    await expect(createClinMeshRuntime({
+      assembly: {
+        preset: 'p-01',
+        worldMode: 'sandbox',
+        capabilityScope: 'specialist-lite',
+        enabledModules: ['identity', 'hospital-catalog', 'data-governance'],
+      },
+      authBaseUrl: 'http://localhost',
+      authSecret: 'test-auth-secret-32-bytes-minimum-w14',
+      cursorSecret: 'test-cursor-secret-32-bytes-minimum-w14',
+      databasePath: untouchedDb,
+      demoPassword: TEST_PASSWORD,
+      migrationMode: 'apply',
+      trustedOrigins: ['http://localhost'],
+    })).rejects.toSatisfy((error: unknown) => (
+      error instanceof WorldModeBootError && error.code === 'WORLD_MODE_MISMATCH'
+    ))
+    expect(existsSync(untouchedDb)).toBe(false)
+
+    // 2. Slice preset: 'specialist-lite' + capabilityScope: 'full-hospital' -> PRESET_CAPABILITY_SCOPE_MISMATCH before DB open
+    await expect(createClinMeshRuntime({
+      assembly: {
+        preset: 'specialist-lite',
+        worldMode: 'sandbox',
+        capabilityScope: 'full-hospital',
+        enabledModules: ['identity', 'hospital-catalog', 'data-governance'],
+      },
+      authBaseUrl: 'http://localhost',
+      authSecret: 'test-auth-secret-32-bytes-minimum-w14',
+      cursorSecret: 'test-cursor-secret-32-bytes-minimum-w14',
+      databasePath: untouchedDb,
+      demoPassword: TEST_PASSWORD,
+      migrationMode: 'apply',
+      trustedOrigins: ['http://localhost'],
+    })).rejects.toThrow(/PRESET_CAPABILITY_SCOPE_MISMATCH/)
+    expect(existsSync(untouchedDb)).toBe(false)
+
+    // 3. Slice preset: 'p-01' (omitting explicit worldMode) over persisted sandbox profile -> WORLD_MODE_MISMATCH before DB open
+    const sandboxAssemblyPath = join(dir, 'sandbox-profile.json')
+    writeFileSync(sandboxAssemblyPath, `${JSON.stringify(createDefaultRuntimeAssemblyProfile({
+      preset: 'full-hospital',
+      now: () => new Date('2026-12-08T02:00:00.000Z'),
+    }), null, 2)}\n`, 'utf8')
+    await expect(createClinMeshRuntime({
+      assembly: {
+        preset: 'p-01',
+        enabledModules: ['identity', 'hospital-catalog', 'data-governance'],
+      },
+      authBaseUrl: 'http://localhost',
+      authSecret: 'test-auth-secret-32-bytes-minimum-w14',
+      cursorSecret: 'test-cursor-secret-32-bytes-minimum-w14',
+      databasePath: untouchedDb,
+      dataGovernance: { runtimeAssemblyPath: sandboxAssemblyPath, syncOnBoot: false },
+      migrationMode: 'apply',
+      trustedOrigins: ['http://localhost'],
+    })).rejects.toSatisfy((error: unknown) => (
+      error instanceof WorldModeBootError
+      && error.code === 'WORLD_MODE_MISMATCH'
+      && error.configuredWorldMode === 'live'
+    ))
+    expect(existsSync(untouchedDb)).toBe(false)
   })
 })
