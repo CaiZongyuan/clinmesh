@@ -56,6 +56,7 @@ import {
   IdentityService,
   createIdentityModule,
 } from '../src/modules/identity/index.ts'
+import { createClinMeshRuntime } from '../src/runtime.ts'
 
 const DRIZZLE_DIR = fileURLToPath(new URL('../drizzle', import.meta.url))
 const ORIGIN = 'http://localhost'
@@ -563,7 +564,7 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
     expect(applyMigrations(legacyDb, preDir).schemaVersion).toBe(preFiles.length)
     seedBaseAndW212Rows(legacyDb)
     expect(applyMigrations(legacyDb)).toEqual({
-      applied: [targetMigration],
+      applied: [targetMigration, '0143_launch-ticket-jti.sql'],
       schemaVersion: expectedSchemaVersion(),
     })
     seedAuthoritativeW212Tables(legacyDb)
@@ -1220,7 +1221,10 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
     expect(kRetracted).toHaveLength(1)
     expect(kRetracted[0]!.relation.supersedesFactId).toBeTruthy()
 
-    // Verify FHIR R5 DocumentReference read, vread, search, and CapabilityStatement boundaries
+    // Verify FHIR R5 DocumentReference read, vread, search, source_module ownership, and CapabilityStatement boundaries
+    expect(runtime.fhir.readSourceModule({ workspaceId: 'workspace-demo', epoch: 'epoch-1' }, 'DocumentReference', docRefId)).toBe('clinical-evidence')
+    expect(runtime.fhir.readSourceModule({ workspaceId: 'workspace-demo', epoch: 'epoch-1' }, 'DiagnosticReport', upload1Body.data.diagnosticReportId!)).toBe('clinical-evidence')
+    expect(runtime.fhir.readSourceModule({ workspaceId: 'workspace-demo', epoch: 'epoch-1' }, 'Observation', upload1Body.data.observationIds[0]!)).toBe('clinical-evidence')
     const docRead = await runtime.app.request(`/fhir/R5/DocumentReference/${docRefId}`, {
       headers: { cookie: doctorCookie },
     })
@@ -1431,11 +1435,9 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
     }
 
     // 6. Rejections: Agent Bearer Grants — BOTH assist AND sandbox evaluation grants MUST be rejected 403!
-    const doctorCtx = z.object({
-      actor: z.object({ practitionerRoleId: z.string() }).loose(),
-    }).loose().parse(await (await runtime.app.request('/api/auth/context', {
-      headers: { cookie: outpatientDocCookie },
-    })).json())
+    const doctorSession = await runtime.identity.resolveSessionContext(new Headers({ cookie: outpatientDocCookie }))
+    const adminSession = await runtime.identity.resolveSessionContext(new Headers({ cookie: adminCookie }))
+    const doctorCtx = { actor: doctorSession.actor }
 
     const agentClientRes = await runtime.app.request('/api/agent/v1/clients', {
       method: 'POST',
@@ -1463,18 +1465,39 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
     expect(assistWriteGrantRes.status).toBe(403)
     expect(apiErrorSchema.parse(await assistWriteGrantRes.json()).error.code).toBe('OPERATION_IDENTITY_NOT_ALLOWED')
 
-    // Issuing a sandbox evaluation grant containing finding-link ops succeeds at gateway,
-    // yet the finding-link service STILL blocks write/revoke (403 OPERATION_IDENTITY_NOT_ALLOWED) while allowing read!
+    // Issuing a sandbox evaluation grant containing finding-link writes OR external-report ingest is ALSO rejected at issuance (403)
+    // because they are registered in HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS!
+    for (const blockedOpId of [
+      'evidence.finding-link.record',
+      'evidence.finding-link.revoke',
+      'evidence.external-report.ingest',
+    ] as const) {
+      const blockedEvalGrantRes = await runtime.app.request('/api/agent/v1/grants', {
+        method: 'POST',
+        headers: authedHeaders(adminCookie, `grant-eval-blocked-${blockedOpId}-${randomUUID()}`),
+        body: JSON.stringify({
+          agentClientId,
+          operationIds: [blockedOpId],
+          practitionerRoleId: blockedOpId === 'evidence.external-report.ingest'
+            ? adminSession.actor.practitionerRoleId
+            : doctorCtx.actor.practitionerRoleId,
+          purpose: 'evaluation',
+          ttlSeconds: 900,
+        }),
+      })
+      expect(blockedEvalGrantRes.status, blockedOpId).toBe(403)
+      expect(apiErrorSchema.parse(await blockedEvalGrantRes.json()).error.code, blockedOpId)
+        .toBe('OPERATION_IDENTITY_NOT_ALLOWED')
+    }
+
+    // Issuing a read-only sandbox evaluation grant for evidence.finding-link.list succeeds:
+    // agent CAN read finding links, yet CANNOT POST write/revoke (403 OPERATION_NOT_ALLOWED at gateway).
     const evalGrantRes = await runtime.app.request('/api/agent/v1/grants', {
       method: 'POST',
       headers: authedHeaders(adminCookie, `grant-eval-${randomUUID()}`),
       body: JSON.stringify({
         agentClientId,
-        operationIds: [
-          'evidence.finding-link.list',
-          'evidence.finding-link.record',
-          'evidence.finding-link.revoke',
-        ],
+        operationIds: ['evidence.finding-link.list'],
         practitionerRoleId: doctorCtx.actor.practitionerRoleId,
         purpose: 'evaluation',
         ttlSeconds: 900,
@@ -1492,7 +1515,7 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
     })
     expect(agentListHttp.status).toBe(200)
 
-    // Agent CANNOT record or revoke finding links even with sandbox evaluation grant!
+    // Agent CANNOT record or revoke finding links via HTTP (rejected 403 at gateway)
     const agentRecordHttp = await runtime.app.request(`/api/his/v1/patients/${patientId}/finding-links`, {
       method: 'POST',
       headers: {
@@ -1511,7 +1534,7 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
       }),
     })
     expect(agentRecordHttp.status).toBe(403)
-    expect(apiErrorSchema.parse(await agentRecordHttp.json()).error.code).toBe('OPERATION_IDENTITY_NOT_ALLOWED')
+    expect(apiErrorSchema.parse(await agentRecordHttp.json()).error.code).toBe('OPERATION_NOT_ALLOWED')
 
     const agentRevokeHttp = await runtime.app.request(`/api/his/v1/patients/${patientId}/finding-links/${link2Id}/revoke`, {
       method: 'POST',
@@ -1523,7 +1546,36 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
       body: JSON.stringify({ note: 'agent attempt' }),
     })
     expect(agentRevokeHttp.status).toBe(403)
-    expect(apiErrorSchema.parse(await agentRevokeHttp.json()).error.code).toBe('OPERATION_IDENTITY_NOT_ALLOWED')
+    expect(apiErrorSchema.parse(await agentRevokeHttp.json()).error.code).toBe('OPERATION_NOT_ALLOWED')
+
+    // Defense-in-depth: direct service call with an agent ActorContext is STILL blocked (403 OPERATION_IDENTITY_NOT_ALLOWED)
+    const syntheticAgentDoctorCtx = {
+      ...doctorCtx.actor,
+      actorKind: 'agent' as const,
+      agentClientId,
+      agentGrantId: 'synthetic-defense-in-depth-grant',
+    }
+    expect(() => runtime.clinicalEvidence.recordClinicalFindingLink({
+      context: syntheticAgentDoctorCtx,
+      patientId,
+      idempotencyKey: `agent-direct-rec-${randomUUID()}`,
+      body: {
+        bodySiteConceptCode: '44029006',
+        earlierObservationId: obsEarly,
+        laterObservationId: obsLate,
+        earlierSourceRef: earlierRef,
+        laterSourceRef: laterRef,
+        decision: 'confirmed-same',
+        supersedesLinkId: link2Id,
+      },
+    })).toThrow(/智能体/)
+    expect(() => runtime.clinicalEvidence.revokeClinicalFindingLink({
+      context: syntheticAgentDoctorCtx,
+      patientId,
+      linkId: link2Id,
+      idempotencyKey: `agent-direct-rev-${randomUUID()}`,
+      body: { note: 'direct agent attempt' },
+    })).toThrow(/智能体/)
 
     // System actor calling finding link write directly -> rejected 403
     const risSystemActor = runtime.identity.resolveSystemActor({
@@ -1578,5 +1630,177 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
     })
     expect(rec3Http.status).toBe(200)
     expect(recordClinicalFindingLinkResponseSchema.parse(await rec3Http.json()).data.link.status).toBe('active')
+  })
+
+  it('wires diagnostic-report-feed in clinical-evidence module to kernel InboundReliabilityService (persists receipt/FHIR & routes same-key conflict to idempotency-conflict dead-letter)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'clinmesh-w2-12-inbound-wire-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const nowIso = '2026-12-08T10:00:00.000Z'
+    const fullRuntime = await createClinMeshRuntime({
+      authBaseUrl: ORIGIN,
+      authSecret: TEST_SECRET,
+      cursorSecret: TEST_SECRET,
+      databasePath: join(dir, 'clinmesh.sqlite'),
+      demoPassword: TEST_PASSWORD,
+      migrationMode: 'apply',
+      now: () => new Date(nowIso),
+      trustedOrigins: [ORIGIN],
+    })
+    cleanups.push(() => fullRuntime.close())
+
+    const scope = { workspaceId: 'workspace-demo', epoch: 'epoch-1' }
+    const patientId = `pat-inbound-wire-${randomUUID()}`
+    fullRuntime.fhir.forModule('clinical-evidence').create(scope, {
+      resourceType: 'Patient',
+      id: patientId,
+      active: true,
+      name: [{ text: '入站联调患者' }],
+      gender: 'female',
+      birthDate: '1978-05-12',
+    })
+
+    // 1. Valid laboratory report pushed through kernel inboundReliability -> clinical-evidence handler (actor-lis-system)
+    const labEnvelopeV1 = {
+      eventKind: 'event',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: 'hospital-lis-wired',
+      messageId: 'drf-wire-msg-1',
+      sequence: 1,
+      occurredAt: '2026-12-08T09:50:00+08:00',
+      revision: {
+        action: 'create',
+        sourceRevision: 'rev-1',
+        sourceIssuedAt: '2026-12-08T09:50:00+08:00',
+      },
+      payload: {
+        sourceSystem: 'hospital-lis-wired',
+        fillerReportNo: 'LIS-WIRE-001',
+        externalPatientId: patientId,
+        category: 'laboratory',
+        reportStatus: 'final',
+        sourceRevision: 'rev-1',
+        issuedAt: '2026-12-08T09:50:00+08:00',
+        conclusionText: '心肌酶谱升高',
+        observations: [{
+          code: '89579-7',
+          codeSystem: 'http://loinc.org',
+          display: '高敏肌钙蛋白I',
+          status: 'final',
+          valueQuantity: { value: 42.5, unit: 'ng/L' },
+        }],
+      },
+    }
+    const firstIngest = await fullRuntime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: 'hospital-lis-wired',
+      rawPayload: JSON.stringify(labEnvelopeV1),
+    })
+    expect(firstIngest.outcome).toBe('accepted')
+    expect(firstIngest.systemActorId).toBe('actor-lis-system')
+    expect(firstIngest.systemRoleCode).toBe('lis-system')
+
+    // Confirm receipt + FHIR DiagnosticReport & Observation were persisted under source_module='clinical-evidence'
+    const receiptsAfterFirst = fullRuntime.database.driver.prepare(`
+      SELECT receipt_id, diagnostic_report_id, diagnostic_report_version, report_status, service_request_id
+      FROM external_report_receipt
+      WHERE workspace_id = 'workspace-demo' AND epoch = 'epoch-1' AND source_system = 'hospital-lis-wired'
+    `).all() as Array<{
+      receipt_id: string
+      diagnostic_report_id: string
+      diagnostic_report_version: number
+      report_status: string
+      service_request_id: string | null
+    }>
+    expect(receiptsAfterFirst).toHaveLength(1)
+    expect(receiptsAfterFirst[0]!.report_status).toBe('final')
+    expect(receiptsAfterFirst[0]!.diagnostic_report_version).toBe(1)
+    expect(receiptsAfterFirst[0]!.service_request_id).toBeNull()
+    expect(fullRuntime.fhir.readSourceModule(scope, 'DiagnosticReport', receiptsAfterFirst[0]!.diagnostic_report_id))
+      .toBe('clinical-evidence')
+
+    const drResource = fullRuntime.fhir.read(scope, 'DiagnosticReport', receiptsAfterFirst[0]!.diagnostic_report_id)
+    const obsRef = (drResource.result as Array<{ reference: string }>)[0]!.reference
+    const obsId = obsRef.replace('Observation/', '')
+    expect(fullRuntime.fhir.readSourceModule(scope, 'Observation', obsId)).toBe('clinical-evidence')
+
+    // 2. Exact duplicate with new messageId/sequence -> outcome='duplicate', still 1 receipt
+    const dupEnvelope = {
+      ...labEnvelopeV1,
+      messageId: 'drf-wire-msg-2-dup',
+      sequence: 2,
+    }
+    const dupIngest = await fullRuntime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: 'hospital-lis-wired',
+      rawPayload: JSON.stringify(dupEnvelope),
+    })
+    expect(dupIngest.outcome).toBe('duplicate')
+
+    // 3. Same idempotency key (channel, sourceSystem, fillerReportNo, sourceRevision='rev-1') with DIFFERENT content
+    //    MUST automatically map ExternalReportIdempotencyConflictError -> W2-11 'idempotency-conflict' dead-letter!
+    const secretPayloadMarker = 'TAMPERED-VALUE-SENTINEL-DO-NOT-LEAK-TO-SQLITE'
+    const conflictEnvelope = {
+      ...labEnvelopeV1,
+      messageId: 'drf-wire-msg-3-conflict',
+      sequence: 3,
+      payload: {
+        ...labEnvelopeV1.payload,
+        conclusionText: secretPayloadMarker,
+        observations: [{
+          code: '89579-7',
+          codeSystem: 'http://loinc.org',
+          display: '高敏肌钙蛋白I',
+          status: 'final',
+          valueQuantity: { value: 999.9, unit: 'ng/L' },
+        }],
+      },
+    }
+    const conflictIngest = await fullRuntime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: 'hospital-lis-wired',
+      rawPayload: JSON.stringify(conflictEnvelope),
+    })
+    expect(conflictIngest.outcome).toBe('dead-lettered')
+    expect(conflictIngest.deadLetter).toBeDefined()
+    expect(conflictIngest.deadLetter!.failureKind).toBe('idempotency-conflict')
+    expect(conflictIngest.deadLetter!.status).toBe('open')
+    expect(conflictIngest.deadLetter!.failureSummary).not.toContain(secretPayloadMarker)
+
+    // 4. Subsequent imaging report routed to actor-ris-system succeeds without being blocked by the dead-lettered lab conflict
+    const risEnvelope = {
+      eventKind: 'event',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: 'hospital-ris-wired',
+      messageId: 'drf-wire-ris-1',
+      sequence: 1,
+      occurredAt: '2026-12-08T09:55:00+08:00',
+      payload: {
+        sourceSystem: 'hospital-ris-wired',
+        fillerReportNo: 'RIS-WIRE-001',
+        externalPatientId: patientId,
+        category: 'imaging',
+        reportStatus: 'final',
+        sourceRevision: 'v1',
+        issuedAt: '2026-12-08T09:55:00+08:00',
+        conclusionText: '右肺上叶磨玻璃结节 6mm',
+        observations: [],
+      },
+    }
+    const risIngest = await fullRuntime.inboundReliability.ingestRawMessage({
+      workspaceId: 'workspace-demo',
+      epoch: 'epoch-1',
+      portKey: 'diagnostic-report-feed',
+      sourceSystem: 'hospital-ris-wired',
+      rawPayload: JSON.stringify(risEnvelope),
+    })
+    expect(risIngest.outcome).toBe('accepted')
+    expect(risIngest.systemActorId).toBe('actor-ris-system')
+    expect(risIngest.systemRoleCode).toBe('ris-system')
   })
 })

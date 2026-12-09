@@ -3,8 +3,9 @@ import { copyFile, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { apiErrorSchema, sessionContextSchema } from '@clinmesh/contracts/his'
+import { apiErrorSchema, doctorCaseDetailSchema, sessionContextSchema } from '@clinmesh/contracts/his'
 import { launchRoleSelectionResponseSchema } from '@clinmesh/contracts/launch'
+import { capabilityMatrixResponseSchema } from '@clinmesh/contracts/runtime-assembly'
 import { SignJWT, exportJWK, exportSPKI, generateKeyPair } from 'jose'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
@@ -1499,5 +1500,242 @@ describe('Preview W2-14: clinical room SSO launch context exchange', () => {
     })
     expect(second.status).toBe(303)
     expect(fetchCount).toBe(2)
+  })
+
+  it('wires OUTPATIENT_LAUNCH_DIRECT_INTAKE_PORT in outpatient module to real W2-5 outpatient.case.direct-intake and skips non-outpatient roles', async () => {
+    const dir = await makeTempDir('clinmesh-w2-14-direct-intake-wire-')
+    const rsa = await generateKeyPair('RS256')
+    const nowMs = Date.parse('2026-12-08T10:00:00.000Z')
+
+    // Full runtime WITHOUT any outpatientLaunchDirectIntake override -> uses outpatient/module.ts real wiring!
+    const runtime = await createClinMeshRuntime({
+      authBaseUrl: 'http://localhost',
+      authSecret: AUTH_SECRET,
+      cursorSecret: CURSOR_SECRET,
+      databasePath: join(dir, 'direct-intake.sqlite'),
+      demoPassword: DEMO_PASSWORD,
+      launch: {
+        allowedIssuers: [TRUSTED_ISSUER],
+        audience: LAUNCH_AUDIENCE,
+        publicKeys: [{ alg: 'RS256', key: rsa.publicKey, kid: 'rsa-intake-1' }],
+      },
+      migrationMode: 'apply',
+      now: () => new Date(nowMs),
+      trustedOrigins: ['http://localhost'],
+    })
+    closeFns.push(() => runtime.close())
+
+    // Create two real local patients using outpatient-module FHIR repository
+    const scope = { workspaceId: 'workspace-demo', epoch: 'epoch-1' }
+    const patientForOutpatient = `pat-launch-op-${randomUUID()}`
+    const patientForInpatient = `pat-launch-ip-${randomUUID()}`
+    for (const [id, name] of [
+      [patientForOutpatient, '拉起直入患者甲'],
+      [patientForInpatient, '拉起住院患者乙'],
+    ] as const) {
+      runtime.fhir.forModule('outpatient').create(scope, {
+        resourceType: 'Patient',
+        id,
+        active: true,
+        name: [{ text: name }],
+        gender: 'male',
+        birthDate: '1970-06-15',
+      })
+    }
+
+    const signTicket = async (claims: Record<string, unknown>) => {
+      const nowSec = Math.floor(nowMs / 1_000)
+      return new SignJWT(claims)
+        .setProtectedHeader({ alg: 'RS256', kid: 'rsa-intake-1', typ: 'JWT' })
+        .setIssuer(TRUSTED_ISSUER)
+        .setAudience(LAUNCH_AUDIENCE)
+        .setJti(`jti-${randomUUID()}`)
+        .setIssuedAt(nowSec)
+        .setExpirationTime(nowSec + 60)
+        .sign(rsa.privateKey)
+    }
+
+    // 1. Outpatient doctor SSO launch -> triggers REAL W2-5 outpatient.case.direct-intake & redirects with caseId + practitionerRoleId
+    const opTicket = await signTicket({
+      fhirUser: 'Practitioner/practitioner-outpatient-doctor',
+      intent: 'outpatient-consultation',
+      patient: `Patient/${patientForOutpatient}`,
+      sub: 'practitioner-outpatient-doctor',
+    })
+    const opRes = await runtime.app.request('/api/his/v1/launch/context-exchange', {
+      body: JSON.stringify({ ticket: opTicket }),
+      headers: { 'content-type': 'application/json' },
+      method: 'POST',
+    })
+    expect(opRes.status).toBe(303)
+    const opLocation = new URL(opRes.headers.get('location')!, 'http://localhost')
+    expect(opLocation.pathname).toBe('/consultation')
+    expect(opLocation.searchParams.get('practitionerRoleId')).toBe('practitioner-role-outpatient-doctor')
+    expect(opLocation.searchParams.get('patientId')).toBe(patientForOutpatient)
+    const createdCaseId = opLocation.searchParams.get('caseId')
+    const createdEncounterId = opLocation.searchParams.get('encounterId')
+    expect(createdCaseId).toBeTruthy()
+    expect(createdEncounterId).toBeTruthy()
+
+    // Verify zero-registration-fee direct-intake record persisted in DB and accessible via issued session cookie
+    const regRow = z.object({ intake_source: z.string(), status: z.string() }).parse(
+      runtime.database.driver.prepare(`
+        SELECT intake_source, status FROM registration
+        WHERE workspace_id = 'workspace-demo' AND epoch = 'epoch-1' AND case_id = ?
+      `).get(createdCaseId),
+    )
+    expect(regRow.intake_source).toBe('direct-intake')
+
+    const doctorCookie = extractCookiePair(opRes.headers.get('set-cookie'))
+    const caseDetailRes = await runtime.app.request(`/api/his/v1/doctor/cases/${createdCaseId}`, {
+      headers: { cookie: doctorCookie },
+    })
+    expect(caseDetailRes.status).toBe(200)
+    const caseDetail = doctorCaseDetailSchema.parse(await caseDetailRes.json())
+    expect(caseDetail.caseId).toBe(createdCaseId)
+    expect(caseDetail.encounter.id).toBe(createdEncounterId)
+    expect(caseDetail.patient.id).toBe(patientForOutpatient)
+
+    // 2. Re-launching the SAME patient reuses the active outpatient case without creating a duplicate
+    const opTicket2 = await signTicket({
+      fhirUser: 'Practitioner/practitioner-outpatient-doctor',
+      intent: 'outpatient-consultation',
+      patient: `Patient/${patientForOutpatient}`,
+      sub: 'practitioner-outpatient-doctor',
+    })
+    const opRes2 = await runtime.app.request('/api/his/v1/launch/context-exchange', {
+      body: JSON.stringify({ ticket: opTicket2 }),
+      headers: { 'content-type': 'application/json' },
+      method: 'POST',
+    })
+    expect(opRes2.status).toBe(303)
+    const opLocation2 = new URL(opRes2.headers.get('location')!, 'http://localhost')
+    expect(opLocation2.searchParams.get('caseId')).toBe(createdCaseId)
+    expect(opLocation2.searchParams.get('encounterId')).toBe(createdEncounterId)
+
+    // 3. Inpatient doctor SSO launch for patientForInpatient MUST NOT trigger outpatient direct-intake
+    const ipTicket = await signTicket({
+      fhirUser: 'Practitioner/practitioner-inpatient-doctor',
+      intent: 'inpatient-rounds',
+      patient: `Patient/${patientForInpatient}`,
+      sub: 'practitioner-inpatient-doctor',
+    })
+    const ipRes = await runtime.app.request('/api/his/v1/launch/context-exchange', {
+      body: JSON.stringify({ ticket: ipTicket }),
+      headers: { 'content-type': 'application/json' },
+      method: 'POST',
+    })
+    expect(ipRes.status).toBe(303)
+    const ipLocation = new URL(ipRes.headers.get('location')!, 'http://localhost')
+    expect(ipLocation.pathname).toBe('/inpatient')
+    expect(ipLocation.searchParams.get('practitionerRoleId')).toBe('practitioner-role-inpatient-doctor')
+    expect(ipLocation.searchParams.get('caseId')).toBeNull()
+    const ipOutpatientCases = runtime.database.driver.prepare(`
+      SELECT case_id FROM outpatient_case
+      WHERE workspace_id = 'workspace-demo' AND epoch = 'epoch-1' AND patient_id = ?
+    `).all(patientForInpatient)
+    expect(ipOutpatientCases).toHaveLength(0)
+  })
+
+  it('wires identity.getLaunchSignatureMode() into GET /api/assembly/v1/capabilities and /api/assembly/v1/profile for asymmetric, hmac-degraded, and disabled modes', async () => {
+    const dir = await makeTempDir('clinmesh-w2-14-capabilities-wire-')
+    const ec = await generateKeyPair('ES256')
+    const nowMs = Date.parse('2026-12-08T10:00:00.000Z')
+
+    const signInAsAdmin = async (runtime: Awaited<ReturnType<typeof createClinMeshRuntime>>) => {
+      const login = await runtime.app.request('/api/auth/sign-in/email', {
+        body: JSON.stringify({ email: 'admin@demo.clinmesh.local', password: DEMO_PASSWORD }),
+        headers: { 'content-type': 'application/json', origin: 'http://localhost' },
+        method: 'POST',
+      })
+      expect(login.status).toBe(200)
+      return extractCookiePair(login.headers.get('set-cookie'))
+    }
+
+    // Mode 1: asymmetric (ES256)
+    const asymRuntime = await createClinMeshRuntime({
+      authBaseUrl: 'http://localhost',
+      authSecret: AUTH_SECRET,
+      cursorSecret: CURSOR_SECRET,
+      databasePath: join(dir, 'asym.sqlite'),
+      demoPassword: DEMO_PASSWORD,
+      launch: {
+        allowedIssuers: [TRUSTED_ISSUER],
+        audience: LAUNCH_AUDIENCE,
+        publicKeys: [{ alg: 'ES256', key: ec.publicKey, kid: 'ec-cap-1' }],
+      },
+      migrationMode: 'apply',
+      now: () => new Date(nowMs),
+      trustedOrigins: ['http://localhost'],
+    })
+    closeFns.push(() => asymRuntime.close())
+    const asymCookie = await signInAsAdmin(asymRuntime)
+    const asymCapRes = await asymRuntime.app.request('/api/assembly/v1/capabilities', {
+      headers: { cookie: asymCookie },
+    })
+    expect(asymCapRes.status).toBe(200)
+    expect(capabilityMatrixResponseSchema.parse(await asymCapRes.json()).launchSignature).toBe('asymmetric')
+    const asymProfileRes = await asymRuntime.app.request('/api/assembly/v1/profile', {
+      headers: { cookie: asymCookie },
+    })
+    expect(asymProfileRes.status).toBe(200)
+    expect(z.object({ launchSignature: z.string() }).loose().parse(await asymProfileRes.json()).launchSignature)
+      .toBe('asymmetric')
+
+    // Mode 2: explicit HMAC degraded
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    let hmacRuntime: Awaited<ReturnType<typeof createClinMeshRuntime>>
+    try {
+      hmacRuntime = await createClinMeshRuntime({
+        authBaseUrl: 'http://localhost',
+        authSecret: AUTH_SECRET,
+        cursorSecret: CURSOR_SECRET,
+        databasePath: join(dir, 'hmac.sqlite'),
+        demoPassword: DEMO_PASSWORD,
+        launch: {
+          allowHmacDegraded: true,
+          allowedIssuers: [TRUSTED_ISSUER],
+          audience: LAUNCH_AUDIENCE,
+          hmacSecret: 'explicit-hmac-degraded-secret-for-capabilities-test-32-chars',
+        },
+        migrationMode: 'apply',
+        now: () => new Date(nowMs),
+        trustedOrigins: ['http://localhost'],
+      })
+    } finally {
+      warnSpy.mockRestore()
+    }
+    closeFns.push(() => hmacRuntime.close())
+    const hmacCookie = await signInAsAdmin(hmacRuntime)
+    const hmacCapRes = await hmacRuntime.app.request('/api/assembly/v1/capabilities', {
+      headers: { cookie: hmacCookie },
+    })
+    expect(hmacCapRes.status).toBe(200)
+    expect(capabilityMatrixResponseSchema.parse(await hmacCapRes.json()).launchSignature).toBe('hmac-degraded')
+    const hmacProfileRes = await hmacRuntime.app.request('/api/assembly/v1/profile', {
+      headers: { cookie: hmacCookie },
+    })
+    expect(hmacProfileRes.status).toBe(200)
+    expect(z.object({ launchSignature: z.string() }).loose().parse(await hmacProfileRes.json()).launchSignature)
+      .toBe('hmac-degraded')
+
+    // Mode 3: disabled (no launch config)
+    const disabledRuntime = await createClinMeshRuntime({
+      authBaseUrl: 'http://localhost',
+      authSecret: AUTH_SECRET,
+      cursorSecret: CURSOR_SECRET,
+      databasePath: join(dir, 'disabled.sqlite'),
+      demoPassword: DEMO_PASSWORD,
+      migrationMode: 'apply',
+      now: () => new Date(nowMs),
+      trustedOrigins: ['http://localhost'],
+    })
+    closeFns.push(() => disabledRuntime.close())
+    const disabledCookie = await signInAsAdmin(disabledRuntime)
+    const disabledCapRes = await disabledRuntime.app.request('/api/assembly/v1/capabilities', {
+      headers: { cookie: disabledCookie },
+    })
+    expect(disabledCapRes.status).toBe(200)
+    expect(capabilityMatrixResponseSchema.parse(await disabledCapRes.json()).launchSignature).toBe('disabled')
   })
 })

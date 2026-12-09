@@ -1040,32 +1040,34 @@ export class ClinicalFactLedgerService {
       }
     }
 
-    const receiptRows = this.#evidence.listExternalReportReceiptsByPatient(context, patientId)
-    const receiptById = new Map(receiptRows.map(row => [row.receipt_id, row]))
     const supersedesReportVersionKey: Record<string, string> = {}
     const sourceSystemIdByReportKey: Record<string, string> = {}
     const ingestedAtByReportKey: Record<string, string> = {}
     const institutionScopeByReportKey: Record<string, 'local' | 'external'> = {}
-    for (const row of receiptRows) {
-      const reportKey = diagnosticReportVersionKey(row.diagnostic_report_id, String(row.diagnostic_report_version))
-      sourceSystemIdByReportKey[reportKey] = row.source_system
-      ingestedAtByReportKey[reportKey] = row.received_at
-      institutionScopeByReportKey[reportKey] = row.ingestion_channel === 'external-evidence-source'
-        ? 'external'
-        : 'local'
-      if (row.service_request_id !== null) {
-        const srOrderedAt = orderedAtByRequestRef[`ServiceRequest/${row.service_request_id}`]
-        if (srOrderedAt !== undefined && orderedAtByReportId[row.diagnostic_report_id] === undefined) {
-          orderedAtByReportId[row.diagnostic_report_id] = srOrderedAt
+    if (diagnosticReports.length > 0) {
+      const receiptRows = this.#evidence.listExternalReportReceiptsByPatient(context, patientId)
+      const receiptById = new Map(receiptRows.map(row => [row.receipt_id, row]))
+      for (const row of receiptRows) {
+        const reportKey = diagnosticReportVersionKey(row.diagnostic_report_id, String(row.diagnostic_report_version))
+        sourceSystemIdByReportKey[reportKey] = row.source_system
+        ingestedAtByReportKey[reportKey] = row.received_at
+        institutionScopeByReportKey[reportKey] = row.ingestion_channel === 'external-evidence-source'
+          ? 'external'
+          : 'local'
+        if (row.service_request_id !== null) {
+          const srOrderedAt = orderedAtByRequestRef[`ServiceRequest/${row.service_request_id}`]
+          if (srOrderedAt !== undefined && orderedAtByReportId[row.diagnostic_report_id] === undefined) {
+            orderedAtByReportId[row.diagnostic_report_id] = srOrderedAt
+          }
         }
-      }
-      if (row.supersedes_receipt_id !== null) {
-        const superseded = receiptById.get(row.supersedes_receipt_id)
-        if (superseded !== undefined) {
-          supersedesReportVersionKey[reportKey] = diagnosticReportVersionKey(
-            superseded.diagnostic_report_id,
-            String(superseded.diagnostic_report_version),
-          )
+        if (row.supersedes_receipt_id !== null) {
+          const superseded = receiptById.get(row.supersedes_receipt_id)
+          if (superseded !== undefined) {
+            supersedesReportVersionKey[reportKey] = diagnosticReportVersionKey(
+              superseded.diagnostic_report_id,
+              String(superseded.diagnostic_report_version),
+            )
+          }
         }
       }
     }

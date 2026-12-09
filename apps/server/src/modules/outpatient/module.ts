@@ -1,3 +1,4 @@
+import type { FhirResource } from '@clinmesh/contracts/fhir'
 import { allocateRegistrationNumber } from '../../infrastructure/sqlite/registration-numbering.ts'
 import { WorkspaceRepository } from '../../infrastructure/sqlite/workspace-repository.ts'
 import {
@@ -8,6 +9,7 @@ import {
   KERNEL_MODEL_EXECUTION_PORT,
   ModuleDisabledError,
   PATIENT_ENCOUNTER_FEED_PORT,
+  resolveActorKind,
   resolveEffectivePaymentGatePolicy,
   shouldRegisterInternalCapabilityPort,
   type KernelModelExecutionPort,
@@ -43,7 +45,10 @@ import {
   HOSPITAL_CATALOG_REPOSITORY_PORT,
   REFERENCE_DATA_PORT,
 } from '../hospital-catalog/index.ts'
-import { IDENTITY_PORT } from '../identity/ports.ts'
+import {
+  IDENTITY_PORT,
+  OUTPATIENT_LAUNCH_DIRECT_INTAKE_PORT,
+} from '../identity/ports.ts'
 import {
   PHARMACY_OUTPATIENT_PEER_PORT,
   PHARMACY_PORT,
@@ -113,6 +118,7 @@ const OUTPATIENT_MODULE_METADATA = {
     DIAGNOSTICS_OUTPATIENT_PEER_PORT,
     PHARMACY_OUTPATIENT_PEER_PORT,
     OUTPATIENT_SCOPE_LOOKUP_PORT,
+    OUTPATIENT_LAUNCH_DIRECT_INTAKE_PORT,
   ],
   consumesPorts: [
     IDENTITY_PORT,
@@ -810,6 +816,121 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
         },
         { providerModuleId: 'outpatient' },
       )
+      if (!context.ports.has(OUTPATIENT_LAUNCH_DIRECT_INTAKE_PORT)) {
+        context.ports.register(
+          OUTPATIENT_LAUNCH_DIRECT_INTAKE_PORT,
+          {
+            async ensureOutpatientLaunchCase(input) {
+              // 仅允许已认证人类门诊医生拉起时触发门诊直入，严格保持门诊直入权限与仅限人类直连规则。
+              if (resolveActorKind(input.actor) !== 'human' || input.actor.roleCode !== 'outpatient-doctor') {
+                return undefined
+              }
+              const scope = { workspaceId: input.workspaceId, epoch: input.epoch }
+
+              if (input.encounterId !== undefined) {
+                const byEncounter = cases.findCaseByEncounter(scope, input.encounterId)
+                if (byEncounter !== undefined) {
+                  return {
+                    caseId: byEncounter.case_id,
+                    encounterId: byEncounter.encounter_id,
+                    patientId: byEncounter.patient_id,
+                  }
+                }
+              }
+
+              const candidatePatientIds = [
+                input.patientId,
+                input.encounterSnapshot?.externalPatientId,
+              ].filter((value): value is string => value !== undefined && value.trim().length > 0)
+
+              let patient: FhirResource | undefined
+              for (const candidateId of candidatePatientIds) {
+                const direct = fhir.tryRead(scope, 'Patient', candidateId)
+                if (direct !== undefined) {
+                  patient = direct
+                  break
+                }
+                const byIdentifier = fhir.searchAll(
+                  scope,
+                  'Patient',
+                  new URLSearchParams({ identifier: candidateId }),
+                )
+                if (byIdentifier.length === 1) {
+                  patient = byIdentifier[0]
+                  break
+                }
+              }
+              if (patient === undefined) {
+                return undefined
+              }
+
+              const existingActive = workflowContext.activeCaseByPatient(input.actor, patient.id)
+              if (existingActive !== undefined) {
+                return {
+                  caseId: existingActive.case_id,
+                  encounterId: existingActive.encounter_id,
+                  patientId: patient.id,
+                }
+              }
+
+              const candidateDeptIds = [
+                input.departmentId,
+                input.encounterSnapshot?.departmentCode,
+                input.actor.organizationId,
+              ].filter((value): value is string => value !== undefined && value.trim().length > 0)
+
+              let resolvedDepartmentId: string | undefined
+              for (const candidateDeptId of candidateDeptIds) {
+                if (catalogPort.findActiveOutpatientItem(scope, candidateDeptId, 'department') !== undefined) {
+                  resolvedDepartmentId = candidateDeptId
+                  break
+                }
+              }
+              if (resolvedDepartmentId === undefined) {
+                resolvedDepartmentId = catalogPort
+                  .listActiveRegistrationItems(scope)
+                  .find(item => item.kind === 'department')
+                  ?.item_id
+              }
+              if (resolvedDepartmentId === undefined) {
+                return undefined
+              }
+
+              const candidateLocationId = input.actor.locationId
+              const location = candidateLocationId === undefined
+                ? undefined
+                : fhir.tryRead(scope, 'Location', candidateLocationId)
+              if (location === undefined || location.resourceType !== 'Location' || location.status !== 'active') {
+                return undefined
+              }
+
+              const patientVersion = patient.meta?.versionId ?? '1'
+              const result = outpatient.directIntake({
+                context: input.actor,
+                expectedVersions: { [`Patient/${patient.id}`]: patientVersion },
+                idempotencyKey: input.idempotencyKey,
+                intake: {
+                  departmentId: resolvedDepartmentId,
+                  initialStatus: 'first-visit',
+                  intakeSource: 'direct-intake',
+                  locationId: location.id,
+                  patientId: patient.id,
+                  ...(input.actor.practitionerRoleId === undefined
+                    ? {}
+                    : { targetPractitionerRoleId: input.actor.practitionerRoleId }),
+                },
+              })
+
+              return {
+                caseId: result.data.caseId,
+                encounterId: result.data.encounterId,
+                patientId: result.data.patientId,
+              }
+            },
+          },
+          { providerModuleId: 'outpatient' },
+        )
+      }
 
       context.mountRoutes('/', createOutpatientRouter({
         identity,

@@ -1731,6 +1731,9 @@ it('documents identity.staff-account.* under clinmesh-administrator and blocks a
     getHisOperation('catalog.concept-mappings.approve'),
     getHisOperation('catalog.concept-mappings.reject'),
     getHisOperation('catalog.concept-mappings.deprecate'),
+    getHisOperation('evidence.external-report.ingest'),
+    getHisOperation('evidence.finding-link.record'),
+    getHisOperation('evidence.finding-link.revoke'),
     getHisOperation('inbound.dead-letter.discard'),
     getHisOperation('outpatient.case.direct-intake'),
   ]) {

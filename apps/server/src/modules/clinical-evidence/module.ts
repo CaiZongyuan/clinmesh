@@ -1,13 +1,21 @@
+import { createHash } from 'node:crypto'
 import type { ClinicalReviewerRecord } from '@clinmesh/contracts/knowledge-claims'
+import {
+  diagnosticReportFeedPayloadSchema,
+  type DiagnosticReportFeedEnvelope,
+  type DiagnosticReportFeedPayload,
+} from '@clinmesh/contracts/narrow-ports'
 import type { GuidelineCorpus } from '../../infrastructure/sqlite/guideline-corpus.ts'
 import {
   AuditQuery,
   EXTERNAL_EVIDENCE_SOURCE_PORT,
+  InboundMessageProcessingError,
   ModuleDisabledError,
   getTablesByOwner,
   shouldRegisterInternalCapabilityPort,
   type ActorContext,
   type ModuleDefinition,
+  type ModuleLinkContext,
 } from '../../kernel/index.ts'
 import {
   CONCEPT_MAPPING_PORT,
@@ -48,7 +56,12 @@ import {
   LocalSourceIngestionService,
   type LocalSourceIngestionReadPort,
 } from './application/local-source-ingestion-service.ts'
-import { ClinicalFactLedgerError } from './domain/errors.ts'
+import {
+  ClinicalFactLedgerError,
+  ExternalReportIdempotencyConflictError,
+  ExternalReportIngestionError,
+  ExternalReportPatientUnmatchedError,
+} from './domain/errors.ts'
 import { createClinicalEvidenceRouter } from './http/routes.ts'
 import { ClinicalEvidenceRepository } from './infra/clinical-evidence-repository.ts'
 import {
@@ -103,6 +116,80 @@ function isInjectedClinicalEvidenceOptions(
   options: CreateClinicalEvidenceModuleOptions,
 ): options is CreateClinicalEvidenceInjectedModuleOptions {
   return 'clinicalEvidence' in options && options.clinicalEvidence !== undefined
+}
+
+function registerDiagnosticReportFeedInboundHandler(
+  linkContext: ModuleLinkContext,
+  clinicalEvidence: ClinicalEvidencePort,
+): void {
+  const inboundReliability = linkContext.kernel.inboundReliability
+  if (inboundReliability === undefined) return
+
+  inboundReliability.registerMessageHandler<DiagnosticReportFeedPayload>(
+    'diagnostic-report-feed',
+    (handlerContext) => {
+      const payload = diagnosticReportFeedPayloadSchema.parse(handlerContext.payload)
+      const envelope: DiagnosticReportFeedEnvelope = {
+        eventKind: 'event',
+        messageId: handlerContext.messageId
+          ?? `diagnostic-report:${payload.fillerReportNo}:${payload.sourceRevision ?? handlerContext.payloadSha256.slice(0, 16)}`,
+        occurredAt: handlerContext.occurredAt ?? payload.issuedAt ?? new Date().toISOString(),
+        payload,
+        portKey: 'diagnostic-report-feed',
+        ...(handlerContext.revision === undefined ? {} : { revision: handlerContext.revision }),
+        sequence: handlerContext.sequence ?? 1,
+        sourceSystem: payload.sourceSystem,
+      }
+      const commandIdempotencyDigest = createHash('sha256')
+        .update([
+          handlerContext.sourceSystem,
+          handlerContext.messageId ?? '',
+          handlerContext.sequence === undefined ? '' : String(handlerContext.sequence),
+          handlerContext.payloadSha256,
+        ].join('\0'))
+        .digest('hex')
+        .slice(0, 48)
+
+      try {
+        const result = clinicalEvidence.ingestFromDiagnosticReportFeed({
+          context: handlerContext.systemActor,
+          envelope,
+          idempotencyKey: `inbound-drf-${commandIdempotencyDigest}`,
+        })
+        if (result.data.outcome === 'duplicate') {
+          return { outcome: 'duplicate', detail: 'duplicate' }
+        }
+        if (result.data.outcome === 'stale-ignored' || result.data.outcome === 'ignored-status') {
+          return { outcome: 'ignored-stale', detail: result.data.outcome }
+        }
+        return {
+          outcome: 'accepted',
+          effects: result.effects,
+          detail: result.data.outcome,
+        }
+      } catch (error) {
+        if (error instanceof ExternalReportIdempotencyConflictError) {
+          throw new InboundMessageProcessingError(
+            'idempotency-conflict',
+            '诊断报告命中既有幂等键但内容或状态不一致',
+          )
+        }
+        if (error instanceof ExternalReportPatientUnmatchedError) {
+          throw new InboundMessageProcessingError(
+            'patient-unmatched',
+            '诊断报告未能匹配到本院唯一患者身份',
+          )
+        }
+        if (error instanceof ExternalReportIngestionError) {
+          throw new InboundMessageProcessingError(
+            'handler-error',
+            `外部报告入账拒绝（${error.code}）`,
+          )
+        }
+        throw error
+      }
+    },
+  )
 }
 
 const CLINICAL_EVIDENCE_MODULE_METADATA = {
@@ -484,6 +571,7 @@ export function createClinicalEvidenceModule(
           clinicalEvidence.attachExamScorer(
             linkContext.ports.tryResolve(DISEASE_PACK_EXAM_SCORER_PORT),
           )
+          registerDiagnosticReportFeedInboundHandler(linkContext, clinicalEvidence)
         },
         start(startContext) {
           if (selfAssembledService !== undefined) {
@@ -568,6 +656,7 @@ export const clinicalEvidenceModule: ModuleDefinition = {
         clinicalEvidence.attachExamScorer(
           linkContext.ports.tryResolve(DISEASE_PACK_EXAM_SCORER_PORT),
         )
+        registerDiagnosticReportFeedInboundHandler(linkContext, clinicalEvidence)
       },
       start(startContext) {
         if (clinicalEvidence instanceof ClinicalEvidenceService) {

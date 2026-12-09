@@ -36,6 +36,7 @@ export const FHIR_RESOURCE_OWNER_MODULES: Readonly<Record<string, readonly Opera
   ServiceRequest: ['outpatient', 'inpatient', 'diagnostics', 'pharmacy'],
   Specimen: ['diagnostics'],
   DiagnosticReport: ['diagnostics', 'clinical-evidence'],
+  DocumentReference: ['clinical-evidence', 'outpatient', 'inpatient'],
   MedicationRequest: ['pharmacy'],
   MedicationDispense: ['pharmacy'],
   MedicationAdministration: ['pharmacy'],

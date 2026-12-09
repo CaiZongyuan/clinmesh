@@ -50,6 +50,7 @@ import {
   type CommandExecutor,
   type DeploymentPolicy,
   type DeploymentPolicyResponse,
+  type LaunchSignatureMode,
   type ModuleDefinition,
   type ModuleWorld,
   type MutableDeploymentPolicyGuard,
@@ -256,6 +257,8 @@ export interface DataGovernanceServiceOptions extends DataFoundationAdapterOptio
   readonly portSyncStatusProvider?: (
     scope: { readonly workspaceId: string; readonly epoch: string },
   ) => Partial<Record<CapabilityPortKey, CapabilitySyncStatus>>
+  /** Optional provider supplying live clinical room launch signature mode (`'disabled' | 'asymmetric' | 'hmac-degraded'`). */
+  readonly launchSignatureModeProvider?: () => LaunchSignatureMode
   /** When `false` (e.g. explicit slice boot), keeps the seeded initial profile in memory without persisting it to disk. */
   readonly persistInitialProfile?: boolean
 }
@@ -279,6 +282,7 @@ export class DataGovernanceService implements DataGovernancePort {
   #portSyncStatusProvider: (
     (scope: { readonly workspaceId: string; readonly epoch: string }) => Partial<Record<CapabilityPortKey, CapabilitySyncStatus>>
   ) | undefined
+  #launchSignatureModeProvider: (() => LaunchSignatureMode) | undefined
   #activeBootProfile: RuntimeAssemblyProfile
 
   constructor(options: DataGovernanceServiceOptions) {
@@ -292,6 +296,7 @@ export class DataGovernanceService implements DataGovernancePort {
       this.#bootedModuleHostModules = [...(options.bootedModuleHostModules ?? ['identity', 'hospital-catalog', 'data-governance'])]
       this.#onSupervisedRestart = options.onSupervisedRestart
       this.#portSyncStatusProvider = options.portSyncStatusProvider
+      this.#launchSignatureModeProvider = options.launchSignatureModeProvider
       this.#now = options.now ?? (() => new Date())
 
       // Wire DataCatalogStore and installed pack payload resolution into HospitalCatalogPort.
@@ -408,6 +413,12 @@ export class DataGovernanceService implements DataGovernancePort {
     provider: ((scope: { readonly workspaceId: string; readonly epoch: string }) => Partial<Record<CapabilityPortKey, CapabilitySyncStatus>>) | undefined,
   ): void {
     this.#portSyncStatusProvider = provider
+  }
+
+  setLaunchSignatureModeProvider(
+    provider: (() => LaunchSignatureMode) | undefined,
+  ): void {
+    this.#launchSignatureModeProvider = provider
   }
 
   setBootSafeModeState(safeMode: boolean, lastBootRollback?: BootRollbackRecord): void {
@@ -1013,7 +1024,7 @@ export class DataGovernanceService implements DataGovernancePort {
       ),
       deploymentPolicy: this.#deploymentPolicy.getPolicy(),
       plugins: this.#buildPluginCapabilities(bootedSet),
-      launchSignature: 'disabled',
+      launchSignature: this.#launchSignatureModeProvider?.() ?? 'disabled',
       pendingRestart: diff.requiresRestart,
       restartRequired: diff.requiresRestart,
       diff,
@@ -1083,7 +1094,7 @@ export class DataGovernanceService implements DataGovernancePort {
       ),
       plugins: this.#buildPluginCapabilities(bootedSet),
       deploymentPolicy: this.#deploymentPolicy.toCapabilityMatrixItems(options),
-      launchSignature: 'disabled',
+      launchSignature: this.#launchSignatureModeProvider?.() ?? 'disabled',
     })
   }
 

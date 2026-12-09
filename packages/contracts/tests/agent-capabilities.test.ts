@@ -61,9 +61,6 @@ const AUTONOMOUS_NON_DRAFT_WRITE_ALLOWLIST: Readonly<Record<string, readonly str
     'inbound.backfill.trigger',
     'inbound.dead-letter.retry',
   ],
-  systemInboundEvidenceIngestion: [
-    'evidence.external-report.ingest',
-  ],
 }
 
 const KNOWN_NON_CATALOG_AGENT_TOOLS = new Set([
@@ -205,8 +202,6 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
       'inpatient.vital-signs.record',
       'inpatient.risk-assessment.record',
       'inpatient.bedside-questionnaire.record',
-      'evidence.finding-link.record',
-      'evidence.finding-link.revoke',
     ]
 
     for (const id of requiredHighRiskIds) {
@@ -221,6 +216,8 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
       'catalog.concept-mappings.approve',
       'catalog.concept-mappings.reject',
       'catalog.concept-mappings.deprecate',
+      'evidence.finding-link.record',
+      'evidence.finding-link.revoke',
       'identity.staff-account.create',
       'inbound.dead-letter.discard',
     ] as const
@@ -228,6 +225,7 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
       'admin.integration-assessment.confirm',
     ] as const
     const humanOrSystemNoAgentGrantWriteIds = [
+      'evidence.external-report.ingest',
       'outpatient.case.direct-intake',
     ] as const
     const allHumanOnlyBlacklistedIds = [
@@ -264,6 +262,7 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
       expect(isHardBlacklistedHisOperation(op), id).toBe(true)
       expect(classifyHisOperationPermission(op), id).toBe('deny')
       expect(adminManifestOpIds.has(id), `${id} must not be exposed in administrator assistant manifest`).toBe(false)
+      expect(doctorManifestOpIds.has(id), `${id} must not be exposed in doctor assistant manifest`).toBe(false)
     }
     for (const id of humanOnlyBlacklistedWriteIds) {
       const op = getHisOperation(id)
@@ -272,6 +271,7 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
       expect(isHardBlacklistedHisOperation(op), id).toBe(true)
       expect(classifyHisOperationPermission(op), id).toBe('deny')
       expect(adminManifestOpIds.has(id), `${id} must not be exposed in administrator assistant manifest`).toBe(false)
+      expect(doctorManifestOpIds.has(id), `${id} must not be exposed in doctor assistant manifest`).toBe(false)
     }
     for (const id of humanOrSystemNoAgentGrantWriteIds) {
       const op = getHisOperation(id)
