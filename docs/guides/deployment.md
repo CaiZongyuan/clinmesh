@@ -332,10 +332,10 @@ v2 装配配置 `.data/runtime-assembly.json` 的可选 `deploymentPolicy` 字�
 
 ## 模型用量
 
-ClinMesh“设置 → 模型用量”提供跨 Epoch 用量总览、Workspace 级开关／请求数／Token／人民币上限与默认 90 天明细保留期管理，以及只读计价说明。部署维护者可通过相对 `.env` 目录的 JSON 文件配置部署级总上限（`CLINMESH_MODEL_CONTROL_PATH=.data/model-control.json`）与统一合成价表／汇率（`CLINMESH_MODEL_PRICING_PATH=.data/model-pricing.json`，单价为原币／百万 Token、最多六位小数，`model` 精确匹配请求路由），修改后重启生效：
+ClinMesh“设置 → 模型用量”提供跨 Epoch 用量总览、Workspace 级开关／请求数／Token／人民币上限、后台任务配额占比上限（`backgroundSharePercent`，默认 `50`，整数 `0..100`）与默认 90 天明细保留期管理，以及只读计价说明；功能级配额（开关、优先级 `interactive`/`background`、请求／Token／人民币上限与并发上限 `concurrencyLimit`）由人类管理员经 `clinmesh admin model-usage feature-quotas get/update`（`admin.model-usage.feature-quotas.{read,update}`，列入硬黑名单禁止智能体授权）按需配置。部署维护者可通过相对 `.env` 目录的 JSON 文件配置部署级总上限与部署级 `backgroundSharePercent`（`CLINMESH_MODEL_CONTROL_PATH=.data/model-control.json`，省略 `backgroundSharePercent` 时默认 `50`）以及统一合成价表／汇率（`CLINMESH_MODEL_PRICING_PATH=.data/model-pricing.json`，单价为原币／百万 Token、最多六位小数，`model` 精确匹配请求路由），修改后重启生效：
 
 ```json
-{ "enabled": true, "requests": 1000, "tokens": null, "cny": null, "automaticRetries": true }
+{ "enabled": true, "requests": 1000, "tokens": null, "cny": null, "automaticRetries": true, "backgroundSharePercent": 50 }
 ```
 
 ```json

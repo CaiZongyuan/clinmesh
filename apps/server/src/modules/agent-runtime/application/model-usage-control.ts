@@ -4,8 +4,6 @@ import {
   defaultModelUsageFeaturePriority,
   modelUsageControlSchema,
   modelUsageFeatureQuotaItemSchema,
-  modelUsageFeatureQuotaUpdateInputSchema,
-  modelUsageFeatureQuotaUpdateResponseSchema,
   modelUsageFeatureQuotasResponseSchema,
   modelUsageFeatureSchema,
   modelUsagePolicyConfigSchema,
@@ -172,11 +170,10 @@ export class ModelUsageControl {
 
   updateFeatureQuota(
     context: ActorContext,
-    rawInput: ModelUsageFeatureQuotaUpdateInput,
+    input: ModelUsageFeatureQuotaUpdateInput,
     idempotencyKey: string,
   ): ModelUsageFeatureQuotaUpdateResponse {
     assertAdministratorHuman(context)
-    const input = modelUsageFeatureQuotaUpdateInputSchema.parse(rawInput)
     const result = this.#commands.execute({
       context,
       contextRequirement: 'current',
@@ -241,7 +238,7 @@ export class ModelUsageControl {
       }
     })
     this.#notifyListeners()
-    return modelUsageFeatureQuotaUpdateResponseSchema.parse(result)
+    return result
   }
 
   #checkAdmission(
@@ -267,10 +264,13 @@ export class ModelUsageControl {
     for (const row of rows) {
       const scope = row.scope_kind
       if (!row.enabled) {
-        throw new ModelUsageControlError('MODEL_DISABLED', scope, null, null, null, this.recoveryState(workspaceId, options.excludeAttemptId), feature)
+        throw new ModelUsageControlError('MODEL_DISABLED', scope, {
+          recoveryState: this.recoveryState(workspaceId, options.excludeAttemptId),
+          feature,
+        })
       }
       if (kind !== 'initial' && !manualRetry && !row.automatic_retries) {
-        throw new ModelUsageControlError('MODEL_RETRY_DISABLED', scope, null, null, null, undefined, feature)
+        throw new ModelUsageControlError('MODEL_RETRY_DISABLED', scope, { feature })
       }
       if (scope === 'feature' && row.concurrency_limit !== null) {
         const inFlight = this.#repo.countInFlightAttemptsForFeature(
@@ -279,42 +279,36 @@ export class ModelUsageControl {
           options.excludeAttemptId,
         )
         if (inFlight >= row.concurrency_limit) {
-          throw new ModelUsageControlError(
-            'MODEL_CONCURRENCY_LIMIT',
-            'feature',
-            'concurrency',
-            Math.max(0, row.concurrency_limit - inFlight),
-            1,
-            this.recoveryState(workspaceId, options.excludeAttemptId),
-            row.feature!,
-          )
+          throw new ModelUsageControlError('MODEL_CONCURRENCY_LIMIT', 'feature', {
+            dimension: 'concurrency',
+            remaining: Math.max(0, row.concurrency_limit - inFlight),
+            required: 1,
+            recoveryState: this.recoveryState(workspaceId, options.excludeAttemptId),
+            feature: row.feature!,
+          })
         }
       }
       const occupied = this.#sum(row.used, row.reserved)
       if (row.request_limit !== null) {
         if (occupied >= row.request_limit) {
-          throw new ModelUsageControlError(
-            'MODEL_REQUEST_LIMIT',
-            scope,
-            'requests',
-            Math.max(0, row.request_limit - occupied),
-            1,
-            this.recoveryState(workspaceId, options.excludeAttemptId),
+          throw new ModelUsageControlError('MODEL_REQUEST_LIMIT', scope, {
+            dimension: 'requests',
+            remaining: Math.max(0, row.request_limit - occupied),
+            required: 1,
+            recoveryState: this.recoveryState(workspaceId, options.excludeAttemptId),
             feature,
-          )
+          })
         }
         if (applyBackgroundShare && scope !== 'feature') {
           const shareLimit = this.#shareCeiling(row.request_limit, row.background_share_percent!)
           if (this.#sum(occupied, 1) > shareLimit) {
-            throw new ModelUsageControlError(
-              'MODEL_BACKGROUND_SHARE_LIMIT',
-              scope,
-              'requests',
-              Math.max(0, shareLimit - occupied),
-              1,
-              this.recoveryState(workspaceId, options.excludeAttemptId),
+            throw new ModelUsageControlError('MODEL_BACKGROUND_SHARE_LIMIT', scope, {
+              dimension: 'requests',
+              remaining: Math.max(0, shareLimit - occupied),
+              required: 1,
+              recoveryState: this.recoveryState(workspaceId, options.excludeAttemptId),
               feature,
-            )
+            })
           }
         }
       }
@@ -325,40 +319,38 @@ export class ModelUsageControl {
           const dimOccupied = this.#sum(dimension.used, summary.reserved)
           const remaining = Math.max(0, dimension.limit_value - dimOccupied)
           if (bound === null || summary.unknown > 0) {
-            throw new ModelUsageControlError(
-              'MODEL_METERING_UNAVAILABLE',
-              scope,
-              dimension.dimension,
-              externalValue(dimension.dimension, remaining),
-              externalValue(dimension.dimension, bound),
-              this.recoveryState(workspaceId, options.excludeAttemptId),
+            throw new ModelUsageControlError('MODEL_METERING_UNAVAILABLE', scope, {
+              dimension: dimension.dimension,
+              remaining: externalValue(dimension.dimension, remaining),
+              required: externalValue(dimension.dimension, bound),
+              recoveryState: this.recoveryState(workspaceId, options.excludeAttemptId),
               feature,
-            )
+            })
           }
           if (bound > remaining) {
             throw new ModelUsageControlError(
               dimension.dimension === 'tokens' ? 'MODEL_TOKEN_LIMIT' : 'MODEL_CNY_LIMIT',
               scope,
-              dimension.dimension,
-              externalValue(dimension.dimension, remaining),
-              externalValue(dimension.dimension, bound),
-              this.recoveryState(workspaceId, options.excludeAttemptId),
-              feature,
+              {
+                dimension: dimension.dimension,
+                remaining: externalValue(dimension.dimension, remaining),
+                required: externalValue(dimension.dimension, bound),
+                recoveryState: this.recoveryState(workspaceId, options.excludeAttemptId),
+                feature,
+              },
             )
           }
           if (applyBackgroundShare && scope !== 'feature') {
             const shareLimit = this.#shareCeiling(dimension.limit_value, row.background_share_percent!)
-            const shareRemaining = Math.max(0, shareLimit - dimOccupied)
-            if (bound > shareRemaining) {
-              throw new ModelUsageControlError(
-                'MODEL_BACKGROUND_SHARE_LIMIT',
-                scope,
-                dimension.dimension,
-                externalValue(dimension.dimension, shareRemaining),
-                externalValue(dimension.dimension, bound),
-                this.recoveryState(workspaceId, options.excludeAttemptId),
+            if (this.#sum(dimOccupied, bound) > shareLimit) {
+              const shareRemaining = Math.max(0, shareLimit - dimOccupied)
+              throw new ModelUsageControlError('MODEL_BACKGROUND_SHARE_LIMIT', scope, {
+                dimension: dimension.dimension,
+                remaining: externalValue(dimension.dimension, shareRemaining),
+                required: externalValue(dimension.dimension, bound),
+                recoveryState: this.recoveryState(workspaceId, options.excludeAttemptId),
                 feature,
-              )
+              })
             }
           }
         }
@@ -391,7 +383,7 @@ export class ModelUsageControl {
     this.#atomic('workspace', () => {
       const rows = this.#admissionRows(workspaceId, feature)
       this.#checkAdmission(rows, workspaceId, kind, bounds, manualRetry, { feature, urgency })
-    })
+    }, feature ?? null)
   }
 
   reserve(
@@ -421,7 +413,7 @@ export class ModelUsageControl {
           this.#repo.insertDimensionReservation(attemptId, row.scope_id, dimension.dimension, bounds[dimension.dimension])
         }
       }
-    })
+    }, feature ?? null)
   }
 
   settle(attemptId: string, dispatch: ModelUsageOutcome['dispatch']): void {
@@ -431,15 +423,9 @@ export class ModelUsageControl {
       for (const scopeId of scopes) {
         const policy = this.#repo.getPolicyRow(scopeId)
         if (policy.reserved === 0) {
-          throw new ModelUsageControlError(
-            'MODEL_LEDGER_UNAVAILABLE',
-            scopeKindFromScopeId(scopeId),
-            null,
-            null,
-            null,
-            undefined,
-            featureFromScopeId(scopeId),
-          )
+          throw new ModelUsageControlError('MODEL_LEDGER_UNAVAILABLE', scopeKindFromScopeId(scopeId), {
+            feature: featureFromScopeId(scopeId),
+          })
         }
         this.#sum(policy.used, dispatch === 'dispatched' ? 1 : 0)
         this.#repo.settleRequestReservation(attemptId, scopeId, dispatch === 'dispatched')
@@ -477,13 +463,13 @@ export class ModelUsageControl {
     })
   }
 
-  reject(workspaceId: string, error: ModelUsageControlError): void {
+  reject(workspaceId: string, error: ModelUsageControlError, feature?: ModelUsageFeature | null): void {
     try {
       this.#repo.upsertRejection({
         workspaceId,
         code: error.code,
         scope: error.scope,
-        feature: error.feature,
+        feature: error.feature ?? feature ?? null,
         rejectedAt: new Date().toISOString(),
         dimension: error.dimension,
         remaining: error.remaining,
@@ -574,18 +560,25 @@ export class ModelUsageControl {
     return { tokens: tokens!, cny: cny! }
   }
 
-  #scope(row: PolicyRow) {
-    const { tokens, cny } = this.#dimensionReadout(row.scope_id)
+  #dimensionProjection(scopeId: string | null) {
+    if (scopeId === null) {
+      return {
+        tokens: null,
+        tokensStartedAt: null,
+        tokensUsed: 0,
+        tokensReserved: 0,
+        tokensRemaining: null,
+        tokensUnknownReservations: 0,
+        cny: null,
+        cnyStartedAt: null,
+        cnyUsed: 0,
+        cnyReserved: 0,
+        cnyRemaining: null,
+        cnyUnknownReservations: 0,
+      }
+    }
+    const { tokens, cny } = this.#dimensionReadout(scopeId)
     return {
-      enabled: Boolean(row.enabled),
-      requests: row.request_limit,
-      automaticRetries: Boolean(row.automatic_retries),
-      backgroundSharePercent: row.background_share_percent ?? DEFAULT_BACKGROUND_SHARE_PERCENT,
-      version: row.version,
-      requestsStartedAt: row.requests_started_at,
-      used: row.used,
-      reserved: row.reserved,
-      remaining: row.request_limit === null ? null : Math.max(0, row.request_limit - this.#sum(row.used, row.reserved)),
       tokens: tokens.limit,
       tokensStartedAt: tokens.startedAt,
       tokensUsed: tokens.used,
@@ -601,6 +594,21 @@ export class ModelUsageControl {
     }
   }
 
+  #scope(row: PolicyRow) {
+    return {
+      enabled: Boolean(row.enabled),
+      requests: row.request_limit,
+      automaticRetries: Boolean(row.automatic_retries),
+      backgroundSharePercent: row.background_share_percent ?? DEFAULT_BACKGROUND_SHARE_PERCENT,
+      version: row.version,
+      requestsStartedAt: row.requests_started_at,
+      used: row.used,
+      reserved: row.reserved,
+      remaining: row.request_limit === null ? null : Math.max(0, row.request_limit - this.#sum(row.used, row.reserved)),
+      ...this.#dimensionProjection(row.scope_id),
+    }
+  }
+
   #featureQuotaItem(
     feature: ModelUsageFeature,
     row: PolicyRow | undefined,
@@ -608,7 +616,7 @@ export class ModelUsageControl {
   ): ModelUsageFeatureQuotaItem {
     const defaultPriority = defaultModelUsageFeaturePriority(feature)
     if (row === undefined) {
-      return modelUsageFeatureQuotaItemSchema.parse({
+      return {
         feature,
         configured: false,
         priority: defaultPriority,
@@ -622,22 +630,10 @@ export class ModelUsageControl {
         reserved: 0,
         remaining: null,
         inFlight,
-        tokens: null,
-        tokensStartedAt: null,
-        tokensUsed: 0,
-        tokensReserved: 0,
-        tokensRemaining: null,
-        tokensUnknownReservations: 0,
-        cny: null,
-        cnyStartedAt: null,
-        cnyUsed: 0,
-        cnyReserved: 0,
-        cnyRemaining: null,
-        cnyUnknownReservations: 0,
-      })
+        ...this.#dimensionProjection(null),
+      }
     }
-    const { tokens, cny } = this.#dimensionReadout(row.scope_id)
-    return modelUsageFeatureQuotaItemSchema.parse({
+    return {
       feature,
       configured: true,
       priority: row.priority ?? defaultPriority,
@@ -651,19 +647,8 @@ export class ModelUsageControl {
       reserved: row.reserved,
       remaining: row.request_limit === null ? null : Math.max(0, row.request_limit - this.#sum(row.used, row.reserved)),
       inFlight,
-      tokens: tokens.limit,
-      tokensStartedAt: tokens.startedAt,
-      tokensUsed: tokens.used,
-      tokensReserved: tokens.reserved,
-      tokensRemaining: tokens.remaining,
-      tokensUnknownReservations: tokens.unknown,
-      cny: cny.limit,
-      cnyStartedAt: cny.startedAt,
-      cnyUsed: cny.used,
-      cnyReserved: cny.reserved,
-      cnyRemaining: cny.remaining,
-      cnyUnknownReservations: cny.unknown,
-    })
+      ...this.#dimensionProjection(row.scope_id),
+    }
   }
 
   #writePolicy(scope: string, input: ModelUsagePolicyConfig, bump: boolean): void {
@@ -713,12 +698,18 @@ export class ModelUsageControl {
     return Number(sum)
   }
 
-  #atomic<T>(scope: ModelUsageControlScope, work: () => T): T {
+  #atomic<T>(scope: ModelUsageControlScope, work: () => T, feature: ModelUsageFeature | null = null): T {
     try {
       return this.#repo.runTransaction(work)
     } catch (error) {
-      if (error instanceof ModelUsageControlError || error instanceof ModelUsagePolicyError) throw error
-      throw new ModelUsageControlError('MODEL_LEDGER_UNAVAILABLE', scope)
+      if (error instanceof ModelUsageControlError) {
+        if (error.feature === null && feature !== null) {
+          throw error.withFeature(feature)
+        }
+        throw error
+      }
+      if (error instanceof ModelUsagePolicyError) throw error
+      throw new ModelUsageControlError('MODEL_LEDGER_UNAVAILABLE', scope, { feature })
     }
   }
 }

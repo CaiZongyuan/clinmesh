@@ -272,15 +272,9 @@ export class ModelUsageControlRepository {
       this.#database.driver.prepare('SELECT * FROM model_usage_control WHERE scope_id = ?').get(scope),
     )
     if (!parsed.success) {
-      throw new ModelUsageControlError(
-        'MODEL_LEDGER_UNAVAILABLE',
-        scopeKindFromScopeId(scope),
-        null,
-        null,
-        null,
-        undefined,
-        featureFromScopeId(scope),
-      )
+      throw new ModelUsageControlError('MODEL_LEDGER_UNAVAILABLE', scopeKindFromScopeId(scope), {
+        feature: featureFromScopeId(scope),
+      })
     }
     return parsed.data
   }
@@ -291,7 +285,7 @@ export class ModelUsageControlRepository {
     if (raw === undefined) return undefined
     const parsed = policyRowSchema.safeParse(raw)
     if (!parsed.success) {
-      throw new ModelUsageControlError('MODEL_LEDGER_UNAVAILABLE', 'feature', null, null, null, undefined, feature)
+      throw new ModelUsageControlError('MODEL_LEDGER_UNAVAILABLE', 'feature', { feature })
     }
     return parsed.data
   }
@@ -443,15 +437,9 @@ export class ModelUsageControlRepository {
       || DIMENSIONS.some(name => !rows.some(row => row.dimension === name))
       || rows.some(row => row.started_at === null && (row.limit_value !== null || row.used !== 0))
     ) {
-      throw new ModelUsageControlError(
-        'MODEL_LEDGER_UNAVAILABLE',
-        scopeKindFromScopeId(scope),
-        null,
-        null,
-        null,
-        undefined,
-        featureFromScopeId(scope),
-      )
+      throw new ModelUsageControlError('MODEL_LEDGER_UNAVAILABLE', scopeKindFromScopeId(scope), {
+        feature: featureFromScopeId(scope),
+      })
     }
     return rows
   }

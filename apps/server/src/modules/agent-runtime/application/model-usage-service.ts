@@ -182,7 +182,11 @@ export class ModelUsageService implements ModelUsageMeterPort, ModelUsageRouterP
     const tokenBound = bounds.inputTokens === null || bounds.outputTokens === null ? null : bounds.inputTokens + bounds.outputTokens
     try {
       if (tokenBound !== null && !Number.isSafeInteger(tokenBound)) {
-        throw new ModelUsageControlError('MODEL_METERING_UNAVAILABLE', 'workspace', 'tokens', null, null, this.recoveryState(input.workspaceId), input.feature ?? null)
+        throw new ModelUsageControlError('MODEL_METERING_UNAVAILABLE', 'workspace', {
+          dimension: 'tokens',
+          recoveryState: this.recoveryState(input.workspaceId),
+          feature: input.feature ?? null,
+        })
       }
       this.#control.assertAdmissible(
         input.workspaceId,
@@ -195,7 +199,9 @@ export class ModelUsageService implements ModelUsageMeterPort, ModelUsageRouterP
         },
       )
     } catch (error) {
-      if (error instanceof ModelUsageControlError) this.#control.reject(input.workspaceId, error)
+      if (error instanceof ModelUsageControlError) {
+        this.#control.reject(input.workspaceId, error, input.feature ?? null)
+      }
       throw error
     }
   }
@@ -209,7 +215,11 @@ export class ModelUsageService implements ModelUsageMeterPort, ModelUsageRouterP
     const reservation = priceModelReservation(priceSnapshot, bounds)
     const tokenBound = bounds.inputTokens === null || bounds.outputTokens === null ? null : bounds.inputTokens + bounds.outputTokens
     if (tokenBound !== null && !Number.isSafeInteger(tokenBound)) {
-      throw new ModelUsageControlError('MODEL_METERING_UNAVAILABLE', 'workspace', 'tokens', null, null, this.recoveryState(context.workspaceId), feature)
+      throw new ModelUsageControlError('MODEL_METERING_UNAVAILABLE', 'workspace', {
+        dimension: 'tokens',
+        recoveryState: this.recoveryState(context.workspaceId),
+        feature,
+      })
     }
     const record = modelUsageAttemptSchema.parse({
       id: uuidv7(),
@@ -250,8 +260,12 @@ export class ModelUsageService implements ModelUsageMeterPort, ModelUsageRouterP
       })
     } catch (cause) {
       const sqlite = z.object({ code: z.string().startsWith('SQLITE_') }).safeParse(cause)
-      const error = sqlite.success ? new ModelUsageControlError('MODEL_LEDGER_UNAVAILABLE', 'workspace', null, null, null, undefined, record.feature) : cause
-      if (error instanceof ModelUsageControlError) this.#control.reject(context.workspaceId, error)
+      const error = sqlite.success
+        ? new ModelUsageControlError('MODEL_LEDGER_UNAVAILABLE', 'workspace', { feature: record.feature })
+        : cause
+      if (error instanceof ModelUsageControlError) {
+        this.#control.reject(context.workspaceId, error, record.feature)
+      }
       throw error
     }
   }
@@ -372,7 +386,10 @@ export class ModelUsageService implements ModelUsageMeterPort, ModelUsageRouterP
     } catch (error) {
       // begin() runs in a nested transaction here; persist the rejection after
       // the outer admission transaction has also rolled back.
-      if (error instanceof ModelUsageControlError) this.#control.reject(input.context.workspaceId, error)
+      if (error instanceof ModelUsageControlError) {
+        const parsedFeature = modelUsageFeatureSchema.safeParse(input.feature)
+        this.#control.reject(input.context.workspaceId, error, parsedFeature.success ? parsedFeature.data : null)
+      }
       throw error
     }
   }

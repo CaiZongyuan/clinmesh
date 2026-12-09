@@ -380,19 +380,44 @@ export class ConsultationDialogueError extends Error {
   }
 }
 
+export interface ModelUsageControlErrorDetails {
+  readonly dimension?: ModelUsageRejectionDimension | null | undefined
+  readonly remaining?: number | null | undefined
+  readonly required?: number | null | undefined
+  readonly recoveryState?: string | undefined
+  readonly feature?: ModelUsageFeature | null | undefined
+}
+
 export class ModelUsageControlError extends Error {
   readonly status = 409
+  readonly dimension: ModelUsageRejectionDimension | null
+  readonly remaining: number | null
+  readonly required: number | null
+  readonly recoveryState: string | undefined
+  readonly feature: ModelUsageFeature | null
+
   constructor(
     readonly code: z.infer<typeof modelUsageControlCodeSchema>,
     readonly scope: ModelUsageControlScope,
-    readonly dimension: ModelUsageRejectionDimension | null = null,
-    readonly remaining: number | null = null,
-    readonly required: number | null = null,
-    readonly recoveryState?: string,
-    readonly feature: ModelUsageFeature | null = null,
+    details: ModelUsageControlErrorDetails = {},
   ) {
     super('The model request is waiting for its execution policy')
     this.name = 'ModelUsageControlError'
+    this.dimension = details.dimension ?? null
+    this.remaining = details.remaining ?? null
+    this.required = details.required ?? null
+    this.recoveryState = details.recoveryState
+    this.feature = details.feature ?? null
+  }
+
+  withFeature(feature: ModelUsageFeature): ModelUsageControlError {
+    return new ModelUsageControlError(this.code, this.scope, {
+      dimension: this.dimension,
+      remaining: this.remaining,
+      required: this.required,
+      recoveryState: this.recoveryState,
+      feature,
+    })
   }
 }
 

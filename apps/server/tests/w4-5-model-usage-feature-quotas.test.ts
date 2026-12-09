@@ -4,6 +4,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
+  PRACTITIONER_ROLE_HEADER,
+  apiErrorSchema,
+  sessionContextResponseSchema,
+} from '@clinmesh/contracts/his'
+import { commandReceiptLookupSchema } from '@clinmesh/contracts/his-operations'
+import {
   modelUsageControlSchema,
   modelUsageFeatureQuotaUpdateResponseSchema,
   modelUsageFeatureQuotasResponseSchema,
@@ -27,8 +33,9 @@ import { ModelUsageControlError, ModelUsageService } from '../src/modules/agent-
 import { runCli } from '../../cli/src/cli.ts'
 import { createRuntimeDependencies } from '../../cli/src/runtime.ts'
 import type { HumanProfile, ProfileStore } from '../../cli/src/profile-store.ts'
+import { createClinMeshRuntime as createProductionClinMeshRuntime } from '../src/runtime.ts'
 import { signIn } from './fixtures/consultation.ts'
-import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
+import { createTestClinMeshRuntime } from './fixtures/test-runtime.ts'
 
 const DRIZZLE_DIR = fileURLToPath(new URL('../drizzle', import.meta.url))
 const TARGET_MIGRATION = '0147_model-usage-feature-quotas.sql'
@@ -452,10 +459,10 @@ describe('W4-5 model usage 3-tier admission, concurrency limits, background shar
     }
   })
 
-  async function setupRuntime(extra: Partial<Parameters<typeof createClinMeshRuntime>[0]> = {}) {
+  async function setupRuntime(extra: Partial<Parameters<typeof createTestClinMeshRuntime>[0]> = {}) {
     const dir = await mkdtemp(join(tmpdir(), 'clinmesh-w4-5-runtime-'))
     cleanups.push(() => rm(dir, { recursive: true, force: true }))
-    const runtime = await createClinMeshRuntime({
+    const runtime = await createTestClinMeshRuntime({
       authBaseUrl: ORIGIN,
       authSecret: 'synthetic-w4-5-auth-secret-at-least-32-chars',
       cursorSecret: 'synthetic-w4-5-cursor-secret-at-least-32-chars',
@@ -471,6 +478,46 @@ describe('W4-5 model usage 3-tier admission, concurrency limits, background shar
     return { runtime, adminCookie, doctorCookie }
   }
 
+  async function setupProductionRuntime(extra: Partial<Parameters<typeof createProductionClinMeshRuntime>[0]> = {}) {
+    const dir = await mkdtemp(join(tmpdir(), 'clinmesh-w4-5-prod-runtime-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const password = `Synthetic-Prod-${randomUUID()}-Aa1!`
+    const runtime = await createProductionClinMeshRuntime({
+      authBaseUrl: ORIGIN,
+      authSecret: 'synthetic-w4-5-auth-secret-at-least-32-chars',
+      cursorSecret: 'synthetic-w4-5-cursor-secret-at-least-32-chars',
+      databasePath: join(dir, 'clinmesh.sqlite'),
+      demoPassword: password,
+      migrationMode: 'apply',
+      trustedOrigins: [ORIGIN],
+      ...extra,
+    })
+    cleanups.push(() => runtime.close())
+    const login = async (email: string) => {
+      const response = await runtime.app.request('/api/auth/sign-in/email', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: ORIGIN },
+        body: JSON.stringify({ email, password }),
+      })
+      expect(response.status).toBe(200)
+      const cookie = response.headers.get('set-cookie')?.split(';', 1)[0]
+      expect(cookie).toBeTruthy()
+      const contextRes = await runtime.app.request('/api/auth/context', {
+        headers: { cookie: cookie! },
+      })
+      expect(contextRes.status).toBe(200)
+      const contextBody = sessionContextResponseSchema.parse(await contextRes.json())
+      expect(contextBody.actor.practitionerRoleId).toBeTruthy()
+      return {
+        cookie: cookie!,
+        practitionerRoleId: contextBody.actor.practitionerRoleId!,
+      }
+    }
+    const admin = await login('admin@demo.clinmesh.local')
+    const doctor = await login('doctor@demo.clinmesh.local')
+    return { runtime, admin, doctor }
+  }
+
   function makeUsageContext(taskId = randomUUID()) {
     return {
       workspaceId: 'workspace-demo',
@@ -483,7 +530,7 @@ describe('W4-5 model usage 3-tier admission, concurrency limits, background shar
   }
 
   async function updateWorkspaceControl(
-    runtime: Awaited<ReturnType<typeof createClinMeshRuntime>>,
+    runtime: Awaited<ReturnType<typeof createProductionClinMeshRuntime>>,
     adminCookie: string,
     patch: {
       enabled?: boolean
@@ -520,11 +567,12 @@ describe('W4-5 model usage 3-tier admission, concurrency limits, background shar
   }
 
   async function updateFeatureQuota(
-    runtime: Awaited<ReturnType<typeof createClinMeshRuntime>>,
+    runtime: Awaited<ReturnType<typeof createProductionClinMeshRuntime>>,
     adminCookie: string,
     feature: ModelUsageFeature,
     body: Record<string, unknown>,
     idempotencyKey = randomUUID(),
+    practitionerRoleId?: string,
   ) {
     return runtime.app.request(`/api/his/v1/admin/model-usage/feature-quotas/${feature}`, {
       method: 'PUT',
@@ -533,12 +581,13 @@ describe('W4-5 model usage 3-tier admission, concurrency limits, background shar
         origin: ORIGIN,
         'content-type': 'application/json',
         'idempotency-key': idempotencyKey,
+        ...(practitionerRoleId === undefined ? {} : { [PRACTITIONER_ROLE_HEADER]: practitionerRoleId }),
       },
       body: JSON.stringify(body),
     })
   }
 
-  function requireModelUsage(runtime: Awaited<ReturnType<typeof createClinMeshRuntime>>): ModelUsageService {
+  function requireModelUsage(runtime: Awaited<ReturnType<typeof createProductionClinMeshRuntime>>): ModelUsageService {
     const service = runtime.agentRuntime.modelUsage
     if (!(service instanceof ModelUsageService)) {
       throw new Error('Expected concrete ModelUsageService on runtime.agentRuntime')
@@ -547,7 +596,7 @@ describe('W4-5 model usage 3-tier admission, concurrency limits, background shar
   }
 
   function beginAndSettleCall(
-    runtime: Awaited<ReturnType<typeof createClinMeshRuntime>>,
+    runtime: Awaited<ReturnType<typeof createProductionClinMeshRuntime>>,
     feature: ModelUsageFeature,
     options: {
       urgency?: ModelUsageUrgency
@@ -994,39 +1043,249 @@ describe('W4-5 model usage 3-tier admission, concurrency limits, background shar
     })).not.toThrow()
   })
 
+  it('rejects zero-bound routine background calls when occupancy already exceeds backgroundSharePercent across deployment/workspace scopes and token/cny dimensions', async () => {
+    const modelPricing = {
+      prices: [{
+        provider: 'synthetic',
+        model: 'bounded-synthetic',
+        version: 'synthetic-v1',
+        currency: 'CNY' as const,
+        rates: { input: 10_000, output: 10_000 },
+      }],
+      exchangeRates: [],
+    }
+
+    // 1. 部署级 Token 维度：上限 100、占比 50%（上限 50），交互功能已占 60 -> 预占为 0 的 routine 后台调用仍被拒
+    const depToken = await setupRuntime({
+      modelUsageControl: {
+        enabled: true,
+        requests: null,
+        tokens: 100,
+        cny: null,
+        automaticRetries: true,
+        backgroundSharePercent: 50,
+      },
+      modelPricing,
+    })
+    beginAndSettleCall(depToken.runtime, 'patient_persona', { inputTokens: 30, outputTokens: 30 })
+    expect(() => beginAndSettleCall(depToken.runtime, 'clinical_digest', {
+      urgency: 'routine',
+      inputTokens: 0,
+      outputTokens: 0,
+    })).toThrow(expect.objectContaining({
+      code: 'MODEL_BACKGROUND_SHARE_LIMIT',
+      scope: 'deployment',
+      feature: 'clinical_digest',
+      dimension: 'tokens',
+      remaining: 0,
+      required: 0,
+    }))
+    expect(() => beginAndSettleCall(depToken.runtime, 'clinical_digest', {
+      urgency: 'urgent',
+      inputTokens: 0,
+      outputTokens: 0,
+    })).not.toThrow()
+
+    // 2. 部署级 CNY 维度：上限 1.0 CNY、占比 50%（上限 0.5 CNY），交互功能已占 0.6 CNY（60 token）-> 预占为 0 的 routine 后台调用仍被拒
+    const depCny = await setupRuntime({
+      modelUsageControl: {
+        enabled: true,
+        requests: null,
+        tokens: null,
+        cny: 1,
+        automaticRetries: true,
+        backgroundSharePercent: 50,
+      },
+      modelPricing,
+    })
+    beginAndSettleCall(depCny.runtime, 'patient_persona', { inputTokens: 30, outputTokens: 30 })
+    expect(() => beginAndSettleCall(depCny.runtime, 'clinical_digest', {
+      urgency: 'routine',
+      inputTokens: 0,
+      outputTokens: 0,
+    })).toThrow(expect.objectContaining({
+      code: 'MODEL_BACKGROUND_SHARE_LIMIT',
+      scope: 'deployment',
+      feature: 'clinical_digest',
+      dimension: 'cny',
+      remaining: 0,
+      required: 0,
+    }))
+    expect(() => beginAndSettleCall(depCny.runtime, 'clinical_digest', {
+      urgency: 'urgent',
+      inputTokens: 0,
+      outputTokens: 0,
+    })).not.toThrow()
+
+    // 3. 工作区级 Token 维度：上限 100、占比 50%（上限 50），交互功能已占 60 -> 预占为 0 的 routine 后台调用仍被拒
+    const wsToken = await setupRuntime({ modelPricing })
+    await updateWorkspaceControl(wsToken.runtime, wsToken.adminCookie, {
+      requests: null,
+      tokens: 100,
+      cny: null,
+      backgroundSharePercent: 50,
+    })
+    beginAndSettleCall(wsToken.runtime, 'patient_persona', { inputTokens: 30, outputTokens: 30 })
+    expect(() => beginAndSettleCall(wsToken.runtime, 'clinical_digest', {
+      urgency: 'routine',
+      inputTokens: 0,
+      outputTokens: 0,
+    })).toThrow(expect.objectContaining({
+      code: 'MODEL_BACKGROUND_SHARE_LIMIT',
+      scope: 'workspace',
+      feature: 'clinical_digest',
+      dimension: 'tokens',
+      remaining: 0,
+      required: 0,
+    }))
+
+    // 4. 工作区级 CNY 维度：上限 1.0 CNY、占比 50%（上限 0.5 CNY），交互功能已占 0.6 CNY -> 预占为 0 的 routine 后台调用仍被拒
+    const wsCny = await setupRuntime({ modelPricing })
+    await updateWorkspaceControl(wsCny.runtime, wsCny.adminCookie, {
+      requests: null,
+      tokens: null,
+      cny: 1,
+      backgroundSharePercent: 50,
+    })
+    beginAndSettleCall(wsCny.runtime, 'patient_persona', { inputTokens: 30, outputTokens: 30 })
+    expect(() => beginAndSettleCall(wsCny.runtime, 'clinical_digest', {
+      urgency: 'routine',
+      inputTokens: 0,
+      outputTokens: 0,
+    })).toThrow(expect.objectContaining({
+      code: 'MODEL_BACKGROUND_SHARE_LIMIT',
+      scope: 'workspace',
+      feature: 'clinical_digest',
+      dimension: 'cny',
+      remaining: 0,
+      required: 0,
+    }))
+  })
+
+  it('preserves caller-known feature on persisted rejections across assertAdmissible pre-checks and corrupted workspace ledger branches', async () => {
+    const { runtime, adminCookie } = await setupRuntime()
+    const modelUsage = requireModelUsage(runtime)
+
+    // 1. assertAdmissible 预检路径遇到工作区限额拒绝时，保留 scope='workspace' 且写入 feature
+    await updateWorkspaceControl(runtime, adminCookie, { requests: 0 })
+    expect(() => modelUsage.assertAdmissible({
+      workspaceId: 'workspace-demo',
+      kind: 'initial',
+      provider: 'synthetic',
+      model: 'bounded-synthetic',
+      feature: 'clinical_digest',
+      urgency: 'routine',
+    })).toThrow(expect.objectContaining({
+      code: 'MODEL_REQUEST_LIMIT',
+      scope: 'workspace',
+      feature: 'clinical_digest',
+    }))
+    const precheckRejection = rejectionRowSchema.parse(
+      runtime.database.driver.prepare(
+        'SELECT workspace_id, code, scope, feature, rejected_at, dimension, remaining, required FROM model_usage_control_rejection WHERE workspace_id = ?',
+      ).get('workspace-demo'),
+    )
+    expect(precheckRejection).toMatchObject({
+      code: 'MODEL_REQUEST_LIMIT',
+      scope: 'workspace',
+      feature: 'clinical_digest',
+    })
+
+    // 2. 工作区账本计数器损坏（超出安全整数）时，begin 与 assertAdmissible 均保留原 scope='workspace' 并补齐调用方已知 feature
+    runtime.database.driver.prepare(
+      "UPDATE model_usage_control SET used = 9007199254740992 WHERE scope_id = 'workspace:workspace-demo'",
+    ).run()
+
+    expect(() => modelUsage.begin({
+      context: makeUsageContext(),
+      feature: 'background_draft',
+      provider: 'synthetic',
+      model: 'bounded-synthetic',
+      outputLimit: null,
+      kind: 'initial',
+    })).toThrow(expect.objectContaining({
+      code: 'MODEL_LEDGER_UNAVAILABLE',
+      scope: 'workspace',
+      feature: 'background_draft',
+    }))
+    const beginCorruptRejection = rejectionRowSchema.parse(
+      runtime.database.driver.prepare(
+        'SELECT workspace_id, code, scope, feature, rejected_at, dimension, remaining, required FROM model_usage_control_rejection WHERE workspace_id = ?',
+      ).get('workspace-demo'),
+    )
+    expect(beginCorruptRejection).toMatchObject({
+      code: 'MODEL_LEDGER_UNAVAILABLE',
+      scope: 'workspace',
+      feature: 'background_draft',
+    })
+
+    expect(() => modelUsage.assertAdmissible({
+      workspaceId: 'workspace-demo',
+      kind: 'initial',
+      provider: 'synthetic',
+      model: 'bounded-synthetic',
+      feature: 'followup_agent',
+      urgency: 'routine',
+    })).toThrow(expect.objectContaining({
+      code: 'MODEL_LEDGER_UNAVAILABLE',
+      scope: 'workspace',
+      feature: 'followup_agent',
+    }))
+    const assertCorruptRejection = rejectionRowSchema.parse(
+      runtime.database.driver.prepare(
+        'SELECT workspace_id, code, scope, feature, rejected_at, dimension, remaining, required FROM model_usage_control_rejection WHERE workspace_id = ?',
+      ).get('workspace-demo'),
+    )
+    expect(assertCorruptRejection).toMatchObject({
+      code: 'MODEL_LEDGER_UNAVAILABLE',
+      scope: 'workspace',
+      feature: 'followup_agent',
+    })
+  })
+
   it('restricts both admin feature-quota catalog operations to administrator humans, enforces expectedVersion 409, and records command receipts and audit logs', async () => {
-    const { runtime, adminCookie, doctorCookie } = await setupRuntime()
+    const { runtime, admin, doctor } = await setupProductionRuntime()
 
     // 1. 未认证 -> 401
-    expect((await runtime.app.request('/api/his/v1/admin/model-usage/feature-quotas')).status).toBe(401)
-    expect((await runtime.app.request('/api/his/v1/admin/model-usage/feature-quotas/clinical_digest', {
+    const unauthRead = await runtime.app.request('/api/his/v1/admin/model-usage/feature-quotas')
+    expect(unauthRead.status).toBe(401)
+    apiErrorSchema.parse(await unauthRead.json())
+
+    const unauthWrite = await runtime.app.request('/api/his/v1/admin/model-usage/feature-quotas/clinical_digest', {
       method: 'PUT',
       headers: { origin: ORIGIN, 'content-type': 'application/json', 'idempotency-key': randomUUID() },
       body: JSON.stringify({ expectedVersion: 0, requests: 5 }),
-    })).status).toBe(401)
+    })
+    expect(unauthWrite.status).toBe(401)
+    apiErrorSchema.parse(await unauthWrite.json())
 
-    // 2. 非管理员（门诊医生）-> 403 ROLE_NOT_ALLOWED
+    // 2. 非管理员（门诊医生，显式传真实岗位头）-> 403 ROLE_NOT_ALLOWED
     const doctorRead = await runtime.app.request('/api/his/v1/admin/model-usage/feature-quotas', {
-      headers: { cookie: doctorCookie },
+      headers: {
+        cookie: doctor.cookie,
+        [PRACTITIONER_ROLE_HEADER]: doctor.practitionerRoleId,
+      },
     })
     expect(doctorRead.status).toBe(403)
-    const doctorWrite = await updateFeatureQuota(runtime, doctorCookie, 'clinical_digest', {
-      expectedVersion: 0,
-      requests: 5,
-    })
+    expect(apiErrorSchema.parse(await doctorRead.json()).error.code).toBe('ROLE_NOT_ALLOWED')
+
+    const doctorWrite = await updateFeatureQuota(
+      runtime,
+      doctor.cookie,
+      'clinical_digest',
+      { expectedVersion: 0, requests: 5 },
+      randomUUID(),
+      doctor.practitionerRoleId,
+    )
     expect(doctorWrite.status).toBe(403)
+    expect(apiErrorSchema.parse(await doctorWrite.json()).error.code).toBe('ROLE_NOT_ALLOWED')
 
     // 3. 任何智能体授权（含 assist 与 sandbox evaluation）签发这两个操作都被 403 OPERATION_IDENTITY_NOT_ALLOWED 阻断
-    const adminContext = z.object({
-      actor: z.object({ practitionerRoleId: z.string() }),
-    }).parse(await (await runtime.app.request('/api/auth/context', {
-      headers: { cookie: adminCookie },
-    })).json())
-
     const createClientRes = await runtime.app.request('/api/agent/v1/clients', {
       method: 'POST',
       headers: {
-        cookie: adminCookie,
+        cookie: admin.cookie,
+        [PRACTITIONER_ROLE_HEADER]: admin.practitionerRoleId,
         origin: ORIGIN,
         'content-type': 'application/json',
         'idempotency-key': randomUUID(),
@@ -1041,7 +1300,8 @@ describe('W4-5 model usage 3-tier admission, concurrency limits, background shar
         const grantRes = await runtime.app.request('/api/agent/v1/grants', {
           method: 'POST',
           headers: {
-            cookie: adminCookie,
+            cookie: admin.cookie,
+            [PRACTITIONER_ROLE_HEADER]: admin.practitionerRoleId,
             origin: ORIGIN,
             'content-type': 'application/json',
             'idempotency-key': randomUUID(),
@@ -1049,15 +1309,13 @@ describe('W4-5 model usage 3-tier admission, concurrency limits, background shar
           body: JSON.stringify({
             agentClientId,
             operationIds: [opId],
-            practitionerRoleId: adminContext.actor.practitionerRoleId,
+            practitionerRoleId: admin.practitionerRoleId,
             purpose,
             ttlSeconds: 3600,
           }),
         })
         expect(grantRes.status, `${opId} (${purpose})`).toBe(403)
-        expect(await grantRes.json()).toMatchObject({
-          error: { code: 'OPERATION_IDENTITY_NOT_ALLOWED' },
-        })
+        expect(apiErrorSchema.parse(await grantRes.json()).error.code).toBe('OPERATION_IDENTITY_NOT_ALLOWED')
       }
     }
 
@@ -1065,7 +1323,8 @@ describe('W4-5 model usage 3-tier admission, concurrency limits, background shar
     const validGrantRes = await runtime.app.request('/api/agent/v1/grants', {
       method: 'POST',
       headers: {
-        cookie: adminCookie,
+        cookie: admin.cookie,
+        [PRACTITIONER_ROLE_HEADER]: admin.practitionerRoleId,
         origin: ORIGIN,
         'content-type': 'application/json',
         'idempotency-key': randomUUID(),
@@ -1073,7 +1332,7 @@ describe('W4-5 model usage 3-tier admission, concurrency limits, background shar
       body: JSON.stringify({
         agentClientId,
         operationIds: ['workspace.clock.read'],
-        practitionerRoleId: adminContext.actor.practitionerRoleId,
+        practitionerRoleId: admin.practitionerRoleId,
         purpose: 'assist',
         ttlSeconds: 3600,
       }),
@@ -1085,6 +1344,8 @@ describe('W4-5 model usage 3-tier admission, concurrency limits, background shar
       headers: { authorization: `Bearer ${token}` },
     })
     expect(agentReadRes.status).toBe(403)
+    apiErrorSchema.parse(await agentReadRes.json())
+
     const agentWriteRes = await runtime.app.request('/api/his/v1/admin/model-usage/feature-quotas/clinical_digest', {
       method: 'PUT',
       headers: {
@@ -1096,16 +1357,19 @@ describe('W4-5 model usage 3-tier admission, concurrency limits, background shar
       body: JSON.stringify({ expectedVersion: 0, requests: 5 }),
     })
     expect(agentWriteRes.status).toBe(403)
+    apiErrorSchema.parse(await agentWriteRes.json())
 
     // 4. 预期版本冲突返回 409
-    const wrongInitialVersion = await updateFeatureQuota(runtime, adminCookie, 'clinical_digest', {
-      expectedVersion: 1,
-      requests: 5,
-    })
+    const wrongInitialVersion = await updateFeatureQuota(
+      runtime,
+      admin.cookie,
+      'clinical_digest',
+      { expectedVersion: 1, requests: 5 },
+      randomUUID(),
+      admin.practitionerRoleId,
+    )
     expect(wrongInitialVersion.status).toBe(409)
-    expect(await wrongInitialVersion.json()).toMatchObject({
-      error: { code: 'EXPECTED_VERSION_CONFLICT' },
-    })
+    expect(apiErrorSchema.parse(await wrongInitialVersion.json()).error.code).toBe('EXPECTED_VERSION_CONFLICT')
 
     // 5. 首次合法写入（version 0 -> 1）+ 幂等重放 + 同键异参冲突 + 命令回执 + 审计日志
     const idemKey = randomUUID()
@@ -1118,7 +1382,14 @@ describe('W4-5 model usage 3-tier admission, concurrency limits, background shar
       cny: 2.5,
       concurrencyLimit: 3,
     }
-    const firstWrite = await updateFeatureQuota(runtime, adminCookie, 'clinical_digest', payload, idemKey)
+    const firstWrite = await updateFeatureQuota(
+      runtime,
+      admin.cookie,
+      'clinical_digest',
+      payload,
+      idemKey,
+      admin.practitionerRoleId,
+    )
     expect(firstWrite.status).toBe(200)
     const firstBody = modelUsageFeatureQuotaUpdateResponseSchema.parse(await firstWrite.json())
     expect(firstBody.data).toMatchObject({
@@ -1133,40 +1404,74 @@ describe('W4-5 model usage 3-tier admission, concurrency limits, background shar
       version: 1,
     })
 
+    // 管理员读取功能配额列表（显式传真实岗位头）
+    const adminRead = await runtime.app.request('/api/his/v1/admin/model-usage/feature-quotas', {
+      headers: {
+        cookie: admin.cookie,
+        [PRACTITIONER_ROLE_HEADER]: admin.practitionerRoleId,
+      },
+    })
+    expect(adminRead.status).toBe(200)
+    const adminList = modelUsageFeatureQuotasResponseSchema.parse(await adminRead.json())
+    expect(adminList.items.find(item => item.feature === 'clinical_digest')).toMatchObject({
+      configured: true,
+      version: 1,
+      requests: 8,
+      concurrencyLimit: 3,
+    })
+
     // 幂等重放返回完全相同回执
-    const replayWrite = await updateFeatureQuota(runtime, adminCookie, 'clinical_digest', payload, idemKey)
+    const replayWrite = await updateFeatureQuota(
+      runtime,
+      admin.cookie,
+      'clinical_digest',
+      payload,
+      idemKey,
+      admin.practitionerRoleId,
+    )
     expect(replayWrite.status).toBe(200)
     const replayBody = modelUsageFeatureQuotaUpdateResponseSchema.parse(await replayWrite.json())
     expect(replayBody.auditId).toBe(firstBody.auditId)
     expect(replayBody.data).toEqual(firstBody.data)
 
     // 同键不同参数返回 409
-    const conflictIdem = await updateFeatureQuota(runtime, adminCookie, 'clinical_digest', {
-      ...payload,
-      requests: 9,
-    }, idemKey)
+    const conflictIdem = await updateFeatureQuota(
+      runtime,
+      admin.cookie,
+      'clinical_digest',
+      { ...payload, requests: 9 },
+      idemKey,
+      admin.practitionerRoleId,
+    )
     expect(conflictIdem.status).toBe(409)
+    apiErrorSchema.parse(await conflictIdem.json())
 
     // 旧版本号（0）再次更新返回 409
-    const staleVersion = await updateFeatureQuota(runtime, adminCookie, 'clinical_digest', {
-      expectedVersion: 0,
-      requests: 12,
-    })
+    const staleVersion = await updateFeatureQuota(
+      runtime,
+      admin.cookie,
+      'clinical_digest',
+      { expectedVersion: 0, requests: 12 },
+      randomUUID(),
+      admin.practitionerRoleId,
+    )
     expect(staleVersion.status).toBe(409)
-    expect(await staleVersion.json()).toMatchObject({
-      error: { code: 'EXPECTED_VERSION_CONFLICT' },
-    })
+    expect(apiErrorSchema.parse(await staleVersion.json()).error.code).toBe('EXPECTED_VERSION_CONFLICT')
 
     // 查询命令回执与审计日志
     const receiptRes = await runtime.app.request(
       `/api/his/v1/command-receipts?operationId=admin.model-usage.feature-quotas.update&idempotencyKey=${encodeURIComponent(idemKey)}`,
-      { headers: { cookie: adminCookie } },
+      {
+        headers: {
+          cookie: admin.cookie,
+          [PRACTITIONER_ROLE_HEADER]: admin.practitionerRoleId,
+        },
+      },
     )
     expect(receiptRes.status).toBe(200)
-    expect(await receiptRes.json()).toMatchObject({
-      operationId: 'admin.model-usage.feature-quotas.update',
-      idempotencyKey: idemKey,
-    })
+    const receipt = commandReceiptLookupSchema.parse(await receiptRes.json())
+    expect(receipt.operationId).toBe('admin.model-usage.feature-quotas.update')
+    expect(receipt.idempotencyKey).toBe(idemKey)
 
     const auditCount = z.object({ count: z.number().int() }).parse(
       runtime.database.driver.prepare(
@@ -1263,13 +1568,12 @@ describe('W4-5 model usage 3-tier admission, concurrency limits, background shar
       '--idempotency-key', cliIdemKey,
     ])
     expect(receiptResult.exitCode, receiptResult.stderr).toBe(0)
-    expect(JSON.parse(receiptResult.stdout)).toMatchObject({
-      ok: true,
-      data: {
-        operationId: 'admin.model-usage.feature-quotas.update',
-        idempotencyKey: cliIdemKey,
-      },
-    })
+    const receiptEnvelope = z.object({
+      ok: z.literal(true),
+      data: commandReceiptLookupSchema,
+    }).parse(JSON.parse(receiptResult.stdout))
+    expect(receiptEnvelope.data.operationId).toBe('admin.model-usage.feature-quotas.update')
+    expect(receiptEnvelope.data.idempotencyKey).toBe(cliIdemKey)
 
     // 4. Agent 模式 CLI 调用被本地预检拦截（exit code 3, OPERATION_IDENTITY_NOT_ALLOWED）
     for (const argv of [
