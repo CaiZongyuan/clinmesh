@@ -1,7 +1,8 @@
-import type { KnowledgeAnchorCitation } from '@clinmesh/contracts/knowledge-claims'
-import type { KnowledgePassageVerifier } from '@clinmesh/core/knowledge-claims'
+import type { PackKnowledgePassageVerifier } from '@clinmesh/core/knowledge-claims'
 import type { GuidelineCorpus } from '../../../infrastructure/sqlite/guideline-corpus.ts'
 import type { PatientGuidelinePopulation } from '../../../kernel/index.ts'
+
+import type { GuidelineAnchorFingerprintIndex } from './guideline-anchor-fingerprints.ts'
 
 export type RequestGuidelineReadCache = Map<string, ReturnType<GuidelineCorpus['readReferences']>>
 
@@ -13,11 +14,15 @@ export type RequestGuidelineReadCache = Map<string, ReturnType<GuidelineCorpus['
 export function createRequestScopedPassageVerifier(options: {
   cache?: RequestGuidelineReadCache | undefined
   guidelines: GuidelineCorpus | undefined
+  fingerprints?: GuidelineAnchorFingerprintIndex | undefined
   population: PatientGuidelinePopulation
-}): KnowledgePassageVerifier {
+}): PackKnowledgePassageVerifier {
   const readCache = options.cache ?? new Map<string, ReturnType<GuidelineCorpus['readReferences']>>()
-  return (anchor: KnowledgeAnchorCitation) => {
+  return (anchor, pack) => {
     if (options.guidelines === undefined) {
+      if (pack?.trustLevel === 'builtin' && options.fingerprints !== undefined) {
+        return options.fingerprints.verifier(pack.contentHash, options.population)(anchor)
+      }
       return { reason: 'guideline-corpus-unavailable', valid: false }
     }
     const readKey = JSON.stringify([

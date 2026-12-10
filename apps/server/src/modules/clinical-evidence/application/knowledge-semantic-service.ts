@@ -38,6 +38,7 @@ import { KnowledgeSemanticError } from '../domain/errors.ts'
 import type { DsapInpatientHost, DsapOutpatientContext } from '../ports.ts'
 import type { ClinicalFactLedgerService } from './clinical-fact-ledger-service.ts'
 import type { DiseasePackRuntimeService } from './disease-pack-runtime-service.ts'
+import type { GuidelineAnchorFingerprintIndex } from './guideline-anchor-fingerprints.ts'
 import { mergePersistedHospitalConceptMappings } from './hospital-concept-mapping-merge.ts'
 import {
   createRequestScopedPassageVerifier,
@@ -102,6 +103,7 @@ export class KnowledgeSemanticService {
   readonly #factLedger: ClinicalFactLedgerService
   readonly #fhir: FhirRepository
   readonly #guidelines: GuidelineCorpus | undefined
+  readonly #guidelineAnchorFingerprints: GuidelineAnchorFingerprintIndex | undefined
   readonly #outpatient: DsapOutpatientContext
   readonly #workspaces: WorkspaceRepository
 
@@ -113,6 +115,7 @@ export class KnowledgeSemanticService {
     factLedger: ClinicalFactLedgerService
     fhir: FhirRepository
     guidelines?: GuidelineCorpus
+    guidelineAnchorFingerprints?: GuidelineAnchorFingerprintIndex
     outpatientContext: DsapOutpatientContext
   }) {
     this.#commands = options.commands
@@ -121,6 +124,7 @@ export class KnowledgeSemanticService {
     this.#factLedger = options.factLedger
     this.#fhir = options.fhir
     this.#guidelines = options.guidelines
+    this.#guidelineAnchorFingerprints = options.guidelineAnchorFingerprints
     this.#outpatient = options.outpatientContext
     this.#workspaces = new WorkspaceRepository(options.database)
   }
@@ -341,11 +345,16 @@ export class KnowledgeSemanticService {
     })
 
     const verificationCache: RequestGuidelineReadCache = new Map()
-    const createSourceVerifier = (referenceIso: string): KnowledgePassageVerifier => createRequestScopedPassageVerifier({
-      cache: verificationCache,
-      guidelines: this.#guidelines,
-      population: resolvePatientGuidelinePopulation(birthDate, referenceIso),
-    })
+    const createSourceVerifier = (referenceIso: string): KnowledgePassageVerifier => {
+      const population = resolvePatientGuidelinePopulation(birthDate, referenceIso)
+      const verify = createRequestScopedPassageVerifier({
+        cache: verificationCache,
+        fingerprints: this.#guidelineAnchorFingerprints,
+        guidelines: this.#guidelines,
+        population,
+      })
+      return anchor => verify(anchor, effective)
+    }
 
     const snapshots = effective.pack.knowledgeSnapshots ?? []
     const baselineEval = evaluateKnowledgeSnapshotForPatient({

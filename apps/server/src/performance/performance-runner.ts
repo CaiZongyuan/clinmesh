@@ -320,6 +320,7 @@ async function runCatalogSearch(directory: string): Promise<PerformanceWorkloadR
       { headers: { cookie } },
     )
     if (unbounded.status !== 400) throw new Error('Catalog performance workload accepted an unbounded page')
+    const beforeTrace = readActionTraceMetrics(runtime.database)
     probe.reset()
     const beforeBytes = await databaseBytes(databasePath)
     const latenciesMs: number[] = []
@@ -364,7 +365,7 @@ async function runCatalogSearch(directory: string): Promise<PerformanceWorkloadR
       path: 'http',
       probe: snapshot,
       queryPlan,
-      trace: readActionTraceMetrics(runtime.database),
+      trace: readActionTraceMetrics(runtime.database, beforeTrace),
     })
   } finally {
     await runtime.close()
@@ -457,6 +458,7 @@ async function runReferenceCatalogSearch(directory: string): Promise<Performance
       query: '性能药品',
       schema: referenceMedicationCatalogSearchSchema,
     }] as const
+    const beforeTrace = readActionTraceMetrics(runtime.database)
     probe.reset()
     const beforeBytes = await databaseBytes(fixture.databasePath)
     const latenciesMs: number[] = []
@@ -512,7 +514,7 @@ async function runReferenceCatalogSearch(directory: string): Promise<Performance
       path: 'http',
       probe: probe.snapshot(),
       queryPlan,
-      trace: readActionTraceMetrics(runtime.database),
+      trace: readActionTraceMetrics(runtime.database, beforeTrace),
     })
   } finally {
     await runtime.close()
@@ -544,6 +546,7 @@ async function runCommandWorkload(
       INSERT INTO performance_command_fixture (command_id, row_index, value)
       VALUES (?, ?, ?)
     `)
+    const beforeTrace = readActionTraceMetrics(runtime.database)
     probe.reset()
     const beforeBytes = await databaseBytes(databasePath)
     const latenciesMs: number[] = []
@@ -590,7 +593,7 @@ async function runCommandWorkload(
       name: `command-${kind}-application`,
       path: 'application',
       probe: snapshot,
-      trace: readActionTraceMetrics(runtime.database),
+      trace: readActionTraceMetrics(runtime.database, beforeTrace),
     })
   } finally {
     await runtime.close()
@@ -615,6 +618,7 @@ async function runTraceControl(directory: string): Promise<PerformanceWorkloadRe
       VALUES (?, ?, ?)
     `)
     const iterations = 8
+    const beforeTrace = readActionTraceMetrics(runtime.database)
     probe.reset()
     const beforeBytes = await databaseBytes(databasePath)
     const latenciesMs: number[] = []
@@ -644,7 +648,7 @@ async function runTraceControl(directory: string): Promise<PerformanceWorkloadRe
       name: 'trace-control-sqlite',
       path: 'sqlite',
       probe: snapshot,
-      trace: readActionTraceMetrics(runtime.database),
+      trace: readActionTraceMetrics(runtime.database, beforeTrace),
     })
   } finally {
     await runtime.close()
@@ -659,6 +663,7 @@ async function runScenarioLifecycle(directory: string): Promise<PerformanceWorkl
     // 两端都清空 WAL，避免把初始化数据的延迟 checkpoint 计入场景增长。
     runtime.database.driver.pragma('wal_checkpoint(TRUNCATE)')
     const beforeBytes = await databaseBytes(databasePath)
+    const beforeTrace = readActionTraceMetrics(runtime.database)
     probe.reset()
     const latenciesMs: number[] = []
     let context = administratorContext()
@@ -699,7 +704,7 @@ async function runScenarioLifecycle(directory: string): Promise<PerformanceWorkl
       name: 'scenario-install-reset-application',
       path: 'application',
       probe: snapshot,
-      trace: readActionTraceMetrics(runtime.database),
+      trace: readActionTraceMetrics(runtime.database, beforeTrace),
     })
   } finally {
     await runtime.close()

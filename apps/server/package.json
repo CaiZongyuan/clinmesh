@@ -29,6 +29,7 @@
     "drg:build-rules": "tsx src/drg-rules-build.ts",
     "drg:verify-rules": "tsx src/drg-rules-verify.ts",
     "disease-pack:check": "tsx src/disease-pack-check.ts",
+    "guidelines:anchors": "tsx src/guideline-anchor-fingerprints-cli.ts",
     "guidelines:sync": "tsx src/guideline-sync.ts",
     "guidelines:prepare": "tsx src/guideline-prepare.ts",
     "guidelines:package": "tsx src/guideline-package.ts",

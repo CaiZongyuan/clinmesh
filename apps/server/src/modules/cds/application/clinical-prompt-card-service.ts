@@ -67,7 +67,7 @@ import { evaluatePackTrigger } from '@clinmesh/core/disease-pack'
 import type { OrderIndicationOrderKind } from '@clinmesh/core/indication-rules'
 import {
   evaluateKnowledgeSnapshotForPatient,
-  type KnowledgePassageVerifier,
+  type PackKnowledgePassageVerifier,
 } from '@clinmesh/core/knowledge-claims'
 import { SYNTHETIC_PHENOTYPE_KB, matchPhenotypeCandidates } from '@clinmesh/core/phenotype-matcher'
 import type { GuidelineCorpus } from '../../../infrastructure/sqlite/guideline-corpus.ts'
@@ -84,6 +84,7 @@ import {
   type ClinicalEvidenceDiseasePackRuntimePort,
   type ClinicalEvidenceFactLedgerPort,
   type ClinicalEvidenceOutpatientContext,
+  type GuidelineAnchorFingerprintIndex,
   type RequestGuidelineReadCache,
 } from '../../clinical-evidence/ports.ts'
 import {
@@ -117,6 +118,7 @@ export interface ClinicalPromptCardServiceOptions {
   factLedger: ClinicalEvidenceFactLedgerPort
   fhir: FhirRepository
   guidelines?: GuidelineCorpus
+  guidelineAnchorFingerprints?: GuidelineAnchorFingerprintIndex | undefined
   medicationListPort?: MedicationListPort | undefined
   outpatientContext: ClinicalEvidenceOutpatientContext
   readPort: ClinicalPromptCardReadPort
@@ -325,6 +327,7 @@ export class ClinicalPromptCardService {
   readonly #factLedger: ClinicalEvidenceFactLedgerPort
   readonly #fhir: FhirRepository
   readonly #guidelines: GuidelineCorpus | undefined
+  readonly #guidelineAnchorFingerprints: GuidelineAnchorFingerprintIndex | undefined
   readonly #outpatient: ClinicalEvidenceOutpatientContext
   readonly #readPort: ClinicalPromptCardReadPort
   #inpatient: ClinicalPromptCardInpatientHost | undefined
@@ -339,6 +342,7 @@ export class ClinicalPromptCardService {
     this.#factLedger = options.factLedger
     this.#fhir = options.fhir
     this.#guidelines = options.guidelines
+    this.#guidelineAnchorFingerprints = options.guidelineAnchorFingerprints
     this.#medicationListPort = options.medicationListPort
     this.#outpatient = options.outpatientContext
     this.#readPort = options.readPort
@@ -845,7 +849,7 @@ export class ClinicalPromptCardService {
     patientId: string,
     asOf: string,
     cache?: RequestGuidelineReadCache,
-  ): KnowledgePassageVerifier {
+  ): PackKnowledgePassageVerifier {
     const patient = this.#fhir.read(context, 'Patient', patientId)
     const birthDate = patient.resourceType === 'Patient' && typeof patient.birthDate === 'string'
       ? patient.birthDate
@@ -854,6 +858,7 @@ export class ClinicalPromptCardService {
     return createRequestScopedPassageVerifier({
       cache,
       guidelines: this.#guidelines,
+      fingerprints: this.#guidelineAnchorFingerprints,
       population,
     })
   }
@@ -1450,7 +1455,7 @@ export class ClinicalPromptCardService {
           packId,
           packVersion: effective.pack.manifest.version,
           snapshots,
-          verifySourcePassage,
+          verifySourcePassage: anchor => verifySourcePassage(anchor, effective),
           vocabulary,
         })
         snapshotVersionsByPackId.set(packId, evalRes.snapshotVersion)
@@ -1986,7 +1991,7 @@ export class ClinicalPromptCardService {
           packId: item.effective.pack.manifest.id,
           packVersion: item.effective.pack.manifest.version,
           snapshots,
-          verifySourcePassage: verifyBaseline,
+          verifySourcePassage: anchor => verifyBaseline(anchor, item.effective),
           vocabulary: item.vocabulary,
         })
         const evalLatest = evaluateKnowledgeSnapshotForPatient({
@@ -1996,7 +2001,7 @@ export class ClinicalPromptCardService {
           packId: item.effective.pack.manifest.id,
           packVersion: item.effective.pack.manifest.version,
           snapshots,
-          verifySourcePassage: verifyLatest,
+          verifySourcePassage: anchor => verifyLatest(anchor, item.effective),
           vocabulary: item.vocabulary,
         })
         comparisonsByPack.set(
@@ -2036,7 +2041,7 @@ export class ClinicalPromptCardService {
           packId: item.effective.pack.manifest.id,
           packVersion: item.effective.pack.manifest.version,
           snapshots,
-          verifySourcePassage: verifyLatest,
+          verifySourcePassage: anchor => verifyLatest(anchor, item.effective),
           vocabulary: item.vocabulary,
         }).snapshotVersion
         latestSnapshotVersions.set(item.effective.pack.manifest.id, latestVer)

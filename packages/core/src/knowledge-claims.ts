@@ -1,4 +1,5 @@
 import type { ClinicalFactLedger } from '@clinmesh/contracts/clinical-fact-ledger'
+import type { EffectiveDiseasePack } from '@clinmesh/contracts/disease-pack'
 import type { ConceptVocabulary } from '@clinmesh/contracts/concept-vocabulary'
 import {
   SIMULATION_TRIAL_DISCLAIMER_ZH,
@@ -113,9 +114,15 @@ export interface KnowledgeSourcePassageLookupResult {
   readonly valid: boolean
   readonly passageText?: string
   readonly reason?: string
+  readonly evidence?: 'anchor-fingerprint'
 }
 
 export type KnowledgePassageVerifier = (anchor: KnowledgeAnchorCitation) => KnowledgeSourcePassageLookupResult
+
+export type PackKnowledgePassageVerifier = (
+  anchor: KnowledgeAnchorCitation,
+  pack?: EffectiveDiseasePack,
+) => KnowledgeSourcePassageLookupResult
 
 export interface VerifyKnowledgeAnchorResult {
   readonly valid: boolean
@@ -129,6 +136,7 @@ export function verifyKnowledgeAnchor(
   verifySourcePassage: KnowledgePassageVerifier,
 ): VerifyKnowledgeAnchorResult {
   const lookup = verifySourcePassage(anchor)
+  if (lookup.valid && lookup.evidence === 'anchor-fingerprint') return { valid: true }
   if (!lookup.valid || lookup.passageText === undefined) {
     return {
       reason: lookup.reason ?? 'source-passage-unavailable',

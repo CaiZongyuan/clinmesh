@@ -60,6 +60,7 @@ export {
 } from './infra/data-foundation-adapter.ts'
 export {
   DataGovernanceService,
+  createBuiltinReferenceSeedAsset,
   type DataGovernanceServiceOptions,
 } from './application/data-governance-service.ts'
 export {

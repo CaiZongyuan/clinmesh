@@ -4,6 +4,8 @@ import {
   CAPABILITY_PORT_KEYS,
   DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH,
   DEPLOYMENT_POLICY_KEYS,
+  DEFAULT_GUIDELINE_VERIFICATION_LEVEL,
+  DEFAULT_REFERENCE_DATA_LEVEL,
   type CapabilityMatrixResponse,
   type DeploymentPolicy,
 } from '@clinmesh/contracts/runtime-assembly'
@@ -101,6 +103,8 @@ function buildCapabilityMatrix(
       allowed: overrides[item] ?? true,
     })),
     launchSignature,
+    referenceDataLevel: DEFAULT_REFERENCE_DATA_LEVEL,
+    guidelineVerificationLevel: DEFAULT_GUIDELINE_VERIFICATION_LEVEL,
     agentWriteApproval: [],
   }
 }
@@ -303,7 +307,11 @@ describe('W2-8 browser credential purge, policy-closed UI, and admin settings pa
       externalAgentGrants: true,
     }
     const putPolicyCalls: Array<{ idempotencyKey: string | null; body: unknown }> = []
-    const capabilityMatrix = buildCapabilityMatrix()
+    const capabilityMatrix = {
+      ...buildCapabilityMatrix(),
+      referenceDataLevel: 'builtin-seed',
+      guidelineVerificationLevel: 'anchor-fingerprint',
+    } satisfies CapabilityMatrixResponse
 
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
@@ -406,6 +414,8 @@ describe('W2-8 browser credential purge, policy-closed UI, and admin settings pa
 
     // Extended capability matrix renders all 8 dynamic plugins, syncStatus badges, and launchSignature
     expect(await screen.findByTestId('capability-matrix-section')).toBeTruthy()
+    expect(screen.getByText('参考目录：内置种子')).toBeTruthy()
+    expect(screen.getByText('指南核验：锚点指纹核验')).toBeTruthy()
     expect(screen.getByTestId('capability-plugin-drg-cn').textContent).toContain('drg-cn')
     expect(screen.getByTestId('capability-plugin-remote-distribution').textContent).toContain('remote-distribution')
     expect(screen.getByTestId('capability-plugin-collaboration-canvas').textContent).toContain('collaboration-canvas')

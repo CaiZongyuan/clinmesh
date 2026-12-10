@@ -11,6 +11,7 @@ import { imagingExamCodeSchema, pathologyExamCodeSchema } from './imaging.ts'
 import { pathologySourceProcedureSchema } from './pathology.ts'
 import { investigationCodeableValueSchema, investigationResultContentSchema } from './scenario.ts'
 import {
+  laboratoryAlternateCodingSchema,
   referenceConceptSchema,
   referenceConceptSnapshotSchema,
   referenceDataItemIdSchema,
@@ -399,11 +400,7 @@ const laboratoryServiceResultDefinitionSchema = z.object({
     .min(1)
     .max(64)
     .optional(),
-  alternateCodings: z.array(z.object({
-    code: z.string().min(1).max(256),
-    system: z.literal('http://loinc.org'),
-    version: z.string().min(1).max(256),
-  }).strict()).max(4).default([]),
+  alternateCodings: z.array(laboratoryAlternateCodingSchema).max(4).default([]),
   criticalMaximum: z.number().finite().optional(),
   criticalMinimum: z.number().finite().optional(),
   healthyStrategy: z.enum(['uniform', 'fixed-normal']).optional(),

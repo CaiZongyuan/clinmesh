@@ -1,3 +1,4 @@
+import type { GuidelineVerificationLevel, ReferenceDataLevel } from '@clinmesh/contracts/runtime-assembly'
 import { roleCodeSchema, type RoleCode, type SessionContext } from '@clinmesh/contracts/his'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import {
@@ -93,6 +94,18 @@ import {
   validateAssemblySelection,
   type ClientToggleOffValidation,
 } from './topology.ts'
+
+const REFERENCE_DATA_LEVEL_LABELS = {
+  full: { zh: '全量参考库', en: 'Full reference library' },
+  'builtin-seed': { zh: '内置种子', en: 'Built-in seed' },
+  fixture: { zh: '合成夹具', en: 'Synthetic fixtures' },
+} satisfies Record<ReferenceDataLevel, { zh: string; en: string }>
+
+const GUIDELINE_VERIFICATION_LEVEL_LABELS = {
+  'full-text': { zh: '完整原文核验', en: 'Full-text verification' },
+  'anchor-fingerprint': { zh: '锚点指纹核验', en: 'Anchor fingerprint verification' },
+  unavailable: { zh: '未启用', en: 'Unavailable' },
+} satisfies Record<GuidelineVerificationLevel, { zh: string; en: string }>
 
 const MODULE_LABELS: Readonly<Record<ClinMeshModuleId, { readonly zh: string; readonly en: string }>> = {
   identity: { zh: '身份与权限内核', en: 'Identity & RBAC Core' },
@@ -1800,6 +1813,18 @@ export function ModulesAndPacksSettingsPage({
         >
           <div className="space-y-4" data-testid="capability-matrix-section">
             <SettingsCard>
+              {capabilitiesQuery.data && (
+                <div className="flex flex-wrap gap-2 px-4 py-3">
+                  <Badge variant="secondary">
+                    {zh ? '参考目录：' : 'Reference catalogs: '}
+                    {REFERENCE_DATA_LEVEL_LABELS[capabilitiesQuery.data.referenceDataLevel][zh ? 'zh' : 'en']}
+                  </Badge>
+                  <Badge variant="secondary">
+                    {zh ? '指南核验：' : 'Guideline verification: '}
+                    {GUIDELINE_VERIFICATION_LEVEL_LABELS[capabilitiesQuery.data.guidelineVerificationLevel][zh ? 'zh' : 'en']}
+                  </Badge>
+                </div>
+              )}
               <div className="space-y-2 px-4 py-3">
                 <div className="text-xs font-semibold text-foreground">
                   {zh ? '可选插件装配态（动态来自模块目录 tier: optional）' : 'Optional Plugins (Dynamic from Catalog)'}

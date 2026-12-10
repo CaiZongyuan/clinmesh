@@ -16,8 +16,9 @@ export interface SqlitePerformanceSnapshot {
 
 export function readActionTraceMetrics(
   database: ClinMeshDatabase,
+  before: { bytes: number; rows: number } = { bytes: 0, rows: 0 },
 ): { bytes: number; rows: number } {
-  return database.driver.prepare(`
+  const after = database.driver.prepare(`
     SELECT COUNT(*) AS rows,
       COALESCE(SUM(
         length(CAST(workspace_id AS BLOB))
@@ -32,6 +33,10 @@ export function readActionTraceMetrics(
       ), 0) AS bytes
     FROM action_trace
   `).get() as { bytes: number; rows: number }
+  return {
+    bytes: after.bytes - before.bytes,
+    rows: after.rows - before.rows,
+  }
 }
 
 export class SqlitePerformanceProbe implements SqlitePerformanceObserver {

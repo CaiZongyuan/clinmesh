@@ -130,16 +130,16 @@
     },
     "scenario-install-reset-application": {
       "maximumBusyCount": 0,
-      "maximumDatabaseGrowthBytes": 5242880,
+      "maximumDatabaseGrowthBytes": 7864320,
       "maximumErrorCount": 0,
       "maximumQueriesPerIteration": 223,
       "maximumRetryCount": 0,
-      "maximumRowsWrittenPerIteration": 544,
+      "maximumRowsWrittenPerIteration": 631,
       "maximumStatementsPerIteration": 877,
       "maximumTraceBytesPerIteration": 256,
       "maximumTraceRowsPerIteration": 1,
       "maximumWritesPerIteration": 652,
-      "minimumRowsWrittenPerIteration": 544
+      "minimumRowsWrittenPerIteration": 631
     },
     "trace-control-sqlite": {
       "maximumBusyCount": 0,

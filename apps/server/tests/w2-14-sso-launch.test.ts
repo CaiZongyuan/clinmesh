@@ -38,7 +38,7 @@ import {
   isHttpsTransportRequest,
   normalizeLaunchTicketContext,
 } from '../src/modules/identity/domain/launch-context.ts'
-import { createClinMeshRuntime } from '../src/runtime.ts'
+import { createClinMeshRuntime, type ClinMeshSliceRuntime } from '../src/runtime.ts'
 
 const DRIZZLE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '../drizzle')
 const AUTH_SECRET = 'test-auth-secret-with-at-least-32-characters'
@@ -2099,10 +2099,15 @@ describe('Preview W2-14: clinical room SSO launch context exchange', () => {
 
   it('wires identity.getLaunchSignatureMode() into GET /api/assembly/v1/capabilities and /api/assembly/v1/profile for asymmetric, hmac-degraded, and disabled modes', async () => {
     const dir = await makeTempDir('clinmesh-w2-14-capabilities-wire-')
+    const assembly = {
+      capabilityScope: 'specialist-lite',
+      enabledModules: ['identity', 'hospital-catalog', 'data-governance'],
+      worldMode: 'sandbox',
+    } as const
     const ec = await generateKeyPair('ES256')
     const nowMs = Date.parse('2026-12-08T10:00:00.000Z')
 
-    const signInAsAdmin = async (runtime: Awaited<ReturnType<typeof createClinMeshRuntime>>) => {
+    const signInAsAdmin = async (runtime: Pick<ClinMeshSliceRuntime, 'app'>) => {
       const login = await runtime.app.request('/api/auth/sign-in/email', {
         body: JSON.stringify({ email: 'admin@demo.clinmesh.local', password: DEMO_PASSWORD }),
         headers: { 'content-type': 'application/json', origin: 'http://localhost' },
@@ -2114,6 +2119,7 @@ describe('Preview W2-14: clinical room SSO launch context exchange', () => {
 
     // Mode 1: asymmetric (ES256)
     const asymRuntime = await createClinMeshRuntime({
+      assembly,
       authBaseUrl: 'http://localhost',
       authSecret: AUTH_SECRET,
       cursorSecret: CURSOR_SECRET,
@@ -2144,9 +2150,10 @@ describe('Preview W2-14: clinical room SSO launch context exchange', () => {
 
     // Mode 2: explicit HMAC degraded
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    let hmacRuntime: Awaited<ReturnType<typeof createClinMeshRuntime>>
+    let hmacRuntime: ClinMeshSliceRuntime
     try {
       hmacRuntime = await createClinMeshRuntime({
+        assembly,
         authBaseUrl: 'http://localhost',
         authSecret: AUTH_SECRET,
         cursorSecret: CURSOR_SECRET,
@@ -2181,6 +2188,7 @@ describe('Preview W2-14: clinical room SSO launch context exchange', () => {
 
     // Mode 3: disabled (no launch config)
     const disabledRuntime = await createClinMeshRuntime({
+      assembly,
       authBaseUrl: 'http://localhost',
       authSecret: AUTH_SECRET,
       cursorSecret: CURSOR_SECRET,
