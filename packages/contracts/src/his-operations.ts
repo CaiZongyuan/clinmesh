@@ -1071,7 +1071,7 @@ const operationCliMetadataList = [
     requirements: { expectedVersions: true, idempotency: 'required' },
     risk: 'high-risk-write',
     roles: ['outpatient-doctor'],
-    summary: '按版本录入通用床旁专病问答答案，presence=unknown 表示不详且与非空答案互斥；同步既有 9 项风险评估 null 缺项与事实总账',
+    summary: '按版本录入通用床旁专病问答答案，presence=unknown 表示不详且与非空答案互斥；同步既有 9 项风险评估 null 缺项与事实总账；旧概念类型、枚举或范围错误返回 INVALID_INPUT',
     version: 1,
   },
   {
@@ -1201,7 +1201,7 @@ const operationCliMetadataList = [
     requirements: { expectedVersions: true, idempotency: 'required' },
     risk: 'high-risk-write',
     roles: ['outpatient-doctor'],
-    summary: '按版本录入受审计门诊专病风险评估，未传项保留；questionnaireAnswers 支持 presence=unknown 不详（不得携带明确答案），计算字段保持 null',
+    summary: '按版本录入受审计门诊专病风险评估，未传项保留；questionnaireAnswers 支持 presence=unknown 不详（不得携带明确答案），计算字段保持 null；旧概念类型、枚举或范围错误返回 INVALID_INPUT',
     version: 1,
   },
   {
@@ -3278,7 +3278,7 @@ const operationCliMetadataList = [
     requirements: { expectedVersions: true, idempotency: 'required' },
     risk: 'high-risk-write',
     roles: ['inpatient-doctor', 'ward-nurse'],
-    summary: '按版本录入受审计住院专病风险评估，未传项保留；questionnaireAnswers 支持 presence=unknown 不详，计算字段保持 null（临床快照含药嘱routeCode）；修订冲突返回 INPATIENT_RISK_ASSESSMENT_CONFLICT',
+    summary: '按版本录入受审计住院专病风险评估，未传项保留；questionnaireAnswers 支持 presence=unknown 不详，计算字段保持 null（临床快照含药嘱routeCode）；修订冲突返回 INPATIENT_RISK_ASSESSMENT_CONFLICT；旧概念类型、枚举或范围错误返回 INVALID_INPUT',
     version: 3,
   },
   {
@@ -3308,7 +3308,7 @@ const operationCliMetadataList = [
     requirements: { expectedVersions: true, idempotency: 'required' },
     risk: 'high-risk-write',
     roles: ['inpatient-doctor', 'ward-nurse'],
-    summary: '按版本录入住院通用床旁问答，presence=unknown 不详与非空答案互斥；同步 9 项风险评估 null 缺项与临床事实总账',
+    summary: '按版本录入住院通用床旁问答，presence=unknown 不详与非空答案互斥；同步 9 项风险评估 null 缺项与临床事实总账；旧概念类型、枚举或范围错误返回 INVALID_INPUT',
     version: 1,
   },
   {

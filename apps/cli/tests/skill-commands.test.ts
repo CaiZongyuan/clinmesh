@@ -29,9 +29,14 @@ it('W4-3a：医生与住院不详示例符合目录输入，矛盾答案被拒�
     const invalid = { ...(typeof example === 'object' && example !== null ? example : {}), answers: [{ code: 'smoking-status', presence: 'unknown', booleanValue: false }] }
     expect(operation.input.safeParse(invalid).success).toBe(false)
     expect(skill).toContain('unknownCount')
+    expect(skill).toContain('明确答案须匹配旧风险概念的类型、枚举与数值范围')
+    expect(skill).toContain('整次写入不改变原事实')
+    expect(operation.summary).toContain('INVALID_INPUT')
   }
-  expect(getHisOperation('encounter.risk-assessment.record').summary).toContain('questionnaireAnswers')
-  expect(getHisOperation('inpatient.risk-assessment.record').summary).toContain('questionnaireAnswers')
+  for (const operationId of ['encounter.risk-assessment.record', 'inpatient.risk-assessment.record'] as const) {
+    expect(getHisOperation(operationId).summary).toContain('questionnaireAnswers')
+    expect(getHisOperation(operationId).summary).toContain('INVALID_INPUT')
+  }
 })
 
 const expectedSkills = [

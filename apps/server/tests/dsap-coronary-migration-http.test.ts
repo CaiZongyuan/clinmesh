@@ -619,6 +619,63 @@ describe('Coronary Migration: Data Pack, Hospital Separation, Bedside Questionna
     expect(state.legacyRiskAssessment.values.smokingStatus).toBe('current')
   })
 
+  it.each((['outpatient', 'inpatient'] as const).flatMap(kind => (['bedside', 'risk'] as const).map(entry => ({ kind, entry }))))('$kind $entry：拒绝旧概念类型或取值错误的答案且不改变已有事实', async ({ kind, entry }) => {
+    const { fixture } = await setupFixture()
+    const stay = kind === 'inpatient' ? await fixture.admitSyntheticCase(['I25.103'], 'bed-general-2') : undefined
+    const visit = stay === undefined ? await startOutpatientVisitForPatient(fixture, await createOutpatientPatient(fixture)) : undefined
+    const role = kind === 'outpatient' ? 'doctor' : 'inpatient-doctor'
+    const path = stay?.path ?? `/api/his/v1/outpatient/cases/${visit!.caseId}`
+    const read = () => fixture.read(role, `${path}/bedside-questionnaire`, bedsideQuestionnaireStateSchema)
+    const initial = await read()
+    const knownAnswers = [
+      { code: 'smoking-status', textValue: 'current' },
+      { code: 'killip-class', textValue: 'II' },
+      { code: 'prior-bleeding-history', textValue: 'spontaneous' },
+      { code: 'angina-episodes-24h', numberValue: 2 },
+      ...['cardiac-arrest-on-admission', 'st-segment-deviation', 'aspirin-used-last-7-days', 'family-history-premature-cad', 'known-coronary-stenosis-ge-50'].map(code => ({ code, booleanValue: true })),
+    ]
+    const saved = await sendRawJson(fixture, role, `${path}/bedside-questionnaire`, 'PUT', {
+      input: { answers: knownAnswers, encounterVersion: initial.encounterVersion, expectedRevision: initial.revision },
+    })
+    expect(saved.status, await saved.clone().text()).toBe(200)
+    const before = await read()
+    const ledgerPath = `${path}/clinical-fact-ledger?categories=bedside-questionnaire`
+    const ledgerBefore = await fixture.read(role, ledgerPath, clinicalFactLedgerSchema)
+    const invalidAnswers = [
+      { code: 'smoking-status', booleanValue: true },
+      { code: 'smoking-status', numberValue: 1 },
+      { code: 'smoking-status', textValue: 'unsupported' },
+      { code: 'smoking-status', textValue: 'current', numberValue: 1 },
+      { code: 'killip-class', booleanValue: true },
+      { code: 'killip-class', textValue: 'V' },
+      { code: 'prior-bleeding-history', numberValue: 1 },
+      { code: 'prior-bleeding-history', textValue: 'none' },
+      { code: 'angina-episodes-24h', booleanValue: true },
+      { code: 'angina-episodes-24h', textValue: '2' },
+      ...[-1, 1.5, 101].map(numberValue => ({ code: 'angina-episodes-24h', numberValue })),
+      ...['cardiac-arrest-on-admission', 'st-segment-deviation', 'st-segment-deviation-bedside', 'aspirin-used-last-7-days', 'family-history-premature-cad', 'known-coronary-stenosis-ge-50', 'known-coronary-stenosis-ge50'].flatMap(code => [
+        { code, numberValue: 1 },
+        { code, textValue: 'true' },
+        { code, booleanValue: true, textValue: 'true' },
+      ]),
+    ]
+    for (const answer of invalidAnswers) {
+      const riskPath = stay === undefined ? `/api/his/v1/encounters/${visit!.encounterId}/risk-assessment` : `${path}/risk-assessment`
+      const response = await sendRawJson(fixture, role, entry === 'bedside' ? `${path}/bedside-questionnaire` : riskPath, 'PUT', {
+        ...(entry === 'risk' && stay === undefined ? { expectedVersions: { [`Encounter/${before.encounterId}`]: before.encounterVersion } } : {}),
+        input: entry === 'bedside'
+          ? { answers: [{ code: 'synthetic-atomic-question', booleanValue: true }, answer], encounterVersion: before.encounterVersion, expectedRevision: before.revision }
+          : { ...(stay === undefined ? {} : { encounterVersion: before.encounterVersion }), expectedRevision: before.revision, fields: { smokingStatus: 'never' }, questionnaireAnswers: [answer] },
+      })
+      expect(response.status, JSON.stringify(answer)).toBe(400)
+      expect(await response.json()).toMatchObject({ error: { code: 'INVALID_INPUT' } })
+    }
+    expect(await read()).toEqual(before)
+    expect(await fixture.read(role, ledgerPath, clinicalFactLedgerSchema)).toEqual(ledgerBefore)
+    const scoresPath = stay === undefined ? `/api/his/v1/doctor/cases/${visit!.caseId}/clinical-scores` : `${path}/clinical-scores`
+    expect((await fixture.read(role, scoresPath, clinicalScoreBundleSchema)).riskAssessment).toEqual(before.legacyRiskAssessment)
+  })
+
   it.each(['outpatient', 'inpatient'] as const)('%s：空风险补丁与无关风险补丁保留不详、总账统计和缺项提示', async kind => {
     const { fixture } = await setupFixture()
     const stay = kind === 'inpatient' ? await fixture.admitSyntheticCase(['I25.103'], 'bed-general-2') : undefined

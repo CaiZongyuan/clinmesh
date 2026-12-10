@@ -145,7 +145,7 @@ clinmesh inpatient reverse-charge --input @reversal.json --idempotency-key <key>
 }
 ```
 
-已问但答不清用 `presence: "unknown"`，不携带布尔、数值或文本答案；原始回答文字保留在原出处。省略标记且答案为空仍为 `not-asked`（尚未询问），明确“否”为 `absent`，数值 0 保留其概念语义。不详覆盖旧已知值；清空和补录均产生修订。`inpatient record-risk-assessment` 也可通过 `questionnaireAnswers` 传同类答案，计算字段为 null；未知与未问在医生核验后仍不参与评分或红线，总账 `unknownCount` 单独统计不详。`packMissing.missingItems[].presence` 区分未问与不详。矛盾输入返回 `INVALID_INPUT`；复用当前确认、幂等键与冲突恢复流程。
+已问但答不清用 `presence: "unknown"`，不携带布尔、数值或文本答案；原始回答文字保留在原出处。省略标记且答案为空仍为 `not-asked`（尚未询问），明确“否”为 `absent`，数值 0 保留其概念语义。不详覆盖旧已知值；清空和补录均产生修订。`inpatient record-risk-assessment` 也可通过 `questionnaireAnswers` 传同类答案，计算字段为 null；未知与未问在医生核验后仍不参与评分或红线，总账 `unknownCount` 单独统计不详。`packMissing.missingItems[].presence` 区分未问与不详。明确答案须匹配旧风险概念的类型、枚举与数值范围，且仅携带一个非空值；如吸烟状态用 `textValue`，不能用布尔值。矛盾、类型或取值错误均返回 `INVALID_INPUT`，整次写入不改变原事实；核对输入后沿用当前确认、幂等键与冲突恢复流程。
 
 `vital-signs.json` 与 `inpatient-risk-assessment.json` 合成示例（`priorBleedingHistory` 取 `"spontaneous" | "non-spontaneous" | "negative"`，仅自发性出血计入 PRECISE-DAPT 出血史，外伤或手术出血填 `"non-spontaneous"`）：
 

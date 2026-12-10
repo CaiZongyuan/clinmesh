@@ -1,5 +1,6 @@
 import {
   bedsideQuestionnaireStateSchema,
+  clinicalRiskAssessmentFieldsInputSchema,
   outpatientRiskAssessmentResponseSchema,
   type BedsideQuestionnaireItemState,
   type BedsidePackMissing,
@@ -414,6 +415,7 @@ export class ClinicalScoreService {
         throw this.#outpatientConflict('当前门诊就诊不可修改专病风险评估')
       }
       this.#outpatientData.assertExpectedVersions(input.expectedVersions, [`Encounter/${input.encounterId}`])
+      this.#assertLegacyAnswerTypes(parsedInput.questionnaireAnswers)
       const now = this.#outpatientData.virtualTime(input.context)
       const previousAnswers = this.latestRiskAssessment(input.context, outpatientCase.caseId).questionnaireAnswers ?? []
       const { effects, record } = this.#persistRiskAssessment(transaction, input.context, {
@@ -562,6 +564,7 @@ export class ClinicalScoreService {
       if (!['admitted', 'discharge-pending'].includes(admission.status)) {
         throw this.#inpatientConflict(inpatient, 'INPATIENT_STATE_CONFLICT', '患者当前状态不能修改住院专病风险评估')
       }
+      this.#assertLegacyAnswerTypes(input.questionnaireAnswers)
       const now = inpatient.virtualTime(context)
       const previousAnswers = this.latestRiskAssessment(context, admission.id).questionnaireAnswers ?? []
       const { effects, record } = this.#persistRiskAssessment(transaction, context, {
@@ -863,6 +866,18 @@ export class ClinicalScoreService {
     return this.#repository.findLatestBedsideAnswers(context, subjectKind, subjectId)
   }
 
+  #assertLegacyAnswerTypes(answers: readonly BedsideQuestionnaireValueInput[] = []): void {
+    for (const answer of answers) {
+      const code = normalizeBedsideItemCode(answer.code)
+      const descriptor = LEGACY_BEDSIDE_QUESTIONNAIRE_FIELDS.find(field => field.code === code)
+      if (descriptor === undefined) continue
+      const values = [answer.booleanValue, answer.numberValue, answer.textValue].filter(value => value != null)
+      if (values.length > 1 || !clinicalRiskAssessmentFieldsInputSchema.shape[descriptor.key].safeParse(values[0] ?? null).success) {
+        throw new CdsDomainError('INVALID_INPUT', `${descriptor.display}的答案类型或取值无效`, 400)
+      }
+    }
+  }
+
   #persistBedsideAnswersSync(
     context: ActorContext,
     options: {
@@ -916,6 +931,7 @@ export class ClinicalScoreService {
       subjectKind: 'outpatient' | 'inpatient'
     },
   ) {
+    this.#assertLegacyAnswerTypes(options.answers)
     const latestRisk = this.latestRiskAssessment(context, options.subjectId)
     const latestAnswersRow = this.#latestBedsideAnswersRow(context, options.subjectKind, options.subjectId)
     const currentRevision = Math.max(latestRisk.revision, latestAnswersRow?.revision ?? 0)
