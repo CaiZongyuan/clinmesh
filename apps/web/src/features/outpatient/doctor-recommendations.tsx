@@ -711,11 +711,11 @@ export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevisio
                 ...previous, unselected: previous.unselected.filter(key => !eligible.has(key)),
                 removed: Object.fromEntries(Object.entries(previous.removed).filter(([key]) => !eligible.has(key)))
               }
-            })} size="sm" type="button" variant="ghost">{zh ? '全选可办理项目' : 'Select all eligible items'}</Button>
+            })} size="sm" type="button" variant="ghost">{kind === 'prescription' ? zh ? '全选' : 'Select all' : zh ? '全选可办理项目' : 'Select all eligible items'}</Button>
             <Button disabled={submitting} onClick={() => update(previous => ({
               ...previous,
               unselected: [...new Set([...previous.unselected, ...rows.map(row => row.key)])]
-            }))} size="sm" type="button" variant="ghost">{zh ? '清空选择' : 'Clear selection'}</Button>
+            }))} size="sm" type="button" variant="ghost">{kind === 'prescription' ? zh ? '取消全选' : 'Deselect all' : zh ? '清空选择' : 'Clear selection'}</Button>
           </div>}
           {rows.map(row => {
             const unavail = rowUnavailable(row)

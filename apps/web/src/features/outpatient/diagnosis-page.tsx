@@ -452,7 +452,7 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
         {pendingEditError === undefined ? null : <p className="text-sm text-destructive" role="alert">{pendingEditError}</p>}
         {entries.length === 0 && composerDraft.value === null ? null : <Button className="self-start" disabled={operationPending || recoveryPending} onClick={() => setClearDraftOpen(true)} size="sm" type="button" variant="ghost">{zh ? '清空手动草稿' : 'Discard manual draft'}</Button>}
         {entries.map((entry, index) => <div className="flex min-w-0 items-start justify-between gap-2 text-sm" key={entry.key}>
-          <div className="min-w-0"><Button aria-label={`${zh ? '编辑待确认诊断' : 'Edit pending diagnosis'} ${entryDisplay(entry).display}`} className="h-auto whitespace-normal text-left" disabled={pending} onClick={() => { setComposerEditIndex(index); setValidationFocus(undefined) }} type="button" variant="ghost">{entryDisplay(entry).display} · {entry.role === 'primary' ? messages.primaryDiagnosis : messages.secondaryDiagnosis}</Button><p className="break-words text-xs text-muted-foreground">{entry.note}</p>{pendingEditorKeys.has(entry.key) ? <Badge variant="outline">{zh ? '未保存' : 'Unsaved'}</Badge> : null}</div>
+          <div className="min-w-0"><Button aria-label={`${zh ? '编辑待确认诊断' : 'Edit pending diagnosis'} ${entryDisplay(entry).display}`} className="h-auto whitespace-normal text-left" disabled={pending} onClick={() => { setComposerEditIndex(index); setValidationFocus(undefined) }} type="button" variant="ghost">{entryDisplay(entry).display} · {entry.role === 'primary' ? messages.primaryDiagnosis : messages.secondaryDiagnosis}</Button><p className="break-words text-xs text-muted-foreground">{entry.note}</p>{pendingEditorKeys.has(entry.key) ? <Badge variant="warning">{zh ? '未保存' : 'Unsaved'}</Badge> : null}</div>
           <Button aria-label={`${zh ? '移除待确认诊断' : 'Remove pending diagnosis'} ${entryDisplay(entry).display}`} disabled={pending} onClick={() => { if (removeEntry(index)) setComposerEditIndex(undefined) }} type="button" variant="ghost">{zh ? '移除' : 'Remove'}</Button>
         </div>)}
       </section>}
@@ -477,7 +477,7 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
       <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
         {code ? <span className="font-mono">{code}</span> : null}
         {note ? <span className="break-words">{code ? `· ${note}` : note}</span> : null}
-        {unsaved ? <Badge variant="outline">{zh ? '未保存' : 'Unsaved'}</Badge> : null}
+        {unsaved ? <Badge variant="warning">{zh ? '未保存' : 'Unsaved'}</Badge> : null}
       </div>
     )
   }

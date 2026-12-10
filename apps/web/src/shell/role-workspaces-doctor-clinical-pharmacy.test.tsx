@@ -1091,14 +1091,14 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     await waitFor(() => expect(medicationConclusion?.draftVersion).toBe(1), { timeout: 3_000 })
     expect(await screen.findByText('草稿已自动保存')).toBeTruthy()
-    await user.click(screen.getByRole('button', { name: '删除处方草稿' }))
-    const deleteDialog = await screen.findByRole('alertdialog', { name: '确认删除处方草稿' })
+    await user.click(screen.getByRole('button', { name: '清空草稿' }))
+    const deleteDialog = await screen.findByRole('alertdialog', { name: '确认清空处方草稿' })
     expect(draftDeletionRequests).toBe(0)
     expect(within(deleteDialog).getByText('磷酸奥司他韦胶囊')).toBeTruthy()
-    await user.click(within(deleteDialog).getByRole('button', { name: '确认删除' }))
+    await user.click(within(deleteDialog).getByRole('button', { name: '确认清空' }))
     expect(await screen.findByText('处方草稿已删除')).toBeTruthy()
     await waitFor(() => expect(screen.queryByRole('alertdialog', {
-      name: '确认删除处方草稿',
+      name: '确认清空处方草稿',
     })).toBeNull())
     expect(draftDeletionRequests).toBe(1)
     // 弹窗合同：重开弹窗即重置为「本院药房」及初始检索，切换至「国家参考目录」后再次选择 12 粒包装。
@@ -2950,15 +2950,15 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     })
 
     await openRoleWorkspaceTab(user, '处方')
-    await user.click(screen.getByRole('button', { name: '删除处方草稿' }))
+    await user.click(screen.getByRole('button', { name: '清空草稿' }))
     const prescriptionDraftDialog = await screen.findByRole('alertdialog', {
-      name: '确认删除处方草稿',
+      name: '确认清空处方草稿',
     })
     expect(within(prescriptionDraftDialog).getByText('磷酸奥司他韦胶囊')).toBeTruthy()
-    await user.click(within(prescriptionDraftDialog).getByRole('button', { name: '确认删除' }))
+    await user.click(within(prescriptionDraftDialog).getByRole('button', { name: '确认清空' }))
     expect(await screen.findByText('处方草稿已删除')).toBeTruthy()
     await waitFor(() => expect(screen.queryByRole('alertdialog', {
-      name: '确认删除处方草稿',
+      name: '确认清空处方草稿',
     })).toBeNull())
     expect(prescriptionDraftDeletionRequest).toEqual({
       expectedVersions: { 'Encounter/encounter-completed-correction-1': '6' },

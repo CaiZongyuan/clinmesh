@@ -501,7 +501,7 @@ describe('prepared clinical confirmation', () => {
     expect(selectionCheckbox('未完成检验').getAttribute('aria-checked')).toBe('false')
   })
 
-  it('处方清空选择保留所有药品，再全选只勾选当前可办理行', async () => {
+  it('处方取消全选保留所有药品，再全选只勾选当前可办理行', async () => {
     stubRequests(() => prescriptionState({ items: [] }))
     const complete = { source: 'manual' as const, kind: 'prescription' as const, catalogItemId: 'complete-medication',
       doseText: '5 mg', frequencyCode: 'QD', routeCode: 'PO' as const, courseDays: 3, quantity: 3 }
@@ -510,9 +510,9 @@ describe('prepared clinical confirmation', () => {
       { label: '不可办理药品', value: { ...complete, catalogItemId: 'unavailable-medication' } },
     ], manualUnavailableReason: value => value.kind === 'prescription' && value.catalogItemId === 'unavailable-medication' ? '合成禁用药品' : undefined }))
     const user = userEvent.setup()
-    await user.click(await screen.findByRole('button', { name: '清空选择' }))
+    await user.click(await screen.findByRole('button', { name: '取消全选' }))
     for (const label of ['完整药品', '未完成药品', '不可办理药品']) expect(selectionCheckbox(label).getAttribute('aria-checked')).toBe('false')
-    await user.click(screen.getByRole('button', { name: '全选可办理项目' }))
+    await user.click(screen.getByRole('button', { name: '全选' }))
     expect(selectionCheckbox('完整药品').getAttribute('aria-checked')).toBe('true')
     expect(selectionCheckbox('未完成药品').getAttribute('aria-checked')).toBe('false')
     expect(selectionCheckbox('不可办理药品').getAttribute('aria-checked')).toBe('false')

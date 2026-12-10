@@ -200,6 +200,7 @@ export function PrescriptionPage({
     noMedicationConclusion === undefined ? 'prescription' : 'no-medication')
   const { dirty, items, mode } = privateDraft.value
   const composerDraft = usePrescriptionComposerDraft(draftScope, items)
+  const composerRevision = JSON.stringify([composerDraft.value, composerDraft.editors])
   const pendingEditorKeys = new Set(prescriptionChangedEditorKeys(items, composerDraft.editors))
   const pendingEditorChanges = pendingEditorKeys.size > 0
   const pendingEditorMessage = locale === 'zh-CN' ? '有未保存用药编辑，请保存修改后再确认。' : 'Save the pending medicine edits before confirming.'
@@ -223,7 +224,6 @@ export function PrescriptionPage({
   const [editorValidationFocus, setEditorValidationFocus] = useState<{ key: string; field: keyof MedicationComposerFields | 'catalogItemId'; revision: number }>()
   const editorValidationRevision = useRef(0)
   const [pageInsertTarget, setPageInsertTarget] = useState<MedicationPackageInsertTarget | null>(null)
-  const [deleteDraftOpen, setDeleteDraftOpen] = useState(false)
   const [clearPrivateDraftOpen, setClearPrivateDraftOpen] = useState(false)
   const [clearPrivateDraftFailed, setClearPrivateDraftFailed] = useState(false)
   const [noMedicationOpen, setNoMedicationOpen] = useState(false)
@@ -255,7 +255,7 @@ export function PrescriptionPage({
   }, [actions.saveDraft.savedRevision, actions.saveDraft.success, currentRevision])
   const deletedCaseId = actions.deleteDraft.data?.caseId
   const deletedDraftVersion = actions.deleteDraft.data?.draftVersion
-  const draftDeletionRef = useRef<{ revision: string; clearComposer: boolean } | undefined>(undefined)
+  const draftDeletionRef = useRef<({ revision: string } & ({ clearComposer: false } | { clearComposer: true; composerRevision: string })) | undefined>(undefined)
   const handledDeletionRef = useRef<{ caseId: string; draftVersion: number } | undefined>(undefined)
   useEffect(() => {
     if (deletedCaseId !== detail.caseId || deletedDraftVersion === undefined) return
@@ -263,6 +263,7 @@ export function PrescriptionPage({
     handledDeletionRef.current = { caseId: deletedCaseId, draftVersion: deletedDraftVersion }
     const deletion = draftDeletionRef.current
     if ((dirty && deletion?.revision !== currentRevision) || (state?.draftVersion ?? 0) > deletedDraftVersion) return
+    if (deletion?.clearComposer && deletion.composerRevision !== composerRevision) return
     draftDeletionRef.current = undefined
     if (!setItems([])) { setClearPrivateDraftFailed(true); return }
     setDirty(false)
@@ -272,7 +273,7 @@ export function PrescriptionPage({
     }
     setComposerEditIndex(undefined)
     setClearPrivateDraftOpen(false)
-  }, [currentRevision, deletedCaseId, deletedDraftVersion, detail.caseId, dirty, state?.draftVersion])
+  }, [composerRevision, currentRevision, deletedCaseId, deletedDraftVersion, detail.caseId, dirty, state?.draftVersion])
   const usedCatalogItemIds = new Set(items.map(item => item.catalogItemId))
   const canCombineWithCurrentItems = (
     candidate: PrescriptionMedicationCatalogItem,
@@ -525,12 +526,17 @@ export function PrescriptionPage({
     </div>
   )
 
-  // 结论方式开关位于左主列顶部（选择入口之上）；草稿工具跟随表单区；
-  // 右辅助列只保留一块推荐/待开具面板。
+  // 自动保存状态跟随表单，清空操作与集中保存位于待开处方区。
   const deletionReceiptVisible = actions.deleteDraft.data !== undefined
     && actions.deleteDraft.data.caseId === detail.caseId
     && state?.draft === undefined
     && state?.draftVersion === actions.deleteDraft.data.draftVersion
+  const clearDraftControl = !canEditDraft || (items.length === 0 && state?.draft === undefined
+    && composerDraft.value === null && !privateDraft.failed && !composerDraft.failed && !preferences.failed) ? null : (
+    <Button disabled={operationPending || recoveryPending} onClick={() => setClearPrivateDraftOpen(true)} size="sm" type="button" variant="ghost">
+      <Trash2Icon data-icon="inline-start" />{locale === 'zh-CN' ? '清空草稿' : 'Clear draft'}
+    </Button>
+  )
   const conclusionModeControl = readOnly || noMedicationConclusion !== undefined || hasActivePrescription ? null : (
     <Field className="min-w-0 flex-wrap items-center justify-between gap-2" orientation="horizontal">
       <FieldLabel className="shrink-0 text-xs text-muted-foreground" id="medication-conclusion-mode-label">{messages.medicationConclusionMode}</FieldLabel>
@@ -559,58 +565,6 @@ export function PrescriptionPage({
     && (dirty || state?.draft !== undefined || actions.saveDraft.error !== null || deletionReceiptVisible) ? (
     <div className="flex min-w-0 flex-col gap-2 border-t pt-3" data-draft-tools="">
       {draftSaveFeedback}
-      {state?.draft === undefined ? null : (
-        <AlertDialog pending={actions.deleteDraft.pending} onOpenChange={setDeleteDraftOpen} open={deleteDraftOpen}>
-          <AlertDialogTrigger
-            render={(
-              <Button
-                disabled={dirty || actions.deleteDraft.pending || actions.issue.pending || actions.saveDraft.pending}
-                type="button"
-                variant="ghost"
-              />
-            )}
-          >
-            <Trash2Icon data-icon="inline-start" />{messages.deletePrescriptionDraft}
-          </AlertDialogTrigger>
-          <AlertDialogContent className="max-h-[calc(100svh-2rem)] overflow-y-auto">
-            <AlertDialogHeader>
-              <AlertDialogTitle>{messages.deletePrescriptionDraftTitle}</AlertDialogTitle>
-              <AlertDialogDescription>{messages.deletePrescriptionDraftDescription}</AlertDialogDescription>
-            </AlertDialogHeader>
-            <ul className="flex flex-col gap-1.5 text-sm">
-              {state.draft.items.map((item) => {
-                const medication = catalogById.get(item.catalogItemId)
-                const { unit } = resolveMedicationDisplayMeta(item, medication)
-                return (
-                  <li className="flex flex-wrap justify-between gap-2" key={item.catalogItemId}>
-                    <span className="font-medium">
-                      {(locale === 'zh-CN' ? medication?.nameZh : medication?.nameEn)
-                        ?? item.referenceProduct?.genericName
-                        ?? item.catalogItemId}
-                    </span>
-                    <span className="text-muted-foreground">
-                      {messages.quantity} {item.quantity}{unit ? ` ${unit}` : ''}
-                    </span>
-                  </li>
-                )
-              })}
-            </ul>
-            <AlertDialogFooter>
-              <AlertDialogCancel>{messages.cancel}</AlertDialogCancel>
-              <AlertDialogCancel
-                disabled={dirty || actions.deleteDraft.pending || actions.saveDraft.pending}
-                onClick={() => {
-                  setDeleteDraftOpen(false)
-                  queueMicrotask(actions.deleteDraft.onSubmit)
-                }}
-                variant="destructive"
-              >
-                <Trash2Icon data-icon="inline-start" />{messages.confirmDelete}
-              </AlertDialogCancel>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
-      )}
       {deletionReceiptVisible ? (
         <Alert>
           <CheckIcon aria-hidden="true" />
@@ -793,7 +747,6 @@ export function PrescriptionPage({
             <p className="text-xs text-muted-foreground">{locale === 'zh-CN'
               ? `最多 8 条 · 当前 ${items.length} 条`
               : `Up to 8 · ${items.length} added`}</p>
-            {items.length === 0 && composerDraft.value === null && !privateDraft.failed && !composerDraft.failed ? null : <Button disabled={operationPending || recoveryPending} onClick={() => setClearPrivateDraftOpen(true)} size="sm" type="button" variant="ghost">{locale === 'zh-CN' ? '清空手动草稿' : 'Discard manual draft'}</Button>}
           </div>
           {privateDraft.failed || composerDraft.failed ? <ErrorAlert title={messages.operationFailed} message={locale === 'zh-CN' ? '处方草稿无法读取或保存，已停止新开具。请确认清空草稿后再试。' : 'The prescription draft cannot be read or saved. Confirm discarding it before issuing.'} /> : null}
           {items.length > 0 && invalidDraft ? (
@@ -825,7 +778,7 @@ export function PrescriptionPage({
               {pendingEditorNotice}
               <p className="text-sm font-medium">{locale === 'zh-CN' ? `待开具 ${items.length} 项` : `${items.length} pending`}</p>
               {items.length >= 8 ? <p className="text-xs text-muted-foreground">{locale === 'zh-CN' ? '已达 8 项上限，可编辑或移除已加药品。' : 'Eight-item limit reached. Edit or remove an added medicine.'}</p> : null}
-              {items.length === 0 && composerDraft.value === null ? null : <Button disabled={operationPending || recoveryPending} onClick={() => setClearPrivateDraftOpen(true)} size="sm" type="button" variant="ghost">{locale === 'zh-CN' ? '清空手动草稿' : 'Discard manual draft'}</Button>}
+              {clearDraftControl}
               {items.map(item => {
                 const catalogEntry = catalogById.get(item.catalogItemId)
                 const label = item.referenceProduct?.genericName ?? catalogEntry?.[locale === 'zh-CN' ? 'nameZh' : 'nameEn'] ?? item.catalogItemId
@@ -847,7 +800,7 @@ export function PrescriptionPage({
                     <p className="break-words px-2.5 text-xs text-muted-foreground">{checkSummary}</p>
                   </div>
                   <div className="flex shrink-0 items-center gap-1">
-                    {pendingEditorKeys.has(item.key) ? <Badge variant="outline">{locale === 'zh-CN' ? '未保存' : 'Unsaved'}</Badge> : null}
+                    {pendingEditorKeys.has(item.key) ? <Badge variant="warning">{locale === 'zh-CN' ? '未保存' : 'Unsaved'}</Badge> : null}
                     <MedicationInsertTriggerButton locale={locale} onOpen={() => openInsert(insertTargetFor(item))} />
                     <Button aria-label={`${locale === 'zh-CN' ? '移除待开药品' : 'Remove pending medicine'} ${label}`} disabled={pending} onClick={() => { removeMedication(item.catalogItemId); setComposerEditIndex(undefined) }} type="button" variant="ghost">{locale === 'zh-CN' ? '移除' : 'Remove'}</Button>
                   </div>
@@ -982,20 +935,30 @@ export function PrescriptionPage({
       tabIndex={-1}
     >
       <AlertDialog pending={actions.deleteDraft.pending} onOpenChange={setClearPrivateDraftOpen} open={clearPrivateDraftOpen}>
-        <AlertDialogContent>
+        <AlertDialogContent className="max-h-[calc(100svh-2rem)] overflow-y-auto">
           <AlertDialogHeader>
-            <AlertDialogTitle>{locale === 'zh-CN' ? '确认清空手动处方草稿' : 'Discard the manual prescription draft?'}</AlertDialogTitle>
-            <AlertDialogDescription>{locale === 'zh-CN' ? `将丢弃 ${items.length} 条手动待开药品及弹窗内尚未加入的用药输入。此操作不撤回正式处方。` : `Discard ${items.length} manual medicines and unfinished composer input. Issued prescriptions remain valid.`}</AlertDialogDescription>
+            <AlertDialogTitle>{locale === 'zh-CN' ? '确认清空处方草稿' : 'Clear the prescription draft?'}</AlertDialogTitle>
+            <AlertDialogDescription>{locale === 'zh-CN' ? '将清空处方草稿及尚未加入的用药输入，已开具处方不受影响。' : 'Clear the prescription draft and unfinished medicine input. Issued prescriptions remain valid.'}</AlertDialogDescription>
           </AlertDialogHeader>
+          <ul className="flex flex-col gap-1.5 text-sm">
+            {(items.length > 0 ? items : state?.draft?.items ?? []).map(item => {
+              const medication = catalogById.get(item.catalogItemId)
+              const { unit } = resolveMedicationDisplayMeta(item, medication)
+              return <li className="flex flex-wrap justify-between gap-2" key={item.catalogItemId}>
+                <span className="font-medium">{(locale === 'zh-CN' ? medication?.nameZh : medication?.nameEn) ?? item.referenceProduct?.genericName ?? item.catalogItemId}</span>
+                <span className="text-muted-foreground">{messages.quantity} {item.quantity}{unit ? ` ${unit}` : ''}</span>
+              </li>
+            })}
+          </ul>
           {!clearPrivateDraftFailed && actions.deleteDraft.error === null ? null : <ErrorAlert title={messages.operationFailed}
             message={actions.deleteDraft.error === null ? (locale === 'zh-CN' ? '清空失败，请重试。尚未清除的输入已保留。' : 'Could not discard the draft. Remaining input is retained; retry.') : getWorkspaceErrorMessage(actions.deleteDraft.error, messages)} />}
           <AlertDialogFooter>
             <AlertDialogCancel>{messages.cancel}</AlertDialogCancel>
-            <AlertDialogAction disabled={operationPending || recoveryPending} onClick={() => {
-              if (operationPending || recoveryPending) return
+            <AlertDialogAction disabled={!canEditDraft || operationPending || recoveryPending} onClick={() => {
+              if (!canEditDraft || operationPending || recoveryPending) return
               setClearPrivateDraftFailed(false)
               if (state?.draft !== undefined) {
-                draftDeletionRef.current = { revision: currentRevision, clearComposer: true }
+                draftDeletionRef.current = { revision: currentRevision, clearComposer: true, composerRevision }
                 actions.deleteDraft.onSubmit()
                 return
               } else {
@@ -1008,7 +971,7 @@ export function PrescriptionPage({
               }
               setComposerEditIndex(undefined)
               setClearPrivateDraftOpen(false)
-            }}>{locale === 'zh-CN' ? '确认清空' : 'Discard draft'}</AlertDialogAction>
+            }}>{locale === 'zh-CN' ? '确认清空' : 'Clear draft'}</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
@@ -1017,7 +980,6 @@ export function PrescriptionPage({
           {messages.medicationConclusion}
         </h3>
       </div>
-      {composerOpen ? null : pendingEditorNotice}
 
       <DoctorOrderWorkspace
         hasRecords={prescription !== undefined}
@@ -1030,6 +992,9 @@ export function PrescriptionPage({
         pending={
           <div className="min-w-0 @min-[800px]/order-workspace:sticky @min-[800px]/order-workspace:top-2">
             <DoctorRecommendationsPanel
+              headerExtra={composerOpen ? null : pendingEditorNotice}
+              hideManualBadge
+              manualControls={composerOpen ? null : clearDraftControl}
               confirmationBlockedReason={pendingEditorChanges ? pendingEditorMessage : undefined}
               allowedRoutesFor={catalogItemId => catalogById.get(catalogItemId)?.allowedRouteCodes}
               caseId={detail.caseId}
@@ -1056,7 +1021,7 @@ export function PrescriptionPage({
               onConfirmed={consumePreparedItems}
               itemActions={value => value.kind === 'prescription'
                 ? <>
-                  {items.some(item => item.catalogItemId === value.catalogItemId && pendingEditorKeys.has(item.key)) ? <Badge variant="outline">{locale === 'zh-CN' ? '未保存' : 'Unsaved'}</Badge> : null}
+                  {items.some(item => item.catalogItemId === value.catalogItemId && pendingEditorKeys.has(item.key)) ? <Badge variant="warning">{locale === 'zh-CN' ? '未保存' : 'Unsaved'}</Badge> : null}
                   <MedicationInsertTriggerButton locale={locale} onOpen={() => setPageInsertTarget(insertTargetFor(value))} />
                 </>
                 : null}

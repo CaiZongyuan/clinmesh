@@ -230,14 +230,16 @@ for (const width of [1280, 390]) test(`keeps manual diagnosis and prescription i
     await route.fulfill({ response })
   })
   try {
-    await page.getByRole('button', { name: '删除处方草稿', exact: true }).click()
-    await page.getByRole('alertdialog', { name: '确认删除处方草稿', exact: true }).getByRole('button', { name: '确认删除', exact: true }).click()
+    await page.getByRole('button', { name: '清空草稿', exact: true }).click()
+    await page.getByRole('alertdialog', { name: '确认清空处方草稿', exact: true }).getByRole('button', { name: '确认清空', exact: true }).click()
     await deletionReady
-    await expect(page.getByRole('alertdialog')).toHaveCount(0)
+    await expect(page.getByRole('alertdialog', { name: '确认清空处方草稿', exact: true })).toBeVisible()
+    await expect(page.getByRole('region', { name: '待开具处方', exact: true, includeHidden: true }).getByRole('group', { name: medication.nameZh, exact: true, includeHidden: true })).toHaveCount(1)
     // 删除挂起期间入口禁用，完成后恢复，可再次添加药品。
-    await expect(medicationEntry.getByRole('button', { name: '添加药品', exact: true })).toBeDisabled()
+    await expect(prescriptionSection.getByRole('region', { name: '填写处方', exact: true, includeHidden: true }).getByRole('button', { name: '添加药品', exact: true, includeHidden: true })).toBeDisabled()
     releaseDeletion()
     await expect.poll(async () => (await readCase()).medicationConclusion?.draft).toBeUndefined()
+    await expect(page.getByRole('alertdialog')).toHaveCount(0)
     await expect(pendingPrescription.getByRole('checkbox')).toHaveCount(0)
     await expect(medicationEntry.getByRole('button', { name: '添加药品', exact: true })).toBeEnabled()
     await expect(medicationEntry.getByText('存在未完成的药品信息，点击对应条目补全后才能开具。', { exact: true })).toHaveCount(0)

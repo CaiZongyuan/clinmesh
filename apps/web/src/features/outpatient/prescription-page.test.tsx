@@ -241,8 +241,9 @@ describe('PrescriptionPage', () => {
     await user.click(await screen.findByRole('option', { name: '1 g' }))
     await user.click(dialog.getByRole('button', { name: '取消' }))
     const panel = within(screen.getByRole('region', { name: '待开具处方' }))
-    const notice = within(screen.getByRole('region', { name: '未保存用药编辑' }))
+    const notice = within(panel.getByRole('region', { name: '未保存用药编辑' }))
     expect(notice.getByText('有 1 项修改待保存')).toBeTruthy()
+    expect(panel.queryByText('已填写')).toBeNull()
     expect(panel.getByRole('group', { name: medication.nameZh }).textContent).toContain('未保存')
     expect(panel.getByRole('group', { name: '合成第二药品' }).textContent).not.toContain('未保存')
     expect(panel.getByRole('button', { name: '开具处方（2）' })).toHaveProperty('disabled', true)
@@ -543,7 +544,7 @@ describe('PrescriptionPage', () => {
     if (action === 'remove-last') {
       await user.click(dialog.getByRole('button', { name: '移除待开药品 合成参考药品' }))
     } else {
-      await user.click(dialog.getByRole('button', { name: '清空手动草稿' }))
+      await user.click(dialog.getByRole('button', { name: '清空草稿' }))
       await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '确认清空' }))
     }
     mounted.rerender(<PrescriptionPage {...mounted.props} actions={{ ...mounted.props.actions,
@@ -738,11 +739,12 @@ describe('PrescriptionPage', () => {
       draft: { items: [{ catalogItemId: referenceProduct.id, courseDays: 5, doseText: '75 mg', frequencyCode: 'BID', routeCode: 'PO', quantity: 10, referenceProduct }] },
       draftVersion: 1,
     } } })
-    await user.click(screen.getByRole('button', { name: '删除处方草稿' }))
-    await user.click(within(screen.getByRole('alertdialog', { name: '确认删除处方草稿' })).getByRole('button', { name: '确认删除' }))
+    await user.click(screen.getByRole('button', { name: '清空草稿' }))
+    await user.click(within(screen.getByRole('alertdialog', { name: '确认清空处方草稿' })).getByRole('button', { name: '确认清空' }))
     expect(pageActions.deleteDraft.onSubmit).toHaveBeenCalledOnce()
 
-    // 删除请求已发出，但草稿条目仍可通过弹窗继续编辑。
+    // 删除请求发出但尚未进入 pending，取消确认后仍可能产生新编辑。
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '取消' }))
     await user.click(screen.getByRole('button', { name: /^编辑药品 合成参考药品/ }))
     const dialog = within(screen.getByRole('dialog'))
     await user.clear(dialog.getByRole('textbox', { name: '剂量' }))
@@ -770,6 +772,35 @@ describe('PrescriptionPage', () => {
     expect(pageActions.saveDraft.onSubmit).toHaveBeenLastCalledWith([{
       catalogItemId: referenceProduct.id, courseDays: 5, doseText: '150 mg', frequencyCode: 'BID', routeCode: 'PO', quantity: 10, referenceProduct,
     }])
+  })
+
+  it.each(['add', 'edit'] as const)('preserves unfinished composer input created after clearing was confirmed (%s)', async mode => {
+    const user = userEvent.setup()
+    const secondProduct = { ...referenceProduct, id: 'reference-medication-b', genericName: '合成第二药品' }
+    const mounted = renderPage({ detail: { ...detail, medicationConclusion: {
+      draft: { items: [{ catalogItemId: referenceProduct.id, courseDays: 5, doseText: '75 mg', frequencyCode: 'BID', routeCode: 'PO', quantity: 10, referenceProduct }] },
+      draftVersion: 1,
+    } }, referenceSearch: {
+      data: { items: [secondProduct], page: 1, pageSize: 20, total: 1, releaseId: 'synthetic' },
+      error: null, isError: false, isFetching: false, isPending: false, onSearch: vi.fn(),
+    } })
+    await user.click(screen.getByRole('button', { name: '清空草稿' }))
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '确认清空' }))
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '取消' }))
+    const trigger = mode === 'add' ? '添加药品' : /^编辑药品 合成参考药品/
+    let dialog = await openComposer(user, trigger)
+    if (mode === 'add') {
+      await user.click(dialog.getByRole('tab', { name: '国家参考目录' }))
+      await user.click(dialog.getByRole('button', { name: /^选择 合成第二药品/ }))
+    }
+    await user.clear(dialog.getByRole('textbox', { name: '剂量' }))
+    await user.type(dialog.getByRole('textbox', { name: '剂量' }), '150 mg（尚未合入）')
+    await user.click(dialog.getByRole('button', { name: mode === 'add' ? '完成选择' : '取消' }))
+    mounted.rerender(<PrescriptionPage {...mounted.props} actions={{ ...mounted.props.actions,
+      deleteDraft: { ...mounted.props.actions.deleteDraft, data: { caseId: detail.caseId, draftVersion: 2 } },
+    }} detail={{ ...detail, medicationConclusion: { draftVersion: 2 } }} />)
+    dialog = await openComposer(user, trigger)
+    expect(dialog.getByRole('textbox', { name: '剂量' })).toHaveProperty('value', '150 mg（尚未合入）')
   })
 
   it('does not replay a deletion receipt after a new draft is saved and its owner version refreshes', async () => {
@@ -972,11 +1003,11 @@ describe('PrescriptionPage', () => {
     const dialog = await openComposer(user)
     await user.click(dialog.getByRole('button', { name: '选择 合成对乙酰氨基酚' }))
     await user.click(dialog.getByRole('button', { name: '加入处方' }))
-    await user.click(dialog.getByRole('button', { name: '清空手动草稿' }))
+    await user.click(dialog.getByRole('button', { name: '清空草稿' }))
     let confirmation = within(screen.getByRole('alertdialog'))
     await user.click(confirmation.getByRole('button', { name: '取消' }))
     expect(dialog.getByRole('button', { name: '编辑待开药品 合成对乙酰氨基酚' })).toBeTruthy()
-    await user.click(dialog.getByRole('button', { name: '清空手动草稿' }))
+    await user.click(dialog.getByRole('button', { name: '清空草稿' }))
     confirmation = within(screen.getByRole('alertdialog'))
     await user.click(confirmation.getByRole('button', { name: '确认清空' }))
     expect(dialog.getByText('待开具 0 项')).toBeTruthy()
@@ -989,7 +1020,7 @@ describe('PrescriptionPage', () => {
     const dialog = await openComposer(user)
     await user.click(dialog.getByRole('button', { name: '选择 合成对乙酰氨基酚' }))
     await user.click(dialog.getByRole('button', { name: '加入处方' }))
-    await user.click(dialog.getByRole('button', { name: '清空手动草稿' }))
+    await user.click(dialog.getByRole('button', { name: '清空草稿' }))
     const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('Synthetic storage failure') })
     const confirmation = within(screen.getByRole('alertdialog'))
     await user.click(confirmation.getByRole('button', { name: '确认清空' }))
@@ -1006,7 +1037,7 @@ describe('PrescriptionPage', () => {
     const mounted = renderPage({ detail: { ...detail, medicationConclusion: { draftVersion: 1, draft: { items: [{
       catalogItemId: medication.id, courseDays: 3, doseText: '500 mg', frequencyCode: 'PRN', routeCode: 'PO', quantity: 6,
     }] } } } })
-    await user.click(screen.getByRole('button', { name: '清空手动草稿' }))
+    await user.click(screen.getByRole('button', { name: '清空草稿' }))
     await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '确认清空' }))
     expect(mounted.props.actions.deleteDraft.onSubmit).toHaveBeenCalledTimes(1)
     expect(screen.getByRole('alertdialog')).toBeTruthy()
@@ -1015,6 +1046,19 @@ describe('PrescriptionPage', () => {
     }} />)
     expect(within(screen.getByRole('alertdialog')).getByRole('alert')).toBeTruthy()
     expect(screen.getByRole('button', { name: '编辑药品 合成对乙酰氨基酚', hidden: true })).toBeTruthy()
+  })
+
+  it('blocks clearing if the page becomes read-only while its confirmation is open', async () => {
+    const user = userEvent.setup()
+    const mounted = renderPage({ detail: { ...detail, medicationConclusion: { draftVersion: 1, draft: { items: [{
+      catalogItemId: medication.id, courseDays: 3, doseText: '500 mg', frequencyCode: 'PRN', routeCode: 'PO', quantity: 6,
+    }] } } } })
+    await user.click(screen.getByRole('button', { name: '清空草稿' }))
+    mounted.rerender(<PrescriptionPage {...mounted.props} readOnly />)
+    const confirm = within(screen.getByRole('alertdialog')).getByRole('button', { name: '确认清空' })
+    expect(confirm).toHaveProperty('disabled', true)
+    await user.click(confirm)
+    expect(mounted.props.actions.deleteDraft.onSubmit).not.toHaveBeenCalled()
   })
 
   it('searches issued medication records and returns to the list without changing the prescription', async () => {
@@ -1195,7 +1239,7 @@ describe('PrescriptionPage', () => {
     expect(screen.getByLabelText('搜索处方药品')).toBeTruthy()
     expect(screen.queryByRole('textbox', { name: '搜索药品目录' })).toBeNull()
     expect(screen.queryByLabelText('剂量')).toBeNull()
-    for (const name of ['正式开具处方', '删除处方草稿', '撤回处方', '确认无需用药']) {
+    for (const name of ['正式开具处方', '清空草稿', '撤回处方', '确认无需用药']) {
       expect(screen.queryByRole('button', { name })).toBeNull()
     }
   })
@@ -1238,14 +1282,17 @@ describe('处方页签布局整理', () => {
     expect(within(screen.getByRole('region', { name: '待开具处方' })).getByRole('button', { name: /^开具处方/ })).toHaveProperty('disabled', true)
   })
 
-  it('有草稿时自动保存状态与删除入口跟随表单区，右辅助列不再放置草稿工具', () => {
+  it('有草稿时保留表单自动保存状态，并仅在待开处方区提供统一清空入口', () => {
     renderPage({ detail: { ...detail, medicationConclusion: {
       draftVersion: 1, draft: { items: [{ catalogItemId: medication.id, doseText: '500 mg', frequencyCode: 'PRN', routeCode: 'PO', courseDays: 3, quantity: 6 }] },
     } } })
     const form = screen.getByRole('region', { name: '填写处方' })
     const tools = form.querySelector('[data-draft-tools]')
     expect(tools).not.toBeNull()
-    expect(within(tools as HTMLElement).getByRole('button', { name: '删除处方草稿' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '删除处方草稿' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '清空手动草稿' })).toBeNull()
+    expect(within(screen.getByRole('region', { name: '待开具处方' })).getByRole('button', { name: '清空草稿' })).toBeTruthy()
+    expect(screen.getAllByRole('button', { name: '清空草稿' })).toHaveLength(1)
     expect(within(tools as HTMLElement).getByText('草稿已自动保存')).toBeTruthy()
     const aside = screen.getByRole('region', { name: '待开具处方' }).parentElement
     expect(aside?.querySelector('[data-draft-tools]')).toBeNull()

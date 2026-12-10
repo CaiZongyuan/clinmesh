@@ -58,7 +58,7 @@ export async function runOutpatientPrescriptionBatchJourney({ page, browserApp, 
   await expect(page.getByRole('region', { name: '诊断列表', exact: true })).toBeVisible()
   await openWorkspaceTab(page, '处方')
   const pending = page.getByRole('region', { name: '待开具处方', exact: true })
-  const unsaved = page.getByRole('region', { name: '未保存用药编辑', exact: true })
+  const unsaved = pending.getByRole('region', { name: '未保存用药编辑', exact: true })
   await step('01 · 门诊医生：同一弹窗连续加入两种药品，逐药核对用法用量')
   await page.getByRole('button', { name: '添加药品', exact: true }).click()
   const composer = page.getByRole('dialog', { name: '选择药品', exact: true })
@@ -138,10 +138,10 @@ export async function runOutpatientPrescriptionBatchJourney({ page, browserApp, 
     { catalogItemId: medications[1]!.id, doseText: medications[1]!.defaultDoseText, instructions: changedInstructions },
   ]
   await expect.poll(async () => (await readCase()).medicationConclusion?.draft?.items).toMatchObject(savedItems)
-  await pending.getByRole('button', { name: '清空选择', exact: true }).click()
+  await pending.getByRole('button', { name: '取消全选', exact: true }).click()
   await expect(pending.getByRole('button', { name: /^开具处方/ })).toBeDisabled()
   await expect(pending.getByRole('checkbox')).toHaveCount(2)
-  await pending.getByRole('button', { name: '全选可办理项目', exact: true }).click()
+  await pending.getByRole('button', { name: '全选', exact: true }).click()
   await step('04 · 一药适应症不符，整张处方拒绝；两行及全部输入保留')
   await pending.getByRole('button', { name: /^开具处方/ }).click()
   await expect(pending.getByText('已确认的诊断不在该药品允许的目录范围内。请调整诊断或更换药品。', { exact: true })).toBeVisible()
