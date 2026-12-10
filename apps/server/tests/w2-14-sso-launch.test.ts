@@ -2097,14 +2097,12 @@ describe('Preview W2-14: clinical room SSO launch context exchange', () => {
     })).toBe('/consultation/detail?tab=orders&practitionerRoleId=role-1&caseId=case-1')
   })
 
-  it('wires identity.getLaunchSignatureMode() into GET /api/assembly/v1/capabilities and /api/assembly/v1/profile for asymmetric, hmac-degraded, and disabled modes', async () => {
-    const dir = await makeTempDir('clinmesh-w2-14-capabilities-wire-')
+  describe('wires identity.getLaunchSignatureMode() into GET /api/assembly/v1/capabilities and /api/assembly/v1/profile', () => {
     const assembly = {
       capabilityScope: 'specialist-lite',
       enabledModules: ['identity', 'hospital-catalog', 'data-governance'],
       worldMode: 'sandbox',
     } as const
-    const ec = await generateKeyPair('ES256')
     const nowMs = Date.parse('2026-12-08T10:00:00.000Z')
 
     const signInAsAdmin = async (runtime: Pick<ClinMeshSliceRuntime, 'app'>) => {
@@ -2117,94 +2115,101 @@ describe('Preview W2-14: clinical room SSO launch context exchange', () => {
       return extractCookiePair(login.headers.get('set-cookie'))
     }
 
-    // Mode 1: asymmetric (ES256)
-    const asymRuntime = await createClinMeshRuntime({
-      assembly,
-      authBaseUrl: 'http://localhost',
-      authSecret: AUTH_SECRET,
-      cursorSecret: CURSOR_SECRET,
-      databasePath: join(dir, 'asym.sqlite'),
-      demoPassword: DEMO_PASSWORD,
-      launch: {
-        allowedIssuers: [TRUSTED_ISSUER],
-        audience: LAUNCH_AUDIENCE,
-        publicKeys: [{ alg: 'ES256', key: ec.publicKey, kid: 'ec-cap-1' }],
-      },
-      migrationMode: 'apply',
-      now: () => new Date(nowMs),
-      trustedOrigins: ['http://localhost'],
-    })
-    closeFns.push(() => asymRuntime.close())
-    const asymCookie = await signInAsAdmin(asymRuntime)
-    const asymCapRes = await asymRuntime.app.request('/api/assembly/v1/capabilities', {
-      headers: { cookie: asymCookie },
-    })
-    expect(asymCapRes.status).toBe(200)
-    expect(capabilityMatrixResponseSchema.parse(await asymCapRes.json()).launchSignature).toBe('asymmetric')
-    const asymProfileRes = await asymRuntime.app.request('/api/assembly/v1/profile', {
-      headers: { cookie: asymCookie },
-    })
-    expect(asymProfileRes.status).toBe(200)
-    expect(z.object({ launchSignature: z.string() }).loose().parse(await asymProfileRes.json()).launchSignature)
-      .toBe('asymmetric')
-
-    // Mode 2: explicit HMAC degraded
-    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    let hmacRuntime: ClinMeshSliceRuntime
-    try {
-      hmacRuntime = await createClinMeshRuntime({
+    it('reports asymmetric mode through capabilities and profile', async () => {
+      const dir = await makeTempDir('clinmesh-w2-14-capabilities-asymmetric-')
+      const ec = await generateKeyPair('ES256')
+      const asymRuntime = await createClinMeshRuntime({
         assembly,
         authBaseUrl: 'http://localhost',
         authSecret: AUTH_SECRET,
         cursorSecret: CURSOR_SECRET,
-        databasePath: join(dir, 'hmac.sqlite'),
+        databasePath: join(dir, 'asym.sqlite'),
         demoPassword: DEMO_PASSWORD,
         launch: {
-          allowHmacDegraded: true,
           allowedIssuers: [TRUSTED_ISSUER],
           audience: LAUNCH_AUDIENCE,
-          hmacSecret: 'explicit-hmac-degraded-secret-for-capabilities-test-32-chars',
+          publicKeys: [{ alg: 'ES256', key: ec.publicKey, kid: 'ec-cap-1' }],
         },
         migrationMode: 'apply',
         now: () => new Date(nowMs),
         trustedOrigins: ['http://localhost'],
       })
-    } finally {
-      warnSpy.mockRestore()
-    }
-    closeFns.push(() => hmacRuntime.close())
-    const hmacCookie = await signInAsAdmin(hmacRuntime)
-    const hmacCapRes = await hmacRuntime.app.request('/api/assembly/v1/capabilities', {
-      headers: { cookie: hmacCookie },
+      closeFns.push(() => asymRuntime.close())
+      const asymCookie = await signInAsAdmin(asymRuntime)
+      const asymCapRes = await asymRuntime.app.request('/api/assembly/v1/capabilities', {
+        headers: { cookie: asymCookie },
+      })
+      expect(asymCapRes.status).toBe(200)
+      expect(capabilityMatrixResponseSchema.parse(await asymCapRes.json()).launchSignature).toBe('asymmetric')
+      const asymProfileRes = await asymRuntime.app.request('/api/assembly/v1/profile', {
+        headers: { cookie: asymCookie },
+      })
+      expect(asymProfileRes.status).toBe(200)
+      expect(z.object({ launchSignature: z.string() }).loose().parse(await asymProfileRes.json()).launchSignature)
+        .toBe('asymmetric')
     })
-    expect(hmacCapRes.status).toBe(200)
-    expect(capabilityMatrixResponseSchema.parse(await hmacCapRes.json()).launchSignature).toBe('hmac-degraded')
-    const hmacProfileRes = await hmacRuntime.app.request('/api/assembly/v1/profile', {
-      headers: { cookie: hmacCookie },
-    })
-    expect(hmacProfileRes.status).toBe(200)
-    expect(z.object({ launchSignature: z.string() }).loose().parse(await hmacProfileRes.json()).launchSignature)
-      .toBe('hmac-degraded')
 
-    // Mode 3: disabled (no launch config)
-    const disabledRuntime = await createClinMeshRuntime({
-      assembly,
-      authBaseUrl: 'http://localhost',
-      authSecret: AUTH_SECRET,
-      cursorSecret: CURSOR_SECRET,
-      databasePath: join(dir, 'disabled.sqlite'),
-      demoPassword: DEMO_PASSWORD,
-      migrationMode: 'apply',
-      now: () => new Date(nowMs),
-      trustedOrigins: ['http://localhost'],
+    it('reports hmac-degraded mode through capabilities and profile', async () => {
+      const dir = await makeTempDir('clinmesh-w2-14-capabilities-hmac-')
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+      let hmacRuntime: ClinMeshSliceRuntime
+      try {
+        hmacRuntime = await createClinMeshRuntime({
+          assembly,
+          authBaseUrl: 'http://localhost',
+          authSecret: AUTH_SECRET,
+          cursorSecret: CURSOR_SECRET,
+          databasePath: join(dir, 'hmac.sqlite'),
+          demoPassword: DEMO_PASSWORD,
+          launch: {
+            allowHmacDegraded: true,
+            allowedIssuers: [TRUSTED_ISSUER],
+            audience: LAUNCH_AUDIENCE,
+            hmacSecret: 'explicit-hmac-degraded-secret-for-capabilities-test-32-chars',
+          },
+          migrationMode: 'apply',
+          now: () => new Date(nowMs),
+          trustedOrigins: ['http://localhost'],
+        })
+      } finally {
+        warnSpy.mockRestore()
+      }
+      closeFns.push(() => hmacRuntime.close())
+      const hmacCookie = await signInAsAdmin(hmacRuntime)
+      const hmacCapRes = await hmacRuntime.app.request('/api/assembly/v1/capabilities', {
+        headers: { cookie: hmacCookie },
+      })
+      expect(hmacCapRes.status).toBe(200)
+      expect(capabilityMatrixResponseSchema.parse(await hmacCapRes.json()).launchSignature).toBe('hmac-degraded')
+      const hmacProfileRes = await hmacRuntime.app.request('/api/assembly/v1/profile', {
+        headers: { cookie: hmacCookie },
+      })
+      expect(hmacProfileRes.status).toBe(200)
+      expect(z.object({ launchSignature: z.string() }).loose().parse(await hmacProfileRes.json()).launchSignature)
+        .toBe('hmac-degraded')
     })
-    closeFns.push(() => disabledRuntime.close())
-    const disabledCookie = await signInAsAdmin(disabledRuntime)
-    const disabledCapRes = await disabledRuntime.app.request('/api/assembly/v1/capabilities', {
-      headers: { cookie: disabledCookie },
+
+    it('reports disabled mode without launch configuration', async () => {
+      const dir = await makeTempDir('clinmesh-w2-14-capabilities-disabled-')
+      const disabledRuntime = await createClinMeshRuntime({
+        assembly,
+        authBaseUrl: 'http://localhost',
+        authSecret: AUTH_SECRET,
+        cursorSecret: CURSOR_SECRET,
+        databasePath: join(dir, 'disabled.sqlite'),
+        demoPassword: DEMO_PASSWORD,
+        migrationMode: 'apply',
+        now: () => new Date(nowMs),
+        trustedOrigins: ['http://localhost'],
+      })
+      closeFns.push(() => disabledRuntime.close())
+      const disabledCookie = await signInAsAdmin(disabledRuntime)
+      const disabledCapRes = await disabledRuntime.app.request('/api/assembly/v1/capabilities', {
+        headers: { cookie: disabledCookie },
+      })
+      expect(disabledCapRes.status).toBe(200)
+      expect(capabilityMatrixResponseSchema.parse(await disabledCapRes.json()).launchSignature).toBe('disabled')
     })
-    expect(disabledCapRes.status).toBe(200)
-    expect(capabilityMatrixResponseSchema.parse(await disabledCapRes.json()).launchSignature).toBe('disabled')
   })
 
   it('rejects conflicting launch patientId and external patient-encounter-feed snapshot patient without opening a wrong chart or issuing a session', async () => {

@@ -36,7 +36,7 @@ import {
   syntheticPatientProfileListSchema,
 } from '@clinmesh/contracts/scenario'
 import { afterEach, describe, expect, it } from 'vitest'
-import { verifyPackageBoundaries } from '../../../scripts/verify/verify-package-boundaries.ts'
+import { verifyRepositoryPackageBoundaries } from './fixtures/package-boundaries.ts'
 import {
   InTransactionHookRegistry,
   ModuleGraphError,
@@ -352,7 +352,7 @@ describe('M4a Case Simulation module (modules/case-simulation)', () => {
   it('enforces pure domain/, strict 21-table SQL ownership in infra/ only, zero sim/synthetic routes in app.ts, and zero inline outbox/Synthea legacy in runtime.ts', () => {
     // 1. Repository boundary verification gate passes cleanly
     const repoRoot = resolve(SERVER_SRC_DIR, '../../..')
-    const boundaryResult = verifyPackageBoundaries(repoRoot)
+    const boundaryResult = verifyRepositoryPackageBoundaries(repoRoot)
     expect(boundaryResult.errors).toEqual([])
     expect(boundaryResult.checkedFiles).toBeGreaterThan(500)
 

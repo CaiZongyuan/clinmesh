@@ -228,7 +228,9 @@ describe('doctor imaging page', () => {
     const composer = within(screen.getByRole('dialog'))
     for (const item of directory) {
       await user.click(composer.getByRole('button', { name: new RegExp(`^${item.service.name}`) }))
-      await user.type(composer.getByLabelText('检查指征'), '该项目独立指征')
+      const indication = composer.getByLabelText('检查指征')
+      await user.click(indication)
+      await user.paste('该项目独立指征')
       await user.click(composer.getByRole('button', { name: '加入放射检查' }))
     }
     expect(composer.getByRole('alert').textContent).toContain('最多保留 8 项')
