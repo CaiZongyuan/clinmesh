@@ -72,6 +72,7 @@ import {
   CLINICAL_EVIDENCE_OUTPATIENT_CONTEXT_PORT,
   CLINICAL_EVIDENCE_PORT,
   CLINICAL_EVIDENCE_REPORT_INGESTED_HOOK,
+  DISEASE_PACK_DECLARATION_READ_PORT,
   DISEASE_PACK_EXAM_SCORER_PORT,
   INPATIENT_SUBJECT_RESOLVER_PORT,
   OUTPATIENT_SUBJECT_RESOLVER_PORT,
@@ -80,6 +81,7 @@ import {
   type ClinicalEvidenceDiagnosticsReadPort,
   type ClinicalEvidenceOutpatientContext,
   type ClinicalEvidencePort,
+  type DiseasePackDeclarationReadPort,
   type DiseasePackGoldenBaselineProvider,
   type ExternalEvidenceSourcePort,
   type InpatientSubjectResolverPort,
@@ -201,6 +203,23 @@ function registerDiagnosticReportFeedInboundHandler(
   )
 }
 
+function assertDeclarationReadPort(
+  port: DiseasePackDeclarationReadPort,
+): DiseasePackDeclarationReadPort {
+  if (
+    typeof port !== 'object'
+    || port === null
+    || typeof port.getDeclaration !== 'function'
+    || typeof port.listEnabledDeclarations !== 'function'
+    || typeof port.findTriggerCandidates !== 'function'
+  ) {
+    throw new Error(
+      'clinical-evidence module requires a valid packDeclarations (DiseasePackDeclarationReadPort) implementation',
+    )
+  }
+  return port
+}
+
 const CLINICAL_EVIDENCE_MODULE_METADATA = {
   id: 'clinical-evidence',
   layer: 2,
@@ -209,7 +228,7 @@ const CLINICAL_EVIDENCE_MODULE_METADATA = {
   requires: ['identity', 'hospital-catalog'],
   optionalConsumes: ['cds', 'diagnostics', 'outpatient', 'inpatient'],
   ownedTables: getTablesByOwner('clinical-evidence'),
-  providesPorts: [CLINICAL_EVIDENCE_PORT],
+  providesPorts: [CLINICAL_EVIDENCE_PORT, DISEASE_PACK_DECLARATION_READ_PORT],
   consumesPorts: [IDENTITY_PORT, HOSPITAL_CATALOG_PORT],
   publishesHooks: [CLINICAL_EVIDENCE_REPORT_INGESTED_HOOK],
 } as const satisfies Omit<ModuleDefinition, 'register'>
@@ -554,6 +573,11 @@ export function createClinicalEvidenceModule(
       context.ports.register(CLINICAL_EVIDENCE_PORT, clinicalEvidence, {
         providerModuleId: 'clinical-evidence',
       })
+      context.ports.register(
+        DISEASE_PACK_DECLARATION_READ_PORT,
+        assertDeclarationReadPort(clinicalEvidence.packDeclarations),
+        { providerModuleId: 'clinical-evidence' },
+      )
 
       context.mountRoutes('/', createClinicalEvidenceRouter({
         identity,
@@ -655,6 +679,13 @@ export const clinicalEvidenceModule: ModuleDefinition = {
     const identity = context.ports.resolve(IDENTITY_PORT)
     context.ports.resolve(HOSPITAL_CATALOG_PORT)
     const clinicalEvidence = context.ports.resolve(CLINICAL_EVIDENCE_PORT)
+    if (!context.ports.has(DISEASE_PACK_DECLARATION_READ_PORT)) {
+      context.ports.register(
+        DISEASE_PACK_DECLARATION_READ_PORT,
+        assertDeclarationReadPort(clinicalEvidence.packDeclarations),
+        { providerModuleId: 'clinical-evidence' },
+      )
+    }
 
     context.mountRoutes('/', createClinicalEvidenceRouter({
       identity,

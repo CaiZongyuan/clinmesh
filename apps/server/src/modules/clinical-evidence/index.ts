@@ -5,6 +5,7 @@ export {
   CLINICAL_EVIDENCE_OUTPATIENT_CONTEXT_PORT,
   CLINICAL_EVIDENCE_PORT,
   CLINICAL_EVIDENCE_REPORT_INGESTED_HOOK,
+  DISEASE_PACK_DECLARATION_READ_PORT,
   DISEASE_PACK_EXAM_SCORER_PORT,
   EXTERNAL_EVIDENCE_SOURCE_PORT,
   INPATIENT_SUBJECT_RESOLVER_PORT,
@@ -37,8 +38,12 @@ export {
   type ClinicalEvidencePort,
   type ClinicalEvidenceReportIngestedHookPayload,
   type ClinicalEvidenceRouterPort,
+  type DiseasePackDeclarationContext,
+  type DiseasePackDeclarationReadPort,
+  type DiseasePackDeclarationScope,
   type DiseasePackExamScorerPort,
   type DiseasePackGoldenBaselineProvider,
+  type DiseasePackTriggerCandidate,
   type DsapInpatientHost,
   type DsapInpatientOrderFact,
   type DsapOutpatientContext,
@@ -76,6 +81,11 @@ export {
   type ClinicalFactLedgerReadPort,
   type ClinicalFactLedgerServiceOptions,
 } from './application/clinical-fact-ledger-service.ts'
+export {
+  DiseasePackDeclarationReadService,
+  createDiseasePackDeclarationReadPort,
+  type DiseasePackDeclarationReadServiceOptions,
+} from './application/disease-pack-declaration-read-service.ts'
 export {
   DiseasePackExamService,
   type DiseasePackExamReadPort,

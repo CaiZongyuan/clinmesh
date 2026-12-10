@@ -550,6 +550,11 @@ describe('M3.4 L2 Pharmacy & Orders (modules/pharmacy) vertical module', () => {
       clinicalEvidence: {
         externalEvidenceSource: createUnconnectedExternalEvidenceSourceProvider(),
         diseasePacks: { registry: { listEffective: () => [] } },
+        packDeclarations: {
+          findTriggerCandidates: () => [],
+          getDeclaration: () => undefined,
+          listEnabledDeclarations: () => [],
+        },
         attachOutpatientSubjectResolver: () => undefined,
         attachInpatientSubjectResolver: () => undefined,
         attachExternalVisibleHistoryReader: () => undefined,

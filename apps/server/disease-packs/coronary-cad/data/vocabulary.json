@@ -84,6 +84,26 @@
         "packId": "coronary-cad",
         "parentCode": null,
         "synonyms": ["18842-5", "出院小结", "discharge-summary"]
+      },
+      {
+        "code": "R07",
+        "displayEn": "Chest Pain",
+        "displayZh": "胸痛",
+        "domain": "symptom-or-questionnaire",
+        "layer": "disease-pack",
+        "packId": "coronary-cad",
+        "parentCode": null,
+        "synonyms": ["胸痛", "胸闷", "胸骨后压榨痛", "胸骨后疼痛", "心前区疼痛", "心前区不适", "chest pain"]
+      },
+      {
+        "code": "cad-target-disease",
+        "displayEn": "Coronary Artery Disease",
+        "displayZh": "冠状动脉粥样硬化性心脏病",
+        "domain": "diagnosis",
+        "layer": "disease-pack",
+        "packId": "coronary-cad",
+        "parentCode": "coronary-artery-disease",
+        "synonyms": ["冠心病", "冠状动脉粥样硬化性心脏病", "冠脉硬化性心脏病", "急性冠脉综合征", "心肌梗死", "心梗"]
       }
     ],
     "version": "1.0.0"

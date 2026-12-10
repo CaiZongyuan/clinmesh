@@ -1,5 +1,25 @@
 {
+  "applicability": {
+    "autoActivateOn": {
+      "completedProcedureCodePrefixes": [],
+      "confirmedDiagnosisCodePrefixes": [
+        "E78.01"
+      ],
+      "hospitalEnrollmentTags": [
+        "lipid-genetics-registry"
+      ]
+    },
+    "departmentCodes": [
+      "CARD",
+      "ENDO",
+      "GM"
+    ],
+    "specialtyClinicCodes": [
+      "CLINIC-LIPID"
+    ]
+  },
   "dependencies": [],
+  "exclusiveSlots": [],
   "formatVersion": 2,
   "id": "familial-hypercholesterolemia",
   "operators": [],
@@ -7,6 +27,7 @@
   "platformVersionRange": ">=0.1.0",
   "publisher": "clinmesh-official",
   "referenceDataDependencies": [],
+  "relations": [],
   "signingKeyId": null,
   "specialty": "cardiology",
   "status": "active",

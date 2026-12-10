@@ -1,0 +1,110 @@
+{
+  "summaryBlocks": [
+    {
+      "descriptionZh": "汇总冠心病评估与二级预防关键检验、生命体征及平台确定性评分态势，缺失项显式标注。",
+      "displayOrder": 1,
+      "id": "cad-key-metrics-and-scores",
+      "kind": "key-metrics-and-scores",
+      "metrics": [
+        {
+          "conceptCode": "13457-7",
+          "labelZh": "低密度脂蛋白胆固醇（LDL-C）",
+          "maxAgeDays": 90,
+          "missingLabelZh": "缺失（近 90 天无有效 LDL-C 记录）",
+          "unit": "mmol/L"
+        },
+        {
+          "conceptCode": "2160-0",
+          "labelZh": "血清肌酐",
+          "maxAgeDays": 90,
+          "missingLabelZh": "缺失（近 90 天无有效血清肌酐记录）",
+          "unit": "umol/L"
+        },
+        {
+          "conceptCode": "89579-7",
+          "labelZh": "高敏心肌肌钙蛋白 I（hs-cTnI）",
+          "maxAgeDays": 14,
+          "missingLabelZh": "缺失（近期无高敏心肌肌钙蛋白记录）"
+        },
+        {
+          "conceptCode": "8480-6",
+          "labelZh": "收缩压",
+          "maxAgeDays": 30,
+          "missingLabelZh": "缺失（近期无收缩压记录）",
+          "unit": "mmHg"
+        },
+        {
+          "conceptCode": "8462-4",
+          "labelZh": "舒张压",
+          "maxAgeDays": 30,
+          "missingLabelZh": "缺失（近期无舒张压记录）",
+          "unit": "mmHg"
+        },
+        {
+          "conceptCode": "10230-1",
+          "labelZh": "左室射血分数（LVEF）",
+          "maxAgeDays": 180,
+          "missingLabelZh": "缺失（近期无心脏超声 LVEF 记录）",
+          "unit": "%"
+        }
+      ],
+      "missingDisplayPolicy": {
+        "defaultMissingTextZh": "缺失（未查或无有效记录）",
+        "showMissingInputs": true
+      },
+      "operatorRefs": [
+        {
+          "labelZh": "ASCVD 风险分层与 LDL-C 目标值",
+          "missingLabelZh": "缺失（缺少血脂或危险分层必需输入）",
+          "operatorId": "ascvd-ldl-target",
+          "version": 1
+        },
+        {
+          "labelZh": "CKD-EPI 2021 估算肾小球滤过率（eGFR）",
+          "missingLabelZh": "缺失（缺少肌酐、年龄或性别输入）",
+          "operatorId": "ckd-epi-2021",
+          "version": 1
+        },
+        {
+          "labelZh": "GRACE 急性冠脉综合征评分",
+          "missingLabelZh": "缺失（缺少生命体征、心电或肌钙蛋白等输入）",
+          "operatorId": "grace-acs",
+          "version": 1
+        },
+        {
+          "labelZh": "PRECISE-DAPT 出血风险评分",
+          "missingLabelZh": "缺失（缺少血常规、肌酐或出血史等输入）",
+          "operatorId": "precise-dapt",
+          "version": 1
+        }
+      ],
+      "titleZh": "冠心病关键指标与评分态势"
+    },
+    {
+      "conceptCode": "13457-7",
+      "descriptionZh": "展示近 365 天 LDL-C 多时点变化轨迹。",
+      "displayOrder": 2,
+      "id": "cad-ldl-longitudinal-trend",
+      "kind": "multi-timepoint-trend",
+      "labelZh": "LDL-C 多时点趋势",
+      "minPoints": 2,
+      "missingLabelZh": "不足两次有效 LDL-C 记录，暂无法形成趋势",
+      "titleZh": "低密度脂蛋白胆固醇纵向趋势",
+      "unit": "mmol/L",
+      "windowDays": 365
+    },
+    {
+      "conceptCode": "2160-0",
+      "descriptionZh": "展示近 180 天血清肌酐多时点变化轨迹。",
+      "displayOrder": 3,
+      "id": "cad-creatinine-longitudinal-trend",
+      "kind": "multi-timepoint-trend",
+      "labelZh": "血清肌酐多时点趋势",
+      "minPoints": 2,
+      "missingLabelZh": "不足两次有效血清肌酐记录，暂无法形成趋势",
+      "titleZh": "肾功能纵向变化趋势",
+      "unit": "umol/L",
+      "windowDays": 180
+    }
+  ]
+}

@@ -9,16 +9,32 @@
       "sha256": "e450132924b583e30fc9837eeff19dc2cc42869c414a0e4f223af727da5eb5b2"
     },
     {
+      "path": "data/follow-up-protocols.json",
+      "sha256": "8af3c418cdd2fc08b8e3a4357c909c01a82edb8577dd21442a76625b46614269"
+    },
+    {
       "path": "data/knowledge.json",
       "sha256": "8afae3ed7a873e81795b9585044806fec7149c4a288b7ff3c75eac5369763cba"
+    },
+    {
+      "path": "data/pre-visit-questions.json",
+      "sha256": "f085fe111dbb5fbff19f239ee6f7e9d4d80a6ae9fc5cc386b07cbca590e24f1b"
     },
     {
       "path": "data/readiness.json",
       "sha256": "98d6c5bf84133b8e0e6e9f96ac4b00040cd17e86ff3bfb2c215e870ff9fed879"
     },
     {
+      "path": "data/safety-declarations.json",
+      "sha256": "b6b0bccd22992b3100f447200bdc6ccd529954ec4ac1bacd7fd745d045792b23"
+    },
+    {
       "path": "data/stages.json",
       "sha256": "d0d24aa062df2436dd226c73300271420cdafa8c781fcc5972f82b4e2967fa40"
+    },
+    {
+      "path": "data/summary-blocks.json",
+      "sha256": "5751d4601925e75335e8b48b1262fc06b66cf182ec1e537b591a70469660476a"
     },
     {
       "path": "data/triggers.json",
@@ -26,7 +42,7 @@
     },
     {
       "path": "data/vocabulary.json",
-      "sha256": "468eea800684d791e4ba1456e0dd360556ab2ad3b18c75e7732b8a1829fc54e5"
+      "sha256": "17d6c01c91034dcfc4e211097ebcaf49c68688523f441c1cfb34bc68ada30f22"
     }
   ]
 }

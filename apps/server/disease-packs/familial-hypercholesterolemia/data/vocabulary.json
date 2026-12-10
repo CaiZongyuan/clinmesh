@@ -114,6 +114,16 @@
         "packId": "familial-hypercholesterolemia",
         "parentCode": null,
         "synonyms": ["LDL-R基因检测", "LDLR", "APOB", "PCSK9"]
+      },
+      {
+        "code": "fh-target-disease",
+        "displayEn": "Familial Hypercholesterolemia",
+        "displayZh": "家族性高胆固醇血症",
+        "domain": "diagnosis",
+        "layer": "disease-pack",
+        "packId": "familial-hypercholesterolemia",
+        "parentCode": "familial-hypercholesterolemia",
+        "synonyms": ["家族性高胆固醇血症", "遗传性高胆固醇血症", "FH"]
       }
     ],
     "version": "1.0.0"

@@ -690,12 +690,12 @@ describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate
       { packId: 'coronary-cad' },
     )
     expect(dirtyRes.report.packAdditionAudit.measurementBasis).toBe('static-source-scan')
-    expect(dirtyRes.report.packAdditionAudit.packDataFileCount).toBe(9)
+    expect(dirtyRes.report.packAdditionAudit.packDataFileCount).toBe(13)
     expect(dirtyRes.report.packAdditionAudit.platformChangesZero).toBe(false)
     expect(dirtyRes.report.packAdditionAudit.platformCodeChangedFiles).toEqual(['apps/server/src/bad.ts'])
     expect(dirtyRes.report.packAdditionAudit.contractChangedFiles).toEqual([])
     expect(dirtyRes.report.packAdditionAudit.reuseRatio).toBeLessThan(1)
-    expect(dirtyRes.report.packAdditionAudit.reuseRatio).toBeCloseTo(9 / 10, 4)
+    expect(dirtyRes.report.packAdditionAudit.reuseRatio).toBeCloseTo(13 / 14, 4)
 
     // Scoped addedEntriesCount: targeting a single pack counts ONLY that pack's entries, not all active packs
     const singlePackAuditRes = await fixture.runtime.workflow.diseasePackExam.runExamSuite(

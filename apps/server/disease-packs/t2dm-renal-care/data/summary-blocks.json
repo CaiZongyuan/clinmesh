@@ -1,0 +1,79 @@
+{
+  "summaryBlocks": [
+    {
+      "descriptionZh": "汇总 2 型糖尿病肾功能分层用药所需关键检验、血压及 eGFR 计算态势，缺项显式呈现。",
+      "displayOrder": 1,
+      "id": "t2dm-renal-glycemic-metrics",
+      "kind": "key-metrics-and-scores",
+      "metrics": [
+        {
+          "conceptCode": "4548-4",
+          "labelZh": "糖化血红蛋白（HbA1c）",
+          "maxAgeDays": 120,
+          "missingLabelZh": "缺失（近 120 天无有效 HbA1c 记录）",
+          "unit": "%"
+        },
+        {
+          "conceptCode": "2160-0",
+          "labelZh": "血清肌酐",
+          "maxAgeDays": 90,
+          "missingLabelZh": "缺失（近 90 天无有效血清肌酐记录）",
+          "unit": "umol/L"
+        },
+        {
+          "conceptCode": "8480-6",
+          "labelZh": "收缩压",
+          "maxAgeDays": 30,
+          "missingLabelZh": "缺失（近期无收缩压记录）",
+          "unit": "mmHg"
+        },
+        {
+          "conceptCode": "8462-4",
+          "labelZh": "舒张压",
+          "maxAgeDays": 30,
+          "missingLabelZh": "缺失（近期无舒张压记录）",
+          "unit": "mmHg"
+        }
+      ],
+      "missingDisplayPolicy": {
+        "defaultMissingTextZh": "缺失（未查或无有效记录）",
+        "showMissingInputs": true
+      },
+      "operatorRefs": [
+        {
+          "labelZh": "CKD-EPI 2021 估算肾小球滤过率（eGFR）",
+          "missingLabelZh": "缺失（缺少肌酐、年龄或性别输入）",
+          "operatorId": "ckd-epi-2021",
+          "version": 1
+        }
+      ],
+      "titleZh": "糖肾关键指标与肾功分期态势"
+    },
+    {
+      "conceptCode": "4548-4",
+      "descriptionZh": "展示近 365 天糖化血红蛋白多时点变化轨迹。",
+      "displayOrder": 2,
+      "id": "t2dm-hba1c-trend",
+      "kind": "multi-timepoint-trend",
+      "labelZh": "HbA1c 多时点趋势",
+      "minPoints": 2,
+      "missingLabelZh": "不足两次有效 HbA1c 记录，暂无法形成趋势",
+      "titleZh": "糖化血红蛋白纵向趋势",
+      "unit": "%",
+      "windowDays": 365
+    },
+    {
+      "conceptCode": "2160-0",
+      "descriptionZh": "展示近 180 天血清肌酐多时点变化轨迹。",
+      "displayOrder": 3,
+      "id": "t2dm-creatinine-trend",
+      "kind": "multi-timepoint-trend",
+      "labelZh": "血清肌酐多时点趋势",
+      "minPoints": 2,
+      "missingLabelZh": "不足两次有效血清肌酐记录，暂无法形成趋势",
+      "titleZh": "肾功能纵向变化趋势",
+      "unit": "umol/L",
+      "windowDays": 180
+    }
+  ]
+}

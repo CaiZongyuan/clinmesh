@@ -1,5 +1,29 @@
 {
+  "applicability": {
+    "autoActivateOn": {
+      "completedProcedureCodePrefixes": [],
+      "confirmedDiagnosisCodePrefixes": [
+        "E11"
+      ],
+      "hospitalEnrollmentTags": [
+        "t2dm-renal-management"
+      ]
+    },
+    "departmentCodes": [
+      "ENDO",
+      "NEPH",
+      "GM"
+    ],
+    "specialtyClinicCodes": [
+      "CLINIC-ENDO-DM",
+      "CLINIC-DKD"
+    ]
+  },
   "dependencies": [],
+  "exclusiveSlots": [
+    "stages-and-pathway",
+    "primary-follow-up-protocol"
+  ],
   "formatVersion": 2,
   "id": "t2dm-renal-care",
   "operators": [],
@@ -12,6 +36,7 @@
       "versionRange": ">=2026"
     }
   ],
+  "relations": [],
   "signingKeyId": null,
   "specialty": "endocrinology",
   "status": "active",

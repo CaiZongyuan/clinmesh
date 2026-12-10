@@ -1,0 +1,88 @@
+{
+  "safetyDeclarations": [
+    {
+      "anchor": {
+        "locator": "PDF 物理第 4 页",
+        "page": 4,
+        "quoteFragment": "对比剂剂量与 eGFR 的比值不能大于 3.7",
+        "sha256": "332e74aa189a08a56053e38cc8deea8b07aeeb1903770a2b41248692cce77c0e",
+        "sourceId": "coronary-20-2021",
+        "title": "经动脉心血管介入诊治中含碘对比剂相关不良反应防治的中国专家共识（2021）",
+        "version": "2021"
+      },
+      "applicabilityCondition": {
+        "category": "diagnosis",
+        "itemCodePattern": "^(?:I20|I21|I22|I23|I24|I25)",
+        "kind": "fact",
+        "presence": "present",
+        "requireEligible": true
+      },
+      "citationClaimId": "coronary-claim-contrast-egfr-limit",
+      "conceptCode": "contrast-to-egfr-ratio",
+      "id": "cad-target-contrast-egfr-ratio",
+      "kind": "numeric-target",
+      "labelZh": "含碘对比剂剂量与 eGFR 比值上限",
+      "operator": "lte",
+      "rationaleZh": "含碘对比剂冠脉介入前须完成血肌酐与 eGFR 危险分层，并控制对比剂剂量与 eGFR 比值不大于 3.7。",
+      "targetValue": 3.7,
+      "tightenDirection": "lower-is-stricter",
+      "unit": "ratio"
+    },
+    {
+      "anchor": {
+        "locator": "PDF 物理第 2 页",
+        "page": 2,
+        "quoteFragment": "10 min 内行标准 12 导联",
+        "sha256": "ed1502f49449419eb1d540e289e15715ea5f58b40a0dc71af281a08e69ed5139",
+        "sourceId": "coronary-31-2019",
+        "title": "急性冠脉综合征急诊快速诊治指南（2019）",
+        "version": "2019"
+      },
+      "applicabilityCondition": {
+        "category": "diagnosis",
+        "itemCodePattern": "^(?:R07|R10\\.1|I20|I21)",
+        "kind": "fact",
+        "presence": "present",
+        "requireEligible": true
+      },
+      "citationClaimId": "coronary-claim-acs-ecg-10min",
+      "conceptCode": "first-medical-contact-to-ecg-minutes",
+      "id": "cad-target-first-ecg-minutes",
+      "kind": "numeric-target",
+      "labelZh": "疑似急性冠脉综合征首诊 12 导联心电图完成时限",
+      "operator": "lte",
+      "rationaleZh": "拟诊急性胸痛或疑似急性冠脉综合征患者须于 10 分钟内完成标准 12 导联心电图。",
+      "targetValue": 10,
+      "tightenDirection": "lower-is-stricter",
+      "unit": "min"
+    },
+    {
+      "anchor": {
+        "locator": "PDF 物理第 3 页",
+        "page": 3,
+        "quoteFragment": "PRECISE-DAPT 评分≥25 分",
+        "sha256": "02c7080308bc64e9c499f8ba01f70a572127aee069f256e19937c9749a55f9e9",
+        "sourceId": "coronary-24-2021",
+        "title": "冠心病双联抗血小板治疗中国专家共识（2021）",
+        "version": "2021"
+      },
+      "applicabilityCondition": {
+        "category": "diagnosis",
+        "itemCodePattern": "^(?:I20|I21|I22|I23|I24|I25)",
+        "kind": "fact",
+        "presence": "present",
+        "requireEligible": true
+      },
+      "citationClaimId": "coronary-claim-dapt-precise-threshold",
+      "conceptCode": "precise-dapt-score",
+      "id": "cad-target-precise-dapt-non-hbr-upper",
+      "kind": "numeric-target",
+      "labelZh": "常规双抗疗程非高出血风险 PRECISE-DAPT 评分上限",
+      "operator": "lt",
+      "rationaleZh": "PRECISE-DAPT 评分 ≥ 25 分判定为高出血风险，常规标准双抗疗程以评分 < 25 分为参考界值。",
+      "targetValue": 25,
+      "tightenDirection": "lower-is-stricter",
+      "unit": "points"
+    }
+  ]
+}

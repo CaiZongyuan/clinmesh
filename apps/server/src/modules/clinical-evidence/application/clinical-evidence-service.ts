@@ -28,6 +28,7 @@ import type {
   ClinicalEvidenceInpatientHost,
   ClinicalEvidencePatientFactQueryFilter,
   ClinicalEvidencePort,
+  DiseasePackDeclarationReadPort,
   DiseasePackExamScorerPort,
   DiseasePackGoldenBaselineProvider,
   ExecuteDiseasePackOperatorInput,
@@ -39,6 +40,7 @@ import type {
 } from '../ports.ts'
 import type { ClinicalFactLedgerService } from './clinical-fact-ledger-service.ts'
 import type { ClinicalFindingLinkService } from './clinical-finding-link-service.ts'
+import { createDiseasePackDeclarationReadPort } from './disease-pack-declaration-read-service.ts'
 import type { DiseasePackExamService } from './disease-pack-exam-service.ts'
 import type { DiseasePackRuntimeService } from './disease-pack-runtime-service.ts'
 import type { ExternalReportIngestionService } from './external-report-ingestion-service.ts'
@@ -53,6 +55,7 @@ export interface ClinicalEvidenceServiceOptions {
   readonly findingLinks: ClinicalFindingLinkService
   readonly diseasePacks: DiseasePackRuntimeService
   readonly diseasePackExam: DiseasePackExamService
+  readonly packDeclarations?: DiseasePackDeclarationReadPort | undefined
   readonly knowledgePipeline: KnowledgePipelineService
   readonly knowledgeSemantics: KnowledgeSemanticService
   readonly externalEvidenceSource: ExternalEvidenceSourcePort
@@ -72,6 +75,7 @@ export class ClinicalEvidenceService implements ClinicalEvidencePort {
   readonly findingLinks: ClinicalFindingLinkService
   readonly diseasePacks: DiseasePackRuntimeService
   readonly diseasePackExam: DiseasePackExamService
+  readonly packDeclarations: DiseasePackDeclarationReadPort
   readonly knowledgePipeline: KnowledgePipelineService
   readonly knowledgeSemantics: KnowledgeSemanticService
   readonly privateOperators: readonly PrivateClinicalOperator[]
@@ -85,6 +89,12 @@ export class ClinicalEvidenceService implements ClinicalEvidencePort {
     this.findingLinks = options.findingLinks
     this.diseasePacks = options.diseasePacks
     this.diseasePackExam = options.diseasePackExam
+    this.packDeclarations = options.packDeclarations ?? createDiseasePackDeclarationReadPort({
+      registry: options.diseasePacks.registry,
+      resolvePackVocabularyForContext: (context, effective) => (
+        options.diseasePacks.resolvePackVocabularyForContext(context, effective)
+      ),
+    })
     this.knowledgePipeline = options.knowledgePipeline
     this.knowledgeSemantics = options.knowledgeSemantics
     this.#externalEvidenceSource = options.externalEvidenceSource

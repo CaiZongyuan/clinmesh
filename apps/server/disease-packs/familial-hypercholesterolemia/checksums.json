@@ -5,6 +5,10 @@
       "sha256": "71b1f462d849a23343bed4f7be1f01cd1450aeb3dd562171a3a7041f0900409f"
     },
     {
+      "path": "data/pre-visit-questions.json",
+      "sha256": "202f0767492aa1c195b66b41c34601f021556f2f0c253bf83401bccf4a222898"
+    },
+    {
       "path": "data/recognition-card.json",
       "sha256": "0f268047bfe1f907df93608a15abfa5947a98336f276604e6702e877ae7f38cd"
     },
@@ -14,7 +18,7 @@
     },
     {
       "path": "data/vocabulary.json",
-      "sha256": "1d8dc05d2493f09041d6b40cfa23b319947317f2294a15be9fc20c08283024a9"
+      "sha256": "23fd3cc003ad486a49a9116ac59cf99b01075470b0940a1adca2536ee48abba9"
     }
   ]
 }
