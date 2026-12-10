@@ -44,7 +44,8 @@ import {
   type TestLlmProviderResponse,
 } from '@clinmesh/contracts/agent-sessions'
 import type { JsonChatCompletionInput, JsonChatCompletionsProvider } from '../ai/openai-chat-completions.ts'
-import type { ConsultationClueInput } from '@clinmesh/contracts/disease-pack-preload'
+import { diseasePackPreloadSchema, type ConsultationClueInput } from '@clinmesh/contracts/disease-pack-preload'
+import { z } from 'zod'
 import {
   LocalCliProviderStore,
   type LocalCliProviderDiscoveryOptions,
@@ -438,103 +439,107 @@ function defaultMockAssistantMessage(
       let latestPatientText = meta.previewText
       let sourceTurnId = `turn-seq-${meta.turnSequenceTo}`
       let sourceTurnSequence = meta.turnSequenceTo
-      for (const match of body.matchAll(/\[seq=(\d+)\s+id=([^\]]+)\]\s+患者\([^)]*\):\s*(.+)/g)) {
+      const newPatientTurns: Array<{ id: string; sequence: number; text: string }> = []
+      const dialogue = body.split('### 本轮新增医患对话\n')[1]?.split('\n### 当前 12 字段病历草稿现状')[0] ?? ''
+      for (const match of dialogue.matchAll(/(?:^|\n)\[seq=(\d+)\s+id=([^\]]+)\][ \t]+患者\([^)]*\):[ \t]*([\s\S]*?)(?=\n\[seq=|$)/g)) {
         sourceTurnSequence = Number(match[1]) || meta.turnSequenceTo
         sourceTurnId = match[2] ?? sourceTurnId
-        latestPatientText = match[3] ?? latestPatientText
+        latestPatientText = match[3]?.trim() || latestPatientText
+        newPatientTurns.push({ id: sourceTurnId, sequence: sourceTurnSequence, text: latestPatientText })
       }
 
-      if (!hasToolResult) {
-        // Synthetic responder only: exercise the same real clue tool as a model would,
-        // restricted to concepts advertised by the installed pack in this turn.
-        const allowedConcepts = body.match(/可用于预加载的线索概念：([^\n]+)/)?.[1]?.trim().split('、') ?? []
-        const syntheticClues: ConsultationClueInput[] = allowedConcepts.flatMap(conceptCode => {
-          const chestPain = conceptCode.endsWith('chest-pain')
-          const matches = chestPain
-            ? /胸痛|闷痛|胸骨后.*痛/.test(latestPatientText)
-            : conceptCode.endsWith('chest-tightness') && /胸闷|胸口闷|胸.*发紧/.test(latestPatientText)
-          if (!matches) return []
-          const denied = chestPain
-            ? /(?:否认|没有|无|没)(?:明显)?(?:胸痛|闷痛|胸骨后疼痛)/.test(latestPatientText)
-            : /(?:否认|没有|无|没)(?:明显)?(?:胸闷|胸口闷|胸口发紧)/.test(latestPatientText)
-          return [{
-            conceptCode,
-            assertion: denied ? 'absent' : 'present',
-            subject: /父亲|母亲|家属/.test(latestPatientText) ? 'family' : 'patient',
-            temporality: /以前|几年前|去年/.test(latestPatientText) ? 'historical' : 'current',
-            speechAct: 'statement',
-            sourceRefs: [{ turnId: sourceTurnId, quote: latestPatientText }],
-          }]
+      // Synthetic responder only: exercise the same real clue tool as a model would,
+      // restricted to concepts advertised by the installed pack in this turn.
+      const specialtySnapshot = body.split('### 候选专病与确定性临床快照（零模型只读）\n')[1] ?? ''
+      const allowedConcepts = specialtySnapshot.match(/^- 可用于预加载的线索概念：([^\n]+)/m)?.[1]?.trim().split('、') ?? []
+      const syntheticClues: ConsultationClueInput[] = newPatientTurns.flatMap(turn => allowedConcepts.flatMap(conceptCode => {
+        const chestPain = conceptCode.endsWith('chest-pain')
+        const matches = chestPain
+          ? /胸痛|闷痛|胸骨后.*痛/.test(turn.text)
+          : conceptCode.endsWith('chest-tightness') && /胸闷|胸口闷|胸.*发紧/.test(turn.text)
+        if (!matches) return []
+        const denied = chestPain
+          ? /(?:否认|没有|无|没)(?:明显)?(?:胸痛|闷痛|胸骨后疼痛)/.test(turn.text)
+          : /(?:否认|没有|无|没)(?:明显)?(?:胸闷|胸口闷|胸口发紧)/.test(turn.text)
+        return [{
+          conceptCode,
+          assertion: denied ? 'absent' : 'present',
+          subject: /父亲|母亲|家属/.test(turn.text) ? 'family' : 'patient',
+          temporality: /以前|几年前|去年/.test(turn.text) ? 'historical' : 'current',
+          speechAct: 'statement',
+          sourceRefs: [{ turnId: turn.id, quote: turn.text }],
+        }]
+      }))
+      const patch: Partial<Record<AmbientClinicalDocumentFieldKey, string>> = {}
+      if (!isLocked) {
+        if (/过敏|皮疹|青霉素|头孢/.test(latestPatientText)) {
+          patch.allergyHistory = /没|无|否认/.test(latestPatientText)
+            ? `患者自述否认已知药物及食物过敏史（${latestPatientText.slice(0, 60)}）。`
+            : `患者自述过敏史线索：${latestPatientText.slice(0, 120)}。`
+        }
+        if (/父亲|母亲|父母|家族|遗传|支架|早发/.test(latestPatientText)) {
+          patch.familyHistory = `患者自述家族史：${latestPatientText.slice(0, 140)}。`
+        }
+        if (/头晕|头痛|发热|发烧|咳嗽|腹痛|恶心|呕吐|乏力|黑矇|眼前发黑|胸痛|胸闷|闷痛|放射|冷汗|压榨|发紧|胸骨|气短|心悸|昨天|今天|天了|小时|分钟|持续|不舒服|明显|加重/.test(latestPatientText)) {
+          patch.historyOfPresentIllness = `问诊补充（第 ${meta.roundNumber} 轮）：${latestPatientText.slice(0, 180)}。`
+        }
+        if (/阿司匹林|氨氯地平|二甲双胍|他汀|胰岛素|平时.*吃|没.*吃药|用药|高血压|糖尿病/.test(latestPatientText)) {
+          patch.priorMedicalHistory = `问诊补充既往用药与病史：${latestPatientText.slice(0, 160)}。`
+        }
+        if (Object.keys(patch).length === 0) {
+          patch.historyOfPresentIllness = `问诊补充（第 ${meta.roundNumber} 轮）：患者自述“${latestPatientText.slice(0, 140)}”。`
+        }
+        if (body.includes('评估(assessment): 【未填】')) {
+          patch.assessment = '结合主诉与最新问诊补充，待完善鉴别诊断与必要客观检查。'
+        }
+      }
+
+      const suggestions: AmbientSuggestedAction[] = []
+      if (body.includes('过敏史(allergyHistory): 【未填】') && !patch.allergyHistory) {
+        suggestions.push({
+          id: `ask-allergy-r${meta.roundNumber}`,
+          kind: 'ask-patient',
+          label: '追问药物过敏史',
+          question: '您平时对青霉素、头孢、造影剂或其他药物、食物有过敏史吗？',
+          reason: '处方与造影检查前需核实过敏史。',
         })
-        const patch: Partial<Record<AmbientClinicalDocumentFieldKey, string>> = {}
-        if (!isLocked) {
-          if (/过敏|皮疹|青霉素|头孢/.test(latestPatientText)) {
-            patch.allergyHistory = /没|无|否认/.test(latestPatientText)
-              ? `患者自述否认已知药物及食物过敏史（${latestPatientText.slice(0, 60)}）。`
-              : `患者自述过敏史线索：${latestPatientText.slice(0, 120)}。`
-          }
-          if (/父亲|母亲|父母|家族|遗传|支架|早发/.test(latestPatientText)) {
-            patch.familyHistory = `患者自述家族史：${latestPatientText.slice(0, 140)}。`
-          }
-          if (/头晕|头痛|发热|发烧|咳嗽|腹痛|恶心|呕吐|乏力|黑矇|眼前发黑|胸痛|胸闷|闷痛|放射|冷汗|压榨|发紧|胸骨|气短|心悸|昨天|今天|天了|小时|分钟|持续|不舒服|明显|加重/.test(latestPatientText)) {
-            patch.historyOfPresentIllness = `问诊补充（第 ${meta.roundNumber} 轮）：${latestPatientText.slice(0, 180)}。`
-          }
-          if (/阿司匹林|氨氯地平|二甲双胍|他汀|胰岛素|平时.*吃|没.*吃药|用药|高血压|糖尿病/.test(latestPatientText)) {
-            patch.priorMedicalHistory = `问诊补充既往用药与病史：${latestPatientText.slice(0, 160)}。`
-          }
-          if (Object.keys(patch).length === 0) {
-            patch.historyOfPresentIllness = `问诊补充（第 ${meta.roundNumber} 轮）：患者自述“${latestPatientText.slice(0, 140)}”。`
-          }
-          if (body.includes('评估(assessment): 【未填】')) {
-            patch.assessment = '结合主诉与最新问诊补充，待完善鉴别诊断与必要客观检查。'
-          }
-        }
+      } else if (body.includes('家族史(familyHistory): 【未填】') && !patch.familyHistory) {
+        suggestions.push({
+          id: `ask-family-r${meta.roundNumber}`,
+          kind: 'ask-patient',
+          label: '追问早发心血管家族史',
+          question: '您父母或兄弟姐妹有没有早发冠心病、心梗、高血压或高血脂病史？',
+          reason: '有助于早发冠心病与血脂异常分层。',
+        })
+      } else {
+        suggestions.push({
+          id: `ask-followup-r${meta.roundNumber}`,
+          kind: 'ask-patient',
+          label: '追问诱因与诊前用药',
+          question: '症状在活动后是否加重、休息后能否缓解？今天来院前有没有自行服药？',
+          reason: '补充现病史诱因及诊前用药核对。',
+        })
+      }
 
-        const suggestions: AmbientSuggestedAction[] = []
-        if (body.includes('过敏史(allergyHistory): 【未填】') && !patch.allergyHistory) {
-          suggestions.push({
-            id: `ask-allergy-r${meta.roundNumber}`,
-            kind: 'ask-patient',
-            label: '追问药物过敏史',
-            question: '您平时对青霉素、头孢、造影剂或其他药物、食物有过敏史吗？',
-            reason: '处方与造影检查前需核实过敏史。',
-          })
-        } else if (body.includes('家族史(familyHistory): 【未填】') && !patch.familyHistory) {
-          suggestions.push({
-            id: `ask-family-r${meta.roundNumber}`,
-            kind: 'ask-patient',
-            label: '追问早发心血管家族史',
-            question: '您父母或兄弟姐妹有没有早发冠心病、心梗、高血压或高血脂病史？',
-            reason: '有助于早发冠心病与血脂异常分层。',
-          })
-        } else {
-          suggestions.push({
-            id: `ask-followup-r${meta.roundNumber}`,
-            kind: 'ask-patient',
-            label: '追问诱因与诊前用药',
-            question: '症状在活动后是否加重、休息后能否缓解？今天来院前有没有自行服药？',
-            reason: '补充现病史诱因及诊前用药核对。',
-          })
-        }
+      const firstField = Object.keys(patch)[0] as AmbientClinicalDocumentFieldKey | undefined
+      suggestions.push(
+        {
+          id: `act-draft-plan-r${meta.roundNumber}`,
+          kind: 'assistant-action',
+          label: '起草诊断并列出优先检查',
+          prompt: '请结合当前问诊记录、分诊体征与活跃专病包，帮我起草初步门诊诊断草稿并列出下一步优先检查项目（高危提交待我确认）。',
+          requiresConfirmationHint: true,
+        },
+        {
+          id: `inspect-record-r${meta.roundNumber}`,
+          kind: 'inspect-record',
+          label: '查看病历更新',
+          target: 'record',
+          ...(firstField ? { field: firstField } : {}),
+        },
+      )
 
-        const firstField = Object.keys(patch)[0] as AmbientClinicalDocumentFieldKey | undefined
-        suggestions.push(
-          {
-            id: `act-draft-plan-r${meta.roundNumber}`,
-            kind: 'assistant-action',
-            label: '起草诊断并列出优先检查',
-            prompt: '请结合当前问诊记录、分诊体征与活跃专病包，帮我起草初步门诊诊断草稿并列出下一步优先检查项目（高危提交待我确认）。',
-            requiresConfirmationHint: true,
-          },
-          {
-            id: `inspect-record-r${meta.roundNumber}`,
-            kind: 'inspect-record',
-            label: '查看病历更新',
-            target: 'record',
-            ...(firstField ? { field: firstField } : {}),
-          },
-        )
-
+      if (!hasToolResult) {
         const parts = [
           fauxThinking(`正在根据第 ${meta.roundNumber} 轮新增问诊对话增量更新病历草稿并生成下一步临床建议。`),
           ...(allowedConcepts.length > 0 ? [fauxToolCall('record_consultation_clues', {
@@ -548,14 +553,63 @@ function defaultMockAssistantMessage(
                 roundNumber: meta.roundNumber,
               })]
             : []),
-          fauxToolCall('emit_clinical_suggestions', {
+          ...(allowedConcepts.length === 0 ? [fauxToolCall('emit_clinical_suggestions', {
             suggestions: JSON.parse(JSON.stringify(suggestions)),
-          }),
+          })] : []),
         ]
         return fauxAssistantMessage(parts, { stopReason: 'toolUse' })
       }
 
-      const patchResultMsg = context.messages.findLast(
+      const currentTurnMessages = context.messages.slice(context.messages.findLastIndex(message => message.role === 'user') + 1)
+      const clueResultMsg = currentTurnMessages.findLast(message => message.role === 'toolResult' && message.toolName === 'record_consultation_clues')
+      let preloads: z.infer<typeof diseasePackPreloadSchema>[] = []
+      let clueReadFailed = allowedConcepts.length > 0 && clueResultMsg === undefined
+      if (clueResultMsg?.role === 'toolResult') {
+        try {
+          const payload: unknown = JSON.parse(clueResultMsg.content.filter(part => part.type === 'text').map(part => part.text).join('\n'))
+          const parsed = z.object({ ok: z.literal(true), preloads: z.array(diseasePackPreloadSchema) }).safeParse(payload)
+          clueReadFailed = clueResultMsg.isError || !parsed.success
+          if (!clueReadFailed && parsed.success) preloads = parsed.data.preloads
+        } catch {
+          clueReadFailed = true
+        }
+      }
+      const suggestionsEmitted = currentTurnMessages.some(message => message.role === 'toolResult' && message.toolName === 'emit_clinical_suggestions')
+      if (!suggestionsEmitted) {
+        if (preloads.length > 0) {
+          const diagnosticSuggestions: AmbientSuggestedAction[] = []
+          const questions = preloads.flatMap(preload => preload.questionnaireItems.map(item => ({ preload, item }))).slice(0, 2)
+          for (const [index, { preload, item }] of questions.entries()) {
+            diagnosticSuggestions.push({
+              id: `ask-preload-r${meta.roundNumber}-${index}`,
+              kind: 'ask-patient',
+              label: `追问${item.labelZh}`.slice(0, 80),
+              question: `请您补充${item.labelZh}的情况？`.slice(0, 600),
+              reason: `${preload.titleZh}待排：${preload.reasonZh}`.slice(0, 240),
+            })
+          }
+          const checks = [...new Set(preloads.flatMap(preload => preload.ruleOutChecklist.flatMap(checklist => checklist.checkItems.map(item => item.labelZh))))].slice(0, 4)
+          if (checks.length > 0) diagnosticSuggestions.push({
+            id: `act-preload-workup-r${meta.roundNumber}`,
+            kind: 'assistant-action',
+            label: '核对待排检查清单',
+            prompt: `请结合患者公开问诊与已有检查，核对${checks.join('、')}的必要性、已有结果和缺项；候选仅为待排，先列出排查建议供医生核实，不确认诊断或直接开单。`.slice(0, 1000),
+          })
+          if (preloads.some(preload => preload.topicIds.length > 0)) diagnosticSuggestions.push({
+            id: `inspect-preload-guidelines-r${meta.roundNumber}`,
+            kind: 'inspect-record',
+            label: '核对待排指南',
+            target: 'guidelines',
+          })
+          if (diagnosticSuggestions.length > 0) suggestions.splice(0, suggestions.length, ...diagnosticSuggestions)
+        }
+        return fauxAssistantMessage([
+          fauxThinking(clueReadFailed ? '线索工具未成功，保留核实提醒并继续提供常规推荐。' : '已读取本轮线索工具结果，生成下一步推荐。'),
+          fauxToolCall('emit_clinical_suggestions', { suggestions: JSON.parse(JSON.stringify(suggestions)) }),
+        ], { stopReason: 'toolUse' })
+      }
+
+      const patchResultMsg = currentTurnMessages.findLast(
         m => m.role === 'toolResult' && m.toolName === 'macro_clinical_document_patch_draft',
       )
       const patchResultText = patchResultMsg?.role === 'toolResult'
@@ -566,15 +620,21 @@ function defaultMockAssistantMessage(
         : ''
       let appliedLabels: string[] = []
       let skippedLabels: string[] = []
+      let patchReadFailed = patchResultMsg?.role === 'toolResult' && patchResultMsg.isError
       try {
-        const parsedRes = JSON.parse(patchResultText) as {
-          appliedLabelsZh?: string[]
-          skippedHumanEditedFields?: string[]
-        }
-        appliedLabels = Array.isArray(parsedRes.appliedLabelsZh) ? parsedRes.appliedLabelsZh : []
-        skippedLabels = Array.isArray(parsedRes.skippedHumanEditedFields) ? parsedRes.skippedHumanEditedFields : []
+        const payload: unknown = JSON.parse(patchResultText)
+        const parsedRes = z.object({
+          ok: z.boolean().optional(),
+          appliedLabelsZh: z.array(z.string()).optional(),
+          skippedHumanEditedFields: z.array(z.string()).optional(),
+        }).safeParse(payload)
+        if (parsedRes.success) {
+          appliedLabels = parsedRes.data.appliedLabelsZh ?? []
+          skippedLabels = parsedRes.data.skippedHumanEditedFields ?? []
+          patchReadFailed ||= parsedRes.data.ok === false
+        } else patchReadFailed ||= patchResultMsg !== undefined
       } catch {
-        // fallback below
+        patchReadFailed ||= patchResultMsg !== undefined
       }
       const lines: string[] = isLocked
         ? [
@@ -582,7 +642,9 @@ function defaultMockAssistantMessage(
             `- **患者最新要点**：${latestPatientText.slice(0, 100)}`,
           ]
         : [
-            appliedLabels.length > 0
+            patchReadFailed
+              ? `第 ${meta.roundNumber} 轮病历草稿保存未成功，请核对冲突或错误后重试。`
+              : appliedLabels.length > 0
               ? `已自动同步第 ${meta.roundNumber} 轮问诊，增量更新病历 **${appliedLabels.length} 项**（${appliedLabels.join('、')}）。`
               : `已同步第 ${meta.roundNumber} 轮问诊，当前病历字段无需覆写。`,
             ...(skippedLabels.length > 0
@@ -590,8 +652,10 @@ function defaultMockAssistantMessage(
               : []),
             '- 可在左侧病历核对、定位原话或一键撤回，也可直接点击下方推荐动作继续诊疗。',
           ]
+      if (clueReadFailed) lines.push('- 问诊线索保存未成功，专病预加载尚未更新，请核对后重试。')
+      else if (preloads.length > 0) lines.push(`- 已预加载待排辅助：${preloads.map(preload => preload.titleZh).join('、')}；仅供追问、排查及指南核对，不代表确诊。`)
       return fauxAssistantMessage([
-        fauxThinking('已完成增量病历草稿同步与推荐动作生成。'),
+        fauxThinking(clueReadFailed || patchReadFailed ? '本轮部分工具未成功，已保留错误说明与可用的辅助结果。' : '已完成增量病历草稿同步与推荐动作生成。'),
         fauxText(lines.join('\n')),
       ])
     }
