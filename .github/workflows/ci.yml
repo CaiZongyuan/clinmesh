@@ -109,7 +109,7 @@ jobs:
       fail-fast: false
       matrix:
         shard: ${{ fromJSON(needs.plan.outputs.browser_shards) }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       CI_PLAN: ${{ needs.plan.outputs.selection }}
     steps:
@@ -131,7 +131,7 @@ jobs:
       fail-fast: false
       matrix:
         shard: ${{ fromJSON(needs.plan.outputs.e2e_shards) }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       CI_PLAN: ${{ needs.plan.outputs.selection }}
     steps:

@@ -20,6 +20,8 @@ Status: implemented
 
 ## Alternatives considered
 
+- **浏览器 runner 漂移与缺源恢复**：CI `browser`／`e2e` 及 Documentation `build` 固定 `ubuntu-24.04`；锁定 Playwright 1.63.0 已正式支持 26.04，且两版 Chromium 与字体依赖包名一致，固定版本只为隔离 runner 镜像漂移。源自检与按当前发行版补齐签名 deb822 归档解决部分 runner 仅剩 Microsoft 源、Mirrorlist 缺失导致的确定性缺包；已有完整源保持不变，缺包重试前刷新索引。仅增加重试无法修复配置缺失，全部作业固定版本又扩大了与浏览器依赖无关的变更面。安装合同归[测试策略](../../../TESTING.md#github-ci-的检查选择与并行)。
+
 - **共享可变 `:memory:` SQLite + 事务回滚**：无法覆盖 WAL 竞争、多连接重启与独立临时文件生命周期，易致状态污染。
 - **通过 `NODE_ENV=test` 隐式关闭 `scrypt`／`synchronous`**：认证安全测试会与生产默认行为脱钩，显式参数注入更安全。
 - **用 `turbo --affected` 替代 `scripts/ci/ci.ts`**：无法覆盖根级 Tailwind 扫描与无 `node_modules` 的 `plan`/`verify` 门禁。
