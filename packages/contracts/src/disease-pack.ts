@@ -10,7 +10,10 @@ import {
   examPublicTrapKindSchema,
 } from './disease-pack-exam.ts'
 import {
+  diseasePackDegradationStateSchema,
+  diseasePackDegradedOperatorSchema,
   diseasePackOperatorDeclarationSchema,
+  diseasePackOperatorFailureReasonSchema,
   formatOperatorVersionKey,
   isOperatorVersionLockCompatible,
   lesionCorrespondencePairSchema,
@@ -33,11 +36,16 @@ import {
   platformOperatorResultKindSchema,
   platformOperatorResultSchema,
   platformOperatorScoreResultSchema,
+  platformOperatorSubjectSchema,
+  platformOperatorSubjectSexSchema,
   platformOperatorTrendResultSchema,
   platformOperatorUnavailableReasonSchema,
   platformOperatorUnavailableResultSchema,
   scorableFactSchema,
+  type DiseasePackDegradationState,
+  type DiseasePackDegradedOperator,
   type DiseasePackOperatorDeclaration,
+  type DiseasePackOperatorFailureReason,
   type LesionCorrespondencePair,
   type LesionCorrespondenceRelation,
   type OperatorParamDeclaration,
@@ -54,6 +62,8 @@ import {
   type PlatformOperatorResult,
   type PlatformOperatorResultKind,
   type PlatformOperatorScoreResult,
+  type PlatformOperatorSubject,
+  type PlatformOperatorSubjectSex,
   type PlatformOperatorTrendResult,
   type PlatformOperatorUnavailableReason,
   type PlatformOperatorUnavailableResult,
@@ -87,7 +97,10 @@ import {
 import { isoCalendarDateSchema } from './pack-source.ts'
 
 export {
+  diseasePackDegradationStateSchema,
+  diseasePackDegradedOperatorSchema,
   diseasePackOperatorDeclarationSchema,
+  diseasePackOperatorFailureReasonSchema,
   diseasePackSha256Schema,
   diseasePackSlugSchema,
   diseasePackTimestampFieldSchema,
@@ -114,15 +127,20 @@ export {
   platformOperatorResultKindSchema,
   platformOperatorResultSchema,
   platformOperatorScoreResultSchema,
+  platformOperatorSubjectSchema,
+  platformOperatorSubjectSexSchema,
   platformOperatorTrendResultSchema,
   platformOperatorUnavailableReasonSchema,
   platformOperatorUnavailableResultSchema,
   scorableFactSchema,
   type DiseasePackAllOfTriggerNode,
   type DiseasePackAnyOfTriggerNode,
+  type DiseasePackDegradationState,
+  type DiseasePackDegradedOperator,
   type DiseasePackFactTriggerNode,
   type DiseasePackNotTriggerNode,
   type DiseasePackOperatorDeclaration,
+  type DiseasePackOperatorFailureReason,
   type DiseasePackSequenceTriggerNode,
   type DiseasePackSlug,
   type DiseasePackTimestampField,
@@ -143,6 +161,8 @@ export {
   type PlatformOperatorResult,
   type PlatformOperatorResultKind,
   type PlatformOperatorScoreResult,
+  type PlatformOperatorSubject,
+  type PlatformOperatorSubjectSex,
   type PlatformOperatorTrendResult,
   type PlatformOperatorUnavailableReason,
   type PlatformOperatorUnavailableResult,
@@ -853,6 +873,8 @@ export const diseasePackRuntimeEntrySchema = z.object({
   activationStatus: diseasePackActivationStatusSchema,
   allowedTools: z.array(boundedCode),
   currentStageId: diseasePackSlugSchema.nullable(),
+  /** 进程内只读算子故障降级状态（不入库、不进入内容哈希）。 */
+  degradation: diseasePackDegradationStateSchema.optional(),
   exited: z.boolean().optional(),
   exitReasonZh: nonEmptyText.nullable().optional(),
   followUpLdlSummary: followUpLdlSummarySchema.nullable().optional(),
@@ -908,6 +930,8 @@ export type HospitalBaselineConfig = z.infer<typeof hospitalBaselineConfigSchema
 
 export const diseasePackSummarySchema = z.object({
   contentHash: diseasePackSha256Schema,
+  /** 进程内只读算子故障降级状态（不入库、不进入内容哈希）。 */
+  degradation: diseasePackDegradationStateSchema.optional(),
   fingerprint: diseasePackSha256Schema,
   formatVersion: z.literal(DISEASE_PACK_FORMAT_VERSION),
   id: diseasePackSlugSchema,
@@ -946,7 +970,9 @@ export const inpatientDiseasePackToggleInputSchema = diseasePackToggleBodySchema
   packId: diseasePackSlugSchema,
 }).strict()
 
-export const diseasePackToggleResponseSchema = commandResponseSchema(diseasePackRuntimeEntrySchema)
+export const diseasePackToggleResponseSchema = commandResponseSchema(
+  diseasePackRuntimeEntrySchema.omit({ degradation: true }).strict(),
+)
 
 export const diseasePackTaskFactsResponseSchema = z.object({
   declaredItemCodes: z.array(boundedCode),

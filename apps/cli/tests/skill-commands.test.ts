@@ -1,6 +1,11 @@
 import { readdir, readFile as readTextFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import {
+  diseasePackCatalogListSchema,
+  diseasePackRuntimeBundleSchema,
+  diseasePackToggleResponseSchema,
+} from '@clinmesh/contracts/disease-pack'
 import { prescriptionConflictReasonSchema } from '@clinmesh/contracts/his'
 import { excludedHisRoutes, getHisOperation, hisOperationErrorSchema, listHisOperations } from '@clinmesh/contracts/his-operations'
 import { type Command, type Option } from 'commander'
@@ -1376,6 +1381,102 @@ it('keeps concept vocabulary and disease-pack knowledge read-only Skill examples
   expect(adminSkill).toContain('PACK_ARCHIVE_REJECTED')
   expect(adminSkill).toContain('PACK_SIGNATURE_INVALID')
   expect(adminSkill).toContain('pnpm disease-pack:check')
+
+  // W5-2a1 read-only degradation exposure stays synced across catalog summaries, skills, CLI examples, and schemas
+  for (const opId of [
+    'catalog.disease-packs.list',
+    'doctor.case.disease-packs.read',
+    'inpatient.disease-packs.read',
+  ] as const) {
+    expect(getHisOperation(opId).summary, opId).toContain('degradation')
+  }
+  expect(doctorSkill).toContain('degradation')
+  expect(doctorSkill).toContain('doctor case disease-packs toggle')
+  expect(inpatientSkill).toContain('degradation')
+  expect(inpatientSkill).toContain('inpatient disease-packs toggle')
+
+  for (const [skill, path, id] of [
+    [doctorSkill, 'doctor case disease-packs list', 'doctor.case.disease-packs.read'],
+    [inpatientSkill, 'inpatient disease-packs list', 'inpatient.disease-packs.read'],
+  ] as const) {
+    const line = commandLines(skill).find(item => item.startsWith(`clinmesh ${path} `))
+    expect(line, path).toBeDefined()
+    expect(inspectExample(program, line!).operation?.id).toBe(id)
+  }
+
+  const sampleDegradation = {
+    degraded: true as const,
+    degradedAt: '2026-12-09T10:00:00+08:00',
+    operators: [
+      {
+        degradedAt: '2026-12-09T10:00:00+08:00',
+        operatorId: 'sample-op',
+        operatorVersion: 1,
+        reason: 'wall-clock-timeout' as const,
+      },
+    ],
+  }
+  const sampleCatalog = diseasePackCatalogListSchema.parse({
+    items: [
+      {
+        contentHash: 'a'.repeat(64),
+        degradation: sampleDegradation,
+        fingerprint: 'a'.repeat(64),
+        formatVersion: 2,
+        id: 'coronary-cad',
+        packType: 'full',
+        publisher: 'clinmesh-official',
+        specialty: 'cardiology',
+        status: 'active',
+        supportedTasks: ['acs-risk-stratification'],
+        titleEn: 'Coronary Artery Disease',
+        titleZh: '冠心病专病包',
+        trustLevel: 'builtin',
+        version: '1.0.0',
+      },
+    ],
+  })
+  expect(sampleCatalog.items[0]?.degradation?.degraded).toBe(true)
+
+  const sampleEntryBase = {
+    activationReason: 'trigger-matched' as const,
+    activationStatus: 'active' as const,
+    allowedTools: [],
+    currentStageId: null,
+    forbiddenActions: [],
+    localizations: {},
+    manualOverride: null,
+    manualOverrideVersion: 0,
+    matchedInapplicableIds: [],
+    matchedInapplicables: [],
+    matchedTriggerIds: [],
+    matchedTriggers: [],
+    packId: 'coronary-cad',
+    packType: 'full' as const,
+    readinessTasks: [],
+    recognitionCard: null,
+    specialty: 'cardiology',
+    stages: [],
+    status: 'active' as const,
+    titleEn: 'Coronary Artery Disease',
+    titleZh: '冠心病专病包',
+    version: '1.0.0',
+  }
+  const sampleRuntime = diseasePackRuntimeBundleSchema.parse({
+    evaluatedAt: '2026-12-09T10:00:00+08:00',
+    packs: [{ ...sampleEntryBase, degradation: sampleDegradation }],
+    subjectId: 'case-1',
+    subjectKind: 'outpatient',
+  })
+  expect(sampleRuntime.packs[0]?.degradation?.operators[0]?.operatorId).toBe('sample-op')
+  expect(diseasePackToggleResponseSchema.safeParse({
+    commandId: 'cmd-1',
+    data: { ...sampleEntryBase, degradation: sampleDegradation },
+    idempotencyKey: 'idem-1',
+    operationId: 'doctor.case.disease-packs.toggle',
+    replayed: false,
+    status: 'succeeded',
+  }).success).toBe(false)
 })
 
 it('keeps readiness annotations, pending indications, and indication basis aligned between catalog summaries and skills', async () => {

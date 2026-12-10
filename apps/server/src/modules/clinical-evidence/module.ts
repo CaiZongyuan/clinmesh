@@ -64,6 +64,7 @@ import {
 } from './domain/errors.ts'
 import { createClinicalEvidenceRouter } from './http/routes.ts'
 import { ClinicalEvidenceRepository } from './infra/clinical-evidence-repository.ts'
+import type { QuickJsOperatorSandbox } from './infra/operator-sandbox.ts'
 import {
   CLINICAL_EVIDENCE_CDS_READ_PORT,
   CLINICAL_EVIDENCE_DIAGNOSTICS_READ_PORT,
@@ -101,6 +102,7 @@ export interface CreateClinicalEvidenceSelfAssembleModuleOptions {
   readonly hospitalOverlays?: readonly unknown[] | undefined
   readonly includeBuiltinDraftDiseasePacks?: boolean | undefined
   readonly now?: (() => Date) | undefined
+  readonly operatorSandbox?: QuickJsOperatorSandbox | undefined
   readonly privateClinicalOperators?: PrivateClinicalOperatorsPort | undefined
   readonly registeredClinicianReviewers?: readonly ClinicalReviewerRecord[] | undefined
   readonly skipStartupExamVerification?: boolean | undefined
@@ -457,6 +459,8 @@ export function createClinicalEvidenceModule(
           database,
           factLedger: clinicalFactLedger,
           fhir,
+          now,
+          ...(options.operatorSandbox === undefined ? {} : { operatorSandbox: options.operatorSandbox }),
           outpatientContext,
           readPort: diseasePackRuntimeReadPort,
           registry: new DiseasePackRegistry({

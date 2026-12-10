@@ -45,6 +45,7 @@ export {
   type EphemeralExamOutpatientCaseSnapshotFacts,
   type EphemeralExamScorerDeps,
   type EphemeralExamScorerInstance,
+  type ExecuteDiseasePackOperatorInput,
   type ExternalEvidenceQueryInput,
   type ExternalEvidenceQueryResult,
   type ExternalEvidenceQueryScope,
@@ -96,6 +97,21 @@ export {
   type DiseasePackRuntimeServiceOptions,
 } from './application/disease-pack-runtime-service.ts'
 export {
+  OPERATOR_SANDBOX_LIMITS,
+  QuickJsOperatorSandbox,
+  resolveQuickJsWasmPath,
+  type OperatorSandboxExecutionOutcome,
+  type OperatorSandboxExecutionRequest,
+  type QuickJsOperatorSandboxOptions,
+  type ResolveQuickJsWasmPathOptions,
+} from './infra/operator-sandbox.ts'
+export {
+  CONSECUTIVE_WALL_CLOCK_TIMEOUT_DISABLE_THRESHOLD,
+  deriveOperatorSubject,
+  resolveOperatorParams,
+  selectScorableFactsForOperator,
+} from './domain/operator-runtime-rules.ts'
+export {
   assembleDiseasePackArtifact,
   computeDiseasePackContentHash,
   readDiseasePackArchiveBytes,
@@ -131,6 +147,12 @@ export {
   FHIR_ATTACHMENT_SHA256_EXTENSION_URL,
   type ExternalReportIngestionServiceOptions,
 } from './application/external-report-ingestion-service.ts'
+export {
+  OFFICIAL_OPERATOR_LOCK_FILENAME,
+  officialOperatorLockFileSchema,
+  verifyDeclaredOperatorsAgainstLocks,
+  type OfficialOperatorLockFile,
+} from './domain/operator-lock-rules.ts'
 export {
   classifyOutOfOrderArrival,
   compareSourceRevisions,
