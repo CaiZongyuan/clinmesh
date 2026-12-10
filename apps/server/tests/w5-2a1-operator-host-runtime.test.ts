@@ -11,6 +11,7 @@ import {
   diseasePackToggleResponseSchema,
   type DiseasePackOperatorDeclaration,
 } from '@clinmesh/contracts/disease-pack'
+import { calculateCkdEpi2021Egfr } from '@clinmesh/core/clinical-scores'
 import {
   createPatientResponseSchema,
   doctorQueueSchema,
@@ -23,6 +24,7 @@ import type { ActorContext } from '../src/kernel/index.ts'
 import {
   CLINICAL_EVIDENCE_PORT,
   DiseasePackRegistry,
+  DiseasePackRuntimeService,
   DiseasePackRuntimeError,
   QuickJsOperatorSandbox,
   deriveOperatorSubject,
@@ -270,6 +272,156 @@ function makeSyntheticClinicalFact(overrides: Partial<ClinicalFact> = {}): Clini
   }
 }
 
+describe('平台与包算子统一宿主入口 (W5-2a2)', () => {
+  it('趋势先选择目标项目，再按上限截取，2000 条较新的其他项目不能挤掉目标点', async () => {
+    const { actor, runtime, scenario } = await bootTestRuntime()
+    const patientId = uuidv7()
+    runtime.fhir.create(scenario, { resourceType: 'Patient', id: patientId })
+    const asOf = '2026-12-04T00:00:00Z'
+    const createObservation = (id: string, code: string, value: number, effectiveDateTime: string) => runtime.fhir.create(scenario, {
+      resourceType: 'Observation', id, status: 'final', category: [{ coding: [{ code: 'laboratory' }] }],
+      code: { coding: [{ code, display: code, system: 'http://loinc.org' }] }, subject: { reference: `Patient/${patientId}` },
+      effectiveDateTime, valueQuantity: { value, unit: 'mmol/L' },
+    })
+    createObservation('target-0', '13457-7', 2, '2026-12-01T00:00:00Z')
+    createObservation('target-1', '13457-7', 4, '2026-12-02T00:00:00Z')
+    const request = { context: actor, patientId, asOf, operatorId: 'trend-slope', operatorVersion: 1, params: { itemCode: '13457-7' } }
+    const expected = { kind: 'trend', points: 2, slopePerYear: 730, unit: 'mmol/L' }
+    expect(await runtime.clinicalEvidence.executePackOperator(request)).toEqual(expected)
+    runtime.database.driver.transaction(() => {
+      for (let i = 0; i < 2000; i++) createObservation(`other-${i}`, '2093-3', 3.9, '2026-12-03T00:00:00Z')
+    })()
+    const ledger = runtime.clinicalEvidence.factLedger.buildInternalLedger(actor, { id: patientId, kind: 'patient', patientId }, { asOf, includeSuperseded: false })
+    expect(ledger.facts.filter(f => f.eligibleForScoringAndRedLine && f.category === 'laboratory')).toHaveLength(2002)
+    expect(await runtime.clinicalEvidence.executePackOperator(request)).toEqual(expected)
+    expect(await runtime.clinicalEvidence.executePackOperator({ ...request, params: { itemCode: '1700303A' } })).toEqual(expected)
+  })
+
+  it('ASCVD 宿主保留真实总账的在用药事实，并使用治疗前 LDL 基线', async () => {
+    const { actor, runtime, scenario } = await bootTestRuntime()
+    const patientId = uuidv7()
+    runtime.fhir.create(scenario, { resourceType: 'Patient', id: patientId, birthDate: '1974-01-01', gender: 'female' })
+    const observation = (id: string, code: string, value: number, unit: string, effectiveDateTime = '2026-12-09T00:00:00Z', category = 'laboratory') => runtime.fhir.create(scenario, {
+      resourceType: 'Observation', id, status: 'final', category: [{ coding: [{ code: category }] }],
+      code: { coding: [{ code, display: code, system: 'http://loinc.org' }] }, subject: { reference: `Patient/${patientId}` },
+      effectiveDateTime, valueQuantity: { value, unit },
+    })
+    observation('ascvd-scr', '2160-0', 0.8, 'mg/dL')
+    observation('ascvd-ldl', '13457-7', 2.1, 'mmol/L')
+    observation('ascvd-tc', '2093-3', 3.9, 'mmol/L')
+    observation('ascvd-hdl', '2085-9', 1.3, 'mmol/L')
+    observation('ascvd-sbp', '8480-6', 122, 'mmHg', undefined, 'vital-sign')
+    observation('ascvd-dbp', '8462-4', 78, 'mmHg', undefined, 'vital-sign')
+    runtime.database.driver.prepare(`INSERT INTO bedside_questionnaire_answers (
+      workspace_id, epoch, subject_kind, subject_id, patient_id, revision, answers_json, recorded_by_actor_id, recorded_at
+    ) VALUES (?, ?, 'outpatient', 'ascvd-case', ?, 1, ?, ?, ?)`).run(
+      actor.workspaceId, actor.epoch, patientId, JSON.stringify([{ code: 'smoking-status', textValue: 'never' }]), actor.actorId, '2026-12-09T00:00:00Z',
+    )
+    const request = { context: actor, patientId, asOf: '2026-12-10T00:00:00Z', operatorId: 'ascvd-ldl-target', operatorVersion: 1 }
+    expect(await runtime.clinicalEvidence.executePackOperator(request)).toMatchObject({ kind: 'score', band: 'low', value: 3.4, inputsMissing: [] })
+    runtime.fhir.create(scenario, {
+      resourceType: 'MedicationRequest', id: 'ascvd-statin', status: 'active', intent: 'order', authoredOn: '2026-12-05T00:00:00Z',
+      subject: { reference: `Patient/${patientId}` }, medication: { concept: { coding: [{ code: 'atorvastatin', display: '阿托伐他汀', system: 'test' }] } },
+    })
+    expect(await runtime.clinicalEvidence.executePackOperator(request)).toEqual({ kind: 'unavailable', reason: 'insufficient-input' })
+    observation('ascvd-baseline', '13457-7', 5.2, 'mmol/L', '2026-12-01T00:00:00Z')
+    expect(await runtime.clinicalEvidence.executePackOperator(request)).toMatchObject({ kind: 'score', band: 'high', value: 2.6, inputsMissing: [] })
+  })
+
+  it('ASCVD/TIMI 真实用药总账区分取消、停用、完成、过期与当前治疗，旧高 LDL 不污染未治疗结果', async () => {
+    const { actor, runtime, scenario } = await bootTestRuntime()
+    for (const state of ['cancelled', 'stopped', 'completed', 'expired', 'active'] as const) {
+      const patientId = uuidv7()
+      runtime.fhir.create(scenario, { resourceType: 'Patient', id: patientId, birthDate: '1974-01-01', gender: 'female' })
+      const observation = (id: string, code: string, value: number, unit: string, time = '2026-12-09T00:00:00Z', category = 'laboratory') => runtime.fhir.create(scenario, {
+        resourceType: 'Observation', id: `${state}-${id}`, status: 'final', category: [{ coding: [{ code: category }] }],
+        code: { coding: [{ code, system: 'http://loinc.org' }] }, subject: { reference: `Patient/${patientId}` },
+        effectiveDateTime: time, valueQuantity: { value, unit }, ...(code === '89579-7' ? { interpretation: [{ coding: [{ code: 'N' }] }] } : {}),
+      })
+      observation('scr', '2160-0', 0.8, 'mg/dL')
+      observation('ldl', '13457-7', 2.1, 'mmol/L')
+      observation('tc', '2093-3', 3.9, 'mmol/L')
+      observation('hdl', '2085-9', 1.3, 'mmol/L')
+      observation('sbp', '8480-6', 122, 'mmHg', undefined, 'vital-sign')
+      observation('dbp', '8462-4', 78, 'mmHg', undefined, 'vital-sign')
+      observation('troponin', '89579-7', 1, 'ng/L')
+      runtime.fhir.create(scenario, {
+        resourceType: 'Condition', id: `${state}-htn`, clinicalStatus: { coding: [{ code: 'active' }] },
+        verificationStatus: { coding: [{ code: 'confirmed' }] }, code: { coding: [{ code: 'I10' }] },
+        recordedDate: '2026-12-09T00:00:00Z', subject: { reference: `Patient/${patientId}` },
+      })
+      runtime.database.driver.prepare(`INSERT INTO bedside_questionnaire_answers (
+        workspace_id, epoch, subject_kind, subject_id, patient_id, revision, answers_json, recorded_by_actor_id, recorded_at
+      ) VALUES (?, ?, 'outpatient', ?, ?, 1, ?, ?, ?)`).run(
+        actor.workspaceId, actor.epoch, `${state}-case`, patientId, JSON.stringify([
+          { code: 'smoking-status', textValue: 'current' },
+          ...['family-history-premature-cad', 'known-coronary-stenosis-ge-50', 'aspirin-used-last-7-days', 'st-segment-deviation'].map(code => ({ code, booleanValue: false })),
+          { code: 'angina-episodes-24h', numberValue: 0 },
+        ]), actor.actorId, '2026-12-09T00:00:00Z',
+      )
+      runtime.fhir.create(scenario, {
+        resourceType: 'MedicationRequest', id: `${state}-statin`, status: state === 'expired' ? 'active' : state, intent: 'order',
+        authoredOn: state === 'active' || state === 'cancelled' ? '2026-12-05T00:00:00Z' : '2026-09-01T00:00:00Z',
+        ...(state === 'active' || state === 'cancelled' ? {} : { effectiveDosePeriod: { start: '2026-09-01T00:00:00Z', end: '2026-09-10T00:00:00Z' } }),
+        subject: { reference: `Patient/${patientId}` }, medication: { concept: { coding: [{ code: 'atorvastatin', display: '阿托伐他汀', system: 'test' }] } },
+      })
+      const request = { context: actor, patientId, asOf: '2026-12-10T00:00:00Z', operatorVersion: 1 }
+      const untreatedAscvd = { kind: 'score', band: 'low', value: 3.4, inputsMissing: [] }
+      expect(await runtime.clinicalEvidence.executePackOperator({ ...request, operatorId: 'ascvd-ldl-target' }), state).toMatchObject(
+        state === 'active' ? { kind: 'unavailable', reason: 'insufficient-input' } : untreatedAscvd,
+      )
+      observation('baseline', '13457-7', 5.2, 'mmol/L', '2026-12-01T00:00:00Z')
+      expect(await runtime.clinicalEvidence.executePackOperator({ ...request, operatorId: 'ascvd-ldl-target' }), state).toMatchObject(
+        state === 'active' ? { kind: 'score', band: 'high', value: 2.6, inputsMissing: [] } : untreatedAscvd,
+      )
+      runtime.fhir.create(scenario, {
+        resourceType: 'Condition', id: `${state}-acs`, clinicalStatus: { coding: [{ code: 'active' }] },
+        verificationStatus: { coding: [{ code: 'confirmed' }] }, code: { coding: [{ code: 'I21.4' }] },
+        recordedDate: '2026-12-09T00:00:00Z', subject: { reference: `Patient/${patientId}` },
+      })
+      expect(await runtime.clinicalEvidence.executePackOperator({ ...request, operatorId: 'timi-ua-nstemi' }), state).toMatchObject({
+        kind: 'score', band: 'low', value: state === 'active' ? 1 : 0, inputsMissing: [],
+      })
+    }
+  })
+
+  it('完成的 PCI/CABG 经真实 Procedure 总账进入 ASCVD 二级预防，未完成操作不进入', async () => {
+    const { actor, runtime, scenario } = await bootTestRuntime()
+    for (const [index, code, status] of [[0, '36.0700', 'completed'], [1, '36.1000', 'completed'], [2, '36.0700', 'in-progress']] as const) {
+      const patientId = uuidv7()
+      runtime.fhir.create(scenario, { resourceType: 'Patient', id: patientId, birthDate: '1974-01-01', gender: 'female' })
+      runtime.fhir.createProjection(scenario, {
+        resourceType: 'Procedure', id: `revascularization-${index}`, status, code: { coding: [{ code }] },
+        subject: { reference: `Patient/${patientId}` }, performedDateTime: '2026-12-01T00:00:00Z',
+      })
+      expect(await runtime.clinicalEvidence.executePackOperator({
+        context: actor, patientId, asOf: '2026-12-10T00:00:00Z', operatorId: 'ascvd-ldl-target', operatorVersion: 1,
+      })).toMatchObject(status === 'completed' ? { kind: 'score', band: 'very-high', value: 1.8 } : { kind: 'unavailable', reason: 'insufficient-input' })
+    }
+  })
+
+  it('平台公式直接执行与包内公式引用一致，采用宿主主体及可评分规范化事实', async () => {
+    const { actor, runtime, scenario } = await bootTestRuntime({ diseasePackDirs: [join(import.meta.dirname, '../disease-packs/coronary-cad')] })
+    const patientId = uuidv7()
+    runtime.fhir.create(scenario, { resourceType: 'Patient', id: patientId, birthDate: '1960-05-01', gender: 'female' })
+    runtime.fhir.create(scenario, {
+      resourceType: 'Observation', id: 'platform-creatinine', status: 'corrected',
+      category: [{ coding: [{ code: 'laboratory' }] }],
+      code: { coding: [{ system: 'http://loinc.org', code: '2160-0', display: '肌酐' }] },
+      effectiveDateTime: '2026-12-09T08:00:00+08:00', issued: '2026-12-09T08:10:00+08:00',
+      subject: { reference: `Patient/${patientId}` }, valueQuantity: { unit: 'umol/L', value: 106.08 },
+    })
+    const request = { asOf: '2026-12-09T10:00:00+08:00', context: actor, operatorId: 'ckd-epi-2021', operatorVersion: 1, patientId }
+    const direct = calculateCkdEpi2021Egfr({ ageYears: 66, sex: 'female', serumCreatinine: { unit: 'umol/L', value: 106.08 } })
+    const result = await runtime.clinicalEvidence.executePackOperator(request)
+    expect(result).toMatchObject({ kind: 'score', band: direct.tierCode, value: direct.value, inputsMissing: [] })
+    expect(await runtime.clinicalEvidence.executePackOperator({ ...request, packId: 'coronary-cad', packVersion: runtime.diseasePacks.registry.getEffective('coronary-cad').pack.manifest.version })).toEqual(result)
+    expect(await runtime.clinicalEvidence.executePackOperator({ ...request, operatorId: 'trend-slope', params: { itemCode: '2160-0' } })).toEqual({ kind: 'unavailable', reason: 'insufficient-input' })
+    await expect(runtime.clinicalEvidence.executePackOperator({ ...request, operatorVersion: 99 })).rejects.toMatchObject({ code: 'DISEASE_PACK_OPERATOR_NOT_FOUND' })
+    await expect(runtime.clinicalEvidence.executePackOperator({ ...request, params: { injectedAge: 10 } })).rejects.toMatchObject({ code: 'OPERATOR_PARAM_INVALID' })
+  })
+})
+
 describe('operator runtime pure domain rules (W5-2a1)', () => {
   it('filters scorable facts with presence whitelist, excludes entered-in-error & ineligible, keeps future corrected, and truncates deterministically', () => {
     const facts: ClinicalFact[] = [
@@ -473,6 +625,15 @@ describe('disease-pack operator host runtime integration (W5-2a1)', () => {
     })
 
     const { actor, runtime, scenario } = await bootTestRuntime({ diseasePackDirs: [packDir] })
+    const operators = new DiseasePackRuntimeService({
+      commands: runtime.commands, database: runtime.database, fhir: runtime.fhir,
+      factLedger: runtime.clinicalEvidence.factLedger, registry: runtime.diseasePacks.registry,
+      operatorSandbox: new QuickJsOperatorSandbox({ nowMs: () => 0 }),
+      outpatientContext: {
+        assertCaseResponsibility: () => {}, assertRole: () => {}, patientAllergyCodes: () => new Set(),
+        requireDoctorCase: () => {}, virtualTime: () => '2026-12-09T10:00:00+08:00',
+      },
+    })
     const patientId = uuidv7()
     const scope = { epoch: scenario.epoch, workspaceId: scenario.workspaceId }
 
@@ -599,7 +760,7 @@ describe('disease-pack operator host runtime integration (W5-2a1)', () => {
     })
 
     // Execute operator with valid param override
-    const result1 = await runtime.clinicalEvidence.executePackOperator({
+    const result1 = await operators.executePackOperator({
       asOf: '2026-12-09T10:00:00+08:00',
       context: actor,
       operatorId: 'inspect-facts',
@@ -614,7 +775,7 @@ describe('disease-pack operator host runtime integration (W5-2a1)', () => {
     })
 
     // Bedside operator receives the answered 'absent' (explicitly denied) item and excludes the 'not-asked' item
-    const bedsideRes = await runtime.clinicalEvidence.executePackOperator({
+    const bedsideRes = await operators.executePackOperator({
       asOf: '2026-12-09T10:00:00+08:00',
       context: actor,
       operatorId: 'inspect-bedside',
@@ -628,7 +789,7 @@ describe('disease-pack operator host runtime integration (W5-2a1)', () => {
     })
 
     // Repeated call returns byte-for-byte identical output
-    const result2 = await runtime.clinicalEvidence.executePackOperator({
+    const result2 = await operators.executePackOperator({
       asOf: '2026-12-09T10:00:00+08:00',
       context: actor,
       operatorId: 'inspect-facts',
@@ -661,7 +822,7 @@ describe('disease-pack operator host runtime integration (W5-2a1)', () => {
     })).rejects.toMatchObject({ code: 'OPERATOR_PARAM_INVALID', status: 400 })
 
     // insufficient-input returns cleanly and does not degrade pack
-    const insufficientRes = await runtime.clinicalEvidence.executePackOperator({
+    const insufficientRes = await operators.executePackOperator({
       asOf: '2026-12-09T10:00:00+08:00',
       context: actor,
       operatorId: 'insufficient-op',

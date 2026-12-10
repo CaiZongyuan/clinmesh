@@ -13,6 +13,7 @@ import {
   type RecordClinicalFactVerificationBody,
 } from '@clinmesh/contracts/clinical-fact-ledger'
 import { bedsideQuestionnaireSnapshotSchema, clinicalRiskAssessmentValuesSchema } from '@clinmesh/contracts/clinical-scores'
+import { investigationResultContentSchema } from '@clinmesh/contracts/scenario'
 import { fhirResourceSchema } from '@clinmesh/contracts/fhir'
 import {
   applyApprovedExactConceptMappingToCandidate,
@@ -130,6 +131,9 @@ export type ActivePackPromptsResolver = (
 ) => ActivePackPromptItemInput[]
 
 export interface ClinicalFactLedgerReadPort {
+  listPatientEcgExaminationReports?(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>, patientId: string,
+  ): ReadonlyArray<{ readonly diagnosticReportId: string; readonly contentJson: string }>
   findOutpatientCasePatientId(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     caseId: string,
@@ -1122,7 +1126,17 @@ export class ClinicalFactLedgerService {
       }
     }
 
-    return transcribeLocalFhirFacts({
+    const ecgRows = diagnosticReports.length === 0 ? [] : this.#readPort?.listPatientEcgExaminationReports?.(context, patientId) ?? []
+    const ecgContentByReportId: NonNullable<Parameters<typeof transcribeLocalFhirFacts>[0]['ecgContentByReportId']> = Object.fromEntries(
+      ecgRows.flatMap(row => {
+        const content = investigationResultContentSchema.safeParse(JSON.parse(row.contentJson))
+        return content.success ? [[diagnosticReportVersionKey(row.diagnosticReportId, '1'), { conclusion: content.data.conclusion, leads: content.data.results
+          .filter(result => ['st-t-anterior', 'st-t-inferior', 'st-t-lateral'].includes(result.code))
+          .map(result => ({ code: result.code, value: typeof result.value === 'string' ? result.value : '', interpretation: result.interpretation })) }]] : []
+      }),
+    )
+    const candidates = transcribeLocalFhirFacts({
+      ecgContentByReportId,
       observations,
       diagnosticReports,
       conditions,
@@ -1142,6 +1156,12 @@ export class ClinicalFactLedgerService {
       ingestedAtByReportKey,
       institutionScopeByReportKey,
     })
+    const vitalRevisions = new Map(vitalRevRows.map(row => [row.observation_id, row.revision]))
+    for (const candidate of candidates) {
+      const revision = vitalRevisions.get(candidate.provenance.recordId)
+      if (revision !== undefined && candidate.sourceContext !== undefined) candidate.sourceContext.vitalRevision = revision
+    }
+    return candidates
   }
 
   /** R5 orders reference Medication/<catalogItemId>; record the catalog drug concept, else the Medication resource code. */

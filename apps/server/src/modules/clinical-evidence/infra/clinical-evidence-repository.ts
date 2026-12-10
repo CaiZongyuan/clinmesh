@@ -7,6 +7,7 @@ import {
   externalReportIngestionChannelSchema,
   externalReportReceiptStatusSchema,
 } from '@clinmesh/contracts/external-reports'
+import { isAfterCutoff, isAtOrBeforeCutoff, parseIsoTimestampMs } from '@clinmesh/core/as-of-cutoff'
 import { z } from 'zod'
 import type { ClinMeshDatabase, RepositoryContext } from '../../../kernel/index.ts'
 
@@ -1540,6 +1541,31 @@ export class ClinicalEvidenceRepository {
         WHERE ${clauses.join(' AND ')}
       `).get(...params),
     ).total
+  }
+
+  listEffectiveClinicalFindingLinks(
+    context: Scope,
+    patientId: string,
+    asOf: string,
+  ): ClinicalFindingLinkDbRow[] {
+    const rows = z.array(clinicalFindingLinkRowSchema).parse(
+      this.#database.driver.prepare(`
+        SELECT link_id, patient_id, body_site_concept_code,
+               earlier_observation_id, later_observation_id,
+               earlier_source_ref, later_source_ref,
+               decision, status, supersedes_link_id, note,
+               actor_id, practitioner_id, practitioner_role_id, decided_at,
+               revoked_at, revoked_by_actor_id, revoked_by_practitioner_role_id, updated_at
+        FROM clinical_finding_link
+        WHERE workspace_id = ? AND epoch = ? AND patient_id = ?
+      `).all(context.workspaceId, context.epoch, patientId),
+    )
+    return rows.filter(row => isAtOrBeforeCutoff(row.decided_at, asOf) && (
+      row.status === 'active'
+      || row.status === 'revoked' && isAfterCutoff(row.revoked_at, asOf)
+      || row.status === 'superseded' && isAfterCutoff(row.updated_at, asOf)
+    )).sort((a, b) => (parseIsoTimestampMs(a.decided_at)! - parseIsoTimestampMs(b.decided_at)!)
+      || (a.link_id < b.link_id ? -1 : a.link_id > b.link_id ? 1 : 0))
   }
 
   countActiveClinicalFindingLinks(context: Scope, patientId: string): number {

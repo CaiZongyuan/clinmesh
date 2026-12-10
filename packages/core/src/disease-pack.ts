@@ -25,6 +25,8 @@ import {
   type FollowUpLdlSummary,
   type HospitalOverlay,
 } from '@clinmesh/contracts/disease-pack'
+import { getPlatformOperator, listPlatformOperators, type PlatformFormulaDefinition } from './platform-operators.ts'
+export type { PlatformFormulaDefinition } from './platform-operators.ts'
 import {
   formatShanghaiDateBucket,
   parseIsoTimestampMs,
@@ -69,65 +71,14 @@ export class DiseasePackValidationError extends Error {
   }
 }
 
-export interface PlatformFormulaDefinition {
-  readonly formulaId: string
-  readonly version: number
-  readonly titleZh: string
-  readonly titleEn: string
-  readonly category: 'renal' | 'cardiovascular-risk' | 'lipid'
-}
-
-const PLATFORM_FORMULAS: readonly PlatformFormulaDefinition[] = [
-  {
-    category: 'renal',
-    formulaId: 'ckd-epi-2021',
-    titleEn: 'CKD-EPI 2021 eGFR',
-    titleZh: 'CKD-EPI 2021 估算肾小球滤过率',
-    version: 1,
-  },
-  {
-    category: 'renal',
-    formulaId: 'cockcroft-gault',
-    titleEn: 'Cockcroft-Gault Creatinine Clearance',
-    titleZh: 'Cockcroft-Gault 肌酐清除率',
-    version: 1,
-  },
-  {
-    category: 'cardiovascular-risk',
-    formulaId: 'grace-acs',
-    titleEn: 'GRACE ACS Risk Score',
-    titleZh: 'GRACE 急性冠脉综合征评分',
-    version: 1,
-  },
-  {
-    category: 'cardiovascular-risk',
-    formulaId: 'timi-ua-nstemi',
-    titleEn: 'TIMI UA/NSTEMI Risk Score',
-    titleZh: 'TIMI UA/NSTEMI 危险评分',
-    version: 1,
-  },
-  {
-    category: 'cardiovascular-risk',
-    formulaId: 'precise-dapt',
-    titleEn: 'PRECISE-DAPT Bleeding Score',
-    titleZh: 'PRECISE-DAPT 出血风险评分',
-    version: 1,
-  },
-  {
-    category: 'lipid',
-    formulaId: 'ascvd-ldl-target',
-    titleEn: 'ASCVD Risk & LDL-C Goal',
-    titleZh: 'ASCVD 危险分层与 LDL-C 目标值',
-    version: 1,
-  },
-]
+const PLATFORM_FORMULAS = listPlatformOperators().flatMap(operator => operator.formula === undefined ? [] : [operator.formula])
 
 export const PLATFORM_FORMULA_REGISTRY: ReadonlyMap<string, PlatformFormulaDefinition> = new Map(
   PLATFORM_FORMULAS.map(item => [`${item.formulaId}@${item.version}`, item]),
 )
 
 export function hasPlatformFormulaVersion(formulaId: string, version: number): boolean {
-  return PLATFORM_FORMULA_REGISTRY.has(`${formulaId}@${version}`)
+  return getPlatformOperator(formulaId, version) !== undefined
 }
 
 export function listPlatformFormulas(): readonly PlatformFormulaDefinition[] {

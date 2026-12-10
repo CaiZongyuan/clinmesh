@@ -3,6 +3,9 @@ import {
   clinicalFactCategorySchema,
   clinicalFactInstitutionScopeSchema,
   clinicalFactItemCodeSchema,
+  clinicalFactMedicationExposureSchema,
+  clinicalFactNormalizedQuantitySchema,
+  clinicalFactSourceContextSchema,
   clinicalFactSpecimenOrSiteSchema,
   clinicalFactValueSchema,
 } from './clinical-fact-ledger.ts'
@@ -21,6 +24,9 @@ const dt = z.iso.datetime({ offset: true })
  */
 export const scorableFactSchema = z.object({
   abnormal: z.boolean().nullable().optional(),
+  medicationExposure: clinicalFactMedicationExposureSchema.optional(),
+  sourceStatus: nonEmptyText.optional(),
+  sourceContext: clinicalFactSourceContextSchema.optional(),
   category: clinicalFactCategorySchema,
   effectiveAt: dt.nullable(),
   eligibleForScoringAndRedLine: z.literal(true),
@@ -187,6 +193,30 @@ export type PlatformOperatorSubjectSex = z.infer<typeof platformOperatorSubjectS
 export const platformOperatorSubjectSchema = z.object({
   ageYears: z.number().int().min(0).max(150).nullable(),
   sex: platformOperatorSubjectSexSchema,
+  clinicalHistory: z.object({
+    ckdLt30Chronicity: z.enum(['confirmed', 'excluded']).optional(),
+    ckdLt60Chronicity: z.enum(['confirmed', 'excluded']).optional(),
+    cadOnsetAgeYears: z.number().int().min(0).max(150).optional(),
+    severeAscvdEventCount: z.number().int().nonnegative().optional(),
+  }).strict().optional(),
+  presentation: z.object({
+    encounterId: z.string().min(1),
+    kind: z.enum(['inpatient', 'outpatient']),
+    startedAt: dt.nullable(),
+    admissionAt: dt.nullable(),
+    ageYears: z.number().int().min(0).max(150).nullable(),
+    earliestSurgeryAt: dt.nullable(),
+    earliestMedicationAt: dt.nullable(),
+    admissionHeartRateBpm: z.number().finite().nullable().optional(),
+    admissionSystolicBpMmHg: z.number().finite().nullable().optional(),
+    baselineWeightKg: z.number().finite().nullable().optional(),
+    admissionSerumCreatinine: clinicalFactNormalizedQuantitySchema.nullable().optional(),
+    baselineSerumCreatinine: clinicalFactNormalizedQuantitySchema.nullable().optional(),
+    baselineHemoglobin: clinicalFactNormalizedQuantitySchema.nullable().optional(),
+    baselineWbc: clinicalFactNormalizedQuantitySchema.nullable().optional(),
+    elevatedCardiacBiomarker: z.boolean().nullable().optional(),
+    pciDaptIndication: z.boolean().optional(),
+  }).strict().optional(),
 }).strict()
 export type PlatformOperatorSubject = z.infer<typeof platformOperatorSubjectSchema>
 

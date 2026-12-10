@@ -352,6 +352,9 @@ export function createClinicalEvidenceModule(
           listActivePatientFhirHistoryRows(scope, resourceType, patientId) {
             return fhir.listActivePatientFhirHistoryRows(scope, resourceType, patientId)
           },
+          listPatientEcgExaminationReports(scope, patientId) {
+            return diagnosticsReadRef?.listPatientEcgExaminationReports?.(scope, patientId) ?? []
+          },
           listPatientLaboratoryRequests(scope, patientId) {
             return [...(diagnosticsReadRef?.listPatientLaboratoryRequests(scope, patientId) ?? [])]
           },

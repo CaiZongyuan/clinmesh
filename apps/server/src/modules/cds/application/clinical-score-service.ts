@@ -32,6 +32,10 @@ import {
   evaluateClinicalScores,
   type ClinicalScoreObjectiveFacts,
 } from '@clinmesh/core/clinical-scores'
+import {
+  clinicalScoreDiagnosisCodes, clinicalScoreLabCode, clinicalScorePresentation, matchesCoronaryStent, matchesCoronaryRevascularization, evaluateTroponinElevation,
+  qualifiesClinicalScoreMeasurement,
+} from '@clinmesh/core/clinical-score-input-rules'
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
 import {
@@ -1257,29 +1261,17 @@ export class ClinicalScoreService {
       }
     }
 
-    const ADMISSION_VITALS_MAX_DELAY_MS = 6 * 60 * 60 * 1000
-    const BASELINE_MAX_DELAY_MS = 24 * 60 * 60 * 1000
     const initialVitals = this.#readInpatientVitalSignsByOrder(context, admissionId, 'ASC', undefined, inpatient)
     const latestVitals = this.#readInpatientVitalSignsByOrder(context, admissionId, 'DESC', undefined, inpatient)
     const initialVitalsRecordedMs = parseResourceTimestampMs(initialVitals?.recordedAt)
-    const qualifiesAsAdmissionVitals =
-      initialVitals !== undefined
-      && initialVitalsRecordedMs !== undefined
-      && (admissionAnchorMs === undefined || initialVitalsRecordedMs - admissionAnchorMs <= ADMISSION_VITALS_MAX_DELAY_MS)
-      && (earliestSurgeryMs === undefined || initialVitalsRecordedMs <= earliestSurgeryMs)
-      && (earliestMedExecMs === undefined || initialVitalsRecordedMs <= earliestMedExecMs)
+    const timingGate = { admissionAnchorMs, earliestSurgeryMs, earliestMedExecMs }
+    const qualifiesAsAdmissionVitals = initialVitals !== undefined
+      && qualifiesClinicalScoreMeasurement(initialVitalsRecordedMs, timingGate, 'admission-vital')
 
     const initialWeightedVitals = this.#readInpatientVitalSignsByOrder(context, admissionId, 'ASC', 'weightKg', inpatient)
     const initialWeightRecordedMs = parseResourceTimestampMs(initialWeightedVitals?.recordedAt)
-    const qualifiesAsBaselineWeight =
-      initialWeightedVitals !== undefined
-      && initialWeightRecordedMs !== undefined
-      && (
-        earliestSurgeryMs !== undefined
-          ? initialWeightRecordedMs <= earliestSurgeryMs
-          : (admissionAnchorMs === undefined || initialWeightRecordedMs - admissionAnchorMs <= BASELINE_MAX_DELAY_MS)
-      )
-      && (earliestMedExecMs === undefined || initialWeightRecordedMs <= earliestMedExecMs)
+    const qualifiesAsBaselineWeight = initialWeightedVitals !== undefined
+      && qualifiesClinicalScoreMeasurement(initialWeightRecordedMs, timingGate, 'baseline')
 
     const toVitalSummary = (v: InpatientVitalSignsRecord | undefined): ClinicalScoreVitalSummary | null =>
       v === undefined
@@ -2190,25 +2182,10 @@ export class ClinicalScoreService {
           reference: `Condition/${parsed.data.id}`,
           versionId: parsed.data.meta?.versionId ?? '1',
         }
-        const isStemi =
-          codes.some(code => /^(?:I21\.[0123]|I22\.[0189])/.test(code))
-          || (
-            /ST\s*段?抬高型心肌梗死|急性透壁.*心肌梗死|\bSTEMI\b/i.test(text)
-            && !/非\s*ST\s*段?抬高|non[- ]?ST/i.test(text)
-            && !/(?:无|否认|排除)\s*(?:ST|急性|STEMI)/i.test(text)
-          )
-        const isUaNstemi =
-          codes.some(code => /^(?:I20\.0|I21\.4|I22\.2|I24\.[089])/.test(code))
-          || (
-            /不稳定型心绞痛|非\s*ST\s*段?抬高|心内膜下心肌梗死|\bNSTEMI\b|\bUA\b/i.test(text)
-            && !/(?:无|否认|排除)\s*(?:不稳定|非\s*ST|心内膜下|NSTEMI|UA)/i.test(text)
-          )
-        const isGenericAcs =
-          codes.some(code => /^(?:I21(?:\.9|$)|I22$|I23|I24\.1|394659003|22298006)/.test(code))
-          || (
-            /急性冠脉综合征|急性心肌梗死|acute coronary syndrome/i.test(text)
-            && !/(?:无|否认|排除)\s*(?:急性冠脉|急性心肌梗死|acute coronary)/i.test(text)
-          )
+        const subtype = clinicalScorePresentation(codes, text)
+        const isStemi = subtype === 'stemi'
+        const isUaNstemi = subtype === 'ua-nstemi'
+        const isGenericAcs = subtype === 'acs'
         if (isStemi) {
           stemiSource ??= ref
           acsSource ??= ref
@@ -2237,13 +2214,6 @@ export class ClinicalScoreService {
     let hasActiveP2y12 = false
     let hasActiveAspirin = false
     let activeP2y12Source: ClinicalScoreSourceReference | undefined
-
-    const matchesCoronaryStent = (codes: readonly string[], text: string) =>
-      codes.some(code => /^(?:36\.0[67]|00\.66)/.test(code))
-      || (
-        /冠脉支架|冠状动脉.*支架|药物洗脱支架|经皮冠状动脉介入|\bPCI\b|coronary stent/i.test(text)
-        && !/(?:无|否认|排除)/i.test(text)
-      )
 
     if (inpatient !== undefined) {
       const surgery = inpatient.readSurgerySummary(context, caseId)
@@ -2492,7 +2462,7 @@ export class ClinicalScoreService {
         if (
           quantity === undefined
           || unit === undefined
-          || !(codes.has('1700404A') || codes.has('2160-0') || codes.has('14682-9') || /^(?:血?肌酐|血清肌酐)/i.test(display))
+          || clinicalScoreLabCode([...codes], display) !== '2160-0'
         ) {
           continue
         }
@@ -2687,7 +2657,7 @@ export class ClinicalScoreService {
         if (
           quantity !== undefined
           && unit !== undefined
-          && (codes.has('1700404A') || codes.has('2160-0') || codes.has('14682-9') || /^(?:血?肌酐|血清肌酐)/i.test(display))
+          && clinicalScoreLabCode([...codes], display) === '2160-0'
         ) {
           creatinineHitsDesc.push({
             source,
@@ -2696,10 +2666,7 @@ export class ClinicalScoreService {
           })
         }
         if (
-          codes.has('2100404B') || codes.has('2100404A') || codes.has('2100504A')
-          || codes.has('89579-7') || codes.has('49563-0') || codes.has('10839-9')
-          || codes.has('6598-7') || codes.has('6597-9') || codes.has('67151-1') || codes.has('42757-5')
-          || /肌钙蛋白|troponin/i.test(display)
+          ['89579-7', '10839-9', '6597-9'].includes(clinicalScoreLabCode([...codes], display) ?? '')
         ) {
           const elevated = this.#evaluateTroponinElevation(obs.data)
           if (elevated !== undefined) {
@@ -2713,7 +2680,7 @@ export class ClinicalScoreService {
         if (
           quantity !== undefined
           && unit !== undefined
-          && (codes.has('0100101A') || codes.has('6690-2') || codes.has('26464-8') || /白细胞计数/i.test(display))
+          && clinicalScoreLabCode([...codes], display) === '6690-2'
         ) {
           wbcHitsDesc.push({
             source,
@@ -2724,7 +2691,7 @@ export class ClinicalScoreService {
         if (
           quantity !== undefined
           && unit !== undefined
-          && (codes.has('0100401A') || codes.has('718-7') || /^(?:血红蛋白|hemoglobin)$/i.test(display.trim()))
+          && clinicalScoreLabCode([...codes], display) === '718-7'
         ) {
           hemoglobinHitsDesc.push({
             source,
@@ -2735,7 +2702,7 @@ export class ClinicalScoreService {
         if (
           quantity !== undefined
           && unit !== undefined
-          && (codes.has('2000104A') || codes.has('2093-3') || codes.has('14647-2') || /^(?:总胆固醇|total cholesterol)/i.test(display))
+          && clinicalScoreLabCode([...codes], display) === '2093-3'
         ) {
           tcHitsDesc.push({
             source,
@@ -2747,7 +2714,7 @@ export class ClinicalScoreService {
         if (
           quantity !== undefined
           && unit !== undefined
-          && (codes.has('2000304A') || codes.has('2085-9') || codes.has('14646-4') || /高密度脂蛋白胆固醇|HDL/i.test(display))
+          && clinicalScoreLabCode([...codes], display) === '2085-9'
         ) {
           hdlHitsDesc.push({
             source,
@@ -2759,7 +2726,7 @@ export class ClinicalScoreService {
         if (
           quantity !== undefined
           && unit !== undefined
-          && (codes.has('2000404A') || codes.has('2089-1') || codes.has('13457-7') || codes.has('18262-6') || /低密度脂蛋白胆固醇|LDL/i.test(display))
+          && clinicalScoreLabCode([...codes], display) === '13457-7'
         ) {
           ldlHitsDesc.push({
             source,
@@ -2782,8 +2749,8 @@ export class ClinicalScoreService {
         if (fact.itemCode.code === '2160-0' && fact.presence === 'present') creatinineHitsDesc.push({ source, timestampMs, value: val })
         else if (fact.itemCode.code === '6690-2' && fact.presence === 'present') wbcHitsDesc.push({ source, timestampMs, value: val })
         else if (fact.itemCode.code === '718-7' && fact.presence === 'present') hemoglobinHitsDesc.push({ source, timestampMs, value: val })
-        else if (fact.itemCode.code === '2093-3' && fact.presence === 'present') tcHitsDesc.push({ source, specimenKey: fact.provenance.recordId, timestampMs, value: val })
-        else if (fact.itemCode.code === '2085-9' && fact.presence === 'present') hdlHitsDesc.push({ source, specimenKey: fact.provenance.recordId, timestampMs, value: val })
+        else if (fact.itemCode.code === '2093-3' && fact.presence === 'present') tcHitsDesc.push({ source, specimenKey: fact.specimenOrSite?.specimenId ?? fact.sourceContext?.specimenGroup ?? fact.provenance.recordId, timestampMs, value: val })
+        else if (fact.itemCode.code === '2085-9' && fact.presence === 'present') hdlHitsDesc.push({ source, specimenKey: fact.specimenOrSite?.specimenId ?? fact.sourceContext?.specimenGroup ?? fact.provenance.recordId, timestampMs, value: val })
         else if (fact.itemCode.code === '13457-7' && fact.presence === 'present') ldlHitsDesc.push({ source, timestampMs, value: val })
         else if (fact.itemCode.code === '89579-7' || fact.itemCode.code === '6597-9' || fact.itemCode.code === '10839-9') {
           const parsedObs = ingestedObs !== undefined ? observationResourceSchema.safeParse(ingestedObs) : undefined
@@ -2830,40 +2797,10 @@ export class ClinicalScoreService {
         }
         return a.seq - b.seq
       })
-    const ADMISSION_LAB_MAX_DELAY_MS = 24 * 60 * 60 * 1000
-    const qualifiesAsInpatientAdmissionLab = (timestampMs: number | undefined): boolean => {
-      if (inpatientTimingGate === undefined) return true
-      if (timestampMs === undefined) return false
-      if (
-        inpatientTimingGate.admissionAnchorMs !== undefined
-        && timestampMs - inpatientTimingGate.admissionAnchorMs > ADMISSION_LAB_MAX_DELAY_MS
-      ) {
-        return false
-      }
-      if (inpatientTimingGate.earliestSurgeryMs !== undefined && timestampMs > inpatientTimingGate.earliestSurgeryMs) {
-        return false
-      }
-      if (inpatientTimingGate.earliestMedExecMs !== undefined && timestampMs > inpatientTimingGate.earliestMedExecMs) {
-        return false
-      }
-      return true
-    }
-    const qualifiesAsInpatientBaselineLab = (timestampMs: number | undefined): boolean => {
-      if (inpatientTimingGate === undefined) return true
-      if (timestampMs === undefined) return false
-      if (inpatientTimingGate.earliestSurgeryMs !== undefined) {
-        if (timestampMs > inpatientTimingGate.earliestSurgeryMs) return false
-      } else if (
-        inpatientTimingGate.admissionAnchorMs !== undefined
-        && timestampMs - inpatientTimingGate.admissionAnchorMs > ADMISSION_LAB_MAX_DELAY_MS
-      ) {
-        return false
-      }
-      if (inpatientTimingGate.earliestMedExecMs !== undefined && timestampMs > inpatientTimingGate.earliestMedExecMs) {
-        return false
-      }
-      return true
-    }
+    const qualifiesAsInpatientAdmissionLab = (timestampMs: number | undefined): boolean =>
+      qualifiesClinicalScoreMeasurement(timestampMs, inpatientTimingGate, 'admission-lab')
+    const qualifiesAsInpatientBaselineLab = (timestampMs: number | undefined): boolean =>
+      qualifiesClinicalScoreMeasurement(timestampMs, inpatientTimingGate, 'baseline')
 
     const initialTroponin = troponinChronological[0]
     let elevatedCardiacBiomarker: ClinicalScoreObjectiveFacts['elevatedCardiacBiomarker']
@@ -2981,21 +2918,7 @@ export class ClinicalScoreService {
   }
 
   #evaluateTroponinElevation(obs: z.infer<typeof observationResourceSchema>): boolean | undefined {
-    if (obs.valueBoolean !== undefined) return obs.valueBoolean
-    const interpCodes = (obs.interpretation ?? [])
-      .flatMap(item => [item.text, ...(item.coding ?? []).map(coding => coding.code)])
-      .filter((item): item is string => Boolean(item))
-      .map(item => item.trim().toUpperCase())
-    if (interpCodes.some(code => ['H', 'HH', 'HU', 'A', 'AA', 'POS', 'POSITIVE', 'HIGH', 'CRITICAL', 'ABNORMAL'].includes(code))) {
-      return true
-    }
-    if (interpCodes.some(code => ['N', 'NORMAL', 'NEG', 'NEGATIVE', 'L', 'LL', 'LOW'].includes(code))) {
-      return false
-    }
-    const quantity = obs.valueQuantity?.value
-    const high = obs.referenceRange?.[0]?.high?.value
-    if (quantity !== undefined && high !== undefined) return quantity > high
-    return undefined
+    return evaluateTroponinElevation(obs)
   }
 
   #extractClinicalHistoryFlags(
@@ -3086,43 +3009,7 @@ export class ClinicalScoreService {
           reference: `Condition/${parsed.data.id}`,
           versionId: parsed.data.meta?.versionId ?? '1',
         }
-        const conditionEffectiveCodes = [...codes]
-        if (!codes.some(code => /^[A-Z]\d/i.test(code))) {
-          if (codes.includes('44054006') || codes.includes('73211009') || /糖尿病|diabetes/i.test(text)) {
-            conditionEffectiveCodes.push('E11')
-          }
-          if (
-            codes.includes('709044004')
-            || (
-              /慢性肾脏病|慢性肾功能不全|慢性肾衰竭|糖尿病肾病|chronic kidney disease/i.test(text)
-              && !/(?:无|否认|排除|非)\s*(?:慢性肾|糖尿病肾|chronic kidney)/i.test(text)
-            )
-          ) {
-            conditionEffectiveCodes.push('N18')
-          }
-          if (
-            codes.includes('14669001')
-            || (
-              /急性肾损伤|急性肾衰竭|acute kidney (?:injury|failure)/i.test(text)
-              && !/(?:无|否认|排除|非)\s*(?:急性肾|acute kidney)/i.test(text)
-            )
-          ) {
-            conditionEffectiveCodes.push('N17')
-          }
-          if (codes.includes('38341003') || codes.includes('59621000') || /高血压|hypertension/i.test(text)) {
-            conditionEffectiveCodes.push('I10')
-          }
-          if (codes.includes('370992007') || codes.includes('13644009') || /高脂血症|血脂异常|高胆固醇血症|dyslipidemia|hyperlipidemia/i.test(text)) {
-            conditionEffectiveCodes.push('E78')
-          }
-          if (codes.includes('22298006') || /急性冠脉|急性心肌梗死|不稳定型心绞痛|STEMI|NSTEMI|myocardial infarction/i.test(text)) {
-            conditionEffectiveCodes.push('I21')
-          } else if (codes.includes('230690007') || /脑梗死|缺血性卒中|ischemic stroke/i.test(text)) {
-            conditionEffectiveCodes.push('I63')
-          } else if (codes.includes('53741008') || /冠心病|冠状动脉粥样硬化|心绞痛|coronary/i.test(text)) {
-            conditionEffectiveCodes.push('I25')
-          }
-        }
+        const conditionEffectiveCodes = clinicalScoreDiagnosisCodes(codes, text)
         for (const code of conditionEffectiveCodes) {
           confirmedDiagnoses.push({ code, source: ref })
           if (/^I1[0-5]/i.test(code)) hypertensionConditionRefs.add(ref.reference)
@@ -3211,10 +3098,7 @@ export class ClinicalScoreService {
         }
         const codes = (parsed.data.code?.coding ?? []).map(item => item.code ?? '').filter(Boolean)
         const text = [parsed.data.code?.text, ...(parsed.data.code?.coding ?? []).map(item => item.display)].filter(Boolean).join(' ')
-        if (
-          codes.some(code => /^(?:00\.66|36\.0[67]|36\.1)/i.test(code))
-          || /经皮冠状动脉|冠脉支架|冠状动脉旁路|PCI|CABG|coronary stent|coronary angioplasty/i.test(text)
-        ) {
+        if (matchesCoronaryRevascularization(codes, text)) {
           const ref: ClinicalScoreSourceReference = {
             label: parsed.data.code?.coding?.[0]?.display ?? parsed.data.code?.text ?? `操作 ${parsed.data.id}`,
             reference: `Procedure/${parsed.data.id}`,
@@ -3862,13 +3746,13 @@ export class ClinicalScoreService {
         const specimenKey =
           obs.data.specimen?.reference
           ?? (reportMeta === undefined ? `Observation/${obs.data.id}` : `DiagnosticReport/${reportMeta.rootReportId}`)
-        if (codes.has('2000104A') || codes.has('2093-3') || codes.has('14647-2') || /^(?:总胆固醇|total cholesterol)/i.test(display)) {
+        if (clinicalScoreLabCode([...codes], display) === '2093-3') {
           untreatedTc.push({ seq: seq++, source, specimenKey, timestampMs, value: { unit, value: quantity } })
         }
-        if (codes.has('2000304A') || codes.has('2085-9') || codes.has('14646-4') || /高密度脂蛋白胆固醇|HDL/i.test(display)) {
+        if (clinicalScoreLabCode([...codes], display) === '2085-9') {
           untreatedHdl.push({ seq: seq++, source, specimenKey, timestampMs, value: { unit, value: quantity } })
         }
-        if (codes.has('2000404A') || codes.has('2089-1') || codes.has('13457-7') || codes.has('18262-6') || /低密度脂蛋白胆固醇|LDL/i.test(display)) {
+        if (clinicalScoreLabCode([...codes], display) === '13457-7') {
           untreatedLdl.push({ seq: seq++, source, timestampMs, value: { unit, value: quantity } })
         }
       }

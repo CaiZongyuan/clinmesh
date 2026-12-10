@@ -152,6 +152,19 @@ describe('disease-pack v2 format & platform operator contracts', () => {
     expect(scorableFactSchema.safeParse(sampleScorableFact({ recordStatus: 'entered-in-error' })).success).toBe(false)
   })
 
+  it('用药暴露与手术状态可过算子边界，拒绝损坏时间、负疗程和额外患者字段', () => {
+    const medicationExposure = {
+      resourceType: 'MedicationRequest', reference: 'MedicationRequest/statin', requestReference: null,
+      status: 'stopped', startAt: '2026-09-01T00:00:00Z', endAt: '2026-09-10T00:00:00Z', durationMs: null,
+    }
+    const medication = sampleScorableFact({ category: 'medication', medicationExposure })
+    expect(scorableFactSchema.parse(medication)).toEqual(medication)
+    for (const invalid of [{ startAt: 'yesterday' }, { durationMs: -1 }, { patientName: '合成患者' }, { requestReference: 1 }]) {
+      expect(scorableFactSchema.safeParse({ ...medication, medicationExposure: { ...medicationExposure, ...invalid } }).success).toBe(false)
+    }
+    expect(scorableFactSchema.parse(sampleScorableFact({ category: 'procedure', sourceStatus: 'completed' }))).toMatchObject({ sourceStatus: 'completed' })
+  })
+
   it('validates optional subject demographics on PlatformOperatorInput and rejects identity fields', () => {
     const withSubject = {
       asOf: '2026-12-09T10:00:00+08:00',
