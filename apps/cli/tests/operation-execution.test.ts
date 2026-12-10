@@ -418,7 +418,7 @@ describe('catalog-backed operation execution', () => {
     }
   })
 
-  it('enforces local worldMode × identity × purpose pre-check matching server gateway without issuing business HTTP requests on rejection', async () => {
+  describe('enforces local worldMode × identity × purpose pre-check matching server gateway without issuing business HTTP requests on rejection', () => {
     const diagnosisDraftInput = JSON.stringify({
       encounterId: 'encounter-1',
       encounterVersion: '3',
@@ -699,7 +699,7 @@ describe('catalog-backed operation execution', () => {
       { worldMode: 'live', authMode: 'agent', purpose: 'evaluation', granted: true, opKey: 'liveCommandHumanOnly', expectedCode: 'OPERATION_IDENTITY_NOT_ALLOWED' },
     ]
 
-    for (const testCase of matrix) {
+    it.each(matrix)('$worldMode / $authMode ($purpose, granted=$granted) / $opKey → $expectedCode', async testCase => {
       const op = operations[testCase.opKey]
       const label = `${testCase.worldMode} / ${testCase.authMode}${testCase.purpose ? `(${testCase.purpose}, granted=${testCase.granted})` : ''} / ${op.id}`
       const stdout = captureStream()
@@ -746,26 +746,27 @@ describe('catalog-backed operation execution', () => {
           schemaVersion: 1,
         })
       }
-    }
+    })
 
-    // System-only operations are locally rejected for BOTH human and sandbox evaluation agent
-    const systemOnlyOperation = {
-      id: 'synthetic.system-only.report',
-      identities: ['system'] as const,
-      worlds: ['sandbox', 'live'] as const,
-    }
-    expect(() => assertCliOperationPolicy({
-      authMode: 'human',
-      operation: systemOnlyOperation,
-      worldMode: 'sandbox',
-    })).toThrow(/not allowed for human identity/)
-    expect(() => assertCliOperationPolicy({
-      authMode: 'agent',
-      grantOperationIds: ['synthetic.system-only.report'],
-      grantPurpose: 'evaluation',
-      operation: systemOnlyOperation,
-      worldMode: 'sandbox',
-    })).toThrow(/not allowed for evaluation Agent Grants/)
+    it('rejects system-only operations for both human and sandbox evaluation Agent Grants', () => {
+      const systemOnlyOperation = {
+        id: 'synthetic.system-only.report',
+        identities: ['system'] as const,
+        worlds: ['sandbox', 'live'] as const,
+      }
+      expect(() => assertCliOperationPolicy({
+        authMode: 'human',
+        operation: systemOnlyOperation,
+        worldMode: 'sandbox',
+      })).toThrow(/not allowed for human identity/)
+      expect(() => assertCliOperationPolicy({
+        authMode: 'agent',
+        grantOperationIds: ['synthetic.system-only.report'],
+        grantPurpose: 'evaluation',
+        operation: systemOnlyOperation,
+        worldMode: 'sandbox',
+      })).toThrow(/not allowed for evaluation Agent Grants/)
+    })
   })
 
   it('executes admin integration-assessment get/propose/probe/confirm through CLI and rejects write probe methods locally', async () => {

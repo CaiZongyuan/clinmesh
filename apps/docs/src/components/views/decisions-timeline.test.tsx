@@ -10,7 +10,7 @@ import {
   PUBLIC_DOC_PAGES,
   isForbiddenPublicSource,
 } from '../../../public-manifest.ts'
-import { extractDecisionsProjection } from '../../../scripts/extractors/extract-decisions.ts'
+import { extractDecisionsProjection, type DecisionRecord } from '../../../scripts/extractors/extract-decisions.ts'
 import type { PortalBuildMeta } from '../source-link.tsx'
 
 vi.mock('@rspress/core/runtime', () => ({
@@ -44,6 +44,42 @@ const TEST_META: PortalBuildMeta = {
 }
 
 const projection = extractDecisionsProjection(REPO_ROOT)
+
+const firstTestingAdr = projection.decisions.find(d => d.category === 'testing' && d.modules.length > 0)!
+const viewDecisions = projection.decisions.filter(d =>
+  d.portalRoute !== undefined || d.id === firstTestingAdr.id || JSON.stringify(d).includes('完诊门禁'),
+)
+const viewIds = new Set(viewDecisions.map(d => d.id))
+const countCategories = (decisions: readonly DecisionRecord[]) => ({
+  architecture: decisions.filter(d => d.category === 'architecture').length,
+  feature: decisions.filter(d => d.category === 'feature').length,
+  'bug-fix': decisions.filter(d => d.category === 'bug-fix').length,
+  simplification: decisions.filter(d => d.category === 'simplification').length,
+  process: decisions.filter(d => d.category === 'process').length,
+  testing: decisions.filter(d => d.category === 'testing').length,
+})
+const viewProjection: typeof projection = {
+  decisions: viewDecisions.map(d => ({
+    ...d,
+    refs: d.refs.filter(ref => viewIds.has(ref.to)),
+    refBy: d.refBy.filter(ref => viewIds.has(ref.to)),
+  })),
+  modules: projection.modules.map(module => ({
+    ...module,
+    count: viewDecisions.filter(d => [...d.modules, ...d.contracts].includes(module.id)).length,
+  })).filter(module => module.count > 0),
+  months: projection.months.map(month => {
+    const decisions = viewDecisions.filter(d => d.month === month.id)
+    return { ...month, count: decisions.length, byCategory: countCategories(decisions) }
+  }).filter(month => month.count > 0),
+  stats: {
+    total: viewDecisions.length,
+    curatedCount: viewDecisions.filter(d => d.portalRoute !== undefined).length,
+    totalEdges: viewDecisions.reduce((sum, d) => sum + d.refs.filter(ref => viewIds.has(ref.to)).length, 0),
+    connectedCount: viewDecisions.filter(d => [...d.refs, ...d.refBy].some(ref => viewIds.has(ref.to))).length,
+    byCategory: countCategories(viewDecisions),
+  },
+}
 
 beforeAll(() => {
   if (typeof HTMLElement !== 'undefined') {
@@ -199,28 +235,27 @@ describe('extractDecisionsProjection', () => {
 describe('DecisionsTimeline', () => {
   it('renders PortalShell, monthly milestones, filters by category, and expands all four structured sections on click', async () => {
     const user = userEvent.setup()
-    render(<DecisionsTimeline data={projection} meta={TEST_META} />)
+    render(<DecisionsTimeline data={viewProjection} meta={TEST_META} />)
 
     // PortalShell provenance & entity hub jump
     expect(screen.getByText(/确定性投影 · 锁定提交 1234567890ab/)).toBeTruthy()
     expect(screen.getByRole('region', { name: '演进阶段总览' })).toBeTruthy()
-    expect(screen.getByText(new RegExp(`${projection.stats.total} 篇已落地决策`))).toBeTruthy()
+    expect(screen.getByText(new RegExp(`${viewProjection.stats.total} 篇已落地决策`))).toBeTruthy()
 
     // Filter by category (`测试验证`)
     const testingBtn = screen.getByRole('button', { name: /测试验证/ })
     await user.click(testingBtn)
     expect(testingBtn.getAttribute('aria-pressed')).toBe('true')
-    const testingCount = projection.stats.byCategory.testing
+    const testingCount = viewProjection.stats.byCategory.testing
     expect(
       screen.getByText(
         (_content, el) =>
           el?.tagName === 'SPAN'
-          && el.textContent === `显示 ${testingCount} / ${projection.stats.total} 篇已落地决策`,
+          && el.textContent === `显示 ${testingCount} / ${viewProjection.stats.total} 篇已落地决策`,
       ),
     ).toBeTruthy()
 
     // Click the first testing decision to expand its 4 structured sections
-    const firstTestingAdr = projection.decisions.find(d => d.category === 'testing')!
     const cardToggle = screen.getByRole('button', { name: new RegExp(firstTestingAdr.title.slice(0, 12)) })
     if (cardToggle.getAttribute('aria-expanded') === 'false') {
       await user.click(cardToggle)
@@ -249,13 +284,11 @@ describe('DecisionsTimeline', () => {
     expect(sourceLink.getAttribute('href')).toContain(TEST_META.repositoryRef)
 
     // Module reverse-filter via chip inside expanded panel
-    const firstMod = firstTestingAdr.modules[0]
-    if (firstMod !== undefined) {
-      const modChip = within(detailPanel).getByRole('button', { name: `按模块 ${firstMod} 筛选时间线` })
-      await user.click(modChip)
-      expect(screen.getByRole('button', { name: '移除模块筛选' })).toBeTruthy()
-      await user.click(screen.getByRole('button', { name: '移除模块筛选' }))
-    }
+    const firstMod = firstTestingAdr.modules[0]!
+    const modChip = within(detailPanel).getByRole('button', { name: `按模块 ${firstMod} 筛选时间线` })
+    await user.click(modChip)
+    expect(screen.getByRole('button', { name: '移除模块筛选' })).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: '移除模块筛选' }))
 
     // Restore all categories and filter to curated full-text pages
     await user.click(screen.getByRole('button', { name: '全部分类' }))
@@ -264,7 +297,7 @@ describe('DecisionsTimeline', () => {
       screen.getByText(
         (_content, el) =>
           el?.tagName === 'SPAN'
-          && el.textContent === `显示 ${projection.stats.curatedCount} / ${projection.stats.total} 篇已落地决策`,
+          && el.textContent === `显示 ${viewProjection.stats.curatedCount} / ${viewProjection.stats.total} 篇已落地决策`,
       ),
     ).toBeTruthy()
 
@@ -283,7 +316,8 @@ describe('DecisionsTimeline', () => {
 
     // Search input highlights matched substring via HighlightText `<mark>`
     const searchInput = screen.getByRole('searchbox', { name: '搜索架构决策' })
-    await user.type(searchInput, '完诊门禁')
+    await user.click(searchInput)
+    await user.paste('完诊门禁')
     const marks = document.querySelectorAll('mark')
     expect(marks.length).toBeGreaterThan(0)
     expect(Array.from(marks).some(el => el.textContent === '完诊门禁')).toBe(true)
@@ -317,7 +351,7 @@ describe('DecisionsTimeline', () => {
     const targetAdr = projection.decisions.find(d => d.id === '2026-10-20-registration-numbering-integrity')!
     window.history.replaceState(null, '', `/?adr=${encodeURIComponent(targetAdr.id)}`)
 
-    render(<DecisionsTimeline data={projection} meta={TEST_META} />)
+    render(<DecisionsTimeline data={viewProjection} meta={TEST_META} />)
 
     const panel = screen.getByRole('region', { name: `决策详情：${targetAdr.title}` })
     expect(within(panel).getByText('01 问题与动机')).toBeTruthy()

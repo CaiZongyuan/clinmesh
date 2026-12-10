@@ -32,7 +32,7 @@ import {
 } from '@clinmesh/contracts/inpatient-surgery'
 import { inpatientTransferResponseSchema } from '@clinmesh/contracts/inpatient-transfer'
 import { afterEach, describe, expect, it } from 'vitest'
-import { verifyPackageBoundaries } from '../../../scripts/verify/verify-package-boundaries.ts'
+import { verifyRepositoryPackageBoundaries } from './fixtures/package-boundaries.ts'
 import { syntheticNhcMedicalServiceSnapshot, syntheticWstValueSetSnapshot } from '../src/modules/hospital-catalog/index.ts'
 import { syntheticNhsaMedicationProductSnapshot } from '../src/modules/hospital-catalog/index.ts'
 import {
@@ -261,7 +261,7 @@ describe('M3.6 Inpatient module (modules/inpatient)', () => {
     })
 
     // 8. Full AST + SQL + Tarjan SCC boundary verification reports zero violations
-    const report = verifyPackageBoundaries(resolve(SERVER_SRC_DIR, '../../..'))
+    const report = verifyRepositoryPackageBoundaries(resolve(SERVER_SRC_DIR, '../../..'))
     expect(report.errors).toEqual([])
   }, 30_000)
 
