@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { afterEach, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { clinicalFactLedgerSchema, clinicalFactVerificationResponseSchema } from '@clinmesh/contracts/clinical-fact-ledger'
+import { clinicalReportedFactSchema } from '@clinmesh/contracts/clinical-reported-fact'
 import { adoptClinicalChangesetResponseSchema, editClinicalChangesetResponseSchema, readClinicalChangesetResponseSchema, proposeClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
 import { clinicalScoreBundleSchema } from '@clinmesh/contracts/clinical-scores'
 import { sessionContextSchema, scenarioStateSchema, startVisitResponseSchema } from '@clinmesh/contracts/his'
@@ -43,7 +44,7 @@ async function setup() {
   const publisher = runtime.moduleHost.ports.resolve(CLINICAL_REPORTED_FACTS_PORT)
   const register = (sourceSystemId: 'clinmesh-previsit-intake' | 'clinmesh-ambient-scribe' | 'clinmesh-followup-reply' | 'clinmesh-external-manual-entry', extra: Partial<import('@clinmesh/contracts/clinical-reported-fact').ClinicalReportedFactInput> = {}) => runtime.commands.execute({
     context, operation: 'test.reported-fact.publish', input: { sourceSystemId, ...extra },
-    idempotencyKey: randomUUID(), expectedVersions: {}, dataSchema: z.object({ reportedFactId: z.string() }).loose(),
+    idempotencyKey: randomUUID(), expectedVersions: {}, dataSchema: clinicalReportedFactSchema,
   }, () => ({ data: publisher.registerInCurrentTransaction(context, {
     patientId: visit.patient.id, subjectKind: 'outpatient', subjectId: visit.caseId,
     sourceSystemId, category: 'laboratory', itemCode: { code: '2160-0', system: 'http://loinc.org', display: '血清肌酐' },
@@ -241,7 +242,7 @@ it('采纳自报风险事实后按确切出处进入评分，拒绝、未知、�
   ] as const
   const facts = inputs.map(item => register('clinmesh-previsit-intake', {
     category: 'bedside-questionnaire', itemCode: { code: item.code, system: 'urn:clinmesh:clinical-risk-assessment', display: item.code },
-    sourceItemKey: item.code, sourceReference: `Previsit/${item.code}`, value: { rawText: String(item.value), normalizedValue: item.value },
+    sourceItemKey: item.code, sourceReference: `Previsit/${item.code}/${'versioned-source-'.repeat(15)}`, value: { rawText: String(item.value), normalizedValue: item.value },
   }))
   const before = await scores()
   const beforeVerification = (await ledger()).trace.evaluatedAsOf

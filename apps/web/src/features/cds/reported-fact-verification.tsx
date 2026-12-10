@@ -42,13 +42,21 @@ function ReportedFactVerification({ enabled, locale, scope, target }: {
       : `/api/his/v1/inpatient/admissions/${encodeURIComponent(id)}/clinical-fact-ledger`, clinicalFactLedgerSchema, signal),
   })
   const verify = useMutation({
-    mutationFn: (fact: ClinicalFact) => verifyClinicalFact(target, { factId: fact.factId, expectedSourceVersion: fact.provenance.recordVersion }, newIdempotencyKey()),
+    mutationFn: (fact: ClinicalFact) => {
+      const subject = fact.provenance.reportedFact
+      const body = { factId: fact.factId, expectedSourceVersion: fact.provenance.recordVersion }
+      const key = newIdempotencyKey()
+      if (subject === undefined) return verifyClinicalFact(target, body, key)
+      if (subject.subjectKind === 'outpatient') return verifyClinicalFact({ kind: 'outpatient', caseId: subject.subjectId }, body, key)
+      if (subject.subjectKind === 'inpatient') return verifyClinicalFact({ kind: 'inpatient', admissionId: subject.subjectId }, body, key)
+      if (ledger.data === undefined) throw new Error('事实总账尚未就绪')
+      return verifyClinicalFact({ kind: subject.subjectKind, subjectId: subject.subjectId, patientId: ledger.data.patientId }, body, key)
+    },
     onSuccess: async () => {
       await Promise.all([client.invalidateQueries({ queryKey }), invalidateDiseasePackQueries(client, scope, target)])
     },
   })
-  const facts = ledger.data?.facts.filter(fact => fact.qualityFlags.includes('reported-unverified')
-    && (fact.provenance.reportedFact === undefined || (fact.provenance.reportedFact.subjectKind === target.kind && fact.provenance.reportedFact.subjectId === id))) ?? []
+  const facts = ledger.data?.facts.filter(fact => fact.qualityFlags.includes('reported-unverified')) ?? []
   if (!enabled || facts.length === 0) return null
   return <section aria-label={zh ? '患者自报事实采信' : 'Patient reported fact verification'} className="flex flex-col gap-2 p-3 text-xs">
     {facts.map(fact => <div className="flex flex-wrap items-center gap-2" key={fact.factId}>

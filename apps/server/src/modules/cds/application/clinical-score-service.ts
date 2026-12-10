@@ -1777,7 +1777,7 @@ export class ClinicalScoreService {
     const admissionAge = completedAgeYears(birthDateRaw, businessDate(options.presentationIso ?? options.now))
     const sex = patient.gender === 'male' ? 'male' : patient.gender === 'female' ? 'female' : undefined
 
-    const riskAssessment = this.latestRiskAssessment(context, options.caseId, options.now)
+    const riskAssessment = this.latestRiskAssessment(context, options.caseId, options.isArchivedCutoff ? options.now : undefined)
     const riskRef: ClinicalScoreSourceReference | undefined = riskAssessment.observationId !== null && riskAssessment.observationVersion !== null
       ? {
           label: '专病风险评估',
@@ -1966,7 +1966,7 @@ export class ClinicalScoreService {
       if (!parsed.success) return undefined
       return { value: parsed.data, source: {
         label: `已采信自报 ${fact.itemCode.display}`.slice(0, 120),
-        reference: fact.provenance.recordId.slice(0, 200), versionId: fact.provenance.recordVersion,
+        reference: fact.provenance.recordId, versionId: fact.provenance.recordVersion,
       } }
     }
     const reportedRisk = {
@@ -2811,7 +2811,7 @@ export class ClinicalScoreService {
     for (const fact of factGate?.verifiedSupplementalFacts ?? []) {
       appendFactToAnalyteHits(fact, {
         label: `${fact.provenance.recordType === 'ClinicalReportedFact' ? '已采信自报' : '外院已核实'} ${fact.itemCode.display}`.slice(0, 120),
-        reference: fact.provenance.recordId.slice(0, 200),
+        reference: fact.provenance.recordId,
         versionId: fact.provenance.recordVersion,
       })
     }
