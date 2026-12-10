@@ -514,16 +514,17 @@ export interface ClinicalEvidenceDiseasePackRegistryPort {
   resolvePackVocabulary(effective: EffectiveDiseasePack): ConceptVocabulary
 }
 
-export interface ExecuteDiseasePackOperatorInput {
+export type ExecuteDiseasePackOperatorInput = {
   readonly asOf: string
   readonly context: ActorContext
   readonly operatorId: string
   readonly operatorVersion?: number | undefined
-  readonly packId: string
-  readonly packVersion: string
   readonly params?: Readonly<Record<string, OperatorParamValue>> | undefined
   readonly patientId: string
-}
+} & (
+  | { readonly packId: string; readonly packVersion: string }
+  | { readonly packId?: undefined; readonly packVersion?: undefined }
+)
 
 export interface ClinicalEvidenceActiveRuntimeSummary {
   readonly activePacks: readonly EffectiveDiseasePack[]

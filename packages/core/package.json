@@ -17,6 +17,7 @@
     "./references": "./src/references.ts",
     "./medication-safety": "./src/medication-safety.ts",
     "./order-set-screening": "./src/order-set-screening.ts",
+    "./platform-operators": "./src/platform-operators.ts",
     "./clinical-scores": "./src/clinical-scores.ts",
     "./clinical-quality": "./src/clinical-quality.ts",
     "./clinical-fact-ledger": "./src/clinical-fact-ledger.ts",

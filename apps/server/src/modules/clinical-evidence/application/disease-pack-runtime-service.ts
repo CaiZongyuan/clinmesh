@@ -14,6 +14,8 @@ import {
   diseasePackToolAuthorizeBodySchema,
   formatOperatorVersionKey,
   isOperatorVersionLockCompatible,
+  parsePlatformOperatorResult,
+  platformOperatorResultSchema,
   type DeduplicatedQuestionnaireItem,
   type DiseasePack,
   type DiseasePackCatalogList,
@@ -38,7 +40,7 @@ import {
 import { type PackSourceSummary } from '@clinmesh/contracts/guideline-topics'
 import type { ClinicalReviewerRecord } from '@clinmesh/contracts/knowledge-claims'
 import { isAtOrBeforeCutoff, isBeforeCutoff, parseIsoTimestampMs } from '@clinmesh/core/as-of-cutoff'
-import { formatClinicalFactSummaryZh } from '@clinmesh/core/clinical-fact-ledger'
+import { formatClinicalFactSummaryZh, resolveCanonicalItemCode } from '@clinmesh/core/clinical-fact-ledger'
 import {
   resolveEffectiveConceptVocabulary,
 } from '@clinmesh/core/concept-vocabulary'
@@ -60,6 +62,7 @@ import {
   type PackMatchedCondition,
   type PublicLayerPolicyInput,
 } from '@clinmesh/core/disease-pack'
+import { getPlatformOperator, listPlatformOperators, type PlatformOperatorDefinition } from '@clinmesh/core/platform-operators'
 import { toFactVersionRefs } from '@clinmesh/core/clinical-prompt-cards'
 import {
   AuditQuery,
@@ -754,9 +757,8 @@ export class DiseasePackRuntimeService {
   }
 
   /**
-   * 专病包算子宿主执行入口：
-   * - 仅执行清单中声明且落盘于该包版本制品中的算子，严禁绕过沙箱或走私有算子端口；
-   * - 宿主负责可评分事实过滤与确定性截取、主体人口学派生、调用参数校验、实现锁定核验、输出校验与进程内故障降级。
+   * 平台与专病包算子宿主执行入口；包内代码仅从已声明制品进入沙箱。
+   * 宿主负责可评分输入、主体人口学、参数与结果校验，包算子另执行锁定及故障降级。
    */
   async executePackOperator(input: ExecuteDiseasePackOperatorInput): Promise<PlatformOperatorResult> {
     const asOfParsed = isoDateTimeWithOffsetSchema.safeParse(input.asOf)
@@ -768,7 +770,27 @@ export class DiseasePackRuntimeService {
       )
     }
     const asOf = asOfParsed.data
+    if (input.packId === undefined) {
+      const matches = listPlatformOperators().filter(op => op.id === input.operatorId && (input.operatorVersion === undefined || op.version === input.operatorVersion))
+      if (matches.length !== 1) {
+        throw new DiseasePackRuntimeError(
+          matches.length === 0 ? 'DISEASE_PACK_OPERATOR_NOT_FOUND' : 'DISEASE_PACK_OPERATOR_AMBIGUOUS',
+          `平台算子 ${input.operatorId}@${input.operatorVersion ?? '*'} 无法唯一解析`,
+          matches.length === 0 ? 404 : 400,
+        )
+      }
+      return this.#executePlatformOperator(input, asOf, matches[0]!)
+    }
     const effective = this.registry.getEffective(input.packId, input.packVersion)
+    const formulaRefs = effective.pack.formulaRefs.filter(ref => ref.formulaId === input.operatorId && (input.operatorVersion === undefined || ref.version === input.operatorVersion))
+    if (formulaRefs.length > 1) {
+      throw new DiseasePackRuntimeError('DISEASE_PACK_OPERATOR_AMBIGUOUS', `公式 ${input.operatorId} 存在多个版本，请显式指定 operatorVersion`, 400)
+    }
+    if (formulaRefs.length === 1) {
+      const ref = formulaRefs[0]!
+      const operator = getPlatformOperator(ref.formulaId, ref.version)
+      if (operator !== undefined) return this.#executePlatformOperator(input, asOf, operator)
+    }
     const matchingOperators = effective.pack.manifest.operators.filter((op) => (
       op.id === input.operatorId
       && (input.operatorVersion === undefined || op.version === input.operatorVersion)
@@ -848,20 +870,7 @@ export class DiseasePackRuntimeService {
       })
     }
 
-    const ledger = this.#factLedger.buildInternalLedger(
-      input.context,
-      { id: input.patientId, kind: 'patient', patientId: input.patientId },
-      { asOf, includeSuperseded: false },
-    )
-    const facts = selectScorableFactsForOperator(ledger.facts, declaration)
-    const patientResource = this.#safeReadPatientResource(input.context, input.patientId)
-    const subject = deriveOperatorSubject(patientResource, asOf)
-    const operatorInput: PlatformOperatorInput = {
-      asOf,
-      facts,
-      params: resolvedParams,
-      ...(subject === undefined ? {} : { subject }),
-    }
+    const operatorInput = this.#buildOperatorInput(input, asOf, declaration, resolvedParams)
 
     const outcome = await this.#operatorSandbox.execute({
       expectedOutputKind: declaration.outputKind,
@@ -876,7 +885,7 @@ export class DiseasePackRuntimeService {
 
     if (outcome.ok) {
       this.registry.recordOperatorSuccess(input.packId, input.packVersion, declaration.id, declaration.version)
-      return outcome.result
+      return this.#applyFindingAnchors(input, asOf, outcome.result)
     }
 
     if (outcome.reason === 'input-too-large') {
@@ -890,6 +899,56 @@ export class DiseasePackRuntimeService {
       deterministic: outcome.deterministic,
       reason: outcome.reason,
     })
+  }
+
+  #executePlatformOperator(
+    input: ExecuteDiseasePackOperatorInput,
+    asOf: string,
+    operator: PlatformOperatorDefinition,
+  ): PlatformOperatorResult {
+    const params = resolveOperatorParams(operator, input.params)
+    const operatorInput = this.#buildOperatorInput(input, asOf, operator, params, operator.inputItemCodes)
+    return this.#applyFindingAnchors(input, asOf, parsePlatformOperatorResult(operator.evaluate(operatorInput), operator.outputKind))
+  }
+
+  #applyFindingAnchors(input: ExecuteDiseasePackOperatorInput, asOf: string, result: PlatformOperatorResult): PlatformOperatorResult {
+    if (result.kind !== 'lesion-correspondence') return result
+    const pairKey = (from: string, to: string) => JSON.stringify([from.replace(/^Observation\//, ''), to.replace(/^Observation\//, '')].sort())
+    const anchors = this.#evidence.listEffectiveClinicalFindingLinks(input.context, input.patientId, asOf)
+    const byPair = new Map(anchors.map(anchor => [pairKey(anchor.earlier_observation_id, anchor.later_observation_id), anchor]))
+    const covered = new Set<string>()
+    const pairs = result.pairs.map(pair => {
+      const key = pairKey(pair.from, pair.to)
+      covered.add(key)
+      const anchor = byPair.get(key)
+      return anchor === undefined ? pair : { ...pair, relation: anchor.decision === 'confirmed-same' ? 'same' as const : 'different' as const }
+    })
+    for (const [key, anchor] of byPair) {
+      if (covered.has(key)) continue
+      pairs.push({ from: anchor.earlier_observation_id, to: anchor.later_observation_id, relation: anchor.decision === 'confirmed-same' ? 'same' : 'different' })
+    }
+    const parsed = platformOperatorResultSchema.safeParse({ kind: result.kind, pairs })
+    return parsed.success ? parsed.data : { kind: 'unavailable', reason: 'insufficient-input' }
+  }
+
+  #buildOperatorInput(
+    input: ExecuteDiseasePackOperatorInput,
+    asOf: string,
+    declaration: Pick<DiseasePackOperatorDeclaration, 'inputCategories' | 'maxInputFacts'>,
+    params: PlatformOperatorInput['params'],
+    itemCodes?: readonly string[],
+  ): PlatformOperatorInput {
+    const ledger = this.#factLedger.buildInternalLedger(
+      input.context,
+      { id: input.patientId, kind: 'patient', patientId: input.patientId },
+      { asOf, includeSuperseded: false },
+    )
+    const relevant = itemCodes === undefined || itemCodes.length === 0 ? ledger.facts : ledger.facts.filter(f => (
+      f.category === 'diagnosis' || f.category === 'procedure' || itemCodes.includes(resolveCanonicalItemCode(f.itemCode.code))
+    ))
+    const facts = selectScorableFactsForOperator(relevant, declaration)
+    const subject = deriveOperatorSubject(this.#safeReadPatientResource(input.context, input.patientId), asOf)
+    return { asOf, facts, params, ...(subject === undefined ? {} : { subject }) }
   }
 
   #safeReadPatientResource(

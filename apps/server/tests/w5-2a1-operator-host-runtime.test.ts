@@ -11,6 +11,7 @@ import {
   diseasePackToggleResponseSchema,
   type DiseasePackOperatorDeclaration,
 } from '@clinmesh/contracts/disease-pack'
+import { calculateCkdEpi2021Egfr } from '@clinmesh/core/clinical-scores'
 import {
   createPatientResponseSchema,
   doctorQueueSchema,
@@ -269,6 +270,29 @@ function makeSyntheticClinicalFact(overrides: Partial<ClinicalFact> = {}): Clini
     ...overrides,
   }
 }
+
+describe('平台与包算子统一宿主入口 (W5-2a2)', () => {
+  it('平台公式直接执行与包内公式引用一致，采用宿主主体及可评分规范化事实', async () => {
+    const { actor, runtime, scenario } = await bootTestRuntime({ diseasePackDirs: [join(import.meta.dirname, '../disease-packs/coronary-cad')] })
+    const patientId = uuidv7()
+    runtime.fhir.create(scenario, { resourceType: 'Patient', id: patientId, birthDate: '1960-05-01', gender: 'female' })
+    runtime.fhir.create(scenario, {
+      resourceType: 'Observation', id: 'platform-creatinine', status: 'corrected',
+      category: [{ coding: [{ code: 'laboratory' }] }],
+      code: { coding: [{ system: 'http://loinc.org', code: '2160-0', display: '肌酐' }] },
+      effectiveDateTime: '2026-12-09T08:00:00+08:00', issued: '2026-12-09T08:10:00+08:00',
+      subject: { reference: `Patient/${patientId}` }, valueQuantity: { unit: 'umol/L', value: 106.08 },
+    })
+    const request = { asOf: '2026-12-09T10:00:00+08:00', context: actor, operatorId: 'ckd-epi-2021', operatorVersion: 1, patientId }
+    const direct = calculateCkdEpi2021Egfr({ ageYears: 66, sex: 'female', serumCreatinine: { unit: 'umol/L', value: 106.08 } })
+    const result = await runtime.clinicalEvidence.executePackOperator(request)
+    expect(result).toMatchObject({ kind: 'score', band: direct.tierCode, value: direct.value, inputsMissing: [] })
+    expect(await runtime.clinicalEvidence.executePackOperator({ ...request, packId: 'coronary-cad', packVersion: runtime.diseasePacks.registry.getEffective('coronary-cad').pack.manifest.version })).toEqual(result)
+    expect(await runtime.clinicalEvidence.executePackOperator({ ...request, operatorId: 'trend-slope', params: { itemCode: '2160-0' } })).toEqual({ kind: 'unavailable', reason: 'insufficient-input' })
+    await expect(runtime.clinicalEvidence.executePackOperator({ ...request, operatorVersion: 99 })).rejects.toMatchObject({ code: 'DISEASE_PACK_OPERATOR_NOT_FOUND' })
+    await expect(runtime.clinicalEvidence.executePackOperator({ ...request, params: { injectedAge: 10 } })).rejects.toMatchObject({ code: 'OPERATOR_PARAM_INVALID' })
+  })
+})
 
 describe('operator runtime pure domain rules (W5-2a1)', () => {
   it('filters scorable facts with presence whitelist, excludes entered-in-error & ineligible, keeps future corrected, and truncates deterministically', () => {

@@ -1,0 +1,180 @@
+import type { ClinicalFactCategory } from '@clinmesh/contracts/clinical-fact-ledger'
+import {
+  killipClassSchema, priorBleedingHistorySchema, smokingStatusSchema,
+  type ClinicalScoreId,
+} from '@clinmesh/contracts/clinical-scores'
+import type {
+  OperatorParamDeclaration, PlatformOperatorInput, PlatformOperatorOutputKind, PlatformOperatorResult, ScorableFact,
+} from '@clinmesh/contracts/disease-pack-operators'
+import { resolveCanonicalItemCode } from './clinical-fact-ledger.ts'
+import { evaluateClinicalScores, type ClinicalScoreObjectiveFacts } from './clinical-scores.ts'
+
+export interface PlatformFormulaDefinition {
+  readonly formulaId: string
+  readonly version: number
+  readonly titleZh: string
+  readonly titleEn: string
+  readonly category: 'renal' | 'cardiovascular-risk' | 'lipid'
+}
+
+export interface PlatformOperatorDefinition {
+  readonly id: string
+  readonly version: number
+  readonly outputKind: PlatformOperatorOutputKind
+  readonly inputCategories: ClinicalFactCategory[]
+  readonly inputItemCodes: readonly string[]
+  readonly maxInputFacts: number
+  readonly params: OperatorParamDeclaration[]
+  readonly formula?: PlatformFormulaDefinition
+  evaluate(input: PlatformOperatorInput): PlatformOperatorResult
+}
+
+const insufficient: PlatformOperatorResult = { kind: 'unavailable', reason: 'insufficient-input' }
+const troponinCodes = ['89579-7', '10839-9', '6597-9']
+const lipidCodes = ['13457-7', '2093-3', '2085-9']
+const riskCodes = [
+  'killip-class', 'cardiac-arrest-on-admission', 'st-segment-deviation',
+  'aspirin-used-last-7-days', 'known-coronary-stenosis-ge-50', 'angina-episodes-24h',
+  'prior-bleeding-history', 'smoking-status', 'family-history-premature-cad',
+]
+
+function quantity(fact: ScorableFact | undefined): { unit: string; value: number } | undefined {
+  const value = fact?.value.normalizedValue
+  return value !== null && typeof value === 'object' && 'unit' in value ? value : undefined
+}
+
+function sourced<T>(value: T | undefined): { value: T } | undefined {
+  return value === undefined ? undefined : { value }
+}
+
+function objectiveFacts(input: PlatformOperatorInput): ClinicalScoreObjectiveFacts {
+  const facts = [...input.facts].sort((a, b) => {
+    const time = (Date.parse(b.effectiveAt ?? '') || 0) - (Date.parse(a.effectiveAt ?? '') || 0)
+    return time || (a.factId < b.factId ? -1 : a.factId > b.factId ? 1 : 0)
+  })
+  const latest = (category: ClinicalFactCategory, code: string) => facts.find(f => f.category === category && resolveCanonicalItemCode(f.itemCode.code) === code)
+  const q = (category: ClinicalFactCategory, code: string) => {
+    const f = latest(category, code)
+    return f?.presence === 'present' ? quantity(f) : undefined
+  }
+  const bedside = (code: string) => latest('bedside-questionnaire', code)?.value.normalizedValue
+  const boolean = (code: string) => {
+    const v = bedside(code)
+    return typeof v === 'boolean' ? v : undefined
+  }
+  const numeric = (code: string) => {
+    const v = bedside(code)
+    return typeof v === 'number' ? v : undefined
+  }
+  const diagnoses = facts.filter(f => f.category === 'diagnosis' && f.presence === 'present')
+  const troponin = facts.find(f => f.category === 'laboratory' && troponinCodes.includes(resolveCanonicalItemCode(f.itemCode.code)) && f.presence === 'present')
+  const pci = facts.find(f => f.category === 'procedure' && f.presence === 'present' && /^(?:00\.66|36\.0[67])/.test(f.itemCode.code))
+  const killip = killipClassSchema.safeParse(bedside('killip-class'))
+  const smoking = smokingStatusSchema.safeParse(bedside('smoking-status'))
+  const bleeding = priorBleedingHistorySchema.safeParse(bedside('prior-bleeding-history'))
+  return {
+    ...(input.subject?.ageYears == null ? {} : { ageYears: { value: input.subject.ageYears } }),
+    ...(input.subject === undefined || input.subject.sex === 'unknown' ? {} : { sex: { value: input.subject.sex } }),
+    confirmedDiagnoses: diagnoses.map(f => ({ code: f.itemCode.code, source: { label: f.itemCode.display, reference: f.factId, versionId: '1' } })),
+    ...Object.fromEntries(Object.entries({
+      serumCreatinine: sourced(q('laboratory', '2160-0')),
+      hemoglobin: sourced(q('laboratory', '718-7')),
+      wbc: sourced(q('laboratory', '6690-2')),
+      ldlCholesterol: sourced(q('laboratory', '13457-7')),
+      totalCholesterol: sourced(q('laboratory', '2093-3')),
+      hdlCholesterol: sourced(q('laboratory', '2085-9')),
+      heartRateBpm: sourced(q('vital-sign', '8867-4')?.unit === '/min' ? q('vital-sign', '8867-4')?.value : undefined),
+      systolicBpMmHg: sourced(q('vital-sign', '8480-6')?.unit === 'mmHg' ? q('vital-sign', '8480-6')?.value : undefined),
+      diastolicBpMmHg: sourced(q('vital-sign', '8462-4')?.unit === 'mmHg' ? q('vital-sign', '8462-4')?.value : undefined),
+      weightKg: sourced(q('vital-sign', '29463-7')?.unit === 'kg' ? q('vital-sign', '29463-7')?.value : undefined),
+      heightCm: sourced(q('vital-sign', '8302-2')?.unit === 'cm' ? q('vital-sign', '8302-2')?.value : undefined),
+      killipClass: sourced(killip.success ? killip.data : undefined),
+      smokingStatus: sourced(smoking.success ? smoking.data : undefined),
+      priorBleedingHistory: sourced(bleeding.success ? bleeding.data : undefined),
+      cardiacArrestOnAdmission: sourced(boolean('cardiac-arrest-on-admission')),
+      stSegmentDeviation: sourced(boolean('st-segment-deviation')),
+      aspirinUsedLast7Days: sourced(boolean('aspirin-used-last-7-days')),
+      knownCoronaryRevascularizationOrStenosisGe50: sourced(boolean('known-coronary-stenosis-ge-50')),
+      familyHistoryPrematureCad: sourced(boolean('family-history-premature-cad')),
+      anginaEpisodes24h: sourced(numeric('angina-episodes-24h')),
+      elevatedCardiacBiomarker: sourced(troponin?.abnormal ?? undefined),
+      pciDaptIndication: sourced(pci === undefined ? undefined : true),
+    } satisfies { [K in keyof ClinicalScoreObjectiveFacts]?: ClinicalScoreObjectiveFacts[K] | undefined }).filter(([, value]) => value !== undefined)),
+  }
+}
+
+function formulaOperator(
+  formula: PlatformFormulaDefinition,
+  scoreId: ClinicalScoreId,
+  inputCategories: ClinicalFactCategory[],
+  inputItemCodes: readonly string[],
+): PlatformOperatorDefinition {
+  return {
+    formula, id: formula.formulaId, inputCategories, inputItemCodes,
+    maxInputFacts: 2000, outputKind: 'score', params: [], version: formula.version,
+    evaluate(input) {
+      const selected = input.facts.filter(f => inputCategories.includes(f.category) && (
+        f.category === 'diagnosis' || f.category === 'procedure' || inputItemCodes.includes(resolveCanonicalItemCode(f.itemCode.code))
+      ))
+      try {
+        const mapped = objectiveFacts({ ...input, facts: selected })
+        const result = evaluateClinicalScores(mapped).find(score => score.id === scoreId)!
+        return result.status === 'incomplete' ? insufficient : {
+          band: result.tierCode, inputsMissing: result.missingInputs,
+          inputsUsed: Object.keys(mapped).filter(key => key !== 'confirmedDiagnoses' || mapped.confirmedDiagnoses.length > 0),
+          kind: 'score', value: result.value,
+        }
+      } catch (error) {
+        if (error instanceof RangeError) return insufficient
+        throw error
+      }
+    },
+  }
+}
+
+const operators: readonly PlatformOperatorDefinition[] = [
+  formulaOperator({ category: 'renal', formulaId: 'ckd-epi-2021', titleEn: 'CKD-EPI 2021 eGFR', titleZh: 'CKD-EPI 2021 估算肾小球滤过率', version: 1 }, 'ckd-epi-2021-egfr', ['laboratory'], ['2160-0']),
+  formulaOperator({ category: 'renal', formulaId: 'cockcroft-gault', titleEn: 'Cockcroft-Gault Creatinine Clearance', titleZh: 'Cockcroft-Gault 肌酐清除率', version: 1 }, 'cockcroft-gault-crcl', ['laboratory', 'vital-sign'], ['2160-0', '29463-7']),
+  formulaOperator({ category: 'cardiovascular-risk', formulaId: 'grace-acs', titleEn: 'GRACE ACS Risk Score', titleZh: 'GRACE 急性冠脉综合征评分', version: 1 }, 'grace-acs', ['diagnosis', 'laboratory', 'vital-sign', 'bedside-questionnaire'], ['2160-0', '8867-4', '8480-6', ...troponinCodes, 'killip-class', 'cardiac-arrest-on-admission', 'st-segment-deviation']),
+  formulaOperator({ category: 'cardiovascular-risk', formulaId: 'timi-ua-nstemi', titleEn: 'TIMI UA/NSTEMI Risk Score', titleZh: 'TIMI UA/NSTEMI 危险评分', version: 1 }, 'timi-ua-nstemi', ['diagnosis', 'laboratory', 'bedside-questionnaire'], [...lipidCodes, ...troponinCodes, ...riskCodes]),
+  formulaOperator({ category: 'cardiovascular-risk', formulaId: 'precise-dapt', titleEn: 'PRECISE-DAPT Bleeding Score', titleZh: 'PRECISE-DAPT 出血风险评分', version: 1 }, 'precise-dapt', ['laboratory', 'vital-sign', 'procedure', 'bedside-questionnaire'], ['2160-0', '718-7', '6690-2', '29463-7', 'prior-bleeding-history']),
+  formulaOperator({ category: 'lipid', formulaId: 'ascvd-ldl-target', titleEn: 'ASCVD Risk & LDL-C Goal', titleZh: 'ASCVD 危险分层与 LDL-C 目标值', version: 1 }, 'ascvd-ldl-target', ['diagnosis', 'laboratory', 'vital-sign', 'bedside-questionnaire'], ['2160-0', ...lipidCodes, '8480-6', '8462-4', '29463-7', '8302-2', 'smoking-status', 'known-coronary-stenosis-ge-50']),
+  {
+    id: 'trend-slope', version: 1, outputKind: 'trend',
+    inputCategories: ['laboratory', 'vital-sign', 'examination', 'procedure', 'bedside-questionnaire'],
+    inputItemCodes: [], maxInputFacts: 2000,
+    params: [
+      { key: 'itemCode', role: 'localization', valueType: 'string', defaultValue: '' },
+      { key: 'minPoints', role: 'localization', valueType: 'number', defaultValue: 2 },
+    ],
+    evaluate(input) {
+      const minimum = input.params['minPoints'] ?? 2
+      if (typeof minimum !== 'number' || !Number.isInteger(minimum) || minimum < 2) return insufficient
+      const points = input.facts
+        .filter(f => f.itemCode.code === input.params['itemCode'] && f.presence === 'present' && f.effectiveAt !== null)
+        .map(f => ({ time: Date.parse(f.effectiveAt!), quantity: quantity(f), id: f.factId }))
+        .filter((point): point is typeof point & { quantity: { unit: string; value: number } } => (
+          point.quantity !== undefined && Number.isFinite(point.time)
+        ))
+        .sort((a, b) => a.time - b.time || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+      const unit = points[0]?.quantity.unit
+      if (points.length < minimum || unit === undefined || points.some(p => p.quantity.unit !== unit)) return insufficient
+      const origin = points[0]!.time
+      const xs = points.map(p => (p.time - origin) / (365 * 24 * 60 * 60 * 1000))
+      const meanX = xs.reduce((sum, x) => sum + x, 0) / points.length
+      const meanY = points.reduce((sum, p) => sum + p.quantity.value, 0) / points.length
+      const denominator = xs.reduce((sum, x) => sum + (x - meanX) ** 2, 0)
+      if (denominator === 0) return insufficient
+      const slopePerYear = points.reduce((sum, p, i) => sum + (xs[i]! - meanX) * (p.quantity.value - meanY), 0) / denominator
+      return Number.isFinite(slopePerYear) ? { kind: 'trend', points: points.length, slopePerYear, unit } : insufficient
+    },
+  },
+]
+
+export function getPlatformOperator(id: string, version: number): PlatformOperatorDefinition | undefined {
+  return operators.find(operator => operator.id === id && operator.version === version)
+}
+
+export function listPlatformOperators(): readonly PlatformOperatorDefinition[] {
+  return operators
+}

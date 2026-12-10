@@ -1542,6 +1542,30 @@ export class ClinicalEvidenceRepository {
     ).total
   }
 
+  listEffectiveClinicalFindingLinks(
+    context: Scope,
+    patientId: string,
+    asOf: string,
+  ): ClinicalFindingLinkDbRow[] {
+    return z.array(clinicalFindingLinkRowSchema).parse(
+      this.#database.driver.prepare(`
+        SELECT link_id, patient_id, body_site_concept_code,
+               earlier_observation_id, later_observation_id,
+               earlier_source_ref, later_source_ref,
+               decision, status, supersedes_link_id, note,
+               actor_id, practitioner_id, practitioner_role_id, decided_at,
+               revoked_at, revoked_by_actor_id, revoked_by_practitioner_role_id, updated_at
+        FROM clinical_finding_link
+        WHERE workspace_id = ? AND epoch = ? AND patient_id = ?
+          AND julianday(decided_at) <= julianday(?)
+          AND (status = 'active'
+            OR (status = 'revoked' AND julianday(revoked_at) > julianday(?))
+            OR (status = 'superseded' AND julianday(updated_at) > julianday(?)))
+        ORDER BY decided_at ASC, link_id ASC
+      `).all(context.workspaceId, context.epoch, patientId, asOf, asOf, asOf),
+    )
+  }
+
   countActiveClinicalFindingLinks(context: Scope, patientId: string): number {
     return countTotalRowSchema.parse(
       this.#database.driver.prepare(`
