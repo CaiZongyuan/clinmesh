@@ -190,6 +190,25 @@ afterEach(async () => {
 })
 
 describe('outpatient single-track diagnosis workspace', () => {
+  it.each(['替换', '追加', '忽略'] as const)('列表行字段补充建议可查看对比并%s，真实控制器提交后消失', async choice => {
+    const initialChangeset = makeDiagnosisChangeset({ items: [{ rowId: 'dx-1', catalogItemId: 'diagnosis-1', role: 'primary', note: '医生原备注' }], agentDrafts: [{
+      draftId: 'note-suggestion', turnId: 'turn-1', fieldPath: 'diagnosis.items[dx-1].note', kind: 'suggestion', value: '助手补充备注',
+      proposedByActorId: 'agent-1', proposedByPractitionerRoleId: null, proposedAt: '2026-12-09T10:00:00+08:00', sourceReferences: [],
+      stale: false, staleReason: null, staleDetectedAt: null, precheck: { status: 'passed', cdsEvaluated: false, checkedAt: '2026-12-09T10:00:00+08:00', issues: [] },
+    }] })
+    const recorder = { current: null as OutpatientChangesetTestRecorder | null }
+    render(<DiagnosisPage {...props()} />, { initialChangeset, recorder })
+    const user = userEvent.setup()
+    const pending = within(screen.getByRole('region', { name: '待签批诊断清单' }))
+    await user.click(pending.getByRole('button', { name: '有补充建议 · 查看' }))
+    expect(pending.getByText('助手补充备注')).toBeTruthy()
+    expect(pending.getAllByText('医生原备注').length).toBeGreaterThan(0)
+    await user.click(pending.getByRole('button', { name: choice }))
+    await waitFor(() => expect(pending.queryByRole('button', { name: '有补充建议 · 查看' })).toBeNull())
+    const expected = choice === '替换' ? '助手补充备注' : choice === '追加' ? '医生原备注\n助手补充备注' : '医生原备注'
+    expect(recorder.current?.getChangeset()?.groups[0]?.payload.items).toEqual([expect.objectContaining({ note: expected })])
+  })
+
   it('adds diagnoses through the composer directly into clinical-changeset without writing sessionStorage or calling legacy autosave/confirm', async () => {
     const recorder = { current: null as OutpatientChangesetTestRecorder | null }
     const page = props()

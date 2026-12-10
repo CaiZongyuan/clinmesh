@@ -1,3 +1,4 @@
+import { useReferenceMedicationProducts, ListRowFieldDrafts } from '../clinical-proposal/index.ts'
 import {
   prescriptionGroupItemSchema,
   type ChangesetAgentDraftEntry,
@@ -252,6 +253,13 @@ export function PrescriptionPage({
 
   const referenceProductCache = useRef<Map<string, ReferenceMedicationCatalogItem>>(new Map())
   const catalogById = useMemo(() => new Map(catalog.map(item => [item.id, item])), [catalog])
+  const knownReferenceProducts = new Map(referenceProductCache.current)
+  for (const product of referenceSearch.data?.items ?? []) knownReferenceProducts.set(product.id, product)
+  const referenceIds = [...adoptedItems.map(item => item.catalogItemId), ...safeRxDrafts.flatMap(draft => {
+    const item = parseAgentPrescriptionItem(draft)
+    return item === undefined ? [] : [item.catalogItemId]
+  })].filter(id => !catalogById.has(id))
+  const resolvedReferences = useReferenceMedicationProducts(referenceIds, knownReferenceProducts)
 
   useEffect(() => {
     setModeOverride(null)
@@ -280,7 +288,8 @@ export function PrescriptionPage({
     && !hasActivePrescription && mode === 'prescription' && prescription === undefined
 
   const lookupReferenceProduct = (catalogItemId: string): ReferenceMedicationCatalogItem | undefined => (
-    referenceProductCache.current.get(catalogItemId)
+    resolvedReferences.products.get(catalogItemId)
+    ?? referenceProductCache.current.get(catalogItemId)
     ?? referenceSearch.data?.items.find(item => item.id === catalogItemId)
   )
 
@@ -362,7 +371,15 @@ export function PrescriptionPage({
     edits.push({ groupKind: 'medication-conclusion', action: 'patch', operations })
     const ok = await runEdits(edits)
     if (ok) setLocalNoMedReason(undefined)
+    return ok
   }, [runEdits, rxGroup])
+
+  useEffect(() => {
+    if (controller === undefined || localNoMedReason === undefined) return
+    return controller.registerBeforeSignFlush(async () => {
+      if (!await flushNoMedReason(localNoMedReason)) throw new Error(zh ? '无需用药说明保存失败，请重试后签批。' : 'Save the medication rationale before signing.')
+    })
+  }, [controller, flushNoMedReason, localNoMedReason, zh])
 
   const handleNoMedReasonChange = (nextValue: string, adoptedFromDraftId?: string) => {
     setLocalNoMedReason(nextValue)
@@ -407,7 +424,7 @@ export function PrescriptionPage({
     }
   }
 
-  const upsertMedication = (selection: MedicationCatalogSelection, fields: MedicationComposerFields, editRowId?: string): boolean => {
+  const upsertMedication = async (selection: MedicationCatalogSelection, fields: MedicationComposerFields, editRowId?: string): Promise<boolean> => {
     if (!canEditDraft || mutationPending) return false
     const catalogItemId = selection.kind === 'reference' ? selection.product.id : selection.medication.id
     if (selection.kind === 'reference') {
@@ -419,7 +436,7 @@ export function PrescriptionPage({
     if (editRowId === undefined && adoptedItems.length >= 8) return false
     if (others.some(item => item.catalogItemId === catalogItemId)) return false
     const isRef = selection.kind === 'reference'
-    if (others.some(item => (lookupReferenceProduct(item.catalogItemId) !== undefined && !catalogById.has(item.catalogItemId)) !== isRef)) {
+    if (others.some(item => !catalogById.has(item.catalogItemId) !== isRef)) {
       return false
     }
     if (selection.kind === 'local' && !canCombineWithCurrentItems(selection.medication, editRowId)) return false
@@ -437,8 +454,7 @@ export function PrescriptionPage({
       action: 'patch',
       operations: [{ kind: 'upsert-row', fieldPath: 'prescription.items', rowId, value }],
     })
-    void runEdits(edits)
-    return true
+    return runEdits(edits)
   }
 
   const removeMedicationRow = (rowId: string) => {
@@ -462,7 +478,7 @@ export function PrescriptionPage({
     if (!canEditDraft || mutationPending) {
       return { addedCount: 0, reviewCount: 0 }
     }
-    if (adoptedItems.some(item => lookupReferenceProduct(item.catalogItemId) !== undefined && !catalogById.has(item.catalogItemId))) {
+    if (adoptedItems.some(item => !catalogById.has(item.catalogItemId))) {
       return { addedCount: 0, error: messages.prescriptionIssueReason_mixedCatalogSources, reviewCount: 0 }
     }
     const excluded = orderSetExcludedIds(draft, 'medication')
@@ -539,7 +555,7 @@ export function PrescriptionPage({
       ...(item.instructions === undefined ? {} : { instructions: item.instructions }),
       ...(refProd === undefined ? {} : { referenceProduct: refProd }),
     }
-  }), [adoptedItems, referenceSearch.data?.items])
+  }), [adoptedItems, referenceSearch.data?.items, resolvedReferences.products])
 
   const composerExcludedIds = useMemo(() => new Set(
     adoptedItems.flatMap(item => (item.rowId === composerEditRowId ? [] : [item.catalogItemId])),
@@ -548,7 +564,7 @@ export function PrescriptionPage({
   const composerLockedSource = useMemo<'local' | 'reference' | undefined>(() => {
     const others = adoptedItems.filter(item => item.rowId !== composerEditRowId)
     if (others.length === 0) return undefined
-    return others.some(item => lookupReferenceProduct(item.catalogItemId) !== undefined && !catalogById.has(item.catalogItemId))
+    return others.some(item => !catalogById.has(item.catalogItemId))
       ? 'reference'
       : 'local'
   }, [adoptedItems, catalogById, composerEditRowId])
@@ -582,7 +598,7 @@ export function PrescriptionPage({
     const medication = catalogById.get(item.catalogItemId)
     if (medication === undefined) return undefined
     return { key: item.rowId, fields, selection: { kind: 'local', medication } }
-  }, [adoptedItems, catalogById, composerEditRowId])
+  }, [adoptedItems, catalogById, composerEditRowId, resolvedReferences.products])
 
   const recordTerms = recordSearch.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean)
   const visibleRecords = (prescription?.items ?? []).filter((item) => {
@@ -616,7 +632,7 @@ export function PrescriptionPage({
     const refProd = lookupReferenceProduct(item.catalogItemId)
     const label = refProd?.genericName
       ?? (zh ? catalogEntry?.nameZh : catalogEntry?.nameEn)
-      ?? item.catalogItemId
+      ?? (zh ? '药品资料暂不可用' : 'Medication details unavailable')
     const { specText, unit } = resolveMedicationDisplayMeta(
       refProd === undefined ? {} : { referenceProduct: refProd },
       catalogEntry,
@@ -812,12 +828,12 @@ export function PrescriptionPage({
                 localCatalog={composerLocalCatalog}
                 locale={locale}
                 lockedSource={composerLockedSource}
-                onConfirm={(selection, fields) => {
+                onConfirm={async (selection, fields) => {
                   const id = selection.kind === 'reference' ? selection.product.id : selection.medication.id
                   const previous = composerEditRowId === undefined
                     ? undefined
                     : adoptedItems.find(item => item.rowId === composerEditRowId)
-                  const accepted = upsertMedication(selection, fields, composerEditRowId)
+                  const accepted = await upsertMedication(selection, fields, composerEditRowId)
                   if (!accepted) return false
                   commit()
                   if (previous?.catalogItemId !== id) dismissDraftItem(id)
@@ -841,7 +857,7 @@ export function PrescriptionPage({
                             <Button
                               aria-label={`${zh ? '编辑待签批药品' : 'Edit pending medicine'} ${label}`}
                               className="h-auto min-w-0 justify-start whitespace-normal text-left"
-                              disabled={mutationPending}
+                              disabled={mutationPending || !catalogById.has(item.catalogItemId) && lookupReferenceProduct(item.catalogItemId) === undefined}
                               onClick={() => setComposerEditRowId(item.rowId)}
                               type="button"
                               variant="ghost"
@@ -885,6 +901,7 @@ export function PrescriptionPage({
 
   const pendingPrescriptionSection = mode !== 'prescription' || noMedicationConclusion !== undefined ? null : (
     <section aria-label={zh ? '待签批处方清单' : 'Pending prescription items'} className="flex min-w-0 flex-col gap-2.5">
+      {resolvedReferences.error === null ? null : <Alert variant="destructive"><AlertDescription>{zh ? '药品资料读取失败，请重试后核对。' : 'Medication details could not be loaded.'}<Button type="button" size="xs" variant="outline" onClick={resolvedReferences.retry}>{zh ? '重试读取药品资料' : 'Retry medication details'}</Button></AlertDescription></Alert>}
       {!readOnly && rxGroup !== undefined && rxUnadoptedCount > 0 ? (
         <SectionDraftToolbar
           disabled={readOnly}
@@ -928,7 +945,7 @@ export function PrescriptionPage({
                       <>
                         <Button
                           aria-label={`${zh ? '编辑' : 'Edit'} ${label}`}
-                          disabled={mutationPending}
+                          disabled={mutationPending || !catalogById.has(item.catalogItemId) && lookupReferenceProduct(item.catalogItemId) === undefined}
                           onClick={() => {
                             setComposerEditRowId(item.rowId)
                             setComposerOpen(true)
@@ -981,6 +998,7 @@ export function PrescriptionPage({
                   <span className="font-medium text-foreground break-words">{label}</span>
                   <span className="text-xs text-muted-foreground break-words">{summary}</span>
                   <OrderSetRiskNotes catalogItemId={item.catalogItemId} locale={locale} risks={risks} />
+                  <ListRowFieldDrafts group={rxGroup} rowId={item.rowId} controller={controller} locale={locale} disabled={readOnly} previewGroup={rxPreviewGroup} />
                 </div>
               </InlineDraftListRow>
             )

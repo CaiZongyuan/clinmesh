@@ -90,6 +90,8 @@ export function usePrescriptionComposerDraft(scope: string | undefined, items: P
   }
 }
 
+export { draftSchema as legacyPrescriptionDraftSchema, composerSchema as legacyMedicationComposerSchema, composerStateSchema as legacyPrescriptionComposerStateSchema }
+
 export function clearPrescriptionPrivateDraftForHydration(scope: string) {
   ensureInvestigationDraftsCleared()
   sessionStorage.removeItem(`${investigationDraftPrefix}prescription:v1:${scope}`)

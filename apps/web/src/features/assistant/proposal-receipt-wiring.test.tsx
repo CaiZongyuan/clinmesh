@@ -31,6 +31,7 @@ describe('右栏助手回复与中栏起草回执联动', () => {
           status: 'done',
           argumentsJson: JSON.stringify({
             input: {
+              subjectKind: 'outpatient', subjectId: 'case-1', expectedRev: 0, turnId: 'turn-1',
               proposals: [
                 {
                   groupKind: 'diagnosis-set',

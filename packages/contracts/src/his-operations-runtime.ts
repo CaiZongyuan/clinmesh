@@ -399,6 +399,7 @@ const referenceCatalogSearchInputSchema = z.object({
 }).strict()
 
 const referenceMedicationCatalogSearchInputSchema = referenceCatalogSearchInputSchema.extend({
+  productId: z.string().trim().min(1).max(256).optional(),
   query: z.string().trim().min(1).max(100).optional(),
 }).strict()
 

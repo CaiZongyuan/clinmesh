@@ -14,6 +14,8 @@ Status: implemented
 2. **租约版本栅栏与对账冻结恢复**：在 [clinical-proposal-repository.ts](../../../../apps/server/src/modules/clinical-proposal/infra/clinical-proposal-repository.ts) 与 [clinical-proposal-service.ts](../../../../apps/server/src/modules/clinical-proposal/application/clinical-proposal-service.ts) 使用冻结业务确定性幂等键与递增 `lease_version` 作为条件更新栅栏（旧尝试晚到因租约不符自动忽略）；超时或不明时先按原键查询回执，仍不明或进程中断重启时转入 `ambiguous` 与 `reconciliation_state = 'frozen'` 且变更进入 `attention-required`（不回滚已提交组）；处于 `executing` 或对账冻结的外部组禁止重试、接手或放弃（数据库触发器与服务端双守卫，409 `CHANGESET_GROUP_RECONCILIATION_FROZEN`），同槽位禁止新建草稿（409 `CHANGESET_ATTENTION_REQUIRED`），仅允许经医生人工核实提交对账结论（`confirmed-applied` / `confirmed-not-applied`）离开冻结。
 3. **结构化指令回执、用药结论端口注入与完诊门禁**：走 `structured-directive` 的组在签批执行时落盘 `clinical_directive_receipt` 即置 `committed`，并通过仅限人类门诊医生的 `clinical-changeset.directive.acknowledge` 记录已录入医院系统声明；在 [module.ts](../../../../apps/server/src/modules/clinical-proposal/module.ts) 向门诊模块注入 `OUTPATIENT_MEDICATION_CONCLUSION_EXTENSION_PORT` 提供方，使关闭药房时已签批外部处方或无需用药满足完诊用药条件，同时扩展完诊门禁在存在未确认录入回执时返回 409 `ENCOUNTER_COMPLETION_BLOCKED`（稳定编码 `structured-directives-acknowledged`）并同步更新门诊业务本体与 CLI Skill。
 
+4. **可抄录的冻结摘要**：生成指令时从当前 Epoch 绑定的医院目录、参考品规及病例可见的来源手术恢复名称，连同原有临床载荷冻结进回执；前端展示剂量、频次、途径、疗程、数量、给药说明，以及检查指征／病理目的和送检手术，避免内部 ID 取代可核对的临床信息。展示与确认仍使用同一份持久回执，不把人工录入声明转换成系统自动写入。
+
 衔接 [待签批变更签批执行、恢复与内置助手委托架构决策记录](2026-12-09-clinical-changeset-execution-recovery-and-builtin-assistant-delegation.md) 与 [待签批变更基座与第 ② 档操作提议执行架构](2026-12-09-clinical-proposal-and-tier2-agent-action-proposals.md)。
 
 ## Alternatives considered

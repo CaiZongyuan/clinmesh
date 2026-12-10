@@ -675,7 +675,7 @@ export function DiagnosisComposerDialog({
   excludedIds: ReadonlySet<string>
   localCatalog: ClinicalCatalog['diagnoses']
   locale: WorkspaceLocale
-  onConfirm: (selection: DiagnosisCatalogSelection, role: DiagnosisDraftEntry['role'], note: string) => boolean
+  onConfirm: (selection: DiagnosisCatalogSelection, role: DiagnosisDraftEntry['role'], note: string) => boolean | Promise<boolean>
   onOpenChange: (open: boolean) => void
   open: boolean
   pendingItems?: ReactNode
@@ -713,14 +713,14 @@ export function DiagnosisComposerDialog({
     composer.save(previous => ({ ...selection, role: previous?.role ?? defaultRole, note: previous?.note ?? '',
       ...(target === undefined ? {} : { editingId: target.key }) }))
   }
-  const confirm = () => {
+  const confirm = async () => {
     if (selected === undefined || disabled || composer.failed || atCapacity && target === undefined || excludedIds.has(selected.catalogItemId)) return
-    if (!onConfirm(selected, role, note.trim())) return
+    if (!await onConfirm(selected, role, note.trim())) return
     composer.save(() => null)
     if (target !== undefined) onOpenChange(false)
   }
   return (
-    <Dialog onOpenChange={onOpenChange} open={open}>
+    <Dialog pending={disabled} onOpenChange={onOpenChange} open={open}>
       <DialogContent className="flex h-[min(720px,calc(100svh-2.5rem))] flex-col sm:max-w-4xl" data-agent-catalog="diagnosis">
         <DialogHeader>
           <DialogTitle>{target === undefined ? messages.chooseDiagnosis : messages.editDiagnosis}</DialogTitle>
@@ -838,7 +838,7 @@ export function MedicationComposerDialog({
   localCatalog: PrescriptionMedication[]
   locale: WorkspaceLocale
   lockedSource?: MedicationCatalogSource | undefined
-  onConfirm: (selection: MedicationCatalogSelection, fields: MedicationComposerFields) => boolean
+  onConfirm: (selection: MedicationCatalogSelection, fields: MedicationComposerFields) => boolean | Promise<boolean>
   onOpenChange: (open: boolean) => void
   open: boolean
   pendingItems?: ReactNode | ((openInsert: (target: MedicationPackageInsertTarget) => void) => ReactNode)
@@ -921,14 +921,14 @@ export function MedicationComposerDialog({
   }
   const fieldsValid = selected !== undefined && !composer.failed && invalidFields.size === 0 && !(atCapacity && target === undefined)
   const invalidLabels = [...invalidFields].flatMap(field => field === 'instructions' ? [] : [({ doseText: messages.dose, frequencyCode: messages.frequency, routeCode: messages.route, courseDays: messages.course, quantity: messages.quantity })[field]]).join(locale === 'zh-CN' ? '、' : ', ')
-  const confirm = () => {
+  const confirm = async () => {
     if (selected === undefined || disabled || !fieldsValid) return
-    if (!onConfirm(selected, { courseDays, doseText: doseText.trim(), frequencyCode: frequencyCode.trim(), ...(instructions.trim() ? { instructions: instructions.trim() } : {}), quantity, routeCode: routeCode.trim() })) return
+    if (!await onConfirm(selected, { courseDays, doseText: doseText.trim(), frequencyCode: frequencyCode.trim(), ...(instructions.trim() ? { instructions: instructions.trim() } : {}), quantity, routeCode: routeCode.trim() })) return
     composer.save(() => null)
     if (target !== undefined) onOpenChange(false)
   }
   return (
-    <Dialog onOpenChange={onOpenChange} open={open}>
+    <Dialog pending={disabled} onOpenChange={onOpenChange} open={open}>
       <DialogContent className="flex h-[min(720px,calc(100svh-2.5rem))] flex-col sm:max-w-4xl" data-agent-catalog="medication">
         <DialogHeader>
           <DialogTitle>{target === undefined ? messages.chooseMedication : messages.editMedication}</DialogTitle>

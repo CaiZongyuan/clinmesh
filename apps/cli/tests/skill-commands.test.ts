@@ -858,7 +858,7 @@ it('住院命令与岗位、版本、幂等及技能示例同步', async () => {
   for (const kind of ['diagnoses', 'medications', 'laboratory']) {
     const operation = getHisOperation(`reference.${kind}.search`)
     expect(operation.roles).toContain('inpatient-doctor')
-    expect(operation.version).toBe(kind === 'medications' ? 4 : 2)
+    expect(operation.version).toBe(kind === 'medications' ? 5 : 2)
     expect(referenceSkill).toContain(operation.id)
     const line = commandLines(referenceSkill).find(line => line.startsWith(`clinmesh reference ${kind} search `))!
     expect(inspectExample(program, line).operation?.id).toBe(operation.id)
@@ -1239,9 +1239,14 @@ it('门诊处方操作、错误reason与clinmesh-doctor单源外延处方说明�
   const pharmacySkill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-pharmacy/SKILL.md'), 'utf8')
   expect(getHisOperation('encounter.prescription.draft.set').summary).toContain('single-source')
   expect(getHisOperation('encounter.prescription.issue').summary).toContain('external electronic prescription')
-  expect(getHisOperation('reference.medications.search').version).toBe(4)
+  expect(getHisOperation('reference.medications.search').version).toBe(5)
   expect(getHisOperation('reference.medications.search').input.safeParse({ query: '氯' }).success).toBe(true)
-  expect(doctorSkill).toContain('`reference.medications.search` version 4')
+  expect(doctorSkill).toContain('`reference.medications.search` version 5')
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const exactProductExample = commandLines(doctorSkill).find(line => line.startsWith('clinmesh reference medications search --product-id '))
+  expect(exactProductExample).toBeDefined()
+  expect(inspectExample(program, exactProductExample!).operation?.id).toBe('reference.medications.search')
+  expect(getHisOperation('reference.medications.search').input.parse({ productId: 'synthetic-product-12' })).toEqual({ productId: 'synthetic-product-12', page: 1, pageSize: 20 })
   expect(pharmacySkill).toContain('routeCode')
   for (const reason of prescriptionConflictReasonSchema.options) {
     expect(hisOperationErrorSchema.parse({

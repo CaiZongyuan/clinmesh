@@ -29,13 +29,8 @@ export {
   SectionDraftToolbar,
   staleDraftLabel,
 } from './inline-draft-controls.tsx'
-export {
-  clearOutpatientLegacyDrafts,
-  detectOutpatientLegacyDrafts,
-  LegacyDraftMigrationBanner,
-  type LegacyDraftMigrationBannerProps,
-  type LegacyOutpatientDraftDetection,
-} from './legacy-draft-migration-banner.tsx'
+export { ListRowFieldDrafts } from './list-row-field-drafts.tsx'
+export { useReferenceMedicationProducts } from './use-reference-medication-products.ts'
 export {
   locateClinicalProposalTarget,
   scrollAndFlashProposalElement,

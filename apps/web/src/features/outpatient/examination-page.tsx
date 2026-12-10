@@ -1,11 +1,12 @@
+import { ListRowFieldDrafts } from '../clinical-proposal/index.ts'
 import {
   serviceIndicationBatchItemSchema,
   type ChangesetAgentDraftEntry,
   type ClinicalChangesetSignPreviewResult,
-  type EditGroupInput,
   type ServiceIndicationBatchItem,
 } from '@clinmesh/contracts/clinical-proposal'
 import type { DoctorCaseDetail, ExaminationRequest } from '@clinmesh/contracts/his'
+import { investigationOrderSetEdits } from './outpatient-order-set-edits.ts'
 import type { OrderSetDraft } from '@clinmesh/contracts/order-set-templates'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Button } from '@clinmesh/ui/components/button'
@@ -209,70 +210,9 @@ export function ExaminationPage({
     if (controller === undefined || readOnly) {
       return { addedCount: 0, reviewCount: 0 }
     }
-    const edits: EditGroupInput[] = []
-    let examAdded = 0
-    let labAdded = 0
-    let reviewCount = 0
-
-    const examOps = draft.items
-      .filter(item => item.candidate?.kind === 'examination')
-      .map((item) => {
-        const candidate = item.candidate!
-        if (candidate.kind !== 'examination') return null
-        if (item.disposition === 'needs-review') reviewCount += 1
-        examAdded += 1
-        const rowId = buildSafeChangesetRowId('exam', candidate.serviceId)
-        return {
-          kind: 'upsert-row' as const,
-          fieldPath: 'investigation.items',
-          rowId,
-          value: {
-            rowId,
-            serviceId: candidate.serviceId,
-            indication: candidate.indication,
-          },
-        }
-      })
-      .filter((op): op is NonNullable<typeof op> => op !== null)
-
-    if (examOps.length > 0) {
-      edits.push({
-        groupKind: 'investigation-batch',
-        investigationKind: 'examination',
-        action: 'patch',
-        operations: examOps,
-      })
-    }
-
-    const labOps = draft.items
-      .filter(item => item.candidate?.kind === 'laboratory')
-      .map((item) => {
-        const candidate = item.candidate!
-        if (candidate.kind !== 'laboratory') return null
-        if (item.disposition === 'needs-review') reviewCount += 1
-        labAdded += 1
-        const rowId = buildSafeChangesetRowId('lab', candidate.catalogItemId)
-        return {
-          kind: 'upsert-row' as const,
-          fieldPath: 'investigation.items',
-          rowId,
-          value: {
-            rowId,
-            catalogItemId: candidate.catalogItemId,
-            indicationCode: candidate.indicationCode,
-          },
-        }
-      })
-      .filter((op): op is NonNullable<typeof op> => op !== null)
-
-    if (labOps.length > 0) {
-      edits.push({
-        groupKind: 'investigation-batch',
-        investigationKind: 'laboratory',
-        action: 'patch',
-        operations: labOps,
-      })
-    }
+    const { edits, laboratory, examination, reviewCount } = investigationOrderSetEdits(draft, 'examination')
+    const examAdded = examination.length
+    const labAdded = laboratory.length
 
     if (edits.length > 0) {
       setEditError(null)
@@ -313,6 +253,7 @@ export function ExaminationPage({
       subtitle: item.indication,
       extra: (
         <>
+          <ListRowFieldDrafts group={examGroup} rowId={item.rowId} controller={controller} locale={locale} disabled={readOnly} previewGroup={previewGroup} />
           {svc ? <InvestigationPrice locale={locale} presentation="inline" price={svc.outpatientBilling} /> : null}
           <PendingIndicationLine
             catalogItemId={item.serviceId}

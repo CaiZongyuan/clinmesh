@@ -193,6 +193,26 @@ describe('doctor pathology consultation page', () => {
   beforeEach(() => { sessionStorage.clear() })
   afterEach(() => { cleanup(); sessionStorage.clear(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
+  it('保存失败保留送检手术和会诊目的，原输入可重试', async () => {
+    stubFetch(({ path }) => Response.json(path.endsWith('/pathology-services') ? services : { items: [], cards: [], packs: [] }))
+    const recorder = { current: null as OutpatientChangesetTestRecorder | null }
+    renderPage(<Page onChanged={vi.fn()} state={{ draftVersion: 0, requests: [] }} />, { recorder })
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: '添加病理会诊' }))
+    const dialog = within(screen.getByRole('dialog'))
+    await user.click(dialog.getByRole('button', { name: /乳腺切片病理会诊/ }))
+    await user.type(dialog.getByLabelText('会诊目的'), '复核手术切缘')
+    recorder.current!.failNextEdit(Response.json({ error: { code: 'SAVE_FAILED', message: '保存失败' } }, { status: 503 }))
+    await user.click(dialog.getByRole('button', { name: '加入病理会诊' }))
+    await waitFor(() => expect(dialog.getByRole('button', { name: '加入病理会诊' })).toHaveProperty('disabled', false))
+    expect(dialog.getByLabelText('会诊目的')).toHaveProperty('value', '复核手术切缘')
+    expect(dialog.getByRole('combobox', { name: '送检的既往手术' }).textContent).toContain(lumpectomy.display)
+    expect(recorder.current?.getChangeset()).toBeNull()
+    await user.click(dialog.getByRole('button', { name: '加入病理会诊' }))
+    await waitFor(() => expect(dialog.queryByLabelText('会诊目的')).toBeNull())
+    expect(recorder.current?.getChangeset()?.groups[0]?.payload.items).toEqual([expect.objectContaining({ serviceId: service.id, sourceProcedureReference: lumpectomy.sourceReference, purpose: '复核手术切缘' })])
+  })
+
   it('continuously adds pathology consultations with independent source procedures and purposes directly into clinical-changeset', async () => {
     const calls = stubFetch(({ path }) => Response.json(path.endsWith('/pathology-services')
       ? {

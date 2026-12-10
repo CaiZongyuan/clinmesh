@@ -237,10 +237,14 @@ export class ReferenceDataService {
 
   searchMedications(
     context: ActorContext,
-    input: { page: number; pageSize: number; query?: string },
+    input: { page: number; pageSize: number; query?: string; productId?: string },
   ) {
     this.#assertCatalogReader(context)
     const release = this.#catalogRelease()
+    if (input.productId !== undefined) {
+      const product = this.medicationById(context, input.productId)
+      return referenceMedicationCatalogSearchSchema.parse({ items: product === undefined ? [] : [product], total: product === undefined ? 0 : 1, page: 1, pageSize: input.pageSize, releaseId: release.releaseId })
+    }
     const result = this.#reader?.searchMedicationProducts === undefined
       ? this.#searchBuiltinMedications(input)
       : this.#reader.searchMedicationProducts(release.releaseId, input)

@@ -1,3 +1,4 @@
+import { LegacyDraftMigrationBanner } from './legacy-draft-migration-banner.tsx'
 import { ExaminationPage } from './examination-page.tsx'
 import { resolveOutpatientOrderPrerequisiteGate } from './outpatient-order-gate.tsx'
 import { doctorCaseSectionSchema, type DoctorCaseSection } from '@clinmesh/contracts/agent'
@@ -55,7 +56,6 @@ import { RevisitEditor } from './doctor-revisit-editor.tsx'
 import { ImagingPage, type ImagingPageActions } from './imaging-page.tsx'
 import {
   ChangesetRecoveryPanel,
-  LegacyDraftMigrationBanner,
   StructuredDirectivesList,
   computeOutpatientSectionBadgeCounts,
   countSafeUnadoptedDraftsInGroup,

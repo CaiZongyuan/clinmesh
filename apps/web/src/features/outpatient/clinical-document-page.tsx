@@ -1,3 +1,4 @@
+import { ApiClientError } from '../../shell/api-client.ts'
 import type {
   ChangesetAgentDraftEntry,
   ChangesetSignPreviewGroupResult,
@@ -200,12 +201,14 @@ export function ClinicalDocumentPage({
   const [localEdits, setLocalEdits] = useState<Partial<Record<keyof ClinicalDocumentContent, string>>>({})
   const [editError, setEditError] = useState<Error | null>(null)
   const pendingEditsRef = useRef<Map<keyof ClinicalDocumentContent, PendingFieldEdit>>(new Map())
+  const conflictErrorRef = useRef<Error | null>(null)
   const debounceTimerRef = useRef<number | undefined>(undefined)
 
   // 切病例时清空本地防抖缓存
   useEffect(() => {
     setLocalEdits({})
     setEditError(null)
+    conflictErrorRef.current = null
     pendingEditsRef.current.clear()
     if (debounceTimerRef.current !== undefined) {
       window.clearTimeout(debounceTimerRef.current)
@@ -255,7 +258,12 @@ export function ClinicalDocumentPage({
   const latestSignedRef = useRef(latestSignedDocument)
   latestSignedRef.current = latestSignedDocument
 
-  const flushEdits = useCallback(async (includeInitialBaselineDefaults: boolean): Promise<void> => {
+  const flushEdits = useCallback(async (includeInitialBaselineDefaults: boolean, confirmConflictRetry = false): Promise<void> => {
+    if (conflictErrorRef.current !== null && !confirmConflictRetry) {
+      if (includeInitialBaselineDefaults) throw conflictErrorRef.current
+      return
+    }
+    if (confirmConflictRetry) conflictErrorRef.current = null
     if (debounceTimerRef.current !== undefined) {
       window.clearTimeout(debounceTimerRef.current)
       debounceTimerRef.current = undefined
@@ -338,11 +346,13 @@ export function ClinicalDocumentPage({
           pendingEditsRef.current.set(field, entry)
         }
       }
+      if (error instanceof ApiClientError && error.code === 'CHANGESET_REV_CONFLICT') conflictErrorRef.current = error
       setEditError(
         error instanceof Error
           ? error
           : new Error(messages.serviceErrorDescription),
       )
+      if (includeInitialBaselineDefaults) throw error
     }
   }, [controller, messages, readOnly])
 
@@ -553,10 +563,17 @@ export function ClinicalDocumentPage({
       </div>
 
       {editError === null ? null : (
-        <ErrorAlert
-          message={getWorkspaceErrorMessage(editError, messages)}
-          title={getWorkspaceErrorTitle(editError, messages, messages.operationFailed)}
-        />
+        <div className="flex flex-col gap-2">
+          <ErrorAlert
+            message={conflictErrorRef.current !== null ? (locale === 'zh-CN' ? '其他医生已更新病历，本地输入已保留。请核对已保存内容后重试。' : 'Another clinician updated this record. Review the saved content before retrying your preserved input.') : getWorkspaceErrorMessage(editError, messages)}
+            title={getWorkspaceErrorTitle(editError, messages, messages.operationFailed)}
+          />
+          {conflictErrorRef.current === null ? null : <details className="text-xs"><summary>{locale === 'zh-CN' ? '查看已保存内容' : 'Review saved content'}</summary><dl className="grid gap-1">{ALL_DOCUMENT_FIELDS.flatMap(field => {
+            const value = noteGroup?.payload[CLINICAL_DOCUMENT_TO_NOTE_FIELD[field]]
+            return typeof value !== 'string' ? [] : [<div key={field}><dt className="font-medium">{messages[field]}</dt><dd className="whitespace-pre-wrap">{value}</dd></div>]
+          })}</dl></details>}
+          <Button type="button" size="sm" variant="outline" disabled={controller?.editMutation.isPending} onClick={() => { void flushEdits(false, true) }}>{locale === 'zh-CN' ? (conflictErrorRef.current === null ? '重试保存' : '核对后重试保存') : 'Retry save'}</Button>
+        </div>
       )}
 
       {signedDocuments.length > 0 ? (

@@ -587,6 +587,10 @@ export function searchReferenceLaboratory(
   )
 }
 
+export function readReferenceMedication(productId: string, signal?: AbortSignal) {
+  return apiGet(`/api/his/v1/reference-catalogs/medications?${new URLSearchParams({ productId })}`, referenceMedicationCatalogSearchSchema, signal)
+}
+
 export function searchReferenceMedications(query: string, page = 1, signal?: AbortSignal) {
   return apiGet(
     referenceCatalogPath('medications', query, page),

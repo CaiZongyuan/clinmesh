@@ -140,6 +140,7 @@ export function InlineDraftFieldWrapper({
   onDismissDraft,
   onReplaceWithSuggestion,
   onAppendSuggestion,
+  allowAppend = true,
   children,
 }: {
   readonly fieldPath: string
@@ -151,6 +152,7 @@ export function InlineDraftFieldWrapper({
   readonly onAdoptFill: (draft: ChangesetAgentDraftEntry, confirmStale: boolean) => void
   readonly onDismissDraft: (draftId: string) => void
   readonly onReplaceWithSuggestion: (draft: ChangesetAgentDraftEntry, nextValue: string) => void
+  readonly allowAppend?: boolean | undefined
   readonly onAppendSuggestion: (draft: ChangesetAgentDraftEntry, nextValue: string) => void
   readonly children: ReactNode
 }): React.JSX.Element {
@@ -268,7 +270,7 @@ export function InlineDraftFieldWrapper({
                 >
                   {zh ? '替换' : 'Replace'}
                 </Button>
-                <Button
+                {allowAppend ? <Button
                   disabled={pending}
                   onClick={() => {
                     setComparisonOpen(false)
@@ -279,7 +281,7 @@ export function InlineDraftFieldWrapper({
                   variant="outline"
                 >
                   {zh ? '追加' : 'Append'}
-                </Button>
+                </Button> : null}
                 <Button
                   disabled={pending}
                   onClick={() => {

@@ -1,4 +1,5 @@
 import { cleanup, screen, within } from '@testing-library/react'
+import { editClinicalChangesetRequestSchema, parseChangesetFieldPath, validateChangesetGroupPayload } from '@clinmesh/contracts/clinical-proposal'
 import type {
   ChangesetSignGroupOutcome,
   ClinicalChangesetGroupKind,
@@ -527,10 +528,12 @@ export function createMockChangesetRouter(options: {
       })
     }
     if (url.pathname === '/api/his/v1/clinical-changesets/actions/edit' && init?.method === 'POST') {
-      const parsed = JSON.parse(String(init.body)) as { input: EditClinicalChangesetInput }
-      const input = parsed.input
+      const { input } = editClinicalChangesetRequestSchema.parse(JSON.parse(String(init.body)))
       editHistory.push(input)
       const current = getOrCreate(input.subjectId)
+      if (input.expectedRev !== current.rev) {
+        return Response.json({ error: { code: 'CHANGESET_REV_CONFLICT', message: '待签批变更已更新，请核对后重试' } }, { status: 409 })
+      }
       let groups = current.groups.map(group => ({
         ...group,
         payload: { ...group.payload },
@@ -561,9 +564,21 @@ export function createMockChangesetRouter(options: {
         }
         const payload = { ...group.payload }
         const locked = new Set(group.lockedFieldPaths)
+        let drafts = [...group.agentDrafts]
         for (const op of edit.operations ?? []) {
+          const path = group.groupKind === 'longitudinal-action' ? undefined : parseChangesetFieldPath(group.groupKind, op.fieldPath, { investigationKind: group.investigationKind, orderAction: group.orderAction })
           const leaf = op.fieldPath.includes('.') ? op.fieldPath.slice(op.fieldPath.indexOf('.') + 1) : op.fieldPath
-          if (op.kind === 'set') {
+          if ((op.kind === 'set' || op.kind === 'clear') && path?.kind === 'list-row-field') {
+            const items = Array.isArray(payload.items) ? [...payload.items] : []
+            payload.items = items.map((item: Record<string, unknown>) => {
+              if (item.rowId !== path.rowId) return item
+              const next = { ...item }
+              if (op.kind === 'set') next[path.subField] = op.value
+              else delete next[path.subField]
+              return next
+            })
+            locked.add(op.fieldPath)
+          } else if (op.kind === 'set') {
             payload[leaf] = op.value
             locked.add(op.fieldPath)
           } else if (op.kind === 'clear') {
@@ -580,11 +595,15 @@ export function createMockChangesetRouter(options: {
             const items = Array.isArray(payload.items) ? [...(payload.items as Record<string, unknown>[])] : []
             payload.items = items.filter(item => item.rowId !== op.rowId)
           }
+          if ('adoptedFromDraftId' in op && op.adoptedFromDraftId !== undefined) drafts = drafts.filter(draft => draft.draftId !== op.adoptedFromDraftId)
         }
+        const validation = group.groupKind === 'longitudinal-action' ? undefined : validateChangesetGroupPayload(group.groupKind, payload, { investigationKind: group.investigationKind, orderAction: group.orderAction })
+        if (validation?.success === false) return Response.json({ error: { code: 'CHANGESET_INVALID_FIELD_PATH', message: validation.issues.join('；') } }, { status: 400 })
         const nextGroup: ClinicalChangesetGroupView = {
           ...group,
           payload,
           lockedFieldPaths: [...locked],
+          agentDrafts: drafts,
         }
         const updateIdx = groups.findIndex(item => item.groupId === group.groupId)
         if (updateIdx >= 0) groups[updateIdx] = nextGroup

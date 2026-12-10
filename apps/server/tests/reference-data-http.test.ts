@@ -104,6 +104,21 @@ describe('Reference Data HTTP contract', () => {
     return { password, runtime }
   }
 
+  it('按持久化药品 ID 精确恢复包装与途径，不依赖搜索结果页', async () => {
+    const { runtime, password } = await createRuntime()
+    const cookie = await signIn(runtime, password, 'doctor@demo.clinmesh.local')
+    const product = syntheticNhsaMedicationProductSnapshot[0]!
+    const response = await runtime.app.request(`/api/his/v1/reference-catalogs/medications?productId=${encodeURIComponent(product.id)}`, { headers: { cookie } })
+    expect(response.status).toBe(200)
+    const result = referenceMedicationCatalogSearchSchema.parse(await response.json())
+    expect(result.total).toBe(1)
+    expect(result.items).toEqual([expect.objectContaining({ id: product.id, genericName: product.genericName, packageDescription: product.packageDescription, manufacturer: product.manufacturer })])
+    expect(result.items[0]?.allowedRouteCodes).toContain(result.items[0]?.defaultRouteCode)
+    const missing = await runtime.app.request('/api/his/v1/reference-catalogs/medications?productId=unknown-product', { headers: { cookie } })
+    expect(missing.status).toBe(200)
+    expect(referenceMedicationCatalogSearchSchema.parse(await missing.json()).items).toEqual([])
+  })
+
   async function addUpdatedReferenceRelease(directory: string, databasePath: string): Promise<void> {
     const artifact = `${JSON.stringify({
       concepts: [{

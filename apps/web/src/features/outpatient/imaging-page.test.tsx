@@ -191,6 +191,25 @@ describe('doctor imaging page', () => {
   })
   afterEach(() => { cleanup(); sessionStorage.clear(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
+  it('保存失败保留放射项目和检查指征，成功重试后才清空', async () => {
+    stubFetch(({ path }) => Response.json(path.endsWith('/imaging-services') ? { items: services.items.map(item => ({ ...item, available: true })) } : { items: [], cards: [], packs: [] }))
+    const recorder = { current: null as OutpatientChangesetTestRecorder | null }
+    renderPage(<Page onChanged={() => undefined} state={{ draftVersion: 0, requests: [] }} />, { recorder })
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: '添加放射检查' }))
+    const dialog = within(screen.getByRole('dialog'))
+    await user.click(dialog.getByRole('button', { name: new RegExp(`^${ctService.name}`) }))
+    await user.type(dialog.getByLabelText('检查指征'), '持续咳嗽待排肺部病变')
+    recorder.current!.failNextEdit(Response.json({ error: { code: 'SAVE_FAILED', message: '保存失败' } }, { status: 503 }))
+    await user.click(dialog.getByRole('button', { name: '加入放射检查' }))
+    await waitFor(() => expect(dialog.getByRole('button', { name: '加入放射检查' })).toHaveProperty('disabled', false))
+    expect(dialog.getByLabelText('检查指征')).toHaveProperty('value', '持续咳嗽待排肺部病变')
+    expect(recorder.current?.getChangeset()).toBeNull()
+    await user.click(dialog.getByRole('button', { name: '加入放射检查' }))
+    await waitFor(() => expect(dialog.queryByLabelText('检查指征')).toBeNull())
+    expect(recorder.current?.getChangeset()?.groups[0]?.payload.items).toEqual([expect.objectContaining({ serviceId: ctService.id, indication: '持续咳嗽待排肺部病变' })])
+  })
+
   it('continuously adds two independent imaging examinations directly into clinical-changeset without writing sessionStorage or legacy endpoints', async () => {
     const calls = stubFetch(({ path }) => Response.json(path.endsWith('/imaging-services')
       ? { items: services.items.map(item => ({ ...item, available: true })) }

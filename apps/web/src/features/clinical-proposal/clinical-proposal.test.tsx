@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { LegacyDraftMigrationBanner, detectOutpatientLegacyDrafts } from '../outpatient/index.ts'
 import type { AgentActionProposal } from '@clinmesh/contracts/agent-actions'
 import type { AgentContentBlock } from '@clinmesh/contracts/agent-sessions'
 import {
@@ -20,12 +21,10 @@ import {
   ClinicalSignBar,
   InlineDraftFieldWrapper,
   InlineDraftListRow,
-  LegacyDraftMigrationBanner,
   PhysicalExamMeasurementsDraftList,
   SectionDraftToolbar,
   StructuredDirectiveCard,
   computeOutpatientSectionBadgeCounts,
-  detectOutpatientLegacyDrafts,
   extractPhysicalExamMeasurementDrafts,
   extractProposalReceiptsFromBlocks,
   filterSafeAgentDrafts,
@@ -757,6 +756,20 @@ describe('底部签批栏与原位／汇总确认流', () => {
 })
 
 describe('结构化指令卡片与恢复界面', () => {
+  it('完整展示真实回执中的途径、疗程、说明和病理送检手术', () => {
+    const directive: ClinicalDirectiveReceiptView = { directiveId: 'directive-details', changesetId: 'cs-1', groupId: 'grp-1', patientId: 'pat-1', directiveKind: 'prescription-sheet', investigationKind: null, status: 'pending-copy-acknowledgement', authoredByActorId: 'doc-1', authoredByPractitionerRoleId: 'role-1', copyAcknowledgedAt: null, copyAcknowledgedByActorId: null, createdAt: NOW, structuredSummary: { items: [{ rowId: 'rx-1', catalogItemId: 'medication-oseltamivir', display: '磷酸奥司他韦胶囊', doseText: '75 mg', frequencyCode: 'BID', routeCode: 'PO', courseDays: 5, quantity: 10, instructions: '饭后服用' }] } }
+    const { rerender } = render(<StructuredDirectiveCard directive={directive} locale="zh-CN" onAcknowledge={vi.fn()} />)
+    expect(document.body.textContent).toContain('磷酸奥司他韦胶囊')
+    expect(document.body.textContent).toContain('口服')
+    expect(document.body.textContent).toContain('5 天')
+    expect(document.body.textContent).toContain('饭后服用')
+    rerender(<StructuredDirectiveCard directive={{ ...directive, directiveKind: 'investigation-batch', investigationKind: 'pathology', structuredSummary: { items: [{ rowId: 'path-1', serviceId: 'path-breast', display: '乳腺切片会诊', purpose: '核对切缘', sourceProcedureReference: 'Procedure/source-1', sourceProcedureDisplay: '乳腺病灶切除术 · 2023-01-05' }] } }} locale="zh-CN" onAcknowledge={vi.fn()} />)
+    expect(document.body.textContent).toContain('乳腺切片会诊')
+    expect(document.body.textContent).toContain('核对切缘')
+    expect(document.body.textContent).toContain('乳腺病灶切除术 · 2023-01-05')
+    expect(document.body.textContent).toContain('Procedure/source-1')
+  })
+
   it('结构化指令仅显示“待录入医院系统”与“确认已录入”（带 data-agent-confirm），不显示已写入医院系统', () => {
     const directive: ClinicalDirectiveReceiptView = {
       directiveId: 'dir-1',
@@ -872,6 +885,7 @@ describe('右栏一行回执与门诊旧私稿迁入横幅（B2 / B6）', () => 
         status: 'done',
         argumentsJson: JSON.stringify({
           input: {
+            subjectKind: 'outpatient', subjectId: 'case-1', expectedRev: 0, turnId: 'turn-1',
             proposals: [
               {
                 groupKind: 'clinical-note',
@@ -888,6 +902,7 @@ describe('右栏一行回执与门诊旧私稿迁入横幅（B2 / B6）', () => 
         status: 'done',
         argumentsJson: JSON.stringify({
           input: {
+            subjectKind: 'outpatient', subjectId: 'case-1', expectedRev: 1, turnId: 'turn-1',
             proposals: [
               {
                 groupKind: 'diagnosis-set',
@@ -1028,6 +1043,11 @@ describe('右栏一行回执与门诊旧私稿迁入横幅（B2 / B6）', () => 
 })
 
 describe('刷新保焦点、保实例与保滚动位置', () => {
+  it('损坏的工具参数和回执不生成虚构草稿回执', () => {
+    const blocks: AgentContentBlock[] = [{ type: 'tool-call', callId: 'bad-proposal', name: 'clinical_changeset_propose', status: 'done', argumentsJson: JSON.stringify({ proposals: [{ groupKind: 'invalid-kind', entries: [{ fieldPath: 'clinicalNote.presentIllness', value: '不可信输入' }] }] }), output: JSON.stringify({ data: { appliedDraftIds: [123] } }) }]
+    expect(extractProposalReceiptsFromBlocks(blocks, 'zh-CN')).toEqual([])
+  })
+
   beforeEach(() => {
     vi.restoreAllMocks()
   })

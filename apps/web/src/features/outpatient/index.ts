@@ -1,3 +1,4 @@
+export { LegacyDraftMigrationBanner, detectOutpatientLegacyDrafts } from './legacy-draft-migration-banner.tsx'
 export { EncounterCompletionChecklist } from './completion-checklist.tsx'
 export { DoctorWorkspace } from './doctor-workspace.tsx'
 export { resetFloatingConsultationSession, resetFloatingConsultationView } from './floating-consultation-store.ts'

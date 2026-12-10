@@ -1,8 +1,8 @@
 import { OrderComposerLayout, OrderComposerFooter } from '../../shell/order-composer-layout.tsx'
+import { ListRowFieldDrafts } from '../clinical-proposal/index.ts'
 import {
   laboratoryBatchItemSchema,
   type ChangesetAgentDraftEntry,
-  type EditGroupInput,
   type LaboratoryBatchItem,
 } from '@clinmesh/contracts/clinical-proposal'
 import type {
@@ -11,6 +11,7 @@ import type {
   LaboratoryReport,
   LaboratoryRequest,
 } from '@clinmesh/contracts/his'
+import { investigationOrderSetEdits } from './outpatient-order-set-edits.ts'
 import type { OrderSetDraft } from '@clinmesh/contracts/order-set-templates'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import {
@@ -130,7 +131,7 @@ function LaboratoryComposerDialog({ locale, messages, onConfirm, onOpenChange, o
   blocked?: boolean | undefined
   locale: WorkspaceLocale
   messages: ReturnType<typeof getWorkspaceMessages>
-  onConfirm: (selection: LaboratoryCatalogSelection, indicationCode: string) => boolean
+  onConfirm: (selection: LaboratoryCatalogSelection, indicationCode: string) => Promise<boolean>
   onOpenChange: (open: boolean) => void
   open: boolean
   search: ReferenceCatalogSearches['laboratory']
@@ -158,13 +159,13 @@ function LaboratoryComposerDialog({ locale, messages, onConfirm, onOpenChange, o
   const indicationItems = allowedCodes !== undefined
     ? allowedCodes.map(value => ({ value, label: indicationLabel(value, messages) }))
     : indicationCode === '' ? [] : [{ value: indicationCode, label: indicationLabel(indicationCode, messages) }]
-  const confirm = () => {
-    if (selected === undefined || indicationCode === '') return
-    if (!onConfirm(selected, indicationCode)) return
+  const confirm = async () => {
+    if (selected === undefined || indicationCode === '' || blocked) return
+    if (!await onConfirm(selected, indicationCode)) return
     setSelected(undefined); setIndicationCode('')
   }
   return (
-    <Dialog onOpenChange={onOpenChange} open={open}>
+    <Dialog pending={blocked} onOpenChange={onOpenChange} open={open}>
       <DialogContent className="flex h-[min(720px,calc(100svh-2.5rem))] flex-col sm:max-w-4xl" data-agent-catalog="laboratory">
         <DialogHeader>
           <DialogTitle>{zh ? '选择检验项目' : 'Select laboratory item'}</DialogTitle>
@@ -539,7 +540,7 @@ function LaboratoryRequestEditor({
       ?? request.referenceConcept?.display ?? request.catalogItemId
   }
 
-  const addLaboratoryItem = (selection: LaboratoryCatalogSelection, indication: string): boolean => {
+  const addLaboratoryItem = async (selection: LaboratoryCatalogSelection, indication: string): Promise<boolean> => {
     if (controller === undefined || readOnly || mutationPending) return false
     if (adoptedItems.length >= 8 && !adoptedItems.some(item => item.catalogItemId === selection.catalogItemId)) {
       setNotice(zh ? '最多保留 8 项，请先签批或移除项目。' : 'Keep at most eight tests; sign or remove a test first.')
@@ -553,7 +554,8 @@ function LaboratoryRequestEditor({
     const rowId = buildSafeChangesetRowId('lab', selection.catalogItemId)
     setEditError(null)
     setNotice('')
-    void controller.enqueueEdit([
+    try {
+      await controller.enqueueEdit([
       {
         groupKind: 'investigation-batch',
         investigationKind: 'laboratory',
@@ -571,10 +573,12 @@ function LaboratoryRequestEditor({
           },
         ],
       },
-    ]).catch((error) => {
+      ])
+      return true
+    } catch (error) {
       setEditError(error instanceof Error ? getWorkspaceErrorMessage(error, messages) : messages.serviceErrorDescription)
-    })
-    return true
+      return false
+    }
   }
 
   const removeLabRow = async (rowId: string) => {
@@ -613,74 +617,13 @@ function LaboratoryRequestEditor({
     if (controller === undefined || readOnly) {
       return { addedCount: 0, reviewCount: 0 }
     }
-    const edits: EditGroupInput[] = []
-    let labAdded = 0
-    let reviewCount = 0
-    let examDisplay: string | undefined
-
-    const labOps = draft.items
-      .filter(item => item.candidate?.kind === 'laboratory')
-      .map((item) => {
-        const candidate = item.candidate!
-        if (candidate.kind !== 'laboratory') return null
-        if (item.disposition === 'needs-review') reviewCount += 1
-        labAdded += 1
-        displayCacheRef.current.set(candidate.catalogItemId, {
-          display: candidate.display,
-          ...(candidate.outpatientBilling == null ? {} : { outpatientBilling: candidate.outpatientBilling }),
-        })
-        const rowId = buildSafeChangesetRowId('lab', candidate.catalogItemId)
-        return {
-          kind: 'upsert-row' as const,
-          fieldPath: 'investigation.items',
-          rowId,
-          value: {
-            rowId,
-            catalogItemId: candidate.catalogItemId,
-            indicationCode: candidate.indicationCode,
-          },
-        }
-      })
-      .filter((op): op is NonNullable<typeof op> => op !== null)
-
-    if (labOps.length > 0) {
-      edits.push({
-        groupKind: 'investigation-batch',
-        investigationKind: 'laboratory',
-        action: 'patch',
-        operations: labOps,
-      })
-    }
-
-    const examOps = draft.items
-      .filter(item => item.candidate?.kind === 'examination')
-      .map((item) => {
-        const candidate = item.candidate!
-        if (candidate.kind !== 'examination') return null
-        examDisplay = candidate.display
-        if (item.disposition === 'needs-review') reviewCount += 1
-        const rowId = buildSafeChangesetRowId('exam', candidate.serviceId)
-        return {
-          kind: 'upsert-row' as const,
-          fieldPath: 'investigation.items',
-          rowId,
-          value: {
-            rowId,
-            serviceId: candidate.serviceId,
-            indication: candidate.indication,
-          },
-        }
-      })
-      .filter((op): op is NonNullable<typeof op> => op !== null)
-
-    if (examOps.length > 0) {
-      edits.push({
-        groupKind: 'investigation-batch',
-        investigationKind: 'examination',
-        action: 'patch',
-        operations: examOps,
-      })
-    }
+    const { edits, laboratory, examination, reviewCount } = investigationOrderSetEdits(draft, 'laboratory')
+    const labAdded = laboratory.length
+    const examDisplay = examination.at(-1)?.display
+    for (const candidate of laboratory) displayCacheRef.current.set(candidate.catalogItemId, {
+      display: candidate.display,
+      ...(candidate.outpatientBilling == null ? {} : { outpatientBilling: candidate.outpatientBilling }),
+    })
 
     if (edits.length > 0) {
       setEditError(null)
@@ -732,8 +675,8 @@ function LaboratoryRequestEditor({
             blocked={mutationPending}
             locale={locale}
             messages={messages}
-            onConfirm={(selection, indication) => {
-              const accepted = addLaboratoryItem(selection, indication)
+            onConfirm={async (selection, indication) => {
+              const accepted = await addLaboratoryItem(selection, indication)
               if (accepted) {
                 commit()
                 dismissDraftItem(selection.catalogItemId)
@@ -757,6 +700,7 @@ function LaboratoryRequestEditor({
       subtitle: `${messages.laboratoryIndication}：${indicationLabel(item.indicationCode, messages)}`,
       extra: (
         <>
+          <ListRowFieldDrafts group={labGroup} rowId={item.rowId} controller={controller} locale={locale} disabled={readOnly} previewGroup={previewGroup} />
           <InvestigationPrice locale={locale} presentation="inline" price={info.outpatientBilling ?? undefined} />
           <PendingIndicationLine
             catalogItemId={item.catalogItemId}

@@ -1,4 +1,5 @@
 import { OrderComposerLayout, OrderComposerFooter, OrderComposerSearch, OrderCatalogCandidate } from '../../shell/order-composer-layout.tsx'
+import { ListRowFieldDrafts } from '../clinical-proposal/index.ts'
 import {
   serviceIndicationBatchItemSchema,
   type ChangesetAgentDraftEntry,
@@ -328,7 +329,7 @@ function ImagingComposerDialog({ addedItems, draftPending, locale, notice, onCon
   draftPending: boolean
   locale: WorkspaceLocale
   notice: string
-  onConfirm: (input: { indication: string; serviceId: string }) => boolean
+  onConfirm: (input: { indication: string; serviceId: string }) => Promise<boolean>
   onOpenChange: (open: boolean) => void
   open: boolean
   services: Array<{ available: boolean; service: ImagingServiceSnapshot }> | undefined
@@ -355,12 +356,12 @@ function ImagingComposerDialog({ addedItems, draftPending, locale, notice, onCon
     setServiceId(item.service.id)
     setIndication('')
   }
-  const confirm = () => {
-    if (serviceId === null || !imagingIndicationSchema.safeParse(indication).success) return
-    if (onConfirm({ indication: indication.trim(), serviceId })) { setServiceId(null); setIndication('') }
+  const confirm = async () => {
+    if (serviceId === null || draftPending || !imagingIndicationSchema.safeParse(indication).success) return
+    if (await onConfirm({ indication: indication.trim(), serviceId })) { setServiceId(null); setIndication('') }
   }
   return (
-    <Dialog onOpenChange={onOpenChange} open={open}>
+    <Dialog pending={draftPending} onOpenChange={onOpenChange} open={open}>
       <DialogContent className="flex h-[min(720px,calc(100svh-2.5rem))] flex-col sm:max-w-4xl" data-agent-catalog="imaging">
         <DialogHeader>
           <DialogTitle>{zh ? '选择放射检查' : 'Select an examination'}</DialogTitle>
@@ -558,7 +559,7 @@ export function ImagingPage({
             draftPending={mutationPending}
             locale={locale}
             notice={notice}
-            onConfirm={({ indication, serviceId }) => {
+            onConfirm={async ({ indication, serviceId }) => {
               if (controller === undefined || effectiveReadOnly) return false
               if (adoptedItems.length >= 8 && !adoptedItems.some(item => item.serviceId === serviceId)) {
                 setNotice(zh ? '最多保留 8 项，请先签批或移除项目。' : 'Keep at most eight examinations; sign or remove one first.')
@@ -569,7 +570,8 @@ export function ImagingPage({
               const rowId = buildSafeChangesetRowId('img', serviceId)
               setEditError(null)
               setNotice('')
-              void controller.enqueueEdit([
+              try {
+                await controller.enqueueEdit([
                 {
                   groupKind: 'investigation-batch',
                   investigationKind: 'imaging',
@@ -587,9 +589,11 @@ export function ImagingPage({
                     },
                   ],
                 },
-              ]).catch((error) => {
+                ])
+              } catch (error) {
                 setEditError(error instanceof Error ? getWorkspaceErrorMessage(error, messages) : messages.serviceErrorDescription)
-              })
+                return false
+              }
               commit()
               dismissDraftItem(serviceId)
               return true
@@ -611,6 +615,7 @@ export function ImagingPage({
       subtitle: item.indication,
       extra: (
         <>
+          <ListRowFieldDrafts group={imagingGroup} rowId={item.rowId} controller={controller} locale={locale} disabled={effectiveReadOnly} previewGroup={previewGroup} />
           <InvestigationPrice locale={locale} presentation="inline" price={svc?.outpatientBilling ?? undefined} />
           <PendingIndicationLine
             catalogItemId={item.serviceId}

@@ -1,3 +1,4 @@
+import { ListRowFieldDrafts } from '../clinical-proposal/index.ts'
 import {
   diagnosisGroupItemSchema,
   type ChangesetAgentDraftEntry,
@@ -220,7 +221,7 @@ export function DiagnosisPage({
     [adoptedItems],
   )
 
-  const addEntry = (selection: DiagnosisCatalogSelection, role: DiagnosisDraftEntry['role'], note: string): boolean => {
+  const addEntry = async (selection: DiagnosisCatalogSelection, role: DiagnosisDraftEntry['role'], note: string): Promise<boolean> => {
     if (readOnly || mutationPending) return false
     if (adoptedItems.length >= 8 || adoptedItems.some(item => item.catalogItemId === selection.catalogItemId)) return false
     referenceDisplayCache.current.set(selection.catalogItemId, {
@@ -259,11 +260,10 @@ export function DiagnosisPage({
         ...(trimmedNote.length === 0 ? {} : { note: trimmedNote }),
       },
     })
-    void runGroupEdit(operations)
-    return true
+    return runGroupEdit(operations)
   }
 
-  const applyEntryEdit = (rowId: string, selection: DiagnosisCatalogSelection, role: DiagnosisDraftEntry['role'], note: string): boolean => {
+  const applyEntryEdit = async (rowId: string, selection: DiagnosisCatalogSelection, role: DiagnosisDraftEntry['role'], note: string): Promise<boolean> => {
     if (readOnly || mutationPending) return false
     const target = adoptedItems.find(item => item.rowId === rowId)
     if (target === undefined) return false
@@ -310,8 +310,7 @@ export function DiagnosisPage({
         ...(trimmedNote.length === 0 ? {} : { note: trimmedNote }),
       },
     })
-    void runGroupEdit(operations)
-    return true
+    return runGroupEdit(operations)
   }
 
   const removeEntry = (rowId: string) => {
@@ -458,13 +457,13 @@ export function DiagnosisPage({
               : new Set(adoptedItems.filter(item => item.rowId !== composerEditRowId).map(item => item.catalogItemId))}
             localCatalog={catalog}
             locale={locale}
-            onConfirm={(selection, role, note) => {
+            onConfirm={async (selection, role, note) => {
               const previous = composerEditRowId === undefined
                 ? undefined
                 : adoptedItems.find(item => item.rowId === composerEditRowId)
               const accepted = composerEditRowId === undefined
-                ? addEntry(selection, role, note)
-                : applyEntryEdit(composerEditRowId, selection, role, note)
+                ? await addEntry(selection, role, note)
+                : await applyEntryEdit(composerEditRowId, selection, role, note)
               if (!accepted) return false
               commit()
               if (previous?.catalogItemId !== selection.catalogItemId) dismissDraftItem(selection.catalogItemId)
@@ -616,6 +615,7 @@ export function DiagnosisPage({
                     <span className="font-mono text-xs text-muted-foreground">{info.code}</span>
                   </div>
                   {entry.note ? <p className="text-xs text-muted-foreground break-words">{entry.note}</p> : null}
+                  <ListRowFieldDrafts group={dxGroup} rowId={entry.rowId} controller={controller} locale={locale} disabled={readOnly} previewGroup={previewGroup} />
                 </div>
               </InlineDraftListRow>
             )

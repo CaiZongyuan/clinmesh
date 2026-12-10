@@ -1,4 +1,5 @@
 import { OrderComposerLayout, OrderComposerFooter, OrderComposerSearch, OrderCatalogCandidate } from '../../shell/order-composer-layout.tsx'
+import { ListRowFieldDrafts } from '../clinical-proposal/index.ts'
 import {
   pathologyBatchItemSchema,
   type ChangesetAgentDraftEntry,
@@ -334,7 +335,7 @@ function PathologyComposerDialog({ addedItems, draftPending, locale, notice, onC
   draftPending: boolean
   locale: WorkspaceLocale
   notice: string
-  onConfirm: (target: { purpose: string; procedureReference: string; serviceId: string }) => boolean
+  onConfirm: (target: { purpose: string; procedureReference: string; serviceId: string }) => Promise<boolean>
   onOpenChange: (open: boolean) => void
   open: boolean
   services: Array<{ available: boolean; service: PathologyServiceSnapshot; sourceProcedures: PathologySourceProcedure[] }> | undefined
@@ -365,14 +366,14 @@ function PathologyComposerDialog({ addedItems, draftPending, locale, notice, onC
     setServiceId(item.service.id)
     setProcedureReference(item.sourceProcedures[0]?.sourceReference ?? null)
   }
-  const confirm = () => {
-    if (serviceId === null || procedureReference === null || !pathologyPurposeSchema.safeParse(purpose).success) return
-    if (onConfirm({ purpose, procedureReference, serviceId })) {
+  const confirm = async () => {
+    if (serviceId === null || draftPending || procedureReference === null || !pathologyPurposeSchema.safeParse(purpose).success) return
+    if (await onConfirm({ purpose, procedureReference, serviceId })) {
       setServiceId(null); setProcedureReference(null); setPurpose('')
     }
   }
   return (
-    <Dialog onOpenChange={onOpenChange} open={open}>
+    <Dialog pending={draftPending} onOpenChange={onOpenChange} open={open}>
       <DialogContent className="flex h-[min(720px,calc(100svh-2.5rem))] flex-col sm:max-w-4xl" data-agent-catalog="pathology">
         <DialogHeader>
           <DialogTitle>{zh ? '选择病理会诊' : 'Select a pathology consultation'}</DialogTitle>
@@ -594,7 +595,7 @@ export function PathologyPage({ actions, active = true, actionContext, caseId, e
             draftPending={mutationPending}
             locale={locale}
             notice={notice}
-            onConfirm={({ purpose, procedureReference, serviceId }) => {
+            onConfirm={async ({ purpose, procedureReference, serviceId }) => {
               if (controller === undefined || effectiveReadOnly) return false
               if (adoptedItems.length >= 8 && !adoptedItems.some(item => item.serviceId === serviceId)) {
                 setNotice(zh ? '最多保留 8 项，请先签批或移除项目。' : 'Keep at most eight consultations; sign or remove one first.')
@@ -605,7 +606,8 @@ export function PathologyPage({ actions, active = true, actionContext, caseId, e
               const rowId = buildSafeChangesetRowId('path', serviceId)
               setEditError(null)
               setNotice('')
-              void controller.enqueueEdit([
+              try {
+                await controller.enqueueEdit([
                 {
                   groupKind: 'investigation-batch',
                   investigationKind: 'pathology',
@@ -624,9 +626,11 @@ export function PathologyPage({ actions, active = true, actionContext, caseId, e
                     },
                   ],
                 },
-              ]).catch((error) => {
+                ])
+              } catch (error) {
                 setEditError(error instanceof Error ? getWorkspaceErrorMessage(error, messages) : messages.serviceErrorDescription)
-              })
+                return false
+              }
               commit()
               dismissDraftItem(serviceId)
               return true
@@ -649,6 +653,7 @@ export function PathologyPage({ actions, active = true, actionContext, caseId, e
       subtitle: item.purpose,
       extra: (
         <>
+          <ListRowFieldDrafts group={pathologyGroup} rowId={item.rowId} controller={controller} locale={locale} disabled={effectiveReadOnly} previewGroup={previewGroup} />
           <p className="text-xs text-muted-foreground">
             {zh ? '送检手术：' : 'Source procedure: '}
             {procedure === undefined ? item.sourceProcedureReference : procedureLabel(procedure)}

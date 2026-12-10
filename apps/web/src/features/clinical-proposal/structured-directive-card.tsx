@@ -1,3 +1,5 @@
+import { formatMedicationFrequency, formatMedicationRoute } from '@clinmesh/core/medication-safety'
+import { medicationRouteSchema } from '@clinmesh/contracts/medication-safety'
 import type { ClinicalDirectiveReceiptView } from '@clinmesh/contracts/clinical-proposal'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
@@ -28,7 +30,13 @@ function summarizeStructuredPayload(
               : ''
       const detailParts: string[] = []
       if (typeof item.doseText === 'string' && item.doseText.length > 0) detailParts.push(item.doseText)
-      if (typeof item.frequencyCode === 'string' && item.frequencyCode.length > 0) detailParts.push(item.frequencyCode)
+      if (typeof item.frequencyCode === 'string' && item.frequencyCode.length > 0) detailParts.push(formatMedicationFrequency(item.frequencyCode, locale))
+      const route = medicationRouteSchema.safeParse(item.routeCode)
+      if (route.success) detailParts.push(formatMedicationRoute(route.data, locale))
+      if (typeof item.courseDays === 'number') detailParts.push(`${item.courseDays} ${zh ? '天' : 'days'}`)
+      if (typeof item.instructions === 'string' && item.instructions.length > 0) detailParts.push(item.instructions)
+      for (const field of ['strength', 'packageDescription', 'manufacturer']) if (typeof item[field] === 'string') detailParts.push(item[field])
+      if (typeof item.sourceProcedureReference === 'string') detailParts.push(`${zh ? '送检手术' : 'Source procedure'}：${typeof item.sourceProcedureDisplay === 'string' ? `${item.sourceProcedureDisplay} · ` : ''}${item.sourceProcedureReference}`)
       if (typeof item.quantity === 'number') detailParts.push(`${zh ? '数量' : 'Qty'} ${item.quantity}`)
       if (typeof item.indication === 'string' && item.indication.length > 0) detailParts.push(item.indication)
       if (typeof item.indicationCode === 'string' && item.indicationCode.length > 0) detailParts.push(item.indicationCode)

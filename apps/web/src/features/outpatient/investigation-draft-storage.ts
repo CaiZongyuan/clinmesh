@@ -168,6 +168,8 @@ export function useInvestigationPreferences(scope: string | undefined) {
     draftPreferencesSchema, { edits: {}, removed: {}, unselected: [], completed: {} })
 }
 
+export { manualItemsSchema as legacyManualInvestigationSchema, examFormSchema as legacyExaminationFormSchema, draftPreferencesSchema as legacyDraftPreferencesSchema }
+
 const confirmationIntentSchema = z.object({
   state: z.object({ caseId: z.string().min(1), kind: doctorRecommendationKindSchema,
     encounterId: z.string().min(1), encounterVersion: z.string().regex(/^\d+$/),

@@ -45,11 +45,12 @@ Read `consultation.replyAttempt` and the original Command receipt after an inter
 队列和病例详情中的 `presentation: null` 表示没有分诊来源的临床表现，不能推断无症状或生命体征正常。保留病例并读取已有病历、问诊记录等可见证据；不得从 Case Truth 补造主诉、体征或分诊记录。缺失时结构化病历的主诉、现病史和体格检查初始为空，已有持久草稿不受影响。
 
 
-`reference.diagnoses.search`、`reference.laboratory.search` version 2 与 `reference.medications.search` version 4 允许受信 `inpatient-doctor` 检索同一已安装的诊断、检验及具体药品 Reference Catalog，其中 `reference.medications.search` 支持单字关键词检索并按剂型与通用名确定性返回 `defaultRouteCode` 与 `allowedRouteCodes`。住院可用性和缺项通过 `inpatient catalog-search` 查询，Reference 身份不直接用于开立。住院诊断确认和医嘱执行遵循 [clinmesh-inpatient](../clinmesh-inpatient/SKILL.md)，不复用门诊病例与支付门禁。
+`reference.diagnoses.search`、`reference.laboratory.search` version 2 与 `reference.medications.search` version 5 允许受信 `inpatient-doctor` 检索同一已安装的诊断、检验及具体药品 Reference Catalog，其中 `reference.medications.search` 支持单字关键词检索，也可通过 `productId` 精确恢复已选药品的具体包装与给药途径（未知或停用 ID 返回空列表），并按剂型与通用名确定性返回 `defaultRouteCode` 与 `allowedRouteCodes`。住院可用性和缺项通过 `inpatient catalog-search` 查询，Reference 身份不直接用于开立。住院诊断确认和医嘱执行遵循 [clinmesh-inpatient](../clinmesh-inpatient/SKILL.md)，不复用门诊病例与支付门禁。
 
 ```bash
 clinmesh reference diagnoses search --query 高血压 --page 1 --page-size 20
 clinmesh reference medications search --query 阿司匹林 --page 1 --page-size 20
+clinmesh reference medications search --product-id synthetic-product-12
 clinmesh reference laboratory search --query 血红蛋白 --page 1 --page-size 20
 ```
 

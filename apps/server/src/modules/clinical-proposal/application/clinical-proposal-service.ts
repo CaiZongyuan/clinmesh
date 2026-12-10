@@ -1,3 +1,6 @@
+import type { HospitalCatalogPort, HospitalCatalogRepository, ReferenceDataService } from '../../hospital-catalog/index.ts'
+import { examinationServiceSnapshotSchema, imagingServiceSnapshotSchema, pathologyServiceSnapshotSchema } from '@clinmesh/contracts/his'
+import type { ExternalEvidenceSourcePort } from '@clinmesh/contracts/narrow-ports'
 import {
   CHANGESET_GROUP_ROOT_PREFIX,
   CHANGESET_GROUP_STEP_NO,
@@ -182,6 +185,10 @@ export interface ClinicalProposalServiceOptions {
 }
 
 interface OptionalDependencies {
+  hospitalCatalog?: HospitalCatalogPort | undefined
+  catalog?: HospitalCatalogRepository | undefined
+  referenceData?: ReferenceDataService | undefined
+  resolveExternalEvidence?: (() => ExternalEvidenceSourcePort | undefined) | undefined
   cds?: CdsPort | undefined
   diagnostics?: DiagnosticsPort | undefined
   diagnosticsExecutor?: DiagnosticsChangesetExecutorPort | undefined
@@ -276,6 +283,10 @@ export class ClinicalProposalService implements ClinicalProposalPort {
   }
 
   attachOptionalDependencies(deps: OptionalDependencies): void {
+    this.#optional.hospitalCatalog = deps.hospitalCatalog
+    this.#optional.catalog = deps.catalog
+    this.#optional.referenceData = deps.referenceData
+    this.#optional.resolveExternalEvidence = deps.resolveExternalEvidence
     this.#optional.cds = deps.cds
     this.#optional.diagnostics = deps.diagnostics
     this.#optional.diagnosticsExecutor = deps.diagnosticsExecutor
@@ -297,6 +308,10 @@ export class ClinicalProposalService implements ClinicalProposalPort {
   }
 
   clearOptionalDependencies(): void {
+    this.#optional.hospitalCatalog = undefined
+    this.#optional.catalog = undefined
+    this.#optional.referenceData = undefined
+    this.#optional.resolveExternalEvidence = undefined
     this.#optional.cds = undefined
     this.#optional.diagnostics = undefined
     this.#optional.diagnosticsExecutor = undefined
@@ -3453,6 +3468,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
                     const directiveId = uuidv7()
                     const directiveKind = plan.groupKind as ClinicalDirectiveKind
                     const structuredSummary = this.#buildDirectiveStructuredSummary({
+                      context: input.context,
                       directiveKind,
                       investigationKind: plan.group.investigation_kind,
                       caseId: subject.subjectId,
@@ -6543,6 +6559,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
   }
 
   #buildDirectiveStructuredSummary(input: {
+    readonly context: ActorContext
     readonly directiveKind: ClinicalDirectiveKind
     readonly investigationKind: ClinicalChangesetInvestigationKind | null
     readonly caseId: string
@@ -6556,10 +6573,43 @@ export class ClinicalProposalService implements ClinicalProposalPort {
       ...(input.encounterId === undefined ? {} : { encounterId: input.encounterId }),
       patientId: input.patientId,
     }
+    const rawItems = z.array(z.record(z.string(), z.unknown())).parse(input.payload.items ?? [])
+    const catalog = this.#optional.catalog
+    const { workspaceId, epoch } = input.context
+    const hospital = this.#optional.hospitalCatalog
+    const pack = hospital?.getEpochBoundPack(workspaceId, epoch) ?? hospital?.getActivePack(workspaceId)
+    const items = rawItems.map(item => {
+      if (input.directiveKind === 'prescription-sheet' && typeof item.catalogItemId === 'string') {
+        const local = catalog?.findOutpatientMedicationItem(workspaceId, epoch, item.catalogItemId)
+        const product = local === undefined ? this.#optional.referenceData?.medicationById(input.context, item.catalogItemId) : undefined
+        return { ...item, display: local?.name_zh ?? product?.genericName ?? pack?.standardMedications.find(medication => medication.id === item.catalogItemId)?.name ?? item.catalogItemId,
+          ...(product === undefined ? {} : { strength: product.strength, packageDescription: product.packageDescription, manufacturer: product.manufacturer }),
+        }
+      }
+      if (input.investigationKind === 'laboratory' && typeof item.catalogItemId === 'string') {
+        const local = catalog?.findOutpatientCatalogItemById(workspaceId, epoch, item.catalogItemId)
+          ?? catalog?.findDoctorOrderableLaboratoryService(workspaceId, epoch, item.catalogItemId)
+        const concept = local === undefined ? this.#optional.referenceData?.laboratoryById(input.context, item.catalogItemId) : undefined
+        return { ...item, display: local?.name_zh ?? concept?.display ?? pack?.catalog.investigations.find(investigation => investigation.id === item.catalogItemId)?.name ?? item.catalogItemId }
+      }
+      if (typeof item.serviceId === 'string' && (input.investigationKind === 'examination' || input.investigationKind === 'imaging' || input.investigationKind === 'pathology')) {
+        const kind = input.investigationKind
+        const configKey = kind === 'examination' ? 'examinationService' : kind === 'imaging' ? 'imagingService' : 'pathologyService'
+        const row = catalog?.findActiveServiceByConfigKey(workspaceId, epoch, item.serviceId, configKey)
+        const config = row === undefined ? undefined : z.record(z.string(), z.unknown()).parse(JSON.parse(row.config_json))
+        const schema = kind === 'examination' ? examinationServiceSnapshotSchema : kind === 'imaging' ? imagingServiceSnapshotSchema : pathologyServiceSnapshotSchema
+        const service = config === undefined ? undefined : schema.parse(config[configKey])
+        if (kind !== 'pathology' || typeof item.sourceProcedureReference !== 'string') return { ...item, display: service?.name ?? item.serviceId }
+        const evidence = this.#optional.resolveExternalEvidence?.()?.queryPatientEvidence({ context: { workspaceId, epoch }, subject: { kind: 'outpatient', id: input.caseId, patientId: input.patientId }, scope: 'visible-history-only' })
+        const procedure = evidence?.status === 'ready' ? evidence.visibleHistoryRecords.find(record => record.resourceType === 'Procedure' && record.sourceReference === item.sourceProcedureReference) : undefined
+        return { ...item, display: service?.name ?? item.serviceId, ...(procedure === undefined ? {} : { sourceProcedureDisplay: `${procedure.title} · ${procedure.clinicalDate}` }) }
+      }
+      return item
+    })
     if (input.directiveKind === 'prescription-sheet') {
       return {
         ...base,
-        items: Array.isArray(input.payload.items) ? input.payload.items : [],
+        items,
       }
     }
     if (input.directiveKind === 'medication-conclusion') {
@@ -6574,7 +6624,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     return {
       ...base,
       investigationKind: input.investigationKind,
-      items: Array.isArray(input.payload.items) ? input.payload.items : [],
+      items,
     }
   }
 
