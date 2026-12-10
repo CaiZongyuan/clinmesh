@@ -13,7 +13,6 @@ import type {
   UpdateOpenArtifactMetadataRequest,
 } from '@clinmesh/contracts/open-artifact'
 import type {
-  SambertVoiceId,
   VoiceCaptureMode,
   VoiceConfigResponse,
   VoiceSynthesizeRequest,
@@ -33,10 +32,7 @@ import type {
   ServerVoiceConfig,
   VoiceCredentialOverrides,
 } from './infrastructure/voice/bailian-voice-config.ts'
-import type {
-  ParaformerSession,
-  ParaformerSessionCallbacks,
-} from './infrastructure/voice/paraformer-realtime-client.ts'
+import type { SttSession, SttSessionCallbacks } from './infrastructure/voice/provider-ports.ts'
 import type { VoiceRateLimiter } from './infrastructure/voice/voice-rate-limiter.ts'
 import type {
   ActorContext,
@@ -73,14 +69,14 @@ export interface RuntimeVoiceHandle {
     request: VoiceSynthesizeRequest,
     overrides?: VoiceCredentialOverrides,
     signal?: AbortSignal,
-  ): Promise<{ wav: Uint8Array; voice: SambertVoiceId; rate: number }>
+  ): Promise<{ wav: Uint8Array; voice: string; rate: number }>
   openSttSession(input: {
     mode: VoiceCaptureMode
     languageHints?: readonly ('zh' | 'en')[] | undefined
     overrides?: VoiceCredentialOverrides | undefined
-    callbacks: ParaformerSessionCallbacks
+    callbacks: SttSessionCallbacks
     signal?: AbortSignal | undefined
-  }): Promise<ParaformerSession>
+  }): Promise<SttSession>
   attachSttWebSocket?(server: HttpServer, identity: IdentityPort): WebSocketServer
 }
 

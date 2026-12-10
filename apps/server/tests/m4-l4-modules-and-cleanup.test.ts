@@ -144,9 +144,12 @@ function createStubVoicePort(): VoicePort {
     getConfig: () => ({
       sttProvider: 'web-speech',
       ttsProvider: 'web-speech',
-      bailianConfigured: false,
+      sttAvailable: false,
+      ttsAvailable: false,
+      browserFallbackAllowed: true,
+      ttsOptions: [],
       serverTokenConfigured: false,
-      defaultVoice: 'sambert-zhixiao-v1',
+      defaultVoice: 'young-female',
       sampleRate: 16000,
       voices: [],
     }),
@@ -419,8 +422,9 @@ describe('M4b: L4 modules (agent-runtime, voice, fhir-interop), kernel cleanup &
     expect(selfAssembledVoice.getConfig()).toMatchObject({
       sttProvider: 'web-speech',
       ttsProvider: 'web-speech',
-      bailianConfigured: false,
-      defaultVoice: 'sambert-zhixiao-v1',
+      sttAvailable: false,
+      ttsAvailable: false,
+      defaultVoice: null,
     })
     expect(voiceAttached).toBe(1)
     await voiceOnlyHost.shutdown()
@@ -445,7 +449,7 @@ describe('M4b: L4 modules (agent-runtime, voice, fhir-interop), kernel cleanup &
       modules: [baseDeps[0]!, customVoiceDef],
       enabledModules: ['identity', 'voice'],
     })
-    expect(customVoiceHost.ports.resolve(VOICE_PORT).getConfig().defaultVoice).toBe('sambert-zhixiao-v1')
+    expect(customVoiceHost.ports.resolve(VOICE_PORT).getConfig().defaultVoice).toBe('young-female')
     await customVoiceHost.shutdown()
     expect(customVoiceDetached).toBe(1)
 

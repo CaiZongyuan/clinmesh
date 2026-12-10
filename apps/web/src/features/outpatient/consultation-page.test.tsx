@@ -22,9 +22,12 @@ beforeEach(() => {
       return Response.json({
         sttProvider: 'web-speech',
         ttsProvider: 'web-speech',
-        bailianConfigured: false,
+        sttAvailable: false,
+        ttsAvailable: false,
+        browserFallbackAllowed: true,
+        ttsOptions: [],
         serverTokenConfigured: false,
-        defaultVoice: 'sambert-zhida-v1',
+        defaultVoice: null,
         sampleRate: 16_000,
         voices: [],
       })

@@ -467,7 +467,7 @@ export function AssistantComposer({
           interimText={dictation.interimText}
           isListening={dictation.isListening}
           level={dictation.level}
-          needsBailianConfig={dictation.needsBailianConfig}
+          needsVoiceConfig={dictation.needsVoiceConfig}
           onDismissError={dictation.clearError}
           onStop={dictation.stop}
           zh={zh}

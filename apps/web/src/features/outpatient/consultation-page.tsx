@@ -227,6 +227,7 @@ export function ConsultationPage({
               onSpeechStart={speech.interrupt}
               policyDisabled={voicePolicyDisabled}
               speechError={speech.error}
+              browserFallbackAllowed={voiceConfig.browserFallbackAllowed}
               sttProvider={voiceConfig.sttProvider}
               ttsProvider={voiceConfig.ttsProvider}
             />

@@ -26,6 +26,7 @@ export function useAssistantDictation({
     deviceId: settings.selectedDeviceId,
     disabled: disabled || moduleDisabled,
     policyDisabled,
+    browserFallbackAllowed: config.browserFallbackAllowed,
     onFinal: onAppendTranscript,
   })
 
@@ -58,7 +59,7 @@ export function AssistantDictationBanner({
   isListening,
   interimText,
   error,
-  needsBailianConfig = false,
+  needsVoiceConfig = false,
   level,
   onStop,
   onDismissError,
@@ -67,7 +68,7 @@ export function AssistantDictationBanner({
   isListening: boolean
   interimText: string
   error: string | null
-  needsBailianConfig?: boolean
+  needsVoiceConfig?: boolean
   level: number
   onStop: () => void
   onDismissError: () => void
@@ -94,11 +95,11 @@ export function AssistantDictationBanner({
             <XIcon aria-hidden="true" />
           </Button>
         </div>
-        {needsBailianConfig ? (
+        {needsVoiceConfig ? (
           <div>
             <VoiceSettingsLinkButton
               iconClassName="size-3"
-              label={zh ? '前往配置百炼语音' : 'Configure Bailian Voice'}
+              label={zh ? '前往配置语音' : 'Configure Voice'}
               testId="assistant-voice-open-settings-link"
             />
           </div>

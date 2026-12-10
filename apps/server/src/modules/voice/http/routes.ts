@@ -1,6 +1,7 @@
 import type { IncomingMessage, Server as HttpServer } from 'node:http'
 import type { Duplex } from 'node:stream'
 import {
+  VOICE_SAMPLE_RATE,
   voiceSttClientMessageSchema,
   voiceSynthesizeRequestSchema,
   type VoiceSttServerMessage,
@@ -23,7 +24,7 @@ import { IdentityError, type IdentityPort } from '../../identity/index.ts'
 import {
   VoiceRateLimiter,
   VoiceServiceError,
-  type ParaformerSession,
+  type SttSession,
   type SttConnectionLease,
   type VoicePort,
 } from '../ports.ts'
@@ -102,7 +103,8 @@ export function createVoiceRouter(deps: VoiceRouterDeps): Hono {
           headers: {
             'Cache-Control': 'no-store',
             'Content-Type': 'audio/wav',
-            'X-ClinMesh-Voice-Model': result.voice,
+            'X-ClinMesh-Voice': result.voice,
+            'X-ClinMesh-Voice-Rate': String(result.rate),
           },
         })
       } finally {
@@ -210,7 +212,7 @@ function handleVoiceSttConnection(
   actorId: string,
   deploymentPolicy?: DeploymentPolicyGuard | undefined,
 ): void {
-  let activeSession: ParaformerSession | null = null
+  let activeSession: SttSession | null = null
   let openingPromise: Promise<void> | null = null
   let openingAbort: AbortController | null = null
   let generation = 0
@@ -236,7 +238,7 @@ function handleVoiceSttConnection(
     activeSession = null
     if (current !== null) {
       if (mode === 'cancel') current.cancel()
-      else current.close()
+      else current.stop()
     }
   }
 
@@ -393,15 +395,15 @@ function handleVoiceSttConnection(
         callbacks: {
           onReady: () => {
             if (closed || currentGen !== generation) return
-            sendJson(ws, { type: 'ready', provider: 'paraformer-realtime-v2', mode: message.mode })
+            sendJson(ws, { type: 'ready', provider: 'server', mode: message.mode, sampleRate: VOICE_SAMPLE_RATE })
           },
-          onInterim: (text) => {
+          onInterim: (text, segments) => {
             if (closed || currentGen !== generation) return
-            sendJson(ws, { type: 'interim', text })
+            sendJson(ws, { type: 'interim', text, segments })
           },
-          onFinal: (text) => {
+          onFinal: (text, segments) => {
             if (closed || currentGen !== generation) return
-            sendJson(ws, { type: 'final', text })
+            sendJson(ws, { type: 'final', text, segments })
           },
           onEmpty: () => {
             if (closed || currentGen !== generation) return
@@ -469,12 +471,12 @@ function handleVoiceSttConnection(
     if (message.type === 'stop') {
       if (!assertVoicePolicyActive()) return
       if (activeSession !== null) {
-        activeSession.close()
+        activeSession.stop()
       } else if (openingPromise !== null) {
         const expectedGen = generation
         void openingPromise.then(() => {
           if (!closed && expectedGen === generation && activeSession !== null && assertVoicePolicyActive()) {
-            activeSession.close()
+            activeSession.stop()
           }
         })
       } else {

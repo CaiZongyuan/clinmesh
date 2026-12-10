@@ -17,7 +17,7 @@ import {
   Outlet,
   RouterProvider,
 } from '@tanstack/react-router'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { createAgent } from '@ui-sdk/react/agent'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { runtimeCapabilityQueryKeys } from '../../shell/runtime-capabilities.ts'
@@ -26,6 +26,7 @@ import { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
 import { ConsultationPageHarness as ConsultationPage } from '../outpatient/consultation-page.fixture.tsx'
 import { AssistantDictationBanner } from './assistant-voice-dictate-button.tsx'
 import { downsampleToPcm16 } from './audio-capture-engine.ts'
+import { useVoiceCapture } from './use-voice-capture.ts'
 import { ConsultationVoiceBar } from './consultation-voice-bar.tsx'
 import { splitIntoSpeechChunks } from './voice-api.ts'
 import { VoiceSettingsCard } from './voice-settings-card.tsx'
@@ -115,6 +116,10 @@ function createVoiceTestQueryClient() {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
+  queryClient.setQueryData(['voice-config', ''], {
+    sttProvider: 'web-speech', ttsProvider: 'web-speech', sttAvailable: false, ttsAvailable: false,
+    browserFallbackAllowed: true, ttsOptions: [], voices: [], defaultVoice: null, sampleRate: 16_000, serverTokenConfigured: false,
+  })
   queryClient.setQueryData(runtimeCapabilityQueryKeys.capabilities, buildAllowedCapabilities())
   return queryClient
 }
@@ -182,9 +187,12 @@ beforeEach(() => {
       return new Response(JSON.stringify({
         sttProvider: 'web-speech',
         ttsProvider: 'web-speech',
-        bailianConfigured: false,
+        sttAvailable: false,
+        ttsAvailable: false,
+        browserFallbackAllowed: true,
+        ttsOptions: [],
         serverTokenConfigured: false,
-        defaultVoice: 'sambert-zhida-v1',
+        defaultVoice: null,
         sampleRate: 16_000,
         voices: [],
       }), { status: 200, headers: { 'Content-Type': 'application/json' } })
@@ -221,6 +229,22 @@ afterEach(() => {
 })
 
 describe('Voice audio utilities', () => {
+  it('preserves browser stop fallback as an unfinalized segment with unknown time', async () => {
+    vi.useFakeTimers()
+    const onFinal = vi.fn()
+    const { result } = renderHook(() => useVoiceCapture({ sttProvider: 'web-speech', locale: 'zh-CN', onFinal }))
+    await act(async () => { await result.current.startContinuous() })
+    const recognition = MockSpeechRecognition.latest!
+    recognition.deferEnd = true
+    act(() => { recognition.emitResult('停止时尚未定稿', false) })
+    act(() => { result.current.stop() })
+    act(() => { vi.advanceTimersByTime(2_000) })
+    expect(onFinal).toHaveBeenCalledExactlyOnceWith('停止时尚未定稿', [
+      { id: 'browser-1-0', text: '停止时尚未定稿', finalized: false, timing: { status: 'unknown' } },
+    ])
+    expect(recognition.aborted).toBe(true)
+  })
+
   it('downsamples 48kHz Float32 audio into 16kHz Int16 PCM with bounded RMS', () => {
     const input = new Float32Array(480)
     for (let i = 0; i < input.length; i += 1) {
@@ -409,7 +433,7 @@ describe('AssistantComposer voice dictation & VoiceSettingsCard', () => {
     act(() => {
       MockSpeechRecognition.latest?.onerror?.({ error: 'network' })
     })
-    expect(screen.getByTestId('assistant-voice-error').textContent).toContain('阿里云百炼')
+    expect(screen.getByTestId('assistant-voice-error').textContent).toContain('服务端语音')
     expect(screen.getByTestId('assistant-voice-open-settings-link')).toBeTruthy()
   })
 
@@ -452,9 +476,12 @@ describe('AssistantComposer voice dictation & VoiceSettingsCard', () => {
       return new Response(JSON.stringify({
         sttProvider: 'web-speech',
         ttsProvider: 'web-speech',
-        bailianConfigured: false,
+        sttAvailable: false,
+        ttsAvailable: false,
+        browserFallbackAllowed: true,
+        ttsOptions: [],
         serverTokenConfigured: false,
-        defaultVoice: 'sambert-zhixiao-v1',
+        defaultVoice: null,
         sampleRate: 16000,
         voices: [],
       }), { status: 200, headers: { 'content-type': 'application/json' } })
@@ -701,7 +728,7 @@ describe('AssistantComposer voice dictation & VoiceSettingsCard', () => {
             interimText=""
             isListening={false}
             level={0}
-            needsBailianConfig
+            needsVoiceConfig
             onDismissError={vi.fn()}
             onStop={vi.fn()}
             zh

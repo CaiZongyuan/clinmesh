@@ -1,6 +1,5 @@
 import type { Server as HttpServer } from 'node:http'
 import type {
-  SambertVoiceId,
   VoiceCaptureMode,
   VoiceConfigResponse,
   VoiceSynthesizeRequest,
@@ -13,10 +12,8 @@ import type {
   VoiceCredentialOverrides,
 } from '../../infrastructure/voice/bailian-voice-config.ts'
 import { VoiceServiceError } from '../../infrastructure/voice/bailian-voice-config.ts'
-import type {
-  ParaformerSession,
-  ParaformerSessionCallbacks,
-} from '../../infrastructure/voice/paraformer-realtime-client.ts'
+import type { SttSession, SttSessionCallbacks } from '../../infrastructure/voice/provider-ports.ts'
+export type { SttProviderPort, TtsProviderPort, SttSession, SttSessionCallbacks } from '../../infrastructure/voice/provider-ports.ts'
 import {
   VoiceRateLimiter,
   type SttConnectionLease,
@@ -28,8 +25,6 @@ export {
   VoiceRateLimiter,
   VoiceServiceError,
   type ConnectVoiceUpstream,
-  type ParaformerSession,
-  type ParaformerSessionCallbacks,
   type ServerVoiceConfig,
   type SttConnectionLease,
   type VoiceCredentialOverrides,
@@ -38,7 +33,7 @@ export {
 
 export interface SynthesizedSpeechResult {
   wav: Uint8Array
-  voice: SambertVoiceId
+  voice: string
   rate: number
 }
 
@@ -54,9 +49,9 @@ export interface VoicePort {
     mode: VoiceCaptureMode
     languageHints?: readonly ('zh' | 'en')[] | undefined
     overrides?: VoiceCredentialOverrides | undefined
-    callbacks: ParaformerSessionCallbacks
+    callbacks: SttSessionCallbacks
     signal?: AbortSignal | undefined
-  }): Promise<ParaformerSession>
+  }): Promise<SttSession>
   attachSttWebSocket?(server: HttpServer, identity: IdentityPort): WebSocketServer
 }
 
