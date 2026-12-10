@@ -59,6 +59,7 @@
 
 - `manifest.json`：`status` 写 `draft`，`version` 用日期加修订号。`fingerprint` 先保留任意值，第 6 步的检查会报出期望值，回填后重跑。
 - `triggers.json`：触发与不适用人群条件写成 `fact` / `allOf` / `anyOf` / `not` / `sequence` 节点，`itemCodes` 列出第 3 步核对的全部编码；带 `withinDays` 时必须写 `timestampField`。
+- 问诊期候选辅助可在 `triggers.json` 增加可选 `preloadProfile`：`rules` 声明待排线索概念与肯定／不确定条件及理由，`questionnaireItemCodes`、`topicIds`、`ruleOutChecklistIds` 仅引用本包已登记的追问、诊断指南专题和排雷项。候选不授予正式阶段、治疗组套或工具权限；不配 profile 就不预加载。制作时确认本人／亲属、当前／既往、否认、医生提问、原话更正与冲突的预期行为，并验证所有引用存在；候选含义是待核实，不能写成确诊概率或正式评分输入。
 - `recognition-card.json`（识别包）：`suggestedWorkupItems` 每项写明 `purposeZh`，文案区分“规则已看到的事实”与“请医生核实的事项”。
 - `knowledge.json`：在 `knowledgeSnapshots` 中写专题与原子主张，`anchor` 与 `references` 填第 2 步的 `sourceId`、`sha256`、`page`、逐字片段与 `locator`（如 `PDF 物理第 9 页`），状态按“边界”一节。`effectiveFrom` 不得晚于运行环境的当前（仿真）时间，否则知识在此之前不生效。
 - `exam-suite.json`：每例在包内写 `patient` 与 `facts`（`encounterSlot`、`ageDays`、编码、数值与单位），省略 `sourceCaseId`。至少覆盖正例、反例、不适用人群与一个混杂陷阱（如同一检验因其他原因异常）；至少一个正例写 `expectedKnowledgeClaimValid: true`，让考卷核验知识引用；`passThreshold` 写 `1`。

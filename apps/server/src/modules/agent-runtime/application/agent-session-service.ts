@@ -130,7 +130,7 @@ import {
 import {
   AmbientTurnRuntimeTracker,
   ClinMeshAmbientStateDoc,
-  fetchAmbientSpecialtySummaryLines,
+  fetchAmbientSpecialtyContext,
   toPublicAmbientConsultationState,
   type StoredAmbientTurnMeta,
 } from './ambient-consultation-service.ts'
@@ -2599,10 +2599,27 @@ export class AgentSessionService {
     }
 
     const ambientBefore = await this.#harness.snapshot(ClinMeshAmbientStateDoc, conversation.id, BACKGROUND_CONTEXT)
-    const effectiveWatermark = Math.max(
+    const completedOrPendingWatermark = Math.max(
       ambientBefore?.lastProcessedTurnSequence ?? 0,
       ambientBefore?.pendingTurnSequence ?? 0,
     )
+    if ((ambientBefore?.activeRuns ?? []).some(run => run.turnSequenceTo >= input.latestTurnSequence)) {
+      return {
+        outcome: 'skipped_up_to_date',
+        lastProcessedTurnSequence: ambientBefore?.lastProcessedTurnSequence ?? 0,
+        detail: await this.#buildDetail(conversation),
+      }
+    }
+    const specialtyContext = await fetchAmbientSpecialtyContext(
+      conversation.id,
+      input.caseId,
+      (convId, opId, rawArgs, opts) => this.#hisBundle.executeHisOperation(convId, opId, rawArgs, opts),
+    )
+    // EMR completion does not imply successful clue extraction. Include every source
+    // still missing from the encounter projection, even if a prior model turn ended.
+    const effectiveWatermark = specialtyContext.preloadConceptCodes.length > 0 && specialtyContext.preloadSourceRevision !== null
+      ? Math.min(completedOrPendingWatermark, specialtyContext.preloadSourceRevision)
+      : completedOrPendingWatermark
     const allTextTurns = (rawCase.consultation?.turns ?? []).filter(turn => turn.kind === 'text')
     const newTurns = allTextTurns.filter(
       turn => turn.sequence > effectiveWatermark && turn.sequence <= input.latestTurnSequence,
@@ -2622,11 +2639,7 @@ export class AgentSessionService {
     )
     const recordLockedAfterSign = (rawCase.clinicalDocument?.signed?.length ?? 0) > 0
     const currentDocument = buildBaselineClinicalDocumentFromCase(rawCase)
-    const specialtySummaryLines = await fetchAmbientSpecialtySummaryLines(
-      conversation.id,
-      input.caseId,
-      (convId, opId, rawArgs, opts) => this.#hisBundle.executeHisOperation(convId, opId, rawArgs, opts),
-    )
+    const specialtySummaryLines = specialtyContext.lines
     const patientName = rawCase.patient?.name ?? meta.patientName ?? '患者'
     const humanEditedFields = input.humanEditedFields ?? []
     const { prompt } = buildAmbientDeltaContextPrompt({

@@ -71,6 +71,14 @@
 
 专病包运行时（`DiseasePackRuntimeService`）基于 `Clinical Fact Ledger` 自动求值跨时间、跨就诊结构化触发条件（显式指定比较时间戳字段）与诊疗阶段切换（阶段变化自动审计），并合并医生通过受审计 Command 提交的手动启停覆写（支持 `enabled` / `disabled` / `auto` 恢复自动，并向运行态条目透出可选 `manualOverrideNote`，仍不暴露操作人与时间）；指南固定引用校验在 `GuidelineCorpus` 内按 SQLite `(data_version, total_changes())` 缓存元数据、单遍完整性核验与页级段落并在任何库写入或篡改后即时失效，`ClinicalPromptCardService` 与 `KnowledgeSemanticService` 仅在单次请求生命周期内按 `(population, sourceId, version, sha256, page)` 去重调用而不跨请求缓存判定（详见[指南锚点分层缓存与专病包弹层非阻塞同步](../decisions/implemented/bug-fix/2026-12-04-disease-pack-verification-cache-and-popover.md)）；同时提供按任务声明过滤最小必要字段的只读任务视图（仅返回当前任务声明的关键项与次要项，隐藏无关护理与费用明细）、三档就绪门禁（`ready` / `missing-secondary` / `missing-critical`，其中被标为可疑、冲突或未核实的外院事实按缺项处理，缺关键项时直接拒绝关联治疗任务起草，仅缺次要项时允许带缺项批注起草）以及挂载在业务与 Agent 工具入口上的包工具白名单与禁止动作网关（越权调用返回 `403` 并记录 `AuditEvent`；详细取舍见[专病包格式、三层叠覆与受控运行时决策](../decisions/implemented/architecture/2026-11-24-disease-pack-format-and-runtime.md)）。
 
+### 问诊线索驱动的候选专病预加载
+
+活动门诊在正式激活之外提供独立的 `preloads` 只读投影：`Consultation Clue` 归属本次就诊，引用公开医患问诊的稳定轮次与逐字原话，保留患者本人／亲属、当前／既往／已缓解、肯定／否认／不确定及陈述／提问语义；服务端核对轮次归属、原话、真实说话人与顺序后经受审计 Command 保存。线索不进入 `Clinical Fact Ledger`、FHIR `Condition` 或确定性评分输入，换助手会话与刷新仍读取同一就诊证据；重复提交幂等，候选按源轮次顺序求值，旧结果不能覆盖更新证据。
+
+包可在 `triggers.json` 声明 `preloadProfile`，由独立规则匹配线索并仅引用包内已登记的追问项、诊断指南专题与排雷清单。未声明 profile、未获医院启用、已退役、被医生关闭或已退出的包不产生普通候选；不适用人群沿用原范围限制。候选没有正式阶段与工具授权，仅提供待核实的追问、来源有效的指南和排查建议；检查草稿与正式提交仍走各自现有合同。运行态中的 `packs[].activationStatus` 保持原有含义，同包正式激活后由正式结果接管展示；“本次忽略”以当前线索版本及候选证据版本确认后持续覆盖本次就诊，不因后续同类对话重新出现。
+
+专病弹层与助手伴随区共享同一 TanStack Query 运行态，分开显示已启用与待排数量；候选自动显露不抢焦点，医生可查看原话、展开建议、查阅声明的指南或忽略。实现取舍见[问诊候选专病上下文预加载](../decisions/implemented/architecture/2026-12-10-consultation-disease-pack-preload.md)。
+
 ### 概念词表映射门禁、知识主张发布与离线知识治理
 
 平台以本院目录项、平台概念与国家/国际标准三层受控词表（`@clinmesh/contracts/concept-vocabulary` 与 `@clinmesh/core/concept-vocabulary`）统一药物与检验概念语义（药理分类统一定义为受控词表节点，并保留兼容导出；医院适配层可通过 `HospitalOverlay.conceptVocabulary` 挂载仅限叶节点的本院扩展词表并与公共层、病种包层共同完成三层确定性合并），显式声明 SKOS 四类映射关系（`exact`、`close`、`broader`、`narrower`）与四态复核生命周期（`proposed`、`reviewed`、`approved`、`deprecated`）。临床评分与第一层药事/肾功能安全红线仅放行 `approved + exact` 映射，`close`、`broader`、`narrower` 或未完成批准与已弃用映射一律给出结构化拒绝原因码，仅在检索召回场景使用已批准同义扩展；词表结构通过全平台只读入口 `catalog.concept-vocabulary.read` 对外查询（支持按 `hospitalId` 过滤叠加本院适配层词表）。

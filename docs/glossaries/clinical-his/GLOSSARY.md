@@ -276,6 +276,14 @@ _Avoid_: Hardcoded TypeScript specialty module, executable plugin script, hospit
 与完整专病包共用同一数据格式但聚焦易漏诊疑难或罕见病线索提示的专病包类型，仅声明跨时间结构化触发条件、不适用人群与提示规范，不包含组套或治疗阶段。
 _Avoid_: Automated treatment pathway, full specialty management pack, diagnostic order engine
 
+**Consultation Clue**:
+从本次就诊公开医患对话提取、保留逐字原话与轮次来源的待核实线索，区分主体、时态、肯否与陈述／提问，用于匹配候选专病辅助内容；它不是正式诊断、客观测量或评分合格事实。
+_Avoid_: Confirmed Condition, eligible scoring fact, hidden case truth
+
+**Disease Pack Preload**:
+由 **Consultation Clue** 和专病包显式预加载配置派生的候选辅助上下文，限定提供追问、诊断指南和排雷建议；独立于正式专病激活，支持本次就诊忽略，正式条件命中后由正式结果接管。
+_Avoid_: Manual activation override, treatment authorization, calibrated disease probability
+
 **Concept Vocabulary**:
 分本院目录项、平台概念与国家/国际标准编码三层组织的受控临床概念词表，显式记录 SKOS 映射关系（`exact`、`close`、`broader`、`narrower`）与复核生命周期（`proposed`、`reviewed`、`approved`、`deprecated`）；仅复核通过且精确等价的映射允许驱动临床评分与安全红线。
 _Avoid_: Unverified fuzzy synonym table, hardcoded drug-name array, implicit code equivalence

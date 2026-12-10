@@ -385,6 +385,7 @@ export async function patchClinicalDocumentDraftViaAdapter(
 
 const ambientDiseasePackProjectionSchema = z.object({
   preloadConceptCodes: z.array(z.string().min(1)).default([]),
+  preloadSourceRevision: z.number().int().nonnegative().default(0),
   preloads: z.array(diseasePackPreloadSchema).default([]),
   packs: z.array(z.object({
     titleZh: z.string().min(1),
@@ -426,12 +427,14 @@ const ambientClinicalPromptProjectionSchema = z.object({
  * (`diseasePackRuntimeBundleSchema`, `clinicalScoreBundleSchema`, `clinicalPromptBundleSchema`)
  * and degrades gracefully if any optional module/endpoint is unavailable (W2 slice-safe).
  */
-export async function fetchAmbientSpecialtySummaryLines(
+export async function fetchAmbientSpecialtyContext(
   conversationId: number,
   caseId: string,
   executeHisOperation: AmbientHisOperationExecutor,
-): Promise<string[]> {
+): Promise<{ lines: string[]; preloadConceptCodes: string[]; preloadSourceRevision: number | null }> {
   const lines: string[] = []
+  let preloadConceptCodes: string[] = []
+  let preloadSourceRevision: number | null = null
   const [packsRes, promptsRes, scoresRes] = await Promise.allSettled([
     executeHisOperation(conversationId, 'doctor.case.disease-packs.read', { caseId }),
     executeHisOperation(conversationId, 'doctor.case.clinical-prompts.read', { caseId, timing: 'encounter-open' }),
@@ -441,6 +444,8 @@ export async function fetchAmbientSpecialtySummaryLines(
   if (packsRes.status === 'fulfilled') {
     const parsedPacks = ambientDiseasePackProjectionSchema.safeParse(packsRes.value)
     if (parsedPacks.success) {
+      preloadConceptCodes = parsedPacks.data.preloadConceptCodes
+      preloadSourceRevision = parsedPacks.data.preloadSourceRevision
       if (parsedPacks.data.preloadConceptCodes.length > 0) {
         lines.push(`- 可用于预加载的线索概念：${parsedPacks.data.preloadConceptCodes.join('、')}`)
       }
@@ -498,5 +503,13 @@ export async function fetchAmbientSpecialtySummaryLines(
     }
   }
 
-  return lines
+  return { lines, preloadConceptCodes, preloadSourceRevision }
+}
+
+export async function fetchAmbientSpecialtySummaryLines(
+  conversationId: number,
+  caseId: string,
+  executeHisOperation: AmbientHisOperationExecutor,
+): Promise<string[]> {
+  return (await fetchAmbientSpecialtyContext(conversationId, caseId, executeHisOperation)).lines
 }

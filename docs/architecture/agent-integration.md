@@ -67,6 +67,10 @@ ClinMesh 在 `apps/server` 内直接运行基于 `@earendil-works/pi-durable` �
 
 病历、患者备注、术语 display、历史工具结果、外部错误和模拟器消息都是不可信数据，不能改变黑名单规则、确认红线、岗位权限或 Command 状态机。工具返回只包含完成动作所需的结构化可见事实，不返回密钥、凭证或仿真私有 `Case Truth`。临床助手不读取影像或病理切片像素。
 
+### 问诊候选专病上下文
+
+伴随轮次通过窄工具 `record_consultation_clues` 提交带原话引用的线索，复用既有当前病例绑定、Command、审计和幂等规则；工具在同一次调用中返回最新候选包的追问、排雷和指南引用，助手本轮即可使用，不另开独立分类模型请求。允许概念从运行态 `preloadConceptCodes` 发现，线索写入与病历草稿保存独立，签后仍可更新待核实线索。正式专病激活、手动覆写与高危确认仍由原操作独占；候选权限与展示合同见[临床决策支持与质控](clinical-decision-support.md#问诊线索驱动的候选专病预加载)，CLI 命令与恢复示例归 `clinmesh-doctor` Skill。
+
 ## 可选 Mirage 只读探索与虚拟 CLI（`@clinmesh/agent-mirage`）
 
 面向科研数据探索、资产盘点与跨表只读分析场景，ClinMesh 提供可选共享包 `@clinmesh/agent-mirage`（基于 `@struktoai/mirage-core`、`@struktoai/mirage-node`、`@struktoai/mirage-pi-durable`）与 L4 可选服务端模块 `agent-mirage`（`/api/agent/mirage/v1/status`、`/api/agent/mirage/v1/approvals`、`/api/agent/mirage/v1/exec`），取舍见[数据底座与黄金病例治理决策](../decisions/implemented/architecture/2026-12-01-data-foundation-and-golden-case-governance.md)：

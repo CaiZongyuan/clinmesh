@@ -28,6 +28,7 @@ import {
 } from '../src/modules/agent-runtime/domain/ambient-consultation.ts'
 import { fetchAmbientSpecialtySummaryLines } from '../src/modules/agent-runtime/application/ambient-consultation-service.ts'
 import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
+import { createDiseasePackPreloadTestOptions, SYNTHETIC_PRELOAD_PACK_ID } from './fixtures/disease-pack-preload-e2e.ts'
 import {
   persona,
   signIn,
@@ -38,9 +39,11 @@ import {
 const origin = 'http://localhost'
 const runtimes: Array<Awaited<ReturnType<typeof createClinMeshRuntime>>> = []
 const directories: string[] = []
+const preloadFixtureCleanups: Array<() => Promise<void>> = []
 
 afterEach(async () => {
   await Promise.all(runtimes.splice(0).map(r => r.close()))
+  await Promise.all(preloadFixtureCleanups.splice(0).map(close => close()))
   await Promise.all(directories.splice(0).map(d => rm(d, { recursive: true, force: true })))
 })
 
@@ -61,7 +64,10 @@ const personaProvider: JsonChatCompletionsProvider = {
 async function createRuntime(mockResponder?: CustomMockResponder, consultationReply?: string) {
   const dir = await mkdtemp(join(tmpdir(), 'clinmesh-ambient-'))
   directories.push(dir)
+  const preloadFixture = consultationReply === undefined ? undefined : await createDiseasePackPreloadTestOptions()
+  if (preloadFixture !== undefined) preloadFixtureCleanups.push(preloadFixture.close)
   const runtime = await createClinMeshRuntime({
+    ...preloadFixture?.options,
     authBaseUrl: origin,
     authSecret: 'test-auth-secret-with-at-least-32-characters',
     chatCompletionsProvider: consultationReply === undefined ? personaProvider : {
@@ -409,6 +415,39 @@ describe('Ambient consultation pure domain logic', () => {
 })
 
 describe('Ambient consultation HTTP & runtime guarantees', () => {
+  it('线索保存失败后重发相同问诊事件会补提原话，不被病历完成水印吞掉', async () => {
+    let turnId = ''
+    let attempt = 0
+    const reply = '今天胸骨后闷痛六小时。'
+    const runtime = await createRuntime(() => {
+      attempt += 1
+      if (attempt === 1 || attempt === 3) {
+        return fauxAssistantMessage([fauxToolCall('record_consultation_clues', {
+          clues: [{ conceptCode: 'symptom:chest-pain', assertion: 'present', speechAct: 'statement', subject: 'patient', temporality: 'current',
+            sourceRefs: [{ turnId, quote: attempt === 1 ? '不存在的原话' : reply }] }],
+        })], { stopReason: 'toolUse' })
+      }
+      return fauxAssistantMessage([fauxText(attempt === 2 ? '线索来源未核对成功，保留待处理。' : '已补提患者原话。')])
+    }, reply)
+    const { cookie, caseDetail, latestPatientTurn, sessionId } = await prepareOutpatientConsultation(runtime)
+    turnId = latestPatientTurn.id
+    const send = () => runtime.app.request(`/api/agents/sessions/${sessionId}/ambient-events`, {
+      method: 'POST', headers: mockHeaders(cookie),
+      body: JSON.stringify({ caseId: caseDetail.caseId, encounterId: caseDetail.encounter.id, latestTurnSequence: latestPatientTurn.sequence }),
+    })
+    expect((await send()).status).toBe(202)
+    await waitForSessionIdle(runtime, cookie, sessionId)
+    const retry = await send()
+    expect(retry.status).toBe(202)
+    const retried = triggerAmbientConsultationResponseSchema.parse(await retry.json())
+    expect(retried.outcome).toBe('submitted')
+    await waitForSessionIdle(runtime, cookie, sessionId)
+    const response = await runtime.app.request(`/api/his/v1/outpatient/cases/${caseDetail.caseId}/disease-packs`, { headers: { cookie } })
+    const packs = diseasePackRuntimeBundleSchema.parse(await response.json())
+    expect(packs.preloads?.map(preload => preload.packId)).toContain(SYNTHETIC_PRELOAD_PACK_ID)
+    expect(packs.preloadSourceRevision).toBe(latestPatientTurn.sequence)
+  }, 30_000)
+
   it('显式 Mock 模式同样经真实线索工具预加载专病包', async () => {
     const runtime = await createRuntime(undefined, '今天胸骨后闷痛六小时，伴出汗，之前没有这种情况。')
     const { cookie, caseDetail, latestPatientTurn, sessionId } = await prepareOutpatientConsultation(runtime)
@@ -421,8 +460,8 @@ describe('Ambient consultation HTTP & runtime guarantees', () => {
     expect(detail.pendingApprovals).toHaveLength(0)
     const packsResponse = await runtime.app.request(`/api/his/v1/outpatient/cases/${caseDetail.caseId}/disease-packs`, { headers: { cookie } })
     const packs = diseasePackRuntimeBundleSchema.parse(await packsResponse.json())
-    expect(packs.preloads?.map(preload => preload.packId)).toContain('coronary-cad')
-    expect(packs.packs.find(pack => pack.packId === 'coronary-cad')?.activationStatus).toBe('inactive')
+    expect(packs.preloads?.map(preload => preload.packId)).toContain(SYNTHETIC_PRELOAD_PACK_ID)
+    expect(packs.packs.find(pack => pack.packId === SYNTHETIC_PRELOAD_PACK_ID)?.activationStatus).toBe('inactive')
   }, 30_000)
 
   it('同一伴随轮次提交原话线索后即获得候选包，刷新恢复且不产生确诊或审批', async () => {
@@ -435,13 +474,13 @@ describe('Ambient consultation HTTP & runtime guarantees', () => {
       step += 1
       if (step === 1) {
         return fauxAssistantMessage([fauxToolCall('record_consultation_clues', {
-          clues: [{ conceptCode, assertion: 'present', subject: 'patient', temporality: 'current',
+          clues: [{ conceptCode, assertion: 'present', speechAct: 'statement', subject: 'patient', temporality: 'current',
             sourceRefs: [{ turnId: targetTurnId, quote: reply }] }],
         })], { stopReason: 'toolUse' })
       }
       sawPreloadInSameTurn = context.messages.some(message => message.role === 'toolResult'
         && message.toolName === 'record_consultation_clues'
-        && message.content.some(part => part.type === 'text' && part.text.includes('coronary-cad')))
+        && message.content.some(part => part.type === 'text' && part.text.includes(SYNTHETIC_PRELOAD_PACK_ID)))
       return fauxAssistantMessage([fauxText('已根据患者原话预加载排查辅助，请继续核实症状。')])
     }, reply)
     const { cookie, caseDetail, latestPatientTurn, sessionId } = await prepareOutpatientConsultation(runtime)
@@ -465,8 +504,8 @@ describe('Ambient consultation HTTP & runtime guarantees', () => {
     expect(settled.pendingApprovals).toHaveLength(0)
     expect(settled.mutationVersion).toBeGreaterThan(0)
     const after = await readPacks()
-    expect(after.preloads?.map(preload => preload.packId)).toContain('coronary-cad')
-    expect(after.packs.find(pack => pack.packId === 'coronary-cad')?.activationStatus).toBe('inactive')
+    expect(after.preloads?.map(preload => preload.packId)).toContain(SYNTHETIC_PRELOAD_PACK_ID)
+    expect(after.packs.find(pack => pack.packId === SYNTHETIC_PRELOAD_PACK_ID)?.activationStatus).toBe('inactive')
     expect((await readPacks()).preloads).toEqual(after.preloads)
     const currentResponse = await runtime.app.request(`/api/his/v1/doctor/cases/${caseDetail.caseId}`, { headers: { cookie } })
     const current = doctorCaseDetailSchema.parse(await currentResponse.json())

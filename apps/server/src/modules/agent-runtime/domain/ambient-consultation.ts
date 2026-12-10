@@ -383,7 +383,7 @@ export function buildAmbientDeltaContextPrompt(input: AmbientDeltaContextInput):
       ]
 
   instructions.unshift(
-    '【候选专病预加载】本轮若提供可用于预加载的线索概念，先调用 `record_consultation_clues`：仅从下方新增公开问诊原话提取相应概念，携带 sourceRefs 的 turnId 和逐字 quote，区分患者本人/亲属、当前/既往/已缓解及肯定/否认/不确定；医生提问标记 speechAct="question"，未问到不当作否认。允许 clues=[] 记录零线索水印。',
+    '【候选专病预加载】本轮若提供可用于预加载的线索概念，先调用 `record_consultation_clues`：逐一处理下方全部新增公开患者轮次，不能仅处理最后一句；提取相应概念并携带 sourceRefs 的 turnId 和逐字 quote，区分患者本人/亲属、当前/既往/已缓解及肯定/否认/不确定；医生提问标记 speechAct="question"，未问到不当作否认。允许 clues=[] 记录零线索水印；症状已缓解保留本次曾有症状的时态，不能当作从未发生。',
     '线索工具直接返回本轮候选包辅助内容，请据此提供追问、指南核对及排雷建议；候选只代表待核实线索，不代表确诊，也不能用于填补评分输入或解锁治疗任务。即使病历已签署或本轮草稿写入失败，仍可更新线索。',
   )
 
