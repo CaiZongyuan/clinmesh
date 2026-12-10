@@ -3051,8 +3051,8 @@ const operationCliMetadataList = [
     requirements: { expectedVersions: false, idempotency: 'none' },
     risk: 'read',
     roles: ['administrator'],
-    summary: '运行专病包离线确定性回归考卷与 7 类公共陷阱套件（零模型调用、零真值泄漏），输出 5 层归因与标准化报告；packDir 仅限随版本发布的包目录（否则返回 400 PACK_DIR_NOT_ALLOWED），包归档或目录布局违规返回 422 PACK_ARCHIVE_REJECTED，checksums.json 或算子校验和/签名无效返回 422 PACK_SIGNATURE_INVALID',
-    version: 1,
+    summary: '按 packId、packVersion、packDir 与 asOf 运行精确 v2 制品考卷：真实沙箱核对 operatorChecks 与全部公共陷阱，零模型调用，不安装或启用；报告 artifacts/contentHash、gateVersion 与 checks，仓库 sourceAudit/officialOperatorLocks/frozenBaseline 为 not-run，migrationDiffCount 和 activePacksRegressionPassed 为 null；缺算子预期返回 422 PACK_EXAM_FAILED，缺考场能力返回 EXAM_HARNESS_UNAVAILABLE/EXAM_SCORER_UNAVAILABLE；packDir 仅限随版本发布的包目录（400 PACK_DIR_NOT_ALLOWED），布局违规返回 422 PACK_ARCHIVE_REJECTED，checksums.json 或算子校验和/签名无效返回 422 PACK_SIGNATURE_INVALID',
+    version: 2,
   },
   {
     cliPath: ['admin', 'disease-packs', 'activate'],

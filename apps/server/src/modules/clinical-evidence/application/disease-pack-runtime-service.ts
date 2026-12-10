@@ -87,6 +87,7 @@ import {
   type DiseasePackOverrideRow,
 } from '../infra/clinical-evidence-repository.ts'
 import {
+  assembleDiseasePackArtifact,
   computeDiseasePackContentHash,
   readDiseasePackArchiveBytes,
   readDiseasePackArchiveFile,
@@ -330,6 +331,13 @@ export class DiseasePackRegistry {
       this.#artifactFilesByPackKey.set(versionKey, artifactFiles)
     }
     this.#seedOperatorLocks(merged.pack, artifactFiles)
+  }
+
+  getArtifact(packId: string, packVersion?: string): LoadedDiseasePackArtifact {
+    const effective = this.getEffective(packId, packVersion)
+    const files = this.#artifactFilesByPackKey.get(this.#versionKey(packId, effective.pack.manifest.version))
+    if (files === undefined) throw new DiseasePackRuntimeError('PACK_EXAM_FAILED', '制品考卷需要已校验的 v2 文件字节', 422)
+    return assembleDiseasePackArtifact(files)
   }
 
   getOperatorSourceBytes(packId: string, packVersion: string, entryFile: string): Uint8Array | undefined {

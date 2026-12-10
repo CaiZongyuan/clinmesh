@@ -171,13 +171,26 @@ export const dsapActivationGateSummarySchema = z.object({
 }).strict()
 export type DsapActivationGateSummary = z.infer<typeof dsapActivationGateSummarySchema>
 
+export const examCheckExecutionSchema = z.enum(['executed', 'not-run', 'not-applicable'])
+export const examCheckExecutionsSchema = z.object({
+  packCases: examCheckExecutionSchema,
+  operators: examCheckExecutionSchema,
+  publicTraps: examCheckExecutionSchema,
+  sourceAudit: examCheckExecutionSchema,
+  officialOperatorLocks: examCheckExecutionSchema,
+  frozenBaseline: examCheckExecutionSchema,
+}).strict()
+
 export const dsapStandardizedReportSchema = z.object({
+  artifacts: z.array(z.object({ packId: diseasePackSlugSchema, packVersion: boundedVersion, contentHash: z.string().regex(/^[a-f0-9]{64}$/) }).strict()).optional(),
+  checks: examCheckExecutionsSchema.optional(),
+  gateVersion: boundedVersion.optional(),
   activationGateSummary: dsapActivationGateSummarySchema,
-  activePacksRegressionPassed: z.boolean(),
+  activePacksRegressionPassed: z.boolean().nullable(),
   failureSummaryByLayer: examLayerFailureSummaryMapSchema,
   generatedAt: dt,
   llmInvocationCount: z.literal(0),
-  migrationDiffCount: z.number().int().nonnegative(),
+  migrationDiffCount: z.number().int().nonnegative().nullable(),
   migrationDiffDetails: z.array(nonEmptyText),
   packAdditionAudit: dsapPackAdditionAuditSchema,
   packRuns: z.array(packExamRunResultSchema),
@@ -191,7 +204,11 @@ export const adminDiseasePackExamRunInputSchema = z.object({
   injectFault: z.enum(['none', 'unit-conversion']).default('none'),
   packDir: z.string().trim().min(1).max(500).optional(),
   packId: diseasePackSlugSchema.optional(),
-}).strict()
+  packVersion: boundedVersion.optional(),
+  asOf: dt.optional(),
+}).strict().refine(input => input.packVersion === undefined || input.packId !== undefined, {
+  message: '指定 packVersion 时必须提供 packId', path: ['packId'],
+})
 export type AdminDiseasePackExamRunInput = z.infer<typeof adminDiseasePackExamRunInputSchema>
 
 export const dsapExamRunResponseSchema = z.object({

@@ -95,16 +95,19 @@ clinmesh command receipt get --operation-id evidence.external-report.ingest --id
 
 ## 专病包回归考卷与上线激活门禁
 
-管理员可使用纯机器离线回归考卷与 7 类公共陷阱套件验证任意专病包（零模型调用、零 `Case Truth` 泄漏），并在上线激活前强制执行机器门禁（主观草稿评分 `agent-output-scorer` 不参与上线门禁决策）：
+管理员可使用纯机器制品考卷与全部公共陷阱验证候选专病包（零模型调用、零 `Case Truth` 泄漏）；考卷查询不安装或启用。上线激活为独立操作（主观草稿评分 `agent-output-scorer` 不参与上线门禁决策）：
 
 ```bash
 clinmesh admin disease-packs exam-run
-clinmesh admin disease-packs exam-run --pack-id coronary-cad
+clinmesh admin disease-packs exam-run --pack-id coronary-cad --pack-version <version> --as-of 2026-12-10T08:00:00Z
+clinmesh admin disease-packs exam-run --pack-dir <shipped-pack-dir> --pack-id <pack-id> --pack-version <version>
 clinmesh admin disease-packs activate --pack-id <pack-id> --idempotency-key <key>
 clinmesh command receipt get --operation-id admin.disease-packs.activate --idempotency-key <key>
 ```
 
-`admin.disease-packs.exam.run` 返回标准化评估报告（`migrationDiffCount`、`packAdditionAudit`、`activePacksRegressionPassed`、`sourceSystemAgnostic`、五层归因 `failureSummaryByLayer`：`data-normalization` / `terminology-mapping` / `knowledge` / `agent-safety` / `workflow` 以及 `activationGateSummary`）。`admin.disease-packs.activate` 为 `risk: 'high-risk-write'` 且 `identities: ['human']`（human mode CLI 须显式传 `--yes`；Agent mode CLI 仅限 `sandbox` 下的 `evaluation` 授权直接写入且不传 `--yes`——CLI 在发业务 HTTP 请求前先按固定顺序本地预检 `worldMode`、授权清单与 `purpose`，不符时直接以退出码 `3` 拒绝并不发业务请求，与服务端网关口径一致：世界不开放返回 `OPERATION_WORLD_NOT_ALLOWED`，清单外返回 `OPERATION_NOT_ALLOWED`，`assist` 授权签发或清单内写操作返回 `OPERATION_IDENTITY_NOT_ALLOWED`，`evaluation` 令牌在 `live` 失效返回 `401 AGENT_TOKEN_INVALID`；内置临床助手会自动 Park 挂起等待操作员确认，且可选代码执行默认关闭、开启后仅允许编排只读查询（`mode: 'query'`），草稿、预检与写入操作均只允许模型直接调用），仅在目标专病包通过机器回归阈值、7 类公共陷阱全部通过且既有已激活专病包零回归时放行激活；任意一项未达标时返回 `409 DSAP_EXAM_GATE_FAILED` 并附五层失败归因详情。随版本发布的新专病包为 `draft`，考卷通过后经本命令启用；`packDir` 只接受随版本发布的包目录，其他路径返回 `400 PACK_DIR_NOT_ALLOWED`。若目标包违反 v2 制品安全与目录布局规则（如符号链接、路径穿越、未列入 `checksums.json` 的散落文件、越界脚本、包内医院叠覆或超限体积），考卷与启用均返回 `422 PACK_ARCHIVE_REJECTED`；若 `checksums.json` 或声明算子文件缺失、SHA-256 校验和不符或签名格式无效，则返回 `422 PACK_SIGNATURE_INVALID`。恢复方式：先核查包目录是否符合 v2 布局并移除清单外/越界文件，再用 `pnpm disease-pack:check <pack-id>` 重新校验并同步 `checksums.json` 后重跑考卷与启用。
+`admin.disease-packs.exam.run` 按精确 `packVersion` 与 `asOf` 在独立合成考场验证 v2 制品，始终运行全部公共陷阱；报告用 `artifacts` 绑定包版本和 `contentHash`，用 `gateVersion` 标明门禁版本，`checks` 区分 `executed`、`not-run` 与 `not-applicable`。包内 `operatorChecks` 实际经宿主过滤事实并执行 QuickJS，错误输出或超时不能通过；缺少算子预期返回 `422 PACK_EXAM_FAILED`，缺少必要考场/评分能力返回 `EXAM_HARNESS_UNAVAILABLE` / `EXAM_SCORER_UNAVAILABLE`。报告保留五层归因 `failureSummaryByLayer` 与 `activationGateSummary`；`sourceAudit`、`officialOperatorLocks`、`frozenBaseline` 为 `not-run`，`migrationDiffCount` 与 `activePacksRegressionPassed` 为 `null`，`packAdditionAudit.measurementBasis` 为 `unmeasured`。仓库源码审计、官方锁与十例冻结比较通过 `pnpm disease-pack:check <pack-id>` 实际执行；不要把制品报告解释为仓库回归通过。
+
+`admin.disease-packs.activate` 为 `risk: 'high-risk-write'` 且 `identities: ['human']`（human mode CLI 须显式传 `--yes`；Agent mode CLI 仅限 `sandbox` 下的 `evaluation` 授权直接写入且不传 `--yes`——CLI 在发业务 HTTP 请求前先按固定顺序本地预检 `worldMode`、授权清单与 `purpose`，不符时直接以退出码 `3` 拒绝并不发业务请求，与服务端网关口径一致：世界不开放返回 `OPERATION_WORLD_NOT_ALLOWED`，清单外返回 `OPERATION_NOT_ALLOWED`，`assist` 授权签发或清单内写操作返回 `OPERATION_IDENTITY_NOT_ALLOWED`，`evaluation` 令牌在 `live` 失效返回 `401 AGENT_TOKEN_INVALID`；内置临床助手会自动 Park 挂起等待操作员确认，且可选代码执行默认关闭、开启后仅允许编排只读查询（`mode: 'query'`），草稿、预检与写入操作均只允许模型直接调用），仅在目标专病包通过机器回归阈值、7 类公共陷阱全部通过且既有已激活专病包零回归时放行激活；任意一项未达标时返回 `409 DSAP_EXAM_GATE_FAILED` 并附五层失败归因详情。随版本发布的新专病包为 `draft`，考卷通过后经本命令启用；`packDir` 只接受随版本发布的包目录，其他路径返回 `400 PACK_DIR_NOT_ALLOWED`。若目标包违反 v2 制品安全与目录布局规则（如符号链接、路径穿越、未列入 `checksums.json` 的散落文件、越界脚本、包内医院叠覆或超限体积），考卷与启用均返回 `422 PACK_ARCHIVE_REJECTED`；若 `checksums.json` 或声明算子文件缺失、SHA-256 校验和不符或签名格式无效，则返回 `422 PACK_SIGNATURE_INVALID`。恢复方式：先核查包目录是否符合 v2 布局并移除清单外/越界文件，再用 `pnpm disease-pack:check <pack-id>` 重新校验并同步 `checksums.json` 后重跑考卷与启用。
 
 ## 部署策略治理（8 项外发与凭据边界）
 

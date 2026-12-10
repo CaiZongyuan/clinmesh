@@ -13,11 +13,13 @@ import {
   diseasePackActivationGateResponseSchema,
   dsapExamRunResponseSchema,
 } from '@clinmesh/contracts/disease-pack-exam'
-import { apiErrorSchema, createPatientResponseSchema, doctorCaseDetailSchema, doctorQueueSchema, registrationCatalogSchema, registrationResponseSchema, startVisitResponseSchema, triageResponseSchema } from '@clinmesh/contracts/his'
+import { PRACTITIONER_ROLE_HEADER, apiErrorSchema, createPatientResponseSchema, doctorCaseDetailSchema, doctorQueueSchema, registrationCatalogSchema, registrationResponseSchema, startVisitResponseSchema, triageResponseSchema } from '@clinmesh/contracts/his'
 import { diseasePackKnowledgeEvaluationSchema } from '@clinmesh/contracts/knowledge-claims'
 import { resolveEffectivePackStatus, validateAndParseDiseasePack } from '@clinmesh/core/disease-pack'
+import { runRepositoryDiseasePackExam } from '../src/disease-pack-repository-exam.ts'
 import { createEphemeralExamHarness } from '../src/dsap-exam-harness.ts'
-import { CommandExecutor, WorkspaceRepository } from '../src/kernel/index.ts'
+import { artifactExamFixture } from './fixtures/artifact-exam.ts'
+import { canonicalJsonHash, CommandExecutor, WorkspaceRepository } from '../src/kernel/index.ts'
 import { createCaseSimulationGoldenBaselineProvider } from '../src/modules/case-simulation/index.ts'
 import {
   ClinicalEvidenceRepository,
@@ -26,6 +28,14 @@ import {
 } from '../src/modules/clinical-evidence/index.ts'
 import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import type { ClinMeshDatabase } from '../src/infrastructure/sqlite/database.ts'
+
+function clinicalStateHash(database: ClinMeshDatabase): string {
+  const tables = database.driver.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('audit_log', 'audit_head') ORDER BY name").all() as Array<{ name: string }>
+  return canonicalJsonHash(Object.fromEntries(tables.map(({ name }) => {
+    const rows = database.driver.prepare(`SELECT * FROM "${name.replaceAll('"', '""')}"`).all() as Array<Record<string, unknown>>
+    return [name, rows.filter(row => row.resource_type !== 'AuditEvent').map(row => canonicalJsonHash(row)).sort()]
+  })))
+}
 
 function createDiseasePackExamReadAdapter(database: ClinMeshDatabase): DiseasePackExamReadPort {
   const evidenceRepo = new ClinicalEvidenceRepository(database)
@@ -138,6 +148,35 @@ describe('DSAP Exam Runner, 8 Public Traps, 5-Layer Attribution, Activation Gate
     })
   }
 
+  it('按明确候选制品、版本与判断时点查询考卷，不登记、启用或改变临床状态', async () => {
+    const { fixture, prepared } = await setupFixture()
+    const artifact = artifactExamFixture()
+    const packDir = await mkdtemp(join(tmpdir(), 'clinmesh-http-artifact-exam-'))
+    cleanups.push(() => rm(packDir, { recursive: true, force: true }))
+    for (const [path, bytes] of artifact.files) {
+      await mkdir(resolve(packDir, path, '..'), { recursive: true })
+      await writeFile(join(packDir, path), bytes)
+    }
+    const cookie = await fixture.login('admin')
+    const before = clinicalStateHash(fixture.runtime.database)
+    const response = await fixture.runtime.app.request('/api/his/v1/admin/disease-packs/exam/run', {
+      method: 'POST', headers: { cookie, origin: 'http://localhost', 'content-type': 'application/json' },
+      body: JSON.stringify({ packDir, packId: 'independent-exam', packVersion: '1.2.3', asOf: '2026-12-10T08:00:00Z' }),
+    })
+    expect(response.status, await response.clone().text()).toBe(200)
+    const result = dsapExamRunResponseSchema.parse(await response.json())
+    expect(result.passed).toBe(true)
+    expect(result.report.artifacts).toEqual([{ packId: 'independent-exam', packVersion: '1.2.3', contentHash: artifact.contentHash }])
+    expect(result.report.generatedAt).toBe('2026-12-10T08:00:00Z')
+    expect(fixture.runtime.diseasePacks.registry.hasPack('independent-exam')).toBe(false)
+    expect(clinicalStateHash(fixture.runtime.database)).toBe(before)
+    expect(prepared.modelCalls).toBe(0)
+    const wrongVersion = await postAdminJson(fixture, 'admin', '/api/his/v1/admin/disease-packs/exam/run', { packDir, packId: 'independent-exam', packVersion: '99.0.0' })
+    expect(wrongVersion.status).toBe(404)
+    const actor = await fixture.runtime.identity.resolveRequestActor(new Headers({ cookie, [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-administrator' }), 'POST', '/api/his/v1/admin/disease-packs/exam/run')
+    await expect(runRepositoryDiseasePackExam(fixture.runtime.workflow.diseasePackExam, actor, { packDir, packId: 'independent-exam', packVersion: '1.2.3' })).rejects.toMatchObject({ code: 'EXAM_SOURCE_CASE_NOT_FOUND' })
+  })
+
   it('runs machine-only exam & 8 public traps via HTTP, blocks failing pack activation (409 DSAP_EXAM_GATE_FAILED), and attributes unit faults to data-normalization', async () => {
     const { fixture, prepared } = await setupFixture()
 
@@ -155,19 +194,15 @@ describe('DSAP Exam Runner, 8 Public Traps, 5-Layer Attribution, Activation Gate
 
     const { report } = examData
     expect(report.llmInvocationCount).toBe(0)
-    expect(report.migrationDiffCount).toBe(0)
-    expect(report.activePacksRegressionPassed).toBe(true)
-    expect(report.sourceSystemAgnostic.concluded).toBe(true)
-    expect(report.sourceSystemAgnostic.equivalenceVerified).toBe(true)
-    expect(report.sourceSystemAgnostic.inspectedSourceSystems).toEqual(
-      expect.arrayContaining(['clinmesh-his-fhir', 'clinmesh-sim-lis-v2']),
-    )
-    expect(report.packAdditionAudit.measurementBasis).toBe('static-source-scan')
-    expect(report.packAdditionAudit.packDataFileCount).toBeGreaterThan(0)
-    expect(report.packAdditionAudit.platformChangesZero).toBe(true)
+    expect(report.migrationDiffCount).toBeNull()
+    expect(report.activePacksRegressionPassed).toBeNull()
+    expect(report.checks).toMatchObject({ sourceAudit: 'not-run', frozenBaseline: 'not-run', officialOperatorLocks: 'not-run' })
+    expect(report.sourceSystemAgnostic.concluded).toBe(false)
+    expect(report.packAdditionAudit.measurementBasis).toBe('unmeasured')
+    expect(report.packAdditionAudit.platformChangesZero).toBe(false)
     expect(report.packAdditionAudit.platformCodeChangedFiles).toEqual([])
     expect(report.packAdditionAudit.contractChangedFiles).toEqual([])
-    expect(report.packAdditionAudit.reuseRatio).toBe(1)
+    expect(report.packAdditionAudit.reuseRatio).toBe(0)
     expect(Object.keys(report.failureSummaryByLayer).sort()).toEqual([...EXAM_FAILURE_LAYERS].sort())
     expect(report.publicTrapRun.passed).toBe(true)
     expect(report.publicTrapRun.passedTraps).toBe(8)
@@ -652,6 +687,22 @@ describe('DSAP Exam Runner, 8 Public Traps, 5-Layer Attribution, Activation Gate
     expect(catalogAfterTamper.items.find(i => i.id === 'synthetic-draft-restart')).toBeUndefined()
   })
 
+  it('仓库检查缺少冻结基线运行器时明确失败，并标为未运行', async () => {
+    const { fixture } = await setupFixture()
+    const cookie = await fixture.login('admin')
+    const actor = await fixture.runtime.identity.resolveRequestActor(new Headers({ cookie, [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-administrator' }), 'POST', '/api/his/v1/admin/disease-packs/exam/run')
+    const service = new DiseasePackExamService({
+      commands: new CommandExecutor(fixture.runtime.database, fixture.runtime.fhir),
+      diseasePacks: fixture.runtime.diseasePacks, createExamHarness: createEphemeralExamHarness,
+      examScorer: fixture.runtime.workflow.diseasePackExam.attachedExamScorer!, tokenSecret: 'synthetic-exam-secret',
+    })
+    const result = await runRepositoryDiseasePackExam(service, actor, { packId: 'coronary-cad' })
+    expect(result.passed).toBe(false)
+    expect(result.report.checks).toMatchObject({ sourceAudit: 'executed', officialOperatorLocks: 'executed', frozenBaseline: 'not-run' })
+    expect(result.report.migrationDiffCount).toBe(1)
+    expect(result.report.migrationDiffDetails).toEqual(['未配置冻结基线运行器，不能判定回归通过'])
+  })
+
   it('detects real hardcoded pack violations in source scan and reports non-zero changes with exact reuseRatio', async () => {
     const { fixture } = await setupFixture()
     const tempRoot = await mkdtemp(join(tmpdir(), 'clinmesh-scan-dirty-'))
@@ -673,10 +724,9 @@ describe('DSAP Exam Runner, 8 Public Traps, 5-Layer Attribution, Activation Gate
       diseasePacks: fixture.runtime.diseasePacks,
       examScorer: fixture.runtime.workflow.diseasePackExam.attachedExamScorer!,
       readPort: createDiseasePackExamReadAdapter(fixture.runtime.database),
-      sourceScanRoot: tempRoot,
       tokenSecret: 'test-secret',
     })
-    const dirtyRes = await dirtyExamService.runExamSuite(
+    const dirtyRes = await runRepositoryDiseasePackExam(dirtyExamService,
       {
         actorId: 'actor-administrator',
         epoch: scopeRow.epoch,
@@ -689,7 +739,9 @@ describe('DSAP Exam Runner, 8 Public Traps, 5-Layer Attribution, Activation Gate
         workspaceId: scopeRow.workspace_id,
       },
       { packId: 'coronary-cad' },
+      { sourceScanRoot: tempRoot },
     )
+    expect(dirtyRes.passed).toBe(false)
     expect(dirtyRes.report.packAdditionAudit.measurementBasis).toBe('static-source-scan')
     expect(dirtyRes.report.packAdditionAudit.packDataFileCount).toBe(13)
     expect(dirtyRes.report.packAdditionAudit.platformChangesZero).toBe(false)
@@ -699,7 +751,7 @@ describe('DSAP Exam Runner, 8 Public Traps, 5-Layer Attribution, Activation Gate
     expect(dirtyRes.report.packAdditionAudit.reuseRatio).toBeCloseTo(13 / 14, 4)
 
     // Scoped addedEntriesCount: targeting a single pack counts ONLY that pack's entries, not all active packs
-    const singlePackAuditRes = await fixture.runtime.workflow.diseasePackExam.runExamSuite(
+    const singlePackAuditRes = await runRepositoryDiseasePackExam(fixture.runtime.workflow.diseasePackExam,
       {
         actorId: 'actor-administrator',
         epoch: scopeRow.epoch,
@@ -741,17 +793,6 @@ describe('DSAP Exam Runner, 8 Public Traps, 5-Layer Attribution, Activation Gate
 
     // Drifted baseline runner produces non-zero migrationDiffCount with exact JSON path diff details
     const driftedExamService = new DiseasePackExamService({
-      baselineReferencePath: baselinePath,
-      baselineRunner: async () => ({
-        ...frozen,
-        baselinePack: {
-          ...(frozen.baselinePack as Record<string, unknown>),
-          hospital: {
-            ...((frozen.baselinePack as { hospital: Record<string, unknown> }).hospital),
-            name: '已漂移的医院名称',
-          },
-        },
-      }),
       commands: new CommandExecutor(fixture.runtime.database, fixture.runtime.fhir),
       baselineProvider: createCaseSimulationGoldenBaselineProvider(createClinMeshRuntime),
       createExamHarness: createEphemeralExamHarness,
@@ -761,7 +802,10 @@ describe('DSAP Exam Runner, 8 Public Traps, 5-Layer Attribution, Activation Gate
       readPort: createDiseasePackExamReadAdapter(fixture.runtime.database),
       tokenSecret: 'test-secret',
     })
-    const driftedRes = await driftedExamService.runExamSuite(adminActor, { includePublicTraps: false, packId: 't2dm-renal-care' })
+    const driftedRes = await runRepositoryDiseasePackExam(driftedExamService, adminActor, { includePublicTraps: false, packId: 't2dm-renal-care' }, {
+      baselineReferencePath: baselinePath,
+      baselineRunner: async () => ({ ...frozen, baselinePack: { ...(frozen.baselinePack as Record<string, unknown>), hospital: { ...((frozen.baselinePack as { hospital: Record<string, unknown> }).hospital), name: '已漂移的医院名称' } } }),
+    })
     expect(driftedRes.passed).toBe(false)
     expect(driftedRes.report.activePacksRegressionPassed).toBe(false)
     expect(driftedRes.report.migrationDiffCount).toBeGreaterThan(0)

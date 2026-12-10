@@ -1,18 +1,19 @@
 import { randomUUID } from 'node:crypto'
+import Database from 'better-sqlite3'
 import { clinicalRiskAssessmentValuesSchema } from '@clinmesh/contracts/clinical-scores'
 import { z } from 'zod'
+import { applyMigrations, ClinMeshDatabase, openClinMeshDatabase } from './infrastructure/sqlite/database.ts'
 import {
-  applyMigrations,
   CommandExecutor,
   createBusinessClock,
   FhirRepository,
-  openClinMeshDatabase,
   WorkspaceRepository,
   type ActorContext,
 } from './kernel/index.ts'
 import {
   ClinicalFactLedgerService,
   LocalSourceIngestionService,
+  DiseasePackRuntimeService,
   type ClinicalFactLedgerReadPort,
   type DsapOutpatientContext,
   type EphemeralExamHarness,
@@ -54,15 +55,27 @@ const dischargeEventRowSchema = z.object({
   event_id: z.string(),
 }).strict()
 
-/**
- * Creates an isolated in-memory SQLite sandbox for deterministic offline DSAP
- * disease-pack exams and public-trap gate evaluation.
- */
-export function createEphemeralExamHarness(
-  options: EphemeralExamHarnessOptions,
-): EphemeralExamHarness {
+let cleanExamTemplate: Buffer | undefined
+
+function cloneCleanExamDatabase(): ClinMeshDatabase {
+  if (cleanExamTemplate !== undefined) {
+    const driver = new Database(cleanExamTemplate)
+    driver.pragma('foreign_keys = ON')
+    driver.pragma('busy_timeout = 5000')
+    return new ClinMeshDatabase(driver, { databasePath: ':memory:', busyTimeoutMs: 5_000 })
+  }
   const db = openClinMeshDatabase({ busyTimeoutMs: 5_000, databasePath: ':memory:' })
-  applyMigrations(db)
+  try {
+    applyMigrations(db)
+    seedCleanExamDatabase(db)
+    cleanExamTemplate = db.driver.serialize()
+  } finally {
+    db.close()
+  }
+  return cloneCleanExamDatabase()
+}
+
+function seedCleanExamDatabase(db: ClinMeshDatabase): void {
   db.driver.prepare(`
     INSERT OR IGNORE INTO scenario_definition (
       scenario_id, version, kind, schema_version
@@ -75,16 +88,9 @@ export function createEphemeralExamHarness(
     workspaceId: 'ws-exam',
     workspaceName: 'DSAP 离线评测空间',
   })
-  const businessClock = createBusinessClock({ mode: 'virtual', database: db })
-  businessClock.state.seedEpochState({
-    workspaceId: 'ws-exam',
-    epoch: 'epoch-exam',
-    scenarioRunId: 'run-exam-1',
-    scenarioId: 'dsap-exam-harness',
-    deterministicSeed: 1,
-    virtualTime: options.nowIso,
-    clockRevision: 1,
-    initialStateHash: '0'.repeat(64),
+  createBusinessClock({ mode: 'virtual', database: db }).state.seedEpochState({
+    workspaceId: 'ws-exam', epoch: 'epoch-exam', scenarioRunId: 'run-exam-1', scenarioId: 'dsap-exam-harness',
+    deterministicSeed: 1, virtualTime: '0000-01-01T00:00:00Z', clockRevision: 1, initialStateHash: '0'.repeat(64),
   })
   db.driver.prepare(`
     INSERT INTO outpatient_catalog (
@@ -107,7 +113,21 @@ export function createEphemeralExamHarness(
       workspace_id, practitioner_role_id, practitioner_id, role_code, organization_id, location_id
     ) VALUES (?, ?, ?, 'outpatient-doctor', 'organization-clinmesh', 'dept-cardiology')
   `).run('ws-exam', 'role-admin-exam', 'practitioner-administrator')
+}
 
+export function createEphemeralExamHarness(options: EphemeralExamHarnessOptions): EphemeralExamHarness {
+  const db = cloneCleanExamDatabase()
+  try {
+    return createHarnessFromDatabase(db, options)
+  } catch (error) {
+    db.close()
+    throw error
+  }
+}
+
+function createHarnessFromDatabase(db: ClinMeshDatabase, options: EphemeralExamHarnessOptions): EphemeralExamHarness {
+  const businessClock = createBusinessClock({ mode: 'virtual', database: db })
+  businessClock.advanceTo({ workspaceId: 'ws-exam', epoch: 'epoch-exam' }, options.nowIso)
   const fixedNow = () => new Date(options.nowIso)
   const fhir = new FhirRepository(db, { cursorSecret: options.tokenSecret, now: fixedNow })
   const commands = new CommandExecutor(db, fhir, { businessClock, now: fixedNow })
@@ -402,7 +422,10 @@ export function createEphemeralExamHarness(
   }
 
   return {
-    close: () => db.close(),
+    close: () => { if (db.driver.open) db.close() },
+    executePackOperator: (registry, input) => new DiseasePackRuntimeService({
+      commands, database: db, factLedger, fhir, now: fixedNow, outpatientContext: outpatient, registry,
+    }).executePackOperator(input),
     commands,
     context,
     createSubject(subjectOptions: EphemeralExamHarnessSubjectOptions): EphemeralExamHarnessSubject {
