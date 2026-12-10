@@ -1045,17 +1045,24 @@ async function bootClinMeshRuntime(
     }
 
     let builtinReferenceAsset: ClinMeshAssetManifest | undefined
-    if (offlineDevelopment && referenceDataReader === undefined) {
+    let historicalReferenceDataReader: SqliteReferenceDataRepository | undefined
+    if (offlineDevelopment) {
       builtinReferenceDatabase = openReferenceDatabase({ databasePath: ':memory:', busyTimeoutMs: 5_000 })
       applyReferenceMigrations(builtinReferenceDatabase)
       const seed = importReferenceDataRelease(
         builtinReferenceDatabase,
         resolveServerPackageAsset(BUILTIN_REFERENCE_SEED_MANIFEST_PATH),
       )
-      activeReferenceReleaseId = seed.releaseId
-      referenceDataReader = new SqliteReferenceDataRepository(builtinReferenceDatabase)
-      const release = referenceDataReader.list().items.find(item => item.releaseId === seed.releaseId)
-      builtinReferenceAsset = createBuiltinReferenceSeedAsset(release)
+      builtinReferenceDatabase.driver.pragma('query_only = ON')
+      const seedReader = new SqliteReferenceDataRepository(builtinReferenceDatabase)
+      if (referenceDataReader === undefined) {
+        activeReferenceReleaseId = seed.releaseId
+        referenceDataReader = seedReader
+        const release = seedReader.list().items.find(item => item.releaseId === seed.releaseId)
+        builtinReferenceAsset = createBuiltinReferenceSeedAsset(release)
+      } else {
+        historicalReferenceDataReader = seedReader
+      }
     }
 
     if (isMemoryDb && options.dataGovernance?.runtimeDataDir === undefined) {
@@ -1418,6 +1425,7 @@ async function bootClinMeshRuntime(
         }),
         createHospitalCatalogModule({
           ...(referenceDataReader === undefined ? {} : { referenceDataReader }),
+          ...(historicalReferenceDataReader === undefined ? {} : { historicalReferenceDataReader }),
           ...(offlineReferenceInventoryReader === undefined ? {} : { offlineReferenceInventoryReader }),
           ...(activeReferenceReleaseId === undefined ? {} : { activeReferenceReleaseId }),
           ...(options.dataGovernance?.initialHospitalPack === undefined
@@ -1432,7 +1440,7 @@ async function bootClinMeshRuntime(
         }),
         createDataGovernanceModule({
           bootedModuleHostModules: desiredEnabledModules,
-          referenceDataLevel: builtinReferenceDatabase !== undefined ? 'builtin-seed'
+          referenceDataLevel: builtinReferenceAsset !== undefined ? 'builtin-seed'
             : referenceDataReader !== undefined ? 'full' : 'fixture',
           guidelineVerificationLevel: clinicalEvidenceEnabled && guidelineCorpus !== undefined ? 'full-text'
             : guidelineAnchorFingerprints !== undefined ? 'anchor-fingerprint' : 'unavailable',

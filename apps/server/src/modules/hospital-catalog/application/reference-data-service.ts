@@ -94,6 +94,7 @@ export class ReferenceDataService {
   readonly #activeReleaseId: string | undefined
   readonly #inventoryReader: Pick<ReferenceDataReader, 'offlineInventories'> | undefined
   readonly #reader: ReferenceDataReader | undefined
+  readonly #historicalReader: Pick<ReferenceDataReader, 'conceptById'> | undefined
   readonly #auditInventoryRead: ((context: ActorContext, outcome: 'success' | 'failed', inventoryIds: string[]) => void) | undefined
 
   constructor(
@@ -101,10 +102,12 @@ export class ReferenceDataService {
     activeReleaseId?: string,
     auditInventoryRead?: (context: ActorContext, outcome: 'success' | 'failed', inventoryIds: string[]) => void,
     inventoryReader: Pick<ReferenceDataReader, 'offlineInventories'> | undefined = reader,
+    historicalReader?: Pick<ReferenceDataReader, 'conceptById'>,
   ) {
     this.#activeReleaseId = activeReleaseId
     this.#inventoryReader = inventoryReader
     this.#reader = reader
+    this.#historicalReader = historicalReader
     this.#auditInventoryRead = auditInventoryRead
   }
 
@@ -260,6 +263,7 @@ export class ReferenceDataService {
   /** 病案审核按确认时冻结的 Release 核验，不随当前启用目录切换。 */
   diagnosisInRelease(releaseId: string, conceptId: string): ReferenceConcept | undefined {
     return this.#reader?.conceptById?.(releaseId, 'diagnosis', conceptId)
+      ?? this.#historicalReader?.conceptById?.(releaseId, 'diagnosis', conceptId)
   }
 
   /** 判断编码是否属于当前启用参考发行版中的有效诊断概念（不依赖固定编码前缀）。 */

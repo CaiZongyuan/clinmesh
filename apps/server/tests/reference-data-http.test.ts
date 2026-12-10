@@ -37,6 +37,7 @@ import {
 import { GuidelineCorpus } from '../src/infrastructure/sqlite/guideline-corpus.ts'
 import { openReferenceDatabase } from '../src/infrastructure/sqlite/reference-database.ts'
 import {
+  REFERENCE_DATA_PORT,
   REFERENCE_PROVIDER_PORT,
   syntheticNhcMedicalServiceSnapshot,
   syntheticNhsaMedicationProductSnapshot,
@@ -789,6 +790,9 @@ describe('Reference Data HTTP contract', () => {
     const runtime = await createLiveRuntime(options)
     runtimes.push(runtime)
     expect(runtime.worldMode).toBe('live')
+    expect(runtime.resolvePort(REFERENCE_DATA_PORT).diagnosisInRelease(
+      'clinmesh-preview-reference-seed-v1', 'preview-diagnosis:I10',
+    )).toBeUndefined()
     const cookie = await signIn(runtime, password, adminEmail)
     const response = await runtime.app.request('/api/assembly/v1/capabilities', { headers: { cookie } })
     expect(response.status).toBe(200)
@@ -796,6 +800,13 @@ describe('Reference Data HTTP contract', () => {
       referenceDataLevel: 'fixture',
       guidelineVerificationLevel: 'unavailable',
     })
+    await runtime.close()
+    await createReferenceDatabase(directory)
+    const mounted = await createLiveRuntime({ ...options, referenceDatabasePath, activeReferenceReleaseId: 'reference-http-test-v1' })
+    runtimes.push(mounted)
+    const referenceData = mounted.resolvePort(REFERENCE_DATA_PORT)
+    expect(referenceData.current().releaseId).toBe('reference-http-test-v1')
+    expect(referenceData.diagnosisInRelease('clinmesh-preview-reference-seed-v1', 'preview-diagnosis:I10')).toBeUndefined()
   })
 
   it('switches the workspace to the mounted reference release and preserves the initial Epoch binding', async () => {
