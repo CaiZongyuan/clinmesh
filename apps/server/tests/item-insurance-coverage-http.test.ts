@@ -16,6 +16,7 @@ import {
   prescriptionDraftResponseSchema,
   publishLaboratoryServicesResponseSchema,
   startVisitResponseSchema,
+  type DiagnosisDraftEntry,
 } from '@clinmesh/contracts/his'
 import { inpatientCommandResponseSchema } from '@clinmesh/contracts/inpatient'
 import {
@@ -295,9 +296,10 @@ async function setupOutpatient(options: { withLabCnReference?: boolean } = {}) {
         await write(
           `/api/his/v1/encounters/${started.encounterId}/diagnosis/draft`,
           {
-            entries: catalogItemIds.map((catalogItemId, index) => ({
+            entries: catalogItemIds.map((catalogItemId, index): DiagnosisDraftEntry => ({
               catalogItemId,
               role: index === 0 ? 'primary' : 'secondary',
+              verificationStatus: 'confirmed',
             })),
             expectedDraftVersion: detail.diagnosis?.draftVersion ?? 0,
           },

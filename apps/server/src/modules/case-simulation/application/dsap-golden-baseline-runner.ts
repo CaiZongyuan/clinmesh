@@ -30,6 +30,7 @@ import {
   startVisitResponseSchema,
   triageResponseSchema,
   caseLaboratoryCatalogSearchSchema,
+  type DiagnosisDraftEntry,
 } from '@clinmesh/contracts/his'
 import { inpatientCommandResponseSchema, inpatientDetailSchema } from '@clinmesh/contracts/inpatient'
 import { inpatientFullClinicalResponseSchema } from '@clinmesh/contracts/inpatient-clinical'
@@ -633,9 +634,10 @@ export async function runDsapGoldenBaseline(options: RunDsapGoldenBaselineOption
       const conditionsToConfirm = compiledCase.definition.id === 'cardio-nstemi-chest-pain-v1'
         ? compiledCase.definition.indexConditions.slice(0, 1)
         : compiledCase.definition.indexConditions
-      const diagEntries = conditionsToConfirm.map((cond, index) => ({
+      const diagEntries: DiagnosisDraftEntry[] = conditionsToConfirm.map((cond, index) => ({
         catalogItemId: diagnosisCatalogIdForCode(cond.code),
         role: (index === 0 ? 'primary' : 'secondary') as 'primary' | 'secondary',
+        verificationStatus: 'confirmed',
       }))
       const savedDiag = diagnosisDraftResponseSchema.parse(
         await requestJson(`/api/his/v1/encounters/${encounterId}/diagnosis/draft`, cookies.doctor, 'PUT', {
