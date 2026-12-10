@@ -47,7 +47,7 @@ it('0157 保留旧发行行和索引，精确 STRICT 日志约束及 canonical �
   expect(old.driver.pragma('foreign_key_list(registration_authority_takeover_log)')).toEqual([])
   expect(old.driver.prepare("SELECT name FROM sqlite_schema WHERE name='registration_authority_takeover_log_previous_idx'").get()).toBeDefined()
   const row = {
-    takeover_id: '00000000-0000-4000-8000-000000000003', previous_authority_id: '00000000-0000-4000-8000-000000000001',
+    takeover_id: '00000000-0000-4000-8000-000000000003', previous_authority_id: authority.authority_id,
     new_authority_id: '00000000-0000-4000-8000-000000000002', recovery_generation: '00000000-0000-4000-8000-000000000002',
     backup_source: '00000000-0000-4000-8000-000000000004', main_backup_sha256: 'a'.repeat(64), source_state_hash: 'b'.repeat(64), protected_state_hash: 'c'.repeat(64),
     reason: '合成损毁', isolation_confirmation: '运维甲 / SYN-832：隔离封存，唯一接管', range_start_date: '2026-12-10', range_end_date: '2026-12-12',
@@ -72,6 +72,9 @@ it('0157 保留旧发行行和索引，精确 STRICT 日志约束及 canonical �
       recovery_generation: '00000000-0000-4000-8000-000000000005', ...changes }), JSON.stringify(changes)).toThrow()
   }
   expect(() => insert({ takeover_id: 'duplicate' })).toThrow(/UNIQUE constraint/)
+  old.driver.prepare('UPDATE registration_number_authority SET authority_id=?, recovery_generation=?')
+    .run(row.new_authority_id, row.recovery_generation)
+  expect(readRegistrationNumberState(old).recoveryGeneration).toBe(row.recovery_generation)
   const fresh = open('fresh.sqlite')
   applyMigrations(fresh)
   expect(readRegistrationNumberState(fresh).recoveryGeneration).toBeNull()

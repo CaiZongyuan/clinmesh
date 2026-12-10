@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, expect, it } from 'vitest'
 import { z } from 'zod'
+import { fhirResourceSchema } from '@clinmesh/contracts/fhir'
 import { createStaffAccountResponseSchema } from '@clinmesh/contracts/staff-accounts'
 import { createPatientResponseSchema, directIntakeResponseSchema, patientSearchSchema, registrationCatalogSchema,
   registrationQueueSchema, registrationResponseSchema } from '@clinmesh/contracts/his'
@@ -120,7 +121,7 @@ it('销毁临时 live 源后经真实进程 CLI 接管，挂号、直入、API/F
     expect(numbers.find(item => item.encounterId === encounterId)?.registrationNumber).toBe(number)
     const fhir = await recovered.app.request(`/fhir/R5/Encounter/${encounterId}`, { headers: dh })
     expect(fhir.status).toBe(200)
-    expect(await fhir.json()).toMatchObject({ identifier: [{ value: number }] })
+    expect(fhirResourceSchema.parse(await fhir.json())).toMatchObject({ resourceType: 'Encounter', id: encounterId, identifier: [{ value: number }] })
     const found = await recovered.app.request(`/api/his/v1/patients?query=${encodeURIComponent(number!)}`, { headers: rh })
     expect(found.status).toBe(200)
     expect(patientSearchSchema.parse(await found.json()).total).toBe(1)

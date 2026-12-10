@@ -46,7 +46,16 @@ export function readRegistrationNumberState(database: ClinMeshDatabase, options:
     `).get())
     if (hasGeneration) {
       const logs = readAuthorityTakeoverLogs(database)
-      const current = logs.find(log => log.new_authority_id === authority.authorityId)
+      const byNewAuthority = new Map(logs.map(log => [log.new_authority_id, log]))
+      const current = byNewAuthority.get(authority.authorityId)
+      const visited = new Set<string>()
+      let predecessor = current
+      while (predecessor !== undefined) {
+        if (visited.has(predecessor.new_authority_id)) throw new Error('Takeover history contains a cycle')
+        visited.add(predecessor.new_authority_id)
+        predecessor = byNewAuthority.get(predecessor.previous_authority_id)
+      }
+      if (visited.size !== logs.length) throw new Error('Authority is not the endpoint of the complete takeover chain')
       if (authority.recoveryGeneration === null ? current !== undefined
         : authority.recoveryGeneration !== authority.authorityId || current?.recovery_generation !== authority.recoveryGeneration) {
         throw new Error('Recovery generation and takeover log do not match')
