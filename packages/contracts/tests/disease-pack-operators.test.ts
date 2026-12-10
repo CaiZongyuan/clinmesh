@@ -51,6 +51,21 @@ function sampleScorableFact(overrides: Record<string, unknown> = {}) {
 }
 
 describe('disease-pack v2 format & platform operator contracts', () => {
+  it('接收带前后事实与规范单位的比较，拒绝目标判断、非数值、缺引用和错误变化量', () => {
+    const comparison = {
+      kind: 'comparison', itemCode: '13457-7', unit: 'mmol/L', delta: -2.35,
+      baseline: { factId: 'baseline', measuredAt: '2026-09-01T00:00:00Z', value: 3.6 },
+      latest: { factId: 'latest', measuredAt: '2026-09-24T00:00:00Z', value: 1.25 },
+    }
+    expect(platformOperatorResultSchema.parse(comparison)).toEqual(comparison)
+    for (const invalid of [
+      { ...comparison, atGoal: true },
+      { ...comparison, delta: Number.NaN },
+      { ...comparison, delta: 99 },
+      { ...comparison, baseline: { measuredAt: comparison.baseline.measuredAt, value: 3.6 } },
+      { ...comparison, latest: { ...comparison.latest, factId: 'baseline' } },
+    ]) expect(platformOperatorResultSchema.safeParse(invalid).success).toBe(false)
+  })
   it('validates all six PlatformOperatorResult variants including lesion-correspondence uncertain', () => {
     const validResults = [
       {

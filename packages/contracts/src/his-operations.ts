@@ -1154,8 +1154,8 @@ const operationCliMetadataList = [
     requirements: { expectedVersions: false, idempotency: 'none' },
     risk: 'read',
     roles: ['outpatient-doctor'],
-    summary: '基于只读临床事实总账评估门诊病例激活的专病包、当前阶段、就绪状态、允许工具策略与进程内只读算子故障降级状态（可选 degradation，不入库且不进入启停命令回执）',
-    version: 1,
+    summary: '基于只读临床事实总账评估门诊病例专病包、阶段、就绪与工具策略；comparisons 返回包声明的 comparison 结果及包/版本/contentHash、算子版本和事实版本，仅比较数值与变化，不推断目标或达标；无声明不产出。可选 degradation 为进程内只读降级状态，不进入启停回执',
+    version: 2,
   },
   {
     cliPath: ['doctor', 'case', 'disease-packs', 'toggle'],
@@ -1214,8 +1214,8 @@ const operationCliMetadataList = [
     requirements: { expectedVersions: false, idempotency: 'none' },
     risk: 'read',
     roles: ['outpatient-doctor'],
-    summary: '生命周期时点或 timing=action 的受控 actionContext（actionId/contextKey，须匹配包声明；未登记/错主体/未声明返回 INVALID_INPUT）；按触发时机评估门诊统一 ClinicalPromptCard 提示卡（零模型调用），执行展示前确定性安全过滤（仅返回 blockedAuditCount 计数而不回传被拦截卡名）并支持历史知识快照回放与对比（含 order-sign 缺项待补 pendingIndications、带 indicationBasis/ruleId 的无指征警示卡、带 skippableItemCodes 的评分卡以及含 noteZh 与 latestResult 的排雷清单项）',
-    version: 2,
+    summary: '生命周期时点或 timing=action 的受控 actionContext（actionId/contextKey，须匹配包声明；未登记/错主体/未声明返回 INVALID_INPUT）；按时机评估门诊 ClinicalPromptCard（零模型调用），展示前安全过滤仅返回 blockedAuditCount；支持历史知识回放及对比、order-sign pendingIndications、indicationBasis/ruleId、skippableItemCodes 与排雷项 noteZh/latestResult；encounter-open/report-arrived 的 longitudinalComparison.operatorResult 承载声明 comparison 及包/哈希/算子/事实版本，仅比较数值与变化，不推断目标或达标',
+    version: 3,
   },
   {
     cliPath: ['doctor', 'case', 'clinical-prompts', 'dismiss'],
@@ -3391,8 +3391,8 @@ const operationCliMetadataList = [
     requirements: { expectedVersions: false, idempotency: 'none' },
     risk: 'read',
     roles: ['inpatient-doctor', 'ward-nurse', 'medical-records'],
-    summary: '基于只读临床事实总账评估住院患者激活的专病包、当前阶段、就绪状态、允许工具策略与进程内只读算子故障降级状态（可选 degradation，不入库且不进入启停命令回执）',
-    version: 1,
+    summary: '基于只读临床事实总账评估住院患者专病包、阶段、就绪与工具策略；comparisons 返回包声明的 comparison 结果及包/版本/contentHash、算子版本和事实版本，仅比较数值与变化，不推断目标或达标；无声明不产出。可选 degradation 为进程内只读降级状态，不进入启停回执',
+    version: 2,
   },
   {
     cliPath: ['inpatient', 'disease-packs', 'toggle'],
@@ -3451,8 +3451,8 @@ const operationCliMetadataList = [
     requirements: { expectedVersions: false, idempotency: 'none' },
     risk: 'read',
     roles: ['inpatient-doctor', 'ward-nurse', 'medical-records'],
-    summary: '生命周期时点或 timing=action 的受控 actionContext（actionId/contextKey，须匹配包声明；未登记/错主体/未声明返回 INVALID_INPUT）；按触发时机评估住院统一 ClinicalPromptCard 提示卡（零模型调用），执行展示前确定性安全过滤（仅返回 blockedAuditCount 计数而不回传被拦截卡名）并支持历史知识快照回放与对比（含 order-sign 缺项待补 pendingIndications、带 indicationBasis/ruleId 的无指征警示卡、带 skippableItemCodes 的评分卡以及含 noteZh 与 latestResult 的排雷清单项）',
-    version: 2,
+    summary: '生命周期时点或 timing=action 的受控 actionContext（actionId/contextKey，须匹配包声明；未登记/错主体/未声明返回 INVALID_INPUT）；按时机评估住院 ClinicalPromptCard（零模型调用），展示前安全过滤仅返回 blockedAuditCount；支持历史知识回放及对比、order-sign pendingIndications、indicationBasis/ruleId、skippableItemCodes 与排雷项 noteZh/latestResult；encounter-open/report-arrived 的 longitudinalComparison.operatorResult 承载声明 comparison 及包/哈希/算子/事实版本，仅比较数值与变化，不推断目标或达标',
+    version: 3,
   },
   {
     cliPath: ['inpatient', 'clinical-prompts', 'dismiss'],

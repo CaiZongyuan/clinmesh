@@ -17,6 +17,7 @@ import type {
   RevokeClinicalFindingLinkBody,
   RevokeClinicalFindingLinkResponse,
 } from '@clinmesh/contracts/external-reports'
+import type { DiseasePackComparisonResult } from '@clinmesh/contracts/disease-pack-operators'
 import type { ClinicalScoreBundle } from '@clinmesh/contracts/clinical-scores'
 import type { ConceptVocabulary } from '@clinmesh/contracts/concept-vocabulary'
 import type {
@@ -549,6 +550,13 @@ export interface ClinicalEvidenceDiseasePackRuntimePort {
     asOf: string,
     precomputedLedger?: ClinicalFactLedger,
   ): ClinicalEvidenceActiveRuntimeSummary
+  evaluateComparisonResults(
+    context: ActorContext,
+    subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient'; readonly patientId: string },
+    asOf: string,
+    entries: readonly DiseasePackRuntimeEntry[],
+    ledger: ClinicalFactLedger,
+  ): Promise<ReadonlyMap<string, readonly DiseasePackComparisonResult[]>>
   executePackOperator(input: ExecuteDiseasePackOperatorInput): Promise<PlatformOperatorResult>
   readExitMetadata(
     context: Pick<ActorContext, 'workspaceId' | 'epoch'>,

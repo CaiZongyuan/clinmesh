@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
+  diseasePackChecksumsSchema,
   diseasePackDeclarationSchema,
   type DiseasePackDeclaration,
 } from '@clinmesh/contracts/disease-pack'
@@ -40,6 +41,10 @@ async function syncDirectoryChecksums(packDir: string) {
     path: `data/${name}`,
     sha256: createHash('sha256').update(await readFile(join(dataDir, name))).digest('hex'),
   })))
+  const existing = diseasePackChecksumsSchema.parse(JSON.parse(await readFile(join(packDir, 'checksums.json'), 'utf8')))
+  files.push(...await Promise.all(existing.files.filter(file => file.path.startsWith('operators/')).map(async file => ({
+    path: file.path, sha256: createHash('sha256').update(await readFile(join(packDir, file.path))).digest('hex'),
+  }))))
   await writeFile(join(packDir, 'checksums.json'), `${JSON.stringify({ files }, null, 2)}\n`, 'utf8')
 }
 
@@ -775,7 +780,7 @@ describe('W5-1b Disease Pack Declarations & Read Port', () => {
       {
         matchedTriggerIds: ['acute-chest-pain-workup'],
         packId: 'coronary-cad',
-        version: '2026-12-10.r1',
+        version: '2026-12-10.r2',
       },
     ])
 

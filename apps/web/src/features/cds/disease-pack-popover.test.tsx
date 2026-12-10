@@ -93,6 +93,38 @@ function mount(props: Partial<React.ComponentProps<typeof DiseasePackPopover>> =
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 describe('DiseasePackPopover', () => {
+  it('比较显示前后数值、时间与变化，展开来源保留算子和事实版本且不把结果归给其他包', async () => {
+    const operatorResult = {
+      declarationId: 'metric', packId: 'pack-a', packVersion: '1', contentHash: 'a'.repeat(64), operatorId: 'compare', operatorVersion: 1,
+      basedOnFactVersions: [
+        { factId: 'f-old', recordId: 'old', recordType: 'Observation', recordVersion: '2' },
+        { factId: 'f-new', recordId: 'new', recordType: 'Observation', recordVersion: '3' },
+      ],
+      result: { kind: 'comparison', itemCode: '13457-7', unit: 'mmol/L', delta: -2.35,
+        baseline: { factId: 'f-old', measuredAt: '2026-08-20T00:00:00Z', value: 3.6 },
+        latest: { factId: 'f-new', measuredAt: '2026-08-24T00:00:00Z', value: 1.25 } },
+    }
+    setup({ packs: [entry('pack-a', '甲包'), entry('pack-b', '乙包')], onPrompts: () => prompts({ cards: [{
+      ...prompts().cards[0], category: 'longitudinal-comparison', summary: '血脂复查',
+      longitudinalComparison: { labelZh: 'LDL-C 纵向复查', previousValueText: '3.6', currentValueText: '1.25', unit: 'mmol/L', operatorResult },
+    }] }) })
+    mount()
+    await userEvent.setup().click(await screen.findByRole('button', { name: /专病包 2/ }))
+    const first = screen.getByRole('region', { name: '甲包' })
+    expect(await within(first).findByText('3.6 → 1.25 mmol/L')).toBeTruthy()
+    expect(within(first).getByText('下降 2.35 mmol/L')).toBeTruthy()
+    expect(within(first).getByText('2026-08-20T00:00:00Z')).toBeTruthy()
+    expect(within(first).getByText('2026-08-24T00:00:00Z')).toBeTruthy()
+    const sources = within(first).getByText('来源', { selector: 'summary' })
+    await userEvent.setup().click(sources)
+    expect(sources.parentElement?.hasAttribute('open')).toBe(true)
+    expect(within(first).getByText(/Observation\/old · 版本 2/)).toBeTruthy()
+    expect(within(first).getByText(/Observation\/new · 版本 3/)).toBeTruthy()
+    expect(within(first).getByText(/compare@1/)).toBeTruthy()
+    expect(within(first).queryByText(/达标|1\.4/)).toBeNull()
+    expect(within(screen.getByRole('region', { name: '乙包' })).queryByText('3.6 → 1.25 mmol/L')).toBeNull()
+  })
+
   it('button shows the number of active packs; the popover lists reason, stage and missing items per pack', async () => {
     setup({ packs: [entry('pack-a', '甲包'), entry('pack-b', '乙包', { readinessTasks: [missingTask], stages: [{ ...entry('x', 'x').stages[0]!, taskIds: ['task'], titleZh: '乙包阶段' }] }), entry('pack-c', '丙包', { activationReason: 'not-triggered', activationStatus: 'inactive' })] })
     mount()

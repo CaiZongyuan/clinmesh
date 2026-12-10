@@ -1,3 +1,4 @@
+import type { ClinicalPromptCard } from '@clinmesh/contracts/clinical-prompt-cards'
 import type { DiseasePackMatchedCondition, DiseasePackRuntimeEntry, DiseasePackTaskReadinessResult } from '@clinmesh/contracts/disease-pack'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
@@ -32,6 +33,27 @@ function missingByLabel(tasks: readonly DiseasePackTaskReadinessResult[], tier: 
 /** 优先显示后端给出的可读事实摘要（`factSummaryZh`），没有时退回规则描述。 */
 export function conditionText(condition: DiseasePackMatchedCondition): string {
   return condition.factSummaryZh ?? condition.descriptionZh
+}
+
+function Comparison({ card, locale }: { card: ClinicalPromptCard; locale: WorkspaceLocale }) {
+  const comparison = card.longitudinalComparison
+  if (!comparison?.operatorResult) return null
+  const evidence = comparison.operatorResult
+  const result = evidence.result
+  const zh = locale === 'zh-CN'
+  return <div className="flex flex-col gap-1" data-pack-comparison="">
+    <span className="font-medium">{comparison.labelZh}</span>
+    <p>{`${result.baseline.value} → ${result.latest.value} ${result.unit}`}</p>
+    <p>{`${zh ? result.delta <= 0 ? '下降' : '上升' : result.delta <= 0 ? 'Decrease' : 'Increase'} ${Math.abs(result.delta)} ${result.unit}`}</p>
+    <p className="text-muted-foreground"><time dateTime={result.baseline.measuredAt}>{result.baseline.measuredAt}</time>{' → '}<time dateTime={result.latest.measuredAt}>{result.latest.measuredAt}</time></p>
+    <details className="min-w-0 break-words text-muted-foreground">
+      <summary className="cursor-pointer">{zh ? '来源' : 'Sources'}</summary>
+      <p>{card.source.label}</p>
+      <p>{`${evidence.packId}@${evidence.packVersion} · ${evidence.operatorId}@${evidence.operatorVersion}`}</p>
+      <p>{evidence.contentHash}</p>
+      {evidence.basedOnFactVersions.map(ref => <p key={ref.factId}>{`${ref.recordType}/${ref.recordId} · ${zh ? '版本' : 'version'} ${ref.recordVersion}`}</p>)}
+    </details>
+  </div>
 }
 
 const diffLabels: Record<string, string> = { added: '新增', 'retired-hidden': '退役', updated: '更新' }
@@ -280,6 +302,9 @@ export function DiseasePackPopover({ asOf, canWrite, chipClassName, locale, revi
             <span className="text-muted-foreground">{t(cn, en)}</span>
             <ul className="list-disc pl-4">{items.map(([name, titles]) => <li key={name}>{t(`${name}（${titles.join('、')}要用）`, `${name} (needed for ${titles.join(', ')})`)}</li>)}</ul>
           </div>) : null}
+          {phase === 'active' || phase === 'recognition' ? (relook ? latest.data : baseline.data)?.cards
+            .filter(card => card.packId === entry.packId && card.category === 'longitudinal-comparison' && !card.stale && card.status === 'active')
+            .map(card => <Comparison card={card} key={card.cardId} locale={locale} />) : null}
           {live && version !== undefined ? <p><span className="text-muted-foreground">{t('知识库 ', 'Knowledge ')}</span>{`${versionLabel} ${version}`}</p> : null}
           {packDiffs.length > 0 ? <ul className="list-disc pl-4">
             {packDiffs.filter(diff => diff.diffStatus !== 'unchanged').map(diff => <li key={diff.cardId}>{`${diffLabels[diff.diffStatus] ?? diff.diffStatus}：${diff.summary}`}</li>)}

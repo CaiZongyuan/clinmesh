@@ -3,6 +3,7 @@ import { dirname, join, resolve } from 'node:path'
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
 import type { ClinicalFact, ClinicalFactCategory, ClinicalFactLedger } from '@clinmesh/contracts/clinical-fact-ledger'
+import { diseasePackComparisonResultSchema, type DiseasePackComparisonResult } from '@clinmesh/contracts/disease-pack-operators'
 import type { ConceptVocabulary } from '@clinmesh/contracts/concept-vocabulary'
 import {
   diseasePackRuntimeBundleSchema,
@@ -40,7 +41,7 @@ import {
 import { type PackSourceSummary } from '@clinmesh/contracts/guideline-topics'
 import type { ClinicalReviewerRecord } from '@clinmesh/contracts/knowledge-claims'
 import { isAtOrBeforeCutoff, isBeforeCutoff, parseIsoTimestampMs } from '@clinmesh/core/as-of-cutoff'
-import { formatClinicalFactSummaryZh } from '@clinmesh/core/clinical-fact-ledger'
+import { formatClinicalFactSummaryZh, resolveCanonicalItemCode } from '@clinmesh/core/clinical-fact-ledger'
 import {
   resolveEffectiveConceptVocabulary,
 } from '@clinmesh/core/concept-vocabulary'
@@ -50,7 +51,6 @@ import {
   canonicalizeDiseasePackJson,
   collectDeclaredTaskItemCodes,
   deduplicateQuestionnaireItems,
-  evaluateLongitudinalLdlComparison,
   evaluatePackActivation,
   evaluatePackExit,
   evaluatePackStages,
@@ -130,6 +130,7 @@ function deriveSyntheticChecksumsForPack(pack: DiseasePack): DiseasePackFileChec
 export function computeLegacyV1DiseasePackFingerprint(pack: DiseasePack): string | null {
   if (
     pack.manifest.operators.length > 0
+    || pack.manifest.comparisons !== undefined
     || pack.manifest.applicability !== undefined
     || pack.manifest.relations !== undefined
     || pack.manifest.exclusiveSlots !== undefined
@@ -882,7 +883,17 @@ export class DiseasePackRuntimeService {
       })
     }
 
-    const operatorInput = this.#buildOperatorInput(input, asOf, declaration, resolvedParams)
+    const comparisonDeclarations = (effective.pack.manifest.comparisons ?? []).filter(ref => ref.operatorRef.id === declaration.id && ref.operatorRef.version === declaration.version)
+    const comparisonCodes = new Set(comparisonDeclarations.map(ref => ref.itemCode))
+    const builtInput = this.#buildOperatorInput(input, asOf, declaration, resolvedParams,
+      declaration.outputKind === 'comparison' ? facts => facts.filter(fact => comparisonCodes.has(resolveCanonicalItemCode(fact.itemCode.code))) : undefined)
+    const operatorInput = declaration.outputKind !== 'comparison' ? builtInput : {
+      ...builtInput,
+      facts: builtInput.facts.map(fact => ({ ...fact,
+        itemCode: { ...fact.itemCode, code: resolveCanonicalItemCode(fact.itemCode.code) },
+        effectiveAt: fact.effectiveAt === null ? null : new Date(fact.effectiveAt).toISOString(),
+      })),
+    }
 
     const outcome = await this.#operatorSandbox.execute({
       expectedOutputKind: declaration.outputKind,
@@ -896,6 +907,17 @@ export class DiseasePackRuntimeService {
     })
 
     if (outcome.ok) {
+      if (outcome.result.kind === 'comparison') {
+        const result = outcome.result
+        const valid = comparisonCodes.has(result.itemCode) && [result.baseline, result.latest].every(point => {
+          const fact = operatorInput.facts.find(fact => fact.factId === point.factId)
+          const quantity = fact?.value.normalizedValue
+          return fact?.presence === 'present' && fact.itemCode.code === result.itemCode && fact.effectiveAt === point.measuredAt
+            && typeof quantity === 'object' && quantity !== null && 'value' in quantity
+            && quantity.value === point.value && quantity.unit === result.unit
+        }) && isBeforeCutoff(result.baseline.measuredAt, result.latest.measuredAt)
+        if (!valid) return failOperator({ detail: 'Comparison does not match the normalized input facts or declared item', deterministic: true, reason: 'output-invalid' })
+      }
       this.registry.recordOperatorSuccess(input.packId, input.packVersion, declaration.id, declaration.version)
       return this.#applyFindingAnchors(input, asOf, outcome.result)
     }
@@ -1078,7 +1100,7 @@ export class DiseasePackRuntimeService {
     }
   }
 
-  readOutpatientPacks(context: ActorContext, caseId: string): DiseasePackRuntimeBundle {
+  async readOutpatientPacks(context: ActorContext, caseId: string): Promise<DiseasePackRuntimeBundle> {
     try {
       this.#outpatient.requireDoctorCase(context, caseId)
       if (this.#outpatient.assertCaseReadable !== undefined) {
@@ -1089,7 +1111,7 @@ export class DiseasePackRuntimeService {
       const caseRow = this.#readOutpatientCaseRow(context, caseId)
       const asOf = this.#outpatient.virtualTime(context)
       const subject = { id: caseId, kind: 'outpatient' as const, patientId: caseRow.patient_id }
-      const bundle = this.#evaluateAllPacks(context, subject, asOf)
+      const bundle = await this.#evaluateAllPacks(context, subject, asOf)
       this.#commands.auditRead(context, 'doctor.case.disease-packs.read', { caseId }, 'success')
       return bundle
     } catch (error) {
@@ -1098,13 +1120,13 @@ export class DiseasePackRuntimeService {
     }
   }
 
-  readInpatientPacks(inpatient: DsapInpatientHost, context: ActorContext, admissionId: string): DiseasePackRuntimeBundle {
+  async readInpatientPacks(inpatient: DsapInpatientHost, context: ActorContext, admissionId: string): Promise<DiseasePackRuntimeBundle> {
     try {
       inpatient.assertReadRole(context, ['inpatient-doctor', 'ward-nurse', 'medical-records'])
       const binding = inpatient.readAdmissionBinding(context, admissionId)
       const asOf = inpatient.virtualTime(context)
       const subject = { id: admissionId, kind: 'inpatient' as const, patientId: binding.patientId }
-      const bundle = this.#evaluateAllPacks(context, subject, asOf)
+      const bundle = await this.#evaluateAllPacks(context, subject, asOf)
       inpatient.commands.auditRead(context, 'inpatient.disease-packs.read', { admissionId }, 'success')
       return bundle
     } catch (error) {
@@ -1890,12 +1912,45 @@ export class DiseasePackRuntimeService {
     }
   }
 
-  #evaluateAllPacks(
+  async evaluateComparisonResults(
     context: ActorContext,
     subject: { id: string; kind: 'outpatient' | 'inpatient'; patientId: string },
     asOf: string,
-  ): DiseasePackRuntimeBundle {
-    const summary = this.activeRuntimeSummaryForSubject(context, subject, asOf)
+    entries: readonly DiseasePackRuntimeEntry[],
+    ledger: ClinicalFactLedger,
+  ): Promise<ReadonlyMap<string, readonly DiseasePackComparisonResult[]>> {
+    const byPack = new Map<string, readonly DiseasePackComparisonResult[]>()
+    const factsById = new Map(ledger.facts.map(fact => [fact.factId, fact]))
+    for (const entry of entries) {
+      if (entry.activationStatus !== 'active') continue
+      const effective = this.registry.getEffective(entry.packId, entry.version)
+      const comparisons: DiseasePackComparisonResult[] = []
+      for (const declaration of effective.pack.manifest.comparisons ?? []) {
+        const result = await this.executePackOperator({ context, patientId: subject.patientId, asOf,
+          packId: entry.packId, packVersion: entry.version,
+          operatorId: declaration.operatorRef.id, operatorVersion: declaration.operatorRef.version })
+        if (result.kind !== 'comparison' || result.itemCode !== declaration.itemCode) continue
+        const refs = toFactVersionRefs([result.baseline.factId, result.latest.factId], factsById)
+        if (refs.length !== 2) continue
+        comparisons.push(diseasePackComparisonResultSchema.parse({
+          basedOnFactVersions: refs, contentHash: effective.contentHash, declarationId: declaration.id,
+          operatorId: declaration.operatorRef.id, operatorVersion: declaration.operatorRef.version,
+          packId: entry.packId, packVersion: entry.version, result,
+        }))
+      }
+      if (comparisons.length > 0) byPack.set(entry.packId, comparisons)
+    }
+    return byPack
+  }
+
+  async #evaluateAllPacks(
+    context: ActorContext,
+    subject: { id: string; kind: 'outpatient' | 'inpatient'; patientId: string },
+    asOf: string,
+  ): Promise<DiseasePackRuntimeBundle> {
+    const ledger = this.#factLedger.buildInternalLedger(context, subject, { asOf, includeSuperseded: false })
+    const summary = this.activeRuntimeSummaryForSubject(context, subject, asOf, ledger)
+    const comparisons = await this.evaluateComparisonResults(context, subject, asOf, summary.entries, ledger)
     for (const entry of summary.entries) {
       if (entry.activationStatus === 'active' && entry.currentStageId !== null) {
         this.#recordStageAuditIfChanged(context, subject, entry.packId, entry.currentStageId, asOf)
@@ -1904,7 +1959,10 @@ export class DiseasePackRuntimeService {
     return diseasePackRuntimeBundleSchema.parse({
       activeQuestionnaireItems: summary.activeQuestionnaireItems,
       evaluatedAt: asOf,
-      packs: summary.entries,
+      packs: summary.entries.map(entry => ({ ...entry,
+        ...(comparisons.has(entry.packId) ? { comparisons: comparisons.get(entry.packId) } : {}),
+        degradation: this.registry.getPackDegradation(entry.packId, entry.version),
+      })),
       subjectId: subject.id,
       subjectKind: subject.kind,
     })
@@ -2063,7 +2121,6 @@ export class DiseasePackRuntimeService {
     const readinessTasks = visibleReadinessTasks.map(task => (
       evaluateTaskReadiness(effective, task.taskId, ledger, { asOf, vocabulary })
     ))
-    const followUpLdlSummary = evaluateLongitudinalLdlComparison(ledger)
     const factsById = new Map(ledger.facts.map(fact => [fact.factId, fact]))
     const withFactRefs = (condition: PackMatchedCondition): DiseasePackMatchedCondition => {
       const matchedFacts = condition.matchedFactIds
@@ -2089,7 +2146,6 @@ export class DiseasePackRuntimeService {
       currentStageId: stageEval.currentStageId,
       ...(degradation === undefined ? {} : { degradation }),
       ...(activation.exited ? { exitReasonZh: activation.exitReasonZh, exited: true } : {}),
-      ...(followUpLdlSummary === null ? {} : { followUpLdlSummary }),
       forbiddenActions: [...effective.effectiveForbiddenActions],
       localizations: effective.localizations,
       manualOverride: override?.override_mode ?? null,
