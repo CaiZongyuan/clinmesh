@@ -20,7 +20,7 @@ Status: implemented
 
 ## Alternatives considered
 
-- **浏览器 runner 漂移与缺源恢复**：CI `browser`／`e2e` 及 Documentation `build` 固定 `ubuntu-24.04`；锁定 Playwright 1.63.0 已正式支持 26.04，且两版 Chromium 与字体依赖包名一致，固定版本只为隔离 runner 镜像漂移。源自检与按当前发行版补齐签名 deb822 归档解决部分 runner 仅剩 Microsoft 源、Mirrorlist 缺失导致的确定性缺包；已有完整源保持不变，缺包重试前刷新索引。仅增加重试无法修复配置缺失，全部作业固定版本又扩大了与浏览器依赖无关的变更面。安装合同归[测试策略](../../../TESTING.md#github-ci-的检查选择与并行)。
+- **浏览器 runner 漂移与缺源恢复**：CI `browser`／`e2e` 及 Documentation `build` 固定 `ubuntu-24.04`；锁定 Playwright 1.63.0 已正式支持 26.04，且两版 Chromium 与字体依赖包名一致，固定版本只为隔离 runner 镜像漂移。源自检与按当前发行版补齐签名 deb822 归档解决部分 runner 仅剩 Microsoft 源、Mirrorlist 缺失导致的确定性缺包；完整配置且本地 Mirrorlist 可用时保持不变，失效 Mirrorlist 的 Ubuntu 条目备份后停用，缺包重试前刷新索引。仅补写替代源仍会让 APT 读取失效条目，因此不采用；先备份再只停用受影响条目，保留其他源与故障原文。普通 `apt-get update` 的致命错误仍阻断安装，但不使用 `--error-on=any`：该参数连 Microsoft 等第三方源的瞬时错误也会升级为整体失败，而只刷新官方源需要额外维护源过滤配置；直接采用 APT 默认错误策略，并以 Playwright 依赖安装的真实结果把关，代价是允许瞬时失败时复用已有索引。仅增加重试无法修复配置缺失，全部作业固定版本又扩大了与浏览器依赖无关的变更面。安装合同归[测试策略](../../../TESTING.md#github-ci-的检查选择与并行)。
 
 - **共享可变 `:memory:` SQLite + 事务回滚**：无法覆盖 WAL 竞争、多连接重启与独立临时文件生命周期，易致状态污染。
 - **通过 `NODE_ENV=test` 隐式关闭 `scrypt`／`synchronous`**：认证安全测试会与生产默认行为脱钩，显式参数注入更安全。

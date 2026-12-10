@@ -631,7 +631,15 @@ describe('Ubuntu apt source preflight', () => {
       '/etc/os-release': `ID=ubuntu\nVERSION_CODENAME="${codename}"\n`,
       ...sources,
     }))
-    const run = vi.fn<(command: string, args: string[], input?: string) => void>()
+    const run = vi.fn<(command: string, args: string[], input?: string) => void>((command, args, input) => {
+      if (command !== 'sudo') return
+      if (args[1] === 'tee') files.set(args[2]!, input!)
+      if (args[1] === 'cp') {
+        const backup = args[5]!
+        if (files.has(backup)) files.set(`${backup}.~1~`, files.get(backup)!)
+        files.set(backup, files.get(args[4]!)!)
+      }
+    })
     const system = {
       platform: 'linux',
       readFile: (path: string) => {
@@ -663,7 +671,7 @@ Components: main universe
     expect(write?.[2]).toContain(`URIs: http://security.ubuntu.com/ubuntu\nSuites: ${codename}-security\n`)
     expect(write?.[2]?.match(/Components: main universe/g)).toHaveLength(2)
     expect(write?.[2]?.match(/Signed-By: \/usr\/share\/keyrings\/ubuntu-archive-keyring.gpg/g)).toHaveLength(2)
-    expect(apt.run.mock.calls.at(-1)?.[1]).toEqual(['-n', 'apt-get', 'update', '--error-on=any'])
+    expect(apt.run.mock.calls.at(-1)?.[1]).toEqual(['-n', 'apt-get', 'update'])
   })
 
   it.each([
@@ -674,12 +682,20 @@ Components: main universe
       '/etc/apt/sources.list.d/ubuntu.sources': officialSource.replace('http://azure.archive.ubuntu.com/ubuntu', 'mirror+file:/etc/apt/apt-mirrors.txt'),
       '/etc/apt/apt-mirrors.txt': 'http://azure.archive.ubuntu.com/ubuntu/ priority:1\nhttp://archive.ubuntu.com/ubuntu/ priority:2\n',
     },
+    {
+      '/etc/apt/sources.list': ['resolute', 'resolute-updates', 'resolute-security'].map(suite =>
+        `deb mirror+file:/etc/apt/apt-mirrors.txt ${suite} main universe`).join('\n'),
+      '/etc/apt/apt-mirrors.txt': 'http://archive.ubuntu.com/ubuntu/\n',
+    },
   ])('leaves complete active Ubuntu sources unchanged: %j', sources => {
     const apt = fixture(sources)
+    const original = new Map(apt.files)
     apt.check()
     expect(apt.run).not.toHaveBeenCalled()
+    expect(apt.files).toEqual(original)
     apt.check(true)
-    expect(apt.run.mock.calls).toEqual([['sudo', ['-n', 'apt-get', 'update', '--error-on=any']]])
+    expect(apt.run.mock.calls).toEqual([['sudo', ['-n', 'apt-get', 'update']]])
+    expect(apt.files).toEqual(original)
   })
 
   it.each([
@@ -689,11 +705,114 @@ Components: main universe
     officialSource.replace(' resolute-security', ''),
     officialSource.replaceAll('resolute', 'noble'),
     officialSource.replace('http://azure.archive.ubuntu.com/ubuntu', 'https://archive.ubuntu.com.example.test/ubuntu'),
-    officialSource.replace('http://azure.archive.ubuntu.com/ubuntu', 'mirror+file:/etc/apt/missing-mirrors.txt'),
   ])('repairs disabled, incomplete, or unavailable Ubuntu sources', source => {
     const apt = fixture({ '/etc/apt/sources.list.d/ubuntu.sources': source })
     apt.check()
     expect(apt.run.mock.calls.some(([, args]) => args.includes('tee'))).toBe(true)
+  })
+
+  it.each([
+    { name: 'missing', mirrorlist: undefined, enabled: '', spacing: '\n\n' },
+    { name: 'empty', mirrorlist: '', enabled: 'Enabled: yes\n', spacing: '\n\n\n' },
+    { name: 'comments only', mirrorlist: '# unavailable\n  \n', enabled: 'eNaBlEd: yes\n', spacing: '\n\n' },
+  ])('backs up and disables an Ubuntu deb822 stanza with a $name mirrorlist while preserving third-party stanzas', ({ mirrorlist, enabled, spacing }) => {
+    const path = '/etc/apt/sources.list.d/ubuntu.sources'
+    const mirrorPath = '/etc/apt/apt-mirrors.txt'
+    const thirdParty = 'Types: deb\nURIs: https://packages.microsoft.com/ubuntu/26.04/prod\nSuites: resolute\nComponents: main\n'
+    const source = `${thirdParty}${spacing}${enabled}${officialSource.replace('http://azure.archive.ubuntu.com/ubuntu', `mirror+file:${mirrorPath}`)}`
+    const apt = fixture({ [path]: source, ...(mirrorlist === undefined ? {} : { [mirrorPath]: mirrorlist }) })
+    apt.check()
+    expect(apt.files.get(`${path}.clinmesh-backup`)).toBe(source)
+    expect(apt.files.get(path)).toBe(`${thirdParty}${spacing}Enabled: no\n${officialSource.replace('http://azure.archive.ubuntu.com/ubuntu', `mirror+file:${mirrorPath}`)}`)
+    expect(apt.files.get('/etc/apt/sources.list.d/clinmesh-ubuntu.sources')).toContain('URIs: http://azure.archive.ubuntu.com/ubuntu\n')
+    expect(apt.files.get('/etc/apt/sources.list.d/clinmesh-ubuntu.sources')).toContain('Suites: resolute-security\n')
+    expect(apt.run.mock.calls.at(-1)?.[1]).toEqual(['-n', 'apt-get', 'update'])
+    const calls = apt.run.mock.calls
+    expect(calls.findIndex(([, args]) => args.includes('cp'))).toBeLessThan(calls.findIndex(([, args]) => args[1] === 'tee' && args[2] === path))
+    const repaired = new Map(apt.files)
+    apt.run.mockClear()
+    apt.check()
+    expect(apt.files).toEqual(repaired)
+    expect(apt.run).not.toHaveBeenCalled()
+  })
+
+  it.each(['/etc/apt/sources.list', '/etc/apt/sources.list.d/ubuntu.list'])('comments out only broken Ubuntu lines in %s and preserves an existing backup', path => {
+    const ubuntu = ['resolute', 'resolute-updates', 'resolute-security'].map(suite =>
+      `deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] mirror+file:/etc/apt/apt-mirrors.txt ${suite} main universe`)
+    ubuntu.push('deb-src mirror+file:/etc/apt/apt-mirrors.txt resolute-updates main')
+    const other = '# existing configuration\ndeb https://packages.microsoft.com/ubuntu/26.04/prod resolute main\ndeb http://archive.ubuntu.com/ubuntu resolute-backports main universe\n'
+    const apt = fixture({ [path]: `${other}${ubuntu.join('\n')}\n`, [`${path}.clinmesh-backup`]: 'earlier original\n' })
+    apt.check()
+    expect(apt.files.get(path)).toBe(`${other}${ubuntu.map(line => `# ${line}`).join('\n')}\n`)
+    expect(apt.files.get(`${path}.clinmesh-backup`)).toBe(`${other}${ubuntu.join('\n')}\n`)
+    expect(apt.files.get(`${path}.clinmesh-backup.~1~`)).toBe('earlier original\n')
+    expect(apt.files.get('/etc/apt/sources.list.d/clinmesh-ubuntu.sources')).toContain('Components: main universe\n')
+    expect(apt.run.mock.calls.at(-1)?.[1]).toEqual(['-n', 'apt-get', 'update'])
+  })
+
+  it('disables a broken mirrorlist even when other official sources already provide complete coverage', () => {
+    const path = '/etc/apt/sources.list.d/broken.sources'
+    const broken = officialSource.replace('http://azure.archive.ubuntu.com/ubuntu', 'mirror+file:/etc/apt/missing-mirrors.txt')
+    const apt = fixture({ '/etc/apt/sources.list.d/ubuntu.sources': officialSource, [path]: broken })
+    apt.check()
+    expect(apt.files.get('/etc/apt/sources.list.d/ubuntu.sources')).toBe(officialSource)
+    expect(apt.files.get(path)).toBe(`Enabled: no\n${broken}`)
+    expect(apt.files.get(`${path}.clinmesh-backup`)).toBe(broken)
+    expect(apt.run.mock.calls.at(-1)?.[1]).toEqual(['-n', 'apt-get', 'update'])
+  })
+
+  it('backs up a broken managed replacement file before writing the active replacement', () => {
+    const path = '/etc/apt/sources.list.d/clinmesh-ubuntu.sources'
+    const source = officialSource.replace('http://azure.archive.ubuntu.com/ubuntu', 'mirror+file:/etc/apt/missing-mirrors.txt')
+    const apt = fixture({ [path]: source })
+    apt.check()
+    expect(apt.files.get(`${path}.clinmesh-backup`)).toBe(source)
+    expect(apt.files.get(path)).toContain('URIs: http://azure.archive.ubuntu.com/ubuntu\n')
+    expect(apt.files.get(path)).not.toMatch(/mirror\+file:|Enabled: no/)
+    expect(apt.run.mock.calls.at(-1)?.[1]).toEqual(['-n', 'apt-get', 'update'])
+  })
+
+  it('preserves usable local mirrorlists, disabled entries, and third-party mirrorlists during a repair', () => {
+    const ubuntu = officialSource.replace('http://azure.archive.ubuntu.com/ubuntu', 'mirror+file:/etc/apt/apt-mirrors.txt')
+      .replace(' resolute-security', '')
+    const thirdParty = 'Types: deb\nURIs: mirror+file:/etc/apt/microsoft-mirrors.txt\nSuites: resolute\nComponents: main\n'
+    const disabled = `Enabled: no\n${officialSource.replace('http://azure.archive.ubuntu.com/ubuntu', 'mirror+file:/etc/apt/missing-mirrors.txt')}`
+    const sources = {
+      '/etc/apt/sources.list.d/ubuntu.sources': ubuntu,
+      '/etc/apt/apt-mirrors.txt': 'http://archive.ubuntu.com/ubuntu\n',
+      '/etc/apt/sources.list.d/microsoft.sources': thirdParty,
+      '/etc/apt/sources.list.d/signed-third-party.sources': thirdParty.replace('Types: deb', 'Signed-By: /etc/apt/keyrings/vendor.gpg\nTypes: deb').replace('Components: main', 'Components: main universe'),
+      '/etc/apt/sources.list.d/microsoft.list': 'deb mirror+file:/etc/apt/microsoft-mirrors.txt resolute main\n',
+      '/etc/apt/sources.list.d/disabled.sources': disabled,
+    }
+    const apt = fixture(sources)
+    apt.check()
+    for (const [path, content] of Object.entries(sources)) {
+      expect(apt.files.get(path)).toBe(content)
+      expect(apt.files.has(`${path}.clinmesh-backup`)).toBe(false)
+    }
+    expect(apt.files.get('/etc/apt/sources.list.d/clinmesh-ubuntu.sources')).toContain('Suites: resolute-security\n')
+  })
+
+  it('preserves a broken stanza when its mirrorlist is readable and contains third-party archives', () => {
+    const path = '/etc/apt/sources.list.d/third-party.sources'
+    const source = officialSource.replace('http://azure.archive.ubuntu.com/ubuntu', 'mirror+file:/etc/apt/vendor-mirrors.txt')
+    const apt = fixture({ [path]: source, '/etc/apt/vendor-mirrors.txt': 'https://packages.microsoft.com/ubuntu/26.04/prod\n' })
+    apt.check()
+    expect(apt.files.get(path)).toBe(source)
+    expect(apt.files.has(`${path}.clinmesh-backup`)).toBe(false)
+  })
+
+  it('stops before changing a broken original source if its backup fails', () => {
+    const path = '/etc/apt/sources.list.d/ubuntu.sources'
+    const source = officialSource.replace('http://azure.archive.ubuntu.com/ubuntu', 'mirror+file:/etc/apt/missing-mirrors.txt')
+    const apt = fixture({ [path]: source })
+    apt.run.mockImplementation((command, args) => {
+      if (command === 'sudo' && args.includes('cp')) throw new Error('backup failed')
+    })
+    expect(() => apt.check()).toThrow('backup failed')
+    expect(apt.files.get(path)).toBe(source)
+    expect(apt.run.mock.calls.some(([, args]) => args[1] === 'tee' && args[2] === path || args.includes('apt-get'))).toBe(false)
   })
 
   it('falls back to archive.ubuntu.com when the Azure mirror cannot serve the release', () => {

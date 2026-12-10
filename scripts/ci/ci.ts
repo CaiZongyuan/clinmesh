@@ -652,6 +652,53 @@ function isUbuntuArchive(uri: string, system: AptSystem): boolean {
   } catch { return false }
 }
 
+function deb822Fields(paragraph: string): Map<string, string> {
+  const fields = new Map<string, string>()
+  let key = ''
+  for (const line of paragraph.replace(/#.*$/gm, '').split('\n')) {
+    const field = /^([\w-]+):\s*(.*)$/.exec(line)
+    if (field) {
+      key = field[1]!.toLowerCase()
+      fields.set(key, field[2]!)
+    } else if (/^\s+\S/.test(line) && key) fields.set(key, `${fields.get(key)} ${line.trim()}`)
+  }
+  return fields
+}
+
+function disabledUbuntuMirrorlistSources(codename: string, system: AptSystem): Array<{ path: string; content: string }> {
+  const unavailable = (uri: string) => {
+    const mirrorList = /^(?:mirror\+)?file:(\/etc\/apt\/[\w./-]+)$/.exec(uri)
+    if (!mirrorList) return false
+    try { return !system.readFile(mirrorList[1]!).replace(/#.*$/gm, '').trim() }
+    catch { return true }
+  }
+  const brokenUbuntuEntry = (uris: string[], suites: string[], components: string[], signedBy: string) => {
+    const ubuntu = signedBy ? signedBy.split(/\s+/).includes('/usr/share/keyrings/ubuntu-archive-keyring.gpg')
+      : suites.every(suite => [codename, `${codename}-updates`, `${codename}-security`, `${codename}-backports`].includes(suite))
+        && (suites.some(suite => suite !== codename) || components.some(component => ['universe', 'restricted', 'multiverse'].includes(component)))
+    return ubuntu && uris.some(unavailable) && uris.every(uri => unavailable(uri) || isUbuntuArchive(uri, system))
+  }
+  return system.sourceFiles().flatMap(path => {
+    const original = system.readFile(path)
+    const content = path.endsWith('.list') ? original.replace(/^.*$/gm, line => {
+      const entry = /^\s*deb(?:-src)?\s+(?:\[([^\]]*)\]\s+)?(\S+)\s+(\S+)\s+(.+)$/.exec(line.replace(/#.*$/, ''))
+      if (!entry) return line
+      const signedBy = /(?:^|\s)signed-by=(\S+)/i.exec(entry[1] ?? '')?.[1] ?? ''
+      return brokenUbuntuEntry([entry[2]!], [entry[3]!], entry[4]!.trim().split(/\s+/), signedBy) ? `# ${line}` : line
+    }) : original.split(/(\n[\t ]*\n)/).map(paragraph => {
+      const fields = deb822Fields(paragraph)
+      const values = (name: string) => (fields.get(name) ?? '').trim().split(/\s+/)
+      if (fields.get('enabled')?.trim().toLowerCase() === 'no'
+        || !values('types').some(type => ['deb', 'deb-src'].includes(type))
+        || !brokenUbuntuEntry(values('uris'), values('suites'), values('components'), fields.get('signed-by')?.trim() ?? '')) return paragraph
+      return /^Enabled:/im.test(paragraph)
+        ? paragraph.replace(/^Enabled:[^\n]*(?:\n[\t ]+[^\n]*)*/im, 'Enabled: no')
+        : paragraph.replace(/^(?:[\t ]*\n)*/, '$&Enabled: no\n')
+    }).join('')
+    return content === original ? [] : [{ path, content }]
+  })
+}
+
 function hasUbuntuAptSources(codename: string, system: AptSystem): boolean {
   const coverage = new Set<string>()
   const add = (uris: string[], suites: string[], components: string[]) => {
@@ -667,15 +714,7 @@ function hasUbuntuAptSources(codename: string, system: AptSystem): boolean {
       }
     } else {
       for (const paragraph of content.split(/\n\s*\n/)) {
-        const fields = new Map<string, string>()
-        let key = ''
-        for (const line of paragraph.split('\n')) {
-          const field = /^([\w-]+):\s*(.*)$/.exec(line)
-          if (field) {
-            key = field[1]!.toLowerCase()
-            fields.set(key, field[2]!)
-          } else if (/^\s+\S/.test(line) && key) fields.set(key, `${fields.get(key)} ${line.trim()}`)
-        }
+        const fields = deb822Fields(paragraph)
         const values = (name: string) => (fields.get(name) ?? '').trim().split(/\s+/)
         if (fields.get('enabled')?.trim().toLowerCase() !== 'no' && values('types').includes('deb')) {
           add(values('uris'), values('suites'), values('components'))
@@ -702,7 +741,8 @@ export function ensureUbuntuAptSources(refresh = false, system: AptSystem = aptS
   }
   const codename = release.get('VERSION_CODENAME')
   if (!codename || !/^[a-z][a-z0-9]*$/.test(codename)) throw new Error('无效的 Ubuntu VERSION_CODENAME')
-  const complete = hasUbuntuAptSources(codename, system)
+  const disabledSources = disabledUbuntuMirrorlistSources(codename, system)
+  const complete = hasUbuntuAptSources(codename, system) && disabledSources.length === 0
   if (complete) {
     console.log(`Playwright apt 源自检：${codename} 官方 main/universe、updates/security 源齐全，保留现有配置`)
   } else {
@@ -719,13 +759,18 @@ export function ensureUbuntuAptSources(refresh = false, system: AptSystem = aptS
     })
     if (!mirror) throw new Error('Ubuntu 归档镜像均不可达，停止安装 Playwright 系统依赖')
     const source = (uri: string, suites: string) => `Types: deb\nURIs: ${uri}\nSuites: ${suites}\nComponents: main universe\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n`
+    for (const { path, content } of disabledSources) {
+      system.run('sudo', ['-n', 'cp', '--backup=numbered', '--', path, `${path}.clinmesh-backup`])
+      system.run('sudo', ['-n', 'tee', path], content)
+      console.log(`Playwright apt 源自检：已备份 ${path} 并停用不可用的 Ubuntu Mirrorlist 条目`)
+    }
     system.run('sudo', ['-n', 'tee', '/etc/apt/sources.list.d/clinmesh-ubuntu.sources'],
       `${source(mirror, `${codename} ${codename}-updates ${codename}-backports`)}\n${source('http://security.ubuntu.com/ubuntu', `${codename}-security`)}`)
     console.log(`Playwright apt 源自检：已补齐 ${mirror} 与 security.ubuntu.com（${codename}）`)
   }
   if (!complete || refresh) {
     console.log('Playwright apt 源自检：刷新 apt 索引')
-    system.run('sudo', ['-n', 'apt-get', 'update', '--error-on=any'])
+    system.run('sudo', ['-n', 'apt-get', 'update'])
   }
 }
 
