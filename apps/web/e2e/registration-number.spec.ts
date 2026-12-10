@@ -93,4 +93,14 @@ test('keeps one complete visit number across registration, triage and the doctor
   })
   const bounds = await banner.evaluate(element => ({ width: element.clientWidth, scrollWidth: element.scrollWidth }))
   expect(bounds.scrollWidth).toBeLessThanOrEqual(bounds.width + 1)
+  const recoveryNumber = 'CM-OP-R12345678-1234-4234-8234-123456789abc-20260824-1234567'
+  await page.route(`**/api/his/v1/doctor/cases/${item.caseId}`, route => route.fulfill({
+    json: doctorCaseDetailSchema.parse({ ...detail, registrationNumber: recoveryNumber }),
+  }))
+  await page.reload()
+  const recoveredBanner = page.getByRole('region', { name: '当前患者', exact: true })
+  await expect(recoveredBanner.locator('[data-registration-number-value]')).toHaveText(recoveryNumber)
+  await copy(recoveredBanner, recoveryNumber)
+  const recoveredBounds = await recoveredBanner.evaluate(element => ({ width: element.clientWidth, scrollWidth: element.scrollWidth }))
+  expect(recoveredBounds.scrollWidth).toBeLessThanOrEqual(recoveredBounds.width + 1)
 })

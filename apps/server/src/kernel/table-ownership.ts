@@ -225,6 +225,7 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   outpatient_case_responsibility: { owner: 'outpatient' },
   outpatient_case_source: { owner: 'outpatient' },
   registration: { owner: 'outpatient' },
+  registration_authority_takeover_log: { owner: 'kernel' },
   registration_number_authority: { owner: 'outpatient' },
   registration_number_counter: { owner: 'outpatient' },
   signed_clinical_document: { owner: 'outpatient' },

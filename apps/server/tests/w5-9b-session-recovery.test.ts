@@ -133,7 +133,7 @@ it('目录工具提出和读取无患者提议时登记完整复合引用，fork
   }
 })
 
-it('较早主库与较新会话成套恢复时，缺引用会话在模型、HIS、UI 与后台唤醒前持久隔离，正常会话通过', async () => {
+it.each(['routine', 'takeover'])('%s：较早主库与较新会话成套恢复时，缺引用会话在模型、HIS、UI 与后台唤醒前持久隔离，正常会话通过', async mode => {
   let stage = 0
   const f = await fixture(() => {
     stage += 1
@@ -173,7 +173,12 @@ it('较早主库与较新会话成套恢复时，缺引用会话在模型、HIS�
   earlyManifest.sessions.sha256 = createHash('sha256').update(readFileSync(lateSessions)).digest('hex')
   writeFileSync(join(backup, 'manifest.json'), `${JSON.stringify(earlyManifest)}\n`)
   const restoredPath = join(f.directory, 'restored.sqlite')
-  await runDatabaseCli(['restore', '--authority-database', f.databasePath, '--backup', backup, '--destination', restoredPath], {})
+  if (mode === 'takeover') {
+    for (const path of [f.databasePath, `${f.databasePath}.sessions.sqlite`, `${f.databasePath}.session-store.json`]) rmSync(path)
+  }
+  await runDatabaseCli(['restore', '--authority-database', f.databasePath, '--backup', backup, '--destination', restoredPath,
+    ...(mode === 'routine' ? [] : ['--takeover', 'disaster-recovery', '--reason', '合成销毁恢复', '--executed-by', '运维甲',
+      '--isolation-confirmation', 'SYN-832：演练源已移除、其他实例已停、唯一接管确认'])], {})
   const callsBefore = f.modelCalls()
   const restored = await f.open(restoredPath)
   const service = restored.runtime.moduleHost.ports.resolve(AGENT_RUNTIME_PORT).agentSessions
@@ -204,6 +209,9 @@ it('较早主库与较新会话成套恢复时，缺引用会话在模型、HIS�
   const reopened = await f.open(restoredPath)
   const isolated = agentSessionDetailSchema.parse(await (await reopened.runtime.app.request(`/api/agents/sessions/${missing.session.sessionId}`, { headers: reopened.headers })).json())
   expect(isolated.session.recovery).toEqual({ status: 'unrecoverable', reason: 'reference-missing' })
+  const fresh = await reopened.runtime.app.request('/api/agents/sessions', { method: 'POST', headers: reopened.headers,
+    body: JSON.stringify({ title: '恢复后新会话' }) })
+  expect(fresh.status).toBe(201)
 })
 
 it('主库提交后响应丢失的收集意图，重启只查原回执补齐引用，不重新派发原命令', async () => {

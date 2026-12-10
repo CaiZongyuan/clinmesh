@@ -564,8 +564,16 @@ export function canonicalStateHash(database: ClinMeshDatabase): string {
 }
 
 export function registrationRestoreProtectedHash(database: ClinMeshDatabase): string {
+  return registrationProtectedHash(database, ['registration_number_authority', 'registration_number_counter'])
+}
+
+export function registrationTakeoverProtectedHash(database: ClinMeshDatabase): string {
+  return registrationProtectedHash(database, ['registration_number_authority', 'registration_number_counter', 'registration_authority_takeover_log'])
+}
+
+function registrationProtectedHash(database: ClinMeshDatabase, excluded: string[]): string {
   const canonical = canonicalize({
-    domainTables: canonicalDomainTables(database, new Set(['registration_number_authority', 'registration_number_counter'])),
+    domainTables: canonicalDomainTables(database, new Set(excluded)),
     fhirCurrent: canonicalFhirRows(database, 'fhir_resource'),
     fhirHistory: canonicalFhirRows(database, 'fhir_history'),
   })

@@ -29,6 +29,10 @@ const optionNames = new Set([
   '--destination',
   '--output',
   '--session-database',
+  '--takeover',
+  '--reason',
+  '--executed-by',
+  '--isolation-confirmation',
 ])
 
 function parseOptions(arguments_: string[]): Map<string, string> {
@@ -65,14 +69,20 @@ export async function runDatabaseCli(
     const backupPath = requiredPath(options.get('--backup'), 'Backup path')
     if (existsSync(backupPath) && statSync(backupPath).isDirectory()) {
       return restoreLiveDatabaseSet({
-        authorityDatabasePath: requiredPath(options.get('--authority-database'), 'Trusted current issuance authority database'),
+        ...(options.get('--authority-database') === undefined ? {} : { authorityDatabasePath: requiredPath(options.get('--authority-database'), 'Trusted current issuance authority database') }),
         backupPath, busyTimeoutMs, destinationPath: requiredPath(options.get('--destination'), 'Restore destination'),
         ...((options.get('--authority-session-database') ?? environment.CLINMESH_SESSION_DATABASE_PATH) === undefined ? {} : {
           authoritySessionDatabasePath: requiredPath(options.get('--authority-session-database') ?? environment.CLINMESH_SESSION_DATABASE_PATH, 'Authority session database'),
         }),
+        ...(options.get('--takeover') === undefined ? {} : { takeover: {
+          mode: z.literal('disaster-recovery').parse(options.get('--takeover')),
+          reason: options.get('--reason'), executedBy: options.get('--executed-by'),
+          isolationConfirmation: options.get('--isolation-confirmation'),
+        } }),
         ...(options.get('--session-database') === undefined ? {} : { sessionDatabasePath: requiredPath(options.get('--session-database'), 'Session destination') }),
       })
     }
+    if (options.get('--takeover') !== undefined) throw new Error('BACKUP_SET_REQUIRED: 灾备接管必须使用完整 live 备份集')
     if (existsSync(backupPath)) {
       const driver = new Database(backupPath, { readonly: true, fileMustExist: true })
       try {
