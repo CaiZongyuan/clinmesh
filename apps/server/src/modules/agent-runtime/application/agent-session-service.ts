@@ -2723,6 +2723,14 @@ export class AgentSessionService {
     actor: AgentSessionActor,
     input: CreateAgentSessionRequest,
   ): Promise<AgentSessionDetail> {
+    return this.#createClinicianSession(actor, input)
+  }
+
+  async #createClinicianSession(
+    actor: AgentSessionActor,
+    input: CreateAgentSessionRequest,
+    inheritedEvidence?: StoredSessionMeta['referenceEvidence'],
+  ): Promise<AgentSessionDetail> {
     const sessionId = `asess-${randomUUID()}`
     const nowIso = new Date().toISOString()
     let resolvedIds: { patientId: string | null; encounterId: string | null; caseId: string | null }
@@ -2806,7 +2814,7 @@ export class AgentSessionService {
         // Ensure ProviderDoc exists immediately so transient BYOK credentials bind stably.
         await tx.doc(ProviderDoc, conversationId)
         const doc = await tx.doc(ClinMeshSessionMetaDoc, conversationId)
-        const evidence = initialReferenceEvidence()
+        const evidence = inheritedEvidence === undefined ? initialReferenceEvidence() : referenceEvidenceSchema.parse(inheritedEvidence)
         mergeReferences(evidence, collectBoundContextReferences(this.#referenceReader, meta))
         Object.assign(doc, meta, { referenceEvidence: evidence })
         const index = await tx.doc(ClinMeshSessionIndexDoc)
@@ -2943,20 +2951,14 @@ export class AgentSessionService {
       ? (input.atEntryId as EntryId)
       : (await conversation.entries({ order: 'descending' }, 1, undefined, BACKGROUND_CONTEXT)).items[0]?.id
     if (targetEntryId === undefined) {
-      const sibling = await this.createClinicianSession(actor, {
+      return this.#createClinicianSession(actor, {
         title: input.title ?? deriveForkTitle(meta.title),
         encounterId: meta.encounterId,
         caseId: meta.caseId,
         patientId: meta.patientId,
         patientName: meta.patientName ?? null,
         presentationEnabled: isPresentationEnabled(meta),
-      })
-      if (meta.referenceEvidence !== undefined) {
-        await this.#harness.commit(async tx => {
-          (await tx.doc(ClinMeshSessionMetaDoc, sibling.session.conversationId as ConversationId)).referenceEvidence = referenceEvidenceSchema.parse(meta.referenceEvidence)
-        }, BACKGROUND_CONTEXT)
-      }
-      return sibling
+      }, meta.referenceEvidence)
     }
 
     const newSessionId = `asess-${randomUUID()}`
@@ -3687,10 +3689,10 @@ export class AgentSessionService {
       const summary = this.#summarizeSession(conversationId, meta, live, messages.length)
 
       if (
-        meta.title.toLowerCase().includes(lowerQuery)
+        summary.title.toLowerCase().includes(lowerQuery)
         || (summary.patientName !== null && summary.patientName !== undefined && summary.patientName.toLowerCase().includes(lowerQuery))
       ) {
-        matches.push({ session: summary, snippet: meta.title, matchedIn: 'title' })
+        matches.push({ session: summary, snippet: summary.title, matchedIn: 'title' })
         continue
       }
 

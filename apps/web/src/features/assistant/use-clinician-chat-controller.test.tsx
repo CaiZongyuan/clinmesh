@@ -1128,6 +1128,45 @@ describe('useClinicianChatController (#626)', () => {
     expect(result.current.composerText).toBe('请保留这条草稿避免误清空')
   })
 
+  it.each(['pending', 'unrecoverable'] as const)('历史写操作核查目标 sessionId，%s 的非选中会话不得请求，正常目标仍可操作', async status => {
+    vi.stubGlobal('EventSource', MockEventSource)
+    const ready = makeDetail({ sessionId: 'asess-ready', recovery: { status: 'ready', reason: null } })
+    const isolated = makeDetail({ sessionId: 'asess-isolated', recovery: { status, reason: status === 'unrecoverable' ? 'reference-missing' : null } })
+    const writes: string[] = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url, 'http://localhost')
+      const method = init?.method ?? 'GET'
+      if (method !== 'GET') writes.push(`${method} ${url.pathname}`)
+      if (url.pathname === '/api/agents/sessions') return Response.json({ sessions: [ready.session, isolated.session] })
+      if (method === 'DELETE') return Response.json({ deleted: true })
+      if (url.pathname.endsWith('/rename') || method === 'PATCH') return Response.json({ session: ready.session })
+      if (url.pathname.includes('/asess-ready')) return Response.json(ready)
+      if (url.pathname.includes('/asess-isolated')) return Response.json(isolated)
+      return Response.json({}, { status: 404 })
+    })
+    const { result } = createControllerFixture()
+    act(() => result.current.selectExistingSession('asess-ready'))
+    await waitFor(() => {
+      expect(result.current.activeDetail?.session.sessionId).toBe('asess-ready')
+      expect(result.current.sessions).toHaveLength(2)
+    })
+    await act(async () => {
+      await expect(result.current.renameMutation.mutateAsync({ sessionId: 'asess-isolated', title: '禁止改名' })).rejects.toThrow('请新建对话')
+      await expect(result.current.deleteMutation.mutateAsync('asess-isolated')).rejects.toThrow('请新建对话')
+      await expect(result.current.forkMutation.mutateAsync({ sourceSessionId: 'asess-isolated' })).rejects.toThrow('请新建对话')
+      await expect(result.current.updateSettingsMutation.mutateAsync({ sessionId: 'asess-isolated', autoCompact: false })).rejects.toThrow('请新建对话')
+    })
+    expect(writes).toEqual([])
+    act(() => result.current.selectExistingSession('asess-isolated'))
+    await waitFor(() => expect(result.current.activeDetail?.session.sessionId).toBe('asess-isolated'))
+    await act(async () => {
+      await result.current.renameMutation.mutateAsync({ sessionId: 'asess-ready', title: '正常改名' })
+      await result.current.updateSettingsMutation.mutateAsync({ sessionId: 'asess-ready', autoCompact: false })
+      await result.current.deleteMutation.mutateAsync('asess-ready')
+    })
+    expect(writes).toEqual(['PATCH /api/agents/sessions/asess-ready', 'PATCH /api/agents/sessions/asess-ready', 'DELETE /api/agents/sessions/asess-ready'])
+  })
+
   it('不可恢复会话阻止继续、重试和分支，保留历史并允许新建对话发送', async () => {
     vi.stubGlobal('EventSource', MockEventSource)
     const isolated = makeDetail({ recovery: { status: 'unrecoverable', reason: 'reference-missing' } }, { canRetryLatest: false })

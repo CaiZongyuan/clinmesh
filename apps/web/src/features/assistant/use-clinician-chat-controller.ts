@@ -431,8 +431,14 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
   const activeDetail = selectedSessionId !== null ? (detailQuery.data ?? null) : null
   const sessionRecovery = activeDetail?.session.recovery
   const isSessionReadOnly = sessionRecovery !== undefined && sessionRecovery.status !== 'ready'
-  const assertSessionRunnable = () => {
-    if (isSessionReadOnly) throw new Error(zh ? '此对话无法继续，请新建对话。' : 'This conversation cannot continue. Start a new conversation.')
+  const assertSessionRunnable = (sessionId: string | null = selectedSessionId) => {
+    if (sessionId === null) return
+    const detail = queryClient.getQueryData<AgentSessionDetail>(agentQueryKeys.sessionDetail(sessionId))
+    const summaries = queryClient.getQueriesData<ListAgentSessionsResponse>({ queryKey: agentQueryKeys.sessionListScope(actorScope) })
+      .flatMap(([, data]) => data?.sessions.filter(item => item.sessionId === sessionId) ?? [])
+    if ([detail?.session, ...summaries].some(item => item?.recovery !== undefined && item.recovery.status !== 'ready')) {
+      throw new Error(zh ? '此对话无法继续，请新建对话。' : 'This conversation cannot continue. Start a new conversation.')
+    }
   }
 
   const entitiesEncounterId = clinicalEntitiesMode === 'workbench'
@@ -756,7 +762,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
       autoCompact?: boolean
       presentationEnabled?: boolean
     }) => {
-      assertSessionRunnable()
+      assertSessionRunnable(sessionId)
       return updateAgentSession(sessionId, {
         ...(customInstructions === undefined ? {} : { customInstructions }),
         ...(autoCompact === undefined ? {} : { autoCompact }),
@@ -854,8 +860,10 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
   })
 
   const renameMutation = useMutation({
-    mutationFn: ({ sessionId, title }: { sessionId: string; title: string }) =>
-      renameAgentSession(sessionId, title),
+    mutationFn: ({ sessionId, title }: { sessionId: string; title: string }) => {
+      assertSessionRunnable(sessionId)
+      return renameAgentSession(sessionId, title)
+    },
     onSuccess: ({ session: renamed }) => {
       setActionError(null)
       patchSessionSummaryInDetailCache(queryClient, renamed)
@@ -872,7 +880,10 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
     }: {
       sourceSessionId: string
       atEntryId?: number
-    }) => forkAgentSession(sourceSessionId, atEntryId === undefined ? {} : { atEntryId }),
+    }) => {
+      assertSessionRunnable(sourceSessionId)
+      return forkAgentSession(sourceSessionId, atEntryId === undefined ? {} : { atEntryId })
+    },
     onSuccess: (forked) => {
       setActionError(null)
       setComposingNewSession(false)
@@ -889,7 +900,10 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
   })
 
   const deleteMutation = useMutation({
-    mutationFn: (sessionId: string) => deleteAgentSession(sessionId),
+    mutationFn: (sessionId: string) => {
+      assertSessionRunnable(sessionId)
+      return deleteAgentSession(sessionId)
+    },
     onSuccess: (_data, deletedId) => {
       setActionError(null)
       const wasSelected = selectedSessionId === deletedId

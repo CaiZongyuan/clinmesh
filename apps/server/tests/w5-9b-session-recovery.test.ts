@@ -6,7 +6,7 @@ import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from '
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fauxAssistantMessage, fauxText, fauxToolCall } from '@earendil-works/pi-ai'
-import { agentSessionDetailSchema, LLM_RUNTIME_HEADERS } from '@clinmesh/contracts/agent-sessions'
+import { agentSessionDetailSchema, searchAgentSessionsResponseSchema, LLM_RUNTIME_HEADERS } from '@clinmesh/contracts/agent-sessions'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { ReferenceEvidence } from '../src/modules/agent-runtime/application/agent-session-references.ts'
 import { initializeLiveWorld } from '../src/live-init.ts'
@@ -314,10 +314,29 @@ it.each(['missing', 'wrong', 'both-missing'] as const)('提出和读取临床变
   const empty = agentSessionDetailSchema.parse(await (await first.runtime.app.request('/api/agents/sessions', { method: 'POST', headers,
     body: JSON.stringify({ title: '受信界面上下文', caseId, encounterId: intake.encounterId, patientId: 'patient-824', patientName: '合成患者' }),
   })).json())
+  const emptyParentMeta = await service.harness.snapshot(ClinMeshSessionMetaDoc, empty.session.conversationId as ConversationId, BACKGROUND_CONTEXT)
+  expect(emptyParentMeta?.referenceEvidence?.references).toEqual(meta?.referenceEvidence?.references)
   first.runtime.database.driver.prepare("UPDATE clinical_changeset SET status='closed', rev=rev+1, closed_reason='encounter-completed', closed_at=updated_at WHERE changeset_id=?").run(changeset.changesetId)
   const emptyFork = agentSessionDetailSchema.parse(await (await first.runtime.app.request(`/api/agents/sessions/${empty.session.sessionId}/fork`, { method: 'POST', headers, body: '{}' })).json())
   const emptyForkMeta = await service.harness.snapshot(ClinMeshSessionMetaDoc, emptyFork.session.conversationId as ConversationId, BACKGROUND_CONTEXT)
   expect(emptyForkMeta?.referenceEvidence?.references).toEqual(meta?.referenceEvidence?.references)
+  const beforeInterruptedFork = await service.harness.snapshot(ClinMeshSessionIndexDoc, BACKGROUND_CONTEXT)
+  const createConversation = service.harness.createConversation.bind(service.harness)
+  const interruption = vi.spyOn(service.harness, 'createConversation').mockImplementationOnce(async (...args) => {
+    await createConversation(...args)
+    throw new Error('injected interruption after conversation creation commit')
+  })
+  const interruptedFork = await first.runtime.app.request(`/api/agents/sessions/${empty.session.sessionId}/fork`, {
+    method: 'POST', headers, body: '{}',
+  })
+  interruption.mockRestore()
+  expect(interruptedFork.status).toBe(500)
+  const afterInterruptedFork = await service.harness.snapshot(ClinMeshSessionIndexDoc, BACKGROUND_CONTEXT)
+  const interruptedEntries = Object.values(afterInterruptedFork!.bySessionId).filter(item => beforeInterruptedFork!.bySessionId[item.sessionId] === undefined)
+  expect(interruptedEntries).toHaveLength(1)
+  const interruptedEntry = interruptedEntries[0]!
+  const interruptedMeta = await service.harness.snapshot(ClinMeshSessionMetaDoc, interruptedEntry.conversationId as ConversationId, BACKGROUND_CONTEXT)
+  expect(interruptedMeta?.referenceEvidence).toEqual(emptyParentMeta?.referenceEvidence)
   await first.runtime.close()
   const second = await f.open()
   const reopened = second.runtime.moduleHost.ports.resolve(AGENT_RUNTIME_PORT).agentSessions
@@ -326,6 +345,10 @@ it.each(['missing', 'wrong', 'both-missing'] as const)('提出和读取临床变
   const detailResponse = await second.runtime.app.request(`/api/agents/sessions/${created.session.sessionId}`, { headers })
   expect(detailResponse.status).toBe(200)
   expect(agentSessionDetailSchema.parse(await detailResponse.json()).session.recovery).toEqual({ status: 'ready', reason: null })
+  const interruptedDetail = agentSessionDetailSchema.parse(await (await second.runtime.app.request(`/api/agents/sessions/${interruptedEntry.sessionId}`, { headers })).json())
+  expect(interruptedDetail.session.recovery).toEqual({ status: 'ready', reason: null })
+  const persistedForkMeta = await reopened.harness.snapshot(ClinMeshSessionMetaDoc, interruptedEntry.conversationId as ConversationId, BACKGROUND_CONTEXT)
+  expect(persistedForkMeta?.referenceEvidence).toEqual(emptyParentMeta?.referenceEvidence)
   await expect(reopened.ensurePatientAgentConversation({ ...scope, encounterId: intake.encounterId, caseId, patientId: 'patient-824' })).resolves.toMatchObject({ sessionId: patient.sessionId })
   const encounterKey = `${scope.workspaceId}::${scope.epoch}::${intake.encounterId}`
   const originalIndex = await reopened.harness.snapshot(ClinMeshSessionIndexDoc, BACKGROUND_CONTEXT)
@@ -464,6 +487,45 @@ it('恢复读取边界完整校验元数据，非法消费字段不得放行且�
     expect(detail.canRetryLatest).toBe(false)
   }
   expect(f.modelCalls()).toBe(callsBefore)
+})
+
+it('非法标题隔离后使用安全投影检索，正常会话及历史仍可读取且原文档不变', async () => {
+  const f = await fixture()
+  const first = await f.open()
+  const created = []
+  for (const title of ['正常检索目标', '非法标题']) {
+    const response = await first.runtime.app.request('/api/agents/sessions', {
+      method: 'POST', headers: first.headers, body: JSON.stringify({ title }),
+    })
+    expect(response.status).toBe(201)
+    created.push(agentSessionDetailSchema.parse(await response.json()))
+  }
+  const [normal, invalid] = created
+  const service = first.runtime.moduleHost.ports.resolve(AGENT_RUNTIME_PORT).agentSessions
+  if (!(service instanceof AgentSessionService)) throw new Error('Expected session service')
+  const invalidId = invalid!.session.conversationId as ConversationId
+  await service.harness.commit(async tx => {
+    Object.assign(await tx.doc(ClinMeshSessionMetaDoc, invalidId), { title: 123 })
+  }, BACKGROUND_CONTEXT)
+  const originalMeta = await service.harness.snapshot(ClinMeshSessionMetaDoc, invalidId, BACKGROUND_CONTEXT)
+  await first.runtime.close()
+  const second = await f.open()
+  const reopened = second.runtime.moduleHost.ports.resolve(AGENT_RUNTIME_PORT).agentSessions
+  if (!(reopened instanceof AgentSessionService)) throw new Error('Expected session service')
+  for (const [query, expected] of [['检索目标', normal!.session.sessionId], ['历史对话', invalid!.session.sessionId]]) {
+    const response = await second.runtime.app.request(`/api/agents/sessions/search?q=${encodeURIComponent(query!)}`, { headers: second.headers })
+    expect(response.status).toBe(200)
+    const result = searchAgentSessionsResponseSchema.parse(await response.json())
+    expect(result.matches).toHaveLength(1)
+    expect(result.matches[0]).toMatchObject({ session: { sessionId: expected }, matchedIn: 'title', snippet: query === '历史对话' ? '历史对话' : normal!.session.title })
+  }
+  const historyResponse = await second.runtime.app.request(`/api/agents/sessions/${invalid!.session.sessionId}`, { headers: second.headers })
+  expect(historyResponse.status).toBe(200)
+  expect(agentSessionDetailSchema.parse(await historyResponse.json()).session).toMatchObject({
+    title: '历史对话', recovery: { status: 'unrecoverable', reason: 'invalid-metadata' },
+  })
+  expect(await reopened.harness.snapshot(ClinMeshSessionMetaDoc, invalidId, BACKGROUND_CONTEXT)).toEqual(originalMeta)
+  expect(f.modelCalls()).toBe(0)
 })
 
 it('真实进程在主库提交与引用登记之间被终止后，仅凭原回执完成核查且不重发命令', async () => {
