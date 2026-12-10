@@ -268,7 +268,7 @@ export class DiseasePackRegistry {
     return built
   }
 
-  /** 为隔离考卷克隆当前注册表，完整保留原制品 contentHash、checksums、文件字节、信任等级、叠覆与运行态投影。 */
+  /** 为隔离考卷克隆全部已登记版本，保留制品字节、当前版本选择与运行态投影，不复制算子降级状态。 */
   cloneForEvaluation(): DiseasePackRegistry {
     const cloned = new DiseasePackRegistry({
       includeBuiltinDraftPacks: false,
@@ -276,7 +276,7 @@ export class DiseasePackRegistry {
       publicLayer: this.#publicLayer,
       registeredClinicianReviewers: this.#registeredClinicianReviewers,
     })
-    for (const effective of this.listEffective()) {
+    for (const effective of this.#entriesByVersion.values()) {
       const versionKey = this.#versionKey(effective.pack.manifest.id, effective.pack.manifest.version)
       const checksums = this.#checksumsByPackKey.get(versionKey) ?? deriveSyntheticChecksumsForPack(effective.pack)
       const artifactFiles = this.#artifactFilesByPackKey.get(versionKey)
@@ -285,6 +285,9 @@ export class DiseasePackRegistry {
       if (demotions !== undefined) {
         cloned.#startupDemotionReasons.set(effective.pack.manifest.id, [...demotions])
       }
+    }
+    for (const [packId, effective] of this.#entries) {
+      cloned.#entries.set(packId, effective)
     }
     for (const [lockKey, lockRecord] of this.#operatorLockByPackAndOp.entries()) {
       cloned.#operatorLockByPackAndOp.set(lockKey, { ...lockRecord })
@@ -791,20 +794,20 @@ export class DiseasePackRuntimeService {
       return this.#executePlatformOperator(input, asOf, matches[0]!)
     }
     const effective = this.registry.getEffective(input.packId, input.packVersion)
-    const formulaRefs = effective.pack.formulaRefs.filter(ref => ref.formulaId === input.operatorId && (input.operatorVersion === undefined || ref.version === input.operatorVersion))
-    if (formulaRefs.length > 1) {
-      throw new DiseasePackRuntimeError('DISEASE_PACK_OPERATOR_AMBIGUOUS', `公式 ${input.operatorId} 存在多个版本，请显式指定 operatorVersion`, 400)
-    }
-    if (formulaRefs.length === 1) {
-      const ref = formulaRefs[0]!
-      const operator = getPlatformOperator(ref.formulaId, ref.version)
-      if (operator !== undefined) return this.#executePlatformOperator(input, asOf, operator)
-    }
     const matchingOperators = effective.pack.manifest.operators.filter((op) => (
       op.id === input.operatorId
       && (input.operatorVersion === undefined || op.version === input.operatorVersion)
     ))
     if (matchingOperators.length === 0) {
+      const formulaRefs = effective.pack.formulaRefs.filter(ref => ref.formulaId === input.operatorId && (input.operatorVersion === undefined || ref.version === input.operatorVersion))
+      if (formulaRefs.length > 1) {
+        throw new DiseasePackRuntimeError('DISEASE_PACK_OPERATOR_AMBIGUOUS', `公式 ${input.operatorId} 存在多个版本，请显式指定 operatorVersion`, 400)
+      }
+      if (formulaRefs.length === 1) {
+        const ref = formulaRefs[0]!
+        const operator = getPlatformOperator(ref.formulaId, ref.version)
+        if (operator !== undefined) return this.#executePlatformOperator(input, asOf, operator)
+      }
       const opLabel = input.operatorVersion === undefined
         ? input.operatorId
         : `${input.operatorId}@${input.operatorVersion}`

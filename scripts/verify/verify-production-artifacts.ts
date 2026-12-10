@@ -778,7 +778,7 @@ async function main(): Promise<void> {
   }
 
   console.log(
-    `Production build artifacts verified cleanly (server: ${result.scannedFiles.server} file(s), web: ${result.scannedFiles.web} file(s); 0 forbidden dev tools, benchmarks, docs portal, or dev launcher artifacts; isolated artifact exam: 4 scenarios, zero model calls).`,
+    `Production build artifacts verified cleanly (server: ${result.scannedFiles.server} file(s), web: ${result.scannedFiles.web} file(s); 0 forbidden dev tools, benchmarks, docs portal, or dev launcher artifacts; isolated artifact exam: 5 scenarios, zero model calls).`,
   )
 }
 

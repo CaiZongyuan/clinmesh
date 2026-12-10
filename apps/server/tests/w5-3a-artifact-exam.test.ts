@@ -9,6 +9,58 @@ const asOf = '2026-12-10T08:00:00Z'
 
 describe('无源码制品考卷公共入口', () => {
   it.each([
+    ['抛错代码', 'function evaluate() { throw new Error("PACKAGE_CODE_MUST_FAIL") }', false],
+    ['包内正确代码', 'function evaluate() { return JSON.stringify({kind:"unavailable",reason:"insufficient-input"}) }', true],
+  ])('同名平台公式不能替代%s执行', async (_name, source, passed) => {
+    const response = await runDiseasePackArtifactExam(artifactExamFixture({
+      operatorId: 'ckd-epi-2021', formulaRef: true, expectedUnavailable: true, source,
+    }), { asOf })
+    expect(response.passed).toBe(passed)
+    expect(response.report.checks?.operators).toBe('executed')
+    expect(response.report.packRuns[0]?.caseResults[0]?.observed?.operatorChecks).toEqual([
+      expect.objectContaining({ actual: { kind: 'unavailable', reason: passed ? 'insufficient-input' : 'operator-failed' }, passed }),
+    ])
+  })
+
+  it.each(['subjectKind', 'category'] as const)('其余四例通过也不能抵消通过 %s 声明的住院评分能力缺失', async (field) => {
+    const artifact = artifactExamFixture({ cases: Array.from({ length: 5 }, (_, index) => ({
+      caseId: `scoring-${index}`, titleZh: '合成评分能力检查', expectedActive: true,
+      patient: { birthDate: '1964-06-15', gender: 'male' },
+      ...(index < 4 ? { subjectKind: 'outpatient' as const } : field === 'subjectKind' ? { subjectKind: 'inpatient' as const } : { category: 'inpatient-severe' as const }),
+      facts: [
+        { category: 'laboratory', code: '13457-7', display: 'LDL-C', value: 2.6, unit: 'mmol/L' },
+        { category: 'laboratory', code: '2160-0', display: '肌酐', value: 90, unit: 'umol/L' },
+      ],
+      expectedScoreFormulaIds: ['ckd-epi-2021'],
+      operatorChecks: [{ operatorId: 'double-ldl', operatorVersion: 1, expected: { kind: 'quantity', unit: 'mmol/L', value: 5.2 } }],
+    })) })
+    await expect(runDiseasePackArtifactExam(artifact, { asOf })).rejects.toMatchObject({ code: 'EXAM_SCORER_UNAVAILABLE' })
+  })
+
+  it('管理员查询仍可验证注册表保留的旧版本精确字节，且默认版本保持最新', async () => {
+    const registry = new DiseasePackRegistry({ includeBuiltinDraftPacks: false })
+    const older = artifactExamFixture()
+    const newer = artifactExamFixture({ version: '1.2.4', expectedValue: 99 })
+    registry.registerArtifact(older)
+    registry.registerArtifact(newer)
+    const examScorer = createCdsExamScorerPort({ outpatientClinicalScoreSnapshot() { throw new Error('仅使用隔离评分器') } })
+    const harness = createEphemeralExamHarness({ examScorer, nowIso: asOf, tokenSecret: 'synthetic-exam-secret' })
+    try {
+      const service = new DiseasePackExamService({
+        commands: harness.commands, diseasePacks: { registry }, examScorer,
+        createExamHarness: createEphemeralExamHarness, tokenSecret: 'synthetic-exam-secret',
+      })
+      const response = await service.runExamSuite(harness.context, { packId: 'independent-exam', packVersion: '1.2.3', asOf })
+      expect(response.passed).toBe(true)
+      expect(response.report.artifacts).toEqual([{ packId: 'independent-exam', packVersion: '1.2.3', contentHash: older.contentHash }])
+      const latest = await service.runExamSuite(harness.context, { packId: 'independent-exam', asOf })
+      expect(latest.passed).toBe(false)
+      expect(latest.report.artifacts).toEqual([{ packId: 'independent-exam', packVersion: '1.2.4', contentHash: newer.contentHash }])
+      expect(registry.getEffective('independent-exam').contentHash).toBe(newer.contentHash)
+    } finally { harness.close() }
+  })
+
+  it.each([
     ['错误数值', { expectedValue: 99 }],
     ['死循环', { source: 'function evaluate() { while (true) {} }' }],
     ['非法输出', { source: 'function evaluate() { return JSON.stringify({kind:"quantity", value:"bad", unit:"mmol/L"}) }' }],

@@ -444,6 +444,11 @@ describe('DSAP Standalone Pure-JSON T2DM Renal Care Pack Addition', () => {
     expect(repository.report.activePacksRegressionPassed).toBe(true)
     expect(repository.report.packAdditionAudit.platformChangesZero).toBe(true)
     expect(repository.report.checks).toMatchObject({ sourceAudit: 'executed', officialOperatorLocks: 'executed', frozenBaseline: 'executed' })
+    expect(repository.report.sourceSystemAgnostic.concluded).toBe(true)
+    expect(repository.report.sourceSystemAgnostic.equivalenceVerified).toBe(true)
+    expect(repository.report.sourceSystemAgnostic.inspectedSourceSystems).toEqual(
+      expect.arrayContaining(['clinmesh-his-fhir', 'clinmesh-sim-lis-v2']),
+    )
 
     const t2dmExamRun = examData.report.packRuns.find(r => r.packId === 't2dm-renal-care')
     expect(t2dmExamRun?.passed).toBe(true)

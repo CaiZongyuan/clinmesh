@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { spawnSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -80,6 +81,22 @@ export function verifyBuiltDiseasePackExam(rootDir: string): void {
       manifest.operators[0]!.sha256 = sha(invalidSource)
       if (run(1).passed) throw new Error('无源码制品考卷错误放行故障算子')
     }
+    manifest.operators[0]!.id = 'ckd-epi-2021'
+    const throwingSource = 'function evaluate() { throw new Error("PACKAGE_CODE_MUST_FAIL") }'
+    manifest.operators[0]!.sha256 = sha(throwingSource)
+    sections['operators/double.js'] = throwingSource
+    sections['data/clinical.json'] = JSON.stringify({ toolPolicy: { allowedTools: [], forbiddenActions: [] }, formulaRefs: [{ formulaId: 'ckd-epi-2021', version: 1 }] })
+    sections['data/exam-suite.json'] = JSON.stringify({ examSuite: { passThreshold: 1, cases: [{
+      caseId: 'same-name-formula', titleZh: '同名公式不可替代抛错包代码', expectedActive: false, facts: [],
+      operatorChecks: [{ operatorId: 'ckd-epi-2021', operatorVersion: 1, expected: { kind: 'unavailable', reason: 'insufficient-input' } }],
+    }] } })
+    const collision = run(1)
+    const checks = collision.report.packRuns[0]?.caseResults[0]?.observed?.operatorChecks
+    if (collision.passed || !isDeepStrictEqual(checks, [{
+      operatorId: 'ckd-epi-2021', operatorVersion: 1,
+      expected: { kind: 'unavailable', reason: 'insufficient-input' },
+      actual: { kind: 'unavailable', reason: 'operator-failed' }, passed: false,
+    }])) throw new Error('同名平台公式绕过了候选包代码沙箱')
     if (existsSync(join(isolated, '.git')) || existsSync(join(isolated, 'src')) || existsSync(join(targetDist, 'data/manifests'))) throw new Error('隔离考场误带仓库资料')
   } finally {
     rmSync(isolated, { recursive: true, force: true })

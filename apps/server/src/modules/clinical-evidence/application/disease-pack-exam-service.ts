@@ -333,6 +333,40 @@ function normalizeScoreFormulaId(rawId: string): string {
   return rawId
 }
 
+function buildArtifactExamResponse(input: {
+  generatedAt: string
+  packRuns: readonly PackExamRunResult[]
+  publicTrapRun: PublicTrapSuiteResult
+  inspectedPacks: readonly EffectiveDiseasePack[]
+  inspectedLedgers?: readonly ClinicalFactLedger[]
+  inspectedSourceSystems?: readonly string[]
+}): DsapExamRunResponse {
+  const report = buildDsapStandardizedReport({
+    ...input,
+    migrationDiffCount: 0,
+    migrationDiffDetails: [],
+    sourceSystemAgnostic: { inspectedSourceSystems: [...(input.inspectedSourceSystems ?? [])] },
+  })
+  return dsapExamRunResponseSchema.parse({
+    passed: input.packRuns.every(run => run.passed) && input.publicTrapRun.passed,
+    llmInvocationCount: 0,
+    report: {
+      ...report,
+      artifacts: input.inspectedPacks.map(effective => ({
+        packId: effective.pack.manifest.id, packVersion: effective.pack.manifest.version, contentHash: effective.contentHash,
+      })),
+      gateVersion: 'artifact-exam-v1',
+      checks: {
+        packCases: 'executed',
+        operators: input.inspectedPacks.some(effective => effective.pack.manifest.operators.length > 0) ? 'executed' : 'not-applicable',
+        publicTraps: 'executed', sourceAudit: 'not-run', officialOperatorLocks: 'not-run', frozenBaseline: 'not-run',
+      },
+      migrationDiffCount: null,
+      activePacksRegressionPassed: null,
+    },
+  })
+}
+
 const startupPackExamCache = new Map<string, { passed: boolean; reasonsZh: string[] }>()
 
 /**
@@ -624,12 +658,7 @@ export class DiseasePackExamService {
       const publicTrapRun = this.#runPublicTraps(harness, [this.#publicTrapFixture(effective)], asOf)
       const packRun = { ...run, failedCases: summary.failedCount, passedCases: summary.passedCount, passRate: summary.passRate,
         layerFailures: summary.layerFailures, passed: summary.passRate >= run.passThreshold && !operatorFailed, publicTrapsPassed: publicTrapRun.passed }
-      const report = buildDsapStandardizedReport({ generatedAt: asOf, migrationDiffCount: 0, migrationDiffDetails: [], packRuns: [packRun], publicTrapRun, inspectedLedgers: ledgers, inspectedPacks: [effective] })
-      return dsapExamRunResponseSchema.parse({ passed: packRun.passed && publicTrapRun.passed, llmInvocationCount: 0, report: {
-        ...report, artifacts: [{ packId: artifact.manifest.id, packVersion: artifact.manifest.version, contentHash: artifact.contentHash }],
-        gateVersion: 'artifact-exam-v1', checks: { packCases: 'executed', operators: artifact.manifest.operators.length > 0 ? 'executed' : 'not-applicable', publicTraps: 'executed', sourceAudit: 'not-run', officialOperatorLocks: 'not-run', frozenBaseline: 'not-run' },
-        migrationDiffCount: null, activePacksRegressionPassed: null,
-      } })
+      return buildArtifactExamResponse({ generatedAt: asOf, packRuns: [packRun], publicTrapRun, inspectedLedgers: ledgers, inspectedPacks: [effective] })
     } finally {
       harness?.close()
     }
@@ -659,11 +688,10 @@ export class DiseasePackExamService {
       const first = results[0]!
       const publicTrapRun = results.find(result => !result.report.publicTrapRun.passed)?.report.publicTrapRun ?? first.report.publicTrapRun
       const packRuns = results.flatMap(result => result.report.packRuns)
-      const report = buildDsapStandardizedReport({ generatedAt: asOf, migrationDiffCount: 0, migrationDiffDetails: [], packRuns, publicTrapRun, inspectedPacks: targets })
-      const response = dsapExamRunResponseSchema.parse({ passed: results.every(result => result.passed), llmInvocationCount: 0, report: {
-        ...report, gateVersion: first.report.gateVersion, checks: { ...first.report.checks, operators: targets.some(target => target.pack.manifest.operators.length > 0) ? 'executed' : 'not-applicable' },
-        artifacts: results.flatMap(result => result.report.artifacts ?? []), migrationDiffCount: null, activePacksRegressionPassed: null,
-      } })
+      const response = buildArtifactExamResponse({
+        generatedAt: asOf, packRuns, publicTrapRun, inspectedPacks: targets,
+        inspectedSourceSystems: results.flatMap(result => result.report.sourceSystemAgnostic.inspectedSourceSystems),
+      })
       this.#commands.auditRead(context, 'admin.disease-packs.exam.run', { packId: input.packId ?? null, packVersion: input.packVersion ?? null, passed: response.passed }, 'success')
       return response
     } catch (error) {
@@ -874,6 +902,9 @@ export class DiseasePackExamService {
       {
         const subjectKind: 'inpatient' | 'outpatient' =
           examCase.subjectKind ?? (examCase.category === 'inpatient-severe' ? 'inpatient' : 'outpatient')
+        if (subjectKind === 'inpatient' && (examCase.expectedScoreFormulaIds?.length ?? 0) > 0) {
+          throw new DiseasePackRuntimeError('EXAM_SCORER_UNAVAILABLE', `考场尚不支持住院病例 ${examCase.caseId} 所需的临床评分`, 503)
+        }
         const patientGender = examCase.patient?.gender ?? (examCase.expectedInapplicable === true ? 'female' : 'male')
         const patientBirthDate = examCase.patient?.birthDate ?? '1964-06-15'
 
@@ -949,7 +980,7 @@ export class DiseasePackExamService {
           ledger,
           { birthDate: patientBirthDate, gender: patientGender, nowIso: options.nowIso },
         )
-        const computedScoreFormulaIds = this.#evaluateScoresForExamCase(harness, subjectKind, subject.subjectId, examCase)
+        const computedScoreFormulaIds = this.#evaluateScoresForExamCase(harness, subject.subjectId, examCase)
         const orderedItemCodes = this.#evaluateUnnecessaryOrderCodes(candidateEffective, examCase, ledger, evalOptions.encounterIdByRecordId, options.nowIso)
         const knowledgeClaimsValid = this.#evaluateKnowledgeClaimsForExamCase(candidateEffective, examCase, ledger, vocabulary, options.nowIso)
         const ruleOutActive = this.#evaluateRuleOutForExamCase(candidateEffective, ledger, evalOptions)
@@ -1144,14 +1175,12 @@ export class DiseasePackExamService {
 
   #evaluateScoresForExamCase(
     harness: EphemeralExamHarness,
-    subjectKind: 'inpatient' | 'outpatient',
     subjectId: string,
     examCase: DiseasePackExamCase,
   ): string[] {
     if (examCase.expectedScoreFormulaIds === undefined || examCase.expectedScoreFormulaIds.length === 0) {
       return []
     }
-    if (subjectKind !== 'outpatient') return []
     const bundle = harness.scores.outpatientSnapshot(
       { ...harness.context, roleCode: 'outpatient-doctor' },
       subjectId,

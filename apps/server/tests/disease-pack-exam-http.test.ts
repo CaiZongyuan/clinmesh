@@ -768,6 +768,11 @@ describe('DSAP Exam Runner, 8 Public Traps, 5-Layer Attribution, Activation Gate
     const t2dmPack = fixture.runtime.workflow.diseasePacks.registry.getEffective('t2dm-renal-care').pack
     expect(singlePackAuditRes.report.packAdditionAudit.addedEntriesCount.examCases).toBe(t2dmPack.examSuite.cases.length)
     expect(singlePackAuditRes.report.packAdditionAudit.addedEntriesCount.questionnaireItems).toBe(t2dmPack.questionnaireItems?.length ?? 0)
+    expect(singlePackAuditRes.report.sourceSystemAgnostic.concluded).toBe(true)
+    expect(singlePackAuditRes.report.sourceSystemAgnostic.equivalenceVerified).toBe(true)
+    expect(singlePackAuditRes.report.sourceSystemAgnostic.inspectedSourceSystems).toEqual(
+      expect.arrayContaining(['clinmesh-his-fhir', 'clinmesh-sim-lis-v2']),
+    )
   }, 60_000)
 
   it('detects real frozen baseline drift with exact JSON path details and isolates activations by workspace and epoch', async () => {
