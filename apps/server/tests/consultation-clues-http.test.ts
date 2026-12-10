@@ -3,12 +3,14 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { doctorCaseDetailSchema, scenarioStateSchema } from '@clinmesh/contracts/his'
+import { createPatientResponseSchema, doctorCaseDetailSchema, scenarioStateSchema } from '@clinmesh/contracts/his'
 import { diseasePackRuntimeBundleSchema } from '@clinmesh/contracts/disease-pack'
 import { diseasePackPreloadMutationResponseSchema } from '@clinmesh/contracts/consultation-clues'
 import { DiseasePackRegistry } from '../src/modules/case-simulation/index.ts'
 import { GuidelineCorpus } from '../src/infrastructure/sqlite/guideline-corpus.ts'
 import type { GuidelineDocument } from '../src/modules/cds/index.ts'
+import { createAgentScopeResolver } from '../src/composition/agent-scope-resolver.ts'
+import { createProductionHisToolsBundle, type EphemeralHisAuthContext } from '../src/modules/agent-runtime/index.ts'
 import { createTestClinMeshRuntime } from './fixtures/test-runtime.ts'
 import { persona, signIn, startConsultationCase, StubSyntheaProvider } from './fixtures/consultation.ts'
 
@@ -282,5 +284,51 @@ describe('就诊级问诊线索 HTTP 合同', () => {
     })
     expect(forgedSpeaker.status, await forgedSpeaker.clone().text()).toBe(400)
     expect((await fixture.packs()).consultationCluesVersion).toBe(0)
+  })
+
+  it('绑定助手可恢复本就诊两类辅助状态回执，其他患者绑定不能读取', async () => {
+    const fixture = await setup()
+    const detail = await fixture.readDetail()
+    const opening = detail.consultation!.turns[0]!
+    const recordKey = randomUUID()
+    const recordedResponse = await fixture.post(`/api/his/v1/doctor/cases/${fixture.caseId}/consultation-clues`, {
+      clues: [dizzinessClue(opening.id, '总是头晕')], throughSequence: opening.sequence,
+    }, recordKey)
+    expect(recordedResponse.status, await recordedResponse.clone().text()).toBe(200)
+    const recorded = diseasePackPreloadMutationResponseSchema.parse(await recordedResponse.json())
+    const dismissKey = randomUUID()
+    const dismissedResponse = await fixture.post(`/api/his/v1/doctor/cases/${fixture.caseId}/disease-packs/synthetic-test-syndrome/preload-dismiss`, {
+      expectedVersion: recorded.data.consultationCluesVersion, sourceRevision: opening.sequence,
+    }, dismissKey)
+    expect(dismissedResponse.status, await dismissedResponse.clone().text()).toBe(200)
+    const dismissed = diseasePackPreloadMutationResponseSchema.parse(await dismissedResponse.json())
+    const adminCookie = await signIn(fixture.runtime, 'admin@demo.clinmesh.local', password, origin)
+    const state = scenarioStateSchema.parse(await (await fixture.runtime.app.request('/api/sim/v1/scenario-runs/current', { headers: { cookie: adminCookie } })).json())
+    const bound: EphemeralHisAuthContext = {
+      cookie: fixture.cookie, origin, roleCode: 'outpatient-doctor', workspaceId: state.workspaceId, epoch: state.epoch,
+      caseId: fixture.caseId, encounterId: detail.encounter.id, patientId: detail.patient.id,
+    }
+    const tools = (auth: EphemeralHisAuthContext) => createProductionHisToolsBundle({
+      getAuthContext: () => auth,
+      getDispatcher: () => ({ dispatch: async request => fixture.runtime.app.request(request) }),
+      scopeResolver: createAgentScopeResolver(fixture.runtime.database),
+      onMutationCommitted: async () => undefined,
+    })
+    const ownTools = tools(bound)
+    const registrarCookie = await signIn(fixture.runtime, 'registrar@demo.clinmesh.local', password, origin)
+    const otherPatientResponse = await fixture.runtime.app.request('/api/his/v1/patients', {
+      method: 'POST', headers: { cookie: registrarCookie, origin, 'content-type': 'application/json', 'idempotency-key': randomUUID() },
+      body: JSON.stringify({ expectedVersions: {}, input: { name: '合成回执隔离患者', birthDate: '1980-02-01', gender: 'male', identifier: `SYN-${randomUUID()}` } }),
+    })
+    expect(otherPatientResponse.status, await otherPatientResponse.clone().text()).toBe(200)
+    const otherPatient = createPatientResponseSchema.parse(await otherPatientResponse.json()).data.patient
+    const otherTools = tools({ ...bound, caseId: null, encounterId: null, patientId: otherPatient.id })
+    for (const [operationId, idempotencyKey, expected] of [
+      ['doctor.case.consultation-clues.record', recordKey, recorded],
+      ['doctor.case.disease-pack-preloads.dismiss', dismissKey, dismissed],
+    ] as const) {
+      await expect(ownTools.executeHisOperation(1, 'command.receipt.get', { operationId, idempotencyKey })).resolves.toMatchObject({ status: 'completed', response: expected })
+      await expect(otherTools.executeHisOperation(2, 'command.receipt.get', { operationId, idempotencyKey })).rejects.toThrow(/AGENT_SCOPE_CONFLICT/)
+    }
   })
 })

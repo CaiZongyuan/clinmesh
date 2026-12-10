@@ -1,4 +1,5 @@
 import { getHisOperation } from '@clinmesh/contracts/his-operations'
+import { diseasePackRuntimeBundleSchema } from '@clinmesh/contracts/disease-pack'
 import type { ClinMeshDatabase } from '../kernel/index.ts'
 import type {
   AgentScopeResolverPort,
@@ -1035,6 +1036,21 @@ function assertSubResourceOwnership(
     if (matchedRow.response_json !== null) {
       try {
         const parsed = JSON.parse(matchedRow.response_json) as unknown
+        if (targetOpId === 'doctor.case.consultation-clues.record' || targetOpId === 'doctor.case.disease-pack-preloads.dismiss') {
+          const data = parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
+            ? (parsed as Record<string, unknown>).data
+            : undefined
+          const bundle = diseasePackRuntimeBundleSchema.safeParse(data)
+          if (!bundle.success || bundle.data.subjectKind !== 'outpatient') {
+            scopeConflict(`回执 ${targetOpId} 缺少有效的门诊专病运行态归属，禁止在绑定会话中读取。`)
+          }
+          assertTargetMatchesBoundScope(
+            bound,
+            lookupOutpatientCaseByCaseId(db, ws, bundle.data.subjectId),
+            `command_receipt(${targetOpId}/${bundle.data.subjectId})`,
+          )
+          verifiedOwnMatch = true
+        }
         const visit = (val: unknown, depth: number): void => {
           if (depth > 5 || val === null || val === undefined || typeof val !== 'object') return
           if (Array.isArray(val)) {
