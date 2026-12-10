@@ -6,15 +6,28 @@ import userEvent from '@testing-library/user-event'
 import type { ClinicalDocumentContent, DoctorCaseDetail } from '@clinmesh/contracts/his'
 import { checkClinicalDocumentQualityRequestSchema, clinicalDocumentQualityControlStateSchema, type ClinicalDocumentQualityControlState } from '@clinmesh/contracts/his'
 import { afterEach, expect, it, vi } from 'vitest'
+import type { ClinicalChangesetView } from '@clinmesh/contracts/clinical-proposal'
 import { ClinicalDocumentPage, type ClinicalDocumentPageActions } from './clinical-document-page.tsx'
+import { OutpatientTestChangesetProvider, type OutpatientChangesetTestRecorder } from './outpatient-changeset.test-support.tsx'
 import { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
 
 const clients: QueryClient[] = []
-function render(element: ReactElement) {
+function render(element: ReactElement, options?: { initialChangeset?: ClinicalChangesetView | null; recorder?: { current: OutpatientChangesetTestRecorder | null } }) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   clients.push(client)
-  const view = renderComponent(<QueryClientProvider client={client}>{element}</QueryClientProvider>)
-  return { ...view, rerender: (next: ReactElement) => view.rerender(<QueryClientProvider client={client}>{next}</QueryClientProvider>) }
+  const wrap = (node: ReactElement) => (
+    <QueryClientProvider client={client}>
+      <OutpatientTestChangesetProvider
+        initialChangeset={options?.initialChangeset ?? null}
+        recorder={options?.recorder}
+        subjectId="synthetic-case"
+      >
+        {node}
+      </OutpatientTestChangesetProvider>
+    </QueryClientProvider>
+  )
+  const view = renderComponent(wrap(element))
+  return { ...view, rerender: (next: ReactElement) => view.rerender(wrap(next)) }
 }
 afterEach(() => {
   cleanup()
@@ -35,10 +48,14 @@ const signed = (revisionNumber: number) => ({
 })
 const detail: DoctorCaseDetail = {
   registrationNumber: null,
-  allergies: [], caseId: 'synthetic-case', encounter: { id: 'encounter', status: 'in-progress', versionId: '1' },
+  allergies: [], caseId: 'synthetic-case', encounter: { id: 'encounter', status: 'completed', versionId: '1' },
   patient: { id: 'patient', identifier: 'SYNTHETIC', name: '合成患者', gender: 'female', birthDate: '1990-01-01', synthetic: true, versionId: '1' },
   presentation: null, priorFacts: [], status: 'first-visit', taskId: 'task', taskVersion: '1',
   clinicalDocument: { signed: [signed(2), signed(1), signed(3)] },
+}
+const inProgressDetail: DoctorCaseDetail = {
+  ...detail,
+  encounter: { id: 'encounter', status: 'in-progress', versionId: '1' },
 }
 function setup() {
   const actions: ClinicalDocumentPageActions = {
@@ -122,7 +139,7 @@ it('allows read-only history review and keeps unsigned drafts free of empty hist
   expect(screen.queryByRole('form')).toBeNull()
   await userEvent.click(screen.getByText('第 1 次签署'))
   expect(screen.getByText('第 1 次签署').closest('details')!.open).toBe(true)
-  rerender(<ClinicalDocumentPage {...props} detail={{ ...detail, clinicalDocument: { signed: [] } }} />)
+  rerender(<ClinicalDocumentPage {...props} detail={{ ...inProgressDetail, clinicalDocument: { signed: [] } }} />)
   expect(screen.queryByRole('region', { name: '签署历史' })).toBeNull()
   expect(screen.getByRole('form', { name: '结构化病历' })).toBeTruthy()
 })
@@ -133,7 +150,7 @@ it('merges collapsed reproductive history fields without duplicate labels, resto
   const { actions, props } = setup()
   const blankReproductive: ClinicalDocumentContent = { ...content, menstrualHistory: '', obstetricHistory: '' }
   const maleDetail: DoctorCaseDetail = {
-    ...detail,
+    ...inProgressDetail,
     patient: { ...detail.patient, gender: 'male' },
     clinicalHistory: {
       policyVersion: 'outpatient-history-v2',
@@ -185,7 +202,7 @@ it('merges collapsed reproductive history fields without duplicate labels, resto
   expect(within(disclosure as HTMLElement).queryByRole('button', { name: '收起' })).toBeNull()
 
   const signedBlank = { ...signed(1), content: blankReproductive }
-  rerender(<ClinicalDocumentPage {...props} detail={{ ...maleDetail, clinicalDocument: { signed: [signedBlank] } }} workingDocument={blankReproductive} />)
+  rerender(<ClinicalDocumentPage {...props} detail={{ ...maleDetail, encounter: { ...detail.encounter, status: 'completed' }, clinicalDocument: { signed: [signedBlank] } }} workingDocument={blankReproductive} />)
   const revisionForm = screen.getByRole('form', { name: '修订病历版本' })
   expect(within(revisionForm).queryByText(/可留空|默认免填/)).toBeNull()
   expect(within(revisionForm).getByLabelText('修订原因').closest('[data-slot="field"]')!.querySelector('[data-required-indicator]')?.textContent).toBe('*')
@@ -220,4 +237,149 @@ it('merges collapsed reproductive history fields without duplicate labels, resto
     document: expect.objectContaining({ menstrualHistory: '', obstetricHistory: '无特殊。' }),
     reason: '补充核对。',
   }))
+})
+
+it('writes in-progress single-track edits to clinical-note changeset, handles assistant fills/suggestions and blocks non-allowed physicalExamination writes (B5)', async () => {
+  const user = userEvent.setup()
+  const { props } = setup()
+  const recorder = { current: null as OutpatientChangesetTestRecorder | null }
+  const initialChangeset: ClinicalChangesetView = {
+    changesetId: 'cs-synthetic-case',
+    patientId: 'patient',
+    subjectKind: 'outpatient',
+    subjectId: 'synthetic-case',
+    rev: 1,
+    status: 'open',
+    attentionReason: null,
+    lastPreviewRev: null,
+    lastPreviewAt: null,
+    openedByActorId: 'doc-test',
+    closedReason: null,
+    createdAt: '2026-12-09T10:00:00+08:00',
+    updatedAt: '2026-12-09T10:00:00+08:00',
+    closedAt: null,
+    groups: [{
+      groupId: 'grp-note-1',
+      groupKind: 'clinical-note',
+      investigationKind: null,
+      orderAction: null,
+      stepNo: 1,
+      createdSeq: 1,
+      status: 'draft',
+      payload: { chiefComplaint: '医生已写主诉。' },
+      lockedFieldPaths: ['clinicalNote.chiefComplaint'],
+      agentDrafts: [
+        {
+          draftId: 'd-fill-hpi',
+          fieldPath: 'clinicalNote.presentIllness',
+          kind: 'fill',
+          value: '助手起草现病史。',
+          turnId: 'turn-1',
+          proposedByActorId: 'assistant-1',
+          proposedByPractitionerRoleId: null,
+          proposedAt: '2026-12-09T10:00:00+08:00',
+          sourceReferences: [],
+          stale: false,
+          staleReason: null,
+          staleDetectedAt: null,
+          precheck: { status: 'passed', cdsEvaluated: false, checkedAt: '2026-08-24T09:00:00+08:00', issues: [] },
+        },
+        {
+          draftId: 'd-suggest-cc',
+          fieldPath: 'clinicalNote.chiefComplaint',
+          kind: 'suggestion',
+          value: '补充主诉建议：发热伴咳嗽 2 天。',
+          turnId: 'turn-1',
+          proposedByActorId: 'assistant-1',
+          proposedByPractitionerRoleId: null,
+          proposedAt: '2026-12-09T10:00:00+08:00',
+          sourceReferences: [],
+          stale: false,
+          staleReason: null,
+          staleDetectedAt: null,
+          precheck: { status: 'passed', cdsEvaluated: false, checkedAt: '2026-08-24T09:00:00+08:00', issues: [] },
+        },
+        {
+          draftId: 'd-blocked-pe',
+          fieldPath: 'clinicalNote.physicalExamination',
+          kind: 'fill',
+          value: '未经允许的体格检查代填。',
+          turnId: 'turn-1',
+          proposedByActorId: 'assistant-1',
+          proposedByPractitionerRoleId: null,
+          proposedAt: '2026-12-09T10:00:00+08:00',
+          sourceReferences: [],
+          stale: false,
+          staleReason: null,
+          staleDetectedAt: null,
+          precheck: { status: 'passed', cdsEvaluated: false, checkedAt: '2026-08-24T09:00:00+08:00', issues: [] },
+        },
+      ],
+      executionBinding: 'internal-command',
+      executionIdempotencyKey: null,
+      attemptActorId: null,
+      attemptPractitionerRoleId: null,
+      leaseVersion: 0,
+      reconciliationState: null,
+      supersededByGroupId: null,
+      directiveReceipt: null,
+      error: null,
+      downstreamStatus: null,
+      downstreamSource: null,
+      downstreamReason: null,
+      returnResolution: null,
+      createdAt: '2026-12-09T10:00:00+08:00',
+      updatedAt: '2026-12-09T10:00:00+08:00',
+    }],
+  }
+
+  const emptyDoc: ClinicalDocumentContent = {
+    chiefComplaint: '', historyOfPresentIllness: '', priorMedicalHistory: '', familyHistory: '',
+    allergyHistory: '', menstrualHistory: '', obstetricHistory: '', physicalExamination: '',
+    auxiliaryExamination: '', assessment: '', disposition: '', followUp: '',
+  }
+  render(
+    <ClinicalDocumentPage
+      {...props}
+      detail={{ ...inProgressDetail, clinicalDocument: { signed: [] } }}
+      workingDocument={emptyDoc}
+    />,
+    { initialChangeset, recorder },
+  )
+
+  // B5: 非允许来源（clinician-assistant）写入体格检查被前端合并层拦截
+  expect((screen.getByLabelText('体格检查') as HTMLTextAreaElement).value).toBe('')
+  expect(screen.queryByText('未经允许的体格检查代填。')).toBeNull()
+
+  // B1: 助手填空的现病史显示淡色草稿且不贴“助手建议”文字标签
+  const hpiField = screen.getByLabelText('现病史') as HTMLTextAreaElement
+  expect(hpiField.value).toBe('助手起草现病史。')
+  expect(screen.queryByText(/助手建议/)).toBeNull()
+
+  // B1: 医生锁定字段不被覆盖，底部出现单行「有补充建议 · 查看」并支持追加/替换/忽略
+  expect((screen.getByLabelText('主诉') as HTMLTextAreaElement).value).toBe('医生已写主诉。')
+  await user.click(screen.getByRole('button', { name: '有补充建议 · 查看' }))
+  expect(screen.getByText('补充主诉建议：发热伴咳嗽 2 天。')).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: '替换' }))
+  expect((screen.getByLabelText('主诉') as HTMLTextAreaElement).value).toBe('补充主诉建议：发热伴咳嗽 2 天。')
+  expect(recorder.current?.edits.at(-1)?.[0]).toMatchObject({
+    groupKind: 'clinical-note',
+    operations: [expect.objectContaining({
+      fieldPath: 'clinicalNote.chiefComplaint',
+      value: '补充主诉建议：发热伴咳嗽 2 天。',
+      adoptedFromDraftId: 'd-suggest-cc',
+    })],
+  })
+
+  // 医生直接编辑助手起草字段：视同采纳并携带 adoptedFromDraftId 写回待签批变更，淡色立即消失
+  await user.type(hpiField, '医生复核补充。')
+  await user.tab()
+  expect(
+    recorder.current?.edits.some(batch => batch.some(edit => (
+      edit.groupKind === 'clinical-note'
+      && edit.operations?.some(op => op.kind === 'set' && op.fieldPath === 'clinicalNote.presentIllness' && op.adoptedFromDraftId === 'd-fill-hpi')
+    ))),
+  ).toBe(true)
+  expect(recorder.current?.getChangeset()?.groups[0]?.payload.presentIllness).toBe('助手起草现病史。医生复核补充。')
+  expect(recorder.current?.getChangeset()?.groups[0]?.agentDrafts.some(d => d.draftId === 'd-fill-hpi')).toBe(false)
 })

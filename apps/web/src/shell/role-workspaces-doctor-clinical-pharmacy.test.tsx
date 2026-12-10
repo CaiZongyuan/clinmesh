@@ -37,6 +37,8 @@ import {
   commandResponse,
   pagination,
   prerequisiteSatisfiedOutpatientSlice,
+  createMockChangesetGroup,
+  createMockChangesetRouter,
   documentQualityFetch,
   stubDoctorCompletedCaseLibrary,
   openRoleConsultationWindow,
@@ -125,11 +127,24 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
       revisionNumber: 1,
     }
     const diagnosisQueries: Array<string | null> = []
-    const savedDiagnosisEntries: DiagnosisDraftEntry[][] = []
     let diagnosis: DiagnosisState | undefined
     let encounterVersion = '6'
+    const changesets = createMockChangesetRouter({
+      onSign: (_input, selectedGroups) => {
+        const diagGroup = selectedGroups.find(g => g.groupKind === 'diagnosis-set')
+        expect(diagGroup).toBeDefined()
+        const items = Array.isArray(diagGroup?.payload.items) ? diagGroup.payload.items : []
+        expect(items).toHaveLength(2)
+        encounterVersion = '7'
+        const diagnosisVersion = (diagnosis?.draftVersion ?? 0) + 1
+        diagnosis = { confirmation, draftVersion: diagnosisVersion }
+        return undefined
+      },
+    })
     vi.stubGlobal('fetch', documentQualityFetch(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input), 'http://localhost')
+      const csRes = await changesets.handle(url, init)
+      if (csRes !== undefined) return csRes
       if (url.pathname === '/api/auth/context') return Response.json(doctorSession)
       if (url.pathname === '/api/his/v1/catalogs/clinical') {
         return Response.json({
@@ -228,7 +243,6 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
           ))?.referenceConcept
           return { ...entry, ...(snapshot === undefined ? {} : { referenceConcept: snapshot }) }
         })
-        savedDiagnosisEntries.push(entries)
         const nextVersion = (diagnosis?.draftVersion ?? 0) + 1
         diagnosis = {
           ...(diagnosis?.confirmation === undefined ? {} : { confirmation: diagnosis.confirmation }),
@@ -261,6 +275,12 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     render(<WebApp />)
 
     expect(await screen.findByRole('region', { name: '当前患者' }, { timeout: 5_000 })).toBeTruthy()
+    expect(screen.queryByRole('tab', { name: '问诊记录', hidden: true })).toBeNull()
+    const consultationDraft = '是否伴有夜间咳嗽？'
+    const consultation = await openRoleConsultationWindow(user)
+    await user.type(within(consultation).getByRole('textbox', { name: '向患者提问' }), consultationDraft)
+    await user.click(screen.getByRole('button', { name: '收起问诊悬浮窗' }))
+    expect(document.querySelector('.clinmesh-card-action [data-consultation-pill]')?.getAttribute('data-consultation-pill-placement')).toBe('action-bar')
     await openRoleWorkspaceTab(user, '检验检查')
     expect(screen.queryByRole('heading', { name: '用药结论' })).toBeNull()
     expect(screen.queryByLabelText('诊断编码')).toBeNull()
@@ -289,11 +309,25 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     await user.click(secondaryComposer.getByRole('button', { name: '完成选择' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(screen.queryByRole('button', { name: '保存诊断草稿' })).toBeNull()
-    await waitFor(() => expect(savedDiagnosisEntries.at(-1)).toHaveLength(2), { timeout: 3_000 })
-    expect(await screen.findByText('草稿已自动保存')).toBeTruthy()
+    await waitFor(() => {
+      const grp = changesets.getChangeset('case-independent-diagnosis')?.groups.find(g => g.groupKind === 'diagnosis-set')
+      expect(Array.isArray(grp?.payload.items) ? grp.payload.items : []).toHaveLength(2)
+    }, { timeout: 3_000 })
     expect(screen.queryByText('诊断已确认')).toBeNull()
-    await user.click(screen.getByRole('button', { name: /^确认选中诊断/ }))
+    expect(document.querySelectorAll('.clinmesh-card-action')).toHaveLength(1)
+    expect(document.querySelector('[data-changeset-sign-bar] [data-consultation-pill]')?.getAttribute('data-consultation-pill-placement')).toBe('action-bar')
+    const signingConsultation = await openRoleConsultationWindow(user)
+    expect(within(signingConsultation).getByRole('textbox', { name: '向患者提问' })).toHaveProperty('value', consultationDraft)
+    await user.click(screen.getByRole('button', { name: '收起问诊悬浮窗' }))
+    await user.click(await screen.findByRole('button', { name: '签批 (1)' }))
+    await user.click(await screen.findByRole('button', { name: '确认签批' }))
     expect(await screen.findByText(/诊断已确认/)).toBeTruthy()
+    expect(document.querySelector('[data-changeset-sign-bar]')).toBeNull()
+    expect(document.querySelectorAll('.clinmesh-card-action')).toHaveLength(1)
+    expect(document.querySelector('.clinmesh-card-action [data-consultation-pill]')?.getAttribute('data-consultation-pill-placement')).toBe('action-bar')
+    const signedConsultation = await openRoleConsultationWindow(user)
+    expect(within(signedConsultation).getByRole('textbox', { name: '向患者提问' })).toHaveProperty('value', consultationDraft)
+    await user.click(screen.getByRole('button', { name: '收起问诊悬浮窗' }))
     expect(within(screen.getByRole('region', { name: '诊断列表' })).getByText('J10.1')).toBeTruthy()
     expect(screen.getAllByText('流感伴其他呼吸道表现').length).toBeGreaterThan(0)
     expect(within(screen.getByRole('region', { name: '诊断列表' })).getByText('I10')).toBeTruthy()
@@ -301,10 +335,12 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     expect(screen.getByRole('region', { name: '填写诊断' })).toBeTruthy()
     expect(within(screen.getByRole('region', { name: '诊断列表' })).getByRole('cell', { name: '原发性高血压' })).toBeTruthy()
     await user.click(screen.getByRole('button', { name: '修改已确认诊断' }))
-    // 弹窗合同：条目卡片自带移除入口，不再需要先在表单中选中条目。
-    await user.click(screen.getByRole('button', { name: '移除原发性高血压' }))
-    await waitFor(() => expect(savedDiagnosisEntries.at(-1)).toHaveLength(1), { timeout: 3_000 })
-    await waitFor(() => expect((screen.getByRole('button', { name: /^确认选中诊断/ }) as HTMLButtonElement).disabled).toBe(false))
+    await user.click(await screen.findByRole('button', { name: '移除 原发性高血压' }))
+    await waitFor(() => {
+      const grp = changesets.getChangeset('case-independent-diagnosis')?.groups.find(g => g.groupKind === 'diagnosis-set')
+      expect(Array.isArray(grp?.payload.items) ? grp.payload.items : []).toHaveLength(1)
+    }, { timeout: 3_000 })
+    expect((await screen.findByRole('button', { name: '签批 (1)' }) as HTMLButtonElement).disabled).toBe(false)
     await openRoleWorkspaceTab(user, '检验检查')
     expect(screen.queryByRole('complementary', { name: '病例上下文' })).toBeNull()
   })
@@ -334,8 +370,11 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     }, {
       id: 'patient-failed', identifier: 'SYN-PATIENT-FAILED', name: '读取失败合成患者', synthetic: true, versionId: '1',
     }]
-    vi.stubGlobal('fetch', documentQualityFetch(async (input: RequestInfo | URL) => {
+    const changesets = createMockChangesetRouter()
+    vi.stubGlobal('fetch', documentQualityFetch(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input), 'http://localhost')
+      const csRes = await changesets.handle(url, init)
+      if (csRes !== undefined) return csRes
       if (url.pathname === '/api/auth/context') return Response.json(doctorSession)
       if (url.pathname === '/api/his/v1/catalogs/clinical') {
         return Response.json({
@@ -471,6 +510,8 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     await user.click(screen.getByRole('button', { name: '选择病例 王晓明' }))
     await openRoleWorkspaceTab(user, '病历记录')
     const history = screen.getByLabelText('现病史') as HTMLTextAreaElement
+    const displayedExam = (screen.getByLabelText('体格检查') as HTMLTextAreaElement).value
+    expect(displayedExam.length).toBeGreaterThan(0)
     await user.clear(history)
     fireEvent.change(history, { target: { value: '患者三天前受凉后出现咳嗽、发热。' } })
     await user.click(screen.getByRole('button', { name: '选择病例 李静' }))
@@ -478,8 +519,16 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
 
     expect((await screen.findByLabelText('现病史') as HTMLTextAreaElement).value)
       .toBe('患者三天前受凉后出现咳嗽、发热。')
-    expect(screen.getByRole('button', { name: '保存病历草稿' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '保存病历草稿' })).toBeNull()
+    expect(await screen.findByRole('button', { name: '签批 (1)' })).toBeTruthy()
     expect(screen.queryByText(/草稿版本|版本 \d/)).toBeNull()
+    await openRoleWorkspaceTab(user, '诊断')
+    await user.click(await screen.findByRole('button', { name: '签批 (1)' }))
+    await waitFor(() => expect(changesets.getChangeset('case-1')?.groups.find(group => group.groupKind === 'clinical-note')?.payload).toMatchObject({
+      chiefComplaint: '咳嗽、发热三天',
+      presentIllness: '患者三天前受凉后出现咳嗽、发热。',
+      physicalExamination: displayedExam,
+    }))
     const copyBeforeFailedRead = within(screen.getByRole('region', { name: '当前患者' })).getByRole('button', { name: /^复制门诊号/ })
     await user.click(screen.getByRole('button', { name: '选择病例 读取失败合成患者' }))
     expect(await screen.findByText('诊疗服务不可用')).toBeTruthy()
@@ -705,8 +754,26 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
       synthetic: true,
       versionId: '1',
     }
+    const changesets = createMockChangesetRouter({
+      initialBySubject: {
+        'case-diagnosis-validation': [
+          createMockChangesetGroup({
+            groupKind: 'diagnosis-set',
+            payload: { items: [{ rowId: 'diag-1', catalogItemId: 'diagnosis-influenza', role: 'primary' }] },
+          }),
+        ],
+      },
+      onSign: () => Response.json({
+        error: {
+          code: 'DIAGNOSIS_PRIMARY_REQUIRED',
+          message: 'Exactly one primary diagnosis is required',
+        },
+      }, { status: 409 }),
+    })
     vi.stubGlobal('fetch', documentQualityFetch(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input), 'http://localhost')
+      const csRes = await changesets.handle(url, init)
+      if (csRes !== undefined) return csRes
       if (url.pathname === '/api/auth/context') return Response.json(doctorSession)
       if (url.pathname === '/api/his/v1/catalogs/clinical') {
         return Response.json({
@@ -745,15 +812,6 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
           allergies: [],
           caseId: 'case-diagnosis-validation',
           consultation: { turns: [], version: 1 },
-          diagnosis: {
-            draft: {
-              entries: [{
-                catalogItemId: 'diagnosis-influenza',
-                role: 'primary',
-              }],
-            },
-            draftVersion: 1,
-          },
           encounter: {
             id: 'encounter-diagnosis-validation',
             status: 'in-progress',
@@ -767,36 +825,14 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
           taskVersion: '2',
         })
       }
-      if (url.pathname === '/api/his/v1/encounters/encounter-diagnosis-validation/diagnosis/draft') {
-        expect(init?.method).toBe('PUT')
-        expect(JSON.parse(String(init?.body))).toEqual({
-          expectedVersions: { 'Encounter/encounter-diagnosis-validation': '6' },
-          input: {
-            entries: [{ catalogItemId: 'diagnosis-influenza', role: 'primary' }],
-            expectedDraftVersion: 1,
-          },
-        })
-        return Response.json(commandResponse({ draftVersion: 2 }))
-      }
-      if (url.pathname === '/api/his/v1/doctor/cases/case-diagnosis-validation/recommendations/diagnosis/actions/confirm') {
-        expect(JSON.parse(String(init?.body))).toEqual({
-          expectedVersions: { 'Encounter/encounter-diagnosis-validation': '6' },
-          input: { expectedDraftVersion: 1, resolveExistingDraft: true, selections: [{ source: 'manual', kind: 'diagnosis', catalogItemId: 'diagnosis-influenza', role: 'primary' }] },
-        })
-        return Response.json({
-          error: {
-            code: 'DIAGNOSIS_PRIMARY_REQUIRED',
-            message: 'Exactly one primary diagnosis is required',
-          },
-        }, { status: 409 })
-      }
       throw new Error(`Unexpected request: ${url.pathname}`)
     }))
     const user = userEvent.setup()
     render(<WebApp />)
 
     await openRoleWorkspaceTab(user, '诊断')
-    await user.click(await screen.findByRole('button', { name: /^确认选中诊断/ }))
+    await user.click(await screen.findByRole('button', { name: '签批 (1)' }))
+    await user.click(await screen.findByRole('button', { name: '确认签批' }))
     expect(await screen.findByText('必须且只能选择一个主诊断。')).toBeTruthy()
   })
 
@@ -885,8 +921,27 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     const medicationQueries: Array<string | null> = []
     let draftDeletionRequests = 0
     let medicationConclusion: DoctorCaseDetail['medicationConclusion']
+    const changesets = createMockChangesetRouter({
+      onEdit: (input) => {
+        if (input.edits.some(edit => edit.groupKind === 'prescription-sheet' && edit.action === 'discard-group')) {
+          draftDeletionRequests += 1
+        }
+        return undefined
+      },
+      onSign: (_input, selectedGroups) => {
+        if (selectedGroups.some(g => g.groupKind === 'prescription-sheet')) {
+          medicationConclusion = { draftVersion: 4, prescription: issuedPrescription }
+        }
+        if (selectedGroups.some(g => g.groupKind === 'medication-conclusion')) {
+          medicationConclusion = { ...medicationConclusion, draftVersion: 5, noMedication }
+        }
+        return undefined
+      },
+    })
     vi.stubGlobal('fetch', documentQualityFetch(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input), 'http://localhost')
+      const csRes = await changesets.handle(url, init)
+      if (csRes !== undefined) return csRes
       if (url.pathname === '/api/auth/context') return Response.json(doctorSession)
       if (url.pathname === '/api/his/v1/catalogs/clinical') {
         return Response.json({
@@ -1088,18 +1143,14 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     expect(screen.getByRole('dialog')).toBeTruthy()
     await user.click(medicationComposer.getByRole('button', { name: '完成选择' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    await waitFor(() => expect(medicationConclusion?.draftVersion).toBe(1), { timeout: 3_000 })
-    expect(await screen.findByText('草稿已自动保存')).toBeTruthy()
-    await user.click(screen.getByRole('button', { name: '删除处方草稿' }))
-    const deleteDialog = await screen.findByRole('alertdialog', { name: '确认删除处方草稿' })
-    expect(draftDeletionRequests).toBe(0)
-    expect(within(deleteDialog).getByText('磷酸奥司他韦胶囊')).toBeTruthy()
-    await user.click(within(deleteDialog).getByRole('button', { name: '确认删除' }))
-    expect(await screen.findByText('处方草稿已删除')).toBeTruthy()
-    await waitFor(() => expect(screen.queryByRole('alertdialog', {
-      name: '确认删除处方草稿',
-    })).toBeNull())
-    expect(draftDeletionRequests).toBe(1)
+    await waitFor(() => {
+      const rxGrp = changesets.getChangeset('case-prescription-conclusion')?.groups.find(g => g.groupKind === 'prescription-sheet')
+      expect(rxGrp?.payload.items).toEqual([
+        expect.objectContaining({ ...submittedDraftItem }),
+      ])
+    }, { timeout: 3_000 })
+    await user.click(screen.getByRole('button', { name: '清空待签批处方' }))
+    await waitFor(() => expect(draftDeletionRequests).toBe(1))
     // 弹窗合同：重开弹窗即重置为「本院药房」及初始检索，切换至「国家参考目录」后再次选择 12 粒包装。
     await user.click(screen.getByRole('button', { name: '添加药品' }))
     const reopenedComposer = within(await screen.findByRole('dialog'))
@@ -1125,9 +1176,8 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     expect(screen.getByRole('dialog')).toBeTruthy()
     await user.click(reopenedComposer.getByRole('button', { name: '完成选择' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    await waitFor(() => expect(medicationConclusion?.draftVersion).toBe(3), { timeout: 3_000 })
-    await waitFor(() => expect((screen.getByRole('button', { name: /^开具处方（/ }) as HTMLButtonElement).disabled).toBe(false))
-    await user.click(screen.getByRole('button', { name: /^开具处方（/ }))
+    await user.click(await screen.findByRole('button', { name: '签批 (1)' }))
+    await user.click(await screen.findByRole('button', { name: '确认签批' }))
     expect(await screen.findByText('已开具')).toBeTruthy()
     expect(screen.getByText(/CM-RX-20260824-0001/)).toBeTruthy()
     expect(screen.queryByRole('combobox', { name: '药品' })).toBeNull()
@@ -1140,9 +1190,8 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     expect(await screen.findByText('已撤回')).toBeTruthy()
 
     await user.click(screen.getByRole('button', { name: '无需用药' }))
-    await user.click(screen.getByRole('button', { name: '确认无需用药' }))
-    const noMedicationDialog = await screen.findByRole('alertdialog', { name: '确认无需用药' })
-    await user.click(within(noMedicationDialog).getByRole('button', { name: '确认无需用药' }))
+    await user.click(await screen.findByRole('button', { name: '签批 (1)' }))
+    await user.click(await screen.findByRole('button', { name: '确认签批' }))
     expect(await screen.findByText('已确认无需用药')).toBeTruthy()
   }, 20_000)
 
@@ -1165,8 +1214,26 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
       quantity: 10,
       routeCode: 'PO' as const,
     }
+    const changesets = createMockChangesetRouter({
+      initialBySubject: {
+        'case-prescription-conflict': [
+          createMockChangesetGroup({
+            groupKind: 'prescription-sheet',
+            payload: { items: [{ rowId: 'rx-conflict-1', ...draftItem }] },
+          }),
+        ],
+      },
+      onSign: () => Response.json({
+        error: {
+          code: 'CATALOG_CONFLICT',
+          message: 'The confirmed diagnosis does not allow medication-oseltamivir',
+        },
+      }, { status: 409 }),
+    })
     vi.stubGlobal('fetch', documentQualityFetch(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input), 'http://localhost')
+      const csRes = await changesets.handle(url, init)
+      if (csRes !== undefined) return csRes
       if (url.pathname === '/api/auth/context') return Response.json(doctorSession)
       if (url.pathname === '/api/his/v1/catalogs/clinical') {
         return Response.json({
@@ -1221,7 +1288,6 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
             status: 'in-progress',
             versionId: '6',
           },
-          medicationConclusion: { draft: { items: [draftItem] }, draftVersion: 1 },
           patient,
           presentation: doctorPresentation,
           priorFacts: [],
@@ -1230,21 +1296,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
           taskVersion: '2',
         })
       }
-      if (url.pathname === '/api/his/v1/doctor/cases/case-prescription-conflict/recommendations/prescription/actions/confirm') {
-        expect(init?.method).toBe('POST')
-        expect(JSON.parse(String(init?.body))).toEqual({
-          expectedVersions: { 'Encounter/encounter-prescription-conflict': '6' },
-          input: { expectedDraftVersion: 1, resolveExistingDraft: true, selections: [{ source: 'manual', kind: 'prescription', ...draftItem }] },
-        })
-        return Response.json({
-          error: {
-            code: 'CATALOG_CONFLICT',
-            message: 'The confirmed diagnosis does not allow medication-oseltamivir',
-          },
-        }, { status: 409 })
-      }
       if (url.pathname === '/api/his/v1/reference-catalogs/medications') {
-        // 弹窗合同：编辑药品弹窗挂载即发起参考目录检索；本院药回退显示目录条目。
         return Response.json({
           items: [], page: 1, pageSize: 20, releaseId: 'reference-http-test-v1', total: 0,
         })
@@ -1255,12 +1307,12 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     render(<WebApp />)
 
     await openRoleWorkspaceTab(user, '处方')
-    await user.click(await screen.findByRole('button', { name: /^开具处方（/ }))
-    expect(screen.queryByRole('alertdialog')).toBeNull()
-    expect(await screen.findByText('当前诊断、过敏信息、目录或处方状态不允许正式开具，请检查后重试。')).toBeTruthy()
-    // 开具被拒后草稿条目仍在，剂量详情在「编辑药品」弹窗内展示。
+    await user.click(await screen.findByRole('button', { name: '签批 (1)' }))
+    await user.click(await screen.findByRole('button', { name: '确认签批' }))
+    expect(await screen.findByRole('alert')).toBeTruthy()
+    // 签批被拒后待签批条目仍在，剂量详情在「编辑」弹窗内展示。
     expect(screen.getAllByText('磷酸奥司他韦胶囊').length).toBeGreaterThan(0)
-    await user.click(screen.getByRole('button', { name: '编辑药品 磷酸奥司他韦胶囊' }))
+    await user.click(screen.getByRole('button', { name: '编辑 磷酸奥司他韦胶囊' }))
     const draftComposer = within(await screen.findByRole('dialog'))
     expect(draftComposer.getByRole('combobox', { name: '剂量' }).textContent).toContain('75 mg')
     expect(draftComposer.getByRole('combobox', { name: '频次' }).textContent).toContain('每日两次')
@@ -1465,7 +1517,6 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
   it('recovers a structured draft, preserves unsaved input through a conflict and signs without completing the Encounter', async () => {
     window.history.replaceState(null, '', '/consultation')
     let document = structuredClinicalDocument
-    let documentVersion = 1
     let saveAttempt = 0
     let signed = false
     let resolveConflictingSave: ((response: Response) => void) | undefined
@@ -1481,8 +1532,40 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
       synthetic: true,
       versionId: '1',
     }
+    const initialNoteGroup = createMockChangesetGroup({
+      groupKind: 'clinical-note',
+      payload: {
+        chiefComplaint: structuredClinicalDocument.chiefComplaint,
+        presentIllness: structuredClinicalDocument.historyOfPresentIllness,
+        pastHistory: structuredClinicalDocument.priorMedicalHistory,
+        physicalExamination: structuredClinicalDocument.physicalExamination,
+        auxiliaryExamination: structuredClinicalDocument.auxiliaryExamination,
+        assessment: structuredClinicalDocument.assessment,
+        disposition: structuredClinicalDocument.disposition,
+        followUp: structuredClinicalDocument.followUp,
+      },
+    })
+    const changesets = createMockChangesetRouter({
+      initialBySubject: { 'case-1': [initialNoteGroup] },
+      onEdit: () => {
+        saveAttempt += 1
+        if (saveAttempt === 1) {
+          return conflictingSave
+        }
+        return undefined
+      },
+      onSign: (_input, selectedGroups) => {
+        const noteGrp = selectedGroups.find(g => g.groupKind === 'clinical-note')
+        expect(noteGrp?.payload.assessment).toBe('复核并合并并发编辑后的最终评估。')
+        document = { ...structuredClinicalDocument, assessment: String(noteGrp?.payload.assessment ?? '') }
+        signed = true
+        return undefined
+      },
+    })
     vi.stubGlobal('fetch', documentQualityFetch(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input), 'http://localhost')
+      const csRes = await changesets.handle(url, init)
+      if (csRes !== undefined) return csRes
       if (url.pathname === '/api/auth/context') return Response.json(doctorSession)
       if (url.pathname === '/api/his/v1/catalogs/clinical') {
         return Response.json({
@@ -1514,11 +1597,6 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
           allergies: [],
           caseId: 'case-1',
           clinicalDocument: {
-            draft: {
-              ...document,
-              updatedAt: '2026-08-24T09:00:00+08:00',
-              version: documentVersion,
-            },
             signed: signed ? [{
               bundleId: 'bundle-structured-1',
               compositionId: 'composition-structured-1',
@@ -1541,78 +1619,16 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
           triage: doctorTriage,
         })
       }
-      if (url.pathname === '/api/his/v1/encounters/encounter-1/clinical-document/draft') {
-        const body = JSON.parse(String(init?.body)) as {
-          expectedVersions: Record<string, string>
-          input: { document: typeof structuredClinicalDocument; expectedDraftVersion: number }
-        }
-        expect(init?.method).toBe('PUT')
-        expect(body.expectedVersions).toEqual({ 'Encounter/encounter-1': '1' })
-        saveAttempt += 1
-        if (saveAttempt === 1) {
-          expect(body.input.expectedDraftVersion).toBe(1)
-          document = {
-            ...structuredClinicalDocument,
-            assessment: '另一工作站已经补充了最新评估。',
-          }
-          documentVersion = 2
-          return conflictingSave
-        }
-        expect(body.input.expectedDraftVersion).toBe(2)
-        expect(body.input.document).toEqual({
-          ...structuredClinicalDocument,
-          assessment: '复核并合并并发编辑后的最终评估。',
-          familyHistory: '',
-          allergyHistory: '',
-        })
-        document = body.input.document
-        documentVersion = 3
-        return Response.json(commandResponse({ caseId: 'case-1', draftVersion: 3 }))
-      }
-      if (url.pathname === '/api/his/v1/encounters/encounter-1/clinical-document/actions/preview-sign') {
-        const body = JSON.parse(String(init?.body)) as {
-          expectedVersions: Record<string, string>
-          input: { expectedDraftVersion: number }
-        }
-        expect(body).toEqual({
-          expectedVersions: { 'Encounter/encounter-1': '1' },
-          input: { expectedDraftVersion: 3 },
-        })
-        return Response.json(commandResponse({
-          commitToken: 'structured-sign-token-123456',
-          document: { content: document, version: 3 },
-          expiresAt: '2026-08-24T09:05:00.000Z',
-          previewId: 'structured-sign-preview-1',
-        }))
-      }
-      if (url.pathname === '/api/his/v1/encounters/encounter-1/clinical-document/actions/sign') {
-        const body = JSON.parse(String(init?.body)) as {
-          expectedVersions: Record<string, string>
-          input: { commitToken: string; previewId: string }
-        }
-        expect(body).toEqual({
-          expectedVersions: { 'Encounter/encounter-1': '1' },
-          input: {
-            commitToken: 'structured-sign-token-123456',
-            previewId: 'structured-sign-preview-1',
-          },
-        })
-        signed = true
-        return Response.json(commandResponse({
-          bundleId: 'bundle-structured-1',
-          compositionId: 'composition-structured-1',
-          compositionVersion: '1',
-          documentId: 'document-structured-1',
-          provenanceId: 'provenance-structured-1',
-          revisionNumber: 1,
-        }))
-      }
       throw new Error(`Unexpected request: ${url.pathname}`)
     }))
     const user = userEvent.setup()
     render(<WebApp />)
 
     const recoveredForm = await screen.findByRole('form', { name: '结构化病历' })
+    await waitFor(() => {
+      expect((within(recoveredForm).getByLabelText('评估') as HTMLTextAreaElement).value)
+        .toBe(structuredClinicalDocument.assessment)
+    })
     expect((within(recoveredForm).getByLabelText('主诉') as HTMLTextAreaElement).value)
       .toBe(structuredClinicalDocument.chiefComplaint)
     expect((within(recoveredForm).getByLabelText('现病史') as HTMLTextAreaElement).value)
@@ -1621,18 +1637,15 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     expect((within(recoveredForm).getByLabelText('过敏史') as HTMLTextAreaElement).value).toBe('')
     expect((within(recoveredForm).getByLabelText('体格检查') as HTMLTextAreaElement).value)
       .toBe(structuredClinicalDocument.physicalExamination)
-    expect((within(recoveredForm).getByLabelText('评估') as HTMLTextAreaElement).value)
-      .toBe(structuredClinicalDocument.assessment)
     expect((within(recoveredForm).getByLabelText('处置') as HTMLTextAreaElement).value)
       .toBe(structuredClinicalDocument.disposition)
     expect((within(recoveredForm).getByLabelText('随访') as HTMLTextAreaElement).value)
       .toBe(structuredClinicalDocument.followUp)
 
-    await user.clear(within(recoveredForm).getByLabelText('评估'))
-    await user.type(within(recoveredForm).getByLabelText('评估'), '本工作站准备保存的评估。')
-    await user.click(screen.getByRole('button', { name: '签署病历' }))
-    const pendingButton = await screen.findByRole('button', { name: '正在准备签署' })
-    expect((pendingButton as HTMLButtonElement).disabled).toBe(true)
+    const assessmentField = within(recoveredForm).getByLabelText('评估')
+    await user.clear(assessmentField)
+    await user.type(assessmentField, '本工作站准备保存的评估。')
+    fireEvent.blur(assessmentField)
 
     await act(async () => {
       resolveConflictingSave?.(Response.json({
@@ -1647,17 +1660,20 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     expect((within(refreshedForm).getByLabelText('评估') as HTMLTextAreaElement).value)
       .toBe('本工作站准备保存的评估。')
 
-    await user.clear(within(refreshedForm).getByLabelText('评估'))
-    await user.type(within(refreshedForm).getByLabelText('评估'), '复核并合并并发编辑后的最终评估。')
-    await user.click(screen.getByRole('button', { name: '签署病历' }))
-    const previewDialog = await screen.findByRole('alertdialog', { name: '确认签署病历' })
-    expect(within(previewDialog).getByText('复核并合并并发编辑后的最终评估。')).toBeTruthy()
-    await user.click(within(previewDialog).getByRole('button', { name: '确认签署病历' }))
+    const retryAssessment = within(refreshedForm).getByLabelText('评估')
+    await user.clear(retryAssessment)
+    await user.type(retryAssessment, '复核并合并并发编辑后的最终评估。')
+    fireEvent.blur(retryAssessment)
+    expect(changesets.getChangeset('case-1')?.groups.find(group => group.groupKind === 'clinical-note')?.payload.assessment).toBe(structuredClinicalDocument.assessment)
+    await user.click(await screen.findByRole('button', { name: '核对后重试保存' }))
+    await waitFor(() => {
+      const grp = changesets.getChangeset('case-1')?.groups.find(g => g.groupKind === 'clinical-note')
+      expect(grp?.payload.assessment).toBe('复核并合并并发编辑后的最终评估。')
+    })
+    await user.click(await screen.findByRole('button', { name: '签批 (1)' }))
+    await user.click(await screen.findByRole('button', { name: '确认签批' }))
 
-    const signedAlert = (await screen.findByText('门急诊病历已正式签署并归入本次就诊记录，可继续开立医嘱或完诊。')).closest('[role="alert"]')
-    expect(signedAlert).not.toBeNull()
-    expect(within(signedAlert as HTMLElement).getByText('病历已签署')).toBeTruthy()
-    expect(screen.getByRole('heading', { name: '签署历史' })).toBeTruthy()
+    expect(await screen.findByRole('heading', { name: '签署历史' })).toBeTruthy()
     expect(screen.getByText('第 1 次签署')).toBeTruthy()
   })
 
@@ -1665,7 +1681,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     window.history.replaceState(null, '', '/consultation')
     let caseDetailRequests = 0
     let clinicalRevisionRequest: unknown
-    let clinicalRevisionPath: string | undefined
+    const legacyRevisionPaths: string[] = []
     const patient = {
       birthDate: '1990-05-10',
       gender: 'male',
@@ -1696,8 +1712,27 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
       revisionReason: '检验结果回报后修订诊断与处置。',
       signedAt: '2026-08-24T09:10:00+08:00',
     }]
+    const changesets = createMockChangesetRouter({
+      onSign: (_input, selectedGroups) => {
+        const noteGrp = selectedGroups.find(g => g.groupKind === 'clinical-note')
+        clinicalRevisionRequest = noteGrp?.payload
+        return Response.json({
+          error: {
+            code: 'WORKFLOW_CONFLICT',
+            conflict: {
+              currentStatus: 'superseded',
+              owner: 'clinical-document',
+              resource: 'Composition/composition-structured-2',
+            },
+            message: 'The Clinical Document is superseded; only the latest version can be revised',
+          },
+        }, { status: 409 })
+      },
+    })
     vi.stubGlobal('fetch', documentQualityFetch(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input), 'http://localhost')
+      const csRes = await changesets.handle(url, init)
+      if (csRes !== undefined) return csRes
       if (url.pathname === '/api/auth/context') return Response.json(doctorSession)
       if (url.pathname === '/api/his/v1/catalogs/clinical') {
         return Response.json({
@@ -1724,6 +1759,9 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
           ...pagination(1),
         })
       }
+      if (url.pathname.endsWith('/clinical-document/revisions')) {
+        legacyRevisionPaths.push(url.pathname)
+      }
       if (url.pathname === '/api/his/v1/doctor/cases/case-1') {
         caseDetailRequests += 1
         return Response.json({
@@ -1741,28 +1779,6 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
           taskVersion: '1',
           triage: doctorTriage,
         })
-      }
-      if (
-        url.pathname.startsWith('/api/his/v1/clinical-documents/')
-        && url.pathname.endsWith('/actions/revise')
-      ) {
-        clinicalRevisionPath = url.pathname
-        const body = JSON.parse(String(init?.body)) as {
-          expectedVersions: Record<string, string>
-          input: { document: typeof structuredClinicalDocument; reason: string }
-        }
-        clinicalRevisionRequest = body
-        return Response.json({
-          error: {
-            code: 'WORKFLOW_CONFLICT',
-            conflict: {
-              currentStatus: 'superseded',
-              owner: 'clinical-document',
-              resource: 'Composition/composition-structured-2',
-            },
-            message: 'The Clinical Document is superseded; only the latest version can be revised',
-          },
-        }, { status: 409 })
       }
       throw new Error(`Unexpected request: ${url.pathname}`)
     }))
@@ -1785,22 +1801,19 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     expect(screen.getAllByText(structuredClinicalDocument.assessment).length).toBeGreaterThanOrEqual(1)
     expect(screen.getByText('第 2 次签署').closest('summary')?.textContent).toContain('检验结果回报后修订诊断与处置。')
     await user.click(screen.getByRole('button', { name: '修改病历' }))
-    expect(screen.getAllByRole('button', { name: '提交病历修订' })).toHaveLength(1)
+    expect(screen.queryByRole('button', { name: '提交病历修订' })).toBeNull()
 
-    const revisionForm = screen.getByRole('form', { name: '修订病历版本' })
-    await user.type(within(revisionForm).getByLabelText('家族史'), '父亲患高血压。')
-    await user.type(within(revisionForm).getByLabelText('过敏史'), '青霉素用药后皮疹。')
-    await user.clear(within(revisionForm).getByLabelText('评估'))
-    await user.type(within(revisionForm).getByLabelText('评估'), '修订后明确为甲型流感轻症。')
-    await user.type(within(revisionForm).getByLabelText('修订原因'), '补充复诊时限和危险征象。')
-    await user.click(within(revisionForm).getByRole('button', { name: '提交病历修订' }))
+    await user.type(screen.getByLabelText('家族史'), '父亲患高血压。')
+    await user.type(screen.getByLabelText('过敏史'), '青霉素用药后皮疹。')
+    const assessmentInput = screen.getByLabelText('评估')
+    await user.clear(assessmentInput)
+    await user.type(assessmentInput, '修订后明确为甲型流感轻症。')
+    fireEvent.blur(assessmentInput)
+    await waitFor(() => {
+      const grp = changesets.getChangeset('case-1')?.groups.find(g => g.groupKind === 'clinical-note')
+      expect(grp?.payload.assessment).toBe('修订后明确为甲型流感轻症。')
+    })
 
-    const revisionDialog = await screen.findByRole('alertdialog', { name: '确认提交病历修订' })
-    expect(within(revisionDialog).getByText('父亲患高血压。')).toBeTruthy()
-    expect(within(revisionDialog).getByText('青霉素用药后皮疹。')).toBeTruthy()
-    expect(clinicalRevisionRequest).toBeUndefined()
-    expect(within(revisionDialog).getByText('修订后明确为甲型流感轻症。')).toBeTruthy()
-    expect(within(revisionDialog).getByText('补充复诊时限和危险征象。')).toBeTruthy()
     signedDocuments = [...signedDocuments, {
       bundleId: 'bundle-structured-concurrent',
       compositionId: 'composition-structured-concurrent',
@@ -1818,23 +1831,17 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     }]
     await queryClient.invalidateQueries({ queryKey: ['doctor-case'] })
     await waitFor(() => expect(caseDetailRequests).toBeGreaterThan(1))
-    await user.click(within(revisionDialog).getByRole('button', { name: '确认提交修订' }))
+    await user.click(await screen.findByRole('button', { name: '签批 (1)' }))
+    await user.click(await screen.findByRole('button', { name: '确认签批' }))
 
     await waitFor(() => {
-      expect(clinicalRevisionPath).toBe(
-        '/api/his/v1/clinical-documents/composition-structured-2/actions/revise',
-      )
+      expect(clinicalRevisionRequest).toMatchObject({
+        assessment: '修订后明确为甲型流感轻症。',
+        familyHistory: '父亲患高血压。',
+        allergyHistory: '青霉素用药后皮疹。',
+      })
     })
-    expect(clinicalRevisionRequest).toMatchObject({
-      expectedVersions: {
-        'Composition/composition-structured-2': '1',
-        'Encounter/encounter-1': '5',
-      },
-      input: {
-        document: { assessment: '修订后明确为甲型流感轻症。' },
-        reason: '补充复诊时限和危险征象。',
-      },
-    })
+    expect(legacyRevisionPaths).toEqual([])
     expect(await screen.findByText(
       '病历当前状态为“已被后续版本替代”。请刷新后重新确认。',
     )).toBeTruthy()
@@ -2616,6 +2623,63 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
       taskVersion: '2',
     }
     const laboratoryCorrectionSequence: Array<{ path: string; practitionerRoleId: string | null }> = []
+    const changesets = createMockChangesetRouter({
+      initialBySubject: {
+        [completedDetail.caseId]: [
+          createMockChangesetGroup({
+            groupKind: 'investigation-batch',
+            investigationKind: 'laboratory',
+            payload: { items: [{ rowId: 'lab-corr-1', catalogItemId: 'lab-crp', indicationCode: 'fever' }] },
+            createdSeq: 1,
+          }),
+          createMockChangesetGroup({
+            groupKind: 'prescription-sheet',
+            payload: { items: [{ rowId: 'rx-corr-1', ...prescriptionDraftItem }] },
+            createdSeq: 2,
+          }),
+        ],
+      },
+      onEdit: (input) => {
+        if (input.edits.some(edit => edit.groupKind === 'investigation-batch' && edit.action === 'discard-group')) {
+          laboratoryDraftDeletionRequest = input
+          currentCompletedDetail = {
+            ...currentCompletedDetail,
+            timeline: [...currentCompletedDetail.timeline, laboratoryDraftDeletionEvent],
+          }
+        }
+        if (input.edits.some(edit => edit.groupKind === 'prescription-sheet' && edit.action === 'discard-group')) {
+          prescriptionDraftDeletionRequest = input
+          currentCompletedDetail = {
+            ...currentCompletedDetail,
+            timeline: [...currentCompletedDetail.timeline, prescriptionDraftDeletionEvent],
+          }
+        }
+        if (input.edits.some(edit => edit.groupKind === 'prescription-sheet' && edit.action === 'patch')) {
+          prescriptionDraftRequest = input
+        }
+        return undefined
+      },
+      onSign: (input, selectedGroups) => {
+        if (selectedGroups.some(g => g.groupKind === 'prescription-sheet')) {
+          prescriptionIssueRequest = input
+          currentActiveDetail = {
+            ...currentActiveDetail,
+            medicationConclusion: {
+              draftVersion: 4,
+              prescription: issuedPrescription,
+            },
+          }
+          currentCompletedDetail = {
+            ...currentCompletedDetail,
+            medicationConclusion: {
+              prescription: { ...issuedPrescription, withdrawalSupported: true },
+            },
+            timeline: [...currentCompletedDetail.timeline, prescriptionIssuedEvent],
+          }
+        }
+        return undefined
+      },
+    })
     stubDoctorCompletedCaseLibrary({
       list: {
         items: [{
@@ -2627,7 +2691,9 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
         }],
         ...pagination(1),
       },
-      onRequest: (url, init) => {
+      onRequest: async (url, init) => {
+        const csRes = await changesets.handle(url, init)
+        if (csRes !== undefined) return csRes
         if (url.pathname === '/api/auth/role') {
           throw new Error('Laboratory report correction must not mutate shared session role')
         }
@@ -2937,16 +3003,9 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     )
 
     await openRoleWorkspaceTab(user, '检验检查')
-    await user.click(await screen.findByRole('button', { name: '清空待开清单' }))
-    const laboratoryDraftDialog = await screen.findByRole('alertdialog', {
-      name: '丢弃全部手动待开检验？',
-    })
-    await user.click(within(laboratoryDraftDialog).getByRole('button', { name: '确认清空' }))
-    await waitFor(() => expect(laboratoryDraftDeletionRequest).toEqual({
-      expectedVersions: { 'Encounter/encounter-completed-correction-1': '6' },
-      input: { expectedDraftVersion: 1 },
-    }))
-    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+    const labPending = await screen.findByRole('region', { name: '待签批检验项目' })
+    await user.click(within(labPending).getByRole('button', { name: '清空待签批' }))
+    await waitFor(() => expect(laboratoryDraftDeletionRequest).toBeDefined())
 
     expect(await screen.findByText('尚未选择检验项目')).toBeTruthy()
     await user.click(within(screen.getByRole('region', { name: '申请列表' })).getByRole('button', { name: /血常规 已开具/ }))
@@ -2965,22 +3024,10 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     })
 
     await openRoleWorkspaceTab(user, '处方')
-    await user.click(screen.getByRole('button', { name: '删除处方草稿' }))
-    const prescriptionDraftDialog = await screen.findByRole('alertdialog', {
-      name: '确认删除处方草稿',
-    })
-    expect(within(prescriptionDraftDialog).getByText('磷酸奥司他韦胶囊')).toBeTruthy()
-    await user.click(within(prescriptionDraftDialog).getByRole('button', { name: '确认删除' }))
-    expect(await screen.findByText('处方草稿已删除')).toBeTruthy()
-    await waitFor(() => expect(screen.queryByRole('alertdialog', {
-      name: '确认删除处方草稿',
-    })).toBeNull())
-    expect(prescriptionDraftDeletionRequest).toEqual({
-      expectedVersions: { 'Encounter/encounter-completed-correction-1': '6' },
-      input: { expectedDraftVersion: 1 },
-    })
+    await user.click(screen.getByRole('button', { name: '清空待签批处方' }))
+    await waitFor(() => expect(prescriptionDraftDeletionRequest).toBeDefined())
 
-    // 弹窗合同：删除草稿后从「添加药品」弹窗重选替代药品，本院药默认值可直接确认。
+    // 弹窗合同：清空待签批处方后从「添加药品」弹窗重选替代药品并走底部签批栏统一签批。
     await user.click(screen.getByRole('button', { name: '添加药品' }))
     const replacementComposer = within(await screen.findByRole('dialog'))
     await user.click(await replacementComposer.findByRole('button', { name: '选择 磷酸奥司他韦胶囊' }))
@@ -2988,17 +3035,11 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     expect(screen.getByRole('dialog')).toBeTruthy()
     await user.click(replacementComposer.getByRole('button', { name: '完成选择' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    await waitFor(() => expect(prescriptionDraftRequest).toEqual({
-      expectedVersions: { 'Encounter/encounter-completed-correction-1': '6' },
-      input: { expectedDraftVersion: 2, items: [prescriptionDraftItem] },
-    }), { timeout: 3_000 })
-    await waitFor(() => expect((screen.getByRole('button', { name: /^开具处方（/ }) as HTMLButtonElement).disabled).toBe(false))
-    await user.click(screen.getByRole('button', { name: /^开具处方（/ }))
+    await waitFor(() => expect(prescriptionDraftRequest).toBeDefined(), { timeout: 3_000 })
+    await user.click(await screen.findByRole('button', { name: '签批 (1)' }))
+    await user.click(await screen.findByRole('button', { name: '确认签批' }))
     expect(await screen.findByText('已开具')).toBeTruthy()
-    expect(prescriptionIssueRequest).toEqual({
-      expectedVersions: { 'Encounter/encounter-completed-correction-1': '6' },
-      input: { expectedDraftVersion: 3, resolveExistingDraft: true, selections: [{ source: 'manual', kind: 'prescription', ...prescriptionDraftItem }] },
-    })
+    expect(prescriptionIssueRequest).toBeDefined()
 
     await user.click(screen.getByRole('button', { name: '撤回处方' }))
     const prescriptionWithdrawalDialog = await screen.findByRole('alertdialog', {

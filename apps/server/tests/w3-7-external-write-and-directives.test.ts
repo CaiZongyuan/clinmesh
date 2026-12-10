@@ -1617,6 +1617,8 @@ describe('Preview W3-7: external-write-port, structured-directive, lease fencing
     expect(rxDirective.directiveKind).toBe('prescription-sheet')
     expect(Array.isArray(rxDirective.structuredSummary.items)).toBe(true)
     expect((rxDirective.structuredSummary.items as unknown[]).length).toBe(1)
+    expect(rxDirective.structuredSummary.items).toEqual([expect.objectContaining({ display: '磷酸奥司他韦胶囊', doseText: '75 mg', frequencyCode: 'BID', routeCode: 'PO', courseDays: 5, quantity: 10 })])
+    expect(labDirective.structuredSummary.items).toEqual([expect.objectContaining({ display: '血常规', indicationCode: 'fever' })])
 
     // 此时用药结论已被注入端口满足，但未确认录入的结构化指令按完诊条件阻断完诊并列出指令
     const compUnacked = encounterCompletionPreviewSchema.parse(await (await runtime.app.request(

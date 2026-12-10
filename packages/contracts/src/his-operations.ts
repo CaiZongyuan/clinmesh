@@ -371,8 +371,8 @@ const operationCliMetadataList = [
     },
     risk: 'read',
     roles: ['administrator', 'outpatient-doctor', 'inpatient-doctor'],
-    summary: 'Search the active diagnosis reference catalog',
-    version: 2,
+    summary: 'Search the active diagnosis reference catalog by keywords or exact conceptId',
+    version: 3,
   },
   {
     cliPath: ['reference', 'medications', 'search'],
@@ -384,8 +384,8 @@ const operationCliMetadataList = [
     },
     risk: 'read',
     roles: ['administrator', 'outpatient-doctor', 'inpatient-doctor'],
-    summary: 'Search the active medication reference catalog, including single-character keywords and deterministically derived defaultRouteCode and allowedRouteCodes across the eight controlled MedicationRoute codes',
-    version: 4,
+    summary: 'Search the active medication reference catalog by keywords or exact productId, returning the specific package and deterministically derived defaultRouteCode and allowedRouteCodes across the eight controlled MedicationRoute codes',
+    version: 5,
   },
   {
     cliPath: ['reference', 'laboratory', 'search'],

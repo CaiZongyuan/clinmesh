@@ -65,6 +65,8 @@ ClinMesh 实现现场普通门诊闭环，同一个 `Encounter` 贯穿挂号、�
 
 ## 门诊诊断草稿与线性确认修订
 
+参考诊断支持通过 `reference.diagnoses.search` 的 `conceptId` 精确读取当前目录名称与编码，未知或停用 ID 返回空列表。门诊共享待签批诊断及助手草稿刷新后按持久化 ID 恢复展示与编辑目标，不依赖当前搜索页；目录响应由共享 schema 校验。
+
 门诊诊断基于版本化 `diagnosis_catalog` 受控 ICD-10 条目在 `diagnosis_state` 保存 1–8 条诊断、主次角色与可选备注，以 `Encounter` expected version 与单调 `expectedDraftVersion` 做 CAS；保存草稿不创建 `Condition`，提交空 `entries` 显式丢弃草稿并递增版本而不改动已确认诊断。目录弹窗支持连续加入最多 8 项并维护唯一主诊断，与 Agent 建议共用待办清单（含 Agent 项时额外核验准备代次与资料指纹，见[准备临床确认决策](../decisions/implemented/architecture/2026-10-18-prepared-clinical-confirmation.md)）；确认发送前冻结载荷与幂等键，未知结果先查医生 Session 原回执，确定冲突时释放冻结并保留整组草稿（见[连续办理私稿与逐项原回执恢复](clinical-workflows.md#连续办理私稿与逐项原回执恢复)与[浏览器未提交私稿](storage.md#浏览器未提交私稿)）。
 
 正式确认要求恰有一个主诊断，在同一事务创建 `encounter-diagnosis` 类别的 FHIR R5 `Condition`、更新 `Encounter.diagnosis.use`、写入 `Provenance`、清空草稿并追加线性 `diagnosis_confirmation`（再次确认将上一版 `Condition` 标为 `verificationStatus=entered-in-error`）；处方审方、病例库筛选与完诊门禁仅读取最新确认版本。

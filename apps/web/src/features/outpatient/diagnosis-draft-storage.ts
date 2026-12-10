@@ -44,8 +44,12 @@ export function hasPendingDiagnosisEdits(scope: string, fallbackEntries: Diagnos
   } catch { return true }
 }
 
-export function useDiagnosisComposerDraft(scope: string, editingId?: string) {
-  const stored = useStoredInvestigationValue(`${investigationDraftPrefix}diagnosis-composer:v2:${scope}`, composerStateSchema, { adding: null, editors: {} })
+export function useDiagnosisComposerDraft(scope: string | undefined, editingId?: string) {
+  const stored = useStoredInvestigationValue(
+    scope === undefined ? undefined : `${investigationDraftPrefix}diagnosis-composer:v2:${scope}`,
+    composerStateSchema,
+    { adding: null, editors: {} },
+  )
   return { failed: stored.failed, editors: stored.value.editors, value: editingId === undefined ? stored.value.adding : stored.value.editors[editingId] ?? null,
     save: (update: (previous: ComposerDraft | null) => ComposerDraft | null) => stored.save(previous => {
       if (editingId === undefined) return { ...previous, adding: update(previous.adding) }
@@ -66,6 +70,8 @@ export function useDiagnosisComposerDraft(scope: string, editingId?: string) {
     clear: () => stored.save(() => ({ adding: null, editors: {} })),
   }
 }
+
+export { draftSchema as legacyDiagnosisDraftSchema, composerStateSchema as legacyDiagnosisComposerSchema }
 
 export function clearDiagnosisPrivateDraftForHydration(scope: string) {
   ensureInvestigationDraftsCleared()

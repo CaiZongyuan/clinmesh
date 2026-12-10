@@ -1,11 +1,14 @@
+import { readClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
 import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
 import { doctorCaseDetailSchema } from '@clinmesh/contracts/his'
 import { startBrowserServer } from '../../server/tests/browser-server.ts'
 import { persona, startConsultationCase, StubSyntheaProvider } from '../../server/tests/fixtures/consultation.ts'
 import { expect, test } from './fixtures.ts'
+import { signChangesetInWorkspace } from './outpatient-order-gate.fixture.ts'
 
 test('confirms specialty visit classification, signs and revises clinical documents with contextual histories', async ({ page, webRoot }) => {
   const server = await startBrowserServer(webRoot, {
+    extraEnabledModules: ['clinical-proposal'],
     syntheaProvider: new StubSyntheaProvider(),
     chatCompletionsProvider: { async completeJson() {
       return { content: JSON.stringify(persona), model: 'synthetic' }
@@ -57,11 +60,17 @@ test('confirms specialty visit classification, signs and revises clinical docume
       await expect(field).toHaveAttribute('required', '')
       await expect(page.locator('[data-clinical-document-field]').filter({ has: field }).locator('[data-required-indicator]')).toHaveText('*')
     }
+    const readNotePayload = async () => {
+      const parsed = readClinicalChangesetResponseSchema.parse(await (await page.request.get(
+        `${server.origin}/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=${encodeURIComponent(started.outpatientCaseId)}`,
+      )).json())
+      return parsed.changeset?.groups.find(group => group.groupKind === 'clinical-note' && group.status === 'draft')?.payload
+    }
     await page.getByLabel('家族史', { exact: true }).fill('父亲患高血压，患者自述。')
     await page.getByLabel('过敏史', { exact: true }).fill('青霉素用药后皮疹，患者自述。')
     await page.getByLabel('现病史', { exact: true }).fill('')
-    await page.getByRole('button', { name: '保存病历草稿', exact: true }).click()
-    await expect.poll(async () => (await read()).clinicalDocument?.draft?.familyHistory).toBe('父亲患高血压，患者自述。')
+    await page.getByLabel('现病史', { exact: true }).blur()
+    await expect.poll(async () => (await readNotePayload())?.familyHistory).toBe('父亲患高血压，患者自述。')
     await page.reload()
     await openWorkspaceTab(page, '病历记录')
     await expect(page.getByLabel('家族史', { exact: true })).toHaveValue('父亲患高血压，患者自述。')
@@ -72,27 +81,21 @@ test('confirms specialty visit classification, signs and revises clinical docume
       ['主诉', '头晕一周。'], ['既往史', '既往高血压。'], ['体格检查', '查体未见明显异常。'],
       ['辅助检查', '暂无检查。'], ['评估', '继续评估。'], ['处置', '门诊随访。'], ['随访', '加重时及时就诊。'],
     ]) await page.getByLabel(label!, { exact: true }).fill(text!)
-    await page.getByRole('button', { name: '签署病历', exact: true }).click()
-    await expect(page.getByRole('alertdialog', { name: '确认签署病历', exact: true })).toHaveCount(0)
-    expect(await page.getByLabel('月经史', { exact: true }).evaluate(element => (element as HTMLTextAreaElement).validity.valueMissing)).toBe(true)
+    await page.getByLabel('随访', { exact: true }).blur()
+    // 妇科初诊未填月经史/孕产史时，底栏签批预演返回拦截提示并禁止确认签批。
+    const signBar = page.locator('[data-changeset-sign-bar="true"]')
+    await expect(signBar.getByRole('button', { name: '签批 (1)', exact: true })).toBeEnabled()
+    await signBar.getByRole('button', { name: '签批 (1)', exact: true }).click()
+    const blockedDialog = page.getByRole('alertdialog', { name: /^签批确认（/ })
+    await expect(blockedDialog).toBeVisible()
+    await expect(blockedDialog.getByRole('button', { name: '确认签批', exact: true })).toBeDisabled()
+    await blockedDialog.getByRole('button', { name: '返回修改', exact: true }).click()
+    await expect(blockedDialog).toHaveCount(0)
+
     await page.getByLabel('月经史', { exact: true }).fill('患者自述已绝经。')
     await page.getByLabel('孕产史', { exact: true }).fill('患者自述孕2产2。')
-    await page.getByRole('button', { name: '签署病历', exact: true }).click()
-    const dialog = page.getByRole('alertdialog', { name: '确认签署病历', exact: true })
-    await expect(dialog).toContainText('患者自述已绝经。')
-    await expect(dialog).toContainText('患者自述孕2产2。')
-    await expect(dialog).toContainText('父亲患高血压，患者自述。')
-    await expect(dialog).toContainText('青霉素用药后皮疹，患者自述。')
-    const commit = dialog.getByRole('button', { name: '确认签署病历', exact: true })
-    await expect(commit).toBeEnabled()
-    await dialog.getByRole('button', { name: '取消', exact: true }).click()
-    await expect(dialog).toHaveCount(0)
-    await page.getByRole('button', { name: '签署病历', exact: true }).click()
-    await expect(dialog).toBeVisible()
-    await expect(dialog.getByRole('checkbox')).toHaveCount(0)
-    await expect(commit).toBeEnabled()
-    await commit.click()
-    await expect(dialog).toHaveCount(0)
+    await page.getByLabel('孕产史', { exact: true }).blur()
+    await signChangesetInWorkspace(page, { expectedGroups: 1 })
     await expect.poll(async () => (await read()).clinicalDocument!.signed.length).toBe(1)
     expect((await read()).clinicalDocument!.signed[0]!.content.historyOfPresentIllness).toBe(hpiText)
     expect((await read()).clinicalDocument!.signed[0]!.content).toMatchObject({
@@ -100,32 +103,22 @@ test('confirms specialty visit classification, signs and revises clinical docume
       familyHistory: '父亲患高血压，患者自述。', allergyHistory: '青霉素用药后皮疹，患者自述。',
     })
     await page.getByRole('button', { name: '修改病历', exact: true }).click()
-    const revision = page.getByRole('form', { name: '修订病历版本', exact: true })
     const history = page.getByRole('region', { name: '签署历史', exact: true })
     await expect(history.locator('details[open]')).toHaveCount(0)
     await history.locator('summary').filter({ hasText: '第 1 次签署' }).click()
     await expect(history.locator('[data-clinical-document-field="familyHistory"]')).toContainText('父亲患高血压，患者自述。')
-    await expect(revision.getByLabel('家族史', { exact: true })).toHaveValue('父亲患高血压，患者自述。')
-    await expect(revision.getByLabel('过敏史', { exact: true })).toHaveValue('青霉素用药后皮疹，患者自述。')
-    await expect(revision.getByLabel('月经史', { exact: true })).toHaveValue('患者自述已绝经。')
-    await expect(revision.getByLabel('孕产史', { exact: true })).toHaveValue('患者自述孕2产2。')
-    await revision.getByLabel('月经史', { exact: true }).fill('')
-    await revision.getByLabel('修订原因', { exact: true }).fill('核对病史。')
-    await revision.getByRole('button', { name: '提交病历修订', exact: true }).click()
-    await expect(page.getByRole('alertdialog', { name: '确认提交病历修订', exact: true })).toHaveCount(0)
-    await revision.getByLabel('月经史', { exact: true }).fill('患者自述已绝经。')
-    await revision.getByLabel('家族史', { exact: true }).fill('')
-    await revision.getByLabel('过敏史', { exact: true }).fill('过敏药物待进一步核实。')
-    await revision.getByLabel('修订原因', { exact: true }).fill('重新核对家族及过敏自述。')
+    await expect(page.getByLabel('家族史', { exact: true })).toHaveValue('父亲患高血压，患者自述。')
+    await expect(page.getByLabel('过敏史', { exact: true })).toHaveValue('青霉素用药后皮疹，患者自述。')
+    await expect(page.getByLabel('月经史', { exact: true })).toHaveValue('患者自述已绝经。')
+    await expect(page.getByLabel('孕产史', { exact: true })).toHaveValue('患者自述孕2产2。')
+
+    await page.getByLabel('家族史', { exact: true }).fill('')
+    await page.getByLabel('过敏史', { exact: true }).fill('过敏药物待进一步核实。')
+    await page.getByLabel('过敏史', { exact: true }).blur()
     await history.locator('summary').filter({ hasText: '第 1 次签署' }).click()
-    await expect(revision.getByLabel('家族史', { exact: true })).toHaveValue('')
-    await expect(revision.getByLabel('过敏史', { exact: true })).toHaveValue('过敏药物待进一步核实。')
-    await revision.getByRole('button', { name: '提交病历修订', exact: true }).click()
-    const revisionDialog = page.getByRole('alertdialog', { name: '确认提交病历修订', exact: true })
-    await expect(revisionDialog.locator('[data-clinical-document-field="familyHistory"]')).toContainText('未记录')
-    await expect(revisionDialog).toContainText('过敏药物待进一步核实。')
-    await revisionDialog.getByRole('button', { name: '确认提交修订', exact: true }).click()
-    await expect(revisionDialog).toHaveCount(0)
+    await expect(page.getByLabel('家族史', { exact: true })).toHaveValue('')
+    await expect(page.getByLabel('过敏史', { exact: true })).toHaveValue('过敏药物待进一步核实。')
+    await signChangesetInWorkspace(page, { expectedGroups: 1 })
     await expect.poll(async () => (await read()).clinicalDocument!.signed.length).toBe(2)
     expect((await read()).clinicalDocument!.signed.map(document => ({ familyHistory: document.content.familyHistory, allergyHistory: document.content.allergyHistory })))
       .toEqual([
@@ -134,12 +127,11 @@ test('confirms specialty visit classification, signs and revises clinical docume
       ])
     await expect(history.locator('summary').nth(0)).toContainText('第 2 次签署')
     await expect(history.locator('summary').nth(0)).toContainText('当前生效')
-    await expect(history.locator('summary').nth(0)).toContainText('重新核对家族及过敏自述。')
     await expect(history.locator('details[open]')).toHaveCount(0)
-    await revision.getByLabel('家族史', { exact: true }).fill('第三版补充家族史。')
-    await revision.getByLabel('修订原因', { exact: true }).fill('补充再次核对的家族史。')
-    await revision.getByRole('button', { name: '提交病历修订', exact: true }).click()
-    await revisionDialog.getByRole('button', { name: '确认提交修订', exact: true }).click()
+
+    await page.getByLabel('家族史', { exact: true }).fill('第三版补充家族史。')
+    await page.getByLabel('家族史', { exact: true }).blur()
+    await signChangesetInWorkspace(page, { expectedGroups: 1 })
     await expect.poll(async () => (await read()).clinicalDocument!.signed.length).toBe(3)
     await page.reload()
     await openWorkspaceTab(page, '病历记录')
@@ -148,9 +140,8 @@ test('confirms specialty visit classification, signs and revises clinical docume
     for (const [index, version] of [3, 2, 1].entries()) await expect(summaries.nth(index)).toContainText(`第 ${version} 次签署`)
     await expect(history.locator('details[open]')).toHaveCount(0)
     await page.getByRole('button', { name: '修改病历', exact: true }).click()
-    await expect(revision.getByLabel('家族史', { exact: true })).toHaveValue('第三版补充家族史。')
-    await revision.getByLabel('家族史', { exact: true }).fill('尚未提交的第四版家族史。')
-    await revision.getByLabel('修订原因', { exact: true }).fill('尚未提交的修订原因。')
+    await expect(page.getByLabel('家族史', { exact: true })).toHaveValue('第三版补充家族史。')
+    await page.getByLabel('家族史', { exact: true }).fill('尚未提交的第四版家族史。')
     for (const summary of await summaries.all()) await summary.click()
     await expect(history.locator('details[open]')).toHaveCount(3)
     const versions = history.locator('details')
@@ -158,14 +149,14 @@ test('confirms specialty visit classification, signs and revises clinical docume
     await expect(versions.nth(1).locator('[data-clinical-document-field="familyHistory"]')).toContainText('未记录')
     await expect(versions.nth(2).locator('[data-clinical-document-field="familyHistory"]')).toContainText('父亲患高血压，患者自述。')
     await expect(versions.nth(2).locator('[data-clinical-document-field="allergyHistory"]')).toContainText('青霉素用药后皮疹，患者自述。')
-    await expect(revision.getByLabel('家族史', { exact: true })).toHaveValue('尚未提交的第四版家族史。')
-    await expect(revision.getByLabel('修订原因', { exact: true })).toHaveValue('尚未提交的修订原因。')
+    await expect(page.getByLabel('家族史', { exact: true })).toHaveValue('尚未提交的第四版家族史。')
     await page.setViewportSize({ width: 900, height: 800 })
     expect(await history.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true)
-    expect(await revision.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true)
-    const revisionBounds = await revision.boundingBox()
+    const recordSection = page.locator('[data-changeset-section="record"]')
+    expect(await recordSection.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true)
+    const familyBounds = await page.getByLabel('家族史', { exact: true }).boundingBox()
     const historyBounds = await history.boundingBox()
-    expect(revisionBounds!.y + revisionBounds!.height).toBeLessThan(historyBounds!.y)
+    expect(familyBounds!.y + familyBounds!.height).toBeLessThan(historyBounds!.y)
     expect(errors).toEqual([])
   } finally { await server.close() }
 })

@@ -41,13 +41,13 @@ export async function openOutpatientInvestigationActions(page: Page, subject: Ou
   await page.getByRole('tab', { name: '在诊', exact: true }).click()
   await page.getByRole('button', { name: `选择病例 ${subject.before.patient.name}`, exact: true }).click()
   await openWorkspaceTab(page, '检验检查')
-  await page.getByRole('tab', { name: /^检验 \d+$/ }).click()
+  await page.getByRole('tab', { name: /^检验(?:\s+\d+)?$/ }).click()
 }
 
 /** 第二项真实提交后丢响应，恢复只查原回执，第三项须另一次人工确认。 */
 export async function runOutpatientInvestigationCancelJourney(page: Page, subject: OutpatientCancelPatient,
   loseSecondResponse = false, step = async (_caption: string) => {}) {
-  const panel = page.getByRole('tabpanel', { name: /^检验 \d+$/ })
+  const panel = page.getByRole('tabpanel', { name: /^检验(?:\s+\d+)?$/ })
   const list = panel.getByRole('region', { name: '申请列表', exact: true })
   await expect(list.getByRole('checkbox', { name: /^选择取消：/ })).toHaveCount(subject.requestIds.length)
   await list.getByRole('button', { name: '全选本页可取消申请', exact: true }).click()

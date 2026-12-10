@@ -436,7 +436,7 @@ export interface DiagnosisCatalogSelection {
   referenceConcept?: DiagnosisDraftEntry['referenceConcept']
 }
 
-function diagnosisReferenceSnapshot(concept: ReferenceConcept) {
+export function diagnosisReferenceSnapshot(concept: ReferenceConcept) {
   return {
     code: concept.code,
     display: concept.display,
@@ -666,16 +666,17 @@ export interface DiagnosisComposerTarget {
 
 /** 同窗连续加入；页面拥有完整诊断组，未加入的输入也按就诊私有保存。 */
 export function DiagnosisComposerDialog({
-  atCapacity = false, defaultRole, disabled = false, draftScope, excludedIds, localCatalog, locale, onConfirm, onOpenChange, open, pendingItems, search, target,
+  atCapacity = false, defaultRole, disabled = false, draftScope, errorMessage, excludedIds, localCatalog, locale, onConfirm, onOpenChange, open, pendingItems, search, target,
 }: {
   atCapacity?: boolean
   defaultRole: DiagnosisDraftEntry['role']
   disabled?: boolean
-  draftScope: string
+  draftScope?: string | undefined
+  errorMessage?: string | null | undefined
   excludedIds: ReadonlySet<string>
   localCatalog: ClinicalCatalog['diagnoses']
   locale: WorkspaceLocale
-  onConfirm: (selection: DiagnosisCatalogSelection, role: DiagnosisDraftEntry['role'], note: string) => boolean
+  onConfirm: (selection: DiagnosisCatalogSelection, role: DiagnosisDraftEntry['role'], note: string) => boolean | Promise<boolean>
   onOpenChange: (open: boolean) => void
   open: boolean
   pendingItems?: ReactNode
@@ -713,20 +714,21 @@ export function DiagnosisComposerDialog({
     composer.save(previous => ({ ...selection, role: previous?.role ?? defaultRole, note: previous?.note ?? '',
       ...(target === undefined ? {} : { editingId: target.key }) }))
   }
-  const confirm = () => {
+  const confirm = async () => {
     if (selected === undefined || disabled || composer.failed || atCapacity && target === undefined || excludedIds.has(selected.catalogItemId)) return
-    if (!onConfirm(selected, role, note.trim())) return
+    if (!await onConfirm(selected, role, note.trim())) return
     composer.save(() => null)
     if (target !== undefined) onOpenChange(false)
   }
   return (
-    <Dialog onOpenChange={onOpenChange} open={open}>
+    <Dialog pending={disabled} onOpenChange={onOpenChange} open={open}>
       <DialogContent className="flex h-[min(720px,calc(100svh-2.5rem))] flex-col sm:max-w-4xl" data-agent-catalog="diagnosis">
         <DialogHeader>
           <DialogTitle>{target === undefined ? messages.chooseDiagnosis : messages.editDiagnosis}</DialogTitle>
           <DialogDescription>{messages.diagnosisDescription}</DialogDescription>
         </DialogHeader>
         <OrderComposerLayout locale={locale} catalog={open ? <DiagnosisCatalogPicker active={open} disabled={disabled || composer.failed || atCapacity && target === undefined} excludedIds={excludedIds} localCatalog={localCatalog} locale={locale} onSelect={select} search={search} selectedId={selected?.catalogItemId} /> : null}>
+          {errorMessage == null ? null : <p role="alert" className="text-sm text-destructive">{errorMessage}</p>}
           {pendingItems}
           {composer.failed ? <p role="alert">{locale === 'zh-CN' ? '诊断输入无法读取或保存，请确认清空草稿后再试。' : 'The diagnosis draft could not be read or saved. Confirm discarding it before continuing.'}</p> : null}
           {selected === undefined ? null : (
@@ -828,17 +830,18 @@ export function referenceProductInsertTarget(product: ReferenceMedicationProduct
 
 /** 目录保持打开以连续加入；待开清单由处方页面拥有，最终仍整单开具。 */
 export function MedicationComposerDialog({
-  atCapacity = false, disabled = false, draftItems, draftScope, excludedIds, localCatalog, locale, lockedSource, onConfirm, onOpenChange, open, pendingItems, search, target,
+  atCapacity = false, disabled = false, draftItems, draftScope, errorMessage, excludedIds, localCatalog, locale, lockedSource, onConfirm, onOpenChange, open, pendingItems, search, target,
 }: {
   atCapacity?: boolean
   disabled?: boolean
   draftItems: PrescriptionDraftLine[]
-  draftScope: string
+  draftScope?: string | undefined
+  errorMessage?: string | null | undefined
   excludedIds: ReadonlySet<string>
   localCatalog: PrescriptionMedication[]
   locale: WorkspaceLocale
   lockedSource?: MedicationCatalogSource | undefined
-  onConfirm: (selection: MedicationCatalogSelection, fields: MedicationComposerFields) => boolean
+  onConfirm: (selection: MedicationCatalogSelection, fields: MedicationComposerFields) => boolean | Promise<boolean>
   onOpenChange: (open: boolean) => void
   open: boolean
   pendingItems?: ReactNode | ((openInsert: (target: MedicationPackageInsertTarget) => void) => ReactNode)
@@ -921,14 +924,14 @@ export function MedicationComposerDialog({
   }
   const fieldsValid = selected !== undefined && !composer.failed && invalidFields.size === 0 && !(atCapacity && target === undefined)
   const invalidLabels = [...invalidFields].flatMap(field => field === 'instructions' ? [] : [({ doseText: messages.dose, frequencyCode: messages.frequency, routeCode: messages.route, courseDays: messages.course, quantity: messages.quantity })[field]]).join(locale === 'zh-CN' ? '、' : ', ')
-  const confirm = () => {
+  const confirm = async () => {
     if (selected === undefined || disabled || !fieldsValid) return
-    if (!onConfirm(selected, { courseDays, doseText: doseText.trim(), frequencyCode: frequencyCode.trim(), ...(instructions.trim() ? { instructions: instructions.trim() } : {}), quantity, routeCode: routeCode.trim() })) return
+    if (!await onConfirm(selected, { courseDays, doseText: doseText.trim(), frequencyCode: frequencyCode.trim(), ...(instructions.trim() ? { instructions: instructions.trim() } : {}), quantity, routeCode: routeCode.trim() })) return
     composer.save(() => null)
     if (target !== undefined) onOpenChange(false)
   }
   return (
-    <Dialog onOpenChange={onOpenChange} open={open}>
+    <Dialog pending={disabled} onOpenChange={onOpenChange} open={open}>
       <DialogContent className="flex h-[min(720px,calc(100svh-2.5rem))] flex-col sm:max-w-4xl" data-agent-catalog="medication">
         <DialogHeader>
           <DialogTitle>{target === undefined ? messages.chooseMedication : messages.editMedication}</DialogTitle>
@@ -936,6 +939,7 @@ export function MedicationComposerDialog({
         </DialogHeader>
         <OrderComposerLayout locale={locale} catalog={open ? <MedicationCatalogPicker active={open} defaultSource={target?.selection.kind ?? (draft?.referenceProduct === undefined ? 'local' : 'reference')} disabled={disabled || composer.failed || atCapacity && target === undefined} excludedIds={excludedIds} localCatalog={localCatalog} locale={locale} lockedSource={lockedSource} onOpenInsert={setInsertTarget} onSelect={select} search={search} {...(selected === undefined ? {} : { selectedId: medicationComposerSelectionId(selected) })} /> : null}>
           {typeof pendingItems === 'function' ? pendingItems(setInsertTarget) : pendingItems}
+          {errorMessage == null ? null : <p role="alert" className="text-sm text-destructive">{errorMessage}</p>}
           {composer.failed ? <p role="alert">{locale === 'zh-CN' ? '用药输入无法读取或保存，请确认清空草稿后再试。' : 'The medicine draft could not be read or saved. Confirm discarding the draft before continuing.'}</p> : null}
           {selected === undefined ? null : (
             <section aria-label={messages.medicationDetails} className="flex flex-col gap-4 border-t p-4">

@@ -1,0 +1,1157 @@
+// @vitest-environment jsdom
+import { LegacyDraftMigrationBanner, detectOutpatientLegacyDrafts } from '../outpatient/index.ts'
+import type { AgentActionProposal } from '@clinmesh/contracts/agent-actions'
+import type { AgentContentBlock } from '@clinmesh/contracts/agent-sessions'
+import {
+  CLINICAL_PROPOSAL_ERROR_CODES,
+  type ChangesetAgentDraftEntry,
+  type ClinicalChangesetGroupView,
+  type ClinicalChangesetSignPreviewResult,
+  type ClinicalChangesetView,
+  type ClinicalDirectiveReceiptView,
+} from '@clinmesh/contracts/clinical-proposal'
+import { Textarea } from '@clinmesh/ui/components/textarea'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ApiClientError } from '../../shell/api-client.ts'
+import {
+  AssistantProposalReceipt,
+  ChangesetRecoveryPanel,
+  ClinicalSignBar,
+  InlineDraftFieldWrapper,
+  InlineDraftListRow,
+  PhysicalExamMeasurementsDraftList,
+  SectionDraftToolbar,
+  StructuredDirectiveCard,
+  computeOutpatientSectionBadgeCounts,
+  extractPhysicalExamMeasurementDrafts,
+  extractProposalReceiptsFromBlocks,
+  filterSafeAgentDrafts,
+  isAllowedAgentDraftForMerge,
+  resolveScalarFieldDraftState,
+  useClinicalChangeset,
+  useClinicalProposalLocatorStore,
+} from './index.ts'
+
+const NOW = '2026-12-09T09:30:00+08:00'
+const DIGEST = 'a'.repeat(64)
+
+function makeDraft(overrides: Partial<ChangesetAgentDraftEntry> = {}): ChangesetAgentDraftEntry {
+  return {
+    draftId: 'draft-1',
+    turnId: 'turn-1',
+    fieldPath: 'clinicalNote.presentIllness',
+    kind: 'fill',
+    value: '阵发性胸闷 3 天，活动后加重。',
+    proposedByActorId: 'agent-1',
+    proposedByPractitionerRoleId: null,
+    proposedAt: NOW,
+    sourceReferences: [{ reference: 'Encounter/enc-1', versionId: '1' }],
+    stale: false,
+    staleReason: null,
+    staleDetectedAt: null,
+    precheck: {
+      status: 'passed',
+      cdsEvaluated: true,
+      checkedAt: NOW,
+      issues: [],
+    },
+    ...overrides,
+  }
+}
+
+function makeGroup(overrides: Partial<ClinicalChangesetGroupView> = {}): ClinicalChangesetGroupView {
+  return {
+    groupId: 'grp-note-1',
+    groupKind: 'clinical-note',
+    investigationKind: null,
+    orderAction: null,
+    stepNo: 1,
+    createdSeq: 1,
+    status: 'draft',
+    executionBinding: 'internal-command',
+    payload: {},
+    lockedFieldPaths: [],
+    agentDrafts: [],
+    executionIdempotencyKey: null,
+    attemptActorId: null,
+    attemptPractitionerRoleId: null,
+    leaseVersion: 0,
+    reconciliationState: null,
+    supersededByGroupId: null,
+    directiveReceipt: null,
+    error: null,
+    downstreamStatus: null,
+    downstreamSource: null,
+    downstreamReason: null,
+    returnResolution: null,
+    createdAt: NOW,
+    updatedAt: NOW,
+    ...overrides,
+  }
+}
+
+function makeChangeset(groups: ClinicalChangesetGroupView[], rev = 1): ClinicalChangesetView {
+  return {
+    changesetId: 'cs-1',
+    patientId: 'pat-1',
+    subjectKind: 'outpatient',
+    subjectId: 'case-1',
+    rev,
+    status: 'open',
+    attentionReason: null,
+    lastPreviewRev: null,
+    lastPreviewAt: null,
+    openedByActorId: 'doc-1',
+    closedReason: null,
+    createdAt: NOW,
+    updatedAt: NOW,
+    closedAt: null,
+    groups,
+  }
+}
+
+function makePreview(overrides: Partial<ClinicalChangesetSignPreviewResult> = {}): ClinicalChangesetSignPreviewResult {
+  return {
+    changesetId: 'cs-1',
+    subjectKind: 'outpatient',
+    subjectId: 'case-1',
+    rev: 1,
+    selectedGroupIds: ['grp-note-1'],
+    payloadDigest: DIGEST,
+    expectedVersions: { 'Encounter/enc-1': '1' },
+    canSign: true,
+    degraded: false,
+    degradedMessage: null,
+    requiresSummaryConfirmation: false,
+    unadoptedAgentDraftCount: 0,
+    checkedAt: NOW,
+    groups: [
+      {
+        groupId: 'grp-note-1',
+        groupKind: 'clinical-note',
+        investigationKind: null,
+        orderAction: null,
+        stepNo: 1,
+        executionBinding: 'internal-command',
+        catalogOperationId: 'outpatient.record.sign',
+        commandOperation: 'outpatient.clinical-document.sign',
+        payloadSha256: DIGEST,
+        status: 'ready',
+        issues: [],
+        unadoptedAgentDraftCount: 0,
+      },
+    ],
+    ...overrides,
+  }
+}
+
+function makeActionProposal(overrides: Partial<AgentActionProposal> = {}): AgentActionProposal {
+  return {
+    proposalId: '00000000-0000-4000-8000-000000000001',
+    operationId: 'outpatient.encounter.complete',
+    commandOperation: 'outpatient.encounter.complete',
+    operationSummary: '申请通知护理台复测血压',
+    ownerModule: 'outpatient',
+    approvalMode: 'batch',
+    allowedRoles: ['outpatient-doctor'],
+    status: 'pending',
+    subjectKind: 'outpatient',
+    subjectId: 'case-1',
+    patientId: 'pat-1',
+    input: {},
+    expectedVersions: {},
+    proposedByActorId: 'agent-1',
+    delegatedPractitionerRoleId: 'pr-doc-1',
+    agentGrantId: null,
+    delegatingActorId: 'doc-1',
+    delegatedSessionId: null,
+    rationale: '临床需要复测血压',
+    decidedByActorId: null,
+    decidedByPractitionerRoleId: null,
+    decidedAt: null,
+    decisionNote: null,
+    executionActorId: null,
+    executionIdempotencyKey: 'idem-prop-1',
+    receipt: null,
+    error: null,
+    createdAt: NOW,
+    updatedAt: NOW,
+    ...overrides,
+  }
+}
+
+afterEach(() => {
+  cleanup()
+  sessionStorage.clear()
+  const req = useClinicalProposalLocatorStore.getState().request
+  if (req !== null) {
+    useClinicalProposalLocatorStore.getState().clear(req.nonce)
+  }
+  vi.restoreAllMocks()
+})
+
+describe('B1 原位草稿与 B5 体格检查前端合并守卫', () => {
+  it('空字段由助手起草时仅用淡色底与左侧细竖线区分，不贴逐字段文字标签，支持采纳与丢弃', () => {
+    const onAdoptFill = vi.fn()
+    const onDismissDraft = vi.fn()
+    const draft = makeDraft()
+    const group = makeGroup({ agentDrafts: [draft] })
+    const resolution = resolveScalarFieldDraftState({ group, fieldPath: 'clinicalNote.presentIllness' })
+    expect(resolution.mode).toBe('fill')
+
+    render(
+      <InlineDraftFieldWrapper
+        fieldPath="clinicalNote.presentIllness"
+        locale="zh-CN"
+        resolution={resolution}
+        currentDoctorValue=""
+        onAdoptFill={onAdoptFill}
+        onDismissDraft={onDismissDraft}
+        onReplaceWithSuggestion={vi.fn()}
+        onAppendSuggestion={vi.fn()}
+      >
+        <Textarea aria-label="现病史" value={resolution.mode === 'fill' ? resolution.draftValue : ''} readOnly />
+      </InlineDraftFieldWrapper>,
+    )
+
+    const container = document.querySelector('[data-changeset-field="clinicalNote.presentIllness"]')
+    expect(container?.getAttribute('data-changeset-draft-mode')).toBe('fill')
+    expect(container?.textContent).not.toContain('助手建议')
+    expect(container?.textContent).not.toContain('AI')
+    expect(container?.textContent).not.toContain('已通过')
+
+    fireEvent.click(screen.getByRole('button', { name: '采纳' }))
+    expect(onAdoptFill).toHaveBeenCalledWith(draft, false)
+
+    fireEvent.click(screen.getByRole('button', { name: '丢弃' }))
+    expect(onDismissDraft).toHaveBeenCalledWith(draft.draftId)
+  })
+
+  it('医生锁定字段不被覆盖，仅在底部显示“有补充建议 · 查看”，展开后可替换、追加或忽略且忽略后不留痕迹', () => {
+    const onReplace = vi.fn()
+    const onAppend = vi.fn()
+    const onDismiss = vi.fn()
+    const draft = makeDraft({
+      draftId: 'draft-sug-1',
+      kind: 'suggestion',
+      value: '伴夜间阵发性呼吸困难，无双下肢水肿。',
+    })
+    const group = makeGroup({
+      payload: { presentIllness: '胸闷 3 天。' },
+      lockedFieldPaths: ['clinicalNote.presentIllness'],
+      agentDrafts: [draft],
+    })
+    const resolution = resolveScalarFieldDraftState({
+      group,
+      fieldPath: 'clinicalNote.presentIllness',
+      doctorHasWritten: true,
+    })
+    expect(resolution.mode).toBe('suggestion')
+
+    const { rerender } = render(
+      <InlineDraftFieldWrapper
+        fieldPath="clinicalNote.presentIllness"
+        locale="zh-CN"
+        resolution={resolution}
+        currentDoctorValue="胸闷 3 天。"
+        onAdoptFill={vi.fn()}
+        onDismissDraft={onDismiss}
+        onReplaceWithSuggestion={onReplace}
+        onAppendSuggestion={onAppend}
+      >
+        <Textarea aria-label="现病史" value="胸闷 3 天。" readOnly />
+      </InlineDraftFieldWrapper>,
+    )
+
+    expect(screen.getByDisplayValue('胸闷 3 天。')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /有补充建议 · 查看/ }))
+
+    expect(screen.getByText('当前内容')).toBeTruthy()
+    expect(screen.getByText('补充内容')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: '替换' }))
+    expect(onReplace).toHaveBeenCalledWith(draft, '伴夜间阵发性呼吸困难，无双下肢水肿。')
+
+    fireEvent.click(screen.getByRole('button', { name: /有补充建议 · 查看/ }))
+    fireEvent.click(screen.getByRole('button', { name: '追加' }))
+    expect(onAppend).toHaveBeenCalledWith(draft, '胸闷 3 天。\n伴夜间阵发性呼吸困难，无双下肢水肿。')
+
+    fireEvent.click(screen.getByRole('button', { name: /有补充建议 · 查看/ }))
+    fireEvent.click(screen.getByRole('button', { name: '忽略' }))
+    expect(onDismiss).toHaveBeenCalledWith(draft.draftId)
+
+    // 忽略后草稿被服务端移除：重新渲染无补充建议且不留痕迹行
+    const clearedGroup = makeGroup({
+      payload: { presentIllness: '胸闷 3 天。' },
+      lockedFieldPaths: ['clinicalNote.presentIllness'],
+      agentDrafts: [],
+    })
+    rerender(
+      <InlineDraftFieldWrapper
+        fieldPath="clinicalNote.presentIllness"
+        locale="zh-CN"
+        resolution={resolveScalarFieldDraftState({ group: clearedGroup, fieldPath: 'clinicalNote.presentIllness' })}
+        currentDoctorValue="胸闷 3 天。"
+        onAdoptFill={vi.fn()}
+        onDismissDraft={onDismiss}
+        onReplaceWithSuggestion={onReplace}
+        onAppendSuggestion={onAppend}
+      >
+        <Textarea aria-label="现病史" value="胸闷 3 天。" readOnly />
+      </InlineDraftFieldWrapper>,
+    )
+    expect(screen.queryByText(/补充建议/)).toBeNull()
+    expect(screen.queryByText(/已忽略/)).toBeNull()
+    expect(screen.queryByText(/助手起草/)).toBeNull()
+  })
+
+  it('列表行仅在有异常或资料过期时标示，预检通过不显示标记，过期仅显示“资料已更新，请核对”且不含修订号', () => {
+    const staleDraft = makeDraft({
+      draftId: 'draft-dx-1',
+      fieldPath: 'diagnosis.items[dx-1]',
+      rowId: 'dx-1',
+      kind: 'list-add',
+      stale: true,
+      staleReason: 'Encounter/enc-1 rev 4 -> 5',
+    })
+    const onAdopt = vi.fn()
+    const onDismiss = vi.fn()
+
+    const { rerender } = render(
+      <InlineDraftListRow
+        fieldPath="diagnosis.items[dx-1]"
+        locale="zh-CN"
+        mode="agent-add"
+        stale={staleDraft.stale}
+        issues={[]}
+        onAdopt={onAdopt}
+        onDismiss={onDismiss}
+      >
+        <span>急性冠脉综合征</span>
+      </InlineDraftListRow>,
+    )
+
+    expect(screen.getByText('资料已更新，请核对')).toBeTruthy()
+    expect(document.body.textContent).not.toContain('rev')
+    expect(document.body.textContent).not.toContain('助手起草')
+
+    fireEvent.click(screen.getByRole('button', { name: '核对并采纳' }))
+    expect(onAdopt).toHaveBeenCalledWith(true)
+
+    // 采纳后不再标示助手背景或来源标签
+    rerender(
+      <InlineDraftListRow
+        fieldPath="diagnosis.items[dx-1]"
+        locale="zh-CN"
+        mode="adopted"
+        stale={false}
+        issues={[]}
+      >
+        <span>急性冠脉综合征</span>
+      </InlineDraftListRow>,
+    )
+    expect(screen.queryByText('资料已更新，请核对')).toBeNull()
+    expect(screen.queryByRole('button', { name: /采纳/ })).toBeNull()
+    expect(document.body.textContent).not.toContain('由助手起草')
+  })
+
+  it('区块顶部工具条在有待采纳草稿时显示“全部采纳 / 撤销本轮”，为零时不渲染', () => {
+    const onAdoptAll = vi.fn()
+    const onUndoTurn = vi.fn()
+
+    const { rerender, container } = render(
+      <SectionDraftToolbar
+        locale="zh-CN"
+        unadoptedCount={2}
+        hasNonStaleDrafts
+        latestTurnId="turn-1"
+        onAdoptAll={onAdoptAll}
+        onUndoTurn={onUndoTurn}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: /全部采纳/ }))
+    expect(onAdoptAll).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: '撤销本轮' }))
+    expect(onUndoTurn).toHaveBeenCalledWith('turn-1')
+
+    rerender(
+      <SectionDraftToolbar
+        locale="zh-CN"
+        unadoptedCount={0}
+        hasNonStaleDrafts={false}
+        latestTurnId={undefined}
+        onAdoptAll={onAdoptAll}
+        onUndoTurn={onUndoTurn}
+      />,
+    )
+    expect(container.firstChild).toBeNull()
+  })
+
+  it('B5 合并层拦截所有体格检查发现字段并仅放行携带合法 Observation 引用的客观测量值', () => {
+    const findingDraft = makeDraft({
+      draftId: 'bad-pe-finding',
+      fieldPath: 'clinicalNote.physicalExamination',
+      value: '双肺呼吸音清，心律齐。',
+    })
+    const invalidMeasurement = makeDraft({
+      draftId: 'bad-pe-measure',
+      fieldPath: 'clinicalNote.physicalExamMeasurements[m-1]',
+      value: { rowId: 'm-1', code: 'pulse', value: 82, unit: '次/分', sourceReference: 'Encounter/enc-1' },
+    })
+    const validMeasurement = makeDraft({
+      draftId: 'good-pe-measure',
+      fieldPath: 'clinicalNote.physicalExamMeasurements[m-2]',
+      value: {
+        rowId: 'm-2',
+        code: 'systolic-bp',
+        label: '收缩压',
+        value: 138,
+        unit: 'mmHg',
+        sourceReference: 'Observation/obs-bp-1',
+      },
+    })
+
+    expect(isAllowedAgentDraftForMerge('clinical-note', findingDraft)).toBe(false)
+    expect(isAllowedAgentDraftForMerge('clinical-note', invalidMeasurement)).toBe(false)
+    expect(isAllowedAgentDraftForMerge('clinical-note', validMeasurement)).toBe(true)
+
+    const safe = filterSafeAgentDrafts('clinical-note', [findingDraft, invalidMeasurement, validMeasurement])
+    expect(safe.map(item => item.draftId)).toEqual(['good-pe-measure'])
+
+    const group = makeGroup({ agentDrafts: [findingDraft, invalidMeasurement, validMeasurement] })
+    const measurementDrafts = extractPhysicalExamMeasurementDrafts(group)
+    const onAdopt = vi.fn()
+    const onDismiss = vi.fn()
+    render(
+      <PhysicalExamMeasurementsDraftList
+        drafts={measurementDrafts}
+        locale="zh-CN"
+        onAdopt={onAdopt}
+        onDismiss={onDismiss}
+      />,
+    )
+    expect(screen.getByText(/收缩压/)).toBeTruthy()
+    expect(screen.getByText(/138/)).toBeTruthy()
+    expect(document.body.textContent).not.toContain('双肺呼吸音清')
+  })
+
+  it('页签角标仅计入待采纳草稿与未签批已采纳组，零时保持 0', () => {
+    const cs = makeChangeset([
+      makeGroup({
+        groupKind: 'clinical-note',
+        payload: { chiefComplaint: '胸闷' },
+        agentDrafts: [makeDraft({ draftId: 'd1' }), makeDraft({ draftId: 'd2', fieldPath: 'clinicalNote.physicalExamination' })],
+      }),
+      makeGroup({
+        groupId: 'grp-dx',
+        groupKind: 'diagnosis-set',
+        stepNo: 2,
+        createdSeq: 2,
+        payload: { items: [] },
+        agentDrafts: [],
+      }),
+    ])
+    const counts = computeOutpatientSectionBadgeCounts(cs)
+    expect(counts).toEqual({
+      record: 2,
+      diagnosis: 0,
+      laboratory: 0,
+      prescription: 0,
+    })
+  })
+})
+
+describe('底部签批栏与原位／汇总确认流', () => {
+  it('无已采纳待签批内容且无待批准操作时不出现（仅有待采纳草稿时同样不出现）', () => {
+    const csOnlyUnadopted = makeChangeset([
+      makeGroup({
+        payload: {},
+        agentDrafts: [makeDraft()],
+      }),
+    ])
+    const { container } = render(
+      <ClinicalSignBar
+        changeset={csOnlyUnadopted}
+        pendingActionProposals={[]}
+        locale="zh-CN"
+        onPreviewSign={vi.fn()}
+        onSign={vi.fn()}
+        onApproveActionProposals={vi.fn()}
+        onRejectActionProposal={vi.fn()}
+      />,
+    )
+    expect(container.firstChild).toBeNull()
+  })
+
+  it('单组且预演无提示时在签批栏原位确认，按钮带 data-agent-confirm', async () => {
+    const onPreviewSign = vi.fn().mockResolvedValue(makePreview())
+    const onSign = vi.fn().mockResolvedValue({})
+    const cs = makeChangeset([
+      makeGroup({
+        payload: { chiefComplaint: '胸闷 3 天' },
+      }),
+    ])
+
+    render(
+      <ClinicalSignBar
+        changeset={cs}
+        pendingActionProposals={[]}
+        locale="zh-CN"
+        onPreviewSign={onPreviewSign}
+        onSign={onSign}
+        onApproveActionProposals={vi.fn()}
+        onRejectActionProposal={vi.fn()}
+      />,
+    )
+
+    const signBtn = screen.getByRole('button', { name: '签批 (1)' })
+    expect(signBtn.hasAttribute('data-agent-confirm')).toBe(true)
+    expect(screen.queryByRole('button', { name: /待批准/ })).toBeNull()
+
+    fireEvent.click(signBtn)
+    await waitFor(() => expect(onPreviewSign).toHaveBeenCalledWith(['grp-note-1']))
+
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    const confirmBtn = screen.getByRole('button', { name: '确认签批' })
+    expect(confirmBtn.hasAttribute('data-agent-confirm')).toBe(true)
+    fireEvent.click(confirmBtn)
+
+    await waitFor(() => expect(onSign).toHaveBeenCalledWith({
+      expectedRev: 1,
+      selectedGroupIds: ['grp-note-1'],
+      previewDigest: DIGEST,
+      expectedVersions: { 'Encounter/enc-1': '1' },
+    }))
+  })
+
+  it('单组无提示但预演降级时使用汇总确认，并仍能成功提交同一签批载荷', async () => {
+    const preview = makePreview({
+      degraded: true,
+      degradedMessage: 'internal preview budget exceeded',
+      requiresSummaryConfirmation: true,
+      groups: makePreview().groups.map(group => ({ ...group, status: 'degraded' })),
+    })
+    const onPreviewSign = vi.fn().mockResolvedValue(preview)
+    const onSign = vi.fn().mockResolvedValue({})
+
+    render(
+      <ClinicalSignBar
+        changeset={makeChangeset([makeGroup({ payload: { chiefComplaint: '胸闷 3 天' } })])}
+        pendingActionProposals={[]}
+        locale="zh-CN"
+        onPreviewSign={onPreviewSign}
+        onSign={onSign}
+        onApproveActionProposals={vi.fn()}
+        onRejectActionProposal={vi.fn()}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '签批 (1)' }))
+    const summary = await screen.findByRole('alertdialog', { name: '签批确认（1 项）' })
+    expect(onPreviewSign).toHaveBeenCalledWith(['grp-note-1'])
+    expect(within(summary).getByText('部分安全校验将在签批执行时进行')).toBeTruthy()
+    expect(screen.queryByText('internal preview budget exceeded')).toBeNull()
+    expect(onSign).not.toHaveBeenCalled()
+    const confirm = within(summary).getByRole('button', { name: '确认签批' })
+    expect(confirm.hasAttribute('data-agent-confirm')).toBe(true)
+    expect((confirm as HTMLButtonElement).disabled).toBe(false)
+    fireEvent.click(confirm)
+    await waitFor(() => expect(onSign).toHaveBeenCalledExactlyOnceWith({
+      expectedRev: 1,
+      selectedGroupIds: ['grp-note-1'],
+      previewDigest: DIGEST,
+      expectedVersions: { 'Encounter/enc-1': '1' },
+    }))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+  })
+
+  it('多组、有需填理由提示、预演降级或有未处理草稿时弹出汇总确认并仅展示临床降级话术', async () => {
+    const preview = makePreview({
+      selectedGroupIds: ['grp-note-1', 'grp-rx-1'],
+      requiresSummaryConfirmation: true,
+      degraded: true,
+      degradedMessage: 'internal cds timeout',
+      unadoptedAgentDraftCount: 3,
+      groups: [
+        {
+          groupId: 'grp-note-1',
+          groupKind: 'clinical-note',
+          investigationKind: null,
+          orderAction: null,
+          stepNo: 1,
+          executionBinding: 'internal-command',
+          catalogOperationId: 'outpatient.record.sign',
+          commandOperation: 'outpatient.clinical-document.sign',
+          payloadSha256: DIGEST,
+          status: 'ready',
+          issues: [],
+          unadoptedAgentDraftCount: 1,
+        },
+        {
+          groupId: 'grp-rx-1',
+          groupKind: 'prescription-sheet',
+          investigationKind: null,
+          orderAction: null,
+          stepNo: 4,
+          executionBinding: 'internal-command',
+          catalogOperationId: 'outpatient.prescription.issue',
+          commandOperation: 'pharmacy.prescription.issue',
+          payloadSha256: DIGEST,
+          status: 'warning',
+          issues: [
+            {
+              severity: 'warning',
+              code: 'RENAL_CREATININE_MISSING',
+              message: '近期缺少肾功能肌酐记录，请评估后确认开立。',
+              overridable: true,
+              source: 'cds',
+            },
+          ],
+          unadoptedAgentDraftCount: 2,
+        },
+      ],
+    })
+    const onPreviewSign = vi.fn().mockResolvedValue(preview)
+    const onSign = vi.fn().mockResolvedValue({})
+    const cs = makeChangeset([
+      makeGroup({ groupId: 'grp-note-1', groupKind: 'clinical-note', payload: { chiefComplaint: '胸闷' } }),
+      makeGroup({
+        groupId: 'grp-rx-1',
+        groupKind: 'prescription-sheet',
+        stepNo: 4,
+        createdSeq: 2,
+        payload: { items: [{ rowId: 'rx-1', catalogItemId: 'med-1', doseText: '100mg', frequencyCode: 'qd', routeCode: 'PO', quantity: 1 }] },
+      }),
+    ])
+
+    render(
+      <ClinicalSignBar
+        changeset={cs}
+        pendingActionProposals={[]}
+        locale="zh-CN"
+        onPreviewSign={onPreviewSign}
+        onSign={onSign}
+        onApproveActionProposals={vi.fn()}
+        onRejectActionProposal={vi.fn()}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '签批 (2)' }))
+    await waitFor(() => expect(screen.getByRole('alertdialog')).toBeTruthy())
+
+    expect(screen.getByText('部分安全校验将在签批执行时进行')).toBeTruthy()
+    expect(document.body.textContent).not.toContain('internal cds timeout')
+    expect(screen.getByText(/另有 3 条未处理草稿/)).toBeTruthy()
+
+    const confirmBtn = screen.getByRole('button', { name: '确认签批' })
+    expect((confirmBtn as HTMLButtonElement).disabled).toBe(true)
+
+    fireEvent.change(screen.getByLabelText('临床放行说明'), {
+      target: { value: '患者已在外院复查肌酐正常，临床评估可安全用药。' },
+    })
+    expect((confirmBtn as HTMLButtonElement).disabled).toBe(false)
+    fireEvent.click(confirmBtn)
+
+    await waitFor(() => expect(onSign).toHaveBeenCalledWith(expect.objectContaining({
+      selectedGroupIds: ['grp-note-1', 'grp-rx-1'],
+      groupOverrides: [
+        {
+          groupId: 'grp-rx-1',
+          override: {
+            acknowledgedAlerts: ['RENAL_CREATININE_MISSING'],
+            reasonCode: 'clinical-judgement',
+            note: '患者已在外院复查肌酐正常，临床评估可安全用药。',
+          },
+        },
+      ],
+    })))
+  })
+
+  it('仅有待批准第 ② 档操作时不显示“签批 (0)”，展开后支持单条批准／拒绝与 batch 全部批准', async () => {
+    const onApprove = vi.fn().mockResolvedValue({})
+    const onReject = vi.fn().mockResolvedValue({})
+    const p1 = makeActionProposal({ proposalId: '00000000-0000-4000-8000-000000000001', approvalMode: 'batch', operationSummary: '发起院内转诊联系' })
+    const p2 = makeActionProposal({ proposalId: '00000000-0000-4000-8000-000000000002', approvalMode: 'batch', operationSummary: '发送随访提醒' })
+
+    render(
+      <ClinicalSignBar
+        changeset={null}
+        pendingActionProposals={[p1, p2]}
+        locale="zh-CN"
+        onPreviewSign={vi.fn()}
+        onSign={vi.fn()}
+        onApproveActionProposals={onApprove}
+        onRejectActionProposal={onReject}
+      />,
+    )
+
+    expect(screen.queryByRole('button', { name: /签批/ })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '待批准 2' }))
+
+    const batchBtn = screen.getByRole('button', { name: '全部批准（2）' })
+    expect(batchBtn.hasAttribute('data-agent-confirm')).toBe(true)
+    fireEvent.click(batchBtn)
+    await waitFor(() => expect(onApprove).toHaveBeenCalledWith([
+      '00000000-0000-4000-8000-000000000001',
+      '00000000-0000-4000-8000-000000000002',
+    ]))
+
+    const rejectBtns = screen.getAllByRole('button', { name: '拒绝' })
+    fireEvent.click(rejectBtns[0]!)
+    await waitFor(() => expect(onReject).toHaveBeenCalledWith('00000000-0000-4000-8000-000000000001'))
+  })
+
+  it('病历或诊断未签而单独开单返回 409 CHANGESET_PREREQUISITE_UNSIGNED 时原位提供一并签署入口', async () => {
+    const prereqError = new ApiClientError(
+      409,
+      CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_PREREQUISITE_UNSIGNED,
+      '病历与诊断尚未签署',
+      undefined,
+      undefined,
+      { details: { clinicalNoteSigned: false, primaryDiagnosisConfirmed: false } },
+    )
+    const bundledPreview = makePreview({
+      selectedGroupIds: ['grp-note-1', 'grp-dx-1', 'grp-lab-1'],
+      requiresSummaryConfirmation: true,
+      groups: [
+        {
+          groupId: 'grp-note-1',
+          groupKind: 'clinical-note',
+          investigationKind: null,
+          orderAction: null,
+          stepNo: 1,
+          executionBinding: 'internal-command',
+          catalogOperationId: 'outpatient.record.sign',
+          commandOperation: 'outpatient.clinical-document.sign',
+          payloadSha256: DIGEST,
+          status: 'ready',
+          issues: [],
+          unadoptedAgentDraftCount: 0,
+        },
+        {
+          groupId: 'grp-dx-1',
+          groupKind: 'diagnosis-set',
+          investigationKind: null,
+          orderAction: null,
+          stepNo: 2,
+          executionBinding: 'internal-command',
+          catalogOperationId: 'outpatient.diagnosis.confirm',
+          commandOperation: 'outpatient.diagnosis.confirm',
+          payloadSha256: DIGEST,
+          status: 'ready',
+          issues: [],
+          unadoptedAgentDraftCount: 0,
+        },
+        {
+          groupId: 'grp-lab-1',
+          groupKind: 'investigation-batch',
+          investigationKind: 'laboratory',
+          orderAction: null,
+          stepNo: 3,
+          executionBinding: 'internal-command',
+          catalogOperationId: 'diagnostics.laboratory.issue',
+          commandOperation: 'diagnostics.laboratory.issue',
+          payloadSha256: DIGEST,
+          status: 'ready',
+          issues: [],
+          unadoptedAgentDraftCount: 0,
+        },
+      ],
+    })
+
+    const onPreviewSign = vi.fn()
+      .mockRejectedValueOnce(prereqError)
+      .mockResolvedValueOnce(bundledPreview)
+    const cs = makeChangeset([
+      makeGroup({ groupId: 'grp-note-1', groupKind: 'clinical-note', payload: { chiefComplaint: '胸闷' } }),
+      makeGroup({ groupId: 'grp-dx-1', groupKind: 'diagnosis-set', stepNo: 2, createdSeq: 2, payload: { items: [{ rowId: 'd1', catalogItemId: 'icd-1', role: 'primary' }] } }),
+      makeGroup({ groupId: 'grp-lab-1', groupKind: 'investigation-batch', investigationKind: 'laboratory', stepNo: 3, createdSeq: 3, payload: { items: [{ rowId: 'l1', catalogItemId: 'lab-1', indicationCode: 'ind-1' }] } }),
+    ])
+
+    render(
+      <ClinicalSignBar
+        changeset={cs}
+        pendingActionProposals={[]}
+        locale="zh-CN"
+        onPreviewSign={onPreviewSign}
+        onSign={vi.fn()}
+        onApproveActionProposals={vi.fn()}
+        onRejectActionProposal={vi.fn()}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '选择签批项' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: '门诊病历' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: '诊断' }))
+    fireEvent.click(screen.getByRole('button', { name: '签批 (1)' }))
+
+    const bundleBtn = await screen.findByRole('button', { name: '一并签署病历与诊断' })
+    expect(bundleBtn.hasAttribute('data-agent-confirm')).toBe(true)
+    fireEvent.click(bundleBtn)
+
+    await waitFor(() => expect(onPreviewSign).toHaveBeenLastCalledWith(['grp-note-1', 'grp-dx-1', 'grp-lab-1']))
+    expect(await screen.findByRole('alertdialog')).toBeTruthy()
+  })
+})
+
+describe('结构化指令卡片与恢复界面', () => {
+  it('完整展示真实回执中的途径、疗程、说明和病理送检手术', () => {
+    const directive: ClinicalDirectiveReceiptView = { directiveId: 'directive-details', changesetId: 'cs-1', groupId: 'grp-1', patientId: 'pat-1', directiveKind: 'prescription-sheet', investigationKind: null, status: 'pending-copy-acknowledgement', authoredByActorId: 'doc-1', authoredByPractitionerRoleId: 'role-1', copyAcknowledgedAt: null, copyAcknowledgedByActorId: null, createdAt: NOW, structuredSummary: { items: [{ rowId: 'rx-1', catalogItemId: 'medication-oseltamivir', display: '磷酸奥司他韦胶囊', doseText: '75 mg', frequencyCode: 'BID', routeCode: 'PO', courseDays: 5, quantity: 10, instructions: '饭后服用' }] } }
+    const { rerender } = render(<StructuredDirectiveCard directive={directive} locale="zh-CN" onAcknowledge={vi.fn()} />)
+    expect(document.body.textContent).toContain('磷酸奥司他韦胶囊')
+    expect(document.body.textContent).toContain('口服')
+    expect(document.body.textContent).toContain('5 天')
+    expect(document.body.textContent).toContain('饭后服用')
+    rerender(<StructuredDirectiveCard directive={{ ...directive, directiveKind: 'investigation-batch', investigationKind: 'pathology', structuredSummary: { items: [{ rowId: 'path-1', serviceId: 'path-breast', display: '乳腺切片会诊', purpose: '核对切缘', sourceProcedureReference: 'Procedure/source-1', sourceProcedureDisplay: '乳腺病灶切除术 · 2023-01-05' }] } }} locale="zh-CN" onAcknowledge={vi.fn()} />)
+    expect(document.body.textContent).toContain('乳腺切片会诊')
+    expect(document.body.textContent).toContain('核对切缘')
+    expect(document.body.textContent).toContain('乳腺病灶切除术 · 2023-01-05')
+    expect(document.body.textContent).toContain('Procedure/source-1')
+  })
+
+  it('结构化指令仅显示“待录入医院系统”与“确认已录入”（带 data-agent-confirm），不显示已写入医院系统', () => {
+    const directive: ClinicalDirectiveReceiptView = {
+      directiveId: 'dir-1',
+      changesetId: 'cs-1',
+      groupId: 'grp-rx-1',
+      patientId: 'pat-1',
+      directiveKind: 'prescription-sheet',
+      investigationKind: null,
+      status: 'pending-copy-acknowledgement',
+      authoredByActorId: 'doc-1',
+      authoredByPractitionerRoleId: 'pr-doc-1',
+      structuredSummary: {
+        items: [{ display: '阿司匹林肠溶片', doseText: '100mg', frequencyCode: 'qd', quantity: 1 }],
+      },
+      copyAcknowledgedAt: null,
+      copyAcknowledgedByActorId: null,
+      createdAt: NOW,
+    }
+    const onAck = vi.fn()
+
+    render(
+      <StructuredDirectiveCard
+        directive={directive}
+        locale="zh-CN"
+        onAcknowledge={onAck}
+      />,
+    )
+
+    expect(screen.getByText('待录入医院系统')).toBeTruthy()
+    expect(document.body.textContent).not.toContain('已写入医院系统')
+    const ackBtn = screen.getByRole('button', { name: '确认已录入' })
+    expect(ackBtn.hasAttribute('data-agent-confirm')).toBe(true)
+    fireEvent.click(ackBtn)
+    expect(onAck).toHaveBeenCalledWith(directive)
+  })
+
+  it('恢复界面支持内部失败组四种恢复动作与外部对账冻结组核实结论登记', () => {
+    const onRecover = vi.fn()
+    const ownFailed = makeGroup({
+      groupId: 'grp-fail',
+      groupKind: 'investigation-batch',
+      investigationKind: 'laboratory',
+      executionBinding: 'internal-command',
+      attemptActorId: 'doc-1',
+      status: 'failed',
+      error: { code: 'TRANSIENT', message: '检验服务临时繁忙' },
+    })
+    const colleagueFailed = makeGroup({
+      groupId: 'grp-colleague',
+      groupKind: 'diagnosis-set',
+      stepNo: 2,
+      createdSeq: 2,
+      executionBinding: 'internal-command',
+      attemptActorId: 'doc-2',
+      status: 'failed',
+      error: { code: 'TRANSIENT', message: '原经治医生未完成签批' },
+    })
+    const externalFrozen = makeGroup({
+      groupId: 'grp-frozen',
+      groupKind: 'prescription-sheet',
+      stepNo: 4,
+      createdSeq: 3,
+      executionBinding: 'external-write-port',
+      status: 'ambiguous',
+      reconciliationState: 'frozen',
+    })
+
+    render(
+      <ChangesetRecoveryPanel
+        groups={[ownFailed, colleagueFailed, externalFrozen]}
+        currentActorId="doc-1"
+        locale="zh-CN"
+        onRecover={onRecover}
+      />,
+    )
+
+    fireEvent.click(screen.getByTestId('recover-retry-grp-fail'))
+    expect(onRecover).toHaveBeenCalledWith({ group: ownFailed, action: 'retry-original-key' })
+
+    fireEvent.click(screen.getByTestId('recover-return-draft-grp-fail'))
+    expect(onRecover).toHaveBeenCalledWith({ group: ownFailed, action: 'return-to-draft' })
+
+    fireEvent.click(screen.getByTestId('recover-takeover-grp-colleague'))
+    expect(onRecover).toHaveBeenCalledWith({ group: colleagueFailed, action: 'colleague-takeover' })
+
+    fireEvent.click(screen.getByTestId('recover-discard-grp-fail'))
+    expect(onRecover).toHaveBeenCalledWith({ group: ownFailed, action: 'discard' })
+
+    fireEvent.change(screen.getByLabelText('外部回执号（选填）'), {
+      target: { value: 'HIS-RX-9901' },
+    })
+    fireEvent.change(screen.getByLabelText('核实说明（选填）'), {
+      target: { value: '已在院内 HIS 核实处方确已生效' },
+    })
+    fireEvent.click(screen.getByTestId('recover-reconcile-applied-grp-frozen'))
+    expect(onRecover).toHaveBeenCalledWith({
+      group: externalFrozen,
+      action: 'reconcile-verdict',
+      reconciliationVerdict: 'confirmed-applied',
+      externalReceiptId: 'HIS-RX-9901',
+      reason: '已在院内 HIS 核实处方确已生效',
+    })
+  })
+})
+
+describe('右栏一行回执与门诊旧私稿迁入横幅（B2 / B6）', () => {
+  it('多次 clinical_changeset_propose 合并为一行带“定位”链接的回执，不含修订号、时间戳或采纳签批按钮', () => {
+    const blocks: AgentContentBlock[] = [
+      {
+        type: 'tool-call',
+        callId: 'c1',
+        name: 'clinical_changeset_propose',
+        status: 'done',
+        argumentsJson: JSON.stringify({
+          input: {
+            subjectKind: 'outpatient', subjectId: 'case-1', expectedRev: 0, turnId: 'turn-1',
+            proposals: [
+              {
+                groupKind: 'clinical-note',
+                entries: [{ fieldPath: 'clinicalNote.presentIllness', value: '胸闷 3 天' }],
+              },
+            ],
+          },
+        }),
+      },
+      {
+        type: 'tool-call',
+        callId: 'c2',
+        name: 'clinical_changeset_propose',
+        status: 'done',
+        argumentsJson: JSON.stringify({
+          input: {
+            subjectKind: 'outpatient', subjectId: 'case-1', expectedRev: 1, turnId: 'turn-1',
+            proposals: [
+              {
+                groupKind: 'diagnosis-set',
+                entries: [
+                  { fieldPath: 'diagnosis.items[dx1]', operation: 'list-add', value: { catalogItemId: 'icd-1', role: 'primary' } },
+                ],
+              },
+            ],
+          },
+        }),
+      },
+    ]
+
+    const receipts = extractProposalReceiptsFromBlocks(blocks, 'zh-CN')
+    expect(receipts).toHaveLength(1)
+    expect(receipts[0]?.summaryText).toBe('已在中栏起草：病历 1 项、诊断 1 条')
+
+    render(<AssistantProposalReceipt blocks={blocks} locale="zh-CN" />)
+    expect(screen.getByText('已在中栏起草：病历 1 项、诊断 1 条')).toBeTruthy()
+    expect(document.body.textContent).not.toMatch(/rev|2026-/)
+    expect(screen.queryByRole('button', { name: /采纳|签批|批准/ })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: '定位' }))
+    const req = useClinicalProposalLocatorStore.getState().request
+    expect(req?.target.section).toBe('record')
+    expect(req?.target.fieldPath).toBe('clinicalNote.presentIllness')
+  })
+
+  it('旧浏览器私稿横幅扫描全部 5 类门诊私稿，支持一次性迁入或无二次确认丢弃并清除键', async () => {
+    const recScope = JSON.stringify(['actor-doc-1', 'ws-1', 1, 'pr-doc-1'])
+    const dxScope = JSON.stringify([recScope, 'case-1', 'enc-1', 'diagnosis'])
+    const rxScope = JSON.stringify([recScope, 'case-1', 'enc-1', 'prescription'])
+    const labScope = JSON.stringify([recScope, 'case-1', 'enc-1', 'laboratory'])
+    const prefScope = JSON.stringify([recScope, 'case-1', 'enc-1', 'imaging'])
+
+    sessionStorage.setItem(
+      `clinmesh.outpatient-investigation.diagnosis:v1:${dxScope}`,
+      JSON.stringify({
+        version: 1,
+        dirty: true,
+        entries: [{ key: 'k1', catalogItemId: 'dx-1', role: 'primary', note: '待排心绞痛' }],
+      }),
+    )
+    sessionStorage.setItem(
+      `clinmesh.outpatient-investigation.prescription:v1:${rxScope}`,
+      JSON.stringify({
+        version: 1,
+        dirty: true,
+        mode: 'prescription',
+        items: [{
+          key: 'rx1',
+          catalogItemId: 'med-1',
+          doseText: '100mg',
+          frequencyCode: 'qd',
+          routeCode: 'PO',
+          courseDays: 7,
+          quantity: 1,
+        }],
+      }),
+    )
+    sessionStorage.setItem(
+      `clinmesh.outpatient-investigation.manual:${labScope}`,
+      JSON.stringify({
+        rows: [{
+          label: '血常规',
+          value: { kind: 'laboratory', catalogItemId: 'lab-cbc', indicationCode: 'ind-1', source: 'manual' },
+        }],
+      }),
+    )
+    sessionStorage.setItem(
+      `clinmesh.outpatient-investigation.examination-form:${JSON.stringify(['case-1', 'enc-1'])}`,
+      JSON.stringify({ baseDraftVersion: 0, serviceId: 'exam-ecg', indication: '胸闷查心电图' }),
+    )
+    sessionStorage.setItem(
+      `clinmesh.outpatient-investigation.preferences:${prefScope}`,
+      JSON.stringify({
+        edits: {
+          img1: {
+            label: '胸部 CT',
+            fingerprint: 'fp-1',
+            selection: { kind: 'imaging', serviceId: 'img-ct', indication: '排查肺部病变', source: 'manual' },
+          },
+        },
+        removed: {},
+        unselected: [],
+        completed: {},
+      }),
+    )
+
+    const detected = detectOutpatientLegacyDrafts({ caseId: 'case-1', encounterId: 'enc-1' })
+    expect(detected.itemCount).toBe(5)
+    expect(detected.matchedKeys).toHaveLength(5)
+    expect(detected.edits.map(e => e.groupKind)).toEqual([
+      'diagnosis-set',
+      'investigation-batch',
+      'investigation-batch',
+      'investigation-batch',
+      'prescription-sheet',
+    ])
+
+    const onMigrate = vi.fn().mockResolvedValue({})
+    render(
+      <LegacyDraftMigrationBanner
+        caseId="case-1"
+        encounterId="enc-1"
+        changeset={null}
+        locale="zh-CN"
+        onMigrate={onMigrate}
+      />,
+    )
+
+    expect(screen.getByText('发现未提交的本地草稿（5 项）')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '迁入' }))
+
+    await waitFor(() => expect(onMigrate).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(screen.queryByText(/发现未提交的本地草稿/)).toBeNull())
+    expect(sessionStorage.length).toBe(0)
+
+    sessionStorage.setItem(
+      `clinmesh.outpatient-investigation.examination-form:${JSON.stringify(['case-2', 'enc-2'])}`,
+      JSON.stringify({ baseDraftVersion: 0, serviceId: 'exam-ecg', indication: '复查心电图' }),
+    )
+    render(
+      <LegacyDraftMigrationBanner
+        caseId="case-2"
+        encounterId="enc-2"
+        changeset={null}
+        locale="zh-CN"
+        onMigrate={vi.fn()}
+      />,
+    )
+    expect(screen.getByText('发现未提交的本地草稿（1 项）')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '丢弃' }))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(screen.queryByText(/发现未提交的本地草稿/)).toBeNull()
+    expect(sessionStorage.length).toBe(0)
+  })
+})
+
+describe('刷新保焦点、保实例与保滚动位置', () => {
+  it('损坏的工具参数和回执不生成虚构草稿回执', () => {
+    const blocks: AgentContentBlock[] = [{ type: 'tool-call', callId: 'bad-proposal', name: 'clinical_changeset_propose', status: 'done', argumentsJson: JSON.stringify({ proposals: [{ groupKind: 'invalid-kind', entries: [{ fieldPath: 'clinicalNote.presentIllness', value: '不可信输入' }] }] }), output: JSON.stringify({ data: { appliedDraftIds: [123] } }) }]
+    expect(extractProposalReceiptsFromBlocks(blocks, 'zh-CN')).toEqual([])
+  })
+
+  beforeEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('后台刷新变更数据时不抢占输入焦点、不重挂输入框、不改变滚动位置', async () => {
+    let rev = 1
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL) => {
+      const target = String(url)
+      if (target.includes('/api/his/v1/clinical-changesets')) {
+        return new Response(JSON.stringify({
+          subjectKind: 'outpatient',
+          subjectId: 'case-focus',
+          changeset: makeChangeset([
+            makeGroup({
+              agentDrafts: rev === 1 ? [] : [makeDraft({ draftId: `d-${rev}` })],
+            }),
+          ], rev),
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      return new Response(JSON.stringify({ items: [], total: 0 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }))
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+
+    function Probe() {
+      const ctrl = useClinicalChangeset({
+        subjectKind: 'outpatient',
+        subjectId: 'case-focus',
+        enabled: true,
+        pollIntervalMs: 60_000,
+      })
+      return (
+        <div data-testid="scroll-box" style={{ overflowY: 'auto', height: '100px' }}>
+          <span data-testid="rev">{ctrl.changeset?.rev ?? 0}</span>
+          <Textarea aria-label="编辑中病历" defaultValue="医生正在输入" />
+        </div>
+      )
+    }
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <Probe />
+      </QueryClientProvider>,
+    )
+
+    await waitFor(() => expect(screen.getByTestId('rev').textContent).toBe('1'))
+    const input = screen.getByLabelText('编辑中病历') as HTMLTextAreaElement
+    const scrollBox = screen.getByTestId('scroll-box')
+    scrollBox.scrollTop = 42
+    input.focus()
+    expect(document.activeElement).toBe(input)
+
+    rev = 2
+    await queryClient.invalidateQueries({ queryKey: ['clinical-proposal'] })
+    await waitFor(() => expect(screen.getByTestId('rev').textContent).toBe('2'))
+
+    expect(screen.getByLabelText('编辑中病历')).toBe(input)
+    expect(document.activeElement).toBe(input)
+    expect(scrollBox.scrollTop).toBe(42)
+  })
+})

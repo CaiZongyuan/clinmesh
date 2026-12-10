@@ -12,6 +12,10 @@ import { inpatientMaterialEstimatesSchema } from '@clinmesh/contracts/inpatient-
 import { inpatientPciSelectionSchema } from '@clinmesh/contracts/inpatient-pci-selection'
 import { inpatientRecordSchema } from '@clinmesh/contracts/inpatient-record'
 import { inpatientSurgeryRequestSchema, inpatientSurgerySchema } from '@clinmesh/contracts/inpatient-surgery'
+import type { ClinicalChangesetSignPreviewResult } from '@clinmesh/contracts/clinical-proposal'
+import { ClinicalSignBar, useClinicalChangeset } from '../clinical-proposal/index.ts'
+import { createMockChangesetGroup, createMockChangesetRouter } from '../../shell/role-workspaces.fixture.ts'
+import { OutpatientChangesetProvider } from '../outpatient/outpatient-changeset-context.tsx'
 import { ApiClientError } from '../../shell/api-client.ts'
 import { ClinicalQualityBanner } from './clinical-quality-banner.tsx'
 import { DoctorCompletionActionBar } from '../outpatient/doctor-completion-action.tsx'
@@ -259,92 +263,34 @@ describe('Clinical quality gates Web UI & AgentReviewProvider contracts', () => 
     expect(screen.getByRole('button').getAttribute('data-agent-confirm')).toBe('登记说明并重新提交')
   })
 
-  it('Gate 1 (Outpatient PrescriptionPage): renders non-overridable red-line block and inline override resubmission on 409 alert', async () => {
+  it('Gate 1 (Outpatient PrescriptionPage): renders non-overridable red-line block and audited warning release through shared changeset signing', async () => {
     const user = userEvent.setup()
-    const confirmCalls: Array<{ body: unknown; idempotencyKey: string | null }> = []
+    const signCalls: Array<{ body: unknown; idempotencyKey: string | null }> = []
     let mode: 'red-line' | 'alert' = 'red-line'
-    const draftDetail: DoctorCaseDetail = {
-      ...sampleOutpatientDetail,
-      medicationConclusion: {
-        draftVersion: 1,
-        draft: {
-          items: [{
-            catalogItemId: sampleOutpatientMedication.id,
-            courseDays: 7,
-            doseText: '500 mg',
-            frequencyCode: 'BID',
-            routeCode: 'PO',
-            quantity: 14,
+    const group = createMockChangesetGroup({ groupKind: 'prescription-sheet', payload: { items: [{ rowId: 'rx-quality', catalogItemId: sampleOutpatientMedication.id, courseDays: 7, doseText: '500 mg', frequencyCode: 'BID', routeCode: 'PO', quantity: 14 }] } })
+    const router = createMockChangesetRouter({
+      initialBySubject: { [sampleOutpatientDetail.caseId]: [group] },
+      onPreviewSign: (_input, changeset) => {
+        const red = mode === 'red-line'
+        const preview: ClinicalChangesetSignPreviewResult = {
+          changesetId: changeset.changesetId, subjectKind: 'outpatient', subjectId: sampleOutpatientDetail.caseId, rev: changeset.rev,
+          selectedGroupIds: [group.groupId], payloadDigest: 'a'.repeat(64), expectedVersions: { 'Encounter/enc-quality-rx': '2' }, canSign: !red,
+          degraded: false, degradedMessage: null, requiresSummaryConfirmation: true, unadoptedAgentDraftCount: 0, checkedAt: '2026-11-18T10:03:00+08:00',
+          groups: [{ groupId: group.groupId, groupKind: 'prescription-sheet', investigationKind: null, orderAction: null, stepNo: 3, executionBinding: 'internal-command', catalogOperationId: 'encounter.prescription.issue', commandOperation: 'pharmacy.prescription.issue', payloadSha256: 'a'.repeat(64), status: red ? 'blocked' : 'warning', unadoptedAgentDraftCount: 0,
+            issues: [{ severity: red ? 'hard-block' : 'warning', code: red ? 'MEDICATION_ALLERGY_CONFLICT' : 'RENAL_CREATININE_MISSING', message: red ? '合成盐酸二甲双胍片命中明确过敏红线，不可越权开具。' : '尚未检出近期血肌酐记录，请核对肾功能依据。', overridable: !red, source: 'cds' }],
           }],
-        },
+        }
+        return Response.json(preview)
       },
-    }
-
+      onSign: () => signCalls.length === 1 ? Response.json({ error: { code: 'CLINICAL_QUALITY_ALERT', message: '执行时请再次核对肾功能依据', clinicalQuality: { ...sampleRedLineCheck, status: 'alert', redLines: [], alerts: [{ code: 'RENAL_CREATININE_MISSING', tier: 'alert', catalogItemId: sampleOutpatientMedication.id, message: '执行时请再次核对肾功能依据', evidence: [] }] } } }, { status: 409 }) : undefined,
+    })
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url
-      if (!url.endsWith('/actions/confirm')) {
-        throw new Error(`Unexpected fetch in PrescriptionPage quality test: ${url}`)
-      }
-      const headers = new Headers(init?.headers)
-      const body = JSON.parse(String(init?.body ?? '{}')) as { input?: { clinicalOverride?: ClinicalOverrideInput } }
-      confirmCalls.push({ body, idempotencyKey: headers.get('idempotency-key') })
-      if (mode === 'red-line') {
-        return Response.json({
-          error: {
-            code: 'WORKFLOW_CONFLICT',
-            reason: 'PRESCRIPTION_ALLERGY_CONFLICT',
-            message: '合成盐酸二甲双胍片与患者明确过敏冲突',
-            clinicalQuality: {
-              evaluatedAt: '2026-11-18T10:02:00+08:00',
-              gate: 'outpatient-prescription',
-              status: 'blocked',
-              redLines: [{
-                code: 'MEDICATION_ALLERGY_CONFLICT',
-                tier: 'red-line',
-                catalogItemId: sampleOutpatientMedication.id,
-                message: '合成盐酸二甲双胍片命中明确过敏红线，不可越权开具。',
-                evidence: [{ label: '过敏记录', reference: 'AllergyIntolerance/allergy-rx-1' }],
-              }],
-              alerts: [],
-            },
-          },
-        }, { status: 409 })
-      }
-      if (body.input?.clinicalOverride === undefined) {
-        return Response.json({
-          error: {
-            code: 'CLINICAL_QUALITY_ALERT',
-            message: '开立肾排泄高危药物缺少近期血肌酐记录',
-            clinicalQuality: {
-              evaluatedAt: '2026-11-18T10:03:00+08:00',
-              gate: 'outpatient-prescription',
-              status: 'alert',
-              redLines: [],
-              alerts: [{
-                code: 'RENAL_CREATININE_MISSING',
-                tier: 'alert',
-                catalogItemId: sampleOutpatientMedication.id,
-                message: '尚未检出近期血肌酐记录，请核对肾功能依据。',
-                evidence: [],
-              }],
-            },
-          },
-        }, { status: 409 })
-      }
-      return Response.json({
-        auditId: '019a0000-0000-7000-8000-000000000021',
-        effects: [],
-        requestId: '019a0000-0000-7000-8000-000000000022',
-        warnings: [],
-        data: {
-          draftVersion: 1,
-          encounterVersion: '3',
-          kind: 'prescription',
-          recordIds: ['rx-quality-1'],
-        },
-      })
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname.endsWith('/clinical-changesets/actions/sign')) signCalls.push({ body: JSON.parse(String(init?.body)), idempotencyKey: new Headers(init?.headers).get('idempotency-key') })
+      const response = await router.handle(url, init)
+      if (response !== undefined) return response
+      throw new Error(`Unexpected fetch in PrescriptionPage quality test: ${url}`)
     }))
-
     const actions: PrescriptionPageActions = {
       confirmNoMedication: { error: null, onSubmit: vi.fn(), pending: false },
       deleteDraft: { data: undefined, error: null, onSubmit: vi.fn(), pending: false },
@@ -352,51 +298,45 @@ describe('Clinical quality gates Web UI & AgentReviewProvider contracts', () => 
       saveDraft: { error: null, onSubmit: vi.fn(), pending: false, savedRevision: undefined, success: false },
       withdraw: { error: null, onSubmit: vi.fn(), pending: false },
     }
+    function Workspace() {
+      const controller = useClinicalChangeset({ subjectKind: 'outpatient', subjectId: sampleOutpatientDetail.caseId, enabled: true })
+      return <OutpatientChangesetProvider value={{ controller, previewResult: null, clinicalProposalEnabled: true, currentActorId: 'actor-outpatient-doctor' }}>
+        <PrescriptionPage actions={actions} allowWithdrawal catalog={[sampleOutpatientMedication]} detail={sampleOutpatientDetail} elementId="prescription-page" locale="zh-CN" messages={getWorkspaceMessages('zh-CN')} readOnly={false} referenceSearch={{ data: undefined, error: null, isError: false, isFetching: false, isPending: false, onSearch: vi.fn() }} />
+        <ClinicalSignBar changeset={controller.changeset} pendingActionProposals={[]} locale="zh-CN" onPreviewSign={ids => controller.previewSignMutation.mutateAsync({ selectedGroupIds: [...ids] })} onSign={input => controller.signMutation.mutateAsync({ ...input, selectedGroupIds: [...input.selectedGroupIds], groupOverrides: input.groupOverrides?.map(override => ({ ...override })) })} onApproveActionProposals={vi.fn()} onRejectActionProposal={vi.fn()} />
+      </OutpatientChangesetProvider>
+    }
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
-    render(
-      <QueryClientProvider client={queryClient}>
-        <PrescriptionPage
-          actions={actions}
-          allowWithdrawal
-          catalog={[sampleOutpatientMedication]}
-          detail={draftDetail}
-          elementId="prescription-page"
-          locale="zh-CN"
-          messages={getWorkspaceMessages('zh-CN')}
-          readOnly={false}
-          referenceSearch={{ data: undefined, error: null, isError: false, isFetching: false, isPending: false, onSearch: vi.fn() }}
-        />
-      </QueryClientProvider>,
-    )
-
-    const issueBtn = await screen.findByRole('button', { name: '开具处方（1）' })
-    await user.click(issueBtn)
-
-    const redLineAlert = await screen.findByRole('alert', { name: '药事安全红线拦截' })
-    expect(redLineAlert.textContent).toContain('MEDICATION_ALLERGY_CONFLICT')
-    expect(screen.queryByRole('button', { name: '登记说明并重新提交' })).toBeNull()
-
+    render(<QueryClientProvider client={queryClient}><Workspace /></QueryClientProvider>)
+    expect(await screen.findByText('合成盐酸二甲双胍片')).toBeTruthy()
+    await user.click(await screen.findByRole('button', { name: '签批 (1)' }))
+    let confirmation = within(await screen.findByRole('alertdialog'))
+    expect(confirmation.getByText('合成盐酸二甲双胍片命中明确过敏红线，不可越权开具。')).toBeTruthy()
+    expect(confirmation.getByRole('button', { name: '确认签批' })).toHaveProperty('disabled', true)
+    expect(confirmation.queryByLabelText('临床放行原因')).toBeNull()
+    expect(confirmation.queryByLabelText('临床放行说明')).toBeNull()
+    expect(signCalls).toHaveLength(0)
+    expect(actions.issue.onSubmit).not.toHaveBeenCalled()
+    await user.click(confirmation.getByRole('button', { name: '返回修改' }))
     mode = 'alert'
-    await user.click(screen.getByRole('button', { name: '开具处方（1）' }))
-    const alertRegion = await screen.findByRole('region', { name: '临床质控警示' })
-    expect(alertRegion.textContent).toContain('RENAL_CREATININE_MISSING')
-
-    await user.click(screen.getByLabelText('受控越权原因'))
-    await user.click(await screen.findByRole('option', { name: '已核对外院或床旁近期检查结果' }))
-    await user.type(screen.getByLabelText('医学说明（至少 4 字）'), '外院昨日血肌酐 72 umol/L 肾功能正常')
-    await user.click(screen.getByRole('button', { name: '登记说明并重新提交' }))
-
-    await waitFor(() => expect(confirmCalls).toHaveLength(3))
-    expect(confirmCalls[2]!.idempotencyKey).not.toBe(confirmCalls[1]!.idempotencyKey)
-    expect(confirmCalls[2]!.body).toMatchObject({
-      input: {
-        clinicalOverride: {
-          reasonCode: 'external-result-verified',
-          note: '外院昨日血肌酐 72 umol/L 肾功能正常',
-          acknowledgedAlerts: ['RENAL_CREATININE_MISSING'],
-        },
-      },
-    })
+    await user.click(screen.getByRole('button', { name: '签批 (1)' }))
+    confirmation = within(await screen.findByRole('alertdialog'))
+    expect(confirmation.getByText('尚未检出近期血肌酐记录，请核对肾功能依据。')).toBeTruthy()
+    expect(confirmation.getByRole('button', { name: '确认签批' })).toHaveProperty('disabled', true)
+    await user.click(confirmation.getByLabelText('临床放行原因'))
+    await user.click(await screen.findByRole('option', { name: '已核实院外检查结果' }))
+    await user.type(confirmation.getByLabelText('临床放行说明'), '外院昨日血肌酐 72 umol/L 肾功能正常')
+    const confirm = confirmation.getByRole('button', { name: '确认签批' })
+    expect(confirm.hasAttribute('data-agent-confirm')).toBe(true)
+    await user.click(confirm)
+    await waitFor(() => expect(signCalls).toHaveLength(1))
+    await waitFor(() => expect(confirmation.getByRole('alert')).toBeTruthy())
+    expect(confirmation.getByLabelText('临床放行说明')).toHaveProperty('value', '外院昨日血肌酐 72 umol/L 肾功能正常')
+    await user.click(confirmation.getByRole('button', { name: '确认签批' }))
+    await waitFor(() => expect(signCalls).toHaveLength(2))
+    expect(signCalls[1]!.idempotencyKey).toBeTruthy()
+    expect(signCalls[1]!.idempotencyKey).not.toBe(signCalls[0]!.idempotencyKey)
+    expect(signCalls[1]!.body).toMatchObject({ input: { selectedGroupIds: [group.groupId], groupOverrides: [{ groupId: group.groupId, override: { reasonCode: 'external-result-verified', note: '外院昨日血肌酐 72 umol/L 肾功能正常', acknowledgedAlerts: ['RENAL_CREATININE_MISSING'] } }] } })
+    queryClient.clear()
   })
 
   it('Gate 1 (InpatientOrderComposer): renders non-overridable red-line block and inline override resubmission on 409 alert', async () => {

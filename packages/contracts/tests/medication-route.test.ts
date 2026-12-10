@@ -345,7 +345,7 @@ describe('MedicationRoute contracts and operation catalog versions', () => {
   })
 
   it('bumps all affected HIS operation versions', () => {
-    expect(getHisOperation('reference.medications.search').version).toBe(4)
+    expect(getHisOperation('reference.medications.search').version).toBe(5)
     expect(getHisOperation('catalog.clinical.read').version).toBe(4)
     expect(getHisOperation('catalog.order-set-templates.list').version).toBe(3)
     expect(getHisOperation('doctor.case.history.read').version).toBe(3)

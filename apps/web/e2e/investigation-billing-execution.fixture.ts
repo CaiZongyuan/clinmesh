@@ -11,7 +11,7 @@ const investigationEvents = kinds.flatMap(kind => ['accept', 'start', 'report'].
 /** 所有正式申请均来自当前医生页面；可复用同次就诊已有的未缴检验申请。 */
 export async function issueBillableInvestigations(doctor: Page, laboratory?: string): Promise<InvestigationIds> {
   const laboratoryId = laboratory ?? await issueDoctorLaboratoryRequest(doctor, { query: '白细胞', name: '合成白细胞计数', code: '0100101A' })
-  await doctor.getByRole('tab', { name: /^检验 \d+$/ }).click()
+  await doctor.getByRole('tab', { name: /^检验(?:\s+\d+)?$/ }).click()
   const hemoglobin = await issueDoctorLaboratoryRequest(doctor, { query: '血红蛋白', name: '合成血红蛋白', code: '0100501A' })
   return {
     laboratory: laboratoryId,
@@ -81,18 +81,18 @@ export async function collectAndObserveInvestigationReports(doctor: Page, cashie
 
   await doctor.reload()
   await openWorkspaceTab(doctor, '检验检查')
-  await doctor.getByRole('tab', { name: /^检验 \d+$/ }).click()
+  await doctor.getByRole('tab', { name: /^检验(?:\s+\d+)?$/ }).click()
   await doctor.getByRole('button', { name: '合成白细胞计数 已报告', exact: true }).click()
   await expect(doctor.getByRole('heading', { name: '合成白细胞计数 · 检验报告', exact: true })).toBeVisible()
   await expect(doctor.getByRole('table').getByText('11.2', { exact: true })).toBeVisible()
   await doctor.getByRole('button', { name: '合成血红蛋白 已报告', exact: true }).click()
   await expect(doctor.getByRole('heading', { name: '合成血红蛋白 · 检验报告', exact: true })).toBeVisible()
   await expect(doctor.getByRole('table').getByText('135', { exact: true })).toBeVisible()
-  await doctor.getByRole('tab', { name: /^放射检查 \d+$/ }).click()
+  await doctor.getByRole('tab', { name: /^放射检查(?:\s+\d+)?$/ }).click()
   await doctor.getByRole('button', { name: '胸片 已报告', exact: true }).click()
   await expect(doctor.getByText(reported.imaging!.report!.impression, { exact: true })).toBeVisible()
   await expect(doctor.getByRole('button', { name: '打开影像', exact: true })).toBeVisible()
-  await doctor.getByRole('tab', { name: /^病理会诊 \d+$/ }).click()
+  await doctor.getByRole('tab', { name: /^病理会诊(?:\s+\d+)?$/ }).click()
   await doctor.getByRole('button', { name: '乳腺切片病理会诊 报告已出', exact: true }).click()
   await expect(doctor.getByText(reported.pathology!.report!.diagnosis, { exact: true })).toBeVisible()
   await expect(doctor.getByRole('button', { name: '打开切片', exact: true })).toBeVisible()

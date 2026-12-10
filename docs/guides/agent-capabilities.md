@@ -38,6 +38,7 @@
 
 平台管理、装配治理与院内集成能力均登记在 `hisOperationCatalog` 中，供 Web 工作台、内置临床助手（非黑名单子集）与 `clinmesh` CLI 共同调用（完整 CLI 示例与恢复码见[管理员 CLI Skill](../../apps/cli/skills/clinmesh-administrator/SKILL.md)与[院内接入评估清单与只读探测指南](integration-assessment.md)）：
 
+- **药品目录恢复**：已选国家参考品规可按持久化 ID 精确重读名称、包装和途径，用于待签批处方刷新恢复；详见[处方目录合同](../architecture/orders-and-pharmacy.md#本院药房与国家参考目录分轨开具)。
 - **业务时钟与参考目录**：`workspace.clock.read`（`GET /api/his/v1/workspace/clock`）、`reference.releases.list`、`reference.offline-inventories.list`（全部为 `query/read`）。
 - **部署策略治理**：`admin.deployment-policy.read`（`query/read`）与 `admin.deployment-policy.update`（`command/high-risk-write`，仅人类管理员）。
 - **院内术语映射工作流**：`catalog.concept-mappings.list`（`query/read`，支持 `--as-of` 按历史判断日期回看资格）、`catalog.concept-mappings.propose`（`propose/write`，人／智能体双世界可批量提议），以及列入硬黑名单的纯人类审核操作 `catalog.concept-mappings.{approve,reject,deprecate}`（`command/high-risk-write`，网关与数据库双重防自审）。

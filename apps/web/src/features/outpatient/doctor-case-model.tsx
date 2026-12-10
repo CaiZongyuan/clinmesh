@@ -12,7 +12,6 @@ import {
 } from '@clinmesh/contracts/his'
 import { mergeDocumentText } from '@clinmesh/core/document-text'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useManualInvestigationDrafts } from './investigation-draft-storage.ts'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ApiClientError,
@@ -233,9 +232,6 @@ export function useDoctorCaseModel({
   const detailUnavailable = detail.isError && (detail.data === undefined
     || !(detail.error instanceof ApiClientError)
     || (detail.error.status !== 0 && detail.error.status < 500))
-  const laboratoryPendingDrafts = useManualInvestigationDrafts(JSON.stringify([pageScope, activeCaseId, detail.data?.encounter.id, 'laboratory'])).rows
-  const imagingPendingDrafts = useManualInvestigationDrafts(JSON.stringify([pageScope, activeCaseId, detail.data?.encounter.id, 'imaging']), 'imaging').rows
-  const pathologyPendingDrafts = useManualInvestigationDrafts(JSON.stringify([pageScope, activeCaseId, detail.data?.encounter.id, 'pathology']), 'pathology').rows
   const completion = useQuery({
     enabled: detail.data?.consultation !== undefined
       && detail.data.encounter.status === 'in-progress'
@@ -1072,9 +1068,6 @@ export function useDoctorCaseModel({
     selectInvestigation,
     selectInvestigationRequest,
     pageScope,
-    laboratoryPendingDrafts,
-    imagingPendingDrafts,
-    pathologyPendingDrafts,
     pageScopeRef,
     mountedRef,
     imagingView,

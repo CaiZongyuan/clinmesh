@@ -40,6 +40,7 @@ export function useStoredInvestigationValue<Value>(key: string | undefined, sche
   const current = useRef(stored)
   current.current = stored
   useEffect(() => {
+    if (key === undefined) return
     const refresh = () => {
       const next = replaceEqualDeep(current.current, load())
       current.current = next; setStored(next)
@@ -50,11 +51,11 @@ export function useStoredInvestigationValue<Value>(key: string | undefined, sche
   const save = (update: (previous: Value) => unknown) => {
     if (current.current.key !== key) return false
     try {
-      discard.ensureCleared()
+      if (key !== undefined) discard.ensureCleared()
       const value = replaceEqualDeep(current.current.value, schema.parse(update(current.current.value)))
       if (key !== undefined) sessionStorage.setItem(key, JSON.stringify(value))
       current.current = { key, value, failed: false }; setStored(current.current)
-      window.dispatchEvent(new Event(storageChanged))
+      if (key !== undefined) window.dispatchEvent(new Event(storageChanged))
       return true
     } catch { setStored(previous => ({ ...previous, failed: true })); return false }
   }
@@ -166,6 +167,8 @@ export function useInvestigationPreferences(scope: string | undefined) {
   return useStoredInvestigationValue<DraftPreferences>(scope === undefined ? undefined : `${investigationDraftPrefix}preferences:${scope}`,
     draftPreferencesSchema, { edits: {}, removed: {}, unselected: [], completed: {} })
 }
+
+export { manualItemsSchema as legacyManualInvestigationSchema, examFormSchema as legacyExaminationFormSchema, draftPreferencesSchema as legacyDraftPreferencesSchema }
 
 const confirmationIntentSchema = z.object({
   state: z.object({ caseId: z.string().min(1), kind: doctorRecommendationKindSchema,

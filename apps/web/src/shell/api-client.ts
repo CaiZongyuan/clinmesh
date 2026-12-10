@@ -564,6 +564,10 @@ function referenceCatalogPath(kind: 'diagnoses' | 'laboratory' | 'medications', 
   return `/api/his/v1/reference-catalogs/${kind}?${parameters.toString()}`
 }
 
+export function readReferenceDiagnosis(conceptId: string, signal?: AbortSignal) {
+  return apiGet(`/api/his/v1/reference-catalogs/diagnoses?${new URLSearchParams({ conceptId })}`, referenceDiagnosisCatalogSearchSchema, signal)
+}
+
 export function searchReferenceDiagnoses(query: string, page = 1, signal?: AbortSignal) {
   return apiGet(
     referenceCatalogPath('diagnoses', query, page),
@@ -585,6 +589,10 @@ export function searchReferenceLaboratory(
     caseLaboratoryCatalogSearchSchema,
     signal,
   )
+}
+
+export function readReferenceMedication(productId: string, signal?: AbortSignal) {
+  return apiGet(`/api/his/v1/reference-catalogs/medications?${new URLSearchParams({ productId })}`, referenceMedicationCatalogSearchSchema, signal)
 }
 
 export function searchReferenceMedications(query: string, page = 1, signal?: AbortSignal) {

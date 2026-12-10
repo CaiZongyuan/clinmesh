@@ -71,6 +71,7 @@ function inferModuleIdFromPath(rawPath: string | undefined): ContractModuleId | 
   if (rawPath === undefined || rawPath.length === 0) return undefined
   const pathname = rawPath.split('?', 1)[0] ?? rawPath
   if (pathname === '/api/voice' || pathname.startsWith('/api/voice/')) return 'voice'
+  if (pathname === '/api/his/v1/clinical-changesets' || pathname.startsWith('/api/his/v1/clinical-changesets/')) return 'clinical-proposal'
   if (pathname === '/fhir/R5' || pathname.startsWith('/fhir/R5/')) return 'fhir-interop'
   if (/^\/api\/his\/v1\/inpatient\/admissions\/[^/]+\/drg(?:\/|$)/.test(pathname)) return 'drg-cn'
   if (pathname === '/api/open-artifact' || pathname.startsWith('/api/open-artifact/')) return 'collaboration-canvas'

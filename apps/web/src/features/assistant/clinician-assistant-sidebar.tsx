@@ -35,6 +35,7 @@ import { useLlmSettings } from '../../shell/llm-settings-storage.ts'
 import { SectionErrorBoundary } from '../../shell/runtime-error-boundary.tsx'
 import { useChatHandoffStore } from '../../shell/spaces/chat-handoff.ts'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
+import { clinicalProposalQueryKeys } from '../clinical-proposal/index.ts'
 import { isAgentSessionQueryKey } from './agent-query-keys.ts'
 import { submitAgentUiBridgeResult } from './agent-sessions-api.ts'
 import { ArtifactCard } from './artifact-card.tsx'
@@ -717,6 +718,62 @@ export function ClinicianAssistantSidebar({
   }, [isRunning])
 
   const activeMutationVersion = activeDetail?.mutationVersion ?? 0
+  const handledProposalToolCallsRef = useRef<{ sessionId: string | null; callIds: Set<string> }>({
+    sessionId: null,
+    callIds: new Set(),
+  })
+
+  // Built-in assistant tool completion immediately refreshes middle-column clinical changeset & Tier-2 approvals without stealing focus
+  useEffect(() => {
+    if (selectedSessionId === null) {
+      handledProposalToolCallsRef.current = { sessionId: null, callIds: new Set() }
+      return
+    }
+    const messages = activeDetail?.messages ?? []
+    if (handledProposalToolCallsRef.current.sessionId !== selectedSessionId) {
+      const existing = new Set<string>()
+      for (const msg of messages) {
+        if (msg.role !== 'assistant') continue
+        for (const blk of msg.blocks) {
+          if (
+            blk.type === 'tool-call'
+            && blk.status === 'done'
+            && blk.isError !== true
+            && (blk.name === 'clinical_changeset_propose' || blk.name === 'agent_action_propose')
+          ) {
+            existing.add(blk.callId)
+          }
+        }
+      }
+      handledProposalToolCallsRef.current = { sessionId: selectedSessionId, callIds: existing }
+      return
+    }
+
+    let shouldRefreshChangeset = false
+    let shouldRefreshActionProposals = false
+    for (const msg of messages) {
+      if (msg.role !== 'assistant') continue
+      for (const blk of msg.blocks) {
+        if (blk.type !== 'tool-call' || blk.status !== 'done' || blk.isError === true) continue
+        if (handledProposalToolCallsRef.current.callIds.has(blk.callId)) continue
+        if (blk.name === 'clinical_changeset_propose') {
+          handledProposalToolCallsRef.current.callIds.add(blk.callId)
+          shouldRefreshChangeset = true
+        } else if (blk.name === 'agent_action_propose') {
+          handledProposalToolCallsRef.current.callIds.add(blk.callId)
+          shouldRefreshChangeset = true
+          shouldRefreshActionProposals = true
+        }
+      }
+    }
+
+    if (shouldRefreshChangeset) {
+      void queryClient.invalidateQueries({ queryKey: clinicalProposalQueryKeys.all })
+    }
+    if (shouldRefreshActionProposals) {
+      void queryClient.invalidateQueries({ queryKey: ['data-governance', 'agent-action-proposals'] })
+    }
+  }, [activeDetail?.messages, queryClient, selectedSessionId])
 
   // Automatically sync main clinical workspace caches whenever the assistant persists a HIS write/draft
   useEffect(() => {

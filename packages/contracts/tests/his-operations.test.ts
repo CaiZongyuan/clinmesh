@@ -123,8 +123,10 @@ describe('HIS operation catalog', () => {
       id: 'reference.diagnoses.search',
       mode: 'query',
       roles: ['administrator', 'outpatient-doctor', 'inpatient-doctor'],
-      version: 2,
+      version: 3,
     })
+    expect(operation.input.parse({ conceptId: 'diagnosis:hypertension' })).toEqual({ conceptId: 'diagnosis:hypertension', page: 1, pageSize: 20 })
+    expect(operation.input.safeParse({ conceptId: '' }).success).toBe(false)
     expect(operation.input.parse({ page: 1, pageSize: 20, query: '糖尿病' })).toEqual({
       page: 1,
       pageSize: 20,
@@ -132,7 +134,8 @@ describe('HIS operation catalog', () => {
     })
     expect(operation.input.safeParse({ page: 1, pageSize: 20, query: '血' }).success).toBe(false)
     const medicationOperation = getHisOperation('reference.medications.search')
-    expect(medicationOperation.version).toBe(4)
+    expect(medicationOperation.version).toBe(5)
+    expect(medicationOperation.input.parse({ productId: 'reference-product-12' })).toEqual({ productId: 'reference-product-12', page: 1, pageSize: 20 })
     expect(medicationOperation.input.parse({ page: 1, pageSize: 20, query: '氯' })).toEqual({
       page: 1,
       pageSize: 20,
