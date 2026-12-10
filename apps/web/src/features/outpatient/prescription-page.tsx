@@ -49,6 +49,7 @@ import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspac
 import { OutpatientOrderGateGuidance, resolveOutpatientOrderPrerequisiteGate, type OutpatientOrderPrerequisiteGate } from './outpatient-order-gate.tsx'
 import {
   MedicationComposerDialog,
+  medicationComposerInvalidFields,
   localMedicationInsertTarget,
   referenceProductInsertTarget,
   resolveMedicationDisplayMeta,
@@ -69,7 +70,8 @@ import { useDoctorPreparation } from './doctor-preparation-state.tsx'
 import { DoctorRecommendationsPanel, type ManualPreparedItem, type PreparationDraft } from './doctor-recommendations.tsx'
 import { DoctorRecordReviewNotice } from './doctor-record-review-notice.tsx'
 import { useAutosave } from '../../shell/use-autosave.ts'
-import { prescriptionEditorsChanged, usePrescriptionComposerDraft, usePrescriptionDraft, type PrescriptionDraftLine } from './prescription-draft-storage.ts'
+import { prescriptionChangedEditorKeys, usePrescriptionComposerDraft, usePrescriptionDraft, type PrescriptionDraftLine } from './prescription-draft-storage.ts'
+import { PendingEditorChangesNotice } from './pending-editor-changes.tsx'
 import { syncOrderSetPrefs, useInvestigationConfirmationIntent, useInvestigationPreferences } from './investigation-draft-storage.ts'
 
 function ErrorAlert({ message, title }: { message: string; title: string }): React.JSX.Element {
@@ -198,7 +200,8 @@ export function PrescriptionPage({
     noMedicationConclusion === undefined ? 'prescription' : 'no-medication')
   const { dirty, items, mode } = privateDraft.value
   const composerDraft = usePrescriptionComposerDraft(draftScope, items)
-  const pendingEditorChanges = prescriptionEditorsChanged(items, composerDraft.editors)
+  const pendingEditorKeys = new Set(prescriptionChangedEditorKeys(items, composerDraft.editors))
+  const pendingEditorChanges = pendingEditorKeys.size > 0
   const pendingEditorMessage = locale === 'zh-CN' ? '有未保存用药编辑，请保存修改后再确认。' : 'Save the pending medicine edits before confirming.'
   const preferences = useInvestigationPreferences(draftScope)
   const originalIntent = useInvestigationConfirmationIntent(draftScope, { caseId: detail.caseId, kind: 'prescription', encounterId: detail.encounter.id })
@@ -216,6 +219,9 @@ export function PrescriptionPage({
     && !hasActivePrescription && mode === 'prescription' && prescription === undefined
   const [composerOpen, setComposerOpen] = useState(false)
   const [composerEditIndex, setComposerEditIndex] = useState<number>()
+  const [editorSaveError, setEditorSaveError] = useState<string>()
+  const [editorValidationFocus, setEditorValidationFocus] = useState<{ key: string; field: keyof MedicationComposerFields | 'catalogItemId'; revision: number }>()
+  const editorValidationRevision = useRef(0)
   const [pageInsertTarget, setPageInsertTarget] = useState<MedicationPackageInsertTarget | null>(null)
   const [deleteDraftOpen, setDeleteDraftOpen] = useState(false)
   const [clearPrivateDraftOpen, setClearPrivateDraftOpen] = useState(false)
@@ -354,7 +360,6 @@ export function PrescriptionPage({
   }
   const manualPreparedUnavailableReason = (value: PreparationDraft): string | undefined => {
     if (value.kind !== 'prescription') return undefined
-    if (pendingEditorChanges) return pendingEditorMessage
     if (!canEditDraft || actions.issue.pending || actions.confirmNoMedication.pending || actions.deleteDraft.pending) {
       return messages.recommendationRequestTargetUnavailable
     }
@@ -408,6 +413,89 @@ export function PrescriptionPage({
     setDirty(remaining.length > 0)
   }
   const canAddMedication = items.length < 8
+  const locateEditor = (key: string, field?: keyof MedicationComposerFields | 'catalogItemId') => {
+    const index = currentItems.current.findIndex(item => item.key === key)
+    if (index < 0) return
+    setComposerEditIndex(index)
+    setEditorValidationFocus(field === undefined ? undefined : { key, field, revision: ++editorValidationRevision.current })
+    setComposerOpen(true)
+  }
+  const pendingEditorItems = items.filter(item => pendingEditorKeys.has(item.key)).map(item => ({
+    id: item.key,
+    label: item.referenceProduct?.genericName ?? catalogById.get(item.catalogItemId)?.[locale === 'zh-CN' ? 'nameZh' : 'nameEn'] ?? item.catalogItemId,
+  }))
+  const saveAllEditorChanges = () => {
+    if (!canEditDraft || pending || !pendingEditorChanges) return
+    const next = currentItems.current.map(item => {
+      const editor = pendingEditorKeys.has(item.key) ? composerDraft.editors[item.key] : undefined
+      return editor === undefined ? item : {
+        key: item.key, catalogItemId: editor.catalogItemId, ...editor.fields,
+        doseText: editor.fields.doseText.trim(), frequencyCode: editor.fields.frequencyCode.trim(), routeCode: editor.fields.routeCode.trim(),
+        ...(editor.fields.instructions?.trim() ? { instructions: editor.fields.instructions.trim() } : { instructions: undefined }),
+        ...(editor.referenceProduct === undefined ? {} : { referenceProduct: editor.referenceProduct }),
+      }
+    })
+    const reject = (key: string, message: string, field: keyof MedicationComposerFields | 'catalogItemId') => {
+      setEditorSaveError(message)
+      locateEditor(key, field)
+    }
+    for (const item of next) {
+      const medication = catalogById.get(item.catalogItemId)
+      const selection: MedicationCatalogSelection | undefined = item.referenceProduct !== undefined
+        ? { kind: 'reference', product: item.referenceProduct }
+        : medication === undefined ? undefined : { kind: 'local', medication }
+      if (selection === undefined) {
+        reject(item.key, messages.recommendationRequestTargetUnavailable, 'catalogItemId')
+        return
+      }
+      const invalidFields = medicationComposerInvalidFields(selection, item)
+      if (invalidFields.size > 0) {
+        reject(item.key, locale === 'zh-CN' ? '存在未完成的药品信息，请修正标记字段后保存全部修改。' : 'Correct the marked medicine fields before saving all changes.', [...invalidFields][0] ?? 'catalogItemId')
+        return
+      }
+    }
+    for (const [index, item] of next.entries()) {
+      for (const other of next.slice(index + 1)) {
+        const changed = pendingEditorKeys.has(item.key) ? item : pendingEditorKeys.has(other.key) ? other : item
+        if (item.catalogItemId === other.catalogItemId) {
+          reject(changed.key, locale === 'zh-CN' ? '同一药品不能重复加入处方，请核对修改。' : 'A medicine cannot appear twice. Review the changes.', 'catalogItemId')
+          return
+        }
+        if ((item.referenceProduct !== undefined) !== (other.referenceProduct !== undefined)) {
+          reject(changed.key, messages.prescriptionIssueReason_mixedCatalogSources, 'catalogItemId')
+          return
+        }
+        const medication = catalogById.get(item.catalogItemId)
+        if (item.referenceProduct === undefined && medication !== undefined && !canCombineWithCurrentItems(medication, undefined, [other])) {
+          reject(changed.key, messages.recommendationRequestTargetUnavailable, 'catalogItemId')
+          return
+        }
+      }
+    }
+    const validation = prescriptionDraftContentSchema.safeParse({ items: next.map(({ key: _key, ...item }) => item) })
+    if (!validation.success) {
+      const issue = validation.error.issues.find(issue => {
+        const item = typeof issue.path[1] === 'number' ? next[issue.path[1]] : undefined
+        return issue.path[0] === 'items' && item !== undefined && pendingEditorKeys.has(item.key)
+      }) ?? validation.error.issues[0]
+      const invalidItem = typeof issue?.path[1] === 'number' ? next[issue.path[1]] : undefined
+      const changed = invalidItem !== undefined && pendingEditorKeys.has(invalidItem.key) ? invalidItem : next.find(item => pendingEditorKeys.has(item.key))
+      const field = issue?.path[2]
+      if (changed !== undefined) reject(changed.key, locale === 'zh-CN' ? '存在未完成的药品信息，请修正标记字段后保存全部修改。' : 'Correct the marked medicine fields before saving all changes.',
+        field === 'doseText' || field === 'frequencyCode' || field === 'routeCode' || field === 'courseDays' || field === 'quantity' || field === 'instructions' ? field : 'catalogItemId')
+      return
+    }
+    if (!privateDraft.save(previous => ({ ...previous, items: next, dirty: true }))) return
+    currentItems.current = next
+    if (!composerDraft.rebaseEditors(next)) return
+    for (const item of next.filter(item => pendingEditorKeys.has(item.key))) dismissDraftItem(item.catalogItemId)
+    setEditorSaveError(undefined)
+    setComposerOpen(false)
+  }
+  const pendingEditorNotice = <>
+    <PendingEditorChangesNotice disabled={pending || !canEditDraft} items={pendingEditorItems} kind="prescription" locale={locale} onLocate={id => locateEditor(id)} onSave={saveAllEditorChanges} />
+    {editorSaveError === undefined || !pendingEditorChanges ? null : <p className="text-sm text-destructive" role="alert">{editorSaveError}</p>}
+  </>
   const invalidDraft = !draftValidation.success
   const saveCurrentDraft = () => {
     if (canEditDraft && !pending && draftValidation.success) actions.saveDraft.onSubmit(draftValidation.data.items)
@@ -734,10 +822,11 @@ export function PrescriptionPage({
               return true
             }}
             pendingItems={openInsert => <section aria-label={locale === 'zh-CN' ? '处方待开清单' : 'Pending prescription'} className="flex flex-col gap-2 border-b p-4">
+              {pendingEditorNotice}
               <p className="text-sm font-medium">{locale === 'zh-CN' ? `待开具 ${items.length} 项` : `${items.length} pending`}</p>
               {items.length >= 8 ? <p className="text-xs text-muted-foreground">{locale === 'zh-CN' ? '已达 8 项上限，可编辑或移除已加药品。' : 'Eight-item limit reached. Edit or remove an added medicine.'}</p> : null}
               {items.length === 0 && composerDraft.value === null ? null : <Button disabled={operationPending || recoveryPending} onClick={() => setClearPrivateDraftOpen(true)} size="sm" type="button" variant="ghost">{locale === 'zh-CN' ? '清空手动草稿' : 'Discard manual draft'}</Button>}
-              {items.map((item, index) => {
+              {items.map(item => {
                 const catalogEntry = catalogById.get(item.catalogItemId)
                 const label = item.referenceProduct?.genericName ?? catalogEntry?.[locale === 'zh-CN' ? 'nameZh' : 'nameEn'] ?? item.catalogItemId
                 const { specText, unit } = resolveMedicationDisplayMeta(item, catalogEntry)
@@ -754,10 +843,11 @@ export function PrescriptionPage({
                 ].filter(Boolean).join(' · ')
                 return <div className="flex min-w-0 items-start justify-between gap-2 text-sm" key={item.key}>
                   <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <Button aria-label={`${locale === 'zh-CN' ? '编辑待开药品' : 'Edit pending medicine'} ${label}`} className="h-auto min-w-0 justify-start whitespace-normal text-left" disabled={pending} onClick={() => setComposerEditIndex(index)} type="button" variant="ghost">{label}</Button>
+                    <Button aria-label={`${locale === 'zh-CN' ? '编辑待开药品' : 'Edit pending medicine'} ${label}`} className="h-auto min-w-0 justify-start whitespace-normal text-left" disabled={pending} onClick={() => locateEditor(item.key)} type="button" variant="ghost">{label}</Button>
                     <p className="break-words px-2.5 text-xs text-muted-foreground">{checkSummary}</p>
                   </div>
                   <div className="flex shrink-0 items-center gap-1">
+                    {pendingEditorKeys.has(item.key) ? <Badge variant="outline">{locale === 'zh-CN' ? '未保存' : 'Unsaved'}</Badge> : null}
                     <MedicationInsertTriggerButton locale={locale} onOpen={() => openInsert(insertTargetFor(item))} />
                     <Button aria-label={`${locale === 'zh-CN' ? '移除待开药品' : 'Remove pending medicine'} ${label}`} disabled={pending} onClick={() => { removeMedication(item.catalogItemId); setComposerEditIndex(undefined) }} type="button" variant="ghost">{locale === 'zh-CN' ? '移除' : 'Remove'}</Button>
                   </div>
@@ -768,6 +858,7 @@ export function PrescriptionPage({
             open={composerOpen}
             search={referenceSearch}
             target={composerTarget}
+            validationFocus={editorValidationFocus?.key === composerTarget?.key ? editorValidationFocus : undefined}
           />}</DoctorDraftEditorScope>
         </>
       ) : null}
@@ -926,6 +1017,7 @@ export function PrescriptionPage({
           {messages.medicationConclusion}
         </h3>
       </div>
+      {composerOpen ? null : pendingEditorNotice}
 
       <DoctorOrderWorkspace
         hasRecords={prescription !== undefined}
@@ -938,6 +1030,7 @@ export function PrescriptionPage({
         pending={
           <div className="min-w-0 @min-[800px]/order-workspace:sticky @min-[800px]/order-workspace:top-2">
             <DoctorRecommendationsPanel
+              confirmationBlockedReason={pendingEditorChanges ? pendingEditorMessage : undefined}
               allowedRoutesFor={catalogItemId => catalogById.get(catalogItemId)?.allowedRouteCodes}
               caseId={detail.caseId}
               enabled={!readOnly && noMedicationConclusion === undefined && mode === 'prescription'}
@@ -957,13 +1050,15 @@ export function PrescriptionPage({
                 if (index < 0) return
                 const item = items[index]!
                 if (item.referenceProduct === undefined && !catalogById.has(item.catalogItemId)) return
-                setComposerEditIndex(index)
-                setComposerOpen(true)
+                locateEditor(item.key)
               }}
               onManualRemove={removePreparedItem}
               onConfirmed={consumePreparedItems}
               itemActions={value => value.kind === 'prescription'
-                ? <MedicationInsertTriggerButton locale={locale} onOpen={() => setPageInsertTarget(insertTargetFor(value))} />
+                ? <>
+                  {items.some(item => item.catalogItemId === value.catalogItemId && pendingEditorKeys.has(item.key)) ? <Badge variant="outline">{locale === 'zh-CN' ? '未保存' : 'Unsaved'}</Badge> : null}
+                  <MedicationInsertTriggerButton locale={locale} onOpen={() => setPageInsertTarget(insertTargetFor(value))} />
+                </>
                 : null}
               itemDetails={value => {
                 if (value.kind !== 'prescription') return null
@@ -994,7 +1089,7 @@ export function PrescriptionPage({
                 } satisfies ManualPreparedItem
               })}
               manualUnavailableReason={manualPreparedUnavailableReason}
-              unavailableReason={suggestion => pendingEditorChanges ? pendingEditorMessage : isRecommendationAvailable(suggestion)
+              unavailableReason={suggestion => isRecommendationAvailable(suggestion)
                 ? undefined
                 : items.some(item => item.referenceProduct !== undefined)
                   ? messages.prescriptionIssueReason_mixedCatalogSources

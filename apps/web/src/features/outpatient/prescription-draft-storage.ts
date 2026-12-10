@@ -52,12 +52,16 @@ function composerStorageSchema(items: PrescriptionDraftLine[]) {
     return { ...emptyComposer(), editors: { [item.key]: value } }
   })
 }
-export function prescriptionEditorsChanged(items: PrescriptionDraftLine[], editors: Record<string, MedicationComposerDraft>) {
-  return Object.entries(editors).some(([key, editor]) => {
-    const item = items.find(item => item.key === key)
-    return item !== undefined && JSON.stringify([item.catalogItemId, item.doseText.trim(), item.frequencyCode.trim(), item.routeCode.trim(), item.courseDays, item.quantity, item.instructions?.trim() ?? '', item.referenceProduct ?? null])
+export function prescriptionChangedEditorKeys(items: readonly PrescriptionDraftLine[], editors: Readonly<Record<string, MedicationComposerDraft>>): string[] {
+  return items.flatMap(item => {
+    const editor = editors[item.key]
+    return editor !== undefined && JSON.stringify([item.catalogItemId, item.doseText.trim(), item.frequencyCode.trim(), item.routeCode.trim(), item.courseDays, item.quantity, item.instructions?.trim() ?? '', item.referenceProduct ?? null])
       !== JSON.stringify([editor.catalogItemId, editor.fields.doseText.trim(), editor.fields.frequencyCode.trim(), editor.fields.routeCode.trim(), editor.fields.courseDays, editor.fields.quantity, editor.fields.instructions?.trim() ?? '', editor.referenceProduct ?? null])
+      ? [item.key] : []
   })
+}
+export function prescriptionEditorsChanged(items: readonly PrescriptionDraftLine[], editors: Readonly<Record<string, MedicationComposerDraft>>) {
+  return prescriptionChangedEditorKeys(items, editors).length > 0
 }
 export function hasPendingPrescriptionEdits(scope: string, fallbackItems: PrescriptionDraftLine[]) {
   try {
