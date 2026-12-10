@@ -291,6 +291,8 @@ export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevisio
     await Promise.all([
       client.invalidateQueries({ queryKey: doctorRecommendationsKey(request.scope, request.state.caseId, request.state.kind) }),
       client.invalidateQueries({ predicate: query => query.queryKey[0] === 'doctor-case' && query.queryKey.includes(request.state.caseId) }),
+      // 开具与确认不改变就诊版本，完诊检查的 key 不会随详情刷新而变化。
+      client.invalidateQueries({ predicate: query => query.queryKey[0] === 'encounter-completion' && query.queryKey.includes(request.state.encounterId) }),
       invalidateDiseasePackQueries(client, request.scope, { caseId: request.state.caseId, kind: 'outpatient' }),
     ])
     const remainingIdentity = JSON.stringify(request.manualItems.filter(item => !request.rows.some(row => row.key === identity(item.value))))

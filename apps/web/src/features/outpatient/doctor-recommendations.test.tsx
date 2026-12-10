@@ -274,6 +274,22 @@ describe('prepared clinical confirmation', () => {
     for (const item of manualDiagnosisItems()) expect(selectionCheckbox(item.label)).toBeTruthy()
   })
 
+  it('开具成功后刷新完诊检查，页签待办与完诊清单不停留在旧值', async () => {
+    stubRequests(() => prescriptionState({ items: [] }))
+    const manualItems = [{ label: '合成药品', value: { source: 'manual' as const, kind: 'prescription' as const, catalogItemId: 'medication-1',
+      doseText: '5 mg', frequencyCode: 'QD', routeCode: 'PO' as const, courseDays: 30, quantity: 30 } }]
+    const { client } = mount(props({ kind: 'prescription', encounter: { id: 'encounter-fever', versionId: '2' }, manualItems }))
+    const completionReads = vi.fn(async () => ({ items: [] }))
+    const completion = new QueryObserver(client, { queryKey: ['encounter-completion', 'workspace-demo', 'encounter-fever', '2'], queryFn: completionReads })
+    const unsubscribe = completion.subscribe(() => {})
+    try {
+      await waitFor(() => expect(completionReads).toHaveBeenCalledTimes(1))
+      await waitFor(() => expect(confirmButton()).toHaveProperty('disabled', false))
+      await userEvent.setup().click(confirmButton())
+      await waitFor(() => expect(completionReads).toHaveBeenCalledTimes(2))
+    } finally { unsubscribe() }
+  })
+
   it('整张双药处方丢响应后刷新只读原回执并禁止新开具', async () => {
     const manualItems = ['medication-one', 'medication-two'].map(catalogItemId => ({ label: catalogItemId, value: {
       source: 'manual' as const, kind: 'prescription' as const, catalogItemId,
