@@ -22,6 +22,7 @@ import {
   hisOperationCatalog,
   type HisOperationDefinition,
 } from '@clinmesh/contracts/his-operations'
+import type { DiagnosisDraftEntry } from '@clinmesh/contracts/his'
 import {
   consultationCluesRecordBodySchema,
   diseasePackPreloadMutationResponseSchema,
@@ -60,6 +61,32 @@ export type StoredApprovalDetailItem = {
   label: string
   value: string
   badge: string | null
+}
+
+type DiagnosisApprovalEntry = Pick<DiagnosisDraftEntry, 'catalogItemId' | 'role' | 'verificationStatus'> & {
+  display?: string
+  nameZh?: string
+  code?: string
+  referenceConcept?: { nameZh?: string; display?: string; code?: string }
+}
+
+const diagnosisVerificationLabels: Record<DiagnosisDraftEntry['verificationStatus'], string> = {
+  unconfirmed: '疑似/待查',
+  provisional: '初步诊断',
+  confirmed: '确诊',
+  refuted: '已排除',
+}
+
+function diagnosisApprovalDetails(entries: DiagnosisApprovalEntry[], label?: string): StoredApprovalDetailItem[] {
+  return entries.map(entry => {
+    const title = entry.referenceConcept?.nameZh ?? entry.referenceConcept?.display ?? entry.display ?? entry.nameZh ?? entry.code ?? entry.catalogItemId
+    const code = entry.referenceConcept?.code ?? entry.code
+    return {
+      label: label ?? (entry.role === 'primary' ? '主诊断' : '次要诊断'),
+      value: `${code ? `${title}（${code}）` : title} · ${diagnosisVerificationLabels[entry.verificationStatus]}`,
+      badge: entry.role === 'primary' ? '主诊断' : '次诊断',
+    }
+  })
 }
 
 export type StoredPendingApproval = {
@@ -1199,17 +1226,9 @@ export function createProductionHisToolsBundle(
       if (draft?.purpose) details.push({ label: '会诊目的', value: truncateText(draft.purpose), badge: null })
     } else if (op.id === 'encounter.diagnosis.confirm') {
       const entries = ((liveCase?.diagnosis as {
-        draft?: { entries?: Array<{ role?: string; display?: string; nameZh?: string; code?: string; referenceConcept?: { nameZh?: string; code?: string }; catalogItemId?: string }> }
+        draft?: { entries?: DiagnosisApprovalEntry[] }
       } | undefined)?.draft?.entries) ?? []
-      for (const entry of entries.slice(0, 6)) {
-        const title = entry.referenceConcept?.nameZh ?? entry.display ?? entry.nameZh ?? entry.code ?? entry.catalogItemId ?? '诊断'
-        const code = entry.referenceConcept?.code ?? entry.code
-        details.push({
-          label: entry.role === 'primary' ? '主诊断' : '次要诊断',
-          value: code ? `${title}（${code}）` : title,
-          badge: entry.role === 'primary' ? '主诊断' : '次诊断',
-        })
-      }
+      details.push(...diagnosisApprovalDetails(entries))
     } else if (op.id === 'encounter.clinical-document.sign') {
       const draftObj = (liveCase?.clinicalDocument as {
         draft?: Record<string, unknown> & { content?: Record<string, unknown> }
@@ -2499,22 +2518,11 @@ export function createProductionHisToolsBundle(
             if (input.confirmDiagnosis) {
               const diagObj = liveCase?.diagnosis as {
                 confirmation?: { entries?: unknown[] }
-                draft?: { entries?: Array<{ display?: string; nameZh?: string; code?: string; referenceConcept?: { nameZh?: string; display?: string; code?: string }; catalogItemId?: string }> }
+                draft?: { entries?: DiagnosisApprovalEntry[] }
               } | undefined
               const entries = diagObj?.draft?.entries ?? []
               const isReconfirm = (diagObj?.confirmation?.entries?.length ?? 0) > 0 && entries.length > 0
-              const summary = entries.length > 0
-                ? entries.map(e => {
-                    const name = e.referenceConcept?.nameZh ?? e.referenceConcept?.display ?? e.display ?? e.nameZh ?? e.catalogItemId
-                    const code = e.referenceConcept?.code ?? e.code
-                    return `${name}${code ? `(${code})` : ''}`
-                  }).join('、')
-                : '按当前诊断草稿确认'
-              details.push({
-                label: isReconfirm ? '更新并重新确认临床诊断' : '正式确认临床诊断',
-                value: truncateText(summary, 72),
-                badge: isReconfirm ? '诊断更新' : '诊断',
-              })
+              details.push(...diagnosisApprovalDetails(entries, isReconfirm ? '更新并重新确认临床诊断' : '正式确认临床诊断'))
             }
             for (const exam of input.examinationRequests ?? []) {
               details.push({ label: exam.serviceName, value: truncateText(exam.indication, 56), badge: '功能检查' })

@@ -17,7 +17,9 @@ import {
   resolveAgentDevReflectionResponseSchema,
 } from '@clinmesh/contracts/agent-sessions'
 import {
+  clinicalCatalogSchema,
   createPatientResponseSchema,
+  diagnosisDraftResponseSchema,
   doctorCaseDetailSchema,
   scenarioStateSchema,
 } from '@clinmesh/contracts/his'
@@ -156,6 +158,62 @@ async function waitForCondition(
 }
 
 describe('Clinician Assistant executable HIS tools, HITL approval park gate, QuickJS codemode & UI Park Bridge', () => {
+  it.each(['single', 'batch'] as const)('shows all eight diagnosis states in the %s approval before any diagnosis is recorded', async mode => {
+    let step = 0
+    let confirmationInput: { encounterId: string; encounterVersion: string; expectedDraftVersion: number }
+    const runtime = await createRuntime(() => {
+      step += 1
+      if (mode === 'single' && step === 1) return fauxAssistantMessage([
+        fauxToolCall('tool_search', { query: 'encounter_diagnosis_confirm' }),
+      ], { stopReason: 'toolUse' })
+      if (step === (mode === 'single' ? 2 : 1)) return fauxAssistantMessage([
+        mode === 'single'
+          ? fauxToolCall('encounter_diagnosis_confirm', confirmationInput)
+          : fauxToolCall('batch_confirm_clinical_orders', { confirmDiagnosis: true }),
+      ], { stopReason: 'toolUse' })
+      return fauxAssistantMessage([fauxText('诊断保持草稿，等待医生确认。')])
+    })
+    const { doctorCookie, outpatientCaseId, encounterId } = await startDoctorVisit(runtime)
+    const casePath = `/api/his/v1/doctor/cases/${outpatientCaseId}`
+    const detail = doctorCaseDetailSchema.parse(await (await runtime.app.request(casePath, { headers: { cookie: doctorCookie } })).json())
+    const catalog = clinicalCatalogSchema.parse(await (await runtime.app.request('/api/his/v1/catalogs/clinical', { headers: { cookie: doctorCookie } })).json())
+    const diagnoses = catalog.diagnoses.slice(0, 8)
+    expect(diagnoses).toHaveLength(8)
+    const states = ['provisional', 'unconfirmed', 'confirmed', 'refuted', 'provisional', 'unconfirmed', 'confirmed', 'refuted'] as const
+    const labels = ['初步诊断', '疑似/待查', '确诊', '已排除', '初步诊断', '疑似/待查', '确诊', '已排除']
+    const saved = await runtime.app.request(`/api/his/v1/encounters/${encounterId}/diagnosis/draft`, {
+      method: 'PUT', headers: { 'content-type': 'application/json', cookie: doctorCookie, origin, 'idempotency-key': 'diagnosis-approval-draft' },
+      body: JSON.stringify({ expectedVersions: { [`Encounter/${encounterId}`]: detail.encounter.versionId }, input: {
+        expectedDraftVersion: detail.diagnosis?.draftVersion ?? 0,
+        entries: diagnoses.map((diagnosis, index) => ({ catalogItemId: diagnosis.id, role: index === 0 ? 'primary' : 'secondary', verificationStatus: states[index] })),
+      } }),
+    })
+    expect(saved.status).toBe(200)
+    const draft = diagnosisDraftResponseSchema.parse(await saved.json()).data
+    confirmationInput = { encounterId, encounterVersion: detail.encounter.versionId, expectedDraftVersion: draft.draftVersion }
+    const created = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
+      method: 'POST', headers: { 'content-type': 'application/json', cookie: doctorCookie, origin },
+      body: JSON.stringify({ caseId: outpatientCaseId, encounterId }),
+    })).json())
+    const sessionId = created.session.sessionId
+    const sent = await runtime.app.request(`/api/agents/sessions/${sessionId}/messages`, {
+      method: 'POST', headers: { 'content-type': 'application/json', cookie: doctorCookie, origin, [LLM_RUNTIME_HEADERS.mode]: 'mock' },
+      body: JSON.stringify({ content: '请准备确认当前八条诊断，保留每条核实状态。' }),
+    })
+    expect(sent.status).toBe(202)
+    const parked = await waitForCondition(runtime, doctorCookie, sessionId, value => value.pendingApprovals?.length === 1)
+    const approval = parked.pendingApprovals![0]!
+    const diagnosisDetails = approval.details!.filter(item => item.badge === '主诊断' || item.badge === '次诊断')
+    expect(diagnosisDetails).toHaveLength(8)
+    for (const [index, item] of diagnosisDetails.entries()) {
+      expect(item.badge).toBe(index === 0 ? '主诊断' : '次诊断')
+      expect(item.value).toContain(diagnoses[index]!.nameZh)
+      expect(item.value).toContain(labels[index]!)
+    }
+    const unchanged = doctorCaseDetailSchema.parse(await (await runtime.app.request(casePath, { headers: { cookie: doctorCookie } })).json())
+    expect(unchanged.diagnosis?.confirmation).toBeUndefined()
+  })
+
   it('autonomously drafts & previews clinical document, parks high-risk sign behind clinician approval (reject -> 0 writes, approve -> SQLite signed)', async () => {
     let step = 0
     let targetEncounterId = ''
@@ -689,7 +747,7 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
     expect(card.title).toContain('共 3 项')
     expect(card.details?.length).toBe(3)
     expect(card.details?.some(d => d.badge === '病历' && d.value.includes('反复头晕一周'))).toBe(true)
-    expect(card.details?.some(d => d.badge === '诊断')).toBe(true)
+    expect(card.details?.some(d => d.badge === '主诊断' && d.value.includes('确诊'))).toBe(true)
     expect(card.details?.some(d => d.badge === '功能检查' && d.label === '常规十二导联心电图')).toBe(true)
 
     // Approve ONCE -> verify ALL 3 commits succeed cleanly in SQLite!
