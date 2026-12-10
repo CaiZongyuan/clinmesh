@@ -179,7 +179,7 @@ import {
   type CompiledHospitalPack,
   type HospitalCatalogPort,
   type LaboratoryServicePublisher,
-  ReferenceDataService,
+  type ReferenceDataService,
 } from './modules/hospital-catalog/index.ts'
 import {
   ACCESS_JUDGMENT_PORT,
@@ -1037,9 +1037,6 @@ async function bootClinMeshRuntime(
         mode: options.referenceDatabaseVerifyMode ?? 'metadata',
       })
       const reader = new SqliteReferenceDataRepository(referenceDatabase)
-      if (configuredWorldMode === 'live' && activeReferenceReleaseId !== undefined) {
-        new ReferenceDataService(reader, activeReferenceReleaseId).current()
-      }
       if (offlineDevelopment && releaseCount === 0) {
         offlineReferenceInventoryReader = reader
       } else {

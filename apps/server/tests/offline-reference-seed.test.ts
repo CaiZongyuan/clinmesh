@@ -135,6 +135,17 @@ it('pins the reference payload and covers explicitly orderable codes from offici
   const factCodes = new Set(['inpatient-encounter-context', 'outpatient-encounter-context',
     ...packs.flatMap(pack => pack.questionnaireItems?.map(item => item.code) ?? []),
   ])
+  for (const pack of packs) {
+    for (const protocol of pack.followUpProtocols ?? []) {
+      for (const item of protocol.candidateTimepoints.flatMap(point => point.collectionItems)) {
+        if (item.kind === 'symptom-question' || item.kind === 'medication-adherence') factCodes.add(item.conceptCode)
+      }
+      for (const derived of protocol.derivedInputs) factCodes.add(derived.outputConceptCode)
+    }
+    for (const declaration of pack.safetyDeclarations ?? []) {
+      if (declaration.kind === 'numeric-target') factCodes.add(declaration.conceptCode)
+    }
+  }
   for (const vocabulary of vocabularies) {
     for (const node of vocabulary.nodes) {
       if (node.domain === 'procedure') for (const synonym of node.synonyms) factCodes.add(synonym)

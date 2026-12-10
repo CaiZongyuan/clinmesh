@@ -21,7 +21,7 @@ HTTP、FHIR、SSE、WebSocket（语音代理）、SQLite、文件持久卷与浏
 - **内置临床助手与语音代理边界**：覆盖 `pi-durable` 会话生命周期、SSE 推送、高危工具 Park 挂起与人类审批确认、`@ui-sdk/react` UI 桥接结果回传、黑名单硬拦截（`auth.*`、`agent.*`）、以及百炼 Paraformer STT / Sambert TTS 协议与错误分类（无真实外网调用）。
 - **跨层异常与脱敏边界**：Server 注入未知 HIS/FHIR 异常断言结构化响应、`X-Correlation-Id` 与脱敏日志；Web HTTP adapter 覆盖超时、取消、非 JSON 与 schema 失配分类；Web composition 让子树抛出渲染异常断言 Error Boundary 恢复；CLI 子进程断言 correlation ID 不改变退出码、`retryable` 或 `ambiguous_outcome` 恢复语义。
 - **Agent CLI 六重互补 seam**：Catalog 映射拥有 operation/route/schema/Skill 分类，Identity HTTP 拥有 Grant 哈希／单岗位 allowlist／过期矩阵，CLI 子进程拥有 `argv/stdin/stdout/stderr/exit`（含人工财务命令缺少 `--yes` 返回 `confirmation_required/definitely_not_sent` 不发请求，而 Agent Grant 不受人工确认标志阻塞），HIS 场景套件拥有业务状态机，Skill 套件将命令示例交给真实 parser 校验标志与版本，ambiguous 套件在写响应丢失后凭原 `operationId + idempotencyKey` 查询公开 receipt 证明唯一 Effect。
-- **CI 裸环境门诊冒烟**：全量计划在新检出安装依赖后，在仅启用回环接口的网络命名空间内运行开发建库和服务入口。真实 HTTP 检查内置参考发布、指南核验等级与官方包目录，并走通挂号到完诊。失败时上传服务端日志。
+- **CI 裸环境门诊冒烟**：全量计划在新检出安装依赖后，在仅启用回环接口的网络命名空间内运行开发建库和服务入口。安装与运行共用显式 CI／pnpm 虚拟存储设置并保留用户环境路径，依赖校验固定为 `error`。真实 HTTP 检查内置参考发布、指南核验等级与官方包目录，并走通挂号到完诊。失败时上传服务端日志。
 - **跨岗位临床、专病内核与支付 DRG 联合 HTTP 合同**：从固定 PCI 来源及五例心肾专病 `Authored Case Pack` 出发，在真实临时 SQLite 与单岗位 Grant 链路上零实模走通门诊独立检查预付费放行、多费用合并收款与逐分配原款退款、品规级甲乙丙混合处方医保结算、双层事中质控 `409` 越权留痕、住院医嘱发药与护士按采血管合管送检／集中给药／健康教育／PRN、多支造影与同台转 PCI 及耗材预留／核实／更正、未知收款门禁恢复、病案归档冻结、CHS-DRG 预分组／术后核查／医保办核定及结算后财务与医保补偿，全程断言零 `Case Truth` 泄漏且后续账务更正不改写原费用、首次结算、冻结分组或临床状态。默认 CI 使用自编有限规则包（hook 10 秒、用例 15 秒）；显式提供 `CLINMESH_TEST_REFERENCE_DATABASE`、`CLINMESH_TEST_REFERENCE_RELEASE_ID` 与 `CLINMESH_TEST_DRG_RULES_DIRECTORY` 时复制完整参考库快照与完整 v2 条件程序联跑（60 秒预算），对照依据见[DRG 条件核验](research/2026-10-25-drg-condition-verification.md)、[PCI 部署核验](research/2026-10-27-pci-drg-demo-enablement.md)及[从零旅程分层决策](decisions/implemented/testing/2026-10-27-pci-from-zero-journey.md)。
 
 ### Application composition
@@ -104,7 +104,7 @@ pnpm test:e2e --workers=1
 
 ## 性能合同
 
-`pnpm check` 内置短性能门禁（`pnpm perf:ci`，预算以 `apps/server/performance-baselines.json` 为准）：在隔离文件 SQLite 上运行 Reference 导入、疾病／药品／检验全文搜索、本院服务查询、轻重 Command、Action Trace 对照与 Scenario install/reset（前后执行 `wal_checkpoint(TRUNCATE)` 测量持久分配增长），仅对 SQL 语句／写入次数、写入行数、数据库增长、Trace 行数／UTF-8 字节数、错误和索引计划设硬门禁；P50/P95/P99 与吞吐随结果输出但不作跨机器 PR 硬门禁。影像帧块与病理瓦片读取由 HTTP 合同约束固定只读 SQL 语句数、单块 `<= 2 MiB` 透传、零写入与零审计开销。扩展基准命令如下，取舍见[SQLite 性能工作负载与稳定门禁分离](decisions/implemented/testing/2026-08-28-sqlite-performance-contract.md)：
+`pnpm check` 内置短性能门禁（`pnpm perf:ci`，预算以 `apps/server/performance-baselines.json` 为准）：在隔离文件 SQLite 上运行 Reference 导入、疾病／药品／检验全文搜索、本院服务查询、轻重 Command、Action Trace 对照与 Scenario install/reset（前后执行 `wal_checkpoint(TRUNCATE)` 测量持久分配增长），仅对 SQL 语句／写入次数、写入行数、数据库增长、工作负载前后新增的 Trace 行数／UTF-8 字节数、错误和索引计划设硬门禁；P50/P95/P99 与吞吐随结果输出但不作跨机器 PR 硬门禁。影像帧块与病理瓦片读取由 HTTP 合同约束固定只读 SQL 语句数、单块 `<= 2 MiB` 透传、零写入与零审计开销。扩展基准命令如下，取舍见[SQLite 性能工作负载与稳定门禁分离](decisions/implemented/testing/2026-08-28-sqlite-performance-contract.md)：
 
 ```sh
 pnpm perf:ci

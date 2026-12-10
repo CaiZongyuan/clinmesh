@@ -617,6 +617,13 @@ describe('the final verify result', () => {
   it('requires the isolated outpatient smoke on full CI plans and preserves its server log on failure', () => {
     const workflow = readFileSync('.github/workflows/ci.yml', 'utf8')
     expect(workflow).toMatch(/offline-smoke:[\s\S]+?unshare --net/)
+    const offlineJob = workflow.slice(workflow.indexOf('\n  offline-smoke:'), workflow.indexOf('\n  verify:'))
+    expect(offlineJob).toMatch(/env:[\s\S]+?CI: 'true'[\s\S]+?pnpm_config_enable_global_virtual_store: 'false'/)
+    expect(offlineJob).toContain('PATH="$3" HOME="$4" CI="$5" PNPM_HOME="$6"')
+    expect(offlineJob).toContain('pnpm_config_enable_global_virtual_store="$7" pnpm_config_verify_deps_before_run=error')
+    expect(offlineJob).toContain('"$PATH" "$HOME" "$CI" "$PNPM_HOME" "$pnpm_config_enable_global_virtual_store"')
+    const smoke = readFileSync('scripts/ci/offline-outpatient-smoke.sh', 'utf8')
+    expect(smoke).toContain('export pnpm_config_verify_deps_before_run=error')
     expect(workflow).toMatch(/if: failure\(\)[\s\S]+?actions\/upload-artifact@v4[\s\S]+?path: .*offline-smoke\/server\.log/)
     const complete = {
       plan: { result: 'success' }, checks: { result: 'success' }, 'unit-server': { result: 'success' },

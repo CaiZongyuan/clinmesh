@@ -127,6 +127,11 @@ export function createHospitalCatalogModule(options: HospitalCatalogModuleOption
           ),
           options.offlineReferenceInventoryReader,
         )
+        if (context.worldMode === 'live'
+          && options.referenceDataReader !== undefined
+          && options.activeReferenceReleaseId !== undefined) {
+          referenceData.current()
+        }
         const referenceProvider = new SqliteReferenceProvider({
           ...(options.referenceDataReader === undefined ? {} : { reader: options.referenceDataReader }),
           ...(options.activeReferenceReleaseId === undefined ? {} : { defaultReleaseId: options.activeReferenceReleaseId }),

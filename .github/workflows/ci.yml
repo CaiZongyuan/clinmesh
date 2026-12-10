@@ -152,6 +152,8 @@ jobs:
     timeout-minutes: 10
     env:
       CI_PLAN: ${{ needs.plan.outputs.selection }}
+      CI: 'true'
+      pnpm_config_enable_global_virtual_store: 'false'
       pnpm_config_verify_deps_before_run: error
     steps:
       - uses: actions/checkout@v4
@@ -165,9 +167,10 @@ jobs:
             set -e
             ip link set lo up
             exec setpriv --reuid "$1" --regid "$2" --clear-groups env -i \
-              PATH="$3" HOME="$4" pnpm_config_verify_deps_before_run=error \
+              PATH="$3" HOME="$4" CI="$5" PNPM_HOME="$6" \
+              pnpm_config_enable_global_virtual_store="$7" pnpm_config_verify_deps_before_run=error \
               bash scripts/ci/offline-outpatient-smoke.sh
-          ' bash "$(id -u)" "$(id -g)" "$PATH" "$HOME"
+          ' bash "$(id -u)" "$(id -g)" "$PATH" "$HOME" "$CI" "$PNPM_HOME" "$pnpm_config_enable_global_virtual_store"
       - if: failure()
         uses: actions/upload-artifact@v4
         with:

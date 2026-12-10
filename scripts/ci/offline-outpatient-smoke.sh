@@ -11,6 +11,7 @@ server_log=.data/offline-smoke/server.log
 export NODE_ENV=development
 export CLINMESH_HOST=127.0.0.1
 export CLINMESH_PORT=51868
+export pnpm_config_verify_deps_before_run=error
 
 pnpm --filter @clinmesh/server guidelines:anchors --check 2>&1 | tee -a "$server_log"
 pnpm --filter @clinmesh/server db:prepare >> "$server_log" 2>&1
