@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import type { AssistantMessage, TranscriptContext } from '@earendil-works/pi-ai'
+import { normalizeContext, type AssistantMessage, type TranscriptContext } from '@earendil-works/pi-ai'
 import type { DiseasePackPreload } from '@clinmesh/contracts/disease-pack-preload'
 import { ClinMeshProviderRegistry, INTERNAL_PROVIDER_IDS } from '../src/infrastructure/agents/byok-provider-resolver.ts'
 
@@ -18,12 +18,12 @@ function createMock() {
 
 function ambientContext(): TranscriptContext {
   const meta = { kind: 'ambient-consultation', turnSequenceFrom: 1, turnSequenceTo: 3, roundNumber: 2, previewText: '没有其他不舒服' }
-  return {
+  return normalizeContext({
     messages: [{
       role: 'user', timestamp: 1,
       content: `<!--CLINMESH_AMBIENT_EVENT:${JSON.stringify(meta)}-->\n【伴随模式】\n### 本轮新增医患对话\n[seq=1 id=turn-chest] 患者(合成患者): 今天胸口闷痛六小时\n[seq=2 id=turn-question] 医生: 还有其他不舒服吗？\n[seq=3 id=turn-neutral] 患者(合成患者): 没有其他不舒服\n### 当前 12 字段病历草稿现状\n- 过敏史(allergyHistory): 【未填】\n### 候选专病与确定性临床快照（零模型只读）\n- 可用于预加载的线索概念：symptom:chest-pain、symptom:chest-tightness`,
     }],
-  }
+  })
 }
 
 function toolCall(message: AssistantMessage, name: string) {

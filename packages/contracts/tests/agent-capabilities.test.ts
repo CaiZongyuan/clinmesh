@@ -27,6 +27,10 @@ const AUTONOMOUS_NON_DRAFT_WRITE_ALLOWLIST: Readonly<Record<string, readonly str
     'encounter.consultation.ask',
     'encounter.consultation.reply.retry',
   ],
+  candidateContextDismissal: [
+    // Audited encounter-local display preference; does not change diagnoses, formal pack activation or treatment authorization.
+    'doctor.case.disease-pack-preloads.dismiss',
+  ],
   investigationRetries: [
     'examination-request.retry',
     'imaging-request.retry',
@@ -88,6 +92,7 @@ const KNOWN_NON_CATALOG_AGENT_TOOLS = new Set([
   'read_medication_orders',
   'read_visible_case_summary',
   'read_vital_trends',
+  'record_consultation_clues',
   'tool_search',
   'ui_act_workspace',
   'ui_navigate_workspace',
