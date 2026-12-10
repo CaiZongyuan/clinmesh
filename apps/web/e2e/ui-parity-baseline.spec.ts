@@ -443,7 +443,7 @@ test('UI/UX 视觉基线与计算样式指纹冻结/对比', async ({ page, brow
     {
       expectedVersions: { [`Encounter/${startedOp.encounterId}`]: d4.encounter.versionId },
       input: {
-        entries: [{ catalogItemId: 'diagnosis-hypertension', role: 'primary' }],
+        entries: [{ catalogItemId: 'diagnosis-hypertension', role: 'primary', verificationStatus: 'confirmed' }],
         expectedDraftVersion: 0,
       },
     },

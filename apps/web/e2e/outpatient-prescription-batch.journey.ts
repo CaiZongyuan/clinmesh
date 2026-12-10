@@ -52,6 +52,8 @@ export async function runOutpatientPrescriptionBatchJourney({ page, browserApp, 
   await page.getByRole('button', { name: '添加诊断', exact: true }).click()
   const diagnosis = page.getByRole('dialog', { name: '选择诊断', exact: true })
   await diagnosis.getByRole('button', { name: `选择 ${fever.nameZh} ${fever.code}`, exact: true }).click()
+  await diagnosis.getByRole('combobox', { name: '诊断状态', exact: true }).click()
+  await page.getByRole('option', { name: '确诊', exact: true }).click()
   await diagnosis.getByRole('button', { name: '加入诊断', exact: true }).click()
   await diagnosis.getByRole('button', { name: '完成选择', exact: true }).click()
   await page.getByRole('region', { name: '待确认诊断', exact: true }).getByRole('button', { name: /^确认选中诊断/ }).click()
@@ -165,7 +167,7 @@ export async function runOutpatientPrescriptionBatchJourney({ page, browserApp, 
     headers: { origin: browserApp.origin, 'content-type': 'application/json', 'idempotency-key': randomUUID() },
     data: confirmDoctorPreparationRequestSchema.parse({ expectedVersions: { [`Encounter/${before.encounter.id}`]: before.encounter.versionId },
       input: { expectedDraftVersion: before.diagnosis?.draftVersion ?? 0,
-        selections: [{ kind: 'diagnosis', source: 'manual', catalogItemId: influenza.id, role: 'primary', note: '合成复核：流感伴呼吸道表现。' }] } }),
+        selections: [{ kind: 'diagnosis', source: 'manual', catalogItemId: influenza.id, role: 'primary', verificationStatus: 'confirmed', note: '合成复核：流感伴呼吸道表现。' }] } }),
   })
   expect(changed.status(), await changed.text()).toBe(200)
   expect(confirmDoctorPreparationResponseSchema.parse(await changed.json()).data.kind).toBe('diagnosis')

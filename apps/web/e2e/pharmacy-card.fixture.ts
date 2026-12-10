@@ -54,7 +54,7 @@ export async function startPharmacyCardServer(
     } }, undefined, 'PUT')).data
     const documentPreview = clinicalDocumentSignPreviewResponseSchema.parse(await command(`${path}/clinical-document/actions/preview-sign`, { expectedDraftVersion: draft.draftVersion })).data
     clinicalDocumentSignResponseSchema.parse(await command(`${path}/clinical-document/actions/sign`, { previewId: documentPreview.previewId, commitToken: documentPreview.commitToken }))
-    const diagnosis = diagnosisDraftResponseSchema.parse(await command(`${path}/diagnosis/draft`, { entries: [{ catalogItemId: 'diagnosis-influenza', role: 'primary' }], expectedDraftVersion: 0 }, undefined, 'PUT')).data
+    const diagnosis = diagnosisDraftResponseSchema.parse(await command(`${path}/diagnosis/draft`, { entries: [{ catalogItemId: 'diagnosis-influenza', role: 'primary', verificationStatus: 'confirmed' }], expectedDraftVersion: 0 }, undefined, 'PUT')).data
     encounterVersion = confirmDiagnosisResponseSchema.parse(await command(`${path}/diagnosis/actions/confirm`, { expectedDraftVersion: diagnosis.draftVersion })).data.encounterVersion
     const medication = prescriptionDraftResponseSchema.parse(await command(`${path}/prescription/draft`, { expectedDraftVersion: 0,
       items: [{ catalogItemId: 'medication-oseltamivir', courseDays: options.courseDays ?? 5, doseText: '75 mg', frequencyCode: 'BID', quantity: options.quantity ?? 1, routeCode: 'PO' }] }, undefined, 'PUT')).data

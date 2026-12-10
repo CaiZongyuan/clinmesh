@@ -251,8 +251,8 @@ test('专病临床内核最小前端入口回归：五例病例包准备、住�
       expectedVersions: { [`Encounter/${startedOp.encounterId}`]: d4.encounter.versionId },
       input: {
         entries: [
-          { catalogItemId: 'diagnosis-hypertension', role: 'primary' },
-          { catalogItemId: 'diagnosis-dyslipidemia', role: 'secondary' },
+          { catalogItemId: 'diagnosis-hypertension', role: 'primary', verificationStatus: 'confirmed' },
+          { catalogItemId: 'diagnosis-dyslipidemia', role: 'secondary', verificationStatus: 'confirmed' },
         ],
         expectedDraftVersion: 0,
       },

@@ -136,7 +136,7 @@ test('前置门诊首版结构化病历正式电子签名与主诊断确认作�
   await jumpToRecord.click()
   await expect(page.getByRole('tab', { name: '病历记录', exact: true, includeHidden: true })).toHaveAttribute('aria-selected', 'true')
 
-  // 3. 正式电子签署首版结构化病历后：转为「去确认诊断」门禁并支持一键跳转
+  // 3. 正式电子签署首版结构化病历后：转为「去完善诊断」门禁并支持一键跳转
   await signInitialOutpatientRecordInWorkspace(page, {
     assessment: '合成发热初步评估完成，待确认主诊断后对症处理。',
     chiefComplaint: '合成发热伴头痛一天。',
@@ -150,32 +150,51 @@ test('前置门诊首版结构化病历正式电子签名与主诊断确认作�
   await openWorkspaceTab(page, '处方')
   await expect(pendingPrescription.getByRole('button', { name: /^开具处方/ })).toBeDisabled()
   await expect(pendingPrescription.getByRole('button', { name: '去签署首版病历', exact: true })).toHaveCount(0)
-  const jumpToDiagnosis = pendingPrescription.getByRole('button', { name: '去确认诊断', exact: true })
+  const jumpToDiagnosis = pendingPrescription.getByRole('button', { name: '去完善诊断', exact: true })
   await expect(jumpToDiagnosis).toBeVisible()
   await jumpToDiagnosis.click()
   await expect(page.getByRole('tab', { name: '诊断', exact: true, includeHidden: true })).toHaveAttribute('aria-selected', 'true')
 
-  // 4. 确认主诊断后解锁检验检查与处方正式开立
+  // 4. 初步主诊断正式记录后可继续检查，处方和完诊仍要求临床确诊。
   await page.locator('[data-agent-section="diagnosis"]').getByRole('button', { name: '添加诊断', exact: true }).click()
   const diagnosisDialog = page.getByRole('dialog', { name: '选择诊断', exact: true })
   await diagnosisDialog.getByRole('button', { name: '选择 发热，未特指 R50.9', exact: true }).click()
+  await expect(diagnosisDialog.getByRole('combobox', { name: '诊断状态', exact: true })).toHaveText('初步诊断')
   await diagnosisDialog.getByRole('button', { name: '加入诊断', exact: true }).click()
   await diagnosisDialog.getByRole('button', { name: '完成选择', exact: true }).click()
   await page.getByRole('region', { name: '待确认诊断', exact: true }).getByRole('button', { name: /^确认选中诊断/ }).click()
   await expect(page.getByRole('region', { name: '诊断列表', exact: true })).toBeVisible()
+  expect((await readCase()).diagnosis?.confirmation?.entries[0]?.verificationStatus).toBe('provisional')
+  expect((await readCompletion()).items.find(item => item.code === 'primary-diagnosis-confirmed')?.status).toBe('incomplete')
+
+  await openWorkspaceTab(page, '处方')
+  await expect(pendingPrescription.getByRole('button', { name: /^开具处方/ })).toBeDisabled()
+  await expect(pendingPrescription.getByRole('button', { name: '去完善诊断', exact: true })).toBeVisible()
 
   await openWorkspaceTab(page, '检验检查')
   await page.getByRole('tab', { name: /^检验 \d+$/ }).click()
   await expect(pendingLab.getByRole('button', { name: '开具选中项目（1）', exact: true })).toBeEnabled()
-  await expect(pendingLab.getByRole('button', { name: '去确认诊断', exact: true })).toHaveCount(0)
+  await expect(pendingLab.getByRole('button', { name: '去完善诊断', exact: true })).toHaveCount(0)
   // 清空本次手动检验草稿，测试后续直接完诊门禁
   await page.getByRole('button', { name: '清空待开清单', exact: true }).click()
   await page.getByRole('alertdialog', { name: '丢弃全部手动待开检验？', exact: true }).getByRole('button', { name: '确认清空', exact: true }).click()
   await expect(pendingLab.getByRole('checkbox')).toHaveCount(0)
 
+  await openWorkspaceTab(page, '诊断')
+  await page.getByRole('button', { name: '修改当前诊断', exact: true }).click()
+  const pendingDiagnoses = page.getByRole('region', { name: '待确认诊断', exact: true })
+  await pendingDiagnoses.getByRole('button', { name: '编辑诊断 发热，未特指', exact: true }).click()
+  const editDiagnosis = page.getByRole('dialog', { name: '编辑诊断', exact: true })
+  await editDiagnosis.getByRole('combobox', { name: '诊断状态', exact: true }).click()
+  await page.getByRole('option', { name: '确诊', exact: true }).click()
+  await editDiagnosis.getByRole('button', { name: '保存修改', exact: true }).click()
+  await expect(page.locator('[data-agent-section="diagnosis"]').getByText('草稿已自动保存', { exact: true })).toBeVisible()
+  await pendingDiagnoses.getByRole('button', { name: /^确认修订诊断/ }).click()
+  await expect.poll(async () => (await readCase()).diagnosis?.confirmation?.entries[0]?.verificationStatus).toBe('confirmed')
+
   await openWorkspaceTab(page, '处方')
   await expect(pendingPrescription.getByRole('button', { name: /^开具处方/ })).toBeEnabled()
-  await expect(pendingPrescription.getByRole('button', { name: '去确认诊断', exact: true })).toHaveCount(0)
+  await expect(pendingPrescription.getByRole('button', { name: '去完善诊断', exact: true })).toHaveCount(0)
   await pendingPrescription.getByRole('button', { name: /^开具处方/ }).click()
   await expect(page.getByRole('region', { name: '药品列表', exact: true })).toBeVisible()
   await expect.poll(async () => (await readCompletion()).canComplete).toBe(true)

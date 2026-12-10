@@ -80,6 +80,7 @@ export async function runOutpatientDiagnosisBatchJourney({ page, browserApp, con
     await composer.getByRole('button', { name: `选择 ${diagnosis.nameZh} ${diagnosis.code}`, exact: true }).click()
     await expect(composer.getByRole('button', { name: index === 0 ? '主诊断' : '次诊断', exact: true })).toHaveAttribute('aria-pressed', 'true')
     await expect(composer.getByLabel('诊断备注', { exact: true })).toHaveValue('')
+    await expect(composer.getByRole('combobox', { name: '诊断状态', exact: true })).toHaveText('初步诊断')
     await composer.getByLabel('诊断备注', { exact: true }).fill(notes[index]!)
     await composer.getByRole('button', { name: '加入诊断', exact: true }).click()
     await expect(composer).toBeVisible()
@@ -126,8 +127,8 @@ export async function runOutpatientDiagnosisBatchJourney({ page, browserApp, con
   await expect(unsaved).toHaveCount(0)
   await expect(pending.getByText('未保存', { exact: true })).toHaveCount(0)
   await expect.poll(async () => (await readCase()).diagnosis?.draft?.entries).toMatchObject([
-    { catalogItemId: fever.id, role: 'secondary', note: notes[0] },
-    { catalogItemId: influenza.id, role: 'primary', note: notes[1] },
+    { catalogItemId: fever.id, role: 'secondary', verificationStatus: 'provisional', note: notes[0] },
+    { catalogItemId: influenza.id, role: 'primary', verificationStatus: 'provisional', note: notes[1] },
   ])
   expect((await readConditions()).total).toBe(0)
   await pending.getByRole('button', { name: '清空选择', exact: true }).click()
@@ -160,7 +161,7 @@ export async function runOutpatientDiagnosisBatchJourney({ page, browserApp, con
         expectedDraftVersion: detail.diagnosis?.draftVersion ?? 0,
         entries: original.input.selections.map(selection => {
           if (selection.kind !== 'diagnosis') throw new Error('Expected diagnosis selection')
-          return { catalogItemId: selection.catalogItemId, role: selection.role, note: selection.note }
+          return { catalogItemId: selection.catalogItemId, role: selection.role, verificationStatus: selection.verificationStatus, note: selection.note }
         }),
       } },
     })

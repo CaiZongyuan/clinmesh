@@ -147,7 +147,7 @@ export async function confirmPrimaryOutpatientDiagnosisByApi(
   diagnosisCatalogItemId?: string,
 ): Promise<DoctorCaseDetail> {
   const detail = await readDoctorCase(page, origin, caseId)
-  if (detail.diagnosis?.confirmation?.entries.some(entry => entry.role === 'primary')) {
+  if (detail.diagnosis?.confirmation?.entries.some(entry => entry.role === 'primary' && entry.verificationStatus === 'confirmed')) {
     return detail
   }
   let resolvedId = diagnosisCatalogItemId
@@ -168,7 +168,7 @@ export async function confirmPrimaryOutpatientDiagnosisByApi(
       data: {
         expectedVersions,
         input: {
-          entries: [{ catalogItemId: resolvedId, role: 'primary' }],
+          entries: [{ catalogItemId: resolvedId, role: 'primary', verificationStatus: 'confirmed' }],
           expectedDraftVersion: detail.diagnosis?.draftVersion ?? 0,
         },
       },
