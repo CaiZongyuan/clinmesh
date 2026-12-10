@@ -26,8 +26,8 @@ const composerStateSchema = z.object({ adding: composerSchema.nullable(), editor
   .refine(value => Object.keys(value.editors).length <= 8)
 type ComposerDraft = z.infer<typeof composerSchema>
 export function changedDiagnosisEditors(entries: DiagnosisDraftLine[], editors: Record<string, ComposerDraft>) {
-  const clinicalValue = (entry: Pick<DiagnosisDraftLine, 'catalogItemId' | 'note' | 'referenceConcept' | 'role'>) =>
-    JSON.stringify([entry.catalogItemId, entry.role, entry.note.trim(), entry.referenceConcept ?? null])
+  const clinicalValue = (entry: Pick<DiagnosisDraftLine, 'catalogItemId' | 'note' | 'referenceConcept' | 'role' | 'verificationStatus'>) =>
+    JSON.stringify([entry.catalogItemId, entry.role, entry.verificationStatus, entry.note.trim(), entry.referenceConcept ?? null])
   return entries.flatMap(entry => {
     const editor = editors[entry.key]
     return editor !== undefined && clinicalValue(entry) !== clinicalValue(editor) ? [{ entry, editor }] : []

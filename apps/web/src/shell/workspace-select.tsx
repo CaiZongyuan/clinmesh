@@ -17,6 +17,7 @@ export interface WorkspaceSelectItem<Value extends string = string> {
 
 export function WorkspaceSelect<Value extends string>({
   ariaLabel,
+  ariaInvalid,
   disabled = false,
   id,
   items,
@@ -26,6 +27,7 @@ export function WorkspaceSelect<Value extends string>({
   wrapLabels = false,
 }: {
   ariaLabel?: string
+  ariaInvalid?: boolean
   disabled?: boolean
   id: string
   items: readonly WorkspaceSelectItem<Value>[]
@@ -36,7 +38,7 @@ export function WorkspaceSelect<Value extends string>({
 }): React.JSX.Element {
   return (
     <Select disabled={disabled} items={items} onValueChange={onValueChange} value={value}>
-      <SelectTrigger aria-label={ariaLabel} className={cn('w-full', wrapLabels && 'min-h-8 min-w-0 whitespace-normal data-[size=default]:h-auto *:data-[slot=select-value]:line-clamp-none')} id={id}>
+      <SelectTrigger aria-invalid={ariaInvalid} aria-label={ariaLabel} className={cn('w-full', wrapLabels && 'min-h-8 min-w-0 whitespace-normal data-[size=default]:h-auto *:data-[slot=select-value]:line-clamp-none')} id={id}>
         <SelectValue className={cn(wrapLabels && 'min-w-0 wrap-anywhere')} {...(placeholder === undefined ? {} : { placeholder })} />
       </SelectTrigger>
       <SelectContent align={wrapLabels ? 'start' : 'center'} alignItemWithTrigger={!wrapLabels}>

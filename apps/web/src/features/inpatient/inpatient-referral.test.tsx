@@ -49,7 +49,7 @@ it('shows the confirmed diagnoses and allows choosing between real receiving war
   render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
     <InpatientReferral {...context} encounterId="synthetic-encounter" encounterVersion="3" locale="zh-CN" session={session}
       diagnosisConfirmation={{ id: 'synthetic-confirmation', confirmedAt: '2026-08-24T09:00:00+08:00', provenanceId: 'synthetic-provenance', revisionNumber: 1,
-        entries: [{ catalogItemId: 'synthetic-diagnosis', code: 'SYN-D1', display: '合成已确认诊断', system: 'urn:synthetic:diagnosis', role: 'primary', conditionId: 'synthetic-condition', conditionVersion: '1' }] }} />
+        entries: [{ catalogItemId: 'synthetic-diagnosis', code: 'SYN-D1', display: '合成已确认诊断', system: 'urn:synthetic:diagnosis', role: 'primary', verificationStatus: 'confirmed' as const, conditionId: 'synthetic-condition', conditionVersion: '1' }] }} />
   </QueryClientProvider>)
   const user = userEvent.setup()
   await user.click(screen.getByRole('button', { name: '开具住院证' }))

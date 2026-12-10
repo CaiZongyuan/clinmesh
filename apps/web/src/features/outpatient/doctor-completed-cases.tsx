@@ -34,6 +34,8 @@ import {
 } from '../../shell/api-client.ts'
 import { resolveMedicationDisplayMeta } from './catalog-picker-dialogs.tsx'
 import { CompletedCaseTimeline } from './doctor-completed-timeline.tsx'
+import { DiagnosisHistory } from './diagnosis-history.tsx'
+import { DiagnosisVerificationBadge } from './diagnosis-verification.tsx'
 import { ExaminationReportText } from '../diagnostics/index.ts'
 import { ImagingRequestList, useImagingViewState } from './imaging-page.tsx'
 import { PathologyRequestList } from './pathology-page.tsx'
@@ -582,11 +584,13 @@ function CompletedCaseDetailView({ canCorrectReports, catalog, detail, locale, o
           <p className="text-sm text-muted-foreground">{messages.noDiagnosisConfirmation}</p>
         ) : (
           <div className="flex min-w-0 flex-col gap-3">
+            <div className="flex justify-end"><DiagnosisHistory confirmation={detail.diagnosis} history={detail.diagnosisHistory} locale={locale} /></div>
             <div className="min-w-0 overflow-x-auto">
               <Table className="min-w-[36rem]">
                 <TableHeader>
                   <TableRow>
                     <TableHead>{messages.diagnosisRole}</TableHead>
+                    <TableHead>{locale === 'zh-CN' ? '诊断状态' : 'Diagnosis status'}</TableHead>
                     <TableHead>{messages.diagnosisCode}</TableHead>
                     <TableHead>{messages.diagnosisDisplay}</TableHead>
                     <TableHead>{messages.diagnosisNote}</TableHead>
@@ -596,6 +600,7 @@ function CompletedCaseDetailView({ canCorrectReports, catalog, detail, locale, o
                   {detail.diagnosis.entries.map(entry => (
                     <TableRow key={entry.conditionId}>
                       <TableCell>{entry.role === 'primary' ? messages.primaryDiagnosis : messages.secondaryDiagnosis}</TableCell>
+                      <TableCell><DiagnosisVerificationBadge locale={locale} status={entry.verificationStatus} /></TableCell>
                       <TableCell className="font-mono text-xs">{entry.code}</TableCell>
                       <TableCell className="whitespace-normal break-words">{entry.display}</TableCell>
                       <TableCell className="whitespace-normal break-words">{entry.note ?? '—'}</TableCell>

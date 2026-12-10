@@ -46,6 +46,7 @@ import { packDismissLabel, type PackSuggestionRow } from './pack-suggestion-mode
 import { doctorPreparationItemIdentity as identity } from './doctor-preparation-identity.ts'
 import { doctorRecommendationsKey, useDoctorPreparation, useDoctorPreparationJob, type DraftPreferences, type PreparationDraft } from './doctor-preparation-state.tsx'
 import { prepareInvestigationConfirmationIntent, useInvestigationConfirmationIntent, useInvestigationPreferences, type InvestigationConfirmationIntent } from './investigation-draft-storage.ts'
+import { DiagnosisVerificationBadge, diagnosisVerificationOptions } from './diagnosis-verification.tsx'
 
 export type { PreparationDraft } from './doctor-preparation-state.tsx'
 
@@ -65,7 +66,7 @@ const serviceReviewSignature = (service: DoctorReviewedInvestigationService | un
 function selection(item: DoctorRecommendationSuggestion): PreparationDraft {
   const source = { source: 'agent' as const, suggestionId: item.id }
   if (item.kind === 'diagnosis') return {
-    ...source, kind: item.kind, catalogItemId: item.catalogItemId, role: item.role ?? null,
+    ...source, kind: item.kind, catalogItemId: item.catalogItemId, role: item.role ?? null, verificationStatus: item.verificationStatus ?? 'provisional',
     ...(item.referenceConcept === undefined ? {} : { referenceConcept: item.referenceConcept })
   }
   if (item.kind === 'prescription') {
@@ -80,13 +81,14 @@ function selection(item: DoctorRecommendationSuggestion): PreparationDraft {
   return { ...source, kind: item.kind, serviceId: item.serviceId, sourceProcedureReference: item.sourceProcedureReference, purpose: item.purpose }
 }
 function clinicalValue(item: PreparationDraft) {
-  if (item.kind === 'diagnosis') return JSON.stringify([identity(item), item.role, item.note ?? ''])
+  if (item.kind === 'diagnosis') return JSON.stringify([identity(item), item.role, item.verificationStatus, item.note ?? ''])
   if (item.kind === 'prescription') return JSON.stringify([identity(item), item.doseText, item.frequencyCode, item.routeCode, item.courseDays, item.quantity, item.instructions ?? ''])
   if (item.kind === 'laboratory') return JSON.stringify([identity(item), item.indicationCode, serviceReviewSignature(item.reviewedService)])
   if (item.kind === 'imaging') return JSON.stringify([identity(item), item.indication, serviceReviewSignature(item.reviewedService)])
   return JSON.stringify([identity(item), item.sourceProcedureReference, item.purpose, serviceReviewSignature(item.reviewedService)])
 }
 function complete(item: PreparationDraft) {
+  if (item.kind === 'diagnosis' && item.role === 'primary' && item.verificationStatus === 'refuted') return false
   return doctorPreparationSelectionSchema.safeParse(item).success
 }
 function frequencyLabel(code: string | null, zh: boolean) {
@@ -572,6 +574,7 @@ export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevisio
       {manualEditingChanged ? <p className="text-sm">{zh ? '左侧填写已更新，当前调整已保留，请核对后再保留。' : 'The manual fields changed. Your pending edits are preserved; review them before keeping them.'}</p> : null}
       {needsReview(activeEditing.key) ? <p className="text-sm">{zh ? '新资料已到达，请核对后决定保留、修改或移除。' : 'New information arrived. Review this item before keeping it.'}</p> : null}
       {activeEditing.value.kind === 'diagnosis' ? <Field><FieldLabel>{zh ? '诊断类别' : 'Diagnosis role'}</FieldLabel><ToggleGroup value={activeEditing.value.role === null ? [] : [activeEditing.value.role]} onValueChange={values => { setEditDirty(true); const role = values[0]; if (role === 'primary' || role === 'secondary') setEditing(previous => previous?.value.kind === 'diagnosis' ? { ...previous, value: { ...previous.value, role } } : previous) }}><ToggleGroupItem value="primary">{zh ? '主诊断' : 'Primary'}</ToggleGroupItem><ToggleGroupItem value="secondary">{zh ? '次诊断' : 'Secondary'}</ToggleGroupItem></ToggleGroup></Field> : null}
+      {activeEditing.value.kind === 'diagnosis' ? <Field><FieldLabel htmlFor="prepared-verification-status">{zh ? '诊断状态' : 'Diagnosis status'}</FieldLabel><WorkspaceSelect id="prepared-verification-status" value={activeEditing.value.verificationStatus} items={diagnosisVerificationOptions(locale)} onValueChange={verificationStatus => { setEditDirty(true); if (verificationStatus !== null) setEditing(previous => previous?.value.kind === 'diagnosis' ? { ...previous, value: { ...previous.value, verificationStatus } } : previous) }} /></Field> : null}
       {activeEditing.value.kind === 'diagnosis' ? <Field><FieldLabel htmlFor="prepared-note">{zh ? '备注' : 'Note'}</FieldLabel><Textarea value={activeEditing.fields?.note ?? activeEditing.value.note ?? ''} onChange={event => changeEditingField('note', event.currentTarget.value)} id="prepared-note" maxLength={500} name="note" /></Field> : null}
       {activeEditing.value.kind === 'pathology' && activeEditing.value.source === 'manual' && pathologySourcesFor !== undefined ? <Field>
         <FieldLabel htmlFor="prepared-source-procedure">{zh ? '送检的既往手术' : 'Source procedure'}</FieldLabel>
@@ -749,6 +752,7 @@ export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevisio
                       <Badge variant={row.value.role === 'primary' ? 'default' : 'secondary'}>
                         {row.value.role === null ? (zh ? '主次待确认' : 'Role pending') : row.value.role === 'primary' ? (zh ? '主诊断' : 'Primary') : (zh ? '次诊断' : 'Secondary')}
                       </Badge>
+                      <DiagnosisVerificationBadge locale={locale} status={row.value.verificationStatus} />
                       <p className="break-words text-sm font-medium" data-agent-diagnosis-entry={row.value.source === 'manual' ? '' : undefined}>{row.label}</p>
                     </div>
                   ) : (

@@ -10,6 +10,7 @@ import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DoctorCompletedCaseLibrary } from './doctor-completed-cases.tsx'
+import { CompletedCaseTimeline } from './doctor-completed-timeline.tsx'
 
 const clients: QueryClient[] = []
 afterEach(() => {
@@ -44,6 +45,27 @@ const doctorSession: SessionContext = {
     name: '合成门诊医生',
   },
 }
+
+it('matches each completed diagnosis milestone to its own revision instead of repeating the latest diagnosis', () => {
+  const history = [
+    { id: 'diagnosis-revision-1', revisionNumber: 1, confirmedAt: '2026-12-09T06:10:00Z', provenanceId: 'provenance-1', entries: [{ catalogItemId: 'diagnosis-1', code: 'SYN-1', display: '合成第一轮诊断', conditionId: 'condition-1', conditionVersion: '1', role: 'primary', verificationStatus: 'unconfirmed', system: 'urn:synthetic:diagnosis' }] },
+    { id: 'diagnosis-revision-2', revisionNumber: 2, confirmedAt: '2026-12-09T06:20:00Z', provenanceId: 'provenance-2', entries: [{ catalogItemId: 'diagnosis-2', code: 'SYN-2', display: '合成第二轮诊断', conditionId: 'condition-2', conditionVersion: '1', role: 'primary', verificationStatus: 'provisional', system: 'urn:synthetic:diagnosis' }] },
+    { id: 'diagnosis-revision-3', revisionNumber: 3, confirmedAt: '2026-12-09T06:30:00Z', provenanceId: 'provenance-3', entries: [{ catalogItemId: 'diagnosis-3', code: 'SYN-3', display: '合成第三轮诊断', conditionId: 'condition-3', conditionVersion: '1', role: 'primary', verificationStatus: 'confirmed', system: 'urn:synthetic:diagnosis' }] },
+  ]
+  const detail = doctorCompletedCaseDetailSchema.parse({ caseId: 'case-diagnosis-history', clinicalDocuments: [], completedAt: '2026-12-09T06:40:00Z',
+    encounter: { id: 'encounter-history', status: 'completed', versionId: '4' },
+    patient: { id: 'patient-history', name: '合成历史患者', identifier: 'CM-SYN-HISTORY', birthDate: '1990-01-01', gender: 'male', synthetic: true, versionId: '1' },
+    diagnosis: history[2], diagnosisHistory: history, laboratoryRequests: [],
+    timeline: history.map(revision => ({ kind: 'diagnosis-confirmed', occurredAt: revision.confirmedAt, reference: `DiagnosisConfirmation/${revision.id}`, relatedReferences: [] })),
+  })
+  render(<CompletedCaseTimeline detail={detail} catalog={undefined} locale="zh-CN" />)
+  const events = within(screen.getByRole('region', { name: '诊疗时间线' })).getAllByRole('listitem')
+  expect(events).toHaveLength(3)
+  expect(events[0]!.textContent).toContain('合成第一轮诊断 (SYN-1) · 疑似/待查')
+  expect(events[0]!.textContent).not.toContain('合成第三轮诊断')
+  expect(events[1]!.textContent).toContain('合成第二轮诊断 (SYN-2) · 初步诊断')
+  expect(events[2]!.textContent).toContain('合成第三轮诊断 (SYN-3) · 确诊')
+})
 
 describe('DoctorCompletedCaseLibrary prescription check elements', () => {
   it('renders prescriber name, strength & package, Chinese frequency, and unit with catalog fallback', async () => {
@@ -315,7 +337,7 @@ describe('DoctorCompletedCaseLibrary prescription check elements', () => {
           conditionId: 'condition-tl-1',
           conditionVersion: '1',
           display: '急性非 ST 段抬高型心肌梗死',
-          role: 'primary',
+          role: 'primary', verificationStatus: 'confirmed' as const,
           system: 'http://hl7.org/fhir/sid/icd-10',
         }],
         id: 'diag-conf-tl-1',

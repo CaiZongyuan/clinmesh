@@ -55,9 +55,9 @@ function prescriptionState(overrides: Partial<DoctorRecommendationState> = {}): 
 function manualDiagnosisItems() {
   return [
     { label: '第一诊断', value: { source: 'manual' as const, kind: 'diagnosis' as const,
-      catalogItemId: 'diagnosis-fever', role: 'primary' as const, note: '主诊断备注' } },
+      catalogItemId: 'diagnosis-fever', role: 'primary' as const, verificationStatus: 'confirmed' as const, note: '主诊断备注' } },
     { label: '第二诊断', value: { source: 'manual' as const, kind: 'diagnosis' as const,
-      catalogItemId: 'diagnosis-influenza', role: 'secondary' as const, note: '次诊断备注' } },
+      catalogItemId: 'diagnosis-influenza', role: 'secondary' as const, verificationStatus: 'confirmed' as const, note: '次诊断备注' } },
   ]
 }
 function receipt(kind: DoctorRecommendationState['kind'] = 'diagnosis') {
@@ -92,7 +92,7 @@ function InlineDiagnosisWorkspace() {
     entry={<textarea aria-label="手动诊断备注" onChange={event => setNote(event.currentTarget.value)} value={note} />}
     pending={<DoctorRecommendationsPanel {...props({
       encounter: { id: 'encounter-fever', versionId: '2' },
-      manualItems: [{ label: '医生待确认诊断', value: { source: 'manual', kind: 'diagnosis', catalogItemId: 'diagnosis-fever', role: 'primary', note } }],
+      manualItems: [{ label: '医生待确认诊断', value: { source: 'manual', kind: 'diagnosis', catalogItemId: 'diagnosis-fever', role: 'primary', verificationStatus: 'confirmed' as const, note } }],
       onManualChange: ({ value }) => { if (value.kind !== 'diagnosis') return false; setNote(value.note ?? ''); return true },
     })} />}
     records={<button type="button">查看正式诊断</button>} details={<p>正式诊断只读详情</p>} />
@@ -798,7 +798,7 @@ describe('prepared clinical confirmation', () => {
     const delayed = deferredResponse()
     stubRequests(() => state({ items: [] }), () => delayed.response)
     const onConfirmed = vi.fn()
-    const value = { source: 'manual' as const, kind: 'diagnosis' as const, catalogItemId: 'manual-diagnosis', role: 'primary' as const }
+    const value = { source: 'manual' as const, kind: 'diagnosis' as const, catalogItemId: 'manual-diagnosis', role: 'primary' as const, verificationStatus: 'confirmed' as const }
     const original = props({ encounter: { id: 'encounter-fever', versionId: '2' }, manualItems: [{ label: '医生主诊断', value }], onConfirmed })
     const mounted = mount(original)
     await screen.findByText('医生主诊断')
@@ -864,7 +864,7 @@ describe('prepared clinical confirmation', () => {
     let confirmed = false
     stubRequests(() => state({ items: [] }), () => { confirmed = true; return receipt() })
     const initial = props({ encounter: { id: 'encounter-fever', versionId: '2' }, manualItems: [{ label: '医生主诊断',
-      value: { source: 'manual' as const, kind: 'diagnosis' as const, catalogItemId: 'manual-diagnosis', role: 'primary' as const } }],
+      value: { source: 'manual' as const, kind: 'diagnosis' as const, catalogItemId: 'manual-diagnosis', role: 'primary' as const, verificationStatus: 'confirmed' as const } }],
       onConfirmed: () => mounted.rerenderPanel({ ...initial, manualItems: [] }),
     })
     const mounted = mount(initial, true)
@@ -874,7 +874,7 @@ describe('prepared clinical confirmation', () => {
       patient: { id: 'synthetic-patient', identifier: 'SYNTHETIC', name: '合成患者', synthetic: true, versionId: '1' },
       presentation: null, priorFacts: [], status: 'first-visit', taskId: 'task', taskVersion: '1',
       ...confirmed ? { diagnosis: { draftVersion: 2, confirmation: { id: 'formal-record-1', confirmedAt: '2026-10-18T12:00:00+08:00', provenanceId: 'provenance-1', entries: [{
-        catalogItemId: 'manual-diagnosis', role: 'primary', code: 'R50.9', conditionId: 'condition-1', conditionVersion: '1', display: '发热', system: 'http://hl7.org/fhir/sid/icd-10',
+        catalogItemId: 'manual-diagnosis', role: 'primary', verificationStatus: 'confirmed' as const, code: 'R50.9', conditionId: 'condition-1', conditionVersion: '1', display: '发热', system: 'http://hl7.org/fhir/sid/icd-10',
       }] } } } : {},
     }) })
     const unsubscribe = observer.subscribe(() => {})
@@ -891,14 +891,14 @@ describe('prepared clinical confirmation', () => {
     const onConfirmed = vi.fn()
     mount(props({ encounter: { id: 'encounter-fever', versionId: '7' }, expectedDraftVersion: 3, onConfirmed,
       resolveExistingDraft: true,
-      manualItems: [{ label: '医生填写诊断', value: { source: 'manual', kind: 'diagnosis', catalogItemId: 'manual-diagnosis', role: 'primary', note: '医生已核对' } }] }))
+      manualItems: [{ label: '医生填写诊断', value: { source: 'manual', kind: 'diagnosis', catalogItemId: 'manual-diagnosis', role: 'primary', verificationStatus: 'confirmed' as const, note: '医生已核对' } }] }))
     const user = userEvent.setup(); await screen.findByText('医生填写诊断')
     expect(confirmButton()).toHaveProperty('disabled', false)
     await user.click(confirmButton())
     await waitFor(() => expect(calls.filter(call => call.path.endsWith('/actions/confirm'))).toHaveLength(1))
     expect(calls.find(call => call.path.endsWith('/actions/confirm'))!.body).toEqual({
       expectedVersions: { 'Encounter/encounter-fever': '7' }, input: { expectedDraftVersion: 3, resolveExistingDraft: true,
-        selections: [{ source: 'manual', kind: 'diagnosis', catalogItemId: 'manual-diagnosis', role: 'primary', note: '医生已核对' }] },
+        selections: [{ source: 'manual', kind: 'diagnosis', catalogItemId: 'manual-diagnosis', role: 'primary', verificationStatus: 'confirmed' as const, note: '医生已核对' }] },
     })
     await waitFor(() => expect(onConfirmed).toHaveBeenCalledWith([
       expect.objectContaining({ source: 'manual', catalogItemId: 'manual-diagnosis' }),
@@ -952,14 +952,14 @@ it('keeps the refresh button stable when a confirmed doctor-case query refetches
     encounter: { id: 'encounter-fever', versionId: '2' },
     manualItems: [{
       label: '发热，未特指',
-      value: { source: 'manual', kind: 'diagnosis', catalogItemId: 'diagnosis-fever', role: 'primary' },
+      value: { source: 'manual', kind: 'diagnosis', catalogItemId: 'diagnosis-fever', role: 'primary', verificationStatus: 'confirmed' as const },
     }],
   }), true)
   const clinical = doctorCaseDetailSchema.parse({ registrationNumber: null, caseId: 'case-fever', allergies: [], encounter: { id: 'encounter-fever', versionId: '3', status: 'in-progress' },
     patient: { id: 'synthetic-patient', identifier: 'SYNTHETIC', name: '合成患者', synthetic: true, versionId: '1' },
     presentation: null, priorFacts: [], status: 'first-visit', taskId: 'task', taskVersion: '1', diagnosis: { draftVersion: 2,
       confirmation: { id: 'formal-record-1', confirmedAt: '2026-10-18T12:00:00+08:00', provenanceId: 'provenance-1', entries: [{
-        catalogItemId: 'diagnosis-fever', role: 'primary', code: 'R50.9', conditionId: 'condition-1', conditionVersion: '1', display: '发热', system: 'http://hl7.org/fhir/sid/icd-10',
+        catalogItemId: 'diagnosis-fever', role: 'primary', verificationStatus: 'confirmed' as const, code: 'R50.9', conditionId: 'condition-1', conditionVersion: '1', display: '发热', system: 'http://hl7.org/fhir/sid/icd-10',
       }] } } })
   let pendingRefresh: Promise<typeof clinical> | undefined
   let completeRefresh: ((value: typeof clinical) => void) | undefined

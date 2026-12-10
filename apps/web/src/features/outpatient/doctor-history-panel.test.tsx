@@ -42,7 +42,7 @@ it('keeps completed outpatient records readable alongside inpatient history', as
       clinicalDocuments: [{ bundleId: 'bundle', compositionId: 'composition', compositionVersion: '1', documentId: 'document', provenanceId: 'provenance',
         revisionNumber: 1, signedAt: '2026-08-19T10:00:00+08:00', content: { assessment: '门诊血压控制平稳', plan: '继续监测血压，定期复诊' } }],
       diagnosis: { id: 'diagnosis', confirmedAt: '2026-08-19T10:00:00+08:00', provenanceId: 'diagnosis-provenance', entries: [{
-        code: 'I10', conditionId: 'condition', conditionVersion: '1', display: '原发性高血压', role: 'primary', system: 'http://hl7.org/fhir/sid/icd-10',
+        code: 'I10', conditionId: 'condition', conditionVersion: '1', display: '原发性高血压', role: 'primary', verificationStatus: 'confirmed' as const, system: 'http://hl7.org/fhir/sid/icd-10',
       }] },
       encounter: { id: 'encounter', status: 'completed', versionId: '1' }, laboratoryRequests: [], timeline: [],
       patient: { id: 'patient', identifier: 'SYNTHETIC-001', name: '合成患者', synthetic: true, versionId: '1' },

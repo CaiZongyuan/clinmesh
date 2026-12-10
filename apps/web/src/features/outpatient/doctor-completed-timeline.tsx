@@ -12,6 +12,7 @@ import {
   type WorkspaceLocale,
   type WorkspaceMessageKey,
 } from '../../shell/workspace-i18n.ts'
+import { diagnosisVerificationLabel } from './diagnosis-verification.tsx'
 
 const timelineMessageKeys = {
   'clinical-document-revised': 'timeline_clinicalDocumentRevised',
@@ -304,7 +305,8 @@ function describeEvent(
       }
     }
     case 'diagnosis-confirmed': {
-      const diagnosis = detail.diagnosis
+      const diagnosis = detail.diagnosisHistory?.find(revision => event.reference === `DiagnosisConfirmation/${revision.id}`)
+        ?? (event.reference === `DiagnosisConfirmation/${detail.diagnosis?.id}` ? detail.diagnosis : undefined)
       if (diagnosis === undefined) return { detailLines: [], tone: 'info' }
       const primary = diagnosis.entries.find(entry => entry.role === 'primary') ?? diagnosis.entries[0]
       const secondaryCount = diagnosis.entries.filter(entry => entry.role === 'secondary').length
@@ -312,10 +314,11 @@ function describeEvent(
         ? []
         : [
             zh
-              ? `主诊断：${primary.display} (${primary.code})${secondaryCount > 0 ? `；次要诊断 ${secondaryCount} 项` : ''}`
-              : `Primary: ${primary.display} (${primary.code})${secondaryCount > 0 ? `; ${secondaryCount} secondary` : ''}`,
+              ? `主诊断：${primary.display} (${primary.code}) · ${diagnosisVerificationLabel(primary.verificationStatus, locale)}${secondaryCount > 0 ? `；次要诊断 ${secondaryCount} 项` : ''}`
+              : `Primary: ${primary.display} (${primary.code}) · ${diagnosisVerificationLabel(primary.verificationStatus, locale)}${secondaryCount > 0 ? `; ${secondaryCount} secondary` : ''}`,
           ]
       return {
+        badge: { label: zh ? `版本 ${diagnosis.revisionNumber}` : `Revision ${diagnosis.revisionNumber}`, variant: 'secondary' },
         detailLines: summary,
         tone: 'info',
       }

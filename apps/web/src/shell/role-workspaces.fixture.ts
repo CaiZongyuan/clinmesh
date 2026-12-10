@@ -336,6 +336,7 @@ export const prerequisiteSatisfiedOutpatientSlice = {
         conditionVersion: '1',
         display: '流感伴其他呼吸道表现',
         role: 'primary' as const,
+        verificationStatus: 'confirmed' as const,
         system: 'http://hl7.org/fhir/sid/icd-10',
       }],
       id: 'diagnosis-confirmation-prerequisite-1',

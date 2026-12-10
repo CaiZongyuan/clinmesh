@@ -90,7 +90,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
         system: 'http://hl7.org/fhir/sid/icd-10',
         version: '2026',
       },
-      role: 'primary',
+      role: 'primary', verificationStatus: 'confirmed' as const,
     }, {
       catalogItemId: 'diagnosis:hypertension',
       referenceConcept: {
@@ -101,7 +101,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
         system: 'urn:clinmesh:reference:nhsa-diagnosis',
         version: '2022',
       },
-      role: 'secondary',
+      role: 'secondary', verificationStatus: 'confirmed' as const,
     }]
     const confirmation = {
       confirmedAt: '2026-08-24T09:00:00+08:00',
@@ -275,6 +275,8 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
       name: '选择 流感伴其他呼吸道表现 J10.1',
     }))
     await user.type(primaryComposer.getByLabelText('诊断备注'), '结合甲型流感抗原结果。')
+    await user.click(primaryComposer.getByRole('combobox', { name: '诊断状态' }))
+    await user.click(await screen.findByRole('option', { name: '确诊', exact: true }))
     await user.click(primaryComposer.getByRole('button', { name: '加入诊断' }))
     expect(screen.getByRole('dialog')).toBeTruthy()
     const secondaryComposer = within(await screen.findByRole('dialog'))
@@ -285,23 +287,25 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     await user.click(await secondaryComposer.findByRole('button', {
       name: '选择 原发性高血压 I10',
     }))
+    await user.click(secondaryComposer.getByRole('combobox', { name: '诊断状态' }))
+    await user.click(await screen.findByRole('option', { name: '确诊', exact: true }))
     await user.click(secondaryComposer.getByRole('button', { name: '加入诊断' }))
     await user.click(secondaryComposer.getByRole('button', { name: '完成选择' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(screen.queryByRole('button', { name: '保存诊断草稿' })).toBeNull()
     await waitFor(() => expect(savedDiagnosisEntries.at(-1)).toHaveLength(2), { timeout: 3_000 })
     expect(await screen.findByText('草稿已自动保存')).toBeTruthy()
-    expect(screen.queryByText('诊断已确认')).toBeNull()
+    expect(screen.queryByText('诊断已记录')).toBeNull()
     await user.click(screen.getByRole('button', { name: /^确认选中诊断/ }))
-    expect(await screen.findByText(/诊断已确认/)).toBeTruthy()
+    expect(await screen.findByText(/诊断已记录/)).toBeTruthy()
     expect(within(screen.getByRole('region', { name: '诊断列表' })).getByText('J10.1')).toBeTruthy()
     expect(screen.getAllByText('流感伴其他呼吸道表现').length).toBeGreaterThan(0)
     expect(within(screen.getByRole('region', { name: '诊断列表' })).getByText('I10')).toBeTruthy()
     expect(screen.getAllByText('原发性高血压').length).toBeGreaterThan(0)
     expect(screen.getByRole('region', { name: '填写诊断' })).toBeTruthy()
     expect(within(screen.getByRole('region', { name: '诊断列表' })).getByRole('cell', { name: '原发性高血压' })).toBeTruthy()
-    await user.click(screen.getByRole('button', { name: '修改已确认诊断' }))
-    // 点击修改已确认诊断后就地进入修订卡片，不再同时渲染重复的已确认列表；移除次诊断后直接确认修订。
+    await user.click(screen.getByRole('button', { name: '修改当前诊断' }))
+    // 点击修改当前诊断后就地进入修订卡片，不再同时渲染重复的已确认列表；移除次诊断后直接确认修订。
     expect(screen.queryByRole('region', { name: '诊断列表' })).toBeNull()
     await user.click(screen.getByRole('button', { name: '移除原发性高血压' }))
     await waitFor(() => expect(savedDiagnosisEntries.at(-1)).toHaveLength(1), { timeout: 3_000 })
@@ -510,7 +514,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
           conditionId: 'condition-completion-primary',
           conditionVersion: '1',
           display: '流感伴其他呼吸道表现',
-          role: 'primary' as const,
+          role: 'primary' as const, verificationStatus: 'confirmed' as const,
           system: 'http://hl7.org/fhir/sid/icd-10',
         }],
         id: 'diagnosis-confirmation-completion',
@@ -750,7 +754,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
             draft: {
               entries: [{
                 catalogItemId: 'diagnosis-influenza',
-                role: 'primary',
+                role: 'primary', verificationStatus: 'confirmed' as const,
               }],
             },
             draftVersion: 1,
@@ -773,7 +777,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
         expect(JSON.parse(String(init?.body))).toEqual({
           expectedVersions: { 'Encounter/encounter-diagnosis-validation': '6' },
           input: {
-            entries: [{ catalogItemId: 'diagnosis-influenza', role: 'primary' }],
+            entries: [{ catalogItemId: 'diagnosis-influenza', role: 'primary', verificationStatus: 'confirmed' as const }],
             expectedDraftVersion: 1,
           },
         })
@@ -782,7 +786,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
       if (url.pathname === '/api/his/v1/doctor/cases/case-diagnosis-validation/recommendations/diagnosis/actions/confirm') {
         expect(JSON.parse(String(init?.body))).toEqual({
           expectedVersions: { 'Encounter/encounter-diagnosis-validation': '6' },
-          input: { expectedDraftVersion: 1, resolveExistingDraft: true, selections: [{ source: 'manual', kind: 'diagnosis', catalogItemId: 'diagnosis-influenza', role: 'primary' }] },
+          input: { expectedDraftVersion: 1, resolveExistingDraft: true, selections: [{ source: 'manual', kind: 'diagnosis', catalogItemId: 'diagnosis-influenza', role: 'primary', verificationStatus: 'confirmed' as const }] },
         })
         return Response.json({
           error: {
@@ -956,7 +960,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
                 conditionId: 'condition-influenza-1',
                 conditionVersion: '1',
                 display: '流感伴其他呼吸道表现',
-                role: 'primary',
+                role: 'primary', verificationStatus: 'confirmed' as const,
                 system: 'http://hl7.org/fhir/sid/icd-10',
               }],
               id: 'diagnosis-confirmation-prescription-1',
@@ -1896,7 +1900,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
       conditionVersion: '1',
       display: '流感伴其他呼吸道表现',
       note: '结合抗原结果与临床表现。',
-      role: 'primary',
+      role: 'primary', verificationStatus: 'confirmed' as const,
       system: 'http://hl7.org/fhir/sid/icd-10',
     } as const
     const detail = {

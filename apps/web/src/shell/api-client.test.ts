@@ -66,11 +66,11 @@ describe('Web API client errors', () => {
     }))
     vi.stubGlobal('fetch', fetch)
     await confirmDoctorPreparation({ caseId: 'synthetic-case', kind: 'diagnosis', encounterId: 'synthetic-encounter', encounterVersion: '2' }, 1,
-      [{ kind: 'diagnosis', source: 'manual', catalogItemId: 'diagnosis-fever', role: 'primary' }], 'synthetic-key', true)
+      [{ kind: 'diagnosis', source: 'manual', catalogItemId: 'diagnosis-fever', role: 'primary', verificationStatus: 'confirmed' as const }], 'synthetic-key', true)
     const body = JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))
     expect(body).toEqual({ expectedVersions: { 'Encounter/synthetic-encounter': '2' }, input: {
       expectedDraftVersion: 1, resolveExistingDraft: true,
-      selections: [{ kind: 'diagnosis', source: 'manual', catalogItemId: 'diagnosis-fever', role: 'primary' }],
+      selections: [{ kind: 'diagnosis', source: 'manual', catalogItemId: 'diagnosis-fever', role: 'primary', verificationStatus: 'confirmed' as const }],
     } })
     expect(fetch.mock.calls[0]?.[1]?.headers).toMatchObject({ 'idempotency-key': 'synthetic-key' })
   })
@@ -82,10 +82,10 @@ describe('Web API client errors', () => {
     vi.stubGlobal('fetch', fetch)
     const context = { caseId: 'synthetic-case', kind: 'diagnosis' as const, encounterId: 'synthetic-encounter', encounterVersion: '2',
       generation: 2, inputFingerprint: 'a'.repeat(64) }
-    const manual = { kind: 'diagnosis' as const, source: 'manual' as const, catalogItemId: 'diagnosis-fever', role: 'primary' as const }
+    const manual = { kind: 'diagnosis' as const, source: 'manual' as const, catalogItemId: 'diagnosis-fever', role: 'primary' as const, verificationStatus: 'confirmed' as const }
     await confirmDoctorPreparation(context, 0, [manual], 'manual-key')
     await confirmDoctorPreparation(context, 0, [manual, { kind: 'diagnosis', source: 'agent', suggestionId: 'current-agent-item',
-      catalogItemId: 'diagnosis-hypertension', role: 'secondary' }], 'mixed-key')
+      catalogItemId: 'diagnosis-hypertension', role: 'secondary', verificationStatus: 'confirmed' as const }], 'mixed-key')
     const calls = vi.mocked(globalThis.fetch).mock.calls
     const manualBody = JSON.parse(String(calls[0]?.[1]?.body))
     expect(manualBody.input).not.toHaveProperty('generation')

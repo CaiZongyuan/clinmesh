@@ -4,10 +4,7 @@ import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/ale
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@clinmesh/ui/components/alert-dialog'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@clinmesh/ui/components/empty'
-import { Input } from '@clinmesh/ui/components/input'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@clinmesh/ui/components/table'
-import { ToggleGroup, ToggleGroupItem } from '@clinmesh/ui/components/toggle-group'
 import { CheckCircleIcon, CircleAlertIcon, PencilIcon, PlusIcon } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { getWorkspaceErrorMessage, getWorkspaceErrorTitle } from '../../shell/workspace-error.ts'
@@ -27,6 +24,8 @@ import { useAutosave } from '../../shell/use-autosave.ts'
 import { changedDiagnosisEditors, useDiagnosisComposerDraft, useDiagnosisDraft, type DiagnosisDraftLine } from './diagnosis-draft-storage.ts'
 import { useInvestigationConfirmationIntent, useInvestigationPreferences } from './investigation-draft-storage.ts'
 import { PendingEditorChangesNotice } from './pending-editor-changes.tsx'
+import { DiagnosisVerificationBadge, type DiagnosisVerificationStatus } from './diagnosis-verification.tsx'
+import { DiagnosisHistory } from './diagnosis-history.tsx'
 
 export interface DiagnosisPageActions {
   confirm: {
@@ -72,7 +71,7 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
     return () => { activeDraftScope.current = undefined }
   }, [draftScope])
   const privateDraft = useDiagnosisDraft(draftScope, (state?.draft?.entries ?? []).map((entry, index) => ({
-    ...entry, key: `saved-${index}`, note: entry.note ?? '',
+    ...entry, key: `saved-${index}`, note: entry.note ?? '', verificationStatus: entry.verificationStatus,
   })))
   const composerDraft = useDiagnosisComposerDraft(draftScope)
   const preferences = useInvestigationPreferences(draftScope)
@@ -95,13 +94,10 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
     return rebased
   }
   const setDirty = (dirty: boolean) => privateDraft.save(previous => ({ ...previous, dirty }))
-  const [recordQuery, setRecordQuery] = useState('')
-  const [roleFilter, setRoleFilter] = useState<'all' | DiagnosisDraftEntry['role']>('all')
-  const listSearchRef = useRef<HTMLInputElement>(null)
   // undefined 编辑索引表示连续新增；同窗回看使用稳定条目 key。
   const [composerOpen, setComposerOpen] = useState(false)
   const [composerEditIndex, setComposerEditIndex] = useState<number>()
-  const [validationFocus, setValidationFocus] = useState<{ field: 'catalogItemId' | 'role' | 'note'; revision: number }>()
+  const [validationFocus, setValidationFocus] = useState<{ field: 'catalogItemId' | 'role' | 'note' | 'verificationStatus'; revision: number }>()
   const [pendingEditError, setPendingEditError] = useState<string>()
   const [revisionMode, setRevisionMode] = useState(false)
   const [clearDraftOpen, setClearDraftOpen] = useState(false)
@@ -140,8 +136,9 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
     if (entries.length >= 8) return messages.recommendationDiagnosisLimit
     return unavailableDiagnosis(suggestion.catalogItemId, suggestion.referenceConcept)
   }
-  const addEntry = (selection: DiagnosisCatalogSelection, role: DiagnosisDraftEntry['role'], note: string) => {
+  const addEntry = (selection: DiagnosisCatalogSelection, role: DiagnosisDraftEntry['role'], note: string, verificationStatus: DiagnosisVerificationStatus) => {
     if (pending || readOnly) return false
+    if (role === 'primary' && verificationStatus === 'refuted') return false
     if (currentEntriesRef.current.length >= 8 || currentEntriesRef.current.some(entry => entry.catalogItemId === selection.catalogItemId)) return false
     const key = globalThis.crypto.randomUUID()
     return saveEntries(current => {
@@ -153,7 +150,7 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
         ...(selection.referenceConcept === undefined
           ? {}
           : { referenceConcept: selection.referenceConcept }),
-        role,
+        role, verificationStatus,
       }]
       // 与主次切换同一互斥语义：新的主诊断让位既有主诊断。
       return role === 'primary'
@@ -161,9 +158,10 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
         : next
     })
   }
-  const applyEntryEdit = (index: number, selection: DiagnosisCatalogSelection, role: DiagnosisDraftEntry['role'], note: string) => {
+  const applyEntryEdit = (index: number, selection: DiagnosisCatalogSelection, role: DiagnosisDraftEntry['role'], note: string, verificationStatus: DiagnosisVerificationStatus) => {
     if (pending || readOnly || entries[index] === undefined || entries.some((entry, entryIndex) => entryIndex !== index && entry.catalogItemId === selection.catalogItemId)) return false
-    const nextRole = entries[index].role === 'primary' && role === 'secondary' && !entries.some((entry, entryIndex) => entryIndex !== index && entry.role === 'primary') ? 'primary' : role
+    if (role === 'primary' && verificationStatus === 'refuted') return false
+    const nextRole = verificationStatus !== 'refuted' && entries[index].role === 'primary' && role === 'secondary' && !entries.some((entry, entryIndex) => entryIndex !== index && entry.role === 'primary') ? 'primary' : role
     return saveEntries(current => current.map((line, lineIndex) => {
       if (lineIndex !== index) return nextRole === 'primary' && line.role === 'primary' ? { ...line, role: 'secondary' } : line
       const {
@@ -175,7 +173,7 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
       return {
         ...withoutReference,
         catalogItemId: selection.catalogItemId,
-        role: nextRole,
+        role: nextRole, verificationStatus,
         note,
         snapshotCode: selection.code, snapshotDisplay: selection.display,
         ...(selection.referenceConcept === undefined
@@ -189,8 +187,8 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
     return saveEntries(current => {
       const remaining = current.filter((_, entryIndex) => entryIndex !== index)
       if (remaining.length > 0 && !remaining.some(entry => entry.role === 'primary')) {
-        const first = remaining[0]
-        if (first !== undefined) remaining[0] = { ...first, role: 'primary' }
+        const first = remaining.findIndex(entry => entry.verificationStatus !== 'refuted')
+        if (first >= 0) remaining[first] = { ...remaining[first]!, role: 'primary' }
       }
       return remaining
     })
@@ -198,14 +196,15 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
   const changePreparedEntry = ({ label, value }: ManualPreparedItem) => {
     if (value.kind !== 'diagnosis' || value.role === null || pending) return false
     const existing = currentEntriesRef.current.find(entry => entry.catalogItemId === value.catalogItemId)
-    if (existing !== undefined && existing.role === value.role && existing.note.trim() === (value.note ?? '').trim()
+    if (value.role === 'primary' && value.verificationStatus === 'refuted') return false
+    if (existing !== undefined && existing.role === value.role && existing.verificationStatus === (value.verificationStatus) && existing.note.trim() === (value.note ?? '').trim()
       && JSON.stringify(existing.referenceConcept) === JSON.stringify(value.referenceConcept)) return true
     const role = value.role
     return saveEntries(current => {
       const previous = current.find(entry => entry.catalogItemId === value.catalogItemId)
       const line: DiagnosisDraftLine = {
         catalogItemId: value.catalogItemId, key: previous?.key ?? globalThis.crypto.randomUUID(),
-        note: value.note ?? '', role,
+        note: value.note ?? '', role, verificationStatus: value.verificationStatus,
         ...(previous?.snapshotCode === undefined ? {} : { snapshotCode: previous.snapshotCode }),
         snapshotDisplay: previous?.snapshotDisplay ?? label,
         ...(value.referenceConcept === undefined ? {} : { referenceConcept: value.referenceConcept }),
@@ -222,14 +221,14 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
   }
   const consumePreparedEntries = (values: PreparationDraft[]) => {
     const remaining = entries.filter(entry => !values.some(value => value.kind === 'diagnosis'
-      && value.catalogItemId === entry.catalogItemId && value.role === entry.role && (value.note ?? '') === entry.note.trim()))
+      && value.catalogItemId === entry.catalogItemId && value.role === entry.role && (value.verificationStatus) === entry.verificationStatus && (value.note ?? '') === entry.note.trim()))
     if (remaining.length === entries.length) return true
     const saved = saveEntries(() => remaining, remaining.length > 0)
     if (saved && remaining.length === 0) setRevisionMode(false)
     return saved
   }
   const promoteToPrimary = (catalogItemId: string) => {
-    if (pending || readOnly) return
+    if (pending || readOnly || entries.find(entry => entry.catalogItemId === catalogItemId)?.verificationStatus === 'refuted') return
     saveEntries(current => current.map(entry => ({
       ...entry,
       role: entry.catalogItemId === catalogItemId ? 'primary' : 'secondary',
@@ -247,7 +246,7 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
   }))
   const primaryCount = entries.filter(entry => entry.role === 'primary').length
   const valid = entries.length > 0
-    && entries.every(entry => entry.catalogItemId.length > 0)
+    && entries.every(entry => entry.catalogItemId.length > 0 && !(entry.role === 'primary' && entry.verificationStatus === 'refuted'))
     && primaryCount === 1
   const currentEntries = submittedEntries()
   const currentRevision = JSON.stringify(currentEntries)
@@ -284,7 +283,7 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
     setRevisionMode(true)
     if (entries.length > 0) return
     const confirmed = state.confirmation.entries.map((entry, index) => ({
-      catalogItemId: entry.catalogItemId, key: `confirmed-${index}`, note: entry.note ?? '', role: entry.role,
+      catalogItemId: entry.catalogItemId, key: `confirmed-${index}`, note: entry.note ?? '', role: entry.role, verificationStatus: entry.verificationStatus,
       snapshotCode: entry.code, snapshotDisplay: entry.display,
       ...(entry.referenceConcept === undefined ? {} : { referenceConcept: entry.referenceConcept }),
     }))
@@ -301,7 +300,7 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
         ?? entry.catalogItemId,
     }
   }
-  const locatePendingEditor = (key: string, field?: 'catalogItemId' | 'role' | 'note') => {
+  const locatePendingEditor = (key: string, field?: 'catalogItemId' | 'role' | 'note' | 'verificationStatus') => {
     const index = currentEntriesRef.current.findIndex(entry => entry.key === key)
     if (index < 0) return
     setComposerEditIndex(index)
@@ -312,7 +311,7 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
     if (pending || readOnly || pendingEditors.length === 0) return
     const changed = new Map(pendingEditors.map(item => [item.entry.key, item]))
     const promoted = pendingEditors.filter(({ entry, editor }) => entry.role !== 'primary' && editor.role === 'primary')
-    const reject = (key: string, field: 'catalogItemId' | 'role' | 'note', message: string) => {
+    const reject = (key: string, field: 'catalogItemId' | 'role' | 'note' | 'verificationStatus', message: string) => {
       setPendingEditError(message)
       locatePendingEditor(key, field)
     }
@@ -327,7 +326,7 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
       if (editor === undefined) return entry.role === nextRole ? entry : { ...entry, role: nextRole }
       const { referenceConcept: _previousReference, ...base } = entry
       return {
-        ...base, catalogItemId: editor.catalogItemId, note: editor.note.trim(), role: nextRole,
+        ...base, catalogItemId: editor.catalogItemId, note: editor.note.trim(), role: nextRole, verificationStatus: editor.verificationStatus,
         snapshotCode: editor.code, snapshotDisplay: editor.display,
         ...(editor.referenceConcept === undefined ? {} : { referenceConcept: editor.referenceConcept }),
       }
@@ -339,16 +338,20 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
       return
     }
     for (const entry of next) {
+      if (entry.role === 'primary' && entry.verificationStatus === 'refuted') {
+        reject(entry.key, 'verificationStatus', locale === 'zh-CN' ? '已排除的诊断不能作为主诊断。' : 'A ruled-out diagnosis cannot be primary.')
+        return
+      }
       const unavailable = unavailableDiagnosis(entry.catalogItemId, entry.referenceConcept)
       if (unavailable !== undefined) { reject(entry.key, 'catalogItemId', unavailable); return }
       const parsed = diagnosisDraftEntrySchema.safeParse({
-        catalogItemId: entry.catalogItemId, role: entry.role,
+        catalogItemId: entry.catalogItemId, role: entry.role, verificationStatus: entry.verificationStatus,
         ...(entry.note.trim() ? { note: entry.note.trim() } : {}),
         ...(entry.referenceConcept === undefined ? {} : { referenceConcept: entry.referenceConcept }),
       })
       if (!parsed.success) {
         const field = parsed.error.issues[0]?.path[0]
-        reject(entry.key, field === 'note' || field === 'role' ? field : 'catalogItemId', messages.diagnosisPrimaryRequiredDescription)
+        reject(entry.key, field === 'note' || field === 'role' || field === 'verificationStatus' ? field : 'catalogItemId', messages.diagnosisPrimaryRequiredDescription)
         return
       }
     }
@@ -363,15 +366,10 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
     key: entries.find(line => line.catalogItemId === entry.catalogItemId)?.key ?? `confirmed-${index}`,
     note: entry.note ?? '',
     ...(entry.referenceConcept === undefined ? {} : { referenceConcept: entry.referenceConcept }),
-    role: entry.role,
+    role: entry.role, verificationStatus: entry.verificationStatus,
     snapshotCode: entry.code,
     snapshotDisplay: entry.display,
   })) ?? []
-  const visibleEntries = displayedEntries.filter(entry => {
-    const diagnosis = entryDisplay(entry)
-    return (roleFilter === 'all' || entry.role === roleFilter)
-      && `${diagnosis.code} ${diagnosis.display}`.toLocaleLowerCase().includes(recordQuery.trim().toLocaleLowerCase())
-  })
   const composerTarget = useMemo<DiagnosisComposerTarget | undefined>(() => {
     const entry = composerEditIndex === undefined ? undefined : entries[composerEditIndex]
     if (entry === undefined) return undefined
@@ -383,7 +381,7 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
       display: diagnosis.display,
       note: entry.note,
       ...(entry.referenceConcept === undefined ? {} : { referenceConcept: entry.referenceConcept }),
-      role: entry.role,
+      role: entry.role, verificationStatus: entry.verificationStatus,
     }
   }, [catalogById, composerEditIndex, entries, locale])
   const composerDefaultRole: DiagnosisDraftEntry['role'] = entries.some(entry => entry.role === 'primary') ? 'secondary' : 'primary'
@@ -409,7 +407,7 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
   )
   const discardOrReturnButton = isRevising && entries.length === 0 && composerDraft.value === null && state?.draft === undefined && !privateDraft.failed && !composerDraft.failed && !preferences.failed ? (
     <Button disabled={operationPending || recoveryPending} onClick={() => setRevisionMode(false)} size="sm" type="button" variant="ghost">
-      {zh ? '返回已确认诊断' : 'Back to confirmed'}
+      {zh ? '返回当前诊断' : 'Back to current diagnoses'}
     </Button>
   ) : (entries.length === 0 && composerDraft.value === null && !privateDraft.failed && !composerDraft.failed && !preferences.failed ? null : (
     <Button disabled={operationPending || recoveryPending} onClick={() => setClearDraftOpen(true)} size="sm" type="button" variant="ghost">
@@ -439,9 +437,9 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
         : new Set(entries.filter((_, entryIndex) => entryIndex !== composerEditIndex).map(line => line.catalogItemId))}
       localCatalog={catalog}
       locale={locale}
-      onConfirm={(selection, role, note) => {
+      onConfirm={(selection, role, note, verificationStatus) => {
         const previous = composerEditIndex === undefined ? undefined : entries[composerEditIndex]
-        const accepted = composerEditIndex === undefined ? addEntry(selection, role, note) : applyEntryEdit(composerEditIndex, selection, role, note)
+        const accepted = composerEditIndex === undefined ? addEntry(selection, role, note, verificationStatus) : applyEntryEdit(composerEditIndex, selection, role, note, verificationStatus)
         if (!accepted) return false
         commit()
         if (previous?.catalogItemId !== selection.catalogItemId) dismissDraftItem(selection.catalogItemId)
@@ -452,7 +450,7 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
         {pendingEditError === undefined ? null : <p className="text-sm text-destructive" role="alert">{pendingEditError}</p>}
         {entries.length === 0 && composerDraft.value === null ? null : <Button className="self-start" disabled={operationPending || recoveryPending} onClick={() => setClearDraftOpen(true)} size="sm" type="button" variant="ghost">{zh ? '清空手动草稿' : 'Discard manual draft'}</Button>}
         {entries.map((entry, index) => <div className="flex min-w-0 items-start justify-between gap-2 text-sm" key={entry.key}>
-          <div className="min-w-0"><Button aria-label={`${zh ? '编辑待确认诊断' : 'Edit pending diagnosis'} ${entryDisplay(entry).display}`} className="h-auto whitespace-normal text-left" disabled={pending} onClick={() => { setComposerEditIndex(index); setValidationFocus(undefined) }} type="button" variant="ghost">{entryDisplay(entry).display} · {entry.role === 'primary' ? messages.primaryDiagnosis : messages.secondaryDiagnosis}</Button><p className="break-words text-xs text-muted-foreground">{entry.note}</p>{pendingEditorKeys.has(entry.key) ? <Badge variant="warning">{zh ? '未保存' : 'Unsaved'}</Badge> : null}</div>
+          <div className="min-w-0"><Button aria-label={`${zh ? '编辑待确认诊断' : 'Edit pending diagnosis'} ${entryDisplay(entry).display}`} className="h-auto whitespace-normal text-left" disabled={pending} onClick={() => { setComposerEditIndex(index); setValidationFocus(undefined) }} type="button" variant="ghost">{entryDisplay(entry).display} · {entry.role === 'primary' ? messages.primaryDiagnosis : messages.secondaryDiagnosis}</Button><DiagnosisVerificationBadge locale={locale} status={entry.verificationStatus} /><p className="break-words text-xs text-muted-foreground">{entry.note}</p>{pendingEditorKeys.has(entry.key) ? <Badge variant="warning">{zh ? '未保存' : 'Unsaved'}</Badge> : null}</div>
           <Button aria-label={`${zh ? '移除待确认诊断' : 'Remove pending diagnosis'} ${entryDisplay(entry).display}`} disabled={pending} onClick={() => { if (removeEntry(index)) setComposerEditIndex(undefined) }} type="button" variant="ghost">{zh ? '移除' : 'Remove'}</Button>
         </div>)}
       </section>}
@@ -482,7 +480,7 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
     )
   }
   const renderDiagnosisActions = (value: PreparationDraft) => {
-    if (value.kind !== 'diagnosis' || value.source !== 'manual' || value.role !== 'secondary') return null
+    if (value.kind !== 'diagnosis' || value.source !== 'manual' || value.role !== 'secondary' || value.verificationStatus === 'refuted') return null
     const matched = entries.find(entry => entry.catalogItemId === value.catalogItemId)
     if (matched === undefined) return null
     const display = entryDisplay(matched).display
@@ -521,14 +519,15 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
           <h3 className="text-sm font-semibold" id="diagnosis-heading">{messages.diagnosisRecord}</h3>
           <p className="mt-1 text-xs text-muted-foreground">{isRevising && state?.confirmation !== undefined
             ? (zh
-              ? `正在修订第 ${state.confirmation.revisionNumber} 次确认诊断 · 确认后将生成新版本并保留历史记录`
-              : `Revising revision ${state.confirmation.revisionNumber} · Reconfirming saves a new revision while preserving history`)
+              ? `正在修订版本 ${state.confirmation.revisionNumber} · 记录后生成新版本并保留修改历史`
+              : `Revising revision ${state.confirmation.revisionNumber} · Recording saves a new revision while preserving history`)
             : displayedEntries.length === 0
               ? (zh ? '搜索疾病目录，填写本次就诊的主次诊断' : 'Search the disease catalog and record the encounter diagnoses')
               : (zh
                 ? `共 ${displayedEntries.length} 条诊断 · ${displayedEntries.filter(entry => entry.role === 'primary').length} 条主诊断`
                 : `${displayedEntries.length} diagnoses · ${displayedEntries.filter(entry => entry.role === 'primary').length} primary`)}</p>
         </div>
+        {state?.confirmation === undefined ? null : <DiagnosisHistory confirmation={state.confirmation} history={state.history} locale={locale} />}
       </div>
 
       {hasConfirmed && !isRevising && state?.confirmation !== undefined ? (
@@ -539,7 +538,7 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
               <p className="flex min-w-0 items-center gap-1.5 text-sm font-medium">
                 <CheckCircleIcon aria-hidden="true" className="size-4 shrink-0 text-success" />
                 <span className="min-w-0">{messages.diagnosisConfirmed} · {zh
-                  ? `第 ${state.confirmation.revisionNumber} 次确认`
+                  ? `当前版本 ${state.confirmation.revisionNumber}`
                   : `Revision ${state.confirmation.revisionNumber}`}</span>
               </p>
               {readOnly ? null : (
@@ -548,55 +547,32 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
                   <Button disabled={pending} onClick={editConfirmedEntries}
                     size="sm" type="button" variant="outline">
                     <PencilIcon aria-hidden="true" data-icon="inline-start" />
-                    {zh ? '修改已确认诊断' : 'Edit confirmed diagnoses'}
+                    {zh ? '修改当前诊断' : 'Edit current diagnoses'}
                   </Button>
                 </section>
               )}
             </div>
             <p className="text-xs text-muted-foreground">
               {readOnly ? `${messages.diagnosisConfirmedAt} · ${state.confirmation.confirmedAt}` : zh
-                ? '本次就诊结束前仍可继续修改；再次确认会保留上一轮记录。'
-                : 'You can keep editing until the encounter ends; reconfirming preserves the previous revision.'}
+                ? '本次就诊结束前仍可继续修改；再次记录会保留上一版本。'
+                : 'You can keep editing until the encounter ends; recording preserves the previous revision.'}
             </p>
           </div>
           {readOnly ? null : <DoctorRecordReviewNotice caseId={caseId}
             authoredAt={state.confirmation.confirmedAt} locale={locale} onReview={editConfirmedEntries} />}
-          <div className="flex flex-wrap items-center gap-2">
-            <Input aria-label={zh ? '搜索本次诊断' : 'Search encounter diagnoses'}
-              className="min-w-[12rem] flex-1"
-              onChange={event => setRecordQuery(event.currentTarget.value)} placeholder={zh ? '疾病名称或编码' : 'Disease name or code'}
-              ref={listSearchRef} value={recordQuery} />
-            <ToggleGroup data-view-switch="" aria-label={zh ? '筛选诊断' : 'Filter diagnoses'} className="max-w-full flex-wrap" onValueChange={value => {
-              const next = value[0]
-              if (next === 'all' || next === 'primary' || next === 'secondary') setRoleFilter(next)
-            }} size="sm" spacing={1} value={[roleFilter]} variant="outline">
-              <ToggleGroupItem value="all">{zh ? '全部' : 'All'}</ToggleGroupItem>
-              <ToggleGroupItem value="primary">{messages.primaryDiagnosis}</ToggleGroupItem>
-              <ToggleGroupItem value="secondary">{messages.secondaryDiagnosis}</ToggleGroupItem>
-            </ToggleGroup>
-          </div>
-          {visibleEntries.length === 0 ? (
-            <Empty>
-              <EmptyHeader><EmptyTitle>{zh ? '没有匹配的诊断' : 'No matching diagnoses'}</EmptyTitle>
-                <EmptyDescription>{zh ? '搜索与筛选不会删除本次诊断。' : 'Search and filters do not remove encounter diagnoses.'}</EmptyDescription>
-              </EmptyHeader>
-              <Button onClick={() => { setRecordQuery(''); setRoleFilter('all') }} size="sm" type="button" variant="outline">
-                {zh ? '查看全部诊断' : 'View all diagnoses'}
-              </Button>
-            </Empty>
-          ) : (
             <div className="min-w-0 overflow-x-auto">
               <Table>
                 <TableHeader>
                   <TableRow>
                     <TableHead className="w-24">{messages.diagnosisRole}</TableHead>
+                    <TableHead className="w-28">{zh ? '诊断状态' : 'Diagnosis status'}</TableHead>
                     <TableHead>{messages.diagnosisDisplay}</TableHead>
                     <TableHead className="w-28">{messages.diagnosisCode}</TableHead>
                     <TableHead>{messages.diagnosisNote}</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {visibleEntries.map(entry => {
+                  {displayedEntries.map(entry => {
                     const diagnosis = entryDisplay(entry)
                     return (
                       <TableRow key={entry.key}>
@@ -605,6 +581,7 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
                             {entry.role === 'primary' ? messages.primaryDiagnosis : messages.secondaryDiagnosis}
                           </Badge>
                         </TableCell>
+                        <TableCell><DiagnosisVerificationBadge locale={locale} status={entry.verificationStatus} /></TableCell>
                         <TableCell className="whitespace-normal break-words font-medium">
                           <span data-agent-diagnosis-entry="">{diagnosis.display}</span>
                         </TableCell>
@@ -618,15 +595,14 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
                 </TableBody>
               </Table>
             </div>
-          )}
         </section>
       ) : null}
 
       <DoctorRecommendationsPanel
         cardSubtitle={isRevising && state?.confirmation !== undefined
-          ? (zh ? `基于第 ${state.confirmation.revisionNumber} 次确认 · 最多 8 条 · 当前 ${entries.length} 条` : `Based on revision ${state.confirmation.revisionNumber} · Up to 8 · ${entries.length} recorded`)
+          ? (zh ? `基于版本 ${state.confirmation.revisionNumber} · 最多 8 条 · 当前 ${entries.length} 条` : `Based on revision ${state.confirmation.revisionNumber} · Up to 8 · ${entries.length} recorded`)
           : (zh ? `最多 8 条 · 当前 ${entries.length} 条` : `Up to 8 · ${entries.length} recorded`)}
-        cardTitle={isRevising ? (zh ? '修订已确认诊断' : 'Revise confirmed diagnoses') : undefined}
+        cardTitle={isRevising ? (zh ? '修订当前诊断' : 'Revise current diagnoses') : undefined}
         caseId={caseId}
         confirmLabel={isRevising ? (zh ? '确认修订诊断' : 'Confirm revised diagnoses') : undefined}
         confirmVariant="default"
@@ -667,7 +643,7 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
             source: 'manual',
             kind: 'diagnosis',
             catalogItemId: entry.catalogItemId,
-            role: entry.role,
+            role: entry.role, verificationStatus: entry.verificationStatus,
             ...(entry.referenceConcept === undefined ? {} : { referenceConcept: entry.referenceConcept }),
             ...(entry.note.trim() ? { note: entry.note.trim() } : {}),
           },
@@ -696,7 +672,7 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
       <AlertDialog pending={false} onOpenChange={setClearDraftOpen} open={clearDraftOpen}>
         <AlertDialogContent><AlertDialogHeader>
           <AlertDialogTitle>{isRevising ? (zh ? '放弃本次诊断修改？' : 'Discard diagnosis revisions?') : (zh ? '丢弃诊断手动草稿？' : 'Discard the manual diagnosis draft?')}</AlertDialogTitle>
-          <AlertDialogDescription>{zh ? '将丢弃本次就诊尚未确认的手动诊断及弹窗输入，已确认诊断不受影响。' : 'Discard the unconfirmed manual diagnoses and composer input for this encounter. Confirmed diagnoses are retained.'}</AlertDialogDescription>
+          <AlertDialogDescription>{zh ? '将丢弃本次就诊尚未记录的手动诊断及弹窗输入，当前诊断不受影响。' : 'Discard the unrecorded manual diagnoses and composer input for this encounter. Current diagnoses are retained.'}</AlertDialogDescription>
         </AlertDialogHeader>
           {clearDraftFailed ? <p role="alert">{zh ? '清空失败，草稿仍需核对，请重试。' : 'Discard failed. Review the remaining draft and retry.'}</p> : null}
           <AlertDialogFooter><AlertDialogCancel>{zh ? '保留草稿' : 'Keep draft'}</AlertDialogCancel>
