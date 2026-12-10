@@ -2282,6 +2282,7 @@ export const doctorCompletedCaseTimelineEventSchema = z.object({
 }).strict()
 
 export const doctorCompletedCaseDetailSchema = z.object({
+  diagnosisHistory: z.array(diagnosisConfirmationSchema).optional(),
   caseId: z.string().min(1),
   clinicalDocuments: z.array(completedCaseClinicalDocumentSchema),
   completedAt: z.iso.datetime({ offset: true }),
