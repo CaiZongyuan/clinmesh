@@ -210,7 +210,7 @@ export function ExaminationPage({
     if (controller === undefined || readOnly) {
       return { addedCount: 0, reviewCount: 0 }
     }
-    const { edits, laboratory, examination, reviewCount } = investigationOrderSetEdits(draft, 'examination')
+    const { edits, laboratory, examination, removedCount, reviewCount } = investigationOrderSetEdits(draft, 'examination', controller.changeset)
     const examAdded = examination.length
     const labAdded = laboratory.length
 
@@ -226,7 +226,7 @@ export function ExaminationPage({
       ...(labAdded > 0
         ? { extraNote: zh ? `同时向「检验」待签批清单加入 ${labAdded} 项` : `Also added ${labAdded} item(s) to Laboratory` }
         : {}),
-      removedCount: 0,
+      removedCount,
       reviewCount,
     }
   }

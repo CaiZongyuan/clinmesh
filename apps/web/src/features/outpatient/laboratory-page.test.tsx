@@ -17,6 +17,7 @@ import { cleanup, render as renderView, screen, waitFor, within } from '@testing
 import userEvent from '@testing-library/user-event'
 import type { ComponentProps } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createMockChangesetGroup, createMockChangesetRouter } from '../../shell/role-workspaces.fixture.ts'
 import { getDoctorCase } from '../../shell/api-client.ts'
 import { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
 import { LaboratoryPage } from './laboratory-page.tsx'
@@ -320,6 +321,27 @@ describe('outpatient single-track laboratory workspace', () => {
     expect(recorder.current?.edits.at(-1)).toEqual([
       { groupKind: 'investigation-batch', investigationKind: 'laboratory', action: 'discard-group' },
     ])
+  })
+
+  it.each(['adopted', 'agent'] as const)('recovers laboratory names and prices beyond page one after reload (%s)', async source => {
+    const pages: number[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname.endsWith('/reference-catalogs/laboratory')) {
+        const page = Number(url.searchParams.get('page'))
+        pages.push(page)
+        return Response.json({ items: page === 1 ? Array.from({ length: 20 }, (_, index) => ({ ...service, id: `other-${index}` })) : [service], page, pageSize: 20, total: 21 })
+      }
+      throw new Error(`Unexpected request: ${url.pathname}`)
+    }))
+    const row = { rowId: 'lab-restored', catalogItemId: service.id, indicationCode: 'clinical-evaluation' }
+    const group = createMockChangesetGroup({ groupKind: 'investigation-batch', investigationKind: 'laboratory', payload: { items: source === 'adopted' ? [row] : [] } })
+    if (source === 'agent') group.agentDrafts.push({ draftId: 'draft-lab-restored', fieldPath: 'investigation.items', rowId: row.rowId, kind: 'list-add', value: row, turnId: 'turn-restored', proposedByActorId: 'agent-test', proposedByPractitionerRoleId: null, proposedAt: group.createdAt, sourceReferences: [], stale: false, staleReason: null, staleDetectedAt: null, precheck: { status: 'passed', cdsEvaluated: false, checkedAt: group.createdAt, issues: [] } })
+    const router = createMockChangesetRouter({ initialBySubject: { [detail.caseId]: [group] } })
+    render(<LaboratoryPage {...props({ referenceSearch: { data: undefined, error: null, isError: false, isFetching: false, isPending: false, onSearch: vi.fn() } })} />, { initialChangeset: router.getChangeset(detail.caseId) })
+    await waitFor(() => expect(screen.getByText(service.nameZh)).toBeTruthy())
+    expect(pages).toEqual([1, 2])
+    expect(screen.getByText(/25[.]00/)).toBeTruthy()
   })
 
   it('keeps service facts and outpatient price inside the composer and supports catalog pagination/retry', async () => {

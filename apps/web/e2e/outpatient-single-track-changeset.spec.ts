@@ -423,10 +423,12 @@ test('B6 legacy sessionStorage migration banner migrates old drafts into changes
   await page.evaluate(
     ({ dxKey: k1, examKey: k2, feverId }) => {
       sessionStorage.setItem(k1, JSON.stringify({
+        version: 1,
         dirty: true,
-        entries: [{ catalogItemId: feverId, role: 'primary', note: '旧私稿迁入诊断' }],
+        entries: [{ key: 'legacy-fever', catalogItemId: feverId, role: 'primary', note: '旧私稿迁入诊断' }],
       }))
       sessionStorage.setItem(k2, JSON.stringify({
+        baseDraftVersion: 0,
         serviceId: 'examination-ecg-12-lead',
         indication: '旧私稿迁入心电图指征',
       }))
@@ -459,6 +461,7 @@ test('B6 legacy sessionStorage migration banner migrates old drafts into changes
   await page.evaluate(
     ({ examKey: k2 }) => {
       sessionStorage.setItem(k2, JSON.stringify({
+        baseDraftVersion: 0,
         serviceId: 'examination-ecg-12-lead',
         indication: '应被一键丢弃的旧私稿',
       }))

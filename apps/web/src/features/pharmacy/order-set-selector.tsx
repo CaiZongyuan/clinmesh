@@ -127,7 +127,9 @@ export function OrderSetSelectorBar({
         <div className="flex flex-col gap-1.5 text-xs" role="status">
           <p className="font-medium">
             {t(`已套用「${cur.draft.template.titleZh}」：加入待开清单 ${add} 项`, `Applied "${cur.draft.template.titleEn}": added ${add} items`)}
-            {rev > 0 ? t(`（其中待核实 ${rev} 项默认未勾选，核实后再勾选开立）`, ` (${rev} require verification and start unselected)`) : ''}
+            {rev > 0 ? (target.scope === 'outpatient'
+              ? t(`（待核实 ${rev} 项未加入待签批清单，核实后手动加入）`, ` (${rev} require verification before manually adding to pending changes)`)
+              : t(`（其中待核实 ${rev} 项默认未勾选，核实后再勾选开立）`, ` (${rev} require verification and start unselected)`)) : ''}
             {cur.draft.counts.skipped > 0 ? t(` · 术前已在用默认跳过 ${cur.draft.counts.skipped} 项`, ` · ${cur.draft.counts.skipped} skipped (already active)`) : ''}
             {cur.draft.counts.excluded > 0 ? t(` · 已按禁忌剔除 ${cur.draft.counts.excluded} 项`, ` · ${cur.draft.counts.excluded} excluded`) : ''}
             {rm > 0 ? t(` · 已从待开清单移除受限项 ${rm} 项`, ` · removed ${rm} restricted items`) : ''}

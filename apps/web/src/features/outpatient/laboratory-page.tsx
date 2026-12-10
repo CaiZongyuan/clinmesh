@@ -476,23 +476,30 @@ function LaboratoryRequestEditor({
   const catalogById = useMemo(() => new Map(catalog.map(item => [item.id, item])), [catalog])
   const displayCacheRef = useRef<Map<string, { display: string; outpatientBilling?: ClinicalCatalog['laboratory'][number]['outpatientBilling'] }>>(new Map())
 
-  const hasUnresolvedLabIds = useMemo(() => {
+  const unresolvedLabIds = useMemo(() => {
     const knownInSearch = new Set((referenceSearch.data?.items ?? []).map(item => item.id))
-    const isUnresolved = (id: string) => (
-      !catalogById.has(id) && !displayCacheRef.current.has(id) && !knownInSearch.has(id)
-    )
-    if (adoptedItems.some(item => isUnresolved(item.catalogItemId))) return true
-    for (const draft of safeDrafts) {
-      const parsed = parseAgentLabItem(draft)
-      if (parsed !== undefined && isUnresolved(parsed.catalogItemId)) return true
-    }
-    return false
+    const ids = [...adoptedItems.map(item => item.catalogItemId), ...safeDrafts.flatMap(draft => {
+      const item = parseAgentLabItem(draft)
+      return item === undefined ? [] : [item.catalogItemId]
+    })]
+    return [...new Set(ids)].filter(id => !catalogById.has(id) && !displayCacheRef.current.has(id) && !knownInSearch.has(id)).sort()
   }, [adoptedItems, catalogById, referenceSearch.data?.items, safeDrafts])
 
   const hydratedLabCatalog = useQuery({
-    enabled: active && !readOnly && hasUnresolvedLabIds,
-    queryKey: ['doctor-case-lab-catalog-hydrate', caseId],
-    queryFn: ({ signal }) => searchReferenceLaboratory(caseId, '', 1, signal),
+    enabled: active && unresolvedLabIds.length > 0,
+    queryKey: ['doctor-case-lab-catalog-hydrate', caseId, unresolvedLabIds],
+    queryFn: async ({ signal }) => {
+      const first = await searchReferenceLaboratory(caseId, '', 1, signal)
+      const items = [...first.items]
+      const missing = new Set(unresolvedLabIds)
+      first.items.forEach(item => missing.delete(item.id))
+      for (let page = 2; missing.size > 0 && (page - 1) * first.pageSize < first.total; page += 1) {
+        const next = await searchReferenceLaboratory(caseId, '', page, signal)
+        items.push(...next.items)
+        next.items.forEach(item => missing.delete(item.id))
+      }
+      return { ...first, items }
+    },
     retry: false,
     staleTime: 60_000,
   })
@@ -617,7 +624,7 @@ function LaboratoryRequestEditor({
     if (controller === undefined || readOnly) {
       return { addedCount: 0, reviewCount: 0 }
     }
-    const { edits, laboratory, examination, reviewCount } = investigationOrderSetEdits(draft, 'laboratory')
+    const { edits, laboratory, examination, removedCount, reviewCount } = investigationOrderSetEdits(draft, 'laboratory', controller.changeset)
     const labAdded = laboratory.length
     const examDisplay = examination.at(-1)?.display
     for (const candidate of laboratory) displayCacheRef.current.set(candidate.catalogItemId, {
@@ -637,7 +644,7 @@ function LaboratoryRequestEditor({
       ...(examDisplay === undefined
         ? {}
         : { extraNote: zh ? `已同步加入功能检查「${examDisplay}」` : `Also added functional examination "${examDisplay}"` }),
-      removedCount: 0,
+      removedCount,
       reviewCount,
     }
   }

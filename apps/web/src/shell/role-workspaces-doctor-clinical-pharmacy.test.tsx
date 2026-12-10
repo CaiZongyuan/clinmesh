@@ -520,6 +520,12 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     expect(screen.queryByRole('button', { name: '保存病历草稿' })).toBeNull()
     expect(await screen.findByRole('button', { name: '签批 (1)' })).toBeTruthy()
     expect(screen.queryByText(/草稿版本|版本 \d/)).toBeNull()
+    await openRoleWorkspaceTab(user, '诊断')
+    await user.click(await screen.findByRole('button', { name: '签批 (1)' }))
+    await waitFor(() => expect(changesets.getChangeset('case-1')?.groups.find(group => group.groupKind === 'clinical-note')?.payload).toMatchObject({
+      chiefComplaint: '咳嗽、发热三天',
+      presentIllness: '患者三天前受凉后出现咳嗽、发热。',
+    }))
     const copyBeforeFailedRead = within(screen.getByRole('region', { name: '当前患者' })).getByRole('button', { name: /^复制门诊号/ })
     await user.click(screen.getByRole('button', { name: '选择病例 读取失败合成患者' }))
     expect(await screen.findByText('诊疗服务不可用')).toBeTruthy()
@@ -1655,6 +1661,8 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     await user.clear(retryAssessment)
     await user.type(retryAssessment, '复核并合并并发编辑后的最终评估。')
     fireEvent.blur(retryAssessment)
+    expect(changesets.getChangeset('case-1')?.groups.find(group => group.groupKind === 'clinical-note')?.payload.assessment).toBe(structuredClinicalDocument.assessment)
+    await user.click(await screen.findByRole('button', { name: '核对后重试保存' }))
     await waitFor(() => {
       const grp = changesets.getChangeset('case-1')?.groups.find(g => g.groupKind === 'clinical-note')
       expect(grp?.payload.assessment).toBe('复核并合并并发编辑后的最终评估。')

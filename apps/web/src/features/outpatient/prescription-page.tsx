@@ -1,4 +1,4 @@
-import { useReferenceMedicationProducts, ListRowFieldDrafts } from '../clinical-proposal/index.ts'
+import { useClinicalEditRevision, useReferenceMedicationProducts, ListRowFieldDrafts } from '../clinical-proposal/index.ts'
 import {
   prescriptionGroupItemSchema,
   type ChangesetAgentDraftEntry,
@@ -51,6 +51,7 @@ import {
   Trash2Icon,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ApiClientError } from '../../shell/api-client.ts'
 import { formatClinicalDateTime } from '../../shell/clinical-date-time.ts'
 import {
   getWorkspaceErrorMessage,
@@ -243,10 +244,15 @@ export function PrescriptionPage({
         : (modeOverride ?? 'prescription')
 
   const [localNoMedReason, setLocalNoMedReason] = useState<string | undefined>(undefined)
+  const noMedEditRef = useRef<{ value: string; revision: number; sequence: number; adoptedFromDraftId?: string | undefined } | undefined>(undefined)
+  const noMedSequenceRef = useRef(0)
+  const noMedSaveFailedRef = useRef(false)
+  const noMedInFlightRef = useRef<{ sequence: number; promise: Promise<boolean> } | undefined>(undefined)
   const noMedReasonTimerRef = useRef<number | undefined>(undefined)
   const [editError, setEditError] = useState<Error | null>(null)
   const [composerOpen, setComposerOpen] = useState(false)
   const [composerEditRowId, setComposerEditRowId] = useState<string>()
+  const composerRevision = useClinicalEditRevision(controller, composerOpen && (composerEditRowId ?? 'add'))
   const [pageInsertTarget, setPageInsertTarget] = useState<MedicationPackageInsertTarget | null>(null)
   const [recordSearch, setRecordSearch] = useState('')
   const recordSearchRef = useRef<HTMLInputElement>(null)
@@ -264,6 +270,9 @@ export function PrescriptionPage({
   useEffect(() => {
     setModeOverride(null)
     setLocalNoMedReason(undefined)
+    noMedEditRef.current = undefined
+    noMedInFlightRef.current = undefined
+    noMedSaveFailedRef.current = false
     setEditError(null)
     if (noMedReasonTimerRef.current !== undefined) {
       window.clearTimeout(noMedReasonTimerRef.current)
@@ -313,11 +322,11 @@ export function PrescriptionPage({
         && candidate.allowedCombinationIds.includes(item.catalogItemId)
   })
 
-  const runEdits = useCallback(async (edits: readonly EditGroupInput[]): Promise<boolean> => {
+  const runEdits = useCallback(async (edits: readonly EditGroupInput[], options?: { automatic?: boolean; expectedRev?: number }): Promise<boolean> => {
     if (controller === undefined || readOnly) return false
     setEditError(null)
     try {
-      await controller.enqueueEdit(edits)
+      await controller.enqueueEdit(edits, options)
       return true
     } catch (error) {
       setEditError(error instanceof Error ? error : new Error(messages.serviceErrorDescription))
@@ -342,16 +351,28 @@ export function PrescriptionPage({
       })
       await runEdits(edits)
     } else if (noMedGroup !== undefined) {
-      setLocalNoMedReason(undefined)
-      await runEdits([{ groupKind: 'medication-conclusion', action: 'discard-group' }])
+      if (await runEdits([{ groupKind: 'medication-conclusion', action: 'discard-group' }])) {
+        setLocalNoMedReason(undefined)
+        noMedEditRef.current = undefined
+        noMedSaveFailedRef.current = false
+      }
     }
   }
 
-  const flushNoMedReason = useCallback(async (value: string, adoptedFromDraftId?: string) => {
+  const flushNoMedReason = useCallback(async (value: string, adoptedFromDraftId?: string, confirmRetry = false): Promise<boolean> => {
+    if (noMedSaveFailedRef.current && !confirmRetry) return false
     if (noMedReasonTimerRef.current !== undefined) {
       window.clearTimeout(noMedReasonTimerRef.current)
       noMedReasonTimerRef.current = undefined
     }
+    let entry = noMedEditRef.current
+    if (entry === undefined || entry.value !== value) {
+      entry = { value, revision: controller?.changeset?.rev ?? 0, sequence: ++noMedSequenceRef.current, adoptedFromDraftId }
+      noMedEditRef.current = entry
+      setLocalNoMedReason(value)
+    }
+    const snapshot = entry
+    if (!confirmRetry && noMedInFlightRef.current?.sequence === snapshot.sequence) return noMedInFlightRef.current.promise
     const trimmed = value.trim()
     const operations: ClinicianFieldEditOperation[] = [
       { kind: 'set', fieldPath: 'medicationConclusion.decision', value: 'no-medication' },
@@ -361,7 +382,7 @@ export function PrescriptionPage({
             kind: 'set',
             fieldPath: 'medicationConclusion.reason',
             value: trimmed,
-            ...(adoptedFromDraftId === undefined ? {} : { adoptedFromDraftId }),
+            ...(snapshot.adoptedFromDraftId === undefined ? {} : { adoptedFromDraftId: snapshot.adoptedFromDraftId }),
           },
     ]
     const edits: EditGroupInput[] = []
@@ -369,19 +390,28 @@ export function PrescriptionPage({
       edits.push({ groupKind: 'prescription-sheet', action: 'discard-group' })
     }
     edits.push({ groupKind: 'medication-conclusion', action: 'patch', operations })
-    const ok = await runEdits(edits)
-    if (ok) setLocalNoMedReason(undefined)
-    return ok
-  }, [runEdits, rxGroup])
+    const promise = runEdits(edits, { automatic: !confirmRetry, expectedRev: snapshot.revision }).then(ok => {
+      noMedSaveFailedRef.current = !ok
+      if (ok && noMedEditRef.current?.sequence === snapshot.sequence) {
+        noMedEditRef.current = undefined
+        setLocalNoMedReason(undefined)
+      }
+      return ok
+    })
+    noMedInFlightRef.current = { sequence: snapshot.sequence, promise }
+    return promise
+  }, [controller, runEdits, rxGroup])
 
   useEffect(() => {
-    if (controller === undefined || localNoMedReason === undefined) return
+    if (controller === undefined || readOnly) return
     return controller.registerBeforeSignFlush(async () => {
-      if (!await flushNoMedReason(localNoMedReason)) throw new Error(zh ? '无需用药说明保存失败，请重试后签批。' : 'Save the medication rationale before signing.')
+      const entry = noMedEditRef.current
+      if (entry !== undefined && !await flushNoMedReason(entry.value)) throw new Error(zh ? '无需用药说明保存失败，请重试后签批。' : 'Save the medication rationale before signing.')
     })
-  }, [controller, flushNoMedReason, localNoMedReason, zh])
+  }, [controller, flushNoMedReason, readOnly, zh])
 
   const handleNoMedReasonChange = (nextValue: string, adoptedFromDraftId?: string) => {
+    noMedEditRef.current = { value: nextValue, revision: noMedEditRef.current?.revision ?? controller?.changeset?.rev ?? 0, sequence: ++noMedSequenceRef.current, adoptedFromDraftId }
     setLocalNoMedReason(nextValue)
     if (adoptedFromDraftId !== undefined) {
       void flushNoMedReason(nextValue, adoptedFromDraftId)
@@ -454,7 +484,7 @@ export function PrescriptionPage({
       action: 'patch',
       operations: [{ kind: 'upsert-row', fieldPath: 'prescription.items', rowId, value }],
     })
-    return runEdits(edits)
+    return runEdits(edits, { expectedRev: composerRevision })
   }
 
   const removeMedicationRow = (rowId: string) => {
@@ -482,11 +512,12 @@ export function PrescriptionPage({
       return { addedCount: 0, error: messages.prescriptionIssueReason_mixedCatalogSources, reviewCount: 0 }
     }
     const excluded = orderSetExcludedIds(draft, 'medication')
+    const reviewIds = new Set(draft.items.flatMap(entry => entry.kind === 'medication' && entry.disposition === 'needs-review' && entry.matchedCatalogId !== null ? [entry.matchedCatalogId] : []))
     const operations: ClinicianFieldEditOperation[] = []
     const working: PrescriptionGroupItem[] = []
     let removedCount = 0
     for (const item of adoptedItems) {
-      if (excluded.has(item.catalogItemId)) {
+      if (excluded.has(item.catalogItemId) || reviewIds.has(item.catalogItemId)) {
         operations.push({ kind: 'delete-row', fieldPath: 'prescription.items', rowId: item.rowId })
         removedCount += 1
       } else {
@@ -499,7 +530,10 @@ export function PrescriptionPage({
     for (const entry of draft.items) {
       const candidate = entry.candidate
       if (candidate?.kind !== 'medication' || !candidate.outpatient) continue
-      if (entry.disposition === 'needs-review') reviewCount += 1
+      if (entry.disposition === 'needs-review') {
+        reviewCount += 1
+        continue
+      }
       if (working.some(item => item.catalogItemId === candidate.catalogItemId)) continue
       const catalogItem = catalogById.get(candidate.catalogItemId)
       if (working.length >= 8 || (catalogItem && !canCombineWithCurrentItems(catalogItem, undefined, working))) {
@@ -760,6 +794,11 @@ export function PrescriptionPage({
           />
         </InlineDraftFieldWrapper>
       </Field>
+      {noMedSaveFailedRef.current ? <div className="flex flex-col gap-2">
+        <p role="alert" className="text-sm text-destructive">{zh ? '说明尚未保存，本地输入已保留。请核对已保存内容后重试；保存成功前不能签批。' : 'Your local rationale is preserved. Review the saved content and retry before signing.'}</p>
+        <p className="whitespace-pre-wrap text-sm">{zh ? '已保存说明：' : 'Saved rationale: '}{serverNoMedReason ?? (zh ? '空' : 'Empty')}</p>
+        <Button type="button" size="sm" variant="outline" disabled={mutationPending} onClick={() => { if (noMedEditRef.current !== undefined) void flushNoMedReason(noMedEditRef.current.value, undefined, true) }}>{zh ? (editError instanceof ApiClientError && editError.status === 409 ? '核对后重试保存' : '重试保存') : 'Retry save'}</Button>
+      </div> : null}
       {readOnly ? null : <OutpatientOrderGateGuidance gate={orderGate} locale={locale} />}
     </section>
   )

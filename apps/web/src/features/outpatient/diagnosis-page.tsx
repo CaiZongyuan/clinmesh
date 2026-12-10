@@ -1,4 +1,4 @@
-import { ListRowFieldDrafts } from '../clinical-proposal/index.ts'
+import { ListRowFieldDrafts, useClinicalEditRevision } from '../clinical-proposal/index.ts'
 import {
   diagnosisGroupItemSchema,
   type ChangesetAgentDraftEntry,
@@ -164,6 +164,7 @@ export function DiagnosisPage({
   const listSearchRef = useRef<HTMLInputElement>(null)
   const [composerOpen, setComposerOpen] = useState(false)
   const [composerEditRowId, setComposerEditRowId] = useState<string>()
+  const composerRevision = useClinicalEditRevision(controller, composerOpen && (composerEditRowId ?? 'add'))
 
   const mutationPending = controller !== undefined && (
     controller.editMutation.isPending
@@ -208,7 +209,7 @@ export function DiagnosisPage({
         discard
           ? { groupKind: 'diagnosis-set', action: 'discard-group' }
           : { groupKind: 'diagnosis-set', action: 'patch', operations: [...operations] },
-      ])
+      ], { expectedRev: composerRevision })
       return true
     } catch (error) {
       setEditError(error instanceof Error ? error : new Error(messages.serviceErrorDescription))

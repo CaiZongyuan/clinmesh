@@ -30,6 +30,7 @@ export {
   staleDraftLabel,
 } from './inline-draft-controls.tsx'
 export { ListRowFieldDrafts } from './list-row-field-drafts.tsx'
+export { useClinicalEditRevision } from './use-clinical-edit-revision.ts'
 export { useReferenceMedicationProducts } from './use-reference-medication-products.ts'
 export {
   locateClinicalProposalTarget,

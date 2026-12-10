@@ -689,7 +689,7 @@ export function CaseDetail({
             {messages.medicalRecord} · {messages.clinicalDocumentUpdatesShort}
           </Button>}
 
-          <DoctorCasePanel value="record"><DoctorDraftScope caseId={detail.caseId} kind="record" revision={clinicalReadOnly ? 0 : agentDraftHydrationRevisions['record'] ?? 0} locale={locale}>
+          <DoctorCasePanel keepMounted={usesStructuredClinicalDocument(detail)} value="record"><DoctorDraftScope caseId={detail.caseId} kind="record" revision={clinicalReadOnly ? 0 : agentDraftHydrationRevisions['record'] ?? 0} locale={locale}>
             <div className="flex flex-col gap-4">
               <div className="min-w-0">
                 {visitNotStarted ? (
