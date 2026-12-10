@@ -4,7 +4,7 @@ Status: implemented
 
 ## Problem
 
-纵向照护团队按执业岗位所属组织放行单元池，但跨科值班属于临时覆盖，不能靠长期新增岗位表示。升级调用方还需要按科室与业务时点稳定找到备班，且单主体裁决、患者查询与列表总数必须保持一致。
+纵向照护团队按执业岗位所属组织放行单元池，但跨科值班属于临时覆盖，不能靠长期新增岗位表示。升级调用方还需要按科室与业务时点稳定找到备班，提醒调用方需要读取当时覆盖科室的值班人员，且单主体裁决、患者查询与列表总数必须保持一致。
 
 ## Decision
 
@@ -12,7 +12,7 @@ Status: implemented
 
 管理员设置、撤销与查询均列入人类专属操作黑名单，禁止任何智能体授权。设置和撤销遵循父规格的普通写入分级登记为 `risk: 'write'`，不进入智能体审批或提议通道。新设窗口不超过 7 天，目标限生效门诊医生与有效科室组织；组织属于 FHIR 逻辑引用，由应用服务在命令事务内核验。
 
-值班只增加记录科室纵向单元池的读取、认领与患者级只读。备班记录只作为查找候选，事项接手仍通过既有照护团队写入端口赋权。主体级与患者级条件下推至 SQL，患者级值班与所属科室放行合并在同一个池查询内，保留既有查询预算。访问查询显式使用岗位时间窗部分索引，避免相关子查询随科室排班量增长；备班查找使用科室时间窗部分索引，并按开始时间、设置时间、记录编号升序取首条。
+值班只增加记录科室纵向单元池的读取、认领与患者级只读。备班记录只作为查找候选，事项接手仍通过既有照护团队写入端口赋权。主体级与患者级条件下推至 SQL，患者级值班与所属科室放行合并在同一个池查询内，保留既有查询预算。访问查询显式使用岗位时间窗部分索引，避免相关子查询随科室排班量增长；生效值班名单与备班查找共用科室时间窗部分索引，均过滤撤销与窗外记录，按开始时间、设置时间、记录编号升序返回；值班名单返回全部 `on-duty` 记录及执业岗位编号，备班取首条。名单读取只服务进程内消费者，不新增公开任意岗位查询或患者授权。
 
 ## Alternatives considered
 
@@ -23,4 +23,4 @@ Status: implemented
 
 ## Consequences
 
-新增命令、返回 DTO 与错误码由 [duty-roster.ts](../../../../packages/contracts/src/duty-roster.ts) 和操作目录拥有，管理员用法见 [CLI Skill](../../../../apps/cli/skills/clinmesh-administrator/SKILL.md)。[DUTY_ROSTER_PORT](../../../../apps/server/src/modules/identity/ports.ts) 暴露只按工作区、Epoch、科室与业务时点读取的备班查找能力；访问边界归 [安全合同](../../../architecture/security-and-reliability.md#科室值班与备班)。该机制扩展 [纵向照护团队访问裁决](2026-12-10-longitudinal-care-team-write-port-and-access-judgment.md)，不改写照护团队来源或接手生命周期。
+新增命令、返回 DTO 与错误码由 [duty-roster.ts](../../../../packages/contracts/src/duty-roster.ts) 和操作目录拥有，管理员用法见 [CLI Skill](../../../../apps/cli/skills/clinmesh-administrator/SKILL.md)。[DUTY_ROSTER_PORT](../../../../apps/server/src/modules/identity/ports.ts) 暴露只按工作区、Epoch、科室与业务时点读取的备班查找与生效值班名单能力；访问边界归 [安全合同](../../../architecture/security-and-reliability.md#科室值班与备班)。该机制扩展 [纵向照护团队访问裁决](2026-12-10-longitudinal-care-team-write-port-and-access-judgment.md)，不改写照护团队来源或接手生命周期。

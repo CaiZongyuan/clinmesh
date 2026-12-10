@@ -84,6 +84,11 @@ export class DutyRosterService implements DutyRosterServicePort {
     return this.#repository.findBackup(input, input.organizationId, at)
   }
 
+  listOnDuty(input: Parameters<DutyRosterPort['listOnDuty']>[0]) {
+    const at = dutyRosterTimestampSchema.parse(input.at)
+    return this.#repository.listOnDuty(input, input.organizationId, at)
+  }
+
   #assertAdministrator(actor: ActorContext) {
     if (resolveActorKind(actor) !== 'human') throw new IdentityError('OPERATION_IDENTITY_NOT_ALLOWED', '值班治理仅允许人类管理员')
     if (actor.roleCode !== 'administrator') throw new IdentityError('ROLE_NOT_ALLOWED', '值班治理仅允许管理员岗位')

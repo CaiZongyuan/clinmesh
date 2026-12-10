@@ -72,6 +72,14 @@ export class DutyRosterRepository {
     return this.find(scope, entry.rosterEntryId)!
   }
 
+  listOnDuty(scope: Scope, organizationId: string, at: string): DutyRosterEntry[] {
+    return this.database.driver.prepare(`SELECT * FROM duty_roster_entry
+      WHERE workspace_id = ? AND epoch = ? AND organization_id = ? AND duty_kind = 'on-duty'
+        AND status = 'active' AND starts_at <= ? AND ends_at > ?
+      ORDER BY starts_at ASC, set_at ASC, roster_entry_id ASC`)
+      .all(scope.workspaceId, scope.epoch, organizationId, at, at).map(toEntry)
+  }
+
   findBackup(scope: Scope, organizationId: string, at: string): DutyRosterEntry | undefined {
     const raw = this.database.driver.prepare(`SELECT * FROM duty_roster_entry
       WHERE workspace_id = ? AND epoch = ? AND organization_id = ? AND duty_kind = 'backup'

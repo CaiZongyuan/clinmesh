@@ -80,6 +80,7 @@ export {
   WORKSPACE_SYSTEM_PRINCIPALS,
   OUTPATIENT_LAUNCH_DIRECT_INTAKE_PORT,
   syntheticAccounts,
+  type DutyRosterLookupInput,
   type DutyRosterPort,
   type AccessJudgmentPort,
   type AccessTaskContributor,

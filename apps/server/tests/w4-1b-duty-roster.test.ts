@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { apiErrorSchema } from '@clinmesh/contracts/his'
 import {
@@ -299,6 +299,79 @@ it('审计写入失败时排班和回执一并回滚，修复存储后同一意�
   runtime.database.driver.exec('DROP TRIGGER fail_duty_audit')
   expect((await request('POST', '', input, key)).status).toBe(200)
   expect(listSchema.parse(await (await request('GET', '')).json()).total).toBe(1)
+})
+
+it('生效值班读取按科室与业务时间返回跨科岗位的全部记录，过滤备班和撤销并稳定排序、命中实际查询索引', async () => {
+  const { runtime, admin, adminCookie, doctor, password, request } = await setup()
+  runtime.fhir.create(admin, {
+    resourceType: 'Organization', id: 'duty-other-department', active: true, name: '合成其他排班科室',
+    partOf: { reference: 'Organization/organization-clinmesh' },
+  })
+  const staffRes = await runtime.app.request('/api/his/v1/identity/staff-accounts', {
+    method: 'POST', headers: { cookie: adminCookie, origin, 'content-type': 'application/json', 'idempotency-key': randomUUID() },
+    body: JSON.stringify({ input: { email: 'duty-reader@example.test', displayName: '合成值班读取医生',
+      roleAssignments: [{ roleCode: 'outpatient-doctor', departmentId: 'duty-department' }] } }),
+  })
+  expect(staffRes.status, await staffRes.clone().text()).toBe(200)
+  const staff = createStaffAccountResponseSchema.parse(await staffRes.json()).data
+  const activated = await runtime.app.request('/api/auth/staff-activation/complete', {
+    method: 'POST', headers: { origin, 'content-type': 'application/json' },
+    body: JSON.stringify({ activationCode: staff.activationCode, password }),
+  })
+  expect(activated.status).toBe(200)
+  staffActivationCompleteResponseSchema.parse(await activated.json())
+  const cookie = await signIn(runtime, 'duty-reader@example.test', password)
+  const secondDoctor = (await runtime.identity.resolveSessionContext(new Headers({ cookie }))).actor
+  const doctorRole = z.object({ organization: z.object({ reference: z.string() }) }).parse(
+    runtime.fhir.read(admin, 'PractitionerRole', z.string().parse(doctor.practitionerRoleId)),
+  )
+  expect(doctorRole.organization.reference).not.toBe('Organization/duty-department')
+  const set = async (startsAt: string, endsAt = '2026-08-25T06:00:00.000Z',
+    practitionerRoleId = doctor.practitionerRoleId, dutyKind: 'on-duty' | 'backup' = 'on-duty', organizationId = 'duty-department') => {
+    const res = await request('POST', '', { practitionerRoleId, organizationId, dutyKind, startsAt, endsAt })
+    expect(res.status, await res.clone().text()).toBe(200)
+    return responseSchema.parse(await res.json()).data.entry
+  }
+  const laterStart = await set('2026-08-25T03:00:00.000Z')
+  const tieA = await set('2026-08-25T02:00:00.000Z')
+  const tieB = await set('2026-08-25T02:00:00.000Z', '2026-08-25T05:00:00.000Z', secondDoctor.practitionerRoleId)
+  await advance(runtime, adminCookie, '2026-08-24T01:00:00.000Z')
+  const laterSet = await set('2026-08-25T02:00:00.000Z', '2026-08-25T04:00:00.000Z')
+  const earlierStart = await set('2026-08-25T01:00:00.000Z')
+  const revoked = await set('2026-08-25T01:00:00.000Z')
+  expect((await request('POST', `/${revoked.rosterEntryId}/actions/revoke`, { reason: '取消值班' })).status).toBe(200)
+  const backup = await set('2026-08-25T00:00:00.000Z', undefined, undefined, 'backup')
+  const otherDepartment = await set('2026-08-25T00:00:00.000Z', undefined, undefined, 'on-duty', 'duty-other-department')
+  const port = runtime.moduleHost.ports.resolve(DUTY_ROSTER_PORT)
+  const scope = { workspaceId: admin.workspaceId, epoch: admin.epoch, organizationId: 'duty-department', at: '2026-08-25T03:00:00.000Z' }
+  const prepare = vi.spyOn(runtime.database.driver, 'prepare')
+  let query: string
+  try {
+    expect(port.listOnDuty(scope)).toEqual([
+      earlierStart, ...[tieA, tieB].sort((a, b) => a.rosterEntryId.localeCompare(b.rosterEntryId)), laterSet, laterStart,
+    ])
+    const queries = prepare.mock.calls.map(([sql]) => sql).filter(sql => /SELECT .* FROM duty_roster_entry/s.test(sql))
+    expect(queries).toHaveLength(1)
+    query = queries[0]!
+  } finally {
+    prepare.mockRestore()
+  }
+  expect(port.listOnDuty({ ...scope, at: '2026-08-25T00:59:59.999Z' })).toEqual([])
+  expect(port.listOnDuty({ ...scope, at: earlierStart.startsAt })).toEqual([earlierStart])
+  expect(port.listOnDuty({ ...scope, at: laterSet.endsAt })).toEqual([
+    earlierStart, ...[tieA, tieB].sort((a, b) => a.rosterEntryId.localeCompare(b.rosterEntryId)), laterStart,
+  ])
+  expect(port.listOnDuty({ ...scope, at: earlierStart.endsAt })).toEqual([])
+  expect(port.listOnDuty({ ...scope, workspaceId: 'other' })).toEqual([])
+  expect(port.listOnDuty({ ...scope, epoch: 'other' })).toEqual([])
+  expect(port.listOnDuty({ ...scope, organizationId: 'other' })).toEqual([])
+  expect(port.listOnDuty({ ...scope, organizationId: 'duty-other-department' })).toEqual([otherDepartment])
+  expect(port.findBackup(scope)).toEqual(backup)
+  expect(() => port.listOnDuty({ ...scope, at: '2026-08-25T03:00:00Z' })).toThrow()
+  const plan = z.array(z.object({ detail: z.string() })).parse(runtime.database.driver.prepare(`EXPLAIN QUERY PLAN ${query}`)
+    .all(scope.workspaceId, scope.epoch, scope.organizationId, scope.at, scope.at))
+  expect(plan.some(row => row.detail.includes('duty_roster_department_window_idx')), JSON.stringify(plan)).toBe(true)
+  expect(plan.some(row => /SCAN duty_roster_entry/i.test(row.detail)), JSON.stringify(plan)).toBe(false)
 })
 
 it('升级端口按开始、设置时间和编号选取备班，隔离工作区、Epoch、科室并命中科室时间窗索引', async () => {

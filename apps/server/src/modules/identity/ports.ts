@@ -293,13 +293,16 @@ export interface IdentityPort {
   }[]
 }
 
+export interface DutyRosterLookupInput {
+  readonly workspaceId: string
+  readonly epoch: string
+  readonly organizationId: string
+  readonly at: string
+}
+
 export interface DutyRosterPort {
-  findBackup(input: {
-    readonly workspaceId: string
-    readonly epoch: string
-    readonly organizationId: string
-    readonly at: string
-  }): DutyRosterEntry | undefined
+  findBackup(input: DutyRosterLookupInput): DutyRosterEntry | undefined
+  listOnDuty(input: DutyRosterLookupInput): readonly DutyRosterEntry[]
 }
 
 export interface DutyRosterServicePort extends DutyRosterPort {
@@ -310,7 +313,7 @@ export interface DutyRosterServicePort extends DutyRosterPort {
 
 export const DUTY_ROSTER_PORT = createPortToken<DutyRosterPort>('identity.duty-roster', {
   owner: 'identity',
-  description: 'Read-only deterministic department backup lookup at business time',
+  description: 'Read-only department backup lookup and active on-duty roster at business time',
 })
 
 export const IDENTITY_PORT = createPortToken<IdentityPort>('identity.service', {
