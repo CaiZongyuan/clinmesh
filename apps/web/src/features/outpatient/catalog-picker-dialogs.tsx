@@ -666,12 +666,13 @@ export interface DiagnosisComposerTarget {
 
 /** 同窗连续加入；页面拥有完整诊断组，未加入的输入也按就诊私有保存。 */
 export function DiagnosisComposerDialog({
-  atCapacity = false, defaultRole, disabled = false, draftScope, excludedIds, localCatalog, locale, onConfirm, onOpenChange, open, pendingItems, search, target,
+  atCapacity = false, defaultRole, disabled = false, draftScope, errorMessage, excludedIds, localCatalog, locale, onConfirm, onOpenChange, open, pendingItems, search, target,
 }: {
   atCapacity?: boolean
   defaultRole: DiagnosisDraftEntry['role']
   disabled?: boolean
   draftScope?: string | undefined
+  errorMessage?: string | null | undefined
   excludedIds: ReadonlySet<string>
   localCatalog: ClinicalCatalog['diagnoses']
   locale: WorkspaceLocale
@@ -727,6 +728,7 @@ export function DiagnosisComposerDialog({
           <DialogDescription>{messages.diagnosisDescription}</DialogDescription>
         </DialogHeader>
         <OrderComposerLayout locale={locale} catalog={open ? <DiagnosisCatalogPicker active={open} disabled={disabled || composer.failed || atCapacity && target === undefined} excludedIds={excludedIds} localCatalog={localCatalog} locale={locale} onSelect={select} search={search} selectedId={selected?.catalogItemId} /> : null}>
+          {errorMessage == null ? null : <p role="alert" className="text-sm text-destructive">{errorMessage}</p>}
           {pendingItems}
           {composer.failed ? <p role="alert">{locale === 'zh-CN' ? '诊断输入无法读取或保存，请确认清空草稿后再试。' : 'The diagnosis draft could not be read or saved. Confirm discarding it before continuing.'}</p> : null}
           {selected === undefined ? null : (
@@ -828,12 +830,13 @@ export function referenceProductInsertTarget(product: ReferenceMedicationProduct
 
 /** 目录保持打开以连续加入；待开清单由处方页面拥有，最终仍整单开具。 */
 export function MedicationComposerDialog({
-  atCapacity = false, disabled = false, draftItems, draftScope, excludedIds, localCatalog, locale, lockedSource, onConfirm, onOpenChange, open, pendingItems, search, target,
+  atCapacity = false, disabled = false, draftItems, draftScope, errorMessage, excludedIds, localCatalog, locale, lockedSource, onConfirm, onOpenChange, open, pendingItems, search, target,
 }: {
   atCapacity?: boolean
   disabled?: boolean
   draftItems: PrescriptionDraftLine[]
   draftScope?: string | undefined
+  errorMessage?: string | null | undefined
   excludedIds: ReadonlySet<string>
   localCatalog: PrescriptionMedication[]
   locale: WorkspaceLocale
@@ -936,6 +939,7 @@ export function MedicationComposerDialog({
         </DialogHeader>
         <OrderComposerLayout locale={locale} catalog={open ? <MedicationCatalogPicker active={open} defaultSource={target?.selection.kind ?? (draft?.referenceProduct === undefined ? 'local' : 'reference')} disabled={disabled || composer.failed || atCapacity && target === undefined} excludedIds={excludedIds} localCatalog={localCatalog} locale={locale} lockedSource={lockedSource} onOpenInsert={setInsertTarget} onSelect={select} search={search} {...(selected === undefined ? {} : { selectedId: medicationComposerSelectionId(selected) })} /> : null}>
           {typeof pendingItems === 'function' ? pendingItems(setInsertTarget) : pendingItems}
+          {errorMessage == null ? null : <p role="alert" className="text-sm text-destructive">{errorMessage}</p>}
           {composer.failed ? <p role="alert">{locale === 'zh-CN' ? '用药输入无法读取或保存，请确认清空草稿后再试。' : 'The medicine draft could not be read or saved. Confirm discarding the draft before continuing.'}</p> : null}
           {selected === undefined ? null : (
             <section aria-label={messages.medicationDetails} className="flex flex-col gap-4 border-t p-4">

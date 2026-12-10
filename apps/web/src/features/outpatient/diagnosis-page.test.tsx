@@ -190,6 +190,22 @@ afterEach(async () => {
 })
 
 describe('outpatient single-track diagnosis workspace', () => {
+  it('保存失败在当前诊断弹窗明确提示，保留备注并允许原输入重试', async () => {
+    const recorder = { current: null as OutpatientChangesetTestRecorder | null }
+    render(<DiagnosisPage {...props()} />, { recorder })
+    const user = userEvent.setup()
+    const dialog = await openComposer(user)
+    await user.click(dialog.getByRole('button', { name: /选择 合成诊断1/ }))
+    await user.type(dialog.getByRole('textbox', { name: '诊断备注' }), '医生未保存的备注')
+    recorder.current!.failNextEdit(Response.json({ error: { code: 'SAVE_FAILED', message: '保存失败' } }, { status: 503 }))
+    await user.click(dialog.getByRole('button', { name: '加入诊断' }))
+    expect(await dialog.findByRole('alert')).toBeTruthy()
+    expect(dialog.getByRole('textbox', { name: '诊断备注' })).toHaveProperty('value', '医生未保存的备注')
+    expect(recorder.current!.getChangeset()).toBeNull()
+    await user.click(dialog.getByRole('button', { name: '加入诊断' }))
+    await waitFor(() => expect(recorder.current!.getChangeset()?.groups[0]?.payload.items).toEqual([expect.objectContaining({ catalogItemId: 'diagnosis-1', note: '医生未保存的备注' })]))
+  })
+
   it.each(['替换', '追加', '忽略'] as const)('列表行字段补充建议可查看对比并%s，真实控制器提交后消失', async choice => {
     const initialChangeset = makeDiagnosisChangeset({ items: [{ rowId: 'dx-1', catalogItemId: 'diagnosis-1', role: 'primary', note: '医生原备注' }], agentDrafts: [{
       draftId: 'note-suggestion', turnId: 'turn-1', fieldPath: 'diagnosis.items[dx-1].note', kind: 'suggestion', value: '助手补充备注',

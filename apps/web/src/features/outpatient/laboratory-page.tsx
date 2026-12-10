@@ -126,7 +126,8 @@ function ErrorAlert({ message, title }: { message: string; title: string }): Rea
 }
 
 /** 目录与适应证一起核对；加入后继续选下一项，正式开立由统一待开清单执行。 */
-function LaboratoryComposerDialog({ locale, messages, onConfirm, onOpenChange, open, search, addedItems = [], blocked = false }: {
+function LaboratoryComposerDialog({ locale, messages, onConfirm, onOpenChange, open, search, addedItems = [], blocked = false, errorMessage }: {
+  errorMessage?: string | null | undefined
   addedItems?: readonly string[] | undefined
   blocked?: boolean | undefined
   locale: WorkspaceLocale
@@ -177,6 +178,7 @@ function LaboratoryComposerDialog({ locale, messages, onConfirm, onOpenChange, o
           {open ? <LaboratoryCatalogPicker active={open} locale={locale} onSelect={select} search={search}
             {...(selected === undefined ? {} : { selectedId: selected.catalogItemId })} /> : null}
         </div>}>
+        {errorMessage == null ? null : <p role="alert" className="text-sm text-destructive">{errorMessage}</p>}
         {selected === undefined ? null : (
           <div className="flex min-w-0 flex-col gap-3 border-t pt-3">
             <InvestigationServiceDetails code={selected.code} locale={locale} name={selected.display} price={selected.laboratoryService?.outpatientBilling}
@@ -678,6 +680,7 @@ function LaboratoryRequestEditor({
       <DoctorDraftEditorScope id={undefined} open={composerOpen}>
         {commit => (
           <LaboratoryComposerDialog
+            errorMessage={editError}
             addedItems={adoptedItems.map(item => resolveLabDisplay(item.catalogItemId).display)}
             blocked={mutationPending}
             locale={locale}
@@ -740,7 +743,7 @@ function LaboratoryRequestEditor({
       adoptedRows={adoptedRows}
       agentAddRows={agentAddRows}
       emptyText={messages.laboratoryItemEmpty}
-      errorMessage={editError}
+      errorMessage={composerOpen ? null : editError}
       footerContent={
         <>
           {readOnly ? null : <OutpatientOrderGateGuidance gate={orderGate} locale={locale} />}

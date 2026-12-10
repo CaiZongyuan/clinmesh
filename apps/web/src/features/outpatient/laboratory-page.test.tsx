@@ -287,6 +287,22 @@ afterEach(() => {
 })
 
 describe('outpatient single-track laboratory workspace', () => {
+  it('保存失败在当前检验弹窗明确提示，保留项目及适应证并允许原输入重试', async () => {
+    const recorder = { current: null as OutpatientChangesetTestRecorder | null }
+    render(<LaboratoryPage {...props()} />, { recorder })
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: '添加检验' }))
+    const dialog = within(screen.getByRole('dialog', { name: '选择检验项目' }))
+    await user.click(dialog.getByRole('button', { name: `选择 ${service.nameZh} SYN-1` }))
+    recorder.current!.failNextEdit(Response.json({ error: { code: 'SAVE_FAILED', message: '保存失败' } }, { status: 503 }))
+    await user.click(dialog.getByRole('button', { name: '加入检验' }))
+    expect(await dialog.findByRole('alert')).toBeTruthy()
+    expect(dialog.getByRole('button', { name: '加入检验' })).toHaveProperty('disabled', false)
+    expect(recorder.current!.getChangeset()).toBeNull()
+    await user.click(dialog.getByRole('button', { name: '加入检验' }))
+    await waitFor(() => expect(recorder.current!.getChangeset()?.groups[0]?.payload.items).toEqual([expect.objectContaining({ catalogItemId: service.id, indicationCode: 'clinical-evaluation' })]))
+  })
+
   it('continuously adds laboratory tests into clinical-changeset without writing sessionStorage or calling legacy confirm/draft endpoints, and enforces the 8-item cap', async () => {
     const services = Array.from({ length: 9 }, (_, index) => ({
       ...service,

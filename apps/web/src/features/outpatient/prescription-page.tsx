@@ -252,7 +252,7 @@ export function PrescriptionPage({
   const [editError, setEditError] = useState<Error | null>(null)
   const [composerOpen, setComposerOpen] = useState(false)
   const [composerEditRowId, setComposerEditRowId] = useState<string>()
-  const composerRevision = useClinicalEditRevision(controller, composerOpen && (composerEditRowId ?? 'add'))
+  const [composerRevision, resetComposerRevision] = useClinicalEditRevision(controller, composerOpen && (composerEditRowId ?? 'add'))
   const [pageInsertTarget, setPageInsertTarget] = useState<MedicationPackageInsertTarget | null>(null)
   const [recordSearch, setRecordSearch] = useState('')
   const recordSearchRef = useRef<HTMLInputElement>(null)
@@ -390,9 +390,10 @@ export function PrescriptionPage({
       edits.push({ groupKind: 'prescription-sheet', action: 'discard-group' })
     }
     edits.push({ groupKind: 'medication-conclusion', action: 'patch', operations })
-    const promise = runEdits(edits, { automatic: !confirmRetry, expectedRev: snapshot.revision }).then(ok => {
-      noMedSaveFailedRef.current = !ok
+    const promise = runEdits(edits, { automatic: !confirmRetry, expectedRev: confirmRetry ? controller?.changeset?.rev ?? 0 : snapshot.revision }).then(ok => {
+      if (!ok) noMedSaveFailedRef.current = true
       if (ok && noMedEditRef.current?.sequence === snapshot.sequence) {
+        noMedSaveFailedRef.current = false
         noMedEditRef.current = undefined
         setLocalNoMedReason(undefined)
       }
@@ -484,7 +485,9 @@ export function PrescriptionPage({
       action: 'patch',
       operations: [{ kind: 'upsert-row', fieldPath: 'prescription.items', rowId, value }],
     })
-    return runEdits(edits, { expectedRev: composerRevision })
+    const saved = await runEdits(edits, { expectedRev: composerRevision })
+    resetComposerRevision()
+    return saved
   }
 
   const removeMedicationRow = (rowId: string) => {
@@ -863,6 +866,7 @@ export function PrescriptionPage({
                 atCapacity={adoptedItems.length >= 8}
                 disabled={mutationPending}
                 draftItems={draftLinesForComposer}
+                errorMessage={editError === null ? null : getWorkspaceErrorMessage(editError, messages)}
                 excludedIds={composerExcludedIds}
                 localCatalog={composerLocalCatalog}
                 locale={locale}
@@ -1219,7 +1223,7 @@ export function PrescriptionPage({
         </h3>
       </div>
 
-      {editError === null ? null : (
+      {editError === null || composerOpen ? null : (
         <ErrorAlert
           message={getWorkspaceErrorMessage(editError, messages)}
           title={getWorkspaceErrorTitle(editError, messages, messages.operationFailed)}

@@ -336,7 +336,7 @@ export function ClinicalDocumentPage({
         },
       ], {
         automatic: !confirmConflictRetry,
-        expectedRev: snapshot.size === 0 ? controller.changeset?.rev ?? 0 : Math.min(...Array.from(snapshot.values(), entry => entry.revision)),
+        expectedRev: confirmConflictRetry || snapshot.size === 0 ? controller.changeset?.rev ?? 0 : Math.min(...Array.from(snapshot.values(), entry => entry.revision)),
       })
       latestNoteGroupRef.current = findOpenDraftGroup(saved, 'clinical-note')
       for (const [field, entry] of snapshot) {

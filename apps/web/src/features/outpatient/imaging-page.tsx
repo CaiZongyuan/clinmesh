@@ -558,7 +558,7 @@ export function ImagingPage({
             addedItems={adoptedItems.map(item => serviceById.get(item.serviceId)?.name ?? item.serviceId)}
             draftPending={mutationPending}
             locale={locale}
-            notice={notice}
+            notice={editError ?? notice}
             onConfirm={async ({ indication, serviceId }) => {
               if (controller === undefined || effectiveReadOnly) return false
               if (adoptedItems.length >= 8 && !adoptedItems.some(item => item.serviceId === serviceId)) {
@@ -653,7 +653,7 @@ export function ImagingPage({
       adoptedRows={adoptedRows}
       agentAddRows={agentAddRows}
       emptyText={zh ? '暂无待签批放射检查' : 'No pending imaging examinations'}
-      errorMessage={editError}
+      errorMessage={composerOpen ? null : editError}
       footerContent={effectiveReadOnly ? null : <OutpatientOrderGateGuidance gate={orderGate} locale={locale} />}
       group={imagingGroup}
       headerActions={effectiveReadOnly || services.isPending || services.isError ? null : addButton}

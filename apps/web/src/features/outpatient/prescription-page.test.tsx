@@ -321,6 +321,7 @@ describe('PrescriptionPage（门诊单轨待签批变更）', () => {
     expect(dialog.getByRole('button', { name: '正在处理' })).toHaveProperty('disabled', true)
     rejectSave(Response.json({ error: { code: 'SAVE_FAILED', message: '保存失败' } }, { status: 503 }))
     await waitFor(() => expect(dialog.getByRole('button', { name: '加入处方' })).toHaveProperty('disabled', false))
+    expect(dialog.getByRole('alert').textContent).toBeTruthy()
     expect(dialog.getByRole('textbox', { name: '剂量' })).toHaveProperty('value', '75 mg')
     expect(dialog.getByRole('textbox', { name: '频次' })).toHaveProperty('value', 'BID')
     expect(dialog.getByRole('textbox', { name: '给药说明' })).toHaveProperty('value', '饭后服用')

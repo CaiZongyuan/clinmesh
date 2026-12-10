@@ -164,7 +164,7 @@ export function DiagnosisPage({
   const listSearchRef = useRef<HTMLInputElement>(null)
   const [composerOpen, setComposerOpen] = useState(false)
   const [composerEditRowId, setComposerEditRowId] = useState<string>()
-  const composerRevision = useClinicalEditRevision(controller, composerOpen && (composerEditRowId ?? 'add'))
+  const [composerRevision, resetComposerRevision] = useClinicalEditRevision(controller, composerOpen && (composerEditRowId ?? 'add'))
 
   const mutationPending = controller !== undefined && (
     controller.editMutation.isPending
@@ -210,8 +210,10 @@ export function DiagnosisPage({
           ? { groupKind: 'diagnosis-set', action: 'discard-group' }
           : { groupKind: 'diagnosis-set', action: 'patch', operations: [...operations] },
       ], { expectedRev: composerRevision })
+      resetComposerRevision()
       return true
     } catch (error) {
+      resetComposerRevision()
       setEditError(error instanceof Error ? error : new Error(messages.serviceErrorDescription))
       return false
     }
@@ -450,6 +452,7 @@ export function DiagnosisPage({
       <DoctorDraftEditorScope id={composerEditRowId === undefined ? undefined : adoptedItems.find(item => item.rowId === composerEditRowId)?.catalogItemId} open={composerOpen}>
         {commit => (
           <DiagnosisComposerDialog
+            errorMessage={editError === null ? null : getWorkspaceErrorMessage(editError, messages)}
             atCapacity={adoptedItems.length >= 8}
             defaultRole={composerDefaultRole}
             disabled={mutationPending}
@@ -700,7 +703,7 @@ export function DiagnosisPage({
         </div>
       </div>
 
-      {editError === null ? null : (
+      {editError === null || composerOpen ? null : (
         <Alert variant="destructive">
           <CircleAlertIcon aria-hidden="true" />
           <AlertTitle>{getWorkspaceErrorTitle(editError, messages, messages.operationFailed)}</AlertTitle>

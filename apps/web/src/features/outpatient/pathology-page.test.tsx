@@ -205,6 +205,7 @@ describe('doctor pathology consultation page', () => {
     recorder.current!.failNextEdit(Response.json({ error: { code: 'SAVE_FAILED', message: '保存失败' } }, { status: 503 }))
     await user.click(dialog.getByRole('button', { name: '加入病理会诊' }))
     await waitFor(() => expect(dialog.getByRole('button', { name: '加入病理会诊' })).toHaveProperty('disabled', false))
+    expect(dialog.getByRole('alert').textContent).toBeTruthy()
     expect(dialog.getByLabelText('会诊目的')).toHaveProperty('value', '复核手术切缘')
     expect(dialog.getByRole('combobox', { name: '送检的既往手术' }).textContent).toContain(lumpectomy.display)
     expect(recorder.current?.getChangeset()).toBeNull()

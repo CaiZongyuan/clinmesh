@@ -203,6 +203,7 @@ describe('doctor imaging page', () => {
     recorder.current!.failNextEdit(Response.json({ error: { code: 'SAVE_FAILED', message: '保存失败' } }, { status: 503 }))
     await user.click(dialog.getByRole('button', { name: '加入放射检查' }))
     await waitFor(() => expect(dialog.getByRole('button', { name: '加入放射检查' })).toHaveProperty('disabled', false))
+    expect(dialog.getByRole('alert').textContent).toBeTruthy()
     expect(dialog.getByLabelText('检查指征')).toHaveProperty('value', '持续咳嗽待排肺部病变')
     expect(recorder.current?.getChangeset()).toBeNull()
     await user.click(dialog.getByRole('button', { name: '加入放射检查' }))

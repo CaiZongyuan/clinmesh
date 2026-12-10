@@ -594,7 +594,7 @@ export function PathologyPage({ actions, active = true, actionContext, caseId, e
             addedItems={adoptedItems.map(item => serviceItemById.get(item.serviceId)?.service.name ?? item.serviceId)}
             draftPending={mutationPending}
             locale={locale}
-            notice={notice}
+            notice={editError ?? notice}
             onConfirm={async ({ purpose, procedureReference, serviceId }) => {
               if (controller === undefined || effectiveReadOnly) return false
               if (adoptedItems.length >= 8 && !adoptedItems.some(item => item.serviceId === serviceId)) {
@@ -698,7 +698,7 @@ export function PathologyPage({ actions, active = true, actionContext, caseId, e
       adoptedRows={adoptedRows}
       agentAddRows={agentAddRows}
       emptyText={zh ? '暂无待签批病理会诊' : 'No pending pathology consultations'}
-      errorMessage={editError}
+      errorMessage={composerOpen ? null : editError}
       footerContent={effectiveReadOnly ? null : <OutpatientOrderGateGuidance gate={orderGate} locale={locale} />}
       group={pathologyGroup}
       headerActions={effectiveReadOnly || services.isPending || services.isError ? null : addButton}

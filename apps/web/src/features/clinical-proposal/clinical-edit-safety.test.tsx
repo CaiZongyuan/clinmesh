@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import type { ClinicalCatalog, DoctorCaseDetail } from '@clinmesh/contracts/his'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -68,6 +68,7 @@ function setup(kind: keyof typeof initialGroups, onEdit?: NonNullable<Parameters
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     clients.push(client)
     render(<QueryClientProvider client={client}><Tab id={id} /></QueryClientProvider>)
+    return client
   }
   return { router, writes, group, tabs, mount, saved: () => router.getChangeset(detail.caseId)! }
 }
@@ -106,23 +107,36 @@ it.each([
   function routerWrites() { return state.router.editHistory.length }
 })
 
-it('处方编辑窗口在另一标签页保存并聚焦刷新后仍用打开时的修订，不整行覆盖新剂量', async () => {
-  const state = setup('prescription')
+it.each([
+  { reopen: false, otherFailure: false },
+  { reopen: true, otherFailure: false },
+  { reopen: false, otherFailure: true },
+])('处方编辑在另一标签页保存并刷新后仍用原修订（重开 $reopen、其他表单失败 $otherFailure），不整行覆盖新剂量', async ({ reopen, otherFailure }) => {
+  const state = setup('prescription', input => input.edits.some(edit => edit.groupKind === 'clinical-note') ? Response.json({ error: { code: 'SAVE_FAILED', message: '其他表单保存失败' } }, { status: 503 }) : undefined)
   state.mount('B')
   const area = await screen.findByRole('region', { name: 'B' })
   const user = userEvent.setup()
   await user.click(within(area).getByRole('button', { name: '编辑 合成药品' }))
-  const dialog = await screen.findByRole('dialog', { name: '编辑药品' })
+  let dialog = await screen.findByRole('dialog', { name: '编辑药品' })
+  fireEvent.change(within(dialog).getByRole('textbox', { name: '给药说明' }), { target: { value: 'B 补充说明' } })
+  if (reopen) await user.click(within(dialog).getByRole('button', { name: '取消' }))
   state.mount('A')
   await waitFor(() => expect(state.tabs.get('A')?.changeset?.rev).toBe(1))
   await act(async () => { await state.tabs.get('A')!.enqueueEdit([{ groupKind: 'prescription-sheet', action: 'patch', operations: [{ kind: 'set', fieldPath: 'prescription.items[rx-safety].doseText', value: '1 g' }] }]) })
   await act(async () => { await state.tabs.get('B')!.refreshChangeset() })
-  fireEvent.change(within(dialog).getByRole('textbox', { name: '给药说明' }), { target: { value: 'B 补充说明' } })
+  if (otherFailure) await act(async () => { await expect(state.tabs.get('B')!.enqueueEdit(editNote('其他表单的失败输入'))).rejects.toBeDefined() })
+  if (reopen) {
+    await user.click(within(area).getByRole('button', { name: '编辑 合成药品' }))
+    dialog = await screen.findByRole('dialog', { name: '编辑药品' })
+  }
   await user.click(within(dialog).getByRole('button', { name: '保存修改' }))
-  await waitFor(() => expect(state.router.editHistory).toHaveLength(2))
-  expect(state.router.editHistory[1]?.expectedRev).toBe(1)
+  await waitFor(() => expect(state.router.editHistory).toHaveLength(otherFailure ? 3 : 2))
+  expect(state.router.editHistory.at(-1)?.expectedRev).toBe(1)
   expect(state.saved().groups[0]?.payload.items).toEqual([expect.objectContaining({ doseText: '1 g' })])
+  expect(within(dialog).getByRole('alert').textContent).toContain('核对')
   expect(within(dialog).getByRole('textbox', { name: '给药说明' })).toHaveProperty('value', 'B 补充说明')
+  await user.click(within(dialog).getByRole('button', { name: '保存修改' }))
+  await waitFor(() => expect(state.saved().groups[0]?.payload.items).toEqual([expect.objectContaining({ instructions: 'B 补充说明' })]))
 })
 
 it.each(['note', 'reason'] as const)('连续 %s 输入第一请求成功、第二请求失败时始终显示最新输入，只有显式重试再发', async kind => {
@@ -149,6 +163,43 @@ it.each(['note', 'reason'] as const)('连续 %s 输入第一请求成功、第�
   expect(state.router.editHistory).toHaveLength(2)
   fireEvent.click(retry)
   await waitFor(() => expect(state.saved().groups[0]?.payload[kind === 'note' ? 'presentIllness' : 'reason']).toBe('V2 最新输入'))
+})
+
+it('无需用药较早成功的后台刷新迟到时，不能清除较新失败及显式重试入口', async () => {
+  const refresh = deferred<void>()
+  let writes = 0
+  const state = setup('reason', () => ++writes === 2 ? Response.json({ error: { code: 'SAVE_FAILED', message: '最新说明保存失败' } }, { status: 503 }) : undefined)
+  const client = state.mount('B')
+  const upstream = globalThis.fetch
+  let reads = 0
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).endsWith('/completion-notification')) {
+      reads += 1
+      if (reads > 1) await refresh.promise
+      return new Response('ready')
+    }
+    return upstream(input, init)
+  }))
+  const observer = new QueryObserver(client, { queryKey: ['encounter-completion', 'notification'], queryFn: async ({ signal }) => (await fetch('/completion-notification', { signal })).text(), retry: false })
+  const unsubscribe = observer.subscribe(() => {})
+  try {
+    await waitFor(() => expect(observer.getCurrentResult().status).toBe('success'))
+    const input = await screen.findByRole('textbox', { name: '无需用药说明（选填）' })
+    fireEvent.change(input, { target: { value: 'V1' } }); fireEvent.blur(input)
+    await waitFor(() => expect(reads).toBe(2))
+    fireEvent.change(input, { target: { value: 'V2 保存失败' } }); fireEvent.blur(input)
+    await screen.findByRole('button', { name: '重试保存' })
+    await act(async () => { refresh.resolve(); await new Promise(resolve => setTimeout(resolve, 0)) })
+    await waitFor(() => expect(observer.getCurrentResult().isFetching).toBe(false))
+    fireEvent.change(input, { target: { value: 'V3 继续编辑' } })
+    expect(screen.getByRole('button', { name: '重试保存' })).toBeTruthy()
+    expect(input).toHaveProperty('value', 'V3 继续编辑')
+    fireEvent.click(screen.getByRole('button', { name: '重试保存' }))
+    await waitFor(() => expect(state.saved().groups[0]?.payload.reason).toBe('V3 继续编辑'))
+  } finally {
+    refresh.resolve()
+    unsubscribe()
+  }
 })
 
 it('病历第一次保存冲突时拒绝已排队的后续编辑，重试载荷必须是最新输入', async () => {

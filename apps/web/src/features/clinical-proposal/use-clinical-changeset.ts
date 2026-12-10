@@ -185,8 +185,7 @@ export function useClinicalChangeset(options: UseClinicalChangesetOptions) {
         throw new Error('当前病例不可编辑待签批变更')
       }
       const failureVersion = editFailureRef.current.version
-      const retrying = editFailureRef.current.error !== null && !editOptions.automatic
-      let expectedRev = retrying ? latestRevRef.current : editOptions.expectedRev ?? latestRevRef.current
+      let expectedRev = editOptions.expectedRev ?? latestRevRef.current
       const runEdit = async (): Promise<ClinicalChangesetView> => {
         if (editFailureRef.current.version !== failureVersion || (editOptions.automatic && editFailureRef.current.error !== null)) throw editFailureRef.current.error
         while (ownRevisions.has(expectedRev)) expectedRev = ownRevisions.get(expectedRev)!
