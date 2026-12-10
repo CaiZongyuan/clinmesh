@@ -47,14 +47,18 @@ export interface DecisionsTimelineProps {
 type ScopeFilter = 'all' | 'curated'
 type SortOrder = 'desc' | 'asc'
 
-function pickInitialFocusDecision(decisions: readonly DecisionRecord[]): DecisionRecord | undefined {
+function pickInitialFocusDecision(
+  decisions: readonly DecisionRecord[],
+  incomingRefsById: ReadonlyMap<string, readonly string[]>,
+): DecisionRecord | undefined {
+  const hasReferences = (adr: DecisionRecord): boolean => adr.refs.length > 0 || incomingRefsById.has(adr.id)
   return (
     decisions
       .slice(0, 8)
-      .find(a => a.portalRoute !== undefined && a.paths.length > 0 && a.refs.length + a.refBy.length > 0)
+      .find(a => a.portalRoute !== undefined && a.paths.length > 0 && hasReferences(a))
     ?? decisions
       .slice(0, 8)
-      .find(a => a.paths.length > 0 && a.refs.length + a.refBy.length > 0)
+      .find(a => a.paths.length > 0 && hasReferences(a))
     ?? decisions[0]
   )
 }
@@ -63,6 +67,21 @@ export function DecisionsTimeline({
   data,
   meta,
 }: DecisionsTimelineProps): React.JSX.Element {
+  const incomingRefsById = React.useMemo(() => {
+    const refsById = new Map<string, string[]>()
+    for (const adr of data.decisions) {
+      for (const ref of adr.refs) {
+        const sources = refsById.get(ref.to)
+        if (sources === undefined) refsById.set(ref.to, [adr.id])
+        else sources.push(adr.id)
+      }
+    }
+    for (const sources of refsById.values()) {
+      sources.sort((a, b) => a < b ? 1 : a > b ? -1 : 0)
+    }
+    return refsById
+  }, [data.decisions])
+
   const [query, setQuery] = React.useState('')
   const [scopeFilter, setScopeFilter] = React.useState<ScopeFilter>('all')
   const [categoryFilter, setCategoryFilter] = React.useState<DecisionCategory | 'all'>('all')
@@ -70,12 +89,12 @@ export function DecisionsTimeline({
   const [moduleFilter, setModuleFilter] = React.useState<string | null>(null)
   const [sortOrder, setSortOrder] = React.useState<SortOrder>('desc')
   const [expandedIds, setExpandedIds] = React.useState<ReadonlySet<string>>(() => {
-    const initial = pickInitialFocusDecision(data.decisions)
+    const initial = pickInitialFocusDecision(data.decisions, incomingRefsById)
     return initial !== undefined ? new Set([initial.id]) : new Set()
   })
   const [detailedIds, setDetailedIds] = React.useState<ReadonlySet<string>>(() => new Set())
   const [focusedId, setFocusedId] = React.useState<string | null>(
-    () => pickInitialFocusDecision(data.decisions)?.id ?? null,
+    () => pickInitialFocusDecision(data.decisions, incomingRefsById)?.id ?? null,
   )
 
   const adrMap = React.useMemo(
@@ -443,6 +462,7 @@ export function DecisionsTimeline({
                     <DecisionTimelineCard
                       adr={adr}
                       adrMap={adrMap}
+                      incomingRefs={incomingRefsById.get(adr.id) ?? []}
                       isDetailed={detailedIds.has(adr.id)}
                       isExpanded={expandedIds.has(adr.id)}
                       isFocused={focusedId === adr.id}

@@ -36,6 +36,7 @@ import {
 
 export interface DecisionTimelineCardProps {
   readonly adr: DecisionRecord
+  readonly incomingRefs: readonly string[]
   readonly meta: PortalBuildMeta
   readonly query: string
   readonly isExpanded: boolean
@@ -67,6 +68,7 @@ function shouldShowSummaryAbovePoints(section: DecisionSection): boolean {
 
 export function DecisionTimelineCard({
   adr,
+  incomingRefs,
   meta,
   query,
   isExpanded,
@@ -173,10 +175,10 @@ export function DecisionTimelineCard({
                   {g.kind === 'pr' ? `PR #${g.number}` : `#${g.number}`}
                 </span>
               ))}
-              {adr.refs.length + adr.refBy.length > 0 ? (
+              {adr.refs.length + incomingRefs.length > 0 ? (
                 <span className="inline-flex items-center gap-1 rounded bg-muted/70 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
                   <GitBranchIcon aria-hidden={true} className="size-2.5" />
-                  引用 {adr.refs.length} · 被引 {adr.refBy.length}
+                  引用 {adr.refs.length} · 被引 {incomingRefs.length}
                 </span>
               ) : null}
             </div>
@@ -376,7 +378,7 @@ export function DecisionTimelineCard({
                 ) : null}
               </div>
 
-              {adr.refs.length > 0 || adr.refBy.length > 0 ? (
+              {adr.refs.length > 0 || incomingRefs.length > 0 ? (
                 <div className="space-y-1.5">
                   <div className="text-[11px] font-semibold text-muted-foreground">
                     关联已落地决策（点击直达）
@@ -399,15 +401,15 @@ export function DecisionTimelineCard({
                         </button>
                       )
                     })}
-                    {adr.refBy.map(ref => {
-                      const src = adrMap.get(ref.to)
-                      const label = src?.title ?? ref.to
+                    {incomingRefs.map(sourceId => {
+                      const src = adrMap.get(sourceId)
+                      const label = src?.title ?? sourceId
                       return (
                         <button
                           aria-label={`跳转到反向引用决策：${label}`}
                           className="inline-flex max-w-[260px] items-center gap-1 truncate rounded-md border border-border bg-card px-2 py-0.5 text-[11px] text-foreground transition-colors hover:border-info hover:text-info outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                          key={`in:${ref.to}`}
-                          onClick={() => { onJumpToAdr(ref.to) }}
+                          key={`in:${sourceId}`}
+                          onClick={() => { onJumpToAdr(sourceId) }}
                           title={`被引用：${label}`}
                           type="button"
                         >

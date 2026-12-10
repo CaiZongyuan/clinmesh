@@ -102,9 +102,6 @@ describe('extractDecisionsProjection', () => {
       for (const ref of adr.refs) {
         expect(implementedIds.has(ref.to)).toBe(true)
       }
-      for (const ref of adr.refBy) {
-        expect(implementedIds.has(ref.to)).toBe(true)
-      }
       for (const p of adr.paths) {
         expect(isForbiddenPublicSource(p)).toBe(false)
         expect(existsSync(resolve(REPO_ROOT, p))).toBe(true)
@@ -115,6 +112,24 @@ describe('extractDecisionsProjection', () => {
     for (const rule of FORBIDDEN_OUTPUT_PATTERNS) {
       expect(rule.pattern.test(json1), `Matched forbidden pattern: ${rule.label}`).toBe(false)
     }
+  })
+
+  it('omits unused section counts and duplicate reverse citations while retaining original text counts and citation labels', () => {
+    const byId = new Map(projection.decisions.map(adr => [adr.id, adr]))
+    for (const adr of projection.decisions) {
+      expect(adr.chars).toBeGreaterThan(0)
+      expect(adr).not.toHaveProperty('refBy')
+      for (const section of Object.values(adr.sections)) {
+        expect(Object.keys(section).sort()).toEqual(['points', 'summary'])
+      }
+      for (const ref of adr.refs) {
+        expect(ref.section).not.toBe('')
+        expect(byId.has(ref.to)).toBe(true)
+      }
+    }
+    expect(projection.stats.totalEdges).toBe(
+      projection.decisions.reduce((total, adr) => total + adr.refs.length, 0),
+    )
   })
 
   it('never scans proposed/ or rejected/ directories and strips cross-links to forbidden sources', () => {
@@ -217,6 +232,14 @@ describe('DecisionsTimeline', () => {
     expect(within(detailPanel).getByText('03 放弃的备选方案')).toBeTruthy()
     expect(within(detailPanel).getByText('04 后果与代价')).toBeTruthy()
 
+    // Structured points and original text counts remain available after compacting the payload.
+    await user.click(within(detailPanel).getByRole('button', {
+      name: `展开结构化要点（原文 ${firstTestingAdr.chars} 字）`,
+    }))
+    for (const point of firstTestingAdr.sections.decision?.points ?? []) {
+      expect(within(detailPanel).getByText(point)).toBeTruthy()
+    }
+
     // Entity Hub deep link and commit-pinned SourceLink are present
     const entityLink = within(detailPanel).getByRole('link', { name: '实体枢纽反链' })
     expect(entityLink.getAttribute('href')).toBe(
@@ -264,6 +287,30 @@ describe('DecisionsTimeline', () => {
     const marks = document.querySelectorAll('mark')
     expect(marks.length).toBeGreaterThan(0)
     expect(Array.from(marks).some(el => el.textContent === '完诊门禁')).toBe(true)
+  })
+
+  it('derives all reverse citations in the original order and preserves jumps in both directions', async () => {
+    const user = userEvent.setup()
+    const target = projection.decisions.find(adr =>
+      projection.decisions.filter(source => source.refs.some(ref => ref.to === adr.id)).length > 1,
+    )!
+    const sources = projection.decisions
+      .filter(adr => adr.refs.some(ref => ref.to === target.id))
+      .sort((a, b) => a.id < b.id ? 1 : a.id > b.id ? -1 : 0)
+    window.history.replaceState(null, '', `/?adr=${encodeURIComponent(target.id)}`)
+
+    render(<DecisionsTimeline data={projection} meta={TEST_META} />)
+
+    const panel = screen.getByRole('region', { name: `决策详情：${target.title}` })
+    const reverseButtons = within(panel).getAllByRole('button', { name: /^跳转到反向引用决策：/ })
+    expect(reverseButtons.map(button => button.getAttribute('aria-label'))).toEqual(
+      sources.map(source => `跳转到反向引用决策：${source.title}`),
+    )
+    await user.click(reverseButtons[0]!)
+    const sourcePanel = screen.getByRole('region', { name: `决策详情：${sources[0]!.title}` })
+    await user.click(within(sourcePanel).getByRole('button', { name: `跳转到引用决策：${target.title}` }))
+    expect(window.location.search).toBe(`?adr=${encodeURIComponent(target.id)}`)
+    expect(screen.getByRole('region', { name: `决策详情：${target.title}` })).toBeTruthy()
   })
 
   it('honors ?adr= client deep link by focusing and expanding the requested decision', () => {
