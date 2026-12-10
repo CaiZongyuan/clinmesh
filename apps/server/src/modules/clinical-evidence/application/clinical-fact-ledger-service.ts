@@ -723,6 +723,20 @@ export class ClinicalFactLedgerService {
         404,
       )
     }
+    if (targetFact.provenance.recordType === 'ClinicalReportedFact') {
+      const reported = this.#reported.findById(context, targetFact.factId)
+      if (reported === undefined || reported.patientId !== subject.patientId) {
+        throw new ClinicalFactLedgerError('CLINICAL_FACT_SUBJECT_MISMATCH', '事实不属于本患者', 422)
+      }
+      this.#assertSubjectBinding(context, reported.subjectKind, reported.subjectId, reported.patientId)
+      if (this.#accessJudgment === undefined) throw new ClinicalFactLedgerError('ROLE_NOT_ALLOWED', '访问裁决未就绪', 403)
+      this.#accessJudgment.assertSubjectWrite(context, {
+        subjectKind: reported.subjectKind, subjectId: reported.subjectId, patientId: reported.patientId,
+      })
+      if (reported.subjectKind !== subject.kind || reported.subjectId !== subject.id) {
+        throw new ClinicalFactLedgerError('CLINICAL_FACT_SUBJECT_MISMATCH', '事实不属于请求主体', 422)
+      }
+    }
     if (
       body.expectedSourceVersion !== undefined
       && body.expectedSourceVersion !== targetFact.provenance.recordVersion

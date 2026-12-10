@@ -1,6 +1,8 @@
 import {
   bedsideQuestionnaireStateSchema,
   clinicalRiskAssessmentFieldsInputSchema,
+  smokingStatusSchema,
+  priorBleedingHistorySchema,
   outpatientRiskAssessmentResponseSchema,
   type BedsideQuestionnaireItemState,
   type BedsidePackMissing,
@@ -1775,7 +1777,7 @@ export class ClinicalScoreService {
     const admissionAge = completedAgeYears(birthDateRaw, businessDate(options.presentationIso ?? options.now))
     const sex = patient.gender === 'male' ? 'male' : patient.gender === 'female' ? 'female' : undefined
 
-    const riskAssessment = this.latestRiskAssessment(context, options.caseId)
+    const riskAssessment = this.latestRiskAssessment(context, options.caseId, options.now)
     const riskRef: ClinicalScoreSourceReference | undefined = riskAssessment.observationId !== null && riskAssessment.observationVersion !== null
       ? {
           label: '专病风险评估',
@@ -1952,7 +1954,32 @@ export class ClinicalScoreService {
           ? bedsideKnownStenosis
           : (history.knownCoronaryRevascularizationOrStenosisGe50 ?? bedsideKnownStenosis)
 
+    const readReportedRisk = <T>(code: string, schema: z.ZodType<T>): { source: ClinicalScoreSourceReference; value: T } | undefined => {
+      if (riskAssessment.questionnaireAnswers?.some(answer => normalizeBedsideItemCode(answer.code) === code && answer.presence === 'unknown')) return undefined
+      const fact = evaluatedLedger?.facts
+        .filter(fact => fact.provenance.recordType === 'ClinicalReportedFact'
+          && fact.category === 'bedside-questionnaire' && normalizeBedsideItemCode(fact.itemCode.code) === code)
+        .sort((a, b) => (b.effectiveAt ?? b.reportedAt ?? b.ingestedAt).localeCompare(a.effectiveAt ?? a.reportedAt ?? a.ingestedAt)
+          || b.ingestedAt.localeCompare(a.ingestedAt) || a.factId.localeCompare(b.factId))[0]
+      if (fact === undefined || !fact.eligibleForScoringAndRedLine || !fact.clinicianVerification.verified) return undefined
+      const parsed = schema.safeParse(fact.value.normalizedValue)
+      if (!parsed.success) return undefined
+      return { value: parsed.data, source: {
+        label: `已采信自报 ${fact.itemCode.display}`.slice(0, 120),
+        reference: fact.provenance.recordId.slice(0, 200), versionId: fact.provenance.recordVersion,
+      } }
+    }
+    const reportedRisk = {
+      smokingStatus: readReportedRisk('smoking-status', smokingStatusSchema),
+      aspirinUsedLast7Days: readReportedRisk('aspirin-used-last-7-days', z.boolean()),
+      priorBleedingHistory: readReportedRisk('prior-bleeding-history', priorBleedingHistorySchema),
+      familyHistoryPrematureCad: readReportedRisk('family-history-premature-cad', z.boolean()),
+    }
     const facts: ClinicalScoreObjectiveFacts = {
+      ...(reportedRisk.smokingStatus === undefined ? {} : { smokingStatus: reportedRisk.smokingStatus }),
+      ...(reportedRisk.aspirinUsedLast7Days === undefined ? {} : { aspirinUsedLast7Days: reportedRisk.aspirinUsedLast7Days }),
+      ...(reportedRisk.priorBleedingHistory === undefined ? {} : { priorBleedingHistory: reportedRisk.priorBleedingHistory }),
+      ...(reportedRisk.familyHistoryPrematureCad === undefined ? {} : { familyHistoryPrematureCad: reportedRisk.familyHistoryPrematureCad }),
       acsPresentation: encounterApplicability.acsPresentation,
       pciDaptIndication: encounterApplicability.pciDaptIndication,
       uaNstemiPresentation: encounterApplicability.uaNstemiPresentation,

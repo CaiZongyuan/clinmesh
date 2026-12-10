@@ -31,6 +31,19 @@ import {
 
 export { formatShanghaiDateBucket }
 
+export function clinicalReportedFactSourceLabel(sourceSystemId: string, respondent: ClinicalFactValue['respondent'], locale: 'zh-CN' | 'en-US'): string {
+  const zh = locale === 'zh-CN'
+  switch (sourceSystemId) {
+    case 'clinmesh-previsit-intake': return respondent === 'family'
+      ? zh ? '诊前家属代述' : 'Previsit family report'
+      : zh ? '诊前本人陈述' : 'Previsit self report'
+    case 'clinmesh-ambient-scribe': return zh ? '听写陈述' : 'Ambient scribe'
+    case 'clinmesh-followup-reply': return zh ? '随访回复' : 'Followup reply'
+    case 'clinmesh-external-manual-entry': return zh ? '外院手工录入' : 'External manual entry'
+    default: return sourceSystemId
+  }
+}
+
 export const CLINICAL_FACT_MAPPING_VERSION = DEFAULT_CLINICAL_FACT_MAPPING_VERSION
 const LOINC_SYSTEM = 'http://loinc.org'
 const CLINMESH_CONCEPT_SYSTEM = 'urn:clinmesh:concept'

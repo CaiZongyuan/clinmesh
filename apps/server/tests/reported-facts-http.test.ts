@@ -1,18 +1,19 @@
 import { randomUUID } from 'node:crypto'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { clinicalFactLedgerSchema, clinicalFactVerificationResponseSchema } from '@clinmesh/contracts/clinical-fact-ledger'
 import { adoptClinicalChangesetResponseSchema, editClinicalChangesetResponseSchema, readClinicalChangesetResponseSchema, proposeClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
 import { clinicalScoreBundleSchema } from '@clinmesh/contracts/clinical-scores'
 import { sessionContextSchema, scenarioStateSchema, startVisitResponseSchema } from '@clinmesh/contracts/his'
 import { DEFAULT_ENABLED_MODULE_IDS } from '../src/kernel/index.ts'
-import { CARE_TEAM_WRITE_PORT } from '../src/modules/identity/ports.ts'
+import { ACCESS_JUDGMENT_PORT, CARE_TEAM_WRITE_PORT, IdentityError } from '../src/modules/identity/ports.ts'
+import { ClinicalFactLedgerService } from '../src/modules/clinical-evidence/application/clinical-fact-ledger-service.ts'
 import { CLINICAL_REPORTED_FACTS_PORT } from '../src/modules/clinical-evidence/ports.ts'
 import { QueuePersonaProvider, StubSyntheaProvider, commandHeaders, createTriagedCase, signIn, type TestRuntime } from './fixtures/outpatient-workflow-http-helpers.ts'
 import { createTestClinMeshRuntime } from './fixtures/test-runtime.ts'
 
 const runtimes: TestRuntime[] = []
-afterEach(async () => { for (const runtime of runtimes.splice(0)) await runtime.close() })
+afterEach(async () => { vi.restoreAllMocks(); for (const runtime of runtimes.splice(0)) await runtime.close() })
 
 async function setup() {
   const password = 'ClinMesh-823-Synthetic-Password-Aa1!'
@@ -180,6 +181,122 @@ it('无就诊单独采信要求主体写权与确切版本，幂等重放保留�
   expect(agentDenied.status).toBe(403)
   expect(() => publisher.verifyInCurrentTransaction(context, { kind: 'patient', id: visit.patient.id, patientId: visit.patient.id }, []))
     .toThrow(/必须在命令事务内/)
+})
+
+it.each(['care-plan', 'diagnostic-closure'] as const)('单独采信不能以患者、另一计划或闭环替换 %s 原主体，全部核验入口裁决原主体写权', async subjectKind => {
+  const { register, runtime, visit, headers, ledger } = await setup()
+  const service = runtime.workflow.clinicalFactLedger
+  if (!(service instanceof ClinicalFactLedgerService)) throw new Error('测试需要真实证据服务')
+  service.attachLongitudinalSubjectResolver({ resolveSubject: () => ({ patientId: visit.patient.id }) })
+  const fact = register('clinmesh-followup-reply', { subjectKind, subjectId: 'locked-subject' })
+  const access = runtime.moduleHost.ports.resolve(ACCESS_JUDGMENT_PORT)
+  const original = access.assertSubjectWrite.bind(access)
+  const writes = vi.spyOn(access, 'assertSubjectWrite').mockImplementation((actor, subject) => {
+    if (subject.subjectId === 'locked-subject') throw new IdentityError('ROLE_NOT_ALLOWED', '原主体不可写')
+    return original(actor, { subjectKind: 'outpatient', subjectId: visit.caseId, patientId: visit.patient.id })
+  })
+  const substitutions = [
+    { subjectKind: 'patient', subjectId: visit.patient.id },
+    { subjectKind: 'care-plan', subjectId: 'other-plan' },
+    { subjectKind: 'diagnostic-closure', subjectId: 'other-closure' },
+    { subjectKind, subjectId: 'locked-subject' },
+  ]
+  for (const subject of substitutions) {
+    const response = await runtime.app.request(`/api/his/v1/patients/${visit.patient.id}/clinical-fact-verifications`, {
+      method: 'POST', headers: { ...Object.fromEntries(headers), 'idempotency-key': randomUUID() },
+      body: JSON.stringify({ input: { ...subject, factId: fact.reportedFactId, expectedSourceVersion: '1' } }),
+    })
+    expect(response.status, JSON.stringify(subject)).toBe(403)
+    expect(await response.json()).toMatchObject({ error: { code: 'ROLE_NOT_ALLOWED' } })
+  }
+  const outpatient = await runtime.app.request(`/api/his/v1/outpatient/cases/${visit.caseId}/clinical-fact-verifications`, {
+    method: 'POST', headers, body: JSON.stringify({ input: { factId: fact.reportedFactId, expectedSourceVersion: '1' } }),
+  })
+  expect(outpatient.status).toBe(403)
+  expect(writes.mock.calls.filter(([, subject]) => subject.subjectId === 'locked-subject')).toHaveLength(5)
+  expect((await ledger()).facts.find(row => row.factId === fact.reportedFactId)?.clinicianVerification.verified).toBe(false)
+  writes.mockImplementation((actor, _subject) => original(actor, { subjectKind: 'outpatient', subjectId: visit.caseId, patientId: visit.patient.id }))
+  const mismatch = await runtime.app.request(`/api/his/v1/patients/${visit.patient.id}/clinical-fact-verifications`, {
+    method: 'POST', headers: { ...Object.fromEntries(headers), 'idempotency-key': randomUUID() },
+    body: JSON.stringify({ input: { subjectKind: 'patient', subjectId: visit.patient.id, factId: fact.reportedFactId, expectedSourceVersion: '1' } }),
+  })
+  expect(mismatch.status).toBe(422)
+  expect(await mismatch.json()).toMatchObject({ error: { code: 'CLINICAL_FACT_SUBJECT_MISMATCH' } })
+  const accepted = await runtime.app.request(`/api/his/v1/patients/${visit.patient.id}/clinical-fact-verifications`, {
+    method: 'POST', headers: { ...Object.fromEntries(headers), 'idempotency-key': randomUUID() },
+    body: JSON.stringify({ input: { subjectKind, subjectId: 'locked-subject', factId: fact.reportedFactId, expectedSourceVersion: '1' } }),
+  })
+  expect(accepted.status).toBe(200)
+  expect(clinicalFactVerificationResponseSchema.parse(await accepted.json()).data.verification).toMatchObject({ subjectKind, subjectId: 'locked-subject' })
+})
+
+it('采纳自报风险事实后按确切出处进入评分，拒绝、未知、新版、未来值与非法枚举保持缺项', async () => {
+  const { register, runtime, visit, headers, ledger, propose, post, context } = await setup()
+  const scores = async () => clinicalScoreBundleSchema.parse(await (await runtime.app.request(`/api/his/v1/doctor/cases/${visit.caseId}/clinical-scores`, { headers })).json())
+  const inputs = [
+    { code: 'smoking-status', value: 'current', input: 'smokingStatus', score: 'timi-ua-nstemi' },
+    { code: 'aspirin-used-last-7-days', value: true, input: 'aspirinUsedLast7Days', score: 'timi-ua-nstemi' },
+    { code: 'family-history-premature-cad', value: true, input: 'familyHistoryPrematureCad', score: 'timi-ua-nstemi' },
+    { code: 'prior-bleeding-history', value: 'spontaneous', input: 'priorBleedingHistory', score: 'precise-dapt' },
+  ] as const
+  const facts = inputs.map(item => register('clinmesh-previsit-intake', {
+    category: 'bedside-questionnaire', itemCode: { code: item.code, system: 'urn:clinmesh:clinical-risk-assessment', display: item.code },
+    sourceItemKey: item.code, sourceReference: `Previsit/${item.code}`, value: { rawText: String(item.value), normalizedValue: item.value },
+  }))
+  const before = await scores()
+  const beforeVerification = (await ledger()).trace.evaluatedAsOf
+  const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', 'ClinMesh-823-Synthetic-Password-Aa1!')
+  const scenario = scenarioStateSchema.parse(await (await runtime.app.request('/api/sim/v1/scenario-runs/current', { headers: { cookie: adminCookie } })).json())
+  const advanced = await runtime.app.request(`/api/sim/v1/scenario-runs/${scenario.scenarioRunId}/actions/advance-time`, {
+    method: 'POST', headers: commandHeaders(adminCookie), body: JSON.stringify({ input: {
+      expectedVirtualTime: scenario.virtualTime, targetVirtualTime: new Date(Date.parse(scenario.virtualTime) + 60_000).toISOString(),
+    } }),
+  })
+  expect(advanced.status).toBe(200)
+  for (const item of inputs) expect(before.scores.find(score => score.id === item.score)?.missingInputs).toContain(item.input)
+  const changeset = await propose(facts.map(fact => ({ factId: fact.reportedFactId, sourceReference: fact.sourceReference, sourceVersion: fact.sourceVersion })))
+  expect((await post('adopt', { subjectKind: 'outpatient', subjectId: visit.caseId, expectedRev: changeset.rev, scope: 'entry', draftId: 'hpi' })).status).toBe(200)
+  const after = await scores()
+  for (const [index, item] of inputs.entries()) {
+    const score = after.scores.find(score => score.id === item.score)!
+    expect(score.missingInputs).not.toContain(item.input)
+    expect(score.sourceReferences).toContainEqual(expect.objectContaining({ reference: facts[index]!.sourceReference, versionId: '1' }))
+  }
+  expect(after.scores.find(score => score.id === 'ascvd-ldl-target')?.missingInputs).not.toContain('smokingStatus')
+  expect(after.riskAssessment.observationId).toBeNull()
+  const historical = runtime.workflow.clinicalScores.outpatientSnapshot(context, visit.caseId, beforeVerification, true)
+  for (const item of inputs) expect(historical.scores.find(score => score.id === item.score)?.missingInputs).toContain(item.input)
+  const smoking = facts[0]!
+  const next = register('clinmesh-previsit-intake', { category: 'bedside-questionnaire', itemCode: { code: 'smoking-status', system: 'urn:clinmesh:clinical-risk-assessment', display: '吸烟状态' },
+    sourceReference: smoking.sourceReference, sourceItemKey: 'smoking-status', sourceVersion: '2', supersedesReportedFactId: smoking.reportedFactId,
+    value: { rawText: '从不吸烟', normalizedValue: 'never' }, presence: 'absent' })
+  const assertMissing = async () => expect((await scores()).scores.find(score => score.id === 'timi-ua-nstemi')?.missingInputs).toContain('smokingStatus')
+  await assertMissing()
+  const verify = (factId: string, version: string, decision = 'verified') => runtime.app.request(`/api/his/v1/outpatient/cases/${visit.caseId}/clinical-fact-verifications`, {
+    method: 'POST', headers: { ...Object.fromEntries(headers), 'idempotency-key': randomUUID() }, body: JSON.stringify({ input: { factId, expectedSourceVersion: version, decision } }),
+  })
+  expect((await verify(next.reportedFactId, '2', 'rejected')).status).toBe(200)
+  await assertMissing()
+  expect((await verify(next.reportedFactId, '2')).status).toBe(200)
+  expect((await scores()).scores.find(score => score.id === 'timi-ua-nstemi')?.missingInputs).not.toContain('smokingStatus')
+  const unknown = register('clinmesh-previsit-intake', { category: 'bedside-questionnaire', itemCode: { code: 'smoking-status', system: 'urn:clinmesh:clinical-risk-assessment', display: '吸烟状态' },
+    sourceReference: smoking.sourceReference, sourceItemKey: 'smoking-status', sourceVersion: '3', supersedesReportedFactId: next.reportedFactId,
+    presence: 'unknown', value: { rawText: '记不清', normalizedValue: null } })
+  expect((await verify(unknown.reportedFactId, '3')).status).toBe(200)
+  await assertMissing()
+  const unasked = register('clinmesh-previsit-intake', { category: 'bedside-questionnaire', itemCode: { code: 'smoking-status', system: 'urn:clinmesh:clinical-risk-assessment', display: '吸烟状态' },
+    sourceReference: smoking.sourceReference, sourceItemKey: 'smoking-status', sourceVersion: '4', supersedesReportedFactId: unknown.reportedFactId,
+    presence: 'not-asked', value: { rawText: '尚未询问', normalizedValue: null } })
+  expect((await verify(unasked.reportedFactId, '4')).status).toBe(200)
+  await assertMissing()
+  const invalid = register('clinmesh-followup-reply', { category: 'bedside-questionnaire', itemCode: { code: 'smoking-status', system: 'urn:clinmesh:clinical-risk-assessment', display: '吸烟状态' },
+    value: { rawText: '非法枚举', normalizedValue: 'occasionally' }, supersedesReportedFactId: unasked.reportedFactId })
+  expect((await verify(invalid.reportedFactId, '1')).status).toBe(200)
+  await assertMissing()
+  const future = register('clinmesh-ambient-scribe', { category: 'bedside-questionnaire', itemCode: { code: 'smoking-status', system: 'urn:clinmesh:clinical-risk-assessment', display: '吸烟状态' },
+    value: { rawText: '当前吸烟', normalizedValue: 'current' }, effectiveAt: '2030-01-01T00:00:00.000Z' })
+  expect((await ledger()).facts.some(fact => fact.factId === future.reportedFactId)).toBe(false)
+  await assertMissing()
 })
 
 it('诊前本人和家属来源快照可读，登记冲突与分叉拒绝；未来事实和核验不回漏', async () => {

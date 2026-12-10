@@ -39,7 +39,7 @@ import {
 } from '@clinmesh/contracts/knowledge-claims'
 import type { MedicationSafetyRule } from '@clinmesh/contracts/medication-safety'
 import { isAtOrBeforeCutoff, parseIsoTimestampMs, toShanghaiCalendarDate } from './as-of-cutoff.ts'
-import { formatClinicalFactSummaryZh, resolveCanonicalItemCode } from './clinical-fact-ledger.ts'
+import { clinicalReportedFactSourceLabel, formatClinicalFactSummaryZh, resolveCanonicalItemCode } from './clinical-fact-ledger.ts'
 import {
   classDuplicationFindings,
   doseLimitFindings,
@@ -1892,12 +1892,9 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
         if (isFactSupersededOrInvalid(fact)) continue
         if (isFactUnverified(fact)) {
           const reported = fact.qualityFlags.includes('reported-unverified')
-          const sourceLabel = ({
-            'clinmesh-previsit-intake': fact.value.respondent === 'family' ? '诊前家属代述' : '诊前本人陈述',
-            'clinmesh-ambient-scribe': '听写陈述',
-            'clinmesh-followup-reply': '随访回复',
-            'clinmesh-external-manual-entry': '外院手工录入',
-          } as Record<string, string>)[fact.provenance.sourceSystemId] ?? '外院'
+          const sourceLabel = reported
+            ? clinicalReportedFactSourceLabel(fact.provenance.sourceSystemId, fact.value.respondent, 'zh-CN')
+            : '外院'
           cards.push(clinicalPromptCardSchema.parse({
             basedOnFactVersions: toFactVersionRefs([fact.factId], factsById),
             blockingTier: 'none',

@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
-import { InpatientReportedFactVerification } from './inpatient-reported-fact-verification.tsx'
+import { InpatientReportedFactVerification } from './reported-fact-verification.tsx'
+import { OutpatientClinicalScoresDisclosure } from './clinical-scores-panel.tsx'
 
 const at = '2026-08-24T00:00:00.000Z'
 const fact = {
@@ -15,6 +16,65 @@ const fact = {
 }
 const clients: QueryClient[] = []
 afterEach(() => { cleanup(); clients.splice(0).forEach(client => client.clear()); vi.unstubAllGlobals() })
+
+it('门诊无活动包且没有项目行时仍可采信四来源，保留出处并刷新本病例总账、提示和评分', async () => {
+  const sources = ['clinmesh-previsit-intake', 'clinmesh-ambient-scribe', 'clinmesh-followup-reply', 'clinmesh-external-manual-entry']
+  const verified = new Set<string>()
+  const sent: unknown[] = []
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input)
+    if (init?.method === 'POST') {
+      const body = JSON.parse(String(init.body)) as { input: { factId: string; expectedSourceVersion: string } }
+      sent.push(body)
+      const response = { ...fact, factId: body.input.factId }
+      verified.add(body.input.factId)
+      return Response.json({ auditId: 'audit', requestId: 'request', warnings: [], effects: [], data: { fact: response,
+        verification: { verificationId: body.input.factId, subjectKind: 'outpatient', subjectId: 'case-1', patientId: 'patient-1',
+          factId: body.input.factId, itemCode: 'smoking-status', sourceReference: 'Previsit/round-1', sourceVersion: '2', decision: 'verified', note: null,
+          verifiedAt: at, verifiedByActorId: 'doctor', verifiedByPractitionerId: 'doctor', verifiedByPractitionerRoleId: 'role' } } })
+    }
+    if (path.endsWith('/clinical-fact-ledger')) return Response.json({ trace: { hospitalId: 'synthetic', evaluatedAsOf: at, mappingVersion: '1' },
+      patientId: 'patient-1', subjectKind: 'outpatient', subjectId: 'case-1', includeSuperseded: false,
+      facts: sources.map((sourceSystemId, index) => ({ ...fact, factId: `reported-${index}`, category: index === 0 ? 'allergy' : 'bedside-questionnaire',
+        itemCode: { code: index === 0 ? 'allergy-synthetic' : 'smoking-status', display: `自报事实${index}`, system: 'urn:synthetic' },
+        provenance: { ...fact.provenance, sourceSystemId, reportedFact: { subjectKind: 'outpatient', subjectId: 'case-1', sourceItemKey: String(index), registeredByActorId: 'doctor', registeredAt: at } },
+        qualityFlags: verified.has(`reported-${index}`) ? [] : ['reported-unverified'],
+      })), summary: { totalFacts: 4, eligibleCount: 0, suspiciousCount: 0, conflictCount: 0, externalUnverifiedCount: 0, verifiedExternalCount: 0, expiredCount: 0, supersededCount: 0, notAskedCount: 0 } })
+    return Response.json({ encounterId: 'enc-1', encounterVersion: '1', evaluatedAt: at, vitalSigns: null,
+      riskAssessment: { effectiveStSegmentDeviation: null, observationId: null, observationVersion: null, provenanceId: null, recordedAt: null, recordedBy: null, revision: 0,
+        values: { anginaEpisodes24h: null, aspirinUsedLast7Days: null, cardiacArrestOnAdmission: null, killipClass: null, priorBleedingHistory: null, smokingStatus: null, stSegmentDeviation: null } },
+      scores: ['ckd-epi-2021-egfr', 'cockcroft-gault-crcl', 'grace-acs', 'timi-ua-nstemi', 'precise-dapt', 'ascvd-ldl-target'].map(id => ({
+        id, missingInputs: [], sourceReferences: [], status: 'incomplete', summaryEn: 'Missing', summaryZh: '待补', tierCode: null, tierLabelEn: null, tierLabelZh: null, titleEn: id, titleZh: id, unit: '分', value: null,
+      })),
+    })
+  }))
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+  clients.push(client)
+  client.setQueryData(['disease-pack', 'test', 'outpatient', 'case-1', 'prompts'], {})
+  const ui = () => <QueryClientProvider client={client}><OutpatientClinicalScoresDisclosure caseId="case-1" encounterId="enc-1" encounterVersion="1" locale="zh-CN" readOnly={false} scope="test" /></QueryClientProvider>
+  const view = render(ui())
+  const open = () => {
+    const details = screen.getByText('专病风险评估与临床评分').closest('details')!
+    details.open = true
+    fireEvent(details, new Event('toggle'))
+  }
+  open()
+  expect(await screen.findByText(/诊前家属代述/)).toBeTruthy()
+  expect(screen.getByText(/听写陈述/)).toBeTruthy()
+  expect(screen.getByText(/随访回复/)).toBeTruthy()
+  expect(screen.getByText(/外院手工录入/)).toBeTruthy()
+  for (let index = 0; index < 4; index++) {
+    await userEvent.setup().click(screen.getByRole('button', { name: `采信自报事实${index}` }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: `采信自报事实${index}` })).toBeNull())
+  }
+  expect(sent).toEqual(sources.map((_, index) => ({ input: { factId: `reported-${index}`, expectedSourceVersion: '2' } })))
+  expect(client.getQueryState(['disease-pack', 'test', 'outpatient', 'case-1', 'prompts'])?.isInvalidated).toBe(true)
+  expect(vi.mocked(fetch).mock.calls.some(([path]) => String(path).includes('disease-packs'))).toBe(false)
+  view.unmount()
+  render(ui())
+  open()
+  await waitFor(() => expect(screen.queryByRole('button', { name: '采信自报事实0' })).toBeNull())
+})
 
 it('住院评分面板显示自报出处，采信失败保留确切版本，切换患者不沿用上次状态', async () => {
   const requests: Array<{ path: string; body: unknown }> = []

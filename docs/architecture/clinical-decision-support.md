@@ -75,11 +75,11 @@
 
 `clinical-evidence` 独占权威表 `clinical_reported_fact`，四类来源固定为 `clinmesh-previsit-intake`、`clinmesh-ambient-scribe`、`clinmesh-followup-reply`、`clinmesh-external-manual-entry`。登记端口只在调用方已有命令事务中使用，核验患者和五值主体归属；来源引用、版本、条目键相同的回调重放返回原事实，同键异内容返回 `409 CLINICAL_REPORTED_FACT_CONFLICT`。修正新增同患者取代行且链不分叉，保留旧事实与核验。诊前值 JSON 和总账保留 `respondent: self | family` 来源快照；事实出处包含登记人、登记时间与主体、条目键。总账按 `asOf` 同时截断业务、登记及核验时间，新版不继承旧核验。
 
-四来源均以 `provisional` 与 `reported-unverified` 进入总账，机构范围仍反映本院／外院；外院手工录入始终保持外院范围。医生本人采信后合法明确值才按原资格规则参与评分、红线与规则，未知、未问、被取代、拒绝及非法单位不会被采信解除。门诊原采信控件和住院评分面板支持单独采信并显示出处与确切版本，刷新保持服务端状态。
+四来源均以 `provisional` 与 `reported-unverified` 进入总账，机构范围仍反映本院／外院；外院手工录入始终保持外院范围。医生本人采信后合法明确值才按原资格规则参与评分、红线与规则，未知、未问、被取代、拒绝及非法单位不会被采信解除。已采信的吸烟、近七天阿司匹林使用、既往出血和早发冠心病家族史按概念及原字段类型补充评分输入，每个输入保留确切来源引用和版本；已有明确床旁记录优先，不详仍计缺项，不复制或修改床旁正本。门诊与住院评分面板直接读取待采信自报事实，不依赖活动专病包或诊断、检验项目行；显示来源与确切版本，采信后刷新本主体总账、提示与评分，重新打开保持服务端状态。
 
 原位草稿用独立 `reportedFactReferences: [{ factId, sourceReference, sourceVersion }]`，保留原 FHIR `sourceReferences`。`clinical-proposal` 仅在医生 `adopt` 或直接修改视为采纳的 `edit` 事务中调用证据核验端口，只采信实际采纳条目的引用；患者、主体归属或写权失败、来源版本漂移均整体回滚。提出、预览、丢弃和未采纳不采信，`confirmStale` 不能放行漂移事实。草稿及医生采纳审计沿用 JSON 持久化，旧 JSON 仍可读，没有平行采信表或智能体采信工具。外院资料身份隔离与事实采信独立，草稿采纳不能放行身份待核对或冲突资料。
 
-无当前就诊时，`evidence.patient.clinical-fact-verification.record` 为人类门诊／住院医生提供按确切来源期望版本的单独采信。患者主体编号必须等于患者编号；计划与闭环由 owning 模块通过证据模块定义的窄解析端口确认患者归属，未启用或无法解析拒绝。全部主体均要求请求级岗位和主体写权，患者可读不替代主体可写。取舍见[自报事实随草稿采纳采信](../decisions/implemented/architecture/2026-12-10-reported-facts-and-draft-adoption.md)。
+无当前就诊时，`evidence.patient.clinical-fact-verification.record` 为人类门诊／住院医生提供按确切来源期望版本的单独采信。患者主体编号必须等于患者编号；计划与闭环由 owning 模块通过证据模块定义的窄解析端口确认患者归属，未启用或无法解析拒绝。全部主体均要求请求级岗位和主体写权，患者可读不替代主体可写。所有自报采信路径都从权威事实核对实际患者与主体，并对事实原主体裁决写权；请求主体必须与事实主体一致，不能用同患者的可写患者主体、另一计划或闭环替代。取舍见[自报事实随草稿采纳采信](../decisions/implemented/architecture/2026-12-10-reported-facts-and-draft-adoption.md)。
 
 ### 纯数据专病包格式、三层叠覆与受控运行时
 

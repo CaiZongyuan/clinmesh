@@ -25,7 +25,7 @@ import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspac
 import { pollUnlessModuleDisabled } from '../../shell/module-availability.ts'
 import { doctorClinicalScoresKey } from './clinical-score-query-keys.ts'
 export { doctorClinicalScoresKey } from './clinical-score-query-keys.ts'
-import { InpatientReportedFactVerification } from './inpatient-reported-fact-verification.tsx'
+import { InpatientReportedFactVerification, OutpatientReportedFactVerification } from './reported-fact-verification.tsx'
 import { WorkspaceSelect } from '../../shell/workspace-select.tsx'
 
 type Write = ReturnType<typeof useInpatientWriteIntent>
@@ -369,6 +369,7 @@ export function OutpatientClinicalScoresDisclosure({
         {zh ? '专病风险评估与临床评分' : 'Clinical risk assessment & scores'}
         {completeCount === undefined ? null : <span className="ml-2 text-xs text-muted-foreground tabular-nums">{zh ? `已就绪 ${completeCount}/6` : `${completeCount}/6 complete`}</span>}
       </summary>
+      <OutpatientReportedFactVerification caseId={caseId} enabled={open && !readOnly} locale={locale} scope={scope} />
       <ClinicalScoresBody
         bundle={scores.data}
         canEditRisk={!readOnly}
