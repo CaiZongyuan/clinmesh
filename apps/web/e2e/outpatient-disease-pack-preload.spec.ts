@@ -6,7 +6,7 @@ import { createDiseasePackPreloadE2eResponder, createDiseasePackPreloadTestOptio
 import { expect, test } from './fixtures.ts'
 import { collapseFloatingConsultation, openFloatingConsultation } from './workspace-tabs.fixture.ts'
 
-test('preloads a possible disease pathway during real outpatient dialogue, shares it with the header, and persists dismissal without confirming a diagnosis', async ({ page, webRoot }) => {
+test('preloads a possible disease pathway during real outpatient dialogue, shares it with the header, and persists dismissal without confirming a diagnosis', async ({ page, webRoot }, testInfo) => {
   const fixture = await createDiseasePackPreloadTestOptions()
   const server = await startBrowserServer(webRoot, {
     ...fixture.options,
@@ -52,6 +52,7 @@ test('preloads a possible disease pathway during real outpatient dialogue, share
     await expect(candidate.getByText('待排 · 已预加载')).toBeVisible()
     await expect(page.getByRole('dialog', { name: '专病包', exact: true })).toHaveCount(0)
     await collapseFloatingConsultation(page)
+    await page.screenshot({ path: testInfo.outputPath('preload-record.png') })
 
     const readRuntime = async () => {
       const response = await page.request.get(`${server.origin}/api/his/v1/outpatient/cases/${started.outpatientCaseId}/disease-packs`)
