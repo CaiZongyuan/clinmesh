@@ -199,7 +199,7 @@ export type DoctorReviewedInvestigationService = z.infer<typeof doctorReviewedIn
 export const doctorPreparationSelectionSchema = z.discriminatedUnion('kind', [
   z.object({ ...preparationSelectionSource, kind: z.literal('diagnosis'),
     catalogItemId: identity, role: z.enum(['primary', 'secondary']),
-    verificationStatus: diagnosisVerificationStatusSchema.optional(),
+    verificationStatus: diagnosisVerificationStatusSchema,
     referenceConcept: referenceConceptSnapshotSchema.optional(),
     note: z.string().trim().min(1).max(500).optional() }).strict(),
   z.object({

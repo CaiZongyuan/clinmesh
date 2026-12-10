@@ -15,10 +15,10 @@ describe('门诊诊断核实状态与历史合同', () => {
     expect(diagnosisDraftEntrySchema.safeParse({ ...entry, verificationStatus: 'maybe' }).success).toBe(false)
   })
 
-  it('不向旧版冻结确认输入注入状态默认值', () => {
+  it('拒绝缺少明确状态的诊断与确认输入', () => {
     const selection = { ...entry, kind: 'diagnosis', source: 'manual' }
-    expect(doctorPreparationSelectionSchema.parse(selection)).toEqual(selection)
-    expect(diagnosisDraftEntrySchema.parse(entry)).toEqual(entry)
+    expect(doctorPreparationSelectionSchema.safeParse(selection).success).toBe(false)
+    expect(diagnosisDraftEntrySchema.safeParse(entry).success).toBe(false)
   })
 
   it('病例详情可保留各轮状态、备注和确认人员', () => {

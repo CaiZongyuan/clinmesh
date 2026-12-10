@@ -661,7 +661,7 @@ export const diagnosisDraftEntrySchema = z.object({
   note: z.string().trim().min(1).max(500).optional(),
   referenceConcept: referenceConceptSnapshotSchema.optional(),
   role: diagnosisRoleSchema,
-  verificationStatus: diagnosisVerificationStatusSchema.optional(),
+  verificationStatus: diagnosisVerificationStatusSchema,
 }).strict()
 
 export const diagnosisDraftContentSchema = z.object({
