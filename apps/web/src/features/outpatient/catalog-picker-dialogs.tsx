@@ -756,8 +756,8 @@ export function DiagnosisComposerDialog({
                     }
                   }} size="sm" spacing={1} value={[role]} variant="outline">
                     <ToggleGroupItem value="primary">{messages.primaryDiagnosis}</ToggleGroupItem>
-                    {/* 与页面编辑器同一保护：主诊断要先让位给其他条目，才能降为次诊断。 */}
-                    <ToggleGroupItem disabled={role === 'primary'} value="secondary">{messages.secondaryDiagnosis}</ToggleGroupItem>
+                    {/* 已有主诊断仍保留保护；尚未保存的次诊断升主允许撤回。 */}
+                    <ToggleGroupItem disabled={role === 'primary' && target?.role !== 'secondary'} value="secondary">{messages.secondaryDiagnosis}</ToggleGroupItem>
                   </ToggleGroup>
                   <FieldDescription>{locale === 'zh-CN'
                     ? '整组诊断保留一条主诊断，其他诊断为次诊断。'
