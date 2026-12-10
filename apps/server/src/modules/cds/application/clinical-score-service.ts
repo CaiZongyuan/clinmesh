@@ -334,6 +334,9 @@ export class ClinicalScoreService {
     const answers = this.#repository.findLatestBedsideAnswers(context, 'outpatient', caseId, cutoffIso)
       ?? this.#repository.findLatestBedsideAnswers(context, 'inpatient', caseId, cutoffIso)
     const values = row === undefined ? { ...EMPTY_RISK_VALUES } : row.values
+    const questionnaireAnswers = answers === undefined || (row !== undefined && row.revision > answers.revision)
+      ? riskFieldsToQuestionnaireAnswers(values, answers?.answers.filter(answer => !LEGACY_BEDSIDE_QUESTIONNAIRE_FIELDS.some(field => field.code === normalizeBedsideItemCode(answer.code))))
+      : [...answers.answers]
     const effectiveStSegmentDeviation = this.#resolveEffectiveStDeviation(
       context,
       caseId,
@@ -346,7 +349,7 @@ export class ClinicalScoreService {
       observationId: row?.observationId ?? null,
       observationVersion: row?.observationVersion ?? null,
       provenanceId: row?.provenanceId ?? null,
-      ...(answers === undefined ? {} : { questionnaireAnswers: [...answers.answers] }),
+      ...(row === undefined && answers === undefined ? {} : { questionnaireAnswers }),
       recordedAt: row?.recordedAt ?? null,
       recordedBy: row?.recordedBy ?? null,
       revision: Math.max(row?.revision ?? 0, answers?.revision ?? 0),
@@ -384,6 +387,7 @@ export class ClinicalScoreService {
       }
       this.#outpatientData.assertExpectedVersions(input.expectedVersions, [`Encounter/${input.encounterId}`])
       const now = this.#outpatientData.virtualTime(input.context)
+      const previousAnswers = this.latestRiskAssessment(input.context, outpatientCase.caseId).questionnaireAnswers ?? []
       const { effects, record } = this.#persistRiskAssessment(transaction, input.context, {
         caseId: outpatientCase.caseId,
         encounterId: outpatientCase.encounterId,
@@ -396,16 +400,15 @@ export class ClinicalScoreService {
         patientId: outpatientCase.patientId,
       })
       const answers = riskFieldsToQuestionnaireAnswers(parsedInput.fields, parsedInput.questionnaireAnswers)
-      if (answers.length > 0) {
-        this.#persistBedsideAnswersSync(input.context, {
-          answers,
-          nextRevision: record.revision,
-          now,
-          patientId: outpatientCase.patientId,
-          subjectId: outpatientCase.caseId,
-          subjectKind: 'outpatient',
-        })
-      }
+      this.#persistBedsideAnswersSync(input.context, {
+        answers,
+        previousAnswers,
+        nextRevision: record.revision,
+        now,
+        patientId: outpatientCase.patientId,
+        subjectId: outpatientCase.caseId,
+        subjectKind: 'outpatient',
+      })
       return {
         data: {
           encounterVersion: encounter.meta?.versionId ?? '1',
@@ -531,6 +534,7 @@ export class ClinicalScoreService {
         throw this.#inpatientConflict(inpatient, 'INPATIENT_STATE_CONFLICT', '患者当前状态不能修改住院专病风险评估')
       }
       const now = inpatient.virtualTime(context)
+      const previousAnswers = this.latestRiskAssessment(context, admission.id).questionnaireAnswers ?? []
       const { effects, record } = this.#persistRiskAssessment(transaction, context, {
         caseId: admission.id,
         encounterId: admission.id,
@@ -543,16 +547,15 @@ export class ClinicalScoreService {
         patientId: admission.patientId,
       })
       const answers = riskFieldsToQuestionnaireAnswers(input.fields, input.questionnaireAnswers)
-      if (answers.length > 0) {
-        this.#persistBedsideAnswersSync(context, {
-          answers,
-          nextRevision: record.revision,
-          now,
-          patientId: admission.patientId,
-          subjectId: admission.id,
-          subjectKind: 'inpatient',
-        })
-      }
+      this.#persistBedsideAnswersSync(context, {
+        answers,
+        previousAnswers,
+        nextRevision: record.revision,
+        now,
+        patientId: admission.patientId,
+        subjectId: admission.id,
+        subjectKind: 'inpatient',
+      })
       return { data: inpatient.readFullClinical(context, admission.id), effects }
     })
   }
@@ -834,6 +837,7 @@ export class ClinicalScoreService {
     context: ActorContext,
     options: {
       answers: readonly BedsideQuestionnaireValueInput[]
+      previousAnswers: readonly BedsideQuestionnaireValueInput[]
       nextRevision: number
       now: string
       patientId: string
@@ -843,10 +847,8 @@ export class ClinicalScoreService {
   ): number {
     const existingRow = this.#latestBedsideAnswersRow(context, options.subjectKind, options.subjectId)
     const mergedByCode = new Map<string, BedsideQuestionnaireValueInput>()
-    if (existingRow !== undefined) {
-      for (const prev of existingRow.answers) {
-        mergedByCode.set(normalizeBedsideItemCode(prev.code), { ...prev, code: normalizeBedsideItemCode(prev.code) })
-      }
+    for (const prev of options.previousAnswers) {
+      mergedByCode.set(normalizeBedsideItemCode(prev.code), { ...prev, code: normalizeBedsideItemCode(prev.code) })
     }
     for (const ans of options.answers) {
       const code = normalizeBedsideItemCode(ans.code)
@@ -905,6 +907,7 @@ export class ClinicalScoreService {
 
     const answerRev = this.#persistBedsideAnswersSync(context, {
       answers: options.answers,
+      previousAnswers: latestRisk.questionnaireAnswers ?? [],
       nextRevision,
       now: options.now,
       patientId: options.patientId,
@@ -947,10 +950,8 @@ export class ClinicalScoreService {
       options.asOf,
     )
     const storedByCode = new Map<string, BedsideQuestionnaireValueInput>()
-    if (answerRow !== undefined) {
-      for (const ans of answerRow.answers) {
-        storedByCode.set(normalizeBedsideItemCode(ans.code), ans)
-      }
+    for (const ans of legacyRiskAssessment.questionnaireAnswers ?? []) {
+      storedByCode.set(normalizeBedsideItemCode(ans.code), ans)
     }
 
     const legacyValueByCode = new Map<string, ClinicalRiskAssessmentValues[keyof ClinicalRiskAssessmentValues]>()
