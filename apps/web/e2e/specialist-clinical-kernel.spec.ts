@@ -30,7 +30,7 @@ import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
 
 async function openOutpatientRiskPanel(page: Page) {
   await openWorkspaceTab(page, '诊断')
-  const summary = page.locator('[data-agent-section="diagnosis"] summary').filter({ hasText: '专病风险评估与临床评分' })
+  const summary = page.getByRole('tabpanel', { name: '诊断', exact: true }).locator('summary').filter({ hasText: '专病风险评估与临床评分' })
   await expect(summary).toBeVisible()
   if (!await summary.evaluate(element => element.parentElement?.hasAttribute('open'))) await summary.click()
 }
