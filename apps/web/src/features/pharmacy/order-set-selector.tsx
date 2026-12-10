@@ -9,6 +9,7 @@ import {
 import { Alert, AlertDescription } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
+import { cn } from '@clinmesh/ui/lib/utils'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import type { ClinicalPromptCard } from '@clinmesh/contracts/clinical-prompt-cards'
 import { useId, useState } from 'react'
@@ -56,6 +57,7 @@ function badgeFor(d: OrderSetDraftItem['disposition'], zh: boolean): [string, 'o
 }
 
 export function OrderSetSelectorBar({
+  className,
   collapsible = false,
   disabled = false,
   excludeKinds,
@@ -64,6 +66,8 @@ export function OrderSetSelectorBar({
   onApply,
   target,
 }: {
+  /** 展开后选择条容器的附加样式，供父级横排换行时使用。 */
+  className?: string | undefined
   /** 先收成「套用组套」按钮，点击后才展开选择条。 */
   collapsible?: boolean | undefined
   disabled?: boolean | undefined
@@ -112,7 +116,7 @@ export function OrderSetSelectorBar({
   const flagged = cur?.draft.items.filter(i => badgeFor(i.disposition, zh) !== undefined) ?? []
 
   return (
-    <div className="order-last flex min-w-0 basis-full flex-col gap-2 rounded-md border bg-muted/30 p-3">
+    <div className={cn('flex min-w-0 flex-col gap-2 rounded-md border bg-muted/30 p-3', className)}>
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <span className="text-xs font-medium text-muted-foreground">{t('专病组套', 'Specialty order set')}</span>
         <div className="min-w-40 flex-1 max-w-xs">

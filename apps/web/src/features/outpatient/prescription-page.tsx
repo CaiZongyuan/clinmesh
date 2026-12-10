@@ -578,6 +578,7 @@ export function PrescriptionPage({
           <PlusIcon data-icon="inline-start" />{locale === 'zh-CN' ? '添加药品' : 'Add medication'}
         </Button>
         <OrderSetSelectorBar
+          className="order-last basis-full"
           collapsible
           disabled={!canEditDraft || pending}
           itemKinds={['medication']}

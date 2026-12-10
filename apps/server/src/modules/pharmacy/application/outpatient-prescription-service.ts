@@ -2032,7 +2032,7 @@ export class OutpatientPrescriptionService {
         && config.safety
         && !medicationIndicationMatches(config.safety.indicationPrefixes, diagnosisCodes)
       ) {
-        // 保持原有校验先后，只在报错时一并列出其余适应证不符的药品，供医生逐行处理。
+        // 首个不符药品触发报错时一并列出其余适应证不符的药品，供医生逐行处理。
         const disallowedIds = medications.filter(candidate => {
           const candidateConfig = legacyMedicationCatalogConfigSchema.safeParse(JSON.parse(candidate.configJson ?? '{}'))
           return candidateConfig.success && candidateConfig.data.safety !== undefined
