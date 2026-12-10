@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { collectsClinicalReferences, collectBoundContextReferences, collectRequestReferences, collectResponseReferences, initialReferenceEvidence, mergeReferences, readOriginalReferenceResponse, referenceEvidenceSchema, recoveryChecksSchema, sessionIndexEntryRecoverySchema, sessionMetaRecoverySchema, SessionRecoveryChecksDoc, type ReferenceEvidence } from './agent-session-references.ts'
+import { collectsClinicalReferences, collectBoundContextReferences, collectRequestReferences, collectResponseReferences, initialReferenceEvidence, mergeReferences, readOriginalReferenceResponse, referenceEvidenceSchema, recoveryChecksSchema, sessionIndexEntryRecoverySchema, sessionMetaRecoverySchema, SessionRecoveryChecksDoc, type StoredSessionMeta } from './agent-session-references.ts'
 import { PRACTITIONER_ROLE_HEADER, roleCodeSchema } from '@clinmesh/contracts/his'
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
 import type { AssistantMessage, Message, ModelThinkingLevel, ToolResultMessage } from '@earendil-works/pi-ai'
@@ -27,6 +27,7 @@ import {
   type Conversation,
   type ConversationId,
   type ConversationView,
+  type Cursor,
   type EntryId,
   type EntryRecord,
   type Extension,
@@ -219,35 +220,6 @@ function isRoleAccessible(actor: AgentSessionActor, targetRoleCode: string): boo
     return allowed.includes(targetRoleCode)
   }
   return targetRoleCode === actor.roleCode
-}
-
-type StoredSessionMeta = {
-  sessionId: string
-  kind: AgentSessionKind
-  title: string
-  workspaceId: string
-  epoch: string
-  roleCode: string
-  actorId?: string | null
-  delegatedSessionId?: string | null
-  practitionerId?: string | null
-  practitionerRoleId?: string | null
-  organizationId?: string | null
-  locationId?: string | null
-  scenarioRunId?: string | null
-  encounterId: string | null
-  caseId: string | null
-  patientId: string | null
-  patientName?: string | null
-  forkedFromSessionId: string | null
-  forkedFromEntryId?: number | null
-  customInstructions?: string | null
-  autoCompact?: boolean
-  presentationEnabled?: boolean
-  deleted: boolean
-  createdAt: string
-  updatedAt: string
-  referenceEvidence?: ReferenceEvidence
 }
 
 type StoredClinicianMemoryItem = {
@@ -2121,13 +2093,12 @@ export class AgentSessionService {
             }
             let reason: AgentSessionRecovery['reason'] = null
             try {
-              const storedMeta = await harness.snapshot(ClinMeshSessionMetaDoc, id, BACKGROUND_CONTEXT)
-              const meta = storedMeta === undefined ? undefined : { ...storedMeta }
-              if (!sessionMetaRecoverySchema.safeParse(meta).success) reason = 'invalid-metadata'
-              else if (meta?.referenceEvidence === undefined) reason = 'legacy-metadata'
-              else if (!referenceEvidenceSchema.safeParse(meta.referenceEvidence).success) reason = 'invalid-metadata'
+              const parsedMeta = sessionMetaRecoverySchema.safeParse(await harness.snapshot(ClinMeshSessionMetaDoc, id, BACKGROUND_CONTEXT))
+              if (!parsedMeta.success) reason = 'invalid-metadata'
+              else if (parsedMeta.data.referenceEvidence === undefined) reason = 'legacy-metadata'
               else {
-                const evidence = referenceEvidenceSchema.parse(meta.referenceEvidence)
+                const meta = parsedMeta.data
+                const evidence = meta.referenceEvidence!
                 if (evidence.intents.length > 0) {
                   try {
                     for (const intent of evidence.intents) {
@@ -2158,7 +2129,7 @@ export class AgentSessionService {
                       organizationId: meta.organizationId, locationId: meta.locationId }) !== true) reason = 'binding-mismatch'
                 }
                 if (reason === null) {
-                  for (const reference of meta.referenceEvidence.references) {
+                  for (const reference of evidence.references) {
                     if (reference.workspaceId !== meta.workspaceId || reference.epoch !== meta.epoch) { reason = 'reference-mismatch'; break }
                     const changeset = reference.kind === 'proposal' ? undefined : service.#referenceReader?.readChangeset(reference, { changesetId: reference.changesetId })
                     const actual = reference.kind === 'proposal'
@@ -5076,6 +5047,25 @@ export class AgentSessionService {
     }
 
     const sessionId = `patient-agent-${scope.encounterId}`
+    if (index?.bySessionId[sessionId] !== undefined || Object.values(index?.bySessionId ?? {}).some(entry =>
+      entry.kind === 'patient-agent' && entry.workspaceId === scope.workspaceId && entry.epoch === scope.epoch && entry.encounterId === scope.encounterId)) {
+      throw new AgentSessionError('AGENT_SESSION_UNRECOVERABLE', '患者会话索引不完整，无法自动重建。', 409)
+    }
+    let cursor: Cursor | undefined
+    do {
+      const page = await this.#harness.commit(tx => tx.scanConversations({}, 128, cursor), BACKGROUND_CONTEXT)
+      for (const record of page.items) {
+        const stored = await this.#harness.snapshot(ClinMeshSessionMetaDoc, record.id, BACKGROUND_CONTEXT)
+        const parsed = sessionMetaRecoverySchema.safeParse(stored)
+        const registeredId = sessionMetaRecoverySchema.shape.sessionId.safeParse(stored?.sessionId)
+        if ((registeredId.success && registeredId.data === sessionId)
+          || (parsed.success && parsed.data.kind === 'patient-agent' && parsed.data.workspaceId === scope.workspaceId
+            && parsed.data.epoch === scope.epoch && parsed.data.encounterId === scope.encounterId)) {
+          throw new AgentSessionError('AGENT_SESSION_UNRECOVERABLE', '患者会话记录已存在，无法自动替换。', 409)
+        }
+      }
+      cursor = page.next
+    } while (cursor !== undefined)
     const nowIso = new Date().toISOString()
     const meta: StoredSessionMeta = {
       sessionId,
@@ -5105,6 +5095,9 @@ export class AgentSessionService {
         mergeReferences(evidence, collectBoundContextReferences(this.#referenceReader, meta))
         Object.assign(doc, meta, { referenceEvidence: evidence })
         const idx = await tx.doc(ClinMeshSessionIndexDoc)
+        if (idx.bySessionId[sessionId] !== undefined || idx.patientByEncounterKey[encounterKey] !== undefined) {
+          throw new AgentSessionError('AGENT_SESSION_UNRECOVERABLE', '患者会话已登记，无法覆盖历史索引。', 409)
+        }
         idx.bySessionId[sessionId] = {
           sessionId,
           conversationId,
@@ -5300,12 +5293,25 @@ export class AgentSessionService {
     live: LiveState | undefined,
     messageCount: number,
   ): AgentSessionSummary {
-    const fallbackPatientName = meta.encounterId !== null && !meta.patientName
-      ? this.#resolveVisiblePatientName(meta)
-      : null
-    const summary = summarizeMeta(conversationId, meta, live, messageCount, fallbackPatientName)
     const recovery = this.#recoveryChecks[String(conversationId)]
       ?? { status: this.#recoveryPending.has(conversationId) ? 'pending' as const : 'ready' as const, reason: null }
+    const fields = sessionMetaRecoverySchema.shape
+    const displayMeta = recovery.reason === 'invalid-metadata' ? {
+      ...meta,
+      title: fields.title.safeParse(meta.title).data ?? '历史对话',
+      patientName: fields.patientName.safeParse(meta.patientName).data ?? null,
+      forkedFromSessionId: fields.forkedFromSessionId.safeParse(meta.forkedFromSessionId).data ?? null,
+      forkedFromEntryId: fields.forkedFromEntryId.safeParse(meta.forkedFromEntryId).data ?? null,
+      customInstructions: fields.customInstructions.safeParse(meta.customInstructions).data ?? null,
+      autoCompact: fields.autoCompact.safeParse(meta.autoCompact).data ?? true,
+      presentationEnabled: fields.presentationEnabled.safeParse(meta.presentationEnabled).data ?? (meta.encounterId === null),
+      createdAt: fields.createdAt.safeParse(meta.createdAt).data ?? new Date(0).toISOString(),
+      updatedAt: fields.updatedAt.safeParse(meta.updatedAt).data ?? new Date(0).toISOString(),
+    } : meta
+    const fallbackPatientName = displayMeta.encounterId !== null && !displayMeta.patientName
+      ? this.#resolveVisiblePatientName(displayMeta)
+      : null
+    const summary = summarizeMeta(conversationId, displayMeta, live, messageCount, fallbackPatientName)
     return { ...summary, recovery, ...(recovery.status === 'ready' ? {} : { status: 'error' as const }) }
   }
 

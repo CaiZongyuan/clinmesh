@@ -15,7 +15,8 @@ import { createClinMeshRuntime } from '../src/runtime.ts'
 import { FAST_TEST_PASSWORD_HASHER } from './fixtures/test-runtime.ts'
 import type { CustomMockResponder } from '../src/infrastructure/agents/byok-provider-resolver.ts'
 import { AGENT_RUNTIME_PORT, AgentSessionService } from '../src/modules/agent-runtime/index.ts'
-import { ClinMeshSessionMetaDoc } from '../src/modules/agent-runtime/application/agent-session-service.ts'
+import { ClinMeshSessionIndexDoc, ClinMeshSessionMetaDoc } from '../src/modules/agent-runtime/application/agent-session-service.ts'
+import { SessionRecoveryChecksDoc } from '../src/modules/agent-runtime/application/agent-session-references.ts'
 import { createStaffAccountResponseSchema } from '@clinmesh/contracts/staff-accounts'
 import { directIntakeResponseSchema } from '@clinmesh/contracts/his'
 import { readClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
@@ -250,7 +251,7 @@ it('主库提交后响应丢失的收集意图，重启只查原回执补齐引�
   expect(dispatches).toBe(1)
 })
 
-it('提出和读取临床变更登记变更及所属组，患者代理登记基础绑定；变更关闭和修订变化仍可恢复', async () => {
+it.each(['missing', 'wrong', 'both-missing'] as const)('提出和读取临床变更及患者代理恢复，反向索引 %s 后持续隔离且不替换历史', async damage => {
   let caseId = ''
   let stage = 0
   const f = await fixture(() => {
@@ -326,6 +327,39 @@ it('提出和读取临床变更登记变更及所属组，患者代理登记基�
   expect(detailResponse.status).toBe(200)
   expect(agentSessionDetailSchema.parse(await detailResponse.json()).session.recovery).toEqual({ status: 'ready', reason: null })
   await expect(reopened.ensurePatientAgentConversation({ ...scope, encounterId: intake.encounterId, caseId, patientId: 'patient-824' })).resolves.toMatchObject({ sessionId: patient.sessionId })
+  const encounterKey = `${scope.workspaceId}::${scope.epoch}::${intake.encounterId}`
+  const originalIndex = await reopened.harness.snapshot(ClinMeshSessionIndexDoc, BACKGROUND_CONTEXT)
+  expect(originalIndex?.patientByEncounterKey[encounterKey]).toBe(patient.sessionId)
+  await reopened.harness.commit(async tx => {
+    const index = await tx.doc(ClinMeshSessionIndexDoc)
+    if (damage === 'wrong') index.patientByEncounterKey[encounterKey] = created.session.sessionId
+    else delete index.patientByEncounterKey[encounterKey]
+    if (damage === 'both-missing') delete index.bySessionId[patient.sessionId]
+  }, BACKGROUND_CONTEXT)
+  await second.runtime.close()
+  const callsBefore = f.modelCalls()
+  for (let restart = 0; restart < 2; restart += 1) {
+    const current = await f.open()
+    const currentService = current.runtime.moduleHost.ports.resolve(AGENT_RUNTIME_PORT).agentSessions
+    if (!(currentService instanceof AgentSessionService)) throw new Error('Expected session service')
+    const before = await currentService.sqliteAdapter.all('SELECT * FROM pi_conversations ORDER BY id')
+    const checks = await currentService.harness.snapshot(SessionRecoveryChecksDoc, BACKGROUND_CONTEXT)
+    expect(checks?.byConversationId[String(patient.conversation.id)]).toEqual({ status: 'unrecoverable', reason: damage === 'both-missing' ? 'invalid-metadata' : 'binding-mismatch' })
+    const beforeIndex = await currentService.harness.snapshot(ClinMeshSessionIndexDoc, BACKGROUND_CONTEXT)
+    await expect(currentService.ensurePatientAgentConversation({ ...scope, encounterId: intake.encounterId, caseId, patientId: 'patient-824' }))
+      .rejects.toMatchObject({ code: 'AGENT_SESSION_UNRECOVERABLE' })
+    expect(await currentService.sqliteAdapter.all('SELECT * FROM pi_conversations ORDER BY id')).toEqual(before)
+    const index = await currentService.harness.snapshot(ClinMeshSessionIndexDoc, BACKGROUND_CONTEXT)
+    expect(index).toEqual(beforeIndex)
+    expect(await currentService.harness.snapshot(ClinMeshSessionMetaDoc, patient.conversation.id, BACKGROUND_CONTEXT)).toEqual(patientMeta)
+    expect(f.modelCalls()).toBe(callsBefore)
+    await currentService.harness.commit(async tx => {
+      const restoredIndex = await tx.doc(ClinMeshSessionIndexDoc)
+      restoredIndex.patientByEncounterKey[encounterKey] = patient.sessionId
+      restoredIndex.bySessionId[patient.sessionId] = originalIndex!.bySessionId[patient.sessionId]!
+    }, BACKGROUND_CONTEXT)
+    await current.runtime.close()
+  }
 })
 
 it('非法及旧元数据、错复合键、错岗位绑定与无法证明的意图分别隔离，登录过期不冒充临床对象缺失', async () => {
@@ -380,6 +414,56 @@ it('非法及旧元数据、错复合键、错岗位绑定与无法证明的意�
   const valid = agentSessionDetailSchema.parse(await (await second.runtime.app.request(`/api/agents/sessions/${base.session.sessionId}`, { headers: second.headers })).json())
   expect(valid.session.recovery).toEqual({ status: 'ready', reason: null })
   expect(f.modelCalls()).toBe(calls)
+})
+
+it('恢复读取边界完整校验元数据，非法消费字段不得放行且修回后仍持久隔离', async () => {
+  const f = await fixture()
+  const first = await f.open()
+  const service = first.runtime.moduleHost.ports.resolve(AGENT_RUNTIME_PORT).agentSessions
+  if (!(service instanceof AgentSessionService)) throw new Error('Expected session service')
+  const invalidFields: Record<string, unknown> = {
+    customInstructions: 123, autoCompact: 'invalid', presentationEnabled: 'invalid',
+    createdAt: 123, updatedAt: null, patientName: 123, forkedFromSessionId: 123, forkedFromEntryId: 'invalid',
+  }
+  const sessions = []
+  for (const [field, value] of Object.entries(invalidFields)) {
+    const created = agentSessionDetailSchema.parse(await (await first.runtime.app.request('/api/agents/sessions', {
+      method: 'POST', headers: first.headers, body: JSON.stringify({ title: `非法字段 ${field}` }),
+    })).json())
+    const id = created.session.conversationId as ConversationId
+    const originalMeta = await service.harness.snapshot(ClinMeshSessionMetaDoc, id, BACKGROUND_CONTEXT)
+    await service.harness.commit(async tx => { Object.assign(await tx.doc(ClinMeshSessionMetaDoc, id), { [field]: value }) }, BACKGROUND_CONTEXT)
+    sessions.push({ ...created.session, originalMeta })
+  }
+  await first.runtime.close()
+  const callsBefore = f.modelCalls()
+  const second = await f.open()
+  const reopened = second.runtime.moduleHost.ports.resolve(AGENT_RUNTIME_PORT).agentSessions
+  if (!(reopened instanceof AgentSessionService)) throw new Error('Expected session service')
+  const checks = await reopened.harness.snapshot(SessionRecoveryChecksDoc, BACKGROUND_CONTEXT)
+  for (const session of sessions) {
+    expect(checks?.byConversationId[String(session.conversationId)], session.title).toEqual({ status: 'unrecoverable', reason: 'invalid-metadata' })
+    const historyResponse = await second.runtime.app.request(`/api/agents/sessions/${session.sessionId}`, { headers: second.headers })
+    expect(historyResponse.status).toBe(200)
+    const history = agentSessionDetailSchema.parse(await historyResponse.json())
+    expect(history.session.recovery).toEqual({ status: 'unrecoverable', reason: 'invalid-metadata' })
+    const response = await second.runtime.app.request(`/api/agents/sessions/${session.sessionId}/messages`, {
+      method: 'POST', headers: second.headers, body: JSON.stringify({ content: '禁止继续' }),
+    })
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({ error: { code: 'AGENT_SESSION_UNRECOVERABLE' } })
+    await reopened.harness.commit(async tx => {
+      Object.assign(await tx.doc(ClinMeshSessionMetaDoc, session.conversationId as ConversationId), session.originalMeta)
+    }, BACKGROUND_CONTEXT)
+  }
+  await second.runtime.close()
+  const third = await f.open()
+  for (const session of sessions) {
+    const detail = agentSessionDetailSchema.parse(await (await third.runtime.app.request(`/api/agents/sessions/${session.sessionId}`, { headers: third.headers })).json())
+    expect(detail.session.recovery).toEqual({ status: 'unrecoverable', reason: 'invalid-metadata' })
+    expect(detail.canRetryLatest).toBe(false)
+  }
+  expect(f.modelCalls()).toBe(callsBefore)
 })
 
 it('真实进程在主库提交与引用登记之间被终止后，仅凭原回执完成核查且不重发命令', async () => {

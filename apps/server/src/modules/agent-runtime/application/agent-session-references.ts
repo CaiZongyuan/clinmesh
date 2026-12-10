@@ -134,8 +134,13 @@ export const sessionMetaRecoverySchema = z.object({
   organizationId: z.string().min(1).nullable().optional(), locationId: z.string().min(1).nullable().optional(),
   scenarioRunId: z.string().min(1).nullable().optional(), patientId: z.string().min(1).nullable(),
   encounterId: z.string().min(1).nullable(), caseId: z.string().min(1).nullable(),
-  deleted: z.boolean(), referenceEvidence: referenceEvidenceSchema.optional(),
-}).passthrough()
+  patientName: z.string().min(1).max(120).nullable().optional(),
+  forkedFromSessionId: z.string().min(1).nullable(), forkedFromEntryId: z.number().int().positive().nullable().optional(),
+  customInstructions: z.string().max(4_000).nullable().optional(), autoCompact: z.boolean().optional(), presentationEnabled: z.boolean().optional(),
+  deleted: z.boolean(), createdAt: z.string().datetime(), updatedAt: z.string().datetime(), referenceEvidence: referenceEvidenceSchema.optional(),
+}).strict()
+type ParsedSessionMeta = z.infer<typeof sessionMetaRecoverySchema>
+export type StoredSessionMeta = { [Key in keyof ParsedSessionMeta]: Exclude<ParsedSessionMeta[Key], undefined> }
 export const sessionIndexEntryRecoverySchema = z.object({
   sessionId: z.string().min(1), conversationId: z.number().int().positive(), ...scope,
   kind: z.enum(['clinician-assistant', 'patient-agent']), roleCode: z.string().min(1),

@@ -850,7 +850,12 @@ export function ClinicianAssistantSidebar({
     useAgentPresenceStore.getState().clearPresence()
   }, [])
 
+  useEffect(() => {
+    if (isSessionReadOnly) setSideChatOpen(false)
+  }, [isSessionReadOnly])
+
   const openSideChatOverlay = useCallback((options?: { quote?: string | null; question?: string | null }) => {
+    if (isSessionReadOnly) return
     setContextOpen(false)
     setSelectedPassage(null)
     if (options?.quote !== undefined) {
@@ -861,7 +866,7 @@ export function ClinicianAssistantSidebar({
     }
     setSideChatNonce(prev => prev + 1)
     setSideChatOpen(true)
-  }, [setSelectedPassage])
+  }, [isSessionReadOnly, setSelectedPassage])
 
   const openContextInspectorOverlay = useCallback((callId: string | null = null) => {
     setSideChatOpen(false)
@@ -934,9 +939,7 @@ export function ClinicianAssistantSidebar({
           initialSelectedCallId={inspectCallId}
           latestContextCall={activeDetail?.latestContextCall ?? null}
           onClose={() => setContextOpen(false)}
-          onCompact={requestCompact}
-          onReset={requestReset}
-          onToggleAutoCompact={handleToggleAutoCompact}
+          {...(isSessionReadOnly ? {} : { onCompact: requestCompact, onReset: requestReset, onToggleAutoCompact: handleToggleAutoCompact })}
           open={contextOpen}
           resetPending={resetMutation.isPending}
           sessionId={selectedSessionId}
@@ -966,7 +969,7 @@ export function ClinicianAssistantSidebar({
             setSideChatOpen(false)
             focusComposer()
           }}
-          open={sideChatOpen}
+          open={sideChatOpen && !isSessionReadOnly}
           openNonce={sideChatNonce}
           sessionId={selectedSessionId}
           sidebarWidth={effectiveWidth}
@@ -1071,7 +1074,7 @@ export function ClinicianAssistantSidebar({
           <div className="flex shrink-0 items-center gap-0.5">
             <AssistantCapabilitiesMenu roleCode={session.actor.roleCode} zh={zh} />
 
-            <AssistantPreferencesMenu
+            {!isSessionReadOnly ? <AssistantPreferencesMenu
               autoCompact={autoCompactEnabled}
               customInstructions={effectiveCustomInstructions}
               onOpenOverrideChange={setPreferencesOpen}
@@ -1083,7 +1086,7 @@ export function ClinicianAssistantSidebar({
               sessionId={selectedSessionId}
               workspaceId={session.actor.workspaceId}
               zh={zh}
-            />
+            /> : null}
 
             <AssistantHistoryMenu
               createPending={false}
@@ -1398,7 +1401,7 @@ export function ClinicianAssistantSidebar({
             />
           ) : null}
 
-          {selectedPassage !== null ? (
+          {selectedPassage !== null && !isSessionReadOnly ? (
             <div className="cm-selection-quote-bar" data-testid="assistant-selection-bar">
               <span className="truncate text-muted-foreground">
                 {zh ? `已选中：${selectedPassage.slice(0, 40)}` : `Selected: ${selectedPassage.slice(0, 40)}`}

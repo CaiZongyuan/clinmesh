@@ -1149,6 +1149,9 @@ describe('useClinicianChatController (#626)', () => {
     act(() => { result.current.handleSend(); result.current.handleEditAndBranch(isolated.messages[0]!) })
     await act(async () => {
       await expect(result.current.retryMutation.mutateAsync()).rejects.toThrow('请新建对话')
+      await expect(result.current.compactMutation.mutateAsync()).rejects.toThrow('请新建对话')
+      await expect(result.current.resetMutation.mutateAsync()).rejects.toThrow('请新建对话')
+      await expect(result.current.updateSettingsMutation.mutateAsync({ sessionId: 'asess-1', autoCompact: false })).rejects.toThrow('请新建对话')
     })
     expect(writes).toEqual([])
     expect(result.current.activeDetail?.messages).toEqual(isolated.messages)

@@ -755,11 +755,14 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
       customInstructions?: string | null
       autoCompact?: boolean
       presentationEnabled?: boolean
-    }) => updateAgentSession(sessionId, {
-      ...(customInstructions === undefined ? {} : { customInstructions }),
-      ...(autoCompact === undefined ? {} : { autoCompact }),
-      ...(presentationEnabled === undefined ? {} : { presentationEnabled }),
-    }),
+    }) => {
+      assertSessionRunnable()
+      return updateAgentSession(sessionId, {
+        ...(customInstructions === undefined ? {} : { customInstructions }),
+        ...(autoCompact === undefined ? {} : { autoCompact }),
+        ...(presentationEnabled === undefined ? {} : { presentationEnabled }),
+      })
+    },
     onSuccess: ({ session: updated }) => {
       setActionError(null)
       patchSessionSummaryInDetailCache(queryClient, updated)
@@ -772,6 +775,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
 
   const compactMutation = useMutation({
     mutationFn: () => {
+      assertSessionRunnable()
       if (selectedSessionId === null) throw new Error('No active session')
       return compactAgentSession(selectedSessionId, {})
     },
@@ -790,6 +794,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
 
   const resetMutation = useMutation({
     mutationFn: () => {
+      assertSessionRunnable()
       if (selectedSessionId === null) throw new Error('No active session')
       return resetAgentSession(selectedSessionId, {})
     },
@@ -1161,22 +1166,25 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
   ])
 
   const requestCompact = useCallback(() => {
+    if (isSessionReadOnly) return
     if (selectedSessionId !== null && hasMessages && !isRunning) {
       compactMutation.mutate()
     } else {
       flashNotice(zh ? '当前会话尚无对话内容或正在生成，暂不可压缩。' : 'No completed turns to compact yet.')
     }
-  }, [compactMutation, flashNotice, hasMessages, isRunning, selectedSessionId, zh])
+  }, [compactMutation, flashNotice, hasMessages, isRunning, isSessionReadOnly, selectedSessionId, zh])
 
   const requestReset = useCallback(() => {
+    if (isSessionReadOnly) return
     if (selectedSessionId !== null && hasMessages && !isRunning) {
       resetMutation.mutate()
     } else {
       flashNotice(zh ? '当前会话尚无对话内容或正在生成，暂无需重置。' : 'No active turns to reset yet.')
     }
-  }, [flashNotice, hasMessages, isRunning, resetMutation, selectedSessionId, zh])
+  }, [flashNotice, hasMessages, isRunning, isSessionReadOnly, resetMutation, selectedSessionId, zh])
 
   const handleToggleAutoCompact = useCallback((enabled: boolean) => {
+    if (isSessionReadOnly) return
     if (selectedSessionId !== null) {
       updateSettingsMutation.mutate({ sessionId: selectedSessionId, autoCompact: enabled })
     } else {
@@ -1187,7 +1195,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
           : (zh ? '新会话将默认关闭自动上下文压缩。' : 'Auto-compaction disabled for next session.'),
       )
     }
-  }, [flashNotice, selectedSessionId, updateSettingsMutation, zh])
+  }, [flashNotice, isSessionReadOnly, selectedSessionId, updateSettingsMutation, zh])
 
   const handleTogglePresentation = useCallback((enabled: boolean) => {
     if (selectedSessionId !== null) {
