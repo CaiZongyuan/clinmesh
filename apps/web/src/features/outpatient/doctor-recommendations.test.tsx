@@ -501,21 +501,60 @@ describe('prepared clinical confirmation', () => {
     expect(selectionCheckbox('未完成检验').getAttribute('aria-checked')).toBe('false')
   })
 
-  it('处方取消全选保留所有药品，再全选只勾选当前可办理行', async () => {
+  it('处方右上角单按钮切换全选与取消全选，部分选择时仅补全可办理药品', async () => {
     stubRequests(() => prescriptionState({ items: [] }))
     const complete = { source: 'manual' as const, kind: 'prescription' as const, catalogItemId: 'complete-medication',
       doseText: '5 mg', frequencyCode: 'QD', routeCode: 'PO' as const, courseDays: 3, quantity: 3 }
     mount(props({ kind: 'prescription', encounter: { id: 'encounter-fever', versionId: '2' }, manualItems: [
-      { label: '完整药品', value: complete }, { label: '未完成药品', value: { ...complete, catalogItemId: 'incomplete-medication', doseText: null } },
+      { label: '完整药品', value: complete }, { label: '第二药品', value: { ...complete, catalogItemId: 'second-medication' } },
+      { label: '未完成药品', value: { ...complete, catalogItemId: 'incomplete-medication', doseText: null } },
       { label: '不可办理药品', value: { ...complete, catalogItemId: 'unavailable-medication' } },
     ], manualUnavailableReason: value => value.kind === 'prescription' && value.catalogItemId === 'unavailable-medication' ? '合成禁用药品' : undefined }))
     const user = userEvent.setup()
-    await user.click(await screen.findByRole('button', { name: '取消全选' }))
-    for (const label of ['完整药品', '未完成药品', '不可办理药品']) expect(selectionCheckbox(label).getAttribute('aria-checked')).toBe('false')
-    await user.click(screen.getByRole('button', { name: '全选' }))
+    const actions = within(await screen.findByRole('group', { name: '处方操作' }))
+    expect(actions.getAllByRole('button')).toHaveLength(1)
+    expect(screen.queryByRole('button', { name: /^全选$/ })).toBeNull()
+    await user.click(actions.getByRole('button', { name: '取消全选' }))
+    for (const label of ['完整药品', '第二药品', '未完成药品', '不可办理药品']) expect(selectionCheckbox(label).getAttribute('aria-checked')).toBe('false')
+    expect(screen.queryByRole('button', { name: '取消全选' })).toBeNull()
+    await user.click(actions.getByRole('button', { name: /^全选$/ }))
     expect(selectionCheckbox('完整药品').getAttribute('aria-checked')).toBe('true')
+    expect(selectionCheckbox('第二药品').getAttribute('aria-checked')).toBe('true')
     expect(selectionCheckbox('未完成药品').getAttribute('aria-checked')).toBe('false')
     expect(selectionCheckbox('不可办理药品').getAttribute('aria-checked')).toBe('false')
+    await user.click(selectionCheckbox('第二药品'))
+    expect(actions.getAllByRole('button')).toHaveLength(1)
+    await user.click(actions.getByRole('button', { name: /^全选$/ }))
+    expect(selectionCheckbox('完整药品').getAttribute('aria-checked')).toBe('true')
+    expect(selectionCheckbox('第二药品').getAttribute('aria-checked')).toBe('true')
+    expect(actions.getByRole('button', { name: '取消全选' })).toBeTruthy()
+  })
+
+  it('处方无可办理药品时仍可取消既有勾选，之后禁用全选', async () => {
+    stubRequests(() => prescriptionState({ items: [] }))
+    mount(props({ kind: 'prescription', manualItems: [{ label: '不可办理药品', value: {
+      source: 'manual', kind: 'prescription', catalogItemId: 'unavailable-medication',
+      doseText: '5 mg', frequencyCode: 'QD', routeCode: 'PO', courseDays: 3, quantity: 3,
+    } }], manualUnavailableReason: () => '合成禁用药品' }))
+    const user = userEvent.setup()
+    const actions = within(await screen.findByRole('group', { name: '处方操作' }))
+    await user.click(actions.getByRole('button', { name: '取消全选' }))
+    expect(selectionCheckbox('不可办理药品').getAttribute('aria-checked')).toBe('false')
+    expect(actions.getByRole('button', { name: /^全选$/ })).toHaveProperty('disabled', true)
+  })
+
+  it('处方不可编辑时禁用右上角选择按钮并保留勾选', async () => {
+    stubRequests(() => prescriptionState({ items: [] }))
+    mount(props({ kind: 'prescription', disabled: true, manualItems: [{ label: '完整药品', value: {
+      source: 'manual', kind: 'prescription', catalogItemId: 'complete-medication',
+      doseText: '5 mg', frequencyCode: 'QD', routeCode: 'PO', courseDays: 3, quantity: 3,
+    } }] }))
+    const user = userEvent.setup()
+    const actions = within(await screen.findByRole('group', { name: '处方操作' }))
+    const toggle = actions.getByRole('button', { name: '取消全选' })
+    expect(toggle).toHaveProperty('disabled', true)
+    await user.click(toggle)
+    expect(selectionCheckbox('完整药品').getAttribute('aria-checked')).toBe('true')
   })
 
   it('recovers a lost laboratory response after reload using the original receipt while the model is unavailable', async () => {

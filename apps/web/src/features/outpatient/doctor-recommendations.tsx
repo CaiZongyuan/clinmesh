@@ -621,6 +621,20 @@ export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevisio
   const pureManualStreamlined = hideCheckboxesWhenManualOnly
     && rows.length > 0
     && rows.every(row => row.value.source === 'manual' && row.pack === undefined && complete(row.value) && !preferences.unselected.includes(row.key) && preferences.removed[row.key] === undefined)
+  const eligibleSelectionKeys = new Set(rows.filter(row => complete(row.value) && !needsReview(row.key)
+    && (row.value.source === 'manual' || automaticReady) && rowUnavailable(row) === undefined).map(row => row.key))
+  const checkedSelectionKeys = new Set(rows.filter(row => complete(row.value)
+    && !preferences.unselected.includes(row.key) && preferences.removed[row.key] === undefined).map(row => row.key))
+  const allSelected = checkedSelectionKeys.size > 0 && [...eligibleSelectionKeys].every(key => checkedSelectionKeys.has(key))
+  const selectAll = () => update(previous => ({
+    ...previous, unselected: previous.unselected.filter(key => !eligibleSelectionKeys.has(key)),
+    removed: Object.fromEntries(Object.entries(previous.removed).filter(([key]) => !eligibleSelectionKeys.has(key))),
+  }))
+  const clearSelection = () => update(previous => ({
+    ...previous, unselected: [...new Set([...previous.unselected, ...rows.map(row => row.key)])],
+  }))
+  const selectionDisabled = disabled || submitting || storedPreferences.failed || originalIntent.failed
+    || originalIntent.value !== null || !allSelected && eligibleSelectionKeys.size === 0
   const resolvedConfirmLabel = confirmLabel
     ?? (kind === 'diagnosis'
       ? (zh ? '确认选中诊断' : 'Confirm selected diagnoses')
@@ -669,7 +683,12 @@ export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevisio
           <CardTitle>{cardTitle ?? doctorRecommendationKindTitles[kind][zh ? 0 : 1]}</CardTitle>
           {cardSubtitle === undefined ? null : <p className="text-xs text-muted-foreground">{cardSubtitle}</p>}
         </div>
-        <CardAction className="m-0"><div className="flex flex-wrap items-center gap-1.5">
+        <CardAction aria-label={kind === 'prescription' ? zh ? '处方操作' : 'Prescription actions' : undefined} role={kind === 'prescription' ? 'group' : undefined} className="m-0"><div className="flex flex-wrap items-center gap-1.5">
+          {kind === 'prescription' && rows.length > 0 && !pureManualStreamlined ? <Button disabled={selectionDisabled} onClick={() => {
+            if (selectionDisabled) return
+            if (allSelected) clearSelection()
+            else selectAll()
+          }} size="sm" type="button" variant="ghost">{allSelected ? zh ? '取消全选' : 'Deselect all' : zh ? '全选' : 'Select all'}</Button> : null}
           {manualControls}
           {refreshRecords ? <Button aria-label={zh ? '刷新记录' : 'Refresh records'} className="h-7 gap-1 px-2 text-xs" onClick={() => { void synchronize(submission.data, submission.variables) }} size="sm" title={zh ? '刷新记录' : 'Refresh records'} type="button" variant="outline"><RefreshCwIcon data-icon="inline-start" /><span>{zh ? '刷新记录' : 'Refresh records'}</span></Button> : null}
         </div></CardAction>
@@ -702,20 +721,9 @@ export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevisio
             <p className="text-xs text-muted-foreground">{emptyMessage ?? (zh ? '暂无可直接确认或开具的项目。' : 'No items are ready to confirm or issue.')}</p>
           )
         ) : <div className="flex flex-col gap-2">
-          {pureManualStreamlined ? null : <div className="flex flex-wrap gap-2">
-            <Button disabled={submitting} onClick={() => update(previous => {
-              const eligible = new Set(rows.filter(row => complete(row.value) && !needsReview(row.key)
-                && (row.value.source === 'manual' || automaticReady)
-                && (row.value.source === 'manual' ? manualUnavailableReason?.(row.value, visible) : rowUnavailable(row)) === undefined).map(row => row.key))
-              return {
-                ...previous, unselected: previous.unselected.filter(key => !eligible.has(key)),
-                removed: Object.fromEntries(Object.entries(previous.removed).filter(([key]) => !eligible.has(key)))
-              }
-            })} size="sm" type="button" variant="ghost">{kind === 'prescription' ? zh ? '全选' : 'Select all' : zh ? '全选可办理项目' : 'Select all eligible items'}</Button>
-            <Button disabled={submitting} onClick={() => update(previous => ({
-              ...previous,
-              unselected: [...new Set([...previous.unselected, ...rows.map(row => row.key)])]
-            }))} size="sm" type="button" variant="ghost">{kind === 'prescription' ? zh ? '取消全选' : 'Deselect all' : zh ? '清空选择' : 'Clear selection'}</Button>
+          {pureManualStreamlined || kind === 'prescription' ? null : <div className="flex flex-wrap gap-2">
+            <Button disabled={submitting} onClick={selectAll} size="sm" type="button" variant="ghost">{zh ? '全选可办理项目' : 'Select all eligible items'}</Button>
+            <Button disabled={submitting} onClick={clearSelection} size="sm" type="button" variant="ghost">{zh ? '清空选择' : 'Clear selection'}</Button>
           </div>}
           {rows.map(row => {
             const unavail = rowUnavailable(row)

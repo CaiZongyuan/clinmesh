@@ -1291,7 +1291,10 @@ describe('处方页签布局整理', () => {
     expect(tools).not.toBeNull()
     expect(screen.queryByRole('button', { name: '删除处方草稿' })).toBeNull()
     expect(screen.queryByRole('button', { name: '清空手动草稿' })).toBeNull()
-    expect(within(screen.getByRole('region', { name: '待开具处方' })).getByRole('button', { name: '清空草稿' })).toBeTruthy()
+    const actions = within(screen.getByRole('group', { name: '处方操作' }))
+    expect(actions.getByRole('button', { name: '清空草稿' })).toBeTruthy()
+    expect(actions.getByRole('button', { name: '取消全选' })).toBeTruthy()
+    expect(actions.getAllByRole('button')).toHaveLength(2)
     expect(screen.getAllByRole('button', { name: '清空草稿' })).toHaveLength(1)
     expect(within(tools as HTMLElement).getByText('草稿已自动保存')).toBeTruthy()
     const aside = screen.getByRole('region', { name: '待开具处方' }).parentElement
