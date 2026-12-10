@@ -35,7 +35,7 @@ it.each(['empty', 'older'] as const)('restores unsaved form-owned edits after re
   </QueryClientProvider>
   const mounted = render(view(true, [item])); const user = userEvent.setup()
   await screen.findByRole('checkbox', { name: '选择医生原选药品' })
-  await user.click(screen.getByRole('button', { name: '调整' }))
+  await user.click(screen.getByRole('button', { name: '改用法用量' }))
   fireEvent.change(screen.getByLabelText('每次剂量'), { target: { value: '10 mg' } })
   await user.click(screen.getByRole('button', { name: '保留本次调整' }))
   expect(screen.getByLabelText('原表单剂量').textContent).toBe('10 mg')
@@ -72,7 +72,7 @@ it.each(['remove', 'replace'] as const)('does not restore a cached row after the
   </QueryClientProvider>
   const mounted = render(view([item])); const user = userEvent.setup()
   await screen.findByRole('checkbox', { name: '选择医生原选药品' })
-  await user.click(screen.getByRole('button', { name: '调整' }))
+  await user.click(screen.getByRole('button', { name: '改用法用量' }))
   fireEvent.change(screen.getByLabelText('每次剂量'), { target: { value: '10 mg' } })
   await user.click(screen.getByRole('button', { name: '保留本次调整' }))
   mounted.rerender(view([{ ...item, value: { ...item.value, kind: 'prescription', source: 'manual',

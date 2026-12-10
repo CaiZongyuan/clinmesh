@@ -108,7 +108,7 @@ function mount(panelProps: ComponentProps<typeof DoctorRecommendationsPanel>, pr
 }
 const confirmButton = () => screen.getByRole('button', { name: /确认选中诊断|开具处方|开具选中项目|Confirm selected|Issue prescription|Issue selected/ })
 const selectionCheckbox = (label = '发热，未特指') => screen.getByRole('checkbox', { name: `选择${label}` })
-async function edit() { await userEvent.setup().click(screen.getByRole('button', { name: '调整' })); return within(await screen.findByRole('dialog')) }
+async function edit() { await userEvent.setup().click(screen.getByRole('button', { name: /^(调整|改用法用量)$/ })); return within(await screen.findByRole('dialog')) }
 afterEach(() => { cleanup(); clients.splice(0).forEach(client => client.clear()); sessionStorage.clear(); vi.unstubAllGlobals() })
 
 describe('prepared clinical confirmation', () => {

@@ -192,7 +192,7 @@ for (const width of [1280, 390]) test(`keeps manual diagnosis and prescription i
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await expect(medicationEntry.getByText('草稿已自动保存', { exact: true })).toBeVisible()
   // 弹窗合同下编辑同样在弹窗内完成：拦截 PUT 制造保存失败，再走重试保存。
-  await pendingPrescription.getByRole('button', { name: '编辑药品 对乙酰氨基酚片', exact: true }).click()
+  await pendingPrescription.getByRole('button', { name: '换药 对乙酰氨基酚片', exact: true }).click()
   const editComposer = page.getByRole('dialog', { name: '编辑药品', exact: true })
   await expect(editComposer.getByRole('tab', { name: '国家参考目录', exact: true })).toHaveAttribute('aria-selected', 'true')
   const editDose = editComposer.getByLabel('剂量', { exact: true })
@@ -231,13 +231,14 @@ for (const width of [1280, 390]) test(`keeps manual diagnosis and prescription i
     await route.fulfill({ response })
   })
   try {
-    await page.getByRole('button', { name: '删除处方草稿', exact: true }).click()
+    await page.getByRole('button', { name: '删除草稿', exact: true }).click()
     await page.getByRole('alertdialog', { name: '确认删除处方草稿', exact: true }).getByRole('button', { name: '确认删除', exact: true }).click()
     await deletionReady
-    await expect(page.getByRole('alertdialog')).toHaveCount(0)
-    // 删除挂起期间入口禁用，完成后恢复，可再次添加药品。
-    await expect(medicationEntry.getByRole('button', { name: '添加药品', exact: true })).toBeDisabled()
+    // 删除挂起期间确认窗口保留、入口禁用，完成后窗口关闭、入口恢复，可再次添加药品。
+    await expect(page.getByRole('alertdialog', { name: '确认删除处方草稿', exact: true })).toBeVisible()
+    await expect(page.locator('[data-agent-catalog-trigger="medication"]')).toBeDisabled()
     releaseDeletion()
+    await expect(page.getByRole('alertdialog')).toHaveCount(0)
     await expect.poll(async () => (await readCase()).medicationConclusion?.draft).toBeUndefined()
     await expect(pendingPrescription.getByRole('checkbox')).toHaveCount(0)
     await expect(medicationEntry.getByRole('button', { name: '添加药品', exact: true })).toBeEnabled()
@@ -271,17 +272,16 @@ for (const width of [1280, 390]) test(`keeps manual diagnosis and prescription i
   const medications = page.getByRole('region', { name: '药品列表', exact: true })
   await expect(medications).toBeVisible()
   await expect.poll(async () => (await readCase()).medicationConclusion?.prescription?.status).toBe('signed')
-  await expect(medicationEntry).toBeVisible()
+  await expect(medicationEntry).toHaveCount(0)
+  await expect(pendingPrescription).toHaveCount(0)
   await expect(page.locator('[data-prescription-status]')).toContainText('开方医生 合成门诊医生')
   await expect(medications.getByRole('cell', { name: medication.nameZh, exact: true })).toBeVisible()
   await expect(medications).toContainText('500 mg · 20片/盒')
   await expect(medications).toContainText('必要时（PRN）')
   await expect(medications).toContainText('口服（po）')
   await expect(medications).toContainText(medication.defaultDoseText)
-  await page.getByLabel('搜索处方药品').fill('没有匹配项')
-  await expect(medications.getByText('没有匹配的记录', { exact: true })).toBeVisible()
+  await expect(medications.getByText('要改药先撤回处方。', { exact: true })).toBeVisible()
   expect((await readCase()).medicationConclusion?.prescription?.items).toHaveLength(1)
-  await medications.getByRole('button', { name: '查看全部记录', exact: true }).click()
 
   await page.reload()
   await openWorkspaceTab(page, '处方')
@@ -391,7 +391,7 @@ test('completes hospital pharmacy prescription billing and dispensing from defau
   await expect(pendingPrescription.getByText('已确认的诊断不在该药品允许的目录范围内。请调整诊断或更换药品。', { exact: true })).toBeVisible()
 
   // 将唯一条目替换为 R50.9 允许的本院药房对乙酰氨基酚片并正式开具
-  await pendingPrescription.getByRole('button', { name: '编辑药品 磷酸奥司他韦胶囊', exact: true }).click()
+  await pendingPrescription.getByRole('button', { name: '换药 磷酸奥司他韦胶囊', exact: true }).click()
   const replaceDialog = page.getByRole('dialog', { name: '编辑药品', exact: true })
   await expect(replaceDialog.getByRole('tab', { name: '本院药房', exact: true })).toHaveAttribute('aria-selected', 'true')
   await replaceDialog.getByRole('button', { name: '选择 对乙酰氨基酚片', exact: true }).click()

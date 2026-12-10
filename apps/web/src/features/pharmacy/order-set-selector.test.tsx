@@ -567,6 +567,7 @@ describe('OrderSetSelectorBar outpatient & inpatient draft hydration', () => {
       </QueryClientProvider>,
     )
 
+    await user.click(screen.getByRole('button', { name: '套用组套' }))
     await user.click(screen.getByRole('button', { name: '套用专病组套' }))
     const pendingPanel = await screen.findByRole('region', { name: '待开具处方' })
     await waitFor(() => {

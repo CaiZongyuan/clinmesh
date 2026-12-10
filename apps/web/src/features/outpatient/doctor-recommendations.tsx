@@ -589,6 +589,11 @@ export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevisio
       {editSwitchBlocked ? <p role="alert">{zh ? '请先保留当前调整，再查看其他待开具项目。' : 'Keep the current edits before opening another pending item.'}</p> : null}
     </FieldGroup><DialogFooter><Button disabled={disabled || submitting} type="submit">{zh ? '保留本次调整' : 'Keep edits'}</Button></DialogFooter></form>}</DoctorDraftEditorScope>)
   const orderGateBlocked = kind !== 'diagnosis' && orderGate?.blocked === true
+  const manualEditLabel = kind === 'diagnosis' ? zh ? '编辑诊断' : 'Edit diagnosis' : zh ? '换药' : 'Change medication'
+  const manualEditButton = (row: typeof rows[number]) => row.value.source === 'manual' && manualKeys.has(row.key) && onManualEdit !== undefined
+    ? <Button aria-label={`${manualEditLabel} ${row.label}`} disabled={disabled || submission.isPending} onClick={() => onManualEdit(row.value)} size="sm" type="button" variant={kind === 'prescription' && rowRejection(row) !== undefined ? 'outline' : 'ghost'}>{manualEditLabel}</Button> : null
+  const adjustButton = (row: typeof rows[number]) => row.pack === undefined
+    ? <Button onClick={() => openEditor(row)} size="sm" type="button" variant="ghost">{needsReview(row.key) ? zh ? '核对' : 'Review' : kind === 'prescription' ? zh ? '改用法用量' : 'Change directions' : zh ? '调整' : 'Edit'}</Button> : null
   const confirmDisabled = orderGateBlocked || inlineEditing && editDirty || !canConfirm || available.length === 0 || block !== undefined || available.some(row => needsReview(row.key) && (priceReviewChanged(row.value) || !(currentEncounter !== undefined && row.value.source === 'manual')))
   const submitSelection = (clinicalOverride?: ClinicalOverrideInput) => {
     if (confirmationContext === undefined) return
@@ -610,7 +615,7 @@ export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevisio
       ...(clinicalOverride === undefined ? {} : { clinicalOverride }),
     })
   }
-  const confirmationControls = (<CardFooter className="flex flex-wrap items-center justify-between gap-3">{inlineEditing && editDirty ? <p className="text-xs text-muted-foreground">{zh ? '有未保存调整，请保留后再开具。' : 'Keep the pending edits before confirming.'}</p> : null}<OutpatientOrderGateGuidance gate={orderGateBlocked ? orderGate : undefined} locale={locale} /><p className="text-xs text-muted-foreground">{zh ? `已选 ${available.length} 项` : `${available.length} selected`}</p><Button data-agent-confirm={kind === 'diagnosis' ? (zh ? '确认选中诊断' : 'Confirm selected diagnoses') : kind === 'prescription' ? (zh ? '正式开具处方' : 'Issue prescription') : (zh ? '开具选中项目' : 'Issue selected orders')} data-unavailable={confirmDisabled ? '' : undefined} disabled={confirmDisabled} onClick={() => submitSelection()} type="button" variant="outline">{kind === 'diagnosis' ? zh ? '确认选中诊断' : 'Confirm selected diagnoses' : kind === 'prescription' ? zh ? '开具处方' : 'Issue prescription' : zh ? '开具选中项目' : 'Issue selected orders'}（{available.length}）</Button></CardFooter>)
+  const confirmationControls = (<CardFooter className={cn('flex flex-wrap items-center justify-between gap-3', kind === 'prescription' && !inlineEditing && 'sticky bottom-0 z-10 bg-card')}>{inlineEditing && editDirty ? <p className="text-xs text-muted-foreground">{zh ? '有未保存调整，请保留后再开具。' : 'Keep the pending edits before confirming.'}</p> : null}<OutpatientOrderGateGuidance gate={orderGateBlocked ? orderGate : undefined} locale={locale} /><p className="text-xs text-muted-foreground">{zh ? `已选 ${available.length} 项` : `${available.length} selected`}</p><Button data-agent-confirm={kind === 'diagnosis' ? (zh ? '确认选中诊断' : 'Confirm selected diagnoses') : kind === 'prescription' ? (zh ? '正式开具处方' : 'Issue prescription') : (zh ? '开具选中项目' : 'Issue selected orders')} data-unavailable={confirmDisabled ? '' : undefined} disabled={confirmDisabled} onClick={() => submitSelection()} type="button" variant={kind === 'prescription' ? 'default' : 'outline'}>{kind === 'diagnosis' ? zh ? '确认选中诊断' : 'Confirm selected diagnoses' : kind === 'prescription' ? zh ? '开具处方' : 'Issue prescription' : zh ? '开具选中项目' : 'Issue selected orders'}（{available.length}）</Button></CardFooter>)
   if (!enabled) return null
   const isDegraded = failed
   const statusLine = completedIntent ? zh ? `已完成${kind === 'diagnosis' ? '确认' : '开具'}，${recordsUpdated ? '记录已更新。' : '记录暂未刷新，请刷新查看。'}` : recordsUpdated ? 'Confirmed; records are up to date.' : 'Confirmed; refresh the records to see the result.'
@@ -631,7 +636,7 @@ export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevisio
   }
   const compactSettled = itemResults === undefined && originalIntent.value === null && rows.length === 0 && displayRows.length === 0 && settledRows.length === 0 && (issuedCatalogItemIds?.size ?? 0) > 0 && !isDegraded && !pending && submissionError === null
   return <>
-    <Card aria-label={doctorRecommendationKindTitles[kind][zh ? 0 : 1]} role="region" size="sm" className={isDegraded ? 'min-w-0 border-dashed border-warning/60 bg-warning/10' : 'min-w-0 border-info/40 bg-info/10'} data-agent-phase="ready">
+    <Card aria-label={doctorRecommendationKindTitles[kind][zh ? 0 : 1]} role="region" size="sm" className={cn('min-w-0', isDegraded ? 'border-dashed border-warning/60 bg-warning/10' : 'border-info/40 bg-info/10', kind === 'prescription' && 'overflow-visible')} data-agent-phase="ready">
       <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2"><CardTitle>{doctorRecommendationKindTitles[kind][zh ? 0 : 1]}</CardTitle><CardAction className="m-0"><div className="flex flex-wrap items-center gap-1">
         {manualControls}
         {refreshRecords ? <Button aria-label={zh ? '刷新记录' : 'Refresh records'} className="h-7 gap-1 px-2 text-xs" onClick={() => { void synchronize(submission.data, submission.variables) }} size="sm" title={zh ? '刷新记录' : 'Refresh records'} type="button" variant="outline"><RefreshCwIcon data-icon="inline-start" /><span>{zh ? '刷新记录' : 'Refresh records'}</span></Button> : null}
@@ -682,7 +687,7 @@ export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevisio
             const unavail = rowUnavailable(row)
             const rejection = rowRejection(row)
             const packDismissTarget = row.pack?.dismiss !== undefined
-            const rowBadge = row.pack !== undefined ? undefined : needsReview(row.key) ? (zh ? '请核对新资料' : 'Review new information') : !complete(row.value) ? (zh ? '待补充' : 'Incomplete') : row.value.source === 'manual' ? (zh ? '已填写' : 'Entered') : !automaticReady ? (zh ? '待更新' : 'Updating') : undefined
+            const rowBadge = row.pack !== undefined ? undefined : needsReview(row.key) ? (zh ? '请核对新资料' : 'Review new information') : !complete(row.value) ? (zh ? '待补充' : 'Incomplete') : row.value.source === 'manual' ? (kind === 'prescription' ? undefined : zh ? '已填写' : 'Entered') : !automaticReady ? (zh ? '待更新' : 'Updating') : undefined
             const rowPadding = row.value.source === 'manual' && row.pack === undefined ? 'px-2.5 py-2 pr-14' : 'px-2.5 py-2'
             const removeLabel = (row.pack === undefined ? undefined : packDismissLabel(row.pack)) ?? (zh ? '移除' : 'Remove')
             const verifyCodes = row.pack?.itemCodes ?? (row.item?.kind === 'diagnosis' && row.item.referenceConcept !== undefined ? [row.item.referenceConcept.code] : [])
@@ -695,8 +700,7 @@ export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevisio
               {row.pack === undefined ? null : <PackSourceTag purposeZh={row.pack.tipOnly ? zh ? '只提示' : 'Prompt only' : row.pack.purposeZh} titleZh={pack?.packTitle(row.pack.packId) ?? (zh ? '专病包' : 'Disease pack')} />}
               {rowBadge === undefined ? null : <Badge variant="secondary">{rowBadge}</Badge>}
               {itemActions?.(row.value)}
-              {row.value.source === 'manual' && manualKeys.has(row.key) && onManualEdit !== undefined ? <Button aria-label={`${zh ? (kind === 'diagnosis' ? '编辑诊断' : '编辑药品') : (kind === 'diagnosis' ? 'Edit diagnosis' : 'Edit medication')} ${row.label}`} disabled={disabled || submission.isPending} onClick={() => onManualEdit(row.value)} size="sm" type="button" variant="ghost">{zh ? (kind === 'diagnosis' ? '编辑诊断' : '编辑药品') : (kind === 'diagnosis' ? 'Edit diagnosis' : 'Edit medication')}</Button> : null}
-              {row.pack === undefined ? <Button onClick={() => openEditor(row)} size="sm" type="button" variant="ghost">{needsReview(row.key) ? zh ? '核对' : 'Review' : zh ? '调整' : 'Edit'}</Button> : null}
+              {kind === 'prescription' ? <>{adjustButton(row)}{manualEditButton(row)}</> : <>{manualEditButton(row)}{adjustButton(row)}</>}
               {row.pack !== undefined && !packDismissTarget ? null : <Button aria-label={`${(row.pack === undefined ? undefined : packDismissLabel(row.pack)) ?? (zh ? '移除' : 'Remove ')}${row.label}`} disabled={submission.isPending || packDismiss.isPending} onClick={() => {
                 if (packDismissTarget) { packDismiss.reset(); setDismissingKey(row.key); return }
                 if (row.value.source === 'manual' && manualKeys.has(row.key) && onManualRemove !== undefined) {

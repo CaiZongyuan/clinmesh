@@ -1090,7 +1090,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     await waitFor(() => expect(medicationConclusion?.draftVersion).toBe(1), { timeout: 3_000 })
     expect(await screen.findByText('草稿已自动保存')).toBeTruthy()
-    await user.click(screen.getByRole('button', { name: '删除处方草稿' }))
+    await user.click(screen.getByRole('button', { name: '删除草稿' }))
     const deleteDialog = await screen.findByRole('alertdialog', { name: '确认删除处方草稿' })
     expect(draftDeletionRequests).toBe(0)
     expect(within(deleteDialog).getByText('磷酸奥司他韦胶囊')).toBeTruthy()
@@ -1244,7 +1244,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
         }, { status: 409 })
       }
       if (url.pathname === '/api/his/v1/reference-catalogs/medications') {
-        // 弹窗合同：编辑药品弹窗挂载即发起参考目录检索；本院药回退显示目录条目。
+        // 弹窗合同：换药弹窗挂载即发起参考目录检索；本院药回退显示目录条目。
         return Response.json({
           items: [], page: 1, pageSize: 20, releaseId: 'reference-http-test-v1', total: 0,
         })
@@ -1258,9 +1258,9 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     await user.click(await screen.findByRole('button', { name: /^开具处方（/ }))
     expect(screen.queryByRole('alertdialog')).toBeNull()
     expect(await screen.findByText('当前诊断、过敏信息、目录或处方状态不允许正式开具，请检查后重试。')).toBeTruthy()
-    // 开具被拒后草稿条目仍在，剂量详情在「编辑药品」弹窗内展示。
+    // 开具被拒后草稿条目仍在，剂量详情在「换药」弹窗内展示。
     expect(screen.getAllByText('磷酸奥司他韦胶囊').length).toBeGreaterThan(0)
-    await user.click(screen.getByRole('button', { name: '编辑药品 磷酸奥司他韦胶囊' }))
+    await user.click(screen.getByRole('button', { name: '换药 磷酸奥司他韦胶囊' }))
     const draftComposer = within(await screen.findByRole('dialog'))
     expect(draftComposer.getByRole('combobox', { name: '剂量' }).textContent).toContain('75 mg')
     expect(draftComposer.getByRole('combobox', { name: '频次' }).textContent).toContain('每日两次')
@@ -2950,7 +2950,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     })
 
     await openRoleWorkspaceTab(user, '处方')
-    await user.click(screen.getByRole('button', { name: '删除处方草稿' }))
+    await user.click(screen.getByRole('button', { name: '删除草稿' }))
     const prescriptionDraftDialog = await screen.findByRole('alertdialog', {
       name: '确认删除处方草稿',
     })
