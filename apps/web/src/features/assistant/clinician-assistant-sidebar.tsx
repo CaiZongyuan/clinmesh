@@ -53,6 +53,7 @@ import {
 import { ContextInspectorOverlay } from './context-inspector-overlay.tsx'
 import { GenerativeWidgetCard } from './generative-widget.tsx'
 import { CollaborationCanvasCardSlot } from '../../shell/plugin-registry.tsx'
+import { SessionRecoveryNotice } from './session-recovery-notice.tsx'
 import { useClinicianChatController } from './use-clinician-chat-controller.ts'
 import './assistant-panel.css'
 
@@ -694,6 +695,8 @@ export function ClinicianAssistantSidebar({
     setStatusNotice,
     showSettingsLink,
     startNewDraftSession,
+    isSessionReadOnly,
+    sessionRecovery,
     statusNotice,
     stopMutation,
     updateSettingsMutation,
@@ -847,7 +850,12 @@ export function ClinicianAssistantSidebar({
     useAgentPresenceStore.getState().clearPresence()
   }, [])
 
+  useEffect(() => {
+    if (isSessionReadOnly) setSideChatOpen(false)
+  }, [isSessionReadOnly])
+
   const openSideChatOverlay = useCallback((options?: { quote?: string | null; question?: string | null }) => {
+    if (isSessionReadOnly) return
     setContextOpen(false)
     setSelectedPassage(null)
     if (options?.quote !== undefined) {
@@ -858,7 +866,7 @@ export function ClinicianAssistantSidebar({
     }
     setSideChatNonce(prev => prev + 1)
     setSideChatOpen(true)
-  }, [setSelectedPassage])
+  }, [isSessionReadOnly, setSelectedPassage])
 
   const openContextInspectorOverlay = useCallback((callId: string | null = null) => {
     setSideChatOpen(false)
@@ -931,9 +939,7 @@ export function ClinicianAssistantSidebar({
           initialSelectedCallId={inspectCallId}
           latestContextCall={activeDetail?.latestContextCall ?? null}
           onClose={() => setContextOpen(false)}
-          onCompact={requestCompact}
-          onReset={requestReset}
-          onToggleAutoCompact={handleToggleAutoCompact}
+          {...(isSessionReadOnly ? {} : { onCompact: requestCompact, onReset: requestReset, onToggleAutoCompact: handleToggleAutoCompact })}
           open={contextOpen}
           resetPending={resetMutation.isPending}
           sessionId={selectedSessionId}
@@ -963,7 +969,7 @@ export function ClinicianAssistantSidebar({
             setSideChatOpen(false)
             focusComposer()
           }}
-          open={sideChatOpen}
+          open={sideChatOpen && !isSessionReadOnly}
           openNonce={sideChatNonce}
           sessionId={selectedSessionId}
           sidebarWidth={effectiveWidth}
@@ -1068,7 +1074,7 @@ export function ClinicianAssistantSidebar({
           <div className="flex shrink-0 items-center gap-0.5">
             <AssistantCapabilitiesMenu roleCode={session.actor.roleCode} zh={zh} />
 
-            <AssistantPreferencesMenu
+            {!isSessionReadOnly ? <AssistantPreferencesMenu
               autoCompact={autoCompactEnabled}
               customInstructions={effectiveCustomInstructions}
               onOpenOverrideChange={setPreferencesOpen}
@@ -1080,7 +1086,7 @@ export function ClinicianAssistantSidebar({
               sessionId={selectedSessionId}
               workspaceId={session.actor.workspaceId}
               zh={zh}
-            />
+            /> : null}
 
             <AssistantHistoryMenu
               createPending={false}
@@ -1210,7 +1216,8 @@ export function ClinicianAssistantSidebar({
                       scrollAnchor={message.role === 'user'}
                     >
                       <AssistantTurnView
-                        canRetry={Boolean(activeDetail?.canRetryLatest && !isRunning)}
+                        canRetry={Boolean(activeDetail?.canRetryLatest && !isRunning && !isSessionReadOnly)}
+                        readOnly={isSessionReadOnly}
                         forkPending={forkMutation.isPending}
                         isEditingBranch={pendingBranchEdit?.sourceMessageId === message.id}
                         isLatestAssistant={message.id === latestAssistantId}
@@ -1394,7 +1401,7 @@ export function ClinicianAssistantSidebar({
             />
           ) : null}
 
-          {selectedPassage !== null ? (
+          {selectedPassage !== null && !isSessionReadOnly ? (
             <div className="cm-selection-quote-bar" data-testid="assistant-selection-bar">
               <span className="truncate text-muted-foreground">
                 {zh ? `已选中：${selectedPassage.slice(0, 40)}` : `Selected: ${selectedPassage.slice(0, 40)}`}
@@ -1474,7 +1481,11 @@ export function ClinicianAssistantSidebar({
             </Alert>
           ) : null}
 
-          <AssistantComposer
+          {isSessionReadOnly ? <SessionRecoveryNotice
+            status={sessionRecovery?.status === 'pending' ? 'pending' : 'unrecoverable'}
+            zh={zh}
+            onNewConversation={startNewDraftSession}
+          /> : <AssistantComposer
             attachedEntities={attachedEntities}
             catalog={catalogQuery.data}
             catalogFetching={catalogFetching}
@@ -1525,7 +1536,7 @@ export function ClinicianAssistantSidebar({
             textareaRef={composerTextareaRef}
             value={composerText}
             zh={zh}
-          />
+          />}
         </div>
 
         {activeArtifact !== null ? (

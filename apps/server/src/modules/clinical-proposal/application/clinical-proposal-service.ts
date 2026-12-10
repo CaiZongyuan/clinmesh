@@ -44,6 +44,7 @@ import {
   type ClinicalChangesetGroupKind,
   type ClinicalChangesetGroupView,
   type ClinicalChangesetInvestigationKind,
+  type ClinicalChangesetSubjectKind,
   type ClinicalChangesetView,
   type ClinicalDirectiveKind,
   type ClinicalDirectiveReceiptView,
@@ -738,6 +739,10 @@ export class ClinicalProposalService implements ClinicalProposalPort {
   }
 
   // ── Operation 1: clinical-changeset.read ───────────────────────────────────
+
+  readSessionReference(scope: RepositoryContext, query: { changesetId: string } | { subjectKind: ClinicalChangesetSubjectKind; subjectId: string }) {
+    return this.#repository.findSessionReference(scope, query)
+  }
 
   readChangeset(
     context: ActorContext,

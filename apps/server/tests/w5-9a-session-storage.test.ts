@@ -18,6 +18,7 @@ import { initializeLiveWorld } from '../src/live-init.ts'
 import { allocateRegistrationNumber, readRegistrationNumberState } from '../src/infrastructure/sqlite/registration-numbering.ts'
 import { FAST_TEST_PASSWORD_HASHER } from './fixtures/test-runtime.ts'
 import { createClinMeshRuntime } from '../src/runtime.ts'
+import { ClinMeshSessionMetaDoc } from '../src/modules/agent-runtime/application/agent-session-service.ts'
 import { AGENT_RUNTIME_PORT, AgentSessionService } from '../src/modules/agent-runtime/index.ts'
 import { getPresetDefaultEnabledModuleIds } from '../src/kernel/module-catalog.ts'
 
@@ -36,7 +37,8 @@ async function runtimeFixture() {
     trustedOrigins: ['http://localhost'],
   }
   return { directory, databasePath, options, roleId: init.admin.practitionerRoleId,
-    actor: { ...init.admin, workspaceId: init.workspaceId, epoch: init.epoch, scenarioRunId: init.scenarioRunId, roleCode: 'administrator' } }
+    actor: { ...init.admin, workspaceId: init.workspaceId, epoch: init.epoch, scenarioRunId: init.scenarioRunId,
+      organizationId: init.adminDepartmentId, locationId: init.adminLocationId, roleCode: 'administrator' } }
 }
 
 const faults = vi.hoisted(() => ({ failLinkDestination: '' }))
@@ -137,7 +139,7 @@ it('真实 CLI 成套备份恢复合并现役计数，缺件拒绝且旧权威�
   } finally { main.close() }
 })
 
-it('live 重启后旧会话历史可读，继续和 UI 唤醒被拒，新对话仍可调用受控模型', async () => {
+it('live 无完整性证据的旧会话历史可读且继续和 UI 唤醒被拒，新对话仍可调用受控模型', async () => {
   const { options, roleId } = await runtimeFixture()
   let modelCalls = 0
   let responseStage = 0
@@ -174,6 +176,14 @@ it('live 重启后旧会话历史可读，继续和 UI 唤醒被拒，新对话�
       expect(detail.pendingUiRequests?.length ?? 0, JSON.stringify(detail)).toBeGreaterThan(0)
       pendingUiId = detail.pendingUiRequests![0]!.requestId
     }, { timeout: 8000 })
+    const sourceService = first.moduleHost.ports.resolve(AGENT_RUNTIME_PORT).agentSessions
+    if (!(sourceService instanceof AgentSessionService)) throw new Error('Expected session service')
+    const actor = await first.identity.resolveRequestActor(new Headers(headers), 'GET', '/api/agents/sessions')
+    const index = await sourceService.listClinicianSessions(actor, {})
+    const id = index.find(item => item.sessionId === sessionId)!.conversationId as import('@earendil-works/pi-durable').ConversationId
+    await sourceService.harness.commit(async tx => {
+      delete (await tx.doc(ClinMeshSessionMetaDoc, id)).referenceEvidence
+    }, BACKGROUND_CONTEXT)
   } finally { await first.close() }
   responseStage = 0
   modelCalls = 0
@@ -196,7 +206,7 @@ it('live 重启后旧会话历史可读，继续和 UI 唤醒被拒，新对话�
     expect((await second.app.request(`/api/agents/sessions/${sessionId}`, { headers })).status).toBe(200)
     const blocked = await second.app.request(`/api/agents/sessions/${sessionId}/messages`, { method: 'POST', headers, body: JSON.stringify({ content: '继续' }) })
     expect(blocked.status).toBe(409)
-    expect(await blocked.json()).toMatchObject({ error: { code: 'AGENT_SESSION_RECOVERY_PENDING' } })
+    expect(await blocked.json()).toMatchObject({ error: { code: 'AGENT_SESSION_UNRECOVERABLE' } })
     expect(modelCalls).toBe(0)
     for (const action of ['retry', 'compact', 'reset', 'stop']) {
       const result = await second.app.request(`/api/agents/sessions/${sessionId}/${action}`, { method: 'POST', headers, body: '{}' })
@@ -537,7 +547,7 @@ it('退休备份在转移现役权威前拒绝，禁止可预判的全哈希失�
   try { expect(readRegistrationNumberState(main).status).toBe('active') } finally { main.close() }
 })
 
-it('live 真实子任务与等待父任务在到期后零外部副作用，新任务可正常派发 HIS 和 UI 通知', async () => {
+it('live 无证据子任务与等待父任务到期后零副作用，核查通过的旧后台任务及新任务均正常派发 HIS 和 UI 通知', async () => {
   const { options, actor } = await runtimeFixture()
   const effects: Array<{ source: string; channel: string }> = []
   const dispatcher = { dispatch: async (request: Request) => {
@@ -557,6 +567,7 @@ it('live 真实子任务与等待父任务在到期后零外部副作用，新�
     abort: async (_task, runtime, context) => { await runtime.commit(() => ({ status: 'terminal', outcome: { status: 'aborted' } }), context) },
   })
   let oldChild: TaskId | undefined
+  let verifiedTaskId: TaskId | undefined
   const ParentTask = defineTask<null, { phase: 'spawn' | 'after' }, null>({
     name: 'test.recovery_parent', version: 1, initial: () => ({ phase: 'spawn' }),
     phases: {
@@ -584,7 +595,16 @@ it('live 真实子任务与等待父任务在到期后零外部副作用，新�
     const created = await service.createClinicianSession(actor, { title: '合成后台子任务' })
     const conversation = await service.harness.conversation(created.session.conversationId as import('@earendil-works/pi-durable').ConversationId, BACKGROUND_CONTEXT)
     if (conversation === undefined) throw new Error('Missing fixture conversation')
+    await service.harness.commit(async tx => { delete (await tx.doc(ClinMeshSessionMetaDoc, conversation.id)).referenceEvidence }, BACKGROUND_CONTEXT)
     await conversation.commit(tx => tx.createTask(ParentTask, null, { ownership: { kind: 'conversation' }, background: true }), BACKGROUND_CONTEXT)
+    const verified = await service.createClinicianSession(actor, { title: '核查通过的后台会话' })
+    const verifiedConversation = await service.harness.conversation(verified.session.conversationId as import('@earendil-works/pi-durable').ConversationId, BACKGROUND_CONTEXT)
+    if (verifiedConversation === undefined) throw new Error('Missing verified conversation')
+    verifiedTaskId = await verifiedConversation.commit(tx => tx.createTask(EffectTask, 'verified', { ownership: { kind: 'conversation' }, background: true }), BACKGROUND_CONTEXT)
+    service.harness.resume()
+    await vi.waitFor(async () => {
+      expect((await service.harness.getTask(verifiedTaskId!, BACKGROUND_CONTEXT))?.state.status).toBe('sleeping')
+    })
     await vi.waitFor(async () => {
       expect(oldChild).toBeDefined()
       expect((await service.harness.getTask(oldChild!, BACKGROUND_CONTEXT))?.state.status).toBe('sleeping')
@@ -598,13 +618,15 @@ it('live 真实子任务与等待父任务在到期后零外部副作用，新�
   if (!(reopened instanceof AgentSessionService)) throw new Error('Expected session service')
   reopened.attachHttpDispatcher(dispatcher)
   try {
+    await reopened.harness.waitForTask(verifiedTaskId!, BACKGROUND_CONTEXT)
+    expect(effects).toEqual([{ source: '/verified', channel: 'his' }, { source: '/verified', channel: 'ui' }])
     const fresh = await reopened.createClinicianSession(actor, { title: '新后台对话' })
     const conversation = await reopened.harness.conversation(fresh.session.conversationId as import('@earendil-works/pi-durable').ConversationId, BACKGROUND_CONTEXT)
     if (conversation === undefined) throw new Error('Missing fresh conversation')
     const taskId = await conversation.commit(tx => tx.createTask(EffectTask, 'new', { ownership: { kind: 'conversation' }, background: true }), BACKGROUND_CONTEXT)
     reopened.harness.resume()
     await reopened.harness.waitForTask(taskId, BACKGROUND_CONTEXT)
-    expect(effects).toEqual([{ source: '/new', channel: 'his' }, { source: '/new', channel: 'ui' }])
+    expect(effects).toEqual([{ source: '/verified', channel: 'his' }, { source: '/verified', channel: 'ui' }, { source: '/new', channel: 'his' }, { source: '/new', channel: 'ui' }])
     expect((await reopened.harness.getTask(oldChild!, BACKGROUND_CONTEXT))?.state.status).toBe('sleeping')
   } finally { await second.close() }
 })

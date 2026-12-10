@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { collectsClinicalReferences, collectBoundContextReferences, collectRequestReferences, collectResponseReferences, initialReferenceEvidence, mergeReferences, readOriginalReferenceResponse, referenceEvidenceSchema, recoveryChecksSchema, sessionIndexEntryRecoverySchema, sessionMetaRecoverySchema, SessionRecoveryChecksDoc, type StoredSessionMeta } from './agent-session-references.ts'
 import { PRACTITIONER_ROLE_HEADER, roleCodeSchema } from '@clinmesh/contracts/his'
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
 import type { AssistantMessage, Message, ModelThinkingLevel, ToolResultMessage } from '@earendil-works/pi-ai'
@@ -26,6 +27,7 @@ import {
   type Conversation,
   type ConversationId,
   type ConversationView,
+  type Cursor,
   type EntryId,
   type EntryRecord,
   type Extension,
@@ -49,6 +51,7 @@ import {
   type AgentQueuedInput,
   type AgentRetryState,
   type AgentSessionDetail,
+  type AgentSessionRecovery,
   type AgentSessionKind,
   type AgentSessionMessage,
   type AgentSessionScope,
@@ -166,7 +169,7 @@ import {
   type ContextItemInput,
   type StoredContextSnapshotsDoc,
 } from '../domain/agent-context-snapshots.ts'
-import { BUILTIN_CLINICIAN_ASSISTANT_ACTOR_ID } from '../../identity/ports.ts'
+import { BUILTIN_CLINICIAN_ASSISTANT_ACTOR_ID, type StoredAssistantIdentityBinding } from '../../identity/ports.ts'
 import {
   AgentSessionError,
   ArtifactServiceError,
@@ -181,6 +184,7 @@ import {
   type AgentScopeResolverPort,
   type AgentSessionActor,
   type AgentSessionErrorCode,
+  type AgentSessionRecoveryReader,
   type ArtifactSessionScope,
   type DelegatedHisSessionContext,
   type InProcessHisDispatcher,
@@ -216,34 +220,6 @@ function isRoleAccessible(actor: AgentSessionActor, targetRoleCode: string): boo
     return allowed.includes(targetRoleCode)
   }
   return targetRoleCode === actor.roleCode
-}
-
-type StoredSessionMeta = {
-  sessionId: string
-  kind: AgentSessionKind
-  title: string
-  workspaceId: string
-  epoch: string
-  roleCode: string
-  actorId?: string | null
-  delegatedSessionId?: string | null
-  practitionerId?: string | null
-  practitionerRoleId?: string | null
-  organizationId?: string | null
-  locationId?: string | null
-  scenarioRunId?: string | null
-  encounterId: string | null
-  caseId: string | null
-  patientId: string | null
-  patientName?: string | null
-  forkedFromSessionId: string | null
-  forkedFromEntryId?: number | null
-  customInstructions?: string | null
-  autoCompact?: boolean
-  presentationEnabled?: boolean
-  deleted: boolean
-  createdAt: string
-  updatedAt: string
 }
 
 type StoredClinicianMemoryItem = {
@@ -1147,6 +1123,7 @@ export interface AgentSessionServiceOptions {
   devReflection?: DevReflectionConfig
   codemodeRuntimeLoader?: CodemodeRuntimeLoader
   hisAuthTtlMs?: number
+  verifyStoredAssistantBinding?: (binding: StoredAssistantIdentityBinding) => boolean
   verifyDelegatedSession?: (input: {
     readonly actorId: string
     readonly delegatedSessionId: string
@@ -1211,9 +1188,12 @@ function toNonSecretTurnMetadata(
 export class AgentSessionService {
   readonly #scopeResolver: AgentScopeResolverPort | undefined
   readonly #registry: ReturnType<typeof createRegistry>
-  readonly #harness: Harness
+  #harness: Harness
   readonly #adapter: BetterSqliteAdapter
   #recoveryPending: ReadonlySet<ConversationId> = new Set()
+  #recoveryChecks: Record<string, AgentSessionRecovery> = {}
+  #finishStartupRecovery: (() => Promise<void>) | undefined
+  #referenceReader: AgentSessionRecoveryReader | undefined
   readonly #providers: ClinMeshProviderRegistry
   readonly #deploymentPolicy: DeploymentPolicyGuard | undefined
   readonly #modelUsage: ModelUsageMeterPort | undefined
@@ -1338,6 +1318,8 @@ export class AgentSessionService {
     if (live) await prepareLiveSessionStore(options.database, sessionPath)
     const adapter = BetterSqliteAdapter.openForDatabase(options.database, sessionPath)
     let harnessRef: Harness | undefined
+    let serviceRef: AgentSessionService | undefined
+    const referenceReader = () => serviceRef === undefined ? undefined : serviceRef.#referenceReader
     let initialCodemodeRuntime: LoadedCodemodeRuntime | undefined
     try {
       const storage = await SqliteStorage.open(adapter, { prefix: 'pi_' })
@@ -1495,6 +1477,48 @@ export class AgentSessionService {
         isCodeExecutionEnabled: workspaceId => executionPolicyByWorkspace.get(workspaceId)?.codeExecutionEnabled === true,
         ...(devReflection === undefined ? {} : { devReflection }),
         ...(options.telemetry === undefined ? {} : { telemetry: options.telemetry }),
+        beforeReferenceOperation: async call => {
+          if (!collectsClinicalReferences(call.operationId) || harnessRef === undefined) return undefined
+          if (!live && (await harnessRef.snapshot(ClinMeshSessionMetaDoc, call.conversationId as ConversationId, BACKGROUND_CONTEXT))?.referenceEvidence === undefined) return undefined
+          const intentId = randomUUID()
+          let recoverFromReceipt = false
+          await harnessRef.commit(async tx => {
+            const meta = await tx.doc(ClinMeshSessionMetaDoc, call.conversationId as ConversationId)
+            const evidence = referenceEvidenceSchema.parse(meta.referenceEvidence)
+            if (call.receipt !== null && referenceReader() !== undefined && evidence.receipts.some(item => item.operationId === call.operationId
+              && JSON.stringify(item.receipt) === JSON.stringify(call.receipt))) {
+              readOriginalReferenceResponse(call.operationId, call.receipt, referenceReader())
+              recoverFromReceipt = true
+              return
+            }
+            mergeReferences(evidence, collectRequestReferences(call.operationId, call.input, meta, referenceReader()))
+            evidence.intents.push({ id: intentId, operationId: call.operationId, receipt: call.receipt })
+            meta.referenceEvidence = evidence
+          }, BACKGROUND_CONTEXT)
+          return { intentId, ...(recoverFromReceipt ? { recoverFromReceipt: true as const } : {}) }
+        },
+        afterReferenceOperation: async (conversationId, intentId, operationId, output) => {
+          if (harnessRef === undefined) throw new Error('Session reference storage unavailable')
+          await harnessRef.commit(async tx => {
+            const meta = await tx.doc(ClinMeshSessionMetaDoc, conversationId as ConversationId)
+            const evidence = referenceEvidenceSchema.parse(meta.referenceEvidence)
+            const intent = evidence.intents.find(item => item.id === intentId)
+            if (intent === undefined) throw new Error('Session reference intent missing')
+            mergeReferences(evidence, collectResponseReferences(operationId, output, meta, referenceReader()))
+            evidence.intents = evidence.intents.filter(item => item.id !== intentId)
+            if (intent.receipt !== null) evidence.receipts.push({ operationId, receipt: intent.receipt })
+            meta.referenceEvidence = evidence
+          }, BACKGROUND_CONTEXT)
+        },
+        failedReferenceOperation: async (conversationId, intentId) => {
+          if (harnessRef === undefined) throw new Error('Session reference storage unavailable')
+          await harnessRef.commit(async tx => {
+            const meta = await tx.doc(ClinMeshSessionMetaDoc, conversationId as ConversationId)
+            const evidence = referenceEvidenceSchema.parse(meta.referenceEvidence)
+            evidence.intents = evidence.intents.filter(item => item.id !== intentId)
+            meta.referenceEvidence = evidence
+          }, BACKGROUND_CONTEXT)
+        },
         onMutationCommitted: async (conversationId) => {
           if (harnessRef === undefined) return
           const conv = await harnessRef.conversation(conversationId as ConversationId, BACKGROUND_CONTEXT)
@@ -1936,7 +1960,7 @@ export class AgentSessionService {
     }
 
     const recoveryGuard = live ? await guardLiveRecoveryStorage(storage) : undefined
-    const harness = await Harness.open(
+    const openHarness = () => Harness.open(
       recoveryGuard?.storage ?? storage,
       {
         models: () => options.providers.models,
@@ -1967,6 +1991,7 @@ export class AgentSessionService {
       },
       BACKGROUND_CONTEXT,
     )
+    let harness = await openHarness()
     harnessRef = harness
     if (!IS_PRODUCTION_BUILD && devReflection !== undefined && devReflectionDocs !== undefined) {
       const savedReflectionConfig = await harness.snapshot(devReflectionDocs.configDoc, BACKGROUND_CONTEXT)
@@ -2013,7 +2038,7 @@ export class AgentSessionService {
         Object.assign(await tx.doc(LiveSessionRecoveryDoc), state)
       }, BACKGROUND_CONTEXT)
     }
-    harness.resume()
+    if (!live) harness.resume()
 
       const service = new AgentSessionService(
         new WorkspaceRepository(options.database),
@@ -2051,7 +2076,98 @@ export class AgentSessionService {
         options.visibleCaseReader,
         options.telemetry,
       )
+      serviceRef = service
       service.#recoveryPending = recoveryGuard?.pending ?? new Set()
+      if (recoveryGuard !== undefined) {
+        service.#finishStartupRecovery = async () => {
+          const saved = await harness.snapshot(SessionRecoveryChecksDoc, BACKGROUND_CONTEXT)
+          const parsedChecks = recoveryChecksSchema.safeParse(saved ?? { byConversationId: {} })
+          const checks = parsedChecks.success ? { ...parsedChecks.data.byConversationId } : {}
+          const ready: ConversationId[] = []
+          const index = await harness.snapshot(ClinMeshSessionIndexDoc, BACKGROUND_CONTEXT)
+          for (const id of recoveryGuard.pending) {
+            if (checks[String(id)]?.status === 'unrecoverable') continue
+            if (!parsedChecks.success) {
+              checks[String(id)] = { status: 'unrecoverable', reason: 'invalid-metadata' }
+              continue
+            }
+            let reason: AgentSessionRecovery['reason'] = null
+            try {
+              const parsedMeta = sessionMetaRecoverySchema.safeParse(await harness.snapshot(ClinMeshSessionMetaDoc, id, BACKGROUND_CONTEXT))
+              if (!parsedMeta.success) reason = 'invalid-metadata'
+              else if (parsedMeta.data.referenceEvidence === undefined) reason = 'legacy-metadata'
+              else {
+                const meta = parsedMeta.data
+                const evidence = meta.referenceEvidence!
+                if (evidence.intents.length > 0) {
+                  try {
+                    for (const intent of evidence.intents) {
+                      if (intent.receipt === null || intent.receipt.workspaceId !== meta.workspaceId || intent.receipt.epoch !== meta.epoch
+                        || intent.receipt.practitionerRoleId !== (meta.practitionerRoleId ?? null)
+                        || (intent.receipt.delegatingActorId ?? intent.receipt.actorId) !== meta.actorId) throw new Error('Unverifiable reference intent')
+                      const output = readOriginalReferenceResponse(intent.operationId, intent.receipt, service.#referenceReader)
+                      mergeReferences(evidence, collectResponseReferences(intent.operationId, output, meta, service.#referenceReader))
+                      evidence.receipts.push({ operationId: intent.operationId, receipt: intent.receipt })
+                    }
+                    evidence.intents = []
+                    await harness.commit(async tx => { (await tx.doc(ClinMeshSessionMetaDoc, id)).referenceEvidence = evidence }, BACKGROUND_CONTEXT)
+                    meta.referenceEvidence = evidence
+                  } catch { reason = 'unresolved-intent' }
+                }
+                const entry = index?.bySessionId[meta.sessionId]
+                const state = service.#workspaces.getWorkspaceState(meta.workspaceId)
+                if (!sessionIndexEntryRecoverySchema.safeParse(entry).success) reason = 'invalid-metadata'
+                else if (entry?.conversationId !== id || entry.sessionId !== meta.sessionId || entry.workspaceId !== meta.workspaceId || entry.epoch !== meta.epoch
+                  || entry.kind !== meta.kind || entry.roleCode !== meta.roleCode || entry.patientId !== meta.patientId
+                  || entry.encounterId !== meta.encounterId || entry.caseId !== meta.caseId || entry.deleted !== meta.deleted || meta.deleted
+                  || state?.activeEpoch !== meta.epoch
+                  || (meta.scenarioRunId != null && service.#workspaces.getScenarioRunStatus(meta.workspaceId, meta.epoch, meta.scenarioRunId) === undefined)) reason = 'binding-mismatch'
+                if (reason === null && meta.kind === 'clinician-assistant') {
+                  if (!meta.actorId || !meta.practitionerRoleId || !meta.practitionerId || !meta.organizationId || !meta.locationId
+                    || options.verifyStoredAssistantBinding?.({ workspaceId: meta.workspaceId, actorId: meta.actorId,
+                      practitionerRoleId: meta.practitionerRoleId, practitionerId: meta.practitionerId, roleCode: meta.roleCode,
+                      organizationId: meta.organizationId, locationId: meta.locationId }) !== true) reason = 'binding-mismatch'
+                }
+                if (reason === null) {
+                  for (const reference of evidence.references) {
+                    if (reference.workspaceId !== meta.workspaceId || reference.epoch !== meta.epoch) { reason = 'reference-mismatch'; break }
+                    const changeset = reference.kind === 'proposal' ? undefined : service.#referenceReader?.readChangeset(reference, { changesetId: reference.changesetId })
+                    const actual = reference.kind === 'proposal'
+                      ? service.#referenceReader?.readProposal(reference, reference.proposalId)
+                      : changeset
+                    if (actual === undefined) { reason = 'reference-missing'; break }
+                    if (reference.kind === 'changeset-group' && changeset?.groupIds.includes(reference.groupId) !== true) { reason = 'reference-missing'; break }
+                    if (actual.patientId !== reference.patientId || actual.subjectKind !== reference.subjectKind || actual.subjectId !== reference.subjectId
+                      || (meta.patientId !== null && reference.patientId !== null && meta.patientId !== reference.patientId)) { reason = 'reference-mismatch'; break }
+                  }
+                }
+                if (reason === null && meta.kind === 'patient-agent'
+                  && (meta.patientId === null || meta.encounterId === null || meta.caseId === null
+                    || index?.patientByEncounterKey[patientEncounterKey(meta.workspaceId, meta.epoch, meta.encounterId)] !== meta.sessionId)) reason = 'binding-mismatch'
+                if (reason === null && (meta.patientId !== null || meta.encounterId !== null || meta.caseId !== null)) {
+                  try {
+                    const scope = options.scopeResolver?.resolveAuthoritativeSessionScope(meta)
+                    if (scope === undefined || scope.patientId !== meta.patientId || scope.encounterId !== meta.encounterId || scope.caseId !== meta.caseId) reason = 'binding-mismatch'
+                  } catch { reason = 'binding-mismatch' }
+                }
+              }
+            } catch { reason = 'invalid-metadata' }
+            checks[String(id)] = { status: reason === null ? 'ready' : 'unrecoverable', reason }
+            if (reason === null) ready.push(id)
+          }
+          await harness.commit(async tx => {
+            Object.assign(await tx.doc(SessionRecoveryChecksDoc), { byConversationId: checks })
+            Object.assign(await tx.doc(LiveSessionRecoveryDoc), { pendingConversationIds: [...recoveryGuard.pending].filter(id => !ready.includes(id)) })
+          }, BACKGROUND_CONTEXT)
+          service.#recoveryChecks = checks
+          await harness.close(BACKGROUND_CONTEXT)
+          for (const id of ready) recoveryGuard.pending.delete(id)
+          harness = await openHarness()
+          harnessRef = harness
+          service.#harness = harness
+          harness.resume()
+        }
+      }
       if (options.collaborationCanvasBridge !== undefined) {
         await service.attachCollaborationCanvasBridge(options.collaborationCanvasBridge)
       }
@@ -2064,7 +2180,18 @@ export class AgentSessionService {
     }
   }
 
+  async completeStartupRecovery(reader: AgentSessionRecoveryReader): Promise<void> {
+    this.#referenceReader = reader
+    const finish = this.#finishStartupRecovery
+    if (finish === undefined) return
+    await finish()
+    this.#finishStartupRecovery = undefined
+  }
+
   #assertRecoveryReady(conversationId: ConversationId): void {
+    if (this.#recoveryChecks[String(conversationId)]?.status === 'unrecoverable') {
+      throw new AgentSessionError('AGENT_SESSION_UNRECOVERABLE', '此会话无法恢复，历史仅供查阅；请新建对话。', 409)
+    }
     if (this.#recoveryPending.has(conversationId)) {
       throw new AgentSessionError('AGENT_SESSION_RECOVERY_PENDING', '此历史会话待引用核查，当前仅可读取；请新建对话。', 409)
     }
@@ -2538,21 +2665,23 @@ export class AgentSessionService {
     this.#activeActorRolesByConversation.clear()
     this.#lastTurnModelBySession.clear()
     this.#queuedBindingBySubmission.clear()
-    await this.#providers.close()
-    this.#openArtifact?.close()
-    await this.#harness.close(BACKGROUND_CONTEXT)
-    const pendingCodemodeLoad = this.#codemodeLoadPromise
-    this.#codemodeLoadPromise = undefined
-    if (pendingCodemodeLoad !== undefined) {
-      await pendingCodemodeLoad.then(
-        loaded => (loaded === this.#codemodeRuntime ? undefined : loaded.close().catch(() => undefined)),
-        () => undefined,
-      )
+    try {
+      await this.#providers.close()
+      this.#openArtifact?.close()
+      await this.#harness.close(BACKGROUND_CONTEXT)
+    } finally {
+      const pendingCodemodeLoad = this.#codemodeLoadPromise
+      this.#codemodeLoadPromise = undefined
+      if (pendingCodemodeLoad !== undefined) {
+        await pendingCodemodeLoad.then(
+          loaded => (loaded === this.#codemodeRuntime ? undefined : loaded.close().catch(() => undefined)),
+          () => undefined,
+        )
+      }
+      const activeCodemodeRuntime = this.#codemodeRuntime
+      this.#codemodeRuntime = undefined
+      try { await activeCodemodeRuntime?.close() } finally { await this.#adapter.close() }
     }
-    const activeCodemodeRuntime = this.#codemodeRuntime
-    this.#codemodeRuntime = undefined
-    await activeCodemodeRuntime?.close().catch(() => undefined)
-    await this.#adapter.close()
   }
 
   async listClinicianSessions(
@@ -2593,6 +2722,14 @@ export class AgentSessionService {
   async createClinicianSession(
     actor: AgentSessionActor,
     input: CreateAgentSessionRequest,
+  ): Promise<AgentSessionDetail> {
+    return this.#createClinicianSession(actor, input)
+  }
+
+  async #createClinicianSession(
+    actor: AgentSessionActor,
+    input: CreateAgentSessionRequest,
+    inheritedEvidence?: StoredSessionMeta['referenceEvidence'],
   ): Promise<AgentSessionDetail> {
     const sessionId = `asess-${randomUUID()}`
     const nowIso = new Date().toISOString()
@@ -2677,7 +2814,9 @@ export class AgentSessionService {
         // Ensure ProviderDoc exists immediately so transient BYOK credentials bind stably.
         await tx.doc(ProviderDoc, conversationId)
         const doc = await tx.doc(ClinMeshSessionMetaDoc, conversationId)
-        Object.assign(doc, meta)
+        const evidence = inheritedEvidence === undefined ? initialReferenceEvidence() : referenceEvidenceSchema.parse(inheritedEvidence)
+        mergeReferences(evidence, collectBoundContextReferences(this.#referenceReader, meta))
+        Object.assign(doc, meta, { referenceEvidence: evidence })
         const index = await tx.doc(ClinMeshSessionIndexDoc)
         index.bySessionId[sessionId] = {
           sessionId,
@@ -2735,6 +2874,7 @@ export class AgentSessionService {
     input: RenameAgentSessionRequest,
   ): Promise<AgentSessionSummary> {
     const { conversation } = await this.#resolveOwnedClinicianSession(actor, sessionId)
+    this.#assertRecoveryReady(conversation.id)
     if (input.title !== undefined && input.title.trim().length === 0) {
       throw new AgentSessionError('AGENT_SESSION_INVALID', '会话名称不能为空', 400)
     }
@@ -2811,15 +2951,14 @@ export class AgentSessionService {
       ? (input.atEntryId as EntryId)
       : (await conversation.entries({ order: 'descending' }, 1, undefined, BACKGROUND_CONTEXT)).items[0]?.id
     if (targetEntryId === undefined) {
-      // Empty conversation: create a fresh sibling session inheriting scope & title.
-      return this.createClinicianSession(actor, {
+      return this.#createClinicianSession(actor, {
         title: input.title ?? deriveForkTitle(meta.title),
         encounterId: meta.encounterId,
         caseId: meta.caseId,
         patientId: meta.patientId,
         patientName: meta.patientName ?? null,
         presentationEnabled: isPresentationEnabled(meta),
-      })
+      }, meta.referenceEvidence)
     }
 
     const newSessionId = `asess-${randomUUID()}`
@@ -2876,6 +3015,7 @@ export class AgentSessionService {
   ): Promise<AgentSessionDetail> {
     const { conversation, meta } = await this.#resolveOwnedClinicianSession(actor, sessionId)
     this.#assertRecoveryReady(conversation.id)
+    await this.#captureBoundContextReferences(conversation)
     if (this.#compactingConversations.has(conversation.id)) {
       throw new AgentSessionError('AGENT_SESSION_BUSY', '上下文正在压缩中，请等待压缩完成后再发送消息。', 409)
     }
@@ -3549,10 +3689,10 @@ export class AgentSessionService {
       const summary = this.#summarizeSession(conversationId, meta, live, messages.length)
 
       if (
-        meta.title.toLowerCase().includes(lowerQuery)
+        summary.title.toLowerCase().includes(lowerQuery)
         || (summary.patientName !== null && summary.patientName !== undefined && summary.patientName.toLowerCase().includes(lowerQuery))
       ) {
-        matches.push({ session: summary, snippet: meta.title, matchedIn: 'title' })
+        matches.push({ session: summary, snippet: summary.title, matchedIn: 'title' })
         continue
       }
 
@@ -4606,7 +4746,7 @@ export class AgentSessionService {
       return {
         session: this.#summarizeSession(conversation.id, cachedMeta, live, messages.length),
         messages,
-        canRetryLatest: committedProjection.hasUserMessage && live?.run === undefined,
+        canRetryLatest: committedProjection.hasUserMessage && live?.run === undefined && !this.#recoveryPending.has(conversation.id),
         latestContextCall,
         queuedInputs: projectQueuedInputs(inbox),
         retryState: projectRetryState(live, text => this.#providers.redact(text)),
@@ -4840,7 +4980,7 @@ export class AgentSessionService {
           lastError: summary.lastError,
           updatedAt: summary.updatedAt,
           messageCount: summary.messageCount,
-          canRetryLatest: committedProjection.hasUserMessage && !isRunning,
+          canRetryLatest: committedProjection.hasUserMessage && !isRunning && !this.#recoveryPending.has(conversation.id),
           liveMessage,
           ...(patchedMessages.length > 0 ? { patchedMessages } : {}),
           queuedInputs: projectQueuedInputs(inbox),
@@ -4896,20 +5036,38 @@ export class AgentSessionService {
     const existingSessionId = index?.patientByEncounterKey[encounterKey]
     if (existingSessionId !== undefined) {
       const entry = index?.bySessionId[existingSessionId]
-      if (entry !== undefined) {
-        const existingConversation = await this.#harness.conversation(entry.conversationId as ConversationId, BACKGROUND_CONTEXT)
-        if (existingConversation !== undefined) {
-          const providerSessionId = await this.#ensureProviderSessionId(existingConversation)
-          return {
-            conversation: existingConversation,
-            sessionId: existingSessionId,
-            providerSessionId,
-          }
-        }
+      if (entry === undefined || entry.deleted || entry.kind !== 'patient-agent'
+        || entry.workspaceId !== scope.workspaceId || entry.epoch !== scope.epoch || entry.encounterId !== scope.encounterId
+        || entry.caseId !== scope.caseId || entry.patientId !== scope.patientId) {
+        throw new AgentSessionError('AGENT_SESSION_UNRECOVERABLE', '患者会话绑定无法核实。', 409)
       }
+      const existingConversation = await this.#harness.conversation(entry.conversationId as ConversationId, BACKGROUND_CONTEXT)
+      if (existingConversation === undefined) throw new AgentSessionError('AGENT_SESSION_UNRECOVERABLE', '患者会话记录缺失。', 409)
+      this.#assertRecoveryReady(existingConversation.id)
+      const providerSessionId = await this.#ensureProviderSessionId(existingConversation)
+      return { conversation: existingConversation, sessionId: existingSessionId, providerSessionId }
     }
 
     const sessionId = `patient-agent-${scope.encounterId}`
+    if (index?.bySessionId[sessionId] !== undefined || Object.values(index?.bySessionId ?? {}).some(entry =>
+      entry.kind === 'patient-agent' && entry.workspaceId === scope.workspaceId && entry.epoch === scope.epoch && entry.encounterId === scope.encounterId)) {
+      throw new AgentSessionError('AGENT_SESSION_UNRECOVERABLE', '患者会话索引不完整，无法自动重建。', 409)
+    }
+    let cursor: Cursor | undefined
+    do {
+      const page = await this.#harness.commit(tx => tx.scanConversations({}, 128, cursor), BACKGROUND_CONTEXT)
+      for (const record of page.items) {
+        const stored = await this.#harness.snapshot(ClinMeshSessionMetaDoc, record.id, BACKGROUND_CONTEXT)
+        const parsed = sessionMetaRecoverySchema.safeParse(stored)
+        const registeredId = sessionMetaRecoverySchema.shape.sessionId.safeParse(stored?.sessionId)
+        if ((registeredId.success && registeredId.data === sessionId)
+          || (parsed.success && parsed.data.kind === 'patient-agent' && parsed.data.workspaceId === scope.workspaceId
+            && parsed.data.epoch === scope.epoch && parsed.data.encounterId === scope.encounterId)) {
+          throw new AgentSessionError('AGENT_SESSION_UNRECOVERABLE', '患者会话记录已存在，无法自动替换。', 409)
+        }
+      }
+      cursor = page.next
+    } while (cursor !== undefined)
     const nowIso = new Date().toISOString()
     const meta: StoredSessionMeta = {
       sessionId,
@@ -4935,8 +5093,13 @@ export class AgentSessionService {
       init: async (tx, conversationId) => {
         await tx.doc(ProviderDoc, conversationId)
         const doc = await tx.doc(ClinMeshSessionMetaDoc, conversationId)
-        Object.assign(doc, meta)
+        const evidence = initialReferenceEvidence()
+        mergeReferences(evidence, collectBoundContextReferences(this.#referenceReader, meta))
+        Object.assign(doc, meta, { referenceEvidence: evidence })
         const idx = await tx.doc(ClinMeshSessionIndexDoc)
+        if (idx.bySessionId[sessionId] !== undefined || idx.patientByEncounterKey[encounterKey] !== undefined) {
+          throw new AgentSessionError('AGENT_SESSION_UNRECOVERABLE', '患者会话已登记，无法覆盖历史索引。', 409)
+        }
         idx.bySessionId[sessionId] = {
           sessionId,
           conversationId,
@@ -4985,6 +5148,7 @@ export class AgentSessionService {
     this.#providers.assertSafeByokConfig(input.turnConfig)
     const { conversation, sessionId, providerSessionId } = await this.ensurePatientAgentConversation(input.scope)
     this.#assertRecoveryReady(conversation.id)
+    await this.#captureBoundContextReferences(conversation)
     const turnConfigForBinding: ResolvedTurnConfig = input.turnConfig.isInjected
       ? input.turnConfig
       : this.#withUsageBinding(input.turnConfig, {
@@ -5098,6 +5262,19 @@ export class AgentSessionService {
     }
   }
 
+  async #captureBoundContextReferences(conversation: Conversation): Promise<void> {
+    const meta = await this.#harness.snapshot(ClinMeshSessionMetaDoc, conversation.id, BACKGROUND_CONTEXT)
+    if (meta?.referenceEvidence === undefined) return
+    const references = collectBoundContextReferences(this.#referenceReader, meta)
+    if (references.length === 0) return
+    await conversation.commit(async tx => {
+      const stored = await tx.doc(ClinMeshSessionMetaDoc, conversation.id)
+      const evidence = referenceEvidenceSchema.parse(stored.referenceEvidence)
+      mergeReferences(evidence, references)
+      stored.referenceEvidence = evidence
+    }, BACKGROUND_CONTEXT)
+  }
+
   async #ensureProviderSessionId(conversation: Conversation): Promise<string> {
     const existing = await this.#harness.snapshot(ProviderDoc, conversation.id, BACKGROUND_CONTEXT)
     if (existing?.sessionId !== undefined) return existing.sessionId
@@ -5118,10 +5295,26 @@ export class AgentSessionService {
     live: LiveState | undefined,
     messageCount: number,
   ): AgentSessionSummary {
-    const fallbackPatientName = meta.encounterId !== null && !meta.patientName
-      ? this.#resolveVisiblePatientName(meta)
+    const recovery = this.#recoveryChecks[String(conversationId)]
+      ?? { status: this.#recoveryPending.has(conversationId) ? 'pending' as const : 'ready' as const, reason: null }
+    const fields = sessionMetaRecoverySchema.shape
+    const displayMeta = recovery.reason === 'invalid-metadata' ? {
+      ...meta,
+      title: fields.title.safeParse(meta.title).data ?? '历史对话',
+      patientName: fields.patientName.safeParse(meta.patientName).data ?? null,
+      forkedFromSessionId: fields.forkedFromSessionId.safeParse(meta.forkedFromSessionId).data ?? null,
+      forkedFromEntryId: fields.forkedFromEntryId.safeParse(meta.forkedFromEntryId).data ?? null,
+      customInstructions: fields.customInstructions.safeParse(meta.customInstructions).data ?? null,
+      autoCompact: fields.autoCompact.safeParse(meta.autoCompact).data ?? true,
+      presentationEnabled: fields.presentationEnabled.safeParse(meta.presentationEnabled).data ?? (meta.encounterId === null),
+      createdAt: fields.createdAt.safeParse(meta.createdAt).data ?? new Date(0).toISOString(),
+      updatedAt: fields.updatedAt.safeParse(meta.updatedAt).data ?? new Date(0).toISOString(),
+    } : meta
+    const fallbackPatientName = displayMeta.encounterId !== null && !displayMeta.patientName
+      ? this.#resolveVisiblePatientName(displayMeta)
       : null
-    return summarizeMeta(conversationId, meta, live, messageCount, fallbackPatientName)
+    const summary = summarizeMeta(conversationId, displayMeta, live, messageCount, fallbackPatientName)
+    return { ...summary, recovery, ...(recovery.status === 'ready' ? {} : { status: 'error' as const }) }
   }
 
   async #resolveOwnedClinicianSession(
@@ -5324,7 +5517,7 @@ export class AgentSessionService {
     return {
       session: this.#summarizeSession(conversation.id, meta, live, messages.length),
       messages,
-      canRetryLatest,
+      canRetryLatest: canRetryLatest && !this.#recoveryPending.has(conversation.id),
       latestContextCall,
       queuedInputs: projectQueuedInputs(inbox),
       retryState: projectRetryState(live, text => this.#providers.redact(text)),

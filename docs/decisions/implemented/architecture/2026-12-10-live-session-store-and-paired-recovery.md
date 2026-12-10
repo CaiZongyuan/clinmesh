@@ -6,7 +6,7 @@ Status: implemented
 
 智能体异步运行时与临床权威共用一个 SQLite 文件，会竞争写锁；直接换连接路径又会使单文件备份漏掉会话，并可能在恢复缺件时静默建立空库。顺序生成的双库快照没有跨库原子性，历史会话可能引用主库快照未包含的状态，不能在引用完整性尚未证明时重放模型或工具。
 
-本决策部分取代[原 SQLite 独立连接决策](2026-11-30-pi-durable-sqlite-isolation-and-recovery.md)中 live 同文件的选择；保留其短同步提交、异步串行队列与内存共享驱动语义，并承接[单节点运维提案](../../proposed/architecture/2026-12-06-live-single-node-operations-and-on-prem-ai.md)的会话拆分部分。
+本决策部分取代[原 SQLite 独立连接决策](2026-11-30-pi-durable-sqlite-isolation-and-recovery.md)中 live 同文件的选择；保留其短同步提交、异步串行队列与内存共享驱动语义，并承接[单节点运维提案](../../proposed/architecture/2026-12-06-live-single-node-operations-and-on-prem-ai.md)的会话拆分部分。恢复前提前隔离继续有效；逐会话引用证据、核查通过者放行及不可恢复状态由[会话引用核查决策](2026-12-10-session-clinical-references-and-resume-checks.md)拥有。
 
 ## Decision
 

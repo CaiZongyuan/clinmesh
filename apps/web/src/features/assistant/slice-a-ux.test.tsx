@@ -308,6 +308,21 @@ describe('Slice A Assistant UX & Motion Foundation', () => {
     expect(onSubmitInlineEdit).toHaveBeenCalledWith(userMessage, '请重新梳理近 24 小时心肌标志物变化')
   })
 
+  it.each(['user', 'assistant'] as const)('只读历史 %s 消息保留正文且不提供继续、侧问或分支操作', role => {
+    render(<AssistantTurnView
+      message={{ id: 'readonly-history', entryId: 100, role, createdAt: '2026-12-10T00:00:00.000Z',
+        blocks: [{ type: 'text', text: '可读取的合成历史' }], stopReason: 'stop', errorMessage: null, streaming: false }}
+      isLatestAssistant isRunning={false} isEditingBranch={false} canRetry retryPending={false} forkPending={false} showLiveThinking={false}
+      readOnly onRetry={vi.fn()} onInspectCall={vi.fn()} onQuoteText={vi.fn()} onSideChatQuote={vi.fn()}
+      onForkAtEntry={vi.fn()} onEditAndBranch={vi.fn()} onSubmitInlineEdit={vi.fn()} zh
+    />)
+    expect(screen.getByText('可读取的合成历史')).toBeTruthy()
+    expect(screen.queryByTestId('assistant-edit-branch-btn')).toBeNull()
+    expect(screen.queryByTestId('assistant-fork-turn')).toBeNull()
+    expect(screen.queryByTestId('assistant-side-reply')).toBeNull()
+    expect(screen.queryByRole('button', { name: '重试最新问题' })).toBeNull()
+  })
+
   it('coalesces consecutive real HIS catalog read-only tool calls into a single ×N expandable row', () => {
     const realReadOp = hisOperationCatalog.find(op => op.risk === 'read')!
     const realWriteOp = hisOperationCatalog.find(op => op.risk !== 'read')!

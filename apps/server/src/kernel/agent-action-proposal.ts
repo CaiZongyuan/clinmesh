@@ -777,6 +777,15 @@ export class AgentActionProposalService implements AutoProposalVerifierPort, Age
     }
   }
 
+  readSessionReference(scope: RepositoryContext, proposalId: string): {
+    readonly patientId: string | null
+    readonly subjectKind: AgentActionProposalSubjectKind | null
+    readonly subjectId: string | null
+  } | undefined {
+    const row = this.#findRow(scope, proposalId)
+    return row === undefined ? undefined : { patientId: row.patient_id, subjectKind: row.subject_kind, subjectId: row.subject_id }
+  }
+
   list(actor: ActorContext, query: AgentActionListQuery): AgentActionListResponse {
     const auditInput = {
       approvalMode: query.approvalMode,
