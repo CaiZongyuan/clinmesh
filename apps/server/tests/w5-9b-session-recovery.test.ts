@@ -212,6 +212,10 @@ it.each(['routine', 'takeover'])('%s：较早主库与较新会话成套恢复�
   const fresh = await reopened.runtime.app.request('/api/agents/sessions', { method: 'POST', headers: reopened.headers,
     body: JSON.stringify({ title: '恢复后新会话' }) })
   expect(fresh.status).toBe(201)
+  const freshDetail = agentSessionDetailSchema.parse(await fresh.json())
+  expect(freshDetail).toMatchObject({
+    session: { title: '恢复后新会话' }, messages: [], canRetryLatest: false,
+  })
 })
 
 it('主库提交后响应丢失的收集意图，重启只查原回执补齐引用，不重新派发原命令', async () => {
