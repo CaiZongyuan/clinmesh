@@ -282,7 +282,7 @@ pnpm --filter @clinmesh/server db:backup --database "$PWD/.data/clinmesh-live.sq
 pnpm --filter @clinmesh/server db:restore --authority-database "$PWD/.data/clinmesh-live.sqlite" --backup "$PWD/.data/live-backup-set" --destination "$PWD/.data/clinmesh-live-restored.sqlite"
 ```
 
-生产构建入口为 `node apps/server/dist/database-cli.js`，使用相同子命令和参数。live 的 `--output` 是新的备份集目录，清单最后发布；不接受单个 live 主库文件恢复。在线备份使用独立只读事务固定各自快照，依次备份会话库、主库，允许其他连接继续提交，两个时点可能不同；只读快照不持有写锁，但会延迟 WAL 回收。恢复先停止旧 Server，再核验清单、两文件校验和、schema、世界与库身份及主库全状态哈希，以现役权威逐日合并计数。旧权威永久退休；计数变化时只有两张发号表可变，计数未变时完整哈希也一致。成功后将服务端主库路径切到输出主库，使用自定义会话目标时同步配置其路径。
+生产构建入口为 `node apps/server/dist/database-cli.js`，使用相同子命令和参数。live 的 `--output` 是新的备份集目录，清单最后发布；不接受单个 live 主库文件恢复。在线备份使用独立只读事务固定各自快照，依次备份会话库、主库，允许其他连接继续提交，两个时点可能不同；只读快照不持有写锁，但会延迟 WAL 回收。恢复先停止旧 Server；备份目录中两份 SQLite 基础文件旁若存在 WAL/SHM 即拒绝，不消费清单未登记的日志。工具将清单文件独占复制到隔离 staging，核对副本 SHA-256 后仅打开副本，再核验 schema、世界与库身份及主库全状态哈希，以现役权威逐日合并计数。旧权威永久退休；计数变化时只有两张发号表可变，计数未变时完整哈希也一致。成功后将服务端主库路径切到输出主库，使用自定义会话目标时同步配置其路径。
 
 目标文件之间不得互为父子路径，也不得占用主库、会话库、完成标记或来源库的 WAL/SHM 路径；转换目标若残留任何 sidecar 即拒绝，不消费旧日志。`<主库路径>.session-store.json` 是配对完成标记，禁止手写或用同名空文件补齐。标记或会话文件缺失、错配、主库残留旧运行时表均拒绝启动。转换失败保留来源旧表；如已出现目标或标记，先保全来源与残留文件，离线核验后将未完成目标和标记移入隔离位置，再使用新的目标路径执行，禁止启动旧版本继续双写。备份缺件或缺少清单视为未完成，不得用同名文件静默补齐。
 

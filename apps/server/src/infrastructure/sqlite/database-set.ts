@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { createReadStream, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { constants, copyFileSync, createReadStream, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import Database from 'better-sqlite3'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
@@ -38,6 +38,11 @@ async function fileHash(path: string): Promise<string> {
 }
 function requireAbsent(path: string): void {
   if (sqliteArtifactExists(path) || sqliteArtifactExists(`${path}-wal`) || sqliteArtifactExists(`${path}-shm`)) throw sessionStoreError('BACKUP_SET_DESTINATION_EXISTS', `禁止覆盖现存路径：${path}`)
+}
+function assertBackupSource(path: string): void {
+  if (!existsSync(path) || !lstatSync(path).isFile() || sqliteArtifactPaths(path).slice(1).some(sqliteArtifactExists)) {
+    throw sessionStoreError('BACKUP_SET_CHECKSUM_INVALID', '备份集缺件、包含未登记的 WAL/SHM 或文件校验和不匹配')
+  }
 }
 async function snapshotSessions(sourcePath: string, targetPath: string): Promise<void> {
   const source = new Database(sourcePath, { readonly: true, fileMustExist: true })
@@ -116,32 +121,40 @@ export async function restoreLiveDatabaseSet(options: {
     for (const source of sourcePaths) assertDifferentSqliteFiles(target, source)
     requireAbsent(target)
   }
-  for (const [path, hash] of [[mainSource, manifest.main.sha256], [sessionSource, manifest.sessions.sha256]]) {
-    if (path === undefined || hash === undefined || !existsSync(path) || !lstatSync(path).isFile() || await fileHash(path) !== hash) throw sessionStoreError('BACKUP_SET_CHECKSUM_INVALID', '备份集缺件或文件校验和不匹配')
-  }
+  for (const path of [mainSource, sessionSource]) assertBackupSource(path)
   assertDifferentSqliteFiles(mainSource, sessionSource)
   assertDifferentSqliteFiles(options.authorityDatabasePath, mainSource)
-  const source = openClinMeshDatabase({ databasePath: mainSource, busyTimeoutMs: options.busyTimeoutMs })
-  let identity: ReturnType<typeof readSessionStoreIdentity>
-  try {
-    identity = readSessionStoreIdentity(source)
-    verifyMigrations(source, undefined, { allowRetiredRegistrationAuthority: true })
-    if (identity === undefined || identity.storeId !== manifest.storeId || identity.publicationId !== manifest.publicationId
-      || identity.workspaceId !== manifest.workspaceId || identity.authorityId !== manifest.authorityId
-      || readLiveStoreScope(source)?.workspaceId !== manifest.workspaceId
-      || readLiveStoreScope(source)?.authorityId !== manifest.authorityId
-      || canonicalStateHash(source) !== manifest.main.canonicalStateHash
-      || registrationRestoreProtectedHash(source) !== manifest.main.protectedStateHash
-      || source.diagnostics().schemaVersion !== manifest.main.schemaVersion) throw sessionStoreError('BACKUP_SET_IDENTITY_MISMATCH', '备份主库身份、schema 或状态哈希不一致')
-  } finally { source.close() }
   mkdirSync(dirname(resolve(options.destinationPath)), { recursive: true })
   mkdirSync(dirname(resolve(destinationSession)), { recursive: true })
   const staging = mkdtempSync(`${resolve(options.destinationPath)}.staging-`)
+  const isolatedMain = join(staging, 'backup-main.sqlite')
+  const isolatedSession = join(staging, 'backup-sessions.sqlite')
   const candidateMain = join(staging, 'main.sqlite')
   const candidateSession = `${destinationSession}.restore-${randomUUID()}`
   let transferred = false
   try {
-    await snapshotSessions(sessionSource, candidateSession)
+    for (const [path, isolated, hash] of [
+      [mainSource, isolatedMain, manifest.main.sha256],
+      [sessionSource, isolatedSession, manifest.sessions.sha256],
+    ] as const) {
+      copyFileSync(path, isolated, constants.COPYFILE_EXCL)
+      if (await fileHash(isolated) !== hash) throw sessionStoreError('BACKUP_SET_CHECKSUM_INVALID', '备份集文件校验和不匹配')
+      assertBackupSource(path)
+    }
+    const source = openClinMeshDatabase({ databasePath: isolatedMain, busyTimeoutMs: options.busyTimeoutMs })
+    let identity: ReturnType<typeof readSessionStoreIdentity>
+    try {
+      identity = readSessionStoreIdentity(source)
+      verifyMigrations(source, undefined, { allowRetiredRegistrationAuthority: true })
+      if (identity === undefined || identity.storeId !== manifest.storeId || identity.publicationId !== manifest.publicationId
+        || identity.workspaceId !== manifest.workspaceId || identity.authorityId !== manifest.authorityId
+        || readLiveStoreScope(source)?.workspaceId !== manifest.workspaceId
+        || readLiveStoreScope(source)?.authorityId !== manifest.authorityId
+        || canonicalStateHash(source) !== manifest.main.canonicalStateHash
+        || registrationRestoreProtectedHash(source) !== manifest.main.protectedStateHash
+        || source.diagnostics().schemaVersion !== manifest.main.schemaVersion) throw sessionStoreError('BACKUP_SET_IDENTITY_MISMATCH', '备份主库身份、schema 或状态哈希不一致')
+    } finally { source.close() }
+    await snapshotSessions(isolatedSession, candidateSession)
     const sessions = await openSessionStorageAt(candidateSession, options.busyTimeoutMs)
     try { await verifySessionIdentity(sessions.storage, identity) } finally { await sessions.storage.close(BACKGROUND_CONTEXT) }
     const sessionDriver = new Database(candidateSession, { readonly: true, fileMustExist: true })
@@ -149,7 +162,7 @@ export async function restoreLiveDatabaseSet(options: {
       if (JSON.stringify(sessionSchema(sessionDriver)) !== JSON.stringify(manifest.sessions.schema)) throw sessionStoreError('BACKUP_SET_SCHEMA_INVALID', '会话 schema 与清单不一致')
     } finally { sessionDriver.close() }
     const result = await restoreDatabase({
-      authorityDatabasePath: options.authorityDatabasePath, backupPath: mainSource,
+      authorityDatabasePath: options.authorityDatabasePath, backupPath: isolatedMain,
       destinationPath: candidateMain, busyTimeoutMs: options.busyTimeoutMs, expectedSchemaVersion: expectedSchemaVersion(),
       expectedBackupStateHash: manifest.main.canonicalStateHash,
     })

@@ -13,6 +13,7 @@ import { runDatabaseCli } from '../src/database-cli.ts'
 import { BetterSqliteAdapter } from '../src/infrastructure/agents/better-sqlite-adapter.ts'
 import { backupSetManifestSchema } from '../src/infrastructure/sqlite/database-set.ts'
 import { canonicalStateHash, openClinMeshDatabase } from '../src/infrastructure/sqlite/database.ts'
+import { sessionStoreArtifactPaths } from '../src/infrastructure/sqlite/session-store.ts'
 import { initializeLiveWorld } from '../src/live-init.ts'
 import { allocateRegistrationNumber, readRegistrationNumberState } from '../src/infrastructure/sqlite/registration-numbering.ts'
 import { FAST_TEST_PASSWORD_HASHER } from './fixtures/test-runtime.ts'
@@ -275,6 +276,91 @@ it('成套清单拒绝缺件、非法路径、未知字段、校验损坏和混�
   await expect(restore()).rejects.toThrow('BACKUP_SET_CHECKSUM_INVALID')
   const main = openClinMeshDatabase({ databasePath: source.databasePath, busyTimeoutMs: 5000 })
   try { expect(readRegistrationNumberState(main).status).toBe('active') } finally { main.close() }
+})
+
+it.each(['main', 'sessions'] as const)('恢复拒绝基础文件 SHA 正确但 %s 旁置有效 WAL 的备份，保持现役与未发布目标', async kind => {
+  const source = await legacyFixture()
+  await runDatabaseCli(['session-split', '--database', source.databasePath, '--confirm', 'writers-stopped'], {})
+  const backup = join(source.directory, 'set')
+  await runDatabaseCli(['backup', '--database', source.databasePath, '--output', backup], {})
+  const manifest = backupSetManifestSchema.parse(JSON.parse(readFileSync(join(backup, 'manifest.json'), 'utf8')))
+  const file = manifest[kind]
+  const snapshotPath = join(backup, file.file)
+  const writer = new Database(snapshotPath, { fileMustExist: true })
+  try {
+    writer.pragma('journal_mode=WAL')
+    writer.pragma('wal_autocheckpoint=0')
+    if (kind === 'sessions') writer.exec("UPDATE pi_entries SET record=json_set(record,'$.data','未登记的 WAL 会话内容')")
+    else writer.prepare('UPDATE workspace SET name=?').run('未登记的 WAL 主库内容')
+    expect(statSync(`${snapshotPath}-wal`).size).toBeGreaterThan(0)
+    expect(createHash('sha256').update(readFileSync(snapshotPath)).digest('hex')).toBe(file.sha256)
+    const reader = new Database(snapshotPath, { readonly: true, fileMustExist: true })
+    try {
+      if (kind === 'sessions') {
+        expect(reader.prepare("SELECT json_extract(record,'$.data') AS data FROM pi_entries").all()).toContainEqual({ data: '未登记的 WAL 会话内容' })
+        expect(reader.prepare('SELECT record FROM pi_entries').all()).toEqual(writer.prepare('SELECT record FROM pi_entries').all())
+      } else expect(reader.prepare('SELECT name FROM workspace').get()).toEqual({ name: '未登记的 WAL 主库内容' })
+    } finally { reader.close() }
+    const destination = join(source.directory, 'target.sqlite')
+    await expect(runDatabaseCli(['restore', '--authority-database', source.databasePath, '--backup', backup,
+      '--destination', destination], {})).rejects.toThrow('BACKUP_SET_CHECKSUM_INVALID')
+    const main = openClinMeshDatabase({ databasePath: source.databasePath, busyTimeoutMs: 5000 })
+    try { expect(readRegistrationNumberState(main).status).toBe('active'); expect(canonicalStateHash(main)).toBe(source.hash) } finally { main.close() }
+    for (const path of sessionStoreArtifactPaths(destination, `${destination}.sessions.sqlite`)) expect(existsSync(path)).toBe(false)
+  } finally { writer.close() }
+})
+
+it.each(['main', 'sessions'] as const)('恢复拒绝 %s 备份的孤立 SHM 占位且不发布任何目标', async kind => {
+  const source = await legacyFixture()
+  await runDatabaseCli(['session-split', '--database', source.databasePath, '--confirm', 'writers-stopped'], {})
+  const backup = join(source.directory, 'set')
+  await runDatabaseCli(['backup', '--database', source.databasePath, '--output', backup], {})
+  const manifest = backupSetManifestSchema.parse(JSON.parse(readFileSync(join(backup, 'manifest.json'), 'utf8')))
+  const sidecar = `${join(backup, manifest[kind].file)}-shm`
+  writeFileSync(sidecar, 'unlisted synthetic SHM')
+  const destination = join(source.directory, 'target.sqlite')
+  await expect(runDatabaseCli(['restore', '--authority-database', source.databasePath, '--backup', backup,
+    '--destination', destination], {})).rejects.toThrow('BACKUP_SET_CHECKSUM_INVALID')
+  expect(readFileSync(sidecar, 'utf8')).toBe('unlisted synthetic SHM')
+  const main = openClinMeshDatabase({ databasePath: source.databasePath, busyTimeoutMs: 5000 })
+  try { expect(readRegistrationNumberState(main).status).toBe('active') } finally { main.close() }
+  for (const path of sessionStoreArtifactPaths(destination, `${destination}.sessions.sqlite`)) expect(existsSync(path)).toBe(false)
+})
+
+it('恢复校验后的两份来源变化不进入隔离候补，会话仍与清单内容一致', async () => {
+  const source = await legacyFixture()
+  await runDatabaseCli(['session-split', '--database', source.databasePath, '--confirm', 'writers-stopped'], {})
+  const backup = join(source.directory, 'set')
+  await runDatabaseCli(['backup', '--database', source.databasePath, '--output', backup], {})
+  const manifest = backupSetManifestSchema.parse(JSON.parse(readFileSync(join(backup, 'manifest.json'), 'utf8')))
+  const snapshotPath = join(backup, manifest.sessions.file)
+  const rows = source.preservedTables.pi_entries
+  const originalBackup = Database.prototype.backup
+  let writer: Database.Database | undefined
+  let mainWriter: Database.Database | undefined
+  vi.spyOn(Database.prototype, 'backup').mockImplementation(function (this: Database.Database, ...args: Parameters<Database.Database['backup']>) {
+    if (writer === undefined) {
+      writer = new Database(snapshotPath, { fileMustExist: true })
+      writer.pragma('journal_mode=WAL')
+      writer.pragma('wal_autocheckpoint=0')
+      writer.exec("UPDATE pi_entries SET record=json_set(record,'$.data','校验后追加的 WAL 内容')")
+      mainWriter = new Database(join(backup, manifest.main.file), { fileMustExist: true })
+      mainWriter.pragma('journal_mode=WAL')
+      mainWriter.pragma('wal_autocheckpoint=0')
+      mainWriter.prepare('UPDATE workspace SET name=?').run('校验后追加的 WAL 主库内容')
+    }
+    return originalBackup.apply(this, args)
+  })
+  try {
+    const destination = join(source.directory, 'target.sqlite')
+    await expect(runDatabaseCli(['restore', '--authority-database', source.databasePath, '--backup', backup,
+      '--destination', destination], {})).resolves.toMatchObject({ integrity: 'ok', canonicalStateHash: source.hash })
+    expect(writer).toBeDefined()
+    expect(createHash('sha256').update(readFileSync(snapshotPath)).digest('hex')).toBe(manifest.sessions.sha256)
+    expect(statSync(`${snapshotPath}-wal`).size).toBeGreaterThan(0)
+    const restored = new Database(`${destination}.sessions.sqlite`, { readonly: true, fileMustExist: true })
+    try { expect(restored.prepare('SELECT * FROM pi_entries ORDER BY id').all()).toEqual(rows) } finally { restored.close() }
+  } finally { try { writer?.close() } finally { mainWriter?.close() } }
 })
 
 it('恢复第二文件发布失败保持旧权威退休，半套主库不能启动且不覆盖源会话', async () => {
