@@ -62,6 +62,7 @@ import {
   isExplicitNormalStLead,
   mergeQuestionnaireAnswersIntoLegacyFields,
   mergeRiskValues,
+  riskFieldsToQuestionnaireAnswers,
   normalizeCutoffIso,
   parseResourceTimestampMs,
   resolveMedicationBoundsDurationMs,
@@ -330,6 +331,8 @@ export class ClinicalScoreService {
     cutoffIso?: string,
   ): ClinicalRiskAssessmentRecord {
     const row = this.#repository.findLatestRiskAssessment(context, caseId, cutoffIso)
+    const answers = this.#repository.findLatestBedsideAnswers(context, 'outpatient', caseId, cutoffIso)
+      ?? this.#repository.findLatestBedsideAnswers(context, 'inpatient', caseId, cutoffIso)
     const values = row === undefined ? { ...EMPTY_RISK_VALUES } : row.values
     const effectiveStSegmentDeviation = this.#resolveEffectiveStDeviation(
       context,
@@ -343,9 +346,10 @@ export class ClinicalScoreService {
       observationId: row?.observationId ?? null,
       observationVersion: row?.observationVersion ?? null,
       provenanceId: row?.provenanceId ?? null,
+      ...(answers === undefined ? {} : { questionnaireAnswers: [...answers.answers] }),
       recordedAt: row?.recordedAt ?? null,
       recordedBy: row?.recordedBy ?? null,
-      revision: row?.revision ?? 0,
+      revision: Math.max(row?.revision ?? 0, answers?.revision ?? 0),
       values,
     }
   }
@@ -391,9 +395,10 @@ export class ClinicalScoreService {
         },
         patientId: outpatientCase.patientId,
       })
-      if (parsedInput.questionnaireAnswers !== undefined && parsedInput.questionnaireAnswers.length > 0) {
+      const answers = riskFieldsToQuestionnaireAnswers(parsedInput.fields, parsedInput.questionnaireAnswers)
+      if (answers.length > 0) {
         this.#persistBedsideAnswersSync(input.context, {
-          answers: parsedInput.questionnaireAnswers,
+          answers,
           nextRevision: record.revision,
           now,
           patientId: outpatientCase.patientId,
@@ -404,7 +409,7 @@ export class ClinicalScoreService {
       return {
         data: {
           encounterVersion: encounter.meta?.versionId ?? '1',
-          riskAssessment: record,
+          riskAssessment: this.latestRiskAssessment(input.context, outpatientCase.caseId),
         },
         effects,
       }
@@ -537,9 +542,10 @@ export class ClinicalScoreService {
         },
         patientId: admission.patientId,
       })
-      if (input.questionnaireAnswers !== undefined && input.questionnaireAnswers.length > 0) {
+      const answers = riskFieldsToQuestionnaireAnswers(input.fields, input.questionnaireAnswers)
+      if (answers.length > 0) {
         this.#persistBedsideAnswersSync(context, {
-          answers: input.questionnaireAnswers,
+          answers,
           nextRevision: record.revision,
           now,
           patientId: admission.patientId,
@@ -968,7 +974,7 @@ export class ClinicalScoreService {
       const rawVal: boolean | number | string | null | undefined = stored !== undefined
         ? (stored.booleanValue ?? stored.numberValue ?? stored.textValue ?? null)
         : legacyVal
-      const presence: 'present' | 'absent' | 'not-asked' =
+      const presence = stored?.presence === 'unknown' ? 'unknown' :
         rawVal === null || rawVal === undefined
           ? 'not-asked'
           : typeof rawVal === 'boolean'
@@ -976,7 +982,7 @@ export class ClinicalScoreService {
             : typeof rawVal === 'number'
               ? (code === 'angina-episodes-24h' && rawVal === 0 ? 'absent' : 'present')
               : (['never', 'none', 'negative'].includes(String(rawVal)) ? 'absent' : 'present')
-      const valueText =
+      const valueText = presence === 'unknown' ? '不详（患者答不清）' :
         rawVal === null || rawVal === undefined
           ? '没问到'
           : typeof rawVal === 'boolean'
@@ -1052,8 +1058,8 @@ export class ClinicalScoreService {
         const missingItems = (effective.pack.questionnaireItems ?? [])
           .filter(item => stageCodes === undefined || stageCodes.length === 0 || stageCodes.includes(item.code))
           .filter(item => !satisfiedCodes.includes(item.code))
-          .filter(item => itemsByCode.get(normalizeBedsideItemCode(item.code))?.presence === 'not-asked')
-          .map(item => ({ code: item.code, labelZh: item.labelZh }))
+          .filter(item => ['not-asked', 'unknown'].includes(itemsByCode.get(normalizeBedsideItemCode(item.code))?.presence ?? 'not-asked'))
+          .map(item => ({ code: item.code, labelZh: item.labelZh, presence: itemsByCode.get(normalizeBedsideItemCode(item.code))?.presence === 'unknown' ? 'unknown' as const : 'not-asked' as const }))
         if (missingItems.length > 0) {
           packMissing.push({
             missingCount: missingItems.length,
@@ -1288,7 +1294,7 @@ export class ClinicalScoreService {
     },
   ): { effects: CommandEffect[]; record: ClinicalRiskAssessmentRecord } {
     const existingRow = this.#repository.findLatestRiskAssessment(context, options.caseId)
-    const currentRevision = existingRow?.revision ?? 0
+    const currentRevision = this.latestRiskAssessment(context, options.caseId).revision
     if (currentRevision !== options.expectedRevision) options.onConflict()
     const previousValues = existingRow === undefined ? { ...EMPTY_RISK_VALUES } : existingRow.values
     const nextValues = mergeRiskValues(previousValues, options.fields)
@@ -2721,7 +2727,7 @@ export class ClinicalScoreService {
       source: ClinicalScoreSourceReference,
       ingestedObs?: unknown,
     ): void => {
-      if (fact.category !== 'laboratory' || fact.presence === 'not-asked') return
+      if (fact.category !== 'laboratory' || (fact.presence === 'not-asked' || fact.presence === 'unknown')) return
       const timestampMs = parseResourceTimestampMs(fact.effectiveAt ?? fact.reportedAt ?? fact.ingestedAt)
       const val = fact.value.normalizedValue
       if (typeof val === 'object' && val !== null && 'value' in val && 'unit' in val) {

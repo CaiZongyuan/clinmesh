@@ -23,6 +23,30 @@ import { expect, test } from './inpatient-pci.fixture.ts'
 import { openInpatientDisclosure, selectInpatientStage } from './inpatient-ui.ts'
 import { currentRoleHeader } from './request-role.ts'
 
+async function verifyUnknownRiskAnswers(page: Page, readPath: string, reopen: () => Promise<void>) {
+  for (const label of ['吸烟状态', '24h 心绞痛次数状态']) {
+    await page.getByRole('combobox', { name: label, exact: true }).click()
+    await page.getByRole('option', { name: '不详（患者答不清）', exact: true }).click()
+  }
+  const saved = page.waitForResponse(response => response.request().method() === 'PUT' && response.url().endsWith('/risk-assessment'))
+  await page.getByRole('button', { name: '保存风险评估', exact: true }).click()
+  expect((await saved).status()).toBe(200)
+  const state = await (await page.request.get(readPath)).json() as { items: Array<{ code: string; presence: string }> }
+  expect(state.items.find(i => i.code === 'smoking-status')?.presence).toBe('unknown')
+  expect(state.items.find(i => i.code === 'angina-episodes-24h')?.presence).toBe('unknown')
+  await page.reload()
+  await reopen()
+  await expect(page.getByRole('combobox', { name: '吸烟状态', exact: true })).toContainText('患者答不清')
+  await expect(page.getByRole('combobox', { name: '24h 心绞痛次数状态', exact: true })).toContainText('患者答不清')
+  await page.getByRole('combobox', { name: '吸烟状态', exact: true }).click()
+  await page.getByRole('option', { name: '既往戒烟', exact: true }).click()
+  await page.getByRole('combobox', { name: '24h 心绞痛次数状态', exact: true }).click()
+  await page.getByRole('option', { name: '明确次数', exact: true }).click()
+  const supplemented = page.waitForResponse(response => response.request().method() === 'PUT' && response.url().endsWith('/risk-assessment'))
+  await page.getByRole('button', { name: '保存风险评估', exact: true }).click()
+  expect((await supplemented).status()).toBe(200)
+}
+
 async function login(page: Page, origin: string, password: string, role: string, targetPath: string) {
   await page.request.post(`${origin}/api/auth/sign-out`, { headers: { origin } })
   const res = await page.request.post(`${origin}/api/auth/sign-in/email`, {
@@ -131,6 +155,10 @@ test('专病临床内核最小前端入口回归：五例病例包准备、住�
     const json = await res.json() as { riskAssessment?: { revision?: number } }
     return json.riskAssessment?.revision ?? 0
   }).toBe(1)
+  await verifyUnknownRiskAnswers(page, `${origin}/api/his/v1/inpatient/admissions/${startedIp.admissionId}/bedside-questionnaire`, async () => {
+    await page.getByRole('button', { name: new RegExp(regAdm.patientName) }).click()
+    await openInpatientDisclosure(page, '专病风险评估与临床评分')
+  })
 
   // Guideline topic display (zero AI call)
   await openInpatientDisclosure(page, '循证指南专题与参考意见')
@@ -208,6 +236,14 @@ test('专病临床内核最小前端入口回归：五例病例包准备、住�
 
   const readOp = async () => doctorCaseDetailSchema.parse(await (await page.request.get(`${origin}/api/his/v1/doctor/cases/${startedOp.outpatientCaseId}`)).json())
   const d1 = await readOp()
+  const openOutpatientRisk = async () => {
+    await page.locator(`[data-agent-selection="${startedOp.outpatientCaseId}"]`).click()
+    await page.locator('summary').filter({ hasText: '专病风险评估与临床评分' }).click()
+    await expect(page.getByRole('combobox', { name: '吸烟状态', exact: true })).toBeEnabled()
+  }
+  await page.reload()
+  await openOutpatientRisk()
+  await verifyUnknownRiskAnswers(page, `${origin}/api/his/v1/outpatient/cases/${startedOp.outpatientCaseId}/bedside-questionnaire`, openOutpatientRisk)
   const docDraft = clinicalDocumentDraftResponseSchema.parse(await (await apiPost(
     `/api/his/v1/encounters/${startedOp.encounterId}/clinical-document/draft`,
     {

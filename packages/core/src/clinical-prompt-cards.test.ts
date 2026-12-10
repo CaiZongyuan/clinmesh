@@ -90,6 +90,7 @@ function makeLedger(facts: ClinicalFact[]): ClinicalFactLedger {
       expiredCount: 0,
       externalUnverifiedCount: facts.filter(f => f.institutionScope === 'external' && !f.clinicianVerification.verified).length,
       notAskedCount: facts.filter(f => f.presence === 'not-asked').length,
+      unknownCount: facts.filter(f => f.presence === 'unknown').length,
       supersededCount: facts.filter(f => f.relation.supersededByFactId !== null).length,
       suspiciousCount: 0,
       totalFacts: facts.length,
@@ -589,7 +590,7 @@ describe('ClinicalPromptCard core engine', () => {
     })
 
     const missingKillip = builtOpen.cards.find(c => c.cardId.includes('killip-class'))
-    expect(missingKillip?.summary).toBe('Killip 心功能分级：没问到')
+    expect(missingKillip?.summary).toBe('Killip 心功能分级：没问到（尚未询问）')
 
     const autoVerifiedClaimCard = builtOpen.cards.find(c => c.source.claimId === 'synthetic-pack-a-claim-1')
     expect(autoVerifiedClaimCard?.trialBadgeZh).toBe('试用版')

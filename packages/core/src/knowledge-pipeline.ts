@@ -1125,7 +1125,7 @@ export function buildConceptMappingImpactReport(input: {
     const stillEligibleFactIds = new Set(scoringAfter.facts.map(fact => fact.factId))
 
     for (const fact of input.ledger.facts) {
-      if (fact.recordStatus === 'entered-in-error' || fact.presence === 'not-asked') continue
+      if (fact.recordStatus === 'entered-in-error' || (fact.presence === 'not-asked' || fact.presence === 'unknown')) continue
       if (fact.itemCode.code !== beforeMapping.sourceCode) continue
       if (stillEligibleFactIds.has(fact.factId)) continue
 

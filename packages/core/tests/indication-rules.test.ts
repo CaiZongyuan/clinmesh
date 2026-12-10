@@ -73,6 +73,7 @@ function makeLedger(facts: ClinicalFact[]): ClinicalFactLedger {
       expiredCount: 0,
       externalUnverifiedCount: facts.filter(f => f.institutionScope === 'external' && !f.clinicianVerification.verified).length,
       notAskedCount: facts.filter(f => f.presence === 'not-asked').length,
+      unknownCount: facts.filter(f => f.presence === 'unknown').length,
       supersededCount: facts.filter(f => f.relation.supersededByFactId !== null).length,
       suspiciousCount: 0,
       totalFacts: facts.length,
@@ -207,6 +208,13 @@ function makeIndicationPack(overrides: Record<string, unknown> = {}) {
 }
 
 describe('evaluateOrderIndicationRules', () => {
+  it.each(['not-asked', 'unknown'] as const)('%s 不满足指征所需的已知检查输入', presence => {
+    const facts = ['11524-6', '2100404B'].map(code => makeFact({ factId: code, category: code === '11524-6' ? 'examination' : 'laboratory', itemCode: { code, display: '合成缺项', system: 'http://loinc.org' }, presence, value: { rawText: '患者答不清', normalizedValue: null } }))
+    const result = evaluateOrderIndicationRules({ itemCode: 'CT-CORONARY-CTA', orderDisplay: '冠状动脉 CTA', orderKind: 'imaging', ledger: makeLedger([makeFact(), ...facts]), packs: [makeIndicationPack()] })
+    expect(result.status).toBe('missing-inputs')
+    expect(result.missingInputs).toHaveLength(2)
+    expect(result.alerts).toEqual([])
+  })
   it('returns missing-inputs instead of firing no-indication when required tests are incomplete, ordered-only, or ineligible', () => {
     const pack = makeIndicationPack()
     const orderedOnlyEcg = makeFact({

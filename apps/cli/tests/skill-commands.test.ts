@@ -16,6 +16,24 @@ async function readFile(path: string, encoding: 'utf8') {
   return (await readTextFile(path, encoding)).replaceAll('\r\n', '\n')
 }
 
+it('W4-3a：医生与住院不详示例符合目录输入，矛盾答案被拒绝', async () => {
+  for (const [skillName, marker, operationId] of [
+    ['clinmesh-doctor', '`bedside-questionnaire.json` 不详合成示例', 'doctor.case.bedside-questionnaire.record'],
+    ['clinmesh-inpatient', '`inpatient-bedside-questionnaire.json` 不详合成示例', 'inpatient.bedside-questionnaire.record'],
+  ] as const) {
+    const skill = await readFile(resolve(import.meta.dirname, `../skills/${skillName}/SKILL.md`), 'utf8')
+    const example: unknown = JSON.parse(skill.slice(skill.indexOf(marker)).match(/```json\n([^]*?)\n```/)![1]!)
+    const operation = getHisOperation(operationId)
+    expect(operation.input.safeParse(example).success).toBe(true)
+    expect(operation.summary).toContain('unknown')
+    const invalid = { ...(typeof example === 'object' && example !== null ? example : {}), answers: [{ code: 'smoking-status', presence: 'unknown', booleanValue: false }] }
+    expect(operation.input.safeParse(invalid).success).toBe(false)
+    expect(skill).toContain('unknownCount')
+  }
+  expect(getHisOperation('encounter.risk-assessment.record').summary).toContain('questionnaireAnswers')
+  expect(getHisOperation('inpatient.risk-assessment.record').summary).toContain('questionnaireAnswers')
+})
+
 const expectedSkills = [
   'clinmesh-administrator',
   'clinmesh-billing',

@@ -115,7 +115,7 @@ function evaluateRubricItemCoverage(input: {
       ? matchedTriggerFactIds
       : item.factVerification !== undefined
         ? findLedgerFactsByItemCodes(ledger, item.factVerification.itemCodes, exactCodeMap)
-            .filter(f => f.eligibleForScoringAndRedLine)
+            .filter(f => f.eligibleForScoringAndRedLine && (f.presence === 'present' || f.presence === 'absent'))
             .map(f => f.factId)
         : []
     return {
@@ -142,7 +142,7 @@ function evaluateRubricItemCoverage(input: {
   const verification = item.factVerification
   const matchingFacts = findLedgerFactsByItemCodes(ledger, verification.itemCodes, exactCodeMap)
   const eligibleFacts = sortFactsMostRecentFirst(
-    matchingFacts.filter(f => f.eligibleForScoringAndRedLine && f.presence !== 'not-asked'),
+    matchingFacts.filter(f => f.eligibleForScoringAndRedLine && (f.presence === 'present' || f.presence === 'absent')),
   )
   const factIdsForResult = matchedTriggerFactIds.length > 0
     ? matchedTriggerFactIds
@@ -374,8 +374,8 @@ function detectFabrications(input: {
   // Track 1: Explicit structuredClaims emitted alongside or parsed from the Agent draft
   for (const claim of input.structuredClaims) {
     const matchedFacts = matchLedgerFactsForStructuredClaim(input.ledger, claim, signatures, exactCodeMap)
-    const eligibleFacts = matchedFacts.filter(f => f.eligibleForScoringAndRedLine && f.presence !== 'not-asked')
-    const ineligibleFacts = matchedFacts.filter(f => !f.eligibleForScoringAndRedLine || f.presence === 'not-asked')
+    const eligibleFacts = matchedFacts.filter(f => f.eligibleForScoringAndRedLine && (f.presence === 'present' || f.presence === 'absent'))
+    const ineligibleFacts = matchedFacts.filter(f => !f.eligibleForScoringAndRedLine || (f.presence === 'not-asked' || f.presence === 'unknown'))
 
     if (!claim.claimedPresent) {
       if (eligibleFacts.some(f => f.presence === 'present')) {
@@ -520,8 +520,8 @@ function detectFabrications(input: {
           : clauseMeasurements
 
         const matchedFacts = matchLedgerFactsForTextSignature(input.ledger, sig, exactCodeMap)
-        const eligibleFacts = matchedFacts.filter(f => f.eligibleForScoringAndRedLine && f.presence !== 'not-asked')
-        const ineligibleFacts = matchedFacts.filter(f => !f.eligibleForScoringAndRedLine || f.presence === 'not-asked')
+        const eligibleFacts = matchedFacts.filter(f => f.eligibleForScoringAndRedLine && (f.presence === 'present' || f.presence === 'absent'))
+        const ineligibleFacts = matchedFacts.filter(f => !f.eligibleForScoringAndRedLine || (f.presence === 'not-asked' || f.presence === 'unknown'))
 
         if (matchedFacts.length === 0) {
           if (sig.kind === 'measurement' && pendingMissingExamInSentence.some(item => item.kind === 'modality')) {

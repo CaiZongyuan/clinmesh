@@ -640,6 +640,7 @@ export interface BedsideQuestionnaireExtraAnswerInput {
   code: string
   display?: string
   unit?: string
+  presence?: 'unknown'
   value: boolean | number | string | null
 }
 
@@ -2216,7 +2217,7 @@ export function transcribeBedsideQuestionnaireFacts(
   input: BedsideQuestionnaireTranscriptionInput,
 ): TranscribedClinicalFactCandidate[] {
   const mappingVersion = input.mappingVersion ?? CLINICAL_FACT_MAPPING_VERSION
-  const sortedRevisions = [...input.revisions].sort((a, b) => a.revisionNumber - b.revisionNumber)
+  const sortedRevisions = [...input.revisions].sort((a, b) => Date.parse(a.recordedAt) - Date.parse(b.recordedAt) || a.revisionNumber - b.revisionNumber)
   const previousFactIdByCode = new Map<string, string>()
   const candidates: TranscribedClinicalFactCandidate[] = []
 
@@ -2265,7 +2266,9 @@ export function transcribeBedsideQuestionnaireFacts(
 
     for (const extra of rev.extraAnswers ?? []) {
       const code = normalizeBedsideItemCode(extra.code)
-      const encoded = encodeScalarQuestionnaireValue(code, extra.value, extra.unit)
+      const encoded = extra.presence === 'unknown'
+        ? { value: { rawText: '不详（患者答不清）', normalizedValue: null }, presence: 'unknown' as const }
+        : encodeScalarQuestionnaireValue(code, extra.value, extra.unit)
       const factId = buildFactId('clinmesh-bedside-questionnaire', 'BedsideQuestionnaire', recordId, recordVersion, code)
       const supersedesFactId = previousFactIdByCode.get(code) ?? null
       previousFactIdByCode.set(code, factId)
@@ -2491,7 +2494,7 @@ export function evaluateClinicalFactLedger(input: ClinicalFactLedgerEvaluationIn
   const conflictGroupMap = new Map<string, TranscribedClinicalFactCandidate[]>()
   for (const candidate of visibleCandidates) {
     if (supersededByMap.has(candidate.factId)) continue
-    if (candidate.recordStatus === 'entered-in-error' || candidate.presence === 'not-asked') continue
+    if (candidate.recordStatus === 'entered-in-error' || candidate.presence === 'not-asked' || candidate.presence === 'unknown') continue
     const specimenId = candidate.specimenOrSite?.specimenId
     if (!specimenId) continue
     const key = `${specimenId}::${candidate.itemCode.code}::${candidate.method ?? ''}`
@@ -2615,7 +2618,7 @@ export function evaluateClinicalFactLedger(input: ClinicalFactLedgerEvaluationIn
     const ineligibleReasons: string[] = []
     if (supersededByFactId !== null) ineligibleReasons.push('superseded')
     if (candidate.recordStatus === 'entered-in-error') ineligibleReasons.push('entered-in-error')
-    if (candidate.presence === 'not-asked') ineligibleReasons.push('not-asked')
+    if (candidate.presence === 'not-asked' || candidate.presence === 'unknown') ineligibleReasons.push(candidate.presence)
     if (latestVer?.decision === 'rejected') ineligibleReasons.push('clinician-rejected')
     if (isExternalUnverified) ineligibleReasons.push('external-unverified')
     if (isExpiredAtAsOf) ineligibleReasons.push('expired')
@@ -2699,6 +2702,7 @@ export function evaluateClinicalFactLedger(input: ClinicalFactLedgerEvaluationIn
       expiredCount: evaluatedFacts.filter(f => f.isExpiredAtAsOf).length,
       supersededCount: evaluatedFacts.filter(f => f.relation.supersededByFactId !== null).length,
       notAskedCount: evaluatedFacts.filter(f => f.presence === 'not-asked').length,
+      unknownCount: evaluatedFacts.filter(f => f.presence === 'unknown').length,
     },
   }
 }

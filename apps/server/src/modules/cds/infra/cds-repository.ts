@@ -1,3 +1,4 @@
+import { clinicalFactSubjectKindSchema, type ClinicalFactSubjectKind } from '@clinmesh/contracts/clinical-fact-ledger'
 import type {
   ClinicalOverrideReason,
   ClinicalQualityAlert,
@@ -68,7 +69,7 @@ export interface InsertBedsideAnswersRow {
   readonly recordedByActorId: string
   readonly revision: number
   readonly subjectId: string
-  readonly subjectKind: 'outpatient' | 'inpatient'
+  readonly subjectKind: ClinicalFactSubjectKind
 }
 
 export interface InsertRiskAssessmentRow {
@@ -182,17 +183,24 @@ export class CdsRepository {
 
   findLatestBedsideAnswers(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
-    subjectKind: 'outpatient' | 'inpatient',
+    subjectKind: ClinicalFactSubjectKind,
     subjectId: string,
+    cutoffIso?: string,
   ): StoredBedsideAnswersRow | undefined {
-    const row = bedsideAnswersRowSchema.optional().parse(
-      this.#database.driver.prepare(`
-        SELECT answers_json, recorded_at, recorded_by_actor_id, revision
-        FROM bedside_questionnaire_answers
-        WHERE workspace_id = ? AND epoch = ? AND subject_kind = ? AND subject_id = ?
-        ORDER BY revision DESC LIMIT 1
-      `).get(context.workspaceId, context.epoch, subjectKind, subjectId),
-    )
+    const row = cutoffIso === undefined
+      ? bedsideAnswersRowSchema.optional().parse(this.#database.driver.prepare(`
+          SELECT answers_json, recorded_at, recorded_by_actor_id, revision
+          FROM bedside_questionnaire_answers
+          WHERE workspace_id = ? AND epoch = ? AND subject_kind = ? AND subject_id = ?
+          ORDER BY revision DESC LIMIT 1
+        `).get(context.workspaceId, context.epoch, subjectKind, subjectId))
+      : z.array(bedsideAnswersRowSchema).parse(this.#database.driver.prepare(`
+          SELECT answers_json, recorded_at, recorded_by_actor_id, revision
+          FROM bedside_questionnaire_answers
+          WHERE workspace_id = ? AND epoch = ? AND subject_kind = ? AND subject_id = ?
+          ORDER BY revision DESC
+        `).all(context.workspaceId, context.epoch, subjectKind, subjectId))
+        .find(item => isAtOrBeforeCutoff(item.recorded_at, cutoffIso))
     if (row === undefined) return undefined
     return {
       answers: z.array(bedsideQuestionnaireValueInputSchema).parse(JSON.parse(row.answers_json)),
@@ -340,14 +348,14 @@ export class CdsRepository {
     recorded_at: string
     revision: number
     subject_id: string
-    subject_kind: 'outpatient' | 'inpatient'
+    subject_kind: ClinicalFactSubjectKind
   }> {
     return z.array(z.object({
       answers_json: z.string().min(1),
       recorded_at: z.string().min(1),
       revision: z.number().int().positive(),
       subject_id: z.string().min(1),
-      subject_kind: z.enum(['outpatient', 'inpatient']),
+      subject_kind: clinicalFactSubjectKindSchema,
     }).strict()).parse(
       this.#database.driver.prepare(`
         SELECT subject_kind, subject_id, revision, answers_json, recorded_at

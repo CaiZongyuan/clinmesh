@@ -1631,15 +1631,16 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
         if (!questionnaireCodes.includes(qItem.code)) continue
         if (input.satisfiedBedsideCodes?.includes(qItem.code)) continue
         const existingFacts = activeFactsByCode.get(qItem.code) ?? []
-        const hasAskedAnswer = existingFacts.some(f => f.presence !== 'not-asked')
+        const hasAskedAnswer = existingFacts.some(f => f.presence === 'present' || f.presence === 'absent')
         if (hasAskedAnswer) continue
+        const missingLabel = existingFacts.some(f => f.presence === 'unknown') ? '不详（患者答不清）' : '没问到（尚未询问）'
         cards.push(clinicalPromptCardSchema.parse({
           basedOnFactVersions: [],
           blockingTier: 'none',
           cardId: `encounter-open:missing-question:${packId}:${qItem.code}`,
           category: 'missing-fact',
           deliveryMode: 'display',
-          detail: `${effective.pack.manifest.titleZh}${activeStage ? `（${activeStage.titleZh}）` : ''}需要核对床旁问诊项目“${qItem.labelZh}”，当前总账状态为没问到，须补问并录入后再采纳依赖该项的危险分层或方案。`,
+          detail: `${effective.pack.manifest.titleZh}${activeStage ? `（${activeStage.titleZh}）` : ''}需要核对床旁问诊项目“${qItem.labelZh}”，当前总账状态为${missingLabel}，须补问并录入后再采纳依赖该项的危险分层或方案。`,
           indicator: 'warning',
           knowledgeSnapshotVersion: snapshotVersion,
           knowledgeStatus: packStatus,
@@ -1658,7 +1659,7 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
               labelZh: `补充询问并记录${qItem.labelZh}`,
             },
           ],
-          summary: `${qItem.labelZh}：没问到`,
+          summary: `${qItem.labelZh}：${missingLabel}`,
           timing: 'encounter-open',
           ...packBadge,
         }))

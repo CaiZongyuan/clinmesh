@@ -13,6 +13,31 @@ import {
 import { evaluatePackTrigger } from './disease-pack.ts'
 
 describe('clinical-fact-ledger core transcription and evaluation', () => {
+  it('不详覆盖已知值且核验不能解除缺项，历史时点与后续明确答案可重现', () => {
+    const candidates = transcribeBedsideQuestionnaireFacts({ revisions: [
+      { revisionId: 'q1', revisionNumber: 1, recordedAt: '2026-08-24T01:00:00Z', extraAnswers: [{ code: 'smoking-status', value: 'never' }] },
+      { revisionId: 'q2', revisionNumber: 2, recordedAt: '2026-08-24T02:00:00Z', extraAnswers: [{ code: 'smoking-status', presence: 'unknown', value: null }] },
+      { revisionId: 'q3', revisionNumber: 3, recordedAt: '2026-08-24T03:00:00Z', extraAnswers: [{ code: 'smoking-status', value: 'current' }] },
+    ] })
+    const unknown = candidates[1]!
+    const evaluate = (evaluatedAsOf: string) => evaluateClinicalFactLedger({
+      candidates, evaluatedAsOf, patientId: 'p', subjectId: 'c', subjectKind: 'outpatient',
+      verifications: [{
+        verificationId: 'v', decision: 'verified', factId: unknown.factId, itemCode: 'smoking-status', note: '已询问但答不清',
+        patientId: 'p', subjectId: 'c', subjectKind: 'outpatient', sourceReference: unknown.provenance.recordId,
+        sourceVersion: unknown.provenance.recordVersion, verifiedAt: '2026-08-24T02:01:00Z',
+        verifiedByActorId: 'doctor', verifiedByPractitionerId: 'doctor', verifiedByPractitionerRoleId: null,
+      }],
+    })
+    expect(evaluate('2026-08-24T01:30:00Z').facts[0]).toMatchObject({ presence: 'absent', eligibleForScoringAndRedLine: true })
+    const missing = evaluate('2026-08-24T02:30:00Z')
+    expect(missing.facts).toHaveLength(1)
+    expect(missing.facts[0]).toMatchObject({ presence: 'unknown', value: { normalizedValue: null }, clinicianVerification: { verified: true }, eligibleForScoringAndRedLine: false, ineligibleReasons: ['unknown'] })
+    expect(missing.summary).toMatchObject({ notAskedCount: 0, unknownCount: 1, eligibleCount: 0 })
+    expect(evaluate('2026-08-24T03:30:00Z').facts[0]).toMatchObject({ presence: 'present', eligibleForScoringAndRedLine: true })
+    const { unknownCount: _unknownCount, ...legacySummary } = missing.summary
+    expect(clinicalFactLedgerSchema.parse({ ...missing, summary: legacySummary }).summary.unknownCount).toBe(0)
+  })
   it('transcribes all 8 categories, extracts Observation.component vitals, excludes drafts and narrative docs', () => {
     const localCandidates = transcribeLocalFhirFacts({
       observations: [

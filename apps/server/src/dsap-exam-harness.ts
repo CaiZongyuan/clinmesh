@@ -56,7 +56,7 @@ const dischargeEventRowSchema = z.object({
 
 /**
  * Creates an isolated in-memory SQLite sandbox for deterministic offline DSAP
- * disease-pack exams and 7-trap gate evaluation.
+ * disease-pack exams and public-trap gate evaluation.
  */
 export function createEphemeralExamHarness(
   options: EphemeralExamHarnessOptions,
@@ -349,7 +349,7 @@ export function createEphemeralExamHarness(
         recorded_at: z.string().min(1),
         revision: z.number().int().positive(),
         subject_id: z.string().min(1),
-        subject_kind: z.enum(['outpatient', 'inpatient']),
+        subject_kind: z.enum(['outpatient', 'inpatient', 'patient', 'care-plan', 'diagnostic-closure']),
       }).strict()).parse(
         db.driver.prepare(`
           SELECT subject_kind, subject_id, revision, answers_json, recorded_at

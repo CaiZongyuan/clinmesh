@@ -576,6 +576,7 @@ describe('disease-pack operator host runtime integration (W5-2a1)', () => {
       JSON.stringify([
         { code: 'smoking-status', textValue: 'never' },
         { booleanValue: null, code: 'family-history-cad' },
+        { code: 'prior-bleeding-history', presence: 'unknown' },
       ]),
       actor.actorId,
       '2026-12-09T09:00:00+08:00',
@@ -592,6 +593,10 @@ describe('disease-pack operator host runtime integration (W5-2a1)', () => {
     expect(extFact!.eligibleForScoringAndRedLine).toBe(false)
     const notAskedFact = rawLedger.facts.find(f => f.category === 'bedside-questionnaire' && f.presence === 'not-asked')
     expect(notAskedFact).toBeDefined()
+    expect(rawLedger.facts.find(f => f.presence === 'unknown')).toMatchObject({
+      eligibleForScoringAndRedLine: false,
+      value: { normalizedValue: null },
+    })
 
     // Execute operator with valid param override
     const result1 = await runtime.clinicalEvidence.executePackOperator({

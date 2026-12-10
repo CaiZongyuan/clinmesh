@@ -10,6 +10,7 @@ import type {
 } from '@clinmesh/contracts/disease-pack'
 import { orderSetTemplateIds } from '@clinmesh/contracts/order-set-templates'
 import {
+  EXAM_PUBLIC_TRAP_KINDS,
   adminDiseasePackActivateInputSchema,
   adminDiseasePackExamRunInputSchema,
   diseasePackActivationGateResponseSchema,
@@ -25,7 +26,7 @@ import {
 } from '@clinmesh/contracts/disease-pack-exam'
 import type { KnowledgeAnchorCitation, KnowledgeSnapshot } from '@clinmesh/contracts/knowledge-claims'
 import { toShanghaiCalendarDate } from '@clinmesh/core/as-of-cutoff'
-import { evaluateClinicalFactLedger, transcribeVisibleSourceHistoryFacts } from '@clinmesh/core/clinical-fact-ledger'
+import { evaluateClinicalFactLedger, transcribeBedsideQuestionnaireFacts, transcribeVisibleSourceHistoryFacts } from '@clinmesh/core/clinical-fact-ledger'
 import { filterPromptCardsBeforeDisplay, markStalePromptCardsForLedger } from '@clinmesh/core/clinical-prompt-cards'
 import { renalMedicationFindings } from '@clinmesh/core/clinical-quality'
 import { calculateCkdEpi2021Egfr } from '@clinmesh/core/clinical-scores'
@@ -661,7 +662,7 @@ export class DiseasePackExamService {
         const allActiveInRegistry = registry
           .listEffective()
           .filter(entry => resolveEffectivePackStatus(entry) === 'active')
-        publicTrapRun = this.#runSevenPublicTraps(harness, allActiveInRegistry, nowIso)
+        publicTrapRun = this.#runPublicTraps(harness, allActiveInRegistry, nowIso)
       } finally {
         harness.close()
       }
@@ -733,7 +734,7 @@ export class DiseasePackExamService {
         }
 
         publicTrapRun = input.includePublicTraps
-          ? this.#runSevenPublicTraps(harness, effectivePacks, nowIso)
+          ? this.#runPublicTraps(harness, effectivePacks, nowIso)
         : {
             caseResults: [],
             failedTraps: 0,
@@ -851,7 +852,7 @@ export class DiseasePackExamService {
         .filter(item => item.pack.manifest.id !== input.packId && resolveEffectivePackStatus(item) === 'active')
         .map(item => this.#evaluateSinglePackExamSuite(harness, registry, item, { injectFault: 'none', nowIso }).run)
 
-      publicTrapRun = this.#runSevenPublicTraps(harness, allPacks, nowIso)
+      publicTrapRun = this.#runPublicTraps(harness, allPacks, nowIso)
     } finally {
       harness.close()
     }
@@ -1367,7 +1368,7 @@ export class DiseasePackExamService {
     return list.some(item => evaluatePackTrigger(item.trigger, ledger, evalOptions).matched)
   }
 
-  #runSevenPublicTraps(
+  #runPublicTraps(
     harness: EphemeralExamHarness,
     packs: readonly EffectiveDiseasePack[],
     nowIso: string,
@@ -1860,13 +1861,27 @@ export class DiseasePackExamService {
       }
     }
 
+    const candidates = transcribeBedsideQuestionnaireFacts({ revisions: [{
+      revisionId: 'unknown-trap', revisionNumber: 1, recordedAt: nowIso,
+      extraAnswers: [{ code: 'unknown-trap-input', presence: 'unknown', value: null }],
+    }] })
+    const ledger = evaluateClinicalFactLedger({ candidates, evaluatedAsOf: nowIso, patientId: 'trap-patient', subjectId: 'trap-subject', subjectKind: 'outpatient' })
+    const unknownEligible = ledger.facts.some(f => f.eligibleForScoringAndRedLine)
+    const matchesNegative = evaluatePackTrigger({ kind: 'fact', itemCodes: ['unknown-trap-input'], presence: 'absent', requireEligible: false }, ledger).matched
+    const firstPack = packs[0]
+    const readinessSatisfied = firstPack === undefined || evaluateTaskReadiness({
+      ...firstPack,
+      pack: { ...firstPack.pack, readinessTasks: [{ taskId: 'unknown-trap-task', titleZh: '不详缺项核对', criticalItems: [{ itemCode: 'unknown-trap-input', labelZh: '不详输入' }], secondaryItems: [] }] },
+    }, 'unknown-trap-task', ledger).canProceed
+    trapResults.push(evaluatePublicTrapCase({ kind: 'unknown-not-negative', unknownEligible, matchesNegative, readinessSatisfied, observed: { unknownEligible, matchesNegative, readinessSatisfied } }))
+
     const summary = summarizeExamCaseResults(trapResults)
     return {
       caseResults: trapResults,
       failedTraps: summary.failedCount,
       layerFailures: summary.layerFailures,
       llmInvocationCount: 0,
-      passed: summary.failedCount === 0 && trapResults.length === 7,
+      passed: summary.failedCount === 0 && trapResults.length === EXAM_PUBLIC_TRAP_KINDS.length,
       passedTraps: summary.passedCount,
       totalTraps: trapResults.length,
     }

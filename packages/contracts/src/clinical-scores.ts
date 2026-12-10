@@ -6,8 +6,13 @@ export const bedsideQuestionnaireValueInputSchema = z.object({
   booleanValue: z.boolean().nullable().optional(),
   code: z.string().trim().min(1).max(128),
   numberValue: z.number().finite().nullable().optional(),
+  presence: z.literal('unknown').optional(),
   textValue: z.string().trim().min(1).max(500).nullable().optional(),
-}).strict()
+}).strict().refine(answer => answer.presence !== 'unknown'
+  || (answer.booleanValue == null && answer.numberValue == null && answer.textValue == null), {
+  message: '不详答案不能同时携带明确答案',
+  path: ['presence'],
+})
 export type BedsideQuestionnaireValueInput = z.infer<typeof bedsideQuestionnaireValueInputSchema>
 
 export const killipClassSchema = z.enum(['I', 'II', 'III', 'IV'])
@@ -58,6 +63,7 @@ export const clinicalRiskAssessmentRecordSchema = z.object({
   observationId: z.string().min(1).nullable(),
   observationVersion: z.string().min(1).nullable(),
   provenanceId: z.string().min(1).nullable(),
+  questionnaireAnswers: z.array(bedsideQuestionnaireValueInputSchema).max(128).optional(),
   recordedAt: z.iso.datetime({ offset: true }).nullable(),
   recordedBy: z.string().min(1).nullable(),
   revision: z.number().int().nonnegative(),
@@ -278,7 +284,7 @@ export const bedsideQuestionnaireItemStateSchema = z.object({
   numberValue: z.number().finite().nullable().optional(),
   options: z.array(z.string().trim().min(1).max(128)).max(32).optional(),
   packIds: z.array(z.string().regex(/^[a-z0-9-]{1,64}$/)).min(1),
-  presence: z.enum(['present', 'absent', 'not-asked']),
+  presence: z.enum(['present', 'absent', 'not-asked', 'unknown']),
   recordedAt: z.iso.datetime({ offset: true }).nullable(),
   recordedBy: z.string().min(1).nullable(),
   textValue: z.string().nullable().optional(),
@@ -293,6 +299,7 @@ export const bedsidePackMissingSchema = z.object({
   missingItems: z.array(z.object({
     code: z.string().trim().min(1).max(128),
     labelZh: z.string().trim().min(1).max(1000),
+    presence: z.enum(['not-asked', 'unknown']).optional(),
   }).strict()).min(1).max(128),
   packId: z.string().regex(/^[a-z0-9-]{1,64}$/),
   titleZh: z.string().trim().min(1).max(200),

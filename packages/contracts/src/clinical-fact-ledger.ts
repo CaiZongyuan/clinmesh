@@ -84,7 +84,7 @@ export type ClinicalFactInstitutionScope = z.infer<typeof clinicalFactInstitutio
 export const clinicalFactRecordStatusSchema = z.enum(['final', 'amended', 'corrected', 'entered-in-error'])
 export type ClinicalFactRecordStatus = z.infer<typeof clinicalFactRecordStatusSchema>
 
-export const clinicalFactPresenceSchema = z.enum(['present', 'absent', 'not-asked'])
+export const clinicalFactPresenceSchema = z.enum(['present', 'absent', 'not-asked', 'unknown'])
 export type ClinicalFactPresence = z.infer<typeof clinicalFactPresenceSchema>
 
 export const clinicalFactRelationSchema = z.object({
@@ -172,6 +172,7 @@ export const clinicalFactLedgerSummarySchema = z.object({
   expiredCount: z.number().int().nonnegative(),
   supersededCount: z.number().int().nonnegative(),
   notAskedCount: z.number().int().nonnegative(),
+  unknownCount: z.number().int().nonnegative().default(0),
 }).strict()
 export type ClinicalFactLedgerSummary = z.infer<typeof clinicalFactLedgerSummarySchema>
 

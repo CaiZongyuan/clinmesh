@@ -1082,6 +1082,7 @@ function matchesFactLeaf(
   vocabulary?: ConceptVocabulary,
   asOfDate?: string,
 ): boolean {
+  if (fact.presence !== 'present' && fact.presence !== 'absent') return false
   if (node.category !== undefined && fact.category !== node.category) return false
   if (node.presence !== fact.presence) return false
   if (node.requireEligible && !fact.eligibleForScoringAndRedLine) return false
@@ -1497,8 +1498,8 @@ function evaluateReadinessItem(
   const ineligibleReasons: string[] = []
 
   for (const fact of matchingFacts) {
-    if (fact.presence === 'not-asked') {
-      ineligibleReasons.push('not-asked')
+    if (fact.presence === 'not-asked' || fact.presence === 'unknown') {
+      ineligibleReasons.push(fact.presence)
       continue
     }
     if (!fact.eligibleForScoringAndRedLine) {
@@ -1679,6 +1680,7 @@ export function filterLedgerForTaskView(
       expiredCount: scopedFacts.filter(f => f.isExpiredAtAsOf).length,
       externalUnverifiedCount: scopedFacts.filter(f => f.qualityFlags.includes('external-unverified')).length,
       notAskedCount: scopedFacts.filter(f => f.presence === 'not-asked').length,
+      unknownCount: scopedFacts.filter(f => f.presence === 'unknown').length,
       supersededCount: scopedFacts.filter(f => f.relation.supersededByFactId !== null).length,
       suspiciousCount: scopedFacts.filter(f => f.qualityFlags.includes('suspicious')).length,
       totalFacts: scopedFacts.length,

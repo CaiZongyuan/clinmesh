@@ -138,6 +138,14 @@ function buildFhGoldenLikeCandidates(): TranscribedFactCandidate[] {
 }
 
 describe('matchPhenotypeCandidates deterministic cross-time phenotype matcher', () => {
+  it.each(['not-asked', 'unknown'] as const)('%s 在核验前后均不能贡献表型，即使保留旧标准化值', presence => {
+    for (const verifyExternal of [false, true]) {
+      const ledger = buildEvaluatedLedger({ candidates: buildFhGoldenLikeCandidates().map(c => ({ ...c, presence })), verifyExternal })
+      const result = matchPhenotypeCandidates({ asOf: ledger.trace.evaluatedAsOf, knowledgeBase: SYNTHETIC_PHENOTYPE_KB, ledger, patientBirthDate: '1988-03-18', patientSex: 'male', timing: 'encounter-open', vocabulary: PUBLIC_CONCEPT_VOCABULARY })
+      expect(result.candidates).toEqual([])
+      expect(result.promptCards).toEqual([])
+    }
+  })
   it('detects cross-time FH clues across 2023-2026 without E78.01, converts units, preserves >180d verified longitudinal labs, and produces non-blocking cards', () => {
     const ledger = buildEvaluatedLedger({
       candidates: buildFhGoldenLikeCandidates(),

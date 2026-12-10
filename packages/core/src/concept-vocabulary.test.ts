@@ -69,6 +69,7 @@ function makeLedger(facts: ClinicalFact[], asOf = '2026-08-24T12:00:00+08:00'): 
       expiredCount: 0,
       externalUnverifiedCount: 0,
       notAskedCount: 0,
+      unknownCount: 0,
       supersededCount: 0,
       suspiciousCount: 0,
       totalFacts: facts.length,
@@ -83,6 +84,12 @@ function makeLedger(facts: ClinicalFact[], asOf = '2026-08-24T12:00:00+08:00'): 
 }
 
 describe('concept-vocabulary core engine', () => {
+  it.each(['not-asked', 'unknown'] as const)('%s 不参与概念规则或红线输入解析', presence => {
+    const ledger = makeLedger([makeFact({ factId: 'unknown-creat', category: 'laboratory', itemCode: { code: '2160-0', system: 'http://loinc.org', display: '肌酐' }, presence, value: { rawText: '答不清', normalizedValue: null } })])
+    for (const mode of ['hint', 'scoring-or-redline'] as const) {
+      expect(resolveLedgerFactsForConcept({ ledger, mode, targetConceptCode: '2160-0', vocabulary: PUBLIC_CONCEPT_VOCABULARY }).facts).toEqual([])
+    }
+  })
   it('provides public 3-layer hierarchy, pharmacology classes, ancestors & descendants', () => {
     expect(getConceptAncestors('nstemi', PUBLIC_CONCEPT_VOCABULARY)).toEqual([
       'myocardial-infarction',
