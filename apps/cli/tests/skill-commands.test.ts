@@ -39,6 +39,25 @@ it('W4-3a：医生与住院不详示例符合目录输入，矛盾答案被拒�
   }
 })
 
+it('W5-2b2：动作上下文示例与受控目录和历史恢复合同一致', async () => {
+  const inpatient = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-inpatient/SKILL.md'), 'utf8')
+  const doctor = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
+  const example = JSON.parse(inpatient.match(/`inpatient-action-prompts\.json`[^]*?```json\n([^]*?)\n```/)![1]!) as Record<string, unknown>
+  const operation = getHisOperation('inpatient.clinical-prompts.read')
+  expect(operation.input.parse(example)).toEqual({ admissionId: 'synthetic-admission', timing: 'action', actionContext: { actionId: 'inpatient.pci-selection.confirm', contextKey: 'pci-plan' } })
+  expect(operation.input.safeParse({ ...example, timing: 'pci-plan', actionContext: undefined }).success).toBe(false)
+  expect(operation.input.safeParse({ ...example, actionContext: { actionId: 'arbitrary.write', contextKey: 'pci-plan' } }).success).toBe(false)
+  for (const id of ['doctor.case.clinical-prompts.read', 'inpatient.clinical-prompts.read', 'doctor.case.clinical-prompts.dismiss', 'inpatient.clinical-prompts.dismiss']) {
+    expect(getHisOperation(id).version).toBe(2)
+    expect(getHisOperation(id).summary).toContain('actionContext')
+  }
+  for (const text of [inpatient, doctor]) {
+    expect(text).toContain('原幂等键恢复已有回执')
+    expect(text).toContain('INVALID_INPUT')
+    expect(text).toContain('contextKey')
+  }
+})
+
 const expectedSkills = [
   'clinmesh-administrator',
   'clinmesh-billing',

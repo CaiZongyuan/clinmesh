@@ -163,6 +163,12 @@ import {
   type DiseasePackTriggerAnchor,
   type DiseasePackTriggerNode,
 } from './disease-pack-triggers.ts'
+import {
+  clinicalPromptActionContextSchema,
+  clinicalPromptTimingSchema,
+  sameClinicalPromptActionContext,
+  validateClinicalPromptContext,
+} from './clinical-prompt-context.ts'
 import { clinicalPromptFactVersionRefSchema } from './clinical-prompt-cards.ts'
 import { guidelineTopicIdSchema } from './guideline-topics.ts'
 import { commandResponseSchema } from './his.ts'
@@ -706,22 +712,20 @@ export const diseasePackIndicationRuleSchema = z.object({
 }).strict()
 
 export const diseasePackRiskTagSchema = z.object({
+  actionContext: clinicalPromptActionContextSchema.optional(),
   candidateMedicationClasses: z.array(boundedCode).min(1).max(16).optional(),
   condition: diseasePackTriggerNodeSchema,
   descriptionZh: nonEmptyText.optional(),
   id: diseasePackSlugSchema,
   labelZh: nonEmptyText,
   severity: z.enum(['info', 'warning', 'critical']),
-  timing: z.enum([
-    'encounter-open',
-    'order-draft-select',
-    'order-sign',
-    'encounter-complete',
-    'pci-plan',
-    'discharge',
-    'report-arrived',
-  ]).optional(),
-}).strict()
+  timing: clinicalPromptTimingSchema.optional(),
+}).strict().superRefine((tag, ctx) => {
+  validateClinicalPromptContext(tag, ctx)
+  if (tag.actionContext !== undefined && tag.candidateMedicationClasses !== undefined) {
+    ctx.addIssue({ code: 'custom', path: ['candidateMedicationClasses'], message: 'Medication draft selection cannot also declare an action context' })
+  }
+})
 export type DiseasePackRiskTag = z.infer<typeof diseasePackRiskTagSchema>
 
 export const diseasePackExamSeedFactSchema = z.object({
@@ -866,6 +870,7 @@ export const diseasePackReadinessSectionSchema = z.object({
 }).strict()
 
 export const diseasePackClinicalSectionSchema = z.object({
+  actionContexts: z.array(clinicalPromptActionContextSchema).max(32).optional(),
   confusablePacks: z.array(diseasePackConfusablePackSchema).max(32).optional(),
   exitCriteria: z.array(diseasePackExitCriterionSchema).max(32).optional(),
   formulaRefs: z.array(diseasePackFormulaRefSchema).max(32).optional(),
@@ -914,6 +919,7 @@ export const DISEASE_PACK_DATA_SECTION_SCHEMAS = {
 } as const satisfies Record<DiseasePackDataSectionFilename, z.ZodTypeAny>
 
 export const diseasePackSchema = z.object({
+  actionContexts: z.array(clinicalPromptActionContextSchema).max(32).optional(),
   conceptVocabulary: conceptVocabularySchema.optional(),
   confusablePacks: z.array(diseasePackConfusablePackSchema).max(32).optional(),
   examSuite: diseasePackExamSuiteSchema,
@@ -940,6 +946,16 @@ export const diseasePackSchema = z.object({
   toolPolicy: diseasePackToolPolicySchema,
   triggers: z.array(diseasePackTriggerRuleSchema).min(1).max(32),
 }).strict().superRefine((pack, ctx) => {
+  const contexts = pack.actionContexts ?? []
+  const keys = contexts.map(context => `${context.actionId}:${context.contextKey}`)
+  if (new Set(keys).size !== keys.length) {
+    ctx.addIssue({ code: 'custom', path: ['actionContexts'], message: 'Duplicate action context declaration' })
+  }
+  for (const [index, tag] of (pack.riskTags ?? []).entries()) {
+    if (tag.actionContext !== undefined && !contexts.some(context => sameClinicalPromptActionContext(context, tag.actionContext))) {
+      ctx.addIssue({ code: 'custom', path: ['riskTags', index, 'actionContext'], message: 'Risk tag must reference an action context declared by this pack' })
+    }
+  }
   if (pack.manifest.packType === 'full') {
     if (pack.stages.length === 0) {
       ctx.addIssue({
@@ -1094,6 +1110,7 @@ export const diseasePackSchema = z.object({
 export type DiseasePack = z.infer<typeof diseasePackSchema>
 
 export const diseasePackDeclarationSchema = z.object({
+  actionContexts: z.array(clinicalPromptActionContextSchema).max(32).optional(),
   contentHash: diseasePackSha256Schema,
   followUpProtocols: z.array(diseasePackFollowUpProtocolSchema),
   manifest: diseasePackDeclarationManifestSchema,

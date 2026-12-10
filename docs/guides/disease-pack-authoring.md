@@ -66,6 +66,7 @@
 - `data/follow-up-protocols.json`：声明完整包的随访方案（`Care Protocol`），含 `id`、`version`、`titleZh`、适用阶段 `applicableStageIds`（无论包是否声明阶段均强制校验存在于 `data/stages.json`）、候选随访时点 `candidateTimepoints`（相对计划生效日的 `offsetDays`、前后允许窗口 `windowBeforeDays`/`windowAfterDays` 及按概念编码列出的 `symptom-question` / `measurement` / `medication-adherence` 采集项）、可选派生输入 `derivedInputs`（如由随访血肌酐 `2160-0` 经 `ckd-epi-2021` 派生 eGFR，其 `sourceCollectionConceptCodes` 须在时点采集项中出现）、宣教节点 `educationNodes`、异常分级规则 `abnormalityRules`（每条强制经 `inputSource` 绑定到具体 `collectionItemIds` 或 `derivedInputId` 并核对 `conceptCode` 一致，确定性阈值映射 `urgent-red-flag | same-day-manual | routine`，支持 `discontinuation-inquiry` 表达尚未停药的停药询问）、升级阈值 `escalationThresholds`、退出条件 `exitConditions`、必须面对面的时点 `mandatoryInPersonTimepointIds` 与转介条件 `referralConditions`。
 - `data/summary-blocks.json`：声明门诊摘要积木（`Summary Block`），仅限三类——关键指标与评分（`key-metrics-and-scores`，列出输入概念或平台算子引用并强制声明缺失展示策略 `missingDisplayPolicy`）、多时点趋势（`multi-timepoint-trend`，含概念、时间窗 `windowDays` 与可选 `trendOperatorRef`）与跨期结构化病灶对照（`cross-period-lesion-comparison`，含 `lesionCategory` 与比对属性）。积木只描述临床态势，严格禁止声明建议动作或额外字段。
 - `data/safety-declarations.json`：声明四类安全条目——禁忌（`contraindication`）、禁止动作（`forbidden-action`）、红线阈值（`red-line-threshold`）与数值目标（`numeric-target`）。每条必须携带结构化适用条件 `applicabilityCondition`、包内已有知识主张标识 `citationClaimId` 及与之逐项一致的引文锚点 `anchor`，严禁填写未经包内知识主张引证的临床数值。官方包首期在 `safety-declarations.json` 中只承载数值目标，既有质量收紧、红线与禁忌保留在原位置与原消费方，避免同一事实两处存放。
+- `data/clinical.json`：可选 `actionContexts` 每项仅含平台已登记业务动作 `actionId` 与包上下文键 `contextKey`，禁止额外字段和重复声明。专科风险标签使用 `timing: "action"` 并携带同包已声明的完整 `actionContext`，不能同时声明医嘱草稿药理类别；生命周期标签沿用平台时点。新专科上下文只扩展包数据，业务动作、路由、质控 gate 与写权限仍由平台登记和执行；包启停不能关闭平台硬拦截。
 - `data/recognition-card.json`（识别包）：`suggestedWorkupItems` 每项写明 `purposeZh`，文案区分“规则已看到的事实”与“请医生核实的事项”。
 - `data/knowledge.json`：在 `knowledgeSnapshots` 中写专题与原子主张，`anchor` 与 `references` 填第 2 步的 `sourceId`、`sha256`、`page`、逐字片段与 `locator`（如 `PDF 物理第 9 页`），状态按“边界”一节。`effectiveFrom` 不得晚于运行环境的当前（仿真）时间，否则知识在此之前不生效。
 - `data/exam-suite.json`：每例在包内写 `patient` 与 `facts`（`encounterSlot`、`ageDays`、编码、数值与单位），省略 `sourceCaseId`。至少覆盖正例、反例、不适用人群与一个混杂陷阱（如同一检验因其他原因异常）；至少一个正例写 `expectedKnowledgeClaimValid: true`，让考卷核验知识引用；`passThreshold` 写 `1`。
@@ -75,7 +76,7 @@
 
 下游模块（随访计划、诊前追问、门诊摘要积木及后续选包与仲裁）禁止直接读取注册服务内部状态，必须统一通过 `clinical-evidence` 提供的只读端口 `DiseasePackDeclarationReadPort`（端口令牌 `DISEASE_PACK_DECLARATION_READ_PORT`）消费包声明：
 
-- `getDeclaration(packId, version)`：按包 ID 与精确版本返回深度冻结的不可变 `DiseasePackDeclaration` 快照（含清单、诊前追问、随访方案、摘要积木、安全声明与 `contentHash`）；版本不存在返回 `undefined`。
+- `getDeclaration(packId, version)`：按包 ID 与精确版本返回深度冻结的不可变 `DiseasePackDeclaration` 快照（含清单、动作上下文、诊前追问、随访方案、摘要积木、安全声明与 `contentHash`）；版本不存在返回 `undefined`。
 - `listEnabledDeclarations(context, scope)`：返回指定范围（全院 `hospital` 或科室 `department`）下当前已启用生效包的不可变声明列表（W5-3 启用表落地前按现有激活态筛选，科室范围与全院一致，后续保持端口签名不变）。
 - `findTriggerCandidates({ context, scope, conceptCodes, chiefComplaintText })`：按事实概念码或主诉文本查询命中触发条件锚点的已启用候选包（`{ packId, version, matchedTriggerIds }`），仅用于诊前追加问题与提示、不建立患者绑定；主诉文本严格仅按制品自身词表的 `synonyms` 做确定性匹配（不读医院叠覆词表、不匹配展示名），全路径零模型调用、零数据库写入。
 

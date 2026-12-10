@@ -898,7 +898,7 @@ describe('Coronary Migration: Data Pack, Hospital Separation, Bedside Questionna
     const outOrderSets = await fixture.read('doctor', `/api/his/v1/doctor/cases/${v1.caseId}/order-set-drafts`, orderSetDraftBundleSchema)
     for (const bundle of [outScores, outTopics, outQuality, outOrderSets]) {
       expect(bundle.packId).toBe('coronary-cad')
-      expect(bundle.packVersion).toBe('2026-11-26.r1')
+      expect(bundle.packVersion).toBe('2026-12-10.r1')
       expect(bundle.sourcePacks?.map(s => s.packId)).toContain('coronary-cad')
     }
 
@@ -938,7 +938,7 @@ describe('Coronary Migration: Data Pack, Hospital Separation, Bedside Questionna
     const inOrderSets = await fixture.read('inpatient-doctor', `${stay.path}/order-set-drafts`, orderSetDraftBundleSchema)
     for (const bundle of [inScores, inTopics, inQuality, inOrderSets]) {
       expect(bundle.packId).toBe('coronary-cad')
-      expect(bundle.packVersion).toBe('2026-11-26.r1')
+      expect(bundle.packVersion).toBe('2026-12-10.r1')
       expect(bundle.sourcePacks?.map(s => s.packId)).toContain('coronary-cad')
     }
 

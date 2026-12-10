@@ -329,7 +329,7 @@ describe('0150_clinical-changeset migration, CHECK constraints, unique indexes, 
 
     const upgradeApplied = applyMigrations(upgradeDb)
     expect(upgradeApplied).toEqual({
-      applied: [TARGET_MIGRATION, '0151_agent-action-proposal.sql', '0152_clinician-assistant-actor.sql', '0153_care-team-longitudinal-sources.sql', '0154_bedside-questionnaire-subject-kinds.sql', '0155_duty-roster-entry.sql'],
+      applied: [TARGET_MIGRATION, '0151_agent-action-proposal.sql', '0152_clinician-assistant-actor.sql', '0153_care-team-longitudinal-sources.sql', '0154_bedside-questionnaire-subject-kinds.sql', '0155_duty-roster-entry.sql', '0156_clinical-prompt-action-context.sql'],
       schemaVersion: expectedSchemaVersion(),
     })
     expect(applyMigrations(upgradeDb)).toEqual({

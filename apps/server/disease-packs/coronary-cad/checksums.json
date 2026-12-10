@@ -2,7 +2,7 @@
   "files": [
     {
       "path": "data/clinical.json",
-      "sha256": "bb26dca0d5aff5f11d6592138466192f49c697283bd2b05116a4237d4bb31169"
+      "sha256": "39e51aafc29bdc276698603b2e718f593f3fcccdee2e798f0320ace7c79cbd37"
     },
     {
       "path": "data/exam-suite.json",
