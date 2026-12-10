@@ -52,7 +52,9 @@ test('preloads a possible disease pathway during real outpatient dialogue, share
     await expect(candidate.getByText('待排 · 已预加载')).toBeVisible()
     await expect(page.getByRole('dialog', { name: '专病包', exact: true })).toHaveCount(0)
     await collapseFloatingConsultation(page)
-    await page.screenshot({ path: testInfo.outputPath('preload-record.png') })
+    if (process.env.CLINMESH_CAPTURE_PRELOAD_EVIDENCE === '1') {
+      await page.screenshot({ path: testInfo.outputPath('preload-record.png') })
+    }
 
     const readRuntime = async () => {
       const response = await page.request.get(`${server.origin}/api/his/v1/outpatient/cases/${started.outpatientCaseId}/disease-packs`)
