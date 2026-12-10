@@ -109,7 +109,7 @@ export async function verifyOutpatientReportDiscard(page: Page, subject: ReaderS
   try {
     await page.reload()
     await openOutpatientReportReaderWorkspace(page, subject, async () => {})
-    await page.getByRole('button', { name: '连续阅读报告', exact: true }).click()
+    await page.getByRole('button', { name: /^连续阅读报告/ }).click()
     const reader = page.getByRole('dialog', { name: '报告阅读与已阅确认', exact: true })
     await expect(reader.getByText('待确认清单存储不可用', { exact: true })).toBeVisible()
     await reader.getByRole('button', { name: '丢弃已阅清单', exact: true }).click()
@@ -136,11 +136,12 @@ export async function runOutpatientReportReaderJourney(page: Page, subject: Read
     if (attempts.length === 2) await route.abort('failed')
     else await route.fulfill({ response })
   })
-  const trigger = page.getByRole('button', { name: '连续阅读报告', exact: true })
+  const trigger = page.getByRole('button', { name: /^连续阅读报告/ })
   const reader = page.getByRole('dialog', { name: '报告阅读与已阅确认', exact: true })
   const review = page.getByRole('dialog', { name: '报告已阅核对', exact: true })
   const pending = reader.getByRole('region', { name: '报告完整待确认清单', exact: true })
   const choices = reader.getByRole('checkbox', { name: /^选择已阅：/ })
+  const enabledChoices = async () => (await Promise.all((await choices.all()).map(choice => choice.isEnabled()))).filter(Boolean).length
   const readReports = async (describe = false) => {
     for (const report of subject.reports) {
       await reader.getByRole('button', { name: `打开报告：${report.name}`, exact: true }).click()
@@ -153,10 +154,11 @@ export async function runOutpatientReportReaderJourney(page: Page, subject: Read
   }
   await trigger.click()
   await expect(choices).toHaveCount(3)
-  for (const choice of await choices.all()) await expect(choice).toBeDisabled()
+  // 「连续阅读报告」从排序后的第一份开始，只有已打开的这一份可选择。
+  await expect.poll(enabledChoices).toBe(1)
   await reader.getByRole('button', { name: '全选本页可确认报告', exact: true }).click()
-  await expect(pending.getByRole('checkbox')).toHaveCount(0)
-  await step('进入同一报告窗口；未打开的报告不能选择，打开不会自动确认已阅')
+  await expect(pending.getByRole('checkbox')).toHaveCount(1)
+  await step('进入同一报告窗口并从第一份待阅报告开始；未打开的报告不能选择，打开不会自动确认已阅')
   await readReports(true)
   await reader.getByRole('button', { name: '全选本页可确认报告', exact: true }).click()
   await expect(pending.getByRole('checkbox')).toHaveCount(3)
@@ -175,10 +177,11 @@ export async function runOutpatientReportReaderJourney(page: Page, subject: Read
   await expect(trigger).toBeFocused()
   expect(attempts).toEqual([])
   await trigger.click()
-  for (const choice of await choices.all()) { await expect(choice).toBeChecked(); await expect(choice).toBeDisabled() }
+  for (const choice of await choices.all()) await expect(choice).toBeChecked()
+  await expect.poll(enabledChoices).toBe(1)
   await expect(pending.getByRole('checkbox')).toHaveCount(3)
   await expect(reader.getByRole('button', { name: '核对选中报告', exact: true })).toBeDisabled()
-  await step('关闭后保留明确选择，但本轮阅读资格已清除；必须重新打开三份报告')
+  await step('关闭后保留明确选择，但本轮阅读资格已清除；其余报告必须重新打开')
   await readReports()
   await reader.getByRole('button', { name: '核对选中报告', exact: true }).click()
   await expect(review.getByRole('article')).toHaveCount(3)

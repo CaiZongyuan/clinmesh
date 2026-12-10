@@ -99,7 +99,7 @@ test('检查页黄牌显示与填理由重试', async ({ page, dsapApp }) => {
   await banner.getByRole('button', { name: '登记说明并重新提交' }).click()
 
   await expect(page.getByRole('region', { name: '临床质控警示' })).toHaveCount(0)
-  await expect(page.getByText('暂无功能检查草稿')).toBeVisible()
+  await expect(page.getByRole('button', { name: '开立功能检查', exact: true })).toHaveCount(0)
   await expect(page.getByRole('tab', { name: /^功能检查/ })).toContainText('已开 1')
   expect(issues).toBe(2)
   expect(issueBodies[1]).toMatchObject({ input: { clinicalOverride: { acknowledgedAlerts: ['INVESTIGATION_WITHOUT_INDICATION'], note: '患者焦虑并强烈要求排外', reasonCode: 'patient-informed-refusal' } } })

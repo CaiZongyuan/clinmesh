@@ -18,7 +18,7 @@ function labSeverity(record: ReportRecord): Severity | undefined {
   if (record.kind !== 'laboratory' || report === undefined || !('results' in report)) return undefined
   if (report.results.some(result => 'critical' in result && result.critical === true)) return { rank: 0, label: ['危急值', 'Critical'], variant: 'destructive' }
   const abnormal = report.results.filter(result => result.interpretation !== 'normal').length
-  return abnormal > 0 ? { rank: 1, label: [`异常 ${abnormal} 项`, `${abnormal} abnormal`], variant: 'warning' } : { rank: 2, label: ['未见异常', 'No abnormality'], variant: 'success' }
+  return abnormal > 0 ? { rank: 1, label: [`异常 ${abnormal} 项`, `Abnormal results: ${abnormal}`], variant: 'warning' } : { rank: 2, label: ['未见异常', 'No abnormality'], variant: 'success' }
 }
 const issuedAt = (record: ReportRecord) => Date.parse(record.request.report?.issuedAt ?? '')
 const byPriority = (a: ReportRecord, b: ReportRecord) => (labSeverity(a)?.rank ?? 3) - (labSeverity(b)?.rank ?? 3) || issuedAt(a) - issuedAt(b)
@@ -47,9 +47,9 @@ export function InvestigationOverview({ context, detail, locale, onRead, readOnl
   return <div className="flex min-w-0 flex-col gap-4">
     {reports[0] === undefined ? null : <section aria-labelledby={reportsHeading} className="flex min-w-0 flex-col gap-1">
       <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <h3 className="text-sm font-semibold" id={reportsHeading}>{unread.length > 0 ? text([`待阅报告 ${unread.length} 份`, `${unread.length} unread reports`]) : text(['报告已全部阅', 'All reports read'])}</h3>
-        {critical > 0 ? <Badge variant="destructive">{text([`危急值 ${critical} 份`, `${critical} critical`])}</Badge> : null}
-        {abnormal > 0 ? <Badge variant="warning">{text([`异常 ${abnormal} 份`, `${abnormal} abnormal`])}</Badge> : null}
+        <h3 className="text-sm font-semibold" id={reportsHeading}>{unread.length > 0 ? text([`待阅报告 ${unread.length} 份`, `Unread reports: ${unread.length}`]) : text(['报告已全部阅', 'All reports read'])}</h3>
+        {critical > 0 ? <Badge variant="destructive">{text([`危急值 ${critical} 份`, `Critical: ${critical}`])}</Badge> : null}
+        {abnormal > 0 ? <Badge variant="warning">{text([`异常 ${abnormal} 份`, `Abnormal: ${abnormal}`])}</Badge> : null}
         <span className="ml-auto text-xs text-muted-foreground tabular-nums">{text(['已阅 ', 'Read '])}{reports.length - unread.length}/{reports.length}</span>
         <Button onClick={() => onRead(reportRecordId(reports[0]!))} size="sm" variant={unread.length > 0 ? 'default' : 'outline'}>
           {unread.length > 0 ? text([`连续阅读报告（${unread.length}）`, `Read reports continuously (${unread.length})`]) : text(['连续阅读报告', 'Read reports continuously'])}
@@ -70,7 +70,7 @@ export function InvestigationOverview({ context, detail, locale, onRead, readOnl
     </section>}
     {/* 未完成行为空时仍挂载，取消或重试结果待查明时可在此恢复。 */}
     <section aria-labelledby={pending.length > 0 ? pendingHeading : undefined} className="flex min-w-0 flex-col gap-1 empty:hidden">
-      {pending.length === 0 ? null : <h3 className="text-sm font-semibold" id={pendingHeading}>{text([`未完成 ${pending.length} 项`, `${pending.length} not completed`])}</h3>}
+      {pending.length === 0 ? null : <h3 className="text-sm font-semibold" id={pendingHeading}>{text([`未完成 ${pending.length} 项`, `Not completed: ${pending.length}`])}</h3>}
       {kinds.map(kind => <OutpatientInvestigationActions category={text(categoryLabels[kind])} context={context} key={kind} kind={kind} locale={locale} readOnly={readOnly}
         records={pending.filter(record => record.kind === kind).map(({ request, title }) => ({ request, title }))} />)}
     </section>
