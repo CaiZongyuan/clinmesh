@@ -8,7 +8,7 @@ Status: implemented
 
 ## Decision
 
-`identity` 独占权威表 [duty_roster_entry](../../../../apps/server/drizzle/0154_duty-roster-entry.sql)，按工作区与 Epoch 隔离。时间使用 UTC 毫秒文本与左闭右开窗口；设置和撤销从 `BusinessClock` 取时间，不回退系统时钟。窗口校验在 `CommandExecutor` 执行体内完成，历史回执优先原样重放，避免过期或目标岗位后续变化使原意图无法恢复。
+`identity` 独占权威表 [duty_roster_entry](../../../../apps/server/drizzle/0155_duty-roster-entry.sql)，按工作区与 Epoch 隔离。时间使用 UTC 毫秒文本与左闭右开窗口；设置和撤销从 `BusinessClock` 取时间，不回退系统时钟。窗口校验在 `CommandExecutor` 执行体内完成，历史回执优先原样重放，避免过期或目标岗位后续变化使原意图无法恢复。
 
 管理员设置、撤销与查询均列入人类专属操作黑名单，禁止任何智能体授权。设置和撤销遵循父规格的普通写入分级登记为 `risk: 'write'`，不进入智能体审批或提议通道。新设窗口不超过 7 天，目标限生效门诊医生与有效科室组织；组织属于 FHIR 逻辑引用，由应用服务在命令事务内核验。
 

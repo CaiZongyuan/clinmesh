@@ -9,7 +9,7 @@ import {
   openClinMeshDatabase, restoreDatabase, type ClinMeshDatabase,
 } from '../src/infrastructure/sqlite/database.ts'
 
-const migration = '0154_duty-roster-entry.sql'
+const migration = '0155_duty-roster-entry.sql'
 const drizzleDir = fileURLToPath(new URL('../drizzle', import.meta.url))
 const cleanups: Array<() => void | Promise<void>> = []
 afterEach(async () => { while (cleanups.length) await cleanups.pop()!() })
