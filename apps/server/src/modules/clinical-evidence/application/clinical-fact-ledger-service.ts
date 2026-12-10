@@ -244,6 +244,10 @@ export interface ClinicalFactLedgerReadPort {
     readonly recorded_at: string
     readonly revision: number
   }>
+  listPatientBedsideQuestionnaireRevisions?(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    patientId: string,
+  ): ReadonlyArray<Parameters<typeof transcribeBedsideQuestionnaireFacts>[0]['revisions']> | undefined
   listPatientBedsideQuestionnaireAnswers(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     patientId: string,
@@ -1647,6 +1651,10 @@ export class ClinicalFactLedgerService {
     context: RepositoryContext,
     patientId: string,
   ): TranscribedClinicalFactCandidate[] {
+    const typedRevisions = this.#readPort?.listPatientBedsideQuestionnaireRevisions?.(context, patientId)
+    if (typedRevisions !== undefined) {
+      return typedRevisions.flatMap(revisions => transcribeBedsideQuestionnaireFacts({ revisions }))
+    }
     const rows = this.#readPort?.listPatientClinicalRiskAssessments(context, patientId) ?? []
 
     const byCaseId = new Map<string, Array<(typeof rows)[number]>>()

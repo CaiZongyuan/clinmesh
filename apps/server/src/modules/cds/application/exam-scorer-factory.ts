@@ -1,7 +1,10 @@
+import { randomUUID } from 'node:crypto'
+import { clinicalRiskAssessmentValuesSchema } from '@clinmesh/contracts/clinical-scores'
+import { EMPTY_RISK_VALUES, RISK_ASSESSMENT_SYSTEM, buildRiskObservationComponents, mergeQuestionnaireAnswersIntoLegacyFields } from '../domain/clinical-score-helpers.ts'
 import type {
   DiseasePackExamScorerPort,
   EphemeralExamScorerDeps,
-  EphemeralExamScorerInstance,
+  EphemeralExamScorer,
 } from '../../clinical-evidence/ports.ts'
 import { CdsRepository } from '../infra/cds-repository.ts'
 import type {
@@ -25,7 +28,7 @@ export function createCdsExamScorerPort(
     outpatientSnapshot: (actor, caseId, referenceCutoffIso, enforceAsOfCutoff) => (
       cds.outpatientClinicalScoreSnapshot(actor, caseId, referenceCutoffIso, enforceAsOfCutoff)
     ),
-    createEphemeralScorer(deps: EphemeralExamScorerDeps): EphemeralExamScorerInstance {
+    createEphemeralScorer(deps: EphemeralExamScorerDeps): EphemeralExamScorer {
       const outpatientData: CdsOutpatientDataPort = {
         assertRole: (context, roles) => deps.outpatientContext.assertRole(context, roles),
         assertCaseResponsibility: (context, caseId) => deps.outpatientContext.assertCaseResponsibility(context, caseId),
@@ -59,6 +62,7 @@ export function createCdsExamScorerPort(
         readMedication: (context, catalogItemId, options) => deps.readMedication(context, catalogItemId, options),
         standardMedicationSafety: catalogItemId => deps.standardMedicationSafety(catalogItemId),
       }
+      const repository = new CdsRepository(deps.database)
       const scoreService = new ClinicalScoreService({
         clinicalData,
         commands: deps.commands,
@@ -66,9 +70,31 @@ export function createCdsExamScorerPort(
         fhir: deps.fhir,
         medicationCatalog,
         outpatientData,
-        repository: new CdsRepository(deps.database),
+        repository,
       })
       return {
+        seedBedsideAnswers(context, input) {
+          const fields = mergeQuestionnaireAnswersIntoLegacyFields({}, input.answers)
+          if (Object.keys(fields).length === 0) return
+          const previous = repository.findLatestRiskAssessment(context, input.subjectId)
+          const values = clinicalRiskAssessmentValuesSchema.parse({ ...EMPTY_RISK_VALUES, ...previous?.values, ...fields })
+          const observation = deps.fhir.create(context, {
+            resourceType: 'Observation', id: `obs-exam-risk-${randomUUID()}`, status: 'final',
+            code: { coding: [{ code: 'clinical-risk-assessment', system: RISK_ASSESSMENT_SYSTEM }] },
+            component: buildRiskObservationComponents(values), effectiveDateTime: input.recordedAt,
+            subject: { reference: `Patient/${input.patientId}` }, encounter: { reference: `Encounter/${input.encounterId}` },
+          })
+          const provenance = deps.fhir.createImmutable(context, {
+            resourceType: 'Provenance', id: `prov-exam-risk-${randomUUID()}`, recorded: input.recordedAt,
+            target: [{ reference: `Observation/${observation.id}` }],
+            agent: [{ who: { reference: `Practitioner/${context.practitionerId}` } }],
+          })
+          repository.insertRiskAssessment(context, {
+            caseId: input.subjectId, revision: (previous?.revision ?? 0) + 1,
+            observationId: observation.id, observationVersion: observation.meta?.versionId ?? '1',
+            provenanceId: provenance.id, recordedAt: input.recordedAt, recordedBy: context.actorId, values,
+          })
+        },
         outpatientSnapshot: (context, caseId, referenceCutoffIso, enforceAsOfCutoff) => (
           scoreService.outpatientSnapshot(context, caseId, referenceCutoffIso, enforceAsOfCutoff)
         ),

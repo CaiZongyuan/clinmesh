@@ -136,7 +136,7 @@
     }
   ],
   "qualityTightenings": {
-    "examPassThreshold": 0.85,
+    "examPassThreshold": 1,
     "redLineRules": [
       {
         "conditionSummary": "肾功能不全禁止直接开立高肾毒性药物",

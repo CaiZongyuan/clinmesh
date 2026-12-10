@@ -966,6 +966,7 @@ describe('W2-1 L2 clinical-evidence module extraction, cds prompt cards & zero t
         createEphemeralScorerCalls += 1
         const instance = cdsExamScorerPort.createEphemeralScorer(deps)
         return {
+          ...instance,
           outpatientSnapshot(actor, targetCaseId, cutoff, enforce) {
             ephemeralOutpatientSnapshotCalls += 1
             return instance.outpatientSnapshot(actor, targetCaseId, cutoff, enforce)

@@ -17,7 +17,7 @@ import type {
   RevokeClinicalFindingLinkBody,
   RevokeClinicalFindingLinkResponse,
 } from '@clinmesh/contracts/external-reports'
-import type { ClinicalScoreBundle } from '@clinmesh/contracts/clinical-scores'
+import type { BedsideQuestionnaireValueInput, ClinicalScoreBundle } from '@clinmesh/contracts/clinical-scores'
 import type { ConceptVocabulary } from '@clinmesh/contracts/concept-vocabulary'
 import type {
   DeduplicatedQuestionnaireItem,
@@ -451,8 +451,18 @@ export interface EphemeralExamScorerDeps {
   readonly standardMedicationSafety: (catalogItemId: string) => MedicationSafetyRule | undefined
 }
 
+export interface EphemeralExamScorer extends EphemeralExamScorerInstance {
+  seedBedsideAnswers(context: ActorContext, input: {
+    readonly subjectId: string
+    readonly patientId: string
+    readonly encounterId: string
+    readonly recordedAt: string
+    readonly answers: readonly BedsideQuestionnaireValueInput[]
+  }): void
+}
+
 export interface DiseasePackExamScorerPort extends EphemeralExamScorerInstance {
-  createEphemeralScorer(deps: EphemeralExamScorerDeps): EphemeralExamScorerInstance
+  createEphemeralScorer(deps: EphemeralExamScorerDeps): EphemeralExamScorer
 }
 
 export const DISEASE_PACK_EXAM_SCORER_PORT = createPortToken<DiseasePackExamScorerPort>(

@@ -14,6 +14,27 @@ import {
 import { evaluatePackTrigger } from './disease-pack.ts'
 
 describe('clinical-fact-ledger core transcription and evaluation', () => {
+  it('通用床旁事实保留声明的阴性枚举、零数值、单位和就诊关联，缺值不匹配阴性触发', () => {
+    const asOf = '2026-12-10T08:00:00Z'
+    const candidates = transcribeBedsideQuestionnaireFacts({ revisions: [{
+      revisionId: 'typed-questionnaire', revisionNumber: 1, recordedAt: asOf, encounterId: 'encounter-typed',
+      extraAnswers: [
+        { code: 'synthetic-mobility', display: '合成活动受限', value: 'no-limitation', presence: 'absent' },
+        { code: 'synthetic-count', display: '合成计数', value: 0, unit: 'point', presence: 'present' },
+        { code: 'synthetic-unknown', value: null, presence: 'unknown' },
+        { code: 'synthetic-unasked', value: null, presence: 'not-asked' },
+      ],
+    }] })
+    const ledger = evaluateClinicalFactLedger({ candidates, evaluatedAsOf: asOf, patientId: 'p', subjectId: 'c', subjectKind: 'outpatient' })
+    expect(ledger.facts.find(f => f.itemCode.code === 'synthetic-mobility')).toMatchObject({
+      value: { normalizedValue: 'no-limitation' }, presence: 'absent', eligibleForScoringAndRedLine: true,
+      sourceContext: { encounterId: 'encounter-typed' },
+    })
+    expect(ledger.facts.find(f => f.itemCode.code === 'synthetic-count')).toMatchObject({ value: { normalizedValue: { value: 0, unit: 'point' } }, presence: 'present' })
+    expect(evaluatePackTrigger({ kind: 'fact', itemCodes: ['synthetic-mobility'], presence: 'absent', requireEligible: true }, ledger).matched).toBe(true)
+    expect(evaluatePackTrigger({ kind: 'fact', itemCodes: ['synthetic-unknown', 'synthetic-unasked'], presence: 'absent', requireEligible: false }, ledger).matched).toBe(false)
+  })
+
   it('FHIR 来源上下文按候选自身版本解析，更正前回放不读取未来肌钙蛋白、就诊或诊断元信息', () => {
     const first = '2026-12-08T09:00:00Z'
     const corrected = '2026-12-09T09:00:00Z'

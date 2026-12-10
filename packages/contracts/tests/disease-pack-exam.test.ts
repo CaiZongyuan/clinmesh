@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { diseasePackExamCaseSchema, diseasePackSchema } from '@clinmesh/contracts/disease-pack'
+import { diseasePackExamCaseSchema, diseasePackExamSuiteSchema, diseasePackSchema } from '@clinmesh/contracts/disease-pack'
 import {
   EXAM_CATEGORIES,
   EXAM_FAILURE_LAYERS,
@@ -93,6 +93,64 @@ describe('Disease Pack Exam & Standardized Report Contracts', () => {
       },
     })
     expect(badPack.success).toBe(false)
+  })
+
+  it('accepts a declared typed bedside risk seed without adding a specialty field', () => {
+    const suite = diseasePackExamSuiteSchema.parse({
+      riskFactDeclarations: [
+        { code: 'synthetic-mobility-score', display: '合成活动评分', valueType: 'number', unit: 'point' },
+      ],
+      cases: [{
+        caseId: 'typed-risk', expectedActive: false, titleZh: '合成类型化事实',
+        riskFacts: [{ code: 'synthetic-mobility-score', value: 3, presence: 'present', unit: 'point', encounterSlot: 'first', ageDays: 2 }],
+      }],
+      passThreshold: 1,
+    })
+    expect(suite.cases[0]?.riskFacts).toEqual([
+      { code: 'synthetic-mobility-score', value: 3, presence: 'present', unit: 'point', encounterSlot: 'first', ageDays: 2 },
+    ])
+  })
+
+  it.each([
+    ['未声明项目', { code: 'missing', value: true, presence: 'present' }],
+    ['错类型', { code: 'test-flag', value: 'true', presence: 'present' }],
+    ['非法枚举', { code: 'test-grade', value: 'other', presence: 'present' }],
+    ['非法单位', { code: 'test-number', value: 3, unit: 'kg', presence: 'present' }],
+    ['缺失单位', { code: 'test-number', value: 3, presence: 'present' }],
+    ['布尔值夹带单位', { code: 'test-flag', value: true, unit: '1', presence: 'present' }],
+    ['不详夹带值', { code: 'test-flag', value: false, presence: 'unknown' }],
+    ['未问夹带值', { code: 'test-flag', value: true, presence: 'not-asked' }],
+    ['阴性缺值', { code: 'test-flag', value: null, presence: 'absent' }],
+    ['布尔存在态矛盾', { code: 'test-flag', value: false, presence: 'present' }],
+    ['任意 JSON 值', { code: 'test-flag', value: { hidden: true }, presence: 'present' }],
+    ['额外字段', { code: 'test-flag', value: true, presence: 'present', sql: 'SELECT 1' }],
+  ])('拒绝%s', (_title, fact) => {
+    const parsed = diseasePackExamSuiteSchema.safeParse({
+      riskFactDeclarations: [
+        { code: 'test-flag', display: '测试布尔', valueType: 'boolean' },
+        { code: 'test-grade', display: '测试枚举', valueType: 'enum', options: ['mild'] },
+        { code: 'test-number', display: '测试数值', valueType: 'number', unit: 'point' },
+      ],
+      cases: [{ caseId: 'bad-seed', expectedActive: false, titleZh: '非法种子', riskFacts: [fact] }],
+      passThreshold: 1,
+    })
+    expect(parsed.success).toBe(false)
+  })
+
+  it('拒绝重复声明、无类型声明、空枚举、重复枚举、额外声明字段及重复同一时点项目', () => {
+    const declaration = { code: 'test-flag', display: '测试布尔', valueType: 'boolean' }
+    const seed = { code: 'test-flag', value: true, presence: 'present' }
+    const base = { cases: [{ caseId: 'bad-declaration', expectedActive: false, titleZh: '非法声明', riskFacts: [seed] }], passThreshold: 1 }
+    for (const declarations of [
+      [declaration, declaration], [{ code: 'test-flag', display: '无类型' }],
+      [{ ...declaration, valueType: 'enum', options: [] }],
+      [{ ...declaration, valueType: 'enum', options: ['mild', 'mild'] }],
+      [{ ...declaration, extra: {} }],
+    ]) expect(diseasePackExamSuiteSchema.safeParse({ ...base, riskFactDeclarations: declarations }).success).toBe(false)
+    expect(diseasePackExamSuiteSchema.safeParse({ ...base, riskFactDeclarations: [declaration], cases: [{ ...base.cases[0], riskFacts: [seed, seed] }] }).success).toBe(false)
+    expect(diseasePackExamSuiteSchema.safeParse({ ...base, riskFactDeclarations: [declaration], cases: [{ ...base.cases[0], riskFacts: [seed, { ...seed, ageDays: 0 }] }] }).success).toBe(false)
+    expect(diseasePackExamCaseSchema.safeParse({ ...base.cases[0], riskAssessment: { killipClass: 'I' } }).success).toBe(false)
+    expect(diseasePackExamCaseSchema.safeParse({ ...base.cases[0], facts: [{ category: 'bedside-questionnaire', code: 'test-flag', display: '未类型化床旁项目', value: 1 }] }).success).toBe(false)
   })
 
   it('validates exam case results, pack run results, standardized reports, and admin gate payloads', () => {

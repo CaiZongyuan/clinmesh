@@ -2,6 +2,7 @@ import { z } from 'zod'
 import {
   clinicalFactCategorySchema,
   clinicalFactLedgerSchema,
+  clinicalFactPresenceSchema,
 } from './clinical-fact-ledger.ts'
 import { conceptVocabularySchema } from './concept-vocabulary.ts'
 import {
@@ -738,7 +739,6 @@ export const diseasePackExamSeedFactSchema = z.object({
     'procedure',
     'vital-sign',
     'medication',
-    'bedside-questionnaire',
   ]),
   code: boundedCode,
   display: nonEmptyText,
@@ -749,6 +749,30 @@ export const diseasePackExamSeedFactSchema = z.object({
   valueText: nonEmptyText.optional(),
 }).strict()
 export type DiseasePackExamSeedFact = z.infer<typeof diseasePackExamSeedFactSchema>
+
+export const diseasePackExamRiskDeclarationSchema = z.discriminatedUnion('valueType', [
+  z.object({ code: boundedCode, display: nonEmptyText, valueType: z.literal('boolean') }).strict(),
+  z.object({ code: boundedCode, display: nonEmptyText, valueType: z.literal('number'), unit: boundedCode.optional() }).strict(),
+  z.object({ code: boundedCode, display: nonEmptyText, valueType: z.literal('enum'), options: z.array(boundedCode).min(1).max(32) }).strict(),
+  z.object({ code: boundedCode, display: nonEmptyText, valueType: z.literal('text') }).strict(),
+])
+export type DiseasePackExamRiskDeclaration = z.infer<typeof diseasePackExamRiskDeclarationSchema>
+
+export const diseasePackExamRiskFactSchema = z.object({
+  ageDays: z.number().int().min(0).max(3650).optional(),
+  code: boundedCode,
+  encounterSlot: z.enum(['first', 'then']).default('then'),
+  presence: clinicalFactPresenceSchema,
+  unit: boundedCode.optional(),
+  value: z.union([z.boolean(), z.number().finite(), z.string().trim().min(1).max(500), z.null()]),
+}).strict().refine(fact => (fact.presence === 'unknown' || fact.presence === 'not-asked') === (fact.value === null), {
+  message: '未知或未问只能携带 null；明确答案必须有类型化取值',
+  path: ['value'],
+}).refine(fact => typeof fact.value !== 'boolean' || fact.presence === (fact.value ? 'present' : 'absent'), {
+  message: '布尔取值与存在态不一致',
+  path: ['presence'],
+})
+export type DiseasePackExamRiskFact = z.infer<typeof diseasePackExamRiskFactSchema>
 
 export const diseasePackExamCaseSchema = z.object({
   caseId: boundedId,
@@ -778,17 +802,7 @@ export const diseasePackExamCaseSchema = z.object({
     name: nonEmptyText.optional(),
   }).strict().optional(),
   publicTrapKind: examPublicTrapKindSchema.optional(),
-  riskAssessment: z.object({
-    anginaEpisodes24h: z.number().int().min(0).max(50).optional(),
-    aspirinUsedLast7Days: z.boolean().optional(),
-    cardiacArrestOnAdmission: z.boolean().optional(),
-    familyHistoryPrematureCad: z.boolean().optional(),
-    killipClass: z.enum(['I', 'II', 'III', 'IV']).optional(),
-    knownCoronaryStenosisGe50: z.boolean().optional(),
-    priorBleedingHistory: z.enum(['spontaneous', 'non-spontaneous', 'negative']).optional(),
-    smokingStatus: z.enum(['never', 'former', 'current']).optional(),
-    stSegmentDeviation: z.boolean().optional(),
-  }).strict().optional(),
+  riskFacts: z.array(diseasePackExamRiskFactSchema).max(64).optional(),
   sourceCaseId: boundedId.optional(),
   subjectKind: z.enum(['outpatient', 'inpatient']).optional(),
   titleZh: nonEmptyText,
@@ -808,7 +822,44 @@ export type DiseasePackExamCase = z.infer<typeof diseasePackExamCaseSchema>
 export const diseasePackExamSuiteSchema = z.object({
   cases: z.array(diseasePackExamCaseSchema).min(1).max(64),
   passThreshold: z.number().min(0).max(1),
-}).strict()
+  riskFactDeclarations: z.array(diseasePackExamRiskDeclarationSchema).max(64).optional(),
+}).strict().superRefine((suite, ctx) => {
+  const declarations = new Map<string, DiseasePackExamRiskDeclaration>()
+  for (const [index, declaration] of (suite.riskFactDeclarations ?? []).entries()) {
+    if (declarations.has(declaration.code)) {
+      ctx.addIssue({ code: 'custom', message: '风险项目声明重复', path: ['riskFactDeclarations', index, 'code'] })
+    }
+    if (declaration.valueType === 'enum' && new Set(declaration.options).size !== declaration.options.length) {
+      ctx.addIssue({ code: 'custom', message: '枚举选项重复', path: ['riskFactDeclarations', index, 'options'] })
+    }
+    declarations.set(declaration.code, declaration)
+  }
+  for (const [caseIndex, examCase] of suite.cases.entries()) {
+    const seededItems = new Set<string>()
+    for (const [index, fact] of (examCase.riskFacts ?? []).entries()) {
+      const declaration = declarations.get(fact.code)
+      const path = ['cases', caseIndex, 'riskFacts', index]
+      const seedKey = `${fact.code}:${fact.encounterSlot}:${fact.ageDays ?? (fact.encounterSlot === 'first' ? 5 : 0)}`
+      if (seededItems.has(seedKey)) {
+        ctx.addIssue({ code: 'custom', message: '同一就诊时点的风险项目重复', path: [...path, 'code'] })
+      }
+      seededItems.add(seedKey)
+      if (declaration === undefined) {
+        ctx.addIssue({ code: 'custom', message: '风险事实项目未声明', path: [...path, 'code'] })
+        continue
+      }
+      if (fact.value !== null && (declaration.valueType === 'enum'
+        ? typeof fact.value !== 'string' || !declaration.options.includes(fact.value)
+        : typeof fact.value !== (declaration.valueType === 'text' ? 'string' : declaration.valueType))) {
+        ctx.addIssue({ code: 'custom', message: '风险事实类型或枚举与声明不符', path: [...path, 'value'] })
+      }
+      const expectedUnit = declaration.valueType === 'number' ? declaration.unit : undefined
+      if (fact.unit !== expectedUnit) {
+        ctx.addIssue({ code: 'custom', message: '风险事实单位与声明不符', path: [...path, 'unit'] })
+      }
+    }
+  }
+})
 
 export const diseasePackRecognitionWorkupItemSchema = z.object({
   id: diseasePackSlugSchema,

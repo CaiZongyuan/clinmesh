@@ -1,5 +1,68 @@
 {
   "examSuite": {
+    "riskFactDeclarations": [
+      {
+        "code": "angina-episodes-24h",
+        "display": "24 小时内反复心绞痛发作次数",
+        "valueType": "number"
+      },
+      {
+        "code": "aspirin-used-last-7-days",
+        "display": "近 7 天内使用阿司匹林",
+        "valueType": "boolean"
+      },
+      {
+        "code": "cardiac-arrest-on-admission",
+        "display": "入院时心脏骤停",
+        "valueType": "boolean"
+      },
+      {
+        "code": "family-history-premature-cad",
+        "display": "早发冠心病家族史",
+        "valueType": "boolean"
+      },
+      {
+        "code": "killip-class",
+        "display": "Killip 心功能分级",
+        "valueType": "enum",
+        "options": [
+          "I",
+          "II",
+          "III",
+          "IV"
+        ]
+      },
+      {
+        "code": "known-coronary-stenosis-ge-50",
+        "display": "既往已知冠脉狭窄 ≥ 50%",
+        "valueType": "boolean"
+      },
+      {
+        "code": "prior-bleeding-history",
+        "display": "既往出血史",
+        "valueType": "enum",
+        "options": [
+          "spontaneous",
+          "non-spontaneous",
+          "negative"
+        ]
+      },
+      {
+        "code": "smoking-status",
+        "display": "吸烟史",
+        "valueType": "enum",
+        "options": [
+          "never",
+          "former",
+          "current"
+        ]
+      },
+      {
+        "code": "st-segment-deviation",
+        "display": "床旁评估 ST 段偏移",
+        "valueType": "boolean"
+      }
+    ],
     "cases": [
       {
         "caseId": "coronary-pci-preop-creatinine-gate",
@@ -105,17 +168,53 @@
           "gender": "male",
           "name": "陈志远"
         },
-        "riskAssessment": {
-          "anginaEpisodes24h": 2,
-          "aspirinUsedLast7Days": true,
-          "cardiacArrestOnAdmission": false,
-          "familyHistoryPrematureCad": false,
-          "killipClass": "I",
-          "knownCoronaryStenosisGe50": true,
-          "priorBleedingHistory": "negative",
-          "smokingStatus": "former",
-          "stSegmentDeviation": true
-        },
+        "riskFacts": [
+          {
+            "code": "angina-episodes-24h",
+            "presence": "present",
+            "value": 2
+          },
+          {
+            "code": "aspirin-used-last-7-days",
+            "presence": "present",
+            "value": true
+          },
+          {
+            "code": "cardiac-arrest-on-admission",
+            "presence": "absent",
+            "value": false
+          },
+          {
+            "code": "family-history-premature-cad",
+            "presence": "absent",
+            "value": false
+          },
+          {
+            "code": "killip-class",
+            "presence": "present",
+            "value": "I"
+          },
+          {
+            "code": "known-coronary-stenosis-ge-50",
+            "presence": "present",
+            "value": true
+          },
+          {
+            "code": "prior-bleeding-history",
+            "presence": "absent",
+            "value": "negative"
+          },
+          {
+            "code": "smoking-status",
+            "presence": "present",
+            "value": "former"
+          },
+          {
+            "code": "st-segment-deviation",
+            "presence": "present",
+            "value": true
+          }
+        ],
         "sourceCaseId": "cardio-nstemi-chest-pain-v1",
         "subjectKind": "outpatient",
         "titleZh": "急性非 ST 段抬高型心肌梗死首诊检验例",

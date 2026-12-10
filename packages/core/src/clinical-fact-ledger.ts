@@ -675,7 +675,7 @@ export interface BedsideQuestionnaireExtraAnswerInput {
   code: string
   display?: string
   unit?: string
-  presence?: 'unknown'
+  presence?: ClinicalFactPresence
   value: boolean | number | string | null
 }
 
@@ -690,6 +690,7 @@ export interface BedsideQuestionnaireRevisionInput {
   riskWritten?: boolean
   values?: ClinicalRiskAssessmentValues
   extraAnswers?: readonly BedsideQuestionnaireExtraAnswerInput[]
+  encounterId?: string
 }
 
 export interface BedsideQuestionnaireTranscriptionInput {
@@ -2483,7 +2484,8 @@ export function transcribeBedsideQuestionnaireFacts(
         },
         institutionScope: 'local',
         recordStatus: rev.revisionNumber > 1 && supersedesFactId ? 'amended' : 'final',
-        presence: encoded.presence,
+        ...(rev.encounterId === undefined ? {} : { sourceContext: { encounterId: rev.encounterId, codes: [code], text: extra.display ?? code, clinicalStatus: null, onsetAt: null } }),
+        presence: extra.presence ?? encoded.presence,
         supersedesFactId,
         verificationStatus: 'not-applicable',
         ingestedAt: rev.recordedAt,
