@@ -81,15 +81,16 @@ test('前置门诊首版结构化病历正式电子签名与主诊断确认作�
     return encounterCompletionPreviewSchema.parse(await response.json())
   }
 
-  // 1. 验证门诊医生工作台页签顺序：问诊记录 -> 病历记录 -> 诊断 -> 检验检查 -> 处方
+  // 1. 验证门诊医生工作台 4 主页签顺序：病历记录 -> 诊断 -> 检验检查 -> 处方（问诊记录移至非模态 C1/C2 悬浮窗）
   const tabLabels = await page
     .locator('[data-doctor-region="detail"] [role="tablist"]')
     .first()
     .getByRole('tab', { includeHidden: true })
     .evaluateAll(elements =>
-      elements.map(element => ['问诊记录', '病历记录', '诊断', '检验检查', '处方'].find(label => element.textContent?.includes(label))),
+      elements.map(element => ['病历记录', '诊断', '检验检查', '处方'].find(label => element.textContent?.includes(label))),
     )
-  expect(tabLabels).toEqual(['问诊记录', '病历记录', '诊断', '检验检查', '处方'])
+  expect(tabLabels).toEqual(['病历记录', '诊断', '检验检查', '处方'])
+  await expect(page.locator('[data-consultation-pill]')).toBeVisible()
 
   // 2. 首版病历未签署前：允许保存检验/功能检查/处方草稿，但禁用正式开立按钮并展示「去签署首版病历」跳转
   await openWorkspaceTab(page, '检验检查')

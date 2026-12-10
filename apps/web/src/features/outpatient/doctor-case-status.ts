@@ -11,3 +11,11 @@ export function doctorCaseStatusLabel(
   if (status === 'revisit-draft') return messages.status_revisitDraft
   return status
 }
+
+export function doctorQueueStatusLabel(
+  status: string,
+  messages: ReturnType<typeof getWorkspaceMessages>,
+): string {
+  if (status === 'first-visit') return messages.status_firstVisitShort
+  return doctorCaseStatusLabel(status, messages)
+}

@@ -69,6 +69,14 @@ import {
   type AssistantReasoningDisplay,
   type AssistantSoundCueMode,
 } from '../assistant/index.ts'
+import {
+  CONSULTATION_PEEK_OPACITY_BOUNDS,
+  resetConsultationPipPreferences,
+  setConsultationDefaultSnap,
+  setConsultationPeekOpacityPct,
+  useConsultationPipPreferences,
+  type ConsultationPipSnapPreset,
+} from '../../shell/consultation-pip-preferences.ts'
 import type { FontSizePreference } from '../../shell/preferences.ts'
 import {
   SettingsCard,
@@ -93,6 +101,7 @@ export function AppearanceSettingsPage({
   const setAgentEffectsPaused = useAgentPresenceStore(s => s.setEffectsPaused)
   const assistantUx = useAssistantUxPreferences()
   const effectiveReasoningDisplay = useEffectiveReasoningDisplay()
+  const consultationPipPrefs = useConsultationPipPreferences()
   const {
     appearance,
     resolvedColorMode,
@@ -221,6 +230,7 @@ export function AppearanceSettingsPage({
             label={zh ? '长按恢复默认' : 'Hold to reset'}
             onConfirmed={() => {
               resetAllAppearance()
+              resetConsultationPipPreferences()
               setFeedback(zh ? '已恢复全部外观为 ClinMesh 默认配置' : 'Reset all appearance settings to ClinMesh defaults')
             }}
             size="sm"
@@ -667,6 +677,81 @@ export function AppearanceSettingsPage({
                 data-testid="agent-presence-settings-switch"
                 onCheckedChange={checked => setAgentEffectsPaused(!checked)}
               />
+            </SettingsRow>
+          </SettingsCard>
+        </SettingsSection>
+
+        <SettingsSection
+          description={zh ? '自定义门诊诊室悬浮问诊窗的默认贴边位置与「轻透」失焦穿看不透明度（本机持久化，仍可在悬浮窗工具栏内随时临时切换）。' : 'Customize default edge docking and translucent peek opacity for the outpatient floating consultation window.'}
+          title={zh ? '诊室悬浮问诊窗' : 'Floating Consultation Window'}
+        >
+          <SettingsCard>
+            <SettingsRow
+              anchor="consultation-default-snap"
+              description={zh ? '展开门诊悬浮问诊窗时默认吸附的屏幕边缘位置，避免遮挡常用病历列。' : 'Default screen edge when expanding the floating consultation window.'}
+              flashing={flashingAnchor === 'consultation-default-snap'}
+              label={zh ? '默认贴边位置' : 'Default Edge Snap'}
+            >
+              <ToggleGroup
+                aria-label={zh ? '悬浮问诊窗默认贴边位置' : 'Floating consultation default snap position'}
+                data-testid="consultation-default-snap-toggle"
+                onValueChange={values => {
+                  const next = (values as ConsultationPipSnapPreset[])[0]
+                  if (next !== undefined) setConsultationDefaultSnap(next)
+                }}
+                size="sm"
+                spacing={0}
+                value={[consultationPipPrefs.defaultSnap]}
+                variant="outline"
+              >
+                <ToggleGroupItem value="left-bottom">{zh ? '左下' : 'Bottom left'}</ToggleGroupItem>
+                <ToggleGroupItem value="mid-bottom">{zh ? '中下' : 'Bottom center'}</ToggleGroupItem>
+                <ToggleGroupItem value="right-bottom">{zh ? '右下' : 'Bottom right'}</ToggleGroupItem>
+              </ToggleGroup>
+            </SettingsRow>
+
+            <SettingsRow
+              anchor="consultation-peek-opacity"
+              description={zh ? '开启「轻透」后，移开鼠标且失焦时悬浮窗的不透明度；悬停或聚焦自动恢复 100% 清晰。' : 'Opacity of the floating consultation window when Peek is enabled, unfocused, and unhovered.'}
+              flashing={flashingAnchor === 'consultation-peek-opacity'}
+              label={zh ? '轻透不透明度' : 'Peek Opacity'}
+            >
+              <div className="flex flex-wrap items-center justify-end gap-3">
+                <div
+                  aria-hidden="true"
+                  className="relative h-9 w-32 overflow-hidden rounded-md border border-border bg-background px-2 py-1 text-[10px] leading-tight text-foreground select-none"
+                  data-testid="consultation-peek-preview"
+                >
+                  <div className="truncate font-medium">{zh ? '现病史：胸闷 3 天' : 'HPI: Chest tightness'}</div>
+                  <div className="truncate text-muted-foreground">{zh ? '休息约 2 分钟缓解' : 'Relieved with rest'}</div>
+                  <div
+                    className="pointer-events-none absolute inset-1 flex items-center justify-center rounded border border-border bg-card text-[10px] font-medium text-card-foreground shadow-xs"
+                    style={{ opacity: consultationPipPrefs.peekOpacityPct / 100 }}
+                  >
+                    {zh ? '悬浮问诊' : 'Consult'}
+                  </div>
+                </div>
+                <div className="flex w-40 items-center gap-2">
+                  <Slider
+                    data-testid="consultation-peek-opacity-slider"
+                    max={CONSULTATION_PEEK_OPACITY_BOUNDS.max}
+                    min={CONSULTATION_PEEK_OPACITY_BOUNDS.min}
+                    onValueChange={val => {
+                      const num = Array.isArray(val) ? val[0] : val
+                      if (typeof num === 'number') setConsultationPeekOpacityPct(num)
+                    }}
+                    step={CONSULTATION_PEEK_OPACITY_BOUNDS.step}
+                    thumbLabel={zh ? '轻透不透明度滑块' : 'Peek opacity slider'}
+                    value={consultationPipPrefs.peekOpacityPct}
+                  />
+                  <span
+                    className="w-10 shrink-0 text-right font-mono text-xs text-muted-foreground tabular-nums"
+                    data-testid="consultation-peek-opacity-value"
+                  >
+                    {consultationPipPrefs.peekOpacityPct}%
+                  </span>
+                </div>
+              </div>
             </SettingsRow>
           </SettingsCard>
         </SettingsSection>

@@ -457,7 +457,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
         markSyntheticCaseStarted(input) {
           return simulationPort?.markSyntheticCaseStarted(input) ?? false
         },
-        insertSyntheticPatientMaterialization(scope, input) {
+        materializeSyntheticPatient(input) {
           if (simulationPort === undefined) {
             throw new ModuleDisabledError(
               OUTPATIENT_SIMULATION_PORT.id,
@@ -465,7 +465,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
               'Synthetic patient materialization requires case-simulation',
             )
           }
-          simulationPort.insertSyntheticPatientMaterialization(scope, input)
+          return simulationPort.materializeSyntheticPatient(input)
         },
         insertSyntheticCaseMaterialization(actor, input) {
           if (simulationPort === undefined) {

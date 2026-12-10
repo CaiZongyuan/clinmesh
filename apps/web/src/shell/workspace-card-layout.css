@@ -46,14 +46,17 @@
   padding: 0.75rem;
 }
 .clinmesh-card-queue { position: relative; display: flex; flex-direction: column; width: 14.5rem; flex: none; min-height: 0; overflow: auto; }
+.clinmesh-card-workspace[data-workspace-id='outpatient-doctor'] .clinmesh-card-queue { width: 12rem; }
+.clinmesh-card-workspace[data-workspace-id='outpatient-doctor'] .clinmesh-card-queue > [data-slot='card'] { --card-spacing: 0.375rem; padding-block: 0.5rem; }
 .clinmesh-card-queue:has(> [aria-label='患者库队列']), .clinmesh-card-queue:has(> [aria-label='Patient library queue']) { width: 16.75rem; }
 .clinmesh-card-queue > * { flex: 1; min-height: 0; }
 /* Preserve full-height cards through the queue's named semantic region. */
 .clinmesh-card-queue > section { display: flex; flex-direction: column; }
 .clinmesh-card-queue > section > [data-slot='card'] { flex: 1; min-height: 0; overflow-y: auto; }
 .clinmesh-card-queue[data-overlay] { position: absolute; inset-block: 0.75rem; inset-inline-start: 0.75rem; z-index: 20; width: min(16rem, calc(100% - 3rem)); border-radius: var(--radius-xl); background: var(--card); }
+.clinmesh-card-workspace[data-workspace-id='outpatient-doctor'] .clinmesh-card-queue[data-overlay] { width: min(13.5rem, calc(100% - 3rem)); }
 .clinmesh-card-scrim { position: absolute; inset: 0; z-index: 14; background: color-mix(in srgb, var(--foreground) 12%, transparent); }
-.clinmesh-card-main { display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden; border-radius: var(--radius-xl); background: var(--card); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--foreground) 10%, transparent); }
+.clinmesh-card-main { container: clinmesh-card-main / inline-size; display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden; border-radius: var(--radius-xl); background: var(--card); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--foreground) 10%, transparent); }
 .clinmesh-card-patient { flex-shrink: 0; min-width: 0; max-height: 45%; overflow-y: auto; border-bottom: 1px solid var(--border); }
 .clinmesh-card-patient [data-slot='card'] { border-radius: 0; background: transparent; box-shadow: none; --tw-ring-shadow: 0 0 #0000; --card-spacing: 0.75rem; }
 .clinmesh-card-main > .clinmesh-workspace-tabs { padding-inline: 0.75rem; border-bottom: 1px solid var(--border); }
@@ -63,10 +66,56 @@
 .clinmesh-card-content:has(> [data-doctor-region]) { padding: 0; }
 [data-doctor-region] .clinmesh-workspace-tabs { padding-inline: 0.75rem; }
 .clinmesh-workspace-tabs[data-has-panels] [role='tabpanel'] { overflow: auto; padding: 0.875rem 1rem 1rem; }
+[data-consultation-pill-active] .clinmesh-workspace-tabs[data-has-panels] [role='tabpanel'] { padding-bottom: 4.5rem; }
 .clinmesh-card-action { display: flex; flex-shrink: 0; flex-wrap: wrap; align-items: center; gap: 0.625rem; min-height: 3rem; border-top: 1px solid var(--border); padding: 0.5rem 0.75rem 0.5rem 1rem; background: var(--card); }
 /* 说明先占可读宽度，再由操作栏换行；空说明继续只填余量。 */
 .clinmesh-card-action-reason { flex: 1 1 12rem; min-width: 0; }
 .clinmesh-card-action-reason:empty { flex-basis: 0; }
+.clinmesh-card-action[data-has-center] {
+  justify-content: center;
+}
+.clinmesh-card-action-start {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+.clinmesh-card-action-start > .clinmesh-card-action-reason { flex: 0 1 auto; }
+.clinmesh-card-action-start:has(> .clinmesh-card-action-reason:empty):not(:has(> :first-child:not(.clinmesh-card-action-reason))) {
+  display: none;
+}
+.clinmesh-card-action-center {
+  display: flex;
+  flex: 1 1 16rem;
+  justify-content: center;
+  min-width: 0;
+}
+.clinmesh-card-action-center > * {
+  width: 100%;
+  max-width: 26rem;
+}
+.clinmesh-card-action-end {
+  margin-inline-start: auto;
+}
+@container clinmesh-card-main (min-width: 48rem) {
+  .clinmesh-card-action[data-has-center] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(16rem, 26rem) minmax(max-content, 1fr);
+    align-items: center;
+  }
+  .clinmesh-card-action-start,
+  .clinmesh-card-action-start:has(> .clinmesh-card-action-reason:empty):not(:has(> :first-child:not(.clinmesh-card-action-reason))) {
+    display: flex;
+  }
+  .clinmesh-card-action-center {
+    flex: initial;
+    width: 100%;
+  }
+  .clinmesh-card-action-end {
+    justify-self: end;
+    margin-inline-start: 0;
+  }
+}
 /* The action bar stays above the scrim so a form inside the overlay queue can still be submitted. */
 .clinmesh-card-columns:has(> .clinmesh-card-scrim):has(#registration-patient-create) .clinmesh-card-action { position: relative; z-index: 15; }
 .clinmesh-card-action[data-tone='blocked'] { color: var(--warning); }
@@ -113,8 +162,44 @@
 .dark [data-view-switch] > :is([data-slot='toggle-group-item'], [data-toggle-group-item])[data-pressed] { border-color: var(--input); background: color-mix(in srgb, var(--input) 30%, transparent); }
 @keyframes clinmesh-queue-leave { to { opacity: 0; transform: translateX(-1.5rem); } }
 .clinmesh-queue-leaving { pointer-events: none; animation: clinmesh-queue-leave 0.3s ease-in forwards; }
+@keyframes clinmesh-pill-recording-halo {
+  0% {
+    box-shadow:
+      0 0 0 1px color-mix(in srgb, var(--info) 38%, transparent),
+      0 0 0 0 color-mix(in srgb, var(--info) 50%, transparent),
+      0 2px 10px -2px color-mix(in srgb, var(--info) 28%, transparent);
+  }
+  70% {
+    box-shadow:
+      0 0 0 2px color-mix(in srgb, var(--info) 24%, transparent),
+      0 0 0 calc(6px + var(--voice-level, 0) * 3px) color-mix(in srgb, var(--info) 0%, transparent),
+      0 2px 12px -2px color-mix(in srgb, var(--info) 24%, transparent);
+  }
+  100% {
+    box-shadow:
+      0 0 0 1px color-mix(in srgb, var(--info) 38%, transparent),
+      0 0 0 calc(6px + var(--voice-level, 0) * 3px) color-mix(in srgb, var(--info) 0%, transparent),
+      0 2px 10px -2px color-mix(in srgb, var(--info) 28%, transparent);
+  }
+}
+.clinmesh-consultation-pill-recording {
+  animation: clinmesh-pill-recording-halo 1.6s ease-out infinite;
+}
+.clinmesh-consultation-pip-peek {
+  opacity: var(--consultation-peek-opacity, 0.25);
+}
+.clinmesh-consultation-pip-peek:hover,
+.clinmesh-consultation-pip-peek:focus-within {
+  opacity: 1;
+}
 @media (prefers-reduced-motion: reduce) {
   .clinmesh-card-flow-steps li[aria-current] svg, .clinmesh-queue-leaving { animation: none; }
+  .clinmesh-consultation-pill-recording {
+    animation: none;
+    box-shadow:
+      0 0 0 3px color-mix(in srgb, var(--info) 28%, transparent),
+      0 8px 20px -4px color-mix(in srgb, var(--info) 22%, transparent);
+  }
   .clinmesh-card-main[data-busy] [inert] { transition: none; }
 }
 /* Handoff toasts sit above the action bar so they never cover the primary button. */

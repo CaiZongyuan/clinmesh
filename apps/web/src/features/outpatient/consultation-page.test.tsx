@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { documentQualityFetch } from '../../shell/role-workspaces.fixture.ts'
 import { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
 import { ConsultationPage } from './consultation-page.tsx'
 
@@ -15,7 +16,7 @@ function renderConsultation(ui: React.ReactElement) {
 }
 
 beforeEach(() => {
-  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+  vi.stubGlobal('fetch', documentQualityFetch(async (input: RequestInfo | URL) => {
     const url = typeof input === 'string' ? input : input.toString()
     if (url.includes('/api/voice/config')) {
       return Response.json({
@@ -77,4 +78,79 @@ it('sends the consultation input only to the patient and clears the submitted qu
   expect(onAsk).toHaveBeenCalledWith('最近两周服用了哪些药物？')
   expect(screen.getByRole('textbox', { name: '向患者提问' })).toHaveProperty('value', '')
   expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+it('手动文字提问与语音听写发送后均立即滚动对话区至最底部且不使用顶部锚点截留', async () => {
+  class MockSpeechRecognition {
+    static latest: MockSpeechRecognition | null = null
+    lang = 'zh-CN'
+    continuous = false
+    interimResults = false
+    onstart: (() => void) | null = null
+    onresult: ((event: { resultIndex: number; results: Array<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null = null
+    onerror: ((event: { error: string }) => void) | null = null
+    onend: (() => void) | null = null
+    constructor() { MockSpeechRecognition.latest = this }
+    start() { this.onstart?.() }
+    stop() { this.onend?.() }
+    abort() {}
+    emitFinal(transcript: string) {
+      this.onresult?.({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript } }] })
+    }
+  }
+  vi.stubGlobal('SpeechRecognition', MockSpeechRecognition)
+
+  const onAsk = vi.fn()
+  const turns = Array.from({ length: 12 }, (_, index) => ({
+    actorId: index % 2 === 0 ? 'doc-1' : 'pat-1',
+    id: `turn-${index + 1}`,
+    kind: 'text' as const,
+    messageText: index % 2 === 0 ? `医生提问 ${index + 1}` : `患者回复 ${index + 1}`,
+    personaRevision: index % 2 === 0 ? null : 1,
+    practitionerId: index % 2 === 0 ? 'prac-1' : null,
+    recordedAt: `2026-10-20T09:${String(index).padStart(2, '0')}:00.000Z`,
+    reportReference: null,
+    sequence: index + 1,
+    source: index % 2 === 0 ? 'doctor-typed' as const : 'patient-agent' as const,
+    speaker: index % 2 === 0 ? 'doctor' as const : 'patient' as const,
+  }))
+  const { container } = renderConsultation(
+    <ConsultationPage
+      action={{ error: null, pending: false, onAsk, onRetry: vi.fn() }}
+      consultation={{ turns, version: 13 }}
+      locale="zh-CN"
+      messages={getWorkspaceMessages('zh-CN')}
+      patientName="合成患者"
+      readOnly={false}
+    />,
+  )
+
+  expect(container.querySelectorAll('[data-scroll-anchor="true"]')).toHaveLength(0)
+
+  const viewport = container.querySelector('[data-slot="message-scroller-viewport"]') as HTMLElement
+  Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 240 })
+  Object.defineProperty(viewport, 'scrollHeight', { configurable: true, value: 1440 })
+  const scrollToSpy = vi.fn(({ top }: { top?: number }) => {
+    if (typeof top === 'number') viewport.scrollTop = top
+  })
+  viewport.scrollTo = scrollToSpy as unknown as typeof viewport.scrollTo
+
+  // 模拟用户先向上滚动查看历史记录，再手动发送文字消息
+  viewport.scrollTop = 0
+  scrollToSpy.mockClear()
+  const user = userEvent.setup()
+  await user.type(screen.getByRole('textbox', { name: '向患者提问' }), '今天头晕加重了吗？')
+  await user.click(screen.getByRole('button', { name: '向患者提问' }))
+  expect(onAsk).toHaveBeenLastCalledWith('今天头晕加重了吗？')
+  expect(scrollToSpy).toHaveBeenCalledWith({ top: 1200, behavior: 'auto' })
+  expect(viewport.scrollTop).toBe(1200)
+
+  // 再次滚回顶部，模拟语音听写发送后同样定位到底部
+  viewport.scrollTop = 0
+  scrollToSpy.mockClear()
+  await user.click(screen.getByTestId('voice-continuous-btn'))
+  MockSpeechRecognition.latest?.emitFinal('最近睡眠怎么样？')
+  expect(onAsk).toHaveBeenLastCalledWith('最近睡眠怎么样？')
+  expect(scrollToSpy).toHaveBeenCalledWith({ top: 1200, behavior: 'auto' })
+  expect(viewport.scrollTop).toBe(1200)
 })

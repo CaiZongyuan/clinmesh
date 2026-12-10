@@ -1,4 +1,4 @@
-import { expect, type Page } from '@playwright/test'
+import { expect, type Locator, type Page } from '@playwright/test'
 
 export async function openWorkspaceTab(page: Page, name: string) {
   const tab = page.getByRole('tab', { name, exact: true, includeHidden: true })
@@ -13,4 +13,23 @@ export async function openWorkspaceTab(page: Page, name: string) {
     }
     await expect(tab).toHaveAttribute('aria-selected', 'true', { timeout: 1000 })
   }).toPass()
+}
+
+export async function openFloatingConsultation(page: Page): Promise<Locator> {
+  const region = page.getByRole('region', { name: '问诊记录', exact: true })
+  if (!(await region.isVisible())) {
+    const expandButton = page.getByRole('button', { name: '展开问诊记录', exact: true })
+    await expect(expandButton).toBeVisible()
+    await expandButton.click()
+  }
+  await expect(region).toBeVisible()
+  return region
+}
+
+export async function collapseFloatingConsultation(page: Page): Promise<void> {
+  const collapseButton = page.getByRole('button', { name: '收起问诊悬浮窗', exact: true })
+  if (await collapseButton.isVisible()) {
+    await collapseButton.click()
+  }
+  await expect(page.getByRole('button', { name: '展开问诊记录', exact: true })).toBeVisible()
 }

@@ -45,6 +45,7 @@ import {
   isInpatientHistoryEntry,
   patientSummary,
   priorConditionSchema,
+  readPatientPayerTypeExtension,
   storedDiagnosisDraftContentSchema,
   triageRecordContentSchema,
   type ConsultationTurnDto,
@@ -405,6 +406,9 @@ export class OutpatientConsultationService {
     const patients = this.#context.fhir.readBatch(context, 'Patient', paged.map(row => row.patient_id))
     const taskIds = paged.flatMap(row => (row.doctor_task_id === null ? [] : [row.doctor_task_id]))
     const taskVersions = this.#context.fhir.readVersionIdsBatch(context, 'Task', taskIds)
+    const insuredPatientIds = this.#context.hasBilling
+      ? this.#context.billing.listInsuredPatientIds(context, paged.map(row => row.patient_id))
+      : new Set<string>()
     return {
       items: paged.flatMap(row => {
         const encounter = encounters.get(row.encounter_id)
@@ -414,12 +418,17 @@ export class OutpatientConsultationService {
         const triage = row.vital_json === null
           ? undefined
           : triageRecordContentSchema.parse(JSON.parse(row.vital_json))
+        const payerType = insuredPatientIds.has(row.patient_id)
+          ? 'social-insurance' as const
+          : readPatientPayerTypeExtension(patient)
         return [{
+          arrivedAt: row.arrived_at,
           caseId: row.case_id,
           ...(row.diagnostic_report_id === null ? {} : { diagnosticReportId: row.diagnostic_report_id }),
           encounterId: row.encounter_id,
           encounterVersion: encounter.meta?.versionId ?? '1',
           patient: patientSummary(patient),
+          ...(payerType === undefined ? {} : { payerType }),
           registrationNumber: doctorQueueItemSchema.shape.registrationNumber.parse(row.registration_number),
           presentation: casePresentation(triage),
           status: row.status,

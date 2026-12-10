@@ -1,5 +1,6 @@
 export { EncounterCompletionChecklist } from './completion-checklist.tsx'
 export { DoctorWorkspace } from './doctor-workspace.tsx'
+export { resetFloatingConsultationSession, resetFloatingConsultationView } from './floating-consultation-store.ts'
 export { assertOutpatientAgentOrderPrerequisites, OutpatientOrderGateGuidance, type OutpatientOrderPrerequisiteGate, resolveOutpatientOrderPrerequisiteGate } from './outpatient-order-gate.tsx'
 export { patientAge, PatientAvatar, PatientBanner, PatientVitals, VitalSummary } from './patient-summary.tsx'
 export { RegistrarWorkspace } from './registrar-workspace.tsx'

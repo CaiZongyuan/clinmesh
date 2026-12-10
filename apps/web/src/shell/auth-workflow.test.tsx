@@ -1,8 +1,13 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { Field, FieldLabel } from '@clinmesh/ui/components/field'
+import { Input } from '@clinmesh/ui/components/input'
+import { withSource } from '@clinmesh/ui/lib/ui-sdk-bridge'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useFloatingConsultationStore } from '../features/outpatient/floating-consultation-store.ts'
+import { clinmeshUiAgentBridge } from './ui-agent-bridge.ts'
 import { WebApp } from './web-app.tsx'
 
 const registrarSession = {
@@ -137,6 +142,7 @@ function createMediaQueryList(media: string): MediaQueryList {
 describe('trusted Web session workflow', () => {
   beforeEach(() => {
     localStorage.clear()
+    clinmeshUiAgentBridge.resetScope()
     window.history.replaceState(null, '', '/')
     vi.stubGlobal('matchMedia', vi.fn((query: string) => createMediaQueryList(query)))
     vi.stubGlobal('scrollTo', vi.fn())
@@ -145,6 +151,7 @@ describe('trusted Web session workflow', () => {
 
   afterEach(() => {
     cleanup()
+    clinmeshUiAgentBridge.resetScope()
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
     sessionStorage.clear()
@@ -494,5 +501,201 @@ describe('trusted Web session workflow', () => {
     expect(await screen.findByText('CM-OP-B')).toBeTruthy()
     expect(screen.queryByText('CM-OP-A')).toBeNull()
     expect(queueAccounts).toEqual(['first', 'second'])
+  })
+
+  it('resets UI-SDK bridge human edits on epoch transition (scenario reset)', async () => {
+    window.history.replaceState(null, '', '/scenario-data')
+    let activeEpoch = 'epoch-1'
+
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      const path = url.pathname
+      const method = init?.method ?? 'GET'
+      if (path === '/api/auth/context') {
+        return Response.json({
+          ...administratorSession,
+          actor: { ...administratorSession.actor, epoch: activeEpoch },
+        })
+      }
+      if (path === '/api/sim/v1/scenario-runs/current') {
+        return Response.json({
+          clinicalReview: null,
+          epoch: activeEpoch,
+          initialStateHash: 'a'.repeat(64),
+          kind: 'candidate',
+          seed: 20260824,
+          scenarioId: 'candidate-fever-outpatient-v1',
+          scenarioRunId: 'scenario-run-1',
+          status: 'active',
+          virtualTime: '2026-08-24T08:00:00.000Z',
+          workspaceId: 'workspace-demo',
+        })
+      }
+      if (path === '/api/sim/v1/scenario-runs/scenario-run-1/actions/reset' && method === 'POST') {
+        activeEpoch = 'epoch-2'
+        return Response.json({
+          auditId: 'audit-reset-1',
+          data: {
+            clinicalReview: null,
+            epoch: activeEpoch,
+            initialStateHash: 'b'.repeat(64),
+            kind: 'candidate',
+            seed: 20260824,
+            scenarioId: 'candidate-fever-outpatient-v1',
+            scenarioRunId: 'scenario-run-2',
+            status: 'active',
+            virtualTime: '2026-08-24T08:00:00.000Z',
+            workspaceId: 'workspace-demo',
+          },
+          effects: [],
+          requestId: 'req-reset-1',
+          warnings: [],
+        })
+      }
+      if (path === '/api/sim/v1/scenario-providers') return Response.json({ items: [] })
+      if (path === '/api/sim/v1/synthetic-patients') return Response.json({ items: [], page: 1, pageSize: 20, total: 0 })
+      if (path === '/api/his/v1/reference-data/releases') return Response.json({ activeReleaseId: null, releases: [] })
+      if (path === '/api/sim/v1/admin/authored-case-packs/cardiorenal') return Response.json({ available: false, cases: [], prepared: false })
+      if (path === '/api/sim/v1/admin/authored-case-packs/dsap-golden') return Response.json({ available: false, cases: [], prepared: false })
+      if (path === '/api/his/v1/admin/pci-case-source') return Response.json({ prepared: false })
+      if (method === 'GET' && path.startsWith('/api/')) return Response.json({ items: [], total: 0 })
+      throw new Error(`Unexpected request: ${method} ${path}`)
+    }))
+
+    const user = userEvent.setup()
+    // Render a persistent sibling input alongside WebApp so its DOM value never clears on unmount;
+    // this proves resetScope() itself fires on epoch transition.
+    render(
+      <>
+        <Field>
+          <FieldLabel htmlFor="persistent-probe-epoch">持久化探测字段</FieldLabel>
+          <Input defaultValue="" id="persistent-probe-epoch" />
+        </Field>
+        <WebApp />
+      </>,
+    )
+
+    const timeInput = await screen.findByLabelText<HTMLInputElement>('推进到（北京时间）')
+    const probeInput = screen.getByLabelText<HTMLInputElement>('持久化探测字段')
+    withSource('keyboard', () => {
+      fireEvent.input(timeInput, { target: { value: '2026-08-24 10:00' } })
+      fireEvent.change(timeInput, { target: { value: '2026-08-24 10:00' } })
+      fireEvent.input(probeInput, { target: { value: '心电图我看了，没有问题' } })
+      fireEvent.change(probeInput, { target: { value: '心电图我看了，没有问题' } })
+    })
+    expect(clinmeshUiAgentBridge.getHumanEditedLabels()).toContain('持久化探测字段')
+    useFloatingConsultationStore.getState().setDraft('scope-case', '重置前未发送的问诊')
+    useFloatingConsultationStore.getState().setExpanded(true)
+
+    await user.click(await screen.findByRole('button', { name: '重置数据' }))
+    await user.click(await screen.findByRole('button', { name: '确认重置' }))
+
+    await waitFor(() => expect(activeEpoch).toBe('epoch-2'))
+    await waitFor(() => expect(clinmeshUiAgentBridge.getHumanEditedLabels()).toEqual([]))
+    expect(clinmeshUiAgentBridge.drainHumanChanges()).toEqual([])
+    expect(useFloatingConsultationStore.getState().draftsByCaseId).toEqual({})
+    expect(useFloatingConsultationStore.getState().expanded).toBe(false)
+  })
+
+  it('resets UI-SDK bridge human edits on role switch and sign-out', async () => {
+    window.history.replaceState(null, '', '/scenario-data')
+    let authenticated = true
+
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      const path = url.pathname
+      const method = init?.method ?? 'GET'
+      if (path === '/api/auth/context') {
+        if (!authenticated) {
+          return Response.json({
+            error: { code: 'AUTHENTICATION_REQUIRED', message: 'Sign in required' },
+          }, { status: 401 })
+        }
+        const requestedRoleId = new Headers(init?.headers).get('X-ClinMesh-Practitioner-Role')
+        return Response.json(requestedRoleId === 'practitioner-role-registrar'
+          ? administratorAsRegistrarSession
+          : administratorSession)
+      }
+      if (path === '/api/auth/role' && method === 'POST') {
+        throw new Error('Browser role switching must not call POST /api/auth/role')
+      }
+      if (path === '/api/auth/sign-out' && method === 'POST') {
+        authenticated = false
+        return Response.json({ success: true })
+      }
+      if (path === '/api/sim/v1/scenario-runs/current') {
+        return Response.json({
+          clinicalReview: null,
+          epoch: 'epoch-1',
+          initialStateHash: 'a'.repeat(64),
+          kind: 'candidate',
+          seed: 20260824,
+          scenarioId: 'candidate-fever-outpatient-v1',
+          scenarioRunId: 'scenario-run-1',
+          status: 'active',
+          virtualTime: '2026-08-24T08:00:00.000Z',
+          workspaceId: 'workspace-demo',
+        })
+      }
+      if (path === '/api/his/v1/catalogs/registration') {
+        return Response.json({ departments: [], locations: [], virtualDate: '2026-08-24', visitTypes: [] })
+      }
+      if (path === '/api/his/v1/registration/synthetic-cases' || path === '/api/his/v1/registrations') {
+        return Response.json({ items: [], page: 1, pageSize: 20, total: 0 })
+      }
+      if (path === '/api/sim/v1/scenario-providers') return Response.json({ items: [] })
+      if (path === '/api/sim/v1/synthetic-patients') return Response.json({ items: [], page: 1, pageSize: 20, total: 0 })
+      if (path === '/api/his/v1/reference-data/releases') return Response.json({ activeReleaseId: null, releases: [] })
+      if (path === '/api/sim/v1/admin/authored-case-packs/cardiorenal') return Response.json({ available: false, cases: [], prepared: false })
+      if (path === '/api/sim/v1/admin/authored-case-packs/dsap-golden') return Response.json({ available: false, cases: [], prepared: false })
+      if (path === '/api/his/v1/admin/pci-case-source') return Response.json({ prepared: false })
+      if (method === 'GET' && path.startsWith('/api/')) return Response.json({ items: [], total: 0 })
+      throw new Error(`Unexpected request: ${method} ${path}`)
+    }))
+
+    const user = userEvent.setup()
+    render(
+      <>
+        <Field>
+          <FieldLabel htmlFor="persistent-probe-auth">角色登出探测字段</FieldLabel>
+          <Input defaultValue="" id="persistent-probe-auth" />
+        </Field>
+        <WebApp />
+      </>,
+    )
+
+    expect(await screen.findByRole('heading', { name: '模拟数据' })).toBeTruthy()
+    const probeInput = screen.getByLabelText<HTMLInputElement>('角色登出探测字段')
+    withSource('keyboard', () => {
+      fireEvent.input(probeInput, { target: { value: '上一角色残留输入' } })
+      fireEvent.change(probeInput, { target: { value: '上一角色残留输入' } })
+    })
+    expect(clinmeshUiAgentBridge.getHumanEditedLabels()).toContain('角色登出探测字段')
+    useFloatingConsultationStore.getState().setDraft('scope-case', '上一角色未发送的问诊')
+    useFloatingConsultationStore.getState().setExpanded(true)
+
+    await user.click(screen.getByRole('button', { name: '用户菜单' }))
+    await user.click(await screen.findByRole('menuitemradio', { name: '挂号员' }))
+    expect(await screen.findByRole('heading', { name: '门诊挂号' })).toBeTruthy()
+    expect(clinmeshUiAgentBridge.getHumanEditedLabels()).toEqual([])
+    expect(clinmeshUiAgentBridge.drainHumanChanges()).toEqual([])
+    expect(useFloatingConsultationStore.getState().draftsByCaseId).toEqual({})
+    expect(useFloatingConsultationStore.getState().expanded).toBe(false)
+
+    withSource('keyboard', () => {
+      fireEvent.input(probeInput, { target: { value: '登出前残留输入' } })
+      fireEvent.change(probeInput, { target: { value: '登出前残留输入' } })
+    })
+    expect(clinmeshUiAgentBridge.getHumanEditedLabels()).toContain('角色登出探测字段')
+    useFloatingConsultationStore.getState().setDraft('scope-case', '登出前未发送的问诊')
+    useFloatingConsultationStore.getState().setExpanded(true)
+
+    await user.click(screen.getByRole('button', { name: '用户菜单' }))
+    await user.click(await screen.findByRole('menuitem', { name: '退出登录' }))
+    expect(await screen.findByRole('heading', { name: '登录科灵脉智' })).toBeTruthy()
+    expect(clinmeshUiAgentBridge.getHumanEditedLabels()).toEqual([])
+    expect(clinmeshUiAgentBridge.drainHumanChanges()).toEqual([])
+    expect(useFloatingConsultationStore.getState().draftsByCaseId).toEqual({})
+    expect(useFloatingConsultationStore.getState().expanded).toBe(false)
   })
 })

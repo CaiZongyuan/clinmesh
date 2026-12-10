@@ -982,7 +982,7 @@ const operationCliMetadataList = [
     },
     risk: 'read',
     roles: ['outpatient-doctor'],
-    summary: 'List the doctor work queue with the current Registration registrationNumber, or null for an unrecorded legacy number; presentation is null when no triage record exists and exposes optional vitalSigns.weightKg and heightCm when recorded',
+    summary: 'List the doctor work queue with the current Registration registrationNumber (or null for an unrecorded legacy number), optional arrivedAt timestamp, optional payerType (social-insurance or self-pay), and presentation (null when no triage record exists, exposing optional vitalSigns.weightKg and heightCm when recorded)',
     version: 4,
   },
   {

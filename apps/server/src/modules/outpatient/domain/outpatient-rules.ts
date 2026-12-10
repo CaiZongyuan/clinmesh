@@ -12,6 +12,7 @@ import {
   type DoctorCompletedCaseTimelineEvent,
   type EncounterCompletionPreview,
   type EncounterCompletionTarget,
+  type PatientPayerType,
   type PatientSummary,
 } from '@clinmesh/contracts/his'
 import {
@@ -440,6 +441,32 @@ function patientAddressText(resource: FhirResource): string | undefined {
   const addresses = Array.isArray(resource.address) ? resource.address : []
   const first = addresses[0] as { text?: unknown } | undefined
   return typeof first?.text === 'string' && first.text.length > 0 ? first.text : undefined
+}
+
+export const patientPayerTypeExtensionUrl = 'https://caizongyuan.github.io/clinmesh/fhir/StructureDefinition/payer-type'
+
+export function classifyPayerTypeFromInsuranceDisplay(insuranceDisplay: string | undefined): PatientPayerType {
+  const normalized = insuranceDisplay?.trim() ?? ''
+  if (normalized.length === 0) return 'self-pay'
+  if (/自费|self[-\s]?pay|uninsured|out[-\s]?of[-\s]?pocket/i.test(normalized)) {
+    return 'self-pay'
+  }
+  if (/社保|医保|医疗保障|基本医疗|职工医疗|居民医疗|公费医疗|新农合|insurance|medicare|medicaid/i.test(normalized)) {
+    return 'social-insurance'
+  }
+  return 'self-pay'
+}
+
+export function readPatientPayerTypeExtension(resource: FhirResource): PatientPayerType | undefined {
+  const extensions = Array.isArray(resource.extension) ? resource.extension : []
+  for (const entry of extensions) {
+    const candidate = entry as { url?: unknown; valueCode?: unknown } | undefined
+    if (candidate?.url !== patientPayerTypeExtensionUrl) continue
+    if (candidate.valueCode === 'social-insurance' || candidate.valueCode === 'self-pay') {
+      return candidate.valueCode
+    }
+  }
+  return undefined
 }
 
 export function patientSummary(

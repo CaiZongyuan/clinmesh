@@ -39,6 +39,7 @@ import {
   prerequisiteSatisfiedOutpatientSlice,
   documentQualityFetch,
   stubDoctorCompletedCaseLibrary,
+  openRoleConsultationWindow,
   openRoleWorkspaceTab,
   registerRoleWorkspaceDomHooks,
 } from './role-workspaces.fixture.ts'
@@ -443,7 +444,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     await user.click(await within(patientBanner).findByRole('button', { name: '完诊清单 2/7' }))
     const stackCompletion = within(patientBanner).getByRole('region', { name: '完诊清单' })
     expect(within(stackCompletion).getAllByRole('listitem')).toHaveLength(7)
-    await openRoleWorkspaceTab(user, '问诊记录')
+    await openRoleConsultationWindow(user)
     await user.type(screen.getByRole('textbox', { name: '向患者提问' }), questionText)
     await user.click(screen.getByRole('button', { name: '向患者提问' }))
     expect((await screen.findByRole('button', {
