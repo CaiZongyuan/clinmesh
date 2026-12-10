@@ -96,7 +96,7 @@ git diff --stat <PR 基线分支>...HEAD
 node apps/server/dist/disease-pack-exam.js <v2目录或tar.gz> 2026-12-10T08:00:00Z
 ```
 
-该入口不依赖源码、Git、十例基线或病例原文，实际运行候选版本的全部自含考卷、声明算子及公共陷阱；报告用 `artifacts`、`contentHash`、`gateVersion`、`generatedAt` 绑定证据。`checks` 中仓库审计、官方锁与冻结回归为 `not-run`，冻结差异与既有包回归结论为 `null`。管理员查询可传 `--pack-id`、`--pack-version`、`--pack-dir` 与 `--as-of`，不安装或启用包。缺少必需考场能力、未声明算子预期或算子运行失败均不能放行。住院案例需要 `expectedScoreFormulaIds` 时，当前考场会返回 `EXAM_SCORER_UNAVAILABLE`，其他案例通过也不能抵消能力缺失。
+该入口不依赖源码、Git、十例基线或病例原文，实际运行候选版本的全部自含考卷、声明算子及公共陷阱；报告用 `artifacts`、`contentHash`、`gateVersion`、`generatedAt` 绑定证据。`checks` 中仓库审计、官方锁与冻结回归为 `not-run`，冻结差异与既有包回归结论为 `null`。管理员查询可传 `--pack-id`、`--pack-version`、`--pack-dir` 与 `--as-of`，不安装或启用包。缺少必需考场能力、未声明算子预期或算子运行失败均不能放行。住院案例需要 `expectedScoreFormulaIds` 时，当前考场会返回 `EXAM_SCORER_UNAVAILABLE`；声明 `riskAssessment` 或 `triageVitals` 时，因尚不能为住院主体物化而返回 `EXAM_HARNESS_UNAVAILABLE`。其他案例通过不能抵消能力缺失，即使算子预期为 `insufficient-input` 也不能放行。
 
 `pnpm disease-pack:check <pack-id>` 是独立仓库入口：校验 v2 目录和逐文件 SHA-256、草稿状态、锁定指南引用与只追加官方算子锁（支持 `--update-operator-lock`），实际执行全部包考卷、公共陷阱、源码包 ID 扫描与十例冻结比较。缺源码、缺基线运行能力或出现差异均阻断；它不依赖 `.git`，但需要完整源码和基线，不能用制品报告代替。按输出中的 `problems`、`failedCases` 与 `migrationDiffDetails` 修改包，失败原因指向规则本身时回到第 4 步与人确认。
 

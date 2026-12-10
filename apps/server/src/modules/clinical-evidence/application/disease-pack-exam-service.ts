@@ -902,6 +902,10 @@ export class DiseasePackExamService {
       {
         const subjectKind: 'inpatient' | 'outpatient' =
           examCase.subjectKind ?? (examCase.category === 'inpatient-severe' ? 'inpatient' : 'outpatient')
+        const outpatientOnlyInputs = (['riskAssessment', 'triageVitals'] as const).filter(field => examCase[field] !== undefined)
+        if (subjectKind === 'inpatient' && outpatientOnlyInputs.length > 0) {
+          throw new DiseasePackRuntimeError('EXAM_HARNESS_UNAVAILABLE', `考场尚不支持住院病例 ${examCase.caseId} 所需的 ${outpatientOnlyInputs.join('、')} 物化`, 503)
+        }
         if (subjectKind === 'inpatient' && (examCase.expectedScoreFormulaIds?.length ?? 0) > 0) {
           throw new DiseasePackRuntimeError('EXAM_SCORER_UNAVAILABLE', `考场尚不支持住院病例 ${examCase.caseId} 所需的临床评分`, 503)
         }

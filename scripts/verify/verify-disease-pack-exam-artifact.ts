@@ -64,12 +64,13 @@ export function verifyBuiltDiseasePackExam(rootDir: string): void {
     }
     const preload = join(isolated, 'forbid-source.mjs')
     writeFileSync(preload, `import fs from 'node:fs'; import {syncBuiltinESMExports} from 'node:module'; const read = fs.readFileSync; fs.readFileSync = function(path, ...args) { if (/(?:\\/src\\/|\\/\\.git\\/|dsap-golden-baseline|case-simulation\\/domain)/.test(String(path))) throw new Error('FORBIDDEN_EXAM_READ:' + path); return read.call(this,path,...args); }; syncBuiltinESMExports();`)
-    const run = (expectedExit: number) => {
+    const runProcess = (expectedExit: number) => {
       publishFixture()
       const processResult = spawnSync(process.execPath, ['--import', preload, join(targetDist, 'disease-pack-exam.js'), fixture, '2026-12-10T08:00:00Z'], { cwd: isolated, encoding: 'utf8', timeout: 30_000, env: { ...process.env, NODE_PATH: '' } })
       if (processResult.error !== undefined || processResult.status !== expectedExit) throw new Error(`无源码制品考卷退出异常：${processResult.error?.message ?? processResult.status}\n${processResult.stdout}\n${processResult.stderr}`)
-      return dsapExamRunResponseSchema.parse(JSON.parse(processResult.stdout))
+      return processResult
     }
+    const run = (expectedExit: number) => dsapExamRunResponseSchema.parse(JSON.parse(runProcess(expectedExit).stdout))
     const response = run(0)
     if (!response.passed || response.llmInvocationCount !== 0 || response.report.publicTrapRun.passedTraps !== 8 || response.report.migrationDiffCount !== null || response.report.checks?.operators !== 'executed' || response.report.checks.frozenBaseline !== 'not-run') throw new Error('无源码制品报告缺少真实算子、公共陷阱或诚实的仓库检查状态')
     for (const invalidSource of [
@@ -97,6 +98,32 @@ export function verifyBuiltDiseasePackExam(rootDir: string): void {
       expected: { kind: 'unavailable', reason: 'insufficient-input' },
       actual: { kind: 'unavailable', reason: 'operator-failed' }, passed: false,
     }])) throw new Error('同名平台公式绕过了候选包代码沙箱')
+    manifest.operators[0]!.id = 'smoking-present'
+    manifest.operators[0]!.inputCategories = ['bedside-questionnaire']
+    const smokingSource = `function evaluate(json) { const fact = JSON.parse(json).facts.find(f => f.itemCode.code === 'smoking-status'); return JSON.stringify(fact ? {kind:'quantity',unit:'1',value:1} : {kind:'unavailable',reason:'insufficient-input'}); }`
+    manifest.operators[0]!.sha256 = sha(smokingSource)
+    sections['operators/double.js'] = smokingSource
+    sections['data/clinical.json'] = JSON.stringify({ toolPolicy: { allowedTools: [], forbiddenActions: [] } })
+    const riskCase = {
+      caseId: 'subject-risk', titleZh: '合成风险输入物化', expectedActive: false,
+      riskAssessment: { smokingStatus: 'current' },
+      operatorChecks: [{ operatorId: 'smoking-present', operatorVersion: 1, expected: { kind: 'quantity', unit: '1', value: 1 } }],
+    }
+    sections['data/exam-suite.json'] = JSON.stringify({ examSuite: { passThreshold: 1, cases: [{ ...riskCase, subjectKind: 'outpatient' }] } })
+    if (!run(0).passed) throw new Error('门诊风险事实未进入真实算子')
+    for (const extras of [
+      { riskAssessment: { smokingStatus: 'current' } },
+      { triageVitals: { diastolicMmHg: 80, systolicMmHg: 120, oxygenSaturationPct: 98, pulseBpm: 75 } },
+    ]) {
+      sections['data/exam-suite.json'] = JSON.stringify({ examSuite: { passThreshold: 1, cases: [{
+        caseId: 'inpatient-extras', titleZh: '住院缺少物化能力必须拒绝', expectedActive: false, subjectKind: 'inpatient', ...extras,
+        operatorChecks: [{ operatorId: 'smoking-present', operatorVersion: 1, expected: { kind: 'unavailable', reason: 'insufficient-input' } }],
+      }] } })
+      const unavailable = runProcess(1)
+      if (unavailable.stdout.trim() !== '' || !unavailable.stderr.includes('inpatient-extras') || !unavailable.stderr.includes(Object.keys(extras)[0]!)) {
+        throw new Error('住院输入物化能力缺失未明确拒绝')
+      }
+    }
     if (existsSync(join(isolated, '.git')) || existsSync(join(isolated, 'src')) || existsSync(join(targetDist, 'data/manifests'))) throw new Error('隔离考场误带仓库资料')
   } finally {
     rmSync(isolated, { recursive: true, force: true })

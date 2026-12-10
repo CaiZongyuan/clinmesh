@@ -14,6 +14,7 @@ import {
   ClinicalFactLedgerService,
   LocalSourceIngestionService,
   DiseasePackRuntimeService,
+  DiseasePackRuntimeError,
   type ClinicalFactLedgerReadPort,
   type DsapOutpatientContext,
   type EphemeralExamHarness,
@@ -598,7 +599,9 @@ function createHarnessFromDatabase(db: ClinMeshDatabase, options: EphemeralExamH
       const outRow = db.driver.prepare(`
         SELECT case_id FROM outpatient_case WHERE workspace_id = ? AND epoch = ? AND case_id = ?
       `).get(context.workspaceId, context.epoch, input.caseId)
-      if (outRow === undefined) return
+      if (outRow === undefined) {
+        throw new DiseasePackRuntimeError('EXAM_HARNESS_UNAVAILABLE', `考场找不到门诊病例 ${input.caseId}，无法物化 riskAssessment 或 triageVitals`, 503)
+      }
       if (input.triageVitals !== undefined) {
         const obsVitalId = `obs-triage-${randomUUID()}`
         const vitalContent = {

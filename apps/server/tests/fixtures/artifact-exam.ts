@@ -1,5 +1,6 @@
 import type { z } from 'zod'
 import type { diseasePackExamCaseSchema } from '@clinmesh/contracts/disease-pack'
+import type { ClinicalFactCategory } from '@clinmesh/contracts/clinical-fact-ledger'
 import { createHash } from 'node:crypto'
 import { readDiseasePackDirectory, assembleDiseasePackArtifact } from '../../src/modules/clinical-evidence/index.ts'
 
@@ -7,6 +8,7 @@ export function artifactExamFixture(options: {
   source?: string
   version?: string
   operatorId?: string
+  inputCategories?: ClinicalFactCategory[]
   formulaRef?: boolean
   cases?: readonly z.input<typeof diseasePackExamCaseSchema>[]
   emptyNegative?: boolean
@@ -31,7 +33,7 @@ export function artifactExamFixture(options: {
     id: 'independent-exam',
     version: options.version ?? '1.2.3',
     status: 'draft',
-    operators: [{ id: operatorId, version: 1, entryFile: 'operators/double.js', sha256: sha(source), inputCategories: ['laboratory'], maxInputFacts: 10, outputKind: 'quantity', params: [] }],
+    operators: [{ id: operatorId, version: 1, entryFile: 'operators/double.js', sha256: sha(source), inputCategories: options.inputCategories ?? ['laboratory'], maxInputFacts: 10, outputKind: 'quantity', params: [] }],
   })
   files.set('operators/double.js', Buffer.from(source))
   put('data/clinical.json', { toolPolicy: { allowedTools: [], forbiddenActions: [] }, ...(options.formulaRef ? { formulaRefs: [{ formulaId: operatorId, version: 1 }] } : {}) })

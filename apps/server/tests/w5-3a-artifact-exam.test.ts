@@ -6,6 +6,11 @@ import { runDiseasePackArtifactExam } from '../src/disease-pack-exam.ts'
 import { artifactExamFixture } from './fixtures/artifact-exam.ts'
 
 const asOf = '2026-12-10T08:00:00Z'
+const smokingOperatorSource = `function evaluate(json) {
+  const fact = JSON.parse(json).facts.find(f => f.itemCode.code === 'smoking-status');
+  return JSON.stringify(fact ? { kind: 'quantity', unit: '1', value: 1 } : { kind: 'unavailable', reason: 'insufficient-input' });
+}`
+const triageVitals = { diastolicMmHg: 80, systolicMmHg: 120, oxygenSaturationPct: 98, pulseBpm: 75 }
 
 describe('无源码制品考卷公共入口', () => {
   it.each([
@@ -35,6 +40,59 @@ describe('无源码制品考卷公共入口', () => {
       operatorChecks: [{ operatorId: 'double-ldl', operatorVersion: 1, expected: { kind: 'quantity', unit: 'mmol/L', value: 5.2 } }],
     })) })
     await expect(runDiseasePackArtifactExam(artifact, { asOf })).rejects.toMatchObject({ code: 'EXAM_SCORER_UNAVAILABLE' })
+  })
+
+  it('门诊风险事实确实经总账及真实宿主交给沙箱', async () => {
+    const response = await runDiseasePackArtifactExam(artifactExamFixture({
+      operatorId: 'smoking-present', inputCategories: ['bedside-questionnaire'], source: smokingOperatorSource,
+      cases: [{
+        caseId: 'outpatient-risk', titleZh: '合成门诊吸烟事实', expectedActive: false, subjectKind: 'outpatient',
+        riskAssessment: { smokingStatus: 'current' },
+        operatorChecks: [{ operatorId: 'smoking-present', operatorVersion: 1, expected: { kind: 'quantity', unit: '1', value: 1 } }],
+      }],
+    }), { asOf })
+    expect(response.passed).toBe(true)
+    expect(response.report.packRuns[0]?.caseResults[0]?.observed?.operatorChecks).toEqual([
+      expect.objectContaining({ actual: { kind: 'quantity', unit: '1', value: 1 }, passed: true }),
+    ])
+  })
+
+  it.each([
+    ['subjectKind', 1], ['category', 1], ['subjectKind', 5], ['category', 5],
+  ] as const)('通过 %s 声明的住院风险输入不能因预期输入不足或 %i 例通过率而静默丢弃', async (field, caseCount) => {
+    const artifact = artifactExamFixture({
+      operatorId: 'smoking-present', inputCategories: ['bedside-questionnaire'], source: smokingOperatorSource,
+      cases: Array.from({ length: caseCount }, (_, index) => ({
+        caseId: `risk-${index}`, titleZh: '合成风险物化能力检查', expectedActive: false,
+        ...(index < caseCount - 1 ? { subjectKind: 'outpatient' as const }
+          : { ...(field === 'subjectKind' ? { subjectKind: 'inpatient' as const } : { category: 'inpatient-severe' as const }), riskAssessment: { smokingStatus: 'current' as const } }),
+        operatorChecks: [{ operatorId: 'smoking-present', operatorVersion: 1, expected: { kind: 'unavailable', reason: 'insufficient-input' } }],
+      })),
+    })
+    await expect(runDiseasePackArtifactExam(artifact, { asOf })).rejects.toMatchObject({ code: 'EXAM_HARNESS_UNAVAILABLE' })
+  })
+
+  it.each(['subjectKind', 'category'] as const)('通过 %s 声明的住院分诊体征同样不能静默丢弃', async (field) => {
+    const artifact = artifactExamFixture({ cases: [{
+      caseId: 'inpatient-triage', titleZh: '合成住院体征物化能力检查', expectedActive: false, triageVitals,
+      ...(field === 'subjectKind' ? { subjectKind: 'inpatient' as const } : { category: 'inpatient-severe' as const }),
+      operatorChecks: [{ operatorId: 'double-ldl', operatorVersion: 1, expected: { kind: 'unavailable', reason: 'insufficient-input' } }],
+    }] })
+    await expect(runDiseasePackArtifactExam(artifact, { asOf })).rejects.toMatchObject({ code: 'EXAM_HARNESS_UNAVAILABLE' })
+  })
+
+  it.each([
+    ['风险事实', { riskAssessment: { smokingStatus: 'current' as const } }],
+    ['分诊体征', { triageVitals }],
+  ] as const)('考场物化端口直接收到住院%s时明确拒绝', (_name, extras) => {
+    const examScorer = createCdsExamScorerPort({ outpatientClinicalScoreSnapshot() { throw new Error('仅使用隔离评分器') } })
+    const harness = createEphemeralExamHarness({ examScorer, nowIso: asOf, tokenSecret: 'synthetic-exam-secret' })
+    try {
+      const subject = harness.createSubject({ kind: 'inpatient', nowIso: asOf })
+      expect(() => harness.seedOutpatientCaseExtras({
+        caseId: subject.subjectId, encounterId: subject.encounterId, nowIso: asOf, titleZh: '合成住院物化检查', ...extras,
+      })).toThrow(expect.objectContaining({ code: 'EXAM_HARNESS_UNAVAILABLE' }))
+    } finally { harness.close() }
   })
 
   it('管理员查询仍可验证注册表保留的旧版本精确字节，且默认版本保持最新', async () => {
