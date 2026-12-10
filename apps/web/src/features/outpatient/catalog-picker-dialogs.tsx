@@ -893,7 +893,7 @@ export function MedicationComposerDialog({
   pendingItems?: ReactNode | ((openInsert: (target: MedicationPackageInsertTarget) => void) => ReactNode)
   search: ReferenceCatalogSearches['medications']
   target: MedicationComposerTarget | undefined
-  validationFocus?: { field: keyof MedicationComposerFields; revision: number } | undefined
+  validationFocus?: { field: keyof MedicationComposerFields | 'catalogItemId'; revision: number } | undefined
 }) {
   const messages = copy[locale]
   const [insertTarget, setInsertTarget] = useState<MedicationPackageInsertTarget | null>(null)
