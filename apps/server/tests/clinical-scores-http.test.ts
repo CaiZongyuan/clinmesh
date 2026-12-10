@@ -116,7 +116,7 @@ function insertSyntheticLabReport(
 }
 
 describe('Clinical Risk Assessment & Deterministic Clinical Scores HTTP', () => {
-  it('平台六公式在真实入院、显示名 PCI 和复测记录上与 ClinicalScoreService 对拍', async () => {
+  it('平台六公式在真实入院、显示名 PCI、复测与肌钙蛋白更正前回放上与 ClinicalScoreService 对拍', async () => {
     const fixture = await createPciPaymentDrgFixture(await preparePciPaymentDrgFixture())
     fixtures.push(fixture)
     const stay = await fixture.admitSyntheticCase(['I25.103'], 'bed-general-1')
@@ -147,10 +147,10 @@ describe('Clinical Risk Assessment & Deterministic Clinical Scores HTTP', () => 
         { code: '0100401A', display: '血红蛋白', unit: 'g/L', value: repeat ? 100 : 140 },
         { code: '0100101A', display: '白细胞计数', unit: '10*9/L', value: repeat ? 14 : 6 },
         { code: '2000404A', display: '低密度脂蛋白胆固醇', unit: 'mmol/L', value: repeat ? 2 : 5 },
-        { code: '2100404B', display: '高敏肌钙蛋白I', unit: 'ng/L', value: repeat ? 1 : 50, interpretationCode: repeat ? 'N' : 'H' },
+        { code: '2100404B', display: '高敏肌钙蛋白I', unit: 'ng/L', value: 1, interpretationCode: 'N' },
       ],
     })
-    addLabs(scenario.virtualTime, false)
+    const admissionLabs = addLabs(scenario.virtualTime, false)
     fixture.runtime.fhir.createProjection(scope, { resourceType: 'Procedure', id: uuidv7(), status: 'completed',
       code: { coding: [{ code: 'local-pci', display: 'coronary stent', system: 'local' }] },
       subject: { reference: `Patient/${stay.patientId}` }, encounter: { reference: `Encounter/${stay.admissionId}` }, performedDateTime: scenario.virtualTime,
@@ -188,6 +188,18 @@ describe('Clinical Risk Assessment & Deterministic Clinical Scores HTTP', () => 
       const replay = await fixture.runtime.clinicalEvidence.executePackOperator({ context: actor, patientId: stay.patientId, encounterId: stay.admissionId, operatorId, operatorVersion: 1, asOf: scenario.virtualTime })
       expect(replay, operatorId).toMatchObject(old.status === 'incomplete' ? { kind: 'unavailable', reason: 'insufficient-input' }
         : { kind: 'score', value: old.value, band: old.tierCode, inputsMissing: old.missingInputs })
+    }
+    const troponin = fixture.runtime.fhir.read(scope, 'Observation', admissionLabs.obsIds[4]!)
+    fixture.runtime.fhir.update(scope, { ...troponin, status: 'corrected', issued: nextTime,
+      valueQuantity: { value: 50, unit: 'ng/L' }, interpretation: [{ coding: [{ code: 'H' }] }],
+    }, troponin.meta!.versionId!)
+    const correctedScores = await compare(nextTime)
+    for (const id of ['grace-acs', 'timi-ua-nstemi'] as const) {
+      expect(correctedScores.scores.find(s => s.id === id)?.value).toBeGreaterThan(before.scores.find(s => s.id === id)!.value!)
+      const original = before.scores.find(s => s.id === id)!
+      expect(await fixture.runtime.clinicalEvidence.executePackOperator({ context: actor, patientId: stay.patientId,
+        encounterId: stay.admissionId, operatorId: id, operatorVersion: 1, asOf: scenario.virtualTime }))
+        .toMatchObject({ kind: 'score', value: original.value, band: original.tierCode, inputsMissing: original.missingInputs })
     }
   })
 

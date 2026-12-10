@@ -1126,10 +1126,11 @@ export class ClinicalFactLedgerService {
       }
     }
 
+    const ecgRows = diagnosticReports.length === 0 ? [] : this.#readPort?.listPatientEcgExaminationReports?.(context, patientId) ?? []
     const ecgContentByReportId: NonNullable<Parameters<typeof transcribeLocalFhirFacts>[0]['ecgContentByReportId']> = Object.fromEntries(
-      (this.#readPort?.listPatientEcgExaminationReports?.(context, patientId) ?? []).flatMap(row => {
+      ecgRows.flatMap(row => {
         const content = investigationResultContentSchema.safeParse(JSON.parse(row.contentJson))
-        return content.success ? [[row.diagnosticReportId, { conclusion: content.data.conclusion, leads: content.data.results
+        return content.success ? [[diagnosticReportVersionKey(row.diagnosticReportId, '1'), { conclusion: content.data.conclusion, leads: content.data.results
           .filter(result => ['st-t-anterior', 'st-t-inferior', 'st-t-lateral'].includes(result.code))
           .map(result => ({ code: result.code, value: typeof result.value === 'string' ? result.value : '', interpretation: result.interpretation })) }]] : []
       }),

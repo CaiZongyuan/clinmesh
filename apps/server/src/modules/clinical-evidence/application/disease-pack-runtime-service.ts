@@ -96,13 +96,13 @@ import {
 } from '../infra/disease-pack-artifact-reader.ts'
 import { QuickJsOperatorSandbox } from '../infra/operator-sandbox.ts'
 import type {
+  ClinicalEvidenceFactLedgerPort,
   DsapInpatientHost,
   DsapOutpatientContext,
   ExecuteDiseasePackOperatorInput,
   InpatientSubjectResolverPort,
   OutpatientSubjectResolverPort,
 } from '../ports.ts'
-import type { ClinicalFactLedgerService } from './clinical-fact-ledger-service.ts'
 import { mergePersistedHospitalConceptMappings } from './hospital-concept-mapping-merge.ts'
 
 export { DiseasePackRuntimeError }
@@ -715,7 +715,7 @@ export interface DiseasePackRuntimeServiceOptions {
   commands: CommandExecutor
   conceptMappings?: Pick<ConceptMappingPort, 'listConceptMappingsForVocabulary'>
   database: ClinMeshDatabase
-  factLedger: ClinicalFactLedgerService
+  factLedger: Pick<ClinicalEvidenceFactLedgerPort, 'buildInternalLedger'>
   fhir: FhirRepository
   inpatientSubjectResolver?: InpatientSubjectResolverPort
   now?: (() => Date) | undefined
@@ -732,7 +732,7 @@ export class DiseasePackRuntimeService {
   readonly #commands: CommandExecutor
   readonly #conceptMappings: Pick<ConceptMappingPort, 'listConceptMappingsForVocabulary'> | undefined
   readonly #evidence: ClinicalEvidenceRepository
-  readonly #factLedger: ClinicalFactLedgerService
+  readonly #factLedger: Pick<ClinicalEvidenceFactLedgerPort, 'buildInternalLedger'>
   readonly #fhir: FhirRepository
   #inpatientSubjectResolver: InpatientSubjectResolverPort | undefined
   readonly #now: () => Date

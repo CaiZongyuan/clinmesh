@@ -1187,9 +1187,12 @@ export function transcribeLocalFhirFacts(input: LocalFhirTranscriptionInput): Tr
   const candidates: TranscribedClinicalFactCandidate[] = []
 
   const obsById = new Map<string, FhirObservationLike>()
+  const obsByVersionKey = new Map<string, FhirObservationLike>()
   const obsVersionsById = new Map<string, FhirObservationLike[]>()
   for (const obs of input.observations ?? []) {
-    obsById.set(obs.id, obs)
+    obsByVersionKey.set(observationVersionKey(obs.id, obs.meta?.versionId), obs)
+    const latest = obsById.get(obs.id)
+    if (latest === undefined || compareVersionIds(latest.meta?.versionId ?? '1', obs.meta?.versionId ?? '1') < 0) obsById.set(obs.id, obs)
     const list = obsVersionsById.get(obs.id)
     if (list) list.push(obs)
     else obsVersionsById.set(obs.id, [obs])
@@ -1205,6 +1208,26 @@ export function transcribeLocalFhirFacts(input: LocalFhirTranscriptionInput): Tr
   // (1) explicit supersedesReportVersionKey, (2) DiagnosticReport version history (same id),
   // and (3) explicit supersedesReportId. Shared ServiceRequest basedOn is NOT sufficient on its own
   // because independent reports from different source systems / filler report numbers may share one order.
+  const observationsForReport = (report: FhirDiagnosticReportLike): ReadonlyMap<string, FhirObservationLike> => {
+    const resolved = new Map<string, FhirObservationLike>()
+    const cutoff = parseIsoTimestampMs(report.issued ?? report.effectiveDateTime ?? report.meta?.lastUpdated)
+    for (const ref of report.result ?? []) {
+      const match = /^Observation\/([^/]+)(?:\/_history\/([^/]+))?$/.exec(ref.reference ?? '')
+      if (match === null) continue
+      const id = match[1]!
+      const version = match[2]
+      const versions = obsVersionsById.get(id) ?? []
+      const observation = version === undefined
+        ? versions.findLast(obs => {
+            const recorded = parseIsoTimestampMs(obs.issued ?? obs.effectiveDateTime ?? obs.meta?.lastUpdated)
+            return cutoff === null || recorded === null ? versions.length === 1 : recorded <= cutoff
+          })
+        : obsByVersionKey.get(observationVersionKey(id, version))
+      if (observation !== undefined) resolved.set(ref.reference!.slice('Observation/'.length), observation)
+    }
+    return resolved
+  }
+
   const reportByVersionKey = new Map<string, FhirDiagnosticReportLike>()
   const reportsById = new Map<string, FhirDiagnosticReportLike[]>()
   for (const report of input.diagnosticReports ?? []) {
@@ -1222,6 +1245,9 @@ export function transcribeLocalFhirFacts(input: LocalFhirTranscriptionInput): Tr
       list.sort((a, b) => compareVersionIds(a.meta?.versionId ?? '1', b.meta?.versionId ?? '1'))
     }
   }
+
+  const ecgContentForReport = (report: FhirDiagnosticReportLike) => readOwnRecordValue(input.ecgContentByReportId, diagnosticReportVersionKey(report.id, report.meta?.versionId))
+    ?? ((reportsById.get(report.id)?.length ?? 0) === 1 ? readOwnRecordValue(input.ecgContentByReportId, report.id) : undefined)
 
   const prevReportKeyByReportKey = new Map<string, string>()
   for (const [curKey, prevKey] of Object.entries(input.supersedesReportVersionKey ?? {})) {
@@ -1380,7 +1406,7 @@ export function transcribeLocalFhirFacts(input: LocalFhirTranscriptionInput): Tr
         for (const ref of prevReport.result ?? []) {
           const prevResultObsId = ref.reference?.replace(/^Observation\//, '')
           if (!prevResultObsId || prevResultObsId === obs.id) continue
-          const prevObs = obsById.get(prevResultObsId)
+          const prevObs = observationsForReport(prevReport).get(prevResultObsId)
           if (!prevObs || !mapFhirReportOrObsStatus(prevObs.status)) continue
           if (hasMatchingObservationIdentifier(obs, prevObs)) {
             const prevObsVer = prevObs.meta?.versionId ?? '1'
@@ -1393,7 +1419,7 @@ export function transcribeLocalFhirFacts(input: LocalFhirTranscriptionInput): Tr
         for (const ref of prevReport.result ?? []) {
           const prevResultObsId = ref.reference?.replace(/^Observation\//, '')
           if (!prevResultObsId || prevResultObsId === obs.id) continue
-          const prevObs = obsById.get(prevResultObsId)
+          const prevObs = observationsForReport(prevReport).get(prevResultObsId)
           if (!prevObs || !mapFhirReportOrObsStatus(prevObs.status)) continue
           const { itemCode } = pickCodingConcept(prevObs.code, prevObs.id, prevObs.id)
           if (itemCode.code === canonicalCode) {
@@ -1645,7 +1671,7 @@ export function transcribeLocalFhirFacts(input: LocalFhirTranscriptionInput): Tr
       }
     }
 
-    const { itemCode, method, spec } = pickCodingConcept(input.ecgContentByReportId?.[report.id] === undefined ? report.code : { coding: [{ code: '11524-6' }] }, report.id, report.code?.text ?? report.id)
+    const { itemCode, method, spec } = pickCodingConcept(ecgContentForReport(report) === undefined ? report.code : { coding: [{ code: '11524-6' }] }, report.id, report.code?.text ?? report.id)
     const isExamOrImaging = spec?.categoryHint === 'examination'
       || Boolean(report.category?.some(cat =>
         cat.coding?.some(c => {
@@ -1659,10 +1685,8 @@ export function transcribeLocalFhirFacts(input: LocalFhirTranscriptionInput): Tr
         || c.system === 'https://caizongyuan.github.io/clinmesh/fhir/CodeSystem/imaging-service'
         || ['ECG-12', '11524-6', 'examination-ecg-12-lead', 'TTE', '18043-0', 'examination-tte'].includes(c.code ?? ''),
       ))
-    const hasResultObservations = Boolean(report.result && report.result.some(r => {
-      const obsId = r.reference?.replace(/^Observation\//, '')
-      return Boolean(obsId && obsById.has(obsId))
-    }))
+    const reportObservations = observationsForReport(report)
+    const hasResultObservations = reportObservations.size > 0
     const conclusionText = report.conclusion?.trim()
       || report.conclusionCode?.map(c => c.text ?? c.coding?.[0]?.display).filter(Boolean).join('；')
       || ''
@@ -1680,7 +1704,7 @@ export function transcribeLocalFhirFacts(input: LocalFhirTranscriptionInput): Tr
     }
 
     const reportAbnormal = isExamOrImaging && recordStatus !== 'entered-in-error'
-      ? inferExamDiagnosticReportAbnormal(report, obsById, conclusionText)
+      ? inferExamDiagnosticReportAbnormal(report, reportObservations, conclusionText)
       : undefined
     const reportFactId = buildFactId(reportSourceSystemId, 'DiagnosticReport', report.id, recordVersion)
     emittedReportFactIdByReportKey.set(reportKey, reportFactId)
@@ -1907,12 +1931,12 @@ export function transcribeLocalFhirFacts(input: LocalFhirTranscriptionInput): Tr
   for (const [type, resources] of [
     ['Observation', input.observations], ['DiagnosticReport', input.diagnosticReports],
     ['Condition', input.conditions], ['Procedure', input.procedures],
-  ] as const) for (const resource of resources ?? []) sourceResources.set(`${type}/${resource.id}`, resource)
-  for (const med of input.medications ?? []) sourceResources.set(`${med.resourceType}/${med.id}`, med)
+  ] as const) for (const resource of resources ?? []) sourceResources.set(`${type}/${resource.id}/${resource.meta?.versionId ?? '1'}`, resource)
+  for (const med of input.medications ?? []) sourceResources.set(`${med.resourceType}/${med.id}/${med.meta?.versionId ?? '1'}`, med)
   for (const candidate of candidates) {
-    const resource = sourceResources.get(`${candidate.provenance.recordType}/${candidate.provenance.recordId}`)
+    const resource = sourceResources.get(`${candidate.provenance.recordType}/${candidate.provenance.recordId}/${candidate.provenance.recordVersion}`)
     if (resource === undefined) continue
-    const observation = candidate.provenance.recordType === 'Observation' ? obsById.get(candidate.provenance.recordId) : undefined
+    const observation = candidate.provenance.recordType === 'Observation' ? obsByVersionKey.get(observationVersionKey(candidate.provenance.recordId, candidate.provenance.recordVersion)) : undefined
     candidate.sourceContext = {
       encounterId: resource.encounter?.reference?.replace(/^Encounter\//, '') ?? null,
       recordId: candidate.provenance.recordId,
@@ -1970,8 +1994,8 @@ export function transcribeLocalFhirFacts(input: LocalFhirTranscriptionInput): Tr
     }
     const report = candidate.provenance.recordType === 'DiagnosticReport' ? reportByVersionKey.get(diagnosticReportVersionKey(candidate.provenance.recordId, candidate.provenance.recordVersion)) : undefined
     if (report === undefined || candidate.itemCode.code !== '11524-6' || candidate.sourceContext === undefined) continue
-    const observations = (report.result ?? []).map(ref => obsById.get(ref.reference?.replace(/^Observation\//, '') ?? '')).filter((obs): obs is FhirObservationLike => obs !== undefined)
-    const content = input.ecgContentByReportId?.[report.id]
+    const observations = [...observationsForReport(report).values()]
+    const content = ecgContentForReport(report)
     const leads = content?.leads ?? observations.filter(obs => obs.code?.coding?.some(c => ['st-t-anterior', 'st-t-inferior', 'st-t-lateral'].includes(c.code ?? '')))
       .map(obs => ({ value: obs.valueString ?? '', interpretation: inferObservationAbnormal(obs) === true ? 'abnormal' : undefined }))
     const text = [content?.conclusion ?? report.conclusion, ...leads.map(lead => lead.value)].filter(Boolean).join('；')
@@ -2240,8 +2264,9 @@ export function transcribeVisibleSourceHistoryFacts(
     }
   }
 
+  const entriesByVersion = new Map(input.entries.map(entry => [`${entry.resourceType}/${entry.sourceReference}/${entry.recordVersion ?? '1'}`, entry]))
   for (const candidate of candidates) {
-    const entry = input.entries.find(e => e.sourceReference === candidate.provenance.recordId)
+    const entry = entriesByVersion.get(`${candidate.provenance.recordType}/${candidate.provenance.recordId}/${candidate.provenance.recordVersion}`)
     if (entry === undefined) continue
     const c = entry.clinical
     candidate.sourceContext = {

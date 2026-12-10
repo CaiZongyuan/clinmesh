@@ -69,6 +69,25 @@ function parity(id: string, scoreId: ClinicalScoreId, input: PlatformOperatorInp
 }
 
 describe('六公式复测与显示名编码对拍', () => {
+  it.each(['grace-acs', 'precise-dapt'] as const)('%s：无 presentation 或只有就诊锚点时，入院后及 PCI 后复测不替代首份输入', id => {
+    for (const withoutPresentation of [true, false]) {
+      const { input, expected } = scenario()
+      expected.admissionAgeYears = { value: withoutPresentation ? 70 : 69 }
+      const prePci = '2026-12-08T11:00:00Z'
+      const repeats = input.facts.filter(f => f.effectiveAt === later).map(f => ({ ...f, factId: `${f.factId}:pre-pci`, effectiveAt: prePci, ingestedAt: prePci }))
+      const request = { ...input, facts: [...input.facts, ...repeats], subject: withoutPresentation ? { ageYears: 70, sex: 'male' as const } : input.subject! }
+      parity(id, id, request, expected)
+      const baselineOnly = { ...request, facts: input.facts.filter(f => f.effectiveAt !== later) }
+      parity(id, id, baselineOnly, expected)
+    }
+  })
+  it.each(['grace-acs', 'precise-dapt'] as const)('%s：显式缺失入院或基线字段时，不回退通用最新值', id => {
+    const { input } = scenario()
+    const presentation = { ...input.subject!.presentation!, admissionHeartRateBpm: null, admissionSystolicBpMmHg: null,
+      admissionSerumCreatinine: null, baselineSerumCreatinine: null, baselineHemoglobin: null, baselineWbc: null, baselineWeightKg: null }
+    expect(getPlatformOperator(id, 1)!.evaluate({ ...input, subject: { ...input.subject!, presentation } }))
+      .toEqual({ kind: 'unavailable', reason: 'insufficient-input' })
+  })
   it.each(formulas)('%s：复测后保留各自的最新值、入院值、术前基线和首份肌钙蛋白', (id, scoreId) => {
     const { input, expected } = scenario()
     if (id === 'timi-ua-nstemi') expected.knownCoronaryRevascularizationOrStenosisGe50 = { value: true }

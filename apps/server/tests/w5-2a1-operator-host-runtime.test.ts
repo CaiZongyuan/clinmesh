@@ -24,6 +24,7 @@ import type { ActorContext } from '../src/kernel/index.ts'
 import {
   CLINICAL_EVIDENCE_PORT,
   DiseasePackRegistry,
+  DiseasePackRuntimeService,
   DiseasePackRuntimeError,
   QuickJsOperatorSandbox,
   deriveOperatorSubject,
@@ -624,6 +625,15 @@ describe('disease-pack operator host runtime integration (W5-2a1)', () => {
     })
 
     const { actor, runtime, scenario } = await bootTestRuntime({ diseasePackDirs: [packDir] })
+    const operators = new DiseasePackRuntimeService({
+      commands: runtime.commands, database: runtime.database, fhir: runtime.fhir,
+      factLedger: runtime.clinicalEvidence.factLedger, registry: runtime.diseasePacks.registry,
+      operatorSandbox: new QuickJsOperatorSandbox({ nowMs: () => 0 }),
+      outpatientContext: {
+        assertCaseResponsibility: () => {}, assertRole: () => {}, patientAllergyCodes: () => new Set(),
+        requireDoctorCase: () => {}, virtualTime: () => '2026-12-09T10:00:00+08:00',
+      },
+    })
     const patientId = uuidv7()
     const scope = { epoch: scenario.epoch, workspaceId: scenario.workspaceId }
 
@@ -750,7 +760,7 @@ describe('disease-pack operator host runtime integration (W5-2a1)', () => {
     })
 
     // Execute operator with valid param override
-    const result1 = await runtime.clinicalEvidence.executePackOperator({
+    const result1 = await operators.executePackOperator({
       asOf: '2026-12-09T10:00:00+08:00',
       context: actor,
       operatorId: 'inspect-facts',
@@ -765,7 +775,7 @@ describe('disease-pack operator host runtime integration (W5-2a1)', () => {
     })
 
     // Bedside operator receives the answered 'absent' (explicitly denied) item and excludes the 'not-asked' item
-    const bedsideRes = await runtime.clinicalEvidence.executePackOperator({
+    const bedsideRes = await operators.executePackOperator({
       asOf: '2026-12-09T10:00:00+08:00',
       context: actor,
       operatorId: 'inspect-bedside',
@@ -779,7 +789,7 @@ describe('disease-pack operator host runtime integration (W5-2a1)', () => {
     })
 
     // Repeated call returns byte-for-byte identical output
-    const result2 = await runtime.clinicalEvidence.executePackOperator({
+    const result2 = await operators.executePackOperator({
       asOf: '2026-12-09T10:00:00+08:00',
       context: actor,
       operatorId: 'inspect-facts',
@@ -812,7 +822,7 @@ describe('disease-pack operator host runtime integration (W5-2a1)', () => {
     })).rejects.toMatchObject({ code: 'OPERATOR_PARAM_INVALID', status: 400 })
 
     // insufficient-input returns cleanly and does not degrade pack
-    const insufficientRes = await runtime.clinicalEvidence.executePackOperator({
+    const insufficientRes = await operators.executePackOperator({
       asOf: '2026-12-09T10:00:00+08:00',
       context: actor,
       operatorId: 'insufficient-op',
