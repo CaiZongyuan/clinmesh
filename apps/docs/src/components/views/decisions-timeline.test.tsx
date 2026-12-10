@@ -49,7 +49,6 @@ const firstTestingAdr = projection.decisions.find(d => d.category === 'testing' 
 const viewDecisions = projection.decisions.filter(d =>
   d.portalRoute !== undefined || d.id === firstTestingAdr.id || JSON.stringify(d).includes('完诊门禁'),
 )
-const viewIds = new Set(viewDecisions.map(d => d.id))
 const countCategories = (decisions: readonly DecisionRecord[]) => ({
   architecture: decisions.filter(d => d.category === 'architecture').length,
   feature: decisions.filter(d => d.category === 'feature').length,
@@ -58,29 +57,33 @@ const countCategories = (decisions: readonly DecisionRecord[]) => ({
   process: decisions.filter(d => d.category === 'process').length,
   testing: decisions.filter(d => d.category === 'testing').length,
 })
-const viewProjection: typeof projection = {
-  decisions: viewDecisions.map(d => ({
-    ...d,
-    refs: d.refs.filter(ref => viewIds.has(ref.to)),
-  })),
-  modules: projection.modules.map(module => ({
-    ...module,
-    count: viewDecisions.filter(d => [...d.modules, ...d.contracts].includes(module.id)).length,
-  })).filter(module => module.count > 0),
-  months: projection.months.map(month => {
-    const decisions = viewDecisions.filter(d => d.month === month.id)
-    return { ...month, count: decisions.length, byCategory: countCategories(decisions) }
-  }).filter(month => month.count > 0),
-  stats: {
-    total: viewDecisions.length,
-    curatedCount: viewDecisions.filter(d => d.portalRoute !== undefined).length,
-    totalEdges: viewDecisions.reduce((sum, d) => sum + d.refs.filter(ref => viewIds.has(ref.to)).length, 0),
-    connectedCount: new Set(viewDecisions.flatMap(d =>
-      d.refs.filter(ref => viewIds.has(ref.to)).flatMap(ref => [d.id, ref.to]),
-    )).size,
-    byCategory: countCategories(viewDecisions),
-  },
+function decisionViewProjection(viewDecisions: readonly DecisionRecord[]): typeof projection {
+  const viewIds = new Set(viewDecisions.map(d => d.id))
+  return {
+    decisions: viewDecisions.map(d => ({
+      ...d,
+      refs: d.refs.filter(ref => viewIds.has(ref.to)),
+    })),
+    modules: projection.modules.map(module => ({
+      ...module,
+      count: viewDecisions.filter(d => [...d.modules, ...d.contracts].includes(module.id)).length,
+    })).filter(module => module.count > 0),
+    months: projection.months.map(month => {
+      const decisions = viewDecisions.filter(d => d.month === month.id)
+      return { ...month, count: decisions.length, byCategory: countCategories(decisions) }
+    }).filter(month => month.count > 0),
+    stats: {
+      total: viewDecisions.length,
+      curatedCount: viewDecisions.filter(d => d.portalRoute !== undefined).length,
+      totalEdges: viewDecisions.reduce((sum, d) => sum + d.refs.filter(ref => viewIds.has(ref.to)).length, 0),
+      connectedCount: new Set(viewDecisions.flatMap(d =>
+        d.refs.filter(ref => viewIds.has(ref.to)).flatMap(ref => [d.id, ref.to]),
+      )).size,
+      byCategory: countCategories(viewDecisions),
+    },
+  }
 }
+const viewProjection = decisionViewProjection(viewDecisions)
 
 beforeAll(() => {
   if (typeof HTMLElement !== 'undefined') {
@@ -334,7 +337,9 @@ describe('DecisionsTimeline', () => {
       .sort((a, b) => a.id < b.id ? 1 : a.id > b.id ? -1 : 0)
     window.history.replaceState(null, '', `/?adr=${encodeURIComponent(target.id)}`)
 
-    render(<DecisionsTimeline data={projection} meta={TEST_META} />)
+    const citationIds = new Set([target.id, ...sources.map(source => source.id)])
+    const citationProjection = decisionViewProjection(projection.decisions.filter(adr => citationIds.has(adr.id)))
+    render(<DecisionsTimeline data={citationProjection} meta={TEST_META} />)
 
     const panel = screen.getByRole('region', { name: `决策详情：${target.title}` })
     const reverseButtons = within(panel).getAllByRole('button', { name: /^跳转到反向引用决策：/ })

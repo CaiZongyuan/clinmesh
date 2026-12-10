@@ -117,15 +117,20 @@ export async function runOutpatientPrescriptionBatchJourney({ page, browserApp, 
   await step('05 · 公开诊断操作复核流感后，刷新核对原两药，重新确认整张处方')
   await reopen()
   expect((await readCase()).diagnosis?.confirmation?.entries[0]?.catalogItemId).toBe(influenza.id)
-  let dropped = false
   await page.route('**/recommendations/prescription/actions/confirm', async route => {
     const response = await route.fetch()
     expect(response.status()).toBe(200)
-    dropped = true
     await route.abort('failed')
   })
-  await pending.getByRole('button', { name: /^开具处方/ }).click()
-  await expect.poll(() => dropped).toBe(true)
+  const [failedConfirmation] = await Promise.all([
+    page.waitForEvent('requestfailed', {
+      predicate: request => request.method() === 'POST'
+        && new URL(request.url()).pathname.endsWith('/recommendations/prescription/actions/confirm'),
+      timeout: 10_000,
+    }),
+    pending.getByRole('button', { name: /^开具处方/ }).click(),
+  ])
+  expect(failedConfirmation.failure()?.errorText).toBe('net::ERR_FAILED')
   await expect(pending.getByText('原开立结果待恢复', { exact: true })).toBeVisible()
   await expect(pending.getByRole('button', { name: '恢复原开立', exact: true })).toBeEnabled()
   expect(posts).toHaveLength(2)

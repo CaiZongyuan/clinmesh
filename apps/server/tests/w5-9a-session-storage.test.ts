@@ -234,7 +234,7 @@ it.each(['path', 'hardlink', 'symlink'])('live 拒绝主库的 %s 别名作为�
   if (kind === 'hardlink') linkSync(databasePath, sessionDatabasePath)
   if (kind === 'symlink') symlinkSync(databasePath, sessionDatabasePath)
   await expect(createClinMeshRuntime({ ...options, sessionDatabasePath })).rejects.toThrow('SESSION_DATABASE_ALIAS')
-  expect(readFileSync(databasePath)).toEqual(before)
+  expect(readFileSync(databasePath).equals(before)).toBe(true)
 })
 
 it('旧 live 单文件不能自动补空会话库；转换缺少完整运行时表时保留来源', async () => {

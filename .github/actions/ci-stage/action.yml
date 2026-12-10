@@ -25,17 +25,9 @@ runs:
       with:
         path: ${{ runner.temp }}/ci-success
         key: ${{ steps.fingerprint.outputs.key }}
-    - id: playwright-version
-      if: steps.ci-success.outputs.cache-hit != 'true' && (inputs.stage == 'browser' || inputs.stage == 'e2e')
-      run: node scripts/ci/ci.ts playwright-version
-      shell: bash
     - id: playwright-cache
-      if: steps.ci-success.outputs.cache-hit != 'true' && (inputs.stage == 'browser' || inputs.stage == 'e2e') && steps.playwright-version.outputs.version != ''
-      continue-on-error: true
-      uses: actions/cache@v4
-      with:
-        path: ~/.cache/ms-playwright
-        key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright-version.outputs.version }}
+      if: steps.ci-success.outputs.cache-hit != 'true' && (inputs.stage == 'browser' || inputs.stage == 'e2e')
+      uses: ./.github/actions/playwright-cache
     - id: run
       run: node scripts/ci/ci.ts run "$CI_STAGE" "$CI_SHARD"
       shell: bash

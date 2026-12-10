@@ -23,6 +23,8 @@ on:
       - 'scripts/verify/verify-ontology.ts'
       - 'scripts/verify/verify-agent-note-format.ts'
       - 'scripts/verify/agent-note-tree.ts'
+      - 'scripts/ci/ci.ts'
+      - '.github/actions/playwright-cache/**'
       - '.github/workflows/docs.yml'
   push:
     branches: [main, master]
@@ -38,6 +40,8 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      pnpm_config_verify_deps_before_run: error
     steps:
       - uses: actions/checkout@v4
         with:
@@ -48,8 +52,12 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - id: playwright-cache
+        uses: ./.github/actions/playwright-cache
       - name: Install Playwright Chromium for docs browser smoke
-        run: pnpm exec playwright install --with-deps chromium
+        env:
+          CI_PLAYWRIGHT_CACHE_HIT: ${{ steps.playwright-cache.outputs.cache-hit }}
+        run: node scripts/ci/ci.ts install-playwright
       - name: Verify docs, ontology, and build static portal
         env:
           DOCS_BASE: /${{ github.event.repository.name }}/

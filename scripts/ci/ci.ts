@@ -4,6 +4,7 @@ import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFile
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { basename, extname, join, resolve } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 
 export interface ChangedFile {
@@ -42,6 +43,8 @@ export const DOCS_PORTAL_TRIGGER_PATHS = [
   'scripts/verify/verify-ontology.ts',
   'scripts/verify/verify-agent-note-format.ts',
   'scripts/verify/agent-note-tree.ts',
+  'scripts/ci/ci.ts',
+  '.github/actions/playwright-cache/**',
   '.github/workflows/docs.yml',
 ] as const
 
@@ -621,7 +624,25 @@ async function execute(args: string[]): Promise<void> {
   if (result.error || result.status !== 0) throw new Error(`pnpm ${args.join(' ')} 未通过`)
 }
 
-const usage = '用法：ci.ts plan | prepare | playwright-version | fingerprint <阶段> [<序号>/<总数>] | run <阶段> [<序号>/<总数>] | verify'
+export async function executeCiCommand(
+  args: string[],
+  run: (args: string[]) => Promise<void> = execute,
+  wait: (milliseconds: number) => Promise<unknown> = delay,
+): Promise<void> {
+  const isInstallation = [PLAYWRIGHT_INSTALL_ARGS, PLAYWRIGHT_INSTALL_DEPS_ARGS].some(installArgs =>
+    args.length === installArgs.length && installArgs.every((part, index) => args[index] === part),
+  )
+  for (let attempt = 1; ; attempt += 1) {
+    try { return await run(args) }
+    catch (error) {
+      if (!isInstallation || attempt === 3) throw error
+      console.warn(`Playwright 安装失败（${attempt}/3），10 秒后重试`)
+      await wait(10_000)
+    }
+  }
+}
+
+const usage = '用法：ci.ts plan | prepare | playwright-version | install-playwright | fingerprint <阶段> [<序号>/<总数>] | run <阶段> [<序号>/<总数>] | verify'
 
 async function main(): Promise<void> {
   const [command, stage, shardArg, ...extra] = process.argv.slice(2)
@@ -644,6 +665,11 @@ async function main(): Promise<void> {
     const version = readPlaywrightVersion()
     console.log(version)
     if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\n`)
+    return
+  }
+  if (command === 'install-playwright' && stage === undefined) {
+    const resolved = resolvePlaywrightInstallArgs(PLAYWRIGHT_INSTALL_ARGS)
+    await executeCiCommand(resolved.args)
     return
   }
   const plan = parsePlan(process.env.CI_PLAN)
@@ -680,7 +706,7 @@ async function main(): Promise<void> {
       report(label, 'Playwright Chromium 缓存命中，跳过浏览器下载，仅校验系统依赖')
     }
     console.log(`::group::pnpm ${resolved.args.join(' ')}`)
-    try { await execute(resolved.args) }
+    try { await executeCiCommand(resolved.args) }
     finally { console.log('::endgroup::') }
   }
   if (!directory || !source || !('key' in identity)) return
