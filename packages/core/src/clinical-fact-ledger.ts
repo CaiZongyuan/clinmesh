@@ -2,6 +2,7 @@ import {
   DEFAULT_CLINICAL_FACT_HOSPITAL_ID,
   DEFAULT_CLINICAL_FACT_MAPPING_VERSION,
   clinicalFactMedicationExposureSchema,
+  normalizeBedsideItemCode,
   type ClinicalFact,
   type ClinicalFactCategory,
   type ClinicalFactItemCode,
@@ -28,7 +29,7 @@ import {
   parseIsoTimestampMs,
 } from './as-of-cutoff.ts'
 
-export { formatShanghaiDateBucket }
+export { formatShanghaiDateBucket, normalizeBedsideItemCode }
 
 export const CLINICAL_FACT_MAPPING_VERSION = DEFAULT_CLINICAL_FACT_MAPPING_VERSION
 const LOINC_SYSTEM = 'http://loinc.org'
@@ -2300,13 +2301,6 @@ export const LEGACY_BEDSIDE_QUESTIONNAIRE_FIELDS: readonly QuestionnaireFieldDes
 ]
 
 const QUESTIONNAIRE_FIELDS = LEGACY_BEDSIDE_QUESTIONNAIRE_FIELDS
-
-export function normalizeBedsideItemCode(rawCode: string): string {
-  const trimmed = rawCode.trim()
-  if (trimmed === 'known-coronary-stenosis-ge50') return 'known-coronary-stenosis-ge-50'
-  if (trimmed === 'st-segment-deviation-bedside') return 'st-segment-deviation'
-  return trimmed
-}
 
 function encodeScalarQuestionnaireValue(
   code: string,

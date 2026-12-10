@@ -74,7 +74,7 @@
 
 ## 类型化考卷风险事实
 
-`examSuite.riskFactDeclarations` 按 `code` 声明项目，每项含 `display` 和 `valueType`：`boolean`、`number`、`enum` 或 `text`。`enum` 必须给出非空且不重复的 `options`，只有 `number` 可声明 `unit`；其他类型禁止携带枚举或单位字段。项目码不得重复，新增专科项目无需修改通用考卷 schema。声明仅定义合成考卷输入，不创建生产临床写能力，也不改变既有评分公式的临床适用范围。
+`examSuite.riskFactDeclarations` 按 `code` 声明项目，每项含 `display` 和 `valueType`：`boolean`、`number`、`enum` 或 `text`。`enum` 必须给出非空且不重复的 `options`，只有 `number` 可声明 `unit`；其他类型禁止携带枚举或单位字段。项目码先按床旁事实合同归一（含已有别名），再做声明匹配及重复校验；同一规范项目不得重复声明，新增专科项目无需修改通用考卷 schema。声明仅定义合成考卷输入，不创建生产临床写能力，也不改变既有评分公式的临床适用范围。
 
 病例 `riskFacts` 每项必须有已声明的 `code`、`presence` 和标量 `value`，可带 `encounterSlot`（`first` 前次就诊，`then` 当前就诊，默认 `then`）、`ageDays`（相对判断时点向前的整日数）及与声明精确一致的数值单位。省略 `ageDays` 时，当前就诊取判断时点，前次就诊取判断时点前五天；显式 `ageDays` 决定事实时点，不改变就诊归属。同一项目在同一就诊时点不得重复，允许跨就诊或跨时点重复。取值必须匹配声明类型与枚举；布尔 `true` 对应 `present`、`false` 对应 `absent`。枚举和数值的存在态按项目含义显式填写，例如原出血史 `negative` 为 `absent`，次数 0 的临床含义由所属项目确定。
 

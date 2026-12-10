@@ -85,6 +85,46 @@ describe('类型化考卷床旁事实物化', () => {
     } finally { harness.close() }
   })
 
+  it.each([
+    { presence: 'present', value: true },
+    { presence: 'absent', value: false },
+    { presence: 'unknown', value: null },
+    { presence: 'not-asked', value: null },
+  ] as const)('别名声明及跨时点答案在总账和评分器中保持 $presence 一致', ({ presence, value }) => {
+    const harness = openHarness()
+    try {
+      const subject = harness.createSubject({ kind: 'outpatient', nowIso })
+      const suite = diseasePackExamSuiteSchema.parse({
+        passThreshold: 1,
+        riskFactDeclarations: [
+          { code: 'st-segment-deviation-bedside', display: '床旁 ST 段偏移', valueType: 'boolean' },
+          { code: 'known-coronary-stenosis-ge-50', display: '既往冠脉狭窄', valueType: 'boolean' },
+        ],
+        cases: [{ caseId: 'alias-risk', expectedActive: false, titleZh: '别名风险', riskFacts: [
+          { code: 'st-segment-deviation-bedside', presence: 'present', value: true, ageDays: 1 },
+          { code: 'st-segment-deviation', presence, value },
+          { code: 'known-coronary-stenosis-ge-50', presence: 'present', value: true, ageDays: 1 },
+          { code: 'known-coronary-stenosis-ge50', presence, value },
+        ] }],
+      })
+      harness.seedBedsideRiskFacts({ subject, subjectKind: 'outpatient', declarations: suite.riskFactDeclarations ?? [], facts: suite.cases[0]!.riskFacts ?? [], nowIso, priorIso: '2026-12-05T08:00:00.000Z' })
+      const ledgerSubject = { kind: 'outpatient' as const, id: subject.subjectId, patientId: subject.patientId }
+      const ledger = harness.factLedger.buildInternalLedger(harness.context, ledgerSubject, { asOf: nowIso })
+      const scores = harness.scores.outpatientSnapshot({ ...harness.context, roleCode: 'outpatient-doctor' }, subject.subjectId)
+      for (const [code, key] of [
+        ['st-segment-deviation', 'stSegmentDeviation'],
+        ['known-coronary-stenosis-ge-50', 'knownCoronaryStenosisGe50'],
+      ] as const) {
+        const facts = ledger.facts.filter(fact => fact.itemCode.code === code)
+        expect(facts).toHaveLength(1)
+        expect(facts[0]).toMatchObject({ presence, value: { normalizedValue: value }, eligibleForScoringAndRedLine: value !== null })
+        expect(scores.riskAssessment.values[key]).toBe(value)
+        const historical = harness.factLedger.buildInternalLedger(harness.context, ledgerSubject, { asOf: '2026-12-09T08:00:00.000Z' })
+        expect(historical.facts.find(fact => fact.itemCode.code === code)).toMatchObject({ presence: 'present', value: { normalizedValue: true }, eligibleForScoringAndRedLine: true })
+      }
+    } finally { harness.close() }
+  })
+
   it('从包声明物化新项目，保留类型、单位、来源、前后就诊及相对时点', () => {
     const harness = openHarness()
     try {

@@ -3,6 +3,7 @@ import {
   clinicalFactCategorySchema,
   clinicalFactLedgerSchema,
   clinicalFactPresenceSchema,
+  normalizeBedsideItemCode,
 } from './clinical-fact-ledger.ts'
 import { conceptVocabularySchema } from './concept-vocabulary.ts'
 import {
@@ -750,17 +751,19 @@ export const diseasePackExamSeedFactSchema = z.object({
 }).strict()
 export type DiseasePackExamSeedFact = z.infer<typeof diseasePackExamSeedFactSchema>
 
+const examRiskItemCode = boundedCode.transform(normalizeBedsideItemCode)
+
 export const diseasePackExamRiskDeclarationSchema = z.discriminatedUnion('valueType', [
-  z.object({ code: boundedCode, display: nonEmptyText, valueType: z.literal('boolean') }).strict(),
-  z.object({ code: boundedCode, display: nonEmptyText, valueType: z.literal('number'), unit: boundedCode.optional() }).strict(),
-  z.object({ code: boundedCode, display: nonEmptyText, valueType: z.literal('enum'), options: z.array(boundedCode).min(1).max(32) }).strict(),
-  z.object({ code: boundedCode, display: nonEmptyText, valueType: z.literal('text') }).strict(),
+  z.object({ code: examRiskItemCode, display: nonEmptyText, valueType: z.literal('boolean') }).strict(),
+  z.object({ code: examRiskItemCode, display: nonEmptyText, valueType: z.literal('number'), unit: boundedCode.optional() }).strict(),
+  z.object({ code: examRiskItemCode, display: nonEmptyText, valueType: z.literal('enum'), options: z.array(boundedCode).min(1).max(32) }).strict(),
+  z.object({ code: examRiskItemCode, display: nonEmptyText, valueType: z.literal('text') }).strict(),
 ])
 export type DiseasePackExamRiskDeclaration = z.infer<typeof diseasePackExamRiskDeclarationSchema>
 
 export const diseasePackExamRiskFactSchema = z.object({
   ageDays: z.number().int().min(0).max(3650).optional(),
-  code: boundedCode,
+  code: examRiskItemCode,
   encounterSlot: z.enum(['first', 'then']).default('then'),
   presence: clinicalFactPresenceSchema,
   unit: boundedCode.optional(),
