@@ -1720,6 +1720,9 @@ function validateLaboratoryRequestReport(
   })
 }
 
+export const signedDiagnosticReportStatusSchema = z.enum(['final', 'amended', 'corrected'])
+export type SignedDiagnosticReportStatus = z.infer<typeof signedDiagnosticReportStatusSchema>
+
 export const laboratoryReportSchema = z.object({
   acknowledgement: laboratoryReportAcknowledgementSchema.optional(),
   conclusion: z.string().min(1),
@@ -1731,7 +1734,7 @@ export const laboratoryReportSchema = z.object({
   revisionReason: z.string().min(1).optional(),
   results: z.array(laboratoryResultSchema).min(1),
   specimenId: z.string().min(1),
-  status: z.literal('final'),
+  status: signedDiagnosticReportStatusSchema,
 }).strict().superRefine(validateLaboratoryReportRevision)
 
 export const acknowledgeLaboratoryReportRequestSchema = z.object({
@@ -1842,7 +1845,7 @@ const completedCaseLaboratoryReportSchema = z.object({
   revisionReason: z.string().min(1).optional(),
   results: z.array(completedCaseLaboratoryResultSchema).min(1),
   specimenId: z.string().min(1),
-  status: z.literal('final'),
+  status: signedDiagnosticReportStatusSchema,
 }).strict().superRefine(validateLaboratoryReportRevision)
 
 export const completedCaseLaboratoryRequestSchema = z.object({
@@ -1980,7 +1983,7 @@ export const imagingReportSchema = z.object({
   revisionNumber: z.number().int().positive(),
   revisionOfDiagnosticReportId: z.string().min(1).optional(),
   revisionReason: z.string().min(1).optional(),
-  status: z.literal('final'),
+  status: signedDiagnosticReportStatusSchema,
   studyId: z.string().min(1),
   technique: z.string().min(1),
 }).strict().superRefine(validateLaboratoryReportRevision)
@@ -2060,9 +2063,11 @@ export const examinationReportSchema = z.object({
   impression: z.string().min(1),
   technique: z.string().min(1),
   revisionNumber: z.number().int().positive(),
-  status: z.literal('final'),
+  revisionOfDiagnosticReportId: z.string().min(1).optional(),
+  revisionReason: z.string().min(1).optional(),
+  status: signedDiagnosticReportStatusSchema,
   results: investigationResultContentSchema.shape.results,
-}).strict()
+}).strict().superRefine(validateLaboratoryReportRevision)
 export const examinationRequestSchema = imagingRequestSchema.extend({
   service: examinationServiceSnapshotSchema,
   report: examinationReportSchema.optional(),
@@ -2087,6 +2092,29 @@ export const retryExaminationRequestRequestSchema = retryImagingRequestRequestSc
 export const acknowledgeExaminationReportRequestSchema = acknowledgeImagingReportRequestSchema
 export const examinationRequestDraftResponseSchema = imagingRequestDraftResponseSchema
 export const acknowledgeExaminationReportResponseSchema = acknowledgeImagingReportResponseSchema
+export const correctExaminationReportRequestSchema = z.object({
+  expectedVersions: fhirExpectedVersionsSchema,
+  input: z.object({
+    conclusion: investigationResultContentSchema.shape.conclusion,
+    expectedRequestVersion: z.number().int().positive(),
+    reason: z.string().trim().min(2).max(500),
+    results: investigationResultContentSchema.shape.results,
+  }).strict().superRefine((input, context) => {
+    const parsed = investigationResultContentSchema.safeParse({
+      conclusion: input.conclusion,
+      results: input.results,
+    })
+    if (parsed.success) return
+    for (const issue of parsed.error.issues) {
+      context.addIssue({
+        code: 'custom',
+        message: issue.message,
+        path: issue.path,
+      })
+    }
+  }),
+}).strict()
+export const correctExaminationReportResponseSchema = correctLaboratoryReportResponseSchema
 export type ExaminationReport = z.infer<typeof examinationReportSchema>
 export type ExaminationRequest = z.infer<typeof examinationRequestSchema>
 export type ExaminationServiceSnapshot = z.infer<typeof examinationServiceSnapshotSchema>
@@ -2161,7 +2189,7 @@ export const pathologyReportSchema = z.object({
     specimenId: z.string().min(1),
     stain: z.literal('HE'),
   }).strict(),
-  status: z.literal('final'),
+  status: signedDiagnosticReportStatusSchema,
   studyId: z.string().min(1),
 }).strict().superRefine(validateLaboratoryReportRevision)
 
@@ -2239,6 +2267,7 @@ export const doctorCompletedCaseTimelineKindSchema = z.enum([
   'examination-request-issued',
   'examination-request-cancelled',
   'examination-report-issued',
+  'examination-report-revised',
   'examination-report-acknowledged',
   'pathology-request-draft-deleted',
   'pathology-request-issued',

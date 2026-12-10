@@ -160,7 +160,7 @@ FHIR 端点错误返回 `OperationOutcome`，HIS 端点返回带稳定错误码�
 
 ### Idempotency
 
-CommandExecutor 以 `(workspace_id, epoch, actor_id, operation, idempotency_key)` 唯一识别业务请求，在同一个 `BEGIN IMMEDIATE` 事务内插入 `executing` 回执、执行业务写并在提交前转为 `completed`。规范化请求 hash 同时绑定 `expectedVersions`、业务输入以及服务端解析的 Practitioner、Practitioner Role、role code、Organization 和 Location；相同 Actor 切换岗位后重用同一 key 返回稳定冲突，公开 receipt 查询也要求当前岗位与原 Command 一致。相同 key 且相同 hash 无写返回首次完整响应；相同 key 但 hash 不同返回冲突；事务失败时业务事实、FHIR、receipt、审计、Action Trace 和 outbox 一起回滚，另写不含请求正文的失败审计。
+CommandExecutor 以 `(workspace_id, epoch, actor_id, operation, idempotency_key)` 唯一识别业务请求，在同一个 `BEGIN IMMEDIATE` 事务内插入 `executing` 回执、执行业务写并在提交前转为 `completed`。规范化请求 hash 同时绑定 `expectedVersions`、业务输入以及服务端解析的 Practitioner、Practitioner Role、role code、Organization 和 Location；相同 Actor 切换岗位后重用同一 key 返回稳定冲突，公开 receipt 查询也要求当前岗位与原 Command 一致。相同 key 且相同 hash 默认无写返回首次完整响应；需持续裁决的命令可通过事务内 `beforeReplay` 在返回回执前校验当前授权和业务状态：报告已阅重放须仍获访问写权限或复核授权，且目标仍为当前报告，否则分别返回 `403 ROLE_NOT_ALLOWED` 或 `409 WORKFLOW_CONFLICT`，详见[报告已阅与修订](examinations-and-reports.md#连续报告阅读集中已阅与不可变报告修订)。相同 key 但 hash 不同返回冲突；事务失败时业务事实、FHIR、receipt、审计、Action Trace 和 outbox 一起回滚，另写不含请求正文的失败审计。
 
 住院登记额外校验原意图的 `expectedEpoch` 乐观前置断言：防止跨 Epoch 重放复用同一 `Patient` 版本时让旧人类会话请求误在新 Epoch 登记收款，不匹配返回 `INPATIENT_EPOCH_CONFLICT`。外部模拟任务不复用 Command receipt，而是通过独立持久 outbox（`queued`、`claimed`、`completed`、`failed`、`ambiguous`、`abandoned`）按租约与 `next_attempt_at` 调度；结果未知保持 `ambiguous`，严禁当作普通失败盲目重做。
 

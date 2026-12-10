@@ -102,6 +102,7 @@ const LAB_STYLE_REQUEST_OPS = new Set([
   'examination-request.cancel',
   'examination-request.retry',
   'examination-report.acknowledge',
+  'examination-report.correct',
   'imaging-request.cancel',
   'imaging-request.retry',
   'imaging-report.acknowledge',

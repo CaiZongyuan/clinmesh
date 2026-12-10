@@ -720,7 +720,7 @@ behaviors:
     ownerEntity: AGG-DIAGNOSTIC-REPORT
     behaviorType: COMMAND
     triggerType: USER_ACTION
-    description: 原开单责任医生对 final 状态且处于 reported 的检验报告写入独立 Report Acknowledgement，不改写 DiagnosticReport 正文或版本。
+    description: 当前具有病例写权限或另获报告复核授权的执业医生，可对 final、amended 或 corrected 的当前检验报告写入独立 Report Acknowledgement；重复已阅返回首次结果且不新建记录，同键重放前也重验当前授权与当前报告，失权或旧版分别以 ROLE_NOT_ALLOWED 或 WORKFLOW_CONFLICT 拒绝，不改写 DiagnosticReport 正文或版本。
     inputParameters:
       - name: requestId
         label: 检验申请标识
@@ -740,7 +740,7 @@ behaviors:
         changeType: TRANSITION
         expression: '"acknowledged"'
     invokedRules:
-      - RULE-DOCTOR-RESPONSIBILITY-BINDING
+      - RULE-REPORT-ACK-AUTHORIZATION
     producedEvents:
       - EVT-REPORT-ACKNOWLEDGED
     requiredPermissions:
@@ -754,7 +754,7 @@ behaviors:
     ownerEntity: AGG-DIAGNOSTIC-REPORT
     behaviorType: COMMAND
     triggerType: USER_ACTION
-    description: 具备 administrator 能力的会话经受信入口以管理员本人及 administrator 角色直接签发全新 logical ID 报告及 Provenance revision（按管理员本人留痕审计与命令回执），并将申请回退至 reported 要求重新已阅。
+    description: 具备 administrator 能力的会话经受信入口以管理员本人及 administrator 角色直接签发全新 logical ID 的 corrected 报告及 Provenance revision（按管理员本人留痕审计与命令回执）；仅更正当前最新已签报告并支持连续更正，修订链与申请指针写入后同事务通知报告已更正，将申请回退至 reported 要求重新已阅。
     inputParameters:
       - name: requestId
         label: 检验申请标识

@@ -55,6 +55,12 @@ export function ExaminationReportText({
           ))}
         </tbody>
       </table>
+      {report.revisionReason === undefined ? null : (
+        <p className="text-xs text-muted-foreground">
+          {zh ? '更正原因：' : 'Correction reason: '}
+          {report.revisionReason}
+        </p>
+      )}
       <p className="whitespace-pre-wrap">{report.impression}</p>
     </div>
   )

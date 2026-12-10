@@ -1215,16 +1215,23 @@ it('功能检查示例绑定当前草稿和报告版本，不接受报告正文�
     ['examination-request cancel', 'examination-request.cancel'],
     ['examination-request retry', 'examination-request.retry'],
     ['examination-report acknowledge', 'examination-report.acknowledge'],
+    ['examination-report correct', 'examination-report.correct'],
     ['doctor case history search', 'doctor.case.history.search'],
     ['doctor case history read', 'doctor.case.history.read'],
   ]) {
     const line = commandLines(skill).find(line => line.startsWith('clinmesh ' + path + ' '))
     expect(line, path).toBeDefined()
-    expect(inspectExample(program, line!).operation?.id).toBe(id)
+    const inspected = inspectExample(program, line!)
+    expect(inspected.operation?.id).toBe(id)
+    if (id === 'examination-report.correct') {
+      expect(inspected.operation?.risk).toBe('high-risk-write')
+      expect(line!.split(/\s+/)).toContain('--yes')
+    }
   }
   for (const [filename, id] of [
     ['examination-draft.json', 'encounter.examination-request.draft.set'],
     ['examination-acknowledgement.json', 'examination-report.acknowledge'],
+    ['examination-correction.json', 'examination-report.correct'],
   ]) {
     const start = skill.indexOf('`' + filename + '`')
     const example = skill.slice(start).match(/```json\n([^]*?)\n```/)

@@ -12,6 +12,7 @@ import type {
   casePathologyServiceCatalogSchema,
   ClinicalCatalog,
   completedCaseLaboratoryRequestSchema,
+  correctExaminationReportResponseSchema,
   correctImagingReportResponseSchema,
   correctLaboratoryReportResponseSchema,
   correctPathologyReportResponseSchema,
@@ -156,6 +157,41 @@ export const DIAGNOSTICS_REPORT_PUBLISHED_HOOK = createInTransactionHookToken<Di
   },
 )
 
+export interface DiagnosticsReportCorrectedHookPayload {
+  readonly kind: ClinicalRequestKind
+  readonly requestId: string
+  readonly caseId: string
+  readonly context: ActorContext
+  readonly previousReportReference: string
+  readonly reportReference: string
+  readonly status: 'corrected'
+}
+
+export const DIAGNOSTICS_REPORT_CORRECTED_HOOK = createInTransactionHookToken<DiagnosticsReportCorrectedHookPayload>(
+  'diagnostics.report.corrected',
+  {
+    publisherModuleId: 'diagnostics',
+    description: '医技检查/检验/放射/病理报告在命令事务内更正签发时同步触发的同事务钩子',
+  },
+)
+
+export interface DiagnosticsReportReviewAuthorizationInput {
+  readonly context: ActorContext
+  readonly requestKind: ClinicalRequestKind
+  readonly requestId: string
+  readonly caseId: string
+  readonly diagnosticReportId: string
+  readonly serviceRequestId: string
+}
+
+/**
+ * 报告复核授权扩展点（由 diagnostics 定义，高层模块在 link 阶段注入，默认空操作）：
+ * 返回 true 时对某申请额外放行复核已阅（如闭环责任人与接手的备班医生）。
+ */
+export type DiagnosticsReportReviewAuthorizer = (
+  input: DiagnosticsReportReviewAuthorizationInput,
+) => boolean
+
 // ── Shared Kernel / Result / Study Reader Contracts ─────────────────────────
 
 /** 生命周期只依赖的申请行字段；各类申请适配器读取的行都满足该形状。 */
@@ -262,6 +298,14 @@ export interface DiagnosticsContextPort {
     mode: 'read' | 'write',
   ): void
   assertAdminTaskAllowed?(context: ActorContext, task: AdminTaskScope): void
+  canWriteSubject?(
+    context: ActorContext,
+    input: {
+      readonly subjectKind: 'outpatient' | 'inpatient'
+      readonly subjectId: string
+      readonly patientId?: string | undefined
+    },
+  ): boolean
   assertOutpatientOrderPrerequisites(context: ActorContext, caseId: string): void
   hasMaterializedSyntheticCase(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
@@ -481,6 +525,7 @@ export type DiagnosticsUncommittedInvestigationDraft =
 
 export interface DiagnosticsPort {
   setLegacyDraftOwnershipGuard?(guard: DiagnosticsLegacyDraftOwnershipGuard | undefined): void
+  registerReportReviewAuthorizer?(authorizer: DiagnosticsReportReviewAuthorizer): () => void
   readUncommittedInvestigationDraft?(
     context: ActorContext,
     caseId: string,
@@ -694,6 +739,17 @@ export interface DiagnosticsPort {
     idempotencyKey: string
     requestId: string
   }): CommandResponse<z.infer<typeof acknowledgeExaminationReportResponseSchema.shape.data>>
+  correctExaminationReport(input: {
+    conclusion: string
+    context: ActorContext
+    diagnosticReportId: string
+    expectedRequestVersion: number
+    expectedVersions: Record<string, string>
+    idempotencyKey: string
+    reason: string
+    requestId: string
+    results: InvestigationResultContent['results']
+  }): CommandResponse<z.infer<typeof correctExaminationReportResponseSchema.shape.data>>
 
   // Imaging requests & study reader
   imagingServiceCatalog(context: ActorContext): Promise<z.infer<typeof caseImagingServiceCatalogSchema>>

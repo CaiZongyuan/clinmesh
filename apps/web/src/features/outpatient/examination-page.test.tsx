@@ -227,3 +227,62 @@ it('开立遇无指征黄牌时以需要／已查到／判断显示，填写 Cli
   })
   client.clear()
 })
+
+it('功能检查视图接受 corrected 报告并沿用既往报告修订链展示，不新增状态标签', async () => {
+  const baseRequest = examinationFixture()
+  const v1Report = baseRequest.report!
+  const v2Report = {
+    ...v1Report,
+    diagnosticReportId: 'exam-report-2',
+    impression: '更正后功能检查结论：窦性心律。',
+    revisionNumber: 2,
+    revisionOfDiagnosticReportId: v1Report.diagnosticReportId,
+    revisionReason: '复核波形后更正心室率',
+    status: 'corrected' as const,
+  }
+  const detail = doctorCaseDetailSchema.parse({
+    registrationNumber: null,
+    allergies: [],
+    caseId: 'case-exam-corrected',
+    encounter: { id: 'encounter-exam-corrected', versionId: '3', status: 'in-progress' },
+    patient: { id: 'patient-exam-corrected', identifier: 'SYN-EC', name: '合成更正患者', synthetic: true, versionId: '1' },
+    presentation: null,
+    priorFacts: [],
+    status: 'first-visit',
+    taskId: 'case-task',
+    taskVersion: '1',
+    examinationRequests: {
+      draftVersion: 1,
+      requests: [{
+        ...baseRequest,
+        previousReports: [v1Report],
+        report: v2Report,
+      }],
+    },
+  })
+  vi.stubGlobal('fetch', vi.fn(async (path: string) => {
+    if (path.endsWith('/examination-services')) {
+      return Response.json({ items: [{ service: baseRequest.service, available: true }] })
+    }
+    return Response.json(promptBundle())
+  }))
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+  render(
+    <QueryClientProvider client={client}>
+      <ExaminationPage
+        detail={detail}
+        locale="zh-CN"
+        readOnly={false}
+        active
+        elementId="examination"
+        actionContext={undefined}
+        onSelectRequest={() => undefined}
+      />
+    </QueryClientProvider>,
+  )
+  expect(screen.getByText('更正后功能检查结论：窦性心律。')).toBeDefined()
+  expect(screen.getByText(/复核波形后更正心室率/)).toBeDefined()
+  expect(screen.getByText('历史报告 · 1')).toBeDefined()
+  expect(screen.queryByText('corrected')).toBeNull()
+  client.clear()
+})

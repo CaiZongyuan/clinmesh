@@ -315,6 +315,18 @@ export function ExaminationPage({
                 </Alert>
               ) : null}
               {selected.report ? <ExaminationReportText report={selected.report} locale={locale} /> : null}
+              {selected.previousReports.length === 0 ? null : (
+                <details className="mt-2">
+                  <summary className="cursor-pointer text-xs text-muted-foreground">
+                    {zh ? `历史报告 · ${selected.previousReports.length}` : `Earlier reports · ${selected.previousReports.length}`}
+                  </summary>
+                  <div className="mt-2 flex flex-col gap-3 border-t pt-2">
+                    {selected.previousReports.map(previous => (
+                      <ExaminationReportText key={previous.diagnosticReportId} report={previous} locale={locale} />
+                    ))}
+                  </div>
+                </details>
+              )}
             </div>
         ) : (
           <p>{zh ? '尚未开立功能检查' : 'No functional examination issued'}</p>

@@ -64,6 +64,7 @@ import {
   DIAGNOSTICS_INPATIENT_PEER_PORT,
   DIAGNOSTICS_OUTPATIENT_PEER_PORT,
   DIAGNOSTICS_PORT,
+  DIAGNOSTICS_REPORT_CORRECTED_HOOK,
   DIAGNOSTICS_REPORT_PUBLISHED_HOOK,
   DIAGNOSTICS_SCOPE_LOOKUP_PORT,
   DIAGNOSTIC_SIMULATION_RESOLVER_PORT,
@@ -113,7 +114,7 @@ const DIAGNOSTICS_MODULE_METADATA = {
     CDS_DIAGNOSTICS_PEER_PORT,
   ],
   consumesPorts: [IDENTITY_PORT, HOSPITAL_CATALOG_PORT],
-  publishesHooks: [DIAGNOSTICS_REPORT_PUBLISHED_HOOK],
+  publishesHooks: [DIAGNOSTICS_REPORT_PUBLISHED_HOOK, DIAGNOSTICS_REPORT_CORRECTED_HOOK],
 } as const satisfies Omit<ModuleDefinition, 'register'>
 
 function disabledPeer(
@@ -255,6 +256,10 @@ export function createDiagnosticsModule(options: CreateDiagnosticsModuleOptions 
             throw new DiagnosticsError('ROLE_NOT_ALLOWED', '访问判定服务未就绪，拒绝执行管理员医技操作', 403)
           }
           accessJudgment.assertAdminTaskAllowed(actor, task)
+        },
+        canWriteSubject(actor, subject) {
+          if (accessJudgment === undefined) return false
+          return accessJudgment.evaluateSubjectAccess(actor, subject).canWrite
         },
         assertOutpatientOrderPrerequisites(actor, caseId) {
           outpatientPeer?.assertOutpatientOrderPrerequisites(actor, caseId)

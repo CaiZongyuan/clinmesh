@@ -734,6 +734,20 @@ rules:
       - apps/server/tests/outpatient-responsibility-http.test.ts
       - apps/server/tests/w3-3-care-team-assignment.test.ts
 
+  - ontologyId: RULE-REPORT-ACK-AUTHORIZATION
+    errorCodes:
+      - ROLE_NOT_ALLOWED
+      - WORKFLOW_CONFLICT
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/examinations-and-reports.md
+      anchor: "门诊与住院连续阅读及集中已阅"
+    sourceRefs:
+      - path: apps/server/src/modules/diagnostics/application/clinical-request-kernel.ts
+    testRefs:
+      - apps/server/tests/w4-2-diagnostics-correction-and-review-http.test.ts
+
   - ontologyId: RULE-CARE-TEAM-TRANSFER-SCOPE
     errorCodes:
       - CARE_TEAM_TRANSFER_TARGET_OUT_OF_SCOPE

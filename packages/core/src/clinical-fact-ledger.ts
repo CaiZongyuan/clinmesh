@@ -1003,7 +1003,8 @@ function inferExamDiagnosticReportAbnormal(
 
 function mapFhirReportOrObsStatus(status: string): ClinicalFactRecordStatus | null {
   if (status === 'entered-in-error') return 'entered-in-error'
-  if (status === 'amended' || status === 'corrected' || status === 'appended') return 'amended'
+  if (status === 'corrected') return 'corrected'
+  if (status === 'amended' || status === 'appended') return 'amended'
   if (status === 'final') return 'final'
   return null
 }
@@ -1384,9 +1385,11 @@ export function transcribeLocalFhirFacts(input: LocalFhirTranscriptionInput): Tr
     const effectiveRecordStatus: ClinicalFactRecordStatus =
       recordStatus === 'entered-in-error' || reportStatus === 'entered-in-error'
         ? 'entered-in-error'
-        : reportStatus === 'amended' || recordStatus === 'amended'
-          ? 'amended'
-          : 'final'
+        : reportStatus === 'corrected' || recordStatus === 'corrected'
+          ? 'corrected'
+          : reportStatus === 'amended' || recordStatus === 'amended'
+            ? 'amended'
+            : 'final'
 
     const obsSourceSystemId = readObservationMapValue(input.sourceSystemIdByObservationId, obs.id, recordVersion)
       ?? (linkedReport ? resolveReportSourceSystemId(linkedReport) : defaultSourceSystemId)

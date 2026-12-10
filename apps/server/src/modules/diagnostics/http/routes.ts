@@ -7,6 +7,7 @@ import {
   cancelImagingRequestRequestSchema,
   cancelLaboratoryRequestRequestSchema,
   cancelPathologyRequestRequestSchema,
+  correctExaminationReportRequestSchema,
   correctImagingReportRequestSchema,
   correctLaboratoryReportRequestSchema,
   correctPathologyReportRequestSchema,
@@ -560,6 +561,35 @@ export function createDiagnosticsRouter(deps: DiagnosticsRouterDeps): Hono {
           expectedVersions: body.expectedVersions,
           idempotencyKey: idempotencyKey(context),
           requestId,
+        }))
+      } catch (error) {
+        return diagnosticsErrorResponse(context, error)
+      }
+    },
+  )
+
+  router.post(
+    '/api/his/v1/examination-requests/:requestId/reports/:diagnosticReportId/actions/correct',
+    async (context) => {
+      try {
+        identity.assertTrustedMutation(context.req.raw.headers)
+        const body = correctExaminationReportRequestSchema.parse(await context.req.json())
+        const administrator = await identity.resolveAdministratorActor(
+          context.req.raw.headers,
+          context.req.raw.method,
+          context.req.path,
+        )
+        const requestId = context.req.param('requestId')
+        return context.json(diagnostics.correctExaminationReport({
+          conclusion: body.input.conclusion,
+          context: administrator,
+          diagnosticReportId: context.req.param('diagnosticReportId'),
+          expectedRequestVersion: body.input.expectedRequestVersion,
+          expectedVersions: body.expectedVersions,
+          idempotencyKey: idempotencyKey(context),
+          reason: body.input.reason,
+          requestId,
+          results: body.input.results,
         }))
       } catch (error) {
         return diagnosticsErrorResponse(context, error)

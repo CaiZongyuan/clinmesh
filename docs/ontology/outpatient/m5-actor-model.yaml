@@ -279,7 +279,7 @@ permissions:
       - BEH-LAB-ISSUE
       - BEH-LAB-CANCEL
       - BEH-LAB-REPORT-ACK
-    abacCondition: workspace_epoch_match && responsible_doctor_match
+    abacCondition: 'workspace_epoch_match && (behaviorId == "BEH-LAB-REPORT-ACK" ? (subject_write_allowed || report_review_authorized) : responsible_doctor_match)'
     uiControlledElements:
       - btnIssueLabRequest
       - btnCancelLabRequest

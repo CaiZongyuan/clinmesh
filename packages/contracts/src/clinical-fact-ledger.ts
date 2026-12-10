@@ -81,7 +81,7 @@ export type ClinicalFactProvenance = z.infer<typeof clinicalFactProvenanceSchema
 export const clinicalFactInstitutionScopeSchema = z.enum(['local', 'external'])
 export type ClinicalFactInstitutionScope = z.infer<typeof clinicalFactInstitutionScopeSchema>
 
-export const clinicalFactRecordStatusSchema = z.enum(['final', 'amended', 'entered-in-error'])
+export const clinicalFactRecordStatusSchema = z.enum(['final', 'amended', 'corrected', 'entered-in-error'])
 export type ClinicalFactRecordStatus = z.infer<typeof clinicalFactRecordStatusSchema>
 
 export const clinicalFactPresenceSchema = z.enum(['present', 'absent', 'not-asked'])
