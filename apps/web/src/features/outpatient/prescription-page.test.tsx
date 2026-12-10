@@ -386,6 +386,30 @@ describe('PrescriptionPage', () => {
     expect(within(screen.getByRole('dialog', { name: '编辑药品' })).getByRole('heading', { name: replacement.nameZh })).toBeTruthy()
   })
 
+  it('marks and focuses only frequency when a catalog refresh invalidates the retained frequency but leaves its dose valid', async () => {
+    const safetyMedication: Medication = { ...medication, safety: {
+      doseLimits: { unit: 'mg', minimumSingleDose: 500, maximumSingleDose: 1000, maximumDailyDose: 4000 },
+      indicationPrefixes: ['SYNTHETIC'], maximumDailyQuantity: 4, pharmacologyClasses: ['synthetic-class'],
+    } }
+    const mounted = renderPage({ catalog: [safetyMedication], detail: { ...detail, medicationConclusion: { draftVersion: 1, draft: { items: [
+      { catalogItemId: medication.id, courseDays: 3, doseText: '500 mg', frequencyCode: 'PRN', routeCode: 'PO', quantity: 6 },
+    ] } } } })
+    const user = userEvent.setup()
+    let dialog = await openComposer(user, `编辑药品 ${medication.nameZh}`)
+    await user.type(dialog.getByRole('textbox', { name: '给药说明' }), '合成用药说明')
+    await user.click(dialog.getByRole('button', { name: '取消' }))
+    mounted.rerender(<PrescriptionPage {...mounted.props} catalog={[{ ...safetyMedication, allowedFrequencyCodes: ['BID'] }]} />)
+    await user.click(screen.getByRole('button', { name: '保存全部修改' }))
+    dialog = within(screen.getByRole('dialog', { name: '编辑药品' }))
+    const frequency = dialog.getByRole('combobox', { name: '频次' })
+    expect(dialog.getByRole('textbox', { name: '剂量' }).getAttribute('aria-invalid')).toBe('false')
+    expect(frequency.closest('[data-slot="field"]')?.getAttribute('data-invalid')).toBe('true')
+    await waitFor(() => expect(document.activeElement).toBe(frequency))
+    expect(dialog.getByRole('textbox', { name: '给药说明' })).toHaveProperty('value', '合成用药说明')
+    expect(dialog.getByRole('region', { name: '未保存用药编辑' }).textContent).toContain('有 1 项修改待保存')
+    expect(mounted.props.actions.saveDraft.onSubmit).not.toHaveBeenCalled()
+  })
+
   it('does not resurrect removed rows when the remaining retained medicine edits are saved together', async () => {
     const mounted = renderPage({ catalog: [medication, { ...medication, id: 'medication-b', nameZh: '合成第二药品', allowedCombinationIds: [medication.id] }],
       detail: { ...detail, medicationConclusion: { draftVersion: 1, draft: { items: [
