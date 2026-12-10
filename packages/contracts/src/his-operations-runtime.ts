@@ -398,6 +398,10 @@ const referenceCatalogSearchInputSchema = z.object({
   query: z.string().trim().min(3).max(100).optional(),
 }).strict()
 
+const referenceDiagnosisCatalogSearchInputSchema = referenceCatalogSearchInputSchema.extend({
+  conceptId: z.string().trim().min(1).max(256).optional(),
+}).strict()
+
 const referenceMedicationCatalogSearchInputSchema = referenceCatalogSearchInputSchema.extend({
   productId: z.string().trim().min(1).max(256).optional(),
   query: z.string().trim().min(1).max(100).optional(),
@@ -1426,7 +1430,7 @@ const rawOperationRuntimeDefinitions = [
       path: '/api/his/v1/reference-catalogs/diagnoses',
     },
     id: 'reference.diagnoses.search',
-    input: referenceCatalogSearchInputSchema,
+    input: referenceDiagnosisCatalogSearchInputSchema,
     output: referenceDiagnosisCatalogSearchSchema,
   },
   {

@@ -16,6 +16,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { ToggleGroup, ToggleGroupItem } from '@clinmesh/ui/components/toggle-group'
 import { CheckCircleIcon, CircleAlertIcon, PlusIcon, Trash2Icon } from 'lucide-react'
 import { useMemo, useRef, useState } from 'react'
+import { useQueries } from '@tanstack/react-query'
+import { readReferenceDiagnosis } from '../../shell/api-client.ts'
 import { getWorkspaceErrorMessage, getWorkspaceErrorTitle } from '../../shell/workspace-error.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import {
@@ -30,6 +32,7 @@ import {
 } from '../clinical-proposal/index.ts'
 import {
   DiagnosisComposerDialog,
+  diagnosisReferenceSnapshot,
   type DiagnosisCatalogSelection,
   type DiagnosisComposerTarget,
   type ReferenceCatalogSearches,
@@ -157,6 +160,18 @@ export function DiagnosisPage({
     [state?.confirmation?.entries],
   )
   const referenceDisplayCache = useRef<Map<string, CachedDiagnosisDisplay>>(new Map())
+  const referenceIds = [...new Set([...adoptedItems, ...agentAddRows.map(row => row.item)].map(item => item.catalogItemId))]
+    .filter(id => !catalogById.has(id) && !confirmedById.has(id)).sort()
+  const resolvedReferences = useQueries({ queries: referenceIds.map(conceptId => ({
+    queryKey: ['reference-catalog', 'diagnoses', 'concept', conceptId],
+    queryFn: async ({ signal }: { signal: AbortSignal }) => {
+      const result = await readReferenceDiagnosis(conceptId, signal)
+      return result.items.find(item => item.id === conceptId) ?? null
+    },
+    staleTime: 60_000,
+    retry: false,
+  })) })
+  const referenceById = new Map(resolvedReferences.flatMap(query => query.data == null ? [] : [[query.data.id, query.data] as const]))
 
   const [editError, setEditError] = useState<Error | null>(null)
   const [recordQuery, setRecordQuery] = useState('')
@@ -190,12 +205,12 @@ export function DiagnosisPage({
         ...(confirmed.referenceConcept === undefined ? {} : { referenceConcept: confirmed.referenceConcept }),
       }
     }
-    const fromSearch = referenceSearch.data?.items.find(item => item.id === catalogItemId)
+    const fromSearch = referenceById.get(catalogItemId) ?? referenceSearch.data?.items.find(item => item.id === catalogItemId)
     if (fromSearch !== undefined) {
       return {
         code: fromSearch.code,
         display: fromSearch.display,
-        referenceConcept: fromSearch,
+        referenceConcept: diagnosisReferenceSnapshot(fromSearch),
       }
     }
     return { code: catalogItemId, display: catalogItemId }
@@ -392,7 +407,7 @@ export function DiagnosisPage({
       ...(info.referenceConcept === undefined ? {} : { referenceConcept: info.referenceConcept }),
       role: target.role,
     }
-  }, [adoptedItems, composerEditRowId, catalogById, confirmedById, locale])
+  }, [adoptedItems, composerEditRowId, catalogById, confirmedById, locale, referenceById, referenceSearch.data])
 
   const composerDefaultRole: DiagnosisDraftEntry['role'] = adoptedItems.some(item => item.role === 'primary')
     ? 'secondary'

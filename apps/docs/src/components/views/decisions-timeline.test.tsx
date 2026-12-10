@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { ReactNode } from 'react'
@@ -152,6 +152,17 @@ describe('extractDecisionsProjection', () => {
     for (const rule of FORBIDDEN_OUTPUT_PATTERNS) {
       expect(rule.pattern.test(json1), `Matched forbidden pattern: ${rule.label}`).toBe(false)
     }
+  })
+
+  it('projects the outpatient single-track owner with signing, recovery and prescription migration alternatives', () => {
+    const note = projection.decisions.find(decision => decision.id === '2026-12-10-outpatient-shared-single-track-editing')
+    expect(note?.status).toBe('implemented')
+    expect(note).toBeDefined()
+    const decision = readFileSync(resolve(REPO_ROOT, note!.path), 'utf8')
+    for (const invariant of ['跨区', '串行', '显式重试', '无需用药', '原行身份', '源键']) expect(decision).toContain(invariant)
+    expect(decision).toContain('双药')
+    expect(note?.sections.alternatives?.points).toContain('保留私稿与独立签署：继续存在双来源，无法保证跨区签批看见最新输入。')
+    expect(note?.sections.consequences?.summary).toContain('TanStack Query')
   })
 
   it('omits unused section counts and duplicate reverse citations while retaining original text counts and citation labels', () => {

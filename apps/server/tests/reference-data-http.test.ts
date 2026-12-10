@@ -317,6 +317,23 @@ describe('Reference Data HTTP contract', () => {
     expect(doctorResponse.status).toBe(403)
   })
 
+  it('按持久化诊断 ID 恢复名称与编码，未知或停用 ID 不回退到搜索列表', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-exact-diagnosis-'))
+    temporaryDirectories.push(directory)
+    const referenceDatabasePath = await createReferenceDatabase(directory, syntheticNhsaMedicationProductSnapshot, [{ id: 'diagnosis:retired', code: 'OLD', display: '停用诊断', domain: 'diagnosis', system: 'urn:synthetic', version: '1', status: 'inactive', sourceLocator: 'synthetic' }])
+    const { password, runtime } = await createRuntime({ referenceDatabasePath })
+    const cookie = await signIn(runtime, password, 'doctor@demo.clinmesh.local')
+    for (const conceptId of ['diagnosis:catalog-119', 'diagnosis:unknown', 'diagnosis:retired']) {
+      const response = await runtime.app.request(`/api/his/v1/reference-catalogs/diagnoses?${new URLSearchParams({ conceptId })}`, { headers: { cookie } })
+      expect(response.status).toBe(200)
+      const result = referenceDiagnosisCatalogSearchSchema.parse(await response.json())
+      expect(result.items).toEqual(conceptId === 'diagnosis:catalog-119' ? [expect.objectContaining({ id: conceptId, display: '目录诊断 119', code: 'Z119' })] : [])
+      expect(result.total).toBe(result.items.length)
+    }
+    const invalid = await runtime.app.request('/api/his/v1/reference-catalogs/diagnoses?conceptId=', { headers: { cookie } })
+    expect(invalid.status).toBe(400)
+  })
+
   it('searches the current diagnosis, medication, and laboratory catalogs with bounded pages', async () => {
     const referenceDirectory = await mkdtemp(join(tmpdir(), 'clinmesh-reference-search-'))
     temporaryDirectories.push(referenceDirectory)

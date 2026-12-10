@@ -202,7 +202,7 @@ export function createHospitalCatalogRouter(deps: HospitalCatalogRouterDeps): Ho
         )
         return context.json(referenceData.searchDiagnoses(
           actor,
-          parseReferenceCatalogQuery(context),
+          referenceCatalogQuerySchema.extend({ conceptId: z.string().trim().min(1).max(256).optional() }).strict().parse(context.req.query()),
         ))
       } catch (error) {
         return catalogErrorResponse(context, error)

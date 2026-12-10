@@ -153,13 +153,17 @@ export class ReferenceDataService {
 
   searchDiagnoses(
     context: ActorContext,
-    input: { page: number; pageSize: number; query?: string },
+    input: { page: number; pageSize: number; query?: string | undefined; conceptId?: string | undefined },
   ) {
     this.#assertDiagnosisReader(context)
     const release = this.#catalogRelease()
+    if (input.conceptId !== undefined) {
+      const concept = this.diagnosisById(context, input.conceptId)
+      return referenceDiagnosisCatalogSearchSchema.parse({ items: concept === undefined ? [] : [concept], total: concept === undefined ? 0 : 1, page: 1, pageSize: input.pageSize, releaseId: release.releaseId })
+    }
     const result = this.#reader?.searchConcepts === undefined
       ? { items: [], total: 0 }
-      : this.#reader.searchConcepts(release.releaseId, 'diagnosis', input)
+      : this.#reader.searchConcepts(release.releaseId, 'diagnosis', { page: input.page, pageSize: input.pageSize, ...(input.query === undefined ? {} : { query: input.query }) })
     return referenceDiagnosisCatalogSearchSchema.parse({
       ...result,
       page: input.page,

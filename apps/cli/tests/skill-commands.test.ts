@@ -858,7 +858,7 @@ it('住院命令与岗位、版本、幂等及技能示例同步', async () => {
   for (const kind of ['diagnoses', 'medications', 'laboratory']) {
     const operation = getHisOperation(`reference.${kind}.search`)
     expect(operation.roles).toContain('inpatient-doctor')
-    expect(operation.version).toBe(kind === 'medications' ? 5 : 2)
+    expect(operation.version).toBe({ diagnoses: 3, medications: 5, laboratory: 2 }[kind])
     expect(referenceSkill).toContain(operation.id)
     const line = commandLines(referenceSkill).find(line => line.startsWith(`clinmesh reference ${kind} search `))!
     expect(inspectExample(program, line).operation?.id).toBe(operation.id)
@@ -1231,6 +1231,18 @@ it('药物频次、审方拒绝与CLI Skill的当前合同保持一致', async (
   expect(getHisOperation('encounter.prescription.draft.set').version).toBe(4)
   expect(getHisOperation('encounter.prescription.issue').version).toBe(7)
   expect(getHisOperation('encounter.medication-conclusion.confirm-none').version).toBe(2)
+})
+
+it('参考诊断精确读取示例与操作版本、schema 保持一致', async () => {
+  const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
+  const operation = getHisOperation('reference.diagnoses.search')
+  expect(operation.version).toBe(3)
+  expect(skill).toContain('`reference.diagnoses.search` version 3')
+  expect(operation.input.parse({ conceptId: 'diagnosis:synthetic-hypertension' })).toEqual({ conceptId: 'diagnosis:synthetic-hypertension', page: 1, pageSize: 20 })
+  const example = commandLines(skill).find(line => line.startsWith('clinmesh reference diagnoses search --concept-id '))
+  expect(example).toBeDefined()
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  expect(inspectExample(program, example!).operation?.id).toBe(operation.id)
 })
 
 it('门诊处方操作、错误reason与clinmesh-doctor单源外延处方说明保持一致', async () => {

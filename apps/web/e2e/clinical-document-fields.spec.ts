@@ -66,8 +66,11 @@ test('restores independent histories across cases and protects unsaved allergy t
     await family.blur()
     await failedSave
     await expect(family).toHaveValue('家族情况待问诊。')
+    await expect(page.getByRole('button', { name: '重试保存', exact: true })).toBeVisible()
     await family.fill('家族情况待问诊。')
     await family.blur()
+    expect((await readNotePayload(first.outpatientCaseId))?.familyHistory).toBeUndefined()
+    await page.getByRole('button', { name: '重试保存', exact: true }).click()
     await expect.poll(async () => (await readNotePayload(first.outpatientCaseId))?.familyHistory).toBe('家族情况待问诊。')
     await page.getByRole('tab', { name: '待诊', exact: true }).click()
     await select(second.outpatientCaseId)

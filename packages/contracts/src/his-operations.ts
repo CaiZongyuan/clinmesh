@@ -371,8 +371,8 @@ const operationCliMetadataList = [
     },
     risk: 'read',
     roles: ['administrator', 'outpatient-doctor', 'inpatient-doctor'],
-    summary: 'Search the active diagnosis reference catalog',
-    version: 2,
+    summary: 'Search the active diagnosis reference catalog by keywords or exact conceptId',
+    version: 3,
   },
   {
     cliPath: ['reference', 'medications', 'search'],

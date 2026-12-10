@@ -401,6 +401,38 @@ test('unsigned prerequisite notice offers bundle-signing clinical note, primary 
   expect(detail.examinationRequests?.requests).toHaveLength(1)
 })
 
+test('first-note prefilled baseline survives leaving the record tab and signs with the displayed fields', async ({ page, singleTrackServer: server, outpatientCase }) => {
+  await openStartedOutpatientCase(page, server.origin, server.password)
+  await openWorkspaceTab(page, '病历记录')
+  const baseline = {
+    chiefComplaint: await page.getByLabel('主诉', { exact: true }).inputValue(),
+    historyOfPresentIllness: await page.getByLabel('现病史', { exact: true }).inputValue(),
+    physicalExamination: await page.getByLabel('体格检查', { exact: true }).inputValue(),
+  }
+  for (const value of Object.values(baseline)) expect(value.length).toBeGreaterThan(0)
+  for (const [label, value] of [['评估', defaultE2eOutpatientGateDocument.assessment], ['处置', defaultE2eOutpatientGateDocument.disposition], ['随访', defaultE2eOutpatientGateDocument.followUp]] as const) {
+    await page.getByLabel(label, { exact: true }).fill(value)
+  }
+  await page.getByLabel('随访', { exact: true }).blur()
+  await openWorkspaceTab(page, '诊断')
+  const catalog = clinicalCatalogSchema.parse(await (await page.request.get(`${server.origin}/api/his/v1/catalogs/clinical`)).json())
+  const fever = catalog.diagnoses.find(item => item.code === 'R50.9')!
+  await page.getByRole('button', { name: '添加诊断', exact: true }).click()
+  const composer = page.getByRole('dialog', { name: '选择诊断', exact: true })
+  await composer.getByRole('button', { name: `选择 ${fever.nameZh} ${fever.code}`, exact: true }).click()
+  await composer.getByRole('button', { name: '加入诊断', exact: true }).click()
+  await composer.getByRole('button', { name: '完成选择', exact: true }).click()
+  await page.getByRole('button', { name: '签批 (2)', exact: true }).click()
+  const confirmation = page.getByRole('alertdialog', { name: '签批确认（2 项）', exact: true })
+  await expect(confirmation).toBeVisible()
+  const response = page.waitForResponse(result => new URL(result.url()).pathname.endsWith('/clinical-changesets/actions/sign') && result.request().method() === 'POST')
+  await confirmation.getByRole('button', { name: '确认签批', exact: true }).click()
+  expect((await response).status()).toBe(200)
+  const detail = doctorCaseDetailSchema.parse(await (await page.request.get(`${server.origin}/api/his/v1/doctor/cases/${outpatientCase.outpatientCaseId}`)).json())
+  expect(detail.clinicalDocument?.signed[0]?.content).toMatchObject({ ...baseline, assessment: defaultE2eOutpatientGateDocument.assessment, disposition: defaultE2eOutpatientGateDocument.disposition, followUp: defaultE2eOutpatientGateDocument.followUp })
+  expect(detail.diagnosis?.confirmation?.entries.some(entry => entry.role === 'primary')).toBe(true)
+})
+
 test('B6 legacy sessionStorage migration banner migrates old drafts into changeset and supports one-click discard', async ({
   page,
   singleTrackServer: server,

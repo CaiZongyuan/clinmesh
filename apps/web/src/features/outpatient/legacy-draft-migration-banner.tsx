@@ -62,7 +62,7 @@ function decodeDraft(suffix: string, raw: unknown): Candidate[] | undefined {
     const parsed = legacyPrescriptionDraftSchema.safeParse(raw)
     if (!parsed.success) return undefined
     if (!parsed.data.dirty) return []
-    if (parsed.data.mode === 'no-medication' && parsed.data.items.length === 0) return [{ kind: 'no-medication', value: {} }]
+    if (parsed.data.mode === 'no-medication') return [{ kind: 'no-medication', value: {} }]
     return parsed.data.items.map(value => ({ kind: 'prescription', value }))
   }
   if (suffix.startsWith('prescription-composer:v1:')) {
@@ -85,6 +85,28 @@ function decodeDraft(suffix: string, raw: unknown): Candidate[] | undefined {
     return !parsed.success ? undefined : Object.values(parsed.data.edits).map(edit => ({ kind: edit.selection.kind, value: edit.selection }))
   }
   return []
+}
+
+function decodePrescriptionPair(draftRaw: unknown, composerRaw: unknown): Candidate[] | undefined {
+  const draft = draftRaw === undefined ? undefined : legacyPrescriptionDraftSchema.safeParse(draftRaw)
+  const composer = composerRaw === undefined ? undefined : z.union([legacyPrescriptionComposerStateSchema, legacyMedicationComposerSchema, z.null()]).safeParse(composerRaw)
+  if (draft?.success === false || composer?.success === false) return undefined
+  const base = draft?.data
+  const editing = composer?.data
+  if (base?.dirty && base.mode === 'no-medication') return [{ kind: 'no-medication', value: {} }]
+  const editors = editing == null ? [] : 'version' in editing ? Object.entries(editing.editors) : editing.editingId === undefined ? [] : [[editing.editingId, editing] as const]
+  if (editors.length > 0 && (base === undefined || new Set(base.items.map(item => item.key)).size !== base.items.length)) return undefined
+  const items = base !== undefined && (base.dirty || editors.length > 0) ? [...base.items] : []
+  for (const [identity, editor] of editors) {
+    const index = items.findIndex(item => editing != null && 'version' in editing ? item.key === identity : item.catalogItemId === identity)
+    const original = items[index]
+    if (original === undefined || editor.editingId !== undefined && editor.editingId !== original.key && editor.editingId !== original.catalogItemId) return undefined
+    items[index] = { key: original.key, catalogItemId: editor.catalogItemId, ...editor.fields }
+  }
+  const adding = editing == null ? null : 'version' in editing ? editing.adding : editing.editingId === undefined ? editing : null
+  const candidates = [...items.map(value => ({ kind: 'prescription', value })), ...(adding === null ? [] : [{ kind: 'prescription', value: { catalogItemId: adding.catalogItemId, ...adding.fields } }])]
+  const ids = candidates.map(candidate => candidate.value.catalogItemId)
+  return new Set(ids).size === ids.length ? candidates : undefined
 }
 
 function candidateEdit(candidate: Candidate): EditGroupInput | undefined {
@@ -139,6 +161,7 @@ export function detectOutpatientLegacyDrafts(input: {
   let itemCount = 0
   let keys: (string | null)[]
   try { keys = Array.from({ length: storage.length }, (_, index) => storage.key(index)) } catch { return emptyDetection() }
+  const sources: { key: string; suffix: string; raw: unknown }[] = []
   for (const key of keys) {
     if (key === null || !key.startsWith(LEGACY_STORAGE_PREFIX)) continue
     const suffix = key.slice(LEGACY_STORAGE_PREFIX.length)
@@ -154,15 +177,25 @@ export function detectOutpatientLegacyDrafts(input: {
     }
     let raw: unknown
     try { raw = parseJson(storage.getItem(key)) } catch { continue }
-    if (raw === null) continue
-    const candidates = decodeDraft(suffix, raw)
+    if (raw !== null) sources.push({ key, suffix, raw })
+  }
+  const consumed = new Set<string>()
+  for (const source of sources) {
+    if (consumed.has(source.key)) continue
+    const prescription = source.suffix.startsWith('prescription:v1:') || source.suffix.startsWith('prescription-composer:v1:')
+    const scope = source.suffix.slice(source.suffix.indexOf(':v1:') + 4)
+    const related = prescription ? sources.filter(item => item.suffix === `prescription:v1:${scope}` || item.suffix === `prescription-composer:v1:${scope}`) : [source]
+    for (const item of related) consumed.add(item.key)
+    const candidates = prescription
+      ? decodePrescriptionPair(related.find(item => item.suffix.startsWith('prescription:v1:'))?.raw, related.find(item => item.suffix.startsWith('prescription-composer:v1:'))?.raw)
+      : decodeDraft(source.suffix, source.raw)
     if (candidates?.length === 0) continue
-    matchedKeys.push(key)
-    itemCount += candidates?.length ?? 1
+    matchedKeys.push(...related.map(item => item.key))
+    itemCount += candidates?.length ?? related.reduce((count, item) => count + (decodeDraft(item.suffix, item.raw)?.length ?? 1), 0)
     if (candidates === undefined) continue
     const converted = candidates.map(candidateEdit)
     if (converted.some(edit => edit === undefined)) continue
-    migratableKeys.push(key)
+    migratableKeys.push(...related.map(item => item.key))
     for (const edit of converted) {
       if (edit === undefined) continue
       const existing = edits.find(item => item.groupKind === edit.groupKind && item.investigationKind === edit.investigationKind)

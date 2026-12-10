@@ -123,8 +123,10 @@ describe('HIS operation catalog', () => {
       id: 'reference.diagnoses.search',
       mode: 'query',
       roles: ['administrator', 'outpatient-doctor', 'inpatient-doctor'],
-      version: 2,
+      version: 3,
     })
+    expect(operation.input.parse({ conceptId: 'diagnosis:hypertension' })).toEqual({ conceptId: 'diagnosis:hypertension', page: 1, pageSize: 20 })
+    expect(operation.input.safeParse({ conceptId: '' }).success).toBe(false)
     expect(operation.input.parse({ page: 1, pageSize: 20, query: '糖尿病' })).toEqual({
       page: 1,
       pageSize: 20,

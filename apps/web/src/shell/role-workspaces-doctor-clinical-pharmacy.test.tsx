@@ -510,6 +510,8 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     await user.click(screen.getByRole('button', { name: '选择病例 王晓明' }))
     await openRoleWorkspaceTab(user, '病历记录')
     const history = screen.getByLabelText('现病史') as HTMLTextAreaElement
+    const displayedExam = (screen.getByLabelText('体格检查') as HTMLTextAreaElement).value
+    expect(displayedExam.length).toBeGreaterThan(0)
     await user.clear(history)
     fireEvent.change(history, { target: { value: '患者三天前受凉后出现咳嗽、发热。' } })
     await user.click(screen.getByRole('button', { name: '选择病例 李静' }))
@@ -525,6 +527,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     await waitFor(() => expect(changesets.getChangeset('case-1')?.groups.find(group => group.groupKind === 'clinical-note')?.payload).toMatchObject({
       chiefComplaint: '咳嗽、发热三天',
       presentIllness: '患者三天前受凉后出现咳嗽、发热。',
+      physicalExamination: displayedExam,
     }))
     const copyBeforeFailedRead = within(screen.getByRole('region', { name: '当前患者' })).getByRole('button', { name: /^复制门诊号/ })
     await user.click(screen.getByRole('button', { name: '选择病例 读取失败合成患者' }))
