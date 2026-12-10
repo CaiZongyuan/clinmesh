@@ -1,12 +1,15 @@
+import { EventEmitter } from 'node:events'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { PassThrough } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   DOCS_PORTAL_TRIGGER_PATHS,
   ciCommands,
   createCiPlan,
   executeCiCommand,
+  ensureUbuntuAptSources,
   readPlaywrightVersion,
   requiredStages,
   resolvePlaywrightInstallArgs,
@@ -622,11 +625,284 @@ describe('Playwright cache resolution and workflow wiring', () => {
   })
 })
 
+describe('Ubuntu apt source preflight', () => {
+  function fixture(sources: Record<string, string> = {}, codename = 'resolute') {
+    const files = new Map(Object.entries({
+      '/etc/os-release': `ID=ubuntu\nVERSION_CODENAME="${codename}"\n`,
+      ...sources,
+    }))
+    const run = vi.fn<(command: string, args: string[], input?: string) => void>((command, args, input) => {
+      if (command !== 'sudo') return
+      if (args[1] === 'tee') files.set(args[2]!, input!)
+      if (args[1] === 'cp') {
+        const backup = args[5]!
+        if (files.has(backup)) files.set(`${backup}.~1~`, files.get(backup)!)
+        files.set(backup, files.get(args[4]!)!)
+      }
+    })
+    const system = {
+      platform: 'linux',
+      readFile: (path: string) => {
+        const content = files.get(path)
+        if (content === undefined) throw new Error(`ENOENT: ${path}`)
+        return content
+      },
+      sourceFiles: () => [...files.keys()].filter(path => /\.(list|sources)$/.test(path)),
+      run,
+    }
+    return { files, run, check: (refresh = false) => ensureUbuntuAptSources(refresh, system) }
+  }
+
+  const officialSource = `Types: deb
+URIs: http://azure.archive.ubuntu.com/ubuntu
+Suites: resolute resolute-updates resolute-security
+Components: main universe
+`
+
+  it.each(['resolute', 'noble'])('adds signed deb822 archives for the current release %s before updating apt', codename => {
+    const apt = fixture({
+      '/etc/apt/sources.list.d/microsoft.list': 'deb https://packages.microsoft.com/ubuntu/26.04/prod resolute main\n',
+    }, codename)
+    apt.check()
+    const write = apt.run.mock.calls.find(([command, args]) => command === 'sudo' && args.includes('tee'))
+    expect(write?.[1]).toContain('/etc/apt/sources.list.d/clinmesh-ubuntu.sources')
+    expect(write?.[2]).toContain(`Suites: ${codename} ${codename}-updates ${codename}-backports\n`)
+    expect(write?.[2]).toContain('URIs: http://azure.archive.ubuntu.com/ubuntu\n')
+    expect(write?.[2]).toContain(`URIs: http://security.ubuntu.com/ubuntu\nSuites: ${codename}-security\n`)
+    expect(write?.[2]?.match(/Components: main universe/g)).toHaveLength(2)
+    expect(write?.[2]?.match(/Signed-By: \/usr\/share\/keyrings\/ubuntu-archive-keyring.gpg/g)).toHaveLength(2)
+    expect(apt.run.mock.calls.at(-1)?.[1]).toEqual(['-n', 'apt-get', 'update'])
+  })
+
+  it.each([
+    { '/etc/apt/sources.list.d/ubuntu.sources': officialSource },
+    { '/etc/apt/sources.list': ['resolute', 'resolute-updates', 'resolute-security'].map(suite =>
+      `deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] http://archive.ubuntu.com/ubuntu ${suite} main universe`).join('\n') },
+    {
+      '/etc/apt/sources.list.d/ubuntu.sources': officialSource.replace('http://azure.archive.ubuntu.com/ubuntu', 'mirror+file:/etc/apt/apt-mirrors.txt'),
+      '/etc/apt/apt-mirrors.txt': 'http://azure.archive.ubuntu.com/ubuntu/ priority:1\nhttp://archive.ubuntu.com/ubuntu/ priority:2\n',
+    },
+    {
+      '/etc/apt/sources.list': ['resolute', 'resolute-updates', 'resolute-security'].map(suite =>
+        `deb mirror+file:/etc/apt/apt-mirrors.txt ${suite} main universe`).join('\n'),
+      '/etc/apt/apt-mirrors.txt': 'http://archive.ubuntu.com/ubuntu/\n',
+    },
+  ])('leaves complete active Ubuntu sources unchanged: %j', sources => {
+    const apt = fixture(sources)
+    const original = new Map(apt.files)
+    apt.check()
+    expect(apt.run).not.toHaveBeenCalled()
+    expect(apt.files).toEqual(original)
+    apt.check(true)
+    expect(apt.run.mock.calls).toEqual([['sudo', ['-n', 'apt-get', 'update']]])
+    expect(apt.files).toEqual(original)
+  })
+
+  it.each([
+    officialSource.replace('Types: deb', 'Enabled: no\nTypes: deb'),
+    officialSource.replace('Types: deb', 'Types: deb-src'),
+    officialSource.replace('main universe', 'main'),
+    officialSource.replace(' resolute-security', ''),
+    officialSource.replaceAll('resolute', 'noble'),
+    officialSource.replace('http://azure.archive.ubuntu.com/ubuntu', 'https://archive.ubuntu.com.example.test/ubuntu'),
+  ])('repairs disabled, incomplete, or unavailable Ubuntu sources', source => {
+    const apt = fixture({ '/etc/apt/sources.list.d/ubuntu.sources': source })
+    apt.check()
+    expect(apt.run.mock.calls.some(([, args]) => args.includes('tee'))).toBe(true)
+  })
+
+  it.each([
+    { name: 'missing', mirrorlist: undefined, enabled: '', spacing: '\n\n' },
+    { name: 'empty', mirrorlist: '', enabled: 'Enabled: yes\n', spacing: '\n\n\n' },
+    { name: 'comments only', mirrorlist: '# unavailable\n  \n', enabled: 'eNaBlEd: yes\n', spacing: '\n\n' },
+  ])('backs up and disables an Ubuntu deb822 stanza with a $name mirrorlist while preserving third-party stanzas', ({ mirrorlist, enabled, spacing }) => {
+    const path = '/etc/apt/sources.list.d/ubuntu.sources'
+    const mirrorPath = '/etc/apt/apt-mirrors.txt'
+    const thirdParty = 'Types: deb\nURIs: https://packages.microsoft.com/ubuntu/26.04/prod\nSuites: resolute\nComponents: main\n'
+    const source = `${thirdParty}${spacing}${enabled}${officialSource.replace('http://azure.archive.ubuntu.com/ubuntu', `mirror+file:${mirrorPath}`)}`
+    const apt = fixture({ [path]: source, ...(mirrorlist === undefined ? {} : { [mirrorPath]: mirrorlist }) })
+    apt.check()
+    expect(apt.files.get(`${path}.clinmesh-backup`)).toBe(source)
+    expect(apt.files.get(path)).toBe(`${thirdParty}${spacing}Enabled: no\n${officialSource.replace('http://azure.archive.ubuntu.com/ubuntu', `mirror+file:${mirrorPath}`)}`)
+    expect(apt.files.get('/etc/apt/sources.list.d/clinmesh-ubuntu.sources')).toContain('URIs: http://azure.archive.ubuntu.com/ubuntu\n')
+    expect(apt.files.get('/etc/apt/sources.list.d/clinmesh-ubuntu.sources')).toContain('Suites: resolute-security\n')
+    expect(apt.run.mock.calls.at(-1)?.[1]).toEqual(['-n', 'apt-get', 'update'])
+    const calls = apt.run.mock.calls
+    expect(calls.findIndex(([, args]) => args.includes('cp'))).toBeLessThan(calls.findIndex(([, args]) => args[1] === 'tee' && args[2] === path))
+    const repaired = new Map(apt.files)
+    apt.run.mockClear()
+    apt.check()
+    expect(apt.files).toEqual(repaired)
+    expect(apt.run).not.toHaveBeenCalled()
+  })
+
+  it.each(['/etc/apt/sources.list', '/etc/apt/sources.list.d/ubuntu.list'])('comments out only broken Ubuntu lines in %s and preserves an existing backup', path => {
+    const ubuntu = ['resolute', 'resolute-updates', 'resolute-security'].map(suite =>
+      `deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] mirror+file:/etc/apt/apt-mirrors.txt ${suite} main universe`)
+    ubuntu.push('deb-src mirror+file:/etc/apt/apt-mirrors.txt resolute-updates main')
+    const other = '# existing configuration\ndeb https://packages.microsoft.com/ubuntu/26.04/prod resolute main\ndeb http://archive.ubuntu.com/ubuntu resolute-backports main universe\n'
+    const apt = fixture({ [path]: `${other}${ubuntu.join('\n')}\n`, [`${path}.clinmesh-backup`]: 'earlier original\n' })
+    apt.check()
+    expect(apt.files.get(path)).toBe(`${other}${ubuntu.map(line => `# ${line}`).join('\n')}\n`)
+    expect(apt.files.get(`${path}.clinmesh-backup`)).toBe(`${other}${ubuntu.join('\n')}\n`)
+    expect(apt.files.get(`${path}.clinmesh-backup.~1~`)).toBe('earlier original\n')
+    expect(apt.files.get('/etc/apt/sources.list.d/clinmesh-ubuntu.sources')).toContain('Components: main universe\n')
+    expect(apt.run.mock.calls.at(-1)?.[1]).toEqual(['-n', 'apt-get', 'update'])
+  })
+
+  it('disables a broken mirrorlist even when other official sources already provide complete coverage', () => {
+    const path = '/etc/apt/sources.list.d/broken.sources'
+    const broken = officialSource.replace('http://azure.archive.ubuntu.com/ubuntu', 'mirror+file:/etc/apt/missing-mirrors.txt')
+    const apt = fixture({ '/etc/apt/sources.list.d/ubuntu.sources': officialSource, [path]: broken })
+    apt.check()
+    expect(apt.files.get('/etc/apt/sources.list.d/ubuntu.sources')).toBe(officialSource)
+    expect(apt.files.get(path)).toBe(`Enabled: no\n${broken}`)
+    expect(apt.files.get(`${path}.clinmesh-backup`)).toBe(broken)
+    expect(apt.run.mock.calls.at(-1)?.[1]).toEqual(['-n', 'apt-get', 'update'])
+  })
+
+  it('backs up a broken managed replacement file before writing the active replacement', () => {
+    const path = '/etc/apt/sources.list.d/clinmesh-ubuntu.sources'
+    const source = officialSource.replace('http://azure.archive.ubuntu.com/ubuntu', 'mirror+file:/etc/apt/missing-mirrors.txt')
+    const apt = fixture({ [path]: source })
+    apt.check()
+    expect(apt.files.get(`${path}.clinmesh-backup`)).toBe(source)
+    expect(apt.files.get(path)).toContain('URIs: http://azure.archive.ubuntu.com/ubuntu\n')
+    expect(apt.files.get(path)).not.toMatch(/mirror\+file:|Enabled: no/)
+    expect(apt.run.mock.calls.at(-1)?.[1]).toEqual(['-n', 'apt-get', 'update'])
+  })
+
+  it('preserves usable local mirrorlists, disabled entries, and third-party mirrorlists during a repair', () => {
+    const ubuntu = officialSource.replace('http://azure.archive.ubuntu.com/ubuntu', 'mirror+file:/etc/apt/apt-mirrors.txt')
+      .replace(' resolute-security', '')
+    const thirdParty = 'Types: deb\nURIs: mirror+file:/etc/apt/microsoft-mirrors.txt\nSuites: resolute\nComponents: main\n'
+    const disabled = `Enabled: no\n${officialSource.replace('http://azure.archive.ubuntu.com/ubuntu', 'mirror+file:/etc/apt/missing-mirrors.txt')}`
+    const sources = {
+      '/etc/apt/sources.list.d/ubuntu.sources': ubuntu,
+      '/etc/apt/apt-mirrors.txt': 'http://archive.ubuntu.com/ubuntu\n',
+      '/etc/apt/sources.list.d/microsoft.sources': thirdParty,
+      '/etc/apt/sources.list.d/signed-third-party.sources': thirdParty.replace('Types: deb', 'Signed-By: /etc/apt/keyrings/vendor.gpg\nTypes: deb').replace('Components: main', 'Components: main universe'),
+      '/etc/apt/sources.list.d/microsoft.list': 'deb mirror+file:/etc/apt/microsoft-mirrors.txt resolute main\n',
+      '/etc/apt/sources.list.d/disabled.sources': disabled,
+    }
+    const apt = fixture(sources)
+    apt.check()
+    for (const [path, content] of Object.entries(sources)) {
+      expect(apt.files.get(path)).toBe(content)
+      expect(apt.files.has(`${path}.clinmesh-backup`)).toBe(false)
+    }
+    expect(apt.files.get('/etc/apt/sources.list.d/clinmesh-ubuntu.sources')).toContain('Suites: resolute-security\n')
+  })
+
+  it('preserves a broken stanza when its mirrorlist is readable and contains third-party archives', () => {
+    const path = '/etc/apt/sources.list.d/third-party.sources'
+    const source = officialSource.replace('http://azure.archive.ubuntu.com/ubuntu', 'mirror+file:/etc/apt/vendor-mirrors.txt')
+    const apt = fixture({ [path]: source, '/etc/apt/vendor-mirrors.txt': 'https://packages.microsoft.com/ubuntu/26.04/prod\n' })
+    apt.check()
+    expect(apt.files.get(path)).toBe(source)
+    expect(apt.files.has(`${path}.clinmesh-backup`)).toBe(false)
+  })
+
+  it('stops before changing a broken original source if its backup fails', () => {
+    const path = '/etc/apt/sources.list.d/ubuntu.sources'
+    const source = officialSource.replace('http://azure.archive.ubuntu.com/ubuntu', 'mirror+file:/etc/apt/missing-mirrors.txt')
+    const apt = fixture({ [path]: source })
+    apt.run.mockImplementation((command, args) => {
+      if (command === 'sudo' && args.includes('cp')) throw new Error('backup failed')
+    })
+    expect(() => apt.check()).toThrow('backup failed')
+    expect(apt.files.get(path)).toBe(source)
+    expect(apt.run.mock.calls.some(([, args]) => args[1] === 'tee' && args[2] === path || args.includes('apt-get'))).toBe(false)
+  })
+
+  it('falls back to archive.ubuntu.com when the Azure mirror cannot serve the release', () => {
+    const apt = fixture()
+    apt.run.mockImplementation((command, args) => {
+      if (command === 'curl' && args.some(arg => arg.startsWith('http://azure.archive.ubuntu.com/'))) throw new Error('mirror unreachable')
+    })
+    apt.check()
+    const write = apt.run.mock.calls.find(([, args]) => args.includes('tee'))
+    expect(write?.[2]).toContain('URIs: http://archive.ubuntu.com/ubuntu\n')
+    expect(write?.[2]).not.toContain('azure.archive.ubuntu.com')
+  })
+
+  it('stops before writing sources if neither mirror is reachable', () => {
+    const apt = fixture()
+    apt.run.mockImplementation(() => { throw new Error('unreachable') })
+    expect(() => apt.check()).toThrow('Ubuntu 归档镜像均不可达')
+    expect(apt.run.mock.calls.some(([, args]) => args.includes('tee') || args.includes('apt-get'))).toBe(false)
+  })
+
+  it('propagates apt update failure instead of attempting installation with stale indexes', async () => {
+    const apt = fixture()
+    const error = new Error('apt index unavailable')
+    apt.run.mockImplementation((command, args) => {
+      if (command === 'sudo' && args.includes('apt-get')) throw error
+    })
+    const install = vi.fn<(args: string[]) => Promise<void>>()
+    await expect(executeCiCommand(['exec', 'playwright', 'install-deps', 'chromium'], install, undefined, apt.check)).rejects.toBe(error)
+    expect(install).not.toHaveBeenCalled()
+  })
+
+  it('skips non-Ubuntu systems and rejects an invalid release codename before any system command', () => {
+    const apt = fixture()
+    apt.files.set('/etc/os-release', 'ID=debian\nVERSION_CODENAME=trixie\n')
+    apt.check()
+    expect(apt.run).not.toHaveBeenCalled()
+    apt.files.set('/etc/os-release', 'ID=ubuntu\nVERSION_CODENAME=../../other\n')
+    expect(() => apt.check()).toThrow('VERSION_CODENAME')
+    expect(apt.run).not.toHaveBeenCalled()
+  })
+
+  it('rechecks sources and refreshes indexes after Unable to locate package before retrying successfully', async () => {
+    const apt = fixture({ '/etc/apt/sources.list.d/ubuntu.sources': officialSource })
+    const run = vi.fn<(args: string[]) => Promise<void>>()
+      .mockImplementationOnce(async () => {
+        apt.files.delete('/etc/apt/sources.list.d/ubuntu.sources')
+        throw new Error('E: Unable to locate package fonts-unifont\nInstallation process exited with code: 100')
+      })
+      .mockResolvedValue(undefined)
+    const wait = vi.fn<(milliseconds: number) => Promise<void>>().mockResolvedValue(undefined)
+    await executeCiCommand(['exec', 'playwright', 'install-deps', 'chromium'], run, wait, apt.check)
+    expect(run).toHaveBeenCalledTimes(2)
+    expect(apt.run.mock.calls.filter(([, args]) => args.includes('apt-get'))).toHaveLength(1)
+    expect(apt.run.mock.calls.some(([, args]) => args.includes('tee'))).toBe(true)
+    expect(apt.run.mock.invocationCallOrder.at(-1)).toBeLessThan(run.mock.invocationCallOrder[1]!)
+  })
+})
+
 describe('Playwright installation recovery', () => {
   const installs = [
     ['exec', 'playwright', 'install', '--with-deps', 'chromium'],
     ['exec', 'playwright', 'install-deps', 'chromium'],
   ]
+
+  const preflight = vi.fn<(refresh?: boolean) => void>()
+
+  it('detects missing packages across streamed process output and refreshes existing sources before the next attempt', async () => {
+    const spawn = vi.fn(() => {
+      const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() })
+      queueMicrotask(() => {
+        if (spawn.mock.calls.length === 1) {
+          child.stdout.write('E: Unable to loc')
+          child.stdout.write('ate package fonts-unifont\n')
+          child.stderr.write('Installation process exited with code: 100\n')
+          child.emit('close', 1)
+        } else child.emit('close', 0)
+      })
+      return child
+    })
+    vi.doMock('cross-spawn', () => ({ default: spawn }))
+    const wait = vi.fn<(milliseconds: number) => Promise<void>>().mockResolvedValue(undefined)
+    const preflight = vi.fn<(refresh?: boolean) => void>()
+    try {
+      await executeCiCommand(installs[0]!, undefined, wait, preflight)
+      expect(spawn).toHaveBeenCalledTimes(2)
+      expect(preflight.mock.calls).toEqual([[], [true]])
+      expect(preflight.mock.invocationCallOrder[1]).toBeLessThan(spawn.mock.invocationCallOrder[1]!)
+      expect(wait.mock.calls).toEqual([[10_000]])
+    } finally { vi.doUnmock('cross-spawn') }
+  })
 
   it.each(installs)('recovers dependency and network failures for %j with bounded waits', async (...args) => {
     const run = vi.fn<(args: string[]) => Promise<void>>()
@@ -634,7 +910,7 @@ describe('Playwright installation recovery', () => {
       .mockRejectedValueOnce(new Error('ECONNRESET'))
       .mockResolvedValue(undefined)
     const wait = vi.fn<(milliseconds: number) => Promise<void>>().mockResolvedValue(undefined)
-    await executeCiCommand(args, run, wait)
+    await executeCiCommand(args, run, wait, preflight)
     expect(run.mock.calls).toEqual([[args], [args], [args]])
     expect(wait.mock.calls).toEqual([[10_000], [10_000]])
   })
@@ -643,7 +919,7 @@ describe('Playwright installation recovery', () => {
     const error = new Error('ECONNRESET')
     const run = vi.fn<(args: string[]) => Promise<void>>().mockRejectedValue(error)
     const wait = vi.fn<(milliseconds: number) => Promise<void>>().mockResolvedValue(undefined)
-    await expect(executeCiCommand(args, run, wait)).rejects.toBe(error)
+    await expect(executeCiCommand(args, run, wait, preflight)).rejects.toBe(error)
     expect(run).toHaveBeenCalledTimes(3)
     expect(wait.mock.calls).toEqual([[10_000], [10_000]])
   })
@@ -651,11 +927,11 @@ describe('Playwright installation recovery', () => {
   it('runs successful installs once and never retries failed tests', async () => {
     const wait = vi.fn<(milliseconds: number) => Promise<void>>().mockResolvedValue(undefined)
     const install = vi.fn<(args: string[]) => Promise<void>>().mockResolvedValue(undefined)
-    await executeCiCommand(installs[0]!, install, wait)
+    await executeCiCommand(installs[0]!, install, wait, preflight)
     expect(install).toHaveBeenCalledTimes(1)
     const error = new Error('test failed')
     const run = vi.fn<(args: string[]) => Promise<void>>().mockRejectedValue(error)
-    await expect(executeCiCommand(['test:e2e'], run, wait)).rejects.toBe(error)
+    await expect(executeCiCommand(['test:e2e'], run, wait, preflight)).rejects.toBe(error)
     expect(run).toHaveBeenCalledTimes(1)
     expect(wait).not.toHaveBeenCalled()
   })

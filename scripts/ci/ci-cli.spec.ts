@@ -106,6 +106,10 @@ if (process.env.CI_TEST_FAIL_ON && args.includes(process.env.CI_TEST_FAIL_ON)) p
 `)
   chmodSync(binary, 0o755)
   if (process.platform === 'win32') fixture.write('bin/pnpm.cmd', `@"${process.execPath}" "${binary}" %*\r\n`)
+  for (const command of ['sudo', 'curl']) {
+    fixture.write(`bin/${command}`, '#!/usr/bin/env node\nprocess.stdin.resume()\n')
+    chmodSync(join(fixture.directory, 'bin', command), 0o755)
+  }
   const pathKey = Object.keys(process.env).find(key => key.toLowerCase() === 'path') ?? 'PATH'
   return { ...fixture, env: { ...fixture.env,
     [pathKey]: `${dirname(binary)}${delimiter}${process.env[pathKey] ?? ''}`,
