@@ -2,6 +2,7 @@
 import type { ClinicalPromptBundle } from '@clinmesh/contracts/clinical-prompt-cards'
 import type { ClinicalScoreBundle } from '@clinmesh/contracts/clinical-scores'
 import type { DiseasePackRuntimeBundle, DiseasePackRuntimeEntry } from '@clinmesh/contracts/disease-pack'
+import type { DiseasePackPreload } from '@clinmesh/contracts/disease-pack-preload'
 import type { GuidelineTopicBundle } from '@clinmesh/contracts/guideline-topics'
 import type { SessionContext } from '@clinmesh/contracts/his'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -10,6 +11,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ActiveEncounterContext } from '../../shell/active-encounter-context.tsx'
 import { useSpaceNavigationStore } from '../../shell/space-navigation-store.ts'
+import { useConsultationAmbientStore } from '../../shell/consultation-ambient-store.ts'
 import { DiseasePackPopover } from '../cds/index.ts'
 import {
   AssistantSpecialtyDock,
@@ -312,6 +314,55 @@ afterEach(() => {
 })
 
 describe('Slice 3 (#673): Assistant specialty dock & dynamic starters', () => {
+  it('shares possible pathways with the patient header, locates the source, lazily reads the allowed guideline, and dismisses both views together', async () => {
+    let preloads: DiseasePackPreload[] = [{
+      clueIds: ['clue-2'], confusablePackIds: [], hasConflictingEvidence: false,
+      packId: 'pack-alpha', packVersion: '1.0.0', questionnaireItems: [{ code: 'pain-trigger', labelZh: '疼痛在什么情况下出现？', valueType: 'text' }],
+      reasonZh: '患者描述本次胸痛，先辅助核对相关线索',
+      ruleOutChecklist: [], sourceRefs: [{ quote: '胸骨后闷痛持续六小时', sequence: 2, speaker: 'patient', turnId: 'turn-source' }],
+      sourceRevision: 2, titleEn: 'Chest pain assessment', titleZh: '胸痛排查辅助', topicIds: ['topic-alpha'],
+    }]
+    const packs = [makePack('pack-alpha', '冠心病包', { activationReason: 'not-triggered', activationStatus: 'inactive', matchedTriggerIds: [], matchedTriggers: [] })]
+    const writes: Array<{ body: unknown; url: string }> = []
+    const reads: string[] = []
+    const runtime = () => ({ consultationCluesVersion: 7, evaluatedAt: AT, packs, preloads, subjectId: 'case-1', subjectKind: 'outpatient' })
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        writes.push({ body: JSON.parse(String(init.body)), url })
+        preloads = []
+        return Response.json({ auditId: 'audit-dismiss', data: runtime(), effects: [], requestId: 'request-dismiss', warnings: [] })
+      }
+      reads.push(url)
+      if (url.endsWith('/disease-packs')) return Response.json(runtime())
+      if (url.includes('/clinical-prompts')) return Response.json({ ...makePrompts(), cards: [] })
+      if (url.endsWith('/clinical-scores')) return Response.json(makeScores())
+      if (url.includes('/guideline-topics')) return Response.json(makeGuidelineBundle('available'))
+      return new Response('{}', { status: 404 })
+    }))
+    const client = new QueryClient({ defaultOptions: { mutations: { retry: false }, queries: { retry: false } } })
+    render(<QueryClientProvider client={client}><Harness showPopover /></QueryClientProvider>)
+    const user = userEvent.setup()
+    const dock = await screen.findByTestId('assistant-specialty-dock')
+    const candidate = await within(dock).findByRole('region', { name: '待排专病辅助' })
+    expect(within(candidate).getByText('胸痛排查辅助')).toBeTruthy()
+    expect(within(dock).queryByText(/当前未启用专病包/)).toBeNull()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(reads.some(url => url.includes('topicId='))).toBe(false)
+    await user.click(within(candidate).getByRole('button', { name: '查看第 2 轮原话' }))
+    expect(useConsultationAmbientStore.getState().locateTurnRequest).toMatchObject({ caseId: 'case-1', turnId: 'turn-source' })
+    await user.click(within(candidate).getByRole('button', { name: '查阅排查指南' }))
+    const guideline = await screen.findByRole('dialog', { name: '待排专病指南核对' })
+    await waitFor(() => expect(within(guideline).getByText('急性胸痛急查路径')).toBeTruthy())
+    expect(reads.some(url => url.endsWith('/guideline-topics?topicId=topic-alpha'))).toBe(true)
+    await user.keyboard('{Escape}')
+    await user.click(screen.getByRole('button', { name: /专病包\s*0\s*· 待排 1/ }))
+    const popover = screen.getByRole('dialog', { name: '专病包' })
+    await user.click(within(popover).getByRole('button', { name: '本次忽略' }))
+    await waitFor(() => expect(within(dock).queryByRole('region', { name: '待排专病辅助' })).toBeNull())
+    expect(within(popover).queryByRole('region', { name: '待排专病辅助' })).toBeNull()
+    expect(writes).toEqual([{ body: { input: { expectedVersion: 7, sourceRevision: 2 } }, url: '/api/his/v1/doctor/cases/case-1/disease-packs/pack-alpha/preload-dismiss' }])
+  })
+
   it('derives dynamic specialty starters from runtime pack metadata and falls back when no active pack', () => {
     const emptyStarters = deriveDynamicStarterPrompts({
       fallbackStarters: FALLBACK_STARTERS,

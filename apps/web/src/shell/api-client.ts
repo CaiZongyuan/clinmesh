@@ -16,6 +16,7 @@ import {
   diseasePackToggleResponseSchema,
   type DiseasePackToggleBody,
 } from '@clinmesh/contracts/disease-pack'
+import { diseasePackPreloadMutationResponseSchema, type DiseasePackPreloadDismissBody } from '@clinmesh/contracts/consultation-clues'
 import {
   governanceAuditTrailResponseSchema,
   governanceExamRunResponseSchema,
@@ -1183,6 +1184,15 @@ function diseasePackBase(target: DiseasePackTarget, outpatientPrefix: string) {
 
 export function getDiseasePacks(target: DiseasePackTarget, signal?: AbortSignal) {
   return apiGet(`${diseasePackBase(target, 'outpatient')}/disease-packs`, diseasePackRuntimeBundleSchema, signal)
+}
+
+export function dismissDiseasePackPreload(caseId: string, packId: string, body: DiseasePackPreloadDismissBody, idempotencyKey: string) {
+  return apiMutation(
+    `/api/his/v1/doctor/cases/${encodeURIComponent(caseId)}/disease-packs/${encodeURIComponent(packId)}/preload-dismiss`,
+    diseasePackPreloadMutationResponseSchema,
+    { input: body },
+    { idempotencyKey },
+  )
 }
 
 export function toggleDiseasePack(target: DiseasePackTarget, packId: string, body: DiseasePackToggleBody, idempotencyKey: string) {

@@ -8,6 +8,7 @@ import { ChevronDownIcon, StethoscopeIcon } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { DiseasePackTarget } from '../../shell/api-client.ts'
 import { useClinicalPrompts, useDiseasePacks, useToggleDiseasePack } from './disease-pack-queries.ts'
+import { DiseasePackPreloadGuidelines, DiseasePackPreloads } from './disease-pack-preloads.tsx'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 
@@ -180,6 +181,8 @@ export function DiseasePackPopover({ asOf, canWrite, chipClassName, locale, revi
   const [addPick, setAddPick] = useState<string | null>(null)
   const [addNote, setAddNote] = useState('')
   const [relook, setRelook] = useState(false)
+  const [preloadGuide, setPreloadGuide] = useState<{ subjectId: string; packId: string } | null>(null)
+  const preloadSubjectId = target.kind === 'outpatient' ? target.caseId : target.admissionId
   const packs = useDiseasePacks(target, scope, { revision })
   const baseQuery = { timing: 'encounter-open' as const, ...(asOf === undefined ? {} : { asOf }) }
   const baseline = useClinicalPrompts(target, scope, baseQuery, { enabled: open })
@@ -206,12 +209,13 @@ export function DiseasePackPopover({ asOf, canWrite, chipClassName, locale, revi
   }, [open, resetToggle, togglePending])
 
   const entries = packs.data?.packs
+  const preloads = asOf === undefined ? (packs.data?.preloads ?? []) : []
   const shownCount = entries === undefined ? 0 : entries.filter(entry => packPhase(entry) !== 'inactive').length
 
   // 展开/收起子表单或列表项变化时重算锚点与可用高度。
   useLayoutEffect(() => {
     if (open) syncPosition()
-  }, [adding, closing, open, shownCount, syncPosition])
+  }, [adding, closing, open, shownCount, preloads.length, syncPosition])
 
   if (entries === undefined) return null
   const phases = entries.map(entry => [entry, packPhase(entry)] as const)
@@ -239,12 +243,14 @@ export function DiseasePackPopover({ asOf, canWrite, chipClassName, locale, revi
       onClick={toggleOpen} ref={buttonRef} size="sm" type="button" variant="outline">
       <StethoscopeIcon aria-hidden="true" data-icon="inline-start" />
       {outOfScope ? t('专病包 · 超出范围', 'Disease packs · out of scope') : <>{t('专病包 ', 'Disease packs ')}<strong>{activeCount}</strong></>}
+      {preloads.length > 0 ? <span>{t(` · 待排 ${preloads.length}`, ` · Possible ${preloads.length}`)}</span> : null}
       <ChevronDownIcon aria-hidden="true" className={cn('size-3 transition-transform', open ? 'rotate-180' : null)} />
     </Button>
     {!open ? null : <div aria-label={t('专病包', 'Disease packs')} ref={dialogRef} role="dialog"
       className="fixed z-50 flex flex-col gap-2 overflow-y-auto rounded-lg border bg-popover p-2.5 text-xs text-popover-foreground shadow-md"
       style={style}>
-      {shown.length === 0 ? <p className="text-muted-foreground">{t('当前没有命中的专病包。', 'No disease pack is active.')}</p> : null}
+      {shown.length === 0 && preloads.length === 0 ? <p className="text-muted-foreground">{t('当前没有命中的专病包。', 'No disease pack is active.')}</p> : null}
+      <DiseasePackPreloads canWrite={canWrite} expectedVersion={packs.data?.consultationCluesVersion ?? 0} key={preloadSubjectId} locale={locale} onOpenGuidelines={preload => setPreloadGuide({ subjectId: preloadSubjectId, packId: preload.packId })} preloads={preloads} scope={scope} target={target} />
       {shown.map(([entry, phase]) => {
         const stage = entry.stages.find(item => item.id === entry.currentStageId)
         const stageTaskIds = new Set(stage?.taskIds ?? [])
@@ -327,5 +333,6 @@ export function DiseasePackPopover({ asOf, canWrite, chipClassName, locale, revi
       </fieldset> : <Button className="self-start" disabled={pending} onClick={() => setAdding(true)} size="sm" type="button" variant="link">{t('＋ 手动启用其他专病包', '+ Enable another disease pack')}</Button>}
       {toggle.error === null ? null : <p className="text-destructive" role="alert">{getWorkspaceErrorMessage(toggle.error, getWorkspaceMessages(locale))}</p>}
     </div>}
+    <DiseasePackPreloadGuidelines locale={locale} onClose={() => setPreloadGuide(null)} preload={preloadGuide?.subjectId === preloadSubjectId ? preloads.find(item => item.packId === preloadGuide.packId) ?? null : null} scope={scope} target={target} />
   </div>
 }

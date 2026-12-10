@@ -1,0 +1,85 @@
+import { diseasePackRuntimeBundleSchema } from '@clinmesh/contracts/disease-pack'
+import { doctorCaseDetailSchema } from '@clinmesh/contracts/his'
+import { startBrowserServer } from '../../server/tests/browser-server.ts'
+import { persona, startConsultationCase, StubSyntheaProvider } from '../../server/tests/fixtures/consultation.ts'
+import { createDiseasePackPreloadE2eResponder, PRELOAD_E2E_PATIENT_REPLY } from '../../server/tests/fixtures/disease-pack-preload-e2e.ts'
+import { expect, test } from './fixtures.ts'
+import { collapseFloatingConsultation, openFloatingConsultation } from './workspace-tabs.fixture.ts'
+
+test('preloads a possible disease pathway during real outpatient dialogue, shares it with the header, and persists dismissal without confirming a diagnosis', async ({ page, webRoot }) => {
+  const server = await startBrowserServer(webRoot, {
+    mockResponder: createDiseasePackPreloadE2eResponder(),
+    mockTokensPerSecond: 10_000,
+    syntheaProvider: new StubSyntheaProvider(),
+    chatCompletionsProvider: {
+      async completeJson(input) {
+        if (input.schemaName === 'patient_persona') return { content: JSON.stringify(persona), model: input.model }
+        throw new Error(`Unexpected direct provider call: ${input.schemaName}`)
+      },
+    },
+  })
+  try {
+    const started = await startConsultationCase(server.runtime, server.password, server.origin)
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.goto(`${server.origin}/consultation`)
+    await page.getByLabel('账户邮箱').fill('doctor@demo.clinmesh.local')
+    await page.getByLabel('账户密码').fill(server.password)
+    await page.getByRole('button', { name: '登录', exact: true }).click()
+    await page.goto(`${server.origin}/settings/models`)
+    await page.getByRole('switch', { name: '演示 / Mock 模式' }).click()
+    await expect(page.locator('[data-clinmesh-mock-badge]')).toBeVisible()
+    await page.goto(`${server.origin}/consultation`)
+    await page.getByRole('tab', { name: '待诊', exact: true }).click()
+    await page.getByText('张琴', { exact: true }).first().click()
+    await page.getByRole('button', { name: '开始首诊', exact: true }).click()
+    await expect(page.getByRole('button', { name: '开始首诊', exact: true })).toHaveCount(0)
+    await page.getByRole('button', { name: '展开临床助手', exact: true }).click()
+    const sidebar = page.locator('[data-clinmesh-assistant-sidebar]')
+    await sidebar.getByTestId('assistant-ambient-toggle').click()
+    await expect(sidebar.getByTestId('assistant-ambient-toggle')).toHaveAttribute('aria-pressed', 'true')
+
+    const consultation = await openFloatingConsultation(page)
+    await consultation.getByRole('textbox', { name: '向患者提问', exact: true }).fill('请说说这次胸部不舒服的情况。')
+    await consultation.getByRole('button', { name: '向患者提问', exact: true }).click()
+    await expect(consultation.getByText(PRELOAD_E2E_PATIENT_REPLY, { exact: true })).toBeVisible()
+    const candidate = sidebar.getByTestId('disease-pack-preload-coronary-cad')
+    await expect(candidate).toBeVisible({ timeout: 15_000 })
+    await expect(candidate.getByText('待排 · 已预加载')).toBeVisible()
+    await expect(page.getByRole('dialog', { name: '专病包', exact: true })).toHaveCount(0)
+    await collapseFloatingConsultation(page)
+
+    const readRuntime = async () => {
+      const response = await page.request.get(`${server.origin}/api/his/v1/outpatient/cases/${started.outpatientCaseId}/disease-packs`)
+      expect(response.ok()).toBe(true)
+      return diseasePackRuntimeBundleSchema.parse(await response.json())
+    }
+    const runtime = await readRuntime()
+    const preload = runtime.preloads?.find(item => item.packId === 'coronary-cad')
+    expect(preload).toBeDefined()
+    expect(runtime.packs.find(item => item.packId === 'coronary-cad')?.activationStatus).toBe('inactive')
+    const detailResponse = await page.request.get(`${server.origin}/api/his/v1/doctor/cases/${started.outpatientCaseId}`)
+    expect(doctorCaseDetailSchema.parse(await detailResponse.json()).diagnosis?.confirmation).toBeUndefined()
+
+    const patientSource = preload!.sourceRefs.find(source => source.speaker === 'patient')!
+    await candidate.getByRole('button', { name: `查看第 ${patientSource.sequence} 轮原话`, exact: true }).click()
+    await expect(page.locator('[data-consultation-pip]')).toBeVisible()
+    await expect(page.locator('[data-ambient-turn-highlighted="true"]')).toContainText(PRELOAD_E2E_PATIENT_REPLY)
+    await collapseFloatingConsultation(page)
+    await page.getByRole('button', { name: /专病包.*待排 1/ }).click()
+    const popover = page.getByRole('dialog', { name: '专病包', exact: true })
+    await expect(popover.getByTestId('disease-pack-preload-coronary-cad')).toBeVisible()
+    await popover.getByRole('button', { name: '本次忽略', exact: true }).click()
+    await expect(candidate).toHaveCount(0)
+    await expect(popover.getByTestId('disease-pack-preload-coronary-cad')).toHaveCount(0)
+    await page.keyboard.press('Escape')
+    expect((await readRuntime()).preloads ?? []).toHaveLength(0)
+
+    await page.reload()
+    await expect(page.locator('[data-consultation-ambient-syncing]')).toHaveCount(0)
+    expect((await readRuntime()).preloads ?? []).toHaveLength(0)
+    const currentDetail = await page.request.get(`${server.origin}/api/his/v1/doctor/cases/${started.outpatientCaseId}`)
+    expect(doctorCaseDetailSchema.parse(await currentDetail.json()).diagnosis?.confirmation).toBeUndefined()
+  } finally {
+    await server.close()
+  }
+})

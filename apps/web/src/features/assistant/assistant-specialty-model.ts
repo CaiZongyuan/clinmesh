@@ -290,7 +290,15 @@ export function deriveDynamicStarterPrompts(input: {
   })
 
   if (liveEntries.length === 0) {
-    return input.fallbackStarters
+    const preloads = input.packs.preloads ?? []
+    if (preloads.length === 0) return input.fallbackStarters
+    return preloads.slice(0, 3).map(preload => ({
+      id: `specialty-preload-${preload.packId}`,
+      zhLabel: `核对「${preload.titleZh}」待排线索与追问`,
+      enLabel: `Review "${preload.titleEn}" clues and questions`,
+      zhPrompt: `请按「${preload.titleZh}」候选预加载范围，结合有原话依据的问诊线索，整理需要核实的病史、推荐追问与排查建议；保持待排状态，正式诊疗仍由医生确认。`,
+      enPrompt: `Use the preloaded assessment context for "${preload.titleEn}" to review source-backed clues, missing history, questions, and suggested workup. Keep it provisional and leave formal clinical decisions for clinician confirmation.`,
+    }))
   }
 
   const starters: AssistantStarterPromptItem[] = []

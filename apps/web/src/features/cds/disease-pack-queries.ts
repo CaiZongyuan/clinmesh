@@ -1,9 +1,11 @@
 import type { ClinicalPromptBundle, ClinicalPromptDismissBody, ClinicalPromptReadQuery } from '@clinmesh/contracts/clinical-prompt-cards'
 import type { DiseasePackRuntimeBundle, DiseasePackToggleBody } from '@clinmesh/contracts/disease-pack'
+import type { DiseasePackPreloadDismissBody } from '@clinmesh/contracts/consultation-clues'
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { useEffect, useRef } from 'react'
 import {
   dismissClinicalPrompt,
+  dismissDiseasePackPreload,
   getClinicalPrompts,
   getDiseasePacks,
   newIdempotencyKey,
@@ -133,6 +135,27 @@ export function useToggleDiseasePack(target: DiseasePackTarget, scope: unknown) 
             },
       )
       // 不返回失效 Promise：按钮与表单在 toggle 返回后立即解阻收起，慢查询在后台非阻塞重拉。
+      void invalidateDiseasePackQueries(client, scope, target)
+    },
+  })
+}
+
+export function useDismissDiseasePackPreload(target: DiseasePackTarget, scope: unknown) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({ packId, ...body }: DiseasePackPreloadDismissBody & { packId: string }) => {
+      if (target.kind !== 'outpatient') throw new Error('Preload dismissal requires an outpatient case')
+      return dismissDiseasePackPreload(target.caseId, packId, body, newIdempotencyKey())
+    },
+    onSuccess: (response, variables) => {
+      client.setQueriesData<DiseasePackRuntimeBundle>(
+        { queryKey: [...diseasePackKeys.subject(scope, target), 'packs'] },
+        current => current === undefined ? current : {
+          ...current,
+          consultationCluesVersion: Math.max(current.consultationCluesVersion ?? 0, response.data.consultationCluesVersion ?? 0),
+          preloads: (current.preloads ?? []).filter(item => item.packId !== variables.packId),
+        },
+      )
       void invalidateDiseasePackQueries(client, scope, target)
     },
   })

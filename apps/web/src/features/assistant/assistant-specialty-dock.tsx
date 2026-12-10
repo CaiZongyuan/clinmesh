@@ -1,4 +1,5 @@
 import type { SessionContext } from '@clinmesh/contracts/his'
+import type { DiseasePackPreload } from '@clinmesh/contracts/disease-pack-preload'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
@@ -28,6 +29,8 @@ import {
 import { useSpaceNavigationStore } from '../../shell/space-navigation-store.ts'
 import {
   diseasePackKeys,
+  DiseasePackPreloadGuidelines,
+  DiseasePackPreloads,
   useClinicalPrompts,
   useDiseasePacks,
 } from '../cds/index.ts'
@@ -75,6 +78,10 @@ export interface AssistantSpecialtyContextData {
   readonly summary: AssistantSpecialtySummary
   readonly starterPrompts: readonly AssistantStarterPromptItem[]
   readonly guidelineTopics: ReturnType<typeof useQuery<Awaited<ReturnType<typeof getGuidelineTopics>>>>
+  readonly preloads: readonly DiseasePackPreload[]
+  readonly consultationCluesVersion: number
+  readonly scope: unknown
+  readonly target: DiseasePackTarget
 }
 
 export function useAssistantSpecialtyContext(input: {
@@ -144,6 +151,10 @@ export function useAssistantSpecialtyContext(input: {
     summary,
     starterPrompts,
     guidelineTopics,
+    preloads: enabled ? (packsQuery.data?.preloads ?? []) : [],
+    consultationCluesVersion: packsQuery.data?.consultationCluesVersion ?? 0,
+    scope,
+    target: safeTarget,
   }
 }
 
@@ -179,6 +190,8 @@ export function AssistantSpecialtyDock({
   const setExpanded = useSpaceNavigationStore(s => s.setSpecialtyDockExpanded)
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [selectedTopicId, setSelectedTopicId] = useState<string | null>(null)
+  const [preloadGuide, setPreloadGuide] = useState<{ subjectId: string; packId: string } | null>(null)
+  const preloadSubjectId = context.target.kind === 'outpatient' ? context.target.caseId : context.target.admissionId
 
   useEffect(() => {
     if (openGuidelineNonce > 0 && context.enabled) {
@@ -188,7 +201,8 @@ export function AssistantSpecialtyDock({
 
   if (!context.enabled) return null
 
-  const topics = context.guidelineTopics.data?.items ?? []
+  const preloadTopicIds = new Set(context.preloads.flatMap(item => item.topicIds))
+  const topics = (context.guidelineTopics.data?.items ?? []).filter(item => context.preloads.length === 0 || context.summary.activePills.length > 0 || preloadTopicIds.has(item.topic.id))
   const resolvedTopicId = selectedTopicId !== null && topics.some(item => item.topic.id === selectedTopicId)
     ? selectedTopicId
     : (context.summary.primaryTopicId ?? topics[0]?.topic.id ?? null)
@@ -229,6 +243,10 @@ export function AssistantSpecialtyDock({
                       : null}
                 </Badge>
               ))
+            ) : context.preloads.length > 0 ? (
+              <Badge className="text-[0.6875rem]" data-testid="assistant-specialty-preload-pill" variant="outline">
+                {zh ? `待排 ${context.preloads.length} 项` : `${context.preloads.length} possible pathways`}
+              </Badge>
             ) : (
               <Badge className="text-[0.6875rem]" data-testid="assistant-specialty-empty-pill" variant="outline">
                 {zh ? '无启用专病' : 'No active packs'}
@@ -276,8 +294,8 @@ export function AssistantSpecialtyDock({
         </div>
 
         {expanded ? (
-          <div className="mt-2 flex flex-col gap-1.5 tabular-nums" data-testid="assistant-specialty-facts">
-            {context.summary.activePills.length === 0 && !context.loading ? (
+          <div className="mt-2 flex max-h-80 flex-col gap-1.5 overflow-y-auto tabular-nums" data-testid="assistant-specialty-facts">
+            {context.summary.activePills.length === 0 && context.preloads.length === 0 && !context.loading ? (
               <div className="rounded-md border border-border bg-background/70 px-2.5 py-1.5 text-xs text-muted-foreground">
                 {zh
                   ? '当前未启用专病包（可在患者头部「专病包」按钮中重新开启）'
@@ -317,13 +335,14 @@ export function AssistantSpecialtyDock({
                   </div>
                 </div>
               ))
-            ) : !context.loading ? (
+            ) : !context.loading && context.preloads.length === 0 ? (
               <div className="rounded-md border border-border bg-background/70 px-2.5 py-1.5 text-xs text-muted-foreground">
                 {zh
                   ? '已同步当前专病上下文，可直接提问或点击下方快捷协助。'
                   : 'Specialty context synced. Ask below or choose a quick prompt.'}
               </div>
             ) : null}
+            <DiseasePackPreloads canWrite expectedVersion={context.consultationCluesVersion} key={preloadSubjectId} locale={zh ? 'zh-CN' : 'en-US'} onOpenGuidelines={preload => setPreloadGuide({ subjectId: preloadSubjectId, packId: preload.packId })} preloads={context.preloads} scope={context.scope} target={context.target} />
           </div>
         ) : null}
       </section>
@@ -455,6 +474,7 @@ export function AssistantSpecialtyDock({
           </div>
         </SheetContent>
       </Sheet>
+      <DiseasePackPreloadGuidelines locale={zh ? 'zh-CN' : 'en-US'} onClose={() => setPreloadGuide(null)} preload={preloadGuide?.subjectId === preloadSubjectId ? context.preloads.find(item => item.packId === preloadGuide.packId) ?? null : null} scope={context.scope} target={context.target} />
     </>
   )
 }

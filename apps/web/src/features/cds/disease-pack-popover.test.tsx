@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import type { DiseasePackRuntimeEntry } from '@clinmesh/contracts/disease-pack'
+import type { DiseasePackPreload } from '@clinmesh/contracts/disease-pack-preload'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -40,15 +41,23 @@ function setup(options: {
   failPost?: boolean
   onPrompts?: (url: string) => unknown | Promise<unknown>
   packs: DiseasePackRuntimeEntry[]
+  preloads?: DiseasePackPreload[]
 }) {
   const calls: Call[] = []
   let packs = options.packs
+  let preloads = options.preloads ?? []
+  let consultationCluesVersion = 4
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     const method = init?.method ?? 'GET'
     calls.push({ body: init?.body ? JSON.parse(String(init.body)) : undefined, headers: init?.headers as Record<string, string>, method, url })
     if (method === 'POST') {
       if (options.failPost) {
         return Response.json({ error: { code: 'DISEASE_PACK_VERSION_CONFLICT', message: '版本冲突' } }, { status: 409 })
+      }
+      if (url.endsWith('/preload-dismiss')) {
+        preloads = preloads.filter(item => !url.includes(`/disease-packs/${item.packId}/`))
+        consultationCluesVersion += 1
+        return Response.json({ auditId: 'a', data: { consultationCluesVersion, evaluatedAt: at, packs, preloads, subjectId: 'case-1', subjectKind: 'outpatient' }, effects: [], requestId: 'r', warnings: [] })
       }
       const { input: body } = JSON.parse(String(init?.body)) as { input: { overrideMode: 'auto' | 'disabled' | 'enabled'; note?: string } }
       const id = decodeURIComponent(url.split('/disease-packs/')[1]!.split('/')[0]!)
@@ -79,7 +88,7 @@ function setup(options: {
       return Response.json({ auditId: 'a', data: packs.find(item => item.packId === id), effects: [], requestId: 'r', warnings: [] })
     }
     if (url.includes('/clinical-prompts')) return Response.json(await options.onPrompts?.(url) ?? prompts())
-    if (url.endsWith('/disease-packs')) return Response.json({ evaluatedAt: at, packs, subjectId: 'x', subjectKind: 'outpatient' })
+    if (url.endsWith('/disease-packs')) return Response.json({ consultationCluesVersion, evaluatedAt: at, packs, preloads, subjectId: 'case-1', subjectKind: 'outpatient' })
     return new Response('{}', { status: 500 })
   }))
   return calls
@@ -93,6 +102,35 @@ function mount(props: Partial<React.ComponentProps<typeof DiseasePackPopover>> =
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 describe('DiseasePackPopover', () => {
+  it('shows a possible pack separately from active packs and dismisses only its preload for this visit', async () => {
+    const preload: DiseasePackPreload = {
+      clueIds: ['clue-1'], confusablePackIds: [], hasConflictingEvidence: false, packId: 'pack-chest', packVersion: '1',
+      questionnaireItems: [{ code: 'sweating', labelZh: '是否伴出汗', valueType: 'boolean' }],
+      reasonZh: '本次问诊出现患者当前胸痛线索',
+      ruleOutChecklist: [{ id: 'initial-check', titleZh: '胸痛排查', actionHintZh: '先核对检查依据', checkItems: [{ id: 'ecg', labelZh: '心电图', purposeZh: '核对心电表现', requiredItemCodes: ['ecg'] }] }],
+      sourceRefs: [{ quote: '胸骨后闷痛已经六小时', sequence: 2, speaker: 'patient', turnId: 'turn-2' }],
+      sourceRevision: 2, titleEn: 'Chest pain assessment', titleZh: '胸痛排查辅助', topicIds: ['topic-chest'],
+    }
+    const calls = setup({ packs: [entry('pack-chest', '冠心病包', { activationReason: 'not-triggered', activationStatus: 'inactive', matchedTriggerIds: [], matchedTriggers: [] })], preloads: [preload] })
+    mount()
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: /专病包\s*0\s*· 待排 1/ }))
+    const candidate = screen.getByRole('region', { name: '待排专病辅助' })
+    expect(within(candidate).getByText('胸痛排查辅助')).toBeTruthy()
+    expect(within(candidate).getByText('本次问诊出现患者当前胸痛线索')).toBeTruthy()
+    expect(within(candidate).getByText(/胸骨后闷痛已经六小时/)).toBeTruthy()
+    expect(within(candidate).getByText('是否伴出汗')).toBeTruthy()
+    expect(within(candidate).queryByText('已启用')).toBeNull()
+    await user.click(within(candidate).getByRole('button', { name: '本次忽略' }))
+    await waitFor(() => expect(screen.queryByRole('region', { name: '待排专病辅助' })).toBeNull())
+    const dismiss = calls.find(call => call.url.endsWith('/preload-dismiss'))!
+    expect(dismiss.body).toEqual({ input: { expectedVersion: 4, sourceRevision: 2 } })
+    expect(dismiss.url).toBe('/api/his/v1/doctor/cases/case-1/disease-packs/pack-chest/preload-dismiss')
+    expect(dismiss.headers?.['idempotency-key']).toBeTruthy()
+    expect(screen.getByRole('button', { name: '专病包 0' })).toBeTruthy()
+    expect(calls.some(call => call.url.endsWith('/toggle'))).toBe(false)
+  })
+
   it('button shows the number of active packs; the popover lists reason, stage and missing items per pack', async () => {
     setup({ packs: [entry('pack-a', '甲包'), entry('pack-b', '乙包', { readinessTasks: [missingTask], stages: [{ ...entry('x', 'x').stages[0]!, taskIds: ['task'], titleZh: '乙包阶段' }] }), entry('pack-c', '丙包', { activationReason: 'not-triggered', activationStatus: 'inactive' })] })
     mount()
