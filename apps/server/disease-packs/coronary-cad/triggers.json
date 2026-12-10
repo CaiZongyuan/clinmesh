@@ -1,4 +1,23 @@
 {
+  "preloadProfile": {
+    "questionnaireItemCodes": [
+      "angina-episodes-24h",
+      "aspirin-used-last-7-days",
+      "smoking-status",
+      "family-history-premature-cad",
+      "prior-bleeding-history"
+    ],
+    "ruleOutChecklistIds": ["acute-chest-pain-differential"],
+    "rules": [
+      {
+        "assertions": ["present", "uncertain"],
+        "conceptCodes": ["symptom:chest-pain", "symptom:chest-tightness"],
+        "id": "current-chest-discomfort",
+        "reasonZh": "问诊中出现当前胸痛或胸闷线索，预加载胸痛鉴别资料供追问与核实，尚未确认诊断"
+      }
+    ],
+    "topicIds": ["acute-chest-pain-acs"]
+  },
   "inapplicablePopulations": [
     {
       "condition": {
