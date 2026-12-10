@@ -244,7 +244,7 @@ clinmesh command receipt get --operation-id admin.model-usage.feature-quotas.upd
 
 ## 科室值班与备班（`admin duty-roster`）
 
-人类管理员通过以下命令设置、分页查询与撤销排班。三个操作仅允许管理员人类会话，所有 Agent Grant（包括 `sandbox evaluation`）及内置助手均被拒绝。设置与撤销按父规格登记为 `risk: 'write'`，须提供稳定幂等键。
+人类管理员通过以下命令设置、分页查询与撤销排班。三个操作仅允许管理员人类会话，所有 Agent Grant（包括 `sandbox evaluation`）及内置助手均被拒绝。查询为 `mode: 'query'`、`risk: 'read'`；设置与撤销为 `mode: 'command'`、`risk: 'write'`，须提供稳定幂等键。三项命令均不要求 `--yes`；设置与撤销属于院务排班，沿用功能级模型配额管理的普通写入分级，高危确认仅由目录中的 `high-risk-write` 决定。
 
 ```bash
 clinmesh admin duty-roster list --organization-id <department-id> --duty-kind on-duty --limit 50 --offset 0

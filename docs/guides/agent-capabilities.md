@@ -44,7 +44,7 @@
 - **院内接入评估与白名单只读探测**：`admin.integration-assessment.read`（`query/read`）、`admin.integration-assessment.propose` 与 `admin.integration-assessment.probe`（`propose/write`，受服务端端点白名单、位运算 SSRF 守卫与 `DeploymentPolicy` 约束），以及列入硬黑名单的纯人类确认操作 `admin.integration-assessment.confirm`（`command/write`）。
 - **内核入站可靠性运维**：`inbound.sources.list`、`inbound.dead-letters.list`（`query/read`，仅返回元数据与 `payloadSha256`，零原文外泄）、`inbound.backfill.trigger`、`inbound.dead-letter.retry`（`command/write`，允许管理员人类与白名单系统主体）及列入硬黑名单的纯人类丢弃操作 `inbound.dead-letter.discard`（`command/high-risk-write`）。
 - **外部报告、病灶定锚与职工激活**：`evidence.external-report.list`、`evidence.finding-link.list`、`identity.staff-account.list`（`query/read`），`local-ingestion.batch.ingest`（`command/high-risk-write`），以及列入硬黑名单的 `evidence.external-report.ingest`、`evidence.finding-link.{record,revoke}`、`identity.staff-account.create`（返回 24h 一次性激活码，永不进助手上下文）与 `outpatient.case.direct-intake`。
-- **科室值班与备班**：`admin.duty-roster.list`、`set`、`revoke` 仅向人类管理员开放，全部列入智能体硬黑名单；设置与撤销为 `risk: 'write'`，CLI 提供幂等键与原回执恢复。访问及窗口合同见[科室值班与备班](../architecture/security-and-reliability.md#科室值班与备班)。
+- **科室值班与备班**：`admin.duty-roster.list`、`set`、`revoke` 仅向人类管理员开放，全部列入智能体硬黑名单。查询为 `query/read`，设置与撤销为普通 `command/write`；三项均不触发高危确认，CLI 设置与撤销须提供幂等键并支持原回执恢复。分级依据、访问及窗口合同见[科室值班与备班](../architecture/security-and-reliability.md#科室值班与备班)。
 - **功能级模型配额与并发治理**：`admin.model-usage.feature-quotas.read`（`query/read`，显式登记的管理员人类专属查询例外）与 `admin.model-usage.feature-quotas.update`（`command/write`），两项均列入 `HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS`，仅允许人类管理员经工作台或 CLI 读写功能级开关、优先级、请求／Token／人民币上限与并发上限。
 
 关键运行时约束：

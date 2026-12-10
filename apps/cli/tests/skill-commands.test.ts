@@ -65,10 +65,12 @@ it('管理员排班 Skill 示例绑定真实目录、窗口输入、撤销原因
     expect(operation).toMatchObject({ ownerModule: 'identity', skill: 'clinmesh-administrator',
       mode, risk, identities: ['human'], roles: ['administrator'], worlds: ['sandbox', 'live'] })
     expect(operation.requirements.idempotency).toBe(action === 'list' ? 'none' : 'required')
+    expect(line).not.toContain('--yes')
+    const command = operation.cliPath.reduce((parent, name) => parent.commands.find(child => child.name() === name)!, program)
+    expect(command.options.some(option => option.long === '--yes'), action).toBe(false)
     expect(() => assertCliOperationPolicy({ authMode: 'agent', grantOperationIds: [operation.id],
       grantPurpose: 'evaluation', operation, worldMode: 'sandbox' })).toThrow(CliProblem)
     if (action !== 'list') {
-      expect(line).not.toContain('--yes')
       expect(lines.some(item => item.startsWith(`clinmesh command receipt get --operation-id ${operation.id} `))).toBe(true)
     }
   }
