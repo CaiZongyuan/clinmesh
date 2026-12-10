@@ -1089,13 +1089,18 @@ export const doctorQueueViewStatusGroups: Record<DoctorQueueView, readonly Docto
   waiting: ['awaiting-doctor', 'awaiting-revisit'],
 }
 
+export const patientPayerTypeSchema = z.enum(['social-insurance', 'self-pay'])
+export type PatientPayerType = z.infer<typeof patientPayerTypeSchema>
+
 export const doctorQueueItemSchema = z.object({
+  arrivedAt: z.iso.datetime({ offset: true }).optional(),
   caseId: z.string().min(1),
   registrationNumber: z.string().min(1).nullable(),
   diagnosticReportId: z.string().min(1).optional(),
   encounterId: z.string().min(1),
   encounterVersion: z.string().regex(/^\d+$/),
   patient: patientSummarySchema,
+  payerType: patientPayerTypeSchema.optional(),
   presentation: clinicalPresentationSchema.nullable(),
   status: doctorQueueStatusSchema,
   taskId: z.string().min(1),

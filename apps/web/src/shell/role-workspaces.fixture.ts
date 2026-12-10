@@ -19,6 +19,7 @@ import {
 } from '@clinmesh/contracts/runtime-assembly'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, vi } from 'vitest'
+import { resetFloatingConsultationView } from '../features/outpatient/index.ts'
 
 export const syntheticOutpatientPrice: OutpatientInvestigationPrice = { id: 'synthetic-price', version: 1, priceFen: 2500, currency: 'CNY', unit: '项目', source: 'synthetic-outpatient-investigation-2026-10-26-v1', effectiveOn: '2026-08-24' }
 
@@ -1086,8 +1087,17 @@ export async function openRoleWorkspaceTab(user: ReturnType<typeof userEvent.set
   await user.click(within(await screen.findByRole('menu')).getByText(name, { exact: true }))
 }
 
+export async function openRoleConsultationWindow(user: ReturnType<typeof userEvent.setup>) {
+  const existing = screen.queryByRole('region', { name: /^(问诊记录|Consultation)$/ })
+  if (existing !== null) return existing
+  const expandButton = await screen.findByRole('button', { name: /^(展开问诊记录|Expand consultation)$/ })
+  await user.click(expandButton)
+  return screen.findByRole('region', { name: /^(问诊记录|Consultation)$/ })
+}
+
 export function registerRoleWorkspaceDomHooks() {
   beforeEach(() => {
+    resetFloatingConsultationView()
     localStorage.clear()
     sessionStorage.clear()
     window.history.replaceState(null, '', '/')

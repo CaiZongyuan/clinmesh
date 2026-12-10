@@ -296,7 +296,8 @@ export function useWorkspaceConfirmation({ open, pending, disabled, scope, onCan
   return { triggerRef, confirmRef, captureTrigger, onKeyDown }
 }
 
-export function WorkspaceActionBar({ summary, reason, action, busy, tone = 'normal', showWithoutAction, onKeyDown, ariaLabel }: {
+export function WorkspaceActionBar({ center, summary, reason, action, busy, tone = 'normal', showWithoutAction, onKeyDown, ariaLabel }: {
+  center?: ReactNode
   summary?: ReactNode
   reason?: ReactNode
   action?: ReactNode
@@ -323,14 +324,28 @@ export function WorkspaceActionBar({ summary, reason, action, busy, tone = 'norm
     if (document.activeElement === document.body || section.contains(document.activeElement)) section.focus()
     return () => setBusy?.(null)
   }, [running, setBusy])
-  if (!action && tone !== 'complete' && !showWithoutAction) return null
-  return <section ref={bar} tabIndex={-1} role="region" aria-label={ariaLabel ?? (locale === 'zh-CN' ? '当前操作' : 'Current action')} className="clinmesh-card-action" data-tone={tone}
+  if (!action && !center && tone !== 'complete' && !showWithoutAction) return null
+  const hasCenter = Boolean(center) && !running
+  return <section ref={bar} tabIndex={-1} role="region" aria-label={ariaLabel ?? (locale === 'zh-CN' ? '当前操作' : 'Current action')} className="clinmesh-card-action" data-has-center={hasCenter || undefined} data-tone={tone}
     aria-busy={running || undefined} onKeyDown={onKeyDown}>
-    {summary ? <div className="tabular-nums">{summary}</div> : null}
-    {running ? <div className="clinmesh-card-action-reason" role="status">{label}</div>
-      : <div className="clinmesh-card-action-reason" role={tone === 'blocked' ? 'status' : undefined}>{reason}</div>}
-    {running ? <div className="flex shrink-0 items-center"><Button disabled aria-busy="true" data-busy=""><Spinner aria-hidden="true" data-icon="inline-start" />{label}</Button></div>
-      : action ? <div className="flex shrink-0 flex-wrap items-center gap-2">{action}</div> : null}
+    {hasCenter ? (
+      <>
+        <div className="clinmesh-card-action-start">
+          {summary ? <div className="tabular-nums">{summary}</div> : null}
+          <div className="clinmesh-card-action-reason" role={tone === 'blocked' ? 'status' : undefined}>{reason}</div>
+        </div>
+        <div className="clinmesh-card-action-center">{center}</div>
+        {action ? <div className="clinmesh-card-action-end flex shrink-0 flex-wrap items-center justify-end gap-2">{action}</div> : <div aria-hidden="true" />}
+      </>
+    ) : (
+      <>
+        {summary ? <div className="tabular-nums">{summary}</div> : null}
+        {running ? <div className="clinmesh-card-action-reason" role="status">{label}</div>
+          : <div className="clinmesh-card-action-reason" role={tone === 'blocked' ? 'status' : undefined}>{reason}</div>}
+        {running ? <div className="flex shrink-0 items-center"><Button disabled aria-busy="true" data-busy=""><Spinner aria-hidden="true" data-icon="inline-start" />{label}</Button></div>
+          : action ? <div className="flex shrink-0 flex-wrap items-center gap-2">{action}</div> : null}
+      </>
+    )}
   </section>
 }
 

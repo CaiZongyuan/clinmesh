@@ -13,7 +13,7 @@ import {
   type CompiledGoldenCase,
   type CompiledSyntheaIndexCase,
 } from './golden-case-compiler.ts'
-import { createSyntheticPatientProfiles } from './synthetic-patient-profile.ts'
+import { contentAddressedBatchId, createSyntheticPatientProfiles } from './synthetic-patient-profile.ts'
 import {
   CASE_TRUTH_STAGES,
   EXAMINATION_CONCLUSION_SYSTEM,
@@ -789,16 +789,17 @@ export function compileAuthoredCasePack(rawPack: AuthoredCasePackDefinitionInput
 export function buildAuthoredCaseProfile(input: {
   compiledCase: CompiledAuthoredCase
   createdAt: string
-  pack: Pick<CompiledAuthoredCasePack, 'id' | 'name' | 'version'>
+  pack: Pick<CompiledAuthoredCasePack, 'id' | 'name' | 'version'> & { readonly contentHash?: string | undefined }
   workspaceId: string
 }): SyntheticPatientProfile {
+  const effectiveHash = input.pack.contentHash?.trim() || input.compiledCase.source.hash
   return createSyntheticPatientProfiles({
     authoring: {
       draftId: input.compiledCase.definition.id,
       packageId: input.pack.id,
       packageVersion: input.pack.version,
     },
-    batchId: `${input.pack.id}:${input.pack.version}`,
+    batchId: contentAddressedBatchId(`${input.pack.id}:${input.pack.version}`, effectiveHash),
     batchName: input.pack.name,
     createdAt: input.createdAt,
     sources: [input.compiledCase.source],

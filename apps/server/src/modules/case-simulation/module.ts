@@ -73,6 +73,7 @@ import { ScenarioDataService } from './application/scenario-data-service.ts'
 import { ScenarioService } from './application/scenario-service.ts'
 import { createSyntheticExternalVisibleHistoryReader } from './application/synthetic-external-evidence-reader.ts'
 import { SyntheticCaseVisitService } from './application/synthetic-case-visit-service.ts'
+import { materializeSyntheticPatient } from './application/synthetic-patient-materializer.ts'
 import type { ScenarioGenerationProvider } from './domain/case-source-types.ts'
 import {
   ImagingResultUnavailableError,
@@ -665,8 +666,11 @@ export function createCaseSimulationModule(
         hasSyntheticCaseMaterialization: (workspaceId, caseId) =>
           syntheticCases.hasSyntheticCaseMaterialization(workspaceId, caseId),
         markSyntheticCaseStarted: input => syntheticCases.markStarted(input),
-        insertSyntheticPatientMaterialization: (scope, input) =>
-          syntheticCases.insertPatientMaterialization(scope, input),
+        materializeSyntheticPatient: input => materializeSyntheticPatient(
+          input,
+          syntheticCases,
+          businessClock.now(input.context),
+        ),
         insertSyntheticCaseMaterialization: (actor, input) =>
           syntheticCases.insertOutpatientCaseMaterialization(actor, input),
       }

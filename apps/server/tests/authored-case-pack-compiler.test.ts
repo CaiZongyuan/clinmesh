@@ -3,6 +3,7 @@ import { nonIschemicPciFindings } from '@clinmesh/core/clinical-quality'
 import { describe, expect, it } from 'vitest'
 import {
   AuthoredCasePackCompileError,
+  buildAuthoredCaseProfile,
   compileAuthoredCase,
   compileAuthoredCasePack,
 } from '../src/modules/case-simulation/index.ts'
@@ -90,6 +91,52 @@ describe('AuthoredCasePackCompiler', () => {
     expect(inrCodingSets.length).toBeGreaterThan(0)
     for (const set of inrCodingSets) expect(set.map(coding => coding.code)).toEqual(['6301-6'])
     expect(codingSets.flat().some(coding => coding.code === '0500203A')).toBe(false)
+  })
+
+  it('content-addresses authored pack batchId so same-version content revisions never collide on (workspace_id, batch_id, source_patient_id)', () => {
+    const firstBatchIds = new Set(
+      compiledCardiorenalAuthoredCasePack.cases.map(compiledCase => buildAuthoredCaseProfile({
+        compiledCase,
+        createdAt: '2026-12-07T00:00:00+08:00',
+        pack: compiledCardiorenalAuthoredCasePack,
+        workspaceId: 'workspace-demo',
+      }).source.batchId),
+    )
+    expect(firstBatchIds.size).toBe(1)
+    const [originalBatchId] = [...firstBatchIds]
+    expect(originalBatchId).toBe(
+      `${compiledCardiorenalAuthoredCasePack.id}:${compiledCardiorenalAuthoredCasePack.version}:${compiledCardiorenalAuthoredCasePack.contentHash.slice(0, 12)}`,
+    )
+
+    // Omitting or passing empty contentHash falls back cleanly to compiledCase.source.hash.
+    const firstCase = compiledCardiorenalAuthoredCasePack.cases[0]!
+    const { contentHash: _ignoredHash, ...packWithoutHash } = compiledCardiorenalAuthoredCasePack
+    for (const packArg of [packWithoutHash, { ...packWithoutHash, contentHash: undefined }, { ...packWithoutHash, contentHash: '' }]) {
+      const fallbackProfile = buildAuthoredCaseProfile({
+        compiledCase: firstCase,
+        createdAt: '2026-12-07T00:00:00+08:00',
+        pack: packArg,
+        workspaceId: 'workspace-demo',
+      })
+      expect(fallbackProfile.source.batchId).toBe(
+        `${compiledCardiorenalAuthoredCasePack.id}:${compiledCardiorenalAuthoredCasePack.version}:${firstCase.source.hash.slice(0, 12)}`,
+      )
+    }
+
+    // Simulate editing a case coding without bumping pack.version (exact pattern of #680).
+    const mutatedDef = structuredClone(cardiorenalAuthoredCasePackDefinition)
+    mutatedDef.cases[0]!.indexConditions[0]!.note = '模拟同版本号修订编码/说明'
+    const mutatedPack = compileAuthoredCasePack(mutatedDef)
+    expect(mutatedPack.version).toBe(compiledCardiorenalAuthoredCasePack.version)
+    expect(mutatedPack.contentHash).not.toBe(compiledCardiorenalAuthoredCasePack.contentHash)
+
+    const mutatedProfile = buildAuthoredCaseProfile({
+      compiledCase: mutatedPack.cases[0]!,
+      createdAt: '2026-12-07T00:00:00+08:00',
+      pack: mutatedPack,
+      workspaceId: 'workspace-demo',
+    })
+    expect(mutatedProfile.source.batchId).not.toBe(originalBatchId)
   })
 
   it('rejects a persona that leaks an undiagnosed hidden condition', () => {

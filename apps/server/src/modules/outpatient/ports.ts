@@ -310,15 +310,9 @@ export interface OutpatientExternalContextPort {
     briefRevision: number
     now: string
   }): boolean
-  insertSyntheticPatientMaterialization(
-    context: RepositoryContext,
-    input: {
-      profileId: string
-      patientId: string
-      profileRevision: number
-      createdAt: string
-    },
-  ): void
+  materializeSyntheticPatient(
+    input: Parameters<OutpatientPort['applyMaterializeSyntheticPatient']>[0],
+  ): FhirResource
   insertSyntheticCaseMaterialization(
     context: ActorContext,
     input: {
@@ -1009,15 +1003,9 @@ export interface OutpatientSimulationPort {
     briefRevision: number
     now: string
   }): boolean
-  insertSyntheticPatientMaterialization(
-    context: RepositoryContext,
-    input: {
-      profileId: string
-      patientId: string
-      profileRevision: number
-      createdAt: string
-    },
-  ): void
+  materializeSyntheticPatient(
+    input: Parameters<OutpatientPort['applyMaterializeSyntheticPatient']>[0],
+  ): FhirResource
   insertSyntheticCaseMaterialization(
     context: ActorContext,
     input: {

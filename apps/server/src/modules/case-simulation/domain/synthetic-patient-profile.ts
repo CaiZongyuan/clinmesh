@@ -35,6 +35,16 @@ function digestNumber(input: string): number {
   return Number.parseInt(createHash('sha256').update(input).digest('hex').slice(0, 8), 16)
 }
 
+/**
+ * 为固定/作者编写病例包的 `batchId` 附带 12 位内容哈希摘要，使其与 `profileId` 一致按内容寻址；
+ * 同版本号修订病例内容时避免撞上老库历史归档行占用的 `UNIQUE (workspace_id, batch_id, source_patient_id)`。
+ */
+export function contentAddressedBatchId(prefix: string, contentHash: string): string {
+  const trimmed = contentHash.trim()
+  if (trimmed.length === 0) throw new Error('Content hash is required for content-addressed batchId')
+  return `${prefix}:${trimmed.slice(0, 12)}`
+}
+
 function syntheticNationalId(
   birthDate: string,
   gender: 'female' | 'male' | 'other' | 'unknown',

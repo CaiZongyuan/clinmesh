@@ -1,4 +1,4 @@
-import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
+import { openFloatingConsultation } from './workspace-tabs.fixture.ts'
 import { doctorCaseDetailSchema, sendConsultationMessageResponseSchema } from '@clinmesh/contracts/his'
 import type { Page } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
@@ -18,8 +18,7 @@ async function openConsultation(page: Page, server: Awaited<ReturnType<typeof st
   await page.getByRole('button', { name: '开始首诊', exact: true }).click()
   await expect(page.getByRole('tab', { name: '在诊', exact: true, includeHidden: true })).toHaveAttribute('aria-selected', 'true')
   await expect(page.getByRole('button', { name: '开始首诊', exact: true })).toHaveCount(0)
-  await openWorkspaceTab(page, '问诊记录')
-  await expect(page.getByRole('tab', { name: '问诊记录', exact: true })).toHaveAttribute('aria-selected', 'true')
+  return openFloatingConsultation(page)
 }
 
 test('preserves a control-blocked question across reload and resumes the original reply when enabled', async ({ page, webRoot }) => {
@@ -45,8 +44,7 @@ test('preserves a control-blocked question across reload and resumes the origina
       expect(response.status).toBe(200)
     }
     await setEnabled(false)
-    await openConsultation(page, server)
-    const panel = page.getByRole('tabpanel', { name: '问诊记录', exact: true })
+    const panel = await openConsultation(page, server)
     await panel.getByRole('textbox', { name: '向患者提问', exact: true }).fill('什么时候会晕？')
     await panel.getByRole('button', { name: '向患者提问', exact: true }).click()
     const waiting = panel.getByRole('button', { name: '等待模型控制恢复', exact: true })
@@ -57,7 +55,7 @@ test('preserves a control-blocked question across reload and resumes the origina
     expect(original?.status).toBe('blocked')
     expect(replyRequests).toBe(0)
     await page.reload()
-    await openWorkspaceTab(page, '问诊记录')
+    await openFloatingConsultation(page)
     await expect(waiting).toBeDisabled()
     await expect(panel.getByText('医生问题已保存，模型控制恢复且本次回答期限仍有效时将自动接续。', { exact: true })).toBeVisible()
     expect((await read()).consultation?.replyAttempt).toEqual(original)
@@ -89,8 +87,7 @@ test('keeps an accepted patient answer running after reload and joins it from th
     const started = await startConsultationCase(server.runtime, server.password, server.origin)
     const read = async () => doctorCaseDetailSchema.parse(await (await page.request.get(
       `${server.origin}/api/his/v1/doctor/cases/${started.outpatientCaseId}`)).json())
-    await openConsultation(page, server)
-    const panel = page.getByRole('tabpanel', { name: '问诊记录', exact: true })
+    const panel = await openConsultation(page, server)
     await panel.getByRole('textbox', { name: '向患者提问', exact: true }).fill('什么时候晕？')
     const [ask] = await Promise.all([
       page.waitForRequest(request => new URL(request.url()).pathname.endsWith('/actions/ask-consultation-question')),
@@ -101,7 +98,7 @@ test('keeps an accepted patient answer running after reload and joins it from th
     expect(original?.status).toBe('executing')
     // Reload drops every page waiter while the server keeps the accepted question.
     await page.reload()
-    await openWorkspaceTab(page, '问诊记录')
+    await openFloatingConsultation(page)
     await expect(panel.getByText('患者正在输入…', { exact: true })).toBeVisible()
     await expect(panel.getByText('患者回答仍在生成，等待将复用本次回答。', { exact: true })).toBeVisible()
     const [joined] = await Promise.all([
@@ -160,15 +157,14 @@ test('shows failed and unknown replies after reload and sends a new retry only o
   })
   try {
     await startConsultationCase(server.runtime, server.password, server.origin)
-    await openConsultation(page, server)
-    const panel = page.getByRole('tabpanel', { name: '问诊记录', exact: true })
+    const panel = await openConsultation(page, server)
     await panel.getByRole('textbox', { name: '向患者提问', exact: true }).fill('什么时候最晕？')
     await panel.getByRole('button', { name: '向患者提问', exact: true }).click()
     const failed = panel.getByText('患者回答失败。重试将使用当前 ClinMesh 模型设置。', { exact: true })
     await expect(failed).toBeVisible()
     expect(replyRequests).toBe(1)
     await page.reload()
-    await openWorkspaceTab(page, '问诊记录')
+    await openFloatingConsultation(page)
     await expect(failed).toBeVisible()
     expect(replyRequests).toBe(1)
     await panel.getByRole('button', { name: '重试患者回答', exact: true }).click()
@@ -176,7 +172,7 @@ test('shows failed and unknown replies after reload and sends a new retry only o
     await expect(unknown).toBeVisible()
     expect(replyRequests).toBe(2)
     await page.reload()
-    await openWorkspaceTab(page, '问诊记录')
+    await openFloatingConsultation(page)
     await expect(unknown).toBeVisible()
     expect(replyRequests).toBe(2)
     expect(await page.locator('body').innerText()).not.toContain('private-provider')

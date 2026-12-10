@@ -1,0 +1,572 @@
+import type { DoctorCaseDetail } from '@clinmesh/contracts/his'
+import { Badge } from '@clinmesh/ui/components/badge'
+import { Button } from '@clinmesh/ui/components/button'
+import { resolvePortalContainer, usePortalContainer } from '@clinmesh/ui/components/portal-context'
+import { cn } from '@clinmesh/ui/lib/utils'
+import {
+  ChevronDownIcon,
+  ChevronUpIcon,
+  EyeIcon,
+  GripHorizontalIcon,
+  Maximize2Icon,
+  MessagesSquareIcon,
+  MicIcon,
+  Minimize2Icon,
+  SquareIcon,
+} from 'lucide-react'
+import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
+import { createPortal } from 'react-dom'
+import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
+import { useVoiceCapture, useVoiceConfig, useVoiceSettings } from '../voice/index.ts'
+import { ConsultationPage, type ConsultationPageAction } from './consultation-page.tsx'
+import {
+  clampFloatingConsultationRect,
+  computeFloatingConsultationSnapRect,
+  FLOATING_CONSULTATION_DEFAULTS,
+  resolveFloatingConsultationSize,
+  useFloatingConsultationStore,
+  type FloatingConsultationSnap,
+  type ViewportSize,
+} from './floating-consultation-store.ts'
+
+export interface FloatingConsultationWidgetProps {
+  action: ConsultationPageAction
+  caseId: string
+  consultation: NonNullable<DoctorCaseDetail['consultation']>
+  documentUpdateCount: number
+  locale: WorkspaceLocale
+  messages: ReturnType<typeof getWorkspaceMessages>
+  onOpenRecord: () => void
+  patientBirthDate?: string | undefined
+  patientGender?: string | undefined
+  patientName: string
+  /** Optional inline host inside the bottom action bar; `null` defers render until the host ref attaches, `undefined` falls back to bottom floating pill. */
+  pillContainer?: HTMLElement | null | undefined
+  readOnly: boolean
+}
+
+function readViewport(): ViewportSize {
+  if (typeof window === 'undefined') return { width: 1280, height: 800 }
+  return {
+    width: Math.max(320, window.innerWidth),
+    height: Math.max(400, window.innerHeight),
+  }
+}
+
+function ConsultationCollapsedPill({
+  action,
+  caseId,
+  consultation,
+  documentUpdateCount,
+  inline = false,
+  locale,
+  onExpand,
+  onOpenRecord,
+  patientName,
+  readOnly,
+}: {
+  action: ConsultationPageAction
+  caseId: string
+  consultation: NonNullable<DoctorCaseDetail['consultation']>
+  documentUpdateCount: number
+  inline?: boolean
+  locale: WorkspaceLocale
+  onExpand: () => void
+  onOpenRecord: () => void
+  patientName: string
+  readOnly: boolean
+}): React.JSX.Element {
+  const zh = locale === 'zh-CN'
+  const { config: voiceConfig, moduleDisabled: voiceModuleDisabled, policyDisabled: voicePolicyDisabled } = useVoiceConfig()
+  const voiceSettings = useVoiceSettings()
+  const setDraft = useFloatingConsultationStore(state => state.setDraft)
+
+  const lastTextTurn = consultation.turns.findLast(turn => turn.kind === 'text')
+  const unanswered = lastTextTurn?.speaker === 'doctor'
+  const replyStatus = consultation.replyAttempt?.doctorTurnId === lastTextTurn?.id
+    ? consultation.replyAttempt?.status : undefined
+  const replyExecuting = unanswered && replyStatus === 'executing'
+  const lastPatientTurn = consultation.turns.findLast(turn => turn.speaker === 'patient' && turn.kind === 'text')
+
+  const capture = useVoiceCapture({
+    sttProvider: voiceConfig.sttProvider,
+    locale,
+    resetKey: caseId,
+    deviceId: voiceSettings.selectedDeviceId,
+    disabled: readOnly || voiceModuleDisabled,
+    policyDisabled: voiceModuleDisabled || voicePolicyDisabled,
+    onFinal: transcript => {
+      const cleaned = transcript.trim()
+      if (cleaned.length === 0) return
+      if (!action.pending && !unanswered) {
+        action.onAsk(cleaned)
+      } else {
+        const current = useFloatingConsultationStore.getState().draftsByCaseId[caseId] ?? ''
+        setDraft(caseId, current.trim().length > 0 ? `${current.trim()} ${cleaned}` : cleaned)
+      }
+    },
+  })
+
+  const voiceActive = capture.isListening || capture.status === 'connecting' || capture.status === 'committing'
+  const clampedLevel = Math.min(1, Math.max(0, capture.level))
+  const recordingStyle: (CSSProperties & { '--voice-level'?: string }) | undefined = voiceActive
+    ? { '--voice-level': clampedLevel.toFixed(3) }
+    : undefined
+
+  let previewText: string
+  let previewTone = 'text-muted-foreground'
+  if (voiceActive || capture.interimText.length > 0) {
+    previewText = capture.interimText.length > 0
+      ? capture.interimText
+      : (zh ? '正在听写医生语音…' : 'Listening for clinician speech…')
+    previewTone = 'font-medium text-info'
+  } else if (capture.error !== null) {
+    previewText = capture.error
+    previewTone = 'text-destructive'
+  } else if (action.pending || replyExecuting) {
+    previewText = zh ? '患者正在输入回复…' : 'Patient is typing a reply…'
+    previewTone = 'text-info'
+  } else if (unanswered) {
+    previewText = replyStatus === 'blocked'
+      ? (zh ? '等待模型控制恢复后继续回复' : 'Waiting for model controls to resume reply')
+      : (zh ? '上次患者回答待重试，点击展开处理' : 'Patient reply needs retry — expand to review')
+    previewTone = 'text-warning'
+  } else if (lastPatientTurn !== undefined) {
+    previewText = lastPatientTurn.messageText
+  } else if (readOnly) {
+    previewText = zh ? '点击展开只读查看诊室问诊记录' : 'Expand to review read-only consultation history'
+  } else {
+    previewText = voiceModuleDisabled || voicePolicyDisabled
+      ? (zh ? '点击展开悬浮问诊窗' : 'Expand the floating consultation window')
+      : (zh ? '可点击语音直接提问，或展开悬浮问诊窗' : 'Use voice or expand the floating consultation window')
+  }
+
+  const pillContent = (
+    <div
+      aria-label={zh ? '诊室问诊收起胶囊条' : 'Collapsed consultation pill'}
+      className={cn(
+        'flex w-full items-center justify-between gap-2 rounded-full border transition-[border-color,box-shadow] duration-200 motion-reduce:transition-none',
+        inline
+          ? 'min-h-9 bg-muted/35 px-2 py-0.5 pl-2.5 shadow-xs'
+          : 'pointer-events-auto min-h-10.5 max-w-[660px] bg-card/95 px-2.5 py-1 pl-3 shadow-lg backdrop-blur-sm',
+        voiceActive
+          ? 'clinmesh-consultation-pill-recording border-info/80'
+          : 'border-info/40',
+      )}
+      data-consultation-pill=""
+      data-consultation-pill-placement={inline ? 'action-bar' : 'floating'}
+      data-recording={voiceActive ? 'true' : 'false'}
+      role="region"
+      style={recordingStyle}
+    >
+      <div className="flex min-w-0 flex-1 items-center gap-2">
+        <Badge className={cn('shrink-0', voiceActive ? 'gap-1.5 overflow-visible' : 'gap-1')} variant="info">
+          {voiceActive ? (
+            <span
+              aria-hidden="true"
+              className="relative inline-flex size-2.5 shrink-0 items-center justify-center"
+              data-consultation-pill-recording-dot=""
+            >
+              <span className="absolute inline-flex size-full animate-ping rounded-full bg-info/75 motion-reduce:animate-none" />
+              <span
+                className="absolute inline-flex size-full rounded-full bg-info/30 transition-transform duration-75 motion-reduce:transition-none"
+                style={{ transform: `scale(${(1.15 + clampedLevel * 0.95).toFixed(2)})` }}
+              />
+              <span className="relative inline-flex size-1.5 rounded-full bg-info" />
+            </span>
+          ) : (
+            <MessagesSquareIcon aria-hidden="true" className="size-3" />
+          )}
+          <span>{inline ? (zh ? '诊室问诊' : 'Consult') : (zh ? `诊室问诊 · ${patientName}` : `Consultation · ${patientName}`)}</span>
+        </Badge>
+        <span className={cn('min-w-0 flex-1 truncate text-xs', previewTone)} title={previewText}>
+          {previewText}
+        </span>
+      </div>
+
+      <div className="flex shrink-0 items-center gap-1.5">
+        {documentUpdateCount > 0 ? (
+          <Button
+            aria-label={zh ? `查看 ${documentUpdateCount} 项自动病历更新` : `View ${documentUpdateCount} clinical record updates`}
+            className="rounded-full"
+            onClick={onOpenRecord}
+            size="xs"
+            type="button"
+            variant="secondary"
+          >
+            {zh ? `+${documentUpdateCount} 更新` : `+${documentUpdateCount} EMR`}
+          </Button>
+        ) : null}
+
+        {readOnly || voiceModuleDisabled ? null : (
+          <Button
+            aria-label={voiceActive ? (zh ? '停止诊室语音听写' : 'Stop consultation dictation') : (zh ? '开始诊室语音听写' : 'Start consultation dictation')}
+            aria-pressed={voiceActive}
+            className={cn(
+              'rounded-full gap-1',
+              voiceActive && 'border-info/60 bg-info/15 text-info ring-2 ring-info/30 hover:bg-info/20 hover:text-info',
+            )}
+            data-consultation-pill-voice=""
+            disabled={capture.isPaused || voicePolicyDisabled}
+            onClick={() => {
+              if (voiceActive) capture.stop()
+              else void capture.startContinuous()
+            }}
+            size="xs"
+            type="button"
+            variant="outline"
+          >
+            {voiceActive
+              ? <SquareIcon aria-hidden="true" className="size-3 fill-current" />
+              : <MicIcon aria-hidden="true" className="size-3.5" />}
+            <span>{voiceActive ? (zh ? '停止' : 'Stop') : (zh ? '语音' : 'Voice')}</span>
+          </Button>
+        )}
+
+        <Button
+          aria-label={zh ? '展开问诊记录' : 'Expand consultation'}
+          className="rounded-full gap-1"
+          data-consultation-pill-expand=""
+          onClick={onExpand}
+          size="xs"
+          type="button"
+          variant="default"
+        >
+          <ChevronUpIcon aria-hidden="true" className="size-3.5" />
+          <span>{inline ? (zh ? '展开' : 'Open') : (zh ? '展开悬浮窗' : 'Expand')}</span>
+        </Button>
+      </div>
+    </div>
+  )
+
+  if (inline) return pillContent
+
+  return (
+    <div
+      className="pointer-events-none absolute inset-x-3 bottom-3 z-20 flex justify-center"
+      data-consultation-pill-host=""
+    >
+      {pillContent}
+    </div>
+  )
+}
+
+export function FloatingConsultationWidget({
+  action,
+  caseId,
+  consultation,
+  documentUpdateCount,
+  locale,
+  messages,
+  onOpenRecord,
+  patientBirthDate,
+  patientGender,
+  patientName,
+  pillContainer,
+  readOnly,
+}: FloatingConsultationWidgetProps): React.JSX.Element {
+  const zh = locale === 'zh-CN'
+  const portalContainer = usePortalContainer()
+  const anchorRef = useRef<HTMLDivElement>(null)
+  const [viewport, setViewport] = useState<ViewportSize>(() => readViewport())
+
+  const expanded = useFloatingConsultationStore(state => state.expanded)
+  const compact = useFloatingConsultationStore(state => state.compact)
+  const peek = useFloatingConsultationStore(state => state.peek)
+  const defaultSnap = useFloatingConsultationStore(state => state.defaultSnap)
+  const peekOpacityPct = useFloatingConsultationStore(state => state.peekOpacityPct)
+  const snap = useFloatingConsultationStore(state => state.snap)
+  const rect = useFloatingConsultationStore(state => state.rect)
+  const draft = useFloatingConsultationStore(state => state.draftsByCaseId[caseId] ?? '')
+  const setExpanded = useFloatingConsultationStore(state => state.setExpanded)
+  const setCompact = useFloatingConsultationStore(state => state.setCompact)
+  const toggleCompact = useFloatingConsultationStore(state => state.toggleCompact)
+  const togglePeek = useFloatingConsultationStore(state => state.togglePeek)
+  const setSnap = useFloatingConsultationStore(state => state.setSnap)
+  const setRect = useFloatingConsultationStore(state => state.setRect)
+  const setDraft = useFloatingConsultationStore(state => state.setDraft)
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const onResize = () => setViewport(readViewport())
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
+
+  const isNarrow = viewport.width < FLOATING_CONSULTATION_DEFAULTS.narrowBreakpoint
+  const resolvedSize = resolveFloatingConsultationSize(rect, compact, viewport)
+  const effectiveRect = isNarrow
+    ? computeFloatingConsultationSnapRect('mid-bottom', resolvedSize, viewport)
+    : snap !== 'custom' || rect.x === null || rect.y === null
+      ? computeFloatingConsultationSnapRect(snap === 'custom' ? defaultSnap : snap, resolvedSize, viewport)
+      : clampFloatingConsultationRect({ x: rect.x, y: rect.y, w: resolvedSize.w, h: resolvedSize.h }, viewport)
+
+  const handleDragPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (isNarrow || event.button !== 0) return
+    if (event.target instanceof Element && event.target.closest('button, a, input, textarea, [role="button"]')) return
+    event.preventDefault()
+    const startX = event.clientX
+    const startY = event.clientY
+    const origin = { ...effectiveRect }
+    const onMove = (moveEvent: PointerEvent) => {
+      const next = clampFloatingConsultationRect({
+        x: origin.x + (moveEvent.clientX - startX),
+        y: origin.y + (moveEvent.clientY - startY),
+        w: origin.w,
+        h: origin.h,
+      }, readViewport())
+      setRect({ x: next.x, y: next.y, w: rect.w, h: rect.h }, 'custom')
+    }
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onUp)
+  }
+
+  const handleResizePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (isNarrow || event.button !== 0) return
+    event.preventDefault()
+    event.stopPropagation()
+    const startX = event.clientX
+    const startY = event.clientY
+    const origin = { ...effectiveRect }
+    const onMove = (moveEvent: PointerEvent) => {
+      const currentViewport = readViewport()
+      const maxW = Math.min(FLOATING_CONSULTATION_DEFAULTS.maxWidth, currentViewport.width - origin.x - FLOATING_CONSULTATION_DEFAULTS.marginX)
+      const maxH = Math.min(FLOATING_CONSULTATION_DEFAULTS.maxHeight, currentViewport.height - origin.y - FLOATING_CONSULTATION_DEFAULTS.bottomMargin)
+      const nextW = Math.max(FLOATING_CONSULTATION_DEFAULTS.minWidth, Math.min(maxW, Math.round(origin.w + (moveEvent.clientX - startX))))
+      const nextH = Math.max(FLOATING_CONSULTATION_DEFAULTS.minHeight, Math.min(maxH, Math.round(origin.h + (moveEvent.clientY - startY))))
+      if (useFloatingConsultationStore.getState().compact) setCompact(false)
+      setRect({ x: origin.x, y: origin.y, w: nextW, h: nextH }, 'custom')
+    }
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onUp)
+  }
+
+  const handleSnap = (targetSnap: Exclude<FloatingConsultationSnap, 'custom'>) => {
+    const next = computeFloatingConsultationSnapRect(targetSnap, resolvedSize, readViewport())
+    setSnap(targetSnap, { x: next.x, y: next.y })
+  }
+
+  const lastTextTurn = consultation.turns.findLast(turn => turn.kind === 'text')
+  const unanswered = lastTextTurn?.speaker === 'doctor'
+  const replyStatus = consultation.replyAttempt?.doctorTurnId === lastTextTurn?.id
+    ? consultation.replyAttempt?.status : undefined
+  const replyExecuting = unanswered && replyStatus === 'executing'
+
+  const portalTarget = resolvePortalContainer(portalContainer)
+    ?? anchorRef.current?.ownerDocument.body
+    ?? (typeof document === 'undefined' ? undefined : document.body)
+
+  const snapButtons: ReadonlyArray<{ value: Exclude<FloatingConsultationSnap, 'custom'>; label: string }> = [
+    { value: 'left-bottom', label: zh ? '左下' : 'Left' },
+    { value: 'mid-bottom', label: zh ? '中下' : 'Center' },
+    { value: 'right-bottom', label: zh ? '右下' : 'Right' },
+  ]
+
+  const collapsedPill = (
+    <ConsultationCollapsedPill
+      action={action}
+      caseId={caseId}
+      consultation={consultation}
+      documentUpdateCount={documentUpdateCount}
+      inline={pillContainer !== undefined}
+      locale={locale}
+      onExpand={() => setExpanded(true)}
+      onOpenRecord={onOpenRecord}
+      patientName={patientName}
+      readOnly={readOnly}
+    />
+  )
+
+  return (
+    <div ref={anchorRef}>
+      {!expanded ? (
+        pillContainer === undefined
+          ? collapsedPill
+          : pillContainer === null
+            ? null
+            : createPortal(collapsedPill, pillContainer)
+      ) : portalTarget === undefined ? null : createPortal(
+        <aside
+          aria-label={zh ? '诊室问诊悬浮窗' : 'Floating consultation window'}
+          className={cn(
+            '@container/pip fixed z-40 flex flex-col overflow-hidden rounded-xl border border-border bg-card text-card-foreground transition-[opacity,box-shadow] duration-150 motion-reduce:transition-none',
+            peek
+              ? 'clinmesh-consultation-pip-peek shadow-md hover:shadow-2xl focus-within:shadow-2xl'
+              : 'shadow-2xl',
+          )}
+          data-consultation-pip=""
+          data-consultation-pip-compact={compact ? 'true' : 'false'}
+          data-consultation-pip-peek={peek ? 'true' : 'false'}
+          data-consultation-pip-peek-opacity={String(peekOpacityPct)}
+          data-consultation-pip-snap={snap}
+          style={{
+            left: `${effectiveRect.x}px`,
+            top: `${effectiveRect.y}px`,
+            width: `${effectiveRect.w}px`,
+            height: `${effectiveRect.h}px`,
+            '--consultation-peek-opacity': (peekOpacityPct / 100).toFixed(2),
+          } as CSSProperties & { '--consultation-peek-opacity'?: string }}
+        >
+          {/* Drag header */}
+          <div
+            className={cn(
+              'flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border bg-muted/40 px-2.5 select-none',
+              !isNarrow && 'cursor-move',
+            )}
+            data-consultation-pip-drag=""
+            onPointerDown={handleDragPointerDown}
+            title={isNarrow ? undefined : (zh ? '按住标题栏可自由拖动悬浮窗位置' : 'Drag header to reposition')}
+          >
+            <div className="flex min-w-0 items-center gap-1.5">
+              {isNarrow ? null : <GripHorizontalIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />}
+              <span className="truncate text-xs font-semibold">
+                {zh ? `诊室问诊 · ${patientName}` : `Consultation · ${patientName}`}
+              </span>
+              {action.pending || replyExecuting ? (
+                <Badge className="shrink-0" variant="info">{zh ? '回复中…' : 'Replying…'}</Badge>
+              ) : unanswered ? (
+                <Badge className="shrink-0" variant="warning">{zh ? '待处理' : 'Pending'}</Badge>
+              ) : readOnly ? (
+                <Badge className="shrink-0" variant="outline">{zh ? '只读' : 'Read-only'}</Badge>
+              ) : documentUpdateCount > 0 ? (
+                <Button
+                  className="h-5 shrink-0 px-1.5 text-[11px]"
+                  onClick={onOpenRecord}
+                  size="xs"
+                  type="button"
+                  variant="secondary"
+                >
+                  {zh ? `+${documentUpdateCount} 病历同步` : `+${documentUpdateCount} EMR`}
+                </Button>
+              ) : (
+                <Badge className="shrink-0" variant="success">{zh ? '病历联动' : 'Synced'}</Badge>
+              )}
+            </div>
+
+            <Button
+              aria-label={zh ? '收起问诊悬浮窗' : 'Collapse consultation window'}
+              className="shrink-0 gap-1"
+              data-consultation-pip-collapse=""
+              onClick={() => setExpanded(false)}
+              size="xs"
+              type="button"
+              variant="ghost"
+            >
+              <ChevronDownIcon aria-hidden="true" className="size-3.5" />
+              <span>{zh ? '收起' : 'Minimize'}</span>
+            </Button>
+          </div>
+
+          {/* Snap & view controls sub-bar */}
+          <div
+            className="flex shrink-0 flex-nowrap items-center justify-between gap-1 border-b border-border bg-card px-2 py-1 text-xs text-muted-foreground"
+            data-consultation-pip-subbar=""
+          >
+            {isNarrow ? (
+              <span className="truncate text-[11px]">{zh ? '悬浮问诊' : 'Floating view'}</span>
+            ) : (
+              <div aria-label={zh ? '快捷贴边吸附' : 'Snap position'} className="inline-flex shrink-0 items-center gap-0.5" role="group">
+                <span className="hidden text-[11px] @[360px]/pip:inline">{zh ? '贴边：' : 'Snap:'}</span>
+                {snapButtons.map(item => (
+                  <Button
+                    aria-pressed={snap === item.value}
+                    className="h-5 shrink-0 px-1.5 text-[11px]"
+                    data-consultation-pip-snap-btn={item.value}
+                    key={item.value}
+                    onClick={() => handleSnap(item.value)}
+                    size="xs"
+                    type="button"
+                    variant={snap === item.value ? 'secondary' : 'ghost'}
+                  >
+                    {item.label}
+                  </Button>
+                ))}
+              </div>
+            )}
+
+            <div className="inline-flex shrink-0 items-center gap-0.5">
+              <Button
+                aria-pressed={compact}
+                className="h-5 shrink-0 gap-1 px-1.5 text-[11px]"
+                data-consultation-pip-compact-btn=""
+                onClick={toggleCompact}
+                size="xs"
+                title={zh ? '精简模式缩小悬浮窗尺寸，仍可滚动查看全部问诊记录' : 'Compact mode shrinks the window while keeping all messages scrollable'}
+                type="button"
+                variant={compact ? 'secondary' : 'ghost'}
+              >
+                {compact
+                  ? <Maximize2Icon aria-hidden="true" className="size-3" />
+                  : <Minimize2Icon aria-hidden="true" className="size-3" />}
+                <span>{compact ? (zh ? '展开完整' : 'Full') : (zh ? '精简' : 'Compact')}</span>
+              </Button>
+              <Button
+                aria-pressed={peek}
+                className="h-5 shrink-0 gap-1 px-1.5 text-[11px]"
+                data-consultation-pip-peek-btn=""
+                onClick={event => {
+                  togglePeek()
+                  if (!peek && event.detail > 0) event.currentTarget.blur()
+                }}
+                size="xs"
+                title={zh
+                  ? `移开鼠标且失焦时以 ${peekOpacityPct}% 不透明度穿看背后病历，悬停或聚焦恢复清晰（可在「设置 → 外观」调节）`
+                  : `Translucent at ${peekOpacityPct}% opacity when unfocused and unhovered (adjustable in Settings → Appearance)`}
+                type="button"
+                variant={peek ? 'secondary' : 'ghost'}
+              >
+                <EyeIcon aria-hidden="true" className="size-3" />
+                <span>{zh ? '轻透' : 'Peek'}</span>
+              </Button>
+            </div>
+          </div>
+
+          {/* Embedded ConsultationPage */}
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-2">
+            <ConsultationPage
+              action={action}
+              caseId={caseId}
+              compact
+              consultation={consultation}
+              draft={draft}
+              key={`consultation:${caseId}`}
+              locale={locale}
+              messages={messages}
+              onDraftChange={next => setDraft(caseId, next)}
+              patientBirthDate={patientBirthDate}
+              patientGender={patientGender}
+              patientName={patientName}
+              readOnly={readOnly}
+            />
+          </div>
+
+          {/* Bottom-right corner resize handle */}
+          {isNarrow ? null : (
+            <div
+              aria-hidden="true"
+              className="absolute right-0 bottom-0 z-10 flex size-4 cursor-nwse-resize items-end justify-end p-0.5 select-none"
+              data-consultation-pip-resize=""
+              onPointerDown={handleResizePointerDown}
+              title={zh ? '拖动右下角缩放悬浮窗尺寸' : 'Drag corner to resize'}
+            >
+              <span className="size-2 border-r-2 border-b-2 border-muted-foreground/45" />
+            </div>
+          )}
+        </aside>,
+        portalTarget,
+      )}
+    </div>
+  )
+}

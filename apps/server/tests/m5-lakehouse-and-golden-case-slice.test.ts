@@ -538,6 +538,45 @@ describe('M5: Phase 1 End-to-End Data Governance Vertical Slice (DuckLake + SQL 
       expect(await verifyResp.json()).toMatchObject({ valid: true, verifiedPayloadFiles: 4 })
 
       // 2. Materialize pulled Case Pack into Consumer B's patient library
+      // Seed a legacy pre-hash archived row under the same packId@version + source_patient_id to prove
+      // content-addressed batchId avoids UNIQUE(workspace_id, batch_id, source_patient_id) collisions.
+      consumer.database.driver.prepare(`
+        INSERT INTO synthetic_patient_profile (
+          workspace_id, profile_id, batch_id, batch_name, source_patient_id,
+          revision, display_name, mrn, identity_json, demographics_json,
+          source_hash, raw_source_json, generation_json, provider_id, authoring_json,
+          created_by_actor_id, created_at, updated_at, archived_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        'workspace-demo',
+        'synthetic-patient-profile-legacy-case-pack-0001',
+        'case-pack:case-pack-cardio-e2e@1.0.0',
+        'Cardiology De-identified E2E Cohort',
+        'pat-m5-e2e',
+        1,
+        '历史归档病例',
+        'CMSYNLEGACYCP1',
+        JSON.stringify({
+          address: '虚构测试地址 00000003 号',
+          displayName: '历史归档病例',
+          email: 'cmsynlegacycp1@example.test',
+          insuranceDisplay: '合成医疗保障',
+          mrn: 'CMSYNLEGACYCP1',
+          nationalId: '99000019660101001X',
+          phone: '10000000003',
+        }),
+        JSON.stringify({ birthDate: '1966-01-01', gender: 'male' }),
+        'd'.repeat(64),
+        JSON.stringify({ entry: [], resourceType: 'Bundle', type: 'collection' }),
+        'null',
+        'clinmesh-authored',
+        JSON.stringify({ draftId: 'legacy-case', packageId: 'case-pack-cardio-e2e', packageVersion: '1.0.0' }),
+        'actor-administrator',
+        '2026-12-01T00:00:00.000Z',
+        '2026-12-01T00:00:00.000Z',
+        '2026-12-02T00:00:00.000Z',
+      )
+
       const materializeResp = await consumer.app.request('/api/sim/v1/case-packs/materialize', {
         method: 'POST',
         headers: {
@@ -567,6 +606,20 @@ describe('M5: Phase 1 End-to-End Data Governance Vertical Slice (DuckLake + SQL 
       expect(materialized.status).toBe('brief-ready')
       expect(materialized.activeBriefRevision).toBe(1)
       expect(materialized.visibleHistoryCount).toBeGreaterThanOrEqual(3)
+
+      const materializedProfileRow = consumer.database.driver
+        .prepare('SELECT batch_id, source_hash FROM synthetic_patient_profile WHERE profile_id = ?')
+        .get(materialized.profileId) as { batch_id: string; source_hash: string } | undefined
+      expect(materializedProfileRow?.batch_id).toBe(
+        `case-pack:case-pack-cardio-e2e@1.0.0:${materializedProfileRow?.source_hash.slice(0, 12)}`,
+      )
+      const legacyCasePackRow = consumer.database.driver
+        .prepare('SELECT profile_id, archived_at FROM synthetic_patient_profile WHERE profile_id = ?')
+        .get('synthetic-patient-profile-legacy-case-pack-0001')
+      expect(legacyCasePackRow).toEqual({
+        archived_at: '2026-12-02T00:00:00.000Z',
+        profile_id: 'synthetic-patient-profile-legacy-case-pack-0001',
+      })
 
       // Snapshot immutable External Case Source rows BEFORE live Case Run
       const snapshotExternalHistoryRows = () => ({

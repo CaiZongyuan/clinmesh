@@ -19,6 +19,7 @@ import {
   doctorCaseDetailSchema,
   doctorCompletedCaseDetailSchema,
   doctorCompletedCaseListSchema,
+  doctorQueueSchema,
   encounterCompletionPreviewSchema,
   encounterCompletionResponseSchema,
   registrationCatalogSchema,
@@ -26,7 +27,12 @@ import {
   startVisitResponseSchema,
   triageResponseSchema,
 } from '@clinmesh/contracts/his'
-import { afterEach, describe, expect, it } from 'vitest'
+import {
+  classifyPayerTypeFromInsuranceDisplay,
+  patientPayerTypeExtensionUrl,
+  readPatientPayerTypeExtension,
+} from '../src/modules/outpatient/domain/outpatient-rules.ts'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   CommandExecutor,
   FhirRepository,
@@ -645,7 +651,12 @@ describe('M3.5 Outpatient module', () => {
       headers: { cookie: doctorCookie },
     })
     expect(doctorQueueResp.status).toBe(200)
+    const walkinQueue = doctorQueueSchema.parse(await doctorQueueResp.json())
     const walkinCaseId = triageItem!.caseId
+    const walkinQueueItem = walkinQueue.items.find(item => item.caseId === walkinCaseId)
+    expect(walkinQueueItem?.arrivedAt).toBeTruthy()
+    expect(walkinQueueItem).toBeDefined()
+    expect(walkinQueueItem).not.toHaveProperty('payerType')
     const walkinDetailResp = await runtime.app.request(`/api/his/v1/doctor/cases/${walkinCaseId}`, {
       headers: { cookie: doctorCookie },
     })
@@ -668,6 +679,34 @@ describe('M3.5 Outpatient module', () => {
     // 6. Independent consultation case: 7-point completion gate -> structured clinical doc sign -> diagnosis -> recommendations -> completion -> history & revision
     const startedConsultation = await startConsultationCase(runtime, password)
     const caseId = startedConsultation.outpatientCaseId
+    const syntheticQueueResp = await runtime.app.request('/api/his/v1/doctor/queue?page=1&pageSize=20', {
+      headers: { cookie: doctorCookie },
+    })
+    expect(syntheticQueueResp.status).toBe(200)
+    const syntheticQueue = doctorQueueSchema.parse(await syntheticQueueResp.json())
+    const syntheticQueueItem = syntheticQueue.items.find(item => item.caseId === caseId)
+    expect(syntheticQueueItem?.arrivedAt).toBeTruthy()
+    expect(syntheticQueueItem?.payerType).toBe('social-insurance')
+    expect(readPatientPayerTypeExtension(runtime.fhir.read(
+      { workspaceId: 'workspace-demo', epoch: 'epoch-1' },
+      'Patient',
+      startedConsultation.patientId,
+    ))).toBe('social-insurance')
+    const billingLookup = vi.spyOn(runtime.outpatient.context.billing, 'listInsuredPatientIds')
+    runtime.outpatient.context.attachPorts({ hasBilling: false })
+    try {
+      const withoutBillingResp = await runtime.app.request('/api/his/v1/doctor/queue?page=1&pageSize=20', {
+        headers: { cookie: doctorCookie },
+      })
+      expect(withoutBillingResp.status).toBe(200)
+      const withoutBilling = doctorQueueSchema.parse(await withoutBillingResp.json())
+      expect(withoutBilling.items.find(item => item.caseId === caseId)?.payerType).toBe('social-insurance')
+      expect(withoutBilling.items.find(item => item.caseId === walkinCaseId)).not.toHaveProperty('payerType')
+      expect(billingLookup).not.toHaveBeenCalled()
+    } finally {
+      runtime.outpatient.context.attachPorts({ hasBilling: true })
+      billingLookup.mockRestore()
+    }
     const startConsultResp = await runtime.app.request(
       `/api/his/v1/encounters/${startedConsultation.encounterId}/actions/start-first-visit`,
       commandRequestInit(doctorCookie, {
@@ -891,5 +930,30 @@ describe('M3.5 Outpatient module', () => {
     expect(reviseResp.status).toBe(200)
     const revised = clinicalDocumentRevisionResponseSchema.parse(await reviseResp.json()).data
     expect(revised.revisionNumber).toBe(2)
+  })
+
+  it('classifies patient payerType from insurance display and FHIR payer-type extension', () => {
+    expect(classifyPayerTypeFromInsuranceDisplay('合成医疗保障')).toBe('social-insurance')
+    expect(classifyPayerTypeFromInsuranceDisplay('模拟城镇职工医保')).toBe('social-insurance')
+    expect(classifyPayerTypeFromInsuranceDisplay('社保')).toBe('social-insurance')
+    expect(classifyPayerTypeFromInsuranceDisplay('自费')).toBe('self-pay')
+    expect(classifyPayerTypeFromInsuranceDisplay('Self-pay')).toBe('self-pay')
+    expect(classifyPayerTypeFromInsuranceDisplay('')).toBe('self-pay')
+    expect(classifyPayerTypeFromInsuranceDisplay(undefined)).toBe('self-pay')
+
+    expect(readPatientPayerTypeExtension({
+      id: 'pat-1',
+      resourceType: 'Patient',
+      extension: [{ url: patientPayerTypeExtensionUrl, valueCode: 'social-insurance' }],
+    })).toBe('social-insurance')
+    expect(readPatientPayerTypeExtension({
+      id: 'pat-2',
+      resourceType: 'Patient',
+      extension: [{ url: patientPayerTypeExtensionUrl, valueCode: 'self-pay' }],
+    })).toBe('self-pay')
+    expect(readPatientPayerTypeExtension({
+      id: 'pat-3',
+      resourceType: 'Patient',
+    })).toBeUndefined()
   })
 })

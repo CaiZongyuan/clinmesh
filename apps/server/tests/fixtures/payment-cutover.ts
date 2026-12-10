@@ -5,6 +5,7 @@ import { ClinicalRequestContextRepository, CommandExecutor, createBusinessClock,
 import { BillingRepository } from '../../src/modules/billing/index.ts'
 import { IdentityService, syntheticAccounts } from '../../src/modules/identity/index.ts'
 import { ScenarioService } from '../../src/modules/case-simulation/index.ts'
+import { materializeSyntheticPatient } from '../../src/modules/case-simulation/application/synthetic-patient-materializer.ts'
 import { PciCaseSource } from '../../src/modules/case-simulation/index.ts'
 import { HospitalCatalogRepository, syntheticNhsaMedicationProductSnapshot } from '../../src/modules/hospital-catalog/index.ts'
 import { syntheticNhcMedicalServiceSnapshot, syntheticWstValueSetSnapshot } from '../../src/modules/hospital-catalog/index.ts'
@@ -138,7 +139,7 @@ export async function prepareLegacyPaymentCutover(prepared: Awaited<ReturnType<t
         findSyntheticCaseInstance: (workspaceId, caseId) => cases.findSyntheticCaseInstanceSummary(workspaceId, caseId),
         hasSyntheticCaseMaterialization: (workspaceId, caseId) => cases.hasSyntheticCaseMaterialization(workspaceId, caseId),
         markSyntheticCaseStarted: input => cases.markStarted(input),
-        insertSyntheticPatientMaterialization: (repoScope, input) => cases.insertPatientMaterialization(repoScope, input),
+        materializeSyntheticPatient: input => materializeSyntheticPatient(input, cases, businessClock.now(input.context)),
         insertSyntheticCaseMaterialization: (actor, input) => cases.insertOutpatientCaseMaterialization(actor, input),
       },
       fhir,

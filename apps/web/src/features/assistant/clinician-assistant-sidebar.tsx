@@ -157,7 +157,10 @@ function clearAgentDraftMarks(): void {
   }
 }
 
-async function executeBrowserUiBridgeRequest(request: AgentUiBridgeRequest): Promise<{
+async function executeBrowserUiBridgeRequest(
+  request: AgentUiBridgeRequest,
+  isStale?: () => boolean,
+): Promise<{
   ok: boolean
   resultJson?: string
   error?: string
@@ -282,7 +285,16 @@ async function executeBrowserUiBridgeRequest(request: AgentUiBridgeRequest): Pro
         targetRect: readElementRect(firstEl),
       })
       await waitVisualBeat(160)
+      if (isStale?.()) {
+        presence.finishUiAction(0)
+        return { ok: false, error: '当前病例或工作区作用域已切换，已取消过期的表单预填操作。' }
+      }
       const staged = await bridge.stage(changes, { protectHumanEdits: true })
+      if (isStale?.()) {
+        clearAgentDraftMarks()
+        presence.finishUiAction(0)
+        return { ok: false, error: '当前病例或工作区作用域已切换，已忽略过期表单预填结果。' }
+      }
       if (staged.applied.length === 0 && (staged.blockedBoundary?.length ?? 0) > 0) {
         presence.finishUiAction(900)
         return {
@@ -333,6 +345,10 @@ async function executeBrowserUiBridgeRequest(request: AgentUiBridgeRequest): Pro
         triggerClickRipple: firstStep?.action === 'press' || firstStep?.action === 'setValue' || firstStep?.action === 'toggle',
       })
       await waitVisualBeat(160)
+      if (isStale?.()) {
+        presence.finishUiAction(0)
+        return { ok: false, error: '当前病例或工作区作用域已切换，已取消过期的界面操作。' }
+      }
       bridge.setConfirmPolicy('deny')
       const res = await bridge.act({ steps: steps as never }, { protectHumanEdits: true })
       presence.finishUiAction(1_150)
@@ -485,16 +501,23 @@ export function ClinicianAssistantSidebar({
 
   const scopeKey = useMemo(
     () => [
+      session.user.id,
       session.actor.workspaceId,
       session.actor.epoch,
-      session.actor.roleCode,
+      session.actor.actorId,
+      session.actor.practitionerRoleId ?? session.actor.roleCode,
       activeEncounter.encounterId ?? '__none__',
+      activeEncounter.caseId ?? '__none__',
     ].join('::'),
     [
+      session.user.id,
       session.actor.workspaceId,
       session.actor.epoch,
+      session.actor.actorId,
+      session.actor.practitionerRoleId,
       session.actor.roleCode,
       activeEncounter.encounterId,
+      activeEncounter.caseId,
     ],
   )
 
@@ -538,6 +561,7 @@ export function ClinicianAssistantSidebar({
   const dragStartRef = useRef<{ x: number; width: number } | null>(null)
   const sidebarRef = useRef<HTMLElement | null>(null)
   const handledUiBridgeIdsRef = useRef(new Set<string>())
+  const scopeGenerationRef = useRef(0)
   const lastMutationVersionRef = useRef<{ sessionId: string | null; version: number }>({
     sessionId: null,
     version: 0,
@@ -573,6 +597,7 @@ export function ClinicianAssistantSidebar({
       setFocusedArtifact(current => (current?.artifactId === blk.artifactId ? target : current))
     },
     onScopeReset: () => {
+      scopeGenerationRef.current += 1
       setActiveArtifact(null)
       setFocusedArtifact(null)
       setContextOpen(false)
@@ -580,6 +605,8 @@ export function ClinicianAssistantSidebar({
       setSideChatOpen(false)
       setSideChatQuote(null)
       setSideChatQuestion(null)
+      setHasAgentUiEdits(false)
+      clearAgentDraftMarks()
     },
     onStartNewDraft: () => {
       setActiveArtifact(null)
@@ -714,12 +741,18 @@ export function ClinicianAssistantSidebar({
       if (handledUiBridgeIdsRef.current.has(req.requestId)) continue
       handledUiBridgeIdsRef.current.add(req.requestId)
       const targetSessionId = selectedSessionId
-      void executeBrowserUiBridgeRequest(req)
+      const startGeneration = scopeGenerationRef.current
+      const isStale = () => scopeGenerationRef.current !== startGeneration
+      void executeBrowserUiBridgeRequest(req, isStale)
         .then(async (result) => {
-          if (result.ok && (req.action === 'stage' || req.action === 'act')) {
-            setHasAgentUiEdits(true)
-          } else if (result.ok && req.action === 'undoAgent') {
-            setHasAgentUiEdits(false)
+          if (!isStale()) {
+            if (result.ok && (req.action === 'stage' || req.action === 'act')) {
+              setHasAgentUiEdits(true)
+            } else if (result.ok && req.action === 'undoAgent') {
+              setHasAgentUiEdits(false)
+            }
+          } else {
+            clearAgentDraftMarks()
           }
           await submitAgentUiBridgeResult(targetSessionId, req.requestId, result)
         })
