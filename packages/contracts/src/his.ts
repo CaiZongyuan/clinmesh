@@ -654,11 +654,14 @@ export const caseLaboratoryCatalogSearchSchema = z.object({
   total: z.number().int().nonnegative(),
 }).strict()
 
+export const diagnosisVerificationStatusSchema = z.enum(['unconfirmed', 'provisional', 'confirmed', 'refuted'])
+
 export const diagnosisDraftEntrySchema = z.object({
   catalogItemId: z.string().min(1),
   note: z.string().trim().min(1).max(500).optional(),
   referenceConcept: referenceConceptSnapshotSchema.optional(),
   role: diagnosisRoleSchema,
+  verificationStatus: diagnosisVerificationStatusSchema.optional(),
 }).strict()
 
 export const diagnosisDraftContentSchema = z.object({
@@ -694,6 +697,7 @@ export const diagnosisConfirmationEntrySchema = diagnosisDraftEntrySchema.extend
 
 export const diagnosisConfirmationSchema = z.object({
   confirmedAt: z.iso.datetime({ offset: true }),
+  confirmedByDisplay: z.string().min(1).optional(),
   entries: z.array(diagnosisConfirmationEntrySchema).min(1).max(8),
   id: z.string().min(1),
   provenanceId: z.string().min(1),
@@ -710,6 +714,7 @@ export const confirmDiagnosisResponseSchema = commandResponseSchema(z.object({
 
 export const diagnosisStateSchema = z.object({
   confirmation: diagnosisConfirmationSchema.optional(),
+  history: z.array(diagnosisConfirmationSchema).optional(),
   draft: diagnosisDraftContentSchema.optional(),
   draftVersion: z.number().int().positive(),
 }).strict()
@@ -2716,6 +2721,7 @@ export type ClinicalPresentation = z.infer<typeof clinicalPresentationSchema>
 export type ClinicalDocumentContent = z.infer<typeof clinicalDocumentContentSchema>
 export type CaseLaboratoryCatalogSearch = z.infer<typeof caseLaboratoryCatalogSearchSchema>
 export type DiagnosisDraftEntry = z.infer<typeof diagnosisDraftEntrySchema>
+export type DiagnosisVerificationStatus = z.infer<typeof diagnosisVerificationStatusSchema>
 export type DiagnosisConfirmation = z.infer<typeof diagnosisConfirmationSchema>
 export type DiagnosisState = z.infer<typeof diagnosisStateSchema>
 export type PrescriptionDraftItem = z.infer<typeof prescriptionDraftItemSchema>

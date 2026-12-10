@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { clinicalPromptCardSchema } from './clinical-prompt-cards.ts'
 import { clinicalOverrideInputSchema } from './clinical-quality.ts'
-import { commandResponseSchema, saveDiagnosisDraftRequestSchema, prescriptionDraftItemSchema } from './his.ts'
+import { commandResponseSchema, saveDiagnosisDraftRequestSchema, prescriptionDraftItemSchema, diagnosisVerificationStatusSchema } from './his.ts'
 import { medicationRouteSchema } from './medication-safety.ts'
 import { referenceConceptSnapshotSchema, referenceMedicationProductSchema } from './reference-data.ts'
 import { outpatientInvestigationPriceSchema, reviewedInvestigationServiceSchema } from './investigation-billing.ts'
@@ -77,7 +77,7 @@ export const doctorRecommendationSuggestionSchema = z.discriminatedUnion('kind',
   z.object({ ...common, kind: z.literal('imaging'), serviceId: identity, indication: text }).strict(),
   z.object({ ...common, kind: z.literal('pathology'), serviceId: identity, sourceProcedureReference: identity, purpose: text }).strict(),
   z.object({ ...common, kind: z.literal('diagnosis'), catalogItemId: identity, role: z.enum(['primary', 'secondary']).optional(),
-    referenceConcept: referenceConceptSnapshotSchema.optional() }).strict(),
+    referenceConcept: referenceConceptSnapshotSchema.optional(), verificationStatus: diagnosisVerificationStatusSchema.optional() }).strict(),
   z.object({ ...common, kind: z.literal('prescription'), catalogItemId: identity,
     doseText: z.string().trim().min(1).max(256).nullable(),
     frequencyCode: z.string().trim().min(1).max(128).nullable(),
@@ -199,6 +199,7 @@ export type DoctorReviewedInvestigationService = z.infer<typeof doctorReviewedIn
 export const doctorPreparationSelectionSchema = z.discriminatedUnion('kind', [
   z.object({ ...preparationSelectionSource, kind: z.literal('diagnosis'),
     catalogItemId: identity, role: z.enum(['primary', 'secondary']),
+    verificationStatus: diagnosisVerificationStatusSchema.optional(),
     referenceConcept: referenceConceptSnapshotSchema.optional(),
     note: z.string().trim().min(1).max(500).optional() }).strict(),
   z.object({
