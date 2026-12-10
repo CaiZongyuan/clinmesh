@@ -836,7 +836,7 @@ describe('M3.5 Outpatient module', () => {
       commandRequestInit(doctorCookie, {
         expectedVersions: encounterExpected,
         input: {
-          entries: [{ catalogItemId: primaryDiag.id, role: 'primary' }],
+          entries: [{ catalogItemId: primaryDiag.id, role: 'primary', verificationStatus: 'confirmed' }],
           expectedDraftVersion: 0,
         },
       }, 'PUT'),
@@ -877,8 +877,8 @@ describe('M3.5 Outpatient module', () => {
           input: {
             expectedDraftVersion: confirmedDiag.diagnosisVersion,
             selections: [
-              { source: 'manual', kind: 'diagnosis', catalogItemId: primaryDiag.id, role: 'primary' },
-              { source: 'manual', kind: 'diagnosis', catalogItemId: secondaryDiag.id, role: 'secondary' },
+              { source: 'manual', kind: 'diagnosis', catalogItemId: primaryDiag.id, role: 'primary', verificationStatus: 'confirmed' },
+              { source: 'manual', kind: 'diagnosis', catalogItemId: secondaryDiag.id, role: 'secondary', verificationStatus: 'confirmed' },
             ],
           },
         }, 'POST', recIdempotencyKey),

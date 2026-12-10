@@ -683,6 +683,7 @@ export async function createCompletionReadyConsultation(
             entries: [{
               catalogItemId: options.diagnosisCatalogItemId ?? 'diagnosis-influenza',
               role: 'primary',
+              verificationStatus: 'confirmed',
             }],
             expectedDraftVersion: 0,
           },
@@ -934,7 +935,7 @@ export async function createIssuedIndependentPrescription(runtime: TestRuntime, 
       body: JSON.stringify({
         expectedVersions: { [`Encounter/${started.encounterId}`]: started.encounterVersion },
         input: {
-          entries: [{ catalogItemId: 'diagnosis-influenza', role: 'primary' }],
+          entries: [{ catalogItemId: 'diagnosis-influenza', role: 'primary', verificationStatus: 'confirmed' }],
           expectedDraftVersion: 0,
         },
       }),

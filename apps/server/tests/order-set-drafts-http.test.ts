@@ -619,7 +619,7 @@ describe('Cardiology Order Set Templates & Patient-Screened Draft Assembly HTTP'
       cookies.doctor,
       {
         expectedVersions: { [`Encounter/${visit.encounterId}`]: '3' },
-        input: { entries: [{ catalogItemId: cadDiagnosis.id, role: 'primary' }], expectedDraftVersion: 0 },
+        input: { entries: [{ catalogItemId: cadDiagnosis.id, role: 'primary', verificationStatus: 'confirmed' }], expectedDraftVersion: 0 },
       },
       'PUT',
     )).json()).data

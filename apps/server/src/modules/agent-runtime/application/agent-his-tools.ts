@@ -2386,10 +2386,13 @@ export function createProductionHisToolsBundle(
               const hasDocDraft = clinicalDocState?.draft !== undefined && clinicalDocState?.draft !== null
               const diagnosisState = liveCase.diagnosis as {
                 draft?: { entries?: unknown[] }
-                confirmation?: { entries?: Array<{ role?: string }> }
+                confirmation?: { entries?: Array<{ role?: string; verificationStatus?: string }> }
               } | undefined
-              const hasConfirmedPrimaryDiagnosis = (diagnosisState?.confirmation?.entries ?? [])
-                .some(entry => entry.role === 'primary')
+              const diagnosisEntries = diagnosisState?.confirmation?.entries ?? []
+              const hasRecordedPrimaryDiagnosis = diagnosisEntries.some(entry => entry.role === 'primary'
+                && ['unconfirmed', 'provisional', 'confirmed'].includes(entry.verificationStatus ?? ''))
+              const hasConfirmedPrimaryDiagnosis = diagnosisEntries.some(entry => entry.role === 'primary' && entry.verificationStatus === 'confirmed')
+              const hasRequiredPrimaryDiagnosis = input.issuePrescription ? hasConfirmedPrimaryDiagnosis : hasRecordedPrimaryDiagnosis
               const hasDiagnosisDraft = (diagnosisState?.draft?.entries?.length ?? 0) > 0
               const prescriptionDraftItems = ((liveCase.medicationConclusion as {
                 draft?: { items?: unknown[] }
@@ -2433,7 +2436,7 @@ export function createProductionHisToolsBundle(
                   }
                 }
               }
-              if (input.confirmDiagnosis && !hasConfirmedPrimaryDiagnosis && !hasDiagnosisDraft) {
+              if (input.confirmDiagnosis && !hasRecordedPrimaryDiagnosis && !hasDiagnosisDraft) {
                 return {
                   isError: true,
                   output: [{
@@ -2465,14 +2468,16 @@ export function createProductionHisToolsBundle(
               if (
                 hasOutpatientOrderOrConclusion
                 && hasConsultation
-                && !hasConfirmedPrimaryDiagnosis
+                && !hasRequiredPrimaryDiagnosis
                 && !input.confirmDiagnosis
               ) {
                 return {
                   isError: true,
                   output: [{
                     type: 'text',
-                    text: hasDiagnosisDraft
+                    text: input.issuePrescription && hasRecordedPrimaryDiagnosis
+                      ? 'DIAGNOSIS_UNCONFIRMED: 正式开具处方前，须将主诊断核实状态改为确诊并保存、正式提交。疑似或初步诊断可用于检查，不能作为处方依据。'
+                      : hasDiagnosisDraft
                       ? 'DIAGNOSIS_UNCONFIRMED: 门诊正式开立检验/检查/处方前须先确认至少一条有效主诊断。当前病例已有诊断草稿但尚未确认，请将 confirmDiagnosis: true 与本次待开立项一并传入 batch_confirm_clinical_orders。'
                       : 'DIAGNOSIS_UNCONFIRMED: 门诊正式开立检验/检查/处方前须先确认至少一条有效主诊断。请先调用 encounter_diagnosis_draft_set 保存主诊断草稿，再将 confirmDiagnosis: true 与本次待开立项一并传入 batch_confirm_clinical_orders。',
                   }],
@@ -2703,7 +2708,7 @@ export function createProductionHisToolsBundle(
               const fresh = await readFresh()
               const hasPendingDiagnosisDraft = (fresh.diagnosis?.draft?.entries?.length ?? 0) > 0
               if (fresh.diagnosis?.confirmation && !hasPendingDiagnosisDraft) {
-                receipt.push({ step: '确认临床诊断', ok: true, detail: '诊断已确认且无待确认新草稿，自动跳过' })
+                receipt.push({ step: '确认临床诊断', ok: true, detail: '诊断已正式记录且无待确认新草稿，自动跳过' })
               } else {
                 const isReconfirm = fresh.diagnosis?.confirmation !== undefined
                 await executeHisOperation(

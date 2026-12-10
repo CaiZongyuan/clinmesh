@@ -192,6 +192,7 @@ export function createDiagnosticsContextAdapter(database: ClinMeshDatabase): Dia
             WHERE workspace_id = ? AND epoch = ? AND case_id = ?
           )
           AND entry.role = 'primary'
+          AND entry.verification_status <> 'refuted'
         LIMIT 1
       `).get(
         context.workspaceId,

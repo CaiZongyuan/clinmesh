@@ -252,6 +252,7 @@ export class DoctorRecommendationsService {
           return [{
             catalogItemId: selection.catalogItemId,
             role: selection.role,
+            verificationStatus: selection.verificationStatus,
             referenceConcept,
             ...(selection.note === undefined ? {} : { note: selection.note }),
           }]
@@ -307,7 +308,7 @@ export class DoctorRecommendationsService {
             'An existing investigation draft needs explicit resolution before confirming prepared items',
           )
         }
-        this.#context.assertOutpatientOrderPrerequisites(context, caseId)
+        this.#context.assertOutpatientOrderPrerequisites(context, caseId, true)
         const mergeClinicalQuality = (next: ClinicalQualityReceipt | undefined) => {
           if (next === undefined) return
           if (clinicalQuality === undefined) {

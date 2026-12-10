@@ -656,6 +656,7 @@ export class OutpatientConsultationService {
     })
     return doctorCompletedCaseDetailSchema.parse({
       ...facts,
+      diagnosisHistory: this.#context.diagnosisHistory(context, caseId),
       timeline: this.#completedCaseTimeline(context, {
         ...facts,
         encounterId: encounter.id,
@@ -744,6 +745,7 @@ export class OutpatientConsultationService {
       ...(diagnosisState === undefined ? {} : {
         diagnosis: {
           ...(diagnosisConfirmation === undefined ? {} : { confirmation: diagnosisConfirmation }),
+          history: this.#context.diagnosisHistory(context, row.case_id),
           ...(diagnosisDraft === undefined || diagnosisDraft.entries.length === 0 ? {} : { draft: diagnosisDraft }),
           draftVersion: diagnosisState.version,
         },
@@ -1498,19 +1500,20 @@ export class OutpatientConsultationService {
         }
       }
     }
-    if (input.diagnosis !== undefined) {
-      const legacyCondition = input.diagnosis.id.startsWith('legacy-') ? input.diagnosis.entries[0] : undefined
+    const diagnosisHistory = this.#context.diagnosisHistory(context, input.caseId)
+    for (const diagnosis of diagnosisHistory.length > 0 ? diagnosisHistory : input.diagnosis === undefined ? [] : [input.diagnosis]) {
+      const legacyCondition = diagnosis.id.startsWith('legacy-') ? diagnosis.entries[0] : undefined
       events.push({
         kind: 'diagnosis-confirmed',
-        occurredAt: input.diagnosis.confirmedAt,
+        occurredAt: diagnosis.confirmedAt,
         reference: legacyCondition === undefined
-          ? `DiagnosisConfirmation/${input.diagnosis.id}`
+          ? `DiagnosisConfirmation/${diagnosis.id}`
           : `Condition/${legacyCondition.conditionId}`,
         relatedReferences: [
           ...(legacyCondition === undefined
-            ? input.diagnosis.entries.map(entry => `Condition/${entry.conditionId}`)
+            ? diagnosis.entries.map(entry => `Condition/${entry.conditionId}`)
             : []),
-          `Provenance/${input.diagnosis.provenanceId}`,
+          `Provenance/${diagnosis.provenanceId}`,
         ],
       })
     }

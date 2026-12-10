@@ -199,8 +199,8 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
       epiVisit.outpatientCaseId,
       epiVisit.encounterId,
       [
-        { catalogItemId: 'nhsa-diagnosis:nhc-icd10-clinical@2022.r4:R10.1', role: 'primary' },
-        { catalogItemId: 'diagnosis-type-2-diabetes-hyperglycemia', role: 'secondary' },
+        { catalogItemId: 'nhsa-diagnosis:nhc-icd10-clinical@2022.r4:R10.1', role: 'primary', verificationStatus: 'confirmed' },
+        { catalogItemId: 'diagnosis-type-2-diabetes-hyperglycemia', role: 'secondary', verificationStatus: 'confirmed' },
       ],
     )
     const actorDoctor = await runtime.identity.resolveSessionContext(new Headers({ cookie: cookies.doctor }))
@@ -417,8 +417,8 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
       pregVisit.outpatientCaseId,
       pregVisit.encounterId,
       [
-        { catalogItemId: 'nhsa-diagnosis:nhc-icd10-clinical@2022.r4:R07.3', role: 'primary' },
-        { catalogItemId: 'nhsa-diagnosis:nhc-icd10-clinical@2022.r4:Z33', role: 'secondary' },
+        { catalogItemId: 'nhsa-diagnosis:nhc-icd10-clinical@2022.r4:R07.3', role: 'primary', verificationStatus: 'confirmed' },
+        { catalogItemId: 'nhsa-diagnosis:nhc-icd10-clinical@2022.r4:Z33', role: 'secondary', verificationStatus: 'confirmed' },
       ],
     )
     const pregPacks = diseasePackRuntimeBundleSchema.parse(await (await runtime.app.request(
@@ -465,7 +465,7 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
       cookies.doctor,
       lowRiskVisit.outpatientCaseId,
       lowRiskVisit.encounterId,
-      [{ catalogItemId: 'nhsa-diagnosis:nhc-icd10-clinical@2022.r4:R07.3', role: 'primary' }],
+      [{ catalogItemId: 'nhsa-diagnosis:nhc-icd10-clinical@2022.r4:R07.3', role: 'primary', verificationStatus: 'confirmed' }],
     )
 
     // Before ECG + troponin completes, CTA indication check stays in missing-inputs (NO yellow card yet)
@@ -1161,7 +1161,7 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
     const reg = { encounterId: startedVisit.encounterId }
     const regCaseId = startedVisit.outpatientCaseId
     await confirmOutpatientDiagnoses(runtime, doctor, regCaseId, reg.encounterId, [
-      { catalogItemId: 'nhsa-diagnosis:nhc-icd10-clinical@2022.r4:R07.3', role: 'primary' },
+      { catalogItemId: 'nhsa-diagnosis:nhc-icd10-clinical@2022.r4:R07.3', role: 'primary', verificationStatus: 'confirmed' },
     ])
 
     const labs = caseLaboratoryCatalogSearchSchema.parse(await (await runtime.app.request(
@@ -1306,9 +1306,9 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
       visit.outpatientCaseId,
       visit.encounterId,
       [
-        { catalogItemId: 'nhsa-diagnosis:nhc-icd10-clinical@2022.r4:R10.1', role: 'primary' },
-        { catalogItemId: 'diagnosis-type-2-diabetes-hyperglycemia', role: 'secondary' },
-        { catalogItemId: 'diagnosis-coronary-heart-disease', role: 'secondary' },
+        { catalogItemId: 'nhsa-diagnosis:nhc-icd10-clinical@2022.r4:R10.1', role: 'primary', verificationStatus: 'confirmed' },
+        { catalogItemId: 'diagnosis-type-2-diabetes-hyperglycemia', role: 'secondary', verificationStatus: 'confirmed' },
+        { catalogItemId: 'diagnosis-coronary-heart-disease', role: 'secondary', verificationStatus: 'confirmed' },
       ],
     )
     await orderAndCompleteExam(
@@ -1506,8 +1506,8 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
       epiVisit.outpatientCaseId,
       epiVisit.encounterId,
       [
-        { catalogItemId: 'nhsa-diagnosis:nhc-icd10-clinical@2022.r4:R10.1', role: 'primary' },
-        { catalogItemId: 'diagnosis-type-2-diabetes-hyperglycemia', role: 'secondary' },
+        { catalogItemId: 'nhsa-diagnosis:nhc-icd10-clinical@2022.r4:R10.1', role: 'primary', verificationStatus: 'confirmed' },
+        { catalogItemId: 'diagnosis-type-2-diabetes-hyperglycemia', role: 'secondary', verificationStatus: 'confirmed' },
       ],
     )
     await orderAndCompleteExam(
@@ -1597,8 +1597,8 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
       pregVisit.outpatientCaseId,
       pregVisit.encounterId,
       [
-        { catalogItemId: 'nhsa-diagnosis:nhc-icd10-clinical@2022.r4:R07.3', role: 'primary' },
-        { catalogItemId: 'nhsa-diagnosis:nhc-icd10-clinical@2022.r4:Z33', role: 'secondary' },
+        { catalogItemId: 'nhsa-diagnosis:nhc-icd10-clinical@2022.r4:R07.3', role: 'primary', verificationStatus: 'confirmed' },
+        { catalogItemId: 'nhsa-diagnosis:nhc-icd10-clinical@2022.r4:Z33', role: 'secondary', verificationStatus: 'confirmed' },
       ],
     )
     const pregPrompts = clinicalPromptBundleSchema.parse(await (await runtime.app.request(

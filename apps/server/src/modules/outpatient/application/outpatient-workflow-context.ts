@@ -273,7 +273,7 @@ export class OutpatientWorkflowContext {
     }
   }
 
-  assertOutpatientOrderPrerequisites(context: ActorContext, caseId: string): void {
+  assertOutpatientOrderPrerequisites(context: ActorContext, caseId: string, allowWorkingDiagnosis = false): void {
     if (!this.consultations.hasConsultation(context, caseId)) return
     if (this.documents.findSignedDocumentRoot(context, caseId) === undefined) {
       throw new WorkflowError(
@@ -281,10 +281,10 @@ export class OutpatientWorkflowContext {
         '正式开立医嘱或确认用药结论前，须先完成首版结构化门诊病历正式电子签名。',
       )
     }
-    if (!this.diagnoses.hasConfirmedPrimaryDiagnosis(context, caseId)) {
+    if (!this.diagnoses.hasConfirmedPrimaryDiagnosis(context, caseId, allowWorkingDiagnosis)) {
       throw new WorkflowError(
         'DIAGNOSIS_UNCONFIRMED',
-        '正式开立医嘱或确认用药结论前，须先确认至少一条有效主诊断。',
+        allowWorkingDiagnosis ? '正式开立检查前，须先记录一条未排除的主诊断。' : '正式开具处方前，须有一条确诊主诊断。',
       )
     }
   }
@@ -400,32 +400,34 @@ export class OutpatientWorkflowContext {
 
   confirmedDiagnoses(context: ActorContext, caseId: string): DiagnosisConfirmation | undefined {
     const confirmation = this.diagnoses.findLatestConfirmation(context, caseId)
-    if (confirmation === undefined) return undefined
-    const entryRows = this.diagnoses.listEntriesForConfirmation(context, confirmation.confirmation_id)
+    return confirmation === undefined ? undefined : this.#projectDiagnosisConfirmation(context, confirmation)
+  }
+
+  diagnosisHistory(context: ActorContext, caseId: string): DiagnosisConfirmation[] {
+    return this.diagnoses.listConfirmations(context, caseId)
+      .map(confirmation => this.#projectDiagnosisConfirmation(context, confirmation))
+  }
+
+  #projectDiagnosisConfirmation(context: ActorContext, confirmation: NonNullable<ReturnType<OutpatientDiagnosisRepository['findLatestConfirmation']>>): DiagnosisConfirmation {
     return {
       confirmedAt: confirmation.confirmed_at,
-      entries: entryRows.map(row => {
-        const resource = this.fhir.read(context, 'Condition', row.condition_id)
+      confirmedByDisplay: this.resolvePractitionerRoleDisplayName(context, confirmation.confirmed_by_practitioner_role_id)
+        ?? confirmation.confirmed_by_practitioner_role_id,
+      entries: this.diagnoses.listEntriesForConfirmation(context, confirmation.confirmation_id).map(row => {
+        const resource = this.fhir.vread(context, 'Condition', row.condition_id, '1')
         const condition = confirmedDiagnosisConditionSchema.parse(resource)
         const coding = condition.code.coding[0]!
         const note = condition.note?.[0]?.text
         return {
-          catalogItemId: row.catalog_item_id,
-          code: coding.code,
-          conditionId: row.condition_id,
-          conditionVersion: resource.meta?.versionId ?? '1',
-          display: coding.display,
-          ...(note === undefined ? {} : { note }),
-          role: row.role,
-          system: coding.system,
+          catalogItemId: row.catalog_item_id, code: coding.code, conditionId: row.condition_id,
+          conditionVersion: resource.meta?.versionId ?? '1', display: coding.display,
+          ...(note === undefined ? {} : { note }), role: row.role, system: coding.system,
+          verificationStatus: row.verification_status,
         }
       }),
-      id: confirmation.confirmation_id,
-      provenanceId: confirmation.provenance_id,
+      id: confirmation.confirmation_id, provenanceId: confirmation.provenance_id,
       revisionNumber: confirmation.revision_number,
-      ...(confirmation.supersedes_confirmation_id === null
-        ? {}
-        : { supersedesConfirmationId: confirmation.supersedes_confirmation_id }),
+      ...(confirmation.supersedes_confirmation_id === null ? {} : { supersedesConfirmationId: confirmation.supersedes_confirmation_id }),
     }
   }
 

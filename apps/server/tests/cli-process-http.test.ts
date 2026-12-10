@@ -855,7 +855,7 @@ describe('clinmesh CLI process over real HTTP', () => {
       ], {
         encounterId: doctorItem.encounterId,
         encounterVersion: activeDoctorItem.encounterVersion,
-        entries: [{ catalogItemId: 'diagnosis-influenza', role: 'primary' }],
+        entries: [{ catalogItemId: 'diagnosis-influenza', role: 'primary', verificationStatus: 'confirmed' }],
         expectedDraftVersion: 0,
       }),
       'encounter.diagnosis.draft.set',

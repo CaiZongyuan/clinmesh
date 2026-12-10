@@ -504,7 +504,7 @@ describe('Reference Data HTTP contract', () => {
         body: JSON.stringify({
           expectedVersions: { [encounterReference]: '3' },
           input: {
-            entries: [{ catalogItemId: 'diagnosis:hypertension', role: 'primary' }],
+            entries: [{ catalogItemId: 'diagnosis:hypertension', role: 'primary', verificationStatus: 'confirmed' }],
             expectedDraftVersion: 0,
           },
         }),

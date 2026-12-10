@@ -195,7 +195,7 @@ export async function confirmPrimaryOutpatientDiagnosis(
       {
         expectedVersions,
         input: {
-          entries: [{ catalogItemId, role: 'primary' as const }],
+          entries: [{ catalogItemId, role: 'primary' as const, verificationStatus: 'confirmed' as const }],
           expectedDraftVersion: detail.diagnosis?.draftVersion ?? 0,
         },
       },

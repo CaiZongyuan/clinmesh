@@ -399,6 +399,7 @@ describe('outpatient workflow HTTP contract: completed cases and encounter compl
           catalogItemId: 'diagnosis-influenza',
           code: 'J10.1',
           role: 'primary',
+          verificationStatus: 'confirmed',
         },
       }],
       page: 1,
@@ -895,6 +896,7 @@ describe('outpatient workflow HTTP contract: completed cases and encounter compl
           catalogItemId: 'diagnosis-influenza',
           code: 'J10.1',
           role: 'primary',
+          verificationStatus: 'confirmed',
         }],
       },
       laboratoryRequests: [{

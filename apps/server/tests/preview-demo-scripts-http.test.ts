@@ -724,7 +724,7 @@ describe('Slice 2 (#672): Preview 开箱即用 4 个专病演示剧本与一键�
       const diagDraft = await postJson(`/api/his/v1/encounters/${d2.encounter.id}/diagnosis/draft`, {
         expectedVersions: { [`Encounter/${d2.encounter.id}`]: d2.encounter.versionId },
         input: {
-          entries: [{ catalogItemId: cadDiag.id, role: 'primary' }],
+          entries: [{ catalogItemId: cadDiag.id, role: 'primary', verificationStatus: 'confirmed' }],
           expectedDraftVersion: d2.diagnosis?.draftVersion ?? 0,
         },
       }, 'PUT')
@@ -987,7 +987,7 @@ describe('Slice 2 (#672): Preview 开箱即用 4 个专病演示剧本与一键�
     const d2 = await fetchDetail(chen.caseId)
     const diagDraft = await postJson(`/api/his/v1/encounters/${d2.encounter.id}/diagnosis/draft`, {
       expectedVersions: { [`Encounter/${d2.encounter.id}`]: d2.encounter.versionId },
-      input: { entries: [{ catalogItemId: diag.id, role: 'primary' }], expectedDraftVersion: d2.diagnosis?.draftVersion ?? 0 },
+      input: { entries: [{ catalogItemId: diag.id, role: 'primary', verificationStatus: 'confirmed' }], expectedDraftVersion: d2.diagnosis?.draftVersion ?? 0 },
     }, 'PUT')
     await postJson(`/api/his/v1/encounters/${d2.encounter.id}/diagnosis/actions/confirm`, {
       expectedVersions: { [`Encounter/${d2.encounter.id}`]: d2.encounter.versionId },

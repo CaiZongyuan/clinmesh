@@ -149,7 +149,7 @@ export class OutpatientClinicalDocumentService {
       this.#context.fhir.read(context, 'Encounter', encounterId),
     )
     const diagnosis = this.#context.confirmedDiagnoses(context, outpatientCase.case_id)
-    const primaryDiagnosisConfirmed = diagnosis?.entries.some(entry => entry.role === 'primary') === true
+    const primaryDiagnosisConfirmed = diagnosis?.entries.some(entry => entry.role === 'primary' && entry.verificationStatus === 'confirmed') === true
     const documents = this.structuredClinicalDocuments(context, outpatientCase.case_id)
     const signedDocument = documents.at(-1)
     const requiredReportsAcknowledged = this.#context.diagnostics

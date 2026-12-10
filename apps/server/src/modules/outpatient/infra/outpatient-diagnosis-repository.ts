@@ -5,6 +5,7 @@ import { diagnosisStateRowSchema } from '../domain/outpatient-rules.ts'
 const diagnosisConfirmationRowSchema = z.object({
   confirmation_id: z.string().min(1),
   confirmed_at: z.iso.datetime({ offset: true }),
+  confirmed_by_practitioner_role_id: z.string().min(1),
   provenance_id: z.string().min(1),
   revision_number: z.number().int().positive(),
   supersedes_confirmation_id: z.string().min(1).nullable(),
@@ -15,6 +16,7 @@ const diagnosisEntryRowSchema = z.object({
   condition_id: z.string().min(1),
   ordinal: z.number().int().positive(),
   role: z.enum(['primary', 'secondary']),
+  verification_status: z.enum(['unconfirmed', 'provisional', 'confirmed', 'refuted']),
 })
 
 /**
@@ -99,7 +101,7 @@ export class OutpatientDiagnosisRepository {
     return diagnosisConfirmationRowSchema.optional().parse(
       this.#database.driver.prepare(`
         SELECT confirmation_id, revision_number, supersedes_confirmation_id,
-          provenance_id, confirmed_at
+          provenance_id, confirmed_at, confirmed_by_practitioner_role_id
         FROM diagnosis_confirmation
         WHERE workspace_id = ? AND epoch = ? AND case_id = ?
         ORDER BY revision_number DESC LIMIT 1
@@ -111,7 +113,7 @@ export class OutpatientDiagnosisRepository {
     return z.array(diagnosisConfirmationRowSchema).parse(
       this.#database.driver.prepare(`
         SELECT confirmation_id, revision_number, supersedes_confirmation_id,
-          provenance_id, confirmed_at
+          provenance_id, confirmed_at, confirmed_by_practitioner_role_id
         FROM diagnosis_confirmation
         WHERE workspace_id = ? AND epoch = ? AND case_id = ?
         ORDER BY revision_number ASC
@@ -122,7 +124,7 @@ export class OutpatientDiagnosisRepository {
   listEntriesForConfirmation(context: RepositoryContext, confirmationId: string) {
     return z.array(diagnosisEntryRowSchema).parse(
       this.#database.driver.prepare(`
-        SELECT condition_id, catalog_item_id, role, ordinal
+        SELECT condition_id, catalog_item_id, role, ordinal, verification_status
         FROM diagnosis_entry
         WHERE workspace_id = ? AND epoch = ? AND confirmation_id = ?
         ORDER BY ordinal
@@ -130,7 +132,7 @@ export class OutpatientDiagnosisRepository {
     )
   }
 
-  hasConfirmedPrimaryDiagnosis(context: RepositoryContext, caseId: string): boolean {
+  hasConfirmedPrimaryDiagnosis(context: RepositoryContext, caseId: string, allowWorkingDiagnosis = false): boolean {
     return this.#database.driver.prepare(`
       SELECT 1
       FROM diagnosis_confirmation AS confirmation
@@ -144,6 +146,7 @@ export class OutpatientDiagnosisRepository {
           WHERE workspace_id = ? AND epoch = ? AND case_id = ?
         )
         AND entry.role = 'primary'
+        AND (entry.verification_status = 'confirmed' OR (? = 1 AND entry.verification_status <> 'refuted'))
       LIMIT 1
     `).get(
       context.workspaceId,
@@ -152,6 +155,7 @@ export class OutpatientDiagnosisRepository {
       context.workspaceId,
       context.epoch,
       caseId,
+      allowWorkingDiagnosis ? 1 : 0,
     ) !== undefined
   }
 
@@ -177,6 +181,7 @@ export class OutpatientDiagnosisRepository {
             AND current_confirmation.case_id = diagnosis_confirmation.case_id
         )
         AND diagnosis_entry.catalog_item_id = ?
+        AND diagnosis_entry.verification_status = 'confirmed'
       LIMIT 1
     `).get(context.workspaceId, context.epoch, caseId, catalogItemId) !== undefined
   }
@@ -247,14 +252,15 @@ export class OutpatientDiagnosisRepository {
       catalogItemId: string
       codingSnapshotJson: string
       role: 'primary' | 'secondary'
+      verificationStatus: 'unconfirmed' | 'provisional' | 'confirmed' | 'refuted'
       ordinal: number
     },
   ): void {
     this.#database.driver.prepare(`
       INSERT INTO diagnosis_entry (
         workspace_id, epoch, confirmation_id, ordinal,
-        condition_id, catalog_item_id, coding_snapshot_json, role
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        condition_id, catalog_item_id, coding_snapshot_json, role, verification_status
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       context.workspaceId,
       context.epoch,
@@ -264,6 +270,7 @@ export class OutpatientDiagnosisRepository {
       input.catalogItemId,
       input.codingSnapshotJson,
       input.role,
+      input.verificationStatus,
     )
   }
 }

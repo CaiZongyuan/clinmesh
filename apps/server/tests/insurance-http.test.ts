@@ -474,7 +474,7 @@ async function issueMedication(s: Awaited<ReturnType<typeof setup>>) {
     await put(
       'diagnosis/draft',
       {
-        entries: [{ catalogItemId: 'diagnosis-influenza', role: 'primary' }],
+        entries: [{ catalogItemId: 'diagnosis-influenza', role: 'primary', verificationStatus: 'confirmed' }],
         expectedDraftVersion: 0,
       },
       '6',

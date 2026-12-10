@@ -716,7 +716,7 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
     const dxDraft = await fixture.runtime.app.request(`http://localhost/api/his/v1/encounters/${visit.encounterId}/diagnosis/draft`, {
       body: JSON.stringify({
         expectedVersions: { [`Encounter/${visit.encounterId}`]: visit.detail.encounter.versionId },
-        input: { entries: [{ catalogItemId: cadDx.id, role: 'primary' }], expectedDraftVersion: 0 },
+        input: { entries: [{ catalogItemId: cadDx.id, role: 'primary', verificationStatus: 'confirmed' }], expectedDraftVersion: 0 },
       }),
       headers: {
         'content-type': 'application/json',
@@ -1017,7 +1017,7 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
     const dxDraft = await fixture.runtime.app.request(`http://localhost/api/his/v1/encounters/${visit.encounterId}/diagnosis/draft`, {
       body: JSON.stringify({
         expectedVersions: { [`Encounter/${visit.encounterId}`]: visit.detail.encounter.versionId },
-        input: { entries: [{ catalogItemId: confirmedDx.id, role: 'primary' }], expectedDraftVersion: 0 },
+        input: { entries: [{ catalogItemId: confirmedDx.id, role: 'primary', verificationStatus: 'confirmed' }], expectedDraftVersion: 0 },
       }),
       headers: {
         'content-type': 'application/json',

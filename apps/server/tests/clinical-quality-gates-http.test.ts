@@ -1,3 +1,4 @@
+import type { DiagnosisDraftEntry } from '@clinmesh/contracts/his'
 import { randomUUID } from 'node:crypto'
 import { afterEach, describe, expect, it } from 'vitest'
 import { v7 as uuidv7 } from 'uuid'
@@ -111,7 +112,7 @@ async function confirmOutpatientDiagnosis(
   fixture: PciPaymentDrgFixture,
   encounterId: string,
   encounterVersion: string,
-  entries: Array<{ catalogItemId: string; role: 'primary' | 'secondary' }>,
+  entries: DiagnosisDraftEntry[],
   expectedDraftVersion = 0,
 ) {
   const cookie = await fixture.login('doctor')
@@ -302,8 +303,8 @@ describe('Two-tier clinical quality gates HTTP integration', () => {
       name: '合成糖肾质控患者',
     })
     await confirmOutpatientDiagnosis(fixture, renalVisit.encounterId, renalVisit.detail.encounter.versionId, [
-      { catalogItemId: 'diagnosis-type-2-diabetes-hyperglycemia', role: 'primary' },
-      { catalogItemId: 'nhsa-diagnosis:nhc-icd10-clinical@2022.r4:I25.103', role: 'secondary' },
+      { catalogItemId: 'diagnosis-type-2-diabetes-hyperglycemia', role: 'primary', verificationStatus: 'confirmed' },
+      { catalogItemId: 'nhsa-diagnosis:nhc-icd10-clinical@2022.r4:I25.103', role: 'secondary', verificationStatus: 'confirmed' },
     ])
     const afterDiag = await fixture.read('doctor', `/api/his/v1/doctor/cases/${renalVisit.caseId}`, doctorCaseDetailSchema)
     const savedMetformin = await saveOutpatientPrescriptionDraft(fixture, renalVisit.encounterId, afterDiag.encounter.versionId, [
@@ -541,7 +542,7 @@ describe('Two-tier clinical quality gates HTTP integration', () => {
       name: '合成上感抗菌药患者',
     })
     await confirmOutpatientDiagnosis(fixture, viralVisit.encounterId, viralVisit.detail.encounter.versionId, [
-      { catalogItemId: 'diagnosis-acute-upper-respiratory-infection', role: 'primary' },
+      { catalogItemId: 'diagnosis-acute-upper-respiratory-infection', role: 'primary', verificationStatus: 'confirmed' },
     ])
     const viralAfterDiag = await fixture.read('doctor', `/api/his/v1/doctor/cases/${viralVisit.caseId}`, doctorCaseDetailSchema)
     const amoxDraft = await saveOutpatientPrescriptionDraft(fixture, viralVisit.encounterId, viralAfterDiag.encounter.versionId, [
@@ -638,7 +639,7 @@ describe('Two-tier clinical quality gates HTTP integration', () => {
       name: '合成推荐处方越权审计患者',
     })
     await confirmOutpatientDiagnosis(fixture, prepAbxVisit.encounterId, prepAbxVisit.detail.encounter.versionId, [
-      { catalogItemId: 'diagnosis-acute-upper-respiratory-infection', role: 'primary' },
+      { catalogItemId: 'diagnosis-acute-upper-respiratory-infection', role: 'primary', verificationStatus: 'confirmed' },
     ])
     const prepAbxAfterDiag = await fixture.read('doctor', `/api/his/v1/doctor/cases/${prepAbxVisit.caseId}`, doctorCaseDetailSchema)
     const prepAbxConfirmed = await parsePciResponse(
@@ -685,7 +686,7 @@ describe('Two-tier clinical quality gates HTTP integration', () => {
       .prepare('INSERT INTO consultation (workspace_id, epoch, case_id, version) VALUES (?, ?, ?, 1)')
       .run(scenario.workspaceId, scenario.epoch, chestPainVisit.caseId)
     await confirmOutpatientDiagnosis(fixture, chestPainVisit.encounterId, chestPainVisit.detail.encounter.versionId, [
-      { catalogItemId: 'nhsa-diagnosis:nhc-icd10-clinical@2022.r4:I25.103', role: 'primary' },
+      { catalogItemId: 'nhsa-diagnosis:nhc-icd10-clinical@2022.r4:I25.103', role: 'primary', verificationStatus: 'confirmed' },
     ])
     let cpCase = await fixture.read('doctor', `/api/his/v1/doctor/cases/${chestPainVisit.caseId}`, doctorCaseDetailSchema)
     const cookie = await fixture.login('doctor')

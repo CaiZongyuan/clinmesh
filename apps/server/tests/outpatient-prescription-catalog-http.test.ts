@@ -138,7 +138,7 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
     const draftResponse = await runtime.app.request(`/api/his/v1/encounters/${encounterId}/diagnosis/draft`, {
       body: JSON.stringify({
         expectedVersions: { [encounterRef]: encounterVersion },
-        input: { entries: [{ catalogItemId, role: 'primary' }], expectedDraftVersion },
+        input: { entries: [{ catalogItemId, role: 'primary', verificationStatus: 'confirmed' }], expectedDraftVersion },
       }),
       headers: commandHeaders(doctor),
       method: 'PUT',

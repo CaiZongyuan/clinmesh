@@ -566,7 +566,7 @@ describe('M7a Optional L4 Agent Mirage module', () => {
       })}' --body '${JSON.stringify({
         encounterVersion,
         expectedDraftVersion: 0,
-        entries: [{ catalogItemId: diagItem.id, role: 'primary' }],
+        entries: [{ catalogItemId: diagItem.id, role: 'primary', verificationStatus: 'confirmed' }],
       })}'`
 
       const draftRun1 = await mirageExec(runtime, doctorCookie, { command: draftCmd })

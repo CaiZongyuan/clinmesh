@@ -188,7 +188,9 @@ export function createVisibleCaseReader(
     if (confirmedEntries.length > 0) {
       const primary = confirmedEntries.find(item => item.role === 'primary') ?? confirmedEntries[0]!
       const secondary = confirmedEntries.filter(item => item !== primary)
-      lines.push(`- 已确认诊断：${primary.display}（${primary.code}）${secondary.length > 0 ? `；次要诊断：${secondary.map(item => item.display).join('、')}` : ''}`)
+      const statusLabels = { unconfirmed: '疑似/待查', provisional: '初步诊断', confirmed: '确诊', refuted: '已排除' }
+      const label = (item: typeof primary) => `${item.display}（${item.code}，${statusLabels[item.verificationStatus]}）`
+      lines.push(`- 已记录诊断：${label(primary)}${secondary.length > 0 ? `；次要诊断：${secondary.map(label).join('、')}` : ''}`)
     } else if (isRecord(detail.drafts?.revisit) && isRecord(detail.drafts.revisit.diagnosis)) {
       const display = readStringField(detail.drafts.revisit.diagnosis, 'display') ?? ''
       const code = readStringField(detail.drafts.revisit.diagnosis, 'code') ?? ''

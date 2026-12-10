@@ -552,7 +552,7 @@ export function createCdsOutpatientDataAdapter(
       return outpatientContext.patientAllergyCodes(context, patientId)
     },
     confirmedDiagnosisCodes(context, caseId) {
-      return outpatientContext.confirmedDiagnoses(context, caseId)?.entries.map(entry => entry.code) ?? []
+      return outpatientContext.confirmedDiagnoses(context, caseId)?.entries.filter(entry => entry.verificationStatus === 'confirmed').map(entry => entry.code) ?? []
     },
     virtualTime(context) {
       return outpatientContext.virtualTime(context)

@@ -1,3 +1,4 @@
+import type { DiagnosisDraftEntry } from '@clinmesh/contracts/his'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -214,9 +215,11 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
               catalogItemId: 'diagnosis-influenza',
               note: '结合发热与甲型流感抗原结果。',
               role: 'primary',
+              verificationStatus: 'confirmed',
             }, {
               catalogItemId: 'diagnosis-acute-upper-respiratory-infection',
               role: 'secondary',
+              verificationStatus: 'confirmed',
             }],
             expectedDraftVersion: 0,
           },
@@ -247,9 +250,11 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
             catalogItemId: 'diagnosis-influenza',
             note: '结合发热与甲型流感抗原结果。',
             role: 'primary',
+            verificationStatus: 'confirmed',
           }, {
             catalogItemId: 'diagnosis-acute-upper-respiratory-infection',
             role: 'secondary',
+            verificationStatus: 'confirmed',
           }],
         },
         draftVersion: 1,
@@ -288,7 +293,7 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
         body: JSON.stringify({
           expectedVersions,
           input: {
-            entries: [{ catalogItemId, note, role: 'primary' }],
+            entries: [{ catalogItemId, note, role: 'primary', verificationStatus: 'confirmed' }],
             expectedDraftVersion,
           },
         }),
@@ -335,6 +340,7 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
       })
     ).json())
     expect(restoredDetail.diagnosis).toEqual({
+      history: [],
       draft: {
         entries: [{
           catalogItemId: 'diagnosis-acute-upper-respiratory-infection',
@@ -348,6 +354,7 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
             version: '1',
           },
           role: 'primary',
+          verificationStatus: 'confirmed',
         }],
       },
       draftVersion: 2,
@@ -374,14 +381,14 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
     const readCase = async () => doctorCaseDetailSchema.parse(await (await runtime.app.request(
       `/api/his/v1/doctor/cases/${started.caseId}`, { headers: { cookie: doctorCookie } },
     )).json())
-    const save = async (entries: Array<{ catalogItemId: string; role: 'primary' }>, expectedDraftVersion: number,
+    const save = async (entries: DiagnosisDraftEntry[], expectedDraftVersion: number,
       encounterVersion: string, headers = commandHeaders(doctorCookie)) => runtime.app.request(`${endpoint}/draft`, {
       method: 'PUT', headers, body: JSON.stringify({
         expectedVersions: { [`Encounter/${started.encounterId}`]: encounterVersion },
         input: { entries, expectedDraftVersion },
       }),
     })
-    expect((await save([{ catalogItemId: 'diagnosis-influenza', role: 'primary' }], 0, started.encounterVersion)).status).toBe(200)
+    expect((await save([{ catalogItemId: 'diagnosis-influenza', role: 'primary', verificationStatus: 'confirmed' }], 0, started.encounterVersion)).status).toBe(200)
     const confirmed = await runtime.app.request(`${endpoint}/actions/confirm`, {
       method: 'POST', headers: commandHeaders(doctorCookie), body: JSON.stringify({
         expectedVersions: { [`Encounter/${started.encounterId}`]: started.encounterVersion }, input: { expectedDraftVersion: 1 },
@@ -390,7 +397,7 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
     expect(confirmed.status).toBe(200)
     const before = await readCase()
     const draftVersion = before.diagnosis!.draftVersion
-    expect((await save([{ catalogItemId: 'diagnosis-fever', role: 'primary' }], draftVersion, before.encounter.versionId)).status).toBe(200)
+    expect((await save([{ catalogItemId: 'diagnosis-fever', role: 'primary', verificationStatus: 'confirmed' }], draftVersion, before.encounter.versionId)).status).toBe(200)
     const stale = await save([], draftVersion, before.encounter.versionId)
     expect(stale.status).toBe(409)
     expect((await readCase()).diagnosis?.draft?.entries[0]?.catalogItemId).toBe('diagnosis-fever')
@@ -443,9 +450,11 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
             entries: [{
               catalogItemId: 'diagnosis-influenza',
               role: 'primary',
+              verificationStatus: 'confirmed',
             }, {
               catalogItemId: 'diagnosis-acute-upper-respiratory-infection',
               role: 'primary',
+              verificationStatus: 'confirmed',
             }],
             expectedDraftVersion: 0,
           },
@@ -542,9 +551,11 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
               catalogItemId: 'diagnosis-influenza',
               note: '结合发热与甲型流感抗原结果。',
               role: 'primary',
+              verificationStatus: 'confirmed',
             }, {
               catalogItemId: 'diagnosis-acute-upper-respiratory-infection',
               role: 'secondary',
+              verificationStatus: 'confirmed',
             }],
             expectedDraftVersion: 0,
           },
@@ -588,6 +599,7 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
           display: '流感伴其他呼吸道表现，季节性流感病毒已标明',
           note: '结合发热与甲型流感抗原结果。',
           role: 'primary',
+          verificationStatus: 'confirmed',
           system: 'http://hl7.org/fhir/sid/icd-10',
         }, {
           catalogItemId: 'diagnosis-acute-upper-respiratory-infection',
@@ -595,6 +607,7 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
           conditionVersion: '1',
           display: '急性上呼吸道感染，未特指',
           role: 'secondary',
+          verificationStatus: 'confirmed',
           system: 'http://hl7.org/fhir/sid/icd-10',
         }],
       },
@@ -681,6 +694,7 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
       })
     ).json())
     expect(restoredDetail.diagnosis).toEqual({
+      history: [confirmed.confirmation],
       confirmation: confirmed.confirmation,
       draftVersion: 2,
     })
@@ -699,6 +713,7 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
               catalogItemId: 'diagnosis-fever',
               note: '复核后调整为发热待查。',
               role: 'primary',
+              verificationStatus: 'confirmed',
             }],
             expectedDraftVersion: 2,
           },
@@ -718,7 +733,7 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
     ).json())
     expect(editingDetail.diagnosis).toMatchObject({
       confirmation: confirmed.confirmation,
-      draft: { entries: [{ catalogItemId: 'diagnosis-fever', role: 'primary' }] },
+      draft: { entries: [{ catalogItemId: 'diagnosis-fever', role: 'primary', verificationStatus: 'confirmed' }] },
       draftVersion: 3,
     })
 
@@ -742,6 +757,7 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
           code: 'R50.9',
           note: '复核后调整为发热待查。',
           role: 'primary',
+          verificationStatus: 'confirmed',
         }],
         revisionNumber: 2,
         supersedesConfirmationId: confirmed.confirmation.id,
@@ -823,7 +839,7 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
         body: JSON.stringify({
           expectedVersions: { [`Encounter/${encounterId}`]: '6' },
           input: {
-            entries: [{ catalogItemId: 'diagnosis-influenza', role: 'primary' }],
+            entries: [{ catalogItemId: 'diagnosis-influenza', role: 'primary', verificationStatus: 'confirmed' }],
             expectedDraftVersion: 0,
           },
         }),
@@ -1026,7 +1042,7 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
         body: JSON.stringify({
           expectedVersions: { [`Encounter/${started.encounterId}`]: started.encounterVersion },
           input: {
-            entries: [{ catalogItemId: 'diagnosis-influenza', role: 'primary' }],
+            entries: [{ catalogItemId: 'diagnosis-influenza', role: 'primary', verificationStatus: 'confirmed' }],
             expectedDraftVersion: 0,
           },
         }),
@@ -1189,6 +1205,7 @@ describe('outpatient workflow HTTP contract: diagnoses and prescriptions', () =>
             entries: [{
               catalogItemId: 'diagnosis-acute-upper-respiratory-infection',
               role: 'primary',
+              verificationStatus: 'confirmed',
             }],
             expectedDraftVersion: 0,
           },

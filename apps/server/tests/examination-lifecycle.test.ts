@@ -402,7 +402,7 @@ it('新确认心血管阳性事实不能复用先前正常快照', async () => {
         expectedVersions,
         input: {
           expectedDraftVersion: currentBeforeReconfirm.diagnosis?.draftVersion ?? 0,
-          entries: [{ catalogItemId: 'diagnosis-hypertension', role: 'primary' }],
+          entries: [{ catalogItemId: 'diagnosis-hypertension', role: 'primary', verificationStatus: 'confirmed' }],
         },
       },
       'PUT',

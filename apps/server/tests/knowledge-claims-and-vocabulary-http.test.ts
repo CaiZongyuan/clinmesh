@@ -726,7 +726,7 @@ describe('Concept Vocabulary & Knowledge Claims HTTP Contracts', () => {
       await fixture.runtime.app.request(`http://localhost/api/his/v1/encounters/${startedData.encounterId}/diagnosis/draft`, {
         body: JSON.stringify({
           expectedVersions: { [`Encounter/${startedData.encounterId}`]: caseDetail.encounter.versionId },
-          input: { entries: [{ catalogItemId: cadDx.id, role: 'primary' }], expectedDraftVersion: 0 },
+          input: { entries: [{ catalogItemId: cadDx.id, role: 'primary', verificationStatus: 'confirmed' }], expectedDraftVersion: 0 },
         }),
         headers: { 'content-type': 'application/json', cookie: doctorCookie, 'idempotency-key': randomUUID(), origin: 'http://localhost' },
         method: 'PUT',

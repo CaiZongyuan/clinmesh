@@ -629,7 +629,7 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
                 encounterId: ${JSON.stringify(targetEncounterId)},
                 encounterVersion: fresh.encounter.versionId,
                 expectedDraftVersion: fresh.diagnosis?.draftVersion ?? 0,
-                entries: [{ catalogItemId: diag.id, role: 'primary' }],
+                entries: [{ catalogItemId: diag.id, role: 'primary', verificationStatus: 'confirmed' }],
               });
               const exams = await tools.doctor_case_examination_services_list({ caseId: ${JSON.stringify(targetCaseId)} });
               return { exam: exams.items?.[0] ?? null };
@@ -1998,7 +1998,7 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
           expectedVersions: { [`Encounter/${started.encounterId}`]: detailBeforeDiag.encounter.versionId },
           input: {
             expectedDraftVersion: detailBeforeDiag.diagnosis?.draftVersion ?? 0,
-            entries: [{ catalogItemId: clinicalCatalog.diagnoses[0]!.id, role: 'primary' }],
+            entries: [{ catalogItemId: clinicalCatalog.diagnoses[0]!.id, role: 'primary', verificationStatus: 'confirmed' }],
           },
         }),
       },
@@ -3295,7 +3295,7 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
       headers: { cookie: doctorCookie, origin, 'content-type': 'application/json', 'idempotency-key': 'reconfirm-dx-draft-1' },
       body: JSON.stringify({
         expectedVersions: { [`Encounter/${activeEncounterId}`]: d0.encounter.versionId },
-        input: { expectedDraftVersion: d0.diagnosis?.draftVersion ?? 0, entries: [{ catalogItemId: initialDiag.id, role: 'primary' }] },
+        input: { expectedDraftVersion: d0.diagnosis?.draftVersion ?? 0, entries: [{ catalogItemId: initialDiag.id, role: 'primary', verificationStatus: 'confirmed' }] },
       }),
     })
     expect(draft1Res.status).toBe(200)
@@ -3324,7 +3324,7 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
       headers: { cookie: doctorCookie, origin, 'content-type': 'application/json', 'idempotency-key': 'reconfirm-dx-draft-2' },
       body: JSON.stringify({
         expectedVersions: { [`Encounter/${activeEncounterId}`]: d2.encounter.versionId },
-        input: { expectedDraftVersion: d2.diagnosis?.draftVersion ?? 1, entries: [{ catalogItemId: upgradedDiag.id, role: 'primary' }] },
+        input: { expectedDraftVersion: d2.diagnosis?.draftVersion ?? 1, entries: [{ catalogItemId: upgradedDiag.id, role: 'primary', verificationStatus: 'confirmed' }] },
       }),
     })
     expect(draft2Res.status).toBe(200)

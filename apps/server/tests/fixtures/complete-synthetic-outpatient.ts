@@ -46,7 +46,7 @@ export async function completeSyntheticOutpatient(runtime: Awaited<ReturnType<ty
   const documentPreview = clinicalDocumentSignPreviewResponseSchema.parse(await (await command(doctor, `${encounterPath}/clinical-document/actions/preview-sign`, { expectedDraftVersion: draft.draftVersion })).json()).data
   clinicalDocumentSignResponseSchema.parse(await (await command(doctor, `${encounterPath}/clinical-document/actions/sign`, { previewId: documentPreview.previewId, commitToken: documentPreview.commitToken })).json())
   const diagnosis = diagnosisDraftResponseSchema.parse(await (await command(doctor, `${encounterPath}/diagnosis/draft`, {
-    entries: [{ catalogItemId: 'diagnosis-influenza', role: 'primary' }], expectedDraftVersion: 0 }, undefined, 'PUT')).json()).data
+    entries: [{ catalogItemId: 'diagnosis-influenza', role: 'primary', verificationStatus: 'confirmed' }], expectedDraftVersion: 0 }, undefined, 'PUT')).json()).data
   encounterVersion = confirmDiagnosisResponseSchema.parse(await (await command(doctor, `${encounterPath}/diagnosis/actions/confirm`, { expectedDraftVersion: diagnosis.draftVersion })).json()).data.encounterVersion
   const prescriptionDraft = prescriptionDraftResponseSchema.parse(await (await command(doctor, `${encounterPath}/prescription/draft`, { expectedDraftVersion: 0,
     items: [{ catalogItemId: 'medication-oseltamivir', courseDays: 5, doseText: '75 mg', frequencyCode: 'BID', routeCode: 'PO', quantity: 1 }] }, undefined, 'PUT')).json()).data

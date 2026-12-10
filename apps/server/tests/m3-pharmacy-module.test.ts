@@ -729,7 +729,7 @@ describe('M3.4 L2 Pharmacy & Orders (modules/pharmacy) vertical module', () => {
         headers: commandHeaders(doctorCookie),
         body: JSON.stringify({
           expectedVersions: { [encounterRef]: firstVisit.data.encounterVersion },
-          input: { entries: [{ catalogItemId: diagnosisId, role: 'primary' }], expectedDraftVersion: 0 },
+          input: { entries: [{ catalogItemId: diagnosisId, role: 'primary', verificationStatus: 'confirmed' }], expectedDraftVersion: 0 },
         }),
       })
       expect(dxDraftResp.status).toBe(200)
@@ -1000,7 +1000,7 @@ describe('M3.4 L2 Pharmacy & Orders (modules/pharmacy) vertical module', () => {
       headers: commandHeaders(secondDoctorCookie),
       body: JSON.stringify({
         expectedVersions: { [encounter2Ref]: firstVisit2.data.encounterVersion },
-        input: { entries: [{ catalogItemId: 'diagnosis-fever', role: 'primary' }], expectedDraftVersion: 0 },
+        input: { entries: [{ catalogItemId: 'diagnosis-fever', role: 'primary', verificationStatus: 'confirmed' }], expectedDraftVersion: 0 },
       }),
     })
     expect(dxDraft2Resp.status).toBe(200)

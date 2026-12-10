@@ -613,8 +613,8 @@ export class PreviewDemoService {
       context: input.doctor,
       encounterId: input.encounterId,
       entries: [
-        { catalogItemId: primaryDiag.id, role: 'primary' },
-        ...secondaryDiags.map(item => ({ catalogItemId: item.id, role: 'secondary' as const })),
+        { catalogItemId: primaryDiag.id, role: 'primary', verificationStatus: 'confirmed' },
+        ...secondaryDiags.map(item => ({ catalogItemId: item.id, role: 'secondary' as const, verificationStatus: 'confirmed' as const })),
       ],
       expectedDraftVersion: detailAfterSign.diagnosis?.draftVersion ?? 0,
       expectedVersions: { [`Encounter/${input.encounterId}`]: detailAfterSign.encounter.versionId },

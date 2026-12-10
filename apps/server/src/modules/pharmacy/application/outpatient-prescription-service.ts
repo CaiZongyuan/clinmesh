@@ -1231,7 +1231,7 @@ export class OutpatientPrescriptionService {
       if ((draftState?.version ?? 0) !== input.expectedDraftVersion) {
         throw this.#workflowError('WORKFLOW_CONFLICT', 'The prescription draft version has changed')
       }
-      this.#outpatient.assertOutpatientOrderPrerequisites(input.context, outpatientCase.case_id)
+      this.#outpatient.assertOutpatientOrderPrerequisites(input.context, outpatientCase.case_id, true)
       const authoredAt = this.#contextPort.virtualTime(input.context)
       const conclusionId = uuidv7()
       this.#repository.insertNoMedicationConclusion(input.context, {

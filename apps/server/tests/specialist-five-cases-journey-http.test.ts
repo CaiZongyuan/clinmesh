@@ -1,3 +1,4 @@
+import type { DiagnosisDraftEntry } from '@clinmesh/contracts/his'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -324,7 +325,7 @@ describe('专病临床内核 CLI / Agent Capability Grant / DSH Surface 五例�
   async function prepareOutpatientOrdersByGrant(
     caseId: string,
     encounterId: string,
-    entries: Array<{ catalogItemId: string; role: 'primary' | 'secondary' }>,
+    entries: DiagnosisDraftEntry[],
     document: Record<string, string>,
   ) {
     const detail = await grantOp('doctor', 'doctor.case.get', { caseId }, doctorCaseDetailSchema)
@@ -937,7 +938,7 @@ describe('专病临床内核 CLI / Agent Capability Grant / DSH Surface 五例�
     const initialOpDoc = await prepareOutpatientOrdersByGrant(
       op.caseId,
       op.encounterId,
-      [{ catalogItemId: 'diagnosis-coronary-heart-disease', role: 'primary' }],
+      [{ catalogItemId: 'diagnosis-coronary-heart-disease', role: 'primary', verificationStatus: 'confirmed' }],
       {
         assessment: '间断胸骨后闷痛待查，拟急查心电图及高敏肌钙蛋白排查急性冠脉综合征。',
         chiefComplaint: '间断胸骨后闷痛 6 小时。',
@@ -1133,7 +1134,7 @@ describe('专病临床内核 CLI / Agent Capability Grant / DSH Surface 五例�
     const revisitInitialDoc = await prepareOutpatientOrdersByGrant(
       revisit.caseId,
       revisit.encounterId,
-      [{ catalogItemId: 'diagnosis-coronary-heart-disease', role: 'primary' }],
+      [{ catalogItemId: 'diagnosis-coronary-heart-disease', role: 'primary', verificationStatus: 'confirmed' }],
       {
         assessment: 'NSTEMI PCI 术后门诊随访，拟复查血脂、肾功能与血常规评估双抗续方。',
         chiefComplaint: 'PCI 术后门诊随访复查血脂与双抗评估。',
@@ -1388,9 +1389,9 @@ describe('专病临床内核 CLI / Agent Capability Grant / DSH Surface 五例�
       op.caseId,
       op.encounterId,
       [
-        { catalogItemId: 'diagnosis-type-2-diabetes-hyperglycemia', role: 'primary' },
-        { catalogItemId: 'diagnosis-hypertension', role: 'secondary' },
-        { catalogItemId: 'diagnosis-dyslipidemia', role: 'secondary' },
+        { catalogItemId: 'diagnosis-type-2-diabetes-hyperglycemia', role: 'primary', verificationStatus: 'confirmed' },
+        { catalogItemId: 'diagnosis-hypertension', role: 'secondary', verificationStatus: 'confirmed' },
+        { catalogItemId: 'diagnosis-dyslipidemia', role: 'secondary', verificationStatus: 'confirmed' },
       ],
       {
         assessment: '2型糖尿病伴高血糖、高血压、血脂异常随访，拟完善肾功能、糖化血红蛋白、血钾与血脂后调药。',

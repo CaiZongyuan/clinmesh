@@ -1013,8 +1013,8 @@ it('病例⑤（64 岁女性 T2DM+高血压+CKD 4 期）门诊算出 eGFR=26.0 �
     expectedVersions: { [`Encounter/${op.encounterId}`]: detail.encounter.versionId },
     input: {
       entries: [
-        { catalogItemId: 'diagnosis-type-2-diabetes-hyperglycemia', role: 'primary' },
-        { catalogItemId: 'diagnosis-hypertension', role: 'secondary' },
+        { catalogItemId: 'diagnosis-type-2-diabetes-hyperglycemia', role: 'primary', verificationStatus: 'confirmed' },
+        { catalogItemId: 'diagnosis-hypertension', role: 'secondary', verificationStatus: 'confirmed' },
       ],
       expectedDraftVersion: detail.diagnosis?.draftVersion ?? 0,
     },

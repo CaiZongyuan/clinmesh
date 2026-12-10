@@ -108,7 +108,7 @@ it('offers pixel-free ECG/TTE and freezes a normal adult report after payment', 
         expectedVersions: { [`Encounter/${visit.encounterId}`]: beforeDiag.encounter.versionId },
         input: {
           expectedDraftVersion: beforeDiag.diagnosis?.draftVersion ?? 0,
-          entries: [{ catalogItemId: 'diagnosis-hypertension', role: 'primary' }],
+          entries: [{ catalogItemId: 'diagnosis-hypertension', role: 'primary', verificationStatus: 'confirmed' }],
         },
       },
       'PUT',

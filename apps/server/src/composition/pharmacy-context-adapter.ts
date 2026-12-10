@@ -29,7 +29,6 @@ import type { ActorContext, CommandEffect } from '../kernel/index.ts'
 import { InpatientAdmissionRepository } from '../modules/inpatient/index.ts'
 import { WorkflowError, type OutpatientWorkflowContext } from '../modules/outpatient/index.ts'
 import { createStandaloneBillingInpatientContextAdapter } from './billing-context-adapter.ts'
-import { assertOutpatientOrderPrerequisites } from './diagnostics-context-adapter.ts'
 import { InpatientError, type InpatientService } from './inpatient-service.ts'
 
 const countRowSchema = z.object({ count: z.number().int().nonnegative() })
@@ -122,8 +121,8 @@ export function createPharmacyOutpatientContextAdapter(
       outpatientContext.assertNoLegacyPrescriptionOwner(context, caseId)
     },
 
-    assertOutpatientOrderPrerequisites(context, caseId) {
-      assertOutpatientOrderPrerequisites(database, context, caseId)
+    assertOutpatientOrderPrerequisites(context, caseId, allowWorkingDiagnosis = false) {
+      outpatientContext.assertOutpatientOrderPrerequisites(context, caseId, allowWorkingDiagnosis)
     },
 
     requireDoctorCase(context, caseId) {
@@ -191,7 +190,8 @@ export function createPharmacyOutpatientContextAdapter(
     },
 
     confirmedDiagnoses(context, caseId) {
-      return outpatientContext.confirmedDiagnoses(context, caseId)
+      const diagnosis = outpatientContext.confirmedDiagnoses(context, caseId)
+      return diagnosis === undefined ? undefined : { ...diagnosis, entries: diagnosis.entries.filter(entry => entry.verificationStatus === 'confirmed') }
     },
 
     patientAllergyCodes(context, patientId) {

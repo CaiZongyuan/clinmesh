@@ -425,7 +425,7 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
       mutation(doctor, {
         expectedVersions: { [`Encounter/${encounterId}`]: rootSigned.encounterVersion },
         input: {
-          entries: [{ catalogItemId: 'diagnosis-influenza', role: 'primary' }],
+          entries: [{ catalogItemId: 'diagnosis-influenza', role: 'primary', verificationStatus: 'confirmed' }],
           expectedDraftVersion: 0,
         },
       }, 'PUT'),
@@ -467,8 +467,8 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
         expectedVersions: { [`Encounter/${encounterId}`]: confirmed.encounterVersion },
         input: {
           entries: [
-            { catalogItemId: 'diagnosis-influenza', role: 'primary' },
-            { catalogItemId: 'diagnosis-fever', role: 'secondary' },
+            { catalogItemId: 'diagnosis-influenza', role: 'primary', verificationStatus: 'confirmed' },
+            { catalogItemId: 'diagnosis-fever', role: 'secondary', verificationStatus: 'confirmed' },
           ],
           expectedDraftVersion: confirmed.diagnosisVersion,
         },

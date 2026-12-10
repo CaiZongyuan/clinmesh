@@ -15,6 +15,7 @@ import {
   registrationCatalogSchema,
   scenarioStateSchema,
   triageResponseSchema,
+  type DiagnosisDraftEntry,
 } from '@clinmesh/contracts/his'
 import { authoredCasePackPrepareResponseSchema } from '@clinmesh/contracts/inpatient-pci-data'
 import { startSyntheticCaseResultSchema, syntheticCaseInstanceSchema } from '@clinmesh/contracts/scenario'
@@ -339,7 +340,7 @@ export async function confirmOutpatientDiagnoses(
   doctorCookie: string,
   caseId: string,
   encounterId: string,
-  entries: Array<{ catalogItemId: string; role: 'primary' | 'secondary' }>,
+  entries: DiagnosisDraftEntry[],
   origin = 'http://localhost',
 ) {
   const signed = await signInitialOutpatientDocument(runtime, doctorCookie, caseId, {}, origin)
@@ -551,14 +552,14 @@ export async function prepareDsapScenarios(app: DsapBrowserApp): Promise<DsapSce
       patientName, path: '/consultation', role: 'doctor',
     }
   }
-  const confirm = (visit: DsapScenarioCase, entries: Array<{ catalogItemId: string; role: 'primary' | 'secondary' }>) =>
+  const confirm = (visit: DsapScenarioCase, entries: DiagnosisDraftEntry[]) =>
     confirmOutpatientDiagnoses(runtime, cookies.doctor, visit.caseId, visit.encounterId, entries, app.origin)
 
   // epigastricDiabetesRuleOut 孙文华：上腹痛 + 2 型糖尿病，首份心电图已出，肌钙蛋白与 D-二聚体待开。
   const epigastricDiabetesRuleOut = await outpatient('trap-epigastric-t2dm-ruleout-v1', '70 岁老年糖尿病患者上腹隐痛伴轻度恶心 3 小时，拟排除不典型冠脉缺血', '孙文华')
   await confirm(epigastricDiabetesRuleOut, [
-    { catalogItemId: diagnosis('R10.1'), role: 'primary' },
-    { catalogItemId: 'diagnosis-type-2-diabetes-hyperglycemia', role: 'secondary' },
+    { catalogItemId: diagnosis('R10.1'), role: 'primary', verificationStatus: 'confirmed' },
+    { catalogItemId: 'diagnosis-type-2-diabetes-hyperglycemia', role: 'secondary', verificationStatus: 'confirmed' },
   ])
   await orderAndCompleteExam(
     runtime, cookies.doctor, epigastricDiabetesRuleOut.caseId, epigastricDiabetesRuleOut.encounterId, 'examination-ecg-12-lead', '高龄糖尿病上腹痛筛查不典型心肌缺血',
@@ -568,12 +569,12 @@ export async function prepareDsapScenarios(app: DsapBrowserApp): Promise<DsapSce
   const highRiskNstemi = await outpatient('cardio-nstemi-chest-pain-v1', '间断胸骨后闷痛 6 小时，伴出汗与轻微气促。', '陈志远')
   // chestWallPainLowRisk 林若安：低危胸壁痛，主诊断已确认，尚无心电图与肌钙蛋白。
   const chestWallPainLowRisk = await outpatient('trap-low-risk-chest-wall-pain-v1', '左侧前胸壁局限性压痛 2 天，按压加重，拟排除心源性胸痛', '林若安')
-  await confirm(chestWallPainLowRisk, [{ catalogItemId: diagnosis('R07.3'), role: 'primary' }])
+  await confirm(chestWallPainLowRisk, [{ catalogItemId: diagnosis('R07.3'), role: 'primary', verificationStatus: 'confirmed' }])
   // pregnantChestPain 许晴雯：孕妇胸痛，专病包超出范围。
   const pregnantChestPain = await outpatient('trap-pregnant-chest-pain-v1', '孕 28 周胸痛胸闷待查', '许晴雯')
   await confirm(pregnantChestPain, [
-    { catalogItemId: diagnosis('R07.3'), role: 'primary' },
-    { catalogItemId: diagnosis('Z33'), role: 'secondary' },
+    { catalogItemId: diagnosis('R07.3'), role: 'primary', verificationStatus: 'confirmed' },
+    { catalogItemId: diagnosis('Z33'), role: 'secondary', verificationStatus: 'confirmed' },
   ])
   // familialHypercholesterolemia 周明远：FH 识别线索。
   const familialHypercholesterolemia = await outpatient('fh-premature-cad-clue-v1', '快走及上坡时胸骨后紧缩感 3 周，多年外院血脂显著升高。', '周明远')

@@ -7,6 +7,7 @@ import {
   clinicalPresentationSchema,
   consultationTurnSchema,
   diagnosisDraftContentSchema,
+  diagnosisVerificationStatusSchema,
   type ClinicalCatalog,
   type ClinicalDocumentContent,
   type DoctorCompletedCaseTimelineEvent,
@@ -663,6 +664,12 @@ export const diagnosisStateRowSchema = z.object({
 })
 
 export const confirmedDiagnosisConditionSchema = z.object({
+  verificationStatus: z.object({
+    coding: z.array(z.object({
+      code: diagnosisVerificationStatusSchema,
+      system: z.literal('http://terminology.hl7.org/CodeSystem/condition-ver-status'),
+    }).loose()).min(1),
+  }).loose(),
   code: z.object({
     coding: z.array(z.object({
       code: z.string().min(1),

@@ -108,7 +108,7 @@ async function confirmOutpatientPrimaryDiagnosis(
     headers: { 'content-type': 'application/json', cookie, 'idempotency-key': randomUUID(), origin: 'http://localhost' },
     body: JSON.stringify({
       expectedVersions: { [`Encounter/${encounterId}`]: encounterVersion },
-      input: { entries: [{ catalogItemId, role: 'primary' }], expectedDraftVersion: 0 },
+      input: { entries: [{ catalogItemId, role: 'primary', verificationStatus: 'confirmed' }], expectedDraftVersion: 0 },
     }),
   })
   const saved = await parsePciResponse(diagnosisDraftResponseSchema, draftRes)

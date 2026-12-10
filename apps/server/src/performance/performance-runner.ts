@@ -1009,7 +1009,7 @@ export async function runTrajectoryPerformanceProfile() {
     const diagnosisDraft = (await measure(() => runtime.workflow.saveDiagnosisDraft({
       context: doctorContext,
       encounterId: started.encounterId,
-      entries: [{ catalogItemId: 'diagnosis-hypertension', role: 'primary' }],
+      entries: [{ catalogItemId: 'diagnosis-hypertension', role: 'primary', verificationStatus: 'confirmed' }],
       expectedDraftVersion: 0,
       expectedVersions: { [encounterReference]: consultationEncounterVersion },
       idempotencyKey: 'performance-trajectory-diagnosis-draft',
