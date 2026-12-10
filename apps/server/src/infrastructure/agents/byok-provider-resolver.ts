@@ -452,24 +452,42 @@ function defaultMockAssistantMessage(
       // restricted to concepts advertised by the installed pack in this turn.
       const specialtySnapshot = body.split('### 候选专病与确定性临床快照（零模型只读）\n')[1] ?? ''
       const allowedConcepts = specialtySnapshot.match(/^- 可用于预加载的线索概念：([^\n]+)/m)?.[1]?.trim().split('、') ?? []
-      const syntheticClues: ConsultationClueInput[] = newPatientTurns.flatMap(turn => allowedConcepts.flatMap(conceptCode => {
-        const chestPain = conceptCode.endsWith('chest-pain')
-        const matches = chestPain
-          ? /胸痛|闷痛|胸骨后.*痛/.test(turn.text)
-          : conceptCode.endsWith('chest-tightness') && /胸闷|胸口闷|胸.*发紧/.test(turn.text)
-        if (!matches) return []
-        const denied = chestPain
-          ? /(?:否认|没有|无|没)(?:明显)?(?:胸痛|闷痛|胸骨后疼痛)/.test(turn.text)
-          : /(?:否认|没有|无|没)(?:明显)?(?:胸闷|胸口闷|胸口发紧)/.test(turn.text)
-        return [{
-          conceptCode,
-          assertion: denied ? 'absent' : 'present',
-          subject: /父亲|母亲|家属/.test(turn.text) ? 'family' : 'patient',
-          temporality: /以前|几年前|去年/.test(turn.text) ? 'historical' : 'current',
-          speechAct: 'statement',
-          sourceRefs: [{ turnId: turn.id, quote: turn.text }],
-        }]
-      }))
+      const syntheticClues: ConsultationClueInput[] = newPatientTurns.flatMap(turn => {
+        let subject: ConsultationClueInput['subject'] = 'patient'
+        let temporality: ConsultationClueInput['temporality'] = 'current'
+        return turn.text.split(/[，,。！？!?；;\n]+/).flatMap(rawClause => {
+          const quote = rawClause.trim()
+          // A clause inherits its source turn's local subject/time until an explicit
+          // switch; mixed subjects or times stay unknown rather than implying a trigger.
+          const familyPattern = /(?:我(?:的)?|患者(?:的)?)?(?:父亲|母亲|父母|爸爸|妈妈|家属|家人|兄弟|姐妹|哥哥|姐姐|弟弟|妹妹|丈夫|妻子|儿子|女儿)/g
+          const familySubject = familyPattern.test(quote)
+          const patientSubject = /我|本人|患者/.test(quote.replace(familyPattern, ''))
+          const nextSubject = familySubject && patientSubject ? 'unknown' : familySubject ? 'family' : patientSubject ? 'patient' : subject
+          if (nextSubject !== subject) temporality = 'current'
+          subject = nextSubject
+          const historical = /以前|几年前|去年|既往|过去|曾经|小时候/.test(quote)
+          const current = /今天|昨天|昨晚|现在|目前|这次|如今/.test(quote)
+          if (historical || current) temporality = historical && current ? 'unknown' : historical ? 'historical' : 'current'
+          return allowedConcepts.flatMap<ConsultationClueInput>(conceptCode => {
+            const chestPain = conceptCode.endsWith('chest-pain')
+            const matches = chestPain
+              ? /胸痛|闷痛|胸骨后.*痛/.test(quote)
+              : conceptCode.endsWith('chest-tightness') && /胸闷|胸口闷|胸.*发紧/.test(quote)
+            if (!matches) return []
+            const denied = chestPain
+              ? /(?:否认|没有|无|没)(?:明显)?(?:胸痛|闷痛|胸骨后疼痛)/.test(quote)
+              : /(?:否认|没有|无|没)(?:明显)?(?:胸闷|胸口闷|胸口发紧)/.test(quote)
+            return [{
+              conceptCode,
+              assertion: denied ? 'absent' : 'present',
+              subject,
+              temporality,
+              speechAct: 'statement',
+              sourceRefs: [{ turnId: turn.id, quote }],
+            }]
+          })
+        })
+      })
       const patch: Partial<Record<AmbientClinicalDocumentFieldKey, string>> = {}
       if (!isLocked) {
         if (/过敏|皮疹|青霉素|头孢/.test(latestPatientText)) {

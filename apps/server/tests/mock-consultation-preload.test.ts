@@ -16,12 +16,12 @@ function createMock() {
   return (context: TranscriptContext) => registry.models.completeSimple(model, context)
 }
 
-function ambientContext(): TranscriptContext {
+function ambientContext(patientText = '今天胸口闷痛六小时'): TranscriptContext {
   const meta = { kind: 'ambient-consultation', turnSequenceFrom: 1, turnSequenceTo: 3, roundNumber: 2, previewText: '没有其他不舒服' }
   return normalizeContext({
     messages: [{
       role: 'user', timestamp: 1,
-      content: `<!--CLINMESH_AMBIENT_EVENT:${JSON.stringify(meta)}-->\n【伴随模式】\n### 本轮新增医患对话\n[seq=1 id=turn-chest] 患者(合成患者): 今天胸口闷痛六小时\n[seq=2 id=turn-question] 医生: 还有其他不舒服吗？\n[seq=3 id=turn-neutral] 患者(合成患者): 没有其他不舒服\n### 当前 12 字段病历草稿现状\n- 过敏史(allergyHistory): 【未填】\n### 候选专病与确定性临床快照（零模型只读）\n- 可用于预加载的线索概念：symptom:chest-pain、symptom:chest-tightness`,
+      content: `<!--CLINMESH_AMBIENT_EVENT:${JSON.stringify(meta)}-->\n【伴随模式】\n### 本轮新增医患对话\n[seq=1 id=turn-chest] 患者(合成患者): ${patientText}\n[seq=2 id=turn-question] 医生: 还有其他不舒服吗？\n[seq=3 id=turn-neutral] 患者(合成患者): 没有其他不舒服\n### 当前 12 字段病历草稿现状\n- 过敏史(allergyHistory): 【未填】\n### 候选专病与确定性临床快照（零模型只读）\n- 可用于预加载的线索概念：symptom:chest-pain、symptom:chest-tightness`,
     }],
   })
 }
@@ -51,6 +51,43 @@ const preload: DiseasePackPreload = {
 }
 
 describe('Mock provider consultation preload', () => {
+  it('keeps a current patient symptom separate from a historical family condition in the same reply', async () => {
+    const result = await createMock()(ambientContext('我今天胸痛，父亲以前心梗'))
+    expect(toolCall(result, 'record_consultation_clues')).toMatchObject({ arguments: { clues: [{
+      conceptCode: 'symptom:chest-pain', assertion: 'present', subject: 'patient', temporality: 'current', speechAct: 'statement',
+      sourceRefs: [{ turnId: 'turn-chest', quote: '我今天胸痛' }],
+    }] } })
+  })
+
+  it('keeps a family symptom separate from an explicitly denied patient symptom', async () => {
+    const result = await createMock()(ambientContext('父亲胸痛，我没有胸痛'))
+    expect(toolCall(result, 'record_consultation_clues')).toMatchObject({ arguments: { clues: [
+      {
+        conceptCode: 'symptom:chest-pain', assertion: 'present', subject: 'family', temporality: 'current',
+        sourceRefs: [{ turnId: 'turn-chest', quote: '父亲胸痛' }],
+      },
+      {
+        conceptCode: 'symptom:chest-pain', assertion: 'absent', subject: 'patient', temporality: 'current',
+        sourceRefs: [{ turnId: 'turn-chest', quote: '我没有胸痛' }],
+      },
+    ] } })
+  })
+
+  it.each([
+    { reply: '我父亲以前心梗，胸痛胸闷', subject: 'family', temporality: 'historical', quote: '胸痛胸闷' },
+    { reply: '父亲以前心梗，今天胸痛胸闷', subject: 'family', temporality: 'current', quote: '今天胸痛胸闷' },
+    { reply: '父亲以前心梗，我胸痛胸闷', subject: 'patient', temporality: 'current', quote: '我胸痛胸闷' },
+    { reply: '我以前不舒服，胸痛胸闷', subject: 'patient', temporality: 'historical', quote: '胸痛胸闷' },
+    { reply: '我以前不舒服，现在胸痛胸闷', subject: 'patient', temporality: 'current', quote: '现在胸痛胸闷' },
+    { reply: '父亲以前不舒服我今天胸痛胸闷', subject: 'unknown', temporality: 'unknown', quote: '父亲以前不舒服我今天胸痛胸闷' },
+  ])('keeps conservative clause context for $reply', async ({ reply, subject, temporality, quote }) => {
+    const result = await createMock()(ambientContext(reply))
+    expect(toolCall(result, 'record_consultation_clues')).toMatchObject({ arguments: { clues: [
+      { conceptCode: 'symptom:chest-pain', assertion: 'present', subject, temporality, sourceRefs: [{ turnId: 'turn-chest', quote }] },
+      { conceptCode: 'symptom:chest-tightness', assertion: 'present', subject, temporality, sourceRefs: [{ turnId: 'turn-chest', quote }] },
+    ] } })
+  })
+
   it('extracts symptoms from every new patient turn instead of losing an earlier symptom in a coalesced delta', async () => {
     const result = await createMock()(ambientContext())
     expect(toolCall(result, 'record_consultation_clues')).toMatchObject({
@@ -87,7 +124,7 @@ describe('Mock provider consultation preload', () => {
     const firstMessage = context.messages[0]!
     if (firstMessage.role !== 'user' || typeof firstMessage.content !== 'string') throw new Error('Expected synthetic user input')
     const result = await createMock()({ ...context, messages: [{ ...firstMessage, content: firstMessage.content.replace('今天胸口闷痛六小时', '没有其他情况。\n今天胸口闷痛六小时') }] })
-    expect(toolCall(result, 'record_consultation_clues')).toMatchObject({ arguments: { clues: expect.arrayContaining([expect.objectContaining({ sourceRefs: [{ turnId: 'turn-chest', quote: '没有其他情况。\n今天胸口闷痛六小时' }] })]) } })
+    expect(toolCall(result, 'record_consultation_clues')).toMatchObject({ arguments: { clues: expect.arrayContaining([expect.objectContaining({ sourceRefs: [{ turnId: 'turn-chest', quote: '今天胸口闷痛六小时' }] })]) } })
   })
 
   it('keeps the original general suggestions when the current clue result has no candidate', async () => {
