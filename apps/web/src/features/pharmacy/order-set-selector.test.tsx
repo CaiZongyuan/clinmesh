@@ -268,6 +268,7 @@ describe('OrderSetSelectorBar outpatient & inpatient draft hydration', () => {
     expect((within(examSection).getByLabelText('检查指征') as HTMLTextAreaElement).value).toBe('既有超声草稿指征')
 
     const labSection = document.getElementById('laboratory-tab')!
+    await user.click(within(labSection).getByRole('button', { name: '套用组套' }))
     await user.click(within(labSection).getByRole('button', { name: '套用专病组套' }))
 
     const pendingLabRegion = await screen.findByRole('region', { name: '待开具检验' })
@@ -281,6 +282,7 @@ describe('OrderSetSelectorBar outpatient & inpatient draft hydration', () => {
 
     // Also verify applying directly from ExaminationPage while state.draft exists keeps the ECG pre-fill
     await user.clear(within(examSection).getByLabelText('检查指征'))
+    await user.click(within(examSection).getByRole('button', { name: '套用组套' }))
     await user.click(within(examSection).getByRole('button', { name: '套用专病组套' }))
     await waitFor(() => {
       expect((within(examSection).getByLabelText('检查指征') as HTMLTextAreaElement).value).toBe(ecgIndication)

@@ -2933,14 +2933,11 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     }))
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
 
-    expect(await screen.findByText('尚未选择检验项目')).toBeTruthy()
-    await user.click(within(screen.getByRole('region', { name: '申请列表' })).getByRole('button', { name: /血常规 已开具/ }))
-    await user.click(screen.getAllByRole('checkbox', { name: '选择取消：血常规' }).find(item => item.getAttribute('aria-disabled') !== 'true')!)
-    await user.click(screen.getByRole('button', { name: '集中取消申请' }))
-    const laboratoryCancellationDialog = await screen.findByRole('dialog', { name: '集中取消申请核对' })
-    expect(within(laboratoryCancellationDialog).getByText('血常规')).toBeTruthy()
+    await user.click(await screen.findByRole('button', { name: '取消申请：lab-cbc' }))
+    const laboratoryCancellationDialog = await screen.findByRole('dialog', { name: '取消申请核对' })
+    expect(within(laboratoryCancellationDialog).getByText('lab-cbc')).toBeTruthy()
     await user.click(within(laboratoryCancellationDialog).getByRole('button', { name: '确认取消申请' }))
-    await waitFor(() => expect(screen.getByRole('region', { name: '取消申请逐项结果' }).textContent).toContain('成功 1/1'))
+    await waitFor(() => expect(screen.getByRole('region', { name: '取消申请结果' }).textContent).toContain('lab-cbc：办理成功'))
     expect(laboratoryCancellationRequest).toEqual({
       expectedVersions: {
         'ServiceRequest/service-request-cancellation-1': '1',
