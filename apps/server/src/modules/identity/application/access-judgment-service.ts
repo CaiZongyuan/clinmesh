@@ -5,6 +5,7 @@ import {
   SQL_TRUE,
   combineSqlPredicatesAnd,
   combineSqlPredicatesOr,
+  buildPatientToSubjectTaskSqlPredicate,
   resolveActorKind,
   type ActorContext,
   type BusinessClock,
@@ -504,24 +505,13 @@ export class AccessJudgmentService implements AccessJudgmentPort {
       }
     }
 
-    if (CLINICAL_OUTPATIENT_UNIT_POOL_ROLES.has(actor.roleCode) && actor.organizationId !== undefined) {
-      const isRoot = this.#isHospitalRootOrganization(scope, actor.organizationId)
-      if (this.#repository.hasOutpatientUnitPoolForPatient(scope, {
-        patientId,
-        organizationId: actor.organizationId,
-        isHospitalRootOrg: isRoot,
-      })) {
-        canRead = true
-        if (source === 'denied') source = 'unit-pool'
-      }
-    }
-
     if (CLINICAL_LONGITUDINAL_UNIT_POOL_ROLES.has(actor.roleCode) && actor.organizationId !== undefined) {
       const isRoot = this.#isHospitalRootOrganization(scope, actor.organizationId)
-      if (this.#repository.hasLongitudinalUnitPoolForPatient(scope, {
+      if (this.#repository.hasDepartmentUnitPoolForPatient(scope, {
         patientId,
         organizationId: actor.organizationId,
         isHospitalRootOrg: isRoot,
+        includeOutpatient: CLINICAL_OUTPATIENT_UNIT_POOL_ROLES.has(actor.roleCode),
       })) {
         canRead = true
         if (source === 'denied') source = 'unit-pool'
@@ -637,12 +627,25 @@ export class AccessJudgmentService implements AccessJudgmentPort {
     const actorKind = resolveActorKind(actor)
 
     if (actorKind === 'system') {
-      return this.#buildSystemSubjectPredicate(actor, refs, {
+      const subjectPredicate = this.#buildSystemSubjectPredicate(actor, refs, {
         subjectKind,
         mode,
         currentBusinessTime,
         currentBusinessTimeUtc,
       })
+      if (subjectKind === undefined && refs.subjectKindExpr !== undefined) {
+        return combineSqlPredicatesOr([
+          combineSqlPredicatesAnd([
+            { sql: `${refs.subjectKindExpr} != 'patient'`, params: [] },
+            subjectPredicate,
+          ]),
+          combineSqlPredicatesAnd([
+            { sql: `${refs.subjectKindExpr} = 'patient'`, params: [] },
+            this.#buildPatientSubjectAccessPredicate(actor, refs, mode),
+          ]),
+        ])
+      }
+      return subjectPredicate
     }
 
     if (actor.roleCode === 'administrator') {
@@ -801,23 +804,11 @@ export class AccessJudgmentService implements AccessJudgmentPort {
     const actorKind = resolveActorKind(actor)
 
     if (actorKind === 'system') {
-      const sysClauses: SqlPredicate[] = []
-      if (actor.systemScope?.patientId !== undefined) {
-        sysClauses.push({ sql: `${refs.patientIdExpr} = ?`, params: [actor.systemScope.patientId] })
-      }
-      if (options?.subjectTaskContextBridge !== undefined) {
-        for (const kind of ['outpatient', 'inpatient'] as const) {
-          sysClauses.push(options.subjectTaskContextBridge(kind, subjectRefs =>
-            this.#buildSystemSubjectPredicate(actor, subjectRefs, {
-              subjectKind: kind,
-              mode: 'read',
-              currentBusinessTime,
-              currentBusinessTimeUtc,
-            }),
-          ))
-        }
-      }
-      return combineSqlPredicatesOr(sysClauses)
+      return this.#buildSystemPatientPredicate(actor, refs, {
+        mode: 'read',
+        currentBusinessTime,
+        currentBusinessTimeUtc,
+      }, options?.subjectTaskContextBridge)
     }
 
     if (actor.roleCode === 'administrator') {
@@ -837,19 +828,12 @@ export class AccessJudgmentService implements AccessJudgmentPort {
       }))
     }
 
-    if (CLINICAL_OUTPATIENT_UNIT_POOL_ROLES.has(actor.roleCode) && actor.organizationId !== undefined) {
-      const isRoot = this.#isHospitalRootOrganization(scope, actor.organizationId)
-      clauses.push(this.#repository.buildOutpatientUnitPoolPatientPredicate(refs, {
-        organizationId: actor.organizationId,
-        isHospitalRootOrg: isRoot,
-      }))
-    }
-
     if (CLINICAL_LONGITUDINAL_UNIT_POOL_ROLES.has(actor.roleCode) && actor.organizationId !== undefined) {
       const isRoot = this.#isHospitalRootOrganization(scope, actor.organizationId)
-      clauses.push(this.#repository.buildLongitudinalUnitPoolPatientPredicate(refs, {
+      clauses.push(this.#repository.buildDepartmentUnitPoolPatientPredicate(refs, {
         organizationId: actor.organizationId,
         isHospitalRootOrg: isRoot,
+        includeOutpatient: CLINICAL_OUTPATIENT_UNIT_POOL_ROLES.has(actor.roleCode),
       }))
     }
 
@@ -1018,28 +1002,16 @@ export class AccessJudgmentService implements AccessJudgmentPort {
       epochExpr: refs.epochExpr,
       patientIdExpr: refs.patientIdExpr ?? refs.subjectIdExpr,
     }
-    if (mode === 'read') {
-      const patientPred = this.buildPatientAccessPredicate(actor, patientRefs)
-      if (
-        resolveActorKind(actor) === 'system'
-        && actor.systemScope?.subjectId !== undefined
-        && (actor.systemScope.subjectKind === undefined || actor.systemScope.subjectKind === 'patient')
-      ) {
-        return combineSqlPredicatesOr([
-          patientPred,
-          { sql: `${refs.subjectIdExpr} = ?`, params: [actor.systemScope.subjectId] },
-        ])
-      }
-      return patientPred
+    if (resolveActorKind(actor) === 'system') {
+      return this.#buildSystemPatientPredicate(actor, patientRefs, {
+        mode,
+        ...this.#currentBusinessTimes(actor),
+      })
     }
-    const actorKind = resolveActorKind(actor)
-    if (actorKind === 'system') {
-      const { currentBusinessTime, currentBusinessTimeUtc } = this.#currentBusinessTimes(actor)
-      return this.#buildSystemSubjectPredicate(actor, refs, {
-        subjectKind: 'patient',
-        mode: 'write',
-        currentBusinessTime,
-        currentBusinessTimeUtc,
+    if (mode === 'read') {
+      return this.buildPatientAccessPredicate(actor, patientRefs, {
+        subjectTaskContextBridge: (kind, buildPredicate) =>
+          buildPatientToSubjectTaskSqlPredicate(patientRefs, kind, buildPredicate),
       })
     }
     if (actor.roleCode === 'administrator' || actor.roleCode === 'registrar') {
@@ -1060,6 +1032,53 @@ export class AccessJudgmentService implements AccessJudgmentPort {
         organizationId: actor.organizationId,
         locationId: actor.locationId,
       }))
+    }
+    const { currentBusinessTime, currentBusinessTimeUtc } = this.#currentBusinessTimes(actor)
+    for (const contributor of this.#contributors.values()) {
+      if (!contributor.roles.has(actor.roleCode) || contributor.buildSubjectPredicate === undefined) continue
+      for (const kind of ['outpatient', 'inpatient'] as const) {
+        clauses.push(buildPatientToSubjectTaskSqlPredicate(patientRefs, kind, subjectRefs =>
+          contributor.buildSubjectPredicate?.(actor, subjectRefs, {
+            subjectKind: kind,
+            mode,
+            currentBusinessTime,
+            currentBusinessTimeUtc,
+          }) ?? SQL_FALSE,
+        ))
+      }
+    }
+    return combineSqlPredicatesOr(clauses)
+  }
+
+  #buildSystemPatientPredicate(
+    actor: ActorContext,
+    refs: PatientSqlColumnRefs,
+    context: {
+      readonly mode: 'read' | 'write'
+      readonly currentBusinessTime: string
+      readonly currentBusinessTimeUtc: string
+    },
+    subjectTaskContextBridge?: SubjectTaskContextBridge,
+  ): SqlPredicate {
+    const systemScope = actor.systemScope
+    if (systemScope === undefined) return SQL_FALSE
+    const clauses: SqlPredicate[] = []
+    if (systemScope.patientId !== undefined) {
+      clauses.push({ sql: `${refs.patientIdExpr} = ?`, params: [systemScope.patientId] })
+    }
+    if (systemScope.subjectId !== undefined) {
+      const requestContext = this.#requestContexts.findByCaseId(actor, systemScope.subjectId)
+      if (requestContext !== undefined) {
+        clauses.push({ sql: `${refs.patientIdExpr} = ?`, params: [requestContext.patient_id] })
+      }
+    }
+    const bridge: SubjectTaskContextBridge = subjectTaskContextBridge ?? ((kind, buildPredicate) =>
+      buildPatientToSubjectTaskSqlPredicate(refs, kind, buildPredicate))
+    for (const kind of ['outpatient', 'inpatient'] as const) {
+      clauses.push(bridge(kind, subjectRefs => this.#buildSystemSubjectPredicate(actor, subjectRefs, {
+        ...context,
+        subjectKind: kind,
+      })))
     }
     return combineSqlPredicatesOr(clauses)
   }
@@ -1169,7 +1188,12 @@ export class AccessJudgmentService implements AccessJudgmentPort {
         || systemScope.subjectKind === context.subjectKind
       )
     ) {
-      clauses.push({ sql: `${refs.subjectIdExpr} = ?`, params: [systemScope.subjectId] })
+      clauses.push(combineSqlPredicatesAnd([
+        { sql: `${refs.subjectIdExpr} = ?`, params: [systemScope.subjectId] },
+        systemScope.subjectKind !== undefined && refs.subjectKindExpr !== undefined
+          ? { sql: `${refs.subjectKindExpr} = ?`, params: [systemScope.subjectKind] }
+          : SQL_TRUE,
+      ]))
     }
     if (systemScope.patientId !== undefined && refs.patientIdExpr !== undefined) {
       clauses.push({ sql: `${refs.patientIdExpr} = ?`, params: [systemScope.patientId] })
@@ -1191,7 +1215,14 @@ export class AccessJudgmentService implements AccessJudgmentPort {
           currentBusinessTime: context.currentBusinessTime,
           currentBusinessTimeUtc: context.currentBusinessTimeUtc,
         })
-        if (predicate !== undefined) clauses.push(predicate)
+        if (predicate !== undefined) {
+          clauses.push(context.subjectKind === undefined && refs.subjectKindExpr !== undefined
+            ? combineSqlPredicatesAnd([
+              { sql: `${refs.subjectKindExpr} = ?`, params: [kind] },
+              predicate,
+            ])
+            : predicate)
+        }
       }
     }
     return combineSqlPredicatesOr(clauses)

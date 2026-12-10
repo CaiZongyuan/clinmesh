@@ -28,9 +28,18 @@ import {
   restoreDatabase,
   type ClinMeshDatabase,
 } from '../src/infrastructure/sqlite/database.ts'
+import { inpatientCommandResponseSchema } from '@clinmesh/contracts/inpatient'
+import {
+  ClinicalRequestContextRepository,
+  FhirRepository,
+  type ActorContext,
+  type SystemActorScope,
+} from '../src/kernel/index.ts'
+import { instrumentSqliteDriver } from '../src/infrastructure/sqlite/performance-observer.ts'
 import {
   ACCESS_JUDGMENT_PORT,
   CARE_TEAM_WRITE_PORT,
+  AccessJudgmentService,
   CareTeamService,
   IdentityError,
   type IdentityErrorCode,
@@ -1663,6 +1672,171 @@ describe('W4-1a SQL pushdown parity vs per-item judgment and strict EXPLAIN QUER
     while (cleanups.length > 0) {
       await cleanups.pop()!()
     }
+  })
+
+  it('matches patient and polymorphic SQL judgments for encounter-scoped system actors and task-linked staff without cross-kind access', async () => {
+    const { password, runtime } = await setupW4Runtime(cleanups, 'clinmesh-w4-1a-system-patient-')
+    const registrarCookie = await signIn(runtime, 'registrar@demo.clinmesh.local', password)
+    const registrar = (await runtime.identity.resolveSessionContext(new Headers({ cookie: registrarCookie }))).actor
+    const outpatientPatient = await createSyntheticPatient({ runtime, registrarCookie, name: '系统门诊患者' })
+    const inpatientPatient = await createSyntheticPatient({ runtime, registrarCookie, name: '系统住院患者' })
+    const unrelatedPatient = await createSyntheticPatient({ runtime, registrarCookie, name: '系统范围外患者' })
+    const catalog = runtime.workflow.registrationCatalog(registrar)
+    const registered = runtime.workflow.register({
+      context: registrar,
+      expectedVersions: { [`Patient/${outpatientPatient.id}`]: outpatientPatient.versionId! },
+      idempotencyKey: randomUUID(),
+      registration: {
+        patientId: outpatientPatient.id,
+        departmentId: catalog.departments[0]!.id,
+        locationId: catalog.locations[0]!.id,
+        visitTypeId: catalog.visitTypes[0]!.id,
+        visitDate: catalog.virtualDate,
+      },
+    }).data
+    const requestContexts = new ClinicalRequestContextRepository(runtime.database)
+    const outpatientContext = requestContexts.findByEncounterId(registrar, registered.encounterId)
+    expect(outpatientContext).toBeDefined()
+    const admissionResponse = await runtime.app.request('/api/his/v1/inpatient/admissions', {
+      method: 'POST',
+      headers: {
+        cookie: registrarCookie,
+        origin: ORIGIN,
+        'content-type': 'application/json',
+        'idempotency-key': randomUUID(),
+      },
+      body: JSON.stringify({ input: {
+        expectedEpoch: registrar.epoch,
+        patientId: inpatientPatient.id,
+        patientVersion: inpatientPatient.versionId,
+        admissionRoute: 'direct',
+        wardId: 'ward-general',
+        depositFen: 0,
+      } }),
+    })
+    expect(admissionResponse.status, await admissionResponse.clone().text()).toBe(200)
+    const admission = inpatientCommandResponseSchema.parse(await admissionResponse.json()).data.admission
+    const access = runtime.moduleHost.ports.resolve(ACCESS_JUDGMENT_PORT)
+    const baseActor: ActorContext = {
+      workspaceId: registrar.workspaceId,
+      epoch: registrar.epoch,
+      scenarioRunId: registrar.scenarioRunId,
+      actorId: 'actor-system-background',
+      actorKind: 'system',
+      roleCode: 'system-background',
+    }
+    const cases: ReadonlyArray<{
+      readonly scope: SystemActorScope | undefined
+      readonly allowedPatientIds: readonly string[]
+    }> = [
+      { scope: { subjectKind: 'outpatient', subjectId: outpatientContext!.case_id }, allowedPatientIds: [outpatientPatient.id] },
+      { scope: { subjectKind: 'inpatient', subjectId: admission.id }, allowedPatientIds: [inpatientPatient.id] },
+      { scope: { subjectId: outpatientContext!.case_id }, allowedPatientIds: [outpatientPatient.id] },
+      { scope: { subjectId: admission.id }, allowedPatientIds: [inpatientPatient.id] },
+      { scope: { patientId: unrelatedPatient.id }, allowedPatientIds: [unrelatedPatient.id] },
+      { scope: { subjectId: outpatientContext!.case_id, patientId: inpatientPatient.id }, allowedPatientIds: [outpatientPatient.id, inpatientPatient.id] },
+      { scope: { subjectKind: 'outpatient', subjectId: 'missing-case' }, allowedPatientIds: [] },
+      { scope: { subjectKind: 'patient', subjectId: unrelatedPatient.id }, allowedPatientIds: [] },
+      { scope: { subjectKind: 'care-plan', subjectId: 'shared-longitudinal-id' }, allowedPatientIds: [] },
+      { scope: { subjectKind: 'diagnostic-closure', subjectId: 'shared-longitudinal-id' }, allowedPatientIds: [] },
+      { scope: undefined, allowedPatientIds: [] },
+    ]
+    const subjectFixtures: ReadonlyArray<z.infer<typeof subjectListRowSchema>> = [
+      ...[outpatientPatient, inpatientPatient, unrelatedPatient].map(patient => ({
+        subject_kind: 'patient' as const, subject_id: patient.id, patient_id: patient.id,
+      })),
+      { subject_kind: 'outpatient', subject_id: outpatientContext!.case_id, patient_id: outpatientPatient.id },
+      { subject_kind: 'inpatient', subject_id: admission.id, patient_id: inpatientPatient.id },
+      { subject_kind: 'diagnostic-closure', subject_id: outpatientContext!.case_id, patient_id: unrelatedPatient.id },
+      { subject_kind: 'care-plan', subject_id: 'shared-longitudinal-id', patient_id: unrelatedPatient.id },
+      { subject_kind: 'diagnostic-closure', subject_id: 'shared-longitudinal-id', patient_id: unrelatedPatient.id },
+    ]
+    runtime.database.driver.exec(`
+      CREATE TEMP TABLE temp_w4_system_subjects (
+        workspace_id TEXT, epoch TEXT, subject_kind TEXT, subject_id TEXT, patient_id TEXT
+      )
+    `)
+    for (const row of subjectFixtures) {
+      runtime.database.driver.prepare('INSERT INTO temp_w4_system_subjects VALUES (?, ?, ?, ?, ?)').run(
+        registrar.workspaceId, registrar.epoch, row.subject_kind, row.subject_id, row.patient_id,
+      )
+    }
+    const actors: Array<{ readonly actor: ActorContext; readonly allowedPatientIds: readonly string[] }> = cases.map(({ scope, allowedPatientIds }) => ({
+      actor: { ...baseActor, systemScope: scope }, allowedPatientIds,
+    }))
+    const cashierCookie = await signIn(runtime, 'cashier@demo.clinmesh.local', password)
+    const cashier = (await runtime.identity.resolveSessionContext(new Headers({ cookie: cashierCookie }))).actor
+    const cashierPatientIds = [outpatientPatient, inpatientPatient, unrelatedPatient]
+      .filter(patient => access.evaluatePatientAccess(cashier, patient.id).canWrite).map(patient => patient.id)
+    expect(cashierPatientIds).toContain(inpatientPatient.id)
+    expect(cashierPatientIds).not.toContain(unrelatedPatient.id)
+    actors.push({ actor: cashier, allowedPatientIds: cashierPatientIds })
+    for (const { actor, allowedPatientIds } of actors) {
+      const expectedIds = [...allowedPatientIds].toSorted()
+      for (const mode of ['read', 'write'] as const) {
+        const perItemIds = [outpatientPatient, inpatientPatient, unrelatedPatient]
+          .filter(patient => {
+            const decision = access.evaluateSubjectAccess(actor, { subjectKind: 'patient', subjectId: patient.id })
+            return mode === 'read' ? decision.canRead : decision.canWrite
+          })
+          .map(patient => patient.id).toSorted()
+        expect(perItemIds).toEqual(expectedIds)
+        for (const polymorphic of [false, true]) {
+          const predicate = access.buildSubjectAccessPredicate(actor, {
+            workspaceIdExpr: 's.workspace_id',
+            epochExpr: 's.epoch',
+            subjectIdExpr: 's.subject_id',
+            ...(polymorphic ? { subjectKindExpr: 's.subject_kind', patientIdExpr: 's.patient_id' } : {}),
+          }, { ...(polymorphic ? {} : { subjectKind: 'patient' as const }), mode })
+          const expectedKeys = subjectFixtures
+            .filter(row => polymorphic || row.subject_kind === 'patient')
+            .filter(row => {
+              const decision = access.evaluateSubjectAccess(actor, {
+                subjectKind: row.subject_kind, subjectId: row.subject_id, patientId: row.patient_id,
+              })
+              return mode === 'read' ? decision.canRead : decision.canWrite
+            }).map(row => `${row.subject_kind}:${row.subject_id}`).toSorted()
+          const rows = z.array(subjectListRowSchema).parse(runtime.database.driver.prepare(`
+            SELECT s.subject_kind, s.subject_id, s.patient_id FROM temp_w4_system_subjects AS s
+            WHERE s.workspace_id = ? AND s.epoch = ?
+              ${polymorphic ? '' : "AND s.subject_kind = 'patient'"}
+              AND (${predicate.sql})
+            ORDER BY s.subject_kind, s.subject_id
+          `).all(actor.workspaceId, actor.epoch, ...predicate.params))
+          expect(
+            rows.map(row => `${row.subject_kind}:${row.subject_id}`),
+            `actor=${actor.roleCode} scope=${JSON.stringify(actor.systemScope)} mode=${mode} polymorphic=${polymorphic}`,
+          ).toEqual(expectedKeys)
+        }
+      }
+    }
+  })
+
+  it('uses one organization lookup and one combined patient unit-pool query per judgment', async () => {
+    const { password, runtime } = await setupW4Runtime(cleanups, 'clinmesh-w4-1a-pool-queries-')
+    const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local', password)
+    const actor = (await runtime.identity.resolveSessionContext(new Headers({ cookie: doctorCookie }))).actor
+    const queries: string[] = []
+    const database: ClinMeshDatabase = {
+      ...runtime.database,
+      close: () => runtime.database.close(),
+      diagnostics: () => runtime.database.diagnostics(),
+      driver: instrumentSqliteDriver(runtime.database.driver, {
+        observeStatement: measurement => { if (measurement.kind === 'query') queries.push(measurement.sql) },
+        observeTransaction: () => {},
+      }),
+    }
+    const access = new AccessJudgmentService({ database, fhir: new FhirRepository(database) })
+    expect(access.evaluatePatientAccess(actor, 'patient-without-assignments')).toEqual({
+      canRead: false, canWrite: false, source: 'denied',
+    })
+    expect(queries.filter(sql => sql.includes('FROM care_team_assignment'))).toHaveLength(2)
+    expect(queries.filter(sql => sql.includes('FROM fhir_resource'))).toHaveLength(1)
+    queries.length = 0
+    access.buildPatientAccessPredicate(actor, {
+      workspaceIdExpr: 'p.workspace_id', epochExpr: 'p.epoch', patientIdExpr: 'p.resource_id',
+    })
+    expect(queries).toHaveLength(1)
   })
 
   it('matches per-item evaluateSubjectAccess and evaluatePatientAccess identically across all roles/modes/subjectKinds and uses care_team_* indexes with patient_id lookup and zero SCAN on table or aliases', async () => {
