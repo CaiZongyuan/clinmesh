@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { diseasePackPreloadProfileSchema, diseasePackPreloadSchema } from './disease-pack-preload.ts'
 import {
   clinicalFactCategorySchema,
   clinicalFactLedgerSchema,
@@ -424,6 +425,7 @@ export const diseasePackSchema = z.object({
   manifest: diseasePackManifestSchema,
   orderSets: z.array(diseasePackOrderSetSchema).max(32).optional(),
   pointScales: z.array(diseasePackPointScaleSchema).max(16).optional(),
+  preloadProfile: diseasePackPreloadProfileSchema.optional(),
   qualityTightenings: diseasePackQualityTighteningsSchema.default({ redLineRules: [], validityOverrides: [] }),
   questionnaireItems: z.array(diseasePackQuestionnaireItemSchema).max(64).optional(),
   readinessTasks: z.array(diseasePackReadinessTaskSchema).max(32).default([]),
@@ -434,6 +436,22 @@ export const diseasePackSchema = z.object({
   toolPolicy: diseasePackToolPolicySchema,
   triggers: z.array(diseasePackTriggerRuleSchema).min(1).max(32),
 }).strict().superRefine((pack, ctx) => {
+  if (pack.preloadProfile !== undefined) {
+    const references = [
+      ['questionnaireItemCodes', pack.preloadProfile.questionnaireItemCodes, new Set((pack.questionnaireItems ?? []).map(item => item.code))],
+      ['ruleOutChecklistIds', pack.preloadProfile.ruleOutChecklistIds, new Set((pack.ruleOutChecklist ?? []).map(item => item.id))],
+      ['topicIds', pack.preloadProfile.topicIds, new Set((pack.guidelineTopics ?? []).map(item => item.id))],
+    ] as const
+    for (const [field, declared, available] of references) {
+      for (const [index, id] of declared.entries()) {
+        if (!available.has(id)) ctx.addIssue({
+          code: 'custom',
+          message: `Preload profile references undeclared ${field}: ${id}`,
+          path: ['preloadProfile', field, index],
+        })
+      }
+    }
+  }
   if (pack.manifest.packType === 'full') {
     if (pack.stages.length === 0) {
       ctx.addIssue({
@@ -613,8 +631,12 @@ export type DiseasePackRuntimeEntry = z.infer<typeof diseasePackRuntimeEntrySche
 
 export const diseasePackRuntimeBundleSchema = z.object({
   activeQuestionnaireItems: z.array(deduplicatedQuestionnaireItemSchema).max(128).optional(),
+  consultationCluesVersion: z.number().int().nonnegative().optional(),
   evaluatedAt: dt,
   packs: z.array(diseasePackRuntimeEntrySchema),
+  preloadConceptCodes: z.array(boundedCode).max(128).optional(),
+  preloadSourceRevision: z.number().int().nonnegative().optional(),
+  preloads: z.array(diseasePackPreloadSchema).max(32).optional(),
   subjectId: boundedId,
   subjectKind: z.enum(['outpatient', 'inpatient']),
 }).strict()
