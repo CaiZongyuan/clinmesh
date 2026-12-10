@@ -32,7 +32,9 @@ export type AccessAssignmentRow = z.infer<typeof accessAssignmentRowSchema>
 
 type Scope = Pick<RepositoryContext, 'workspaceId' | 'epoch'>
 
-const PERSONAL_TEAM_ROLES_SQL = `'outpatient-attending', 'inpatient-attending', 'followup-nurse'`
+const PERSONAL_TEAM_ROLES_SQL = `'outpatient-attending', 'inpatient-attending', 'followup-nurse', 'backup-doctor'`
+const LONGITUDINAL_SUBJECT_KINDS_SQL = `'diagnostic-closure', 'care-plan', 'patient'`
+const LONGITUDINAL_NON_PATIENT_SUBJECT_KINDS_SQL = `'diagnostic-closure', 'care-plan'`
 
 /**
  * 访问裁决底层 SQL 仓储（严格限定在 `modules/identity/infra/`，仅引用 `care_team_assignment` 表）。
@@ -221,40 +223,70 @@ export class AccessJudgmentRepository {
     )
   }
 
-  hasOutpatientUnitPoolForPatient(
+  hasDepartmentUnitPoolForPatient(
     scope: Scope,
     input: {
       readonly patientId: string
       readonly organizationId: string
       readonly isHospitalRootOrg: boolean
+      readonly includeOutpatient: boolean
     },
   ): boolean {
+    const predicate = this.buildDepartmentUnitPoolPatientPredicate({
+      workspaceIdExpr: '?',
+      epochExpr: '?',
+      patientIdExpr: '?',
+    }, input)
+    return this.#database.driver.prepare(`SELECT 1 WHERE ${predicate.sql}`).get(
+      scope.workspaceId,
+      scope.epoch,
+      input.patientId,
+      ...predicate.params,
+    ) !== undefined
+  }
+
+  listLongitudinalUnitPoolForSubject(
+    scope: Scope,
+    input: {
+      readonly subjectKind: 'diagnostic-closure' | 'care-plan' | 'patient'
+      readonly subjectId: string
+      readonly organizationId: string
+      readonly isHospitalRootOrg: boolean
+    },
+  ): AccessAssignmentRow[] {
     if (input.isHospitalRootOrg) {
-      return this.#database.driver.prepare(`
-        SELECT 1
+      return z.array(accessAssignmentRowSchema).parse(
+        this.#database.driver.prepare(`
+          SELECT
+            assignment_id, patient_id, subject_kind, subject_id,
+            team_role, organization_id, location_id, practitioner_role_id,
+            status, readonly_until
+          FROM care_team_assignment
+          WHERE workspace_id = ?
+            AND epoch = ?
+            AND subject_kind = ?
+            AND subject_id = ?
+            AND team_role = 'unit-pool'
+            AND status = 'active'
+        `).all(scope.workspaceId, scope.epoch, input.subjectKind, input.subjectId),
+      )
+    }
+    return z.array(accessAssignmentRowSchema).parse(
+      this.#database.driver.prepare(`
+        SELECT
+          assignment_id, patient_id, subject_kind, subject_id,
+          team_role, organization_id, location_id, practitioner_role_id,
+          status, readonly_until
         FROM care_team_assignment
         WHERE workspace_id = ?
           AND epoch = ?
-          AND patient_id = ?
-          AND status = 'active'
+          AND subject_kind = ?
+          AND subject_id = ?
           AND team_role = 'unit-pool'
-          AND subject_kind = 'outpatient'
-        LIMIT 1
-      `).get(scope.workspaceId, scope.epoch, input.patientId) !== undefined
-    }
-    return this.#database.driver.prepare(`
-      SELECT 1
-      FROM care_team_assignment
-      WHERE workspace_id = ?
-        AND epoch = ?
-        AND team_role = 'unit-pool'
-        AND organization_id = ?
-        AND location_id IS NULL
-        AND patient_id = ?
-        AND status = 'active'
-        AND subject_kind = 'outpatient'
-      LIMIT 1
-    `).get(scope.workspaceId, scope.epoch, input.organizationId, input.patientId) !== undefined
+          AND organization_id = ?
+          AND status = 'active'
+      `).all(scope.workspaceId, scope.epoch, input.subjectKind, input.subjectId, input.organizationId),
+    )
   }
 
   listInpatientUnitPoolForSubject(
@@ -337,7 +369,7 @@ export class AccessJudgmentRepository {
     refs: SubjectSqlColumnRefs,
     input: {
       readonly practitionerRoleId: string
-      readonly subjectKind?: 'outpatient' | 'inpatient' | undefined
+      readonly subjectKind?: CareTeamSubjectKind | undefined
       readonly mode: 'read' | 'write'
       readonly currentBusinessTimeUtc: string
     },
@@ -426,6 +458,52 @@ export class AccessJudgmentRepository {
     }
   }
 
+  buildPersonalPatientWritePredicate(
+    refs: PatientSqlColumnRefs,
+    input: {
+      readonly practitionerRoleId: string
+    },
+  ): SqlPredicate {
+    return {
+      sql: `EXISTS (
+        SELECT 1
+        FROM care_team_assignment AS cta
+        WHERE cta.workspace_id = ${refs.workspaceIdExpr}
+          AND cta.epoch = ${refs.epochExpr}
+          AND cta.practitioner_role_id = ?
+          AND cta.patient_id = ${refs.patientIdExpr}
+          AND cta.status = 'active'
+          AND cta.team_role IN (${PERSONAL_TEAM_ROLES_SQL})
+          AND (cta.team_role != 'backup-doctor' OR cta.subject_kind = 'patient')
+      )`,
+      params: [input.practitionerRoleId],
+    }
+  }
+
+  buildInpatientUnitPoolPatientWritePredicate(
+    refs: PatientSqlColumnRefs,
+    input: {
+      readonly organizationId: string
+      readonly locationId: string
+    },
+  ): SqlPredicate {
+    return {
+      sql: `EXISTS (
+        SELECT 1
+        FROM care_team_assignment AS cta
+        WHERE cta.workspace_id = ${refs.workspaceIdExpr}
+          AND cta.epoch = ${refs.epochExpr}
+          AND cta.team_role = 'unit-pool'
+          AND cta.organization_id = ?
+          AND cta.location_id = ?
+          AND cta.patient_id = ${refs.patientIdExpr}
+          AND cta.status = 'active'
+          AND cta.subject_kind = 'inpatient'
+      )`,
+      params: [input.organizationId, input.locationId],
+    }
+  }
+
   buildOutpatientUnitPoolSubjectPredicate(
     refs: SubjectSqlColumnRefs,
     input: {
@@ -470,42 +548,75 @@ export class AccessJudgmentRepository {
     }
   }
 
-  buildOutpatientUnitPoolPatientPredicate(
+  buildDepartmentUnitPoolPatientPredicate(
     refs: PatientSqlColumnRefs,
     input: {
       readonly organizationId: string
       readonly isHospitalRootOrg: boolean
+      readonly includeOutpatient: boolean
     },
   ): SqlPredicate {
-    if (input.isHospitalRootOrg) {
-      return {
-        sql: `EXISTS (
-          SELECT 1
-          FROM care_team_assignment AS cta
-          WHERE cta.workspace_id = ${refs.workspaceIdExpr}
-            AND cta.epoch = ${refs.epochExpr}
-            AND cta.patient_id = ${refs.patientIdExpr}
-            AND cta.status = 'active'
-            AND cta.team_role = 'unit-pool'
-            AND cta.subject_kind = 'outpatient'
-        )`,
-        params: [],
-      }
-    }
+    const subjectKindClause = input.includeOutpatient
+      ? input.isHospitalRootOrg
+        ? `cta.subject_kind IN ('outpatient', ${LONGITUDINAL_SUBJECT_KINDS_SQL})`
+        : `(cta.subject_kind IN (${LONGITUDINAL_SUBJECT_KINDS_SQL})
+            OR (cta.subject_kind = 'outpatient' AND cta.location_id IS NULL))`
+      : `cta.subject_kind IN (${LONGITUDINAL_SUBJECT_KINDS_SQL})`
+    const organizationClause = input.isHospitalRootOrg ? '' : 'AND cta.organization_id = ?'
     return {
       sql: `EXISTS (
         SELECT 1
         FROM care_team_assignment AS cta
         WHERE cta.workspace_id = ${refs.workspaceIdExpr}
           AND cta.epoch = ${refs.epochExpr}
-          AND cta.team_role = 'unit-pool'
-          AND cta.organization_id = ?
-          AND cta.location_id IS NULL
           AND cta.patient_id = ${refs.patientIdExpr}
           AND cta.status = 'active'
-          AND cta.subject_kind = 'outpatient'
+          AND cta.team_role = 'unit-pool'
+          AND ${subjectKindClause}
+          ${organizationClause}
       )`,
-      params: [input.organizationId],
+      params: input.isHospitalRootOrg ? [] : [input.organizationId],
+    }
+  }
+
+  buildLongitudinalUnitPoolSubjectPredicate(
+    refs: SubjectSqlColumnRefs,
+    input: {
+      readonly subjectKind?: 'diagnostic-closure' | 'care-plan' | 'patient' | undefined
+      readonly excludePatientSubjectKind?: boolean | undefined
+      readonly organizationId: string
+      readonly isHospitalRootOrg: boolean
+    },
+  ): SqlPredicate {
+    const patientClause = refs.patientIdExpr === undefined
+      ? ''
+      : `AND cta.patient_id = ${refs.patientIdExpr}`
+    const allowedKindsSql = input.excludePatientSubjectKind === true
+      ? LONGITUDINAL_NON_PATIENT_SUBJECT_KINDS_SQL
+      : LONGITUDINAL_SUBJECT_KINDS_SQL
+    const params: Array<string | number> = []
+    const subjectKindClause = input.subjectKind !== undefined
+      ? (params.push(input.subjectKind), 'AND cta.subject_kind = ?')
+      : refs.subjectKindExpr !== undefined
+        ? `AND cta.subject_kind = ${refs.subjectKindExpr} AND cta.subject_kind IN (${allowedKindsSql})`
+        : `AND cta.subject_kind IN (${allowedKindsSql})`
+    const orgClause = input.isHospitalRootOrg
+      ? ''
+      : (params.push(input.organizationId), 'AND cta.organization_id = ?')
+    return {
+      sql: `EXISTS (
+        SELECT 1
+        FROM care_team_assignment AS cta
+        WHERE cta.workspace_id = ${refs.workspaceIdExpr}
+          AND cta.epoch = ${refs.epochExpr}
+          ${patientClause}
+          AND cta.status = 'active'
+          AND cta.team_role = 'unit-pool'
+          ${subjectKindClause}
+          ${orgClause}
+          AND cta.subject_id = ${refs.subjectIdExpr}
+      )`,
+      params,
     }
   }
 

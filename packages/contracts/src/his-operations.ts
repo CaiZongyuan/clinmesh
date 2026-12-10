@@ -462,7 +462,7 @@ const operationCliMetadataList = [
     },
     risk: 'read',
     roles: ['administrator', 'outpatient-doctor', 'inpatient-doctor', 'ward-nurse', 'medical-records'],
-    summary: '列出已注册声明式专病包 v2 清单及其 formatVersion、publisher、trustLevel、contentHash（及兼容别名 fingerprint）、包类型与支持任务列表；不修改业务事实',
+    summary: '列出已注册声明式专病包 v2 清单及其 formatVersion、publisher、trustLevel、contentHash（及兼容别名 fingerprint）、包类型、支持任务与进程内只读算子故障降级状态（可选 degradation，不入库）；不修改业务事实',
     version: 1,
   },
   {
@@ -1121,7 +1121,7 @@ const operationCliMetadataList = [
     requirements: { expectedVersions: false, idempotency: 'none' },
     risk: 'read',
     roles: ['outpatient-doctor'],
-    summary: '基于只读临床事实总账评估门诊病例激活的专病包、当前阶段、就绪状态与允许工具策略',
+    summary: '基于只读临床事实总账评估门诊病例激活的专病包、当前阶段、就绪状态、允许工具策略与进程内只读算子故障降级状态（可选 degradation，不入库且不进入启停命令回执）',
     version: 1,
   },
   {
@@ -3345,7 +3345,7 @@ const operationCliMetadataList = [
     requirements: { expectedVersions: false, idempotency: 'none' },
     risk: 'read',
     roles: ['inpatient-doctor', 'ward-nurse', 'medical-records'],
-    summary: '基于只读临床事实总账评估住院患者激活的专病包、当前阶段、就绪状态与允许工具策略',
+    summary: '基于只读临床事实总账评估住院患者激活的专病包、当前阶段、就绪状态、允许工具策略与进程内只读算子故障降级状态（可选 degradation，不入库且不进入启停命令回执）',
     version: 1,
   },
   {

@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash } from 'node:crypto'
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
+import type { CareTeamSubjectKind } from '@clinmesh/contracts/care-team'
 import { clinicalQualityReceiptSchema, type ClinicalQualityReceipt } from '@clinmesh/contracts/clinical-quality'
 import { systemRoleCodeSchema, type ActorKind } from '@clinmesh/contracts/his'
 import { getHisOperation, isHisOperationPreviewable, listHisOperations } from '@clinmesh/contracts/his-operations'
@@ -28,7 +29,7 @@ export type SyncTransactionResult<T> = T extends PromiseLike<unknown> ? never : 
 
 export interface SystemActorScope {
   readonly patientId?: string | undefined
-  readonly subjectKind?: 'outpatient' | 'inpatient' | undefined
+  readonly subjectKind?: CareTeamSubjectKind | undefined
   readonly subjectId?: string | undefined
   readonly requestId?: string | undefined
 }

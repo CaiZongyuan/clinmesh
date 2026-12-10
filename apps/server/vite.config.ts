@@ -1,13 +1,15 @@
-import { cpSync, existsSync, rmSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, rmSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
 import { defineConfig, type Plugin } from 'vite'
 
 /**
- * 将官方内置 v2 专病包与医院基础层配置随服务端生产构建一并输出至 `dist/`，
- * 确保在无源码树的独立运行环境中可加载全部官方专病包。
+ * 将官方内置 v2 专病包、医院基础层配置与 QuickJS 算子沙箱 WebAssembly 文件
+ * 随服务端生产构建一并输出至 `dist/`，确保在无源码树的独立运行环境中可加载全部官方专病包与算子沙箱。
  */
 function shipOfficialRuntimeAssetsPlugin(): Plugin {
   const packageRoot = import.meta.dirname
+  const req = createRequire(import.meta.url)
   return {
     name: 'clinmesh-ship-official-runtime-assets',
     closeBundle() {
@@ -19,6 +21,8 @@ function shipOfficialRuntimeAssetsPlugin(): Plugin {
         rmSync(targetDir, { force: true, recursive: true })
         cpSync(sourceDir, targetDir, { recursive: true })
       }
+      const quickJsWasmSource = req.resolve('quickjs-wasi/quickjs.wasm')
+      copyFileSync(quickJsWasmSource, resolve(distDir, 'quickjs.wasm'))
     },
   }
 }
@@ -39,6 +43,8 @@ export default defineConfig({
         /^@duckdb\//,
         /^@earendil-works\/pi-ai(?:\/|$)/,
         /^@struktoai\/mirage-(?:core|node|pi-durable)(?:\/|$)/,
+        'quickjs-wasi',
+        /^quickjs-wasi(?:\/|$)/,
       ],
       input: {
         'database-cli': 'src/database-cli.ts',
@@ -47,6 +53,7 @@ export default defineConfig({
         'guideline-prepare': 'src/guideline-prepare.ts',
         'guideline-package': 'src/guideline-package.ts',
         'drg-rules-prepare': 'src/drg-rules-prepare.ts',
+        'operator-sandbox': 'src/modules/clinical-evidence/infra/operator-sandbox.ts',
         index: 'src/index.ts',
       },
       output: {

@@ -21,8 +21,11 @@ import type { ClinicalScoreBundle } from '@clinmesh/contracts/clinical-scores'
 import type { ConceptVocabulary } from '@clinmesh/contracts/concept-vocabulary'
 import type {
   DeduplicatedQuestionnaireItem,
+  DiseasePackDegradationState,
   DiseasePackRuntimeEntry,
   EffectiveDiseasePack,
+  OperatorParamValue,
+  PlatformOperatorResult,
   diseasePackToggleBodySchema,
   diseasePackToolAuthorizeBodySchema,
 } from '@clinmesh/contracts/disease-pack'
@@ -503,8 +506,20 @@ export interface ClinicalEvidenceDiseasePackRegistryPort {
     effective: EffectiveDiseasePack,
     compute: (effective: EffectiveDiseasePack) => T,
   ): T
+  getPackDegradation?(packId: string, version?: string): DiseasePackDegradationState | undefined
   hasPack(packId: string, version?: string): boolean
   resolvePackVocabulary(effective: EffectiveDiseasePack): ConceptVocabulary
+}
+
+export interface ExecuteDiseasePackOperatorInput {
+  readonly asOf: string
+  readonly context: ActorContext
+  readonly operatorId: string
+  readonly operatorVersion?: number | undefined
+  readonly packId: string
+  readonly packVersion: string
+  readonly params?: Readonly<Record<string, OperatorParamValue>> | undefined
+  readonly patientId: string
 }
 
 export interface ClinicalEvidenceActiveRuntimeSummary {
@@ -526,6 +541,7 @@ export interface ClinicalEvidenceDiseasePackRuntimePort {
     asOf: string,
     precomputedLedger?: ClinicalFactLedger,
   ): ClinicalEvidenceActiveRuntimeSummary
+  executePackOperator(input: ExecuteDiseasePackOperatorInput): Promise<PlatformOperatorResult>
   readExitMetadata(
     context: Pick<ActorContext, 'workspaceId' | 'epoch'>,
     subjectKind: 'outpatient' | 'inpatient',
@@ -724,6 +740,7 @@ export interface ClinicalEvidencePort extends ClinicalEvidenceRouterPort {
   readonly factLedger: ClinicalEvidenceFactLedgerPort
   readonly diseasePacks: ClinicalEvidenceDiseasePackRuntimePort
   readonly externalEvidenceSource: ExternalEvidenceSourcePort
+  executePackOperator(input: ExecuteDiseasePackOperatorInput): Promise<PlatformOperatorResult>
   setExternalEvidenceSource?(source: ExternalEvidenceSourcePort): void
   attachOutpatientSubjectResolver(resolver: OutpatientSubjectResolverPort | undefined): void
   attachInpatientSubjectResolver(resolver: InpatientSubjectResolverPort | undefined): void

@@ -30,6 +30,7 @@ import type {
   ClinicalEvidencePort,
   DiseasePackExamScorerPort,
   DiseasePackGoldenBaselineProvider,
+  ExecuteDiseasePackOperatorInput,
   ExternalEvidenceSourcePort,
   ExternalVisibleHistoryReader,
   InpatientSubjectResolverPort,
@@ -274,6 +275,10 @@ export class ClinicalEvidenceService implements ClinicalEvidencePort {
 
   listDiseasePackCatalog(context: ActorContext) {
     return this.diseasePacks.listCatalog(context)
+  }
+
+  executePackOperator(input: ExecuteDiseasePackOperatorInput) {
+    return this.diseasePacks.executePackOperator(input)
   }
 
   runDiseasePackExamSuite(

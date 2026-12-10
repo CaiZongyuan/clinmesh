@@ -181,17 +181,57 @@ export const operatorVersionLockRecordSchema = z.object({
 }).strict()
 export type OperatorVersionLockRecord = z.infer<typeof operatorVersionLockRecordSchema>
 
+export const platformOperatorSubjectSexSchema = z.enum(['male', 'female', 'unknown'])
+export type PlatformOperatorSubjectSex = z.infer<typeof platformOperatorSubjectSexSchema>
+
+export const platformOperatorSubjectSchema = z.object({
+  ageYears: z.number().int().min(0).max(150).nullable(),
+  sex: platformOperatorSubjectSexSchema,
+}).strict()
+export type PlatformOperatorSubject = z.infer<typeof platformOperatorSubjectSchema>
+
 export const platformOperatorInputSchema = z.object({
   asOf: dt,
   facts: z.array(scorableFactSchema).max(2000),
   params: z.record(boundedCode, operatorParamValueSchema),
+  subject: platformOperatorSubjectSchema.optional(),
 }).strict()
 
 export interface PlatformOperatorInput {
   readonly asOf: string
   readonly facts: readonly ScorableFact[]
   readonly params: Readonly<Record<string, number | string | boolean>>
+  readonly subject?: PlatformOperatorSubject | undefined
 }
+
+export const diseasePackOperatorFailureReasonSchema = z.enum([
+  'compile-error',
+  'missing-entrypoint',
+  'instruction-budget-exceeded',
+  'wall-clock-timeout',
+  'memory-limit-exceeded',
+  'stack-overflow',
+  'runtime-exception',
+  'output-invalid',
+  'lock-mismatch',
+])
+export type DiseasePackOperatorFailureReason = z.infer<typeof diseasePackOperatorFailureReasonSchema>
+
+export const diseasePackDegradedOperatorSchema = z.object({
+  degradedAt: dt,
+  detail: z.string().trim().min(1).max(500).optional(),
+  operatorId: diseasePackSlugSchema,
+  operatorVersion: z.number().int().positive(),
+  reason: diseasePackOperatorFailureReasonSchema,
+}).strict()
+export type DiseasePackDegradedOperator = z.infer<typeof diseasePackDegradedOperatorSchema>
+
+export const diseasePackDegradationStateSchema = z.object({
+  degraded: z.literal(true),
+  degradedAt: dt,
+  operators: z.array(diseasePackDegradedOperatorSchema).min(1).max(64),
+}).strict()
+export type DiseasePackDegradationState = z.infer<typeof diseasePackDegradationStateSchema>
 
 export const platformOperatorScoreResultSchema = z.object({
   band: z.string().trim().min(1).max(128).optional(),

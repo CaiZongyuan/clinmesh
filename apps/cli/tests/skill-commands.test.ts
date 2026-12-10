@@ -1,6 +1,11 @@
 import { readdir, readFile as readTextFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import {
+  diseasePackCatalogListSchema,
+  diseasePackRuntimeBundleSchema,
+  diseasePackToggleResponseSchema,
+} from '@clinmesh/contracts/disease-pack'
 import { prescriptionConflictReasonSchema } from '@clinmesh/contracts/his'
 import { excludedHisRoutes, getHisOperation, hisOperationErrorSchema, listHisOperations } from '@clinmesh/contracts/his-operations'
 import { type Command, type Option } from 'commander'
@@ -1376,6 +1381,102 @@ it('keeps concept vocabulary and disease-pack knowledge read-only Skill examples
   expect(adminSkill).toContain('PACK_ARCHIVE_REJECTED')
   expect(adminSkill).toContain('PACK_SIGNATURE_INVALID')
   expect(adminSkill).toContain('pnpm disease-pack:check')
+
+  // W5-2a1 read-only degradation exposure stays synced across catalog summaries, skills, CLI examples, and schemas
+  for (const opId of [
+    'catalog.disease-packs.list',
+    'doctor.case.disease-packs.read',
+    'inpatient.disease-packs.read',
+  ] as const) {
+    expect(getHisOperation(opId).summary, opId).toContain('degradation')
+  }
+  expect(doctorSkill).toContain('degradation')
+  expect(doctorSkill).toContain('doctor case disease-packs toggle')
+  expect(inpatientSkill).toContain('degradation')
+  expect(inpatientSkill).toContain('inpatient disease-packs toggle')
+
+  for (const [skill, path, id] of [
+    [doctorSkill, 'doctor case disease-packs list', 'doctor.case.disease-packs.read'],
+    [inpatientSkill, 'inpatient disease-packs list', 'inpatient.disease-packs.read'],
+  ] as const) {
+    const line = commandLines(skill).find(item => item.startsWith(`clinmesh ${path} `))
+    expect(line, path).toBeDefined()
+    expect(inspectExample(program, line!).operation?.id).toBe(id)
+  }
+
+  const sampleDegradation = {
+    degraded: true as const,
+    degradedAt: '2026-12-09T10:00:00+08:00',
+    operators: [
+      {
+        degradedAt: '2026-12-09T10:00:00+08:00',
+        operatorId: 'sample-op',
+        operatorVersion: 1,
+        reason: 'wall-clock-timeout' as const,
+      },
+    ],
+  }
+  const sampleCatalog = diseasePackCatalogListSchema.parse({
+    items: [
+      {
+        contentHash: 'a'.repeat(64),
+        degradation: sampleDegradation,
+        fingerprint: 'a'.repeat(64),
+        formatVersion: 2,
+        id: 'coronary-cad',
+        packType: 'full',
+        publisher: 'clinmesh-official',
+        specialty: 'cardiology',
+        status: 'active',
+        supportedTasks: ['acs-risk-stratification'],
+        titleEn: 'Coronary Artery Disease',
+        titleZh: '冠心病专病包',
+        trustLevel: 'builtin',
+        version: '1.0.0',
+      },
+    ],
+  })
+  expect(sampleCatalog.items[0]?.degradation?.degraded).toBe(true)
+
+  const sampleEntryBase = {
+    activationReason: 'trigger-matched' as const,
+    activationStatus: 'active' as const,
+    allowedTools: [],
+    currentStageId: null,
+    forbiddenActions: [],
+    localizations: {},
+    manualOverride: null,
+    manualOverrideVersion: 0,
+    matchedInapplicableIds: [],
+    matchedInapplicables: [],
+    matchedTriggerIds: [],
+    matchedTriggers: [],
+    packId: 'coronary-cad',
+    packType: 'full' as const,
+    readinessTasks: [],
+    recognitionCard: null,
+    specialty: 'cardiology',
+    stages: [],
+    status: 'active' as const,
+    titleEn: 'Coronary Artery Disease',
+    titleZh: '冠心病专病包',
+    version: '1.0.0',
+  }
+  const sampleRuntime = diseasePackRuntimeBundleSchema.parse({
+    evaluatedAt: '2026-12-09T10:00:00+08:00',
+    packs: [{ ...sampleEntryBase, degradation: sampleDegradation }],
+    subjectId: 'case-1',
+    subjectKind: 'outpatient',
+  })
+  expect(sampleRuntime.packs[0]?.degradation?.operators[0]?.operatorId).toBe('sample-op')
+  expect(diseasePackToggleResponseSchema.safeParse({
+    commandId: 'cmd-1',
+    data: { ...sampleEntryBase, degradation: sampleDegradation },
+    idempotencyKey: 'idem-1',
+    operationId: 'doctor.case.disease-packs.toggle',
+    replayed: false,
+    status: 'succeeded',
+  }).success).toBe(false)
 })
 
 it('keeps readiness annotations, pending indications, and indication basis aligned between catalog summaries and skills', async () => {
@@ -2072,9 +2173,69 @@ it('documents care-team.list and care-team.transfer in clinmesh-doctor and clinm
   expect(transferOp.requirements).toEqual({ expectedVersions: false, idempotency: 'required' })
   expect(transferOp.worlds).toEqual(['sandbox', 'live'])
 
-  const doctorListLine = commandLines(doctorSkill).find(item => item.startsWith('clinmesh care-team list '))
-  expect(doctorListLine).toBeDefined()
-  expect(inspectExample(program, doctorListLine!).operation?.id).toBe('care-team.list')
+  const doctorListLines = commandLines(doctorSkill).filter(item => item.startsWith('clinmesh care-team list '))
+  expect(doctorListLines).toEqual([
+    'clinmesh care-team list --subject-kind outpatient --subject-id <case-id>',
+    'clinmesh care-team list --subject-kind diagnostic-closure --subject-id <closure-id>',
+    'clinmesh care-team list --subject-kind care-plan --subject-id <care-plan-id>',
+  ])
+  for (const listLine of doctorListLines) {
+    expect(inspectExample(program, listLine).operation?.id).toBe('care-team.list')
+  }
+
+  // 校验 care-team.list 输出合同覆盖 5 个纵向新来源取值并拒绝未知来源
+  for (const [subjectKind, teamRole, practitionerRoleId, sourceKind] of [
+    ['diagnostic-closure', 'outpatient-attending', 'pr-doc-1', 'diagnostic-closure-open'],
+    ['diagnostic-closure', 'outpatient-attending', 'pr-doc-1', 'orphan-claim'],
+    ['care-plan', 'followup-nurse', 'pr-nurse-1', 'care-plan-activation'],
+    ['care-plan', 'followup-nurse', 'pr-nurse-1', 'followup-claim'],
+    ['diagnostic-closure', 'unit-pool', null, 'escalation-pool'],
+  ] as const) {
+    expect(listOp.output.safeParse({
+      subjectKind,
+      subjectId: 'subj-1',
+      assignments: [{
+        assignmentId: 'assign-1',
+        patientId: 'pat-1',
+        subjectKind,
+        subjectId: 'subj-1',
+        teamRole,
+        organizationId: 'dept-cardiology',
+        locationId: null,
+        practitionerRoleId,
+        status: 'active',
+        readonlyUntil: null,
+        sourceKind,
+        sourceReference: null,
+        transferredFromPractitionerRoleId: null,
+        assignedByActorId: 'actor-outpatient-doctor',
+        assignedAt: '2026-12-09T08:00:00.000Z',
+        endedAt: null,
+      }],
+    }).success, `care-team.list output should accept ${sourceKind}`).toBe(true)
+  }
+  expect(listOp.output.safeParse({
+    subjectKind: 'diagnostic-closure',
+    subjectId: 'subj-1',
+    assignments: [{
+      assignmentId: 'assign-bad',
+      patientId: 'pat-1',
+      subjectKind: 'diagnostic-closure',
+      subjectId: 'subj-1',
+      teamRole: 'outpatient-attending',
+      organizationId: 'dept-cardiology',
+      locationId: null,
+      practitionerRoleId: 'pr-doc-1',
+      status: 'active',
+      readonlyUntil: null,
+      sourceKind: 'unknown-source',
+      sourceReference: null,
+      transferredFromPractitionerRoleId: null,
+      assignedByActorId: 'actor-outpatient-doctor',
+      assignedAt: '2026-12-09T08:00:00.000Z',
+      endedAt: null,
+    }],
+  }).success).toBe(false)
 
   const transferLine = commandLines(doctorSkill).find(item => item.startsWith('clinmesh care-team transfer '))
   expect(transferLine).toBeDefined()
@@ -2102,6 +2263,12 @@ it('documents care-team.list and care-team.transfer in clinmesh-doctor and clinm
     'CHANGESET_EXECUTING',
     'handed-off-readonly',
     'outpatient_case_responsibility',
+    'diagnostic-closure-open',
+    'orphan-claim',
+    'care-plan-activation',
+    'followup-claim',
+    'escalation-pool',
+    'backup-doctor',
   ]) {
     expect(doctorSkill, `clinmesh-doctor should document ${term}`).toContain(term)
   }
