@@ -8,6 +8,7 @@ import { markModuleDisabled, resetRuntimeDisabledModules } from '../../shell/mod
 import { documentQualityFetch } from '../../shell/role-workspaces.fixture.ts'
 import { runSignOutCleanups } from '../../shell/sign-out-cleanup.ts'
 import { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
+import { DEFAULT_VOICE_SETTINGS, writeVoiceSettings } from '../voice/voice-settings-storage.ts'
 import {
   clampFloatingConsultationRect,
   computeFloatingConsultationSnapRect,
@@ -23,11 +24,35 @@ import { FloatingConsultationWidget } from './floating-consultation-widget.tsx'
 
 const clients: QueryClient[] = []
 let voicePolicyDisabled = false
+const spokenUtterances: MockSpeechSynthesisUtterance[] = []
+const cancelSpeech = vi.fn()
+
+class MockSpeechSynthesisUtterance {
+  lang = 'zh-CN'
+  rate = 1
+  onend: (() => void) | null = null
+  onerror: ((event: { error: string }) => void) | null = null
+  constructor(public text: string) {}
+}
+
+class MockSpeechRecognition {
+  static latest: MockSpeechRecognition | null = null
+  onstart: (() => void) | null = null
+  onend: (() => void) | null = null
+  onresult: ((event: { resultIndex: number; results: Array<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null = null
+  constructor() { MockSpeechRecognition.latest = this }
+  start() { this.onstart?.() }
+  stop() { this.onend?.() }
+  abort() {}
+  emitFinal(transcript: string) {
+    this.onresult?.({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript } }] })
+  }
+}
 
 function renderWidget(ui: React.ReactElement) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   clients.push(client)
-  return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>)
+  return { ...render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>), client }
 }
 
 function makeConsultation(turnCount = 4): NonNullable<DoctorCaseDetail['consultation']> {
@@ -55,6 +80,15 @@ beforeEach(() => {
   localStorage.clear()
   resetRuntimeDisabledModules()
   voicePolicyDisabled = false
+  spokenUtterances.length = 0
+  cancelSpeech.mockReset()
+  MockSpeechRecognition.latest = null
+  writeVoiceSettings(DEFAULT_VOICE_SETTINGS)
+  vi.stubGlobal('SpeechSynthesisUtterance', MockSpeechSynthesisUtterance)
+  vi.stubGlobal('speechSynthesis', {
+    speak: (utterance: MockSpeechSynthesisUtterance) => spokenUtterances.push(utterance),
+    cancel: cancelSpeech,
+  })
   resetFloatingConsultationView()
   vi.stubGlobal('fetch', documentQualityFetch(async (input: RequestInfo | URL) => {
     const url = typeof input === 'string' ? input : input.toString()
@@ -116,6 +150,213 @@ describe('floating-consultation-store 几何约束', () => {
 
 describe('FloatingConsultationWidget C1 收起态与 C2 悬浮展开态', () => {
   const messages = getWorkspaceMessages('zh-CN')
+
+  it.each(['collapsed', 'expanded'] as const)('从 %s 状态提问后收起等待回复仍自动朗读，切换展示不打断或重复朗读', async initialView => {
+    vi.stubGlobal('SpeechRecognition', MockSpeechRecognition)
+    const onAsk = vi.fn()
+    const user = userEvent.setup()
+    const props = {
+      action: { error: null, onAsk, onRetry: vi.fn(), pending: false },
+      caseId: 'auto-play-case',
+      documentUpdateCount: 0,
+      locale: 'zh-CN' as const,
+      messages,
+      onOpenRecord: vi.fn(),
+      patientName: '合成患者',
+      readOnly: false,
+    }
+    const { client, rerender, unmount } = renderWidget(
+      <FloatingConsultationWidget {...props} consultation={makeConsultation(2)} />,
+    )
+    await waitFor(() => expect(client.isFetching()).toBe(0))
+    expect(spokenUtterances).toHaveLength(0)
+
+    if (initialView === 'expanded') {
+      await user.click(screen.getByRole('button', { name: '展开问诊记录' }))
+      await user.type(screen.getByRole('textbox', { name: '向患者提问' }), '医生追问 3')
+      await user.click(screen.getByRole('button', { name: '向患者提问' }))
+    } else {
+      await user.click(screen.getByRole('button', { name: '开始诊室语音听写' }))
+      act(() => MockSpeechRecognition.latest?.emitFinal('医生追问 3'))
+    }
+    expect(onAsk).toHaveBeenCalledExactlyOnceWith('医生追问 3')
+    const updateConsultation = (count: number, pending = false) => rerender(
+      <QueryClientProvider client={client}>
+        <FloatingConsultationWidget {...props} action={{ ...props.action, pending }} consultation={makeConsultation(count)} />
+      </QueryClientProvider>,
+    )
+    updateConsultation(3, true)
+    expect(spokenUtterances).toHaveLength(0)
+    if (initialView === 'expanded') await user.click(screen.getByRole('button', { name: '收起问诊悬浮窗' }))
+    updateConsultation(4)
+    expect(spokenUtterances.map(utterance => utterance.text)).toEqual(['患者回复内容 4'])
+
+    const cancellations = cancelSpeech.mock.calls.length
+    await user.click(screen.getByRole('button', { name: '展开问诊记录' }))
+    expect(screen.getByRole('button', { name: '停止朗读第 4 条患者回复' })).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: '收起问诊悬浮窗' }))
+    await user.click(screen.getByRole('button', { name: '展开问诊记录' }))
+    expect(cancelSpeech).toHaveBeenCalledTimes(cancellations)
+    expect(spokenUtterances).toHaveLength(1)
+
+    act(() => spokenUtterances[0]?.onend?.())
+    await waitFor(() => expect(screen.getByRole('button', { name: '朗读第 4 条患者回复' })).toBeTruthy())
+    await user.click(screen.getByRole('button', { name: '收起问诊悬浮窗' }))
+    await user.click(screen.getByRole('button', { name: '展开问诊记录' }))
+    expect(spokenUtterances).toHaveLength(1)
+    updateConsultation(6)
+    expect(spokenUtterances.map(utterance => utterance.text)).toEqual(['患者回复内容 4', '患者回复内容 6'])
+    await user.click(screen.getByRole('button', { name: '停止朗读第 6 条患者回复' }))
+    expect(cancelSpeech).toHaveBeenCalledTimes(cancellations + 2)
+    await user.click(screen.getByRole('button', { name: '朗读第 2 条患者回复' }))
+    expect(spokenUtterances.at(-1)?.text).toBe('患者回复内容 2')
+    const beforeUnmount = cancelSpeech.mock.calls.length
+    unmount()
+    expect(cancelSpeech).toHaveBeenCalledTimes(beforeUnmount + 1)
+  })
+
+  it.each(['auto-play', 'module', 'policy', 'read-only'] as const)('%s 关闭朗读时，收起与展开均不朗读新轮次或补播历史', async disabledBy => {
+    if (disabledBy === 'module') markModuleDisabled('voice')
+    if (disabledBy === 'policy') voicePolicyDisabled = true
+    if (disabledBy === 'auto-play') writeVoiceSettings({ ...DEFAULT_VOICE_SETTINGS, autoSpeakPatient: false })
+    const user = userEvent.setup()
+    const props = {
+      action: { error: null, onAsk: vi.fn(), onRetry: vi.fn(), pending: false },
+      caseId: 'muted-auto-play-case',
+      documentUpdateCount: 0,
+      locale: 'zh-CN' as const,
+      messages,
+      onOpenRecord: vi.fn(),
+      patientName: '合成患者',
+      readOnly: disabledBy === 'read-only',
+    }
+    const { client, rerender } = renderWidget(
+      <FloatingConsultationWidget {...props} consultation={makeConsultation(2)} />,
+    )
+    await waitFor(() => expect(client.isFetching()).toBe(0))
+    const updateConsultation = (count: number) => rerender(
+      <QueryClientProvider client={client}>
+        <FloatingConsultationWidget {...props} consultation={makeConsultation(count)} />
+      </QueryClientProvider>,
+    )
+    updateConsultation(4)
+    await user.click(screen.getByRole('button', { name: '展开问诊记录' }))
+    updateConsultation(6)
+    await user.click(screen.getByRole('button', { name: '收起问诊悬浮窗' }))
+    await user.click(screen.getByRole('button', { name: '展开问诊记录' }))
+    expect(spokenUtterances).toHaveLength(0)
+    if (disabledBy === 'auto-play') {
+      act(() => writeVoiceSettings(DEFAULT_VOICE_SETTINGS))
+      expect(spokenUtterances).toHaveLength(0)
+      updateConsultation(8)
+      expect(spokenUtterances.map(utterance => utterance.text)).toEqual(['患者回复内容 8'])
+    }
+    if (disabledBy === 'module') {
+      expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input).includes('/api/voice/'))).toBe(false)
+    }
+  })
+
+  it('收起时切换病例停止旧播放，将目标病例现有轮次视为历史，继续朗读其新轮次', async () => {
+    const props = {
+      action: { error: null, onAsk: vi.fn(), onRetry: vi.fn(), pending: false },
+      documentUpdateCount: 0,
+      locale: 'zh-CN' as const,
+      messages,
+      onOpenRecord: vi.fn(),
+      patientName: '合成患者',
+      readOnly: false,
+    }
+    const { client, rerender } = renderWidget(
+      <FloatingConsultationWidget {...props} caseId="case-a" consultation={makeConsultation(2)} />,
+    )
+    await waitFor(() => expect(client.isFetching()).toBe(0))
+    const updateCase = (caseId: string, count: number) => rerender(
+      <QueryClientProvider client={client}>
+        <FloatingConsultationWidget {...props} caseId={caseId} consultation={makeConsultation(count)} />
+      </QueryClientProvider>,
+    )
+    updateCase('case-a', 4)
+    expect(spokenUtterances).toHaveLength(1)
+    const beforeSwitch = cancelSpeech.mock.calls.length
+    updateCase('case-b', 2)
+    expect(cancelSpeech).toHaveBeenCalledTimes(beforeSwitch + 1)
+    expect(spokenUtterances).toHaveLength(1)
+    updateCase('case-b', 4)
+    expect(spokenUtterances).toHaveLength(2)
+    updateCase('case-a', 6)
+    expect(spokenUtterances).toHaveLength(2)
+    updateCase('case-a', 8)
+    expect(spokenUtterances.at(-1)?.text).toBe('患者回复内容 8')
+    expect(spokenUtterances).toHaveLength(3)
+  })
+
+  it.each(['module', 'policy'] as const)('收起播放期间 %s 被关闭立即停止，后续轮次与展开均不启动朗读', async disabledBy => {
+    const user = userEvent.setup()
+    const props = {
+      action: { error: null, onAsk: vi.fn(), onRetry: vi.fn(), pending: false },
+      caseId: 'disable-active-playback-case',
+      documentUpdateCount: 0,
+      locale: 'zh-CN' as const,
+      messages,
+      onOpenRecord: vi.fn(),
+      patientName: '合成患者',
+      readOnly: false,
+    }
+    const { client, rerender } = renderWidget(
+      <FloatingConsultationWidget {...props} consultation={makeConsultation(2)} />,
+    )
+    await waitFor(() => expect(client.isFetching()).toBe(0))
+    const updateConsultation = (count: number) => rerender(
+      <QueryClientProvider client={client}>
+        <FloatingConsultationWidget {...props} consultation={makeConsultation(count)} />
+      </QueryClientProvider>,
+    )
+    updateConsultation(4)
+    expect(spokenUtterances).toHaveLength(1)
+    const beforeDisable = cancelSpeech.mock.calls.length
+    if (disabledBy === 'module') act(() => markModuleDisabled('voice'))
+    else {
+      voicePolicyDisabled = true
+      await act(async () => { await client.invalidateQueries({ queryKey: ['voice-config'] }) })
+    }
+    await waitFor(() => expect(cancelSpeech).toHaveBeenCalledTimes(beforeDisable + 1))
+    updateConsultation(6)
+    await user.click(screen.getByRole('button', { name: '展开问诊记录' }))
+    expect(screen.queryByRole('button', { name: '停止朗读第 4 条患者回复' })).toBeNull()
+    updateConsultation(8)
+    expect(spokenUtterances).toHaveLength(1)
+  })
+
+  it('收起状态开始听写会打断同一实例正在朗读的患者回复', async () => {
+    vi.stubGlobal('SpeechRecognition', MockSpeechRecognition)
+    const user = userEvent.setup()
+    const props = {
+      action: { error: null, onAsk: vi.fn(), onRetry: vi.fn(), pending: false },
+      caseId: 'collapsed-barge-in-case',
+      documentUpdateCount: 0,
+      locale: 'zh-CN' as const,
+      messages,
+      onOpenRecord: vi.fn(),
+      patientName: '合成患者',
+      readOnly: false,
+    }
+    const { client, rerender } = renderWidget(
+      <FloatingConsultationWidget {...props} consultation={makeConsultation(2)} />,
+    )
+    await waitFor(() => expect(client.isFetching()).toBe(0))
+    rerender(
+      <QueryClientProvider client={client}>
+        <FloatingConsultationWidget {...props} consultation={makeConsultation(4)} />
+      </QueryClientProvider>,
+    )
+    expect(spokenUtterances).toHaveLength(1)
+    const beforeCapture = cancelSpeech.mock.calls.length
+    await user.click(screen.getByRole('button', { name: '开始诊室语音听写' }))
+    expect(cancelSpeech.mock.calls.length).toBeGreaterThan(beforeCapture)
+    await user.click(screen.getByRole('button', { name: '展开问诊记录' }))
+    expect(screen.queryByRole('button', { name: '停止朗读第 4 条患者回复' })).toBeNull()
+    expect(spokenUtterances).toHaveLength(1)
+  })
 
   it.each(['module', 'policy'] as const)('语音被 %s 禁用时，C1/C2 保留文字问诊且不启动语音', async disabledBy => {
     if (disabledBy === 'module') markModuleDisabled('voice')

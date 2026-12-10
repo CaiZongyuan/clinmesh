@@ -5,7 +5,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { documentQualityFetch } from '../../shell/role-workspaces.fixture.ts'
 import { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
-import { ConsultationPage } from './consultation-page.tsx'
+import { ConsultationPageHarness as ConsultationPage } from './consultation-page.fixture.tsx'
 
 const clients: QueryClient[] = []
 

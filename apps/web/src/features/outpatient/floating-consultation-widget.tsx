@@ -19,6 +19,7 @@ import { createPortal } from 'react-dom'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { useVoiceCapture, useVoiceConfig, useVoiceSettings } from '../voice/index.ts'
 import { ConsultationPage, type ConsultationPageAction } from './consultation-page.tsx'
+import { useConsultationSpeech } from './use-consultation-speech.ts'
 import {
   clampFloatingConsultationRect,
   computeFloatingConsultationSnapRect,
@@ -61,6 +62,7 @@ function ConsultationCollapsedPill({
   inline = false,
   locale,
   onExpand,
+  onInterruptSpeech,
   onOpenRecord,
   patientName,
   readOnly,
@@ -72,6 +74,7 @@ function ConsultationCollapsedPill({
   inline?: boolean
   locale: WorkspaceLocale
   onExpand: () => void
+  onInterruptSpeech: () => void
   onOpenRecord: () => void
   patientName: string
   readOnly: boolean
@@ -95,10 +98,12 @@ function ConsultationCollapsedPill({
     deviceId: voiceSettings.selectedDeviceId,
     disabled: readOnly || voiceModuleDisabled,
     policyDisabled: voiceModuleDisabled || voicePolicyDisabled,
+    onSpeechStart: onInterruptSpeech,
     onFinal: transcript => {
       const cleaned = transcript.trim()
       if (cleaned.length === 0) return
       if (!action.pending && !unanswered) {
+        onInterruptSpeech()
         action.onAsk(cleaned)
       } else {
         const current = useFloatingConsultationStore.getState().draftsByCaseId[caseId] ?? ''
@@ -269,6 +274,14 @@ export function FloatingConsultationWidget({
   const portalContainer = usePortalContainer()
   const anchorRef = useRef<HTMLDivElement>(null)
   const [viewport, setViewport] = useState<ViewportSize>(() => readViewport())
+  const speech = useConsultationSpeech({
+    caseId,
+    consultation,
+    locale,
+    patientBirthDate,
+    patientGender,
+    readOnly,
+  })
 
   const expanded = useFloatingConsultationStore(state => state.expanded)
   const compact = useFloatingConsultationStore(state => state.compact)
@@ -383,6 +396,7 @@ export function FloatingConsultationWidget({
       inline={pillContainer !== undefined}
       locale={locale}
       onExpand={() => setExpanded(true)}
+      onInterruptSpeech={speech.interrupt}
       onOpenRecord={onOpenRecord}
       patientName={patientName}
       readOnly={readOnly}
@@ -549,6 +563,7 @@ export function FloatingConsultationWidget({
               patientGender={patientGender}
               patientName={patientName}
               readOnly={readOnly}
+              speech={speech}
             />
           </div>
 
