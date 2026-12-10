@@ -1,8 +1,6 @@
 import {
   bedsideQuestionnaireStateSchema,
   clinicalRiskAssessmentFieldsInputSchema,
-  smokingStatusSchema,
-  priorBleedingHistorySchema,
   outpatientRiskAssessmentResponseSchema,
   type BedsideQuestionnaireItemState,
   type BedsidePackMissing,
@@ -1943,17 +1941,6 @@ export class ClinicalScoreService {
       options.isArchivedCutoff,
       ineligibleObservationIds,
     )
-    const bedsideKnownStenosis =
-      riskRef !== undefined && riskAssessment.values.knownCoronaryStenosisGe50 !== null
-        ? { source: riskRef, value: riskAssessment.values.knownCoronaryStenosisGe50 }
-        : undefined
-    const effectiveKnownStenosis =
-      history.knownCoronaryRevascularizationOrStenosisGe50?.value === true
-        ? history.knownCoronaryRevascularizationOrStenosisGe50
-        : bedsideKnownStenosis?.value === true
-          ? bedsideKnownStenosis
-          : (history.knownCoronaryRevascularizationOrStenosisGe50 ?? bedsideKnownStenosis)
-
     const readReportedRisk = <T>(code: string, schema: z.ZodType<T>): { source: ClinicalScoreSourceReference; value: T } | undefined => {
       if (riskAssessment.questionnaireAnswers?.some(answer => normalizeBedsideItemCode(answer.code) === code && answer.presence === 'unknown')) return undefined
       const fact = evaluatedLedger?.facts
@@ -1969,13 +1956,33 @@ export class ClinicalScoreService {
         reference: fact.provenance.recordId, versionId: fact.provenance.recordVersion,
       } }
     }
+    const fields = clinicalRiskAssessmentFieldsInputSchema.shape
     const reportedRisk = {
-      smokingStatus: readReportedRisk('smoking-status', smokingStatusSchema),
-      aspirinUsedLast7Days: readReportedRisk('aspirin-used-last-7-days', z.boolean()),
-      priorBleedingHistory: readReportedRisk('prior-bleeding-history', priorBleedingHistorySchema),
-      familyHistoryPrematureCad: readReportedRisk('family-history-premature-cad', z.boolean()),
+      anginaEpisodes24h: readReportedRisk('angina-episodes-24h', fields.anginaEpisodes24h.unwrap().unwrap()),
+      aspirinUsedLast7Days: readReportedRisk('aspirin-used-last-7-days', fields.aspirinUsedLast7Days.unwrap().unwrap()),
+      cardiacArrestOnAdmission: readReportedRisk('cardiac-arrest-on-admission', fields.cardiacArrestOnAdmission.unwrap().unwrap()),
+      familyHistoryPrematureCad: readReportedRisk('family-history-premature-cad', fields.familyHistoryPrematureCad.unwrap().unwrap()),
+      killipClass: readReportedRisk('killip-class', fields.killipClass.unwrap().unwrap()),
+      knownCoronaryStenosisGe50: readReportedRisk('known-coronary-stenosis-ge-50', fields.knownCoronaryStenosisGe50.unwrap().unwrap()),
+      priorBleedingHistory: readReportedRisk('prior-bleeding-history', fields.priorBleedingHistory.unwrap().unwrap()),
+      smokingStatus: readReportedRisk('smoking-status', fields.smokingStatus.unwrap().unwrap()),
+      stSegmentDeviation: readReportedRisk('st-segment-deviation', fields.stSegmentDeviation.unwrap().unwrap()),
     }
+    const bedsideKnownStenosis =
+      riskRef !== undefined && riskAssessment.values.knownCoronaryStenosisGe50 !== null
+        ? { source: riskRef, value: riskAssessment.values.knownCoronaryStenosisGe50 }
+        : undefined
+    const effectiveKnownStenosis =
+      history.knownCoronaryRevascularizationOrStenosisGe50?.value === true
+        ? history.knownCoronaryRevascularizationOrStenosisGe50
+        : bedsideKnownStenosis?.value === true
+          ? bedsideKnownStenosis
+          : (history.knownCoronaryRevascularizationOrStenosisGe50 ?? bedsideKnownStenosis ?? reportedRisk.knownCoronaryStenosisGe50)
     const facts: ClinicalScoreObjectiveFacts = {
+      ...(reportedRisk.anginaEpisodes24h === undefined ? {} : { anginaEpisodes24h: reportedRisk.anginaEpisodes24h }),
+      ...(reportedRisk.cardiacArrestOnAdmission === undefined ? {} : { cardiacArrestOnAdmission: reportedRisk.cardiacArrestOnAdmission }),
+      ...(reportedRisk.killipClass === undefined ? {} : { killipClass: reportedRisk.killipClass }),
+      ...(reportedRisk.stSegmentDeviation === undefined ? {} : { stSegmentDeviation: reportedRisk.stSegmentDeviation }),
       ...(reportedRisk.smokingStatus === undefined ? {} : { smokingStatus: reportedRisk.smokingStatus }),
       ...(reportedRisk.aspirinUsedLast7Days === undefined ? {} : { aspirinUsedLast7Days: reportedRisk.aspirinUsedLast7Days }),
       ...(reportedRisk.priorBleedingHistory === undefined ? {} : { priorBleedingHistory: reportedRisk.priorBleedingHistory }),

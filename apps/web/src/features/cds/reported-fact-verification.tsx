@@ -1,10 +1,10 @@
-import { clinicalFactLedgerSchema, type ClinicalFact } from '@clinmesh/contracts/clinical-fact-ledger'
+import type { ClinicalFact } from '@clinmesh/contracts/clinical-fact-ledger'
 import { clinicalReportedFactSourceLabel } from '@clinmesh/core/clinical-fact-ledger'
 import { Button } from '@clinmesh/ui/components/button'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { apiGet, newIdempotencyKey, verifyClinicalFact, type DiseasePackTarget } from '../../shell/api-client.ts'
+import type { DiseasePackTarget } from '../../shell/api-client.ts'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
-import { invalidateDiseasePackQueries } from './disease-pack-queries.ts'
+import { clinicalFactLedgerQueryOptions, invalidateReportedFactQueries, verifyLedgerFact } from './reported-fact-queries.ts'
 
 export function OutpatientReportedFactVerification({ caseId, enabled, locale, scope }: {
   caseId: string
@@ -32,29 +32,13 @@ function ReportedFactVerification({ enabled, locale, scope, target }: {
 }) {
   const zh = locale === 'zh-CN'
   const client = useQueryClient()
-  const id = target.kind === 'outpatient' ? target.caseId : target.admissionId
-  const queryKey = target.kind === 'inpatient' && Array.isArray(scope)
-    ? [...scope, id, 'clinical-fact-ledger']
-    : ['clinical-fact-ledger', scope, target.kind, id]
-  const ledger = useQuery({ queryKey, enabled,
-    queryFn: ({ signal }) => apiGet(target.kind === 'outpatient'
-      ? `/api/his/v1/outpatient/cases/${encodeURIComponent(id)}/clinical-fact-ledger`
-      : `/api/his/v1/inpatient/admissions/${encodeURIComponent(id)}/clinical-fact-ledger`, clinicalFactLedgerSchema, signal),
-  })
+  const ledger = useQuery({ ...clinicalFactLedgerQueryOptions(scope, target), enabled })
   const verify = useMutation({
     mutationFn: (fact: ClinicalFact) => {
-      const subject = fact.provenance.reportedFact
-      const body = { factId: fact.factId, expectedSourceVersion: fact.provenance.recordVersion }
-      const key = newIdempotencyKey()
-      if (subject === undefined) return verifyClinicalFact(target, body, key)
-      if (subject.subjectKind === 'outpatient') return verifyClinicalFact({ kind: 'outpatient', caseId: subject.subjectId }, body, key)
-      if (subject.subjectKind === 'inpatient') return verifyClinicalFact({ kind: 'inpatient', admissionId: subject.subjectId }, body, key)
       if (ledger.data === undefined) throw new Error('事实总账尚未就绪')
-      return verifyClinicalFact({ kind: subject.subjectKind, subjectId: subject.subjectId, patientId: ledger.data.patientId }, body, key)
+      return verifyLedgerFact(fact, ledger.data.patientId, target)
     },
-    onSuccess: async () => {
-      await Promise.all([client.invalidateQueries({ queryKey }), invalidateDiseasePackQueries(client, scope, target)])
-    },
+    onSuccess: () => invalidateReportedFactQueries(client, scope, target),
   })
   const facts = ledger.data?.facts.filter(fact => fact.qualityFlags.includes('reported-unverified')) ?? []
   if (!enabled || facts.length === 0) return null

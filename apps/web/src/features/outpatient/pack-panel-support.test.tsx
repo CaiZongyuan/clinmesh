@@ -32,7 +32,23 @@ const clients: QueryClient[] = []
 const bodies: Array<{ body: unknown; key: string | null }> = []
 afterEach(() => { cleanup(); clients.splice(0).forEach(client => client.clear()); vi.unstubAllGlobals() })
 
-function stub(onVerify?: () => Response, sourceCards = reportCards) {
+const reportedLedger = (subject = { subjectKind: 'outpatient', subjectId: 'case-1' }, version = '2') => ({
+  trace: { hospitalId: 'synthetic', evaluatedAsOf: at, mappingVersion: '1' }, patientId: 'patient-1', subjectKind: 'outpatient', subjectId: 'case-1', includeSuperseded: false,
+  facts: [{ factId: 'reported-1', category: 'laboratory', itemCode: { code: '2160-0', system: 'http://loinc.org', display: '血清肌酐' },
+    value: { rawText: '家属说肌酐升高', normalizedValue: { value: 100, unit: 'umol/L' }, respondent: 'family' }, method: null, specimenOrSite: null,
+    orderedAt: null, effectiveAt: at, reportedAt: at, provenance: { recordType: 'ClinicalReportedFact', recordId: 'Previsit/round-1', recordVersion: version, sourceSystemId: 'clinmesh-previsit-intake',
+      reportedFact: { ...subject, sourceItemKey: 'creatinine', registeredByActorId: 'doctor', registeredAt: at } },
+    institutionScope: 'local', recordStatus: 'final', presence: 'present', relation: { supersedesFactId: null, supersededByFactId: null }, verificationStatus: 'provisional', ingestedAt: at, mappingVersion: '1', qualityFlags: ['reported-unverified'], suspiciousReasons: [], conflictingFactIds: [], requiresRecheckPrompt: true, validityDays: null, isExpiredAtAsOf: false,
+    clinicianVerification: { verified: false, verifiedAt: null, verifiedByActorId: null, verifiedByPractitionerId: null, note: null }, eligibleForScoringAndRedLine: false, ineligibleReasons: ['reported-unverified'],
+  }], summary: { totalFacts: 1, eligibleCount: 0, suspiciousCount: 0, conflictCount: 0, externalUnverifiedCount: 0, verifiedExternalCount: 0, expiredCount: 0, supersededCount: 0, notAskedCount: 0 },
+})
+const reportedCards = [card({
+  basedOnFactVersions: [{ factId: 'reported-1', itemCode: '2160-0', recordId: 'Previsit/round-1', recordType: 'ClinicalReportedFact', recordVersion: '2' }],
+  category: 'missing-fact', timing: 'report-arrived', summary: '诊前家属代述 · 血清肌酐待采信',
+  suggestions: [{ actionKind: 'verify-reported-fact', id: 'verify-reported', itemCodes: ['2160-0'], labelZh: '采信家属代述' }],
+})]
+
+function stub(onVerify?: () => Response, sourceCards = reportCards, ledger = reportedLedger()) {
   const calls: string[] = []
   bodies.length = 0
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -40,6 +56,7 @@ function stub(onVerify?: () => Response, sourceCards = reportCards) {
     calls.push(`${init?.method ?? 'GET'} ${url.pathname}${url.search}`)
     if (init?.method === 'POST') bodies.push({ body: JSON.parse(String(init.body)), key: new Headers(init.headers).get('idempotency-key') })
     if (url.pathname.endsWith('/clinical-fact-verifications')) return onVerify?.() ?? Response.json({ error: { code: 'X', message: 'x' } }, { status: 500 })
+    if (url.pathname.endsWith('/clinical-fact-ledger')) return Response.json(ledger)
     if (url.pathname.endsWith('/clinical-prompts')) return Response.json(bundle(url.searchParams.get('timing') === 'report-arrived' ? sourceCards : openCards))
     return Response.json(packs)
   }))
@@ -72,6 +89,49 @@ describe('usePackPanelSupport', () => {
     await userEvent.setup().click(button)
     await waitFor(() => expect(bodies[0]?.body).toEqual({ input: { expectedSourceVersion: '2', factId: 'reported-1' } }))
   })
+  it.each([
+    { subjectKind: 'patient', subjectId: 'patient-1', path: '/patients/patient-1' },
+    { subjectKind: 'care-plan', subjectId: 'plan-1', path: '/patients/patient-1' },
+    { subjectKind: 'diagnostic-closure', subjectId: 'closure-1', path: '/patients/patient-1' },
+    { subjectKind: 'outpatient', subjectId: 'case-other', path: '/outpatient/cases/case-other' },
+    { subjectKind: 'inpatient', subjectId: 'admission-other', path: '/inpatient/admissions/admission-other' },
+  ])('既有项目行按 $subjectKind 实际主体采信并刷新当前病例总账、提示和评分', async ({ subjectKind, subjectId, path }) => {
+    const ledger = reportedLedger({ subjectKind, subjectId })
+    const calls = stub(() => Response.json({ auditId: 'audit', requestId: 'request', warnings: [], effects: [], data: {
+      fact: { ...ledger.facts[0], qualityFlags: [], eligibleForScoringAndRedLine: true },
+      verification: { verificationId: 'verification', subjectKind, subjectId, patientId: 'patient-1', factId: 'reported-1', itemCode: '2160-0',
+        sourceReference: 'Previsit/round-1', sourceVersion: '2', decision: 'verified', note: null, verifiedAt: at,
+        verifiedByActorId: 'doctor', verifiedByPractitionerId: 'doctor', verifiedByPractitionerRoleId: 'role' },
+    } }), reportedCards, ledger)
+    wrap(<Probe />)
+    const client = clients.at(-1)!
+    const ledgerKey = ['clinical-fact-ledger', 'scope', 'outpatient', 'case-1']
+    const scoresKey = ['doctor-clinical-scores', 'scope', 'case-1']
+    client.setQueryData(ledgerKey, ledger)
+    client.setQueryData(scoresKey, {})
+    await userEvent.setup().click(await screen.findByRole('button', { name: '采信患者自报' }))
+    await waitFor(() => expect(bodies).toHaveLength(1))
+    expect(calls).toContain(`POST /api/his/v1${path}/clinical-fact-verifications`)
+    expect(bodies[0]!.body).toEqual({ input: { factId: 'reported-1', expectedSourceVersion: '2',
+      ...(subjectKind === 'outpatient' || subjectKind === 'inpatient' ? {} : { subjectKind, subjectId }),
+    } })
+    expect(bodies[0]!.key).toBeTruthy()
+    expect(await screen.findByText('患者自报已核实')).toBeTruthy()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(client.getQueryState(ledgerKey)?.isInvalidated).toBe(true)
+    expect(client.getQueryState(scoresKey)?.isInvalidated).toBe(true)
+    expect(calls.filter(call => call.includes('/clinical-prompts'))).toHaveLength(4)
+  })
+
+  it('项目行出处版本与权威总账不一致时保留入口且不提交采信', async () => {
+    stub(undefined, reportedCards, reportedLedger(undefined, '3'))
+    wrap(<Probe />)
+    await userEvent.setup().click(await screen.findByRole('button', { name: '采信患者自报' }))
+    expect(await screen.findByRole('alert')).toBeTruthy()
+    expect(bodies).toEqual([])
+    expect(screen.getByRole('button', { name: '采信患者自报' })).toBeTruthy()
+  })
+
   it('读开病历与报告到达两种提示卡及专病包名，排雷项直接用后端给的可开立引用，不查目录、不轮询；未启用时不请求', async () => {
     const calls = stub()
     wrap(<Probe enabled={false} />)

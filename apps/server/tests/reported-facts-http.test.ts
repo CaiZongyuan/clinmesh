@@ -11,6 +11,7 @@ import { ACCESS_JUDGMENT_PORT, CARE_TEAM_WRITE_PORT, IdentityError } from '../sr
 import { ClinicalFactLedgerService } from '../src/modules/clinical-evidence/application/clinical-fact-ledger-service.ts'
 import { CLINICAL_REPORTED_FACTS_PORT } from '../src/modules/clinical-evidence/ports.ts'
 import { QueuePersonaProvider, StubSyntheaProvider, commandHeaders, createTriagedCase, signIn, type TestRuntime } from './fixtures/outpatient-workflow-http-helpers.ts'
+import { insertSyntheticEcgReport } from './fixtures/synthetic-ecg-report.ts'
 import { createTestClinMeshRuntime } from './fixtures/test-runtime.ts'
 
 const runtimes: TestRuntime[] = []
@@ -239,6 +240,11 @@ it('采纳自报风险事实后按确切出处进入评分，拒绝、未知、�
     { code: 'aspirin-used-last-7-days', value: true, input: 'aspirinUsedLast7Days', score: 'timi-ua-nstemi' },
     { code: 'family-history-premature-cad', value: true, input: 'familyHistoryPrematureCad', score: 'timi-ua-nstemi' },
     { code: 'prior-bleeding-history', value: 'spontaneous', input: 'priorBleedingHistory', score: 'precise-dapt' },
+    { code: 'angina-episodes-24h', value: 3, input: 'anginaEpisodes24h', score: 'timi-ua-nstemi' },
+    { code: 'known-coronary-stenosis-ge-50', value: true, input: 'knownCoronaryStenosisGe50', score: 'timi-ua-nstemi' },
+    { code: 'killip-class', value: 'II', input: 'killipClass', score: 'grace-acs' },
+    { code: 'cardiac-arrest-on-admission', value: true, input: 'cardiacArrestOnAdmission', score: 'grace-acs' },
+    { code: 'st-segment-deviation', value: true, input: 'stSegmentDeviation', score: 'timi-ua-nstemi' },
   ] as const
   const facts = inputs.map(item => register('clinmesh-previsit-intake', {
     category: 'bedside-questionnaire', itemCode: { code: item.code, system: 'urn:clinmesh:clinical-risk-assessment', display: item.code },
@@ -298,6 +304,126 @@ it('采纳自报风险事实后按确切出处进入评分，拒绝、未知、�
     value: { rawText: '当前吸烟', normalizedValue: 'current' }, effectiveAt: '2030-01-01T00:00:00.000Z' })
   expect((await ledger()).facts.some(fact => fact.factId === future.reportedFactId)).toBe(false)
   await assertMissing()
+})
+
+it.each([
+  { code: 'angina-episodes-24h', field: 'anginaEpisodes24h', positive: 3, negative: 0, invalid: 101 },
+  { code: 'known-coronary-stenosis-ge50', field: 'knownCoronaryStenosisGe50', positive: true, negative: false, invalid: 'true' },
+  { code: 'killip-class', field: 'killipClass', positive: 'II', negative: 'I', invalid: 'V' },
+  { code: 'cardiac-arrest-on-admission', field: 'cardiacArrestOnAdmission', positive: true, negative: false, invalid: 1 },
+  { code: 'st-segment-deviation-bedside', field: 'stSegmentDeviation', positive: true, negative: false, invalid: 'false' },
+  { code: 'smoking-status', field: 'smokingStatus', positive: 'current', negative: 'never', invalid: 'occasionally' },
+  { code: 'aspirin-used-last-7-days', field: 'aspirinUsedLast7Days', positive: true, negative: false, invalid: 'true' },
+  { code: 'family-history-premature-cad', field: 'familyHistoryPrematureCad', positive: true, negative: false, invalid: 1 },
+  { code: 'prior-bleeding-history', field: 'priorBleedingHistory', positive: 'spontaneous', negative: 'negative', invalid: 'none' },
+] as const)('$code 自报风险遵守阴性、版本、四态、拒绝、类型范围与床旁优先门禁', async item => {
+  const { register, runtime, visit, headers } = await setup()
+  const scoreId = item.field === 'killipClass' || item.field === 'cardiacArrestOnAdmission' ? 'grace-acs'
+    : item.field === 'priorBleedingHistory' ? 'precise-dapt' : 'timi-ua-nstemi'
+  const scores = async () => clinicalScoreBundleSchema.parse(await (await runtime.app.request(`/api/his/v1/doctor/cases/${visit.caseId}/clinical-scores`, { headers })).json())
+  const read = async () => (await scores()).scores.find(score => score.id === scoreId)!
+  const missing = async () => expect((await read()).missingInputs).toContain(item.field)
+  const verify = (factId: string, version: string, decision = 'verified') => runtime.app.request(`/api/his/v1/outpatient/cases/${visit.caseId}/clinical-fact-verifications`, {
+    method: 'POST', headers: { ...Object.fromEntries(headers), 'idempotency-key': randomUUID() }, body: JSON.stringify({ input: { factId, expectedSourceVersion: version, decision } }),
+  })
+  const source = { category: 'bedside-questionnaire', itemCode: { code: item.code, system: 'urn:clinmesh:clinical-risk-assessment', display: item.code },
+    sourceReference: `Previsit/${item.code}`, sourceItemKey: item.code } as const
+  let current = register('clinmesh-previsit-intake', { ...source, presence: 'absent', value: { rawText: String(item.negative), normalizedValue: item.negative } })
+  await missing()
+  expect((await verify(current.reportedFactId, '1')).status).toBe(200)
+  expect((await read()).missingInputs).not.toContain(item.field)
+  expect((await read()).sourceReferences).toContainEqual(expect.objectContaining({ reference: source.sourceReference, versionId: '1' }))
+  for (const [index, candidate] of [
+    { presence: 'unknown', value: null }, { presence: 'not-asked', value: null }, { presence: 'present', value: item.invalid },
+  ].entries()) {
+    const version = String(index + 2)
+    current = register('clinmesh-previsit-intake', { ...source, sourceVersion: version, supersedesReportedFactId: current.reportedFactId,
+      presence: candidate.presence === 'unknown' ? 'unknown' : candidate.presence === 'not-asked' ? 'not-asked' : 'present',
+      value: { rawText: String(candidate.value), normalizedValue: candidate.value } })
+    expect((await verify(current.reportedFactId, version)).status).toBe(200)
+    await missing()
+  }
+  current = register('clinmesh-previsit-intake', { ...source, sourceVersion: '5', supersedesReportedFactId: current.reportedFactId,
+    value: { rawText: String(item.positive), normalizedValue: item.positive } })
+  await missing()
+  expect((await verify(current.reportedFactId, '5', 'rejected')).status).toBe(200)
+  await missing()
+  expect((await verify(current.reportedFactId, '5')).status).toBe(200)
+  expect((await read()).missingInputs).not.toContain(item.field)
+  const beforeBedside = await scores()
+  const bedside = await runtime.app.request(`/api/his/v1/encounters/${visit.registration.encounterId}/risk-assessment`, {
+    method: 'PUT', headers: { ...Object.fromEntries(headers), 'idempotency-key': randomUUID() }, body: JSON.stringify({
+      expectedVersions: { [`Encounter/${visit.registration.encounterId}`]: beforeBedside.encounterVersion },
+      input: { expectedRevision: 0, fields: { [item.field]: item.negative } },
+    }),
+  })
+  expect(bedside.status).toBe(200)
+  const afterBedside = await read()
+  expect(afterBedside.missingInputs).not.toContain(item.field)
+  expect(afterBedside.sourceReferences).not.toContainEqual(expect.objectContaining({ reference: source.sourceReference }))
+  const unknownBedside = await runtime.app.request(`/api/his/v1/encounters/${visit.registration.encounterId}/risk-assessment`, {
+    method: 'PUT', headers: { ...Object.fromEntries(headers), 'idempotency-key': randomUUID() }, body: JSON.stringify({
+      expectedVersions: { [`Encounter/${visit.registration.encounterId}`]: (await scores()).encounterVersion },
+      input: { expectedRevision: 1, questionnaireAnswers: [{ code: item.code, presence: 'unknown' }] },
+    }),
+  })
+  expect(unknownBedside.status).toBe(200)
+  await missing()
+})
+
+it('TIMI 采信完整自报风险后实际计分，明确阴性归零并保留正式冠脉史与首诊心电图优先级', async () => {
+  const { runtime, context, visit, register, headers, propose, post } = await setup()
+  for (const code of ['I21.4', 'E78']) runtime.fhir.create(context, {
+    resourceType: 'Condition', id: randomUUID(), verificationStatus: { coding: [{ code: 'confirmed' }] }, clinicalStatus: { coding: [{ code: 'active' }] },
+    code: { coding: [{ code, system: 'http://hl7.org/fhir/sid/icd-10' }] }, subject: { reference: `Patient/${visit.patient.id}` },
+    encounter: { reference: `Encounter/${visit.registration.encounterId}` }, recordedDate: '2026-08-24T00:00:00.000Z',
+  })
+  const inputs = [
+    { code: 'smoking-status', positive: 'current', negative: 'never' },
+    { code: 'family-history-premature-cad', positive: true, negative: false },
+    { code: 'aspirin-used-last-7-days', positive: true, negative: false },
+    { code: 'angina-episodes-24h', positive: 3, negative: 0 },
+    { code: 'known-coronary-stenosis-ge-50', positive: true, negative: false },
+    { code: 'st-segment-deviation', positive: true, negative: false },
+  ] as const
+  const facts = inputs.map(item => register('clinmesh-previsit-intake', {
+    category: 'bedside-questionnaire', itemCode: { code: item.code, system: 'urn:clinmesh:clinical-risk-assessment', display: item.code },
+    sourceReference: `Previsit/${item.code}`, sourceItemKey: item.code, value: { rawText: String(item.positive), normalizedValue: item.positive },
+  }))
+  const troponin = register('clinmesh-external-manual-entry', { itemCode: { code: '89579-7', system: 'http://loinc.org', display: '高敏肌钙蛋白 I' },
+    value: { rawText: '50 ng/L', normalizedValue: { value: 50, unit: 'ng/L' } } })
+  const score = async () => clinicalScoreBundleSchema.parse(await (await runtime.app.request(`/api/his/v1/doctor/cases/${visit.caseId}/clinical-scores`, { headers })).json()).scores.find(item => item.id === 'timi-ua-nstemi')!
+  const changeset = await propose([...facts, troponin].map(fact => ({ factId: fact.reportedFactId, sourceReference: fact.sourceReference, sourceVersion: fact.sourceVersion })))
+  expect((await score()).status).toBe('incomplete')
+  expect((await post('adopt', { subjectKind: 'outpatient', subjectId: visit.caseId, expectedRev: changeset.rev, scope: 'entry', draftId: 'hpi' })).status).toBe(200)
+  const positive = await score()
+  expect(positive.status).toBe('complete')
+  for (const [index, item] of inputs.entries()) {
+    const fact = facts[index]!
+    const negative = register('clinmesh-previsit-intake', { category: 'bedside-questionnaire', itemCode: fact.itemCode,
+      sourceReference: fact.sourceReference, sourceItemKey: item.code, sourceVersion: '2', supersedesReportedFactId: fact.reportedFactId,
+      presence: 'absent', value: { rawText: String(item.negative), normalizedValue: item.negative } })
+    expect((await runtime.app.request(`/api/his/v1/outpatient/cases/${visit.caseId}/clinical-fact-verifications`, {
+      method: 'POST', headers: { ...Object.fromEntries(headers), 'idempotency-key': randomUUID() },
+      body: JSON.stringify({ input: { factId: negative.reportedFactId, expectedSourceVersion: '2' } }),
+    })).status).toBe(200)
+  }
+  const negative = await score()
+  expect(negative.status).toBe('complete')
+  expect(positive.value! - negative.value!).toBe(5)
+  for (const fact of facts) expect(negative.sourceReferences).toContainEqual(expect.objectContaining({ reference: fact.sourceReference, versionId: '2' }))
+  const procedure = runtime.fhir.createProjection(context, { resourceType: 'Procedure', id: randomUUID(), status: 'completed',
+    code: { coding: [{ code: '36.07', display: '冠脉支架', system: 'local' }] }, subject: { reference: `Patient/${visit.patient.id}` },
+    encounter: { reference: `Encounter/${visit.registration.encounterId}` }, performedDateTime: '2026-08-24T00:00:00.000Z' })
+  const withCoronaryHistory = await score()
+  expect(withCoronaryHistory.value).toBe(negative.value! + 1)
+  expect(withCoronaryHistory.sourceReferences).toContainEqual(expect.objectContaining({ reference: `Procedure/${procedure.id}` }))
+  const reportId = insertSyntheticEcgReport({ runtime }, { ...context, caseId: visit.caseId, encounterId: visit.registration.encounterId, patientId: visit.patient.id,
+    anteriorText: 'ST 段压低 0.1 mV', conclusion: '前壁 ST 段压低', interpretation: 'abnormal' })
+  const withEcg = await score()
+  expect(withEcg.value).toBe(withCoronaryHistory.value! + 1)
+  expect(withEcg.sourceReferences).toContainEqual(expect.objectContaining({ reference: `DiagnosticReport/${reportId}` }))
+  expect(withEcg.sourceReferences).not.toContainEqual(expect.objectContaining({ reference: 'Previsit/st-segment-deviation' }))
 })
 
 it('诊前本人和家属来源快照可读，登记冲突与分叉拒绝；未来事实和核验不回漏', async () => {
