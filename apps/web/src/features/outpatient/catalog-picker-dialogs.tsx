@@ -813,10 +813,13 @@ export function medicationComposerInvalidFields(selection: MedicationCatalogSele
   const allowedRouteCodes = medication?.allowedRouteCodes ?? (selection.kind === 'reference' ? selection.product.allowedRouteCodes : [])
   const invalid = new Set<keyof MedicationComposerFields>()
   const dose = fields.doseText.trim(), frequency = fields.frequencyCode.trim()
-  if (medication === undefined ? !prescriptionDraftItemSchema.shape.doseText.safeParse(dose).success
-    : !medicationRegimenDoseAllowed(medication, dose, frequency)) invalid.add('doseText')
-  if (medication === undefined ? !prescriptionDraftItemSchema.shape.frequencyCode.safeParse(frequency).success
-    : !medication.allowedFrequencyCodes.includes(frequency)) invalid.add('frequencyCode')
+  const frequencyValid = medication === undefined
+    ? prescriptionDraftItemSchema.shape.frequencyCode.safeParse(frequency).success
+    : medication.allowedFrequencyCodes.includes(frequency)
+  // Daily-dose validation requires a supported frequency; an invalid frequency is its own field error.
+  if (!prescriptionDraftItemSchema.shape.doseText.safeParse(dose).success
+    || medication !== undefined && frequencyValid && !medicationRegimenDoseAllowed(medication, dose, frequency)) invalid.add('doseText')
+  if (!frequencyValid) invalid.add('frequencyCode')
   const route = medicationRouteSchema.safeParse(fields.routeCode.trim())
   if (!route.success || !allowedRouteCodes.includes(route.data)) invalid.add('routeCode')
   const course = prescriptionDraftItemSchema.shape.courseDays.safeParse(fields.courseDays)

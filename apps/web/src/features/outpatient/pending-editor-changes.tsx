@@ -20,8 +20,8 @@ export function PendingEditorChangesNotice({ disabled, items, kind, locale, onLo
       <CircleAlertIcon aria-hidden="true" />
       <AlertTitle aria-live="polite">{zh ? `有 ${items.length} 项修改待保存` : `${items.length} edits to save`}</AlertTitle>
       <AlertDescription>
-        <div className="flex flex-wrap items-center gap-2">
-          {items.map(item => <Button aria-label={zh ? `定位${item.label}` : `Locate ${item.label}`} disabled={disabled}
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          {items.map(item => <Button aria-label={zh ? `定位${item.label}` : `Locate ${item.label}`} className="h-auto max-w-full whitespace-normal break-words text-left" disabled={disabled}
             key={item.id} onClick={() => onLocate(item.id)} size="sm" type="button" variant="link">{item.label}</Button>)}
           <Button disabled={disabled} onClick={onSave} size="sm" type="button" variant="outline">{zh ? '保存全部修改' : 'Save all edits'}</Button>
         </div>
