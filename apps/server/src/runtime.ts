@@ -1976,6 +1976,14 @@ async function bootClinMeshRuntime(
     if (kernelTasks.length > 0) {
       stopKernelStartupTasks = moduleHost.startKernelTasks(kernelTasks)
     }
+    await agentRuntime?.agentSessions.completeStartupRecovery?.({
+      readChangeset: (scope, query) => clinicalProposal?.readSessionReference?.(scope, query),
+      lookupReceipt: identity => {
+        const result = commands.lookupRecoveryReceipt(identity)
+        return result.found ? result.receipt : undefined
+      },
+      readProposal: (scope, proposalId) => agentActionProposals.readSessionReference(scope, proposalId),
+    })
 
     const close = (): Promise<void> => {
       if (closePromise !== undefined) return closePromise

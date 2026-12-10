@@ -421,6 +421,9 @@ export function createAgentRuntimeModule(
         providers: providerRegistry,
         ...(deploymentPolicy === undefined ? {} : { deploymentPolicy }),
         modelUsage,
+        ...(identity.hasStoredAssistantBinding === undefined
+          ? {}
+          : { verifyStoredAssistantBinding: input => identity.hasStoredAssistantBinding!(input) }),
         ...(identity.verifyDelegatedSession === undefined
           ? {}
           : { verifyDelegatedSession: input => identity.verifyDelegatedSession!(input) }),

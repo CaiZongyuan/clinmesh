@@ -21,6 +21,7 @@ import {
 } from '@clinmesh/contracts/agent-capabilities'
 import { PRACTITIONER_ROLE_HEADER } from '@clinmesh/contracts/his'
 import {
+  commandReceiptLookupSchema,
   getHisOperation,
   hisOperationCatalog,
   isHisOperationEnabled,
@@ -36,6 +37,7 @@ import {
   bindInProcessDelegatedSessionRequest,
   type ClinMeshTelemetry,
 } from '../../../kernel/index.ts'
+import { collectsClinicalReferences, type ReferenceReceiptIdentity } from './agent-session-references.ts'
 import type { DevReflectionRuntime } from './agent-dev-reflection.ts'
 import type {
   AgentScopeResolverPort,
@@ -990,6 +992,11 @@ export interface HisToolsBundleOptions {
   readonly worldMode?: WorldMode | undefined
   readonly getEnabledModules?: (() => readonly ContractModuleId[] | ReadonlySet<ContractModuleId> | undefined) | undefined
   readonly getWorldMode?: (() => WorldMode | undefined) | undefined
+  readonly beforeReferenceOperation?: (input: {
+    conversationId: number; operationId: string; input: unknown; receipt: ReferenceReceiptIdentity | null
+  }) => Promise<{ intentId: string; recoverFromReceipt?: true } | undefined>
+  readonly afterReferenceOperation?: (conversationId: number, intentId: string, operationId: string, output: unknown) => Promise<void>
+  readonly failedReferenceOperation?: (conversationId: number, intentId: string) => Promise<void>
   readonly telemetry?: ClinMeshTelemetry | undefined
 }
 
@@ -1308,30 +1315,58 @@ export function createProductionHisToolsBundle(
         headers,
         ...(body === undefined ? {} : { body }),
       })
-      if (delegatedSession !== undefined) {
-        // 进程内不可伪造委托会话上下文：不携带任何医生 Cookie 或 Authorization 凭据
-        bindInProcessDelegatedSessionRequest(request.headers, {
-          actorId: delegatedSession.actorId,
-          delegatingActorId: delegatedSession.delegatingActorId,
-          delegatedSessionId: delegatedSession.delegatedSessionId,
-          workspaceId: delegatedSession.workspaceId,
-          epoch: delegatedSession.epoch,
-          scenarioRunId: delegatedSession.scenarioRunId,
-          practitionerRoleId: delegatedSession.practitionerRoleId,
-          practitionerId: delegatedSession.practitionerId,
-          roleCode: delegatedSession.roleCode,
-          organizationId: delegatedSession.organizationId,
-          locationId: delegatedSession.locationId,
-        })
+      const delegatedBinding = delegatedSession === undefined ? undefined : {
+        actorId: delegatedSession.actorId,
+        delegatingActorId: delegatedSession.delegatingActorId,
+        delegatedSessionId: delegatedSession.delegatedSessionId,
+        workspaceId: delegatedSession.workspaceId,
+        epoch: delegatedSession.epoch,
+        scenarioRunId: delegatedSession.scenarioRunId,
+        practitionerRoleId: delegatedSession.practitionerRoleId,
+        practitionerId: delegatedSession.practitionerId,
+        roleCode: delegatedSession.roleCode,
+        organizationId: delegatedSession.organizationId,
+        locationId: delegatedSession.locationId,
+      }
+      if (delegatedBinding !== undefined) bindInProcessDelegatedSessionRequest(request.headers, delegatedBinding)
+      const key = headers.get('idempotency-key')
+      const collection = await options.beforeReferenceOperation?.({
+        conversationId, operationId: op.id, input,
+        receipt: key === null ? null : {
+          workspaceId: scopeAuth.workspaceId, epoch: scopeAuth.epoch,
+          actorId: delegatedSession?.actorId ?? scopeAuth.actorId ?? '',
+          practitionerRoleId: scopeAuth.practitionerRoleId ?? null,
+          delegatingActorId: delegatedSession?.delegatingActorId ?? null,
+          delegatedSessionId: delegatedSession?.delegatedSessionId ?? null,
+          operation: op.commandOperation ?? op.id, idempotencyKey: key,
+        },
+      })
+      if (collection?.recoverFromReceipt === true) {
+        if (key === null) throw new Error('Original reference receipt key missing')
+        const receiptInput = { operationId: op.id, idempotencyKey: key }
+        assertBoundPatientScope(options.scopeResolver, scopeAuth, 'command.receipt.get', receiptInput)
+        const receiptUrl = new URL(getHisOperation('command.receipt.get').http.path, scopeAuth.origin)
+        receiptUrl.search = encodeQuery(receiptInput).toString()
+        const receiptRequest = new Request(receiptUrl, { headers })
+        if (delegatedBinding !== undefined) bindInProcessDelegatedSessionRequest(receiptRequest.headers, delegatedBinding)
+        const receiptResponse = await dispatcher.dispatch(receiptRequest)
+        const receiptText = await receiptResponse.text()
+        if (!receiptResponse.ok) throw new Error(formatHttpError(receiptResponse.status, receiptText))
+        const receipt = commandReceiptLookupSchema.parse(JSON.parse(receiptText) as unknown)
+        if (receipt.status !== 'completed' || receipt.operationId !== op.id || receipt.idempotencyKey !== key) throw new Error('Original reference receipt mismatch')
+        return op.output.parse(receipt.response)
       }
       const response = await dispatcher.dispatch(request)
       const rawText = await response.text()
       if (!response.ok) {
+        if (collection !== undefined && response.status < 500) await options.failedReferenceOperation?.(conversationId, collection.intentId)
         const formatted = formatHttpError(response.status, rawText)
         const watchdogHint = options.devReflection?.recordToolOutcome(conversationId, operationId, false, formatted)
         throw new Error(watchdogHint ? `${formatted}\n${watchdogHint}` : formatted)
       }
-      const parsedJson = rawText.length > 0 ? JSON.parse(rawText) as unknown : {}
+      const responseJson: unknown = rawText.length > 0 ? JSON.parse(rawText) as unknown : {}
+      const parsedJson = collectsClinicalReferences(op.id) ? op.output.parse(responseJson) : responseJson
+      if (collection !== undefined) await options.afterReferenceOperation?.(conversationId, collection.intentId, op.id, parsedJson)
       options.devReflection?.recordToolOutcome(conversationId, operationId, true)
       if (op.risk !== 'read') {
         await options.onMutationCommitted(conversationId, op.id).catch(() => undefined)

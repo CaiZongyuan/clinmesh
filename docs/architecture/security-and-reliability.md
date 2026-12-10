@@ -124,6 +124,10 @@ hash chain 只能提供防篡改线索，不能在单一管理员控制的 demo 
 
 服务端内核已落地 `ClinMeshTelemetry`（OpenTelemetry JS 手工埋点 + Pino 结构化脱敏日志 + `ClinMeshMetricsRegistry` Prometheus 低基数指标），覆盖 HTTP 入口、`CommandExecutor`、`SqliteUnitOfWork`、`OutboxDispatcher`、内核入站可靠性管线、全部 11 类院内集成窄端口（在 `PortRegistry` `transformOnRegister` 边界零侵入统一包裹并透传 `accessLevel`）与 `agent-runtime` 推理／工具调用；OTLP/HTTP 追踪导出默认关闭，仅在显式配置 `CLINMESH_OTEL_EXPORTER_OTLP_ENABLED=true` 与 `CLINMESH_OTEL_EXPORTER_OTLP_ENDPOINT`（辅以 `CLINMESH_OTEL_EXPORTER_OTLP_TIMEOUT_MS`、`CLINMESH_OTEL_SERVICE_NAME`、`CLINMESH_LOG_LEVEL`）时开启。Prometheus `/metrics` 仅由独立监听器 `startMetricsServer` 提供（受 `CLINMESH_METRICS_ENABLED` 控制，默认绑定 `CLINMESH_METRICS_HOST=127.0.0.1`、`CLINMESH_METRICS_PORT=9464`，严禁与 `CLINMESH_PORT` 同端口），主业务服务端口对 `/metrics` 与 `/metrics/*` 确定返回 `404`；当前不内置管理监控仪表盘，独立 performance runner（`pnpm perf:ci`）持续在临时 sandbox 输出分位数、SQL/存储与 Trace 基线并断言打开患者热路径大模型调用次数为 `0`。所有日志、Span 属性与指标标签均经集中白名单过滤（`telemetry-attributes.ts`）与正则脱敏，绝不记录原始 `error.message`、堆栈、患者姓名、身份信息、完整病历正文、提示词、模型输出、死信原始负载或任何密钥／token（含 `Bearer`/`Basic`、`sk-`、`AIza`、JWT、`cma_`、`cmact_` 与 `activationCode`）。详见[OpenTelemetry 埋点与独立指标监听器决策记录](../decisions/implemented/architecture/2026-12-08-opentelemetry-instrumentation-and-metrics-listener.md)。
 
+### 会话恢复隔离
+
+live 会话在任何持久任务恢复前，先等待主库执行中变更与免审批提议恢复，再经 owning 读取端口核对完整引用、工作区／Epoch、患者和主体／岗位绑定。非法或缺少完整性证据的元数据、缺对象、归属错配及无法从原回执补齐的收集意图会产生持久不可恢复状态；其模型、工具、UI 信号、审批和后台父子任务均保持隔离。历史读取遵循既有身份和会话所有权，重新登录不能解除隔离；委托登录过期与岗位停用仍由既有实时鉴权处理，不被当作临床对象丢失。现有临床入口仅提供新建对话，不显示备份文件或内部恢复诊断，详见[Agent 会话恢复合同](agent-integration.md#内置临床助手运行时pi-durable)。
+
 ### 模型用量查询
 
 已认证成员跨 Epoch 可读本 Workspace 的模型用量总览、统一价表与保留期设置，但不接受客户端指定 Workspace、Epoch 或角色，普通成员的部署政策字段固定为 `null`。请求明细与病例／任务／阶段下钻在 SQL 中强制校验当前责任关系：内置临床助手（`clinician_assistant`、`clinician_assistant_compaction`、`clinician_assistant_side_chat`）与连通性探测（`provider_connection_test`）在非管理员视图中统一且严格按 `actorId` 隔离（本人可查活动 Epoch 下自己发起的无病例与绑定病例调用，同病例／同病区下不可读取他人私人助手记录）；其余临床任务中，门诊医生限活动 Epoch `outpatient_case_responsibility` 病例，住院医生与病区护士限活动 Epoch 当前责任科室与病区的住院检验、DRG 建议及核验，病案人员仅限当前 Epoch 有真实住院归属的 DRG 建议与核验明细，行政人设与目录补全仅管理员可读；单纯管理员汇总权限不授予 DRG 病例或任务下钻，无权或不存在的请求／病例统一返回 404。

@@ -57,6 +57,7 @@ import {
   loadDevReflectionCard,
   PendingUiBridgeBanner,
   RetryCountdownBanner,
+  SessionRecoveryNotice,
   searchAgentSessions,
   updateAgentSession,
   useClinicianChatController,
@@ -348,6 +349,8 @@ export function ChatSpace({
     syncSessionSummary,
     applySessionDetailSnapshot,
     startNewDraftSession,
+    isSessionReadOnly,
+    sessionRecovery,
     selectExistingSession,
     handleSend,
     handleEditAndBranch,
@@ -765,7 +768,9 @@ export function ChatSpace({
     && devReflections.length === 0
     && (activeDetail?.pendingOpenArtifactWakes?.length ?? 0) === 0
 
-  const renderComposer = (composerVariant: 'inline' | 'hero') => (
+  const renderComposer = (composerVariant: 'inline' | 'hero') => isSessionReadOnly ? (
+    <SessionRecoveryNotice status={sessionRecovery?.status === 'pending' ? 'pending' : 'unrecoverable'} zh={zh} onNewConversation={startNewDraftSession} />
+  ) : (
     <AssistantComposer
       attachedEntities={attachedEntities}
       catalog={catalogQuery.data}
@@ -1249,7 +1254,8 @@ export function ChatSpace({
                         scrollAnchor={msg.role === 'user'}
                       >
                         <AssistantTurnView
-                          canRetry={Boolean(activeDetail?.canRetryLatest && !isRunning)}
+                          canRetry={Boolean(activeDetail?.canRetryLatest && !isRunning && !isSessionReadOnly)}
+                          readOnly={isSessionReadOnly}
                           forkPending={forkMutation.isPending}
                           isEditingBranch={pendingBranchEdit?.sourceMessageId === msg.id}
                           isLatestAssistant={msg.id === latestAssistantId}

@@ -443,6 +443,14 @@ export function resolveAccessibleDoctorSessionRoles(
   return Array.from(roles)
 }
 
+export const agentSessionRecoverySchema = z.object({
+  status: z.enum(['ready', 'pending', 'unrecoverable']),
+  reason: z.enum(['legacy-metadata', 'invalid-metadata', 'binding-mismatch', 'reference-missing', 'reference-mismatch', 'unresolved-intent']).nullable(),
+}).strict().refine(value => value.status === 'unrecoverable' ? value.reason !== null : value.reason === null, {
+  message: '不可恢复状态必须包含原因，其他状态不得包含不可恢复原因',
+})
+export type AgentSessionRecovery = z.infer<typeof agentSessionRecoverySchema>
+
 export const agentSessionSummarySchema = z.object({
   sessionId: z.string().min(1),
   conversationId: z.number().int().positive(),
@@ -457,6 +465,7 @@ export const agentSessionSummarySchema = z.object({
   autoCompact: z.boolean().optional(),
   presentationEnabled: z.boolean().optional(),
   status: z.enum(['idle', 'running', 'error']),
+  recovery: agentSessionRecoverySchema.optional(),
   lastError: agentSessionErrorSchema.nullable(),
   messageCount: z.number().int().nonnegative(),
   createdAt: z.string(),

@@ -429,6 +429,11 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
 
   // Sole source of truth: TanStack Query cache (zero liveDetail dual-write)
   const activeDetail = selectedSessionId !== null ? (detailQuery.data ?? null) : null
+  const sessionRecovery = activeDetail?.session.recovery
+  const isSessionReadOnly = sessionRecovery !== undefined && sessionRecovery.status !== 'ready'
+  const assertSessionRunnable = () => {
+    if (isSessionReadOnly) throw new Error(zh ? '此对话无法继续，请新建对话。' : 'This conversation cannot continue. Start a new conversation.')
+  }
 
   const entitiesEncounterId = clinicalEntitiesMode === 'workbench'
     ? newSessionScope.encounterId
@@ -538,6 +543,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
       whenBusy,
       branchEdit,
     }: SendMutationVariables) => {
+      assertSessionRunnable()
       let targetSessionId = selectedSessionId
       let createdFreshBaseline: {
         sessionId: string
@@ -654,6 +660,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
   const recallQueueMutation = useMutation({
     mutationFn: (submissionId: number) => {
       if (selectedSessionId === null) throw new Error('No active session')
+      assertSessionRunnable()
       return recallQueuedAgentInput(selectedSessionId, submissionId)
     },
     onSuccess: ({ recalled, content, detail }) => {
@@ -671,6 +678,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
   const stopMutation = useMutation({
     mutationFn: () => {
       if (selectedSessionId === null) throw new Error('No active session')
+      assertSessionRunnable()
       return stopAgentSession(selectedSessionId)
     },
     onSuccess: (updated) => {
@@ -685,6 +693,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
   const retryMutation = useMutation({
     mutationFn: () => {
       if (selectedSessionId === null) throw new Error('No active session')
+      assertSessionRunnable()
       return retryLatestAgentMessage(selectedSessionId)
     },
     onSuccess: (updated) => {
@@ -699,6 +708,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
   const resolveApprovalMutation = useMutation({
     mutationFn: ({ approvalId, approved }: { approvalId: string; approved: boolean }) => {
       if (selectedSessionId === null) throw new Error('No active session')
+      assertSessionRunnable()
       return resolveAgentApproval(selectedSessionId, approvalId, { approved })
     },
     onSuccess: (updated, variables) => {
@@ -924,16 +934,16 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
     return list
   }, [groupedMessages])
 
-  const pendingApprovals = activeDetail?.pendingApprovals ?? []
-  const pendingUiRequests = activeDetail?.pendingUiRequests ?? []
+  const pendingApprovals = isSessionReadOnly ? [] : activeDetail?.pendingApprovals ?? []
+  const pendingUiRequests = isSessionReadOnly ? [] : activeDetail?.pendingUiRequests ?? []
   const devReflections = useMemo(
     () => (import.meta.env.DEV
       ? (activeDetail?.devReflections ?? []).filter(item => item.status !== 'dismissed')
       : []),
     [activeDetail?.devReflections],
   )
-  const queuedInputs = activeDetail?.queuedInputs ?? []
-  const retryState = activeDetail?.retryState ?? null
+  const queuedInputs = isSessionReadOnly ? [] : activeDetail?.queuedInputs ?? []
+  const retryState = isSessionReadOnly ? null : activeDetail?.retryState ?? null
   const compactionActive = Boolean(activeDetail?.compactionState?.active)
   const hasMessages = (activeDetail?.messages.length ?? 0) > 0
   const clinicalEntities = clinicalEntitiesQuery.data?.entities ?? []
@@ -1073,7 +1083,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
       quotedText,
       attachedEntities,
     })
-    if (composed.length === 0 || sendMutation.isPending) return
+    if (composed.length === 0 || sendMutation.isPending || isSessionReadOnly) return
     const effectiveMode = mode ?? (isRunning ? 'followUp' : 'reject')
     if (isRunning && effectiveMode === 'reject') return
     sendMutation.mutate({
@@ -1083,10 +1093,10 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
       branchEdit: pendingBranchEdit,
       clearDraftOnSuccess: true,
     })
-  }, [attachedEntities, composerText, isRunning, pendingBranchEdit, quotedText, sendMutation])
+  }, [attachedEntities, composerText, isRunning, isSessionReadOnly, pendingBranchEdit, quotedText, sendMutation])
 
   const handleEditAndBranch = useCallback((userMessage: AgentSessionMessage) => {
-    if (selectedSessionId === null) return
+    if (selectedSessionId === null || isSessionReadOnly) return
     const promptText = extractMessagePlainText(userMessage)
     const point = resolveBranchEditPoint(activeDetail?.messages ?? [], userMessage.id)
     setPendingBranchEdit({
@@ -1108,6 +1118,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
     composerText,
     focusComposer,
     pendingBranchEdit,
+    isSessionReadOnly,
     selectedSessionId,
   ])
 
@@ -1225,6 +1236,8 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
     sessions,
     detailQuery,
     activeDetail,
+    sessionRecovery,
+    isSessionReadOnly,
     clinicalEntitiesQuery,
     clinicalEntities,
     catalogQuery,

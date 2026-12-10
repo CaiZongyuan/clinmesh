@@ -214,6 +214,16 @@ export interface ResolveSessionContextOptions {
   readonly ignorePractitionerRoleHeader?: boolean | undefined
 }
 
+export interface StoredAssistantIdentityBinding {
+  readonly workspaceId: string
+  readonly actorId: string
+  readonly practitionerRoleId: string
+  readonly practitionerId: string
+  readonly roleCode: string
+  readonly organizationId: string
+  readonly locationId: string
+}
+
 export interface IdentityPort {
   handle(request: Request): Promise<Response>
   assertTrustedMutation(headers: Headers): void
@@ -254,6 +264,7 @@ export interface IdentityPort {
     headers: Headers,
     options?: ResolveSessionContextOptions,
   ): Promise<{ readonly authSessionId: string; readonly session: ResolvedSessionContext }>
+  hasStoredAssistantBinding?(input: StoredAssistantIdentityBinding): boolean
   verifyDelegatedSession?(input: {
     readonly actorId: string
     readonly delegatedSessionId: string

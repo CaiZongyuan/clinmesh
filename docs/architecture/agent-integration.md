@@ -8,7 +8,9 @@
 
 ClinMesh 在 `apps/server` 内直接运行基于 `@earendil-works/pi-durable` 的持久化双智能体运行时（`clinician-assistant` 与 `patient-agent`），与 Web 医院工作台保持同源，不依赖外部宿主插件或 AG-UI Gateway。
 
-`live` 每次启动在 `Harness.open()` 之前隔离所有已有持久会话及其子任务，并在版本化恢复文档中记录待核查状态。历史按原权限可读，新对话可正常执行；旧会话发送、重试、压缩、重置、停止与审批／UI 唤醒返回 `409 AGENT_SESSION_RECOVERY_PENDING`，患者代理复用与画布后台唤醒同样不能续跑。存储适配层在任务进入调度前阻止自动模型、工具、等待和睡眠任务恢复，不能用新对话触发全局调度来绕过。`sandbox` 保留原恢复行为。文件配对、离线转换和成套恢复合同见[存储与事务](storage.md#database-operations)。
+`live` 每次启动在 `Harness.open()` 之前隔离全部已有持久会话及子任务。主库执行中变更和免审批提议先完成自身恢复，随后逐会话核查版本化元数据与索引、患者／病例／就诊和主体／岗位绑定、变更／所属组／第 ② 档提议的完整复合引用及未决收集意图；通过者重新装载任务后恢复运行，失败者持久隔离。引用只来自经 schema 校验的目录请求与成功响应及受信临床上下文，不从模型文字猜编号；fork（含空历史）和患者代理均保留证据。提交与登记之间的崩溃只能按可信原回执补齐，不能重发命令。对象关闭、修订变化或提议已执行不等于缺失，登录过期沿用实时鉴权，不清除或伪造隔离。
+
+会话列表、详情与 SSE 快照的 `session.recovery` 返回 `ready`、`pending` 或 `unrecoverable` 及稳定原因。不可恢复会话的执行入口返回 `409 AGENT_SESSION_UNRECOVERABLE`，待核查入口返回 `409 AGENT_SESSION_RECOVERY_PENDING`；历史按原权限可读，新对话可执行，当前侧栏与全屏聊天只提供新建对话提示。模型、HIS、UI／审批信号、等待、睡眠、后台和子任务均受同一 Storage 门禁，不能用新对话的全局调度绕过。没有完整性证据的旧 live 元数据不能续跑，`sandbox` 保留原恢复行为。文件配对、离线转换和成套恢复合同见[存储与事务](storage.md#database-operations)，取舍见[会话引用核查决策](../decisions/implemented/architecture/2026-12-10-session-clinical-references-and-resume-checks.md)。
 
 <a id="71-surface-与-host-边界"></a>
 

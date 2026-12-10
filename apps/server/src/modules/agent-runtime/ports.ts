@@ -1,3 +1,4 @@
+import type { ClinicalChangesetSubjectKind } from '@clinmesh/contracts/clinical-proposal'
 import type {
   AgentDevReflectionSettings,
   AgentExecutionPolicy,
@@ -86,7 +87,7 @@ import type {
 } from '@clinmesh/contracts/his'
 import type { ContractModuleId, WorldMode } from '@clinmesh/contracts/runtime-assembly'
 import type { z } from 'zod'
-import { createPortToken, type ActorContext } from '../../kernel/index.ts'
+import { createPortToken, type ActorContext, type RecoveredCommandReceipt } from '../../kernel/index.ts'
 import type { ChatCompletionsErrorCode } from '../../infrastructure/ai/openai-chat-completions.ts'
 
 export type AgentSessionActor = ActorContext & {
@@ -289,6 +290,7 @@ export type AgentSessionErrorCode =
   | 'AGENT_SESSION_FORBIDDEN'
   | 'AGENT_SESSION_BUSY'
   | 'AGENT_SESSION_RECOVERY_PENDING'
+  | 'AGENT_SESSION_UNRECOVERABLE'
   | 'AGENT_SESSION_RETRY_UNAVAILABLE'
   | 'AGENT_SESSION_INVALID'
   | 'AGENT_APPROVAL_NOT_FOUND'
@@ -310,7 +312,7 @@ export class AgentSessionError extends Error {
             ? 404
             : code === 'AGENT_SESSION_FORBIDDEN'
               ? 403
-              : code === 'AGENT_SESSION_BUSY' || code === 'AGENT_SESSION_RETRY_UNAVAILABLE'
+              : code === 'AGENT_SESSION_BUSY' || code === 'AGENT_SESSION_RETRY_UNAVAILABLE' || code === 'AGENT_SESSION_RECOVERY_PENDING' || code === 'AGENT_SESSION_UNRECOVERABLE'
                 ? 409
                 : 400
     )
@@ -712,6 +714,20 @@ export const AGENT_OUTPUT_TELEMETRY_PORT = createPortToken<AgentOutputTelemetryP
   },
 )
 
+export interface AgentSessionRecoveryReader {
+  readChangeset(scope: { workspaceId: string; epoch: string }, query:
+    { changesetId: string } | { subjectKind: ClinicalChangesetSubjectKind; subjectId: string }
+  ): { readonly changesetId: string; readonly patientId: string; readonly subjectKind: ClinicalChangesetSubjectKind;
+    readonly subjectId: string; readonly groupIds: readonly string[] } | undefined
+  lookupReceipt(identity: {
+    workspaceId: string; epoch: string; actorId: string; practitionerRoleId: string | null;
+    delegatingActorId: string | null; delegatedSessionId: string | null; operation: string; idempotencyKey: string
+  }): RecoveredCommandReceipt | undefined
+  readProposal(scope: { workspaceId: string; epoch: string }, proposalId: string): {
+    readonly patientId: string | null; readonly subjectKind: string | null; readonly subjectId: string | null
+  } | undefined
+}
+
 export interface AgentSessionsRouterPort {
   readonly providers: {
     readonly serverDefaultStatus: unknown
@@ -789,6 +805,7 @@ export interface AgentSessionsRouterPort {
   getActiveAssemblyFilter?(): AgentActiveAssemblyFilter | undefined
   getRoleAllowedHisToolNames?(roleCode: string): readonly string[]
   getRoleDelegatedHisToolNames?(roleCode: string): readonly string[]
+  completeStartupRecovery?(reader: AgentSessionRecoveryReader): Promise<void>
   close(): Promise<void>
 }
 

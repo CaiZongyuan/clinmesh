@@ -1127,4 +1127,36 @@ describe('useClinicianChatController (#626)', () => {
     expect(result.current.selectedSessionId).toBeNull()
     expect(result.current.composerText).toBe('请保留这条草稿避免误清空')
   })
+
+  it('不可恢复会话阻止继续、重试和分支，保留历史并允许新建对话发送', async () => {
+    vi.stubGlobal('EventSource', MockEventSource)
+    const isolated = makeDetail({ recovery: { status: 'unrecoverable', reason: 'reference-missing' } }, { canRetryLatest: false })
+    const writes: string[] = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url, 'http://localhost')
+      const method = init?.method ?? 'GET'
+      if (method !== 'GET') writes.push(`${method} ${url.pathname}`)
+      const body = url.pathname === '/api/agents/sessions'
+        ? method === 'GET' ? { sessions: [isolated.session] } : makeDetail({ sessionId: 'asess-new' })
+        : url.pathname.includes('asess-new') ? makeDetail({ sessionId: 'asess-new' }) : isolated
+      return new Response(JSON.stringify(body), { status: url.pathname === '/api/agents/sessions' && method === 'POST' ? 201 : 200,
+        headers: { 'content-type': 'application/json' } })
+    })
+    const { result } = createControllerFixture()
+    act(() => result.current.selectExistingSession('asess-1'))
+    await waitFor(() => expect(result.current.activeDetail?.session.recovery?.status).toBe('unrecoverable'))
+    act(() => { result.current.setComposerText('继续旧任务') })
+    act(() => { result.current.handleSend(); result.current.handleEditAndBranch(isolated.messages[0]!) })
+    await act(async () => {
+      await expect(result.current.retryMutation.mutateAsync()).rejects.toThrow('请新建对话')
+    })
+    expect(writes).toEqual([])
+    expect(result.current.activeDetail?.messages).toEqual(isolated.messages)
+    expect(result.current.pendingBranchEdit).toBeNull()
+    act(() => result.current.startNewDraftSession())
+    act(() => result.current.setComposerText('新会话问题'))
+    act(() => result.current.handleSend())
+    await waitFor(() => expect(result.current.selectedSessionId).toBe('asess-new'))
+    expect(writes).toEqual(['POST /api/agents/sessions', 'POST /api/agents/sessions/asess-new/messages'])
+  })
 })

@@ -1408,6 +1408,22 @@ export class IdentityRepository {
     `).get(workspaceId, actorId))
   }
 
+  hasStoredAssistantBinding(input: {
+    workspaceId: string; actorId: string; practitionerRoleId: string; practitionerId: string;
+    roleCode: string; organizationId: string; locationId: string
+  }): boolean {
+    const row = this.#database.driver.prepare(`
+      SELECT 1 AS found FROM workspace_membership AS membership
+      JOIN workspace_actor AS actor ON actor.workspace_id = membership.workspace_id AND actor.actor_id = membership.actor_id
+      JOIN membership_practitioner_role AS granted ON granted.workspace_id = membership.workspace_id AND granted.membership_id = membership.membership_id
+      JOIN practitioner_role_binding AS role ON role.workspace_id = granted.workspace_id AND role.practitioner_role_id = granted.practitioner_role_id
+      WHERE membership.workspace_id = ? AND membership.actor_id = ? AND actor.kind = 'human'
+        AND role.practitioner_role_id = ? AND role.practitioner_id = ? AND role.role_code = ?
+        AND role.organization_id = ? AND role.location_id = ?
+    `).get(input.workspaceId, input.actorId, input.practitionerRoleId, input.practitionerId, input.roleCode, input.organizationId, input.locationId)
+    return z.object({ found: z.literal(1) }).optional().parse(row) !== undefined
+  }
+
   listActiveMembershipRolesForActor(
     workspaceId: string,
     actorId: string,

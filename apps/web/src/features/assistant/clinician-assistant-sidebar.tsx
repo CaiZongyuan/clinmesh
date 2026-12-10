@@ -53,6 +53,7 @@ import {
 import { ContextInspectorOverlay } from './context-inspector-overlay.tsx'
 import { GenerativeWidgetCard } from './generative-widget.tsx'
 import { CollaborationCanvasCardSlot } from '../../shell/plugin-registry.tsx'
+import { SessionRecoveryNotice } from './session-recovery-notice.tsx'
 import { useClinicianChatController } from './use-clinician-chat-controller.ts'
 import './assistant-panel.css'
 
@@ -694,6 +695,8 @@ export function ClinicianAssistantSidebar({
     setStatusNotice,
     showSettingsLink,
     startNewDraftSession,
+    isSessionReadOnly,
+    sessionRecovery,
     statusNotice,
     stopMutation,
     updateSettingsMutation,
@@ -1210,7 +1213,8 @@ export function ClinicianAssistantSidebar({
                       scrollAnchor={message.role === 'user'}
                     >
                       <AssistantTurnView
-                        canRetry={Boolean(activeDetail?.canRetryLatest && !isRunning)}
+                        canRetry={Boolean(activeDetail?.canRetryLatest && !isRunning && !isSessionReadOnly)}
+                        readOnly={isSessionReadOnly}
                         forkPending={forkMutation.isPending}
                         isEditingBranch={pendingBranchEdit?.sourceMessageId === message.id}
                         isLatestAssistant={message.id === latestAssistantId}
@@ -1474,7 +1478,11 @@ export function ClinicianAssistantSidebar({
             </Alert>
           ) : null}
 
-          <AssistantComposer
+          {isSessionReadOnly ? <SessionRecoveryNotice
+            status={sessionRecovery?.status === 'pending' ? 'pending' : 'unrecoverable'}
+            zh={zh}
+            onNewConversation={startNewDraftSession}
+          /> : <AssistantComposer
             attachedEntities={attachedEntities}
             catalog={catalogQuery.data}
             catalogFetching={catalogFetching}
@@ -1525,7 +1533,7 @@ export function ClinicianAssistantSidebar({
             textareaRef={composerTextareaRef}
             value={composerText}
             zh={zh}
-          />
+          />}
         </div>
 
         {activeArtifact !== null ? (

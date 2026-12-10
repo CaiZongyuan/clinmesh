@@ -11,7 +11,7 @@ export const LiveSessionRecoveryDoc = defineDoc<{ pendingConversationIds: number
 })
 
 /** Keep quarantined tasks out of the scheduler before Harness.open can reconcile them. */
-export async function guardLiveRecoveryStorage(storage: Storage): Promise<{ storage: Storage; pending: ReadonlySet<ConversationId> }> {
+export async function guardLiveRecoveryStorage(storage: Storage): Promise<{ storage: Storage; pending: Set<ConversationId> }> {
   const pending = new Set<ConversationId>()
   let cursor: Cursor | undefined
   do {
@@ -55,6 +55,8 @@ export async function guardLiveRecoveryStorage(storage: Storage): Promise<{ stor
     pending,
     storage: new Proxy(storage, {
       get(target, property) {
+        // The service owns the adapter; the preflight Harness can close before the verified Harness opens.
+        if (property === 'close') return async () => {}
         if (property === 'scanTasks') return scanTasks
         if (property === 'scanSubmissions') return scanSubmissions
         if (property === 'commit') return commit

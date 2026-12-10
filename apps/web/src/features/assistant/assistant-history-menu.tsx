@@ -450,7 +450,7 @@ export function AssistantHistoryMenu({
                     </Button>
                     <Button
                       aria-label={zh ? `分支会话：${item.title}` : `Fork session: ${item.title}`}
-                      disabled={item.status === 'running' || item.messageCount === 0 || forkPending}
+                      disabled={item.status === 'running' || item.messageCount === 0 || forkPending || (item.recovery !== undefined && item.recovery.status !== 'ready')}
                       onClick={() => {
                         onForkSession(item.sessionId)
                         setOpen(false)

@@ -288,7 +288,7 @@ pnpm --filter @clinmesh/server db:restore --authority-database "$PWD/.data/clinm
 
 恢复第二文件或完成标记失败时输出 `REGISTRATION_NUMBER_RECOVERY_UNVERIFIED`，保留候补位置与诊断。已退休旧权威继续退休，半套目标不可启动；由负责人安排离线核验和后续发布，禁止重新激活旧权威或覆盖目标。没有现役权威的灾备接管不在此入口提供。已退休库可备份留证，但该备份不能用于常规重新激活，恢复在退休现役权威之前拒绝它。
 
-当前 live 旧会话均待引用核查：历史按原权限可读，可新建对话；旧会话模型、HIS 工具、UI 信号、等待和睡眠任务禁止恢复，继续与重试也不能绕过。守卫早于 Harness 打开。存储合同见[数据库运维](../architecture/storage.md#database-operations)，理由见[live 会话存储决策](../decisions/implemented/architecture/2026-12-10-live-session-store-and-paired-recovery.md)。
+live 每次启动先隔离旧会话，在主库自身恢复完成后逐会话核查引用和绑定；通过者恢复，缺对象、错归属、非法或旧元数据、无法按原回执补齐的收集意图会持久标为不可恢复。历史按原权限可读，可新建对话；不可恢复会话的模型、HIS、UI／审批信号、等待／睡眠、后台及子任务均不能续跑，继续、重试或重新登录不能绕过。会话查询返回状态和稳定原因，临床界面只显示历史只读及新建对话提示。核查不会重发原命令，也不会因对象已关闭或修订变化而直接隔离。存储合同见[数据库运维](../architecture/storage.md#database-operations)，引用与入口合同见[Agent 接入](../architecture/agent-integration.md#内置临床助手运行时pi-durable)，理由见[会话引用核查决策](../decisions/implemented/architecture/2026-12-10-session-clinical-references-and-resume-checks.md)。
 
 ### 8 项部署策略与能力矩阵
 
