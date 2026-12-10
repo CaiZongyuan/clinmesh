@@ -24,7 +24,7 @@ import {
   type DiagnosticsContextPort,
 } from '../modules/diagnostics/index.ts'
 import type { ReferenceDataService } from '../modules/hospital-catalog/index.ts'
-import type { OutpatientWorkflowContext } from '../modules/outpatient/index.ts'
+import { OutpatientConsultationClueService, type OutpatientWorkflowContext } from '../modules/outpatient/index.ts'
 import { createDsapReadAdapters, type DsapReadAdapters } from './dsap-read-adapter.ts'
 
 export interface DsapWorkflowOptions {
@@ -95,6 +95,7 @@ export function createDsapRuntimeServices(deps: {
 }): DsapRuntimeServices {
   const { options, readAdapters } = deps
   const diseasePacks = new DiseasePackRuntimeService({
+    consultationClues: new OutpatientConsultationClueService(deps.outpatientContext, deps.database),
     commands: deps.commands,
     database: deps.database,
     factLedger: deps.clinicalFactLedger,
@@ -109,6 +110,7 @@ export function createDsapRuntimeServices(deps: {
       ...(options.diseasePackVerifyFingerprint === undefined ? {} : { verifyFingerprint: options.diseasePackVerifyFingerprint }),
       ...(options.registeredClinicianReviewers === undefined ? {} : { registeredClinicianReviewers: options.registeredClinicianReviewers }),
     }),
+    ...(options.guidelines === undefined ? {} : { guidelines: options.guidelines }),
   })
   const diseasePackExam = new DiseasePackExamService({
     commands: deps.commands,

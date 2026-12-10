@@ -1,6 +1,10 @@
 import { recordClinicalFactVerificationBodySchema } from '@clinmesh/contracts/clinical-fact-ledger'
 import { clinicalPromptDismissBodySchema } from '@clinmesh/contracts/clinical-prompt-cards'
 import {
+  consultationCluesRecordBodySchema,
+  diseasePackPreloadDismissBodySchema,
+} from '@clinmesh/contracts/consultation-clues'
+import {
   diseasePackSlugSchema,
   diseasePackToggleBodySchema,
   diseasePackToolAuthorizeBodySchema,
@@ -97,6 +101,19 @@ export interface CaseSimulationDsapRouterPort {
     idempotencyKey: string,
   ): unknown
   readOutpatientDiseasePacks(context: ActorContext, caseId: string): unknown
+  recordOutpatientConsultationClues(
+    context: ActorContext,
+    caseId: string,
+    body: z.infer<typeof consultationCluesRecordBodySchema>,
+    idempotencyKey: string,
+  ): unknown
+  dismissOutpatientPreload(
+    context: ActorContext,
+    caseId: string,
+    packId: string,
+    body: z.infer<typeof diseasePackPreloadDismissBodySchema>,
+    idempotencyKey: string,
+  ): unknown
   toggleOutpatientDiseasePack(
     context: ActorContext,
     caseId: string,
@@ -652,6 +669,30 @@ export function createCaseSimulationDsapRouter(deps: CaseSimulationDsapRouterDep
       return context.json(dsap.readOutpatientDiseasePacks(
         await resolveActor(context),
         context.req.param('caseId'),
+      ))
+    } catch (error) {
+      return dsapErrorResponse(context, error)
+    }
+  })
+
+  router.post('/api/his/v1/doctor/cases/:caseId/consultation-clues', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const body = z.object({ input: consultationCluesRecordBodySchema }).strict().parse(await context.req.json())
+      return context.json(dsap.recordOutpatientConsultationClues(
+        await resolveActor(context), context.req.param('caseId'), body.input, requestIdempotencyKey(context),
+      ))
+    } catch (error) {
+      return dsapErrorResponse(context, error)
+    }
+  })
+
+  router.post('/api/his/v1/doctor/cases/:caseId/disease-packs/:packId/preload-dismiss', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const body = z.object({ input: diseasePackPreloadDismissBodySchema }).strict().parse(await context.req.json())
+      return context.json(dsap.dismissOutpatientPreload(
+        await resolveActor(context), context.req.param('caseId'), context.req.param('packId'), body.input, requestIdempotencyKey(context),
       ))
     } catch (error) {
       return dsapErrorResponse(context, error)

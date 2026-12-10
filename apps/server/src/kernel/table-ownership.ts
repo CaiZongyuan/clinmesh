@@ -198,6 +198,7 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   clinical_draft: { owner: 'outpatient' },
   clinical_sign_preview: { owner: 'outpatient' },
   consultation: { owner: 'outpatient' },
+  outpatient_consultation_clue_state: { owner: 'outpatient' },
   consultation_history_addition: { owner: 'outpatient' },
   consultation_history_addition_batch: { owner: 'outpatient' },
   consultation_recording: { owner: 'outpatient' },

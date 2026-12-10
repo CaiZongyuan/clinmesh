@@ -16,6 +16,8 @@ export {
   OutpatientConsultationService,
   type OutpatientConsultationServiceOptions,
 } from './application/outpatient-consultation-service.ts'
+export { OutpatientConsultationClueService } from './application/outpatient-consultation-clue-service.ts'
+export type { ConsultationClueState } from './infra/outpatient-consultation-clue-repository.ts'
 export { OutpatientDiagnosisService } from './application/outpatient-diagnosis-service.ts'
 export {
   OutpatientEventPublisher,

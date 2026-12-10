@@ -1230,6 +1230,12 @@ export async function createClinMeshRuntime(options: CreateClinMeshRuntimeOption
         workflow.diseasePackExam.activatePackWithGate(administrator, input, idempotencyKey)
       ),
       readOutpatientDiseasePacks: (context, caseId) => workflow.diseasePacks.readOutpatientPacks(context, caseId),
+      recordOutpatientConsultationClues: (context, caseId, body, idempotencyKey) => (
+        workflow.diseasePacks.recordOutpatientConsultationClues(context, caseId, body, idempotencyKey)
+      ),
+      dismissOutpatientPreload: (context, caseId, packId, body, idempotencyKey) => (
+        workflow.diseasePacks.dismissOutpatientPreload(context, caseId, packId, body, idempotencyKey)
+      ),
       toggleOutpatientDiseasePack: (context, caseId, packId, body, idempotencyKey) => (
         workflow.diseasePacks.toggleOutpatientPack(context, caseId, packId, body, idempotencyKey)
       ),

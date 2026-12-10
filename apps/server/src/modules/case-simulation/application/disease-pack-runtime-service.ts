@@ -5,6 +5,11 @@ import { z } from 'zod'
 import type { ClinicalFact, ClinicalFactCategory, ClinicalFactLedger } from '@clinmesh/contracts/clinical-fact-ledger'
 import type { ConceptVocabulary } from '@clinmesh/contracts/concept-vocabulary'
 import {
+  consultationCluesRecordBodySchema,
+  diseasePackPreloadDismissBodySchema,
+} from '@clinmesh/contracts/consultation-clues'
+import type { DiseasePackPreload } from '@clinmesh/contracts/disease-pack-preload'
+import {
   diseasePackRuntimeBundleSchema,
   diseasePackRuntimeEntrySchema,
   diseasePackSlugSchema,
@@ -48,6 +53,7 @@ import {
   type PublicLayerPolicyInput,
 } from '@clinmesh/core/disease-pack'
 import { toFactVersionRefs } from '@clinmesh/core/clinical-prompt-cards'
+import { evaluateDiseasePackPreloads } from '@clinmesh/core/disease-pack-preload'
 import {
   AuditQuery,
   type ActorContext,
@@ -57,7 +63,16 @@ import {
   type RepositoryContext,
 } from '../../../kernel/index.ts'
 import { InpatientAdmissionRepository } from '../../inpatient/index.ts'
-import { OutpatientCaseRepository, WorkflowError } from '../../outpatient/index.ts'
+import {
+  OutpatientCaseRepository,
+  WorkflowError,
+  type OutpatientConsultationClueService,
+} from '../../outpatient/index.ts'
+import {
+  readGuidelineTopicSource,
+  resolvePatientGuidelinePopulation,
+  type CdsGuidelineCorpusPort,
+} from '../../cds/index.ts'
 import { canonicalJsonHash } from '../domain/canonical-json.ts'
 import {
   DsapRepository,
@@ -492,6 +507,8 @@ export interface DiseasePackRuntimeServiceOptions {
   outpatientContext: DsapOutpatientContext
   readPort?: DiseasePackRuntimeReadPort
   registry?: DiseasePackRegistry
+  consultationClues?: OutpatientConsultationClueService
+  guidelines?: CdsGuidelineCorpusPort
 }
 
 export class DiseasePackRuntimeService {
@@ -505,6 +522,8 @@ export class DiseasePackRuntimeService {
   readonly #outpatient: DsapOutpatientContext
   readonly #outpatientCases: OutpatientCaseRepository
   readonly #readPort: DiseasePackRuntimeReadPort | undefined
+  readonly #consultationClues: OutpatientConsultationClueService | undefined
+  readonly #guidelines: CdsGuidelineCorpusPort | undefined
 
   constructor(options: DiseasePackRuntimeServiceOptions) {
     this.#auditQuery = new AuditQuery(options.database)
@@ -516,6 +535,8 @@ export class DiseasePackRuntimeService {
     this.#outpatient = options.outpatientContext
     this.#outpatientCases = new OutpatientCaseRepository(options.database)
     this.#readPort = options.readPort
+    this.#consultationClues = options.consultationClues
+    this.#guidelines = options.guidelines
     this.registry = options.registry ?? new DiseasePackRegistry()
   }
 
@@ -561,6 +582,112 @@ export class DiseasePackRuntimeService {
     } catch (error) {
       try { inpatient.commands.auditRead(context, 'inpatient.disease-packs.read', { admissionId }, 'failed') } catch { /* preserve original error */ }
       throw error
+    }
+  }
+
+  recordOutpatientConsultationClues(context: ActorContext, caseId: string, rawBody: unknown, idempotencyKey: string) {
+    const body = consultationCluesRecordBodySchema.parse(rawBody)
+    return this.#commands.execute({
+      authorize: () => {
+        this.#outpatient.requireDoctorCase(context, caseId)
+        this.#outpatient.assertCaseResponsibility(context, caseId)
+      },
+      context,
+      dataSchema: diseasePackRuntimeBundleSchema,
+      expectedVersions: {},
+      idempotencyKey,
+      input: { caseId, ...body },
+      operation: 'doctor.case.consultation-clues.record',
+    }, () => {
+      const service = this.#requireConsultationClues()
+      const patientId = this.#readOutpatientCaseRow(context, caseId).patient_id
+      const asOf = this.#outpatient.virtualTime(context)
+      const allowed = new Set(this.#availablePreloadPacks(context, patientId, asOf)
+        .flatMap(effective => effective.pack.preloadProfile?.rules.flatMap(rule => rule.conceptCodes) ?? []))
+      const state = service.record(context, caseId, body, allowed)
+      return {
+        data: this.#evaluateAllPacks(context, { id: caseId, kind: 'outpatient', patientId }, asOf),
+        effects: [{ kind: 'updated' as const, reference: `ConsultationClues/${caseId}`, versionId: String(state.version) }],
+      }
+    })
+  }
+
+  dismissOutpatientPreload(context: ActorContext, caseId: string, packId: string, rawBody: unknown, idempotencyKey: string) {
+    const body = diseasePackPreloadDismissBodySchema.parse(rawBody)
+    return this.#commands.execute({
+      authorize: () => {
+        this.#outpatient.requireDoctorCase(context, caseId)
+        this.#outpatient.assertCaseResponsibility(context, caseId)
+      },
+      context,
+      dataSchema: diseasePackRuntimeBundleSchema,
+      expectedVersions: {},
+      idempotencyKey,
+      input: { caseId, packId, ...body },
+      operation: 'doctor.case.disease-pack-preloads.dismiss',
+    }, () => {
+      const service = this.#requireConsultationClues()
+      const patientId = this.#readOutpatientCaseRow(context, caseId).patient_id
+      const asOf = this.#outpatient.virtualTime(context)
+      const before = this.#evaluateAllPacks(context, { id: caseId, kind: 'outpatient', patientId }, asOf)
+      const wasDismissed = service.read(context, caseId).dismissedPackIds.includes(packId)
+      if (!wasDismissed && !(before.preloads ?? []).some(preload => preload.packId === packId)) {
+        throw new DiseasePackRuntimeError('DISEASE_PACK_PRELOAD_NOT_FOUND', '当前没有可忽略的专病预加载候选', 404)
+      }
+      const state = service.dismiss(context, caseId, packId, body)
+      return {
+        data: this.#evaluateAllPacks(context, { id: caseId, kind: 'outpatient', patientId }, asOf),
+        effects: [{ kind: 'updated' as const, reference: `ConsultationClues/${caseId}`, versionId: String(state.version) }],
+      }
+    })
+  }
+
+  #requireConsultationClues(): OutpatientConsultationClueService {
+    if (this.#consultationClues === undefined) {
+      throw new DiseasePackRuntimeError('CONSULTATION_CLUES_UNAVAILABLE', '问诊线索服务尚未装配', 409)
+    }
+    return this.#consultationClues
+  }
+
+  #availablePreloadPacks(context: ActorContext, patientId: string, asOf: string): readonly EffectiveDiseasePack[] {
+    const patient = this.#fhir.read(context, 'Patient', patientId)
+    const population = resolvePatientGuidelinePopulation(typeof patient.birthDate === 'string' ? patient.birthDate : undefined, asOf)
+    return this.registry.listEffective().filter(effective => {
+      const profile = effective.pack.preloadProfile
+      if (effective.pack.manifest.status !== 'active' || profile === undefined) return false
+      return profile.topicIds.every(topicId => readGuidelineTopicSource(topicId, this.#guidelines, {
+        population,
+        registry: this.registry,
+      }).sourceStatus === 'available')
+    })
+  }
+
+  #outpatientPreloadSnapshot(
+    context: ActorContext,
+    subject: { id: string; kind: 'outpatient' | 'inpatient'; patientId: string },
+    asOf: string,
+    entries: readonly DiseasePackRuntimeEntry[],
+  ): { consultationCluesVersion: number; preloadConceptCodes: string[]; preloadSourceRevision: number; preloads: DiseasePackPreload[] } | undefined {
+    if (subject.kind !== 'outpatient' || this.#consultationClues === undefined) return undefined
+    const state = this.#consultationClues.read(context, subject.id)
+    const available = this.#availablePreloadPacks(context, subject.patientId, asOf)
+    const excluded = new Set([
+      ...state.dismissedPackIds,
+      ...entries.filter(entry => entry.activationStatus === 'active'
+        || entry.manualOverride === 'disabled'
+        || entry.exited === true
+        || entry.matchedInapplicableIds.length > 0).map(entry => entry.packId),
+    ])
+    return {
+      consultationCluesVersion: state.version,
+      preloadConceptCodes: [...new Set(available.flatMap(effective => effective.pack.preloadProfile?.rules.flatMap(rule => rule.conceptCodes) ?? []))].sort(),
+      preloadSourceRevision: state.sourceRevision,
+      preloads: evaluateDiseasePackPreloads({
+        clues: state.clues,
+        excludedPackIds: excluded,
+        packs: available.map(effective => effective.pack),
+        sourceRevision: state.sourceRevision,
+      }),
     }
   }
 
@@ -1318,6 +1445,7 @@ export class DiseasePackRuntimeService {
     }
     return diseasePackRuntimeBundleSchema.parse({
       activeQuestionnaireItems: summary.activeQuestionnaireItems,
+      ...this.#outpatientPreloadSnapshot(context, subject, asOf, summary.entries),
       evaluatedAt: asOf,
       packs: summary.entries,
       subjectId: subject.id,
