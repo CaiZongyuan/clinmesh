@@ -1,7 +1,61 @@
+import { randomUUID } from 'node:crypto'
 import { doctorCompletedCaseDetailSchema, doctorCompletedCaseListSchema } from '@clinmesh/contracts/his'
 import { expect, openDsapScenario, readDsapPacksAndPrompts, selectDsapPatient, test } from './dsap.fixture.ts'
 
 test.describe.configure({ timeout: 180_000 })
+
+for (const width of [1280, 390]) test(`血脂比较与来源展开：${width}px 真实弹层保留数值、时间和版本且不跨包重复`, async ({ page, dsapApp }) => {
+  await page.setViewportSize({ width, height: 900 })
+  const visit = dsapApp.scenarios.cases.epigastricDiabetesRuleOut
+  const { runtime } = dsapApp
+  const scope = runtime.database.driver.prepare(
+    "SELECT workspace_id AS workspaceId, epoch FROM scenario_run WHERE status = 'active' ORDER BY started_at DESC LIMIT 1",
+  ).get() as { epoch: string; workspaceId: string }
+  const ids = [randomUUID(), randomUUID()]
+  for (const [index, value, measuredAt] of [[0, 3.6, '2026-08-20T00:00:00Z'], [1, 1.3, '2026-08-24T00:00:00Z']] as const) {
+    runtime.fhir.create(scope, {
+      resourceType: 'Observation', id: ids[index]!, status: 'final',
+      category: [{ coding: [{ code: 'laboratory' }] }],
+      code: { coding: [{ code: '13457-7', system: 'http://loinc.org', display: 'LDL-C' }] },
+      subject: { reference: `Patient/${visit.patientId}` }, encounter: { reference: `Encounter/${visit.encounterId}` },
+      effectiveDateTime: measuredAt, valueQuantity: { value, unit: 'mmol/L' },
+    })
+  }
+  const original = runtime.fhir.read(scope, 'Observation', ids[1]!)
+  runtime.fhir.update(scope, { ...original, status: 'corrected', valueQuantity: { value: 1.25, unit: 'mmol/L' } }, original.meta!.versionId!)
+  await openDsapScenario(page, dsapApp, visit)
+  const picker = page.getByRole('button', { name: `选择病例 ${visit.patientName}`, exact: true })
+  if (!await picker.isVisible()) await page.getByRole('button', { name: '展开队列', exact: true }).click()
+  await selectDsapPatient(page, visit)
+  const { packs, prompts } = await readDsapPacksAndPrompts(page, dsapApp, visit)
+  const coronary = packs.packs.find(pack => pack.packId === 'coronary-cad')!
+  const comparison = coronary.comparisons?.[0]
+  expect(comparison).toMatchObject({ result: { kind: 'comparison', delta: -2.35,
+    baseline: { value: 3.6 }, latest: { value: 1.25 }, unit: 'mmol/L' } })
+  expect(comparison?.basedOnFactVersions.map(ref => [ref.recordId, ref.recordVersion])).toEqual([[ids[0], '1'], [ids[1], '2']])
+  expect(prompts.cards.filter(card => card.category === 'longitudinal-comparison')).toHaveLength(1)
+  await page.getByRole('button', { name: /^专病包 2$/ }).click()
+  const dialog = page.getByRole('dialog', { name: '专病包' })
+  const block = dialog.getByRole('region', { name: coronary.titleZh })
+  await expect(block.getByText('3.6 → 1.25 mmol/L', { exact: true })).toBeVisible()
+  await expect(block.getByText('下降 2.35 mmol/L', { exact: true })).toBeVisible()
+  for (const time of ['2026-08-20T00:00:00.000Z', '2026-08-24T00:00:00.000Z']) await expect(block.locator(`time[datetime="${time}"]`)).toBeVisible()
+  const sources = block.locator('[data-pack-comparison] details')
+  await expect(sources).not.toHaveAttribute('open')
+  await sources.locator('summary').click()
+  await expect(sources).toHaveAttribute('open', '')
+  await expect(sources.getByText(`coronary-cad@${comparison!.packVersion} · ldl-comparison@1`, { exact: true })).toBeVisible()
+  await expect(sources.getByText(comparison!.contentHash, { exact: true })).toBeVisible()
+  await expect(sources.getByText(`Observation/${ids[0]} · 版本 1`, { exact: true })).toBeVisible()
+  await expect(sources.getByText(`Observation/${ids[1]} · 版本 2`, { exact: true })).toBeVisible()
+  await expect(block.locator('[data-pack-comparison]').getByText(/达标|1\.4/)).toHaveCount(0)
+  for (const pack of packs.packs.filter(pack => pack.activationStatus === 'active' && pack.packId !== 'coronary-cad')) {
+    await expect(dialog.getByRole('region', { name: pack.titleZh }).locator('[data-pack-comparison]')).toHaveCount(0)
+  }
+  await expect.poll(() => dialog.evaluate(element => ({ left: element.getBoundingClientRect().left >= 0,
+    right: element.getBoundingClientRect().right <= window.innerWidth, overflow: element.scrollWidth > element.clientWidth })))
+    .toEqual({ left: true, right: true, overflow: false })
+})
 
 test('门诊双包：关闭一个包展示可选说明并恢复自动，接口留下回执与版本，按钮计数随之变化', async ({ page, dsapApp }) => {
   const { epigastricDiabetesRuleOut } = dsapApp.scenarios.cases

@@ -774,6 +774,10 @@ export class DiseasePackRuntimeService {
    * 宿主负责可评分输入、主体人口学、参数与结果校验，包算子另执行锁定及故障降级。
    */
   async executePackOperator(input: ExecuteDiseasePackOperatorInput): Promise<PlatformOperatorResult> {
+    return this.#executePackOperator(input)
+  }
+
+  async #executePackOperator(input: ExecuteDiseasePackOperatorInput, ledger?: ClinicalFactLedger): Promise<PlatformOperatorResult> {
     const asOfParsed = isoDateTimeWithOffsetSchema.safeParse(input.asOf)
     if (!asOfParsed.success) {
       throw new DiseasePackRuntimeError(
@@ -886,7 +890,8 @@ export class DiseasePackRuntimeService {
     const comparisonDeclarations = (effective.pack.manifest.comparisons ?? []).filter(ref => ref.operatorRef.id === declaration.id && ref.operatorRef.version === declaration.version)
     const comparisonCodes = new Set(comparisonDeclarations.map(ref => ref.itemCode))
     const builtInput = this.#buildOperatorInput(input, asOf, declaration, resolvedParams,
-      declaration.outputKind === 'comparison' ? facts => facts.filter(fact => comparisonCodes.has(resolveCanonicalItemCode(fact.itemCode.code))) : undefined)
+      declaration.outputKind === 'comparison' ? facts => facts.filter(fact => comparisonCodes.has(resolveCanonicalItemCode(fact.itemCode.code))) : undefined,
+      false, ledger)
     const operatorInput = declaration.outputKind !== 'comparison' ? builtInput : {
       ...builtInput,
       facts: builtInput.facts.map(fact => ({ ...fact,
@@ -973,8 +978,9 @@ export class DiseasePackRuntimeService {
     params: PlatformOperatorInput['params'],
     selectFacts?: (facts: readonly ClinicalFact[]) => readonly ClinicalFact[],
     withScoreContext = false,
+    precomputedLedger?: ClinicalFactLedger,
   ): PlatformOperatorInput {
-    const ledger = this.#factLedger.buildInternalLedger(
+    const ledger = precomputedLedger ?? this.#factLedger.buildInternalLedger(
       input.context,
       { id: input.patientId, kind: 'patient', patientId: input.patientId },
       { asOf, includeSuperseded: true },
@@ -1926,9 +1932,9 @@ export class DiseasePackRuntimeService {
       const effective = this.registry.getEffective(entry.packId, entry.version)
       const comparisons: DiseasePackComparisonResult[] = []
       for (const declaration of effective.pack.manifest.comparisons ?? []) {
-        const result = await this.executePackOperator({ context, patientId: subject.patientId, asOf,
+        const result = await this.#executePackOperator({ context, patientId: subject.patientId, asOf,
           packId: entry.packId, packVersion: entry.version,
-          operatorId: declaration.operatorRef.id, operatorVersion: declaration.operatorRef.version })
+          operatorId: declaration.operatorRef.id, operatorVersion: declaration.operatorRef.version }, ledger)
         if (result.kind !== 'comparison' || result.itemCode !== declaration.itemCode) continue
         const refs = toFactVersionRefs([result.baseline.factId, result.latest.factId], factsById)
         if (refs.length !== 2) continue

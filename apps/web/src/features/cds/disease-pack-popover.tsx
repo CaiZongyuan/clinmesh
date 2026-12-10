@@ -204,8 +204,8 @@ export function DiseasePackPopover({ asOf, canWrite, chipClassName, locale, revi
   const [relook, setRelook] = useState(false)
   const packs = useDiseasePacks(target, scope, { revision })
   const baseQuery = { timing: 'encounter-open' as const, ...(asOf === undefined ? {} : { asOf }) }
-  const baseline = useClinicalPrompts(target, scope, baseQuery, { enabled: open })
-  const latest = useClinicalPrompts(target, scope, { ...baseQuery, reevaluateWithLatestKnowledge: true }, { enabled: open && relook && asOf !== undefined })
+  const baseline = useClinicalPrompts(target, scope, baseQuery, { enabled: open, revision })
+  const latest = useClinicalPrompts(target, scope, { ...baseQuery, reevaluateWithLatestKnowledge: true }, { enabled: open && relook && asOf !== undefined, revision })
   const toggle = useToggleDiseasePack(target, scope)
   const { isPending: togglePending, reset: resetToggle } = toggle
   const wasOpenRef = useRef(false)

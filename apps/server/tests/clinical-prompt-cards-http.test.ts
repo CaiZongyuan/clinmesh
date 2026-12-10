@@ -423,6 +423,55 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     expect(modelCalls).toHaveLength(0)
   })
 
+  it('已采信病例来源历史作为最早基线，与本院复查经真实沙箱比较并保留事实版本', async () => {
+    const { fixture, modelCalls } = await setupFixture()
+    const stay = await fixture.preparePciAdmission()
+    const scope = currentScope(fixture)
+    const sourceReference = 'Observation/source-ldl-baseline'
+    fixture.runtime.database.driver.prepare(`
+      INSERT INTO synthetic_case_visible_resource (workspace_id, case_id, source_reference, resource_type, resource_json)
+      VALUES (?, ?, ?, 'Observation', ?)
+    `).run(scope.workspaceId, stay.sourceCaseId, sourceReference, JSON.stringify({
+      code: { coding: [{ code: '13457-7', display: 'LDL-C', system: 'http://loinc.org' }] },
+      effectiveDateTime: '2026-08-20T00:00:00Z', issued: '2026-08-20T01:00:00Z', status: 'final',
+      valueQuantity: { value: 3.6, unit: 'mmol/L' },
+    }))
+    fixture.runtime.database.driver.prepare(`
+      INSERT INTO synthetic_case_visible_history (workspace_id, case_id, sequence, source_reference, resource_type, clinical_date, title)
+      VALUES (?, ?, 999, ?, 'Observation', '2026-08-20T01:00:00Z', '外院血脂基线')
+    `).run(scope.workspaceId, stay.sourceCaseId, sourceReference)
+    const visit = { caseId: stay.admissionId, encounterId: stay.admissionId, patientId: stay.patientId }
+    const latestId = insertLabObservation(fixture, { ...visit, code: '13457-7', display: 'LDL-C', unit: 'mmol/L', value: 1.25, effectiveAt: '2026-08-24T00:00:00Z' })
+    const path = `/api/his/v1/inpatient/admissions/${stay.admissionId}`
+    const ledger = await fixture.read('inpatient-doctor', `${path}/clinical-fact-ledger`, clinicalFactLedgerSchema)
+    const baseline = ledger.facts.find(fact => fact.provenance.recordId === sourceReference)!
+    expect(baseline.eligibleForScoringAndRedLine).toBe(false)
+    expect((await fixture.read('inpatient-doctor', `${path}/disease-packs`, diseasePackRuntimeBundleSchema)).packs.find(pack => pack.packId === 'coronary-cad')?.comparisons).toBeUndefined()
+    const verified = await fixture.request('inpatient-doctor', `${path}/clinical-fact-verifications`, {
+      factId: baseline.factId, decision: 'verified', expectedSourceVersion: baseline.provenance.recordVersion,
+      note: '核对病例来源血脂原件后采信',
+    })
+    expect(verified.status, await verified.clone().text()).toBe(200)
+    const verifiedLedger = await fixture.read('inpatient-doctor', `${path}/clinical-fact-ledger`, clinicalFactLedgerSchema)
+    expect(verifiedLedger.facts.find(fact => fact.factId === baseline.factId)?.eligibleForScoringAndRedLine).toBe(true)
+    const assertComparison = async () => {
+      const packs = await fixture.read('inpatient-doctor', `${path}/disease-packs`, diseasePackRuntimeBundleSchema)
+      const comparison = packs.packs.find(pack => pack.packId === 'coronary-cad')?.comparisons?.[0]
+      expect(comparison).toMatchObject({ result: { kind: 'comparison', unit: 'mmol/L', delta: -2.35,
+        baseline: { factId: baseline.factId, value: 3.6, measuredAt: '2026-08-20T00:00:00.000Z' },
+        latest: { value: 1.25, measuredAt: '2026-08-24T00:00:00.000Z' } } })
+      expect(comparison?.basedOnFactVersions.map(ref => [ref.recordId, ref.recordVersion])).toEqual([[sourceReference, '1'], [latestId, '1']])
+      for (const timing of ['encounter-open', 'report-arrived']) {
+        const prompts = await fixture.read('inpatient-doctor', `${path}/clinical-prompts?timing=${timing}`, clinicalPromptBundleSchema)
+        expect(prompts.cards.find(card => card.category === 'longitudinal-comparison' && !card.stale)?.longitudinalComparison?.operatorResult).toEqual(comparison)
+      }
+    }
+    await assertComparison()
+    insertLabObservation(fixture, { ...visit, code: '13457-7', display: 'LDL-C', unit: 'mmol/L', value: 2.8, effectiveAt: '2026-08-22T00:00:00Z' })
+    await assertComparison()
+    expect(modelCalls).toHaveLength(0)
+  })
+
   it('两次外院复查经真实接入和责任医生采信入口后才参与沙箱比较', async () => {
     const { fixture, modelCalls } = await setupFixture()
     const visit = await createOutpatientVisit(fixture, '冠心病血脂复查')
