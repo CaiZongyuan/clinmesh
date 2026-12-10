@@ -6,6 +6,7 @@ import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 
 export interface OutpatientOrderPrerequisiteGate {
   readonly blocked: boolean
+  readonly purpose?: 'orders' | 'prescription' | undefined
   readonly code?: OutpatientOrderPrerequisiteCode | undefined
   readonly missingConfirmedDiagnosis: boolean
   readonly missingSignedRecord: boolean
@@ -15,10 +16,12 @@ export interface OutpatientOrderPrerequisiteGate {
 export function resolveOutpatientOrderPrerequisiteGate(
   detail: DoctorCaseDetail | undefined,
   onNavigateSection?: (section: DoctorCaseSection) => void,
+  purpose: 'orders' | 'prescription' = 'orders',
 ): OutpatientOrderPrerequisiteGate {
   if (detail === undefined || detail.consultation === undefined || detail.encounter.status !== 'in-progress') {
     return {
       blocked: false,
+      purpose,
       missingConfirmedDiagnosis: false,
       missingSignedRecord: false,
       onNavigateSection,
@@ -26,7 +29,10 @@ export function resolveOutpatientOrderPrerequisiteGate(
   }
   const missingSignedRecord = (detail.clinicalDocument?.signed.length ?? 0) === 0
   const missingConfirmedDiagnosis = !detail.diagnosis?.confirmation?.entries.some(
-    entry => entry.role === 'primary',
+    entry => entry.role === 'primary'
+      && (purpose === 'prescription'
+        ? entry.verificationStatus === 'confirmed'
+        : entry.verificationStatus !== 'refuted'),
   )
   const code: OutpatientOrderPrerequisiteCode | undefined = missingSignedRecord
     ? 'CLINICAL_DOCUMENT_UNSIGNED'
@@ -35,6 +41,7 @@ export function resolveOutpatientOrderPrerequisiteGate(
       : undefined
   return {
     blocked: code !== undefined,
+    purpose,
     code,
     missingConfirmedDiagnosis,
     missingSignedRecord,
@@ -42,13 +49,18 @@ export function resolveOutpatientOrderPrerequisiteGate(
   }
 }
 
-export function assertOutpatientAgentOrderPrerequisites(detail: DoctorCaseDetail): void {
-  const gate = resolveOutpatientOrderPrerequisiteGate(detail)
+export function assertOutpatientAgentOrderPrerequisites(
+  detail: DoctorCaseDetail,
+  purpose: 'orders' | 'prescription' = 'orders',
+): void {
+  const gate = resolveOutpatientOrderPrerequisiteGate(detail, undefined, purpose)
   if (gate.missingSignedRecord) {
     throw new Error('CLINICAL_DOCUMENT_UNSIGNED: 正式签发医嘱或确认用药结论前，请先完成首版结构化病历正式电子签名。')
   }
   if (gate.missingConfirmedDiagnosis) {
-    throw new Error('DIAGNOSIS_UNCONFIRMED: 正式签发医嘱或确认用药结论前，请先确认至少一条有效主诊断。')
+    throw new Error(purpose === 'prescription'
+      ? 'DIAGNOSIS_UNCONFIRMED: 正式开具处方前，请先将主诊断确诊。'
+      : 'DIAGNOSIS_UNCONFIRMED: 正式签发医嘱或确认无需用药结论前，请先正式记录未排除的主诊断。')
   }
 }
 
@@ -61,11 +73,16 @@ export function OutpatientOrderGateGuidance({
 }): React.JSX.Element | null {
   if (gate === undefined || !gate.blocked) return null
   const zh = locale === 'zh-CN'
+  const prescription = gate.purpose === 'prescription'
   const reasonText = gate.missingSignedRecord && gate.missingConfirmedDiagnosis
-    ? (zh ? '开单前须先签署首版病历并确认主诊断' : 'Sign the initial record and confirm a primary diagnosis before issuing')
+    ? prescription
+      ? (zh ? '开具处方前须先签署首版病历并将主诊断设为确诊' : 'Sign the initial record and confirm the primary diagnosis before issuing a prescription')
+      : (zh ? '开单前须先签署首版病历并正式记录未排除的主诊断' : 'Sign the initial record and record a primary diagnosis that has not been ruled out before issuing')
     : gate.missingSignedRecord
       ? (zh ? '开单前须先签署首版病历' : 'Sign the initial clinical document before issuing')
-      : (zh ? '开单前须先确认主诊断' : 'Confirm a primary diagnosis before issuing')
+      : prescription
+        ? (zh ? '主诊断未确诊，请先在诊断页签设为确诊后再开具处方' : 'The primary diagnosis is not confirmed. Mark it confirmed in the Diagnosis tab before issuing a prescription')
+        : (zh ? '开单前须先正式记录未排除的主诊断' : 'Record a primary diagnosis that has not been ruled out before issuing')
 
   return (
     <div
@@ -96,7 +113,7 @@ export function OutpatientOrderGateGuidance({
               type="button"
               variant="outline"
             >
-              {zh ? '去确认诊断' : 'Confirm diagnosis'}
+              {zh ? '去完善诊断' : 'Review diagnosis'}
               <ArrowRightIcon aria-hidden="true" data-icon="inline-end" />
             </Button>
           ) : null}

@@ -70,6 +70,7 @@ const confirmedDiagnosis = {
       display: '流感伴其他呼吸道表现',
       role: 'primary' as const,
       system: 'http://hl7.org/fhir/sid/icd-10',
+      verificationStatus: 'confirmed' as const,
     }],
     id: 'confirmation-1',
     provenanceId: 'provenance-diag-1',
@@ -121,6 +122,36 @@ const baseConsultationDetail: DoctorCaseDetail = {
 }
 
 describe('outpatient order prerequisite gate (#515)', () => {
+  it.each([
+    { status: 'unconfirmed', ordersBlocked: false, prescriptionBlocked: true },
+    { status: 'provisional', ordersBlocked: false, prescriptionBlocked: true },
+    { status: 'confirmed', ordersBlocked: false, prescriptionBlocked: false },
+    { status: 'refuted', ordersBlocked: true, prescriptionBlocked: true },
+  ] as const)('applies the $status primary diagnosis to ordinary and prescription prerequisites', ({ status, ordersBlocked, prescriptionBlocked }) => {
+    const detail: DoctorCaseDetail = {
+      ...baseConsultationDetail,
+      clinicalDocument: { signed: [signedDocument] },
+      diagnosis: {
+        ...confirmedDiagnosis,
+        confirmation: {
+          ...confirmedDiagnosis.confirmation,
+          entries: confirmedDiagnosis.confirmation.entries.map(entry => ({ ...entry, verificationStatus: status })),
+        },
+      },
+    }
+    expect(resolveOutpatientOrderPrerequisiteGate(detail).blocked).toBe(ordersBlocked)
+    expect(resolveOutpatientOrderPrerequisiteGate(detail, undefined, 'prescription')).toMatchObject({
+      blocked: prescriptionBlocked,
+      code: prescriptionBlocked ? 'DIAGNOSIS_UNCONFIRMED' : undefined,
+      missingConfirmedDiagnosis: prescriptionBlocked,
+      missingSignedRecord: false,
+    })
+    if (ordersBlocked) expect(() => assertOutpatientAgentOrderPrerequisites(detail)).toThrow(/未排除的主诊断/)
+    else expect(() => assertOutpatientAgentOrderPrerequisites(detail)).not.toThrow()
+    if (prescriptionBlocked) expect(() => assertOutpatientAgentOrderPrerequisites(detail, 'prescription')).toThrow(/主诊断确诊/)
+    else expect(() => assertOutpatientAgentOrderPrerequisites(detail, 'prescription')).not.toThrow()
+  })
+
   it('evaluates unsigned record first, unconfirmed diagnosis second, and skips legacy non-Consultation cases', () => {
     const unsignedGate = resolveOutpatientOrderPrerequisiteGate(baseConsultationDetail)
     expect(unsignedGate).toMatchObject({
@@ -202,10 +233,10 @@ describe('outpatient order prerequisite gate (#515)', () => {
 
     expect((screen.getByRole('button', { name: '开立功能检查' }) as HTMLButtonElement).disabled).toBe(true)
     expect((screen.getByRole('button', { name: '删除草稿' }) as HTMLButtonElement).disabled).toBe(false)
-    expect(screen.getByText('开单前须先签署首版病历并确认主诊断')).toBeTruthy()
+    expect(screen.getByText('开单前须先签署首版病历并正式记录未排除的主诊断')).toBeTruthy()
 
     await user.click(screen.getByRole('button', { name: '去签署首版病历' }))
-    await user.click(screen.getByRole('button', { name: '去确认诊断' }))
+    await user.click(screen.getByRole('button', { name: '去完善诊断' }))
     expect(navigated).toEqual(['record', 'diagnosis'])
 
     cleanup()
@@ -218,9 +249,9 @@ describe('outpatient order prerequisite gate (#515)', () => {
         locale="zh-CN"
       />,
     )
-    expect(screen.getByText('开单前须先确认主诊断')).toBeTruthy()
+    expect(screen.getByText('开单前须先正式记录未排除的主诊断')).toBeTruthy()
     expect(screen.queryByRole('button', { name: '去签署首版病历' })).toBeNull()
-    expect(screen.getByRole('button', { name: '去确认诊断' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '去完善诊断' })).toBeTruthy()
   })
 
   it('auto-opens post-sign clinical document revision draft and supports saving or discarding it', async () => {

@@ -12,6 +12,7 @@ import { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
 import { getPrescriptionIssueErrorMessage, getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import type { ReferenceCatalogSearches } from './catalog-picker-dialogs.tsx'
 import { PrescriptionPage, type PrescriptionPageActions } from './prescription-page.tsx'
+import { resolveOutpatientOrderPrerequisiteGate } from './outpatient-order-gate.tsx'
 
 type Medication = Extract<ClinicalCatalog, { prescriptionConclusionSupported: true }>['medications'][number]
 
@@ -187,7 +188,7 @@ describe('开具拦截文案', () => {
       ['PRESCRIPTION_DRAFT_STALE', '请刷新处方页签后重试'],
       ['PRESCRIPTION_ALREADY_ISSUED', '已有正式处方'],
       ['PRESCRIPTION_ALLERGY_CONFLICT', '与患者活动过敏冲突'],
-      ['PRESCRIPTION_DIAGNOSIS_UNCONFIRMED', '请先在诊断页签确认主诊断'],
+      ['PRESCRIPTION_DIAGNOSIS_UNCONFIRMED', '请先在诊断页签将主诊断设为确诊'],
       ['PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED', '不在该药品允许的目录范围'],
       ['PRESCRIPTION_DOSAGE_NOT_ALLOWED', '剂量、频次、疗程或数量不在该药品目录允许的范围'],
       ['PRESCRIPTION_ROUTE_NOT_ALLOWED', '给药途径不在该药品目录允许的范围'],
@@ -229,6 +230,57 @@ async function openComposer(user: ReturnType<typeof userEvent.setup>, name: stri
 }
 
 describe('PrescriptionPage', () => {
+  it('requires a confirmed primary diagnosis for prescriptions while allowing a no-medication conclusion with a preliminary diagnosis', async () => {
+    const user = userEvent.setup()
+    const preliminaryDetail: DoctorCaseDetail = {
+      ...detail,
+      consultation: { turns: [], version: 1 },
+      encounter: { ...detail.encounter, status: 'in-progress' },
+      clinicalDocument: { signed: [{
+        bundleId: 'bundle-prescription', compositionId: 'composition-prescription', compositionVersion: '1',
+        documentId: 'document-prescription', provenanceId: 'provenance-prescription', revisionNumber: 1,
+        signedAt: '2026-12-10T09:00:00+08:00',
+        content: {
+          chiefComplaint: '发热一天。', historyOfPresentIllness: '昨日开始发热。', priorMedicalHistory: '既往体健。',
+          familyHistory: '无特殊家族史。', allergyHistory: '否认药物过敏。', physicalExamination: '咽部充血。',
+          auxiliaryExamination: '', assessment: '考虑上呼吸道感染。', disposition: '门诊观察。', followUp: '症状加重及时复诊。',
+        },
+      }] },
+      diagnosis: { draftVersion: 1, confirmation: {
+        id: 'confirmation-prescription', confirmedAt: '2026-12-10T09:05:00+08:00', revisionNumber: 1,
+        provenanceId: 'provenance-diagnosis-prescription', entries: [{
+          catalogItemId: 'diagnosis-respiratory', code: 'J06.9', display: '急性上呼吸道感染',
+          system: 'http://hl7.org/fhir/sid/icd-10', conditionId: 'condition-prescription', conditionVersion: '1',
+          role: 'primary', verificationStatus: 'provisional',
+        }],
+      } },
+      medicationConclusion: { draftVersion: 1, draft: { items: [{
+        catalogItemId: medication.id, courseDays: 3, doseText: '500 mg', frequencyCode: 'PRN', quantity: 6, routeCode: 'PO',
+      }] } },
+    }
+    const { props } = renderPage({
+      detail: preliminaryDetail,
+      orderGate: resolveOutpatientOrderPrerequisiteGate(preliminaryDetail),
+    })
+    const issueButton = () => within(screen.getByRole('region', { name: '待开具处方' }))
+      .getByRole('button', { name: '开具处方（1）' })
+    expect(issueButton()).toHaveProperty('disabled', true)
+    expect(screen.getByText('主诊断未确诊，请先在诊断页签设为确诊后再开具处方')).toBeTruthy()
+    await user.click(issueButton())
+    expect(props.actions.issue.onSubmit).not.toHaveBeenCalled()
+
+    await user.click(screen.getByRole('button', { name: '无需用药' }))
+    expect(screen.queryByText('主诊断未确诊，请先在诊断页签设为确诊后再开具处方')).toBeNull()
+    expect(screen.getByRole('button', { name: '确认无需用药' })).toHaveProperty('disabled', false)
+    await user.click(screen.getByRole('button', { name: '确认无需用药' }))
+    await user.click(within(screen.getByRole('alertdialog', { name: '确认无需用药' }))
+      .getByRole('button', { name: '确认无需用药' }))
+    await waitFor(() => { expect(props.actions.confirmNoMedication.onSubmit).toHaveBeenCalledTimes(1) })
+
+    await user.click(screen.getByRole('button', { name: '开具处方' }))
+    expect(issueButton()).toHaveProperty('disabled', true)
+  })
+
   it('marks only the edited medicine and locates its retained fields while blocking the whole prescription', async () => {
     const user = userEvent.setup()
     renderPage({ catalog: [medication, { ...medication, id: 'medication-b', nameZh: '合成第二药品', allowedCombinationIds: [medication.id] }],

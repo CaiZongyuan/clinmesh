@@ -182,7 +182,6 @@ export function PrescriptionPage({
   referenceSearch: ReferenceCatalogSearches['medications']
 }): React.JSX.Element {
   const dismissDraftItem = useDoctorDraftItemEdit()
-  const effectiveOrderGate = orderGate ?? resolveOutpatientOrderPrerequisiteGate(detail)
   const canNavigateToRecordRevision = !readOnly
     && (detail.clinicalDocument?.signed.length ?? 0) > 0
     && onReviseRecord !== undefined
@@ -199,6 +198,11 @@ export function PrescriptionPage({
     (state?.draft?.items ?? []).map(item => ({ ...item, key: `saved:${item.catalogItemId}` })),
     noMedicationConclusion === undefined ? 'prescription' : 'no-medication')
   const { dirty, items, mode } = privateDraft.value
+  const effectiveOrderGate = resolveOutpatientOrderPrerequisiteGate(
+    detail,
+    orderGate?.onNavigateSection,
+    mode === 'prescription' ? 'prescription' : 'orders',
+  )
   const composerDraft = usePrescriptionComposerDraft(draftScope, items)
   const composerRevision = JSON.stringify([composerDraft.value, composerDraft.editors])
   const pendingEditorKeys = new Set(prescriptionChangedEditorKeys(items, composerDraft.editors))

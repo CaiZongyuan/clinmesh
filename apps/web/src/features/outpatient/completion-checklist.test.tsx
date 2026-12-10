@@ -38,7 +38,7 @@ describe('EncounterCompletionChecklist 完诊检查单', () => {
     }
     const buttons = screen.getAllByRole('button')
     expect(buttons).toHaveLength(3)
-    expect(screen.getByRole('button', { name: '前往诊断完成主诊断确认' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '前往诊断完成主诊断确诊' })).toBeTruthy()
     expect(screen.getByRole('button', { name: '前往病历记录完成门诊病历签署' })).toBeTruthy()
     expect(screen.getByRole('button', { name: '前往病历记录完成处置方案' })).toBeTruthy()
     expect(screen.getByText('已完成 4 / 7 项')).toBeTruthy()
@@ -51,7 +51,7 @@ describe('EncounterCompletionChecklist 完诊检查单', () => {
     const onNavigate = vi.fn()
     const user = userEvent.setup()
     render(<EncounterCompletionChecklist completion={checklistPreview()} locale="zh-CN" messages={messages} onNavigate={onNavigate} />)
-    await user.click(screen.getByRole('button', { name: '前往诊断完成主诊断确认' }))
+    await user.click(screen.getByRole('button', { name: '前往诊断完成主诊断确诊' }))
     expect(onNavigate).toHaveBeenCalledTimes(1)
     expect(onNavigate).toHaveBeenCalledWith('diagnosis')
     await user.click(screen.getByRole('button', { name: '前往病历记录完成门诊病历签署' }))
@@ -61,7 +61,7 @@ describe('EncounterCompletionChecklist 完诊检查单', () => {
   it('未提供导航回调时不渲染前往按钮，检查单保持只读呈现', () => {
     render(<EncounterCompletionChecklist completion={checklistPreview()} locale="zh-CN" messages={messages} />)
     expect(screen.queryAllByRole('button')).toHaveLength(0)
-    expect(screen.getByText('主诊断确认')).toBeTruthy()
+    expect(screen.getByText('主诊断确诊')).toBeTruthy()
     expect(screen.getByText('尚未确认主诊断')).toBeTruthy()
   })
 
@@ -78,7 +78,7 @@ describe('EncounterCompletionChecklist 完诊检查单', () => {
   it('英文区域使用英文项名、分区名与完成清点', () => {
     const en = getWorkspaceMessages('en-US')
     render(<EncounterCompletionChecklist completion={checklistPreview()} locale={'en-US' as WorkspaceLocale} messages={en} onNavigate={vi.fn()} />)
-    expect(screen.getByRole('button', { name: 'Go to Diagnosis to complete: Primary diagnosis' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Go to Diagnosis to complete: Confirmed primary diagnosis' })).toBeTruthy()
     expect(screen.getByText('4 / 7 complete')).toBeTruthy()
     expect(screen.getByText('Reports reviewed')).toBeTruthy()
   })

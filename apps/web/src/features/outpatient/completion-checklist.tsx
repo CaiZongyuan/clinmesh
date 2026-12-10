@@ -5,7 +5,7 @@ import type { WorkspaceLocale, WorkspaceMessages } from '../../shell/workspace-i
 
 const checklistLabels: Record<WorkspaceLocale, Record<EncounterCompletionItem['code'], string>> = {
   'zh-CN': {
-    'primary-diagnosis-confirmed': '主诊断确认',
+    'primary-diagnosis-confirmed': '主诊断确诊',
     'clinical-document-signed': '门诊病历签署',
     'required-reports-acknowledged': '必需报告查阅',
     'medication-conclusion-recorded': '用药结论记录',
@@ -14,7 +14,7 @@ const checklistLabels: Record<WorkspaceLocale, Record<EncounterCompletionItem['c
     'follow-up-complete': '随访安排',
   },
   'en-US': {
-    'primary-diagnosis-confirmed': 'Primary diagnosis',
+    'primary-diagnosis-confirmed': 'Confirmed primary diagnosis',
     'clinical-document-signed': 'Record signed',
     'required-reports-acknowledged': 'Reports reviewed',
     'medication-conclusion-recorded': 'Medication plan',
