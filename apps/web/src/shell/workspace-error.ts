@@ -148,6 +148,9 @@ export function getPrescriptionIssueErrorMessage(
   error: Error,
   messages: WorkspaceMessages,
 ): string {
+  if (error instanceof ApiClientError && error.code === 'DIAGNOSIS_UNCONFIRMED') {
+    return messages.prescriptionIssueReason_diagnosisUnconfirmed
+  }
   if (
     error instanceof ApiClientError
     && prescriptionIssueReasonMessage(error.reason, messages) === null

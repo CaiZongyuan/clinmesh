@@ -198,7 +198,7 @@ describe('diagnosis workspace', () => {
     let dialog = within(screen.getByRole('dialog', { name: '诊断修改历史' }))
     const version1 = within(dialog.getByRole('region', { name: '诊断版本 1' }))
     expect(version1.getByText('合成医生甲')).toBeTruthy()
-    expect(version1.getByText('2026-10-10T10:00:00+08:00')).toBeTruthy()
+    expect(dialog.getByRole('region', { name: '诊断版本 1' }).querySelector('time')?.dateTime).toBe('2026-10-10T10:00:00+08:00')
     expect(version1.getAllByText('疑似/待查')).toHaveLength(2)
     const version2 = within(dialog.getByRole('region', { name: '诊断版本 2' }))
     expect(version2.getByText('合成医生乙')).toBeTruthy()

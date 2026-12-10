@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ApiClientError } from './api-client.ts'
-import { getWorkspaceErrorMessage } from './workspace-error.ts'
+import { getPrescriptionIssueErrorMessage, getWorkspaceErrorMessage } from './workspace-error.ts'
 import { getWorkspaceMessages } from './workspace-i18n.ts'
 
 function signedConflict(owner: 'clinical-document' | 'prescription') {
@@ -14,6 +14,15 @@ function signedConflict(owner: 'clinical-document' | 'prescription') {
 }
 
 describe('workspace conflict messages', () => {
+  it.each([
+    ['zh-CN', '主诊断未确诊。请先在诊断页签将主诊断设为确诊，再开具处方。', '请先前往「诊断」页签正式记录未排除的主诊断，再正式开立医嘱或确认无需用药结论。'],
+    ['en-US', 'The primary diagnosis is not confirmed. Mark it confirmed in the Diagnosis tab before issuing a prescription.', 'Record a primary diagnosis that has not been ruled out in the Diagnosis tab before issuing orders or confirming that no medication is needed.'],
+  ] as const)('distinguishes prescription confirmation from the ordinary order prerequisite in %s', (locale, prescription, orders) => {
+    const error = new ApiClientError(409, 'DIAGNOSIS_UNCONFIRMED', 'private prerequisite detail')
+    expect(getPrescriptionIssueErrorMessage(error, getWorkspaceMessages(locale))).toBe(prescription)
+    expect(getWorkspaceErrorMessage(error, getWorkspaceMessages(locale))).toBe(orders)
+  })
+
   it.each([
     ['zh-CN', '医保预览已失效，请刷新费用与年度余额，重新预览并核对待遇。'],
     ['en-US', 'The benefits preview is no longer valid. Refresh charges and annual balances, then preview and review benefits again.'],

@@ -4,6 +4,7 @@ import { Button } from '@clinmesh/ui/components/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@clinmesh/ui/components/dialog'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@clinmesh/ui/components/table'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
+import { formatClinicalDateTime } from '../../shell/clinical-date-time.ts'
 import { DiagnosisVerificationBadge, diagnosisVerificationLabel } from './diagnosis-verification.tsx'
 
 type DiagnosisRevision = NonNullable<DoctorCompletedCaseDetail['diagnosis']>
@@ -23,7 +24,7 @@ function changes(current: DiagnosisRevision, previous: DiagnosisRevision | undef
     if (earlier === undefined) { result.push(`${zh ? '新增：' : 'Added: '}${entry.display}`); continue }
     const details: string[] = []
     if (earlier.role !== entry.role) details.push(`${zh ? '诊断类型' : 'Role'} ${role(earlier.role)} → ${role(entry.role)}`)
-    if ((earlier.verificationStatus) !== (entry.verificationStatus)) details.push(`${zh ? '诊断状态' : 'Status'} ${diagnosisVerificationLabel(earlier.verificationStatus, locale)} → ${diagnosisVerificationLabel(entry.verificationStatus, locale)}`)
+    if (earlier.verificationStatus !== entry.verificationStatus) details.push(`${zh ? '诊断状态' : 'Status'} ${diagnosisVerificationLabel(earlier.verificationStatus, locale)} → ${diagnosisVerificationLabel(entry.verificationStatus, locale)}`)
     if ((earlier.note ?? '') !== (entry.note ?? '')) details.push(`${zh ? '备注' : 'Note'} ${earlier.note || (zh ? '未填写' : 'None')} → ${entry.note || (zh ? '未填写' : 'None')}`)
     if (details.length > 0) result.push(`${entry.display}${zh ? '：' : ': '}${details.join(zh ? '；' : '; ')}`)
   }
@@ -55,7 +56,7 @@ export function DiagnosisHistory({ confirmation, history, locale }: {
           <div className="flex flex-wrap items-center gap-2 text-sm">
             <h4 className="font-semibold">{zh ? `版本 ${revision.revisionNumber}` : `Revision ${revision.revisionNumber}`}</h4>
             {revision.id === confirmation.id ? <Badge variant="secondary">{zh ? '当前版本' : 'Current'}</Badge> : null}
-            <time dateTime={revision.confirmedAt}>{revision.confirmedAt}</time>
+            <time dateTime={revision.confirmedAt}>{formatClinicalDateTime(revision.confirmedAt, locale)}</time>
             <span>{revision.confirmedByDisplay ?? (zh ? '记录人员未提供' : 'Author unavailable')}</span>
           </div>
           <ul className="list-disc space-y-1 pl-5 text-xs text-muted-foreground">{changes(revision, previous, locale).map(change => <li key={change}>{change}</li>)}</ul>

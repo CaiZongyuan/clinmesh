@@ -276,7 +276,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     }))
     await user.type(primaryComposer.getByLabelText('诊断备注'), '结合甲型流感抗原结果。')
     await user.click(primaryComposer.getByRole('combobox', { name: '诊断状态' }))
-    await user.click(await screen.findByRole('option', { name: '确诊', exact: true }))
+    await user.click(await screen.findByRole('option', { name: /^确诊$/ }))
     await user.click(primaryComposer.getByRole('button', { name: '加入诊断' }))
     expect(screen.getByRole('dialog')).toBeTruthy()
     const secondaryComposer = within(await screen.findByRole('dialog'))
@@ -288,7 +288,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
       name: '选择 原发性高血压 I10',
     }))
     await user.click(secondaryComposer.getByRole('combobox', { name: '诊断状态' }))
-    await user.click(await screen.findByRole('option', { name: '确诊', exact: true }))
+    await user.click(await screen.findByRole('option', { name: /^确诊$/ }))
     await user.click(secondaryComposer.getByRole('button', { name: '加入诊断' }))
     await user.click(secondaryComposer.getByRole('button', { name: '完成选择' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
