@@ -289,6 +289,21 @@ describe('CI CLI with a real candidate merge', { timeout: 20_000 }, () => {
 })
 
 describe('CI command execution boundary', () => {
+  it.each(['false', 'true'])('installs Playwright without a CI plan with cache hit %s', async cacheHit => {
+    const fixture = commands()
+    const cacheDirectory = join(fixture.directory, 'ms-playwright')
+    mkdirSync(join(cacheDirectory, 'chromium-1234'), { recursive: true })
+    const result = await run(fixture.directory, ['install-playwright'], {
+      ...fixture.env, CI_PLAYWRIGHT_CACHE_HIT: cacheHit, PLAYWRIGHT_BROWSERS_PATH: cacheDirectory,
+    })
+    expect(result.code).toBe(0)
+    expect(fixture.calls().map(call => call.args)).toEqual([
+      cacheHit === 'true'
+        ? ['exec', 'playwright', 'install-deps', 'chromium']
+        : ['exec', 'playwright', 'install', '--with-deps', 'chromium'],
+    ])
+  })
+
   it('does not run obsolete DSH style preparation for execution runners', async () => {
     const fixture = commands()
     expect((await run(fixture.directory, ['prepare'], {

@@ -1,11 +1,12 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   DOCS_PORTAL_TRIGGER_PATHS,
   ciCommands,
   createCiPlan,
+  executeCiCommand,
   readPlaywrightVersion,
   requiredStages,
   resolvePlaywrightInstallArgs,
@@ -599,8 +600,16 @@ describe('Playwright cache resolution and workflow wiring', () => {
     expect(setupYml).toContain('path: .turbo/cache')
 
     const stageYml = readFileSync('.github/actions/ci-stage/action.yml', 'utf8')
-    expect(stageYml).toContain('path: ~/.cache/ms-playwright')
-    expect(stageYml).toContain('playwright-version')
+    expect(stageYml).toContain('uses: ./.github/actions/playwright-cache')
+    const cacheYml = readFileSync('.github/actions/playwright-cache/action.yml', 'utf8')
+    expect(cacheYml).toContain('path: ~/.cache/ms-playwright')
+    expect(cacheYml).toContain('node scripts/ci/ci.ts playwright-version')
+    expect(cacheYml).toContain('key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.version.outputs.version }}')
+    const docsYml = readFileSync('.github/workflows/docs.yml', 'utf8')
+    expect(docsYml).toContain('uses: ./.github/actions/playwright-cache')
+    expect(docsYml).toContain('CI_PLAYWRIGHT_CACHE_HIT: ${{ steps.playwright-cache.outputs.cache-hit }}')
+    expect(docsYml).toContain('run: node scripts/ci/ci.ts install-playwright')
+    expect(docsYml).toContain('pnpm install --frozen-lockfile')
 
     const turboJson = JSON.parse(readFileSync('turbo.json', 'utf8')) as {
       globalDependencies?: string[]
@@ -610,6 +619,45 @@ describe('Playwright cache resolution and workflow wiring', () => {
     expect(turboJson.tasks.test?.dependsOn).toBeUndefined()
     expect(turboJson.tasks.test?.cache).toBe(false)
     expect(turboJson.tasks['@clinmesh/docs#build']?.cache).toBe(false)
+  })
+})
+
+describe('Playwright installation recovery', () => {
+  const installs = [
+    ['exec', 'playwright', 'install', '--with-deps', 'chromium'],
+    ['exec', 'playwright', 'install-deps', 'chromium'],
+  ]
+
+  it.each(installs)('recovers dependency and network failures for %j with bounded waits', async (...args) => {
+    const run = vi.fn<(args: string[]) => Promise<void>>()
+      .mockRejectedValueOnce(new Error('Installation process exited with code: 100'))
+      .mockRejectedValueOnce(new Error('ECONNRESET'))
+      .mockResolvedValue(undefined)
+    const wait = vi.fn<(milliseconds: number) => Promise<void>>().mockResolvedValue(undefined)
+    await executeCiCommand(args, run, wait)
+    expect(run.mock.calls).toEqual([[args], [args], [args]])
+    expect(wait.mock.calls).toEqual([[10_000], [10_000]])
+  })
+
+  it.each(installs)('propagates the third failure for %j without another wait', async (...args) => {
+    const error = new Error('ECONNRESET')
+    const run = vi.fn<(args: string[]) => Promise<void>>().mockRejectedValue(error)
+    const wait = vi.fn<(milliseconds: number) => Promise<void>>().mockResolvedValue(undefined)
+    await expect(executeCiCommand(args, run, wait)).rejects.toBe(error)
+    expect(run).toHaveBeenCalledTimes(3)
+    expect(wait.mock.calls).toEqual([[10_000], [10_000]])
+  })
+
+  it('runs successful installs once and never retries failed tests', async () => {
+    const wait = vi.fn<(milliseconds: number) => Promise<void>>().mockResolvedValue(undefined)
+    const install = vi.fn<(args: string[]) => Promise<void>>().mockResolvedValue(undefined)
+    await executeCiCommand(installs[0]!, install, wait)
+    expect(install).toHaveBeenCalledTimes(1)
+    const error = new Error('test failed')
+    const run = vi.fn<(args: string[]) => Promise<void>>().mockRejectedValue(error)
+    await expect(executeCiCommand(['test:e2e'], run, wait)).rejects.toBe(error)
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(wait).not.toHaveBeenCalled()
   })
 })
 
