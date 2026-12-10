@@ -71,6 +71,8 @@ export async function runOutpatientDiagnosisBatchJourney({ page, browserApp, con
   const notes = ['合成诊断：本次发热症状已核实。', '合成诊断：结合问诊表现复核流感为主诊断。']
   await openWorkspaceTab(page, '诊断')
   const pending = page.getByRole('region', { name: '待确认诊断', exact: true })
+  const confirm = pending.getByRole('button', { name: /^确认选中诊断/ })
+  const unsaved = page.getByRole('region', { name: '未保存诊断编辑', exact: true })
   await step('01 · 门诊医生：从真实待诊队列接诊，同窗连续加入两条诊断')
   await page.getByRole('button', { name: '添加诊断', exact: true }).click()
   const composer = page.getByRole('dialog', { name: '选择诊断', exact: true })
@@ -83,17 +85,25 @@ export async function runOutpatientDiagnosisBatchJourney({ page, browserApp, con
     await expect(composer).toBeVisible()
     await expect(composer.getByText(`待确认 ${index + 1} 项 · 最多 8 项`, { exact: true })).toBeVisible()
   }
-  await step('02 · 同窗回看两条备注，将第二条改为主诊断，原主诊断自动降为次诊断')
-  await composer.getByRole('button', { name: `编辑待确认诊断 ${influenza.nameZh}`, exact: true }).click()
+  await step('02 · 连续修改两条诊断，关闭弹窗后逐行标记未保存并阻止整组确认')
+  await composer.getByRole('button', { name: `编辑待确认诊断 ${fever.nameZh}`, exact: true }).click()
   const editor = page.getByRole('dialog', { name: '编辑诊断', exact: true })
-  await expect(editor.getByLabel('诊断备注', { exact: true })).toHaveValue(notes[1]!)
-  await editor.getByRole('button', { name: '主诊断', exact: true }).click()
-  await editor.getByRole('button', { name: '保存修改', exact: true }).click()
-  await expect(editor).toHaveCount(0)
-  await pending.getByRole('button', { name: `编辑诊断 ${fever.nameZh}`, exact: true }).click()
-  await expect(editor.getByRole('button', { name: '次诊断', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await expect(editor.getByLabel('诊断备注', { exact: true })).toHaveValue(notes[0]!)
+  notes[0] = '合成诊断：集中保存前重新核对的发热备注。'
+  await editor.getByLabel('诊断备注', { exact: true }).fill(notes[0])
+  await editor.getByRole('button', { name: `编辑待确认诊断 ${influenza.nameZh}`, exact: true }).click()
+  await expect(editor.getByLabel('诊断备注', { exact: true })).toHaveValue(notes[1]!)
+  notes[1] = '合成诊断：集中保存前重新核对的流感主诊断备注。'
+  await editor.getByLabel('诊断备注', { exact: true }).fill(notes[1])
+  await editor.getByRole('button', { name: '主诊断', exact: true }).click()
   await editor.getByRole('button', { name: '完成选择', exact: true }).click()
+  await expect(editor).toHaveCount(0)
+  await expect(unsaved.getByText('有 2 项修改待保存', { exact: true })).toBeVisible()
+  for (const diagnosis of [fever, influenza]) {
+    await expect(pending.getByRole('group', { name: diagnosis.nameZh, exact: true }).getByText('未保存', { exact: true })).toBeVisible()
+  }
+  await expect(confirm).toBeDisabled()
+  expect(posts).toHaveLength(0)
   const reopen = async () => {
     await page.reload()
     await openQueue(page)
@@ -103,10 +113,24 @@ export async function runOutpatientDiagnosisBatchJourney({ page, browserApp, con
     await openWorkspaceTab(page, '诊断')
     await expect(pending.getByRole('checkbox')).toHaveCount(2)
   }
-  await step('03 · 刷新保留两条诊断；清空选择不删除草稿，仅选择次诊断时禁止确认')
+  await step('03 · 刷新后从顶部定位两条编辑，集中保存主次与备注，再核对整组选择')
   await reopen()
+  await expect(unsaved.getByText('有 2 项修改待保存', { exact: true })).toBeVisible()
+  for (const [index, diagnosis] of [fever, influenza].entries()) {
+    await expect(pending.getByRole('group', { name: diagnosis.nameZh, exact: true }).getByText('未保存', { exact: true })).toBeVisible()
+    await unsaved.getByRole('button', { name: `定位${diagnosis.nameZh}`, exact: true }).click()
+    await expect(editor.getByLabel('诊断备注', { exact: true })).toHaveValue(notes[index]!)
+    await editor.getByRole('button', { name: '完成选择', exact: true }).click()
+  }
+  await unsaved.getByRole('button', { name: '保存全部修改', exact: true }).click()
+  await expect(unsaved).toHaveCount(0)
+  await expect(pending.getByText('未保存', { exact: true })).toHaveCount(0)
+  await expect.poll(async () => (await readCase()).diagnosis?.draft?.entries).toMatchObject([
+    { catalogItemId: fever.id, role: 'secondary', note: notes[0] },
+    { catalogItemId: influenza.id, role: 'primary', note: notes[1] },
+  ])
+  expect((await readConditions()).total).toBe(0)
   await pending.getByRole('button', { name: '清空选择', exact: true }).click()
-  const confirm = pending.getByRole('button', { name: /^确认选中诊断/ })
   await expect(confirm).toBeDisabled()
   await expect(pending.getByRole('checkbox')).toHaveCount(2)
   await pending.getByRole('checkbox', { name: `选择${fever.nameZh}`, exact: true }).click()
