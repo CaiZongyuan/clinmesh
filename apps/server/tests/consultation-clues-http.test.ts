@@ -1,18 +1,18 @@
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createPatientResponseSchema, doctorCaseDetailSchema, scenarioStateSchema } from '@clinmesh/contracts/his'
-import { diseasePackRuntimeBundleSchema } from '@clinmesh/contracts/disease-pack'
+import { diseasePackRuntimeBundleSchema, diseasePackSchema } from '@clinmesh/contracts/disease-pack'
 import { diseasePackPreloadMutationResponseSchema } from '@clinmesh/contracts/consultation-clues'
-import { DiseasePackRegistry } from '../src/modules/case-simulation/index.ts'
+import { computeDiseasePackFingerprint } from '../src/modules/case-simulation/index.ts'
 import { GuidelineCorpus } from '../src/infrastructure/sqlite/guideline-corpus.ts'
-import type { GuidelineDocument } from '../src/modules/cds/index.ts'
 import { createAgentScopeResolver } from '../src/composition/agent-scope-resolver.ts'
 import { createProductionHisToolsBundle, type EphemeralHisAuthContext } from '../src/modules/agent-runtime/index.ts'
 import { createTestClinMeshRuntime } from './fixtures/test-runtime.ts'
 import { persona, signIn, startConsultationCase, StubSyntheaProvider } from './fixtures/consultation.ts'
+import { createDiseasePackPreloadTestOptions } from './fixtures/disease-pack-preload-e2e.ts'
 
 const origin = 'http://localhost'
 const password = 'Synthetic-Demo-Password-2026!'
@@ -24,29 +24,24 @@ afterEach(async () => {
 async function setup(replies: string[] = ['今天还有头晕。'], withGuidelines = false) {
   const directory = await mkdtemp(join(tmpdir(), 'clinmesh-clues-'))
   cleanups.push(() => rm(directory, { recursive: true, force: true }))
-  const syntheticPack = new DiseasePackRegistry({
-    includeBuiltinDraftPacks: false,
-    packDirs: [resolve(import.meta.dirname, 'fixtures/disease-packs/synthetic-test-syndrome-pack')],
-    registeredClinicianReviewers: [{ licenseVerified: true, nameZh: '合成审核人', reviewerId: 'reviewer-syn-cardio-01', specialty: 'cardiology' }],
-  }).getEffective('synthetic-test-syndrome').pack
-  const references = syntheticPack.guidelineTopics![0]!.references
-  const guidelineDocuments: GuidelineDocument[] = references.map(reference => ({
-    passages: [{ locator: `PDF 物理第 ${reference.page} 页`, text: reference.fragments.join('\n') }],
-    source: {
-      documentType: 'guideline', format: 'pdf', id: reference.sourceId,
-      license: { id: 'CC0', url: 'https://example.test/license', usage: 'open' },
-      population: 'adult', publisher: '合成验收机构', scope: '仅用于合成HTTP合同',
-      sha256: reference.sha256, specialty: 'cardiology', status: 'active',
-      title: reference.title, topics: [], url: 'https://example.test/synthetic', version: reference.version,
+  const synthetic = await createDiseasePackPreloadTestOptions()
+  cleanups.push(() => synthetic.close())
+  const base = diseasePackSchema.parse(synthetic.options.diseasePacks![0])
+  const syntheticPack = diseasePackSchema.parse({
+    ...base,
+    preloadProfile: {
+      questionnaireItemCodes: [], ruleOutChecklistIds: [],
+      rules: [{ assertions: ['present', 'uncertain'], conceptCodes: ['symptom:dizziness'], id: 'dizziness', reasonZh: '当前合成问诊出现头晕线索，先核对排查资料。' }],
+      topicIds: withGuidelines ? base.preloadProfile!.topicIds : [],
     },
-  }))
-  const guidelineDatabasePath = join(directory, 'guidelines.sqlite')
-  const guidelineWriter = withGuidelines ? new GuidelineCorpus({ databasePath: guidelineDatabasePath }) : undefined
-  if (guidelineWriter !== undefined) {
-    guidelineWriter.importDocuments(guidelineDocuments)
-    cleanups.push(async () => guidelineWriter.close())
-  }
+  })
+  syntheticPack.manifest.fingerprint = computeDiseasePackFingerprint(syntheticPack)
+  const guidelineWriter = withGuidelines && synthetic.options.guidelineDatabasePath !== undefined
+    ? new GuidelineCorpus({ databasePath: synthetic.options.guidelineDatabasePath })
+    : undefined
+  if (guidelineWriter !== undefined) cleanups.push(async () => guidelineWriter.close())
   const runtime = await createTestClinMeshRuntime({
+    ...synthetic.options,
     authBaseUrl: origin,
     authSecret: 'test-auth-secret-with-at-least-32-characters',
     chatCompletionsProvider: {
@@ -58,22 +53,9 @@ async function setup(replies: string[] = ['今天还有头晕。'], withGuidelin
     cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
     databasePath: join(directory, 'clinmesh.sqlite'),
     demoPassword: password,
-    diseasePackDirs: [],
-    diseasePackVerifyFingerprint: false,
-    diseasePacks: [{
-      ...syntheticPack,
-      preloadProfile: {
-        questionnaireItemCodes: [],
-        ruleOutChecklistIds: [],
-        rules: [{ assertions: ['present', 'uncertain'], conceptCodes: ['symptom:dizziness'], id: 'dizziness', reasonZh: '当前问诊出现头晕线索，先核对排查资料。' }],
-        topicIds: withGuidelines ? [syntheticPack.guidelineTopics![0]!.id] : [],
-      },
-    }],
+    diseasePacks: [syntheticPack],
     migrationMode: 'apply',
-    ...(withGuidelines ? { guidelineDatabasePath } : {}),
     patientPersonaModel: 'synthetic-only',
-    registeredClinicianReviewers: [{ licenseVerified: true, nameZh: '合成审核人', reviewerId: 'reviewer-syn-cardio-01', specialty: 'cardiology' }],
-    skipStartupExamVerification: true,
     syntheaProvider: new StubSyntheaProvider(),
     trustedOrigins: [origin],
   })
@@ -110,7 +92,9 @@ async function setup(replies: string[] = ['今天还有头晕。'], withGuidelin
   )).json())
   return {
     runtime, cookie, readDetail, post, packs, ask, caseId: started.outpatientCaseId,
-    withdrawGuidelines: () => guidelineWriter?.importDocuments(guidelineDocuments.map(document => ({ ...document, source: { ...document.source, status: 'withdrawn' } }))),
+    withdrawGuidelines: () => guidelineWriter?.importDocuments(guidelineWriter.sources().map(({ source }) => ({
+      passages: [], source: { ...source, status: 'withdrawn' },
+    }))),
   }
 }
 
