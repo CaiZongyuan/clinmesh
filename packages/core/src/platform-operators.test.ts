@@ -47,7 +47,7 @@ describe('平台算子公共计算接口', () => {
         fact('I21.4', null, { category: 'diagnosis' }),
         fact('I10', null, { category: 'diagnosis' }),
         fact('E11.9', null, { category: 'diagnosis' }),
-        fact('36.0700', null, { category: 'procedure' }),
+        fact('36.0700', null, { category: 'procedure', sourceStatus: 'completed' }),
         ...[
           ['killip-class', 'II'], ['cardiac-arrest-on-admission', false],
           ['st-segment-deviation', true], ['aspirin-used-last-7-days', true],

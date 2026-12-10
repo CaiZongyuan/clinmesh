@@ -35,7 +35,7 @@ export const LIPID_LOWERING_CLASSES: ReadonlySet<string> = new Set([
 
 export { LIPID_LOWERING_TEXT_PATTERN } from '@clinmesh/core/clinical-scores'
 
-export const LIPID_WASHOUT_MS = 28 * 86_400_000
+export { LIPID_WASHOUT_MS, resolveMedicationBoundsDurationMs } from '@clinmesh/core/medication-exposure'
 
 export const EMPTY_RISK_VALUES: ClinicalRiskAssessmentValues = Object.freeze({
   anginaEpisodes24h: null,
@@ -311,49 +311,6 @@ export function hasPositiveStDeviationText(text: string): boolean {
     }
   }
   return false
-}
-
-const FHIR_DURATION_UNIT_MS: Readonly<Record<string, number>> = {
-  a: 365.25 * 86_400_000,
-  d: 86_400_000,
-  day: 86_400_000,
-  days: 86_400_000,
-  h: 3_600_000,
-  hour: 3_600_000,
-  hours: 3_600_000,
-  hr: 3_600_000,
-  millisecond: 1,
-  milliseconds: 1,
-  min: 60_000,
-  minute: 60_000,
-  minutes: 60_000,
-  mo: 30.4375 * 86_400_000,
-  month: 30.4375 * 86_400_000,
-  months: 30.4375 * 86_400_000,
-  ms: 1,
-  s: 1_000,
-  sec: 1_000,
-  second: 1_000,
-  seconds: 1_000,
-  w: 7 * 86_400_000,
-  week: 7 * 86_400_000,
-  weeks: 7 * 86_400_000,
-  wk: 7 * 86_400_000,
-  y: 365.25 * 86_400_000,
-  year: 365.25 * 86_400_000,
-  years: 365.25 * 86_400_000,
-  yr: 365.25 * 86_400_000,
-}
-
-export function resolveMedicationBoundsDurationMs(
-  bounds: { code?: string | undefined; unit?: string | undefined; value?: number | undefined } | undefined,
-): number | 'invalid' | undefined {
-  if (bounds?.value === undefined) return undefined
-  if (!Number.isFinite(bounds.value) || bounds.value <= 0) return 'invalid'
-  const rawUnit = (bounds.code ?? bounds.unit ?? '').trim().toLowerCase()
-  const multiplierMs = FHIR_DURATION_UNIT_MS[rawUnit]
-  if (multiplierMs === undefined) return 'invalid'
-  return bounds.value * multiplierMs
 }
 
 export function countClusteredEventDays(days: readonly string[]): number {

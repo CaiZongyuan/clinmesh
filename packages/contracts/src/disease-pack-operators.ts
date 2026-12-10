@@ -3,6 +3,7 @@ import {
   clinicalFactCategorySchema,
   clinicalFactInstitutionScopeSchema,
   clinicalFactItemCodeSchema,
+  clinicalFactMedicationExposureSchema,
   clinicalFactSpecimenOrSiteSchema,
   clinicalFactValueSchema,
 } from './clinical-fact-ledger.ts'
@@ -21,6 +22,8 @@ const dt = z.iso.datetime({ offset: true })
  */
 export const scorableFactSchema = z.object({
   abnormal: z.boolean().nullable().optional(),
+  medicationExposure: clinicalFactMedicationExposureSchema.optional(),
+  sourceStatus: nonEmptyText.optional(),
   category: clinicalFactCategorySchema,
   effectiveAt: dt.nullable(),
   eligibleForScoringAndRedLine: z.literal(true),

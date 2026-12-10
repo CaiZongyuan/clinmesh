@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { ClinicalScoreId } from '@clinmesh/contracts/clinical-scores'
 import type { PlatformOperatorInput, ScorableFact } from '@clinmesh/contracts/disease-pack-operators'
 import { evaluateClinicalScores, type ClinicalScoreObjectiveFacts } from './clinical-scores.ts'
+import { transcribeLocalFhirFacts, type FhirMedicationLike } from './clinical-fact-ledger.ts'
 import { getPlatformOperator } from './platform-operators.ts'
 
 function fact(code: string, value: ScorableFact['value']['normalizedValue'], overrides: Partial<ScorableFact> = {}): ScorableFact {
@@ -15,7 +16,10 @@ function fact(code: string, value: ScorableFact['value']['normalizedValue'], ove
 const q = (code: string, value: number, unit: string, overrides: Partial<ScorableFact> = {}) => fact(code, { value, unit }, overrides)
 const bedside = (code: string, value: string | number | boolean) => fact(code, value, { category: 'bedside-questionnaire' })
 const diagnosis = (code: string) => fact(code, null, { category: 'diagnosis' })
-const medication = (effectiveAt: string | null = '2026-12-05T00:00:00Z', presence: ScorableFact['presence'] = 'present') => fact('atorvastatin', { code: 'atorvastatin', display: '阿托伐他汀', system: 'test' }, { category: 'medication', effectiveAt, presence })
+const medication = (effectiveAt: string | null = '2026-12-05T00:00:00Z', presence: ScorableFact['presence'] = 'present') => fact('atorvastatin', { code: 'atorvastatin', display: '阿托伐他汀', system: 'test' }, {
+  category: 'medication', effectiveAt, presence,
+  medicationExposure: { resourceType: 'MedicationRequest', reference: 'MedicationRequest/statin', requestReference: null, status: 'active', startAt: effectiveAt, endAt: null, durationMs: null },
+})
 const specimen = (specimenId: string) => ({ label: '血清', specimenId })
 const source = { label: '合成对拍', reference: 'Observation/parity', versionId: '1' }
 
@@ -55,11 +59,15 @@ describe('六公式迁移前后逐项对拍', () => {
         q('2160-0', scr.value, scr.unit), q('29463-7', 60, 'kg', { category: 'vital-sign' }),
         q('8867-4', 80, '/min', { category: 'vital-sign' }), q('8480-6', 130, 'mmHg', { category: 'vital-sign' }),
         q('718-7', 110, 'g/L'), q('6690-2', 8, '10*9/L'), q('13457-7', 5, 'mmol/L'),
-        ...['I21.4', 'I10', 'E11.9'].map(diagnosis), fact('36.0700', null, { category: 'procedure' }),
+        ...['I21.4', 'I10', 'E11.9'].map(diagnosis), fact('36.0700', null, { category: 'procedure', sourceStatus: 'completed' }),
         bedside('killip-class', 'I'), bedside('cardiac-arrest-on-admission', false), bedside('st-segment-deviation', false),
         bedside('aspirin-used-last-7-days', false), bedside('known-coronary-stenosis-ge-50', false),
         bedside('angina-episodes-24h', 0), bedside('prior-bleeding-history', 'negative'), q('89579-7', 1, 'ng/L', { abnormal: false }),
       ]
+      if (id === 'ascvd-ldl-target' || id === 'timi-ua-nstemi') {
+        objective.priorCoronaryRevascularization = { value: true }
+        objective.knownCoronaryRevascularizationOrStenosisGe50 = { value: true }
+      }
       const request = { asOf: '2026-12-10T00:00:00Z', facts, params: {}, subject: { ageYears, sex } }
       compare(id, scoreId, request, objective)
       compare(id, scoreId, { ...request, facts: facts.filter(f => f.category !== 'diagnosis') }, { ...objective, confirmedDiagnoses: [] })
@@ -74,6 +82,14 @@ describe('六公式迁移前后逐项对拍', () => {
       for (const [code, key] of missingByCode) {
         const missing = { ...objective }
         delete missing[key]
+        if (id === 'ascvd-ldl-target' || id === 'timi-ua-nstemi') {
+          if (code === '36.0700') {
+            delete missing.priorCoronaryRevascularization
+            missing.knownCoronaryRevascularizationOrStenosisGe50 = { value: false }
+          } else if (key === 'knownCoronaryRevascularizationOrStenosisGe50') {
+            missing.knownCoronaryRevascularizationOrStenosisGe50 = { value: true }
+          }
+        }
         compare(id, scoreId, { ...request, facts: facts.filter(f => f.itemCode.code !== code) }, missing)
       }
       const noAge = { ...objective }
@@ -174,5 +190,116 @@ describe('ASCVD 标本与降脂治疗语义对拍', () => {
       q('2085-9', 1.1, 'mmol/L', { effectiveAt: '2026-12-01T00:00:00Z', factId: 'pre-hdl', specimenOrSite: specimen('baseline') }),
       q('2093-3', 5.4, 'mmol/L', { effectiveAt: '2026-12-03T00:00:00Z', factId: 'pre-tc-later', specimenOrSite: specimen('later') }),
     ] }, objective)
+  })
+})
+
+
+function medicationFacts(medications: FhirMedicationLike[]): ScorableFact[] {
+  return transcribeLocalFhirFacts({ medications }).map(f => fact(f.itemCode.code, f.value.normalizedValue, {
+    category: f.category, factId: f.factId, effectiveAt: f.effectiveAt, itemCode: f.itemCode,
+    presence: f.presence === 'absent' ? 'absent' : 'present',
+    ...(f.medicationExposure === undefined ? {} : { medicationExposure: f.medicationExposure }),
+  }))
+}
+const statinOrder: FhirMedicationLike = {
+  resourceType: 'MedicationRequest', id: 'statin', status: 'active', authoredOn: '2026-12-05T00:00:00Z',
+  medication: { concept: { coding: [{ code: 'atorvastatin', display: '阿托伐他汀', system: 'test' }] } },
+}
+
+function compareLipidExposure(medications: FhirMedicationLike[], treated: boolean, withBaseline: boolean, asOf = '2026-12-10T00:00:00Z', sampledAt = '2026-12-09T00:00:00Z') {
+  for (const id of ['ascvd-ldl-target', 'timi-ua-nstemi'] as const) {
+    const timi = id === 'timi-ua-nstemi'
+    const { objective, request } = primaryPrevention(52, timi ? 'current' : 'never', 122, 3.9, 1.3, 2.1)
+    if (timi) {
+      objective.confirmedDiagnoses.push({ code: 'I21.4', source })
+      Object.assign(objective, {
+        familyHistoryPrematureCad: { value: false }, knownCoronaryRevascularizationOrStenosisGe50: { value: false },
+        aspirinUsedLast7Days: { value: false }, anginaEpisodes24h: { value: 0 },
+        stSegmentDeviation: { value: false }, elevatedCardiacBiomarker: { value: false },
+      })
+    }
+    if (treated) objective.lipidLoweringMedicationActive = { value: true }
+    if (treated && withBaseline) objective.pretreatmentLdlCholesterol = { value: { value: 5.2, unit: 'mmol/L' } }
+    const facts = [...request.facts.map(f => f.category === 'laboratory' ? { ...f, effectiveAt: sampledAt } : f), ...medicationFacts(medications), ...(withBaseline
+      ? [q('13457-7', 5.2, 'mmol/L', { factId: 'old-ldl', effectiveAt: '2026-08-01T00:00:00Z' })] : [])]
+    if (timi) facts.push(diagnosis('I21.4'), bedside('family-history-premature-cad', false), bedside('known-coronary-stenosis-ge-50', false),
+      bedside('aspirin-used-last-7-days', false), bedside('angina-episodes-24h', 0), bedside('st-segment-deviation', false),
+      q('89579-7', 1, 'ng/L', { abnormal: false }))
+    const input = { ...request, asOf, facts }
+    compare(id, id, input, objective)
+    expect(getPlatformOperator(id, 1)!.evaluate(input)).toMatchObject(treated && !withBaseline
+      ? { kind: 'unavailable', reason: 'insufficient-input' }
+      : { kind: 'score', value: timi ? treated ? 1 : 0 : treated ? 2.6 : 3.4, band: timi ? 'low' : treated ? 'high' : 'low' })
+  }
+}
+
+describe('ASCVD/TIMI 按状态、疗程、实际给发药与判断时点解析降脂暴露', () => {
+  const oldCourse = { authoredOn: '2026-09-01T00:00:00Z', effectiveDosePeriod: { start: '2026-09-01T00:00:00Z', end: '2026-09-10T00:00:00Z' } }
+  it.each(['cancelled', 'stopped', 'completed', 'on-hold', 'not-taken'] as const)('%s 历史处方不污染当前血脂或旧高 LDL', status => {
+    for (const baseline of [false, true]) compareLipidExposure([{ ...statinOrder, ...oldCourse, status }], false, baseline)
+  })
+  it.each([
+    { ...oldCourse },
+    { authoredOn: '2026-09-01T00:00:00Z', dosageInstruction: [{ timing: { repeat: { boundsDuration: { value: 9, code: 'd' } } } }] },
+    { authoredOn: '2026-09-01T00:00:00Z', dispenseRequest: { expectedSupplyDuration: { value: 9, code: 'd' } } },
+    { authoredOn: '2026-09-01T00:00:00Z', status: 'stopped', statusChanged: '2026-09-10T00:00:00Z' },
+    { authoredOn: '2026-09-01T00:00:00Z', status: 'completed' },
+  ])('过期疗程或终态记录不会无限延长暴露：%j', course => {
+    for (const baseline of [false, true]) compareLipidExposure([{ ...statinOrder, ...course }], false, baseline)
+  })
+  it('开始时间未知但明确结束且已过洗脱期的记录不污染当前指标', () => {
+    compareLipidExposure([{
+      resourceType: 'MedicationRequest', id: 'undated-start', status: 'active', medication: { concept: { text: '阿托伐他汀' } },
+      effectiveDosePeriod: { end: '2026-09-10T00:00:00Z' },
+    }], false, true)
+  })
+  it.each([false, true])('有效在用治疗保留基线/缺项，baseline=%s', baseline => compareLipidExposure([statinOrder], true, baseline))
+  it('停用疗程的 28 天洗脱边界闭合，下一毫秒使用未治疗指标', () => {
+    const order = { ...statinOrder, status: 'stopped', effectiveDosePeriod: { start: '2026-11-01T00:00:00Z', end: '2026-11-12T00:00:00Z' } }
+    compareLipidExposure([order], true, true, '2026-12-10T00:00:00Z', '2026-12-10T00:00:00Z')
+    compareLipidExposure([order], false, true, '2026-12-10T00:00:00.001Z', '2026-12-10T00:00:00.001Z')
+  })
+  it.each(['MedicationDispense', 'MedicationAdministration'] as const)('%s 的有效执行时间替代开方时间，有限供应不无限续期', resourceType => {
+    const delivery: FhirMedicationLike = {
+      resourceType, id: 'delivery', status: 'completed',
+      ...(resourceType === 'MedicationDispense'
+        ? { authorizingPrescription: [{ reference: 'MedicationRequest/statin' }], whenHandedOver: '2026-09-01T00:00:00Z', daysSupply: { value: 9, code: 'd' } }
+        : { request: { reference: 'MedicationRequest/statin' }, occurrencePeriod: { start: '2026-09-01T00:00:00Z', end: '2026-09-10T00:00:00Z' } }),
+    }
+    compareLipidExposure([{ ...statinOrder, authoredOn: '2026-08-31T00:00:00Z' }, delivery], false, true)
+    const recent = resourceType === 'MedicationDispense'
+      ? { ...delivery, whenHandedOver: '2026-12-08T00:00:00Z' }
+      : { ...delivery, occurrencePeriod: { start: '2026-12-08T00:00:00Z', end: '2026-12-08T00:00:00Z' } }
+    compareLipidExposure([statinOrder, recent], true, true)
+  })
+  it('已经停药但最近标本仍处于暴露窗口时，继续使用未治疗基线', () => {
+    compareLipidExposure([{ ...statinOrder, status: 'stopped', effectiveDosePeriod: { start: '2026-12-01T00:00:00Z', end: '2026-12-09T00:00:00Z' } }], true, true, '2027-02-01T00:00:00Z')
+  })
+  it('重启治疗可用前一疗程洗脱后的最新未治疗血脂，不能固定取最早开方之前', () => {
+    const { objective, request } = primaryPrevention(52, 'never', 122, 3.9, 1.3, 2.1)
+    objective.lipidLoweringMedicationActive = { value: true }
+    objective.pretreatmentLdlCholesterol = { value: { value: 5.2, unit: 'mmol/L' } }
+    compare('ascvd-ldl-target', 'ascvd-ldl-target', { ...request, facts: [...request.facts,
+      ...medicationFacts([{ ...statinOrder, id: 'old', ...oldCourse, status: 'completed' }, statinOrder]),
+      q('13457-7', 5.2, 'mmol/L', { factId: 'restart-baseline', effectiveAt: '2026-12-01T00:00:00Z' }),
+    ] }, objective)
+  })
+})
+
+describe('冠脉血运重建 Procedure 证据', () => {
+  it.each(['00.66', '36.0700', '36.1000', 'CABG'] as const)('%s 无 ASCVD 诊断或狭窄阳性仍进入二级预防', code => {
+    const { objective, request } = primaryPrevention(52, 'never', 122, 3.9, 1.3, 2.1)
+    objective.confirmedDiagnoses = []
+    objective.priorCoronaryRevascularization = { value: true }
+    objective.knownCoronaryRevascularizationOrStenosisGe50 = { value: true }
+    const input = { ...request, facts: [...request.facts.filter(f => f.category !== 'diagnosis'),
+      bedside('known-coronary-stenosis-ge-50', false), fact(code, null, { category: 'procedure', sourceStatus: 'completed' })] }
+    compare('ascvd-ldl-target', 'ascvd-ldl-target', input, objective)
+    expect(getPlatformOperator('ascvd-ldl-target', 1)!.evaluate(input)).toMatchObject({ kind: 'score', band: 'very-high', value: 1.8 })
+  })
+  it.each(['in-progress', 'not-done', 'stopped', 'preparation', undefined])('未完成手术 %s 不能当作既往血运重建', status => {
+    const { objective, request } = primaryPrevention(52, 'never', 122, 3.9, 1.3, 2.1)
+    compare('ascvd-ldl-target', 'ascvd-ldl-target', { ...request, facts: [...request.facts,
+      fact('36.1000', null, { category: 'procedure', ...(status === undefined ? {} : { sourceStatus: status }) })] }, objective)
   })
 })

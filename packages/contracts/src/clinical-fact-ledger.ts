@@ -132,6 +132,17 @@ export const clinicalFactClinicianVerificationSchema = z.object({
 }).strict()
 export type ClinicalFactClinicianVerification = z.infer<typeof clinicalFactClinicianVerificationSchema>
 
+export const clinicalFactMedicationExposureSchema = z.object({
+  resourceType: z.enum(['MedicationRequest', 'MedicationStatement', 'MedicationAdministration', 'MedicationDispense']),
+  reference: nonEmpty,
+  requestReference: nonEmpty.nullable(),
+  status: nonEmpty,
+  startAt: dt.nullable(),
+  endAt: dt.nullable(),
+  durationMs: z.number().finite().nonnegative().nullable(),
+}).strict()
+export type ClinicalFactMedicationExposure = z.infer<typeof clinicalFactMedicationExposureSchema>
+
 export const clinicalFactSchema = z.object({
   factId: nonEmpty,
   category: clinicalFactCategorySchema,
@@ -160,6 +171,8 @@ export const clinicalFactSchema = z.object({
   eligibleForScoringAndRedLine: z.boolean(),
   ineligibleReasons: z.array(nonEmpty),
   abnormal: z.boolean().nullable().optional(),
+  medicationExposure: clinicalFactMedicationExposureSchema.optional(),
+  sourceStatus: nonEmpty.optional(),
 }).strict()
 export type ClinicalFact = z.infer<typeof clinicalFactSchema>
 

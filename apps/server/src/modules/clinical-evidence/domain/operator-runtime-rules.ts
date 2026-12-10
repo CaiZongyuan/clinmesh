@@ -45,6 +45,8 @@ export function selectScorableFactsForOperator(
 
     scorable.push({
       ...(fact.abnormal === undefined ? {} : { abnormal: fact.abnormal }),
+      ...(fact.medicationExposure === undefined ? {} : { medicationExposure: fact.medicationExposure }),
+      ...(fact.sourceStatus === undefined ? {} : { sourceStatus: fact.sourceStatus }),
       category: fact.category,
       effectiveAt: fact.effectiveAt,
       eligibleForScoringAndRedLine: true,

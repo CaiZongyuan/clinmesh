@@ -16,6 +16,7 @@
     "./platform": "./src/platform.ts",
     "./references": "./src/references.ts",
     "./medication-safety": "./src/medication-safety.ts",
+    "./medication-exposure": "./src/medication-exposure.ts",
     "./order-set-screening": "./src/order-set-screening.ts",
     "./platform-operators": "./src/platform-operators.ts",
     "./clinical-scores": "./src/clinical-scores.ts",

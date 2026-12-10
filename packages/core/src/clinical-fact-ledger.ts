@@ -1,10 +1,12 @@
 import {
   DEFAULT_CLINICAL_FACT_HOSPITAL_ID,
   DEFAULT_CLINICAL_FACT_MAPPING_VERSION,
+  clinicalFactMedicationExposureSchema,
   type ClinicalFact,
   type ClinicalFactCategory,
   type ClinicalFactItemCode,
   type ClinicalFactLedger,
+  type ClinicalFactMedicationExposure,
   type ClinicalFactPresence,
   type ClinicalFactQualityFlag,
   type ClinicalFactRecordStatus,
@@ -16,6 +18,7 @@ import {
   type ClinicalFactVerificationStatus,
 } from '@clinmesh/contracts/clinical-fact-ledger'
 import type { ClinicalRiskAssessmentValues } from '@clinmesh/contracts/clinical-scores'
+import { resolveMedicationBoundsDurationMs } from './medication-exposure.ts'
 import {
   formatShanghaiDateBucket,
   isAtOrBeforeCutoff,
@@ -525,7 +528,37 @@ export interface FhirAllergyIntoleranceLike {
   meta?: { versionId?: string; lastUpdated?: string }
 }
 
-export interface FhirMedicationLike {
+interface MedicationTimingLike {
+  effectiveDosePeriod?: { start?: string; end?: string }
+  effectivePeriod?: { start?: string | undefined; end?: string | undefined } | undefined
+  occurrencePeriod?: { start?: string; end?: string }
+  occurencePeriod?: { start?: string; end?: string }
+  occurenceDateTime?: string
+  effectiveDateTime?: string | undefined
+  occurrenceDateTime?: string | undefined
+  recorded?: string
+  statusChanged?: string
+  whenHandedOver?: string
+  whenPrepared?: string
+  request?: { reference?: string }
+  authorizingPrescription?: readonly { reference?: string }[]
+  daysSupply?: FhirQuantityLike
+  dispenseRequest?: { expectedSupplyDuration?: FhirQuantityLike }
+  dosageInstruction?: readonly {
+    text?: string | undefined
+    timing?: {
+      repeat?: {
+        frequency?: number | undefined
+        period?: number | undefined
+        periodUnit?: string | undefined
+        boundsPeriod?: { start?: string | undefined; end?: string | undefined } | undefined
+        boundsDuration?: FhirQuantityLike | undefined
+      } | undefined
+    } | undefined
+  }[] | undefined
+}
+
+export interface FhirMedicationLike extends MedicationTimingLike {
   resourceType: 'MedicationRequest' | 'MedicationAdministration' | 'MedicationDispense'
   id: string
   status: string
@@ -536,11 +569,6 @@ export interface FhirMedicationLike {
   medicationCodeableConcept?: FhirCodeableConceptLike
   medicationReference?: { display?: string }
   authoredOn?: string
-  effectiveDateTime?: string
-  effectivePeriod?: { start?: string; end?: string }
-  occurrenceDateTime?: string
-  whenHandedOver?: string
-  dosageInstruction?: readonly { text?: string }[]
   dosage?: { text?: string; dose?: FhirQuantityLike }
   meta?: { versionId?: string; lastUpdated?: string }
 }
@@ -594,14 +622,11 @@ export interface VisibleSourceObservationFieldsLike {
   valueString?: string | undefined
 }
 
-export interface VisibleSourceClinicalLike extends VisibleSourceObservationFieldsLike {
+export interface VisibleSourceClinicalLike extends VisibleSourceObservationFieldsLike, MedicationTimingLike {
   authoredOn?: string | undefined
   bodySite?: FhirCodeableConceptLike | readonly FhirCodeableConceptLike[] | undefined
   component?: readonly VisibleSourceObservationFieldsLike[] | undefined
   conclusion?: string | undefined
-  dosageInstruction?: readonly { text?: string | undefined }[] | undefined
-  effectiveDateTime?: string | undefined
-  effectivePeriod?: { start?: string | undefined; end?: string | undefined } | undefined
   issued?: string | undefined
   medication?: {
     concept?: FhirCodeableConceptLike | undefined
@@ -609,7 +634,6 @@ export interface VisibleSourceClinicalLike extends VisibleSourceObservationField
   } | undefined
   medicationCodeableConcept?: FhirCodeableConceptLike | undefined
   medicationReference?: { display?: string | undefined } | undefined
-  occurrenceDateTime?: string | undefined
   onsetDateTime?: string | undefined
   performedDateTime?: string | undefined
   recordedDate?: string | undefined
@@ -701,6 +725,8 @@ export interface TranscribedClinicalFactCandidate {
   }
   sexRestrictionHint?: 'female' | 'male' | null
   abnormal?: boolean | null | undefined
+  medicationExposure?: ClinicalFactMedicationExposure
+  sourceStatus?: string
 }
 
 /**
@@ -1123,6 +1149,24 @@ function inferSexRestrictionFromCodeOrText(code: string, display: string): 'fema
   if (/妊娠|早孕|绒毛膜促性腺激素|hcg|pregnancy/i.test(display)) return 'female'
   if (/前列腺特异抗原|前列腺癌|prostate/i.test(display)) return 'male'
   return null
+}
+
+function medicationExposure(med: MedicationTimingLike & { authoredOn?: string | undefined }, resourceType: ClinicalFactMedicationExposure['resourceType'], reference: string, status: string): ClinicalFactMedicationExposure {
+  const bounds = med.dosageInstruction?.[0]?.timing?.repeat
+  const startAt = pickTimestamp(med.whenHandedOver, med.whenPrepared, med.effectiveDosePeriod?.start, bounds?.boundsPeriod?.start,
+    med.occurencePeriod?.start, med.occurrencePeriod?.start, med.effectivePeriod?.start,
+    med.occurenceDateTime, med.occurrenceDateTime, med.effectiveDateTime, med.authoredOn, med.recorded)
+  const duration = med.daysSupply ?? bounds?.boundsDuration ?? med.dispenseRequest?.expectedSupplyDuration
+  const resolvedDuration = resolveMedicationBoundsDurationMs(duration)
+  const durationMs = typeof resolvedDuration === 'number' ? resolvedDuration : null
+  const ends = [pickTimestamp(med.effectiveDosePeriod?.end, bounds?.boundsPeriod?.end, med.occurencePeriod?.end, med.occurrencePeriod?.end, med.effectivePeriod?.end),
+    ['stopped', 'completed', 'on-hold', 'cancelled'].includes(status) ? pickTimestamp(med.statusChanged) : null]
+    .filter((time): time is string => time !== null)
+  const endAt = ends.sort((a, b) => Date.parse(a) - Date.parse(b))[0] ?? null
+  return clinicalFactMedicationExposureSchema.parse({
+    resourceType, reference, status, startAt, endAt, durationMs,
+    requestReference: med.request?.reference ?? med.authorizingPrescription?.[0]?.reference ?? null,
+  })
 }
 
 export function transcribeLocalFhirFacts(input: LocalFhirTranscriptionInput): TranscribedClinicalFactCandidate[] {
@@ -1774,25 +1818,14 @@ export function transcribeLocalFhirFacts(input: LocalFhirTranscriptionInput): Tr
       || med.dosage?.text
       || (med.dosage?.dose?.value !== undefined ? `${med.dosage.dose.value}${med.dosage.dose.unit ?? ''}` : '')
     const rawText = dosageText ? `${itemCode.display} (${dosageText})` : itemCode.display
-    const ingestedAt = pickTimestamp(
-      med.whenHandedOver,
-      med.occurrenceDateTime,
-      med.effectiveDateTime,
-      med.effectivePeriod?.start,
-      med.authoredOn,
-      med.meta?.lastUpdated,
-    ) ?? new Date(0).toISOString()
-    const effectiveAt = pickTimestamp(
-      med.whenHandedOver,
-      med.occurrenceDateTime,
-      med.effectiveDateTime,
-      med.effectivePeriod?.start,
-      med.authoredOn,
-    )
+    const exposure = medicationExposure(med, med.resourceType, `${med.resourceType}/${med.id}`, med.status)
+    const effectiveAt = exposure.startAt
+    const ingestedAt = pickTimestamp(effectiveAt, med.authoredOn, med.meta?.lastUpdated) ?? new Date(0).toISOString()
 
     candidates.push({
       factId: buildFactId(defaultSourceSystemId, med.resourceType, med.id, recordVersion),
       category: 'medication',
+      medicationExposure: exposure,
       itemCode,
       value: {
         rawText,
@@ -1831,6 +1864,7 @@ export function transcribeLocalFhirFacts(input: LocalFhirTranscriptionInput): Tr
     candidates.push({
       factId: buildFactId(defaultSourceSystemId, 'Procedure', proc.id, recordVersion),
       category: 'procedure',
+      sourceStatus: proc.status,
       itemCode,
       value: {
         rawText: outcomeText ? `${itemCode.display}: ${outcomeText}` : itemCode.display,
@@ -2080,6 +2114,7 @@ export function transcribeVisibleSourceHistoryFacts(
       candidates.push({
         factId: buildFactId('clinmesh-visible-source-history', entry.resourceType, entry.sourceReference, recordVersion),
         category: 'medication',
+        medicationExposure: medicationExposure(c, entry.resourceType, entry.sourceReference, c.status ?? 'unknown'),
         itemCode,
         value: {
           rawText: doseText ? `${itemCode.display} (${doseText})` : entry.title,
@@ -2112,6 +2147,7 @@ export function transcribeVisibleSourceHistoryFacts(
       candidates.push({
         factId: buildFactId('clinmesh-visible-source-history', entry.resourceType, entry.sourceReference, recordVersion),
         category: 'procedure',
+        ...(c.status === undefined ? {} : { sourceStatus: c.status }),
         itemCode,
         value: {
           rawText: entry.title,
@@ -2720,6 +2756,8 @@ export function evaluateClinicalFactLedger(input: ClinicalFactLedgerEvaluationIn
       eligibleForScoringAndRedLine: ineligibleReasons.length === 0,
       ineligibleReasons,
       ...(candidate.abnormal === undefined ? {} : { abnormal: candidate.abnormal }),
+      ...(candidate.medicationExposure === undefined ? {} : { medicationExposure: candidate.medicationExposure }),
+      ...(candidate.sourceStatus === undefined ? {} : { sourceStatus: candidate.sourceStatus }),
     })
   }
 
