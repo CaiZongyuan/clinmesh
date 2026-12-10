@@ -1,9 +1,11 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { previewClinicalChangesetSignResponseSchema, signClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
 import { doctorCaseDetailSchema } from '@clinmesh/contracts/his'
 import { z } from 'zod'
 import { sourceArtifactHash } from '../../server/src/modules/case-simulation/index.ts'
+import { CLINICAL_PROPOSAL_PORT } from '../../server/src/modules/clinical-proposal/index.ts'
 import { startBrowserServer } from '../../server/tests/browser-server.ts'
 import { persona, startConsultationCase, StubSyntheaProvider } from '../../server/tests/fixtures/consultation.ts'
 import { test as base, expect } from './fixtures.ts'
@@ -394,8 +396,24 @@ test('keeps the current category when another category finishes signing a change
     await expect(page.getByRole('dialog')).toHaveCount(0)
     await expect(laboratory.getByRole('region', { name: '待签批检验项目', exact: true }).locator('[data-changeset-row-mode="adopted"]')).toHaveCount(1)
 
+    // 本例在原位确认后切换类别；80ms 熔断分支由服务端预演测试单独覆盖。
+    let previewClockMs = 0
+    browserApp.runtime.moduleHost.ports.resolve(CLINICAL_PROPOSAL_PORT).setTestHooks?.({
+      nowMs: () => previewClockMs,
+      onPreviewGroupStart: () => { previewClockMs += 10 },
+    })
+    const previewResponse = page.waitForResponse(response => response.request().method() === 'POST'
+      && new URL(response.url()).pathname === '/api/his/v1/clinical-changesets/actions/preview-sign')
     const signBar = page.locator('[data-changeset-sign-bar="true"]')
     await signBar.getByRole('button', { name: '签批 (1)', exact: true }).click()
+    const previewResult = await previewResponse
+    expect(previewResult.status()).toBe(200)
+    const preview = previewClinicalChangesetSignResponseSchema.parse(await previewResult.json())
+    expect(preview).toMatchObject({ canSign: true, degraded: false, requiresSummaryConfirmation: false })
+    expect(preview.groups).toEqual([expect.objectContaining({
+      groupKind: 'investigation-batch', investigationKind: 'laboratory', status: 'ready', issues: [],
+    })])
+    await expect(page.getByRole('alertdialog', { name: /^签批确认（/ })).toHaveCount(0)
     const inlineConfirm = signBar.getByRole('button', { name: '确认签批', exact: true })
     await expect(inlineConfirm).toBeVisible()
     const signResponse = page.waitForResponse(response => response.request().method() === 'POST'
@@ -409,7 +427,13 @@ test('keeps the current category when another category finishes signing a change
     const imagingComposer = page.getByRole('dialog', { name: '选择放射检查', exact: true })
     await imagingComposer.getByLabel('搜索放射目录', { exact: true }).fill('保留当前放射检索')
     resumeSign()
-    expect((await signResponse).status()).toBe(200)
+    const signedResponse = await signResponse
+    expect(signedResponse.status()).toBe(200)
+    const signed = signClinicalChangesetResponseSchema.parse(await signedResponse.json())
+    expect(signed.data.outcome).toBe('committed')
+    expect(signed.data.groups).toEqual([expect.objectContaining({
+      groupKind: 'investigation-batch', investigationKind: 'laboratory', status: 'committed', error: null,
+    })])
     // 他类签批完成只刷新病例：当前弹窗保持打开、未保存输入保留、页签不切换（弹窗打开时背景 aria-hidden）。
     await expect(imagingComposer).toBeVisible()
     await expect(page.getByRole('tab', { name: '放射检查', exact: true, includeHidden: true })).toHaveAttribute('aria-selected', 'true')
@@ -424,6 +448,8 @@ test('keeps the current category when another category finishes signing a change
     await expect(laboratory.getByRole('region', { name: '申请列表', exact: true }).getByRole('button', { name: /^合成白细胞计数 / })).toHaveAttribute('aria-pressed', 'true')
   } finally {
     resumeSign()
+    browserApp.runtime.moduleHost.ports.resolve(CLINICAL_PROPOSAL_PORT).setTestHooks?.(undefined)
+    await page.unrouteAll({ behavior: 'wait' })
   }
 })
 

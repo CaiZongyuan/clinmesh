@@ -12,7 +12,7 @@ import {
 } from '@clinmesh/contracts/clinical-proposal'
 import { Textarea } from '@clinmesh/ui/components/textarea'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiClientError } from '../../shell/api-client.ts'
 import {
@@ -524,6 +524,47 @@ describe('底部签批栏与原位／汇总确认流', () => {
       previewDigest: DIGEST,
       expectedVersions: { 'Encounter/enc-1': '1' },
     }))
+  })
+
+  it('单组无提示但预演降级时使用汇总确认，并仍能成功提交同一签批载荷', async () => {
+    const preview = makePreview({
+      degraded: true,
+      degradedMessage: 'internal preview budget exceeded',
+      requiresSummaryConfirmation: true,
+      groups: makePreview().groups.map(group => ({ ...group, status: 'degraded' })),
+    })
+    const onPreviewSign = vi.fn().mockResolvedValue(preview)
+    const onSign = vi.fn().mockResolvedValue({})
+
+    render(
+      <ClinicalSignBar
+        changeset={makeChangeset([makeGroup({ payload: { chiefComplaint: '胸闷 3 天' } })])}
+        pendingActionProposals={[]}
+        locale="zh-CN"
+        onPreviewSign={onPreviewSign}
+        onSign={onSign}
+        onApproveActionProposals={vi.fn()}
+        onRejectActionProposal={vi.fn()}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '签批 (1)' }))
+    const summary = await screen.findByRole('alertdialog', { name: '签批确认（1 项）' })
+    expect(onPreviewSign).toHaveBeenCalledWith(['grp-note-1'])
+    expect(within(summary).getByText('部分安全校验将在签批执行时进行')).toBeTruthy()
+    expect(screen.queryByText('internal preview budget exceeded')).toBeNull()
+    expect(onSign).not.toHaveBeenCalled()
+    const confirm = within(summary).getByRole('button', { name: '确认签批' })
+    expect(confirm.hasAttribute('data-agent-confirm')).toBe(true)
+    expect((confirm as HTMLButtonElement).disabled).toBe(false)
+    fireEvent.click(confirm)
+    await waitFor(() => expect(onSign).toHaveBeenCalledExactlyOnceWith({
+      expectedRev: 1,
+      selectedGroupIds: ['grp-note-1'],
+      previewDigest: DIGEST,
+      expectedVersions: { 'Encounter/enc-1': '1' },
+    }))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
   })
 
   it('多组、有需填理由提示、预演降级或有未处理草稿时弹出汇总确认并仅展示临床降级话术', async () => {

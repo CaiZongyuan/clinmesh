@@ -365,7 +365,7 @@ describe('catalog-backed operation execution', () => {
       operation: {
         id: 'reference.diagnoses.search',
         mode: 'query',
-        version: 2,
+        version: 3,
       },
       schemaVersion: 1,
     })
