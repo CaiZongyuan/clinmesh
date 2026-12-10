@@ -62,7 +62,6 @@ const viewProjection: typeof projection = {
   decisions: viewDecisions.map(d => ({
     ...d,
     refs: d.refs.filter(ref => viewIds.has(ref.to)),
-    refBy: d.refBy.filter(ref => viewIds.has(ref.to)),
   })),
   modules: projection.modules.map(module => ({
     ...module,
@@ -76,7 +75,9 @@ const viewProjection: typeof projection = {
     total: viewDecisions.length,
     curatedCount: viewDecisions.filter(d => d.portalRoute !== undefined).length,
     totalEdges: viewDecisions.reduce((sum, d) => sum + d.refs.filter(ref => viewIds.has(ref.to)).length, 0),
-    connectedCount: viewDecisions.filter(d => [...d.refs, ...d.refBy].some(ref => viewIds.has(ref.to))).length,
+    connectedCount: new Set(viewDecisions.flatMap(d =>
+      d.refs.filter(ref => viewIds.has(ref.to)).flatMap(ref => [d.id, ref.to]),
+    )).size,
     byCategory: countCategories(viewDecisions),
   },
 }
@@ -337,6 +338,8 @@ describe('DecisionsTimeline', () => {
 
     const panel = screen.getByRole('region', { name: `决策详情：${target.title}` })
     const reverseButtons = within(panel).getAllByRole('button', { name: /^跳转到反向引用决策：/ })
+    expect(reverseButtons).toHaveLength(sources.length)
+    expect(reverseButtons.length).toBeGreaterThan(1)
     expect(reverseButtons.map(button => button.getAttribute('aria-label'))).toEqual(
       sources.map(source => `跳转到反向引用决策：${source.title}`),
     )
