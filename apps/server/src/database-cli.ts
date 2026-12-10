@@ -1,11 +1,15 @@
-import { existsSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import Database from 'better-sqlite3'
 import { z } from 'zod'
+import { backupLiveDatabaseSet, restoreLiveDatabaseSet } from './infrastructure/sqlite/database-set.ts'
+import { defaultSessionDatabasePath, readLiveStoreScope, splitLiveSessionStore } from './infrastructure/sqlite/session-store.ts'
 import { readServerEnvironment } from './config.ts'
 import { assertPaymentCutoverAllowed } from './infrastructure/sqlite/payment-cutover.ts'
 import {
   applyMigrations,
+  ClinMeshDatabase,
   backupDatabase,
   expectedSchemaVersion,
   openClinMeshDatabase,
@@ -14,15 +18,17 @@ import {
   verifyMigrations,
 } from './infrastructure/sqlite/database.ts'
 
-const commandSchema = z.enum(['backup', 'migrate', 'payment-cutover', 'reindex', 'restore', 'verify'])
+const commandSchema = z.enum(['backup', 'migrate', 'payment-cutover', 'session-split', 'reindex', 'restore', 'verify'])
 const optionNames = new Set([
   '--authority-database',
+  '--authority-session-database',
   '--backup',
   '--busy-timeout-ms',
   '--confirm',
   '--database',
   '--destination',
   '--output',
+  '--session-database',
 ])
 
 function parseOptions(arguments_: string[]): Map<string, string> {
@@ -56,6 +62,23 @@ export async function runDatabaseCli(
   )
 
   if (command === 'restore') {
+    const backupPath = requiredPath(options.get('--backup'), 'Backup path')
+    if (existsSync(backupPath) && statSync(backupPath).isDirectory()) {
+      return restoreLiveDatabaseSet({
+        authorityDatabasePath: requiredPath(options.get('--authority-database'), 'Trusted current issuance authority database'),
+        backupPath, busyTimeoutMs, destinationPath: requiredPath(options.get('--destination'), 'Restore destination'),
+        ...((options.get('--authority-session-database') ?? environment.CLINMESH_SESSION_DATABASE_PATH) === undefined ? {} : {
+          authoritySessionDatabasePath: requiredPath(options.get('--authority-session-database') ?? environment.CLINMESH_SESSION_DATABASE_PATH, 'Authority session database'),
+        }),
+        ...(options.get('--session-database') === undefined ? {} : { sessionDatabasePath: requiredPath(options.get('--session-database'), 'Session destination') }),
+      })
+    }
+    if (existsSync(backupPath)) {
+      const driver = new Database(backupPath, { readonly: true, fileMustExist: true })
+      try {
+        if (readLiveStoreScope(new ClinMeshDatabase(driver)) !== undefined) throw new Error('BACKUP_SET_REQUIRED: live 常规恢复必须指定完整备份集目录')
+      } finally { driver.close() }
+    }
     return restoreDatabase({
       authorityDatabasePath: requiredPath(options.get('--authority-database'), 'Trusted current issuance authority database'),
       backupPath: requiredPath(options.get('--backup'), 'Backup path'),
@@ -70,6 +93,10 @@ export async function runDatabaseCli(
     'Database path',
   )
   const databaseExisted = existsSync(databasePath)
+  const sessionDatabasePath = options.get('--session-database') ?? environment.CLINMESH_SESSION_DATABASE_PATH
+  if (command === 'session-split' && (!databaseExisted || options.get('--confirm') !== 'writers-stopped')) {
+    throw new Error('SESSION_SPLIT_CONFIRM_REQUIRED: 指定现存来源，停止全部写者后使用 --confirm writers-stopped')
+  }
   if (command === 'payment-cutover') {
     if (options.get('--confirm') !== 'discard-synthetic-runtime') throw new Error('PAYMENT_CUTOVER_CONFIRM_REQUIRED: --confirm discard-synthetic-runtime')
     if (!databaseExisted) throw new Error('PAYMENT_CUTOVER_SOURCE_MISSING: 必须指定现存合成业务库。')
@@ -77,6 +104,11 @@ export async function runDatabaseCli(
   }
   const database = openClinMeshDatabase({ busyTimeoutMs, databasePath })
   try {
+    if (command === 'session-split') {
+      if (!databaseExisted || options.get('--confirm') !== 'writers-stopped') throw new Error('SESSION_SPLIT_CONFIRM_REQUIRED: 停止全部写者后使用 --confirm writers-stopped')
+      verifyMigrations(database, undefined, { allowPending: true })
+      return await splitLiveSessionStore(database, sessionDatabasePath ?? defaultSessionDatabasePath(databasePath))
+    }
     if (command === 'payment-cutover') {
       assertPaymentCutoverAllowed(database)
       const path = requiredPath(options.get('--backup'), 'Cutover backup path')
@@ -95,15 +127,16 @@ export async function runDatabaseCli(
       }
       const timestamp = new Date().toISOString().replaceAll(':', '-').replaceAll('.', '-')
       const path = `${databasePath}.pre-migration-v${currentSchemaVersion}-${timestamp}.sqlite`
-      const preMigrationBackup = { ...await backupDatabase(database, path), path }
+      const preMigrationBackup = { ...await (readLiveStoreScope(database) === undefined
+        ? backupDatabase(database, path)
+        : backupLiveDatabaseSet(database, path, sessionDatabasePath)), path }
       return { ...applyMigrations(database), preMigrationBackup }
     }
     verifyMigrations(database, undefined, command === 'backup' ? { allowRetiredRegistrationAuthority: true } : {})
     if (command === 'backup') {
-      return await backupDatabase(
-        database,
-        requiredPath(options.get('--output'), 'Backup output path'),
-      )
+      const output = requiredPath(options.get('--output'), 'Backup output path')
+      if (readLiveStoreScope(database) !== undefined) return await backupLiveDatabaseSet(database, output, sessionDatabasePath)
+      return await backupDatabase(database, output)
     }
     if (command === 'reindex') return rebuildDatabaseIndexes(database)
     return database.diagnostics()

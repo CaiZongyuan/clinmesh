@@ -270,6 +270,26 @@ pnpm --filter @clinmesh/server live:init \
 - **启动前零写入拒绝守卫**：打开业务库之前服务端先以只读方式校验装配配置与数据库一致性：世界不一致抛出 `WORLD_MODE_MISMATCH`，组合 `live × full-hospital` 抛出 `LIVE_FULL_HOSPITAL_NOT_ALLOWED`，检测到 `CLINMESH_DEMO_PASSWORD` 抛出 `LIVE_DEMO_PASSWORD_FORBIDDEN`，未初始化或缺少已激活管理员抛出 `LIVE_ADMINISTRATOR_REQUIRED`；上述拒绝均不进入安全模式，对数据库与配置文件保持零字节写入。
 - **职工账号创建与激活**：首位管理员登录工作台设置页或通过人类 CLI 执行 `clinmesh admin staff-accounts create --input @staff-account.json --idempotency-key <key> --yes`（纯人类操作，禁止任何 Agent Grant 调用），为职工选定科室（医院本级标示“全院出诊”，住院医生与病区护士必选病区）并获取 24 小时一次性激活码（数据库仅存 SHA-256 哈希，回执与日志零明文）；职工访问 `/activate#code=...`（前端读取 Fragment 后立即擦除地址栏）自行设置至少 12 位口令完成激活，管理员始终不接触职工口令。
 
+### live 会话库与常规恢复
+
+`live` 经可信世界与管理员校验后使用两个 SQLite 文件，会话路径默认为主库绝对路径追加 `.sessions.sqlite`，可由 `CLINMESH_SESSION_DATABASE_PATH` 指定。备份或转换 CLI 可传 `--session-database`，未传时读取同一环境变量；恢复时该参数指定新会话目标，`--authority-session-database` 指定现役会话来源（默认读取该环境变量，再回退至现役主库路径追加后缀），用于保护来源文件及其 WAL/SHM 保留路径。`sandbox` 保留同文件独立连接，内存测试共享驱动。两个 live 连接都读回 FULL、checkpoint 阈值 1000 页、checkpoint 后日志保留值 64 MiB；长读者阻塞时 WAL 可以超过此值。
+
+旧 live 单文件库先排空任务并停止 Server、后台任务及全部外部写者，再运行离线转换。已应用迁移必须全部为本版本已知且校验和正确；尚有待应用迁移的旧库可先拆分，再运行 `db:migrate`，避免迁移前备份与拆分相互阻塞。`--confirm writers-stopped` 是运维对写者已停的声明，命令不会代为停止进程。转换复制并校验完整运行时表、索引、文档历史、分支、任务与分配状态，完成目标发布后在主库事务中退役旧运行时表。身份登录、临床权威、提议、回执和模型用量留主库。新建且从未存在运行时表的库可正常初始化；旧库即使会话为空，也须通过离线转换明确确认。
+
+```sh
+pnpm --filter @clinmesh/server db session-split --database "$PWD/.data/clinmesh-live.sqlite" --confirm writers-stopped
+pnpm --filter @clinmesh/server db:backup --database "$PWD/.data/clinmesh-live.sqlite" --output "$PWD/.data/live-backup-set"
+pnpm --filter @clinmesh/server db:restore --authority-database "$PWD/.data/clinmesh-live.sqlite" --backup "$PWD/.data/live-backup-set" --destination "$PWD/.data/clinmesh-live-restored.sqlite"
+```
+
+生产构建入口为 `node apps/server/dist/database-cli.js`，使用相同子命令和参数。live 的 `--output` 是新的备份集目录，清单最后发布；不接受单个 live 主库文件恢复。在线备份使用独立只读事务固定各自快照，依次备份会话库、主库，允许其他连接继续提交，两个时点可能不同；只读快照不持有写锁，但会延迟 WAL 回收。恢复先停止旧 Server；备份目录中两份 SQLite 基础文件旁若存在 WAL/SHM 即拒绝，不消费清单未登记的日志。工具将清单文件独占复制到隔离 staging，核对副本 SHA-256 后仅打开副本，再核验 schema、世界与库身份及主库全状态哈希，以现役权威逐日合并计数。旧权威永久退休；计数变化时只有两张发号表可变，计数未变时完整哈希也一致。成功后将服务端主库路径切到输出主库，使用自定义会话目标时同步配置其路径。
+
+目标文件之间不得互为父子路径，也不得占用主库、会话库、完成标记或来源库的 WAL/SHM 路径；转换目标若残留任何 sidecar 即拒绝，不消费旧日志。`<主库路径>.session-store.json` 是配对完成标记，禁止手写或用同名空文件补齐。标记或会话文件缺失、错配、主库残留旧运行时表均拒绝启动。转换失败保留来源旧表；如已出现目标或标记，先保全来源与残留文件，离线核验后将未完成目标和标记移入隔离位置，再使用新的目标路径执行，禁止启动旧版本继续双写。备份缺件或缺少清单视为未完成，不得用同名文件静默补齐。
+
+恢复第二文件或完成标记失败时输出 `REGISTRATION_NUMBER_RECOVERY_UNVERIFIED`，保留候补位置与诊断。已退休旧权威继续退休，半套目标不可启动；由负责人安排离线核验和后续发布，禁止重新激活旧权威或覆盖目标。没有现役权威的灾备接管不在此入口提供。已退休库可备份留证，但该备份不能用于常规重新激活，恢复在退休现役权威之前拒绝它。
+
+当前 live 旧会话均待引用核查：历史按原权限可读，可新建对话；旧会话模型、HIS 工具、UI 信号、等待和睡眠任务禁止恢复，继续与重试也不能绕过。守卫早于 Harness 打开。存储合同见[数据库运维](../architecture/storage.md#database-operations)，理由见[live 会话存储决策](../decisions/implemented/architecture/2026-12-10-live-session-store-and-paired-recovery.md)。
+
 ### 8 项部署策略与能力矩阵
 
 v2 装配配置 `.data/runtime-assembly.json` 的可选 `deploymentPolicy` 字段统一管控 8 项外发与凭据边界；缺省时按 `worldMode` 自动应用下表默认值（真实世界默认全部关闭，保证未显式放行前零外发出口开启）：

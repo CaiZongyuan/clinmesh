@@ -39,6 +39,7 @@ async function main(): Promise<void> {
       dataGovernance: dataGovernanceOptions,
     }),
     databasePath,
+    ...(config.sessionDatabasePath === undefined ? {} : { sessionDatabasePath: resolve(config.sessionDatabasePath) }),
     guidelineDatabasePath: config.guidelineDatabasePath,
     guidelineNonCommercialUse: config.guidelineNonCommercialUse,
     guidelineDeploymentPolicy: config.guidelineDeploymentPolicy,

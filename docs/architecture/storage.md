@@ -8,7 +8,7 @@
 
 ClinMesh 在本地 `.data/` 下以零强制常驻中间件维持四类物理隔离存储（外加只读 Reference SQLite 与 Guideline SQLite，取舍见[数据底座与黄金病例治理决策](../decisions/implemented/architecture/2026-12-01-data-foundation-and-golden-case-governance.md)）：
 
-1. **Operational SQLite（`.data/clinmesh.sqlite`）**：独占 HIS 事务事实、FHIR R5、`Workspace`/`Epoch`、`pi-durable` 会话、审计与持久 outbox，绝不被批量分析或 ETL 覆写。全部活跃迁移表与运行时前缀表（如 `pi_*`）在 [table-ownership.ts](../../apps/server/src/kernel/table-ownership.ts) 中登记唯一归属（`kernel` 或唯一业务模块），由 [verify-package-boundaries.ts](../../scripts/verify/verify-package-boundaries.ts) 的 AST SQL 扫描器守卫 100% 覆盖且严禁跨模块直查他人私有表。
+1. **Operational SQLite（`.data/clinmesh.sqlite`）**：独占 HIS 事务事实、FHIR R5、`Workspace`/`Epoch`、审计与持久 outbox，绝不被批量分析或 ETL 覆写。`live` 的 `pi-durable` 运行时另存独立会话 SQLite；`sandbox` 保留同文件独立连接，内存测试保留共享驱动。全部活跃迁移表与运行时前缀表（如 `pi_*`）在 [table-ownership.ts](../../apps/server/src/kernel/table-ownership.ts) 中登记唯一归属（`kernel` 或唯一业务模块），由 [verify-package-boundaries.ts](../../scripts/verify/verify-package-boundaries.ts) 的 AST SQL 扫描器守卫 100% 覆盖且严禁跨模块直查他人私有表。
 2. **Data Catalog SQLite（`.data/clinmesh-catalog.sqlite`）**：由 `@clinmesh/data-foundation/catalog` 维护，保存统一 **Data Catalog**、`clinmesh.asset.v1` **Asset Manifest**、`clinmesh.contract.v1` **Data Contract**、质量校验运行记录、上下游 **Data Lineage** 及作用域绑定（含 `epoch:<workspaceId>:<epoch>` 不可变 **Hospital Configuration Pack** 与参考库版本冻结记录）。
 3. **Clinical Lakehouse（`.data/lake/` + DuckLake Parquet，按需可选）**：封装在 L4 可选模块 `lakehouse` 后，基于可选依赖 `@duckdb/node-api` 按需懒加载，承载 Medallion `Silver`/`Gold` 分析宽表与 SQL on FHIR v2（`data/view-definitions/`）视图物化；核心 HIS 启动不强依赖原生扩展，禁用时 `/api/data/v1/lakehouse/*` 返回 `503 MODULE_DISABLED`。
 4. **Blob Store（`BlobStorePort`）、加密凭据与装配配置**：默认落盘 `.data/blobs/`，同一接口支持 S3 兼容对象存储（Cloudflare R2、RustFS、MinIO、AWS S3，SigV4 签名），承载 `Bronze` 原始载荷、规范媒体对象、入站死信二进制原文（`inbound-dead-letters/` 前缀，默认 30 天到期清扫）与 `clinmesh.pack.v1` 不可变便携包；本机模块、部署策略与数据包装配状态（`.data/runtime-assembly.json`，含 `lastKnownGood` Safe-Mode Rollback 快照）、服务端独立 AES-256-GCM 加密凭据文件（`.data/server-credentials.enc.json`，权限 `0600`、与业务 SQLite 与装配文件物理隔离、支持 `pnpm credentials:reencrypt` 无损主密钥轮换）与院内接入评估清单（`.data/integration-assessment.json`）均独立持久化于运行数据目录，不污染 operational SQLite。
@@ -82,7 +82,7 @@ fhir_sp_string(workspace_id, epoch, resource_type, resource_id, param, normalize
 
 ### SQLite 事务
 
-SQLite 连接启用 `foreign_keys`、WAL 和 5 秒有界 `busy_timeout`。主业务 HIS 命令保持单进程同步短事务写入；`pi-durable` 持久会话运行时在文件型 WAL 数据库下通过指向同一数据库路径的独立 `better-sqlite3` 连接（`BetterSqliteAdapter.openForDatabase`）挂载 `pi_*` 表并在 `AgentSessionService.close()` 中独立关闭，使异步 `await` 事务与主 HIS 同步写事务互不干扰，同时保持 `pi_*` 与业务事实同库可查、同库备份；服务端启动配置禁止 `CLINMESH_DATABASE_PATH` 使用 `:memory:`（仅单元测试直接调用允许显式单连接回退，详见 [`pi-durable` SQLite 隔离与恢复决策](../decisions/implemented/architecture/2026-11-30-pi-durable-sqlite-isolation-and-recovery.md)）。每个同步业务 Command 预算小于 1 秒，禁止在事务内等待浏览器或发起网络调用：
+SQLite 连接启用 `foreign_keys`、WAL 和 5 秒有界 `busy_timeout`。主业务 HIS 命令保持单进程同步短事务写入；`pi-durable` 在文件库中使用独立连接，`live` 经可信世界校验后打开独立会话文件，`sandbox` 连接同一主库；适配器仍在同步短提交中落盘，不跨 `await` 持写锁，并由会话服务拥有关闭责任。`live` 的两个实际连接均显式设置并读回 `synchronous=FULL`、`wal_autocheckpoint=1000`、`journal_size_limit=67108864`。日志保留值只约束 checkpoint 后保留量，长读者阻塞时 WAL 可以继续增长，不构成硬磁盘配额。服务端配置禁止内存主库与会话库，纯内存单元测试维持共享驱动。拆分与恢复取舍见 [live 会话存储决策](../decisions/implemented/architecture/2026-12-10-live-session-store-and-paired-recovery.md)，适配器事务语义见 [`pi-durable` SQLite 隔离决策](../decisions/implemented/architecture/2026-11-30-pi-durable-sqlite-isolation-and-recovery.md)。每个同步业务 Command 预算小于 1 秒，禁止在事务内等待浏览器或发起网络调用：
 
 1. 认证、Workspace 与权限检查。
 2. 网络 schema 与业务规则校验。
@@ -135,8 +135,9 @@ pnpm --filter @clinmesh/server live:init --database "$PWD/.data/clinmesh-live.sq
 pnpm credentials:reencrypt -- --file "$PWD/.data/server-credentials.enc.json"
 ```
 
-- **备份与校验**：`db:backup` 使用 SQLite 在线备份 API 生成新文件（禁止连接活跃时直接复制 `.sqlite` 主文件），校验 schema version、`integrity_check`、`foreign_key_check` 及 canonical state hash（口径见[确定性与故障注入](simulation.md#104-确定性与故障注入)）；非空库运行 `db:migrate` 前自动生成升级前备份（若残留已退役历史资金表则以 `PAYMENT_CUTOVER_REQUIRED` 拒绝普通迁移）。
-- **受控恢复与门诊号高水位合并**：`db:restore` 不覆盖现有文件，要求先停止旧库 Server 并显式传入最新权威库 `--authority-database`；校验两库发号完整性后将旧权威标为 `retired`，逐日取两库门诊号高水位最大值写入新目标库 `--destination` 并重算 canonical state hash。缺少最新权威或身份失配返回 `REGISTRATION_NUMBER_RECOVERY_UNVERIFIED` 且已退休旧库不自动重启用，禁止用旧备份直接覆盖业务库或双开克隆实例。
+- **备份与校验**：`sandbox` 的 `db:backup` 使用 SQLite 在线备份 API 生成单文件；`live` 生成备份集目录，依次快照会话库与主库，分别验证后最后发布严格版本化清单。清单绑定备份集编号、世界、工作区、发号权威与会话库身份、受限相对文件名、两文件 SHA-256、主库迁移版本和全状态哈希、会话 schema。固定顺序不代表跨库同一事务时点；缺件、混用、路径异常、未知字段或校验失败均拒绝恢复。主库 canonical 不包含会话内容，会话文件必须独立核验。禁止连接活跃时直接复制 `.sqlite` 主文件。非空库运行 `db:migrate` 前自动按世界保存备份，未完成拆分的 live 库须先离线转换。
+- **受控恢复与门诊号高水位合并**：`db:restore` 不覆盖现有路径，要求停止旧库 Server 并显式传入最新权威库 `--authority-database`；`live` 只接受完整备份集，拒绝两份来源旁未登记的 WAL/SHM；先将清单中的基础文件独占复制到隔离 staging，核对副本 SHA-256，之后仅从副本生成与验证候补。两个候补均验证通过后才转移权威：主库合并前全哈希等于清单，逐日发号计数取最大值，合并后排除且仅排除两张发号表的封闭投影保持一致，计数未变化时全哈希亦相同。默认 canonical 排除集合不变。旧权威一旦退休不会因后续失败而重启用。恢复最后独占发布完成标记；第二文件或标记失败留下的半套不可启动，错误保留候补位置供离线核验。无现役权威、身份失配、损坏或退休权威均拒绝恢复，不提供灾备接管。
+- **会话存储边界与转换**：独立文件只含上游维护的九张运行时表及索引、schema 和 ID 状态；身份登录 `session`、模型用量、变更、提议与命令回执留主库。`session-split --confirm writers-stopped` 是离线运维入口，完整复制校验后才发布配对标记并在主库事务中退役旧表；失败保留来源、不双写、不自动回退。已有运行时表或拆分标记的 live 库缺件时不得新建空会话库。主库与会话库的路径、符号链接和硬链接别名均不得相同。配置、命令和故障处置见[部署指南](../guides/deployment.md#live-会话库与常规恢复)。
 - **独立指南全文库（schema v3）**：`.data/clinmesh-guidelines.sqlite` 独立于业务库与 Reference 库，将来源元数据、`derivedFromSourceId` 派生链及 `guideline_source_restriction` 维护限制与按原件 SHA-256 及完整定位去重的共享正文分开保存；撤回、替代与用途收紧优先于固定包且沿派生链向下传播，单实例最多 64 条检索缓存通过 SQLite `data_version` 与 `total_changes()` 即时失效。安装、升级与回滚备份见[部署指南](../guides/deployment.md#免费指南全文同步)、[临床决策支持与质控](clinical-decision-support.md)及[免费指南全文库决策](../decisions/implemented/architecture/2026-10-16-free-guideline-corpus.md)。
 
 <a id="910-模型调用账本"></a>

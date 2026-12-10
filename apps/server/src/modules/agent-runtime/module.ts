@@ -117,6 +117,7 @@ export interface CreateAgentRuntimeModuleOptions {
   readonly trustedOrigins?: readonly string[] | undefined
   readonly devReflection?: DevReflectionConfig | undefined
   readonly codemodeRuntimeLoader?: CodemodeRuntimeLoader | undefined
+  readonly sessionDatabasePath?: string | undefined
   readonly databaseSynchronous?: SqliteSynchronousMode | undefined
   readonly generationAbortController?: AbortController | undefined
   readonly reportRuntimeError?: ((input: { readonly error: unknown; readonly scope: string }) => void) | undefined
@@ -416,6 +417,7 @@ export function createAgentRuntimeModule(
 
       const agentSessions = await AgentSessionService.open({
         database,
+        ...(options.sessionDatabasePath === undefined ? {} : { sessionDatabasePath: options.sessionDatabasePath }),
         providers: providerRegistry,
         ...(deploymentPolicy === undefined ? {} : { deploymentPolicy }),
         modelUsage,
@@ -440,7 +442,7 @@ export function createAgentRuntimeModule(
         generationAbort.signal.addEventListener('abort', onGenerationAbort, { once: true })
       }
 
-      if (options.databaseSynchronous !== undefined) {
+      if (options.databaseSynchronous !== undefined && context.worldMode !== 'live') {
         // pi-durable's SqliteStorage configures WAL/NORMAL on open; restore explicit test-only synchronous mode.
         applySqliteSynchronousMode(database.driver, options.databaseSynchronous)
       }

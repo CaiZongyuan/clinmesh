@@ -65,6 +65,7 @@ const startupEnvironmentSchema = z.object({
 
 const serverEnvironmentSchema = z.object({
   ...startupEnvironmentSchema.shape,
+  CLINMESH_SESSION_DATABASE_PATH: z.string().trim().min(1).refine(value => !isInMemorySqlitePath(value), '会话库必须使用持久化文件路径').optional(),
   CLINMESH_MODEL_CONTROL_PATH: z.string().trim().min(1).optional(),
   CLINMESH_MODEL_PRICING_PATH: z.string().trim().min(1).optional(),
   CLINMESH_AI_API_KEY: z.string().min(1).optional(),
@@ -308,6 +309,7 @@ export interface ServerConfig {
   credentialsPath?: string
   cursorSecret: string
   databasePath: string
+  sessionDatabasePath?: string
   guidelineDatabasePath: string
   guidelineNonCommercialUse: boolean
   guidelineDeploymentPolicy: GuidelineDeploymentPolicy
@@ -407,6 +409,7 @@ export function readServerEnvironment(
   for (const name of [
     'CLINMESH_CREDENTIALS_PATH',
     'CLINMESH_DATABASE_PATH',
+    'CLINMESH_SESSION_DATABASE_PATH',
     'CLINMESH_DRG_RULES_DIRECTORY',
     'CLINMESH_DRG_RULES_REVIEW_PATH',
     'CLINMESH_MODEL_CONTROL_PATH',
@@ -635,6 +638,7 @@ export function readServerConfig(
     ...(parsed.CLINMESH_CREDENTIALS_PATH === undefined ? {} : { credentialsPath: parsed.CLINMESH_CREDENTIALS_PATH }),
     cursorSecret: parsed.CLINMESH_CURSOR_SECRET,
     databasePath: parsed.CLINMESH_DATABASE_PATH,
+    ...(parsed.CLINMESH_SESSION_DATABASE_PATH === undefined ? {} : { sessionDatabasePath: parsed.CLINMESH_SESSION_DATABASE_PATH }),
     guidelineDatabasePath: parsed.CLINMESH_GUIDELINE_DATABASE_PATH ?? defaultGuidelineDatabasePath,
     guidelineNonCommercialUse: parsed.CLINMESH_GUIDELINE_NON_COMMERCIAL_USE,
     guidelineDeploymentPolicy: parsed.CLINMESH_GUIDELINE_DEPLOYMENT_POLICY,

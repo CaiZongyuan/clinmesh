@@ -8,6 +8,8 @@
 
 ClinMesh 在 `apps/server` 内直接运行基于 `@earendil-works/pi-durable` 的持久化双智能体运行时（`clinician-assistant` 与 `patient-agent`），与 Web 医院工作台保持同源，不依赖外部宿主插件或 AG-UI Gateway。
 
+`live` 每次启动在 `Harness.open()` 之前隔离所有已有持久会话及其子任务，并在版本化恢复文档中记录待核查状态。历史按原权限可读，新对话可正常执行；旧会话发送、重试、压缩、重置、停止与审批／UI 唤醒返回 `409 AGENT_SESSION_RECOVERY_PENDING`，患者代理复用与画布后台唤醒同样不能续跑。存储适配层在任务进入调度前阻止自动模型、工具、等待和睡眠任务恢复，不能用新对话触发全局调度来绕过。`sandbox` 保留原恢复行为。文件配对、离线转换和成套恢复合同见[存储与事务](storage.md#database-operations)。
+
 <a id="71-surface-与-host-边界"></a>
 
 ### 会话作用域、模型路由与语音端口

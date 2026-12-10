@@ -14,12 +14,14 @@ import type { LocalCliProviderDiscoveryOptions } from './infrastructure/agents/l
 import type { JsonChatCompletionsProvider } from './infrastructure/ai/openai-chat-completions.ts'
 import {
   applyMigrations,
+  configureLiveSqliteConnection,
   isInMemorySqlitePath,
   openClinMeshDatabase,
   verifyMigrations,
   type ClinMeshDatabase,
   type SqliteSynchronousMode,
 } from './infrastructure/sqlite/database.ts'
+import { defaultSessionDatabasePath, prepareLiveSessionStore } from './infrastructure/sqlite/session-store.ts'
 import { FhirRepository } from './infrastructure/sqlite/fhir-repository.ts'
 import { GuidelineCorpus } from './infrastructure/sqlite/guideline-corpus.ts'
 import type { SqlitePerformanceObserver } from './infrastructure/sqlite/performance-observer.ts'
@@ -281,6 +283,7 @@ export interface CreateClinMeshRuntimeOptions {
     readonly initialHospitalPack?: CompiledHospitalPack
   }
   databasePath: string
+  sessionDatabasePath?: string
   /** Test-only SQLite synchronous mode override; omitted in production to keep default FULL durability. */
   databaseSynchronous?: SqliteSynchronousMode
   /** Test-only password hasher override; omitted in production and auth-security tests to preserve standard scrypt. */
@@ -867,6 +870,7 @@ async function bootClinMeshRuntime(
 
   try {
     const workspaceRepo = new WorkspaceRepository(database)
+    if (configuredWorldMode === 'live') configureLiveSqliteConnection(database.driver)
     if (options.migrationMode === 'apply') {
       assertBootWorldModeCompatible({
         configuredCapabilityScope: activeCapabilityScope,
@@ -904,6 +908,7 @@ async function bootClinMeshRuntime(
         )
       }
       activeWorkspaceId = liveWorkspaces[0]!.workspaceId
+      await prepareLiveSessionStore(database, options.sessionDatabasePath ?? defaultSessionDatabasePath(database.databasePath))
     } else {
       if (postMigrationWorkspaces.length === 0) {
         database.driver.transaction(() => {
@@ -1518,6 +1523,7 @@ async function bootClinMeshRuntime(
           ...(options.codemodeRuntimeLoader === undefined
             ? {}
             : { codemodeRuntimeLoader: options.codemodeRuntimeLoader }),
+          ...(options.sessionDatabasePath === undefined ? {} : { sessionDatabasePath: options.sessionDatabasePath }),
           ...(options.databaseSynchronous === undefined
             ? {}
             : { databaseSynchronous: options.databaseSynchronous }),

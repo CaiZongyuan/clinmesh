@@ -2,6 +2,8 @@
 
 Status: implemented
 
+本文的同文件存储选择适用于 `sandbox`；`live` 文件归属与成套恢复由 [live 会话存储决策](2026-12-10-live-session-store-and-paired-recovery.md)部分取代。本文的短同步提交、异步串行队列、内存共享驱动与关闭所有权继续有效。
+
 ## Problem
 
 1. **SQLite 同连接异步事务冲突**：`AgentSessionService` 此前直接复用了主 HIS 的同步 `better-sqlite3` 连接（`options.database.driver`）供 `pi-durable` 的异步 `BetterSqliteAdapter` 使用。由于 `BetterSqliteAdapter.transaction()` 内存在多次 `await` 微任务切换，在挂起间隙主 HIS 发起任何同步 `BEGIN IMMEDIATE` 写事务都会在同一连接上直接触发 `SqliteError: cannot start a transaction within a transaction`；同时在单线程 Node.js 事件循环内，若异步事务持有 WAL 写锁跨 `await` 让出控制权，主 HIS 的同步 `BEGIN IMMEDIATE` 会阻塞整个线程直至 `busy_timeout` 超时并抛出 `SQLITE_BUSY`。
