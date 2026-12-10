@@ -55,7 +55,7 @@ it('reads persisted diagnoses without an invented role while requiring model pro
 it('accepts explicit manual selection without pretending that it has an agent proof', () => {
   const request = { expectedVersions: { 'Encounter/synthetic-encounter': '1' }, input: {
     generation: 2, inputFingerprint: 'a'.repeat(64), expectedDraftVersion: 0,
-    selections: [{ kind: 'diagnosis', source: 'manual', catalogItemId: 'diagnosis-fever', role: 'primary' }],
+    selections: [{ kind: 'diagnosis', source: 'manual', catalogItemId: 'diagnosis-fever', role: 'primary', verificationStatus: 'confirmed' }],
   } }
   expect(confirmDoctorPreparationRequestSchema.safeParse(request).success).toBe(true)
   expect(confirmDoctorPreparationRequestSchema.safeParse({ ...request, input: { ...request.input,
@@ -67,7 +67,7 @@ it('accepts explicit manual selection without pretending that it has an agent pr
 })
 
 it('allows manual confirmation without a preparation proof and requires both proof fields for any agent selection', () => {
-  const manual = { kind: 'diagnosis', source: 'manual', catalogItemId: 'diagnosis-fever', role: 'primary' }
+  const manual = { kind: 'diagnosis', source: 'manual', catalogItemId: 'diagnosis-fever', role: 'primary', verificationStatus: 'confirmed' }
   const request = { expectedVersions: { 'Encounter/synthetic-encounter': '1' }, input: {
     expectedDraftVersion: 1, resolveExistingDraft: true, selections: [manual],
   } }
@@ -183,6 +183,7 @@ it('accepts optional clinicalOverride for investigation preparation confirmation
         catalogItemId: 'dx-1',
         kind: 'diagnosis',
         role: 'primary',
+        verificationStatus: 'confirmed',
         source: 'manual',
       }],
     },

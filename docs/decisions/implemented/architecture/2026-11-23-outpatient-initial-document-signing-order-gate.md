@@ -8,6 +8,8 @@ Status: implemented
 
 ## Decision
 
+本记录中的主诊断确认表示诊断组已正式记录；条目的临床核实状态及处方／完诊确诊要求由[诊断核实状态与修订历史决策](../feature/2026-12-10-diagnosis-verification-history.md)补充。疑似或初步工作主诊断仍可办理检查与无需用药结论。
+
 1. **统一门诊开单前置门禁与判定次序**：在 `ClinicalRequestContext.assertOutpatientOrderPrerequisites` 中对现代 `Consultation` 门诊病例统一执行两级服务端硬门禁——先校验 `signed_clinical_document` 是否存在根文书（`revision_of_document_id IS NULL`，缺失返回 `409 CLINICAL_DOCUMENT_UNSIGNED`），再校验最新 `diagnosis_confirmation` 是否含有效主诊断（缺失返回 `409 DIAGNOSIS_UNCONFIRMED`）。门禁统一覆盖 `encounter.laboratory-request.issue`、`encounter.examination-request.issue`、`encounter.imaging-request.issue`、`encounter.pathology-request.issue`、`encounter.prescription.issue`、`encounter.medication-conclusion.confirm-none` 六个单项 Command，以及 `doctor.recommendations.confirm` 的 `laboratory`、`imaging`、`pathology`、`prescription` 四类工作台集中确认入口（位于逐项 savepoint 之前整批校验）。
 2. **保留门禁前准备能力与历史兼容边界**：门禁生效前，病历、诊断、四类医技与处方的草稿保存和删除、专病医嘱组套预填、门诊病历完备性质控、四关口 AI 诊疗建议生成以及诊断确认本身全部保持开放；住院医技（`InpatientInvestigations`）与无 `Consultation` 聚合的首期兼容门诊路径不受该门禁影响，历史回执中的 `PRESCRIPTION_DIAGNOSIS_UNCONFIRMED` 枚举保留只读兼容。
 3. **进行中签后病历修订草稿与完诊一致性门禁**：根文书签署后只要 `Encounter.status = 'in-progress'`，主接诊责任医生仍可通过 `encounter.clinical-document.draft.set` 保存签后病历修订草稿（包括将新回报的放射／病理报告摘要插入“辅助检查”草稿），不直接改写已签署 FHIR R5 `Composition`。`clinical_document_draft` 保持单调递增版本号以维持实时整理偏移量与质控指纹稳定；正式提交 `clinical-document.revise` 生成线性替代 `Composition` 时同步对齐 `clinical_document_draft` 正文。完诊预览与 `encounter.complete` 的 `no-pending-drafts` 门禁（见[门诊完诊策略与病例库决策](../feature/2026-08-25-encounter-completion-policy.md)及[准备临床确认决策](2026-10-18-prepared-clinical-confirmation.md)）对比 `clinical_document_draft` 与最新已签 `Composition` 的规范化十二字段：凡存在未签署差异均以 `target = 'clinical-document'` 阻断完诊，直至医生提交修订签名或将草稿恢复为最新已签正文。

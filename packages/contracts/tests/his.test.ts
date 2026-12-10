@@ -187,6 +187,7 @@ describe('HIS contracts', () => {
         conditionVersion: '1',
         display: '发热，未特指',
         role: 'primary',
+        verificationStatus: 'confirmed',
         system: 'http://hl7.org/fhir/sid/icd-10',
       }],
       id: 'confirmation-1',

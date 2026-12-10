@@ -512,7 +512,7 @@ behaviors:
     ownerEntity: AGG-DIAGNOSIS
     behaviorType: COMMAND
     triggerType: USER_ACTION
-    description: 校验恰有一条主诊断后在同一事务创建 FHIR Condition、更新 Encounter.diagnosis、写入 Provenance 并追加线性 diagnosis_confirmation。
+    description: 校验恰有一条非排除主诊断，在同一事务按各条目核实状态创建 FHIR Condition、更新 Encounter.diagnosis、写入 Provenance 并追加线性 diagnosis_confirmation；正式记录不自动把疑似或初步诊断提升为确诊。
     inputParameters:
       - name: encounterId
         label: 门诊就诊标识

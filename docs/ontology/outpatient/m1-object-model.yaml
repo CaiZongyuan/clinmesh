@@ -117,7 +117,7 @@ data_dictionaries:
         description: encounter.completion.preview 与 encounter.complete 共用的七项稳定完诊条件编码。
         items:
           - code: primary-diagnosis-confirmed
-            label: 主诊断已确认
+            label: 主诊断已确诊
             enabled: true
             sortOrder: 10
           - code: clinical-document-signed
@@ -669,7 +669,7 @@ aggregates:
     name: DiagnosisConfirmation
     alias: 门诊诊断确认
     aggregateType: AGGREGATE_ROOT
-    description: 基于版本化受控 ICD-10 目录维护 1-8 条门诊诊断草稿与线性正式确认链，正式确认生成 encounter-diagnosis 类别 FHIR Condition 与 Provenance。
+    description: 基于版本化受控 ICD-10 目录维护 1-8 条门诊诊断、独立核实状态与线性正式记录链；记录动作保留临床确定程度并生成 encounter-diagnosis 类别 FHIR Condition 与 Provenance。
     lifecycle:
       - draft
       - confirmed
@@ -703,7 +703,7 @@ aggregates:
         type: String
         required: false
       - name: status
-        label: 诊断状态
+        label: 诊断组记录状态
         type: Enum
         required: true
         defaultValue: draft
@@ -714,7 +714,7 @@ aggregates:
     entities:
       - name: DiagnosisEntry
         alias: 诊断条目
-        description: 单条受控 ICD-10 诊断及其主次角色与备注。
+        description: 单条受控 ICD-10 诊断及独立的主次角色、核实状态与备注。
         localId: entryIndex
         cardinality: ONE_OR_MORE
         cascadeDelete: true
@@ -738,11 +738,20 @@ aggregates:
             enumValues:
               - primary
               - secondary
+          - name: verificationStatus
+            label: 诊断核实状态
+            type: Enum
+            required: true
+            enumValues:
+              - unconfirmed
+              - provisional
+              - confirmed
+              - refuted
     valueObjects: []
     invariants:
       - name: exactlyOnePrimaryDiagnosisOnConfirm
-        expression: status != "confirmed" || count(entries where role == "primary") == 1
-        violationMessage: 正式确认门诊诊断时必须恰有一条主诊断，且总条目数在 1 至 8 条之间。
+        expression: status != "confirmed" || (count(entries where role == "primary") == 1 && count(entries where role == "primary" && verificationStatus == "refuted") == 0)
+        violationMessage: 正式记录门诊诊断时必须恰有一条非排除主诊断，且总条目数在 1 至 8 条之间。
         enforcedAt: ON_UPDATE
 
   - id: AGG-INVESTIGATION-REQUEST

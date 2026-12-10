@@ -86,7 +86,7 @@ interfaces:
     providerSystem: ClinMesh HIS Server
     consumerSystem: Doctor Workbench & Controlled Agent CLI
     interfaceCategory: COMMAND
-    businessPurpose: 校验首版病历已签署、主诊断已确认与共享药事安全规则后签发本院药房或国家外延处方。
+    businessPurpose: 校验首版病历已签署、主诊断核实状态为 confirmed，并仅用 confirmed 条目进行适应症及共享药事安全校验后签发本院药房或国家外延处方。
     invokeScenario: 主接诊医生调用 encounter.prescription.issue 正式签发已保存的处方草稿。
     protocol: REST
     format: JSON
@@ -130,7 +130,7 @@ interfaces:
         scenario: 已签首版病历但未确认有效主诊断
         httpStatus: 409
         message: 正式签发处方前必须先确认唯一主诊断。
-        handlingStrategy: 引导医生前往诊断页签确认主诊断。
+        handlingStrategy: 引导医生前往诊断页签核实主诊断，并将已确诊判断正式记录后重新签发处方。
       - code: FORBIDDEN
         scenario: 非授权岗位或非主接诊责任医生调用
         httpStatus: 403

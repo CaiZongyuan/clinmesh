@@ -146,7 +146,7 @@ fixtures:
       retryable: false
       summaryZh: 触发首版病历签署前置开单门禁拒绝（CLINICAL_DOCUMENT_UNSIGNED），完整保留现有处方草稿。
       effects: []
-      recoveryGuidanceZh: 请先在病历记录页签完成首版病历签署（encounter.clinical-document.sign）并确认主诊断后，再重新提交处方签发。
+      recoveryGuidanceZh: 请先在病历记录页签完成首版病历签署（encounter.clinical-document.sign）并正式记录核实状态为 confirmed 的主诊断后，再重新提交处方签发。
       sampleResponse:
         error:
           code: CLINICAL_DOCUMENT_UNSIGNED

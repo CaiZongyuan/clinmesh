@@ -291,7 +291,7 @@ describe('clinmesh error contract', () => {
       readStdin: async () => JSON.stringify({
         encounterId: 'encounter-1',
         encounterVersion: '3',
-        entries: [{ catalogItemId: 'diagnosis-1', role: 'primary' }],
+        entries: [{ catalogItemId: 'diagnosis-1', role: 'primary', verificationStatus: 'provisional' }],
         expectedDraftVersion: 0,
       }),
     })
@@ -349,7 +349,7 @@ describe('clinmesh error contract', () => {
       readStdin: async () => JSON.stringify({
         encounterId: 'encounter-1',
         encounterVersion: '3',
-        entries: [{ catalogItemId: 'diagnosis-1', role: 'primary' }],
+        entries: [{ catalogItemId: 'diagnosis-1', role: 'primary', verificationStatus: 'provisional' }],
         expectedDraftVersion: 0,
       }),
     })

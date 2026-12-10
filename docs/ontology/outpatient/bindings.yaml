@@ -629,6 +629,22 @@ rules:
     testRefs:
       - apps/server/tests/outpatient-signing-order-gate-http.test.ts
 
+  - ontologyId: RULE-DIAG-CLINICALLY-CONFIRMED
+    errorCodes:
+      - DIAGNOSIS_UNCONFIRMED
+      - ENCOUNTER_COMPLETION_BLOCKED
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/outpatient-workflows.md
+      anchor: "门诊诊断草稿与线性确认修订"
+    sourceRefs:
+      - path: apps/server/src/modules/outpatient/infra/outpatient-diagnosis-repository.ts
+      - path: apps/server/src/modules/pharmacy/application/outpatient-prescription-service.ts
+      - path: apps/server/src/modules/outpatient/application/outpatient-clinical-document-service.ts
+    testRefs:
+      - apps/server/tests/outpatient-workflow-diagnoses-prescriptions-http.test.ts
+
   - ontologyId: RULE-DOCTOR-RESPONSIBILITY-BINDING
     errorCodes:
       - FORBIDDEN

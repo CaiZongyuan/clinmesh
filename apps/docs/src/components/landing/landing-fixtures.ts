@@ -306,6 +306,7 @@ export function createLandingDoctorCaseDetail(state: 'unsigned' | 'ready'): Doct
             display: '不稳定型心绞痛',
             note: '结合典型症状与高危因素',
             role: 'primary' as const,
+            verificationStatus: 'confirmed' as const,
             system: 'https://clinmesh.local/icd-10',
           },
           {
@@ -315,6 +316,7 @@ export function createLandingDoctorCaseDetail(state: 'unsigned' | 'ready'): Doct
             conditionVersion: '1',
             display: '原发性高血压',
             role: 'secondary' as const,
+            verificationStatus: 'confirmed' as const,
             system: 'https://clinmesh.local/icd-10',
           },
         ],

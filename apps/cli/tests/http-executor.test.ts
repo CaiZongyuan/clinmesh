@@ -54,7 +54,7 @@ describe('HIS HTTP operation executor', () => {
     await execute('encounter.diagnosis.draft.set', {
       encounterId: 'encounter-1',
       encounterVersion: '3',
-      entries: [{ catalogItemId: 'diagnosis-1', role: 'primary' }],
+      entries: [{ catalogItemId: 'diagnosis-1', role: 'primary', verificationStatus: 'provisional' }],
       expectedDraftVersion: 0,
     }, { idempotencyKey: 'diagnosis-draft-call-1' })
 
@@ -66,7 +66,7 @@ describe('HIS HTTP operation executor', () => {
       body: JSON.stringify({
         expectedVersions: { 'Encounter/encounter-1': '3' },
         input: {
-          entries: [{ catalogItemId: 'diagnosis-1', role: 'primary' }],
+          entries: [{ catalogItemId: 'diagnosis-1', role: 'primary', verificationStatus: 'provisional' }],
           expectedDraftVersion: 0,
         },
       }),

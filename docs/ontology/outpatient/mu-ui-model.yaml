@@ -490,6 +490,7 @@ screens:
             rules:
               - RULE-DOC-SIGNED-ORDER-GATE
               - RULE-DIAG-CONFIRMED-ORDER-GATE
+              - RULE-DIAG-CLINICALLY-CONFIRMED
           - stepOrder: 2
             stepType: BEHAVIOR_CALL
             refId: BEH-RX-ISSUE
@@ -544,6 +545,7 @@ screens:
             refId: RULE-COMPLETION-SEVEN-GATES
             rules:
               - RULE-COMPLETION-SEVEN-GATES
+              - RULE-DIAG-CLINICALLY-CONFIRMED
           - stepOrder: 2
             stepType: BEHAVIOR_CALL
             refId: BEH-ENCOUNTER-COMPLETE

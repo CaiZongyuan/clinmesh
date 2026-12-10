@@ -53,12 +53,16 @@ _Avoid_: Appointment status, Encounter status
 _Avoid_: Clinical Document, chat transcript, medical record
 
 **Diagnosis Draft**:
-一次 **Encounter** 中尚待确认的当前诊断集合，包含主次角色和临床备注。它可以反复更新，但不是正式诊断事实。
+一次 **Encounter** 中尚待确认的当前诊断集合，包含主次角色、诊断核实状态和临床备注。它可以反复更新，但不是正式诊断事实。
 _Avoid_: Diagnosis Confirmation, prior diagnosis, Condition history
 
 **Diagnosis Confirmation**:
-医生对一次 **Encounter** 当前诊断集合的正式确认修订。后续确认可以替代其当前效力，但不能覆盖或删除既有修订。
+医生对一次 **Encounter** 当前诊断集合的正式记录修订，保留当时的主次角色、核实状态和备注。正式记录不等同于疾病已确诊，后续修订不能覆盖或删除既有修订。
 _Avoid_: Diagnosis Draft, immutable editing lock, prior diagnosis
+
+**Diagnosis Verification Status**:
+医生对单条诊断确定程度的判断，分为疑似／待查、初步诊断、确诊、已排除；它独立于主次诊断角色和诊断组是否已正式记录。
+_Avoid_: Diagnosis role, Diagnosis Confirmation, encounter visit kind
 
 **Clinical Risk Assessment**:
 一次门诊或住院 **Encounter** 中受审计记录的床旁专病风险结构化评估，包括 Killip 心功能分级、入院心脏骤停、24 小时心绞痛发作次数、床旁 ST 段偏移确认、近 7 天阿司匹林使用、明确吸烟状态、早发冠心病家族史、已知冠脉狭窄 ≥50% 和既往自发性出血史（区分需医疗救治或干预的自发性出血与外伤／手术等非自发性出血）。未录入项保持“未记录”语义，不推断默认阴性；首份已签发 12 导联心电图报告存在明确 ST 段结论时优先以其为客观依据。

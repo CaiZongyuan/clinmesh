@@ -48,13 +48,24 @@ it('诊断清空示例绑定当前版本和幂等键，仅丢弃未确认草稿'
   const line = commandLines(skill).find(line => line.includes('@diagnosis-discard.json'))!
   const operation = inspectExample(program, line).operation!
   expect(operation.id).toBe('encounter.diagnosis.draft.set')
-  expect(operation.version).toBe(2)
+  expect(operation.version).toBe(3)
   expect(operation.summary).toContain('empty entries discard only the unconfirmed draft')
   const example = skill.match(/`diagnosis-discard\.json`[^]*?```json\n([^]*?)\n```/)!
   const input = JSON.parse(example[1]!)
   expect(operation.input.parse(input)).toEqual({ encounterId: 'synthetic-encounter', encounterVersion: '3', expectedDraftVersion: 2, entries: [] })
   expect(operation.input.safeParse({ ...input, expectedDraftVersion: undefined }).success).toBe(false)
   expect(skill).toContain('read its Command receipt')
+})
+
+it('诊断状态示例通过真实CLI schema保留初步判断，确认组不自动确诊', async () => {
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
+  const line = commandLines(skill).find(line => line.includes('@diagnosis.json'))!
+  const operation = inspectExample(program, line).operation!
+  const example = skill.match(/`diagnosis\.json`[^]*?```json\n([^]*?)\n```/)!
+  expect(operation.input.parse(JSON.parse(example[1]!))).toMatchObject({ entries: [{ verificationStatus: 'provisional' }] })
+  expect(operation.version).toBe(3)
+  expect(skill).toContain('clinically confirmed primary diagnosis')
 })
 
 it('报告选型草稿保存示例使用窄操作、草稿版本与同意图回执恢复', async () => {
@@ -653,7 +664,7 @@ it('keeps consultation recovery examples aligned with durable attempt semantics'
     }
     expect(operation.input.safeParse({ encounterId: 'synthetic', arbitraryPayload: {} }).success).toBe(false)
   }
-  expect(getHisOperation('doctor.case.get').version).toBe(23)
+  expect(getHisOperation('doctor.case.get').version).toBe(24)
   expect(getHisOperation('doctor.case.get').summary).toContain('consultation.replyAttempt')
   expect(skill).toContain('consultation.replyAttempt')
   expect(skill).toContain('same ask/retry key')
@@ -850,11 +861,11 @@ describe('ClinMesh CLI Agent Skills', () => {
       expect(getHisOperation(id).summary).toContain('CLINICAL_HISTORY_REQUIRED')
     }
     const read = getHisOperation('doctor.case.get')
-    expect(read.version).toBe(23)
+    expect(read.version).toBe(24)
     expect(read.summary).toContain('clinicalHistory.requiredFields')
     expect(read.summary).toContain('twelve-field')
     const completed = getHisOperation('doctor.completed-cases.get')
-    expect(completed.version).toBe(8)
+    expect(completed.version).toBe(9)
     for (const field of ['menstrualHistory', 'obstetricHistory']) expect(completed.summary).toContain(field)
     expect(skill).toContain('clinicalHistory.requiredFields')
     expect(skill).toContain('普通门诊可留空；适用女性专科初诊要求两项')
@@ -890,7 +901,7 @@ describe('ClinMesh CLI Agent Skills', () => {
     ), 'utf8')
     for (const id of ['doctor.queue.list', 'doctor.case.get']) {
       const operation = getHisOperation(id)
-      expect(operation.version).toBe(id === 'doctor.case.get' ? 23 : 4)
+      expect(operation.version).toBe(id === 'doctor.case.get' ? 24 : 4)
       expect(operation.summary).toContain('presentation')
       expect(operation.summary).toContain('registrationNumber')
       const line = commandLines(doctorSkill).find(line => line.startsWith(id === 'doctor.case.get' ? 'clinmesh doctor case get ' : 'clinmesh doctor queue list'))!
@@ -1161,8 +1172,8 @@ it('药物频次、审方拒绝与CLI Skill的当前合同保持一致', async (
   for (const reason of ['MEDICATION_COMBINATION_NOT_ALLOWED', 'MEDICATION_DIAGNOSIS_NOT_ALLOWED', 'MEDICATION_ALLERGY_CONFLICT', 'MEDICATION_DOSAGE_NOT_ALLOWED', 'MEDICATION_ROUTE_NOT_ALLOWED', 'MEDICATION_ONCE_REQUIRES_TEMPORARY']) expect(skill).toContain(reason)
   expect(getHisOperation('inpatient.execution.request-prn').version).toBe(6)
   expect(getHisOperation('encounter.prescription.draft.set').version).toBe(4)
-  expect(getHisOperation('encounter.prescription.issue').version).toBe(7)
-  expect(getHisOperation('encounter.medication-conclusion.confirm-none').version).toBe(2)
+  expect(getHisOperation('encounter.prescription.issue').version).toBe(8)
+  expect(getHisOperation('encounter.medication-conclusion.confirm-none').version).toBe(3)
 })
 
 it('门诊处方操作、错误reason与clinmesh-doctor单源外延处方说明保持一致', async () => {

@@ -289,7 +289,7 @@ describe('catalog-backed operation execution', () => {
       await writeFile(inputPath, JSON.stringify({
         encounterId: 'encounter-1',
         encounterVersion: '3',
-        entries: [{ catalogItemId: 'diagnosis-1', role: 'primary' }],
+        entries: [{ catalogItemId: 'diagnosis-1', role: 'primary', verificationStatus: 'provisional' }],
         expectedDraftVersion: 0,
       }))
       const stdout = captureStream()
@@ -318,7 +318,7 @@ describe('catalog-backed operation execution', () => {
         {
           encounterId: 'encounter-1',
           encounterVersion: '3',
-          entries: [{ catalogItemId: 'diagnosis-1', role: 'primary' }],
+          entries: [{ catalogItemId: 'diagnosis-1', role: 'primary', verificationStatus: 'provisional' }],
           expectedDraftVersion: 0,
         },
         { idempotencyKey: 'diagnosis-draft-call-1' },

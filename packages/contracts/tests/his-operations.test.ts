@@ -926,7 +926,7 @@ it('publishes read-only clinical quality preflight queries and clinicalOverride 
     acknowledgedAlerts: ['DISCHARGE_ANTIPLATELET_MISSING' as const],
   }
   const complete = getHisOperation('encounter.complete')
-  expect(complete.version).toBe(3)
+  expect(complete.version).toBe(4)
   expect(complete.http.encodeBody?.({ encounterId: 'enc-1', encounterVersion: '4', clinicalOverride }))
     .toEqual({ expectedVersions: { 'Encounter/enc-1': '4' }, input: { clinicalOverride } })
 
@@ -935,9 +935,9 @@ it('publishes read-only clinical quality preflight queries and clinicalOverride 
   expect(dischargeIssue.http.encodeBody?.({ admissionId: 'adm-1', encounterVersion: '3', reason: '好转出院', clinicalOverride }))
     .toEqual({ input: { encounterVersion: '3', reason: '好转出院', clinicalOverride } })
 
-  expect(getHisOperation('encounter.prescription.issue').version).toBe(7)
-  expect(getHisOperation('doctor.case.get').version).toBe(23)
-  expect(getHisOperation('doctor.completed-cases.get').version).toBe(8)
+  expect(getHisOperation('encounter.prescription.issue').version).toBe(8)
+  expect(getHisOperation('doctor.case.get').version).toBe(24)
+  expect(getHisOperation('doctor.completed-cases.get').version).toBe(9)
   expect(getHisOperation('doctor.case.history.read').version).toBe(3)
   expect(getHisOperation('inpatient.catalog.search').version).toBe(4)
   expect(getHisOperation('inpatient.clinical.catalog').version).toBe(5)

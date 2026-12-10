@@ -183,7 +183,7 @@ describe('Controlled virtual clinmesh CLI and pi-durable Mirage bridge', () => {
       const draftBody = {
         encounterVersion: '1',
         expectedDraftVersion: 0,
-        entries: [{ catalogItemId: 'diag-j06-9', role: 'primary' }],
+        entries: [{ catalogItemId: 'diag-j06-9', role: 'primary', verificationStatus: 'provisional' }],
       }
       const writeCmd = `clinmesh ops run encounter.diagnosis.draft.set --params '{"encounterId":"enc-9"}' --body '${JSON.stringify(draftBody)}'`
 
@@ -210,7 +210,7 @@ describe('Controlled virtual clinmesh CLI and pi-durable Mirage bridge', () => {
       expect(JSON.parse(recordedBodies[1]!)).toEqual({
         expectedVersions: { 'Encounter/enc-9': '1' },
         input: {
-          entries: [{ catalogItemId: 'diag-j06-9', role: 'primary' }],
+          entries: [{ catalogItemId: 'diag-j06-9', role: 'primary', verificationStatus: 'provisional' }],
           expectedDraftVersion: 0,
         },
       })

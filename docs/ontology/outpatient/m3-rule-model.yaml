@@ -50,18 +50,18 @@ rules:
       - EV-DOC-CONFIRM-NO-MED
 
   - id: RULE-DIAG-CONFIRMED-ORDER-GATE
-    name: 现代门诊主诊断已确认开单前置门禁
-    alias: 主诊断确认前置门禁
+    name: 现代门诊工作主诊断正式记录前置门禁
+    alias: 工作主诊断记录门禁
     ruleType: POLICY
     scope: CROSS_OBJECT
-    version: "1.0"
-    description: 在已签署首版病历后，现代 Consultation 门诊病例正式开立医技申请、签发处方或确认无需用药结论前，必须存在有效的已确认主诊断；否则返回 409 DIAGNOSIS_UNCONFIRMED。
+    version: "2.0"
+    description: 在已签署首版病历后，现代 Consultation 门诊病例正式开立医技申请、签发处方或确认无需用药结论前，必须正式记录非排除主诊断；检验检查与无需用药允许疑似或初步工作判断，处方另受确诊主诊断门禁约束。
     referencedObjects:
       - AGG-DIAGNOSIS
       - AGG-INVESTIGATION-REQUEST
       - AGG-PRESCRIPTION
-    expression: consultation == null || (diagnosis.status == "confirmed" && diagnosis.primaryDiagnosisCode != null)
-    violationMessage: 正式签发医嘱或确认用药结论前，请先确认至少一条有效主诊断（DIAGNOSIS_UNCONFIRMED）。
+    expression: consultation == null || (diagnosis.status == "confirmed" && count(diagnosis.entries where role == "primary" && verificationStatus != "refuted") == 1)
+    violationMessage: 正式签发医嘱或确认用药结论前，请先记录一条非排除工作主诊断（DIAGNOSIS_UNCONFIRMED）。
     reusedBy:
       - BEH-LAB-ISSUE
       - BEH-RX-ISSUE
@@ -73,6 +73,29 @@ rules:
       - EV-DOC-ISSUE-LAB
       - EV-DOC-ISSUE-RX
       - EV-DOC-CONFIRM-NO-MED
+
+  - id: RULE-DIAG-CLINICALLY-CONFIRMED
+    name: 门诊处方与完诊确诊主诊断门禁
+    alias: 确诊主诊断门禁
+    ruleType: POLICY
+    scope: CROSS_OBJECT
+    version: "1.0"
+    description: 处方签发与完诊必须具有核实状态为 confirmed 的当前主诊断；处方适应症仅使用 confirmed 条目，正式记录疑似或初步判断不能替代确诊。
+    referencedObjects:
+      - AGG-DIAGNOSIS
+      - AGG-PRESCRIPTION
+      - AGG-ENCOUNTER
+    expression: count(diagnosis.entries where role == "primary" && verificationStatus == "confirmed") == 1
+    violationMessage: 请先正式记录已确诊的主诊断，再开具处方或办理完诊。
+    reusedBy:
+      - BEH-RX-ISSUE
+      - BEH-ENCOUNTER-COMPLETE
+    triggeredByEvents: []
+    producedEvents: []
+    triggeredBehaviors: []
+    uiValidationRefs:
+      - EV-DOC-ISSUE-RX
+      - EV-DOC-COMPLETE-ENCOUNTER
 
   - id: RULE-DOCTOR-RESPONSIBILITY-BINDING
     name: 普通门诊单主接诊医生持久责任绑定
@@ -127,7 +150,7 @@ rules:
     ruleType: VALIDATION
     scope: CROSS_OBJECT
     version: "2.0"
-    description: encounter.complete 在 BEGIN IMMEDIATE 事务内重算七项稳定完诊条件（主诊断已确认、首版病历已签署、必要报告已阅、用药结论已记录、无未处理草稿含签后未提交修订差异、处置完整、随访完整）并校验急性胸痛 ECG/肌钙蛋白临床质控。
+    description: encounter.complete 在 BEGIN IMMEDIATE 事务内重算七项稳定完诊条件（主诊断已确诊、首版病历已签署、必要报告已阅、用药结论已记录、无未处理草稿含签后未提交修订差异、处置完整、随访完整）并校验急性胸痛 ECG/肌钙蛋白临床质控。
     referencedObjects:
       - AGG-ENCOUNTER
       - AGG-CLINICAL-DOCUMENT
