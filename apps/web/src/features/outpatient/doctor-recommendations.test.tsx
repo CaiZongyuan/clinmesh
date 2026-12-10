@@ -108,7 +108,7 @@ function mount(panelProps: ComponentProps<typeof DoctorRecommendationsPanel>, pr
 }
 const confirmButton = () => screen.getByRole('button', { name: /确认选中诊断|开具处方|开具选中项目|Confirm selected|Issue prescription|Issue selected/ })
 const selectionCheckbox = (label = '发热，未特指') => screen.getByRole('checkbox', { name: `选择${label}` })
-async function edit() { await userEvent.setup().click(screen.getByRole('button', { name: '调整' })); return within(await screen.findByRole('dialog')) }
+async function edit() { await userEvent.setup().click(screen.getByRole('button', { name: /^(调整|改用法用量)$/ })); return within(await screen.findByRole('dialog')) }
 afterEach(() => { cleanup(); clients.splice(0).forEach(client => client.clear()); sessionStorage.clear(); vi.unstubAllGlobals() })
 
 describe('prepared clinical confirmation', () => {
@@ -155,6 +155,26 @@ describe('prepared clinical confirmation', () => {
     }
   })
 
+  it('原开立已生效、调用方因已有正式记录停用面板时，仍显示原回执恢复入口且不重发', async () => {
+    const calls = stubRequests(() => state({ kind: 'laboratory', items: [] }),
+      () => { throw new TypeError('Synthetic lost response') }, undefined, undefined, () => Response.json({
+        data: { kind: 'laboratory', caseId: 'case-fever', draftVersion: 2, encounterVersion: '2', recordIds: ['formal-record-1'],
+          results: [{ selectionIndex: 0, status: 'succeeded', recordId: 'formal-record-1' }] },
+        auditId: 'audit-confirm', requestId: 'request-confirm', effects: [], warnings: [],
+      }))
+    const initial = props({ kind: 'laboratory', encounter: { id: 'encounter-fever', versionId: '2' }, manualItems: [{
+      label: '原检查', value: { source: 'manual', kind: 'laboratory', catalogItemId: 'original-lab', indicationCode: 'clinical-evaluation' } }] })
+    const user = userEvent.setup(), first = mount(initial)
+    await waitFor(() => expect(confirmButton()).toHaveProperty('disabled', false))
+    await user.click(confirmButton())
+    await screen.findByRole('button', { name: '恢复原开立' })
+    first.unmount()
+    const restored = mount({ ...initial, enabled: false, manualItems: [] })
+    await user.click(await screen.findByRole('button', { name: '恢复原开立' }))
+    await waitFor(() => expect(restored.client.isMutating()).toBe(0))
+    expect(calls.filter(call => call.path.endsWith('/actions/confirm'))).toHaveLength(1)
+    await waitFor(() => expect(screen.queryByRole('button', { name: '恢复原开立' })).toBeNull())
+  })
   it.each(['receipt', 'rejection'])('keeps newer manual input after logout when recovery returns a $mode', async mode => {
     let postCount = 0
     const calls = stubRequests(() => state({ kind: 'laboratory', items: [] }),
@@ -272,6 +292,22 @@ describe('prepared clinical confirmation', () => {
     expect(calls.filter(call => call.path.endsWith('/actions/confirm'))).toHaveLength(0)
     expect(confirmButton()).toHaveProperty('disabled', true)
     for (const item of manualDiagnosisItems()) expect(selectionCheckbox(item.label)).toBeTruthy()
+  })
+
+  it('开具成功后刷新完诊检查，页签待办与完诊清单不停留在旧值', async () => {
+    stubRequests(() => prescriptionState({ items: [] }))
+    const manualItems = [{ label: '合成药品', value: { source: 'manual' as const, kind: 'prescription' as const, catalogItemId: 'medication-1',
+      doseText: '5 mg', frequencyCode: 'QD', routeCode: 'PO' as const, courseDays: 30, quantity: 30 } }]
+    const { client } = mount(props({ kind: 'prescription', encounter: { id: 'encounter-fever', versionId: '2' }, manualItems }))
+    const completionReads = vi.fn(async () => ({ items: [] }))
+    const completion = new QueryObserver(client, { queryKey: ['encounter-completion', 'workspace-demo', 'encounter-fever', '2'], queryFn: completionReads })
+    const unsubscribe = completion.subscribe(() => {})
+    try {
+      await waitFor(() => expect(completionReads).toHaveBeenCalledTimes(1))
+      await waitFor(() => expect(confirmButton()).toHaveProperty('disabled', false))
+      await userEvent.setup().click(confirmButton())
+      await waitFor(() => expect(completionReads).toHaveBeenCalledTimes(2))
+    } finally { unsubscribe() }
   })
 
   it('整张双药处方丢响应后刷新只读原回执并禁止新开具', async () => {

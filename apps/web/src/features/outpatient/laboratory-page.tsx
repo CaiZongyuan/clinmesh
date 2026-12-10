@@ -56,8 +56,6 @@ import { usePackPanelSupport } from './pack-panel-support.tsx'
 import { DoctorRecordReviewNotice } from './doctor-record-review-notice.tsx'
 import { InvestigationBilling, InvestigationPrice, missingInvestigationPrice, reviewedInvestigationService } from '../billing-drg/index.ts'
 import { InvestigationRequestWorkspace } from './investigation-request-workspace.tsx'
-import { OutpatientInvestigationActions } from '../diagnostics/index.ts'
-import type { OutpatientInvestigationActionContext } from '../diagnostics/index.ts'
 import { InvestigationServiceDetails } from '../diagnostics/index.ts'
 import {
   applyOrderSetLabDrafts,
@@ -203,7 +201,6 @@ function LaboratoryComposerDialog({ locale, messages, onConfirm, onOpenChange, o
 
 export function LaboratoryPage({
   active = true,
-  actionContext,
   actions,
   catalogError,
   catalogPending,
@@ -232,7 +229,6 @@ export function LaboratoryPage({
   active?: boolean | undefined
   editDraft?: boolean | undefined
   actions: LaboratoryPageActions
-  actionContext?: OutpatientInvestigationActionContext | undefined
   catalogError: Error | null
   catalogPending: boolean
   detail: DoctorCaseDetail
@@ -353,7 +349,6 @@ export function LaboratoryPage({
           />
         ) : (
           <LaboratoryRequestEditor
-            actionContext={actionContext}
             active={active}
             actions={actions}
             caseId={detail.caseId}
@@ -386,7 +381,6 @@ export function LaboratoryPage({
 
 function LaboratoryRequestEditor({
   active,
-  actionContext,
   actions,
   caseId,
   encounter,
@@ -410,7 +404,6 @@ function LaboratoryRequestEditor({
   state,
 }: {
   active: boolean
-  actionContext?: OutpatientInvestigationActionContext | undefined
   actions: LaboratoryPageActions
   caseId: string
   encounter: DoctorCaseDetail['encounter']
@@ -542,6 +535,7 @@ function LaboratoryRequestEditor({
   const editor = <section aria-labelledby={requestHeadingId} className="flex min-w-0 flex-col gap-2">
     <h3 className="sr-only" id={requestHeadingId}>{messages.laboratoryOrder}</h3>
     <OrderSetSelectorBar
+      collapsible
       disabled={readOnly || manualDrafts.failed || submitting}
       itemKinds={['laboratory', 'examination']}
       locale={locale}
@@ -560,9 +554,7 @@ function LaboratoryRequestEditor({
       }}
       target={{ caseId, scope: 'outpatient' }}
     />
-    {manualDrafts.rows.length === 0 ? <p className="text-xs text-muted-foreground">{messages.laboratoryItemEmpty}</p> : null}
     <div className="flex flex-wrap items-center gap-2">
-      <p className="text-xs text-muted-foreground">{locale === 'zh-CN' ? '同类待开项目最多 8 项，关闭、切患者和刷新后保留。' : 'Keep up to eight tests after closing, switching patients or reloading.'}</p>
       <AlertDialog pending={actions.deleteDraft.pending} open={discardOpen} onOpenChange={setDiscardOpen}><AlertDialogTrigger render={<Button size="sm" type="button" variant="outline" disabled={submitting || actions.deleteDraft.pending} />}>
         {locale === 'zh-CN' ? '清空待开清单' : 'Discard pending tests'}
       </AlertDialogTrigger><AlertDialogContent><AlertDialogHeader>
@@ -642,7 +634,6 @@ function LaboratoryRequestEditor({
           requestAnimationFrame(() => { recordRef.current?.scrollIntoView({ block: 'nearest' }); recordRef.current?.focus() })
         }} />}
       <InvestigationRequestWorkspace
-        actionRecords={actionContext === undefined ? undefined : <OutpatientInvestigationActions locale={locale} context={actionContext} kind="laboratory" records={requests.map(request => ({ request, title: requestName(request), statusLabel: laboratoryRequestStatusLabel(request, messages) }))} onSelectRequest={selectRequest} selectedRequestId={activeRequest?.id} readOnly={readOnly} />}
         entry={readOnly ? null : editor} pending={pending}
         locale={locale} selectedRequestId={activeRequest?.id} onSelectRequest={selectRequest}
         requests={requests.map(request => ({ id: request.id, title: requestName(request),

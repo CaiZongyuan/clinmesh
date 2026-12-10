@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import type { SessionContext, ImagingRequest, PathologyRequest, PathologyServiceSnapshot } from '@clinmesh/contracts/his'
+import { doctorCaseDetailSchema, type SessionContext, type ImagingRequest, type PathologyRequest, type PathologyServiceSnapshot } from '@clinmesh/contracts/his'
+import { InvestigationOverview } from './investigation-overview.tsx'
 import type { DoctorRecommendationState } from '@clinmesh/contracts/doctor-recommendations'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
@@ -108,8 +109,7 @@ function renderPage(element: React.JSX.Element) {
 }
 
 /** 像医生工作台一样由调用方持有阅片状态。 */
-function Page({ actionContext: batchContext, active = true, canCorrect = false, editDraft = false, locale = 'zh-CN', onChanged, onInsertSummary, onSelectRequest, readOnly = false, selectedReportId, state }: {
-  actionContext?: typeof actionContext
+function Page({ active = true, canCorrect = false, editDraft = false, locale = 'zh-CN', onChanged, onInsertSummary, onSelectRequest, readOnly = false, selectedReportId, state }: {
   active?: boolean
   canCorrect?: boolean
   editDraft?: boolean
@@ -125,7 +125,6 @@ function Page({ actionContext: batchContext, active = true, canCorrect = false, 
   return (
     <PathologyPage
       actions={{ canCorrect, onChanged, onInsertSummary, view }}
-      actionContext={batchContext}
       active={active}
       caseId="case-1"
       elementId="pathology"
@@ -596,12 +595,10 @@ describe('doctor pathology consultation page', () => {
     const onChanged = vi.fn()
     const user = userEvent.setup()
     renderPage(
-      <Page
-        actionContext={actionContext}
-        canCorrect
-        onChanged={onChanged}
-        state={{ draftVersion: 2, requests }}
-      />,
+      <>
+        <Page canCorrect onChanged={onChanged} state={{ draftVersion: 2, requests }} />
+        <InvestigationOverview context={actionContext} detail={doctorCaseDetailSchema.parse(actionCase('pathology', requests))} locale="zh-CN" onRead={() => undefined} readOnly={false} />
+      </>,
     )
 
     const failed = await screen.findByRole('region', { name: '申请详情' })
@@ -609,12 +606,11 @@ describe('doctor pathology consultation page', () => {
     expect(within(failed).getByText('本次会诊没有取得结果，未生成报告。可以重试，或取消该申请。')).toBeTruthy()
     // 失败原因的内部代码不显示给医生。
     expect(within(failed).queryByText(/PATHOLOGY_RESULT_UNAVAILABLE/)).toBeNull()
-    expect(screen.getAllByRole('checkbox', { name: '选择取消：乳腺切片病理会诊' })[0]!.getAttribute('aria-disabled')).not.toBe('true')
-    await user.click(screen.getAllByRole('checkbox', { name: '选择重试：乳腺切片病理会诊' })[0]!)
-    await user.click(screen.getByRole('button', { name: '集中重试申请' }))
+    expect(screen.getByRole('button', { name: '取消申请：乳腺切片病理会诊' })).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: '重试：乳腺切片病理会诊' }))
     expect(calls.filter(call => call.method === 'POST')).toHaveLength(0)
-    await user.click(within(screen.getByRole('dialog', { name: '集中重试申请核对' })).getByRole('button', { name: '确认重试申请' }))
-    await waitFor(() => expect(screen.getByRole('region', { name: '重试申请逐项结果' }).textContent).toContain('成功 1/1'))
+    await user.click(within(screen.getByRole('dialog', { name: '重试申请核对' })).getByRole('button', { name: '确认重试申请' }))
+    await waitFor(() => expect(screen.getByRole('region', { name: '重试申请结果' }).textContent).toContain('办理成功'))
     expect(calls.find(call => call.path.endsWith('/actions/retry'))).toEqual({ body: { expectedVersions: { 'Task/task-1': '4' }, input: { expectedRequestVersion: 4 } },
       method: 'POST', path: '/api/his/v1/pathology-requests/request-1/actions/retry' })
 

@@ -72,9 +72,10 @@ export function createPharmacyWorkflowError(
   conflict?: ApiConflict,
   reason?: string,
   clinicalQuality?: ClinicalQualityCheck,
+  details?: Record<string, unknown>,
 ): Error {
   if (contextPort.createWorkflowError !== undefined) {
-    return contextPort.createWorkflowError(code, message, conflict, reason, clinicalQuality)
+    return contextPort.createWorkflowError(code, message, conflict, reason, clinicalQuality, details)
   }
   return new PharmacyError(
     code,
@@ -83,6 +84,7 @@ export function createPharmacyWorkflowError(
     conflict,
     reason,
     clinicalQuality,
+    details,
   )
 }
 

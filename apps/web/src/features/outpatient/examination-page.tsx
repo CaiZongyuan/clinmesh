@@ -45,7 +45,6 @@ import {
 } from './investigation-draft-storage.ts'
 import { InvestigationRequestWorkspace } from './investigation-request-workspace.tsx'
 import { InvestigationBilling, InvestigationPrice } from '../billing-drg/index.ts'
-import { OutpatientInvestigationActions } from '../diagnostics/index.ts'
 import type { OutpatientInvestigationActionContext } from '../diagnostics/index.ts'
 import { OutpatientOrderGateGuidance, resolveOutpatientOrderPrerequisiteGate, type OutpatientOrderPrerequisiteGate } from './outpatient-order-gate.tsx'
 
@@ -159,6 +158,7 @@ export function ExaminationPage({
           <FieldGroup>
             {readOnly ? null : (
               <OrderSetSelectorBar
+                collapsible
                 disabled={readOnly || mutation.isPending}
                 excludeKinds={['medication']}
                 itemKinds={['examination']}
@@ -256,9 +256,7 @@ export function ExaminationPage({
                 </div>
                 <OutpatientOrderGateGuidance gate={effectiveOrderGate} locale={locale} />
               </>
-            ) : (
-              <p>{zh ? '暂无功能检查草稿' : 'No examination draft'}</p>
-            )}
+            ) : null}
             {extractClinicalQualityError(mutation.error) ? (
               <ClinicalQualityBanner
                 error={mutation.error}
@@ -275,23 +273,6 @@ export function ExaminationPage({
               </Alert>
             ) : null}
           </div>
-        }
-        actionRecords={
-          actionContext ? (
-            <OutpatientInvestigationActions
-              context={actionContext}
-              kind="examination"
-              locale={locale}
-              readOnly={readOnly}
-              records={requests.map((request) => ({
-                request,
-                title: request.service.name,
-                statusLabel: label(request),
-              }))}
-              onSelectRequest={onSelectRequest}
-              selectedRequestId={selected?.id}
-            />
-          ) : null
         }
       >
         {selected ? (

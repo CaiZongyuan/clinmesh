@@ -20,8 +20,9 @@ export function DoctorOrderWorkspace({ entry, pending, records, details, hasReco
   const [pendingVisible, setPendingVisible] = useState(false)
   const [host, setHost] = useState<HTMLDivElement | null>(null)
   return <OrderDetailsContext.Provider value={{ hasRecords, pendingVisible, setPendingVisible, host }}><div className="@container/order-workspace flex min-w-0 flex-col gap-3" data-doctor-order-workspace="" data-has-records={hasRecords}>
-    <div className="empty:hidden min-w-0" data-order-entry="">{entry}</div>
-    <div className="empty:hidden min-w-0" data-order-pending="">{pending}</div>
+    {/* 页面常把可能为空的内容再包一层，唯一子元素为空时同样不占位。 */}
+    <div className="empty:hidden has-[>:empty:only-child]:hidden min-w-0" data-order-entry="">{entry}</div>
+    <div className="empty:hidden has-[>:empty:only-child]:hidden min-w-0" data-order-pending="">{pending}</div>
     {hasRecords ? (
       <div className={cn('grid min-w-0 gap-4', (details != null || pendingVisible) && '@min-[800px]/order-workspace:grid-cols-[minmax(0,7fr)_minmax(0,13fr)]')}>
         <div className="min-w-0" data-order-records="" onClickCapture={() => setPendingVisible(false)}>{records}</div>

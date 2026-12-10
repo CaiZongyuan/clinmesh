@@ -30,6 +30,7 @@ export class HttpOperationError extends Error {
     code: string
     conflict?: unknown
     correlationId?: string
+    details?: Record<string, unknown>
     idempotencyKey?: string
     message: string
     operationId: string
@@ -173,6 +174,9 @@ function httpResponseError(
     ...(correlationId === undefined ? {} : { correlationId }),
     ...(parsed.success && parsed.data.error.conflict !== undefined
       ? { conflict: parsed.data.error.conflict }
+      : {}),
+    ...(parsed.success && parsed.data.error.details !== undefined
+      ? { details: parsed.data.error.details }
       : {}),
     ...(execution?.idempotencyKey === undefined
       ? {}

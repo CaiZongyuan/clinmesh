@@ -76,7 +76,9 @@ function Harness({ boundSession = session, locale = 'zh-CN' as 'zh-CN' | 'en-US'
   const detail = useQuery({ queryKey: ['doctor-case', 'case-1'], queryFn: () => getDoctorCase('case-1') })
   if (!detail.data) return null
   return <OutpatientReportReader context={{ session: boundSession, caseId: 'case-1', patientId: detail.data.patient.id, encounterId: detail.data.encounter.id,
-    patientName: detail.data.patient.name, onChanged: () => detail.refetch() }} detail={detail.data} locale={locale} readOnly={detail.data.encounter.status !== 'in-progress'} />
+    patientName: detail.data.patient.name, onChanged: () => detail.refetch() }} detail={detail.data} locale={locale} readOnly={detail.data.encounter.status !== 'in-progress'}>
+    {open => <><button onClick={() => open()} type="button">{locale === 'zh-CN' ? '连续阅读报告' : 'Read reports continuously'}</button><button onClick={() => open('laboratory:request-2')} type="button">阅读：合成检验2</button></>}
+  </OutpatientReportReader>
 }
 function mount(boundSession = session, locale: 'zh-CN' | 'en-US' = 'zh-CN') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
@@ -98,6 +100,18 @@ beforeEach(() => {
   vi.stubGlobal('ImageData', class { constructor(readonly data: Uint8ClampedArray, readonly width: number, readonly height: number) {} })
 })
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
+
+it('从页面行打开时直接选中该报告，窗口内显示适应证并可选择已阅，页面入口不自动确认', async () => {
+  const api = server(), user = userEvent.setup()
+  mount()
+  await user.click(await screen.findByRole('button', { name: '阅读：合成检验2' }))
+  const article = screen.getByRole('article', { name: '当前报告全文' })
+  expect(within(article).getByRole('heading', { name: '合成检验2' })).toBeTruthy()
+  expect(article.textContent).toContain('适应证：')
+  expect(screen.getByRole('checkbox', { name: '选择已阅：合成检验2' }).getAttribute('aria-disabled')).not.toBe('true')
+  expect(screen.getByRole('checkbox', { name: '选择已阅：合成检验1' }).getAttribute('aria-disabled')).toBe('true')
+  expect(api.posts).toHaveLength(0)
+})
 
 it('ECG与TTE纯文本报告打开后逐项已阅，无影像请求', async () => {
   const api = server(0), user = userEvent.setup(); api.controls.loseSecond = false

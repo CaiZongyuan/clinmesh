@@ -260,7 +260,7 @@ describe('PrescriptionPage', () => {
     await user.click(dialog.getByRole('button', { name: '完成选择' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     // 弹窗关闭后这一条落在待开具处方面板。
-    expect(within(screen.getByRole('region', { name: '待开具处方' })).getByRole('button', { name: '编辑药品 合成对乙酰氨基酚' })).toBeTruthy()
+    expect(within(screen.getByRole('region', { name: '待开具处方' })).getByRole('button', { name: '换药 合成对乙酰氨基酚' })).toBeTruthy()
     expect(screen.getByRole('region', { name: '待开具处方' })).toBeTruthy()
   })
   it('retains the selected medication package while entering directions in the composer', async () => {
@@ -285,7 +285,7 @@ describe('PrescriptionPage', () => {
     await user.click(dialog.getByRole('button', { name: '加入处方' }))
     await user.click(dialog.getByRole('button', { name: '完成选择' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    expect(within(screen.getByRole('region', { name: '待开具处方' })).getByRole('button', { name: '编辑药品 合成参考药品' })).toBeTruthy()
+    expect(within(screen.getByRole('region', { name: '待开具处方' })).getByRole('button', { name: '换药 合成参考药品' })).toBeTruthy()
     await waitFor(() => expect(mounted.props.actions.saveDraft.onSubmit).toHaveBeenCalledWith([
       expect.objectContaining({ catalogItemId: 'reference-12', courseDays: 3, doseText: '75 mg', frequencyCode: 'BID', quantity: 1,
         referenceProduct: expect.objectContaining({ id: 'reference-12' }) }),
@@ -317,7 +317,7 @@ describe('PrescriptionPage', () => {
       deleteDraft: { ...mounted.props.actions.deleteDraft, error: new Error('Synthetic deletion failure') },
     }} />)
     expect(panel.getByRole('checkbox', { name: '选择合成对乙酰氨基酚' })).toBeTruthy()
-    expect(panel.getByRole('button', { name: '编辑药品 合成对乙酰氨基酚' })).toBeTruthy()
+    expect(panel.getByRole('button', { name: '换药 合成对乙酰氨基酚' })).toBeTruthy()
     expect(panel.getByText('500 mg · 必要时（PRN） · 口服（po） · 3 天 · 6')).toBeTruthy()
     expect(screen.getByText(mounted.props.messages.operationFailed)).toBeTruthy()
     await user.click(panel.getByRole('button', { name: /^移除/ }))
@@ -340,8 +340,8 @@ describe('PrescriptionPage', () => {
     if (action === 'remove-last') {
       await user.click(dialog.getByRole('button', { name: '移除待开药品 合成参考药品' }))
     } else {
-      await user.click(dialog.getByRole('button', { name: '清空手动草稿' }))
-      await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '确认清空' }))
+      await user.click(dialog.getByRole('button', { name: '删除草稿' }))
+      await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '确认删除' }))
     }
     mounted.rerender(<PrescriptionPage {...mounted.props} actions={{ ...mounted.props.actions,
       deleteDraft: { ...mounted.props.actions.deleteDraft, data: { caseId: detail.caseId, draftVersion: 2 } },
@@ -384,6 +384,29 @@ describe('PrescriptionPage', () => {
     expect(panel.queryByRole('checkbox')).toBeNull()
     expect(medicationForm().queryByRole('combobox', { name: '剂量' })).toBeNull()
   })
+  it('适应证不符时只标红服务端点名的药品行，顶部只给出不能开具的味数', async () => {
+    const oseltamivir: Medication = { ...medication, allowedCombinationIds: [medication.id], id: 'medication-b', nameEn: 'Synthetic oseltamivir', nameZh: '合成奥司他韦' }
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      if (!String(input).endsWith('/actions/confirm')) return Response.json(recommendationState())
+      return Response.json({ error: { code: 'CATALOG_CONFLICT', message: 'The confirmed diagnosis does not allow medication-b',
+        reason: 'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED', details: { medicationCatalogItemIds: ['medication-b'] } } }, { status: 409 })
+    }))
+    renderPage({ catalog: [medication, oseltamivir], detail: { ...detail,
+      diagnosis: { draftVersion: 2, confirmation: { id: 'confirmation-1', confirmedAt: '2026-12-10T09:00:00+08:00', provenanceId: 'provenance-1', revisionNumber: 1, entries: [{
+        catalogItemId: 'diagnosis-uri', role: 'primary', code: 'J06.9', conditionId: 'condition-1', conditionVersion: '1', display: '急性上呼吸道感染', system: 'http://hl7.org/fhir/sid/icd-10',
+      }] } },
+      medicationConclusion: { draftVersion: 1, draft: { items: [
+        { catalogItemId: medication.id, courseDays: 3, doseText: '500 mg', frequencyCode: 'PRN', routeCode: 'PO', quantity: 6 },
+        { catalogItemId: oseltamivir.id, courseDays: 3, doseText: '500 mg', frequencyCode: 'PRN', routeCode: 'PO', quantity: 6 },
+      ] } } } })
+    const panel = within(screen.getByRole('region', { name: '待开具处方' }))
+    await userEvent.setup().click(panel.getByRole('button', { name: /^开具处方/ }))
+    const reason = '诊断「急性上呼吸道感染 J06.9」不在这味药的适应证内'
+    expect(await within(panel.getByRole('group', { name: '合成奥司他韦' })).findByText(reason)).toBeTruthy()
+    expect(within(panel.getByRole('group', { name: '合成对乙酰氨基酚' })).queryByText(reason)).toBeNull()
+    expect(panel.getByText('1 味药不能开具')).toBeTruthy()
+    expect(panel.queryByText('更新或提交未完成，草稿已保留。')).toBeNull()
+  })
   it('keeps reference product fields synchronized between list adjustment and manual entry', async () => {
     const mounted = renderPage({
       detail: { ...detail, medicationConclusion: {
@@ -397,21 +420,21 @@ describe('PrescriptionPage', () => {
     })
     const user = userEvent.setup()
     const panel = within(screen.getByRole('region', { name: '待开具处方' }))
-    await user.click(panel.getByRole('button', { name: '调整' }))
+    await user.click(panel.getByRole('button', { name: '改用法用量' }))
     const adjustment = within(screen.getByRole('dialog', { name: '调整项目' }))
     await user.clear(adjustment.getByRole('textbox', { name: '每次剂量' }))
     await user.type(adjustment.getByRole('textbox', { name: '每次剂量' }), '150 mg')
     await user.click(adjustment.getByRole('button', { name: '保留本次调整' }))
     expect(panel.getByText(/150 mg · 每日两次/)).toBeTruthy()
     // 列表条目点击重开同一弹窗编辑，输入双向同步。
-    await user.click(panel.getByRole('button', { name: /^编辑药品 合成参考药品/ }))
+    await user.click(panel.getByRole('button', { name: /^换药 合成参考药品/ }))
     const dialog = within(screen.getByRole('dialog'))
     expect(dialog.getByRole('textbox', { name: '剂量' })).toHaveProperty('value', '150 mg')
     expect(within(dialog.getByRole('combobox', { name: /^包装 / })).getByText('12粒/盒')).toBeTruthy()
     await user.type(dialog.getByRole('textbox', { name: '剂量' }), ' 合成追加')
     await user.click(dialog.getByRole('button', { name: '保存修改' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    await user.click(panel.getByRole('button', { name: '调整' }))
+    await user.click(panel.getByRole('button', { name: '改用法用量' }))
     expect(screen.getByRole('textbox', { name: '每次剂量' })).toHaveProperty('value', '150 mg 合成追加')
     expect(mounted.props.actions.issue.onSubmit).not.toHaveBeenCalled()
   })
@@ -463,7 +486,7 @@ describe('PrescriptionPage', () => {
     expect(panel.getByRole('button', { name: /^开具处方/ })).toHaveProperty('disabled', true)
     const user = userEvent.setup()
     // 重开弹窗时字段保持为空，补全前「保存修改」保持禁用。
-    await user.click(panel.getByRole('button', { name: /^编辑药品 合成参考药品/ }))
+    await user.click(panel.getByRole('button', { name: /^换药 合成参考药品/ }))
     const dialog = within(screen.getByRole('dialog'))
     expect(dialog.getByRole('textbox', { name: '剂量' })).toHaveProperty('value', '')
     expect(dialog.getByRole('button', { name: '保存修改' })).toHaveProperty('disabled', true)
@@ -492,7 +515,7 @@ describe('PrescriptionPage', () => {
       draftVersion: 1, draft: { items: [{ catalogItemId: referenceProduct.id, referenceProduct, courseDays: 5, doseText: '75 mg', frequencyCode: 'BID', routeCode: 'PO', quantity: 10 }] },
     } } })
     const user = userEvent.setup()
-    await user.click(screen.getByRole('button', { name: /^编辑药品 合成参考药品/ }))
+    await user.click(screen.getByRole('button', { name: /^换药 合成参考药品/ }))
     medicationForm()
     vi.useFakeTimers()
     // 弹窗内改剂量并确认；确认落单后立即进入无需用药模式，自动保存不得发生。
@@ -518,7 +541,7 @@ describe('PrescriptionPage', () => {
       draftVersion: 1,
     } } })
     const user = userEvent.setup()
-    await user.click(screen.getByRole('button', { name: /^编辑药品 合成参考药品/ }))
+    await user.click(screen.getByRole('button', { name: /^换药 合成参考药品/ }))
     vi.useFakeTimers()
     // 弹窗内确认落单后立即转只读，待触发的自动保存必须取消。
     fireEvent.change(screen.getByRole('textbox', { name: '剂量' }), { target: { value: '150 mg' } })
@@ -528,45 +551,24 @@ describe('PrescriptionPage', () => {
     expect(mounted.props.actions.saveDraft.onSubmit).not.toHaveBeenCalled()
   })
 
-  it('keeps edits made before deletion becomes pending and autosaves them after the deletion refresh', async () => {
+  it('删除请求挂起期间保留确认窗口与草稿，编辑入口与自动保存都暂停', async () => {
     const user = userEvent.setup()
     const pageActions = createActions()
     const mounted = renderPage({ actions: pageActions, detail: { ...detail, medicationConclusion: {
       draft: { items: [{ catalogItemId: referenceProduct.id, courseDays: 5, doseText: '75 mg', frequencyCode: 'BID', routeCode: 'PO', quantity: 10, referenceProduct }] },
       draftVersion: 1,
     } } })
-    await user.click(screen.getByRole('button', { name: '删除处方草稿' }))
+    await user.click(screen.getByRole('button', { name: '删除草稿' }))
     await user.click(within(screen.getByRole('alertdialog', { name: '确认删除处方草稿' })).getByRole('button', { name: '确认删除' }))
     expect(pageActions.deleteDraft.onSubmit).toHaveBeenCalledOnce()
-
-    // 删除请求已发出，但草稿条目仍可通过弹窗继续编辑。
-    await user.click(screen.getByRole('button', { name: /^编辑药品 合成参考药品/ }))
-    const dialog = within(screen.getByRole('dialog'))
-    await user.clear(dialog.getByRole('textbox', { name: '剂量' }))
-    await user.type(dialog.getByRole('textbox', { name: '剂量' }), '150 mg')
-    await user.click(dialog.getByRole('button', { name: '保存修改' }))
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    expect(within(screen.getByRole('region', { name: '待开具处方' })).getByText(/150 mg/)).toBeTruthy()
     vi.useFakeTimers()
-    const pendingActions = { ...pageActions, deleteDraft: { ...pageActions.deleteDraft, pending: true } }
-    mounted.rerender(<PrescriptionPage {...mounted.props} actions={pendingActions} />)
-    // 删除挂起期间编辑入口禁用。
-    expect(screen.getByRole('button', { name: '添加药品' })).toHaveProperty('disabled', true)
+    mounted.rerender(<PrescriptionPage {...mounted.props} actions={{ ...pageActions, deleteDraft: { ...pageActions.deleteDraft, pending: true } }} />)
+    expect(screen.getByRole('alertdialog', { name: '确认删除处方草稿' })).toBeTruthy()
+    // 确认窗口为模态，背后内容不可访问，按 DOM 断言。
+    expect(document.querySelector('[data-agent-catalog-trigger="medication"]')).toHaveProperty('disabled', true)
+    expect(document.querySelector('[data-order-pending]')?.textContent).toContain('75 mg')
     await act(async () => { await vi.advanceTimersByTimeAsync(900) })
     expect(pageActions.saveDraft.onSubmit).not.toHaveBeenCalled()
-    const deletion = { caseId: detail.caseId, draftVersion: 2 }
-    const completedActions = { ...pageActions, deleteDraft: { ...pageActions.deleteDraft, data: deletion } }
-    mounted.rerender(<PrescriptionPage {...mounted.props} actions={completedActions} />)
-    // 未保存进服务端的编辑在删除回执后仍保留。
-    expect(within(screen.getByRole('region', { name: '待开具处方' })).getByText(/150 mg/)).toBeTruthy()
-
-    const refreshedDetail = { ...detail, medicationConclusion: { draftVersion: 2 } }
-    mounted.rerender(<PrescriptionPage {...mounted.props} actions={completedActions} detail={refreshedDetail} />)
-    expect(within(screen.getByRole('region', { name: '待开具处方' })).getByText(/150 mg/)).toBeTruthy()
-    await act(async () => { await vi.advanceTimersByTimeAsync(900) })
-    expect(pageActions.saveDraft.onSubmit).toHaveBeenLastCalledWith([{
-      catalogItemId: referenceProduct.id, courseDays: 5, doseText: '150 mg', frequencyCode: 'BID', routeCode: 'PO', quantity: 10, referenceProduct,
-    }])
   })
 
   it('does not replay a deletion receipt after a new draft is saved and its owner version refreshes', async () => {
@@ -585,7 +587,7 @@ describe('PrescriptionPage', () => {
     } }
     mounted.rerender(<PrescriptionPage {...mounted.props} actions={savedActions} />)
     mounted.rerender(<PrescriptionPage {...mounted.props} actions={savedActions} detail={{ ...detail, medicationConclusion: { draftVersion: 2 } }} />)
-    expect(within(screen.getByRole('region', { name: '待开具处方' })).getByRole('button', { name: '编辑药品 合成对乙酰氨基酚' })).toBeTruthy()
+    expect(within(screen.getByRole('region', { name: '待开具处方' })).getByRole('button', { name: '换药 合成对乙酰氨基酚' })).toBeTruthy()
   })
 
   it('keeps a new draft when a previous deletion receipt is recreated during a refresh', async () => {
@@ -600,7 +602,7 @@ describe('PrescriptionPage', () => {
     await user.click(dialog.getByRole('button', { name: '完成选择' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     mounted.rerender(<PrescriptionPage {...mounted.props} actions={{ ...pageActions, deleteDraft: { ...pageActions.deleteDraft, data: { ...deletion } } }} />)
-    expect(within(screen.getByRole('region', { name: '待开具处方' })).getByRole('button', { name: '编辑药品 合成对乙酰氨基酚' })).toBeTruthy()
+    expect(within(screen.getByRole('region', { name: '待开具处方' })).getByRole('button', { name: '换药 合成对乙酰氨基酚' })).toBeTruthy()
   })
   it('keeps the catalog open while adding two medicines with independent fields, then returns to one whole prescription', async () => {
     const user = userEvent.setup()
@@ -623,13 +625,13 @@ describe('PrescriptionPage', () => {
     await user.click(dialog.getByRole('button', { name: '完成选择' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     const pending = within(screen.getByRole('region', { name: '待开具处方' }))
-    expect(pending.getByRole('button', { name: '编辑药品 合成对乙酰氨基酚' })).toBeTruthy()
-    expect(pending.getByRole('button', { name: '编辑药品 合成第二药品' })).toBeTruthy()
+    expect(pending.getByRole('button', { name: '换药 合成对乙酰氨基酚' })).toBeTruthy()
+    expect(pending.getByRole('button', { name: '换药 合成第二药品' })).toBeTruthy()
     expect(pending.getByRole('button', { name: '开具处方（2）' })).toBeTruthy()
-    await user.click(pending.getByRole('button', { name: '编辑药品 合成对乙酰氨基酚' }))
+    await user.click(pending.getByRole('button', { name: '换药 合成对乙酰氨基酚' }))
     expect(within(screen.getByRole('combobox', { name: '剂量' })).getByText('500 mg')).toBeTruthy()
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: '取消' }))
-    await user.click(pending.getByRole('button', { name: '编辑药品 合成第二药品' }))
+    await user.click(pending.getByRole('button', { name: '换药 合成第二药品' }))
     expect(within(screen.getByRole('combobox', { name: '剂量' })).getByText('1 g')).toBeTruthy()
     expect(within(screen.getByRole('combobox', { name: '疗程' })).getByText('5 天')).toBeTruthy()
   })
@@ -655,11 +657,11 @@ describe('PrescriptionPage', () => {
     first.unmount()
     renderPage(overrides)
     expect(screen.getByRole('button', { name: '开具处方（2）' })).toHaveProperty('disabled', true)
-    dialog = await openComposer(user, '编辑药品 合成第二药品')
+    dialog = await openComposer(user, '换药 合成第二药品')
     expect(dialog.getByRole('combobox', { name: '疗程' }).textContent).toContain('5 天')
     await user.click(dialog.getByRole('button', { name: '保存修改' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    dialog = await openComposer(user, '编辑药品 合成对乙酰氨基酚')
+    dialog = await openComposer(user, '换药 合成对乙酰氨基酚')
     expect(dialog.getByRole('combobox', { name: '剂量' }).textContent).toContain('1 g')
   })
 
@@ -672,10 +674,10 @@ describe('PrescriptionPage', () => {
     await user.click(dialog.getByRole('button', { name: '完成选择' }))
     first.unmount()
     const other = renderPage({ recommendationScope: 'actor-two:doctor:workspace:epoch' })
-    expect(screen.queryByRole('button', { name: '编辑药品 合成对乙酰氨基酚' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '换药 合成对乙酰氨基酚' })).toBeNull()
     other.unmount()
     renderPage({ recommendationScope: 'actor-one:doctor:workspace:epoch' })
-    expect(screen.getByRole('button', { name: '编辑药品 合成对乙酰氨基酚' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '换药 合成对乙酰氨基酚' })).toBeTruthy()
   })
 
   it('未加入的新药输入与既有药品编辑分别保留，切换患者后回到原稿仍可恢复', async () => {
@@ -716,7 +718,7 @@ describe('PrescriptionPage', () => {
       { catalogItemId: medication.id, courseDays: 3, doseText: '500 mg', frequencyCode: 'PRN', routeCode: 'PO', quantity: 6 },
     ] } } } } : {}
     const first = renderPage(overrides)
-    const target = kind === 'edit' ? '编辑药品 合成对乙酰氨基酚' : '添加药品'
+    const target = kind === 'edit' ? '换药 合成对乙酰氨基酚' : '添加药品'
     let dialog = await openComposer(user, target)
     expect(dialog.getByRole('combobox', { name: '剂量' }).textContent).toContain('1 g')
     await user.click(dialog.getByRole('combobox', { name: '疗程' }))
@@ -759,7 +761,7 @@ describe('PrescriptionPage', () => {
       catalogItemId: medication.id, courseDays: 3, doseText: '500 mg', frequencyCode: 'PRN', routeCode: 'PO', quantity: 6,
     }] } } } })
     const issue = await screen.findByRole('button', { name: '开具处方（1）' })
-    await waitFor(() => expect(screen.getByText('处方草稿无法读取或保存，已停止新开具。请确认清空草稿后再试。')).toBeTruthy())
+    await waitFor(() => expect(screen.getByText('处方草稿无法读取或保存，已停止新开具。请删除草稿后再试。')).toBeTruthy())
     expect(issue).toHaveProperty('disabled', true)
   })
 
@@ -769,13 +771,13 @@ describe('PrescriptionPage', () => {
     const dialog = await openComposer(user)
     await user.click(dialog.getByRole('button', { name: '选择 合成对乙酰氨基酚' }))
     await user.click(dialog.getByRole('button', { name: '加入处方' }))
-    await user.click(dialog.getByRole('button', { name: '清空手动草稿' }))
+    await user.click(dialog.getByRole('button', { name: '删除草稿' }))
     let confirmation = within(screen.getByRole('alertdialog'))
     await user.click(confirmation.getByRole('button', { name: '取消' }))
     expect(dialog.getByRole('button', { name: '编辑待开药品 合成对乙酰氨基酚' })).toBeTruthy()
-    await user.click(dialog.getByRole('button', { name: '清空手动草稿' }))
+    await user.click(dialog.getByRole('button', { name: '删除草稿' }))
     confirmation = within(screen.getByRole('alertdialog'))
-    await user.click(confirmation.getByRole('button', { name: '确认清空' }))
+    await user.click(confirmation.getByRole('button', { name: '确认删除' }))
     expect(dialog.getByText('待开具 0 项')).toBeTruthy()
     expect(dialog.queryByRole('button', { name: '编辑待开药品 合成对乙酰氨基酚' })).toBeNull()
   })
@@ -786,14 +788,14 @@ describe('PrescriptionPage', () => {
     const dialog = await openComposer(user)
     await user.click(dialog.getByRole('button', { name: '选择 合成对乙酰氨基酚' }))
     await user.click(dialog.getByRole('button', { name: '加入处方' }))
-    await user.click(dialog.getByRole('button', { name: '清空手动草稿' }))
+    await user.click(dialog.getByRole('button', { name: '删除草稿' }))
     const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('Synthetic storage failure') })
     const confirmation = within(screen.getByRole('alertdialog'))
-    await user.click(confirmation.getByRole('button', { name: '确认清空' }))
+    await user.click(confirmation.getByRole('button', { name: '确认删除' }))
     expect(confirmation.getByText('清空失败，请重试。尚未清除的输入已保留。')).toBeTruthy()
     expect(dialog.getByRole('button', { name: '编辑待开药品 合成对乙酰氨基酚', hidden: true })).toBeTruthy()
     setItem.mockRestore()
-    await user.click(confirmation.getByRole('button', { name: '确认清空' }))
+    await user.click(confirmation.getByRole('button', { name: '确认删除' }))
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
     expect(dialog.getByText('待开具 0 项')).toBeTruthy()
   })
@@ -803,38 +805,30 @@ describe('PrescriptionPage', () => {
     const mounted = renderPage({ detail: { ...detail, medicationConclusion: { draftVersion: 1, draft: { items: [{
       catalogItemId: medication.id, courseDays: 3, doseText: '500 mg', frequencyCode: 'PRN', routeCode: 'PO', quantity: 6,
     }] } } } })
-    await user.click(screen.getByRole('button', { name: '清空手动草稿' }))
-    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '确认清空' }))
+    await user.click(screen.getByRole('button', { name: '删除草稿' }))
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '确认删除' }))
     expect(mounted.props.actions.deleteDraft.onSubmit).toHaveBeenCalledTimes(1)
     expect(screen.getByRole('alertdialog')).toBeTruthy()
     mounted.rerender(<PrescriptionPage {...mounted.props} actions={{ ...mounted.props.actions,
       deleteDraft: { ...mounted.props.actions.deleteDraft, error: new Error('Synthetic delete failure') },
     }} />)
     expect(within(screen.getByRole('alertdialog')).getByRole('alert')).toBeTruthy()
-    expect(screen.getByRole('button', { name: '编辑药品 合成对乙酰氨基酚', hidden: true })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '换药 合成对乙酰氨基酚', hidden: true })).toBeTruthy()
   })
 
-  it('searches issued medication records and returns to the list without changing the prescription', async () => {
-    const user = userEvent.setup()
+  it('已开具只保留处方卡片与药品表，不再提供搜索或空的待开具区', () => {
     const { props } = renderPage({
       detail: { ...detail, medicationConclusion: { draftVersion: 2, prescription: issuedPrescription } },
     })
-
-    const search = screen.getByLabelText('搜索处方药品')
     const list = within(screen.getByRole('region', { name: '药品列表' }))
     expect(list.getByRole('cell', { name: '合成对乙酰氨基酚' })).toBeTruthy()
-    expect(list.getByText(/500 mg/)).toBeTruthy()
     expect(list.getByRole('cell', { name: '合成奥司他韦' })).toBeTruthy()
-    expect(list.getByText(/75 mg/)).toBeTruthy()
+    expect(list.getByText('要改药先撤回处方。')).toBeTruthy()
+    expect(screen.queryByLabelText('搜索处方药品')).toBeNull()
+    expect(screen.queryByRole('region', { name: '待开具处方' })).toBeNull()
+    expect(screen.queryByText(/本次就诊已有有效处方/)).toBeNull()
     expect(screen.queryByLabelText('剂量')).toBeNull()
-
-    fireEvent.change(search, { target: { value: '没有匹配' } })
-    expect(screen.getByText('没有匹配的记录')).toBeTruthy()
-    await user.click(screen.getByRole('button', { name: '查看全部记录' }))
-    expect(list.getByRole('cell', { name: '合成对乙酰氨基酚' })).toBeTruthy()
-    expect(list.getByText(/500 mg/)).toBeTruthy()
     expect(props.actions.withdraw.onSubmit).not.toHaveBeenCalled()
-    expect(props.actions.saveDraft.onSubmit).not.toHaveBeenCalled()
   })
 
   it('previews the unissued draft before confirming no medication', async () => {
@@ -857,7 +851,7 @@ describe('PrescriptionPage', () => {
     expect(props.actions.confirmNoMedication.onSubmit).not.toHaveBeenCalled()
     await user.click(screen.getByRole('button', { name: '开具处方' }))
     // 切回处方模式后草稿原样保留在待开具处方。
-    expect(within(screen.getByRole('region', { name: '待开具处方' })).getByRole('button', { name: '编辑药品 合成对乙酰氨基酚' })).toBeTruthy()
+    expect(within(screen.getByRole('region', { name: '待开具处方' })).getByRole('button', { name: '换药 合成对乙酰氨基酚' })).toBeTruthy()
     await user.click(screen.getByRole('button', { name: '无需用药' }))
     await user.click(screen.getByRole('button', { name: '确认无需用药' }))
     await user.click(within(screen.getByRole('alertdialog', { name: '确认无需用药' })).getByRole('button', { name: '确认无需用药' }))
@@ -878,7 +872,7 @@ describe('PrescriptionPage', () => {
 
     const panel = within(screen.getByRole('region', { name: '待开具处方' }))
     // 规格与厂家等注册信息保留在弹窗条目头中。
-    await user.click(panel.getByRole('button', { name: /^编辑药品 合成参考药品/ }))
+    await user.click(panel.getByRole('button', { name: /^换药 合成参考药品/ }))
     const dialog = within(screen.getByRole('dialog'))
     expect(dialog.getAllByText(/12粒\/盒/).length).toBeGreaterThan(0)
     await user.clear(dialog.getByRole('textbox', { name: '剂量' }))
@@ -916,7 +910,7 @@ describe('PrescriptionPage', () => {
     expect(props.actions.saveDraft.onSubmit).not.toHaveBeenCalled()
 
     // 弹窗内标记非法字段并禁用确认，修正后才能保存修改。
-    fireEvent.click(panel.getByRole('button', { name: /^编辑药品 合成参考药品/ }))
+    fireEvent.click(panel.getByRole('button', { name: /^换药 合成参考药品/ }))
     const dialog = within(screen.getByRole('dialog'))
     expect(dialog.getByLabelText('疗程').getAttribute('aria-invalid')).toBe('true')
     expect(dialog.getByLabelText('数量').getAttribute('aria-invalid')).toBe('true')
@@ -944,19 +938,19 @@ describe('PrescriptionPage', () => {
 
     // 第一条：PRN · 3 天 · 6。
     const panel = within(screen.getByRole('region', { name: '待开具处方' }))
-    await user.click(panel.getByRole('button', { name: /^编辑药品 合成对乙酰氨基酚/ }))
+    await user.click(panel.getByRole('button', { name: /^换药 合成对乙酰氨基酚/ }))
     let dialog = within(screen.getByRole('dialog', { name: '编辑药品' }))
     expect(within(dialog.getByRole('combobox', { name: '剂量' })).getByText('500 mg')).toBeTruthy()
     expect(within(dialog.getByRole('combobox', { name: '频次' })).getByText('必要时（PRN）')).toBeTruthy()
     await user.click(dialog.getByRole('button', { name: '取消' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     // 第二条保留自己的 BID · 5 天 · 10。
-    await user.click(panel.getByRole('button', { name: /^编辑药品 合成第二药品/ }))
+    await user.click(panel.getByRole('button', { name: /^换药 合成第二药品/ }))
     dialog = within(screen.getByRole('dialog', { name: '编辑药品' }))
     expect(within(dialog.getByRole('combobox', { name: '频次' })).getByText('每日两次（BID）')).toBeTruthy()
     await user.click(dialog.getByRole('button', { name: '取消' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    expect(panel.getAllByRole('button', { name: /^编辑药品 / })).toHaveLength(2)
+    expect(panel.getAllByRole('button', { name: /^换药 / })).toHaveLength(2)
   })
 
   it('keeps the eight medication limit and hides incompatible local combinations', async () => {
@@ -989,27 +983,24 @@ describe('PrescriptionPage', () => {
       readOnly: true,
     })
     expect(within(screen.getByRole('region', { name: '药品列表' })).getByRole('cell', { name: '合成对乙酰氨基酚' })).toBeTruthy()
-    expect(screen.getByLabelText('搜索处方药品')).toBeTruthy()
+    expect(screen.queryByText('要改药先撤回处方。')).toBeNull()
     expect(screen.queryByRole('textbox', { name: '搜索药品目录' })).toBeNull()
     expect(screen.queryByLabelText('剂量')).toBeNull()
-    for (const name of ['正式开具处方', '删除处方草稿', '撤回处方', '确认无需用药']) {
+    for (const name of ['正式开具处方', '删除草稿', '撤回处方', '确认无需用药']) {
       expect(screen.queryByRole('button', { name })).toBeNull()
     }
   })
 })
 
 describe('处方页签布局整理', () => {
-  it('将「用药结论方式」放到左主列顶部，右辅助列只保留待开具面板', () => {
+  it('用药结论切换位于处方页签顶部，先于草稿区与待开具面板', () => {
     renderPage()
-    const entry = document.querySelector('[data-order-entry]')
-    expect(entry).not.toBeNull()
-    const mode = within(entry as HTMLElement).getByRole('group', { name: '用药结论方式' })
-    // 结论方式先于目录+表单卡出现，也先于右辅助列的待开具区域。
+    const mode = screen.getByRole('group', { name: '用药结论' })
+    expect(document.querySelector('[data-doctor-order-workspace]')?.contains(mode)).toBe(false)
     expect(mode.compareDocumentPosition(screen.getByRole('region', { name: '填写处方' }))
       & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(mode.compareDocumentPosition(screen.getByRole('region', { name: '待开具处方' }))
       & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(screen.getAllByRole('group', { name: '用药结论方式' })).toHaveLength(1)
   })
 
   it('无需用药结论在左主列内替换目录与表单卡', async () => {
@@ -1030,27 +1021,45 @@ describe('处方页签布局整理', () => {
     expect(screen.queryByRole('region', { name: '药品详情' })).toBeNull()
     const entry = document.querySelector('[data-order-entry]')
     expect(entry?.querySelector('[data-slot="empty"]')).toBeNull()
-    expect(within(entry as HTMLElement).getByText('最多 8 条 · 当前 0 条')).toBeTruthy()
+    expect(within(entry as HTMLElement).getByRole('heading', { name: '处方草稿 0 味' })).toBeTruthy()
     expect(medicationForm().queryByRole('alert')).toBeNull()
     expect(within(screen.getByRole('region', { name: '待开具处方' })).getByRole('button', { name: /^开具处方/ })).toHaveProperty('disabled', true)
   })
 
-  it('有草稿时自动保存状态与删除入口跟随表单区，右辅助列不再放置草稿工具', () => {
+  it('草稿区一行标题放齐味数、保存状态与添加、组套、删除入口，两层草稿只留一个删除入口', () => {
     renderPage({ detail: { ...detail, medicationConclusion: {
       draftVersion: 1, draft: { items: [{ catalogItemId: medication.id, doseText: '500 mg', frequencyCode: 'PRN', routeCode: 'PO', courseDays: 3, quantity: 6 }] },
     } } })
-    const form = screen.getByRole('region', { name: '填写处方' })
-    const tools = form.querySelector('[data-draft-tools]')
-    expect(tools).not.toBeNull()
-    expect(within(tools as HTMLElement).getByRole('button', { name: '删除处方草稿' })).toBeTruthy()
-    expect(within(tools as HTMLElement).getByText('草稿已自动保存')).toBeTruthy()
-    const aside = screen.getByRole('region', { name: '待开具处方' }).parentElement
-    expect(aside?.querySelector('[data-draft-tools]')).toBeNull()
+    const form = within(screen.getByRole('region', { name: '填写处方' }))
+    const title = form.getByRole('heading', { name: '处方草稿 1 味' })
+    const row = within(title.parentElement as HTMLElement)
+    expect(row.getByText('草稿已自动保存')).toBeTruthy()
+    expect(row.getByRole('button', { name: '添加药品' })).toBeTruthy()
+    expect(row.getByRole('button', { name: '删除草稿' })).toBeTruthy()
+    expect(screen.getAllByRole('button', { name: '删除草稿' })).toHaveLength(1)
+    expect(screen.queryByRole('button', { name: '清空手动草稿' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '删除处方草稿' })).toBeNull()
+  })
+
+  it('删除草稿一次确认后先删服务端草稿，回执到达再清本机私稿', async () => {
+    const user = userEvent.setup()
+    const pageActions = createActions()
+    const draftItem = { catalogItemId: medication.id, doseText: '500 mg', frequencyCode: 'PRN', routeCode: 'PO' as const, courseDays: 3, quantity: 6 }
+    const mounted = renderPage({ actions: pageActions, detail: { ...detail, medicationConclusion: { draftVersion: 1, draft: { items: [draftItem] } } } })
+    await user.click(screen.getByRole('button', { name: '删除草稿' }))
+    const dialog = within(screen.getByRole('alertdialog', { name: '确认删除处方草稿' }))
+    expect(dialog.getByText('合成对乙酰氨基酚')).toBeTruthy()
+    await user.click(dialog.getByRole('button', { name: '确认删除' }))
+    expect(pageActions.deleteDraft.onSubmit).toHaveBeenCalledOnce()
+    mounted.rerender(<PrescriptionPage {...mounted.props} actions={{ ...pageActions, deleteDraft: { ...pageActions.deleteDraft, data: { caseId: detail.caseId, draftVersion: 2 } } }}
+      detail={{ ...detail, medicationConclusion: { draftVersion: 2 } }} />)
+    await waitFor(() => expect(screen.getByRole('heading', { name: '处方草稿 0 味' })).toBeTruthy())
+    expect(screen.getByText('处方草稿已删除')).toBeTruthy()
   })
 
   it('无草稿时不渲染空草稿工具块', () => {
     renderPage()
-    expect(screen.queryByRole('button', { name: '删除处方草稿' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '删除草稿' })).toBeNull()
     expect(screen.queryByText('草稿已自动保存')).toBeNull()
   })
 
@@ -1096,7 +1105,7 @@ describe('处方页签布局整理', () => {
     expect(within(statusRow as HTMLElement).getByText('已支付')).toBeTruthy()
     expect(screen.getAllByText('已支付')).toHaveLength(1)
     expect(within(statusRow as HTMLElement).getByText(/处方号 RX-SYNTHETIC-1 ·/)).toBeTruthy()
-    expect(within(statusRow as HTMLElement).getByText(/已开具处方不可直接编辑/)).toBeTruthy()
+    expect(within(statusRow as HTMLElement).getByText(/2 味药/)).toBeTruthy()
     expect(within(statusRow as HTMLElement).getByRole('button', { name: '撤回处方' })).toBeTruthy()
     expect(screen.getByRole('list', { name: '处方进度' })).toBeTruthy()
   })
@@ -1132,8 +1141,8 @@ describe('处方页签布局整理', () => {
 
   it('新增呈现提供英文文案（草稿态与开具态）', () => {
     renderPage({ locale: 'en-US', messages: getWorkspaceMessages('en-US') })
-    expect(screen.getByText('Up to 8 · 0 added')).toBeTruthy()
-    expect(screen.getByRole('group', { name: 'Medication conclusion mode' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Prescription draft · 0' })).toBeTruthy()
+    expect(screen.getByRole('group', { name: 'Medication conclusion' })).toBeTruthy()
 
     renderPage({
       detail: { ...detail, medicationConclusion: { draftVersion: 2, prescription: issuedPrescription } },
@@ -1230,7 +1239,7 @@ describe('处方页签布局整理', () => {
     await user.click(addFromLocal.getByRole('button', { name: '完成选择' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 
-    const editSoleLocal = await openComposer(user, /^编辑药品 合成对乙酰氨基酚/)
+    const editSoleLocal = await openComposer(user, /^换药 合成对乙酰氨基酚/)
     expect(editSoleLocal.getByRole('tab', { name: '本院药房' }).getAttribute('aria-selected')).toBe('true')
     await user.click(editSoleLocal.getByRole('tab', { name: '国家参考目录' }))
     expect(editSoleLocal.getByRole('button', { name: /^选择 合成参考药品/ })).toHaveProperty('disabled', false)
@@ -1247,7 +1256,7 @@ describe('处方页签布局整理', () => {
       } },
       referenceSearch: search,
     })
-    const editReference = await openComposer(user, /^编辑药品 合成参考药品/)
+    const editReference = await openComposer(user, /^换药 合成参考药品/)
     expect(editReference.getByRole('tab', { name: '国家参考目录' }).getAttribute('aria-selected')).toBe('true')
     expect((editReference.getByLabelText('剂量') as HTMLInputElement).value).toBe('75 mg')
     await user.click(editReference.getByRole('button', { name: '取消' }))
@@ -1693,7 +1702,7 @@ describe('处方页签布局整理', () => {
     })
     const user = userEvent.setup()
     const panel = within(screen.getByRole('region', { name: '待开具处方' }))
-    await user.click(panel.getByRole('button', { name: /^编辑药品 依诺肝素钠注射液/ }))
+    await user.click(panel.getByRole('button', { name: /^换药 依诺肝素钠注射液/ }))
     const dialog = within(screen.getByRole('dialog'))
     const routeSelect = dialog.getByRole('combobox', { name: '给药途径' })
     await user.click(routeSelect)
