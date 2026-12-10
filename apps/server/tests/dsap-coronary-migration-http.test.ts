@@ -670,7 +670,7 @@ describe('Coronary Migration: Data Pack, Hospital Separation, Bedside Questionna
     const read = () => fixture.read(role, `${path}/bedside-questionnaire`, bedsideQuestionnaireStateSchema)
     let state = await read()
     const saved = await sendRawJson(fixture, role, `${path}/bedside-questionnaire`, 'PUT', {
-      input: { answers: [{ code: 'smoking-status', textValue: 'never' }], encounterVersion: state.encounterVersion, expectedRevision: state.revision },
+      input: { answers: [{ code: 'smoking-status', textValue: 'never' }, { code: 'synthetic-retained-question', textValue: '旧通用答案' }], encounterVersion: state.encounterVersion, expectedRevision: state.revision },
     })
     expect(saved.status, await saved.clone().text()).toBe(200)
     state = await read()
@@ -686,9 +686,19 @@ describe('Coronary Migration: Data Pack, Hospital Separation, Bedside Questionna
     expect(fixture.runtime.database.driver.prepare(`
       DELETE FROM bedside_questionnaire_answers WHERE workspace_id = ? AND epoch = ? AND subject_kind = ? AND subject_id = ? AND revision = 2
     `).run(scope.workspaceId, scope.epoch, kind, subjectId).changes).toBe(1)
+    expect(fixture.runtime.database.driver.prepare(`
+      UPDATE bedside_questionnaire_answers SET recorded_by_actor_id = ?, recorded_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND subject_kind = ? AND subject_id = ? AND revision = 1
+    `).run('legacy-bedside-author', new Date(Date.parse(scope.virtualTime) - 60_000).toISOString(), scope.workspaceId, scope.epoch, kind, subjectId).changes).toBe(1)
     const ledgerBefore = await fixture.read(role, `${path}/clinical-fact-ledger?categories=bedside-questionnaire`, clinicalFactLedgerSchema)
     expect(ledgerBefore.facts.find(fact => fact.itemCode.code === 'smoking-status')).toMatchObject({ presence: 'present', value: { normalizedValue: 'current' } })
     state = await read()
+    expect(state.items.find(item => item.code === 'smoking-status')).toMatchObject({
+      presence: 'present', textValue: 'current', recordedAt: state.legacyRiskAssessment.recordedAt, recordedBy: state.legacyRiskAssessment.recordedBy,
+    })
+    expect(state.items.find(item => item.code === 'synthetic-retained-question')).toMatchObject({
+      presence: 'present', textValue: '旧通用答案', recordedAt: new Date(Date.parse(scope.virtualTime) - 60_000).toISOString(), recordedBy: 'legacy-bedside-author',
+    })
     const unrelated = await sendRawJson(fixture, role, `${path}/bedside-questionnaire`, 'PUT', {
       input: { answers: [{ code: 'synthetic-unrelated-question', presence: 'unknown' }], encounterVersion: state.encounterVersion, expectedRevision: state.revision },
     })

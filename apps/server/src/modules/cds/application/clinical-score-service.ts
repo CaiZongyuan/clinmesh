@@ -991,12 +991,14 @@ export class ClinicalScoreService {
             : typeof rawVal === 'number' && spec.unit
               ? `${rawVal} ${spec.unit}`
               : String(rawVal)
+      const usesRiskSource = stored === undefined
+        || (legacyRiskAssessment.revision > (answerRow?.revision ?? 0) && LEGACY_BEDSIDE_QUESTIONNAIRE_FIELDS.some(field => field.code === code))
       const recordedAt = presence === 'not-asked'
         ? null
-        : (stored !== undefined ? answerRow?.recordedAt : legacyRiskAssessment.recordedAt) ?? null
+        : (usesRiskSource ? legacyRiskAssessment.recordedAt : answerRow?.recordedAt) ?? null
       const recordedBy = presence === 'not-asked'
         ? null
-        : (stored !== undefined ? answerRow?.recordedByActorId : legacyRiskAssessment.recordedBy) ?? null
+        : (usesRiskSource ? legacyRiskAssessment.recordedBy : answerRow?.recordedByActorId) ?? null
 
       itemsByCode.set(code, {
         ...(typeof rawVal === 'boolean' ? { booleanValue: rawVal } : {}),
