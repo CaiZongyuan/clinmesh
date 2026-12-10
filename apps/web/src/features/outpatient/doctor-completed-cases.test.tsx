@@ -67,6 +67,32 @@ it('matches each completed diagnosis milestone to its own revision instead of re
   expect(events[2]!.textContent).toContain('合成第三轮诊断 (SYN-3) · 确诊')
 })
 
+it.each([
+  ['Condition/condition-current-primary', true],
+  ['Condition/condition-current-secondary', true],
+  ['Condition/condition-earlier-primary', false],
+  ['DiagnosisConfirmation/diagnosis-earlier', false],
+] as const)('resolves a Condition diagnosis milestone only when its exact current entry matches: %s', (reference, hasDetails) => {
+  const detail = doctorCompletedCaseDetailSchema.parse({
+    caseId: 'case-condition-milestone', clinicalDocuments: [], completedAt: '2026-12-09T06:40:00Z',
+    encounter: { id: 'encounter-condition-milestone', status: 'completed', versionId: '4' },
+    patient: { id: 'patient-condition-milestone', name: '合成首期病例患者', identifier: 'CM-SYN-CONDITION', birthDate: '1990-01-01', gender: 'male', synthetic: true, versionId: '1' },
+    diagnosis: {
+      id: 'legacy-condition-current-primary', revisionNumber: 1, confirmedAt: '2026-12-09T06:30:00Z', provenanceId: 'provenance-condition-current',
+      entries: [
+        { code: 'SYN-PRIMARY', display: '合成当前主诊断', conditionId: 'condition-current-primary', conditionVersion: '1', role: 'primary', verificationStatus: 'confirmed', system: 'urn:synthetic:diagnosis' },
+        { code: 'SYN-SECONDARY', display: '合成当前次诊断', conditionId: 'condition-current-secondary', conditionVersion: '1', role: 'secondary', verificationStatus: 'confirmed', system: 'urn:synthetic:diagnosis' },
+      ],
+    },
+    diagnosisHistory: [], laboratoryRequests: [],
+    timeline: [{ kind: 'diagnosis-confirmed', occurredAt: '2026-12-09T06:30:00Z', reference, relatedReferences: [] }],
+  })
+  render(<CompletedCaseTimeline detail={detail} catalog={undefined} locale="zh-CN" />)
+  const event = within(screen.getByRole('region', { name: '诊疗时间线' })).getByRole('listitem')
+  expect(event.textContent?.includes('主诊断：合成当前主诊断 (SYN-PRIMARY) · 确诊；次要诊断 1 项')).toBe(hasDetails)
+  expect(event.textContent).not.toContain(reference)
+})
+
 describe('DoctorCompletedCaseLibrary prescription check elements', () => {
   it('renders prescriber name, strength & package, Chinese frequency, and unit with catalog fallback', async () => {
     const patient = {

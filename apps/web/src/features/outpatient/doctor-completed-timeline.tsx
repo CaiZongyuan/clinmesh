@@ -305,8 +305,10 @@ function describeEvent(
       }
     }
     case 'diagnosis-confirmed': {
+      const current = detail.diagnosis
       const diagnosis = detail.diagnosisHistory?.find(revision => event.reference === `DiagnosisConfirmation/${revision.id}`)
-        ?? (event.reference === `DiagnosisConfirmation/${detail.diagnosis?.id}` ? detail.diagnosis : undefined)
+        ?? (current !== undefined && (event.reference === `DiagnosisConfirmation/${current.id}`
+          || current.entries.some(entry => event.reference === `Condition/${entry.conditionId}`)) ? current : undefined)
       if (diagnosis === undefined) return { detailLines: [], tone: 'info' }
       const primary = diagnosis.entries.find(entry => entry.role === 'primary') ?? diagnosis.entries[0]
       const secondaryCount = diagnosis.entries.filter(entry => entry.role === 'secondary').length
