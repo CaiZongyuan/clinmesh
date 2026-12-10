@@ -2,12 +2,14 @@ import { diseasePackRuntimeBundleSchema } from '@clinmesh/contracts/disease-pack
 import { doctorCaseDetailSchema } from '@clinmesh/contracts/his'
 import { startBrowserServer } from '../../server/tests/browser-server.ts'
 import { persona, startConsultationCase, StubSyntheaProvider } from '../../server/tests/fixtures/consultation.ts'
-import { createDiseasePackPreloadE2eResponder, PRELOAD_E2E_PATIENT_REPLY } from '../../server/tests/fixtures/disease-pack-preload-e2e.ts'
+import { createDiseasePackPreloadE2eResponder, createDiseasePackPreloadTestOptions, PRELOAD_E2E_PATIENT_REPLY, SYNTHETIC_PRELOAD_PACK_ID } from '../../server/tests/fixtures/disease-pack-preload-e2e.ts'
 import { expect, test } from './fixtures.ts'
 import { collapseFloatingConsultation, openFloatingConsultation } from './workspace-tabs.fixture.ts'
 
 test('preloads a possible disease pathway during real outpatient dialogue, shares it with the header, and persists dismissal without confirming a diagnosis', async ({ page, webRoot }) => {
+  const fixture = await createDiseasePackPreloadTestOptions()
   const server = await startBrowserServer(webRoot, {
+    ...fixture.options,
     mockResponder: createDiseasePackPreloadE2eResponder(),
     mockTokensPerSecond: 10_000,
     syntheaProvider: new StubSyntheaProvider(),
@@ -17,6 +19,9 @@ test('preloads a possible disease pathway during real outpatient dialogue, share
         throw new Error(`Unexpected direct provider call: ${input.schemaName}`)
       },
     },
+  }).catch(async error => {
+    await fixture.close()
+    throw error
   })
   try {
     const started = await startConsultationCase(server.runtime, server.password, server.origin)
@@ -42,7 +47,7 @@ test('preloads a possible disease pathway during real outpatient dialogue, share
     await consultation.getByRole('textbox', { name: '向患者提问', exact: true }).fill('请说说这次胸部不舒服的情况。')
     await consultation.getByRole('button', { name: '向患者提问', exact: true }).click()
     await expect(consultation.getByText(PRELOAD_E2E_PATIENT_REPLY, { exact: true })).toBeVisible()
-    const candidate = sidebar.getByTestId('disease-pack-preload-coronary-cad')
+    const candidate = sidebar.getByTestId(`disease-pack-preload-${SYNTHETIC_PRELOAD_PACK_ID}`)
     await expect(candidate).toBeVisible({ timeout: 15_000 })
     await expect(candidate.getByText('待排 · 已预加载')).toBeVisible()
     await expect(page.getByRole('dialog', { name: '专病包', exact: true })).toHaveCount(0)
@@ -54,9 +59,9 @@ test('preloads a possible disease pathway during real outpatient dialogue, share
       return diseasePackRuntimeBundleSchema.parse(await response.json())
     }
     const runtime = await readRuntime()
-    const preload = runtime.preloads?.find(item => item.packId === 'coronary-cad')
+    const preload = runtime.preloads?.find(item => item.packId === SYNTHETIC_PRELOAD_PACK_ID)
     expect(preload).toBeDefined()
-    expect(runtime.packs.find(item => item.packId === 'coronary-cad')?.activationStatus).toBe('inactive')
+    expect(runtime.packs.find(item => item.packId === SYNTHETIC_PRELOAD_PACK_ID)?.activationStatus).toBe('inactive')
     const detailResponse = await page.request.get(`${server.origin}/api/his/v1/doctor/cases/${started.outpatientCaseId}`)
     expect(doctorCaseDetailSchema.parse(await detailResponse.json()).diagnosis?.confirmation).toBeUndefined()
 
@@ -67,10 +72,10 @@ test('preloads a possible disease pathway during real outpatient dialogue, share
     await collapseFloatingConsultation(page)
     await page.getByRole('button', { name: /专病包.*待排 1/ }).click()
     const popover = page.getByRole('dialog', { name: '专病包', exact: true })
-    await expect(popover.getByTestId('disease-pack-preload-coronary-cad')).toBeVisible()
+    await expect(popover.getByTestId(`disease-pack-preload-${SYNTHETIC_PRELOAD_PACK_ID}`)).toBeVisible()
     await popover.getByRole('button', { name: '本次忽略', exact: true }).click()
     await expect(candidate).toHaveCount(0)
-    await expect(popover.getByTestId('disease-pack-preload-coronary-cad')).toHaveCount(0)
+    await expect(popover.getByTestId(`disease-pack-preload-${SYNTHETIC_PRELOAD_PACK_ID}`)).toHaveCount(0)
     await page.keyboard.press('Escape')
     expect((await readRuntime()).preloads ?? []).toHaveLength(0)
 
@@ -80,6 +85,7 @@ test('preloads a possible disease pathway during real outpatient dialogue, share
     const currentDetail = await page.request.get(`${server.origin}/api/his/v1/doctor/cases/${started.outpatientCaseId}`)
     expect(doctorCaseDetailSchema.parse(await currentDetail.json()).diagnosis?.confirmation).toBeUndefined()
   } finally {
-    await server.close()
+    try { await server.close() }
+    finally { await fixture.close() }
   }
 })
