@@ -62,7 +62,8 @@ import {
   type PackMatchedCondition,
   type PublicLayerPolicyInput,
 } from '@clinmesh/core/disease-pack'
-import { getPlatformOperator, listPlatformOperators, selectPlatformOperatorFacts, type PlatformOperatorDefinition } from '@clinmesh/core/platform-operators'
+import { matchesCoronaryStent } from '@clinmesh/core/clinical-score-input-rules'
+import { deriveAcuteMeasurementInputs, deriveAdmissionVitalInputs, derivePlatformClinicalHistory, getPlatformOperator, listPlatformOperators, selectPlatformOperatorFacts, type PlatformOperatorDefinition } from '@clinmesh/core/platform-operators'
 import { toFactVersionRefs } from '@clinmesh/core/clinical-prompt-cards'
 import {
   AuditQuery,
@@ -907,7 +908,8 @@ export class DiseasePackRuntimeService {
     operator: PlatformOperatorDefinition,
   ): PlatformOperatorResult {
     const params = resolveOperatorParams(operator, input.params)
-    const operatorInput = this.#buildOperatorInput(input, asOf, operator, params, facts => selectPlatformOperatorFacts(facts, operator, params))
+    const operatorInput = this.#buildOperatorInput(input, asOf, operator, params, facts => selectPlatformOperatorFacts(facts, operator, params), operator.formula !== undefined)
+    if (input.encounterId !== undefined && operatorInput.subject?.presentation?.encounterId !== input.encounterId) return { kind: 'unavailable', reason: 'insufficient-input' }
     return this.#applyFindingAnchors(input, asOf, parsePlatformOperatorResult(operator.evaluate(operatorInput), operator.outputKind))
   }
 
@@ -937,15 +939,95 @@ export class DiseasePackRuntimeService {
     declaration: Pick<DiseasePackOperatorDeclaration, 'inputCategories' | 'maxInputFacts'>,
     params: PlatformOperatorInput['params'],
     selectFacts?: (facts: readonly ClinicalFact[]) => readonly ClinicalFact[],
+    withScoreContext = false,
   ): PlatformOperatorInput {
     const ledger = this.#factLedger.buildInternalLedger(
       input.context,
       { id: input.patientId, kind: 'patient', patientId: input.patientId },
-      { asOf, includeSuperseded: false },
+      { asOf, includeSuperseded: true },
     )
-    const facts = selectScorableFactsForOperator(selectFacts?.(ledger.facts) ?? ledger.facts, declaration)
-    const subject = deriveOperatorSubject(this.#safeReadPatientResource(input.context, input.patientId), asOf)
-    return { asOf, facts, params, ...(subject === undefined ? {} : { subject }) }
+    const patient = this.#safeReadPatientResource(input.context, input.patientId)
+    const subject = deriveOperatorSubject(patient, asOf)
+    if (!withScoreContext) return { asOf, facts: selectScorableFactsForOperator(selectFacts?.(ledger.facts) ?? ledger.facts, declaration), params,
+      ...(subject === undefined ? {} : { subject }) }
+    const allFacts = ledger.facts.map(fact => fact.sourceContext === undefined ? fact : {
+      ...fact, sourceContext: { ...fact.sourceContext,
+        ageYears: deriveOperatorSubject(patient, fact.sourceContext.onsetAt ?? fact.sourceContext.measuredAt ?? fact.effectiveAt ?? asOf)?.ageYears ?? null },
+    })
+    const facts = selectScorableFactsForOperator(selectFacts?.(allFacts) ?? allFacts, declaration)
+    const rawPresentation = this.#operatorPresentation(input, asOf, allFacts, patient)
+    const historicalMeasurements = allFacts.filter(f => f.recordStatus !== 'entered-in-error'
+      && f.ineligibleReasons.every(reason => reason === 'expired' || reason === 'superseded' && f.sourceContext?.vitalRevision !== undefined))
+    const presentation = rawPresentation === undefined ? undefined : { ...rawPresentation,
+      ...deriveAcuteMeasurementInputs(historicalMeasurements.filter(f => f.category === 'laboratory'), rawPresentation),
+      ...(rawPresentation.kind !== 'inpatient' ? {} : deriveAdmissionVitalInputs(historicalMeasurements.filter(f => f.sourceContext?.vitalRevision !== undefined), rawPresentation)),
+    }
+    const clinicalHistory = derivePlatformClinicalHistory(allFacts.filter(f => f.recordStatus !== 'entered-in-error'
+      && f.ineligibleReasons.every(reason => reason === 'expired')), subject)
+    return { asOf, facts, params, ...(subject === undefined ? {} : { subject: { ...subject, clinicalHistory, ...(presentation === undefined ? {} : { presentation }) } }) }
+  }
+
+  #operatorPresentation(
+    input: ExecuteDiseasePackOperatorInput,
+    asOf: string,
+    facts: readonly ClinicalFact[],
+    patient: Record<string, unknown> | null,
+  ): NonNullable<NonNullable<PlatformOperatorInput['subject']>['presentation']> | undefined {
+    const encounterSchema = z.object({
+      id: z.string(), status: z.string(),
+      class: z.array(z.object({ coding: z.array(z.object({ code: z.string().optional() }).loose()).optional() }).loose()).optional(),
+      actualPeriod: z.object({ start: z.string().optional(), end: z.string().optional() }).loose().optional(),
+      period: z.object({ start: z.string().optional(), end: z.string().optional() }).loose().optional(),
+    }).loose()
+    const encounters: Array<z.infer<typeof encounterSchema>> = []
+    const query = new URLSearchParams({ patient: `Patient/${input.patientId}`, _count: '100' })
+    for (;;) {
+      const page = this.#fhir.search(input.context, 'Encounter', query)
+      for (const raw of page.resources) {
+        const parsed = encounterSchema.safeParse(raw)
+        if (parsed.success && !['planned', 'cancelled', 'entered-in-error'].includes(parsed.data.status)
+          && isAtOrBeforeCutoff(parsed.data.actualPeriod?.start ?? parsed.data.period?.start, asOf)) encounters.push(parsed.data)
+      }
+      if (page.nextCursor === undefined) break
+      query.set('_cursor', page.nextCursor)
+    }
+    encounters.sort((a, b) => (parseIsoTimestampMs(b.actualPeriod?.start ?? b.period?.start) ?? 0)
+      - (parseIsoTimestampMs(a.actualPeriod?.start ?? a.period?.start) ?? 0) || a.id.localeCompare(b.id))
+    const encounter = input.encounterId === undefined ? encounters[0] : encounters.find(e => e.id === input.encounterId)
+    if (encounter === undefined) return undefined
+    const startedAt = encounter.actualPeriod?.start ?? encounter.period?.start ?? null
+    const kind = encounter.class?.some(c => c.coding?.some(code => code.code === 'IMP')) ? 'inpatient' : 'outpatient'
+    const encounterFacts = facts.filter(f => f.sourceContext?.encounterId === encounter.id && f.presence === 'present')
+    const earliest = (matching: readonly ClinicalFact[]) => matching.map(f => f.effectiveAt).filter((time): time is string => time !== null && isAtOrBeforeCutoff(time, asOf))
+      .sort((a, b) => Date.parse(a) - Date.parse(b))[0] ?? null
+    let pciDaptIndication = false
+    if (kind === 'inpatient') {
+      const query = new URLSearchParams({ patient: `Patient/${input.patientId}`, _count: '100' })
+      const requestSchema = z.object({ status: z.string(), encounter: z.object({ reference: z.string().optional() }).loose().optional(),
+        authoredOn: z.string().optional(), code: z.object({
+          coding: z.array(z.object({ code: z.string().optional(), display: z.string().optional() }).loose()).optional(), text: z.string().optional(),
+        }).loose().optional(),
+      }).loose()
+      for (;;) {
+        const page = this.#fhir.search(input.context, 'ServiceRequest', query)
+        for (const raw of page.resources) {
+          const parsed = requestSchema.safeParse(raw)
+          if (!parsed.success || parsed.data.encounter?.reference !== `Encounter/${encounter.id}` || !['active', 'completed', 'on-hold'].includes(parsed.data.status)
+            || parsed.data.authoredOn !== undefined && !isAtOrBeforeCutoff(parsed.data.authoredOn, asOf)) continue
+          const codings = parsed.data.code?.coding ?? []
+          pciDaptIndication ||= matchesCoronaryStent(codings.flatMap(c => c.code === undefined ? [] : [c.code]), [parsed.data.code?.text, ...codings.map(c => c.display)].filter(Boolean).join(' '))
+        }
+        if (page.nextCursor === undefined) break
+        query.set('_cursor', page.nextCursor)
+      }
+    }
+    return {
+      encounterId: encounter.id, kind, startedAt, admissionAt: kind === 'inpatient' ? startedAt : null, pciDaptIndication,
+      ageYears: startedAt === null ? null : deriveOperatorSubject(patient, startedAt)?.ageYears ?? null,
+      earliestSurgeryAt: earliest(encounterFacts.filter(f => f.category === 'procedure' && f.sourceStatus === 'completed')),
+      earliestMedicationAt: earliest(encounterFacts.filter(f => f.category === 'medication'
+        && f.medicationExposure?.resourceType === 'MedicationAdministration' && f.medicationExposure.status === 'completed')),
+    }
   }
 
   #safeReadPatientResource(

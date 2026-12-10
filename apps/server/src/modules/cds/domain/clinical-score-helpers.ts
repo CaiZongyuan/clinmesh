@@ -22,8 +22,7 @@ export const ANTIHYPERTENSIVE_CLASSES: ReadonlySet<string> = new Set([
   'thiazide',
 ])
 
-export const ANTIHYPERTENSIVE_TEXT_PATTERN = /氨氯地平|硝苯地平|非洛地平|培哚普利|依那普利|贝那普利|雷米普利|缬沙坦|氯沙坦|厄贝沙坦|替米沙坦|奥美沙坦|沙库巴曲缬沙坦|美托洛尔|比索洛尔|卡维地洛|呋塞米|托拉塞米|螺内酯|氢氯噻嗪|吲达帕胺|amlodipine|nifedipine|perindopril|valsartan|losartan|irbesartan|telmisartan|metoprolol|bisoprolol|carvedilol|furosemide|spironolactone|hydrochlorothiazide|indapamide/i
-export const PURE_ANTIHYPERTENSIVE_TEXT_PATTERN = /氨氯地平|硝苯地平|非洛地平|拉西地平|氢氯噻嗪|吲达帕胺|amlodipine|nifedipine|felodipine|lacidipine|hydrochlorothiazide|indapamide|chlorthalidone/i
+export { ANTIHYPERTENSIVE_TEXT_PATTERN, PURE_ANTIHYPERTENSIVE_TEXT_PATTERN } from '@clinmesh/core/clinical-score-input-rules'
 
 export const LIPID_LOWERING_CLASSES: ReadonlySet<string> = new Set([
   'cholesterol-absorption-inhibitor',
@@ -291,75 +290,8 @@ export function parseResourceTimestampMs(iso: string | undefined): number | unde
   return Number.isFinite(parsed) ? parsed : undefined
 }
 
-export function hasPositiveStDeviationText(text: string): boolean {
-  const positivePattern = /ST\s*段?\s*(?:抬高|压低|下移|上抬|偏移|移位)|ST[- ]?(?:segment\s*)?(?:elevation|depression|deviation)/gi
-  for (const clause of text.split(/[，。；,;！!\r\n]+/)) {
-    const trimmed = clause.trim()
-    if (!trimmed) continue
-    for (const stMatch of trimmed.matchAll(positivePattern)) {
-      const idx = stMatch.index ?? 0
-      const prefix = trimmed.slice(0, idx)
-      const negMatches = [...prefix.matchAll(/(?:无|未见|否认|排除|\bno\b|\bwithout\b)/gi)]
-      const lastNeg = negMatches.at(-1)
-      if (lastNeg !== undefined) {
-        const between = prefix.slice(lastNeg.index ?? 0)
-        if (!/(?:但|而|可见|伴|提示|呈|\bbut\b|\bwith\b)/i.test(between)) {
-          continue
-        }
-      }
-      return true
-    }
-  }
-  return false
-}
-
-export function countClusteredEventDays(days: readonly string[]): number {
-  const sorted = [...new Set(days)].sort()
-  let clusters = 0
-  let anchorMs: number | undefined
-  for (const day of sorted) {
-    const ms = Date.parse(day)
-    if (!Number.isFinite(ms)) continue
-    if (anchorMs === undefined || (ms - anchorMs) / 86_400_000 > 28) {
-      clusters += 1
-      anchorMs = ms
-    }
-  }
-  return clusters
-}
-
-export function hasPositiveStElevationText(text: string): boolean {
-  const positivePattern = /ST\s*段?\s*(?:抬高|上抬|弓背向上)|ST[- ]?(?:segment\s*)?elevation/gi
-  for (const clause of text.split(/[，。；,;！!\r\n]+/)) {
-    const trimmed = clause.trim()
-    if (!trimmed) continue
-    for (const stMatch of trimmed.matchAll(positivePattern)) {
-      const idx = stMatch.index ?? 0
-      const prefix = trimmed.slice(0, idx)
-      if (/(?:非|non[- ]?)\s*$/i.test(prefix)) continue
-      const negMatches = [...prefix.matchAll(/(?:无|未见|否认|排除|\bno\b|\bwithout\b)/gi)]
-      const lastNeg = negMatches.at(-1)
-      if (lastNeg !== undefined) {
-        const between = prefix.slice(lastNeg.index ?? 0)
-        if (!/(?:但|而|可见|伴|提示|呈|\bbut\b|\bwith\b)/i.test(between)) {
-          continue
-        }
-      }
-      return true
-    }
-  }
-  return false
-}
-
-export function isExplicitNormalStLead(value: unknown, interpretation?: string): boolean {
-  if (typeof value !== 'string') return false
-  if (interpretation === 'abnormal' || interpretation === 'high' || interpretation === 'low' || interpretation === 'critical') {
-    return false
-  }
-  const trimmed = value.trim()
-  if (!trimmed || hasPositiveStDeviationText(trimmed)) return false
-  return /^(?:未见明显异常|正常|大致正常|(?:未见|无|否认)(?:明显)?\s*ST(?:[- ]?T|\s*段)?(?:\s*(?:改变|异常|抬高|压低|下移|上抬|偏移|移位|或|及|、|ST(?:\s*段)?))+)$/i.test(trimmed)
-}
+export { hasPositiveStDeviationText, hasPositiveStElevationText, isExplicitNormalStLead } from '@clinmesh/core/clinical-score-input-rules'
+export { countClusteredEventDays } from '@clinmesh/core/platform-operators'
 
 export function findLatestSameSpecimenTcHdlPair<
   TTc extends { source: ClinicalScoreSourceReference; specimenKey: string; value: { unit: string; value: number } },

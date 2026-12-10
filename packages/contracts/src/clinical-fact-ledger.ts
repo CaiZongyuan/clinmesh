@@ -143,7 +143,28 @@ export const clinicalFactMedicationExposureSchema = z.object({
 }).strict()
 export type ClinicalFactMedicationExposure = z.infer<typeof clinicalFactMedicationExposureSchema>
 
+export const clinicalFactSourceContextSchema = z.object({
+  encounterId: nonEmpty.nullable(),
+  recordId: nonEmpty.optional(),
+  specimenGroup: nonEmpty.optional(),
+  codes: z.array(nonEmpty).max(64),
+  text: s,
+  clinicalStatus: nonEmpty.nullable(),
+  onsetAt: dt.nullable(),
+  measuredAt: dt.nullable().optional(),
+  cardiacBiomarkerElevated: z.boolean().nullable().optional(),
+  vitalRevision: z.number().int().positive().optional(),
+  ecg: z.object({
+    stElevation: z.boolean(),
+    stDeviation: z.boolean().nullable(),
+    explicitNonStElevation: z.boolean(),
+  }).strict().optional(),
+  ageYears: z.number().int().min(0).max(150).nullable().optional(),
+}).strict()
+export type ClinicalFactSourceContext = z.infer<typeof clinicalFactSourceContextSchema>
+
 export const clinicalFactSchema = z.object({
+  sourceContext: clinicalFactSourceContextSchema.optional(),
   factId: nonEmpty,
   category: clinicalFactCategorySchema,
   itemCode: clinicalFactItemCodeSchema,

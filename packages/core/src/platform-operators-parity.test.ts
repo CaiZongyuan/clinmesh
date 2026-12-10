@@ -123,6 +123,15 @@ function primaryPrevention(ageYears: number, smoking: 'current' | 'never', systo
 }
 
 describe('ASCVD 标本与降脂治疗语义对拍', () => {
+  it.each([false, true])('原生同源报告的标本组保留旧提取器配对，显式不同 Specimen 仍不配对：%s', different => {
+    const { objective, request } = primaryPrevention(50, 'current', 148, 6.5, 1.1, 2.2)
+    objective.sameSpecimenTcHdl = !different
+    const facts = request.facts.map(f => !['2093-3', '2085-9'].includes(f.itemCode.code) ? f : { ...f,
+      specimenOrSite: different ? f.specimenOrSite : null,
+      sourceContext: { encounterId: null, codes: [f.itemCode.code], text: f.itemCode.display, clinicalStatus: null, onsetAt: null, specimenGroup: 'DiagnosticReport/original' },
+    })
+    compare('ascvd-ldl-target', 'ascvd-ldl-target', { ...request, facts }, objective)
+  })
   it('重复用药记录仍以首次治疗前的血脂作为基线，不把治疗后结果当作基线', () => {
     const { objective, request } = primaryPrevention(52, 'never', 122, 3.9, 1.3, 2.1)
     objective.lipidLoweringMedicationActive = { value: true }

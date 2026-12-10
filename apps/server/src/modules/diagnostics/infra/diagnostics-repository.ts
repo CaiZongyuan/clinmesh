@@ -2037,6 +2037,10 @@ export class DiagnosticsRepository {
 
   // ── Peer-port own-table read helpers (clinical-evidence / billing / cds / agent-runtime) ──
 
+  listPatientEcgExaminationReports(context: RepoScope, patientId: string): Array<{ diagnosticReportId: string; contentJson: string }> {
+    return this.#requestContexts.listCaseIdsByPatientId(context, patientId).flatMap(caseId => this.listCaseEcgExaminationReports(context, caseId))
+  }
+
   listPatientLaboratoryRequests(
     context: RepoScope,
     patientId: string,

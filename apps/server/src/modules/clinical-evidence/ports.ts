@@ -215,6 +215,9 @@ export interface InpatientSubjectResolverPort {
 }
 
 export interface ClinicalEvidenceDiagnosticsReadPort {
+  listPatientEcgExaminationReports?(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>, patientId: string,
+  ): ReadonlyArray<{ readonly diagnosticReportId: string; readonly contentJson: string }>
   listPatientLaboratoryRequests(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     patientId: string,
@@ -521,6 +524,7 @@ export type ExecuteDiseasePackOperatorInput = {
   readonly operatorVersion?: number | undefined
   readonly params?: Readonly<Record<string, OperatorParamValue>> | undefined
   readonly patientId: string
+  readonly encounterId?: string | undefined
 } & (
   | { readonly packId: string; readonly packVersion: string }
   | { readonly packId?: undefined; readonly packVersion?: undefined }
