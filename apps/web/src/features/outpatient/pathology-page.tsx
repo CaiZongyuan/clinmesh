@@ -54,6 +54,7 @@ import {
   findOpenDraftGroup,
 } from '../clinical-proposal/index.ts'
 import { buildSafeChangesetRowId, useOutpatientChangeset } from './outpatient-changeset-context.tsx'
+import { useReportViewerDisplay } from './use-report-viewer-display.ts'
 import { OutpatientInvestigationDraftList } from './outpatient-investigation-draft-list.tsx'
 
 interface PathologyRequestState {
@@ -209,8 +210,6 @@ function PathologyRequestItem({ actionContext, actions, active, locale, readOnly
   const diagnosticReportId = request.report?.diagnosticReportId
   const studyId = request.report?.studyId
   const displayIdentity = JSON.stringify([diagnosticReportId, request.report?.diagnosticReportVersion, studyId])
-  const [displayedReport, setDisplayedReport] = useState<string | null>(null)
-  useEffect(() => { if (!viewerOpen) setDisplayedReport(null) }, [viewerOpen])
   const study = useQuery({
     enabled: viewerOpen && studyId !== undefined,
     gcTime: 0,
@@ -222,9 +221,11 @@ function PathologyRequestItem({ actionContext, actions, active, locale, readOnly
     ? undefined
     : { loadBlock: (path, signal) => getImagingStudyBlock(studyId, path, signal), study: study.data },
   [study.data, studyId])
+  const viewerMounted = viewerOpen && !study.isPending && !study.isError && source !== undefined
+  const display = useReportViewerDisplay(displayIdentity, viewerMounted ? source : undefined)
   const handleSlideShown = useCallback(() => {
-    if (diagnosticReportId !== undefined) { view.markShown(diagnosticReportId); setDisplayedReport(displayIdentity) }
-  }, [diagnosticReportId, displayIdentity, view])
+    if (diagnosticReportId !== undefined && display.markShown()) view.markShown(diagnosticReportId)
+  }, [diagnosticReportId, display.markShown, view])
   return (
     <li className="border-t py-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -245,7 +246,7 @@ function PathologyRequestItem({ actionContext, actions, active, locale, readOnly
         <>
           <ReportText locale={locale} report={request.report} />
           <div className="mt-2 flex flex-wrap items-center gap-2">
-            {actionContext === undefined ? null : <OutpatientReportAcknowledgement context={actionContext} record={{ kind: 'pathology', request, title: request.service.name }} locale={locale} readOnly={readOnly} ready={!imagingViewerEnabled || (viewerOpen && displayedReport === displayIdentity && study.data?.available === true && !study.isError)} />}
+            {actionContext === undefined ? null : <OutpatientReportAcknowledgement context={actionContext} record={{ kind: 'pathology', request, title: request.service.name }} locale={locale} readOnly={readOnly} ready={!imagingViewerEnabled || display.shown} />}
             {imagingViewerEnabled ? (
               <Button onClick={() => view.setOpen(request.id, !viewerOpen)} size="sm" variant="outline">
                 {viewerOpen ? (zh ? '收起切片' : 'Hide slide') : (zh ? '打开切片' : 'Open slide')}
@@ -279,7 +280,7 @@ function PathologyRequestItem({ actionContext, actions, active, locale, readOnly
             </Alert>
           ) : (
             <div className="mt-2">
-              <ImagingViewerSlot key={studyId} locale={locale} onFrameShown={handleSlideShown} source={source} />
+              <ImagingViewerSlot key={display.generation} locale={locale} onFrameShown={handleSlideShown} source={source} />
             </div>
           )}
           {request.previousReports.length === 0 ? null : (

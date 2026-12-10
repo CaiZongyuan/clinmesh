@@ -145,6 +145,34 @@ it.each([0, 1, 2])('仅至少两份待阅报告提供连续阅读入口（%i）'
   else expect(screen.queryByRole('button', { name: '连续阅读报告' })).toBeNull()
 })
 
+it('未选择报告时隐藏零计数，保留实际待确认和已选数量', async () => {
+  server(2)
+  const user = userEvent.setup()
+  mount()
+  await user.click(await screen.findByRole('button', { name: '连续阅读报告' }))
+  const pending = within(screen.getByRole('region', { name: '报告完整待确认清单' }))
+  expect(pending.getByRole('heading', { name: '待确认' })).toBeTruthy()
+  expect(pending.queryByText(/0\/20|已选 0/)).toBeNull()
+  await readAndSelect(user, [1])
+  expect(pending.getByRole('heading', { name: '待确认 1/20 · 已选 1' })).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: '清空已阅选择' }))
+  expect(pending.getByRole('heading', { name: '待确认 1/20' })).toBeTruthy()
+  expect(pending.queryByText(/已选 0/)).toBeNull()
+})
+
+it('没有待阅报告时隐藏待阅零计数并保留实际申请数量', async () => {
+  const api = server(1)
+  const request = api.get().laboratoryRequests!.requests[0]!
+  api.update({ ...api.get(), laboratoryRequests: { ...api.get().laboratoryRequests, requests: [{ ...request, status: 'acknowledged', report: {
+    ...request.report, acknowledgement: { id: 'ack-1', acknowledgedAt: '2026-10-10T11:00:00+08:00', acknowledgedBy: session.actor.practitionerId },
+  } }] } })
+  mount()
+  await userEvent.setup().click(await screen.findByRole('button', { name: '查看报告' }))
+  const list = within(screen.getByRole('region', { name: '报告列表' }))
+  expect(list.getByText('全部申请 1', { exact: true })).toBeTruthy()
+  expect(list.queryByText(/待阅 0/)).toBeNull()
+})
+
 it('ECG与TTE纯文本报告打开后逐项已阅，无影像请求', async () => {
   const api = server(0), user = userEvent.setup(); api.controls.loseSecond = false
   api.update({ ...api.get(), examinationRequests: { draftVersion: 0, requests: [examinationFixture(), examinationFixture(true)] } })
@@ -281,7 +309,10 @@ it('发送前卸载并退出仍保留原意图，不重新写回未发送的选�
   await waitFor(() => expect(screen.queryByRole('button', { name: '恢复原已阅' })).toBeNull())
   expect(api.posts.map(item => item.key)).toEqual([originalKey])
   expect(api.lookups).toEqual([originalKey])
-  expect(screen.getByRole('region', { name: '报告完整待确认清单' }).textContent).toContain('待确认 0/20')
+  const pending = within(screen.getByRole('region', { name: '报告完整待确认清单' }))
+  expect(pending.getByRole('heading', { name: '待确认' })).toBeTruthy()
+  expect(pending.queryAllByRole('checkbox')).toHaveLength(0)
+  expect(pending.queryByText(/0\/20|已选 0/)).toBeNull()
 })
 
 it.each([false, true])('损坏已阅私稿可明确丢弃且没有业务写入，退出后=%s', async logout => {

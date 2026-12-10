@@ -3,7 +3,6 @@ import {
   clinicalDocumentDraftContentSchema,
   type consultationReplyErrorCodeSchema,
   type DoctorQueueView,
-  type PrescriptionConflictReason,
 } from '@clinmesh/contracts/his'
 import type { z } from 'zod'
 import type {
@@ -243,10 +242,6 @@ export class OutpatientService implements OutpatientPort {
 
   doctorCaseDetail(context: ActorContext, caseId: string) {
     return this.consultation.doctorCaseDetail(context, caseId)
-  }
-
-  doctorRecommendationCase(context: ActorContext, caseId: string, inactiveReason?: PrescriptionConflictReason) {
-    return this.consultation.doctorRecommendationCase(context, caseId, inactiveReason)
   }
 
   doctorRecommendationMedications(context: ActorContext) {

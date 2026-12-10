@@ -47,7 +47,6 @@ import type {
   firstVisitDraftResponseSchema,
   orderHospitalServiceResponseSchema,
   PatientSummary,
-  PrescriptionConflictReason,
   registrationCatalogSchema,
   registrationResponseSchema,
   revisitDraftResponseSchema,
@@ -617,11 +616,6 @@ export interface OutpatientPort {
   // Doctor Workbench, Queue, History & Consultation
   doctorQueue(context: ActorContext, pageSize: number, page?: number, view?: DoctorQueueView): unknown
   doctorCaseDetail(context: ActorContext, caseId: string): z.infer<typeof doctorCaseDetailSchema>
-  doctorRecommendationCase(
-    context: ActorContext,
-    caseId: string,
-    inactiveReason?: PrescriptionConflictReason,
-  ): z.infer<typeof doctorCaseDetailSchema>
   doctorRecommendationMedications(context: ActorContext): DoctorRecommendationMedicationCatalogItem[]
   doctorCompletedCases(context: ActorContext, filters: {
     completedFrom?: string | undefined

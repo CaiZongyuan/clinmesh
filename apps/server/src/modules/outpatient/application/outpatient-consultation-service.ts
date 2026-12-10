@@ -22,7 +22,6 @@ import {
   startVisitResponseSchema,
   type ClinicalCatalog,
   type DoctorQueueView,
-  type PrescriptionConflictReason,
 } from '@clinmesh/contracts/his'
 import {
   scenarioHospitalServiceCatalogItemSchema,
@@ -695,11 +694,7 @@ export class OutpatientConsultationService {
     return history
   }
 
-  #doctorHistoryPatient(
-    context: ActorContext,
-    caseId: string,
-    inactiveReason?: PrescriptionConflictReason,
-  ): string {
+  #doctorHistoryPatient(context: ActorContext, caseId: string): string {
     this.#context.assertRole(context, ['outpatient-doctor'])
     this.#context.externalContext.assertCurrentWorkspaceContext(context)
     this.#context.assertCaseReadable(context, caseId)
@@ -713,7 +708,7 @@ export class OutpatientConsultationService {
       throw new WorkflowError('WORKFLOW_CONFLICT', 'The current outpatient case was not found')
     }
     if (encounter.status !== 'in-progress') {
-      throw new WorkflowError('WORKFLOW_CONFLICT', 'The current outpatient case was not found', undefined, inactiveReason)
+      throw new WorkflowError('WORKFLOW_CONFLICT', 'The current outpatient case was not found')
     }
     return found.patient_id
   }
@@ -780,11 +775,6 @@ export class OutpatientConsultationService {
         encounterId: encounter.id,
       }),
     })
-  }
-
-  doctorRecommendationCase(context: ActorContext, caseId: string, inactiveReason?: PrescriptionConflictReason) {
-    this.#doctorHistoryPatient(context, caseId, inactiveReason)
-    return this.#doctorCaseSnapshot(context, caseId)
   }
 
   doctorRecommendationMedications(context: ActorContext) {
