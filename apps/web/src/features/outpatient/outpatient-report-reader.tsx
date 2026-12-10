@@ -140,8 +140,10 @@ function ReportReaderSession({ context, detail, locale, readOnly }: ReaderProps)
       return record !== undefined && sameReport(row, record) && record.request.status === 'reported' && current.ready.has(reportIdentity(row.snapshot)) && !current.unavailable.includes(reportIdentity(row.snapshot))
     }).finally(() => { generation.current++; setReady(new Set()); setSelectedId(null) })
   }
+  const unreadCount = records.filter(item => item.request.status === 'reported').length
+  const readerLabel = unreadCount >= 2 ? text(['连续阅读报告', 'Read reports continuously']) : text(['查看报告', 'View reports'])
   return <>
-    <Button aria-label={text(['连续阅读报告', 'Read reports continuously'])} className="h-auto min-h-8 max-w-full flex-wrap whitespace-normal" variant="outline" onClick={() => { generation.current++; setReady(new Set()); setOpen(true) }}>{text(['连续阅读报告', 'Read reports continuously'])}<Badge variant="secondary">{records.filter(item => item.request.status === 'reported').length}{text([' 份待阅', ' unread'])}</Badge></Button>
+    {records.length === 0 && !writer.draft?.intent && !writer.error ? null : <Button aria-label={readerLabel} className="h-auto min-h-8 max-w-full flex-wrap whitespace-normal" variant="outline" onClick={() => { generation.current++; setReady(new Set()); setOpen(true) }}>{readerLabel}{unreadCount === 0 ? null : <Badge variant="secondary">{unreadCount}{text([' 份待阅', ' unread'])}</Badge>}</Button>}
     <Dialog pending={writer.busy} open={open} onOpenChange={value => { if (!value) close() }}><DialogContent showCloseButton={false} className="max-w-[min(94vw,90rem)]">
       <DialogHeader className="pr-4"><div className="flex items-start justify-between gap-3"><DialogTitle>{review ? text(['报告已阅核对', 'Review report acknowledgements']) : text(['报告阅读与已阅确认', 'Read and acknowledge reports'])}</DialogTitle><DialogClose render={<Button size="sm" variant="ghost" />}>{text(['关闭阅读窗口', 'Close reading window'])}</DialogClose></div><DialogDescription>{context.patientName}{text([' · 同患者同次就诊。打开报告不会自动确认已阅。', ' · This patient and encounter. Opening a report does not acknowledge it.'])}</DialogDescription></DialogHeader>
       <div className="min-h-0 overflow-y-auto p-4">

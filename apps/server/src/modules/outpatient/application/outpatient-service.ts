@@ -1,5 +1,4 @@
 import type { DoctorCaseHistoryDetailInput, DoctorCaseHistoryInput } from '@clinmesh/contracts/agent'
-import type { ConfirmDoctorPreparationRequest, DoctorRecommendationKind } from '@clinmesh/contracts/doctor-recommendations'
 import {
   clinicalDocumentDraftContentSchema,
   type consultationReplyErrorCodeSchema,
@@ -35,7 +34,6 @@ class ConsultationDialogueUnavailableError extends Error {
     this.name = 'ConsultationDialogueUnavailableError'
   }
 }
-import type { DoctorRecommendationsService } from './doctor-recommendations-service.ts'
 import type { OutpatientCaseSourceService } from './outpatient-case-source-service.ts'
 import type { OutpatientClinicalDocumentService } from './outpatient-clinical-document-service.ts'
 import type { OutpatientConsultationService } from './outpatient-consultation-service.ts'
@@ -52,7 +50,6 @@ export interface OutpatientServiceOptions {
   readonly consultation: OutpatientConsultationService
   readonly diagnoses: OutpatientDiagnosisService
   readonly clinicalDocuments: OutpatientClinicalDocumentService
-  readonly recommendations: DoctorRecommendationsService
   readonly consultationDialogue?: OutpatientConsultationDialoguePort | undefined
   readonly replyAttempts?: ConsultationReplyAttempts | undefined
 }
@@ -70,7 +67,6 @@ export class OutpatientService implements OutpatientPort {
   readonly consultation: OutpatientConsultationService
   readonly diagnoses: OutpatientDiagnosisService
   readonly clinicalDocuments: OutpatientClinicalDocumentService
-  readonly recommendations: DoctorRecommendationsService
   readonly #replyAttempts: ConsultationReplyAttempts
   #consultationDialogue: OutpatientConsultationDialoguePort | undefined
 
@@ -82,7 +78,6 @@ export class OutpatientService implements OutpatientPort {
     this.consultation = options.consultation
     this.diagnoses = options.diagnoses
     this.clinicalDocuments = options.clinicalDocuments
-    this.recommendations = options.recommendations
     this.#replyAttempts = options.replyAttempts ?? new ConsultationReplyAttempts(
       options.context.consultations,
       options.context.externalContext,
@@ -406,27 +401,6 @@ export class OutpatientService implements OutpatientPort {
 
   reviseClinicalDocument(input: Parameters<OutpatientClinicalDocumentService['reviseClinicalDocument']>[0]) {
     return this.clinicalDocuments.reviseClinicalDocument(input)
-  }
-
-  // ── Doctor Recommendations ─────────────────────────────────────────────────
-
-  confirmDoctorRecommendations(
-    context: ActorContext,
-    caseId: string,
-    kind: DoctorRecommendationKind,
-    request: ConfirmDoctorPreparationRequest,
-    idempotencyKey: string,
-  ) {
-    return this.recommendations.confirm(context, caseId, kind, request, idempotencyKey)
-  }
-
-  doctorRecommendationsConfirmationReceipt(
-    context: ActorContext,
-    caseId: string,
-    kind: DoctorRecommendationKind,
-    idempotencyKey: string,
-  ) {
-    return this.recommendations.confirmationReceipt(context, caseId, kind, idempotencyKey)
   }
 
   // ── Scenario Completion & Report Card Hooks ────────────────────────────────

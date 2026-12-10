@@ -7,6 +7,8 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { getDoctorCase, signOut } from '../../shell/api-client.ts'
 import { PluginRegistryProvider } from '../../shell/plugin-registry.tsx'
+import { OutpatientReportAcknowledgement } from '../diagnostics/outpatient-report-acknowledgement.tsx'
+import { reportRecords } from '../diagnostics/outpatient-report-reader-store.ts'
 import { OutpatientReportReader } from './outpatient-report-reader.tsx'
 
 vi.setConfig({ testTimeout: 15_000 })
@@ -73,19 +75,20 @@ function server(count = 3) {
   }))
   return { controls, posts, lookups, get: () => current, update: (value: unknown) => { current = doctorCaseDetailSchema.parse(value) } }
 }
-function Harness({ boundSession = session, locale = 'zh-CN' as 'zh-CN' | 'en-US' }) {
+function Harness({ boundSession = session, locale = 'zh-CN' as 'zh-CN' | 'en-US', inline = false, ready = true }) {
   const detail = useQuery({ queryKey: ['doctor-case', 'case-1'], queryFn: () => getDoctorCase('case-1') })
   if (!detail.data) return null
-  return <OutpatientReportReader context={{ session: boundSession, caseId: 'case-1', patientId: detail.data.patient.id, encounterId: detail.data.encounter.id,
-    patientName: detail.data.patient.name, onChanged: () => detail.refetch() }} detail={detail.data} locale={locale} readOnly={detail.data.encounter.status !== 'in-progress'} />
+  if (inline) return <>{reportRecords(detail.data, locale).map(record => <OutpatientReportAcknowledgement key={record.request.id} context={{ session: boundSession, caseId: detail.data!.caseId, patientId: detail.data!.patient.id, encounterId: detail.data!.encounter.id, patientName: detail.data!.patient.name, onChanged: () => detail.refetch() }} record={record} ready={ready} locale={locale} readOnly={detail.data!.encounter.status !== 'in-progress'} />)}</>
+  return <section aria-label="报告工作面"><OutpatientReportReader context={{ session: boundSession, caseId: 'case-1', patientId: detail.data.patient.id, encounterId: detail.data.encounter.id,
+    patientName: detail.data.patient.name, onChanged: () => detail.refetch() }} detail={detail.data} locale={locale} readOnly={detail.data.encounter.status !== 'in-progress'} /></section>
 }
-function mount(boundSession = session, locale: 'zh-CN' | 'en-US' = 'zh-CN') {
+function mount(boundSession = session, locale: 'zh-CN' | 'en-US' = 'zh-CN', inline = false, ready = true) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
   return {
     ...render(
       <QueryClientProvider client={client}>
         <PluginRegistryProvider enabledModules={['imaging-viewer']}>
-          <Harness boundSession={boundSession} locale={locale} />
+          <Harness boundSession={boundSession} locale={locale} inline={inline} ready={ready} />
         </PluginRegistryProvider>
       </QueryClientProvider>,
     ),
@@ -109,11 +112,44 @@ beforeEach(() => {
 })
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
+it('单份报告由人行内一键已阅，持原幂等键恢复丢失响应且无二次确认弹窗', async () => {
+  const api = server(1), user = userEvent.setup()
+  api.controls.wrongProof = true
+  mount(session, 'zh-CN', true)
+  const button = await screen.findByRole('button', { name: '确认已阅' })
+  expect(button.getAttribute('data-agent-confirm')).toBe('确认已阅')
+  await user.click(button)
+  await waitFor(() => expect(api.posts).toHaveLength(1))
+  await waitFor(() => expect(screen.getByRole('button', { name: '恢复原已阅' })).toHaveProperty('disabled', false))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(api.posts).toHaveLength(1)
+  await user.click(screen.getByRole('button', { name: '恢复原已阅' }))
+  await waitFor(() => expect(screen.queryByRole('button', { name: '恢复原已阅' })).toBeNull())
+  expect(api.lookups).toEqual([api.posts[0]!.key])
+  expect(api.posts).toHaveLength(1)
+  expect(api.get().laboratoryRequests!.requests[0]!.status).toBe('acknowledged')
+})
+
+it('影像或切片尚未显示时，行内已阅保持禁用', async () => {
+  const api = server(1)
+  mount(session, 'zh-CN', true, false)
+  expect(await screen.findByRole('button', { name: '确认已阅' })).toHaveProperty('disabled', true)
+  expect(api.posts).toEqual([])
+})
+
+it.each([0, 1, 2])('仅至少两份待阅报告提供连续阅读入口（%i）', async count => {
+  server(count)
+  mount()
+  await screen.findByRole('region', { name: '报告工作面' })
+  if (count >= 2) expect(await screen.findByRole('button', { name: '连续阅读报告' })).toBeTruthy()
+  else expect(screen.queryByRole('button', { name: '连续阅读报告' })).toBeNull()
+})
+
 it('ECG与TTE纯文本报告打开后逐项已阅，无影像请求', async () => {
   const api = server(0), user = userEvent.setup(); api.controls.loseSecond = false
   api.update({ ...api.get(), examinationRequests: { draftVersion: 0, requests: [examinationFixture(), examinationFixture(true)] } })
   mount()
-  await user.click(await screen.findByRole('button', { name: '连续阅读报告' }))
+  await user.click(await screen.findByRole('button', { name: /^(连续阅读报告|查看报告)$/ }))
   for (const request of api.get().examinationRequests!.requests) {
     const choice = screen.getByRole('checkbox', { name: `选择已阅：${request.service.name}` })
     expect(choice.getAttribute('aria-disabled')).toBe('true')
@@ -130,7 +166,7 @@ it('ECG与TTE纯文本报告打开后逐项已阅，无影像请求', async () =
 
 it.each(['正常恢复', '坏稿遮蔽', '只读回执', '只读缺失回执', '恢复时变只读'] as const)('退出后仅保留未知原已阅，原键查回执且不恢复未发送的选择：%s', async mode => {
   const api = server(), user = userEvent.setup(), original = mount()
-  await user.click(await screen.findByRole('button', { name: '连续阅读报告' }))
+  await user.click(await screen.findByRole('button', { name: /^(连续阅读报告|查看报告)$/ }))
   await readAndSelect(user, [1, 2, 3])
   await confirmSelected(user)
   await waitFor(() => expect(screen.getByRole('button', { name: '恢复原已阅' })).toHaveProperty('disabled', false))
@@ -140,7 +176,7 @@ it.each(['正常恢复', '坏稿遮蔽', '只读回执', '只读缺失回执', '
     const raw = sessionStorage.getItem(key)!, blocker = 'clinmesh.outpatient-report-reader:v1:synthetic-broken-sibling'
     sessionStorage.removeItem(key); sessionStorage.setItem(blocker, '{'); sessionStorage.setItem(key, raw)
     await act(async () => { await signOut() })
-    mount(); await user.click(await screen.findByRole('button', { name: '连续阅读报告' }))
+    mount(); await user.click(await screen.findByRole('button', { name: /^(连续阅读报告|查看报告)$/ }))
     await screen.findByText('待确认清单存储不可用')
     await user.click(screen.getByRole('button', { name: '丢弃已阅清单' }))
     await user.click(screen.getByRole('button', { name: '确认丢弃' }))
@@ -155,7 +191,7 @@ it.each(['正常恢复', '坏稿遮蔽', '只读回执', '只读缺失回执', '
     api.controls.missing = mode === '只读缺失回执'
   }
   original.unmount(); const restored = mount()
-  await user.click(await screen.findByRole('button', { name: '连续阅读报告' }))
+  await user.click(await screen.findByRole('button', { name: /^(连续阅读报告|查看报告)$/ }))
   const recovery = screen.getByRole('button', { name: '恢复原已阅' })
   expect(recovery.getAttribute('data-agent-confirm')).toBe('恢复原已阅')
   expect(recovery).toHaveProperty('disabled', false)
@@ -194,7 +230,7 @@ it.each(['正常恢复', '坏稿遮蔽', '只读回执', '只读缺失回执', '
 
 it('意图落盘后发送前转只读，明确未发的已阅解除意图并保留输入', async () => {
   const api = server(), user = userEvent.setup(), original = mount()
-  await user.click(await screen.findByRole('button', { name: '连续阅读报告' })); await readAndSelect(user)
+  await user.click(await screen.findByRole('button', { name: /^(连续阅读报告|查看报告)$/ })); await readAndSelect(user)
   let held = false, release: () => void = () => undefined
   const gate = new Promise<void>(resolve => { release = resolve })
   api.controls.beforeAuth = async () => {
@@ -218,7 +254,7 @@ it('意图落盘后发送前转只读，明确未发的已阅解除意图并保�
 
 it('发送前卸载并退出仍保留原意图，不重新写回未发送的选择', async () => {
   const api = server(), user = userEvent.setup(), original = mount()
-  await user.click(await screen.findByRole('button', { name: '连续阅读报告' })); await readAndSelect(user)
+  await user.click(await screen.findByRole('button', { name: /^(连续阅读报告|查看报告)$/ })); await readAndSelect(user)
   let held = false, release: () => void = () => undefined
   const gate = new Promise<void>(resolve => { release = resolve })
   api.controls.beforeAuth = async () => {
@@ -232,7 +268,7 @@ it('发送前卸载并退出仍保留原意图，不重新写回未发送的选�
   original.unmount(); await act(async () => { await signOut() })
   const retained = sessionStorage.getItem(key)
   release(); mount()
-  await user.click(await screen.findByRole('button', { name: '连续阅读报告' }))
+  await user.click(await screen.findByRole('button', { name: /^(连续阅读报告|查看报告)$/ }))
   const recovery = await screen.findByRole('button', { name: '恢复原已阅' })
   await waitFor(() => expect(recovery).toHaveProperty('disabled', false))
   const current = JSON.parse(sessionStorage.getItem(key)!), retainedDraft = JSON.parse(retained!)
@@ -250,12 +286,12 @@ it('发送前卸载并退出仍保留原意图，不重新写回未发送的选�
 
 it.each([false, true])('损坏已阅私稿可明确丢弃且没有业务写入，退出后=%s', async logout => {
   const api = server(1), user = userEvent.setup(), original = mount()
-  await user.click(await screen.findByRole('button', { name: '连续阅读报告' })); await readAndSelect(user, [1])
+  await user.click(await screen.findByRole('button', { name: /^(连续阅读报告|查看报告)$/ })); await readAndSelect(user, [1])
   const key = Object.keys(sessionStorage).find(key => key.startsWith('clinmesh.outpatient-report-reader:'))!
   sessionStorage.setItem(key, '{'); original.unmount()
   if (logout) await act(async () => { await signOut() })
   api.update({ ...api.get(), encounter: { ...api.get().encounter, status: 'completed' } })
-  mount(); await user.click(await screen.findByRole('button', { name: '连续阅读报告' }))
+  mount(); await user.click(await screen.findByRole('button', { name: /^(连续阅读报告|查看报告)$/ }))
   await screen.findByText('待确认清单存储不可用')
   expect(sessionStorage.getItem(key)).toBe('{')
   const discard = screen.getByRole('button', { name: '丢弃已阅清单' })
@@ -269,7 +305,7 @@ it.each([false, true])('损坏已阅私稿可明确丢弃且没有业务写入�
 
 it('明确丢弃时原文读取失败仍保留输入，存储恢复后可重新读取', async () => {
   const api = server(1), user = userEvent.setup()
-  mount(); await user.click(await screen.findByRole('button', { name: '连续阅读报告' })); await readAndSelect(user, [1])
+  mount(); await user.click(await screen.findByRole('button', { name: /^(连续阅读报告|查看报告)$/ })); await readAndSelect(user, [1])
   const key = Object.keys(sessionStorage).find(key => key.startsWith('clinmesh.outpatient-report-reader:'))!, raw = sessionStorage.getItem(key)
   await user.click(screen.getByRole('button', { name: '丢弃已阅清单' }))
   const getItem = Storage.prototype.getItem
@@ -289,7 +325,7 @@ it('明确丢弃时原文读取失败仍保留输入，存储恢复后可重新�
 
 it('同窗口实际阅读后才可选择；第二项提交后丢响应停止第三项，刷新恢复原回执后余项必须重读再确认', async () => {
   const api = server(), user = userEvent.setup(), original = mount()
-  await user.click(await screen.findByRole('button', { name: '连续阅读报告' }))
+  await user.click(await screen.findByRole('button', { name: /^(连续阅读报告|查看报告)$/ }))
   const reader = screen.getByRole('dialog', { name: '报告阅读与已阅确认' })
   for (const checkbox of within(reader).getAllByRole('checkbox', { name: /^选择已阅：/ })) expect(checkbox.getAttribute('aria-disabled')).toBe('true')
   for (const n of [1, 2, 3]) {
@@ -304,7 +340,7 @@ it('同窗口实际阅读后才可选择；第二项提交后丢响应停止第�
   await waitFor(() => expect(api.posts).toHaveLength(2))
   await waitFor(() => expect(screen.getByRole('button', { name: '恢复原已阅' }).hasAttribute('disabled')).toBe(false))
   original.unmount(); mount()
-  await user.click(await screen.findByRole('button', { name: '连续阅读报告' }))
+  await user.click(await screen.findByRole('button', { name: /^(连续阅读报告|查看报告)$/ }))
   await user.click(screen.getByRole('button', { name: '恢复原已阅' }))
   await waitFor(() => expect(screen.queryByRole('button', { name: '恢复原已阅' })).toBeNull())
   expect(api.posts).toHaveLength(2)
@@ -320,7 +356,7 @@ it('同窗口实际阅读后才可选择；第二项提交后丢响应停止第�
 
 it('未知结果恢复后留在同一窗口也须重新打开余项；点击原来停留的报告能重新取得本轮资格', async () => {
   const api = server(), user = userEvent.setup(); mount()
-  await user.click(await screen.findByRole('button', { name: '连续阅读报告' }))
+  await user.click(await screen.findByRole('button', { name: /^(连续阅读报告|查看报告)$/ }))
   for (const n of [1, 2, 3]) {
     await user.click(screen.getByRole('button', { name: `打开报告：合成检验${n}` }))
     await user.click(screen.getByRole('checkbox', { name: `选择已阅：合成检验${n}` }))
@@ -348,7 +384,7 @@ it('影像须真实首帧显示；切换报告后素材变不可读仍立即撤�
   let firstBlockStarted = false
   let release: () => void = () => {}; api.controls.holdBlock = () => new Promise<void>(resolve => { firstBlockStarted = true; release = resolve })
   const view = mount()
-  await user.click(await screen.findByRole('button', { name: '连续阅读报告' }))
+  await user.click(await screen.findByRole('button', { name: /^(连续阅读报告|查看报告)$/ }))
   await user.click(screen.getByRole('button', { name: '打开报告：合成影像' }))
   const checkbox = screen.getByRole('checkbox', { name: '选择已阅：合成影像' })
   await screen.findByText('合成影像结论')
@@ -375,7 +411,7 @@ it('影像须真实首帧显示；切换报告后素材变不可读仍立即撤�
   await waitFor(() => expect(checkbox.getAttribute('aria-disabled')).toBe('true'))
   expect(screen.getByRole('button', { name: '核对选中报告' }).hasAttribute('disabled')).toBe(true)
   await user.click(screen.getByRole('button', { name: '关闭阅读窗口' }))
-  await user.click(screen.getByRole('button', { name: '连续阅读报告' }))
+  await user.click(screen.getByRole('button', { name: /^(连续阅读报告|查看报告)$/ }))
   expect(screen.getByRole('checkbox', { name: '选择已阅：合成影像' }).getAttribute('aria-checked')).toBe('true')
   expect(screen.getByRole('checkbox', { name: '选择已阅：合成影像' }).getAttribute('aria-disabled')).toBe('true')
   expect(api.posts).toHaveLength(0)
@@ -383,7 +419,7 @@ it('影像须真实首帧显示；切换报告后素材变不可读仍立即撤�
 
 it('查原回执失败或operation不匹配保持未知且零重发；只有明确not-found可原key原body恢复', async () => {
   const api = server(), user = userEvent.setup(); mount()
-  await user.click(await screen.findByRole('button', { name: '连续阅读报告' }))
+  await user.click(await screen.findByRole('button', { name: /^(连续阅读报告|查看报告)$/ }))
   await readAndSelect(user); await confirmSelected(user)
   const recover = await screen.findByRole('button', { name: '恢复原已阅' })
   await waitFor(() => expect(recover.hasAttribute('disabled')).toBe(false))
@@ -407,7 +443,7 @@ it('查原回执失败或operation不匹配保持未知且零重发；只有明�
 
 it('成功DTO必须绑定原request/report/version与医生；错误proof保留原意图供回执恢复，不发送后项', async () => {
   const api = server(), user = userEvent.setup(); api.controls.wrongProof = true; mount()
-  await user.click(await screen.findByRole('button', { name: '连续阅读报告' }))
+  await user.click(await screen.findByRole('button', { name: /^(连续阅读报告|查看报告)$/ }))
   await readAndSelect(user); await confirmSelected(user)
   const recover = await screen.findByRole('button', { name: '恢复原已阅' })
   await waitFor(() => expect(recover.hasAttribute('disabled')).toBe(false))
@@ -425,7 +461,7 @@ it.each([
 ])('确定$status失败保留具体原因与原输入，语言切换仍可读；独立后项继续、余项重读后新key重试', async rejection => {
   const api = server(), user = userEvent.setup(); api.controls.loseSecond = false; api.controls.reject = ['request-1']; api.controls.rejectionStatus = rejection.status
   const original = mount()
-  await user.click(await screen.findByRole('button', { name: '连续阅读报告' }))
+  await user.click(await screen.findByRole('button', { name: /^(连续阅读报告|查看报告)$/ }))
   await readAndSelect(user); await confirmSelected(user)
   await waitFor(() => expect(screen.getByRole('region', { name: '报告已阅逐项结果' }).textContent).toContain('成功 2/3'))
   expect(screen.getByRole('region', { name: '报告已阅逐项结果' }).textContent).toContain(rejection.zh)
@@ -433,14 +469,14 @@ it.each([
   expect(screen.getByRole('region', { name: '报告完整待确认清单' }).textContent).toContain('合成检验1')
   await waitFor(() => expect(screen.getByRole('button', { name: '核对选中报告' }).hasAttribute('disabled')).toBe(true))
   original.unmount(); const english = mount(session, 'en-US')
-  await user.click(await screen.findByRole('button', { name: 'Read reports continuously' }))
+  await user.click(await screen.findByRole('button', { name: /^(Read reports continuously|View reports)$/ }))
   const results = screen.getByRole('region', { name: 'Report acknowledgement results' })
   expect(results.textContent).toContain(rejection.en)
   expect(results.textContent).not.toContain('Unsafe original key')
   expect(results.textContent).not.toContain(api.posts[0]!.key)
   expect(api.posts).toHaveLength(3)
   english.unmount(); mount()
-  await user.click(await screen.findByRole('button', { name: '连续阅读报告' }))
+  await user.click(await screen.findByRole('button', { name: /^(连续阅读报告|查看报告)$/ }))
   api.controls.reject = []
   await user.click(screen.getByRole('button', { name: '打开报告：合成检验1' }))
   await confirmSelected(user)
@@ -452,7 +488,7 @@ it.each([
 
 it.each(['report-version', 'request-status'] as const)('发送前发现%s变化显示具体冲突并刷新事实，保留原待办且不发送原Command', async change => {
   const api = server(1), user = userEvent.setup(); mount()
-  await user.click(await screen.findByRole('button', { name: '连续阅读报告' })); await readAndSelect(user, [1])
+  await user.click(await screen.findByRole('button', { name: /^(连续阅读报告|查看报告)$/ })); await readAndSelect(user, [1])
   await user.click(screen.getByRole('button', { name: '核对选中报告' }))
   const original = api.get().laboratoryRequests!.requests[0]!
   const changed = change === 'report-version' ? { ...original, version: 2, report: { ...original.report, diagnosticReportVersion: '2', conclusion: '合成新版报告事实' } }
@@ -473,18 +509,18 @@ it.each(['report-version', 'request-status'] as const)('发送前发现%s变化�
 
 it('关闭与刷新只恢复明确勾选，须重读；核对返回、清空选择、移除和确认丢弃均不写已阅', async () => {
   const api = server(), user = userEvent.setup(), original = mount()
-  await user.click(await screen.findByRole('button', { name: '连续阅读报告' }))
+  await user.click(await screen.findByRole('button', { name: /^(连续阅读报告|查看报告)$/ }))
   await readAndSelect(user, [1, 2])
   await user.click(screen.getByRole('button', { name: '核对选中报告' }))
   expect(screen.getByRole('dialog', { name: '报告已阅核对' })).toBeTruthy()
   await user.click(screen.getByRole('button', { name: '返回阅读' }))
   await user.click(screen.getByRole('button', { name: '关闭阅读窗口' }))
-  await user.click(screen.getByRole('button', { name: '连续阅读报告' }))
+  await user.click(screen.getByRole('button', { name: /^(连续阅读报告|查看报告)$/ }))
   expect(screen.getByRole('checkbox', { name: '选择已阅：合成检验1' }).getAttribute('aria-checked')).toBe('true')
   expect(screen.getByRole('checkbox', { name: '选择已阅：合成检验1' }).getAttribute('aria-disabled')).toBe('true')
   expect(screen.getByRole('button', { name: '核对选中报告' }).hasAttribute('disabled')).toBe(true)
   original.unmount(); mount()
-  await user.click(await screen.findByRole('button', { name: '连续阅读报告' }))
+  await user.click(await screen.findByRole('button', { name: /^(连续阅读报告|查看报告)$/ }))
   expect(screen.getByRole('button', { name: '核对选中报告' }).hasAttribute('disabled')).toBe(true)
   await user.click(screen.getByRole('button', { name: '清空已阅选择' }))
   const pending = screen.getByRole('region', { name: '报告完整待确认清单' })
@@ -503,22 +539,22 @@ it('关闭与刷新只恢复明确勾选，须重读；核对返回、清空选�
 
 it('完整account和actor各维度隔离已选清单；回原身份也需重新阅读，退出登录清理草稿', async () => {
   const api = server(1), user = userEvent.setup(), original = mount()
-  await user.click(await screen.findByRole('button', { name: '连续阅读报告' })); await readAndSelect(user, [1]); original.unmount()
+  await user.click(await screen.findByRole('button', { name: /^(连续阅读报告|查看报告)$/ })); await readAndSelect(user, [1]); original.unmount()
   const variants: SessionContext[] = [ { ...session, user: { ...session.user, id: 'another-account' } }, { ...session, actor: { ...session.actor, roleCode: 'inpatient-doctor' } },
     ...Object.keys(session.actor).filter(field => field !== 'roleCode').map(field => ({ ...session, actor: { ...session.actor, [field]: 'another-context' } })) ]
   for (const identity of variants) {
     const view = mount(identity)
-    await user.click(await screen.findByRole('button', { name: '连续阅读报告' }))
+    await user.click(await screen.findByRole('button', { name: /^(连续阅读报告|查看报告)$/ }))
     expect(within(screen.getByRole('region', { name: '报告完整待确认清单' })).queryAllByRole('checkbox')).toHaveLength(0)
     expect(screen.getByRole('checkbox', { name: '选择已阅：合成检验1' }).getAttribute('aria-disabled')).toBe('true')
     view.unmount()
   }
   const returned = mount()
-  await user.click(await screen.findByRole('button', { name: '连续阅读报告' }))
+  await user.click(await screen.findByRole('button', { name: /^(连续阅读报告|查看报告)$/ }))
   expect(screen.getByRole('checkbox', { name: '选择已阅：合成检验1' }).getAttribute('aria-checked')).toBe('true')
   expect(screen.getByRole('button', { name: '核对选中报告' }).hasAttribute('disabled')).toBe(true)
   returned.unmount(); await signOut()
-  mount(); await user.click(await screen.findByRole('button', { name: '连续阅读报告' }))
+  mount(); await user.click(await screen.findByRole('button', { name: /^(连续阅读报告|查看报告)$/ }))
   expect(within(screen.getByRole('region', { name: '报告完整待确认清单' })).queryAllByRole('checkbox')).toHaveLength(0)
   expect(api.posts).toHaveLength(0)
 })
@@ -526,7 +562,7 @@ it('完整account和actor各维度隔离已选清单；回原身份也需重新�
 it('同DiagnosticReport ID的版本变化撤旧资格与冻结核对，必须阅读并明确替换为新版行', async () => {
   const api = server(1), user = userEvent.setup(), view = mount()
   api.controls.loseSecond = false
-  await user.click(await screen.findByRole('button', { name: '连续阅读报告' })); await readAndSelect(user, [1])
+  await user.click(await screen.findByRole('button', { name: /^(连续阅读报告|查看报告)$/ })); await readAndSelect(user, [1])
   await user.click(screen.getByRole('button', { name: '核对选中报告' }))
   const request = api.get().laboratoryRequests!.requests[0]!
   api.update({ ...api.get(), laboratoryRequests: { ...api.get().laboratoryRequests, requests: [{ ...request, version: 2,
@@ -546,11 +582,11 @@ it('同DiagnosticReport ID的版本变化撤旧资格与冻结核对，必须阅
 
 it.each(['corrupt', 'write-failure'] as const)('草稿%s明确阻写且不能伪装为空或继续改选，恢复存储后人工重新读取', async mode => {
   const api = server(1), user = userEvent.setup(), original = mount()
-  await user.click(await screen.findByRole('button', { name: '连续阅读报告' })); await readAndSelect(user, [1])
+  await user.click(await screen.findByRole('button', { name: /^(连续阅读报告|查看报告)$/ })); await readAndSelect(user, [1])
   if (mode === 'corrupt') {
     const key = Object.keys(sessionStorage).find(item => item.startsWith('clinmesh.outpatient-report-reader:'))!
     sessionStorage.setItem(key, '{'); original.unmount(); mount()
-    await user.click(await screen.findByRole('button', { name: '连续阅读报告' }))
+    await user.click(await screen.findByRole('button', { name: /^(连续阅读报告|查看报告)$/ }))
   } else {
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('Synthetic storage write failure') })
     await user.click(screen.getByRole('button', { name: '清空已阅选择' }))
@@ -563,14 +599,14 @@ it.each(['corrupt', 'write-failure'] as const)('草稿%s明确阻写且不能伪
 
 it('恢复的结果及核对清单随英文语言切换，临床项目采用当前投影名称', async () => {
   const api = server(), user = userEvent.setup(), original = mount()
-  await user.click(await screen.findByRole('button', { name: '连续阅读报告' })); await readAndSelect(user); await confirmSelected(user)
+  await user.click(await screen.findByRole('button', { name: /^(连续阅读报告|查看报告)$/ })); await readAndSelect(user); await confirmSelected(user)
   const recovery = await screen.findByRole('button', { name: '恢复原已阅' })
   await waitFor(() => expect(recovery.hasAttribute('disabled')).toBe(false))
   api.update({ ...api.get(), patient: { ...api.get().patient, name: 'Synthetic Patient' }, laboratoryRequests: { ...api.get().laboratoryRequests,
     requests: api.get().laboratoryRequests!.requests.map((item, n) => ({ ...item, referenceConcept: { ...item.referenceConcept, display: `Synthetic laboratory ${n + 1}` },
       report: { ...item.report, conclusion: `Synthetic conclusion ${n + 1}`, results: item.report!.results.map(result => ({ ...result, display: 'Synthetic measurement' })) } })) } })
   original.unmount(); mount(session, 'en-US')
-  await user.click(await screen.findByRole('button', { name: 'Read reports continuously' }))
+  await user.click(await screen.findByRole('button', { name: /^(Read reports continuously|View reports)$/ }))
   const dialog = screen.getByRole('dialog', { name: 'Read and acknowledge reports' })
   expect(dialog.textContent).not.toMatch(/\p{Script=Han}/u)
   await user.click(screen.getByRole('button', { name: 'Recover original acknowledgement' }))
@@ -581,7 +617,7 @@ it('恢复的结果及核对清单随英文语言切换，临床项目采用当�
 
 it('每页10份；全选仅当前页本轮已打开项，跨页搜索筛选保留完整20项且超限不丢选择', async () => {
   const api = server(21), user = userEvent.setup(); mount()
-  await user.click(await screen.findByRole('button', { name: '连续阅读报告' }))
+  await user.click(await screen.findByRole('button', { name: /^(连续阅读报告|查看报告)$/ }))
   const pending = screen.getByRole('region', { name: '报告完整待确认清单' })
   const selectPage = () => screen.getByRole('button', { name: '全选本页可确认报告' })
   expect(screen.getAllByRole('checkbox', { name: /^选择已阅：/ })).toHaveLength(10)

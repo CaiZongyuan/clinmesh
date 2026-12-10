@@ -9,8 +9,8 @@ import { medicationRouteSchema } from '@clinmesh/contracts/medication-safety'
 import { referenceMedicationProductSchema } from '@clinmesh/contracts/reference-data'
 import { deriveReferenceMedicationRoutes } from '@clinmesh/core/medication-safety'
 import type { OrderSetDraft } from '@clinmesh/contracts/order-set-templates'
-import type { ManualPreparedItem } from './doctor-recommendations.tsx'
-import type { DraftPreferences } from './doctor-preparation-state.tsx'
+import type { PreparationDraft, DraftPreferences } from './doctor-preparation-state.tsx'
+type ManualPreparedItem = { label: string; value: PreparationDraft }
 import { createDraftDiscard } from '../../shell/draft-discard.ts'
 
 export const investigationDraftPrefix = 'clinmesh.outpatient-investigation.'

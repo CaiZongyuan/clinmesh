@@ -823,7 +823,6 @@ export class OutpatientPrescriptionService {
       expectedDraftVersion: number
       expectedVersions: Record<string, string>
       idempotencyKey: string
-      operation?: 'encounter.issue-prescription' | 'doctor.recommendations.confirm' | undefined
     },
   ) {
     this.#outpatient.assertRole(input.context, ['outpatient-doctor'])
@@ -928,7 +927,7 @@ export class OutpatientPrescriptionService {
           .filter(medication => !medication.external)
           .map(medication => this.#qualityMedication(input.context, medication)),
       }),
-      operation: input.operation ?? 'encounter.issue-prescription',
+      operation: 'encounter.issue-prescription',
       override: input.clinicalOverride,
       patientId: outpatientCase.patient_id,
       subjectReference: `Encounter/${input.encounterId}`,

@@ -73,6 +73,23 @@ function commonAncestor(a: Element, b: Element): Element | null {
 }
 
 describe('PatientBanner 紧凑布局', () => {
+  it('开具住院证等患者操作收在更多入口内，切病例重置折叠', async () => {
+    const detail = bannerDetail()
+    const props = { messages, statusText: messages.status_firstVisit, patientActions: <Button>开具住院证</Button> }
+    const view = render(<PatientBanner {...props} detail={detail} />)
+    expect(screen.getByRole('button', { name: '开具住院证' }).closest('details')?.open).toBe(false)
+    await userEvent.click(screen.getByText('更多'))
+    expect(screen.getByRole('button', { name: '开具住院证' }).closest('details')?.open).toBe(true)
+    view.rerender(<PatientBanner {...props} detail={{ ...detail, caseId: 'another-case' }} />)
+    expect(screen.getByRole('button', { name: '开具住院证' }).closest('details')?.open).toBe(false)
+  })
+
+  it.each([undefined, 'social-insurance', 'self-pay'] as const)('仅显示详情端口提供的付费类型：%s', payerType => {
+    const detail = doctorCaseDetailSchema.parse({ ...bannerDetail(), payerType })
+    render(<PatientBanner detail={detail} messages={messages} statusText={messages.status_firstVisit} />)
+    expect(screen.queryByText(messages.payerSocialInsurance) !== null).toBe(payerType === 'social-insurance')
+    expect(screen.queryByText(messages.payerSelfPay) !== null).toBe(payerType === 'self-pay')
+  })
   it('签署后按最新修订展示主诉，忽略残留工作稿和签署数组顺序', () => {
     const detail = bannerDetail()
     const signed = (revisionNumber: number) => ({

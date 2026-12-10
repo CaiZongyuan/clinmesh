@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { ApiClientError, apiGet, apiMutation, getDoctorCase, getSession, newIdempotencyKey } from '../../shell/api-client.ts'
 import type { OutpatientInvestigationActionContext } from './outpatient-investigation-action-store.ts'
 import { discardReportDraft, loadReportDraft, reportCommand, reportDraftKey, reportReaderChanged, reportRecords, reportScope, ReportSelectionLimit, ReportStorageError,
-  sameReport, saveReportDraft, type ReportDraft, type ReportFailure, type ReportRecord, type ReportRow, type ReportScope } from './outpatient-report-reader-store.ts'
+  reportIdentity, sameReport, saveReportDraft, type ReportDraft, type ReportFailure, type ReportRecord, type ReportRow, type ReportScope } from './outpatient-report-reader-store.ts'
 
 const active = new Set<string>()
 class ReportReadOnly extends Error {}
@@ -103,7 +103,7 @@ export function useOutpatientReportWriter(context: OutpatientInvestigationAction
         settle(intent); await context.onChanged(); notify('resolved'); return
       }
       if (value.intent !== null || plan.length === 0) return
-      if (plan.some(row => !guard(row) || !value.rows.some(item => item.revision === row.revision && item.selected && JSON.stringify(item.snapshot) === JSON.stringify(row.snapshot)))) { notify('changed'); return }
+      if (plan.some(row => !guard(row) || !value.rows.some(item => item.revision === row.revision && item.selected && reportIdentity(item.snapshot) === reportIdentity(row.snapshot)))) { notify('changed'); return }
       value = { ...value, results: plan.map(row => ({ revision: row.revision, title: row.snapshot.title, kind: row.snapshot.kind, requestId: row.snapshot.requestId, status: 'waiting' as const })) }
       saveReportDraft(value)
       for (const row of plan) {

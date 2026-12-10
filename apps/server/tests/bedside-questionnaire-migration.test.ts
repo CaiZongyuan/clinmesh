@@ -62,7 +62,7 @@ describe('床旁问卷五主体重建', () => {
     expect(database.driver.prepare("SELECT name, sql FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'bedside_questionnaire_answers' ORDER BY name").all()).toEqual(indexes)
     expect(canonicalStateHash(database)).toBe(beforeHash)
     assertConstraints(database)
-    expect(applyMigrations(database).applied).toEqual(['0155_duty-roster-entry.sql', '0156_clinical-prompt-action-context.sql'])
+    expect(applyMigrations(database).applied).toEqual(['0155_duty-roster-entry.sql', '0156_clinical-prompt-action-context.sql', '0157_drop-doctor-recommendations.sql'])
     const backupPath = join(directory, 'backup.sqlite')
     const backedUp = await backupDatabase(database, backupPath)
     const destinationPath = join(directory, 'restored.sqlite')

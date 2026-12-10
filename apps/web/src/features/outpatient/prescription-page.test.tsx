@@ -671,13 +671,12 @@ describe('PrescriptionPage（门诊单轨待签批变更）', () => {
     expect(dialog.queryByRole('button', { name: '切换至国家参考目录' })).toBeNull()
   })
 
-  it('支持在已开具处方中检索、空结果复位，并保持只读状态无普通写入口', async () => {
-    const user = userEvent.setup()
+  it('支持直接浏览已开具处方完整记录且无表内搜索，并保持只读状态无普通写入口', async () => {
     const { props } = renderPage({
       detail: { ...detail, medicationConclusion: { draftVersion: 2, prescription: issuedPrescription } },
     })
 
-    const search = screen.getByLabelText('搜索处方药品')
+    expect(screen.queryByLabelText('搜索处方药品')).toBeNull()
     const list = within(screen.getByRole('region', { name: '药品列表' }))
     expect(list.getByRole('cell', { name: '合成对乙酰氨基酚' })).toBeTruthy()
     expect(list.getByText(/500 mg/)).toBeTruthy()
@@ -685,10 +684,8 @@ describe('PrescriptionPage（门诊单轨待签批变更）', () => {
     expect(list.getByText(/75 mg/)).toBeTruthy()
     expect(screen.queryByLabelText('剂量')).toBeNull()
 
-    fireEvent.change(search, { target: { value: '没有匹配' } })
-    expect(screen.getByText('没有匹配的记录')).toBeTruthy()
-    await user.click(screen.getByRole('button', { name: '查看全部记录' }))
-    expect(list.getByRole('cell', { name: '合成对乙酰氨基酚' })).toBeTruthy()
+    expect(list.getAllByRole('row')).toHaveLength(3)
+    expect(screen.queryByText('没有匹配的记录')).toBeNull()
     expect(props.actions.withdraw.onSubmit).not.toHaveBeenCalled()
     expect(props.actions.saveDraft.onSubmit).not.toHaveBeenCalled()
   })
@@ -700,7 +697,7 @@ describe('PrescriptionPage（门诊单轨待签批变更）', () => {
       readOnly: true,
     })
     expect(within(screen.getByRole('region', { name: '药品列表' })).getByRole('cell', { name: '合成对乙酰氨基酚' })).toBeTruthy()
-    expect(screen.getByLabelText('搜索处方药品')).toBeTruthy()
+    expect(screen.queryByLabelText('搜索处方药品')).toBeNull()
     expect(screen.queryByRole('textbox', { name: '搜索药品目录' })).toBeNull()
     expect(screen.queryByLabelText('剂量')).toBeNull()
     for (const name of ['添加药品', '清空待签批处方', '撤回处方', '确认无需用药']) {
@@ -1224,7 +1221,7 @@ describe('处方页签布局、双源目录与安全规则', () => {
     const detailsSection = within(dialog.getByRole('region', { name: '用药信息' }))
     await user.click(detailsSection.getByRole('button', { name: '说明书' }))
     const insertDialog = within(await screen.findByRole('dialog', { name: '药品说明书摘要' }))
-    expect(insertDialog.getByText('合成教学参考，非真实上市产品法定说明书')).toBeTruthy()
+    expect(insertDialog.queryByText('合成教学参考，非真实上市产品法定说明书')).toBeNull()
     expect(insertDialog.getByText(/心率 < 50 次\/分/)).toBeTruthy()
 
     const overlay = document.querySelector('[data-sheet-overlay]') as HTMLElement | null

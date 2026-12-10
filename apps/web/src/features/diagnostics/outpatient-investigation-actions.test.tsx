@@ -93,9 +93,55 @@ function mount(pathology = false, boundSession = session, locale: WorkspaceLocal
   return { ...render(<QueryClientProvider client={client}><OutpatientTestChangesetProvider subjectId="case-1"><Harness pathology={pathology} boundSession={boundSession} locale={locale} /></OutpatientTestChangesetProvider></QueryClientProvider>),
     refresh: () => client.invalidateQueries({ queryKey: ['doctor-case', 'case-1'] }) }
 }
+async function enterSelection(user: ReturnType<typeof userEvent.setup>, action: 'cancel' | 'retry' = 'cancel') {
+  const label = action === 'cancel' ? '取消' : '重试'
+  if (screen.queryAllByRole('checkbox', { name: new RegExp(`^选择${label}：`) }).length) return
+  await user.click(await screen.findByRole('button', { name: /^(更多|More)$/ }))
+  await user.click(screen.getByRole('menuitem', { name: action === 'cancel' ? /^(多选取消|Select cancellations)$/ : /^(多选重试|Select retries)$/ }))
+}
+
 beforeEach(() => {
   sessionStorage.clear()
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+})
+
+it.each([0, 1, 2, 3])('取消默认行内且仅两项以上可处理时从更多进入多选（%i 项）', async count => {
+  const api = server(false, count), user = userEvent.setup()
+  mount()
+  await screen.findByRole('button', { name: '添加放射检查' })
+  const list = screen.queryByRole('region', { name: '申请列表' })
+  if (count === 0) {
+    expect(list).toBeNull()
+    expect(screen.queryByRole('button', { name: '更多' })).toBeNull()
+    return
+  }
+  if (list === null) throw new Error('Expected a request list')
+  expect(list).not.toBeNull()
+  expect(within(list!).queryAllByRole('checkbox')).toHaveLength(0)
+  expect(within(list).queryByRole('button', { name: '集中取消申请' })).toBeNull()
+  expect(within(list).queryByRole('group', { name: '取消申请操作条' })).toBeNull()
+  expect(within(list).queryAllByRole('button', { name: /^取消：/ })).toHaveLength(count)
+  const more = within(list).queryByRole('button', { name: '更多' })
+  if (count < 2) expect(more).toBeNull()
+  else {
+    await user.click(more!)
+    await user.click(screen.getByRole('menuitem', { name: '多选取消' }))
+    expect(within(list).queryByRole('group', { name: '取消申请操作条' })).toBeNull()
+    await user.click(within(list).getByRole('checkbox', { name: '选择取消：合成胸片1' }))
+    expect(within(list).getByRole('group', { name: '取消申请操作条' })).toBeTruthy()
+  }
+  expect(api.posts).toEqual([])
+})
+
+it('行内取消遇到存储读取故障时原位阻写并保持可恢复，不抛出界面异常', async () => {
+  const api = server(false, 1), user = userEvent.setup()
+  mount()
+  const button = await screen.findByRole('button', { name: '取消：合成胸片1' })
+  vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('Synthetic storage failure') })
+  await user.click(button)
+  await screen.findAllByText('待处理清单存储不可用')
+  expect(api.posts).toEqual([])
+  expect(screen.queryByRole('dialog')).toBeNull()
 })
 
 it('意图落盘后发送前转为只读，未发送项保留输入并解除原意图，可明确丢弃', async () => {
@@ -108,6 +154,7 @@ it('意图落盘后发送前转为只读，未发送项保留输入并解除原�
       held = true; await gate
     }
   }
+  await enterSelection(user)
   await user.click(await screen.findByRole('button', { name: '全选本页可取消申请' }))
   await user.click(screen.getByRole('button', { name: '集中取消申请' }))
   const cancelConfirmBtn = within(screen.getByRole('dialog', { name: '集中取消申请核对' })).getByRole('button', { name: '确认取消申请' })
@@ -132,6 +179,7 @@ it('意图落盘后发送前转为只读，未发送项保留输入并解除原�
 
 it.each(['正常恢复', '坏稿遮蔽', '只读回执', '只读缺失回执', '恢复时变只读'] as const)('退出后仅保留未知原取消，原键恢复：%s', async mode => {
   const api = server(), user = userEvent.setup(), original = mount()
+  await enterSelection(user)
   await user.click(await screen.findByRole('button', { name: '全选本页可取消申请' }))
   await user.click(screen.getByRole('button', { name: '集中取消申请' }))
   await user.click(within(screen.getByRole('dialog', { name: '集中取消申请核对' })).getByRole('button', { name: '确认取消申请' }))
@@ -184,7 +232,7 @@ it.each(['正常恢复', '坏稿遮蔽', '只读回执', '只读缺失回执', '
     await waitFor(() => expect(recovery).toHaveProperty('disabled', false))
     expect(sessionStorage.getItem(key)).toBe(raw)
     expect(api.posts).toHaveLength(2)
-    expect(screen.getByRole('button', { name: '集中取消申请' })).toHaveProperty('disabled', true)
+    expect(screen.queryByRole('button', { name: '集中取消申请' })).toBeNull()
     return
   }
   await waitFor(() => expect(screen.queryByRole('button', { name: '恢复原取消' })).toBeNull())
@@ -201,6 +249,7 @@ it('切换英文后以英文核对和恢复原取消，持久化的未知及成�
     })) } })
   // The first attempt saves canonical result messages in the original language.
   const original = mount()
+  await enterSelection(user)
   await user.click(await screen.findByRole('button', { name: '全选本页可取消申请' }))
   await user.click(screen.getByRole('button', { name: '集中取消申请' }))
   await user.click(within(screen.getByRole('dialog', { name: '集中取消申请核对' })).getByRole('button', { name: '确认取消申请' }))
@@ -215,7 +264,7 @@ it('切换英文后以英文核对和恢复原取消，持久化的未知及成�
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Recover original cancellation' })).toBeNull())
   expect(screen.getByRole('region', { name: 'Cancellation results' }).textContent).toContain('Succeeded 2/3')
   expect(api.posts).toHaveLength(2)
-  await user.click(screen.getByRole('button', { name: 'Cancel selected requests' }))
+  await user.click(screen.getByRole('button', { name: 'Cancel：Synthetic imaging 3' }))
   const preview = screen.getByRole('dialog', { name: 'Review request cancellations' })
   expect(within(preview).getAllByRole('article')).toHaveLength(1)
   expect(preview.textContent).toContain('Reason: no longer needed')
@@ -239,6 +288,7 @@ it.each(['zh-CN', 'en-US'] as const)('申请列表保留待阅计数及全部/�
   expect(list.textContent).toContain(zh ? '共 22 份申请 · 2 份待阅' : '22 requests · 2 unread')
   const filters = within(list).getByRole('group', { name: zh ? '筛选申请' : 'Filter requests' })
   await user.click(within(filters).getByRole('button', { name: zh ? '进行中' : 'In progress' }))
+  await enterSelection(user)
   const selectPage = () => within(list).getByRole('button', { name: zh ? '全选本页可取消申请' : 'Select eligible cancellations on this page' })
   await user.click(selectPage())
   const pending = within(list).getByRole('region', { name: zh ? '取消申请完整待处理清单' : 'Pending cancellations' })
@@ -273,6 +323,7 @@ it('已知现金全额或部分收款仍可临床取消，未知资金阻写，�
       quantity: 1, status: index === 0 ? 'paid' : index === 1 ? 'partial' : 'ambiguous' },
   })) } })
   mount()
+  await enterSelection(user)
   for (const index of [1, 2]) {
     const checkbox = await screen.findByRole('checkbox', { name: `选择取消：合成胸片${index}` })
     expect(checkbox.getAttribute('aria-disabled')).not.toBe('true')
@@ -289,6 +340,7 @@ it('已知现金全额或部分收款仍可临床取消，未知资金阻写，�
 
 it('每页10项只全选当前页，跨页搜索保留完整20项；超限不丢清单，清空选择与确认丢弃分开', async () => {
   const api = server(false, 21), first = mount(), user = userEvent.setup()
+  await enterSelection(user)
   await screen.findByRole('checkbox', { name: '选择取消：合成胸片1' })
   expect(screen.getAllByRole('checkbox', { name: /^选择取消：/ })).toHaveLength(10)
   await user.click(screen.getByRole('button', { name: '全选本页可取消申请' }))
@@ -303,6 +355,7 @@ it('每页10项只全选当前页，跨页搜索保留完整20项；超限不丢
   await user.click(screen.getByRole('button', { name: '清空取消选择' }))
   expect(within(screen.getByRole('region', { name: '取消申请完整待处理清单' })).getAllByRole('checkbox').every(item => item.getAttribute('aria-checked') === 'false')).toBe(true)
   first.unmount(); mount()
+  await enterSelection(user)
   expect(within(await screen.findByRole('region', { name: '取消申请完整待处理清单' })).getAllByRole('checkbox')).toHaveLength(20)
   await user.click(screen.getByRole('button', { name: '丢弃取消清单' }))
   expect(screen.getByRole('region', { name: '取消申请完整待处理清单', hidden: true })).toBeTruthy()
@@ -315,6 +368,7 @@ it('响应的原申请投影与Task证明不符时保留原操作并停止后项
   const api = server(), user = userEvent.setup()
   api.controls.wrongProof = true
   mount()
+  await enterSelection(user)
   await user.click(await screen.findByRole('button', { name: '全选本页可取消申请' }))
   await user.click(screen.getByRole('button', { name: '集中取消申请' }))
   await user.click(within(screen.getByRole('dialog', { name: '集中取消申请核对' })).getByRole('button', { name: '确认取消申请' }))
@@ -331,12 +385,13 @@ it('响应的原申请投影与Task证明不符时保留原操作并停止后项
 it('确认后清单持久化失败阻止全部写入，不能把可读的旧清单误当存储已恢复', async () => {
   const api = server(), user = userEvent.setup()
   mount()
+  await enterSelection(user)
   await user.click(await screen.findByRole('checkbox', { name: '选择取消：合成胸片1' }))
   await user.click(screen.getByRole('button', { name: '集中取消申请' }))
   const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('synthetic quota', 'QuotaExceededError') })
   await user.click(within(screen.getByRole('dialog', { name: '集中取消申请核对' })).getByRole('button', { name: '确认取消申请' }))
   await screen.findByText('待处理清单存储不可用')
-  expect(screen.getByRole('button', { name: '集中取消申请' }).hasAttribute('disabled')).toBe(true)
+  expect(screen.getByRole('button', { name: '集中取消申请' })).toHaveProperty('disabled', true)
   expect(api.posts).toHaveLength(0)
   write.mockRestore()
   await user.click(screen.getByRole('button', { name: '重新读取清单' }))
@@ -346,6 +401,7 @@ it('确认后清单持久化失败阻止全部写入，不能把可读的旧清�
 it('原回执读取失败保持未知，刷新后仅在明确不存在时以原body和原key重发，不自动续办余项', async () => {
   const api = server(), first = mount(), user = userEvent.setup()
   api.controls.lossSecond = false; api.controls.dropBeforeCommit = true
+  await enterSelection(user)
   await user.click(await screen.findByRole('button', { name: '全选本页可取消申请' }))
   await user.click(screen.getByRole('button', { name: '集中取消申请' }))
   await user.click(within(screen.getByRole('dialog', { name: '集中取消申请核对' })).getByRole('button', { name: '确认取消申请' }))
@@ -369,6 +425,7 @@ it('最终提交逐项重读当前状态和资金，保留旧核对冲突与服�
   const api = server(false, 4), user = userEvent.setup()
   api.controls.lossSecond = false; api.controls.reject = ['request-3']
   mount()
+  await enterSelection(user)
   await user.click(await screen.findByRole('button', { name: '全选本页可取消申请' }))
   await user.click(screen.getByRole('button', { name: '集中取消申请' }))
   api.update({ ...api.facts(), imagingRequests: { ...api.facts().imagingRequests, requests: api.facts().imagingRequests!.requests.map((request, index) => index === 0
@@ -390,6 +447,7 @@ it('最终提交逐项重读当前状态和资金，保留旧核对冲突与服�
 
 it.each([false, true].flatMap(logout => [false, true].map(readOnly => ({ logout, readOnly }))))('损坏门诊取消清单在退出=$logout、只读=$readOnly时可确认丢弃', async ({ logout, readOnly }) => {
   const api = server(), original = mount(), user = userEvent.setup()
+  await enterSelection(user)
   await user.click(await screen.findByRole('checkbox', { name: '选择取消：合成胸片1' }))
   original.unmount()
   const key = Object.keys(sessionStorage).find(key => key.startsWith('clinmesh.outpatient-investigation-actions:'))!
@@ -406,10 +464,11 @@ it.each([false, true].flatMap(logout => [false, true].map(readOnly => ({ logout,
   await waitFor(() => expect(sessionStorage.getItem(key)).toBeNull())
   expect(screen.queryByText('待处理清单存储不可用')).toBeNull()
   if (readOnly) {
-    expect(screen.getByRole('button', { name: '集中取消申请' })).toHaveProperty('disabled', true)
+    expect(screen.queryByRole('button', { name: '集中取消申请' })).toBeNull()
     expect(api.posts).toEqual([])
     return
   }
+  await enterSelection(user)
   await user.click(screen.getByRole('checkbox', { name: '选择取消：合成胸片1' }))
   expect(screen.getByRole('checkbox', { name: '选择取消：合成胸片1' }).getAttribute('aria-checked')).toBe('true')
   expect(api.posts).toEqual([])
@@ -417,6 +476,7 @@ it.each([false, true].flatMap(logout => [false, true].map(readOnly => ({ logout,
 
 it.each(['corrupt', 'read-failure'])('清单损坏或不可读时明确阻写且可重新读取，不伪装成空清单（%s）', async mode => {
   const api = server(), first = mount(), user = userEvent.setup()
+  await enterSelection(user)
   await user.click(await screen.findByRole('checkbox', { name: '选择取消：合成胸片1' }))
   first.unmount()
   const key = Object.keys(sessionStorage)[0]!, original = sessionStorage.getItem(key)!
@@ -424,7 +484,8 @@ it.each(['corrupt', 'read-failure'])('清单损坏或不可读时明确阻写且
   if (mode === 'corrupt') sessionStorage.setItem(key, '{')
   mount()
   await screen.findAllByText('待处理清单存储不可用')
-  expect(screen.getByRole('button', { name: '集中取消申请' }).hasAttribute('disabled')).toBe(true)
+  expect(screen.queryByRole('button', { name: '集中取消申请' })).toBeNull()
+  expect(screen.getByRole('button', { name: '取消：合成胸片1' })).toHaveProperty('disabled', true)
   expect(api.posts).toHaveLength(0)
   if (readFailure) {
     await user.click(screen.getByRole('button', { name: '丢弃取消清单' }))
@@ -435,12 +496,15 @@ it.each(['corrupt', 'read-failure'])('清单损坏或不可读时明确阻写且
   }
   readFailure?.mockRestore(); sessionStorage.setItem(key, original)
   for (const button of screen.getAllByRole('button', { name: '重新读取清单' })) await user.click(button)
-  expect(screen.getByRole('checkbox', { name: '选择取消：合成胸片1' }).getAttribute('aria-checked')).toBe('true')
+  await enterSelection(user)
+  expect(screen.getByRole('checkbox', { name: '选择取消：合成胸片1' }).getAttribute('aria-checked')).toBe('false')
+  await user.click(screen.getByRole('checkbox', { name: '选择取消：合成胸片1' }))
   expect(screen.getByRole('button', { name: '集中取消申请' }).hasAttribute('disabled')).toBe(false)
 })
 
-it('完整账号与Actor、患者和就诊隔离清单，返回原上下文恢复明确选择', async () => {
+it('完整账号与Actor、患者和就诊隔离清单，切换及返回原上下文均清空多选', async () => {
   const api = server(), first = mount(), user = userEvent.setup()
+  await enterSelection(user)
   await user.click(await screen.findByRole('checkbox', { name: '选择取消：合成胸片1' }))
   first.unmount()
   const sessions: SessionContext[] = [
@@ -452,6 +516,7 @@ it('完整账号与Actor、患者和就诊隔离清单，返回原上下文恢�
   ]
   for (const scopedSession of sessions) {
     const other = mount(false, scopedSession)
+    await enterSelection(user)
     expect((await screen.findByRole('checkbox', { name: '选择取消：合成胸片1' })).getAttribute('aria-checked')).toBe('false')
     other.unmount()
   }
@@ -459,20 +524,25 @@ it('完整账号与Actor、患者和就诊隔离清单，返回原上下文恢�
   for (const change of [{ patient: { ...original.patient, id: 'patient-other' } }, { caseId: 'case-other' }, { encounter: { ...original.encounter, id: 'encounter-other' } }]) {
     api.update({ ...original, ...change })
     const other = mount()
+    await enterSelection(user)
     expect((await screen.findByRole('checkbox', { name: '选择取消：合成胸片1' })).getAttribute('aria-checked')).toBe('false')
     other.unmount()
   }
   api.update(original); mount()
-  expect((await screen.findByRole('checkbox', { name: '选择取消：合成胸片1' })).getAttribute('aria-checked')).toBe('true')
+  await enterSelection(user)
+  expect((await screen.findByRole('checkbox', { name: '选择取消：合成胸片1' })).getAttribute('aria-checked')).toBe('false')
   expect(api.posts).toHaveLength(0)
 })
 
 it('同scope另一挂载新增选择不会扩大已打开核对弹窗的提交集合', async () => {
   const api = server(), first = mount(), user = userEvent.setup()
+  await enterSelection(user)
   await user.click(await within(first.container).findByRole('checkbox', { name: '选择取消：合成胸片1' }))
+  const second = mount()
+  await user.click(await within(second.container).findByRole('button', { name: '更多' }))
+  await user.click(screen.getByRole('menuitem', { name: '多选取消' }))
   await user.click(within(first.container).getByRole('button', { name: '集中取消申请' }))
   const preview = screen.getByRole('dialog', { name: '集中取消申请核对' })
-  const second = mount()
   // A second surface can change the shared list while the first surface retains its reviewed set.
   fireEvent.click(await within(second.container).findByRole('checkbox', { name: '选择取消：合成胸片2', hidden: true }))
   expect(within(preview).getAllByRole('article')).toHaveLength(1)
@@ -487,6 +557,7 @@ it('切患者后的迟到成功只结算原清单，停止旧计划；返回原�
   let release = () => {}
   const held = new Promise<void>(resolve => { release = resolve })
   api.controls.holdFirst = () => held
+  await enterSelection(user)
   await user.click(await screen.findByRole('button', { name: '全选本页可取消申请' }))
   await user.click(screen.getByRole('button', { name: '集中取消申请' }))
   await user.click(within(screen.getByRole('dialog', { name: '集中取消申请核对' })).getByRole('button', { name: '确认取消申请' }))
@@ -495,11 +566,13 @@ it('切患者后的迟到成功只结算原清单，停止旧计划；返回原�
   first.unmount()
   api.update({ ...facts(), caseId: 'case-other', patient: { ...facts().patient, id: 'patient-other', name: '合成另一患者' }, encounter: { ...facts().encounter, id: 'encounter-other' } })
   const other = mount()
+  await enterSelection(user)
   expect((await screen.findByRole('checkbox', { name: '选择取消：合成胸片1' })).getAttribute('aria-checked')).toBe('false')
   release()
   await waitFor(() => expect(screen.queryByRole('button', { name: '恢复原取消' })).toBeNull())
   expect(screen.queryByRole('region', { name: '取消申请逐项结果' })).toBeNull()
   other.unmount(); api.update(original); mount()
+  await enterSelection(user)
   await waitFor(() => expect(screen.getByRole('region', { name: '取消申请逐项结果' }).textContent).toContain('成功 1/3'))
   expect(screen.getByRole('region', { name: '取消申请完整待处理清单' }).textContent).toContain('合成胸片2')
   expect(api.posts.map(item => item.id)).toEqual(['request-1'])
@@ -508,11 +581,12 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
 it.each([{ pathology: false, retry: false }, { pathology: true, retry: false }, { pathology: false, retry: true }, { pathology: true, retry: true }])('放射/病理同类申请部分成功、未知停止、刷新原回执恢复，余项重审（%j）', async ({ pathology, retry }) => {
   const api = server(pathology, 3, retry), first = mount(pathology), user = userEvent.setup(), label = retry ? '重试' : '取消'
+  await enterSelection(user, retry ? 'retry' : 'cancel')
   for (const index of [1, 2, 3]) await user.click(await screen.findByRole('checkbox', { name: `选择${label}：合成${pathology ? '会诊' : '胸片'}${index}` }))
   await user.click(screen.getByRole('button', { name: `集中${label}申请` }))
   const preview = screen.getByRole('dialog', { name: `集中${label}申请核对` })
   expect(within(preview).getAllByRole('article')).toHaveLength(3)
-  expect(preview.textContent).toContain(retry ? '未取得结果' : '不再需要')
+  expect(preview.textContent).toContain(retry ? '未出结果' : '不再需要')
   if (!retry) expect(preview.textContent).toContain('取消不等于退款')
   await user.click(within(preview).getByRole('button', { name: `确认${label}申请` }))
   await screen.findByRole('button', { name: `恢复原${label}` })
@@ -524,7 +598,7 @@ it.each([{ pathology: false, retry: false }, { pathology: true, retry: false }, 
   await waitFor(() => expect(api.receiptKeys).toEqual([api.posts[1]!.key]))
   await waitFor(() => expect(screen.queryByRole('button', { name: `恢复原${label}` })).toBeNull())
   expect(api.posts).toHaveLength(2)
-  await user.click(screen.getByRole('button', { name: `集中${label}申请` }))
+  await user.click(screen.getByRole('button', { name: `${label}：合成${pathology ? '会诊' : '胸片'}3` }))
   const remaining = screen.getByRole('dialog', { name: `集中${label}申请核对` })
   expect(within(remaining).getAllByRole('article')).toHaveLength(1)
   await user.click(within(remaining).getByRole('button', { name: `确认${label}申请` }))

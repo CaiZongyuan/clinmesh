@@ -856,7 +856,11 @@ export class OutpatientConsultationService {
     const medicationConclusion = this.#context.hasPharmacy
       ? this.#context.pharmacy.medicationConclusionState(context, row.case_id)
       : undefined
+    const payerType = this.#context.hasBilling && this.#context.billing.listInsuredPatientIds(context, [patient.id]).has(patient.id)
+      ? 'social-insurance' as const
+      : readPatientPayerTypeExtension(patientResource)
     return {
+      ...(payerType === undefined ? {} : { payerType }),
       allergies: this.#context.patientAllergyWarnings(context, patient.id),
       careTeamAccess: {
         canClaim: access.canClaim,
