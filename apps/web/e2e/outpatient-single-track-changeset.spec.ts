@@ -8,7 +8,7 @@ import {
   stubOutpatientQualityChatPayload,
 } from './outpatient-order-gate.fixture.ts'
 import { closeQueue, expectConsultationStarted, openQueue } from './queue-overlay.fixture.ts'
-import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
+import { collapseFloatingConsultation, openFloatingConsultation, openWorkspaceTab } from './workspace-tabs.fixture.ts'
 
 async function startSingleTrackServer(webRoot: string, enableClinicalProposal: boolean) {
   return startBrowserServer(webRoot, {
@@ -236,6 +236,11 @@ test('single-track inline draft lifecycle: B4 single-track marker, unadopted-onl
   await expect(noteSection.locator('[data-changeset-field="clinicalNote.presentIllness"]')).toHaveAttribute('data-changeset-draft-mode', 'fill')
   await expect(noteSection).not.toContainText('助手建议')
 
+  const consultationDraft = '是否伴有夜间咳嗽？'
+  const consultation = await openFloatingConsultation(page)
+  await consultation.getByRole('textbox', { name: '向患者提问', exact: true }).fill(consultationDraft)
+  await collapseFloatingConsultation(page)
+
   // 医生直接在主诉字段连续键入：视同采纳并锁定字段、淡色消失、不丢焦点，且底部签批栏替代完诊栏出现
   const chiefInput = page.getByLabel('主诉', { exact: true })
   await chiefInput.click()
@@ -246,6 +251,11 @@ test('single-track inline draft lifecycle: B4 single-track marker, unadopted-onl
   await expect(noteSection.locator('[data-changeset-field="clinicalNote.chiefComplaint"]')).not.toHaveAttribute('data-changeset-draft-mode', 'fill')
   await expect(signBar).toBeVisible()
   await expect(signBar.getByRole('button', { name: '签批 (1)', exact: true })).toBeVisible()
+  await expect(page.locator('.clinmesh-card-action')).toHaveCount(1)
+  await expect(signBar.locator('[data-consultation-pill]')).toHaveAttribute('data-consultation-pill-placement', 'action-bar')
+  await openFloatingConsultation(page)
+  await expect(consultation.getByRole('textbox', { name: '向患者提问', exact: true })).toHaveValue(consultationDraft)
+  await collapseFloatingConsultation(page)
 
   // 第二轮智能体提出针对医生已锁定主诉字段：不覆盖医生内容，仅在字段底部展示单行「有补充建议 · 查看」
   const readCs = await page.request.get(

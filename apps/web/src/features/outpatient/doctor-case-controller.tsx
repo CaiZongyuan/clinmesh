@@ -370,6 +370,7 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
               changesetController.approveActionProposalsMutation.isPending
               || changesetController.rejectActionProposalMutation.isPending
             }
+            center={floatingConsultationExpanded ? undefined : <div className="min-w-0" ref={setConsultationPillHost} />}
             changeset={changesetController.changeset}
             locale={locale}
             onApproveActionProposals={proposalIds => changesetController.approveActionProposalsMutation.mutateAsync(proposalIds)}
