@@ -37,7 +37,7 @@ const LONGITUDINAL_SUBJECT_KINDS_SQL = `'diagnostic-closure', 'care-plan', 'pati
 const LONGITUDINAL_NON_PATIENT_SUBJECT_KINDS_SQL = `'diagnostic-closure', 'care-plan'`
 
 /**
- * 访问裁决底层 SQL 仓储（严格限定在 `modules/identity/infra/`，仅引用 `care_team_assignment` 表）。
+ * 访问裁决底层 SQL 仓储（严格限定在 `modules/identity/infra/`，引用照护团队与值班时间窗）。
  * 所有交班只读期谓词统一采用：
  * `status IN ('active', 'completed') OR (status = 'handed-off-readonly' AND readonly_until >= ?)`
  * 以命中 `care_team_member_access_idx`、`care_team_unit_pool_idx`、`care_team_patient_status_idx` 与 `care_team_subject_idx`。
@@ -230,6 +230,7 @@ export class AccessJudgmentRepository {
       readonly organizationId: string
       readonly isHospitalRootOrg: boolean
       readonly includeOutpatient: boolean
+      readonly duty?: { readonly practitionerRoleId: string; readonly at: string } | undefined
     },
   ): boolean {
     const predicate = this.buildDepartmentUnitPoolPatientPredicate({
@@ -554,6 +555,7 @@ export class AccessJudgmentRepository {
       readonly organizationId: string
       readonly isHospitalRootOrg: boolean
       readonly includeOutpatient: boolean
+      readonly duty?: { readonly practitionerRoleId: string; readonly at: string } | undefined
     },
   ): SqlPredicate {
     const subjectKindClause = input.includeOutpatient
@@ -562,7 +564,10 @@ export class AccessJudgmentRepository {
         : `(cta.subject_kind IN (${LONGITUDINAL_SUBJECT_KINDS_SQL})
             OR (cta.subject_kind = 'outpatient' AND cta.location_id IS NULL))`
       : `cta.subject_kind IN (${LONGITUDINAL_SUBJECT_KINDS_SQL})`
-    const organizationClause = input.isHospitalRootOrg ? '' : 'AND cta.organization_id = ?'
+    const duty = input.duty === undefined ? undefined : this.#dutyWindowPredicate(input.duty.practitionerRoleId, input.duty.at)
+    const organizationClause = input.isHospitalRootOrg ? ''
+      : duty === undefined ? 'AND cta.organization_id = ?'
+        : `AND (cta.organization_id = ? OR (cta.subject_kind IN (${LONGITUDINAL_SUBJECT_KINDS_SQL}) AND ${duty.sql}))`
     return {
       sql: `EXISTS (
         SELECT 1
@@ -575,7 +580,7 @@ export class AccessJudgmentRepository {
           AND ${subjectKindClause}
           ${organizationClause}
       )`,
-      params: input.isHospitalRootOrg ? [] : [input.organizationId],
+      params: input.isHospitalRootOrg ? [] : [input.organizationId, ...(duty?.params ?? [])],
     }
   }
 
@@ -680,6 +685,50 @@ export class AccessJudgmentRepository {
           )
       )`,
       params: [input.organizationId, input.locationId, input.currentBusinessTimeUtc],
+    }
+  }
+
+  buildDutyUnitPoolSubjectPredicate(
+    refs: SubjectSqlColumnRefs,
+    input: { readonly practitionerRoleId: string; readonly at: string; readonly subjectKind?: CareTeamSubjectKind | undefined },
+  ): SqlPredicate {
+    const params: Array<string | number> = []
+    const kindClause = input.subjectKind !== undefined
+      ? (params.push(input.subjectKind), 'AND cta.subject_kind = ?')
+      : refs.subjectKindExpr === undefined ? '' : `AND cta.subject_kind = ${refs.subjectKindExpr}`
+    const duty = this.#dutyWindowPredicate(input.practitionerRoleId, input.at)
+    return {
+      sql: `EXISTS (
+        SELECT 1 FROM care_team_assignment AS cta
+        WHERE cta.workspace_id = ${refs.workspaceIdExpr} AND cta.epoch = ${refs.epochExpr}
+          AND cta.subject_id = ${refs.subjectIdExpr}
+          ${refs.patientIdExpr === undefined ? '' : `AND cta.patient_id = ${refs.patientIdExpr}`}
+          AND cta.subject_kind IN (${LONGITUDINAL_SUBJECT_KINDS_SQL}) ${kindClause}
+          AND cta.team_role = 'unit-pool' AND cta.status = 'active' AND ${duty.sql}
+      )`,
+      params: [...params, ...duty.params],
+    }
+  }
+
+  hasDutyUnitPoolForSubject(
+    scope: Scope,
+    input: { readonly practitionerRoleId: string; readonly at: string; readonly subjectKind: CareTeamSubjectKind; readonly subjectId: string },
+  ): boolean {
+    const predicate = this.buildDutyUnitPoolSubjectPredicate({ workspaceIdExpr: '?', epochExpr: '?', subjectIdExpr: '?' }, input)
+    return this.#database.driver.prepare(`SELECT 1 WHERE ${predicate.sql}`)
+      .get(scope.workspaceId, scope.epoch, input.subjectId, ...predicate.params) !== undefined
+  }
+
+  #dutyWindowPredicate(practitionerRoleId: string, at: string): SqlPredicate {
+    return {
+      sql: `EXISTS (
+        SELECT 1 FROM duty_roster_entry AS duty INDEXED BY duty_roster_member_window_idx
+        WHERE duty.workspace_id = cta.workspace_id AND duty.epoch = cta.epoch
+          AND duty.practitioner_role_id = ? AND duty.duty_kind = 'on-duty'
+          AND duty.status = 'active' AND duty.organization_id = cta.organization_id
+          AND duty.starts_at <= ? AND duty.ends_at > ?
+      )`,
+      params: [practitionerRoleId, at, at],
     }
   }
 

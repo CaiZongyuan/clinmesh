@@ -1,4 +1,8 @@
 import {
+  dutyRosterCommandResponseSchema, listDutyRosterQuerySchema, listDutyRosterResponseSchema,
+  revokeDutyRosterInputSchema, setDutyRosterInputSchema,
+} from './duty-roster.ts'
+import {
   agentActionApproveInputSchema,
   agentActionApproveResponseSchema,
   agentActionListQuerySchema,
@@ -1727,6 +1731,27 @@ const rawOperationRuntimeDefinitions = [
     id: 'identity.staff-account.create',
     input: createStaffAccountInputSchema,
     output: createStaffAccountResponseSchema,
+  },
+  {
+    id: 'admin.duty-roster.list',
+    http: { method: 'GET', path: '/api/his/v1/admin/duty-roster' },
+    input: listDutyRosterQuerySchema,
+    output: listDutyRosterResponseSchema,
+  },
+  {
+    id: 'admin.duty-roster.set',
+    http: { method: 'POST', path: '/api/his/v1/admin/duty-roster', encodeBody: raw => ({ input: setDutyRosterInputSchema.parse(raw) }) },
+    input: setDutyRosterInputSchema,
+    output: dutyRosterCommandResponseSchema,
+  },
+  {
+    id: 'admin.duty-roster.revoke',
+    http: {
+      method: 'POST', path: '/api/his/v1/admin/duty-roster/:rosterEntryId/actions/revoke',
+      encodeBody: raw => ({ input: { reason: revokeDutyRosterInputSchema.parse(raw).reason } }),
+    },
+    input: revokeDutyRosterInputSchema,
+    output: dutyRosterCommandResponseSchema,
   },
   {
     http: {

@@ -12,6 +12,10 @@ _Avoid_: User Account, login identity, role
 **Practitioner** 在特定组织、地点和职责下的一项岗位分配。同一 **Practitioner** 可以拥有多项 **Practitioner Role**。
 _Avoid_: Account role, permission
 
+**Duty Roster Entry**:
+指定 **Practitioner Role** 在一段左闭右开时间窗内覆盖某科室的值班或备班安排。值班提供该科室纵向照护单元池的读取与认领，备班仅作为升级候选并在接手具体事项后承担责任；交班或撤销结束临时覆盖，不改变原岗位归属。
+_Avoid_: Permanent role binding, inpatient ward coverage, automatic clinical responsibility
+
 ## 业务动作与策略
 
 **Business Action**:

@@ -156,7 +156,11 @@ export class AccessJudgmentService implements AccessJudgmentPort {
           organizationId: actor.organizationId,
           isHospitalRootOrg: isRoot,
         })
-        if (poolRows.length > 0) {
+        if (poolRows.length > 0 || (actor.roleCode === 'outpatient-doctor' && actor.practitionerRoleId !== undefined
+          && this.#repository.hasDutyUnitPoolForSubject(scope, {
+            subjectKind: 'patient', subjectId: input.subjectId, practitionerRoleId: actor.practitionerRoleId,
+            at: this.#currentBusinessTimes(actor).currentBusinessTimeUtc,
+          }))) {
           return {
             canRead: true,
             canWrite: false,
@@ -329,7 +333,19 @@ export class AccessJudgmentService implements AccessJudgmentPort {
       }
     }
 
-    // 5. 模块任务贡献槽层（仅对 outpatient / inpatient 主体）。
+    // 5. 科室值班仅增加纵向单元池的读取与认领。
+    if (isLongitudinalSubjectKind(input.subjectKind) && actor.roleCode === 'outpatient-doctor'
+      && actor.practitionerRoleId !== undefined
+      && this.#repository.hasDutyUnitPoolForSubject(scope, {
+        subjectKind: input.subjectKind, subjectId: input.subjectId, practitionerRoleId: actor.practitionerRoleId,
+        at: getBusinessTimes().currentBusinessTimeUtc,
+      })) {
+      canRead = true
+      canClaim = true
+      if (source === 'denied') source = 'unit-pool'
+    }
+
+    // 6. 模块任务贡献槽层（仅对 outpatient / inpatient 主体）。
     if (input.subjectKind === 'outpatient' || input.subjectKind === 'inpatient') {
       for (const contributor of this.#contributors.values()) {
         if (!contributor.roles.has(actor.roleCode) || contributor.evaluateSubject === undefined) {
@@ -512,6 +528,8 @@ export class AccessJudgmentService implements AccessJudgmentPort {
         organizationId: actor.organizationId,
         isHospitalRootOrg: isRoot,
         includeOutpatient: CLINICAL_OUTPATIENT_UNIT_POOL_ROLES.has(actor.roleCode),
+        ...(actor.roleCode === 'outpatient-doctor' && actor.practitionerRoleId !== undefined
+          ? { duty: { practitionerRoleId: actor.practitionerRoleId, at: currentBusinessTimeUtc } } : {}),
       })) {
         canRead = true
         if (source === 'denied') source = 'unit-pool'
@@ -749,6 +767,13 @@ export class AccessJudgmentService implements AccessJudgmentPort {
       }))
     }
 
+    if (mode === 'read' && actor.roleCode === 'outpatient-doctor' && actor.practitionerRoleId !== undefined
+      && (subjectKind === undefined || isLongitudinalSubjectKind(subjectKind))) {
+      clauses.push(this.#repository.buildDutyUnitPoolSubjectPredicate(refs, {
+        practitionerRoleId: actor.practitionerRoleId, at: currentBusinessTimeUtc, subjectKind,
+      }))
+    }
+
     if (subjectKind === undefined && refs.subjectKindExpr !== undefined) {
       const patientSubjectPredicate = this.#buildPatientSubjectAccessPredicate(actor, refs, mode)
       if (patientSubjectPredicate.sql.trim() !== '1 = 0') {
@@ -834,6 +859,8 @@ export class AccessJudgmentService implements AccessJudgmentPort {
         organizationId: actor.organizationId,
         isHospitalRootOrg: isRoot,
         includeOutpatient: CLINICAL_OUTPATIENT_UNIT_POOL_ROLES.has(actor.roleCode),
+        ...(actor.roleCode === 'outpatient-doctor' && actor.practitionerRoleId !== undefined
+          ? { duty: { practitionerRoleId: actor.practitionerRoleId, at: currentBusinessTimeUtc } } : {}),
       }))
     }
 

@@ -229,12 +229,15 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
       'inbound.dead-letter.discard',
     ] as const
     const humanOnlyBlacklistedWriteIds = [
+      'admin.duty-roster.revoke',
+      'admin.duty-roster.set',
       'admin.integration-assessment.confirm',
       'admin.model-usage.feature-quotas.update',
       'agent-action.approve',
       'agent-action.reject',
     ] as const
     const humanOnlyBlacklistedReadIds = [
+      'admin.duty-roster.list',
       'admin.model-usage.feature-quotas.read',
       'agent-write-approval.read',
     ] as const
@@ -281,7 +284,9 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
     }
     for (const id of humanOnlyBlacklistedWriteIds) {
       const op = getHisOperation(id)
+      expect(op.mode, id).toBe('command')
       expect(op.risk, id).toBe('write')
+      expect(requiresClinicianConfirmation(op), id).toBe(false)
       expect(op.identities, id).toEqual(['human'])
       expect(isHardBlacklistedHisOperation(op), id).toBe(true)
       expect(classifyHisOperationPermission(op), id).toBe('deny')
@@ -290,7 +295,9 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
     }
     for (const id of humanOnlyBlacklistedReadIds) {
       const op = getHisOperation(id)
+      expect(op.mode, id).toBe('query')
       expect(op.risk, id).toBe('read')
+      expect(requiresClinicianConfirmation(op), id).toBe(false)
       expect(op.identities, id).toEqual(['human'])
       expect(isHardBlacklistedHisOperation(op), id).toBe(true)
       expect(classifyHisOperationPermission(op), id).toBe('deny')

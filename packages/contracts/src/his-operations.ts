@@ -714,6 +714,39 @@ const operationCliMetadataList = [
     version: 1,
   },
   {
+    cliPath: ['admin', 'duty-roster', 'list'],
+    id: 'admin.duty-roster.list',
+    identities: ['human'],
+    mode: 'query',
+    requirements: { expectedVersions: false, idempotency: 'none' },
+    risk: 'read',
+    roles: ['administrator'],
+    summary: '人类管理员按科室、岗位、值班类型和相交时间范围分页查询值班与备班记录',
+    version: 1,
+  },
+  {
+    cliPath: ['admin', 'duty-roster', 'set'],
+    id: 'admin.duty-roster.set',
+    identities: ['human'],
+    mode: 'command',
+    requirements: { expectedVersions: false, idempotency: 'required' },
+    risk: 'write',
+    roles: ['administrator'],
+    summary: '人类管理员为生效门诊医生设置科室值班或备班；UTC 毫秒左闭右开时间窗不超过 7 天，非法窗口返回 422 DUTY_ROSTER_WINDOW_INVALID',
+    version: 1,
+  },
+  {
+    cliPath: ['admin', 'duty-roster', 'revoke'],
+    id: 'admin.duty-roster.revoke',
+    identities: ['human'],
+    mode: 'command',
+    requirements: { expectedVersions: false, idempotency: 'required' },
+    risk: 'write',
+    roles: ['administrator'],
+    summary: '人类管理员填写原因撤销值班或备班，重复撤销返回首次撤销记录',
+    version: 1,
+  },
+  {
     cliPath: ['care-team', 'list'],
     id: 'care-team.list',
     identities: ['agent', 'human'],
@@ -3796,6 +3829,9 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
   'identity-quarantine.confirm-merge': 'clinmesh-registration',
   'identity.staff-account.list': 'clinmesh-administrator',
   'identity.staff-account.create': 'clinmesh-administrator',
+  'admin.duty-roster.list': 'clinmesh-administrator',
+  'admin.duty-roster.set': 'clinmesh-administrator',
+  'admin.duty-roster.revoke': 'clinmesh-administrator',
   'care-team.list': 'clinmesh-doctor',
   'care-team.transfer': 'clinmesh-doctor',
   'clinical-changeset.read': 'clinmesh-doctor',
@@ -3852,6 +3888,7 @@ function handlerOwnerFor(
     || operation.id.startsWith('admin.integration-assessment.')
     || operation.id.startsWith('agent-write-approval.')
   ) return 'DataGovernanceService'
+  if (operation.id.startsWith('admin.duty-roster.')) return 'IdentityService'
   if (operation.id.startsWith('admin.model-usage.')) return 'ModelUsageService'
   if (operation.id === 'admin.pci-case.prepare' || operation.id.startsWith('admin.authored-case-pack.')) return 'ScenarioDataService'
   if (operation.id.startsWith('inpatient.')) return 'InpatientService'
@@ -3987,6 +4024,9 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   // identity
   'identity.staff-account.list': 'identity',
   'identity.staff-account.create': 'identity',
+  'admin.duty-roster.list': 'identity',
+  'admin.duty-roster.set': 'identity',
+  'admin.duty-roster.revoke': 'identity',
   'care-team.list': 'identity',
   'care-team.transfer': 'identity',
   // hospital-catalog
@@ -4508,6 +4548,9 @@ export const HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS: ReadonlySet<string> = new 
   'agent-action.reject',
   'agent-write-approval.read',
   'agent-write-approval.update',
+  'admin.duty-roster.list',
+  'admin.duty-roster.set',
+  'admin.duty-roster.revoke',
   'care-team.transfer',
   'catalog.concept-mappings.approve',
   'catalog.concept-mappings.reject',
