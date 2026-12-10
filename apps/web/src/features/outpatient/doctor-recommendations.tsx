@@ -616,7 +616,8 @@ export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevisio
     })
   }
   const confirmationControls = (<CardFooter className={cn('flex flex-wrap items-center justify-between gap-3', kind === 'prescription' && !inlineEditing && 'sticky bottom-0 z-10 bg-card')}>{inlineEditing && editDirty ? <p className="text-xs text-muted-foreground">{zh ? '有未保存调整，请保留后再开具。' : 'Keep the pending edits before confirming.'}</p> : null}<OutpatientOrderGateGuidance gate={orderGateBlocked ? orderGate : undefined} locale={locale} /><p className="text-xs text-muted-foreground">{zh ? `已选 ${available.length} 项` : `${available.length} selected`}</p><Button data-agent-confirm={kind === 'diagnosis' ? (zh ? '确认选中诊断' : 'Confirm selected diagnoses') : kind === 'prescription' ? (zh ? '正式开具处方' : 'Issue prescription') : (zh ? '开具选中项目' : 'Issue selected orders')} data-unavailable={confirmDisabled ? '' : undefined} disabled={confirmDisabled} onClick={() => submitSelection()} type="button" variant={kind === 'prescription' ? 'default' : 'outline'}>{kind === 'diagnosis' ? zh ? '确认选中诊断' : 'Confirm selected diagnoses' : kind === 'prescription' ? zh ? '开具处方' : 'Issue prescription' : zh ? '开具选中项目' : 'Issue selected orders'}（{available.length}）</Button></CardFooter>)
-  if (!enabled) return null
+  // 原操作结果未查明时，即使调用方已停用面板也须保留恢复入口。
+  if (!enabled && originalIntent.value === null) return null
   const isDegraded = failed
   const statusLine = completedIntent ? zh ? `已完成${kind === 'diagnosis' ? '确认' : '开具'}，${recordsUpdated ? '记录已更新。' : '记录暂未刷新，请刷新查看。'}` : recordsUpdated ? 'Confirmed; records are up to date.' : 'Confirmed; refresh the records to see the result.'
     : failed && rejectedCount === 0 ? zh ? '更新或提交未完成，草稿已保留。' : 'Update or submission failed. Your draft is preserved.'

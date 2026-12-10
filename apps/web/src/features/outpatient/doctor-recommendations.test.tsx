@@ -155,6 +155,26 @@ describe('prepared clinical confirmation', () => {
     }
   })
 
+  it('原开立已生效、调用方因已有正式记录停用面板时，仍显示原回执恢复入口且不重发', async () => {
+    const calls = stubRequests(() => state({ kind: 'laboratory', items: [] }),
+      () => { throw new TypeError('Synthetic lost response') }, undefined, undefined, () => Response.json({
+        data: { kind: 'laboratory', caseId: 'case-fever', draftVersion: 2, encounterVersion: '2', recordIds: ['formal-record-1'],
+          results: [{ selectionIndex: 0, status: 'succeeded', recordId: 'formal-record-1' }] },
+        auditId: 'audit-confirm', requestId: 'request-confirm', effects: [], warnings: [],
+      }))
+    const initial = props({ kind: 'laboratory', encounter: { id: 'encounter-fever', versionId: '2' }, manualItems: [{
+      label: '原检查', value: { source: 'manual', kind: 'laboratory', catalogItemId: 'original-lab', indicationCode: 'clinical-evaluation' } }] })
+    const user = userEvent.setup(), first = mount(initial)
+    await waitFor(() => expect(confirmButton()).toHaveProperty('disabled', false))
+    await user.click(confirmButton())
+    await screen.findByRole('button', { name: '恢复原开立' })
+    first.unmount()
+    const restored = mount({ ...initial, enabled: false, manualItems: [] })
+    await user.click(await screen.findByRole('button', { name: '恢复原开立' }))
+    await waitFor(() => expect(restored.client.isMutating()).toBe(0))
+    expect(calls.filter(call => call.path.endsWith('/actions/confirm'))).toHaveLength(1)
+    await waitFor(() => expect(screen.queryByRole('button', { name: '恢复原开立' })).toBeNull())
+  })
   it.each(['receipt', 'rejection'])('keeps newer manual input after logout when recovery returns a $mode', async mode => {
     let postCount = 0
     const calls = stubRequests(() => state({ kind: 'laboratory', items: [] }),
