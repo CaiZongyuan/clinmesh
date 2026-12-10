@@ -134,6 +134,10 @@ import {
   type ClinMeshTelemetry,
   type DeploymentPolicyGuard,
 } from '../../../kernel/index.ts'
+import {
+  configureLiveSessionConnection, defaultSessionDatabasePath, prepareLiveSessionStore, readLiveStoreScope,
+} from '../../../infrastructure/sqlite/session-store.ts'
+import { guardLiveRecoveryStorage, LiveSessionRecoveryDoc, recoveryStateSchema } from '../../../infrastructure/agents/live-session-recovery.ts'
 import { BetterSqliteAdapter } from '../../../infrastructure/agents/better-sqlite-adapter.ts'
 import {
   classifyLlmError,
@@ -1132,6 +1136,7 @@ export const ClinMeshOpenArtifactPendingWakesDoc = defineDoc<StoredOpenArtifactP
 
 export interface AgentSessionServiceOptions {
   database: ClinMeshDatabase
+  sessionDatabasePath?: string
   providers: ClinMeshProviderRegistry
   deploymentPolicy?: DeploymentPolicyGuard
   modelUsage?: ModelUsageMeterPort
@@ -1208,6 +1213,7 @@ export class AgentSessionService {
   readonly #registry: ReturnType<typeof createRegistry>
   readonly #harness: Harness
   readonly #adapter: BetterSqliteAdapter
+  #recoveryPending: ReadonlySet<ConversationId> = new Set()
   readonly #providers: ClinMeshProviderRegistry
   readonly #deploymentPolicy: DeploymentPolicyGuard | undefined
   readonly #modelUsage: ModelUsageMeterPort | undefined
@@ -1327,11 +1333,15 @@ export class AgentSessionService {
   }
 
   static async open(options: AgentSessionServiceOptions): Promise<AgentSessionService> {
-    const adapter = BetterSqliteAdapter.openForDatabase(options.database)
+    const live = readLiveStoreScope(options.database) !== undefined
+    const sessionPath = live ? options.sessionDatabasePath ?? defaultSessionDatabasePath(options.database.databasePath) : options.database.databasePath
+    if (live) await prepareLiveSessionStore(options.database, sessionPath)
+    const adapter = BetterSqliteAdapter.openForDatabase(options.database, sessionPath)
     let harnessRef: Harness | undefined
     let initialCodemodeRuntime: LoadedCodemodeRuntime | undefined
     try {
       const storage = await SqliteStorage.open(adapter, { prefix: 'pi_' })
+      if (live) await configureLiveSessionConnection(adapter)
       const registry = createRegistry()
       const artifacts = options.artifacts ?? new ArtifactService(new ArtifactRepository(options.database))
 
@@ -1925,8 +1935,9 @@ export class AgentSessionService {
       registry.install(ext)
     }
 
+    const recoveryGuard = live ? await guardLiveRecoveryStorage(storage) : undefined
     const harness = await Harness.open(
-      storage,
+      recoveryGuard?.storage ?? storage,
       {
         models: () => options.providers.models,
         registry,
@@ -1996,6 +2007,12 @@ export class AgentSessionService {
       initialCodemodeRuntime = await codemodeRuntimeLoader()
       registry.install(initialCodemodeRuntime.extension)
     }
+    if (recoveryGuard !== undefined) {
+      await harness.commit(async tx => {
+        const state = recoveryStateSchema.parse({ pendingConversationIds: [...recoveryGuard.pending] })
+        Object.assign(await tx.doc(LiveSessionRecoveryDoc), state)
+      }, BACKGROUND_CONTEXT)
+    }
     harness.resume()
 
       const service = new AgentSessionService(
@@ -2034,6 +2051,7 @@ export class AgentSessionService {
         options.visibleCaseReader,
         options.telemetry,
       )
+      service.#recoveryPending = recoveryGuard?.pending ?? new Set()
       if (options.collaborationCanvasBridge !== undefined) {
         await service.attachCollaborationCanvasBridge(options.collaborationCanvasBridge)
       }
@@ -2043,6 +2061,12 @@ export class AgentSessionService {
       await initialCodemodeRuntime?.close().catch(() => undefined)
       await adapter.close().catch(() => undefined)
       throw error
+    }
+  }
+
+  #assertRecoveryReady(conversationId: ConversationId): void {
+    if (this.#recoveryPending.has(conversationId)) {
+      throw new AgentSessionError('AGENT_SESSION_RECOVERY_PENDING', '此历史会话待引用核查，当前仅可读取；请新建对话。', 409)
     }
   }
 
@@ -2759,6 +2783,7 @@ export class AgentSessionService {
 
   async deleteClinicianSession(actor: ActorContext, sessionId: string): Promise<void> {
     const { conversation } = await this.#resolveOwnedClinicianSession(actor, sessionId)
+    this.#assertRecoveryReady(conversation.id)
     const providerDoc = await this.#harness.snapshot(ProviderDoc, conversation.id, BACKGROUND_CONTEXT)
     this.#clearConversationRuntimeBindings(conversation.id, providerDoc?.sessionId)
     await conversation.abort(BACKGROUND_CONTEXT).catch(() => undefined)
@@ -2781,6 +2806,7 @@ export class AgentSessionService {
     input: ForkAgentSessionRequest,
   ): Promise<AgentSessionDetail> {
     const { conversation, meta } = await this.#resolveOwnedClinicianSession(actor, sessionId)
+    this.#assertRecoveryReady(conversation.id)
     const targetEntryId = input.atEntryId !== undefined
       ? (input.atEntryId as EntryId)
       : (await conversation.entries({ order: 'descending' }, 1, undefined, BACKGROUND_CONTEXT)).items[0]?.id
@@ -2849,6 +2875,7 @@ export class AgentSessionService {
     headers: Headers,
   ): Promise<AgentSessionDetail> {
     const { conversation, meta } = await this.#resolveOwnedClinicianSession(actor, sessionId)
+    this.#assertRecoveryReady(conversation.id)
     if (this.#compactingConversations.has(conversation.id)) {
       throw new AgentSessionError('AGENT_SESSION_BUSY', '上下文正在压缩中，请等待压缩完成后再发送消息。', 409)
     }
@@ -3051,6 +3078,7 @@ export class AgentSessionService {
     submissionId: number,
   ): Promise<{ recalled: boolean; content: string; detail: AgentSessionDetail }> {
     const { conversation } = await this.#resolveOwnedClinicianSession(actor, sessionId)
+    this.#assertRecoveryReady(conversation.id)
     const inbox = await this.#harness.snapshot(InboxDoc, conversation.id, BACKGROUND_CONTEXT)
     const matched = inbox?.items.find(item => item.id === submissionId && (item.mode === 'steer' || item.mode === 'followUp'))
     const content = matched !== undefined && 'content' in matched ? extractInboxContentText(matched.content) : ''
@@ -3077,6 +3105,7 @@ export class AgentSessionService {
     headers: Headers,
   ): Promise<AgentSessionDetail> {
     const { conversation, meta } = await this.#resolveOwnedClinicianSession(actor, sessionId)
+    this.#assertRecoveryReady(conversation.id)
     const resolved = this.#providers.resolveTurnConfig('assistant', headers, { actorId: actor.actorId })
     if (resolved === null) {
       throw new AgentSessionError(
@@ -3196,6 +3225,7 @@ export class AgentSessionService {
     input: ResetAgentSessionRequest,
   ): Promise<AgentSessionDetail> {
     const { conversation } = await this.#resolveOwnedClinicianSession(actor, sessionId)
+    this.#assertRecoveryReady(conversation.id)
     if (this.#compactingConversations.has(conversation.id)) {
       throw new AgentSessionError('AGENT_SESSION_BUSY', '上下文正在压缩中，请等待压缩完成后再重置。', 409)
     }
@@ -3230,6 +3260,7 @@ export class AgentSessionService {
     signal?: AbortSignal,
   ): Promise<SideChatResponse> {
     const { conversation, meta } = await this.#resolveOwnedClinicianSession(actor, sessionId)
+    this.#assertRecoveryReady(conversation.id)
     const resolved = this.#providers.resolveTurnConfig('assistant', headers, { actorId: actor.actorId })
     if (resolved === null) {
       throw new AgentSessionError(
@@ -3695,6 +3726,7 @@ export class AgentSessionService {
 
   async stopClinicianSession(actor: ActorContext, sessionId: string): Promise<AgentSessionDetail> {
     const { conversation } = await this.#resolveOwnedClinicianSession(actor, sessionId)
+    this.#assertRecoveryReady(conversation.id)
     const providerDoc = await this.#harness.snapshot(ProviderDoc, conversation.id, BACKGROUND_CONTEXT)
     try {
       await conversation.abort(BACKGROUND_CONTEXT)
@@ -3712,6 +3744,7 @@ export class AgentSessionService {
     headers: Headers,
   ): Promise<AgentSessionDetail> {
     const { conversation, meta } = await this.#resolveOwnedClinicianSession(actor, sessionId)
+    this.#assertRecoveryReady(conversation.id)
     const approvalsDoc = await this.#harness.snapshot(ClinMeshPendingApprovalsDoc, conversation.id, BACKGROUND_CONTEXT)
     const pending = approvalsDoc?.items.find(item => item.approvalId === approvalId)
     if (pending === undefined) {
@@ -3749,6 +3782,7 @@ export class AgentSessionService {
     headers: Headers,
   ): Promise<{ delivered: boolean }> {
     const { conversation, meta } = await this.#resolveOwnedClinicianSession(actor, sessionId)
+    this.#assertRecoveryReady(conversation.id)
     const bridgeDoc = await this.#harness.snapshot(ClinMeshUiBridgeDoc, conversation.id, BACKGROUND_CONTEXT)
     const pending = bridgeDoc?.requests.find(item => item.requestId === requestId)
     if (pending === undefined) {
@@ -4101,6 +4135,7 @@ export class AgentSessionService {
     }
     const conversation = await this.#harness.conversation(entry.conversationId as ConversationId, BACKGROUND_CONTEXT)
     if (conversation === undefined) return 'failed'
+    if (this.#recoveryPending.has(conversation.id)) return 'failed'
     const meta = await this.#harness.snapshot(ClinMeshSessionMetaDoc, conversation.id, BACKGROUND_CONTEXT)
     if (meta === undefined || meta.deleted || meta.kind !== 'clinician-assistant' || !meta.actorId) {
       return 'failed'
@@ -4291,6 +4326,7 @@ export class AgentSessionService {
     headers: Headers,
   ): Promise<AgentSessionDetail> {
     const { conversation, meta } = await this.#resolveOwnedClinicianSession(actor, sessionId)
+    this.#assertRecoveryReady(conversation.id)
     if (this.#compactingConversations.has(conversation.id)) {
       throw new AgentSessionError('AGENT_SESSION_BUSY', '上下文正在压缩中，请等待压缩完成后再重试。', 409)
     }
@@ -4948,6 +4984,7 @@ export class AgentSessionService {
   }> {
     this.#providers.assertSafeByokConfig(input.turnConfig)
     const { conversation, sessionId, providerSessionId } = await this.ensurePatientAgentConversation(input.scope)
+    this.#assertRecoveryReady(conversation.id)
     const turnConfigForBinding: ResolvedTurnConfig = input.turnConfig.isInjected
       ? input.turnConfig
       : this.#withUsageBinding(input.turnConfig, {

@@ -16,7 +16,8 @@ Status: proposed
 ### 与既有决策的关系
 
 - 本提案第 3 节的可观测性埋点基线（OpenTelemetry JS 手工埋点、白名单低基数脱敏属性、Pino 结构化日志关联、独立 `/metrics` 回环监听与 OTLP 默认关闭可选导出）、第 4 节的服务端推理端点白名单（`CLINMESH_ON_PREM_LLM_ENDPOINTS` 与 `DeploymentPolicy`）以及真实世界空库初始化与开放启动已作为 W2 阶段落地并归档为已实现决策，详见[OpenTelemetry 全链路埋点、11 类窄端口统一遥测与独立 /metrics 监听](../../implemented/architecture/2026-12-08-opentelemetry-instrumentation-and-metrics-listener.md)、[8 项部署策略与服务端加密凭据存储](../../implemented/architecture/2026-12-08-deployment-policy-and-encrypted-credentials.md)、[真实世界空库初始化与职工一次性哈希激活](../../implemented/architecture/2026-12-08-live-world-empty-init-and-staff-activation.md)及[预设启动矩阵、FHIR 按切片裁剪与放开真实世界启动](../../implemented/architecture/2026-12-09-preset-boot-matrix-fhir-slice-pruning-and-live-boot.md)。
-- 本提案整体保持 `proposed` 状态，剩余待后续阶段交付部分包括：LUKS + Litestream 与库内加密离线交付包、`live` 下 `pi_*` 会话库物理拆分（将在实施时在 `live` 世界部分取代[`pi-durable` SQLite 独立连接隔离](../../implemented/architecture/2026-11-30-pi-durable-sqlite-isolation-and-recovery.md)中 `pi_*` 同库的条款；在对应实施 PR 合入前，该 `implemented` 决策仍为当前已交付合同）、Jaeger v2 交付打包及院内 vLLM／SGLang 与 FunASR／CosyVoice 私有化适配。
+- 会话库物理拆分、成套常规备份恢复和待核查守卫的当前合同归 [live 会话存储决策](../../implemented/architecture/2026-12-10-live-session-store-and-paired-recovery.md)。本提案不再拥有已落地的同库替代方案。
+- 本提案整体保持 `proposed` 状态，剩余范围为静态加密与持续复制交付、完整会话引用核查、灾备权威保证、可观测性交付打包及院内 AI 私有化。
 
 ## Proposal
 
@@ -25,10 +26,7 @@ Status: proposed
    - **备选路线**：医院无法提供卷加密时，改用 `better-sqlite3-multiple-ciphers` 库内加密，配合定时在线备份，恢复点 15–60 分钟。
    - `live` 使用 `synchronous=FULL`（与现行生产默认一致），并设置 `journal_size_limit` 限制 WAL 文件增长。
    - 现有的升级前备份、`backup` / `restore` 核验与 `canonicalStateHash` 校验保持不变。
-2. **`live` 下智能体会话库拆分**：
-   - `live` 工作区把 `pi-durable` 的 `pi_*` 表放在独立的 SQLite 文件中；`sandbox` 维持单文件。
-   - `pi_*` 表已不进入 `canonicalStateHash`；智能体对临床事实的产出只以 **Clinical Changeset** 的形式落在主库，会话库不承载权威临床状态。
-   - 备份与恢复同时覆盖两个文件。恢复后，若会话引用的提案或状态在主库中不存在，该会话标记为不可恢复，不做重放。
+2. **恢复会话的完整引用核查**：常规成套备份与待核查隔离已归当前存储决策；引用缺失或无法证明完整性的会话不能重放，通过核查后才具备恢复条件。
 3. **可观测性基线**：
    - 使用 OpenTelemetry JS 手工埋点，覆盖 HTTP 入口、命令执行器与工作单元、窄端口、智能体运行时与签批 Saga；配合 Pino 结构化日志与仅内网可达的 `/metrics` 端点。
    - 遥测数据禁止携带临床正文、提示词与模型输出，只记录引用 ID，对应 OpenTelemetry GenAI 语义约定推荐的生产模式。属性名经一层薄常量封装，隔离语义约定的后续变动。

@@ -2,10 +2,13 @@ import { createHash, randomUUID } from 'node:crypto'
 import {
   existsSync,
   mkdirSync,
+  lstatSync,
   readFileSync,
   readdirSync,
+  realpathSync,
+  statSync,
 } from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import { basename, dirname, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   link,
@@ -73,6 +76,7 @@ export interface RestoreDatabaseOptions {
   busyTimeoutMs: number
   destinationPath: string
   expectedSchemaVersion: number
+  expectedBackupStateHash?: string
 }
 
 export class RegistrationNumberRecoveryError extends Error {
@@ -82,6 +86,36 @@ export class RegistrationNumberRecoveryError extends Error {
     super(`REGISTRATION_NUMBER_RECOVERY_UNVERIFIED: ${message}`)
     this.name = 'RegistrationNumberRecoveryError'
   }
+}
+
+export function sqliteArtifactExists(path: string): boolean {
+  return lstatSync(path, { throwIfNoEntry: false }) !== undefined
+}
+
+function prospectiveRealPath(path: string): string {
+  let ancestor = resolve(path)
+  const segments: string[] = []
+  while (!existsSync(ancestor)) {
+    const parent = dirname(ancestor)
+    if (parent === ancestor) throw new Error('SESSION_PATH_UNRESOLVED: 无法解析目标的真实祖先目录')
+    segments.unshift(basename(ancestor))
+    ancestor = parent
+  }
+  return resolve(realpathSync(ancestor), ...segments)
+}
+
+export function sqliteArtifactPaths(path: string): string[] {
+  return [path, `${path}-wal`, `${path}-shm`]
+}
+
+export function assertDifferentSqliteFiles(left: string, right: string): void {
+  const leftPath = prospectiveRealPath(left)
+  const rightPath = prospectiveRealPath(right)
+  const alias = leftPath === rightPath || leftPath.startsWith(`${rightPath}${sep}`) || rightPath.startsWith(`${leftPath}${sep}`)
+    || (existsSync(left) && existsSync(right) && (
+      statSync(left).dev === statSync(right).dev && statSync(left).ino === statSync(right).ino
+    ))
+  if (alias) throw new Error('SESSION_DATABASE_ALIAS: 主库、会话库、备份和现役权威必须使用不同的真实文件')
 }
 
 export function isInMemorySqlitePath(databasePath: string): boolean {
@@ -263,13 +297,13 @@ function canonicalDomainRow(table: string, row: Record<string, unknown>): Record
   }))
 }
 
-function canonicalDomainTables(database: ClinMeshDatabase): Record<string, unknown[]> {
+function canonicalDomainTables(database: ClinMeshDatabase, excluded: ReadonlySet<string> = new Set()): Record<string, unknown[]> {
   const tables = (database.driver.prepare(`
     SELECT name FROM sqlite_schema
     WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
     ORDER BY name
   `).all() as Array<{ name: string }>).map(row => row.name)
-    .filter(table => !NON_AUTHORITATIVE_STATE_TABLES.has(table) && !table.startsWith('pi_'))
+    .filter(table => !NON_AUTHORITATIVE_STATE_TABLES.has(table) && !excluded.has(table) && !table.startsWith('pi_'))
 
   return Object.fromEntries(tables.map((table) => {
     const columns = database.driver.prepare(
@@ -307,6 +341,15 @@ export function applySqliteSynchronousMode(
   driver.pragma(ALLOWED_SYNCHRONOUS_PRAGMAS[synchronous])
 }
 
+export function configureLiveSqliteConnection(driver: Database.Database): void {
+  driver.pragma('synchronous = FULL')
+  driver.pragma('wal_autocheckpoint = 1000')
+  driver.pragma('journal_size_limit = 67108864')
+  for (const [name, expected] of [['synchronous', 2], ['wal_autocheckpoint', 1000], ['journal_size_limit', 67108864]] as const) {
+    if (driver.pragma(name, { simple: true }) !== expected) throw new Error(`SQLITE_DURABILITY_INVALID: ${name}`)
+  }
+}
+
 export function openConfiguredSqliteDriver(
   databasePath: string,
   busyTimeoutMs: number,
@@ -316,9 +359,7 @@ export function openConfiguredSqliteDriver(
   try {
     driver.pragma('foreign_keys = ON')
     driver.pragma('journal_mode = WAL')
-    if (synchronous !== undefined) {
-      applySqliteSynchronousMode(driver, synchronous)
-    }
+    applySqliteSynchronousMode(driver, synchronous ?? 'FULL')
     driver.pragma(`busy_timeout = ${busyTimeoutMs}`)
     return driver
   } catch (error) {
@@ -455,7 +496,7 @@ export function applyMigrations(
 export function verifyMigrations(
   database: ClinMeshDatabase,
   migrationDirectory = defaultMigrationDirectory(),
-  options: { allowRetiredRegistrationAuthority?: boolean } = {},
+  options: { allowRetiredRegistrationAuthority?: boolean; allowPending?: boolean } = {},
 ): MigrationResult {
   const migrationEntries = loadMigrationEntries(migrationDirectory)
   const migrationFiles = migrationEntries.map(entry => entry.file)
@@ -483,7 +524,7 @@ export function verifyMigrations(
   }
   const appliedIds = new Set(rows.map(row => row.migration_id))
   const pending = migrationFiles.filter(migrationFile => !appliedIds.has(migrationFile))
-  if (pending.length > 0) {
+  if (pending.length > 0 && options.allowPending !== true) {
     throw new Error(`Pending database migrations: ${pending.join(', ')}`)
   }
   if (rows.some(row => row.migration_id === '0069_registration-numbering.sql')) {
@@ -522,8 +563,18 @@ export function canonicalStateHash(database: ClinMeshDatabase): string {
   return createHash('sha256').update(JSON.stringify(canonical)).digest('hex')
 }
 
+export function registrationRestoreProtectedHash(database: ClinMeshDatabase): string {
+  const canonical = canonicalize({
+    domainTables: canonicalDomainTables(database, new Set(['registration_number_authority', 'registration_number_counter'])),
+    fhirCurrent: canonicalFhirRows(database, 'fhir_resource'),
+    fhirHistory: canonicalFhirRows(database, 'fhir_history'),
+  })
+  return createHash('sha256').update(JSON.stringify(canonical)).digest('hex')
+}
+
 function verifySnapshot(database: ClinMeshDatabase): DatabaseSnapshotVerification {
   const diagnostics = database.diagnostics()
+  if ((database.driver.pragma('foreign_key_check') as unknown[]).length > 0) throw new Error('Snapshot foreign key verification failed')
   if (database.driver.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'registration_number_authority'").get() !== undefined) {
     readRegistrationNumberState(database, { allowRetired: true })
   }
@@ -540,13 +591,14 @@ export async function backupDatabase(
 ): Promise<DatabaseSnapshotVerification> {
   if (existsSync(backupPath)) throw new Error(`Backup destination already exists: ${backupPath}`)
   mkdirSync(dirname(resolve(backupPath)), { recursive: true })
-  const sourceVerification = verifySnapshot(database)
-  if (sourceVerification.integrity !== 'ok') {
-    throw new Error(`Backup source failed integrity check: ${sourceVerification.integrity}`)
-  }
+  const reader = isInMemorySqlitePath(database.databasePath) ? undefined : new Database(database.databasePath, { readonly: true, fileMustExist: true })
   let verificationDatabase: ClinMeshDatabase | undefined
   try {
-    await database.driver.backup(backupPath)
+    if (reader !== undefined) reader.exec('BEGIN')
+    const source = reader === undefined ? database : new ClinMeshDatabase(reader)
+    const sourceVerification = verifySnapshot(source)
+    if (sourceVerification.integrity !== 'ok') throw new Error(`Backup source failed integrity check: ${sourceVerification.integrity}`)
+    await source.driver.backup(backupPath)
     verificationDatabase = openClinMeshDatabase({
       busyTimeoutMs: database.diagnostics().busyTimeoutMs,
       databasePath: backupPath,
@@ -569,6 +621,7 @@ export async function backupDatabase(
     throw error
   } finally {
     verificationDatabase?.close()
+    reader?.close()
   }
 }
 
@@ -581,8 +634,11 @@ export async function restoreDatabase(
   if (resolve(options.authorityDatabasePath) === resolve(options.backupPath)) {
     throw new RegistrationNumberRecoveryError('The backup and current issuance authority must be separate files')
   }
+  assertDifferentSqliteFiles(options.authorityDatabasePath, options.backupPath)
+  assertDifferentSqliteFiles(options.authorityDatabasePath, options.destinationPath)
+  assertDifferentSqliteFiles(options.backupPath, options.destinationPath)
   if (!existsSync(options.backupPath)) throw new Error(`Backup does not exist: ${options.backupPath}`)
-  if (existsSync(options.destinationPath)) {
+  if (sqliteArtifactExists(options.destinationPath) || sqliteArtifactExists(`${options.destinationPath}-wal`) || sqliteArtifactExists(`${options.destinationPath}-shm`)) {
     throw new Error(`Restore destination already exists: ${options.destinationPath}`)
   }
   mkdirSync(dirname(resolve(options.destinationPath)), { recursive: true })
@@ -597,6 +653,12 @@ export async function restoreDatabase(
       databasePath: options.backupPath,
     })
     const sourceVerification = verifySnapshot(source)
+    if (readRegistrationNumberState(source, { allowRetired: true }).status === 'retired') {
+      throw new RegistrationNumberRecoveryError('A retired backup is forensic evidence and cannot be reactivated by routine restore')
+    }
+    if (options.expectedBackupStateHash !== undefined && sourceVerification.canonicalStateHash !== options.expectedBackupStateHash) {
+      throw new RegistrationNumberRecoveryError('Restore source does not match the backup set state hash')
+    }
     if (sourceVerification.integrity !== 'ok') {
       throw new Error(`Restore source failed integrity check: ${sourceVerification.integrity}`)
     }
@@ -652,6 +714,8 @@ export async function restoreDatabase(
 
     candidate.driver.exec('BEGIN IMMEDIATE')
     const merged = [...counters].map(([visitDate, highWater]) => ({ visitDate, highWater }))
+    const protectedHash = registrationRestoreProtectedHash(candidate)
+    const countersChanged = registrationCountersHash(merged) !== registrationCountersHash(backupState.counters)
     const save = candidate.driver.prepare(`
       INSERT INTO registration_number_counter (visit_date, high_water) VALUES (?, ?)
       ON CONFLICT (visit_date) DO UPDATE SET high_water = excluded.high_water
@@ -661,6 +725,10 @@ export async function restoreDatabase(
       .run(registrationCountersHash(merged))
     candidate.driver.exec('COMMIT')
     const restoredVerification = verifySnapshot(candidate)
+    if (registrationRestoreProtectedHash(candidate) !== protectedHash
+      || (!countersChanged && restoredVerification.canonicalStateHash !== sourceVerification.canonicalStateHash)) {
+      throw new RegistrationNumberRecoveryError('Restore protected projection changed outside issuance counters')
+    }
     candidate.close()
     candidate = undefined
     // An exclusive hard link publishes on the same filesystem without the
