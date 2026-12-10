@@ -38,8 +38,9 @@ import {
   ShieldAlertIcon,
   XIcon,
 } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { ApiClientError } from '../../shell/api-client.ts'
+import { WorkspaceActionBar } from '../../shell/workspace-card-layout.tsx'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 
@@ -139,6 +140,7 @@ export interface ClinicalSignBarProps {
   readonly onNavigateToSection?: ((section: OutpatientChangesetSection) => void) | undefined
   readonly onFocusRecovery?: (() => void) | undefined
   readonly onPreviewResultChange?: ((preview: ClinicalChangesetSignPreviewResult | null) => void) | undefined
+  readonly center?: ReactNode
   readonly className?: string | undefined
 }
 
@@ -163,6 +165,7 @@ export function ClinicalSignBar({
   onNavigateToSection,
   onFocusRecovery,
   onPreviewResultChange,
+  center,
   className,
 }: ClinicalSignBarProps): React.JSX.Element | null {
   const zh = locale === 'zh-CN'
@@ -566,8 +569,10 @@ export function ClinicalSignBar({
         </div>
       ) : null}
 
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
+      <WorkspaceActionBar
+        center={center}
+        showWithoutAction
+        summary={<div className="flex min-w-0 flex-wrap items-center gap-2">
           {confirmationMode === 'inline' && activePreview !== null ? (
             <span className="text-xs font-medium text-foreground">
               {zh
@@ -621,9 +626,8 @@ export function ClinicalSignBar({
               ) : null}
             </>
           )}
-        </div>
-
-        <div className="flex shrink-0 flex-wrap items-center gap-2">
+        </div>}
+        action={<div className="flex shrink-0 flex-wrap items-center gap-2">
           {pendingApprovalCount > 0 ? (
             <Button
               type="button"
@@ -675,8 +679,8 @@ export function ClinicalSignBar({
                 : (zh ? `签批 (${selectedCount})` : `Sign (${selectedCount})`)}
             </Button>
           ) : null}
-        </div>
-      </div>
+        </div>}
+      />
 
       <AlertDialog
         open={confirmationMode === 'summary' && activePreview !== null}
