@@ -311,13 +311,14 @@ describe('laboratory investigation workspace', () => {
       delete failed.report
       const api = recoveryApi(failed), user = userEvent.setup()
       renderRecovery(api)
-      await openRecoveryBatch(user, '取消')
-      expect(screen.getByRole('checkbox', { name: '选择取消：失败合成检验' }).getAttribute('aria-disabled')).not.toBe('true')
       const unsupported = code === 'INVESTIGATION_UNSUPPORTED', label = unsupported ? '取消' : '重试'
       if (unsupported) {
         expect(screen.queryByRole('button', { name: '批量重试' })).toBeNull()
         expect(screen.queryByRole('button', { name: '重试申请：失败合成检验' })).toBeNull()
-      } else {
+      }
+      await openRecoveryBatch(user, '取消')
+      expect(screen.getByRole('checkbox', { name: '选择取消：失败合成检验' }).getAttribute('aria-disabled')).not.toBe('true')
+      if (!unsupported) {
         await openRecoveryBatch(user, '重试')
         expect(screen.getByRole('checkbox', { name: '选择重试：失败合成检验' }).getAttribute('aria-disabled')).not.toBe('true')
       }
