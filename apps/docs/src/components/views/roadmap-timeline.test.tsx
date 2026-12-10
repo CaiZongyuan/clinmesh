@@ -225,7 +225,7 @@ describe('extractRoadmapTimelineProjection', () => {
             status: 'implemented',
             title: '公开已实现决策',
             sections: {
-              decision: { summary: '采用安全公开边界。', points: ['只投影白名单'], chars: 20 },
+              decision: { summary: '采用安全公开边界。', points: ['只投影白名单'] },
             },
             paths: ['docs/architecture/system.md'],
             modules: ['apps/docs'],
@@ -233,7 +233,6 @@ describe('extractRoadmapTimelineProjection', () => {
             githubRefs: [],
             issues: [618],
             refs: [],
-            refBy: [],
             chars: 20,
           },
           {
@@ -252,7 +251,6 @@ describe('extractRoadmapTimelineProjection', () => {
             githubRefs: [],
             issues: [],
             refs: [],
-            refBy: [],
             chars: 0,
           },
         ],
