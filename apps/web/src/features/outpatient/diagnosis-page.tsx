@@ -90,7 +90,9 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
     const before = currentEntriesRef.current, next = update(before)
     if (!privateDraft.save(({ discard: _discard, ...previous }) => ({ ...previous, entries: next, dirty }))) return false
     currentEntriesRef.current = next
-    return composerDraft.rebaseEditors(before, next)
+    const rebased = composerDraft.rebaseEditors(before, next)
+    if (rebased) setPendingEditError(undefined)
+    return rebased
   }
   const setDirty = (dirty: boolean) => privateDraft.save(previous => ({ ...previous, dirty }))
   const [recordQuery, setRecordQuery] = useState('')
