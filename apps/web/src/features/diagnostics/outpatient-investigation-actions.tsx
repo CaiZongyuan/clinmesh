@@ -266,9 +266,10 @@ function useActionList(context: OutpatientInvestigationActionContext, kind: Inve
 
 export interface InvestigationActionRecord { request: InvestigationRequest; title: string }
 /** 未完成申请行的状态词：未出结果、待缴费或检查中。 */
-function inFlightStatus(request: InvestigationRequest): [string, string] {
-  if (request.status === 'generation-failed') return ['未出结果', 'No result']
-  return request.billing?.status === 'pending' || request.billing?.status === 'partial' ? ['待缴费', 'Awaiting payment'] : ['检查中', 'In progress']
+function inFlightStatus(request: InvestigationRequest): { label: [string, string]; variant: 'destructive' | 'warning' | 'info' } {
+  if (request.status === 'generation-failed') return { label: ['未出结果', 'No result'], variant: 'destructive' }
+  return request.billing?.status === 'pending' || request.billing?.status === 'partial'
+    ? { label: ['待缴费', 'Awaiting payment'], variant: 'warning' } : { label: ['检查中', 'In progress'], variant: 'info' }
 }
 /** 同一类检查的未完成申请行；取消与重试只在该行当前允许时出现，逐项核对后经可恢复流程办理。 */
 export function OutpatientInvestigationActions({ category, context, kind, locale, records, readOnly }: {
@@ -293,6 +294,7 @@ export function OutpatientInvestigationActions({ category, context, kind, locale
     if (current === undefined) return '申请已不存在'
     return sameSnapshot(row, current) ? unavailableAction(current, action) : '申请状态、费用或内容已变化，请重新核对'
   }
+  const previewIssue = preview === null ? undefined : issue(preview.row, preview.action)
   const reason = (request: InvestigationRequest) => request.generationError === undefined ? undefined : kind === 'laboratory'
     ? laboratoryGenerationErrorMessage(request.generationError.code, locale, request.generationError.message)
     : goldenCaseUnprepopulatedErrorMessage(request.generationError.code, locale, request.generationError.message) ?? request.generationError.message
@@ -314,7 +316,7 @@ export function OutpatientInvestigationActions({ category, context, kind, locale
       const status = inFlightStatus(request), why = reason(request)
       const allowed = (['cancel', 'retry'] as const).filter(action => !readOnly && unavailableAction(request, action) === undefined)
       return <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 py-2" key={request.id}>
-        <Badge variant={request.status === 'generation-failed' ? 'destructive' : status[0] === '待缴费' ? 'warning' : 'info'}>{text(status)}</Badge>
+        <Badge variant={status.variant}>{text(status.label)}</Badge>
         <span className="min-w-0 font-medium break-words">{title}</span>
         <span className="text-xs text-muted-foreground">{category}</span>
         {why === undefined ? null : <span className="min-w-0 text-xs text-muted-foreground break-words">{why}</span>}
@@ -324,8 +326,8 @@ export function OutpatientInvestigationActions({ category, context, kind, locale
     })}
     <Dialog open={preview !== null} onOpenChange={open => { if (!open) setPreview(null) }}>
       <DialogContent><DialogHeader><DialogTitle>{text(actionLabels[preview?.action ?? 'cancel'].preview)}</DialogTitle><DialogDescription>{context.patientName}{text([' · 同患者同次就诊。', ' · This patient and encounter. '])}{preview?.action === 'cancel' ? text(['取消不等于退款；退款须按原交易另行办理。未知资金须先查明，有效医保待遇须先撤销。', 'Cancellation does not issue a refund; refunds must be handled separately against the original transaction. Resolve unknown funds and cancel active insurance benefits first.']) : text(['仅重试未取得结果且仍支持重试的申请。', 'Only eligible requests without a result will be retried.'])}</DialogDescription></DialogHeader>
-        {preview === null ? null : <article><strong>{preview.row.snapshot.title}</strong><p>{text(requestStatusLabels[preview.row.snapshot.status])} · {preview.action === 'cancel' ? text(['取消原因：不再需要', 'Reason: no longer needed']) : text(['重试取得结果', 'Retry to obtain a result'])}</p>{issue(preview.row, preview.action) ? <p className="text-destructive">{actionMessage(issue(preview.row, preview.action), locale)}</p> : null}</article>}
-        <Button disabled={blocked || preview === null || issue(preview.row, preview.action) !== undefined} onClick={() => {
+        {preview === null ? null : <article><strong>{preview.row.snapshot.title}</strong><p>{text(requestStatusLabels[preview.row.snapshot.status])} · {preview.action === 'cancel' ? text(['取消原因：不再需要', 'Reason: no longer needed']) : text(['重试取得结果', 'Retry to obtain a result'])}</p>{previewIssue ? <p className="text-destructive">{actionMessage(previewIssue, locale)}</p> : null}</article>}
+        <Button disabled={blocked || preview === null || previewIssue !== undefined} onClick={() => {
           if (preview === null) return
           const { action, row } = preview
           setPreview(null)
