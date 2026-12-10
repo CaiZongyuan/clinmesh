@@ -330,7 +330,8 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
         ...(editor.referenceConcept === undefined ? {} : { referenceConcept: editor.referenceConcept }),
       }
     })
-    const duplicate = next.find((entry, index) => next.some((other, otherIndex) => otherIndex !== index && other.catalogItemId === entry.catalogItemId))
+    const duplicates = next.filter((entry, index) => next.some((other, otherIndex) => otherIndex !== index && other.catalogItemId === entry.catalogItemId))
+    const duplicate = duplicates.find(entry => pendingEditorKeys.has(entry.key)) ?? duplicates[0]
     if (duplicate !== undefined) {
       reject(duplicate.key, 'catalogItemId', messages.recommendationDiagnosisDuplicate)
       return

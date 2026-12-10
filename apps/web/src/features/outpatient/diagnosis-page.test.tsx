@@ -326,6 +326,32 @@ describe('diagnosis workspace', () => {
     expect(page.actions.save.onSubmit).not.toHaveBeenCalled()
   })
 
+  it('locates the edited duplicate after restoring a pending choice that now conflicts with a saved diagnosis', async () => {
+    const page = props({ state: savedState() })
+    page.catalog.push({ ...page.catalog[0]!, id: 'diagnosis-3', code: 'SYN-3', nameZh: '合成诊断3', nameEn: 'Synthetic diagnosis 3' })
+    page.state!.draft!.entries[0] = { catalogItemId: 'diagnosis-3', role: 'primary', note: '已保存的第一项' }
+    const mounted = render(<DiagnosisPage {...page} />)
+    const user = userEvent.setup()
+    const editor = await openComposer(user, /编辑诊断 合成诊断2/)
+    await user.click(editor.getByRole('button', { name: '选择 合成诊断1 SYN-1' }))
+    await user.type(editor.getByRole('textbox', { name: '诊断备注' }), ' · 真实待修正项')
+    await user.click(editor.getByRole('button', { name: '编辑待确认诊断 合成诊断3' }))
+    await user.click(editor.getByRole('button', { name: '选择 合成诊断1 SYN-1' }))
+    await user.click(editor.getByRole('button', { name: '保存修改' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    mounted.unmount()
+    render(<DiagnosisPage {...page} />)
+
+    const panel = within(screen.getByRole('region', { name: '待确认诊断' }))
+    expect(within(panel.getByRole('group', { name: '合成诊断1' })).queryByText('未保存')).toBeNull()
+    expect(within(panel.getByRole('group', { name: '合成诊断2' })).getByText('未保存')).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: '保存全部修改' }))
+    const invalid = within(screen.getByRole('dialog'))
+    expect(invalid.getByRole('alert').textContent).toContain(page.messages.recommendationDiagnosisDuplicate)
+    expect(invalid.getByRole('textbox', { name: '诊断备注' })).toHaveProperty('value', '第二条保存备注 · 真实待修正项')
+    await waitFor(() => expect(document.activeElement).toBe(invalid.getByRole('textbox', { name: '搜索疾病目录' })))
+  })
+
   it('locates a now unavailable diagnosis before merging any of the pending edits', async () => {
     const page = props({ state: savedState() })
     const mounted = render(<DiagnosisPage {...page} />)
