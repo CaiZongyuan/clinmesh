@@ -384,6 +384,29 @@ describe('PrescriptionPage', () => {
     expect(panel.queryByRole('checkbox')).toBeNull()
     expect(medicationForm().queryByRole('combobox', { name: '剂量' })).toBeNull()
   })
+  it('适应证不符时只标红服务端点名的药品行，顶部只给出不能开具的味数', async () => {
+    const oseltamivir: Medication = { ...medication, allowedCombinationIds: [medication.id], id: 'medication-b', nameEn: 'Synthetic oseltamivir', nameZh: '合成奥司他韦' }
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      if (!String(input).endsWith('/actions/confirm')) return Response.json(recommendationState())
+      return Response.json({ error: { code: 'CATALOG_CONFLICT', message: 'The confirmed diagnosis does not allow medication-b',
+        reason: 'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED', details: { medicationCatalogItemIds: ['medication-b'] } } }, { status: 409 })
+    }))
+    renderPage({ catalog: [medication, oseltamivir], detail: { ...detail,
+      diagnosis: { draftVersion: 2, confirmation: { id: 'confirmation-1', confirmedAt: '2026-12-10T09:00:00+08:00', provenanceId: 'provenance-1', revisionNumber: 1, entries: [{
+        catalogItemId: 'diagnosis-uri', role: 'primary', code: 'J06.9', conditionId: 'condition-1', conditionVersion: '1', display: '急性上呼吸道感染', system: 'http://hl7.org/fhir/sid/icd-10',
+      }] } },
+      medicationConclusion: { draftVersion: 1, draft: { items: [
+        { catalogItemId: medication.id, courseDays: 3, doseText: '500 mg', frequencyCode: 'PRN', routeCode: 'PO', quantity: 6 },
+        { catalogItemId: oseltamivir.id, courseDays: 3, doseText: '500 mg', frequencyCode: 'PRN', routeCode: 'PO', quantity: 6 },
+      ] } } } })
+    const panel = within(screen.getByRole('region', { name: '待开具处方' }))
+    await userEvent.setup().click(panel.getByRole('button', { name: /^开具处方/ }))
+    const reason = '诊断「急性上呼吸道感染 J06.9」不在这味药的适应证内'
+    expect(await within(panel.getByRole('group', { name: '合成奥司他韦' })).findByText(reason)).toBeTruthy()
+    expect(within(panel.getByRole('group', { name: '合成对乙酰氨基酚' })).queryByText(reason)).toBeNull()
+    expect(panel.getByText('1 味药不能开具')).toBeTruthy()
+    expect(panel.queryByText('更新或提交未完成，草稿已保留。')).toBeNull()
+  })
   it('keeps reference product fields synchronized between list adjustment and manual entry', async () => {
     const mounted = renderPage({
       detail: { ...detail, medicationConclusion: {

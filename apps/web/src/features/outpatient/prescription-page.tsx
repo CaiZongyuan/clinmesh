@@ -7,7 +7,7 @@ import type {
   DoctorCaseDetail,
   PrescriptionDraftItem,
 } from '@clinmesh/contracts/his'
-import { prescriptionDraftContentSchema } from '@clinmesh/contracts/his'
+import { prescriptionDiagnosisNotAllowedDetailsSchema, prescriptionDraftContentSchema } from '@clinmesh/contracts/his'
 import type { ReferenceMedicationCatalogItem, ReferenceMedicationProduct } from '@clinmesh/contracts/reference-data'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import {
@@ -40,6 +40,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ClinicalQualityBanner, extractClinicalQualityError } from '../cds/index.ts'
 import { orderSetExcludedIds, OrderSetRiskNotes, OrderSetSelectorBar, useOrderSetRisks } from '../pharmacy/index.ts'
+import { ApiClientError } from '../../shell/api-client.ts'
 import {
   getPrescriptionIssueErrorMessage,
   getWorkspaceErrorMessage,
@@ -957,6 +958,15 @@ export function PrescriptionPage({
               }}
               onManualRemove={removePreparedItem}
               onConfirmed={consumePreparedItems}
+              rejectionReason={(value, error) => {
+                if (value.kind !== 'prescription' || !(error instanceof ApiClientError) || error.reason !== 'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED') return undefined
+                const rejected = prescriptionDiagnosisNotAllowedDetailsSchema.safeParse(error.details)
+                if (!rejected.success || !rejected.data.medicationCatalogItemIds.includes(value.catalogItemId)) return undefined
+                const diagnoses = (detail.diagnosis?.confirmation?.entries ?? []).map(entry => `${entry.display} ${entry.code}`).join('、')
+                return locale === 'zh-CN'
+                  ? `诊断「${diagnoses}」不在这味药的适应证内`
+                  : `The diagnosis "${diagnoses}" is outside this medication's indications`
+              }}
               itemActions={value => value.kind === 'prescription'
                 ? <MedicationInsertTriggerButton locale={locale} onOpen={() => setPageInsertTarget(insertTargetFor(value))} />
                 : null}

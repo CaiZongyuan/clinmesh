@@ -734,6 +734,11 @@ export const prescriptionConflictReasonSchema = z.enum([
 ])
 export type PrescriptionConflictReason = z.infer<typeof prescriptionConflictReasonSchema>
 
+/** `PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED` 错误 `details`：全部适应证不符的药品目录项。 */
+export const prescriptionDiagnosisNotAllowedDetailsSchema = z.object({
+  medicationCatalogItemIds: z.array(z.string().min(1)).min(1).max(8),
+})
+
 export const prescriptionDraftContentSchema = z.object({
   items: z.array(prescriptionDraftItemSchema).min(1).max(8),
 }).strict()
