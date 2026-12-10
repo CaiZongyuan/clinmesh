@@ -609,7 +609,7 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
     expect(applyMigrations(legacyDb, preDir).schemaVersion).toBe(preFiles.length)
     seedBaseAndW212Rows(legacyDb)
     expect(applyMigrations(legacyDb)).toEqual({
-      applied: [targetMigration, '0143_launch-ticket-jti.sql', '0144_inbound-processed-message.sql', '0145_command-delegation-columns.sql', '0146_practitioner-role-followup-nurse.sql', '0147_thyroid-neck-examination.sql', '0148_care-team-assignment.sql', '0149_model-usage-feature-quotas.sql', '0150_clinical-changeset.sql', '0151_agent-action-proposal.sql', '0152_clinician-assistant-actor.sql', '0153_care-team-longitudinal-sources.sql', '0154_bedside-questionnaire-subject-kinds.sql'],
+      applied: [targetMigration, '0143_launch-ticket-jti.sql', '0144_inbound-processed-message.sql', '0145_command-delegation-columns.sql', '0146_practitioner-role-followup-nurse.sql', '0147_thyroid-neck-examination.sql', '0148_care-team-assignment.sql', '0149_model-usage-feature-quotas.sql', '0150_clinical-changeset.sql', '0151_agent-action-proposal.sql', '0152_clinician-assistant-actor.sql', '0153_care-team-longitudinal-sources.sql', '0154_bedside-questionnaire-subject-kinds.sql', '0154_duty-roster-entry.sql'],
       schemaVersion: expectedSchemaVersion(),
     })
     seedAuthoritativeW212Tables(legacyDb)

@@ -378,7 +378,7 @@ describe('Preview W3-9 (#775): 内置助手主体回填、委托会话与访问�
     expect(readAssistantActors(legacyDb)).toEqual([])
 
     expect(applyMigrations(legacyDb)).toEqual({
-      applied: [TARGET_MIGRATION, '0153_care-team-longitudinal-sources.sql', '0154_bedside-questionnaire-subject-kinds.sql'],
+      applied: [TARGET_MIGRATION, '0153_care-team-longitudinal-sources.sql', '0154_bedside-questionnaire-subject-kinds.sql', '0154_duty-roster-entry.sql'],
       schemaVersion: expectedSchemaVersion(),
     })
     expect(applyMigrations(legacyDb)).toEqual({

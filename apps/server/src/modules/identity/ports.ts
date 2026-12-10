@@ -1,3 +1,7 @@
+import type {
+  DutyRosterCommandResponse, DutyRosterEntry, ListDutyRosterQuery, ListDutyRosterResponse,
+  RevokeDutyRosterInput, SetDutyRosterInput,
+} from '@clinmesh/contracts/duty-roster'
 import type { SessionContext, WorldMode } from '@clinmesh/contracts/his'
 import type {
   CareTeamAssignment,
@@ -288,6 +292,26 @@ export interface IdentityPort {
     readonly practitionerId: string
   }[]
 }
+
+export interface DutyRosterPort {
+  findBackup(input: {
+    readonly workspaceId: string
+    readonly epoch: string
+    readonly organizationId: string
+    readonly at: string
+  }): DutyRosterEntry | undefined
+}
+
+export interface DutyRosterServicePort extends DutyRosterPort {
+  list(actor: ActorContext, query: ListDutyRosterQuery): ListDutyRosterResponse
+  set(actor: ActorContext, input: SetDutyRosterInput, idempotencyKey: string): DutyRosterCommandResponse
+  revoke(actor: ActorContext, input: RevokeDutyRosterInput, idempotencyKey: string): DutyRosterCommandResponse
+}
+
+export const DUTY_ROSTER_PORT = createPortToken<DutyRosterPort>('identity.duty-roster', {
+  owner: 'identity',
+  description: 'Read-only deterministic department backup lookup at business time',
+})
 
 export const IDENTITY_PORT = createPortToken<IdentityPort>('identity.service', {
   owner: 'identity',

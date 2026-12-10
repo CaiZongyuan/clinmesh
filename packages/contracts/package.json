@@ -75,6 +75,7 @@
     "./integration-assessment": "./src/integration-assessment.ts",
     "./staff-accounts": "./src/staff-accounts.ts",
     "./care-team": "./src/care-team.ts",
+    "./duty-roster": "./src/duty-roster.ts",
     "./clinical-proposal": "./src/clinical-proposal.ts"
   },
   "scripts": {

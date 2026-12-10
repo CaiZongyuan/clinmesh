@@ -12,6 +12,7 @@ import {
 import type { BetterAuthPasswordHasher } from './infra/better-auth-adapter.ts'
 import { IdentityRepository } from './infra/identity-repository.ts'
 import { AccessJudgmentService } from './application/access-judgment-service.ts'
+import { DutyRosterService } from './application/duty-roster-service.ts'
 import { CareTeamService } from './application/care-team-service.ts'
 import { IdentityService } from './application/identity-service.ts'
 import { createInternalStaffIdentityProvider } from './application/staff-identity-port.ts'
@@ -20,6 +21,7 @@ import {
   ACCESS_JUDGMENT_PORT,
   CARE_TEAM_SERVICE_PORT,
   CARE_TEAM_WRITE_PORT,
+  DUTY_ROSTER_PORT,
   IDENTITY_PORT,
   OUTPATIENT_CARE_TEAM_RESPONSIBILITY_PORT,
   OUTPATIENT_LAUNCH_DIRECT_INTAKE_PORT,
@@ -69,6 +71,7 @@ const IDENTITY_MODULE_METADATA = {
     ACCESS_JUDGMENT_PORT,
     CARE_TEAM_SERVICE_PORT,
     CARE_TEAM_WRITE_PORT,
+    DUTY_ROSTER_PORT,
     FHIR_ACCESS_PREDICATE_PORT,
   ],
 } as const satisfies Omit<ModuleDefinition, 'register'>
@@ -176,8 +179,16 @@ export function createIdentityModule(options: CreateIdentityModuleOptions): Modu
         context.ports.register(CARE_TEAM_WRITE_PORT, careTeam, { providerModuleId: 'identity' })
         context.ports.register(CARE_TEAM_SERVICE_PORT, careTeam, { providerModuleId: 'identity' })
       }
+      const dutyRoster = context.unitOfWork === undefined ? undefined : new DutyRosterService({
+        database: context.unitOfWork.database,
+        fhir: context.unitOfWork.fhir.forModule('identity'),
+        commands: context.unitOfWork.commands,
+        businessClock: context.unitOfWork.businessClock,
+      })
+      if (dutyRoster !== undefined) context.ports.register(DUTY_ROSTER_PORT, dutyRoster, { providerModuleId: 'identity' })
       context.mountRoutes('/', createIdentityRouter({
         identity,
+        ...(dutyRoster === undefined ? {} : { dutyRoster }),
         ...(careTeam === undefined ? {} : { careTeam }),
       }))
       const staffRepo = context.unitOfWork === undefined
@@ -272,8 +283,16 @@ export const identityModule: ModuleDefinition = {
       context.ports.register(CARE_TEAM_WRITE_PORT, careTeam, { providerModuleId: 'identity' })
       context.ports.register(CARE_TEAM_SERVICE_PORT, careTeam, { providerModuleId: 'identity' })
     }
+    const dutyRoster = context.unitOfWork === undefined ? undefined : new DutyRosterService({
+      database: context.unitOfWork.database,
+      fhir: context.unitOfWork.fhir.forModule('identity'),
+      commands: context.unitOfWork.commands,
+      businessClock: context.unitOfWork.businessClock,
+    })
+    if (dutyRoster !== undefined) context.ports.register(DUTY_ROSTER_PORT, dutyRoster, { providerModuleId: 'identity' })
     context.mountRoutes('/', createIdentityRouter({
       identity,
+      ...(dutyRoster === undefined ? {} : { dutyRoster }),
       ...(careTeam === undefined ? {} : { careTeam }),
     }))
     const staffRepo = context.unitOfWork === undefined

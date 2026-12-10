@@ -51,6 +51,35 @@ const expectedSkills = [
   'clinmesh-triage',
 ]
 
+it('管理员排班 Skill 示例绑定真实目录、窗口输入、撤销原因和人类专属策略', async () => {
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-administrator/SKILL.md'), 'utf8')
+  const lines = commandLines(skill)
+  for (const [action, mode, risk] of [
+    ['list', 'query', 'read'], ['set', 'command', 'write'], ['revoke', 'command', 'write'],
+  ] as const) {
+    const operation = getHisOperation(`admin.duty-roster.${action}`)
+    const line = lines.find(item => item.startsWith(`clinmesh admin duty-roster ${action} `))
+    expect(line, action).toBeDefined()
+    expect(inspectExample(program, line!).operation?.id).toBe(operation.id)
+    expect(operation).toMatchObject({ ownerModule: 'identity', skill: 'clinmesh-administrator',
+      mode, risk, identities: ['human'], roles: ['administrator'], worlds: ['sandbox', 'live'] })
+    expect(operation.requirements.idempotency).toBe(action === 'list' ? 'none' : 'required')
+    expect(() => assertCliOperationPolicy({ authMode: 'agent', grantOperationIds: [operation.id],
+      grantPurpose: 'evaluation', operation, worldMode: 'sandbox' })).toThrow(CliProblem)
+    if (action !== 'list') {
+      expect(line).not.toContain('--yes')
+      expect(lines.some(item => item.startsWith(`clinmesh command receipt get --operation-id ${operation.id} `))).toBe(true)
+    }
+  }
+  const example = skill.match(/`duty-roster-set\.json`[^]*?```json\n([^]*?)\n```/)
+  expect(example).not.toBeNull()
+  const input = JSON.parse(example![1]!)
+  expect(getHisOperation('admin.duty-roster.set').input.parse(input)).toMatchObject({ dutyKind: 'on-duty',
+    startsAt: '2026-08-25T00:00:00.000Z', endsAt: '2026-08-26T00:00:00.000Z' })
+  for (const code of ['DUTY_ROSTER_WINDOW_INVALID', 'DUTY_ROSTER_TARGET_INVALID', 'DUTY_ROSTER_ENTRY_NOT_FOUND']) expect(skill).toContain(code)
+})
+
 it('诊断清空示例绑定当前版本和幂等键，仅丢弃未确认草稿', async () => {
   const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
   const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
@@ -1678,6 +1707,7 @@ it('documents sandbox evaluation-only Agent direct-write boundaries across all 8
     'inbound.dead-letters.list',
   ])
   const humanOnlyQueryIds = new Set([
+    'admin.duty-roster.list',
     'admin.model-usage.feature-quotas.read',
   ])
   const systemAllowedWriteIds = new Set([

@@ -1,4 +1,7 @@
 import {
+  listDutyRosterQuerySchema, setDutyRosterRequestSchema, revokeDutyRosterRequestSchema,
+} from '@clinmesh/contracts/duty-roster'
+import {
   createAgentCapabilityGrantInputSchema,
   createAgentClientInputSchema,
 } from '@clinmesh/contracts/agent'
@@ -34,6 +37,7 @@ import { requiresPractitionerRoleHeader } from '../domain/request-practitioner-r
 import {
   IdentityError,
   type CareTeamServicePort,
+  type DutyRosterServicePort,
   type IdentityPort,
 } from '../ports.ts'
 
@@ -180,8 +184,9 @@ function identityErrorResponse(context: Context, error: unknown) {
 export function createIdentityRouter(deps: {
   readonly identity: IdentityPort
   readonly careTeam?: CareTeamServicePort
+  readonly dutyRoster?: DutyRosterServicePort
 }): Hono {
-  const { identity, careTeam } = deps
+  const { identity, careTeam, dutyRoster } = deps
   const router = new Hono()
 
   router.post('/api/auth/sign-up/email', context => context.json(apiErrorBody(
@@ -342,6 +347,37 @@ export function createIdentityRouter(deps: {
       }
       return identityErrorResponse(context, error)
     }
+  })
+
+  router.get('/api/his/v1/admin/duty-roster', async (context) => {
+    try {
+      const actor = await identity.resolveActorContext(context.req.raw.headers, 'admin.duty-roster.list')
+      if (dutyRoster === undefined) throw new IdentityError('DUTY_ROSTER_BUSINESS_CLOCK_UNAVAILABLE', '值班服务不可用')
+      const query = listDutyRosterQuerySchema.parse(Object.fromEntries(new URL(context.req.url).searchParams))
+      return context.json(dutyRoster.list(actor, query))
+    } catch (error) { return identityErrorResponse(context, error) }
+  })
+
+  router.post('/api/his/v1/admin/duty-roster', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const actor = await identity.resolveActorContext(context.req.raw.headers, 'admin.duty-roster.set')
+      if (dutyRoster === undefined) throw new IdentityError('DUTY_ROSTER_BUSINESS_CLOCK_UNAVAILABLE', '值班服务不可用')
+      const body = setDutyRosterRequestSchema.parse(await context.req.json())
+      return context.json(dutyRoster.set(actor, body.input, requestIdempotencyKey(context)))
+    } catch (error) { return identityErrorResponse(context, error) }
+  })
+
+  router.post('/api/his/v1/admin/duty-roster/:rosterEntryId/actions/revoke', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const actor = await identity.resolveActorContext(context.req.raw.headers, 'admin.duty-roster.revoke')
+      if (dutyRoster === undefined) throw new IdentityError('DUTY_ROSTER_BUSINESS_CLOCK_UNAVAILABLE', '值班服务不可用')
+      const body = revokeDutyRosterRequestSchema.parse(await context.req.json())
+      return context.json(dutyRoster.revoke(actor, {
+        rosterEntryId: context.req.param('rosterEntryId'), reason: body.input.reason,
+      }, requestIdempotencyKey(context)))
+    } catch (error) { return identityErrorResponse(context, error) }
   })
 
   router.get('/api/his/v1/care-team/assignments', async (context) => {

@@ -330,6 +330,7 @@ describe('W3-2 followup-nurse role migration, contract, fixture, and zero-UI bou
       'clinical_changeset_group',
       'clinical_directive_receipt',
       'clinical_finding_link',
+      'duty_roster_entry',
       'membership_practitioner_role',
       'no_medication_conclusion',
       'outpatient_case_responsibility',
@@ -389,7 +390,7 @@ describe('W3-2 followup-nurse role migration, contract, fixture, and zero-UI bou
     // 真实升级至最新版本
     const upgradeResult = applyMigrations(legacyDb)
     expect(upgradeResult).toEqual({
-      applied: [TARGET_MIGRATION, '0147_thyroid-neck-examination.sql', '0148_care-team-assignment.sql', '0149_model-usage-feature-quotas.sql', '0150_clinical-changeset.sql', '0151_agent-action-proposal.sql', '0152_clinician-assistant-actor.sql', '0153_care-team-longitudinal-sources.sql', '0154_bedside-questionnaire-subject-kinds.sql'],
+      applied: [TARGET_MIGRATION, '0147_thyroid-neck-examination.sql', '0148_care-team-assignment.sql', '0149_model-usage-feature-quotas.sql', '0150_clinical-changeset.sql', '0151_agent-action-proposal.sql', '0152_clinician-assistant-actor.sql', '0153_care-team-longitudinal-sources.sql', '0154_bedside-questionnaire-subject-kinds.sql', '0154_duty-roster-entry.sql'],
       schemaVersion: expectedSchemaVersion(),
     })
     expect(legacyDb.diagnostics().foreignKeys).toBe(true)
@@ -398,13 +399,13 @@ describe('W3-2 followup-nurse role migration, contract, fixture, and zero-UI bou
 
     // 确认升级前预置的引用表（含 0148 自动回填的 care_team_assignment）数据完整无损，
     // 0149 新增表在旧库升级后保持空表，且删除被引用的岗位行仍受外键保护
-    const post0148EmptyTables = new Set(['clinical_changeset_group', 'clinical_directive_receipt'])
+    const post0148EmptyTables = new Set(['clinical_changeset_group', 'clinical_directive_receipt', 'duty_roster_entry'])
     for (const table of referencingTables) {
       const count = countRowSchema.parse(
         legacyDb.driver.prepare(`SELECT COUNT(*) AS total FROM "${table}"`).get(),
       ).total
       if (post0148EmptyTables.has(table)) {
-        expect(count, `table ${table} introduced in 0149 should start empty after upgrade`).toBe(0)
+        expect(count, `table ${table} introduced after 0148 should start empty after upgrade`).toBe(0)
       } else {
         expect(count, `table ${table} should retain seeded rows after rebuild`).toBeGreaterThanOrEqual(1)
       }
