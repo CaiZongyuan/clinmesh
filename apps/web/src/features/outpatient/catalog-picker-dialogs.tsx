@@ -823,7 +823,7 @@ export function medicationComposerInvalidFields(selection: MedicationCatalogSele
   if (!course.success || medication !== undefined && !medication.allowedCourseDays.includes(course.data)) invalid.add('courseDays')
   const quantity = prescriptionDraftItemSchema.shape.quantity.safeParse(fields.quantity)
   if (!quantity.success || medication !== undefined && !medicationQuantityAllowed(medication, quantity.data, fields.courseDays ?? 1, frequency)) invalid.add('quantity')
-  if (!prescriptionDraftItemSchema.shape.instructions.safeParse(fields.instructions?.trim()).success) invalid.add('instructions')
+  if (!prescriptionDraftItemSchema.shape.instructions.safeParse(fields.instructions?.trim() || undefined).success) invalid.add('instructions')
   return invalid
 }
 
