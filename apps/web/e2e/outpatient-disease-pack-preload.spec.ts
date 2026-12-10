@@ -68,6 +68,18 @@ test('preloads a possible disease pathway during real outpatient dialogue, share
     const detailResponse = await page.request.get(`${server.origin}/api/his/v1/doctor/cases/${started.outpatientCaseId}`)
     expect(doctorCaseDetailSchema.parse(await detailResponse.json()).diagnosis?.confirmation).toBeUndefined()
 
+    await candidate.getByRole('button', { name: '查阅排查指南', exact: true }).click()
+    const guidelineDrawer = page.getByRole('dialog', { name: '待排专病指南核对', exact: true })
+    await expect(guidelineDrawer).toBeVisible()
+    await expect(guidelineDrawer.getByText('合成胸痛问诊资料（仅供自动化测试）', { exact: true })).toBeVisible()
+    await expect(guidelineDrawer.getByText('原文已核验 · 零AI调用', { exact: true })).toBeVisible()
+    await guidelineDrawer.getByText('查看经核验指南原文段落 (1)', { exact: true }).click()
+    await expect(guidelineDrawer.getByText('SYNTHETIC_TEST_GUIDELINE_NOT_CLINICAL · 合成胸痛问诊资料', { exact: true })).toBeVisible()
+    await expect(guidelineDrawer.locator('blockquote')).toContainText('SYNTHETIC_TEST_GUIDELINE_NOT_CLINICAL')
+    await guidelineDrawer.getByRole('button', { name: 'Close', exact: true }).click()
+    await expect(guidelineDrawer).toHaveCount(0)
+    await expect(candidate).toBeVisible()
+
     const patientSource = preload!.sourceRefs.find(source => source.speaker === 'patient')!
     await candidate.getByRole('button', { name: `查看第 ${patientSource.sequence} 轮原话`, exact: true }).click()
     await expect(page.locator('[data-consultation-pip]')).toBeVisible()
