@@ -13,7 +13,7 @@ import { useInpatientDrgQuery } from '../features/billing-drg/inpatient-drg-quer
 import { InpatientDrgReviewPanel } from '../features/billing-drg/inpatient-drg-review.tsx'
 import { InpatientDrgPanel } from '../features/billing-drg/inpatient-drg.tsx'
 import { InpatientPatientWorkspace } from '../features/inpatient/inpatient-patient-workspace.tsx'
-import { ConsultationPage } from '../features/outpatient/consultation-page.tsx'
+import { ConsultationPageHarness as ConsultationPage } from '../features/outpatient/consultation-page.fixture.tsx'
 import { InpatientOrderComposer } from '../features/pharmacy/inpatient-order-composer.tsx'
 import { VoiceSettingsCard } from '../features/voice/voice-settings-card.tsx'
 import { DEFAULT_VOICE_SETTINGS, writeVoiceSettings } from '../features/voice/voice-settings-storage.ts'

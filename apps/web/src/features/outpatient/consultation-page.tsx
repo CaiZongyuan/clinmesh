@@ -17,12 +17,9 @@ import {
 } from '@clinmesh/ui/components/message-scroller'
 import { CircleAlertIcon, MessagesSquareIcon, RefreshCwIcon, SendIcon, SettingsIcon, SquareIcon, Volume2Icon } from 'lucide-react'
 import { Link } from '@tanstack/react-router'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { ApiClientError } from '../../shell/api-client.ts'
-import { ConsultationVoiceBar } from '../voice/index.ts'
-import { useSpeechPlayback } from '../voice/index.ts'
-import { useVoiceConfig } from '../voice/index.ts'
-import { useVoiceSettings } from '../voice/index.ts'
+import { ConsultationVoiceBar, useVoiceConfig, type UseSpeechPlaybackResult } from '../voice/index.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { getWorkspaceErrorMessage, getWorkspaceErrorTitle } from '../../shell/workspace-error.ts'
 import { formatClinicalTime } from '../../shell/clinical-date-time.ts'
@@ -78,6 +75,7 @@ export function ConsultationPage({
   patientGender,
   patientName,
   readOnly,
+  speech,
 }: {
   action: ConsultationPageAction
   caseId?: string
@@ -91,6 +89,7 @@ export function ConsultationPage({
   patientGender?: string | undefined
   patientName: string
   readOnly: boolean
+  speech: UseSpeechPlaybackResult
 }): React.JSX.Element {
   const [uncontrolledMessage, setUncontrolledMessage] = useState('')
   const [followBottomNonce, setFollowBottomNonce] = useState(0)
@@ -100,14 +99,7 @@ export function ConsultationPage({
     if (onDraftChange !== undefined) onDraftChange(next)
     else setUncontrolledMessage(next)
   }
-  const voiceSettings = useVoiceSettings()
   const { config: voiceConfig, moduleDisabled: voiceModuleDisabled, policyDisabled: voicePolicyDisabled } = useVoiceConfig()
-  const speech = useSpeechPlayback({
-    ttsProvider: voiceConfig.ttsProvider,
-    locale,
-    resetKey: caseId,
-    policyDisabled: voiceModuleDisabled || voicePolicyDisabled,
-  })
 
   const lastTextTurn = consultation.turns.findLast(turn => turn.kind === 'text')
   const unanswered = lastTextTurn?.speaker === 'doctor'
@@ -117,35 +109,6 @@ export function ConsultationPage({
   const optimisticMessage = action.pending && action.pendingMessage !== undefined
     && !(unanswered && lastTextTurn.messageText === action.pendingMessage)
     ? action.pendingMessage : undefined
-
-  // Track turns already present at mount so historical turns are never auto-played.
-  const knownTurnIdsRef = useRef<Set<string> | null>(null)
-  const knownCaseIdRef = useRef<string>(caseId)
-  const speakRef = useRef(speech.speak)
-  useEffect(() => { speakRef.current = speech.speak }, [speech.speak])
-
-  useEffect(() => {
-    if (knownCaseIdRef.current !== caseId || knownTurnIdsRef.current === null) {
-      knownCaseIdRef.current = caseId
-      knownTurnIdsRef.current = new Set(consultation.turns.map(turn => turn.id))
-      return
-    }
-    const known = knownTurnIdsRef.current
-    const newlyArrivedPatientTurns = consultation.turns.filter(
-      turn => !known.has(turn.id) && turn.speaker === 'patient' && turn.kind === 'text',
-    )
-    for (const turn of consultation.turns) {
-      known.add(turn.id)
-    }
-    const latestNew = newlyArrivedPatientTurns.at(-1)
-    if (latestNew !== undefined && !voiceModuleDisabled && !voicePolicyDisabled && voiceSettings.autoSpeakPatient && !readOnly) {
-      void speakRef.current(latestNew.id, latestNew.messageText, {
-        patientGender,
-        patientBirthDate,
-        silentOnUnsupported: true,
-      })
-    }
-  }, [caseId, consultation.turns, patientBirthDate, patientGender, readOnly, voiceModuleDisabled, voicePolicyDisabled, voiceSettings.autoSpeakPatient])
 
   const submitDoctorQuestion = (rawText: string) => {
     const cleaned = rawText.trim()
