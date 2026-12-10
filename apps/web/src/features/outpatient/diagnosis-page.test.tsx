@@ -184,6 +184,200 @@ describe('diagnosis workspace', () => {
     expect(screen.getByRole('button', { name: /^确认选中诊断/ })).toHaveProperty('disabled', false)
   })
 
+  it('marks only the changed diagnosis and saves its latest editor before a separate group confirmation', async () => {
+    const confirmations: unknown[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (!String(input).endsWith('/actions/confirm')) return Response.json(recommendationState())
+      confirmations.push(confirmDoctorPreparationRequestSchema.parse(JSON.parse(String(init?.body))))
+      return Response.json({ auditId: 'synthetic-audit', effects: [], requestId: 'synthetic-confirm', warnings: [],
+        data: { kind: 'diagnosis', draftVersion: 2, encounterVersion: '1', recordIds: ['synthetic-confirmed-diagnosis'] } })
+    }))
+    const page = props({ state: savedState() })
+    render(<DiagnosisPage {...page} />)
+    const user = userEvent.setup()
+    const editor = await openComposer(user, /编辑诊断 合成诊断1/)
+    await user.type(editor.getByRole('textbox', { name: '诊断备注' }), ' · 本次修改')
+    await user.click(editor.getByRole('button', { name: '完成选择' }))
+
+    const panel = within(screen.getByRole('region', { name: '待确认诊断' }))
+    expect(within(panel.getByRole('group', { name: '合成诊断1' })).getByText('未保存')).toBeTruthy()
+    expect(within(panel.getByRole('group', { name: '合成诊断2' })).queryByText('未保存')).toBeNull()
+    const notice = within(screen.getByRole('region', { name: '未保存诊断编辑' }))
+    expect(notice.getByText('有 1 项修改待保存')).toBeTruthy()
+    expect(panel.getByRole('button', { name: /^确认选中诊断/ })).toHaveProperty('disabled', true)
+    await user.click(notice.getByRole('button', { name: '定位合成诊断1' }))
+    const located = within(screen.getByRole('dialog'))
+    expect(located.getByRole('textbox', { name: '诊断备注' })).toHaveProperty('value', '第一条保存备注 · 本次修改')
+    await user.click(located.getByRole('button', { name: '完成选择' }))
+    await user.click(notice.getByRole('button', { name: '保存全部修改' }))
+    expect(screen.queryByRole('region', { name: '未保存诊断编辑' })).toBeNull()
+    expect(confirmations).toEqual([])
+    await user.click(panel.getByRole('button', { name: /^确认选中诊断/ }))
+    await waitFor(() => expect(confirmations).toEqual([expect.objectContaining({ input: expect.objectContaining({ selections: [
+      expect.objectContaining({ catalogItemId: 'diagnosis-1', role: 'primary', note: '第一条保存备注 · 本次修改' }),
+      expect.objectContaining({ catalogItemId: 'diagnosis-2', role: 'secondary', note: '第二条保存备注' }),
+    ] }) })]))
+  })
+
+  it('keeps the other diagnosis pending after saving one editor and merges an explicit primary promotion with its latest note', async () => {
+    const confirmations: unknown[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (!String(input).endsWith('/actions/confirm')) return Response.json(recommendationState())
+      confirmations.push(confirmDoctorPreparationRequestSchema.parse(JSON.parse(String(init?.body))))
+      return Response.json({ auditId: 'synthetic-audit', effects: [], requestId: 'synthetic-confirm', warnings: [],
+        data: { kind: 'diagnosis', draftVersion: 2, encounterVersion: '1', recordIds: ['synthetic-confirmed-diagnosis'] } })
+    }))
+    render(<DiagnosisPage {...props({ state: savedState() })} />)
+    const user = userEvent.setup()
+    let editor = await openComposer(user, /编辑诊断 合成诊断1/)
+    await user.type(editor.getByRole('textbox', { name: '诊断备注' }), ' · A待保存')
+    await user.click(editor.getByRole('button', { name: '编辑待确认诊断 合成诊断2' }))
+    await user.type(editor.getByRole('textbox', { name: '诊断备注' }), ' · B待保存')
+    await user.click(editor.getByRole('button', { name: '主诊断' }))
+    await user.click(editor.getByRole('button', { name: '完成选择' }))
+    expect(within(screen.getByRole('region', { name: '未保存诊断编辑' })).getByText('有 2 项修改待保存')).toBeTruthy()
+
+    editor = await openComposer(user, /编辑诊断 合成诊断1/)
+    await user.click(editor.getByRole('button', { name: '保存修改' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    const panel = within(screen.getByRole('region', { name: '待确认诊断' }))
+    expect(within(panel.getByRole('group', { name: '合成诊断1' })).queryByText('未保存')).toBeNull()
+    expect(within(panel.getByRole('group', { name: '合成诊断2' })).getByText('未保存')).toBeTruthy()
+    expect(within(screen.getByRole('region', { name: '未保存诊断编辑' })).getByText('有 1 项修改待保存')).toBeTruthy()
+    expect(panel.getByRole('button', { name: /^确认选中诊断/ })).toHaveProperty('disabled', true)
+    await user.click(screen.getByRole('button', { name: '保存全部修改' }))
+    expect(screen.queryByRole('region', { name: '未保存诊断编辑' })).toBeNull()
+    await user.click(panel.getByRole('button', { name: /^确认选中诊断/ }))
+    await waitFor(() => expect(confirmations).toEqual([expect.objectContaining({ input: expect.objectContaining({ selections: [
+      expect.objectContaining({ catalogItemId: 'diagnosis-1', role: 'secondary', note: '第一条保存备注 · A待保存' }),
+      expect.objectContaining({ catalogItemId: 'diagnosis-2', role: 'primary', note: '第二条保存备注 · B待保存' }),
+    ] }) })]))
+  })
+
+  it('merges every diagnosis editor before resolving an explicit primary promotion and a cleared note', async () => {
+    const page = props({ state: savedState() })
+    render(<DiagnosisPage {...page} />)
+    const user = userEvent.setup()
+    const editor = await openComposer(user, /编辑诊断 合成诊断2/)
+    await user.click(editor.getByRole('button', { name: '主诊断' }))
+    await user.clear(editor.getByRole('textbox', { name: '诊断备注' }))
+    await user.click(editor.getByRole('button', { name: '编辑待确认诊断 合成诊断1' }))
+    await user.type(editor.getByRole('textbox', { name: '诊断备注' }), ' · 连带降为次诊断')
+    await user.click(editor.getByRole('button', { name: '完成选择' }))
+    await user.click(screen.getByRole('button', { name: '保存全部修改' }))
+    expect(screen.queryByRole('region', { name: '未保存诊断编辑' })).toBeNull()
+    await waitFor(() => expect(page.actions.save.onSubmit).toHaveBeenLastCalledWith([
+      { catalogItemId: 'diagnosis-1', role: 'secondary', note: '第一条保存备注 · 连带降为次诊断' },
+      { catalogItemId: 'diagnosis-2', role: 'primary' },
+    ]), { timeout: 2000 })
+  })
+
+  it('keeps conflicting primary promotions unmerged and focuses the diagnosis role', async () => {
+    const page = props({ state: savedState() })
+    page.catalog.push({ ...page.catalog[1]!, id: 'diagnosis-3', code: 'SYN-3', nameZh: '合成诊断3', nameEn: 'Synthetic diagnosis 3' })
+    page.state!.draft!.entries.push({ catalogItemId: 'diagnosis-3', role: 'secondary', note: '第三条保存备注' })
+    render(<DiagnosisPage {...page} />)
+    const user = userEvent.setup()
+    const editor = await openComposer(user, /编辑诊断 合成诊断2/)
+    await user.click(editor.getByRole('button', { name: '主诊断' }))
+    await user.click(editor.getByRole('button', { name: '编辑待确认诊断 合成诊断3' }))
+    await user.click(editor.getByRole('button', { name: '主诊断' }))
+    await user.click(editor.getByRole('button', { name: '完成选择' }))
+    await user.click(screen.getByRole('button', { name: '保存全部修改' }))
+    const invalid = within(screen.getByRole('dialog'))
+    expect(invalid.getByRole('alert').textContent).toContain(page.messages.diagnosisPrimaryRequiredDescription)
+    await waitFor(() => expect(document.activeElement).toBe(invalid.getByRole('button', { name: '主诊断' })))
+    expect(invalid.getByRole('textbox', { name: '诊断备注' })).toHaveProperty('value', '第二条保存备注')
+    expect(page.actions.save.onSubmit).not.toHaveBeenCalled()
+    await user.click(invalid.getByRole('button', { name: '次诊断' }))
+    await user.click(invalid.getByRole('button', { name: '完成选择' }))
+    expect(within(screen.getByRole('region', { name: '未保存诊断编辑' })).getByText('有 1 项修改待保存')).toBeTruthy()
+    expect(screen.getByRole('button', { name: /^确认选中诊断/ })).toHaveProperty('disabled', true)
+    await user.click(screen.getByRole('button', { name: '保存全部修改' }))
+    expect(screen.queryByRole('region', { name: '未保存诊断编辑' })).toBeNull()
+    await waitFor(() => expect(page.actions.save.onSubmit).toHaveBeenLastCalledWith([
+      { catalogItemId: 'diagnosis-1', role: 'secondary', note: '第一条保存备注' },
+      { catalogItemId: 'diagnosis-2', role: 'secondary', note: '第二条保存备注' },
+      { catalogItemId: 'diagnosis-3', role: 'primary', note: '第三条保存备注' },
+    ]), { timeout: 2000 })
+  })
+
+  it('keeps all edits when the merged choices duplicate a diagnosis and focuses the catalog', async () => {
+    const page = props({ state: savedState() })
+    page.catalog.push({ ...page.catalog[1]!, id: 'diagnosis-3', code: 'SYN-3', nameZh: '合成诊断3', nameEn: 'Synthetic diagnosis 3' })
+    page.referenceSearch.data!.items.push({ ...page.referenceSearch.data!.items[1]!, id: 'diagnosis-3', code: 'SYN-3', display: '合成诊断3' })
+    page.referenceSearch.data!.total = 3
+    render(<DiagnosisPage {...page} />)
+    const user = userEvent.setup()
+    const editor = await openComposer(user, /编辑诊断 合成诊断1/)
+    await user.click(editor.getByRole('button', { name: '选择 合成诊断3 SYN-3' }))
+    await user.type(editor.getByRole('textbox', { name: '诊断备注' }), ' · A换选')
+    await user.click(editor.getByRole('button', { name: '编辑待确认诊断 合成诊断2' }))
+    await user.click(editor.getByRole('button', { name: '选择 合成诊断3 SYN-3' }))
+    await user.type(editor.getByRole('textbox', { name: '诊断备注' }), ' · B换选')
+    await user.click(editor.getByRole('button', { name: '完成选择' }))
+    await user.click(screen.getByRole('button', { name: '保存全部修改' }))
+    const invalid = within(screen.getByRole('dialog'))
+    expect(invalid.getByRole('alert').textContent).toContain(page.messages.recommendationDiagnosisDuplicate)
+    await waitFor(() => expect(document.activeElement).toBe(invalid.getByRole('textbox', { name: '搜索疾病目录' })))
+    expect(invalid.getByRole('textbox', { name: '诊断备注' })).toHaveProperty('value', '第一条保存备注 · A换选')
+    await user.click(invalid.getByRole('button', { name: '编辑待确认诊断 合成诊断2' }))
+    expect(invalid.getByRole('textbox', { name: '诊断备注' })).toHaveProperty('value', '第二条保存备注 · B换选')
+    expect(page.actions.save.onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('locates a now unavailable diagnosis before merging any of the pending edits', async () => {
+    const page = props({ state: savedState() })
+    const mounted = render(<DiagnosisPage {...page} />)
+    const user = userEvent.setup()
+    const editor = await openComposer(user, /编辑诊断 合成诊断1/)
+    await user.type(editor.getByRole('textbox', { name: '诊断备注' }), ' · A仍保留')
+    await user.click(editor.getByRole('button', { name: '编辑待确认诊断 合成诊断2' }))
+    await user.type(editor.getByRole('textbox', { name: '诊断备注' }), ' · B待核对')
+    await user.click(editor.getByRole('button', { name: '完成选择' }))
+    mounted.rerender(<DiagnosisPage {...page} catalog={page.catalog.filter(item => item.id !== 'diagnosis-2')} />)
+    await user.click(screen.getByRole('button', { name: '保存全部修改' }))
+    const invalid = within(screen.getByRole('dialog'))
+    expect(invalid.getByRole('alert').textContent).toContain(page.messages.recommendationDiagnosisUnavailable)
+    await waitFor(() => expect(document.activeElement).toBe(invalid.getByRole('textbox', { name: '搜索疾病目录' })))
+    expect(invalid.getByRole('textbox', { name: '诊断备注' })).toHaveProperty('value', '第二条保存备注 · B待核对')
+    await user.click(invalid.getByRole('button', { name: '编辑待确认诊断 合成诊断1' }))
+    expect(invalid.getByRole('textbox', { name: '诊断备注' })).toHaveProperty('value', '第一条保存备注 · A仍保留')
+    expect(page.actions.save.onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('restores every pending diagnosis edit after a storage failure and a newer encounter refresh', async () => {
+    const page = props({ state: savedState() })
+    const mounted = render(<DiagnosisPage {...page} />)
+    const user = userEvent.setup()
+    const editor = await openComposer(user, /编辑诊断 合成诊断1/)
+    await user.type(editor.getByRole('textbox', { name: '诊断备注' }), ' · A保留')
+    await user.click(editor.getByRole('button', { name: '编辑待确认诊断 合成诊断2' }))
+    await user.type(editor.getByRole('textbox', { name: '诊断备注' }), ' · B保留')
+    await user.click(editor.getByRole('button', { name: '完成选择' }))
+    const newer = { ...page, encounter: { ...page.encounter!, versionId: '2' }, state: { ...page.state!, draftVersion: 2 } }
+    mounted.rerender(<DiagnosisPage {...newer} />)
+    const originalSet = Storage.prototype.setItem
+    const storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+      if (key.startsWith('clinmesh.outpatient-investigation.diagnosis:v1:')) throw new Error('Synthetic draft write failure')
+      originalSet.call(this, key, value)
+    })
+    try {
+      await user.click(screen.getByRole('button', { name: '保存全部修改' }))
+      expect(screen.getByText('诊断草稿无法读取或保存，请确认清空草稿后再试。')).toBeTruthy()
+      expect(page.actions.save.onSubmit).not.toHaveBeenCalled()
+    } finally { storage.mockRestore() }
+    mounted.unmount()
+    render(<DiagnosisPage {...newer} />)
+    const notice = within(screen.getByRole('region', { name: '未保存诊断编辑' }))
+    expect(notice.getByText('有 2 项修改待保存')).toBeTruthy()
+    await user.click(notice.getByRole('button', { name: '定位合成诊断1' }))
+    const restored = within(screen.getByRole('dialog'))
+    expect(restored.getByRole('textbox', { name: '诊断备注' })).toHaveProperty('value', '第一条保存备注 · A保留')
+    await user.click(restored.getByRole('button', { name: '编辑待确认诊断 合成诊断2' }))
+    expect(restored.getByRole('textbox', { name: '诊断备注' })).toHaveProperty('value', '第二条保存备注 · B保留')
+  })
+
   it('keeps unfinished input for each edited diagnosis and the next new diagnosis when switching targets in the same window', async () => {
     const page = props({ state: savedState() })
     const mounted = render(<DiagnosisPage {...page} />)

@@ -25,13 +25,17 @@ const composerSchema = diagnosisDraftEntrySchema.extend({
 const composerStateSchema = z.object({ adding: composerSchema.nullable(), editors: z.record(z.string(), composerSchema) }).strict()
   .refine(value => Object.keys(value.editors).length <= 8)
 type ComposerDraft = z.infer<typeof composerSchema>
-export function diagnosisEditorsChanged(entries: DiagnosisDraftLine[], editors: Record<string, ComposerDraft>) {
+export function changedDiagnosisEditors(entries: DiagnosisDraftLine[], editors: Record<string, ComposerDraft>) {
   const clinicalValue = (entry: Pick<DiagnosisDraftLine, 'catalogItemId' | 'note' | 'referenceConcept' | 'role'>) =>
     JSON.stringify([entry.catalogItemId, entry.role, entry.note.trim(), entry.referenceConcept ?? null])
-  return Object.entries(editors).some(([key, editor]) => {
-    const entry = entries.find(entry => entry.key === key)
-    return entry !== undefined && clinicalValue(entry) !== clinicalValue(editor)
+  return entries.flatMap(entry => {
+    const editor = editors[entry.key]
+    return editor !== undefined && clinicalValue(entry) !== clinicalValue(editor) ? [{ entry, editor }] : []
   })
+}
+
+export function diagnosisEditorsChanged(entries: DiagnosisDraftLine[], editors: Record<string, ComposerDraft>) {
+  return changedDiagnosisEditors(entries, editors).length > 0
 }
 
 export function hasPendingDiagnosisEdits(scope: string, fallbackEntries: DiagnosisDraftLine[]) {

@@ -1,5 +1,5 @@
 import type { DoctorRecommendationSuggestion } from '@clinmesh/contracts/doctor-recommendations'
-import type { ClinicalCatalog, DiagnosisDraftEntry, DoctorCaseDetail } from '@clinmesh/contracts/his'
+import { diagnosisDraftEntrySchema, type ClinicalCatalog, type DiagnosisDraftEntry, type DoctorCaseDetail } from '@clinmesh/contracts/his'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@clinmesh/ui/components/alert-dialog'
 import { Badge } from '@clinmesh/ui/components/badge'
@@ -24,8 +24,9 @@ import { DoctorRecommendationsPanel, type ManualPreparedItem, type PreparationDr
 import { usePackPanelSupport } from './pack-panel-support.tsx'
 import { DoctorRecordReviewNotice } from './doctor-record-review-notice.tsx'
 import { useAutosave } from '../../shell/use-autosave.ts'
-import { diagnosisEditorsChanged, useDiagnosisComposerDraft, useDiagnosisDraft, type DiagnosisDraftLine } from './diagnosis-draft-storage.ts'
+import { changedDiagnosisEditors, useDiagnosisComposerDraft, useDiagnosisDraft, type DiagnosisDraftLine } from './diagnosis-draft-storage.ts'
 import { useInvestigationConfirmationIntent, useInvestigationPreferences } from './investigation-draft-storage.ts'
+import { PendingEditorChangesNotice } from './pending-editor-changes.tsx'
 
 export interface DiagnosisPageActions {
   confirm: {
@@ -79,7 +80,9 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
   const recoveryPending = originalIntent.value !== null || originalIntent.failed
   const pending = operationPending || recoveryPending || privateDraft.failed || composerDraft.failed || preferences.failed
   const { entries, dirty } = privateDraft.value
-  const pendingEditorChanges = diagnosisEditorsChanged(entries, composerDraft.editors)
+  const pendingEditors = changedDiagnosisEditors(entries, composerDraft.editors)
+  const pendingEditorKeys = new Set(pendingEditors.map(({ entry }) => entry.key))
+  const pendingEditorChanges = pendingEditors.length > 0
   const pendingEditorMessage = locale === 'zh-CN' ? '有未保存诊断编辑，请保存修改后再确认。' : 'Save the pending diagnosis edits before confirming.'
   const currentEntriesRef = useRef(entries)
   currentEntriesRef.current = entries
@@ -96,6 +99,8 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
   // undefined 编辑索引表示连续新增；同窗回看使用稳定条目 key。
   const [composerOpen, setComposerOpen] = useState(false)
   const [composerEditIndex, setComposerEditIndex] = useState<number>()
+  const [validationFocus, setValidationFocus] = useState<{ field: 'catalogItemId' | 'role' | 'note'; revision: number }>()
+  const [pendingEditError, setPendingEditError] = useState<string>()
   const [revisionMode, setRevisionMode] = useState(false)
   const [clearDraftOpen, setClearDraftOpen] = useState(false)
   const [clearDraftFailed, setClearDraftFailed] = useState(false)
@@ -110,7 +115,8 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
       || !preferences.save(previous => ({ ...previous, edits: Object.fromEntries(Object.entries(previous.edits).filter(([, edit]) => !edit.formOwned)) }))) {
       setClearDraftFailed(true); return
     }
-    setComposerEditIndex(undefined); setRevisionMode(false); setClearDraftFailed(false); setClearDraftOpen(false)
+    setComposerEditIndex(undefined); setValidationFocus(undefined); setPendingEditError(undefined)
+    setRevisionMode(false); setClearDraftFailed(false); setClearDraftOpen(false)
   }
   // 切页、刷新或响应丢失可能跳过动作回调；仅消费原丢弃意图仍拥有的输入。
   const discarded = privateDraft.value.discard
@@ -127,7 +133,6 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
     return undefined
   }
   const recommendationUnavailableReason = (suggestion: DoctorRecommendationSuggestion) => {
-    if (pendingEditorChanges) return pendingEditorMessage
     if (readOnly || suggestion.kind !== 'diagnosis') return messages.recommendationDiagnosisUnavailable
     if (usedCatalogItemIds.has(suggestion.catalogItemId)) return messages.recommendationDiagnosisDuplicate
     if (entries.length >= 8) return messages.recommendationDiagnosisLimit
@@ -294,6 +299,62 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
         ?? entry.catalogItemId,
     }
   }
+  const locatePendingEditor = (key: string, field?: 'catalogItemId' | 'role' | 'note') => {
+    const index = currentEntriesRef.current.findIndex(entry => entry.key === key)
+    if (index < 0) return
+    setComposerEditIndex(index)
+    setValidationFocus(previous => field === undefined ? undefined : { field, revision: (previous?.revision ?? 0) + 1 })
+    setComposerOpen(true)
+  }
+  const savePendingEditors = () => {
+    if (pending || readOnly || pendingEditors.length === 0) return
+    const changed = new Map(pendingEditors.map(item => [item.entry.key, item]))
+    const promoted = pendingEditors.filter(({ entry, editor }) => entry.role !== 'primary' && editor.role === 'primary')
+    const reject = (key: string, field: 'catalogItemId' | 'role' | 'note', message: string) => {
+      setPendingEditError(message)
+      locatePendingEditor(key, field)
+    }
+    if (promoted.length > 1) {
+      reject(promoted[0]!.entry.key, 'role', messages.diagnosisPrimaryRequiredDescription)
+      return
+    }
+    const promotedKey = promoted[0]?.entry.key
+    const next = entries.map(entry => {
+      const editor = changed.get(entry.key)?.editor
+      const nextRole = promotedKey === undefined ? editor?.role ?? entry.role : entry.key === promotedKey ? 'primary' as const : 'secondary' as const
+      if (editor === undefined) return entry.role === nextRole ? entry : { ...entry, role: nextRole }
+      const { referenceConcept: _previousReference, ...base } = entry
+      return {
+        ...base, catalogItemId: editor.catalogItemId, note: editor.note.trim(), role: nextRole,
+        snapshotCode: editor.code, snapshotDisplay: editor.display,
+        ...(editor.referenceConcept === undefined ? {} : { referenceConcept: editor.referenceConcept }),
+      }
+    })
+    const duplicate = next.find((entry, index) => next.some((other, otherIndex) => otherIndex !== index && other.catalogItemId === entry.catalogItemId))
+    if (duplicate !== undefined) {
+      reject(duplicate.key, 'catalogItemId', messages.recommendationDiagnosisDuplicate)
+      return
+    }
+    for (const entry of next) {
+      const unavailable = unavailableDiagnosis(entry.catalogItemId, entry.referenceConcept)
+      if (unavailable !== undefined) { reject(entry.key, 'catalogItemId', unavailable); return }
+      const parsed = diagnosisDraftEntrySchema.safeParse({
+        catalogItemId: entry.catalogItemId, role: entry.role,
+        ...(entry.note.trim() ? { note: entry.note.trim() } : {}),
+        ...(entry.referenceConcept === undefined ? {} : { referenceConcept: entry.referenceConcept }),
+      })
+      if (!parsed.success) {
+        const field = parsed.error.issues[0]?.path[0]
+        reject(entry.key, field === 'note' || field === 'role' ? field : 'catalogItemId', messages.diagnosisPrimaryRequiredDescription)
+        return
+      }
+    }
+    if (next.filter(entry => entry.role === 'primary').length !== 1) {
+      reject(pendingEditors[0]!.entry.key, 'role', messages.diagnosisPrimaryRequiredDescription)
+      return
+    }
+    if (saveEntries(() => next)) setPendingEditError(undefined)
+  }
   const displayedEntries: DiagnosisDraftLine[] = state?.confirmation?.entries.map((entry, index) => ({
     catalogItemId: entry.catalogItemId,
     key: entries.find(line => line.catalogItemId === entry.catalogItemId)?.key ?? `confirmed-${index}`,
@@ -334,6 +395,7 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
   const isRevising = hasConfirmed && !readOnly && (revisionMode || hasDraftActivity)
   const openAddComposer = () => {
     setComposerEditIndex(undefined)
+    setValidationFocus(undefined)
     setComposerOpen(true)
   }
   const addDiagnosisButton = (
@@ -360,6 +422,7 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
           <AlertTitle>{messages.diagnosisPrimaryRequiredDescription}</AlertTitle>
         </Alert>
       ) : null}
+      {pendingEditError === undefined ? null : <p className="text-sm text-destructive" role="alert">{pendingEditError}</p>}
     </>
   )
   const composerDialog = (
@@ -383,9 +446,10 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
       }}
       pendingItems={<section aria-label={zh ? '本次待确认诊断' : 'Pending diagnoses'} className="flex flex-col gap-2 border-b p-4">
         <p className="text-sm font-medium">{zh ? `待确认 ${entries.length} 项 · 最多 8 项` : `${entries.length} pending · Up to 8`}</p>
+        {pendingEditError === undefined ? null : <p className="text-sm text-destructive" role="alert">{pendingEditError}</p>}
         {entries.length === 0 && composerDraft.value === null ? null : <Button className="self-start" disabled={operationPending || recoveryPending} onClick={() => setClearDraftOpen(true)} size="sm" type="button" variant="ghost">{zh ? '清空手动草稿' : 'Discard manual draft'}</Button>}
         {entries.map((entry, index) => <div className="flex min-w-0 items-start justify-between gap-2 text-sm" key={entry.key}>
-          <div className="min-w-0"><Button aria-label={`${zh ? '编辑待确认诊断' : 'Edit pending diagnosis'} ${entryDisplay(entry).display}`} className="h-auto whitespace-normal text-left" disabled={pending} onClick={() => setComposerEditIndex(index)} type="button" variant="ghost">{entryDisplay(entry).display} · {entry.role === 'primary' ? messages.primaryDiagnosis : messages.secondaryDiagnosis}</Button><p className="break-words text-xs text-muted-foreground">{entry.note}</p></div>
+          <div className="min-w-0"><Button aria-label={`${zh ? '编辑待确认诊断' : 'Edit pending diagnosis'} ${entryDisplay(entry).display}`} className="h-auto whitespace-normal text-left" disabled={pending} onClick={() => { setComposerEditIndex(index); setValidationFocus(undefined) }} type="button" variant="ghost">{entryDisplay(entry).display} · {entry.role === 'primary' ? messages.primaryDiagnosis : messages.secondaryDiagnosis}</Button><p className="break-words text-xs text-muted-foreground">{entry.note}</p>{pendingEditorKeys.has(entry.key) ? <Badge variant="outline">{zh ? '未保存' : 'Unsaved'}</Badge> : null}</div>
           <Button aria-label={`${zh ? '移除待确认诊断' : 'Remove pending diagnosis'} ${entryDisplay(entry).display}`} disabled={pending} onClick={() => { if (removeEntry(index)) setComposerEditIndex(undefined) }} type="button" variant="ghost">{zh ? '移除' : 'Remove'}</Button>
         </div>)}
       </section>}
@@ -393,6 +457,7 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
       open={composerOpen}
       search={referenceSearch}
       target={composerTarget}
+      validationFocus={validationFocus}
     />}</DoctorDraftEditorScope>
   )
   const renderDiagnosisDetails = (value: PreparationDraft) => {
@@ -403,11 +468,13 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
       ? entryDisplay(matched).code
       : value.referenceConcept?.code ?? local?.code
     const note = matched !== undefined ? matched.note.trim() : (value.note ?? '').trim()
-    if (!code && !note) return null
+    const unsaved = matched !== undefined && pendingEditorKeys.has(matched.key)
+    if (!code && !note && !unsaved) return null
     return (
       <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
         {code ? <span className="font-mono">{code}</span> : null}
         {note ? <span className="break-words">{code ? `· ${note}` : note}</span> : null}
+        {unsaved ? <Badge variant="outline">{zh ? '未保存' : 'Unsaved'}</Badge> : null}
       </div>
     )
   }
@@ -560,6 +627,7 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
         caseId={caseId}
         confirmLabel={isRevising ? (zh ? '确认修订诊断' : 'Confirm revised diagnoses') : undefined}
         confirmVariant="default"
+        confirmationBlockedReason={pendingEditorChanges ? pendingEditorMessage : undefined}
         disableInlineDetails
         disabled={operationPending || privateDraft.failed || composerDraft.failed || preferences.failed}
         emptyMessage={isRevising
@@ -569,7 +637,11 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
         encounter={encounter}
         expectedDraftVersion={state?.draftVersion ?? 0}
         footerLeading={footerStatus}
-        headerExtra={hasConfirmed && !isRevising ? null : draftAlerts}
+        headerExtra={hasConfirmed && !isRevising ? null : <>
+          {draftAlerts}
+          <PendingEditorChangesNotice disabled={pending || readOnly} items={pendingEditors.map(({ entry }) => ({ id: entry.key, label: entryDisplay(entry).display }))}
+            kind="diagnosis" locale={locale} onLocate={locatePendingEditor} onSave={savePendingEditors} />
+        </>}
         hideCheckboxesWhenManualOnly={isRevising && originalIntent.value === null}
         hideDuplicateAdjustButton
         hideManualBadge
@@ -597,10 +669,10 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
             ...(entry.note.trim() ? { note: entry.note.trim() } : {}),
           },
         } satisfies ManualPreparedItem))}
-        manualUnavailableReason={value => pendingEditorChanges ? pendingEditorMessage : value.kind === 'diagnosis' ? unavailableDiagnosis(value.catalogItemId, value.referenceConcept) : undefined}
+        manualUnavailableReason={value => value.kind === 'diagnosis' ? unavailableDiagnosis(value.catalogItemId, value.referenceConcept) : undefined}
         onConfirmed={consumePreparedEntries}
         onManualChange={changePreparedEntry}
-        onManualEdit={value => { if (value.kind !== 'diagnosis') return; const index = entries.findIndex(entry => entry.catalogItemId === value.catalogItemId); if (index >= 0) { setComposerEditIndex(index); setComposerOpen(true) } }}
+        onManualEdit={value => { if (value.kind !== 'diagnosis') return; const entry = entries.find(entry => entry.catalogItemId === value.catalogItemId); if (entry !== undefined) locatePendingEditor(entry.key) }}
         onManualRemove={removePreparedEntry}
         pack={pack}
         resolveExistingDraft={state?.draft !== undefined}
