@@ -609,7 +609,10 @@ describe('doctor pathology consultation page', () => {
     expect(within(failed).getByText('本次会诊没有取得结果，未生成报告。可以重试，或取消该申请。')).toBeTruthy()
     // 失败原因的内部代码不显示给医生。
     expect(within(failed).queryByText(/PATHOLOGY_RESULT_UNAVAILABLE/)).toBeNull()
+    await user.click(screen.getByRole('button', { name: '批量取消' }))
     expect(screen.getAllByRole('checkbox', { name: '选择取消：乳腺切片病理会诊' })[0]!.getAttribute('aria-disabled')).not.toBe('true')
+    await user.click(screen.getByRole('button', { name: '退出批量' }))
+    await user.click(screen.getByRole('button', { name: '批量重试' }))
     await user.click(screen.getAllByRole('checkbox', { name: '选择重试：乳腺切片病理会诊' })[0]!)
     await user.click(screen.getByRole('button', { name: '集中重试申请' }))
     expect(calls.filter(call => call.method === 'POST')).toHaveLength(0)

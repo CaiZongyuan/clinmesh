@@ -653,7 +653,10 @@ describe('doctor imaging page', () => {
     const failed = within(screen.getByRole('region', { name: '放射申请详情' })).getByText('胸片').closest('li')!
     expect(within(failed).getByText(/没有取得结果/)).toBeTruthy()
     expect(within(failed).queryByText(/IMAGING_RESULT_UNAVAILABLE/)).toBeNull()
+    await user.click(screen.getByRole('button', { name: '批量取消' }))
     expect(screen.getByRole('checkbox', { name: '选择取消：胸片' }).getAttribute('aria-disabled')).not.toBe('true')
+    await user.click(screen.getByRole('button', { name: '退出批量' }))
+    await user.click(screen.getByRole('button', { name: '批量重试' }))
     await user.click(screen.getByRole('checkbox', { name: '选择重试：胸片' }))
     await user.click(screen.getByRole('button', { name: '集中重试申请' }))
     const preview = within(screen.getByRole('dialog', { name: '集中重试申请核对' }))

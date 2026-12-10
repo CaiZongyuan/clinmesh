@@ -141,6 +141,11 @@ function renderRecovery(api: ReturnType<typeof recoveryApi>, overrides: Partial<
   }
   return render(<Harness />)
 }
+async function openRecoveryBatch(user: ReturnType<typeof userEvent.setup>, action: '取消' | '重试', locale: 'zh-CN' | 'en-US' = 'zh-CN') {
+  const exit = screen.queryByRole('button', { name: locale === 'zh-CN' ? '退出批量' : 'Exit batch' })
+  if (exit !== null) await user.click(exit)
+  await user.click(screen.getByRole('button', { name: locale === 'zh-CN' ? `批量${action}` : action === '取消' ? 'Batch cancel' : 'Batch retry' }))
+}
 beforeEach(() => { sessionStorage.clear(); vi.stubGlobal('fetch', vi.fn(async () => Response.json(recommendations({ items: [] })))) })
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
@@ -279,8 +284,10 @@ describe('laboratory investigation workspace', () => {
       ? '该病例的合成检验真值与申请的结果定义或单位不兼容，无法生成结果。请取消此申请。'
       : 'This case’s synthetic laboratory truth is incompatible with the requested result definition or unit. Cancel this request.')).toBeTruthy()
     const title = locale === 'zh-CN' ? '不兼容合成检验' : service.nameEn
-    expect(screen.getByRole('checkbox', { name: locale === 'zh-CN' ? `选择重试：${title}` : `Select retry: ${title}` }).getAttribute('aria-disabled')).toBe('true')
+    expect(screen.queryByRole('button', { name: locale === 'zh-CN' ? '批量重试' : 'Batch retry' })).toBeNull()
+    expect(screen.queryByRole('button', { name: locale === 'zh-CN' ? `重试申请：${title}` : `Retry request: ${title}` })).toBeNull()
     const user = userEvent.setup()
+    await openRecoveryBatch(user, '取消', locale)
     await user.click(screen.getByRole('checkbox', { name: locale === 'zh-CN' ? `选择取消：${title}` : `Select cancellation: ${title}` }))
     await user.click(screen.getByRole('button', { name: locale === 'zh-CN' ? '集中取消申请' : 'Cancel selected requests' }))
     const confirmation = within(screen.getByRole('dialog', { name: locale === 'zh-CN' ? '集中取消申请核对' : 'Review request cancellations' }))
@@ -304,10 +311,16 @@ describe('laboratory investigation workspace', () => {
       delete failed.report
       const api = recoveryApi(failed), user = userEvent.setup()
       renderRecovery(api)
+      await openRecoveryBatch(user, '取消')
       expect(screen.getByRole('checkbox', { name: '选择取消：失败合成检验' }).getAttribute('aria-disabled')).not.toBe('true')
-      const retry = screen.getByRole('checkbox', { name: '选择重试：失败合成检验' })
       const unsupported = code === 'INVESTIGATION_UNSUPPORTED', label = unsupported ? '取消' : '重试'
-      expect(retry.getAttribute('aria-disabled') === 'true').toBe(unsupported)
+      if (unsupported) {
+        expect(screen.queryByRole('button', { name: '批量重试' })).toBeNull()
+        expect(screen.queryByRole('button', { name: '重试申请：失败合成检验' })).toBeNull()
+      } else {
+        await openRecoveryBatch(user, '重试')
+        expect(screen.getByRole('checkbox', { name: '选择重试：失败合成检验' }).getAttribute('aria-disabled')).not.toBe('true')
+      }
       await user.click(screen.getByRole('checkbox', { name: `选择${label}：失败合成检验` }))
       await user.click(screen.getByRole('button', { name: `集中${label}申请` }))
       const preview = within(screen.getByRole('dialog', { name: `集中${label}申请核对` }))
@@ -329,16 +342,21 @@ describe('laboratory investigation workspace', () => {
     delete failed.report
     const api = recoveryApi(failed, true), user = userEvent.setup(), label = action === 'cancel' ? '取消' : '重试'
     renderRecovery(api)
-    for (const selection of ['取消', '重试']) await user.click(screen.getByRole('checkbox', { name: `选择${selection}：失败合成检验` }))
+    for (const selection of ['取消', '重试'] as const) {
+      await openRecoveryBatch(user, selection)
+      await user.click(screen.getByRole('checkbox', { name: `选择${selection}：失败合成检验` }))
+    }
     await user.click(screen.getByRole('button', { name: `集中${label}申请` }))
     await user.click(within(screen.getByRole('dialog', { name: `集中${label}申请核对` })).getByRole('button', { name: `确认${label}申请` }))
     await waitFor(() => expect(api.posts).toHaveLength(1))
+    const currentSelection = screen.getByRole('checkbox', { name: '选择重试：失败合成检验' })
+    expect(currentSelection.getAttribute('aria-disabled')).toBe('true')
+    await user.click(currentSelection)
     for (const selection of ['取消', '重试']) {
-      const checkbox = screen.getByRole('checkbox', { name: `选择${selection}：失败合成检验` })
+      const checkbox = screen.getByRole('checkbox', { name: `待处理${selection}：失败合成检验` })
       const submit = screen.getByRole('button', { name: `集中${selection}申请` })
       expect(checkbox.getAttribute('aria-disabled')).toBe('true')
       expect(submit.hasAttribute('disabled')).toBe(true)
-      expect(screen.getByRole('checkbox', { name: `待处理${selection}：失败合成检验` }).getAttribute('aria-disabled')).toBe('true')
       await user.click(checkbox)
       await user.click(submit)
     }
@@ -355,15 +373,13 @@ describe('laboratory investigation workspace', () => {
   ])('keeps recovery actions unavailable with %o', async ({ readOnly, status }) => {
     const current: LaboratoryRequest = { ...request('current', '合成检验', ''), status }
     delete current.report
-    const api = recoveryApi(current), user = userEvent.setup()
+    const api = recoveryApi(current)
     renderRecovery(api, { readOnly })
     for (const action of ['取消', '重试']) {
-      const checkbox = screen.getByRole('checkbox', { name: `选择${action}：合成检验` })
-      const submit = screen.getByRole('button', { name: `集中${action}申请` })
-      expect(checkbox.getAttribute('aria-disabled')).toBe('true')
-      expect(submit.hasAttribute('disabled')).toBe(true)
-      await user.click(checkbox)
-      await user.click(submit)
+      expect(screen.queryByRole('button', { name: `批量${action}` })).toBeNull()
+      expect(screen.queryByRole('button', { name: `${action}申请：合成检验` })).toBeNull()
+      expect(screen.queryByRole('checkbox', { name: `选择${action}：合成检验` })).toBeNull()
+      expect(screen.queryByRole('button', { name: `集中${action}申请` })).toBeNull()
     }
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(api.posts).toHaveLength(0)
