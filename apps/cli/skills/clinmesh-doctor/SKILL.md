@@ -42,6 +42,39 @@ clinmesh reference laboratory search --query 血红蛋白 --page 1 --page-size 2
 
 同患者出院后可从挂号入口建立独立门诊问诊。病例历史使用上面的 case-scoped 命令；先检索，再用返回的 entryId 读取详情。local-completed 包含当前医生经治的完诊门诊和当前患者的已出院住院摘要；record.kind 为 inpatient 时保留住院日期、正式诊断、已完成手术和报告，以及药物医嘱的剂量、给药途径（`routeCode`）、频次与状态，不当作本次处方。visible-source 只返回物化可见病史，缺失表示未记录；完诊病例库仍只含门诊。
 
+## 候选专病预加载
+
+`doctor case disease-packs list` 的 `preloadConceptCodes` 声明当前可提取的概念，`preloads` 返回基于本次就诊公开问诊原话的候选追问、排雷和诊断指南。候选不代表确诊，也不产生评分事实、正式激活或治疗权限。仅提交有逐字原话来源的线索，区分患者本人／亲属、当前／既往／已缓解、肯定／否认／不确定与医生提问；未问到保持未知。来源轮次、说话人与顺序由服务器核对。
+
+```bash
+clinmesh doctor case disease-packs list --case-id <case-id>
+clinmesh doctor case consultation-clues record --input @consultation-clues.json --idempotency-key <key>
+clinmesh doctor case disease-packs dismiss-preload --input @preload-dismiss.json --idempotency-key <key>
+```
+
+`consultation-clues.json`（零线索仍可提交已处理水印；非空线索的 `conceptCode` 来自当前 `preloadConceptCodes`，`sourceRefs` 包含真实 `turnId` 和逐字 `quote`）：
+
+```json
+{
+  "caseId": "synthetic-case",
+  "throughSequence": 3,
+  "clues": []
+}
+```
+
+`preload-dismiss.json`（先读取当前运行态的 `consultationCluesVersion` 与候选的 `sourceRevision`）：
+
+```json
+{
+  "caseId": "synthetic-case",
+  "packId": "synthetic-pack",
+  "expectedVersion": 2,
+  "sourceRevision": 3
+}
+```
+
+线索提交和候选忽略均返回 Command 回执与最新专病运行态。响应丢失时用原操作 ID 与幂等键读取 `command receipt get`，不盲目重试；版本冲突先重读病例与专病运行态。忽略在本次就诊持续生效，正式规则命中后仍由正式激活结果接管。人工 `disease-packs toggle` 继续属于 `high-risk-write`，不得用它模拟自动预加载。
+
 ## Clinical conclusions
 
 Diagnosis and medication conclusions are independent. Save a controlled diagnosis draft and confirm it only when exactly one entry is primary. When a diagnosis is already confirmed, saving and confirming a new draft creates a new revision; re-read the case before downstream medication or completion decisions. In modern Consultation visits, both `encounter.prescription.issue` and `encounter.medication-conclusion.confirm-none` require an already signed initial structured clinical document (`CLINICAL_DOCUMENT_UNSIGNED`) and a confirmed primary diagnosis (`DIAGNOSIS_UNCONFIRMED`); once satisfied, later diagnosis or clinical document revision drafts do not revoke ordering eligibility. Then either issue a valid prescription or explicitly confirm no medication. Keep every outpatient prescription single-source: choose outpatient hospital pharmacy items from `catalog clinical get` (billed and dispensed in-hospital by whole dispense packages — `unit` such as `盒`/`瓶`/`支`, `outpatientPackage` with `packSize` and per-package `priceFen`, `baseUnit` for underlying minimum units, `defaultRouteCode`, `allowedRouteCodes`, and optional read-only synthetic `packageInsert` summaries with `disclaimer: "合成教学参考，非真实上市产品法定说明书"` that never enter issued snapshots) or national reference products from `reference medications search` (external electronic prescription with derived `defaultRouteCode`, `allowedRouteCodes`, and outer package unit inferred from `packageDescription`: satisfies Encounter completion and supports withdrawal without creating hospital charges or pharmacy tasks); mixing both sources returns `CATALOG_CONFLICT` with `reason: PRESCRIPTION_MIXED_CATALOG_SOURCES`. Every prescription draft and issued item requires a controlled `routeCode` (`PO | IVGTT | IV | IM | IH | SL | TOP | INH`) within the item's `allowedRouteCodes`, whole-package `quantity` rounded up for the course, and accepts optional `instructions` (e.g. PRN nitroglycerin sublingual repeat limits from `order-set-drafts` `instructionsZh`). Inspect error `code` (`CLINICAL_DOCUMENT_UNSIGNED`, `DIAGNOSIS_UNCONFIRMED`) or `reason` on prescription rejection and recover at the blocking step (`PRESCRIPTION_DIAGNOSIS_UNCONFIRMED`, `PRESCRIPTION_COMBINATION_NOT_ALLOWED`, `PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED`, `PRESCRIPTION_ALLERGY_CONFLICT`, `PRESCRIPTION_DOSAGE_NOT_ALLOWED`, `PRESCRIPTION_ROUTE_NOT_ALLOWED`, `PRESCRIPTION_ALREADY_ISSUED`, `PRESCRIPTION_NO_MEDICATION_RECORDED`, `PRESCRIPTION_DRAFT_STALE`, `PRESCRIPTION_ENCOUNTER_NOT_ACTIVE`); see [medication workflow reference](references/clinical-workflows.md#medication). A signed, undispensed prescription may be withdrawn through its own command. Active insurance allocations block withdrawal with `WORKFLOW_CONFLICT`, including zero fund and personal-account benefits that still affect annual deductible accrual. Have the cashier cancel the original insurance settlement through `clinmesh insurance cancel` in the billing skill, then reread current prescription and MedicationRequest versions before withdrawal.

@@ -6,6 +6,7 @@ import type {
   AmbientSuggestedAction,
 } from '@clinmesh/contracts/agent-sessions'
 import { z } from 'zod'
+import { diseasePackPreloadSchema } from '@clinmesh/contracts/disease-pack-preload'
 import {
   AMBIENT_FIELD_LABELS_ZH,
   ambientCaseProjectionSchema,
@@ -383,6 +384,8 @@ export async function patchClinicalDocumentDraftViaAdapter(
 }
 
 const ambientDiseasePackProjectionSchema = z.object({
+  preloadConceptCodes: z.array(z.string().min(1)).default([]),
+  preloads: z.array(diseasePackPreloadSchema).default([]),
   packs: z.array(z.object({
     titleZh: z.string().min(1),
     activationStatus: z.string(),
@@ -438,6 +441,12 @@ export async function fetchAmbientSpecialtySummaryLines(
   if (packsRes.status === 'fulfilled') {
     const parsedPacks = ambientDiseasePackProjectionSchema.safeParse(packsRes.value)
     if (parsedPacks.success) {
+      if (parsedPacks.data.preloadConceptCodes.length > 0) {
+        lines.push(`- 可用于预加载的线索概念：${parsedPacks.data.preloadConceptCodes.join('、')}`)
+      }
+      for (const preload of parsedPacks.data.preloads.slice(0, 3)) {
+        lines.push(`- 候选预加载：${preload.titleZh}；依据：${preload.reasonZh}。仅供追问、指南核对和排查建议，不代表已确认诊断。`)
+      }
       const activePacks = parsedPacks.data.packs.filter(
         entry => entry.activationStatus === 'active'
           && entry.exited !== true

@@ -44,6 +44,7 @@ import {
   type TestLlmProviderResponse,
 } from '@clinmesh/contracts/agent-sessions'
 import type { JsonChatCompletionInput, JsonChatCompletionsProvider } from '../ai/openai-chat-completions.ts'
+import type { ConsultationClueInput } from '@clinmesh/contracts/disease-pack-preload'
 import {
   LocalCliProviderStore,
   type LocalCliProviderDiscoveryOptions,
@@ -444,6 +445,27 @@ function defaultMockAssistantMessage(
       }
 
       if (!hasToolResult) {
+        // Synthetic responder only: exercise the same real clue tool as a model would,
+        // restricted to concepts advertised by the installed pack in this turn.
+        const allowedConcepts = body.match(/可用于预加载的线索概念：([^\n]+)/)?.[1]?.trim().split('、') ?? []
+        const syntheticClues: ConsultationClueInput[] = allowedConcepts.flatMap(conceptCode => {
+          const chestPain = conceptCode.endsWith('chest-pain')
+          const matches = chestPain
+            ? /胸痛|闷痛|胸骨后.*痛/.test(latestPatientText)
+            : conceptCode.endsWith('chest-tightness') && /胸闷|胸口闷|胸.*发紧/.test(latestPatientText)
+          if (!matches) return []
+          const denied = chestPain
+            ? /(?:否认|没有|无|没)(?:明显)?(?:胸痛|闷痛|胸骨后疼痛)/.test(latestPatientText)
+            : /(?:否认|没有|无|没)(?:明显)?(?:胸闷|胸口闷|胸口发紧)/.test(latestPatientText)
+          return [{
+            conceptCode,
+            assertion: denied ? 'absent' : 'present',
+            subject: /父亲|母亲|家属/.test(latestPatientText) ? 'family' : 'patient',
+            temporality: /以前|几年前|去年/.test(latestPatientText) ? 'historical' : 'current',
+            speechAct: 'statement',
+            sourceRefs: [{ turnId: sourceTurnId, quote: latestPatientText }],
+          }]
+        })
         const patch: Partial<Record<AmbientClinicalDocumentFieldKey, string>> = {}
         if (!isLocked) {
           if (/过敏|皮疹|青霉素|头孢/.test(latestPatientText)) {
@@ -515,6 +537,9 @@ function defaultMockAssistantMessage(
 
         const parts = [
           fauxThinking(`正在根据第 ${meta.roundNumber} 轮新增问诊对话增量更新病历草稿并生成下一步临床建议。`),
+          ...(allowedConcepts.length > 0 ? [fauxToolCall('record_consultation_clues', {
+            clues: JSON.parse(JSON.stringify(syntheticClues)),
+          })] : []),
           ...(Object.keys(patch).length > 0
             ? [fauxToolCall('macro_clinical_document_patch_draft', {
                 patch,

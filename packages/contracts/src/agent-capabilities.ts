@@ -142,7 +142,7 @@ export const AGENT_ACTIVITY_EVENT_CATALOG: readonly AgentEventDefinition[] = [
     descriptionZh: '自动撰写结构化病历草稿、诊断草稿、处方草稿、检查检验申请草稿并实时预填页面未保存字段（自动避开医生手改字段）。',
     descriptionEn: 'Draft structured clinical documents, diagnoses, prescriptions, and lab/imaging requests, and stage unsaved UI fields while protecting human edits.',
     visualMode: 'cursor-fill',
-    tools: ['ui_stage_form_draft', 'macro_consultation_ask', 'macro_clinical_document_patch_draft', 'emit_clinical_suggestions', 'encounter_clinical_document_draft_set', 'encounter_diagnosis_draft_set', 'encounter_prescription_draft_set', 'encounter_laboratory_request_draft_set'],
+    tools: ['ui_stage_form_draft', 'macro_consultation_ask', 'macro_clinical_document_patch_draft', 'record_consultation_clues', 'emit_clinical_suggestions', 'encounter_clinical_document_draft_set', 'encounter_diagnosis_draft_set', 'encounter_prescription_draft_set', 'encounter_laboratory_request_draft_set'],
   },
   {
     id: 'event.compute',

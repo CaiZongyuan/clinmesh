@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { consultationClueInputSchema } from './disease-pack-preload.ts'
+import { diseasePackSlugSchema } from './pack-source.ts'
 import { diseasePackRuntimeBundleSchema } from './disease-pack.ts'
 import { commandResponseSchema } from './his.ts'
 
@@ -24,7 +25,7 @@ export type DiseasePackPreloadDismissBody = z.infer<typeof diseasePackPreloadDis
 
 export const diseasePackPreloadDismissInputSchema = diseasePackPreloadDismissBodySchema.extend({
   caseId: subjectId,
-  packId: subjectId,
+  packId: diseasePackSlugSchema,
 })
 export type DiseasePackPreloadDismissInput = z.infer<typeof diseasePackPreloadDismissInputSchema>
 

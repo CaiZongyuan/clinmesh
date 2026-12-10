@@ -376,11 +376,16 @@ export function buildAmbientDeltaContextPrompt(input: AmbientDeltaContextInput):
         '3. 严禁自动发起高危写入审批或代发患者提问。',
       ]
     : [
-        '【伴随自动记录指令（1–2 步极速完成）】',
+        '【伴随自动记录指令】',
         '1. 仅根据下方**新增医患对话轮次**，如提取到明确临床新事实，**立即单步调用 `macro_clinical_document_patch_draft`** 增量更新对应病历字段（仅传有新增或细化的字段，勿重复原样重写未变字段；病史脉络清晰时可同步起草初步 `assessment`、`disposition`、`followUp` 便于后续一键签署；**严禁编造或写入 `physicalExamination` 体格检查**；自动跳过医生手改字段）。',
         '2. 随后调用 `emit_clinical_suggestions` 给出 2–4 条精炼可执行建议：若关键病史尚不完整，给出 `ask-patient` 推荐追问；若核心病史已较清晰且病历尚未签署，**优先包含 1 条清晰的 `assistant-action` 芯片**（例如「核对病历并打包诊断与检查清单」，其 `prompt` 明确要求核对补齐 12 字段病历草稿与主诊断草稿，并通过 `batch_confirm_clinical_orders` 一次性打包签署病历、确认诊断与开立所需检验检查待医生确认），另可附 `inspect-record` 定位病历或指南。',
         '3. 用 2–4 行简洁临床中文汇报本轮记录的病历要点与下一步关注点；**严禁调用高危提交工具、`batch_confirm_clinical_orders`、`macro_consultation_ask` 或强制切换工作区页签**。',
       ]
+
+  instructions.unshift(
+    '【候选专病预加载】本轮若提供可用于预加载的线索概念，先调用 `record_consultation_clues`：仅从下方新增公开问诊原话提取相应概念，携带 sourceRefs 的 turnId 和逐字 quote，区分患者本人/亲属、当前/既往/已缓解及肯定/否认/不确定；医生提问标记 speechAct="question"，未问到不当作否认。允许 clues=[] 记录零线索水印。',
+    '线索工具直接返回本轮候选包辅助内容，请据此提供追问、指南核对及排雷建议；候选只代表待核实线索，不代表确诊，也不能用于填补评分输入或解锁治疗任务。即使病历已签署或本轮草稿写入失败，仍可更新线索。',
+  )
 
   const body = [
     ...instructions,
@@ -393,7 +398,7 @@ export function buildAmbientDeltaContextPrompt(input: AmbientDeltaContextInput):
     '',
     '### 当前 12 字段病历草稿现状',
     ...docLines,
-    ...(input.specialtySummaryLines.length > 0 ? ['', '### 确定性专病与质控快照（零模型只读）', ...input.specialtySummaryLines] : []),
+    ...(input.specialtySummaryLines.length > 0 ? ['', '### 候选专病与确定性临床快照（零模型只读）', ...input.specialtySummaryLines] : []),
   ].join('\n')
 
   return {

@@ -44,6 +44,11 @@ import {
   conceptVocabularyCatalogResponseSchema,
 } from './concept-vocabulary.ts'
 import {
+  consultationCluesRecordInputSchema,
+  diseasePackPreloadDismissInputSchema,
+  diseasePackPreloadMutationResponseSchema,
+} from './consultation-clues.ts'
+import {
   diseasePackKnowledgeEvaluationSchema,
   inpatientDiseasePackKnowledgeInputSchema,
   outpatientDiseasePackKnowledgeInputSchema,
@@ -1538,6 +1543,32 @@ const rawOperationRuntimeDefinitions = [
     id: 'doctor.case.disease-packs.read',
     input: outpatientDiseasePackReadQuerySchema,
     output: diseasePackRuntimeBundleSchema,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/doctor/cases/:caseId/consultation-clues',
+      encodeBody: (raw: unknown) => {
+        const { caseId: _caseId, ...input } = consultationCluesRecordInputSchema.parse(raw)
+        return { input }
+      },
+    },
+    id: 'doctor.case.consultation-clues.record',
+    input: consultationCluesRecordInputSchema,
+    output: diseasePackPreloadMutationResponseSchema,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/doctor/cases/:caseId/disease-packs/:packId/preload-dismiss',
+      encodeBody: (raw: unknown) => {
+        const { caseId: _caseId, packId: _packId, ...input } = diseasePackPreloadDismissInputSchema.parse(raw)
+        return { input }
+      },
+    },
+    id: 'doctor.case.disease-pack-preloads.dismiss',
+    input: diseasePackPreloadDismissInputSchema,
+    output: diseasePackPreloadMutationResponseSchema,
   },
   {
     http: {

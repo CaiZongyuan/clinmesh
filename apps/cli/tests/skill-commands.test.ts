@@ -22,6 +22,26 @@ const expectedSkills = [
   'clinmesh-triage',
 ]
 
+it('候选预加载示例使用窄线索与忽略操作，保持人工启用为高危', async () => {
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
+  const recordLine = commandLines(skill).find(line => line.includes('@consultation-clues.json'))
+  const dismissLine = commandLines(skill).find(line => line.includes('@preload-dismiss.json'))
+  expect(recordLine).toBeDefined()
+  expect(dismissLine).toBeDefined()
+  const record = inspectExample(program, recordLine!).operation!
+  const dismiss = inspectExample(program, dismissLine!).operation!
+  expect(record.id).toBe('doctor.case.consultation-clues.record')
+  expect(dismiss.id).toBe('doctor.case.disease-pack-preloads.dismiss')
+  expect(record.risk).toBe('write')
+  expect(dismiss.risk).toBe('write')
+  expect(getHisOperation('doctor.case.disease-packs.toggle').risk).toBe('high-risk-write')
+  const example = skill.match(/`consultation-clues\.json`[^]*?```json\n([^]*?)\n```/)!
+  expect(record.input.parse(JSON.parse(example[1]!))).toMatchObject({ throughSequence: 3, clues: [] })
+  expect(skill).toContain('preloadConceptCodes')
+  expect(skill).toContain('不代表确诊')
+})
+
 it('诊断清空示例绑定当前版本和幂等键，仅丢弃未确认草稿', async () => {
   const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
   const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')

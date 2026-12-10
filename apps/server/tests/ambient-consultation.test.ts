@@ -15,6 +15,7 @@ import {
   triggerAmbientConsultationResponseSchema,
 } from '@clinmesh/contracts/agent-sessions'
 import { doctorCaseDetailSchema } from '@clinmesh/contracts/his'
+import { diseasePackRuntimeBundleSchema } from '@clinmesh/contracts/disease-pack'
 import type { CustomMockResponder } from '../src/infrastructure/agents/byok-provider-resolver.ts'
 import type { JsonChatCompletionsProvider } from '../src/infrastructure/ai/openai-chat-completions.ts'
 import {
@@ -57,13 +58,19 @@ const personaProvider: JsonChatCompletionsProvider = {
   },
 }
 
-async function createRuntime(mockResponder?: CustomMockResponder) {
+async function createRuntime(mockResponder?: CustomMockResponder, consultationReply?: string) {
   const dir = await mkdtemp(join(tmpdir(), 'clinmesh-ambient-'))
   directories.push(dir)
   const runtime = await createClinMeshRuntime({
     authBaseUrl: origin,
     authSecret: 'test-auth-secret-with-at-least-32-characters',
-    chatCompletionsProvider: personaProvider,
+    chatCompletionsProvider: consultationReply === undefined ? personaProvider : {
+      async completeJson(input) {
+        return input.schemaName === 'patient_dialogue_reply'
+          ? { content: JSON.stringify({ reply: consultationReply }), model: 'synthetic-consultation' }
+          : personaProvider.completeJson(input)
+      },
+    },
     consultationModel: 'synthetic-consultation',
     cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
     databasePath: join(dir, 'clinmesh.sqlite'),
@@ -204,6 +211,29 @@ async function prepareOutpatientConsultation(runtime: Awaited<ReturnType<typeof 
 }
 
 describe('Ambient consultation pure domain logic', () => {
+  it('在尚无正式激活包时传递预加载允许概念和候选依据', async () => {
+    const lines = await fetchAmbientSpecialtySummaryLines(1, 'case-visible', async (_conversationId, operationId) => {
+      if (operationId === 'doctor.case.disease-packs.read') {
+        return {
+          packs: [],
+          preloadConceptCodes: ['patient-chest-pressure'],
+          preloads: [{
+            packId: 'pack-visible', packVersion: '1', titleZh: '胸痛排查辅助', titleEn: 'Chest pain workup',
+            reasonZh: '患者当前胸部不适待核实', sourceRevision: 3, clueIds: ['clue-visible'], hasConflictingEvidence: false,
+            sourceRefs: [{ turnId: 'turn-visible', sequence: 3, speaker: 'patient', quote: '胸口闷痛' }],
+            questionnaireItems: [], ruleOutChecklist: [], topicIds: [], confusablePackIds: [],
+          }],
+        }
+      }
+      return operationId === 'doctor.case.clinical-scores.read' ? { scores: [] } : { cards: [] }
+    })
+    expect(lines.join('\n')).toContain('patient-chest-pressure')
+    expect(lines.join('\n')).toContain('候选预加载：胸痛排查辅助')
+    expect(lines.join('\n')).toContain('患者当前胸部不适待核实')
+    expect(lines.join('\n')).toContain('不代表已确认诊断')
+    expect(lines.join('\n')).not.toContain('活跃专病包')
+  })
+
   it('round-trips ambient prompt markers cleanly', () => {
     const meta = {
       kind: 'ambient-consultation' as const,
@@ -379,6 +409,70 @@ describe('Ambient consultation pure domain logic', () => {
 })
 
 describe('Ambient consultation HTTP & runtime guarantees', () => {
+  it('显式 Mock 模式同样经真实线索工具预加载专病包', async () => {
+    const runtime = await createRuntime(undefined, '今天胸骨后闷痛六小时，伴出汗，之前没有这种情况。')
+    const { cookie, caseDetail, latestPatientTurn, sessionId } = await prepareOutpatientConsultation(runtime)
+    const response = await runtime.app.request(`/api/agents/sessions/${sessionId}/ambient-events`, {
+      method: 'POST', headers: mockHeaders(cookie),
+      body: JSON.stringify({ caseId: caseDetail.caseId, encounterId: caseDetail.encounter.id, latestTurnSequence: latestPatientTurn.sequence }),
+    })
+    expect(response.status).toBe(202)
+    const detail = await waitForSessionIdle(runtime, cookie, sessionId)
+    expect(detail.pendingApprovals).toHaveLength(0)
+    const packsResponse = await runtime.app.request(`/api/his/v1/outpatient/cases/${caseDetail.caseId}/disease-packs`, { headers: { cookie } })
+    const packs = diseasePackRuntimeBundleSchema.parse(await packsResponse.json())
+    expect(packs.preloads?.map(preload => preload.packId)).toContain('coronary-cad')
+    expect(packs.packs.find(pack => pack.packId === 'coronary-cad')?.activationStatus).toBe('inactive')
+  }, 30_000)
+
+  it('同一伴随轮次提交原话线索后即获得候选包，刷新恢复且不产生确诊或审批', async () => {
+    let targetTurnId = ''
+    let conceptCode = ''
+    let step = 0
+    let sawPreloadInSameTurn = false
+    const reply = '今天胸骨后闷痛六小时，伴出汗，之前没有这种情况。'
+    const runtime = await createRuntime(context => {
+      step += 1
+      if (step === 1) {
+        return fauxAssistantMessage([fauxToolCall('record_consultation_clues', {
+          clues: [{ conceptCode, assertion: 'present', subject: 'patient', temporality: 'current',
+            sourceRefs: [{ turnId: targetTurnId, quote: reply }] }],
+        })], { stopReason: 'toolUse' })
+      }
+      sawPreloadInSameTurn = context.messages.some(message => message.role === 'toolResult'
+        && message.toolName === 'record_consultation_clues'
+        && message.content.some(part => part.type === 'text' && part.text.includes('coronary-cad')))
+      return fauxAssistantMessage([fauxText('已根据患者原话预加载排查辅助，请继续核实症状。')])
+    }, reply)
+    const { cookie, caseDetail, latestPatientTurn, sessionId } = await prepareOutpatientConsultation(runtime)
+    targetTurnId = latestPatientTurn.id
+    const readPacks = async () => {
+      const response = await runtime.app.request(`/api/his/v1/outpatient/cases/${caseDetail.caseId}/disease-packs`, { headers: { cookie } })
+      expect(response.status).toBe(200)
+      return diseasePackRuntimeBundleSchema.parse(await response.json())
+    }
+    const before = await readPacks()
+    expect(before.preloads ?? []).toHaveLength(0)
+    conceptCode = before.preloadConceptCodes?.find(code => code.includes('chest')) ?? ''
+    expect(conceptCode).not.toBe('')
+    const response = await runtime.app.request(`/api/agents/sessions/${sessionId}/ambient-events`, {
+      method: 'POST', headers: mockHeaders(cookie),
+      body: JSON.stringify({ caseId: caseDetail.caseId, encounterId: caseDetail.encounter.id, latestTurnSequence: latestPatientTurn.sequence }),
+    })
+    expect(response.status).toBe(202)
+    const settled = await waitForSessionIdle(runtime, cookie, sessionId)
+    expect(sawPreloadInSameTurn).toBe(true)
+    expect(settled.pendingApprovals).toHaveLength(0)
+    expect(settled.mutationVersion).toBeGreaterThan(0)
+    const after = await readPacks()
+    expect(after.preloads?.map(preload => preload.packId)).toContain('coronary-cad')
+    expect(after.packs.find(pack => pack.packId === 'coronary-cad')?.activationStatus).toBe('inactive')
+    expect((await readPacks()).preloads).toEqual(after.preloads)
+    const currentResponse = await runtime.app.request(`/api/his/v1/doctor/cases/${caseDetail.caseId}`, { headers: { cookie } })
+    const current = doctorCaseDetailSchema.parse(await currentResponse.json())
+    expect(current.diagnosis).toEqual(caseDetail.diagnosis)
+  }, 30_000)
+
   it('incrementally updates EMR draft with provenance, emits suggestions, deduplicates by watermark, and supports accept/revert', async () => {
     const runtime = await createRuntime()
     const { cookie, caseDetail, latestPatientTurn, sessionId } = await prepareOutpatientConsultation(runtime)

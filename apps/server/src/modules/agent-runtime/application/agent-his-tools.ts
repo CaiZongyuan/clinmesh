@@ -23,6 +23,11 @@ import {
   type HisOperationDefinition,
 } from '@clinmesh/contracts/his-operations'
 import {
+  consultationCluesRecordBodySchema,
+  diseasePackPreloadMutationResponseSchema,
+} from '@clinmesh/contracts/consultation-clues'
+import { consultationClueInputSchema } from '@clinmesh/contracts/disease-pack-preload'
+import {
   ambientClinicalDocumentFieldKeySchema,
   ambientSuggestedActionSchema,
   type AgentUiBridgeAction,
@@ -38,6 +43,7 @@ import {
 } from './ambient-consultation-service.ts'
 import {
   AMBIENT_FORBIDDEN_CATALOG_OPERATION_IDS,
+  ambientCaseProjectionSchema,
   isAmbientForbiddenTool,
 } from '../domain/ambient-consultation.ts'
 import type {
@@ -1620,6 +1626,71 @@ export function createProductionHisToolsBundle(
 
   // Eager Clinical Workflow Macros + Playbook
   const macroTools: ToolRegistration[] = [
+    defineTool({
+      name: 'record_consultation_clues',
+      description: '从当前公开问诊原话记录可溯源的症状线索，立即返回候选专病追问、排雷与指南上下文；候选不代表确诊，不改变正式激活或评分输入。允许零线索提交处理水印。',
+      parameters: {
+        type: 'object',
+        properties: {
+          caseId: { type: 'string', description: '默认绑定当前接诊病例，不接受其他患者病例' },
+          throughSequence: { type: 'number', description: '本轮处理截至的问诊序号，伴随模式自动绑定本轮水印' },
+          expectedVersion: { type: 'number' },
+          clues: {
+            type: 'array', maxItems: 64,
+            items: z.toJSONSchema(consultationClueInputSchema),
+          },
+        },
+        required: ['clues'],
+        additionalProperties: false,
+      },
+      callers: ['model', 'tools'],
+      replay: 'unsafe',
+      execute: async (raw, api) => {
+        const auth = options.getAuthContext(api.conversationId)
+        if (auth === undefined) return authExpiredToolResult()
+        const args = z.object({
+          caseId: z.string().min(1).optional(),
+          throughSequence: z.number().int().positive().optional(),
+          expectedVersion: z.number().int().nonnegative().optional(),
+          clues: z.array(consultationClueInputSchema).max(64),
+        }).strict().safeParse(raw)
+        if (!args.success) {
+          return { isError: true, output: [{ type: 'text', text: `INVALID_CONSULTATION_CLUES: ${args.error.issues[0]?.message ?? '线索格式无效'}` }] }
+        }
+        try {
+          assertBoundPatientScope(options.scopeResolver, auth, undefined, args.data)
+          const meta = options.ambientTracker?.getActiveMeta(api.conversationId)
+          const caseId = args.data.caseId ?? meta?.caseId ?? auth.caseId
+          if (caseId === undefined) throw new Error('CONSULTATION_CLUES_CASE_REQUIRED: 请绑定当前门诊病例。')
+          let throughSequence = meta?.turnSequenceTo ?? args.data.throughSequence
+          if (throughSequence === undefined) {
+            const visible = ambientCaseProjectionSchema.parse(await executeHisOperation(api.conversationId, 'doctor.case.get', { caseId }))
+            throughSequence = Math.max(0, ...(visible.consultation?.turns ?? []).map(turn => turn.sequence))
+          }
+          const input = consultationCluesRecordBodySchema.parse({
+            clues: args.data.clues,
+            throughSequence,
+            ...(args.data.expectedVersion === undefined ? {} : { expectedVersion: args.data.expectedVersion }),
+          })
+          const response = diseasePackPreloadMutationResponseSchema.parse(await executeHisOperation(
+            api.conversationId,
+            'doctor.case.consultation-clues.record',
+            { caseId, ...input },
+          ))
+          const result = {
+            ok: true,
+            consultationCluesVersion: response.data.consultationCluesVersion ?? 0,
+            sourceRevision: response.data.preloadSourceRevision ?? throughSequence,
+            preloads: (response.data.preloads ?? []).slice(0, 3),
+            additionalPreloadCount: Math.max(0, (response.data.preloads?.length ?? 0) - 3),
+            reminder: '候选内容仅供追问、排查与指南核对，不代表确诊，不改变正式专病激活或治疗门禁。',
+          }
+          return { output: [{ type: 'text', text: JSON.stringify(result) }], structuredOutput: toJsonValue(result) }
+        } catch (error) {
+          return { isError: true, output: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }] }
+        }
+      },
+    }),
     defineTool({
       name: 'macro_clinical_briefing',
       description: '【临床工作流宏】一次性并行读取门诊可见病例、分诊生命体征、已发布检验报告、专病临床评分与完诊预览（紧凑投影）。',
