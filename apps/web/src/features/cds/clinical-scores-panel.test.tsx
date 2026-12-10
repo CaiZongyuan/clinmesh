@@ -1,4 +1,7 @@
 // @vitest-environment jsdom
+import { Tabs, TabsList, TabsTrigger } from '@clinmesh/ui/components/tabs'
+import { DoctorCasePanel } from '../outpatient/responsive-layout.tsx'
+import { useState } from 'react'
 import { clinicalRiskAssessmentRecordSchema } from '@clinmesh/contracts/clinical-scores'
 import type { DoctorCaseDetail } from '@clinmesh/contracts/his'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -85,6 +88,79 @@ describe('ClinicalScoresPanel disclosures', () => {
     expect(screen.getByRole('combobox', { name: '24h 心绞痛次数状态' }).textContent).toContain('患者答不清')
     client.clear()
   })
+  it.each(['outpatient', 'inpatient'] as const)('%s：从实际页签打开风险入口，A→B→A 隔离不详草稿与各自保存结果', async kind => {
+    const emptyRecord = () => clinicalRiskAssessmentRecordSchema.parse({
+      effectiveStSegmentDeviation: null, observationId: null, observationVersion: null, provenanceId: null, recordedAt: null, recordedBy: null, revision: 0,
+      values: { anginaEpisodes24h: null, aspirinUsedLast7Days: null, cardiacArrestOnAdmission: null, killipClass: null, priorBleedingHistory: null, smokingStatus: null, stSegmentDeviation: null },
+    })
+    const records = { a: emptyRecord(), b: emptyRecord() }
+    const sent: Array<{ subject: string; input: unknown }> = []
+    const save = (subject: 'a' | 'b', input: { fields: typeof records.a.values; questionnaireAnswers: NonNullable<typeof records.a.questionnaireAnswers> }) => {
+      sent.push({ subject, input })
+      records[subject] = { ...records[subject], values: input.fields, questionnaireAnswers: input.questionnaireAnswers, revision: records[subject].revision + 1 }
+    }
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input)
+      const subject = url.includes('/a/') ? 'a' : 'b'
+      if (init?.method === 'PUT') {
+        save(subject, JSON.parse(String(init.body)).input)
+        return Response.json({ auditId: 'audit', requestId: 'request', warnings: [], effects: [], data: { encounterVersion: '1', riskAssessment: records[subject] } })
+      }
+      return Response.json({ encounterId: subject, encounterVersion: '1', evaluatedAt: '2026-10-25T10:00:00Z', riskAssessment: records[subject], scores: ['ckd-epi-2021-egfr', 'cockcroft-gault-crcl', 'grace-acs', 'timi-ua-nstemi', 'precise-dapt', 'ascvd-ldl-target'].map(id => ({ id, missingInputs: ['weightKg'], sourceReferences: [], status: 'incomplete', summaryEn: 'Missing weight', summaryZh: '待补体重', tierCode: null, tierLabelEn: null, tierLabelZh: null, titleEn: id, titleZh: id, unit: '分', value: null })), vitalSigns: null })
+    })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    function Workbench() {
+      const [subject, setSubject] = useState<'a' | 'b'>('a')
+      const write = { blocked: false, mutation: { isPending: false, variables: undefined, mutateAsync: async (command: { input: Parameters<typeof save>[1] & { admissionId: 'a' | 'b' } }) => { save(command.input.admissionId, command.input); setSubject(command.input.admissionId); await client.invalidateQueries(); return {} } } } as unknown as ReturnType<typeof useInpatientWriteIntent>
+      return <QueryClientProvider client={client}>
+        <button onClick={() => setSubject('a')}>患者 A</button><button onClick={() => setSubject('b')}>患者 B</button>
+        {kind === 'outpatient' ? <Tabs defaultValue="record">
+          <TabsList><TabsTrigger value="record">病历记录</TabsTrigger><TabsTrigger value="diagnosis">诊断</TabsTrigger></TabsList>
+          <DoctorCasePanel value="record">病历内容</DoctorCasePanel>
+          <DoctorCasePanel keepMounted value="diagnosis"><OutpatientClinicalScoresDisclosure key={subject} caseId={subject} clinicalRevision={String(records[subject].revision)} encounterId={subject} encounterVersion="1" locale="zh-CN" readOnly={false} scope="isolation" /></DoctorCasePanel>
+        </Tabs> : <InpatientVitalsAndScoresDisclosure key={subject} admissionId={subject} canEdit clinicalRevision={String(records[subject].revision)} encounterVersion="1" latestVitalSigns={undefined} locale="zh-CN" riskAssessment={records[subject]} scope={['isolation']} write={write} />}
+      </QueryClientProvider>
+    }
+    render(<Workbench />)
+    const user = userEvent.setup()
+    const open = async () => {
+      if (kind === 'outpatient') await user.click(screen.getByRole('tab', { name: '诊断' }))
+      const details = screen.getByText('专病风险评估与临床评分').closest('details')!
+      details.open = true
+      fireEvent(details, new Event('toggle'))
+      await waitFor(() => expect(screen.getByRole('combobox', { name: '吸烟状态' })).toHaveProperty('disabled', false))
+    }
+    if (kind === 'outpatient') expect(screen.queryByRole('combobox', { name: '吸烟状态' })).toBeNull()
+    await open()
+    await chooseSelectOption(user, '吸烟状态', '不详（患者答不清）')
+    await chooseSelectOption(user, '24h 心绞痛次数状态', '不详（患者答不清）')
+    await user.click(screen.getByRole('button', { name: '患者 B' }))
+    await open()
+    expect(screen.getByRole('combobox', { name: '吸烟状态' }).textContent).toContain('未记录')
+    await chooseSelectOption(user, '吸烟状态', '从不吸烟')
+    await chooseSelectOption(user, '24h 心绞痛次数状态', '明确次数')
+    await user.click(screen.getByRole('button', { name: '保存风险评估' }))
+    await waitFor(() => expect(records.b.revision).toBe(1))
+    expect(records.a.revision).toBe(0)
+    await user.click(screen.getByRole('button', { name: '患者 A' }))
+    await open()
+    expect(screen.getByRole('combobox', { name: '吸烟状态' }).textContent).toContain('未记录')
+    await chooseSelectOption(user, '吸烟状态', '不详（患者答不清）')
+    await chooseSelectOption(user, '24h 心绞痛次数状态', '不详（患者答不清）')
+    await user.click(screen.getByRole('button', { name: '保存风险评估' }))
+    await waitFor(() => expect(records.a.revision).toBe(1))
+    for (const subject of ['b', 'a'] as const) {
+      await user.click(screen.getByRole('button', { name: `患者 ${subject.toUpperCase()}` }))
+      await open()
+      expect(screen.getByRole('combobox', { name: '吸烟状态' }).textContent).toContain(subject === 'a' ? '患者答不清' : '从不吸烟')
+      expect(screen.getByRole('combobox', { name: '24h 心绞痛次数状态' }).textContent).toContain(subject === 'a' ? '患者答不清' : '明确次数')
+    }
+    expect(sent).toHaveLength(2)
+    expect(records.b.values.anginaEpisodes24h).toBe(0)
+    expect(records.a.questionnaireAnswers).toContainEqual({ code: 'smoking-status', presence: 'unknown' })
+    client.clear()
+  })
+
   it('does not fetch clinical-scores while collapsed, then renders complete/incomplete badges and saves tri-state risk assessment on expand', async () => {
     const calls: Array<{ body?: unknown; method: string; url: string }> = []
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {

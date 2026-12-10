@@ -15,6 +15,16 @@ export const bedsideQuestionnaireValueInputSchema = z.object({
 })
 export type BedsideQuestionnaireValueInput = z.infer<typeof bedsideQuestionnaireValueInputSchema>
 
+export const bedsideQuestionnaireSnapshotSchema = z.union([
+  z.array(bedsideQuestionnaireValueInputSchema).transform(answers => ({ answers })),
+  z.object({
+    answers: z.array(bedsideQuestionnaireValueInputSchema),
+    changedCodes: z.array(z.string().min(1)),
+    riskObservationId: z.string().min(1).nullable(),
+    riskWritten: z.boolean(),
+  }).strict(),
+])
+
 export const killipClassSchema = z.enum(['I', 'II', 'III', 'IV'])
 export type KillipClass = z.infer<typeof killipClassSchema>
 

@@ -26,6 +26,14 @@ import { openBillingDetails } from './billing-payments.fixture.ts'
 import { expect, test, type PciBrowserApp } from './inpatient-pci.fixture.ts'
 import { openInpatientDisclosure, selectInpatientStage } from './inpatient-ui.ts'
 import { currentRoleHeader } from './request-role.ts'
+import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
+
+async function openOutpatientRiskPanel(page: Page) {
+  await openWorkspaceTab(page, '诊断')
+  const summary = page.locator('[data-agent-section="diagnosis"] summary').filter({ hasText: '专病风险评估与临床评分' })
+  await expect(summary).toBeVisible()
+  if (!await summary.evaluate(element => element.parentElement?.hasAttribute('open'))) await summary.click()
+}
 
 async function verifyUnknownRiskAnswers(page: Page, readPath: string, reopen: () => Promise<void>) {
   for (const label of ['吸烟状态', '24h 心绞痛次数状态']) {
@@ -114,10 +122,7 @@ for (const kind of ['outpatient', 'inpatient'] as const) {
       if (kind === 'outpatient') await page.locator(`[data-agent-selection="${subject.id}"]`).click()
       else await page.getByRole('button', { name: `查看${subject.name}`, exact: true }).click()
       if (kind === 'inpatient') await openInpatientDisclosure(page, '专病风险评估与临床评分')
-      else {
-        const summary = page.locator('summary').filter({ hasText: '专病风险评估与临床评分' })
-        if (!await summary.evaluate(element => element.parentElement?.hasAttribute('open'))) await summary.click()
-      }
+      else await openOutpatientRiskPanel(page)
       await expect(page.getByRole('combobox', { name: '吸烟状态', exact: true })).toBeEnabled()
     }
     const read = async (subject: typeof first) => {
@@ -348,7 +353,7 @@ test('专病临床内核最小前端入口回归：五例病例包准备、住�
   const d1 = await readOp()
   const openOutpatientRisk = async () => {
     await page.locator(`[data-agent-selection="${startedOp.outpatientCaseId}"]`).click()
-    await page.locator('summary').filter({ hasText: '专病风险评估与临床评分' }).click()
+    await openOutpatientRiskPanel(page)
     await expect(page.getByRole('combobox', { name: '吸烟状态', exact: true })).toBeEnabled()
   }
   await page.reload()

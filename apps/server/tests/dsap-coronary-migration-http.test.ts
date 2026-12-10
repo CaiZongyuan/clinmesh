@@ -716,6 +716,57 @@ describe('Coronary Migration: Data Pack, Hospital Separation, Bedside Questionna
     expect(state.items.find(item => item.code === 'synthetic-unrelated-question')?.presence).toBe('unknown')
   })
 
+  it.each((['outpatient', 'inpatient'] as const).flatMap(kind => [2, 3].flatMap(questionnaireRevision => (['ordered', 'same-time', 'incomplete'] as const).map(timeline => ({ kind, questionnaireRevision, timeline })))) )('$kind：独立风险 r2 与问卷 q$questionnaireRevision（$timeline）的旧库历史不回退阳性', async ({ kind, questionnaireRevision, timeline }) => {
+    const { fixture } = await setupFixture()
+    const stay = kind === 'inpatient' ? await fixture.admitSyntheticCase(['I25.103'], 'bed-general-2') : undefined
+    const visit = stay === undefined ? await startOutpatientVisitForPatient(fixture, await createOutpatientPatient(fixture)) : undefined
+    const role = kind === 'outpatient' ? 'doctor' : 'inpatient-doctor'
+    const path = stay?.path ?? `/api/his/v1/outpatient/cases/${visit!.caseId}`
+    const read = () => fixture.read(role, `${path}/bedside-questionnaire`, bedsideQuestionnaireStateSchema)
+    let state = await read()
+    const first = await sendRawJson(fixture, role, `${path}/bedside-questionnaire`, 'PUT', {
+      input: { answers: [{ code: 'smoking-status', textValue: 'never' }], encounterVersion: state.encounterVersion, expectedRevision: 0 },
+    })
+    expect(first.status, await first.clone().text()).toBe(200)
+    state = await read()
+    const riskPath = stay === undefined ? `/api/his/v1/encounters/${visit!.encounterId}/risk-assessment` : `${path}/risk-assessment`
+    const risk = await sendRawJson(fixture, role, riskPath, 'PUT', {
+      ...(stay === undefined ? { expectedVersions: { [`Encounter/${state.encounterId}`]: state.encounterVersion } } : {}),
+      input: { ...(stay === undefined ? {} : { encounterVersion: state.encounterVersion }), expectedRevision: 1, fields: { smokingStatus: 'current' } },
+    })
+    expect(risk.status, await risk.clone().text()).toBe(200)
+    const scope = currentScope(fixture)
+    const subjectId = stay?.admissionId ?? visit!.caseId
+    const timeAt = (hour: number) => new Date(Date.parse(scope.virtualTime) - (5 - (timeline === 'same-time' ? 4 : hour)) * 3_600_000).toISOString()
+    fixture.runtime.database.driver.prepare(`DELETE FROM bedside_questionnaire_answers WHERE workspace_id = ? AND epoch = ? AND subject_id = ?`).run(scope.workspaceId, scope.epoch, subjectId)
+    for (let revision = timeline === 'incomplete' ? questionnaireRevision : 1; revision <= questionnaireRevision; revision++) {
+      fixture.runtime.database.driver.prepare(`INSERT INTO bedside_questionnaire_answers
+        (workspace_id, epoch, subject_kind, subject_id, patient_id, revision, answers_json, recorded_by_actor_id, recorded_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(scope.workspaceId, scope.epoch, kind, subjectId, stay?.patientId ?? visit!.patientId, revision,
+        JSON.stringify([{ code: 'smoking-status', textValue: 'never' }, ...Array.from({ length: revision - 1 }, (_, i) => ({ code: `legacy-unrelated-${i}`, booleanValue: true }))]), 'legacy-questionnaire-author', timeAt(timeline === 'incomplete' ? 5 : revision))
+    }
+    for (const revision of [1, 2]) fixture.runtime.database.driver.prepare(`UPDATE clinical_risk_assessment SET recorded_at = ? WHERE workspace_id = ? AND epoch = ? AND case_id = ? AND revision = ?`).run(timeAt(revision === 1 ? 1 : 4), scope.workspaceId, scope.epoch, subjectId, revision)
+    for (const afterWrite of [false, true]) {
+      state = await read()
+      if (afterWrite) {
+        const saved = await sendRawJson(fixture, role, `${path}/bedside-questionnaire`, 'PUT', {
+          input: { answers: [{ code: 'new-unrelated-question', presence: 'unknown' }], encounterVersion: state.encounterVersion, expectedRevision: state.revision },
+        })
+        expect(saved.status, await saved.clone().text()).toBe(200)
+        state = await read()
+      }
+      expect(state.items.find(item => item.code === 'smoking-status')).toMatchObject({ presence: 'present', textValue: 'current', recordedAt: timeAt(4) })
+      expect(state.legacyRiskAssessment.values.smokingStatus).toBe('current')
+      expect(state.legacyRiskAssessment.questionnaireAnswers).toContainEqual({ code: 'smoking-status', textValue: 'current' })
+      const ledger = await fixture.read(role, `${path}/clinical-fact-ledger?categories=bedside-questionnaire`, clinicalFactLedgerSchema)
+      expect(ledger.facts.find(fact => fact.itemCode.code === 'smoking-status')).toMatchObject({ presence: 'present', value: { normalizedValue: 'current' } })
+      if (timeline !== 'ordered') expect(ledger.facts.find(fact => fact.itemCode.code === 'smoking-status')?.provenance.reconciliationSources).toEqual(expect.arrayContaining([
+        expect.objectContaining({ recordType: 'ClinicalRiskAssessment', rawText: 'current', presence: 'present' }),
+        expect.objectContaining({ recordType: 'BedsideQuestionnaire', rawText: 'never', presence: 'absent' }),
+      ]))
+    }
+  })
+
   it('分批录入超过单次上限后仍可读取累计答案', async () => {
     const { fixture } = await setupFixture()
     const visit = await startOutpatientVisitForPatient(fixture, await createOutpatientPatient(fixture))

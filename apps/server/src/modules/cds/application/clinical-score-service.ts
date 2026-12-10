@@ -24,7 +24,7 @@ import type { GuidelineTopicBundle, GuidelineTopicId } from '@clinmesh/contracts
 import { inpatientFullClinicalResponseSchema } from '@clinmesh/contracts/inpatient-clinical'
 import { investigationResultContentSchema } from '@clinmesh/contracts/scenario'
 import { isAtOrBeforeCutoff, parseIsoTimestampMs, resolveCutoffTimestampMs, toShanghaiCalendarDate } from '@clinmesh/core/as-of-cutoff'
-import { LEGACY_BEDSIDE_QUESTIONNAIRE_FIELDS, normalizeBedsideItemCode } from '@clinmesh/core/clinical-fact-ledger'
+import { LEGACY_BEDSIDE_QUESTIONNAIRE_FIELDS, normalizeBedsideItemCode, transcribeBedsideQuestionnaireFacts } from '@clinmesh/core/clinical-fact-ledger'
 import { PUBLIC_CONCEPT_VOCABULARY, resolvePharmacologyClassesFromVocabulary } from '@clinmesh/core/concept-vocabulary'
 import {
   calculateCkdEpi2021Egfr,
@@ -330,13 +330,35 @@ export class ClinicalScoreService {
     caseId: string,
     cutoffIso?: string,
   ): ClinicalRiskAssessmentRecord {
-    const row = this.#repository.findLatestRiskAssessment(context, caseId, cutoffIso)
-    const answers = this.#repository.findLatestBedsideAnswers(context, 'outpatient', caseId, cutoffIso)
-      ?? this.#repository.findLatestBedsideAnswers(context, 'inpatient', caseId, cutoffIso)
-    const values = row === undefined ? { ...EMPTY_RISK_VALUES } : row.values
-    const questionnaireAnswers = answers === undefined || (row !== undefined && row.revision > answers.revision)
-      ? riskFieldsToQuestionnaireAnswers(values, answers?.answers.filter(answer => !LEGACY_BEDSIDE_QUESTIONNAIRE_FIELDS.some(field => field.code === normalizeBedsideItemCode(answer.code))))
-      : [...answers.answers]
+    return this.#readRiskAssessment(context, caseId, cutoffIso).assessment
+  }
+
+  #readRiskAssessment(context: RepositoryContext, caseId: string, cutoffIso?: string) {
+    const history = this.#repository.readBedsideHistory(context, caseId, cutoffIso)
+    const row = history.risks.at(-1)
+    const answers = history.questionnaires.at(-1)
+    const revisions = [
+      ...history.risks.map(risk => ({
+        revisionId: risk.observationId, revisionNumber: risk.revision, recordedAt: risk.recordedAt,
+        observationId: risk.observationId, observationVersion: risk.observationVersion, values: risk.values,
+      })),
+      ...history.questionnaires.map(questionnaire => ({
+        revisionId: `questionnaire-${caseId}-rev-${questionnaire.revision}`, revisionNumber: questionnaire.revision, recordedAt: questionnaire.recordedAt,
+        ...(questionnaire.changedCodes === undefined ? {} : { changedCodes: questionnaire.changedCodes }),
+        ...(questionnaire.riskObservationId === undefined ? {} : { riskObservationId: questionnaire.riskObservationId, ...(questionnaire.riskWritten === undefined ? {} : { riskWritten: questionnaire.riskWritten }) }),
+        extraAnswers: questionnaire.answers.map(answer => ({ code: normalizeBedsideItemCode(answer.code), ...(answer.presence === undefined ? {} : { presence: answer.presence }), value: answer.booleanValue ?? answer.numberValue ?? answer.textValue ?? null })),
+      })),
+    ]
+    const facts = new Map(transcribeBedsideQuestionnaireFacts({ revisions }).map(fact => [fact.itemCode.code, fact]))
+    const questionnaireAnswers: BedsideQuestionnaireValueInput[] = [...facts.values()].map(fact => {
+      const code = fact.itemCode.code
+      const value = fact.value.normalizedValue
+      if (fact.presence === 'unknown') return { code, presence: 'unknown' }
+      if (typeof value === 'boolean') return { code, booleanValue: value }
+      if (typeof value === 'number') return { code, numberValue: value }
+      return { code, textValue: typeof value === 'string' ? value : null }
+    })
+    const values = mergeRiskValues({ ...EMPTY_RISK_VALUES }, mergeQuestionnaireAnswersIntoLegacyFields({}, questionnaireAnswers))
     const effectiveStSegmentDeviation = this.#resolveEffectiveStDeviation(
       context,
       caseId,
@@ -344,7 +366,7 @@ export class ClinicalScoreService {
       row === undefined ? null : { observationId: row.observationId, observationVersion: row.observationVersion },
       cutoffIso,
     )
-    return {
+    const assessment: ClinicalRiskAssessmentRecord = {
       effectiveStSegmentDeviation,
       observationId: row?.observationId ?? null,
       observationVersion: row?.observationVersion ?? null,
@@ -355,6 +377,12 @@ export class ClinicalScoreService {
       revision: Math.max(row?.revision ?? 0, answers?.revision ?? 0),
       values,
     }
+    const sources = new Map([...facts].map(([code, fact]) => {
+      const risk = history.risks.find(item => item.observationId === fact.provenance.recordId)
+      const questionnaire = history.questionnaires.find(item => `questionnaire-${caseId}-rev-${item.revision}` === fact.provenance.recordId)
+      return [code, { recordedAt: risk?.recordedAt ?? questionnaire?.recordedAt ?? null, recordedBy: risk?.recordedBy ?? questionnaire?.recordedByActorId ?? null }]
+    }))
+    return { assessment, sources, answerRow: answers }
   }
 
   recordOutpatientRiskAssessment(input: {
@@ -404,6 +432,7 @@ export class ClinicalScoreService {
         answers,
         previousAnswers,
         nextRevision: record.revision,
+        riskWritten: true,
         now,
         patientId: outpatientCase.patientId,
         subjectId: outpatientCase.caseId,
@@ -551,6 +580,7 @@ export class ClinicalScoreService {
         answers,
         previousAnswers,
         nextRevision: record.revision,
+        riskWritten: true,
         now,
         patientId: admission.patientId,
         subjectId: admission.id,
@@ -839,6 +869,7 @@ export class ClinicalScoreService {
       answers: readonly BedsideQuestionnaireValueInput[]
       previousAnswers: readonly BedsideQuestionnaireValueInput[]
       nextRevision: number
+      riskWritten: boolean
       now: string
       patientId: string
       subjectId: string
@@ -856,6 +887,9 @@ export class ClinicalScoreService {
     }
     const revision = Math.max(options.nextRevision, (existingRow?.revision ?? 0) + 1)
     this.#repository.insertBedsideAnswers(context, {
+      changedCodes: options.answers.map(answer => normalizeBedsideItemCode(answer.code)),
+      riskWritten: options.riskWritten,
+      riskObservationId: this.#repository.findLatestRiskAssessment(context, options.subjectId)?.observationId ?? null,
       answers: [...mergedByCode.values()],
       patientId: options.patientId,
       recordedAt: options.now,
@@ -909,6 +943,7 @@ export class ClinicalScoreService {
       answers: options.answers,
       previousAnswers: latestRisk.questionnaireAnswers ?? [],
       nextRevision,
+      riskWritten: Object.keys(legacyFieldsPatch).length > 0,
       now: options.now,
       patientId: options.patientId,
       subjectId: options.subjectId,
@@ -942,8 +977,7 @@ export class ClinicalScoreService {
       subjectKind: 'outpatient' | 'inpatient'
     },
   ): BedsideQuestionnaireState {
-    const legacyRiskAssessment = this.latestRiskAssessment(context, options.subjectId)
-    const answerRow = this.#latestBedsideAnswersRow(context, options.subjectKind, options.subjectId)
+    const { assessment: legacyRiskAssessment, sources, answerRow } = this.#readRiskAssessment(context, options.subjectId)
     const activeSummary = this.#diseasePacks?.activeRuntimeSummaryForSubject(
       context,
       { id: options.subjectId, kind: options.subjectKind, patientId: options.patientId },
@@ -991,14 +1025,9 @@ export class ClinicalScoreService {
             : typeof rawVal === 'number' && spec.unit
               ? `${rawVal} ${spec.unit}`
               : String(rawVal)
-      const usesRiskSource = stored === undefined
-        || (legacyRiskAssessment.revision > (answerRow?.revision ?? 0) && LEGACY_BEDSIDE_QUESTIONNAIRE_FIELDS.some(field => field.code === code))
-      const recordedAt = presence === 'not-asked'
-        ? null
-        : (usesRiskSource ? legacyRiskAssessment.recordedAt : answerRow?.recordedAt) ?? null
-      const recordedBy = presence === 'not-asked'
-        ? null
-        : (usesRiskSource ? legacyRiskAssessment.recordedBy : answerRow?.recordedByActorId) ?? null
+      const source = sources.get(code)
+      const recordedAt = presence === 'not-asked' ? null : source?.recordedAt ?? null
+      const recordedBy = presence === 'not-asked' ? null : source?.recordedBy ?? null
 
       itemsByCode.set(code, {
         ...(typeof rawVal === 'boolean' ? { booleanValue: rawVal } : {}),
@@ -1299,7 +1328,7 @@ export class ClinicalScoreService {
     const existingRow = this.#repository.findLatestRiskAssessment(context, options.caseId)
     const currentRevision = this.latestRiskAssessment(context, options.caseId).revision
     if (currentRevision !== options.expectedRevision) options.onConflict()
-    const previousValues = existingRow === undefined ? { ...EMPTY_RISK_VALUES } : existingRow.values
+    const previousValues = this.latestRiskAssessment(context, options.caseId).values
     const nextValues = mergeRiskValues(previousValues, options.fields)
 
     const effects: CommandEffect[] = []

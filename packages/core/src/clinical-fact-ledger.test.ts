@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { clinicalRiskAssessmentValuesSchema } from '@clinmesh/contracts/clinical-scores'
 import { clinicalFactLedgerSchema } from '@clinmesh/contracts/clinical-fact-ledger'
 import {
   applyApprovedExactConceptMappingToCandidate,
@@ -38,6 +39,46 @@ describe('clinical-fact-ledger core transcription and evaluation', () => {
     const { unknownCount: _unknownCount, ...legacySummary } = missing.summary
     expect(clinicalFactLedgerSchema.parse({ ...missing, summary: legacySummary }).summary.unknownCount).toBe(0)
   })
+  it.each(['absent', 'unknown', 'not-asked'] as const)('无法证明来源先后时保留阳性及双方出处，医生明确确认后可改为 %s', presence => {
+    const at = '2026-08-24T01:00:00Z'
+    const values = clinicalRiskAssessmentValuesSchema.parse({
+      anginaEpisodes24h: null, aspirinUsedLast7Days: null, cardiacArrestOnAdmission: null,
+      killipClass: null, priorBleedingHistory: null, smokingStatus: 'current', stSegmentDeviation: null,
+    })
+    const revisions = [
+      { revisionId: 'r2', revisionNumber: 2, observationId: 'risk-positive', recordedAt: at, values },
+      { revisionId: 'q3', revisionNumber: 3, recordedAt: at, extraAnswers: [{ code: 'smoking-status', value: presence === 'absent' ? 'never' : null, ...(presence === 'unknown' ? { presence: 'unknown' as const } : {}) }] },
+      { revisionId: 'q4', revisionNumber: 4, recordedAt: '2026-08-24T02:00:00Z', changedCodes: ['unrelated'], riskObservationId: 'risk-positive', extraAnswers: [{ code: 'smoking-status', value: 'current' }, { code: 'unrelated', value: true }] },
+      { revisionId: 'r3', revisionNumber: 3, observationId: 'risk-empty-patch', recordedAt: '2026-08-24T02:00:00Z', values },
+      { revisionId: 'q5', revisionNumber: 5, recordedAt: '2026-08-24T02:00:00Z', changedCodes: [], riskObservationId: 'risk-empty-patch', riskWritten: true, extraAnswers: [{ code: 'smoking-status', value: 'current' }, { code: 'unrelated', value: true }] },
+    ]
+    const evaluate = (extra: Parameters<typeof transcribeBedsideQuestionnaireFacts>[0]['revisions'] = []) => clinicalFactLedgerSchema.parse(evaluateClinicalFactLedger({
+      candidates: transcribeBedsideQuestionnaireFacts({ revisions: [...revisions, ...extra] }), evaluatedAsOf: '2026-08-24T03:00:00Z', patientId: 'p', subjectId: 'c', subjectKind: 'inpatient',
+    })).facts.find(fact => fact.itemCode.code === 'smoking-status')!
+    const conservative = evaluate()
+    expect(conservative).toMatchObject({ presence: 'present', value: { normalizedValue: 'current' } })
+    expect(conservative.provenance.reconciliationSources).toEqual(expect.arrayContaining([
+      expect.objectContaining({ recordId: 'risk-positive', presence: 'present', rawText: 'current' }),
+      expect.objectContaining({ recordId: 'q3', presence }),
+    ]))
+    const confirmed = evaluate([{ revisionId: 'q6', revisionNumber: 6, recordedAt: '2026-08-24T02:00:00Z', changedCodes: ['smoking-status'], riskObservationId: 'risk-empty-patch', extraAnswers: revisions[1]!.extraAnswers! }])
+    expect(confirmed.presence).toBe(presence)
+    expect(confirmed.provenance.reconciliationSources).toBeUndefined()
+  })
+
+  it('累计快照只继承原回答时点，实际字段改动可证明阴性在后并保持历史读取', () => {
+    const values = clinicalRiskAssessmentValuesSchema.parse({ anginaEpisodes24h: null, aspirinUsedLast7Days: null, cardiacArrestOnAdmission: null, killipClass: null, priorBleedingHistory: null, smokingStatus: 'current', stSegmentDeviation: null })
+    const candidates = transcribeBedsideQuestionnaireFacts({ revisions: [
+      { revisionId: 'r1', revisionNumber: 1, recordedAt: '2026-08-24T01:00:00Z', values },
+      { revisionId: 'q1', revisionNumber: 1, recordedAt: '2026-08-24T01:00:00Z', extraAnswers: [{ code: 'smoking-status', value: 'current' }] },
+      { revisionId: 'q2', revisionNumber: 2, recordedAt: '2026-08-24T02:00:00Z', extraAnswers: [{ code: 'smoking-status', value: 'never' }] },
+      { revisionId: 'q3', revisionNumber: 3, recordedAt: '2026-08-24T03:00:00Z', extraAnswers: [{ code: 'smoking-status', value: 'never' }, { code: 'unrelated', value: true }] },
+    ] })
+    const evaluate = (evaluatedAsOf: string) => evaluateClinicalFactLedger({ candidates, evaluatedAsOf, patientId: 'p', subjectId: 'c', subjectKind: 'outpatient' }).facts.find(fact => fact.itemCode.code === 'smoking-status')!
+    expect(evaluate('2026-08-24T01:30:00Z').presence).toBe('present')
+    expect(evaluate('2026-08-24T03:30:00Z')).toMatchObject({ presence: 'absent', effectiveAt: '2026-08-24T02:00:00Z', provenance: { recordId: 'q2' } })
+  })
+
   it('transcribes all 8 categories, extracts Observation.component vitals, excludes drafts and narrative docs', () => {
     const localCandidates = transcribeLocalFhirFacts({
       observations: [

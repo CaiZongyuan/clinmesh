@@ -5,7 +5,7 @@ import type {
   ClinicalQualityGate,
 } from '@clinmesh/contracts/clinical-quality'
 import {
-  bedsideQuestionnaireValueInputSchema,
+  bedsideQuestionnaireSnapshotSchema,
   clinicalRiskAssessmentValuesSchema,
   type BedsideQuestionnaireValueInput,
   type ClinicalRiskAssessmentValues,
@@ -60,6 +60,9 @@ export interface StoredBedsideAnswersRow {
   readonly recordedAt: string
   readonly recordedByActorId: string
   readonly revision: number
+  readonly changedCodes?: readonly string[]
+  readonly riskObservationId?: string | null
+  readonly riskWritten?: boolean
 }
 
 export interface InsertBedsideAnswersRow {
@@ -70,6 +73,9 @@ export interface InsertBedsideAnswersRow {
   readonly revision: number
   readonly subjectId: string
   readonly subjectKind: ClinicalFactSubjectKind
+  readonly changedCodes?: readonly string[]
+  readonly riskObservationId?: string | null
+  readonly riskWritten?: boolean
 }
 
 export interface InsertRiskAssessmentRow {
@@ -158,6 +164,47 @@ export class CdsRepository {
     }
   }
 
+  readBedsideHistory(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    subjectId: string,
+    cutoffIso?: string,
+  ): { risks: StoredRiskAssessmentRow[]; questionnaires: StoredBedsideAnswersRow[] } {
+    const rows = z.array(z.object({
+      kind: z.enum(['risk', 'questionnaire']),
+      payload: z.string(),
+      revision: z.number().int().positive(),
+      recorded_at: z.string(),
+      recorded_by: z.string(),
+      observation_id: z.string().nullable(),
+      observation_version: z.string().nullable(),
+      provenance_id: z.string().nullable(),
+    }).strict()).parse(this.#database.driver.prepare(`
+      SELECT 'risk' AS kind, assessment_json AS payload, revision, recorded_at, recorded_by,
+        observation_id, observation_version, provenance_id
+      FROM clinical_risk_assessment WHERE workspace_id = ? AND epoch = ? AND case_id = ?
+      UNION ALL
+      SELECT 'questionnaire', answers_json, revision, recorded_at, recorded_by_actor_id, NULL, NULL, NULL
+      FROM bedside_questionnaire_answers WHERE workspace_id = ? AND epoch = ? AND subject_id = ?
+        AND subject_kind IN ('outpatient', 'inpatient')
+      ORDER BY revision ASC
+    `).all(context.workspaceId, context.epoch, subjectId, context.workspaceId, context.epoch, subjectId))
+    const risks: StoredRiskAssessmentRow[] = []
+    const questionnaires: StoredBedsideAnswersRow[] = []
+    for (const row of rows) {
+      if (cutoffIso !== undefined && !isAtOrBeforeCutoff(row.recorded_at, cutoffIso)) continue
+      if (row.kind === 'risk') {
+        risks.push({
+          observationId: z.string().min(1).parse(row.observation_id),
+          observationVersion: z.string().min(1).parse(row.observation_version),
+          provenanceId: z.string().min(1).parse(row.provenance_id),
+          recordedAt: row.recorded_at, recordedBy: row.recorded_by, revision: row.revision,
+          values: clinicalRiskAssessmentValuesSchema.parse(JSON.parse(row.payload)),
+        })
+      } else questionnaires.push({ ...bedsideQuestionnaireSnapshotSchema.parse(JSON.parse(row.payload)), recordedAt: row.recorded_at, recordedByActorId: row.recorded_by, revision: row.revision })
+    }
+    return { risks, questionnaires }
+  }
+
   insertRiskAssessment(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     input: InsertRiskAssessmentRow,
@@ -203,7 +250,7 @@ export class CdsRepository {
         .find(item => isAtOrBeforeCutoff(item.recorded_at, cutoffIso))
     if (row === undefined) return undefined
     return {
-      answers: z.array(bedsideQuestionnaireValueInputSchema).parse(JSON.parse(row.answers_json)),
+      ...bedsideQuestionnaireSnapshotSchema.parse(JSON.parse(row.answers_json)),
       recordedAt: row.recorded_at,
       recordedByActorId: row.recorded_by_actor_id,
       revision: row.revision,
@@ -226,7 +273,9 @@ export class CdsRepository {
       input.subjectId,
       input.patientId,
       input.revision,
-      JSON.stringify(input.answers),
+      JSON.stringify(input.changedCodes === undefined ? input.answers : {
+        answers: input.answers, changedCodes: input.changedCodes, riskObservationId: input.riskObservationId ?? null, riskWritten: input.riskWritten ?? false,
+      }),
       input.recordedByActorId,
       input.recordedAt,
     )

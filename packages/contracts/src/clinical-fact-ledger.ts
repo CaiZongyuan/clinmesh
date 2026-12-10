@@ -75,6 +75,14 @@ export const clinicalFactProvenanceSchema = z.object({
   recordId: nonEmpty,
   recordVersion: nonEmpty,
   sourceSystemId: nonEmpty,
+  reconciliationSources: z.array(z.object({
+    recordType: nonEmpty,
+    recordId: nonEmpty,
+    recordVersion: nonEmpty,
+    recordedAt: dt,
+    presence: z.enum(['present', 'absent', 'not-asked', 'unknown']),
+    rawText: s,
+  }).strict()).min(2).optional(),
 }).strict()
 export type ClinicalFactProvenance = z.infer<typeof clinicalFactProvenanceSchema>
 

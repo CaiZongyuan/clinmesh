@@ -12,7 +12,7 @@ import {
   type PatientClinicalFactSubjectKind,
   type RecordClinicalFactVerificationBody,
 } from '@clinmesh/contracts/clinical-fact-ledger'
-import { bedsideQuestionnaireValueInputSchema, clinicalRiskAssessmentValuesSchema } from '@clinmesh/contracts/clinical-scores'
+import { bedsideQuestionnaireSnapshotSchema, clinicalRiskAssessmentValuesSchema } from '@clinmesh/contracts/clinical-scores'
 import { fhirResourceSchema } from '@clinmesh/contracts/fhir'
 import {
   applyApprovedExactConceptMappingToCandidate,
@@ -1651,10 +1651,12 @@ export class ClinicalFactLedgerService {
       })))
     }
     for (const row of answerRows) {
-      const parsedAnswers = z.array(bedsideQuestionnaireValueInputSchema).parse(JSON.parse(row.answers_json))
+      const snapshot = bedsideQuestionnaireSnapshotSchema.parse(JSON.parse(row.answers_json))
+      const parsedAnswers = snapshot.answers
       const subjectKey = `${row.subject_kind}:${row.subject_id}`
       const revisions = revisionsBySubject.get(subjectKey) ?? []
       revisions.push({
+        ...('changedCodes' in snapshot ? { changedCodes: snapshot.changedCodes, riskObservationId: snapshot.riskObservationId, riskWritten: snapshot.riskWritten } : {}),
         extraAnswers: parsedAnswers.map(answer => ({
           code: normalizeBedsideItemCode(answer.code),
           ...(answer.presence === undefined ? {} : { presence: answer.presence }),
