@@ -119,7 +119,7 @@ clinmesh encounter examination-request issue --input @examination-issue.json --i
 clinmesh examination-request cancel --input @examination-cancel.json --idempotency-key <key>
 clinmesh examination-request retry --input @examination-retry.json --idempotency-key <key>
 clinmesh examination-report acknowledge --input @examination-acknowledgement.json --idempotency-key <key>
-clinmesh examination-report correct --input @examination-correction.json --idempotency-key <key>
+clinmesh examination-report correct --input @examination-correction.json --idempotency-key <key> --yes
 ```
 
 `examination-draft.json`（使用当前目录中的 serviceId）：

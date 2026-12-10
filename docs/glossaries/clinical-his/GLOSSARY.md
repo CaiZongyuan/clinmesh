@@ -81,7 +81,7 @@ _Avoid_: Hard safety red-line block, document quality issue, DRG payment warning
 _Avoid_: Silent bypass, unreasoned force flag, red-line exemption
 
 **Report Acknowledgement**:
-负责医生确认已查看一份已签发诊断报告的业务事实。它不改变报告内容或签发状态。
+当前有权执业医生确认已查看一份当前已签发诊断报告的业务事实，权限来自病例或住院记录写权限，或另行授予的报告复核授权。每份报告版本仅保留一条确认事实，不改变报告内容或签发状态；详细裁决与重复确认语义见[报告已阅与修订](../../architecture/examinations-and-reports.md#连续报告阅读集中已阅与不可变报告修订)。
 _Avoid_: Report status, report approval, read receipt
 
 **Encounter Completion**:

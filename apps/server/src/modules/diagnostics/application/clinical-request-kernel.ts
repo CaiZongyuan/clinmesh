@@ -119,6 +119,26 @@ export class ClinicalRequestKernel {
     }
   }
 
+  /**
+   * 重放已阅回执前，校验当前执业岗位是否仍具访问/复核权限且目标报告仍是该申请的当前报告；
+   * 权限失效返回 403 ROLE_NOT_ALLOWED，报告已被取代返回 409 WORKFLOW_CONFLICT。
+   */
+  assertCanReplayAcknowledgement(
+    policy: ClinicalRequestPolicy,
+    context: ActorContext,
+    request: ClinicalRequestRow,
+    diagnosticReportId: string,
+  ): void {
+    this.assertCanAcknowledge(policy, context, request, diagnosticReportId)
+    if (request.diagnostic_report_id !== diagnosticReportId) {
+      throw createDiagnosticsWorkflowError(
+        this.#contextPort,
+        'WORKFLOW_CONFLICT',
+        `Only the current signed ${policy.label} report can be acknowledged`,
+      )
+    }
+  }
+
   /** 全部未取消申请的状态，与申请类型无关，供完诊门禁汇总。 */
   openRequestStatuses(context: ActorContext, caseId: string): ClinicalRequestStatus[] {
     return this.#repository.listOpenRequestStatuses(context, caseId)

@@ -1221,7 +1221,12 @@ it('功能检查示例绑定当前草稿和报告版本，不接受报告正文�
   ]) {
     const line = commandLines(skill).find(line => line.startsWith('clinmesh ' + path + ' '))
     expect(line, path).toBeDefined()
-    expect(inspectExample(program, line!).operation?.id).toBe(id)
+    const inspected = inspectExample(program, line!)
+    expect(inspected.operation?.id).toBe(id)
+    if (id === 'examination-report.correct') {
+      expect(inspected.operation?.risk).toBe('high-risk-write')
+      expect(line!.split(/\s+/)).toContain('--yes')
+    }
   }
   for (const [filename, id] of [
     ['examination-draft.json', 'encounter.examination-request.draft.set'],

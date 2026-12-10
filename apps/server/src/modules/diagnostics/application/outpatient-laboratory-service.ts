@@ -1711,6 +1711,23 @@ export class OutpatientLaboratoryService {
           )
         }
       },
+      beforeReplay: () => {
+        this.#outpatientHost.assertRole(input.context, ['outpatient-doctor'])
+        const request = this.#repository.findLaboratoryRequestCommandRow(input.context, input.requestId)
+        if (request === undefined) {
+          throw createDiagnosticsWorkflowError(
+            this.#contextPort,
+            'WORKFLOW_CONFLICT',
+            'The laboratory request was not found',
+          )
+        }
+        this.#requests.assertCanReplayAcknowledgement(
+          laboratoryRequestPolicy,
+          input.context,
+          request,
+          input.diagnosticReportId,
+        )
+      },
       context: input.context,
       dataSchema: acknowledgeLaboratoryReportResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,
@@ -1981,12 +1998,13 @@ export class OutpatientLaboratoryService {
         const content = Object.fromEntries(
           Object.entries(source.resource).filter(([key]) => key !== 'id' && key !== 'meta' && key !== 'extension'),
         )
+        const valueChanged = source.content.valueQuantity.value !== value
         return transaction.fhir.create(input.context, {
           ...content,
           ...(nextExtensions.length === 0 ? {} : { extension: nextExtensions }),
           resourceType: 'Observation',
           id: uuidv7(),
-          status: 'corrected',
+          status: valueChanged ? 'corrected' : 'final',
           effectiveDateTime: now,
           issued: now,
           valueQuantity: {
@@ -2026,15 +2044,6 @@ export class OutpatientLaboratoryService {
         reportReference,
         reportName: input.reason.length > 0 ? '检验报告（已更正）' : '检验报告',
       })
-      transaction.publishHook(DIAGNOSTICS_REPORT_CORRECTED_HOOK, {
-        kind: 'laboratory',
-        requestId: request.request_id,
-        caseId: request.case_id,
-        context: input.context,
-        previousReportReference,
-        reportReference,
-        status: 'corrected',
-      })
       const provenanceId = uuidv7()
       const provenance = transaction.fhir.createImmutable(input.context, {
         resourceType: 'Provenance',
@@ -2070,6 +2079,15 @@ export class OutpatientLaboratoryService {
           revisionOfDiagnosticReportId: input.diagnosticReportId,
         },
       )
+      transaction.publishHook(DIAGNOSTICS_REPORT_CORRECTED_HOOK, {
+        kind: 'laboratory',
+        requestId: request.request_id,
+        caseId: request.case_id,
+        context: input.context,
+        previousReportReference,
+        reportReference,
+        status: 'corrected',
+      })
       return {
         data: {
           diagnosticReportId,

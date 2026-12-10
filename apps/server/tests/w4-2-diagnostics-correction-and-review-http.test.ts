@@ -17,6 +17,7 @@ import {
   correctImagingReportResponseSchema,
   correctLaboratoryReportResponseSchema,
   correctPathologyReportResponseSchema,
+  diagnosisDraftResponseSchema,
   doctorCaseDetailSchema,
   examinationRequestDraftResponseSchema,
   imagingRequestDraftResponseSchema,
@@ -39,6 +40,7 @@ import {
   staffActivationCompleteResponseSchema,
 } from '@clinmesh/contracts/staff-accounts'
 import { afterEach, describe, expect, it } from 'vitest'
+import { z } from 'zod'
 import {
   DIAGNOSTICS_PORT,
   DIAGNOSTICS_REPORT_CORRECTED_HOOK,
@@ -71,6 +73,22 @@ afterEach(async () => {
     await cleanup()
   }
 })
+
+function mutationWithKey(
+  cookie: string,
+  body: unknown,
+  idempotencyKey: string,
+  method: 'DELETE' | 'POST' | 'PUT' = 'POST',
+) {
+  const init = mutation(cookie, body, method)
+  return {
+    ...init,
+    headers: {
+      ...init.headers,
+      'idempotency-key': idempotencyKey,
+    },
+  }
+}
 
 async function setupFourDiagnosticsVisit() {
   const source = breastCaseBundle({ name: '四类医技更正合成患者' })
@@ -106,6 +124,19 @@ async function setupFourDiagnosticsVisit() {
           encounter: { reference: 'urn:uuid:index-encounter' },
           effectiveDateTime: '2026-06-01T10:10:00+08:00',
           valueQuantity: { value: 7.2, unit: '10^9/L', system: 'http://unitsofmeasure.org', code: '10*9/L' },
+        },
+      },
+      {
+        fullUrl: 'urn:uuid:w4-2-hgb',
+        resource: {
+          resourceType: 'Observation',
+          id: 'w4-2-hgb',
+          status: 'final',
+          code: { coding: [{ system: 'http://loinc.org', code: '718-7', display: '血红蛋白' }] },
+          subject: { reference: 'urn:uuid:patient' },
+          encounter: { reference: 'urn:uuid:index-encounter' },
+          effectiveDateTime: '2026-06-01T10:10:00+08:00',
+          valueQuantity: { value: 132, unit: 'g/L', system: 'http://unitsofmeasure.org', code: 'g/L' },
         },
       },
     ],
@@ -155,6 +186,14 @@ async function setupFourDiagnosticsVisit() {
     version: '2.83',
     sourceLocator: 'synthetic:loinc:6690-2',
   }
+  const hgbConcept = {
+    id: 'loinc:synthetic:718-7',
+    system: 'http://loinc.org',
+    code: '718-7',
+    display: '血红蛋白',
+    version: '2.83',
+    sourceLocator: 'synthetic:loinc:718-7',
+  }
   const laboratoryService = laboratoryServiceSnapshotSchema.parse({
     id: 'synthetic-w4-2-wbc',
     version: 1,
@@ -181,12 +220,20 @@ async function setupFourDiagnosticsVisit() {
     },
     reportDefinition: {
       conclusionTemplate: '白细胞计数结果已完成。',
-      results: [{
-        referenceConcept: concept,
-        valueType: 'quantity',
-        referenceRange: { low: 4, high: 10, text: '4.0-10.0 x10^9/L' },
-        unit: { system: 'http://unitsofmeasure.org', code: '10*9/L', display: '10^9/L' },
-      }],
+      results: [
+        {
+          referenceConcept: concept,
+          valueType: 'quantity',
+          referenceRange: { low: 4, high: 10, text: '4.0-10.0 x10^9/L' },
+          unit: { system: 'http://unitsofmeasure.org', code: '10*9/L', display: '10^9/L' },
+        },
+        {
+          referenceConcept: hgbConcept,
+          valueType: 'quantity',
+          referenceRange: { low: 115, high: 150, text: '115-150 g/L' },
+          unit: { system: 'http://unitsofmeasure.org', code: 'g/L', display: 'g/L' },
+        },
+      ],
     },
   })
   runtime.database.driver.prepare(`
@@ -288,7 +335,13 @@ describe('Preview W4-2｜四类医技更正、同事务钩子与功能检查更�
   it('四类更正统一产出 corrected 报告、发射同事务钩子、支持连续更正与已阅，并拒绝被取代的旧报告', async () => {
     const { adminCookie, doctorCookie, examCaseId, outpatientCaseId, readCase, runtime } = await setupFourDiagnosticsVisit()
     const publishedHooks: DiagnosticsReportPublishedHookPayload[] = []
-    const correctedHooks: DiagnosticsReportCorrectedHookPayload[] = []
+    const correctedHooks: Array<{
+      payload: DiagnosticsReportCorrectedHookPayload
+      observedCurrentReportId: string | null
+      observedRequestStatus: string | null
+      observedRevisionOfReportId: string | null
+      observedProvenanceId: string | null
+    }> = []
     runtime.commands.inTransactionHooks.declareModule({
       id: 'lakehouse',
       layer: 4,
@@ -300,7 +353,22 @@ describe('Preview W4-2｜四类医技更正、同事务钩子与功能检查更�
     })
     const unregisterCorrected = runtime.commands.inTransactionHooks.register(DIAGNOSTICS_REPORT_CORRECTED_HOOK, {
       subscriberModuleId: 'lakehouse',
-      handler: (payload) => { correctedHooks.push(payload) },
+      handler: (payload) => {
+        const newReportId = payload.reportReference.split('/')[1]!
+        const reqRow = runtime.database.driver.prepare(
+          'SELECT diagnostic_report_id, status FROM laboratory_request WHERE request_id = ?',
+        ).get(payload.requestId) as { diagnostic_report_id: string | null; status: string } | undefined
+        const revRow = runtime.database.driver.prepare(
+          'SELECT revision_of_diagnostic_report_id, provenance_id FROM laboratory_report_revision WHERE diagnostic_report_id = ?',
+        ).get(newReportId) as { revision_of_diagnostic_report_id: string; provenance_id: string } | undefined
+        correctedHooks.push({
+          payload,
+          observedCurrentReportId: reqRow?.diagnostic_report_id ?? null,
+          observedRequestStatus: reqRow?.status ?? null,
+          observedRevisionOfReportId: revRow?.revision_of_diagnostic_report_id ?? null,
+          observedProvenanceId: revRow?.provenance_id ?? null,
+        })
+      },
     })
     cleanups.push(async () => {
       unregisterPublished()
@@ -338,26 +406,66 @@ describe('Preview W4-2｜四类医技更正、同事务钩子与功能检查更�
               conclusion: round === 1 ? '第一次更正：白细胞复核为 8.1。' : '第二次更正：白细胞复核为 7.8。',
               expectedRequestVersion: request.version,
               reason: round === 1 ? '仪器校准后第一次更正' : '复查标本后第二次更正',
-              results: [{ code: '6690-2', value: round === 1 ? 8.1 : 7.8 }],
+              results: [
+                { code: '6690-2', value: round === 1 ? 8.1 : 7.8 },
+                { code: '718-7', value: 132 },
+              ],
             },
           }
         : kind === 'examination'
-          ? {
-              expectedVersions: baseExpectedVersions,
-              input: {
-                conclusion: round === 1 ? '第一次更正：窦性心律，心率 78 次/分。' : '第二次更正：窦性心律，偶发房早。',
-                expectedRequestVersion: request.version,
-                reason: round === 1 ? '复核心电图波形第一次更正' : '复核节律条第二次更正',
-                results: [{
-                  code: 'ventricular-rate',
-                  display: '心室率',
-                  interpretation: 'normal' as const,
-                  referenceRange: { low: 60, high: 100, text: '60-100 bpm' },
-                  unit: { code: '/min', display: '次/分', system: 'http://unitsofmeasure.org' as const },
-                  value: round === 1 ? 78 : 82,
-                }],
-              },
-            }
+          ? (() => {
+              const unchangedInitialItem = initialRequests.examination.report!.results.find(
+                item => item.code !== 'ventricular-rate',
+              )!
+              return {
+                expectedVersions: baseExpectedVersions,
+                input: {
+                  conclusion: round === 1 ? '第一次更正：窦性心律，心率 78 次/分。' : '第二次更正：窦性心律，偶发房早。',
+                  expectedRequestVersion: request.version,
+                  reason: round === 1 ? '复核心电图波形第一次更正' : '复核节律条第二次更正',
+                  results: [
+                    {
+                      code: 'ventricular-rate',
+                      display: '心室率',
+                      interpretation: 'normal' as const,
+                      referenceRange: { low: 60, high: 100, text: '60-100 bpm' },
+                      unit: { code: '/min', display: '次/分', system: 'http://unitsofmeasure.org' as const },
+                      value: round === 1 ? 78 : 82,
+                    },
+                    unchangedInitialItem,
+                    {
+                      code: 'pr-interval-supplemental',
+                      display: '补充 PR 间期',
+                      interpretation: 'normal' as const,
+                      referenceRange: { low: 120, high: 200, text: '120-200 ms' },
+                      unit: { code: 'ms', display: 'ms', system: 'http://unitsofmeasure.org' as const },
+                      value: round === 1 ? 160 : 170,
+                    },
+                    {
+                      code: 'synthetic-rhythm-regular',
+                      display: '合成节律规则标志',
+                      interpretation: 'normal' as const,
+                      referenceRange: { text: '规则' },
+                      value: true,
+                    },
+                    {
+                      code: 'synthetic-rhythm-description',
+                      display: '合成节律描述',
+                      interpretation: 'normal' as const,
+                      referenceRange: { text: '窦性心律' },
+                      value: round === 1 ? '窦性心律' : '窦性心律伴偶发房早',
+                    },
+                    {
+                      code: 'synthetic-rhythm-code',
+                      display: '合成节律编码',
+                      interpretation: 'normal' as const,
+                      referenceRange: { text: '窦性心律' },
+                      value: { system: 'urn:clinmesh:synthetic-rhythm', code: 'sinus', display: '窦性心律' },
+                    },
+                  ],
+                },
+              }
+            })()
           : {
               expectedVersions: baseExpectedVersions,
               input: {
@@ -384,6 +492,52 @@ describe('Preview W4-2｜四类医技更正、同事务钩子与功能检查更�
       pathology: acknowledgePathologyReportResponseSchema,
       examination: acknowledgeExaminationReportResponseSchema,
     }
+
+    const assertObservationStatuses = async (
+      diagnosticReportId: string,
+      expected: Record<string, 'final' | 'corrected'>,
+    ) => {
+      const reportRes = await runtime.app.request(`/fhir/R5/DiagnosticReport/${diagnosticReportId}`, {
+        headers: { cookie: doctorCookie },
+      })
+      expect(reportRes.status).toBe(200)
+      const report = fhirResourceSchema.extend({
+        result: z.array(z.object({ reference: z.string().startsWith('Observation/') })),
+      }).parse(await reportRes.json())
+      const observations = new Map<string, ReturnType<typeof fhirResourceSchema.parse>>()
+      for (const { reference } of report.result) {
+        const obsRes = await runtime.app.request(`/fhir/R5/${reference}`, { headers: { cookie: doctorCookie } })
+        expect(obsRes.status, reference).toBe(200)
+        const observation = fhirResourceSchema.extend({
+          code: z.object({ coding: z.array(z.object({ code: z.string() })).min(1) }),
+          status: z.enum(['final', 'corrected']),
+        }).parse(await obsRes.json())
+        observations.set(observation.code.coding[0]!.code, observation)
+      }
+      expect(Object.fromEntries([...observations].map(([code, obs]) => [code, obs.status]))).toEqual(expected)
+      if ('synthetic-rhythm-code' in expected) {
+        expect(observations.get('synthetic-rhythm-regular')?.valueBoolean).toBe(true)
+        expect(observations.get('synthetic-rhythm-description')?.valueString).toMatch(/^窦性心律/)
+        expect(observations.get('synthetic-rhythm-code')?.valueCodeableConcept).toEqual({
+          coding: [{ system: 'urn:clinmesh:synthetic-rhythm', code: 'sinus', display: '窦性心律' }],
+        })
+      }
+    }
+    const unchangedExamCode = initialRequests.examination.report!.results.find(
+      item => item.code !== 'ventricular-rate',
+    )!.code
+    const observationStatuses = (kind: 'laboratory' | 'examination', round: 1 | 2) => (
+      kind === 'laboratory'
+        ? { '6690-2': 'corrected', '718-7': 'final' } as const
+        : {
+            'ventricular-rate': 'corrected',
+            [unchangedExamCode]: 'final',
+            'pr-interval-supplemental': round === 1 ? 'final' : 'corrected',
+            'synthetic-rhythm-regular': 'final',
+            'synthetic-rhythm-description': round === 1 ? 'final' : 'corrected',
+            'synthetic-rhythm-code': 'final',
+          } as const
+    )
 
     // 1. 四类首次更正：final -> corrected
     const v1ReportIds: Record<'laboratory' | 'imaging' | 'pathology' | 'examination', { id: string; version: string; reqId: string }> = {
@@ -428,7 +582,12 @@ describe('Preview W4-2｜四类医技更正、同事务钩子与功能检查更�
       const fhirReport = fhirResourceSchema.parse(await fhirReportRes.json())
       expect(fhirReport.status).toBe('corrected')
 
-      // 校验同事务发布了两个钩子
+      // 校验 FHIR Observation.status 语义：值变化的项目写 corrected，未变项目与新增编码写 final
+      if (kind === 'laboratory' || kind === 'examination') {
+        await assertObservationStatuses(parsed.data.diagnosticReportId, observationStatuses(kind, 1))
+      }
+
+      // 校验同事务发布了两个钩子，且订阅方在“报告已更正”钩子回调内已可读到更正后的申请指针与修订链
       expect(publishedHooks).toHaveLength(1)
       expect(publishedHooks[0]).toMatchObject({
         kind,
@@ -437,12 +596,18 @@ describe('Preview W4-2｜四类医技更正、同事务钩子与功能检查更�
       })
       expect(correctedHooks).toHaveLength(1)
       expect(correctedHooks[0]).toMatchObject({
-        kind,
-        requestId: req.id,
-        caseId: caseIdForKind(kind),
-        previousReportReference: `DiagnosticReport/${req.report!.diagnosticReportId}/_history/${req.report!.diagnosticReportVersion}`,
-        reportReference: `DiagnosticReport/${parsed.data.diagnosticReportId}/_history/1`,
-        status: 'corrected',
+        payload: {
+          kind,
+          requestId: req.id,
+          caseId: caseIdForKind(kind),
+          previousReportReference: `DiagnosticReport/${req.report!.diagnosticReportId}/_history/${req.report!.diagnosticReportVersion}`,
+          reportReference: `DiagnosticReport/${parsed.data.diagnosticReportId}/_history/1`,
+          status: 'corrected',
+        },
+        observedCurrentReportId: parsed.data.diagnosticReportId,
+        observedRequestStatus: 'reported',
+        observedRevisionOfReportId: req.report!.diagnosticReportId,
+        observedProvenanceId: parsed.data.provenanceId,
       })
 
       // 校验 Provenance 记录修订链
@@ -465,6 +630,15 @@ describe('Preview W4-2｜四类医技更正、同事务钩子与功能检查更�
     // 2. 读病例详情：四类当前报告均为 corrected (revisionNumber=2)，previousReports 包含 v1 (final)
     const afterRound1 = await readCase(outpatientCaseId)
     const afterRound1Exam = await readCase(examCaseId)
+    const v2AckReplayByKind: Record<
+      'laboratory' | 'imaging' | 'pathology' | 'examination',
+      { body: unknown; idempotencyKey: string }
+    > = {
+      laboratory: { body: null, idempotencyKey: '' },
+      imaging: { body: null, idempotencyKey: '' },
+      pathology: { body: null, idempotencyKey: '' },
+      examination: { body: null, idempotencyKey: '' },
+    }
     for (const kind of ['laboratory', 'imaging', 'pathology', 'examination'] as const) {
       const req = (kind === 'examination' ? afterRound1Exam : afterRound1)[`${kind}Requests`]!.requests[0]!
       expect(req.report?.status, kind).toBe('corrected')
@@ -473,13 +647,20 @@ describe('Preview W4-2｜四类医技更正、同事务钩子与功能检查更�
       expect(req.previousReports, kind).toHaveLength(1)
       expect(req.previousReports[0]?.status, kind).toBe('final')
 
-      // 被取代的 v1 旧报告不能更正也不能已阅
+      // 被取代的 v1 旧报告不能更正也不能已阅（断言精确错误码与旧报告冲突）
       const staleCorrectRes = await correctOnce(kind, {
         id: req.id,
         version: req.version,
         report: { diagnosticReportId: v1ReportIds[kind].id, diagnosticReportVersion: v1ReportIds[kind].version },
       }, 2)
       expect(staleCorrectRes.status, `${kind} stale correct`).toBe(409)
+      expect(apiErrorSchema.parse(await staleCorrectRes.json()).error).toMatchObject({
+        code: 'WORKFLOW_CONFLICT',
+        conflict: {
+          currentStatus: 'superseded',
+          resource: `DiagnosticReport/${v1ReportIds[kind].id}`,
+        },
+      })
 
       const staleAckRes = await runtime.app.request(
         `/api/his/v1/${kind}-requests/${req.id}/reports/${v1ReportIds[kind].id}/actions/acknowledge`,
@@ -489,20 +670,33 @@ describe('Preview W4-2｜四类医技更正、同事务钩子与功能检查更�
         }),
       )
       expect(staleAckRes.status, `${kind} stale ack`).toBe(409)
+      const staleAckErr = apiErrorSchema.parse(await staleAckRes.json()).error
+      expect(staleAckErr.code, `${kind} stale ack code`).toBe('WORKFLOW_CONFLICT')
+      expect(staleAckErr.message, `${kind} stale ack message`).toMatch(/Only the current signed .* report can be acknowledged/)
 
-      // 对 v2 (corrected) 报告可以已阅
+      // 对 v2 (corrected) 报告可以已阅，且在 v2 仍为当前报告时同幂等键重放返回首次结果
+      const v2AckKey = `w4-2-v2-ack-${kind}-${randomUUID()}`
+      const v2AckBody = {
+        expectedVersions: { [`DiagnosticReport/${req.report!.diagnosticReportId}`]: req.report!.diagnosticReportVersion },
+        input: { expectedRequestVersion: req.version },
+      }
+      v2AckReplayByKind[kind] = { body: v2AckBody, idempotencyKey: v2AckKey }
       const ackRes = await runtime.app.request(
         `/api/his/v1/${kind}-requests/${req.id}/reports/${req.report!.diagnosticReportId}/actions/acknowledge`,
-        mutation(doctorCookie, {
-          expectedVersions: { [`DiagnosticReport/${req.report!.diagnosticReportId}`]: req.report!.diagnosticReportVersion },
-          input: { expectedRequestVersion: req.version },
-        }),
+        mutationWithKey(doctorCookie, v2AckBody, v2AckKey),
       )
       expect(ackRes.status, `${kind} v2 ack: ${await ackRes.clone().text()}`).toBe(200)
-      ackSchemas[kind].parse(await ackRes.json())
+      const firstV2Ack = ackSchemas[kind].parse(await ackRes.json())
+
+      const replayV2AckWhileCurrent = await runtime.app.request(
+        `/api/his/v1/${kind}-requests/${req.id}/reports/${req.report!.diagnosticReportId}/actions/acknowledge`,
+        mutationWithKey(doctorCookie, v2AckBody, v2AckKey),
+      )
+      expect(replayV2AckWhileCurrent.status, `${kind} v2 ack same-key replay while current`).toBe(200)
+      expect(ackSchemas[kind].parse(await replayV2AckWhileCurrent.json())).toEqual(firstV2Ack)
     }
 
-    // 3. 连续更正：corrected -> corrected (v3)，且已阅过的 v2 被取代后不能再更正或已阅
+    // 3. 连续更正：corrected -> corrected (v3)，且已阅过的 v2 被取代后不能再更正或已阅（含同幂等键重放）
     const afterAckV2 = await readCase(outpatientCaseId)
     const afterAckV2Exam = await readCase(examCaseId)
     for (const kind of ['laboratory', 'imaging', 'pathology', 'examination'] as const) {
@@ -518,8 +712,11 @@ describe('Preview W4-2｜四类医技更正、同事务钩子与功能检查更�
       expect(latestReq.report?.status, kind).toBe('corrected')
       expect(latestReq.report?.revisionNumber, kind).toBe(3)
       expect(latestReq.previousReports.map(item => item.status)).toEqual(['final', 'corrected'])
+      if (kind === 'laboratory' || kind === 'examination') {
+        await assertObservationStatuses(parsed.data.diagnosticReportId, observationStatuses(kind, 2))
+      }
 
-      // 已阅过的 v2 被取代后不能再已阅，也不能再更正
+      // 已阅过的 v2 被取代后不能再已阅（新键与同键重放均返回 409 WORKFLOW_CONFLICT），也不能再更正
       const staleV2Ack = await runtime.app.request(
         `/api/his/v1/${kind}-requests/${latestReq.id}/reports/${v2Report.diagnosticReportId}/actions/acknowledge`,
         mutation(doctorCookie, {
@@ -528,6 +725,18 @@ describe('Preview W4-2｜四类医技更正、同事务钩子与功能检查更�
         }),
       )
       expect(staleV2Ack.status, `${kind} superseded v2 ack`).toBe(409)
+      const staleV2AckErr = apiErrorSchema.parse(await staleV2Ack.json()).error
+      expect(staleV2AckErr.code, `${kind} superseded v2 ack code`).toBe('WORKFLOW_CONFLICT')
+      expect(staleV2AckErr.message, `${kind} superseded v2 ack message`).toMatch(/Only the current signed .* report can be acknowledged/)
+
+      const staleV2Replay = await runtime.app.request(
+        `/api/his/v1/${kind}-requests/${latestReq.id}/reports/${v2Report.diagnosticReportId}/actions/acknowledge`,
+        mutationWithKey(doctorCookie, v2AckReplayByKind[kind].body, v2AckReplayByKind[kind].idempotencyKey),
+      )
+      expect(staleV2Replay.status, `${kind} superseded v2 same-key replay`).toBe(409)
+      const staleV2ReplayErr = apiErrorSchema.parse(await staleV2Replay.json()).error
+      expect(staleV2ReplayErr.code, `${kind} superseded v2 same-key replay code`).toBe('WORKFLOW_CONFLICT')
+      expect(staleV2ReplayErr.message, `${kind} superseded v2 same-key replay message`).toMatch(/Only the current signed .* report can be acknowledged/)
 
       const staleV2Correct = await correctOnce(kind, {
         id: latestReq.id,
@@ -535,9 +744,16 @@ describe('Preview W4-2｜四类医技更正、同事务钩子与功能检查更�
         report: v2Report,
       }, 2)
       expect(staleV2Correct.status, `${kind} superseded v2 correct`).toBe(409)
+      expect(apiErrorSchema.parse(await staleV2Correct.json()).error).toMatchObject({
+        code: 'WORKFLOW_CONFLICT',
+        conflict: {
+          currentStatus: 'superseded',
+          resource: `DiagnosticReport/${v2Report.diagnosticReportId}`,
+        },
+      })
     }
 
-    // 4. 事实总账把 corrected 报告派生为 recordStatus='corrected' 且参与评分与红线
+    // 4. 事实总账把 corrected 报告（含变动项 corrected 与未变项 final Observation）派生为 recordStatus='corrected' 且参与评分与红线
     const ledgerRes = await runtime.app.request(
       `/api/his/v1/outpatient/cases/${outpatientCaseId}/clinical-fact-ledger`,
       { headers: { cookie: doctorCookie } },
@@ -547,6 +763,25 @@ describe('Preview W4-2｜四类医技更正、同事务钩子与功能检查更�
     const correctedLabFacts = ledger.facts.filter(f => f.itemCode.code === '6690-2' && f.recordStatus === 'corrected')
     expect(correctedLabFacts.length).toBeGreaterThan(0)
     expect(correctedLabFacts.every(f => f.eligibleForScoringAndRedLine)).toBe(true)
+    const unchangedLabFactsUnderCorrectedReport = ledger.facts.filter(f => f.itemCode.code === '718-7' && f.recordStatus === 'corrected')
+    expect(unchangedLabFactsUnderCorrectedReport.length).toBeGreaterThan(0)
+    expect(unchangedLabFactsUnderCorrectedReport.every(f => f.eligibleForScoringAndRedLine)).toBe(true)
+
+    const examLedgerRes = await runtime.app.request(
+      `/api/his/v1/outpatient/cases/${examCaseId}/clinical-fact-ledger`,
+      { headers: { cookie: doctorCookie } },
+    )
+    expect(examLedgerRes.status, await examLedgerRes.clone().text()).toBe(200)
+    const examLedger = clinicalFactLedgerSchema.parse(await examLedgerRes.json())
+    const correctedExamFacts = examLedger.facts.filter(
+      f => f.itemCode.code === 'ventricular-rate' && f.recordStatus === 'corrected',
+    )
+    expect(correctedExamFacts.length).toBeGreaterThan(0)
+    expect(correctedExamFacts.every(f => f.eligibleForScoringAndRedLine)).toBe(true)
+    for (const code of [unchangedExamCode, 'pr-interval-supplemental', 'synthetic-rhythm-code']) {
+      const facts = examLedger.facts.filter(f => f.itemCode.code === code && f.recordStatus === 'corrected')
+      expect(facts.length, code).toBeGreaterThan(0)
+    }
   })
 
   it('examination-report.correct 仅允许人类管理员按报告编号调用，拒绝其他岗位、智能体与不匹配报告编号', async () => {
@@ -715,12 +950,27 @@ describe('Preview W4-2｜已阅权限改为访问裁决、复核授权扩展点�
     expect(outsiderC.status).toBe(403)
     expect(apiErrorSchema.parse(await outsiderC.json()).error.code).toBe('ROLE_NOT_ALLOWED')
 
-    // 4. 新主诊（医生乙，非原开单医生甲）可以已阅
-    const ackByB = await ackLab(doctorB.cookie, labReq.version)
+    // 4. 新主诊（医生乙，非原开单医生甲）可以已阅，同幂等键重放在仍有权时返回首次回执
+    const ackByBKey = `w4-2-doc-b-ack-${randomUUID()}`
+    const ackByBBody = {
+      expectedVersions: { [`DiagnosticReport/${labReport.diagnosticReportId}`]: labReport.diagnosticReportVersion },
+      input: { expectedRequestVersion: labReq.version },
+    }
+    const ackByB = await runtime.app.request(
+      `/api/his/v1/laboratory-requests/${labReq.id}/reports/${labReport.diagnosticReportId}/actions/acknowledge`,
+      mutationWithKey(doctorB.cookie, ackByBBody, ackByBKey),
+    )
     expect(ackByB.status, await ackByB.clone().text()).toBe(200)
     const firstAck = acknowledgeLaboratoryReportResponseSchema.parse(await ackByB.json())
     expect(firstAck.data.acknowledgedBy).toBe(doctorB.practitionerId)
     expect(firstAck.effects).toHaveLength(1)
+
+    const sameKeyReplayByB = await runtime.app.request(
+      `/api/his/v1/laboratory-requests/${labReq.id}/reports/${labReport.diagnosticReportId}/actions/acknowledge`,
+      mutationWithKey(doctorB.cookie, ackByBBody, ackByBKey),
+    )
+    expect(sameKeyReplayByB.status).toBe(200)
+    expect(acknowledgeLaboratoryReportResponseSchema.parse(await sameKeyReplayByB.json())).toEqual(firstAck)
 
     // 5. 医生乙使用新幂等键重复已阅返回首次结果且不新建记录
     const repeatByB = await ackLab(doctorB.cookie, firstAck.data.requestVersion)
@@ -747,7 +997,13 @@ describe('Preview W4-2｜已阅权限改为访问裁决、复核授权扩展点�
     expect(repeatByABody.data).toEqual(firstAck.data)
     expect(repeatByABody.effects).toEqual([])
 
-    // 7. 此时无权岗位（交班只读的医生乙、无关医生丙）重复已阅返回 403 ROLE_NOT_ALLOWED
+    // 7. 此时无权岗位（交班只读的医生乙、无关医生丙）重复已阅（含原同幂等键重放）均返回 403 ROLE_NOT_ALLOWED
+    const unauthorizedSameKeyReplayB = await runtime.app.request(
+      `/api/his/v1/laboratory-requests/${labReq.id}/reports/${labReport.diagnosticReportId}/actions/acknowledge`,
+      mutationWithKey(doctorB.cookie, ackByBBody, ackByBKey),
+    )
+    expect(unauthorizedSameKeyReplayB.status).toBe(403)
+    expect(apiErrorSchema.parse(await unauthorizedSameKeyReplayB.json()).error.code).toBe('ROLE_NOT_ALLOWED')
     const unauthorizedRepeatB = await ackLab(doctorB.cookie, firstAck.data.requestVersion)
     expect(unauthorizedRepeatB.status).toBe(403)
     expect(apiErrorSchema.parse(await unauthorizedRepeatB.json()).error.code).toBe('ROLE_NOT_ALLOWED')
@@ -803,9 +1059,10 @@ describe('Preview W4-2｜已阅权限改为访问裁决、复核授权扩展点�
       }, 'PUT'),
     )
     expect(diagDraft.status, await diagDraft.clone().text()).toBe(200)
+    const diagDraftParsed = diagnosisDraftResponseSchema.parse(await diagDraft.json())
     expect((await runtime.app.request(
       `/api/his/v1/encounters/${examEncounterId}/diagnosis/actions/confirm`,
-      mutation(doctorCookie, { expectedVersions: await encVer(), input: { expectedDraftVersion: (await diagDraft.json()).data.draftVersion } }),
+      mutation(doctorCookie, { expectedVersions: await encVer(), input: { expectedDraftVersion: diagDraftParsed.data.draftVersion } }),
     )).status).toBe(200)
     expect((await runtime.app.request(
       `/api/his/v1/encounters/${examEncounterId}/medication-conclusion/actions/confirm-no-medication`,
@@ -877,14 +1134,29 @@ describe('Preview W4-2｜已阅权限改为访问裁决、复核授权扩展点�
       && input.requestId === examReq.id
       && input.context.practitionerRoleId === backupDoctor.practitionerRoleId
     ))
+    const backupAckKey = `w4-2-backup-ack-${randomUUID()}`
+    const backupAckBody = {
+      expectedVersions: { [`DiagnosticReport/${corrected.diagnosticReportId}`]: '1' },
+      input: { expectedRequestVersion: corrected.requestVersion },
+    }
     try {
-      const allowedBackup = await ackCorrected(backupDoctor.cookie, corrected.requestVersion)
+      const allowedBackup = await runtime.app.request(
+        `/api/his/v1/examination-requests/${examReq.id}/reports/${corrected.diagnosticReportId}/actions/acknowledge`,
+        mutationWithKey(backupDoctor.cookie, backupAckBody, backupAckKey),
+      )
       expect(allowedBackup.status, await allowedBackup.clone().text()).toBe(200)
       const ackData = acknowledgeExaminationReportResponseSchema.parse(await allowedBackup.json())
       expect(ackData.data.acknowledgedBy).toBe(backupDoctor.practitionerId)
       expect(ackData.effects).toHaveLength(1)
 
-      // 备班医生重复已阅返回首次结果且不新建记录
+      // 扩展点仍生效时，备班医生同键重放与新键重复已阅均返回首次结果
+      const sameKeyReplayBackup = await runtime.app.request(
+        `/api/his/v1/examination-requests/${examReq.id}/reports/${corrected.diagnosticReportId}/actions/acknowledge`,
+        mutationWithKey(backupDoctor.cookie, backupAckBody, backupAckKey),
+      )
+      expect(sameKeyReplayBackup.status).toBe(200)
+      expect(acknowledgeExaminationReportResponseSchema.parse(await sameKeyReplayBackup.json())).toEqual(ackData)
+
       const repeatBackup = await ackCorrected(backupDoctor.cookie, ackData.data.requestVersion)
       expect(repeatBackup.status).toBe(200)
       expect(acknowledgeExaminationReportResponseSchema.parse(await repeatBackup.json())).toMatchObject({
@@ -895,7 +1167,14 @@ describe('Preview W4-2｜已阅权限改为访问裁决、复核授权扩展点�
       unregisterAuthorizer()
     }
 
-    // 5. 注销扩展点后再次调用返回 403 ROLE_NOT_ALLOWED
+    // 5. 注销扩展点后，同幂等键重放与新键调用均返回 403 ROLE_NOT_ALLOWED
+    const deniedSameKeyAfterUnregister = await runtime.app.request(
+      `/api/his/v1/examination-requests/${examReq.id}/reports/${corrected.diagnosticReportId}/actions/acknowledge`,
+      mutationWithKey(backupDoctor.cookie, backupAckBody, backupAckKey),
+    )
+    expect(deniedSameKeyAfterUnregister.status).toBe(403)
+    expect(apiErrorSchema.parse(await deniedSameKeyAfterUnregister.json()).error.code).toBe('ROLE_NOT_ALLOWED')
+
     const deniedAfterUnregister = await ackCorrected(backupDoctor.cookie, corrected.requestVersion + 1)
     expect(deniedAfterUnregister.status).toBe(403)
     expect(apiErrorSchema.parse(await deniedAfterUnregister.json()).error.code).toBe('ROLE_NOT_ALLOWED')

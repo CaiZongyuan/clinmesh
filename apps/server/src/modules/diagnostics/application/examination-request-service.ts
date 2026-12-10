@@ -65,6 +65,23 @@ const outpatientReadyExamCodes = new Set(examinationServiceBaseline.map(service 
 const examinationServiceCodeSystem = 'https://caizongyuan.github.io/clinmesh/fhir/CodeSystem/examination-service'
 const freeTextIndicationCode = 'free-text'
 
+type ExaminationResultValue = InvestigationResultContent['results'][number]['value']
+
+function isSameExaminationResultValue(
+  previousValue: ExaminationResultValue,
+  nextValue: ExaminationResultValue,
+): boolean {
+  if (typeof previousValue !== typeof nextValue) return false
+  if (typeof previousValue === 'object' && typeof nextValue === 'object') {
+    return (
+      previousValue.system === nextValue.system
+      && previousValue.code === nextValue.code
+      && previousValue.display === nextValue.display
+    )
+  }
+  return previousValue === nextValue
+}
+
 const systemResponseSchema = z.object({
   requestId: z.string().min(1),
   status: z.enum(['accepted', 'cancelled', 'generation-failed', 'in-progress']),
@@ -741,68 +758,12 @@ export class ExaminationRequestService {
         const task = transaction.fhir.read(input.context, 'Task', request.execution_task_id)
         const now = this.#host.virtualTime(input.context)
         const service = examinationServiceSnapshotSchema.parse(JSON.parse(request.service_snapshot_json))
-        const observations = input.result.content.results.map(result =>
-          transaction.fhir.create(input.context, {
-            resourceType: 'Observation',
-            id: uuidv7(),
-            status: 'final',
-            code: {
-              coding: [{ system: examinationServiceCodeSystem, code: result.code, display: result.display }],
-              text: result.display,
-            },
-            subject: { reference: `Patient/${request.patient_id}` },
-            encounter: { reference: `Encounter/${request.encounter_id}` },
-            effectiveDateTime: now,
-            basedOn: [{ reference: `ServiceRequest/${request.service_request_id}` }],
-            ...(typeof result.value === 'number'
-              ? {
-                  valueQuantity: {
-                    value: result.value,
-                    ...(result.unit === undefined
-                      ? {}
-                      : { unit: result.unit.display, system: result.unit.system, code: result.unit.code }),
-                  },
-                }
-              : typeof result.value === 'boolean'
-                ? { valueBoolean: result.value }
-                : typeof result.value === 'string'
-                  ? { valueString: result.value }
-                  : { valueCodeableConcept: { coding: [result.value] } }),
-            interpretation: [
-              {
-                coding: [
-                  {
-                    system: 'http://terminology.hl7.org/CodeSystem/v3-ObservationInterpretation',
-                    code: { normal: 'N', high: 'H', low: 'L', abnormal: 'A' }[result.interpretation],
-                  },
-                ],
-              },
-            ],
-            referenceRange: [{ text: result.referenceRange.text }],
-          }),
-        )
-        const report = transaction.fhir.create(input.context, {
-          resourceType: 'DiagnosticReport',
-          id: uuidv7(),
-          status: 'final',
-          code: {
-            coding: [{ system: examinationServiceCodeSystem, code: service.code, display: service.name }],
-            text: `${service.name}报告`,
-          },
-          subject: { reference: `Patient/${request.patient_id}` },
-          encounter: { reference: `Encounter/${request.encounter_id}` },
-          basedOn: [{ reference: `ServiceRequest/${request.service_request_id}` }],
-          effectiveDateTime: now,
-          issued: now,
-          result: observations.map(item => ({ reference: `Observation/${item.id}` })),
-          conclusion: input.result.content.conclusion,
-        })
-        this.#repository.insertExaminationReportContent(input.context, {
-          diagnosticReportId: report.id!,
-          requestId: request.request_id,
-          caseId: request.case_id,
-          contentJson: JSON.stringify(input.result.content),
-          issuedAt: now,
+        const { observations, report } = this.#createReportAndObservations(transaction, input.context, request, {
+          content: input.result.content,
+          now,
+          reportStatus: 'final',
+          resolveObservationStatus: () => 'final',
+          service,
         })
         const completed = this.#requests.completeReport(
           examinationRequestPolicy,
@@ -949,6 +910,16 @@ export class ExaminationRequestService {
             )
           }
         },
+        beforeReplay: () => {
+          this.#assertRole(input.context, ['outpatient-doctor'])
+          const request = this.#requiredRequest(input.context, input.requestId)
+          this.#requests.assertCanReplayAcknowledgement(
+            examinationRequestPolicy,
+            input.context,
+            request,
+            input.diagnosticReportId,
+          )
+        },
         context: input.context,
         dataSchema: acknowledgeExaminationReportResponseSchema.shape.data,
         expectedVersions: input.expectedVersions,
@@ -1086,75 +1057,26 @@ export class ExaminationRequestService {
             'Only a signed examination report can be corrected',
           )
         }
-        this.#reportContent(input.context, input.diagnosticReportId)
+        const previousContentRow = this.#reportContent(input.context, input.diagnosticReportId)
+        const previousContent = investigationResultContentSchema.parse(JSON.parse(previousContentRow.content_json))
+        const previousValueByCode = new Map(previousContent.results.map(item => [item.code, item.value]))
         const content = investigationResultContentSchema.parse({
           conclusion: input.conclusion,
           results: input.results,
         })
         const now = this.#host.virtualTime(input.context)
         const service = examinationServiceSnapshotSchema.parse(JSON.parse(request.service_snapshot_json))
-        const observations = content.results.map(result =>
-          transaction.fhir.create(input.context, {
-            resourceType: 'Observation',
-            id: uuidv7(),
-            status: 'corrected',
-            code: {
-              coding: [{ system: examinationServiceCodeSystem, code: result.code, display: result.display }],
-              text: result.display,
-            },
-            subject: { reference: `Patient/${request.patient_id}` },
-            encounter: { reference: `Encounter/${request.encounter_id}` },
-            effectiveDateTime: now,
-            basedOn: [{ reference: `ServiceRequest/${request.service_request_id}` }],
-            ...(typeof result.value === 'number'
-              ? {
-                  valueQuantity: {
-                    value: result.value,
-                    ...(result.unit === undefined
-                      ? {}
-                      : { unit: result.unit.display, system: result.unit.system, code: result.unit.code }),
-                  },
-                }
-              : typeof result.value === 'boolean'
-                ? { valueBoolean: result.value }
-                : typeof result.value === 'string'
-                  ? { valueString: result.value }
-                  : { valueCodeableConcept: { coding: [result.value] } }),
-            interpretation: [
-              {
-                coding: [
-                  {
-                    system: 'http://terminology.hl7.org/CodeSystem/v3-ObservationInterpretation',
-                    code: { normal: 'N', high: 'H', low: 'L', abnormal: 'A' }[result.interpretation],
-                  },
-                ],
-              },
-            ],
-            referenceRange: [{ text: result.referenceRange.text }],
-          }),
-        )
-        const report = transaction.fhir.create(input.context, {
-          resourceType: 'DiagnosticReport',
-          id: uuidv7(),
-          status: 'corrected',
-          code: {
-            coding: [{ system: examinationServiceCodeSystem, code: service.code, display: service.name }],
-            text: `${service.name}报告`,
+        const { observations, report } = this.#createReportAndObservations(transaction, input.context, request, {
+          content,
+          now,
+          reportStatus: 'corrected',
+          resolveObservationStatus: (result) => {
+            if (!previousValueByCode.has(result.code)) return 'final'
+            return isSameExaminationResultValue(previousValueByCode.get(result.code)!, result.value)
+              ? 'final'
+              : 'corrected'
           },
-          subject: { reference: `Patient/${request.patient_id}` },
-          encounter: { reference: `Encounter/${request.encounter_id}` },
-          basedOn: [{ reference: `ServiceRequest/${request.service_request_id}` }],
-          effectiveDateTime: now,
-          issued: now,
-          result: observations.map(item => ({ reference: `Observation/${item.id}` })),
-          conclusion: content.conclusion,
-        })
-        this.#repository.insertExaminationReportContent(input.context, {
-          diagnosticReportId: report.id!,
-          requestId: request.request_id,
-          caseId: request.case_id,
-          contentJson: JSON.stringify(content),
-          issuedAt: now,
+          service,
         })
         const reportReference = `DiagnosticReport/${report.id}/_history/${report.meta?.versionId ?? '1'}`
         const previousReportReference = `DiagnosticReport/${input.diagnosticReportId}/_history/${sourceReportResource.meta?.versionId ?? '1'}`
@@ -1163,15 +1085,6 @@ export class ExaminationRequestService {
           context: input.context,
           caseId: request.case_id,
           reportReference,
-        })
-        transaction.publishHook(DIAGNOSTICS_REPORT_CORRECTED_HOOK, {
-          kind: 'examination',
-          requestId: request.request_id,
-          caseId: request.case_id,
-          context: input.context,
-          previousReportReference,
-          reportReference,
-          status: 'corrected',
         })
         const sourceObsEntities = Array.isArray(sourceReportResource.result)
           ? sourceReportResource.result
@@ -1206,6 +1119,15 @@ export class ExaminationRequestService {
             revisionOfDiagnosticReportId: input.diagnosticReportId,
           },
         )
+        transaction.publishHook(DIAGNOSTICS_REPORT_CORRECTED_HOOK, {
+          kind: 'examination',
+          requestId: request.request_id,
+          caseId: request.case_id,
+          context: input.context,
+          previousReportReference,
+          reportReference,
+          status: 'corrected',
+        })
         return {
           data: {
             diagnosticReportId: report.id!,
@@ -1219,6 +1141,84 @@ export class ExaminationRequestService {
         }
       },
     )
+  }
+
+  #createReportAndObservations(
+    transaction: CommandTransaction,
+    context: ActorContext,
+    request: ExaminationRequestRow,
+    input: {
+      content: InvestigationResultContent
+      now: string
+      reportStatus: 'final' | 'corrected'
+      resolveObservationStatus: (result: InvestigationResultContent['results'][number]) => 'final' | 'corrected'
+      service: ExaminationServiceSnapshot
+    },
+  ) {
+    const observations = input.content.results.map(result =>
+      transaction.fhir.create(context, {
+        resourceType: 'Observation',
+        id: uuidv7(),
+        status: input.resolveObservationStatus(result),
+        code: {
+          coding: [{ system: examinationServiceCodeSystem, code: result.code, display: result.display }],
+          text: result.display,
+        },
+        subject: { reference: `Patient/${request.patient_id}` },
+        encounter: { reference: `Encounter/${request.encounter_id}` },
+        effectiveDateTime: input.now,
+        basedOn: [{ reference: `ServiceRequest/${request.service_request_id}` }],
+        ...(typeof result.value === 'number'
+          ? {
+              valueQuantity: {
+                value: result.value,
+                ...(result.unit === undefined
+                  ? {}
+                  : { unit: result.unit.display, system: result.unit.system, code: result.unit.code }),
+              },
+            }
+          : typeof result.value === 'boolean'
+            ? { valueBoolean: result.value }
+            : typeof result.value === 'string'
+              ? { valueString: result.value }
+              : { valueCodeableConcept: { coding: [result.value] } }),
+        interpretation: [
+          {
+            coding: [
+              {
+                system: 'http://terminology.hl7.org/CodeSystem/v3-ObservationInterpretation',
+                code: { normal: 'N', high: 'H', low: 'L', abnormal: 'A' }[result.interpretation],
+              },
+            ],
+          },
+        ],
+        referenceRange: [{ text: result.referenceRange.text }],
+      }),
+    )
+    const report = transaction.fhir.create(context, {
+      resourceType: 'DiagnosticReport',
+      id: uuidv7(),
+      status: input.reportStatus,
+      code: {
+        coding: [{ system: examinationServiceCodeSystem, code: input.service.code, display: input.service.name }],
+        text: `${input.service.name}报告`,
+      },
+      subject: { reference: `Patient/${request.patient_id}` },
+      encounter: { reference: `Encounter/${request.encounter_id}` },
+      basedOn: [{ reference: `ServiceRequest/${request.service_request_id}` }],
+      effectiveDateTime: input.now,
+      issued: input.now,
+      result: observations.map(item => ({ reference: `Observation/${item.id}` })),
+      conclusion: input.content.conclusion,
+    })
+    this.#repository.insertExaminationReportContent(context, {
+      diagnosticReportId: report.id!,
+      requestId: request.request_id,
+      caseId: request.case_id,
+      contentJson: JSON.stringify(input.content),
+      issuedAt: input.now,
+    })
+    return { observations, report }
   }
 
   #assertRole(context: ActorContext, roles: readonly string[]): void {

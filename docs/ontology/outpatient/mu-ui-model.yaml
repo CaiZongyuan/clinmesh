@@ -488,9 +488,14 @@ screens:
           - PERM-DOCTOR-INVESTIGATION
         callChain:
           - stepOrder: 1
+            stepType: VALIDATE
+            refId: RULE-REPORT-ACK-AUTHORIZATION
+            rules:
+              - RULE-REPORT-ACK-AUTHORIZATION
+          - stepOrder: 2
             stepType: BEHAVIOR_CALL
             refId: BEH-LAB-REPORT-ACK
-          - stepOrder: 2
+          - stepOrder: 3
             stepType: EVENT_EMIT
             refId: EVT-REPORT-ACKNOWLEDGED
       - eventId: EV-DOC-ADMIN-CORRECT-LAB

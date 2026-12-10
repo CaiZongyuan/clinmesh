@@ -917,6 +917,16 @@ export class ImagingRequestService {
           )
         }
       },
+      beforeReplay: () => {
+        this.#assertRole(input.context, ['outpatient-doctor'])
+        const request = this.#requiredRequest(input.context, input.requestId)
+        this.#requests.assertCanReplayAcknowledgement(
+          imagingRequestPolicy,
+          input.context,
+          request,
+          input.diagnosticReportId,
+        )
+      },
       context: input.context,
       dataSchema: acknowledgeImagingReportResponseSchema.shape.data,
       expectedVersions: input.expectedVersions,
@@ -1091,15 +1101,6 @@ export class ImagingRequestService {
         status: 'corrected',
         studyId: current.study_id,
       })
-      transaction.publishHook(DIAGNOSTICS_REPORT_CORRECTED_HOOK, {
-        kind: 'imaging',
-        requestId: request.request_id,
-        caseId: request.case_id,
-        context: input.context,
-        previousReportReference: `DiagnosticReport/${input.diagnosticReportId}/_history/${sourceReportResource.meta?.versionId ?? '1'}`,
-        reportReference: `DiagnosticReport/${report.id}/_history/${report.meta?.versionId ?? '1'}`,
-        status: 'corrected',
-      })
       const provenance = transaction.fhir.createImmutable(input.context, {
         resourceType: 'Provenance',
         id: uuidv7(),
@@ -1122,6 +1123,15 @@ export class ImagingRequestService {
           revisionOfDiagnosticReportId: input.diagnosticReportId,
         },
       )
+      transaction.publishHook(DIAGNOSTICS_REPORT_CORRECTED_HOOK, {
+        kind: 'imaging',
+        requestId: request.request_id,
+        caseId: request.case_id,
+        context: input.context,
+        previousReportReference: `DiagnosticReport/${input.diagnosticReportId}/_history/${sourceReportResource.meta?.versionId ?? '1'}`,
+        reportReference: `DiagnosticReport/${report.id}/_history/${report.meta?.versionId ?? '1'}`,
+        status: 'corrected',
+      })
       return {
         data: {
           diagnosticReportId: report.id!,
