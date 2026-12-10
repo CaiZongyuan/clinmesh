@@ -388,7 +388,11 @@ test('completes hospital pharmacy prescription billing and dispensing from defau
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await expect(medicationEntry.getByText('草稿已自动保存', { exact: true })).toBeVisible()
   await pendingPrescription.getByRole('button', { name: /^开具处方/ }).click()
-  await expect(pendingPrescription.getByText('已确认的诊断不在该药品允许的目录范围内。请调整诊断或更换药品。', { exact: true })).toBeVisible()
+  // 适应证不符定位到药行：只标红奥司他韦并写明诊断，顶部只给出味数。
+  await expect(pendingPrescription.getByText('1 味药不能开具', { exact: true })).toBeVisible()
+  await expect(pendingPrescription.getByRole('group', { name: '磷酸奥司他韦胶囊', exact: true })
+    .getByText('诊断「发热，未特指 R50.9」不在这味药的适应证内', { exact: true })).toBeVisible()
+  await expect(pendingPrescription.getByText('更新或提交未完成，草稿已保留。', { exact: true })).toHaveCount(0)
 
   // 将唯一条目替换为 R50.9 允许的本院药房对乙酰氨基酚片并正式开具
   await pendingPrescription.getByRole('button', { name: '换药 磷酸奥司他韦胶囊', exact: true }).click()
@@ -400,6 +404,11 @@ test('completes hospital pharmacy prescription billing and dispensing from defau
   await expect(medicationEntry.getByText('草稿已自动保存', { exact: true })).toBeVisible()
   await pendingPrescription.getByRole('button', { name: /^开具处方/ }).click()
   await expect(page.getByRole('region', { name: '药品列表', exact: true })).toBeVisible()
+  // 开具不改变就诊版本：不刷新页面，完诊清单计数也随服务端结果更新。
+  const issuedCase = doctorCaseDetailSchema.parse(await (await page.request.get(`${browserApp.origin}/api/his/v1/doctor/cases/${consultationCase.outpatientCaseId}`)).json())
+  const issuedCompletion = encounterCompletionPreviewSchema.parse(await (await page.request.get(`${browserApp.origin}/api/his/v1/encounters/${issuedCase.encounter.id}/completion`)).json())
+  expect(issuedCompletion.items.find(item => item.code === 'medication-conclusion-recorded')?.status).toBe('complete')
+  await expect(page.getByRole('button', { name: `完诊清单 ${issuedCompletion.items.filter(item => item.status === 'complete').length}/${issuedCompletion.items.length}`, exact: true })).toBeVisible()
 
   await signAndCompleteEncounter(page, browserApp.origin, consultationCase.outpatientCaseId)
 

@@ -862,12 +862,12 @@ export function PrescriptionPage({
       <DoctorOrderWorkspace
         hasRecords={prescription !== undefined}
         entry={readOnly || noMedicationConclusion !== undefined ? null : (
-          <div className="flex min-w-0 flex-col gap-3">
+          <div className="flex min-w-0 flex-col gap-3 empty:hidden">
             {mode === 'prescription' ? draftEntrySection : noMedicationPanel}
           </div>
         )}
         pending={
-          <div className="min-w-0 @min-[800px]/order-workspace:sticky @min-[800px]/order-workspace:top-2">
+          <div className="min-w-0 empty:hidden">
             <DoctorRecommendationsPanel
               allowedRoutesFor={catalogItemId => catalogById.get(catalogItemId)?.allowedRouteCodes}
               caseId={detail.caseId}

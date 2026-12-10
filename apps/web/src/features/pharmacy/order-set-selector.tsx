@@ -112,7 +112,7 @@ export function OrderSetSelectorBar({
   const flagged = cur?.draft.items.filter(i => badgeFor(i.disposition, zh) !== undefined) ?? []
 
   return (
-    <div className="flex min-w-0 basis-full flex-col gap-2 rounded-md border bg-muted/30 p-3">
+    <div className="order-last flex min-w-0 basis-full flex-col gap-2 rounded-md border bg-muted/30 p-3">
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <span className="text-xs font-medium text-muted-foreground">{t('专病组套', 'Specialty order set')}</span>
         <div className="min-w-40 flex-1 max-w-xs">
