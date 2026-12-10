@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Worker } from 'node:worker_threads'
@@ -42,6 +42,7 @@ import {
   summarizeDurations,
   type PerformanceWorkloadResult,
 } from './performance-contract.ts'
+import { readDatabaseAllocatedBytes as databaseBytes } from './sqlite-database-size.ts'
 import {
   readActionTraceMetrics,
   SqlitePerformanceProbe,
@@ -50,18 +51,6 @@ import {
 
 const performancePassword = 'Synthetic-performance-password-2026!'
 const performanceOrigin = 'http://localhost'
-
-async function databaseBytes(databasePath: string): Promise<number> {
-  let total = 0
-  for (const path of [databasePath, `${databasePath}-wal`, `${databasePath}-shm`]) {
-    try {
-      total += (await stat(path)).size
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-    }
-  }
-  return total
-}
 
 function workloadResult(input: {
   actors?: number
@@ -660,8 +649,6 @@ async function runScenarioLifecycle(directory: string): Promise<PerformanceWorkl
   const databasePath = join(directory, 'scenario-lifecycle.sqlite')
   const runtime = await createRuntime(databasePath, probe)
   try {
-    // 两端都清空 WAL，避免把初始化数据的延迟 checkpoint 计入场景增长。
-    runtime.database.driver.pragma('wal_checkpoint(TRUNCATE)')
     const beforeBytes = await databaseBytes(databasePath)
     const beforeTrace = readActionTraceMetrics(runtime.database)
     probe.reset()
@@ -693,7 +680,6 @@ async function runScenarioLifecycle(directory: string): Promise<PerformanceWorkl
     }
     const elapsedMs = performance.now() - startedAt
     const snapshot = probe.snapshot()
-    runtime.database.driver.pragma('wal_checkpoint(TRUNCATE)')
     return workloadResult({
       afterBytes: await databaseBytes(databasePath),
       beforeBytes,
@@ -916,7 +902,6 @@ async function runPatientCaseDetailOpenHotPath(directory: string): Promise<Perfo
       `/api/his/v1/doctor/cases/${encodedCaseId}/history?source=local-completed`,
     ] as const
 
-    runtime.database.driver.pragma('wal_checkpoint(TRUNCATE)')
     const beforeTrace = readActionTraceMetrics(runtime.database)
     const beforeModelUsageAttempts = countModelUsageAttempts()
     const beforeBytes = await databaseBytes(databasePath)
@@ -958,7 +943,6 @@ async function runPatientCaseDetailOpenHotPath(directory: string): Promise<Perfo
       + Math.max(0, afterModelUsageAttempts - beforeModelUsageAttempts)
       + genAiSpanCount
 
-    runtime.database.driver.pragma('wal_checkpoint(TRUNCATE)')
     return workloadResult({
       afterBytes: await databaseBytes(databasePath),
       beforeBytes,
@@ -1096,7 +1080,6 @@ async function runOutpatientQueueAccessWorkload(directory: string): Promise<Perf
       },
     )
 
-    runtime.database.driver.pragma('wal_checkpoint(TRUNCATE)')
     const beforeBytes = await databaseBytes(databasePath)
     const beforeTrace = readActionTraceMetrics(runtime.database)
     probe.reset()
@@ -1172,7 +1155,6 @@ async function runPatientSearchAccessWorkload(directory: string): Promise<Perfor
     const fhirAccess = runtime.moduleHost.ports.resolve(FHIR_ACCESS_PREDICATE_PORT)
     const fhirRepo = new FhirRepository(runtime.database)
 
-    runtime.database.driver.pragma('wal_checkpoint(TRUNCATE)')
     const beforeBytes = await databaseBytes(databasePath)
     const beforeTrace = readActionTraceMetrics(runtime.database)
     probe.reset()
@@ -1195,6 +1177,7 @@ async function runPatientSearchAccessWorkload(directory: string): Promise<Perfor
     }
     const elapsedMs = performance.now() - startedAt
     const snapshot = probe.snapshot()
+    const afterBytes = databaseBytes(databasePath)
     const afterTrace = readActionTraceMetrics(runtime.database)
 
     const departmentDoctorContext: ActorContext = {
@@ -1240,7 +1223,7 @@ async function runPatientSearchAccessWorkload(directory: string): Promise<Perfor
     ]
 
     return workloadResult({
-      afterBytes: await databaseBytes(databasePath),
+      afterBytes,
       beforeBytes,
       elapsedMs,
       errorCount,
@@ -1279,7 +1262,7 @@ export async function runCiPerformanceProfile() {
       environment: { node: process.version, platform: process.platform, sqlite: sqliteVersion() },
       finishedAt: new Date().toISOString(),
       profile: 'ci',
-      schemaVersion: '1',
+      schemaVersion: '2',
       startedAt: startedAt.toISOString(),
       workloads,
     })
@@ -1636,7 +1619,7 @@ export async function runTrajectoryPerformanceProfile() {
       environment: { node: process.version, platform: process.platform, sqlite: sqliteVersion() },
       finishedAt: new Date().toISOString(),
       profile: 'trajectory',
-      schemaVersion: '1',
+      schemaVersion: '2',
       startedAt: startedAt.toISOString(),
       workloads: [workload],
     })
@@ -1913,7 +1896,7 @@ export async function runSaturationPerformanceProfile() {
       environment: { node: process.version, platform: process.platform, sqlite: sqliteVersion() },
       finishedAt: new Date().toISOString(),
       profile: 'saturation',
-      schemaVersion: '1',
+      schemaVersion: '2',
       startedAt: startedAt.toISOString(),
       workloads,
     })
@@ -1953,7 +1936,7 @@ export async function runFullImportPerformanceProfile(manifestPath: string) {
       environment: { node: process.version, platform: process.platform, sqlite: sqliteVersion() },
       finishedAt: new Date().toISOString(),
       profile: 'full-import',
-      schemaVersion: '1',
+      schemaVersion: '2',
       startedAt: startedAt.toISOString(),
       workloads: [workload],
     })

@@ -61,11 +61,12 @@ describe('Performance contract', () => {
       environment: { node: process.version, platform: process.platform, sqlite: '3.0.0' },
       finishedAt: '2026-08-28T00:00:01.000Z',
       profile: 'ci',
-      schemaVersion: '1',
+      schemaVersion: '2',
       startedAt: '2026-08-28T00:00:00.000Z',
       workloads: [workload],
     }
     expect(performanceResultSchema.parse(result)).toEqual(result)
+    expect(performanceResultSchema.safeParse({ ...result, schemaVersion: '1' }).success).toBe(false)
     expect(performanceResultSchema.safeParse({
       ...result,
       workloads: [{ ...workload, rowsRead: 20 }],

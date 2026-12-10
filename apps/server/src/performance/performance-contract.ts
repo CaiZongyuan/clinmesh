@@ -23,7 +23,7 @@ export const performanceWorkloadResultSchema = z.object({
     after: z.number().int().nonnegative(),
     before: z.number().int().nonnegative(),
     growth: z.number().int(),
-  }).strict(),
+  }).strict().describe('SQLite page_count × page_size, including freelist pages; growth is after − before, excluding WAL/SHM capacity'),
   errorCount: z.number().int().nonnegative(),
   iterations: z.number().int().positive(),
   latencyMs: durationSummarySchema,
@@ -52,7 +52,7 @@ export const performanceResultSchema = z.object({
   }).strict(),
   finishedAt: z.iso.datetime({ offset: true }),
   profile: performanceProfileSchema,
-  schemaVersion: z.literal('1'),
+  schemaVersion: z.literal('2'),
   startedAt: z.iso.datetime({ offset: true }),
   workloads: z.array(performanceWorkloadResultSchema).min(1),
 }).strict()

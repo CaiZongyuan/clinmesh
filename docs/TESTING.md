@@ -104,7 +104,7 @@ pnpm test:e2e --workers=1
 
 ## 性能合同
 
-`pnpm check` 内置短性能门禁（`pnpm perf:ci`，预算以 `apps/server/performance-baselines.json` 为准）：在隔离文件 SQLite 上运行 Reference 导入、疾病／药品／检验全文搜索、本院服务查询、轻重 Command、Action Trace 对照与 Scenario install/reset（前后执行 `wal_checkpoint(TRUNCATE)` 测量持久分配增长），仅对 SQL 语句／写入次数、写入行数、数据库增长、工作负载前后新增的 Trace 行数／UTF-8 字节数、错误和索引计划设硬门禁；P50/P95/P99 与吞吐随结果输出但不作跨机器 PR 硬门禁。影像帧块与病理瓦片读取由 HTTP 合同约束固定只读 SQL 语句数、单块 `<= 2 MiB` 透传、零写入与零审计开销。扩展基准命令如下，取舍见[SQLite 性能工作负载与稳定门禁分离](decisions/implemented/testing/2026-08-28-sqlite-performance-contract.md)：
+`pnpm check` 内置短性能门禁（`pnpm perf:ci`，预算以 `apps/server/performance-baselines.json` 为准）：在隔离文件 SQLite 上运行 Reference 导入、疾病／药品／检验全文搜索、本院服务查询、轻重 Command、Action Trace 对照与 Scenario install/reset，仅对 SQL 语句／写入次数、写入行数、数据库增长、工作负载前后新增的 Trace 行数／UTF-8 字节数、错误和索引计划设硬门禁；P50/P95/P99 与吞吐随结果输出但不作跨机器 PR 硬门禁。所有 profile 的结果版本为 `schemaVersion: "2"`；`databaseBytes.before/after` 统一表示 SQLite 的 `page_count × page_size`，`growth` 为后减前，包含仍占持久空间的 freelist 页，不包含 WAL/SHM 保留容量或运行期间峰值。采样通过独立只读连接读取已提交页数，不执行 checkpoint，位于计时窗口外且不进入被测 SQL 计数；初始化 WAL 页何时刷回主文件不影响增长。回归验证窗口内自动 checkpoint 后仍精确报告新增页，并通过真实超预算写入验证门禁继续拒绝，现有预算保持不变。计量取舍见[持久分配增长决策](decisions/implemented/testing/2026-12-10-sqlite-persistent-allocation-measurement.md)。影像帧块与病理瓦片读取由 HTTP 合同约束固定只读 SQL 语句数、单块 `<= 2 MiB` 透传、零写入与零审计开销。扩展基准命令如下，取舍见[SQLite 性能工作负载与稳定门禁分离](decisions/implemented/testing/2026-08-28-sqlite-performance-contract.md)：
 
 ```sh
 pnpm perf:ci
