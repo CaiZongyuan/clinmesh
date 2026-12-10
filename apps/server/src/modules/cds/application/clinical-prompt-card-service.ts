@@ -480,6 +480,27 @@ export class ClinicalPromptCardService {
     }
   }
 
+  evaluateInpatientActionPrompts(
+    inpatient: ClinicalPromptCardInpatientHost,
+    context: ActorContext,
+    admissionId: string,
+    actionContext: ClinicalPromptActionContext,
+    qualityCheck: ClinicalQualityCheck,
+  ): ClinicalPromptBundle {
+    const binding = inpatient.readAdmissionBinding(context, admissionId)
+    return this.#evaluatePromptsForSubject(
+      context,
+      { encounterId: admissionId, id: admissionId, kind: 'inpatient', patientId: binding.patientId },
+      { timing: 'action', actionContext },
+      inpatient.virtualTime(context),
+      true,
+      inpatient,
+      undefined,
+      undefined,
+      { actionQualityCheck: qualityCheck },
+    )
+  }
+
   dismissOutpatientPrompt(context: ActorContext, rawInput: unknown, idempotencyKey: string) {
     const replay = this.#replayLegacyDismiss(context, rawInput, idempotencyKey, 'doctor.case.clinical-prompts.dismiss')
     if (replay !== null) return replay
@@ -1783,6 +1804,7 @@ export class ClinicalPromptCardService {
     medicationCatalog?: ReadonlyMap<string, PromptMedicationDescriptor> | undefined
     outpatientMedicationResolution?: OutpatientActiveMedicationResolution | undefined
     query: ClinicalPromptReadQuery
+    qualityCheck?: ClinicalQualityCheck | undefined
     recordAudit: boolean
     subject: PromptSubject
     systemBackgroundRefresh?: boolean | undefined
@@ -1824,7 +1846,7 @@ export class ClinicalPromptCardService {
       .map(s => s.trim())
       .filter(Boolean)
 
-    const qualityCheck = this.#qualityCheckForTiming(
+    const qualityCheck = input.qualityCheck ?? this.#qualityCheckForTiming(
       input.context,
       input.subject,
       input.timing,
@@ -1949,7 +1971,8 @@ export class ClinicalPromptCardService {
     inpatient?: ClinicalPromptCardInpatientHost,
     preserveStaleCardIds?: ReadonlySet<string>,
     systemBackgroundRefresh?: boolean,
-    outpatientMedicationContext?: {
+    evaluationContext?: {
+      readonly actionQualityCheck?: ClinicalQualityCheck | undefined
       readonly baseline?: OutpatientActiveMedicationResolution | undefined
       readonly latest?: OutpatientActiveMedicationResolution | undefined
       readonly medicationCatalog?: ReadonlyMap<string, PromptMedicationDescriptor> | undefined
@@ -1961,7 +1984,12 @@ export class ClinicalPromptCardService {
       const declared = this.#diseasePacks.registry.listEffective().some(effective =>
         effective.pack.actionContexts?.some(item => sameClinicalPromptActionContext(item, actionContext)),
       )
-      if (CLINICAL_PROMPT_ACTIONS[actionContext.actionId].subjectKind !== subject.kind || !declared) {
+      if (
+        CLINICAL_PROMPT_ACTIONS[actionContext.actionId].subjectKind !== subject.kind
+        || (evaluationContext?.actionQualityCheck === undefined && !declared)
+        || (evaluationContext?.actionQualityCheck !== undefined
+          && evaluationContext.actionQualityCheck.gate !== CLINICAL_PROMPT_ACTIONS[actionContext.actionId].qualityGate)
+      ) {
         throw new ClinicalPromptCardError('INVALID_INPUT', '动作上下文未由当前包声明或不适用于当前主体', 400)
       }
     }
@@ -1974,8 +2002,9 @@ export class ClinicalPromptCardService {
       context,
       historicalAsOf: isHistoricalReadOnly,
       inpatient,
-      medicationCatalog: outpatientMedicationContext?.medicationCatalog,
-      outpatientMedicationResolution: outpatientMedicationContext?.baseline,
+      medicationCatalog: evaluationContext?.medicationCatalog,
+      outpatientMedicationResolution: evaluationContext?.baseline,
+      qualityCheck: evaluationContext?.actionQualityCheck,
       query,
       recordAudit: persistSnapshot && !isHistoricalReadOnly,
       subject,
@@ -1996,8 +2025,8 @@ export class ClinicalPromptCardService {
         asOf: virtualNow,
         context,
         inpatient,
-        medicationCatalog: outpatientMedicationContext?.medicationCatalog,
-        outpatientMedicationResolution: outpatientMedicationContext?.latest,
+        medicationCatalog: evaluationContext?.medicationCatalog,
+        outpatientMedicationResolution: evaluationContext?.latest,
         query,
         recordAudit: persistSnapshot && !isHistoricalReadOnly,
         subject,
@@ -2337,7 +2366,10 @@ export class ClinicalPromptCardService {
       throw new ClinicalPromptCardError('CLINICAL_PROMPT_CARD_NOT_FOUND', `未找到临床提示卡 ${input.cardId}`, 404)
     }
 
-    if (input.actionContext !== undefined && !sameClinicalPromptActionContext(input.actionContext, targetCard.actionContext)) {
+    if (
+      (targetCard.timing === 'action' && input.timing !== 'action')
+      || !sameClinicalPromptActionContext(input.actionContext, targetCard.actionContext)
+    ) {
       throw new ClinicalPromptCardError('INVALID_INPUT', '忽略请求的动作上下文与提示卡不匹配', 400)
     }
 

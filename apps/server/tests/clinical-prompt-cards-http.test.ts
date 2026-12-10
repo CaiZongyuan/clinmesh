@@ -11,6 +11,7 @@ import {
   clinicalPromptDismissResponseSchema,
 } from '@clinmesh/contracts/clinical-prompt-cards'
 import { clinicalQualityCheckSchema } from '@clinmesh/contracts/clinical-quality'
+import { diseasePackToggleResponseSchema } from '@clinmesh/contracts/disease-pack'
 import {
   apiErrorSchema,
   createPatientResponseSchema,
@@ -22,6 +23,7 @@ import {
   startVisitResponseSchema,
   triageResponseSchema,
 } from '@clinmesh/contracts/his'
+import { inpatientPciSelectionResponseSchema, inpatientPciSelectionSchema } from '@clinmesh/contracts/inpatient-pci-selection'
 import {
   inpatientInvestigationResponseSchema,
   inpatientInvestigationsSchema,
@@ -703,11 +705,38 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     expect(bundle.llmInvocationCount).toBe(0)
     expect(modelCalls).toHaveLength(0)
     const syntheticCard = bundle.cards.find(card => card.summary === '合成专科动作核查')!
-    const mismatchedDismiss = await fixture.request('inpatient-doctor', `${stay.path}/clinical-prompts/${encodeURIComponent(syntheticCard.cardId)}/dismiss`, {
-      timing: 'action', actionContext: { actionId: 'inpatient.pci-selection.confirm', contextKey: 'pci-plan' },
-      reasonCode: 'clinical-judgement', note: '合成测试：上下文不匹配应拒绝',
+    const dismissalState = () => ({
+      dismissals: fixture.runtime.database.driver.prepare('SELECT * FROM clinical_prompt_card_dismissal').all(),
+      snapshots: fixture.runtime.database.driver.prepare('SELECT * FROM clinical_prompt_card_snapshot').all(),
+      successAudits: fixture.runtime.database.driver.prepare("SELECT * FROM audit_log WHERE operation = 'inpatient.clinical-prompts.dismiss' AND outcome = 'success'").all(),
     })
-    expect(mismatchedDismiss.status).toBe(400)
+    const beforeDismiss = dismissalState()
+    for (const invalidContext of [
+      { timing: 'action', actionContext: { actionId: 'inpatient.pci-selection.confirm', contextKey: 'pci-plan' } },
+      { timing: 'action', actionContext: { ...actionContext, contextKey: 'different-context' } },
+      { timing: 'action' },
+      { timing: 'encounter-open' },
+      {},
+    ]) {
+      const rejected = await fixture.request('inpatient-doctor', `${stay.path}/clinical-prompts/${encodeURIComponent(syntheticCard.cardId)}/dismiss`, {
+        ...invalidContext, reasonCode: 'clinical-judgement', note: '合成测试：动作卡必须明确匹配上下文',
+      })
+      expect(rejected.status, JSON.stringify(invalidContext)).toBe(400)
+      expect(apiErrorSchema.parse(await rejected.json()).error.code).toBe('INVALID_INPUT')
+      expect(dismissalState()).toEqual(beforeDismiss)
+    }
+    const dismissKey = randomUUID()
+    const dismissBody = { timing: 'action', actionContext, reasonCode: 'clinical-judgement', note: '合成测试：匹配上下文后忽略' }
+    const dismissed = await parsePciResponse(clinicalPromptDismissResponseSchema, await fixture.request(
+      'inpatient-doctor', `${stay.path}/clinical-prompts/${encodeURIComponent(syntheticCard.cardId)}/dismiss`, dismissBody, dismissKey,
+    ))
+    expect(dismissed.data).toMatchObject({ timing: 'action', actionContext, status: 'dismissed' })
+    const afterDismiss = dismissalState()
+    const replayed = await parsePciResponse(clinicalPromptDismissResponseSchema, await fixture.request(
+      'inpatient-doctor', `${stay.path}/clinical-prompts/${encodeURIComponent(syntheticCard.cardId)}/dismiss`, dismissBody, dismissKey,
+    ))
+    expect(replayed).toEqual(dismissed)
+    expect(dismissalState()).toEqual(afterDismiss)
     for (const invalid of [
       { ...actionContext, contextKey: 'undeclared' },
       { ...actionContext, actionId: 'arbitrary.write' },
@@ -721,6 +750,68 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     expect(wrongSubject.status).toBe(400)
     const open = await fixture.read('inpatient-doctor', `${stay.path}/clinical-prompts?timing=encounter-open`, clinicalPromptBundleSchema)
     expect(open.cards.flatMap(card => card.riskTags).some(tag => tag.id === 'synthetic-action-risk')).toBe(false)
+  })
+
+  it('PCI 业务入口消费包声明动作提示，确认无需先查询提示接口', async () => {
+    const packDir = await mkdtemp(join(tmpdir(), 'clinmesh-pci-action-context-'))
+    cleanups.push(() => rm(packDir, { recursive: true, force: true }))
+    await cp(SYNTHETIC_PACK_DIR, packDir, { recursive: true })
+    const actionContext = { actionId: 'inpatient.pci-selection.confirm', contextKey: 'pci-plan' }
+    const clinicalPath = join(packDir, 'data/clinical.json')
+    const clinical = JSON.parse(await readFile(clinicalPath, 'utf8')) as Record<string, unknown>
+    const content = `${JSON.stringify({ ...clinical, actionContexts: [actionContext], riskTags: [{
+      id: 'synthetic-pci-action-risk', labelZh: '合成 PCI 动作核查', severity: 'warning',
+      timing: 'action', actionContext,
+      condition: { kind: 'fact', category: 'diagnosis', itemCodes: ['I25.103'], presence: 'present', requireEligible: true },
+    }] }, null, 2)}\n`
+    await writeFile(clinicalPath, content)
+    const checksumPath = join(packDir, 'checksums.json')
+    const checksums = JSON.parse(await readFile(checksumPath, 'utf8')) as { files: Array<{ path: string; sha256: string }> }
+    checksums.files = checksums.files.map(file => file.path === 'data/clinical.json'
+      ? { ...file, sha256: createHash('sha256').update(content).digest('hex') } : file)
+    await writeFile(checksumPath, `${JSON.stringify(checksums, null, 2)}\n`)
+    const { fixture, modelCalls } = await setupFixture({ syntheticPackDir: packDir, withSyntheticPack: true, withGuidelineCorpus: true })
+    const stay = await fixture.preparePciAdmission([], { baselineCreatinineUmolL: 92 })
+    const scope = currentScope(fixture)
+    const readActionSnapshots = () => fixture.runtime.database.driver.prepare(`
+      SELECT card_json FROM clinical_prompt_card_snapshot
+      WHERE workspace_id = ? AND epoch = ? AND subject_id = ? AND timing = 'action'
+    `).all(scope.workspaceId, scope.epoch, stay.admissionId).map(row =>
+      clinicalPromptCardSchema.parse(JSON.parse(z.object({ card_json: z.string() }).parse(row).card_json)),
+    )
+    const expectedCard = { timing: 'action', actionContext, summary: '合成 PCI 动作核查', packId: 'synthetic-test-syndrome' }
+    expect(readActionSnapshots()).toContainEqual(expect.objectContaining(expectedCard))
+    fixture.runtime.database.driver.prepare(`
+      DELETE FROM clinical_prompt_card_snapshot WHERE workspace_id = ? AND epoch = ? AND subject_id = ? AND timing = 'action'
+    `).run(scope.workspaceId, scope.epoch, stay.admissionId)
+    const selection = await fixture.read('inpatient-doctor', `${stay.path}/pci-selection`, inpatientPciSelectionSchema)
+    const confirmed = await parsePciResponse(inpatientPciSelectionResponseSchema, await fixture.request(
+      'inpatient-doctor', `${stay.path}/pci-selection/confirm`, {
+        expectedVersion: selection.confirmation?.version ?? 0,
+        parameters: {
+          requestId: stay.requestId, treatmentPlan: '合成 PCI 计划', targetSite: '前降支中段',
+          measurements: [], plannedQuantities: [], approvedMaterialIds: [],
+        },
+      },
+    ))
+    expect(confirmed.data.confirmation?.parameters.requestId).toBe(stay.requestId)
+    expect(readActionSnapshots()).toContainEqual(expect.objectContaining(expectedCard))
+    await parsePciResponse(diseasePackToggleResponseSchema, await fixture.request(
+      'inpatient-doctor', `${stay.path}/disease-packs/synthetic-test-syndrome/toggle`,
+      { overrideMode: 'disabled', note: '合成测试：停用包不再消费该包动作风险卡' },
+    ))
+    fixture.runtime.database.driver.prepare(`
+      DELETE FROM clinical_prompt_card_snapshot WHERE workspace_id = ? AND epoch = ? AND subject_id = ? AND timing = 'action'
+    `).run(scope.workspaceId, scope.epoch, stay.admissionId)
+    const reconfirmed = await parsePciResponse(inpatientPciSelectionResponseSchema, await fixture.request(
+      'inpatient-doctor', `${stay.path}/pci-selection/confirm`, {
+        expectedVersion: confirmed.data.confirmation!.version,
+        parameters: confirmed.data.confirmation!.parameters,
+      },
+    ))
+    expect(reconfirmed.data.confirmation?.version).toBe(confirmed.data.confirmation!.version + 1)
+    expect(readActionSnapshots().some(card => card.summary === expectedCard.summary)).toBe(false)
+    expect(modelCalls).toHaveLength(0)
   })
 
   it('旧 PCI 提示卡、忽略与安全审计保留原引用，旧命令只重放已有回执', async () => {

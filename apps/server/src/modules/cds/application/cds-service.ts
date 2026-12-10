@@ -296,7 +296,7 @@ export class CdsService implements CdsPort {
       readonly reportReferences?: readonly string[] | undefined
     },
   ): ClinicalQualityCheck {
-    return this.#clinicalQuality.inpatientPciPlan(
+    const check = this.#clinicalQuality.inpatientPciPlan(
       this.#requireInpatientData(),
       context,
       input.admissionId,
@@ -305,6 +305,16 @@ export class CdsService implements CdsPort {
         ...(input.reportReferences === undefined ? {} : { reportReferences: input.reportReferences }),
       },
     )
+    const promptCards = this.#requirePromptCards()
+    const inpatientHost = promptCards.inpatientHost
+    if (inpatientHost === undefined) {
+      throw new CdsDomainError('CDS_INPATIENT_UNAVAILABLE', 'Inpatient host is not wired into CDS prompt cards', 503)
+    }
+    promptCards.evaluateInpatientActionPrompts(inpatientHost, context, input.admissionId, {
+      actionId: 'inpatient.pci-selection.confirm',
+      contextKey: 'pci-plan',
+    }, check)
+    return check
   }
 
   checkOrderIndication(input: {
