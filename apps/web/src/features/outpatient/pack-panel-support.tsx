@@ -34,11 +34,12 @@ export function usePackPanelSupport({ caseId, enabled, kind, revision, scope }: 
   const packs = useDiseasePacks(target, scope, options)
   // 带上已不采纳项：逐项不采纳的排雷行要留痕显示，而不是静默消失。
   const rows = packSuggestionRows(kind, opened.data?.cards ?? [])
-  const [verified, setVerified] = useState<ExternalUnverifiedFact[]>([])
+  const [verificationState, setVerificationState] = useState<{ caseId: string; facts: ExternalUnverifiedFact[] }>({ caseId, facts: [] })
+  const verified = verificationState.caseId === caseId ? verificationState.facts : []
   const verify = useMutation({
     mutationFn: (fact: ExternalUnverifiedFact) => verifyClinicalFact(target, { expectedSourceVersion: fact.recordVersion, factId: fact.factId }, newIdempotencyKey()),
     onSuccess: async (_result, fact) => {
-      setVerified(previous => [...previous, fact])
+      setVerificationState(previous => ({ caseId, facts: [...(previous.caseId === caseId ? previous.facts : []), fact] }))
       await Promise.all([
         invalidateDiseasePackQueries(client, scope, target),
         client.invalidateQueries({ queryKey: doctorClinicalScoresKey(scope, caseId) }),

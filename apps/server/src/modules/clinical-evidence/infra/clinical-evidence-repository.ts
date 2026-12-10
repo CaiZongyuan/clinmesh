@@ -1,4 +1,4 @@
-import { clinicalFactVerificationDecisionSchema } from '@clinmesh/contracts/clinical-fact-ledger'
+import { clinicalFactSubjectKindSchema, clinicalFactVerificationDecisionSchema, type ClinicalFactSubjectKind } from '@clinmesh/contracts/clinical-fact-ledger'
 import {
   DEFAULT_EXTERNAL_REPORT_LIST_LIMIT,
   MAX_EXTERNAL_REPORT_LIST_LIMIT,
@@ -19,7 +19,7 @@ const countTotalRowSchema = z.object({ total: z.number().int().nonnegative() }).
 
 const clinicalFactVerificationRowSchema = z.object({
   verification_id: z.string().min(1),
-  subject_kind: z.enum(['outpatient', 'inpatient']),
+  subject_kind: clinicalFactSubjectKindSchema,
   subject_id: z.string().min(1),
   patient_id: z.string().min(1),
   fact_id: z.string().min(1),
@@ -207,7 +207,7 @@ export class ClinicalEvidenceRepository {
     context: Scope,
     input: {
       readonly verificationId: string
-      readonly subjectKind: 'outpatient' | 'inpatient'
+      readonly subjectKind: ClinicalFactSubjectKind
       readonly subjectId: string
       readonly patientId: string
       readonly factId: string

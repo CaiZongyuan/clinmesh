@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { clinicalReportedFactReferenceSchema } from './clinical-reported-fact.ts'
 import { clinicalOverrideInputSchema } from './clinical-quality.ts'
 import { commandResponseSchema } from './his.ts'
 import { medicationRouteSchema } from './medication-safety.ts'
@@ -715,6 +716,7 @@ export const changesetAgentDraftEntrySchema = z.object({
   proposedByPractitionerRoleId: z.string().min(1).nullable(),
   proposedAt: z.iso.datetime({ offset: true }),
   sourceReferences: z.array(changesetSourceReferenceSchema),
+  reportedFactReferences: z.array(clinicalReportedFactReferenceSchema).max(32).optional(),
   stale: z.boolean(),
   staleReason: z.string().min(1).nullable(),
   staleDetectedAt: z.iso.datetime({ offset: true }).nullable(),
@@ -853,6 +855,7 @@ export const adoptedDraftAuditEntrySchema = z.object({
   adoptedByActorId: z.string().min(1),
   adoptedByPractitionerRoleId: z.string().min(1).nullable(),
   mode: z.enum(['explicit-adopt', 'direct-edit']),
+  reportedFactReferences: z.array(clinicalReportedFactReferenceSchema).max(32).optional(),
   staleConfirmed: z.boolean(),
 }).strict()
 export type AdoptedDraftAuditEntry = z.infer<typeof adoptedDraftAuditEntrySchema>
@@ -882,6 +885,7 @@ export const proposeDraftEntryInputSchema = z.object({
   value: z.unknown().optional(),
   rationale: z.string().trim().max(1_000).optional(),
   sourceReferences: z.array(changesetSourceReferenceSchema).max(32).default([]),
+  reportedFactReferences: z.array(clinicalReportedFactReferenceSchema).max(32).optional(),
 }).strict()
 export type ProposeDraftEntryInput = z.infer<typeof proposeDraftEntryInputSchema>
 

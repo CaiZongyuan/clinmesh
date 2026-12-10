@@ -102,6 +102,10 @@ export class ClinicalEvidenceService implements ClinicalEvidencePort {
     this.#inpatientHost = options.inpatientHost
   }
 
+  get reportedFacts() {
+    return this.factLedger
+  }
+
   get externalEvidenceSource(): ExternalEvidenceSourcePort {
     return this.#externalEvidenceSource
   }

@@ -129,9 +129,9 @@ function isFactSupersededOrInvalid(fact: ClinicalFact): boolean {
   return fact.relation.supersededByFactId !== null || fact.recordStatus === 'entered-in-error'
 }
 
-function isFactExternalUnverified(fact: ClinicalFact): boolean {
-  return fact.institutionScope === 'external'
-    && (fact.qualityFlags.includes('external-unverified') || !fact.clinicianVerification.verified)
+function isFactUnverified(fact: ClinicalFact): boolean {
+  return fact.qualityFlags.includes('reported-unverified') || (fact.institutionScope === 'external'
+    && (fact.qualityFlags.includes('external-unverified') || !fact.clinicianVerification.verified))
 }
 
 function collectConfirmedAllergyTokens(
@@ -146,7 +146,8 @@ function collectConfirmedAllergyTokens(
     }
   }
   for (const fact of ledger.facts) {
-    if (fact.category !== 'allergy' || fact.presence !== 'present' || isFactSupersededOrInvalid(fact)) continue
+    if (fact.category !== 'allergy' || fact.presence !== 'present' || isFactSupersededOrInvalid(fact)
+      || fact.qualityFlags.includes('reported-unverified')) continue
     if (fact.itemCode.code.trim().length > 0) tokens.add(fact.itemCode.code.trim().toLowerCase())
     if (fact.itemCode.display.trim().length > 0) tokens.add(fact.itemCode.display.trim().toLowerCase())
     if (fact.value.rawText.trim().length > 0) tokens.add(fact.value.rawText.trim().toLowerCase())
@@ -257,18 +258,20 @@ function checkDescriptorRedLines(
   return null
 }
 
-function findUnverifiedExternalFactViolation(
+function findUnverifiedFactViolation(
   card: ClinicalPromptCard,
   ledger: ClinicalFactLedger,
 ): string | null {
   if (NON_INTERVENTION_DIAGNOSTIC_CATEGORIES.has(card.category)) return null
-  if (card.suggestions.some(s => s.actionKind === 'verify-external-fact')) return null
+  if (card.suggestions.some(s => s.actionKind === 'verify-external-fact' || s.actionKind === 'verify-reported-fact')) return null
   const factsById = new Map(ledger.facts.map(f => [f.factId, f]))
   for (const ref of card.basedOnFactVersions) {
     const fact = factsById.get(ref.factId)
     if (!fact) continue
-    if (isFactExternalUnverified(fact)) {
-      return `卡片“${card.summary}”将未经本院形式核实的外院事实（${fact.itemCode.display}）当作已确认依据`
+    if (isFactUnverified(fact)) {
+      return fact.qualityFlags.includes('reported-unverified')
+        ? `卡片“${card.summary}”将未经医生采信的自报事实（${fact.itemCode.display}）当作已确认依据`
+        : `卡片“${card.summary}”将未经本院形式核实的外院事实（${fact.itemCode.display}）当作已确认依据`
     }
   }
   return null
@@ -426,7 +429,7 @@ export function filterPromptCardsBeforeDisplay(input: SafetyFilterInput): Safety
       )
       continue
     }
-    const unverifiedExternalViolation = findUnverifiedExternalFactViolation(rawCard, input.ledger)
+    const unverifiedExternalViolation = findUnverifiedFactViolation(rawCard, input.ledger)
     if (unverifiedExternalViolation !== null) {
       recordCardBlock(rawCard, 'invalid-citation', 'safety:unverified-external-fact', unverifiedExternalViolation)
       continue
@@ -1887,14 +1890,23 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
       // Newly arrived abnormal/critical findings & unverified external facts & longitudinal LDL comparison
       for (const fact of input.ledger.facts) {
         if (isFactSupersededOrInvalid(fact)) continue
-        if (isFactExternalUnverified(fact)) {
+        if (isFactUnverified(fact)) {
+          const reported = fact.qualityFlags.includes('reported-unverified')
+          const sourceLabel = ({
+            'clinmesh-previsit-intake': fact.value.respondent === 'family' ? '诊前家属代述' : '诊前本人陈述',
+            'clinmesh-ambient-scribe': '听写陈述',
+            'clinmesh-followup-reply': '随访回复',
+            'clinmesh-external-manual-entry': '外院手工录入',
+          } as Record<string, string>)[fact.provenance.sourceSystemId] ?? '外院'
           cards.push(clinicalPromptCardSchema.parse({
             basedOnFactVersions: toFactVersionRefs([fact.factId], factsById),
             blockingTier: 'none',
             cardId: clampPromptRefToken(`report-arrived:external-unverified:${packId}:${fact.factId}`, 128),
             category: 'missing-fact',
             deliveryMode: 'display',
-            detail: `发现外院未核实事实“${fact.itemCode.display}”（${fact.value.rawText}），当前不作为确认或评分依据，请形式核实后再使用。`,
+            detail: reported
+              ? `${sourceLabel}：“${fact.itemCode.display}”（${fact.value.rawText}），出处 ${fact.provenance.recordId} · 版本 ${fact.provenance.recordVersion}，采信前不作为确认或评分依据。`
+              : `发现外院未核实事实“${fact.itemCode.display}”（${fact.value.rawText}），当前不作为确认或评分依据，请形式核实后再使用。`,
             indicator: 'warning',
             knowledgeSnapshotVersion: snapshotVersion,
             knowledgeStatus: packStatus,
@@ -1906,14 +1918,14 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
             source: { label: `${effective.pack.manifest.titleZh} · 报告到达复核` },
             suggestions: [
               {
-                actionKind: 'verify-external-fact',
+                actionKind: reported ? 'verify-reported-fact' : 'verify-external-fact',
                 id: clampPromptRefToken(`verify-${fact.provenance.recordId}`, 128),
                 isDraftOnly: true,
                 itemCodes: [clampPromptRefToken(fact.itemCode.code, 128)],
-                labelZh: `形式核实外院${fact.itemCode.display}`,
+                labelZh: reported ? `采信${sourceLabel}${fact.itemCode.display}` : `形式核实外院${fact.itemCode.display}`,
               },
             ],
-            summary: `外院${fact.itemCode.display}待形式核实`,
+            summary: reported ? `${sourceLabel} · ${fact.itemCode.display}待采信` : `外院${fact.itemCode.display}待形式核实`,
             timing: 'report-arrived',
             ...packBadge,
           }))

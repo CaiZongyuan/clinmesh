@@ -1848,8 +1848,9 @@ export class ClinicalScoreService {
         ))
         .map(f => f.provenance.recordId) ?? [],
     )
-    const verifiedExternalFacts = evaluatedLedger?.facts.filter(
-      f => f.institutionScope === 'external' && f.clinicianVerification.verified && f.eligibleForScoringAndRedLine,
+    const verifiedSupplementalFacts = evaluatedLedger?.facts.filter(
+      f => (f.institutionScope === 'external' || f.provenance.recordType === 'ClinicalReportedFact')
+        && f.clinicianVerification.verified && f.eligibleForScoringAndRedLine,
     ) ?? []
     const eligibleIngestedLocalFacts = evaluatedLedger?.facts.filter(
       f =>
@@ -1860,7 +1861,7 @@ export class ClinicalScoreService {
     ) ?? []
     const factGate = {
       ineligibleObservationIds,
-      verifiedExternalFacts,
+      verifiedSupplementalFacts,
       eligibleIngestedLocalFacts,
       eligibleIngestedByObsId,
       ...(options.isArchivedCutoff ? { historicalCutoffMs: cutoffMs } : {}),
@@ -2554,7 +2555,7 @@ export class ClinicalScoreService {
       | undefined,
     factGate?: {
       ineligibleObservationIds: ReadonlySet<string>
-      verifiedExternalFacts: readonly ClinicalFact[]
+      verifiedSupplementalFacts: readonly ClinicalFact[]
       eligibleIngestedLocalFacts?: readonly ClinicalFact[]
       eligibleIngestedByObsId?: ReadonlyMap<string, unknown>
       historicalCutoffMs?: number | undefined
@@ -2780,9 +2781,9 @@ export class ClinicalScoreService {
       )
     }
 
-    for (const fact of factGate?.verifiedExternalFacts ?? []) {
+    for (const fact of factGate?.verifiedSupplementalFacts ?? []) {
       appendFactToAnalyteHits(fact, {
-        label: `外院已核实 ${fact.itemCode.display}`.slice(0, 120),
+        label: `${fact.provenance.recordType === 'ClinicalReportedFact' ? '已采信自报' : '外院已核实'} ${fact.itemCode.display}`.slice(0, 120),
         reference: fact.provenance.recordId.slice(0, 200),
         versionId: fact.provenance.recordVersion,
       })

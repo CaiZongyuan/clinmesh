@@ -32,7 +32,7 @@ const clients: QueryClient[] = []
 const bodies: Array<{ body: unknown; key: string | null }> = []
 afterEach(() => { cleanup(); clients.splice(0).forEach(client => client.clear()); vi.unstubAllGlobals() })
 
-function stub(onVerify?: () => Response) {
+function stub(onVerify?: () => Response, sourceCards = reportCards) {
   const calls: string[] = []
   bodies.length = 0
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -40,7 +40,7 @@ function stub(onVerify?: () => Response) {
     calls.push(`${init?.method ?? 'GET'} ${url.pathname}${url.search}`)
     if (init?.method === 'POST') bodies.push({ body: JSON.parse(String(init.body)), key: new Headers(init.headers).get('idempotency-key') })
     if (url.pathname.endsWith('/clinical-fact-verifications')) return onVerify?.() ?? Response.json({ error: { code: 'X', message: 'x' } }, { status: 500 })
-    if (url.pathname.endsWith('/clinical-prompts')) return Response.json(bundle(url.searchParams.get('timing') === 'report-arrived' ? reportCards : openCards))
+    if (url.pathname.endsWith('/clinical-prompts')) return Response.json(bundle(url.searchParams.get('timing') === 'report-arrived' ? sourceCards : openCards))
     return Response.json(packs)
   }))
   return calls
@@ -59,6 +59,19 @@ const wrap = (node: ReactNode) => {
 }
 
 describe('usePackPanelSupport', () => {
+  it('本院自报事实显示来源与版本，经同一控件单独采信', async () => {
+    stub(undefined, [card({
+      basedOnFactVersions: [{ factId: 'reported-1', itemCode: '2160-0', recordId: 'Previsit/round-1', recordType: 'ClinicalReportedFact', recordVersion: '2' }],
+      category: 'missing-fact', timing: 'report-arrived', summary: '诊前家属代述 · 血清肌酐待采信',
+      suggestions: [{ actionKind: 'verify-reported-fact', id: 'verify-reported', itemCodes: ['2160-0'], labelZh: '采信家属代述' }],
+    })])
+    wrap(<Probe />)
+    expect(await screen.findByText(/诊前家属代述/)).toBeTruthy()
+    const button = await screen.findByRole('button', { name: '采信患者自报' })
+    expect(screen.getByText(/Previsit\/round-1/)).toBeTruthy()
+    await userEvent.setup().click(button)
+    await waitFor(() => expect(bodies[0]?.body).toEqual({ input: { expectedSourceVersion: '2', factId: 'reported-1' } }))
+  })
   it('读开病历与报告到达两种提示卡及专病包名，排雷项直接用后端给的可开立引用，不查目录、不轮询；未启用时不请求', async () => {
     const calls = stub()
     wrap(<Probe enabled={false} />)

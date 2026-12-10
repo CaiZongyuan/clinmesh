@@ -23,6 +23,9 @@ import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import { formatShanghaiMinute } from '../../shell/workspace-format.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { pollUnlessModuleDisabled } from '../../shell/module-availability.ts'
+import { doctorClinicalScoresKey } from './clinical-score-query-keys.ts'
+export { doctorClinicalScoresKey } from './clinical-score-query-keys.ts'
+import { InpatientReportedFactVerification } from './inpatient-reported-fact-verification.tsx'
 import { WorkspaceSelect } from '../../shell/workspace-select.tsx'
 
 type Write = ReturnType<typeof useInpatientWriteIntent>
@@ -287,7 +290,6 @@ function ClinicalScoresBody({
 }
 
 /** 门诊评分查询键前缀：写入成功后按它整体失效。 */
-export const doctorClinicalScoresKey = (scope: unknown, caseId: string) => ['doctor-clinical-scores', scope, caseId] as const
 
 export function buildOutpatientClinicalScoreRevision(
   detail: Partial<Pick<
@@ -464,6 +466,7 @@ export function InpatientVitalsAndScoresDisclosure({
   admissionId,
   archived = false,
   canEdit,
+  canVerifyFacts = false,
   clinicalRevision,
   encounterVersion,
   latestVitalSigns,
@@ -477,6 +480,7 @@ export function InpatientVitalsAndScoresDisclosure({
   admissionId: string
   archived?: boolean | undefined
   canEdit: boolean
+  canVerifyFacts?: boolean | undefined
   clinicalRevision?: string | undefined
   encounterVersion: string
   latestVitalSigns: InpatientVitalSignsRecord | undefined
@@ -619,6 +623,7 @@ export function InpatientVitalsAndScoresDisclosure({
           {t('专病风险评估与临床评分', 'Clinical risk assessment & scores')}
           {completeCount === undefined ? null : <span className="ml-2 text-xs font-normal text-muted-foreground tabular-nums">{t(`已就绪 ${completeCount}/6`, `${completeCount}/6 complete`)}</span>}
         </summary>
+        <InpatientReportedFactVerification admissionId={admissionId} enabled={scoresOpen && canEdit && canVerifyFacts} locale={locale} scope={scope} />
         <ClinicalScoresBody
           bundle={scores.data}
           canEditRisk={canEdit}

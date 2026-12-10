@@ -63,13 +63,23 @@
 
 ### 只读按需的临床事实总账与受审计核实
 
-门诊（`doctor.case.clinical-fact-ledger.read`）与住院（`inpatient.clinical-fact-ledger.read`）共用只读、按需生成的 `Clinical Fact Ledger` 引擎（`@clinmesh/contracts/clinical-fact-ledger` 与 `@clinmesh/core/clinical-fact-ledger`），不另外落库复制正本，统一通过三套来源规则将本院 FHIR R5 正式资源（含完整批次且认人通过的院内多源接入结果，保留各来源 `sourceSystemId`）、`Visible Source History` 与 `Clinical Risk Assessment` 誊写为覆盖八类临床数据的 14 字段标准化事实（排除草稿、未签发报告、病历全文与 `Case Truth`）。总账严格保持方法隔离（例如高敏肌钙蛋白 I、常规肌钙蛋白 I 与肌钙蛋白 T 独立成账）、支持任意 `asOf` 截止时点无回漏重现（仅纳入当时已入库且未作废版本，报告更正时精确保留旧时点视图）及公共层默认有效期校验；并在誊写期标出三类确定性拦截标记——`suspicious`（非白名单单位、超生理范围、报告早于开单、性别常识矛盾）、`conflict`（同标本同项目矛盾结果双双保留）与 `external-unverified`（外院历史默认待核实）。任一标记事实及过期事实默认标记 `eligibleForScoringAndRedLine: false`，不参与临床评分与药事/肾功能红线判定，直至责任医生通过受审计写命令（`doctor.case.clinical-fact-verification.record` / `inpatient.clinical-fact-verification.record`，落库 `clinical_fact_verification` 并写入 `AuditEvent` 与 `Action Trace`）正式核实并放行至同一截止时点之后（取舍见[临床事实总账与院内本地接入决策](../decisions/implemented/architecture/2026-11-24-clinical-fact-ledger-and-local-ingestion.md)）。
+门诊（`doctor.case.clinical-fact-ledger.read`）与住院（`inpatient.clinical-fact-ledger.read`）共用只读、按需生成的 `Clinical Fact Ledger` 引擎（`@clinmesh/contracts/clinical-fact-ledger` 与 `@clinmesh/core/clinical-fact-ledger`），不另外落库复制正本，统一通过来源规则将本院 FHIR R5 正式资源（含完整批次且认人通过的院内多源接入结果，保留各来源 `sourceSystemId`）、`Visible Source History`、`Clinical Risk Assessment` 与下述患者自报事实誊写为覆盖八类临床数据的 14 字段标准化事实（排除草稿、未签发报告、病历全文与 `Case Truth`）。总账严格保持方法隔离（例如高敏肌钙蛋白 I、常规肌钙蛋白 I 与肌钙蛋白 T 独立成账）、支持任意 `asOf` 截止时点无回漏重现（仅纳入当时已入库且未作废版本，报告更正时精确保留旧时点视图）及公共层默认有效期校验；并在誊写期标出三类确定性拦截标记——`suspicious`（非白名单单位、超生理范围、报告早于开单、性别常识矛盾）、`conflict`（同标本同项目矛盾结果双双保留）与 `external-unverified`（外院历史默认待核实）。任一标记事实及过期事实默认标记 `eligibleForScoringAndRedLine: false`，不参与临床评分与药事/肾功能红线判定，直至责任医生通过受审计写命令（`doctor.case.clinical-fact-verification.record` / `inpatient.clinical-fact-verification.record`，落库 `clinical_fact_verification` 并写入 `AuditEvent` 与 `Action Trace`）正式核实并放行至同一截止时点之后（取舍见[临床事实总账与院内本地接入决策](../decisions/implemented/architecture/2026-11-24-clinical-fact-ledger-and-local-ingestion.md)）。
 
 ### 四态床旁答案与确定性缺项
 
 床旁问答与事实总账统一区分 `present`（明确有）、`absent`（明确否）、`not-asked`（尚未询问）与 `unknown`（已问但患者答不清）。旧风险概念的明确答案须匹配对应字段的类型、枚举和数值范围，且仅携带一个非空值；两类写入口均在持久化前拒绝错误输入（`INVALID_INPUT`），整次写入不改变已有事实。门诊与住院现有风险面板均可选择不详，数值问题同样支持；通用答案用可选 `presence: 'unknown'` 表达，且与任何非空布尔、数值或文本答案互斥。省略标记的旧请求和历史答案仍按值推导，空值为未问，数值 0 保持对应概念的原有含义。原始回答文字保留在出处，计算用的旧风险结构以 null 表达两种缺项；风险读取的可选 `questionnaireAnswers` 保留两者区别，并兼容历史命令回执。
 
 两种缺项均不能参与评分、红线、指征、表型、包触发、知识规则或输出评分器的已知依据，医生核验也不能解除该限制；明确阴性仍可参与支持阴性的判断。旧库的风险与问卷修订号独立累加，仅用于各自版本校验，不能比较它们的大小判定字段先后。读取与写入合并前共用按主体、概念重放的对账规则：同一来源中未变化的累计值保留原回答时点，实际字段变动才形成新事实；跨来源仅在可信写入引用或实际变动时间能证明先后时覆盖。时间相同或历史不完整而无法证明先后时，保留已知阳性，并在事实出处 `reconciliationSources` 中记录双方引用、版本、时间、存在态与原值，留待医生明确填写确认；无关问答及空风险补丁不解除该待确认出处。新问卷快照在持久化 JSON 中携带本次明确填写的条目码、已读取的风险观察引用与同事务风险写入标记，由服务端构造，外部答案输入不能指定这些字段；旧数组格式继续可读。风险空补丁同样同步累计答案，保留未修改的不详。读取对齐项时，记录人和时间随取值归属同一原始正本，其他通用问答保留原有出处。总账按同一规则串联两类正本的实际回答变化，最新不详或清空取代旧已知值，历史 `asOf` 仍可重现，补录明确答案后恢复计算；总账 `unknownCount` 单列不详，旧持久回执缺少该字段时解析为 0。住院 `packMissing` 与提示卡分别标示患者答不清和尚未询问，不详仍计缺项。床旁问卷持久层接受统一五主体，但公开床旁读写入口仅限门诊与住院。取舍见[四态床旁事实与缺项语义](../decisions/implemented/architecture/2026-12-10-bedside-fact-unknown.md)。
+
+### 患者自报事实与草稿采纳
+
+`clinical-evidence` 独占权威表 `clinical_reported_fact`，四类来源固定为 `clinmesh-previsit-intake`、`clinmesh-ambient-scribe`、`clinmesh-followup-reply`、`clinmesh-external-manual-entry`。登记端口只在调用方已有命令事务中使用，核验患者和五值主体归属；来源引用、版本、条目键相同的回调重放返回原事实，同键异内容返回 `409 CLINICAL_REPORTED_FACT_CONFLICT`。修正新增同患者取代行且链不分叉，保留旧事实与核验。诊前值 JSON 和总账保留 `respondent: self | family` 来源快照；事实出处包含登记人、登记时间与主体、条目键。总账按 `asOf` 同时截断业务、登记及核验时间，新版不继承旧核验。
+
+四来源均以 `provisional` 与 `reported-unverified` 进入总账，机构范围仍反映本院／外院；外院手工录入始终保持外院范围。医生本人采信后合法明确值才按原资格规则参与评分、红线与规则，未知、未问、被取代、拒绝及非法单位不会被采信解除。门诊原采信控件和住院评分面板支持单独采信并显示出处与确切版本，刷新保持服务端状态。
+
+原位草稿用独立 `reportedFactReferences: [{ factId, sourceReference, sourceVersion }]`，保留原 FHIR `sourceReferences`。`clinical-proposal` 仅在医生 `adopt` 或直接修改视为采纳的 `edit` 事务中调用证据核验端口，只采信实际采纳条目的引用；患者、主体归属或写权失败、来源版本漂移均整体回滚。提出、预览、丢弃和未采纳不采信，`confirmStale` 不能放行漂移事实。草稿及医生采纳审计沿用 JSON 持久化，旧 JSON 仍可读，没有平行采信表或智能体采信工具。外院资料身份隔离与事实采信独立，草稿采纳不能放行身份待核对或冲突资料。
+
+无当前就诊时，`evidence.patient.clinical-fact-verification.record` 为人类门诊／住院医生提供按确切来源期望版本的单独采信。患者主体编号必须等于患者编号；计划与闭环由 owning 模块通过证据模块定义的窄解析端口确认患者归属，未启用或无法解析拒绝。全部主体均要求请求级岗位和主体写权，患者可读不替代主体可写。取舍见[自报事实随草稿采纳采信](../decisions/implemented/architecture/2026-12-10-reported-facts-and-draft-adoption.md)。
 
 ### 纯数据专病包格式、三层叠覆与受控运行时
 

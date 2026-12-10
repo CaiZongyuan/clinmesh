@@ -971,9 +971,17 @@ clinmesh command receipt get --operation-id inpatient.drg.review.handoff --idemp
 - 住院医生与病区护士（及授权只读智能体）可通过主归属 `clinmesh-doctor` 的 `care-team.list`（`GET /api/his/v1/care-team/assignments`，命令 `clinmesh care-team list --subject-kind inpatient --subject-id <admission-id>`）查询住院主体的照护团队投影记录。
 - 住院按病区单元池共同负责，不提供住院 `care-team.transfer`（`POST /api/his/v1/care-team/actions/transfer`，仅限人类门诊医生用于门诊病例转交，住院医生调用将被 `403 ROLE_NOT_ALLOWED` 拒绝）；跨病区转移继续使用 `inpatient.transfer.*` 流程。
 
+## 无当前就诊的事实采信
+
+住院医生本人可使用主归属 `clinmesh-doctor` 的 `evidence.patient.clinical-fact-verification.record`（`command · high-risk-write`，仅 `human`，需请求级岗位和主体写权限）单独采信未引用事实。输入包含 `patientId`、`subjectKind: patient | care-plan | diagnostic-closure`、`subjectId`、`factId`、`decision`、`expectedSourceVersion` 与可选 `note`；患者主体编号等于患者编号，计划／闭环归属无法解析拒绝（`CLINICAL_FACT_SUBJECT_MISMATCH`），版本漂移拒绝（`CLINICAL_FACT_VERSION_CONFLICT`）。当前住院沿用 `inpatient.clinical-fact-verification.record`，四类自报来源均支持，不以外院标签筛选；未知、未问和非法单位采信后仍不能计算。
+
+医生本人命令：`clinmesh evidence patient clinical-fact-verification record --patient-id <patient-id> --subject-kind patient --subject-id <patient-id> --fact-id <reported-fact-id> --decision verified --expected-source-version 1 --idempotency-key <key> --yes`。回执：`clinmesh command receipt get --operation-id evidence.patient.clinical-fact-verification.record --idempotency-key <key>`。
+
 ## 住院待签批变更与智能体草稿提案（`clinical-changeset.*`）
 
 当部署启用 `clinical-proposal` 模块时，住院医生与委托智能体可通过主归属 `clinmesh-doctor` 的 8 个 `clinical-changeset.*` 操作围绕 `inpatient-order`（步次 5，按 `orderAction` 区分 `issue` 开立、`request-stop` 停嘱与 `investigation-issue` 住院检查开立，每条医嘱独立成组）与 `inpatient-discharge`（步次 6，开立出院医嘱，开立与预演时提示未签批的住院医嘱草稿；患者办理离院时自动丢弃未签批草稿留审计并关闭变更 `discharged`）维护住院待签批变更（仍遵守病区单元池访问裁决、修订号并发控制 `CHANGESET_REV_CONFLICT`、过期草稿确认 `CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED`、体格检查边界 `PHYSICAL_EXAM_SOURCE_NOT_ALLOWED`、预演／签批一致性约束 `CHANGESET_PREVIEW_STALE`、`CHANGESET_EXECUTING`、`CHANGESET_FENCING_LOST`、`CHANGESET_ATTENTION_REQUIRED` 与对账冻结守卫 `CHANGESET_GROUP_RECONCILIATION_FROZEN`）。进程中断残留的执行中内部组会在服务端重启时自动标为 `failed` 并进入 `attention-required`；同病区住院医生可对同事留下的内部失败组执行 `colleague-takeover` 接手，若原医生事务实际已提交则接手自动作废并补记 `committed`。住院耗材预计与 PCI 选型的 2 个既有草稿操作不在旧草稿所有权守卫范围内，保持原有契约不受影响。
+
+草稿可附独立 `reportedFactReferences: [{ factId, sourceReference, sourceVersion }]` 并保留原 `sourceReferences` FHIR 引用；`clinical-changeset.adopt` / `clinical-changeset.edit` 的医生采纳与引用事实采信在同一事务提交，归属或版本失败整次回滚，`confirmStale` 不绕过事实版本校验。仅提出、预览、丢弃不采信；核验审计记录医生本人，不提供智能体采信工具，也不代替外院身份核对放行。
 
 - 读取住院变更：`clinmesh clinical-changeset read --subject-kind inpatient --subject-id <admission-id>`（`clinical-changeset.read`）。
 - 住院智能体提案：`clinmesh clinical-changeset propose --input @inpatient-changeset-propose.json --idempotency-key <key>`（`clinical-changeset.propose`，仅 `agent`）。

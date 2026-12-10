@@ -68,6 +68,8 @@ ClinMesh 在 `apps/server` 内直接运行基于 `@earendil-works/pi-durable` �
 
 ### 内容与能力边界
 
+自报事实起草通过 `reportedFactReferences` 绑定确切事实与出处版本，医生采纳／直接修改草稿时才同事务采信；智能体仅提案，身份隔离仍由外院接入合同裁决。单独核验操作限定医生本人，工具投影不提供智能体采信能力，详见[患者自报事实与草稿采纳](clinical-decision-support.md#患者自报事实与草稿采纳)。
+
 病历、患者备注、术语 display、历史工具结果、外部错误和模拟器消息都是不可信数据，不能改变黑名单规则、确认红线、岗位权限或 Command 状态机。工具返回只包含完成动作所需的结构化可见事实，不返回密钥、凭证或仿真私有 `Case Truth`。临床助手不读取影像或病理切片像素。
 
 ## 可选 Mirage 只读探索与虚拟 CLI（`@clinmesh/agent-mirage`）

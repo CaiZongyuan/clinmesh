@@ -69,6 +69,8 @@
 
 ## 异常、冲突与恢复
 
+四类患者自报事实均须医生采信；智能体可在 `clinical-changeset.propose` 的条目中附带独立 `reportedFactReferences`，医生采纳／直接修改时同事务采信确切事实版本。提出、预览、丢弃不采信，不提供智能体采信工具；版本漂移整体回滚。医生无就诊单独采信入口归属 `clinmesh-doctor`，详见[临床证据合同](../architecture/clinical-decision-support.md#患者自报事实与草稿采纳)。
+
 - **审批拒绝与过期**：人类医生拒绝审批卡片后，助手立即收到明确的拒绝结果，不会自动绕过或重复提交同一高危动作；刷新页面、切换患者或点击停止会中止当前瞬时 UI 桥接等待，后端无半成品写入。
 - **版本冲突与质控警示**：若等待确认期间发生并发修改导致 `expectedVersion` 冲突，或命中第二层 `Clinical Quality Alert`，共享 Command 返回结构化错误；医生或助手须先重读最新状态、补齐诊疗依据或显式填写 `Clinical Override` 后再重新确认。
 - **结果未知（`ambiguous_outcome`）**：网络中断或 5xx 导致正式写操作结果未明时，页面与 CLI 统一遵循原 `operationId + idempotencyKey` 的 `command receipt` 查询恢复流程，禁止直接换键重发；详情见[输入、输出与恢复](../architecture/agent-integration.md#79-输入输出与恢复)与[连续办理私稿与逐项原回执恢复](../architecture/clinical-workflows.md#连续办理私稿与逐项原回执恢复)。
