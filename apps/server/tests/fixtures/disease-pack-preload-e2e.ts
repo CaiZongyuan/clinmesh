@@ -29,7 +29,7 @@ export async function createDiseasePackPreloadTestOptions(): Promise<{
 }> {
   const directory = await mkdtemp(join(tmpdir(), 'clinmesh-preload-synthetic-'))
   try {
-    const registeredClinicianReviewers = [{
+    const registeredClinicianReviewers: NonNullable<CreateClinMeshRuntimeOptions['registeredClinicianReviewers']> = [{
       licenseVerified: true, nameZh: '合成审核人', reviewerId: 'reviewer-syn-cardio-01', specialty: 'cardiology',
     }]
     const base = new DiseasePackRegistry({
