@@ -35,6 +35,7 @@ import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/t
 import { completeSyntheticOutpatient, FinancialAcceptanceProvider } from './fixtures/complete-synthetic-outpatient.ts'
 import { signIn, startConsultationCase, StubSyntheaProvider } from './fixtures/consultation.ts'
 import { satisfyOutpatientOrderPrerequisites, signInitialOutpatientDocument } from './fixtures/outpatient-order-gate.ts'
+import { createTriagedCase } from './fixtures/outpatient-workflow-http-helpers.ts'
 
 describe('Outpatient prescription catalog split, reason codes, and external prescription loop', () => {
   const runtimes: Array<Awaited<ReturnType<typeof createClinMeshRuntime>>> = []
@@ -198,6 +199,69 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
     expect(signed.status).toBe(200)
     clinicalDocumentSignResponseSchema.parse(await signed.json())
   }
+
+  it('普通挂号未开启问诊时仍要求确诊主诊断，确诊次诊断可提供处方适应症', async () => {
+    const { password, runtime } = await setupRuntime()
+    const visit = await createTriagedCase(runtime, password)
+    const encounterId = visit.registration.encounterId
+    const encounterRef = `Encounter/${encounterId}`
+    const path = `/api/his/v1/encounters/${encounterId}`
+    const read = async () => doctorCaseDetailSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/doctor/cases/${visit.caseId}`, { headers: { cookie: visit.doctorCookie } },
+    )).json())
+    const start = await runtime.app.request(`${path}/actions/start-first-visit`, {
+      method: 'POST', headers: commandHeaders(visit.doctorCookie), body: JSON.stringify({
+        expectedVersions: { [encounterRef]: visit.triage.encounterVersion, [`Task/${visit.triage.doctorTaskId}`]: '1' },
+        input: {},
+      }),
+    })
+    expect(start.status).toBe(200)
+    expect((await read()).consultation).toBeUndefined()
+    const recordDiagnoses = async (verificationStatus: 'provisional' | 'confirmed') => {
+      const detail = await read()
+      const expectedVersions = { [encounterRef]: detail.encounter.versionId }
+      const saved = await runtime.app.request(`${path}/diagnosis/draft`, {
+        method: 'PUT', headers: commandHeaders(visit.doctorCookie), body: JSON.stringify({
+          expectedVersions, input: { expectedDraftVersion: detail.diagnosis?.draftVersion ?? 0, entries: [
+            { catalogItemId: 'diagnosis-fever', role: 'primary', verificationStatus },
+            { catalogItemId: 'diagnosis-influenza', role: 'secondary', verificationStatus: 'confirmed' },
+          ] },
+        }),
+      })
+      expect(saved.status).toBe(200)
+      const draft = diagnosisDraftResponseSchema.parse(await saved.json()).data
+      const confirmed = await runtime.app.request(`${path}/diagnosis/actions/confirm`, {
+        method: 'POST', headers: commandHeaders(visit.doctorCookie), body: JSON.stringify({
+          expectedVersions, input: { expectedDraftVersion: draft.draftVersion },
+        }),
+      })
+      expect(confirmed.status).toBe(200)
+    }
+    await recordDiagnoses('provisional')
+    const saved = await runtime.app.request(`${path}/prescription/draft`, {
+      method: 'PUT', headers: commandHeaders(visit.doctorCookie), body: JSON.stringify({
+        expectedVersions: { [encounterRef]: (await read()).encounter.versionId }, input: { expectedDraftVersion: 0, items: [{
+          catalogItemId: 'medication-oseltamivir', courseDays: 5, doseText: '75 mg', frequencyCode: 'BID', quantity: 1, routeCode: 'PO',
+        }] },
+      }),
+    })
+    expect(saved.status).toBe(200)
+    const draft = prescriptionDraftResponseSchema.parse(await saved.json()).data
+    const issue = async () => runtime.app.request(`${path}/prescription/actions/issue`, {
+      method: 'POST', headers: commandHeaders(visit.doctorCookie), body: JSON.stringify({
+        expectedVersions: { [encounterRef]: (await read()).encounter.versionId }, input: { expectedDraftVersion: draft.draftVersion },
+      }),
+    })
+    const rejected = await issue()
+    expect(rejected.status).toBe(409)
+    expect(apiErrorSchema.parse(await rejected.json()).error.reason).toBe('PRESCRIPTION_DIAGNOSIS_UNCONFIRMED')
+    expect((await read()).medicationConclusion?.prescription).toBeUndefined()
+    await recordDiagnoses('confirmed')
+    const issued = await issue()
+    expect(issued.status).toBe(200)
+    expect(issuePrescriptionResponseSchema.parse(await issued.json()).data.prescription.items[0]?.catalogItemId)
+      .toBe('medication-oseltamivir')
+  })
 
   it('允许冠心病跨类联合处方并在整单拒绝药理互斥与超单日极量后保留可重试状态', async () => {
     const { password, runtime } = await setupRuntime()

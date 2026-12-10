@@ -835,10 +835,10 @@ export class OutpatientPrescriptionService {
       outpatientCase.case_id,
     )
     const confirmedDiagnosisIds = new Set(confirmedDiagnoses?.entries.map(entry => entry.catalogItemId))
-    if (confirmedDiagnosisIds.size === 0) {
+    if (confirmedDiagnoses?.entries.some(entry => entry.role === 'primary' && entry.verificationStatus === 'confirmed') !== true) {
       throw this.#workflowError(
         'WORKFLOW_CONFLICT',
-        'A confirmed diagnosis is required to issue a prescription',
+        'A confirmed primary diagnosis is required to issue a prescription',
         undefined,
         'PRESCRIPTION_DIAGNOSIS_UNCONFIRMED',
       )
