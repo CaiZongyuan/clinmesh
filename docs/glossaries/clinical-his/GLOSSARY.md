@@ -61,7 +61,7 @@ _Avoid_: Diagnosis Confirmation, prior diagnosis, Condition history
 _Avoid_: Diagnosis Draft, immutable editing lock, prior diagnosis
 
 **Clinical Risk Assessment**:
-一次门诊或住院 **Encounter** 中受审计记录的床旁专病风险结构化评估，包括 Killip 心功能分级、入院心脏骤停、24 小时心绞痛发作次数、床旁 ST 段偏移确认、近 7 天阿司匹林使用、明确吸烟状态、早发冠心病家族史、已知冠脉狭窄 ≥50% 和既往自发性出血史（区分需医疗救治或干预的自发性出血与外伤／手术等非自发性出血）。未录入项保持“未记录”语义，不推断默认阴性；首份已签发 12 导联心电图报告存在明确 ST 段结论时优先以其为客观依据。
+一次门诊或住院 **Encounter** 中受审计记录的床旁专病风险结构化评估，包括 Killip 心功能分级、入院心脏骤停、24 小时心绞痛发作次数、床旁 ST 段偏移确认、近 7 天阿司匹林使用、明确吸烟状态、早发冠心病家族史、已知冠脉狭窄 ≥50% 和既往自发性出血史（区分需医疗救治或干预的自发性出血与外伤／手术等非自发性出血）。未录入项保持“未记录”语义；已问但患者答不清记录为“不详”，两者均属计算缺项，不能按阴性计算，补录明确答案后恢复计算；首份已签发 12 导联心电图报告存在明确 ST 段结论时优先以其为客观依据。
 _Avoid_: Free-text risk note, default negative history, Clinical Score
 
 **Clinical Score**:
@@ -265,7 +265,7 @@ _Avoid_: Lot number, product code
 ## 专病能力平台
 
 **Clinical Fact Ledger**:
-只读、按需从本院 FHIR R5 正式记录、**Visible Source History** 与 **Clinical Risk Assessment** 誊写生成的标准化患者临床事实视图。每条事实保留来源系统、时点、标本、方法、确定性质量标记及医生正式核实状态，供下游评分、质控与专病运行时读取，不覆盖原始正本，也不暴露 **Case Truth**。
+只读、按需从本院 FHIR R5 正式记录、**Visible Source History** 与 **Clinical Risk Assessment** 誊写生成的标准化患者临床事实视图。每条事实保留来源系统、时点、标本、方法、确定性质量标记及医生正式核实状态，并区分明确有、明确否、尚未询问与已问但不详四种存在态；后两态核实后仍属缺项（见[四态床旁答案合同](../../architecture/clinical-decision-support.md#四态床旁答案与确定性缺项)），供下游评分、质控与专病运行时读取，不覆盖原始正本，也不暴露 **Case Truth**。
 _Avoid_: Mutable shadow database, free-text case summary, Case Truth
 
 **Disease Pack**:

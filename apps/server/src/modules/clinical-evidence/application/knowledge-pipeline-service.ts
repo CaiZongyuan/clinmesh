@@ -172,6 +172,7 @@ export class KnowledgePipelineService {
         expiredCount: 0,
         externalUnverifiedCount: 0,
         notAskedCount: 0,
+        unknownCount: 0,
         supersededCount: 0,
         suspiciousCount: 0,
         totalFacts: 0,

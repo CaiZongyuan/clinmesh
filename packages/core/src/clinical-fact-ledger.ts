@@ -640,6 +640,7 @@ export interface BedsideQuestionnaireExtraAnswerInput {
   code: string
   display?: string
   unit?: string
+  presence?: 'unknown'
   value: boolean | number | string | null
 }
 
@@ -649,6 +650,9 @@ export interface BedsideQuestionnaireRevisionInput {
   recordedAt: string
   observationId?: string | null
   observationVersion?: string | null
+  changedCodes?: readonly string[]
+  riskObservationId?: string | null
+  riskWritten?: boolean
   values?: ClinicalRiskAssessmentValues
   extraAnswers?: readonly BedsideQuestionnaireExtraAnswerInput[]
 }
@@ -683,12 +687,7 @@ export interface TranscribedClinicalFactCandidate {
   orderedAt: string | null
   effectiveAt: string | null
   reportedAt: string | null
-  provenance: {
-    recordType: string
-    recordId: string
-    recordVersion: string
-    sourceSystemId: string
-  }
+  provenance: ClinicalFact['provenance']
   institutionScope: 'local' | 'external'
   recordStatus: ClinicalFactRecordStatus
   presence: ClinicalFactPresence
@@ -2216,9 +2215,63 @@ export function transcribeBedsideQuestionnaireFacts(
   input: BedsideQuestionnaireTranscriptionInput,
 ): TranscribedClinicalFactCandidate[] {
   const mappingVersion = input.mappingVersion ?? CLINICAL_FACT_MAPPING_VERSION
-  const sortedRevisions = [...input.revisions].sort((a, b) => a.revisionNumber - b.revisionNumber)
+  const riskByObservation = new Map(input.revisions.filter(revision => revision.values !== undefined).map(revision => [revision.observationId, revision]))
+  const writesByRisk = new Map(input.revisions.filter(revision => revision.riskWritten === true).map(revision => [revision.riskObservationId, revision]))
+  const sortedRevisions = [...input.revisions].sort((a, b) => {
+    const aIsRisk = a.values !== undefined
+    const bIsRisk = b.values !== undefined
+    if (aIsRisk === bIsRisk) return a.revisionNumber - b.revisionNumber
+    const risk = aIsRisk ? a : b
+    const questionnaire = aIsRisk ? b : a
+    const paired = questionnaire.riskObservationId == null ? undefined : riskByObservation.get(questionnaire.riskObservationId)
+    if (paired !== undefined) {
+      const riskFirst = risk.revisionNumber <= paired.revisionNumber
+      return (a === risk ? 1 : -1) * (riskFirst ? -1 : 1)
+    }
+    return Date.parse(a.recordedAt) - Date.parse(b.recordedAt)
+  })
   const previousFactIdByCode = new Map<string, string>()
+  const previousByStream = new Map<string, TranscribedClinicalFactCandidate>()
+  const effectiveByCode = new Map<string, { candidate: TranscribedClinicalFactCandidate; revision: BedsideQuestionnaireRevisionInput }>()
   const candidates: TranscribedClinicalFactCandidate[] = []
+  const pushCandidate = (candidate: TranscribedClinicalFactCandidate, revision: BedsideQuestionnaireRevisionInput) => {
+    const code = candidate.itemCode.code
+    const streamKey = `${candidate.provenance.recordType}:${code}`
+    const previous = previousByStream.get(streamKey)
+    previousByStream.set(streamKey, candidate)
+    const write = revision.values === undefined ? revision : writesByRisk.get(revision.observationId)
+    const changedCodes = write?.changedCodes
+    const explicitlyChanged = changedCodes?.includes(code)
+    if (changedCodes !== undefined ? !explicitlyChanged && previous !== undefined : previous !== undefined && previous.presence === candidate.presence && previous.value.rawText === candidate.value.rawText) return
+    if (revision.values === undefined && changedCodes !== undefined && !explicitlyChanged) return
+    const effective = effectiveByCode.get(code)
+    if (effective !== undefined) {
+      const prior = effective.candidate
+      const sameStream = prior.provenance.recordType === candidate.provenance.recordType
+      const linkedRisk = revision.riskObservationId == null ? undefined : riskByObservation.get(revision.riskObservationId)
+      const priorLinkedRisk = effective.revision.riskObservationId == null ? undefined : riskByObservation.get(effective.revision.riskObservationId)
+      const questionnaireFollowsRisk = linkedRisk !== undefined && effective.revision.values !== undefined && linkedRisk.revisionNumber >= effective.revision.revisionNumber
+      const riskFollowsQuestionnaire = priorLinkedRisk !== undefined && revision.values !== undefined && revision.revisionNumber > priorLinkedRisk.revisionNumber
+      const changedLater = (previous !== undefined || explicitlyChanged === true) && Date.parse(revision.recordedAt) > Date.parse(effective.revision.recordedAt)
+      const provenLater = sameStream || questionnaireFollowsRisk || riskFollowsQuestionnaire || changedLater
+      if (!provenLater && (prior.presence !== candidate.presence || prior.value.rawText !== candidate.value.rawText)) {
+        const sources = [...(prior.provenance.reconciliationSources ?? [{
+          recordType: prior.provenance.recordType, recordId: prior.provenance.recordId, recordVersion: prior.provenance.recordVersion,
+          recordedAt: prior.reportedAt!, presence: prior.presence, rawText: prior.value.rawText,
+        }]), {
+          recordType: candidate.provenance.recordType, recordId: candidate.provenance.recordId, recordVersion: candidate.provenance.recordVersion,
+          recordedAt: revision.recordedAt, presence: candidate.presence, rawText: candidate.value.rawText,
+        }]
+        const selected = prior.presence === 'present' ? prior : candidate
+        candidate = { ...candidate, value: selected.value, presence: selected.presence, provenance: { ...selected.provenance, reconciliationSources: sources } }
+        if (selected === prior) revision = effective.revision
+      }
+    }
+    candidate.supersedesFactId = previousFactIdByCode.get(code) ?? null
+    previousFactIdByCode.set(code, candidate.factId)
+    effectiveByCode.set(code, { candidate, revision })
+    candidates.push(candidate)
+  }
 
   for (const rev of sortedRevisions) {
     const recordId = rev.observationId ?? rev.revisionId
@@ -2230,9 +2283,8 @@ export function transcribeBedsideQuestionnaireFacts(
         const encoded = encodeQuestionnaireField(descriptor, legacyValues[descriptor.key])
         const factId = buildFactId('clinmesh-bedside-questionnaire', 'ClinicalRiskAssessment', recordId, recordVersion, descriptor.code)
         const supersedesFactId = previousFactIdByCode.get(descriptor.code) ?? null
-        previousFactIdByCode.set(descriptor.code, factId)
 
-        candidates.push({
+        pushCandidate({
           factId,
           category: 'bedside-questionnaire',
           itemCode: {
@@ -2259,18 +2311,19 @@ export function transcribeBedsideQuestionnaireFacts(
           verificationStatus: 'not-applicable',
           ingestedAt: rev.recordedAt,
           mappingVersion,
-        })
+        }, rev)
       }
     }
 
     for (const extra of rev.extraAnswers ?? []) {
       const code = normalizeBedsideItemCode(extra.code)
-      const encoded = encodeScalarQuestionnaireValue(code, extra.value, extra.unit)
+      const encoded = extra.presence === 'unknown'
+        ? { value: { rawText: '不详（患者答不清）', normalizedValue: null }, presence: 'unknown' as const }
+        : encodeScalarQuestionnaireValue(code, extra.value, extra.unit)
       const factId = buildFactId('clinmesh-bedside-questionnaire', 'BedsideQuestionnaire', recordId, recordVersion, code)
       const supersedesFactId = previousFactIdByCode.get(code) ?? null
-      previousFactIdByCode.set(code, factId)
 
-      candidates.push({
+      pushCandidate({
         factId,
         category: 'bedside-questionnaire',
         itemCode: {
@@ -2297,7 +2350,7 @@ export function transcribeBedsideQuestionnaireFacts(
         verificationStatus: 'not-applicable',
         ingestedAt: rev.recordedAt,
         mappingVersion,
-      })
+      }, rev)
     }
   }
 
@@ -2491,7 +2544,7 @@ export function evaluateClinicalFactLedger(input: ClinicalFactLedgerEvaluationIn
   const conflictGroupMap = new Map<string, TranscribedClinicalFactCandidate[]>()
   for (const candidate of visibleCandidates) {
     if (supersededByMap.has(candidate.factId)) continue
-    if (candidate.recordStatus === 'entered-in-error' || candidate.presence === 'not-asked') continue
+    if (candidate.recordStatus === 'entered-in-error' || candidate.presence === 'not-asked' || candidate.presence === 'unknown') continue
     const specimenId = candidate.specimenOrSite?.specimenId
     if (!specimenId) continue
     const key = `${specimenId}::${candidate.itemCode.code}::${candidate.method ?? ''}`
@@ -2615,7 +2668,7 @@ export function evaluateClinicalFactLedger(input: ClinicalFactLedgerEvaluationIn
     const ineligibleReasons: string[] = []
     if (supersededByFactId !== null) ineligibleReasons.push('superseded')
     if (candidate.recordStatus === 'entered-in-error') ineligibleReasons.push('entered-in-error')
-    if (candidate.presence === 'not-asked') ineligibleReasons.push('not-asked')
+    if (candidate.presence === 'not-asked' || candidate.presence === 'unknown') ineligibleReasons.push(candidate.presence)
     if (latestVer?.decision === 'rejected') ineligibleReasons.push('clinician-rejected')
     if (isExternalUnverified) ineligibleReasons.push('external-unverified')
     if (isExpiredAtAsOf) ineligibleReasons.push('expired')
@@ -2699,6 +2752,7 @@ export function evaluateClinicalFactLedger(input: ClinicalFactLedgerEvaluationIn
       expiredCount: evaluatedFacts.filter(f => f.isExpiredAtAsOf).length,
       supersededCount: evaluatedFacts.filter(f => f.relation.supersededByFactId !== null).length,
       notAskedCount: evaluatedFacts.filter(f => f.presence === 'not-asked').length,
+      unknownCount: evaluatedFacts.filter(f => f.presence === 'unknown').length,
     },
   }
 }

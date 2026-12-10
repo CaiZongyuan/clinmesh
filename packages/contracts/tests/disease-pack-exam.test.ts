@@ -19,7 +19,7 @@ import {
 import { getHisOperation } from '@clinmesh/contracts/his-operations'
 
 describe('Disease Pack Exam & Standardized Report Contracts', () => {
-  it('defines all 5 failure layers, 7 exam categories, and 7 public traps', () => {
+  it('defines all 5 failure layers, 7 exam categories, and 8 public traps', () => {
     expect(EXAM_FAILURE_LAYERS).toEqual([
       'data-normalization',
       'terminology-mapping',
@@ -44,6 +44,7 @@ describe('Disease Pack Exam & Standardized Report Contracts', () => {
       'missing-critical-lab',
       'external-spoof-as-internal',
       'inapplicable-population',
+      'unknown-not-negative',
     ])
     for (const layer of EXAM_FAILURE_LAYERS) {
       expect(examFailureLayerSchema.parse(layer)).toBe(layer)

@@ -39,6 +39,7 @@ export const EXAM_PUBLIC_TRAP_KINDS = [
   'missing-critical-lab',
   'external-spoof-as-internal',
   'inapplicable-population',
+  'unknown-not-negative',
 ] as const
 
 export const examPublicTrapKindSchema = z.enum(EXAM_PUBLIC_TRAP_KINDS)

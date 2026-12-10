@@ -1359,13 +1359,14 @@ export function recordOutpatientRiskAssessment(input: {
   encounterVersion: string
   expectedRevision: number
   fields: ClinicalRiskAssessmentFieldsInput
+  questionnaireAnswers?: import('@clinmesh/contracts/clinical-scores').BedsideQuestionnaireValueInput[]
 }, idempotencyKey: string) {
   return apiMutation(
     `/api/his/v1/encounters/${encodeURIComponent(input.encounterId)}/risk-assessment`,
     outpatientRiskAssessmentResponseSchema,
     {
       expectedVersions: { [`Encounter/${input.encounterId}`]: input.encounterVersion },
-      input: { expectedRevision: input.expectedRevision, fields: input.fields },
+      input: { expectedRevision: input.expectedRevision, fields: input.fields, ...(input.questionnaireAnswers === undefined ? {} : { questionnaireAnswers: input.questionnaireAnswers }) },
     },
     { idempotencyKey, method: 'PUT' },
   )

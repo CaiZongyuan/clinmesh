@@ -5,7 +5,7 @@ import type {
   ClinicalScoreSourceReference,
 } from '@clinmesh/contracts/clinical-scores'
 import { shanghaiBusinessDate } from '@clinmesh/contracts/scenario'
-import { normalizeBedsideItemCode } from '@clinmesh/core/clinical-fact-ledger'
+import { LEGACY_BEDSIDE_QUESTIONNAIRE_FIELDS, normalizeBedsideItemCode } from '@clinmesh/core/clinical-fact-ledger'
 import { z } from 'zod'
 import type { GuidelinePatientPopulation } from './guideline-corpus-policy.ts'
 
@@ -121,6 +121,20 @@ export function mergeRiskValues(
   }
 }
 
+export function riskFieldsToQuestionnaireAnswers(
+  fields: ClinicalRiskAssessmentFieldsInput,
+  answers: readonly BedsideQuestionnaireValueInput[] = [],
+): BedsideQuestionnaireValueInput[] {
+  const byCode = new Map<string, BedsideQuestionnaireValueInput>(answers.map(answer => [normalizeBedsideItemCode(answer.code), answer]))
+  const effectiveFields = mergeQuestionnaireAnswersIntoLegacyFields(fields, answers)
+  for (const { code, key } of LEGACY_BEDSIDE_QUESTIONNAIRE_FIELDS) {
+    const value = effectiveFields[key]
+    if (value === undefined || byCode.get(code)?.presence === 'unknown') continue
+    byCode.set(code, { code, ...(typeof value === 'boolean' ? { booleanValue: value } : typeof value === 'number' ? { numberValue: value } : { textValue: value }) })
+  }
+  return [...byCode.values()]
+}
+
 export function mergeQuestionnaireAnswersIntoLegacyFields(
   baseFields: ClinicalRiskAssessmentFieldsInput,
   answers: readonly BedsideQuestionnaireValueInput[] | undefined,
@@ -129,6 +143,11 @@ export function mergeQuestionnaireAnswersIntoLegacyFields(
   const next: ClinicalRiskAssessmentFieldsInput = { ...baseFields }
   for (const ans of answers) {
     const code = normalizeBedsideItemCode(ans.code)
+    const descriptor = LEGACY_BEDSIDE_QUESTIONNAIRE_FIELDS.find(field => field.code === code)
+    if (ans.presence === 'unknown' || (ans.booleanValue == null && ans.numberValue == null && ans.textValue == null)) {
+      if (descriptor !== undefined) next[descriptor.key] = null
+      continue
+    }
     if (code === 'killip-class' && next.killipClass === undefined) {
       if (ans.textValue === 'I' || ans.textValue === 'II' || ans.textValue === 'III' || ans.textValue === 'IV' || ans.textValue === null) {
         next.killipClass = ans.textValue

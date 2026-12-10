@@ -580,29 +580,31 @@ export function CaseDetail({
           </DoctorDraftScope></DoctorCasePanel>
 
           <DoctorCasePanel keepMounted={detail.consultation !== undefined} value="diagnosis"><DoctorDraftScope caseId={detail.caseId} kind="diagnosis" revision={clinicalReadOnly ? 0 : agentDraftHydrationRevisions['diagnosis'] ?? 0} locale={locale}>
-            {detail.consultation === undefined ? revisitWorkflow : catalog.isPending ? (
-              <Skeleton className="h-72 w-full" />
-            ) : catalog.isError ? (
-              <ErrorAlert
-                message={getWorkspaceErrorMessage(catalog.error, messages)}
-                title={getWorkspaceErrorTitle(catalog.error, messages, messages.consultationUnavailable)}
-              />
-            ) : (
-              <fieldset className="min-w-0 border-0 p-0" disabled={preparation?.submitting('diagnosis') === true}><DiagnosisPage
-                actions={diagnosisActions}
-                recommendationScope={recommendationScope}
-                recommendationRevision={recommendationRevision}
-                caseId={detail.caseId}
-                catalog={catalog.data.diagnoses}
-                encounter={detail.encounter}
-                elementId={encounterCompletionTargetElementIds.diagnosis}
-                key={`${detail.caseId}:${agentDraftHydrationRevisions.diagnosis ?? 0}`}
-                locale={locale}
-                messages={messages}
-                readOnly={clinicalReadOnly}
-                referenceSearch={referenceCatalogSearches.diagnoses}
-                state={detail.diagnosis}
-              />
+            <fieldset className="min-w-0 border-0 p-0" disabled={preparation?.submitting('diagnosis') === true}>
+              {detail.consultation === undefined ? revisitWorkflow : catalog.isPending ? (
+                <Skeleton className="h-72 w-full" />
+              ) : catalog.isError ? (
+                <ErrorAlert
+                  message={getWorkspaceErrorMessage(catalog.error, messages)}
+                  title={getWorkspaceErrorTitle(catalog.error, messages, messages.consultationUnavailable)}
+                />
+              ) : (
+                <DiagnosisPage
+                  actions={diagnosisActions}
+                  recommendationScope={recommendationScope}
+                  recommendationRevision={recommendationRevision}
+                  caseId={detail.caseId}
+                  catalog={catalog.data.diagnoses}
+                  encounter={detail.encounter}
+                  elementId={encounterCompletionTargetElementIds.diagnosis}
+                  key={`${detail.caseId}:${agentDraftHydrationRevisions.diagnosis ?? 0}`}
+                  locale={locale}
+                  messages={messages}
+                  readOnly={clinicalReadOnly}
+                  referenceSearch={referenceCatalogSearches.diagnoses}
+                  state={detail.diagnosis}
+                />
+              )}
               <SectionErrorBoundary
                 locale={locale}
                 resetKey={detail.caseId}
@@ -620,8 +622,8 @@ export function CaseDetail({
                   readOnly={clinicalReadOnly}
                   scope={recommendationScope}
                 />
-              </SectionErrorBoundary></fieldset>
-            )}
+              </SectionErrorBoundary>
+            </fieldset>
           </DoctorDraftScope></DoctorCasePanel>
 
           <DoctorCasePanel value="laboratory">

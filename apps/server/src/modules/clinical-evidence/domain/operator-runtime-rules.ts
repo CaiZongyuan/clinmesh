@@ -24,7 +24,7 @@ function effectiveTimestampRank(effectiveAt: string | null): number | null {
 
 /**
  * 过滤并确定性截取算子可评分事实：
- * - 存在态采用白名单，仅保留 `present` 与 `absent`（`not-asked` 与后续引入的 `unknown` 自动排除）；
+ * - 存在态采用白名单，仅保留 `present` 与 `absent`（`not-asked` 与 `unknown` 自动排除）；
  * - 仅保留 `eligibleForScoringAndRedLine === true`（未采信外院资料、过期与冲突事实自动排除）；
  * - 记录状态排除 `entered-in-error`（保持 `final`、`amended` 及后续 W4-2 `corrected` 可评分）；
  * - 仅保留属于算子声明 `inputCategories` 的事实；

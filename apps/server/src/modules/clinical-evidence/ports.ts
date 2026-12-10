@@ -272,7 +272,7 @@ export interface ClinicalEvidenceCdsReadPort {
     readonly recorded_at: string
     readonly revision: number
     readonly subject_id: string
-    readonly subject_kind: 'outpatient' | 'inpatient'
+    readonly subject_kind: ClinicalFactSubjectKind
   }>
 }
 
@@ -547,14 +547,14 @@ export interface ClinicalEvidenceDiseasePackRuntimePort {
   executePackOperator(input: ExecuteDiseasePackOperatorInput): Promise<PlatformOperatorResult>
   readExitMetadata(
     context: Pick<ActorContext, 'workspaceId' | 'epoch'>,
-    subjectKind: 'outpatient' | 'inpatient',
+    subjectKind: ClinicalFactSubjectKind,
     subjectId: string,
     packId: string,
     asOf?: string,
   ): { exited: boolean; exitSummaryDelivered: boolean; matchedFactIds: string[] }
   markExitSummaryDelivered(
     context: Pick<ActorContext, 'workspaceId' | 'epoch'>,
-    subjectKind: 'outpatient' | 'inpatient',
+    subjectKind: ClinicalFactSubjectKind,
     subjectId: string,
     packId: string,
   ): void

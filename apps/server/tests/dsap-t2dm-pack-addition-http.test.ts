@@ -417,7 +417,7 @@ describe('DSAP Standalone Pure-JSON T2DM Renal Care Pack Addition', () => {
     expect(cadCards.some(c => c.sideBySideGroupKey !== null)).toBe(true)
     expect(dmCards.some(c => c.sideBySideGroupKey !== null)).toBe(true)
 
-    // 4. Full exam suite & 7 public traps pass across all active packs with 0 coronary regression and 0 LLM calls
+    // 4. Full exam suite & 8 public traps pass across all active packs with 0 coronary regression and 0 LLM calls
     const adminCookie = await fixture.login('admin')
     const examRes = await fixture.runtime.app.request('/api/his/v1/admin/disease-packs/exam/run', {
       body: JSON.stringify({}),
@@ -434,7 +434,7 @@ describe('DSAP Standalone Pure-JSON T2DM Renal Care Pack Addition', () => {
     expect(examData.llmInvocationCount).toBe(0)
     expect(prepared.modelCalls).toBe(0)
     expect(examData.report.activePacksRegressionPassed).toBe(true)
-    expect(examData.report.publicTrapRun.passedTraps).toBe(7)
+    expect(examData.report.publicTrapRun.passedTraps).toBe(8)
     expect(examData.report.packAdditionAudit.platformChangesZero).toBe(true)
 
     const t2dmExamRun = examData.report.packRuns.find(r => r.packId === 't2dm-renal-care')

@@ -355,6 +355,7 @@ function makeLedger(facts: ClinicalFact[], asOf = '2026-08-24T12:00:00+08:00'): 
       expiredCount: facts.filter(f => f.isExpiredAtAsOf).length,
       externalUnverifiedCount: facts.filter(f => f.qualityFlags.includes('external-unverified')).length,
       notAskedCount: facts.filter(f => f.presence === 'not-asked').length,
+      unknownCount: facts.filter(f => f.presence === 'unknown').length,
       supersededCount: 0,
       suspiciousCount: facts.filter(f => f.qualityFlags.includes('suspicious')).length,
       totalFacts: facts.length,
@@ -953,6 +954,14 @@ describe('disease-pack contracts, validator, overlay & runtime evaluators', () =
     ])
     const ready = evaluateTaskReadiness(merged, 'pci-preop-guideline-advice', readyLedger)
     expect(ready.status).toBe('ready')
+    for (const presence of ['unknown', 'not-asked'] as const) {
+      const missingLedger = makeLedger(readyLedger.facts.map(f => f.factId === 'smoke-never' ? { ...f, presence, value: { rawText: '答不清', normalizedValue: null } } : f))
+      const missing = evaluateTaskReadiness(merged, 'pci-preop-guideline-advice', missingLedger)
+      expect(missing.status).toBe('missing-secondary')
+      expect(missing.missingSecondaryItems[0]?.ineligibleReasons).toContain(presence)
+      expect(evaluatePackTrigger({ kind: 'fact', itemCodes: ['smoking-status'], presence: 'absent', requireEligible: false }, missingLedger).matched).toBe(false)
+      expect(evaluatePackTrigger({ kind: 'fact', itemCodes: ['smoking-status'], presence: 'present', requireEligible: false }, missingLedger).matched).toBe(false)
+    }
     expect(ready.canProceed).toBe(true)
     expect(ready.annotations).toEqual([])
 

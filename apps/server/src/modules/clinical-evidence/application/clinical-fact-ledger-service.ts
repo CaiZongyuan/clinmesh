@@ -12,13 +12,12 @@ import {
   type PatientClinicalFactSubjectKind,
   type RecordClinicalFactVerificationBody,
 } from '@clinmesh/contracts/clinical-fact-ledger'
-import { bedsideQuestionnaireValueInputSchema, clinicalRiskAssessmentValuesSchema } from '@clinmesh/contracts/clinical-scores'
+import { bedsideQuestionnaireSnapshotSchema, clinicalRiskAssessmentValuesSchema } from '@clinmesh/contracts/clinical-scores'
 import { fhirResourceSchema } from '@clinmesh/contracts/fhir'
 import {
   applyApprovedExactConceptMappingToCandidate,
   diagnosticReportVersionKey,
   evaluateClinicalFactLedger,
-  LEGACY_BEDSIDE_QUESTIONNAIRE_FIELDS,
   normalizeBedsideItemCode,
   observationVersionKey,
   resolveCanonicalItemCode,
@@ -27,7 +26,6 @@ import {
   transcribeLocalFhirFacts,
   transcribeVisibleSourceHistoryFacts,
   type ActivePackPromptItemInput,
-  type BedsideQuestionnaireExtraAnswerInput,
   type FhirAllergyIntoleranceLike,
   type FhirCodeableConceptLike,
   type FhirConditionLike,
@@ -250,7 +248,7 @@ export interface ClinicalFactLedgerReadPort {
     readonly recorded_at: string
     readonly revision: number
     readonly subject_id: string
-    readonly subject_kind: 'outpatient' | 'inpatient'
+    readonly subject_kind: ClinicalFactSubjectKind
   }>
 }
 
@@ -752,8 +750,8 @@ export class ClinicalFactLedgerService {
     }
 
     const recordedCodes = new Set(
-      bedsideCandidates
-        .filter(c => c.category === 'bedside-questionnaire' && c.presence !== 'not-asked')
+      baseLedger.facts
+        .filter(c => c.category === 'bedside-questionnaire')
         .map(c => normalizeBedsideItemCode(c.itemCode.code)),
     )
     const unaskedCandidates = synthesizeUnaskedQuestionnaireCandidates({
@@ -1638,57 +1636,41 @@ export class ClinicalFactLedgerService {
       else byCaseId.set(row.case_id, [row])
     }
 
-    const legacyCodes = new Set(LEGACY_BEDSIDE_QUESTIONNAIRE_FIELDS.map(field => field.code))
     const answerRows = this.#readPort?.listPatientBedsideQuestionnaireAnswers(context, patientId) ?? []
-
-    const extrasBySubject = new Map<string, Array<(typeof answerRows)[number]>>()
-    for (const row of answerRows) {
-      const key = `${row.subject_kind}:${row.subject_id}`
-      const list = extrasBySubject.get(key)
-      if (list) list.push(row)
-      else extrasBySubject.set(key, [row])
-    }
-
-    const candidates: TranscribedClinicalFactCandidate[] = []
+    const revisionsBySubject = new Map<string, Parameters<typeof transcribeBedsideQuestionnaireFacts>[0]['revisions'][number][]>()
     for (const [caseId, caseRows] of byCaseId) {
-      candidates.push(...transcribeBedsideQuestionnaireFacts({
-        revisions: caseRows.map(row => ({
-          revisionId: `${caseId}-rev-${row.revision}`,
-          revisionNumber: row.revision,
-          recordedAt: row.recorded_at,
-          observationId: row.observation_id,
-          observationVersion: row.observation_version,
-          values: clinicalRiskAssessmentValuesSchema.parse(JSON.parse(row.assessment_json)),
+      const answerSubject = answerRows.find(row => row.subject_id === caseId && (row.subject_kind === 'outpatient' || row.subject_kind === 'inpatient'))
+      const subjectKey = answerSubject === undefined ? `legacy:${caseId}` : `${answerSubject.subject_kind}:${caseId}`
+      revisionsBySubject.set(subjectKey, caseRows.map(row => ({
+        revisionId: `${caseId}-rev-${row.revision}`,
+        revisionNumber: row.revision,
+        recordedAt: row.recorded_at,
+        observationId: row.observation_id,
+        observationVersion: row.observation_version,
+        values: clinicalRiskAssessmentValuesSchema.parse(JSON.parse(row.assessment_json)),
+      })))
+    }
+    for (const row of answerRows) {
+      const snapshot = bedsideQuestionnaireSnapshotSchema.parse(JSON.parse(row.answers_json))
+      const parsedAnswers = snapshot.answers
+      const subjectKey = `${row.subject_kind}:${row.subject_id}`
+      const revisions = revisionsBySubject.get(subjectKey) ?? []
+      revisions.push({
+        ...('changedCodes' in snapshot ? { changedCodes: snapshot.changedCodes, riskObservationId: snapshot.riskObservationId, riskWritten: snapshot.riskWritten } : {}),
+        extraAnswers: parsedAnswers.map(answer => ({
+          code: normalizeBedsideItemCode(answer.code),
+          ...(answer.presence === undefined ? {} : { presence: answer.presence }),
+          value: answer.booleanValue ?? answer.numberValue ?? answer.textValue ?? null,
         })),
-      }))
+        observationId: `questionnaire-${row.subject_kind}:${row.subject_id}-rev-${row.revision}`,
+        observationVersion: String(row.revision),
+        recordedAt: row.recorded_at,
+        revisionId: `${row.subject_kind}:${row.subject_id}-q-rev-${row.revision}`,
+        revisionNumber: row.revision,
+      })
+      revisionsBySubject.set(subjectKey, revisions)
     }
-
-    for (const [subjectKey, subjectRows] of extrasBySubject) {
-      const subjectId = subjectRows[0]!.subject_id
-      const skipLegacyForSubject = byCaseId.has(subjectId)
-      candidates.push(...transcribeBedsideQuestionnaireFacts({
-        revisions: subjectRows.map(row => {
-          const parsedAnswers = z.array(bedsideQuestionnaireValueInputSchema).parse(JSON.parse(row.answers_json))
-          const extraAnswers: BedsideQuestionnaireExtraAnswerInput[] = []
-          for (const answer of parsedAnswers) {
-            const code = normalizeBedsideItemCode(answer.code)
-            if (skipLegacyForSubject && legacyCodes.has(code)) continue
-            const scalar = answer.booleanValue ?? answer.numberValue ?? answer.textValue ?? null
-            extraAnswers.push({ code, value: scalar })
-          }
-          return {
-            extraAnswers,
-            observationId: `questionnaire-${subjectKey}-rev-${row.revision}`,
-            observationVersion: String(row.revision),
-            recordedAt: row.recorded_at,
-            revisionId: `${subjectKey}-q-rev-${row.revision}`,
-            revisionNumber: row.revision,
-          }
-        }),
-      }))
-    }
-
-    return candidates
+    return [...revisionsBySubject.values()].flatMap(revisions => transcribeBedsideQuestionnaireFacts({ revisions }))
   }
 
   #loadClinicianVerifications(
