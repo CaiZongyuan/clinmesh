@@ -109,7 +109,7 @@ clinmesh service complete --input @service-completion.json --idempotency-key <ke
 
 ECG（12 导联心电图）、TTE（经胸超声心动图）和甲状腺及颈部淋巴结彩色多普勒超声使用 `examination` 独立申请。先查当前病例服务目录，保存服务与指征草稿，再用草稿当前版本签发。收费员按原费用收款或办理医保，足额确定资金后才执行。报告只读，以冻结的 `findings`、`impression` 和 `results` 提供文字与结构化结果。甲状腺超声缺少预置仿真结果时，申请进入 `generation-failed` 并返回 `INVESTIGATION_UNSUPPORTED`，可按原申请办理取消。
 
-作者定义病例必须提供完整精确真值；普通 Synthea 成人病例缺少完整精确真值且存在心血管阳性事实时，申请进入 generation-failed，不会补造正常报告；INVESTIGATION_TRUTH_INCOMPATIBLE 与 INVESTIGATION_UNSUPPORTED 先保留原失败事实并重新评估检查需求，不通过重复开单绕过。其他可恢复执行故障按当前 Task 与申请版本重试原申请，保留原费用与结果快照。已签发报告用 examination-report acknowledge 确认已阅；该确认只表示阅读文字和结构化结果，完诊前必须处理所有未完成申请与未阅报告。取消与资金冲突按[共享收费与取消步骤](references/clinical-workflows.md#outpatient-investigation-billing-and-cancellation)处理。
+作者定义病例必须提供完整精确真值；普通 Synthea 成人病例缺少完整精确真值且存在心血管阳性事实时，申请进入 generation-failed，不会补造正常报告；INVESTIGATION_TRUTH_INCOMPATIBLE 与 INVESTIGATION_UNSUPPORTED 先保留原失败事实并重新评估检查需求，不通过重复开单绕过。其他可恢复执行故障按当前 Task 与申请版本重试原申请，保留原费用与结果快照。已签发报告（`final` / `amended` / `corrected`）用 `examination-report acknowledge` 确认已阅；该确认只表示阅读文字和结构化结果，完诊前必须处理所有未完成申请与未阅报告。报告更正（`examination-report correct`）属 `high-risk-write`，只允许人类管理员按当前最新已签报告编号提交完整的更正后报告内容与原因，产出状态为 `corrected` 的新报告并要求重新确认。取消与资金冲突按[共享收费与取消步骤](references/clinical-workflows.md#outpatient-investigation-billing-and-cancellation)处理。
 
 ```bash
 clinmesh doctor case examination-services list --case-id <case-id>
@@ -119,6 +119,7 @@ clinmesh encounter examination-request issue --input @examination-issue.json --i
 clinmesh examination-request cancel --input @examination-cancel.json --idempotency-key <key>
 clinmesh examination-request retry --input @examination-retry.json --idempotency-key <key>
 clinmesh examination-report acknowledge --input @examination-acknowledgement.json --idempotency-key <key>
+clinmesh examination-report correct --input @examination-correction.json --idempotency-key <key> --yes
 ```
 
 `examination-draft.json`（使用当前目录中的 serviceId）：
@@ -141,6 +142,29 @@ clinmesh examination-report acknowledge --input @examination-acknowledgement.jso
   "expectedRequestVersion": 4,
   "diagnosticReportId": "synthetic-report",
   "diagnosticReportVersion": "1"
+}
+```
+
+`examination-correction.json`（仅管理员按最新已签报告编号提交完整更正后报告内容与原因）：
+
+```json
+{
+  "requestId": "synthetic-examination",
+  "expectedRequestVersion": 5,
+  "diagnosticReportId": "synthetic-report",
+  "diagnosticReportVersion": "1",
+  "reason": "复核心电图原始记录后更正心室率",
+  "conclusion": "窦性心律，未见明显 ST-T 改变。",
+  "results": [
+    {
+      "code": "ventricular-rate",
+      "display": "心室率",
+      "value": 76,
+      "unit": { "system": "http://unitsofmeasure.org", "code": "/min", "display": "次/分" },
+      "referenceRange": { "low": 60, "high": 100, "text": "60-100 bpm" },
+      "interpretation": "normal"
+    }
+  ]
 }
 ```
 
@@ -255,6 +279,22 @@ clinmesh command receipt get --operation-id encounter.risk-assessment.record --i
 ```
 
 `clinical-prompts dismiss` 支持可选字段 `ruleOutItemId`（按单条排雷清单项忽略并保持父提示卡处于 `active` 状态，需在 `GET .../clinical-prompts?includeDismissed=true` 下查看已忽略项详情）以及乐观并发字段 `expectedAuditId`（同一提示卡或排雷项已忽略时再次覆盖须传入当前 `auditId`，否则返回 `409` 冲突）；`clinical-prompts get` 仅返回拦截审计计数 `blockedAuditCount`（不回传被安全过滤拦截的卡名或详情），低危免检评分卡通过 `skippableItemCodes` 结构化声明可免检项目编码，且 `ruleOutItems` 携带可选声明/条件提示 `noteZh` 及最近一次部分或已完成结果摘要 `latestResult`（含数值、正常/异常与时间）。其中 `doctor.case.clinical-fact-verification.record`、`doctor.case.disease-packs.toggle`、`doctor.case.clinical-prompts.dismiss`、`doctor.case.bedside-questionnaire.record`、`encounter.risk-assessment.record` 以及四类门诊报告已阅确认（`laboratory-report.acknowledge`、`examination-report.acknowledge`、`imaging-report.acknowledge`、`pathology-report.acknowledge`）在 `hisOperationCatalog` 中均属 `risk: 'high-risk-write'` 且 `identities: ['human']`（human mode CLI 须传 `--yes`；Agent mode CLI 仅限 `sandbox` 下的 `evaluation` 授权直接写入并省略 `--yes`——CLI 在发业务 HTTP 请求前按固定顺序本地预检 `worldMode`、授权清单与 `purpose`，不符时以退出码 `3` 拒绝并不发业务请求，与服务端网关一致：清单外返回 `OPERATION_NOT_ALLOWED`，`assist` 授权签发或清单内写操作返回 `OPERATION_IDENTITY_NOT_ALLOWED`，`evaluation` 令牌在 `live` 失效返回 `401 AGENT_TOKEN_INVALID`；内置临床助手会 Park 挂起等待医生一键确认；可选代码执行默认关闭，开启后仅允许编排只读查询（`mode: 'query'`），所有草稿、预检与写入操作均仅允许模型直接调用），而 `encounter.clinical-document.sign.cancel`（仅撤回尚未消费的签署准备，为唯一保留 `identities: ['agent', 'human']` 的写命令）及草稿保存、预检与重试操作保持 `risk: 'write'`（其中草稿与其余 `command` 写操作同样仅限 `sandbox` 下的 `evaluation` 授权直接写入，只读 `query` 与 `preview` 保持 `['agent', 'human']`）。
+
+`bedside-questionnaire.json` 不详合成示例（用受信病例和版本替换占位值）：
+
+```json
+{
+  "caseId": "<case-id>",
+  "encounterVersion": "1",
+  "expectedRevision": 0,
+  "answers": [
+    { "code": "smoking-status", "presence": "unknown" },
+    { "code": "angina-episodes-24h", "presence": "unknown" }
+  ]
+}
+```
+
+已问但答不清用 `presence: "unknown"`，不携带布尔、数值或文本答案；原始回答文字保留在原出处。省略标记且答案为空仍为 `not-asked`（尚未询问），明确“否”为 `absent`，数值 0 保留其概念语义。不详覆盖旧已知值；清空和补录均产生修订。`encounter risk-assessment record` 也可通过 `questionnaireAnswers` 传同类答案，计算字段为 null；未知与未问在医生核验后仍不参与评分或红线，总账 `unknownCount` 单独统计不详。明确答案须匹配旧风险概念的类型、枚举与数值范围，且仅携带一个非空值；如吸烟状态用 `textValue`，不能用布尔值。矛盾、类型或取值错误均返回 `INVALID_INPUT`，整次写入不改变原事实；核对输入后沿用当前确认、幂等键与冲突恢复流程。
 
 `risk-assessment.json` 合成示例；使用当前受信 `encounterId`、`encounterVersion` 与 `expectedRevision`（初次为 `0`，冲突返回 `WORKFLOW_CONFLICT` 时重读刷新后重试；`priorBleedingHistory` 取 `"spontaneous" | "non-spontaneous" | "negative"`，仅自发性出血计入 PRECISE-DAPT 出血史，外伤或手术出血填 `"non-spontaneous"`）：
 

@@ -11,6 +11,7 @@ import {
   imagingRequestStateSchema,
   imagingServiceSnapshotSchema,
   issueImagingRequestResponseSchema,
+  signedDiagnosticReportStatusSchema,
   type ApiConflict,
   type ImagingServiceSnapshot,
 } from '@clinmesh/contracts/his'
@@ -43,6 +44,7 @@ import type {
   ReportRevisionRow,
 } from '../infra/diagnostics-repository.ts'
 import {
+  DIAGNOSTICS_REPORT_CORRECTED_HOOK,
   DIAGNOSTICS_REPORT_PUBLISHED_HOOK,
   type DiagnosticsContextPort,
   type DiagnosticsLegacyDraftOwnershipGuard,
@@ -907,8 +909,23 @@ export class ImagingRequestService {
         this.#assertRole(input.context, ['outpatient-doctor'])
         const request = this.#repository.findImagingRequestRow(input.context, input.requestId)
         if (request !== undefined) {
-          this.#host.assertCaseResponsibility(input.context, request.case_id)
+          this.#requests.assertCanAcknowledge(
+            imagingRequestPolicy,
+            input.context,
+            request,
+            input.diagnosticReportId,
+          )
         }
+      },
+      beforeReplay: () => {
+        this.#assertRole(input.context, ['outpatient-doctor'])
+        const request = this.#requiredRequest(input.context, input.requestId)
+        this.#requests.assertCanReplayAcknowledgement(
+          imagingRequestPolicy,
+          input.context,
+          request,
+          input.diagnosticReportId,
+        )
       },
       context: input.context,
       dataSchema: acknowledgeImagingReportResponseSchema.shape.data,
@@ -1052,6 +1069,18 @@ export class ImagingRequestService {
           conflict(request.status),
         )
       }
+      const sourceReportResource = transaction.fhir.read(
+        input.context,
+        'DiagnosticReport',
+        input.diagnosticReportId,
+      )
+      if (!signedDiagnosticReportStatusSchema.safeParse(sourceReportResource.status).success) {
+        throw createDiagnosticsWorkflowError(
+          this.#contextPort,
+          'WORKFLOW_CONFLICT',
+          'Only a signed imaging report can be corrected',
+        )
+      }
       const current = this.#reportContent(input.context, input.diagnosticReportId)
       const assetId = this.#repository.findImagingStudyAssetId(input.context, current.study_id)
       // 更正不能更换像素，也不能重发同一份内容。
@@ -1069,6 +1098,7 @@ export class ImagingRequestService {
         result,
         serviceCode: service.code,
         serviceName: service.name,
+        status: 'corrected',
         studyId: current.study_id,
       })
       const provenance = transaction.fhir.createImmutable(input.context, {
@@ -1093,6 +1123,15 @@ export class ImagingRequestService {
           revisionOfDiagnosticReportId: input.diagnosticReportId,
         },
       )
+      transaction.publishHook(DIAGNOSTICS_REPORT_CORRECTED_HOOK, {
+        kind: 'imaging',
+        requestId: request.request_id,
+        caseId: request.case_id,
+        context: input.context,
+        previousReportReference: `DiagnosticReport/${input.diagnosticReportId}/_history/${sourceReportResource.meta?.versionId ?? '1'}`,
+        reportReference: `DiagnosticReport/${report.id}/_history/${report.meta?.versionId ?? '1'}`,
+        status: 'corrected',
+      })
       return {
         data: {
           diagnosticReportId: report.id!,
@@ -1121,12 +1160,19 @@ export class ImagingRequestService {
     transaction: CommandTransaction,
     context: ActorContext,
     request: ImagingRequestRow,
-    input: { now: string; result: ImagingResult; serviceCode: string; serviceName: string; studyId: string },
+    input: {
+      now: string
+      result: ImagingResult
+      serviceCode: string
+      serviceName: string
+      status?: 'final' | 'corrected' | undefined
+      studyId: string
+    },
   ): FhirResource {
     const report = transaction.fhir.create(context, {
       resourceType: 'DiagnosticReport',
       id: uuidv7(),
-      status: 'final',
+      status: input.status ?? 'final',
       category: [{
         coding: [{ code: 'RAD', display: 'Radiology', system: 'http://terminology.hl7.org/CodeSystem/v2-0074' }],
       }],
@@ -1319,7 +1365,7 @@ export class ImagingRequestService {
               revisionOfDiagnosticReportId: entry.revision.revision_of_diagnostic_report_id,
               revisionReason: entry.revision.reason,
             }),
-        status: 'final',
+        status: signedDiagnosticReportStatusSchema.parse(resource.status),
         studyId: content.study_id,
         technique: content.technique,
       })

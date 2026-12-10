@@ -45,6 +45,12 @@ import type { ExaminationRequestService } from './examination-request-service.ts
 import type { ImagingRequestService } from './imaging-request-service.ts'
 import type { OutpatientLaboratoryService } from './outpatient-laboratory-service.ts'
 
+const inpatientRequestPolicies = {
+  laboratory: laboratoryRequestPolicy,
+  imaging: imagingRequestPolicy,
+  examination: examinationRequestPolicy,
+}
+
 export interface InpatientInvestigationsOptions {
   readonly catalog: HospitalCatalogRepository
   readonly commands: CommandExecutor
@@ -442,11 +448,7 @@ export class InpatientInvestigations {
           '检查申请或执行任务版本已变化',
         )
       }
-      const policy = request.request_kind === 'imaging'
-        ? imagingRequestPolicy
-        : request.request_kind === 'examination'
-          ? examinationRequestPolicy
-          : laboratoryRequestPolicy
+      const policy = inpatientRequestPolicies[request.request_kind]
       const now = this.#contextPort.virtualTime(context)
       let effects: CommandEffect[] = []
       if (action === 'send') {
@@ -525,11 +527,39 @@ export class InpatientInvestigations {
       dataSchema: inpatientInvestigationsSchema,
       authorize: () => {
         this.#inpatientHost.assertRole(context, ['inpatient-doctor'])
-        this.#inpatientHost.admissionBinding(context, input.admissionId)
+        const request = this.#repository.findInpatientInvestigationRequest(context, input.admissionId, input.requestId)
+        if (request !== undefined) {
+          const policy = inpatientRequestPolicies[request.request_kind]
+          this.#requests.assertCanAcknowledge(policy, context, request, input.diagnosticReportId)
+        } else {
+          this.#inpatientHost.admissionBinding(context, input.admissionId)
+        }
+      },
+      beforeReplay: () => {
+        this.#inpatientHost.assertRole(context, ['inpatient-doctor'])
+        const request = this.#repository.findInpatientInvestigationRequest(context, input.admissionId, input.requestId)
+        if (request === undefined) {
+          throw createDiagnosticsInpatientError(
+            this.#contextPort,
+            'INPATIENT_INVESTIGATION_NOT_FOUND',
+            '未找到本次住院检查',
+            404,
+          )
+        }
+        const policy = inpatientRequestPolicies[request.request_kind]
+        this.#requests.assertCanReplayAcknowledgement(policy, context, request, input.diagnosticReportId)
       },
     }, transaction => {
       this.#inpatientHost.assertNotArchived(context, input.admissionId)
-      const request = this.request(context, input.admissionId, input.requestId)
+      const request = this.#repository.findInpatientInvestigationRequest(context, input.admissionId, input.requestId)
+      if (request === undefined) {
+        throw createDiagnosticsInpatientError(
+          this.#contextPort,
+          'INPATIENT_INVESTIGATION_NOT_FOUND',
+          '未找到本次住院检查',
+          404,
+        )
+      }
       const service = transaction.fhir.read(context, 'ServiceRequest', request.service_request_id)
       const task = transaction.fhir.read(context, 'Task', request.execution_task_id)
       if (service.meta!.versionId !== input.serviceRequestVersion || task.meta!.versionId !== input.taskVersion) {
@@ -539,11 +569,7 @@ export class InpatientInvestigations {
           '检查申请或执行任务版本已变化',
         )
       }
-      const policy = request.request_kind === 'imaging'
-        ? imagingRequestPolicy
-        : request.request_kind === 'examination'
-          ? examinationRequestPolicy
-          : laboratoryRequestPolicy
+      const policy = inpatientRequestPolicies[request.request_kind]
       const acknowledgement = this.#requests.acknowledge(
         policy,
         transaction,

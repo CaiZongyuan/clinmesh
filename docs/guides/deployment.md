@@ -43,9 +43,7 @@ pnpm reference:sync -- --check
 pnpm reference:sync
 ```
 
-开发态复用已验证的本地资料。某类资料缺失且对应资料源不可达时，该类输出一行跳过状态。未配置独立参考库时跳过参考目录与 DRG 同步，并可登录基础演示。
-
-在开发沙箱中，Server 启动校验发现已配置的参考库尚无任何发布时，临床目录使用内置最小合成夹具，诊断与检验目录为空，药品目录含 3 条合成药品。同步发布后重启 Server 即可使用外部临床目录。生产和 `live` 配置指向参考库时，找不到选定的 Release 仍会报告 `REFERENCE_RELEASE_NOT_FOUND`。开发沙箱中的参考库已有发布但找不到选定的 Release 时也会报告该错误。
+开发态复用已验证的本地资料。某类资料缺失且对应资料源不可达时，该类输出一行跳过状态。未配置、尚未创建或未发布临床目录的参考库会使开发沙箱启用内置种子 `clinmesh-preview-reference-seed-v1`。该发布在独立的内存 Reference SQLite 中导入和校验，覆盖三套官方专病包及门诊闭环。已同步全量参考库时，配置参考库路径并重启 Server，运行时会选用组合发布。显式配置的参考库已登记其他发布、但找不到所选发布号时，启动报告 `REFERENCE_RELEASE_NOT_FOUND`。生产 Server 与 `live` 按各自部署配置启动。
 
 ### 离线 DRG 资料核对
 
@@ -86,6 +84,8 @@ pnpm guidelines:prepare -- --restore-source coronary-01-2021
 pnpm guidelines:sync
 pnpm guidelines:sync -- --check
 ```
+
+开发沙箱在指南原文库缺失时，按官方专病包的版本指纹、来源文件哈希、版本、页码、定位及引文哈希核对知识主张和主题引文。能力矩阵显示「锚点指纹核验」。将指南原文库挂载到 `CLINMESH_GUIDELINE_DATABASE_PATH` 并重启 Server 后，状态切到「完整原文核验」，逐条执行既有指南用途、人群和原文匹配门禁。指纹清单的生成和检查步骤见[专病包制作手册](disease-pack-authoring.md#6-校验)。
 
 默认用途策略下固定包可检索全文为 `0`。内部测试环境可在 `.env` 显式设置 `CLINMESH_GUIDELINE_DEPLOYMENT_POLICY=internal-testing` 并重启 Server 启用锁定包中正文核验通过的可靠段落；`default` 策略下核实非商业科研用途后设置 `CLINMESH_GUIDELINE_NON_COMMERCIAL_USE=true` 仅启用 WHO 非商业许可段落。维护者对本地原始冠心病 PDF（按 `<sha256>.pdf` 放入目录并匹配 `data/manifests/local-guideline-sources.json`）做内部验证时，运行 `pnpm guidelines:local-sync -- --source-dir <原件目录> --database <指南库路径>` 并设置独立的 `CLINMESH_GUIDELINE_LOCAL_EVALUATION=true`。
 

@@ -16,6 +16,29 @@ async function readFile(path: string, encoding: 'utf8') {
   return (await readTextFile(path, encoding)).replaceAll('\r\n', '\n')
 }
 
+it('W4-3a：医生与住院不详示例符合目录输入，矛盾答案被拒绝', async () => {
+  for (const [skillName, marker, operationId] of [
+    ['clinmesh-doctor', '`bedside-questionnaire.json` 不详合成示例', 'doctor.case.bedside-questionnaire.record'],
+    ['clinmesh-inpatient', '`inpatient-bedside-questionnaire.json` 不详合成示例', 'inpatient.bedside-questionnaire.record'],
+  ] as const) {
+    const skill = await readFile(resolve(import.meta.dirname, `../skills/${skillName}/SKILL.md`), 'utf8')
+    const example: unknown = JSON.parse(skill.slice(skill.indexOf(marker)).match(/```json\n([^]*?)\n```/)![1]!)
+    const operation = getHisOperation(operationId)
+    expect(operation.input.safeParse(example).success).toBe(true)
+    expect(operation.summary).toContain('unknown')
+    const invalid = { ...(typeof example === 'object' && example !== null ? example : {}), answers: [{ code: 'smoking-status', presence: 'unknown', booleanValue: false }] }
+    expect(operation.input.safeParse(invalid).success).toBe(false)
+    expect(skill).toContain('unknownCount')
+    expect(skill).toContain('明确答案须匹配旧风险概念的类型、枚举与数值范围')
+    expect(skill).toContain('整次写入不改变原事实')
+    expect(operation.summary).toContain('INVALID_INPUT')
+  }
+  for (const operationId of ['encounter.risk-assessment.record', 'inpatient.risk-assessment.record'] as const) {
+    expect(getHisOperation(operationId).summary).toContain('questionnaireAnswers')
+    expect(getHisOperation(operationId).summary).toContain('INVALID_INPUT')
+  }
+})
+
 const expectedSkills = [
   'clinmesh-administrator',
   'clinmesh-billing',
@@ -27,6 +50,37 @@ const expectedSkills = [
   'clinmesh-shared',
   'clinmesh-triage',
 ]
+
+it('管理员排班 Skill 示例绑定真实目录、窗口输入、撤销原因和人类专属策略', async () => {
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-administrator/SKILL.md'), 'utf8')
+  const lines = commandLines(skill)
+  for (const [action, mode, risk] of [
+    ['list', 'query', 'read'], ['set', 'command', 'write'], ['revoke', 'command', 'write'],
+  ] as const) {
+    const operation = getHisOperation(`admin.duty-roster.${action}`)
+    const line = lines.find(item => item.startsWith(`clinmesh admin duty-roster ${action} `))
+    expect(line, action).toBeDefined()
+    expect(inspectExample(program, line!).operation?.id).toBe(operation.id)
+    expect(operation).toMatchObject({ ownerModule: 'identity', skill: 'clinmesh-administrator',
+      mode, risk, identities: ['human'], roles: ['administrator'], worlds: ['sandbox', 'live'] })
+    expect(operation.requirements.idempotency).toBe(action === 'list' ? 'none' : 'required')
+    expect(line).not.toContain('--yes')
+    const command = operation.cliPath.reduce((parent, name) => parent.commands.find(child => child.name() === name)!, program)
+    expect(command.options.some(option => option.long === '--yes'), action).toBe(false)
+    expect(() => assertCliOperationPolicy({ authMode: 'agent', grantOperationIds: [operation.id],
+      grantPurpose: 'evaluation', operation, worldMode: 'sandbox' })).toThrow(CliProblem)
+    if (action !== 'list') {
+      expect(lines.some(item => item.startsWith(`clinmesh command receipt get --operation-id ${operation.id} `))).toBe(true)
+    }
+  }
+  const example = skill.match(/`duty-roster-set\.json`[^]*?```json\n([^]*?)\n```/)
+  expect(example).not.toBeNull()
+  const input = JSON.parse(example![1]!)
+  expect(getHisOperation('admin.duty-roster.set').input.parse(input)).toMatchObject({ dutyKind: 'on-duty',
+    startsAt: '2026-08-25T00:00:00.000Z', endsAt: '2026-08-26T00:00:00.000Z' })
+  for (const code of ['DUTY_ROSTER_WINDOW_INVALID', 'DUTY_ROSTER_TARGET_INVALID', 'DUTY_ROSTER_ENTRY_NOT_FOUND']) expect(skill).toContain(code)
+})
 
 it('诊断清空示例绑定当前版本和幂等键，仅丢弃未确认草稿', async () => {
   const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
@@ -1215,16 +1269,23 @@ it('功能检查示例绑定当前草稿和报告版本，不接受报告正文�
     ['examination-request cancel', 'examination-request.cancel'],
     ['examination-request retry', 'examination-request.retry'],
     ['examination-report acknowledge', 'examination-report.acknowledge'],
+    ['examination-report correct', 'examination-report.correct'],
     ['doctor case history search', 'doctor.case.history.search'],
     ['doctor case history read', 'doctor.case.history.read'],
   ]) {
     const line = commandLines(skill).find(line => line.startsWith('clinmesh ' + path + ' '))
     expect(line, path).toBeDefined()
-    expect(inspectExample(program, line!).operation?.id).toBe(id)
+    const inspected = inspectExample(program, line!)
+    expect(inspected.operation?.id).toBe(id)
+    if (id === 'examination-report.correct') {
+      expect(inspected.operation?.risk).toBe('high-risk-write')
+      expect(line!.split(/\s+/)).toContain('--yes')
+    }
   }
   for (const [filename, id] of [
     ['examination-draft.json', 'encounter.examination-request.draft.set'],
     ['examination-acknowledgement.json', 'examination-report.acknowledge'],
+    ['examination-correction.json', 'examination-report.correct'],
   ]) {
     const start = skill.indexOf('`' + filename + '`')
     const example = skill.slice(start).match(/```json\n([^]*?)\n```/)
@@ -1648,6 +1709,7 @@ it('documents sandbox evaluation-only Agent direct-write boundaries across all 8
     'inbound.dead-letters.list',
   ])
   const humanOnlyQueryIds = new Set([
+    'admin.duty-roster.list',
     'admin.model-usage.feature-quotas.read',
   ])
   const systemAllowedWriteIds = new Set([

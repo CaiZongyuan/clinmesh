@@ -140,6 +140,26 @@ rules:
     producedEvents: []
     triggeredBehaviors: []
 
+  - id: RULE-REPORT-ACK-AUTHORIZATION
+    name: 当前报告已阅访问与复核授权规则
+    alias: 报告已阅授权规则
+    ruleType: POLICY
+    scope: CROSS_OBJECT
+    version: "1.0"
+    description: 执业医生对所属病例具有写权限或获报告复核授权时可已阅当前已签报告；重复已阅只返回首次确认事实，同键重放也须重验当前授权及报告是否仍当前，交班失权或复核授权撤销返回 ROLE_NOT_ALLOWED，被取代旧版返回 WORKFLOW_CONFLICT。
+    referencedObjects:
+      - AGG-INVESTIGATION-REQUEST
+      - AGG-DIAGNOSTIC-REPORT
+    expression: 'actor.isPractitioner && (subjectWriteAllowed || reportReviewAuthorized) && report.isCurrent && report.status in ["final", "amended", "corrected"]'
+    violationMessage: 当前岗位无已阅权限（ROLE_NOT_ALLOWED），或目标报告已被取代（WORKFLOW_CONFLICT）。
+    reusedBy:
+      - BEH-LAB-REPORT-ACK
+    triggeredByEvents: []
+    producedEvents: []
+    triggeredBehaviors: []
+    uiValidationRefs:
+      - EV-DOC-ACK-LAB-REPORT
+
   - id: RULE-CARE-TEAM-TRANSFER-SCOPE
     name: 门诊照护团队同科室转交边界、人工直操与前置阻塞守卫规则
     alias: 门诊病例转交范围与守卫规则

@@ -197,4 +197,175 @@ describe('DoctorCompletedCaseLibrary prescription check elements', () => {
     expect(within(fallbackRow!).getByText('必要时（PRN）')).toBeTruthy()
     expect(within(fallbackRow!).getByText('24 片')).toBeTruthy()
   })
+
+  it('renders examination previousReports revision chain and correction reasons after post-completion corrections', async () => {
+    const patient = {
+      birthDate: '1978-06-12',
+      gender: 'male',
+      id: 'patient-completed-exam-rev-1',
+      identifier: 'CM-SYN-COMPLETED-EXAM-001',
+      name: '合成完诊检查更正患者',
+      synthetic: true,
+      versionId: '2',
+    } as const
+    const catalog = clinicalCatalogSchema.parse({
+      diagnoses: [],
+      laboratory: [],
+      medications: [],
+      prescriptionConclusionSupported: true,
+    })
+    const list = doctorCompletedCaseListSchema.parse({
+      items: [{
+        caseId: 'case-completed-exam-rev-1',
+        completedAt: '2026-08-24T09:00:00+08:00',
+        encounterId: 'encounter-completed-exam-rev-1',
+        encounterVersion: '6',
+        patient,
+      }],
+      page: 1,
+      pageSize: 20,
+      total: 1,
+    })
+    const detail = doctorCompletedCaseDetailSchema.parse({
+      caseId: 'case-completed-exam-rev-1',
+      clinicalDocuments: [],
+      completedAt: '2026-08-24T09:00:00+08:00',
+      encounter: {
+        id: 'encounter-completed-exam-rev-1',
+        status: 'completed',
+        versionId: '6',
+      },
+      examinationRequests: [{
+        id: 'exam-req-completed-1',
+        indication: '活动后心悸复查',
+        authoredAt: '2026-08-24T08:10:00+08:00',
+        previousReports: [
+          {
+            diagnosticReportId: 'exam-report-v1',
+            diagnosticReportVersion: '1',
+            examinedAt: '2026-08-24T08:20:00+08:00',
+            findings: '心室率：72次/分',
+            impression: '第一版结论：窦性心律正常。',
+            issuedAt: '2026-08-24T08:25:00+08:00',
+            results: [{
+              code: 'ventricular-rate',
+              display: '心室率',
+              interpretation: 'normal',
+              referenceRange: { low: 60, high: 100, text: '60-100 bpm' },
+              unit: { code: '/min', display: '次/分', system: 'http://unitsofmeasure.org' },
+              value: 72,
+            }],
+            revisionNumber: 1,
+            status: 'final',
+            technique: '常规十二导联心电图',
+          },
+          {
+            diagnosticReportId: 'exam-report-v2',
+            diagnosticReportVersion: '1',
+            examinedAt: '2026-08-24T09:30:00+08:00',
+            findings: '心室率：78次/分',
+            impression: '第二版结论：窦性心律，轻度 ST 段压低。',
+            issuedAt: '2026-08-24T09:35:00+08:00',
+            results: [{
+              code: 'ventricular-rate',
+              display: '心室率',
+              interpretation: 'normal',
+              referenceRange: { low: 60, high: 100, text: '60-100 bpm' },
+              unit: { code: '/min', display: '次/分', system: 'http://unitsofmeasure.org' },
+              value: 78,
+            }],
+            revisionNumber: 2,
+            revisionOfDiagnosticReportId: 'exam-report-v1',
+            revisionReason: '完诊后第一次复核波形更正',
+            status: 'corrected',
+            technique: '常规十二导联心电图',
+          },
+        ],
+        report: {
+          diagnosticReportId: 'exam-report-v3',
+          diagnosticReportVersion: '1',
+          examinedAt: '2026-08-24T10:10:00+08:00',
+          findings: '心室率：82次/分',
+          impression: '第三版结论：窦性心律，偶发房性期前收缩。',
+          issuedAt: '2026-08-24T10:15:00+08:00',
+          results: [{
+            code: 'ventricular-rate',
+            display: '心室率',
+            interpretation: 'normal',
+            referenceRange: { low: 60, high: 100, text: '60-100 bpm' },
+            unit: { code: '/min', display: '次/分', system: 'http://unitsofmeasure.org' },
+            value: 82,
+          }],
+          revisionNumber: 3,
+          revisionOfDiagnosticReportId: 'exam-report-v2',
+          revisionReason: '完诊后第二次复核节律条更正',
+          status: 'corrected',
+          technique: '常规十二导联心电图',
+        },
+        service: {
+          applicability: '成人心血管疾病评估与随访',
+          bodySite: '心脏',
+          code: 'ECG-12',
+          department: '心电图室',
+          examCode: 'ecg-12-lead',
+          id: 'examination-ecg-12-lead',
+          method: '常规十二导联心电图',
+          modality: 'ECG',
+          name: '十二导联心电图',
+          reportSections: ['technique', 'findings', 'impression'],
+          version: 1,
+        },
+        serviceRequestId: 'sr-completed-exam-1',
+        serviceRequestVersion: '2',
+        status: 'reported',
+        taskId: 'task-completed-exam-1',
+        taskVersion: '4',
+        version: 6,
+      }],
+      imagingRequests: [],
+      laboratoryRequests: [],
+      pathologyRequests: [],
+      patient,
+      timeline: [{
+        kind: 'encounter-completed',
+        occurredAt: '2026-08-24T09:00:00+08:00',
+        reference: 'Encounter/encounter-completed-exam-rev-1',
+        relatedReferences: [],
+      }],
+    })
+
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname === '/api/his/v1/catalogs/clinical') return Response.json(catalog)
+      if (url.pathname === '/api/his/v1/doctor/completed-cases') return Response.json(list)
+      if (url.pathname === '/api/his/v1/doctor/completed-cases/case-completed-exam-rev-1') return Response.json(detail)
+      throw new Error(`Unexpected completed-cases request: ${url.pathname}`)
+    }))
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+    clients.push(client)
+    const user = userEvent.setup()
+    render(
+      <QueryClientProvider client={client}>
+        <DoctorCompletedCaseLibrary
+          locale="zh-CN"
+          navigation={null}
+          onOpenCorrection={() => {}}
+          session={doctorSession}
+        />
+      </QueryClientProvider>,
+    )
+
+    await user.click(await screen.findByRole('button', { name: `查看病例 ${patient.name}` }))
+    expect(await screen.findByText('第三版结论：窦性心律，偶发房性期前收缩。')).toBeTruthy()
+    expect(screen.getByText(/更正原因：完诊后第二次复核节律条更正/)).toBeTruthy()
+    const summary = screen.getByText('历史报告 · 2')
+    expect(summary).toBeTruthy()
+    await user.click(summary)
+    expect(screen.getByText('第一版结论：窦性心律正常。')).toBeTruthy()
+    expect(screen.getByText('第二版结论：窦性心律，轻度 ST 段压低。')).toBeTruthy()
+    expect(screen.getByText(/更正原因：完诊后第一次复核波形更正/)).toBeTruthy()
+    expect(screen.queryByText('已更正')).toBeNull()
+  })
 })

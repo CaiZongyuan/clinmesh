@@ -714,6 +714,39 @@ const operationCliMetadataList = [
     version: 1,
   },
   {
+    cliPath: ['admin', 'duty-roster', 'list'],
+    id: 'admin.duty-roster.list',
+    identities: ['human'],
+    mode: 'query',
+    requirements: { expectedVersions: false, idempotency: 'none' },
+    risk: 'read',
+    roles: ['administrator'],
+    summary: '人类管理员按科室、岗位、值班类型和相交时间范围分页查询值班与备班记录',
+    version: 1,
+  },
+  {
+    cliPath: ['admin', 'duty-roster', 'set'],
+    id: 'admin.duty-roster.set',
+    identities: ['human'],
+    mode: 'command',
+    requirements: { expectedVersions: false, idempotency: 'required' },
+    risk: 'write',
+    roles: ['administrator'],
+    summary: '人类管理员为生效门诊医生设置科室值班或备班；UTC 毫秒左闭右开时间窗不超过 7 天，非法窗口返回 422 DUTY_ROSTER_WINDOW_INVALID',
+    version: 1,
+  },
+  {
+    cliPath: ['admin', 'duty-roster', 'revoke'],
+    id: 'admin.duty-roster.revoke',
+    identities: ['human'],
+    mode: 'command',
+    requirements: { expectedVersions: false, idempotency: 'required' },
+    risk: 'write',
+    roles: ['administrator'],
+    summary: '人类管理员填写原因撤销值班或备班，重复撤销返回首次撤销记录',
+    version: 1,
+  },
+  {
     cliPath: ['care-team', 'list'],
     id: 'care-team.list',
     identities: ['agent', 'human'],
@@ -1061,7 +1094,7 @@ const operationCliMetadataList = [
     requirements: { expectedVersions: false, idempotency: 'none' },
     risk: 'read',
     roles: ['outpatient-doctor'],
-    summary: '按当前就诊已激活专病包动态聚合去重后的通用床旁问答清单与已录状态（未问呈现 没问到 / not-asked）',
+    summary: '按当前就诊已激活专病包动态聚合去重后的通用床旁问答清单与四态已录状态（未问 not-asked；患者答不清 unknown）',
     version: 1,
   },
   {
@@ -1071,7 +1104,7 @@ const operationCliMetadataList = [
     requirements: { expectedVersions: true, idempotency: 'required' },
     risk: 'high-risk-write',
     roles: ['outpatient-doctor'],
-    summary: '按版本录入通用床旁专病问答答案（跨专病包去重并同步兼容既有 9 项风险评估与事实总账）',
+    summary: '按版本录入通用床旁专病问答答案，presence=unknown 表示不详且与非空答案互斥；同步既有 9 项风险评估 null 缺项与事实总账；旧概念类型、枚举或范围错误返回 INVALID_INPUT',
     version: 1,
   },
   {
@@ -1201,7 +1234,7 @@ const operationCliMetadataList = [
     requirements: { expectedVersions: true, idempotency: 'required' },
     risk: 'high-risk-write',
     roles: ['outpatient-doctor'],
-    summary: '按版本录入受审计门诊专病风险评估，未传项保持未记录',
+    summary: '按版本录入受审计门诊专病风险评估，未传项保留；questionnaireAnswers 支持 presence=unknown 不详（不得携带明确答案），计算字段保持 null；旧概念类型、枚举或范围错误返回 INVALID_INPUT',
     version: 1,
   },
   {
@@ -1630,6 +1663,19 @@ const operationCliMetadataList = [
     risk: 'high-risk-write',
     roles: ['outpatient-doctor'],
     summary: '确认已阅当前功能检查报告及其冻结的文字和结构化结果',
+    version: 1,
+  },
+  {
+    cliPath: ['examination-report', 'correct'],
+    id: 'examination-report.correct',
+    mode: 'command',
+    requirements: {
+      expectedVersions: true,
+      idempotency: 'required',
+    },
+    risk: 'high-risk-write',
+    roles: ['administrator'],
+    summary: '以管理员身份提交完整的更正后功能检查报告内容与原因，修订当前最新已签报告',
     version: 1,
   },
   {
@@ -3265,7 +3311,7 @@ const operationCliMetadataList = [
     requirements: { expectedVersions: true, idempotency: 'required' },
     risk: 'high-risk-write',
     roles: ['inpatient-doctor', 'ward-nurse'],
-    summary: '按版本录入受审计住院专病风险评估，未传项保持未记录（返回临床快照含药嘱routeCode）；修订冲突返回 INPATIENT_RISK_ASSESSMENT_CONFLICT',
+    summary: '按版本录入受审计住院专病风险评估，未传项保留；questionnaireAnswers 支持 presence=unknown 不详，计算字段保持 null（临床快照含药嘱routeCode）；修订冲突返回 INPATIENT_RISK_ASSESSMENT_CONFLICT；旧概念类型、枚举或范围错误返回 INVALID_INPUT',
     version: 3,
   },
   {
@@ -3285,7 +3331,7 @@ const operationCliMetadataList = [
     requirements: { expectedVersions: false, idempotency: 'none' },
     risk: 'read',
     roles: ['inpatient-doctor', 'ward-nurse', 'medical-records'],
-    summary: '按本次住院已激活专病包动态聚合去重后的通用床旁问答清单与已录状态（未问呈现 没问到 / not-asked）',
+    summary: '按本次住院已激活专病包动态聚合去重后的通用床旁问答四态清单，packMissing 保留 not-asked 未问与 unknown 患者答不清',
     version: 1,
   },
   {
@@ -3295,7 +3341,7 @@ const operationCliMetadataList = [
     requirements: { expectedVersions: true, idempotency: 'required' },
     risk: 'high-risk-write',
     roles: ['inpatient-doctor', 'ward-nurse'],
-    summary: '按版本录入住院通用床旁专病问答答案（兼容既有 9 项风险评估并写入临床事实总账）',
+    summary: '按版本录入住院通用床旁问答，presence=unknown 不详与非空答案互斥；同步 9 项风险评估 null 缺项与临床事实总账；旧概念类型、枚举或范围错误返回 INVALID_INPUT',
     version: 1,
   },
   {
@@ -3714,6 +3760,7 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
   'examination-request.cancel': 'clinmesh-doctor',
   'examination-request.retry': 'clinmesh-doctor',
   'examination-report.acknowledge': 'clinmesh-doctor',
+  'examination-report.correct': 'clinmesh-doctor',
   'encounter.imaging-request.draft.delete': 'clinmesh-doctor',
   'encounter.imaging-request.draft.set': 'clinmesh-doctor',
   'encounter.imaging-request.issue': 'clinmesh-doctor',
@@ -3782,6 +3829,9 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
   'identity-quarantine.confirm-merge': 'clinmesh-registration',
   'identity.staff-account.list': 'clinmesh-administrator',
   'identity.staff-account.create': 'clinmesh-administrator',
+  'admin.duty-roster.list': 'clinmesh-administrator',
+  'admin.duty-roster.set': 'clinmesh-administrator',
+  'admin.duty-roster.revoke': 'clinmesh-administrator',
   'care-team.list': 'clinmesh-doctor',
   'care-team.transfer': 'clinmesh-doctor',
   'clinical-changeset.read': 'clinmesh-doctor',
@@ -3838,6 +3888,7 @@ function handlerOwnerFor(
     || operation.id.startsWith('admin.integration-assessment.')
     || operation.id.startsWith('agent-write-approval.')
   ) return 'DataGovernanceService'
+  if (operation.id.startsWith('admin.duty-roster.')) return 'IdentityService'
   if (operation.id.startsWith('admin.model-usage.')) return 'ModelUsageService'
   if (operation.id === 'admin.pci-case.prepare' || operation.id.startsWith('admin.authored-case-pack.')) return 'ScenarioDataService'
   if (operation.id.startsWith('inpatient.')) return 'InpatientService'
@@ -3973,6 +4024,9 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   // identity
   'identity.staff-account.list': 'identity',
   'identity.staff-account.create': 'identity',
+  'admin.duty-roster.list': 'identity',
+  'admin.duty-roster.set': 'identity',
+  'admin.duty-roster.revoke': 'identity',
   'care-team.list': 'identity',
   'care-team.transfer': 'identity',
   // hospital-catalog
@@ -4101,6 +4155,7 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   'examination-request.cancel': 'diagnostics',
   'examination-request.retry': 'diagnostics',
   'examination-report.acknowledge': 'diagnostics',
+  'examination-report.correct': 'diagnostics',
   'doctor.case.imaging-services.list': 'diagnostics',
   'encounter.imaging-request.draft.set': 'diagnostics',
   'encounter.imaging-request.draft.delete': 'diagnostics',
@@ -4493,6 +4548,9 @@ export const HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS: ReadonlySet<string> = new 
   'agent-action.reject',
   'agent-write-approval.read',
   'agent-write-approval.update',
+  'admin.duty-roster.list',
+  'admin.duty-roster.set',
+  'admin.duty-roster.revoke',
   'care-team.transfer',
   'catalog.concept-mappings.approve',
   'catalog.concept-mappings.reject',

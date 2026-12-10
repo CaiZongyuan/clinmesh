@@ -1640,7 +1640,7 @@ export class OutpatientConsultationService {
       }
       for (const report of [...request.previousReports, ...(request.report === undefined ? [] : [request.report])]) {
         events.push({
-          kind: 'examination-report-issued',
+          kind: report.revisionNumber === 1 ? 'examination-report-issued' : 'examination-report-revised',
           occurredAt: report.issuedAt,
           reference: `DiagnosticReport/${report.diagnosticReportId}`,
           relatedReferences: [`ServiceRequest/${request.serviceRequestId}`],

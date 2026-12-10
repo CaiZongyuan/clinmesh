@@ -123,23 +123,26 @@ export async function runOutpatientPrescriptionBatchJourney({ page, browserApp, 
   await step('05 · 公开诊断操作复核流感后，刷新核对原两药，重新签批整张处方')
   await reopen()
   expect((await readCase()).diagnosis?.confirmation?.entries[0]?.catalogItemId).toBe(influenza.id)
-  let dropped = false
   await page.route('**/api/his/v1/clinical-changesets/actions/sign', async route => {
     const response = await route.fetch()
     expect(response.status()).toBe(200)
-    dropped = true
     await route.abort('failed')
   }, { times: 1 })
   await expect(signBar).toBeVisible()
   await signBar.getByRole('button', { name: '签批 (1)', exact: true }).click()
   const inlineConfirm = signBar.getByRole('button', { name: '确认签批', exact: true })
   await expect(inlineConfirm.or(summaryDialog)).toBeVisible()
-  if (await summaryDialog.isVisible()) {
-    await summaryDialog.getByRole('button', { name: '确认签批', exact: true }).click()
-  } else {
-    await inlineConfirm.click()
-  }
-  await expect.poll(() => dropped).toBe(true)
+  const [failedConfirmation] = await Promise.all([
+    page.waitForEvent('requestfailed', {
+      predicate: request => request.method() === 'POST'
+        && new URL(request.url()).pathname === '/api/his/v1/clinical-changesets/actions/sign',
+      timeout: 10_000,
+    }),
+    summaryDialog.isVisible().then(visible => visible
+      ? summaryDialog.getByRole('button', { name: '确认签批', exact: true }).click()
+      : inlineConfirm.click()),
+  ])
+  expect(failedConfirmation.failure()?.errorText).toBe('net::ERR_FAILED')
   expect(signPosts).toHaveLength(2)
   await step('06 · 整单已在服务端签批生效但响应丢失；刷新后读取服务端正式结果，无重复开具')
   await page.unroute('**/api/his/v1/clinical-changesets/actions/sign')

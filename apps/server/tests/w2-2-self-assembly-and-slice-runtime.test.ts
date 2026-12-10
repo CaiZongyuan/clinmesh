@@ -9,7 +9,8 @@ import { registrationCatalogSchema } from '@clinmesh/contracts/his'
 import { activeHisOperationsResponseSchema, hisOperationCatalog } from '@clinmesh/contracts/his-operations'
 import { afterEach, describe, expect, it } from 'vitest'
 import { z } from 'zod'
-import { LEGACY_WORLD_IMPORT_ALLOWLIST, verifyPackageBoundaries } from '../../../scripts/verify/verify-package-boundaries.ts'
+import { LEGACY_WORLD_IMPORT_ALLOWLIST } from '../../../scripts/verify/verify-package-boundaries.ts'
+import { verifyRepositoryPackageBoundaries } from './fixtures/package-boundaries.ts'
 import { FhirRepository } from '../src/infrastructure/sqlite/fhir-repository.ts'
 import {
   CommandExecutor,
@@ -145,7 +146,7 @@ describe('W2-2: full 17-module self-assembly, slice runtime overload, Outbox mis
 
     // 2. Ratchet permanently at 0 + full boundary check green
     expect(LEGACY_WORLD_IMPORT_ALLOWLIST).toEqual([])
-    const boundaryReport = verifyPackageBoundaries(REPO_ROOT)
+    const boundaryReport = verifyRepositoryPackageBoundaries(REPO_ROOT)
     expect(boundaryReport.errors).toEqual([])
 
     // 3. runtime.ts contains ZERO direct module service constructions

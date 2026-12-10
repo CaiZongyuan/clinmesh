@@ -48,6 +48,7 @@ export interface HospitalCatalogInjectedModuleOptions {
 
 export interface HospitalCatalogSelfAssembleModuleOptions {
   readonly referenceDataReader?: ReferenceDataReader
+  readonly historicalReferenceDataReader?: Pick<ReferenceDataReader, 'conceptById'>
   readonly offlineReferenceInventoryReader?: Pick<ReferenceDataReader, 'offlineInventories'>
   readonly activeReferenceReleaseId?: string
   readonly initialHospitalPack?: CompiledHospitalPack
@@ -126,7 +127,13 @@ export function createHospitalCatalogModule(options: HospitalCatalogModuleOption
             commands.auditRead(actorContext, 'reference.offline-inventories.read', { inventoryIds }, outcome)
           ),
           options.offlineReferenceInventoryReader,
+          options.historicalReferenceDataReader,
         )
+        if (context.worldMode === 'live'
+          && options.referenceDataReader !== undefined
+          && options.activeReferenceReleaseId !== undefined) {
+          referenceData.current()
+        }
         const referenceProvider = new SqliteReferenceProvider({
           ...(options.referenceDataReader === undefined ? {} : { reader: options.referenceDataReader }),
           ...(options.activeReferenceReleaseId === undefined ? {} : { defaultReleaseId: options.activeReferenceReleaseId }),

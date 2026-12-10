@@ -257,6 +257,8 @@ export interface CommandInvocation<Input, Data> {
   authorize?: () => void
   /** 可选提交前钩子：在业务写入与回执／审计写入之后、事务提交之前于同一 SQLite 事务内执行；抛错整事务回滚。 */
   beforeCommit?: CommandBeforeCommitHook<Data>
+  /** 可选重放前钩子：在命中既有已提交幂等回执且即将重放返回前于同一事务内校验当前授权与状态；抛错则阻止重放。 */
+  beforeReplay?: () => void
   context: ActorContext
   contextRequirement?: 'active' | 'current' | 'known'
   dataSchema: z.ZodType<Data>
@@ -1528,6 +1530,7 @@ export class CommandExecutor {
           if (invocation.replay === 'reject') {
             throw new CommandConflictError('The one-time command result cannot be replayed')
           }
+          invocation.beforeReplay?.()
           const response = storedCommandResponseSchema.extend({
             data: invocation.dataSchema,
           }).parse(JSON.parse(existing.response_json))

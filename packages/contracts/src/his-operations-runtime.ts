@@ -1,4 +1,8 @@
 import {
+  dutyRosterCommandResponseSchema, listDutyRosterQuerySchema, listDutyRosterResponseSchema,
+  revokeDutyRosterInputSchema, setDutyRosterInputSchema,
+} from './duty-roster.ts'
+import {
   agentActionApproveInputSchema,
   agentActionApproveResponseSchema,
   agentActionListQuerySchema,
@@ -264,6 +268,8 @@ import {
   cancelPathologyRequestRequestSchema,
   caseImagingServiceCatalogSchema,
   casePathologyServiceCatalogSchema,
+  correctExaminationReportRequestSchema,
+  correctExaminationReportResponseSchema,
   correctImagingReportRequestSchema,
   correctImagingReportResponseSchema,
   correctPathologyReportRequestSchema,
@@ -721,6 +727,9 @@ const retryExaminationRequestOperationInputSchema = retryExaminationRequestReque
 const acknowledgeExaminationReportOperationInputSchema = acknowledgeExaminationReportRequestSchema.shape.input
   .extend(imagingReportVersionInputShape).strict()
 
+const correctExaminationReportOperationInputSchema = correctExaminationReportRequestSchema.shape.input
+  .extend(imagingReportVersionInputShape).strict()
+
 const savePathologyRequestDraftOperationInputSchema = savePathologyRequestDraftRequestSchema.shape.input
   .extend(encounterVersionInputShape).strict()
 
@@ -1169,6 +1178,11 @@ const bodyEncoders = {
   'examination-report.acknowledge': (rawInput: unknown) => {
     const { diagnosticReportId, diagnosticReportVersion, requestId: _requestId, ...input }
       = acknowledgeExaminationReportOperationInputSchema.parse(rawInput)
+    return commandBody({ [`DiagnosticReport/${diagnosticReportId}`]: diagnosticReportVersion }, input)
+  },
+  'examination-report.correct': (rawInput: unknown) => {
+    const { diagnosticReportId, diagnosticReportVersion, requestId: _requestId, ...input }
+      = correctExaminationReportOperationInputSchema.parse(rawInput)
     return commandBody({ [`DiagnosticReport/${diagnosticReportId}`]: diagnosticReportVersion }, input)
   },
   'encounter.pathology-request.draft.set': (rawInput: unknown) => {
@@ -1719,6 +1733,27 @@ const rawOperationRuntimeDefinitions = [
     output: createStaffAccountResponseSchema,
   },
   {
+    id: 'admin.duty-roster.list',
+    http: { method: 'GET', path: '/api/his/v1/admin/duty-roster' },
+    input: listDutyRosterQuerySchema,
+    output: listDutyRosterResponseSchema,
+  },
+  {
+    id: 'admin.duty-roster.set',
+    http: { method: 'POST', path: '/api/his/v1/admin/duty-roster', encodeBody: raw => ({ input: setDutyRosterInputSchema.parse(raw) }) },
+    input: setDutyRosterInputSchema,
+    output: dutyRosterCommandResponseSchema,
+  },
+  {
+    id: 'admin.duty-roster.revoke',
+    http: {
+      method: 'POST', path: '/api/his/v1/admin/duty-roster/:rosterEntryId/actions/revoke',
+      encodeBody: raw => ({ input: { reason: revokeDutyRosterInputSchema.parse(raw).reason } }),
+    },
+    input: revokeDutyRosterInputSchema,
+    output: dutyRosterCommandResponseSchema,
+  },
+  {
     http: {
       method: 'GET',
       path: '/api/his/v1/care-team/assignments',
@@ -2197,6 +2232,7 @@ const rawOperationRuntimeDefinitions = [
   hisOp('examination-request.cancel', 'POST', '/api/his/v1/examination-requests/:requestId/actions/cancel', cancelExaminationRequestOperationInputSchema, examinationRequestActionResponseSchema),
   hisOp('examination-request.retry', 'POST', '/api/his/v1/examination-requests/:requestId/actions/retry', retryExaminationRequestOperationInputSchema, examinationRequestActionResponseSchema),
   hisOp('examination-report.acknowledge', 'POST', '/api/his/v1/examination-requests/:requestId/reports/:diagnosticReportId/actions/acknowledge', acknowledgeExaminationReportOperationInputSchema, acknowledgeExaminationReportResponseSchema),
+  hisOp('examination-report.correct', 'POST', '/api/his/v1/examination-requests/:requestId/reports/:diagnosticReportId/actions/correct', correctExaminationReportOperationInputSchema, correctExaminationReportResponseSchema),
   hisOp('doctor.case.imaging-services.list', 'GET', '/api/his/v1/doctor/cases/:caseId/imaging-services', caseIdInputSchema, caseImagingServiceCatalogSchema),
   hisOp('encounter.imaging-request.draft.set', 'PUT', '/api/his/v1/encounters/:encounterId/imaging-request/draft', saveImagingRequestDraftOperationInputSchema, imagingRequestDraftResponseSchema),
   hisOp('encounter.imaging-request.draft.delete', 'DELETE', '/api/his/v1/encounters/:encounterId/imaging-request/draft', deleteImagingRequestDraftOperationInputSchema, imagingRequestDraftResponseSchema),

@@ -92,6 +92,7 @@ const timelineMessageKeys = {
   'encounter-completed': 'timeline_encounterCompleted',
   'examination-report-acknowledged': 'timeline_examinationReportAcknowledged',
   'examination-report-issued': 'timeline_examinationReportIssued',
+  'examination-report-revised': 'timeline_examinationReportRevised',
   'examination-request-cancelled': 'timeline_examinationRequestCancelled',
   'examination-request-draft-deleted': 'timeline_examinationRequestDraftDeleted',
   'examination-request-issued': 'timeline_examinationRequestIssued',
@@ -569,6 +570,20 @@ function CompletedCaseDetailView({ canCorrectReports, catalog, detail, locale, o
                 </div>
                 <p className="text-xs text-muted-foreground">{request.indication}</p>
                 {request.report === undefined ? null : <ExaminationReportText locale={locale} report={request.report} />}
+                {request.previousReports.length === 0 ? null : (
+                  <details className="mt-2">
+                    <summary className="cursor-pointer text-xs text-muted-foreground">
+                      {locale === 'zh-CN'
+                        ? `历史报告 · ${request.previousReports.length}`
+                        : `Earlier reports · ${request.previousReports.length}`}
+                    </summary>
+                    <div className="mt-2 flex flex-col gap-3 border-t pt-2">
+                      {request.previousReports.map(previous => (
+                        <ExaminationReportText key={previous.diagnosticReportId} locale={locale} report={previous} />
+                      ))}
+                    </div>
+                  </details>
+                )}
               </li>
             ))}
           </ol>

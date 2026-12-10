@@ -160,13 +160,15 @@ export const referenceLaboratoryAdultRuleSchema = z.object({
   }
 })
 
+export const laboratoryAlternateCodingSchema = z.object({
+  code: z.string().min(1).max(256),
+  system: z.enum(['http://loinc.org', 'urn:clinmesh:cn-local']),
+  version: z.string().min(1).max(256),
+}).strict()
+
 const laboratoryCnTestDefinitionSchema = z.object({
   adultReferenceRules: z.array(referenceLaboratoryAdultRuleSchema).min(1).max(3),
-  alternateCodings: z.array(z.object({
-    code: z.string().min(1).max(256),
-    system: z.literal('http://loinc.org'),
-    version: z.string().min(1).max(256),
-  }).strict()).max(4),
+  alternateCodings: z.array(laboratoryAlternateCodingSchema).max(4),
   analyte: z.string().min(1).max(1_000),
   category: z.string().min(1).max(1_000),
   conceptId: referenceDataItemIdSchema,

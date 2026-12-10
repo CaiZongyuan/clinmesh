@@ -1,11 +1,12 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   DOCS_PORTAL_TRIGGER_PATHS,
   ciCommands,
   createCiPlan,
+  executeCiCommand,
   readPlaywrightVersion,
   requiredStages,
   resolvePlaywrightInstallArgs,
@@ -237,7 +238,7 @@ describe('CI stage execution contracts', () => {
   it('preserves every full check while separating unit-server, unit, browser, and sharded e2e', () => {
     const plan = createCiPlan('push')
     expect(ciCommands(plan, 'checks')).toEqual([
-      ['verify:boundaries'], ['typecheck'], ['lint'], ['lint:ui-consistency'], ['perf:ci'],
+      ['verify:boundaries'], ['typecheck'], ['lint'], ['lint:ui-consistency'], ['perf:ci'], ['--filter', '@clinmesh/server', 'guidelines:anchors', '--check'],
       ['doc-sync'], ['build'], ['verify:prod-artifacts'],
     ])
     expect(ciCommands(plan, 'unit-server', '1/4')).toEqual([
@@ -391,7 +392,7 @@ describe('CI docs portal and ontology path-based splitting', () => {
     expect(serverPlan.mode).toBe('full')
     expect(serverPlan.docsPortal).toBe(false)
     expect(ciCommands(serverPlan, 'checks')).toEqual([
-      ['verify:boundaries'], ['typecheck'], ['lint'], ['lint:ui-consistency'], ['perf:ci'],
+      ['verify:boundaries'], ['typecheck'], ['lint'], ['lint:ui-consistency'], ['perf:ci'], ['--filter', '@clinmesh/server', 'guidelines:anchors', '--check'],
       ['doc-sync'], skippedDocsBuild, ['verify:prod-artifacts'],
     ])
     expect(ciCommands(serverPlan, 'unit', '1/2')).toEqual([
@@ -599,8 +600,16 @@ describe('Playwright cache resolution and workflow wiring', () => {
     expect(setupYml).toContain('path: .turbo/cache')
 
     const stageYml = readFileSync('.github/actions/ci-stage/action.yml', 'utf8')
-    expect(stageYml).toContain('path: ~/.cache/ms-playwright')
-    expect(stageYml).toContain('playwright-version')
+    expect(stageYml).toContain('uses: ./.github/actions/playwright-cache')
+    const cacheYml = readFileSync('.github/actions/playwright-cache/action.yml', 'utf8')
+    expect(cacheYml).toContain('path: ~/.cache/ms-playwright')
+    expect(cacheYml).toContain('node scripts/ci/ci.ts playwright-version')
+    expect(cacheYml).toContain('key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.version.outputs.version }}')
+    const docsYml = readFileSync('.github/workflows/docs.yml', 'utf8')
+    expect(docsYml).toContain('uses: ./.github/actions/playwright-cache')
+    expect(docsYml).toContain('CI_PLAYWRIGHT_CACHE_HIT: ${{ steps.playwright-cache.outputs.cache-hit }}')
+    expect(docsYml).toContain('run: node scripts/ci/ci.ts install-playwright')
+    expect(docsYml).toContain('pnpm install --frozen-lockfile')
 
     const turboJson = JSON.parse(readFileSync('turbo.json', 'utf8')) as {
       globalDependencies?: string[]
@@ -613,15 +622,79 @@ describe('Playwright cache resolution and workflow wiring', () => {
   })
 })
 
+describe('Playwright installation recovery', () => {
+  const installs = [
+    ['exec', 'playwright', 'install', '--with-deps', 'chromium'],
+    ['exec', 'playwright', 'install-deps', 'chromium'],
+  ]
+
+  it.each(installs)('recovers dependency and network failures for %j with bounded waits', async (...args) => {
+    const run = vi.fn<(args: string[]) => Promise<void>>()
+      .mockRejectedValueOnce(new Error('Installation process exited with code: 100'))
+      .mockRejectedValueOnce(new Error('ECONNRESET'))
+      .mockResolvedValue(undefined)
+    const wait = vi.fn<(milliseconds: number) => Promise<void>>().mockResolvedValue(undefined)
+    await executeCiCommand(args, run, wait)
+    expect(run.mock.calls).toEqual([[args], [args], [args]])
+    expect(wait.mock.calls).toEqual([[10_000], [10_000]])
+  })
+
+  it.each(installs)('propagates the third failure for %j without another wait', async (...args) => {
+    const error = new Error('ECONNRESET')
+    const run = vi.fn<(args: string[]) => Promise<void>>().mockRejectedValue(error)
+    const wait = vi.fn<(milliseconds: number) => Promise<void>>().mockResolvedValue(undefined)
+    await expect(executeCiCommand(args, run, wait)).rejects.toBe(error)
+    expect(run).toHaveBeenCalledTimes(3)
+    expect(wait.mock.calls).toEqual([[10_000], [10_000]])
+  })
+
+  it('runs successful installs once and never retries failed tests', async () => {
+    const wait = vi.fn<(milliseconds: number) => Promise<void>>().mockResolvedValue(undefined)
+    const install = vi.fn<(args: string[]) => Promise<void>>().mockResolvedValue(undefined)
+    await executeCiCommand(installs[0]!, install, wait)
+    expect(install).toHaveBeenCalledTimes(1)
+    const error = new Error('test failed')
+    const run = vi.fn<(args: string[]) => Promise<void>>().mockRejectedValue(error)
+    await expect(executeCiCommand(['test:e2e'], run, wait)).rejects.toBe(error)
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(wait).not.toHaveBeenCalled()
+  })
+})
+
 describe('the final verify result', () => {
+  it('requires the isolated outpatient smoke on full CI plans and preserves its server log on failure', () => {
+    const workflow = readFileSync('.github/workflows/ci.yml', 'utf8')
+    expect(workflow).toMatch(/offline-smoke:[\s\S]+?unshare --net/)
+    const offlineJob = workflow.slice(workflow.indexOf('\n  offline-smoke:'), workflow.indexOf('\n  verify:'))
+    expect(offlineJob).toMatch(/env:[\s\S]+?CI: 'true'[\s\S]+?pnpm_config_enable_global_virtual_store: 'false'/)
+    expect(offlineJob).toContain('PATH="$3" HOME="$4" CI="$5" PNPM_HOME="$6"')
+    expect(offlineJob).toContain('pnpm_config_enable_global_virtual_store="$7" pnpm_config_verify_deps_before_run=error')
+    expect(offlineJob).toContain('"$PATH" "$HOME" "$CI" "$PNPM_HOME" "$pnpm_config_enable_global_virtual_store"')
+    const smoke = readFileSync('scripts/ci/offline-outpatient-smoke.sh', 'utf8')
+    expect(smoke).toContain('export pnpm_config_verify_deps_before_run=error')
+    expect(workflow).toMatch(/if: failure\(\)[\s\S]+?actions\/upload-artifact@v4[\s\S]+?path: .*offline-smoke\/server\.log/)
+    const complete = {
+      plan: { result: 'success' }, checks: { result: 'success' }, 'unit-server': { result: 'success' },
+      unit: { result: 'success' }, browser: { result: 'success' }, e2e: { result: 'success' },
+    }
+    expect(() => verifyResults(createCiPlan('push'), {
+      ...complete, 'offline-smoke': { result: 'success' },
+    })).not.toThrow()
+    expect(() => verifyResults(createCiPlan('push'), {
+      ...complete, 'offline-smoke': { result: 'skipped' },
+    })).toThrow('offline-smoke')
+    const docs = createCiPlan('pull_request', [{ status: 'M', path: 'README.md' }])
+    expect(() => verifyResults(docs, { ...complete, 'offline-smoke': { result: 'skipped' } })).not.toThrow()
+  })
+
   it('fails if an expected test stage was skipped', () => {
     expect(() => verifyResults(createCiPlan('push'), {
-      plan: { result: 'success' }, checks: { result: 'success' },
+      plan: { result: 'success' }, checks: { result: 'success' }, 'offline-smoke': { result: 'success' },
       'unit-server': { result: 'success' },
       unit: { result: 'skipped' }, browser: { result: 'success' }, e2e: { result: 'success' },
     })).toThrow()
     expect(() => verifyResults(createCiPlan('push'), {
-      plan: { result: 'success' }, checks: { result: 'success' },
+      plan: { result: 'success' }, checks: { result: 'success' }, 'offline-smoke': { result: 'success' },
       'unit-server': { result: 'skipped' },
       unit: { result: 'success' }, browser: { result: 'success' }, e2e: { result: 'success' },
     })).toThrow()
@@ -629,7 +702,7 @@ describe('the final verify result', () => {
 
   it.each(['failure', 'cancelled', 'neutral', 'unknown'])('rejects an expected stage with result %s', result => {
     expect(() => verifyResults(createCiPlan('push'), {
-      plan: { result: 'success' }, checks: { result: 'success' },
+      plan: { result: 'success' }, checks: { result: 'success' }, 'offline-smoke': { result: 'success' },
       'unit-server': { result: 'success' },
       unit: { result }, browser: { result: 'success' }, e2e: { result: 'success' },
     })).toThrow()
@@ -638,7 +711,7 @@ describe('the final verify result', () => {
   it('allows only the explicitly unneeded groups to be skipped', () => {
     const docsPlan = createCiPlan('pull_request', [{ status: 'M', path: 'README.md' }])
     expect(() => verifyResults(docsPlan, {
-      plan: { result: 'success' }, checks: { result: 'success' },
+      plan: { result: 'success' }, checks: { result: 'success' }, 'offline-smoke': { result: 'skipped' },
       'unit-server': { result: 'skipped' }, unit: { result: 'skipped' },
       browser: { result: 'skipped' }, e2e: { result: 'skipped' },
     })).not.toThrow()
@@ -646,12 +719,12 @@ describe('the final verify result', () => {
 
     const miragePlan = createCiPlan('pull_request', [{ status: 'M', path: 'packages/agent-mirage/src/vfs.ts' }])
     expect(() => verifyResults(miragePlan, {
-      plan: { result: 'success' }, checks: { result: 'success' },
+      plan: { result: 'success' }, checks: { result: 'success' }, 'offline-smoke': { result: 'skipped' },
       'unit-server': { result: 'success' }, unit: { result: 'success' },
       browser: { result: 'skipped' }, e2e: { result: 'skipped' },
     })).not.toThrow()
     expect(() => verifyResults(miragePlan, {
-      plan: { result: 'success' }, checks: { result: 'success' },
+      plan: { result: 'success' }, checks: { result: 'success' }, 'offline-smoke': { result: 'skipped' },
       'unit-server': { result: 'skipped' }, unit: { result: 'success' },
       browser: { result: 'skipped' }, e2e: { result: 'skipped' },
     })).toThrow()

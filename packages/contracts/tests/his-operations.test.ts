@@ -878,9 +878,9 @@ describe('HIS operation catalog', () => {
     }
 
     expect(counts).toEqual({
-      'clinmesh-administrator': 35,
+      'clinmesh-administrator': 38,
       'clinmesh-billing': 18,
-      'clinmesh-doctor': 96,
+      'clinmesh-doctor': 97,
       'clinmesh-fhir': 5,
       'clinmesh-inpatient': 128,
       'clinmesh-pharmacy': 3,
@@ -941,6 +941,7 @@ describe('HIS operation catalog', () => {
       'inbound.dead-letters.list',
     ])
     const humanOnlyQueryIds = new Set([
+      'admin.duty-roster.list',
       'admin.model-usage.feature-quotas.read',
       'agent-write-approval.read',
     ])
@@ -998,6 +999,7 @@ describe('HIS operation catalog', () => {
         .map(operation => operation.id)
         .sort(),
     ).toEqual([
+      'admin.duty-roster.list',
       'admin.model-usage.feature-quotas.read',
       'agent-write-approval.read',
       'clinical-changeset.sign.preview',
@@ -1219,6 +1221,44 @@ it('keeps functional examinations narrow and encodes versioned report acknowledg
     expectedVersions: { 'DiagnosticReport/report-1': '2' }, input: { expectedRequestVersion: 4 } })
   expect(acknowledge.roles).toEqual(['outpatient-doctor'])
   expect(acknowledge.requirements).toEqual({ expectedVersions: true, idempotency: 'required' })
+  const correct = getHisOperation('examination-report.correct')
+  expect(correct).toMatchObject({
+    cliPath: ['examination-report', 'correct'],
+    http: { method: 'POST', path: '/api/his/v1/examination-requests/:requestId/reports/:diagnosticReportId/actions/correct' },
+    identities: ['human'],
+    mode: 'command',
+    ownerModule: 'diagnostics',
+    risk: 'high-risk-write',
+    roles: ['administrator'],
+    skill: 'clinmesh-doctor',
+  })
+  expect(correct.requirements).toEqual({ expectedVersions: true, idempotency: 'required' })
+  const correctInput = {
+    conclusion: '窦性心律，未见明显 ST-T 改变。',
+    diagnosticReportId: 'report-1',
+    diagnosticReportVersion: '1',
+    expectedRequestVersion: 4,
+    reason: '复核心电图波形更正心室率',
+    requestId: 'request-1',
+    results: [{
+      code: 'ventricular-rate',
+      display: '心室率',
+      interpretation: 'normal' as const,
+      referenceRange: { low: 60, high: 100, text: '60-100 bpm' },
+      unit: { code: '/min', display: '次/分', system: 'http://unitsofmeasure.org' as const },
+      value: 76,
+    }],
+  }
+  expect(correct.input.safeParse(correctInput).success).toBe(true)
+  expect(correct.http.encodeBody?.(correctInput)).toEqual({
+    expectedVersions: { 'DiagnosticReport/report-1': '1' },
+    input: {
+      conclusion: correctInput.conclusion,
+      expectedRequestVersion: 4,
+      reason: correctInput.reason,
+      results: correctInput.results,
+    },
+  })
   for (const id of ['doctor.case.history.search', 'doctor.case.history.read']) {
     const operation = getHisOperation(id)
     expect(operation.roles).toEqual(['outpatient-doctor'])

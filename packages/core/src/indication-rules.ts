@@ -173,7 +173,7 @@ function findMatchingCompletedFacts(
   return facts.filter(fact => {
     if (!fact.eligibleForScoringAndRedLine) return false
     if (fact.provenance.recordType === 'ServiceRequest') return false
-    if (fact.presence === 'not-asked') return false
+    if ((fact.presence === 'not-asked' || fact.presence === 'unknown')) return false
     const factCodes = collectApprovedAliases([fact.itemCode.code], vocabulary, asOfDate)
     return [...factCodes].some(code => acceptedCodes.has(code))
   })

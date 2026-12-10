@@ -116,6 +116,10 @@ export type IdentityErrorCode =
   | 'CARE_TEAM_TRANSFER_CONFLICT'
   | 'CARE_TEAM_TRANSFER_TARGET_OUT_OF_SCOPE'
   | 'CSRF_REJECTED'
+  | 'DUTY_ROSTER_WINDOW_INVALID'
+  | 'DUTY_ROSTER_TARGET_INVALID'
+  | 'DUTY_ROSTER_ENTRY_NOT_FOUND'
+  | 'DUTY_ROSTER_BUSINESS_CLOCK_UNAVAILABLE'
   | 'EVALUATION_GRANT_NOT_ALLOWED'
   | 'LAUNCH_ADMIN_AUTO_SELECT_FORBIDDEN'
   | 'LAUNCH_DISABLED'
@@ -167,6 +171,7 @@ const NOT_FOUND_IDENTITY_ERROR_CODES = new Set<IdentityErrorCode>([
   'AGENT_CLIENT_NOT_FOUND',
   'AGENT_GRANT_NOT_FOUND',
   'CARE_TEAM_ASSIGNMENT_NOT_FOUND',
+  'DUTY_ROSTER_ENTRY_NOT_FOUND',
   'STAFF_DEPARTMENT_NOT_FOUND',
   'STAFF_WARD_NOT_FOUND',
 ])
@@ -189,13 +194,14 @@ const BAD_REQUEST_IDENTITY_ERROR_CODES = new Set<IdentityErrorCode>([
 
 const SERVICE_UNAVAILABLE_IDENTITY_ERROR_CODES = new Set<IdentityErrorCode>([
   'CARE_TEAM_BUSINESS_CLOCK_UNAVAILABLE',
+  'DUTY_ROSTER_BUSINESS_CLOCK_UNAVAILABLE',
   'LAUNCH_DISABLED',
   'LAUNCH_STAFF_UNAVAILABLE',
 ])
 
 export class IdentityError extends Error {
   readonly code: IdentityErrorCode
-  readonly status: 400 | 401 | 403 | 404 | 409 | 410 | 503
+  readonly status: 400 | 401 | 403 | 404 | 409 | 410 | 422 | 503
 
   constructor(code: IdentityErrorCode, message: string) {
     super(message)
@@ -209,6 +215,8 @@ export class IdentityError extends Error {
       this.status = 409
     } else if (code === 'ACTIVATION_CODE_EXPIRED') {
       this.status = 410
+    } else if (code === 'DUTY_ROSTER_WINDOW_INVALID' || code === 'DUTY_ROSTER_TARGET_INVALID') {
+      this.status = 422
     } else if (BAD_REQUEST_IDENTITY_ERROR_CODES.has(code)) {
       this.status = 400
     } else if (SERVICE_UNAVAILABLE_IDENTITY_ERROR_CODES.has(code)) {

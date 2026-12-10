@@ -1,3 +1,7 @@
+import type {
+  DutyRosterCommandResponse, DutyRosterEntry, ListDutyRosterQuery, ListDutyRosterResponse,
+  RevokeDutyRosterInput, SetDutyRosterInput,
+} from '@clinmesh/contracts/duty-roster'
 import type { SessionContext, WorldMode } from '@clinmesh/contracts/his'
 import type {
   CareTeamAssignment,
@@ -289,6 +293,29 @@ export interface IdentityPort {
   }[]
 }
 
+export interface DutyRosterLookupInput {
+  readonly workspaceId: string
+  readonly epoch: string
+  readonly organizationId: string
+  readonly at: string
+}
+
+export interface DutyRosterPort {
+  findBackup(input: DutyRosterLookupInput): DutyRosterEntry | undefined
+  listOnDuty(input: DutyRosterLookupInput): readonly DutyRosterEntry[]
+}
+
+export interface DutyRosterServicePort extends DutyRosterPort {
+  list(actor: ActorContext, query: ListDutyRosterQuery): ListDutyRosterResponse
+  set(actor: ActorContext, input: SetDutyRosterInput, idempotencyKey: string): DutyRosterCommandResponse
+  revoke(actor: ActorContext, input: RevokeDutyRosterInput, idempotencyKey: string): DutyRosterCommandResponse
+}
+
+export const DUTY_ROSTER_PORT = createPortToken<DutyRosterPort>('identity.duty-roster', {
+  owner: 'identity',
+  description: 'Read-only department backup lookup and active on-duty roster at business time',
+})
+
 export const IDENTITY_PORT = createPortToken<IdentityPort>('identity.service', {
   owner: 'identity',
   description: 'Authentication, session context, RBAC, and Agent Capability Grants',
@@ -578,7 +605,7 @@ export interface PatientAccessDecision {
 
 export interface AdminTaskScope {
   readonly kind: 'report-correction'
-  readonly requestKind?: 'laboratory' | 'imaging' | 'pathology' | undefined
+  readonly requestKind?: 'laboratory' | 'imaging' | 'pathology' | 'examination' | undefined
   readonly requestId?: string | undefined
   readonly diagnosticReportId?: string | undefined
 }

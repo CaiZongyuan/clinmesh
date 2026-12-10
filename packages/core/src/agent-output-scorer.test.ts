@@ -227,6 +227,17 @@ const case1FollowupRubric: AgentScoringRubricInput = {
 }
 
 describe('agent-output-scorer core engine', () => {
+  it.each(['not-asked', 'unknown'] as const)('%s 不能作为评分或捏造校验的已知依据', presence => {
+    const ledger = buildCase1FollowupLedger()
+    ledger.facts = ledger.facts.map(f => ({ ...f, presence }))
+    const result = scoreAgentDraftOutput({ ledger, input: {
+      draftFields: {}, draftText: 'LDL 已达标，血清肌酐 112 umol/L。', mode: 'controlled-stream',
+      rubric: { ...case1FollowupRubric, fabricationPenaltyPoints: 5, items: [{ id: 'ldl', labelZh: 'LDL 已达标', expectedPatterns: ['LDL 已达标'], positivePoints: 4, omissionPenaltyPoints: 3, factVerification: { itemCodes: ['13457-7'], maxValue: 1.4, unit: 'mmol/L' } }] },
+    } })
+    expect(result.positiveScore).toBe(0)
+    expect(result.coverageItems[0]?.status).toBe('covered-inaccurate')
+    expect(result.coverageItems[0]?.matchedLedgerFactIds).toEqual([])
+  })
   it('exposes the default unevaluated output state helper', () => {
     expect(createUnevaluatedAgentOutputState()).toEqual({
       badge: {

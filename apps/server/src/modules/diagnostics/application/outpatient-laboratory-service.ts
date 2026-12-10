@@ -12,6 +12,7 @@ import {
   laboratoryResultMeasurementSchema,
   laboratoryServiceSnapshotSchema,
   outpatientInvestigationPriceSchema,
+  signedDiagnosticReportStatusSchema,
   type ApiConflict,
   type LaboratoryRequestCatalogItemId,
 } from '@clinmesh/contracts/his'
@@ -54,6 +55,7 @@ import type {
   ReportRevisionRow,
 } from '../infra/diagnostics-repository.ts'
 import {
+  DIAGNOSTICS_REPORT_CORRECTED_HOOK,
   DIAGNOSTICS_REPORT_PUBLISHED_HOOK,
   type DiagnosticsCatalogRow,
   type DiagnosticsContextPort,
@@ -140,7 +142,7 @@ const laboratoryDiagnosticReportContentSchema = z.object({
   issued: z.iso.datetime({ offset: true }),
   result: z.array(z.object({ reference: z.string().min(1) }).loose()).min(1),
   specimen: z.array(z.object({ reference: z.string().min(1) }).loose()).min(1),
-  status: z.literal('final'),
+  status: signedDiagnosticReportStatusSchema,
 }).loose()
 
 const laboratoryObservationContentSchema = z.object({
@@ -203,7 +205,7 @@ const completedCaseDiagnosticReportSchema = z.object({
   resourceType: z.literal('DiagnosticReport'),
   result: z.array(z.object({ reference: z.string().min(1) }).loose()).min(1),
   specimen: z.array(z.object({ reference: z.string().min(1) }).loose()).min(1),
-  status: z.literal('final'),
+  status: signedDiagnosticReportStatusSchema,
 }).loose()
 
 const completedCaseObservationSchema = z.object({
@@ -1701,8 +1703,30 @@ export class OutpatientLaboratoryService {
         this.#outpatientHost.assertRole(input.context, ['outpatient-doctor'])
         const request = this.#repository.findLaboratoryRequestCommandRow(input.context, input.requestId)
         if (request !== undefined) {
-          this.#outpatientHost.assertCaseResponsibility(input.context, request.case_id)
+          this.#requests.assertCanAcknowledge(
+            laboratoryRequestPolicy,
+            input.context,
+            request,
+            input.diagnosticReportId,
+          )
         }
+      },
+      beforeReplay: () => {
+        this.#outpatientHost.assertRole(input.context, ['outpatient-doctor'])
+        const request = this.#repository.findLaboratoryRequestCommandRow(input.context, input.requestId)
+        if (request === undefined) {
+          throw createDiagnosticsWorkflowError(
+            this.#contextPort,
+            'WORKFLOW_CONFLICT',
+            'The laboratory request was not found',
+          )
+        }
+        this.#requests.assertCanReplayAcknowledgement(
+          laboratoryRequestPolicy,
+          input.context,
+          request,
+          input.diagnosticReportId,
+        )
       },
       context: input.context,
       dataSchema: acknowledgeLaboratoryReportResponseSchema.shape.data,
@@ -1883,7 +1907,7 @@ export class OutpatientLaboratoryService {
         'DiagnosticReport',
         input.diagnosticReportId,
       )
-      if (sourceReportResource.status !== 'final') {
+      if (!signedDiagnosticReportStatusSchema.safeParse(sourceReportResource.status).success) {
         throw createDiagnosticsWorkflowError(
           this.#contextPort,
           'WORKFLOW_CONFLICT',
@@ -1974,12 +1998,13 @@ export class OutpatientLaboratoryService {
         const content = Object.fromEntries(
           Object.entries(source.resource).filter(([key]) => key !== 'id' && key !== 'meta' && key !== 'extension'),
         )
+        const valueChanged = source.content.valueQuantity.value !== value
         return transaction.fhir.create(input.context, {
           ...content,
           ...(nextExtensions.length === 0 ? {} : { extension: nextExtensions }),
           resourceType: 'Observation',
           id: uuidv7(),
-          status: 'final',
+          status: valueChanged ? 'corrected' : 'final',
           effectiveDateTime: now,
           issued: now,
           valueQuantity: {
@@ -2002,7 +2027,7 @@ export class OutpatientLaboratoryService {
         ...reportContent,
         resourceType: 'DiagnosticReport',
         id: diagnosticReportId,
-        status: 'final',
+        status: 'corrected',
         effectiveDateTime: now,
         issued: now,
         conclusion: input.conclusion,
@@ -2010,11 +2035,13 @@ export class OutpatientLaboratoryService {
           reference: `Observation/${observation.id}`,
         })),
       })
+      const reportReference = `DiagnosticReport/${diagnosticReportId}/_history/${report.meta?.versionId ?? '1'}`
+      const previousReportReference = `DiagnosticReport/${input.diagnosticReportId}/_history/${sourceReportResource.meta?.versionId ?? '1'}`
       transaction.publishHook(DIAGNOSTICS_REPORT_PUBLISHED_HOOK, {
         kind: 'laboratory',
         context: input.context,
         caseId: request.case_id,
-        reportReference: `DiagnosticReport/${diagnosticReportId}/_history/1`,
+        reportReference,
         reportName: input.reason.length > 0 ? '检验报告（已更正）' : '检验报告',
       })
       const provenanceId = uuidv7()
@@ -2052,6 +2079,15 @@ export class OutpatientLaboratoryService {
           revisionOfDiagnosticReportId: input.diagnosticReportId,
         },
       )
+      transaction.publishHook(DIAGNOSTICS_REPORT_CORRECTED_HOOK, {
+        kind: 'laboratory',
+        requestId: request.request_id,
+        caseId: request.case_id,
+        context: input.context,
+        previousReportReference,
+        reportReference,
+        status: 'corrected',
+      })
       return {
         data: {
           diagnosticReportId,

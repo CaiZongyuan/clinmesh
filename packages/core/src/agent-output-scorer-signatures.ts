@@ -706,7 +706,7 @@ export function factSatisfiesVerificationBounds(
   verification: NonNullable<AgentScoringRubricItem['factVerification']>,
   exactCodeMap: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
 ): boolean {
-  if (!fact.eligibleForScoringAndRedLine || fact.presence === 'not-asked') return false
+  if (!fact.eligibleForScoringAndRedLine || (fact.presence === 'not-asked' || fact.presence === 'unknown')) return false
   if (verification.minValue === undefined && verification.maxValue === undefined && verification.unit === undefined) {
     return fact.presence === 'present'
   }

@@ -953,7 +953,7 @@ export function resolveLedgerFactsForConcept(input: {
   const excludedMatches: RejectedConceptLedgerMatch[] = []
 
   for (const fact of input.ledger.facts) {
-    if (fact.recordStatus === 'entered-in-error' || fact.presence === 'not-asked') continue
+    if (fact.recordStatus === 'entered-in-error' || (fact.presence === 'not-asked' || fact.presence === 'unknown')) continue
 
     const code = fact.itemCode.code
     if (acceptedConceptTargets.has(code)) {

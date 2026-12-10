@@ -10,6 +10,7 @@ import {
   type DiagnosticsLegacyDraftOwnershipGuard,
   type DiagnosticsOutpatientHostPort,
   type DiagnosticsPort,
+  type DiagnosticsReportReviewAuthorizer,
   type DiagnosticsUncommittedInvestigationDraft,
   type SlideTilePosition,
 } from '../ports.ts'
@@ -79,6 +80,10 @@ export class DiagnosticsService implements DiagnosticsPort {
     this.#examination.setLegacyDraftOwnershipGuard(guard)
     this.#imaging.setLegacyDraftOwnershipGuard(guard)
     this.#pathology.setLegacyDraftOwnershipGuard(guard)
+  }
+
+  registerReportReviewAuthorizer(authorizer: DiagnosticsReportReviewAuthorizer): () => void {
+    return this.#requests.registerReportReviewAuthorizer(authorizer)
   }
 
   readUncommittedInvestigationDraft(
@@ -269,6 +274,10 @@ export class DiagnosticsService implements DiagnosticsPort {
 
   acknowledgeExaminationReport(input: Parameters<DiagnosticsPort['acknowledgeExaminationReport']>[0]) {
     return this.#examination.acknowledge(input)
+  }
+
+  correctExaminationReport(input: Parameters<DiagnosticsPort['correctExaminationReport']>[0]) {
+    return this.#examination.correct(input)
   }
 
   // ── Imaging Requests & Study Reader ─────────────────────────────────────────

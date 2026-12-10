@@ -1,6 +1,6 @@
 ---
 name: clinmesh-administrator
-description: ClinMesh administrator CLI workflows for laboratory publication, hospital concept mapping proposals and review, hospital integration assessment checklists and guarded read-only endpoint probes, staff account creation and activation, fixed PCI patient preparation, and specialist Authored Case Pack preparation. Use for Laboratory Service configuration, terminology mapping queues and review, pre-pilot integration assessment and read-only probing, workspace staff onboarding, source or panel filtering, publication status, retries, job inspection, and preparing the fixed synthetic PCI patient or 5-case cardiorenal Authored Case Pack with active Personas; use scenario-data workflows for dynamic synthetic patient generation.
+description: ClinMesh administrator CLI workflows for laboratory publication, hospital concept mapping proposals and review, hospital integration assessment checklists and guarded read-only endpoint probes, staff account creation and activation, duty and backup roster administration, fixed PCI patient preparation, and specialist Authored Case Pack preparation. Use for Laboratory Service configuration, terminology mapping queues and review, pre-pilot integration assessment and read-only probing, workspace staff onboarding, source or panel filtering, publication status, retries, job inspection, and preparing the fixed synthetic PCI patient or 5-case cardiorenal Authored Case Pack with active Personas; use scenario-data workflows for dynamic synthetic patient generation.
 ---
 
 # ClinMesh Administrator
@@ -241,6 +241,35 @@ clinmesh command receipt get --operation-id admin.model-usage.feature-quotas.upd
 ```
 
 准入与保护规则：模型调用在同一事务内按部署 → 工作区 → 功能三级预占。功能级在途尝试达到 `concurrencyLimit` 时拒绝并返回 `409 MODEL_CONCURRENCY_LIMIT`（范围 `feature`，维度 `concurrency`）；部署与工作区两级各有后台占比上限 `backgroundSharePercent`（默认 `50`%，工作区级随 `PUT /api/model-usage/control` 一并更新，部署级沿用服务端配置），`routine` 后台调用超过该比例时返回 `409 MODEL_BACKGROUND_SHARE_LIMIT`，`urgent` 后台调用与前台调用仅受完整上限约束。传输结果未知时保留原 `idempotency-key` 先查询 `admin.model-usage.feature-quotas.update` 回执。
+
+## 科室值班与备班（`admin duty-roster`）
+
+人类管理员通过以下命令设置、分页查询与撤销排班。三个操作仅允许管理员人类会话，所有 Agent Grant（包括 `sandbox evaluation`）及内置助手均被拒绝。查询为 `mode: 'query'`、`risk: 'read'`；设置与撤销为 `mode: 'command'`、`risk: 'write'`，须提供稳定幂等键。三项命令均不要求 `--yes`；设置与撤销属于院务排班，沿用功能级模型配额管理的普通写入分级，高危确认仅由目录中的 `high-risk-write` 决定。
+
+```bash
+clinmesh admin duty-roster list --organization-id <department-id> --duty-kind on-duty --limit 50 --offset 0
+clinmesh admin duty-roster set --input @duty-roster-set.json --idempotency-key <key>
+clinmesh admin duty-roster revoke --roster-entry-id <roster-entry-id> --reason "提前交班" --idempotency-key <key>
+clinmesh command receipt get --operation-id admin.duty-roster.set --idempotency-key <key>
+clinmesh command receipt get --operation-id admin.duty-roster.revoke --idempotency-key <key>
+```
+
+`duty-roster-set.json` 合成示例：
+
+```json
+{
+  "practitionerRoleId": "synthetic-outpatient-role",
+  "organizationId": "synthetic-department",
+  "dutyKind": "on-duty",
+  "startsAt": "2026-08-25T00:00:00.000Z",
+  "endsAt": "2026-08-26T00:00:00.000Z",
+  "note": "跨科值班"
+}
+```
+
+目标须为生效门诊医生岗位，科室须为有效科室组织，可以覆盖该岗位所属组织以外的科室。时间使用业务时钟 UTC 毫秒格式与左闭右开 `[startsAt, endsAt)` 窗口，单条不超过 7 天；窗口结束或撤销后自动失效。查询 `--from` / `--to` 筛选与该范围相交的记录，包含已撤销和过期记录。值班 `on-duty` 仅增加该科室闭环、照护计划及患者主体单元池的读取、认领与患者级只读，写入须先成为个人成员；备班 `backup` 只作为升级查找候选，接手后才获得事项访问。两者均不扩展门诊或住院单元池权限。
+
+`DUTY_ROSTER_WINDOW_INVALID`（422）要求核对格式、先后顺序、7 天上限及结束是否早于当前业务时间；`DUTY_ROSTER_TARGET_INVALID`（422）要求核对目标岗位生效状态与门诊医生职责；`STAFF_DEPARTMENT_NOT_FOUND`（404）要求核对科室；`DUTY_ROSTER_ENTRY_NOT_FOUND`（404）表示当前工作区与 Epoch 中无该记录。重复撤销返回首次撤销记录与原因。传输结果未知时保留原输入及原幂等键，先查询对应操作回执，再决定恢复原意图。
 
 ## 第 ② 档审批设置与运维提议治理（`agent-write-approval.*`）
 

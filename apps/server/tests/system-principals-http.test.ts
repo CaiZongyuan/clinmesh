@@ -796,7 +796,7 @@ describe('System principals, background auto-reporting, and administrator report
       code: origLabDr.code,
       encounter: origLabDr.encounter,
       specimen: origLabDr.specimen,
-      status: 'final',
+      status: 'corrected',
       subject: origLabDr.subject,
     })
 
@@ -1008,7 +1008,7 @@ describe('System principals, background auto-reporting, and administrator report
       category: origImgDr.category,
       code: origImgDr.code,
       encounter: origImgDr.encounter,
-      status: 'final',
+      status: 'corrected',
       study: origImgDr.study,
       subject: origImgDr.subject,
     })
@@ -1193,7 +1193,7 @@ describe('System principals, background auto-reporting, and administrator report
       code: origPathDr.code,
       encounter: origPathDr.encounter,
       specimen: origPathDr.specimen,
-      status: 'final',
+      status: 'corrected',
       study: origPathDr.study,
       subject: origPathDr.subject,
     })

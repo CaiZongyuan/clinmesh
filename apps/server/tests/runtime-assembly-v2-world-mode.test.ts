@@ -871,11 +871,15 @@ describe('Pre-boot zero-write world mode enforcement and assembly HTTP endpoints
       expect(Object.keys(doctorCapRaw).toSorted()).toEqual([
         'agentWriteApproval',
         'deploymentPolicy',
+        'guidelineVerificationLevel',
         'items',
         'launchSignature',
         'plugins',
+        'referenceDataLevel',
       ])
       const doctorCap = capabilityMatrixResponseSchema.parse(doctorCapRaw)
+      expect(doctorCap.referenceDataLevel).toBe('fixture')
+      expect(doctorCap.guidelineVerificationLevel).toBe('unavailable')
       expect(doctorCap.items).toHaveLength(11)
       expect(doctorCap.items.map(item => item.portKey)).toEqual([...CAPABILITY_PORT_KEYS])
       expect(doctorCap.plugins.length).toBeGreaterThanOrEqual(5)

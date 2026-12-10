@@ -50,6 +50,14 @@ AND workflow state and target references
 
 查询授权必须下推 SQL。不能先查 100 个患者，再在 JavaScript 中删掉 90 个；否则 total、排序、include 和时间差都可能泄漏信息。
 
+### 科室值班与备班
+
+`identity` 的 `duty_roster_entry` 是按 Workspace/Epoch 隔离的权威排班记录。`admin.duty-roster.list`、`set`、`revoke` 仅允许人类管理员，全部列入 `HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS`。查询为 `mode: 'query'`、`risk: 'read'`；设置与撤销为 `mode: 'command'`、`risk: 'write'`，经共享 Command 同事务写入排班、审计和幂等回执。院务排班沿用功能级模型配额管理的普通写入分级，不属于不可逆的临床或财务提交；三项操作均不触发高危确认，CLI 不要求 `--yes`。人类专属黑名单决定智能体不可调用，确认仅由目录中的 `risk: 'high-risk-write'` 决定。CLI 用法见[管理员 Skill](../../apps/cli/skills/clinmesh-administrator/SKILL.md#科室值班与备班admin-duty-roster)。
+
+目标须为生效门诊医生岗位，科室须为有效科室组织，允许覆盖岗位所属组织以外的科室。窗口使用业务时钟 UTC 毫秒格式，按 `[startsAt, endsAt)` 生效；单条不超过 7 天，结束早于当前业务时间或格式、先后顺序不合法时返回 `422 DUTY_ROSTER_WINDOW_INVALID`。撤销保留人、时间与原因，重复撤销返回首次结果；设置与撤销的原幂等回执在窗口或目标状态后续变化后仍可恢复。列表按科室、岗位、类型及相交时间范围过滤，并分页返回过期与撤销记录。
+
+值班 `on-duty` 在窗口内增加记录科室的检查结果闭环、照护计划和患者主体单元池读取、认领与患者级只读，写入仍须先成为个人成员。窗口结束或撤销即失效。备班 `backup` 不增加单元池访问，只在具体事项接手后通过照护团队获得权限；两种排班均不改变门诊与住院池访问。所有时间窗条件下推 SQL，患者级值班覆盖合并至所属科室池查询。`DUTY_ROSTER_PORT` 仅提供按工作区、Epoch、科室和 UTC 毫秒业务时点的进程内窄读取：`findBackup` 返回一条生效备班，`listOnDuty` 返回全部生效 `on-duty` 记录（含执业岗位编号），均按左闭右开窗口过滤撤销及窗外记录，使用科室时间窗索引，并按开始时间、设置时间、记录编号升序稳定排序；备班取第一条，无匹配时分别返回空值或空数组。值班名单读取不新增公开任意岗位查询，也不改变患者或主体访问权限。取舍见[值班时间窗与备班查找决策](../decisions/implemented/architecture/2026-12-10-duty-roster-window-and-backup-lookup.md)。
+
 ### 字段级边界
 
 - Synthetic Patient Profile 保存明确标记为合成的身份证号、电话、邮箱、地址和保险展示文本；只有管理员详情接口返回完整 Profile，患者库列表不返回联系方式。Profile 物化后，普通岗位仍只通过岗位读模型或现有 FHIR Patient 权限读取完成业务所需字段，保险展示文本不是医保凭证且不参与结算。

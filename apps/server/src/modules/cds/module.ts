@@ -10,6 +10,7 @@ import {
   CLINICAL_EVIDENCE_CDS_READ_PORT,
   CLINICAL_EVIDENCE_PORT,
   DISEASE_PACK_EXAM_SCORER_PORT,
+  type GuidelineAnchorFingerprintIndex,
 } from '../clinical-evidence/ports.ts'
 import {
   HOSPITAL_CATALOG_PORT,
@@ -53,6 +54,7 @@ export interface CreateCdsInjectedModuleOptions {
 
 export interface CreateCdsSelfAssembleModuleOptions {
   readonly guidelines?: GuidelineCorpus | undefined
+  readonly guidelineAnchorFingerprints?: GuidelineAnchorFingerprintIndex | undefined
 }
 
 export type CreateCdsModuleOptions =
@@ -321,6 +323,7 @@ export function createCdsModule(options: CreateCdsModuleOptions = {}): ModuleDef
           diseasePacks: clinicalEvidence.diseasePacks,
           factLedger: clinicalEvidence.factLedger,
           fhir,
+          guidelineAnchorFingerprints: options.guidelineAnchorFingerprints,
           ...(options.guidelines === undefined ? {} : { guidelines: options.guidelines }),
           outpatientContext: {
             assertRole: (actor, roles) => outpatientData.assertRole(actor, roles),

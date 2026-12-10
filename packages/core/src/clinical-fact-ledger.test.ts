@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { clinicalRiskAssessmentValuesSchema } from '@clinmesh/contracts/clinical-scores'
 import { clinicalFactLedgerSchema } from '@clinmesh/contracts/clinical-fact-ledger'
 import {
   applyApprovedExactConceptMappingToCandidate,
@@ -13,6 +14,71 @@ import {
 import { evaluatePackTrigger } from './disease-pack.ts'
 
 describe('clinical-fact-ledger core transcription and evaluation', () => {
+  it('不详覆盖已知值且核验不能解除缺项，历史时点与后续明确答案可重现', () => {
+    const candidates = transcribeBedsideQuestionnaireFacts({ revisions: [
+      { revisionId: 'q1', revisionNumber: 1, recordedAt: '2026-08-24T01:00:00Z', extraAnswers: [{ code: 'smoking-status', value: 'never' }] },
+      { revisionId: 'q2', revisionNumber: 2, recordedAt: '2026-08-24T02:00:00Z', extraAnswers: [{ code: 'smoking-status', presence: 'unknown', value: null }] },
+      { revisionId: 'q3', revisionNumber: 3, recordedAt: '2026-08-24T03:00:00Z', extraAnswers: [{ code: 'smoking-status', value: 'current' }] },
+    ] })
+    const unknown = candidates[1]!
+    const evaluate = (evaluatedAsOf: string) => evaluateClinicalFactLedger({
+      candidates, evaluatedAsOf, patientId: 'p', subjectId: 'c', subjectKind: 'outpatient',
+      verifications: [{
+        verificationId: 'v', decision: 'verified', factId: unknown.factId, itemCode: 'smoking-status', note: '已询问但答不清',
+        patientId: 'p', subjectId: 'c', subjectKind: 'outpatient', sourceReference: unknown.provenance.recordId,
+        sourceVersion: unknown.provenance.recordVersion, verifiedAt: '2026-08-24T02:01:00Z',
+        verifiedByActorId: 'doctor', verifiedByPractitionerId: 'doctor', verifiedByPractitionerRoleId: null,
+      }],
+    })
+    expect(evaluate('2026-08-24T01:30:00Z').facts[0]).toMatchObject({ presence: 'absent', eligibleForScoringAndRedLine: true })
+    const missing = evaluate('2026-08-24T02:30:00Z')
+    expect(missing.facts).toHaveLength(1)
+    expect(missing.facts[0]).toMatchObject({ presence: 'unknown', value: { normalizedValue: null }, clinicianVerification: { verified: true }, eligibleForScoringAndRedLine: false, ineligibleReasons: ['unknown'] })
+    expect(missing.summary).toMatchObject({ notAskedCount: 0, unknownCount: 1, eligibleCount: 0 })
+    expect(evaluate('2026-08-24T03:30:00Z').facts[0]).toMatchObject({ presence: 'present', eligibleForScoringAndRedLine: true })
+    const { unknownCount: _unknownCount, ...legacySummary } = missing.summary
+    expect(clinicalFactLedgerSchema.parse({ ...missing, summary: legacySummary }).summary.unknownCount).toBe(0)
+  })
+  it.each(['absent', 'unknown', 'not-asked'] as const)('无法证明来源先后时保留阳性及双方出处，医生明确确认后可改为 %s', presence => {
+    const at = '2026-08-24T01:00:00Z'
+    const values = clinicalRiskAssessmentValuesSchema.parse({
+      anginaEpisodes24h: null, aspirinUsedLast7Days: null, cardiacArrestOnAdmission: null,
+      killipClass: null, priorBleedingHistory: null, smokingStatus: 'current', stSegmentDeviation: null,
+    })
+    const revisions = [
+      { revisionId: 'r2', revisionNumber: 2, observationId: 'risk-positive', recordedAt: at, values },
+      { revisionId: 'q3', revisionNumber: 3, recordedAt: at, extraAnswers: [{ code: 'smoking-status', value: presence === 'absent' ? 'never' : null, ...(presence === 'unknown' ? { presence: 'unknown' as const } : {}) }] },
+      { revisionId: 'q4', revisionNumber: 4, recordedAt: '2026-08-24T02:00:00Z', changedCodes: ['unrelated'], riskObservationId: 'risk-positive', extraAnswers: [{ code: 'smoking-status', value: 'current' }, { code: 'unrelated', value: true }] },
+      { revisionId: 'r3', revisionNumber: 3, observationId: 'risk-empty-patch', recordedAt: '2026-08-24T02:00:00Z', values },
+      { revisionId: 'q5', revisionNumber: 5, recordedAt: '2026-08-24T02:00:00Z', changedCodes: [], riskObservationId: 'risk-empty-patch', riskWritten: true, extraAnswers: [{ code: 'smoking-status', value: 'current' }, { code: 'unrelated', value: true }] },
+    ]
+    const evaluate = (extra: Parameters<typeof transcribeBedsideQuestionnaireFacts>[0]['revisions'] = []) => clinicalFactLedgerSchema.parse(evaluateClinicalFactLedger({
+      candidates: transcribeBedsideQuestionnaireFacts({ revisions: [...revisions, ...extra] }), evaluatedAsOf: '2026-08-24T03:00:00Z', patientId: 'p', subjectId: 'c', subjectKind: 'inpatient',
+    })).facts.find(fact => fact.itemCode.code === 'smoking-status')!
+    const conservative = evaluate()
+    expect(conservative).toMatchObject({ presence: 'present', value: { normalizedValue: 'current' } })
+    expect(conservative.provenance.reconciliationSources).toEqual(expect.arrayContaining([
+      expect.objectContaining({ recordId: 'risk-positive', presence: 'present', rawText: 'current' }),
+      expect.objectContaining({ recordId: 'q3', presence }),
+    ]))
+    const confirmed = evaluate([{ revisionId: 'q6', revisionNumber: 6, recordedAt: '2026-08-24T02:00:00Z', changedCodes: ['smoking-status'], riskObservationId: 'risk-empty-patch', extraAnswers: revisions[1]!.extraAnswers! }])
+    expect(confirmed.presence).toBe(presence)
+    expect(confirmed.provenance.reconciliationSources).toBeUndefined()
+  })
+
+  it('累计快照只继承原回答时点，实际字段改动可证明阴性在后并保持历史读取', () => {
+    const values = clinicalRiskAssessmentValuesSchema.parse({ anginaEpisodes24h: null, aspirinUsedLast7Days: null, cardiacArrestOnAdmission: null, killipClass: null, priorBleedingHistory: null, smokingStatus: 'current', stSegmentDeviation: null })
+    const candidates = transcribeBedsideQuestionnaireFacts({ revisions: [
+      { revisionId: 'r1', revisionNumber: 1, recordedAt: '2026-08-24T01:00:00Z', values },
+      { revisionId: 'q1', revisionNumber: 1, recordedAt: '2026-08-24T01:00:00Z', extraAnswers: [{ code: 'smoking-status', value: 'current' }] },
+      { revisionId: 'q2', revisionNumber: 2, recordedAt: '2026-08-24T02:00:00Z', extraAnswers: [{ code: 'smoking-status', value: 'never' }] },
+      { revisionId: 'q3', revisionNumber: 3, recordedAt: '2026-08-24T03:00:00Z', extraAnswers: [{ code: 'smoking-status', value: 'never' }, { code: 'unrelated', value: true }] },
+    ] })
+    const evaluate = (evaluatedAsOf: string) => evaluateClinicalFactLedger({ candidates, evaluatedAsOf, patientId: 'p', subjectId: 'c', subjectKind: 'outpatient' }).facts.find(fact => fact.itemCode.code === 'smoking-status')!
+    expect(evaluate('2026-08-24T01:30:00Z').presence).toBe('present')
+    expect(evaluate('2026-08-24T03:30:00Z')).toMatchObject({ presence: 'absent', effectiveAt: '2026-08-24T02:00:00Z', provenance: { recordId: 'q2' } })
+  })
+
   it('transcribes all 8 categories, extracts Observation.component vitals, excludes drafts and narrative docs', () => {
     const localCandidates = transcribeLocalFhirFacts({
       observations: [
@@ -1039,6 +1105,8 @@ describe('clinical-fact-ledger core transcription and evaluation', () => {
     })
     expect(atCorrection.facts).toHaveLength(1)
     expect(atCorrection.facts[0]?.provenance.recordId).toBe('dr-img-2')
+    expect(atCorrection.facts[0]?.recordStatus).toBe('corrected')
+    expect(atCorrection.facts[0]?.eligibleForScoringAndRedLine).toBe(true)
     expect(atCorrection.facts[0]?.value.rawText).toBe('右肺上叶见8mm部分实性结节')
     expect(atCorrection.facts[0]?.relation.supersedesFactId).toContain('dr-img-1')
 
@@ -1411,6 +1479,91 @@ describe('clinical-fact-ledger core transcription and evaluation', () => {
     })
     expect(stableAtV2.facts).toHaveLength(1)
     expect(stableAtV2.facts[0]?.itemCode.code).toBe('2160-0')
+    expect(stableAtV2.facts[0]?.recordStatus).toBe('corrected')
+    expect(stableAtV2.facts[0]?.eligibleForScoringAndRedLine).toBe(true)
     expect(stableAtV2.facts[0]?.relation.supersedesFactId).toContain('obs-stable-v1')
+  })
+
+  it('maps corrected reports and observations to recordStatus=corrected while keeping amended/appended as amended and scorable', () => {
+    const candidates = transcribeLocalFhirFacts({
+      diagnosticReports: [
+        {
+          id: 'dr-corr-lab',
+          status: 'corrected',
+          category: [{ coding: [{ code: 'LAB', display: 'Laboratory' }] }],
+          code: { coding: [{ code: 'CBC', display: '血常规' }] },
+          effectiveDateTime: '2026-08-24T09:00:00+08:00',
+          issued: '2026-08-24T09:30:00+08:00',
+          result: [{ reference: 'Observation/obs-corr-child-final' }],
+          meta: { versionId: '1', lastUpdated: '2026-08-24T09:30:00+08:00' },
+        },
+        {
+          id: 'dr-append-img',
+          status: 'appended',
+          category: [{ coding: [{ code: 'RAD', display: 'Radiology' }] }],
+          code: { coding: [{ code: 'CT-CHEST', display: '胸部CT平扫', system: 'https://caizongyuan.github.io/clinmesh/fhir/CodeSystem/imaging-service' }] },
+          effectiveDateTime: '2026-08-24T09:00:00+08:00',
+          issued: '2026-08-24T09:35:00+08:00',
+          conclusion: '补充说明：纵隔未见肿大淋巴结',
+          meta: { versionId: '1', lastUpdated: '2026-08-24T09:35:00+08:00' },
+        },
+        {
+          id: 'dr-amend-img',
+          status: 'amended',
+          category: [{ coding: [{ code: 'RAD', display: 'Radiology' }] }],
+          code: { coding: [{ code: 'CXR', display: '胸片', system: 'https://caizongyuan.github.io/clinmesh/fhir/CodeSystem/imaging-service' }] },
+          effectiveDateTime: '2026-08-24T09:00:00+08:00',
+          issued: '2026-08-24T09:40:00+08:00',
+          conclusion: '双肺纹理增粗',
+          meta: { versionId: '1', lastUpdated: '2026-08-24T09:40:00+08:00' },
+        },
+      ],
+      observations: [
+        {
+          id: 'obs-corr-child-final',
+          status: 'final',
+          category: [{ coding: [{ code: 'laboratory' }] }],
+          code: { coding: [{ code: '6690-2', system: 'http://loinc.org', display: '白细胞计数' }] },
+          effectiveDateTime: '2026-08-24T09:00:00+08:00',
+          issued: '2026-08-24T09:30:00+08:00',
+          valueQuantity: { value: 6.5, unit: '10^9/L' },
+          meta: { versionId: '1', lastUpdated: '2026-08-24T09:30:00+08:00' },
+        },
+        {
+          id: 'obs-corr-standalone',
+          status: 'corrected',
+          category: [{ coding: [{ code: 'laboratory' }] }],
+          code: { coding: [{ code: '2823-3', system: 'http://loinc.org', display: '血清钾' }] },
+          effectiveDateTime: '2026-08-24T09:00:00+08:00',
+          issued: '2026-08-24T09:32:00+08:00',
+          valueQuantity: { value: 4.1, unit: 'mmol/L' },
+          meta: { versionId: '1', lastUpdated: '2026-08-24T09:32:00+08:00' },
+        },
+      ],
+    })
+    const ledger = evaluateClinicalFactLedger({
+      patientId: 'pat-1',
+      subjectKind: 'patient',
+      subjectId: 'pat-1',
+      evaluatedAsOf: '2026-08-24T10:00:00+08:00',
+      candidates,
+    })
+    const byRecord = new Map(ledger.facts.map(f => [f.provenance.recordId, f]))
+    expect(byRecord.get('obs-corr-child-final')).toMatchObject({
+      recordStatus: 'corrected',
+      eligibleForScoringAndRedLine: true,
+    })
+    expect(byRecord.get('obs-corr-standalone')).toMatchObject({
+      recordStatus: 'corrected',
+      eligibleForScoringAndRedLine: true,
+    })
+    expect(byRecord.get('dr-append-img')).toMatchObject({
+      recordStatus: 'amended',
+      eligibleForScoringAndRedLine: true,
+    })
+    expect(byRecord.get('dr-amend-img')).toMatchObject({
+      recordStatus: 'amended',
+      eligibleForScoringAndRedLine: true,
+    })
   })
 })

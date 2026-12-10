@@ -91,6 +91,7 @@ function makeLedger(facts: ClinicalFact[], asOf = '2026-08-24T12:00:00+08:00'): 
       expiredCount: 0,
       externalUnverifiedCount: 0,
       notAskedCount: 0,
+      unknownCount: 0,
       supersededCount: 0,
       suspiciousCount: 0,
       totalFacts: facts.length,

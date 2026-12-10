@@ -78,6 +78,26 @@ const entityHubInput = {
 } as const
 
 const entityHubProjection = extractEntityHubProjection(entityHubInput)
+const viewIds = new Set([
+  ...entityHubProjection.featuredHubIds,
+  'term:encounter',
+  'adr:2026-11-29-interactive-docs-ontology-portal',
+  ...Object.keys(entityHubProjection.stats.countsByKind).map(kind =>
+    entityHubProjection.entities.find(entity => entity.kind === kind)!.id,
+  ),
+])
+const viewEntities = entityHubProjection.entities.filter(entity => viewIds.has(entity.id))
+const viewRelations = entityHubProjection.relations.filter(edge => viewIds.has(edge.source) && viewIds.has(edge.target))
+const countsByKind = { ...entityHubProjection.stats.countsByKind }
+for (const kind of Object.keys(countsByKind) as HubEntityKind[]) {
+  countsByKind[kind] = viewEntities.filter(entity => entity.kind === kind).length
+}
+const viewProjection: typeof entityHubProjection = {
+  entities: viewEntities,
+  relations: viewRelations,
+  featuredHubIds: entityHubProjection.featuredHubIds,
+  stats: { totalEntities: viewEntities.length, totalRelations: viewRelations.length, countsByKind },
+}
 
 beforeAll(() => {
   if (typeof HTMLElement !== 'undefined') {
@@ -135,7 +155,7 @@ describe('extractEntityHubProjection', () => {
     }
     expect(first.stats.countsByKind.object).toBe(14)
     expect(first.stats.countsByKind.action).toBe(36)
-    expect(first.stats.countsByKind.rule).toBe(14)
+    expect(first.stats.countsByKind.rule).toBe(15)
     expect(first.stats.countsByKind.term).toBeGreaterThanOrEqual(120)
     expect(first.stats.countsByKind.operation).toBeGreaterThanOrEqual(220)
     expect(first.stats.countsByKind.adr).toBe(decisionsProjection.decisions.length)
@@ -200,7 +220,7 @@ describe('EntityHubView', () => {
     const user = userEvent.setup()
     render(
       <MemoryRouter>
-        <EntityHubView data={entityHubProjection} meta={TEST_META} />
+        <EntityHubView data={viewProjection} meta={TEST_META} />
       </MemoryRouter>,
     )
 
@@ -276,7 +296,7 @@ describe('EntityHubView', () => {
 
     render(
       <MemoryRouter>
-        <EntityHubView data={entityHubProjection} meta={TEST_META} />
+        <EntityHubView data={viewProjection} meta={TEST_META} />
       </MemoryRouter>,
     )
 

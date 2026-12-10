@@ -97,7 +97,7 @@ async function recomputeDirChecksums(packDir: string, mutate?: (rawPack: Record<
   )
 }
 
-describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate, Standardized Report & Pack Format', () => {
+describe('DSAP Exam Runner, 8 Public Traps, 5-Layer Attribution, Activation Gate, Standardized Report & Pack Format', () => {
   const cleanups: Array<() => Promise<void>> = []
 
   afterEach(async () => {
@@ -138,14 +138,14 @@ describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate
     })
   }
 
-  it('runs machine-only exam & 7 public traps via HTTP, blocks failing pack activation (409 DSAP_EXAM_GATE_FAILED), and attributes unit faults to data-normalization', async () => {
+  it('runs machine-only exam & 8 public traps via HTTP, blocks failing pack activation (409 DSAP_EXAM_GATE_FAILED), and attributes unit faults to data-normalization', async () => {
     const { fixture, prepared } = await setupFixture()
 
     // Non-admin role cannot invoke admin exam runner
     const doctorDenied = await postAdminJson(fixture, 'doctor', '/api/his/v1/admin/disease-packs/exam/run', {})
     expect(doctorDenied.status).toBe(403)
 
-    // 1. Run full machine exam suite + all 7 public traps on default registered packs
+    // 1. Run full machine exam suite + all 8 public traps on default registered packs
     const examRes = await postAdminJson(fixture, 'admin', '/api/his/v1/admin/disease-packs/exam/run', {})
     expect(examRes.status, await examRes.clone().text()).toBe(200)
     const examData = dsapExamRunResponseSchema.parse(await examRes.json())
@@ -170,7 +170,8 @@ describe('DSAP Exam Runner, 7 Public Traps, 5-Layer Attribution, Activation Gate
     expect(report.packAdditionAudit.reuseRatio).toBe(1)
     expect(Object.keys(report.failureSummaryByLayer).sort()).toEqual([...EXAM_FAILURE_LAYERS].sort())
     expect(report.publicTrapRun.passed).toBe(true)
-    expect(report.publicTrapRun.passedTraps).toBe(7)
+    expect(report.publicTrapRun.passedTraps).toBe(8)
+    expect(report.publicTrapRun.caseResults.find(c => c.publicTrapKind === 'unknown-not-negative')).toMatchObject({ passed: true, observed: { unknownEligible: false, matchesNegative: false, readinessSatisfied: false } })
     expect(report.publicTrapRun.caseResults.map(c => c.publicTrapKind)).toEqual([...EXAM_PUBLIC_TRAP_KINDS])
 
     const coronaryRun = report.packRuns.find(r => r.packId === 'coronary-cad')!

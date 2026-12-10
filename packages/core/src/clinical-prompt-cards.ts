@@ -54,6 +54,7 @@ import {
   evaluateKnowledgeSnapshotForPatient,
   verifyKnowledgeAnchor,
   type KnowledgePassageVerifier,
+  type PackKnowledgePassageVerifier,
 } from './knowledge-claims.ts'
 import { medicationCombinationConflict } from './medication-safety.ts'
 
@@ -81,7 +82,7 @@ export interface SafetyFilterInput {
   medicationCatalog?: ReadonlyMap<string, PromptMedicationDescriptor> | undefined
   renal?: RenalFunctionFact | undefined
   retiredOrInactiveClaimIds?: ReadonlySet<string> | undefined
-  verifySourcePassage?: KnowledgePassageVerifier | undefined
+  verifySourcePassage?: PackKnowledgePassageVerifier | undefined
 }
 
 export interface SafetyFilterResult {
@@ -395,8 +396,11 @@ export function filterPromptCardsBeforeDisplay(input: SafetyFilterInput): Safety
       )
       continue
     }
-    if (rawCard.source.citation && input.verifySourcePassage) {
-      const verified = verifyKnowledgeAnchor(rawCard.source.citation, input.verifySourcePassage)
+    const verifySourcePassage = input.verifySourcePassage
+    if (rawCard.source.citation && verifySourcePassage) {
+      const pack = rawCard.packId === null ? undefined : packById.get(rawCard.packId)
+      const effective = pack?.pack.manifest.version === rawCard.packVersion ? pack : undefined
+      const verified = verifyKnowledgeAnchor(rawCard.source.citation, anchor => verifySourcePassage(anchor, effective))
       if (!verified.valid) {
         recordCardBlock(
           rawCard,
@@ -791,7 +795,7 @@ export interface BuildTimingPromptCardsInput {
   /** 组套内药品项的目录项与药理类别，用于把风险提示挂靠到对应药品行。 */
   templateMedicationItemsByTemplateId?: ReadonlyMap<string, readonly { catalogItemId: string; classes: readonly string[] }[]> | undefined
   timing: ClinicalPromptTiming
-  verifySourcePassage?: KnowledgePassageVerifier | undefined
+  verifySourcePassage?: PackKnowledgePassageVerifier | undefined
 }
 
 function fnv1aHex(value: string): string {
@@ -1491,8 +1495,10 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
 
     const snapshots = effective.pack.knowledgeSnapshots ?? []
     const hasEligibleSnapshot = snapshots.some(s => isAtOrBeforeCutoff(s.effectiveFrom, input.asOf))
-    const effectiveVerifier: KnowledgePassageVerifier = input.verifySourcePassage
-      ?? (anchor => ({ passageText: anchor.quoteFragment, valid: true }))
+    const verifySourcePassage = input.verifySourcePassage
+    const effectiveVerifier: KnowledgePassageVerifier = verifySourcePassage === undefined
+      ? anchor => ({ passageText: anchor.quoteFragment, valid: true })
+      : anchor => verifySourcePassage(anchor, effective)
     const knowledgeEval = hasEligibleSnapshot
       ? evaluateKnowledgeSnapshotForPatient({
           asOf: input.asOf,
@@ -1625,15 +1631,16 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
         if (!questionnaireCodes.includes(qItem.code)) continue
         if (input.satisfiedBedsideCodes?.includes(qItem.code)) continue
         const existingFacts = activeFactsByCode.get(qItem.code) ?? []
-        const hasAskedAnswer = existingFacts.some(f => f.presence !== 'not-asked')
+        const hasAskedAnswer = existingFacts.some(f => f.presence === 'present' || f.presence === 'absent')
         if (hasAskedAnswer) continue
+        const missingLabel = existingFacts.some(f => f.presence === 'unknown') ? '不详（患者答不清）' : '没问到（尚未询问）'
         cards.push(clinicalPromptCardSchema.parse({
           basedOnFactVersions: [],
           blockingTier: 'none',
           cardId: `encounter-open:missing-question:${packId}:${qItem.code}`,
           category: 'missing-fact',
           deliveryMode: 'display',
-          detail: `${effective.pack.manifest.titleZh}${activeStage ? `（${activeStage.titleZh}）` : ''}需要核对床旁问诊项目“${qItem.labelZh}”，当前总账状态为没问到，须补问并录入后再采纳依赖该项的危险分层或方案。`,
+          detail: `${effective.pack.manifest.titleZh}${activeStage ? `（${activeStage.titleZh}）` : ''}需要核对床旁问诊项目“${qItem.labelZh}”，当前总账状态为${missingLabel}，须补问并录入后再采纳依赖该项的危险分层或方案。`,
           indicator: 'warning',
           knowledgeSnapshotVersion: snapshotVersion,
           knowledgeStatus: packStatus,
@@ -1652,7 +1659,7 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
               labelZh: `补充询问并记录${qItem.labelZh}`,
             },
           ],
-          summary: `${qItem.labelZh}：没问到`,
+          summary: `${qItem.labelZh}：${missingLabel}`,
           timing: 'encounter-open',
           ...packBadge,
         }))

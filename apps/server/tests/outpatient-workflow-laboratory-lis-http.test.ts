@@ -1437,20 +1437,17 @@ describe('outpatient workflow HTTP contract: laboratory requests, reports, and L
       runtime,
       password,
     )
-    runtime.fhir.create(
-      { epoch: 'epoch-1', workspaceId: 'workspace-demo' },
-      {
-        resourceType: 'Practitioner',
-        id: 'practitioner-other-outpatient-doctor',
-        active: true,
-        name: [{ text: '合成第二门诊医生' }],
-      },
-    )
+    // W4-2：已阅权限改由访问裁决端口按当前生效主诊裁决，不再写死比对原开立医生；
+    // 当原主诊已交班进入只读态（不再具备写权限）时，返回 403 ROLE_NOT_ALLOWED。
     runtime.database.driver.prepare(`
-      UPDATE practitioner_role_binding
-      SET practitioner_id = 'practitioner-other-outpatient-doctor'
+      UPDATE care_team_assignment
+      SET status = 'handed-off-readonly',
+          ended_at = '2026-08-24T09:10:00+08:00',
+          readonly_until = '2026-08-27T09:10:00.000Z'
       WHERE workspace_id = 'workspace-demo'
+        AND epoch = 'epoch-1'
         AND practitioner_role_id = 'practitioner-role-outpatient-doctor'
+        AND status = 'active'
     `).run()
 
     const response = await runtime.app.request(
@@ -1594,7 +1591,8 @@ describe('outpatient workflow HTTP contract: laboratory requests, reports, and L
     )
     expectCommandAuditOutcomes(runtime, 'laboratory-report.correct', ['failed', 'success'])
 
-    const repeatedAcknowledgementResponse = await runtime.app.request(
+    // W4-2：被新报告取代的旧报告（即使旧版本曾已阅）不能再被已阅，返回 409 WORKFLOW_CONFLICT。
+    const supersededAcknowledgementResponse = await runtime.app.request(
       `/api/his/v1/laboratory-requests/${request.id}/reports/${request.report.diagnosticReportId}/actions/acknowledge`,
       {
         body: JSON.stringify({
@@ -1607,12 +1605,9 @@ describe('outpatient workflow HTTP contract: laboratory requests, reports, and L
         method: 'POST',
       },
     )
-    expect(repeatedAcknowledgementResponse.status).toBe(200)
-    expect(acknowledgeLaboratoryReportResponseSchema.parse(
-      await repeatedAcknowledgementResponse.json(),
-    ).data).toMatchObject({
-      acknowledgementId: acknowledgement.data.acknowledgementId,
-      requestVersion: acknowledgement.data.requestVersion,
+    expect(supersededAcknowledgementResponse.status).toBe(409)
+    expect(apiErrorSchema.parse(await supersededAcknowledgementResponse.json())).toMatchObject({
+      error: { code: 'WORKFLOW_CONFLICT' },
     })
 
     const detailResponse = await runtime.app.request(
@@ -1626,12 +1621,14 @@ describe('outpatient workflow HTTP contract: laboratory requests, reports, and L
         acknowledgement: { id: acknowledgement.data.acknowledgementId },
         diagnosticReportId: request.report.diagnosticReportId,
         revisionNumber: 1,
+        status: 'final',
       }],
       report: {
         diagnosticReportId: correction.data.diagnosticReportId,
         revisionNumber: 2,
         revisionOfDiagnosticReportId: request.report.diagnosticReportId,
         revisionReason: '复核仪器原始数据后更正白细胞计数。',
+        status: 'corrected',
       },
       status: 'reported',
     })

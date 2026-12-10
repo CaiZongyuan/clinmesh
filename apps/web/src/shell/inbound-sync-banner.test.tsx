@@ -3,6 +3,8 @@
 import {
   CAPABILITY_PORT_KEYS,
   DEPLOYMENT_POLICY_KEYS,
+  DEFAULT_GUIDELINE_VERIFICATION_LEVEL,
+  DEFAULT_REFERENCE_DATA_LEVEL,
   type CapabilityMatrixResponse,
   type CapabilityPortKey,
   type CapabilitySyncStatus,
@@ -32,6 +34,8 @@ function buildCapabilitiesResponse(
     plugins: [],
     deploymentPolicy: DEPLOYMENT_POLICY_KEYS.map(item => ({ item, allowed: false })),
     launchSignature: 'disabled',
+    referenceDataLevel: DEFAULT_REFERENCE_DATA_LEVEL,
+    guidelineVerificationLevel: DEFAULT_GUIDELINE_VERIFICATION_LEVEL,
     agentWriteApproval: [],
   }
 }

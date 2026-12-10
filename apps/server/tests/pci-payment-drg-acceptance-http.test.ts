@@ -20,7 +20,7 @@ import { pciGoldenAmounts, pciGoldenLedger } from './fixtures/pci-golden-ledger.
 import { loadDrgRules } from '../src/infrastructure/reference-data/drg-rules-package.ts'
 import { groupDrgCase } from '../src/modules/drg-cn/index.ts'
 
-describe('同一次合成冠心病 PCI 的支付、待遇与 DRG 联合验收', () => {
+describe.sequential('同一次合成冠心病 PCI 的支付、待遇与 DRG 联合验收', () => {
   let s: PciPaymentDrgFixture
   let prepared: Awaited<ReturnType<typeof preparePciPaymentDrgFixture>>
   let stay: Awaited<ReturnType<PciPaymentDrgFixture['preparePciAdmission']>>
@@ -72,7 +72,19 @@ describe('同一次合成冠心病 PCI 的支付、待遇与 DRG 联合验收', 
     expect(simulation.formal.chargesFen).toBe(0)
   })
 
-  it('贯通计划与实际药耗费用、未知资金门禁、归档核定及后续医保更正退款恢复', async () => {
+  let execution: ReturnType<typeof inpatientSurgerySchema.parse>['executions'][number]
+  let clinical: ReturnType<typeof inpatientFullClinicalSchema.parse>
+  let actualChecks: ReturnType<typeof inpatientDrgRecordChecksSchema.parse>
+  let originalInsurance: ReturnType<typeof insuranceResponseSchema.parse>['data']
+  let firstSettlement: ReturnType<typeof inpatientSettlementResponseSchema.parse>['data']
+  let archived: ReturnType<typeof inpatientRecordResponseSchema.parse>['data']
+  let frozenGrouping: ReturnType<typeof inpatientDrgPregroupResultSchema.parse>
+  let payer: ReturnType<typeof inpatientDrgPayerReviewListSchema.parse>
+  let clinicalFrozen: ReturnType<typeof inpatientFullClinicalSchema.parse>
+  let departureFrozen: ReturnType<typeof inpatientDischargeEventsSchema.parse>
+  let clearedAdmission: ReturnType<typeof inpatientDetailSchema.parse>
+
+  it('贯通计划预留、未知预留冲突与实际检验报告', async () => {
     const path = stay.path
     const planned = await parsePciResponse(inpatientDrgSimulationSchema, await s.request('inpatient-doctor', `${path}/drg/simulation`, {}))
     expect(planned.grouping.formal).toMatchObject({ status: 'grouped', drgCode: 'FR59' })
@@ -118,6 +130,10 @@ describe('同一次合成冠心病 PCI 的支付、待遇与 DRG 联合验收', 
       ['1742-6', 25], ['1920-8', 24], ['2160-0', 0.9], ['2823-3', 4.2], ['2951-2', 141],
       ['6301-6', 1], ['6690-2', 6.2], ['718-7', 145], ['777-3', 220],
     ])
+  }, process.env.CLINMESH_TEST_REFERENCE_DATABASE ? 60_000 : 15_000)
+
+  it('完成术前药品、实际造影与 PCI', async () => {
+    const path = stay.path
     const supplied = await s.dispensePciMedications(stay, 'preoperative')
     expect(supplied).toHaveLength(3)
     const preoperative = await s.read('inpatient-doctor', `${path}/clinical`, inpatientFullClinicalSchema)
@@ -139,7 +155,11 @@ describe('同一次合成冠心病 PCI 的支付、待遇与 DRG 联合验收', 
     expect(angiographyStage.paymentReference).toMatchObject({ drgCode: 'FM59', parameterSetId: 'clinmesh-synthetic-angiography-payment', referenceFen: 400000 })
     expect(angiographyStage.incompleteness.paymentReferenceMissing).toBe(false)
     expect(angiographyStage.grouping.projected).toMatchObject({ status: 'grouped', drgCode: 'FM39' })
-    const execution = await s.executePci(stay)
+    execution = await s.executePci(stay)
+  }, process.env.CLINMESH_TEST_REFERENCE_DATABASE ? 60_000 : 15_000)
+
+  it('核对术后药耗费用、独立费用金标准与实际主操作差异', async () => {
+    const path = stay.path
     const beforePostoperative = await s.read('inpatient-doctor', `${path}/clinical`, inpatientFullClinicalSchema)
     expect(beforePostoperative.orders.some(order => order.surgeryExecutionId !== undefined)).toBe(false)
     const postoperativeExecutionId = await s.dispensePostoperativePciAspirin(stay, execution.id)
@@ -147,7 +167,7 @@ describe('同一次合成冠心病 PCI 的支付、待遇与 DRG 联合验收', 
     expect(dispensed.formal.chargesFen).toBe(pciGoldenAmounts.chargesFen)
     expect(dispensed.committed.items, '发药已计费的执行不再重复列为待执行承诺').toEqual([])
     expect(dispensed.coverage.estimatedTotalFen).toBe(pciGoldenAmounts.chargesFen)
-    const clinical = await s.read('inpatient-doctor', `${path}/clinical`, inpatientFullClinicalSchema)
+    clinical = await s.read('inpatient-doctor', `${path}/clinical`, inpatientFullClinicalSchema)
     const postoperativeExecution = clinical.executions.find(item => item.id === postoperativeExecutionId)!
     const postoperativeOrder = clinical.orders.find(item => item.id === postoperativeExecution.orderId)!
     expect(postoperativeOrder).toMatchObject({ surgeryExecutionId: execution.id, catalogItemId: 'medication-pci-aspirin', doseText: '100 mg', doseQuantity: 1, state: 'completed' })
@@ -197,19 +217,22 @@ describe('同一次合成冠心病 PCI 的支付、待遇与 DRG 联合验收', 
     expect(actual.coverage.estimatedTotalFen).toBe(pciGoldenAmounts.chargesFen)
     // 同时有造影和支架时，错误的主操作即使成功分组也不等于正确 PCI 病组。
     expect(actual.grouping.formal).toMatchObject({ status: 'grouped', drgCode: 'FM59' })
-    const actualChecks = await s.read('inpatient-doctor', `${path}/drg/record-checks`, inpatientDrgRecordChecksSchema)
+    actualChecks = await s.read('inpatient-doctor', `${path}/drg/record-checks`, inpatientDrgRecordChecksSchema)
     expect(actualChecks.issues).toContainEqual(expect.objectContaining({ kind: 'primary-procedure-difference',
       evidence: expect.arrayContaining([`Procedure/${execution.id}`]) }))
     expect(actualChecks.sources).toContainEqual(expect.objectContaining({ target: 'record', display: expect.stringContaining('88.5500') }))
     expect(actual.paymentReference).toMatchObject({ drgCode: 'FM59', parameterSetId: 'clinmesh-synthetic-angiography-payment',
       parameterVersion: '2026-11-02.r1', referenceFen: 400000 })
     await s.confirmMainProcedure(stay, execution.id)
+  }, process.env.CLINMESH_TEST_REFERENCE_DATABASE ? 60_000 : 15_000)
 
+  it('恢复未知收款后完成首次结算、归档冻结与医保核定', async () => {
+    const path = stay.path
     await s.depart(stay)
     const insurancePath = `/api/his/v1/insurance/inpatient/${stay.admissionId}`
     const insurancePreview = (await parsePciResponse(insurancePreviewResponseSchema,
       await s.request('cashier', `${insurancePath}/preview`, { planCode: 'employee-v1' }, randomUUID(), {}))).data
-    const originalInsurance = (await parsePciResponse(insuranceResponseSchema, await s.request('cashier', `${insurancePath}/confirm`, {
+    originalInsurance = (await parsePciResponse(insuranceResponseSchema, await s.request('cashier', `${insurancePath}/confirm`, {
       previewId: insurancePreview.previewId, commitToken: insurancePreview.commitToken }, randomUUID(), {}))).data
     expect(originalInsurance.active).toMatchObject({ totalFen: pciGoldenAmounts.chargesFen, eligibleFen: pciGoldenAmounts.eligibleFen,
       fundFen: pciGoldenAmounts.fundFen, accountFen: pciGoldenAmounts.accountFen, patientFen: pciGoldenAmounts.patientFen })
@@ -241,7 +264,7 @@ describe('同一次合成冠心病 PCI 的支付、待遇与 DRG 联合验收', 
     expect(recoveredFunds).toMatchObject({ pendingCount: 0, depositFen: 5000, supplementFen: pciGoldenAmounts.supplementFen, remainingFen: 0 })
     expect(recoveredFunds.payments).toHaveLength(2)
     const ready = await s.read('cashier', `${path}/discharge/preview`, inpatientSettlementPreviewSchema)
-    const firstSettlement = (await parsePciResponse(inpatientSettlementResponseSchema, await s.request('cashier', `${path}/discharge/settle`, {
+    firstSettlement = (await parsePciResponse(inpatientSettlementResponseSchema, await s.request('cashier', `${path}/discharge/settle`, {
       encounterVersion: ready.encounterVersion, fingerprint: ready.fingerprint, expectedChargesFen: ready.chargesFen, expectedBalanceFen: ready.balanceFen }))).data
     await parsePciResponse(inpatientDischargeResponseSchema, await s.request('ward-nurse', `${path}/discharge/clear`, {
       encounterVersion: firstSettlement.encounterVersion, reason: '原资金确定后清床' }))
@@ -258,9 +281,9 @@ describe('同一次合成冠心病 PCI 的支付、待遇与 DRG 联合验收', 
     await parsePciResponse(inpatientRecordResponseSchema, await s.request('medical-records', `${path}/record/review`, {
       expectedRevision: 3, expectedSourcesHash: submitted.sourcesHash, outcome: 'approved', reason: '合成冠心病PCI实际手术编码核对' }))
     const reviewed = await s.read('medical-records', `${path}/record`, inpatientRecordSchema)
-    const archived = (await parsePciResponse(inpatientRecordResponseSchema, await s.request('medical-records', `${path}/record/archive`, {
+    archived = (await parsePciResponse(inpatientRecordResponseSchema, await s.request('medical-records', `${path}/record/archive`, {
       expectedRevision: 3, expectedSourcesHash: reviewed.sourcesHash }))).data
-    const frozenGrouping = await s.read('medical-insurance', `${path}/drg/pregroup`, inpatientDrgPregroupResultSchema)
+    frozenGrouping = await s.read('medical-insurance', `${path}/drg/pregroup`, inpatientDrgPregroupResultSchema)
     expect(frozenGrouping).toMatchObject({ frozen: true, result: { drgCode: 'FM39' },
       paymentEstimate: { drgCode: 'FM39', referenceFen: 1200000, parameterVersion: '2026-10-25.r1' } })
     const preview = await s.read('medical-insurance', `${path}/drg/payer-review-preview`, inpatientDrgPayerReviewPreviewSchema)
@@ -273,15 +296,18 @@ describe('同一次合成冠心病 PCI 的支付、待遇与 DRG 联合验收', 
       { code: '88.5500', primary: false }, { code: '36.0700', primary: true },
     ]))
     expect(preview.caseSummary.operations).toHaveLength(2)
-    const payer = (await parsePciResponse(commandResponseSchema(inpatientDrgPayerReviewListSchema), await s.request('medical-insurance', `${path}/drg/payer-review`, {
+    payer = (await parsePciResponse(commandResponseSchema(inpatientDrgPayerReviewListSchema), await s.request('medical-insurance', `${path}/drg/payer-review`, {
       encounterVersion: preview.encounterVersion, expectedFingerprint: preview.fingerprint, reason: '合成医保办PCI差异复核' }))).data
     expect(payer.reviews).toHaveLength(1)
     expect(payer.reviews[0]).toMatchObject({ drgCode: 'FM39', simulatedPaymentFen: 1200000, archiveSourcesHash: archived.archive!.sourcesHash,
       parameterSetId: preview.parameterSetId, parameterVersion: preview.parameterVersion, note: preview.note })
-    const clinicalFrozen = await s.read('inpatient-doctor', `${path}/clinical`, inpatientFullClinicalSchema)
-    const departureFrozen = await s.read('ward-nurse', `${path}/discharge`, inpatientDischargeEventsSchema)
-    const clearedAdmission = await s.read('medical-records', path, inpatientDetailSchema)
+    clinicalFrozen = await s.read('inpatient-doctor', `${path}/clinical`, inpatientFullClinicalSchema)
+    departureFrozen = await s.read('ward-nurse', `${path}/discharge`, inpatientDischargeEventsSchema)
+    clearedAdmission = await s.read('medical-records', path, inpatientDetailSchema)
+  }, process.env.CLINMESH_TEST_REFERENCE_DATABASE ? 60_000 : 15_000)
 
+  it('重启后恢复医保更正与未知退款且不改写已冻结业务事实', async () => {
+    const path = stay.path
     const before = await s.read('cashier', `${path}/financial-adjustments`, inpatientFinancialSchema)
     const materialCharge = clinical.charges.find(charge => charge.kind === 'material' && charge.label.includes('支架'))!
     const adjusted = (await parsePciResponse(inpatientFinancialResponseSchema, await s.request('cashier', `${path}/financial-adjustments`, {

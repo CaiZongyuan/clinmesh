@@ -17,7 +17,7 @@ const dt = z.iso.datetime({ offset: true })
 
 /**
  * 宿主按算子声明过滤后的可评分事实。
- * 在契约层硬排除 `not-asked`、`entered-in-error` 与未采信／不可评分事实。
+ * 在契约层硬排除 `not-asked`、`unknown`、`entered-in-error` 与未采信／不可评分事实。
  */
 export const scorableFactSchema = z.object({
   abnormal: z.boolean().nullable().optional(),
@@ -29,7 +29,7 @@ export const scorableFactSchema = z.object({
   institutionScope: clinicalFactInstitutionScopeSchema,
   itemCode: clinicalFactItemCodeSchema,
   presence: z.enum(['present', 'absent']),
-  recordStatus: z.enum(['final', 'amended']),
+  recordStatus: z.enum(['final', 'amended', 'corrected']),
   reportedAt: dt.nullable(),
   specimenOrSite: clinicalFactSpecimenOrSiteSchema.nullable(),
   value: clinicalFactValueSchema,
