@@ -43,7 +43,7 @@ class MockSpeechRecognition {
   constructor() { MockSpeechRecognition.latest = this }
   start() { this.onstart?.() }
   stop() { this.onend?.() }
-  abort() {}
+  abort = vi.fn()
   emitFinal(transcript: string) {
     this.onresult?.({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript } }] })
   }
@@ -153,6 +153,34 @@ describe('floating-consultation-store 几何约束', () => {
 
 describe('FloatingConsultationWidget C1 收起态与 C2 悬浮展开态', () => {
   const messages = getWorkspaceMessages('zh-CN')
+
+  it.each(['collapsed', 'expanded'] as const)('从 %s 状态切换患者取消采集并丢弃旧尾句及迟到回调', async view => {
+    vi.stubGlobal('SpeechRecognition', MockSpeechRecognition)
+    const onAsk = vi.fn()
+    const props = {
+      action: { error: null, onAsk, onRetry: vi.fn(), pending: false },
+      consultation: makeConsultation(0), documentUpdateCount: 0, locale: 'zh-CN' as const,
+      messages: getWorkspaceMessages('zh-CN'), onOpenRecord: vi.fn(), patientName: '合成甲', readOnly: false,
+    }
+    const { client, rerender } = renderWidget(<FloatingConsultationWidget {...props} caseId="case-a" />)
+    if (view === 'expanded') fireEvent.click(screen.getByRole('button', { name: '展开问诊记录' }))
+    await waitFor(() => expect(client.getQueryState(['voice-config', ''])?.status).toBe('success'))
+    fireEvent.click(view === 'expanded' ? screen.getByTestId('voice-continuous-btn') : screen.getByRole('button', { name: '开始诊室语音听写' }))
+    const recognition = MockSpeechRecognition.latest!
+    expect(recognition).toBeTruthy()
+    act(() => recognition.onresult?.({ resultIndex: 0, results: [{ isFinal: false, 0: { transcript: '甲患者未定稿' } }] }))
+    const lateResult = recognition.onresult
+    const lateEnd = recognition.onend
+    rerender(<QueryClientProvider client={client}><FloatingConsultationWidget {...props} caseId="case-b" patientName="合成乙" /></QueryClientProvider>)
+    expect(recognition.abort).toHaveBeenCalledOnce()
+    act(() => {
+      lateResult?.({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: '甲患者迟到定稿' } }] })
+      lateEnd?.()
+    })
+    expect(onAsk).not.toHaveBeenCalled()
+    expect(screen.queryByText('甲患者未定稿')).toBeNull()
+    expect(screen.queryByText('甲患者迟到定稿')).toBeNull()
+  })
 
   it.each(['collapsed', 'expanded'] as const)('从 %s 状态提问后收起等待回复仍自动朗读，切换展示不打断或重复朗读', async initialView => {
     vi.stubGlobal('SpeechRecognition', MockSpeechRecognition)

@@ -245,6 +245,74 @@ describe('Voice audio utilities', () => {
     expect(recognition.aborted).toBe(true)
   })
 
+  it.each(['hold', 'continuous'] as const)('removes withdrawn browser interim results before %s submission', async mode => {
+    vi.useFakeTimers()
+    const onFinal = vi.fn()
+    const { result } = renderHook(() => useVoiceCapture({ sttProvider: 'web-speech', locale: 'zh-CN', onFinal }))
+    await act(async () => { await (mode === 'hold' ? result.current.beginHold() : result.current.startContinuous()) })
+    const recognition = MockSpeechRecognition.latest!
+    act(() => recognition.emitResult('已撤回尾句', false))
+    expect(result.current.interimText).toBe('已撤回尾句')
+    act(() => recognition.onresult?.({ resultIndex: 0, results: [] }))
+    expect(result.current.interimText).toBe('')
+    expect(result.current.segments).toEqual([])
+    act(() => {
+      vi.advanceTimersByTime(700)
+      if (mode === 'hold') result.current.commitHold()
+      else result.current.stop()
+    })
+    expect(onFinal).not.toHaveBeenCalled()
+  })
+
+  it('removes empty browser interim text before the local stop timeout', async () => {
+    vi.useFakeTimers()
+    const onFinal = vi.fn()
+    const { result } = renderHook(() => useVoiceCapture({ sttProvider: 'web-speech', locale: 'zh-CN', onFinal }))
+    await act(async () => { await result.current.startContinuous() })
+    const recognition = MockSpeechRecognition.latest!
+    recognition.deferEnd = true
+    act(() => recognition.emitResult('撤回的口述', false))
+    act(() => recognition.emitResult('   ', false))
+    expect(result.current.interimText).toBe('')
+    act(() => { result.current.stop(); vi.advanceTimersByTime(1_500) })
+    expect(onFinal).not.toHaveBeenCalled()
+  })
+
+  it('merges only the current browser results after the list shrinks and a new final arrives', async () => {
+    vi.useFakeTimers()
+    const onFinal = vi.fn()
+    const { result } = renderHook(() => useVoiceCapture({ sttProvider: 'web-speech', locale: 'zh-CN', onFinal }))
+    await act(async () => { await result.current.beginHold() })
+    const recognition = MockSpeechRecognition.latest!
+    act(() => recognition.onresult?.({ resultIndex: 0, results: [
+      { isFinal: true, 0: { transcript: '保留定稿。' } },
+      { isFinal: false, 0: { transcript: '临时句' } },
+      { isFinal: false, 0: { transcript: '被撤回尾部' } },
+    ] }))
+    act(() => recognition.onresult?.({ resultIndex: 1, results: [
+      { isFinal: true, 0: { transcript: '保留定稿。' } },
+      { isFinal: true, 0: { transcript: '修订定稿。' } },
+    ] }))
+    expect(result.current.interimText).toBe('保留定稿。修订定稿。')
+    act(() => { vi.advanceTimersByTime(700); result.current.commitHold() })
+    expect(onFinal).toHaveBeenCalledExactlyOnceWith('保留定稿。修订定稿。', [
+      { id: 'browser-1-0', text: '保留定稿。', finalized: true, timing: { status: 'unknown' } },
+      { id: 'browser-1-1', text: '修订定稿。', finalized: true, timing: { status: 'unknown' } },
+    ])
+  })
+
+  it('keeps browser submitted sentence deduplication after interim results are withdrawn', async () => {
+    const onFinal = vi.fn()
+    const { result } = renderHook(() => useVoiceCapture({ sttProvider: 'web-speech', locale: 'zh-CN', onFinal }))
+    await act(async () => { await result.current.startContinuous() })
+    const recognition = MockSpeechRecognition.latest!
+    act(() => recognition.emitResult('已提交。', true))
+    act(() => recognition.onresult?.({ resultIndex: 0, results: [] }))
+    act(() => recognition.emitResult('已提交。', true))
+    act(() => result.current.stop())
+    expect(onFinal).toHaveBeenCalledTimes(1)
+  })
+
   it('downsamples 48kHz Float32 audio into 16kHz Int16 PCM with bounded RMS', () => {
     const input = new Float32Array(480)
     for (let i = 0; i < input.length; i += 1) {
@@ -410,6 +478,7 @@ describe('AssistantComposer voice dictation & VoiceSettingsCard', () => {
         sendPending={false}
         stopPending={false}
         value="请帮我"
+        voiceScopeKey="composer-test"
         zh
       />,
     )
@@ -546,6 +615,7 @@ describe('AssistantComposer voice dictation & VoiceSettingsCard', () => {
         sendPending={false}
         stopPending={false}
         value=""
+        voiceScopeKey="composer-test"
         zh
       />,
     )

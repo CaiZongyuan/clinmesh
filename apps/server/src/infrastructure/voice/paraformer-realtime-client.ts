@@ -58,7 +58,7 @@ export async function createParaformerSession(options: ParaformerSessionOptions)
   let pendingAudioBytes = 0
   const segments = new Map<string, VoiceSegment>()
   const finalizedKeys = new Set<string>()
-  const anonymousFinals = new Set<string>()
+  let lastAnonymousFinal: string | undefined
   let currentKey: string | undefined
   let sequence = 0
 
@@ -141,7 +141,7 @@ export async function createParaformerSession(options: ParaformerSessionOptions)
         ? `id:${sentence.sentence_id}`
         : start.success ? `time:${start.data}` : undefined
       if (upstreamKey !== undefined && finalizedKeys.has(upstreamKey)) return
-      if (upstreamKey === undefined && sentence.sentence_end && anonymousFinals.has(text)) return
+      if (upstreamKey === undefined && currentKey === undefined && sentence.sentence_end && lastAnonymousFinal === text) return
       const key = upstreamKey ?? currentKey ?? `anonymous:${sequence + 1}`
       const anonymousKey = currentKey?.startsWith('anonymous:') ? currentKey : undefined
       const prior = segments.get(key) ?? (anonymousKey ? segments.get(anonymousKey) : undefined)
@@ -159,7 +159,7 @@ export async function createParaformerSession(options: ParaformerSessionOptions)
       currentKey = key
       if (segment.finalized) {
         finalizedKeys.add(key)
-        if (upstreamKey === undefined) anonymousFinals.add(text)
+        lastAnonymousFinal = upstreamKey === undefined ? text : undefined
         currentKey = undefined
         if (options.mode === 'continuous') {
           segments.delete(key)

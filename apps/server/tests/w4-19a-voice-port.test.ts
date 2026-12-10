@@ -222,6 +222,33 @@ describe('W4-19a staff HTTP/WS with a controlled cloud protocol server', () => {
     ] })
   })
 
+  it.each(['continuous', 'hold'] as const)('keeps distinct anonymous sentences with identical text finalized in %s mode', async mode => {
+    const { socket, messages } = await open(mode)
+    cloudSocket.send(JSON.stringify(sentence('好的。', false)))
+    expect(await messages.next()).toMatchObject({ type: 'interim', segments: [{ id: 'segment-1', finalized: false }] })
+    cloudSocket.send(JSON.stringify(sentence('好的。', true)))
+    expect(await messages.next()).toMatchObject({ type: mode === 'hold' ? 'interim' : 'final', segments: [{ id: 'segment-1', finalized: true }] })
+    cloudSocket.send(JSON.stringify(sentence('好的。', false)))
+    const interim = await messages.next()
+    expect(interim).toMatchObject({ type: 'interim' })
+    if (interim.type === 'interim') expect(interim.segments.at(-1)).toMatchObject({ id: 'segment-2', finalized: false })
+    cloudSocket.send(JSON.stringify(sentence('好的。', true)))
+    cloudSocket.send(JSON.stringify(sentence('好的。', true)))
+    socket.send(JSON.stringify({ type: mode === 'hold' ? 'commit' : 'stop' }))
+    const segments = [
+      { id: 'segment-1', text: '好的。', finalized: true, timing: { status: 'unknown' } },
+      { id: 'segment-2', text: '好的。', finalized: true, timing: { status: 'unknown' } },
+    ]
+    if (mode === 'hold') {
+      expect(await messages.next()).toEqual({ type: 'interim', text: '好的。好的。', segments })
+      expect(await messages.next()).toEqual({ type: 'final', text: '好的。好的。', segments })
+    } else {
+      expect(await messages.next()).toEqual({ type: 'final', text: '好的。', segments: [segments[1]] })
+      expect(await messages.next()).toEqual({ type: 'empty' })
+    }
+    expect(messages.queue).toEqual([])
+  })
+
   it('does not repeat finalized or late sentences when stopping continuous input', async () => {
     const { socket, messages } = await open()
     const final = sentence('已提交', true, { begin_time: 0, end_time: 120 })

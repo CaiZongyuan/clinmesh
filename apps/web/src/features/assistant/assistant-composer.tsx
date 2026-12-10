@@ -95,6 +95,7 @@ function renderSlashIcon(command: SlashCommandDef['command']) {
 }
 
 export interface AssistantComposerProps {
+  voiceScopeKey: string
   value: string
   onChange: (value: string) => void
   onSend: (mode?: ComposerSendMode) => void
@@ -150,6 +151,7 @@ export interface AssistantComposerProps {
  * - Circular ContextOccupancyRing and IME-safe Enter submission
  */
 export function AssistantComposer({
+  voiceScopeKey,
   value,
   onChange,
   onSend,
@@ -214,6 +216,7 @@ export function AssistantComposer({
   const dictation = useAssistantDictation({
     zh,
     disabled: sendPending,
+    resetKey: voiceScopeKey,
     onAppendTranscript: (transcript) => {
       const cleaned = transcript.trim()
       if (cleaned.length === 0) return

@@ -9,12 +9,14 @@ import { useVoiceSettings } from './voice-settings-storage.ts'
 export interface UseAssistantDictationOptions {
   zh: boolean
   disabled: boolean
+  resetKey: string
   onAppendTranscript: (text: string) => void
 }
 
 export function useAssistantDictation({
   zh,
   disabled,
+  resetKey,
   onAppendTranscript,
 }: UseAssistantDictationOptions) {
   const { config, moduleDisabled, policyDisabled } = useVoiceConfig()
@@ -22,6 +24,7 @@ export function useAssistantDictation({
 
   const capture = useVoiceCapture({
     sttProvider: config.sttProvider,
+    resetKey,
     locale: zh ? 'zh-CN' : 'en-US',
     deviceId: settings.selectedDeviceId,
     disabled: disabled || moduleDisabled,

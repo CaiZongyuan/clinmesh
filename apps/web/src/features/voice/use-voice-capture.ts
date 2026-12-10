@@ -173,24 +173,27 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
     recognition.continuous = true
     recognition.interimResults = true
     let browserRun = 1
-    const results = new Map<string, VoiceSegment>()
+    const results = new Map<number, VoiceSegment>()
     modeRef.current = mode
     setActiveProvider('web-speech'); setActiveMode(mode)
     setStatus(mode === 'hold' ? 'holding' : 'listening')
     recognition.onstart = () => { if (token === generation.current) latest.current.onSpeechStart?.() }
     recognition.onresult = (event) => {
       if (token !== generation.current || !browserAllowed()) return
-      for (let i = event.resultIndex; i < event.results.length; i += 1) {
+      for (const [index, segment] of results) {
+        if (!segment.finalized && !event.results[index]?.[0]?.transcript.trim()) results.delete(index)
+      }
+      for (let i = 0; i < event.results.length; i += 1) {
         const result = event.results[i]
         const text = result?.[0]?.transcript.trim() ?? ''
         if (!text) continue
         const id = `browser-${browserRun}-${i}`
-        if (submitted.current.has(id) || results.get(id)?.finalized) continue
+        if (submitted.current.has(id) || results.get(i)?.finalized) continue
         const segment: VoiceSegment = { id, text, finalized: result?.isFinal === true, timing: { status: 'unknown' } }
-        results.set(id, segment)
+        results.set(i, segment)
         if (mode === 'continuous' && segment.finalized) submit([segment], mode)
       }
-      updatePending([...results.values()])
+      updatePending([...results].sort(([left], [right]) => left - right).map(([, segment]) => segment))
     }
     recognition.onend = () => {
       if (token !== generation.current) return
