@@ -112,6 +112,23 @@ async function edit() { await userEvent.setup().click(screen.getByRole('button',
 afterEach(() => { cleanup(); clients.splice(0).forEach(client => client.clear()); sessionStorage.clear(); vi.unstubAllGlobals() })
 
 describe('prepared clinical confirmation', () => {
+  it('blocks group confirmation without marking clean rows unavailable or disabling their editors', async () => {
+    const calls = stubRequests(() => state({ items: [] }))
+    const onManualEdit = vi.fn()
+    const initial = props({ encounter: { id: 'encounter-fever', versionId: '2' }, manualItems: manualDiagnosisItems(),
+      onManualEdit, confirmationBlockedReason: '有 1 项修改待保存' })
+    const view = mount(initial)
+    await waitFor(() => expect(confirmButton()).toHaveProperty('disabled', true))
+    expect(screen.getByText('有 1 项修改待保存')).toBeTruthy()
+    const first = within(screen.getByRole('group', { name: '第一诊断' }))
+    expect(first.queryByText('有 1 项修改待保存')).toBeNull()
+    await userEvent.setup().click(first.getByRole('button', { name: '编辑诊断 第一诊断' }))
+    expect(onManualEdit).toHaveBeenCalledExactlyOnceWith(manualDiagnosisItems()[0]!.value)
+    expect(calls.filter(call => call.path.endsWith('/actions/confirm'))).toHaveLength(0)
+    view.rerenderPanel({ ...initial, confirmationBlockedReason: undefined })
+    await waitFor(() => expect(confirmButton()).toHaveProperty('disabled', false))
+  })
+
   it.each((['laboratory', 'imaging', 'pathology'] as const).flatMap(kind =>
     (['succeeded', 'failed'] as const).map(status => ({ kind, status }))))('recovers the original $kind confirmation after logout only in its original scope ($status)', async ({ kind, status }) => {
     const calls = stubRequests(() => state({ kind, items: [] }),

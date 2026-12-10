@@ -127,9 +127,11 @@ function caseContainsConfirmation(detail: DoctorCaseDetail, result: Awaited<Retu
   return (version ?? 0) >= result.draftVersion && result.recordIds.every(id => ids.includes(id))
 }
 
-export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevision, scope, locale = 'zh-CN', unavailableReason, manualUnavailableReason, manualItems: suppliedManualItems = [], manualControls, itemActions, itemDetails, investigationServiceFor, pathologySourcesFor, allowedRoutesFor, issuedCatalogItemIds, pack, onManualChange, onManualEdit, onManualRemove, onConfirmed, encounter, resolveExistingDraft = false, expectedDraftVersion, disabled = false, orderGate, cardTitle, cardSubtitle, surface = 'info', confirmLabel, confirmVariant = 'outline', footerLeading, headerExtra, hideWhenCompactSettled = false, hideCheckboxesWhenManualOnly = false, disableInlineDetails = false, hideManualBadge = false, hideDuplicateAdjustButton = false, emptyMessage }: {
+export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevision, scope, locale = 'zh-CN', unavailableReason, manualUnavailableReason, manualItems: suppliedManualItems = [], manualControls, itemActions, itemDetails, investigationServiceFor, pathologySourcesFor, allowedRoutesFor, issuedCatalogItemIds, pack, onManualChange, onManualEdit, onManualRemove, onConfirmed, encounter, resolveExistingDraft = false, expectedDraftVersion, disabled = false, confirmationBlockedReason, orderGate, cardTitle, cardSubtitle, surface = 'info', confirmLabel, confirmVariant = 'outline', footerLeading, headerExtra, hideWhenCompactSettled = false, hideCheckboxesWhenManualOnly = false, disableInlineDetails = false, hideManualBadge = false, hideDuplicateAdjustButton = false, emptyMessage }: {
   caseId: string; kind: DoctorRecommendationKind; enabled: boolean; inputRevision?: string | undefined; scope?: string | undefined; locale?: WorkspaceLocale | undefined
   disabled?: boolean | undefined
+  /** Aggregate submission gate; individual rows and their editors remain available. */
+  confirmationBlockedReason?: string | undefined
   orderGate?: OutpatientOrderPrerequisiteGate | undefined
   manualItems?: ManualPreparedItem[] | undefined
   itemActions?: ((value: PreparationDraft) => ReactNode) | undefined
@@ -595,9 +597,9 @@ export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevisio
       {editSwitchBlocked ? <p role="alert">{zh ? '请先保留当前调整，再查看其他待开具项目。' : 'Keep the current edits before opening another pending item.'}</p> : null}
     </FieldGroup><DialogFooter><Button disabled={disabled || submitting} type="submit">{zh ? '保留本次调整' : 'Keep edits'}</Button></DialogFooter></form>}</DoctorDraftEditorScope>)
   const orderGateBlocked = kind !== 'diagnosis' && orderGate?.blocked === true
-  const confirmDisabled = orderGateBlocked || inlineEditing && editDirty || !canConfirm || available.length === 0 || block !== undefined || available.some(row => needsReview(row.key) && (priceReviewChanged(row.value) || !(currentEncounter !== undefined && row.value.source === 'manual')))
+  const confirmDisabled = confirmationBlockedReason !== undefined || orderGateBlocked || inlineEditing && editDirty || !canConfirm || available.length === 0 || block !== undefined || available.some(row => needsReview(row.key) && (priceReviewChanged(row.value) || !(currentEncounter !== undefined && row.value.source === 'manual')))
   const submitSelection = (clinicalOverride?: ClinicalOverrideInput) => {
-    if (confirmationContext === undefined) return
+    if (confirmationContext === undefined || confirmDisabled) return
     submission.mutate({
       state: confirmationContext,
       selections: available.map(row => doctorPreparationSelectionSchema.parse(row.value)),
@@ -627,6 +629,7 @@ export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevisio
         : (zh ? '开具选中项目' : 'Issue selected orders'))
   const confirmationControls = (<CardFooter className="flex flex-wrap items-center justify-between gap-3">
     <div className="flex min-w-0 flex-wrap items-center gap-2">
+      {confirmationBlockedReason === undefined ? null : <p className="text-xs text-muted-foreground">{confirmationBlockedReason}</p>}
       {inlineEditing && editDirty ? <p className="text-xs text-muted-foreground">{zh ? '有未保存调整，请保留后再开具。' : 'Keep the pending edits before confirming.'}</p> : null}
       <OutpatientOrderGateGuidance gate={orderGateBlocked ? orderGate : undefined} locale={locale} />
       {footerLeading}

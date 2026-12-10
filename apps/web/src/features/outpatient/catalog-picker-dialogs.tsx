@@ -673,7 +673,7 @@ export interface DiagnosisComposerTarget {
 
 /** 同窗连续加入；页面拥有完整诊断组，未加入的输入也按就诊私有保存。 */
 export function DiagnosisComposerDialog({
-  atCapacity = false, defaultRole, disabled = false, draftScope, excludedIds, localCatalog, locale, onConfirm, onOpenChange, open, pendingItems, search, target,
+  atCapacity = false, defaultRole, disabled = false, draftScope, excludedIds, localCatalog, locale, onConfirm, onOpenChange, open, pendingItems, search, target, validationFocus,
 }: {
   atCapacity?: boolean
   defaultRole: DiagnosisDraftEntry['role']
@@ -688,6 +688,7 @@ export function DiagnosisComposerDialog({
   pendingItems?: ReactNode
   search: ReferenceCatalogSearches['diagnoses']
   target: DiagnosisComposerTarget | undefined
+  validationFocus?: { field: 'catalogItemId' | 'role' | 'note'; revision: number } | undefined
 }) {
   const messages = copy[locale]
   const markEdited = useDoctorDraftFieldEdit()
@@ -701,6 +702,7 @@ export function DiagnosisComposerDialog({
   const targetRef = useRef(target)
   targetRef.current = target
   const editorIdentity = target?.key ?? 'add'
+  const initialFocus = useComposerValidationFocus('diagnosis', open, editorIdentity, selected !== undefined, validationFocus)
   const openingRef = useRef({ open: false, editorIdentity })
   useEffect(() => {
     if (open && (!openingRef.current.open || openingRef.current.editorIdentity !== editorIdentity)) {
@@ -728,7 +730,7 @@ export function DiagnosisComposerDialog({
   }
   return (
     <Dialog onOpenChange={onOpenChange} open={open}>
-      <DialogContent className="flex h-[min(720px,calc(100svh-2.5rem))] flex-col sm:max-w-4xl" data-agent-catalog="diagnosis">
+      <DialogContent className="flex h-[min(720px,calc(100svh-2.5rem))] flex-col sm:max-w-4xl" data-agent-catalog="diagnosis" initialFocus={initialFocus}>
         <DialogHeader>
           <DialogTitle>{target === undefined ? messages.chooseDiagnosis : messages.editDiagnosis}</DialogTitle>
           <DialogDescription>{messages.diagnosisDescription}</DialogDescription>
@@ -746,7 +748,7 @@ export function DiagnosisComposerDialog({
               <FieldGroup>
                 <Field draftKey="diagnosis-composer-role">
                   <FieldTitle>{messages.diagnosisRole}</FieldTitle>
-                  <ToggleGroup aria-label={messages.diagnosisRole} className="max-w-full flex-wrap" disabled={disabled} onValueChange={value => {
+                  <ToggleGroup aria-label={messages.diagnosisRole} className="max-w-full flex-wrap" disabled={disabled} id="diagnosis-composer-role" onValueChange={value => {
                     const next = value[0]
                     if (next === 'primary' || next === 'secondary') {
                       if (next !== role) markEdited('diagnosis-composer-role')
@@ -787,6 +789,42 @@ export interface MedicationComposerFields {
   instructions?: string | undefined
   quantity: number | null
   routeCode: string
+}
+
+function useComposerValidationFocus(kind: 'diagnosis' | 'medication', open: boolean, identity: string, ready: boolean,
+  request: { field: string; revision: number } | undefined) {
+  const field = request?.field, revision = request?.revision
+  const findControl = () => {
+    const dialog = document.querySelector(`[data-agent-catalog="${kind}"]`)
+    return field === 'catalogItemId' ? dialog?.querySelector<HTMLElement>('input') ?? null
+      : field === 'role' ? dialog?.querySelector<HTMLElement>('#diagnosis-composer-role button') ?? null
+        : dialog?.querySelector<HTMLElement>(`#${kind}-composer-${field === 'courseDays' ? 'course' : field === 'doseText' ? 'dose' : field === 'frequencyCode' ? 'frequency' : field === 'routeCode' ? 'route' : field}`) ?? null
+  }
+  useEffect(() => {
+    if (!open || !ready || field === undefined) return
+    const frame = requestAnimationFrame(() => findControl()?.focus())
+    return () => cancelAnimationFrame(frame)
+  }, [kind, open, identity, ready, field, revision])
+  return field === undefined ? undefined : findControl
+}
+
+export function medicationComposerInvalidFields(selection: MedicationCatalogSelection, fields: MedicationComposerFields): Set<keyof MedicationComposerFields> {
+  const medication = selection.kind === 'local' ? selection.medication : undefined
+  const allowedRouteCodes = medication?.allowedRouteCodes ?? (selection.kind === 'reference' ? selection.product.allowedRouteCodes : [])
+  const invalid = new Set<keyof MedicationComposerFields>()
+  const dose = fields.doseText.trim(), frequency = fields.frequencyCode.trim()
+  if (medication === undefined ? !prescriptionDraftItemSchema.shape.doseText.safeParse(dose).success
+    : !medicationRegimenDoseAllowed(medication, dose, frequency)) invalid.add('doseText')
+  if (medication === undefined ? !prescriptionDraftItemSchema.shape.frequencyCode.safeParse(frequency).success
+    : !medication.allowedFrequencyCodes.includes(frequency)) invalid.add('frequencyCode')
+  const route = medicationRouteSchema.safeParse(fields.routeCode.trim())
+  if (!route.success || !allowedRouteCodes.includes(route.data)) invalid.add('routeCode')
+  const course = prescriptionDraftItemSchema.shape.courseDays.safeParse(fields.courseDays)
+  if (!course.success || medication !== undefined && !medication.allowedCourseDays.includes(course.data)) invalid.add('courseDays')
+  const quantity = prescriptionDraftItemSchema.shape.quantity.safeParse(fields.quantity)
+  if (!quantity.success || medication !== undefined && !medicationQuantityAllowed(medication, quantity.data, fields.courseDays ?? 1, frequency)) invalid.add('quantity')
+  if (!prescriptionDraftItemSchema.shape.instructions.safeParse(fields.instructions?.trim()).success) invalid.add('instructions')
+  return invalid
 }
 
 export interface MedicationComposerTarget {
@@ -839,7 +877,7 @@ export function referenceProductInsertTarget(product: ReferenceMedicationProduct
 
 /** 目录保持打开以连续加入；待开清单由处方页面拥有，最终仍整单开具。 */
 export function MedicationComposerDialog({
-  atCapacity = false, disabled = false, draftItems, draftScope, excludedIds, localCatalog, locale, lockedSource, onConfirm, onOpenChange, open, pendingItems, search, target,
+  atCapacity = false, disabled = false, draftItems, draftScope, excludedIds, localCatalog, locale, lockedSource, onConfirm, onOpenChange, open, pendingItems, search, target, validationFocus,
 }: {
   atCapacity?: boolean
   disabled?: boolean
@@ -855,6 +893,7 @@ export function MedicationComposerDialog({
   pendingItems?: ReactNode | ((openInsert: (target: MedicationPackageInsertTarget) => void) => ReactNode)
   search: ReferenceCatalogSearches['medications']
   target: MedicationComposerTarget | undefined
+  validationFocus?: { field: keyof MedicationComposerFields; revision: number } | undefined
 }) {
   const messages = copy[locale]
   const [insertTarget, setInsertTarget] = useState<MedicationPackageInsertTarget | null>(null)
@@ -918,6 +957,7 @@ export function MedicationComposerDialog({
   const targetRef = useRef(target)
   targetRef.current = target
   const editorIdentity = target?.key ?? 'add'
+  const initialFocus = useComposerValidationFocus('medication', open, editorIdentity, selected !== undefined, validationFocus)
   const openingRef = useRef({ open, editorIdentity })
   useEffect(() => {
     if (!composer.failed && open && (!openingRef.current.open || openingRef.current.editorIdentity !== editorIdentity)) {
@@ -966,25 +1006,10 @@ export function MedicationComposerDialog({
     }
   }
   // 字段值域复用 prescriptionDraftItemSchema 各字段 schema，避免手抄边界与合同漂移；本院药另按目录 allowed 值域收紧。
-  const invalidFields = new Set<keyof MedicationComposerFields>()
-  if (selected !== undefined) {
-    if (selectedMedication === undefined
-      ? !prescriptionDraftItemSchema.shape.doseText.safeParse(doseText.trim()).success
-      : !medicationRegimenDoseAllowed(selectedMedication, doseText, frequencyCode)) invalidFields.add('doseText')
-    if (selectedMedication === undefined
-      ? !prescriptionDraftItemSchema.shape.frequencyCode.safeParse(frequencyCode.trim()).success
-      : !selectedMedication.allowedFrequencyCodes.includes(frequencyCode)) invalidFields.add('frequencyCode')
-    const routeResult = medicationRouteSchema.safeParse(routeCode.trim())
-    if (!routeResult.success || !allowedRouteCodes.includes(routeResult.data)) invalidFields.add('routeCode')
-    const courseResult = prescriptionDraftItemSchema.shape.courseDays.safeParse(courseDays)
-    if (!courseResult.success
-      || (selectedMedication !== undefined && !selectedMedication.allowedCourseDays.includes(courseResult.data))) invalidFields.add('courseDays')
-    const quantityResult = prescriptionDraftItemSchema.shape.quantity.safeParse(quantity)
-    if (!quantityResult.success
-      || (selectedMedication !== undefined && !medicationQuantityAllowed(selectedMedication, quantityResult.data, courseDays ?? 1, frequencyCode))) invalidFields.add('quantity')
-  }
+  const invalidFields = selected === undefined ? new Set<keyof MedicationComposerFields>()
+    : medicationComposerInvalidFields(selected, { courseDays, doseText, frequencyCode, instructions, quantity, routeCode })
   const fieldsValid = selected !== undefined && !composer.failed && invalidFields.size === 0 && !(atCapacity && target === undefined)
-  const invalidLabels = [...invalidFields].flatMap(field => field === 'instructions' ? [] : [({ doseText: messages.dose, frequencyCode: messages.frequency, routeCode: messages.route, courseDays: messages.course, quantity: messages.quantity })[field]]).join(locale === 'zh-CN' ? '、' : ', ')
+  const invalidLabels = [...invalidFields].map(field => ({ doseText: messages.dose, frequencyCode: messages.frequency, routeCode: messages.route, courseDays: messages.course, quantity: messages.quantity, instructions: locale === 'zh-CN' ? '给药说明' : 'Instructions' })[field]).join(locale === 'zh-CN' ? '、' : ', ')
   const confirm = () => {
     if (selected === undefined || disabled || !fieldsValid) return
     if (!onConfirm(selected, { courseDays, doseText: doseText.trim(), frequencyCode: frequencyCode.trim(), ...(instructions.trim() ? { instructions: instructions.trim() } : {}), quantity, routeCode: routeCode.trim() })) return
@@ -993,7 +1018,7 @@ export function MedicationComposerDialog({
   }
   return (
     <Dialog onOpenChange={onOpenChange} open={open}>
-      <DialogContent className="flex h-[min(720px,calc(100svh-2.5rem))] flex-col sm:max-w-4xl" data-agent-catalog="medication">
+      <DialogContent className="flex h-[min(720px,calc(100svh-2.5rem))] flex-col sm:max-w-4xl" data-agent-catalog="medication" initialFocus={initialFocus}>
         <DialogHeader>
           <DialogTitle>{target === undefined ? messages.chooseMedication : messages.editMedication}</DialogTitle>
           <DialogDescription>{messages.medicationComposerDescription}</DialogDescription>
@@ -1070,9 +1095,9 @@ export function MedicationComposerDialog({
                     </FieldDescription>
                   ) : null}
                 </Field>
-                <Field className="col-span-2">
+                <Field className="col-span-2" data-invalid={invalidFields.has('instructions')}>
                   <FieldLabel htmlFor="medication-composer-instructions">{locale === 'zh-CN' ? '给药说明' : 'Instructions'}</FieldLabel>
-                  <Input id="medication-composer-instructions" maxLength={240} onChange={event => setInstructions(event.currentTarget.value)} value={instructions} />
+                  <Input aria-invalid={invalidFields.has('instructions')} id="medication-composer-instructions" maxLength={240} onChange={event => setInstructions(event.currentTarget.value)} value={instructions} />
                 </Field>
               </FieldGroup>
               </fieldset>{invalidFields.size === 0 ? null : <FieldError>{messages.medicationFieldsError}</FieldError>}
