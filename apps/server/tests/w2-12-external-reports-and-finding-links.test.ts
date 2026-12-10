@@ -1381,7 +1381,7 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
       files.push({ path: `data/${name}`, sha256: hash(await readFile(join(packDir, 'data', name))) })
     }
     await writeFile(join(packDir, 'checksums.json'), JSON.stringify({ files }))
-    const runtime = await bootMinimalRuntime(cleanups, '2026-08-24T12:00:00+08:00', [packDir])
+    const runtime = await bootMinimalRuntime(cleanups, '2026-08-24T12:00:00.001+08:00', [packDir])
     const cookie = await runtime.signIn('doctor@demo.clinmesh.local')
     const actor = await runtime.identity.resolveRequestActor(new Headers({ cookie }), 'GET', '/api/his/v1/catalogs/disease-packs')
     const patientId = runtime.createPatient({ id: 'anchor-patient', name: '合成定锚患者', birthDate: '1960-01-01' })
@@ -1404,19 +1404,34 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
       { from: 'obs-b', to: 'obs-a', relation: 'same' },
       { from: 'obs-c', to: 'obs-d', relation: 'different' },
     ] })
-    runtime.advanceClock('2026-08-24T12:10:00+08:00')
+    runtime.advanceClock('2026-08-24T12:10:00.001+08:00')
     const second = await record('b', 'a', 'distinct', first.linkId)
     expect(await execute()).toMatchObject({ pairs: [
       { from: 'obs-b', to: 'obs-a', relation: 'different' },
       { from: 'obs-c', to: 'obs-d', relation: 'different' },
     ] })
-    runtime.advanceClock('2026-08-24T12:20:00+08:00')
+    runtime.advanceClock('2026-08-24T12:20:00.001+08:00')
     const revoked = await runtime.app.request(`/api/his/v1/patients/${patientId}/finding-links/${second.linkId}/revoke`, { method: 'POST', headers: authedHeaders(cookie, randomUUID()), body: JSON.stringify({ note: '撤销合成定锚' }) })
     expect(revoked.status).toBe(200)
     expect(await execute()).toEqual({ kind: 'lesion-correspondence', pairs: [
       { from: 'obs-b', to: 'obs-a', relation: 'uncertain' },
       { from: 'obs-c', to: 'obs-d', relation: 'different' },
     ] })
+    for (const [asOf, relation] of [
+      ['2026-08-24T12:00:00.0006+08:00', 'uncertain'],
+      ['2026-08-24T12:00:00.001+08:00', 'same'],
+      ['2026-08-24T12:00:00.0016+08:00', 'same'],
+      ['2026-08-24T12:10:00.0006+08:00', 'same'],
+      ['2026-08-24T12:10:00.001+08:00', 'different'],
+      ['2026-08-24T04:10:00.0016Z', 'different'],
+      ['2026-08-24T12:20:00.0006+08:00', 'different'],
+      ['2026-08-24T12:20:00.001+08:00', 'uncertain'],
+      ['2026-08-24T04:20:00.0016Z', 'uncertain'],
+    ]) {
+      const result = await execute(asOf)
+      expect(result.kind, asOf).toBe('lesion-correspondence')
+      if (result.kind === 'lesion-correspondence') expect(result.pairs.find(pair => pair.from === 'obs-b' && pair.to === 'obs-a'), asOf).toEqual({ from: 'obs-b', to: 'obs-a', relation })
+    }
     expect(await execute('2026-08-24T12:05:00+08:00')).toEqual({ kind: 'lesion-correspondence', pairs: [
       { from: 'obs-b', to: 'obs-a', relation: 'same' },
       { from: 'obs-c', to: 'obs-d', relation: 'different' },

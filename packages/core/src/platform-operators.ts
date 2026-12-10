@@ -7,7 +7,8 @@ import type {
   OperatorParamDeclaration, PlatformOperatorInput, PlatformOperatorOutputKind, PlatformOperatorResult, ScorableFact,
 } from '@clinmesh/contracts/disease-pack-operators'
 import { resolveCanonicalItemCode } from './clinical-fact-ledger.ts'
-import { evaluateClinicalScores, type ClinicalScoreObjectiveFacts } from './clinical-scores.ts'
+import { evaluateClinicalScores, LIPID_LOWERING_TEXT_PATTERN, type ClinicalScoreObjectiveFacts } from './clinical-scores.ts'
+import { parseIsoTimestampMs } from './as-of-cutoff.ts'
 
 export interface PlatformFormulaDefinition {
   readonly formulaId: string
@@ -39,12 +40,50 @@ const riskCodes = [
 ]
 
 function quantity(fact: ScorableFact | undefined): { unit: string; value: number } | undefined {
-  const value = fact?.value.normalizedValue
+  const value = fact?.presence === 'present' ? fact.value.normalizedValue : undefined
   return value !== null && typeof value === 'object' && 'unit' in value ? value : undefined
 }
 
 function sourced<T>(value: T | undefined): { value: T } | undefined {
   return value === undefined ? undefined : { value }
+}
+
+function isLipidLoweringMedication(fact: Pick<ScorableFact, 'itemCode'>): boolean {
+  return ['lipid-lowering', 'statin', 'ezetimibe', 'pcsk9-inhibitor', 'fibrate'].includes(fact.itemCode.code)
+    || /^C10/i.test(fact.itemCode.code)
+    || LIPID_LOWERING_TEXT_PATTERN.test(`${fact.itemCode.code} ${fact.itemCode.display}`)
+}
+
+export function selectPlatformOperatorFacts<T extends Pick<ScorableFact, 'category' | 'itemCode'>>(
+  facts: readonly T[],
+  operator: Pick<PlatformOperatorDefinition, 'id' | 'inputCategories' | 'inputItemCodes'>,
+  params: PlatformOperatorInput['params'],
+): T[] {
+  const codes = operator.id === 'trend-slope'
+    ? typeof params['itemCode'] === 'string' ? [resolveCanonicalItemCode(params['itemCode'])] : []
+    : operator.inputItemCodes
+  return facts.filter(f => operator.inputCategories.includes(f.category) && (
+    operator.id !== 'trend-slope' && (f.category === 'diagnosis' || f.category === 'procedure'
+      || f.category === 'medication' && isLipidLoweringMedication(f))
+    || codes.includes(resolveCanonicalItemCode(f.itemCode.code))
+  ))
+}
+
+function lipids(facts: readonly ScorableFact[]) {
+  const labs = facts.filter(f => f.category === 'laboratory')
+  const tc = labs.find(f => resolveCanonicalItemCode(f.itemCode.code) === '2093-3')
+  const hdl = labs.find(f => resolveCanonicalItemCode(f.itemCode.code) === '2085-9')
+  const ldl = labs.find(f => resolveCanonicalItemCode(f.itemCode.code) === '13457-7')
+  const pairedTc = labs.find(f => resolveCanonicalItemCode(f.itemCode.code) === '2093-3' && quantity(f) !== undefined
+    && f.specimenOrSite?.specimenId != null
+    && labs.some(h => resolveCanonicalItemCode(h.itemCode.code) === '2085-9' && quantity(h) !== undefined && h.specimenOrSite?.specimenId === f.specimenOrSite?.specimenId))
+  const pairedHdl = pairedTc === undefined ? undefined : labs.find(f => resolveCanonicalItemCode(f.itemCode.code) === '2085-9' && quantity(f) !== undefined
+    && f.specimenOrSite?.specimenId === pairedTc.specimenOrSite?.specimenId)
+  return {
+    tc: quantity(tc), hdl: quantity(hdl), ldl: quantity(ldl),
+    sameSpecimen: tc?.specimenOrSite?.specimenId != null && tc.specimenOrSite.specimenId === hdl?.specimenOrSite?.specimenId,
+    pairedTc: quantity(pairedTc), pairedHdl: quantity(pairedHdl),
+  }
 }
 
 function objectiveFacts(input: PlatformOperatorInput): ClinicalScoreObjectiveFacts {
@@ -72,17 +111,40 @@ function objectiveFacts(input: PlatformOperatorInput): ClinicalScoreObjectiveFac
   const killip = killipClassSchema.safeParse(bedside('killip-class'))
   const smoking = smokingStatusSchema.safeParse(bedside('smoking-status'))
   const bleeding = priorBleedingHistorySchema.safeParse(bedside('prior-bleeding-history'))
+  const latestMedicationByCode = new Map<string, ScorableFact>()
+  for (const fact of facts.filter(f => f.category === 'medication')) {
+    if (!latestMedicationByCode.has(fact.itemCode.code)) latestMedicationByCode.set(fact.itemCode.code, fact)
+  }
+  const lipidTreatment = facts.filter(f => f.category === 'medication' && f.presence === 'present'
+    && latestMedicationByCode.get(f.itemCode.code)?.presence === 'present' && isLipidLoweringMedication(f))
+  const treatmentTimes = lipidTreatment.map(f => parseIsoTimestampMs(f.effectiveAt))
+  const treatmentStart = treatmentTimes.includes(null) ? null : Math.min(...treatmentTimes.filter(t => t !== null))
+  const current = lipids(facts)
+  const baseline = lipids(lipidTreatment.length === 0 || treatmentStart === null ? [] : facts.filter(f => {
+    const time = parseIsoTimestampMs(f.effectiveAt)
+    return time !== null && time <= treatmentStart
+  }))
   return {
     ...(input.subject?.ageYears == null ? {} : { ageYears: { value: input.subject.ageYears } }),
     ...(input.subject === undefined || input.subject.sex === 'unknown' ? {} : { sex: { value: input.subject.sex } }),
     confirmedDiagnoses: diagnoses.map(f => ({ code: f.itemCode.code, source: { label: f.itemCode.display, reference: f.factId, versionId: '1' } })),
+    ...(current.tc === undefined || current.hdl === undefined ? {} : { sameSpecimenTcHdl: current.sameSpecimen }),
+    ...(lipidTreatment.length === 0 ? {} : { lipidLoweringMedicationActive: { value: true } }),
+    ...(baseline.tc === undefined || baseline.hdl === undefined ? {} : { pretreatmentSameSpecimenTcHdl: baseline.sameSpecimen }),
     ...Object.fromEntries(Object.entries({
       serumCreatinine: sourced(q('laboratory', '2160-0')),
       hemoglobin: sourced(q('laboratory', '718-7')),
       wbc: sourced(q('laboratory', '6690-2')),
-      ldlCholesterol: sourced(q('laboratory', '13457-7')),
-      totalCholesterol: sourced(q('laboratory', '2093-3')),
-      hdlCholesterol: sourced(q('laboratory', '2085-9')),
+      ldlCholesterol: sourced(current.ldl),
+      totalCholesterol: sourced(current.tc),
+      hdlCholesterol: sourced(current.hdl),
+      nonHdlPairedTcCholesterol: sourced(current.pairedTc),
+      nonHdlPairedHdlCholesterol: sourced(current.pairedHdl),
+      pretreatmentLdlCholesterol: sourced(baseline.ldl),
+      pretreatmentTotalCholesterol: sourced(baseline.tc),
+      pretreatmentHdlCholesterol: sourced(baseline.hdl),
+      pretreatmentNonHdlPairedTcCholesterol: sourced(baseline.pairedTc),
+      pretreatmentNonHdlPairedHdlCholesterol: sourced(baseline.pairedHdl),
       heartRateBpm: sourced(q('vital-sign', '8867-4')?.unit === '/min' ? q('vital-sign', '8867-4')?.value : undefined),
       systolicBpMmHg: sourced(q('vital-sign', '8480-6')?.unit === 'mmHg' ? q('vital-sign', '8480-6')?.value : undefined),
       diastolicBpMmHg: sourced(q('vital-sign', '8462-4')?.unit === 'mmHg' ? q('vital-sign', '8462-4')?.value : undefined),
@@ -113,9 +175,7 @@ function formulaOperator(
     formula, id: formula.formulaId, inputCategories, inputItemCodes,
     maxInputFacts: 2000, outputKind: 'score', params: [], version: formula.version,
     evaluate(input) {
-      const selected = input.facts.filter(f => inputCategories.includes(f.category) && (
-        f.category === 'diagnosis' || f.category === 'procedure' || inputItemCodes.includes(resolveCanonicalItemCode(f.itemCode.code))
-      ))
+      const selected = selectPlatformOperatorFacts(input.facts, { id: formula.formulaId, inputCategories, inputItemCodes }, input.params)
       try {
         const mapped = objectiveFacts({ ...input, facts: selected })
         const result = evaluateClinicalScores(mapped).find(score => score.id === scoreId)!
@@ -136,9 +196,9 @@ const operators: readonly PlatformOperatorDefinition[] = [
   formulaOperator({ category: 'renal', formulaId: 'ckd-epi-2021', titleEn: 'CKD-EPI 2021 eGFR', titleZh: 'CKD-EPI 2021 估算肾小球滤过率', version: 1 }, 'ckd-epi-2021-egfr', ['laboratory'], ['2160-0']),
   formulaOperator({ category: 'renal', formulaId: 'cockcroft-gault', titleEn: 'Cockcroft-Gault Creatinine Clearance', titleZh: 'Cockcroft-Gault 肌酐清除率', version: 1 }, 'cockcroft-gault-crcl', ['laboratory', 'vital-sign'], ['2160-0', '29463-7']),
   formulaOperator({ category: 'cardiovascular-risk', formulaId: 'grace-acs', titleEn: 'GRACE ACS Risk Score', titleZh: 'GRACE 急性冠脉综合征评分', version: 1 }, 'grace-acs', ['diagnosis', 'laboratory', 'vital-sign', 'bedside-questionnaire'], ['2160-0', '8867-4', '8480-6', ...troponinCodes, 'killip-class', 'cardiac-arrest-on-admission', 'st-segment-deviation']),
-  formulaOperator({ category: 'cardiovascular-risk', formulaId: 'timi-ua-nstemi', titleEn: 'TIMI UA/NSTEMI Risk Score', titleZh: 'TIMI UA/NSTEMI 危险评分', version: 1 }, 'timi-ua-nstemi', ['diagnosis', 'laboratory', 'bedside-questionnaire'], [...lipidCodes, ...troponinCodes, ...riskCodes]),
+  formulaOperator({ category: 'cardiovascular-risk', formulaId: 'timi-ua-nstemi', titleEn: 'TIMI UA/NSTEMI Risk Score', titleZh: 'TIMI UA/NSTEMI 危险评分', version: 1 }, 'timi-ua-nstemi', ['diagnosis', 'laboratory', 'medication', 'bedside-questionnaire'], [...lipidCodes, ...troponinCodes, ...riskCodes]),
   formulaOperator({ category: 'cardiovascular-risk', formulaId: 'precise-dapt', titleEn: 'PRECISE-DAPT Bleeding Score', titleZh: 'PRECISE-DAPT 出血风险评分', version: 1 }, 'precise-dapt', ['laboratory', 'vital-sign', 'procedure', 'bedside-questionnaire'], ['2160-0', '718-7', '6690-2', '29463-7', 'prior-bleeding-history']),
-  formulaOperator({ category: 'lipid', formulaId: 'ascvd-ldl-target', titleEn: 'ASCVD Risk & LDL-C Goal', titleZh: 'ASCVD 危险分层与 LDL-C 目标值', version: 1 }, 'ascvd-ldl-target', ['diagnosis', 'laboratory', 'vital-sign', 'bedside-questionnaire'], ['2160-0', ...lipidCodes, '8480-6', '8462-4', '29463-7', '8302-2', 'smoking-status', 'known-coronary-stenosis-ge-50']),
+  formulaOperator({ category: 'lipid', formulaId: 'ascvd-ldl-target', titleEn: 'ASCVD Risk & LDL-C Goal', titleZh: 'ASCVD 危险分层与 LDL-C 目标值', version: 1 }, 'ascvd-ldl-target', ['diagnosis', 'laboratory', 'medication', 'vital-sign', 'bedside-questionnaire'], ['2160-0', ...lipidCodes, '8480-6', '8462-4', '29463-7', '8302-2', 'smoking-status', 'known-coronary-stenosis-ge-50']),
   {
     id: 'trend-slope', version: 1, outputKind: 'trend',
     inputCategories: ['laboratory', 'vital-sign', 'examination', 'procedure', 'bedside-questionnaire'],
@@ -151,7 +211,7 @@ const operators: readonly PlatformOperatorDefinition[] = [
       const minimum = input.params['minPoints'] ?? 2
       if (typeof minimum !== 'number' || !Number.isInteger(minimum) || minimum < 2) return insufficient
       const points = input.facts
-        .filter(f => f.itemCode.code === input.params['itemCode'] && f.presence === 'present' && f.effectiveAt !== null)
+        .filter(f => typeof input.params['itemCode'] === 'string' && resolveCanonicalItemCode(f.itemCode.code) === resolveCanonicalItemCode(input.params['itemCode']) && f.presence === 'present' && f.effectiveAt !== null)
         .map(f => ({ time: Date.parse(f.effectiveAt!), quantity: quantity(f), id: f.factId }))
         .filter((point): point is typeof point & { quantity: { unit: string; value: number } } => (
           point.quantity !== undefined && Number.isFinite(point.time)

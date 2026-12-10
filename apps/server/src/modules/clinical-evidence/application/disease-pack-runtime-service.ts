@@ -40,7 +40,7 @@ import {
 import { type PackSourceSummary } from '@clinmesh/contracts/guideline-topics'
 import type { ClinicalReviewerRecord } from '@clinmesh/contracts/knowledge-claims'
 import { isAtOrBeforeCutoff, isBeforeCutoff, parseIsoTimestampMs } from '@clinmesh/core/as-of-cutoff'
-import { formatClinicalFactSummaryZh, resolveCanonicalItemCode } from '@clinmesh/core/clinical-fact-ledger'
+import { formatClinicalFactSummaryZh } from '@clinmesh/core/clinical-fact-ledger'
 import {
   resolveEffectiveConceptVocabulary,
 } from '@clinmesh/core/concept-vocabulary'
@@ -62,7 +62,7 @@ import {
   type PackMatchedCondition,
   type PublicLayerPolicyInput,
 } from '@clinmesh/core/disease-pack'
-import { getPlatformOperator, listPlatformOperators, type PlatformOperatorDefinition } from '@clinmesh/core/platform-operators'
+import { getPlatformOperator, listPlatformOperators, selectPlatformOperatorFacts, type PlatformOperatorDefinition } from '@clinmesh/core/platform-operators'
 import { toFactVersionRefs } from '@clinmesh/core/clinical-prompt-cards'
 import {
   AuditQuery,
@@ -907,7 +907,7 @@ export class DiseasePackRuntimeService {
     operator: PlatformOperatorDefinition,
   ): PlatformOperatorResult {
     const params = resolveOperatorParams(operator, input.params)
-    const operatorInput = this.#buildOperatorInput(input, asOf, operator, params, operator.inputItemCodes)
+    const operatorInput = this.#buildOperatorInput(input, asOf, operator, params, facts => selectPlatformOperatorFacts(facts, operator, params))
     return this.#applyFindingAnchors(input, asOf, parsePlatformOperatorResult(operator.evaluate(operatorInput), operator.outputKind))
   }
 
@@ -936,17 +936,14 @@ export class DiseasePackRuntimeService {
     asOf: string,
     declaration: Pick<DiseasePackOperatorDeclaration, 'inputCategories' | 'maxInputFacts'>,
     params: PlatformOperatorInput['params'],
-    itemCodes?: readonly string[],
+    selectFacts?: (facts: readonly ClinicalFact[]) => readonly ClinicalFact[],
   ): PlatformOperatorInput {
     const ledger = this.#factLedger.buildInternalLedger(
       input.context,
       { id: input.patientId, kind: 'patient', patientId: input.patientId },
       { asOf, includeSuperseded: false },
     )
-    const relevant = itemCodes === undefined || itemCodes.length === 0 ? ledger.facts : ledger.facts.filter(f => (
-      f.category === 'diagnosis' || f.category === 'procedure' || itemCodes.includes(resolveCanonicalItemCode(f.itemCode.code))
-    ))
-    const facts = selectScorableFactsForOperator(relevant, declaration)
+    const facts = selectScorableFactsForOperator(selectFacts?.(ledger.facts) ?? ledger.facts, declaration)
     const subject = deriveOperatorSubject(this.#safeReadPatientResource(input.context, input.patientId), asOf)
     return { asOf, facts, params, ...(subject === undefined ? {} : { subject }) }
   }

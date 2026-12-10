@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { v7 as uuidv7 } from 'uuid'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ClinicalFact } from '@clinmesh/contracts/clinical-fact-ledger'
 import {
   diseasePackCatalogListSchema,
@@ -272,6 +272,62 @@ function makeSyntheticClinicalFact(overrides: Partial<ClinicalFact> = {}): Clini
 }
 
 describe('平台与包算子统一宿主入口 (W5-2a2)', () => {
+  it('趋势先选择目标项目，再按上限截取，2000 条较新的其他项目不能挤掉目标点', async () => {
+    const { actor, runtime } = await bootTestRuntime()
+    const patientId = 'trend-capacity-patient'
+    const asOf = '2026-12-04T00:00:00Z'
+    const ledger = runtime.clinicalEvidence.factLedger.buildInternalLedger(actor, { id: patientId, kind: 'patient', patientId }, { asOf, includeSuperseded: false })
+    const targets = [2, 4].map((value, index) => makeSyntheticClinicalFact({
+      factId: `target-${index}`, effectiveAt: `2026-12-0${index + 1}T00:00:00Z`,
+      value: { rawText: '', normalizedValue: { unit: 'mmol/L', value } },
+    }))
+    const spy = vi.spyOn(runtime.clinicalEvidence.factLedger, 'buildInternalLedger')
+    try {
+      spy.mockReturnValue({ ...ledger, facts: targets })
+      const request = { context: actor, patientId, asOf, operatorId: 'trend-slope', operatorVersion: 1, params: { itemCode: '13457-7' } }
+      const expected = { kind: 'trend', points: 2, slopePerYear: 730, unit: 'mmol/L' }
+      expect(await runtime.clinicalEvidence.executePackOperator(request)).toEqual(expected)
+      spy.mockReturnValue({ ...ledger, facts: [...targets, ...Array.from({ length: 2000 }, (_, i) => makeSyntheticClinicalFact({
+        factId: `other-${i}`, effectiveAt: '2026-12-03T00:00:00Z', itemCode: { code: '2093-3', display: 'TC', system: 'http://loinc.org' },
+      }))] })
+      expect(await runtime.clinicalEvidence.executePackOperator(request)).toEqual(expected)
+      expect(await runtime.clinicalEvidence.executePackOperator({ ...request, params: { itemCode: '1700303A' } })).toEqual(expected)
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('ASCVD 宿主保留真实总账的在用药事实，并使用治疗前 LDL 基线', async () => {
+    const { actor, runtime, scenario } = await bootTestRuntime()
+    const patientId = uuidv7()
+    runtime.fhir.create(scenario, { resourceType: 'Patient', id: patientId, birthDate: '1974-01-01', gender: 'female' })
+    const observation = (id: string, code: string, value: number, unit: string, effectiveDateTime = '2026-12-09T00:00:00Z', category = 'laboratory') => runtime.fhir.create(scenario, {
+      resourceType: 'Observation', id, status: 'final', category: [{ coding: [{ code: category }] }],
+      code: { coding: [{ code, display: code, system: 'http://loinc.org' }] }, subject: { reference: `Patient/${patientId}` },
+      effectiveDateTime, valueQuantity: { value, unit },
+    })
+    observation('ascvd-scr', '2160-0', 0.8, 'mg/dL')
+    observation('ascvd-ldl', '13457-7', 2.1, 'mmol/L')
+    observation('ascvd-tc', '2093-3', 3.9, 'mmol/L')
+    observation('ascvd-hdl', '2085-9', 1.3, 'mmol/L')
+    observation('ascvd-sbp', '8480-6', 122, 'mmHg', undefined, 'vital-sign')
+    observation('ascvd-dbp', '8462-4', 78, 'mmHg', undefined, 'vital-sign')
+    runtime.database.driver.prepare(`INSERT INTO bedside_questionnaire_answers (
+      workspace_id, epoch, subject_kind, subject_id, patient_id, revision, answers_json, recorded_by_actor_id, recorded_at
+    ) VALUES (?, ?, 'outpatient', 'ascvd-case', ?, 1, ?, ?, ?)`).run(
+      actor.workspaceId, actor.epoch, patientId, JSON.stringify([{ code: 'smoking-status', textValue: 'never' }]), actor.actorId, '2026-12-09T00:00:00Z',
+    )
+    const request = { context: actor, patientId, asOf: '2026-12-10T00:00:00Z', operatorId: 'ascvd-ldl-target', operatorVersion: 1 }
+    expect(await runtime.clinicalEvidence.executePackOperator(request)).toMatchObject({ kind: 'score', band: 'low', value: 3.4, inputsMissing: [] })
+    runtime.fhir.create(scenario, {
+      resourceType: 'MedicationRequest', id: 'ascvd-statin', status: 'active', intent: 'order', authoredOn: '2026-12-05T00:00:00Z',
+      subject: { reference: `Patient/${patientId}` }, medication: { concept: { coding: [{ code: 'atorvastatin', display: '阿托伐他汀', system: 'test' }] } },
+    })
+    expect(await runtime.clinicalEvidence.executePackOperator(request)).toEqual({ kind: 'unavailable', reason: 'insufficient-input' })
+    observation('ascvd-baseline', '13457-7', 5.2, 'mmol/L', '2026-12-01T00:00:00Z')
+    expect(await runtime.clinicalEvidence.executePackOperator(request)).toMatchObject({ kind: 'score', band: 'high', value: 2.6, inputsMissing: [] })
+  })
+
   it('平台公式直接执行与包内公式引用一致，采用宿主主体及可评分规范化事实', async () => {
     const { actor, runtime, scenario } = await bootTestRuntime({ diseasePackDirs: [join(import.meta.dirname, '../disease-packs/coronary-cad')] })
     const patientId = uuidv7()
