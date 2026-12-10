@@ -1,5 +1,10 @@
 import type { ClinicalFact, ClinicalFactLedger } from '@clinmesh/contracts/clinical-fact-ledger'
 import {
+  clinicalPromptTimingKey,
+  sameClinicalPromptActionContext,
+  type ClinicalPromptActionContext,
+} from '@clinmesh/contracts/clinical-prompt-context'
+import {
   type ClinicalPromptCard,
   type ClinicalPromptDiffStatus,
   type ClinicalPromptFactVersionRef,
@@ -370,6 +375,7 @@ export function filterPromptCardsBeforeDisplay(input: SafetyFilterInput): Safety
       ruleId,
       suggestionIds,
       timing: card.timing,
+      ...(card.actionContext === undefined ? {} : { actionContext: card.actionContext }),
     })
   }
 
@@ -476,6 +482,7 @@ export function filterPromptCardsBeforeDisplay(input: SafetyFilterInput): Safety
           ruleId: `safety:suggestion-allergy:${suggestion.id}`,
           suggestionIds: [suggestion.id],
           timing: rawCard.timing,
+          ...(rawCard.actionContext === undefined ? {} : { actionContext: rawCard.actionContext }),
         })
         continue
       }
@@ -493,6 +500,7 @@ export function filterPromptCardsBeforeDisplay(input: SafetyFilterInput): Safety
           ruleId: `safety:suggestion-red-line:${suggestion.id}`,
           suggestionIds: [suggestion.id],
           timing: rawCard.timing,
+          ...(rawCard.actionContext === undefined ? {} : { actionContext: rawCard.actionContext }),
         })
         continue
       }
@@ -521,6 +529,7 @@ export function filterPromptCardsBeforeDisplay(input: SafetyFilterInput): Safety
             ruleId: `safety:pack-red-line:${missingRedLine.id}`,
             suggestionIds: [suggestion.id],
             timing: rawCard.timing,
+            ...(rawCard.actionContext === undefined ? {} : { actionContext: rawCard.actionContext }),
           })
           continue
         }
@@ -619,7 +628,7 @@ export function attachRiskTagsAndSideBySide(
   const packIdsByGroupKey = new Map<string, Set<string>>()
   for (const card of cards) {
     if (card.packId === null) continue
-    const groupKey = card.sideBySideGroupKey ?? `${card.timing}:${card.category}`
+    const groupKey = card.sideBySideGroupKey ?? clampPromptRefToken(`${clinicalPromptTimingKey(card.timing, card.actionContext)}:${card.category}`, 128)
     const packs = packIdsByGroupKey.get(groupKey)
     if (packs) packs.add(card.packId)
     else packIdsByGroupKey.set(groupKey, new Set([card.packId]))
@@ -632,7 +641,7 @@ export function attachRiskTagsAndSideBySide(
     for (const tag of [...card.riskTags, ...packRiskTags]) {
       mergedTagsMap.set(tag.id, tag)
     }
-    const baseGroupKey = card.sideBySideGroupKey ?? `${card.timing}:${card.category}`
+    const baseGroupKey = card.sideBySideGroupKey ?? clampPromptRefToken(`${clinicalPromptTimingKey(card.timing, card.actionContext)}:${card.category}`, 128)
     const packSet = packIdsByGroupKey.get(baseGroupKey)
     const isMultiPack = card.packId !== null && (packSet?.size ?? 0) >= 2
     const sideBySideGroupKey = isMultiPack ? baseGroupKey : card.sideBySideGroupKey
@@ -777,6 +786,7 @@ export function enrichPromptSuggestionCatalog(
 }
 
 export interface BuildTimingPromptCardsInput {
+  actionContext?: ClinicalPromptActionContext | undefined
   activeMedicationClasses?: readonly string[] | undefined
   asOf: string
   candidateMedicationClasses?: readonly string[] | undefined
@@ -1288,6 +1298,9 @@ function evaluateRiskTagsForPack(
   if (tag.timing !== undefined && tag.timing !== input.timing) {
     return { matched: false, matchedFactIds: [] }
   }
+  if (tag.actionContext !== undefined && !sameClinicalPromptActionContext(tag.actionContext, input.actionContext)) {
+    return { matched: false, matchedFactIds: [] }
+  }
   return { matched: triggerResult.matched, matchedFactIds: triggerResult.matchedFactIds }
 }
 
@@ -1480,9 +1493,11 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
   ])
 
   const confusable = findMutuallyConfusableClusters(input.evaluatedPacks)
+  const timingKey = clinicalPromptTimingKey(input.timing, input.actionContext)
 
   for (const packItem of input.evaluatedPacks) {
     const { effective, entry, vocabulary, exitMatchedFactIds, exitSummaryAlreadyEmitted } = packItem
+    if (input.timing === 'action' && !(effective.pack.actionContexts ?? []).some(context => sameClinicalPromptActionContext(context, input.actionContext))) continue
     const packId = effective.pack.manifest.id
     const packVersion = effective.pack.manifest.version
     const packStatus = resolvePackCardKnowledgeStatus(effective)
@@ -1554,6 +1569,7 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
           suggestions: [],
           summary: `${effective.pack.manifest.titleZh}已退出专病管理路径`,
           timing: input.timing,
+          ...(input.actionContext === undefined ? {} : { actionContext: input.actionContext }),
           trialBadgeZh: null,
           trialDisclaimerZh: null,
         }))
@@ -1800,6 +1816,32 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
       }
     }
 
+    if (isActive && !isConfusableSuppressed && input.timing === 'action') {
+      for (const tag of effective.pack.riskTags ?? []) {
+        if (tag.actionContext === undefined) continue
+        const evaluated = evaluateRiskTagsForPack(tag, input, evalOptions, combinedMedicationClasses)
+        if (!evaluated.matched) continue
+        cards.push(clinicalPromptCardSchema.parse({
+          actionContext: input.actionContext,
+          basedOnFactVersions: toFactVersionRefs(evaluated.matchedFactIds, factsById),
+          blockingTier: 'none',
+          cardId: clampPromptRefToken(`${timingKey}:risk-tag:${packId}:${tag.id}`, 128),
+          category: 'order-set-risk',
+          detail: tag.descriptionZh ?? tag.labelZh,
+          indicator: tag.severity,
+          knowledgeSnapshotVersion: snapshotVersion,
+          knowledgeStatus: packStatus,
+          packId,
+          packVersion,
+          riskTags: [{ id: tag.id, labelZh: tag.labelZh, severity: tag.severity }],
+          source: { label: `${effective.pack.manifest.titleZh} · 动作风险核对` },
+          summary: tag.labelZh,
+          timing: input.timing,
+          ...packBadge,
+        }))
+      }
+    }
+
     if (isActive && !isConfusableSuppressed && input.timing === 'order-draft-select') {
       for (const tag of effective.pack.riskTags ?? []) {
         const evaluated = evaluateRiskTagsForPack(tag, input, evalOptions, combinedMedicationClasses)
@@ -1973,7 +2015,7 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
     && (
       input.timing === 'order-sign'
       || input.timing === 'encounter-complete'
-      || input.timing === 'pci-plan'
+      || input.timing === 'action'
       || input.timing === 'discharge'
     )
   ) {
@@ -2015,7 +2057,8 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
       cards.push(clinicalPromptCardSchema.parse({
         basedOnFactVersions: evidenceFactRefs(redLine.evidence),
         blockingTier: 'red-line',
-        cardId: `${input.timing}:quality:${redLine.code}${redLine.catalogItemId ? `:${redLine.catalogItemId}` : ''}`,
+        actionContext: input.actionContext,
+        cardId: clampPromptRefToken(`${timingKey}:quality:${redLine.code}${redLine.catalogItemId ? `:${redLine.catalogItemId}` : ''}`, 128),
         category: 'quality-gate',
         deliveryMode: 'display',
         detail: redLine.message,
@@ -2040,7 +2083,8 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
       cards.push(clinicalPromptCardSchema.parse({
         basedOnFactVersions: evidenceFactRefs(alert.evidence),
         blockingTier: 'alert',
-        cardId: `${input.timing}:quality:${alert.code}${alert.catalogItemId ? `:${alert.catalogItemId}` : ''}`,
+        actionContext: input.actionContext,
+        cardId: clampPromptRefToken(`${timingKey}:quality:${alert.code}${alert.catalogItemId ? `:${alert.catalogItemId}` : ''}`, 128),
         category: isIndicationAlert ? 'indication-alert' : 'quality-gate',
         deliveryMode: 'display',
         detail: alert.message,

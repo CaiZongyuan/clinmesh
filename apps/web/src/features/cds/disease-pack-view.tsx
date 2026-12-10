@@ -1,4 +1,4 @@
-import { clinicalPromptDismissBodySchema, type ClinicalPromptDismissBody } from '@clinmesh/contracts/clinical-prompt-cards'
+import { clinicalPromptDismissReasonSchema as dismissReasonSchema, type ClinicalPromptDismissBody } from '@clinmesh/contracts/clinical-prompt-cards'
 import type { ClinicalOverrideReason } from '@clinmesh/contracts/clinical-quality'
 import { Button } from '@clinmesh/ui/components/button'
 import { useId, useState } from 'react'
@@ -6,8 +6,6 @@ import { ClinicalOverrideFields } from './clinical-quality-banner.tsx'
 import type { useDismissClinicalPrompt } from './disease-pack-queries.ts'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
-
-const dismissReasonSchema = clinicalPromptDismissBodySchema.pick({ note: true, reasonCode: true })
 
 /** 来源标签的包名取运行态的 `titleZh`，不在前端写死包名。 */
 export function packSourceLabel(packs: ReadonlyArray<{ packId: string; titleZh: string }>, packId: string | null | undefined) {
@@ -49,7 +47,8 @@ export interface PackDismissTarget {
 }
 
 /** 行内不采纳：填原因与说明，提交到提示卡不采纳接口，失败时在表单下显示错误；成功后回调 `onDone`。 */
-export function PackDismissForm({ dismiss, locale, onCancel, onDone, target, timing }: {
+export function PackDismissForm({ actionContext, dismiss, locale, onCancel, onDone, target, timing }: {
+  actionContext?: ClinicalPromptDismissBody['actionContext']
   dismiss: ReturnType<typeof useDismissClinicalPrompt>
   locale: WorkspaceLocale
   onCancel: () => void
@@ -61,6 +60,7 @@ export function PackDismissForm({ dismiss, locale, onCancel, onDone, target, tim
     <PackRowDismissForm locale={locale} onCancel={onCancel} pending={dismiss.isPending} onSubmit={value => dismiss.mutate({
       cardId: target.cardId, ...value, ...(target.packId === null ? {} : { packId: target.packId }),
       ...(target.ruleOutItemId === undefined ? {} : { ruleOutItemId: target.ruleOutItemId }), timing,
+      ...(actionContext === undefined ? {} : { actionContext }),
     }, onDone === undefined ? undefined : { onSuccess: onDone })} />
     {dismiss.isError && dismiss.variables?.cardId === target.cardId ? <p className="text-xs text-destructive" role="alert">{getWorkspaceErrorMessage(dismiss.error, getWorkspaceMessages(locale))}</p> : null}
   </>

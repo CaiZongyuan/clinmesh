@@ -69,6 +69,7 @@ import {
 import {
   clinicalPromptBundleSchema,
   clinicalPromptDismissResponseSchema,
+  encodeClinicalPromptReadQuery,
   inpatientClinicalPromptDismissInputSchema,
   inpatientClinicalPromptReadInputSchema,
   outpatientClinicalPromptDismissInputSchema,
@@ -2034,7 +2035,13 @@ const rawOperationRuntimeDefinitions = [
     output: diseasePackKnowledgeEvaluationSchema,
   },
   {
-    http: { method: 'GET', path: '/api/his/v1/doctor/cases/:caseId/clinical-prompts' },
+    http: {
+      method: 'GET', path: '/api/his/v1/doctor/cases/:caseId/clinical-prompts',
+      encodeQuery: (raw: unknown) => {
+        const { caseId: _caseId, ...query } = outpatientClinicalPromptReadInputSchema.parse(raw)
+        return encodeClinicalPromptReadQuery(query)
+      },
+    },
     id: 'doctor.case.clinical-prompts.read',
     input: outpatientClinicalPromptReadInputSchema,
     output: clinicalPromptBundleSchema,
@@ -2758,7 +2765,16 @@ const rawOperationRuntimeDefinitions = [
   admQuery('inpatient.clinical-quality.read', '/clinical-quality', clinicalQualityCheckSchema, inpatientClinicalQualityInputSchema),
   admQuery('inpatient.order-set-drafts.read', '/order-set-drafts', orderSetDraftBundleSchema, inpatientOrderSetDraftsInputSchema),
   admQuery('inpatient.disease-packs.read', '/disease-packs', diseasePackRuntimeBundleSchema, inpatientDiseasePackReadQuerySchema),
-  admQuery('inpatient.clinical-prompts.read', '/clinical-prompts', clinicalPromptBundleSchema, inpatientClinicalPromptReadInputSchema),
+  {
+    ...admQuery('inpatient.clinical-prompts.read', '/clinical-prompts', clinicalPromptBundleSchema, inpatientClinicalPromptReadInputSchema),
+    http: {
+      method: 'GET', path: '/api/his/v1/inpatient/admissions/:admissionId/clinical-prompts',
+      encodeQuery: (raw: unknown) => {
+        const { admissionId: _admissionId, ...query } = inpatientClinicalPromptReadInputSchema.parse(raw)
+        return encodeClinicalPromptReadQuery(query)
+      },
+    },
+  },
   {
     id: 'inpatient.clinical-prompts.dismiss',
     http: {

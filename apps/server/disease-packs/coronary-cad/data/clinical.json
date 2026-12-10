@@ -1,4 +1,7 @@
 {
+  "actionContexts": [
+    { "actionId": "inpatient.pci-selection.confirm", "contextKey": "pci-plan" }
+  ],
   "exitCriteria": [
     {
       "condition": {

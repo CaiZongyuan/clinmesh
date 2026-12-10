@@ -104,6 +104,18 @@ describe('disease pack read hooks', () => {
     expect(result.current.data).toBeUndefined()
   })
 
+  it('serializes an action context and isolates its cache from another context', async () => {
+    const actionContext = { actionId: 'inpatient.pci-selection.confirm', contextKey: 'pci-plan' } as const
+    const { urls, wrapper } = setup()
+    const hook = renderHook(() => useClinicalPrompts(target, scope, { timing: 'action', actionContext }), { wrapper })
+    await waitFor(() => expect(hook.result.current.data).toBeDefined())
+    const url = new URL(urls[0]!.url, 'http://localhost')
+    expect(JSON.parse(url.searchParams.get('actionContext')!)).toEqual(actionContext)
+    expect(diseasePackKeys.prompts(scope, target, { timing: 'action', actionContext })).not.toEqual(
+      diseasePackKeys.prompts(scope, target, { timing: 'action', actionContext: { ...actionContext, contextKey: 'another-context' } }),
+    )
+  })
+
   it('reads prompts with its query', async () => {
     const { urls, wrapper } = setup()
     const p = renderHook(() => useClinicalPrompts(target, scope, { timing: 'discharge' }), { wrapper })

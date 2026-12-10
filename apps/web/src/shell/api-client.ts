@@ -7,6 +7,7 @@ import { clinicalFactVerificationResponseSchema, type RecordClinicalFactVerifica
 import {
   clinicalPromptBundleSchema,
   clinicalPromptDismissResponseSchema,
+  encodeClinicalPromptReadQuery,
   type ClinicalPromptDismissBody,
   type ClinicalPromptReadQuery,
 } from '@clinmesh/contracts/clinical-prompt-cards'
@@ -1313,8 +1314,7 @@ export function toggleDiseasePack(target: DiseasePackTarget, packId: string, bod
 
 /** 未给出的查询字段不入 URL；布尔值按服务端约定写 true/false。 */
 export function getClinicalPrompts(target: DiseasePackTarget, query: ClinicalPromptReadQuery, signal?: AbortSignal) {
-  const params = new URLSearchParams()
-  for (const [key, value] of Object.entries(query)) if (value !== undefined) params.set(key, String(value))
+  const params = new URLSearchParams(encodeClinicalPromptReadQuery(query))
   const search = params.toString()
   return apiGet(`${diseasePackBase(target, 'doctor')}/clinical-prompts${search ? `?${search}` : ''}`, clinicalPromptBundleSchema, signal)
 }
