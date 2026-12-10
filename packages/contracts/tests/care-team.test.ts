@@ -6,6 +6,7 @@ import {
   careTeamSourceKindSchema,
   careTeamSubjectKindSchema,
   listCareTeamAssignmentsQuerySchema,
+  listCareTeamAssignmentsResponseSchema,
   transferCareTeamInputSchema,
   transferCareTeamRequestSchema,
 } from '../src/care-team.ts'
@@ -49,6 +50,11 @@ describe('care-team contracts and hisOperationCatalog registration', () => {
       'discharge-handoff',
       'consult-request',
       'external-sync',
+      'diagnostic-closure-open',
+      'orphan-claim',
+      'care-plan-activation',
+      'followup-claim',
+      'escalation-pool',
     ])
   })
 
@@ -120,6 +126,41 @@ describe('care-team contracts and hisOperationCatalog registration', () => {
       assignedAt: '2026-12-09T08:00:00.000Z',
       endedAt: '2026-12-09T08:00:00.000Z',
     }).success).toBe(true)
+
+    const longitudinalSamples = [
+      { subjectKind: 'diagnostic-closure', subjectId: 'closure-1', teamRole: 'outpatient-attending', practitionerRoleId: 'pr-doc-1', sourceKind: 'diagnostic-closure-open' },
+      { subjectKind: 'diagnostic-closure', subjectId: 'closure-2', teamRole: 'outpatient-attending', practitionerRoleId: 'pr-doc-1', sourceKind: 'orphan-claim' },
+      { subjectKind: 'care-plan', subjectId: 'plan-1', teamRole: 'followup-nurse', practitionerRoleId: 'pr-nurse-1', sourceKind: 'care-plan-activation' },
+      { subjectKind: 'care-plan', subjectId: 'plan-1', teamRole: 'followup-nurse', practitionerRoleId: 'pr-nurse-2', sourceKind: 'followup-claim' },
+      { subjectKind: 'diagnostic-closure', subjectId: 'closure-1', teamRole: 'unit-pool', practitionerRoleId: null, sourceKind: 'escalation-pool' },
+    ] as const
+    for (const [index, sample] of longitudinalSamples.entries()) {
+      expect(listCareTeamAssignmentsResponseSchema.safeParse({
+        subjectKind: sample.subjectKind,
+        subjectId: sample.subjectId,
+        assignments: [
+          {
+            assignmentId: `assign-long-${index}`,
+            patientId: 'pat-1',
+            subjectKind: sample.subjectKind,
+            subjectId: sample.subjectId,
+            teamRole: sample.teamRole,
+            organizationId: 'dept-cardio',
+            locationId: null,
+            practitionerRoleId: sample.practitionerRoleId,
+            status: 'active',
+            readonlyUntil: null,
+            sourceKind: sample.sourceKind,
+            sourceReference: null,
+            transferredFromPractitionerRoleId: null,
+            assignedByActorId: 'actor-outpatient-doctor',
+            assignedAt: '2026-12-09T08:00:00.000Z',
+            endedAt: null,
+          },
+        ],
+      }).success).toBe(true)
+    }
+    expect(careTeamSourceKindSchema.safeParse('unknown-source').success).toBe(false)
   })
 
   it('registers care-team.list and care-team.transfer with exact catalog policies', () => {

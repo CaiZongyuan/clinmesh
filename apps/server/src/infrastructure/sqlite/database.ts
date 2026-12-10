@@ -407,6 +407,8 @@ export function applyMigrations(
       }
 
       const rebuildReferences = ['0069_inpatient-admission.sql', '0071_inpatient-investigations-transfer.sql', '0082_practitioner-role-medical-insurance.sql', '0092_outpatient-investigation-billing.sql', '0093_synthetic-inpatient-case-materialization.sql', '0094_authored-exact-investigation.sql', '0109_reproductive-history.sql', '0112_medication-frequency.sql', '0113_functional-examination.sql', '0116_guideline-topic-advice.sql', '0119_medication-route.sql', '0122_surgery-ad-hoc-pci.sql', '0137_drop-scenario-epoch-state-definition-fk.sql', '0140_outpatient-intake-and-payment-policies.sql', '0146_practitioner-role-followup-nurse.sql', '0149_model-usage-feature-quotas.sql'].includes(migrationFile)
+      const verifyForeignKeysBeforeCommit = rebuildReferences
+        || ['0153_care-team-longitudinal-sources.sql'].includes(migrationFile)
       if (rebuildReferences && !atomic) database.driver.pragma('foreign_keys = OFF')
       try {
         if (!atomic) database.driver.exec('BEGIN IMMEDIATE')
@@ -417,7 +419,7 @@ export function applyMigrations(
           else assertPaymentUpgradeAllowed(database)
         }
         database.driver.exec(sql)
-        if (rebuildReferences && (database.driver.pragma('foreign_key_check') as unknown[]).length > 0) {
+        if (verifyForeignKeysBeforeCommit && (database.driver.pragma('foreign_key_check') as unknown[]).length > 0) {
           throw new Error('Migration violated foreign keys')
         }
         if (migrationFile === '0069_registration-numbering.sql') initializeRegistrationNumbering(database)

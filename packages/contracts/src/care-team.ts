@@ -43,6 +43,11 @@ export const careTeamSourceKindSchema = z.enum([
   'discharge-handoff',
   'consult-request',
   'external-sync',
+  'diagnostic-closure-open',
+  'orphan-claim',
+  'care-plan-activation',
+  'followup-claim',
+  'escalation-pool',
 ])
 
 export type CareTeamSourceKind = z.infer<typeof careTeamSourceKindSchema>
