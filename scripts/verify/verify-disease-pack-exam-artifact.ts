@@ -104,15 +104,29 @@ export function verifyBuiltDiseasePackExam(rootDir: string): void {
     manifest.operators[0]!.sha256 = sha(smokingSource)
     sections['operators/double.js'] = smokingSource
     sections['data/clinical.json'] = JSON.stringify({ toolPolicy: { allowedTools: [], forbiddenActions: [] } })
+    const riskFactDeclarations = [{ code: 'smoking-status', display: '合成吸烟史', valueType: 'enum', options: ['never', 'current'] }]
     const riskCase = {
       caseId: 'subject-risk', titleZh: '合成风险输入物化', expectedActive: false,
-      riskAssessment: { smokingStatus: 'current' },
+      riskFacts: [{ code: 'smoking-status', presence: 'present', value: 'current' }],
       operatorChecks: [{ operatorId: 'smoking-present', operatorVersion: 1, expected: { kind: 'quantity', unit: '1', value: 1 } }],
     }
-    sections['data/exam-suite.json'] = JSON.stringify({ examSuite: { passThreshold: 1, cases: [{ ...riskCase, subjectKind: 'outpatient' }] } })
-    if (!run(0).passed) throw new Error('门诊风险事实未进入真实算子')
+    for (const subjectKind of ['outpatient', 'inpatient']) {
+      sections['data/exam-suite.json'] = JSON.stringify({ examSuite: { passThreshold: 1, riskFactDeclarations, cases: [{ ...riskCase, subjectKind }] } })
+      const riskResponse = run(0)
+      if (!riskResponse.passed || !isDeepStrictEqual(riskResponse.report.packRuns[0]?.caseResults[0]?.observed?.operatorChecks, [{
+        operatorId: 'smoking-present', operatorVersion: 1,
+        expected: { kind: 'quantity', unit: '1', value: 1 }, actual: { kind: 'quantity', unit: '1', value: 1 }, passed: true,
+      }])) throw new Error(`${subjectKind} 风险事实未进入真实算子`)
+    }
+    sections['data/exam-suite.json'] = JSON.stringify({ examSuite: { passThreshold: 1, riskFactDeclarations, cases: [{ ...riskCase, subjectKind: 'inpatient',
+      operatorChecks: [{ operatorId: 'smoking-present', operatorVersion: 1, expected: { kind: 'unavailable', reason: 'insufficient-input' } }],
+    }] } })
+    const discardedRisk = run(1)
+    if (discardedRisk.passed || !isDeepStrictEqual(discardedRisk.report.packRuns[0]?.caseResults[0]?.observed?.operatorChecks, [{
+      operatorId: 'smoking-present', operatorVersion: 1,
+      expected: { kind: 'unavailable', reason: 'insufficient-input' }, actual: { kind: 'quantity', unit: '1', value: 1 }, passed: false,
+    }])) throw new Error('住院风险事实被静默丢弃，错误通过了输入不足预期')
     for (const extras of [
-      { riskAssessment: { smokingStatus: 'current' } },
       { triageVitals: { diastolicMmHg: 80, systolicMmHg: 120, oxygenSaturationPct: 98, pulseBpm: 75 } },
     ]) {
       sections['data/exam-suite.json'] = JSON.stringify({ examSuite: { passThreshold: 1, cases: [{

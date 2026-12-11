@@ -1,5 +1,5 @@
 import type { z } from 'zod'
-import type { diseasePackExamCaseSchema } from '@clinmesh/contracts/disease-pack'
+import type { diseasePackExamCaseSchema, diseasePackExamRiskDeclarationSchema } from '@clinmesh/contracts/disease-pack'
 import type { ClinicalFactCategory } from '@clinmesh/contracts/clinical-fact-ledger'
 import { createHash } from 'node:crypto'
 import { readDiseasePackDirectory, assembleDiseasePackArtifact } from '../../src/modules/clinical-evidence/index.ts'
@@ -11,6 +11,7 @@ export function artifactExamFixture(options: {
   inputCategories?: ClinicalFactCategory[]
   formulaRef?: boolean
   cases?: readonly z.input<typeof diseasePackExamCaseSchema>[]
+  riskFactDeclarations?: readonly z.input<typeof diseasePackExamRiskDeclarationSchema>[]
   emptyNegative?: boolean
   bedsideFact?: boolean
   expectedValue?: number
@@ -39,7 +40,7 @@ export function artifactExamFixture(options: {
   put('data/clinical.json', { toolPolicy: { allowedTools: [], forbiddenActions: [] }, ...(options.formulaRef ? { formulaRefs: [{ formulaId: operatorId, version: 1 }] } : {}) })
   put('data/recognition-card.json', { recognitionCard: { id: 'independent-card', titleZh: '合成包', summaryZh: '仅用于考卷', escalationGuidanceZh: '合成考卷' } })
   put('data/triggers.json', { triggers: [{ id: 'ldl-trigger', condition: { kind: 'fact', category: 'laboratory', itemCodes: ['13457-7'], presence: 'present', requireEligible: true } }] })
-  put('data/exam-suite.json', { examSuite: { passThreshold: 0.8, cases: options.cases ?? [{
+  put('data/exam-suite.json', { examSuite: { passThreshold: 0.8, ...(options.riskFactDeclarations === undefined ? {} : { riskFactDeclarations: options.riskFactDeclarations }), cases: options.cases ?? [{
     caseId: 'self-contained-positive', titleZh: '合成 LDL 数值翻倍', ...(options.emptyNegative ? {} : { sourceCaseId: 'not-a-repository-case' }), expectedActive: !options.emptyNegative,
     facts: options.missingFacts || options.emptyNegative ? [] : options.bedsideFact ? [{ category: 'bedside-questionnaire', code: 'synthetic-answer', display: '合成问答' }] : [{ category: 'laboratory', code: '13457-7', display: 'LDL-C', value: 2.6, unit: 'mmol/L' }],
     ...(options.missingOperatorExam ? {} : { operatorChecks: [{ operatorId, operatorVersion: 1, expected: options.expectedUnavailable ? { kind: 'unavailable', reason: 'insufficient-input' } : { kind: 'quantity', unit: 'mmol/L', value: options.expectedValue ?? 5.2 } }] }),
