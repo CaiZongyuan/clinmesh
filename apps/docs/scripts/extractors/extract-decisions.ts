@@ -20,7 +20,7 @@ export type DecisionModuleGroup = 'code' | 'contract' | 'docs'
 export interface DecisionSection {
   /** Plain-text summary for collapsed previews, search, roadmap excerpts, and entity hub. */
   readonly summary: string
-  /** Concise plain-text bullet/paragraph breakdown for inline expansion (empty when summary covers full text). */
+  /** Concise plain-text points for inline expansion, excluding text already covered by the summary. */
   readonly points: readonly string[]
 }
 
@@ -555,7 +555,9 @@ export function extractDecisionsProjection(rootDir: string): DecisionsProjection
 
       // Populate concise structured points only when real list items exist (no paragraph duplication)
       const points = hasStructuredList
-        ? listItems.slice(0, budget.maxPoints).map(item => truncateText(item, budget.pointMax))
+        ? listItems.slice(0, budget.maxPoints)
+          .map(item => truncateText(item, budget.pointMax))
+          .filter(point => !summary.includes(point))
         : []
 
       sectionsMutable[slot] = { summary, points }

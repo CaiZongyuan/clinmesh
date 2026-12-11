@@ -161,8 +161,53 @@ describe('extractDecisionsProjection', () => {
     const decision = readFileSync(resolve(REPO_ROOT, note!.path), 'utf8')
     for (const invariant of ['跨区', '串行', '显式重试', '无需用药', '原行身份', '源键']) expect(decision).toContain(invariant)
     expect(decision).toContain('双药')
-    expect(note?.sections.alternatives?.points).toContain('保留私稿与独立签署：继续存在双来源，无法保证跨区签批看见最新输入。')
+    expect(note?.sections.alternatives?.summary).toContain('保留私稿与独立签署：继续存在双来源，无法保证跨区签批看见最新输入。')
     expect(note?.sections.consequences?.summary).toContain('TanStack Query')
+  })
+
+  it('keeps summaries and unique structured details without repeating bullets already covered by summaries', () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'clinmesh-decisions-compact-'))
+    try {
+      const implDir = join(tmpRoot, 'docs/decisions/implemented/architecture')
+      mkdirSync(implDir, { recursive: true })
+      writeFileSync(
+        join(implDir, '2026-12-10-compact-decision.md'),
+        [
+          '# Agent Note: Compact Decision',
+          '',
+          'Status: implemented',
+          '',
+          '## Problem',
+          '语料增长使投影接近预算。',
+          '',
+          '## Decision',
+          '采用统一数据源。',
+          '',
+          '- 采用统一数据源。',
+          '- 保留离线搜索与引用跳转。',
+          '',
+          '## Alternatives considered',
+          '- 放宽预算会失去体积约束。',
+          '- 重复全文会扩大投影。',
+          '',
+          '## Consequences',
+          '摘要与独有要点完整保留。',
+          '',
+        ].join('\n'),
+        'utf8',
+      )
+
+      const result = extractDecisionsProjection(tmpRoot)
+      expect(result.decisions).toHaveLength(1)
+      expect(result.decisions[0]?.sections).toEqual({
+        problem: { summary: '语料增长使投影接近预算。', points: [] },
+        decision: { summary: '采用统一数据源。', points: ['保留离线搜索与引用跳转。'] },
+        alternatives: { summary: '放宽预算会失去体积约束。 重复全文会扩大投影。', points: [] },
+        consequences: { summary: '摘要与独有要点完整保留。', points: [] },
+      })
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true })
+    }
   })
 
   it('omits unused section counts and duplicate reverse citations while retaining original text counts and citation labels', () => {
@@ -172,6 +217,9 @@ describe('extractDecisionsProjection', () => {
       expect(adr).not.toHaveProperty('refBy')
       for (const section of Object.values(adr.sections)) {
         expect(Object.keys(section).sort()).toEqual(['points', 'summary'])
+        for (const point of section.points) {
+          expect(section.summary).not.toContain(point)
+        }
       }
       for (const ref of adr.refs) {
         expect(ref.section).not.toBe('')

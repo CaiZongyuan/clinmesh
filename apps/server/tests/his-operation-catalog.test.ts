@@ -46,6 +46,7 @@ const EXPECTED_CLINICAL_EVIDENCE_OPERATIONS = [
   'evidence.finding-link.record',
   'evidence.finding-link.revoke',
   'evidence.patient.clinical-fact-ledger.read',
+  'evidence.patient.clinical-fact-verification.record',
   'identity-quarantine.confirm-merge',
   'identity-quarantine.list',
   'inpatient.clinical-fact-ledger.read',
@@ -131,7 +132,7 @@ describe('HIS operation route coverage', () => {
     ))
     const excludedRoutes = excludedHisRoutes.map(route => routeKey(route.method, route.path))
 
-    expect(operations).toHaveLength(300)
+    expect(operations).toHaveLength(301)
     expect(canonicalRoutes).toEqual(expect.arrayContaining([
       'GET /api/his/v1/admin/disease-packs/trusted-publishers',
       'GET /api/his/v1/admin/duty-roster',
