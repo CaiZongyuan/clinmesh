@@ -167,7 +167,7 @@ for (const width of [1280, 390]) test(`keeps manual diagnosis and prescription i
   await expect(page.getByRole('dialog')).toHaveCount(0)
 
   // 第三轮只改备注；历史在修订中与记录后均可查看，保留每轮当时的状态。
-  await page.getByRole('button', { name: '修改当前诊断', exact: true }).click()
+  await expect(pendingDiagnoses.getByText('修订当前诊断', { exact: true })).toBeVisible()
   const historyButton = page.getByRole('button', { name: '查看修改历史', exact: true })
   await historyButton.click()
   const history = page.getByRole('dialog', { name: '诊断修改历史', exact: true })

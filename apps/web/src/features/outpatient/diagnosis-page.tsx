@@ -279,15 +279,19 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
     revision: `${state?.draftVersion ?? 0}:${currentRevision}`,
   })
   const editConfirmedEntries = () => {
-    if (pending || readOnly || state?.confirmation === undefined) return
-    setRevisionMode(true)
-    if (entries.length > 0) return
+    if (pending || readOnly || state?.confirmation === undefined) return false
+    if (entries.length > 0 || revisionMode || dirty || state.draft !== undefined) {
+      setRevisionMode(true)
+      return true
+    }
     const confirmed = state.confirmation.entries.map((entry, index) => ({
       catalogItemId: entry.catalogItemId, key: `confirmed-${index}`, note: entry.note ?? '', role: entry.role, verificationStatus: entry.verificationStatus,
       snapshotCode: entry.code, snapshotDisplay: entry.display,
       ...(entry.referenceConcept === undefined ? {} : { referenceConcept: entry.referenceConcept }),
     }))
-    saveEntries(() => confirmed)
+    if (!saveEntries(() => confirmed)) return false
+    setRevisionMode(true)
+    return true
   }
   const entryDisplay = (entry: DiagnosisDraftLine) => {
     const local = catalogById.get(entry.catalogItemId)
@@ -395,12 +399,13 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
     || preferences.failed
   const isRevising = hasConfirmed && !readOnly && (revisionMode || hasDraftActivity)
   const openAddComposer = () => {
+    if (hasConfirmed && !editConfirmedEntries()) return
     setComposerEditIndex(undefined)
     setValidationFocus(undefined)
     setComposerOpen(true)
   }
   const addDiagnosisButton = (
-    <Button data-agent-catalog-trigger="diagnosis" disabled={pending || entries.length >= 8}
+    <Button data-agent-catalog-trigger="diagnosis" disabled={pending || (hasConfirmed && !isRevising ? displayedEntries.length : entries.length) >= 8}
       onClick={openAddComposer} size="sm" type="button" variant="outline">
       <PlusIcon data-icon="inline-start" />{messages.addDiagnosis}
     </Button>

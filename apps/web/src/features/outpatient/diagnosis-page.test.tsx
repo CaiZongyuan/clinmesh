@@ -919,8 +919,17 @@ describe('diagnosis workspace', () => {
     expect(list.getByRole('cell', { name: '第二条保存备注' })).toBeTruthy()
     expect(page.actions.save.onSubmit).not.toHaveBeenCalled()
   })
-  it('adds a diagnosis through the composer while revising confirmed records', async () => {
-    const page = props({ state: savedState(true) })
+  it('appends a diagnosis to formal records without losing their roles, states, or notes', async () => {
+    const confirmations: unknown[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (!String(input).endsWith('/actions/confirm')) return Response.json(recommendationState())
+      confirmations.push(confirmDoctorPreparationRequestSchema.parse(JSON.parse(String(init?.body))))
+      return Response.json({ auditId: 'synthetic-audit', effects: [], requestId: 'synthetic-confirm', warnings: [],
+        data: { kind: 'diagnosis', draftVersion: 2, encounterVersion: '2', recordIds: ['condition-1', 'condition-2', 'condition-3'] } })
+    }))
+    const state = confirmedOnlyState()
+    state.confirmation!.entries[1]!.verificationStatus = 'refuted'
+    const page = props({ state })
     render(<DiagnosisPage {...page} referenceSearch={{ ...page.referenceSearch, data: {
       ...page.referenceSearch.data!, items: [...page.referenceSearch.data!.items, {
         ...page.referenceSearch.data!.items[0]!, id: 'diagnosis-3', code: 'SYN-3', display: '合成诊断3',
@@ -928,7 +937,10 @@ describe('diagnosis workspace', () => {
     } }} />)
     const user = userEvent.setup()
     const dialog = await openComposer(user)
+    expect(dialog.getByRole('region', { name: '本次待确认诊断' }).textContent).toContain('第一条保存备注')
+    expect(dialog.getByRole('region', { name: '本次待确认诊断' }).textContent).toContain('第二条保存备注')
     await user.click(dialog.getByRole('button', { name: '选择 合成诊断3 SYN-3' }))
+    expect(dialog.getByRole('button', { name: '次诊断' }).getAttribute('aria-pressed')).toBe('true')
     await user.type(dialog.getByRole('textbox', { name: page.messages.diagnosisNote }), '新添加的备注')
     await user.click(dialog.getByRole('button', { name: '加入诊断' }))
     await user.click(dialog.getByRole('button', { name: '完成选择' }))
@@ -938,7 +950,45 @@ describe('diagnosis workspace', () => {
     expect(screen.queryByRole('region', { name: '诊断列表' })).toBeNull()
     const reopened = await openComposer(user, /编辑诊断 合成诊断3/)
     expect(reopened.getByRole('textbox', { name: page.messages.diagnosisNote })).toHaveProperty('value', '新添加的备注')
+    await user.click(reopened.getByRole('button', { name: '完成选择' }))
+    await user.click(screen.getByRole('button', { name: /^确认修订诊断/ }))
+    await waitFor(() => expect(confirmations).toEqual([expect.objectContaining({ input: expect.objectContaining({ selections: [
+      expect.objectContaining({ catalogItemId: 'diagnosis-1', role: 'primary', verificationStatus: 'confirmed', note: '第一条保存备注' }),
+      expect.objectContaining({ catalogItemId: 'diagnosis-2', role: 'secondary', verificationStatus: 'refuted', note: '第二条保存备注' }),
+      expect.objectContaining({ catalogItemId: 'diagnosis-3', role: 'secondary', verificationStatus: 'provisional', note: '新添加的备注' }),
+    ] }) })]))
   })
+  it('does not restore removed formal diagnoses when reopening an emptied revision to add a replacement', async () => {
+    const page = props({ state: confirmedOnlyState() })
+    render(<DiagnosisPage {...page} />)
+    const user = userEvent.setup(), composer = await openComposer(user)
+    await user.click(composer.getByRole('button', { name: '移除待确认诊断 合成诊断1' }))
+    await user.click(composer.getByRole('button', { name: '移除待确认诊断 合成诊断2' }))
+    await user.click(composer.getByRole('button', { name: '完成选择' }))
+    const reopened = await openComposer(user)
+    expect(reopened.getByRole('region', { name: '本次待确认诊断' }).textContent).toContain('待确认 0 项')
+    expect(reopened.queryByRole('button', { name: /编辑待确认诊断/ })).toBeNull()
+    await user.click(reopened.getByRole('button', { name: '选择 合成诊断2 SYN-2' }))
+    await user.click(reopened.getByRole('button', { name: '加入诊断' }))
+    await user.click(reopened.getByRole('button', { name: '完成选择' }))
+    await waitFor(() => expect(page.actions.save.onSubmit).toHaveBeenLastCalledWith([
+      expect.objectContaining({ catalogItemId: 'diagnosis-2', role: 'primary', verificationStatus: 'provisional' }),
+    ]), { timeout: 2000 })
+    expect(screen.queryByRole('button', { name: '编辑诊断 合成诊断1' })).toBeNull()
+  })
+
+  it('counts formal diagnoses toward the eight-item limit before starting an addition', () => {
+    const state = confirmedOnlyState(), first = state.confirmation!.entries[0]!
+    state.confirmation!.entries = Array.from({ length: 8 }, (_, index) => ({
+      ...first, catalogItemId: `diagnosis-${index + 1}`, code: `SYN-${index + 1}`, display: `合成诊断${index + 1}`,
+      conditionId: `condition-${index + 1}`, role: index === 0 ? 'primary' : 'secondary',
+    }))
+    const page = props({ state })
+    render(<DiagnosisPage {...page} />)
+    expect(screen.getByRole('button', { name: '添加诊断' })).toHaveProperty('disabled', true)
+    expect(page.actions.save.onSubmit).not.toHaveBeenCalled()
+  })
+
   it('keeps edited notes after autosave failure and retries the same draft without a second confirmation entry', async () => {
     const page = props({ state: savedState() })
     const { rerender } = render(<DiagnosisPage {...page} />)
