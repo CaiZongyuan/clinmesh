@@ -75,6 +75,8 @@ fhir_sp_string(workspace_id, epoch, resource_type, resource_id, param, normalize
 
 ### SQLite 类型规则
 
+`clinical-evidence` 拥有工作区级 `disease_pack_version`，不带 Epoch 列，采用 STRICT、复合主键/外键与禁止更新/删除的触发器，参与默认权威状态哈希。版本中的内容寻址文件与数据库共同组成持久状态，恢复必须核验实际字节，不能仅恢复行；发布与备份合同见[专病包制品安装与备份](../guides/deployment.md#专病包制品安装与备份)。
+
 - 主键：`TEXT` UUIDv7（fixture 可用 UUIDv5）；UTC 时间：`TEXT` ISO 8601（显示层转 `Asia/Shanghai`），虚拟业务时间与真实提交时间分列。
 - 布尔：`INTEGER CHECK(value IN (0,1))`；枚举：`TEXT CHECK(...)` 或术语外键；人民币金额：整数分 `INTEGER`（高精度医保与模型计价使用定点安全整数）；数量：基准单位定点整数，禁止浮点累加余额。
 - JSON：`TEXT CHECK(json_valid(...))`，只用于 FHIR 正文、冻结快照和不可检索文档；集合关系使用关联表；所有运行事实表使用 `(workspace_id, epoch, ...)` 复合主键与复合外键。

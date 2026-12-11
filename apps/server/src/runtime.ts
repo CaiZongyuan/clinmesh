@@ -1496,6 +1496,7 @@ async function bootClinMeshRuntime(
           ...clockOptions,
         }),
         createClinicalEvidenceModule({
+          diseasePackArtifactRoot: join(resolvedRuntimeDataDir, 'disease-pack-artifacts'),
           ...(options.diseasePackTrustStore === undefined ? {} : { diseasePackTrustStore: options.diseasePackTrustStore }),
           createExamHarness: createEphemeralExamHarness,
           guidelineAnchorFingerprints,

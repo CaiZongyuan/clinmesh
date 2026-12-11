@@ -1,0 +1,330 @@
+import { createHash, generateKeyPairSync, sign } from 'node:crypto'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { existsSync } from 'node:fs'
+import { create as createTar } from 'tar'
+import { afterEach, describe, expect, it } from 'vitest'
+import { z } from 'zod'
+import { serializeDiseasePackSigningPayload } from '@clinmesh/core/disease-pack'
+import { assembleDiseasePackArtifact, CLINICAL_EVIDENCE_PORT, ClinicalEvidenceService, DiseasePackInstallService, DiseasePackRegistry, DiseasePackTrustStore, type LoadedDiseasePackArtifact } from '../src/modules/clinical-evidence/index.ts'
+import { runCli } from '../../cli/src/cli.ts'
+import { createRuntimeDependencies } from '../../cli/src/runtime.ts'
+import { createClinMeshRuntime, type CreateClinMeshRuntimeOptions } from '../src/runtime.ts'
+import { WorkspaceRepository } from '../src/kernel/index.ts'
+import { backupDatabase, canonicalStateHash, expectedSchemaVersion, openClinMeshDatabase, restoreDatabase } from '../src/infrastructure/sqlite/database.ts'
+import { initializeLiveWorld } from '../src/live-init.ts'
+import { artifactExamFixture } from './fixtures/artifact-exam.ts'
+
+const directories: string[] = []
+const runtimes: Awaited<ReturnType<typeof createClinMeshRuntime>>[] = []
+afterEach(async () => {
+  for (const runtime of runtimes.splice(0)) await runtime.close()
+  for (const path of directories.splice(0)) rmSync(path, { recursive: true, force: true })
+})
+const password = 'Synthetic-Password-Aa1!'
+const installPath = '/api/his/v1/admin/disease-packs/install'
+const versionsPath = '/api/his/v1/admin/disease-packs/versions'
+function directory() {
+  const path = mkdtempSync(join(tmpdir(), 'clinmesh-841-'))
+  directories.push(path)
+  return path
+}
+function candidate(options: Parameters<typeof artifactExamFixture>[0] = {}, manifestChanges: Record<string, unknown> = {}) {
+  const base = artifactExamFixture(options)
+  const files = new Map(base.files)
+  files.set('manifest.json', Buffer.from(JSON.stringify({ ...base.manifest, platformVersionRange: '>=0.0.0', terminologyDependencies: [], ...manifestChanges })))
+  return assembleDiseasePackArtifact(files)
+}
+async function archive(artifact: LoadedDiseasePackArtifact) {
+  const root = directory()
+  for (const [name, bytes] of artifact.files) {
+    mkdirSync(dirname(join(root, name)), { recursive: true })
+    writeFileSync(join(root, name), bytes)
+  }
+  const chunks: Buffer[] = []
+  for await (const chunk of createTar({ cwd: root, gzip: true, portable: true, noMtime: true }, [...artifact.files.keys()])) chunks.push(Buffer.from(chunk))
+  return Buffer.concat(chunks).toString('base64')
+}
+async function open(root = directory(), trustStore = new DiseasePackTrustStore(), worldMode: 'sandbox' | 'live' = 'sandbox', extra: Partial<CreateClinMeshRuntimeOptions> = {}) {
+  if (worldMode === 'live' && !existsSync(join(root, 'main.sqlite'))) await initializeLiveWorld({ databasePath: join(root, 'main.sqlite'), adminEmail: 'admin@synthetic.example', adminDisplayName: '合成管理员', adminPassword: password })
+  const runtime = await createClinMeshRuntime({
+    databasePath: join(root, 'main.sqlite'), authBaseUrl: 'http://localhost', authSecret: 'synthetic-auth-secret-841',
+    cursorSecret: 'synthetic-cursor-secret-841', ...(worldMode === 'sandbox' ? { demoPassword: password } : {}), migrationMode: 'apply', trustedOrigins: ['http://localhost'],
+    diseasePackTrustStore: trustStore, skipStartupExamVerification: true,
+    ...(worldMode === 'live' ? { assembly: { capabilityScope: 'specialist-lite' as const, worldMode: 'live' as const, enabledModules: ['identity', 'hospital-catalog', 'data-governance', 'clinical-evidence', 'cds'] as const } } : {}),
+    chatCompletionsProvider: { completeJson: async () => { throw new Error('禁止模型调用') } },
+    ...extra,
+  })
+  runtimes.push(runtime)
+  const clinical = runtime.moduleHost.ports.resolve(CLINICAL_EVIDENCE_PORT)
+  if (!(clinical instanceof ClinicalEvidenceService)) throw new Error('缺少真实循证服务')
+  const login = async (email = worldMode === 'sandbox' ? 'admin@demo.clinmesh.local' : 'admin@synthetic.example') => {
+    const response = await runtime.app.request('/api/auth/sign-in/email', { method: 'POST', headers: { 'content-type': 'application/json', origin: 'http://localhost' }, body: JSON.stringify({ email, password }) })
+    expect(response.status).toBe(200)
+    return response.headers.get('set-cookie')!.split(';')[0]!
+  }
+  const cookie = await login()
+  const admin = (await runtime.identity.resolveSessionContext(new Headers({ cookie }))).actor
+  const install = (archiveBase64: string, key = createHash('sha256').update(archiveBase64).digest('hex'), extra: Record<string, unknown> = {}, origin = 'http://localhost') => runtime.app.request(installPath, {
+    method: 'POST', headers: { cookie, origin, 'content-type': 'application/json', 'idempotency-key': key, 'x-clinmesh-practitioner-role': admin.practitionerRoleId! }, body: JSON.stringify({ archiveBase64, ...extra }),
+  })
+  const list = async () => {
+    const response = await runtime.app.request(versionsPath, { headers: { cookie } })
+    expect(response.status).toBe(200)
+    return z.object({ items: z.array(z.object({ packId: z.string(), packVersion: z.string(), contentHash: z.string() }).passthrough()) }).parse(await response.json()).items
+  }
+  return { root, runtime, cookie, admin, login, install, list, packs: clinical.diseasePacks, exam: clinical.diseasePackExam }
+}
+function signedCandidate() {
+  const keys = generateKeyPairSync('ed25519')
+  const artifact = candidate({}, { publisher: 'synthetic-publisher', signingKeyId: 'key-1' })
+  const files = new Map(artifact.files)
+  files.set('signature.json', Buffer.from(JSON.stringify({ algorithm: 'Ed25519', keyId: 'key-1', signature: sign(null, Buffer.from(serializeDiseasePackSigningPayload({ manifest: artifact.manifest, files: artifact.checksums })), keys.privateKey).toString('base64') })))
+  const trust = new DiseasePackTrustStore([{ publisher: 'synthetic-publisher', keyId: 'key-1', algorithm: 'Ed25519', publicKey: keys.publicKey.export({ format: 'pem', type: 'spki' }).toString() }])
+  return { artifact: assembleDiseasePackArtifact(files), trust }
+}
+async function rejected(response: Response, code: string, status = 422) {
+  expect(response.status, await response.clone().text()).toBe(status)
+  expect(await response.json()).toMatchObject({ error: { code } })
+}
+
+// Each test enters through the real administrator HTTP seam; SQLite/file probes are reserved for fault injection and invariant checks.
+describe('W5-3c 正式管理员安装', () => {
+  it('安装通过真实算子考卷，版本可查询但不进入当前临床生效集合，并原样恢复回执', async () => {
+    const w = await open()
+    const artifact = candidate()
+    const bytes = await archive(artifact)
+    const before = w.packs.registry.listCatalogSummaries()
+    const response = await w.install(bytes, 'install-first')
+    expect(response.status, await response.clone().text()).toBe(200)
+    const receipt = await response.json()
+    expect(receipt).toMatchObject({ installed: true, version: {
+      packId: 'independent-exam', packVersion: '1.2.3', contentHash: artifact.contentHash, trustLevel: 'dev-unsigned',
+      artifactKey: `disease-packs/${artifact.contentHash}.tar.gz`, examResult: { passed: true, llmInvocationCount: 0, report: { checks: { operators: 'executed' }, publicTrapRun: { passedTraps: 8 } } },
+    } })
+    expect(await w.list()).toEqual(expect.arrayContaining([expect.objectContaining({ packId: 'independent-exam', packVersion: '1.2.3' })]))
+    expect(w.packs.registry.listCatalogSummaries()).toEqual(before)
+    expect(w.packs.registry.cloneForEvaluation().listCatalogSummaries()).toEqual(before)
+    expect(w.packs.registry.getEffective('independent-exam', '1.2.3').contentHash).toBe(artifact.contentHash)
+    expect(await (await w.install(bytes, 'install-first')).json()).toEqual(receipt)
+  }, 60_000)
+
+  it.each(['sandbox', 'live'] as const)('%s 安装真实受信签名，错误签名与不受信签名均不得降级', async world => {
+    const signed = signedCandidate()
+    const w = await open(directory(), signed.trust, world)
+    const bytes = await archive(signed.artifact)
+    const response = await w.install(bytes)
+    expect(response.status, await response.clone().text()).toBe(200)
+    expect(await response.json()).toMatchObject({ version: { trustLevel: 'trusted-signed', signingKeyId: 'key-1' } })
+    const files = new Map(signed.artifact.files)
+    files.set('signature.json', Buffer.from(JSON.stringify({ algorithm: 'Ed25519', keyId: 'key-1', signature: Buffer.alloc(64).toString('base64') })))
+    await rejected(await w.install(await archive(assembleDiseasePackArtifact(files))), 'PACK_SIGNATURE_INVALID')
+    const other = signedCandidate()
+    await rejected(await w.install(await archive(other.artifact)), 'PACK_SIGNATURE_INVALID')
+    const unsigned = candidate({}, { id: 'unsigned-live-check' })
+    if (world === 'live') await rejected(await w.install(await archive(unsigned)), 'PACK_PUBLISHER_UNTRUSTED')
+    expect((await w.list()).filter(row => row.packId === 'independent-exam')).toHaveLength(1)
+  }, 60_000)
+
+  it('真实管理员岗位、同源和人类边界在业务处理前生效', async () => {
+    const w = await open()
+    const bytes = await archive(candidate())
+    const doctor = await w.login('doctor@demo.clinmesh.local')
+    const doctorRole = (await w.runtime.identity.resolveSessionContext(new Headers({ cookie: doctor }))).actor.practitionerRoleId!
+    await rejected(await w.runtime.app.request(installPath, { method: 'POST', headers: { cookie: doctor, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': 'wrong-role', 'x-clinmesh-practitioner-role': doctorRole }, body: JSON.stringify({ archiveBase64: bytes }) }), 'ROLE_NOT_ALLOWED', 403)
+    expect((await w.runtime.app.request(versionsPath, { headers: { cookie: doctor } })).status).toBe(403)
+    expect((await w.runtime.app.request(versionsPath)).status).toBe(401)
+    expect((await w.install(bytes, 'origin', {}, 'https://untrusted.example')).status).toBe(403)
+    expect((await w.list()).filter(row => row.packId === 'independent-exam')).toEqual([])
+  }, 60_000)
+
+  it('两个真实数据库连接并发安装冲突版本时只有一个内容身份获准登记', async () => {
+    const first = await open()
+    const second = await open(first.root)
+    const original = candidate()
+    const changed = candidate({}, { titleZh: '并发的另一份内容' })
+    const responses = await Promise.all([first.install(await archive(original), 'connection-a'), second.install(await archive(changed), 'connection-b')])
+    expect(responses.map(response => response.status).sort()).toEqual([200, 409])
+    const listed = (await first.list()).filter(row => row.packId === original.manifest.id)
+    expect(listed).toHaveLength(1)
+    expect((await second.list()).filter(row => row.packId === original.manifest.id)).toEqual(listed)
+  }, 60_000)
+
+  it('同版本内容与跨历史算子实现不可改写，重启后历史明确版本保留且默认项不变', async () => {
+    const w = await open()
+    const first = candidate()
+    expect((await w.install(await archive(first))).status).toBe(200)
+    const second = candidate({ version: '2.0.0' })
+    expect((await w.install(await archive(second))).status).toBe(200)
+    await rejected(await w.install(await archive(candidate({}, { titleZh: '同版本异内容' }))), 'PACK_VERSION_CONTENT_CONFLICT', 409)
+    const changed = candidate({ version: '3.0.0', source: 'function evaluate() { return JSON.stringify({kind:"quantity",unit:"mmol/L",value:5.2}) }' })
+    await rejected(await w.install(await archive(changed)), 'PACK_OPERATOR_VERSION_CONFLICT', 409)
+    await w.runtime.close()
+    runtimes.splice(runtimes.indexOf(w.runtime), 1)
+    const rebooted = await open(w.root)
+    expect((await rebooted.list()).filter(row => row.packId === first.manifest.id).map(row => row.packVersion)).toEqual(['1.2.3', '2.0.0'])
+    expect(rebooted.packs.registry.getEffective(first.manifest.id, '1.2.3').contentHash).toBe(first.contentHash)
+    expect(rebooted.packs.registry.getEffective(first.manifest.id, '2.0.0').contentHash).toBe(second.contentHash)
+    expect(rebooted.packs.registry.hasPack(first.manifest.id)).toBe(false)
+    await rejected(await rebooted.install(await archive(changed)), 'PACK_OPERATOR_VERSION_CONFLICT', 409)
+  }, 60_000)
+
+  it('并发同键只登记一次，归档移走或当前兼容条件变化后优先恢复原回执', async () => {
+    const w = await open()
+    const artifact = candidate()
+    const bytes = await archive(artifact)
+    const responses = await Promise.all([w.install(bytes, 'concurrent'), w.install(bytes, 'concurrent')])
+    for (const response of responses) expect(response.status, await response.clone().text()).toBe(200)
+    const first: unknown = await responses[0]!.json()
+    expect(await responses[1]!.json()).toEqual(first)
+    expect((await w.list()).filter(row => row.packId === artifact.manifest.id)).toHaveLength(1)
+    const path = join(w.root, 'disease-pack-artifacts', 'disease-packs', `${artifact.contentHash}.tar.gz`)
+    renameSync(path, `${path}.moved`)
+    expect(await (await w.install(bytes, 'concurrent')).json()).toEqual(first)
+    renameSync(`${path}.moved`, path)
+    w.runtime.database.driver.exec("UPDATE scenario_run SET status='completed'")
+    expect(await (await w.install(bytes, 'concurrent')).json()).toEqual(first)
+  }, 60_000)
+
+  it('staging、原子发布和数据库提交失败都不登记，残留未登记文件不会被发现且同键可续跑', async () => {
+    const w = await open()
+    const artifact = candidate()
+    const bytes = await archive(artifact)
+    const storeRoot = join(w.root, 'disease-pack-artifacts')
+    writeFileSync(storeRoot, '阻断 staging')
+    expect((await w.install(bytes, 'fault-retry')).status).toBe(500)
+    expect((await w.list()).filter(row => row.packId === artifact.manifest.id)).toEqual([])
+    rmSync(storeRoot)
+    const target = join(storeRoot, 'disease-packs', `${artifact.contentHash}.tar.gz`)
+    mkdirSync(target, { recursive: true })
+    expect((await w.install(bytes, 'fault-retry')).status).toBe(422)
+    expect((await w.list()).filter(row => row.packId === artifact.manifest.id)).toEqual([])
+    rmSync(target, { recursive: true })
+    w.runtime.database.driver.exec(`CREATE TRIGGER fail_install_receipt BEFORE INSERT ON command_receipt WHEN NEW.operation='admin.disease-packs.install' BEGIN SELECT RAISE(ABORT,'synthetic-commit-failure'); END;`)
+    expect((await w.install(bytes, 'fault-retry')).status).toBe(500)
+    expect(readFileSync(target).length).toBeGreaterThan(0)
+    expect((await w.list()).filter(row => row.packId === artifact.manifest.id)).toEqual([])
+    expect(w.packs.registry.hasPack(artifact.manifest.id, artifact.manifest.version)).toBe(false)
+    w.runtime.database.driver.exec('DROP TRIGGER fail_install_receipt')
+    const saved = readFileSync(target)
+    expect((await w.install(bytes, 'fault-retry')).status).toBe(200)
+    expect(readFileSync(target)).toEqual(saved)
+  }, 60_000)
+
+  it('启动拒绝缺件或损坏的历史制品，不回退到另一个版本', async () => {
+    const w = await open()
+    const first = candidate()
+    expect((await w.install(await archive(first))).status).toBe(200)
+    expect((await w.install(await archive(candidate({ version: '2.0.0' })))).status).toBe(200)
+    await w.runtime.close()
+    runtimes.splice(runtimes.indexOf(w.runtime), 1)
+    const path = join(w.root, 'disease-pack-artifacts', 'disease-packs', `${first.contentHash}.tar.gz`)
+    renameSync(path, `${path}.moved`)
+    await expect(open(w.root)).rejects.toThrow()
+    copyFileSync(`${path}.moved`, path)
+    writeFileSync(path, '损坏的历史字节')
+    await expect(open(w.root)).rejects.toThrow()
+    rmSync(path)
+    renameSync(`${path}.moved`, path)
+    const restored = await open(w.root)
+    expect((await restored.list()).filter(row => row.packId === first.manifest.id)).toHaveLength(2)
+  }, 60_000)
+
+  it('真实管理员 CLI 从受限 JSON 文件安装大于 1 MiB 的归档编码并查询版本', async () => {
+    const w = await open()
+    const artifact = candidate()
+    const small = Buffer.from(await archive(artifact), 'base64')
+    const header = Buffer.from(small.subarray(0, 10))
+    header[3] = header[3]! | 0x10
+    const bytes = Buffer.concat([header, Buffer.alloc(1100 * 1024, 97), Buffer.from([0]), small.subarray(10)]).toString('base64')
+    writeFileSync(join(w.root, 'install.json'), JSON.stringify({ archiveBase64: bytes }))
+    const runtimeFetch: typeof globalThis.fetch = async (input, init) => w.runtime.app.fetch(input instanceof Request && init === undefined ? input : new Request(input, init))
+    const dependencies = createRuntimeDependencies({ env: { CLINMESH_PROFILE: 'admin' }, fetch: runtimeFetch,
+      profiles: { load: async () => ({ cookie: w.cookie, serverUrl: 'http://localhost', practitionerRoleId: w.admin.practitionerRoleId }), save: async () => undefined, remove: async () => undefined },
+    })
+    const run = async (args: readonly string[]) => {
+      let output = ''
+      let errors = ''
+      const exit = await runCli(args, { stdout: { write: text => { output += text } }, stderr: { write: text => { errors += text } } }, { ...dependencies, cwd: w.root })
+      expect(exit, errors).toBe(0)
+      return JSON.parse(output) as unknown
+    }
+    expect(await run(['--output', 'json', 'admin', 'disease-packs', 'install', '--input', '@install.json', '--idempotency-key', 'cli-install', '--yes'])).toMatchObject({ ok: true, data: { installed: true, version: { contentHash: artifact.contentHash } } })
+    expect(await run(['--output', 'json', 'admin', 'disease-packs', 'versions', 'list', '--pack-id', artifact.manifest.id])).toMatchObject({ ok: true, data: { items: [{ contentHash: artifact.contentHash }] } })
+  }, 60_000)
+
+  it('工作区隔离查询允许同内容登记，跨工作区不能改同版本内容或历史算子实现', async () => {
+    const w = await open()
+    const first = candidate()
+    const bytes = await archive(first)
+    expect((await w.install(bytes)).status).toBe(200)
+    const other = { ...w.admin, workspaceId: 'workspace-other-841', epoch: 'epoch-other-841', scenarioRunId: 'run-other-841' }
+    new WorkspaceRepository(w.runtime.database).install({ ...other, workspaceName: '合成第二工作区', scenarioId: 'synthetic-841' })
+    w.runtime.database.driver.prepare("INSERT INTO workspace_actor (workspace_id,actor_id,kind,status,created_at) VALUES (?,?,'human','active',?)").run(other.workspaceId, other.actorId, '2026-12-10T00:00:00.000Z')
+    const service = new DiseasePackInstallService({ database: w.runtime.database, commands: w.runtime.commands, registry: w.packs.registry,
+      exam: w.exam, artifactRoot: join(w.root, 'disease-pack-artifacts'), referenceData: w.runtime.referenceData })
+    expect(service.list(other, {}).items).toEqual([])
+    await expect(service.install(other, { archiveBase64: await archive(candidate({}, { titleZh: '工作区绕过' })) }, 'other-conflict')).rejects.toMatchObject({ code: 'PACK_VERSION_CONTENT_CONFLICT', status: 409 })
+    await expect(service.install(other, { archiveBase64: await archive(candidate({ version: '3.0.0', source: 'function evaluate() { return "{}" }' })) }, 'other-operator')).rejects.toMatchObject({ code: 'PACK_OPERATOR_VERSION_CONFLICT', status: 409 })
+    await service.install(other, { archiveBase64: bytes }, 'other-same')
+    expect(service.list(other, {}).items).toHaveLength(1)
+    expect((await w.list()).filter(row => row.packId === first.manifest.id)).toHaveLength(1)
+  }, 60_000)
+
+  it('原始包和目录注入不能伪造 live 内置信任，旧考卷和激活入口也拒绝未受信包', async () => {
+    const w = await open(directory(), new DiseasePackTrustStore(), 'live')
+    const artifact = candidate()
+    await rejected(await w.install(await archive(signedCandidate().artifact)), 'PACK_PUBLISHER_UNTRUSTED')
+    expect(() => w.packs.registry.registerRawPack(artifact.pack, { trustLevel: 'builtin' })).toThrowError(expect.objectContaining({ code: 'PACK_PUBLISHER_UNTRUSTED' }))
+    expect(() => w.packs.registry.registerArtifact({ ...artifact, trustLevel: 'builtin' })).toThrowError(expect.objectContaining({ code: 'PACK_PUBLISHER_UNTRUSTED' }))
+    const root = directory()
+    const candidateDir = join(root, 'candidate')
+    for (const [name, content] of artifact.files) { mkdirSync(dirname(join(candidateDir, name)), { recursive: true }); writeFileSync(join(candidateDir, name), content) }
+    const liveRegistry = new DiseasePackRegistry({ worldMode: 'live', packDirs: [] })
+    expect(() => liveRegistry.loadDirectory(candidateDir, { trustLevel: 'builtin' })).toThrowError(expect.objectContaining({ code: 'PACK_PUBLISHER_UNTRUSTED' }))
+    await w.runtime.close()
+    runtimes.splice(runtimes.indexOf(w.runtime), 1)
+    const rebooted = await open(w.root, new DiseasePackTrustStore(), 'live', { diseasePackDirRoot: root })
+    for (const path of ['/api/his/v1/admin/disease-packs/exam/run', '/api/his/v1/admin/disease-packs/independent-exam/activate']) {
+      await rejected(await rebooted.runtime.app.request(path, { method: 'POST', headers: { cookie: rebooted.cookie, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': 'old-entry', 'x-clinmesh-practitioner-role': rebooted.admin.practitionerRoleId! }, body: JSON.stringify(path.endsWith('/activate') ? { packDir: 'candidate' } : { packDir: 'candidate', packId: 'independent-exam' }) }), 'PACK_PUBLISHER_UNTRUSTED')
+    }
+  }, 60_000)
+
+  it('数据库与制品共同恢复后，查询证据、状态哈希、外键和历史字节一致', async () => {
+    const w = await open()
+    const artifact = candidate()
+    expect((await w.install(await archive(artifact))).status).toBe(200)
+    const items = await w.list()
+    const before = canonicalStateHash(w.runtime.database)
+    const backup = join(w.root, 'backup.sqlite')
+    const snapshot = await backupDatabase(w.runtime.database, backup)
+    expect(snapshot.canonicalStateHash).toBe(before)
+    const target = directory()
+    expect(await restoreDatabase({ authorityDatabasePath: w.runtime.database.databasePath, backupPath: backup, destinationPath: join(target, 'main.sqlite'), busyTimeoutMs: 5000, expectedSchemaVersion: expectedSchemaVersion() })).toEqual(snapshot)
+    const restoredDatabase = openClinMeshDatabase({ databasePath: join(target, 'main.sqlite'), busyTimeoutMs: 5000 })
+    try { expect(canonicalStateHash(restoredDatabase)).toBe(before); expect(restoredDatabase.driver.pragma('foreign_key_check')).toEqual([]) } finally { restoredDatabase.close() }
+    const asset = `disease-packs/${artifact.contentHash}.tar.gz`
+    mkdirSync(join(target, 'disease-pack-artifacts', 'disease-packs'), { recursive: true })
+    copyFileSync(join(w.root, 'disease-pack-artifacts', asset), join(target, 'disease-pack-artifacts', asset))
+    const restored = await open(target)
+    expect(await restored.list()).toEqual(items)
+    expect(restored.runtime.database.driver.pragma('foreign_key_check')).toEqual([])
+    expect(restored.packs.registry.getArtifact(artifact.manifest.id, artifact.manifest.version).contentHash).toBe(artifact.contentHash)
+  }, 60_000)
+
+  it('实际发行版和包依赖不足、考卷失败、编码/归档非法及客户端信任伪造均不登记', async () => {
+    const w = await open()
+    for (const changes of [
+      { platformVersionRange: '>=1.0.0' },
+      { dependencies: [{ packId: 'missing-package', minVersion: '1.0.0' }] },
+      { terminologyDependencies: [{ id: 'loinc', versionRange: '>=2.77' }] },
+      { referenceDataDependencies: [{ id: 'clinmesh-cn-health-2026-09-15.r1', versionRange: '*' }] },
+    ]) await rejected(await w.install(await archive(candidate({}, changes))), 'PACK_INCOMPATIBLE')
+    await rejected(await w.install(await archive(candidate({ expectedValue: 99 }))), 'PACK_EXAM_FAILED')
+    await rejected(await w.install('aGVsbG8='), 'PACK_ARCHIVE_REJECTED')
+    await rejected(await w.install('AB=='), 'PACK_ARCHIVE_REJECTED')
+    await rejected(await w.install(await archive(candidate()), 'forged', { trustLevel: 'builtin' }), 'INVALID_INPUT', 400)
+    expect((await w.list()).filter(row => row.packId === 'independent-exam')).toEqual([])
+  }, 60_000)
+})

@@ -1,3 +1,5 @@
+import { dirname, join } from 'node:path'
+import { DiseasePackInstallService } from './application/disease-pack-install-service.ts'
 import type { DiseasePackTrustStore } from './infra/disease-pack-trust.ts'
 import { createHash } from 'node:crypto'
 import type { ClinicalReviewerRecord } from '@clinmesh/contracts/knowledge-claims'
@@ -100,6 +102,7 @@ export interface CreateClinicalEvidenceInjectedModuleOptions {
 }
 
 export interface CreateClinicalEvidenceSelfAssembleModuleOptions {
+  readonly diseasePackArtifactRoot?: string | undefined
   readonly diseasePackTrustStore?: DiseasePackTrustStore | undefined
   readonly baselineProvider?: DiseasePackGoldenBaselineProvider | undefined
   readonly createExamHarness?: EphemeralExamHarnessFactory | undefined
@@ -254,6 +257,7 @@ export function createClinicalEvidenceModule(
 
       let clinicalEvidence: ClinicalEvidencePort
       let selfAssembledService: ClinicalEvidenceService | undefined
+      let packInstall: DiseasePackInstallService | undefined
       let conceptMappingsRef: ConceptMappingPort | undefined
       let outpatientResolverRef: OutpatientSubjectResolverPort | undefined
       let inpatientResolverRef: InpatientSubjectResolverPort | undefined
@@ -496,6 +500,8 @@ export function createClinicalEvidenceModule(
           outpatientContext,
           readPort: diseasePackRuntimeReadPort,
           registry: new DiseasePackRegistry({
+            worldMode: workspaces.listWorkspaceWorldModes().some(workspace => workspace.worldMode === 'live') ? 'live' : 'sandbox',
+            trustStore: options.diseasePackTrustStore,
             ...(options.includeBuiltinDraftDiseasePacks === undefined
               ? {}
               : { includeBuiltinDraftPacks: options.includeBuiltinDraftDiseasePacks }),
@@ -538,6 +544,12 @@ export function createClinicalEvidenceModule(
           ...(referenceData === undefined ? {} : { referenceData }),
           tokenSecret: options.tokenSecret,
         })
+        packInstall = new DiseasePackInstallService({
+          database, commands, registry: diseasePacks.registry, exam: diseasePackExam,
+          artifactRoot: options.diseasePackArtifactRoot ?? join(dirname(database.databasePath), 'disease-pack-artifacts'),
+          referenceData, trustStore: options.diseasePackTrustStore, now,
+        })
+        packInstall.restore()
         conceptMappings?.registerStandardDiagnosisConceptChecker?.(code => (
           diseasePacks.registry.listEffective().some(entry => (
             (entry.pack.conceptVocabulary?.nodes.some(node => node.domain === 'diagnosis' && node.code === code) ?? false)
@@ -603,6 +615,7 @@ export function createClinicalEvidenceModule(
         identity,
         clinicalEvidence,
         diseasePackTrustStore: options.diseasePackTrustStore,
+        packInstall,
       }))
 
       let accessJudgmentAttached = false

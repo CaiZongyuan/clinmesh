@@ -145,6 +145,10 @@ pnpm_config_verify_deps_before_run=error pnpm --filter @clinmesh/server guidelin
 
 完成标准：草稿 PR 已创建，CI 通过。
 
+## 正式安装
+
+将离线构建/签名后的归档编码到仅含 `archiveBase64` 的 JSON 文件，由人类管理员通过 `clinmesh admin disease-packs install --input @pack-install.json --idempotency-key <key> --yes` 安装；通过后可用 `clinmesh admin disease-packs versions list --pack-id <pack-id>` 查询原清单、签名、兼容、成功制品考卷、算子锁及内容寻址引用。安装只登记不可变版本，不启用，也不覆盖当前生效版本；新内容必须升包版本，改变算子实现必须升算子版本，所有历史版本及字节保留。`live` 必须有当前受信签名，`sandbox` 的未签名开发包必须无签名且 `signingKeyId=null`；已签名包在两个世界都不能降级。输入、兼容依赖、错误恢复与数据库/文件备份的完整边界见[部署指南](deployment.md#专病包制品安装与备份)与管理员 Skill。制品考卷通过不代替正式安装结果。
+
 ## 离线作者构建、签名与校验
 
 作者目录沿用 v2 布局。清单 `operators[].entryFile` 指向最终 `operators/*.js`、`*.mjs` 或 `*.cjs`，对应源码可为同名 `.ts` 或清单声明的 JavaScript 文件（两者只能存在一个）；每个文件在顶层声明 `function evaluate(inputJson)`，可使用 TypeScript 类型。三种目标扩展名均按全局脚本转译，保留清单声明的路径。编译器只做离线单文件转译，不执行作者代码，不读取项目编译配置，不解析导入、导出或第三方依赖；包内界面、路由、表、写能力或未声明脚本仍由统一严格 schema 和安全读取器拒绝。构建自动生成算子 SHA-256、文件校验清单、规范化内容哈希及 `tar.gz`，复用 4 MiB / 32 MiB / 512 文件 / 16 MiB 全部上限。源码与生成归档分开放置，输出路径须尚不存在。

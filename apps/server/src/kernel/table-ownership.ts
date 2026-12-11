@@ -187,6 +187,7 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   disease_pack_activation_override: { owner: 'clinical-evidence' },
   disease_pack_exit_state: { owner: 'clinical-evidence' },
   disease_pack_registry_activation: { owner: 'clinical-evidence' },
+  disease_pack_version: { owner: 'clinical-evidence' },
   disease_pack_stage_audit: { owner: 'clinical-evidence' },
   external_report_receipt: { owner: 'clinical-evidence' },
   local_ingestion_batch: { owner: 'clinical-evidence' },

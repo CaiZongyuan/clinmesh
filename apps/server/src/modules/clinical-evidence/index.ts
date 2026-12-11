@@ -68,6 +68,7 @@ export {
   type PrivateClinicalOperatorsPort,
   type RequestGuidelineReadCache,
 } from './ports.ts'
+export { DiseasePackInstallService } from './application/disease-pack-install-service.ts'
 export {
   DiseasePackTrustConfigError,
   DiseasePackTrustStore,

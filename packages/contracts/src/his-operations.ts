@@ -3057,6 +3057,27 @@ const operationCliMetadataList = [
     worlds: ['sandbox'],
   },
   {
+    cliPath: ['admin', 'disease-packs', 'install'],
+    id: 'admin.disease-packs.install',
+    identities: ['human'],
+    mode: 'command',
+    requirements: { expectedVersions: false, idempotency: 'required' },
+    risk: 'high-risk-write',
+    roles: ['administrator'],
+    summary: '管理员人类提交受限 archiveBase64，依次校验归档、签名、实际平台及包/资料依赖、不可变版本与历史算子锁、真实制品考卷；先发布内容寻址资产，再原子登记版本/回执/审计，安装不启用；live 拒绝未签名，两个世界的错误或不受信签名均不降级。PACK_ARCHIVE_REJECTED/PACK_SIGNATURE_INVALID/PACK_PUBLISHER_UNTRUSTED/PACK_INCOMPATIBLE/PACK_EXAM_FAILED 为 422；PACK_VERSION_CONTENT_CONFLICT/PACK_OPERATOR_VERSION_CONFLICT 为 409；先以原幂等键恢复回执，禁止换键重复提交；制品文件必须与数据库一同备份',
+    version: 1,
+  },
+  {
+    cliPath: ['admin', 'disease-packs', 'versions', 'list'],
+    id: 'admin.disease-packs.versions.list',
+    mode: 'query',
+    requirements: { expectedVersions: false, idempotency: 'none' },
+    risk: 'read',
+    roles: ['administrator'],
+    summary: '按当前工作区及可选 packId 只读查询全部不可变已安装版本、原清单/签名、兼容与成功考卷证据、历史算子锁、内容寻址 artifactKey 与安装署名；跨 Epoch 保留，安装记录不代表已启用；不提供删除或改写入口',
+    version: 1,
+  },
+  {
     cliPath: ['admin', 'disease-packs', 'trusted-publishers', 'list'],
     id: 'admin.disease-packs.trusted-publishers.list',
     mode: 'query',
@@ -3876,6 +3897,8 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
   'admin.pci-case.prepare': 'clinmesh-administrator',
   'admin.authored-case-pack.read': 'clinmesh-administrator',
   'admin.authored-case-pack.prepare': 'clinmesh-administrator',
+  'admin.disease-packs.install': 'clinmesh-administrator',
+  'admin.disease-packs.versions.list': 'clinmesh-administrator',
   'admin.disease-packs.trusted-publishers.list': 'clinmesh-administrator',
   'admin.disease-packs.exam.run': 'clinmesh-administrator',
   'admin.disease-packs.activate': 'clinmesh-administrator',
@@ -4089,6 +4112,8 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   'doctor.case.disease-pack-task-facts.read': 'clinical-evidence',
   'doctor.case.disease-pack-tools.authorize': 'clinical-evidence',
   'doctor.case.disease-pack-knowledge.read': 'clinical-evidence',
+  'admin.disease-packs.install': 'clinical-evidence',
+  'admin.disease-packs.versions.list': 'clinical-evidence',
   'admin.disease-packs.trusted-publishers.list': 'clinical-evidence',
   'admin.disease-packs.exam.run': 'clinical-evidence',
   'admin.disease-packs.activate': 'clinical-evidence',
@@ -4560,6 +4585,7 @@ const operationRoutes = hisOperationCatalog.map(operation => ({
 }))
 
 export const HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS: ReadonlySet<string> = new Set([
+  'admin.disease-packs.install',
   'admin.integration-assessment.confirm',
   'admin.model-usage.feature-quotas.read',
   'admin.model-usage.feature-quotas.update',

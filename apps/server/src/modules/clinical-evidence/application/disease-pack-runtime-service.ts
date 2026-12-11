@@ -95,6 +95,7 @@ import {
   sha256HexBytes,
   type LoadedDiseasePackArtifact,
 } from '../infra/disease-pack-artifact-reader.ts'
+import { DiseasePackTrustStore, verifyDiseasePackSignature } from '../infra/disease-pack-trust.ts'
 import { QuickJsOperatorSandbox } from '../infra/operator-sandbox.ts'
 import type {
   ClinicalEvidenceFactLedgerPort,
@@ -228,8 +229,14 @@ export class DiseasePackRegistry {
   readonly #publicLayer: PublicLayerPolicyInput
   readonly #registeredClinicianReviewers: readonly ClinicalReviewerRecord[]
   readonly #startupDemotionReasons = new Map<string, readonly string[]>()
+  readonly #worldMode: 'sandbox' | 'live'
+  readonly #trustStore: DiseasePackTrustStore | undefined
+  readonly #builtinContentHashes = new Set<string>()
+  #loadingBuiltin = false
 
   constructor(options?: {
+    worldMode?: 'sandbox' | 'live'
+    trustStore?: DiseasePackTrustStore | undefined
     /** 仅用于生产产物校验或显式指定官方内置包发现根目录；普通调用默认从当前服务端模块布局发现。 */
     builtinPacksModuleDir?: string
     publicLayer?: PublicLayerPolicyInput
@@ -239,15 +246,21 @@ export class DiseasePackRegistry {
     overlays?: readonly unknown[]
     registeredClinicianReviewers?: readonly ClinicalReviewerRecord[]
   }) {
+    this.#worldMode = options?.worldMode ?? 'sandbox'
+    this.#trustStore = options?.trustStore
     this.#publicLayer = options?.publicLayer ?? DEFAULT_PUBLIC_DISEASE_PACK_LAYER
     this.#registeredClinicianReviewers = options?.registeredClinicianReviewers ?? []
     const disableDefaultDirs =
       options?.includeBuiltinDraftPacks === false ||
       (options?.packDirs !== undefined && options.packDirs.length === 0)
     if (!disableDefaultDirs) {
-      for (const dir of discoverDefaultDiseasePackDirs(options?.builtinPacksModuleDir)) {
-        this.loadDirectory(dir, { trustLevel: 'builtin' })
-      }
+      this.#loadingBuiltin = true
+      try {
+        for (const dir of discoverDefaultDiseasePackDirs(options?.builtinPacksModuleDir)) {
+          const loaded = this.loadDirectory(dir)
+          this.#builtinContentHashes.add(loaded.contentHash)
+        }
+      } finally { this.#loadingBuiltin = false }
     }
     for (const dir of options?.packDirs ?? []) {
       this.loadDirectory(dir)
@@ -290,12 +303,15 @@ export class DiseasePackRegistry {
       packs: [],
       publicLayer: this.#publicLayer,
       registeredClinicianReviewers: this.#registeredClinicianReviewers,
+      worldMode: this.#worldMode,
+      trustStore: this.#trustStore,
     })
+    for (const hash of this.#builtinContentHashes) cloned.#builtinContentHashes.add(hash)
     for (const effective of this.#entriesByVersion.values()) {
       const versionKey = this.#versionKey(effective.pack.manifest.id, effective.pack.manifest.version)
       const checksums = this.#checksumsByPackKey.get(versionKey) ?? deriveSyntheticChecksumsForPack(effective.pack)
       const artifactFiles = this.#artifactFilesByPackKey.get(versionKey)
-      cloned.#storeEffective(effective, checksums, artifactFiles)
+      cloned.#storeEffective(effective, checksums, artifactFiles, false)
       const demotions = this.#startupDemotionReasons.get(effective.pack.manifest.id)
       if (demotions !== undefined) {
         cloned.#startupDemotionReasons.set(effective.pack.manifest.id, [...demotions])
@@ -339,10 +355,11 @@ export class DiseasePackRegistry {
     merged: EffectiveDiseasePack,
     checksums: readonly DiseasePackFileChecksum[],
     artifactFiles?: ReadonlyMap<string, Uint8Array>,
+    makeCurrent = true,
   ): void {
     const packId = merged.pack.manifest.id
     const versionKey = this.#versionKey(packId, merged.pack.manifest.version)
-    this.#entries.set(packId, merged)
+    if (makeCurrent) this.#entries.set(packId, merged)
     this.#entriesByVersion.set(versionKey, merged)
     this.#checksumsByPackKey.set(versionKey, checksums)
     if (artifactFiles !== undefined) {
@@ -512,19 +529,35 @@ export class DiseasePackRegistry {
   }
 
   registerArtifact(
-    artifact: LoadedDiseasePackArtifact,
-    options?: { overlay?: unknown },
+    snapshot: LoadedDiseasePackArtifact,
+    options?: { overlay?: unknown; makeCurrent?: boolean },
   ): EffectiveDiseasePack {
+    const artifact = assembleDiseasePackArtifact(snapshot.files)
+    const trusted = this.#loadingBuiltin || this.#builtinContentHashes.has(artifact.contentHash)
+      ? 'builtin' : this.#worldMode === 'live' || this.#trustStore !== undefined
+        ? verifyDiseasePackSignature(artifact, this.#trustStore ?? new DiseasePackTrustStore()).status : 'dev-unsigned'
+    if (this.#worldMode === 'live' && trusted === 'dev-unsigned') {
+      throw new DiseasePackValidationError('PACK_PUBLISHER_UNTRUSTED', 'live 不能载入未受信签名的包', 422)
+    }
     this.#verifyKnowledgePublicationReviewers(artifact.pack)
     const merged = mergeThreeLayerPack({
       contentHash: artifact.contentHash,
       diseasePack: artifact.pack,
       ...(options?.overlay === undefined ? {} : { hospitalOverlay: options.overlay }),
       publicLayer: this.#publicLayer,
-      trustLevel: artifact.trustLevel,
+      trustLevel: trusted,
     })
-    this.#storeEffective(merged, artifact.checksums, artifact.files)
+    this.#storeEffective(merged, artifact.checksums, artifact.files, options?.makeCurrent ?? true)
     return merged
+  }
+
+  registerInstalledArtifact(artifact: LoadedDiseasePackArtifact): EffectiveDiseasePack {
+    if (this.hasPack(artifact.manifest.id, artifact.manifest.version)) {
+      const existing = this.getEffective(artifact.manifest.id, artifact.manifest.version)
+      if (existing.contentHash !== artifact.contentHash) throw new DiseasePackValidationError('PACK_VERSION_CONTENT_CONFLICT', '同版本内容不可覆盖', 409)
+      return existing
+    }
+    return this.registerArtifact(artifact, { makeCurrent: false })
   }
 
   registerRawPack(
@@ -536,6 +569,7 @@ export class DiseasePackRegistry {
       trustLevel?: DiseasePackTrustLevel
     },
   ): EffectiveDiseasePack {
+    if (this.#worldMode === 'live') throw new DiseasePackValidationError('PACK_PUBLISHER_UNTRUSTED', 'live 禁止原始包对象注入；须安装已验签制品', 422)
     const parsed = validateAndParseDiseasePack(rawPack)
     this.#verifyKnowledgePublicationReviewers(parsed)
     const checksums = options?.checksums ?? deriveSyntheticChecksumsForPack(parsed)

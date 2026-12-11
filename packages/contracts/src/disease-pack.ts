@@ -8,6 +8,7 @@ import {
 } from './clinical-fact-ledger.ts'
 import { conceptVocabularySchema } from './concept-vocabulary.ts'
 import {
+  dsapExamRunResponseSchema,
   examCategorySchema,
   examFailureLayerSchema,
   examPublicTrapKindSchema,
@@ -556,6 +557,61 @@ export type DiseasePackTrustedPublisherSummary = z.infer<typeof diseasePackTrust
 export const diseasePackTrustedPublishersResponseSchema = z.strictObject({
   publishers: z.array(diseasePackTrustedPublisherSummarySchema),
 })
+
+export const adminDiseasePackInstallInputSchema = z.strictObject({
+  archiveBase64: z.string().min(4).max(4 * Math.ceil(DISEASE_PACK_ARCHIVE_LIMITS.maxArchiveBytes / 3))
+    .regex(/^[A-Za-z0-9+/]+={0,2}$/).refine(value => value.length % 4 === 0),
+})
+export type AdminDiseasePackInstallInput = z.infer<typeof adminDiseasePackInstallInputSchema>
+
+export const diseasePackCompatibilitySchema = z.strictObject({
+  compatible: z.literal(true),
+  platformVersion: z.string().min(1).max(64),
+  packDependencies: z.array(z.strictObject({ packId: diseasePackSlugSchema, version: z.string().min(1).max(64), contentHash: diseasePackSha256Schema })).max(32),
+  terminologyDependencies: z.array(z.strictObject({ id: boundedCode, version: boundedCode, releaseId: boundedCode })).max(32),
+  referenceDataDependencies: z.array(z.strictObject({ id: boundedCode, version: boundedCode, releaseId: boundedCode })).max(32),
+})
+export type DiseasePackCompatibility = z.infer<typeof diseasePackCompatibilitySchema>
+
+export const installedDiseasePackVersionSchema = z.strictObject({
+  packId: diseasePackSlugSchema,
+  packVersion: z.string().min(1).max(64),
+  contentHash: diseasePackSha256Schema,
+  publisher: z.string().min(1).max(128),
+  signingKeyId: z.string().min(1).max(128).nullable(),
+  trustLevel: diseasePackTrustLevelSchema,
+  manifest: diseasePackManifestSchema,
+  signature: diseasePackSignatureSchema.nullable(),
+  compatibility: diseasePackCompatibilitySchema,
+  examResult: dsapExamRunResponseSchema,
+  operatorLocks: z.array(operatorVersionLockRecordSchema).max(64),
+  artifactKey: z.string().regex(/^disease-packs\/[0-9a-f]{64}\.tar\.gz$/),
+  installedByActorId: z.string().min(1).nullable(),
+  installedAt: z.iso.datetime(),
+}).superRefine((entry, ctx) => {
+  const issue = (message: string) => ctx.addIssue({ code: 'custom', message })
+  if (entry.packId !== entry.manifest.id || entry.packVersion !== entry.manifest.version
+    || entry.publisher !== entry.manifest.publisher || entry.signingKeyId !== entry.manifest.signingKeyId
+    || entry.artifactKey !== `disease-packs/${entry.contentHash}.tar.gz`) issue('版本身份与清单或制品引用不符')
+  if ((entry.trustLevel === 'trusted-signed') !== (entry.signature !== null)
+    || (entry.trustLevel === 'trusted-signed') !== (entry.signingKeyId !== null)
+    || (entry.signature !== null && entry.signature.keyId !== entry.signingKeyId)
+    || (entry.trustLevel !== 'builtin' && entry.installedByActorId === null)) issue('版本信任与安装署名不符')
+  const artifacts = entry.examResult.report.artifacts
+  if (!entry.examResult.passed || entry.examResult.llmInvocationCount !== 0
+    || entry.examResult.report.gateVersion !== 'artifact-exam-v1'
+    || entry.examResult.report.checks?.packCases !== 'executed' || entry.examResult.report.checks.publicTraps !== 'executed'
+    || entry.examResult.report.checks.operators !== (entry.manifest.operators.length > 0 ? 'executed' : 'not-applicable')
+    || artifacts?.length !== 1 || artifacts[0]?.packId !== entry.packId || artifacts[0]?.packVersion !== entry.packVersion
+    || artifacts[0]?.contentHash !== entry.contentHash) issue('缺少绑定精确制品的成功考卷证据')
+  const keys = new Set(entry.operatorLocks.map(lock => `${lock.id}@${lock.version}`))
+  if (keys.size !== entry.operatorLocks.length || entry.operatorLocks.length !== entry.manifest.operators.length
+    || entry.manifest.operators.some(op => !entry.operatorLocks.some(lock => lock.id === op.id && lock.version === op.version && lock.implementationSha256 === op.sha256))) issue('算子锁与清单不符')
+})
+export type InstalledDiseasePackVersion = z.infer<typeof installedDiseasePackVersionSchema>
+export const adminDiseasePackInstallResponseSchema = z.strictObject({ installed: z.literal(true), version: installedDiseasePackVersionSchema })
+export const adminDiseasePackVersionsQuerySchema = z.strictObject({ packId: diseasePackSlugSchema.optional() })
+export const adminDiseasePackVersionsResponseSchema = z.strictObject({ items: z.array(installedDiseasePackVersionSchema) })
 
 export const diseasePackStageSchema = z.object({
   entryCondition: diseasePackTriggerNodeSchema,

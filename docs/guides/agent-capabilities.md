@@ -40,6 +40,7 @@
 
 - **药品目录恢复**：已选国家参考品规可按持久化 ID 精确重读名称、包装和途径，用于待签批处方刷新恢复；详见[处方目录合同](../architecture/orders-and-pharmacy.md#本院药房与国家参考目录分轨开具)。
 - **业务时钟与参考目录**：`workspace.clock.read`（`GET /api/his/v1/workspace/clock`）、`reference.releases.list`、`reference.offline-inventories.list`（全部为 `query/read`）。
+- **专病包正式安装与版本查询**：`admin.disease-packs.install` 为人类管理员专属高危写入，彻底排除出助手及全部外部 Agent Grant，经原幂等键恢复回执；安装不启用。`admin.disease-packs.versions.list` 按工作区只读查询永久保留的版本和证据。详细合同见[临床决策支持](../architecture/clinical-decision-support.md#统一时点提示卡适应症黄牌表型识别与考卷启用门禁)，命令示例归[管理员 CLI Skill](../../apps/cli/skills/clinmesh-administrator/SKILL.md)。
 - **专病包制品考卷**：`admin.disease-packs.exam.run` 为管理员 `query/read`，可按精确制品版本与判断时点校验，不安装或启用；报告中的仓库检查未运行标记必须保留，不能解读为十例回归通过。输入、结果与离线仓库检查边界见[制品考卷合同](../architecture/clinical-decision-support.md#统一时点提示卡适应症黄牌表型识别与考卷启用门禁)。
 - **专病包受信发布者**：`admin.disease-packs.trusted-publishers.list` 沿用管理员 `query/read` 身份与岗位边界，只返回发布者、密钥编号、算法和公钥指纹等公开摘要，不返回公钥原文、文件位置或配置原文。信任配置在启动时只读加载，运行时没有密钥写操作；详细边界见[只读信任配置合同](../architecture/clinical-decision-support.md#统一时点提示卡适应症黄牌表型识别与考卷启用门禁)与[部署指南](deployment.md#专病包受信发布者配置)，命令示例见[管理员 CLI Skill](../../apps/cli/skills/clinmesh-administrator/SKILL.md)。
 - **部署策略治理**：`admin.deployment-policy.read`（`query/read`）与 `admin.deployment-policy.update`（`command/high-risk-write`，仅人类管理员）。

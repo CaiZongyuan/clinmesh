@@ -1,7 +1,7 @@
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { spawnSync } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -27,7 +27,12 @@ export function verifyBuiltDiseasePackExam(rootDir: string): void {
     const copyDependency = (name: string, from: NodeRequire) => {
       if (copied.has(name)) return
       copied.add(name)
-      const manifestPath = from.resolve(`${name}/package.json`)
+      let manifestPath: string
+      try { manifestPath = from.resolve(`${name}/package.json`) } catch {
+        const candidate = (from.resolve.paths(name) ?? []).map(path => join(path, name, 'package.json')).find(path => existsSync(path))
+        if (candidate === undefined) throw new Error(`缺少生产依赖 ${name}`)
+        manifestPath = realpathSync(candidate)
+      }
       const packageDir = dirname(manifestPath)
       const target = join(isolated, 'node_modules', name)
       mkdirSync(dirname(target), { recursive: true })
@@ -45,7 +50,7 @@ export function verifyBuiltDiseasePackExam(rootDir: string): void {
     const source = `function evaluate(json) { const input = JSON.parse(json); const fact = input.facts.find(f => f.itemCode.code === '13457-7'); return JSON.stringify(fact ? {kind:'quantity',unit:'mmol/L',value:fact.value.normalizedValue.value * 2} : {kind:'unavailable',reason:'insufficient-input'}); }`
     const manifest = {
       formatVersion: 2, id: 'isolated-exam', version: '1.0.0', publisher: 'synthetic', signingKeyId: null,
-      platformVersionRange: '>=0.1.0 <2.0.0', dependencies: [], referenceDataDependencies: [], terminologyDependencies: [],
+      platformVersionRange: '>=0.0.0 <2.0.0', dependencies: [], referenceDataDependencies: [], terminologyDependencies: [],
       packType: 'recognition', specialty: 'synthetic', status: 'draft', titleZh: '纯合成产物考卷', titleEn: 'Synthetic Artifact Exam', supportedTasks: ['synthetic-exam'],
       operators: [{ id: 'double', version: 1, entryFile: 'operators/double.js', sha256: sha(source), inputCategories: ['laboratory'], maxInputFacts: 10, outputKind: 'quantity', params: [] }],
     }
@@ -93,6 +98,43 @@ let rejected=false; try {verifyDiseasePackSignature({files},new DiseasePackTrust
 if(!rejected) throw new Error('production verifier accepted tampering');`)
     const signatureResult = spawnSync(process.execPath, [verifyScript], { cwd: isolated, encoding: 'utf8', timeout: 30_000, env: { ...process.env, NODE_PATH: '' } })
     if (signatureResult.error !== undefined || signatureResult.status !== 0) throw new Error(`独立生产验签失败：${signatureResult.error?.message ?? signatureResult.status}\n${signatureResult.stdout}\n${signatureResult.stderr}`)
+    copyDependency('tar', serverRequire)
+    copyDependency('@earendil-works/pi-ai', serverRequire)
+    const installScript = join(isolated, 'install-admin.mjs')
+    writeFileSync(installScript, `import {readFileSync} from 'node:fs';
+import {create as createTar} from 'tar';
+import {createClinMeshRuntime} from './dist/runtime.js';
+import {runLiveInitCli} from './dist/live-init-cli.js';
+import {DiseasePackTrustStore} from './dist/disease-pack-verifier.js';
+const password='Synthetic-Production-Password-841!';
+const databasePath=new URL('./live.sqlite',import.meta.url).pathname;
+await runLiveInitCli(['--database',databasePath,'--admin-email','admin@synthetic.example','--admin-name','合成产物管理员'],{}, {readPassword:async()=>password});
+const runtime=await createClinMeshRuntime({databasePath,authBaseUrl:'http://localhost',authSecret:'synthetic-production-auth-secret-841',cursorSecret:'synthetic-production-cursor-secret-841',trustedOrigins:['http://localhost'],migrationMode:'verify',includeBuiltinDraftDiseasePacks:false,skipStartupExamVerification:true,diseasePackTrustStore:new DiseasePackTrustStore(${JSON.stringify(trust)}),assembly:{worldMode:'live',capabilityScope:'specialist-lite',enabledModules:['identity','hospital-catalog','data-governance','clinical-evidence','cds']},chatCompletionsProvider:{completeJson:async()=>{throw new Error('FORBIDDEN_MODEL_CALL')}}});
+try {
+const login=await runtime.app.request('/api/auth/sign-in/email',{method:'POST',headers:{origin:'http://localhost','content-type':'application/json'},body:JSON.stringify({email:'admin@synthetic.example',password})});
+if(login.status!==200)throw new Error('production admin login failed');
+const cookie=login.headers.get('set-cookie').split(';')[0];
+const context=await runtime.identity.resolveSessionContext(new Headers({cookie}));
+const archive=new URL('./install.tar.gz',import.meta.url).pathname;
+await createTar({cwd:new URL('./candidate',import.meta.url).pathname,gzip:true,portable:true,noMtime:true,file:archive},${JSON.stringify(['manifest.json', 'checksums.json', 'signature.json', ...Object.keys(sections)])});
+const body=JSON.stringify({archiveBase64:readFileSync(archive).toString('base64')});
+const headers={cookie,origin:'http://localhost','content-type':'application/json','idempotency-key':'production-install-841','x-clinmesh-practitioner-role':context.actor.practitionerRoleId};
+const installed=await runtime.app.request('/api/his/v1/admin/disease-packs/install',{method:'POST',headers,body});
+const result=await installed.json();
+if(installed.status!==200||!result.installed||result.version.trustLevel!=='trusted-signed'||!result.version.examResult.passed||result.version.examResult.llmInvocationCount!==0)throw new Error('production install failed: '+JSON.stringify(result));
+const listed=await runtime.app.request('/api/his/v1/admin/disease-packs/versions',{headers:{cookie}});
+const versions=await listed.json();
+if(listed.status!==200||versions.items.length!==1||versions.items[0].contentHash!==result.version.contentHash)throw new Error('production version evidence mismatch');
+const replay=await runtime.app.request('/api/his/v1/admin/disease-packs/install',{method:'POST',headers,body});
+if(replay.status!==200||JSON.stringify(await replay.json())!==JSON.stringify(result))throw new Error('production receipt mismatch');
+const catalog=await runtime.app.request('/api/his/v1/catalogs/disease-packs',{headers:{cookie}});
+if((await catalog.json()).items.some(item=>item.id===result.version.packId))throw new Error('production installation implicitly enabled package');
+console.info('production administrator install/query/replay passed; model calls=0');
+} finally {await runtime.close()}`)
+    const installPreload = join(isolated, 'forbid-install-source.mjs')
+    writeFileSync(installPreload, `import fs from 'node:fs'; import {syncBuiltinESMExports} from 'node:module'; const read=fs.readFileSync; fs.readFileSync=function(path,...args){const name=String(path);if(!name.includes('/node_modules/') && /(?:\\/src\\/|\\/\\.git\\/|dsap-golden-baseline|case-simulation\\/domain)/.test(name))throw new Error('FORBIDDEN_INSTALL_READ:'+name);return read.call(this,path,...args)};syncBuiltinESMExports();`)
+    const installResult = spawnSync(process.execPath, ['--import', installPreload, installScript], { cwd: isolated, encoding: 'utf8', timeout: 45_000, env: { ...process.env, NODE_PATH: '' } })
+    if (installResult.error !== undefined || installResult.status !== 0) throw new Error(`无源码正式管理员安装失败：${installResult.error?.message ?? installResult.status}\n${installResult.stdout}\n${installResult.stderr}`)
     rmSync(join(fixture, 'signature.json'))
     for (const invalidSource of [
       `function evaluate() { return JSON.stringify({kind:'quantity',unit:'mmol/L',value:99}) }`,

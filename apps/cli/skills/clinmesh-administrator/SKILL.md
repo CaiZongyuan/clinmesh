@@ -93,6 +93,32 @@ clinmesh command receipt get --operation-id evidence.external-report.ingest --id
 - **修订链与撤回**：终审后 `amended`、`corrected`、`appended`、`entered-in-error` 各自新增一行回执（`supersedesReceiptId`）及 `DiagnosticReport` 新版本，原版永不覆盖且链不分叉；已撤回（`entered-in-error`）报告链不可被后续非撤回修订静默恢复（返回 `409 EXTERNAL_REPORT_RETRACTED`）；`cancelled` 与 `unknown` 状态不入账；修订号或签发时间早于当前链头的乱序晚到消息不入链，记审计并返回 `acknowledged: true` 让入站游标正常前进。
 - **分页、作用域与孤儿队列**：`evidence.external-report.list` 支持 `--limit`（默认 `50`、硬上限 `100`）与 `--offset`（默认 `0`）；仅 `administrator` 可查全院回执与全院 `orphanCount`，非管理员查询必须指定 `--patient-id`（缺省返回 `403 PATIENT_SCOPE_REQUIRED`）且仅返回该患者维度孤儿数。无关联 `ServiceRequest` 的报告仅在 `diagnostic-report-feed` 通道进入孤儿队列（可用 `clinmesh evidence external-report list --orphan-only` 排查）；外院上传（`external-evidence-source`）不进孤儿队列。患者人口学信息不匹配时转入既有身份隔离队列（`local_ingestion_quarantine`），不落账 `external_report_receipt`。
 
+## 专病包正式安装与不可变版本
+
+管理员本人先核对受信发布者，再将离线制品编码为 `archiveBase64`，通过结构化 JSON 输入安装。安装按当前工作区登记，跨 Epoch 保留，成功不代表已启用；历史版本、字节与算子锁永久保留。CLI 输入文件或 stdin 的上限仅对此操作放宽至 16 MiB 归档的 Base64 大小加 JSON 开销，其他操作仍为 1 MiB。需要高危确认 `--yes`，Agent 授权不能代理执行安装。
+
+```bash
+clinmesh admin disease-packs trusted-publishers list
+clinmesh admin disease-packs install --input @pack-install.json --idempotency-key <install-key> --yes
+clinmesh command receipt get --operation-id admin.disease-packs.install --idempotency-key <install-key>
+clinmesh admin disease-packs versions list
+clinmesh admin disease-packs versions list --pack-id <pack-id>
+```
+
+`pack-install.json` 输入形状（`archiveBase64` 填完整 tar.gz 字节的规范 Base64；此处为编码形状示例）：
+
+```json
+{
+  "archiveBase64": "H4sIAAAAAAAA/w=="
+}
+```
+
+输入只接受 `archiveBase64`。归档前后分别限制编码长度与解码后 16 MiB 大小，不接受 URL、本机路径、公钥或 `trustLevel`。`live` 必须有当前受信发布者签名；`sandbox` 仅在没有签名且 `signingKeyId=null` 时接收开发包。有签名却无效或不受信时，两个世界都失败。原始对象、目录和旧激活入口不能绕过 live 信任边界。
+
+安装响应为 `installed` 与 `version`；版本查询返回 `items`，包含原 `manifest`/`signature`、`compatibility`、`examResult`、`operatorLocks`、`artifactKey`、信任和安装署名。制品考卷实际执行算子和全部公共陷阱，零模型调用；兼容性使用实际平台版本、当前工作区已安装依赖及实际参考发行版/来源，不把最小种子解释为全量术语库，也不联网获取依赖。查询当前生效包继续使用原临床目录，不能以安装顺序推断生效版本。
+
+超时或连接中断时，先以原幂等键恢复原回执，再决定是否重发同一输入；不要换键重复安装。`PACK_ARCHIVE_REJECTED` 表示编码、大小或归档布局不合规；`PACK_SIGNATURE_INVALID` 表示校验和或签名无效；`PACK_PUBLISHER_UNTRUSTED` 表示当前发布者/密钥未受信或 live 收到未签名制品；`PACK_INCOMPATIBLE` 列出缺少的平台、包或资料依赖，交部署方核对实际发行版；`PACK_EXAM_FAILED` 表示考卷未通过。上述错误为 422，不登记版本。409 `PACK_VERSION_CONTENT_CONFLICT` 须保留既有包版本并为新内容升包版本；409 `PACK_OPERATOR_VERSION_CONFLICT` 须为改变的实现升算子版本，停用、重启或换工作区都不能解除历史锁。文件或提交故障先核对回执，再以原键和同一制品续跑，禁止手工覆盖内容寻址文件。备份必须包含数据库和 `disease-pack-artifacts/disease-packs/` 的全部历史字节，详见[部署指南](../../../../docs/guides/deployment.md#专病包制品安装与备份)。
+
 ## 专病包回归考卷与上线激活门禁
 
 管理员可使用纯机器制品考卷与全部公共陷阱验证候选专病包（零模型调用、零 `Case Truth` 泄漏）；考卷查询不安装或启用。上线激活为独立操作（主观草稿评分 `agent-output-scorer` 不参与上线门禁决策）：
