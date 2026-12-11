@@ -1,4 +1,4 @@
-import { CHANGESET_GROUP_ROOT_PREFIX, downstreamReturnDraftGroupId, type ClinicalChangesetGroupView, type EditGroupInput } from '@clinmesh/contracts/clinical-proposal'
+import { changesetGroupSlotKey, CHANGESET_GROUP_ROOT_PREFIX, downstreamReturnDraftGroupId, type ClinicalChangesetGroupView, type EditGroupInput } from '@clinmesh/contracts/clinical-proposal'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { useState } from 'react'
@@ -67,7 +67,11 @@ export function ClinicalDownstreamReturns({ controller, groups, locale, readOnly
   return <DownstreamReturnPanel groups={groups ?? controller.changeset?.groups ?? []} locale={locale}
     readOnly={readOnly || controller.changeset?.status === 'closed'} disabled={disabled || controller.changeset?.status === 'executing' || controller.editMutation.isPending || controller.recoverMutation.isPending || controller.signMutation.isPending}
     onResubmit={async edit => {
-      const existing = controller.changeset?.groups.find(group => group.groupId === edit.groupId)
+      const existing = controller.changeset?.groups.find(group => group.status === 'draft' && (
+        edit.groupKind === 'inpatient-order'
+          ? group.groupId === edit.groupId
+          : changesetGroupSlotKey(group.groupKind, group.investigationKind) === changesetGroupSlotKey(edit.groupKind, edit.investigationKind)
+      ))
       if (!existing) await controller.enqueueEdit([edit])
     }}
     onAbandon={group => controller.recoverMutation.mutateAsync({ groupId: group.groupId, expectedGroupStatus: 'committed', action: 'discard' })} />

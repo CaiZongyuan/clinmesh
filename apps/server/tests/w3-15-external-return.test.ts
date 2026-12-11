@@ -3,7 +3,8 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { editClinicalChangesetResponseSchema, previewClinicalChangesetSignResponseSchema, readClinicalChangesetResponseSchema, signClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
-import { createPatientResponseSchema, directIntakeResponseSchema, registrationCatalogSchema } from '@clinmesh/contracts/his'
+import { apiErrorSchema, encounterCompletionPreviewSchema, createPatientResponseSchema, directIntakeResponseSchema, registrationCatalogSchema } from '@clinmesh/contracts/his'
+import { z } from 'zod'
 import { afterEach, expect, it } from 'vitest'
 import { createReferenceExternalClinicalWriteAdapter } from '../src/adapters/index.ts'
 import { EXTERNAL_CLINICAL_WRITE_PORT } from '../src/kernel/index.ts'
@@ -82,14 +83,14 @@ it('医院推送经内核入站更新组，乱序不回退，坏报文进入死�
   expect(await s.read()).toMatchObject({ status: 'attention-required', attentionReason: 'downstream-returned' })
   expect((await s.read()).groups.find(group => group.groupId === s.group.groupId)).toMatchObject({ status: 'committed', downstreamStatus: 'returned', downstreamStatusSeq: 3, downstreamReason: '医院审方退回' })
   const completion = await s.runtime.app.request(`/api/his/v1/encounters/${s.encounter.encounterId}/completion`, { headers: { cookie: s.doctor } })
-  const blocked = await completion.json() as { canComplete: boolean; encounterVersion: string; items: Array<{ code: string; status: string }> }
+  const blocked = encounterCompletionPreviewSchema.parse(await completion.json())
   expect(blocked.canComplete).toBe(false)
   expect(blocked.items).toContainEqual(expect.objectContaining({ code: 'medication-conclusion-recorded', status: 'incomplete' }))
   const complete = await s.post(s.doctor, `/api/his/v1/encounters/${s.encounter.encounterId}/actions/complete`, {
     input: {}, expectedVersions: { [`Encounter/${s.encounter.encounterId}`]: blocked.encounterVersion },
   })
   expect(complete.status).toBe(409)
-  expect(await complete.json()).toMatchObject({ error: { code: 'ENCOUNTER_COMPLETION_BLOCKED' } })
+  expect(apiErrorSchema.parse(await complete.json())).toMatchObject({ error: { code: 'ENCOUNTER_COMPLETION_BLOCKED' } })
   const stale = s.adapter.transitionDownstreamStatus(s.group.executionIdempotencyKey!, { status: 'accepted', stateSequence: 2, updatedAt: '2026-08-24T01:00:00.000Z' })
   await s.ingest(stale.envelope)
   expect((await s.read()).groups.find(group => group.groupId === s.group.groupId)?.downstreamStatusSeq).toBe(3)
@@ -119,18 +120,67 @@ it('医院取消未处理检查阻止完诊，医生放弃后解除检查门禁'
   const cancelled = s.adapter.transitionDownstreamStatus(group.executionIdempotencyKey!, { status: 'cancelled', stateSequence: 2, updatedAt: '2026-08-24T02:00:00.000Z', reason: '执行科室取消受理' })
   await s.ingest(cancelled.envelope)
   const completion = await s.runtime.app.request(`/api/his/v1/encounters/${s.encounter.encounterId}/completion`, { headers: { cookie: s.doctor } })
-  expect(await completion.json()).toMatchObject({ canComplete: false, items: expect.arrayContaining([expect.objectContaining({ code: 'required-reports-acknowledged', status: 'incomplete' })]) })
+  expect(encounterCompletionPreviewSchema.parse(await completion.json())).toMatchObject({ canComplete: false, items: expect.arrayContaining([expect.objectContaining({ code: 'required-reports-acknowledged', status: 'incomplete' })]) })
   const abandoned = await s.post(s.doctor, '/api/his/v1/clinical-changesets/actions/recover', { input: { subjectKind: 'outpatient', subjectId: s.encounter.caseId, groupId: group.groupId, expectedGroupStatus: 'committed', action: 'discard' } })
   expect(abandoned.status, await abandoned.clone().text()).toBe(200)
   const after = await s.runtime.app.request(`/api/his/v1/encounters/${s.encounter.encounterId}/completion`, { headers: { cookie: s.doctor } })
-  expect(await after.json()).toMatchObject({ canComplete: true })
+  expect(encounterCompletionPreviewSchema.parse(await after.json())).toMatchObject({ canComplete: true })
+})
+
+it.each(['abandoned', 'resubmitted'] as const)('已处理退回仍接受较新状态并保留处理历史：%s', async resolution => {
+  const s = await setup()
+  const returned = s.adapter.returnSubmission(s.group.executionIdempotencyKey!, { returnReason: '医院审方退回', returnedBy: '医院药房', stateSequence: 2 })
+  expect(await s.ingest(returned.envelope)).toMatchObject({ outcome: 'accepted' })
+  if (resolution === 'abandoned') {
+    const response = await s.post(s.doctor, '/api/his/v1/clinical-changesets/actions/recover', { input: { subjectKind: 'outpatient', subjectId: s.encounter.caseId, groupId: s.group.groupId, expectedGroupStatus: 'committed', action: 'discard' } })
+    expect(response.status).toBe(200)
+  } else {
+    const current = await s.read()
+    const edit = await s.post(s.doctor, '/api/his/v1/clinical-changesets/actions/edit', { input: { subjectKind: 'outpatient', subjectId: s.encounter.caseId, expectedRev: current.rev,
+      edits: [{ groupKind: 'prescription-sheet', operations: Object.entries(current.groups.find(group => group.groupId === s.group.groupId)!.payload).map(([field, value]) => ({ kind: 'set', fieldPath: `prescription.${field}`, value })) }] } })
+    const draft = editClinicalChangesetResponseSchema.parse(await edit.json()).data.changeset
+    const input = { subjectKind: 'outpatient', subjectId: s.encounter.caseId, expectedRev: draft.rev, selectedGroupIds: draft.groups.filter(group => group.status === 'draft').map(group => group.groupId) }
+    const preview = previewClinicalChangesetSignResponseSchema.parse(await (await s.post(s.doctor, '/api/his/v1/clinical-changesets/actions/preview-sign', { input })).json())
+    const signed = await s.post(s.doctor, '/api/his/v1/clinical-changesets/actions/sign', { input: { ...input, expectedRev: preview.rev, previewDigest: preview.payloadDigest } })
+    expect(signClinicalChangesetResponseSchema.parse(await signed.json()).data.outcome).toBe('committed')
+  }
+  const resolved = (await s.read()).groups.find(group => group.groupId === s.group.groupId)!
+  expect(resolved.returnResolution).toBe(resolution)
+  const accepted = s.adapter.transitionDownstreamStatus(s.group.executionIdempotencyKey!, { status: 'accepted', stateSequence: 3, updatedAt: '2026-08-24T03:00:00.000Z' })
+  if (resolution === 'abandoned') {
+    const now = s.runtime.businessClock.now(s.scope)
+    s.runtime.businessClock.advanceTo(s.scope, new Date(Date.parse(now) + 60_000).toISOString())
+    await s.runtime.businessClock.waitForDueWork(s.scope)
+    expect((await s.read()).groups.find(group => group.groupId === s.group.groupId)).toMatchObject({ downstreamStatus: 'accepted', downstreamStatusSeq: 3 })
+  }
+  expect(await s.ingest(accepted.envelope)).toMatchObject({ outcome: resolution === 'abandoned' ? 'ignored-stale' : 'accepted' })
+  expect((await s.read()).groups.find(group => group.groupId === s.group.groupId)).toMatchObject({ downstreamStatus: 'accepted', downstreamStatusSeq: 3, returnResolution: null })
+  const history = z.array(z.object({ snapshot: z.string() })).parse(s.runtime.database.driver.prepare(`
+    SELECT json_extract(d.value, '$.valueString') AS snapshot FROM fhir_resource r
+    JOIN json_each(r.content_json, '$.entity') e JOIN json_each(e.value, '$.detail') d
+    WHERE r.resource_type = 'AuditEvent' AND json_extract(d.value, '$.type.text') = 'downstream-return'
+  `).all())
+  expect(history).toContainEqual({ snapshot: JSON.stringify({ downstreamStatus: resolved.downstreamStatus, downstreamStatusSeq: resolved.downstreamStatusSeq,
+    downstreamSource: resolved.downstreamSource, downstreamReason: resolved.downstreamReason, downstreamUpdatedAt: resolved.downstreamUpdatedAt,
+    returnResolution: resolution, returnResolvedByGroupId: resolved.returnResolvedByGroupId, returnResolvedAt: resolved.returnResolvedAt }) })
+  s.adapter.transitionDownstreamStatus(s.group.executionIdempotencyKey!, { status: 'completed', stateSequence: 4, updatedAt: '2026-08-24T04:00:00.000Z' })
+  const now = s.runtime.businessClock.now(s.scope)
+  s.runtime.businessClock.advanceTo(s.scope, new Date(Date.parse(now) + 60_000).toISOString())
+  await s.runtime.businessClock.waitForDueWork(s.scope)
+  expect((await s.read()).groups.find(group => group.groupId === s.group.groupId)).toMatchObject({ downstreamStatus: 'completed', downstreamStatusSeq: 4 })
+  expect(await s.ingest(returned.envelope)).toMatchObject({ outcome: 'duplicate' })
+  expect((await s.read()).groups.find(group => group.groupId === s.group.groupId)?.downstreamStatusSeq).toBe(4)
+  const again = s.adapter.returnSubmission(s.group.executionIdempotencyKey!, { returnReason: '再次核对新问题', returnedBy: '医院药房', stateSequence: 5 })
+  expect(await s.ingest(again.envelope)).toMatchObject({ outcome: 'accepted' })
+  expect(await s.read()).toMatchObject({ status: 'attention-required', attentionReason: 'downstream-returned' })
+  expect((await s.read()).groups.find(group => group.groupId === s.group.groupId)).toMatchObject({ downstreamStatus: 'returned', downstreamStatusSeq: 5, returnResolution: null })
 })
 
 it('业务时钟驱动按原幂等键查询回执，迟到退回保留关闭态且仍可读取', async () => {
   const s = await setup()
   const completion = await s.runtime.app.request(`/api/his/v1/encounters/${s.encounter.encounterId}/completion`, { headers: { cookie: s.doctor } })
   expect(completion.status, await completion.clone().text()).toBe(200)
-  const ready = await completion.json() as { encounterVersion: string }
+  const ready = encounterCompletionPreviewSchema.parse(await completion.json())
   const complete = await s.post(s.doctor, `/api/his/v1/encounters/${s.encounter.encounterId}/actions/complete`, {
     expectedVersions: { [`Encounter/${s.encounter.encounterId}`]: ready.encounterVersion }, input: {},
   })

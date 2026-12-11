@@ -14,8 +14,6 @@ import {
   acknowledgeClinicalDirectiveInputSchema,
   adoptClinicalChangesetDataSchema,
   adoptClinicalChangesetInputSchema,
-  changesetGroupSlotKey,
-  isDownstreamReturnDraftGroupId,
   changesetSignGroupErrorSchema,
   clinicalChangesetSignPreviewResultSchema,
   clinicalChangesetViewSchema,
@@ -456,7 +454,19 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     }
     const projected = projectExternalDownstreamStatus(payload.downstreamStatus)!
     const changed = this.#repository.updateDownstreamStatus(context, group, projected)
-    if (changed) this.#refreshDownstreamAttention(context, group.changeset_id, projected.updatedAt)
+    if (changed) {
+      if (group.return_resolution !== null) {
+        const history = { downstreamStatus: group.downstream_status, downstreamStatusSeq: group.downstream_status_seq,
+          downstreamSource: group.downstream_source, downstreamReason: group.downstream_reason, downstreamUpdatedAt: group.downstream_updated_at,
+          returnResolution: group.return_resolution, returnResolvedByGroupId: group.return_resolved_by_group_id, returnResolvedAt: group.return_resolved_at }
+        this.#commands.recordAuditEventInCurrentTransaction(context, 'clinical-changeset.downstream-return-superseded',
+          { changesetId: group.changeset_id, groupId: group.group_id, history, nextStatusSeq: projected.seq }, 'success', {
+            entityReference: `ClinicalChangesetGroup/${group.group_id}`, entityRole: 'downstream-return-history',
+            details: [{ type: 'downstream-return', value: JSON.stringify(history) }],
+          })
+      }
+      this.#refreshDownstreamAttention(context, group.changeset_id, projected.updatedAt)
+    }
     return changed
   }
 
@@ -838,7 +848,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
       const subjectKind = assertEnabledSubjectKind(query.subjectKind)
       const subject = this.#resolveAndAuthorizeSubject(context, subjectKind, query.subjectId, 'read')
 
-      const row = this.#repository.findOpenChangesetBySubject(context, subject.subjectKind, subject.subjectId, true)
+      const row = this.#repository.findLatestChangesetBySubject(context, subject.subjectKind, subject.subjectId)
       if (row === undefined) {
         const emptyResponse = readClinicalChangesetResponseSchema.parse({
           subjectKind: subject.subjectKind,
@@ -3111,16 +3121,6 @@ export class ClinicalProposalService implements ClinicalProposalPort {
           }
 
           for (const plan of orderedPlans) {
-            for (const returned of currentGroups) {
-              if (returned.status !== 'committed' || returned.return_resolution !== null
-                || (returned.downstream_status !== 'returned' && returned.downstream_status !== 'cancelled')) continue
-              const sameSlot = returned.group_kind === 'inpatient-order'
-                ? isDownstreamReturnDraftGroupId({ createdSeq: returned.created_seq }, plan.group.group_id)
-                  && plan.groupKind === returned.group_kind && plan.group.order_action === returned.order_action
-                : changesetGroupSlotKey(returned.group_kind, returned.investigation_kind)
-                  === changesetGroupSlotKey(plan.groupKind, plan.group.investigation_kind)
-              if (sameSlot) this.#repository.resolveDownstreamReturn(input.context, returned, plan.group.group_id, frozenAt)
-            }
             const effectiveOverride = overridesByGroupId.get(plan.group.group_id) ?? parsed.clinicalOverride
             const groupIdempotencyKey = `changeset:${currentChangeset.changeset_id}:g${plan.group.group_id}:r${currentChangeset.rev}`
             const frozen = this.#repository.freezeGroupToQueued(input.context, {

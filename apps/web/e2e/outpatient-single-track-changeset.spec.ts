@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { editClinicalChangesetResponseSchema, previewClinicalChangesetSignResponseSchema, readClinicalChangesetResponseSchema, signClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
 import { currentRoleHeader } from './request-role.ts'
 import { signInpatientChangeset } from './inpatient-changeset.fixture.ts'
-import { clinicalCatalogSchema, doctorCaseDetailSchema, sessionContextSchema } from '@clinmesh/contracts/his'
+import { clinicalCatalogSchema, doctorCaseDetailSchema, encounterCompletionPreviewSchema, encounterCompletionResponseSchema, sessionContextSchema } from '@clinmesh/contracts/his'
 import { startBrowserServer } from '../../server/tests/browser-server.ts'
 import { persona, startConsultationCase, StubSyntheaProvider } from '../../server/tests/fixtures/consultation.ts'
 import { test as base, expect } from './fixtures.ts'
@@ -181,6 +181,49 @@ test('W3-15 门诊中栏退回原位重签与放弃，刷新保留新草稿及�
   await openWorkspaceTab(page, '处方')
   await page.getByRole('button', { name: '放弃本组', exact: true }).click()
   await expect(page.locator('[data-downstream-returns]')).toContainText('已放弃')
+})
+
+test('W3-15 完诊后收到药师退回，从完诊历史入口只读展示来源和理由', async ({ page, singleTrackServer: server, outpatientCase }) => {
+  await openStartedOutpatientCase(page, server.origin, server.password)
+  const subjectId = outpatientCase.outpatientCaseId
+  const post = async (path: string, body: unknown) => page.request.post(`${server.origin}${path}`, {
+    headers: { origin: server.origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, server.origin)) }, data: body,
+  })
+  const document = defaultE2eOutpatientGateDocument
+  const note = { chiefComplaint: document.chiefComplaint, presentIllness: document.historyOfPresentIllness, physicalExamination: document.physicalExamination,
+    assessment: document.assessment, disposition: document.disposition, followUp: document.followUp }
+  const edited = await post('/api/his/v1/clinical-changesets/actions/edit', { input: { subjectKind: 'outpatient', subjectId, expectedRev: 0, edits: [
+    { groupKind: 'clinical-note', operations: Object.entries(note).map(([key, value]) => ({ kind: 'set', fieldPath: `clinicalNote.${key}`, value })) },
+    { groupKind: 'diagnosis-set', operations: [{ kind: 'upsert-row', fieldPath: 'diagnosis.items', rowId: 'dx-1', value: { catalogItemId: 'diagnosis-influenza', role: 'primary' } }] },
+    { groupKind: 'prescription-sheet', operations: [{ kind: 'upsert-row', fieldPath: 'prescription.items', rowId: 'rx-1', value: { catalogItemId: 'medication-oseltamivir', doseText: '75 mg', frequencyCode: 'BID', routeCode: 'PO', quantity: 10, courseDays: 5 } }] },
+  ] } })
+  expect(edited.status()).toBe(200)
+  const draft = editClinicalChangesetResponseSchema.parse(await edited.json()).data.changeset
+  const input = { subjectKind: 'outpatient', subjectId, expectedRev: draft.rev, selectedGroupIds: draft.groups.map(group => group.groupId) }
+  const preview = previewClinicalChangesetSignResponseSchema.parse(await (await post('/api/his/v1/clinical-changesets/actions/preview-sign', { input })).json())
+  const signed = signClinicalChangesetResponseSchema.parse(await (await post('/api/his/v1/clinical-changesets/actions/sign', { input: { ...input, expectedRev: preview.rev, previewDigest: preview.payloadDigest } })).json()).data
+  expect(signed.outcome).toBe('committed')
+  const detail = doctorCaseDetailSchema.parse(await (await page.request.get(`${server.origin}/api/his/v1/doctor/cases/${subjectId}`)).json())
+  const completion = encounterCompletionPreviewSchema.parse(await (await page.request.get(`${server.origin}/api/his/v1/encounters/${detail.encounter.id}/completion`)).json())
+  expect(completion.canComplete).toBe(true)
+  encounterCompletionResponseSchema.parse(await (await post(`/api/his/v1/encounters/${detail.encounter.id}/actions/complete`, { expectedVersions: { [`Encounter/${detail.encounter.id}`]: completion.encounterVersion }, input: {} })).json())
+  const login = await server.runtime.app.request('/api/auth/sign-in/email', { method: 'POST', headers: { 'content-type': 'application/json', origin: server.origin }, body: JSON.stringify({ email: 'pharmacist@demo.clinmesh.local', password: server.password }) })
+  expect(login.status).toBe(200)
+  const cookie = login.headers.get('set-cookie')!.split(';')[0]!
+  const returned = await server.runtime.app.request(`/api/his/v1/prescriptions/${detail.medicationConclusion!.prescription!.id}/actions/return`, { method: 'POST',
+    headers: { cookie, 'content-type': 'application/json', origin: server.origin, 'idempotency-key': randomUUID(), 'x-clinmesh-practitioner-role': 'practitioner-role-pharmacist' },
+    body: JSON.stringify({ expectedVersions: {}, input: { expectedPrescriptionVersion: detail.medicationConclusion!.prescription!.version, reason: '完诊后请核对疗程' } }) })
+  expect(returned.status, await returned.clone().text()).toBe(200)
+  await page.reload()
+  await page.getByRole('tab', { name: '完诊', exact: true }).click()
+  await page.getByRole('button', { name: `查看病例 ${detail.patient.name}`, exact: true }).click()
+  const history = page.getByRole('region', { name: '已完诊病例详情', exact: true })
+  await expect(history.locator('[data-downstream-returns]')).toContainText('完诊后请核对疗程')
+  await expect(history.locator('[data-downstream-returns]')).toContainText('药师审方')
+  await expect(history.getByRole('button', { name: '修改后重签' })).toHaveCount(0)
+  await expect(history.getByRole('button', { name: '放弃本组' })).toHaveCount(0)
+  const closed = readClinicalChangesetResponseSchema.parse(await (await page.request.get(`${server.origin}/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=${subjectId}`)).json()).changeset!
+  expect(closed).toMatchObject({ status: 'closed', closedReason: 'encounter-completed' })
 })
 
 test('single-track inline draft lifecycle: B4 single-track marker, unadopted-only sign-bar hiding, direct typing adoption without focus drop, locked-field suggestion compare/ignore, and list adopt/undo', async ({

@@ -3,9 +3,13 @@ import { editClinicalChangesetResponseSchema, previewClinicalChangesetSignRespon
 import { createPatientResponseSchema } from '@clinmesh/contracts/his'
 import { inpatientCommandResponseSchema } from '@clinmesh/contracts/inpatient'
 import { inpatientFullCatalogSchema, inpatientFullClinicalResponseSchema, inpatientFullClinicalSchema, inpatientOrderReturnResponseSchema } from '@clinmesh/contracts/inpatient-clinical'
+import { inpatientDischargeResponseSchema, inpatientSettlementPreviewSchema, inpatientSettlementResponseSchema } from '@clinmesh/contracts/inpatient-discharge'
+import { inpatientTransferResponseSchema } from '@clinmesh/contracts/inpatient-transfer'
 import { afterEach, expect, it } from 'vitest'
+import { PHARMACY_PORT } from '../src/modules/pharmacy/index.ts'
 import { DEFAULT_ENABLED_MODULE_IDS } from '../src/kernel/index.ts'
 import { commandHeaders, signIn } from './fixtures/outpatient-workflow-http-helpers.ts'
+import { addSecondaryInpatientWard } from './fixtures/inpatient-secondary-ward.ts'
 import { createTestClinMeshRuntime } from './fixtures/test-runtime.ts'
 
 const PASSWORD = 'ClinMesh-W3-15-Synthetic-Password-Aa1!'
@@ -63,6 +67,37 @@ async function setup() {
   const order = (await clinical()).orders[0]!
   return { runtime, doctor, nurse, pharmacist, medication, post, clinical, read, order, admission, base }
 }
+
+it('退回并放弃的终态医嘱不阻断转科交接、出区和结算', async () => {
+  const s = await setup()
+  const returned = await s.post(s.nurse, `${s.base}/orders/return`, { orderId: s.order.id, expectedOrderVersion: s.order.version, reason: '无需执行' })
+  expect(returned.status).toBe(200)
+  const original = (await s.read()).groups[0]!
+  expect((await s.post(s.doctor, '/api/his/v1/clinical-changesets/actions/recover', { subjectKind: 'inpatient', subjectId: s.admission.id, groupId: original.groupId, expectedGroupStatus: 'committed', action: 'discard' })).status).toBe(200)
+  expect(s.runtime.moduleHost.ports.resolve(PHARMACY_PORT).listPendingInpatientOrders({ workspaceId: 'workspace-demo', epoch: 'epoch-1' }, s.admission.id)).toEqual([])
+  await addSecondaryInpatientWard(s.runtime)
+  const encounterVersion = (await s.clinical()).encounterVersion
+  const requested = await s.post(s.doctor, `${s.base}/transfers/request`, { encounterVersion, targetWardId: 'ward-surgery', reason: '合成转科' })
+  expect(requested.status, await requested.clone().text()).toBe(200)
+  const transfer = inpatientTransferResponseSchema.parse(await requested.json()).data.transfers[0]!
+  const handed = await s.post(s.nurse, `${s.base}/transfers/handover`, { encounterVersion, transferId: transfer.id, expectedTransferVersion: transfer.version })
+  expect(handed.status, await handed.clone().text()).toBe(200)
+  const handover = inpatientTransferResponseSchema.parse(await handed.json()).data.transfers[0]!
+  const cancelled = await s.post(s.doctor, `${s.base}/transfers/cancel`, { encounterVersion, transferId: transfer.id, expectedTransferVersion: handover.version })
+  expect(cancelled.status, await cancelled.clone().text()).toBe(200)
+  const issued = await s.post(s.doctor, `${s.base}/discharge/issue`, { encounterVersion, reason: '合成治疗完成' })
+  expect(issued.status, await issued.clone().text()).toBe(200)
+  const admission = inpatientDischargeResponseSchema.parse(await issued.json()).data.admission
+  const departed = await s.post(s.nurse, `${s.base}/discharge/depart`, { encounterVersion: admission.versionId, reason: '核对完成', departureMethod: 'home' })
+  expect(departed.status, await departed.clone().text()).toBe(200)
+  inpatientDischargeResponseSchema.parse(await departed.json())
+  const cashier = await signIn(s.runtime, 'cashier@demo.clinmesh.local', PASSWORD)
+  const preview = inpatientSettlementPreviewSchema.parse(await (await s.runtime.app.request(`${s.base}/discharge/preview`, { headers: { cookie: cashier } })).json())
+  const settled = await s.post(cashier, `${s.base}/discharge/settle`, { encounterVersion: preview.encounterVersion, fingerprint: preview.fingerprint, expectedChargesFen: preview.chargesFen, expectedBalanceFen: preview.balanceFen })
+  expect(settled.status, await settled.clone().text()).toBe(200)
+  inpatientSettlementResponseSchema.parse(await settled.json())
+  expect((await s.clinical()).orders[0]!.state).toBe('returned')
+})
 
 it('住院原组退回后以新组重签，重签关联可刷新读取且原医嘱保持终态', async () => {
   const s = await setup(), before = await s.read(), original = before.groups[0]!

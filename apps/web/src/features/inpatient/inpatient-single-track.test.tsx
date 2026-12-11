@@ -32,6 +32,24 @@ it('被退回的住院组原位显示来源与理由，复制为可编辑新组�
   expect(screen.getByRole('button', { name: '签批 (1)' })).toBeTruthy()
 })
 
+it('离院后的真实诊疗组件读取关闭态历史并只读显示迟到退回', async () => {
+  const now = '2026-08-24T01:00:00Z'
+  const changeset = clinicalChangesetViewSchema.parse({ changesetId: 'closed-stay', patientId: admission.patientId, subjectKind: 'inpatient', subjectId: admission.id,
+    rev: 3, status: 'closed', closedReason: 'discharged', closedAt: now, openedByActorId: session.actor.actorId,
+    createdAt: now, updatedAt: now, attentionReason: null, lastPreviewRev: null, lastPreviewAt: null,
+    groups: [{ groupId: 'late-order', groupKind: 'inpatient-order', investigationKind: null, orderAction: 'issue', stepNo: 5, createdSeq: 1,
+      status: 'committed', payload: { kind: 'service', duration: 'temporary', catalogItemId: 'service-2', catalogVersion: 1, doseQuantity: 1 },
+      lockedFieldPaths: [], agentDrafts: [], executionBinding: 'external-write-port', downstreamStatus: 'returned', downstreamSource: 'external-system',
+      downstreamReason: '离院后医院系统退回', returnResolution: null, createdAt: now, updatedAt: '2026-08-24T02:00:00Z' }] })
+  const s = mountSingleTrack('orders', { admission: { ...admission, status: 'departed', departedAt: now }, changeset })
+  expect(await screen.findByText('离院后医院系统退回')).toBeTruthy()
+  expect(screen.getByText('医院系统')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: '修改后重签' })).toBeNull()
+  expect(screen.queryByRole('button', { name: '放弃本组' })).toBeNull()
+  expect(s.requests.some(request => request.path.includes('/clinical-changesets?subjectKind=inpatient&subjectId=admission-1'))).toBe(true)
+  expect(s.posts).toEqual([])
+})
+
 it('住院字段保留首次编辑修订，409 仅刷新，核对后显式重试才提交', async () => {
   let conflict = true
   const s = mountSingleTrack('orders', { onRequest: (path, init) => {

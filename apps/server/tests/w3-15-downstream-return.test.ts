@@ -6,8 +6,9 @@ import {
   recoverClinicalChangesetResponseSchema,
   signClinicalChangesetResponseSchema,
 } from '@clinmesh/contracts/clinical-proposal'
-import { billingQueueSchema, encounterCompletionPreviewSchema, paymentPreviewResponseSchema, paymentResponseSchema, pharmacyQueueSchema, prescriptionReviewResponseSchema, dispenseResponseSchema, createPatientResponseSchema, directIntakeResponseSchema, registrationCatalogSchema } from '@clinmesh/contracts/his'
+import { apiErrorSchema, billingQueueSchema, encounterCompletionPreviewSchema, paymentPreviewResponseSchema, paymentResponseSchema, pharmacyQueueSchema, prescriptionReviewResponseSchema, dispenseResponseSchema, createPatientResponseSchema, directIntakeResponseSchema, registrationCatalogSchema } from '@clinmesh/contracts/his'
 import { afterEach, expect, it } from 'vitest'
+import { CLINICAL_PROPOSAL_PORT } from '../src/modules/clinical-proposal/index.ts'
 import { DEFAULT_ENABLED_MODULE_IDS } from '../src/kernel/index.ts'
 import { commandHeaders, signIn, structuredClinicalDocument } from './fixtures/outpatient-workflow-http-helpers.ts'
 import { createTestClinMeshRuntime } from './fixtures/test-runtime.ts'
@@ -119,6 +120,42 @@ it.each([
   expect((await s.read()).groups.find(group => group.groupId === s.prescription.groupId)?.downstreamStatus).toBeNull()
 })
 
+it.each(['previous-failed', 'after-freeze', 'startup', 'replacement-failed'] as const)('替代组未提交时原退回仍待处理：%s', async failure => {
+  const s = await setup()
+  expect((await s.request(s.pharmacist, `/api/his/v1/prescriptions/${s.prescriptionId}/actions/return`, { expectedPrescriptionVersion: 1, reason: '请重新核对' })).status).toBe(200)
+  const current = await s.read(), note = current.groups.find(group => group.groupKind === 'clinical-note')!
+  const draft = await s.edit(current.rev, [
+    ...(failure === 'previous-failed' ? [{ groupKind: 'clinical-note', operations: Object.entries(note.payload).map(([key, value]) => ({ kind: 'set', fieldPath: `clinicalNote.${key}`, value })) }] : []),
+    { groupKind: 'prescription-sheet', operations: s.rx },
+  ])
+  const replacement = draft.groups.find(group => group.groupKind === 'prescription-sheet' && group.status === 'draft')!
+  const selectedGroupIds = draft.groups.filter(group => group.status === 'draft').map(group => group.groupId)
+  const input = { subjectKind: 'outpatient', subjectId: s.encounter.caseId, expectedRev: draft.rev, selectedGroupIds }
+  const previewResponse = await s.request(s.doctor, '/api/his/v1/clinical-changesets/actions/preview-sign', input)
+  expect(previewResponse.status, await previewResponse.clone().text()).toBe(200)
+  const preview = previewClinicalChangesetSignResponseSchema.parse(await previewResponse.json())
+  const proposal = s.runtime.moduleHost.ports.resolve(CLINICAL_PROPOSAL_PORT)
+  proposal.setTestHooks?.({
+    onAfterFreeze: () => {
+      if (failure === 'after-freeze') throw new Error('合成冻结后中断')
+      if (failure === 'startup') proposal.recoverExecutingChangesetsOnStartup?.()
+    },
+    onBeforeClinicalNoteStep: () => { if (failure === 'previous-failed') throw new Error('合成前序组失败') },
+    onBeforeGroupCommit: () => { if (failure === 'replacement-failed') throw new Error('合成替代组失败') },
+  })
+  const response = await s.request(s.doctor, '/api/his/v1/clinical-changesets/actions/sign', { ...input, expectedRev: preview.rev, previewDigest: preview.payloadDigest })
+  proposal.setTestHooks?.(undefined)
+  expect(response.status).toBe(failure === 'after-freeze' ? 500 : failure === 'startup' ? 409 : 200)
+  if (response.status === 200) expect(signClinicalChangesetResponseSchema.parse(await response.json()).data.outcome).toBe('partial-attention-required')
+  else apiErrorSchema.parse(await response.json())
+  const after = await s.read()
+  expect(after.groups.find(group => group.groupId === s.prescription.groupId)).toMatchObject({ status: 'committed', returnResolution: null, returnResolvedByGroupId: null, returnResolvedAt: null })
+  expect(after.groups.find(group => group.groupId === replacement.groupId)?.status).toBe(failure === 'replacement-failed' ? 'failed' : 'draft')
+  expect(after).toMatchObject({ status: 'attention-required', attentionReason: failure === 'previous-failed' || failure === 'replacement-failed' ? 'group-failed' : 'downstream-returned' })
+  const completion = encounterCompletionPreviewSchema.parse(await (await s.runtime.app.request(`/api/his/v1/encounters/${s.encounter.encounterId}/completion`, { headers: { cookie: s.doctor } })).json())
+  expect(completion.items).toContainEqual(expect.objectContaining({ code: 'medication-conclusion-recorded', status: 'incomplete' }))
+})
+
 it('已收款处方退回保留原款不隐式退款，重复原键返回原回执', async () => {
   const s = await setup(), item = await pay(s)
   const tables = ['collection_transaction', 'collection_tender', 'outpatient_payment_allocation', 'refund_transaction']
@@ -147,7 +184,7 @@ it('已发药处方不能退回', async () => {
   expect(response.status).toBe(409)
 })
 
-it('退回处方重新签批创建新有效处方和新幂等键，并在冻结事务中关联原组', async () => {
+it('退回处方重新签批创建新有效处方和新幂等键，并在提交事务中关联原组', async () => {
   const s = await setup()
   const returned = await s.request(s.pharmacist, `/api/his/v1/prescriptions/${s.prescriptionId}/actions/return`, {
     expectedPrescriptionVersion: 1, reason: '请调整疗程',

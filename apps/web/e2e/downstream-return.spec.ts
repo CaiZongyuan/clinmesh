@@ -1,12 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import { createPatientResponseSchema, sessionContextSchema } from '@clinmesh/contracts/his'
 import { inpatientCommandResponseSchema } from '@clinmesh/contracts/inpatient'
-import { inpatientFullCatalogSchema } from '@clinmesh/contracts/inpatient-clinical'
+import { readClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
+import { inpatientFullCatalogSchema, inpatientFullClinicalSchema } from '@clinmesh/contracts/inpatient-clinical'
+import { ClinicalProposalRepository } from '../../server/src/modules/clinical-proposal/index.ts'
 import { expect, test } from './fixtures.ts'
 import { signInpatientChangeset, signInpatientFixtureDraft } from './inpatient-changeset.fixture.ts'
 import { currentRoleHeader } from './request-role.ts'
 
-test('W3-15 护士原位退回与医生新组修改重签保持原医嘱历史', async ({ page, browserApp: server }) => {
+test('W3-15 护士退回与新组重签保留历史，离院后迟到退回可从患者入口只读回看', async ({ page, browserApp: server }) => {
   const login = async (name: string, first = false) => {
     if (!first) {
       await page.getByRole('button', { name: '用户菜单' }).click()
@@ -64,4 +66,36 @@ test('W3-15 护士原位退回与医生新组修改重签保持原医嘱历史',
   await page.getByRole('button', { name: /合成退回住院患者/ }).click()
   await expect(page.locator('[data-downstream-returns]')).toContainText('已重新签批')
   await expect(page.getByText('已退回', { exact: true }).first()).toBeVisible()
+  const base = `/api/his/v1/inpatient/admissions/${admission.id}`
+  const clinical = inpatientFullClinicalSchema.parse(await (await api.get(`${base}/clinical`)).json())
+  const replacement = clinical.orders.find(order => order.state === 'signed')!
+  await login('ward-nurse')
+  expect((await api.post(`${base}/orders/return`, { orderId: replacement.id, expectedOrderVersion: replacement.version, reason: '无需继续执行' })).status()).toBe(200)
+  await login('inpatient-doctor')
+  const current = readClinicalChangesetResponseSchema.parse(await (await api.get(`/api/his/v1/clinical-changesets?subjectKind=inpatient&subjectId=${admission.id}`)).json()).changeset!
+  const returned = current.groups.find(group => group.returnResolution === null && group.downstreamStatus === 'returned')!
+  expect((await api.post('/api/his/v1/clinical-changesets/actions/recover', { subjectKind: 'inpatient', subjectId: admission.id, groupId: returned.groupId, expectedGroupStatus: 'committed', action: 'discard' })).status()).toBe(200)
+  const issued = await api.post(`${base}/discharge/issue`, { encounterVersion: clinical.encounterVersion, reason: '合成离院' })
+  expect(issued.status(), await issued.text()).toBe(200)
+  const discharge = inpatientCommandResponseSchema.parse(await issued.json()).data.admission
+  await login('ward-nurse')
+  const departed = await api.post(`${base}/discharge/depart`, { encounterVersion: discharge.versionId, reason: '离院核对完成', departureMethod: 'home' })
+  expect(departed.status(), await departed.text()).toBe(200)
+  expect(inpatientCommandResponseSchema.parse(await departed.json()).data.admission.status).toBe('departed')
+  const scope = { workspaceId: session.actor.workspaceId, epoch: session.actor.epoch }
+  const repository = new ClinicalProposalRepository(server.runtime.database)
+  const originalGroup = repository.listGroupsByChangeset(scope, current.changesetId).find(group => group.return_resolution === 'resubmitted')!
+  expect(repository.updateDownstreamStatus(scope, originalGroup, { status: 'returned', seq: originalGroup.downstream_status_seq! + 1,
+    source: 'internal-ward-nurse-verification', reason: '离院后收到迟到校对退回', updatedAt: '2026-08-24T02:00:00Z' })).toBe(true)
+  await login('inpatient-doctor')
+  await page.goto(`${server.origin}/inpatient`)
+  await page.getByRole('button', { name: /合成退回住院患者/ }).click()
+  await page.getByRole('tab', { name: '诊断医嘱', exact: true }).click()
+  const history = page.locator('[data-downstream-returns]')
+  await expect(history).toContainText('离院后收到迟到校对退回')
+  await expect(history).toContainText('病区护士校对')
+  await expect(history.getByRole('button', { name: '修改后重签' })).toHaveCount(0)
+  await expect(history.getByRole('button', { name: '放弃本组' })).toHaveCount(0)
+  const closed = readClinicalChangesetResponseSchema.parse(await (await api.get(`/api/his/v1/clinical-changesets?subjectKind=inpatient&subjectId=${admission.id}`)).json()).changeset!
+  expect(closed).toMatchObject({ status: 'closed', closedReason: 'discharged' })
 })

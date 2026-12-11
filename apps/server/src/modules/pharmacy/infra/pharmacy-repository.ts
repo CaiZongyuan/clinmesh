@@ -1427,7 +1427,7 @@ export class PharmacyRepository {
     return this.#database.driver.prepare(`
       SELECT 1 FROM inpatient_order
       WHERE workspace_id = ? AND epoch = ? AND admission_id = ?
-        AND state NOT IN ('stopped', 'completed')
+        AND state NOT IN ('stopped', 'completed', 'returned')
       LIMIT 1
     `).get(context.workspaceId, context.epoch, admissionId) !== undefined
   }
@@ -2126,7 +2126,7 @@ export class PharmacyRepository {
           (SELECT COUNT(*) FROM inpatient_execution e WHERE e.workspace_id = o.workspace_id AND e.epoch = o.epoch
             AND e.order_id = o.order_id AND e.status = 'pending') AS pending_executions
         FROM inpatient_order o
-        WHERE o.workspace_id = ? AND o.epoch = ? AND o.admission_id = ? AND o.state NOT IN ('stopped', 'completed')
+        WHERE o.workspace_id = ? AND o.epoch = ? AND o.admission_id = ? AND o.state NOT IN ('stopped', 'completed', 'returned')
         ORDER BY o.order_id
       `).all(context.workspaceId, context.epoch, admissionId),
     ).map(row => ({
