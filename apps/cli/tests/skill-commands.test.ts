@@ -1576,6 +1576,21 @@ it('keeps concept vocabulary and disease-pack knowledge read-only Skill examples
   }).success).toBe(false)
 })
 
+it('制品考卷 CLI 支持精确版本和判断时点，并诚实标识仓库未运行检查', async () => {
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-administrator/SKILL.md'), 'utf8')
+  const line = commandLines(skill).find(item => item.startsWith('clinmesh admin disease-packs exam-run --pack-id') && item.includes('--pack-version'))
+  expect(line).toBeDefined()
+  const op = inspectExample(program, line!).operation!
+  expect(op).toMatchObject({ id: 'admin.disease-packs.exam.run', version: 2, mode: 'query', risk: 'read', roles: ['administrator'] })
+  expect(op.input.parse({ packId: 'independent-exam', packVersion: '1.2.3', asOf: '2026-12-10T08:00:00Z' })).toMatchObject({ packVersion: '1.2.3', asOf: '2026-12-10T08:00:00Z' })
+  for (const token of ['artifacts', 'contentHash', 'gateVersion', 'checks', 'not-run', 'not-applicable', 'null', 'PACK_EXAM_FAILED', 'operatorChecks']) {
+    expect(skill).toContain(token)
+  }
+  expect(op.summary).toContain('packVersion')
+  expect(op.summary).toContain('not-run')
+})
+
 it('keeps readiness annotations, pending indications, and indication basis aligned between catalog summaries and skills', async () => {
   const doctorSkill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
   const inpatientSkill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-inpatient/SKILL.md'), 'utf8')

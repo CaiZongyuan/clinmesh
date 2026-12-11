@@ -715,12 +715,13 @@ export function assembleDiseasePackArtifact(
   // builtin 仅可由服务端可信入口显式授予，普通目录/归档读取一律视为未验签/开发态（验签在 W5-3）
   const trustLevel: DiseasePackTrustLevel = options?.trustLevel ?? 'dev-unsigned'
 
+  const snapshotPack = structuredClone(pack)
   return {
     checksums: sortedChecksums,
     contentHash,
     files,
-    manifest: pack.manifest,
-    pack,
+    manifest: snapshotPack.manifest,
+    pack: snapshotPack,
     ...(signature === undefined ? {} : { signature }),
     trustLevel,
   }

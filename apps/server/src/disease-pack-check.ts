@@ -23,6 +23,7 @@ import {
   verifyDeclaredOperatorsAgainstLocks,
   type OfficialOperatorLockFile,
 } from './modules/clinical-evidence/index.ts'
+import { runRepositoryDiseasePackExam } from './disease-pack-repository-exam.ts'
 import { createClinMeshRuntime } from './runtime.ts'
 
 const lockedGuidelineSourcesSchema = z.object({
@@ -223,7 +224,7 @@ export function runStaticDiseasePackCheck(options: {
     problems: inspection.problems,
   }
 }
-async function runExamOverAllPacks() {
+async function runExamOverAllPacks(packDir: string, packDirRoot: string) {
   const directory = await mkdtemp(join(tmpdir(), 'clinmesh-disease-pack-check-'))
   const origin = 'http://localhost'
   const demoPassword = randomUUID()
@@ -235,6 +236,8 @@ async function runExamOverAllPacks() {
     },
     cursorSecret: randomUUID() + randomUUID(),
     databasePath: join(directory, 'clinmesh.sqlite'),
+    diseasePackDirs: [packDir],
+    diseasePackDirRoot: packDirRoot,
     demoPassword,
     migrationMode: 'apply',
     trustedOrigins: [origin],
@@ -247,19 +250,8 @@ async function runExamOverAllPacks() {
     })
     if (signIn.status !== 200) throw new Error(`管理员登录失败：HTTP ${signIn.status}`)
     const cookie = signIn.headers.get('set-cookie')!.split(';', 1)[0]!
-    const response = await runtime.app.request('/api/his/v1/admin/disease-packs/exam/run', {
-      body: JSON.stringify({}),
-      headers: {
-        'content-type': 'application/json',
-        cookie,
-        'idempotency-key': randomUUID(),
-        origin,
-        [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-administrator',
-      },
-      method: 'POST',
-    })
-    if (response.status !== 200) throw new Error(`考卷运行失败：HTTP ${response.status} ${await response.text()}`)
-    return dsapExamRunResponseSchema.parse(await response.json())
+    const actor = await runtime.identity.resolveRequestActor(new Headers({ cookie, [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-administrator' }), 'POST', '/api/his/v1/admin/disease-packs/exam/run')
+    return dsapExamRunResponseSchema.parse(await runRepositoryDiseasePackExam(runtime.workflow.diseasePackExam, actor, {}))
   } finally {
     await runtime.close()
     await rm(directory, { recursive: true, force: true })
@@ -317,12 +309,16 @@ export async function runDiseasePackCheck(
     }
   }
 
-  const { passed, report } = await runExamOverAllPacks()
+  const { passed, report } = await runExamOverAllPacks(packDir, packsRoot)
   return {
     exitCode: passed ? 0 : 1,
     summary: {
       ...(staticCheck.contentHash === undefined ? {} : { contentHash: staticCheck.contentHash }),
       exam: {
+        artifacts: report.artifacts,
+        checks: report.checks,
+        gateVersion: report.gateVersion,
+        generatedAt: report.generatedAt,
         failedPublicTraps: report.publicTrapRun.caseResults.filter(item => !item.passed).map(item => item.failureReasonZh ?? item.titleZh),
         migrationDiffCount: report.migrationDiffCount,
         migrationDiffDetails: report.migrationDiffDetails.slice(0, 20),

@@ -178,6 +178,13 @@ afterEach(() => {
 })
 
 describe('verifyProductionArtifacts', () => {
+  it('rejects repository-only exam audits in runtime bundles', async () => {
+    const files = cleanFixtureFiles()
+    files['apps/server/dist/repository-audit.js'] = 'export function collectPackIdScanViolations() {}'
+    const result = await verifyProductionArtifacts(createFixture(files))
+    expect(result.violations).toContainEqual(expect.objectContaining({ category: 'repository-pack-exam', target: 'server' }))
+  })
+
   it('passes on clean server and web production build artifacts including isolated QuickJS sandbox smoke', async () => {
     const root = createFixture(cleanFixtureFiles())
     const result = await verifyProductionArtifacts(root)
