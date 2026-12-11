@@ -313,11 +313,11 @@ describe('PrescriptionPage（门诊单轨待签批变更）', () => {
   it('先通过添加药品建立并修改普通草稿，再点重签保留医生的新内容', async () => {
     const original = { ...makePrescriptionGroup([{ rowId: 'old-rx', catalogItemId: medication.id, doseText: '500 mg', frequencyCode: 'PRN', routeCode: 'PO', quantity: 10, courseDays: 3 }]),
       groupId: 'original-rx', status: 'committed' as const, downstreamStatus: 'returned' as const, downstreamSource: 'internal-pharmacist-review' as const, downstreamReason: '请核对数量' }
-    const mounted = renderPage({ catalog: [{ ...medication, allowedQuantities: [6, 10, 20] }], detail: { ...detail, medicationConclusion: { prescription: { ...issuedPrescription!, status: 'returned' } } } }, { initialChangeset: makeChangesetWithGroups([original]), includeReturns: true })
+    const mounted = renderPage({ catalog: [{ ...medication, allowedQuantities: [6, 10, 20] }], detail: { ...detail, medicationConclusion: { draftVersion: 1, prescription: { ...issuedPrescription!, status: 'returned' } } } }, { initialChangeset: makeChangesetWithGroups([original]), includeReturns: true })
     const user = userEvent.setup(), dialog = await openComposer(user)
     await user.click(dialog.getByRole('button', { name: /选择 合成对乙酰氨基酚/ }))
     await user.click(dialog.getByRole('combobox', { name: '数量' }))
-    await user.click(screen.getByRole('option', { name: '20', exact: true }))
+    await user.click(screen.getByRole('option', { name: '20' }))
     await user.click(dialog.getByRole('button', { name: '加入处方' }))
     await waitFor(() => expect(mounted.recorder.current?.getChangeset()?.groups.find(group => group.status === 'draft')?.payload.items).toEqual([expect.objectContaining({ quantity: 20 })]))
     await user.click(dialog.getByRole('button', { name: '完成选择' }))

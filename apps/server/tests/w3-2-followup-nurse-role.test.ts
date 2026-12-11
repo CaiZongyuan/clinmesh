@@ -168,8 +168,8 @@ function seedBaselineWithAllReferencingTables(
     INSERT INTO prescription (
       workspace_id, epoch, prescription_id, case_id, prescription_number,
       status, version, authored_by, authored_at, signed_at
-    ) VALUES (?, ?, 'rx-0146', 'case-rx-0146', 'RX-20261208-0001', 'signed', 1, 'actor-doc-0146', ?, ?)
-  `).run(ws, epoch, fixedTs, fixedTs)
+    ) VALUES (?, ?, 'rx-0146', 'case-rx-0146', 'RX-20261208-0001', ?, 1, 'actor-doc-0146', ?, ?)
+  `).run(ws, epoch, options.includeFollowupNurseRole ? 'withdrawn' : 'signed', fixedTs, fixedTs)
 
   database.driver.prepare(`
     INSERT INTO prescription_authorship (
@@ -339,6 +339,7 @@ describe('W3-2 followup-nurse role migration, contract, fixture, and zero-UI bou
     ])
 
     seedBaselineWithAllReferencingTables(freshDb, { includeFollowupNurseRole: true })
+    expect(freshDb.driver.prepare("SELECT status FROM prescription WHERE prescription_id = 'rx-0146'").get()).toEqual({ status: 'withdrawn' })
 
     // 拒绝非法岗位编码（含系统主体编码与未知编码）
     for (const invalidRole of ['followup-care-system', 'unknown-role', 'FOLLOWUP-NURSE']) {
@@ -430,6 +431,7 @@ describe('W3-2 followup-nurse role migration, contract, fixture, and zero-UI bou
       workspaceId: 'ws-0146',
     })
     expect(legacyDb.driver.pragma('foreign_key_check')).toEqual([])
+    expect(legacyDb.driver.prepare("SELECT status FROM prescription WHERE prescription_id = 'rx-0146'").get()).toEqual({ status: 'withdrawn' })
     const upgradedHash = canonicalStateHash(legacyDb)
     expect(upgradedHash).toBe(freshHash)
 
