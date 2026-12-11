@@ -2331,6 +2331,7 @@ export const careTeamAccessSchema = z.object({
 export type CareTeamAccess = z.infer<typeof careTeamAccessSchema>
 
 export const doctorCaseDetailSchema = z.object({
+  payerType: patientPayerTypeSchema.optional(),
   allergies: z.array(allergyWarningSchema),
   careTeamAccess: careTeamAccessSchema.optional(),
   caseId: z.string().min(1),

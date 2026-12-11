@@ -8,11 +8,6 @@ import type {
   doctorVisibleHistoryDetailSchema,
 } from '@clinmesh/contracts/agent'
 import type { ClinicalOverrideInput } from '@clinmesh/contracts/clinical-quality'
-import type {
-  ConfirmDoctorPreparationRequest,
-  confirmDoctorPreparationResponseSchema,
-  DoctorRecommendationKind,
-} from '@clinmesh/contracts/doctor-recommendations'
 import type { FhirResource } from '@clinmesh/contracts/fhir'
 import type { medicationRouteSchema } from '@clinmesh/contracts/medication-safety'
 import type {
@@ -52,7 +47,6 @@ import type {
   firstVisitDraftResponseSchema,
   orderHospitalServiceResponseSchema,
   PatientSummary,
-  PrescriptionConflictReason,
   registrationCatalogSchema,
   registrationResponseSchema,
   revisitDraftResponseSchema,
@@ -622,11 +616,6 @@ export interface OutpatientPort {
   // Doctor Workbench, Queue, History & Consultation
   doctorQueue(context: ActorContext, pageSize: number, page?: number, view?: DoctorQueueView): unknown
   doctorCaseDetail(context: ActorContext, caseId: string): z.infer<typeof doctorCaseDetailSchema>
-  doctorRecommendationCase(
-    context: ActorContext,
-    caseId: string,
-    inactiveReason?: PrescriptionConflictReason,
-  ): z.infer<typeof doctorCaseDetailSchema>
   doctorRecommendationMedications(context: ActorContext): DoctorRecommendationMedicationCatalogItem[]
   doctorCompletedCases(context: ActorContext, filters: {
     completedFrom?: string | undefined
@@ -861,21 +850,6 @@ export interface OutpatientPort {
     reason: string
     revision: { assessment: string; plan: string } | { document: ClinicalDocumentContent }
   }): CommandResponse<z.infer<typeof clinicalDocumentRevisionResponseSchema.shape.data>>
-
-  // Doctor Recommendations Batch Confirmation & Receipts
-  confirmDoctorRecommendations(
-    context: ActorContext,
-    caseId: string,
-    kind: DoctorRecommendationKind,
-    request: ConfirmDoctorPreparationRequest,
-    idempotencyKey: string,
-  ): Promise<CommandResponse<z.infer<typeof confirmDoctorPreparationResponseSchema.shape.data>>>
-  doctorRecommendationsConfirmationReceipt(
-    context: ActorContext,
-    caseId: string,
-    kind: DoctorRecommendationKind,
-    idempotencyKey: string,
-  ): z.infer<typeof confirmDoctorPreparationResponseSchema>
 
   // Cross-cutting outpatient helpers exposed for runtime/legacy adapters & inpatient referral checks
   completeScenarioIfReady(

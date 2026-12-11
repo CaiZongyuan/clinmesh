@@ -4401,16 +4401,8 @@ export const excludedHisRoutes = [
     reason: '负责住院医生的登录会话读取申请理由草稿；不授予独立 CLI 或 Agent Grant 能力。' },
   { method: 'POST', ownerModule: 'inpatient', path: '/api/his/v1/inpatient/admissions/:admissionId/surgeries/request-reason',
     reason: '负责住院医生的登录会话按当前跟进授权准备申请理由草稿；不写正式申请，不提供独立 CLI 或 Agent Grant 授权。' },
-  { method: 'GET', ownerModule: 'outpatient', path: '/api/his/v1/doctor/cases/:caseId/recommendations/:kind/confirmations/:idempotencyKey',
-    reason: '医生 Session 按原病例、诊断、检查或处方类别和幂等键读取自己的确认回执，不授予独立 CLI 或 Agent Grant 能力。' },
   { method: 'PUT', ownerModule: 'outpatient', path: '/api/his/v1/encounters/:encounterId/clinical-document/visit-kind',
     reason: '负责医生首次签署前人工核实临床初诊或随访；Agent 仅读取规则结果，不授予分类写入。' },
-  {
-    method: 'POST',
-    ownerModule: 'outpatient',
-    path: '/api/his/v1/doctor/cases/:caseId/recommendations/:kind/actions/confirm',
-    reason: '医生页面显式确认选中准备项目，在单个受审计 Command 中校验资料及三类检查已审阅的服务与价目快照；只接受医生 Session，不提供独立 CLI 或 Agent Grant 授权，CLI 开单继续绑定已保存草稿。',
-  },
   {
     method: 'POST',
     ownerModule: 'outpatient',

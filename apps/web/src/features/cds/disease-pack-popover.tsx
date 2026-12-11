@@ -238,7 +238,7 @@ export function DiseasePackPopover({ asOf, canWrite, chipClassName, locale, revi
     <Button aria-expanded={open} aria-haspopup="dialog" className={cn(chipClassName, outOfScope ? 'border-warning/50 bg-warning/10 text-warning' : null)}
       onClick={toggleOpen} ref={buttonRef} size="sm" type="button" variant="outline">
       <StethoscopeIcon aria-hidden="true" data-icon="inline-start" />
-      {outOfScope ? t('专病包 · 超出范围', 'Disease packs · out of scope') : <>{t('专病包 ', 'Disease packs ')}<strong>{activeCount}</strong></>}
+      {outOfScope ? t('专病包 · 超出范围', 'Disease packs · out of scope') : <>{t('专病包', 'Disease packs')}{target.kind !== 'outpatient' || activeCount > 0 ? <> <strong>{activeCount}</strong></> : null}</>}
       <ChevronDownIcon aria-hidden="true" className={cn('size-3 transition-transform', open ? 'rotate-180' : null)} />
     </Button>
     {!open ? null : <div aria-label={t('专病包', 'Disease packs')} ref={dialogRef} role="dialog"

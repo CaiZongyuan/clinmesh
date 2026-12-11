@@ -497,7 +497,6 @@ export interface PharmacyPort {
       expectedDraftVersion: number
       expectedVersions: Record<string, string>
       idempotencyKey: string
-      operation?: 'encounter.issue-prescription' | 'doctor.recommendations.confirm' | undefined
     },
   ): {
     clinicalQuality?: ClinicalQualityReceipt | undefined

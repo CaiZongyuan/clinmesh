@@ -817,23 +817,15 @@ describe('访问裁决端口、任务贡献槽、SQL 列表下推与 FHIR 同范
         }),
       },
     )).status).toBe(403)
-    // 门诊交班只读期内调用 recommendations/confirm（即便是过期 expectedVersions）也必须返回 403 ROLE_NOT_ALLOWED 而非 409
+    // 交班只读期内，现行诊断确认入口先于版本检查拒绝写入。
     const opHandoffConfirmRes = await runtime.app.request(
-      `/api/his/v1/doctor/cases/${opVisit.caseId}/recommendations/diagnosis/actions/confirm`,
+      `/api/his/v1/encounters/${opVisit.registration.encounterId}/diagnosis/actions/confirm`,
       {
         method: 'POST',
         headers: commandHeaders(doctorACookie),
         body: JSON.stringify({
           expectedVersions: { [`Encounter/${opVisit.registration.encounterId}`]: '999' },
-          input: {
-            expectedDraftVersion: 0,
-            selections: [{
-              catalogItemId: 'diag-j06',
-              kind: 'diagnosis',
-              role: 'primary',
-              source: 'manual',
-            }],
-          },
+          input: { expectedDraftVersion: 1 },
         }),
       },
     )

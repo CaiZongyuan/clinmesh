@@ -59,7 +59,6 @@ import {
   type PharmacyPort,
 } from '../pharmacy/ports.ts'
 import { ConsultationReplyAttempts } from './application/consultation-reply-attempts.ts'
-import { DoctorRecommendationsService } from './application/doctor-recommendations-service.ts'
 import {
   createInternalPatientEncounterFeedProvider,
 } from './application/narrow-ports.ts'
@@ -524,18 +523,6 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
         },
       })
       const triage = new OutpatientTriageService(workflowContext)
-      const recommendations = new DoctorRecommendationsService({
-        context: workflowContext,
-        consultation,
-        diagnoses: diagnosisService,
-        contextStatus: (actor) => identity.doctorTaskContextStatus(actor),
-        investigationCatalogs: async (actor, caseId, kind) => {
-          if (kind === 'imaging') {
-            return { imaging: await workflowContext.diagnostics.imagingServiceCatalog(actor) }
-          }
-          return { pathology: await workflowContext.diagnostics.pathologyServiceCatalog(actor, caseId) }
-        },
-      })
 
       const replyAttempts = new ConsultationReplyAttempts(
         consultations,
@@ -550,7 +537,6 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
         consultation,
         diagnoses: diagnosisService,
         clinicalDocuments,
-        recommendations,
         replyAttempts,
       })
 

@@ -278,7 +278,7 @@ export function ConsultationPage({
                         variant="outline"
                       >
                         <RefreshCwIcon aria-hidden="true" data-icon="inline-start" />
-                        {replyStatus === 'blocked' ? (locale === 'zh-CN' ? '等待模型控制恢复' : 'Waiting for model controls') : replyExecuting
+                        {replyStatus === 'blocked' ? (locale === 'zh-CN' ? '等待恢复' : 'Waiting for recovery') : replyExecuting
                           ? (locale === 'zh-CN' ? '等待当前回答' : 'Wait for current reply')
                           : (locale === 'zh-CN' ? '重试患者回答' : 'Retry patient reply')}
                       </InputGroupButton>
@@ -306,11 +306,11 @@ export function ConsultationPage({
                 {unanswered && !action.pending ? (
                   <p className="text-muted-foreground text-sm">
                     {replyStatus === 'blocked'
-                      ? (locale === 'zh-CN' ? '医生问题已保存，模型控制恢复且本次回答期限仍有效时将自动接续。' : 'The doctor question is saved. The reply resumes if model controls recover before its deadline.') : replyExecuting
+                      ? (locale === 'zh-CN' ? '问题已保存，等待恢复回答。' : 'The question is saved. Waiting for the reply to resume.') : replyExecuting
                       ? (locale === 'zh-CN' ? '患者回答仍在生成，等待将复用本次回答。' : 'The patient is still answering. Waiting reuses this reply.')
                       : replyStatus === 'failed'
-                        ? (locale === 'zh-CN' ? '患者回答失败。重试将使用当前 ClinMesh 模型设置。' : 'The patient reply failed. Retry uses the current ClinMesh model settings.')
-                        : (locale === 'zh-CN' ? '上次回答结果未知，未自动补答。明确重试将使用当前 ClinMesh 模型设置。' : 'The previous reply outcome is unknown. No reply was started automatically. An explicit retry uses the current ClinMesh model settings.')}
+                        ? (locale === 'zh-CN' ? '患者暂未回复，请重试。' : 'The patient has not replied. Please retry.')
+                        : (locale === 'zh-CN' ? '上次回复未完成，请重试。' : 'The previous reply did not complete. Please retry.')}
                   </p>
                 ) : null}
               </Field>
@@ -325,7 +325,7 @@ export function ConsultationPage({
                     ) ? (
                       <Button render={<Link to="/settings/models" />} size="sm" variant="outline">
                         <SettingsIcon aria-hidden="true" data-icon="inline-start" />
-                        {locale === 'zh-CN' ? '前往模型与服务商设置' : 'Open Models & Provider settings'}
+                        {locale === 'zh-CN' ? '检查服务设置' : 'Review service settings'}
                       </Button>
                     ) : null}
                   </AlertDescription>

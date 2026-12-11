@@ -27,7 +27,7 @@ import {
   prescriptionDraftResponseSchema,
   withdrawPrescriptionResponseSchema,
 } from '@clinmesh/contracts/his'
-import { confirmDoctorPreparationResponseSchema } from '@clinmesh/contracts/doctor-recommendations'
+import { issuePrescriptionUsingDraft } from './fixtures/outpatient-prescription-issue.ts'
 import { inpatientCatalogSearchSchema, inpatientFullCatalogSchema } from '@clinmesh/contracts/inpatient-clinical'
 import { referenceMedicationCatalogSearchSchema } from '@clinmesh/contracts/reference-data'
 import { syntheticNhsaMedicationProductSnapshot } from '../src/modules/hospital-catalog/index.ts'
@@ -455,7 +455,7 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
     })
   })
 
-  it('rejects mixing hospital pharmacy and national reference medications across draft save, direct issue, and recommendation confirm', async () => {
+  it('rejects mixing hospital pharmacy and national reference medications across draft save and direct issue', async () => {
     const { password, runtime } = await setupRuntime()
     const visit = await startActiveVisit(runtime, password)
     await signInitialOutpatientDocument(runtime, visit.doctor, visit.caseId)
@@ -500,8 +500,7 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
       error: { code: 'CATALOG_CONFLICT', reason: 'PRESCRIPTION_MIXED_CATALOG_SOURCES' },
     })
 
-    const confirmMixed = await runtime.app.request(
-      `/api/his/v1/doctor/cases/${visit.caseId}/recommendations/prescription/actions/confirm`,
+    const confirmMixed = await issuePrescriptionUsingDraft(runtime, visit.caseId,
       {
         body: JSON.stringify({
           expectedVersions: { [visit.encounterRef]: encounterVersion },
@@ -548,16 +547,15 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
     })
   })
 
-  it('returns fine-grained PRESCRIPTION_* reasons from recommendation prescription confirmation', async () => {
+  it('returns fine-grained PRESCRIPTION_* reasons from prescription draft save and issue', async () => {
     const { password, runtime } = await setupRuntime()
     const visit = await startActiveVisit(runtime, password)
     const confirmPrepared = (
       encounterVersion: string,
       selection: Record<string, unknown>,
-      expectedDraftVersion = 0,
+      expectedDraftVersion: number | undefined = undefined,
       resolveExistingDraft?: boolean,
-    ) => runtime.app.request(
-      `/api/his/v1/doctor/cases/${visit.caseId}/recommendations/prescription/actions/confirm`,
+    ) => issuePrescriptionUsingDraft(runtime, visit.caseId,
       {
         body: JSON.stringify({
           expectedVersions: { [visit.encounterRef]: encounterVersion },
@@ -683,7 +681,7 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
     )
     const issued = await confirmPrepared(encounterVersion, oseltamivir)
     expect(issued.status).toBe(200)
-    const issuedData = confirmDoctorPreparationResponseSchema.parse(await issued.json()).data
+    const issuedData = issuePrescriptionResponseSchema.parse(await issued.json()).data
 
     const alreadyIssued = await confirmPrepared(encounterVersion, oseltamivir, issuedData.draftVersion)
     expect(alreadyIssued.status).toBe(409)
@@ -703,13 +701,13 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
     expect(completed.status).toBe(200)
     const completedVersion = encounterCompletionResponseSchema.parse(await completed.json()).data.encounterVersion
     const inactiveEncounter = await confirmPrepared(completedVersion, oseltamivir, issuedData.draftVersion)
-    expect(inactiveEncounter.status).toBe(409)
+    expect(inactiveEncounter.status).toBe(403)
     expect(apiErrorSchema.parse(await inactiveEncounter.json())).toMatchObject({
-      error: { code: 'WORKFLOW_CONFLICT', reason: 'PRESCRIPTION_ENCOUNTER_NOT_ACTIVE' },
+      error: { code: 'ROLE_NOT_ALLOWED' },
     })
   })
 
-  it('returns PRESCRIPTION_NO_MEDICATION_RECORDED from recommendation confirmation after no-medication is confirmed', async () => {
+  it('returns PRESCRIPTION_NO_MEDICATION_RECORDED from prescription draft save after no-medication is confirmed', async () => {
     const second = await setupRuntime()
     const secondVisit = await startActiveVisit(second.runtime, second.password)
     const secondGate = await satisfyOutpatientOrderPrerequisites(second.runtime, secondVisit.doctor, secondVisit.caseId)
@@ -734,8 +732,7 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
     )
     expect(noMedRes.status).toBe(200)
     const noMedDraftVersion = confirmNoMedicationResponseSchema.parse(await noMedRes.json()).data.draftVersion
-    const noMedBlocked = await second.runtime.app.request(
-      `/api/his/v1/doctor/cases/${secondVisit.caseId}/recommendations/prescription/actions/confirm`,
+    const noMedBlocked = await issuePrescriptionUsingDraft(second.runtime, secondVisit.caseId,
       {
         body: JSON.stringify({
           expectedVersions: { [secondVisit.encounterRef]: secondGate.encounterVersion },
@@ -769,8 +766,7 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
       'diagnosis-fever',
     )
 
-    const confirmRes = await runtime.app.request(
-      `/api/his/v1/doctor/cases/${visitA.caseId}/recommendations/prescription/actions/confirm`,
+    const confirmRes = await issuePrescriptionUsingDraft(runtime, visitA.caseId,
       {
         body: JSON.stringify({
           expectedVersions: { [visitA.encounterRef]: encounterVersionA },
@@ -794,7 +790,7 @@ describe('Outpatient prescription catalog split, reason codes, and external pres
       },
     )
     expect(confirmRes.status).toBe(200)
-    const confirmed = confirmDoctorPreparationResponseSchema.parse(await confirmRes.json())
+    const confirmed = issuePrescriptionResponseSchema.parse(await confirmRes.json())
     expect(confirmed.effects.some(effect => effect.reference.startsWith('ChargeItem/'))).toBe(false)
     expect(confirmed.effects.some(effect => effect.reference.startsWith('Prescription/'))).toBe(true)
     expect(confirmed.effects.some(effect => effect.reference.startsWith('MedicationRequest/'))).toBe(true)

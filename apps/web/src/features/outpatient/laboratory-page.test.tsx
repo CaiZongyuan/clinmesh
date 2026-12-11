@@ -467,15 +467,14 @@ describe('outpatient single-track laboratory workspace', () => {
     const api = recoveryApi(failed)
     renderRecovery(api, { locale, messages: getWorkspaceMessages(locale) })
     expect(screen.getByText(locale === 'zh-CN'
-      ? '该病例的合成检验真值与申请的结果定义或单位不兼容，无法生成结果。请取消此申请。'
-      : 'This case’s synthetic laboratory truth is incompatible with the requested result definition or unit. Cancel this request.')).toBeTruthy()
+      ? '未出结果，请取消或调整申请。'
+      : 'No result. Cancel or revise the request.')).toBeTruthy()
     const title = locale === 'zh-CN' ? '不兼容合成检验' : service.nameEn
-    expect(screen.getByRole('checkbox', { name: locale === 'zh-CN' ? `选择重试：${title}` : `Select retry: ${title}` }).getAttribute('aria-disabled')).toBe('true')
+    expect(screen.queryByRole('button', { name: locale === 'zh-CN' ? `重试：${title}` : `Retry：${title}` })).toBeNull()
     const user = userEvent.setup()
-    await user.click(screen.getByRole('checkbox', { name: locale === 'zh-CN' ? `选择取消：${title}` : `Select cancellation: ${title}` }))
-    await user.click(screen.getByRole('button', { name: locale === 'zh-CN' ? '集中取消申请' : 'Cancel selected requests' }))
+    await user.click(screen.getByRole('button', { name: locale === 'zh-CN' ? `取消：${title}` : `Cancel：${title}` }))
     const confirmation = within(screen.getByRole('dialog', { name: locale === 'zh-CN' ? '集中取消申请核对' : 'Review request cancellations' }))
-    expect(confirmation.getByText(locale === 'zh-CN' ? '未取得结果 · 取消原因：不再需要' : /Reason: no longer needed/)).toBeTruthy()
+    expect(confirmation.getByText(locale === 'zh-CN' ? '未出结果 · 取消原因：不再需要' : /Reason: no longer needed/)).toBeTruthy()
     expect(api.posts).toHaveLength(0)
     await user.click(confirmation.getByRole('button', { name: locale === 'zh-CN' ? '确认取消申请' : 'Confirm cancellations' }))
     await waitFor(() => expect(screen.getByRole('region', { name: locale === 'zh-CN' ? '取消申请逐项结果' : 'Cancellation results' }).textContent).toContain(locale === 'zh-CN' ? '本次办理已结束 · 成功 1/1' : 'Succeeded 1/1'))
@@ -503,9 +502,8 @@ describe('outpatient single-track laboratory workspace', () => {
       renderRecovery(api)
       const unsupported = code === 'INVESTIGATION_UNSUPPORTED'
       const label = unsupported ? '取消' : '重试'
-      expect(screen.getByRole('checkbox', { name: '选择重试：失败合成检验' }).getAttribute('aria-disabled') === 'true').toBe(unsupported)
-      await user.click(screen.getByRole('checkbox', { name: `选择${label}：失败合成检验` }))
-      await user.click(screen.getByRole('button', { name: `集中${label}申请` }))
+      expect(screen.queryByRole('button', { name: '重试：失败合成检验' }) === null).toBe(unsupported)
+      await user.click(screen.getByRole('button', { name: `${label}：失败合成检验` }))
       await user.click(within(screen.getByRole('dialog', { name: `集中${label}申请核对` })).getByRole('button', { name: `确认${label}申请` }))
       await waitFor(() => expect(screen.getByRole('region', { name: `${label}申请逐项结果` }).textContent).toContain('本次办理已结束 · 成功 1/1'))
     },

@@ -613,12 +613,12 @@ it('独立检查收费示例按原费用收款并保留取消退款与历史兼�
     expect(cancel.roles).toEqual(['outpatient-doctor'])
   }
   expect(doctor).toContain('CATALOG_CONFLICT')
-  expect(doctor).toContain('reviewedService')
+  expect(doctor).toContain('统一签批')
   const confirmationPath = '/api/his/v1/doctor/cases/:caseId/recommendations/:kind/actions/confirm'
   expect(listHisOperations().some(operation => operation.http.path === confirmationPath)).toBe(false)
-  expect(excludedHisRoutes.find(route => route.path === confirmationPath)?.reason).toContain('不提供独立 CLI 或 Agent Grant')
+  expect(excludedHisRoutes.some(route => String(route.path) === confirmationPath)).toBe(false)
   for (const term of ['original `requestId`', '`chargeItemId`', 'legacy-unbilled', 'Pending cancellation refunds keep the Scenario Run active']) expect(billing).toContain(term)
-  for (const term of ['CATALOG_CONFLICT', 'legacy-unbilled', 'Ordinary cancellation rejects', 'insurance.cancel', 'no second charge', 'reviewedService', 'explicitly review again', 'no CLI command or Agent Grant']) expect(workflows).toContain(term)
+  for (const term of ['CATALOG_CONFLICT', 'legacy-unbilled', 'Ordinary cancellation rejects', 'insurance.cancel', 'no second charge', 'clinical changeset', 'explicitly review again', 'no CLI command or Agent Grant']) expect(workflows).toContain(term)
 })
 
 it('门诊功能检查目录示例与 Catalog 同步列出甲状腺超声', async () => {

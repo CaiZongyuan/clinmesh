@@ -4,10 +4,6 @@ export {
   type ConsultationReplyAttempt,
 } from './application/consultation-reply-attempts.ts'
 export {
-  DoctorRecommendationsService,
-  type DoctorRecommendationsServiceOptions,
-} from './application/doctor-recommendations-service.ts'
-export {
   createInternalExternalClinicalWriteProvider,
   createInternalPatientChannelProvider,
   createInternalPatientEncounterFeedProvider,
