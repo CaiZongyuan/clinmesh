@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { expect, it } from 'vitest'
 import { applyMigrations, backupDatabase, canonicalStateHash, expectedSchemaVersion, openClinMeshDatabase, restoreDatabase } from '../src/infrastructure/sqlite/database.ts'
 
-const migration = '0157_drop-doctor-recommendations.sql'
+const migration = '0158_drop-doctor-recommendations.sql'
 const retired = ['doctor_recommendation_execution_continue', 'doctor_recommendation_execution_unit', 'doctor_recommendation_execution_plan', 'doctor_recommendation_execution', 'doctor_recommendation_state']
 
 it('退役推荐表后，新建库、含存量执行链的旧库升级与备份恢复具有相同业务状态哈希', async () => {

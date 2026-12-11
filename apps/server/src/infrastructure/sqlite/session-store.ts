@@ -141,10 +141,16 @@ export async function verifySessionIdentity(storage: SqliteStorage, identity: Se
     throw sessionStoreError('SESSION_IDENTITY_MISMATCH', '主库与会话库身份不匹配')
   }
 }
+export async function rebindSessionStoreIdentity(storage: SqliteStorage, previous: SessionStoreIdentity, identity: SessionStoreIdentity): Promise<void> {
+  await verifySessionIdentity(storage, previous)
+  await writeSessionIdentity(storage, identity)
+}
+
 async function writeSessionIdentity(storage: SqliteStorage, identity: SessionStoreIdentity): Promise<void> {
   const session = createSession(storage)
   try {
     await session.commit(async tx => { (await tx.doc(SessionStoreIdentityDoc)).identity = identity }, BACKGROUND_CONTEXT)
+    await verifySessionIdentity(storage, identity)
   } finally { await session.close(BACKGROUND_CONTEXT) }
 }
 

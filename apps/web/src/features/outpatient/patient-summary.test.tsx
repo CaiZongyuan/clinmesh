@@ -200,18 +200,20 @@ describe('PatientBanner 紧凑布局', () => {
     expect(screen.queryByText(messages.encounterReadOnly)).toBeNull()
   })
 
-  it('复制完整的当前门诊号，切换病例后不保留旧号码或成功反馈', async () => {
+  it.each(['CM-OP-20261020-1234567', 'CM-OP-R12345678-1234-4234-8234-123456789abc-20261020-1234567'])(
+    '复制完整的当前门诊号 %s，切换病例后不保留旧号码或成功反馈', async nextNumber => {
     const user = userEvent.setup()
     const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined)
     const { rerender } = renderBanner()
     await user.click(screen.getByRole('button', { name: '复制门诊号 CM-OP-20261020-000123' }))
     expect(write).toHaveBeenLastCalledWith('CM-OP-20261020-000123')
     expect(screen.getByRole('status').textContent).toBe('门诊号已复制')
-    rerender(<PatientBanner detail={{ ...bannerDetail(), caseId: 'case-next', registrationNumber: 'CM-OP-20261020-1234567' }} messages={messages} statusText={messages.status_firstVisit} />)
+    rerender(<PatientBanner detail={{ ...bannerDetail(), caseId: 'case-next', registrationNumber: nextNumber }} messages={messages} statusText={messages.status_firstVisit} />)
     expect(screen.queryByText('CM-OP-20261020-000123')).toBeNull()
     expect(screen.queryByText('门诊号已复制')).toBeNull()
-    await user.click(screen.getByRole('button', { name: '复制门诊号 CM-OP-20261020-1234567' }))
-    expect(write).toHaveBeenLastCalledWith('CM-OP-20261020-1234567')
+    expect(screen.getByText(nextNumber)).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: `复制门诊号 ${nextNumber}` }))
+    expect(write).toHaveBeenLastCalledWith(nextNumber)
   })
 
   it('缺少门诊号时显示未记录，复制被拒绝时只显示失败', async () => {
