@@ -225,6 +225,11 @@ describe('disease-pack v2 format & platform operator contracts', () => {
       ],
     }
     expect(diseasePackDegradationStateSchema.parse(valid)).toEqual(valid)
+    for (const reason of ['cpu-budget-exceeded', 'wall-clock-timeout']) {
+      const timedOut = { ...valid, operators: [{ ...valid.operators[0], reason }] }
+      expect(diseasePackDegradationStateSchema.parse(timedOut)).toEqual(timedOut)
+    }
+    expect(diseasePackDegradationStateSchema.safeParse({ ...valid, operators: [{ ...valid.operators[0], reason: 'unknown-timeout' }] }).success).toBe(false)
     expect(diseasePackDegradationStateSchema.safeParse({ ...valid, operators: [] }).success).toBe(false)
     expect(diseasePackDegradationStateSchema.safeParse({ ...valid, degraded: false }).success).toBe(false)
   })

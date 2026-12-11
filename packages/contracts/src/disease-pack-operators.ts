@@ -239,6 +239,7 @@ export const diseasePackOperatorFailureReasonSchema = z.enum([
   'compile-error',
   'missing-entrypoint',
   'instruction-budget-exceeded',
+  'cpu-budget-exceeded',
   'wall-clock-timeout',
   'memory-limit-exceeded',
   'stack-overflow',

@@ -781,7 +781,7 @@ describe('W5-1b Disease Pack Declarations & Read Port', () => {
       {
         matchedTriggerIds: ['acute-chest-pain-workup'],
         packId: 'coronary-cad',
-        version: '2026-12-10.r4',
+        version: '2026-12-11.r1',
         contentHash: runtime.diseasePacks.registry.getEffective('coronary-cad').contentHash,
         basis: [
           { kind: 'concept-code', inputCode: 'HOSP-HS-CTNI-APPROVED', matchedCode: '89579-7', triggerId: 'acute-chest-pain-workup' },

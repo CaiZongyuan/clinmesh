@@ -68,6 +68,8 @@ export {
   type PrivateClinicalOperatorsPort,
   type RequestGuidelineReadCache,
 } from './ports.ts'
+export { encodeDiseasePackArchive } from './infra/disease-pack-artifact-store.ts'
+export { DiseasePackInstallService } from './application/disease-pack-install-service.ts'
 export {
   DiseasePackTrustConfigError,
   DiseasePackTrustStore,
@@ -109,6 +111,7 @@ export {
   computeLegacyV1DiseasePackFingerprint,
   discoverDefaultDiseasePackDirs,
   resolveServerPackageAsset,
+  type DiseasePackOperatorExecutionFailure,
   type DiseasePackRuntimeReadPort,
   type DiseasePackRuntimeServiceOptions,
 } from './application/disease-pack-runtime-service.ts'
@@ -122,7 +125,7 @@ export {
   type ResolveQuickJsWasmPathOptions,
 } from './infra/operator-sandbox.ts'
 export {
-  CONSECUTIVE_WALL_CLOCK_TIMEOUT_DISABLE_THRESHOLD,
+  CONSECUTIVE_OPERATOR_TIMEOUT_DISABLE_THRESHOLD,
   deriveOperatorSubject,
   resolveOperatorParams,
   selectScorableFactsForOperator,

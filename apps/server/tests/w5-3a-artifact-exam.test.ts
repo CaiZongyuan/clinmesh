@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { QuickJsOperatorSandbox } from '../src/modules/clinical-evidence/infra/operator-sandbox.ts'
 import { createEphemeralExamHarness } from '../src/dsap-exam-harness.ts'
 import { createCdsExamScorerPort } from '../src/modules/cds/index.ts'
-import { DiseasePackExamService, DiseasePackRegistry } from '../src/modules/clinical-evidence/index.ts'
+import { DiseasePackExamService, DiseasePackRegistry, readDiseasePackDirectory } from '../src/modules/clinical-evidence/index.ts'
 import { runDiseasePackArtifactExam } from '../src/disease-pack-exam.ts'
 import { artifactExamFixture } from './fixtures/artifact-exam.ts'
 
@@ -15,6 +16,86 @@ const riskFactDeclarations = [{ code: 'smoking-status', display: '合成吸烟�
 const smokingFact = { code: 'smoking-status', presence: 'present', value: 'current' } as const
 
 describe('无源码制品考卷公共入口', () => {
+  it.each([
+    { reason: 'cpu-budget-exceeded', deterministic: false, label: 'CPU 预算超限' },
+    { reason: 'wall-clock-timeout', deterministic: false, label: '墙钟看门狗超时' },
+    { reason: 'instruction-budget-exceeded', deterministic: true, label: '中断预算超限' },
+    { reason: 'runtime-exception', deterministic: true, label: '执行异常' },
+  ] as const)('失败报告保留单次 $reason 的原因与执行测量，不依赖算子已经降级', async failure => {
+    const diagnostic = { ...failure, detail: 'SYNTHETIC_OPERATOR_DIAGNOSTIC', durationMs: 75.25, interruptTicks: 2, cacheHit: false }
+    const spy = vi.spyOn(QuickJsOperatorSandbox.prototype, 'execute').mockResolvedValueOnce({
+      ok: false, reason: diagnostic.reason, deterministic: diagnostic.deterministic,
+      detail: diagnostic.detail, durationMs: diagnostic.durationMs, interruptTicks: diagnostic.interruptTicks, cacheHit: diagnostic.cacheHit,
+    })
+    try {
+      const response = await runDiseasePackArtifactExam(artifactExamFixture(), { asOf })
+      expect(response.passed).toBe(false)
+      const failed = response.report.packRuns[0]?.caseResults[0]
+      expect(failed?.failureReasonZh).toContain(failure.label)
+      expect(failed?.failureReasonZh).toContain(diagnostic.reason)
+      expect(failed?.failureReasonZh).toContain(diagnostic.detail)
+      expect(failed?.observed?.operatorChecks).toEqual([expect.objectContaining({
+        passed: false, actual: { kind: 'unavailable', reason: 'operator-failed' },
+        failure: { reason: diagnostic.reason, deterministic: diagnostic.deterministic, detail: diagnostic.detail,
+          durationMs: diagnostic.durationMs, interruptTicks: diagnostic.interruptTicks, cacheHit: diagnostic.cacheHit },
+      })])
+    } finally { spy.mockRestore() }
+  })
+
+  it('结果不符时失败消息列出期望与实际，不归类为执行异常', async () => {
+    const response = await runDiseasePackArtifactExam(artifactExamFixture({
+      source: 'function evaluate() { return JSON.stringify({kind:"quantity",unit:"mmol/L",value:99}) }',
+    }), { asOf })
+    expect(response.passed).toBe(false)
+    const failed = response.report.packRuns[0]?.caseResults[0]
+    expect(failed?.failureReasonZh).toContain('结果不符')
+    expect(failed?.failureReasonZh).toContain('期望 {"kind":"quantity","unit":"mmol/L","value":5.2}')
+    expect(failed?.failureReasonZh).toContain('实际 {"kind":"quantity","unit":"mmol/L","value":99}')
+  })
+
+  it.each([
+    '2026-12-10T23:59:59Z',
+    '2026-12-11T00:00:00Z',
+    '2026-12-11T00:00:00+08:00',
+    '2026-12-11T12:37:09Z',
+    '2026-12-11T20:37:09+08:00',
+  ])('官方日期版本在 %s 的真实考卷保持缺项语义，与 UTC 日期边界及偏移无关', async examAsOf => {
+    const artifact = readDiseasePackDirectory(new URL('../disease-packs/coronary-cad', import.meta.url).pathname)
+    expect(artifact.manifest.version).toBe('2026-12-11.r1')
+    const response = await runDiseasePackArtifactExam(artifact, { asOf: examAsOf })
+    expect(response.passed).toBe(true)
+    expect(response.llmInvocationCount).toBe(0)
+    expect(response.report.generatedAt).toBe(examAsOf)
+    const preop = response.report.packRuns[0]?.caseResults.find(result => result.caseId === 'coronary-pci-preop-creatinine-gate')
+    expect(preop).toMatchObject({ passed: true, observed: { operatorChecks: [{
+      operatorId: 'ldl-comparison', operatorVersion: 1,
+      expected: { kind: 'unavailable', reason: 'insufficient-input' },
+      actual: { kind: 'unavailable', reason: 'insufficient-input' }, passed: true,
+    }] } })
+  })
+
+  it('连续隔离考场复用精确制品的已校验字节码，每次执行仍新建客体全局状态', async () => {
+    const artifact = artifactExamFixture({ operatorId: 'isolated-bytecode-cache', source: `
+      var calls = 0;
+      function evaluate() { calls += 1; return JSON.stringify({kind:'quantity',unit:'mmol/L',value:5.2*calls}); }
+    ` })
+    const execute = QuickJsOperatorSandbox.prototype.execute
+    const cacheHits: boolean[] = []
+    const spy = vi.spyOn(QuickJsOperatorSandbox.prototype, 'execute').mockImplementation(async function (this: QuickJsOperatorSandbox, request) {
+      const result = await execute.call(this, request)
+      cacheHits.push(result.cacheHit)
+      return result
+    })
+    try {
+      const first = await runDiseasePackArtifactExam(artifact, { asOf })
+      const second = await runDiseasePackArtifactExam(artifact, { asOf })
+      expect(first.passed).toBe(true)
+      expect(second.passed).toBe(true)
+      expect(cacheHits).toEqual([false, true])
+      expect(first.llmInvocationCount + second.llmInvocationCount).toBe(0)
+    } finally { spy.mockRestore() }
+  })
+
   it.each([
     ['抛错代码', 'function evaluate() { throw new Error("PACKAGE_CODE_MUST_FAIL") }', false],
     ['包内正确代码', 'function evaluate() { return JSON.stringify({kind:"unavailable",reason:"insufficient-input"}) }', true],
@@ -95,7 +176,7 @@ describe('无源码制品考卷公共入口', () => {
         operatorChecks: [{ operatorId: 'smoking-present', operatorVersion: 1, expected: { kind: 'quantity', unit: '1', value: 1 } }],
       })),
     }), { asOf })
-    expect(response.passed).toBe(true)
+    expect(response.passed, JSON.stringify(response.report.packRuns.flatMap(run => run.caseResults.filter(result => !result.passed)))).toBe(true)
     expect(response.llmInvocationCount).toBe(0)
     expect(response.report.packRuns[0]).toMatchObject({ passed: true, passedCases: 2, failedCases: 0 })
     expect(response.report.packRuns[0]?.caseResults).toEqual([

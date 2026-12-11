@@ -29,7 +29,9 @@ const KERNEL_WORLDS: readonly ModuleWorld[] = ['sandbox', 'live']
 const EXPECTED_CLINICAL_EVIDENCE_OPERATIONS = [
   'admin.disease-packs.activate',
   'admin.disease-packs.exam.run',
+  'admin.disease-packs.install',
   'admin.disease-packs.trusted-publishers.list',
+  'admin.disease-packs.versions.list',
   'catalog.concept-vocabulary.read',
   'catalog.disease-packs.list',
   'doctor.case.clinical-fact-ledger.read',
@@ -132,8 +134,10 @@ describe('HIS operation route coverage', () => {
     ))
     const excludedRoutes = excludedHisRoutes.map(route => routeKey(route.method, route.path))
 
-    expect(operations).toHaveLength(301)
+    expect(operations).toHaveLength(303)
     expect(canonicalRoutes).toEqual(expect.arrayContaining([
+      'POST /api/his/v1/admin/disease-packs/install',
+      'GET /api/his/v1/admin/disease-packs/versions',
       'GET /api/his/v1/admin/disease-packs/trusted-publishers',
       'GET /api/his/v1/admin/duty-roster',
       'POST /api/his/v1/admin/duty-roster',

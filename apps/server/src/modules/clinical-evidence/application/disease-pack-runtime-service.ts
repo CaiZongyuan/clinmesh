@@ -34,6 +34,7 @@ import {
   type DiseasePackToggleBody,
   type DiseasePackTrustLevel,
   type EffectiveDiseasePack,
+  type InstalledDiseasePackVersion,
   type OperatorVersionLockRecord,
   type PlatformOperatorInput,
   type PlatformOperatorResult,
@@ -77,7 +78,7 @@ import {
 import type { ConceptMappingPort } from '../../hospital-catalog/index.ts'
 import { DiseasePackRuntimeError } from '../domain/errors.ts'
 import {
-  CONSECUTIVE_WALL_CLOCK_TIMEOUT_DISABLE_THRESHOLD,
+  CONSECUTIVE_OPERATOR_TIMEOUT_DISABLE_THRESHOLD,
   deriveOperatorSubject,
   resolveOperatorParams,
   selectScorableFactsForOperator,
@@ -95,6 +96,7 @@ import {
   sha256HexBytes,
   type LoadedDiseasePackArtifact,
 } from '../infra/disease-pack-artifact-reader.ts'
+import { DiseasePackTrustStore, resolveDiseasePackTrust } from '../infra/disease-pack-trust.ts'
 import { QuickJsOperatorSandbox } from '../infra/operator-sandbox.ts'
 import type {
   ClinicalEvidenceFactLedgerPort,
@@ -224,12 +226,22 @@ export class DiseasePackRegistry {
   readonly #derivedCache = new Map<string, unknown>()
   readonly #operatorLockByPackAndOp = new Map<string, OperatorVersionLockRecord>()
   readonly #degradedOperatorsByPackKey = new Map<string, Map<string, DiseasePackDegradedOperator>>()
-  readonly #consecutiveWallClockTimeouts = new Map<string, number>()
+  readonly #consecutiveTimeouts = new Map<string, number>()
   readonly #publicLayer: PublicLayerPolicyInput
   readonly #registeredClinicianReviewers: readonly ClinicalReviewerRecord[]
   readonly #startupDemotionReasons = new Map<string, readonly string[]>()
+  readonly #worldMode: 'sandbox' | 'live'
+  readonly #trustStore: DiseasePackTrustStore | undefined
+  readonly #builtinArtifacts = new Map<string, LoadedDiseasePackArtifact>()
+  readonly #isPersistedBuiltin: ((artifact: LoadedDiseasePackArtifact) => boolean) | undefined
+  readonly #assertPersistedIdentityAndLocks: ((candidate: Pick<InstalledDiseasePackVersion, 'packId' | 'packVersion' | 'contentHash' | 'operatorLocks'>) => void) | undefined
+  #loadingBuiltin = false
 
   constructor(options?: {
+    worldMode?: 'sandbox' | 'live'
+    trustStore?: DiseasePackTrustStore | undefined
+    isPersistedBuiltin?: ((artifact: LoadedDiseasePackArtifact) => boolean) | undefined
+    assertPersistedIdentityAndLocks?: ((candidate: Pick<InstalledDiseasePackVersion, 'packId' | 'packVersion' | 'contentHash' | 'operatorLocks'>) => void) | undefined
     /** 仅用于生产产物校验或显式指定官方内置包发现根目录；普通调用默认从当前服务端模块布局发现。 */
     builtinPacksModuleDir?: string
     publicLayer?: PublicLayerPolicyInput
@@ -239,15 +251,23 @@ export class DiseasePackRegistry {
     overlays?: readonly unknown[]
     registeredClinicianReviewers?: readonly ClinicalReviewerRecord[]
   }) {
+    this.#worldMode = options?.worldMode ?? 'sandbox'
+    this.#trustStore = options?.trustStore
+    this.#isPersistedBuiltin = options?.isPersistedBuiltin
+    this.#assertPersistedIdentityAndLocks = options?.assertPersistedIdentityAndLocks
     this.#publicLayer = options?.publicLayer ?? DEFAULT_PUBLIC_DISEASE_PACK_LAYER
     this.#registeredClinicianReviewers = options?.registeredClinicianReviewers ?? []
     const disableDefaultDirs =
       options?.includeBuiltinDraftPacks === false ||
       (options?.packDirs !== undefined && options.packDirs.length === 0)
     if (!disableDefaultDirs) {
-      for (const dir of discoverDefaultDiseasePackDirs(options?.builtinPacksModuleDir)) {
-        this.loadDirectory(dir, { trustLevel: 'builtin' })
-      }
+      this.#loadingBuiltin = true
+      try {
+        for (const dir of discoverDefaultDiseasePackDirs(options?.builtinPacksModuleDir)) {
+          const loaded = this.loadDirectory(dir)
+          this.#builtinArtifacts.set(loaded.contentHash, this.getArtifact(loaded.pack.manifest.id, loaded.pack.manifest.version))
+        }
+      } finally { this.#loadingBuiltin = false }
     }
     for (const dir of options?.packDirs ?? []) {
       this.loadDirectory(dir)
@@ -290,12 +310,17 @@ export class DiseasePackRegistry {
       packs: [],
       publicLayer: this.#publicLayer,
       registeredClinicianReviewers: this.#registeredClinicianReviewers,
+      worldMode: this.#worldMode,
+      trustStore: this.#trustStore,
+      isPersistedBuiltin: this.#isPersistedBuiltin,
+      assertPersistedIdentityAndLocks: this.#assertPersistedIdentityAndLocks,
     })
+    for (const [hash, artifact] of this.#builtinArtifacts) cloned.#builtinArtifacts.set(hash, artifact)
     for (const effective of this.#entriesByVersion.values()) {
       const versionKey = this.#versionKey(effective.pack.manifest.id, effective.pack.manifest.version)
       const checksums = this.#checksumsByPackKey.get(versionKey) ?? deriveSyntheticChecksumsForPack(effective.pack)
       const artifactFiles = this.#artifactFilesByPackKey.get(versionKey)
-      cloned.#storeEffective(effective, checksums, artifactFiles)
+      cloned.#storeEffective(effective, checksums, artifactFiles, false)
       const demotions = this.#startupDemotionReasons.get(effective.pack.manifest.id)
       if (demotions !== undefined) {
         cloned.#startupDemotionReasons.set(effective.pack.manifest.id, [...demotions])
@@ -335,20 +360,44 @@ export class DiseasePackRegistry {
     }
   }
 
+  assertLoadedIdentityAndLocks(candidate: Pick<InstalledDiseasePackVersion, 'packId' | 'packVersion' | 'contentHash' | 'operatorLocks'>): void {
+    const existing = this.#entriesByVersion.get(this.#versionKey(candidate.packId, candidate.packVersion))
+    if (existing !== undefined && existing.contentHash !== candidate.contentHash) {
+      throw new DiseasePackValidationError('PACK_VERSION_CONTENT_CONFLICT', '同版本内容不可覆盖', 409)
+    }
+    for (const lock of candidate.operatorLocks) {
+      const locked = this.#operatorLockByPackAndOp.get(this.#operatorLockKey(candidate.packId, lock.id, lock.version))
+      if (locked !== undefined && !isOperatorVersionLockCompatible(locked, lock)) {
+        throw new DiseasePackValidationError('PACK_OPERATOR_VERSION_CONFLICT', `算子 ${lock.id}@${lock.version} 与已加载历史版本的实现冲突`, 409)
+      }
+    }
+  }
+
   #storeEffective(
     merged: EffectiveDiseasePack,
     checksums: readonly DiseasePackFileChecksum[],
     artifactFiles?: ReadonlyMap<string, Uint8Array>,
-  ): void {
+    makeCurrent = true,
+  ): EffectiveDiseasePack {
     const packId = merged.pack.manifest.id
     const versionKey = this.#versionKey(packId, merged.pack.manifest.version)
-    this.#entries.set(packId, merged)
+    const existing = this.#entriesByVersion.get(versionKey)
+    if (existing !== undefined && existing.contentHash !== merged.contentHash) {
+      throw new DiseasePackValidationError('PACK_VERSION_CONTENT_CONFLICT', '同版本内容不可覆盖', 409)
+    }
+    this.#assertPersistedIdentityAndLocks?.({
+      packId, packVersion: merged.pack.manifest.version, contentHash: merged.contentHash,
+      operatorLocks: merged.pack.manifest.operators.map(op => ({ id: op.id, version: op.version, implementationSha256: op.sha256 })),
+    })
+    if (!makeCurrent && existing !== undefined) return existing
+    if (makeCurrent) this.#entries.set(packId, merged)
     this.#entriesByVersion.set(versionKey, merged)
     this.#checksumsByPackKey.set(versionKey, checksums)
     if (artifactFiles !== undefined) {
       this.#artifactFilesByPackKey.set(versionKey, artifactFiles)
     }
     this.#seedOperatorLocks(merged.pack, artifactFiles)
+    return merged
   }
 
   getArtifact(packId: string, packVersion?: string): LoadedDiseasePackArtifact {
@@ -356,6 +405,12 @@ export class DiseasePackRegistry {
     const files = this.#artifactFilesByPackKey.get(this.#versionKey(packId, effective.pack.manifest.version))
     if (files === undefined) throw new DiseasePackRuntimeError('PACK_EXAM_FAILED', '制品考卷需要已校验的 v2 文件字节', 422)
     return assembleDiseasePackArtifact(files)
+  }
+
+  listBuiltinArtifacts(): readonly LoadedDiseasePackArtifact[] {
+    return [...this.#builtinArtifacts.values()].map(artifact => assembleDiseasePackArtifact(
+      new Map([...artifact.files].map(([path, bytes]) => [path, Uint8Array.from(bytes)])),
+    ))
   }
 
   getOperatorSourceBytes(packId: string, packVersion: string, entryFile: string): Uint8Array | undefined {
@@ -394,7 +449,7 @@ export class DiseasePackRegistry {
   }
 
   recordOperatorSuccess(packId: string, packVersion: string, operatorId: string, operatorVersion: number): void {
-    this.#consecutiveWallClockTimeouts.delete(
+    this.#consecutiveTimeouts.delete(
       this.#operatorTimeoutKey(packId, packVersion, operatorId, operatorVersion),
     )
   }
@@ -415,14 +470,14 @@ export class DiseasePackRegistry {
     const opKey = formatOperatorVersionKey(operatorId, operatorVersion)
     const timeoutKey = this.#operatorTimeoutKey(packId, packVersion, operatorId, operatorVersion)
 
-    if (!failure.deterministic && failure.reason === 'wall-clock-timeout') {
-      const consecutiveCount = (this.#consecutiveWallClockTimeouts.get(timeoutKey) ?? 0) + 1
-      this.#consecutiveWallClockTimeouts.set(timeoutKey, consecutiveCount)
-      if (consecutiveCount < CONSECUTIVE_WALL_CLOCK_TIMEOUT_DISABLE_THRESHOLD) {
+    if (!failure.deterministic && (failure.reason === 'cpu-budget-exceeded' || failure.reason === 'wall-clock-timeout')) {
+      const consecutiveCount = (this.#consecutiveTimeouts.get(timeoutKey) ?? 0) + 1
+      this.#consecutiveTimeouts.set(timeoutKey, consecutiveCount)
+      if (consecutiveCount < CONSECUTIVE_OPERATOR_TIMEOUT_DISABLE_THRESHOLD) {
         return { disabled: false }
       }
     } else {
-      this.#consecutiveWallClockTimeouts.delete(timeoutKey)
+      this.#consecutiveTimeouts.delete(timeoutKey)
     }
 
     let degradedByOp = this.#degradedOperatorsByPackKey.get(versionKey)
@@ -512,19 +567,27 @@ export class DiseasePackRegistry {
   }
 
   registerArtifact(
-    artifact: LoadedDiseasePackArtifact,
-    options?: { overlay?: unknown },
+    snapshot: LoadedDiseasePackArtifact,
+    options?: { overlay?: unknown; makeCurrent?: boolean },
   ): EffectiveDiseasePack {
+    const artifact = assembleDiseasePackArtifact(snapshot.files)
+    const trusted = resolveDiseasePackTrust(artifact, {
+      store: this.#trustStore ?? new DiseasePackTrustStore(), worldMode: this.#worldMode,
+      builtin: this.#loadingBuiltin || this.#builtinArtifacts.has(artifact.contentHash) || this.#isPersistedBuiltin?.(artifact) === true,
+    })
     this.#verifyKnowledgePublicationReviewers(artifact.pack)
     const merged = mergeThreeLayerPack({
       contentHash: artifact.contentHash,
       diseasePack: artifact.pack,
       ...(options?.overlay === undefined ? {} : { hospitalOverlay: options.overlay }),
       publicLayer: this.#publicLayer,
-      trustLevel: artifact.trustLevel,
+      trustLevel: trusted,
     })
-    this.#storeEffective(merged, artifact.checksums, artifact.files)
-    return merged
+    return this.#storeEffective(merged, artifact.checksums, artifact.files, options?.makeCurrent ?? true)
+  }
+
+  registerInstalledArtifact(artifact: LoadedDiseasePackArtifact): EffectiveDiseasePack {
+    return this.registerArtifact(artifact, { makeCurrent: false })
   }
 
   registerRawPack(
@@ -536,6 +599,7 @@ export class DiseasePackRegistry {
       trustLevel?: DiseasePackTrustLevel
     },
   ): EffectiveDiseasePack {
+    if (this.#worldMode === 'live') throw new DiseasePackValidationError('PACK_PUBLISHER_UNTRUSTED', 'live 禁止原始包对象注入；须安装已验签制品', 422)
     const parsed = validateAndParseDiseasePack(rawPack)
     this.#verifyKnowledgePublicationReviewers(parsed)
     const checksums = options?.checksums ?? deriveSyntheticChecksumsForPack(parsed)
@@ -628,7 +692,7 @@ export class DiseasePackRegistry {
 
   activatePack(
     packId: string,
-    options?: { packDir?: string },
+    options?: { packDir?: string; packVersion?: string },
   ): { previousStatus: DiseasePackStatus; effective: EffectiveDiseasePack } {
     if (options?.packDir !== undefined && !this.#entries.has(packId)) {
       const loaded = this.loadDirectory(options.packDir)
@@ -645,8 +709,9 @@ export class DiseasePackRegistry {
         )
       }
     }
-    const existing = this.getEffective(packId)
+    const existing = this.getEffective(packId, options?.packVersion)
     const previousStatus = resolveEffectivePackStatus(existing)
+    const overlay = this.#entries.get(packId)?.hospitalOverlay ?? existing.hospitalOverlay
     const versionKey = this.#versionKey(existing.pack.manifest.id, existing.pack.manifest.version)
     const checksums = this.#checksumsByPackKey.get(versionKey) ?? deriveSyntheticChecksumsForPack(existing.pack)
     // 保持制品 manifest、contentHash 与文件集合完全一致，启用态通过独立字段 effectiveStatus 投影。
@@ -654,7 +719,7 @@ export class DiseasePackRegistry {
       contentHash: existing.contentHash,
       diseasePack: existing.pack,
       effectiveStatus: 'active',
-      ...(existing.hospitalOverlay === undefined ? {} : { hospitalOverlay: existing.hospitalOverlay }),
+      ...(overlay === undefined ? {} : { hospitalOverlay: overlay }),
       publicLayer: this.#publicLayer,
       trustLevel: existing.trustLevel,
     })
@@ -737,6 +802,16 @@ export interface DiseasePackRuntimeReadPort {
   ): ReadonlyArray<{ readonly case_id: string; readonly encounter_id: string }>
 }
 
+export interface DiseasePackOperatorExecutionFailure {
+  readonly reason: DiseasePackOperatorFailureReason | 'input-too-large'
+  readonly deterministic: boolean
+  readonly detail: string
+  readonly durationMs?: number
+  readonly cpuTimeMs?: number
+  readonly interruptTicks?: number
+  readonly cacheHit?: boolean
+}
+
 export interface DiseasePackRuntimeServiceOptions {
   commands: CommandExecutor
   conceptMappings?: Pick<ConceptMappingPort, 'listConceptMappingsForVocabulary'>
@@ -787,11 +862,18 @@ export class DiseasePackRuntimeService {
    * 平台与专病包算子宿主执行入口；包内代码仅从已声明制品进入沙箱。
    * 宿主负责可评分输入、主体人口学、参数与结果校验，包算子另执行锁定及故障降级。
    */
-  async executePackOperator(input: ExecuteDiseasePackOperatorInput): Promise<PlatformOperatorResult> {
-    return this.#executePackOperator(input)
+  async executePackOperator(
+    input: ExecuteDiseasePackOperatorInput,
+    onFailure?: (failure: DiseasePackOperatorExecutionFailure) => void,
+  ): Promise<PlatformOperatorResult> {
+    return this.#executePackOperator(input, undefined, onFailure)
   }
 
-  async #executePackOperator(input: ExecuteDiseasePackOperatorInput, ledger?: ClinicalFactLedger): Promise<PlatformOperatorResult> {
+  async #executePackOperator(
+    input: ExecuteDiseasePackOperatorInput,
+    ledger?: ClinicalFactLedger,
+    onFailure?: (failure: DiseasePackOperatorExecutionFailure) => void,
+  ): Promise<PlatformOperatorResult> {
     const asOfParsed = isoDateTimeWithOffsetSchema.safeParse(input.asOf)
     if (!asOfParsed.success) {
       throw new DiseasePackRuntimeError(
@@ -847,6 +929,12 @@ export class DiseasePackRuntimeService {
     const resolvedParams = resolveOperatorParams(declaration, input.params)
 
     if (this.registry.isOperatorDisabled(input.packId, input.packVersion, declaration.id, declaration.version)) {
+      const previous = this.registry.getPackDegradation(input.packId, input.packVersion)?.operators
+        .find(operator => operator.operatorId === declaration.id && operator.operatorVersion === declaration.version)
+      if (previous !== undefined) onFailure?.({
+        reason: previous.reason, deterministic: previous.reason !== 'cpu-budget-exceeded' && previous.reason !== 'wall-clock-timeout',
+        detail: previous.detail ?? 'Operator disabled after prior failure',
+      })
       return { kind: 'unavailable', reason: 'operator-failed' }
     }
 
@@ -855,11 +943,12 @@ export class DiseasePackRuntimeService {
       readonly detail: string
       readonly deterministic: boolean
       readonly reason: DiseasePackOperatorFailureReason
-    }): PlatformOperatorResult => {
+    }, metrics?: Pick<DiseasePackOperatorExecutionFailure, 'durationMs' | 'cpuTimeMs' | 'interruptTicks' | 'cacheHit'>): PlatformOperatorResult => {
       this.registry.recordOperatorFailure(input.packId, input.packVersion, declaration.id, declaration.version, {
         ...failure,
         nowIso,
       })
+      onFailure?.({ ...failure, ...metrics })
       return { kind: 'unavailable', reason: 'operator-failed' }
     }
 
@@ -941,9 +1030,12 @@ export class DiseasePackRuntimeService {
       return this.#applyFindingAnchors(input, asOf, outcome.result)
     }
 
+    const metrics = { durationMs: outcome.durationMs, interruptTicks: outcome.interruptTicks, cacheHit: outcome.cacheHit,
+      ...(outcome.cpuTimeMs === undefined ? {} : { cpuTimeMs: outcome.cpuTimeMs }) }
     if (outcome.reason === 'input-too-large') {
       // 单次输入体积超限仅拒绝本次调用、不禁用算子，且打断“连续墙钟超时”计数。
       this.registry.recordOperatorSuccess(input.packId, input.packVersion, declaration.id, declaration.version)
+      onFailure?.({ detail: outcome.detail, deterministic: outcome.deterministic, reason: outcome.reason, ...metrics })
       return { kind: 'unavailable', reason: 'operator-failed' }
     }
 
@@ -951,7 +1043,7 @@ export class DiseasePackRuntimeService {
       detail: outcome.detail,
       deterministic: outcome.deterministic,
       reason: outcome.reason,
-    })
+    }, metrics)
   }
 
   #executePlatformOperator(

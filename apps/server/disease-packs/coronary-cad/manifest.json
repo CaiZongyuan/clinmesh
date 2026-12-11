@@ -58,12 +58,13 @@
     }
   ],
   "packType": "full",
-  "platformVersionRange": ">=0.1.0",
+  "platformVersionRange": "0.0.0",
   "publisher": "clinmesh-official",
   "referenceDataDependencies": [
     {
-      "id": "guideline-release",
-      "versionRange": ">=2026"
+      "id": "guidelines-2026-10-26-v1",
+      "versionRange": "guidelines-2026-10-26-v1",
+      "optional": true
     }
   ],
   "relations": [],
@@ -81,23 +82,32 @@
   ],
   "terminologyDependencies": [
     {
-      "id": "icd10-cn",
-      "versionRange": ">=2026"
+      "id": "clinmesh-preview-reference-seed",
+      "versionRange": "clinmesh-preview-reference-seed-v1",
+      "optional": true
+    },
+    {
+      "id": "cn-health-nhc-icd10-clinical",
+      "versionRange": "nhc-icd10-clinical@2022.r4",
+      "optional": true
     },
     {
       "id": "icd9-cm3-cn",
-      "versionRange": ">=2026"
+      "versionRange": "*",
+      "optional": true
     },
     {
-      "id": "loinc",
-      "versionRange": ">=2.77"
+      "id": "cn-health-loinc-zh-cn",
+      "versionRange": "*",
+      "optional": true
     },
     {
-      "id": "wst-886-2026",
-      "versionRange": ">=2026"
+      "id": "cn-health-laboratory-cn",
+      "versionRange": "laboratory-cn@2026-09-01.r1",
+      "optional": true
     }
   ],
   "titleEn": "Coronary Artery Disease & PCI Pathway",
   "titleZh": "冠心病与冠脉介入专病包",
-  "version": "2026-12-10.r4"
+  "version": "2026-12-11.r1"
 }

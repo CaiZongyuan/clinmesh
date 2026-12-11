@@ -20,6 +20,7 @@ import {
   revokedAgentCapabilityGrantSchema,
 } from '@clinmesh/contracts/agent'
 import { Command, CommanderError, Option } from 'commander'
+import { DISEASE_PACK_ARCHIVE_LIMITS } from '@clinmesh/contracts/disease-pack'
 import { readFile, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, relative, resolve } from 'node:path'
 import { z } from 'zod'
@@ -342,23 +343,23 @@ function commandForPath(program: Command, path: readonly string[]): Command {
   return parent
 }
 
-async function readStdin(): Promise<string> {
+async function readStdin(inputLimit = maximumInputBytes): Promise<string> {
   let content = ''
   let bytes = 0
   for await (const chunk of process.stdin) {
     const text = String(chunk)
     bytes += Buffer.byteLength(text, 'utf8')
-    if (bytes > maximumInputBytes) throw inputSourceProblem('--input exceeds the 1 MiB limit')
+    if (bytes > inputLimit) throw inputSourceProblem(`--input exceeds the ${inputLimit} byte limit`)
     content += text
   }
   return content
 }
 
-async function readStructuredInput(source: string, dependencies: CliDependencies): Promise<unknown> {
+async function readStructuredInput(source: string, dependencies: CliDependencies, inputLimit = maximumInputBytes): Promise<unknown> {
   let content: string
   try {
     if (source === '-') {
-      content = await (dependencies.readStdin ?? readStdin)()
+      content = await (dependencies.readStdin ?? (() => readStdin(inputLimit)))()
     } else {
       if (!source.startsWith('@')) throw inputSourceProblem('--input must be @<workspace-path> or -')
       const cwd = dependencies.cwd ?? process.cwd()
@@ -378,8 +379,8 @@ async function readStructuredInput(source: string, dependencies: CliDependencies
       }
       const metadata = await stat(realPath)
       if (!metadata.isFile()) throw inputSourceProblem('--input must resolve to a regular file')
-      if (metadata.size > maximumInputBytes) {
-        throw inputSourceProblem('--input exceeds the 1 MiB limit')
+      if (metadata.size > inputLimit) {
+        throw inputSourceProblem(`--input exceeds the ${inputLimit} byte limit`)
       }
       content = await readFile(realPath, 'utf8')
     }
@@ -387,8 +388,8 @@ async function readStructuredInput(source: string, dependencies: CliDependencies
     if (error instanceof CliProblem) throw error
     throw inputSourceProblem('The structured input could not be read')
   }
-  if (Buffer.byteLength(content, 'utf8') > maximumInputBytes) {
-    throw inputSourceProblem('--input exceeds the 1 MiB limit')
+  if (Buffer.byteLength(content, 'utf8') > inputLimit) {
+    throw inputSourceProblem(`--input exceeds the ${inputLimit} byte limit`)
   }
   try {
     return JSON.parse(content) as unknown
@@ -567,7 +568,8 @@ function registerOperation(
     }
     const input = operation.input.parse(inputSource === undefined
       ? typedInput
-      : await readStructuredInput(inputSource, dependencies))
+      : await readStructuredInput(inputSource, dependencies, operation.id === 'admin.disease-packs.install'
+        ? 4 * Math.ceil(DISEASE_PACK_ARCHIVE_LIMITS.maxArchiveBytes / 3) + 128 : maximumInputBytes))
     const idempotencyKey = typeof options.idempotencyKey === 'string'
       ? options.idempotencyKey
       : undefined

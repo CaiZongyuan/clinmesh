@@ -93,6 +93,32 @@ clinmesh command receipt get --operation-id evidence.external-report.ingest --id
 - **修订链与撤回**：终审后 `amended`、`corrected`、`appended`、`entered-in-error` 各自新增一行回执（`supersedesReceiptId`）及 `DiagnosticReport` 新版本，原版永不覆盖且链不分叉；已撤回（`entered-in-error`）报告链不可被后续非撤回修订静默恢复（返回 `409 EXTERNAL_REPORT_RETRACTED`）；`cancelled` 与 `unknown` 状态不入账；修订号或签发时间早于当前链头的乱序晚到消息不入链，记审计并返回 `acknowledged: true` 让入站游标正常前进。
 - **分页、作用域与孤儿队列**：`evidence.external-report.list` 支持 `--limit`（默认 `50`、硬上限 `100`）与 `--offset`（默认 `0`）；仅 `administrator` 可查全院回执与全院 `orphanCount`，非管理员查询必须指定 `--patient-id`（缺省返回 `403 PATIENT_SCOPE_REQUIRED`）且仅返回该患者维度孤儿数。无关联 `ServiceRequest` 的报告仅在 `diagnostic-report-feed` 通道进入孤儿队列（可用 `clinmesh evidence external-report list --orphan-only` 排查）；外院上传（`external-evidence-source`）不进孤儿队列。患者人口学信息不匹配时转入既有身份隔离队列（`local_ingestion_quarantine`），不落账 `external_report_receipt`。
 
+## 专病包正式安装与不可变版本
+
+管理员本人先核对受信发布者，再将离线制品编码为 `archiveBase64`，通过结构化 JSON 输入安装。安装按当前工作区登记，跨 Epoch 保留，成功不代表已启用；历史版本、字节与算子锁永久保留。CLI 输入文件或 stdin 的上限仅对此操作放宽至 16 MiB 归档的 Base64 大小加 JSON 开销，其他操作仍为 1 MiB。需要高危确认 `--yes`，Agent 授权不能代理执行安装。
+
+```bash
+clinmesh admin disease-packs trusted-publishers list
+clinmesh admin disease-packs install --input @pack-install.json --idempotency-key <install-key> --yes
+clinmesh command receipt get --operation-id admin.disease-packs.install --idempotency-key <install-key>
+clinmesh admin disease-packs versions list
+clinmesh admin disease-packs versions list --pack-id <pack-id>
+```
+
+`pack-install.json` 输入形状（`archiveBase64` 填完整 tar.gz 字节的规范 Base64；此处为编码形状示例）：
+
+```json
+{
+  "archiveBase64": "H4sIAAAAAAAA/w=="
+}
+```
+
+输入只接受 `archiveBase64`。归档前后分别限制编码长度与解码后 16 MiB 大小，不接受 URL、本机路径、公钥或 `trustLevel`。`live` 必须有当前受信发布者签名；`sandbox` 仅在没有签名且 `signingKeyId=null` 时接收开发包。有签名却无效或不受信时，两个世界都失败。原始对象、目录和旧激活入口不能绕过 live 信任边界。
+
+安装响应为 `installed` 与 `version`；版本查询返回 `items`，包含原 `manifest`/`signature`、`compatibility`、`examResult`、`operatorLocks`、`artifactKey`、信任和安装署名。`terminologyDependencies` / `referenceDataDependencies` 可显式声明 `optional: true`；缺失的可选资料保存在安装时兼容快照 `compatibility.missingOptionalDependencies`，含 `kind`、`id` 和 `versionRange`，查询时如实返回，不伪装为已满足。必需依赖缺失仍拒绝安装；最小参考种子仅能满足它自身的明确发行标识。制品考卷实际执行算子和全部公共陷阱，零模型调用；兼容性使用实际平台版本、当前工作区已安装依赖及实际参考发行版/来源，不把最小种子解释为全量术语库，也不联网获取依赖。查询当前生效包继续使用原临床目录，不能以安装顺序推断生效版本。
+
+超时或连接中断时，先以原幂等键恢复原回执，再决定是否重发同一输入；不要换键重复安装。`command receipt get` 对安装操作按工作区跨 Epoch 查询，即使当前 Epoch 已切换，也必须使用原操作者和原管理员岗位；其他命令仍沿用自身的 Epoch 回执边界。`PACK_ARCHIVE_REJECTED` 表示编码、大小或归档布局不合规；`PACK_SIGNATURE_INVALID` 表示校验和或签名无效；`PACK_PUBLISHER_UNTRUSTED` 表示当前发布者/密钥未受信或 live 收到未签名制品；`PACK_INCOMPATIBLE` 列出缺少的平台、包或资料依赖，交部署方核对实际发行版；`PACK_EXAM_FAILED` 表示考卷未通过。上述错误为 422，不登记版本。409 `PACK_VERSION_CONTENT_CONFLICT` 须保留既有包版本并为新内容升包版本；409 `PACK_OPERATOR_VERSION_CONFLICT` 须为改变的实现升算子版本，停用、重启或换工作区都不能解除历史锁。文件或提交故障先核对回执，再以原键和同一制品续跑，禁止手工覆盖内容寻址文件。备份必须包含数据库和 `disease-pack-artifacts/disease-packs/` 的全部历史字节，详见[部署指南](../../../../docs/guides/deployment.md#专病包制品安装与备份)。
+
 ## 专病包回归考卷与上线激活门禁
 
 管理员可使用纯机器制品考卷与全部公共陷阱验证候选专病包（零模型调用、零 `Case Truth` 泄漏）；考卷查询不安装或启用。上线激活为独立操作（主观草稿评分 `agent-output-scorer` 不参与上线门禁决策）：
@@ -108,7 +134,7 @@ clinmesh command receipt get --operation-id admin.disease-packs.activate --idemp
 
 `admin.disease-packs.trusted-publishers.list` 沿用管理员查询身份规则，只返回部署方配置的 `publisher`、`keyId`、`algorithm` 与 `publicKeyFingerprint`（Ed25519 SPKI DER 的 SHA-256），同一发布者可有多把轮换密钥。配置原文、公钥原文、文件位置及私钥不在响应中；运行时只提供查询，配置变更由部署方离线完成后重启生效。`PACK_TRUST_CONFIG_INVALID` 表示部署配置重复、冲突、算法或公钥无效，需由部署方核对；不要通过业务命令上传密钥。离线作者构建、签名、验签与考卷步骤见[专病包制作手册](../../../../docs/guides/disease-pack-authoring.md#离线作者构建签名与校验)。
 
-`admin.disease-packs.exam.run` 按精确 `packVersion` 与 `asOf` 在独立合成考场验证 v2 制品，始终运行全部公共陷阱；报告用 `artifacts` 绑定包版本和 `contentHash`，用 `gateVersion` 标明门禁版本，`checks` 区分 `executed`、`not-run` 与 `not-applicable`。包内 `operatorChecks` 实际经宿主过滤事实并执行 QuickJS，错误输出或超时不能通过；缺少算子预期返回 `422 PACK_EXAM_FAILED`，缺少必要考场/评分能力返回 `EXAM_HARNESS_UNAVAILABLE` / `EXAM_SCORER_UNAVAILABLE`。报告保留五层归因 `failureSummaryByLayer` 与 `activationGateSummary`；`sourceAudit`、`officialOperatorLocks`、`frozenBaseline` 为 `not-run`，`migrationDiffCount` 与 `activePacksRegressionPassed` 为 `null`，`packAdditionAudit.measurementBasis` 为 `unmeasured`。仓库源码审计、官方锁与十例冻结比较通过 `pnpm disease-pack:check <pack-id>` 实际执行；不要把制品报告解释为仓库回归通过。
+本查询也接受已安装但尚未启用的精确版本，不要求先激活，当前临床生效项保持不变。`admin.disease-packs.exam.run` 按精确 `packVersion` 与 `asOf` 在独立合成考场验证 v2 制品，始终运行全部公共陷阱；报告用 `artifacts` 绑定包版本和 `contentHash`，用 `gateVersion` 标明门禁版本，`checks` 区分 `executed`、`not-run` 与 `not-applicable`。包内 `operatorChecks` 实际经宿主过滤事实并执行 QuickJS，错误输出或超时不能通过；每次冷编译、实例装载与执行共用 50 ms 本线程 CPU 预算，超限原因是 `cpu-budget-exceeded`；独立 1000 ms 墙钟看门狗只在中断回调检查，原因仍为 `wall-clock-timeout`。两者诊断保留在失败病例的 `observed.operatorChecks[].failure`，按 CPU／墙钟测量、中断次数和原始异常核查，不能把调度等待解释为结果不符，也不能用重试替代失败考卷。缺少算子预期返回 `422 PACK_EXAM_FAILED`，缺少必要考场/评分能力返回 `EXAM_HARNESS_UNAVAILABLE` / `EXAM_SCORER_UNAVAILABLE`。报告保留五层归因 `failureSummaryByLayer` 与 `activationGateSummary`；`sourceAudit`、`officialOperatorLocks`、`frozenBaseline` 为 `not-run`，`migrationDiffCount` 与 `activePacksRegressionPassed` 为 `null`，`packAdditionAudit.measurementBasis` 为 `unmeasured`。仓库源码审计、官方锁与十例冻结比较通过 `pnpm disease-pack:check <pack-id>` 实际执行；不要把制品报告解释为仓库回归通过。
 
 `admin.disease-packs.activate` 为 `risk: 'high-risk-write'` 且 `identities: ['human']`（human mode CLI 须显式传 `--yes`；Agent mode CLI 仅限 `sandbox` 下的 `evaluation` 授权直接写入且不传 `--yes`——CLI 在发业务 HTTP 请求前先按固定顺序本地预检 `worldMode`、授权清单与 `purpose`，不符时直接以退出码 `3` 拒绝并不发业务请求，与服务端网关口径一致：世界不开放返回 `OPERATION_WORLD_NOT_ALLOWED`，清单外返回 `OPERATION_NOT_ALLOWED`，`assist` 授权签发或清单内写操作返回 `OPERATION_IDENTITY_NOT_ALLOWED`，`evaluation` 令牌在 `live` 失效返回 `401 AGENT_TOKEN_INVALID`；内置临床助手会自动 Park 挂起等待操作员确认，且可选代码执行默认关闭、开启后仅允许编排只读查询（`mode: 'query'`），草稿、预检与写入操作均只允许模型直接调用），仅在目标专病包通过机器回归阈值、7 类公共陷阱全部通过且既有已激活专病包零回归时放行激活；任意一项未达标时返回 `409 DSAP_EXAM_GATE_FAILED` 并附五层失败归因详情。随版本发布的新专病包为 `draft`，考卷通过后经本命令启用；`packDir` 只接受随版本发布的包目录，其他路径返回 `400 PACK_DIR_NOT_ALLOWED`。若目标包违反 v2 制品安全与目录布局规则（如符号链接、路径穿越、未列入 `checksums.json` 的散落文件、越界脚本、包内医院叠覆或超限体积），考卷与启用均返回 `422 PACK_ARCHIVE_REJECTED`；若 `checksums.json` 或声明算子文件缺失、SHA-256 校验和不符或签名格式无效，则返回 `422 PACK_SIGNATURE_INVALID`。恢复方式：先核查包目录是否符合 v2 布局并移除清单外/越界文件，再用 `pnpm disease-pack:check <pack-id>` 重新校验并同步 `checksums.json` 后重跑考卷与启用。
 

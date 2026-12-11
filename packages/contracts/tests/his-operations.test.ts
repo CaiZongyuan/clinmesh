@@ -881,7 +881,7 @@ describe('HIS operation catalog', () => {
     }
 
     expect(counts).toEqual({
-      'clinmesh-administrator': 39,
+      'clinmesh-administrator': 41,
       'clinmesh-billing': 18,
       'clinmesh-doctor': 98,
       'clinmesh-fhir': 5,

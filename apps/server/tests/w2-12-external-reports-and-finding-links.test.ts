@@ -43,6 +43,7 @@ import {
   ExternalReportPatientUnmatchedError,
   FHIR_ATTACHMENT_SHA256_EXTENSION_URL,
   createClinicalEvidenceModule,
+  encodeDiseasePackArchive,
   expectedSystemActorIdForReportCategory,
   readDiseasePackDirectory,
   type ClinicalEvidencePort,
@@ -399,6 +400,20 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
     }
   })
 
+  it('未配置隔离考场的直接模块装配可启动，延后预装且显式安装仍拒绝能力缺失', async () => {
+    const runtime = await bootMinimalRuntime(cleanups)
+    expect(runtime.database.driver.prepare('SELECT count(*) AS count FROM disease_pack_version').get()).toEqual({ count: 0 })
+    const cookie = await runtime.signIn('admin@demo.clinmesh.local')
+    const artifact = readDiseasePackDirectory(fileURLToPath(new URL('../disease-packs/familial-hypercholesterolemia', import.meta.url)))
+    const response = await runtime.app.request('/api/his/v1/admin/disease-packs/install', {
+      method: 'POST', headers: { cookie, origin: ORIGIN, 'content-type': 'application/json', 'idempotency-key': 'missing-install-exam', 'x-clinmesh-practitioner-role': 'practitioner-role-administrator' },
+      body: JSON.stringify({ archiveBase64: Buffer.from(await encodeDiseasePackArchive(artifact)).toString('base64') }),
+    })
+    expect(response.status, await response.clone().text()).toBe(409)
+    expect(apiErrorSchema.parse(await response.json()).error.code).toBe('EXAM_HARNESS_UNAVAILABLE')
+    expect(runtime.database.driver.prepare('SELECT count(*) AS count FROM disease_pack_version').get()).toEqual({ count: 0 })
+  })
+
   it('applies migration 0142 with exact DDL constraints, registers authoritative clinical-evidence ownership, and keeps canonicalStateHash identical across fresh, upgrade, and backup/restore paths', async () => {
     expect(getTableOwner('external_report_receipt')).toBe('clinical-evidence')
     expect(getTableOwner('clinical_finding_link')).toBe('clinical-evidence')
@@ -612,7 +627,7 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
     expect(applyMigrations(legacyDb, preDir).schemaVersion).toBe(preFiles.length)
     seedBaseAndW212Rows(legacyDb)
     expect(applyMigrations(legacyDb)).toEqual({
-      applied: [targetMigration, '0143_launch-ticket-jti.sql', '0144_inbound-processed-message.sql', '0145_command-delegation-columns.sql', '0146_practitioner-role-followup-nurse.sql', '0147_thyroid-neck-examination.sql', '0148_care-team-assignment.sql', '0149_model-usage-feature-quotas.sql', '0150_clinical-changeset.sql', '0151_agent-action-proposal.sql', '0152_clinician-assistant-actor.sql', '0153_care-team-longitudinal-sources.sql', '0154_bedside-questionnaire-subject-kinds.sql', '0155_duty-roster-entry.sql', '0156_clinical-prompt-action-context.sql', '0157_registration-authority-takeover.sql', '0158_drop-doctor-recommendations.sql', '0159_clinical-reported-facts.sql'],
+      applied: [targetMigration, '0143_launch-ticket-jti.sql', '0144_inbound-processed-message.sql', '0145_command-delegation-columns.sql', '0146_practitioner-role-followup-nurse.sql', '0147_thyroid-neck-examination.sql', '0148_care-team-assignment.sql', '0149_model-usage-feature-quotas.sql', '0150_clinical-changeset.sql', '0151_agent-action-proposal.sql', '0152_clinician-assistant-actor.sql', '0153_care-team-longitudinal-sources.sql', '0154_bedside-questionnaire-subject-kinds.sql', '0155_duty-roster-entry.sql', '0156_clinical-prompt-action-context.sql', '0157_registration-authority-takeover.sql', '0158_drop-doctor-recommendations.sql', '0159_clinical-reported-facts.sql', '0160_disease-pack-version.sql'],
       schemaVersion: expectedSchemaVersion(),
     })
     seedAuthoritativeW212Tables(legacyDb)
@@ -1376,6 +1391,7 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
     await writeFile(join(packDir, 'operators/lesion.js'), source)
     const hash = (data: string | Buffer) => createHash('sha256').update(data).digest('hex')
     const manifest = z.record(z.string(), z.unknown()).parse(JSON.parse(await readFile(join(packDir, 'manifest.json'), 'utf8')))
+    manifest['version'] = 'synthetic-anchor-operator-v1'
     manifest['operators'] = [...originalPack.manifest.operators, { id: 'fixture-lesion', version: 1, entryFile: 'operators/lesion.js', sha256: hash(source), inputCategories: ['examination'], maxInputFacts: 10, params: [], outputKind: 'lesion-correspondence' }]
     await writeFile(join(packDir, 'manifest.json'), JSON.stringify(manifest))
     const files = [...originalPack.checksums, { path: 'operators/lesion.js', sha256: hash(source) }]

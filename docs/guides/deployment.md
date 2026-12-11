@@ -395,6 +395,16 @@ v2 装配配置 `.data/runtime-assembly.json` 的可选 `deploymentPolicy` 字�
 | `CLINMESH_LAUNCH_FRAME_ANCESTORS` | 无 | 跨站 iframe 内嵌允许的 `https://` 父页面源白名单（逗号分隔、禁止通配符；新页签拉起签发 `SameSite=Lax`，跨站内嵌须走 HTTPS 网关并签发 `SameSite=None; Secure; Partitioned` 与对应 `frame-ancestors` CSP） |
 | `CLINMESH_LAUNCH_TRUST_PROXY` | `false` | 经院内 HTTPS 反向代理终止 TLS 时设为 `true`，信任最右跳 `X-Forwarded-Proto` / `Forwarded` 协议头 |
 
+### 专病包制品安装与备份
+
+正式安装使用人类管理员的 `clinmesh admin disease-packs install --input @pack-install.json --idempotency-key <key> --yes` 或 `POST /api/his/v1/admin/disease-packs/install`。JSON 只含 `archiveBase64`，为完整 v2 tar.gz 归档的规范 Base64；服务端在解码前限制编码长度，解码后再限制归档为 16 MiB，并执行归档安全校验、当前受信签名验证、兼容性检查、不可变键/历史算子锁检查和真实沙箱制品考卷。`live` 拒绝未签名制品；`sandbox` 仅接收明确无签名且清单 `signingKeyId=null` 的开发包。无效或不受信签名不能降级，信任等级只能由服务端决定；旧目录、原始对象注入和旧考卷/激活路径也不能绕过 live 信任边界。作者构建及签名见[制作手册](disease-pack-authoring.md#离线作者构建签名与校验)。
+
+兼容性按服务端包声明的实际平台版本、当前工作区已安装依赖和实际选用参考发行版检查；清单的术语/参考依赖可显式标 `optional: true`，缺失时保存在安装时兼容快照的 `missingOptionalDependencies`（类别、实际标识及要求版本）中，安装与版本查询都如实返回；未标可选或标 `false` 的缺失依赖仍以 `PACK_INCOMPATIBLE` 拒绝。历史清单不补入 optional 字段，历史兼容快照允许没有该诊断数组。包依赖支持严格 SemVer 下界或不透明版号的精确匹配，不猜测任意版号的先后；资料依赖以发行版 `releaseId` 或其中 `sourceId` 定位，版本可精确匹配实际发行标识，也可对实际 SemVer 使用版本范围；`*` 表示接受该真实来源的任意已安装版本。内置最小参考种子只代表它自己，不能满足全量发行版声明；缺失条件以 `422 PACK_INCOMPATIBLE` 列出，不自动下载。`clinmesh admin disease-packs versions list [--pack-id <pack-id>]` 或 `GET /api/his/v1/admin/disease-packs/versions` 只列当前工作区的安装证据、内容键和署名。安装不启用，不能以查询中的最后一项或安装先后决定当前生效版本。随服务发布的官方包在模块端口连接完成后，使用内置发现入口的精确字节快照，复用相同兼容检查、制品考卷和文件发布流程，按工作区登记为 `builtin` 预装版本，安装署名可为空；引导登记版本/资产，并用系统后台主体在旧激活记录中保真保存已存在的内置当前项（不覆盖人工记录），不物化临床患者。重启按已核验的精确历史版本恢复当前项，后加载的升级目录不能抢占；范围启停和旧表转换仍由各自入口负责。历史内置信任仅从已登记且严格校验的不可变版本证据恢复，普通请求或注入对象的 trustLevel 仍不能授信。
+
+制品先在运行数据目录的 `disease-pack-artifacts/disease-packs/.staging-*` 中完整核验和刷盘，再以内容哈希无覆盖原子发布为 `disease-pack-artifacts/disease-packs/<contentHash>.tar.gz`，最后在短 SQLite 事务内复核版本和历史算子锁并登记版本、回执及审计。故障残留但未登记的文件不会被发现为可用包；同键重试会优先恢复原回执，否则核验并复用相同制品，绝不覆盖冲突字节。同包 ID/版本的内容身份和算子实现锁覆盖节点内全部工作区及所有历史版本；修改内容须升包版本，修改算子实现须升算子版本，不提供删除或改写历史入口。
+
+**数据库和全部历史制品文件共同构成备份必需资产。** 在受控停写窗口内，先完成 SQLite 一致备份，再复制已登记版本引用的全部 `disease-pack-artifacts/disease-packs/` 归档；恢复候补必须同时带回数据库和同一内容键下的完整字节，启动会按持久引用重建精确版本集合并重新核验文件。缺件、损坏或身份不符会拒绝启动，不能改指向另一个版本或重新联网取包。不要仅复制 SQLite 后宣称专病包备份完整；现有数据库备份命令不会自动打包该目录。安装超时或提交失败时先按原幂等键查回执，再提交同一输入续跑，禁止以换键、覆盖文件或改库解除冲突。
+
 ### 专病包受信发布者配置
 
 部署方在启动服务前，通过 `CLINMESH_DISEASE_PACK_TRUSTED_PUBLISHERS` 提供 JSON 数组，或通过 `CLINMESH_DISEASE_PACK_TRUSTED_PUBLISHERS_FILE` 指定同样内容的本地只读文件，两者互斥。文件相对服务启动目录解析，建议使用绝对路径并以只读挂载或文件权限交付；服务只读取，不写回。省略配置表示没有外部受信发布者，不会从网络下载公钥。示例结构如下，`publicKey` 替换为部署方核验过的 Ed25519 SPKI PEM 公钥：
@@ -412,7 +422,7 @@ v2 装配配置 `.data/runtime-assembly.json` 的可选 `deploymentPolicy` 字�
 
 同一发布者可按不同 `keyId` 并列配置轮换公钥；制品清单与签名文件的密钥编号必须相同。重复的发布者/编号（即使公钥相同）、冲突公钥、错算法、私钥、非法公钥或配置源冲突均以 `PACK_TRUST_CONFIG_INVALID` 拒绝启动，诊断不含配置原文、密钥或文件位置。公钥变更由部署方修改配置并重启生效。私钥只留作者离线签名环境，不放进服务器配置、制品或仓库。
 
-管理员可通过 `clinmesh admin disease-packs trusted-publishers list` 或 `GET /api/his/v1/admin/disease-packs/trusted-publishers` 核对发布者、编号、算法及 SPKI DER 的 SHA-256 指纹。查询沿用管理员查询身份规则，只返回公开摘要；无新增、修改、删除密钥的业务操作。离线构建、签名、校验及制品考卷见[专病包制作手册](disease-pack-authoring.md#离线作者构建签名与校验)。这些工具不执行正式安装或启用，当前既有激活入口的边界见[临床决策支持](../architecture/clinical-decision-support.md#临床事实总账与可插拔专病包底座)。
+管理员可通过 `clinmesh admin disease-packs trusted-publishers list` 或 `GET /api/his/v1/admin/disease-packs/trusted-publishers` 核对发布者、编号、算法及 SPKI DER 的 SHA-256 指纹。查询沿用管理员查询身份规则，只返回公开摘要；无新增、修改、删除密钥的业务操作。离线构建、签名、校验及制品考卷见[专病包制作手册](disease-pack-authoring.md#离线作者构建签名与校验)。正式安装与资产备份见[专病包制品安装与备份](#专病包制品安装与备份)，现有激活入口边界见[临床决策支持](../architecture/clinical-decision-support.md#临床事实总账与可插拔专病包底座)。
 
 ### 接入评估清单、白名单只读探测与入站可靠性配置
 
