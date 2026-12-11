@@ -215,7 +215,7 @@ it('已知未收口手术按原出院门禁提示先处理，填写说明后也�
   expect(checklist.textContent).toContain('2 项未收口')
   expect(screen.queryByRole('button', { name: '开出院医嘱' })).toBeNull()
   expect(s.requests.some(request => request.path.endsWith('/discharge/issue') || request.path.endsWith('/actions/sign'))).toBe(false)
-  expect(s.readChangeset()?.groups[0]?.payload.reason).toBe('合成出院说明草稿')
+  await waitFor(() => expect(s.readChangeset()?.groups[0]?.payload.reason).toBe('合成出院说明草稿'))
   await user.click(screen.getByRole('button', { name: '去手术' }))
   expect(open).toHaveBeenCalledWith('surgery')
   expect(screen.getByRole('textbox', { name: '出院处理说明' })).toHaveProperty('value', '合成出院说明草稿')

@@ -1,20 +1,21 @@
 // @vitest-environment jsdom
 import type { CaseLaboratoryCatalogSearch, ClinicalCatalog, DoctorCaseDetail, SessionContext } from '@clinmesh/contracts/his'
 import { inpatientAdmissionSchema } from '@clinmesh/contracts/inpatient'
+import type { ReactNode } from 'react'
+import { clinicalChangesetViewSchema, editClinicalChangesetRequestSchema, type ClinicalChangesetGroupView, type ClinicalChangesetView } from '@clinmesh/contracts/clinical-proposal'
+import { useClinicalChangeset } from '../clinical-proposal/index.ts'
+import { OutpatientChangesetProvider } from '../outpatient/outpatient-changeset-context.tsx'
+import { mountSingleTrack, cleanupSingleTrack } from '../inpatient/inpatient-single-track.fixture.tsx'
 import { orderSetDraftBundleSchema, type OrderSetDraftBundle } from '@clinmesh/contracts/order-set-templates'
 import type { DoctorRecommendationState } from '@clinmesh/contracts/doctor-recommendations'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ExaminationPage } from '../outpatient/examination-page.tsx'
 import { examinationFixture } from '../outpatient/examination.test-support.ts'
 import { LaboratoryPage } from '../outpatient/laboratory-page.tsx'
 import { PrescriptionPage, type PrescriptionPageActions } from '../outpatient/prescription-page.tsx'
-import { InpatientClinical } from '../inpatient/inpatient-clinical.tsx'
-import { InpatientInvestigations } from '../diagnostics/inpatient-investigations.tsx'
-import { InpatientWriteRecovery } from '../../shell/inpatient-write-recovery.tsx'
-import { useInpatientWriteIntent } from '../../shell/inpatient-write-intent.ts'
 import { orderSetSelectorOptions } from './order-set-selector.tsx'
 import { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
 
@@ -22,7 +23,7 @@ const messages = getWorkspaceMessages('zh-CN')
 const sha = 'a'.repeat(64)
 
 afterEach(() => {
-  cleanup()
+  cleanupSingleTrack()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
   sessionStorage.clear()
@@ -56,6 +57,50 @@ const riskPromptBundle = (catalogItemId: string, subjectKind: 'outpatient') => (
   }],
   evaluatedAt: '2026-11-18T09:10:00+08:00', historicalReplay: null, llmInvocationCount: 0, sideBySideGroups: [], subjectId: 's-1', subjectKind,
 })
+
+function ServerOutpatientDrafts({ subjectId, children }: { subjectId: string; children: ReactNode }) {
+  const controller = useClinicalChangeset({ subjectKind: 'outpatient', subjectId, enabled: true, pollIntervalMs: 0 })
+  return <OutpatientChangesetProvider value={{ controller, clinicalProposalEnabled: true, previewResult: null, currentActorId: 'doctor-test' }}>{children}</OutpatientChangesetProvider>
+}
+
+function changesetTransport(subjectId: string, patientId: string, fallback: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>, initialGroups: readonly ClinicalChangesetGroupView[] = []) {
+  const now = '2026-11-18T01:00:00Z', writes: string[] = []
+  const view = (groups: unknown[], rev: number) => clinicalChangesetViewSchema.parse({ changesetId: `changeset-${subjectId}`, patientId, subjectKind: 'outpatient', subjectId, rev, status: 'open', attentionReason: null, lastPreviewRev: null, lastPreviewAt: null, openedByActorId: 'doctor-test', closedReason: null, closedAt: null, createdAt: now, updatedAt: now, groups })
+  let changeset: ClinicalChangesetView | null = initialGroups.length ? view([...initialGroups], 1) : null
+  return { writes, read: () => changeset, fetch: vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    if (init?.method && init.method !== 'GET') writes.push(`${init.method} ${url}`)
+    if (url.includes('/clinical-changesets?')) return Response.json({ subjectKind: 'outpatient', subjectId, changeset })
+    if (url.includes('/agent-actions/proposals?')) return Response.json({ items: [], total: 0, limit: 100, offset: 0 })
+    if (!url.endsWith('/clinical-changesets/actions/edit')) return fallback(input, init)
+    const { input: body } = editClinicalChangesetRequestSchema.parse(JSON.parse(String(init?.body)))
+    expect(body.subjectId).toBe(subjectId)
+    const groups = [...changeset?.groups ?? []]
+    for (const edit of body.edits) {
+      const index = groups.findIndex(group => group.groupKind === edit.groupKind && group.investigationKind === (edit.investigationKind ?? null))
+      if (edit.action === 'discard-group') { if (index >= 0) groups.splice(index, 1); continue }
+      const prior = groups[index], payload = { ...prior?.payload }
+      for (const operation of edit.operations ?? []) {
+        const key = operation.fieldPath.split('.')[1]!
+        if (operation.kind === 'set') payload[key] = operation.value
+        if (operation.kind === 'clear') delete payload[key]
+        if (operation.kind === 'upsert-row' || operation.kind === 'delete-row') {
+          const rows = (Array.isArray(payload[key]) ? payload[key] : []).filter((row: unknown): row is Record<string, unknown> => row !== null && typeof row === 'object' && !Array.isArray(row))
+          payload[key] = [...rows.filter(row => row.rowId !== operation.rowId), ...(operation.kind === 'upsert-row' ? [{ ...operation.value, rowId: operation.rowId }] : [])]
+        }
+      }
+      const next = { groupId: prior?.groupId ?? crypto.randomUUID(), groupKind: edit.groupKind, investigationKind: edit.investigationKind ?? null, orderAction: null, stepNo: 2, createdSeq: prior?.createdSeq ?? groups.length + 1, status: 'draft', payload, lockedFieldPaths: [], agentDrafts: [], executionBinding: null, downstreamStatus: null, downstreamSource: null, downstreamReason: null, returnResolution: null, createdAt: now, updatedAt: now }
+      if (index >= 0) groups[index] = clinicalChangesetViewSchema.shape.groups.element.parse(next)
+      else groups.push(clinicalChangesetViewSchema.shape.groups.element.parse(next))
+    }
+    changeset = view(groups, (changeset?.rev ?? 0) + 1)
+    return Response.json({ requestId: 'test-request', auditId: 'test-audit', effects: [], warnings: [], data: { changeset, importedLegacyGroupKinds: [], adoptedEntries: [] } })
+  }) }
+}
+
+function seedExamination(serviceId: string, indication: string): ClinicalChangesetGroupView {
+  return clinicalChangesetViewSchema.shape.groups.element.parse({ groupId: 'existing-examination', groupKind: 'investigation-batch', investigationKind: 'examination', orderAction: null, stepNo: 2, createdSeq: 1, status: 'draft', payload: { items: [{ rowId: 'existing-tte', serviceId, indication }] }, lockedFieldPaths: [], agentDrafts: [], executionBinding: null, downstreamStatus: null, downstreamSource: null, downstreamReason: null, returnResolution: null, createdAt: '2026-11-18T01:00:00Z', updatedAt: '2026-11-18T01:00:00Z' })
+}
 
 describe('OrderSetSelectorBar outpatient & inpatient draft hydration', () => {
   it('hydrates chest-pain-stat-workup into outpatient laboratory and examination forms even when an examination server draft already exists', async () => {
@@ -205,26 +250,23 @@ describe('OrderSetSelectorBar outpatient & inpatient draft hydration', () => {
     })
 
     const writeMethods: string[] = []
-    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const transport = changesetTransport(detail.caseId, detail.patient.id, async (input, init) => {
       const method = (init?.method ?? 'GET').toUpperCase()
       if (method !== 'GET') writeMethods.push(`${method} ${String(input)}`)
       const url = String(input)
       if (url.includes('/order-set-drafts')) return Response.json(bundle)
       if (url.endsWith('/examination-services')) {
-        return Response.json({
-          items: [
-            { available: true, service: ecgService },
-            { available: true, service: tteDraftService },
-          ],
-        })
+        return Response.json({ items: [{ available: true, service: ecgService }, { available: true, service: tteDraftService }] })
       }
       return Response.json(emptyRecommendationState('laboratory', detail.caseId, detail.encounter.id))
-    }))
+    }, [seedExamination(tteDraftService.id, '既有超声草稿指征')])
+    vi.stubGlobal('fetch', transport.fetch)
 
     const client = new QueryClient({ defaultOptions: { mutations: { retry: false }, queries: { retry: false } } })
     const user = userEvent.setup()
     render(
       <QueryClientProvider client={client}>
+        <ServerOutpatientDrafts subjectId={detail.caseId}>
         <LaboratoryPage
           actions={{
             correct: { allowed: false, error: null, onSubmit: vi.fn(), pending: false },
@@ -261,35 +303,27 @@ describe('OrderSetSelectorBar outpatient & inpatient draft hydration', () => {
           readOnly={false}
           recommendationScope="scope-op"
         />
+        </ServerOutpatientDrafts>
       </QueryClientProvider>,
     )
 
     const examSection = document.getElementById('examination-tab')!
-    expect((within(examSection).getByLabelText('检查指征') as HTMLTextAreaElement).value).toBe('既有超声草稿指征')
-
+    expect(await within(examSection).findByText('既有超声草稿指征')).toBeDefined()
     const labSection = document.getElementById('laboratory-tab')!
     await user.click(within(labSection).getByRole('button', { name: '套用专病组套' }))
-
-    const pendingLabRegion = await screen.findByRole('region', { name: '待开具检验' })
-    await waitFor(() => {
-      expect(within(pendingLabRegion).getByRole('checkbox', { name: '选择高敏心肌肌钙蛋白I测定' }).getAttribute('aria-checked')).toBe('true')
-    })
-    expect(within(labSection).getByText(/已同步预填功能检查「常规十二导联心电图」/)).toBeTruthy()
-    await waitFor(() => {
-      expect((within(examSection).getByLabelText('检查指征') as HTMLTextAreaElement).value).toBe(ecgIndication)
-    })
-
-    // Also verify applying directly from ExaminationPage while state.draft exists keeps the ECG pre-fill
-    await user.clear(within(examSection).getByLabelText('检查指征'))
+    expect(await within(labSection).findByText('高敏心肌肌钙蛋白I测定')).toBeDefined()
+    expect(await within(examSection).findByText(ecgIndication)).toBeDefined()
+    expect(within(examSection).getByText('既有超声草稿指征')).toBeDefined()
     await user.click(within(examSection).getByRole('button', { name: '套用专病组套' }))
-    await waitFor(() => {
-      expect((within(examSection).getByLabelText('检查指征') as HTMLTextAreaElement).value).toBe(ecgIndication)
-    })
+    await waitFor(() => expect(transport.read()?.groups.find(group => group.investigationKind === 'examination')?.payload.items).toHaveLength(2))
+    expect(within(examSection).getByText(ecgIndication)).toBeDefined()
     expect(writeMethods).toEqual([])
+    expect(transport.writes.length).toBeGreaterThan(0)
+    expect(transport.writes.every(path => path.endsWith('/clinical-changesets/actions/edit'))).toBe(true)
     client.clear()
   })
 
-  it('marks PrescriptionPage dirty on apply and purges newly excluded items while unchecking needs-review items on re-apply', async () => {
+  it('门诊处方组套写入服务端草稿、保留风险挂载，重套后移除禁忌并保留已采纳内容', async () => {
     type Medication = Extract<ClinicalCatalog, { prescriptionConclusionSupported: true }>['medications'][number]
     const catalog: Medication[] = [
       {
@@ -533,13 +567,14 @@ describe('OrderSetSelectorBar outpatient & inpatient draft hydration', () => {
 
     let activeBundle = initialBundle
     const writeMethods: string[] = []
-    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const transport = changesetTransport(detail.caseId, detail.patient.id, async (input, init) => {
       const method = (init?.method ?? 'GET').toUpperCase()
       if (method !== 'GET') writeMethods.push(`${method} ${String(input)}`)
       if (String(input).includes('/order-set-drafts')) return Response.json(activeBundle)
       if (String(input).includes('/clinical-prompts')) return Response.json(riskPromptBundle('medication-pci-clopidogrel', 'outpatient'))
       return Response.json(emptyRecommendationState('prescription', detail.caseId, detail.encounter.id))
-    }))
+    })
+    vi.stubGlobal('fetch', transport.fetch)
 
     const actions: PrescriptionPageActions = {
       confirmNoMedication: { error: null, onSubmit: vi.fn(), pending: false },
@@ -552,6 +587,7 @@ describe('OrderSetSelectorBar outpatient & inpatient draft hydration', () => {
     const user = userEvent.setup()
     render(
       <QueryClientProvider client={client}>
+        <ServerOutpatientDrafts subjectId={detail.caseId}>
         <PrescriptionPage
           actions={actions}
           allowWithdrawal={false}
@@ -564,54 +600,47 @@ describe('OrderSetSelectorBar outpatient & inpatient draft hydration', () => {
           recommendationScope="scope-rx"
           referenceSearch={{ data: { items: [], page: 1, pageSize: 20, releaseId: 'rel-1', total: 0 }, error: null, isError: false, isFetching: false, isPending: false, onSearch: vi.fn() }}
         />
+        </ServerOutpatientDrafts>
       </QueryClientProvider>,
     )
 
-    await user.click(screen.getByRole('button', { name: '套用专病组套' }))
-    const pendingPanel = await screen.findByRole('region', { name: '待开具处方' })
+    await user.click(await screen.findByRole('button', { name: '套用专病组套' }))
+    const pendingPanel = await screen.findByRole('region', { name: '待签批处方清单' })
     await waitFor(() => {
-      expect(within(pendingPanel).getByRole('checkbox', { name: '选择阿司匹林肠溶片' }).getAttribute('aria-checked')).toBe('true')
-      expect(within(pendingPanel).getByRole('checkbox', { name: '选择硫酸氢氯吡格雷片' }).getAttribute('aria-checked')).toBe('true')
-      expect(within(pendingPanel).getByRole('checkbox', { name: '选择培哚普利片' }).getAttribute('aria-checked')).toBe('true')
+      for (const name of ['阿司匹林肠溶片', '硫酸氢氯吡格雷片', '培哚普利片']) expect(within(pendingPanel).getByText(name, { exact: true })).toBeDefined()
     })
-    expect(within(pendingPanel).queryByRole('checkbox', { name: /美托洛尔/ })).toBeNull()
+    expect(within(pendingPanel).queryByText(/美托洛尔/)).toBeNull()
     const riskNote = await screen.findByText('双抗出血风险增高，先核对评分和既往出血史。')
-    // 提示挂在氯吡格雷行：包含提示的最小祖先里有氯吡格雷勾选框，没有阿司匹林勾选框。
-    let row: HTMLElement | null = riskNote
-    while (row && !row.querySelector('[aria-label="选择硫酸氢氯吡格雷片"]')) row = row.parentElement
-    expect(row).not.toBeNull()
-    expect(row!.querySelector('[aria-label="选择阿司匹林肠溶片"]')).toBeNull()
+    const row = riskNote.closest<HTMLElement>('[data-changeset-row-mode]')!
+    expect(within(row).getByRole('button', { name: '编辑 硫酸氢氯吡格雷片' })).toBeDefined()
+    expect(within(row).queryByRole('button', { name: '编辑 阿司匹林肠溶片' })).toBeNull()
     expect(screen.getByText('已按禁忌剔除')).toBeTruthy()
     expect(screen.getByText(/心率 46 次\/分 低于 50 次\/分/)).toBeTruthy()
-
-    // Autosave syncs the prescription draft (dirty === true) while never issuing a formal prescription
-    await waitFor(() => {
-      expect(actions.saveDraft.onSubmit).toHaveBeenCalledTimes(1)
-    }, { timeout: 2_000 })
-    expect(actions.saveDraft.onSubmit).toHaveBeenLastCalledWith(expect.arrayContaining([
+    expect(transport.read()?.groups.find(group => group.groupKind === 'prescription-sheet')?.payload.items).toEqual(expect.arrayContaining([
       expect.objectContaining({ catalogItemId: 'medication-pci-aspirin' }),
       expect.objectContaining({ catalogItemId: 'medication-pci-clopidogrel' }),
       expect.objectContaining({ catalogItemId: 'medication-perindopril', instructions: '早餐前口服，监测血压与血钾' }),
     ]))
     expect(within(pendingPanel).getByText(/早餐前口服，监测血压与血钾/)).toBeTruthy()
+    expect(actions.saveDraft.onSubmit).not.toHaveBeenCalled()
     expect(actions.issue.onSubmit).not.toHaveBeenCalled()
-
-    // Re-apply after clopidogrel allergy + missing eGFR: clopidogrel is purged from draft and perindopril becomes unchecked
     activeBundle = deterioratedBundle
     await user.click(screen.getByRole('button', { name: '套用专病组套' }))
     await waitFor(() => {
-      expect(within(pendingPanel).queryByRole('checkbox', { name: '选择硫酸氢氯吡格雷片' })).toBeNull()
-      expect(within(pendingPanel).getByRole('checkbox', { name: '选择培哚普利片' }).getAttribute('aria-checked')).toBe('false')
-      expect(within(pendingPanel).getByRole('checkbox', { name: '选择阿司匹林肠溶片' }).getAttribute('aria-checked')).toBe('true')
+      expect(within(pendingPanel).queryByText('硫酸氢氯吡格雷片', { exact: true })).toBeNull()
+      expect(within(pendingPanel).getByText('培哚普利片', { exact: true })).toBeDefined()
+      expect(within(pendingPanel).getByText('阿司匹林肠溶片', { exact: true })).toBeDefined()
     })
     expect(screen.getByText(/已从待开清单移除受限项 1 项/)).toBeTruthy()
     expect(screen.getByText(/编码 CLOPIDOGREL/)).toBeTruthy()
     expect(actions.issue.onSubmit).not.toHaveBeenCalled()
     expect(writeMethods).toEqual([])
+    expect(transport.writes.length).toBeGreaterThan(0)
+    expect(transport.writes.every(path => path.endsWith('/clinical-changesets/actions/edit'))).toBe(true)
     client.clear()
   })
 
-  it('scopes InpatientInvestigationComposer to pure investigation templates without dropping medications, and purges/unchecks restricted items on re-apply in InpatientOrderComposer', async () => {
+  it('住院组套区分检查模板并共享服务端，重筛提示风险且保留医生已加入内容', async () => {
     const pureInpatientInvestigations = orderSetSelectorOptions.filter(option =>
       option.scopes.includes('inpatient')
       && option.itemKinds.some(kind => kind === 'laboratory' || kind === 'examination')
@@ -846,7 +875,7 @@ describe('OrderSetSelectorBar outpatient & inpatient draft hydration', () => {
 
     let currentHydration = hydrationReadyBundle
     const writeMethods: string[] = []
-    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const readRequest = async (input: RequestInfo | URL, init?: RequestInit) => {
       const method = (init?.method ?? 'GET').toUpperCase()
       const url = String(input)
       if (method !== 'GET') writeMethods.push(`${method} ${url}`)
@@ -895,67 +924,43 @@ describe('OrderSetSelectorBar outpatient & inpatient draft hydration', () => {
           ],
         })
       }
-      throw new Error(`Unexpected request: ${method} ${url}`)
-    }))
-
-    function Harness() {
-      const write = useInpatientWriteIntent(session, () => undefined)
-      return (
-        <>
-          <InpatientWriteRecovery locale="zh-CN" write={write} />
-          <InpatientClinical admission={admission} locale="zh-CN" session={session} write={write} />
-          <InpatientInvestigations admission={admission} locale="zh-CN" session={session} write={write} />
-        </>
-      )
+      return undefined
     }
-    const client = new QueryClient({ defaultOptions: { mutations: { retry: false }, queries: { retry: false } } })
-    const user = userEvent.setup()
-    render(
-      <QueryClientProvider client={client}>
-        <Harness />
-      </QueryClientProvider>,
-    )
 
-    // 1. Apply ready hydration in InpatientOrderComposer -> checked, and syncs creatinine recheck
+    let mounted = mountSingleTrack('orders', { session, admission, diagnosed: true, medicationsCatalog: [salineCatalogItem], onRequest: readRequest })
+    const user = userEvent.setup()
+
     await user.click(await screen.findByRole('button', { name: '开立医嘱' }))
     const orderDialog = within(screen.getByRole('dialog', { name: '开立医嘱' }))
     await user.click(orderDialog.getByRole('button', { name: '套用专病组套' }))
-    const salineSection = await orderDialog.findByRole('region', { name: '待开：0.9%氯化钠注射液' })
-    expect(within(salineSection).getByRole('checkbox', { name: '选择待开0.9%氯化钠注射液' }).getAttribute('aria-checked')).toBe('true')
-    expect((within(salineSection).getByRole('textbox', { name: '每次剂量' }) as HTMLInputElement).value).toBe('1000 mL')
-    expect((within(salineSection).getByRole('textbox', { name: '给药说明' }) as HTMLInputElement).value).toBe('静脉滴注，按 1 mL/kg/h 调整滴速')
+    const salineSection = await orderDialog.findByRole('region', { name: '待签批：0.9%氯化钠注射液' })
+    expect(within(salineSection).getByRole('textbox', { name: '每次剂量' })).toHaveProperty('value', '1000 mL')
+    expect(within(salineSection).getByDisplayValue('静脉滴注，按 1 mL/kg/h 调整滴速')).toBeDefined()
     expect(within(salineSection).getByRole('button', { name: '临时' }).getAttribute('aria-pressed')).toBe('true')
-    expect(orderDialog.getByText(/同时向「开立住院检查」待开清单加入 1 项/)).toBeTruthy()
-
-    // 2. Re-apply when saline becomes needs-review -> existing row becomes unchecked
+    await waitFor(() => expect(mounted.readChangeset()?.groups).toHaveLength(2))
     currentHydration = hydrationReviewBundle
     await user.click(orderDialog.getByRole('button', { name: '套用专病组套' }))
-    await waitFor(() => {
-      expect(within(salineSection).getByRole('checkbox', { name: '选择待开0.9%氯化钠注射液' }).getAttribute('aria-checked')).toBe('false')
-    })
-    expect(orderDialog.getByText(/缺少体重记录/)).toBeTruthy()
-
-    // 3. Re-apply when saline becomes excluded -> existing row is removed from pending orders
+    expect(await orderDialog.findByText(/缺少体重记录/)).toBeDefined()
+    expect(within(salineSection).getByRole('textbox', { name: '每次剂量' })).toHaveProperty('value', '1000 mL')
     currentHydration = hydrationExcludedBundle
     await user.click(orderDialog.getByRole('button', { name: '套用专病组套' }))
-    await waitFor(() => {
-      expect(orderDialog.queryByRole('region', { name: '待开：0.9%氯化钠注射液' })).toBeNull()
-    })
-    expect(orderDialog.getByText(/已从待开清单移除受限项 1 项/)).toBeTruthy()
-    await user.click(orderDialog.getByRole('button', { name: '关闭' }))
-
-    // 4. Open InpatientInvestigationComposer: defaults to pure-investigation template (chest-pain-stat-workup) and hydrates both lab & exam
-    await user.click(screen.getByRole('button', { name: '开立住院检查' }))
+    expect(await orderDialog.findByText('已按禁忌剔除')).toBeDefined()
+    expect(within(salineSection).getByRole('textbox', { name: '每次剂量' })).toHaveProperty('value', '1000 mL')
+    expect(mounted.readChangeset()?.groups).toHaveLength(2)
+    await user.click(orderDialog.getByRole('button', { name: '完成选择' }))
+    const saved = mounted.readChangeset()
+    expect(mounted.requests.filter(request => request.init?.method === 'POST').every(request => request.path.endsWith('/clinical-changesets/actions/edit'))).toBe(true)
+    mounted.unmount()
+    mounted = mountSingleTrack('investigations', { session, admission, changeset: saved, onRequest: readRequest })
+    await user.click(await screen.findByRole('button', { name: '开立住院检查' }))
     const invDialog = within(screen.getByRole('dialog', { name: '开立住院检查' }))
     expect(invDialog.getByRole('combobox', { name: '专病组套' }).textContent).toContain('胸痛首诊急查')
-    const scrSection = await invDialog.findByRole('region', { name: '待开：肌酐测定' })
-    expect(within(scrSection).getByRole('checkbox', { name: '选择待开肌酐测定' }).getAttribute('aria-checked')).toBe('true')
-
+    expect(await invDialog.findByRole('region', { name: '待签批：肌酐测定' })).toBeDefined()
     await user.click(invDialog.getByRole('button', { name: '套用专病组套' }))
-    expect(await invDialog.findByRole('region', { name: '待开：高敏心肌肌钙蛋白I测定' })).toBeTruthy()
-    await user.click(invDialog.getByRole('button', { name: '功能检查' }))
-    expect(await invDialog.findByRole('region', { name: '待开：常规十二导联心电图' })).toBeTruthy()
-    expect(writeMethods).toEqual([])
-    client.clear()
+    expect(await invDialog.findByRole('region', { name: '待签批：高敏心肌肌钙蛋白I测定' })).toBeDefined()
+    expect(await invDialog.findByRole('region', { name: '待签批：常规十二导联心电图' })).toBeDefined()
+    expect(mounted.readChangeset()?.groups).toHaveLength(4)
+    expect(mounted.requests.filter(request => request.init?.method === 'POST').every(request => request.path.endsWith('/clinical-changesets/actions/edit'))).toBe(true)
+    expect(writeMethods.every(path => path.endsWith('/clinical-changesets/actions/edit'))).toBe(true)
   })
 })

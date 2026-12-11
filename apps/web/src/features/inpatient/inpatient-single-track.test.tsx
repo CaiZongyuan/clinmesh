@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { legacyStopDraftKey, orderDraftKey } from '../pharmacy/index.ts'
 import { investigationDraftKey } from '../diagnostics/index.ts'
@@ -10,6 +10,38 @@ import { afterEach, expect, it } from 'vitest'
 import { admission, cleanupSingleTrack, mountSingleTrack, session } from './inpatient-single-track.fixture.tsx'
 
 afterEach(cleanupSingleTrack)
+
+it('未保存字段失败时签批不预演旧值，显式重试保存后才允许预演', async () => {
+  let rejectQuantity = true
+  const s = mountSingleTrack('orders', { onRequest: (path, init) => {
+    if (path.endsWith('/actions/edit')) {
+      const input = editClinicalChangesetRequestSchema.parse(JSON.parse(String(init?.body))).input
+      if (rejectQuantity && input.edits.some(edit => edit.operations?.some(operation => operation.kind === 'set' && operation.fieldPath === 'inpatientOrder.doseQuantity' && operation.value === 3))) {
+        rejectQuantity = false
+        return Response.json({ error: { code: 'SERVICE_UNAVAILABLE', message: '数量保存失败' } }, { status: 503 })
+      }
+    }
+    return undefined
+  } }), user = userEvent.setup()
+  await user.click(await screen.findByRole('button', { name: '开立医嘱' }))
+  await user.click(await screen.findByRole('button', { name: '选择饮食指导' }))
+  await user.click(screen.getByRole('button', { name: '完成选择' }))
+  const quantity = await screen.findByRole('spinbutton', { name: '每次数量' })
+  await user.clear(quantity); await user.type(quantity, '3'); await user.tab()
+  await screen.findByText('有修改尚未保存，请重试后再签批。')
+  expect(quantity).toHaveProperty('value', '3')
+  expect(s.readChangeset()?.groups[0]?.payload.doseQuantity).toBe(1)
+  fireEvent.click(screen.getByRole('button', { name: '签批 (1)' }))
+  const bar = screen.getByRole('region', { name: '签批与待批准操作' }).closest<HTMLElement>('[data-changeset-sign-bar]')!
+  await within(bar).findByRole('alert')
+  expect(s.requests.some(request => request.path.endsWith('/preview-sign') || request.path.endsWith('/actions/sign'))).toBe(false)
+  await user.click(screen.getByRole('button', { name: '重试保存' }))
+  await waitFor(() => expect(s.readChangeset()?.groups[0]?.payload.doseQuantity).toBe(3))
+  await user.click(screen.getByRole('button', { name: '签批 (1)' }))
+  expect(await screen.findByRole('button', { name: '确认签批' })).toBeDefined()
+  expect(s.requests.filter(request => request.path.endsWith('/preview-sign'))).toHaveLength(1)
+  expect(s.requests.some(request => request.path.endsWith('/actions/sign'))).toBe(false)
+})
 
 it('连续输入停止后只保存最终出院说明，签批前完成未发送输入', async () => {
   const s = mountSingleTrack('discharge'), user = userEvent.setup()
