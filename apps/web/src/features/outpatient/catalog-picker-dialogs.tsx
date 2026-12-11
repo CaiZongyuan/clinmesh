@@ -444,7 +444,7 @@ export interface DiagnosisCatalogSelection {
   referenceConcept?: DiagnosisDraftEntry['referenceConcept']
 }
 
-function diagnosisReferenceSnapshot(concept: ReferenceConcept) {
+export function diagnosisReferenceSnapshot(concept: ReferenceConcept) {
   return {
     code: concept.code,
     display: concept.display,

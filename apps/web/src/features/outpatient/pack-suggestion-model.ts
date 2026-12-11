@@ -8,6 +8,7 @@ export interface PackSuggestionRow {
   blockedReasonZh?: string | undefined
   /** 不采纳目标；`ruleOutItemId` 只在逐项不采纳排雷项时给出。 */
   dismiss?: PackDismissTarget | undefined
+  diseaseName?: string | undefined
   /** 已逐项不采纳时的原因说明，留痕显示。 */
   dismissedNoteZh?: string | undefined
   itemCodes: readonly string[]
@@ -64,7 +65,7 @@ function ruleOutRow(card: ClinicalPromptCard, item: ClinicalPromptRuleOutItem): 
 function recognitionRows(kind: PackSuggestionRow['kind'], card: ClinicalPromptCard): PackSuggestionRow[] {
   const dismiss = { cardId: card.cardId, packId: card.packId }
   if (kind === 'diagnosis') {
-    return [{ dismiss, itemCodes: [], key: card.cardId, kind, label: `${card.diseaseNameZh ?? card.summary}（待排）`, packId: card.packId,
+    return [{ dismiss, diseaseName: card.diseaseNameZh ?? undefined, itemCodes: [], key: card.cardId, kind, label: `${card.diseaseNameZh ?? card.summary}（待排）`, packId: card.packId,
       state: 'pending', subtitle: card.factSummaryZh ?? card.summary, tipOnly: true }]
   }
   return card.suggestions.filter(suggestion => suggestion.actionKind === 'draft-order').map(suggestion => ({
@@ -74,8 +75,13 @@ function recognitionRows(kind: PackSuggestionRow['kind'], card: ClinicalPromptCa
   }))
 }
 
-/** 行尾不采纳按钮文字：只提示的识别行叫“忽略”，其余沿用页面的“移除”。 */
-export const packDismissLabel = (row: Pick<PackSuggestionRow, 'tipOnly'>): string | undefined => row.tipOnly ? '忽略' : undefined
+/** 识别卡在检验区可能对应多项建议，按钮写明忽略范围。 */
+export function packDismissLabel(row: Pick<PackSuggestionRow, 'kind' | 'tipOnly'>, zh: boolean): string | undefined {
+  if (!row.tipOnly) return undefined
+  return row.kind === 'laboratory'
+    ? (zh ? '忽略整张提示' : 'Dismiss entire prompt')
+    : (zh ? '忽略' : 'Dismiss')
+}
 
 /** 开病历时的提示卡 → 当前清单（检验或诊断）要出的专病包行；已不采纳的卡不出行。 */
 export function packSuggestionRows(kind: PackSuggestionRow['kind'], cards: readonly ClinicalPromptCard[]): PackSuggestionRow[] {
@@ -93,7 +99,7 @@ export function externalUnverifiedFacts(cards: readonly ClinicalPromptCard[]): E
     const suggestion = card.suggestions.find(item => item.actionKind === 'verify-external-fact')
     const ref = card.basedOnFactVersions[0]
     if (suggestion === undefined || ref === undefined || facts.has(ref.factId)) continue
-    facts.set(ref.factId, { factId: ref.factId, itemCode: ref.itemCode, itemCodes: suggestion.itemCodes ?? [], recordType: ref.recordType, recordVersion: ref.recordVersion, summary: card.summary })
+    facts.set(ref.factId, { factId: ref.factId, itemCode: ref.itemCode, itemCodes: suggestion.itemCodes ?? [], recordType: ref.recordType, recordVersion: ref.recordVersion, summary: card.factSummaryZh ?? card.summary })
   }
   return [...facts.values()]
 }

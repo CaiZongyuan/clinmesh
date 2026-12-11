@@ -11,6 +11,7 @@ export interface PackPanelSupport {
   packTitle: (packId: string | null | undefined) => string | null
   /** 与这些编码对应的外院事实：待核实的与本页已核实的；展示由 `PackExternalVerify` 负责。 */
   externalFactsFor: (codes: readonly string[]) => { done: ExternalUnverifiedFact[]; pending: ExternalUnverifiedFact[] }
+  recognitionWorkupCodes: readonly string[]
   /** 核实外院事实（受审计的现有操作）及其状态。 */
   verify: { error: Error | null; failedFactId: string | undefined; isPending: boolean; run: (fact: ExternalUnverifiedFact) => void }
 }
@@ -33,7 +34,11 @@ export function usePackPanelSupport({ caseId, enabled, kind, revision, scope }: 
   const reported = useClinicalPrompts(target, scope, { timing: 'report-arrived' }, options)
   const packs = useDiseasePacks(target, scope, options)
   // 带上已不采纳项：逐项不采纳的排雷行要留痕显示，而不是静默消失。
-  const rows = packSuggestionRows(kind, opened.data?.cards ?? [])
+  const cards = opened.data?.cards ?? []
+  const rows = packSuggestionRows(kind, cards)
+  // 忽略识别提示后，外院报告仍可逐条核实。
+  const recognitionWorkupCodes = cards.filter(card => card.category === 'recognition').flatMap(card =>
+    card.suggestions.flatMap(suggestion => suggestion.actionKind === 'draft-order' ? suggestion.itemCodes ?? [] : []))
   const [verified, setVerified] = useState<ExternalUnverifiedFact[]>([])
   const verify = useMutation({
     mutationFn: (fact: ExternalUnverifiedFact) => verifyClinicalFact(target, { expectedSourceVersion: fact.recordVersion, factId: fact.factId }, newIdempotencyKey()),
@@ -50,6 +55,7 @@ export function usePackPanelSupport({ caseId, enabled, kind, revision, scope }: 
   return {
     externalFactsFor: codes => ({ done: verified.filter(fact => covers(fact, codes)), pending: facts.filter(fact => covers(fact, codes)) }),
     packTitle: packId => packSourceLabel(packs.data?.packs ?? [], packId),
+    recognitionWorkupCodes,
     rows,
     verify: { error: verify.error, failedFactId: verify.isError ? verify.variables?.factId : undefined, isPending: verify.isPending, run: verify.mutate },
   }

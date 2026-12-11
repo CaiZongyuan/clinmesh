@@ -7,10 +7,12 @@ import { Button } from '@clinmesh/ui/components/button'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@clinmesh/ui/components/table'
 import { CheckCircleIcon, CircleAlertIcon, PencilIcon, PlusIcon } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { searchReferenceDiagnoses } from '../../shell/api-client.ts'
 import { getWorkspaceErrorMessage, getWorkspaceErrorTitle } from '../../shell/workspace-error.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import {
   DiagnosisComposerDialog,
+  diagnosisReferenceSnapshot,
   type DiagnosisCatalogSelection,
   type DiagnosisComposerTarget,
   type ReferenceCatalogSearches,
@@ -40,6 +42,12 @@ export interface DiagnosisPageActions {
     savedRevision: string | undefined
     success: boolean
   }
+}
+
+function diagnosisNameMatches(suggestion: string, candidate: string) {
+  const name = suggestion.normalize('NFKC').trim()
+  const catalogName = candidate.normalize('NFKC').trim()
+  return catalogName === name || catalogName === name.replace(/\s*\([A-Z][A-Z0-9-]*\)$/, '').trim()
 }
 
 export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, locale, messages, readOnly, recommendationRevision, recommendationScope, referenceSearch, state }: {
@@ -402,6 +410,45 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
     || composerDraft.failed
     || preferences.failed
   const isRevising = hasConfirmed && !readOnly && (revisionMode || hasDraftActivity)
+  const hasPackDiagnosis = (name: string) => {
+    return entries.some(entry => diagnosisNameMatches(name, catalogById.get(entry.catalogItemId)?.nameZh ?? entryDisplay(entry).display))
+      || state?.confirmation?.entries.some(entry => diagnosisNameMatches(name, catalogById.get(entry.catalogItemId)?.nameZh ?? entry.display)) === true
+  }
+  const savePackDiagnosis = (name: string, selection: DiagnosisCatalogSelection) => {
+    if (hasPackDiagnosis(name) || state?.confirmation?.entries.some(entry => entry.catalogItemId === selection.catalogItemId)
+      || currentEntriesRef.current.some(entry => entry.catalogItemId === selection.catalogItemId)) return
+    const count = currentEntriesRef.current.length || state?.confirmation?.entries.length || 0
+    if (pending || readOnly || count >= 8 || (hasConfirmed && !editConfirmedEntries())) {
+      throw new Error(zh ? '无法加入待确认诊断，请检查草稿状态和条数后重试。' : 'Check the draft state and limit before adding the diagnosis.')
+    }
+    const role = currentEntriesRef.current.some(entry => entry.role === 'primary') ? 'secondary' : 'primary'
+    if (!addEntry(selection, role, '', 'unconfirmed')) {
+      throw new Error(zh ? '无法保存诊断草稿，请重试。' : 'Could not save the diagnosis draft. Try again.')
+    }
+    dismissDraftItem(selection.catalogItemId)
+  }
+  const savePackDiagnosisRef = useRef(savePackDiagnosis)
+  savePackDiagnosisRef.current = savePackDiagnosis
+  const addPackDiagnosis = async (name: string) => {
+    if (pending || readOnly || hasPackDiagnosis(name)) return
+    const local = catalog.filter(item => diagnosisNameMatches(name, item.nameZh))
+    const ambiguous = zh ? '诊断目录没有唯一匹配，请从诊断目录选择。' : 'Choose a diagnosis from the catalog to resolve the match.'
+    if (local.length > 1) throw new Error(ambiguous)
+    let selection: DiagnosisCatalogSelection
+    if (local.length === 1) {
+      const item = local[0]!
+      selection = { catalogItemId: item.id, code: item.code, display: item.nameZh }
+    } else {
+      const query = name.normalize('NFKC').replace(/\s*\([A-Z][A-Z0-9-]*\)$/, '').trim()
+      const results = await searchReferenceDiagnoses(query)
+      if (activeDraftScope.current !== draftScope) return
+      const exact = results.items.filter(item => item.status === 'active' && diagnosisNameMatches(name, item.display))
+      if (exact.length !== 1) throw new Error(ambiguous)
+      const item = exact[0]!
+      selection = { catalogItemId: item.id, code: item.code, display: item.display, referenceConcept: diagnosisReferenceSnapshot(item) }
+    }
+    savePackDiagnosisRef.current(name, selection)
+  }
   const openAddComposer = () => {
     if (hasConfirmed && !editConfirmedEntries()) return
     setComposerEditIndex(undefined)
@@ -663,6 +710,7 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
         onManualEdit={value => { if (value.kind !== 'diagnosis') return; const entry = entries.find(entry => entry.catalogItemId === value.catalogItemId); if (entry !== undefined) locatePendingEditor(entry.key) }}
         onManualRemove={removePreparedEntry}
         pack={pack}
+        packDiagnosis={{ contains: hasPackDiagnosis, add: addPackDiagnosis }}
         resolveExistingDraft={state?.draft !== undefined}
         scope={recommendationScope}
         surface="card"

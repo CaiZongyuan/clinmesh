@@ -2010,6 +2010,10 @@ export class ClinicalPromptCardService {
       throw new ClinicalPromptCardError('CLINICAL_PROMPT_CARD_NOT_FOUND', `未找到临床提示卡 ${input.cardId}`, 404)
     }
 
+    if (input.reasonCode === 'recognition-ignored' && (targetCard.category !== 'recognition' || input.ruleOutItemId !== undefined)) {
+      throw new ClinicalPromptCardError('CLINICAL_PROMPT_DISMISS_REASON_NOT_ALLOWED', '一键忽略仅适用于整张识别提示卡', 400)
+    }
+
     if (input.ruleOutItemId !== undefined) {
       const targetItem = targetCard.ruleOutItems.find(item => item.id === input.ruleOutItemId)
       if (!targetItem) {

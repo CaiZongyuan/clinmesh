@@ -150,6 +150,7 @@ export async function buildDsapReferenceDb(directory: string) {
     { code: 'R07.3', display: '其他胸痛', row: 14001 },
     { code: 'R10.1', display: '上腹痛', row: 14002 },
     { code: 'E11.9', display: '2 型糖尿病', row: 14003 },
+    { code: 'E78.01', display: '家族性高胆固醇血症', row: 14004 },
     { code: 'Z33', display: '妊娠状态', row: 15010 },
   ].map(({ code, display, row }) => ({
     code,

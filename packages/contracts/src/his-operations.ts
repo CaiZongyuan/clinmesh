@@ -728,7 +728,7 @@ const operationCliMetadataList = [
     requirements: { expectedVersions: false, idempotency: 'required' },
     risk: 'high-risk-write',
     roles: ['outpatient-doctor'],
-    summary: '按受控原因编码与理由忽略门诊指定临床提示卡或单条排雷清单项（可选 ruleOutItemId）并写入可追溯审计记录；重复忽略须传当前 expectedAuditId 以免 409 冲突',
+    summary: '按受控原因编码与说明忽略门诊临床提示卡或指定 ruleOutItemId 的排雷项并写入审计。recognition-ignored 仅适用于整张识别卡，其他目标返回 400 CLINICAL_PROMPT_DISMISS_REASON_NOT_ALLOWED。重复忽略须传当前 expectedAuditId 以免 409 冲突',
     version: 1,
   },
   {
@@ -2737,7 +2737,7 @@ const operationCliMetadataList = [
     requirements: { expectedVersions: false, idempotency: 'required' },
     risk: 'high-risk-write',
     roles: ['inpatient-doctor'],
-    summary: '按受控原因编码与理由忽略住院指定临床提示卡或单条排雷清单项（可选 ruleOutItemId）并写入可追溯审计记录；重复忽略须传当前 expectedAuditId 以免 409 冲突',
+    summary: '按受控原因编码与说明忽略住院临床提示卡或指定 ruleOutItemId 的排雷项并写入审计。recognition-ignored 仅适用于整张识别卡，其他目标返回 400 CLINICAL_PROMPT_DISMISS_REASON_NOT_ALLOWED。重复忽略须传当前 expectedAuditId 以免 409 冲突',
     version: 1,
   },
   {

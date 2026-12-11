@@ -167,12 +167,14 @@ export const clinicalPromptLongitudinalComparisonSchema = z.object({
 }).strict()
 export type ClinicalPromptLongitudinalComparison = z.infer<typeof clinicalPromptLongitudinalComparisonSchema>
 
+export const clinicalPromptDismissReasonSchema = z.enum([...clinicalOverrideReasonSchema.options, 'recognition-ignored'])
+
 export const clinicalPromptDismissalRecordSchema = z.object({
   auditId: nonEmptyId,
   dismissedAt: dt,
   dismissedByActorId: nonEmptyId,
   note: z.string().trim().min(1).max(500),
-  reasonCode: clinicalOverrideReasonSchema,
+  reasonCode: clinicalPromptDismissReasonSchema,
 }).strict()
 export type ClinicalPromptDismissalRecord = z.infer<typeof clinicalPromptDismissalRecordSchema>
 
@@ -351,7 +353,7 @@ export const clinicalPromptDismissBodySchema = z.object({
   expectedAuditId: nonEmptyId.optional(),
   note: z.string().trim().min(4).max(500),
   packId: diseasePackSlugSchema.optional(),
-  reasonCode: clinicalOverrideReasonSchema,
+  reasonCode: clinicalPromptDismissReasonSchema,
   ruleOutItemId: diseasePackSlugSchema.optional(),
   timing: clinicalPromptTimingSchema.optional(),
 }).strict()

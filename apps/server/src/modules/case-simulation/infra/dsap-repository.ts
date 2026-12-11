@@ -1,4 +1,5 @@
 import { clinicalFactVerificationDecisionSchema } from '@clinmesh/contracts/clinical-fact-ledger'
+import { clinicalPromptDismissReasonSchema } from '@clinmesh/contracts/clinical-prompt-cards'
 import { z } from 'zod'
 import type { ClinMeshDatabase, RepositoryContext } from '../../../kernel/index.ts'
 
@@ -153,14 +154,7 @@ const promptCardDismissalRowSchema = z.object({
   dismissed_at: z.string(),
   note: z.string(),
   pack_id: z.string().nullable(),
-  reason_code: z.enum([
-    'documented-contraindication',
-    'external-result-verified',
-    'result-pending-follow-up',
-    'patient-informed-refusal',
-    'clinical-judgement',
-    'emergency-care',
-  ]),
+  reason_code: clinicalPromptDismissReasonSchema,
 }).strict()
 
 export type ClinicalFactVerificationDbRow = z.infer<typeof clinicalFactVerificationRowSchema>

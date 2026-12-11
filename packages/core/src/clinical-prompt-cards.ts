@@ -1846,6 +1846,7 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
             category: 'missing-fact',
             deliveryMode: 'display',
             detail: `发现外院未核实事实“${fact.itemCode.display}”（${fact.value.rawText}），当前不作为确认或评分依据，请形式核实后再使用。`,
+            factSummaryZh: formatClinicalFactSummaryZh([fact]),
             indicator: 'warning',
             knowledgeSnapshotVersion: snapshotVersion,
             knowledgeStatus: packStatus,

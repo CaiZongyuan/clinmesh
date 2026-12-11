@@ -1,11 +1,14 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { doctorCaseDetailSchema, doctorQueueSchema } from '@clinmesh/contracts/his'
 import { GuidelineCorpus } from '../../server/src/infrastructure/sqlite/guideline-corpus.ts'
 import { listGuidelineTopicDefinitions, type GuidelineDocument } from '../../server/src/modules/cds/index.ts'
 import { previewChiefPhysicianAccount } from '../../server/src/modules/identity/index.ts'
 import { startBrowserServer } from '../../server/tests/browser-server.ts'
 import { expect, test as base } from './fixtures.ts'
+import { satisfyOutpatientOrderPrerequisitesAndRefresh } from './outpatient-order-gate.fixture.ts'
+import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
 
 function buildTempGuidelineDb(databasePath: string): void {
   const bySource = new Map<string, { sha256: string; sourceId: string; title: string; version: string; pages: Map<number, Set<string>> }>()
@@ -78,6 +81,55 @@ const test = base.extend<{ previewApp: PreviewBrowserApp }>({
 })
 
 test.describe.configure({ timeout: 180_000 })
+
+test('Preview FH：已开检验退出待开清单，外院 LDL-C 仍可核实', async ({ page, previewApp }) => {
+  const { origin, password } = previewApp
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await page.goto(origin)
+  await page.getByLabel('邮箱').fill(previewChiefPhysicianAccount.email)
+  await page.getByLabel('密码').fill(password)
+  await page.getByRole('button', { name: '登录' }).click()
+  await page.locator('[data-department-role-id="practitioner-role-preview-cardio-opd"]').click()
+  await expect(page.getByRole('button', { name: '选择病例 周明远', exact: true })).toBeVisible()
+  const response = await page.request.get(`${origin}/api/his/v1/doctor/queue`)
+  expect(response.ok()).toBe(true)
+  const visit = doctorQueueSchema.parse(await response.json()).items.find(item => item.patient.name === '周明远')!
+  await satisfyOutpatientOrderPrerequisitesAndRefresh(page, origin, visit.caseId)
+  await openWorkspaceTab(page, '检验检查')
+
+  const pending = page.getByRole('region', { name: '待开具检验', exact: true })
+  const tsh = pending.getByRole('group', { name: /TSH/ })
+  const ldl = pending.getByRole('group', { name: /LDL-C 复核/ })
+  await expect(tsh).toHaveCount(0)
+  await expect(ldl).toHaveCount(0)
+  const suggestions = page.getByRole('region', { name: '专病提示', exact: true })
+  await suggestions.getByRole('group', { name: /TSH/ }).getByRole('button', { name: '加入待开具' }).click()
+  await suggestions.getByRole('group', { name: /LDL-C 复核/ }).getByRole('button', { name: '加入待开具' }).click()
+  await expect(tsh.getByRole('checkbox')).toBeChecked()
+  await expect(ldl.getByRole('checkbox')).toBeChecked()
+  const confirmed = page.waitForResponse(result => new URL(result.url()).pathname.endsWith('/recommendations/laboratory/actions/confirm') && result.request().method() === 'POST')
+  await pending.getByRole('button', { name: /^开具选中项目/ }).click()
+  const receipt = await confirmed
+  expect(receipt.ok(), await receipt.text()).toBe(true)
+  const saved = await page.request.get(`${origin}/api/his/v1/doctor/cases/${visit.caseId}`)
+  expect(saved.ok()).toBe(true)
+  const requests = doctorCaseDetailSchema.parse(await saved.json()).laboratoryRequests?.requests ?? []
+  expect(requests.map(request => request.laboratoryService?.referenceConcept.display)).toEqual(expect.arrayContaining([
+    expect.stringContaining('促甲状腺激素'), expect.stringContaining('低密度脂蛋白胆固醇'),
+  ]))
+  await expect(tsh).toHaveCount(0)
+  await expect(ldl).toHaveCount(0)
+
+  const reopened = await page.context().newPage()
+  await reopened.goto(`${origin}/consultation`)
+  await reopened.getByRole('button', { name: '选择病例 周明远', exact: true }).click()
+  await openWorkspaceTab(reopened, '检验检查')
+  const reopenedPending = reopened.getByRole('region', { name: '待开具检验', exact: true })
+  await expect(reopened.getByRole('region', { name: '外院记录核实' }).getByRole('button', { name: '核实外院结果' })).toHaveCount(2)
+  await expect(reopenedPending.getByRole('group', { name: /TSH|LDL-C 复核/ })).toHaveCount(0)
+  await expect(reopened.getByRole('region', { name: '专病提示' }).getByRole('group', { name: /TSH|LDL-C 复核/ })).toHaveCount(0)
+  await reopened.close()
+})
 
 test('Preview 全链路：登录后选科、门诊科室隔离、专病伴随助手双向同步、治理后台与一键重置', async ({ page, previewApp }) => {
   await page.setViewportSize({ width: 1440, height: 900 })

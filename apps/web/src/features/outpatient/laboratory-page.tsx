@@ -6,6 +6,7 @@ import type {
   LaboratoryReport,
   LaboratoryRequest,
 } from '@clinmesh/contracts/his'
+import { resolveCanonicalItemCode } from '@clinmesh/core/clinical-fact-ledger'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import {
   AlertDialog,
@@ -52,6 +53,7 @@ import { formatClinicalDateTime } from '../../shell/clinical-date-time.ts'
 import { DoctorDraftEditorScope, DoctorDraftField as Field, useDoctorDraftFieldEdit, useDoctorDraftItemEdit } from './doctor-draft-fields.tsx'
 import { useDoctorPreparation } from './doctor-preparation-state.tsx'
 import { DoctorRecommendationsPanel, type PreparationDraft } from './doctor-recommendations.tsx'
+import { PackExternalVerify } from './pack-panel-parts.tsx'
 import { usePackPanelSupport } from './pack-panel-support.tsx'
 import { DoctorRecordReviewNotice } from './doctor-record-review-notice.tsx'
 import { InvestigationBilling, InvestigationPrice, missingInvestigationPrice, reviewedInvestigationService } from '../billing-drg/index.ts'
@@ -505,6 +507,25 @@ function LaboratoryRequestEditor({
   const [localRequestId, setLocalRequestId] = useState<string>()
   const handledIssueId = useRef<string | undefined>(actions.issue.successRequestId)
   const requests = state?.requests ?? []
+  const activeRequests = requests.filter(request => request.status !== 'cancelled')
+  const coveredServices = [
+    ...activeRequests.map(request => request.laboratoryService),
+    ...manualDrafts.rows.flatMap(row => row.value.kind === 'laboratory' ? [serviceFor(row.value.catalogItemId)] : []),
+  ].filter(service => service !== undefined)
+  const coveredServiceIds = new Set([
+    ...activeRequests.map(request => request.catalogItemId),
+    ...coveredServices.flatMap(service => [service.id, ...service.componentServiceIds]),
+  ])
+  const coveredResultCodes = new Set([
+    ...activeRequests.flatMap(request => [request.referenceConcept?.code, ...(request.report?.results.map(result => result.code) ?? [])]),
+    ...coveredServices.flatMap(service => [service.referenceConcept.code, ...service.reportDefinition.results.map(result => result.referenceConcept.code)]),
+  ].filter(code => code !== undefined).map(resolveCanonicalItemCode))
+  const pendingPack = { ...pack, rows: pack.rows.filter(row => {
+    if (!row.tipOnly) return true
+    const catalogItemId = row.value?.kind === 'laboratory' ? row.value.catalogItemId : undefined
+    return (catalogItemId === undefined || !coveredServiceIds.has(catalogItemId))
+      && !row.itemCodes.some(code => coveredResultCodes.has(resolveCanonicalItemCode(code)))
+  }) }
   const selectRequest = (id: string) => { setLocalRequestId(id); onSelectRequest?.(id) }
   const activeRequest = requests.find(request => request.id === (selectedRequestId ?? localRequestId)) ?? requests[0]
   const autoAck = useAutoAcknowledgeOutpatientReport({
@@ -605,7 +626,7 @@ function LaboratoryRequestEditor({
     <DoctorRecommendationsPanel
       caseId={caseId}
       kind="laboratory"
-      pack={pack}
+      pack={pendingPack}
       inputRevision={recommendationRevision}
       locale={locale}
       scope={recommendationScope}
@@ -620,6 +641,7 @@ function LaboratoryRequestEditor({
       onManualChange={item => {
         if (item.value.kind !== 'laboratory' || item.value.source !== 'manual') return false
         const id = item.value.catalogItemId
+        if (manualDrafts.rows.length >= 8 && !manualDrafts.rows.some(row => row.value.kind === 'laboratory' && row.value.catalogItemId === id)) return false
         return manualDrafts.save(previous => [...previous.filter(row => row.value.kind !== 'laboratory' || row.value.catalogItemId !== id), item])
       }}
       onConfirmed={(values, result) => {
@@ -653,7 +675,10 @@ function LaboratoryRequestEditor({
         }} />}
       <InvestigationRequestWorkspace
         actionRecords={actionContext === undefined ? undefined : <OutpatientInvestigationActions locale={locale} context={actionContext} kind="laboratory" records={requests.map(request => ({ request, title: requestName(request), statusLabel: laboratoryRequestStatusLabel(request, messages) }))} onSelectRequest={selectRequest} selectedRequestId={activeRequest?.id} readOnly={readOnly} />}
-        entry={readOnly ? null : editor} pending={pending}
+        entry={readOnly ? null : editor} pending={readOnly ? null : <div className="flex min-w-0 flex-col gap-3">
+          {pending}
+          <PackExternalVerify codes={pack.recognitionWorkupCodes} locale={locale} pack={pack} section />
+        </div>}
         locale={locale} selectedRequestId={activeRequest?.id} onSelectRequest={selectRequest}
         requests={requests.map(request => ({ id: request.id, title: requestName(request),
           statusLabel: laboratoryRequestStatusLabel(request, messages), unread: request.status === 'reported',

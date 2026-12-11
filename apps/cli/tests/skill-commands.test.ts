@@ -1371,6 +1371,8 @@ it('keeps readiness annotations, pending indications, and indication basis align
   expect(getHisOperation('doctor.case.clinical-prompts.read').summary).toContain('blockedAuditCount')
   expect(getHisOperation('doctor.case.clinical-prompts.read').summary).toContain('skippableItemCodes')
   expect(getHisOperation('doctor.case.clinical-prompts.dismiss').summary).toContain('expectedAuditId')
+  expect(getHisOperation('doctor.case.clinical-prompts.dismiss').summary).toContain('recognition-ignored')
+  expect(getHisOperation('doctor.case.clinical-prompts.dismiss').summary).toContain('CLINICAL_PROMPT_DISMISS_REASON_NOT_ALLOWED')
   expect(getHisOperation('inpatient.clinical-prompts.read').summary).toContain('indicationBasis')
   expect(getHisOperation('inpatient.clinical-prompts.read').summary).toContain('ruleId')
   expect(getHisOperation('inpatient.clinical-prompts.read').summary).toContain('noteZh')
@@ -1378,6 +1380,8 @@ it('keeps readiness annotations, pending indications, and indication basis align
   expect(getHisOperation('inpatient.clinical-prompts.read').summary).toContain('blockedAuditCount')
   expect(getHisOperation('inpatient.clinical-prompts.read').summary).toContain('skippableItemCodes')
   expect(getHisOperation('inpatient.clinical-prompts.dismiss').summary).toContain('expectedAuditId')
+  expect(getHisOperation('inpatient.clinical-prompts.dismiss').summary).toContain('recognition-ignored')
+  expect(getHisOperation('inpatient.clinical-prompts.dismiss').summary).toContain('CLINICAL_PROMPT_DISMISS_REASON_NOT_ALLOWED')
   expect(getHisOperation('encounter.clinical-quality.read').summary).toContain('basis')
   expect(getHisOperation('encounter.clinical-quality.read').summary).toContain('ruleId')
   expect(getHisOperation('inpatient.clinical-quality.read').summary).toContain('basis')
@@ -1393,6 +1397,8 @@ it('keeps readiness annotations, pending indications, and indication basis align
     expect(skill).toContain('blockedAuditCount')
     expect(skill).toContain('skippableItemCodes')
     expect(skill).toContain('expectedAuditId')
+    expect(skill).toContain('recognition-ignored')
+    expect(skill).toContain('CLINICAL_PROMPT_DISMISS_REASON_NOT_ALLOWED')
   }
 
   expect(administratorSkill).toContain('activePacksRegressionPassed')

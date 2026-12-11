@@ -111,7 +111,7 @@ test('排雷清单：逐项进待开具检验并标来源与目的，已出结�
   expect(dismissedCard.ruleOutItems.find(item => item.id === 'serial-hs-ctni')!.dismissal).not.toBeNull()
 })
 
-test('识别包：待确认诊断出“待排”只提示行（无复选框），忽略要填理由并经接口落审计', async ({ page, dsapApp }) => {
+test('识别包：提示可折叠和一键忽略，按日期和数值逐条核实外院结果', async ({ page, dsapApp }) => {
   const { familialHypercholesterolemia } = dsapApp.scenarios.cases
   await page.setViewportSize({ width: 1600, height: 1000 })
   await openDsapScenario(page, dsapApp, familialHypercholesterolemia)
@@ -120,40 +120,68 @@ test('识别包：待确认诊断出“待排”只提示行（无复选框）�
   const card = before.prompts.cards.find(item => item.category === 'recognition')!
   const packTitle = before.packs.packs.find(pack => pack.packId === card.packId)!.titleZh
 
-  // 后端给的建议确诊检查进「待开具检验」，只提示；有可开立引用的可勾选，其余显示不可勾选原因。
   const workup = card.suggestions.filter(suggestion => suggestion.actionKind === 'draft-order')
   expect(workup.length).toBeGreaterThan(0)
   await openWorkspaceTab(page, '检验检查')
   const labPanel = page.getByRole('region', { name: '待开具检验', exact: true })
+  const labGuidance = page.getByRole('region', { name: '专病提示', exact: true })
   for (const suggestion of workup) {
-    const workupRow = labPanel.getByRole('group', { name: suggestion.labelZh })
+    const canOrder = suggestion.catalogItemKind === 'laboratory' && suggestion.reviewedService != null
+    const workupRow = labGuidance.getByRole('group', { name: suggestion.labelZh })
     await expect(workupRow).toContainText(`${packTitle} · 只提示`)
-    await expect(workupRow.getByRole('checkbox')).toHaveCount(suggestion.catalogItemKind === 'laboratory' && suggestion.reviewedService ? 1 : 0)
+    await expect(workupRow.getByRole('button', { name: '加入待开具' })).toHaveCount(canOrder ? 1 : 0)
+    await expect(labPanel.getByRole('group', { name: suggestion.labelZh })).toHaveCount(0)
   }
+  const verification = page.getByRole('region', { name: '外院记录核实', exact: true })
+  const result2023 = verification.locator('p').filter({ hasText: /5\.5 mmol\/L.*2023-09-12/ })
+  const result2025 = verification.locator('p').filter({ hasText: /5\.8 mmol\/L.*2025-07-18/ })
+  await expect(result2023.getByRole('button', { name: '核实外院结果' })).toBeVisible()
+  await expect(result2025.getByRole('button', { name: '核实外院结果' })).toBeVisible()
+  await expect(labPanel.getByRole('button', { name: '核实外院结果' })).toHaveCount(0)
+  await shoot(page, 'familialHypercholesterolemia-external', verification)
+  await result2023.getByRole('button', { name: '核实外院结果' }).click()
+  await expect(result2023).toContainText('已核实')
+  await expect(result2025.getByRole('button', { name: '核实外院结果' })).toBeVisible()
 
   await openWorkspaceTab(page, '诊断')
   const panel = page.getByRole('region', { name: '待确认诊断', exact: true })
-  const row = panel.getByRole('group', { name: /（待排）$/ })
+  await expect(panel.getByRole('group', { name: /（待排）$/ })).toHaveCount(0)
+  const guidance = page.getByRole('region', { name: '专病提示', exact: true })
+  const row = guidance.getByRole('group', { name: /（待排）$/ })
   await expect(row).toHaveCount(1)
-  await expect(row).toContainText(card.factSummaryZh!)
+  await expect(row).toContainText('5.5 mmol/L')
   expect(card.diseaseNameZh).toBeTruthy()
   await expect(row).toContainText(`${card.diseaseNameZh!}（待排）`)
   await expect(row).toContainText(`${packTitle} · 只提示`)
   await expect(row.getByRole('checkbox')).toHaveCount(0)
   await expect(row.getByRole('button', { name: /^忽略/ })).toBeVisible()
-  await shoot(page, 'familialHypercholesterolemia-rows', panel)
+  const toggle = guidance.getByRole('button', { name: '专病提示', exact: true })
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+  await toggle.click()
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  await expect(row).toBeHidden()
+  await toggle.click()
+  await expect(row).toBeVisible()
+  await shoot(page, 'familialHypercholesterolemia-rows', guidance)
 
-  await row.getByRole('button', { name: /^忽略/ }).click()
-  const submit = row.getByRole('button', { name: '确认不采纳' })
-  await expect(submit).toBeDisabled()
-  await row.getByLabel('不采纳原因').click()
-  await page.getByRole('option', { name: '经专科综合评估符合个体化诊疗方案' }).click()
-  await row.getByLabel('医学说明（至少 4 字）').fill('已排除继发性高脂血症')
+  await row.getByRole('button', { name: '加入待确认' }).click()
+  const draft = panel.getByRole('group', { name: card.diseaseNameZh!.replace('（FH）', ''), exact: true })
+  await expect(draft).toContainText('疑似/待查')
+  await expect(row).toHaveCount(0)
+  await draft.getByRole('button', { name: /^移除/ }).click()
+  await expect(row).toBeVisible()
+
   const dismissed = page.waitForResponse(response => /clinical-prompts\/.+\/dismiss$/.test(new URL(response.url()).pathname) && response.request().method() === 'POST')
-  await submit.click()
-  const body = await (await dismissed).json() as { auditId: string }
+  await row.getByRole('button', { name: /^忽略/ }).click()
+  await expect(page.getByRole('button', { name: '确认不采纳' })).toHaveCount(0)
+  const response = await dismissed
+  expect(response.ok()).toBe(true)
+  const body = await response.json() as { auditId: string; data: { dismissal: { reasonCode: string } } }
   expect(body.auditId).not.toBe('')
-  await expect(panel.getByRole('group', { name: /（待排）$/ })).toHaveCount(0)
+  expect(body.data.dismissal.reasonCode).toBe('recognition-ignored')
+  await expect(row).toHaveCount(0)
   const after = await readDsapPacksAndPrompts(page, dsapApp, familialHypercholesterolemia)
   expect(after.prompts.cards.some(item => item.category === 'recognition')).toBe(false)
+  await openWorkspaceTab(page, '检验检查')
+  await expect(result2025.getByRole('button', { name: '核实外院结果' })).toBeVisible()
 })

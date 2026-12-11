@@ -258,6 +258,8 @@ clinmesh inpatient clinical-prompts get --admission-id <admission-id> --timing e
 clinmesh inpatient clinical-prompts dismiss --input @inpatient-clinical-prompt-dismiss.json --idempotency-key <key>
 ```
 
+忽略整张 `recognition` 识别卡时，可用 `reasonCode: "recognition-ignored"`，并在 `note` 记录操作说明（如 `医生点击忽略专病提示`）。收到 `400 CLINICAL_PROMPT_DISMISS_REASON_NOT_ALLOWED` 时核对卡片类型和目标。按条忽略排雷项时使用临床原因和 `ruleOutItemId`。
+
 `clinical-prompts dismiss` 支持可选字段 `ruleOutItemId`（按单条排雷清单项忽略并保持父提示卡处于 `active` 状态，需在 `includeDismissed=true` 下查看已忽略项详情）以及乐观并发字段 `expectedAuditId`（已忽略项再次覆盖须传入当前 `auditId`，否则返回 `409`）；`clinical-prompts get` 仅返回拦截审计计数 `blockedAuditCount`（不回传被拦截卡名或详情），低危免检评分卡通过 `skippableItemCodes` 结构化声明可免检项目编码，且 `ruleOutItems` 携带可选声明/条件提示 `noteZh` 及最近一次部分或已完成结果摘要 `latestResult`（含数值、正常/异常与时间）。
 
 ## 单次耗材预计、工作稿与整批确认

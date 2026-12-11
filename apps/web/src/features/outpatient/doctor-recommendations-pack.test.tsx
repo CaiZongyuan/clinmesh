@@ -35,7 +35,7 @@ function state(overrides: Partial<DoctorRecommendationState> = {}): DoctorRecomm
     ...overrides,
   })
 }
-const support = (extra: Partial<PackPanelSupport> = {}): PackPanelSupport => ({ externalFactsFor: () => ({ done: [], pending: [] }), packTitle: id => id === 'pack-a' ? '某专病包' : null, rows: [], verify: { error: null, failedFactId: undefined, isPending: false, run: () => undefined }, ...extra })
+const support = (extra: Partial<PackPanelSupport> = {}): PackPanelSupport => ({ externalFactsFor: () => ({ done: [], pending: [] }), packTitle: id => id === 'pack-a' ? '某专病包' : null, recognitionWorkupCodes: [], rows: [], verify: { error: null, failedFactId: undefined, isPending: false, run: () => undefined }, ...extra })
 const labRow = (label: string, extra: object = {}) => ({ itemCodes: ['1-1'], key: label, kind: 'laboratory' as const, label, packId: 'pack-a', purposeZh: '排查心梗', state: 'pending' as const, tipOnly: false, ...extra })
 const props = (overrides: Partial<ComponentProps<typeof DoctorRecommendationsPanel>> = {}): ComponentProps<typeof DoctorRecommendationsPanel> => ({
   caseId: 'case-1', enabled: true, inputRevision: 'r1', kind: 'diagnosis', scope: 'scope',
@@ -125,33 +125,42 @@ describe('专病包注入的清单行', () => {
     expect(calls.find(call => call.path.endsWith('/dismiss'))).toMatchObject({ body: { input: { note: '已排除继发因素', packId: 'pack-a', ruleOutItemId: 'cr', timing: 'encounter-open' } }, path: '/api/his/v1/doctor/cases/case-1/clinical-prompts/rule-out-1/dismiss' })
   })
 
-  it('识别包只提示行可忽略，忽略要填理由并调用不采纳接口', async () => {
+  it('识别包只提示行一键忽略并调用不采纳接口', async () => {
     const calls = stub(labState, { dismiss: dismissOk })
     mount(labProps([
       labRow('甲状腺功能（TSH）', { dismiss: { cardId: 'rec-fh', packId: 'pack-a' }, purposeZh: undefined, tipOnly: true, value: { catalogItemId: 'lab-tsh', indicationCode: 'clinical-evaluation', kind: 'laboratory', source: 'manual' } }),
     ]))
     const user = userEvent.setup()
     expect(within(await screen.findByRole('group', { name: '甲状腺功能（TSH）' })).getByText('某专病包 · 只提示')).toBeTruthy()
-    await user.click(screen.getByRole('button', { name: '忽略甲状腺功能（TSH）' }))
-    await user.click(screen.getByRole('combobox', { name: /不采纳原因/ }))
-    await user.click(await screen.findByRole('option', { name: /个体化诊疗方案/ }))
-    await user.type(screen.getByLabelText(/医学说明/), '已排除继发因素')
-    await user.click(screen.getByRole('button', { name: '确认不采纳' }))
+    await user.click(screen.getByRole('button', { name: '忽略整张提示甲状腺功能（TSH）' }))
+    expect(screen.queryByRole('combobox', { name: /不采纳原因/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: '确认不采纳' })).toBeNull()
     await waitFor(() => expect(calls.some(call => call.path.endsWith('/dismiss'))).toBe(true))
     const request = calls.find(call => call.path.endsWith('/dismiss'))!
-    expect(request).toMatchObject({ body: { input: { packId: 'pack-a', timing: 'encounter-open' } }, path: '/api/his/v1/doctor/cases/case-1/clinical-prompts/rec-fh/dismiss' })
+    expect(request).toMatchObject({ body: { input: { note: '医生点击忽略专病提示', packId: 'pack-a', reasonCode: 'recognition-ignored', timing: 'encounter-open' } }, path: '/api/his/v1/doctor/cases/case-1/clinical-prompts/rec-fh/dismiss' })
     expect((request.body as { input: object }).input).not.toHaveProperty('ruleOutItemId')
   })
 
-  it('待确认诊断的“待排”只提示行没有复选框和调整，按钮是“忽略”，也不计入已选数', async () => {
+  it('只读的待排线索在待确认诊断之外，可以折叠和展开', async () => {
     stub(() => state({ items: [], promptCards: [] }))
     mount(props({ pack: support({ rows: [{ dismiss: { cardId: 'rec-fh', packId: 'pack-a' }, itemCodes: [], key: 'fh', kind: 'diagnosis', label: '家族性高胆固醇血症（待排）', packId: 'pack-a', state: 'pending', subtitle: 'LDL-C 5.5 mmol/L（2023）', tipOnly: true }] }) }))
-    const row = await screen.findByRole('group', { name: '家族性高胆固醇血症（待排）' })
+    const queue = screen.getByRole('region', { name: '待确认诊断' })
+    expect(within(queue).queryByText('家族性高胆固醇血症（待排）')).toBeNull()
+    const advisory = screen.getByRole('region', { name: '专病提示' })
+    const row = within(advisory).getByRole('group', { name: '家族性高胆固醇血症（待排）' })
     expect(within(row).queryByRole('checkbox')).toBeNull()
     expect(within(row).queryByRole('button', { name: '调整' })).toBeNull()
     expect(within(row).getByText('LDL-C 5.5 mmol/L（2023）')).toBeTruthy()
     expect(within(row).getByText('某专病包 · 只提示')).toBeTruthy()
     expect(within(row).getByRole('button', { name: '忽略家族性高胆固醇血症（待排）' })).toBeTruthy()
+    const trigger = within(advisory).getByRole('button', { name: '专病提示' })
+    const user = userEvent.setup()
+    expect(trigger.getAttribute('aria-expanded')).toBe('true')
+    await user.click(trigger)
+    expect(trigger.getAttribute('aria-expanded')).toBe('false')
+    expect(within(advisory).queryByRole('group', { name: '家族性高胆固醇血症（待排）' })).toBeNull()
+    await user.click(trigger)
+    expect(within(advisory).getByRole('group', { name: '家族性高胆固醇血症（待排）' })).toBeTruthy()
     expect(screen.getByText('已选 0 项')).toBeTruthy()
   })
 

@@ -14,13 +14,14 @@ import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { Card, CardAction, CardContent, CardFooter, CardHeader, CardTitle } from '@clinmesh/ui/components/card'
 import { Checkbox } from '@clinmesh/ui/components/checkbox'
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@clinmesh/ui/components/collapsible'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@clinmesh/ui/components/dialog'
 import { FieldGroup, FieldLabel } from '@clinmesh/ui/components/field'
 import { Input } from '@clinmesh/ui/components/input'
 import { Textarea } from '@clinmesh/ui/components/textarea'
 import { ToggleGroup, ToggleGroupItem } from '@clinmesh/ui/components/toggle-group'
 import { replaceEqualDeep, useMutation, useQueryClient } from '@tanstack/react-query'
-import { RefreshCwIcon } from 'lucide-react'
+import { ChevronDownIcon, RefreshCwIcon } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { ApiClientError, confirmDoctorPreparation, getDoctorInvestigationConfirmation, newIdempotencyKey } from '../../shell/api-client.ts'
@@ -129,7 +130,7 @@ function caseContainsConfirmation(detail: DoctorCaseDetail, result: Awaited<Retu
   return (version ?? 0) >= result.draftVersion && result.recordIds.every(id => ids.includes(id))
 }
 
-export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevision, scope, locale = 'zh-CN', unavailableReason, manualUnavailableReason, manualItems: suppliedManualItems = [], manualControls, itemActions, itemDetails, investigationServiceFor, pathologySourcesFor, allowedRoutesFor, issuedCatalogItemIds, pack, onManualChange, onManualEdit, onManualRemove, onConfirmed, encounter, resolveExistingDraft = false, expectedDraftVersion, disabled = false, confirmationBlockedReason, orderGate, cardTitle, cardSubtitle, surface = 'info', confirmLabel, confirmVariant = 'outline', footerLeading, headerExtra, hideWhenCompactSettled = false, hideCheckboxesWhenManualOnly = false, disableInlineDetails = false, hideManualBadge = false, hideDuplicateAdjustButton = false, emptyMessage }: {
+export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevision, scope, locale = 'zh-CN', unavailableReason, manualUnavailableReason, manualItems: suppliedManualItems = [], manualControls, itemActions, itemDetails, investigationServiceFor, pathologySourcesFor, allowedRoutesFor, issuedCatalogItemIds, pack, packDiagnosis, onManualChange, onManualEdit, onManualRemove, onConfirmed, encounter, resolveExistingDraft = false, expectedDraftVersion, disabled = false, confirmationBlockedReason, orderGate, cardTitle, cardSubtitle, surface = 'info', confirmLabel, confirmVariant = 'outline', footerLeading, headerExtra, hideWhenCompactSettled = false, hideCheckboxesWhenManualOnly = false, disableInlineDetails = false, hideManualBadge = false, hideDuplicateAdjustButton = false, emptyMessage }: {
   caseId: string; kind: DoctorRecommendationKind; enabled: boolean; inputRevision?: string | undefined; scope?: string | undefined; locale?: WorkspaceLocale | undefined
   disabled?: boolean | undefined
   /** Aggregate submission gate; individual rows and their editors remain available. */
@@ -145,6 +146,7 @@ export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevisio
   issuedCatalogItemIds?: ReadonlySet<string>
   /** 专病包建议行（排雷项、识别提示）与外院核实链接；缺省时面板行为不变。 */
   pack?: PackPanelSupport | undefined
+  packDiagnosis?: { contains: (name: string) => boolean; add: (name: string) => Promise<void> }
   onManualChange?: ((item: ManualPreparedItem) => boolean | void) | undefined
   onManualEdit?: ((value: PreparationDraft) => void) | undefined
   onManualRemove?: ((value: PreparationDraft) => void) | undefined
@@ -172,6 +174,15 @@ export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevisio
   const dismissDraftItem = useDoctorDraftItemEdit()
   const packDismiss = useDismissClinicalPrompt({ caseId, kind: 'outpatient' }, scope)
   const [dismissingKey, setDismissingKey] = useState<string>()
+  const addAdvisory = useMutation({
+    mutationFn: async ({ row }: { row: PackSuggestionRow; scope: string }) => {
+      if (row.diseaseName !== undefined && packDiagnosis !== undefined) {
+        await packDiagnosis.add(row.diseaseName)
+      } else if (row.value !== undefined && onManualChange?.({ label: row.label, value: bindReview(row.value) }) !== true) {
+        throw new Error(locale === 'zh-CN' ? '无法加入检验草稿，请检查清单后重试。' : 'Could not add the test. Check the draft list and retry.')
+      }
+    },
+  })
   const draftItemId = (value: PreparationDraft) => value.kind === 'imaging' || value.kind === 'pathology' ? value.serviceId : value.catalogItemId
   const localJob = useDoctorPreparationJob({ caseId, kind, enabled: enabled && preparation === undefined, paused: false, inputRevision, scope })
   const job = preparation?.jobs[kind] ?? localJob
@@ -228,7 +239,7 @@ export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevisio
     })),
   ]
   for (const packRow of packRows) {
-    if (packRow.state !== 'pending' || packRow.value === undefined) continue
+    if (packRow.state !== 'pending' || packRow.value === undefined || packRow.tipOnly) continue
     const value = bindReview(packRow.value), key = identity(value)
     if (!baseRows.some(row => row.key === key)) baseRows.push({ key, label: packRow.label, pack: packRow, signature: JSON.stringify(['pack', packRow.key]), value })
   }
@@ -659,21 +670,74 @@ export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevisio
   const statusLine = completedIntent ? zh ? `已完成${kind === 'diagnosis' ? '确认' : '开具'}，${recordsUpdated ? '记录已更新。' : '记录暂未刷新，请刷新查看。'}` : recordsUpdated ? 'Confirmed; records are up to date.' : 'Confirmed; refresh the records to see the result.'
     : failed ? zh ? '更新或提交未完成，草稿已保留。' : 'Update or submission failed. Your draft is preserved.'
       : undefined
-  const displayRows = packRows.filter(row => row.state === 'pending' && row.value === undefined)
+  const readOnlyRows = packRows.filter(row => row.state === 'pending' && row.value === undefined)
+  const displayRows = readOnlyRows.filter(row => !row.tipOnly)
+  const pendingKeys = new Set(rows.map(row => row.key))
+  const advisoryRows = packRows.filter(row => row.state === 'pending' && row.tipOnly
+    && (row.value === undefined || !pendingKeys.has(identity(row.value)))
+    && (row.diseaseName === undefined || packDiagnosis?.contains(row.diseaseName) !== true))
   const settledRows = packRows.filter(row => row.state === 'ordered' || row.state === 'resulted')
   const dismissedItems = packRows.flatMap(row => row.dismissedNoteZh === undefined ? [] : [{ id: row.key, label: row.label, note: row.dismissedNoteZh }])
-  const dismissForm = (key: string) => {
-    const row = rows.find(current => current.key === key)
-    const target = row === undefined ? displayRows.find(current => current.key === key)?.dismiss : row.pack?.dismiss
-    return dismissingKey === key && target !== undefined ? <div className="basis-full">
-      <PackDismissForm dismiss={packDismiss} locale={locale} onCancel={() => setDismissingKey(undefined)} target={target} timing="encounter-open" onDone={() => {
-        setDismissingKey(undefined)
-        void client.invalidateQueries({ queryKey: doctorRecommendationsKey(scope, caseId, kind) })
-      }} />
-    </div> : null
+  const onPackDismissed = () => {
+    setDismissingKey(undefined)
+    void client.invalidateQueries({ queryKey: doctorRecommendationsKey(scope, caseId, kind) })
+  }
+  const dismissPackRow = (key: string, row: PackSuggestionRow) => {
+    const target = row.dismiss
+    if (target === undefined || packDismiss.isPending) return
+    packDismiss.reset()
+    setDismissingKey(key)
+    if (row.tipOnly) {
+      packDismiss.mutate({
+        cardId: target.cardId,
+        ...(target.packId === null ? {} : { packId: target.packId }),
+        note: '医生点击忽略专病提示',
+        reasonCode: 'recognition-ignored',
+        timing: 'encounter-open',
+      }, { onSuccess: onPackDismissed })
+    }
+  }
+  const dismissFeedback = (key: string, row: PackSuggestionRow | undefined) => {
+    if (dismissingKey !== key || row?.dismiss === undefined) return null
+    if (row.tipOnly) {
+      return packDismiss.isError ? <p className="basis-full text-xs text-destructive" role="alert">{getWorkspaceErrorMessage(packDismiss.error, workspaceMessages)}</p> : null
+    }
+    return <div className="basis-full">
+      <PackDismissForm dismiss={packDismiss} locale={locale} onCancel={() => setDismissingKey(undefined)} target={row.dismiss} timing="encounter-open" onDone={onPackDismissed} />
+    </div>
   }
   const compactSettled = itemResults === undefined && originalIntent.value === null && rows.length === 0 && displayRows.length === 0 && settledRows.length === 0 && (issuedCatalogItemIds?.size ?? 0) > 0 && !isDegraded && !pending && submissionError === null
-  if (compactSettled && hideWhenCompactSettled) return null
+  const renderReadOnlyRow = (row: PackSuggestionRow, support: PackPanelSupport) => {
+    const addLabel = row.diseaseName !== undefined && packDiagnosis !== undefined
+      ? (zh ? '加入待确认' : 'Add to diagnoses to confirm')
+      : row.tipOnly && row.value !== undefined && onManualChange !== undefined
+        ? (zh ? '加入待开具' : 'Add to pending orders') : undefined
+    return <PackPendingRow key={row.key} locale={locale}
+      action={addLabel === undefined ? null : <Button disabled={disabled || submitting || addAdvisory.isPending || packDismiss.isPending}
+        onClick={() => addAdvisory.mutate({ row, scope: recordIdentity })} size="sm" type="button" variant="outline">{addLabel}</Button>}
+      dismissDisabled={packDismiss.isPending || addAdvisory.isPending} onDismiss={row.dismiss === undefined ? undefined : () => dismissPackRow(row.key, row)}
+      pack={support} row={row}>
+      {dismissFeedback(row.key, row)}
+      {addAdvisory.isError && addAdvisory.variables?.scope === recordIdentity && addAdvisory.variables.row.key === row.key
+        ? <p className="basis-full text-xs text-destructive" role="alert">{getWorkspaceErrorMessage(addAdvisory.error, workspaceMessages, addAdvisory.error.message)}</p> : null}
+    </PackPendingRow>
+  }
+  const advisories = pack === undefined || advisoryRows.length === 0 ? null : (
+    <section aria-label={zh ? '专病提示' : 'Disease pack guidance'} className="min-w-0 rounded-lg border">
+      <Collapsible defaultOpen key={caseId}>
+        <h4>
+          <CollapsibleTrigger className="group flex w-full justify-between rounded-lg px-3 py-2.5 text-sm font-semibold hover:bg-muted">
+            {zh ? '专病提示' : 'Disease pack guidance'}
+            <ChevronDownIcon aria-hidden="true" className="size-4 text-muted-foreground group-aria-expanded:rotate-180" />
+          </CollapsibleTrigger>
+        </h4>
+        <CollapsiblePanel className="flex flex-col gap-2 px-3 pb-3">
+          {advisoryRows.map(row => renderReadOnlyRow(row, pack))}
+        </CollapsiblePanel>
+      </Collapsible>
+    </section>
+  )
+  if (compactSettled && hideWhenCompactSettled) return advisories
   const cardSurfaceClassName = isDegraded
     ? 'min-w-0 border-dashed border-warning/60 bg-warning/10'
     : surface === 'card'
@@ -735,7 +799,7 @@ export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevisio
             const rowPadding = row.value.source === 'manual' && row.pack === undefined
               ? 'px-3 py-2.5 in-data-[agent-draft-source=assistant]:pr-14'
               : 'px-3 py-2.5'
-            const removeLabel = (row.pack === undefined ? undefined : packDismissLabel(row.pack)) ?? (zh ? '移除' : 'Remove')
+            const removeLabel = (row.pack === undefined ? undefined : packDismissLabel(row.pack, zh)) ?? (zh ? '移除' : 'Remove')
             const verifyCodes = row.pack?.itemCodes ?? (row.item?.kind === 'diagnosis' && row.item.referenceConcept !== undefined ? [row.item.referenceConcept.code] : [])
             const canManualEdit = row.value.source === 'manual' && manualKeys.has(row.key) && onManualEdit !== undefined
             const showAdjustButton = row.pack === undefined && !(hideDuplicateAdjustButton && canManualEdit && !needsReview(row.key))
@@ -763,7 +827,7 @@ export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevisio
                   )}
                   {itemDetails?.(row.value)}
                   {unavail === undefined ? null : <p className="mt-0.5 break-words text-xs text-destructive">{unavail}</p>}
-                  {pack === undefined ? null : <PackExternalVerify codes={verifyCodes} locale={locale} pack={pack} />}
+                  {pack === undefined || row.pack?.tipOnly ? null : <PackExternalVerify codes={verifyCodes} locale={locale} pack={pack} />}
                   {preferences.removed[row.key] !== undefined ? <p className="text-xs text-muted-foreground">{zh ? '已移除项目的依据或方案有变化，请核对。' : 'The evidence or plan for this removed item changed. Review it.'}</p> : conflicts.has(row.key) && needsReview(row.key) ? <p className="text-xs text-muted-foreground">{zh ? '新建议与医生填写内容不同，请核对。' : 'The new suggestion differs from your entry. Review this item.'}</p> : null}
                 </div>
               </div>
@@ -773,8 +837,8 @@ export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevisio
                 {itemActions?.(row.value)}
                 {canManualEdit ? <Button aria-label={`${zh ? (kind === 'diagnosis' ? '编辑诊断' : '编辑药品') : (kind === 'diagnosis' ? 'Edit diagnosis' : 'Edit medication')} ${row.label}`} disabled={disabled || submission.isPending} onClick={() => onManualEdit(row.value)} size="xs" type="button" variant="ghost">{hideDuplicateAdjustButton ? (zh ? '编辑' : 'Edit') : zh ? (kind === 'diagnosis' ? '编辑诊断' : '编辑药品') : (kind === 'diagnosis' ? 'Edit diagnosis' : 'Edit medication')}</Button> : null}
                 {showAdjustButton ? <Button onClick={() => openEditor(row)} size="xs" type="button" variant="ghost">{needsReview(row.key) ? zh ? '核对' : 'Review' : zh ? '调整' : 'Edit'}</Button> : null}
-                {row.pack !== undefined && !packDismissTarget ? null : <Button aria-label={`${(row.pack === undefined ? undefined : packDismissLabel(row.pack)) ?? (zh ? '移除' : 'Remove ')}${row.label}`} className="text-muted-foreground hover:text-destructive" disabled={submission.isPending || packDismiss.isPending} onClick={() => {
-                  if (packDismissTarget) { packDismiss.reset(); setDismissingKey(row.key); return }
+                {row.pack !== undefined && !packDismissTarget ? null : <Button aria-label={`${removeLabel}${zh ? '' : ' '}${row.label}`} className="text-muted-foreground hover:text-destructive" data-agent-confirm={row.pack?.tipOnly ? removeLabel : undefined} disabled={submission.isPending || packDismiss.isPending} onClick={() => {
+                  if (row.pack !== undefined) { dismissPackRow(row.key, row.pack); return }
                   if (row.value.source === 'manual' && manualKeys.has(row.key) && onManualRemove !== undefined) {
                     onManualRemove(row.value)
                     const automatic = visible?.items.find(item => identity(item) === row.key)
@@ -788,11 +852,11 @@ export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevisio
                   update(previous => ({ ...previous, removed: { ...previous.removed, [row.key]: removalSignature(baseRows.find(base => base.key === row.key) ?? row) }, edits: Object.fromEntries(Object.entries(previous.edits).filter(([key]) => key !== row.key)) }))
                 }} size="xs" type="button" variant="ghost">{removeLabel}</Button>}
               </div>
-              {dismissForm(row.key)}
+              {dismissFeedback(row.key, row.pack)}
             </div></DoctorDraftItem>
           })}
         </div>}
-        {pack === undefined ? null : displayRows.map(row => <PackPendingRow key={row.key} locale={locale} onDismiss={row.dismiss === undefined ? undefined : () => { packDismiss.reset(); setDismissingKey(row.key) }} pack={pack} row={row}>{dismissForm(row.key)}</PackPendingRow>)}
+        {pack === undefined ? null : displayRows.map(row => renderReadOnlyRow(row, pack))}
         {pack === undefined ? null : <PackSettledRows locale={locale} pack={pack} rows={settledRows} />}
         {dismissedItems.map(item => <PackDismissedLine data-pack-dismissed="" key={item.id} label={item.label} locale={locale} note={item.note} />)}
         {!rolesValid && available.length > 0 ? <p className="text-xs text-muted-foreground">{zh ? '请核对主次诊断，保留一条主诊断。' : 'Review the diagnosis roles and keep one primary diagnosis.'}</p> : null}
@@ -800,6 +864,7 @@ export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevisio
       </CardContent>}
       {pendingDetailVisible || compactSettled ? null : confirmationControls}
     </Card>
+    {advisories}
     {inlineEditing ? orderDetails.host === null || activeEditing === undefined ? null : createPortal(
       <section aria-label={zh ? '待开具项目详情' : 'Pending item details'} className="flex min-w-0 flex-col gap-4 rounded-lg border p-4">
         <h4 className="font-semibold">{activeEditing.label}</h4>

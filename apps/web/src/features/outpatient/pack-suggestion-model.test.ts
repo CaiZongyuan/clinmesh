@@ -72,8 +72,8 @@ describe('packSuggestionRows', () => {
       dismiss: { cardId: 'rec-1', packId: 'p-1' }, label: '家族性高胆固醇血症（FH）（待排）', state: 'pending', subtitle: 'LDL-C 5.5 mmol/L（2023）', tipOnly: true,
     })])
     expect(rows[0]!.value).toBeUndefined()
-    expect(packDismissLabel(rows[0]!)).toBe('忽略')
-    expect(packDismissLabel({ tipOnly: false })).toBeUndefined()
+    expect(packDismissLabel(rows[0]!, true)).toBe('忽略')
+    expect(packDismissLabel({ kind: 'laboratory', tipOnly: false }, true)).toBeUndefined()
   })
 
   it('识别卡的建议检查进待开具检验，只提示且可勾选；已不采纳的卡不出行', () => {
