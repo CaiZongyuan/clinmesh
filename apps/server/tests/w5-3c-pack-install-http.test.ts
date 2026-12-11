@@ -76,13 +76,13 @@ async function open(root = directory(), trustStore = new DiseasePackTrustStore()
   }
   return { root, runtime, cookie, admin, login, install, list, packs: clinical.diseasePacks, exam: clinical.diseasePackExam }
 }
-function signedCandidate() {
+function signedCandidate(manifestChanges: Record<string, unknown> = {}) {
   const keys = generateKeyPairSync('ed25519')
-  const artifact = candidate({}, { publisher: 'synthetic-publisher', signingKeyId: 'key-1' })
+  const artifact = candidate({}, { publisher: 'synthetic-publisher', signingKeyId: 'key-1', ...manifestChanges })
   const files = new Map(artifact.files)
   files.set('signature.json', Buffer.from(JSON.stringify({ algorithm: 'Ed25519', keyId: 'key-1', signature: sign(null, Buffer.from(serializeDiseasePackSigningPayload({ manifest: artifact.manifest, files: artifact.checksums })), keys.privateKey).toString('base64') })))
   const trust = new DiseasePackTrustStore([{ publisher: 'synthetic-publisher', keyId: 'key-1', algorithm: 'Ed25519', publicKey: keys.publicKey.export({ format: 'pem', type: 'spki' }).toString() }])
-  return { artifact: assembleDiseasePackArtifact(files), trust }
+  return { artifact: assembleDiseasePackArtifact(files), trust, keys }
 }
 async function rejected(response: Response, code: string, status = 422) {
   expect(response.status, await response.clone().text()).toBe(status)
@@ -331,6 +331,28 @@ describe('W5-3c 正式管理员安装', () => {
       terminologyDependencies: [{ id: source.sourceId, version: source.upstreamVersion, releaseId: release.releaseId }],
       referenceDataDependencies: [{ id: release.releaseId, version: release.releaseId, releaseId: release.releaseId }],
     } } })
+  }, 60_000)
+
+  it.each(['sandbox', 'live'] as const)('%s 可选资料缺失如实记入安装和版本查询，必需资料缺失仍拒绝', async world => {
+    const dependencies = {
+      terminologyDependencies: [{ id: 'cn-health-loinc-zh-cn', versionRange: '*', optional: true }],
+      referenceDataDependencies: [{ id: 'unavailable-reference-release', versionRange: '2026.r1', optional: true }],
+    }
+    const signed = signedCandidate(dependencies)
+    const w = await open(directory(), signed.trust, world)
+    const response = await w.install(await archive(signed.artifact))
+    expect(response.status, await response.clone().text()).toBe(200)
+    const expected = [
+      { kind: 'terminology', id: 'cn-health-loinc-zh-cn', versionRange: '*' },
+      { kind: 'reference-data', id: 'unavailable-reference-release', versionRange: '2026.r1' },
+    ]
+    expect(await response.json()).toMatchObject({ version: { compatibility: { compatible: true, terminologyDependencies: [], referenceDataDependencies: [], missingOptionalDependencies: expected } } })
+    expect(await w.list()).toEqual(expect.arrayContaining([expect.objectContaining({ packId: signed.artifact.manifest.id, compatibility: expect.objectContaining({ missingOptionalDependencies: expected }) })]))
+    const files = new Map(signed.artifact.files)
+    const manifest = { ...signed.artifact.manifest, id: 'required-reference', terminologyDependencies: [{ id: 'cn-health-loinc-zh-cn', versionRange: '*', optional: false }] }
+    files.set('manifest.json', Buffer.from(JSON.stringify(manifest)))
+    files.set('signature.json', Buffer.from(JSON.stringify({ algorithm: 'Ed25519', keyId: 'key-1', signature: sign(null, Buffer.from(serializeDiseasePackSigningPayload({ manifest, files: signed.artifact.checksums })), signed.keys.privateKey).toString('base64') })))
+    await rejected(await w.install(await archive(assembleDiseasePackArtifact(files))), 'PACK_INCOMPATIBLE')
   }, 60_000)
 
   it('实际发行版和包依赖不足、考卷失败、编码/归档非法及客户端信任伪造均不登记', async () => {

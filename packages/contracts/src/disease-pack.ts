@@ -408,6 +408,7 @@ export const diseasePackDependencySchema = z.object({
 export const diseasePackReferenceDependencySchema = z.object({
   id: boundedCode,
   versionRange: z.string().trim().min(1).max(64),
+  optional: z.boolean().optional(),
 }).strict()
 export type DiseasePackReferenceDependency = z.infer<typeof diseasePackReferenceDependencySchema>
 
@@ -570,6 +571,9 @@ export const diseasePackCompatibilitySchema = z.strictObject({
   packDependencies: z.array(z.strictObject({ packId: diseasePackSlugSchema, version: z.string().min(1).max(64), contentHash: diseasePackSha256Schema })).max(32),
   terminologyDependencies: z.array(z.strictObject({ id: boundedCode, version: boundedCode, releaseId: boundedCode })).max(32),
   referenceDataDependencies: z.array(z.strictObject({ id: boundedCode, version: boundedCode, releaseId: boundedCode })).max(32),
+  missingOptionalDependencies: z.array(z.strictObject({
+    kind: z.enum(['terminology', 'reference-data']), id: boundedCode, versionRange: z.string().min(1).max(64),
+  })).max(64).optional(),
 })
 export type DiseasePackCompatibility = z.infer<typeof diseasePackCompatibilitySchema>
 

@@ -3064,8 +3064,8 @@ const operationCliMetadataList = [
     requirements: { expectedVersions: false, idempotency: 'required' },
     risk: 'high-risk-write',
     roles: ['administrator'],
-    summary: '管理员人类提交受限 archiveBase64，依次校验归档、签名、实际平台及包/资料依赖、不可变版本与历史算子锁、真实制品考卷；先发布内容寻址资产，再原子登记版本/回执/审计，安装不启用；live 拒绝未签名，两个世界的错误或不受信签名均不降级。PACK_ARCHIVE_REJECTED/PACK_SIGNATURE_INVALID/PACK_PUBLISHER_UNTRUSTED/PACK_INCOMPATIBLE/PACK_EXAM_FAILED 为 422；PACK_VERSION_CONTENT_CONFLICT/PACK_OPERATOR_VERSION_CONFLICT 为 409；先以原幂等键恢复回执，禁止换键重复提交；制品文件必须与数据库一同备份',
-    version: 1,
+    summary: '管理员人类提交受限 archiveBase64，依次校验归档、签名、实际平台及包/资料依赖、不可变版本与历史算子锁、真实制品考卷；先发布内容寻址资产，再原子登记版本/回执/审计，安装不启用；live 拒绝未签名，两个世界的错误或不受信签名均不降级。显式 optional 资料缺失写入 compatibility.missingOptionalDependencies，必需依赖缺失仍 PACK_INCOMPATIBLE；种子不冒充全量。PACK_ARCHIVE_REJECTED/PACK_SIGNATURE_INVALID/PACK_PUBLISHER_UNTRUSTED/PACK_INCOMPATIBLE/PACK_EXAM_FAILED 为 422；PACK_VERSION_CONTENT_CONFLICT/PACK_OPERATOR_VERSION_CONFLICT 为 409；先以原幂等键恢复回执，禁止换键重复提交；制品文件必须与数据库一同备份',
+    version: 2,
   },
   {
     cliPath: ['admin', 'disease-packs', 'versions', 'list'],
@@ -3074,8 +3074,8 @@ const operationCliMetadataList = [
     requirements: { expectedVersions: false, idempotency: 'none' },
     risk: 'read',
     roles: ['administrator'],
-    summary: '按当前工作区及可选 packId 只读查询全部不可变已安装版本、原清单/签名、兼容与成功考卷证据、历史算子锁、内容寻址 artifactKey 与安装署名；跨 Epoch 保留，安装记录不代表已启用；不提供删除或改写入口',
-    version: 1,
+    summary: '按当前工作区及可选 packId 只读查询全部不可变已安装版本、原清单/签名、兼容与成功考卷证据、历史算子锁、内容寻址 artifactKey 与安装署名；兼容快照 missingOptionalDependencies 如实列出 optional 资料缺失，种子不冒充全量；跨 Epoch 保留，安装记录不代表已启用；不提供删除或改写入口',
+    version: 2,
   },
   {
     cliPath: ['admin', 'disease-packs', 'trusted-publishers', 'list'],

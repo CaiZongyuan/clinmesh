@@ -134,19 +134,24 @@ export class DiseasePackInstallService {
       else packDependencies.push({ packId: available.packId, version: available.packVersion, contentHash: available.contentHash })
     }
     const release = this.options.referenceData?.current()
-    const resolveReferences = (dependencies: typeof manifest.terminologyDependencies) => dependencies.flatMap(dependency => {
+    const missingOptionalDependencies: NonNullable<DiseasePackCompatibility['missingOptionalDependencies']> = []
+    const resolveReferences = (kind: 'terminology' | 'reference-data', dependencies: typeof manifest.terminologyDependencies) => dependencies.flatMap(dependency => {
       const candidates = release === undefined ? [] : [
         { id: release.releaseId, version: release.releaseId, releaseId: release.releaseId },
         ...release.sources.map(source => ({ id: source.sourceId, version: source.upstreamVersion, releaseId: release.releaseId })),
       ]
-      const available = candidates.find(item => item.id === dependency.id && (item.version === dependency.versionRange
+      const available = candidates.find(item => item.id === dependency.id && (dependency.versionRange === '*' || item.version === dependency.versionRange
         || (semver.valid(item.version) !== null && semver.validRange(dependency.versionRange) !== null && semver.satisfies(item.version, dependency.versionRange))))
-      if (available === undefined) { missing.push(`资料 ${dependency.id}@${dependency.versionRange}`); return [] }
+      if (available === undefined) {
+        if (dependency.optional === true) missingOptionalDependencies.push({ kind, id: dependency.id, versionRange: dependency.versionRange })
+        else missing.push(`资料 ${dependency.id}@${dependency.versionRange}`)
+        return []
+      }
       return [available]
     })
-    const terminologyDependencies = resolveReferences(manifest.terminologyDependencies)
-    const referenceDataDependencies = resolveReferences(manifest.referenceDataDependencies)
+    const terminologyDependencies = resolveReferences('terminology', manifest.terminologyDependencies)
+    const referenceDataDependencies = resolveReferences('reference-data', manifest.referenceDataDependencies)
     if (missing.length > 0) throw new DiseasePackValidationError('PACK_INCOMPATIBLE', `缺少兼容条件：${missing.join('；')}`, 422)
-    return diseasePackCompatibilitySchema.parse({ compatible: true, platformVersion, packDependencies, terminologyDependencies, referenceDataDependencies })
+    return diseasePackCompatibilitySchema.parse({ compatible: true, platformVersion, packDependencies, terminologyDependencies, referenceDataDependencies, missingOptionalDependencies })
   }
 }

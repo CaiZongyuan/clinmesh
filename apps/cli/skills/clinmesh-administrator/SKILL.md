@@ -115,7 +115,7 @@ clinmesh admin disease-packs versions list --pack-id <pack-id>
 
 输入只接受 `archiveBase64`。归档前后分别限制编码长度与解码后 16 MiB 大小，不接受 URL、本机路径、公钥或 `trustLevel`。`live` 必须有当前受信发布者签名；`sandbox` 仅在没有签名且 `signingKeyId=null` 时接收开发包。有签名却无效或不受信时，两个世界都失败。原始对象、目录和旧激活入口不能绕过 live 信任边界。
 
-安装响应为 `installed` 与 `version`；版本查询返回 `items`，包含原 `manifest`/`signature`、`compatibility`、`examResult`、`operatorLocks`、`artifactKey`、信任和安装署名。制品考卷实际执行算子和全部公共陷阱，零模型调用；兼容性使用实际平台版本、当前工作区已安装依赖及实际参考发行版/来源，不把最小种子解释为全量术语库，也不联网获取依赖。查询当前生效包继续使用原临床目录，不能以安装顺序推断生效版本。
+安装响应为 `installed` 与 `version`；版本查询返回 `items`，包含原 `manifest`/`signature`、`compatibility`、`examResult`、`operatorLocks`、`artifactKey`、信任和安装署名。`terminologyDependencies` / `referenceDataDependencies` 可显式声明 `optional: true`；缺失的可选资料保存在安装时兼容快照 `compatibility.missingOptionalDependencies`，含 `kind`、`id` 和 `versionRange`，查询时如实返回，不伪装为已满足。必需依赖缺失仍拒绝安装；最小参考种子仅能满足它自身的明确发行标识。制品考卷实际执行算子和全部公共陷阱，零模型调用；兼容性使用实际平台版本、当前工作区已安装依赖及实际参考发行版/来源，不把最小种子解释为全量术语库，也不联网获取依赖。查询当前生效包继续使用原临床目录，不能以安装顺序推断生效版本。
 
 超时或连接中断时，先以原幂等键恢复原回执，再决定是否重发同一输入；不要换键重复安装。`PACK_ARCHIVE_REJECTED` 表示编码、大小或归档布局不合规；`PACK_SIGNATURE_INVALID` 表示校验和或签名无效；`PACK_PUBLISHER_UNTRUSTED` 表示当前发布者/密钥未受信或 live 收到未签名制品；`PACK_INCOMPATIBLE` 列出缺少的平台、包或资料依赖，交部署方核对实际发行版；`PACK_EXAM_FAILED` 表示考卷未通过。上述错误为 422，不登记版本。409 `PACK_VERSION_CONTENT_CONFLICT` 须保留既有包版本并为新内容升包版本；409 `PACK_OPERATOR_VERSION_CONFLICT` 须为改变的实现升算子版本，停用、重启或换工作区都不能解除历史锁。文件或提交故障先核对回执，再以原键和同一制品续跑，禁止手工覆盖内容寻址文件。备份必须包含数据库和 `disease-pack-artifacts/disease-packs/` 的全部历史字节，详见[部署指南](../../../../docs/guides/deployment.md#专病包制品安装与备份)。
 

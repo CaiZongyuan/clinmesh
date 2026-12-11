@@ -15,6 +15,15 @@ import {
 } from '../src/disease-pack.ts'
 
 const SHA_A = 'a'.repeat(64)
+
+it('资料依赖可显式选用 optional，历史清单不补字段且仍拒绝任意依赖扩展', () => {
+  const legacy = buildBaseManifest({ terminologyDependencies: [{ id: 'synthetic-release', versionRange: '1.0.0' }] })
+  expect(diseasePackManifestSchema.parse(legacy)).toEqual(legacy)
+  const optional = buildBaseManifest({ referenceDataDependencies: [{ id: 'synthetic-release', versionRange: '*', optional: true }] })
+  expect(diseasePackManifestSchema.parse(optional)).toEqual(optional)
+  expect(diseasePackManifestSchema.safeParse(buildBaseManifest({ referenceDataDependencies: [{ id: 'synthetic-release', versionRange: '*', optional: 'true' }] })).success).toBe(false)
+  expect(diseasePackManifestSchema.safeParse(buildBaseManifest({ referenceDataDependencies: [{ id: 'synthetic-release', versionRange: '*', publicKey: 'forbidden' }] })).success).toBe(false)
+})
 const SHA_B = 'b'.repeat(64)
 
 function buildBaseManifest(overrides: Record<string, unknown> = {}) {
