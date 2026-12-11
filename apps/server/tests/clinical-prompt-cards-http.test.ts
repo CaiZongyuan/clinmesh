@@ -392,7 +392,7 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     expect(comparison).toMatchObject({
       contentHash: fixture.runtime.workflow.diseasePacks.registry.getEffective('coronary-cad').contentHash,
       declarationId: 'ldl-follow-up', operatorId: 'ldl-comparison', operatorVersion: 1,
-      packId: 'coronary-cad', packVersion: '2026-12-10.r2',
+      packId: 'coronary-cad', packVersion: '2026-12-10.r3',
       result: { kind: 'comparison', itemCode: '13457-7', unit: 'mmol/L', delta: -2.35,
         baseline: { value: 3.6, measuredAt: '2026-08-20T00:00:00.000Z' }, latest: { value: 1.25, measuredAt: '2026-08-24T00:00:00.000Z' } },
     })

@@ -780,7 +780,7 @@ describe('W5-1b Disease Pack Declarations & Read Port', () => {
       {
         matchedTriggerIds: ['acute-chest-pain-workup'],
         packId: 'coronary-cad',
-        version: '2026-12-10.r2',
+        version: '2026-12-10.r3',
       },
     ])
 
