@@ -863,6 +863,16 @@ describe('结构化指令卡片与恢复界面', () => {
 })
 
 describe('右栏一行回执与门诊旧私稿迁入横幅（B2 / B6）', () => {
+  it('住院多字段提议按医嘱组计数，并从服务端回执定位该组而不是首条同名字段', () => {
+    const entries = [makeDraft({ draftId: 'entry-kind', fieldPath: 'inpatientOrder.kind', value: 'service', sourceReferences: [] }), makeDraft({ draftId: 'entry-quantity', fieldPath: 'inpatientOrder.doseQuantity', value: 2, sourceReferences: [] })]
+    const group = makeGroup({ groupId: 'second-order', groupKind: 'inpatient-order', orderAction: 'issue', stepNo: 5, agentDrafts: entries })
+    const blocks: AgentContentBlock[] = [{ type: 'tool-call', callId: 'inpatient-call', name: 'clinical_changeset_propose', status: 'done', argumentsJson: JSON.stringify({ proposals: [{ groupKind: 'inpatient-order', orderAction: 'issue', entries: entries.map(entry => ({ fieldPath: entry.fieldPath, value: entry.value })) }] }), output: JSON.stringify({ data: { changeset: { ...makeChangeset([group]), subjectKind: 'inpatient', subjectId: 'admission-1' }, appliedDraftIds: entries.map(entry => entry.draftId), precheckByGroup: { 'second-order': entries[0]!.precheck } } }) }]
+    render(<AssistantProposalReceipt blocks={blocks} locale="zh-CN" />)
+    expect(screen.getByText('已在中栏起草：住院医嘱 1 条')).toBeDefined()
+    fireEvent.click(screen.getByRole('button', { name: '定位' }))
+    expect(useClinicalProposalLocatorStore.getState().request?.target).toMatchObject({ section: 'orders', groupId: 'second-order', fieldPath: 'inpatientOrder.kind' })
+  })
+
   it('多次 clinical_changeset_propose 合并为一行带“定位”链接的回执，不含修订号、时间戳或采纳签批按钮', () => {
     const blocks: AgentContentBlock[] = [
       {

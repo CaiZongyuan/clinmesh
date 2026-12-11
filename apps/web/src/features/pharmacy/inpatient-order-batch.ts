@@ -1,3 +1,4 @@
+import type { InpatientAdmission } from '@clinmesh/contracts/inpatient'
 import { registerSignOutCleanup } from '../../shell/sign-out-cleanup.ts'
 import { registerWriteIntentSettler, writeIntentStorageError } from '../../shell/write-intent-settlement.ts'
 import { sessionContextSchema, type SessionContext } from '@clinmesh/contracts/his'
@@ -62,6 +63,18 @@ function readRecord(key: string, scope: Scope): BatchRecord | null {
   assertBinding(record)
   return record
 }
+export function legacyStopDraftKey(session: SessionContext, admission: Pick<InpatientAdmission, 'id' | 'patientId'>) {
+  return storageKey(inpatientOrderBatchScope(session, admission.patientId, admission.id, 'request-stop'))
+}
+
+export function readLegacyStopDraft(session: SessionContext, admission: InpatientAdmission) {
+  const scope = inpatientOrderBatchScope(session, admission.patientId, admission.id, 'request-stop')
+  const key = legacyStopDraftKey(session, admission), record = readRecord(key, scope)
+  return { key, hasUnresolvedAttempt: record?.items.some(item => item.status === 'unknown') === true,
+    rows: record?.rows.map(row => ({ id: row.id, display: row.order.display, orderId: row.order.id, expectedOrderVersion: row.order.version, reason: row.reasonOverride ?? record.commonReason })) ?? [],
+    attempts: record?.items.flatMap(item => item.status === 'unknown' && item.command.operation === 'inpatient.order.request-stop' ? [{ command: item.command, idempotencyKey: item.idempotencyKey, display: item.row.order.display }] : []) ?? [] }
+}
+
 export function inpatientOrderBatchScope(session: SessionContext, patientId: string, admissionId: string, action: Scope['action'] = 'verify'): Scope {
   return scopeSchema.parse({ accountId: session.user.id, actor: session.actor, patientId, admissionId, action })
 }

@@ -6,16 +6,12 @@ import { sessionContextSchema, type SessionContext } from '@clinmesh/contracts/h
 import type { InpatientAdmission } from '@clinmesh/contracts/inpatient'
 import {
   inpatientFullClinicalResponseSchema,
-  type inpatientMedicationSchema,
-  type inpatientServiceSchema,
 } from '@clinmesh/contracts/inpatient-clinical'
 import {
   inpatientInvestigationResponseSchema,
-  type inpatientInvestigationCatalogSchema,
 } from '@clinmesh/contracts/inpatient-investigations'
 import {
   orderSetTemplateIdSchema,
-  type OrderSetDraft,
 } from '@clinmesh/contracts/order-set-templates'
 import { createDraftDiscard } from '../../shell/draft-discard.ts'
 import {
@@ -26,12 +22,10 @@ import {
 import {
   investigationAttemptSchema,
   investigationDraftRowSchema,
-  type InvestigationDraftRow,
 } from '../diagnostics/index.ts'
 import {
   orderAttemptSchema,
   orderDraftRowSchema,
-  type OrderDraftRow,
 } from '../pharmacy/index.ts'
 
 export const postopDraftPrefix = 'clinmesh.inpatient-postop-drafts:v1:'
@@ -87,11 +81,6 @@ export function readPostopDraft(key: string, admissionId: string): PostopDraft {
   return draft
 }
 
-export function savePostopDraft(key: string, draft: PostopDraft): void {
-  discard.ensureCleared()
-  sessionStorage.setItem(key, JSON.stringify(draft))
-}
-
 const postopScopeSchema = z.tuple([
   z.string().min(1),
   sessionContextSchema.shape.actor.strict(),
@@ -116,152 +105,17 @@ function postopKeysForAdmission(session: SessionContext, admissionId: string): s
   })
 }
 
-export function hydratePostopDraft(
-  current: PostopDraft,
-  draft: OrderSetDraft,
-  context: {
-    medications: readonly z.infer<typeof inpatientMedicationSchema>[]
-    services: readonly z.infer<typeof inpatientServiceSchema>[]
-    investigationItems: readonly z.infer<typeof inpatientInvestigationCatalogSchema>['items'][number][]
-    surgeryExecutionId: string
-  },
-): PostopDraft {
-  const blockedOrderIds = new Set(
-    draft.items.flatMap(item =>
-      (item.kind === 'medication' || item.kind === 'service')
-      && (item.disposition === 'excluded' || item.disposition === 'skipped')
-      && item.matchedCatalogId !== null
-        ? [`${item.kind}:${item.matchedCatalogId}`]
-        : []),
-  )
-  const blockedInvIds = new Set(
-    draft.items.flatMap(item =>
-      (item.kind === 'laboratory' || item.kind === 'examination')
-      && (item.disposition === 'excluded' || item.disposition === 'skipped')
-      && item.matchedCatalogId !== null
-        ? [`${item.kind}:${item.matchedCatalogId}`]
-        : []),
-  )
-  const orders: OrderDraftRow[] = current.orders.filter(
-    row => row.attempt !== undefined || !blockedOrderIds.has(`${row.pick.kind}:${row.pick.item.id}`),
-  )
-  const investigations: InvestigationDraftRow[] = current.investigations.filter(
-    row => row.attempt !== undefined || !blockedInvIds.has(`${row.item.kind}:${row.item.id}`),
-  )
-
-  for (const entry of draft.items) {
-    const candidate = entry.candidate
-    if (candidate === null) continue
-    const needsReview = entry.disposition === 'needs-review'
-
-    if (candidate.kind === 'medication' && candidate.inpatient !== null) {
-      const existingIndex = orders.findIndex(
-        row => row.pick.kind === 'medication' && row.pick.item.id === candidate.catalogItemId,
-      )
-      if (existingIndex !== -1) {
-        const existing = orders[existingIndex]!
-        if (!existing.attempt) {
-          orders[existingIndex] = {
-            ...existing,
-            surgeryExecutionId: context.surgeryExecutionId,
-            ...(needsReview ? { selected: false } : {}),
-            ...(!existing.instructions && candidate.instructionsZh ? { instructions: candidate.instructionsZh } : {}),
-          }
-        }
-        continue
-      }
-      const catalogMedication = context.medications.find(med => med.id === candidate.catalogItemId)
-      if (!catalogMedication || orders.length >= postopOrderLimit) continue
-      orders.push({
-        id: globalThis.crypto.randomUUID(),
-        pick: { kind: 'medication', item: catalogMedication },
-        selected: !needsReview,
-        duration: candidate.inpatient.duration,
-        doseText: candidate.doseText,
-        frequencyCode: candidate.frequencyCode,
-        routeCode: candidate.routeCode,
-        ...(candidate.instructionsZh ? { instructions: candidate.instructionsZh } : {}),
-        surgeryExecutionId: context.surgeryExecutionId,
-      })
-      continue
-    }
-
-    if (candidate.kind === 'service') {
-      const existingIndex = orders.findIndex(
-        row => row.pick.kind === 'service' && row.pick.item.id === candidate.serviceId,
-      )
-      if (existingIndex !== -1) {
-        const existing = orders[existingIndex]!
-        if (!existing.attempt) {
-          orders[existingIndex] = {
-            ...existing,
-            serviceQuantity: candidate.quantity,
-            surgeryExecutionId: context.surgeryExecutionId,
-            ...(needsReview ? { selected: false } : {}),
-          }
-        }
-        continue
-      }
-      const catalogService = context.services.find(svc => svc.id === candidate.serviceId)
-      if (!catalogService || orders.length >= postopOrderLimit) continue
-      orders.push({
-        id: globalThis.crypto.randomUUID(),
-        pick: { kind: 'service', item: catalogService },
-        selected: !needsReview,
-        duration: candidate.duration,
-        doseText: '',
-        serviceQuantity: candidate.quantity,
-        surgeryExecutionId: context.surgeryExecutionId,
-      })
-      continue
-    }
-
-    if (candidate.kind === 'laboratory' || candidate.kind === 'examination') {
-      const catalogId = candidate.kind === 'laboratory' ? candidate.catalogItemId : candidate.serviceId
-      const existingIndex = investigations.findIndex(
-        row => row.item.kind === candidate.kind && row.item.id === catalogId,
-      )
-      if (existingIndex !== -1) {
-        const existing = investigations[existingIndex]!
-        if (!existing.attempt) {
-          investigations[existingIndex] = {
-            ...existing,
-            surgeryExecutionId: context.surgeryExecutionId,
-            ...(needsReview ? { selected: false } : {}),
-          }
-        }
-        continue
-      }
-      if (investigations.length >= postopInvestigationLimit) continue
-      const catalogItem = context.investigationItems.find(
-        item => item.kind === candidate.kind && item.id === catalogId,
-      ) ?? {
-        available: true,
-        display: candidate.display,
-        id: catalogId,
-        indicationCodes: candidate.kind === 'laboratory' ? candidate.indicationCodes : [],
-        kind: candidate.kind,
-        priceFen: candidate.priceFen,
-        version: candidate.catalogVersion,
-      }
-      investigations.push({
-        id: globalThis.crypto.randomUUID(),
-        item: catalogItem,
-        indicationCode: candidate.kind === 'laboratory' ? candidate.indicationCode : '',
-        indication: candidate.kind === 'examination' ? candidate.indication : '',
-        selected: !needsReview,
-        surgeryExecutionId: context.surgeryExecutionId,
-      })
-    }
-  }
-
-  return postopDraftSchema.parse({
-    templateId: draft.template.id,
-    templateFingerprint: draft.fingerprint,
-    orders,
-    investigations,
-    successes: current.successes,
+export function readLegacyPostopDrafts(session: SessionContext, admission: Pick<InpatientAdmission, 'id' | 'patientId'>) {
+  const invalidKeys: string[] = []
+  const drafts = postopKeysForAdmission(session, admission.id).flatMap(key => {
+    const scope = postopScopeSchema.parse(JSON.parse(decodeURIComponent(key.slice(postopDraftPrefix.length))))
+    if (scope[2] !== admission.patientId) return []
+    try {
+      const draft = readPostopDraft(key, admission.id)
+      return [{ key, draft: { ...draft, orders: draft.orders.map(row => ({ ...row, surgeryExecutionId: row.surgeryExecutionId ?? scope[4] })), investigations: draft.investigations.map(row => ({ ...row, surgeryExecutionId: row.surgeryExecutionId ?? scope[4] })) } }]
+    } catch { invalidKeys.push(key); return [] }
   })
+  return { drafts, invalidKeys }
 }
 
 /** 先持久消费原术后医嘱/检查行，再解除共享写意图；同键重读可安全重复。 */

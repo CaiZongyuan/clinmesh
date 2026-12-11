@@ -4,6 +4,7 @@ import {
   isPhysicalExamFindingFieldPath,
   isPhysicalExamMeasurementFieldPath,
   physicalExamMeasurementItemSchema,
+  proposeClinicalChangesetDataSchema,
   type ChangesetAgentDraftEntry,
   type ChangesetSignPreviewGroupResult,
   type ChangesetSignPreviewIssue,
@@ -486,9 +487,10 @@ export function formatChangesetGroupLabel(
 
 export interface ProposalReceiptTarget {
   readonly targetKind: 'field' | 'section' | 'sign-bar'
-  readonly section?: OutpatientChangesetSection | 'orders' | 'discharge' | undefined
+  readonly section?: OutpatientChangesetSection | 'orders' | 'discharge' | 'investigations' | undefined
   readonly investigationKind?: ClinicalChangesetInvestigationKind | undefined
   readonly fieldPath?: string | undefined
+  readonly groupId?: string | undefined
   readonly groupKind?: ClinicalChangesetGroupKind | undefined
 }
 
@@ -593,6 +595,7 @@ export function extractProposalReceiptsFromBlocks(
   let firstDraftTarget: ProposalReceiptTarget | undefined
   let draftCallCount = 0
   let tier2ActionCount = 0
+  const countedOrderGroups = new Set<string>()
 
   for (const block of blocks) {
     if (block.type !== 'tool-call' || block.status !== 'done' || block.isError === true) continue
@@ -601,6 +604,8 @@ export function extractProposalReceiptsFromBlocks(
       draftCallCount += 1
       const args = unwrapProposalArgs(parseJsonSafe(block.argumentsJson))
       const proposals = Array.isArray(args?.proposals) ? args.proposals : []
+      const output = unwrapProposalArgs(parseJsonSafe(block.output))
+      const result = proposeClinicalChangesetDataSchema.safeParse(output?.data ?? output)
       let countedInBlock = 0
 
       for (const rawProposal of proposals) {
@@ -608,6 +613,8 @@ export function extractProposalReceiptsFromBlocks(
         const proposal = rawProposal as {
           readonly groupKind?: unknown
           readonly investigationKind?: unknown
+          readonly orderAction?: unknown
+          readonly groupId?: unknown
           readonly entries?: unknown
         }
         const groupKind = typeof proposal.groupKind === 'string'
@@ -628,16 +635,20 @@ export function extractProposalReceiptsFromBlocks(
             value: rec.value,
           })
         }).length
-        const increment = Math.max(safeEntryCount, entries.length > 0 ? 0 : 1)
-        if (increment <= 0) continue
-
+        const entryCount = Math.max(safeEntryCount, entries.length > 0 ? 0 : 1)
+        if (entryCount <= 0) continue
+        const suppliedGroupId = typeof proposal.groupId === 'string' ? proposal.groupId : undefined
+        const responseGroup = result.success ? result.data.changeset.groups.find(group => suppliedGroupId ? group.groupId === suppliedGroupId : group.groupKind === groupKind && group.orderAction === (proposal.orderAction ?? null) && group.agentDrafts.some(draft => result.data.appliedDraftIds.includes(draft.draftId))) : undefined
+        const groupId = responseGroup?.groupId ?? suppliedGroupId
+        const increment = groupKind === 'inpatient-order' ? 1 : entryCount
         countedInBlock += increment
         const bucketKey: DraftBucketKey = groupKind === 'investigation-batch'
           ? `investigation:${investigationKind ?? 'laboratory'}`
           : groupKind === 'longitudinal-action'
             ? 'clinical-note'
             : groupKind
-        bucketCounts.set(bucketKey, (bucketCounts.get(bucketKey) ?? 0) + increment)
+        if (groupKind !== 'inpatient-order' || !groupId || !countedOrderGroups.has(groupId)) bucketCounts.set(bucketKey, (bucketCounts.get(bucketKey) ?? 0) + increment)
+        if (groupKind === 'inpatient-order' && groupId) countedOrderGroups.add(groupId)
 
         if (firstDraftTarget === undefined) {
           const firstEntry = entries.find(
@@ -645,9 +656,10 @@ export function extractProposalReceiptsFromBlocks(
           ) as { readonly fieldPath?: string } | undefined
           firstDraftTarget = {
             targetKind: firstEntry?.fieldPath !== undefined ? 'field' : 'section',
-            section: mapGroupToTargetSection(groupKind),
+            section: groupKind === 'inpatient-order' && proposal.orderAction === 'investigation-issue' ? 'investigations' : mapGroupToTargetSection(groupKind),
             investigationKind,
             fieldPath: firstEntry?.fieldPath,
+            ...(groupId ? { groupId } : {}),
             groupKind,
           }
         }

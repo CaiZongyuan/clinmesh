@@ -12,6 +12,8 @@ export {
   rejectSubjectAgentActionProposal,
   signClinicalChangeset,
 } from './api.ts'
+export { applyInpatientOrderSet } from './inpatient-order-set.ts'
+export { InpatientChangesetBoundary, InpatientChangesetRecovery, InpatientChangesetSigning, InpatientDraftFields, inpatientGroupEdit, useInpatientChangeset } from './inpatient-changeset.tsx'
 export { AssistantProposalReceipt } from './assistant-proposal-receipt.tsx'
 export {
   ChangesetRecoveryPanel,

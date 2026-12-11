@@ -27,7 +27,7 @@ import { reportDraftKey, reportIdentity, reportRecords, reportScope, reportSnaps
   type ReportRecord, type ReportRow } from './inpatient-report-reader-drafts.ts'
 export type InpatientReportReaderProps = { admission: InpatientAdmission; session: SessionContext; locale: WorkspaceLocale;
   write: ReturnType<typeof useInpatientWriteIntent>; data: z.infer<typeof inpatientInvestigationsSchema>;
-  refresh: () => Promise<z.infer<typeof inpatientInvestigationsSchema> | undefined>; loading: boolean }
+  refresh: () => Promise<z.infer<typeof inpatientInvestigationsSchema> | undefined>; loading: boolean; minimumUnreadCount?: number }
 export function InpatientReportReader(props: InpatientReportReaderProps) {
   return <ReportReaderSession key={reportDraftKey(reportScope(props.session, props.admission.patientId, props.admission.id))} {...props} />
 }
@@ -64,7 +64,7 @@ const messageCopy = {
 } as const
 const outcomeCopy = { success: ['已确认已阅', 'Acknowledged'], rejected: ['未完成，请重新核对', 'Not completed; review again'], unknown: ['结果待查明，后续项目已停止', 'Result unknown; subsequent items stopped'], waiting: ['尚未办理', 'Not yet processed'] } as const
 function recordId(record: ReportRecord) { return `${record.kind}:${record.request.id}` }
-function ReportReaderSession({ admission, session, locale, write, data, refresh, loading }: InpatientReportReaderProps) {
+function ReportReaderSession({ admission, session, locale, write, data, refresh, loading, minimumUnreadCount = 0 }: InpatientReportReaderProps) {
   const imagingViewerEnabled = useIsPluginEnabled('imaging-viewer')
   const text = (copy: readonly [string, string]) => copy[locale === 'zh-CN' ? 0 : 1]
   const canRecover = session.actor.roleCode === 'inpatient-doctor'
@@ -135,7 +135,7 @@ function ReportReaderSession({ admission, session, locale, write, data, refresh,
     }).finally(() => { generation.current++; setReady(new Set()); setSelectedId(null) })
   }
   return <>
-    <Button aria-label={text(['连续阅读住院报告', 'Read inpatient reports continuously'])} variant="outline" onClick={() => { generation.current++; setReady(new Set()); setOpen(true) }}>{text(['连续阅读住院报告', 'Read inpatient reports continuously'])}<Badge variant="secondary">{records.filter(item => item.request.status === 'reported').length}{text([' 份待阅', ' unread'])}</Badge></Button>
+    {records.filter(item => item.request.status === 'reported').length >= minimumUnreadCount || writer.draft?.intent || writer.error ? <Button aria-label={text(['连续阅读住院报告', 'Read inpatient reports continuously'])} variant="outline" onClick={() => { generation.current++; setReady(new Set()); setOpen(true) }}>{text(['连续阅读住院报告', 'Read inpatient reports continuously'])}{records.some(item => item.request.status === 'reported') ? <Badge variant="secondary">{records.filter(item => item.request.status === 'reported').length}{text([' 份待阅', ' unread'])}</Badge> : null}</Button> : null}
     <Dialog pending={writer.busy} open={open} onOpenChange={value => { if (!value) close() }}><DialogContent showCloseButton={false} className="max-w-[min(94vw,90rem)]">
       <DialogHeader className="pr-4"><div className="flex items-start justify-between gap-3"><DialogTitle>{review ? text(['住院报告已阅核对', 'Review report acknowledgements']) : text(['住院报告阅读与已阅确认', 'Read and acknowledge reports'])}</DialogTitle><DialogClose render={<Button size="sm" variant="ghost" />}>{text(['关闭阅读窗口', 'Close reading window'])}</DialogClose></div><DialogDescription>{admission.patientName}{text([' · 同患者同次住院。打开报告不会自动确认已阅。', ' · This patient and admission. Opening a report does not acknowledge it.'])}</DialogDescription></DialogHeader>
       <div className="min-h-0 overflow-y-auto p-4">

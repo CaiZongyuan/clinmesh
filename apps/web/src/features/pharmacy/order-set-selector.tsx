@@ -57,6 +57,7 @@ function badgeFor(d: OrderSetDraftItem['disposition'], zh: boolean): [string, 'o
 
 export function OrderSetSelectorBar({
   disabled = false,
+  draftDestination,
   excludeKinds,
   itemKinds,
   locale,
@@ -64,10 +65,11 @@ export function OrderSetSelectorBar({
   target,
 }: {
   disabled?: boolean | undefined
+  draftDestination?: 'changeset' | undefined
   excludeKinds?: readonly OrderSetItemKind[] | undefined
   itemKinds?: readonly OrderSetItemKind[] | undefined
   locale: WorkspaceLocale
-  onApply: (draft: OrderSetDraft) => OrderSetApplyResult
+  onApply: (draft: OrderSetDraft, options?: { reviewedKeys: readonly string[] }) => OrderSetApplyResult | Promise<OrderSetApplyResult>
   target: OrderSetTarget
 }): React.JSX.Element | null {
   const zh = locale === 'zh-CN'
@@ -84,14 +86,14 @@ export function OrderSetSelectorBar({
   const key = `${target.scope}:${tid}`
 
   const run = useMutation({
-    mutationFn: async (v: { id: OrderSetTemplateId; key: string }) => {
+    mutationFn: async (v: { id: OrderSetTemplateId; key: string; reviewedKey?: string }) => {
       const b = await qc.fetchQuery({
         queryFn: ({ signal }) => getOrderSetDrafts(target, v.id, signal),
         queryKey: ['order-set-drafts', target.scope, tid, v.id],
         staleTime: 0,
       })
       const d = b.drafts.find(x => x.template.id === v.id) ?? b.drafts[0]
-      return d ? { draft: d, key: v.key, outcome: onApply(d) } : null
+      return d ? { draft: d, key: v.key, outcome: await (draftDestination === 'changeset' ? onApply(d, { reviewedKeys: v.reviewedKey ? [v.reviewedKey] : [] }) : onApply(d)) } : null
     },
   })
 
@@ -126,8 +128,8 @@ export function OrderSetSelectorBar({
       {cur && !applyErr ? (
         <div className="flex flex-col gap-1.5 text-xs" role="status">
           <p className="font-medium">
-            {t(`已套用「${cur.draft.template.titleZh}」：加入待开清单 ${add} 项`, `Applied "${cur.draft.template.titleEn}": added ${add} items`)}
-            {rev > 0 ? t(`（其中待核实 ${rev} 项默认未勾选，核实后再勾选开立）`, ` (${rev} require verification and start unselected)`) : ''}
+            {draftDestination === 'changeset' ? t(`已读取「${cur.draft.template.titleZh}」${add > 0 ? `：加入待签批 ${add} 项` : ''}`, `Read "${cur.draft.template.titleEn}"${add > 0 ? `: ${add} pending changes added` : ''}`) : t(`已套用「${cur.draft.template.titleZh}」：加入待开清单 ${add} 项`, `Applied "${cur.draft.template.titleEn}": added ${add} items`)}
+            {rev > 0 ? draftDestination === 'changeset' ? t(`（${rev} 项待核实，核实后加入）`, ` (${rev} need verification before adding)`) : t(`（其中待核实 ${rev} 项默认未勾选，核实后再勾选开立）`, ` (${rev} require verification and start unselected)`) : ''}
             {cur.draft.counts.skipped > 0 ? t(` · 术前已在用默认跳过 ${cur.draft.counts.skipped} 项`, ` · ${cur.draft.counts.skipped} skipped (already active)`) : ''}
             {cur.draft.counts.excluded > 0 ? t(` · 已按禁忌剔除 ${cur.draft.counts.excluded} 项`, ` · ${cur.draft.counts.excluded} excluded`) : ''}
             {rm > 0 ? t(` · 已从待开清单移除受限项 ${rm} 项`, ` · removed ${rm} restricted items`) : ''}
@@ -142,6 +144,7 @@ export function OrderSetSelectorBar({
                     <Badge variant={variant}>{label}</Badge>
                     <span className="font-medium text-foreground">{i.titleZh}</span>
                     <span>{i.reasons.map(r => r.messageZh).join(' ')}</span>
+                    {draftDestination === 'changeset' && i.disposition === 'needs-review' ? <Button data-agent-confirm disabled={disabled || busy} size="xs" variant="outline" onClick={() => run.mutate({ id: active, key, reviewedKey: i.key })}>{t('核实后加入', 'Verify and add')}</Button> : null}
                   </li>
                 )
               })}

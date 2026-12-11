@@ -2,9 +2,9 @@ import { formatMedicationRoute } from '@clinmesh/core/medication-safety'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { InpatientItemRow } from '../../shell/inpatient-layout.tsx'
 import { inpatientSurgerySchema } from '@clinmesh/contracts/inpatient-surgery'
-import { InpatientOrderComposer } from '../pharmacy/index.ts'
+import { InpatientStopDraft, InpatientUnmatchedStopDrafts, InpatientOrderComposer, InpatientOrderDrafts } from '../pharmacy/index.ts'
+import { InpatientChangesetBoundary } from '../clinical-proposal/index.ts'
 import { InpatientPostopComposer } from './inpatient-postop-composer.tsx'
-import { orderDraftKey } from '../pharmacy/index.ts'
 import { InpatientChargeList } from '../billing-drg/index.ts'
 import { inpatientFullCatalogSchema, inpatientFullClinicalSchema } from '@clinmesh/contracts/inpatient-clinical'
 import { inpatientInvestigationsSchema } from '@clinmesh/contracts/inpatient-investigations'
@@ -32,8 +32,6 @@ import { buildInpatientClinicalScoreRevision, InpatientVitalsAndScoresDisclosure
 import { InpatientGuidelineTopicsPanel } from '../cds/index.ts'
 import { InpatientVerification } from '../pharmacy/index.ts'
 import { InpatientStopOrders } from '../pharmacy/index.ts'
-import { applyOrderSetInvestigations, investigationDraftKey, readInvestigationDraft, saveInvestigationDraft } from '../diagnostics/index.ts'
-import { notifyIssueDraftSettled } from '../../shell/inpatient-issue-draft-settlement.ts'
 import { InpatientExecutionBatch } from '../pharmacy/index.ts'
 
 type Write = ReturnType<typeof useInpatientWriteIntent>
@@ -51,7 +49,11 @@ export function isHandledInpatientRejection(mutation: Write['mutation']): boolea
     || (error.clinicalQuality !== undefined && inlineQualityOps.has(op))
 }
 
-export function InpatientClinical({ admission, investigations, session, locale, write, view = 'orders', active = true }: { view?: 'orders' | 'fees'; active?: boolean; admission: InpatientAdmission; investigations?: z.infer<typeof inpatientInvestigationsSchema> | undefined; session: SessionContext; locale: WorkspaceLocale; write: Write }): React.JSX.Element {
+export function InpatientClinical(props: Parameters<typeof InpatientClinicalContent>[0]): React.JSX.Element {
+  return <InpatientChangesetBoundary admission={props.admission} session={props.session}><InpatientClinicalContent {...props} /></InpatientChangesetBoundary>
+}
+
+function InpatientClinicalContent({ admission, investigations, session, locale, write, view = 'orders', active = true }: { view?: 'orders' | 'fees'; active?: boolean; admission: InpatientAdmission; investigations?: z.infer<typeof inpatientInvestigationsSchema> | undefined; session: SessionContext; locale: WorkspaceLocale; write: Write }): React.JSX.Element {
   const zh = locale === 'zh-CN', t = (cn: string, en: string) => zh ? cn : en
   const doctor = session.actor.roleCode === 'inpatient-doctor', nurse = session.actor.roleCode === 'ward-nurse'
   const scope = ['inpatient',session.actor.workspaceId,session.actor.epoch,session.actor.practitionerRoleId]
@@ -99,8 +101,8 @@ export function InpatientClinical({ admission, investigations, session, locale, 
       : t('已校对', 'Verified')
     return <InpatientItemRow key={order.id} title={order.display} badge={<Badge variant="outline">{order.duration==='long'?t('长期','Long'):t('临时','Temporary')}</Badge>}
     metadata={<>{order.kind === 'medication' ? <><span>{t('每次 ','Per dose ')}{order.doseText}{order.doseText.replace(/\s/g, '') === `${order.doseQuantity}${order.unit}` ? null : `（${order.doseQuantity}${order.unit}）`}</span><span>{inpatientFrequencyLabel(order.frequencyCode, locale)} · {formatMedicationRoute(order.routeCode, locale)}{order.instructions ? ` · ${order.instructions}` : ''}</span></> : <span>{t('每次 ','Per execution ')}{order.doseQuantity}{order.unit}</span>}{orderExecutions.length > 0 ? <span className="tabular-nums">{t(`已执行 ${completedExecutions}/${orderExecutions.length} 次`, `Executed ${completedExecutions}/${orderExecutions.length}`)}</span> : null}{order.surgeryExecutionId ? <span>{t('术后医嘱 · ','Postoperative order · ')}{surgery.data?.executions.find(item=>item.id===order.surgeryExecutionId)?.actualProcedure.coding.display ?? t('已关联手术', 'Linked procedure')}</span> : null}</>}
-    complete={order.state === 'stopped' || order.state === 'completed'} actions={<>{selection}<Badge variant="outline">{{signed:t('待校对','Awaiting verification'),verified:verifiedLabel,'stop-requested':t('待停嘱核对','Stop requested'),stopped:t('已停止','Stopped'),completed:t('已结束','Finished')}[order.state]}</Badge>
-      {doctor ? <Dialog key={`${scope.join(':')}:${admission.id}:${order.id}`}>
+    complete={order.state === 'stopped' || order.state === 'completed'} actions={<>{selection}<Badge variant="outline">{doctor && order.state === 'signed' ? t('已开立', 'Issued') : {signed:t('待校对','Awaiting verification'),verified:verifiedLabel,'stop-requested':t('待停嘱核对','Stop requested'),stopped:t('已停止','Stopped'),completed:t('已结束','Finished')}[order.state]}</Badge>
+      {doctor && orderExecutions.length > 0 ? <Dialog key={`${scope.join(':')}:${admission.id}:${order.id}`}>
         <DialogTrigger render={<Button variant="outline" size="sm" />}>{t(`执行记录 (${orderExecutions.length})`, `Execution records (${orderExecutions.length})`)}</DialogTrigger>
         <DialogContent className="sm:max-w-[640px]">
           <DialogHeader><DialogTitle>{order.display} · {t(`执行记录 (${orderExecutions.length})`, `Execution records (${orderExecutions.length})`)}</DialogTitle><DialogDescription>{t('每次 ', 'Per execution ')}{order.doseQuantity}{order.unit} · {inpatientFrequencyLabel(order.frequencyCode, locale)}{order.kind === 'medication' ? ` · ${formatMedicationRoute(order.routeCode, locale)}` : ''}</DialogDescription></DialogHeader>
@@ -123,7 +125,9 @@ export function InpatientClinical({ admission, investigations, session, locale, 
       {doctor && canWrite ? <InpatientDiagnosisEditor key={data.admissionId} data={data} session={session} locale={locale} blocked={diagnosisBlocked} write={write} open={editingDiagnosis} onOpenChange={setEditingDiagnosis} /> : null}
     </section> : null}
     {nurse && canWrite && data ? <InpatientVerification key={`${session.user.id}:${scope.join(':')}:${admission.id}`} admission={admission} session={session} locale={locale} orders={data.orders} loading={clinical.isFetching || clinical.isError} blocked={blocked || admission.recordStatus === 'archived'} active={active} write={write} refresh={async () => { const result = await clinical.refetch(); return result.isSuccess ? result.data.orders : undefined }} /> : null}
-    {data ? (canWrite ? <InpatientStopOrders key={`stop:${session.user.id}:${scope.join(':')}:${admission.id}`} admission={admission} session={session} locale={locale} data={data} loading={clinical.isFetching || clinical.isError} active={active} write={write} refresh={async () => { const result = await clinical.refetch(); return result.isSuccess ? result.data : undefined }} renderOrder={renderOrderRow} /> : <div className="flex flex-col gap-2">{data.orders.map(order => renderOrderRow(order, null))}</div>) : null}
+    {data ? (doctor ? <section aria-label={t('住院医嘱', 'Inpatient orders')} className="flex flex-col gap-2">{data.orders.map(order => renderOrderRow(order, canWrite ? <InpatientStopDraft order={order} locale={locale} disabled={blocked && admission.status !== 'discharge-pending' || !active} /> : null))}</section> : canWrite ? <InpatientStopOrders key={`stop:${session.user.id}:${scope.join(':')}:${admission.id}`} admission={admission} session={session} locale={locale} data={data} loading={clinical.isFetching || clinical.isError} active={active} write={write} refresh={async () => { const result = await clinical.refetch(); return result.isSuccess ? result.data : undefined }} renderOrder={renderOrderRow} /> : <div className="flex flex-col gap-2">{data.orders.map(order => renderOrderRow(order, null))}</div>) : null}
+    {doctor && canWrite && data ? <InpatientUnmatchedStopDrafts orders={data.orders} locale={locale} disabled={write.blocked || !active} /> : null}
+    {doctor && canWrite && !composing && !postopComposing ? <InpatientOrderDrafts session={session} medications={catalog.data?.medications ?? []} services={catalog.data?.services ?? []} surgeries={surgery.data?.executions ?? []} locale={locale} disabled={admission.status !== 'admitted' || !active} /> : null}
     {data ? <InpatientVitalsAndScoresDisclosure key={`vitals:${admission.id}`} active={active} admissionId={admission.id} archived={admission.recordStatus === 'archived'} canEdit={canWrite && (doctor || nurse) && !write.blocked && admission.recordStatus !== 'archived' && (admission.status === 'admitted' || admission.status === 'discharge-pending')} clinicalRevision={buildInpatientClinicalScoreRevision({ chargesCount: data.charges.length, diagnosisRevision: data.diagnosis.revision, executions: data.executions, investigations: effectiveInvestigations, orders: data.orders, surgeries: surgery.data })} encounterVersion={data.encounterVersion} latestVitalSigns={data.latestVitalSigns} locale={locale} onScoresOpenChange={setScoresOpen} riskAssessment={data.riskAssessment} scope={scope} write={write} /> : null}
     {data && !nurse ? <details className="clinmesh-inpatient-disclosure" onToggle={event => { const open = event.currentTarget.open; setGuidelineOpen(open) }}><summary>{t('循证指南专题与参考意见', 'Clinical guideline topics & advice')}</summary><div className="pt-2"><InpatientGuidelineTopicsPanel key={`topic-advice:${admission.id}`} admission={admission} session={session} locale={locale} active={active && guidelineOpen} /></div></details> : null}
     {!doctor && data && data.executions.length > 0 ? <details open className="clinmesh-inpatient-disclosure"><summary>{t('执行记录', 'Execution records')} <span className="tabular-nums">{data.executions.length}</span></summary><div>
@@ -140,7 +144,7 @@ export function InpatientClinical({ admission, investigations, session, locale, 
       return records.isSuccess && refreshedClock.isSuccess ? { data: records.data, virtualTime: refreshedClock.data.now } : undefined
     }} />)}</section> : null}
     {doctor && canWrite ? <section aria-label={t('开立医嘱', 'Issue order')}>
-      <InpatientPrimaryAction stage="orders" priority={-10}><WorkspaceActionBar summary={t('在弹窗中连续添加并核对医嘱；开立后交病区护士校对。', 'Add and review orders in the composer; ward nurse verification follows.')}
+      <InpatientPrimaryAction stage="orders" priority={-10}><WorkspaceActionBar
         action={<div className="flex flex-wrap items-center gap-2">
           {(surgery.data?.executions.length ?? 0) > 0 ? (
             <Button variant="outline" disabled={admission.status !== 'admitted' || admission.recordStatus === 'archived'} onClick={() => setPostopComposing(true)}>
@@ -149,15 +153,8 @@ export function InpatientClinical({ admission, investigations, session, locale, 
           ) : null}
           <Button disabled={admission.status !== 'admitted' || admission.recordStatus === 'archived'} onClick={() => setComposing(true)}>{t('开立医嘱', 'Issue order')}</Button>
         </div>} /></InpatientPrimaryAction>
-      {data ? <InpatientOrderComposer key={orderDraftKey(session, admission)} open={composing && active} onOpenChange={setComposing} active={active} session={session} admission={admission} encounterVersion={data.encounterVersion} diagnosed={diagnosed}
-        medications={catalog.data?.medications ?? []} services={catalog.data?.services ?? []} surgeries={surgery.data?.executions ?? []} locale={locale} write={write} loading={catalog.isPending} catalogError={catalog.error} onReload={() => void catalog.refetch()}
-        onSyncOrderSetInvestigations={orderSetDraft => {
-          const key = investigationDraftKey(session, admission)
-          const existing = readInvestigationDraft(key)
-          const inv = applyOrderSetInvestigations(existing.rows, orderSetDraft)
-          if (inv.changed) { saveInvestigationDraft(key, { ...existing, rows: inv.next }); notifyIssueDraftSettled(key) }
-          return { added: inv.added, removed: inv.removed }
-        }} /> : null}
+      {data ? <InpatientOrderComposer key={`${session.user.id}:${scope.join(':')}:${admission.id}`} open={composing && active} onOpenChange={setComposing} active={active} session={session} admission={admission} diagnosed={diagnosed}
+        medications={catalog.data?.medications ?? []} services={catalog.data?.services ?? []} surgeries={surgery.data?.executions ?? []} locale={locale} write={write} loading={catalog.isPending} catalogError={catalog.error} onReload={() => void catalog.refetch()} /> : null}
       {data && (surgery.data?.executions.length ?? 0) > 0 ? (
         <InpatientPostopComposer
           open={postopComposing && active}

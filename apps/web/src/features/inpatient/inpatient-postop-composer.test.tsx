@@ -1,9 +1,10 @@
+import { postopDraftKey } from './inpatient-postop-drafts.ts'
+import { cleanupSingleTrack, mountSingleTrack as mountChangeset } from './inpatient-single-track.fixture.tsx'
 // @vitest-environment jsdom
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { ClinicalQualityCheck } from '@clinmesh/contracts/clinical-quality'
 import type { SessionContext } from '@clinmesh/contracts/his'
 import { inpatientAdmissionSchema } from '@clinmesh/contracts/inpatient'
 import { inpatientFullCatalogSchema, inpatientFullClinicalSchema } from '@clinmesh/contracts/inpatient-clinical'
@@ -15,7 +16,6 @@ import {
   inpatientSurgeryRequestSchema,
 } from '@clinmesh/contracts/inpatient-surgery'
 import { orderSetDraftBundleSchema } from '@clinmesh/contracts/order-set-templates'
-import { InpatientPostopComposer } from './inpatient-postop-composer.tsx'
 import { InpatientSurgeryCompletion } from './inpatient-surgery-completion.tsx'
 import { InpatientSurgery } from './inpatient-surgery.tsx'
 import { InpatientActionOutlet, InpatientActionProvider } from '../../shell/inpatient-workspace-actions.tsx'
@@ -518,161 +518,30 @@ describe('手术停续策略与术后医嘱重整前端组件', () => {
     expect(screen.getByText(/苯磺酸氨氯地平片/)).toBeDefined()
   })
 
-  it('术后医嘱重整编排器区分 skipped 与 excluded、展示采血管标记、自动附带 surgeryExecutionId，并在越权警示与不确定 5xx 后暂停双通道且按原回执恢复', async () => {
-    const orderPosts: Array<{ input: Record<string, unknown>; key: string | null }> = []
-    const investigationPosts: Array<{ input: Record<string, unknown>; key: string | null }> = []
-    const receiptLookups: string[] = []
-    let failFirstOrderWithQuality = true
-    let failFirstInvestigationAmbiguous = true
+  it('术后组套保留跳过、剔除和人工核实，所有药品、护理与复查只保存服务端待签批组', async () => {
+    const s = mountChangeset('postop', { admission, session, surgeries: [pciExecution], initialSurgeryExecutionId: pciExecution.id, medicationsCatalog: clinicalCatalogFixture.medications, servicesCatalog: clinicalCatalogFixture.services, catalogItems: investigationCatalogFixture.items, orderSetBundle: pciDraftBundleFixture, onRequest: path => path.endsWith('/clinical') ? Response.json(clinicalFixture) : undefined }), user = userEvent.setup();
+    const dialog = await screen.findByRole('dialog', { name: '术后医嘱重整' });
+    const skipped = await within(dialog).findByRole('checkbox', { name: '选择术后建议：阿司匹林' });
+    expect(skipped).toHaveProperty('disabled', true); expect(skipped.getAttribute('aria-checked')).toBe('false');
+    expect(within(dialog).getByRole('checkbox', { name: '选择术后建议：β 受体阻滞剂' })).toHaveProperty('disabled', true);
+    const review = within(dialog).getByRole('checkbox', { name: '选择术后建议：0.9% 氯化钠术后水化' }); expect(review.getAttribute('aria-checked')).toBe('false');
+    expect(within(dialog).getByText('缺少体重记录，无法按体重核定滴速')).toBeDefined(); expect(s.posts).toHaveLength(0);
+    await user.click(within(dialog).getByRole('button', { name: '加入所选术后待签批内容' }));
+    await waitFor(() => expect(s.readChangeset()?.groups).toHaveLength(3));
+    await user.click(review); await user.click(within(dialog).getByRole('button', { name: '加入所选术后待签批内容' }));
+    await waitFor(() => expect(s.readChangeset()?.groups).toHaveLength(4));
+    const groups = s.readChangeset()!.groups;
+    expect(groups.every(group => group.payload.surgeryExecutionId === pciExecution.id)).toBe(true);
+    expect(groups.filter(group => group.orderAction === 'investigation-issue')).toHaveLength(2);
+    expect(groups.some(group => ['medication-aspirin', 'medication-metoprolol'].includes(String(group.payload.catalogItemId)))).toBe(false);
+    expect(groups.find(group => group.payload.kind === 'medication')?.payload).toMatchObject({ doseText: '1000 mL', doseQuantity: 2, routeCode: 'IVGTT', reason: '术后继续静脉滴注水化' });
+    expect(within(dialog).getByRole('region', { name: '待签批：术后血常规（五分类）' }).textContent).toContain('术后监测');
+    expect(s.requests.some(request => request.path.endsWith('/orders/issue') || request.path.endsWith('/investigations/issue'))).toBe(false);
+    await user.click(within(dialog).getByRole('button', { name: '完成选择' })); await user.click(screen.getByRole('button', { name: '签批 (4)' }));
+    expect(await screen.findByRole('alertdialog', { name: '签批确认（4 项）' })).toBeDefined();
+   })
 
-    const alertPayload: ClinicalQualityCheck = {
-      alerts: [{
-        code: 'RENAL_CREATININE_MISSING',
-        evidence: [],
-        message: '缺少近期血肌酐记录，建议补查血肌酐',
-        tier: 'alert',
-      }],
-      evaluatedAt: time,
-      gate: 'inpatient-order',
-      redLines: [],
-      status: 'alert',
-    }
-
-    vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
-      if (path.endsWith('/api/auth/context')) return Response.json(session)
-      if (path.endsWith('/clinical')) return Response.json(clinicalFixture)
-      if (path.endsWith('/clinical-catalog')) return Response.json(clinicalCatalogFixture)
-      if (path.endsWith('/investigation-catalog')) return Response.json(investigationCatalogFixture)
-      if (path.includes('/order-set-drafts')) return Response.json(pciDraftBundleFixture)
-      if (path.endsWith('/orders/issue') && init?.method === 'POST') {
-        const body = JSON.parse(String(init.body)) as { input: Record<string, unknown> }
-        const key = new Headers(init.headers).get('idempotency-key')
-        orderPosts.push({ input: body.input, key })
-        if (failFirstOrderWithQuality && (body.input.selection as { kind: string }).kind === 'service' && !body.input.clinicalOverride) {
-          failFirstOrderWithQuality = false
-          return Response.json({
-            error: {
-              clinicalQuality: alertPayload,
-              code: 'CLINICAL_QUALITY_ALERT',
-              message: '需确认越权理由',
-            },
-          }, { status: 409 })
-        }
-        return Response.json({
-          auditId: 'audit-order',
-          data: { ...clinicalFixture, encounterVersion: '5' },
-          effects: [],
-          requestId: 'receipt-order',
-          warnings: [],
-        })
-      }
-      if (path.endsWith('/investigations/issue') && init?.method === 'POST') {
-        const body = JSON.parse(String(init.body)) as { input: Record<string, unknown> }
-        const key = new Headers(init.headers).get('idempotency-key')
-        investigationPosts.push({ input: body.input, key })
-        if (failFirstInvestigationAmbiguous) {
-          failFirstInvestigationAmbiguous = false
-          return Response.json({ error: { code: 'INTERNAL_ERROR', message: '模拟上游超时' } }, { status: 503 })
-        }
-        return Response.json({
-          auditId: 'audit-inv',
-          data: { admissionId: admission.id, examinationRequests: [], imagingRequests: [], laboratoryRequests: [], sent: [] },
-          effects: [],
-          requestId: 'receipt-inv',
-          warnings: [],
-        })
-      }
-      if (path.includes('/command-receipts?')) {
-        receiptLookups.push(path)
-        return Response.json({
-          idempotencyKey: investigationPosts[0]?.key ?? 'unknown',
-          operationId: 'inpatient.investigation.issue',
-          response: {
-            auditId: 'audit-inv-recovered',
-            data: { admissionId: admission.id, examinationRequests: [], imagingRequests: [], laboratoryRequests: [], sent: [] },
-            effects: [],
-            requestId: 'receipt-inv-recovered',
-            warnings: [],
-          },
-          status: 'completed',
-        })
-      }
-      throw new Error(`Unexpected fetch ${path}`)
-    }))
-
-    const client = new QueryClient({ defaultOptions: { mutations: { retry: false }, queries: { retry: false } } })
-    clients.push(client)
-    function PostopHarness() {
-      const write = useInpatientWriteIntent(session, () => undefined)
-      return (
-        <InpatientPostopComposer
-          active
-          admission={admission}
-          initialSurgeryExecutionId={pciExecution.id}
-          locale="zh-CN"
-          onOpenChange={() => undefined}
-          open
-          session={session}
-          surgeries={[pciExecution]}
-          write={write}
-        />
-      )
-    }
-
-    render(<QueryClientProvider client={client}><PostopHarness /></QueryClientProvider>)
-    const user = userEvent.setup()
-
-    const dialog = await screen.findByRole('dialog', { name: '开立术后医嘱（重整与复查）' })
-    // 1. 清晰区分术前已在用跳过区、禁忌剔除区、采血管标记与待核实项（默认不勾选）
-    expect(await within(dialog).findByText('术前已在用 · 默认跳过')).toBeDefined()
-    expect(within(dialog).getByText('已按禁忌剔除')).toBeDefined()
-    expect(within(dialog).getByText(/紫头 EDTA-K2 抗凝管/)).toBeDefined()
-    // 3 项 ready（心电监护、血常规、心电图）默认勾选，1 项 needs-review（水化）默认未勾选
-    const submitBtn = within(dialog).getByRole('button', { name: '提交术后医嘱与检查（3）' })
-    expect(submitBtn.hasAttribute('disabled')).toBe(false)
-    expect(submitBtn.getAttribute('data-agent-confirm')).toBe('提交术后医嘱与检查')
-
-    // 2. 首次提交：心电监护命中 409 CLINICAL_QUALITY_ALERT，暂停在该行等待行内越权，血常规收到 503 前不会先发（先执行完医嘱再执行检查；若医嘱 409 失败不阻碍检查，血常规遇 503 立即暂停心电图！）
-    await user.click(submitBtn)
-    await waitFor(() => expect(orderPosts).toHaveLength(1))
-    expect(orderPosts[0]!.input).toMatchObject({ surgeryExecutionId: pciExecution.id })
-    // 血常规已发出且遇 503 不确定结果 -> 立即暂停后续心电图，保留原回执恢复按钮
-    await waitFor(() => expect(investigationPosts).toHaveLength(1))
-    expect(investigationPosts[0]!.input).toMatchObject({ surgeryExecutionId: pciExecution.id })
-    expect(await within(dialog).findByText(/已暂停后续提交/)).toBeDefined()
-    const recoverBtn = await within(dialog).findByRole('button', { name: '恢复原开立：术后血常规（五分类）' })
-    expect(recoverBtn).toBeDefined()
-    expect(recoverBtn.getAttribute('data-agent-confirm')).toBe('恢复原开立：术后血常规（五分类）')
-
-    // 3. 点击「恢复原开立」查询原幂等键回执并结清血常规
-    await user.click(recoverBtn)
-    await waitFor(() => expect(receiptLookups).toHaveLength(1))
-    expect(receiptLookups[0]).toContain('operationId=inpatient.investigation.issue')
-    expect(receiptLookups[0]).toContain(`idempotencyKey=${investigationPosts[0]!.key}`)
-    await waitFor(() => expect(within(dialog).queryByRole('button', { name: '恢复原开立：术后血常规（五分类）' })).toBeNull())
-
-    // 4. 在保留的失败医嘱行（术后持续心电监护）通过行内 ClinicalQualityBanner 提交越权并成功开立
-    const reasonCombo = await within(dialog).findByRole('combobox', { name: '受控越权原因' })
-    await waitFor(() => expect(reasonCombo.hasAttribute('data-disabled')).toBe(false))
-    reasonCombo.focus()
-    await user.keyboard('{Enter}')
-    await user.click(await screen.findByRole('option', { name: '已核对外院或床旁近期检查结果' }))
-    await user.type(within(dialog).getByLabelText('医学说明（至少 4 字）'), '已核实床旁肌酐与容量状态')
-    const overrideSubmitBtn = within(dialog).getByRole('button', { name: '登记说明并重新提交' })
-    expect(overrideSubmitBtn.getAttribute('data-agent-confirm')).toBe('登记说明并重新提交')
-    await user.click(overrideSubmitBtn)
-    await waitFor(() => expect(orderPosts).toHaveLength(2))
-    expect(orderPosts[1]!.input).toMatchObject({
-      clinicalOverride: {
-        acknowledgedAlerts: ['RENAL_CREATININE_MISSING'],
-        note: '已核实床旁肌酐与容量状态',
-        reasonCode: 'external-result-verified',
-      },
-      surgeryExecutionId: pciExecution.id,
-    })
-  })
-
-  it('多台已完成手术下切换目标手术后保留策略徽标与重新预筛按钮，并在 surgeries 数组刷新后保持所选手术与护理 quantity 透传', async () => {
+  it('多台手术切换与数组刷新保留目标、策略徽标和护理数量，重新预筛不改写已有医生内容', async () => {
     const choleExecution = inpatientSurgeryExecutionSchema.parse({
       actualProcedure: choleProcedure,
       admissionId: admission.id,
@@ -737,66 +606,30 @@ describe('手术停续策略与术后医嘱重整前端组件', () => {
         surgeryProcedureDisplay: '腹腔镜下胆囊切除术',
       },
     })
-    const orderPosts: Array<Record<string, unknown>> = []
-    vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
-      if (path.endsWith('/api/auth/context')) return Response.json(session)
-      if (path.endsWith('/clinical')) return Response.json(clinicalFixture)
-      if (path.endsWith('/clinical-catalog')) return Response.json(clinicalCatalogFixture)
-      if (path.endsWith('/investigation-catalog')) return Response.json(investigationCatalogFixture)
-      if (path.includes('/order-set-drafts')) {
-        return Response.json(path.includes(choleExecution.id) ? choleDraftBundle : pciDraftBundleFixture)
-      }
-      if (path.endsWith('/orders/issue') && init?.method === 'POST') {
-        const body = JSON.parse(String(init.body)) as { input: Record<string, unknown> }
-        orderPosts.push(body.input)
-        return Response.json({
-          auditId: 'audit-multi',
-          data: { ...clinicalFixture, encounterVersion: '5' },
-          effects: [],
-          requestId: 'receipt-multi',
-          warnings: [],
-        })
-      }
-      throw new Error(`Unexpected fetch ${path}`)
-    }))
-    const client = new QueryClient({ defaultOptions: { mutations: { retry: false }, queries: { retry: false } } })
-    clients.push(client)
-    function MultiHarness({ list }: { list: typeof pciExecution[] }) {
-      const write = useInpatientWriteIntent(session, () => undefined)
-      return (
-        <InpatientPostopComposer
-          active
-          admission={admission}
-          initialSurgeryExecutionId={pciExecution.id}
-          locale="zh-CN"
-          onOpenChange={() => undefined}
-          open
-          session={session}
-          surgeries={list}
-          write={write}
-        />
-      )
-    }
-    const view = render(<QueryClientProvider client={client}><MultiHarness list={[pciExecution, choleExecution]} /></QueryClientProvider>)
-    const user = userEvent.setup()
-    const dialog = await screen.findByRole('dialog', { name: '开立术后医嘱（重整与复查）' })
-    const surgeryCombo = within(dialog).getByRole('combobox', { name: '目标已完成手术' })
-    surgeryCombo.focus()
-    await user.keyboard('{Enter}')
-    await user.click(await screen.findByRole('option', { name: /51\.2300/ }))
 
-    expect(await within(dialog).findByText('术后自动停术前长期医嘱并重整（外科/全麻）')).toBeDefined()
-    expect(within(dialog).getByRole('button', { name: '按最新检查与体征重新预筛' })).toBeDefined()
+    const s = mountChangeset('postop', { admission, session, surgeries: [pciExecution, choleExecution], initialSurgeryExecutionId: pciExecution.id, medicationsCatalog: clinicalCatalogFixture.medications, servicesCatalog: clinicalCatalogFixture.services, catalogItems: investigationCatalogFixture.items, onRequest: path => path.includes('/order-set-drafts') ? Response.json(path.includes(choleExecution.id) ? choleDraftBundle : pciDraftBundleFixture) : path.endsWith('/clinical') ? Response.json(clinicalFixture) : undefined }), user = userEvent.setup();
+    const dialog = await screen.findByRole('dialog', { name: '术后医嘱重整' }), combo = within(dialog).getByRole('combobox', { name: '目标手术' });
+    combo.focus(); await user.keyboard('{Enter}'); await user.click(await screen.findByRole('option', { name: /腹腔镜下胆囊切除术/ }));
+    expect(await within(dialog).findByText('术后自动停术前长期医嘱并重整（外科/全麻）')).toBeDefined(); expect(within(dialog).getByRole('button', { name: '重新预筛术后组套' })).toBeDefined();
+    s.refreshSurgeries([{ ...pciExecution }, { ...choleExecution }]); expect(combo.textContent).toContain('腹腔镜下胆囊切除术');
+    await user.click(within(dialog).getByRole('button', { name: '加入所选术后待签批内容' })); await waitFor(() => expect(s.readChangeset()?.groups).toHaveLength(1));
+    expect(s.readChangeset()?.groups[0]?.payload).toMatchObject({ kind: 'service', catalogItemId: 'hospital-service-postop-ecg-monitoring', doseQuantity: 2, surgeryExecutionId: choleExecution.id });
+    const quantity = within(dialog).getByRole('spinbutton', { name: '每次数量' }); await user.clear(quantity); await user.type(quantity, '3'); await user.tab();
+    await user.click(within(dialog).getByRole('button', { name: '重新预筛术后组套' })); await user.click(within(dialog).getByRole('button', { name: '加入所选术后待签批内容' }));
+    expect(s.readChangeset()?.groups).toHaveLength(1); expect(s.readChangeset()?.groups[0]?.payload.doseQuantity).toBe(3); expect(quantity).toHaveProperty('value', '3');
+   })
+})
 
-    // 模拟提交过程中 TanStack Query 刷新 surgeries 返回新数组引用，不能把选中的非默认手术重置回 pciExecution
-    view.rerender(<QueryClientProvider client={client}><MultiHarness list={[{ ...pciExecution }, { ...choleExecution }]} /></QueryClientProvider>)
-    expect(within(dialog).getByText('术后自动停术前长期医嘱并重整（外科/全麻）')).toBeDefined()
+afterEach(cleanupSingleTrack)
 
-    await user.click(within(dialog).getByRole('button', { name: '提交术后医嘱与检查（1）' }))
-    await waitFor(() => expect(orderPosts).toHaveLength(1))
-    expect(orderPosts[0]).toMatchObject({
-      selection: { kind: 'service', quantity: 2, serviceId: 'hospital-service-postop-ecg-monitoring' },
-      surgeryExecutionId: choleExecution.id,
-    })
-  })
+it('旧术后重整私稿迁入同次住院变更并保留原手术与护理数量，迁入后清除旧键', async () => {
+  const key = postopDraftKey(session, admission, pciExecution.id), service = clinicalCatalogFixture.services[0]!
+  sessionStorage.setItem(key, JSON.stringify({ orders: [{ id: '00000000-0000-4000-8000-000000000009', pick: { kind: 'service', item: service }, selected: true, duration: 'temporary', doseText: '', serviceQuantity: 2 }], investigations: [], successes: [] }))
+  const s = mountChangeset('orders', { admission, session, surgeries: [pciExecution], medicationsCatalog: clinicalCatalogFixture.medications, servicesCatalog: clinicalCatalogFixture.services }), user = userEvent.setup()
+  expect(await screen.findByText('发现未提交的本地草稿（1 项）')).toBeDefined()
+  expect(s.requests.filter(request => request.init?.method === 'POST')).toHaveLength(0)
+  await user.click(screen.getByRole('button', { name: '迁入' }))
+  await waitFor(() => expect(sessionStorage.getItem(key)).toBeNull())
+  expect(s.readChangeset()?.groups[0]?.payload).toMatchObject({ catalogItemId: service.id, doseQuantity: 2, surgeryExecutionId: pciExecution.id })
+  expect(s.requests.some(request => request.path.endsWith('/orders/issue'))).toBe(false)
 })

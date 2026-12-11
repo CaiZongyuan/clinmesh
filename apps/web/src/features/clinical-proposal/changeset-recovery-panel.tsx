@@ -32,6 +32,7 @@ export interface ChangesetRecoverRequest {
 
 function RecoveryGroupCard({
   group,
+  getGroupLabel,
   currentActorId,
   locale,
   disabled,
@@ -39,6 +40,7 @@ function RecoveryGroupCard({
   onRecover,
 }: {
   readonly group: ClinicalChangesetGroupView
+  readonly getGroupLabel?: ((group: ClinicalChangesetGroupView) => string) | undefined
   readonly currentActorId: string
   readonly locale: WorkspaceLocale
   readonly disabled: boolean
@@ -49,7 +51,8 @@ function RecoveryGroupCard({
   const [externalReceiptId, setExternalReceiptId] = useState('')
   const [verdictReason, setVerdictReason] = useState('')
 
-  const groupLabel = formatChangesetGroupLabel(group.groupKind, group.investigationKind, locale)
+  const groupLabel = getGroupLabel?.(group) ?? formatChangesetGroupLabel(group.groupKind, group.investigationKind, locale)
+  const details = getGroupLabel ? [typeof group.payload.doseText === 'string' ? group.payload.doseText : typeof group.payload.doseQuantity === 'number' ? `${zh ? '每次数量' : 'Quantity per dose'}：${group.payload.doseQuantity}` : '', group.payload.reason].filter((value): value is string => typeof value === 'string' && value.trim().length > 0).join(' · ') : ''
   const isFrozenExternal = group.status === 'ambiguous' || group.reconciliationState === 'frozen'
   const isInternalFailed = group.status === 'failed' && group.executionBinding === 'internal-command'
   const isExternalFailed = group.status === 'failed' && group.executionBinding === 'external-write-port'
@@ -79,6 +82,7 @@ function RecoveryGroupCard({
         </div>
       </div>
 
+      {details ? <p className="whitespace-pre-wrap text-xs text-foreground">{details}</p> : null}
       {group.error?.message ? (
         <p className="text-xs text-foreground">{group.error.message}</p>
       ) : null}
@@ -222,6 +226,7 @@ function RecoveryGroupCard({
  */
 export function ChangesetRecoveryPanel({
   groups,
+  getGroupLabel,
   currentActorId,
   locale,
   disabled = false,
@@ -230,6 +235,7 @@ export function ChangesetRecoveryPanel({
   onRecover,
 }: {
   readonly groups: readonly ClinicalChangesetGroupView[]
+  readonly getGroupLabel?: ((group: ClinicalChangesetGroupView) => string) | undefined
   readonly currentActorId: string
   readonly locale: WorkspaceLocale
   readonly disabled?: boolean | undefined
@@ -259,6 +265,7 @@ export function ChangesetRecoveryPanel({
           currentActorId={currentActorId}
           disabled={disabled}
           group={group}
+          getGroupLabel={getGroupLabel}
           key={group.groupId}
           locale={locale}
           onRecover={onRecover}

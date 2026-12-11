@@ -78,7 +78,7 @@ function readRecord(key: string, scope: Scope): Record | null {
 }
 
 /** 保存人工核对清单与原尝试；正式申请始终由 Query 拥有。 */
-export function useInvestigationActionDrafts({ scope, session, write, refresh }: { scope: Scope; session: SessionContext;
+export function useInvestigationActionDrafts({ scope, session, write, refresh, facts }: { scope: Scope; session: SessionContext; facts: InvestigationActionFacts;
   write: ReturnType<typeof useInpatientWriteIntent>; refresh: () => Promise<InvestigationActionFacts | undefined> }) {
   const key = keyOf(scope), valid = session.actor.roleCode === 'inpatient-doctor' && scope.accountId === session.user.id && signature(scope.actor) === signature(session.actor)
   const read = () => {
@@ -104,6 +104,12 @@ export function useInvestigationActionDrafts({ scope, session, write, refresh }:
     try { discard.ensureCleared(); sessionStorage.setItem(key, JSON.stringify(recordSchema.parse(record))); const next = { key, record, failed: false }; latest.current = next; setStored(next); notify(key); return true }
     catch { const next = { key, record: latest.current.record, failed: true }; latest.current = next; setStored(next); return false }
   }
+  useEffect(() => {
+    const record = latest.current.record
+    if (!record.items.some(item => item.status === 'unknown') && record.rows.some(row => row.selected)) {
+      persist({ ...record, rows: record.rows.map(row => ({ ...row, selected: false })) })
+    }
+  }, [key])
   const blocked = () => !isOwner() || running.current || latest.current.failed || writer.current.blocked || latest.current.record.items.some(item => item.status === 'unknown')
   const changeRows = (rows: Row[]) => !blocked() && persist({ ...latest.current.record, rows, items: latest.current.record.items.filter(item => item.status !== 'ready') })
   const run = async (recover: boolean, guard: () => boolean) => {
@@ -144,6 +150,7 @@ export function useInvestigationActionDrafts({ scope, session, write, refresh }:
     rows: shown.record.rows, items: shown.record.items, failed: shown.failed, busy,
     blocked: busy || shown.failed || shown.record.items.some(item => item.status === 'unknown') || write.blocked,
     select(snapshots: InvestigationActionSnapshot[], selected: boolean) {
+      if (selected && (facts.admissionId !== scope.admissionId || snapshots.some(snapshot => !canReviewInvestigationAction(snapshot, facts, scope.action)))) return false
       const rows = [...latest.current.record.rows]
       for (const snapshot of snapshots) {
         const index = rows.findIndex(row => row.snapshot.request.id === snapshot.request.id), row = { revision: crypto.randomUUID(), selected, snapshot }

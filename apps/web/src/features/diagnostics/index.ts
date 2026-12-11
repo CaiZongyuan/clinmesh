@@ -1,6 +1,7 @@
 export { ExaminationReportText } from './examination-report-text.tsx'
 export type { ImagingViewerSource } from '../../shell/plugin-contracts.ts'
 export { applyOrderSetInvestigations, type InvestigationAttempt, investigationAttemptSchema, investigationDraftKey, type InvestigationDraftRow, investigationDraftRowSchema, readInvestigationDraft, saveInvestigationDraft } from './inpatient-investigation-drafts.ts'
+export { InpatientInvestigationComposer, InpatientInvestigationDrafts } from './inpatient-investigation-composer.tsx'
 export { InpatientInvestigations } from './inpatient-investigations.tsx'
 export { InvestigationServiceDetails, ReportText } from './investigation-service-details.tsx'
 export { goldenCaseUnprepopulatedErrorMessage, laboratoryGenerationErrorMessage } from './laboratory-generation-error.ts'

@@ -32,10 +32,10 @@ export function drgProgress(data: InpatientDrgSimulation, costs: InpatientCosts 
   return { projected, pendingMainProcedure, grouping, spent, total, reference, ...referenceProgress(total, reference) }
 }
 
-export function DrgProgressBar({ data, costs, locale, onOpenDrg }: {
-  data: InpatientDrgSimulation; costs: InpatientCosts | null | undefined; locale: WorkspaceLocale; onOpenDrg(): void
+export function DrgProgressBar({ data, costs, locale, onOpenDrg, alertOnly = false }: {
+  data: InpatientDrgSimulation; costs: InpatientCosts | null | undefined; locale: WorkspaceLocale; onOpenDrg(): void; alertOnly?: boolean
 }) {
-  return <ProgressLine progress={drgProgress(data, costs)} locale={locale} onOpenDrg={onOpenDrg} />
+  return <ProgressLine progress={drgProgress(data, costs)} locale={locale} onOpenDrg={onOpenDrg} alertOnly={alertOnly} />
 }
 
 /** 患者头部姓名行右侧的小条：常驻状态、病组、进度与余额；完整金额在悬停说明与无障碍描述里。 */
@@ -47,7 +47,7 @@ function ProgressChip({ locale, onOpenDrg, detail, over, children }: { locale: W
   </Button>
 }
 
-function ProgressLine({ progress, locale, onOpenDrg }: { progress: ReturnType<typeof drgProgress>; locale: WorkspaceLocale; onOpenDrg(): void }) {
+function ProgressLine({ progress, locale, onOpenDrg, alertOnly = false }: { progress: ReturnType<typeof drgProgress>; locale: WorkspaceLocale; onOpenDrg(): void; alertOnly?: boolean }) {
   const t = (cn: string, en: string) => locale === 'zh-CN' ? cn : en
   const { projected, pendingMainProcedure, grouping, spent, total, reference, status } = progress
   const percent = (amount: number) => `${reference !== null && reference > 0 ? Math.min(100, Math.max(0, amount) / reference * 100) : 0}%`
@@ -56,6 +56,7 @@ function ProgressLine({ progress, locale, onOpenDrg }: { progress: ReturnType<ty
   const detail = `${pendingMainProcedure ? t('术后预计 ', 'After surgery ') : projected ? t('按计划手术预计 ', 'With planned surgery ') : t('当前病组 ', 'Current group ')}${group} · ${t('已用 ', 'Used ')}${formatFen(spent, locale)}`
     + (projected ? ` · ${pendingMainProcedure ? t('预计 ', 'Projected ') : t('做完预计 ', 'Projected total ')}${formatFen(total, locale)}` : '')
     + (reference === null ? '' : ` / ${t('支付参考 ', 'Payment reference ')}${formatFen(reference, locale)} · ${status === 'over' ? projected ? t('预计超出 ', 'Projected over by ') : t('已超出 ', 'Over by ') : projected ? t('预计还剩 ', 'Projected remaining ') : t('还剩 ', 'Remaining ')}${remainingAmount}`)
+  if (alertOnly) return status === 'near' || status === 'over' ? <ProgressChip locale={locale} onOpenDrg={onOpenDrg} detail={detail} over={status === 'over'}><Badge variant="warning">{status === 'over' ? t('DRG 已超', 'DRG above reference') : t('DRG 接近', 'DRG near reference')}</Badge></ProgressChip> : null
   return <ProgressChip locale={locale} onOpenDrg={onOpenDrg} detail={detail} over={status === 'over'}>
     {status === null ? null : <Badge variant="outline" className={status === 'within' ? 'text-success' : 'text-warning'}>{status === 'over' ? t('已超', 'Above') : status === 'near' ? t('接近', 'Near') : t('未超', 'Within')}</Badge>}
     <b>{group}</b>{pendingMainProcedure ? <span className="text-warning">{t('待确认主操作', 'Main procedure pending')}</span> : null}
@@ -75,7 +76,7 @@ export function InpatientDrgHeader({ admission, session, query, locale, onOpenDr
   if (session.actor.roleCode !== 'inpatient-doctor' || query.drgDisabled) return null
   if (query.archived && query.grouping.data && !query.grouping.error) {
     const grouping = query.grouping.data.result, reference = query.grouping.data.paymentEstimate?.referenceFen ?? null, total = admission.chargesFen
-    return <ProgressLine locale={locale} onOpenDrg={onOpenDrg} progress={{ projected: false, pendingMainProcedure: false, grouping, spent: total, total, reference,
+    return <ProgressLine alertOnly locale={locale} onOpenDrg={onOpenDrg} progress={{ projected: false, pendingMainProcedure: false, grouping, spent: total, total, reference,
       ...referenceProgress(total, reference) }} />
   }
   const data = query.simulation.error ? undefined : query.simulation.data
@@ -90,20 +91,12 @@ export function InpatientDrgHeader({ admission, session, query, locale, onOpenDr
     const spent = query.simulation.data?.formal.chargesFen ?? admission.chargesFen
     const referenceFen = projectedReference?.referenceFen ?? null
     const over = referenceFen !== null && spent > referenceFen
-    const spentPercent = `${referenceFen !== null && referenceFen > 0 ? Math.min(100, Math.max(0, spent) / referenceFen * 100) : 0}%`
+    if (referenceProgress(spent, referenceFen).status !== 'near' && !over) return null
     return <ProgressChip locale={locale} onOpenDrg={onOpenDrg} over={over}
       detail={`${postoperative ? zh ? '术后预计 ' : 'After surgery ' : zh ? '按计划手术预计 ' : 'With planned surgery '}${group ?? ''} · ${zh ? '已用 ' : 'Used '}${formatFen(spent, locale)} · ${projectedReference ? `${zh ? '支付参考 ' : 'Payment reference '}${formatFen(projectedReference.referenceFen, locale)}` : zh ? '暂无支付参考' : 'No payment reference'} · ${zh ? '计划耗材费用待核对，预计总费用暂不可用' : 'Review planned material prices; projected charges unavailable'}`}>
-      {over ? <Badge variant="outline" className="text-warning">{zh ? '已超' : 'Above'}</Badge> : null}
-      {group ? <b>{group}</b> : null}{postoperative ? <span className="text-warning">{zh ? '待确认主操作' : 'Main procedure pending'}</span> : null}
-      {referenceFen === null ? <span aria-hidden="true">{zh ? '暂无支付参考' : 'No payment reference'}</span> : <>
-        <span aria-hidden="true" className="clinmesh-inpatient-drg-progress-track"><i className="clinmesh-inpatient-drg-progress-spent" style={{ width: spentPercent }} /></span>
-        <span aria-hidden="true">{zh ? '已用 ' : 'Used '}<b>{formatFen(spent, locale)}</b> / {formatFen(referenceFen, locale)}</span>
-      </>}
-      <span className="text-warning">{zh ? '耗材费用待核对' : 'Material prices pending'}</span>
+      <Badge variant="warning">{over ? zh ? 'DRG 已超' : 'DRG above reference' : zh ? 'DRG 接近' : 'DRG near reference'}</Badge>
     </ProgressChip>
   }
-  if (data) return <DrgProgressBar data={data} costs={query.projectedCosts} locale={locale} onOpenDrg={onOpenDrg} />
-  const unavailable = query.simulation.error || query.grouping.error || admission.status === 'registered'
-  const text = unavailable ? zh ? '暂无支付参考' : 'No payment reference' : zh ? '正在核对费用' : 'Checking charges'
-  return <ProgressChip locale={locale} onOpenDrg={onOpenDrg} detail={`DRG ${text}`}><b>DRG</b><span aria-hidden="true">{text}</span></ProgressChip>
+  if (data) return <DrgProgressBar alertOnly data={data} costs={query.projectedCosts} locale={locale} onOpenDrg={onOpenDrg} />
+  return null
 }

@@ -1,0 +1,238 @@
+// @vitest-environment jsdom
+import { screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { legacyStopDraftKey, orderDraftKey } from '../pharmacy/index.ts'
+import { investigationDraftKey } from '../diagnostics/index.ts'
+import { postopDraftKey } from './inpatient-postop-drafts.ts'
+import { agentActionProposalSchema } from '@clinmesh/contracts/agent-actions'
+import { clinicalChangesetViewSchema, editClinicalChangesetRequestSchema } from '@clinmesh/contracts/clinical-proposal'
+import { afterEach, expect, it } from 'vitest'
+import { admission, cleanupSingleTrack, mountSingleTrack, session } from './inpatient-single-track.fixture.tsx'
+
+afterEach(cleanupSingleTrack)
+
+it('连续输入停止后只保存最终出院说明，签批前完成未发送输入', async () => {
+  const s = mountSingleTrack('discharge'), user = userEvent.setup()
+  const note = await screen.findByRole('textbox', { name: '出院处理说明' })
+  await waitFor(() => expect(note).toHaveProperty('disabled', false))
+  await user.type(note, '治疗完成，一周后复查')
+  expect(s.requests.filter(request => request.path.endsWith('/actions/edit'))).toHaveLength(0)
+  await waitFor(() => expect(s.readChangeset()?.groups[0]?.payload.reason).toBe('治疗完成，一周后复查'))
+  expect(s.requests.filter(request => request.path.endsWith('/actions/edit'))).toHaveLength(1)
+})
+
+it.each([{ field: 'doseQuantity', value: 3, label: '3' }, { field: 'duration', value: 'long', label: '长期' }])('医生替换 $field 补充建议时保留字段类型并显示临床选项', async ({ field, value, label }) => {
+  const s = mountSingleTrack('orders'), user = userEvent.setup()
+  await user.click(await screen.findByRole('button', { name: '开立医嘱' }))
+  await user.click(await screen.findByRole('button', { name: '选择饮食指导' }))
+  await screen.findByRole('spinbutton', { name: '每次数量' })
+  const current = s.readChangeset()!, group = current.groups[0]!, now = '2026-08-24T01:00:00Z'
+  await s.updateChangeset({ ...current, rev: current.rev + 1, groups: [{ ...group, agentDrafts: [{ draftId: 'supplement-1', turnId: 'turn-1', fieldPath: `inpatientOrder.${field}`, kind: 'suggestion', value, proposedByActorId: 'actor-clinician-assistant', proposedByPractitionerRoleId: session.actor.practitionerRoleId ?? null, proposedAt: now, sourceReferences: [], stale: false, staleReason: null, staleDetectedAt: null, precheck: { status: 'passed', cdsEvaluated: false, checkedAt: now, issues: [] } }] }] })
+  await user.click(await screen.findByRole('button', { name: '有补充建议 · 查看' }))
+  const compare = screen.getByTestId(`draft-suggestion-compare-inpatientOrder.${field}`)
+  expect(within(compare).getByText(label)).toBeDefined()
+  expect(within(compare).queryByRole('button', { name: '追加' })).toBeNull()
+  await user.click(within(compare).getByRole('button', { name: '替换' }))
+  await waitFor(() => expect(s.readChangeset()?.groups[0]?.payload[field]).toBe(value))
+  const edit = s.requests.filter(request => request.path.endsWith('/actions/edit')).at(-1)!
+  expect(JSON.parse(String(edit.init?.body)).input.edits[0].operations).toContainEqual({ kind: 'set', fieldPath: `inpatientOrder.${field}`, value })
+})
+
+it('出院签批补充记录从服务端已提交组只读呈现，重新挂载后仍可读取', async () => {
+  const now = '2026-08-24T01:00:00Z', pending = { ...admission, status: 'discharge-pending' as const }
+  const changeset = clinicalChangesetViewSchema.parse({ changesetId: 'signed-discharge', patientId: admission.patientId, subjectKind: 'inpatient', subjectId: admission.id, rev: 2, status: 'open', attentionReason: null, lastPreviewRev: null, lastPreviewAt: null, openedByActorId: session.actor.actorId, closedReason: null, closedAt: null, createdAt: now, updatedAt: now, groups: [{ groupId: 'signed-discharge-group', groupKind: 'inpatient-discharge', orderAction: null, investigationKind: null, stepNo: 6, createdSeq: 1, status: 'committed', payload: { reason: '治疗完成', followUpPlan: '一周后复诊', dischargeSummary: '病情稳定', medicationsNote: '按已签处方用药' }, lockedFieldPaths: [], agentDrafts: [], executionBinding: 'internal-command', executionIdempotencyKey: 'discharge-original-key', attemptActorId: session.actor.actorId, attemptPractitionerRoleId: session.actor.practitionerRoleId, downstreamStatus: null, downstreamSource: null, downstreamReason: null, returnResolution: null, createdAt: now, updatedAt: now }] })
+  const first = mountSingleTrack('discharge', { admission: pending, changeset })
+  const supplement = await screen.findByRole('region', { name: '出院签批补充记录' })
+  for (const text of ['一周后复诊', '病情稳定', '按已签处方用药']) expect(within(supplement).getByText(text)).toBeDefined()
+  expect(screen.queryByRole('textbox', { name: '出院处理说明' })).toBeNull()
+  first.unmount()
+  mountSingleTrack('discharge', { admission: pending, changeset })
+  expect(await screen.findByText('一周后复诊')).toBeDefined()
+})
+
+it.each([['order-1', 3], ['order-1', 2], ['unmatched-order', 3]] as const)('助手停嘱建议 %s（期望版本 %i）原位显示且由人处理', async (orderId, version) => {
+  const now = '2026-08-24T01:00:00Z'
+  const changeset = clinicalChangesetViewSchema.parse({ changesetId: 'agent-changeset', patientId: admission.patientId, subjectKind: 'inpatient', subjectId: admission.id, rev: 1, status: 'open', attentionReason: null, lastPreviewRev: null, lastPreviewAt: null, openedByActorId: 'actor-clinician-assistant', closedReason: null, closedAt: null, createdAt: now, updatedAt: now, groups: [{ groupId: 'agent-stop-1', groupKind: 'inpatient-order', orderAction: 'request-stop', investigationKind: null, stepNo: 5, createdSeq: 1, status: 'draft', payload: {}, lockedFieldPaths: [], agentDrafts: [{ field: 'orderId', value: orderId }, { field: 'expectedOrderVersion', value: version }, { field: 'reason', value: '调整治疗' }].map((entry, index) => ({ draftId: `entry-${index}`, turnId: 'turn-1', fieldPath: `inpatientOrder.${entry.field}`, kind: 'fill', value: entry.value, proposedByActorId: 'actor-clinician-assistant', proposedByPractitionerRoleId: session.actor.practitionerRoleId, proposedAt: now, sourceReferences: [], stale: false, staleReason: null, staleDetectedAt: null, precheck: { status: 'passed', cdsEvaluated: false, checkedAt: now, issues: [] } })), executionBinding: null, downstreamStatus: null, downstreamSource: null, downstreamReason: null, returnResolution: null, createdAt: now, updatedAt: now }] })
+  const s = mountSingleTrack('orders', { changeset }), user = userEvent.setup()
+  const row = (await screen.findByText('健康教育')).closest('article')!
+  if (orderId === 'unmatched-order') {
+    const unmatched = await screen.findByRole('region', { name: '未匹配的停嘱建议' })
+    expect(within(unmatched).getByText('调整治疗')).toBeDefined()
+    expect(screen.queryByText('unmatched-order')).toBeNull()
+    expect(s.requests.filter(request => request.init?.method === 'POST')).toHaveLength(0)
+    await user.click(within(unmatched).getByRole('button', { name: '丢弃建议' }))
+    await waitFor(() => expect(screen.queryByRole('region', { name: '未匹配的停嘱建议' })).toBeNull())
+    return
+  }
+  expect(await within(row).findByRole('textbox', { name: '停嘱理由' })).toHaveProperty('value', '调整治疗')
+  expect(within(row).getByRole('button', { name: '全部采纳' })).toBeDefined()
+  expect(within(row).queryByRole('button', { name: '停嘱' })).toBeNull()
+  expect(screen.queryByRole('button', { name: /^签批 \(/ })).toBeNull()
+  if (version === 2) {
+    await user.click(within(row).getByRole('button', { name: '重新核对医嘱' }))
+    await waitFor(() => expect(s.readChangeset()?.groups[0]?.payload).toMatchObject({ orderId: 'order-1', expectedOrderVersion: 3 }))
+  }
+  expect(s.requests.some(request => request.path.endsWith('/orders/request-stop'))).toBe(false)
+})
+
+it.each(['order', 'investigation', 'stop', 'postop'] as const)('损坏的 %s 旧私稿保留到明确丢弃，丢弃不确认且不影响其他患者', async kind => {
+  const key = kind === 'order' ? orderDraftKey(session, admission) : kind === 'investigation' ? investigationDraftKey(session, admission) : kind === 'stop' ? legacyStopDraftKey(session, admission) : postopDraftKey(session, admission, 'surgery-1')
+  const foreign = orderDraftKey(session, { ...admission, id: 'foreign-admission', patientId: 'foreign-patient' }), raw = '{corrupted-legacy'
+  sessionStorage.setItem(key, raw); sessionStorage.setItem(foreign, raw)
+  const s = mountSingleTrack(), user = userEvent.setup()
+  expect(await screen.findByText('本地草稿无法读取，请核查原草稿。')).toBeDefined()
+  expect(sessionStorage.getItem(key)).toBe(raw)
+  await user.click(screen.getByRole('button', { name: '丢弃' }))
+  expect(sessionStorage.getItem(key)).toBeNull(); expect(sessionStorage.getItem(foreign)).toBe(raw)
+  expect(screen.queryByRole('region', { name: '本地草稿迁入' })).toBeNull(); expect(screen.queryByRole('dialog')).toBeNull()
+  expect(s.requests.filter(request => request.init?.method === 'POST')).toHaveLength(0)
+})
+
+it('跨日累积的待签批组超过协议容量时保留全部内容，调整本次选择后才能签批', async () => {
+  const s = mountSingleTrack(), user = userEvent.setup()
+  await user.click(await screen.findByRole('button', { name: '开立医嘱' }))
+  const composer = screen.getByRole('dialog', { name: '开立医嘱' })
+  await user.click(await within(composer).findByRole('button', { name: '选择饮食指导' }))
+  await user.click(within(composer).getByRole('button', { name: '完成选择' }))
+  const before = s.readChangeset()
+  if (!before) throw new Error('Missing changeset fixture')
+  const days = ['2026-08-24T01:00:00Z', '2026-08-25T01:00:00Z', '2026-08-26T01:00:00Z']
+  await s.updateChangeset({ ...before, rev: before.rev + 1, updatedAt: days[2]!, groups: Array.from({ length: 33 }, (_, index) => ({ ...before.groups[0]!, groupId: `accumulated-${index}`, createdSeq: index + 1, createdAt: days[Math.floor(index / 11)]!, updatedAt: days[Math.floor(index / 11)]! })) })
+  expect(await screen.findByRole('button', { name: '签批 (33)' })).toHaveProperty('disabled', true)
+  expect(screen.getByText('所选内容过多，请分次签批')).toBeDefined()
+  await user.click(screen.getByRole('button', { name: '选择签批项' }))
+  const choices = screen.getAllByRole('checkbox'); expect(choices).toHaveLength(33)
+  await user.click(choices[0]!)
+  expect(screen.getByRole('button', { name: '签批 (32)' })).toHaveProperty('disabled', false)
+  expect(s.readChangeset()?.groups).toHaveLength(33)
+  expect(s.requests.some(request => request.path.endsWith('/preview-sign'))).toBe(false)
+})
+
+it('草稿写入响应丢失后，重试只恢复未保存字段，不覆盖后来已保存的数量', async () => {
+  let rejectFirst = true
+  const s = mountSingleTrack('orders', { onRequest: path => {
+    if (rejectFirst && path.endsWith('/actions/edit')) { rejectFirst = false; return Response.json({ error: { code: 'SERVICE_UNAVAILABLE', message: '保存结果未知' } }, { status: 503 }) }
+    return undefined
+  } }), user = userEvent.setup()
+  await user.click(await screen.findByRole('button', { name: '开立医嘱' }))
+  const composer = screen.getByRole('dialog', { name: '开立医嘱' })
+  await user.click(await within(composer).findByRole('button', { name: '选择饮食指导' }))
+  await within(composer).findByText('保存结果未知')
+  const request = s.requests.find(request => request.path.endsWith('/actions/edit'))!
+  const original = editClinicalChangesetRequestSchema.parse(JSON.parse(String(request.init?.body))).input.edits[0]!
+  expect(original.groupId).toBeDefined()
+  const now = '2026-08-24T01:00:00Z'
+  await s.updateChangeset(clinicalChangesetViewSchema.parse({ changesetId: 'changeset-1', patientId: admission.patientId, subjectKind: 'inpatient', subjectId: admission.id, rev: 1, status: 'open', attentionReason: null, lastPreviewRev: null, lastPreviewAt: null, openedByActorId: session.actor.actorId, closedReason: null, closedAt: null, createdAt: now, updatedAt: now, groups: [{ groupId: original.groupId, groupKind: 'inpatient-order', orderAction: 'issue', investigationKind: null, stepNo: 5, createdSeq: 1, status: 'draft', payload: { kind: 'service', duration: 'temporary', catalogItemId: 'service-2', catalogVersion: 1, doseQuantity: 1 }, lockedFieldPaths: [], agentDrafts: [], executionBinding: null, downstreamStatus: null, downstreamSource: null, downstreamReason: null, returnResolution: null, createdAt: now, updatedAt: now }] }))
+  const quantity = await within(composer).findByRole('spinbutton', { name: '每次数量' })
+  await user.clear(quantity); await user.type(quantity, '3'); await user.tab()
+  await waitFor(() => expect(s.readChangeset()?.groups[0]?.payload.doseQuantity).toBe(3))
+  await user.click(within(composer).getByRole('button', { name: '完成选择' }))
+  await user.click(screen.getByRole('button', { name: '重试保存' }))
+  await waitFor(() => expect(screen.queryByText('有修改尚未保存，请重试后再签批。')).toBeNull())
+  expect(s.readChangeset()?.groups[0]?.payload.doseQuantity).toBe(3)
+  expect(screen.getByRole('spinbutton', { name: '每次数量' })).toHaveProperty('value', '3')
+})
+
+it('住院按患者读取待批准操作，无临床待签批内容时只显示待批准计数且不自动执行', async () => {
+  const proposal = agentActionProposalSchema.parse({ proposalId: '00000000-0000-4000-8000-000000000001', operationId: 'inpatient.drg.review.todo.act', commandOperation: 'inpatient.drg.review.todo.act', operationSummary: '复查术后待办', ownerModule: 'drg-cn', allowedRoles: ['inpatient-doctor', 'medical-records', 'cashier'], input: { admissionId: admission.id, todoId: 'todo-1', action: 'recheck' }, expectedVersions: {}, patientId: admission.patientId, subjectKind: 'inpatient', subjectId: admission.id, proposedByActorId: 'agent-1', delegatedPractitionerRoleId: session.actor.practitionerRoleId, agentGrantId: 'grant-1', delegatingActorId: null, delegatedSessionId: null, rationale: '核对最新资料', approvalMode: 'batch', status: 'pending', decidedByActorId: null, decidedByPractitionerRoleId: null, decidedAt: null, decisionNote: null, executionActorId: null, executionIdempotencyKey: 'action-original-key', receipt: null, error: null, createdAt: '2026-08-24T01:00:00Z', updatedAt: '2026-08-24T01:00:00Z' })
+  const s = mountSingleTrack('orders', { onRequest: path => path.includes('/agent-actions/proposals?') ? Response.json({ items: [proposal], total: 1, limit: 100, offset: 0 }) : undefined }), user = userEvent.setup()
+  await user.click(await screen.findByRole('button', { name: '待批准 1' }))
+  expect(screen.getByText('复查术后待办')).toBeDefined()
+  expect(screen.getByRole('button', { name: '批准' })).toBeDefined()
+  expect(screen.queryByRole('button', { name: /^签批 \(/ })).toBeNull()
+  const request = s.requests.find(request => request.path.includes('/agent-actions/proposals?'))
+  expect(new URL(request!.path, 'http://localhost').searchParams.get('patientId')).toBe(admission.patientId)
+  expect(s.requests.filter(request => request.init?.method === 'POST')).toHaveLength(0)
+})
+
+it('医生停嘱直接在原医嘱行起草，常用理由可选且开立入口始终可见', async () => {
+  const { posts, readChangeset } = mountSingleTrack()
+  const user = userEvent.setup()
+  const row = (await screen.findByText('健康教育')).closest('article')!
+  await user.click(within(row).getByRole('button', { name: '停嘱' }))
+  expect(within(row).getByRole('button', { name: '疗程结束' })).toBeDefined()
+  expect(readChangeset()?.groups[0]?.payload).toEqual({ orderId: 'order-1', expectedOrderVersion: 3 })
+  expect(posts).toEqual(['/api/his/v1/clinical-changesets/actions/edit'])
+  expect(screen.getByRole('button', { name: '开立医嘱' })).toBeDefined()
+  expect(screen.queryByRole('region', { name: '待停嘱清单' })).toBeNull()
+})
+
+it('护理医嘱选择只保存待签批变更，关闭后在原位保留且不写浏览器私稿', async () => {
+  const { posts, readChangeset } = mountSingleTrack(), user = userEvent.setup()
+  await user.click(await screen.findByRole('button', { name: '开立医嘱' }))
+  const composer = screen.getByRole('dialog', { name: '开立医嘱' })
+  await user.click(await within(composer).findByRole('button', { name: '选择饮食指导' }))
+  await user.click(within(composer).getByRole('button', { name: '完成选择' }))
+  expect(await screen.findByRole('region', { name: '待签批医嘱' })).toBeDefined()
+  expect(readChangeset()?.groups[0]?.payload).toEqual({ kind: 'service', duration: 'temporary', catalogItemId: 'service-2', catalogVersion: 1, doseQuantity: 1 })
+  expect(posts).toEqual(['/api/his/v1/clinical-changesets/actions/edit'])
+  expect(Object.keys(sessionStorage).filter(key => key.startsWith('clinmesh.inpatient-order-drafts:'))).toEqual([])
+})
+
+it('出院说明自动保存为服务端草稿，由底部签批提交而无直接开出院医嘱按钮', async () => {
+  const { posts, readChangeset } = mountSingleTrack('discharge'), user = userEvent.setup()
+  const note = await screen.findByRole('textbox', { name: '出院处理说明' })
+  await waitFor(() => expect(note).toHaveProperty('disabled', false))
+  await user.type(note, '治疗完成，门诊复查')
+  await user.tab()
+  await waitFor(() => expect(readChangeset()?.groups[0]?.payload).toEqual({ reason: '治疗完成，门诊复查' }))
+  expect(screen.getByRole('button', { name: '签批 (1)' })).toBeDefined()
+  expect(screen.queryByRole('button', { name: '开出院医嘱' })).toBeNull()
+  expect(posts.every(path => path === '/api/his/v1/clinical-changesets/actions/edit')).toBe(true)
+})
+
+it('住院检查选择只保存检查医嘱组，签批前不会直接开立申请', async () => {
+  const { posts, readChangeset } = mountSingleTrack('investigations'), user = userEvent.setup()
+  await user.click(await screen.findByRole('button', { name: '开立住院检查' }))
+  const composer = screen.getByRole('dialog', { name: '开立住院检查' })
+  await user.click(await within(composer).findByRole('button', { name: '选择血常规' }))
+  await user.click(within(composer).getByRole('button', { name: '完成选择' }))
+  expect(await screen.findByRole('region', { name: '待签批住院检查' })).toBeDefined()
+  expect(readChangeset()?.groups[0]).toMatchObject({ groupKind: 'inpatient-order', orderAction: 'investigation-issue', payload: { investigationKind: 'laboratory', catalogItemId: 'lab-1', catalogVersion: 2, indicationCode: 'fever' } })
+  expect(posts).toEqual(['/api/his/v1/clinical-changesets/actions/edit'])
+})
+
+it('旧住院开立私稿只读提示，显式迁入后清除私稿且不直接开立', async () => {
+  const key = 'clinmesh.inpatient-order-drafts:v1:' + encodeURIComponent(JSON.stringify([session.user.id, session.actor, admission.patientId, admission.id]))
+  sessionStorage.setItem(key, JSON.stringify({ rows: [{ id: '6c243ef5-29c8-4cbf-8a56-fc0a560973b5', pick: { kind: 'service', item: { id: 'service-2', display: '饮食指导', version: 1, priceFen: 100, unit: '次' } }, selected: true, duration: 'temporary', doseText: '' }], successes: [] }))
+  const { posts } = mountSingleTrack(), user = userEvent.setup()
+  expect(await screen.findByText('发现未提交的本地草稿（1 项）')).toBeDefined()
+  expect(posts).toHaveLength(0)
+  await user.click(screen.getByRole('button', { name: '迁入' }))
+  await waitFor(() => expect(sessionStorage.getItem(key)).toBeNull())
+  expect(screen.queryByText('发现未提交的本地草稿（1 项）')).toBeNull()
+  expect(posts).toEqual(['/api/his/v1/clinical-changesets/actions/edit'])
+})
+
+it.each([1, 2])('%i 组住院医嘱由人签批，单组原位确认，多组弹汇总且不提前提交', async count => {
+  const s = mountSingleTrack(), user = userEvent.setup()
+  await user.click(await screen.findByRole('button', { name: '开立医嘱' }))
+  const composer = screen.getByRole('dialog', { name: '开立医嘱' })
+  for (let index = 0; index < count; index++) {
+    const pick = await within(composer).findByRole('button', { name: '选择饮食指导' })
+    await waitFor(() => expect(pick).toHaveProperty('disabled', false)); await user.click(pick)
+  }
+  await user.click(within(composer).getByRole('button', { name: '完成选择' }))
+  await user.click(screen.getByRole('button', { name: `签批 (${count})` }))
+  if (count === 1) expect(screen.queryByRole('alertdialog')).toBeNull()
+  else expect(await screen.findByRole('alertdialog', { name: '签批确认（2 项）' })).toBeDefined()
+  expect(s.posts.filter(path => path.endsWith('/sign'))).toHaveLength(0)
+  await user.click(await screen.findByRole('button', { name: '确认签批' }))
+  await waitFor(() => expect(s.posts.filter(path => path.endsWith('/sign'))).toHaveLength(1))
+})
+
+it.each([
+  ['原键重试', 'retry-original-key', false], ['回到草稿', 'return-to-draft', false], ['放弃', 'discard', false], ['同事接手', 'colleague-takeover', true],
+] as const)('失败住院医嘱的%s发送原组状态与执行者，失败原因在原位保留', async (label, action, colleague) => {
+  const s = mountSingleTrack(), user = userEvent.setup()
+  const row = (await screen.findByText('健康教育')).closest('article')!
+  await user.click(within(row).getByRole('button', { name: '停嘱' }))
+  const before = s.readChangeset()
+  if (!before) throw new Error('Missing changeset fixture')
+  const attemptActorId = colleague ? 'actor-colleague' : session.actor.actorId
+  await s.updateChangeset(clinicalChangesetViewSchema.parse({ ...before, status: 'attention-required', attentionReason: 'group-failed', groups: before.groups.map(group => ({ ...group, status: 'failed', executionBinding: 'internal-command', attemptActorId, executionIdempotencyKey: 'original-execution-key', error: { code: 'INPATIENT_ORDER_VERSION_CONFLICT', message: '医嘱版本已变化' } })) }))
+  expect(await screen.findByText('医嘱版本已变化')).toBeDefined()
+  await user.click(screen.getByRole('button', { name: label }))
+  await waitFor(() => expect(s.recoveries).toHaveLength(1))
+  expect(s.recoveries[0]).toEqual({ subjectKind: 'inpatient', subjectId: admission.id, groupId: before.groups[0]!.groupId, expectedGroupStatus: 'failed', expectedAttemptActorId: attemptActorId, action })
+})
