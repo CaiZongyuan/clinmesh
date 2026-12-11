@@ -96,7 +96,9 @@ for (const width of [1280, 390]) test(`keeps manual diagnosis and prescription i
 
   const queueNavigation = page.getByRole('tablist', { name: '门诊诊疗', exact: true })
   await openQueue(page)
-  for (const label of ['在诊', '待诊', '完诊']) await expect(queueNavigation.getByRole('tab', { name: label, exact: true })).toContainText(/\d/)
+  for (const [label, text] of [['在诊', '在诊1'], ['待诊', '待诊'], ['完诊', '完诊']]) {
+    await expect(queueNavigation.getByRole('tab', { name: label!, exact: true })).toHaveText(text!)
+  }
   const widths = await queueNavigation.getByRole('tab').evaluateAll(elements => elements.map(element => element.getBoundingClientRect().width))
   expect(Math.max(...widths) - Math.min(...widths)).toBeLessThanOrEqual(1)
   await closeQueue(page)

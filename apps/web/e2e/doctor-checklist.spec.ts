@@ -197,7 +197,7 @@ test('queue tabs retain complete English labels within the queue card', async ({
   expect(geo.maxTriggerBottom).toBeLessThanOrEqual(geo.listBottom + 0.5)
   for (const label of ['In care', 'Waiting', 'Completed']) {
     const tab = aside.getByRole('tab', { name: label, exact: true })
-    await expect(tab).toContainText(/\d/)
-    await expect(tab).toHaveAccessibleDescription(/\d+ cases?/)
+    await expect(tab).toHaveText(label)
+    await expect(tab).toHaveAccessibleDescription('')
   }
 })

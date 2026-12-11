@@ -1245,10 +1245,14 @@ describe('住院医嘱 HTTP 与真实 SQLite 合同', () => {
           warnings: [],
         }),
       )
-      database.driver.prepare('DELETE FROM schema_migration WHERE migration_id IN (?,?,?)').run('0112_medication-frequency.sql', '0118_item-insurance-coverage.sql', '0119_medication-route.sql')
+      for (const file of ['0060_doctor-recommendations.sql', '0068_doctor-recommendation-execution.sql', '0070_doctor-recommendation-consolidation-stage.sql']) {
+        database.driver.exec(await readFile(join('drizzle', file), 'utf8'))
+      }
+      database.driver.prepare('DELETE FROM schema_migration WHERE migration_id IN (?,?,?,?)').run('0112_medication-frequency.sql', '0118_item-insurance-coverage.sql', '0119_medication-route.sql', '0157_drop-doctor-recommendations.sql')
       database.driver.pragma('foreign_keys=ON')
       expect(() => database.driver.prepare("UPDATE inpatient_order SET frequency_code='TID'").run()).toThrow(/CHECK/)
-      expect(applyMigrations(database, 'drizzle').applied).toEqual(['0112_medication-frequency.sql', '0118_item-insurance-coverage.sql', '0119_medication-route.sql'])
+      expect(applyMigrations(database, 'drizzle').applied).toEqual(['0112_medication-frequency.sql', '0118_item-insurance-coverage.sql', '0119_medication-route.sql', '0157_drop-doctor-recommendations.sql'])
+      expect(database.driver.prepare("SELECT name FROM sqlite_schema WHERE name LIKE 'doctor_recommendation_%'").all()).toEqual([])
       expect(database.driver.prepare("SELECT * FROM inpatient_order WHERE order_id != 'legacy-custom-ivgtt-order'").all()).toEqual(
         (orders as Array<Record<string, unknown>>).map(row => ({ ...row, coverage_json: null })),
       )

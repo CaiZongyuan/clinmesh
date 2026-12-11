@@ -133,6 +133,32 @@ it.each([0, 1, 2, 3])('取消默认行内且仅两项以上可处理时从更多
   expect(api.posts).toEqual([])
 })
 
+it.each([false, true])('行内操作达到20项上限时保留原稿并提示，可移除后继续（重试=%s）', async retry => {
+  const api = server(false, 21, retry), user = userEvent.setup()
+  mount()
+  await enterSelection(user, retry ? 'retry' : 'cancel')
+  await user.click(screen.getByRole('button', { name: retry ? '全选本页可重试申请' : '全选本页可取消申请' }))
+  await user.click(screen.getByRole('button', { name: '下一页申请' }))
+  await user.click(screen.getByRole('button', { name: retry ? '全选本页可重试申请' : '全选本页可取消申请' }))
+  await user.click(screen.getByRole('button', { name: '下一页申请' }))
+  await user.click(screen.getByRole('button', { name: '退出多选' }))
+  const key = Object.keys(sessionStorage).find(key => key.startsWith('clinmesh.outpatient-investigation-actions:'))!
+  const original = sessionStorage.getItem(key)
+  const action = retry ? '重试' : '取消'
+  await user.click(screen.getByRole('button', { name: `${action}：合成胸片21` }))
+  expect(screen.getByRole('status').textContent).toBe('最多保留20项，请先移除不需要的项目')
+  expect(sessionStorage.getItem(key)).toBe(original)
+  expect(screen.queryByText('待处理清单存储不可用')).toBeNull()
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(api.posts).toEqual([])
+  await enterSelection(user, retry ? 'retry' : 'cancel')
+  await user.click(screen.getByRole('button', { name: `移除${action}：合成胸片1` }))
+  await user.click(screen.getByRole('button', { name: '退出多选' }))
+  await user.click(screen.getByRole('button', { name: `${action}：合成胸片21` }))
+  expect(screen.getByRole('dialog', { name: retry ? '集中重试申请核对' : '集中取消申请核对' })).toBeTruthy()
+  expect(api.posts).toEqual([])
+})
+
 it('行内取消遇到存储读取故障时原位阻写并保持可恢复，不抛出界面异常', async () => {
   const api = server(false, 1), user = userEvent.setup()
   mount()

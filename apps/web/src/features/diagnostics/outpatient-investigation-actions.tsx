@@ -336,6 +336,7 @@ export function OutpatientInvestigationActions({ context, kind, locale, records,
   }
   const openInline = (action: InvestigationAction, item: InvestigationActionRecord) => {
     const draft = lists[action].change(value => {
+      if (value.rows.length >= 20 && !value.rows.some(row => row.snapshot.id === item.request.id)) throw new ActionSelectionLimit()
       const row = { revision: newIdempotencyKey(), snapshot: requestSnapshot(item.request, item.title), selected: true }
       return { ...value, rows: [...value.rows.filter(old => old.snapshot.id !== item.request.id).map(old => ({ ...old, selected: false })), row] }
     })

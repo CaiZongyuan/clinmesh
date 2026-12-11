@@ -792,8 +792,12 @@ export class OutpatientConsultationService {
       throw new WorkflowError('WORKFLOW_CONFLICT', 'The outpatient case was not found')
     }
     const access = this.#context.assertCaseReadable(context, row.case_id, row.patient_id)
-    const patientResource = this.#context.fhir.readBatch(context, 'Patient', [row.patient_id]).get(row.patient_id)
-    const encounter = this.#context.fhir.readBatch(context, 'Encounter', [row.encounter_id]).get(row.encounter_id)
+    const resources = this.#context.fhir.readReferencesBatch(context, [
+      { resourceType: 'Patient', id: row.patient_id },
+      { resourceType: 'Encounter', id: row.encounter_id },
+    ])
+    const patientResource = resources.get(`Patient/${row.patient_id}`)
+    const encounter = resources.get(`Encounter/${row.encounter_id}`)
     const taskVersion = this.#context.fhir.readVersionIdsBatch(context, 'Task', [row.doctor_task_id]).get(row.doctor_task_id)
     if (patientResource === undefined || encounter === undefined || taskVersion === undefined) {
       throw new WorkflowError('WORKFLOW_CONFLICT', 'The outpatient case was not found')

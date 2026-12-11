@@ -1,4 +1,4 @@
-import { copyFile, mkdir, mkdtemp, readdir, rm } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -47,6 +47,14 @@ it('退役推荐表后，新建库、含存量执行链的旧库升级与备份�
       VALUES ('ws', 'epoch', 'execution', 'generation', 'batch', 'hash', '[]', 'succeeded', 1, '{}');
       INSERT INTO doctor_recommendation_execution_continue VALUES ('ws', 'epoch', 'execution', 'intent');
     `)
+    expect(legacy.driver.pragma('foreign_key_check')).toEqual([])
+    const legacyHash = canonicalStateHash(legacy)
+    const retirementSql = await readFile(join(source, migration), 'utf8')
+    await writeFile(join(preDir, migration), `${retirementSql}\nSELECT * FROM missing_retirement_table;\n`)
+    expect(() => applyMigrations(legacy, preDir)).toThrow('missing_retirement_table')
+    expect(tables(legacy)).toHaveLength(5)
+    expect(canonicalStateHash(legacy)).toBe(legacyHash)
+    expect(legacy.diagnostics().foreignKeys).toBe(true)
     expect(legacy.driver.pragma('foreign_key_check')).toEqual([])
     expect(applyMigrations(legacy)).toEqual({ applied: [migration], schemaVersion: expectedSchemaVersion() })
     expect(tables(legacy)).toEqual([])
