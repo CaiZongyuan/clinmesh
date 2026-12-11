@@ -1777,7 +1777,7 @@ export class ClinicalPromptCardService {
     const seenCardIds = new Set(combined.map(card => card.cardId))
     const packEntryById = new Map(input.evaluatedPacks.map(item => [item.effective.pack.manifest.id, item]))
     for (const rawCandidateCard of matchResult.promptCards) {
-      const candidateCard = input.resolveCatalogItemForCodes === undefined
+      let candidateCard = input.resolveCatalogItemForCodes === undefined
         ? rawCandidateCard
         : clinicalPromptCardSchema.parse({
             ...rawCandidateCard,
@@ -1787,6 +1787,7 @@ export class ClinicalPromptCardService {
           })
       if (seenCardIds.has(candidateCard.cardId)) continue
       const targetPack = candidateCard.packId ? packEntryById.get(candidateCard.packId) : undefined
+      if (candidateCard.packId !== null && targetPack === undefined) continue
       if (targetPack) {
         const entry = targetPack.entry
         if (
@@ -1798,6 +1799,11 @@ export class ClinicalPromptCardService {
           || entry.status !== 'active'
         ) {
           continue
+        }
+        candidateCard = {
+          ...candidateCard,
+          packVersion: targetPack.effective.pack.manifest.version,
+          source: { ...candidateCard.source, label: `${targetPack.effective.pack.manifest.titleZh} · 跨时间表型识别` },
         }
       }
       seenCardIds.add(candidateCard.cardId)
@@ -2155,7 +2161,7 @@ export class ClinicalPromptCardService {
 
     // Merge stale state from persisted snapshots when reading current view after report amendment
     if (query.asOf === undefined && query.reevaluateWithLatestKnowledge !== true) {
-      workingCards = this.#mergePersistedStaleSnapshots(context, subject, timing, workingCards, query.actionContext)
+      workingCards = this.#mergePersistedStaleSnapshots(context, subject, timing, workingCards, activeEvaluatedPacks, query.actionContext)
     }
 
     // Never re-surface stale snapshots from packs that are currently exited
@@ -2229,14 +2235,17 @@ export class ClinicalPromptCardService {
     subject: PromptSubject,
     timing: ClinicalPromptTiming,
     freshCards: readonly ClinicalPromptCard[],
+    evaluatedPacks: readonly EvaluatedPackForPromptBuild[],
     actionContext?: ClinicalPromptActionContext,
   ): ClinicalPromptCard[] {
     const persistedRows = this.#promptCards.listPromptCardSnapshotsBySubject(context, subject.kind, subject.id)
     if (persistedRows.length === 0) return [...freshCards]
 
+    const enabledVersions = new Map(evaluatedPacks.map(item => [item.entry.packId, item.entry.version]))
     const staleById = new Map<string, ClinicalPromptCard>()
     for (const row of persistedRows) {
       const card = clinicalPromptCardSchema.parse(JSON.parse(row.card_json))
+      if (card.packId !== null && card.packVersion !== enabledVersions.get(card.packId)) continue
       if (card.timing !== timing || !sameClinicalPromptActionContext(card.actionContext, actionContext)) continue
       // Candidate cards owned by recommendation / guideline-advice views are persisted solely for dismiss tracking
       // and must never re-enter GET /clinical-prompts even when marked stale.

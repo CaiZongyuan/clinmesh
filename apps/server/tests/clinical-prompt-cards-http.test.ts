@@ -1,4 +1,4 @@
-import { QuickJsOperatorSandbox } from '../src/modules/clinical-evidence/index.ts'
+import { assembleDiseasePackArtifact, type LoadedDiseasePackArtifact } from '../src/modules/clinical-evidence/index.ts'
 import { installAndEnableFixturePack } from './fixtures/disease-pack-install.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
-import { diseasePackRuntimeBundleSchema } from '@clinmesh/contracts/disease-pack'
+import { adminDiseasePackEnablementResponseSchema, diseasePackRuntimeBundleSchema } from '@clinmesh/contracts/disease-pack'
 import { clinicalFactLedgerSchema } from '@clinmesh/contracts/clinical-fact-ledger'
 import {
   clinicalPromptBundleSchema,
@@ -31,6 +31,7 @@ import {
   inpatientInvestigationResponseSchema,
   inpatientInvestigationsSchema,
 } from '@clinmesh/contracts/inpatient-investigations'
+import { HOSPITAL_CATALOG_PORT } from '../src/modules/hospital-catalog/index.ts'
 import { createReferenceMedicationListAdapter } from '../src/adapters/index.ts'
 import { OpenAIChatCompletionsClient } from '../src/infrastructure/ai/openai-chat-completions.ts'
 import { GuidelineCorpus } from '../src/infrastructure/sqlite/guideline-corpus.ts'
@@ -49,6 +50,16 @@ import { satisfyOutpatientOrderPrerequisites } from './fixtures/outpatient-order
 import { pciGuidelineDocuments } from './fixtures/dsap-browser.ts'
 
 const SYNTHETIC_PACK_DIR = resolve(import.meta.dirname, 'fixtures/disease-packs/synthetic-test-syndrome-pack')
+
+function versionedArtifact(base: LoadedDiseasePackArtifact, version: string, update?: (files: Map<string, Uint8Array>) => void) {
+  const files = new Map(base.files)
+  files.set('manifest.json', Buffer.from(JSON.stringify({ ...base.manifest, version })))
+  update?.(files)
+  files.set('checksums.json', Buffer.from(JSON.stringify({ files: [...files]
+    .filter(([path]) => path !== 'manifest.json' && path !== 'checksums.json')
+    .map(([path, bytes]) => ({ path, sha256: createHash('sha256').update(bytes).digest('hex') })) })))
+  return assembleDiseasePackArtifact(files)
+}
 
 const auditDetailSchema = z.object({
   cardId: z.string(),
@@ -521,17 +532,103 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     insertCondition(fixture, { ...visit, code: 'I25.1', display: '冠心病' })
     insertCondition(fixture, { ...visit, code: 'E11.9', display: '2型糖尿病' })
     for (const [value, effectiveAt] of [[3.6, '2026-08-20T00:00:00Z'], [1.25, '2026-08-24T00:00:00Z']] as const) insertLabObservation(fixture, { ...visit, code: '13457-7', display: 'LDL-C', unit: 'mmol/L', value, effectiveAt })
-    const failure = vi.spyOn(QuickJsOperatorSandbox.prototype, 'execute').mockResolvedValueOnce({
-      ok: false, deterministic: true, reason: 'runtime-exception', detail: 'synthetic comparison failure', cacheHit: false, durationMs: 0, interruptTicks: 0,
+    const base = fixture.runtime.workflow.diseasePacks.registry.getArtifact('coronary-cad')
+    const operator = base.manifest.operators[0]!
+    const source = Buffer.from(base.files.get(operator.entryFile)!).toString('utf8').replace(
+      'var input = JSON.parse(inputJson)',
+      'var input = JSON.parse(inputJson); if (input.facts.some(function (fact) { return fact.value.normalizedValue && fact.value.normalizedValue.value === 1.25 })) throw new Error("synthetic comparison failure")',
+    )
+    const artifact = versionedArtifact(base, '2099.0.0', files => {
+      files.set(operator.entryFile, Buffer.from(source))
+      files.set('manifest.json', Buffer.from(JSON.stringify({
+        ...base.manifest, version: '2099.0.0',
+        operators: [{ ...operator, version: 2, sha256: createHash('sha256').update(source).digest('hex') }],
+        comparisons: base.manifest.comparisons?.map(comparison => ({ ...comparison, operatorRef: { ...comparison.operatorRef, version: 2 } })),
+      })))
+      files.set('data/exam-suite.json', Buffer.from(Buffer.from(base.files.get('data/exam-suite.json')!).toString('utf8').replaceAll('"operatorVersion": 1', '"operatorVersion": 2')))
     })
-    let prompts: z.infer<typeof clinicalPromptBundleSchema>
-    try {
-      prompts = await fixture.read('doctor', `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts?timing=encounter-open`, clinicalPromptBundleSchema)
-    } finally { failure.mockRestore() }
+    const installed = await installAndEnableFixturePack(fixture.runtime, await fixture.login('admin'), artifact, 1)
+    expect(installed.installed.version.examResult.passed).toBe(true)
+    const prompts = await fixture.read('doctor', `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts?timing=encounter-open`, clinicalPromptBundleSchema)
     expect(prompts.cards.some(card => card.category === 'longitudinal-comparison')).toBe(false)
     expect(prompts.cards.length).toBeGreaterThan(0)
     const packs = await fixture.read('doctor', `/api/his/v1/outpatient/cases/${visit.caseId}/disease-packs`, diseasePackRuntimeBundleSchema)
-    expect(packs.packs.find(pack => pack.packId === 'coronary-cad')).toMatchObject({ degradation: { operators: [{ reason: 'runtime-exception', operatorVersion: 1 }] } })
+    expect(packs.packs.find(pack => pack.packId === 'coronary-cad')).toMatchObject({ version: '2099.0.0', degradation: { operators: [{ reason: 'runtime-exception', operatorVersion: 2, detail: expect.stringContaining('synthetic comparison failure') }] } })
+    expect(modelCalls).toHaveLength(0)
+  })
+
+  it.each(['hospital', 'department'] as const)('表型提示按 %s 范围停用，并使用启用快照的精确版本', async kind => {
+    const { fixture, modelCalls } = await setupFixture()
+    const visit = await createOutpatientVisit(fixture, '高脂血症复查')
+    insertCondition(fixture, { ...visit, code: 'I25.1', display: '冠心病' })
+    for (const [value, effectiveAt] of [[7.2, '2026-08-20T00:00:00Z'], [7.4, '2026-08-24T00:00:00Z']] as const) {
+      insertLabObservation(fixture, { ...visit, code: '13457-7', display: 'LDL-C', unit: 'mmol/L', value, effectiveAt })
+    }
+    const packId = 'familial-hypercholesterolemia'
+    const path = `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts?timing=encounter-open`
+    const before = await fixture.read('doctor', path, clinicalPromptBundleSchema)
+    expect(before.cards.some(card => card.packId === packId)).toBe(true)
+    const departmentId = (await fixture.read('registrar', '/api/his/v1/catalogs/registration', registrationCatalogSchema)).departments[0]!.id
+    const current = currentScope(fixture)
+    const departmentCode = fixture.runtime.moduleHost.ports.resolve(HOSPITAL_CATALOG_PORT).getEpochBoundPack(current.workspaceId, current.epoch)!.organization.departments.find(department => department.id === departmentId)!.code
+    const scope = kind === 'hospital' ? { kind } : { kind, departmentCode }
+    await parsePciResponse(adminDiseasePackEnablementResponseSchema, await fixture.request('admin', `/api/his/v1/admin/disease-packs/${packId}/disable`, {
+      scope, expectedRevision: kind === 'hospital' ? 1 : 0,
+    }))
+    expect((await fixture.read('doctor', path, clinicalPromptBundleSchema)).cards.filter(card => card.packId === packId)).toEqual([])
+    const base = fixture.runtime.workflow.diseasePacks.registry.getArtifact(packId)
+    const artifact = versionedArtifact(base, '2099.0.0')
+    await installAndEnableFixturePack(fixture.runtime, await fixture.login('admin'), artifact, kind === 'hospital' ? 2 : 1)
+    if (kind === 'department') {
+      expect((await fixture.read('doctor', path, clinicalPromptBundleSchema)).cards.filter(card => card.packId === packId)).toEqual([])
+      await parsePciResponse(adminDiseasePackEnablementResponseSchema, await fixture.request('admin', `/api/his/v1/admin/disease-packs/${packId}/enable`, {
+        scope, packVersion: artifact.manifest.version, expectedRevision: 1,
+      }))
+    }
+    const after = await fixture.read('doctor', path, clinicalPromptBundleSchema)
+    const recognition = after.cards.filter(card => card.packId === packId)
+    expect(recognition.length).toBeGreaterThan(0)
+    expect(recognition.every(card => card.packVersion === artifact.manifest.version)).toBe(true)
+    expect(modelCalls).toHaveLength(0)
+  })
+
+  it.each(['disable', 'upgrade'] as const)('报告更正后 %s 不让旧版本 stale 提示回流，历史快照保留', async action => {
+    const { fixture, modelCalls } = await setupFixture({ withGuidelineCorpus: true })
+    const visit = await createOutpatientVisit(fixture)
+    insertCondition(fixture, { ...visit, code: 'I25.1', display: '冠心病' })
+    const observationId = insertLabObservation(fixture, { ...visit, code: '2160-0', display: '血清肌酐', unit: 'umol/L', value: 160 })
+    const packId = 'coronary-cad'
+    const path = `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts?timing=order-draft-select`
+    const before = await fixture.read('doctor', path, clinicalPromptBundleSchema)
+    expect(before.cards.some(card => card.packId === packId && card.basedOnFactVersions.some(ref => ref.recordId === observationId)), JSON.stringify(before.cards.map(card => ({ packId: card.packId, category: card.category, refs: card.basedOnFactVersions })))).toBe(true)
+    const scope = currentScope(fixture)
+    const original = fixture.runtime.fhir.read(scope, 'Observation', observationId)
+    fixture.runtime.fhir.update(scope, { ...original, status: 'corrected', valueQuantity: { value: 170, unit: 'umol/L' } }, original.meta!.versionId!)
+    const cookie = await fixture.login('doctor')
+    const actor = (await fixture.runtime.identity.resolveSessionContext(new Headers({ cookie }))).actor
+    await fixture.runtime.workflow.promptCards.handleReportArrived(actor, { ...visit, id: visit.caseId, kind: 'outpatient' })
+    const amended = await fixture.read('doctor', path, clinicalPromptBundleSchema)
+    const stale = amended.cards.filter(card => card.packId === packId && card.stale)
+    expect(stale.length).toBeGreaterThan(0)
+    const snapshots = () => fixture.runtime.database.driver.prepare('SELECT card_json FROM clinical_prompt_card_snapshot WHERE subject_id = ? AND pack_id = ?').all(visit.caseId, packId)
+      .map(row => clinicalPromptCardSchema.parse(JSON.parse(z.object({ card_json: z.string() }).parse(row).card_json)))
+    const retained = snapshots().filter(card => card.stale)
+    expect(retained.length).toBeGreaterThan(0)
+    if (action === 'disable') {
+      await parsePciResponse(adminDiseasePackEnablementResponseSchema, await fixture.request('admin', `/api/his/v1/admin/disease-packs/${packId}/disable`, { scope: { kind: 'hospital' }, expectedRevision: 1 }))
+    } else {
+      const base = fixture.runtime.workflow.diseasePacks.registry.getArtifact(packId)
+      await installAndEnableFixturePack(fixture.runtime, await fixture.login('admin'), versionedArtifact(base, '2099.0.0'), 1)
+    }
+    expect(snapshots()).toEqual(expect.arrayContaining(retained))
+    const current = await fixture.read('doctor', path, clinicalPromptBundleSchema)
+    const cards = current.cards.filter(card => card.packId === packId)
+    if (action === 'disable') expect(cards).toEqual([])
+    else {
+      expect(cards.length).toBeGreaterThan(0)
+      expect(cards.every(card => card.packVersion === '2099.0.0')).toBe(true)
+    }
+    if (action === 'disable') expect(snapshots()).toEqual(expect.arrayContaining(retained))
     expect(modelCalls).toHaveLength(0)
   })
 

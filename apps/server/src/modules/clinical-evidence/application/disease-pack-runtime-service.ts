@@ -222,6 +222,7 @@ const diseasePackToggleReceiptDataSchema = diseasePackRuntimeEntrySchema.extend(
 export class DiseasePackRegistry {
   readonly #entries = new Map<string, EffectiveDiseasePack>()
   readonly #entriesByVersion = new Map<string, EffectiveDiseasePack>()
+  readonly #hospitalOverlays = new Map<string, NonNullable<EffectiveDiseasePack['hospitalOverlay']>>()
   readonly #checksumsByPackKey = new Map<string, readonly DiseasePackFileChecksum[]>()
   readonly #artifactFilesByPackKey = new Map<string, ReadonlyMap<string, Uint8Array>>()
   readonly #derivedCache = new Map<string, unknown>()
@@ -341,6 +342,7 @@ export class DiseasePackRegistry {
     for (const [packId, effective] of this.#entries) {
       cloned.#entries.set(packId, effective)
     }
+    for (const [packId, overlay] of this.#hospitalOverlays) cloned.#hospitalOverlays.set(packId, overlay)
     for (const [lockKey, lockRecord] of this.#operatorLockByPackAndOp.entries()) {
       cloned.#operatorLockByPackAndOp.set(lockKey, { ...lockRecord })
     }
@@ -402,6 +404,10 @@ export class DiseasePackRegistry {
       operatorLocks: merged.pack.manifest.operators.map(op => ({ id: op.id, version: op.version, implementationSha256: op.sha256 })),
     })
     if (!makeCurrent && existing !== undefined) return existing
+    if (merged.hospitalOverlay !== undefined) {
+      this.#hospitalOverlays.set(packId, merged.hospitalOverlay)
+      this.#derivedCache.clear()
+    }
     if (makeCurrent) this.#entries.set(packId, merged)
     this.#entriesByVersion.set(versionKey, merged)
     this.#checksumsByPackKey.set(versionKey, checksums)
@@ -681,7 +687,7 @@ export class DiseasePackRegistry {
   }
 
   listEffective(): readonly EffectiveDiseasePack[] {
-    return [...this.#entries.values()].sort((a, b) => a.pack.manifest.id.localeCompare(b.pack.manifest.id))
+    return [...this.#entries.keys()].sort().map(packId => this.getEffective(packId))
   }
 
   getEffective(packId: string, version?: string): EffectiveDiseasePack {
@@ -692,7 +698,16 @@ export class DiseasePackRegistry {
       const label = version === undefined ? packId : `${packId}@${version}`
       throw new DiseasePackRuntimeError('DISEASE_PACK_NOT_FOUND', `未注册专病包 ${label}`, 404)
     }
-    return entry
+    const overlay = this.#hospitalOverlays.get(packId)
+    if (overlay === undefined || entry.hospitalOverlay === overlay) return entry
+    return mergeThreeLayerPack({
+      contentHash: entry.contentHash,
+      diseasePack: entry.pack,
+      ...(entry.effectiveStatus === undefined ? {} : { effectiveStatus: entry.effectiveStatus }),
+      hospitalOverlay: overlay,
+      publicLayer: this.#publicLayer,
+      trustLevel: entry.trustLevel,
+    })
   }
 
   hasPack(packId: string, version?: string): boolean {

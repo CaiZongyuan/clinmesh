@@ -7,8 +7,10 @@ import { installAndEnableFixturePack } from './fixtures/disease-pack-install.ts'
 import { DiseasePackInstallService, ClinicalEvidenceService, QuickJsOperatorSandbox, assembleDiseasePackArtifact, CLINICAL_EVIDENCE_PORT, DISEASE_PACK_DECLARATION_READ_PORT, encodeDiseasePackArchive, type LoadedDiseasePackArtifact } from '../src/modules/clinical-evidence/index.ts'
 import { runCli } from '../../cli/src/cli.ts'
 import { createRuntimeDependencies } from '../../cli/src/runtime.ts'
-import { createPatientResponseSchema, doctorQueueSchema, registrationCatalogSchema, registrationResponseSchema, triageResponseSchema, startVisitResponseSchema } from '@clinmesh/contracts/his'
-import { diseasePackRuntimeBundleSchema } from '@clinmesh/contracts/disease-pack'
+import { apiErrorSchema, createPatientResponseSchema, doctorQueueSchema, registrationCatalogSchema, registrationResponseSchema, triageResponseSchema, startVisitResponseSchema } from '@clinmesh/contracts/his'
+import { adminDiseasePackEnablementResponseSchema, adminDiseasePackInstallResponseSchema, adminDiseasePackVersionsResponseSchema, diseasePackCatalogListSchema, diseasePackRuntimeBundleSchema } from '@clinmesh/contracts/disease-pack'
+import { guidelineTopicBundleSchema } from '@clinmesh/contracts/guideline-topics'
+import { orderSetDraftBundleSchema } from '@clinmesh/contracts/order-set-templates'
 import { randomUUID } from 'node:crypto'
 import { artifactExamFixture } from './fixtures/artifact-exam.ts'
 import { WorkspaceRepository } from '../src/kernel/index.ts'
@@ -44,9 +46,13 @@ async function open(existingRoot?: string) {
     return { cookie, actor: (await runtime.identity.resolveSessionContext(new Headers({ cookie }))).actor }
   }
   const admin = await login()
-  const mutate = (action: 'enable' | 'disable', body: Record<string, unknown>, key: string, session = admin, origin = 'http://localhost') => runtime.app.request(`/api/his/v1/admin/disease-packs/coronary-cad/${action}`, {
-    method: 'POST', headers: { cookie: session.cookie, origin, 'content-type': 'application/json', 'idempotency-key': key, 'x-clinmesh-practitioner-role': session.actor.practitionerRoleId! }, body: JSON.stringify(body),
-  })
+  const mutate = async (action: 'enable' | 'disable', body: Record<string, unknown>, key: string, session = admin, origin = 'http://localhost') => {
+    const response = await runtime.app.request(`/api/his/v1/admin/disease-packs/coronary-cad/${action}`, {
+      method: 'POST', headers: { cookie: session.cookie, origin, 'content-type': 'application/json', 'idempotency-key': key, 'x-clinmesh-practitioner-role': session.actor.practitionerRoleId! }, body: JSON.stringify(body),
+    })
+    if (response.ok) adminDiseasePackEnablementResponseSchema.parse(await response.clone().json())
+    return response
+  }
   const declarations = runtime.moduleHost.ports.resolve(DISEASE_PACK_DECLARATION_READ_PORT)
   const catalog = runtime.moduleHost.ports.resolve(HOSPITAL_CATALOG_PORT)
   const clinical = runtime.moduleHost.ports.resolve(CLINICAL_EVIDENCE_PORT)
@@ -107,6 +113,7 @@ it('CLI 启用换版不重启，在途沙箱持有旧版本，随后计算取得
   for (const artifact of [old, newer]) {
     const response = await w.runtime.app.request('/api/his/v1/admin/disease-packs/install', { method: 'POST', headers: { cookie: w.admin.cookie, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': `install-${artifact.manifest.version}`, 'x-clinmesh-practitioner-role': w.admin.actor.practitionerRoleId! }, body: JSON.stringify({ archiveBase64: Buffer.from(await encodeDiseasePackArchive(artifact)).toString('base64') }) })
     expect(response.status, await response.clone().text()).toBe(200)
+    adminDiseasePackInstallResponseSchema.parse(await response.json())
   }
   expect(w.declarations.listEnabledDeclarations(w.admin.actor, { kind: 'hospital' }).some(pack => pack.manifest.id === old.manifest.id)).toBe(false)
   const dependencies = createRuntimeDependencies({ env: { CLINMESH_PROFILE: 'admin' },
@@ -149,10 +156,43 @@ it('CLI 启用换版不重启，在途沙箱持有旧版本，随后计算取得
     body: JSON.stringify({ scope: { kind: 'hospital' }, expectedRevision: 2 }),
   })
   expect(disabled.status, await disabled.clone().text()).toBe(200)
-  expect(await disabled.json()).toMatchObject({ enablement: { status: 'disabled', revision: 3 } })
+  expect(adminDiseasePackEnablementResponseSchema.parse(await disabled.json())).toMatchObject({ enablement: { status: 'disabled', revision: 3 } })
   expect(notifications).toBe(3)
   failingObserver()
   unsubscribe()
+}, 60_000)
+
+it('范围换版保留医院禁用动作、红线和有效期收紧，精确历史版本仍可读取', async () => {
+  const w = await open()
+  const subject = await startCase(w)
+  if (!(w.clinical instanceof ClinicalEvidenceService)) throw new Error('需要真实循证服务')
+  const packs = w.clinical.diseasePacks
+  const old = candidate('1.0.0')
+  const newer = candidate('2.0.0')
+  await installAndEnableFixturePack(w.runtime, w.admin.cookie, old)
+  packs.registry.registerArtifact(old)
+  const redLine = { id: 'synthetic-hospital-red-line', itemCode: '13457-7', conditionSummary: '合成医院必须人工复核' }
+  packs.registry.applyHospitalOverlay({
+    hospitalId: 'synthetic-hospital', packId: old.manifest.id,
+    safetyAdjustments: { forbiddenActionAdditions: ['synthetic-hospital-denied'], redLineAdditions: [redLine], validityOverrides: [{ itemCode: '13457-7', maxValidityDays: 1 }] },
+  })
+  const before = packs.registryForSubject(subject.doctor.actor, { id: subject.caseId, kind: 'outpatient' }).getEffective(old.manifest.id)
+  expect(before.effectiveForbiddenActions).toContain('synthetic-hospital-denied')
+  await installAndEnableFixturePack(w.runtime, w.admin.cookie, newer, 1)
+  const after = packs.registryForSubject(subject.doctor.actor, { id: subject.caseId, kind: 'outpatient' }).getEffective(old.manifest.id)
+  expect(after.pack.manifest.version).toBe('2.0.0')
+  expect(after.effectiveForbiddenActions).toContain('synthetic-hospital-denied')
+  expect(after.effectiveRedLines).toContainEqual(redLine)
+  expect(after.effectiveValidityDaysByItemCode['13457-7']).toBe(1)
+  expect(after.hospitalOverlay).toEqual(before.hospitalOverlay)
+  const response = await w.runtime.app.request(`/api/his/v1/outpatient/cases/${subject.caseId}/disease-packs`, { headers: { cookie: subject.doctor.cookie } })
+  expect(response.status).toBe(200)
+  expect(diseasePackRuntimeBundleSchema.parse(await response.json()).packs.find(pack => pack.packId === old.manifest.id)).toMatchObject({
+    version: '2.0.0', forbiddenActions: expect.arrayContaining(['synthetic-hospital-denied']),
+  })
+  expect(packs.registry.getArtifact(old.manifest.id, '1.0.0').contentHash).toBe(old.contentHash)
+  expect(packs.registry.getArtifact(old.manifest.id, '2.0.0').contentHash).toBe(newer.contentHash)
+  expect(before.pack.manifest.version).toBe('1.0.0')
 }, 60_000)
 
 it('真实临床查询按主体科室读取运行时、组套和指南，不受全院或操作者其他页面范围覆盖', async () => {
@@ -167,15 +207,20 @@ it('真实临床查询按主体科室读取运行时、组套和指南，不受�
   }
   const runtimePath = `/api/his/v1/outpatient/cases/${subject.caseId}/disease-packs`
   expect(diseasePackRuntimeBundleSchema.parse(await get(runtimePath)).packs.some(pack => pack.packId === 'coronary-cad')).toBe(true)
-  expect(JSON.stringify(await get(`/api/his/v1/doctor/cases/${subject.caseId}/order-set-drafts`))).toContain('coronary-cad')
-  expect(JSON.stringify(await get(`/api/his/v1/doctor/cases/${subject.caseId}/guideline-topics`))).toContain('coronary-cad')
+  const sourceIds = (bundle: { packId?: string; sourcePacks?: { packId: string }[] }) => [bundle.packId, ...(bundle.sourcePacks ?? []).map(pack => pack.packId)]
+  const initialDrafts = orderSetDraftBundleSchema.parse(await get(`/api/his/v1/doctor/cases/${subject.caseId}/order-set-drafts`))
+  expect(sourceIds(initialDrafts).concat(initialDrafts.drafts.map(draft => draft.packId))).toContain('coronary-cad')
+  expect(sourceIds(guidelineTopicBundleSchema.parse(await get(`/api/his/v1/doctor/cases/${subject.caseId}/guideline-topics`)))).toContain('coronary-cad')
   expect((await w.mutate('disable', { scope, expectedRevision: 0 }, 'subject-department-disable')).status).toBe(200)
   expect(diseasePackRuntimeBundleSchema.parse(await get(runtimePath)).packs.some(pack => pack.packId === 'coronary-cad')).toBe(false)
-  const drafts = await get(`/api/his/v1/doctor/cases/${subject.caseId}/order-set-drafts`)
-  expect(JSON.stringify(drafts)).not.toContain('coronary-cad')
-  expect(JSON.stringify(await get(`/api/his/v1/doctor/cases/${subject.caseId}/guideline-topics`))).not.toContain('coronary-cad')
-  expect(JSON.stringify(await get(`/api/his/v1/catalogs/disease-packs?subjectKind=outpatient&subjectId=${subject.caseId}`))).not.toContain('coronary-cad')
-  expect(JSON.stringify(await get('/api/his/v1/catalogs/disease-packs'))).toContain('coronary-cad')
+  const drafts = orderSetDraftBundleSchema.parse(await get(`/api/his/v1/doctor/cases/${subject.caseId}/order-set-drafts`))
+  expect(sourceIds(drafts)).not.toContain('coronary-cad')
+  expect(drafts.drafts.some(draft => draft.packId === 'coronary-cad')).toBe(false)
+  const topics = guidelineTopicBundleSchema.parse(await get(`/api/his/v1/doctor/cases/${subject.caseId}/guideline-topics`))
+  expect(sourceIds(topics)).not.toContain('coronary-cad')
+  expect(topics.items.some(item => item.packId === 'coronary-cad')).toBe(false)
+  expect(diseasePackCatalogListSchema.parse(await get(`/api/his/v1/catalogs/disease-packs?subjectKind=outpatient&subjectId=${subject.caseId}`)).items.some(pack => pack.id === 'coronary-cad')).toBe(false)
+  expect(diseasePackCatalogListSchema.parse(await get('/api/his/v1/catalogs/disease-packs')).items.some(pack => pack.id === 'coronary-cad')).toBe(true)
   expect(w.declarations.listEnabledDeclarations(w.admin.actor, { kind: 'hospital' }).some(pack => pack.manifest.id === 'coronary-cad')).toBe(true)
 }, 60_000)
 
@@ -199,7 +244,7 @@ it('旧多 Epoch 版本全部登记，当前 Epoch 明确批准胜过历史更�
   await close(w.runtime)
   const converted = await open(w.root)
   const installed = await converted.runtime.app.request('/api/his/v1/admin/disease-packs/versions?packId=independent-exam', { headers: { cookie: converted.admin.cookie } })
-  expect(await installed.json()).toMatchObject({ items: [
+  expect(adminDiseasePackVersionsResponseSchema.parse(await installed.json())).toMatchObject({ items: [
     { packVersion: '1.0.0', installedByActorId: actor.actorId, enablements: [{ packVersion: '1.0.0', enabledByActorId: actor.actorId, enabledAt: '2026-12-01T00:00:00.000Z', revision: 1 }] },
     { packVersion: '2.0.0', installedByActorId: actor.actorId, enablements: [] },
   ] })
@@ -298,7 +343,7 @@ it('旧激活相互依赖的版本在同一完成边界核验，不由来源行�
   w.runtime.database.driver.prepare('DELETE FROM runtime_metadata WHERE key=?').run('clinical-evidence.pack-activation-conversion.v1')
   await new DiseasePackInstallService({ database: w.runtime.database, commands: w.runtime.commands, registry: w.clinical.diseasePacks.registry, exam: w.clinical.diseasePackExam, artifactRoot: join(w.root, 'disease-pack-artifacts') }).convertLegacyActivations()
   const response = await w.runtime.app.request('/api/his/v1/admin/disease-packs/versions?packId=a-dependent', { headers: { cookie: w.admin.cookie } })
-  expect(await response.json()).toMatchObject({ items: [{ compatibility: { packDependencies: [{ packId: 'z-provider', version: '1.0.0', contentHash: provider.contentHash }] }, enablements: [{ enabledAt: '2026-12-01T00:00:00.000Z' }] }] })
+  expect(adminDiseasePackVersionsResponseSchema.parse(await response.json())).toMatchObject({ items: [{ compatibility: { packDependencies: [{ packId: 'z-provider', version: '1.0.0', contentHash: provider.contentHash }] }, enablements: [{ enabledAt: '2026-12-01T00:00:00.000Z' }] }] })
 }, 60_000)
 
 it('成功启动后退役旧激活表，病例覆盖、退出和阶段审计保留', async () => {
@@ -320,17 +365,17 @@ it('管理员按修订停用和启用全院包，声明即时生效且原键只�
   expect(cad).toBeDefined()
   const disabled = await w.mutate('disable', { scope, expectedRevision: 1, note: '合成停用' }, 'disable-1')
   expect(disabled.status, await disabled.clone().text()).toBe(200)
-  const receipt: unknown = await disabled.json()
+  const receipt = adminDiseasePackEnablementResponseSchema.parse(await disabled.json())
   expect(receipt).toMatchObject({ enablement: { packId: 'coronary-cad', packVersion: cad.manifest.version, status: 'disabled', revision: 2 } })
   expect(w.declarations.listEnabledDeclarations(w.admin.actor, scope).some(pack => pack.manifest.id === 'coronary-cad')).toBe(false)
   const stale = await w.mutate('enable', { scope, packVersion: cad.manifest.version, expectedRevision: 1 }, 'stale-enable')
   expect(stale.status).toBe(409)
-  expect(await stale.json()).toMatchObject({ error: { code: 'PACK_ENABLEMENT_REV_CONFLICT' } })
+  expect(apiErrorSchema.parse(await stale.json())).toMatchObject({ error: { code: 'PACK_ENABLEMENT_REV_CONFLICT' } })
   const enabled = await w.mutate('enable', { scope, packVersion: cad.manifest.version, expectedRevision: 2 }, 'enable-2')
   expect(enabled.status, await enabled.clone().text()).toBe(200)
-  expect(await enabled.json()).toMatchObject({ enablement: { status: 'enabled', revision: 3 } })
+  expect(adminDiseasePackEnablementResponseSchema.parse(await enabled.json())).toMatchObject({ enablement: { status: 'enabled', revision: 3 } })
   expect(w.declarations.listEnabledDeclarations(w.admin.actor, scope).find(pack => pack.manifest.id === 'coronary-cad')?.contentHash).toBe(cad.contentHash)
-  expect(await (await w.mutate('disable', { scope, expectedRevision: 1, note: '合成停用' }, 'disable-1')).json()).toEqual(receipt)
+  expect(adminDiseasePackEnablementResponseSchema.parse(await (await w.mutate('disable', { scope, expectedRevision: 1, note: '合成停用' }, 'disable-1')).json())).toEqual(receipt)
   expect(w.declarations.listEnabledDeclarations(w.admin.actor, scope).some(pack => pack.manifest.id === 'coronary-cad')).toBe(true)
   expect(w.declarations.getDeclaration(cad.manifest.id, cad.manifest.version)).toEqual(cad)
   const reset = await w.runtime.app.request(`/api/sim/v1/scenario-runs/${w.admin.actor.scenarioRunId}/actions/reset`, {
@@ -345,7 +390,7 @@ it('管理员按修订停用和启用全院包，声明即时生效且原键只�
   })
   expect(restoredReceipt.status).toBe(200)
   expect(await restoredReceipt.json()).toMatchObject({ status: 'completed', response: { data: receipt } })
-  expect(await (await w.mutate('disable', { scope, expectedRevision: 1, note: '合成停用' }, 'disable-1')).json()).toEqual(receipt)
+  expect(adminDiseasePackEnablementResponseSchema.parse(await (await w.mutate('disable', { scope, expectedRevision: 1, note: '合成停用' }, 'disable-1')).json())).toEqual(receipt)
 }, 60_000)
 
 it('科室明确停用优先、无记录继承、全院停用保留科室启用，并隔离工作区', async () => {
@@ -369,7 +414,7 @@ it('科室明确停用优先、无记录继承、全院停用保留科室启用�
   expect(enabled(b)).toBe(true)
   expect(other.declarations.listEnabledDeclarations(other.admin.actor, hospital).some(pack => pack.manifest.id === 'coronary-cad')).toBe(true)
   const response = await w.runtime.app.request('/api/his/v1/admin/disease-packs/versions?packId=coronary-cad', { headers: { cookie: w.admin.cookie } })
-  expect(await response.json()).toMatchObject({ items: [{ enablements: expect.arrayContaining([
+  expect(adminDiseasePackVersionsResponseSchema.parse(await response.json())).toMatchObject({ items: [{ enablements: expect.arrayContaining([
     expect.objectContaining({ scope: a, status: 'disabled', revision: 1 }),
     expect.objectContaining({ scope: b, status: 'enabled', revision: 1 }),
     expect.objectContaining({ scope: hospital, status: 'disabled', revision: 2 }),
@@ -379,8 +424,8 @@ it('科室明确停用优先、无记录继承、全院停用保留科室启用�
     w.mutate('disable', { scope: b, expectedRevision: 1 }, 'scope-race-disable'),
   ])
   expect(raced.map(response => response.status).sort()).toEqual([200, 409])
-  expect(await raced.find(response => response.status === 200)!.json()).toMatchObject({ enablement: { revision: 2 } })
-  expect(await raced.find(response => response.status === 409)!.json()).toMatchObject({ error: { code: 'PACK_ENABLEMENT_REV_CONFLICT' } })
+  expect(adminDiseasePackEnablementResponseSchema.parse(await raced.find(response => response.status === 200)!.json())).toMatchObject({ enablement: { revision: 2 } })
+  expect(apiErrorSchema.parse(await raced.find(response => response.status === 409)!.json())).toMatchObject({ error: { code: 'PACK_ENABLEMENT_REV_CONFLICT' } })
   if (!(w.clinical instanceof ClinicalEvidenceService)) throw new Error('需要真实循证服务')
   const otherScope = { ...w.admin.actor, workspaceId: 'workspace-other-842', epoch: 'epoch-other-842', scenarioRunId: 'run-other-842' }
   new WorkspaceRepository(w.runtime.database).install({ ...otherScope, workspaceName: '同库合成工作区', scenarioId: 'synthetic-842' })
@@ -406,5 +451,5 @@ it('普通岗位、智能体、不可信来源、未知科室和未安装版本�
   expect(() => service.changeEnablement({ ...w.admin.actor, actorKind: 'agent' }, { ...body, packId: 'coronary-cad' }, 'enable', 'direct-agent-write')).toThrowError(expect.objectContaining({ code: 'ROLE_NOT_ALLOWED' }))
   const response = await w.mutate('disable', { scope: { kind: 'department', departmentCode: 'missing' }, expectedRevision: 0 }, 'missing-department')
   expect(response.status).toBe(404)
-  expect(await response.json()).toMatchObject({ error: { code: 'PACK_DEPARTMENT_NOT_FOUND' } })
+  expect(apiErrorSchema.parse(await response.json())).toMatchObject({ error: { code: 'PACK_DEPARTMENT_NOT_FOUND' } })
 }, 60_000)
