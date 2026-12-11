@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import Database from 'better-sqlite3'
 import { bedsideQuestionnaireSnapshotSchema } from '@clinmesh/contracts/clinical-scores'
 import type { DiseasePackExamRiskDeclaration, DiseasePackExamRiskFact } from '@clinmesh/contracts/disease-pack'
-import type { BedsideQuestionnaireRevisionInput } from '@clinmesh/core/clinical-fact-ledger'
+import { normalizeBedsideItemCode, type BedsideQuestionnaireRevisionInput } from '@clinmesh/core/clinical-fact-ledger'
 import { z } from 'zod'
 import { applyMigrations, ClinMeshDatabase, openClinMeshDatabase } from './infrastructure/sqlite/database.ts'
 import {
@@ -384,6 +384,7 @@ function createHarnessFromDatabase(db: ClinMeshDatabase, options: EphemeralExamH
         revisions.push({
           revisionId: recordId, observationId: recordId, observationVersion: String(row.revision),
           revisionNumber: row.revision, recordedAt: row.recorded_at, encounterId: meta.encounterId,
+          changedCodes: answers.map(answer => normalizeBedsideItemCode(answer.code)),
           extraAnswers: answers.map(answer => {
             const declaration = meta.declarations.find(item => item.code === answer.code)!
             const seed = meta.facts.find(item => item.code === answer.code)!

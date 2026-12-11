@@ -384,6 +384,7 @@ describe('Offline Knowledge Pipeline, Diff/Impact Reports & Synonym Search', () 
       'syn-exam-inpatient-severe',
       'syn-exam-red-line',
       'syn-exam-standard-mild',
+      'syn-exam-typed-risk-cross-encounter',
     ])
 
     // Conflict enters expertAdjudicationQueue while existing claim remains untouched

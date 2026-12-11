@@ -160,6 +160,49 @@ describe('类型化考卷床旁事实物化', () => {
     } finally { harness.close() }
   })
 
+  it.each([
+    ['outpatient', 'first'], ['outpatient', 'then'],
+    ['inpatient', 'first'], ['inpatient', 'then'],
+  ] as const)('%s 同一 %s 就诊显式重复作答保留新时点及历史修订', (subjectKind, encounterSlot) => {
+    const harness = openHarness()
+    try {
+      const subject = harness.createSubject({ kind: subjectKind, nowIso })
+      const suite = diseasePackExamSuiteSchema.parse({
+        passThreshold: 1,
+        riskFactDeclarations: [
+          { code: 'st-segment-deviation-bedside', display: '床旁 ST 段偏移', valueType: 'boolean' },
+          { code: 'synthetic-mobility-score', display: '合成活动评分', valueType: 'number', unit: 'point' },
+        ],
+        cases: [{ caseId: 'repeated-risk', expectedActive: false, titleZh: '跨时点重复作答', riskFacts: [
+          { code: 'st-segment-deviation-bedside', presence: 'present', value: true, encounterSlot, ageDays: 2 },
+          { code: 'synthetic-mobility-score', presence: 'present', value: 3, unit: 'point', encounterSlot, ageDays: 2 },
+          { code: 'st-segment-deviation', presence: 'present', value: true, encounterSlot, ageDays: 0 },
+        ] }],
+      })
+      harness.seedBedsideRiskFacts({ subject, subjectKind, declarations: suite.riskFactDeclarations ?? [], facts: suite.cases[0]!.riskFacts ?? [], nowIso, priorIso: '2026-12-05T08:00:00.000Z' })
+      const ledgerSubject = { kind: subjectKind, id: subject.subjectId, patientId: subject.patientId }
+      const encounterId = encounterSlot === 'first' ? subject.priorEncounterId : subject.encounterId
+      const ledger = harness.factLedger.buildInternalLedger(harness.context, ledgerSubject, { asOf: nowIso })
+      const repeated = ledger.facts.filter(fact => fact.itemCode.code === 'st-segment-deviation')
+      expect(repeated).toHaveLength(1)
+      expect(repeated[0]).toMatchObject({
+        presence: 'present', value: { normalizedValue: true }, eligibleForScoringAndRedLine: true,
+        effectiveAt: nowIso, reportedAt: nowIso, sourceContext: { encounterId },
+        provenance: { recordType: 'BedsideQuestionnaire', recordVersion: '2' },
+      })
+      expect(ledger.facts.find(fact => fact.itemCode.code === 'synthetic-mobility-score')).toMatchObject({
+        value: { normalizedValue: { value: 3, unit: 'point' } }, effectiveAt: '2026-12-08T08:00:00.000Z',
+      })
+      const historical = harness.factLedger.buildInternalLedger(harness.context, ledgerSubject, { asOf: '2026-12-09T08:00:00.000Z' })
+      const original = historical.facts.find(fact => fact.itemCode.code === 'st-segment-deviation')
+      expect(original).toMatchObject({
+        presence: 'present', value: { normalizedValue: true }, effectiveAt: '2026-12-08T08:00:00.000Z',
+        sourceContext: { encounterId }, provenance: { recordType: 'BedsideQuestionnaire', recordVersion: '1' },
+      })
+      expect(repeated[0]?.relation.supersedesFactId).toBe(original?.factId)
+    } finally { harness.close() }
+  })
+
   it('从包声明物化新项目，保留类型、单位、来源、前后就诊及相对时点', () => {
     const harness = openHarness()
     try {

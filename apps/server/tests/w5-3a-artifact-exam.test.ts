@@ -79,6 +79,31 @@ describe('无源码制品考卷公共入口', () => {
     ])
   })
 
+  it.each(['outpatient', 'inpatient'] as const)('%s 显式重复答案刷新一天内触发，未重答的旧值仍过期', async (subjectKind) => {
+    const response = await runDiseasePackArtifactExam(artifactExamFixture({
+      operatorId: 'smoking-present', inputCategories: ['bedside-questionnaire'], source: smokingOperatorSource, riskFactDeclarations,
+      triggerCondition: {
+        kind: 'fact', category: 'bedside-questionnaire', itemCodes: ['smoking-status'],
+        presence: 'present', requireEligible: true, timestampField: 'effectiveAt', withinDays: 1,
+      },
+      cases: [false, true].map(repeated => ({
+        caseId: repeated ? 'current-repeated-answer' : 'expired-answer', titleZh: '合成重复作答时效检查', expectedActive: repeated, subjectKind,
+        riskFacts: [
+          { ...smokingFact, ageDays: 2 },
+          ...(repeated ? [{ ...smokingFact, ageDays: 0 }] : []),
+        ],
+        operatorChecks: [{ operatorId: 'smoking-present', operatorVersion: 1, expected: { kind: 'quantity', unit: '1', value: 1 } }],
+      })),
+    }), { asOf })
+    expect(response.passed).toBe(true)
+    expect(response.llmInvocationCount).toBe(0)
+    expect(response.report.packRuns[0]).toMatchObject({ passed: true, passedCases: 2, failedCases: 0 })
+    expect(response.report.packRuns[0]?.caseResults).toEqual([
+      expect.objectContaining({ caseId: 'expired-answer', passed: true, observed: expect.objectContaining({ activationStatus: 'inactive', activationReason: 'not-triggered' }) }),
+      expect.objectContaining({ caseId: 'current-repeated-answer', passed: true, observed: expect.objectContaining({ activationStatus: 'active', activationReason: 'trigger-matched' }) }),
+    ])
+  })
+
   describe.each(['outpatient', 'inpatient'] as const)('%s 的前次风险制品考卷', (subjectKind) => {
     it.each([
       { presence: 'present', arrest: true, smoking: 'current', expectedValue: 11 },
