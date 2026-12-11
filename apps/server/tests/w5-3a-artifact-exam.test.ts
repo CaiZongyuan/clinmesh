@@ -79,6 +79,51 @@ describe('无源码制品考卷公共入口', () => {
     ])
   })
 
+  describe.each(['outpatient', 'inpatient'] as const)('%s 的前次风险制品考卷', (subjectKind) => {
+    it.each([
+      { presence: 'present', arrest: true, smoking: 'current', expectedValue: 11 },
+      { presence: 'absent', arrest: false, smoking: 'never', expectedValue: 22 },
+      { presence: 'unknown', arrest: null, smoking: null, expectedValue: 0 },
+      { presence: 'not-asked', arrest: null, smoking: null, expectedValue: 0 },
+    ] as const)('$presence 经真实总账和算子完成报告，保留前后就诊与相对时点', async ({ presence, arrest, smoking, expectedValue }) => {
+      const operatorId = 'prior-risk-values'
+      const source = `function evaluate(json) {
+        const facts = JSON.parse(json).facts;
+        const current = facts.find(f => f.itemCode.code === 'angina-episodes-24h');
+        const arrest = facts.find(f => f.itemCode.code === 'cardiac-arrest-on-admission');
+        const smoking = facts.find(f => f.itemCode.code === 'smoking-status');
+        if (!current || current.value.normalizedValue !== 2 || current.effectiveAt !== '2026-12-10T08:00:00Z') throw new Error('CURRENT_RISK_MISSING');
+        if (arrest && (arrest.effectiveAt !== '2026-12-08T08:00:00.000Z' || arrest.sourceContext.encounterId === current.sourceContext.encounterId)) throw new Error('PRIOR_ARREST_CONTEXT');
+        if (smoking && (smoking.effectiveAt !== '2026-12-05T08:00:00.000Z' || smoking.sourceContext.encounterId === current.sourceContext.encounterId || arrest && smoking.sourceContext.encounterId !== arrest.sourceContext.encounterId)) throw new Error('PRIOR_SMOKING_CONTEXT');
+        return JSON.stringify({ kind: 'quantity', unit: '1', value: (arrest ? (arrest.value.normalizedValue === true ? 10 : arrest.value.normalizedValue === false ? 20 : -100) : 0) + (smoking ? (smoking.value.normalizedValue === 'current' ? 1 : smoking.value.normalizedValue === 'never' ? 2 : -100) : 0) });
+      }`
+      const artifact = artifactExamFixture({
+        operatorId, inputCategories: ['bedside-questionnaire'], source,
+        riskFactDeclarations: [
+          ...riskFactDeclarations,
+          { code: 'cardiac-arrest-on-admission', display: '入院时心脏骤停', valueType: 'boolean' },
+          { code: 'angina-episodes-24h', display: '24 小时心绞痛次数', valueType: 'number' },
+        ],
+        cases: [{
+          caseId: `prior-risk-${subjectKind}-${presence}`, titleZh: '合成前后就诊风险', expectedActive: false, subjectKind,
+          riskFacts: [
+            { code: 'cardiac-arrest-on-admission', presence, value: arrest, encounterSlot: 'first', ageDays: 2 },
+            { code: 'smoking-status', presence, value: smoking, encounterSlot: 'first' },
+            { code: 'angina-episodes-24h', presence: 'present', value: 2, encounterSlot: 'then' },
+          ],
+          operatorChecks: [{ operatorId, operatorVersion: 1, expected: { kind: 'quantity', unit: '1', value: expectedValue } }],
+        }],
+      })
+      const response = await runDiseasePackArtifactExam(artifact, { asOf })
+      expect(response.passed).toBe(true)
+      expect(response.llmInvocationCount).toBe(0)
+      expect(response.report.packRuns[0]).toMatchObject({ passed: true, passedCases: 1, failedCases: 0 })
+      expect(response.report.packRuns[0]?.caseResults[0]?.observed?.operatorChecks).toEqual([
+        expect.objectContaining({ actual: { kind: 'quantity', unit: '1', value: expectedValue }, passed: true }),
+      ])
+    })
+  })
+
   it.each(['subjectKind', 'category'] as const)('通过 %s 声明的住院分诊体征同样不能静默丢弃', async (field) => {
     const artifact = artifactExamFixture({ cases: [{
       caseId: 'inpatient-triage', titleZh: '合成住院体征物化能力检查', expectedActive: false, triageVitals,

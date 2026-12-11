@@ -125,6 +125,41 @@ describe('类型化考卷床旁事实物化', () => {
     } finally { harness.close() }
   })
 
+  it.each(['outpatient', 'inpatient'] as const)('原九项风险在 %s 的前次就诊保持原值、出处及当前评分隔离', (subjectKind) => {
+    const harness = openHarness()
+    try {
+      const suite = diseasePackExamSuiteSchema.parse(JSON.parse(readFileSync(resolve(import.meta.dirname, '../disease-packs/coronary-cad/data/exam-suite.json'), 'utf8')).examSuite)
+      const examCase = suite.cases.find(c => c.caseId === 'cardio-nstemi-chest-pain-v1')!
+      const subject = harness.createSubject({ kind: subjectKind, nowIso })
+      harness.seedBedsideRiskFacts({
+        subject, subjectKind, declarations: suite.riskFactDeclarations ?? [],
+        facts: (examCase.riskFacts ?? []).map(fact => ({ ...fact, encounterSlot: 'first', ageDays: 2 })),
+        nowIso, priorIso: '2026-12-05T08:00:00.000Z',
+      })
+      const ledgerSubject = { kind: subjectKind, id: subject.subjectId, patientId: subject.patientId }
+      const ledger = harness.factLedger.buildInternalLedger(harness.context, ledgerSubject, { asOf: nowIso })
+      const facts = ledger.facts.filter(fact => fact.category === 'bedside-questionnaire')
+      expect(facts).toHaveLength(9)
+      for (const seed of examCase.riskFacts ?? []) {
+        expect(facts.find(fact => fact.itemCode.code === seed.code)).toMatchObject({
+          presence: seed.presence, value: { normalizedValue: seed.value }, eligibleForScoringAndRedLine: true,
+          effectiveAt: '2026-12-08T08:00:00.000Z', reportedAt: '2026-12-08T08:00:00.000Z',
+          sourceContext: { encounterId: subject.priorEncounterId },
+          provenance: { recordType: 'BedsideQuestionnaire', sourceSystemId: 'clinmesh-bedside-questionnaire' },
+        })
+      }
+      const observations = harness.fhir.search(harness.context, 'Observation', new URLSearchParams({ patient: `Patient/${subject.patientId}` })).resources
+      expect(observations).toEqual([expect.objectContaining({ encounter: { reference: `Encounter/${subject.priorEncounterId}` }, effectiveDateTime: '2026-12-08T08:00:00.000Z' })])
+      if (subjectKind === 'outpatient') {
+        const scores = harness.scores.outpatientSnapshot({ ...harness.context, roleCode: 'outpatient-doctor' }, subject.subjectId)
+        expect(Object.values(scores.riskAssessment.values).every(value => value === null)).toBe(true)
+        expect(scores.scores.find(score => score.id === 'grace-acs')?.missingInputs).toContain('cardiacArrestOnAdmission')
+      }
+      const earlier = harness.factLedger.buildInternalLedger(harness.context, ledgerSubject, { asOf: '2026-12-07T08:00:00.000Z' })
+      expect(earlier.facts.filter(fact => fact.category === 'bedside-questionnaire')).toHaveLength(0)
+    } finally { harness.close() }
+  })
+
   it('从包声明物化新项目，保留类型、单位、来源、前后就诊及相对时点', () => {
     const harness = openHarness()
     try {

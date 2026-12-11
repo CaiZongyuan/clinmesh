@@ -76,7 +76,7 @@
 
 `examSuite.riskFactDeclarations` 按 `code` 声明项目，每项含 `display` 和 `valueType`：`boolean`、`number`、`enum` 或 `text`。`enum` 必须给出非空且不重复的 `options`，只有 `number` 可声明 `unit`；其他类型禁止携带枚举或单位字段。项目码先按床旁事实合同归一（含已有别名），再做声明匹配及重复校验；同一规范项目不得重复声明，新增专科项目无需修改通用考卷 schema。声明仅定义合成考卷输入，不创建生产临床写能力，也不改变既有评分公式的临床适用范围。
 
-病例 `riskFacts` 每项必须有已声明的 `code`、`presence` 和标量 `value`，可带 `encounterSlot`（`first` 前次就诊，`then` 当前就诊，默认 `then`）、`ageDays`（相对判断时点向前的整日数）及与声明精确一致的数值单位。省略 `ageDays` 时，当前就诊取判断时点，前次就诊取判断时点前五天；显式 `ageDays` 决定事实时点，不改变就诊归属。同一项目在同一就诊时点不得重复，允许跨就诊或跨时点重复。取值必须匹配声明类型与枚举；布尔 `true` 对应 `present`、`false` 对应 `absent`。枚举和数值的存在态按项目含义显式填写，例如原出血史 `negative` 为 `absent`，次数 0 的临床含义由所属项目确定。
+病例 `riskFacts` 每项必须有已声明的 `code`、`presence` 和标量 `value`，可带 `encounterSlot`（`first` 前次就诊，`then` 当前就诊，默认 `then`）、`ageDays`（相对判断时点向前的整日数）及与声明精确一致的数值单位。省略 `ageDays` 时，当前就诊取判断时点，前次就诊取判断时点前五天；显式 `ageDays` 决定事实时点，不改变就诊归属。考场为前后就诊分别关联对应类型的业务主体及临床请求上下文，床旁答案和原风险评分记录共用该主体编号，FHIR 观察与总账保留实际 Encounter 引用；前次答案不会作为当前就诊的风险录入值。同一项目在同一就诊时点不得重复，允许跨就诊或跨时点重复。取值必须匹配声明类型与枚举；布尔 `true` 对应 `present`、`false` 对应 `absent`。枚举和数值的存在态按项目含义显式填写，例如原出血史 `negative` 为 `absent`，次数 0 的临床含义由所属项目确定。
 
 `unknown`（已问但答不清）与 `not-asked`（未问／显式缺值）均必须写 `value: null`，不能写成 `absent`，也不参与评分或阴性触发。未提供的项目不被自动补成阴性；`present` 与 `absent` 必须携带明确标量。未知项目、错误类型、非法枚举、缺失或不匹配单位、额外字段及旧 `riskAssessment` 对象均在包 schema 校验阶段拒绝（`PACK_SCHEMA_INVALID`）；考卷不执行自带 SQL。记录保留声明显示名、原类型、单位、四态、床旁来源与就诊／时间，临床模块自有映射负责把原有风险概念接回现有评分器。
 
