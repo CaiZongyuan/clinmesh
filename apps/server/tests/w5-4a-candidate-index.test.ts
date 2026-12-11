@@ -7,7 +7,12 @@ import {
   clinicalFactSchema,
   clinicalFactLedgerSchema,
   type ClinicalFact,
+  type ClinicalFactVerificationRecord,
 } from '@clinmesh/contracts/clinical-fact-ledger'
+import {
+  evaluateClinicalFactLedger,
+  type TranscribedClinicalFactCandidate,
+} from '@clinmesh/core/clinical-fact-ledger'
 import * as packCore from '@clinmesh/core/disease-pack'
 import { canonicalStateHash } from '../src/infrastructure/sqlite/database.ts'
 import { DISEASE_PACK_DECLARATION_READ_PORT, createDiseasePackDeclarationReadPort, DiseasePackRegistry } from '../src/modules/clinical-evidence/index.ts'
@@ -42,6 +47,35 @@ function ledger(facts: ClinicalFact[], asOf = AS_OF) {
     patientId: 'synthetic-patient', subjectId: 'synthetic-visit', subjectKind: 'outpatient', includeSuperseded: true, facts,
     summary: { totalFacts: facts.length, eligibleCount: 0, suspiciousCount: 0, conflictCount: 0, externalUnverifiedCount: 0,
       verifiedExternalCount: 0, expiredCount: 0, supersededCount: 0, notAskedCount: 0, unknownCount: 0 },
+  })
+}
+
+function candidate(overrides: Partial<TranscribedClinicalFactCandidate> = {}): TranscribedClinicalFactCandidate {
+  const base = fact()
+  return {
+    factId: base.factId, category: base.category, itemCode: base.itemCode, value: base.value,
+    method: base.method, specimenOrSite: base.specimenOrSite, orderedAt: base.orderedAt,
+    effectiveAt: base.effectiveAt, reportedAt: base.reportedAt, ingestedAt: base.ingestedAt,
+    provenance: base.provenance, institutionScope: base.institutionScope, recordStatus: base.recordStatus,
+    presence: base.presence, verificationStatus: base.verificationStatus, mappingVersion: base.mappingVersion,
+    supersedesFactId: null, ...overrides,
+  }
+}
+
+function verification(evidence: TranscribedClinicalFactCandidate, decision: ClinicalFactVerificationRecord['decision'] = 'verified'): ClinicalFactVerificationRecord {
+  return {
+    verificationId: `verification-${evidence.factId}`, decision, factId: evidence.factId, itemCode: evidence.itemCode.code,
+    patientId: 'synthetic-patient', subjectId: 'synthetic-visit', subjectKind: 'outpatient',
+    sourceReference: evidence.provenance.recordId, sourceVersion: evidence.provenance.recordVersion,
+    verifiedAt: '2026-12-11T03:50:00.000Z', verifiedByActorId: 'synthetic-doctor',
+    verifiedByPractitionerId: 'synthetic-doctor', verifiedByPractitionerRoleId: null, note: '纯合成核实',
+  }
+}
+
+function evaluatedLedger(candidates: TranscribedClinicalFactCandidate[], verifications: ClinicalFactVerificationRecord[] = []) {
+  return evaluateClinicalFactLedger({
+    patientId: 'synthetic-patient', subjectId: 'synthetic-visit', subjectKind: 'outpatient',
+    evaluatedAsOf: AS_OF, includeSuperseded: true, candidates, verifications,
   })
 }
 
@@ -90,7 +124,7 @@ describe('W5-4a 确定性候选声明查询', () => {
     const changes = runtime.database.driver.prepare('SELECT total_changes() AS count').get()
     const result = port.findTriggerCandidates({ context, scope: { kind: 'hospital' }, ledger: ledger([fact()]) })
     expect(result).toMatchObject([{
-      packId: 'coronary-cad', version: '2026-12-10.r3',
+      packId: 'coronary-cad', version: '2026-12-10.r4',
       contentHash: runtime.diseasePacks.registry.getEffective('coronary-cad').contentHash,
       matchedTriggerIds: ['acute-chest-pain-workup'],
       evaluation: { status: 'applicable', matchedTriggerIds: ['acute-chest-pain-workup'],
@@ -165,6 +199,138 @@ describe('W5-4a 确定性候选声明查询', () => {
     expect(port.findTriggerCandidates(query)).toEqual([])
     expect(old[0]?.evaluation.status).toBe('applicable')
     expect(diseasePackTriggerCandidateSchema.safeParse({ ...old[0], injected: true }).success).toBe(false)
+  })
+
+  it('官方冠心病包对已生效 exact 医院码、规范概念码和 ICD 码给出相同精评并保留原事实版本', async () => {
+    const { runtime, context } = await boot()
+    const registry = runtime.diseasePacks.registry
+    const effective = registry.getEffective('coronary-cad')
+    const hospitalMapping: ConceptVocabulary['mappings'][number] = {
+      id: 'synthetic-local-cad', sourceCode: 'LOCAL-CAD', sourceDisplay: '纯合成医院冠心病', sourceSystem: 'synthetic',
+      targetConceptCode: 'coronary-artery-disease', version: '1', reviewStatus: 'approved', relation: 'exact',
+      reviewerId: 'synthetic-doctor', effectiveDate: '2026-12-11', approvedAt: '2026-12-11T03:30:00.000Z',
+    }
+    let mapping = hospitalMapping
+    const port = createDiseasePackDeclarationReadPort({ registry, listEnabledEffectivePacks: () => [effective],
+      resolvePackVocabularyForContext: () => {
+        const vocabulary = registry.resolvePackVocabulary(effective)
+        return { ...vocabulary, mappings: [...vocabulary.mappings, mapping] }
+      },
+    })
+    const query = { context, scope: { kind: 'hospital' as const } }
+    for (const code of ['LOCAL-CAD', 'coronary-artery-disease', 'I25.1']) {
+      const evidence = evaluatedLedger([candidate({ itemCode: { code, display: '纯合成诊断', system: 'synthetic' } })])
+      const before = structuredClone(evidence)
+      expect(port.findTriggerCandidates({ ...query, ledger: evidence })).toMatchObject([{
+        packId: 'coronary-cad', matchedTriggerIds: ['cad-or-acs-diagnosis'],
+        basis: [{ kind: 'fact', inputCode: code, factId: 'synthetic-chest-pain' }],
+        evaluation: { status: 'applicable', matchedTriggerIds: ['cad-or-acs-diagnosis'],
+          basedOnFactVersions: [{ factId: 'synthetic-chest-pain', recordId: 'synthetic-condition', recordVersion: '1' }] },
+      }])
+      expect(evidence).toEqual(before)
+    }
+    const local = evaluatedLedger([candidate({ itemCode: { code: 'LOCAL-CAD', display: '纯合成诊断', system: 'synthetic' } })])
+    for (const change of [
+      { reviewStatus: 'proposed' as const }, { relation: 'close' as const },
+      { effectiveDate: '2026-12-12' }, { approvedAt: '2026-12-11T05:00:00.000Z' },
+      { reviewStatus: 'deprecated' as const, deprecatedAt: AS_OF },
+    ]) {
+      mapping = { ...hospitalMapping, ...change }
+      expect(port.findTriggerCandidates({ ...query, ledger: local })).toEqual([])
+    }
+  })
+
+  it('官方冠心病包采信医生核实后恢复资格但保留质量标记的肌钙蛋白，未核实和拒绝仍不触发', async () => {
+    const { runtime, context } = await boot()
+    const registry = runtime.diseasePacks.registry
+    const effective = registry.getEffective('coronary-cad')
+    const port = createDiseasePackDeclarationReadPort({ registry, listEnabledEffectivePacks: () => [effective] })
+    const diagnoses = ['R10.1', 'E11'].map(code => candidate({ factId: code, itemCode: { code, display: '纯合成诊断', system: 'synthetic' } }))
+    const troponin = candidate({ factId: 'synthetic-troponin', category: 'laboratory',
+      itemCode: { code: '89579-7', display: '纯合成高敏肌钙蛋白', system: 'http://loinc.org' },
+      provenance: { recordId: 'synthetic-troponin', recordType: 'Observation', recordVersion: '1', sourceSystemId: 'synthetic' },
+      value: { normalizedValue: { value: 12, unit: 'ng/L' }, rawText: '12 ng/L' }, orderedAt: '2026-12-11T03:30:00.000Z',
+    })
+    const evidence = evaluatedLedger([...diagnoses, troponin], [verification(troponin)])
+    expect(evidence.facts.find(item => item.factId === troponin.factId)).toMatchObject({
+      eligibleForScoringAndRedLine: true, clinicianVerification: { verified: true }, qualityFlags: ['suspicious'], ineligibleReasons: [],
+    })
+    const before = structuredClone(evidence)
+    expect(packCore.evaluatePackActivation(effective, evidence, { asOf: AS_OF }).matchedTriggerIds).toEqual(['acute-chest-pain-workup'])
+    expect(port.findTriggerCandidates({ context, scope: { kind: 'hospital' }, ledger: evidence })).toMatchObject([{
+      evaluation: { status: 'applicable', matchedTriggerIds: ['acute-chest-pain-workup'],
+        basedOnFactVersions: expect.arrayContaining([{ factId: troponin.factId, ...troponin.provenance }]) },
+    }])
+    expect(evidence).toEqual(before)
+    for (const verifications of [[], [verification(troponin, 'rejected')]]) {
+      expect(port.findTriggerCandidates({ context, scope: { kind: 'hospital' }, ledger: evaluatedLedger([...diagnoses, troponin], verifications) })).toMatchObject([{
+        evaluation: { status: 'not-triggered', matchedTriggerIds: [], basedOnFactVersions: [] },
+      }])
+    }
+  })
+
+  it('官方 FH 包保留仅因过期不可评分的跨就诊 LDL 历史，未采信、取代、撤回及质量不合格历史仍拒绝', async () => {
+    const { runtime, context } = await boot()
+    const registry = runtime.diseasePacks.registry
+    const effective = registry.getEffective('familial-hypercholesterolemia')
+    const port = createDiseasePackDeclarationReadPort({ registry, listEnabledEffectivePacks: () => [effective] })
+    const historical = candidate({ factId: 'synthetic-old-ldl', category: 'laboratory',
+      itemCode: { code: '13457-7', display: '纯合成 LDL-C', system: 'http://loinc.org' },
+      value: { normalizedValue: { value: 6, unit: 'mmol/L' }, rawText: '6 mmol/L' },
+      effectiveAt: '2026-01-01T03:00:00.000Z', reportedAt: '2026-01-01T03:00:00.000Z', ingestedAt: '2026-01-01T03:00:00.000Z',
+      provenance: { recordId: 'synthetic-old-ldl', recordType: 'Observation', recordVersion: '1', sourceSystemId: 'synthetic' },
+      sourceContext: { encounterId: 'synthetic-prior-visit', codes: [], text: '', clinicalStatus: null, onsetAt: null },
+    })
+    const current = candidate({ ...historical, factId: 'synthetic-current-ldl', effectiveAt: '2026-12-11T03:00:00.000Z',
+      reportedAt: '2026-12-11T03:00:00.000Z', ingestedAt: '2026-12-11T03:00:00.000Z',
+      provenance: { ...historical.provenance, recordId: 'synthetic-current-ldl' },
+      sourceContext: { ...historical.sourceContext!, encounterId: 'synthetic-visit' },
+    })
+    const familyHistory = candidate({ factId: 'synthetic-family-history', itemCode: { code: 'Z82.4', display: '纯合成家族史', system: 'synthetic' },
+      sourceContext: current.sourceContext!,
+    })
+    const evidence = evaluatedLedger([historical, current, familyHistory])
+    expect(evidence.facts.find(item => item.factId === historical.factId)).toMatchObject({
+      eligibleForScoringAndRedLine: false, isExpiredAtAsOf: true, qualityFlags: [], ineligibleReasons: ['expired'],
+    })
+    expect(packCore.evaluatePackActivation(effective, evidence, { asOf: AS_OF,
+      encounterIdByFactId: { [historical.factId]: 'synthetic-prior-visit', [current.factId]: 'synthetic-visit' },
+    }).matchedTriggerIds).toContain('fh-longitudinal-ldl-and-cad-or-fhx')
+    const query = { context, scope: { kind: 'hospital' as const } }
+    const before = structuredClone(evidence)
+    const result = port.findTriggerCandidates({ ...query, ledger: evidence })
+    expect(result).toMatchObject([{ evaluation: { status: 'applicable',
+      matchedTriggerIds: expect.arrayContaining(['fh-longitudinal-ldl-and-cad-or-fhx']),
+      basedOnFactVersions: expect.arrayContaining([{ factId: historical.factId, ...historical.provenance }, { factId: current.factId, ...current.provenance }]),
+    } }])
+    expect(evidence).toEqual(before)
+    for (const [old, latest, verifications] of [
+      [{ ...historical, institutionScope: 'external' as const }, current, []],
+      [historical, { ...current, supersedesFactId: historical.factId }, []],
+      [{ ...historical, recordStatus: 'entered-in-error' as const }, current, []],
+      [{ ...historical, value: { normalizedValue: { value: 6, unit: 'invalid' }, rawText: '6 invalid' } }, current, [verification(historical)]],
+      [historical, current, [verification(historical, 'rejected')]],
+    ] as const) {
+      const rejected = evaluatedLedger([old, latest, familyHistory], [...verifications])
+      expect(port.findTriggerCandidates({ ...query, ledger: rejected })).toMatchObject([{
+        evaluation: { status: 'not-triggered', matchedTriggerIds: [], basedOnFactVersions: [] },
+      }])
+    }
+  })
+
+  it('仅因过期不可评分的历史可以召回，但不能满足要求当前可评分的节点', () => {
+    const registry = new DiseasePackRegistry({ includeBuiltinDraftPacks: false, packs: [syntheticPack('synthetic-current-ldl', '13457-7')] })
+    const port = createDiseasePackDeclarationReadPort({ registry })
+    const historical = candidate({ category: 'laboratory', itemCode: { code: '13457-7', display: '纯合成 LDL-C', system: 'http://loinc.org' },
+      value: { normalizedValue: { value: 6, unit: 'mmol/L' }, rawText: '6 mmol/L' }, effectiveAt: '2026-01-01T03:00:00.000Z',
+    })
+    const query = { context: { workspaceId: 'synthetic', epoch: '1' }, scope: { kind: 'hospital' as const } }
+    expect(port.findTriggerCandidates({ ...query, ledger: evaluatedLedger([historical]) })).toMatchObject([{
+      evaluation: { status: 'not-triggered', matchedTriggerIds: [], basedOnFactVersions: [] },
+    }])
+    expect(port.findTriggerCandidates({ ...query, ledger: evaluatedLedger([{ ...historical, effectiveAt: '2026-12-11T03:00:00.000Z' }]) })).toMatchObject([{
+      evaluation: { status: 'applicable', matchedTriggerIds: ['synthetic-trigger'] },
+    }])
   })
 
   it('复用跨就诊时序规则，同一天不同就诊仍可构成有顺序的依据', () => {

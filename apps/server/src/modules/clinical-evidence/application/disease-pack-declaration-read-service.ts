@@ -9,7 +9,7 @@ import {
 import { evaluateConceptMappingEligibility } from '@clinmesh/core/concept-vocabulary'
 import { evaluatePackActivation, resolveEffectivePackStatus } from '@clinmesh/core/disease-pack'
 import { isAtOrBeforeCutoff } from '@clinmesh/core/as-of-cutoff'
-import { DiseasePackCandidateIndex } from '../domain/disease-pack-candidate-index.ts'
+import { DiseasePackCandidateIndex, expandEligibleExactMappings } from '../domain/disease-pack-candidate-index.ts'
 import type {
   ClinicalEvidenceDiseasePackRegistryPort,
   DiseasePackDeclarationContext,
@@ -45,12 +45,12 @@ function buildFrozenDeclaration(effective: EffectiveDiseasePack): DiseasePackDec
 }
 
 function eligibleVocabulary(vocabulary: ConceptVocabulary, asOf: string): ConceptVocabulary {
-  return {
+  return expandEligibleExactMappings({
     ...vocabulary,
     mappings: vocabulary.mappings
       .filter(mapping => evaluateConceptMappingEligibility(mapping, { asOf }).eligibleForScoreAndRedLine)
       .map(({ approvedAt: _approvedAt, deprecatedAt: _deprecatedAt, ...mapping }) => ({ ...mapping, reviewStatus: 'approved' })),
-  }
+  })
 }
 
 function evidenceLedger(ledger: ClinicalFactLedger, asOf: string): ClinicalFactLedger {
@@ -58,12 +58,13 @@ function evidenceLedger(ledger: ClinicalFactLedger, asOf: string): ClinicalFactL
     ...ledger,
     facts: ledger.facts.filter(fact => (
       (fact.presence === 'present' || fact.presence === 'absent')
-      && fact.eligibleForScoringAndRedLine
+      && (fact.eligibleForScoringAndRedLine || (
+        fact.isExpiredAtAsOf
+        && fact.ineligibleReasons.length > 0
+        && fact.ineligibleReasons.every(reason => reason === 'expired')
+      ))
       && fact.relation.supersededByFactId === null
       && fact.recordStatus !== 'entered-in-error'
-      && !fact.isExpiredAtAsOf
-      && fact.qualityFlags.length === 0
-      && fact.ineligibleReasons.length === 0
       && (fact.institutionScope !== 'external' || fact.clinicianVerification.verified)
       && isAtOrBeforeCutoff(fact.ingestedAt, asOf)
       && (fact.effectiveAt === null || isAtOrBeforeCutoff(fact.effectiveAt, asOf))

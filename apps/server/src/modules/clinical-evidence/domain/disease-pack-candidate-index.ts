@@ -33,6 +33,23 @@ function equivalents(code: string, vocabulary: ConceptVocabulary | undefined): S
   return codes
 }
 
+export function expandEligibleExactMappings(vocabulary: ConceptVocabulary): ConceptVocabulary {
+  const mappings: ConceptVocabulary['mappings'] = []
+  const visited = new Set<string>()
+  for (const mapping of vocabulary.mappings) {
+    if (visited.has(mapping.sourceCode)) continue
+    const codes = equivalents(mapping.sourceCode, vocabulary)
+    for (const sourceCode of codes) {
+      visited.add(sourceCode)
+      for (const targetConceptCode of codes) {
+        if (sourceCode === targetConceptCode) continue
+        mappings.push({ ...mapping, id: `candidate-exact-${mappings.length}`, sourceCode, sourceDisplay: sourceCode, targetConceptCode })
+      }
+    }
+  }
+  return { ...vocabulary, mappings }
+}
+
 function textMatchesTerm(rawText: string, term: string): boolean {
   if (term.trim().length < 2) return false
   if (ASCII_TERM_ONLY_RE.test(term)) return matchesAsciiWordBoundaryTerm(rawText, term)
