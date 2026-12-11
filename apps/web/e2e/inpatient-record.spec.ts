@@ -101,10 +101,24 @@ test('真实首页提交丢回执恢复、编码退回修订与归档，Scenario
   await expect(page.getByRole('alert')).toContainText('无法连接科灵脉智服务')
   await page.reload()
   await select()
+  let releaseReceipt: () => void = () => undefined
+  const receiptGate = new Promise<void>(resolve => { releaseReceipt = resolve })
+  const receiptRoute = '**/api/his/v1/command-receipts?*'
+  await page.route(receiptRoute, async route => {
+    const response = await route.fetch()
+    await receiptGate
+    await route.fulfill({ response })
+  })
   const lookup = page.waitForRequest(request => request.url().includes('/command-receipts?'))
   await page.getByRole('button', { name: '恢复原住院操作', exact: true }).click()
   expect(new URL((await lookup).url()).searchParams.get('idempotencyKey')).toBe(key)
   expect(submits).toBe(1)
+  try {
+    await page.getByRole('button', { name: '用户菜单' }).click()
+    await expect(page.getByRole('menuitem', { name: '退出登录', exact: true })).toBeDisabled()
+    await page.keyboard.press('Escape')
+  } finally { releaseReceipt() }
+  await page.unroute(receiptRoute)
   await page.unroute(`**${path}/record/submit`)
   await login('medical-records')
   await select()

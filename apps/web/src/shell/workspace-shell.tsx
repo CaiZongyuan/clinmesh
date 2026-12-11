@@ -166,6 +166,7 @@ interface WorkspaceShellProps {
   onThemeChange: (theme: WorkspaceTheme) => void
   onJumpToSettingsAnchor?: (path: string, anchor?: string) => void
   roleChangePending: boolean
+  identityChangeBlocked?: boolean
   signOutPending: boolean
   theme: WorkspaceTheme
 }
@@ -338,6 +339,7 @@ function UserMenu({
   onSignOut,
   onThemeChange,
   roleChangePending,
+  identityChangeBlocked = false,
   signOutPending,
   theme,
   session,
@@ -347,6 +349,7 @@ function UserMenu({
   onRoleChange: (practitionerRoleId: string) => void
   onSignOut: () => void
   roleChangePending: boolean
+  identityChangeBlocked?: boolean
   session: SessionContext
   signOutPending: boolean
 }): React.JSX.Element {
@@ -419,7 +422,8 @@ function UserMenu({
                 >
                   {members.map(role => (
                     <DropdownMenuRadioItem
-                      disabled={roleChangePending}
+                      disabled={roleChangePending || identityChangeBlocked}
+                      title={identityChangeBlocked ? (zh ? '原操作恢复完成后可切换岗位' : 'Finish recovering the original action before switching roles') : undefined}
                       key={role.id}
                       value={role.id}
                     >
@@ -495,7 +499,8 @@ function UserMenu({
           </DropdownMenuSub>
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
-        <DropdownMenuItem disabled={signOutPending} onClick={onSignOut}>
+        <DropdownMenuItem disabled={signOutPending || identityChangeBlocked} onClick={onSignOut}
+          title={identityChangeBlocked ? (zh ? '原操作恢复完成后可退出登录' : 'Finish recovering the original action before signing out') : undefined}>
           <LogOutIcon aria-hidden="true" />
           {signOutPending ? messages.signingOut : messages.signOut}
         </DropdownMenuItem>
@@ -776,6 +781,7 @@ export function WorkspaceShell({
   onThemeChange,
   onJumpToSettingsAnchor,
   roleChangePending,
+  identityChangeBlocked = false,
   session,
   signOutPending,
   theme,
@@ -961,6 +967,7 @@ export function WorkspaceShell({
             onSignOut={onSignOut}
             onThemeChange={onThemeChange}
             roleChangePending={roleChangePending}
+            identityChangeBlocked={identityChangeBlocked}
             session={session}
             settingsMode={settingsMode}
             signOutPending={signOutPending}
@@ -983,7 +990,7 @@ export function WorkspaceShell({
             : () => onJumpToSettingsAnchor('/settings/modules')}
         />
         {clinicalMode && workingRoles.length > 1 && activeSection !== 'inpatient' ? (
-          <FieldSet className="shrink-0 border-b p-3" disabled={roleChangePending}>
+          <FieldSet className="shrink-0 border-b p-3" disabled={roleChangePending || identityChangeBlocked}>
             <FieldGroup className="max-w-sm">
               <Field>
                 <FieldLabel htmlFor="workspace-working-location">{messages.workingLocation}</FieldLabel>
