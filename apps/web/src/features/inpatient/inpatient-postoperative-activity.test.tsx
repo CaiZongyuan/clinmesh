@@ -67,7 +67,10 @@ it.each([false, true])('冷缓存读取术后待办再决定默认落点，保�
     await act(async () => { release(); await wait })
     await waitFor(() => expect(screen.getByRole('tab', { name: '手术', hidden: true }).textContent).toContain('待办 1 项'))
     expect(screen.getByRole('tab', { name: manual ? '检查检验' : '手术', selected: true })).toBeDefined()
-    if (!manual) expect(screen.getByText('轮到你：确认术后核查差异')).toBeDefined()
+    if (!manual) {
+      expect(screen.queryByText('轮到你：确认术后核查差异')).toBeNull()
+      expect(screen.getByRole('region', { name: '术后核查与责任交接' })).toBeDefined()
+    }
   } finally { release() }
 })
 

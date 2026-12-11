@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { cleanup, render } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { clinicalChangesetViewSchema, editClinicalChangesetRequestSchema, previewClinicalChangesetSignRequestSchema, recoverClinicalChangesetRequestSchema, signClinicalChangesetRequestSchema, type ClinicalChangesetView } from '@clinmesh/contracts/clinical-proposal'
+import { clinicalChangesetViewSchema, editClinicalChangesetRequestSchema, previewClinicalChangesetSignRequestSchema, previewClinicalChangesetSignResponseSchema, recoverClinicalChangesetRequestSchema, signClinicalChangesetRequestSchema, signClinicalChangesetResponseSchema, type ChangesetSignPreviewIssue, type ClinicalChangesetView } from '@clinmesh/contracts/clinical-proposal'
 import type { SessionContext } from '@clinmesh/contracts/his'
 import { inpatientAdmissionSchema } from '@clinmesh/contracts/inpatient'
 import { inpatientFullClinicalSchema, inpatientMedicationSchema, inpatientServiceSchema } from '@clinmesh/contracts/inpatient-clinical'
@@ -26,6 +26,16 @@ export function cleanupSingleTrack() { cleanup(); clients.forEach(client => clie
 
 export const medication = { id: 'medication-example', display: '合成药品', version: 1, priceFen: 100, unit: '片', doses: [{ doseText: '5 mg', quantity: 1 }], doseBasis: { amount: 5, unit: 'mg' }, maxDoseQuantity: 2, frequencyCodes: ['QD' as const, 'ONCE' as const], defaultRouteCode: 'PO' as const, allowedRouteCodes: ['PO' as const], lots: [] }
 const defaultAdmission = admission, defaultSession = session
+export function singleTrackPreview(changeset: ClinicalChangesetView, issues: readonly ChangesetSignPreviewIssue[] = [], selectedGroupIds = changeset.groups.filter(group => group.status === 'draft').map(group => group.groupId)) {
+  const groups = changeset.groups.filter(group => selectedGroupIds.includes(group.groupId))
+  const blocked = issues.some(issue => issue.severity === 'hard-block')
+  return previewClinicalChangesetSignResponseSchema.parse({ changesetId: changeset.changesetId, subjectKind: 'inpatient', subjectId: changeset.subjectId, rev: changeset.rev, selectedGroupIds, payloadDigest: 'a'.repeat(64), expectedVersions: { [`Encounter/${changeset.subjectId}`]: '2' }, canSign: !blocked, degraded: false, degradedMessage: null, requiresSummaryConfirmation: groups.length > 1 || issues.length > 0, unadoptedAgentDraftCount: 0, checkedAt: '2026-08-24T01:00:00Z', groups: groups.map(group => ({ groupId: group.groupId, groupKind: group.groupKind, orderAction: group.orderAction, investigationKind: null, stepNo: group.stepNo, executionBinding: 'internal-command', catalogOperationId: group.groupKind === 'inpatient-discharge' ? 'inpatient.discharge.issue' : 'inpatient.order.issue', commandOperation: group.groupKind === 'inpatient-discharge' ? 'inpatient.discharge.issue' : 'inpatient.order.issue', payloadSha256: 'b'.repeat(64), status: blocked ? 'blocked' : issues.length ? 'warning' : 'ready', issues, unadoptedAgentDraftCount: 0 })) })
+}
+export function singleTrackSignResult(changeset: ClinicalChangesetView) {
+  const groups = changeset.groups.filter(group => group.status === 'draft')
+  return signClinicalChangesetResponseSchema.parse({ requestId: 'sign-request', auditId: 'sign-audit', effects: [], warnings: [], data: { runId: 'sign-run', outcome: 'committed', changeset: { ...changeset, rev: changeset.rev + 1, groups: changeset.groups.map(group => group.status === 'draft' ? { ...group, status: 'committed' } : group) }, groups: groups.map(group => ({ groupId: group.groupId, groupKind: group.groupKind, investigationKind: group.investigationKind, orderAction: group.orderAction, stepNo: group.stepNo, status: 'committed', executionBinding: 'internal-command', catalogOperationId: group.groupKind === 'inpatient-discharge' ? 'inpatient.discharge.issue' : 'inpatient.order.issue', commandOperation: group.groupKind === 'inpatient-discharge' ? 'inpatient.discharge.issue' : 'inpatient.order.issue', executionIdempotencyKey: `sign-${group.groupId}`, frozenPayloadSha256: 'b'.repeat(64), receipt: {}, error: null })) } })
+}
+
 export function mountSingleTrack(page: 'orders' | 'discharge' | 'investigations' | 'postop' = 'orders', options: {
   admission?: typeof admission; session?: SessionContext; changeset?: ClinicalChangesetView | null; diagnosed?: boolean; medicationCatalog?: boolean
   surgeries?: React.ComponentProps<typeof InpatientPostopComposer>['surgeries']; initialSurgeryExecutionId?: string; orderSetBundle?: unknown
@@ -55,8 +65,7 @@ export function mountSingleTrack(page: 'orders' | 'discharge' | 'investigations'
     if (path.endsWith('/clinical-changesets/actions/preview-sign')) {
       const { input } = previewClinicalChangesetSignRequestSchema.parse(JSON.parse(String(init?.body)))
       if (!changeset) throw new Error('Missing changeset')
-      const groups = changeset.groups.filter(group => input.selectedGroupIds.includes(group.groupId))
-      return Response.json({ changesetId: changeset.changesetId, subjectKind: 'inpatient', subjectId: admission.id, rev: changeset.rev, selectedGroupIds: input.selectedGroupIds, payloadDigest: 'a'.repeat(64), expectedVersions: { [`Encounter/${admission.id}`]: '2' }, canSign: true, degraded: false, degradedMessage: null, requiresSummaryConfirmation: groups.length > 1, unadoptedAgentDraftCount: 0, checkedAt: '2026-08-24T01:00:00Z', groups: groups.map(group => ({ groupId: group.groupId, groupKind: group.groupKind, orderAction: group.orderAction, investigationKind: null, stepNo: group.stepNo, executionBinding: 'internal-command', catalogOperationId: 'inpatient.order.issue', commandOperation: 'inpatient.order.issue', payloadSha256: 'b'.repeat(64), status: 'ready', issues: [], unadoptedAgentDraftCount: 0 })) })
+      return Response.json(singleTrackPreview(changeset, [], input.selectedGroupIds))
     }
     if (path.endsWith('/clinical-changesets/actions/sign')) {
       const { input } = signClinicalChangesetRequestSchema.parse(JSON.parse(String(init?.body)))

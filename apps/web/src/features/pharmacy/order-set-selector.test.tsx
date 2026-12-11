@@ -919,7 +919,7 @@ describe('OrderSetSelectorBar outpatient & inpatient draft hydration', () => {
     expect(await orderDialog.findByText(/缺少体重记录/)).toBeDefined()
     await waitFor(() => expect(orderDialog.queryByRole('region', { name: '待签批：0.9%氯化钠注射液' })).toBeNull())
     expect(mounted.readChangeset()?.groups.filter(group => group.status === 'draft' && group.orderAction === 'issue')).toHaveLength(0)
-    await user.click(orderDialog.getByRole('button', { name: '核实后加入', exact: true }))
+    await user.click(orderDialog.getByRole('button', { name: '核实后加入' }))
     const verified = await orderDialog.findByRole('region', { name: '待签批：0.9%氯化钠注射液' })
     expect(within(verified).getByRole('textbox', { name: '每次剂量' })).toHaveProperty('value', '1000 mL')
     currentHydration = hydrationExcludedBundle
