@@ -1651,14 +1651,16 @@ export class AgentSessionService {
         if (api.wake !== undefined && api.checkpoint !== undefined) {
           const { approvalId, memoryId, scope } = api.checkpoint
           const signal = await api.readSignal(ClinicianApprovalSignal, approvalId, context)
-          const approved = signal !== undefined && signal.kind !== 'expired' && signal.value.approved
+          const accepted = signal !== undefined && signal.kind !== 'expired' && signal.value.approved
+          let approved = false
           await api.commit(async tx => {
             const memories = await tx.doc(ClinMeshClinicianMemoryDoc)
             const item = memories.byScope[scope]?.find(item => item.id === memoryId)
             if (item?.status === 'pending') {
-              item.status = approved ? 'approved' : 'discarded'
+              item.status = accepted ? 'approved' : 'discarded'
               item.updatedAt = new Date().toISOString()
             }
+            approved = accepted && item?.status === 'approved'
             const approvals = await tx.doc(ClinMeshPendingApprovalsDoc, api.conversationId)
             approvals.items = approvals.items.filter(item => item.approvalId !== approvalId)
           }, context)
@@ -1691,20 +1693,21 @@ export class AgentSessionService {
         const scope = memoryScopeKey(meta.workspaceId, meta.roleCode, actingActorId)
         const nowIso = new Date().toISOString()
         const approvalId = `appr-preference-${randomUUID()}`
-        let memoryId = ''
-        await harnessRef.commit(async tx => {
+        const memoryId = await harnessRef.commit(async tx => {
           const doc = await tx.doc(ClinMeshClinicianMemoryDoc)
           const existing = doc.byScope[scope] ?? []
-          const matching = existing.find(item => item.content === content && item.status !== 'discarded')
-          memoryId = matching?.id ?? `mem-${randomUUID()}`
-          if (matching === undefined) existing.push({ id: memoryId, content, status: 'pending', source: 'assistant', createdAt: nowIso, updatedAt: nowIso })
+          if (existing.some(item => item.content === content && item.status === 'approved')) return undefined
+          const memoryId = `mem-${randomUUID()}`
+          existing.push({ id: memoryId, content, status: 'pending', source: 'assistant', createdAt: nowIso, updatedAt: nowIso })
           doc.byScope[scope] = existing
           const approvals = await tx.doc(ClinMeshPendingApprovalsDoc, api.conversationId)
           approvals.items.push({ approvalId, taskId: api.taskId, callId: api.callId,
             operationId: 'assistant.preference.confirm', toolName: 'propose_clinician_preference',
             title: '确认工作偏好', summary: content, risk: 'write', details: [], argumentsPreview: '',
             createdAt: nowIso, expiresAt: new Date(api.now() + 600_000).toISOString() })
+          return memoryId
         }, BACKGROUND_CONTEXT)
+        if (memoryId === undefined) return { output: [{ type: 'text', text: '该工作偏好已经批准并生效。' }] }
         return { kind: 'sleep', signals: [ClinicianApprovalSignal.key(approvalId)], until: api.now() + 600_000,
           checkpoint: { approvalId, memoryId, scope } }
       },

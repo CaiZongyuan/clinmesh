@@ -1,7 +1,7 @@
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import {
   fauxAssistantMessage,
@@ -15,6 +15,9 @@ import {
   agentDevReflectionSettingsSchema,
   agentSessionDetailSchema,
   listAgentDevReflectionsResponseSchema,
+  listClinicianMemoryResponseSchema,
+  modelCallDetailResponseSchema,
+  sessionContextResponseSchema,
   LLM_RUNTIME_HEADERS,
   resolveAgentDevReflectionResponseSchema,
 } from '@clinmesh/contracts/agent-sessions'
@@ -238,6 +241,58 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
     const memories = z.object({ items: z.array(z.object({ content: z.string(), status: z.string() })) }).parse(await (await runtime.app.request('/api/agents/memory', { headers: { cookie: doctorCookie } })).json())
     if (approved) expect(memories.items).toEqual([{ content: '病历采用 SOAP 格式', status: 'approved' }])
     else expect(memories.items).toEqual([])
+  })
+
+  it.each(['拒绝', '过期'] as const)('两会话同内容偏好先%s第一张再批准第二张，实际记忆生效且注入后续会话', async firstDecision => {
+    const content = '病历优先采用 SOAP 结构'
+    if (firstDecision === '过期') vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      const runtime = await createRuntime(context => {
+        const last = context.messages.at(-1)
+        return last?.role === 'user' && last.content === '记住偏好'
+          ? fauxAssistantMessage([fauxToolCall('propose_clinician_preference', { preference: content })], { stopReason: 'toolUse' })
+          : fauxAssistantMessage([fauxText('偏好处理完毕。')])
+      })
+      const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local', 'Synthetic-Demo-Password-2026!', origin)
+      const headers = { cookie: doctorCookie, origin, 'content-type': 'application/json', [LLM_RUNTIME_HEADERS.mode]: 'mock' }
+      const createSession = async () => {
+        const response = await runtime.app.request('/api/agents/sessions', { method: 'POST', headers, body: '{}' })
+        expect(response.status).toBe(201)
+        return agentSessionDetailSchema.parse(await response.json()).session.sessionId
+      }
+      const propose = async (id: string) => {
+        expect((await runtime.app.request(`/api/agents/sessions/${id}/messages`, { method: 'POST', headers, body: JSON.stringify({ content: '记住偏好' }) })).status).toBe(202)
+        return waitForCondition(runtime, doctorCookie, id, detail => detail.pendingApprovals?.length === 1)
+      }
+      const first = await createSession(), firstParked = await propose(first), firstCard = firstParked.pendingApprovals![0]!
+      if (firstDecision === '过期') vi.setSystemTime(Date.now() + 60_000)
+      const second = await createSession(), secondParked = await propose(second), secondCard = secondParked.pendingApprovals![0]!
+      expect(secondCard.approvalId).not.toBe(firstCard.approvalId)
+      if (firstDecision === '拒绝') {
+        expect((await runtime.app.request(`/api/agents/sessions/${first}/approvals/${firstCard.approvalId}`, { method: 'POST', headers, body: JSON.stringify({ approved: false }) })).status).toBe(200)
+      } else {
+        vi.setSystemTime(Date.parse(firstCard.expiresAt!) + 1)
+        runtime.agentSessions.harness.resume()
+      }
+      await waitForCondition(runtime, doctorCookie, first, detail => detail.session.status !== 'running' && detail.pendingApprovals?.length === 0)
+      expect((await runtime.app.request(`/api/agents/sessions/${second}/approvals/${secondCard.approvalId}`, { method: 'POST', headers, body: JSON.stringify({ approved: true }) })).status).toBe(200)
+      const settled = await waitForCondition(runtime, doctorCookie, second, detail => detail.session.status !== 'running' && detail.pendingApprovals?.length === 0)
+      expect(settled.messages.flatMap(message => message.blocks).find(block => block.type === 'tool-call' && block.name === 'propose_clinician_preference')).toMatchObject({ status: 'done', isError: false })
+      const memories = listClinicianMemoryResponseSchema.parse(await (await runtime.app.request('/api/agents/memory', { headers })).json())
+      expect(memories.items).toHaveLength(1)
+      expect(memories.items[0]).toMatchObject({ content, status: 'approved' })
+      const next = await createSession()
+      await runtime.app.request(`/api/agents/sessions/${next}/messages`, { method: 'POST', headers, body: JSON.stringify({ content: '只核对偏好' }) })
+      await waitForCondition(runtime, doctorCookie, next, detail => detail.session.status !== 'running')
+      const nextContext = sessionContextResponseSchema.parse(await (await runtime.app.request(`/api/agents/sessions/${next}/context`, { headers })).json())
+      const nextCall = modelCallDetailResponseSchema.parse(await (await runtime.app.request(`/api/agents/sessions/${next}/model-calls/${nextContext.latestCall!.id}`, { headers })).json()).modelCall
+      expect(nextCall.included.find(item => item.kind === 'INSTRUCTIONS')?.content).toContain(content)
+      await runtime.app.request(`/api/agents/sessions/${next}/messages`, { method: 'POST', headers, body: JSON.stringify({ content: '记住偏好' }) })
+      const repeated = await waitForCondition(runtime, doctorCookie, next, detail => detail.session.status !== 'running')
+      expect(repeated.pendingApprovals).toEqual([])
+      const reused = listClinicianMemoryResponseSchema.parse(await (await runtime.app.request('/api/agents/memory', { headers })).json())
+      expect(reused.items).toEqual(memories.items)
+    } finally { vi.useRealTimers() }
   })
 
   it('目录简称检索保持只读并经无医生凭据的委托请求展开查询', async () => {
