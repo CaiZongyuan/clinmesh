@@ -102,7 +102,7 @@
 
 - `getDeclaration(packId, version)`：按包 ID 与精确版本返回深度冻结的不可变 `DiseasePackDeclaration` 快照（含清单、动作上下文、诊前追问、随访方案、摘要积木、安全声明与 `contentHash`）；版本不存在返回 `undefined`。
 - `listEnabledDeclarations(context, scope)`：返回指定范围（全院 `hospital` 或科室 `department`）下当前已启用生效包的不可变声明列表（W5-3 启用表落地前按现有激活态筛选，科室范围与全院一致，后续保持端口签名不变）。
-- `findTriggerCandidates({ context, scope, conceptCodes, chiefComplaintText })`：按事实概念码或主诉文本查询命中触发条件锚点的已启用候选包（`{ packId, version, matchedTriggerIds }`），仅用于诊前追加问题与提示、不建立患者绑定；主诉文本严格仅按制品自身词表的 `synonyms` 做确定性匹配（不读医院叠覆词表、不匹配展示名），全路径零模型调用、零数据库写入。
+- `findTriggerCandidates({ context, scope, conceptCodes, chiefComplaintText, ledger?, asOf? })`：按概念、编码前缀或主诉召回已启用包，返回经严格 schema 校验、深度冻结的包 ID、版本、`contentHash`、锚点命中 `matchedTriggerIds`、召回出处 `basis` 和独立的 `evaluation`。只传代码或主诉时为 `candidate-only`，不能据此建立入组或采用；传入受信总账快照后，只精评命中包，复用既有正则、否定、数值／单位、时序和不适用规则，返回 `applicable`、`not-triggered` 或 `inapplicable`，以及主体、命中规则说明和事实版本。`asOf` 默认取总账判断时点，显式提供时必须与总账一致；没有总账时由运行时业务时钟提供，独立创建端口可注入时钟或显式传入 `asOf`，未注入时使用当前时间。主诉严格只匹配制品自身 `synonyms`，保留 ASCII 词边界，不匹配展示名或医院同义词；代码仅使用判断时点已批准生效的精确映射。未知、未问、被取代、不合格及未采信外院资料不参与精评，命中锚点仍不等于适用或采用。索引的范围／版本隔离及失效合同见[候选查询合同](../architecture/clinical-decision-support.md#确定性候选索引与纯查询)。全路径零模型调用、零数据库写入。
 
 完成标准：第 4 步确认的每条规则与每个考卷病例都已落到 v2 布局文件中，且 `checksums.json` 已同步更新。
 

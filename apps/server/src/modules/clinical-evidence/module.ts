@@ -572,6 +572,7 @@ export function createClinicalEvidenceModule(
         diseasePackExam.restorePersistedActivations()
 
         selfAssembledService = new ClinicalEvidenceService({
+          resolveAsOfForContext: scope => businessClock.tryNow(scope) ?? now().toISOString(),
           diseasePackExam,
           diseasePacks,
           externalEvidenceSource,

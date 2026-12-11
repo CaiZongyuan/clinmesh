@@ -1,0 +1,106 @@
+import type { ConceptVocabulary } from '@clinmesh/contracts/concept-vocabulary'
+import {
+  ASCII_TERM_ONLY_RE,
+  matchesAsciiWordBoundaryTerm,
+  type EffectiveDiseasePack,
+} from '@clinmesh/contracts/disease-pack'
+import type { DiseasePackTriggerCandidate } from '@clinmesh/contracts/disease-pack-declarations'
+
+type Basis = DiseasePackTriggerCandidate['basis'][number]
+interface Posting { readonly entry: number; readonly triggerId: string; readonly matchedCode: string }
+export interface CandidateIndexEntry {
+  readonly effective: EffectiveDiseasePack
+  readonly vocabulary: ConceptVocabulary
+  readonly packVocabulary: ConceptVocabulary | undefined
+}
+
+function equivalents(code: string, vocabulary: ConceptVocabulary | undefined): Set<string> {
+  const codes = new Set([code])
+  let changed = true
+  while (changed) {
+    changed = false
+    for (const mapping of vocabulary?.mappings ?? []) {
+      if (codes.has(mapping.sourceCode) && !codes.has(mapping.targetConceptCode)) {
+        codes.add(mapping.targetConceptCode)
+        changed = true
+      }
+      if (codes.has(mapping.targetConceptCode) && !codes.has(mapping.sourceCode)) {
+        codes.add(mapping.sourceCode)
+        changed = true
+      }
+    }
+  }
+  return codes
+}
+
+function textMatchesTerm(rawText: string, term: string): boolean {
+  if (term.trim().length < 2) return false
+  if (ASCII_TERM_ONLY_RE.test(term)) return matchesAsciiWordBoundaryTerm(rawText, term)
+  return rawText.includes(term.toLowerCase())
+    || rawText.replace(/\s+/g, '').includes(term.toLowerCase().replace(/\s+/g, ''))
+}
+
+export class DiseasePackCandidateIndex {
+  readonly #exact = new Map<string, Posting[]>()
+  readonly #prefix = new Map<string, Posting[]>()
+  readonly #terms = new Map<string, Array<Posting & { readonly inputCode: string }>>()
+  readonly entries: readonly CandidateIndexEntry[]
+
+  constructor(entries: readonly CandidateIndexEntry[]) {
+    this.entries = entries
+    const add = (map: Map<string, Posting[]>, key: string, posting: Posting) => {
+      const values = map.get(key) ?? []
+      if (!values.some(value => value.entry === posting.entry && value.triggerId === posting.triggerId && value.matchedCode === posting.matchedCode)) values.push(posting)
+      map.set(key, values)
+    }
+    entries.forEach(({ effective, vocabulary, packVocabulary }, entry) => {
+      const anchors: Array<{ prefix: boolean; code: string; posting: Posting }> = []
+      for (const trigger of effective.pack.triggers) {
+        for (const anchor of trigger.anchors ?? []) {
+          for (const code of anchor.conceptCodes ?? []) anchors.push({ prefix: false, code, posting: { entry, matchedCode: code, triggerId: trigger.id } })
+          for (const code of anchor.codePrefixes ?? []) anchors.push({ prefix: true, code, posting: { entry, matchedCode: code, triggerId: trigger.id } })
+        }
+      }
+      for (const anchor of anchors) add(anchor.prefix ? this.#prefix : this.#exact, anchor.code, anchor.posting)
+      const matching = (codes: ReadonlySet<string>) => anchors.filter(anchor => [...codes].some(code => anchor.prefix ? code.startsWith(anchor.code) : code === anchor.code))
+      const mappingCodes = new Set(vocabulary.mappings.flatMap(mapping => [mapping.sourceCode, mapping.targetConceptCode]))
+      for (const code of mappingCodes) {
+        for (const anchor of matching(equivalents(code, vocabulary))) add(this.#exact, code, anchor.posting)
+      }
+      for (const node of packVocabulary?.nodes ?? []) {
+        for (const anchor of matching(equivalents(node.code, packVocabulary))) {
+          for (const term of node.synonyms) {
+            const postings = this.#terms.get(term) ?? []
+            postings.push({ ...anchor.posting, inputCode: node.code })
+            this.#terms.set(term, postings)
+          }
+        }
+      }
+    })
+  }
+
+  recall(codes: readonly { readonly code: string; readonly factId?: string }[], complaint: string): ReadonlyMap<number, readonly Basis[]> {
+    const matches = new Map<number, Basis[]>()
+    const add = (posting: Posting, basis: Omit<Basis, 'triggerId' | 'matchedCode'>) => {
+      const values = matches.get(posting.entry) ?? []
+      const value: Basis = { ...basis, matchedCode: posting.matchedCode, triggerId: posting.triggerId }
+      if (!values.some(existing => JSON.stringify(existing) === JSON.stringify(value))) values.push(value)
+      matches.set(posting.entry, values)
+    }
+    for (const { code, factId } of codes) {
+      const basis = { kind: factId === undefined ? 'concept-code' as const : 'fact' as const, inputCode: code, ...(factId === undefined ? {} : { factId }) }
+      for (const posting of this.#exact.get(code) ?? []) add(posting, basis)
+      for (let length = 1; length <= code.length; length += 1) {
+        for (const posting of this.#prefix.get(code.slice(0, length)) ?? []) add(posting, basis)
+      }
+    }
+    const text = complaint.trim().toLowerCase()
+    if (text.length > 0) {
+      for (const [term, postings] of this.#terms) {
+        if (!textMatchesTerm(text, term)) continue
+        for (const posting of postings) add(posting, { kind: 'chief-complaint', inputCode: posting.inputCode, term })
+      }
+    }
+    return matches
+  }
+}

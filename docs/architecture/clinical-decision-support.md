@@ -111,6 +111,12 @@
 
 包可在 `manifest.comparisons` 中声明两时点比较的项目编码、精确包算子引用与展示名；通用 `comparison` 结果携带前后事实编号、测量时间、规范化数值、共同单位与变化量，读接口 `comparisons` 包装另附包 ID、包版本、`contentHash`、算子版本及完整 `basedOnFactVersions`。编码映射和单位换算由总账统一拥有，内部比较复用当前就诊／住院已构建的主体总账（包含经医生采信的病例来源历史），同一次提示求值按判断时点复用比较准备阶段的总账与包激活摘要，历史与最新时点分别准备且不跨请求缓存；宿主按声明项目筛选后再按既有上限截取，并核验输出引用与输入数值一致。冠心病包在真实 QuickJS 中取最早合格 LDL-C 基线与最新复查，时间相同按事实编号排序，只有一个有效时点时不可用；未知、未问、撤回、未采信外院事实和不可比较单位均不能补足时点。`encounter-open` 与 `report-arrived` 共同消费包声明与类型化结果，前端在现有专病包弹层展示数值、变化和可展开来源；来源以可读包名、前后检验记录、测量时间及记录版本呈现，完整包／算子标识、内容哈希和资源引用保留在只读 API 供技术核对，不进入临床可见文案。报告修订触发当前与最新知识重看查询同步重取数值及事实版本；结果只归属声明包。比较不默认推断目标或达标，也不读取或覆盖医生签批目标。新比较优先于同标识陈旧卡，旧默认目标快照不重新进入当前展示；无结果或算子故障时保持其他提示可用。门诊与住院启停的历史持久回执允许原严格结构的 `followUpLdlSummary`（含 null），重放校验后移除该旧展示字段并返回当前 DTO，其余已提交结果及请求／审计标识保留，不重算、不改写原回执；未知字段及非法旧结构仍拒绝。取舍见[专病包比较合同决策](../decisions/implemented/architecture/2026-12-10-disease-pack-comparison-contract.md)。
 
+### 确定性候选索引与纯查询
+
+`DiseasePackDeclarationReadPort.findTriggerCandidates` 是候选查询入口，沿用 `context`、`scope`、概念码和主诉调用，并可接收受信的 `ClinicalFactLedger` 快照与判断时点 `asOf`。索引由触发锚点的概念码、编码前缀和制品自身同义词构成，只对命中包调用既有精确求值器；没有总账的文本／代码输入只形成 `candidate-only`，有总账时分别返回 `applicable`、`not-triggered` 或 `inapplicable`。顶层 `matchedTriggerIds` 保留召回锚点语义，精确命中在 `evaluation.matchedTriggerIds` 中，结果同时保留不可变包版本、内容哈希、原始召回码／主诉词、主体和规则对应的事实版本。任何结果都不授予入组、阶段、路径或套餐权限，不持久化候选状态。
+
+声明范围提供方拥有启停和当前版本裁决，列表读取与候选索引共用同一提供方；未注入时沿用现行 `active` 全院语义，候选层不读取启用表或推断科室启用。索引按工作区、Epoch 和全院／科室范围分别保存，启停集合、版本、内容哈希或判断时点可用词表变化时替换该范围快照；在途调用和已返回结果继续持有旧快照。精确医院映射复用当前工作区／Epoch 的受信术语端口，只使用该时点已批准生效的 `exact` 关系，主诉不读取医院同义词或节点展示名。先按精确时间筛选映射，再投影给既有按日求值的规则引擎，避免同日审批／废止的时间精度丢失。总账与显式 `asOf` 不一致时拒绝求值，未知、未问、被取代、未来、不合格与未采信外院事实不作证据；数值与单位缺项不补值。查询不创建绑定、阶段或退出记录，不调用模型，也不改变原有 HTTP 查询审计及提示展示记录合同。制品清单、校验和与 `contentHash` 保持原样，取舍见[候选索引与不可变判定快照](../decisions/implemented/architecture/2026-12-11-disease-pack-candidate-index.md)。
+
 ### 概念词表映射门禁、知识主张发布与离线知识治理
 
 平台以本院目录项、平台概念与国家/国际标准三层受控词表（`@clinmesh/contracts/concept-vocabulary` 与 `@clinmesh/core/concept-vocabulary`）统一药物与检验概念语义（药理分类统一定义为受控词表节点，并保留兼容导出；医院适配层可通过 `HospitalOverlay.conceptVocabulary` 挂载仅限叶节点的本院扩展词表并与公共层、病种包层共同完成三层确定性合并），显式声明 SKOS 四类映射关系（`exact`、`close`、`broader`、`narrower`）与四态复核生命周期（`proposed`、`reviewed`、`approved`、`deprecated`）。临床评分与第一层药事/肾功能安全红线仅放行 `approved + exact` 映射，`close`、`broader`、`narrower` 或未完成批准与已弃用映射一律给出结构化拒绝原因码，仅在检索召回场景使用已批准同义扩展；词表结构通过全平台只读入口 `catalog.concept-vocabulary.read` 对外查询（支持按 `hospitalId` 过滤叠加本院适配层词表）。

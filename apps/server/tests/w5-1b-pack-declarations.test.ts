@@ -772,6 +772,7 @@ describe('W5-1b Disease Pack Declarations & Read Port', () => {
 
     // 1. Approved exact local lab code mapped to trigger anchor concept ('89579-7') hits coronary-cad
     const labCandidates = port.findTriggerCandidates({
+      asOf: '2026-12-11T00:00:00.000Z',
       conceptCodes: ['HOSP-HS-CTNI-APPROVED'],
       context,
       scope: { kind: 'hospital' },
@@ -781,6 +782,15 @@ describe('W5-1b Disease Pack Declarations & Read Port', () => {
         matchedTriggerIds: ['acute-chest-pain-workup'],
         packId: 'coronary-cad',
         version: '2026-12-10.r4',
+        contentHash: runtime.diseasePacks.registry.getEffective('coronary-cad').contentHash,
+        basis: [
+          { kind: 'concept-code', inputCode: 'HOSP-HS-CTNI-APPROVED', matchedCode: '89579-7', triggerId: 'acute-chest-pain-workup' },
+          { kind: 'concept-code', inputCode: 'HOSP-HS-CTNI-APPROVED', matchedCode: '2100404B', triggerId: 'acute-chest-pain-workup' },
+        ],
+        evaluation: {
+          status: 'candidate-only', evaluatedAsOf: '2026-12-11T00:00:00.000Z', subject: null,
+          matchedTriggerIds: [], matchedInapplicableIds: [], matchedTriggers: [], matchedInapplicables: [], basedOnFactVersions: [],
+        },
       },
     ])
 
