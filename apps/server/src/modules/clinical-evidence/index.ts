@@ -111,6 +111,7 @@ export {
   computeLegacyV1DiseasePackFingerprint,
   discoverDefaultDiseasePackDirs,
   resolveServerPackageAsset,
+  type DiseasePackOperatorExecutionFailure,
   type DiseasePackRuntimeReadPort,
   type DiseasePackRuntimeServiceOptions,
 } from './application/disease-pack-runtime-service.ts'

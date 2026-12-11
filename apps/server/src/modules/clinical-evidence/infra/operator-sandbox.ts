@@ -154,6 +154,7 @@ export type OperatorSandboxExecutionOutcome =
       readonly cacheHit: boolean
       readonly detail: string
       readonly deterministic: boolean
+      readonly cpuTimeMs?: number
       readonly durationMs: number
       readonly interruptTicks: number
       readonly ok: false
@@ -359,6 +360,11 @@ export class QuickJsOperatorSandbox {
 
     // 计时段内同步完成冷编译、实例装载与执行，避免将其他宿主任务计入 50 ms 兜底。
     const callStartedMs = this.#nowMs()
+    const callStartedCpu = process.threadCpuUsage()
+    const cpuTimeMs = () => {
+      const used = process.threadCpuUsage(callStartedCpu)
+      return (used.user + used.system) / 1000
+    }
 
     let operatorBytecode: Uint8Array
     let cacheHit = false
@@ -372,6 +378,7 @@ export class QuickJsOperatorSandbox {
           cacheHit: false,
           detail: formatErrorDetail(error),
           deterministic: false,
+          cpuTimeMs: cpuTimeMs(),
           durationMs: Math.max(0, this.#nowMs() - callStartedMs),
           interruptTicks: 0,
           ok: false,
@@ -382,6 +389,7 @@ export class QuickJsOperatorSandbox {
         cacheHit: false,
         detail: formatErrorDetail(error),
         deterministic: true,
+        cpuTimeMs: cpuTimeMs(),
         durationMs: Math.max(0, this.#nowMs() - callStartedMs),
         interruptTicks: 0,
         ok: false,
@@ -448,6 +456,7 @@ export class QuickJsOperatorSandbox {
           cacheHit,
           detail: `Operator execution exceeded wall-clock timeout (${elapsedAfterEvalMs.toFixed(1)}ms > ${this.#wallClockTimeoutMs}ms)`,
           deterministic: false,
+          cpuTimeMs: cpuTimeMs(),
           durationMs: elapsedAfterEvalMs,
           interruptTicks,
           ok: false,
@@ -525,6 +534,7 @@ export class QuickJsOperatorSandbox {
         cacheHit,
         detail: formatErrorDetail(error),
         deterministic: classified.deterministic,
+        cpuTimeMs: cpuTimeMs(),
         durationMs: Math.max(0, this.#nowMs() - callStartedMs),
         interruptTicks,
         ok: false,

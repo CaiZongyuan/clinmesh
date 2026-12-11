@@ -17,6 +17,42 @@ const smokingFact = { code: 'smoking-status', presence: 'present', value: 'curre
 
 describe('无源码制品考卷公共入口', () => {
   it.each([
+    { reason: 'wall-clock-timeout', deterministic: false, label: '墙钟超时' },
+    { reason: 'instruction-budget-exceeded', deterministic: true, label: '中断预算超限' },
+    { reason: 'runtime-exception', deterministic: true, label: '执行异常' },
+  ] as const)('失败报告保留单次 $reason 的原因与执行测量，不依赖算子已经降级', async failure => {
+    const diagnostic = { ...failure, detail: 'SYNTHETIC_OPERATOR_DIAGNOSTIC', durationMs: 75.25, interruptTicks: 2, cacheHit: false }
+    const spy = vi.spyOn(QuickJsOperatorSandbox.prototype, 'execute').mockResolvedValueOnce({
+      ok: false, reason: diagnostic.reason, deterministic: diagnostic.deterministic,
+      detail: diagnostic.detail, durationMs: diagnostic.durationMs, interruptTicks: diagnostic.interruptTicks, cacheHit: diagnostic.cacheHit,
+    })
+    try {
+      const response = await runDiseasePackArtifactExam(artifactExamFixture(), { asOf })
+      expect(response.passed).toBe(false)
+      const failed = response.report.packRuns[0]?.caseResults[0]
+      expect(failed?.failureReasonZh).toContain(failure.label)
+      expect(failed?.failureReasonZh).toContain(diagnostic.reason)
+      expect(failed?.failureReasonZh).toContain(diagnostic.detail)
+      expect(failed?.observed?.operatorChecks).toEqual([expect.objectContaining({
+        passed: false, actual: { kind: 'unavailable', reason: 'operator-failed' },
+        failure: { reason: diagnostic.reason, deterministic: diagnostic.deterministic, detail: diagnostic.detail,
+          durationMs: diagnostic.durationMs, interruptTicks: diagnostic.interruptTicks, cacheHit: diagnostic.cacheHit },
+      })])
+    } finally { spy.mockRestore() }
+  })
+
+  it('结果不符时失败消息列出期望与实际，不归类为执行异常', async () => {
+    const response = await runDiseasePackArtifactExam(artifactExamFixture({
+      source: 'function evaluate() { return JSON.stringify({kind:"quantity",unit:"mmol/L",value:99}) }',
+    }), { asOf })
+    expect(response.passed).toBe(false)
+    const failed = response.report.packRuns[0]?.caseResults[0]
+    expect(failed?.failureReasonZh).toContain('结果不符')
+    expect(failed?.failureReasonZh).toContain('期望 {"kind":"quantity","unit":"mmol/L","value":5.2}')
+    expect(failed?.failureReasonZh).toContain('实际 {"kind":"quantity","unit":"mmol/L","value":99}')
+  })
+
+  it.each([
     '2026-12-10T23:59:59Z',
     '2026-12-11T00:00:00Z',
     '2026-12-11T00:00:00+08:00',
@@ -139,7 +175,7 @@ describe('无源码制品考卷公共入口', () => {
         operatorChecks: [{ operatorId: 'smoking-present', operatorVersion: 1, expected: { kind: 'quantity', unit: '1', value: 1 } }],
       })),
     }), { asOf })
-    expect(response.passed).toBe(true)
+    expect(response.passed, JSON.stringify(response.report.packRuns.flatMap(run => run.caseResults.filter(result => !result.passed)))).toBe(true)
     expect(response.llmInvocationCount).toBe(0)
     expect(response.report.packRuns[0]).toMatchObject({ passed: true, passedCases: 2, failedCases: 0 })
     expect(response.report.packRuns[0]?.caseResults).toEqual([

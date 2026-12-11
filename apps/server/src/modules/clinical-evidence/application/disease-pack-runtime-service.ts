@@ -802,6 +802,16 @@ export interface DiseasePackRuntimeReadPort {
   ): ReadonlyArray<{ readonly case_id: string; readonly encounter_id: string }>
 }
 
+export interface DiseasePackOperatorExecutionFailure {
+  readonly reason: DiseasePackOperatorFailureReason | 'input-too-large'
+  readonly deterministic: boolean
+  readonly detail: string
+  readonly durationMs?: number
+  readonly cpuTimeMs?: number
+  readonly interruptTicks?: number
+  readonly cacheHit?: boolean
+}
+
 export interface DiseasePackRuntimeServiceOptions {
   commands: CommandExecutor
   conceptMappings?: Pick<ConceptMappingPort, 'listConceptMappingsForVocabulary'>
@@ -852,11 +862,18 @@ export class DiseasePackRuntimeService {
    * 平台与专病包算子宿主执行入口；包内代码仅从已声明制品进入沙箱。
    * 宿主负责可评分输入、主体人口学、参数与结果校验，包算子另执行锁定及故障降级。
    */
-  async executePackOperator(input: ExecuteDiseasePackOperatorInput): Promise<PlatformOperatorResult> {
-    return this.#executePackOperator(input)
+  async executePackOperator(
+    input: ExecuteDiseasePackOperatorInput,
+    onFailure?: (failure: DiseasePackOperatorExecutionFailure) => void,
+  ): Promise<PlatformOperatorResult> {
+    return this.#executePackOperator(input, undefined, onFailure)
   }
 
-  async #executePackOperator(input: ExecuteDiseasePackOperatorInput, ledger?: ClinicalFactLedger): Promise<PlatformOperatorResult> {
+  async #executePackOperator(
+    input: ExecuteDiseasePackOperatorInput,
+    ledger?: ClinicalFactLedger,
+    onFailure?: (failure: DiseasePackOperatorExecutionFailure) => void,
+  ): Promise<PlatformOperatorResult> {
     const asOfParsed = isoDateTimeWithOffsetSchema.safeParse(input.asOf)
     if (!asOfParsed.success) {
       throw new DiseasePackRuntimeError(
@@ -912,6 +929,12 @@ export class DiseasePackRuntimeService {
     const resolvedParams = resolveOperatorParams(declaration, input.params)
 
     if (this.registry.isOperatorDisabled(input.packId, input.packVersion, declaration.id, declaration.version)) {
+      const previous = this.registry.getPackDegradation(input.packId, input.packVersion)?.operators
+        .find(operator => operator.operatorId === declaration.id && operator.operatorVersion === declaration.version)
+      if (previous !== undefined) onFailure?.({
+        reason: previous.reason, deterministic: previous.reason !== 'wall-clock-timeout',
+        detail: previous.detail ?? 'Operator disabled after prior failure',
+      })
       return { kind: 'unavailable', reason: 'operator-failed' }
     }
 
@@ -920,11 +943,12 @@ export class DiseasePackRuntimeService {
       readonly detail: string
       readonly deterministic: boolean
       readonly reason: DiseasePackOperatorFailureReason
-    }): PlatformOperatorResult => {
+    }, metrics?: Pick<DiseasePackOperatorExecutionFailure, 'durationMs' | 'cpuTimeMs' | 'interruptTicks' | 'cacheHit'>): PlatformOperatorResult => {
       this.registry.recordOperatorFailure(input.packId, input.packVersion, declaration.id, declaration.version, {
         ...failure,
         nowIso,
       })
+      onFailure?.({ ...failure, ...metrics })
       return { kind: 'unavailable', reason: 'operator-failed' }
     }
 
@@ -1006,9 +1030,12 @@ export class DiseasePackRuntimeService {
       return this.#applyFindingAnchors(input, asOf, outcome.result)
     }
 
+    const metrics = { durationMs: outcome.durationMs, interruptTicks: outcome.interruptTicks, cacheHit: outcome.cacheHit,
+      ...(outcome.cpuTimeMs === undefined ? {} : { cpuTimeMs: outcome.cpuTimeMs }) }
     if (outcome.reason === 'input-too-large') {
       // 单次输入体积超限仅拒绝本次调用、不禁用算子，且打断“连续墙钟超时”计数。
       this.registry.recordOperatorSuccess(input.packId, input.packVersion, declaration.id, declaration.version)
+      onFailure?.({ detail: outcome.detail, deterministic: outcome.deterministic, reason: outcome.reason, ...metrics })
       return { kind: 'unavailable', reason: 'operator-failed' }
     }
 
@@ -1016,7 +1043,7 @@ export class DiseasePackRuntimeService {
       detail: outcome.detail,
       deterministic: outcome.deterministic,
       reason: outcome.reason,
-    })
+    }, metrics)
   }
 
   #executePlatformOperator(

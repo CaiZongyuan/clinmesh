@@ -5,6 +5,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import { z } from 'zod'
 import { dsapExamRunResponseSchema } from '../../packages/contracts/src/disease-pack-exam.ts'
 import { serializeDiseasePackSigningPayload } from '../../packages/core/src/disease-pack.ts'
 import { diseasePackManifestSchema } from '../../packages/contracts/src/disease-pack.ts'
@@ -161,11 +162,19 @@ console.info('production administrator install/query/replay passed; model calls=
     }] } })
     const collision = run(1)
     const checks = collision.report.packRuns[0]?.caseResults[0]?.observed?.operatorChecks
-    if (collision.passed || !isDeepStrictEqual(checks, [{
-      operatorId: 'ckd-epi-2021', operatorVersion: 1,
-      expected: { kind: 'unavailable', reason: 'insufficient-input' },
-      actual: { kind: 'unavailable', reason: 'operator-failed' }, passed: false,
-    }])) throw new Error('同名平台公式绕过了候选包代码沙箱')
+    const collisionChecks = z.array(z.object({
+      operatorId: z.literal('ckd-epi-2021'), operatorVersion: z.literal(1),
+      expected: z.object({ kind: z.literal('unavailable'), reason: z.literal('insufficient-input') }).strict(),
+      actual: z.object({ kind: z.literal('unavailable'), reason: z.literal('operator-failed') }).strict(),
+      passed: z.literal(false),
+      failure: z.object({
+        reason: z.literal('runtime-exception'), deterministic: z.literal(true),
+        detail: z.string().includes('PACKAGE_CODE_MUST_FAIL'),
+        durationMs: z.number().nonnegative(), cpuTimeMs: z.number().nonnegative(),
+        interruptTicks: z.number().int().min(0).max(100), cacheHit: z.literal(false),
+      }).strict(),
+    }).strict()).length(1).safeParse(checks)
+    if (collision.passed || !collisionChecks.success) throw new Error(`同名平台公式未证明执行了候选包代码沙箱：${JSON.stringify(checks)}`)
     manifest.operators[0]!.id = 'smoking-present'
     manifest.operators[0]!.inputCategories = ['bedside-questionnaire']
     const smokingSource = `function evaluate(json) { const fact = JSON.parse(json).facts.find(f => f.itemCode.code === 'smoking-status'); return JSON.stringify(fact ? {kind:'quantity',unit:'1',value:1} : {kind:'unavailable',reason:'insufficient-input'}); }`
