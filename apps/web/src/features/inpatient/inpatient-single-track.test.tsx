@@ -66,6 +66,8 @@ it('未保存字段失败时签批不预演旧值，显式重试保存后才允�
   await user.clear(quantity); await user.type(quantity, '3'); await user.tab()
   await screen.findByText('有修改尚未保存，请重试后再签批。')
   expect(quantity).toHaveProperty('value', '3')
+  expect(quantity.getAttribute('aria-invalid')).not.toBe('true')
+  expect(quantity.closest('[data-slot="field"]')?.querySelector('[role="alert"]')).toBeNull()
   expect(s.readChangeset()?.groups[0]?.payload.doseQuantity).toBe(1)
   fireEvent.click(screen.getByRole('button', { name: '签批 (1)' }))
   const bar = screen.getByRole('region', { name: '签批与待批准操作' }).closest<HTMLElement>('[data-changeset-sign-bar]')!
@@ -87,6 +89,55 @@ it('连续输入停止后只保存最终出院说明，签批前完成未发送�
   expect(s.requests.filter(request => request.path.endsWith('/actions/edit'))).toHaveLength(0)
   await waitFor(() => expect(s.readChangeset()?.groups[0]?.payload.reason).toBe('治疗完成，一周后复查'))
   expect(s.requests.filter(request => request.path.endsWith('/actions/edit'))).toHaveLength(1)
+})
+
+it.each([501, 2001])('出院字段超出 schema 上限（%i 字）时关联具体错误，修正后解除无效标记', async length => {
+  const s = mountSingleTrack('discharge'), user = userEvent.setup()
+  const label = length === 501 ? '出院处理说明' : '随访计划'
+  const note = await screen.findByRole('textbox', { name: label })
+  await waitFor(() => expect(note).toHaveProperty('disabled', false))
+  fireEvent.change(note, { target: { value: '字'.repeat(length) } })
+  fireEvent.blur(note)
+  await waitFor(() => expect(note.getAttribute('aria-invalid')).toBe('true'))
+  const errorId = note.getAttribute('aria-describedby')!
+  expect(errorId).toBeTruthy()
+  expect(errorId.split(' ').map(id => document.getElementById(id)?.textContent).join(' ')).toContain(label)
+  expect(note.closest('[data-slot="field"]')?.querySelector('[role="alert"]')).not.toBeNull()
+  expect(s.readChangeset()?.groups.some(group => Object.values(group.payload).includes('字'.repeat(length)))).not.toBe(true)
+  fireEvent.change(note, { target: { value: '核对后的有效内容' } })
+  fireEvent.blur(note)
+  await waitFor(() => expect(note.getAttribute('aria-invalid')).not.toBe('true'))
+})
+
+it.each([false, true])('追加建议保留医生本地输入，首个保存请求在途=%s', async inFlight => {
+  let releaseSave: (() => void) | undefined
+  const held = new Promise<void>(resolve => { releaseSave = resolve })
+  let holdNext = false
+  const s = mountSingleTrack('discharge', { onRequest: async path => {
+    if (holdNext && path.endsWith('/actions/edit')) { holdNext = false; await held }
+    return undefined
+  } }), user = userEvent.setup()
+  const note = await screen.findByRole('textbox', { name: '出院处理说明' })
+  await waitFor(() => expect(note).toHaveProperty('disabled', false))
+  fireEvent.change(note, { target: { value: '已保存的原说明' } }); fireEvent.blur(note)
+  await waitFor(() => expect(s.readChangeset()?.groups[0]?.payload.reason).toBe('已保存的原说明'))
+  const prior = s.readChangeset()!, group = prior.groups[0]!, now = '2026-08-24T01:00:00Z'
+  await s.updateChangeset({ ...prior, rev: prior.rev + 1, groups: [{ ...group, agentDrafts: [{ draftId: 'supplement-reason', turnId: 'turn-1', fieldPath: 'inpatientDischarge.reason', kind: 'suggestion', value: '助手补充', proposedByActorId: 'actor-clinician-assistant', proposedByPractitionerRoleId: session.actor.practitionerRoleId, proposedAt: now, sourceReferences: [], stale: false, staleReason: null, staleDetectedAt: null, precheck: { status: 'passed', cdsEvaluated: false, checkedAt: now, issues: [] } }] }] })
+  await user.click(await screen.findByRole('button', { name: '有补充建议 · 查看' }))
+  holdNext = inFlight
+  fireEvent.change(note, { target: { value: '医生刚新增的重要说明' } })
+  expect(within(screen.getByTestId('draft-suggestion-compare-inpatientDischarge.reason')).getByText('医生刚新增的重要说明')).toBeDefined()
+  if (inFlight) {
+    fireEvent.blur(note)
+    await waitFor(() => expect(s.requests.filter(request => request.path.endsWith('/actions/edit'))).toHaveLength(2))
+  }
+  fireEvent.click(screen.getByRole('button', { name: '追加' }))
+  releaseSave?.()
+  await waitFor(() => expect(s.readChangeset()?.groups[0]?.payload.reason).toBe('医生刚新增的重要说明\n助手补充'))
+  expect(note).toHaveProperty('value', '医生刚新增的重要说明\n助手补充')
+  const edits = s.requests.filter(request => request.path.endsWith('/actions/edit')).map(request => editClinicalChangesetRequestSchema.parse(JSON.parse(String(request.init?.body))).input)
+  expect(edits.slice(1).map(input => input.expectedRev)).toEqual([2, 3])
+  expect(edits.at(-1)?.edits[0]?.operations).toContainEqual({ kind: 'set', fieldPath: 'inpatientDischarge.reason', value: '医生刚新增的重要说明\n助手补充' })
 })
 
 it('出院草稿丢弃后清空输入，同一工作区再次起草保存到新组并保留原终态', async () => {

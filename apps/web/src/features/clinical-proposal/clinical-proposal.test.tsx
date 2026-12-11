@@ -928,6 +928,17 @@ describe('右栏一行回执与门诊旧私稿迁入横幅（B2 / B6）', () => 
   })
 
 
+  it.each(['issue', 'request-stop', 'investigation-issue'] as const)('同一调用新增两个无组编号的 %s 提议按响应中的独立医嘱组计数', orderAction => {
+    const groups = [1, 2].map(index => makeGroup({ groupId: `order-${index}`, groupKind: 'inpatient-order', orderAction, stepNo: 5, createdSeq: index,
+      agentDrafts: [makeDraft({ draftId: `entry-${index}`, fieldPath: orderAction === 'investigation-issue' ? 'inpatientOrder.serviceId' : 'inpatientOrder.reason', value: `理由${index}`, sourceReferences: [] })] }))
+    const block: AgentContentBlock = { type: 'tool-call', callId: 'two-orders', name: 'clinical_changeset_propose', status: 'done',
+      argumentsJson: JSON.stringify({ subjectKind: 'inpatient', subjectId: 'admission-1', expectedRev: 1, turnId: 'turn-1', proposals: groups.map(group => ({ groupKind: group.groupKind, orderAction, entries: group.agentDrafts.map(draft => ({ fieldPath: draft.fieldPath, value: draft.value })) })) }),
+      output: JSON.stringify({ requestId: 'request-two', auditId: 'audit-two', effects: [], warnings: [], data: { changeset: { ...makeChangeset([...groups, makeGroup({ groupId: 'unrelated-order', groupKind: 'inpatient-order', orderAction, stepNo: 5, agentDrafts: [makeDraft({ draftId: 'old-entry', fieldPath: 'inpatientOrder.reason', value: '旧建议' })] })]), subjectKind: 'inpatient', subjectId: 'admission-1' }, appliedDraftIds: ['entry-1', 'entry-2'], precheckByGroup: {} } }) }
+    const receipts = extractProposalReceiptsFromBlocks([block, { ...block, callId: 'repeat' }], 'zh-CN')
+    expect(receipts).toHaveLength(1)
+    expect(receipts[0]).toMatchObject({ summaryText: '已在中栏起草：住院医嘱 2 条', itemCount: 2, target: { section: orderAction === 'investigation-issue' ? 'investigations' : 'orders', groupId: 'order-1' } })
+  })
+
   it('多次 clinical_changeset_propose 合并为一行带“定位”链接的回执，不含修订号、时间戳或采纳签批按钮', () => {
     const blocks: AgentContentBlock[] = [
       {

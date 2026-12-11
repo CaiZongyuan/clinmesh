@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { cleanup, render } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { clinicalChangesetViewSchema, editClinicalChangesetRequestSchema, previewClinicalChangesetSignRequestSchema, previewClinicalChangesetSignResponseSchema, recoverClinicalChangesetRequestSchema, signClinicalChangesetRequestSchema, signClinicalChangesetResponseSchema, type ChangesetSignPreviewIssue, type ClinicalChangesetView } from '@clinmesh/contracts/clinical-proposal'
+import { validateChangesetGroupPayload, clinicalChangesetViewSchema, editClinicalChangesetRequestSchema, previewClinicalChangesetSignRequestSchema, previewClinicalChangesetSignResponseSchema, recoverClinicalChangesetRequestSchema, signClinicalChangesetRequestSchema, signClinicalChangesetResponseSchema, type ChangesetSignPreviewIssue, type ClinicalChangesetView } from '@clinmesh/contracts/clinical-proposal'
 import type { SessionContext } from '@clinmesh/contracts/his'
 import { inpatientAdmissionSchema } from '@clinmesh/contracts/inpatient'
 import { inpatientFullClinicalSchema, inpatientMedicationSchema, inpatientServiceSchema } from '@clinmesh/contracts/inpatient-clinical'
@@ -87,6 +87,8 @@ export function mountSingleTrack(page: 'orders' | 'discharge' | 'investigations'
           if (op.kind === 'set') payload[op.fieldPath.split('.')[1]!] = op.value
           if (op.kind === 'clear') delete payload[op.fieldPath.split('.')[1]!]
         }
+        const validation = validateChangesetGroupPayload(edit.groupKind, payload, { orderAction: edit.orderAction, investigationKind: edit.investigationKind })
+        if (!validation.success) return Response.json({ error: { code: 'CHANGESET_INVALID_FIELD_PATH', message: `医生编辑后的组载荷不符合 schema：${validation.issues.join('；')}` } }, { status: 400 })
         groups = [...groups.filter(group => group.groupId !== edit.groupId), { groupId: edit.groupId ?? crypto.randomUUID(), groupKind: edit.groupKind, orderAction: edit.orderAction ?? null, investigationKind: null, stepNo: edit.groupKind === 'inpatient-discharge' ? 6 : 5, createdSeq: prior?.createdSeq ?? groups.length + 1, status: edit.action === 'discard-group' ? 'discarded' : 'draft', payload, lockedFieldPaths: [...prior?.lockedFieldPaths ?? [], ...edit.operations?.map(op => op.fieldPath) ?? []], agentDrafts: prior?.agentDrafts ?? [], executionBinding: null, downstreamStatus: null, downstreamSource: null, downstreamReason: null, returnResolution: null, createdAt: now, updatedAt: now }]
       }
       changeset = clinicalChangesetViewSchema.parse({ changesetId: 'changeset-1', patientId: admission.patientId, subjectKind: 'inpatient', subjectId: admission.id, rev: (changeset?.rev ?? 0) + 1, status: 'open', attentionReason: null, lastPreviewRev: null, lastPreviewAt: null, openedByActorId: session.actor.actorId, closedReason: null, createdAt: now, updatedAt: now, closedAt: null, groups })
