@@ -207,7 +207,7 @@ it('真实临床查询按主体科室读取运行时、组套和指南，不受�
   }
   const runtimePath = `/api/his/v1/outpatient/cases/${subject.caseId}/disease-packs`
   expect(diseasePackRuntimeBundleSchema.parse(await get(runtimePath)).packs.some(pack => pack.packId === 'coronary-cad')).toBe(true)
-  const sourceIds = (bundle: { packId?: string; sourcePacks?: { packId: string }[] }) => [bundle.packId, ...(bundle.sourcePacks ?? []).map(pack => pack.packId)]
+  const sourceIds = (bundle: Pick<ReturnType<typeof orderSetDraftBundleSchema.parse>, 'packId' | 'sourcePacks'>) => [bundle.packId, ...(bundle.sourcePacks ?? []).map(pack => pack.packId)]
   const initialDrafts = orderSetDraftBundleSchema.parse(await get(`/api/his/v1/doctor/cases/${subject.caseId}/order-set-drafts`))
   expect(sourceIds(initialDrafts).concat(initialDrafts.drafts.map(draft => draft.packId))).toContain('coronary-cad')
   expect(sourceIds(guidelineTopicBundleSchema.parse(await get(`/api/his/v1/doctor/cases/${subject.caseId}/guideline-topics`)))).toContain('coronary-cad')

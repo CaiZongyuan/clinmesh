@@ -46,6 +46,7 @@ import {
   CARE_TEAM_SERVICE_PORT,
   IdentityError,
 } from '../src/modules/identity/index.ts'
+import { HOSPITAL_CATALOG_PORT } from '../src/modules/hospital-catalog/index.ts'
 import { createFollowupNurseAccountFixture } from './fixtures/followup-nurse.ts'
 import { addSecondaryInpatientWard } from './fixtures/inpatient-secondary-ward.ts'
 import { satisfyOutpatientOrderPrerequisites } from './fixtures/outpatient-order-gate.ts'
@@ -596,7 +597,7 @@ describe('W3-3 care_team_assignment 迁移、约束与三路径确定性哈希',
     // 正式升级并验证全部 10 条回填记录
     const upgradeResult = applyMigrations(legacyDb)
     expect(upgradeResult).toEqual({
-      applied: [TARGET_MIGRATION, '0149_model-usage-feature-quotas.sql', '0150_clinical-changeset.sql', '0151_agent-action-proposal.sql', '0152_clinician-assistant-actor.sql', '0153_care-team-longitudinal-sources.sql', '0154_bedside-questionnaire-subject-kinds.sql', '0155_duty-roster-entry.sql', '0156_clinical-prompt-action-context.sql', '0157_registration-authority-takeover.sql', '0158_drop-doctor-recommendations.sql', '0159_clinical-reported-facts.sql', '0160_disease-pack-version.sql', '0161_disease-pack-enablement.sql'],
+      applied: [TARGET_MIGRATION, '0149_model-usage-feature-quotas.sql', '0150_clinical-changeset.sql', '0151_agent-action-proposal.sql', '0152_clinician-assistant-actor.sql', '0153_care-team-longitudinal-sources.sql', '0154_bedside-questionnaire-subject-kinds.sql', '0155_duty-roster-entry.sql', '0156_clinical-prompt-action-context.sql', '0157_registration-authority-takeover.sql', '0158_drop-doctor-recommendations.sql', '0159_clinical-reported-facts.sql', '0160_disease-pack-version.sql', '0162_disease-pack-enablement.sql'],
       schemaVersion: expectedSchemaVersion(),
     })
     expect(legacyDb.diagnostics().integrity).toBe('ok')
@@ -1507,6 +1508,16 @@ describe('W3-3 门诊/住院照护团队 7 个写入点、care-team.list / trans
   it('覆盖住院写入点 #5/#6/#7（入院病区单元池 -> 转科完成原病区 72h UTC Z + 新病区 active -> 出院清床保持 active）', async () => {
     const { password, runtime } = await setupRuntime('clinmesh-w3-3-ip-lifecycle-')
     await addSecondaryInpatientWard(runtime)
+    const catalog = runtime.moduleHost.ports.resolve(HOSPITAL_CATALOG_PORT)
+    const pack = catalog.getEpochBoundPack('workspace-demo', 'epoch-1')!
+    catalog.registerCompiledPack({
+      ...pack,
+      organization: { ...pack.organization, wards: [...pack.organization.wards, {
+        id: 'ward-surgery', name: '外科病区', department: 'surgery',
+        organizationId: 'organization-inpatient-surgery', organizationName: '合成住院外科',
+        rooms: [{ id: 'room-surgery-101', bedNumbers: [1, 2, 3], bedPriceFen: 5000 }],
+      }] },
+    })
 
     const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', password)
     const registrarCookie = await signIn(runtime, 'registrar@demo.clinmesh.local', password)
@@ -1721,7 +1732,7 @@ describe('W3-3 门诊/住院照护团队 7 个写入点、care-team.list / trans
         },
       }),
     })
-    expect(issueRes.status).toBe(200)
+    expect(issueRes.status, await issueRes.clone().text()).toBe(200)
     const issued = inpatientDischargeResponseSchema.parse(await issueRes.json()).data.admission
 
     const departRes = await runtime.app.request(`${admissionPath}/discharge/depart`, {

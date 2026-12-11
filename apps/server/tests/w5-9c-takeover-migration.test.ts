@@ -36,7 +36,7 @@ it('0157 保留旧发行行和索引，精确 STRICT 日志约束及 canonical �
     .parse(old.driver.prepare('SELECT * FROM registration_number_authority').get())
   const counters = old.driver.prepare('SELECT * FROM registration_number_counter').all()
   const indexes = old.driver.prepare("SELECT name, sql FROM sqlite_schema WHERE type='index' AND tbl_name='registration_number_authority'").all()
-  expect(applyMigrations(old)).toEqual({ applied: ['0157_registration-authority-takeover.sql', '0158_drop-doctor-recommendations.sql', '0159_clinical-reported-facts.sql', '0160_disease-pack-version.sql', '0161_disease-pack-enablement.sql'], schemaVersion: expectedSchemaVersion() })
+  expect(applyMigrations(old)).toEqual({ applied: ['0157_registration-authority-takeover.sql', '0158_drop-doctor-recommendations.sql', '0159_clinical-reported-facts.sql', '0160_disease-pack-version.sql', '0162_disease-pack-enablement.sql'], schemaVersion: expectedSchemaVersion() })
   expect(old.driver.prepare('SELECT * FROM registration_number_authority').get()).toEqual({ ...authority, recovery_generation: null })
   expect(old.driver.prepare('SELECT * FROM registration_number_counter').all()).toEqual(counters)
   expect(old.driver.prepare("SELECT name, sql FROM sqlite_schema WHERE type='index' AND tbl_name='registration_number_authority'").all()).toEqual(indexes)
