@@ -115,8 +115,9 @@ export class DiseasePackDeclarationReadService implements DiseasePackDeclaration
     })).sort((left, right) => left.effective.pack.manifest.id.localeCompare(right.effective.pack.manifest.id)
       || left.effective.pack.manifest.version.localeCompare(right.effective.pack.manifest.version))
     const key = JSON.stringify([context.workspaceId, context.epoch, scope.kind, scope.kind === 'department' ? scope.departmentCode : null])
-    const identity = JSON.stringify(entries.map(({ effective, vocabulary }) => [
-      effective.pack.manifest.id, effective.pack.manifest.version, effective.contentHash, resolveEffectivePackStatus(effective), vocabulary,
+    const identity = JSON.stringify(entries.map(({ effective, vocabulary, packVocabulary }) => [
+      effective.pack.manifest.id, effective.pack.manifest.version, effective.contentHash, resolveEffectivePackStatus(effective),
+      effective.pack.triggers, vocabulary, packVocabulary,
     ]))
     const cached = this.#indexes.get(key)
     if (cached?.identity === identity) return cached.index

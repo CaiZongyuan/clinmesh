@@ -5,6 +5,9 @@ import {
   type EffectiveDiseasePack,
 } from '@clinmesh/contracts/disease-pack'
 import type { DiseasePackTriggerCandidate } from '@clinmesh/contracts/disease-pack-declarations'
+import { resolveCanonicalItemCode } from '@clinmesh/core/clinical-fact-ledger'
+import { getConceptAncestors } from '@clinmesh/core/concept-vocabulary'
+import { collectApprovedExactTargets } from '@clinmesh/core/disease-pack'
 
 type Basis = DiseasePackTriggerCandidate['basis'][number]
 interface Posting { readonly entry: number; readonly triggerId: string; readonly matchedCode: string }
@@ -50,6 +53,15 @@ export function expandEligibleExactMappings(vocabulary: ConceptVocabulary): Conc
   return { ...vocabulary, mappings }
 }
 
+function factConceptCodes(code: string, vocabulary: ConceptVocabulary): ReadonlySet<string> {
+  const codes = new Set([resolveCanonicalItemCode(code)])
+  for (const equivalent of equivalents(code, vocabulary)) {
+    codes.add(equivalent)
+    for (const ancestor of getConceptAncestors(equivalent, vocabulary)) codes.add(ancestor)
+  }
+  return codes
+}
+
 function textMatchesTerm(rawText: string, term: string): boolean {
   if (term.trim().length < 2) return false
   if (ASCII_TERM_ONLY_RE.test(term)) return matchesAsciiWordBoundaryTerm(rawText, term)
@@ -71,21 +83,28 @@ export class DiseasePackCandidateIndex {
       map.set(key, values)
     }
     entries.forEach(({ effective, vocabulary, packVocabulary }, entry) => {
-      const anchors: Array<{ prefix: boolean; code: string; posting: Posting }> = []
+      const anchors: Array<{ prefix?: string; codes: ReadonlySet<string>; posting: Posting }> = []
       for (const trigger of effective.pack.triggers) {
         for (const anchor of trigger.anchors ?? []) {
-          for (const code of anchor.conceptCodes ?? []) anchors.push({ prefix: false, code, posting: { entry, matchedCode: code, triggerId: trigger.id } })
-          for (const code of anchor.codePrefixes ?? []) anchors.push({ prefix: true, code, posting: { entry, matchedCode: code, triggerId: trigger.id } })
+          for (const code of anchor.conceptCodes ?? []) anchors.push({ codes: collectApprovedExactTargets([code], vocabulary, undefined), posting: { entry, matchedCode: code, triggerId: trigger.id } })
+          for (const code of anchor.codePrefixes ?? []) anchors.push({ prefix: code, codes: new Set(), posting: { entry, matchedCode: code, triggerId: trigger.id } })
         }
       }
-      for (const anchor of anchors) add(anchor.prefix ? this.#prefix : this.#exact, anchor.code, anchor.posting)
-      const matching = (codes: ReadonlySet<string>) => anchors.filter(anchor => [...codes].some(code => anchor.prefix ? code.startsWith(anchor.code) : code === anchor.code))
-      const mappingCodes = new Set(vocabulary.mappings.flatMap(mapping => [mapping.sourceCode, mapping.targetConceptCode]))
-      for (const code of mappingCodes) {
-        for (const anchor of matching(equivalents(code, vocabulary))) add(this.#exact, code, anchor.posting)
+      for (const anchor of anchors) {
+        if (anchor.prefix !== undefined) add(this.#prefix, anchor.prefix, anchor.posting)
+        else for (const code of anchor.codes) add(this.#exact, code, anchor.posting)
+      }
+      const matching = (codes: ReadonlySet<string>) => anchors.filter(anchor => [...codes].some(code => anchor.prefix === undefined ? anchor.codes.has(code) : code.startsWith(anchor.prefix)))
+      const inputCodes = new Set([
+        ...vocabulary.nodes.map(node => node.code),
+        ...vocabulary.mappings.flatMap(mapping => [mapping.sourceCode, mapping.targetConceptCode]),
+        ...anchors.flatMap(anchor => [...anchor.codes]),
+      ])
+      for (const code of inputCodes) {
+        for (const anchor of matching(factConceptCodes(code, vocabulary))) add(this.#exact, code, anchor.posting)
       }
       for (const node of packVocabulary?.nodes ?? []) {
-        for (const anchor of matching(equivalents(node.code, packVocabulary))) {
+        for (const anchor of matching(factConceptCodes(node.code, vocabulary))) {
           for (const term of node.synonyms) {
             const postings = this.#terms.get(term) ?? []
             postings.push({ ...anchor.posting, inputCode: node.code })
@@ -106,9 +125,11 @@ export class DiseasePackCandidateIndex {
     }
     for (const { code, factId } of codes) {
       const basis = { kind: factId === undefined ? 'concept-code' as const : 'fact' as const, inputCode: code, ...(factId === undefined ? {} : { factId }) }
-      for (const posting of this.#exact.get(code) ?? []) add(posting, basis)
-      for (let length = 1; length <= code.length; length += 1) {
-        for (const posting of this.#prefix.get(code.slice(0, length)) ?? []) add(posting, basis)
+      for (const lookupCode of new Set([code, resolveCanonicalItemCode(code)])) {
+        for (const posting of this.#exact.get(lookupCode) ?? []) add(posting, basis)
+        for (let length = 1; length <= lookupCode.length; length += 1) {
+          for (const posting of this.#prefix.get(lookupCode.slice(0, length)) ?? []) add(posting, basis)
+        }
       }
     }
     const text = complaint.trim().toLowerCase()

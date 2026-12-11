@@ -201,6 +201,108 @@ describe('W5-4a 确定性候选声明查询', () => {
     expect(diseasePackTriggerCandidateSchema.safeParse({ ...old[0], injected: true }).success).toBe(false)
   })
 
+  it('同一端口缓存生效后医院增补触发条件即时更新，在途调用和旧结果保留原快照与制品身份', () => {
+    const registry = new DiseasePackRegistry({ includeBuiltinDraftPacks: false, packs: [syntheticPack('synthetic-overlay', 'SYN-BASE')] })
+    const port = createDiseasePackDeclarationReadPort({ registry })
+    const query = { context: { workspaceId: 'synthetic', epoch: '1' }, scope: { kind: 'hospital' as const } }
+    const evidence = (code: string) => candidate({ factId: code, itemCode: { code, display: '纯合成诊断', system: 'synthetic' } })
+    const base = evaluatedLedger([evidence('SYN-BASE')])
+    const added = evaluatedLedger([evidence('SYN-ADDED')])
+    const original = registry.getEffective('synthetic-overlay')
+    const warm = port.findTriggerCandidates({ ...query, ledger: base })
+    expect(warm).toMatchObject([{ contentHash: original.contentHash, evaluation: { status: 'applicable', matchedTriggerIds: ['synthetic-trigger'] } }])
+    expect(port.findTriggerCandidates({ ...query, ledger: added })).toEqual([])
+    const evaluate = packCore.evaluatePackActivation
+    vi.spyOn(packCore, 'evaluatePackActivation').mockImplementationOnce((...args) => {
+      registry.applyHospitalOverlay({ packId: 'synthetic-overlay', hospitalId: 'synthetic', safetyAdjustments: {
+        triggerAdditions: [{ id: 'synthetic-added', anchors: [{ conceptCodes: ['SYN-ADDED'] }],
+          condition: { kind: 'fact', itemCodes: ['SYN-ADDED'], presence: 'present', requireEligible: true } }],
+      } })
+      return evaluate(...args)
+    })
+    const inFlight = port.findTriggerCandidates({ ...query, ledger: evaluatedLedger([evidence('SYN-BASE'), evidence('SYN-ADDED')]) })
+    expect(inFlight).toMatchObject([{ matchedTriggerIds: ['synthetic-trigger'], evaluation: { matchedTriggerIds: ['synthetic-trigger'] } }])
+    const effective = registry.getEffective('synthetic-overlay')
+    expect(effective.contentHash).toBe(original.contentHash)
+    expect(effective.pack.manifest.version).toBe(original.pack.manifest.version)
+    expect(evaluate(effective, added, { asOf: AS_OF }).matchedTriggerIds).toEqual(['synthetic-added'])
+    expect(port.findTriggerCandidates({ ...query, ledger: added })).toMatchObject([{
+      contentHash: original.contentHash, version: original.pack.manifest.version, matchedTriggerIds: ['synthetic-added'],
+      basis: [{ kind: 'fact', inputCode: 'SYN-ADDED', matchedCode: 'SYN-ADDED', triggerId: 'synthetic-added' }],
+      evaluation: { status: 'applicable', matchedTriggerIds: ['synthetic-added'], basedOnFactVersions: [{ factId: 'SYN-ADDED' }] },
+    }])
+    expect(warm[0]?.evaluation.matchedTriggerIds).toEqual(['synthetic-trigger'])
+    expect(inFlight[0]?.evaluation.matchedTriggerIds).toEqual(['synthetic-trigger'])
+    expect(original.pack.triggers.map(trigger => trigger.id)).toEqual(['synthetic-trigger'])
+  })
+
+  it.each(['SYN-CHILD', 'SYN-LEAF', 'LOCAL-CHILD'])('事实 %s 通过概念祖先召回父概念锚点，医院映射仍须已批准生效且为 exact', (code) => {
+    const vocabulary: ConceptVocabulary = { version: '1', mappings: [], nodes: [
+      { code: 'SYN-PARENT', displayZh: '纯合成父概念', synonyms: [], parentCode: null, layer: 'disease-pack', domain: 'diagnosis', packId: 'synthetic-parent' },
+      { code: 'SYN-CHILD', displayZh: '纯合成子概念', synonyms: ['SYNCHILD'], parentCode: 'SYN-PARENT', layer: 'disease-pack', domain: 'diagnosis', packId: 'synthetic-parent' },
+      { code: 'SYN-LEAF', displayZh: '纯合成叶概念', synonyms: [], parentCode: 'SYN-CHILD', layer: 'disease-pack', domain: 'diagnosis', packId: 'synthetic-parent' },
+    ] }
+    const registry = new DiseasePackRegistry({ includeBuiltinDraftPacks: false, packs: [{ ...syntheticPack('synthetic-parent', 'SYN-PARENT'), conceptVocabulary: vocabulary }] })
+    const effective = registry.getEffective('synthetic-parent')
+    const approved: ConceptVocabulary['mappings'][number] = {
+      id: 'synthetic-child-mapping', sourceCode: 'LOCAL-CHILD', sourceDisplay: '纯合成医院子概念', sourceSystem: 'synthetic',
+      targetConceptCode: 'SYN-CHILD', version: '1', reviewStatus: 'approved', relation: 'exact', reviewerId: 'synthetic-doctor',
+      effectiveDate: '2026-12-11', approvedAt: '2026-12-11T03:30:00.000Z',
+    }
+    let mapping = approved
+    const port = createDiseasePackDeclarationReadPort({ registry, resolvePackVocabularyForContext: () => ({ ...vocabulary, mappings: [mapping] }) })
+    const evidence = evaluatedLedger([candidate({ itemCode: { code, display: '纯合成诊断', system: 'synthetic' } })])
+    expect(evidence.facts[0]?.eligibleForScoringAndRedLine).toBe(true)
+    expect(packCore.evaluatePackActivation(effective, evidence, { asOf: AS_OF, vocabulary: { ...vocabulary, mappings: [approved] } }).active).toBe(true)
+    const query = { context: { workspaceId: 'synthetic', epoch: '1' }, scope: { kind: 'hospital' as const } }
+    expect(port.findTriggerCandidates({ ...query, ledger: evidence })).toMatchObject([{
+      matchedTriggerIds: ['synthetic-trigger'], basis: [{ kind: 'fact', inputCode: code, matchedCode: 'SYN-PARENT' }],
+      evaluation: { status: 'applicable', matchedTriggerIds: ['synthetic-trigger'], basedOnFactVersions: [{ factId: 'synthetic-chest-pain', ...evidence.facts[0]!.provenance }] },
+    }])
+    expect(port.findTriggerCandidates({ ...query, conceptCodes: [code], asOf: AS_OF })).toMatchObject([{ evaluation: { status: 'candidate-only' } }])
+    expect(port.findTriggerCandidates({ ...query, chiefComplaintText: 'SYNCHILD', asOf: AS_OF })).toMatchObject([{ basis: [{ kind: 'chief-complaint', inputCode: 'SYN-CHILD', matchedCode: 'SYN-PARENT' }] }])
+    expect(port.findTriggerCandidates({ ...query, conceptCodes: ['SYN-UNRELATED'], asOf: AS_OF })).toEqual([])
+    if (code === 'LOCAL-CHILD') {
+      for (const change of [
+        { reviewStatus: 'proposed' as const }, { relation: 'close' as const }, { effectiveDate: '2026-12-12' },
+        { approvedAt: '2026-12-11T05:00:00.000Z' }, { reviewStatus: 'deprecated' as const, deprecatedAt: AS_OF },
+      ]) {
+        mapping = { ...approved, ...change }
+        expect(port.findTriggerCandidates({ ...query, ledger: evidence })).toEqual([])
+      }
+    }
+  })
+
+  it('子概念可由祖先编码前缀召回并精评，父概念不能反向满足子概念触发', () => {
+    const vocabulary: ConceptVocabulary = { version: '1', mappings: [], nodes: [
+      { code: 'SYN-PARENT', displayZh: '纯合成父概念', synonyms: [], parentCode: null, layer: 'disease-pack', domain: 'diagnosis', packId: 'synthetic-prefix-parent' },
+      { code: 'SYN-CHILD', displayZh: '纯合成子概念', synonyms: [], parentCode: 'SYN-PARENT', layer: 'disease-pack', domain: 'diagnosis', packId: 'synthetic-prefix-parent' },
+    ] }
+    const pack = syntheticPack('synthetic-prefix-parent', 'SYN-PARENT', { kind: 'fact', itemCodePattern: '^SYN-PARENT', presence: 'present', requireEligible: true })
+    const registry = new DiseasePackRegistry({ includeBuiltinDraftPacks: false, packs: [{ ...pack, conceptVocabulary: vocabulary,
+      triggers: [{ ...pack.triggers[0], anchors: [{ codePrefixes: ['SYN-PARENT'] }] }],
+    }, syntheticPack('synthetic-child-only', 'SYN-CHILD')] })
+    const port = createDiseasePackDeclarationReadPort({ registry, resolvePackVocabularyForContext: () => vocabulary })
+    const query = { context: { workspaceId: 'synthetic', epoch: '1' }, scope: { kind: 'hospital' as const } }
+    expect(port.findTriggerCandidates({ ...query, ledger: evaluatedLedger([candidate({ itemCode: { code: 'SYN-CHILD', display: '纯合成', system: 'synthetic' } })]) })
+      .find(result => result.packId === 'synthetic-prefix-parent')).toMatchObject({ basis: [{ matchedCode: 'SYN-PARENT' }], evaluation: { status: 'applicable' } })
+    expect(port.findTriggerCandidates({ ...query, ledger: evaluatedLedger([candidate({ itemCode: { code: 'SYN-PARENT', display: '纯合成', system: 'synthetic' } })]) })
+      .map(result => result.packId)).toEqual(['synthetic-prefix-parent'])
+  })
+
+  it.each([['48065-7', '0501703A'], ['0501703A', '48065-7']])('锚点 %s 与事实 %s 沿用核心规范码语义且无需医院映射', (anchorCode, factCode) => {
+    const registry = new DiseasePackRegistry({ includeBuiltinDraftPacks: false, packs: [syntheticPack('synthetic-canonical', anchorCode)] })
+    const vocabulary: ConceptVocabulary = { version: '1', nodes: [], mappings: [] }
+    const port = createDiseasePackDeclarationReadPort({ registry, resolvePackVocabularyForContext: () => vocabulary })
+    const evidence = evaluatedLedger([candidate({ category: 'laboratory', itemCode: { code: factCode, display: '纯合成 D-二聚体', system: 'synthetic' },
+      value: { normalizedValue: { value: 1, unit: 'mg/L' }, rawText: '1 mg/L' },
+    })])
+    expect(packCore.evaluatePackActivation(registry.getEffective('synthetic-canonical'), evidence, { asOf: AS_OF, vocabulary }).active).toBe(true)
+    expect(port.findTriggerCandidates({ context: { workspaceId: 'synthetic', epoch: '1' }, scope: { kind: 'hospital' }, ledger: evidence })).toMatchObject([{
+      basis: [{ inputCode: factCode, matchedCode: anchorCode }], evaluation: { status: 'applicable' },
+    }])
+  })
+
   it('官方冠心病包对已生效 exact 医院码、规范概念码和 ICD 码给出相同精评并保留原事实版本', async () => {
     const { runtime, context } = await boot()
     const registry = runtime.diseasePacks.registry
