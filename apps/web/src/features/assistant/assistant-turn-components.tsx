@@ -165,17 +165,8 @@ export function ClinicianApprovalCard({
       ) : null}
 
       <div className="flex items-center justify-between gap-2 pt-0.5">
-        <details className="min-w-0 flex-1">
-          <summary className="cursor-pointer select-none text-[0.6875rem] text-muted-foreground hover:text-foreground">
-            {zh ? '高级技术参数' : 'Technical parameters'}
-          </summary>
-          <pre className="mt-1.5 max-h-28 overflow-auto whitespace-pre-wrap break-all rounded border border-border/70 bg-background/80 p-1.5 font-mono text-[0.625rem] text-muted-foreground">
-            {approval.argumentsPreview}
-          </pre>
-        </details>
-
         <div className="flex shrink-0 items-center gap-1.5">
-          <Button
+          <Button agentResponsibility
             data-testid="assistant-approval-reject"
             disabled={pending}
             onClick={() => onDecision(approval.approvalId, false)}
@@ -185,7 +176,7 @@ export function ClinicianApprovalCard({
           >
             {zh ? '拒绝' : 'Reject'}
           </Button>
-          <Button
+          <Button data-agent-responsibility=""
             data-testid="assistant-approval-approve"
             disabled={pending}
             onClick={() => onDecision(approval.approvalId, true)}
@@ -288,7 +279,7 @@ export function RetryCountdownBanner({
         </div>
         <p className="truncate text-[0.6875rem] text-muted-foreground">{retryState.error}</p>
       </div>
-      <Button
+      <Button data-agent-responsibility=""
         aria-label={zh ? '立即跳过倒计时并重试' : 'Retry immediately'}
         className="h-6 shrink-0 px-2 text-xs"
         data-testid="assistant-retry-now-btn"
@@ -359,6 +350,7 @@ export function SystemBoundaryView({
 }
 
 export interface AssistantTurnViewProps {
+  clinicalRail?: boolean
   message: AgentSessionMessage
   isLatestAssistant: boolean
   isNewlySentUser?: boolean | undefined
@@ -398,6 +390,7 @@ function isLongUserText(text: string): boolean {
 }
 
 export function AssistantTurnView({
+  clinicalRail = false,
   message,
   isLatestAssistant,
   isNewlySentUser = false,
@@ -452,7 +445,7 @@ export function AssistantTurnView({
       : ''
     const isCollapsible = heuristicLongUser || userExceedsHeight
     const isClamped = isCollapsible && !userExpanded
-    const canEdit = !readOnly && (onSubmitInlineEdit !== undefined || onEditAndBranch !== undefined)
+    const canEdit = !clinicalRail && !readOnly && (onSubmitInlineEdit !== undefined || onEditAndBranch !== undefined)
 
     const startEdit = () => {
       if (onSubmitInlineEdit !== undefined) {
@@ -670,7 +663,7 @@ export function AssistantTurnView({
       data-streaming={message.streaming ? 'true' : 'false'}
       data-testid="assistant-reply-turn"
     >
-      {message.streaming && message.model ? (
+      {!clinicalRail && message.streaming && message.model ? (
         <div className="flex items-center gap-1.5 text-[0.6875rem] text-muted-foreground" role="status">
           <span aria-hidden="true" className="cm-assistant-running-dot" data-indicator={ux.ongoingIndicator} />
           <span className="truncate font-mono">{message.model}</span>
@@ -679,7 +672,7 @@ export function AssistantTurnView({
 
       <AgentContentRenderer
         blocks={message.blocks}
-        durationMs={message.durationMs}
+        durationMs={clinicalRail ? null : message.durationMs}
         messageId={message.id}
         onProseMouseUp={handleProseMouseUp}
         reasoningDisplay={ux.reasoningDisplay}
@@ -754,7 +747,7 @@ export function AssistantTurnView({
                   <span>{zh ? '引用' : 'Quote'}</span>
                 </Button>
 
-                {!readOnly ? <Button
+                {!clinicalRail && !readOnly ? <Button
                   aria-label={zh ? '针对此条回复打开侧边追问' : 'Open side chat about this reply'}
                   className="h-6 gap-1 px-1.5 text-[0.6875rem] text-muted-foreground hover:text-foreground"
                   data-testid="assistant-side-reply"
@@ -769,7 +762,7 @@ export function AssistantTurnView({
               </>
             ) : null}
 
-            {!readOnly && message.entryId !== null ? (
+            {!clinicalRail && !readOnly && message.entryId !== null ? (
               <Button
                 aria-label={zh ? '从此条回复创建新分支' : 'Fork conversation from this reply'}
                 className="h-6 gap-1 px-1.5 text-[0.6875rem] text-muted-foreground hover:text-foreground"
@@ -785,7 +778,7 @@ export function AssistantTurnView({
               </Button>
             ) : null}
 
-            {message.modelCallId ? (
+            {!clinicalRail && message.modelCallId ? (
               <Button
                 aria-label={zh ? '查看本次回复的上下文快照' : 'Inspect context for this reply'}
                 className="h-6 gap-1 px-1.5 text-[0.6875rem] text-muted-foreground hover:text-foreground tabular-nums"
@@ -805,7 +798,7 @@ export function AssistantTurnView({
             ) : null}
 
             {isLatestAssistant && canRetry && !readOnly ? (
-              <Button
+              <Button data-agent-responsibility=""
                 aria-label={zh ? '重试最新问题' : 'Retry latest'}
                 className="h-6 gap-1 px-1.5 text-[0.6875rem] text-muted-foreground hover:text-foreground"
                 disabled={retryPending}
@@ -819,14 +812,14 @@ export function AssistantTurnView({
               </Button>
             ) : null}
 
-            {message.model ? (
+            {!clinicalRail && message.model ? (
               <span className="ml-1 truncate font-mono text-[0.625rem] text-muted-foreground/80">
                 {message.model}
               </span>
             ) : null}
           </div>
 
-          {telemetryParts.length > 0 ? (
+          {!clinicalRail && telemetryParts.length > 0 ? (
             <span
               className="text-[0.6875rem] text-muted-foreground tabular-nums"
               data-testid="assistant-turn-telemetry"

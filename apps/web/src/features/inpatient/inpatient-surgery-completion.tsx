@@ -248,10 +248,10 @@ function CompletionEditor(props: Props & { onClose: () => void }): React.JSX.Ele
         : <Button type="button" variant="ghost" size="sm" className="self-start" disabled={editingBlocked} onClick={() => setNoteOpen(true)}>{t('添加备注', 'Add note')}</Button>}
     </FieldGroup></FieldSet>
     {draft.failed ? <Alert variant="destructive"><AlertDescription>{t('未提交输入无法保存，已阻止提交。请检查浏览器存储后重试，已填内容仍保留。', 'The draft could not be saved, so submission is blocked. Check browser storage and retry; entered values are retained.')}
-      <Button type="button" size="sm" variant="outline" disabled={write.blocked} onClick={() => draft.save(draft.value)}>{t('重试保存核实输入', 'Retry saving review draft')}</Button>
+      <Button data-agent-responsibility="" type="button" size="sm" variant="outline" disabled={write.blocked} onClick={() => draft.save(draft.value)}>{t('重试保存核实输入', 'Retry saving review draft')}</Button>
     </AlertDescription></Alert> : null}
     {validation ? <Alert variant="destructive"><AlertDescription>{validation}</AlertDescription></Alert> : null}
-    {!dataReady ? <Button type="button" variant="outline" size="sm" disabled={refreshBasis.isPending} onClick={() => refreshBasis.mutate()}>{t('重试手术资料', 'Retry surgery records')}</Button> : null}
+    {!dataReady ? <Button data-agent-responsibility="" type="button" variant="outline" size="sm" disabled={refreshBasis.isPending} onClick={() => refreshBasis.mutate()}>{t('重试手术资料', 'Retry surgery records')}</Button> : null}
     {error ? <Alert variant="destructive"><AlertDescription>{error instanceof ApiClientError && error.code === 'INPATIENT_SURGERY_REVIEW_CONFLICT'
       ? t(error.message, 'Sources are inconsistent. Refresh and review the original records before previewing again.')
       : getWorkspaceErrorMessage(error, getWorkspaceMessages(locale))}</AlertDescription></Alert> : null}
@@ -264,7 +264,7 @@ function CompletionEditor(props: Props & { onClose: () => void }): React.JSX.Ele
       <AlertDialogFooter><AlertDialogCancel>{t('保留未提交输入', 'Keep draft')}</AlertDialogCancel>
       <Button type="button" variant="destructive" disabled={write.blocked} onClick={() => { if (!isCurrent()) return; if (draft.clear()) { attemptedPreview.current = ''; preview.reset(); setLatchedServerNoteRequired(false); setClearOpen(false) } else setClearFailed(true) }}>{t('确认丢弃并重新带入', 'Discard and reload')}</Button>
     </AlertDialogFooter></AlertDialogContent></AlertDialog>
-    {preview.error ? <Button type="button" variant="outline" disabled={blocked || !valid} onClick={() => preview.mutate({ input, basis })}>{t('重试核对差额', 'Retry difference review')}</Button> : null}
+    {preview.error ? <Button data-agent-responsibility="" type="button" variant="outline" disabled={blocked || !valid} onClick={() => preview.mutate({ input, basis })}>{t('重试核对差额', 'Retry difference review')}</Button> : null}
     {preview.data && !reviewed ? <Alert role="status"><AlertDescription>{t('正在按当前输入与依据重新核对差额。', 'Rechecking differences against current inputs and sources.')}</AlertDescription></Alert> : null}
 
     </div>

@@ -136,7 +136,7 @@ export function OutpatientPackSuggestionsSection({
               titleZh={pack.packTitle(row.packId) ?? (zh ? '专病包' : 'Disease pack')}
             />
             {draft !== undefined && onAdoptOrderableRow !== undefined ? (
-              <Button
+              <Button data-agent-responsibility=""
                 aria-label={`${zh ? '加入待签批' : 'Add to pending'} ${row.label}`}
                 disabled={disabled || alreadyAdopted}
                 onClick={() => onAdoptOrderableRow(draft)}

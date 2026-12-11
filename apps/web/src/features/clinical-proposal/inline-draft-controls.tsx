@@ -95,7 +95,7 @@ export function SectionDraftToolbar({
       className="flex flex-wrap items-center justify-end gap-1.5"
       data-testid="changeset-section-draft-toolbar"
     >
-      <Button
+      <Button data-agent-responsibility=""
         disabled={disabled || pending || !hasNonStaleDrafts}
         onClick={onAdoptAll}
         size="xs"
@@ -106,7 +106,7 @@ export function SectionDraftToolbar({
         {zh ? '全部采纳' : 'Adopt all'}
       </Button>
       {latestTurnId !== undefined ? (
-        <Button
+        <Button agentResponsibility
           disabled={disabled || pending}
           onClick={() => onUndoTurn(latestTurnId)}
           size="xs"
@@ -187,7 +187,7 @@ export function InlineDraftFieldWrapper({
           className="absolute top-1 right-1 z-10 flex items-center gap-0.5 rounded-md border border-border/70 bg-card/95 p-0.5 opacity-0 shadow-xs transition-opacity group-focus-within/draft:opacity-100 group-hover/draft:opacity-100 focus-within:opacity-100"
           data-testid={`draft-field-actions-${fieldPath}`}
         >
-          <Button
+          <Button data-agent-responsibility=""
             aria-label={resolution.stale ? (zh ? '核对并采纳' : 'Verify and adopt') : (zh ? '采纳' : 'Adopt')}
             disabled={pending}
             onClick={() => onAdoptFill(resolution.draft, resolution.stale)}
@@ -198,7 +198,7 @@ export function InlineDraftFieldWrapper({
           >
             <CheckIcon aria-hidden="true" className="size-3.5 text-success" />
           </Button>
-          <Button
+          <Button agentResponsibility
             aria-label={zh ? '丢弃' : 'Dismiss'}
             disabled={pending}
             onClick={() => onDismissDraft(resolution.draft.draftId)}
@@ -258,7 +258,7 @@ export function InlineDraftFieldWrapper({
               </div>
               <ClinicalFieldIssueList issues={resolution.issues} locale={locale} stale={resolution.stale} />
               <div className="flex flex-wrap items-center justify-end gap-1.5">
-                <Button
+                <Button agentResponsibility
                   disabled={pending}
                   onClick={() => {
                     setComparisonOpen(false)
@@ -270,7 +270,7 @@ export function InlineDraftFieldWrapper({
                 >
                   {zh ? '替换' : 'Replace'}
                 </Button>
-                {allowAppend ? <Button
+                {allowAppend ? <Button agentResponsibility
                   disabled={pending}
                   onClick={() => {
                     setComparisonOpen(false)
@@ -282,7 +282,7 @@ export function InlineDraftFieldWrapper({
                 >
                   {zh ? '追加' : 'Append'}
                 </Button> : null}
-                <Button
+                <Button agentResponsibility
                   disabled={pending}
                   onClick={() => {
                     setComparisonOpen(false)
@@ -366,7 +366,7 @@ export function InlineDraftListRow({
           {isAgentRow && !disabled ? (
             <div className="flex items-center gap-0.5">
               {onAdopt !== undefined ? (
-                <Button
+                <Button data-agent-responsibility=""
                   aria-label={mode === 'agent-remove'
                     ? (zh ? '采纳移除' : 'Accept removal')
                     : stale
@@ -383,7 +383,7 @@ export function InlineDraftListRow({
                 </Button>
               ) : null}
               {onDismiss !== undefined ? (
-                <Button
+                <Button agentResponsibility
                   aria-label={zh ? '丢弃' : 'Dismiss'}
                   disabled={pending}
                   onClick={onDismiss}

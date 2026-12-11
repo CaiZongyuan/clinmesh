@@ -365,7 +365,7 @@ export function OutpatientInvestigationActions({ context, kind, locale, records,
       return <div key={action} className="flex flex-col gap-2">
         {multiple !== action || selected.length === 0 ? null : <div role="group" aria-label={text(action === 'cancel' ? ['取消申请操作条', 'Cancellation actions'] : ['重试申请操作条', 'Retry actions'])} className="flex flex-wrap items-center gap-2">
           <span className="text-xs">{selected.length}</span>
-          <Button disabled={blocked || selected.length === 0} onClick={() => setPreview({ action, rows: structuredClone(selected) })} size="sm">{text(copy.main)}</Button>
+          <Button agentResponsibility disabled={blocked || selected.length === 0} onClick={() => setPreview({ action, rows: structuredClone(selected) })} size="sm">{text(copy.main)}</Button>
           <Button disabled={blocked} onClick={() => select(action, visible.filter(item => unavailableAction(item.request, action) === undefined), true)} size="sm" variant="outline">{text(copy.selectPage)}</Button>
           <Button disabled={blocked || selected.length === 0} onClick={() => list.change(value => ({ ...value, rows: value.rows.map(row => ({ ...row, selected: false })) }))} size="sm" variant="outline">{text(copy.clear)}</Button>
           <Button disabled={pending || rows.length === 0 && !list.error} onClick={() => setDiscard(action)} size="sm" variant="outline">{text(copy.discard)}</Button>
@@ -397,7 +397,7 @@ export function OutpatientInvestigationActions({ context, kind, locale, records,
         <Checkbox aria-label={`${text(actionLabels[action].select)}${item.title}`} disabled={blocked || unavailableAction(item.request, action) !== undefined}
           checked={lists[action].draft?.rows.some(row => row.snapshot.id === item.request.id && row.selected) ?? false} onCheckedChange={checked => select(action, [item], checked)} />
         <FieldLabel>{text(actionLabels[action].label)}</FieldLabel>
-      </Field> : unavailableAction(item.request, action) !== undefined || readOnly ? null : <Button key={action} size="sm" variant="outline" disabled={blocked} aria-label={`${text(actionLabels[action].label)}：${item.title}`} onClick={() => openInline(action, item)}>{text(actionLabels[action].label)}</Button>)}
+      </Field> : unavailableAction(item.request, action) !== undefined || readOnly ? null : <Button agentResponsibility key={action} size="sm" variant="outline" disabled={blocked} aria-label={`${text(actionLabels[action].label)}：${item.title}`} onClick={() => openInline(action, item)}>{text(actionLabels[action].label)}</Button>)}
     </li>)}</ul>}
     <div className="flex items-center gap-2"><Button disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)} size="sm" variant="outline">{text(['上一页申请', 'Previous requests page'])}</Button><span>{text(['第 ', 'Page '])}{currentPage + 1}/{Math.max(1, Math.ceil(filtered.length / 10))}{text([' 页 · 每页10项', ' · 10 per page'])}</span><Button disabled={(currentPage + 1) * 10 >= filtered.length} onClick={() => setPage(currentPage + 1)} size="sm" variant="outline">{text(['下一页申请', 'Next requests page'])}</Button></div>
     <Dialog open={preview !== null} onOpenChange={open => { if (!open) setPreview(null) }}>
@@ -406,6 +406,6 @@ export function OutpatientInvestigationActions({ context, kind, locale, records,
         <Button data-agent-confirm={text(actionLabels[preview?.action ?? 'cancel'].confirm)} disabled={blocked || preview === null || preview.rows.some(row => issue(row, preview.action) !== undefined)} onClick={() => { if (preview) { const plan = preview; setPreview(null); void lists[plan.action].run(plan.rows) } }}>{text(actionLabels[preview?.action ?? 'cancel'].confirm)}</Button>
       </DialogContent>
     </Dialog>
-    <Dialog open={discard !== null} onOpenChange={open => { if (!open) setDiscard(null) }}><DialogContent><DialogHeader><DialogTitle>{text(['确认丢弃待处理清单', 'Confirm discarding the pending list'])}</DialogTitle><DialogDescription>{text(['将移除本动作的待处理项目；不会取消已开具申请，也不会删除正式记录。', 'This removes pending items for this action. It does not cancel issued requests or delete clinical records.'])}</DialogDescription></DialogHeader><Button disabled={pending} onClick={() => { if (discard && lists[discard].discard()) setDiscard(null) }}>{text(['确认丢弃', 'Confirm discard'])}</Button></DialogContent></Dialog>
+    <Dialog open={discard !== null} onOpenChange={open => { if (!open) setDiscard(null) }}><DialogContent><DialogHeader><DialogTitle>{text(['确认丢弃待处理清单', 'Confirm discarding the pending list'])}</DialogTitle><DialogDescription>{text(['将移除本动作的待处理项目；不会取消已开具申请，也不会删除正式记录。', 'This removes pending items for this action. It does not cancel issued requests or delete clinical records.'])}</DialogDescription></DialogHeader><Button data-agent-responsibility="" disabled={pending} onClick={() => { if (discard && lists[discard].discard()) setDiscard(null) }}>{text(['确认丢弃', 'Confirm discard'])}</Button></DialogContent></Dialog>
   </section>
 }

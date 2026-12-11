@@ -4,6 +4,8 @@ Status: implemented
 
 ## Problem
 
+> 本记录的内置助手临床写工具、审批卡获批后写入与会话凭据转发路径已由[内置助手只提出建议与页面责任控件强制人工激活](./2026-12-10-assistant-proposals-and-human-page-responsibility.md)取代；以下保留原决策的取舍依据。操作目录的单一风险分级继续有效，页面责任标记不新增风险等级。
+
 > 注：本记录中关于 QuickJS `codemode` 默认常开及允许在 `codemode` 内执行草稿（`draft`）、预览（`preview`）与非高危写入操作的条款，已由[pi-codemode 收敛为默认关闭的可选只读执行策略](./2026-12-07-codemode-optional-readonly-policy.md)部分取代（现行策略下代码执行默认关闭且仅限管理员开启后编排 `mode: 'query'` 只读查询）；本记录关于单一 `Clinical Risk Tier` 真源与前后端双轨互补审批的决策继续有效。
 
 在 ClinMesh 转向 `@ui-sdk/react` + `@earendil-works/pi-durable` 新主干后，高风险临床与财务操作的审批边界出现了三类架构分歧与安全漂移：

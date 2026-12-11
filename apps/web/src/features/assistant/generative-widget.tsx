@@ -453,13 +453,7 @@ export function GenerativeWidgetCard({
         </div>
       ) : null}
 
-      {/* Subtle clinical disclaimer */}
-      <div className="flex items-center justify-between border-t bg-muted/20 px-3 py-1 text-[10px] text-muted-foreground">
-        <span>{zh ? '临床只读分析视图 · 仅供辅助分析，非正式临床医嘱' : 'Read-only clinical projection · for decision support only'}</span>
-        {promoteMutation.isError ? (
-          <span className="text-destructive">{zh ? '保存产物失败，请重试' : 'Save failed'}</span>
-        ) : null}
-      </div>
+      {promoteMutation.isError ? <p className="border-t px-3 py-1 text-xs text-destructive">{zh ? '保存失败，请重试' : 'Save failed'}</p> : null}
     </div>
   )
 }

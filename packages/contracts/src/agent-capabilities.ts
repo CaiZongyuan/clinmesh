@@ -8,6 +8,10 @@ import {
 } from './his-operations.ts'
 import type { ContractModuleId, WorldMode } from './runtime-assembly.ts'
 
+export function isNonClinicalApproval(approval: { readonly operationId: string }): boolean {
+  return approval.operationId === 'assistant.preference.confirm'
+}
+
 export const agentPermissionTierSchema = z.enum(['allow', 'confirm', 'deny'])
 export type AgentPermissionTier = z.infer<typeof agentPermissionTierSchema>
 
@@ -163,7 +167,7 @@ export const AGENT_ACTIVITY_EVENT_CATALOG: readonly AgentEventDefinition[] = [
     descriptionZh: '自动撰写结构化病历草稿、诊断草稿、处方草稿、检查检验申请草稿并实时预填页面未保存字段（自动避开医生手改字段）。',
     descriptionEn: 'Draft structured clinical documents, diagnoses, prescriptions, and lab/imaging requests, and stage unsaved UI fields while protecting human edits.',
     visualMode: 'cursor-fill',
-    tools: ['ui_stage_form_draft', 'macro_consultation_ask', 'encounter_clinical_document_draft_set', 'encounter_diagnosis_draft_set', 'encounter_prescription_draft_set', 'encounter_laboratory_request_draft_set'],
+    tools: ['ui_stage_form_draft', 'clinical_changeset_propose', 'agent_action_propose'],
   },
   {
     id: 'event.compute',
@@ -194,12 +198,12 @@ export const AGENT_ACTIVITY_EVENT_CATALOG: readonly AgentEventDefinition[] = [
     category: 'approval',
     surface: 'both',
     permission: 'confirm',
-    titleZh: '高危正式临床/财务提交（需医生一键确认）',
-    titleEn: 'Formal clinical/financial commits (1-click approval)',
-    descriptionZh: '病历正式电子签名、诊断确诊、处方签发、完诊、住院医嘱开立/停嘱、出院办理及收退款等不可逆提交均自动挂起并弹出确认卡片。',
-    descriptionEn: 'Irreversible commits (signing records, confirming diagnoses, issuing prescriptions/orders, completing visits, billing/refunds) park for 1-click clinician approval.',
+    titleZh: '工作偏好等非临床审批（由人确认）',
+    titleEn: 'Non-clinical approvals (human confirmation)',
+    descriptionZh: '工作偏好等不写临床数据的提议可挂起等待本人确认；临床采纳与签批仅在中栏处理。',
+    descriptionEn: 'Non-clinical proposals may await human confirmation. Clinical adoption and signing stay in the workspace.',
     visualMode: 'approval-beacon',
-    tools: ['batch_confirm_clinical_orders', 'encounter_clinical_document_sign', 'encounter_diagnosis_confirm', 'encounter_prescription_issue', 'encounter_complete'],
+    tools: ['propose_clinician_preference'],
   },
   {
     id: 'event.revert',
@@ -346,7 +350,7 @@ export function buildRoleAgentCapabilitiesManifest(
       : hisOperationCatalog
   const blacklistedOps = activeCatalog.filter(op => isHardBlacklistedHisOperation(op))
   const roleOps = activeCatalog.filter(
-    op => !isHardBlacklistedHisOperation(op) && (op.roles.length === 0 || (op.roles as readonly string[]).includes(roleCode)),
+    op => isBuiltinAssistantAllowedOperation(op) && (op.roles.length === 0 || (op.roles as readonly string[]).includes(roleCode)),
   )
   const confirmationOps: AgentOperationPolicyItem[] = []
   const defaultAllowedOps: AgentOperationPolicyItem[] = []
@@ -378,8 +382,8 @@ export function buildRoleAgentCapabilitiesManifest(
     policyMode: 'blacklist-default-allow',
     roleCode,
     codeExecutionEnabled,
-    summaryZh: '采用「黑名单 + 高危确认红线，其余默认放行」策略：助手可自由切换工作区栏位、读取病例与页面未保存内容、起草病历/诊断/处方/检查草稿及预签核验；仅黑名单操作禁止调用，正式签署/确诊/开方/完诊/出院/收退款需医生一键确认。',
-    summaryEn: 'Blacklist-first default-allow policy: the assistant can freely switch workspace tabs, read clinical & unsaved form state, draft records/orders, and run safety previews. Only blacklisted boundaries are denied, and formal clinical/financial commits park for 1-click clinician approval.',
+    summaryZh: '助手通过委托会话执行查询、只读预检与提议；可辅助导航、搜索与定位。临床采纳与签批只在中栏由人处理，责任控件只能高亮说明。',
+    summaryEn: 'The delegated assistant may query, run read-only previews, and propose drafts or actions. Navigation and search are allowed; responsibility controls require human activation.',
     blacklist: [...AGENT_HARD_BLACKLIST_RULES],
     events,
     counts: {

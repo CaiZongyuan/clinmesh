@@ -11,6 +11,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { clinmeshUiAgentBridge } from '../../shell/ui-agent-bridge.ts'
 import { ApiClientError } from '../../shell/api-client.ts'
 import { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
 import { getPrescriptionIssueErrorMessage, getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
@@ -310,6 +311,48 @@ describe('开具拦截文案', () => {
 })
 
 describe('PrescriptionPage（门诊单轨待签批变更）', () => {
+  it('真实处方列表草稿的丢弃拒绝助手写入，人工仍可丢弃', async () => {
+    const item: PrescriptionGroupItem = { rowId: 'agent-row', catalogItemId: medication.id, doseText: '500 mg', frequencyCode: 'PRN', routeCode: 'PO', courseDays: 3, quantity: 6 }
+    const group = makePrescriptionGroup([], [{
+      draftId: 'agent-list', turnId: 'turn-list', fieldPath: 'prescription.items[agent-row]', rowId: item.rowId, kind: 'list-add', value: item,
+      proposedByActorId: 'assistant', proposedByPractitionerRoleId: null, proposedAt: NOW, sourceReferences: [], stale: false, staleReason: null, staleDetectedAt: null,
+      precheck: { status: 'passed', cdsEvaluated: false, checkedAt: NOW, issues: [] },
+    }])
+    const { recorder } = renderPage({}, { initialChangeset: makeChangesetWithGroups([group]) })
+    const button = await screen.findByRole('button', { name: '丢弃' })
+    expect((await clinmeshUiAgentBridge.act({ steps: [{ ref: '丢弃', action: 'press' }] })).result.ok).toBe(false)
+    expect(recorder.current!.edits).toEqual([])
+    expect(recorder.current!.dismissals).toEqual([])
+    expect(recorder.current!.getChangeset()?.groups[0]?.agentDrafts).toHaveLength(1)
+    expect(button.getAttribute('data-agent-highlight')).toBe('true')
+    await userEvent.click(button)
+    await waitFor(() => expect(recorder.current!.dismissals).toEqual([{ mode: 'entries', draftIds: ['agent-list'] }]))
+    expect(recorder.current!.getChangeset()?.groups[0]?.agentDrafts).toEqual([])
+  })
+
+  it('助手可重读失败的参考药品资料且不写入处方', async () => {
+    let reads = 0
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(input), 'http://localhost').pathname
+      if (path === '/api/his/v1/reference-catalogs/medications') {
+        expect(init?.method ?? 'GET').toBe('GET')
+        reads++
+        return reads === 1 ? Response.json({ error: { code: 'OFFLINE', message: '资料暂不可读' } }, { status: 503 })
+          : Response.json({ items: [referenceProduct], page: 1, pageSize: 20, total: 1, releaseId: 'synthetic' })
+      }
+      return Response.json({ items: [] })
+    }))
+    const group = makePrescriptionGroup([{ rowId: 'reference-row', catalogItemId: referenceProduct.id, doseText: '75 mg', frequencyCode: 'BID', routeCode: 'PO', courseDays: 3, quantity: 2 }])
+    const { recorder } = renderPage({}, { initialChangeset: makeChangesetWithGroups([group]) })
+    await screen.findByRole('button', { name: '重试读取药品资料' })
+    expect((await clinmeshUiAgentBridge.act({ steps: [{ ref: '重试读取药品资料', action: 'press' }] })).result.ok).toBe(true)
+    await screen.findByText('合成参考药品')
+    expect(reads).toBe(2)
+    expect(recorder.current!.edits).toEqual([])
+    expect(recorder.current!.adoptions).toEqual([])
+    expect(recorder.current!.dismissals).toEqual([])
+  })
+
   it('先通过添加药品建立并修改普通草稿，再点重签保留医生的新内容', async () => {
     const original = { ...makePrescriptionGroup([{ rowId: 'old-rx', catalogItemId: medication.id, doseText: '500 mg', frequencyCode: 'PRN', routeCode: 'PO', quantity: 10, courseDays: 3 }]),
       groupId: 'original-rx', status: 'committed' as const, downstreamStatus: 'returned' as const, downstreamSource: 'internal-pharmacist-review' as const, downstreamReason: '请核对数量' }

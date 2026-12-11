@@ -113,6 +113,7 @@ overrides:
   style-to-js: 2.0.2
 
 patchedDependencies:
+  '@ui-sdk/core@0.1.0-beta.17': c4778413ac7c553eb9cc9cf9a0db10760fa08ffeebb0f26bbf662902c66828ac
   quickjs-wasi@3.6.2: 19a5ecb4c661e069c2efe67f8f483084017a64c088857dc15ff34f1c38e3240c
 
 importers:
@@ -449,13 +450,13 @@ importers:
         version: 1.170.32(react-dom@19.2.3(react@19.2.3))(react@19.2.3)
       '@ui-sdk/core':
         specifier: 'catalog:'
-        version: 0.1.0-beta.17
+        version: 0.1.0-beta.17(patch_hash=c4778413ac7c553eb9cc9cf9a0db10760fa08ffeebb0f26bbf662902c66828ac)
       '@ui-sdk/react':
         specifier: 'catalog:'
-        version: 0.1.0-beta.17(@types/react@19.2.18)(@ui-sdk/core@0.1.0-beta.17)(react-dom@19.2.3(react@19.2.3))(react@19.2.3)
+        version: 0.1.0-beta.17(@types/react@19.2.18)(@ui-sdk/core@0.1.0-beta.17(patch_hash=c4778413ac7c553eb9cc9cf9a0db10760fa08ffeebb0f26bbf662902c66828ac))(react-dom@19.2.3(react@19.2.3))(react@19.2.3)
       '@ui-sdk/web':
         specifier: 'catalog:'
-        version: 0.1.0-beta.17(@ui-sdk/core@0.1.0-beta.17)
+        version: 0.1.0-beta.17(@ui-sdk/core@0.1.0-beta.17(patch_hash=c4778413ac7c553eb9cc9cf9a0db10760fa08ffeebb0f26bbf662902c66828ac))
       chart.js:
         specifier: 4.4.9
         version: 4.4.9
@@ -646,10 +647,10 @@ importers:
     dependencies:
       '@ui-sdk/core':
         specifier: 'catalog:'
-        version: 0.1.0-beta.17
+        version: 0.1.0-beta.17(patch_hash=c4778413ac7c553eb9cc9cf9a0db10760fa08ffeebb0f26bbf662902c66828ac)
       '@ui-sdk/react':
         specifier: 'catalog:'
-        version: 0.1.0-beta.17(@types/react@19.2.18)(@ui-sdk/core@0.1.0-beta.17)(react-dom@19.2.3(react@19.2.3))(react@19.2.3)
+        version: 0.1.0-beta.17(@types/react@19.2.18)(@ui-sdk/core@0.1.0-beta.17(patch_hash=c4778413ac7c553eb9cc9cf9a0db10760fa08ffeebb0f26bbf662902c66828ac))(react-dom@19.2.3(react@19.2.3))(react@19.2.3)
       class-variance-authority:
         specifier: 'catalog:'
         version: 0.7.1
@@ -7801,19 +7802,19 @@ snapshots:
     dependencies:
       '@types/node': 26.2.0
 
-  '@ui-sdk/core@0.1.0-beta.17': {}
+  '@ui-sdk/core@0.1.0-beta.17(patch_hash=c4778413ac7c553eb9cc9cf9a0db10760fa08ffeebb0f26bbf662902c66828ac)': {}
 
-  '@ui-sdk/react@0.1.0-beta.17(@types/react@19.2.18)(@ui-sdk/core@0.1.0-beta.17)(react-dom@19.2.3(react@19.2.3))(react@19.2.3)':
+  '@ui-sdk/react@0.1.0-beta.17(@types/react@19.2.18)(@ui-sdk/core@0.1.0-beta.17(patch_hash=c4778413ac7c553eb9cc9cf9a0db10760fa08ffeebb0f26bbf662902c66828ac))(react-dom@19.2.3(react@19.2.3))(react@19.2.3)':
     dependencies:
-      '@ui-sdk/core': 0.1.0-beta.17
+      '@ui-sdk/core': 0.1.0-beta.17(patch_hash=c4778413ac7c553eb9cc9cf9a0db10760fa08ffeebb0f26bbf662902c66828ac)
       react: 19.2.3
       react-dom: 19.2.3(react@19.2.3)
     optionalDependencies:
       '@types/react': 19.2.18
 
-  '@ui-sdk/web@0.1.0-beta.17(@ui-sdk/core@0.1.0-beta.17)':
+  '@ui-sdk/web@0.1.0-beta.17(@ui-sdk/core@0.1.0-beta.17(patch_hash=c4778413ac7c553eb9cc9cf9a0db10760fa08ffeebb0f26bbf662902c66828ac))':
     dependencies:
-      '@ui-sdk/core': 0.1.0-beta.17
+      '@ui-sdk/core': 0.1.0-beta.17(patch_hash=c4778413ac7c553eb9cc9cf9a0db10760fa08ffeebb0f26bbf662902c66828ac)
 
   '@ungap/structured-clone@1.4.0': {}
 

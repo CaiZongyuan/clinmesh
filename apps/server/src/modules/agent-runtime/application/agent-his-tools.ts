@@ -14,18 +14,14 @@ import {
 import {
   buildRoleAgentCapabilitiesManifest,
   isBuiltinAssistantAllowedOperation,
-  isHardBlacklistedHisOperation,
   isHisOperationCallableFromCodeExecution,
-  requiresClinicianConfirmation,
   toAgentHisToolName,
 } from '@clinmesh/contracts/agent-capabilities'
-import { PRACTITIONER_ROLE_HEADER } from '@clinmesh/contracts/his'
 import {
   commandReceiptLookupSchema,
   getHisOperation,
   hisOperationCatalog,
   isHisOperationEnabled,
-  isHumanOnlyNoAgentGrantOperation,
   type HisOperationDefinition,
 } from '@clinmesh/contracts/his-operations'
 import type { ContractModuleId, WorldMode } from '@clinmesh/contracts/runtime-assembly'
@@ -42,13 +38,13 @@ import type { DevReflectionRuntime } from './agent-dev-reflection.ts'
 import type {
   AgentScopeResolverPort,
   DelegatedHisSessionContext,
-  EphemeralHisAuthContext,
+  AssistantSessionScope,
   InProcessHisDispatcher,
   OperationClient,
 } from '../ports.ts'
 import { z } from 'zod'
 
-export type { EphemeralHisAuthContext, InProcessHisDispatcher, OperationClient }
+export type { AssistantSessionScope, InProcessHisDispatcher, OperationClient }
 
 export type StoredApprovalDetailItem = {
   label: string
@@ -71,16 +67,9 @@ export type StoredPendingApproval = {
   expiresAt: string
 }
 
-export type StoredCompletedBatchResult = {
-  isError: boolean
-  text: string
-  completedAt: string
-}
-
 export type StoredPendingApprovalsDoc = {
   items: StoredPendingApproval[]
   mutationVersion: number
-  completedBatches?: Record<string, StoredCompletedBatchResult>
 }
 
 export type StoredUiBridgeDoc = {
@@ -126,7 +115,6 @@ export const UiBridgeResultSignal = defineSignal({
   }),
 })
 
-const APPROVAL_TIMEOUT_MS = 10 * 60 * 1_000
 const UI_BRIDGE_TIMEOUT_MS = 12_000
 
 const DOMAIN_PLAYBOOKS: Record<string, string> = {
@@ -142,42 +130,27 @@ const DOMAIN_PLAYBOOKS: Record<string, string> = {
     '2. 纯审计任务禁止执行写操作，逐条列出待补齐项与优先级。',
   ].join('\n'),
   'outpatient-e2e-write': [
-    '# 门诊自动化问诊、起草与一次确认闭环 Playbook',
-    '核心原则：**自主完成全部准备工作，所有正式临床提交合并为 1 张确认卡片由医生一次确认**，严禁逐项反复弹窗打扰医生。',
-    '1. **主动向患者问诊**：直接调用 `macro_consultation_ask({ message })`（内置自动获取最新 `consultation.version`，一步拿到患者回复，严禁手猜或循环试探版本号）。',
-    '2. **查目录与版本号**：调用 `macro_outpatient_write_preflight({})` 获取最新病例版本与常用目录；查检验/检查/影像/诊断/药品目录优先用 `macro_search_clinical_catalog({ kind, queries })`（支持任意长度中文关键词）。',
-    '3. **自主保存草稿**：`encounter_clinical_document_draft_set`、`encounter_diagnosis_draft_set`、`encounter_prescription_draft_set` 均可直接自主落库（也可配合 `ui_navigate_workspace` 切到对应栏位供医生直观查看）。',
-    '4. **多项正式提交一次确认（强烈推荐）**：如需同时签署病历、确认诊断、开立多项检验/心电图/影像或签发处方，**直接调用 1 次 `batch_confirm_clinical_orders`** 把所有待签发/待确认项打包成 1 张清晰清单让医生一键确认；仅单项确认时才调用单独的 `*_sign` / `*_confirm` / `*_issue`。',
-    '5. **完诊**：确认前置门禁满足后，可在 `batch_confirm_clinical_orders` 中一并勾选 `completeEncounter: true` 或单独调用 `encounter_complete`。',
+    '# 门诊草稿与提议',
+    '读取病例与目录后，通过 clinical_changeset_propose 提出临床草稿；医生在中栏采纳并签批。',
+    '问诊追问通过 agent_action_propose 提出 encounter.consultation.ask；读取最新版本，禁止猜测。',
   ].join('\n'),
   'inpatient-workflow': [
-    '# 住院工作流自动化 Playbook',
-    '1. 使用 `tool_search` 按需检索住院查询、草稿与医嘱工具。',
-    '2. 只读查询、草稿保存与费用推演/准备工具可由模型直接自主执行；住院诊断确认、医嘱开立/校对/停嘱、发药给药执行、手术与高值耗材记录、住院检查开立/送检/取消、转科分床、出院清床、病案提交/审核/归档、医保核定及退费冲红均受统一 `Clinical Risk Tier` 确认红线保护，调用后会自动弹出【医生确认卡片】待人工确认后生效。',
+    '# 住院草稿与提议',
+    '使用只读查询核查医嘱与出院资料，通过 clinical_changeset_propose 提出建议；正式操作由人处理。',
   ].join('\n'),
   'frontend-ui-collab': [
     '# 前端工作台导航与未保存表单协同 Playbook',
-    '1. **切换工作区栏位/页签**：直接调用 `ui_navigate_workspace({ target: "病历记录" })`（支持“问诊记录/患者对话”、“病历记录/病历栏”、“诊断”、“检验检查”、“处方”等模糊或精确名称），系统自动驱动虚拟光标与页签高亮完成切换，默认放行无拦截。',
+    '1. **切换工作区栏位/页签**：直接调用 `ui_navigate_workspace({ target: "病历记录" })`（支持“问诊记录/患者对话”、“病历记录/病历栏”、“诊断”、“检验检查”、“处方”等模糊或精确名称），系统轻高亮目标位置，默认放行无拦截。',
     '2. **读取当前画面控件**：调用 `ui_read_workspace({})` 获取当前工作区全部可见控件（含 `ref`、`label`、`actions`、`items`、`value`）与 `humanEditedLabels`（医生手改未保存字段清单）。',
     '3. **表单代填边界（仅限未切入单轨的工作面）**：未接入待签批变更单轨的表单仍可调用 `ui_stage_form_draft({ changes })` 在浏览器内预填（自动跳过医生手改字段、绝不点击任何提交控件，支持 `ui_undo_agent_edits` 撤销）；已切入待签批变更单轨的门诊／住院核心临床表单禁止使用表单代填，须改用 `clinical_changeset_propose`。',
     '4. **体格检查起草红线**：严禁通过 `ui_stage_form_draft` 或 `clinical_changeset_propose` 臆造或代填体格检查发现（如心肺听诊、腹部触诊等）；体格检查发现必须由医生亲自录入，仅允许基于系统已记录的客观测量（如分诊生命体征）附来源引用提出。',
-    '5. **通用界面交互**：调用 `ui_act_workspace({ steps })` 可执行任意非黑名单控件的合法动作（`setValue`、`press`、`setOpen`、`open`、`close`、`toggle`、`setChecked` 等）；仅命中带 `data-agent-confirm` 的高危提交按钮时会被门禁拦截。',
+    '5. **通用界面交互**：调用 `ui_act_workspace({ steps })` 可执行任意非黑名单控件的合法动作（`setValue`、`press`、`setOpen`、`open`、`close`、`toggle`、`setChecked` 等）；提交、签署、确认、作废、发送与取消／重试等责任控件一律拒绝，助手只可高亮说明。',
   ].join('\n'),
 }
 
 function getDomainPlaybook(name: string, codeExecutionEnabled: boolean): string {
-  if (name === 'inpatient-workflow' && codeExecutionEnabled) {
-    return [
-      '# 住院工作流自动化 Playbook',
-      '1. 使用 `tool_search` 按需检索住院查询、草稿与医嘱工具；当前工作区已开启可选只读代码执行，仅允许在 `codemode` 中并行编排只读查询（`mode: "query"`）。',
-      '2. 草稿保存、预检与费用推演/准备工具仅允许模型直接自主调用；住院诊断确认、医嘱开立/校对/停嘱、发药给药执行、手术与高值耗材记录、住院检查开立/送检/取消、转科分床、出院清床、病案提交/审核/归档、医保核定及退费冲红均受统一 `Clinical Risk Tier` 确认红线保护，必须由模型顶层调用以弹出【医生确认卡片】待人工确认后生效。',
-    ].join('\n')
-  }
+  void codeExecutionEnabled
   return DOMAIN_PLAYBOOKS[name] ?? 'Unknown playbook'
-}
-
-export function requiresClinicianApproval(op: HisOperationDefinition): boolean {
-  return requiresClinicianConfirmation(op)
 }
 
 export function hisOpToToolName(opId: string): string {
@@ -650,291 +623,7 @@ export function compactHisOperationOutput(opId: string, raw: unknown): unknown {
   return { _truncated: true, preview: serialized.slice(0, 6_200) }
 }
 
-export const APPROVAL_TITLE_MAP: Readonly<Record<string, string>> = {
-  // 患者建档与门诊挂号
-  'patient.create': '新建合成患者档案',
-  'registration.create': '正式办理门诊挂号',
-  // 门诊病历、诊断、处方、检查与完诊
-  'encounter.clinical-document.sign': '正式签署门急诊结构化病历',
-  'clinical-document.revise': '提交门急诊病历正式修订',
-  'encounter.diagnosis.confirm': '正式确认门诊诊断',
-  'encounter.prescription.issue': '正式开立门诊处方',
-  'prescription.withdraw': '撤回已开立门诊处方',
-  'encounter.medication-conclusion.confirm-none': '确认本次无需用药结论',
-  'encounter.complete': '正式完成本次门诊接诊（完诊）',
-  'doctor.case.bedside-questionnaire.record': '录入并保存门诊床旁专病问答记录',
-  'encounter.risk-assessment.record': '录入并保存门诊专病风险评估',
-  'encounter.laboratory-request.issue': '正式开立门诊检验申请',
-  'laboratory-request.cancel': '取消门诊检验申请',
-  'laboratory-report.acknowledge': '确认已阅门诊检验正式报告',
-  'laboratory-report.correct': '更正检验正式报告',
-  'encounter.examination-request.issue': '正式开立门诊功能检查申请',
-  'examination-request.cancel': '取消门诊功能检查申请',
-  'examination-report.acknowledge': '确认已阅门诊功能检查正式报告',
-  'examination-report.correct': '更正功能检查正式报告',
-  'encounter.imaging-request.issue': '正式开立门诊影像检查申请',
-  'imaging-request.cancel': '取消门诊影像检查申请',
-  'imaging-report.acknowledge': '确认已阅门诊影像检查正式报告',
-  'imaging-report.correct': '更正影像正式报告',
-  'encounter.pathology-request.issue': '正式开立门诊病理会诊申请',
-  'pathology-request.cancel': '取消门诊病理会诊申请',
-  'pathology-report.acknowledge': '确认已阅门诊病理会诊正式报告',
-  'pathology-report.correct': '更正病理会诊正式报告',
-  'service.order': '正式开立医院医疗服务',
-  'service.complete': '确认完成医院医疗服务',
-  'inpatient.referral.issue': '正式开立住院证',
-  // 分诊、药房与管理目录发布
-  'triage.record': '提交分诊分级与生命体征（完成分诊）',
-  'prescription.review': '审方通过门诊处方',
-  'prescription.dispense': '确认门诊处方发药',
-  'admin.laboratory-services.publish': '发布医院检验服务与医保目录批次',
-  // 门诊收费、医保与退费
-  'payment.confirm': '确认门诊单笔缴费',
-  'payment.recover': '恢复门诊单笔待确认缴费',
-  'payment.multi-charge.confirm': '确认门诊多费用合并缴费',
-  'payment.multi-charge.recover': '恢复门诊多费用合并缴费',
-  'insurance.confirm': '确认医保待遇结算',
-  'insurance.cancel': '冲销医保待遇结算',
-  'billing.charge.adjust': '登记门诊费用冲减/调整',
-  'refund.confirm': '确认门诊原路退款',
-  'refund.recover': '恢复门诊待确认退款',
-  // 住院入院、分床与转科
-  'inpatient.admission.register': '办理住院登记与预交金入账',
-  'inpatient.admission.receive': '病区接诊并分配床位',
-  'inpatient.admission.move-bed': '办理同病区换床',
-  'inpatient.admission.swap-bed': '办理同病区床位互换',
-  'inpatient.transfer.request': '提交住院转科申请',
-  'inpatient.transfer.handover': '原病区办理转科交接',
-  'inpatient.transfer.receive': '目标病区接收转科并换床',
-  'inpatient.transfer.cancel': '取消住院转科申请',
-  // 住院诊断与医嘱
-  'inpatient.diagnosis.confirm': '正式确认住院诊断',
-  'inpatient.order.issue': '正式开立住院医嘱',
-  'inpatient.order.verify': '护士校对住院医嘱',
-  'inpatient.order.request-stop': '医生下达住院停嘱申请',
-  'inpatient.order.verify-stop': '护士校对执行住院停嘱',
-  // 住院发药、给药与护理执行
-  'inpatient.execution.dispense': '药房确认住院发药',
-  'inpatient.execution.administer': '护士执行住院给药',
-  'inpatient.execution.complete': '护士完成住院护理/健康教育执行',
-  'inpatient.execution.request-prn': '护士申请临时按需（PRN）给药任务',
-  // 住院检查检验与临床体征/风险评估
-  'inpatient.investigation.issue': '正式开立住院检查检验申请',
-  'inpatient.investigation.send': '护士校对并送检住院检查',
-  'inpatient.investigation.cancel': '取消住院检查检验申请',
-  'inpatient.investigation.acknowledge': '确认已阅住院检查检验正式报告',
-  'inpatient.vital-signs.record': '录入住院护理生命体征记录',
-  'inpatient.risk-assessment.record': '录入并保存住院专病风险评估',
-  'inpatient.bedside-questionnaire.record': '录入并保存住院床旁专病问答记录',
-  // 住院手术与高值耗材
-  'inpatient.surgery.request': '提交住院手术通知单申请',
-  'inpatient.surgery.check-preop': '护士确认术前检查核对',
-  'inpatient.surgery.confirm-consent': '登记手术知情同意书签署',
-  'inpatient.surgery.cancel': '取消住院手术申请',
-  'inpatient.surgery.start': '开始住院手术实施',
-  'inpatient.surgery.record-material': '登记术中实际高值耗材并计费',
-  'inpatient.surgery.record-medication': '登记术中台内基数药并计费',
-  'inpatient.surgery.correct-material': '更正术中耗材记录并冲正费用',
-  'inpatient.surgery.supplement-material': '补录已完成手术漏记耗材并计费',
-  'inpatient.surgery.complete': '确认手术完成并汇总结算术式/护理费',
-  'inpatient.surgery.execute': '一次性确认实施手术与耗材/台内用药',
-  'inpatient.surgery.convert-to-pci': '确认同台冠脉造影转行 PCI',
-  'inpatient.surgery.finalize-standby': '收口备选同台 PCI 造影状态',
-  'inpatient.pci-selection.confirm': '正式确认 PCI 介入选型参数与依据',
-  'inpatient.material-estimate.confirm': '确认术前高值耗材选型与预留清单',
-  // 住院出院、清床、病案与医保核定
-  'inpatient.discharge.issue': '正式开立出院医嘱',
-  'inpatient.discharge.depart': '护士办理患者实际出区',
-  'inpatient.discharge.recall': '办理住院出区召回',
-  'inpatient.discharge.clear': '办理住院结算后清床释放床位',
-  'inpatient.discharge.settle': '确认住院出院结算封账',
-  'inpatient.record.submit': '提交住院病案首页',
-  'inpatient.record.review': '病案编码审核通过/退回',
-  'inpatient.record.archive': '冻结归档住院病案',
-  'inpatient.drg.payer.review': '医保办核定住院 DRG 分组与支付',
-  // 住院费用冲正、收退款与结算后财务更正
-  'inpatient.charge.reverse': '全额冲正住院费用明细',
-  'inpatient.payment.confirm': '确认住院预交金/补缴收款',
-  'inpatient.payment.recover': '恢复住院待确认收款',
-  'inpatient.refund.confirm': '确认住院退款',
-  'inpatient.refund.recover': '恢复住院待确认退款',
-  'inpatient.financial.adjust': '登记住院结算后费用更正',
-  'inpatient.financial.refund.confirm': '确认住院结算后原路退款',
-  'inpatient.financial.refund.recover': '恢复住院结算后待确认退款',
-  'inpatient.financial.payment.confirm': '确认住院结算后费用补收',
-  'inpatient.financial.payment.recover': '恢复住院结算后待确认补收',
-  'inpatient.financial.insurance.cancel': '冲销住院结算后医保待遇',
-  'inpatient.financial.insurance.confirm': '确认住院结算后替代医保待遇',
-  // 专病底座、跨源患者并档与临床事实核实
-  'admin.disease-packs.activate': '启用专病包进入线上临床运行时',
-  'local-ingestion.batch.ingest': '接入本院跨系统辅检批次并执行身份隔离校验',
-  'identity-quarantine.confirm-merge': '确认合并或拒认隔离区跨源患者身份',
-  'evidence.patient.clinical-fact-verification.record': '医生本人采信或驳回患者、计划或闭环临床事实',
-  'doctor.case.clinical-fact-verification.record': '核实或驳回门诊临床事实总账条目',
-  'inpatient.clinical-fact-verification.record': '核实或驳回住院临床事实总账条目',
-  'doctor.case.disease-packs.toggle': '手动切换门诊病例专病包启停状态',
-  'inpatient.disease-packs.toggle': '手动切换住院患者专病包启停状态',
-  'doctor.case.clinical-prompts.dismiss': '带理由忽略门诊临床提示卡或排雷项',
-  'inpatient.clinical-prompts.dismiss': '带理由忽略住院临床提示卡或排雷项',
-  'admin.deployment-policy.update': '修改部署策略（8 项外发与凭据控制）',
-}
-
-export const APPROVAL_SUMMARY_MAP: Readonly<Record<string, string>> = {
-  'patient.create': '创建新的合成患者身份档案并生成唯一就诊标识。',
-  'registration.create': '为选定患者按顺序发号办理门诊挂号并进入分诊待办队列。',
-  'encounter.clinical-document.sign': '将当前门急诊结构化病历正式电子签名并归档。',
-  'clinical-document.revise': '基于最新已签病历生成不可变修订版本并同步留痕。',
-  'encounter.diagnosis.confirm': '确认主诊断与次要诊断，落库成为本次就诊正式诊断。',
-  'encounter.prescription.issue': '正式签发当前草稿处方并生成待发药/收费医嘱。',
-  'prescription.withdraw': '撤回尚未发药的正式处方并解除关联药房任务。',
-  'encounter.medication-conclusion.confirm-none': '登记本次就诊无需开具处方药的正式用药结论。',
-  'encounter.complete': '完结本次门诊接诊并锁定门诊文书与医嘱。',
-  'doctor.case.bedside-questionnaire.record': '按当前版本写入门诊床旁专病问答临床事实并同步更新风险评估与事实总账。',
-  'encounter.risk-assessment.record': '按当前版本写入受审计门诊专病风险评估临床观察记录（未传项保持未记录）。',
-  'encounter.laboratory-request.issue': '正式开立当前草稿检验申请并冻结价目计费。',
-  'laboratory-request.cancel': '取消未受理的门诊检验申请并冲减原费用。',
-  'laboratory-report.acknowledge': '由接诊医生确认已阅当前版本门诊检验正式报告并记录审阅责任。',
-  'laboratory-report.correct': '以管理员身份更正已签发检验正式报告并同步留痕。',
-  'encounter.examination-request.issue': '正式开立当前草稿功能检查申请并冻结价目计费。',
-  'examination-request.cancel': '取消未受理的功能检查申请并冲减原费用。',
-  'examination-report.acknowledge': '由接诊医生确认已阅当前版本门诊功能检查报告及冻结结构化结果。',
-  'examination-report.correct': '以管理员身份提交完整的更正后功能检查报告内容与原因，修订当前最新已签报告。',
-  'encounter.imaging-request.issue': '正式开立当前草稿影像检查申请并冻结价目计费。',
-  'imaging-request.cancel': '取消未受理的影像检查申请并冲减原费用。',
-  'imaging-report.acknowledge': '由接诊医生在影像可读前提下确认已阅当前版本门诊影像正式报告。',
-  'imaging-report.correct': '使用同素材另一份已核对内容修订当前影像正式报告。',
-  'encounter.pathology-request.issue': '正式开立当前草稿病理会诊申请并冻结价目计费。',
-  'pathology-request.cancel': '取消未受理的病理会诊申请并冲减原费用。',
-  'pathology-report.acknowledge': '由接诊医生在切片可读前提下确认已阅当前版本门诊病理会诊正式报告。',
-  'pathology-report.correct': '使用同切片素材另一份已核对内容修订当前病理正式报告。',
-  'service.order': '正式开立本院医疗服务项目并纳入本次就诊管理。',
-  'service.complete': '确认已完成已开立的医院医疗服务。',
-  'inpatient.referral.issue': '为当前门诊患者向目标病区开立正式住院证。',
-  'triage.record': '落库分诊分级与生命体征观察记录并移交医生候诊队列。',
-  'prescription.review': '药师审核通过已缴费处方，进入待调剂发药状态。',
-  'prescription.dispense': '按版本化库存批次正式发药并扣减库存。',
-  'admin.laboratory-services.publish': '发布显式选定的医院检验服务目录及合成医保覆盖配置。',
-  'admin.deployment-policy.update': '以管理员身份修改运行时 8 项部署外发与凭据策略并记录审计日志。',
-  'payment.confirm': '按已冻结预览确认单笔收费并释放关联检查。',
-  'payment.recover': '按原交易与版本查询并落库未知结果的单笔收费。',
-  'payment.multi-charge.confirm': '按冻结预览一次性确认多费用合并收款与逐项分配。',
-  'payment.multi-charge.recover': '查询原多费用合并收款通道结果并追加确定状态。',
-  'insurance.confirm': '确认已审阅医保待遇预览并更新年度/账户结算记录。',
-  'insurance.cancel': '按原结算年度追加医保待遇冲销补偿记录。',
-  'billing.charge.adjust': '为原费用追加带理由的财务更正记录并保留原账事实。',
-  'refund.confirm': '按已审阅退款预览办理原路资金退回。',
-  'refund.recover': '查询原待确认退款通道结果且不重复发起退款。',
-  'inpatient.admission.register': '登记患者正式入院并按整数分入账住院预交金。',
-  'inpatient.admission.receive': '病区护士接诊患者并占用指定空床。',
-  'inpatient.admission.move-bed': '在同病区内将患者调整至新空床并保留床位历史。',
-  'inpatient.admission.swap-bed': '原子互换同病区两位住院患者的床位占用关系。',
-  'inpatient.transfer.request': '向目标病区发起正式住院转科申请。',
-  'inpatient.transfer.handover': '核验停嘱、待办与手术收口后办理原病区转出交接。',
-  'inpatient.transfer.receive': '目标病区接收转入患者并原子切换床位与责任科室。',
-  'inpatient.transfer.cancel': '取消尚未被目标病区接收的转科申请。',
-  'inpatient.diagnosis.confirm': '确认本次住院主次诊断并生成正式 FHIR Condition。',
-  'inpatient.order.issue': '正式开立长期/临时/PRN 住院医嘱并触发药事与质控校验。',
-  'inpatient.order.verify': '病区护士校对住院医嘱并展开待执行/待发药计划。',
-  'inpatient.order.request-stop': '住院医生发起正式停嘱申请并附停嘱理由。',
-  'inpatient.order.verify-stop': '病区护士校对停嘱并终止后续执行计划。',
-  'inpatient.execution.dispense': '药房按住院执行单核对过敏与批次后正式发药。',
-  'inpatient.execution.administer': '护士按执行单与受控给药途径正式执行住院给药。',
-  'inpatient.execution.complete': '护士完成住院护理/健康教育执行并生成对应费用。',
-  'inpatient.execution.request-prn': '护士按已校对 PRN 医嘱与临床理由生成按需执行任务。',
-  'inpatient.investigation.issue': '开立住院检验/影像/功能检查申请并冻结住院价目。',
-  'inpatient.investigation.send': '护士校对并送检住院检查以进入执行与计费链路。',
-  'inpatient.investigation.cancel': '取消未送检或失败的住院检查申请。',
-  'inpatient.investigation.acknowledge': '由管床医生确认已阅当前版本住院检验、功能检查或影像正式报告。',
-  'inpatient.vital-signs.record': '按当前版本写入受审计住院生命体征及可选身高体重临床观察记录。',
-  'inpatient.risk-assessment.record': '按当前版本写入受审计住院专病风险评估临床观察记录（未传项保持未记录）。',
-  'inpatient.bedside-questionnaire.record': '按当前版本写入住院床旁专病问答临床事实并同步更新风险评估与事实总账。',
-  'inpatient.surgery.request': '提交六要素住院手术通知单并投影 FHIR ServiceRequest。',
-  'inpatient.surgery.check-preop': '护士确认术前安全核对事实以推进双准备门禁。',
-  'inpatient.surgery.confirm-consent': '登记患者或受托人签署的一术一议知情同意书不可变快照。',
-  'inpatient.surgery.cancel': '取消尚未实施的手术申请并保留审计与文书留痕。',
-  'inpatient.surgery.start': '通过双准备门禁并正式开始手术实施（进入 in-progress）。',
-  'inpatient.surgery.record-material': '逐笔确认术中实际使用的高值耗材并原子计费。',
-  'inpatient.surgery.record-medication': '逐笔登记导管室/手术室台内基数药并原子计费。',
-  'inpatient.surgery.correct-material': '引用原耗材使用记录进行更正并精确冲正对应费用。',
-  'inpatient.surgery.supplement-material': '为已完成但未结算手术补录漏记耗材并计费。',
-  'inpatient.surgery.complete': '按审阅指纹完成手术并汇总术式费、专科护理费及术前医嘱停续。',
-  'inpatient.surgery.execute': '一次性确认实施手术、实际耗材、台内基数药并原子计费。',
-  'inpatient.surgery.convert-to-pci': '确认同台造影转行 PCI（Ad-hoc PCI）并校验质控门禁。',
-  'inpatient.surgery.finalize-standby': '结束 standby-pci 备选态并按策略收口预留与术前医嘱。',
-  'inpatient.pci-selection.confirm': '正式确认本次住院 PCI 介入参数与客观依据。',
-  'inpatient.material-estimate.confirm': '确认术前高值耗材选型、整批预留与不可变术前清单。',
-  'inpatient.discharge.issue': '正式开立出院医嘱进入待出院状态并校验二级预防质控。',
-  'inpatient.discharge.depart': '护士核对停嘱与在途事项后办理患者实际出区离院。',
-  'inpatient.discharge.recall': '在出区未结算保留床位窗口内办理患者召回在院。',
-  'inpatient.discharge.clear': '结算完成后办理清床并释放病区床位占用。',
-  'inpatient.discharge.settle': '核对结算预览指纹与金额，多退少补并完成住院封账。',
-  'inpatient.record.submit': '主管医生确认实际主操作并提交住院病案首页。',
-  'inpatient.record.review': '病案编码员审核住院病案首页编码并通过或退回。',
-  'inpatient.record.archive': '核验审核与清床结算状态后不可逆冻结归档病案。',
-  'inpatient.drg.payer.review': '医保办按预览指纹正式核定 DRG 病组及支付对账结果。',
-  'inpatient.charge.reverse': '关联原住院费用明细执行全额冲正并保留原账记录。',
-  'inpatient.payment.confirm': '按已审阅预览确认住院预交金或出院补缴收款。',
-  'inpatient.payment.recover': '查询待确认住院收款通道结果并落库唯一状态。',
-  'inpatient.refund.confirm': '按已审阅预览办理住院原路退款。',
-  'inpatient.refund.recover': '查询待确认住院退款通道结果且不重复发起退款。',
-  'inpatient.financial.adjust': '在首次结算后追加关联原住院费用的冲减或补计记录。',
-  'inpatient.financial.refund.confirm': '按已审阅预览办理住院结算后后续原路退款。',
-  'inpatient.financial.refund.recover': '查询住院结算后待确认退款原尝试并落库结果。',
-  'inpatient.financial.payment.confirm': '按已审阅预览确认住院结算后后续费用补收。',
-  'inpatient.financial.payment.recover': '查询住院结算后待确认补收原尝试并落库结果。',
-  'inpatient.financial.insurance.cancel': '在住院结算后财务更正下追加原医保待遇精确冲销补偿。',
-  'inpatient.financial.insurance.confirm': '确认住院结算后替代医保待遇并按差额衔接后续收退。',
-  'admin.disease-packs.activate': '校对回归门槛与 7 类公共陷阱全部通过后正式启用目标专病包。',
-  'local-ingestion.batch.ingest': '对本院跨系统辅检批次执行完整性门禁、单位规范化与跨源患者身份隔离校验后落库。',
-  'identity-quarantine.confirm-merge': '核对身份信息与出生日期后确认并档或拒认为不同患者。',
-  'evidence.patient.clinical-fact-verification.record': '由具备原主体写权限的门诊或住院医生本人，按确切来源版本采信或驳回患者、计划或闭环事实；智能体不能代为采信。',
-  'doctor.case.clinical-fact-verification.record': '由门诊接诊医生本人正式采信或驳回自报、可疑、冲突或外院临床事实条目。',
-  'inpatient.clinical-fact-verification.record': '由住院管床医生本人正式采信或驳回自报、可疑、冲突或外院临床事实条目。',
-  'doctor.case.disease-packs.toggle': '受审计手动开启、关闭或恢复当前门诊病例的专病包激活状态。',
-  'inpatient.disease-packs.toggle': '受审计手动开启、关闭或恢复当前住院患者的专病包激活状态。',
-  'doctor.case.clinical-prompts.dismiss': '按受控原因编码与理由忽略门诊临床提示卡或单条排雷清单项。',
-  'inpatient.clinical-prompts.dismiss': '按受控原因编码与理由忽略住院临床提示卡或单条排雷清单项。',
-}
-
-export function formatApprovalTitle(op: HisOperationDefinition): string {
-  return APPROVAL_TITLE_MAP[op.id] ?? `确认执行高危临床操作：${op.id}`
-}
-
-export function formatApprovalSummary(op: HisOperationDefinition): string {
-  return APPROVAL_SUMMARY_MAP[op.id] ?? (op.summary.length > 96 ? `${op.summary.slice(0, 96)}…` : op.summary)
-}
-
-const TECHNICAL_ARG_KEYS = new Set([
-  'encounterId',
-  'encounterVersion',
-  'caseId',
-  'admissionId',
-  'taskId',
-  'taskVersion',
-  'patientVersion',
-  'compositionVersion',
-  'expectedDraftVersion',
-  'expectedConsultationVersion',
-  'expectedRequestVersion',
-  'expectedOrderVersion',
-  'expectedExecutionVersion',
-  'expectedChargeVersion',
-  'expectedTransferVersion',
-  'expectedRevision',
-  'expectedSourcesHash',
-  'expectedFingerprint',
-  'expectedBalanceVersion',
-  'expectedSourceVersion',
-  'expectedPaymentVersion',
-  'expectedRefundVersion',
-  'expectedEpoch',
-  'catalogVersion',
-  'previewId',
-  'commitToken',
-  'idempotencyKey',
-])
-
-const LAB_SHORT_QUERY_EXPANSIONS: Record<string, string> = {
+const LAB_SHORT_QUERY_EXPANSIONS: Readonly<Record<string, string>> = {
   血脂: '胆固醇',
   肝功: '转氨酶',
   肾功: '肌酐测定',
@@ -949,39 +638,13 @@ const LAB_SHORT_QUERY_EXPANSIONS: Record<string, string> = {
   尿常规: '尿液分析',
 }
 
-function truncateText(text: string, maxLen = 72): string {
-  const clean = text.replaceAll(/\s+/g, ' ').trim()
-  return clean.length > maxLen ? `${clean.slice(0, maxLen)}…` : clean
-}
-
-function formatIndicationLabel(code: unknown): string {
-  const map: Record<string, string> = {
-    'clinical-evaluation': '临床评估',
-    'diagnostic-confirmation': '明确诊断',
-    'baseline-assessment': '基线评估',
-    'treatment-monitoring': '疗效与安全监测',
-    'preoperative-assessment': '术前评估',
-  }
-  const s = typeof code === 'string' ? code : ''
-  return map[s] ?? (s || '临床评估')
-}
-
 function toJsonValue(value: unknown): JsonValue {
-  return JSON.parse(JSON.stringify(value ?? null)) as JsonValue
-}
-
-function previewArgs(args: unknown): string {
-  try {
-    const raw = JSON.stringify(args, null, 2)
-    return raw.length > 1_200 ? `${raw.slice(0, 1_200)}\n…` : raw
-  } catch {
-    return String(args)
-  }
+  return z.json().parse(JSON.parse(JSON.stringify(value)))
 }
 
 export interface HisToolsBundleOptions {
   readonly getDispatcher: () => OperationClient | undefined
-  readonly getAuthContext: (conversationId: number) => EphemeralHisAuthContext | undefined
+  readonly getSessionScope: (conversationId: number) => AssistantSessionScope | undefined
   readonly getDelegatedSessionContext?: (
     conversationId: number,
   ) => Promise<DelegatedHisSessionContext | undefined> | DelegatedHisSessionContext | undefined
@@ -1086,7 +749,7 @@ function extractUiStageChangeRefs(rawArgs: unknown): string[] {
         && typeof ref === 'string'
         && ref.trim().length > 0
       ) {
-        refs.push(ref.trim())
+        if (!/搜索|检索|search/i.test(ref)) refs.push(ref.trim())
       }
     }
   }
@@ -1111,7 +774,7 @@ function findFirstWaveSingleTrackAutofillRef(rawArgs: unknown): string | undefin
   return undefined
 }
 
-function delegatedSessionToScopeAuth(session: DelegatedHisSessionContext): EphemeralHisAuthContext {
+function delegatedSessionToScopeAuth(session: DelegatedHisSessionContext): AssistantSessionScope {
   return {
     origin: session.origin,
     practitionerRoleId: session.practitionerRoleId,
@@ -1144,7 +807,7 @@ function trimScopeId(value: unknown): string | null {
 }
 
 function assertBoundPatientScopeInMemoryFallback(
-  auth: EphemeralHisAuthContext,
+  auth: AssistantSessionScope,
   rawArgs: unknown,
 ): void {
   const boundPatientId = trimScopeId(auth.patientId ?? null)
@@ -1188,7 +851,7 @@ function assertBoundPatientScopeInMemoryFallback(
 
 function assertBoundPatientScope(
   scopeResolver: AgentScopeResolverPort | undefined,
-  auth: EphemeralHisAuthContext,
+  auth: AssistantSessionScope,
   operationId: string | undefined,
   rawArgs: unknown,
 ): void {
@@ -1243,23 +906,18 @@ export function createProductionHisToolsBundle(
         throw new Error('HIS 内部操作通道尚未就绪（HTTP Dispatcher 未挂载）。')
       }
       const op = getHisOperation(operationId)
-      if (isHardBlacklistedHisOperation(op) || isHumanOnlyNoAgentGrantOperation(op.id)) {
-        throw new Error(`OPERATION_IDENTITY_NOT_ALLOWED: 操作 ${op.id} 属于硬黑名单或纯人类限定操作，禁止经由内置助手调用。`)
+      if (!isBuiltinAssistantAllowedOperation(op)) {
+        throw new Error(`OPERATION_IDENTITY_NOT_ALLOWED: 操作 ${op.id} 不属于内置助手允许的查询、只读预检与提议，禁止直接调用。`)
       }
       if (!isOperationActive(op)) {
         throw new Error(`MODULE_DISABLED: 操作 ${op.id} 所属模块 "${op.ownerModule}" 当前未启用，不可调用。`)
       }
 
-      const delegatedSession = isBuiltinAssistantAllowedOperation(op)
-        ? await options.getDelegatedSessionContext?.(conversationId)
-        : undefined
-      const auth = delegatedSession === undefined ? options.getAuthContext(conversationId) : undefined
-      if (delegatedSession === undefined && auth === undefined) {
+      const delegatedSession = await options.getDelegatedSessionContext?.(conversationId)
+      if (delegatedSession === undefined) {
         throw new Error(formatAuthContextExpiredError())
       }
-      const scopeAuth = delegatedSession !== undefined
-        ? delegatedSessionToScopeAuth(delegatedSession)
-        : auth!
+      const scopeAuth = delegatedSessionToScopeAuth(delegatedSession)
       const input = op.input.parse(rawArgs ?? {}) as Record<string, unknown>
       try {
         assertBoundPatientScope(options.scopeResolver, scopeAuth, operationId, input)
@@ -1276,14 +934,6 @@ export function createProductionHisToolsBundle(
       }
 
       const headers = new Headers({ accept: 'application/json' })
-      if (delegatedSession === undefined && auth !== undefined) {
-        // 过渡期旧写路径暂沿用原会话转发（留待后续统一拆除）
-        if (auth.cookie) headers.set('cookie', auth.cookie)
-        if (auth.cookie && auth.practitionerRoleId) {
-          headers.set(PRACTITIONER_ROLE_HEADER, auth.practitionerRoleId)
-        }
-        if (auth.authorization) headers.set('authorization', auth.authorization)
-      }
       if (op.requirements.idempotency === 'required') {
         const explicitKey = typeof execOptions === 'string'
           ? undefined
@@ -1306,9 +956,6 @@ export function createProductionHisToolsBundle(
           throw new Error(`HIS operation missing HTTP body encoder: ${op.id}`)
         }
         headers.set('content-type', 'application/json')
-        if (delegatedSession === undefined) {
-          headers.set('origin', scopeAuth.origin)
-        }
         body = JSON.stringify(op.http.encodeBody(input))
       }
 
@@ -1389,251 +1036,8 @@ export function createProductionHisToolsBundle(
     )
   }
 
-  const buildApprovalDetails = async (
-    conversationId: number,
-    op: HisOperationDefinition,
-    rawArgs: unknown,
-  ): Promise<StoredApprovalDetailItem[]> => {
-    const details: StoredApprovalDetailItem[] = []
-    const auth = options.getAuthContext(conversationId)
-    const argsObj = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)
-      ? rawArgs as Record<string, unknown>
-      : {}
-    let liveCase: Record<string, unknown> | null = null
-    if (auth?.caseId && auth.roleCode === 'outpatient-doctor') {
-      try {
-        const fetched = await executeHisOperation(conversationId, 'doctor.case.get', { caseId: auth.caseId })
-        if (fetched && typeof fetched === 'object') liveCase = fetched as Record<string, unknown>
-      } catch {
-        // Non-blocking enrichment: fall back to argument fields below.
-      }
-    }
-
-    const patientName = (liveCase?.patient as { name?: string } | undefined)?.name
-    if (patientName) {
-      details.push({ label: '患者', value: patientName, badge: '病例' })
-    } else if (typeof argsObj.admissionId === 'string' && argsObj.admissionId.trim()) {
-      details.push({ label: '住院单', value: truncateText(argsObj.admissionId, 48), badge: '住院' })
-    }
-
-    if (op.id === 'encounter.laboratory-request.issue') {
-      const draft = (liveCase?.laboratoryRequests as {
-        draft?: {
-          indicationCode?: string
-          laboratoryService?: { nameZh?: string }
-          referenceConcept?: { nameZh?: string }
-          catalogItemId?: string
-        }
-      } | undefined)?.draft
-      const name = draft?.laboratoryService?.nameZh ?? draft?.referenceConcept?.nameZh ?? draft?.catalogItemId
-      if (name) details.push({ label: '检验项目', value: name, badge: '检验' })
-      if (draft?.indicationCode) details.push({ label: '指征', value: formatIndicationLabel(draft.indicationCode), badge: null })
-    } else if (op.id === 'encounter.examination-request.issue') {
-      const draft = (liveCase?.examinationRequests as {
-        draft?: { indication?: string; service?: { name?: string } }
-      } | undefined)?.draft
-      if (draft?.service?.name) details.push({ label: '功能检查', value: draft.service.name, badge: '检查' })
-      if (draft?.indication) details.push({ label: '检查指征', value: truncateText(draft.indication), badge: null })
-    } else if (op.id === 'encounter.imaging-request.issue') {
-      const draft = (liveCase?.imagingRequests as {
-        draft?: { indication?: string; service?: { name?: string } }
-      } | undefined)?.draft
-      if (draft?.service?.name) details.push({ label: '影像检查', value: draft.service.name, badge: '影像' })
-      if (draft?.indication) details.push({ label: '检查指征', value: truncateText(draft.indication), badge: null })
-    } else if (op.id === 'encounter.pathology-request.issue') {
-      const draft = (liveCase?.pathologyRequests as {
-        draft?: { purpose?: string; service?: { name?: string } }
-      } | undefined)?.draft
-      if (draft?.service?.name) details.push({ label: '病理检查', value: draft.service.name, badge: '病理' })
-      if (draft?.purpose) details.push({ label: '会诊目的', value: truncateText(draft.purpose), badge: null })
-    } else if (op.id === 'encounter.diagnosis.confirm') {
-      const entries = ((liveCase?.diagnosis as {
-        draft?: { entries?: Array<{ role?: string; display?: string; nameZh?: string; code?: string; referenceConcept?: { nameZh?: string; code?: string }; catalogItemId?: string }> }
-      } | undefined)?.draft?.entries) ?? []
-      for (const entry of entries.slice(0, 6)) {
-        const title = entry.referenceConcept?.nameZh ?? entry.display ?? entry.nameZh ?? entry.code ?? entry.catalogItemId ?? '诊断'
-        const code = entry.referenceConcept?.code ?? entry.code
-        details.push({
-          label: entry.role === 'primary' ? '主诊断' : '次要诊断',
-          value: code ? `${title}（${code}）` : title,
-          badge: entry.role === 'primary' ? '主诊断' : '次诊断',
-        })
-      }
-    } else if (op.id === 'encounter.clinical-document.sign') {
-      const draftObj = (liveCase?.clinicalDocument as {
-        draft?: Record<string, unknown> & { content?: Record<string, unknown> }
-      } | undefined)?.draft
-      const docContent = draftObj?.content ?? draftObj
-      if (typeof docContent?.chiefComplaint === 'string' && docContent.chiefComplaint.trim()) {
-        details.push({ label: '主诉', value: truncateText(docContent.chiefComplaint), badge: '病历' })
-      }
-      if (typeof docContent?.assessment === 'string' && docContent.assessment.trim()) {
-        details.push({ label: '初步评估', value: truncateText(docContent.assessment), badge: null })
-      }
-      if (typeof docContent?.disposition === 'string' && docContent.disposition.trim()) {
-        details.push({ label: '处置计划', value: truncateText(docContent.disposition), badge: null })
-      }
-    } else if (op.id === 'encounter.prescription.issue') {
-      const items = ((liveCase?.medicationConclusion as {
-        draft?: { items?: Array<{ medicationNameZh?: string; display?: string; doseText?: string; frequencyCode?: string; quantity?: number }> }
-      } | undefined)?.draft?.items) ?? []
-      for (const it of items.slice(0, 6)) {
-        const name = it.medicationNameZh ?? it.display ?? '药品'
-        const spec = [it.doseText, it.frequencyCode, it.quantity ? `×${it.quantity}` : ''].filter(Boolean).join(' ')
-        details.push({ label: name, value: spec || '按草稿方案开立', badge: '处方' })
-      }
-    } else if (op.id === 'inpatient.order.issue') {
-      const selection = argsObj.selection as Record<string, unknown> | undefined
-      const duration = argsObj.duration === 'long'
-        ? '长期医嘱'
-        : argsObj.duration === 'temporary'
-          ? '临时医嘱'
-          : undefined
-      const selectionKind = selection?.kind === 'medication'
-        ? '药品'
-        : selection?.kind === 'service'
-          ? '诊疗服务'
-          : undefined
-      const targetId = typeof selection?.catalogItemId === 'string'
-        ? selection.catalogItemId
-        : typeof selection?.serviceId === 'string'
-          ? selection.serviceId
-          : undefined
-      const qty = typeof selection?.doseQuantity === 'number'
-        ? selection.doseQuantity
-        : typeof selection?.quantity === 'number'
-          ? selection.quantity
-          : undefined
-      const spec = [
-        selection?.doseText,
-        selection?.routeCode,
-        selection?.frequencyCode,
-        qty !== undefined ? `×${qty}` : '',
-      ].filter(Boolean).join(' ')
-      if (duration || selectionKind) {
-        details.push({ label: '医嘱类型', value: [duration, selectionKind].filter(Boolean).join(' · '), badge: '医嘱' })
-      }
-      if (targetId) details.push({ label: '项目标识', value: truncateText(targetId, 64), badge: null })
-      if (spec) details.push({ label: '用法用量', value: truncateText(spec, 64), badge: null })
-      if (typeof selection?.instructions === 'string' && selection.instructions.trim()) {
-        details.push({ label: '医嘱说明', value: truncateText(selection.instructions, 64), badge: null })
-      }
-    } else if (
-      op.id === 'inpatient.order.verify'
-      || op.id === 'inpatient.order.request-stop'
-      || op.id === 'inpatient.order.verify-stop'
-    ) {
-      if (typeof argsObj.orderId === 'string') details.push({ label: '医嘱编号', value: argsObj.orderId, badge: '医嘱' })
-      if (Array.isArray(argsObj.orderIds)) details.push({ label: '涉及医嘱数', value: `${argsObj.orderIds.length} 条`, badge: '医嘱' })
-      if (typeof argsObj.stopReason === 'string' && argsObj.stopReason.trim()) {
-        details.push({ label: '停嘱理由', value: truncateText(argsObj.stopReason, 64), badge: null })
-      } else if (typeof argsObj.reason === 'string' && argsObj.reason.trim()) {
-        details.push({ label: '操作理由', value: truncateText(argsObj.reason, 64), badge: null })
-      }
-    } else if (
-      op.id === 'inpatient.execution.dispense'
-      || op.id === 'inpatient.execution.administer'
-      || op.id === 'inpatient.execution.complete'
-      || op.id === 'inpatient.execution.request-prn'
-    ) {
-      const badge = op.id === 'inpatient.execution.dispense' ? '发药' : '执行'
-      if (typeof argsObj.executionId === 'string') details.push({ label: '执行单', value: argsObj.executionId, badge })
-      if (typeof argsObj.orderId === 'string') details.push({ label: '医嘱编号', value: argsObj.orderId, badge })
-      if (Array.isArray(argsObj.lotSelections) && argsObj.lotSelections.length > 0) {
-        const lotsSummary = (argsObj.lotSelections as Array<{ lotId?: string; quantity?: number }>)
-          .slice(0, 4)
-          .map(lot => `${lot.lotId ?? '批次'}${typeof lot.quantity === 'number' ? ` ×${lot.quantity}` : ''}`)
-          .join('、')
-        details.push({ label: '发药批次', value: truncateText(lotsSummary, 64), badge: null })
-      }
-      if (typeof argsObj.reason === 'string' && argsObj.reason.trim()) {
-        details.push({ label: '执行理由', value: truncateText(argsObj.reason, 64), badge: null })
-      }
-      if (typeof argsObj.note === 'string' && argsObj.note.trim()) {
-        details.push({ label: '备注', value: truncateText(argsObj.note, 64), badge: null })
-      }
-    } else if (op.id.startsWith('inpatient.surgery.') || op.id === 'inpatient.pci-selection.confirm' || op.id === 'inpatient.material-estimate.confirm') {
-      if (typeof argsObj.procedureId === 'string') details.push({ label: '术式编码', value: argsObj.procedureId, badge: '手术' })
-      if (typeof argsObj.requestId === 'string') details.push({ label: '手术申请', value: argsObj.requestId, badge: '手术' })
-      if (typeof argsObj.surgeryType === 'string') details.push({ label: '手术类型', value: argsObj.surgeryType, badge: null })
-      if (typeof argsObj.plannedFor === 'string') details.push({ label: '计划时间', value: argsObj.plannedFor, badge: null })
-      if (Array.isArray(argsObj.materials)) details.push({ label: '登记耗材', value: `${argsObj.materials.length} 项`, badge: '耗材' })
-      if (argsObj.material && typeof argsObj.material === 'object') {
-        const mat = argsObj.material as { materialId?: string; quantity?: number }
-        if (mat.materialId) {
-          details.push({ label: '高值耗材', value: `${mat.materialId}${mat.quantity ? ` ×${mat.quantity}` : ''}`, badge: '耗材' })
-        }
-      }
-      if (argsObj.medication && typeof argsObj.medication === 'object') {
-        const med = argsObj.medication as { medicationId?: string; doseText?: string; quantity?: number; routeCode?: string }
-        if (med.medicationId) {
-          details.push({
-            label: '台内用药',
-            value: [med.medicationId, med.doseText, med.routeCode, med.quantity ? `×${med.quantity}` : ''].filter(Boolean).join(' '),
-            badge: '用药',
-          })
-        }
-      }
-      if (typeof argsObj.reason === 'string' && argsObj.reason.trim()) {
-        details.push({ label: '依据/理由', value: truncateText(argsObj.reason, 64), badge: null })
-      } else if (typeof argsObj.note === 'string' && argsObj.note.trim()) {
-        details.push({ label: '说明', value: truncateText(argsObj.note, 64), badge: null })
-      }
-    } else if (op.id === 'inpatient.charge.reverse' || op.id === 'billing.charge.adjust' || op.id === 'inpatient.financial.adjust') {
-      if (typeof argsObj.chargeId === 'string') details.push({ label: '原费用单', value: argsObj.chargeId, badge: '财务' })
-      if (typeof argsObj.chargeItemId === 'string') details.push({ label: '原费用项', value: argsObj.chargeItemId, badge: '财务' })
-      if (typeof argsObj.direction === 'string') details.push({ label: '更正方向', value: argsObj.direction === 'decrease' ? '冲减' : '补计', badge: null })
-      if (typeof argsObj.amountFen === 'number') details.push({ label: '金额', value: `¥${(argsObj.amountFen / 100).toFixed(2)}`, badge: null })
-      if (typeof argsObj.reason === 'string' && argsObj.reason.trim()) {
-        details.push({ label: '冲正/更正理由', value: truncateText(argsObj.reason, 64), badge: null })
-      }
-    } else if (op.id.startsWith('inpatient.investigation.')) {
-      const sel = argsObj.selection as { kind?: string; catalogItemId?: string; serviceId?: string } | undefined
-      if (sel?.kind) details.push({ label: '检查类别', value: sel.kind, badge: '住院检查' })
-      const itemId = sel?.catalogItemId ?? sel?.serviceId ?? (typeof argsObj.requestId === 'string' ? argsObj.requestId : undefined)
-      if (itemId) details.push({ label: '申请/项目', value: truncateText(itemId, 64), badge: null })
-      if (typeof argsObj.reason === 'string' && argsObj.reason.trim()) {
-        details.push({ label: '说明', value: truncateText(argsObj.reason, 64), badge: null })
-      }
-    } else if (op.id.startsWith('inpatient.transfer.') || op.id.startsWith('inpatient.admission.') || op.id.startsWith('inpatient.discharge.')) {
-      const badge = op.id.startsWith('inpatient.transfer.') ? '转科' : op.id.startsWith('inpatient.discharge.') ? '出院' : '入院/床位'
-      if (typeof argsObj.targetWardId === 'string') details.push({ label: '目标病区', value: argsObj.targetWardId, badge })
-      if (typeof argsObj.wardId === 'string') details.push({ label: '住院病区', value: argsObj.wardId, badge })
-      if (typeof argsObj.bedId === 'string') details.push({ label: '分配床位', value: argsObj.bedId, badge })
-      if (typeof argsObj.depositFen === 'number') details.push({ label: '预交金', value: `¥${(argsObj.depositFen / 100).toFixed(2)}`, badge: '财务' })
-      if (typeof argsObj.reason === 'string' && argsObj.reason.trim()) {
-        details.push({ label: '原因/说明', value: truncateText(argsObj.reason, 64), badge: null })
-      }
-    } else if (op.id.startsWith('inpatient.record.') || op.id === 'inpatient.drg.payer.review') {
-      const badge = op.id === 'inpatient.drg.payer.review' ? '医保核定' : '病案'
-      if (typeof argsObj.outcome === 'string') details.push({ label: '审核结论', value: argsObj.outcome, badge })
-      if (typeof argsObj.primaryProcedureExecutionId === 'string') details.push({ label: '主操作', value: argsObj.primaryProcedureExecutionId, badge })
-      if (typeof argsObj.reason === 'string' && argsObj.reason.trim()) {
-        details.push({ label: '备注', value: truncateText(argsObj.reason, 64), badge: null })
-      }
-    } else if (op.id === 'triage.record') {
-      if (typeof argsObj.acuityCode === 'string') details.push({ label: '分诊级别', value: argsObj.acuityCode, badge: '分诊' })
-      if (typeof argsObj.chiefComplaint === 'string') details.push({ label: '主诉', value: truncateText(argsObj.chiefComplaint, 64), badge: null })
-    } else if (op.id === 'admin.laboratory-services.publish' && Array.isArray(argsObj.entries)) {
-      details.push({ label: '发布批次条目', value: `${argsObj.entries.length} 项检验服务`, badge: '目录发布' })
-    }
-
-    if (details.length <= 1 && rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)) {
-      for (const [k, v] of Object.entries(rawArgs as Record<string, unknown>)) {
-        if (TECHNICAL_ARG_KEYS.has(k) || v === undefined || v === null) continue
-        const rendered = typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean'
-          ? truncateText(String(v), 80)
-          : truncateText(JSON.stringify(v), 80)
-        if (rendered) details.push({ label: k, value: rendered, badge: null })
-        if (details.length >= 6) break
-      }
-    }
-    return details
-  }
-
-  // Blacklist-first: exclude hard-blacklisted auth/agent/human-only ops and disabled modules
   const exposableOps = hisOperationCatalog.filter(op => (
-    !isHardBlacklistedHisOperation(op)
+    isBuiltinAssistantAllowedOperation(op)
     && matchesAssemblyFilter(op, { enabledModules: options.enabledModules, worldMode: options.worldMode })
   ))
 
@@ -1645,22 +1049,21 @@ export function createProductionHisToolsBundle(
     finance: [],
   }
   const toolsByRole = new Map<string, ToolRegistration[]>()
-  const delegatedToolsByRole = new Map<string, ToolRegistration[]>()
   const toolNameToOp = new Map<string, HisOperationDefinition>()
   const allCatalogTools: ToolRegistration[] = []
 
   const nsMeta: Record<string, { desc: string; instructions: string }> = {
     clinical_case: {
       desc: '门诊/住院病例详情、病历草稿/预签/签署、完诊预览与完诊',
-      instructions: '读病例用 doctor_case_get({ caseId })；病历草稿与预签预览可经 tool_search 加载后由模型直接自主调用；正式签署和完诊需由模型直接调用以弹出医生确认卡片。',
+      instructions: '读病例用 doctor_case_get({ caseId })；只读查询和预检可经 tool_search 加载，临床起草用 clinical_changeset_propose，签批由医生在中栏处理。',
     },
     diagnostics: {
       desc: '检验、影像、功能检查、病理申请草稿与报告已阅确认',
-      instructions: '检验报告数值直接包含在 doctor_case_get 返回的 laboratoryReports 中；申请草稿可自主保存，正式开立会弹出医生确认卡片。',
+      instructions: '检验报告数值直接包含在 doctor_case_get 返回的 laboratoryReports 中；申请建议经 clinical_changeset_propose 提出，医生在中栏签批。',
     },
     therapy: {
       desc: '门诊/住院诊断、处方、用药结论、分诊与住院医嘱/出院管理',
-      instructions: '草稿工具可自主调用；确诊、开方、确认无需用药、住院医嘱开立/停嘱与出院办理均会触发医生确认卡片。',
+      instructions: '读取可见资料，通过 clinical_changeset_propose 提出草稿；正式写入由人处理。',
     },
     cds: {
       desc: '专病临床评分、指南主题、医嘱组草稿、风险评估与临床质控门禁',
@@ -1675,193 +1078,46 @@ export function createProductionHisToolsBundle(
   for (const op of exposableOps) {
     const domain = classifyDomain(op)
     const schema = sanitizeJsonSchema(op.input)
-    const needsApproval = requiresClinicianApproval(op)
     const toolName = hisOpToToolName(op.id)
     toolNameToOp.set(toolName, op)
-
-    type ApprovalCheckpoint = {
-      approvalId: string
-      operationId: string
-      args: JsonValue
-    }
-
-    const isEagerBuiltinTool = BUILTIN_ASSISTANT_EAGER_OPERATION_IDS.has(op.id)
-    const tool = defineTool<typeof schema, JsonValue, ApprovalCheckpoint>({
+    const tool = defineTool({
       name: toolName,
-      description: needsApproval
-        ? `[${op.mode}/需医生确认] ${op.summary}`
-        : `[${op.mode}/${op.risk}] ${op.summary}`,
+      description: `[${op.mode}/${op.risk}] ${op.summary}`,
       parameters: schema,
       structuredOutputSchema: { type: 'object' },
-      ...(isEagerBuiltinTool ? {} : { deferred: true as const }),
+      ...(BUILTIN_ASSISTANT_EAGER_OPERATION_IDS.has(op.id) ? {} : { deferred: true as const }),
       callers: isHisOperationCallableFromCodeExecution(op) ? ['model', 'tools'] : ['model'],
       replay: op.risk === 'read' ? 'safe' : 'unsafe',
-      execute: async (rawArgs, api: ToolExecutionApi<JsonValue, ApprovalCheckpoint>, context) => {
-        if (!isOperationActive(op)) {
-          return {
-            isError: true,
-            output: [{
-              type: 'text',
-              text: `MODULE_DISABLED: 操作 ${op.id} 所属模块 "${op.ownerModule}" 当前未启用，不可调用。`,
-            }],
-          }
-        }
-        const delegatedSession = isBuiltinAssistantAllowedOperation(op)
-          ? await options.getDelegatedSessionContext?.(api.conversationId)
-          : undefined
-        const scopeAuth = delegatedSession !== undefined
-          ? delegatedSessionToScopeAuth(delegatedSession)
-          : options.getAuthContext(api.conversationId)
-        if (scopeAuth !== undefined) {
-          try {
-            assertBoundPatientScope(options.scopeResolver, scopeAuth, op.id, rawArgs)
-          } catch (error) {
-            const errText = error instanceof Error ? error.message : String(error)
-            const watchdogHint = options.devReflection?.recordToolOutcome(api.conversationId, op.id, false, errText)
-            return {
-              isError: true,
-              output: [{ type: 'text', text: watchdogHint ? `${errText}\n${watchdogHint}` : errText }],
-            }
-          }
-        }
-        if (needsApproval) {
-          if (api.wake === undefined) {
-            // Park until the clinician explicitly approves or rejects in the sidebar!
-            const approvalId = `appr-${randomUUID().slice(0, 12)}`
-            const nowMs = api.now()
-            const expiresAtMs = nowMs + APPROVAL_TIMEOUT_MS
-            const approvalDetails = await buildApprovalDetails(api.conversationId, op, rawArgs)
-            const approvalRecord: StoredPendingApproval = {
-              approvalId,
-              taskId: api.taskId,
-              callId: api.callId,
-              operationId: op.id,
-              toolName,
-              title: formatApprovalTitle(op),
-              summary: formatApprovalSummary(op),
-              risk: op.risk === 'high-risk-write' ? 'high-risk-write' : 'write',
-              details: approvalDetails,
-              argumentsPreview: previewArgs(rawArgs),
-              createdAt: new Date(nowMs).toISOString(),
-              expiresAt: new Date(expiresAtMs).toISOString(),
-            }
-            await api.commit(async (tx) => {
-              const doc = await tx.doc(ClinMeshPendingApprovalsDoc, api.conversationId)
-              doc.items = [...doc.items.filter(i => i.approvalId !== approvalId), approvalRecord]
-            }, context)
-            options.devReflection?.recordApprovalParked(api.conversationId, op.id)
-
-            const park: ToolPark<ApprovalCheckpoint> = {
-              kind: 'sleep',
-              signals: [ClinicianApprovalSignal.key(approvalId)],
-              until: expiresAtMs,
-              checkpoint: {
-                approvalId,
-                operationId: op.id,
-                args: toJsonValue(rawArgs),
-              },
-            }
-            return park
-          }
-
-          // Woken from park: clear pending card and inspect clinician decision
-          const checkpoint = api.checkpoint
-          const approvalId = checkpoint?.approvalId ?? ''
-          if (approvalId) {
-            await api.commit(async (tx) => {
-              const doc = await tx.doc(ClinMeshPendingApprovalsDoc, api.conversationId)
-              doc.items = doc.items.filter(i => i.approvalId !== approvalId)
-            }, context)
-          }
-
-          const signalState = approvalId
-            ? await api.readSignal(ClinicianApprovalSignal, approvalId, context)
-            : undefined
-
-          if (signalState === undefined || signalState.kind === 'expired') {
-            const payload = {
-              approved: false,
-              reason: 'DOCTOR_APPROVAL_TIMEOUT',
-              message: `医生确认已超时（${formatApprovalTitle(op)}），未执行任何写入。请询问医生是否需要重新发起确认。`,
-            }
-            return {
-              isError: true,
-              output: [{ type: 'text', text: JSON.stringify(payload) }],
-              structuredOutput: payload,
-            }
-          }
-
-          if (!signalState.value.approved) {
-            const payload = {
-              approved: false,
-              reason: signalState.value.reason ?? 'DOCTOR_REJECTED',
-              message: `医生已拒绝执行「${formatApprovalTitle(op)}」${signalState.value.reason ? `（备注：${signalState.value.reason}）` : ''}。严禁擅自重试或绕过，请等待医生新指令。`,
-            }
-            return {
-              isError: true,
-              output: [{ type: 'text', text: JSON.stringify(payload) }],
-              structuredOutput: payload,
-            }
-          }
-        }
-
-        // Execute real HIS operation through in-process Hono app (full RBAC + Zod + FHIR + Audit)
+      execute: async (rawArgs, api) => {
         try {
-          const approvalId = needsApproval ? api.checkpoint?.approvalId : undefined
           const idempotencyKey = op.requirements.idempotency === 'required'
             ? deriveDeterministicIdempotencyKey({
                 operationId: op.id,
                 conversationId: api.conversationId,
                 taskId: api.taskId,
-                ...(approvalId ? { approvalId } : {}),
                 callId: api.callId,
                 canonicalInputHash: canonicalIdempotencyInputHash(rawArgs ?? {}),
               })
             : undefined
-          const raw = await executeHisOperation(
-            api.conversationId,
-            op.id,
-            rawArgs,
-            idempotencyKey === undefined ? undefined : { idempotencyKey },
-          )
+          const raw = await executeHisOperation(api.conversationId, op.id, rawArgs,
+            idempotencyKey === undefined ? undefined : { idempotencyKey })
           const compact = compactHisOperationOutput(op.id, raw)
-          const structured = (compact !== null && typeof compact === 'object' && !Array.isArray(compact))
-            ? toJsonValue(compact)
-            : toJsonValue({ value: compact })
-          return {
-            output: [{ type: 'text', text: JSON.stringify(structured) }],
-            structuredOutput: structured,
-          }
+          const structured = toJsonValue(compact !== null && typeof compact === 'object' && !Array.isArray(compact)
+            ? compact : { value: compact })
+          return { output: [{ type: 'text', text: JSON.stringify(structured) }], structuredOutput: structured }
         } catch (error) {
-          const errText = error instanceof Error ? error.message : String(error)
-          return {
-            isError: true,
-            output: [{ type: 'text', text: errText }],
-          }
+          return { isError: true, output: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }] }
         }
-      },
-      cancel: async (_args, api, context) => {
-        const approvalId = api.checkpoint?.approvalId
-        if (!approvalId) return
-        await api.commit(async (tx) => {
-          const doc = await tx.doc(ClinMeshPendingApprovalsDoc, api.conversationId)
-          doc.items = doc.items.filter(i => i.approvalId !== approvalId)
-        }, context).catch(() => undefined)
       },
     })
 
     buckets[domain]!.push(tool)
     allCatalogTools.push(tool)
-    const isDelegatedProjected = isBuiltinAssistantAllowedOperation(op)
     for (const role of op.roles) {
       const list = toolsByRole.get(role) ?? []
       list.push(tool)
       toolsByRole.set(role, list)
-      if (isDelegatedProjected) {
-        const delegatedList = delegatedToolsByRole.get(role) ?? []
-        delegatedList.push(tool)
-        delegatedToolsByRole.set(role, delegatedList)
-      }
+
     }
   }
 
@@ -1894,7 +1150,7 @@ export function createProductionHisToolsBundle(
       replay: 'safe',
       execute: async (raw, api) => {
         const delegated = await options.getDelegatedSessionContext?.(api.conversationId)
-        const auth = delegated !== undefined ? delegatedSessionToScopeAuth(delegated) : options.getAuthContext(api.conversationId)
+        const auth = delegated !== undefined ? delegatedSessionToScopeAuth(delegated) : options.getSessionScope(api.conversationId)
         if (auth === undefined) return authExpiredToolResult()
         const args = (raw ?? {}) as { caseId?: string; encounterId?: string }
         const caseId = args.caseId ?? auth.caseId
@@ -1940,7 +1196,7 @@ export function createProductionHisToolsBundle(
       replay: 'safe',
       execute: async (raw, api) => {
         const delegated = await options.getDelegatedSessionContext?.(api.conversationId)
-        const auth = delegated !== undefined ? delegatedSessionToScopeAuth(delegated) : options.getAuthContext(api.conversationId)
+        const auth = delegated !== undefined ? delegatedSessionToScopeAuth(delegated) : options.getSessionScope(api.conversationId)
         if (auth === undefined) return authExpiredToolResult()
         const args = (raw ?? {}) as { caseId?: string; encounterId?: string }
         const caseId = args.caseId ?? auth.caseId
@@ -1990,7 +1246,7 @@ export function createProductionHisToolsBundle(
       replay: 'safe',
       execute: async (raw, api) => {
         const delegated = await options.getDelegatedSessionContext?.(api.conversationId)
-        const auth = delegated !== undefined ? delegatedSessionToScopeAuth(delegated) : options.getAuthContext(api.conversationId)
+        const auth = delegated !== undefined ? delegatedSessionToScopeAuth(delegated) : options.getSessionScope(api.conversationId)
         if (auth === undefined) return authExpiredToolResult()
         const args = (raw ?? {}) as { caseId?: string; encounterId?: string }
         const caseId = args.caseId ?? auth.caseId
@@ -2043,7 +1299,7 @@ export function createProductionHisToolsBundle(
       replay: 'safe',
       execute: async (raw, api) => {
         const { name } = raw as { name: string }
-        const auth = options.getAuthContext(api.conversationId)
+        const auth = options.getSessionScope(api.conversationId)
         const codeExecutionEnabled = auth !== undefined && (options.isCodeExecutionEnabled?.(auth.workspaceId) ?? false)
         return { output: [{ type: 'text', text: getDomainPlaybook(name, codeExecutionEnabled) }] }
       },
@@ -2059,7 +1315,7 @@ export function createProductionHisToolsBundle(
       callers: ['model', 'tools'],
       replay: 'safe',
       execute: async (_raw, api) => {
-        const auth = options.getAuthContext(api.conversationId)
+        const auth = options.getSessionScope(api.conversationId)
         const codeExecutionEnabled = auth !== undefined && (options.isCodeExecutionEnabled?.(auth.workspaceId) ?? false)
         const assemblyFilter = resolveAssemblyFilter()
         const manifest = buildRoleAgentCapabilitiesManifest(auth?.roleCode ?? 'outpatient-doctor', {
@@ -2069,152 +1325,6 @@ export function createProductionHisToolsBundle(
         })
         return {
           output: [{ type: 'text', text: JSON.stringify(manifest) }],
-        }
-      },
-    }),
-    defineTool({
-      name: 'macro_consultation_ask',
-      description: '【门诊问诊快捷宏】一步向当前合成患者发送问诊问题并直接获取患者回复。内部自动读取最新 encounterVersion、consultation.version 与 taskVersion，严禁手动循环试探版本号。',
-      parameters: {
-        type: 'object',
-        properties: {
-          message: { type: 'string', description: '要向患者提出的问题（可一次性合并 2-4 个关键追问）' },
-          caseId: { type: 'string', description: '可选，默认使用当前绑定病例' },
-          encounterId: { type: 'string', description: '可选，默认使用当前绑定接诊' },
-        },
-        required: ['message'],
-        additionalProperties: false,
-      },
-      callers: ['model'],
-      replay: 'unsafe',
-      execute: async (raw, api) => {
-        const auth = options.getAuthContext(api.conversationId)
-        if (auth === undefined) return authExpiredToolResult()
-        const args = (raw ?? {}) as { message?: string; caseId?: string; encounterId?: string }
-        try {
-          assertBoundPatientScope(options.scopeResolver, auth, undefined, args)
-        } catch (error) {
-          return { isError: true, output: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }] }
-        }
-        const caseId = args.caseId ?? auth.caseId
-        const message = args.message?.trim() ?? ''
-        if (!caseId || !message) {
-          return { isError: true, output: [{ type: 'text', text: '缺少 caseId 或提问内容 message。' }] }
-        }
-        try {
-          const rawCase = await executeHisOperation(api.conversationId, 'doctor.case.get', { caseId }) as {
-            encounter?: { id?: string; versionId?: string }
-            taskId?: string
-            taskVersion?: string
-            consultation?: { version?: number; turns?: Array<{ kind?: string; speaker?: string; messageText?: string }> }
-          }
-          const encounterId = args.encounterId ?? rawCase.encounter?.id ?? auth.encounterId
-          const encounterVersion = rawCase.encounter?.versionId
-          const taskId = rawCase.taskId
-          const taskVersion = rawCase.taskVersion
-          const consultationVersion = rawCase.consultation?.version
-          if (!encounterId || !encounterVersion || !taskId || !taskVersion || typeof consultationVersion !== 'number') {
-            return {
-              isError: true,
-              output: [{ type: 'text', text: '当前病例未处于可问诊状态或缺少问诊版本号，请确认已接诊。' }],
-            }
-          }
-
-          // If previous doctor question is still unanswered, retry its patient reply first
-          const turns = rawCase.consultation?.turns ?? []
-          const lastText = [...turns].reverse().find(t => t.kind === 'text')
-          if (lastText?.speaker === 'doctor') {
-            await executeHisOperation(
-              api.conversationId,
-              'encounter.consultation.reply.retry',
-              {
-                encounterId,
-                expectedConsultationVersion: consultationVersion,
-              },
-              {
-                idempotencyKey: deriveDeterministicIdempotencyKey({
-                  operationId: 'encounter.consultation.reply.retry',
-                  conversationId: api.conversationId,
-                  taskId: api.taskId,
-                  callId: api.callId,
-                  stepKey: 'retry-pending-reply',
-                  canonicalInputHash: canonicalIdempotencyInputHash({ encounterId }),
-                }),
-              },
-            )
-            const refreshed = await executeHisOperation(api.conversationId, 'doctor.case.get', { caseId }) as typeof rawCase
-            const nextConsultVersion = refreshed.consultation?.version ?? consultationVersion
-            const askRes = await executeHisOperation(
-              api.conversationId,
-              'encounter.consultation.ask',
-              {
-                encounterId,
-                encounterVersion: refreshed.encounter?.versionId ?? encounterVersion,
-                expectedConsultationVersion: nextConsultVersion,
-                taskId: refreshed.taskId ?? taskId,
-                taskVersion: refreshed.taskVersion ?? taskVersion,
-                message,
-              },
-              {
-                idempotencyKey: deriveDeterministicIdempotencyKey({
-                  operationId: 'encounter.consultation.ask',
-                  conversationId: api.conversationId,
-                  taskId: api.taskId,
-                  callId: api.callId,
-                  stepKey: 'ask-after-retry',
-                  canonicalInputHash: canonicalIdempotencyInputHash({ encounterId, message }),
-                }),
-              },
-            ) as { data?: { consultationVersion?: number; patientTurn?: { messageText?: string }; doctorTurn?: { messageText?: string } } }
-            return {
-              output: [{
-                type: 'text',
-                text: JSON.stringify({
-                  ok: true,
-                  consultationVersion: askRes.data?.consultationVersion,
-                  doctorMessage: askRes.data?.doctorTurn?.messageText ?? message,
-                  patientReply: askRes.data?.patientTurn?.messageText ?? null,
-                }),
-              }],
-            }
-          }
-
-          const askRes = await executeHisOperation(
-            api.conversationId,
-            'encounter.consultation.ask',
-            {
-              encounterId,
-              encounterVersion,
-              expectedConsultationVersion: consultationVersion,
-              taskId,
-              taskVersion,
-              message,
-            },
-            {
-              idempotencyKey: deriveDeterministicIdempotencyKey({
-                operationId: 'encounter.consultation.ask',
-                conversationId: api.conversationId,
-                taskId: api.taskId,
-                callId: api.callId,
-                stepKey: 'ask',
-                canonicalInputHash: canonicalIdempotencyInputHash({ encounterId, message }),
-              }),
-            },
-          ) as { data?: { consultationVersion?: number; patientTurn?: { messageText?: string }; doctorTurn?: { messageText?: string } } }
-
-          return {
-            output: [{
-              type: 'text',
-              text: JSON.stringify({
-                ok: true,
-                consultationVersion: askRes.data?.consultationVersion,
-                doctorMessage: askRes.data?.doctorTurn?.messageText ?? message,
-                patientReply: askRes.data?.patientTurn?.messageText ?? null,
-              }),
-            }],
-          }
-        } catch (error) {
-          return { isError: true, output: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }] }
         }
       },
     }),
@@ -2241,7 +1351,7 @@ export function createProductionHisToolsBundle(
       callers: ['model', 'tools'],
       replay: 'safe',
       execute: async (raw, api) => {
-        const auth = options.getAuthContext(api.conversationId)
+        const auth = options.getSessionScope(api.conversationId)
         if (auth === undefined) return authExpiredToolResult()
         const args = (raw ?? {}) as { kind: string; queries?: string[]; caseId?: string }
         const caseId = args.caseId ?? auth.caseId
@@ -2312,614 +1422,6 @@ export function createProductionHisToolsBundle(
         }
       },
     }),
-    (() => {
-      type BatchConfirmInput = {
-        title?: string
-        caseId?: string
-        encounterId?: string
-        signClinicalDocument?: boolean
-        confirmDiagnosis?: boolean
-        laboratoryRequests?: Array<{ catalogItemId: string; serviceName: string; indicationCode?: string }>
-        examinationRequests?: Array<{ serviceId: string; serviceName: string; indication: string }>
-        imagingRequests?: Array<{ serviceId: string; serviceName: string; indication: string }>
-        pathologyRequests?: Array<{ serviceId: string; serviceName: string; purpose: string; sourceProcedureReference: string }>
-        issuePrescription?: boolean
-        confirmNoMedicationReason?: string
-        completeEncounter?: boolean
-      }
-      type BatchCheckpoint = { approvalId: string; args: JsonValue }
-      const batchParams = {
-        type: 'object',
-        properties: {
-          title: { type: 'string', description: '确认卡片标题（如“批量开立胸痛检验与心电图”）' },
-          caseId: { type: 'string' },
-          encounterId: { type: 'string' },
-          signClinicalDocument: { type: 'boolean', description: '正式签署当前已保存的结构化病历草稿（若已签署则自动跳过）' },
-          confirmDiagnosis: { type: 'boolean', description: '正式确认当前已保存的诊断草稿（若已确认则自动跳过）' },
-          laboratoryRequests: {
-            type: 'array',
-            description: '批量开立检验申请列表（后端按顺序自动存草稿并签发，只需医生一次确认）',
-            items: {
-              type: 'object',
-              properties: {
-                catalogItemId: { type: 'string' },
-                serviceName: { type: 'string', description: '中文项目名称（用于确认卡片清晰展示）' },
-                indicationCode: { type: 'string', description: '默认 clinical-evaluation' },
-              },
-              required: ['catalogItemId', 'serviceName'],
-            },
-          },
-          examinationRequests: {
-            type: 'array',
-            description: '批量开立功能检查列表（如心电图 ECG-12、心脏超声 TTE）',
-            items: {
-              type: 'object',
-              properties: {
-                serviceId: { type: 'string' },
-                serviceName: { type: 'string' },
-                indication: { type: 'string' },
-              },
-              required: ['serviceId', 'serviceName', 'indication'],
-            },
-          },
-          imagingRequests: {
-            type: 'array',
-            description: '批量开立影像检查列表（如胸片、CT、MRI）',
-            items: {
-              type: 'object',
-              properties: {
-                serviceId: { type: 'string' },
-                serviceName: { type: 'string' },
-                indication: { type: 'string' },
-              },
-              required: ['serviceId', 'serviceName', 'indication'],
-            },
-          },
-          pathologyRequests: {
-            type: 'array',
-            description: '批量开立病理会诊列表',
-            items: {
-              type: 'object',
-              properties: {
-                serviceId: { type: 'string' },
-                serviceName: { type: 'string' },
-                purpose: { type: 'string' },
-                sourceProcedureReference: { type: 'string' },
-              },
-              required: ['serviceId', 'serviceName', 'purpose', 'sourceProcedureReference'],
-            },
-          },
-          issuePrescription: { type: 'boolean', description: '正式签发当前已保存的处方草稿' },
-          confirmNoMedicationReason: { type: 'string', description: '若本次无需用药，填写理由以一并登记无需用药结论' },
-          completeEncounter: { type: 'boolean', description: '在所有前置步骤完成后一并办理完诊' },
-        },
-        additionalProperties: false,
-      }
-
-      return defineTool<typeof batchParams, JsonValue, BatchCheckpoint>({
-        name: 'batch_confirm_clinical_orders',
-        description: '【统一批量确认提交（1 张卡片一次确认）】将多项高危正式提交（签署病历、确认诊断、多项检验、功能检查、影像、病理、处方签发、完诊）合并为 1 张可读清单由医生一键确认后由后端自动刷新版本顺序执行，彻底避免逐项弹窗打扰医生。',
-        parameters: batchParams,
-        callers: ['model'],
-        replay: 'unsafe',
-        execute: async (raw, api: ToolExecutionApi<JsonValue, BatchCheckpoint>, context) => {
-          const input = (raw ?? {}) as BatchConfirmInput
-
-          if (api.wake === undefined) {
-            const auth = options.getAuthContext(api.conversationId)
-            if (auth === undefined) return authExpiredToolResult()
-            try {
-              assertBoundPatientScope(options.scopeResolver, auth, undefined, input)
-            } catch (error) {
-              return {
-                isError: true,
-                output: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }],
-              }
-            }
-            const caseId = input.caseId ?? auth.caseId
-            if (!caseId) {
-              return { isError: true, output: [{ type: 'text', text: '缺少 caseId。' }] }
-            }
-            const details: StoredApprovalDetailItem[] = []
-            let liveCase: Record<string, unknown> | null = null
-            try {
-              const fetched = await executeHisOperation(api.conversationId, 'doctor.case.get', { caseId })
-              if (fetched && typeof fetched === 'object') liveCase = fetched as Record<string, unknown>
-            } catch {
-              // continue with explicit names
-            }
-
-            if (input.signClinicalDocument) {
-              const draftObj = (liveCase?.clinicalDocument as {
-                draft?: { chiefComplaint?: string; content?: { chiefComplaint?: string } }
-              } | undefined)?.draft
-              const cc = draftObj?.chiefComplaint ?? draftObj?.content?.chiefComplaint
-              details.push({
-                label: '正式签署门诊病历',
-                value: cc ? `主诉：${truncateText(cc, 48)}` : '按当前病历草稿电子签名',
-                badge: '病历',
-              })
-            }
-            if (input.confirmDiagnosis) {
-              const entries = ((liveCase?.diagnosis as { draft?: { entries?: Array<{ display?: string; nameZh?: string; code?: string; referenceConcept?: { nameZh?: string; code?: string }; catalogItemId?: string }> } } | undefined)?.draft?.entries) ?? []
-              const summary = entries.length > 0
-                ? entries.map(e => {
-                    const name = e.referenceConcept?.nameZh ?? e.display ?? e.nameZh ?? e.catalogItemId
-                    const code = e.referenceConcept?.code ?? e.code
-                    return `${name}${code ? `(${code})` : ''}`
-                  }).join('、')
-                : '按当前诊断草稿确认'
-              details.push({ label: '正式确认临床诊断', value: truncateText(summary, 72), badge: '诊断' })
-            }
-            for (const exam of input.examinationRequests ?? []) {
-              details.push({ label: exam.serviceName, value: truncateText(exam.indication, 56), badge: '功能检查' })
-            }
-            for (const img of input.imagingRequests ?? []) {
-              details.push({ label: img.serviceName, value: truncateText(img.indication, 56), badge: '影像' })
-            }
-            for (const lab of input.laboratoryRequests ?? []) {
-              details.push({
-                label: lab.serviceName,
-                value: formatIndicationLabel(lab.indicationCode ?? 'clinical-evaluation'),
-                badge: '检验',
-              })
-            }
-            for (const path of input.pathologyRequests ?? []) {
-              details.push({ label: path.serviceName, value: truncateText(path.purpose, 56), badge: '病理' })
-            }
-            if (input.issuePrescription) {
-              const items = ((liveCase?.medicationConclusion as { draft?: { items?: Array<{ medicationNameZh?: string; display?: string }> } } | undefined)?.draft?.items) ?? []
-              details.push({
-                label: '正式签发门诊处方',
-                value: items.length > 0 ? items.map(i => i.medicationNameZh ?? i.display).join('、') : '按当前处方草稿签发',
-                badge: '处方',
-              })
-            }
-            if (input.confirmNoMedicationReason) {
-              details.push({ label: '确认无需用药', value: truncateText(input.confirmNoMedicationReason, 60), badge: '用药结论' })
-            }
-            if (input.completeEncounter) {
-              details.push({ label: '正式完诊', value: '完成本次门诊接诊并锁定文书', badge: '完诊' })
-            }
-
-            if (details.length === 0) {
-              return { isError: true, output: [{ type: 'text', text: 'batch_confirm_clinical_orders 未指定任何待确认操作。' }] }
-            }
-
-            const approvalId = `appr-${randomUUID().slice(0, 12)}`
-            const nowMs = api.now()
-            const expiresAtMs = nowMs + APPROVAL_TIMEOUT_MS
-            const approvalRecord: StoredPendingApproval = {
-              approvalId,
-              taskId: api.taskId,
-              callId: api.callId,
-              operationId: 'batch.clinical-orders.confirm',
-              toolName: 'batch_confirm_clinical_orders',
-              title: input.title?.trim() || `批量确认临床提交（共 ${details.length} 项）`,
-              summary: `以下 ${details.length} 项临床操作已准备就绪，确认后将按临床门禁顺序一次性自动落库。`,
-              risk: 'high-risk-write',
-              details,
-              argumentsPreview: previewArgs(input),
-              createdAt: new Date(nowMs).toISOString(),
-              expiresAt: new Date(expiresAtMs).toISOString(),
-            }
-
-            await api.commit(async (tx) => {
-              const doc = await tx.doc(ClinMeshPendingApprovalsDoc, api.conversationId)
-              doc.items = [...doc.items.filter(i => i.approvalId !== approvalId), approvalRecord]
-            }, context)
-            options.devReflection?.recordApprovalParked(api.conversationId, 'batch.clinical-orders.confirm')
-
-            return {
-              kind: 'sleep',
-              signals: [ClinicianApprovalSignal.key(approvalId)],
-              until: expiresAtMs,
-              checkpoint: { approvalId, args: toJsonValue(input) },
-            }
-          }
-
-          const approvalId = api.checkpoint?.approvalId ?? ''
-          if (approvalId) {
-            const approvalsSnap = await api.snapshot(ClinMeshPendingApprovalsDoc, api.conversationId, context)
-            await api.commit(async (tx) => {
-              const doc = await tx.doc(ClinMeshPendingApprovalsDoc, api.conversationId)
-              doc.items = doc.items.filter(i => i.approvalId !== approvalId)
-            }, context)
-            const priorBatch = approvalsSnap?.completedBatches?.[approvalId]
-            if (priorBatch !== undefined) {
-              let parsedPrior: JsonValue | undefined
-              try {
-                parsedPrior = toJsonValue(JSON.parse(priorBatch.text))
-              } catch {
-                parsedPrior = undefined
-              }
-              return {
-                isError: priorBatch.isError,
-                output: [{ type: 'text', text: priorBatch.text }],
-                ...(parsedPrior === undefined ? {} : { structuredOutput: parsedPrior }),
-              }
-            }
-          }
-
-          const signalState = approvalId
-            ? await api.readSignal(ClinicianApprovalSignal, approvalId, context)
-            : undefined
-
-          if (signalState === undefined || signalState.kind === 'expired') {
-            return {
-              isError: true,
-              output: [{ type: 'text', text: JSON.stringify({ approved: false, reason: 'DOCTOR_APPROVAL_TIMEOUT', message: '批量确认已超时，未执行任何提交。' }) }],
-            }
-          }
-
-          if (!signalState.value.approved) {
-            return {
-              isError: true,
-              output: [{ type: 'text', text: JSON.stringify({ approved: false, reason: signalState.value.reason ?? 'DOCTOR_REJECTED', message: '医生已拒绝本次批量提交，未执行任何写入。请按医生新指令调整方案。' }) }],
-            }
-          }
-
-          const auth = options.getAuthContext(api.conversationId)
-          if (auth === undefined) return authExpiredToolResult()
-          try {
-            assertBoundPatientScope(options.scopeResolver, auth, undefined, input)
-          } catch (error) {
-            return {
-              isError: true,
-              output: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }],
-            }
-          }
-          const caseId = input.caseId ?? auth.caseId
-          if (!caseId) {
-            return { isError: true, output: [{ type: 'text', text: '缺少 caseId。' }] }
-          }
-
-          // Clinician approved ONCE -> execute every item in clinical gate order with fresh versions
-          // and deterministic per-step idempotency keys derived from approvalId/callId + stepKey.
-          const stepIdempotency = (operationId: string, stepKey: string): ExecuteHisOperationOptions => ({
-            idempotencyKey: deriveDeterministicIdempotencyKey({
-              operationId,
-              conversationId: api.conversationId,
-              taskId: api.taskId,
-              ...(approvalId ? { approvalId } : { callId: api.callId }),
-              stepKey,
-            }),
-          })
-
-          const readFresh = async () => executeHisOperation(api.conversationId, 'doctor.case.get', { caseId }) as Promise<{
-            encounter: { id: string; versionId: string }
-            clinicalDocument?: { draft?: { version?: number }; signed?: unknown[] }
-            diagnosis?: { draftVersion?: number; confirmation?: unknown }
-            laboratoryRequests?: { draftVersion?: number }
-            examinationRequests?: { draftVersion?: number }
-            imagingRequests?: { draftVersion?: number }
-            pathologyRequests?: { draftVersion?: number }
-            medicationConclusion?: { draftVersion?: number }
-          }>
-
-          const receipt: Array<{ step: string; ok: boolean; skipped?: boolean; detail?: string; error?: string }> = []
-
-          // 1. Sign clinical document first (unlocks outpatient order gate!)
-          if (input.signClinicalDocument) {
-            try {
-              const fresh = await readFresh()
-              const alreadySigned = (fresh.clinicalDocument?.signed?.length ?? 0) > 0
-              if (alreadySigned) {
-                receipt.push({ step: '签署门诊病历', ok: true, detail: '病历已签署，自动跳过' })
-              } else {
-                const draftVersion = fresh.clinicalDocument?.draft?.version ?? 1
-                const preview = await executeHisOperation(
-                  api.conversationId,
-                  'encounter.clinical-document.sign.preview',
-                  {
-                    encounterId: fresh.encounter.id,
-                    encounterVersion: fresh.encounter.versionId,
-                    expectedDraftVersion: draftVersion,
-                  },
-                  stepIdempotency('encounter.clinical-document.sign.preview', 'step-1-doc-preview'),
-                ) as { data?: { previewId?: string; commitToken?: string } }
-                const fresh2 = await readFresh()
-                await executeHisOperation(
-                  api.conversationId,
-                  'encounter.clinical-document.sign',
-                  {
-                    encounterId: fresh2.encounter.id,
-                    encounterVersion: fresh2.encounter.versionId,
-                    previewId: preview.data?.previewId ?? '',
-                    commitToken: preview.data?.commitToken ?? '',
-                  },
-                  stepIdempotency('encounter.clinical-document.sign', 'step-1-doc-sign'),
-                )
-                receipt.push({ step: '签署门诊病历', ok: true, detail: '已正式电子签名' })
-              }
-            } catch (err) {
-              receipt.push({ step: '签署门诊病历', ok: false, error: err instanceof Error ? err.message : String(err) })
-            }
-          }
-
-          // 2. Confirm diagnosis
-          if (input.confirmDiagnosis) {
-            try {
-              const fresh = await readFresh()
-              if (fresh.diagnosis?.confirmation) {
-                receipt.push({ step: '确认临床诊断', ok: true, detail: '诊断已确认，自动跳过' })
-              } else {
-                await executeHisOperation(
-                  api.conversationId,
-                  'encounter.diagnosis.confirm',
-                  {
-                    encounterId: fresh.encounter.id,
-                    encounterVersion: fresh.encounter.versionId,
-                    expectedDraftVersion: fresh.diagnosis?.draftVersion ?? 1,
-                  },
-                  stepIdempotency('encounter.diagnosis.confirm', 'step-2-diagnosis-confirm'),
-                )
-                receipt.push({ step: '确认临床诊断', ok: true, detail: '已确认落库' })
-              }
-            } catch (err) {
-              receipt.push({ step: '确认临床诊断', ok: false, error: err instanceof Error ? err.message : String(err) })
-            }
-          }
-
-          // 3. Issue examination requests (ECG / TTE)
-          for (const [index, exam] of (input.examinationRequests ?? []).entries()) {
-            try {
-              const fresh = await readFresh()
-              const saved = await executeHisOperation(
-                api.conversationId,
-                'encounter.examination-request.draft.set',
-                {
-                  encounterId: fresh.encounter.id,
-                  encounterVersion: fresh.encounter.versionId,
-                  expectedDraftVersion: fresh.examinationRequests?.draftVersion ?? 0,
-                  serviceId: exam.serviceId,
-                  indication: exam.indication,
-                },
-                stepIdempotency('encounter.examination-request.draft.set', `step-3-exam-${index}-draft`),
-              ) as { data?: { draftVersion?: number } }
-              const freshAfterDraft = await readFresh()
-              await executeHisOperation(
-                api.conversationId,
-                'encounter.examination-request.issue',
-                {
-                  encounterId: freshAfterDraft.encounter.id,
-                  encounterVersion: freshAfterDraft.encounter.versionId,
-                  expectedDraftVersion: saved.data?.draftVersion ?? freshAfterDraft.examinationRequests?.draftVersion ?? 1,
-                },
-                stepIdempotency('encounter.examination-request.issue', `step-3-exam-${index}-issue`),
-              )
-              receipt.push({ step: `功能检查：${exam.serviceName}`, ok: true, detail: '已开立' })
-            } catch (err) {
-              receipt.push({ step: `功能检查：${exam.serviceName}`, ok: false, error: err instanceof Error ? err.message : String(err) })
-            }
-          }
-
-          // 4. Issue imaging requests
-          for (const [index, img] of (input.imagingRequests ?? []).entries()) {
-            try {
-              const fresh = await readFresh()
-              const saved = await executeHisOperation(
-                api.conversationId,
-                'encounter.imaging-request.draft.set',
-                {
-                  encounterId: fresh.encounter.id,
-                  encounterVersion: fresh.encounter.versionId,
-                  expectedDraftVersion: fresh.imagingRequests?.draftVersion ?? 0,
-                  serviceId: img.serviceId,
-                  indication: img.indication,
-                },
-                stepIdempotency('encounter.imaging-request.draft.set', `step-4-img-${index}-draft`),
-              ) as { data?: { draftVersion?: number } }
-              const freshAfterDraft = await readFresh()
-              await executeHisOperation(
-                api.conversationId,
-                'encounter.imaging-request.issue',
-                {
-                  encounterId: freshAfterDraft.encounter.id,
-                  encounterVersion: freshAfterDraft.encounter.versionId,
-                  expectedDraftVersion: saved.data?.draftVersion ?? freshAfterDraft.imagingRequests?.draftVersion ?? 1,
-                },
-                stepIdempotency('encounter.imaging-request.issue', `step-4-img-${index}-issue`),
-              )
-              receipt.push({ step: `影像检查：${img.serviceName}`, ok: true, detail: '已开立' })
-            } catch (err) {
-              receipt.push({ step: `影像检查：${img.serviceName}`, ok: false, error: err instanceof Error ? err.message : String(err) })
-            }
-          }
-
-          // 5. Issue laboratory requests sequentially with fresh draftVersion each time
-          for (const [index, lab] of (input.laboratoryRequests ?? []).entries()) {
-            try {
-              const fresh = await readFresh()
-              const saved = await executeHisOperation(
-                api.conversationId,
-                'encounter.laboratory-request.draft.set',
-                {
-                  encounterId: fresh.encounter.id,
-                  encounterVersion: fresh.encounter.versionId,
-                  expectedDraftVersion: fresh.laboratoryRequests?.draftVersion ?? 0,
-                  catalogItemId: lab.catalogItemId,
-                  indicationCode: lab.indicationCode ?? 'clinical-evaluation',
-                },
-                stepIdempotency('encounter.laboratory-request.draft.set', `step-5-lab-${index}-draft`),
-              ) as { data?: { draftVersion?: number } }
-              const freshAfterDraft = await readFresh()
-              await executeHisOperation(
-                api.conversationId,
-                'encounter.laboratory-request.issue',
-                {
-                  encounterId: freshAfterDraft.encounter.id,
-                  encounterVersion: freshAfterDraft.encounter.versionId,
-                  expectedDraftVersion: saved.data?.draftVersion ?? freshAfterDraft.laboratoryRequests?.draftVersion ?? 1,
-                },
-                stepIdempotency('encounter.laboratory-request.issue', `step-5-lab-${index}-issue`),
-              )
-              receipt.push({ step: `检验：${lab.serviceName}`, ok: true, detail: '已开立' })
-            } catch (err) {
-              receipt.push({ step: `检验：${lab.serviceName}`, ok: false, error: err instanceof Error ? err.message : String(err) })
-            }
-          }
-
-          // 6. Issue pathology requests
-          for (const [index, path] of (input.pathologyRequests ?? []).entries()) {
-            try {
-              const fresh = await readFresh()
-              const saved = await executeHisOperation(
-                api.conversationId,
-                'encounter.pathology-request.draft.set',
-                {
-                  encounterId: fresh.encounter.id,
-                  encounterVersion: fresh.encounter.versionId,
-                  expectedDraftVersion: fresh.pathologyRequests?.draftVersion ?? 0,
-                  serviceId: path.serviceId,
-                  purpose: path.purpose,
-                  sourceProcedureReference: path.sourceProcedureReference,
-                },
-                stepIdempotency('encounter.pathology-request.draft.set', `step-6-path-${index}-draft`),
-              ) as { data?: { draftVersion?: number } }
-              const freshAfterDraft = await readFresh()
-              await executeHisOperation(
-                api.conversationId,
-                'encounter.pathology-request.issue',
-                {
-                  encounterId: freshAfterDraft.encounter.id,
-                  encounterVersion: freshAfterDraft.encounter.versionId,
-                  expectedDraftVersion: saved.data?.draftVersion ?? freshAfterDraft.pathologyRequests?.draftVersion ?? 1,
-                },
-                stepIdempotency('encounter.pathology-request.issue', `step-6-path-${index}-issue`),
-              )
-              receipt.push({ step: `病理：${path.serviceName}`, ok: true, detail: '已开立' })
-            } catch (err) {
-              receipt.push({ step: `病理：${path.serviceName}`, ok: false, error: err instanceof Error ? err.message : String(err) })
-            }
-          }
-
-          // 7. Prescription or no-medication conclusion
-          if (input.issuePrescription) {
-            try {
-              const fresh = await readFresh()
-              await executeHisOperation(
-                api.conversationId,
-                'encounter.prescription.issue',
-                {
-                  encounterId: fresh.encounter.id,
-                  encounterVersion: fresh.encounter.versionId,
-                  expectedDraftVersion: fresh.medicationConclusion?.draftVersion ?? 1,
-                },
-                stepIdempotency('encounter.prescription.issue', 'step-7-rx-issue'),
-              )
-              receipt.push({ step: '签发门诊处方', ok: true, detail: '已签发' })
-            } catch (err) {
-              receipt.push({ step: '签发门诊处方', ok: false, error: err instanceof Error ? err.message : String(err) })
-            }
-          } else if (input.confirmNoMedicationReason) {
-            try {
-              const fresh = await readFresh()
-              await executeHisOperation(
-                api.conversationId,
-                'encounter.medication-conclusion.confirm-none',
-                {
-                  encounterId: fresh.encounter.id,
-                  encounterVersion: fresh.encounter.versionId,
-                  expectedDraftVersion: fresh.medicationConclusion?.draftVersion ?? 0,
-                  reason: input.confirmNoMedicationReason,
-                },
-                stepIdempotency('encounter.medication-conclusion.confirm-none', 'step-7-no-med'),
-              )
-              receipt.push({ step: '确认无需用药结论', ok: true, detail: '已确认' })
-            } catch (err) {
-              receipt.push({ step: '确认无需用药结论', ok: false, error: err instanceof Error ? err.message : String(err) })
-            }
-          }
-
-          // 8. Complete encounter (short-circuit if any prerequisite clinical step failed!)
-          const hasPrerequisiteFailure = receipt.some(item => !item.ok)
-          if (input.completeEncounter) {
-            if (hasPrerequisiteFailure) {
-              receipt.push({
-                step: '门诊完诊',
-                ok: false,
-                skipped: true,
-                error: '前置临床提交存在失败项，已自动短路阻断完诊步骤，请核对失败项并补齐后再办理完诊。',
-              })
-            } else {
-              try {
-                const fresh = await readFresh()
-                await executeHisOperation(
-                  api.conversationId,
-                  'encounter.complete',
-                  {
-                    encounterId: fresh.encounter.id,
-                    encounterVersion: fresh.encounter.versionId,
-                  },
-                  stepIdempotency('encounter.complete', 'step-8-complete'),
-                )
-                receipt.push({ step: '门诊完诊', ok: true, detail: '已完成接诊' })
-              } catch (err) {
-                receipt.push({ step: '门诊完诊', ok: false, error: err instanceof Error ? err.message : String(err) })
-              }
-            }
-          }
-
-          const succeededCount = receipt.filter(r => r.ok).length
-          const failedCount = receipt.filter(r => !r.ok).length
-          const skippedCount = receipt.filter(r => r.skipped === true).length
-          const status: 'succeeded' | 'partial_failed' | 'failed' = failedCount === 0
-            ? 'succeeded'
-            : succeededCount > 0
-              ? 'partial_failed'
-              : 'failed'
-          const payload = {
-            ok: failedCount === 0,
-            status,
-            succeededCount,
-            failedCount,
-            skippedCount,
-            items: receipt,
-          }
-          const serialized = JSON.stringify(payload)
-          const isError = failedCount > 0
-
-          if (approvalId) {
-            await api.commit(async (tx) => {
-              const doc = await tx.doc(ClinMeshPendingApprovalsDoc, api.conversationId)
-              const nextCompleted: Record<string, StoredCompletedBatchResult> = {
-                ...doc.completedBatches,
-                [approvalId]: {
-                  isError,
-                  text: serialized,
-                  completedAt: new Date(api.now()).toISOString(),
-                },
-              }
-              const keys = Object.keys(nextCompleted)
-              if (keys.length > 32) {
-                for (const staleKey of keys.slice(0, keys.length - 32)) {
-                  Reflect.deleteProperty(nextCompleted, staleKey)
-                }
-              }
-              doc.completedBatches = nextCompleted
-            }, context).catch(() => undefined)
-          }
-
-          return {
-            isError,
-            output: [{
-              type: 'text',
-              text: serialized,
-            }],
-            structuredOutput: toJsonValue(payload),
-          }
-        },
-        cancel: async (_args, api, context) => {
-          const approvalId = api.checkpoint?.approvalId
-          if (!approvalId) return
-          await api.commit(async (tx) => {
-            const doc = await tx.doc(ClinMeshPendingApprovalsDoc, api.conversationId)
-            doc.items = doc.items.filter(i => i.approvalId !== approvalId)
-          }, context).catch(() => undefined)
-        },
-      })
-    })(),
   ]
 
   const macroExtension = defineExtension({
@@ -3022,7 +1524,7 @@ export function createProductionHisToolsBundle(
             text: JSON.stringify({
               ok: false,
               code: 'UI_BRIDGE_UNAVAILABLE',
-              message: '当前前端浏览器工作台未响应界面桥接请求（可能未打开界面或正处于无头调用模式）。请改用后端 HIS 工具（如 encounter_clinical_document_draft_set）直接读取或保存草稿。',
+              message: '当前前端浏览器工作台未响应界面桥接请求（可能未打开界面或正处于无头调用模式）。请使用只读查询或 clinical_changeset_propose 提出待审草稿。',
             }),
           }],
         }
@@ -3070,7 +1572,7 @@ export function createProductionHisToolsBundle(
     ),
     makeUiBridgeTool(
       'ui_navigate_workspace',
-      '【前端 UI-SDK 栏位切换（默认放行）】直接切换当前工作区的页签、分栏或展开导航面板（例如从“问诊记录/患者对话”切换到“病历记录/病历栏”、“诊断”、“检验检查”、“处方”等），同步驱动页面虚拟光标与目标高亮。',
+      '【前端 UI-SDK 栏位切换（默认放行）】直接切换当前工作区的页签、分栏或展开导航面板（例如从“问诊记录/患者对话”切换到“病历记录/病历栏”、“诊断”、“检验检查”、“处方”等），轻高亮目标位置。',
       'navigate',
       {
         type: 'object',
@@ -3113,7 +1615,7 @@ export function createProductionHisToolsBundle(
     ),
     makeUiBridgeTool(
       'ui_act_workspace',
-      '【前端 UI-SDK 通用界面操作（黑名单制默认放行）】在当前工作台执行任意非黑名单界面交互（如 Tabs 的 setValue、按钮 press、下拉/弹层 setOpen/open/close、手风琴 toggle、开关 setChecked、输入框 setValue/clear 等）。仅命中带 data-agent-confirm 的高危提交按钮与医生手改锁字段时拦截。',
+      '【前端 UI-SDK 通用界面操作（黑名单制默认放行）】在当前工作台执行任意非黑名单界面交互（如 Tabs 的 setValue、按钮 press、下拉/弹层 setOpen/open/close、手风琴 toggle、开关 setChecked、输入框 setValue/clear 等）。责任类控件及其子元素一律拒绝激活，只能高亮说明；医生手改字段仍受保护。',
       'act',
       {
         type: 'object',
@@ -3152,6 +1654,15 @@ export function createProductionHisToolsBundle(
     tools: uiBridgeTools,
   })
 
+  const roleTools = (roleCode: string): readonly ToolRegistration[] => {
+    const tools = toolsByRole.get(roleCode) ?? []
+    const filter = resolveAssemblyFilter()
+    return tools.filter(tool => {
+      const op = toolNameToOp.get(tool.name)
+      return op !== undefined && matchesAssemblyFilter(op, filter)
+    })
+  }
+
   return {
     domainExtensions,
     macroExtension,
@@ -3159,24 +1670,8 @@ export function createProductionHisToolsBundle(
     allCatalogTools,
     macroTools,
     uiBridgeTools,
-    getRoleAllowedHisTools: (roleCode: string) => {
-      const roleTools = toolsByRole.get(roleCode) ?? []
-      const filter = resolveAssemblyFilter()
-      if (filter.enabledModules === undefined && filter.worldMode === undefined) return roleTools
-      return roleTools.filter(tool => {
-        const op = toolNameToOp.get(tool.name)
-        return op === undefined || matchesAssemblyFilter(op, filter)
-      })
-    },
-    getRoleDelegatedHisTools: (roleCode: string) => {
-      const roleTools = delegatedToolsByRole.get(roleCode) ?? []
-      const filter = resolveAssemblyFilter()
-      if (filter.enabledModules === undefined && filter.worldMode === undefined) return roleTools
-      return roleTools.filter(tool => {
-        const op = toolNameToOp.get(tool.name)
-        return op === undefined || matchesAssemblyFilter(op, filter)
-      })
-    },
+    getRoleAllowedHisTools: roleTools,
+    getRoleDelegatedHisTools: roleTools,
     executeHisOperation,
   }
 }

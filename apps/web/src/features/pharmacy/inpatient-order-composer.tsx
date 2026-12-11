@@ -35,7 +35,7 @@ export function InpatientOrderComposer(props: Props) {
   return <InpatientChangesetBoundary admission={props.admission} session={props.session}><OrderComposer {...props} /></InpatientChangesetBoundary>
 }
 
-function OrderComposer({ open, onOpenChange, session, admission, diagnosed, medications = [], services, surgeries, locale, write, loading, catalogError, onReload, defaultSurgeryExecutionId }: Props) {
+function OrderComposer({ open, onOpenChange, session, admission, diagnosed, medications = [], services, surgeries, locale, write, loading, catalogError, onReload: onReloadCatalog, defaultSurgeryExecutionId }: Props) {
   const controller = useInpatientChangeset(), [error, setError] = useState(''), [insert, setInsert] = useState<MedicationPackageInsertTarget | null>(null)
   const t = (cn: string, en: string) => locale === 'zh-CN' ? cn : en
   const disabled = write.blocked || admission.status !== 'admitted' || admission.recordStatus === 'archived' || controller?.changeset?.status === 'executing' || controller?.signMutation.isPending === true || controller?.recoverMutation.isPending === true || controller?.changesetQuery.isError === true || controller?.changesetQuery.isPending === true
@@ -58,7 +58,7 @@ function OrderComposer({ open, onOpenChange, session, admission, diagnosed, medi
         <div className="flex flex-col gap-3"><OrderSetSelectorBar draftDestination="changeset" disabled={disabled || controller?.hasPendingEditFailure === true} itemKinds={['medication', 'service']} locale={locale} target={{ scope: 'inpatient', admissionId: admission.id, ...(defaultSurgeryExecutionId ? { surgeryExecutionId: defaultSurgeryExecutionId } : {}) }} onApply={async (draft, options) => controller ? applyInpatientOrderSet(controller, draft, { surgeryExecutionId: defaultSurgeryExecutionId, reviewedKeys: options?.reviewedKeys }) : { addedCount: 0, reviewCount: 0 }} />
         <InpatientOrderDrafts session={session} medications={medications} services={services} surgeries={surgeries} locale={locale} disabled={disabled} surgeryExecutionId={defaultSurgeryExecutionId} /></div>
       </OrderComposerLayout>
-      {error || catalogError ? <Alert variant="destructive"><AlertDescription>{error || catalogError?.message}<Button variant="outline" onClick={onReload}>{t('重试加载', 'Retry loading')}</Button></AlertDescription></Alert> : null}
+      {error || catalogError ? <Alert variant="destructive"><AlertDescription>{error || catalogError?.message}<Button variant="outline" onClick={onReloadCatalog}>{t('重试加载', 'Retry loading')}</Button></AlertDescription></Alert> : null}
       {loading ? <p role="status">{t('正在读取目录', 'Loading catalog')}</p> : null}
       <OrderComposerFooter><DialogClose render={<Button variant="outline" />}>{t('完成选择', 'Done')}</DialogClose></OrderComposerFooter>
       <MedicationPackageInsertSheet locale={locale} target={insert} onClose={() => setInsert(null)} />

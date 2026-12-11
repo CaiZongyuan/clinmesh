@@ -129,7 +129,7 @@ export function InpatientDrgPanel({ admission, session, locale, write, draft, on
       <DrgChargeMix data={data} locale={locale} onOpenFees={onOpenRecord ? () => onOpenRecord('fees') : undefined} />
       {data.draft.missing.length > 0 ? <Alert><AlertDescription>{t('部分待提交项目缺少当前目录价格，请刷新目录后重新选择；本次费用预计不完整。', 'Some pending items lack current catalog prices. Refresh and select again; this estimate is incomplete.')}</AlertDescription></Alert> : null}
       {data.incompleteness.paymentReferenceMissing ? <p className="text-sm text-muted-foreground">{t('当前正式病组的医院支付参考参数不完整。', 'Hospital payment reference parameters are incomplete for the formal group.')}</p> : null}
-      {onReview && draft ? <Button disabled={write.blocked || admission.status !== 'admitted' || !reviewable} onClick={() => onReview({ fingerprint: data.fingerprint, estimatedTotalFen: data.coverage.estimatedTotalFen, drgCode: data.grouping.formal.drgCode ?? null })}>{t('审阅预计并开立医嘱', 'Review estimate and issue order')}</Button> : null}
+      {onReview && draft ? <Button data-agent-responsibility="" disabled={write.blocked || admission.status !== 'admitted' || !reviewable} onClick={() => onReview({ fingerprint: data.fingerprint, estimatedTotalFen: data.coverage.estimatedTotalFen, drgCode: data.grouping.formal.drgCode ?? null })}>{t('审阅预计并开立医嘱', 'Review estimate and issue order')}</Button> : null}
     </> : null}
     </>}
     {onReview === undefined ? <>

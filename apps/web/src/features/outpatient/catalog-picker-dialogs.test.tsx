@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { CaseLaboratoryCatalogSearch } from '@clinmesh/contracts/his'
 import type { ReferenceMedicationCatalogItem } from '@clinmesh/contracts/reference-data'
+import { clinmeshUiAgentBridge } from '../../shell/ui-agent-bridge.ts'
 import { DiagnosisCatalogPicker, LaboratoryCatalogPicker, MedicationCatalogPicker } from './catalog-picker-dialogs.tsx'
 import { DiagnosisCatalogDialog, LaboratoryCatalogDialog, MedicationCatalogDialog } from './catalog-picker.test-support.tsx'
 
@@ -42,6 +43,20 @@ function mount(items: ReferenceMedicationCatalogItem[], excludedIds = new Set<st
   return { onSearch, onSelect }
 }
 afterEach(cleanup)
+it.each(['diagnosis', 'laboratory', 'medication'] as const)('助手可重读 %s 只读目录，保留当前查询且不选择项目', async kind => {
+  const onSearch = vi.fn(), onSelect = vi.fn()
+  const search = { data: undefined, error: new Error('合成目录读取失败'), isError: true, isFetching: false, isPending: false, onSearch }
+  render(kind === 'diagnosis' ? <DiagnosisCatalogPicker excludedIds={new Set()} localCatalog={[]} locale="zh-CN" onSelect={onSelect} search={search} />
+    : kind === 'medication' ? <MedicationCatalogPicker excludedIds={new Set()} localCatalog={[]} locale="zh-CN" onSelect={onSelect} search={search} />
+      : <LaboratoryCatalogPicker locale="zh-CN" onSelect={onSelect} search={search} />)
+  const button = await screen.findByRole('button', { name: /^重试(?:目录)?$/ })
+  onSearch.mockClear()
+  const result = await clinmeshUiAgentBridge.act({ steps: [{ ref: button.textContent!, action: 'press' }] })
+  expect(result.result.ok).toBe(true)
+  expect(onSearch).toHaveBeenCalledExactlyOnceWith('', 1)
+  expect(onSelect).not.toHaveBeenCalled()
+})
+
 it('诊断候选整行选择并显示已选状态，不依赖行尾选择按钮', async () => {
   const onSelect = vi.fn()
   const diagnosis = { id: 'diagnosis-synthetic', code: 'SYN-1', nameZh: '合成诊断', nameEn: 'Synthetic diagnosis', system: 'synthetic', version: 1 }

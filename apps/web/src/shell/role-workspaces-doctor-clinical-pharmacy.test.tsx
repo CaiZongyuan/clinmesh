@@ -135,6 +135,10 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
         expect(diagGroup).toBeDefined()
         const items = Array.isArray(diagGroup?.payload.items) ? diagGroup.payload.items : []
         expect(items).toHaveLength(2)
+        expect(items).toEqual([
+          expect.objectContaining({ catalogItemId: draftEntries[0].catalogItemId, role: 'primary', note: draftEntries[0].note }),
+          expect.objectContaining({ catalogItemId: draftEntries[1].catalogItemId, role: 'secondary' }),
+        ])
         encounterVersion = '7'
         const diagnosisVersion = (diagnosis?.draftVersion ?? 0) + 1
         diagnosis = { confirmation, draftVersion: diagnosisVersion }
@@ -278,7 +282,8 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     expect(screen.queryByRole('tab', { name: '问诊记录', hidden: true })).toBeNull()
     const consultationDraft = '是否伴有夜间咳嗽？'
     const consultation = await openRoleConsultationWindow(user)
-    await user.type(within(consultation).getByRole('textbox', { name: '向患者提问' }), consultationDraft)
+    await user.click(within(consultation).getByRole('textbox', { name: '向患者提问' }))
+    await user.paste(consultationDraft)
     await user.click(screen.getByRole('button', { name: '收起问诊悬浮窗' }))
     expect(document.querySelector('.clinmesh-card-action [data-consultation-pill]')?.getAttribute('data-consultation-pill-placement')).toBe('action-bar')
     await openRoleWorkspaceTab(user, '检验检查')
@@ -294,7 +299,8 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     await user.click(await primaryComposer.findByRole('button', {
       name: '选择 流感伴其他呼吸道表现 J10.1',
     }))
-    await user.type(primaryComposer.getByLabelText('诊断备注'), '结合甲型流感抗原结果。')
+    await user.click(primaryComposer.getByLabelText('诊断备注'))
+    await user.paste('结合甲型流感抗原结果。')
     await user.click(primaryComposer.getByRole('button', { name: '加入诊断' }))
     expect(screen.getByRole('dialog')).toBeTruthy()
     const secondaryComposer = within(await screen.findByRole('dialog'))

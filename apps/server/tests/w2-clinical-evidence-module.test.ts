@@ -953,6 +953,17 @@ describe('W2-1 L2 clinical-evidence module extraction, cds prompt cards & zero t
     // ── E. Admin Exam Runner + Activation Gate (proving real DISEASE_PACK_EXAM_SCORER_PORT usage) ─
     // 1) Detaching DISEASE_PACK_EXAM_SCORER_PORT must fail closed with 503 EXAM_SCORER_UNAVAILABLE (never silent bypass)
     clinicalEvidence.attachExamScorer(undefined)
+    const activationRows = () => database.driver.prepare(`
+      SELECT activated_by_actor_id FROM disease_pack_registry_activation
+      WHERE workspace_id = 'workspace-demo' AND pack_id = 'coronary-cad'
+    `).all()
+    expect(activationRows()).toEqual([{ activated_by_actor_id: 'actor-system-background' }])
+    const rejectedActivation = await postJson(adminCookie, '/api/his/v1/admin/disease-packs/coronary-cad/activate', {
+      note: '考卷服务未连接时拒绝管理员启用',
+    })
+    expect(rejectedActivation.status).toBe(503)
+    expect(apiErrorSchema.parse(await rejectedActivation.json()).error.code).toBe('EXAM_SCORER_UNAVAILABLE')
+    expect(activationRows()).toEqual([{ activated_by_actor_id: 'actor-system-background' }])
     const detachedExamRes = await postJson(adminCookie, '/api/his/v1/admin/disease-packs/exam/run', { packId: 'coronary-cad' }, false)
     expect(detachedExamRes.status).toBe(503)
     expect(apiErrorSchema.parse(await detachedExamRes.json()).error.code).toBe('EXAM_SCORER_UNAVAILABLE')
@@ -994,6 +1005,9 @@ describe('W2-1 L2 clinical-evidence module extraction, cds prompt cards & zero t
     })
     expect(activateRes.status, await activateRes.clone().text()).toBe(200)
     expect(diseasePackActivationGateResponseSchema.parse(await activateRes.json()).activated).toBe(true)
+    const adminActor = (await identity.resolveSessionContext(new Headers({ cookie: adminCookie, ...practitionerRoleHeader(adminCookie) }))).actor
+    expect(activationRows()).toEqual([{ activated_by_actor_id: adminActor.actorId }])
+    expect(adminActor.actorId).not.toBe('actor-system-background')
 
     // ── F. ALL 5 Offline Knowledge Pipeline & Search routes ──────────────────
     const v1Doc = syntheticTestGuidelineDocSchema.parse(

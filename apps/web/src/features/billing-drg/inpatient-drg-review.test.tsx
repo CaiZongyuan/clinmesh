@@ -8,6 +8,7 @@ import { inpatientDrgReviewSchema } from '@clinmesh/contracts/inpatient-drg-revi
 import { afterEach, expect, it, vi } from 'vitest'
 import { InpatientDrgReviewDisclosure, InpatientDrgReviewPanel } from './inpatient-drg-review.tsx'
 import { useInpatientWriteIntent } from '../../shell/inpatient-write-intent.ts'
+import { clinmeshUiAgentBridge } from '../../shell/ui-agent-bridge.ts'
 import { InpatientActionOutlet, InpatientActionProvider, InpatientPrimaryAction } from '../../shell/inpatient-workspace-actions.tsx'
 
 const session: SessionContext = { actor: { actorId: 'doctor', workspaceId: 'workspace-demo', epoch: 'epoch-1', scenarioRunId: 'run-1', practitionerRoleId: 'role-doctor', roleCode: 'inpatient-doctor' }, user: { id: 'doctor', name: '住院医生', email: 'doctor@demo.clinmesh.local' }, availableRoles: [] }
@@ -27,6 +28,28 @@ function mount(currentSession = session, stay = admission, compact = false) {
   render(<QueryClientProvider client={client}><Harness /></QueryClientProvider>)
   return navigate
 }
+
+it.each([['需要跟进', 'in-progress'], ['复查最新业务记录', 'recheck']] as const)('助手拒绝真实术后处置「%s」，人工操作仍提交原命令', async (label, action) => {
+  const posts: { path: string; body: unknown }[] = []
+  vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
+    if (path.endsWith('/api/auth/context')) return Response.json(session)
+    if (init?.method === 'POST') {
+      posts.push({ path, body: JSON.parse(String(init.body)) })
+      return Response.json({ data: review, auditId: 'audit-human', requestId: 'receipt-human', effects: [], warnings: [] })
+    }
+    if (path.endsWith('/drg/review')) return Response.json(review)
+    return Response.json({ error: { code: 'UNAVAILABLE', message: '合成次级资料未准备' } }, { status: 503 })
+  }))
+  mount()
+  const button = await screen.findByRole('button', { name: label })
+  expect(button).toHaveProperty('disabled', false)
+  const result = await clinmeshUiAgentBridge.act({ steps: [{ ref: label, action: 'press' }] })
+  expect(result.result.ok).toBe(false)
+  expect(posts).toEqual([])
+  expect(button.getAttribute('data-agent-highlight')).toBe('true')
+  await userEvent.setup().click(button)
+  await waitFor(() => expect(posts).toEqual([{ path: `/api/his/v1/inpatient/admissions/${admission.id}/drg/review/todos/act`, body: expect.objectContaining({ input: expect.objectContaining({ todoId: todo.id, action }) }) }]))
+})
 
 it('医生术后待办直接可处理，来源与已解决历史按需打开且焦点归还', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ...review, summary: { ...review.summary, projectedTotalFen: 220000 },
