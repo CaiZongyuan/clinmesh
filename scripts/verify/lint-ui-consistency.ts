@@ -5,12 +5,23 @@ import { fileURLToPath } from 'node:url'
 export interface UiConsistencyViolation {
   readonly file: string
   readonly line: number
-  readonly rule: 'no-bare-html-control' | 'no-direct-ui-sdk-import' | 'no-hardcoded-color'
+  readonly rule: 'no-bare-html-control' | 'no-direct-ui-sdk-import' | 'no-hardcoded-color' | 'no-clinical-internal-copy'
   readonly detail: string
 }
 
 const REPO_ROOT = resolve(import.meta.dirname, '../..')
 const SCAN_ROOT = join(REPO_ROOT, 'apps', 'web', 'src')
+
+const DOCTOR_CLINICAL_COPY_FILES = new Set([
+  'apps/web/src/features/inpatient/inpatient-clinical.tsx',
+  'apps/web/src/features/inpatient/inpatient-discharge.tsx',
+  'apps/web/src/features/inpatient/inpatient-discharge-draft.tsx',
+  'apps/web/src/features/inpatient/inpatient-patient-workspace.tsx',
+  'apps/web/src/features/pharmacy/inpatient-order-composer.tsx',
+  'apps/web/src/features/pharmacy/inpatient-stop-draft.tsx',
+  'apps/web/src/features/diagnostics/inpatient-investigation-composer.tsx',
+])
+const INTERNAL_CLINICAL_COPY_RE = /免责(?:声明|说明|标签)|仿真(?:环境|用语)?|合成价目|未核实|内部编号|FHIR\s*(?:引用|Reference)|AI 用量/g
 
 const BARE_CONTROL_RE = /<(button|input|textarea|select)(?=[\s>/]|$)/g
 const DIRECT_UI_SDK_IMPORT_RE =
@@ -52,6 +63,12 @@ export function scanUiConsistencySource(relPath: string, raw: string): UiConsist
 
   lines.forEach((line, index) => {
     const lineNumber = index + 1
+
+    if (DOCTOR_CLINICAL_COPY_FILES.has(relPath)) {
+      for (const match of line.matchAll(INTERNAL_CLINICAL_COPY_RE)) {
+        violations.push({ file: relPath, line: lineNumber, rule: 'no-clinical-internal-copy', detail: `Clinical copy '${match[0]}' is disallowed on the inpatient doctor surface.` })
+      }
+    }
 
     if (isTsx) {
       for (const match of line.matchAll(BARE_CONTROL_RE)) {

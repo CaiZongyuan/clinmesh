@@ -1,3 +1,4 @@
+import { reviewInpatientChangeset } from './inpatient-changeset.fixture.ts'
 import type { Locator, Page } from '@playwright/test'
 import { inpatientFullClinicalSchema } from '@clinmesh/contracts/inpatient-clinical'
 import { inpatientSurgeryCatalogSchema } from '@clinmesh/contracts/inpatient-surgery'
@@ -38,13 +39,8 @@ export async function runInpatientDoctorPages(page: Page, app: { origin: string;
       await expectBefore(panel.getByRole('region', { name: '住院诊断摘要', exact: true }), panel.getByRole('region', { name: '住院医嘱', exact: true }))
       await expect(page.getByRole('button', { name: '开立医嘱', exact: true })).toBeVisible()
       await expect(panel.getByLabel('医嘱项目', { exact: true })).toHaveCount(0)
-      const recordsTrigger = panel.getByRole('button', { name: /^执行记录 \(\d+\)$/ })
-      await recordsTrigger.click()
-      const records = page.getByRole('dialog', { name: /执行记录/ })
-      await expect(records).toContainText('暂无执行记录')
-      await page.keyboard.press('Escape')
-      await expect(records).toHaveCount(0)
-      await expect(recordsTrigger).toBeFocused()
+      await expect(panel.getByRole('button', { name: /^执行记录 \(\d+\)$/ })).toHaveCount(0)
+      await expect(page.getByRole('dialog', { name: /执行记录/ })).toHaveCount(0)
       const editor = page.getByRole('dialog', { name: '修改住院诊断', exact: true })
       await expect(editor).toHaveCount(0)
       await panel.getByRole('button', { name: '修改诊断', exact: true }).click()
@@ -55,12 +51,12 @@ export async function runInpatientDoctorPages(page: Page, app: { origin: string;
       await expect(editor.getByLabel('搜索诊断名称或编码', { exact: true })).toHaveValue('合成未提交检索')
       await editor.getByRole('button', { name: '取消', exact: true }).click()
     } else if (stage === '检查检验') {
-      await expectBefore(panel.getByText('暂无检查检验申请', { exact: true }), panel.getByRole('button', { name: '开立住院检查', exact: true }))
+      await expectBefore(panel.getByText('暂无检查检验申请', { exact: true }), page.getByRole('button', { name: '开立住院检查', exact: true }))
       const composer = page.getByRole('dialog', { name: '开立住院检查', exact: true })
       await expect(composer).toHaveCount(0)
-      await panel.getByRole('button', { name: '开立住院检查', exact: true }).click()
+      await page.getByRole('button', { name: '开立住院检查', exact: true }).click()
       await expect(composer.getByLabel('搜索检查检验目录', { exact: true })).toBeVisible()
-      await composer.getByRole('button', { name: '关闭', exact: true }).click()
+      await composer.getByRole('button', { name: '完成选择', exact: true }).click()
       await expect(composer).toHaveCount(0)
     } else if (stage === '手术') {
       const selection = panel.getByRole('region', { name: '选型参数', exact: true })
@@ -90,8 +86,10 @@ export async function runInpatientDoctorPages(page: Page, app: { origin: string;
       await expect(panel.getByLabel('出院处理说明', { exact: true })).toBeVisible()
       await expect(panel.getByLabel('离院方式', { exact: true })).toHaveCount(0)
       await panel.getByLabel('出院处理说明', { exact: true }).fill('合成出院说明草稿')
-      await expect(page.getByRole('button', { name: '开出院医嘱', exact: true })).toBeVisible()
-      await expect(page.getByRole('button', { name: '开出院医嘱', exact: true })).toBeDisabled()
+      await expect(page.getByRole('button', { name: '开出院医嘱', exact: true })).toHaveCount(0)
+      const { summary, confirm } = await reviewInpatientChangeset(page, 1)
+      await expect(confirm).toBeDisabled()
+      await summary.getByRole('button', { name: '返回修改', exact: true }).click()
       await expect(panel.getByRole('region', { name: '开出院医嘱前', exact: true })).toContainText(`${procedure.coding.display}（${procedure.coding.code}）尚未实施或取消`)
       await expect(panel.getByRole('region', { name: '开出院医嘱前', exact: true })).toContainText('在用医嘱')
       await panel.getByRole('button', { name: '去手术', exact: true }).click()

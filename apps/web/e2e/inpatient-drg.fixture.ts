@@ -13,6 +13,7 @@ import { syntheticDrgIdentity, syntheticDrgSource } from '../../server/tests/fix
 import { runReferenceDatabaseCli } from '../../server/src/reference-database-cli.ts'
 import { syntheticNhsaMedicationProductSnapshot } from '../../server/src/modules/hospital-catalog/index.ts'
 import { syntheticNhcMedicalServiceSnapshot, syntheticWstValueSetSnapshot } from '../../server/src/modules/hospital-catalog/index.ts'
+import { signInpatientFixtureDraft } from './inpatient-changeset.fixture.ts'
 import { expect, test as base } from './fixtures.ts'
 import { currentRoleHeader } from './request-role.ts'
 
@@ -34,7 +35,7 @@ export const test = base.extend({ browserApp: async ({ webRoot }, use) => {
     await runReferenceDatabaseCli(['migrate', '--database', referenceDatabasePath])
     await runReferenceDatabaseCli(['import', '--database', referenceDatabasePath, '--manifest', join(directory, 'release.json')])
     await writeDrgBrowserRules(drgRulesDirectory)
-    app = await startBrowserServer(webRoot, { referenceDatabasePath, activeReferenceReleaseId: 'synthetic-drg-browser', drgRulesDirectory, autoDispatchIntervalMs: 250 })
+    app = await startBrowserServer(webRoot, { extraEnabledModules: ['clinical-proposal'], referenceDatabasePath, activeReferenceReleaseId: 'synthetic-drg-browser', drgRulesDirectory, autoDispatchIntervalMs: 250 })
     await use(app)
   } finally { try { await app?.close() } finally { await rm(directory, { recursive: true, force: true }) } }
 } })
@@ -90,8 +91,8 @@ export async function createDrgBrowserPatient(page: Pick<Page, 'request'>, app: 
 }
 
 export async function submitDrgBrowserPatient(s: Awaited<ReturnType<typeof createDrgBrowserPatient>>) {
-  const current = inpatientDetailSchema.parse(await (await s.api.get(s.path)).json()).admission
-  const issued = inpatientCommandResponseSchema.parse(await (await s.api.post(`${s.path}/discharge/issue`, { encounterVersion: current.versionId, reason: '合成治疗完成' })).json()).data.admission
+  await signInpatientFixtureDraft(s.api, s.admissionId, { groupKind: 'inpatient-discharge', action: 'patch', operations: [{ kind: 'set', fieldPath: 'inpatientDischarge.reason', value: '合成治疗完成' }] })
+  const issued = inpatientDetailSchema.parse(await (await s.api.get(s.path)).json()).admission
   await s.api.login('ward-nurse')
   expect((await s.api.post(`${s.path}/discharge/depart`, { encounterVersion: issued.versionId, reason: '合成出区核对', departureMethod: 'home' })).status()).toBe(200)
   await s.api.login('cashier')

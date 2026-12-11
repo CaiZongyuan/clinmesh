@@ -32,10 +32,10 @@ async function captureFactory(page: Page, info: TestInfo, origin: string, screen
     async capture(stage: string, nextAction?: string) {
       const captureStage = screenshots && (!process.env.CLINMESH_SURGERY_FLOW_CAPTURE_STAGES || process.env.CLINMESH_SURGERY_FLOW_CAPTURE_STAGES.split(',').includes(stage))
       if (nextAction) {
-        await expect(page.locator('.clinmesh-inpatient-turn')).toContainText(nextAction)
+        await expect(page.locator('.clinmesh-inpatient-turn')).toHaveCount(0)
         await expect(actions(page).getByRole('button', { name: nextAction, exact: true })).toBeVisible()
       }
-      await expect(page.locator('.clinmesh-inpatient-head .clinmesh-inpatient-drg-progress')).toBeVisible()
+      await expect(page.locator('.clinmesh-inpatient-head .clinmesh-inpatient-drg-progress')).toHaveCount(0)
       if (process.env.CLINMESH_SURGERY_FLOW_FULL_MATRIX !== '1' && !['running', 'completion', 'postoperative'].includes(stage)) return
       for (const width of [1600, 1280]) for (const theme of ['light', 'dark']) {
         const height = width === 1600 ? 1000 : 800, hostWidth = surface ? width - 56 - (width === 1600 ? 443 : 398) : width
@@ -207,7 +207,10 @@ export async function runSurgeryFlowJourney(page: Page, app: PciAiBrowserApp, in
     const reservations = await f.read('inpatient-doctor', `${stay.path}/material-reservations`, inpatientMaterialReservationListSchema)
     expect(reservations.reservations.find(item => item.requestId === planned.id && item.materialId === 'hospital-material-pci-guidewire')).toMatchObject({ consumedQuantity: 1, remainingQuantity: 0 })
     const simulation = inpatientDrgSimulationSchema.parse(await (await f.request('inpatient-doctor', `${stay.path}/drg/simulation`, {})).json())
-    await expect(page.getByRole('button', { name: 'DRG 费用进度，点击查看 DRG 预分组', exact: true })).toContainText(`已用 ${money(simulation.formal.chargesFen)}`)
+    await expect(page.getByRole('button', { name: 'DRG 费用进度，点击查看 DRG 预分组', exact: true })).toHaveCount(0)
+    await selectInpatientStage(page, 'DRG 预分组')
+    await expect(page.getByRole('region', { name: '费用与支付参考', exact: true })).toContainText(money(simulation.formal.chargesFen))
+    await selectInpatientStage(page, '手术')
     for (const id of ['hospital-material-pci-guiding-catheter', 'hospital-material-pci-balloon', 'hospital-material-pci-stent']) {
       const material = catalog.materials.find(item => item.id === id)
       if (!material || !('chargeDefinition' in material)) throw new Error(`Missing synthetic material ${id}`)
@@ -234,9 +237,16 @@ export async function runSurgeryFlowJourney(page: Page, app: PciAiBrowserApp, in
     await expect(postoperative.getByRole('list', { name: '术后核查清单', exact: true }).getByRole('listitem')).toHaveCount(1)
     await expect(postoperative.getByText(/^阶段正式收费|^含医生已有后续治疗计划|^术后分析已就绪/)).toHaveCount(0)
     const progress = page.getByRole('button', { name: 'DRG 费用进度，点击查看 DRG 预分组', exact: true })
-    await expect(progress).toContainText('术后预计 FM39')
-    await expect(progress).toContainText('待确认主操作')
-    await expect(progress).toContainText('支付参考 ¥12,000.00')
+    await expect(progress).toHaveCount(0)
+    const postoperativeCosts = inpatientDrgSimulationSchema.parse(await (await f.request('inpatient-doctor', `${stay.path}/drg/simulation`, {})).json())
+    expect(postoperativeCosts.postoperativeEstimate?.grouping?.drgCode).toBe('FM39')
+    expect(postoperativeCosts.postoperativeEstimate?.paymentReference?.referenceFen).toBe(1200000)
+    expect(postoperativeCosts.grouping.formal.drgCode).toBe('FM59')
+    expect(postoperativeCosts.paymentReference?.referenceFen).toBe(400000)
+    await selectInpatientStage(page, 'DRG 预分组')
+    await expect(page.getByRole('tabpanel', { name: 'DRG 预分组', exact: true })).toContainText('FM59')
+    await expect(page.getByRole('tabpanel', { name: 'DRG 预分组', exact: true })).toContainText('¥4,000.00')
+    await selectInpatientStage(page, '手术')
     await expect(postoperative.getByRole('listitem')).toContainText('术中多用 1 根，分支保护；已在登记时说明，无需进一步处理。')
     await expect(postoperative.getByRole('listitem')).not.toContainText('需术者核实额外用途')
     await page.evaluate(() => sessionStorage.clear())
@@ -244,7 +254,8 @@ export async function runSurgeryFlowJourney(page: Page, app: PciAiBrowserApp, in
     const surgeryTab = page.getByRole('tab', { name: '手术', exact: true })
     await expect(surgeryTab).toHaveAttribute('aria-selected', 'true')
     await expect(surgeryTab).toHaveAccessibleDescription(/待办 1 项/)
-    await expect(page.locator('.clinmesh-inpatient-turn')).toContainText('确认术后核查差异')
+    await expect(page.locator('.clinmesh-inpatient-turn')).toHaveCount(0)
+    await expect(actions(page).getByRole('button', { name: '一次全部确认', exact: true })).toBeEnabled()
     await expect(postoperative.getByRole('listitem')).toContainText('术中多用 1 根，分支保护；已在登记时说明，无需进一步处理。')
     await capture.capture('postoperative')
     const finding = postoperative.getByRole('listitem')
@@ -270,7 +281,7 @@ export async function runSurgeryFlowJourney(page: Page, app: PciAiBrowserApp, in
     await expect(actions(page).getByRole('button', { name: '一次全部确认', exact: true })).toHaveCount(0)
     await expect(postoperative.getByRole('textbox', { name: '待办处理说明', exact: true })).toHaveCount(0)
     expect((await f.read('inpatient-doctor', `${stay.path}/drg/review`, inpatientDrgReviewSchema)).todos.find(item => item.requestId === planned.id)?.reason).toBe('分支保护已按本笔登记核实，无需后续处理。')
-    await expect(page.getByRole('tab', { name: '手术', exact: true })).toHaveAccessibleDescription(/待办 0 项/)
+    await expect(page.getByRole('tab', { name: '手术', exact: true })).toHaveAccessibleDescription('')
     await expect(page.getByRole('tab', { name: '手术', exact: true }).getByText(/^\d+$/)).toHaveCount(0)
     await requestPciAiSurgery(page, app, stay.path, '36.0700', '合成下一台手术计划')
     await expect(postoperative).toHaveCount(0)

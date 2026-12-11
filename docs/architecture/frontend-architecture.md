@@ -71,7 +71,8 @@ packages/agent-mirage    ──> packages/contracts
 
 - **TanStack Query** 是服务端状态的唯一客户端缓存；Command 成功后精确失效相关 Query，并结合聚焦刷新和短间隔轮询同步跨岗位状态。
 - **Zustand** 只保存纯客户端视图状态（队列收起、页签、空间路径记忆、按身份隔离的门诊／住院模式、外观与 Agent Presence 覆盖层瞬时态），绝不镜像服务端业务 payload。
-- **未提交批量私稿与持久写意图** 保存在经结构校验的 `sessionStorage`，按账号、完整 Actor 上下文、患者与就诊隔离，退出登录时执行待清理阻断，详见[浏览器未提交私稿](storage.md#浏览器未提交私稿)与[连续办理与原回执恢复决策](../decisions/implemented/architecture/2026-11-10-clinical-batch-draft-and-receipt-recovery.md)。
+- **住院医生待签批变更（`features/clinical-proposal/`）**：同一次住院的普通医嘱、停嘱、检查、术后重整与出院共用服务端待签批变更及底部签批栏，服务端快照由 TanStack Query 持有。客户端仅暂存尚未保存的输入意图、选择与定位状态；保存失败必须处理后再预演，重试不覆盖后来已经保存的字段。助手草稿原位采纳或丢弃，单轨字段禁止表单代填，回执定位和后台刷新保持输入焦点。业务执行与恢复合同见[处方与医嘱](orders-and-pharmacy.md#住院长期与临时医嘱生命周期)及[住院单轨签批决策](../decisions/implemented/architecture/2026-12-11-inpatient-single-track-and-investigation-actions.md)。
+- **其余未提交批量私稿与持久写意图** 保存在经结构校验的 `sessionStorage`，按账号、完整 Actor 上下文、患者与就诊隔离，退出登录时执行待清理阻断，详见[浏览器未提交私稿](storage.md#浏览器未提交私稿)与[连续办理与原回执恢复决策](../decisions/implemented/architecture/2026-11-10-clinical-batch-draft-and-receipt-recovery.md)。
 - **临床助手会话流** 由服务端 `pi-durable` 持久保存并通过 SSE 推送权威快照，前端仅持有当前选中会话与输入框草稿，不建立第二份会话真源。
 - 首诊与复诊提交时固定目标病例，导航仅在原工作台仍挂载且仍选中该病例时执行；会导航、支付、发药、退费或确认的流程一律等待服务端成功后再清理本地状态。
 

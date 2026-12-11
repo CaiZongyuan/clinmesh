@@ -24,6 +24,8 @@ import { authoredCasePackSummarySchema, startSyntheticInpatientCaseResponseSchem
 import { startSyntheticCaseResultSchema } from '@clinmesh/contracts/scenario'
 import { openBillingDetails } from './billing-payments.fixture.ts'
 import { expect, test, type PciBrowserApp } from './inpatient-pci.fixture.ts'
+import { previewClinicalChangesetSignResponseSchema } from '@clinmesh/contracts/clinical-proposal'
+import { reviewInpatientChangeset } from './inpatient-changeset.fixture.ts'
 import { openInpatientDisclosure, selectInpatientStage } from './inpatient-ui.ts'
 import { currentRoleHeader } from './request-role.ts'
 import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
@@ -291,21 +293,30 @@ test('专病临床内核最小前端入口回归：五例病例包准备、住�
   await composer.getByRole('combobox', { name: '专病组套', exact: true }).click()
   await page.getByRole('option', { name: '冠心病/PCI 二级预防', exact: true }).click()
   await composer.getByRole('button', { name: '套用专病组套', exact: true }).click()
-  await expect(composer.getByRole('status').filter({ hasText: '已套用「冠心病/PCI 二级预防」' })).toBeVisible()
+  await expect(composer.getByRole('status')).toContainText('已读取「冠心病/PCI 二级预防」：加入待签批 5 项')
+  await expect(composer.getByRole('region', { name: /^待签批：/ })).toHaveCount(5)
   await page.keyboard.press('Escape')
   await expect(composer).toBeHidden()
 
   // 409 Clinical Override confirmation on inpatient discharge gate (`DISCHARGE_ANTIPLATELET_MISSING` + `DISCHARGE_STATIN_MISSING`)
   await selectInpatientStage(page, '出院')
   await page.getByLabel('出院处理说明', { exact: true }).fill('患者冠脉情况稳定，拟办理出院门诊衔接')
-  await page.getByRole('button', { name: '开出院医嘱', exact: true }).click()
-  const alertRegion = page.getByRole('region', { name: '临床质控警示', exact: true })
-  await expect(alertRegion).toBeVisible()
-  await expect(alertRegion).toContainText('DISCHARGE_ANTIPLATELET_MISSING')
-  await alertRegion.getByLabel('受控越权原因').click()
-  await page.getByRole('option', { name: '已核对外院或床旁近期检查结果' }).click()
-  await alertRegion.getByLabel('医学说明（至少 4 字）').fill('院外自带规律双抗与他汀药物，出院当日即转门诊续方')
-  await alertRegion.getByRole('button', { name: '登记说明并重新提交', exact: true }).click()
+  const signBar = page.locator('[data-changeset-sign-bar="true"]')
+  await signBar.getByRole('button', { name: '选择签批项', exact: true }).click()
+  await expect(signBar.getByRole('checkbox', { name: '出院医嘱', exact: true })).toBeVisible()
+  for (const checkbox of await signBar.getByRole('checkbox').all()) {
+    if (await checkbox.getAttribute('aria-label') !== '出院医嘱') await checkbox.uncheck()
+  }
+  const previewResponse = page.waitForResponse(response => response.url().endsWith('/clinical-changesets/actions/preview-sign') && response.request().method() === 'POST')
+  const { summary, confirm } = await reviewInpatientChangeset(page, 1)
+  const preview = previewClinicalChangesetSignResponseSchema.parse(await (await previewResponse).json())
+  expect(preview.groups.flatMap(group => group.issues.map(issue => issue.code))).toEqual(expect.arrayContaining(['DISCHARGE_ANTIPLATELET_MISSING', 'DISCHARGE_STATIN_MISSING']))
+  await expect(summary).toBeVisible()
+  await expect(confirm).toBeDisabled()
+  await summary.getByLabel('临床放行原因', { exact: true }).click()
+  await page.getByRole('option', { name: '已核实院外检查结果', exact: true }).click()
+  await summary.getByLabel('临床放行说明', { exact: true }).fill('院外自带规律双抗与他汀药物，出院当日即转门诊续方')
+  await confirm.click()
   await expect(page.getByRole('region', { name: '当前住院患者', exact: true })).toContainText('待出院')
 
   // 3. Mixed-tier (甲/乙/丙) outpatient prescription insurance breakdown in Cashier `/billing`

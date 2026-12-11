@@ -1,3 +1,4 @@
+import { signInpatientChangeset } from './inpatient-changeset.fixture.ts'
 import { expectInpatientBedCleared } from './inpatient-clearance.fixture.ts'
 import { selectWorkspaceMode, selectInpatientStage } from './inpatient-ui.ts'
 import { createHash, randomUUID } from 'node:crypto'
@@ -18,7 +19,7 @@ const test = base.extend({ browserApp: async ({ webRoot }, use) => {
     await writeFile(join(directory, 'release.json'), JSON.stringify({ releaseId: 'synthetic-record-reference', schemaVersion: '1', createdAt: '2026-08-28T00:00:00.000Z', sources: [{ sourceId: 'synthetic-clinical', artifactPath: 'reference.json', acquisitionMethod: 'generated', checksum: createHash('sha256').update(artifact).digest('hex'), licenseId: 'CC0-1.0', retrievedAt: '2026-08-28T00:00:00.000Z', sourceUrl: 'https://example.test/clinical', upstreamVersion: '2022' }] }))
     await runReferenceDatabaseCli(['migrate', '--database', database])
     await runReferenceDatabaseCli(['import', '--database', database, '--manifest', join(directory, 'release.json')])
-    const app = await startBrowserServer(webRoot, { referenceDatabasePath: database, activeReferenceReleaseId: 'synthetic-record-reference' })
+    const app = await startBrowserServer(webRoot, { extraEnabledModules: ['clinical-proposal'], referenceDatabasePath: database, activeReferenceReleaseId: 'synthetic-record-reference' })
     try {
       await use(app)
     }
@@ -72,8 +73,8 @@ test('真实首页提交丢回执恢复、编码退回修订与归档，Scenario
   await expect(page.getByRole('region', { name: '住院诊断摘要', exact: true }).locator('.clinmesh-inpatient-diagnosis-line').filter({ hasText: '合成临床版高血压' })).toBeVisible()
   await selectInpatientStage(page, "出院")
   await page.getByLabel('出院处理说明', { exact: true }).fill('本次治疗完成')
-  await page.getByRole('button', { name: '开出院医嘱', exact: true }).click()
-  await expect(page.getByRole('button', { name: '开出院医嘱', exact: true })).toHaveCount(0)
+  await signInpatientChangeset(page, 1)
+  await expect(page.getByRole('region', { name: '当前住院患者', exact: true })).toContainText('待出院')
   await login('ward-nurse')
   await select()
   await page.getByLabel('出院处理说明', { exact: true }).fill('出区核对完成')

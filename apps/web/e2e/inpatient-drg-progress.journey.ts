@@ -13,15 +13,20 @@ export async function runDrgProgressJourney(page: Page, app: { origin: string; p
   await mount()
   await openQueue(page)
   await page.getByRole('button', { name: `查看${s.name}`, exact: true }).click()
-  const header = page.getByRole('button', { name: 'DRG 费用进度，点击查看 DRG 预分组', exact: true })
-  await expect(header).toContainText('当前病组 RA15')
-  await expect(header).toContainText('支付参考 ¥3,000.00')
+  const patient = page.getByRole('region', { name: '当前住院患者', exact: true })
+  const header = patient.getByRole('button', { name: 'DRG 费用进度，点击查看 DRG 预分组', exact: true })
+  await expect.poll(async () => {
+    const initial = inpatientDrgSimulationSchema.parse(await (await s.api.post(`${s.path}/drg/simulation`, {})).json())
+    return [initial.grouping.formal?.drgCode, initial.paymentReference?.referenceFen]
+  }).toEqual(['RA15', 300000])
   for (const name of ['诊断医嘱', '检查检验', '手术', 'DRG 预分组', '出院', '病案']) {
     await selectInpatientStage(page, name)
-    await expect(header).toBeVisible()
+    await expect(header).toHaveCount(0)
   }
-  await header.click()
+  await selectInpatientStage(page, 'DRG 预分组')
   await expect(page.getByRole('tab', { name: 'DRG 预分组', exact: true })).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByRole('tabpanel', { name: 'DRG 预分组', exact: true })).toContainText('RA15')
+  await expect(page.getByRole('region', { name: '费用与支付参考', exact: true })).toContainText('¥3,000.00')
   const workspace = page.locator('.clinmesh-card-workspace')
   for (const host of [1600, 1280]) for (const theme of ['light', 'dark']) {
     await page.setViewportSize({ width: host, height: host === 1600 ? 1000 : 800 })
@@ -30,17 +35,14 @@ export async function runDrgProgressJourney(page: Page, app: { origin: string; p
     await page.locator('.clinmesh-web-root').evaluate((element, value) => {
       element.classList.toggle('dark', value === 'dark'); element.setAttribute('data-theme', value); element.setAttribute('data-font-size', 'standard')
     }, theme)
-    await expect.poll(() => header.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1)
-    const bounds = await header.evaluate(element => {
-      const box = element.getBoundingClientRect(), texts: string[] = []
-      for (const child of element.querySelectorAll('b')) {
-        const range = document.createRange(); range.selectNodeContents(child)
-        for (const rect of range.getClientRects()) if (rect.left < box.left - 1 || rect.right > box.right + 1) texts.push(child.textContent ?? '')
-      }
-      return texts
+    await expect.poll(() => patient.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1)
+    const bounds = await patient.getByRole('heading', { name: s.name, exact: true }).evaluate(element => {
+      const box = element.getBoundingClientRect(), parent = element.closest('[aria-label="当前住院患者"]')!.getBoundingClientRect()
+      return { left: box.left - parent.left, right: box.right - parent.right }
     })
-    expect(bounds).toEqual([])
-    await header.screenshot({ path: info.outputPath(`drg-progress-${host}-${theme}.png`), animations: 'disabled' })
+    expect(bounds.left).toBeGreaterThanOrEqual(-1)
+    expect(bounds.right).toBeLessThanOrEqual(1)
+    await patient.screenshot({ path: info.outputPath(`drg-progress-${host}-${theme}.png`), animations: 'disabled' })
   }
   // 本计划的进行中事实继续参与预计分组；登记后费用在一次刷新周期内更新。
   const before = inpatientSurgerySchema.parse(await (await s.api.get(`${s.path}/surgeries`)).json())
@@ -63,15 +65,16 @@ export async function runDrgProgressJourney(page: Page, app: { origin: string; p
   const running = inpatientSurgeryResponseSchema.parse(await (await s.api.post(`${s.path}/surgeries/start`, {
     requestId: current.id, expectedRequestVersion: current.version, procedureId: 'hospital-surgery-1', catalogVersion: 1, note: '合成开始手术',
   })).json()).data
-  await expect(header).toContainText('按计划手术预计 RA25')
-  await expect(header).toContainText('暂无支付参考')
+  await expect(header).toHaveCount(0)
+  await expect(page.getByRole('tabpanel', { name: 'DRG 预分组', exact: true })).toContainText('RA25')
   const record = await s.api.post(`${s.path}/surgeries/record-material`, {
     requestId: current.id, expectedRequestVersion: running.requests[0]!.version, executionId: running.inProgress[0]!.id,
     material: { materialId: 'hospital-material-balloon', catalogVersion: 1, quantity: 1 }, note: '合成实际使用一只球囊',
   })
   expect(record.status()).toBe(200)
   const simulation = inpatientDrgSimulationSchema.parse(await (await s.api.post(`${s.path}/drg/simulation`, {})).json())
-  await expect(header).toContainText(`已用 ${money(simulation.formal.chargesFen)}`)
+  await expect(header).toHaveCount(0)
+  expect(simulation.formal.chargesFen).toBeGreaterThan(0)
   await expect(page.getByRole('region', { name: '费用与支付参考', exact: true })).toContainText(money(simulation.formal.chargesFen))
   await s.api.login('ward-nurse')
   await mount()

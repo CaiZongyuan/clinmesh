@@ -1,3 +1,4 @@
+import { reviewInpatientChangeset } from './inpatient-changeset.fixture.ts'
 import { expect, type Page } from '@playwright/test'
 import { inpatientDetailSchema } from '@clinmesh/contracts/inpatient'
 import { inpatientFullClinicalSchema } from '@clinmesh/contracts/inpatient-clinical'
@@ -131,14 +132,15 @@ export async function runPciBrowserJourney(page: Page, app: PciBrowserApp, open:
   await expect(drg).toContainText('¥4,196.18')
   await stage("出院")
   await page.getByLabel('出院处理说明', { exact: true }).fill('合成PCI临床治疗完成')
-  await page.getByRole('button', { name: '开出院医嘱', exact: true }).click()
-  const dischargeQualityAlert = page.getByRole('region', { name: '临床质控警示', exact: true })
-  await expect(dischargeQualityAlert).toContainText('DISCHARGE_ANTIPLATELET_MISSING')
-  await expect(dischargeQualityAlert).toContainText('DISCHARGE_STATIN_MISSING')
-  await dischargeQualityAlert.getByLabel('受控越权原因', { exact: true }).click()
-  await page.getByRole('option', { name: '已同步开立检查并安排复诊随访', exact: true }).click()
-  await dischargeQualityAlert.getByLabel('医学说明（至少 4 字）', { exact: true }).fill('院内已完成临时抗栓与调脂给药，出院带药于随访门诊衔接')
-  await dischargeQualityAlert.getByRole('button', { name: '登记说明并重新提交', exact: true }).click()
+  const { summary: dischargeQualityAlert, confirm: confirmDischarge } = await reviewInpatientChangeset(page, 1)
+  await expect(dischargeQualityAlert.getByText('需确认提示', { exact: true })).toBeVisible()
+  await expect(confirmDischarge).toBeDisabled()
+  await dischargeQualityAlert.getByRole('combobox', { name: '临床放行原因', exact: true }).click()
+  await page.getByRole('option', { name: '结果待回并将随访复核', exact: true }).click()
+  await dischargeQualityAlert.getByRole('textbox', { name: '临床放行说明', exact: true }).fill('院内已完成临时抗栓与调脂给药，出院带药于随访门诊衔接')
+  const signingDischarge = page.waitForRequest(request => request.url().endsWith('/api/his/v1/clinical-changesets/actions/sign'))
+  await confirmDischarge.click()
+  expect((await signingDischarge).postDataJSON().input.groupOverrides[0].override.acknowledgedAlerts).toEqual(expect.arrayContaining(['DISCHARGE_ANTIPLATELET_MISSING', 'DISCHARGE_STATIN_MISSING']))
   await expect.poll(async () => (await s.read('ward-nurse', stay.path, inpatientDetailSchema)).admission.status).toBe('discharge-pending')
   await open('ward-nurse', admission.patientName)
   await stage("出院")

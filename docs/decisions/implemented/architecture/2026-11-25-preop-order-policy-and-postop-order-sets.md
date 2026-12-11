@@ -12,6 +12,8 @@ Status: implemented
 
 ## Decision
 
+术后重整的浏览器私稿与弹窗直接提交方式已由[住院单轨草稿与签批决策](2026-12-11-inpatient-single-track-and-investigation-actions.md)替代；本记录的围术期停续策略、预筛优先级与手术关联合同继续适用。
+
 建立以手术通知单 `preopOrderPolicy` 驱动的围术期医嘱停续闭环，并在共享 `Order Set Template` 引擎与住院界面上提供零新写 Command 的术后医嘱重整统一编排器：
 
 - **手术通知单显式声明术前医嘱停续策略（`preopOrderPolicy`）**：`inpatient.surgery.request`（v6）新增必填字段 `preopOrderPolicy: 'continue-active' | 'stop-on-completion'`，落库至 `inpatient_surgery_request.preop_order_policy`（迁移 `0123_surgery-preop-policy-and-postop-investigations.sql`）并写入 FHIR R5 `ServiceRequest.orderDetail`（`preop-order-policy` 参数），保持与 `inpatient-material-estimate` 基准指纹、`consentConfirmation.document` 及病案首页 `sourcesHash` 严格正交零漂移。前端申请对话框按麻醉方式与术式编码自动推荐默认策略（PCI／局麻推荐 `continue-active`，全麻／普外推荐 `stop-on-completion`）并允许医生显式覆写。

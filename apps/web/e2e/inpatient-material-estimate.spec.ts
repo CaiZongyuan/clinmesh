@@ -1,3 +1,4 @@
+import { inpatientMaterialEstimatesSchema } from '@clinmesh/contracts/inpatient-material-estimate'
 import { selectInpatientStage } from './inpatient-ui.ts'
 import { runMaterialEstimateDraftRecoveryJourney, runMaterialEstimateJourney } from './inpatient-material-estimate.journey.ts'
 import { inpatientMaterialReservationListSchema } from '@clinmesh/contracts/inpatient-drg-simulation'
@@ -19,12 +20,10 @@ test('模型结果未知显示原尝试恢复入口，刷新与只读浏览均�
   const panel = page.getByRole('region', { name: '手术耗材', exact: true })
   await expect(panel).toContainText('助手这次未能预填耗材，请直接填写。')
   await expect(page.getByRole('region', { name: '当前操作', exact: true }).getByRole('button', { name: '确认手术耗材', exact: true })).toBeDisabled()
-  await panel.getByRole('button', { name: '查看原因', exact: true }).click()
-  const usageDialog = page.getByRole('dialog', { name: '本次住院 AI 用量', exact: true })
-  const usage = usageDialog.getByRole('region', { name: '本次住院AI用量', exact: true })
-  await expect(usage.getByLabel('实际AI请求数', { exact: true })).toHaveText('1')
-  await expect(usage).toContainText('结果未知 1')
-  await usageDialog.getByRole('button', { name: '关闭', exact: true }).click()
+  await expect(panel.getByRole('button', { name: '查看原因', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('dialog', { name: '本次住院 AI 用量', exact: true })).toHaveCount(0)
+  expect((await app.fixture.read('inpatient-doctor', `${stay.path}/material-estimates`, inpatientMaterialEstimatesSchema)).estimates.filter(estimate => estimate.status === 'unknown')).toHaveLength(1)
+  expect(app.modelFeatures).toHaveLength(1)
   await page.reload()
   await page.getByRole('button', { name: /合成固定病组联合验收/ }).click()
   await selectInpatientStage(page, '手术')

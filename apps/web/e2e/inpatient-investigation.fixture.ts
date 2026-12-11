@@ -13,7 +13,7 @@ export const test=base.extend<{source:Awaited<ReturnType<typeof startConsultatio
     const directory=await mkdtemp(join(tmpdir(),'clinmesh-inpatient-investigations-e2e-'))
     try {
       const referenceDatabasePath=await createInvestigationReferenceDatabase(directory)
-      const app=await startBrowserServer(webRoot,{referenceDatabasePath,activeReferenceReleaseId:'investigation-e2e-v1',patientPersonaModel:'synthetic-persona',syntheaProvider:new class extends StubSyntheaProvider {
+      const app=await startBrowserServer(webRoot,{extraEnabledModules:['clinical-proposal'],referenceDatabasePath,activeReferenceReleaseId:'investigation-e2e-v1',patientPersonaModel:'synthetic-persona',syntheaProvider:new class extends StubSyntheaProvider {
           override async generate() {
             const corpus=await super.generate()
             return {...corpus,sources:corpus.sources.map(source=>{

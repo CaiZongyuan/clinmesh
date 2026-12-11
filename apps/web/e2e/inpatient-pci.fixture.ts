@@ -1,3 +1,4 @@
+import { getPresetDefaultEnabledModuleIds } from '../../server/src/kernel/module-catalog.ts'
 import { once } from 'node:events'
 import { rm } from 'node:fs/promises'
 import { serve } from '@hono/node-server'
@@ -10,6 +11,7 @@ import { expect, test as base } from './fixtures.ts'
 
 export async function startPciBrowserServer(webRoot: string, agent = false) {
   const prepared = await preparePciPaymentDrgFixture()
+  prepared.options.enabledModules = [...getPresetDefaultEnabledModuleIds({ worldMode: 'sandbox', capabilityScope: 'full-hospital' }), 'clinical-proposal']
   const modelFeatures: string[] = []
   if (agent) {
     prepared.options.consultationModel = 'synthetic-drg-model'

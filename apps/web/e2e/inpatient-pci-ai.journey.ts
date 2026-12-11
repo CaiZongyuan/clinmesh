@@ -95,7 +95,10 @@ export async function preparePciAiPlan(page: Page, app: PciAiBrowserApp) {
   const panel = page.getByRole('region', { name: '手术耗材', exact: true })
   await expect.poll(async () => (await f.read('inpatient-doctor', `${stay.path}/material-estimates`, inpatientMaterialEstimatesSchema)).estimates.find(item => item.requestId === planned.id)?.status).toBe('succeeded')
   await expect(panel).toContainText('已按当前合成适用范围和独立数量依据准备，等待医生统一审阅。')
-  await expect(page.getByRole('button', { name: 'DRG 费用进度，点击查看 DRG 预分组', exact: true })).toContainText('FM39')
+  await expect(page.getByRole('button', { name: 'DRG 费用进度，点击查看 DRG 预分组', exact: true })).toHaveCount(0)
+  await selectInpatientStage(page, 'DRG 预分组')
+  await expect(page.getByRole('tabpanel', { name: 'DRG 预分组', exact: true })).toContainText('FM39')
+  await selectInpatientStage(page, '手术')
   return { stay, planned, panel, stepOne, selection, errors, writes, prepareSurgery, catalog, angiographyRequest }
 }
 
@@ -123,7 +126,10 @@ export async function runPciAiJourney(page: Page, app: PciAiBrowserApp) {
   const f = app.fixture, pci = planned.plannedProcedure
   const estimate = (await f.read('inpatient-doctor', `${stay.path}/material-estimates`, inpatientMaterialEstimatesSchema)).estimates.find(item => item.requestId === planned.id)!
   expect((estimate.analysis?.costExplanation ?? '').trim()).not.toBe('')
-  await expect(page.getByRole('button', { name: 'DRG 费用进度，点击查看 DRG 预分组', exact: true })).toContainText('FM39')
+  await expect(page.getByRole('button', { name: 'DRG 费用进度，点击查看 DRG 预分组', exact: true })).toHaveCount(0)
+  await selectInpatientStage(page, 'DRG 预分组')
+  await expect(page.getByRole('tabpanel', { name: 'DRG 预分组', exact: true })).toContainText('FM39')
+  await selectInpatientStage(page, '手术')
   const confirmationsBefore = writes.filter(path => path.endsWith('/material-estimates/confirm')).length
   // 同进程的服务端读取不等待浏览器事件，先以真实响应同步请求监听。
   const [confirmation] = await Promise.all([

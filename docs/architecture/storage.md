@@ -157,6 +157,8 @@ pnpm credentials:reencrypt -- --file "$PWD/.data/server-credentials.enc.json"
 
 ## 浏览器未提交私稿
 
-门诊与住院集中办理窗口的未提交私稿、勾选集合和待恢复写意图保存在经结构校验的 `sessionStorage`，按账号、完整 Actor 上下文（含 Workspace/Epoch 与岗位）、Patient、本次就诊（Encounter 或 Admission）及具体动作子域严格隔离；关闭弹窗、切换页签／患者或刷新后可恢复，存储读取失败或写入被拒时原位报错并阻止提交新写请求，批量原子性与 `command-receipts` 恢复流程见[连续办理私稿与逐项原回执恢复](clinical-workflows.md#连续办理私稿与逐项原回执恢复)及[连续办理私稿决策](../decisions/implemented/architecture/2026-11-10-clinical-batch-draft-and-receipt-recovery.md)。
+住院医生的医嘱开立、停嘱、检查与出院草稿属于服务端待签批变更，不再写浏览器私稿；旧私稿仅按当前账号、完整 Actor、患者和住院范围只读检测，并由医生选择迁入或丢弃，未知原尝试先恢复原回执。未关闭变更的客户端缓存与未保存编辑意图归[前端状态所有权](frontend-architecture.md#状态所有权)。
 
-退出登录先将私稿命名空间标为不含临床正文的待清理状态（存储完全拒绝访问时以内存标记阻断），裁剪或删除全部未提交私稿并移除标记后才解除读取阻断，防止已退出会话的未发送输入在重新登录后恢复；同时完整保留已发送未决写意图的 scope、命令、幂等键、原行与住院药房同库存批次先前成功证明供原回执核对（报告显示资格与批量共用原因不随记录恢复，无法验证的损坏记录保留原文并阻止读取以免误删原意图），详见[住院命令意图与私稿清理恢复决策](../decisions/implemented/bug-fix/2026-10-20-inpatient-command-intent-recovery.md)。住院医嘱与检查开立在共享写入层收到成功响应或查得原成功回执时持久结算，全局恢复不依赖原弹窗挂载。
+其余门诊与住院集中办理窗口的未提交私稿、勾选集合和待恢复写意图保存在经结构校验的 `sessionStorage`，按账号、完整 Actor 上下文（含 Workspace/Epoch 与岗位）、Patient、本次就诊（Encounter 或 Admission）及具体动作子域严格隔离；关闭弹窗、切换页签／患者或刷新后可恢复，存储读取失败或写入被拒时原位报错并阻止提交新写请求，批量原子性与 `command-receipts` 恢复流程见[连续办理私稿与逐项原回执恢复](clinical-workflows.md#连续办理私稿与逐项原回执恢复)及[连续办理私稿决策](../decisions/implemented/architecture/2026-11-10-clinical-batch-draft-and-receipt-recovery.md)。
+
+退出登录先将私稿命名空间标为不含临床正文的待清理状态（存储完全拒绝访问时以内存标记阻断），裁剪或删除全部未提交私稿并移除标记后才解除读取阻断，防止已退出会话的未发送输入在重新登录后恢复；同时完整保留已发送未决写意图的 scope、命令、幂等键、原行与住院药房同库存批次先前成功证明供原回执核对（报告显示资格与批量共用原因不随记录恢复，无法验证的损坏记录保留原文并阻止读取以免误删原意图），详见[住院命令意图与私稿清理恢复决策](../decisions/implemented/bug-fix/2026-10-20-inpatient-command-intent-recovery.md)。既有住院医嘱与检查开立原尝试在共享写入层收到成功响应或查得原成功回执时持久结算，旧稿迁入与全局恢复不依赖原开立弹窗。住院检查取消／重试的原尝试与逐项结果继续持久保存，多选状态在重新进入患者或住院工作区时清空。

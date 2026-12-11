@@ -3,6 +3,7 @@ import { currentRoleHeader } from './request-role.ts'
 import { selectInpatientStage } from './inpatient-ui.ts'
 import { addSecondaryInpatientWard } from '../../server/tests/fixtures/inpatient-secondary-ward.ts'
 import { randomUUID } from 'node:crypto'
+import { finishInpatientDraftSelection } from './inpatient-changeset.fixture.ts'
 import { inpatientCommandResponseSchema } from '@clinmesh/contracts/inpatient'
 import { fhirResourceSchema } from '@clinmesh/contracts/fhir'
 import { sessionContextSchema } from '@clinmesh/contracts/his'
@@ -103,17 +104,15 @@ test('住院检验丢回执恢复、护士送检和转科三方交接通过真�
   const composer = page.getByRole('dialog', { name: '开立住院检查', exact: true })
   await composer.getByRole('button',{name:/^选择合成白细胞计数/}).click()
   let issuePosts=0
-  await page.route(`**${path}/investigations/issue`,async route=>{issuePosts+=1;const response=await route.fetch();expect(response.status()).toBe(200);await route.abort('failed')})
-  await composer.getByRole('button',{name:'开立所选检验（1）',exact:true}).click()
-  await expect(composer.getByRole('alert')).toContainText('无法连接科灵脉智服务')
+  await page.route('**/api/his/v1/clinical-changesets/actions/sign', async route => { issuePosts += 1; const response = await route.fetch(); expect(response.status()).toBe(200); await route.abort('failed') }, { times: 1 })
+  await finishInpatientDraftSelection(page, 1)
   await page.reload()
-  await page.getByRole('button',{name:'恢复原住院操作',exact:true}).click()
   await openQueue(page)
   await page.getByRole('button',{name:new RegExp(admission.patientName)}).click()
   await selectInpatientStage(page, "检查检验")
-  await expect(page.getByRole('region',{name:'住院检查检验',exact:true})).toContainText('待送检')
+  await expect(page.getByRole('region',{name:'住院检查检验',exact:true})).toContainText('待执行')
   expect(issuePosts).toBe(1)
-  await page.unroute(`**${path}/investigations/issue`)
+  await page.unroute('**/api/his/v1/clinical-changesets/actions/sign')
   await login('ward-nurse')
   await openQueue(page)
   await page.getByRole('button',{name:new RegExp(admission.patientName)}).click()
@@ -151,21 +150,16 @@ test('住院检验丢回执恢复、护士送检和转科三方交接通过真�
   await expect(reportRow.getByRole('table')).toContainText(reported.report!.results[0]!.referenceRange.text.replace(/（.*?）/g, '').trim())
   await expect(reportRow.getByRole('columnheader', { name: '参考范围', exact: true })).toBeVisible()
   await expect(reportRow.getByRole('cell', { name: '偏高 ↑', exact: true })).toBeVisible()
-  await page.getByRole('button', { name: '连续阅读住院报告', exact: true }).click()
-  const reader = page.getByRole('dialog', { name: '住院报告阅读与已阅确认', exact: true })
-  await reader.getByRole('button', { name: '打开报告：合成白细胞计数', exact: true }).click()
-  await reader.getByRole('checkbox', { name: '选择已阅：合成白细胞计数', exact: true }).check()
-  await reader.getByRole('button', { name: '核对选中报告', exact: true }).click()
-  await page.getByRole('dialog', { name: '住院报告已阅核对', exact: true }).getByRole('button', { name: '确认选中报告已阅', exact: true }).click()
-  await expect(reader.getByRole('region', { name: '报告已阅逐项结果', exact: true })).toContainText('本次办理已结束 · 成功 1/1')
-  await reader.getByRole('button', { name: '关闭阅读窗口', exact: true }).click()
+  await expect(page.getByRole('button', { name: '连续阅读住院报告', exact: true })).toHaveCount(0)
+  await reportRow.getByRole('button', { name: '已阅', exact: true }).click()
   await expect(reportRow).toContainText('报告已阅')
   await expect(reportRow.getByRole('table')).toHaveCount(0)
   await reportRow.getByRole('button', { name: '查看全文', exact: true }).click()
   await expect(page.getByRole('dialog').getByRole('cell', { name: '偏高 ↑', exact: true })).toBeVisible()
   await page.keyboard.press('Escape')
-  await expect(page.getByRole('tabpanel', { name: '检查检验', exact: true }).locator('.clinmesh-inpatient-turn > p')).toHaveText('报告已全部已阅')
-  await expect(page.getByRole('region', { name: '当前操作', exact: true })).toContainText('送检和出报告由其他岗位完成，报告签发后这里会提醒你')
+  await expect(page.getByRole('tabpanel', { name: '检查检验', exact: true }).locator('.clinmesh-inpatient-turn > p')).toHaveCount(0)
+  await expect(page.getByRole('region', { name: '当前操作', exact: true }).getByRole('button', { name: '开立住院检查', exact: true })).toBeVisible()
+  await expect(page.getByRole('region', { name: '当前操作', exact: true })).not.toContainText('送检和出报告由其他岗位完成')
   await expect(page.getByRole('region', { name: '当前操作', exact: true })).not.toContainText('等医技科室出报告')
   if (process.env.CLINMESH_CAPTURE_INPATIENT_PAGES === '1') {
     await page.setViewportSize({ width: 1600, height: 1000 })

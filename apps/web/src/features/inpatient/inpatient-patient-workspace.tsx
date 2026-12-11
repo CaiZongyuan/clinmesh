@@ -183,8 +183,10 @@ function InpatientPatientWorkspaceContent({ admission, admissions, catalog, allo
   const pciPreparation = useInpatientPciPreparation({ admission, session, plans: pciPlans, allPlans: activeSurgeryPlans, locale })
   const tabs = inpatientStageTabs(activity, allowTransfers, locale).map(tab => {
     if (!doctor) return tab
-    const groups = controller?.changeset?.groups.filter(group => group.status === 'draft' && (tab.value === 'discharge' ? group.groupKind === 'inpatient-discharge' : group.groupKind === 'inpatient-order' && (tab.value === 'investigations' ? group.orderAction === 'investigation-issue' : tab.value === 'orders' && group.orderAction !== 'investigation-issue'))) ?? []
-    return { ...tab, count: groups.length }
+    const { count: _count, ...item } = tab
+    if (!['orders', 'investigations', 'discharge'].includes(tab.value)) return { ...item, ...(tab.count ? { count: tab.count } : {}) }
+    const groups = controller?.changeset?.groups.filter(group => group.status === 'draft' && (tab.value === 'discharge' ? group.groupKind === 'inpatient-discharge' : group.groupKind === 'inpatient-order' && (tab.value === 'investigations' ? group.orderAction === 'investigation-issue' : group.orderAction !== 'investigation-issue'))) ?? []
+    return { ...item, ...(groups.length ? { count: groups.length } : {}) }
   })
   const counts = inpatientPending(activity)
   const selectedStage = chosen.success && tabs.some(tab => tab.value === chosen.data) ? chosen.data : undefined
