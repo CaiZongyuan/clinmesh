@@ -705,7 +705,9 @@ describe('DSAP Exam Runner, 8 Public Traps, 5-Layer Attribution, Activation Gate
     const candidateDir = resolve(packDirRoot, packDir)
     await cp(resolve(import.meta.dirname, '../disease-packs/t2dm-renal-care'), candidateDir, { recursive: true })
     await rm(join(candidateDir, 'data/pre-visit-questions.json'))
-    await recomputeDirChecksums(candidateDir)
+    await recomputeDirChecksums(candidateDir, raw => {
+      ;(raw.manifest as Record<string, unknown>).version = 'synthetic-repository-candidate-v1'
+    })
     const { fixture } = await setupFixture({ packDirRoot })
     const cookie = await fixture.login('admin')
     const actor = await fixture.runtime.identity.resolveRequestActor(new Headers({ cookie, [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-administrator' }), 'POST', '/api/his/v1/admin/disease-packs/exam/run')
