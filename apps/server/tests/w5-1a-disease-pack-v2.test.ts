@@ -1,3 +1,4 @@
+import { installAndEnableFixturePack } from './fixtures/disease-pack-install.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -11,7 +12,6 @@ import {
   diseasePackRuntimeBundleSchema,
   diseasePackTaskFactsResponseSchema,
 } from '@clinmesh/contracts/disease-pack'
-import { diseasePackActivationGateResponseSchema } from '@clinmesh/contracts/disease-pack-exam'
 import { guidelineTopicBundleSchema } from '@clinmesh/contracts/guideline-topics'
 import {
   createPatientResponseSchema,
@@ -837,6 +837,7 @@ describe('W5-1a Disease Pack v2 artifact format, safe tar.gz reader, single load
     prepared.options.skipStartupExamVerification = true
     const fixture = await createPciPaymentDrgFixture(prepared)
     cleanups.push(() => fixture.runtime.close())
+    await installAndEnableFixturePack(fixture.runtime, await fixture.login('admin'), expectedArtifact, 1)
 
     // Entrypoint 1: Catalog HTTP
     const catalog = await fixture.read('doctor', '/api/his/v1/catalogs/disease-packs', diseasePackCatalogListSchema)
@@ -987,30 +988,19 @@ describe('W5-1a Disease Pack v2 artifact format, safe tar.gz reader, single load
     expect(beforeActivate.contentHash).toBe(draftArtifact.contentHash)
 
     const adminCookie = await fixture1.login('admin')
-    const activateRes = await fixture1.runtime.app.request('/api/his/v1/admin/disease-packs/synthetic-test-syndrome/activate', {
-      body: JSON.stringify({ note: 'W5-1a 无 packDir 审批启用重启验证' }),
-      headers: {
-        'content-type': 'application/json',
-        cookie: adminCookie,
-        'idempotency-key': `w5-1a-activate-${randomUUID()}`,
-        origin: 'http://localhost',
-      },
-      method: 'POST',
-    })
-    expect(activateRes.status).toBe(200)
-    const activateBody = diseasePackActivationGateResponseSchema.parse(await activateRes.json())
-    expect(activateBody.activated).toBe(true)
-    expect(activateBody.status).toBe('active')
+    const { enabled } = await installAndEnableFixturePack(fixture1.runtime, adminCookie, draftArtifact)
+    expect(enabled.enablement.status).toBe('enabled')
+    const adminActor = (await fixture1.runtime.identity.resolveSessionContext(new Headers({ cookie: adminCookie }))).actor
 
     // B3: Artifact manifest.status and contentHash remain immutable; runtime status is projected separately
-    const afterActivate = fixture1.runtime.workflow.diseasePacks.registry.getEffective('synthetic-test-syndrome')
+    const afterActivate = fixture1.runtime.workflow.diseasePacks.registryForContext(adminActor).getEffective('synthetic-test-syndrome')
     expect(resolveEffectivePackStatus(afterActivate)).toBe('active')
     expect(afterActivate.pack.manifest.status).toBe('draft')
     expect(afterActivate.contentHash).toBe(draftArtifact.contentHash)
 
     // B1: Persisted source_fingerprint MUST equal the real artifact contentHash (not a synthetic hash)
     const persistedRow = fixture1.runtime.database.driver.prepare(
-      `SELECT pack_id, pack_version, source_fingerprint FROM disease_pack_registry_activation WHERE pack_id = 'synthetic-test-syndrome'`,
+      `SELECT v.pack_id, v.pack_version, v.content_hash AS source_fingerprint FROM disease_pack_version v JOIN disease_pack_enablement e ON e.workspace_id=v.workspace_id AND e.pack_id=v.pack_id AND e.pack_version=v.pack_version WHERE v.pack_id = 'synthetic-test-syndrome'`,
     ).get() as { pack_id: string; pack_version: string; source_fingerprint: string } | undefined
     expect(persistedRow).toBeDefined()
     expect(persistedRow?.source_fingerprint).toBe(draftArtifact.contentHash)
@@ -1026,7 +1016,7 @@ describe('W5-1a Disease Pack v2 artifact format, safe tar.gz reader, single load
 
     // 3. Reboot runtime #2 on the SAME SQLite database -> approved pack MUST restore to active!
     const fixture2 = await createPciPaymentDrgFixture(prepared1)
-    const restoredV2 = fixture2.runtime.workflow.diseasePacks.registry.getEffective('synthetic-test-syndrome')
+    const restoredV2 = fixture2.runtime.workflow.diseasePacks.registryForContext(adminActor).getEffective('synthetic-test-syndrome')
     expect(resolveEffectivePackStatus(restoredV2)).toBe('active')
     expect(restoredV2.pack.manifest.status).toBe('draft')
     expect(restoredV2.contentHash).toBe(draftArtifact.contentHash)
@@ -1035,14 +1025,16 @@ describe('W5-1a Disease Pack v2 artifact format, safe tar.gz reader, single load
     const legacyV1Hash = computeLegacyV1DiseasePackFingerprint(draftArtifact.pack)
     expect(legacyV1Hash).toMatch(/^[a-f0-9]{64}$/)
     expect(legacyV1Hash).not.toBe(draftArtifact.contentHash)
-    fixture2.runtime.database.driver.prepare(
-      `UPDATE disease_pack_registry_activation SET source_fingerprint = ? WHERE pack_id = 'synthetic-test-syndrome'`,
-    ).run(legacyV1Hash)
+    fixture2.runtime.database.driver.exec(await readFile(new URL('../drizzle/0131_disease-pack-activation.sql', import.meta.url), 'utf8'))
+    fixture2.runtime.database.driver.prepare('INSERT INTO disease_pack_registry_activation VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
+      adminActor.workspaceId, adminActor.epoch, draftArtifact.manifest.id, draftArtifact.manifest.version, legacyV1Hash, draftPackDir, adminActor.actorId, enabled.enablement.enabledAt, '可核验的 v1 批准',
+    )
+    fixture2.runtime.database.driver.prepare('DELETE FROM runtime_metadata WHERE key=?').run('clinical-evidence.pack-activation-conversion.v1')
     await fixture2.runtime.close()
 
     // Reboot runtime #3 with identical pack content -> provably equivalent v1 approval restores cleanly!
     const fixture3 = await createPciPaymentDrgFixture(prepared1)
-    const restoredV1 = fixture3.runtime.workflow.diseasePacks.registry.getEffective('synthetic-test-syndrome')
+    const restoredV1 = fixture3.runtime.workflow.diseasePacks.registryForContext(adminActor).getEffective('synthetic-test-syndrome')
     expect(resolveEffectivePackStatus(restoredV1)).toBe('active')
     await fixture3.runtime.close()
 
@@ -1053,10 +1045,7 @@ describe('W5-1a Disease Pack v2 artifact format, safe tar.gz reader, single load
     await writeFile(stagesPath, `${JSON.stringify(stagesJson, null, 2)}\n`, 'utf8')
     await rebuildDirectoryChecksums(draftPackDir)
 
-    const fixture4 = await createPciPaymentDrgFixture(prepared1)
-    cleanups.push(() => fixture4.runtime.close())
-    const notRestored = fixture4.runtime.workflow.diseasePacks.registry.getEffective('synthetic-test-syndrome')
-    expect(resolveEffectivePackStatus(notRestored)).toBe('draft')
+    await expect(createPciPaymentDrgFixture(prepared1)).rejects.toMatchObject({ code: 'PACK_VERSION_CONTENT_CONFLICT' })
   }, 60_000)
 
   it('loads official v2 packs from a standalone source-tree-free dist directory with builtin trust and identical contentHash', async () => {

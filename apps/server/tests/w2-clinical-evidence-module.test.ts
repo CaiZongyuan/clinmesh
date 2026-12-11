@@ -1,3 +1,4 @@
+import { installAndEnableFixturePack } from './fixtures/disease-pack-install.ts'
 import { randomUUID } from 'node:crypto'
 import { copyFileSync, globSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -14,6 +15,7 @@ import {
 } from '@clinmesh/contracts/clinical-prompt-cards'
 import { conceptVocabularyCatalogResponseSchema } from '@clinmesh/contracts/concept-vocabulary'
 import {
+  adminDiseasePackEnablementResponseSchema,
   diseasePackCatalogListSchema,
   diseasePackRuntimeBundleSchema,
   diseasePackTaskFactsResponseSchema,
@@ -21,7 +23,6 @@ import {
   diseasePackToolAuthorizeResponseSchema,
 } from '@clinmesh/contracts/disease-pack'
 import {
-  diseasePackActivationGateResponseSchema,
   dsapExamRunResponseSchema,
 } from '@clinmesh/contracts/disease-pack-exam'
 import { apiErrorSchema } from '@clinmesh/contracts/his'
@@ -142,6 +143,7 @@ describe('W2-1 L2 clinical-evidence module extraction, cds prompt cards & zero t
       'clinical_finding_link',
       'clinical_reported_fact',
       'disease_pack_activation_override',
+      'disease_pack_enablement',
       'disease_pack_exit_state',
       'disease_pack_registry_activation',
       'disease_pack_stage_audit',
@@ -357,6 +359,7 @@ describe('W2-1 L2 clinical-evidence module extraction, cds prompt cards & zero t
 
     const app = new Hono()
     host.mountRoutes(app)
+    hospitalCatalog.bindEpochPack({ workspaceId: 'workspace-demo', epoch: 'epoch-1' })
 
     expect(host.bootedModules).not.toContain('case-simulation')
     expect(host.bootedModules).toContain('clinical-evidence')
@@ -458,6 +461,7 @@ describe('W2-1 L2 clinical-evidence module extraction, cds prompt cards & zero t
       return cookie
     }
     const adminCookie = await signIn('admin@demo.clinmesh.local')
+    await installAndEnableFixturePack({ app, identity }, adminCookie, SYNTHETIC_PACK_DIR)
     const doctorCookie = await signIn('doctor@demo.clinmesh.local')
     const inpatientDoctorCookie = await signIn('inpatient-doctor@demo.clinmesh.local')
 
@@ -989,11 +993,12 @@ describe('W2-1 L2 clinical-evidence module extraction, cds prompt cards & zero t
     expect(createEphemeralScorerCalls).toBeGreaterThanOrEqual(1)
     expect(ephemeralOutpatientSnapshotCalls).toBeGreaterThanOrEqual(1)
 
-    const activateRes = await postJson(adminCookie, '/api/his/v1/admin/disease-packs/coronary-cad/activate', {
-      note: '无仿真环境下验证专病包激活门禁通过',
+    const activateRes = await postJson(adminCookie, '/api/his/v1/admin/disease-packs/coronary-cad/enable', {
+      scope: { kind: 'hospital' }, packVersion: clinicalEvidence.diseasePacks.registry.getEffective('coronary-cad').pack.manifest.version,
+      expectedRevision: 1, note: '无仿真环境下验证已安装版本启用',
     })
     expect(activateRes.status, await activateRes.clone().text()).toBe(200)
-    expect(diseasePackActivationGateResponseSchema.parse(await activateRes.json()).activated).toBe(true)
+    expect(adminDiseasePackEnablementResponseSchema.parse(await activateRes.json()).enablement.status).toBe('enabled')
 
     // ── F. ALL 5 Offline Knowledge Pipeline & Search routes ──────────────────
     const v1Doc = syntheticTestGuidelineDocSchema.parse(

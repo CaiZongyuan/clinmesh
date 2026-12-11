@@ -288,7 +288,7 @@ describe('W5-3c 正式管理员安装', () => {
     await w.runtime.close()
     runtimes.splice(runtimes.indexOf(w.runtime), 1)
     const restarted = await open(w.root, signed.trust, 'live', { diseasePackDirs: [root] })
-    expect(restarted.packs.registry.getEffective('coronary-cad')).toMatchObject({ contentHash: original.contentHash, pack: { manifest: { version: original.pack.manifest.version } } })
+    expect(restarted.packs.registryForContext(restarted.admin).getEffective('coronary-cad')).toMatchObject({ contentHash: original.contentHash, pack: { manifest: { version: original.pack.manifest.version } } })
     expect(restarted.packs.registry.getEffective('coronary-cad', '2099.0.0').contentHash).toBe(signed.artifact.contentHash)
     expect((await restarted.list()).filter(entry => entry.packId === 'coronary-cad')).toHaveLength(2)
   }, 60_000)
@@ -369,11 +369,10 @@ describe('W5-3c 正式管理员安装', () => {
     const versions = await w.list()
     const stored = join(w.root, 'disease-pack-artifacts', 'disease-packs', `${signed.artifact.contentHash}.tar.gz`)
     const bytes = readFileSync(stored)
-    for (const path of ['/api/his/v1/admin/disease-packs/exam/run', `/api/his/v1/admin/disease-packs/${manifest.id}/activate`]) {
-      await rejected(await w.runtime.app.request(path, { method: 'POST', headers: { cookie: w.cookie, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': path, 'x-clinmesh-practitioner-role': w.admin.practitionerRoleId! },
-        body: JSON.stringify(path.endsWith('/activate') ? { packDir: 'candidate' } : { packId: manifest.id, packDir: 'candidate' }) }), 'PACK_VERSION_CONTENT_CONFLICT', 409)
-      expect(w.packs.registry.listCatalogSummaries()).toEqual(before)
-    }
+    const examPath = '/api/his/v1/admin/disease-packs/exam/run'
+    await rejected(await w.runtime.app.request(examPath, { method: 'POST', headers: { cookie: w.cookie, origin: 'http://localhost', 'content-type': 'application/json', 'x-clinmesh-practitioner-role': w.admin.practitionerRoleId! }, body: JSON.stringify({ packId: manifest.id, packDir: 'candidate' }) }), 'PACK_VERSION_CONTENT_CONFLICT', 409)
+    expect((await w.runtime.app.request(`/api/his/v1/admin/disease-packs/${manifest.id}/activate`, { method: 'POST' })).status).toBe(404)
+    expect(w.packs.registry.listCatalogSummaries()).toEqual(before)
     for (const registry of [w.packs.registry, other.packs.registry]) {
       expect(() => registry.registerArtifact(changed)).toThrowError(expect.objectContaining({ code: 'PACK_VERSION_CONTENT_CONFLICT' }))
       expect(registry.hasPack(manifest.id)).toBe(false)
@@ -568,9 +567,8 @@ describe('W5-3c 正式管理员安装', () => {
     await w.runtime.close()
     runtimes.splice(runtimes.indexOf(w.runtime), 1)
     const rebooted = await open(w.root, new DiseasePackTrustStore(), 'live', { diseasePackDirRoot: root })
-    for (const path of ['/api/his/v1/admin/disease-packs/exam/run', '/api/his/v1/admin/disease-packs/independent-exam/activate']) {
-      await rejected(await rebooted.runtime.app.request(path, { method: 'POST', headers: { cookie: rebooted.cookie, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': 'old-entry', 'x-clinmesh-practitioner-role': rebooted.admin.practitionerRoleId! }, body: JSON.stringify(path.endsWith('/activate') ? { packDir: 'candidate' } : { packDir: 'candidate', packId: 'independent-exam' }) }), 'PACK_PUBLISHER_UNTRUSTED')
-    }
+    await rejected(await rebooted.runtime.app.request('/api/his/v1/admin/disease-packs/exam/run', { method: 'POST', headers: { cookie: rebooted.cookie, origin: 'http://localhost', 'content-type': 'application/json', 'x-clinmesh-practitioner-role': rebooted.admin.practitionerRoleId! }, body: JSON.stringify({ packDir: 'candidate', packId: 'independent-exam' }) }), 'PACK_PUBLISHER_UNTRUSTED')
+    expect((await rebooted.runtime.app.request('/api/his/v1/admin/disease-packs/independent-exam/activate', { method: 'POST' })).status).toBe(404)
   }, 60_000)
 
   it('数据库与制品共同恢复后，查询证据、状态哈希、外键和历史字节一致', async () => {

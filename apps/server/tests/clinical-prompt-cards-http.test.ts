@@ -1,10 +1,12 @@
+import { QuickJsOperatorSandbox } from '../src/modules/clinical-evidence/index.ts'
+import { installAndEnableFixturePack } from './fixtures/disease-pack-install.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
-import { diseasePackManifestSchema, diseasePackRuntimeBundleSchema } from '@clinmesh/contracts/disease-pack'
+import { diseasePackRuntimeBundleSchema } from '@clinmesh/contracts/disease-pack'
 import { clinicalFactLedgerSchema } from '@clinmesh/contracts/clinical-fact-ledger'
 import {
   clinicalPromptBundleSchema,
@@ -138,6 +140,7 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
 
     const fixture = await createPciPaymentDrgFixture(prepared)
     cleanups.push(() => fixture.runtime.close())
+    if (options.withSyntheticPack) await installAndEnableFixturePack(fixture.runtime, await fixture.login('admin'), options.syntheticPackDir ?? SYNTHETIC_PACK_DIR)
     return { fixture, modelCalls }
   }
 
@@ -513,31 +516,22 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
   })
 
   it('比较沙箱失败只降级当前包算子，其他提示继续可用', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'clinmesh-comparison-failure-'))
-    cleanups.push(() => rm(dir, { recursive: true, force: true }))
-    const packDir = join(dir, 'coronary-cad')
-    await cp(resolve(import.meta.dirname, '../disease-packs/coronary-cad'), packDir, { recursive: true })
-    const manifest = diseasePackManifestSchema.parse(JSON.parse(await readFile(join(packDir, 'manifest.json'), 'utf8')))
-    const source = 'function evaluate() { throw new Error("synthetic comparison failure") }\n'
-    const hash = createHash('sha256').update(source).digest('hex')
-    manifest.version = '2026-12-10.failure'
-    manifest.operators[0] = { ...manifest.operators[0]!, version: 2, sha256: hash }
-    manifest.comparisons![0]!.operatorRef.version = 2
-    await writeFile(join(packDir, 'operators/ldl-comparison-v1.js'), source)
-    await writeFile(join(packDir, 'manifest.json'), `${JSON.stringify(manifest)}\n`)
-    const checksums = z.object({ files: z.array(z.object({ path: z.string(), sha256: z.string() })) }).parse(JSON.parse(await readFile(join(packDir, 'checksums.json'), 'utf8')))
-    checksums.files.find(file => file.path === 'operators/ldl-comparison-v1.js')!.sha256 = hash
-    await writeFile(join(packDir, 'checksums.json'), `${JSON.stringify(checksums)}\n`)
-    const { fixture, modelCalls } = await setupFixture({ withSyntheticPack: true, syntheticPackDir: packDir })
+    const { fixture, modelCalls } = await setupFixture()
     const visit = await createOutpatientVisit(fixture)
     insertCondition(fixture, { ...visit, code: 'I25.1', display: '冠心病' })
     insertCondition(fixture, { ...visit, code: 'E11.9', display: '2型糖尿病' })
     for (const [value, effectiveAt] of [[3.6, '2026-08-20T00:00:00Z'], [1.25, '2026-08-24T00:00:00Z']] as const) insertLabObservation(fixture, { ...visit, code: '13457-7', display: 'LDL-C', unit: 'mmol/L', value, effectiveAt })
-    const prompts = await fixture.read('doctor', `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts?timing=encounter-open`, clinicalPromptBundleSchema)
+    const failure = vi.spyOn(QuickJsOperatorSandbox.prototype, 'execute').mockResolvedValueOnce({
+      ok: false, deterministic: true, reason: 'runtime-exception', detail: 'synthetic comparison failure', cacheHit: false, durationMs: 0, interruptTicks: 0,
+    })
+    let prompts: z.infer<typeof clinicalPromptBundleSchema>
+    try {
+      prompts = await fixture.read('doctor', `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts?timing=encounter-open`, clinicalPromptBundleSchema)
+    } finally { failure.mockRestore() }
     expect(prompts.cards.some(card => card.category === 'longitudinal-comparison')).toBe(false)
     expect(prompts.cards.length).toBeGreaterThan(0)
     const packs = await fixture.read('doctor', `/api/his/v1/outpatient/cases/${visit.caseId}/disease-packs`, diseasePackRuntimeBundleSchema)
-    expect(packs.packs.find(pack => pack.packId === 'coronary-cad')).toMatchObject({ degradation: { operators: [{ reason: 'runtime-exception', operatorVersion: 2 }] } })
+    expect(packs.packs.find(pack => pack.packId === 'coronary-cad')).toMatchObject({ degradation: { operators: [{ reason: 'runtime-exception', operatorVersion: 1 }] } })
     expect(modelCalls).toHaveLength(0)
   })
 

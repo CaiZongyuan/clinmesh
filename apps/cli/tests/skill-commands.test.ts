@@ -1535,7 +1535,7 @@ it('keeps concept vocabulary and disease-pack knowledge read-only Skill examples
   expect(catalogLine).toBeDefined()
   expect(inspectExample(program, catalogLine!).operation?.id).toBe('catalog.disease-packs.list')
 
-  for (const opId of ['admin.disease-packs.exam.run', 'admin.disease-packs.activate'] as const) {
+  for (const opId of ['admin.disease-packs.exam.run', 'admin.disease-packs.install'] as const) {
     const summary = getHisOperation(opId).summary
     expect(summary).toContain('PACK_ARCHIVE_REJECTED')
     expect(summary).toContain('PACK_SIGNATURE_INVALID')
@@ -1543,6 +1543,18 @@ it('keeps concept vocabulary and disease-pack knowledge read-only Skill examples
   expect(adminSkill).toContain('PACK_ARCHIVE_REJECTED')
   expect(adminSkill).toContain('PACK_SIGNATURE_INVALID')
   expect(adminSkill).toContain('pnpm disease-pack:check')
+  for (const action of ['enable', 'disable'] as const) {
+    const op = getHisOperation(`admin.disease-packs.${action}`)
+    expect(op.identities).toEqual(['human'])
+    expect(op.risk).toBe('high-risk-write')
+    expect(op.roles).toEqual(['administrator'])
+    const line = commandLines(adminSkill).find(line => line.startsWith(`clinmesh admin disease-packs ${action} `))!
+    expect(inspectExample(program, line).operation?.id).toBe(op.id)
+    expect(line).toContain('--yes')
+    expect(adminSkill).toContain(`clinmesh command receipt get --operation-id ${op.id}`)
+  }
+  expect(adminSkill).toContain('expectedRevision')
+  expect(adminSkill).toContain('PACK_ENABLEMENT_REV_CONFLICT')
 
   // W5-2a1 read-only degradation exposure stays synced across catalog summaries, skills, CLI examples, and schemas
   for (const opId of [

@@ -1,12 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { diseasePackExamCaseSchema, diseasePackExamSuiteSchema, diseasePackSchema } from '@clinmesh/contracts/disease-pack'
+import { adminDiseasePackEnableInputSchema, adminDiseasePackEnablementResponseSchema, diseasePackExamCaseSchema, diseasePackExamSuiteSchema, diseasePackSchema } from '@clinmesh/contracts/disease-pack'
 import {
   EXAM_CATEGORIES,
   EXAM_FAILURE_LAYERS,
   EXAM_PUBLIC_TRAP_KINDS,
-  adminDiseasePackActivateInputSchema,
   adminDiseasePackExamRunInputSchema,
-  diseasePackActivationGateResponseSchema,
   dsapExamRunResponseSchema,
   dsapPackAdditionAuditSchema,
   dsapStandardizedReportSchema,
@@ -316,28 +314,21 @@ describe('Disease Pack Exam & Standardized Report Contracts', () => {
     expect(gitAudited.measurementBasis).toBe('git-commit-audit')
     expect(gitAudited.packDataFileCount).toBe(8)
 
-    const gateRes = diseasePackActivationGateResponseSchema.parse({
-      activated: true,
-      blocksActivation: false,
-      gateDecision: 'approved',
-      llmInvocationCount: 0,
-      packId: 'sample-pack',
-      packRun,
-      previousStatus: 'draft',
-      publicTrapRun: report.publicTrapRun,
-      regressionChecks: [],
-      status: 'active',
-    })
-    expect(gateRes.activated).toBe(true)
+    const enabled = adminDiseasePackEnablementResponseSchema.parse({ enablement: {
+      packId: 'sample-pack', packVersion: '1.0.0', scope: { kind: 'hospital' }, status: 'enabled', revision: 1,
+      enabledByActorId: 'administrator', enabledAt: '2026-12-11T00:00:00.000Z', disabledByActorId: null, disabledAt: null, note: null,
+    } })
+    expect(enabled.enablement.status).toBe('enabled')
+    expect(() => adminDiseasePackEnablementResponseSchema.parse({ enablement: { ...enabled.enablement, revision: 0 } })).toThrow()
   })
 
-  it('registers admin.disease-packs.exam.run and admin.disease-packs.activate strictly under clinmesh-administrator without z.union', () => {
+  it('registers exam, enable and disable strictly under clinmesh-administrator', () => {
     expect(adminDiseasePackExamRunInputSchema.parse({})).toEqual({
       includePublicTraps: true,
       injectFault: 'none',
     })
-    expect(adminDiseasePackActivateInputSchema.parse({ packId: 'sample-pack' })).toEqual({
-      packId: 'sample-pack',
+    expect(adminDiseasePackEnableInputSchema.parse({ packId: 'sample-pack', packVersion: '1.0.0', scope: { kind: 'hospital' }, expectedRevision: 0 })).toEqual({
+      packId: 'sample-pack', packVersion: '1.0.0', scope: { kind: 'hospital' }, expectedRevision: 0,
     })
 
     const examRunOp = getHisOperation('admin.disease-packs.exam.run')
@@ -345,10 +336,13 @@ describe('Disease Pack Exam & Standardized Report Contracts', () => {
     expect(examRunOp.roles).toEqual(['administrator'])
     expect(examRunOp.skill).toBe('clinmesh-administrator')
 
-    const activateOp = getHisOperation('admin.disease-packs.activate')
-    expect(activateOp.cliPath).toEqual(['admin', 'disease-packs', 'activate'])
-    expect(activateOp.roles).toEqual(['administrator'])
-    expect(activateOp.skill).toBe('clinmesh-administrator')
-    expect(activateOp.requirements).toEqual({ expectedVersions: false, idempotency: 'required' })
+    for (const action of ['enable', 'disable'] as const) {
+      const op = getHisOperation(`admin.disease-packs.${action}`)
+      expect(op.cliPath).toEqual(['admin', 'disease-packs', action])
+      expect(op.roles).toEqual(['administrator'])
+      expect(op.identities).toEqual(['human'])
+      expect(op.skill).toBe('clinmesh-administrator')
+      expect(op.requirements).toEqual({ expectedVersions: false, idempotency: 'required' })
+    }
   })
 })

@@ -34,7 +34,7 @@ import type {
 } from '@clinmesh/contracts/clinical-quality'
 import type { ClinicalScoreBundle } from '@clinmesh/contracts/clinical-scores'
 import type { ConceptVocabulary } from '@clinmesh/contracts/concept-vocabulary'
-import type { DiseasePackRuntimeEntry, EffectiveDiseasePack } from '@clinmesh/contracts/disease-pack'
+import type { EffectiveDiseasePack } from '@clinmesh/contracts/disease-pack'
 import {
   outpatientInvestigationPriceSchema,
   type ReviewedInvestigationService,
@@ -413,14 +413,14 @@ export class ClinicalPromptCardService {
       const medicationCatalog = this.#buildMedicationCatalog(context)
       const baselineMedicationResolution = await this.#resolveOutpatientActiveMedications(
         context,
-        subject.patientId,
+        subject,
         { asOf: baselineAsOf, isHistorical },
         medicationCatalog,
       )
       const latestMedicationResolution = query.reevaluateWithLatestKnowledge === true
         ? await this.#resolveOutpatientActiveMedications(
             context,
-            subject.patientId,
+            subject,
             { asOf: virtualNow, isHistorical: false },
             medicationCatalog,
           )
@@ -1153,6 +1153,7 @@ export class ClinicalPromptCardService {
 
   #resolveTemplateMedicationMaps(
     medicationCatalog: ReadonlyMap<string, PromptMedicationDescriptor>,
+    effectivePacks: readonly EffectiveDiseasePack[],
   ): {
     classesByTemplateId: Map<string, string[]>
     itemsByTemplateId: Map<string, { catalogItemId: string; classes: string[] }[]>
@@ -1161,7 +1162,7 @@ export class ClinicalPromptCardService {
     const itemsByTemplateId = new Map<string, { catalogItemId: string; classes: string[] }[]>()
     const seenTemplateIds = new Set<string>()
     const rawOrderSets = [
-      ...this.#diseasePacks.registry.listEffective().flatMap(effective => effective.pack.orderSets ?? []),
+      ...effectivePacks.flatMap(effective => effective.pack.orderSets ?? []),
       ...loadHospitalBaselineConfig().orderSets,
     ]
     for (const rawOrderSet of rawOrderSets) {
@@ -1254,7 +1255,7 @@ export class ClinicalPromptCardService {
 
   async #resolveOutpatientActiveMedications(
     context: ActorContext,
-    patientId: string,
+    subject: PromptSubject,
     asOfCtx: AsOfEvaluationContext,
     medicationCatalog: ReadonlyMap<string, PromptMedicationDescriptor>,
   ): Promise<OutpatientActiveMedicationResolution> {
@@ -1268,6 +1269,7 @@ export class ClinicalPromptCardService {
     }
 
     let result
+    const patientId = subject.patientId
     try {
       result = await this.#medicationListPort.queryActiveMedications({
         epoch: context.epoch,
@@ -1317,7 +1319,7 @@ export class ClinicalPromptCardService {
 
     const vocabularies: ConceptVocabulary[] = [
       PUBLIC_CONCEPT_VOCABULARY,
-      ...this.#diseasePacks.registry.listEffective().map(effective => (
+      ...(this.#diseasePacks.registryForSubject?.(context, subject) ?? this.#diseasePacks.registry).listEffective().map(effective => (
         this.#diseasePacks.resolvePackVocabularyForContext?.(context, effective)
         ?? this.#diseasePacks.registry.resolvePackVocabulary(effective)
       )),
@@ -1473,20 +1475,15 @@ export class ClinicalPromptCardService {
   } {
     const encounterMap = this.#diseasePacks.resolvePatientEncounterMap(context, subject.patientId)
     const runtimeBundle = runtimeSummary ?? this.#diseasePacks.activeRuntimeSummaryForSubject(context, subject, asOf, ledger)
-    const entriesByPackId = new Map<string, DiseasePackRuntimeEntry>(
-      runtimeBundle.entries.map(entry => [entry.packId, entry]),
-    )
-
     const evaluatedPacks: EvaluatedPackForPromptBuild[] = []
     const snapshotVersionsByPackId = new Map<string, string>()
     const retiredClaimIds = new Set<string>()
     const riskTagsByPackId = new Map<string, ClinicalPromptRiskTag[]>()
     const verifySourcePassage = this.#sourceVerifier(context, subject.patientId, asOf, verificationCache)
 
-    for (const effective of this.#diseasePacks.registry.listEffective()) {
+    for (const entry of runtimeBundle.entries) {
+      const effective = this.#diseasePacks.registry.getEffective(entry.packId, entry.version)
       const packId = effective.pack.manifest.id
-      const entry = entriesByPackId.get(packId)
-      if (!entry) continue
       const vocabulary: ConceptVocabulary =
         this.#diseasePacks.resolvePackVocabularyForContext?.(context, effective)
         ?? this.#diseasePacks.registry.resolvePackVocabulary(effective)
@@ -1862,7 +1859,7 @@ export class ClinicalPromptCardService {
     }
     const medicationCatalog = input.medicationCatalog ?? this.#buildMedicationCatalog(input.context)
     const { classesByTemplateId: templateClassesByTemplateId, itemsByTemplateId: templateMedicationItemsByTemplateId } =
-      this.#resolveTemplateMedicationMaps(medicationCatalog)
+      this.#resolveTemplateMedicationMaps(medicationCatalog, evaluatedPacks.map(pack => pack.effective))
     const asOfCtx: AsOfEvaluationContext = {
       asOf: input.asOf,
       isHistorical: Boolean(input.historicalAsOf),
@@ -2017,7 +2014,7 @@ export class ClinicalPromptCardService {
     const timing: ClinicalPromptTiming = query.timing ?? 'encounter-open'
     if (query.actionContext !== undefined) {
       const actionContext = query.actionContext
-      const declared = this.#diseasePacks.registry.listEffective().some(effective =>
+      const declared = (this.#diseasePacks.registryForSubject?.(context, subject) ?? this.#diseasePacks.registry).listEffective().some(effective =>
         effective.pack.actionContexts?.some(item => sameClinicalPromptActionContext(item, actionContext)),
       )
       if (

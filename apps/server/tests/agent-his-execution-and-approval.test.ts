@@ -1252,10 +1252,10 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
     }
   })
 
-  it('parks administrator disease pack activation behind approval: reject keeps the draft, approve activates and records the activation', async () => {
+  it('管理员范围停用经审批，拒绝保留启用态，批准后记录修订与署名', async () => {
     expect(hisOperationCatalog.find(op => op.id === 'admin.disease-packs.exam.run')?.risk).toBe('read')
     const packId = 'familial-hypercholesterolemia'
-    const toolName = hisOpToToolName('admin.disease-packs.activate')
+    const toolName = hisOpToToolName('admin.disease-packs.disable')
     let step = 0
     let rejectedObserved = false
     const runtime = await createRuntime((context) => {
@@ -1267,14 +1267,13 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
       if (step === 1) return fauxAssistantMessage([fauxToolCall('tool_search', { query: toolName })], { stopReason: 'toolUse' })
       if (step === 2 || step === 3) {
         if (step === 3 && (lastText.includes('DOCTOR_REJECTED') || lastText.includes('拒绝'))) rejectedObserved = true
-        return fauxAssistantMessage([fauxToolCall(toolName, { packId, note: '考卷通过，申请上线' })], { stopReason: 'toolUse' })
+        return fauxAssistantMessage([fauxToolCall(toolName, { packId, scope: { kind: 'hospital' }, expectedRevision: 1, note: '申请停用' })], { stopReason: 'toolUse' })
       }
-      return fauxAssistantMessage([fauxText('已启用专病包')])
+      return fauxAssistantMessage([fauxText('已停用专病包')])
     })
     const registry = runtime.workflow.diseasePacks.registry
-    registry.demotePackToDraft(packId, ['模拟随版本发布的草稿包'])
     const activationRows = () => runtime.database.driver
-      .prepare('SELECT activated_by_actor_id FROM disease_pack_registry_activation WHERE pack_id = ?')
+      .prepare("SELECT status, revision, disabled_by_actor_id FROM disease_pack_enablement WHERE pack_id = ? AND scope_kind = 'hospital'")
       .all(packId)
     const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local')
 
@@ -1287,7 +1286,7 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
     const sendResp = await runtime.app.request(`/api/agents/sessions/${sessionId}/messages`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', cookie: adminCookie, origin, [LLM_RUNTIME_HEADERS.mode]: 'mock' },
-      body: JSON.stringify({ content: '启用家族性高胆固醇血症专病包' }),
+      body: JSON.stringify({ content: '停用家族性高胆固醇血症专病包' }),
     })
     expect(sendResp.status).toBe(202)
 
@@ -1302,12 +1301,12 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
 
     const parked1 = await waitForCondition(runtime, adminCookie, sessionId, d => (d.pendingApprovals?.length ?? 0) === 1)
     const card1 = parked1.pendingApprovals![0]!
-    expect(card1.operationId).toBe('admin.disease-packs.activate')
+    expect(card1.operationId).toBe('admin.disease-packs.disable')
     expect(card1.risk).toBe('high-risk-write')
-    expect(card1.title).toBe(APPROVAL_TITLE_MAP['admin.disease-packs.activate'])
-    expect(resolveEffectivePackStatus(registry.getEffective(packId))).toBe('draft')
+    expect(card1.title).toBe(APPROVAL_TITLE_MAP['admin.disease-packs.disable'])
+    expect(resolveEffectivePackStatus(registry.getEffective(packId))).toBe('active')
     expect(registry.getEffective(packId).pack.manifest.status).toBe('active')
-    expect(activationRows()).toEqual([{ activated_by_actor_id: 'actor-system-background' }])
+    expect(activationRows()).toEqual([{ status: 'enabled', revision: 1, disabled_by_actor_id: null }])
 
     await decide(card1.approvalId, false)
     const parked2 = await waitForCondition(
@@ -1317,8 +1316,8 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
       d => (d.pendingApprovals?.length ?? 0) === 1 && d.pendingApprovals![0]!.approvalId !== card1.approvalId,
     )
     expect(rejectedObserved).toBe(true)
-    expect(resolveEffectivePackStatus(registry.getEffective(packId))).toBe('draft')
-    expect(activationRows()).toEqual([{ activated_by_actor_id: 'actor-system-background' }])
+    expect(resolveEffectivePackStatus(registry.getEffective(packId))).toBe('active')
+    expect(activationRows()).toEqual([{ status: 'enabled', revision: 1, disabled_by_actor_id: null }])
 
     await decide(parked2.pendingApprovals![0]!.approvalId, true)
     const settled = await waitForCondition(runtime, adminCookie, sessionId, d => d.session.status !== 'running', 60_000)
@@ -1326,8 +1325,8 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
     expect(resolveEffectivePackStatus(registry.getEffective(packId))).toBe('active')
     // 原制品 manifest.status 与内容哈希保持不可变，启用与降级状态独立投影
     expect(registry.getEffective(packId).pack.manifest.status).toBe('active')
-    expect(activationRows()).toEqual([{ activated_by_actor_id: expect.any(String) }])
-    expect(activationRows()).not.toEqual([{ activated_by_actor_id: 'actor-system-background' }])
+    expect(activationRows()).toEqual([{ status: 'disabled', revision: 2, disabled_by_actor_id: expect.any(String) }])
+    expect(activationRows()).not.toEqual([{ status: 'enabled', revision: 1, disabled_by_actor_id: null }])
   }, 120_000)
 
   it('parks inpatient order issue, dispense, surgery execute, and charge reverse behind clinician approval and excludes all four from codemode', async () => {

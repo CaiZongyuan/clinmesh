@@ -185,6 +185,8 @@ function createInpatientSubjectResolver(
       const sourceCaseId = admissions.findAdmissionSourceCaseId(scope, admissionId)
       return {
         admissionId: row.admission_id,
+        departmentId: row.organization_id,
+        wardId: row.ward_id,
         patientId: row.patient_id,
         ...(sourceCaseId === undefined ? {} : { sourceCaseId }),
       }

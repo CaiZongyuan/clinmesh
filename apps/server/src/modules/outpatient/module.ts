@@ -150,6 +150,7 @@ function createOutpatientSubjectResolver(
       const revisitSourceCaseId = cases.findOutpatientCaseSourceId(scope, caseId)
       return {
         caseId: row.case_id,
+        departmentId: row.department_id,
         encounterId: row.encounter_id,
         patientId: row.patient_id,
         ...(arrivedAt === undefined ? {} : { arrivedAt }),

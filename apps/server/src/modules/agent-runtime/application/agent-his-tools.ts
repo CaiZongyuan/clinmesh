@@ -766,7 +766,6 @@ export const APPROVAL_TITLE_MAP: Readonly<Record<string, string>> = {
   'inpatient.financial.insurance.cancel': '冲销住院结算后医保待遇',
   'inpatient.financial.insurance.confirm': '确认住院结算后替代医保待遇',
   // 专病底座、跨源患者并档与临床事实核实
-  'admin.disease-packs.activate': '启用专病包进入线上临床运行时',
   'local-ingestion.batch.ingest': '接入本院跨系统辅检批次并执行身份隔离校验',
   'identity-quarantine.confirm-merge': '确认合并或拒认隔离区跨源患者身份',
   'evidence.patient.clinical-fact-verification.record': '医生本人采信或驳回患者、计划或闭环临床事实',
@@ -776,6 +775,8 @@ export const APPROVAL_TITLE_MAP: Readonly<Record<string, string>> = {
   'inpatient.disease-packs.toggle': '手动切换住院患者专病包启停状态',
   'doctor.case.clinical-prompts.dismiss': '带理由忽略门诊临床提示卡或排雷项',
   'inpatient.clinical-prompts.dismiss': '带理由忽略住院临床提示卡或排雷项',
+  'admin.disease-packs.enable': '按全院或科室启用专病包版本',
+  'admin.disease-packs.disable': '按全院或科室停用专病包',
   'admin.deployment-policy.update': '修改部署策略（8 项外发与凭据控制）',
 }
 
@@ -814,6 +815,8 @@ export const APPROVAL_SUMMARY_MAP: Readonly<Record<string, string>> = {
   'prescription.review': '药师审核通过已缴费处方，进入待调剂发药状态。',
   'prescription.dispense': '按版本化库存批次正式发药并扣减库存。',
   'admin.laboratory-services.publish': '发布显式选定的医院检验服务目录及合成医保覆盖配置。',
+  'admin.disease-packs.enable': '管理员批准后按所读修订号启用已安装版本。',
+  'admin.disease-packs.disable': '管理员批准后停用所选范围，保留版本及历史。',
   'admin.deployment-policy.update': '以管理员身份修改运行时 8 项部署外发与凭据策略并记录审计日志。',
   'payment.confirm': '按已冻结预览确认单笔收费并释放关联检查。',
   'payment.recover': '按原交易与版本查询并落库未知结果的单笔收费。',
@@ -884,7 +887,6 @@ export const APPROVAL_SUMMARY_MAP: Readonly<Record<string, string>> = {
   'inpatient.financial.payment.recover': '查询住院结算后待确认补收原尝试并落库结果。',
   'inpatient.financial.insurance.cancel': '在住院结算后财务更正下追加原医保待遇精确冲销补偿。',
   'inpatient.financial.insurance.confirm': '确认住院结算后替代医保待遇并按差额衔接后续收退。',
-  'admin.disease-packs.activate': '校对回归门槛与 7 类公共陷阱全部通过后正式启用目标专病包。',
   'local-ingestion.batch.ingest': '对本院跨系统辅检批次执行完整性门禁、单位规范化与跨源患者身份隔离校验后落库。',
   'identity-quarantine.confirm-merge': '核对身份信息与出生日期后确认并档或拒认为不同患者。',
   'evidence.patient.clinical-fact-verification.record': '由具备原主体写权限的门诊或住院医生本人，按确切来源版本采信或驳回患者、计划或闭环事实；智能体不能代为采信。',

@@ -881,7 +881,7 @@ describe('HIS operation catalog', () => {
     }
 
     expect(counts).toEqual({
-      'clinmesh-administrator': 41,
+      'clinmesh-administrator': 42,
       'clinmesh-billing': 18,
       'clinmesh-doctor': 98,
       'clinmesh-fhir': 5,
@@ -1724,7 +1724,8 @@ it('marks exactly the initial clinical-changeset step operations as previewable 
     'inpatient.surgery.convert-to-pci',
     'admin.laboratory-services.publish',
     'admin.deployment-policy.update',
-    'admin.disease-packs.activate',
+    'admin.disease-packs.disable',
+      'admin.disease-packs.enable',
     'admin.integration-assessment.confirm',
     'catalog.concept-mappings.approve',
     'catalog.concept-mappings.deprecate',

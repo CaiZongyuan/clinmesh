@@ -701,7 +701,7 @@ export class ClinicalScoreService {
         patientId: caseFacts.patientId,
         populationReferenceIso: encCompleted ? referenceCutoffIso : (caseFacts.visitDate ?? now),
         referenceCutoffIso,
-        registry: this.#diseasePacks?.registry,
+        registry: this.#diseasePacks?.registryForSubject?.(context, { id: caseId, kind: 'outpatient' }) ?? this.#diseasePacks?.registry,
         scores,
         topicId,
       })

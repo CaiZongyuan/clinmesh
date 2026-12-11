@@ -2308,7 +2308,7 @@ export function readHisCommandReceipt(
   )
   try {
     const receipt = commands.readReceipt(context, operation.commandOperation ?? operation.id, idempotencyKey,
-      operation.id === 'admin.disease-packs.install' ? 'workspace' : 'epoch')
+      ['admin.disease-packs.install', 'admin.disease-packs.enable', 'admin.disease-packs.disable'].includes(operation.id) ? 'workspace' : 'epoch')
     return { ...receipt, operationId }
   } catch (error) {
     if (!(error instanceof CommandReceiptNotFoundError)) throw error

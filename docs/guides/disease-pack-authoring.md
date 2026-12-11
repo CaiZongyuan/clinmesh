@@ -1,6 +1,6 @@
 # 专病包制作手册
 
-本手册供开发 Agent 在可联网的开发环境中新增或修改 `apps/server/disease-packs/<pack-id>/` 下的专病包。交付物是一个只改包文件夹的 PR；包以 `draft` 随版本发布，医院内网由管理员岗位的内置临床助手跑考卷并发起启用，人工在审批卡上批准后生效。包格式与运行时合同见[临床决策支持与质控](../architecture/clinical-decision-support.md#纯数据专病包格式三层叠覆与受控运行时)，字段以 `packages/contracts/src/disease-pack.ts`、`disease-pack-declarations.ts`、`disease-pack-triggers.ts` 与 `knowledge-claims.ts` 中的 schema 为准。
+本手册供开发 Agent 在可联网的开发环境中新增或修改 `apps/server/disease-packs/<pack-id>/` 下的专病包。交付物是一个只改包文件夹的 PR；包以 `draft` 随版本发布，医院内网由管理员核对制品考卷、正式安装后再按全院或科室启用。包格式与运行时合同见[临床决策支持与质控](../architecture/clinical-decision-support.md#纯数据专病包格式三层叠覆与受控运行时)，字段以 `packages/contracts/src/disease-pack.ts`、`disease-pack-declarations.ts`、`disease-pack-triggers.ts` 与 `knowledge-claims.ts` 中的 schema 为准。
 
 ## 边界
 
@@ -101,7 +101,7 @@
 下游模块（随访计划、诊前追问、门诊摘要积木及后续选包与仲裁）禁止直接读取注册服务内部状态，必须统一通过 `clinical-evidence` 提供的只读端口 `DiseasePackDeclarationReadPort`（端口令牌 `DISEASE_PACK_DECLARATION_READ_PORT`）消费包声明：
 
 - `getDeclaration(packId, version)`：按包 ID 与精确版本返回深度冻结的不可变 `DiseasePackDeclaration` 快照（含清单、动作上下文、诊前追问、随访方案、摘要积木、安全声明与 `contentHash`）；版本不存在返回 `undefined`。
-- `listEnabledDeclarations(context, scope)`：返回指定范围（全院 `hospital` 或科室 `department`）下当前已启用生效包的不可变声明列表（W5-3 启用表落地前按现有激活态筛选，科室范围与全院一致，后续保持端口签名不变）。
+- `listEnabledDeclarations(context, scope)`：返回指定范围（全院 `hospital` 或科室 `department`）下当前已启用生效包的不可变声明列表（科室记录含明确停用优先于全院，无科室记录才继承；只列出成功安装且已启用的精确版本）。
 - `findTriggerCandidates({ context, scope, conceptCodes, chiefComplaintText, ledger?, asOf? })`：按概念、编码前缀或主诉召回已启用包，返回经严格 schema 校验、深度冻结的包 ID、版本、`contentHash`、锚点命中 `matchedTriggerIds`、召回出处 `basis` 和独立的 `evaluation`。只传代码或主诉时为 `candidate-only`，不能据此建立入组或采用；传入受信总账快照后，只精评命中包，复用既有正则、否定、数值／单位、时序和不适用规则，返回 `applicable`、`not-triggered` 或 `inapplicable`，以及主体、命中规则说明和事实版本。`asOf` 默认取总账判断时点，显式提供时必须与总账一致；没有总账时由运行时业务时钟提供，独立创建端口可注入时钟或显式传入 `asOf`，未注入时使用当前时间。主诉严格只匹配制品自身 `synonyms`，保留 ASCII 词边界，不匹配展示名或医院同义词；代码沿用核心规范码及概念祖先匹配，医院映射仅使用判断时点已批准生效的 exact 关系，召回与精评共用其双向传递等价码。当前事实沿用总账最终资格，不因医生核实放行后保留的质量标记再次拒绝；仅因过期不可评分的历史事实保留原资格，由显式 `requireEligible: false` 的节点判断。未知、未问、被取代、撤回、医生拒绝、其他未放行质量问题及未采信外院资料不参与精评，命中锚点仍不等于适用或采用。索引的范围／版本隔离及失效合同见[候选查询合同](../architecture/clinical-decision-support.md#确定性候选索引与纯查询)。全路径零模型调用、零数据库写入。
 
 完成标准：第 4 步确认的每条规则与每个考卷病例都已落到 v2 布局文件中，且 `checksums.json` 已同步更新。
@@ -178,4 +178,4 @@ pnpm_config_verify_deps_before_run=error pnpm disease-pack:author exam --input /
 
 ## 医院内网启用（人工确认）
 
-新版本部署后新包为 `draft`，不产生提示。管理员在内置临床助手中请求跑专病包考卷，再请求启用该包：助手调用 `admin.disease-packs.activate` 时弹出审批卡，人工批准后平台重跑考卷门禁，通过才启用并写入审计。跑考卷为只读操作，不需审批。命令行等价操作见 `apps/cli/skills/clinmesh-administrator/SKILL.md` 的“专病包回归考卷与上线激活门禁”。
+新版本安装后不自动生效。管理员读取 `versions list` 中的范围状态与修订号，通过 `admin.disease-packs.enable` 选已安装精确版本，通过 `disable` 明确停用；全院与科室分别保存当前项，科室记录含停用优先于全院。创建带 `expectedRevision: 0`，修改带当前修订号；409 冲突时重新读取并核对。安装、启停及升级均不重启，在途计算用旧版本完成，历史版本仍可读。命令行输入、原键恢复与错误处理见 `apps/cli/skills/clinmesh-administrator/SKILL.md` 的“专病包范围启停与考卷”。

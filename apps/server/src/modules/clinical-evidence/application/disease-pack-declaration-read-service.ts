@@ -101,7 +101,6 @@ export class DiseasePackDeclarationReadService implements DiseasePackDeclaration
   }
 
   #listEnabledEffectivePacks(context: DiseasePackDeclarationContext, scope: DiseasePackDeclarationScope): readonly EffectiveDiseasePack[] {
-    // 范围提供方拥有启停裁决；旧激活机制尚无科室覆盖，保留现有全院语义。
     return this.#options.listEnabledEffectivePacks?.(context, scope)
       ?? this.#registry.listEffective().filter(entry => resolveEffectivePackStatus(entry) === 'active')
   }

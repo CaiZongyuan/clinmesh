@@ -483,6 +483,14 @@ export class WorkspaceRepository {
     this.#database = database
   }
 
+  readRuntimeMetadata(key: string): string | undefined {
+    return z.object({ value: z.string() }).optional().parse(this.#database.driver.prepare('SELECT value FROM runtime_metadata WHERE key = ?').get(key))?.value
+  }
+
+  writeRuntimeMetadata(key: string, value: string): void {
+    this.#database.driver.prepare('INSERT INTO runtime_metadata (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value)
+  }
+
   ensureWorkspaceShell(input: {
     readonly workspaceId: string
     readonly workspaceName: string

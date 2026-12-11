@@ -267,6 +267,10 @@ export function hasActiveAdministratorOnDriver(
   }
 }
 
+export function hasHistoricalWorkspaceActor(database: ClinMeshDatabase, workspaceId: string, actorId: string): boolean {
+  return new IdentityRepository(database).findWorkspaceActor(workspaceId, actorId) !== undefined
+}
+
 export class IdentityRepository {
   readonly #database: ClinMeshDatabase
 

@@ -1,3 +1,4 @@
+import type { ClinicalEvidenceDiseasePackRegistryPort, DiseasePackDeclarationContext, DiseasePackDeclarationScope } from '../ports.ts'
 import { existsSync, readdirSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { v7 as uuidv7 } from 'uuid'
@@ -236,6 +237,17 @@ export class DiseasePackRegistry {
   readonly #isPersistedBuiltin: ((artifact: LoadedDiseasePackArtifact) => boolean) | undefined
   readonly #assertPersistedIdentityAndLocks: ((candidate: Pick<InstalledDiseasePackVersion, 'packId' | 'packVersion' | 'contentHash' | 'operatorLocks'>) => void) | undefined
   #loadingBuiltin = false
+  readonly #changeListeners = new Set<() => void>()
+
+  subscribeToChanges(listener: () => void): () => void {
+    this.#changeListeners.add(listener)
+    return () => { this.#changeListeners.delete(listener) }
+  }
+
+  notifyEnablementChanged(): void {
+    this.#derivedCache.clear()
+    for (const listener of this.#changeListeners) listener()
+  }
 
   constructor(options?: {
     worldMode?: 'sandbox' | 'live'
@@ -754,9 +766,9 @@ export class DiseasePackRegistry {
     return this.#registeredClinicianReviewers
   }
 
-  listCatalogSummaries(): DiseasePackCatalogList {
+  listCatalogSummaries(entries = this.listEffective()): DiseasePackCatalogList {
     return {
-      items: this.listEffective().map((entry) => {
+      items: entries.map((entry) => {
         const degradation = this.getPackDegradation(entry.pack.manifest.id, entry.pack.manifest.version)
         return {
           contentHash: entry.contentHash,
@@ -813,6 +825,8 @@ export interface DiseasePackOperatorExecutionFailure {
 }
 
 export interface DiseasePackRuntimeServiceOptions {
+  listEnabledEffectivePacks?: ((context: DiseasePackDeclarationContext, scope: DiseasePackDeclarationScope) => readonly EffectiveDiseasePack[]) | undefined
+  resolveDepartmentCode?: ((context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>, departmentId: string, wardId?: string) => string | undefined) | undefined
   commands: CommandExecutor
   conceptMappings?: Pick<ConceptMappingPort, 'listConceptMappingsForVocabulary'>
   database: ClinMeshDatabase
@@ -828,6 +842,7 @@ export interface DiseasePackRuntimeServiceOptions {
 }
 
 export class DiseasePackRuntimeService {
+  readonly #scopeOptions: Pick<DiseasePackRuntimeServiceOptions, 'listEnabledEffectivePacks' | 'resolveDepartmentCode'>
   readonly registry: DiseasePackRegistry
   readonly #auditQuery: AuditQuery
   readonly #commands: CommandExecutor
@@ -843,6 +858,7 @@ export class DiseasePackRuntimeService {
   readonly #readPort: DiseasePackRuntimeReadPort | undefined
 
   constructor(options: DiseasePackRuntimeServiceOptions) {
+    this.#scopeOptions = options
     this.#auditQuery = new AuditQuery(options.database)
     this.#commands = options.commands
     this.#conceptMappings = options.conceptMappings
@@ -1200,6 +1216,44 @@ export class DiseasePackRuntimeService {
     }
   }
 
+  listEnabledEffectivePacks(context: DiseasePackDeclarationContext, scope: DiseasePackDeclarationScope): readonly EffectiveDiseasePack[] {
+    return this.#scopeOptions.listEnabledEffectivePacks?.(context, scope)
+      ?? this.registry.listEffective().filter(entry => resolveEffectivePackStatus(entry) === 'active')
+  }
+
+  registryForSubject(context: ActorContext, subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient' }): ClinicalEvidenceDiseasePackRegistryPort {
+    if (this.#scopeOptions.listEnabledEffectivePacks === undefined) return this.registry
+    const resolved = subject.kind === 'outpatient'
+      ? this.#outpatientSubjectResolver?.resolveOutpatientSubject(context, subject.id)
+      : this.#inpatientSubjectResolver?.resolveInpatientSubject(context, subject.id)
+    if (resolved === undefined || resolved.departmentId === undefined) throw new DiseasePackRuntimeError('PACK_SUBJECT_SCOPE_UNRESOLVED', '无法核验主体所属科室', 409)
+    const departmentCode = this.#scopeOptions.resolveDepartmentCode?.(context, resolved.departmentId,
+      'wardId' in resolved && typeof resolved.wardId === 'string' ? resolved.wardId : undefined)
+    if (departmentCode === undefined) throw new DiseasePackRuntimeError('PACK_SUBJECT_SCOPE_UNRESOLVED', '主体科室不在医院目录中', 409)
+    return this.#scopeRegistry(context, { kind: 'department', departmentCode })
+  }
+
+  registryForContext(context: ActorContext): ClinicalEvidenceDiseasePackRegistryPort {
+    return this.#scopeOptions.listEnabledEffectivePacks === undefined ? this.registry : this.#scopeRegistry(context, { kind: 'hospital' })
+  }
+
+  #scopeRegistry(context: DiseasePackDeclarationContext, scope: DiseasePackDeclarationScope): ClinicalEvidenceDiseasePackRegistryPort {
+    const entries = this.listEnabledEffectivePacks(context, scope)
+    return {
+      listEffective: () => entries,
+      getEffective: (id, version) => {
+        if (version !== undefined) return this.registry.getEffective(id, version)
+        const entry = entries.find(entry => entry.pack.manifest.id === id)
+        if (entry === undefined) throw new DiseasePackRuntimeError('DISEASE_PACK_NOT_FOUND', `范围内未启用专病包 ${id}`, 404)
+        return entry
+      },
+      hasPack: (id, version) => version !== undefined ? this.registry.hasPack(id, version) : entries.some(entry => entry.pack.manifest.id === id),
+      getOrComputeDerived: (namespace, effective, compute) => this.registry.getOrComputeDerived(namespace, effective, compute),
+      getPackDegradation: (id, version) => this.registry.getPackDegradation(id, version),
+      resolvePackVocabulary: effective => this.registry.resolvePackVocabulary(effective),
+    }
+  }
+
   attachOutpatientSubjectResolver(resolver: OutpatientSubjectResolverPort | undefined): void {
     this.#outpatientSubjectResolver = resolver
   }
@@ -1208,13 +1262,23 @@ export class DiseasePackRuntimeService {
     this.#inpatientSubjectResolver = resolver
   }
 
-  listCatalog(context: ActorContext): DiseasePackCatalogList {
+  listCatalog(context: ActorContext, subject?: { id: string; kind: 'outpatient' | 'inpatient' }, inpatient?: DsapInpatientHost): DiseasePackCatalogList {
     try {
       if (!['administrator', 'outpatient-doctor', 'inpatient-doctor', 'ward-nurse', 'medical-records'].includes(context.roleCode)) {
         throw new DiseasePackRuntimeError('ROLE_NOT_ALLOWED', '当前岗位无权读取已注册专病包目录', 403)
       }
-      const catalog = this.registry.listCatalogSummaries()
-      this.#commands.auditRead(context, 'catalog.disease-packs.list', {}, 'success')
+      if (subject?.kind === 'outpatient') {
+        this.#outpatient.requireDoctorCase(context, subject.id)
+        if (this.#outpatient.assertCaseReadable !== undefined) this.#outpatient.assertCaseReadable(context, subject.id)
+        else this.#outpatient.assertCaseResponsibility(context, subject.id)
+      } else if (subject?.kind === 'inpatient') {
+        if (inpatient === undefined) throw new DiseasePackRuntimeError('PACK_SUBJECT_SCOPE_UNRESOLVED', '住院主体解析能力未装配', 409)
+        inpatient.assertReadRole(context, ['inpatient-doctor', 'ward-nurse', 'medical-records'])
+        inpatient.readAdmissionBinding(context, subject.id)
+      }
+      const registry = subject === undefined ? this.registryForContext(context) : this.registryForSubject(context, subject)
+      const catalog = this.registry.listCatalogSummaries(registry.listEffective())
+      this.#commands.auditRead(context, 'catalog.disease-packs.list', { subject }, 'success')
       return catalog
     } catch (error) {
       try { this.#commands.auditRead(context, 'catalog.disease-packs.list', {}, 'failed') } catch { /* preserve original error */ }
@@ -1277,7 +1341,7 @@ export class DiseasePackRuntimeService {
       input: { caseId, packId, ...body },
       operation: 'doctor.case.disease-packs.toggle',
     }, () => {
-      const effective = this.registry.getEffective(packId)
+      const effective = this.registryForSubject(context, { id: caseId, kind: 'outpatient' }).getEffective(packId)
       const caseRow = this.#readOutpatientCaseRow(context, caseId)
       const now = this.#outpatient.virtualTime(context)
       return this.#applyOverrideAndAuditStage(context, { id: caseId, kind: 'outpatient', patientId: caseRow.patient_id }, effective, body, now)
@@ -1306,7 +1370,7 @@ export class DiseasePackRuntimeService {
       input: { admissionId, packId, ...body },
       operation: 'inpatient.disease-packs.toggle',
     }, () => {
-      const effective = this.registry.getEffective(packId)
+      const effective = this.registryForSubject(context, { id: admissionId, kind: 'inpatient' }).getEffective(packId)
       const binding = inpatient.admissionBinding(context, admissionId)
       const now = inpatient.virtualTime(context)
       return this.#applyOverrideAndAuditStage(context, { id: admissionId, kind: 'inpatient', patientId: binding.patientId }, effective, body, now)
@@ -1327,7 +1391,7 @@ export class DiseasePackRuntimeService {
       } else {
         this.#outpatient.assertCaseResponsibility(context, caseId)
       }
-      const effective = this.registry.getEffective(packId)
+      const effective = this.registryForSubject(context, { id: caseId, kind: 'outpatient' }).getEffective(packId)
       const caseRow = this.#readOutpatientCaseRow(context, caseId)
       const asOf = this.#outpatient.virtualTime(context)
       const ledger = this.#factLedger.buildInternalLedger(
@@ -1357,7 +1421,7 @@ export class DiseasePackRuntimeService {
     const auditInput = { admissionId, packId, taskId }
     try {
       inpatient.assertReadRole(context, ['inpatient-doctor', 'ward-nurse', 'medical-records'])
-      const effective = this.registry.getEffective(packId)
+      const effective = this.registryForSubject(context, { id: admissionId, kind: 'inpatient' }).getEffective(packId)
       const binding = inpatient.readAdmissionBinding(context, admissionId)
       const asOf = inpatient.virtualTime(context)
       const ledger = this.#factLedger.buildInternalLedger(
@@ -1391,7 +1455,7 @@ export class DiseasePackRuntimeService {
       } else {
         this.#outpatient.assertCaseResponsibility(context, caseId)
       }
-      const effective = this.registry.getEffective(packId)
+      const effective = this.registryForSubject(context, { id: caseId, kind: 'outpatient' }).getEffective(packId)
       const caseRow = this.#readOutpatientCaseRow(context, caseId)
       const asOf = this.#outpatient.virtualTime(context)
       const ledger = this.#factLedger.buildInternalLedger(
@@ -1418,7 +1482,7 @@ export class DiseasePackRuntimeService {
     const auditInput = { admissionId, packId, taskId }
     try {
       inpatient.assertReadRole(context, ['inpatient-doctor'])
-      const effective = this.registry.getEffective(packId)
+      const effective = this.registryForSubject(context, { id: admissionId, kind: 'inpatient' }).getEffective(packId)
       const binding = inpatient.readAdmissionBinding(context, admissionId)
       const asOf = inpatient.virtualTime(context)
       const ledger = this.#factLedger.buildInternalLedger(
@@ -1461,7 +1525,7 @@ export class DiseasePackRuntimeService {
       asOf = input.inpatient.virtualTime(input.context)
     }
 
-    const effective = this.registry.getEffective(input.packId)
+    const effective = this.registryForSubject(input.context, { id: input.subjectId, kind: input.subjectKind }).getEffective(input.packId)
     const vocabulary = this.#resolvePackVocabulary(effective, input.context)
     const subject = { id: input.subjectId, kind: input.subjectKind, patientId }
     const ledger = this.#factLedger.buildInternalLedger(input.context, subject, { asOf, includeSuperseded: false })
@@ -1547,7 +1611,7 @@ export class DiseasePackRuntimeService {
     actionTag?: string
     inpatient?: DsapInpatientHost
   }): void {
-    const effectiveList = this.registry.listEffective()
+    const effectiveList = this.registryForSubject(input.context, { id: input.subjectId, kind: input.subjectKind }).listEffective()
     if (effectiveList.length === 0) return
 
     const hasNonDraft = effectiveList.some(entry => resolveEffectivePackStatus(entry) !== 'draft')
@@ -1642,7 +1706,7 @@ export class DiseasePackRuntimeService {
     missingCriticalLabels: string[]
     readinessResults: DiseasePackTaskReadinessResult[]
   } {
-    const effectiveList = this.registry.listEffective()
+    const effectiveList = this.registryForSubject(input.context, { id: input.subjectId, kind: input.subjectKind }).listEffective()
     if (effectiveList.length === 0) {
       return { annotations: [], blocked: false, missingCriticalLabels: [], readinessResults: [] }
     }
@@ -1752,7 +1816,7 @@ export class DiseasePackRuntimeService {
     missingLabels: string[]
     readinessResults: DiseasePackTaskReadinessResult[]
   } {
-    const effectiveList = this.registry.listEffective()
+    const effectiveList = this.registryForSubject(context, { id: admissionId, kind: 'inpatient' }).listEffective()
     const matchingTaskIdsByPack = new Map<string, string[]>()
     for (const entry of effectiveList) {
       const hasTopicTask = entry.pack.readinessTasks.some(task => task.taskId === topicId)
@@ -1995,7 +2059,7 @@ export class DiseasePackRuntimeService {
     const allowedOrderSetIds = new Set<string>()
     let hasStageScopeRestriction = false
 
-    for (const effective of this.registry.listEffective()) {
+    for (const effective of this.registryForSubject(context, subject).listEffective()) {
       const override = this.#loadOverride(context, subject.kind, subject.id, effective.pack.manifest.id, asOf)
       const entry = this.#evaluateSinglePack(context, subject, effective, ledger, encounterMap, override, asOf, {
         includeDegradation: true,

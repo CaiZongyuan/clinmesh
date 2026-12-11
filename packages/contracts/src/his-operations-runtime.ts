@@ -144,12 +144,14 @@ import {
   outpatientDiseasePackKnowledgeInputSchema,
 } from './knowledge-claims.ts'
 import {
-  adminDiseasePackActivateInputSchema,
   adminDiseasePackExamRunInputSchema,
-  diseasePackActivationGateResponseSchema,
   dsapExamRunResponseSchema,
 } from './disease-pack-exam.ts'
 import {
+  diseasePackCatalogQuerySchema,
+  adminDiseasePackEnableInputSchema,
+  adminDiseasePackDisableInputSchema,
+  adminDiseasePackEnablementResponseSchema,
   adminDiseasePackInstallInputSchema,
   adminDiseasePackInstallResponseSchema,
   adminDiseasePackVersionsQuerySchema,
@@ -1500,7 +1502,7 @@ const rawOperationRuntimeDefinitions = [
       path: '/api/his/v1/catalogs/disease-packs',
     },
     id: 'catalog.disease-packs.list',
-    input: emptyInputSchema,
+    input: diseasePackCatalogQuerySchema,
     output: diseasePackCatalogListSchema,
   },
   {
@@ -2638,6 +2640,24 @@ const rawOperationRuntimeDefinitions = [
     output: authoredCasePackPrepareResponseSchema,
   },
   {
+    id: 'admin.disease-packs.enable',
+    http: { method: 'POST', path: '/api/his/v1/admin/disease-packs/:packId/enable', encodeBody: raw => {
+      const { packId: _packId, ...body } = adminDiseasePackEnableInputSchema.parse(raw)
+      return body
+    } },
+    input: adminDiseasePackEnableInputSchema,
+    output: adminDiseasePackEnablementResponseSchema,
+  },
+  {
+    id: 'admin.disease-packs.disable',
+    http: { method: 'POST', path: '/api/his/v1/admin/disease-packs/:packId/disable', encodeBody: raw => {
+      const { packId: _packId, ...body } = adminDiseasePackDisableInputSchema.parse(raw)
+      return body
+    } },
+    input: adminDiseasePackDisableInputSchema,
+    output: adminDiseasePackEnablementResponseSchema,
+  },
+  {
     id: 'admin.disease-packs.install',
     http: { method: 'POST', path: '/api/his/v1/admin/disease-packs/install', encodeBody: raw => adminDiseasePackInstallInputSchema.parse(raw) },
     input: adminDiseasePackInstallInputSchema,
@@ -2664,19 +2684,6 @@ const rawOperationRuntimeDefinitions = [
     },
     input: adminDiseasePackExamRunInputSchema,
     output: dsapExamRunResponseSchema,
-  },
-  {
-    id: 'admin.disease-packs.activate',
-    http: {
-      method: 'POST',
-      path: '/api/his/v1/admin/disease-packs/:packId/activate',
-      encodeBody: (raw: unknown) => {
-        const { packId: _packId, ...rest } = adminDiseasePackActivateInputSchema.parse(raw)
-        return rest
-      },
-    },
-    input: adminDiseasePackActivateInputSchema,
-    output: diseasePackActivationGateResponseSchema,
   },
   {
     id: 'admin.deployment-policy.read',

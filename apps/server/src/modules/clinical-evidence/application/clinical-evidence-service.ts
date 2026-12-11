@@ -7,11 +7,11 @@ import type {
   RevokeClinicalFindingLinkBody,
 } from '@clinmesh/contracts/external-reports'
 import type {
+  diseasePackCatalogQuerySchema,
   diseasePackToggleBodySchema,
   diseasePackToolAuthorizeBodySchema,
 } from '@clinmesh/contracts/disease-pack'
 import type {
-  adminDiseasePackActivateBodySchema,
   adminDiseasePackExamRunInputSchema,
 } from '@clinmesh/contracts/disease-pack-exam'
 import type {
@@ -93,6 +93,7 @@ export class ClinicalEvidenceService implements ClinicalEvidencePort {
     this.diseasePackExam = options.diseasePackExam
     this.packDeclarations = options.packDeclarations ?? createDiseasePackDeclarationReadPort({
       registry: options.diseasePacks.registry,
+      listEnabledEffectivePacks: (context, scope) => options.diseasePacks.listEnabledEffectivePacks(context, scope),
       ...(options.resolveAsOfForContext === undefined ? {} : { resolveAsOfForContext: options.resolveAsOfForContext }),
       resolvePackVocabularyForContext: (context, effective) => (
         options.diseasePacks.resolvePackVocabularyForContext(context, effective)
@@ -290,8 +291,9 @@ export class ClinicalEvidenceService implements ClinicalEvidencePort {
     return this.localIngestion.confirmMerge(input)
   }
 
-  listDiseasePackCatalog(context: ActorContext) {
-    return this.diseasePacks.listCatalog(context)
+  listDiseasePackCatalog(context: ActorContext, query: z.infer<typeof diseasePackCatalogQuerySchema> = {}) {
+    const subject = query.subjectKind === undefined || query.subjectId === undefined ? undefined : { id: query.subjectId, kind: query.subjectKind }
+    return this.diseasePacks.listCatalog(context, subject, subject?.kind === 'inpatient' ? this.#requireInpatientHost() : undefined)
   }
 
   executePackOperator(input: ExecuteDiseasePackOperatorInput) {
@@ -303,14 +305,6 @@ export class ClinicalEvidenceService implements ClinicalEvidencePort {
     input: z.infer<typeof adminDiseasePackExamRunInputSchema>,
   ) {
     return this.diseasePackExam.runExamSuite(administrator, input)
-  }
-
-  activateDiseasePackWithGate(
-    administrator: ActorContext,
-    input: z.infer<typeof adminDiseasePackActivateBodySchema> & { packId: string },
-    idempotencyKey: string,
-  ) {
-    return this.diseasePackExam.activatePackWithGate(administrator, input, idempotencyKey)
   }
 
   readOutpatientDiseasePacks(context: ActorContext, caseId: string) {

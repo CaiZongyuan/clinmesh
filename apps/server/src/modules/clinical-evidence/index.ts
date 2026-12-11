@@ -13,7 +13,6 @@ export {
   PRIVATE_CLINICAL_OPERATORS_PORT,
   ClinicalFactLedgerError,
   ClinicalFindingLinkError,
-  DiseasePackExamGateError,
   DiseasePackRuntimeError,
   ExternalReportIdempotencyConflictError,
   ExternalReportIngestionError,
@@ -96,7 +95,6 @@ export {
 } from './application/disease-pack-declaration-read-service.ts'
 export {
   DiseasePackExamService,
-  type DiseasePackExamReadPort,
   type DiseasePackExamServiceOptions,
   type EphemeralExamHarness,
   type EphemeralExamHarnessFactory,
@@ -195,7 +193,6 @@ export {
   type LocalIngestionQuarantineRow,
   type LocalIngestionRecordProjectRow,
   type LocalIngestionRecordSubjectRow,
-  type PersistedPackActivationRow,
 } from './infra/clinical-evidence-repository.ts'
 export {
   createClinicalEvidenceRouter,

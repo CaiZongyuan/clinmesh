@@ -142,7 +142,7 @@ export class OrderSetDraftService {
       if (!['administrator', 'outpatient-doctor', 'inpatient-doctor'].includes(context.roleCode)) {
         throw createPharmacyWorkflowError(this.#context, 'ROLE_NOT_ALLOWED', '当前岗位无权读取专病组套模板定义')
       }
-      const all = listOrderSetTemplates(this.#diseasePacks?.registry)
+      const all = listOrderSetTemplates(this.#diseasePacks?.registryForContext?.(context) ?? this.#diseasePacks?.registry)
       const items = scope === undefined
         ? [...all]
         : all.filter(template => template.scopes.includes(scope))
@@ -188,6 +188,7 @@ export class OrderSetDraftService {
           'ORDER_SET_SCOPE_NOT_APPLICABLE',
         ),
         activeRuntime,
+        this.#diseasePacks?.registryForSubject?.(context, { id: caseId, kind: 'outpatient' }) ?? this.#diseasePacks?.registry,
       )
       const scores = this.#cds.outpatientClinicalScoreSnapshot(context, caseId)
       const vitals = scores.vitalSigns
@@ -270,7 +271,8 @@ export class OrderSetDraftService {
         { id: admissionId, kind: 'inpatient', patientId: binding.patientId },
         evaluatedAt,
       )
-      const entries = this.#inpatientTemplates(templateId, surgeryContext, activeRuntime)
+      const entries = this.#inpatientTemplates(templateId, surgeryContext, activeRuntime,
+        this.#diseasePacks?.registryForSubject?.(context, { id: admissionId, kind: 'inpatient' }) ?? this.#diseasePacks?.registry)
       const scores = this.#cds.inpatientClinicalScoreSnapshot(context, admissionId)
       const weighted = this.#cds.latestInpatientVitalSignsWithWeight(context, admissionId)
       const facts = this.#facts(
@@ -407,12 +409,13 @@ export class OrderSetDraftService {
     templateId: OrderSetTemplateId | undefined,
     surgeryContext: { readonly procedureCode: string; readonly procedureDisplay: string } | undefined,
     activeRuntime?: { readonly allowedPackOrderSetIds: readonly string[]; readonly hasStageScopeRestriction: boolean },
+    registry = this.#diseasePacks?.registry,
   ): RegisteredOrderSetTemplateEntry[] {
     if (templateId === undefined) {
       const allowedPackIds = activeRuntime?.hasStageScopeRestriction === true
         ? new Set(activeRuntime.allowedPackOrderSetIds)
         : undefined
-      return listRegisteredOrderSetEntries(this.#diseasePacks?.registry).filter(entry =>
+      return listRegisteredOrderSetEntries(registry).filter(entry =>
         entry.template.scopes.includes('inpatient')
         && (entry.ownerPack === undefined || allowedPackIds === undefined || allowedPackIds.has(entry.template.id))
         && (surgeryContext === undefined
@@ -425,6 +428,7 @@ export class OrderSetDraftService {
       templateId,
       reason => createPharmacyInpatientError(this.#context, 'ORDER_SET_SCOPE_NOT_APPLICABLE', reason),
       activeRuntime,
+      registry,
     )
     const template = entry!.template
     if (template.applicableProcedureCodes !== undefined) {
@@ -451,17 +455,18 @@ export class OrderSetDraftService {
     templateId: OrderSetTemplateId | undefined,
     conflict: (reason: string) => Error,
     activeRuntime?: { readonly allowedPackOrderSetIds: readonly string[]; readonly hasStageScopeRestriction: boolean },
+    registry = this.#diseasePacks?.registry,
   ): RegisteredOrderSetTemplateEntry[] {
     if (templateId === undefined) {
       const allowedPackIds = activeRuntime?.hasStageScopeRestriction === true
         ? new Set(activeRuntime.allowedPackOrderSetIds)
         : undefined
-      return listRegisteredOrderSetEntries(this.#diseasePacks?.registry).filter(entry => (
+      return listRegisteredOrderSetEntries(registry).filter(entry => (
         entry.template.scopes.includes(scope)
         && (entry.ownerPack === undefined || allowedPackIds === undefined || allowedPackIds.has(entry.template.id))
       ))
     }
-    const entry = getOrderSetTemplateEntry(templateId, this.#diseasePacks?.registry)
+    const entry = getOrderSetTemplateEntry(templateId, registry)
     if (!entry.template.scopes.includes(scope)) {
       throw conflict(`组套 ${entry.template.titleZh} 不适用于${scope === 'outpatient' ? '门诊' : '住院'}`)
     }

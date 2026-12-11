@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import { applyMigrations, backupDatabase, canonicalStateHash, expectedSchemaVersion, openClinMeshDatabase, restoreDatabase, type ClinMeshDatabase } from '../src/infrastructure/sqlite/database.ts'
 import { WorkspaceRepository } from '../src/kernel/index.ts'
+import { DiseasePackEnablementRepository } from '../src/modules/clinical-evidence/infra/disease-pack-enablement-repository.ts'
 import { DiseasePackVersionRepository } from '../src/modules/clinical-evidence/infra/disease-pack-version-repository.ts'
 import { installedDiseasePackVersionSchema } from '@clinmesh/contracts/disease-pack'
 import { runDiseasePackArtifactExam } from '../src/disease-pack-exam.ts'
@@ -29,7 +30,7 @@ it('0160 新建、旧库升级和备份恢复保留旧激活数据，工作区�
   old.driver.exec("INSERT INTO workspace_actor (workspace_id,actor_id,kind,status,created_at) VALUES ('workspace-841','admin-841','human','active','2026-12-10T00:00:00.000Z')")
   old.driver.exec("INSERT INTO disease_pack_registry_activation VALUES ('workspace-841','epoch-841','legacy-pack','legacy-version','legacy-fingerprint',NULL,'admin-841','2026-12-10T00:00:00.000Z','原激活保留')")
   const legacy = old.driver.prepare('SELECT * FROM disease_pack_registry_activation').all()
-  expect(applyMigrations(old)).toEqual({ applied: ['0160_disease-pack-version.sql'], schemaVersion: expectedSchemaVersion() })
+  expect(applyMigrations(old)).toEqual({ applied: ['0160_disease-pack-version.sql', '0161_disease-pack-enablement.sql'], schemaVersion: expectedSchemaVersion() })
   expect(old.driver.prepare('SELECT * FROM disease_pack_registry_activation').all()).toEqual(legacy)
   const fresh = open('fresh.sqlite')
   applyMigrations(fresh)
@@ -51,6 +52,21 @@ it('0160 新建、旧库升级和备份恢复保留旧激活数据，工作区�
   expect(repository.list(scope.workspaceId).map(row => row.version)).toEqual([version])
   expect(() => old.driver.exec('UPDATE disease_pack_version SET pack_version=pack_version')).toThrow('PACK_VERSION_IMMUTABLE')
   expect(() => old.driver.exec('DELETE FROM disease_pack_version')).toThrow('PACK_VERSION_IMMUTABLE')
+  const enablements = new DiseasePackEnablementRepository(old)
+  const enabled = { scope: { kind: 'hospital' as const }, packId: version.packId, packVersion: version.packVersion, status: 'enabled' as const,
+    revision: 1, enabledByActorId: 'admin-841', enabledAt: '2026-12-10T08:00:00.000Z', disabledByActorId: null, disabledAt: null, note: null }
+  const versionHash = canonicalStateHash(old)
+  enablements.save(scope.workspaceId, enabled, 0)
+  expect(canonicalStateHash(old)).not.toBe(versionHash)
+  expect(enablements.list(scope.workspaceId)).toEqual([enabled])
+  expect(() => enablements.save(scope.workspaceId, enabled, 0)).toThrowError(expect.objectContaining({ code: 'PACK_ENABLEMENT_REV_CONFLICT' }))
+  expect(() => old.driver.exec('DELETE FROM disease_pack_enablement')).toThrow('PACK_ENABLEMENT_RETAINED')
+  expect(() => old.driver.exec('UPDATE disease_pack_enablement SET revision=revision')).toThrow('PACK_ENABLEMENT_REV_CONFLICT')
+  expect(() => old.driver.exec("UPDATE disease_pack_enablement SET pack_version='missing',revision=revision+1")).toThrow('FOREIGN KEY constraint failed')
+  expect(() => old.driver.exec("UPDATE disease_pack_enablement SET enabled_by_actor_id=NULL,revision=revision+1")).toThrow('PACK_ENABLEMENT_ACTOR_REQUIRED')
+  expect(old.driver.prepare("SELECT strict FROM pragma_table_list WHERE name='disease_pack_enablement'").get()).toEqual({ strict: 1 })
+  expect(fresh.driver.prepare("SELECT strict FROM pragma_table_list WHERE name='disease_pack_enablement'").get()).toEqual({ strict: 1 })
+  expect(old.driver.prepare("SELECT name FROM pragma_index_list('disease_pack_enablement') WHERE name='disease_pack_enablement_pack_idx'").get()).toEqual({ name: 'disease_pack_enablement_pack_idx' })
   expect(old.driver.pragma('foreign_key_check')).toEqual([])
   const backup = join(root, 'backup.sqlite')
   const snapshot = await backupDatabase(old, backup)
@@ -58,6 +74,7 @@ it('0160 新建、旧库升级和备份恢复保留旧激活数据，工作区�
   const restored = open('restored.sqlite')
   expect(new DiseasePackVersionRepository(restored).list(scope.workspaceId).map(row => row.version)).toEqual([version])
   expect(restored.driver.prepare('SELECT * FROM disease_pack_registry_activation').all()).toEqual(legacy)
+  expect(new DiseasePackEnablementRepository(restored).list(scope.workspaceId)).toEqual([enabled])
   expect(canonicalStateHash(restored)).toBe(snapshot.canonicalStateHash)
   expect(restored.driver.pragma('foreign_key_check')).toEqual([])
   expect(restored.diagnostics().integrity).toBe('ok')
