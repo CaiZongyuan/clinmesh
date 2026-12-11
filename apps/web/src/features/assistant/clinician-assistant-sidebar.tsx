@@ -537,7 +537,10 @@ export function ClinicianAssistantSidebar({
         if (completedProposalCalls.current.has(key)) continue
         completedProposalCalls.current.add(key)
         void queryClient.invalidateQueries({ queryKey: clinicalProposalQueryKeys.all })
-        if (block.name === 'agent_action_propose') void queryClient.invalidateQueries({ queryKey: ['data-governance', 'agent-action-proposals'] })
+        if (block.name === 'agent_action_propose') {
+          void queryClient.invalidateQueries({ queryKey: ['data-governance', 'agent-action-proposals'] })
+          void queryClient.invalidateQueries({ queryKey: ['doctor-case'] })
+        }
       }
     }
   }, [activeDetail?.messages, selectedSessionId, queryClient])
