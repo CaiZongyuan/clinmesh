@@ -1,3 +1,6 @@
+import { ReturnReasonAction } from './return-reason-action.tsx'
+import { useInpatientWriteIntent } from '../../shell/inpatient-write-intent.ts'
+import { InpatientWriteRecovery } from '../../shell/inpatient-write-recovery.tsx'
 import type { PharmacyQueueItem, SessionContext } from '@clinmesh/contracts/his'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
@@ -43,6 +46,7 @@ function pharmacyNamespace(session: SessionContext): string {
 export function PharmacyWorkspace({ locale, session }: PharmacyWorkspaceProps): React.JSX.Element {
   const messages = getWorkspaceMessages(locale), t = (cn: string, en: string) => locale === 'zh-CN' ? cn : en
   const queryClient = useQueryClient()
+  const returnWrite = useInpatientWriteIntent(session, async () => { await queryClient.invalidateQueries({ queryKey: ['pharmacy-queue'] }) })
   const namespace = pharmacyNamespace(session), scope = [session.actor.workspaceId, session.actor.epoch, namespace]
   const view = useWorkspaceCardView(`pharmacy:${namespace}`), status: PharmacyStatus = view.tab === 'completed' ? 'completed' : 'pending'
   const [selection, setSelection] = useState<{ namespace: string; page: number; id?: string }>({ namespace, page: 1 })
@@ -135,7 +139,7 @@ export function PharmacyWorkspace({ locale, session }: PharmacyWorkspaceProps): 
       return dispensePrescription(command.input, command.idempotencyKey)
     }, onSuccess: (result, command) => afterSuccess(command, { prescriptionVersion: result.data.prescriptionVersion, completed: result.data.status === 'completed' })
   })
-  const busy = review.isPending || dispense.isPending
+  const busy = review.isPending || dispense.isPending || returnWrite.mutation.isPending
   const canReview = status === 'pending' && selectedPrescription?.status === 'awaiting-review' && reviewNote.trim() !== ''
   const canDispense = status === 'pending' && selectedPrescription?.review !== undefined && hasValidDispense(selectedPrescription, selectedLotIds, dispenseQuantities)
   const prepare = (kind: 'review' | 'dispense'): PharmacyCommand => {
@@ -281,6 +285,7 @@ export function PharmacyWorkspace({ locale, session }: PharmacyWorkspaceProps): 
     ? { registration: 'completed', triage: 'completed', consultation: 'completed', billing: 'completed', pharmacy: 'completed' }
     : { registration: 'completed', triage: 'completed', consultation: 'completed', billing: 'completed', pharmacy: 'current' })
   return <WorkspaceCardLayout id={`pharmacy:${namespace}`} locale={locale} queue={queuePanel} patient={patient} action={action} flow={flow}>
+    <InpatientWriteRecovery write={returnWrite} locale={locale} />
     {currentError ? <PharmacyError message={getWorkspaceErrorMessage(currentError, messages)} title={getWorkspaceErrorTitle(currentError, messages, messages.operationFailed)} /> : null}
     {reviewed && selectedPrescription?.review === undefined
       ? <p role="status" className="flex flex-wrap gap-x-3 gap-y-1 rounded-lg border border-success/30 bg-success/10 px-3 py-2 text-sm text-success"><span className="font-medium">{messages.prescriptionReviewed}</span><span className="wrap-anywhere text-muted-foreground">{reviewed.input.note}</span></p> : null}
@@ -291,6 +296,9 @@ export function PharmacyWorkspace({ locale, session }: PharmacyWorkspaceProps): 
       onQuantityChange={(id, value) => updateDraft(current => ({ ...current, quantities: { ...current.quantities, [id]: value }, assisted: { ...current.assisted, [`quantity:${id}`]: false } }))} /></WorkspaceCard>
       {selectedPrescription.status === 'awaiting-review' && status === 'pending' ? <WorkspaceCard title={messages.prescriptionReview}><AgentDraftField locale={locale} assisted={draft.assisted.note === true}>
         <Field><FieldLabel htmlFor="prescription-review-note">{messages.reviewNote}</FieldLabel><Textarea id="prescription-review-note" disabled={busy} required maxLength={500} value={reviewNote} onChange={event => { const note = event.currentTarget.value; updateDraft(current => ({ ...current, note, assisted: { ...current.assisted, note: false } })) }} /></Field>
+        <ReturnReasonAction key={selectedPrescription.prescriptionId} locale={locale} label={t('退回医生', 'Return to doctor')}
+          disabled={busy || returnWrite.blocked || manual !== undefined} onConfirm={reason => returnWrite.mutation.mutateAsync({ operation: 'prescription.return',
+            input: { prescriptionId: selectedPrescription.prescriptionId, expectedPrescriptionVersion: selectedPrescription.prescriptionVersion, reason } })} />
       </AgentDraftField></WorkspaceCard> : null}</>
       : completedPrescriptionSnapshot ? <WorkspaceCard title={messages.prescriptionDetails}><PrescriptionDetails item={completedPrescriptionSnapshot} locale={locale} messages={messages} selectedLotIds={emptyDraft.lots} dispenseQuantities={emptyDraft.quantities} assisted={emptyDraft.assisted} disabled showCompletedLots onLotChange={() => undefined} onQuantityChange={() => undefined} /></WorkspaceCard>
         : completed || reviewed ? null : <WorkspaceCard><Empty className="min-h-40"><EmptyHeader><EmptyMedia variant="icon"><PillIcon aria-hidden="true" /></EmptyMedia><EmptyTitle>{queue.isSuccess && queue.data.items.length === 0 ? (status === 'pending' ? t('当前暂无待发处方', 'No pending prescriptions') : t('暂无已发药处方', 'No dispensed prescriptions')) : t('请选择处方', 'Select a prescription')}</EmptyTitle><EmptyDescription>{queue.isSuccess && queue.data.items.length === 0 ? (status === 'pending' ? t('患者完成门诊缴费后，处方会自动同步至此处待审方与发药。', 'Paid prescriptions appear here automatically for review and dispensing.') : t('已完成发药的处方会在此处归档备查。', 'Completed prescriptions are archived here for reference.')) : t('从队列选择处方后核对审核与发药信息。', 'Select a prescription to review and dispense.')}</EmptyDescription></EmptyHeader></Empty></WorkspaceCard>}

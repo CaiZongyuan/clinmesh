@@ -11,6 +11,27 @@ import { admission, cleanupSingleTrack, mountSingleTrack, session } from './inpa
 
 afterEach(cleanupSingleTrack)
 
+it('被退回的住院组原位显示来源与理由，复制为可编辑新组且再次打开保留已改内容', async () => {
+  const s = mountSingleTrack(), user = userEvent.setup()
+  await user.click(await screen.findByRole('button', { name: '开立医嘱' }))
+  await user.click(await screen.findByRole('button', { name: '选择饮食指导' }))
+  await user.click(screen.getByRole('button', { name: '完成选择' }))
+  const before = s.readChangeset()!, original = before.groups[0]!
+  await s.updateChangeset({ ...before, rev: before.rev + 1, status: 'attention-required', attentionReason: 'downstream-returned', groups: [{ ...original,
+    status: 'committed', downstreamStatus: 'returned', downstreamSource: 'internal-ward-nurse-verification', downstreamReason: '请核对护理数量', returnResolution: null }] })
+  expect(await screen.findByText('请核对护理数量')).toBeTruthy()
+  expect(screen.getByText('病区护士校对')).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: '修改后重签' }))
+  const quantity = await screen.findByRole('spinbutton', { name: '每次数量' })
+  await user.clear(quantity); await user.type(quantity, '2'); await user.tab()
+  await waitFor(() => expect(s.readChangeset()?.groups.find(group => group.status === 'draft')?.payload.doseQuantity).toBe(2))
+  await user.click(screen.getByRole('button', { name: '修改后重签' }))
+  expect(quantity).toHaveProperty('value', '2')
+  expect(s.readChangeset()?.groups.find(group => group.groupId === original.groupId)).toMatchObject({ status: 'committed', payload: original.payload })
+  expect(s.readChangeset()?.groups.find(group => group.status === 'draft')?.groupId).not.toBe(original.groupId)
+  expect(screen.getByRole('button', { name: '签批 (1)' })).toBeTruthy()
+})
+
 it('住院字段保留首次编辑修订，409 仅刷新，核对后显式重试才提交', async () => {
   let conflict = true
   const s = mountSingleTrack('orders', { onRequest: (path, init) => {

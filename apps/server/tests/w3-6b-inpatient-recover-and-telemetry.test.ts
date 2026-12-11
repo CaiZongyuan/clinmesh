@@ -842,7 +842,7 @@ describe('Preview W3-6b: inpatient executors, recover & colleague takeover, star
       { headers: { cookie: doctorCookie } },
     )
     expect(readAfterDepart.status).toBe(200)
-    expect(readClinicalChangesetResponseSchema.parse(await readAfterDepart.json()).changeset).toBeNull()
+    expect(readClinicalChangesetResponseSchema.parse(await readAfterDepart.json()).changeset).toMatchObject({ status: 'closed', closedReason: 'discharged' })
 
     const csRow = runtime.database.driver.prepare(`
       SELECT status, closed_reason, closed_at FROM clinical_changeset

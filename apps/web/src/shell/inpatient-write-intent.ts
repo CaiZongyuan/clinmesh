@@ -16,10 +16,10 @@ import { inpatientDischargeInputSchema, inpatientDischargeIssueInputSchema, inpa
 import { inpatientSurgeryRequestInputSchema, inpatientSurgeryActionInputSchema, inpatientSurgeryConfirmConsentInputSchema, inpatientSurgeryExecuteInputSchema, inpatientSurgeryStartInputSchema, inpatientSurgeryRecordMaterialInputSchema, inpatientSurgeryRecordMedicationInputSchema, inpatientSurgerySupplementMaterialInputSchema, inpatientSurgeryCorrectMaterialInputSchema, inpatientSurgeryCompleteInputSchema, inpatientSurgeryConvertToPciInputSchema, inpatientSurgeryFinalizeStandbyInputSchema } from '@clinmesh/contracts/inpatient-surgery'
 import { inpatientInvestigationIssueInputSchema,inpatientInvestigationActionInputSchema,inpatientInvestigationAcknowledgeInputSchema } from '@clinmesh/contracts/inpatient-investigations'
 import { inpatientTransferRequestInputSchema,inpatientTransferActionInputSchema,inpatientTransferReceiveInputSchema } from '@clinmesh/contracts/inpatient-transfer'
-import { inpatientDiagnosisConfirmInputSchema, inpatientOrderIssueInputSchema, inpatientOrderActionInputSchema, inpatientOrderReasonInputSchema, inpatientExecutionActionInputSchema, inpatientDispenseInputSchema, inpatientChargeReverseInputSchema } from '@clinmesh/contracts/inpatient-clinical'
+import { inpatientDiagnosisConfirmInputSchema, inpatientOrderIssueInputSchema, inpatientOrderReturnInputSchema, inpatientDispenseReturnInputSchema, inpatientOrderActionInputSchema, inpatientOrderReasonInputSchema, inpatientExecutionActionInputSchema, inpatientDispenseInputSchema, inpatientChargeReverseInputSchema } from '@clinmesh/contracts/inpatient-clinical'
 import { z } from 'zod'
 import { authoredCasePackPrepareRequestSchema, inpatientPciDataPrepareRequestSchema, pciCaseSourcePrepareRequestSchema, startSyntheticInpatientCaseRequestSchema } from '@clinmesh/contracts/inpatient-pci-data'
-import type { SessionContext } from '@clinmesh/contracts/his'
+import { returnPrescriptionRequestSchema, type SessionContext } from '@clinmesh/contracts/his'
 import { commandReceiptLookupSchema, getHisOperation, multiChargePaymentPreviewOperationInputSchema, multiChargePaymentConfirmOperationInputSchema,
   multiChargePaymentRecoverOperationInputSchema, refundAllocationPreviewOperationInputSchema } from '@clinmesh/contracts/his-operations'
 import { advanceVirtualTimeInputSchema, advanceVirtualTimeResponseSchema, inpatientBedInputSchema,
@@ -102,6 +102,9 @@ const commandSchema = z.discriminatedUnion('operation', [
   cmd('inpatient.vital-signs.record', inpatientVitalSignsInputSchema),
   cmd('inpatient.risk-assessment.record', inpatientRiskAssessmentInputSchema),
   cmd('inpatient.order.issue', inpatientOrderIssueInputSchema),
+  cmd('prescription.return', returnPrescriptionRequestSchema.shape.input.extend({ prescriptionId: z.string().min(1) }).strict()),
+  cmd('inpatient.order.return', inpatientOrderReturnInputSchema),
+  cmd('inpatient.dispense.return', inpatientDispenseReturnInputSchema),
   cmd('inpatient.order.verify', inpatientOrderActionInputSchema),
   cmd('inpatient.order.request-stop', inpatientOrderReasonInputSchema),
   cmd('inpatient.order.verify-stop', inpatientOrderActionInputSchema),
@@ -354,6 +357,7 @@ export function useInpatientWriteIntent(session: SessionContext, onSuccess: (com
           const definition = getHisOperation(intent.command.operation)
           const input = intent.command.input
           let path = 'admissionId' in input ? definition.http.path.replace(':admissionId', encodeURIComponent(input.admissionId)) : 'kind' in input && 'id' in input ? definition.http.path.replace(':kind', input.kind).replace(':id', encodeURIComponent(input.id)) : definition.http.path
+          if ('prescriptionId' in input) path = path.replace(':prescriptionId', encodeURIComponent(input.prescriptionId))
           if ('caseId' in input) path = path.replace(':caseId', encodeURIComponent(input.caseId))
           if ('previewId' in input) path = path.replace(':previewId', encodeURIComponent(input.previewId))
           if ('refundId' in input) path = path.replace(':refundId', encodeURIComponent(input.refundId))

@@ -95,6 +95,33 @@ it('W5-3b：受信发布者 CLI 示例绑定只读目录与最小公开摘要', 
   expect(skill).toContain('部署方')
 })
 
+it('W3-15：三个退回操作的人类岗位、理由、版本与 Skill 示例一致，放弃保留原提交组', async () => {
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  for (const [skillName, operationId, role, fileLabel, command] of [
+    ['clinmesh-pharmacy', 'prescription.return', 'pharmacist', 'prescription-return.json', 'clinmesh prescription return'],
+    ['clinmesh-inpatient', 'inpatient.order.return', 'ward-nurse', 'order-return.json', 'clinmesh inpatient return-order'],
+    ['clinmesh-inpatient', 'inpatient.dispense.return', 'pharmacist', 'dispense-return.json', 'clinmesh inpatient return-dispense'],
+  ] as const) {
+    const skill = await readFile(resolve(import.meta.dirname, `../skills/${skillName}/SKILL.md`), 'utf8')
+    const line = commandLines(skill).find(item => item.startsWith(`${command} `))
+    expect(line, operationId).toBeDefined()
+    const operation = getHisOperation(operationId)
+    expect(inspectExample(program, line!).operation?.id).toBe(operationId)
+    expect(operation).toMatchObject({ identities: ['human'], roles: [role], risk: 'write', mode: 'command', ownerModule: 'pharmacy' })
+    const start = skill.indexOf(`\`${fileLabel}\``)
+    const example = skill.slice(start).match(/```json\n([^]*?)\n```/)
+    expect(example, fileLabel).not.toBeNull()
+    const input: unknown = JSON.parse(example![1]!)
+    expect(operation.input.safeParse(input).success).toBe(true)
+    expect(() => assertCliOperationPolicy({ authMode: 'agent', grantOperationIds: [operationId], grantPurpose: 'evaluation', operation, worldMode: 'sandbox' })).toThrow(CliProblem)
+  }
+  const doctor = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
+  expect(doctor).toContain('return_resolution')
+  const example = doctor.match(/`changeset-abandon-return\.json`[^]*?```json\n([^]*?)\n```/)
+  expect(example).not.toBeNull()
+  expect(getHisOperation('clinical-changeset.recover').input.parse(JSON.parse(example![1]!))).toMatchObject({ action: 'discard', expectedGroupStatus: 'committed' })
+})
+
 const expectedSkills = [
   'clinmesh-administrator',
   'clinmesh-billing',

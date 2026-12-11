@@ -287,6 +287,9 @@ export function createPharmacyModule(options: CreatePharmacyModuleOptions = {}):
           if (outpatientPeer === undefined) return { total: 0, rows: [] }
           return outpatientPeer.listPharmacyQueueCases(scope, input)
         },
+        clearCasePrescription(scope, caseId, prescriptionId, updatedAt) {
+          requireOutpatientPeer('clearCasePrescription').clearCasePrescription(scope, caseId, prescriptionId, updatedAt)
+        },
         bindCasePrescriptionIfUnset(scope, caseId, prescriptionId, updatedAt) {
           return requireOutpatientPeer('bindCasePrescriptionIfUnset')
             .bindCasePrescriptionIfUnset(scope, caseId, prescriptionId, updatedAt)
@@ -471,8 +474,8 @@ export function createPharmacyModule(options: CreatePharmacyModuleOptions = {}):
           listPrescriptionItems: (scope, prescriptionId) => (
             repository.listPrescriptionItemsForBilling(scope, prescriptionId)
           ),
-          listWithdrawnPrescriptionIds: (scope) => (
-            repository.listWithdrawnPrescriptionIds(scope)
+          listInactivePrescriptionIds: (scope) => (
+            repository.listInactivePrescriptionIds(scope)
           ),
           readPrescriptionPaymentState: (scope, prescriptionId) => (
             repository.readPrescriptionPaymentState(scope, prescriptionId)

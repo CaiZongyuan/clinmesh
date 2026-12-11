@@ -301,6 +301,14 @@ describe('开具拦截文案', () => {
 })
 
 describe('PrescriptionPage（门诊单轨待签批变更）', () => {
+  it('已退回处方保留原记录，同时允许医生另起待签批处方', async () => {
+    renderPage({ detail: { ...detail, medicationConclusion: { draftVersion: 1, prescription: { ...issuedPrescription!, status: 'returned' } } } })
+    const user = userEvent.setup()
+    expect(screen.getByText('已退回')).toBeTruthy()
+    const composer = await openComposer(user)
+    expect(composer.getByRole('button', { name: /选择 合成对乙酰氨基酚/ })).toBeTruthy()
+    expect(screen.getByText(/处方号 RX-SYNTHETIC-1/)).toBeTruthy()
+  })
   it('保存挂起和失败时保留包装及全部用药输入，原输入可重试且成功后才清空', async () => {
     const mounted = renderPage({ referenceSearch: {
       data: { items: [referenceProduct], page: 1, pageSize: 20, total: 1, releaseId: 'synthetic' },

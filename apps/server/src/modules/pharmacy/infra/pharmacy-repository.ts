@@ -29,7 +29,7 @@ export const prescriptionWithdrawalRowSchema = z.object({
   withdrawn_by_practitioner_role_id: z.string().min(1),
 })
 
-const prescriptionStatusRowSchema = z.enum(['dispensed', 'draft', 'paid', 'signed'])
+const prescriptionStatusRowSchema = z.enum(['dispensed', 'draft', 'paid', 'signed', 'withdrawn', 'returned'])
 
 export const prescriptionWithdrawalLookupRowSchema = z.object({
   case_id: z.string().min(1),
@@ -57,7 +57,7 @@ export const issuedPrescriptionRowSchema = z.object({
   authored_by_practitioner_role_id: z.string().min(1).nullable(),
   prescription_id: z.string().min(1),
   prescription_number: z.string().min(1),
-  status: z.enum(['dispensed', 'paid', 'signed']),
+  status: z.enum(['dispensed', 'paid', 'signed', 'withdrawn', 'returned']),
   version: z.number().int().positive(),
 })
 
@@ -297,7 +297,7 @@ export class PharmacyRepository {
          AND withdrawal.epoch = prescription.epoch
          AND withdrawal.prescription_id = prescription.prescription_id
         WHERE prescription.workspace_id = ? AND prescription.epoch = ?
-          AND prescription.case_id = ?
+          AND prescription.case_id = ? AND prescription.status NOT IN ('withdrawn', 'returned')
       `).get(context.workspaceId, context.epoch, caseId),
     )
     return row !== undefined && row.withdrawal_id === null
@@ -495,6 +495,8 @@ export class PharmacyRepository {
          AND authorship.prescription_id = prescription.prescription_id
         WHERE prescription.workspace_id = ? AND prescription.epoch = ?
           AND prescription.case_id = ? AND prescription.status != 'draft'
+        ORDER BY prescription.status IN ('withdrawn', 'returned'), prescription.authored_at DESC, prescription.prescription_id DESC
+        LIMIT 1
       `).get(context.workspaceId, context.epoch, caseId),
     )
   }
@@ -646,7 +648,7 @@ export class PharmacyRepository {
     expectedVersion: number,
   ): boolean {
     const result = this.#database.driver.prepare(`
-      UPDATE prescription SET version = version + 1
+      UPDATE prescription SET status = 'withdrawn', version = version + 1
       WHERE workspace_id = ? AND epoch = ? AND prescription_id = ?
         AND status IN ('signed', 'paid') AND version = ?
     `).run(context.workspaceId, context.epoch, prescriptionId, expectedVersion)
@@ -661,22 +663,32 @@ export class PharmacyRepository {
       readonly note: string
       readonly reviewedBy: string
       readonly reviewedAt: string
+      readonly status?: 'approved' | 'returned'
     },
   ): void {
     this.#database.driver.prepare(`
       INSERT INTO prescription_review (
         workspace_id, epoch, review_id, prescription_id, status,
         note, reviewed_by, reviewed_at
-      ) VALUES (?, ?, ?, ?, 'approved', ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       context.workspaceId,
       context.epoch,
       input.reviewId,
       input.prescriptionId,
+      input.status ?? 'approved',
       input.note,
       input.reviewedBy,
       input.reviewedAt,
     )
+  }
+
+  markPrescriptionReturned(context: ScopeContext, prescriptionId: string, expectedVersion: number): void {
+    const result = this.#database.driver.prepare(`
+      UPDATE prescription SET status = 'returned', version = version + 1
+      WHERE workspace_id = ? AND epoch = ? AND prescription_id = ? AND version = ? AND status IN ('signed', 'paid')
+    `).run(context.workspaceId, context.epoch, prescriptionId, expectedVersion)
+    if (result.changes !== 1) throw new Error('Prescription return version conflict')
   }
 
   bumpPaidPrescriptionVersion(
@@ -711,7 +723,7 @@ export class PharmacyRepository {
   markPrescriptionPaid(context: ScopeContext, prescriptionId: string): void {
     this.#database.driver.prepare(`
       UPDATE prescription SET status = 'paid', version = version + 1
-      WHERE workspace_id = ? AND epoch = ? AND prescription_id = ?
+      WHERE workspace_id = ? AND epoch = ? AND prescription_id = ? AND status = 'signed'
     `).run(context.workspaceId, context.epoch, prescriptionId)
   }
 
@@ -1086,6 +1098,25 @@ export class PharmacyRepository {
       input.practitionerRoleId,
       input.verifiedAt,
     )
+  }
+
+  markInpatientOrderReturned(context: ScopeContext, input: {
+    readonly orderId: string
+    readonly expectedVersion: number
+    readonly kind: 'return' | 'dispense-return'
+    readonly actorId: string
+    readonly practitionerRoleId: string
+    readonly returnedAt: string
+    readonly reason: string
+  }): void {
+    const result = this.#database.driver.prepare(`UPDATE inpatient_order SET state = 'returned', version = version + 1
+      WHERE workspace_id = ? AND epoch = ? AND order_id = ? AND version = ? AND state = ?`)
+      .run(context.workspaceId, context.epoch, input.orderId, input.expectedVersion, input.kind === 'return' ? 'signed' : 'verified')
+    if (result.changes !== 1) throw new Error('Inpatient order return version conflict')
+    this.#database.driver.prepare(`INSERT INTO inpatient_order_verification (workspace_id, epoch, order_id, kind, order_version,
+      actor_id, practitioner_role_id, virtual_time, reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(context.workspaceId, context.epoch, input.orderId, input.kind, input.expectedVersion, input.actorId,
+        input.practitionerRoleId, input.returnedAt, input.reason)
   }
 
   markInpatientOrderCompleted(context: ScopeContext, orderId: string): void {
@@ -1508,7 +1539,7 @@ export class PharmacyRepository {
       LEFT JOIN prescription_withdrawal AS w
         ON w.workspace_id = p.workspace_id AND w.epoch = p.epoch AND w.prescription_id = p.prescription_id
       WHERE p.workspace_id = ? AND p.epoch = ? AND p.case_id = ?
-        AND w.withdrawal_id IS NULL AND p.status != 'dispensed'
+        AND w.withdrawal_id IS NULL AND p.status NOT IN ('dispensed', 'returned', 'withdrawn')
       LIMIT 1
     `).get(context.workspaceId, context.epoch, caseId) !== undefined
   }
@@ -1810,11 +1841,13 @@ export class PharmacyRepository {
     }))
   }
 
-  listWithdrawnPrescriptionIds(context: ScopeContext): Set<string> {
+  listInactivePrescriptionIds(context: ScopeContext): Set<string> {
     return new Set(
       z.array(z.object({ prescription_id: z.string() }).strict()).parse(
         this.#database.driver.prepare(
-          'SELECT prescription_id FROM prescription_withdrawal WHERE workspace_id = ? AND epoch = ?',
+          `SELECT p.prescription_id FROM prescription p WHERE p.workspace_id = ? AND p.epoch = ?
+            AND (p.status IN ('withdrawn', 'returned') OR EXISTS (SELECT 1 FROM prescription_withdrawal w
+              WHERE w.workspace_id = p.workspace_id AND w.epoch = p.epoch AND w.prescription_id = p.prescription_id))`,
         ).all(context.workspaceId, context.epoch),
       ).map((row) => row.prescription_id),
     )

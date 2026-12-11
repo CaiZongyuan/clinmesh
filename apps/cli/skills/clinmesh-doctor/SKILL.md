@@ -58,6 +58,30 @@ clinmesh reference laboratory search --query 血红蛋白 --page 1 --page-size 2
 
 同患者出院后可从挂号入口建立独立门诊问诊。病例历史使用上面的 case-scoped 命令；先检索，再用返回的 entryId 读取详情。local-completed 包含当前医生经治的完诊门诊和当前患者的已出院住院摘要；record.kind 为 inpatient 时保留住院日期、正式诊断、已完成手术和报告，以及药物医嘱的剂量、给药途径（`routeCode`）、频次与状态，不当作本次处方。visible-source 只返回物化可见病史，缺失表示未记录；完诊病例库仍只含门诊。
 
+## 下游退回处理
+
+`clinical-changeset.read` 返回原签批组的 `downstreamStatus`、`downstreamStatusSeq`、`downstreamSource`、`downstreamReason` 与 `returnResolution`。未处理的 `returned` 或 `cancelled` 使变更进入 `attention-required / downstream-returned`，阻止完诊；仍可编辑与签批。存在失败或冻结组时先恢复异常组。医院推送和按原幂等键查询的状态只按序号前进。
+
+医生在原位选择“修改后重签”，将内容复制到新组并用原编辑器核对后签批；原组保持 `committed`，在新签批冻结事务内记录 `return_resolution=resubmitted` 与新组引用。门诊同一位置的新组重签解决原退回；住院每条医嘱独立，新草稿的稳定 `groupId` 为 `return-<原组 createdSeq>`；复制稿已丢弃或编号被终态历史占用时追加递增后缀，沿用已存在的可编辑复制稿。刷新后继续该草稿，不覆盖已经修改的内容。签批生成新执行幂等键。
+
+放弃使用 `clinical-changeset.recover` 的 `discard`，`expectedGroupStatus=committed`，记录 `return_resolution=abandoned`，原签批和支付历史保留。未处理退回处方不满足 `medication-conclusion-recorded`，未处理退回检查阻断 `required-reports-acknowledged`，沿用 `ENCOUNTER_COMPLETION_BLOCKED`。仅放弃处方后，仍须另行形成有效用药结论。完诊／离院后的迟到退回只在已完诊视图显示。
+
+```bash
+clinmesh clinical-changeset recover --input @changeset-abandon-return.json --idempotency-key <key> --yes
+```
+
+`changeset-abandon-return.json`：
+
+```json
+{
+  "subjectKind": "outpatient",
+  "subjectId": "synthetic-case",
+  "groupId": "synthetic-returned-group",
+  "expectedGroupStatus": "committed",
+  "action": "discard"
+}
+```
+
 ## Clinical conclusions
 
 Diagnosis and medication conclusions are independent. Save a controlled diagnosis draft and confirm it only when exactly one entry is primary. When a diagnosis is already confirmed, saving and confirming a new draft creates a new revision; re-read the case before downstream medication or completion decisions. In modern Consultation visits, both `encounter.prescription.issue` and `encounter.medication-conclusion.confirm-none` require an already signed initial structured clinical document (`CLINICAL_DOCUMENT_UNSIGNED`) and a confirmed primary diagnosis (`DIAGNOSIS_UNCONFIRMED`); once satisfied, later diagnosis or clinical document revision drafts do not revoke ordering eligibility. Then either issue a valid prescription or explicitly confirm no medication. Keep every outpatient prescription single-source: choose outpatient hospital pharmacy items from `catalog clinical get` (billed and dispensed in-hospital, exposing `defaultRouteCode`, `allowedRouteCodes`, and optional read-only synthetic `packageInsert` summaries with `disclaimer: "合成教学参考，非真实上市产品法定说明书"` that never enter issued snapshots) or national reference products from `reference medications search` (external electronic prescription with derived `defaultRouteCode` and `allowedRouteCodes`: satisfies Encounter completion and supports withdrawal without creating hospital charges or pharmacy tasks); mixing both sources returns `CATALOG_CONFLICT` with `reason: PRESCRIPTION_MIXED_CATALOG_SOURCES`. Every prescription draft and issued item requires a controlled `routeCode` (`PO | IVGTT | IV | IM | IH | SL | TOP | INH`) within the item's `allowedRouteCodes` and accepts optional `instructions` (e.g. PRN nitroglycerin sublingual repeat limits from `order-set-drafts` `instructionsZh`). Inspect error `code` (`CLINICAL_DOCUMENT_UNSIGNED`, `DIAGNOSIS_UNCONFIRMED`) or `reason` on prescription rejection and recover at the blocking step (`PRESCRIPTION_DIAGNOSIS_UNCONFIRMED`, `PRESCRIPTION_COMBINATION_NOT_ALLOWED`, `PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED`, `PRESCRIPTION_ALLERGY_CONFLICT`, `PRESCRIPTION_DOSAGE_NOT_ALLOWED`, `PRESCRIPTION_ROUTE_NOT_ALLOWED`, `PRESCRIPTION_ALREADY_ISSUED`, `PRESCRIPTION_NO_MEDICATION_RECORDED`, `PRESCRIPTION_DRAFT_STALE`, `PRESCRIPTION_ENCOUNTER_NOT_ACTIVE`); see [medication workflow reference](references/clinical-workflows.md#medication). A signed, undispensed prescription may be withdrawn through its own command. Active insurance allocations block withdrawal with `WORKFLOW_CONFLICT`, including zero fund and personal-account benefits that still affect annual deductible accrual. Have the cashier cancel the original insurance settlement through `clinmesh insurance cancel` in the billing skill, then reread current prescription and MedicationRequest versions before withdrawal.

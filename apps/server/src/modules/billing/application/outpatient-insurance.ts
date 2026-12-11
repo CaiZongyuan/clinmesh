@@ -67,7 +67,7 @@ export function readOutpatientInsuranceSourceFromPorts(
       .filter(entry => entry.charge_item_id !== null && cancelledRequestIds.has(entry.request_id))
       .map(entry => entry.charge_item_id!),
   )
-  const withdrawnPrescriptionIds = outpatientContext.listWithdrawnPrescriptionIds(context)
+  const withdrawnPrescriptionIds = outpatientContext.listInactivePrescriptionIds(context)
 
   const charges = allCharges.filter(charge => {
     if (cancelledChargeItemIds.has(charge.charge_item_id)) return false
