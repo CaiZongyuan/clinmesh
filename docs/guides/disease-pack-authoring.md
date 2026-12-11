@@ -124,7 +124,7 @@ pnpm_config_verify_deps_before_run=error pnpm --filter @clinmesh/server guidelin
 
 ## 离线作者构建、签名与校验
 
-作者目录沿用 v2 布局。清单 `operators[].entryFile` 指向最终 `operators/*.js`，对应源码可为同名 `.ts` 或已写好的 `.js`（两者只能存在一个）；每个文件在顶层声明 `function evaluate(inputJson)`，可使用 TypeScript 类型。编译器只做离线单文件转译，不执行作者代码，不读取项目编译配置，不解析导入、导出或第三方依赖；包内界面、路由、表、写能力或未声明脚本仍由统一严格 schema 和安全读取器拒绝。构建自动生成算子 SHA-256、文件校验清单、规范化内容哈希及 `tar.gz`，复用 4 MiB / 32 MiB / 512 文件 / 16 MiB 全部上限。源码与生成归档分开放置，输出路径须尚不存在。
+作者目录沿用 v2 布局。清单 `operators[].entryFile` 指向最终 `operators/*.js`、`*.mjs` 或 `*.cjs`，对应源码可为同名 `.ts` 或清单声明的 JavaScript 文件（两者只能存在一个）；每个文件在顶层声明 `function evaluate(inputJson)`，可使用 TypeScript 类型。三种目标扩展名均按全局脚本转译，保留清单声明的路径。编译器只做离线单文件转译，不执行作者代码，不读取项目编译配置，不解析导入、导出或第三方依赖；包内界面、路由、表、写能力或未声明脚本仍由统一严格 schema 和安全读取器拒绝。构建自动生成算子 SHA-256、文件校验清单、规范化内容哈希及 `tar.gz`，复用 4 MiB / 32 MiB / 512 文件 / 16 MiB 全部上限。源码与生成归档分开放置，输出路径须尚不存在。
 
 外部发布者签名前在清单中填写 `publisher` 与 `signingKeyId`；公钥信任配置按[部署指南](deployment.md#专病包受信发布者配置)准备。以下命令在已安装开发依赖的离线作者环境运行，路径使用绝对路径，私钥文件保存在仓库外：
 

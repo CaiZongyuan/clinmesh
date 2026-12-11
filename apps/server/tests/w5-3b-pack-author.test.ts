@@ -4,6 +4,7 @@ import { linkSync, symlinkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { diseasePackManifestSchema } from '@clinmesh/contracts/disease-pack'
 import { DiseasePackTrustStore, readDiseasePackArchiveFile, verifyDiseasePackSignature } from '../src/modules/clinical-evidence/index.ts'
 import { artifactExamFixture } from './fixtures/artifact-exam.ts'
 
@@ -65,6 +66,27 @@ describe('离线作者命令', () => {
     const exam = run(['exam', '--input', signed, '--trust-file', w.trustFile, '--as-of', '2026-12-10T08:00:00Z'])
     expect(exam).toMatchObject({ exit: 0, report: { ok: true, exam: { passed: true, llmInvocationCount: 0, report: { publicTrapRun: { passedTraps: 8 } } } } })
     expect(readFileSync(archive).length).toBeGreaterThan(0)
+  }, 60_000)
+
+  it.each(['js', 'mjs', 'cjs'])('构建 .%s 全局脚本并通过真实沙箱考卷', extension => {
+    const w = workspace()
+    const entryFile = `operators/double.${extension}`
+    const manifest = diseasePackManifestSchema.parse(JSON.parse(readFileSync(join(w.input, 'manifest.json'), 'utf8')))
+    manifest.operators[0]!.entryFile = entryFile
+    writeFileSync(join(w.input, 'manifest.json'), JSON.stringify(manifest))
+    rmSync(join(w.input, 'operators/double.ts'))
+    writeFileSync(join(w.input, entryFile), `function evaluate(json) {
+      const fact = JSON.parse(json).facts.find(f => f.itemCode.code === '13457-7');
+      return JSON.stringify(fact ? {kind:'quantity',unit:'mmol/L',value:fact.value.normalizedValue.value * 2} : {kind:'unavailable',reason:'insufficient-input'});
+    }`)
+    const archive = join(w.root, 'unsigned.tar.gz')
+    expect(run(['build', '--input', w.input, '--output', archive])).toMatchObject({ exit: 0, report: { ok: true, status: 'dev-unsigned' } })
+    const artifact = readDiseasePackArchiveFile(archive)
+    expect(artifact.manifest.operators[0]!.entryFile).toBe(entryFile)
+    expect(artifact.files.has(entryFile)).toBe(true)
+    expect(run(['exam', '--input', archive, '--as-of', '2026-12-10T08:00:00Z'])).toMatchObject({
+      exit: 0, report: { ok: true, exam: { passed: true, llmInvocationCount: 0, report: { publicTrapRun: { passedTraps: 8 } } } },
+    })
   }, 60_000)
 
   it.each([

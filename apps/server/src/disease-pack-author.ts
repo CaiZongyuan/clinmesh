@@ -40,7 +40,7 @@ function compileOperator(bytes: Uint8Array, fileName: string): Uint8Array {
   }
   inspect(tree)
   if (!entry) rejectSource()
-  const compiled = ts.transpileModule(source, { fileName, reportDiagnostics: true, compilerOptions: {
+  const compiled = ts.transpileModule(source, { fileName: 'operator.ts', reportDiagnostics: true, compilerOptions: {
     target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.None, removeComments: true, newLine: ts.NewLineKind.LineFeed,
   } })
   if (compiled.diagnostics?.some(diagnostic => diagnostic.category === ts.DiagnosticCategory.Error)) rejectSource()
