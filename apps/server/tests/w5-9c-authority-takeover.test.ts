@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import Database from 'better-sqlite3'
 import { tmpdir } from 'node:os'
@@ -10,7 +10,7 @@ import { allocateRegistrationNumber, readRegistrationNumberState, registrationCo
 import { prepareLiveSessionStore } from '../src/infrastructure/sqlite/session-store.ts'
 import { runDatabaseCli } from '../src/database-cli.ts'
 import { initializeLiveWorld } from '../src/live-init.ts'
-import { FAST_TEST_PASSWORD_HASHER } from './fixtures/test-runtime.ts'
+import { createWorkerTemplateCache, FAST_TEST_PASSWORD_HASHER, finalizeSqliteTemplate } from './fixtures/test-runtime.ts'
 
 const faults = vi.hoisted(() => ({ destination: '' }))
 vi.mock('node:fs', async importOriginal => {
@@ -27,19 +27,33 @@ afterEach(() => {
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true })
 })
 
-async function fixture(beforeBackup?: (database: ReturnType<typeof openClinMeshDatabase>) => void) {
-  const directory = mkdtempSync(join(tmpdir(), 'clinmesh-832-'))
-  directories.push(directory)
+const liveTemplate = createWorkerTemplateCache('clinmesh-takeover-template-', async directory => {
   const databasePath = join(directory, 'source.sqlite')
   await initializeLiveWorld({ databasePath, adminEmail: 'admin@takeover.example', adminDisplayName: '合成管理员',
     adminPassword: 'Synthetic-Password-832!', passwordHasher: FAST_TEST_PASSWORD_HASHER })
   await runDatabaseCli(['session-split', '--database', databasePath, '--confirm', 'writers-stopped'], {})
+  const backupPath = join(directory, 'backup-set')
+  await runDatabaseCli(['backup', '--database', databasePath, '--output', backupPath], {})
+  finalizeSqliteTemplate(databasePath)
+  finalizeSqliteTemplate(`${databasePath}.sessions.sqlite`)
+  return { databasePath, backupPath }
+})
+
+async function fixture(beforeBackup?: (database: ReturnType<typeof openClinMeshDatabase>) => void) {
+  const template = await liveTemplate()
+  const directory = mkdtempSync(join(tmpdir(), 'clinmesh-832-'))
+  directories.push(directory)
+  const databasePath = join(directory, 'source.sqlite')
+  for (const suffix of ['', '.sessions.sqlite', '.session-store.json']) {
+    copyFileSync(`${template.databasePath}${suffix}`, `${databasePath}${suffix}`)
+  }
   if (beforeBackup !== undefined) {
     const database = openClinMeshDatabase({ databasePath, busyTimeoutMs: 5000 })
     try { beforeBackup(database) } finally { database.close() }
   }
   const backupPath = join(directory, 'backup-set')
-  await runDatabaseCli(['backup', '--database', databasePath, '--output', backupPath], {})
+  if (beforeBackup === undefined) cpSync(template.backupPath, backupPath, { recursive: true })
+  else await runDatabaseCli(['backup', '--database', databasePath, '--output', backupPath], {})
   const destinationPath = join(directory, 'restored.sqlite')
   const restore = ['restore', '--authority-database', join(directory, 'lost.sqlite'), '--backup', backupPath, '--destination', destinationPath]
   return { directory, databasePath, backupPath, destinationPath, restore }
@@ -99,7 +113,7 @@ it('完整 live 备份经 CLI 接管后使用完整代次，来源保真且双�
     expect(issue(candidate, '2026-12-15')).toBe(`CM-OP-R${generation}-20261215-000002`)
     await prepareLiveSessionStore(candidate, `${source.destinationPath}.sessions.sqlite`)
   } finally { candidate.close() }
-  expect(readFileSync(source.databasePath)).toEqual(sourceBytes)
+  expect(readFileSync(source.databasePath).equals(sourceBytes)).toBe(true)
   const reopened = openClinMeshDatabase({ databasePath: source.destinationPath, busyTimeoutMs: 5000 })
   try { expect(issue(reopened, '2026-12-13')).toBe(`CM-OP-R${generation}-20261213-000001`) } finally { reopened.close() }
   const postBackup = join(source.directory, 'post-set')
@@ -133,7 +147,7 @@ it.each(['active', 'retired', 'corrupt', 'foreign', 'not-sqlite'])('接管不能
   restore[2] = source.databasePath
   const before = readFileSync(source.databasePath)
   await expect(runDatabaseCli(takeover(restore), {})).rejects.toThrow()
-  expect(readFileSync(source.databasePath)).toEqual(before)
+  expect(readFileSync(source.databasePath).equals(before)).toBe(true)
   expect(existsSync(source.destinationPath)).toBe(false)
 })
 
@@ -199,7 +213,7 @@ it.each(['main', 'sessions', 'marker'])('灾备 %s 发布失败时来源不变�
     : phase === 'sessions' ? `${source.destinationPath}.sessions.sqlite` : `${source.destinationPath}.session-store.json`
   await expect(runDatabaseCli(takeover(source.restore), {})).rejects.toThrow('RESTORE_AUTHORITY_TAKEOVER_FAILED')
   faults.destination = ''
-  expect(readFileSync(source.databasePath)).toEqual(before)
+  expect(readFileSync(source.databasePath).equals(before)).toBe(true)
   expect(existsSync(`${source.destinationPath}.session-store.json`)).toBe(false)
   if (phase !== 'main') {
     const partial = openClinMeshDatabase({ databasePath: source.destinationPath, busyTimeoutMs: 5000 })
@@ -216,7 +230,7 @@ it('接管事务外的业务污染被三表投影检测，事务回滚并保留�
   })
   const before = readFileSync(source.databasePath)
   await expect(runDatabaseCli(takeover(source.restore), {})).rejects.toThrow('BACKUP_SET_PROTECTED_STATE_CHANGED')
-  expect(readFileSync(source.databasePath)).toEqual(before)
+  expect(readFileSync(source.databasePath).equals(before)).toBe(true)
   expect(existsSync(source.destinationPath)).toBe(false)
 })
 
@@ -229,7 +243,7 @@ it('接管遇到已耗尽的安全整数计数整体失败，不发布新权威'
   })
   const before = readFileSync(source.databasePath)
   await expect(runDatabaseCli(takeover(source.restore), {})).rejects.toThrow('安全整数上限')
-  expect(readFileSync(source.databasePath)).toEqual(before)
+  expect(readFileSync(source.databasePath).equals(before)).toBe(true)
   expect(existsSync(source.destinationPath)).toBe(false)
 })
 
@@ -249,5 +263,5 @@ it.each(['transaction', 'identity'])('灾备 %s 写入失败时不发布，保�
   await expect(runDatabaseCli(takeover(source.restore), {})).rejects.toThrow('RESTORE_AUTHORITY_TAKEOVER_FAILED')
   expect(injected).toBe(true)
   expect(existsSync(source.destinationPath)).toBe(false)
-  expect(readFileSync(source.databasePath)).toEqual(before)
+  expect(readFileSync(source.databasePath).equals(before)).toBe(true)
 })
