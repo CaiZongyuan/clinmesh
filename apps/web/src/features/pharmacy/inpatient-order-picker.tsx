@@ -25,9 +25,9 @@ export type InpatientOrderPick =
   | { kind: 'service'; item: z.infer<typeof inpatientServiceSchema> }
 
 /** 医嘱项目搜索框：药品按院内目录服务端检索（含暂不能开立项及原因），护理与治疗项目取住院目录。建议列表只在输入或查询后出现。 */
-export function InpatientOrderPicker({ id, session, locale, services, diagnosed, disabled, picked, onPick, onOpenInsert, inline = false }: {
+export function InpatientOrderPicker({ id, session, locale, services, diagnosed, disabled, selectionPending = false, picked, onPick, onOpenInsert, inline = false }: {
   inline?: boolean; id: string; session: SessionContext; locale: WorkspaceLocale; services: Array<z.infer<typeof inpatientServiceSchema>>
-  diagnosed: boolean; disabled: boolean; picked: InpatientOrderPick | null; onPick(pick: InpatientOrderPick | null): void
+  diagnosed: boolean; disabled: boolean; selectionPending?: boolean; picked: InpatientOrderPick | null; onPick(pick: InpatientOrderPick | null): void
   onOpenInsert?: ((target: MedicationPackageInsertTarget) => void) | undefined
 }): React.JSX.Element {
   const zh = locale === 'zh-CN', t = (cn: string, en: string) => zh ? cn : en
@@ -64,7 +64,7 @@ export function InpatientOrderPicker({ id, session, locale, services, diagnosed,
           return <li key={item.id}><OrderCatalogCandidate
             action={onOpenInsert === undefined ? undefined : <MedicationInsertTriggerButton className="mt-1" locale={locale} onOpen={() => onOpenInsert({ title: item.display, subtitle: specText || undefined, packageInsert: item.packageInsert })} />}
             label={t(`选择${item.display}`, `Select ${item.display}`)}
-            disabled={disabled || !diagnosed}
+            disabled={disabled || selectionPending || !diagnosed}
             onSelect={() => pick({ kind: 'medication', item })}
           >
             <strong>{item.display}</strong><span className="text-xs text-muted-foreground">{t('药品', 'Medication')}</span>
@@ -72,7 +72,7 @@ export function InpatientOrderPicker({ id, session, locale, services, diagnosed,
             {diagnosed ? null : <span className="ms-auto text-xs text-warning">{t('先确认诊断', 'Confirm diagnosis first')}</span>}
           </OrderCatalogCandidate></li>
         })}
-        {matchedServices.map(item => <li key={item.id}><OrderCatalogCandidate label={t(`选择${item.display}`, `Select ${item.display}`)} disabled={disabled} onSelect={() => pick({ kind: 'service', item })}>
+        {matchedServices.map(item => <li key={item.id}><OrderCatalogCandidate label={t(`选择${item.display}`, `Select ${item.display}`)} disabled={disabled || selectionPending} onSelect={() => pick({ kind: 'service', item })}>
           <strong>{item.display}</strong><span className="text-xs text-muted-foreground">{t('护理', 'Nursing')}</span>
           <span className="text-xs text-muted-foreground tabular-nums">{formatFen(item.priceFen, locale)}/{item.unit}</span>
         </OrderCatalogCandidate></li>)}
