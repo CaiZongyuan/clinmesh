@@ -12,7 +12,7 @@ import type { ReferenceDataService } from '../../hospital-catalog/index.ts'
 import serverPackage from '../../../../package.json' with { type: 'json' }
 import { DiseasePackArtifactStore, encodeDiseasePackArchive } from '../infra/disease-pack-artifact-store.ts'
 import { readDiseasePackArchiveBytes, type LoadedDiseasePackArtifact } from '../infra/disease-pack-artifact-reader.ts'
-import { DiseasePackTrustStore, verifyDiseasePackSignature } from '../infra/disease-pack-trust.ts'
+import { DiseasePackTrustStore, resolveDiseasePackTrust } from '../infra/disease-pack-trust.ts'
 import { SYSTEM_BACKGROUND_ACTOR_ID } from '../../identity/index.ts'
 import { ClinicalEvidenceRepository } from '../infra/clinical-evidence-repository.ts'
 import { DiseasePackVersionRepository } from '../infra/disease-pack-version-repository.ts'
@@ -36,7 +36,7 @@ export class DiseasePackInstallService {
     exam: Pick<DiseasePackExamService, 'runArtifactExam'>
     artifactRoot: string
     referenceData?: ReferenceDataService | undefined
-    guidelines?: Pick<GuidelineCorpus, 'sources'> | undefined
+    guidelines?: Pick<GuidelineCorpus, 'availableReleaseIds'> | undefined
     trustStore?: DiseasePackTrustStore | undefined
     now?: (() => Date) | undefined
   }) {
@@ -74,11 +74,11 @@ export class DiseasePackInstallService {
         throw new DiseasePackValidationError('PACK_ARCHIVE_REJECTED', '归档 Base64 编码不规范或解码后超过 16 MiB', 422)
       }
       const artifact = readDiseasePackArchiveBytes(bytes)
-      const verification = verifyDiseasePackSignature(artifact, this.options.trustStore ?? new DiseasePackTrustStore())
-      if (verification.status === 'dev-unsigned' && (this.#workspaces.getWorkspaceState(context.workspaceId)?.worldMode === 'live' || artifact.manifest.signingKeyId !== null)) {
-        throw new DiseasePackValidationError('PACK_PUBLISHER_UNTRUSTED', 'live 仅接受受信签名，未签名开发包须明确声明 signingKeyId=null', 422)
-      }
-      const version = await this.#prepareVersion({ workspaceId: context.workspaceId, actorId: context.actorId }, artifact, verification.status)
+      const trustLevel = resolveDiseasePackTrust(artifact, {
+        store: this.options.trustStore ?? new DiseasePackTrustStore(),
+        worldMode: this.#workspaces.getWorkspaceState(context.workspaceId)?.worldMode ?? 'sandbox',
+      })
+      const version = await this.#prepareVersion({ workspaceId: context.workspaceId, actorId: context.actorId }, artifact, trustLevel)
       this.#store.publish(bytes, artifact)
       const result = this.options.commands.execute({ ...invocation, authorize: () => this.#assertAdministrator(context) }, () => {
         const installed = this.#versions.register(context.workspaceId, version, Buffer.from(artifact.files.get('manifest.json')!).toString('utf8'))
@@ -182,11 +182,8 @@ export class DiseasePackInstallService {
         ...release.sources.map(source => ({ id: source.sourceId, version: source.upstreamVersion, releaseId: release.releaseId })),
       ]
       if (kind === 'reference-data') {
-        for (const { source, integrityValid } of this.options.guidelines?.sources() ?? []) {
-          const distribution = source.distribution
-          if (source.status === 'active' && integrityValid !== false && distribution?.textStatus === 'verified') {
-            candidates.push({ id: distribution.releaseId, version: distribution.releaseId, releaseId: distribution.releaseId })
-          }
+        for (const releaseId of this.options.guidelines?.availableReleaseIds() ?? []) {
+          candidates.push({ id: releaseId, version: releaseId, releaseId })
         }
       }
       const available = candidates.find(item => item.id === dependency.id && (dependency.versionRange === '*' || item.version === dependency.versionRange

@@ -506,6 +506,7 @@ export function createClinicalEvidenceModule(
             worldMode: workspaces.listWorkspaceWorldModes().some(workspace => workspace.worldMode === 'live') ? 'live' : 'sandbox',
             trustStore: options.diseasePackTrustStore,
             isPersistedBuiltin: artifact => packVersions.isBuiltinArtifact(artifact),
+            assertPersistedIdentityAndLocks: candidate => packVersions.assertIdentityAndLocks(candidate),
             ...(options.includeBuiltinDraftDiseasePacks === undefined
               ? {}
               : { includeBuiltinDraftPacks: options.includeBuiltinDraftDiseasePacks }),

@@ -84,7 +84,9 @@ describe('离线作者命令', () => {
     const artifact = readDiseasePackArchiveFile(archive)
     expect(artifact.manifest.operators[0]!.entryFile).toBe(entryFile)
     expect(artifact.files.has(entryFile)).toBe(true)
-    expect(run(['exam', '--input', archive, '--as-of', '2026-12-10T08:00:00Z'])).toMatchObject({
+    const signed = join(w.root, 'signed.tar.gz')
+    expect(run(['sign', '--input', archive, '--output', signed, '--private-key-file', w.privateFile]).exit).toBe(0)
+    expect(run(['exam', '--input', signed, '--trust-file', w.trustFile, '--as-of', '2026-12-10T08:00:00Z'])).toMatchObject({
       exit: 0, report: { ok: true, exam: { passed: true, llmInvocationCount: 0, report: { publicTrapRun: { passedTraps: 8 } } } },
     })
   }, 60_000)
@@ -121,11 +123,13 @@ describe('离线作者命令', () => {
     writeFileSync(join(w.input, 'operators/double.ts'), 'function evaluate() { return JSON.stringify({kind:"quantity",unit:"mmol/L",value:99}) }')
     const archive = join(w.root, 'bad-operator.tar.gz')
     expect(run(['build', '--input', w.input, '--output', archive]).exit).toBe(0)
+    const signed = join(w.root, 'bad-operator-signed.tar.gz')
+    expect(run(['sign', '--input', archive, '--output', signed, '--private-key-file', w.privateFile]).exit).toBe(0)
     writeFileSync(w.privateFile, 'PRIVATE-KEY-MUST-NOT-LEAK')
     const failure = run(['sign', '--input', archive, '--output', join(w.root, 'not-written.tar.gz'), '--private-key-file', w.privateFile])
     expect(failure).toMatchObject({ exit: 1, report: { ok: false } })
     expect(failure.text).not.toContain('MUST-NOT-LEAK')
     expect(failure.text).not.toContain(w.privateFile)
-    expect(run(['exam', '--input', archive, '--as-of', '2026-12-10T08:00:00Z'])).toMatchObject({ exit: 1, report: { ok: false, exam: { passed: false, report: { packRuns: [{ failedCases: 1 }] } } } })
+    expect(run(['exam', '--input', signed, '--trust-file', w.trustFile, '--as-of', '2026-12-10T08:00:00Z'])).toMatchObject({ exit: 1, report: { ok: false, exam: { passed: false, report: { packRuns: [{ failedCases: 1 }] } } } })
   }, 60_000)
 })

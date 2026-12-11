@@ -105,7 +105,7 @@ async function main() {
   const store = readDiseasePackTrustStore(values['trust-file'] === undefined ? {} : { CLINMESH_DISEASE_PACK_TRUSTED_PUBLISHERS_FILE: values['trust-file'] })
   const verification = verifyDiseasePackSignature(input, store)
   if (command === 'verify') return { ok: true, command, ...verification }
-  const exam = await runDiseasePackArtifactExam(input, values['as-of'] === undefined ? {} : { asOf: values['as-of'] })
+  const exam = await runDiseasePackArtifactExam(input, { ...(values['as-of'] === undefined ? {} : { asOf: values['as-of'] }), trustStore: store })
   process.exitCode = exam.passed ? 0 : 1
   return { ok: exam.passed, command, ...verification, exam }
 }

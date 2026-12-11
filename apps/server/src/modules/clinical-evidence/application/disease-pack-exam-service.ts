@@ -512,11 +512,7 @@ export class DiseasePackExamService {
       }
       if (row.pack_dir !== null && existsSync(row.pack_dir)) {
         try {
-          const probe = new DiseasePackRegistry({
-            includeBuiltinDraftPacks: false,
-            packs: [],
-            registeredClinicianReviewers: this.#diseasePacks.registry.listRegisteredClinicianReviewers(),
-          })
+          const probe = this.#diseasePacks.registry.cloneForEvaluation()
           const loaded = probe.loadDirectory(row.pack_dir)
           if (
             loaded.pack.manifest.id === row.pack_id
@@ -637,7 +633,7 @@ export class DiseasePackExamService {
       if (artifact.contentHash !== snapshot.contentHash) {
         throw new DiseasePackRuntimeError('PACK_EXAM_FAILED', '制品快照内容哈希不符', 422)
       }
-      const registry = new DiseasePackRegistry({ includeBuiltinDraftPacks: false, registeredClinicianReviewers: this.#diseasePacks.registry.listRegisteredClinicianReviewers() })
+      const registry = this.#diseasePacks.registry.cloneForEvaluation()
       const effective = registry.registerArtifact(artifact)
       harness ??= this.#openExamHarness(asOf)
       validateRuleOutCheckItemConsistency(effective.pack)

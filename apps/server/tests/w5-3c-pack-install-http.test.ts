@@ -12,12 +12,15 @@ import { commandResponseSchema, scenarioCommandResponseSchema } from '@clinmesh/
 import { commandReceiptLookupSchema } from '@clinmesh/contracts/his-operations-runtime'
 import { serializeDiseasePackSigningPayload } from '@clinmesh/core/disease-pack'
 import { assembleDiseasePackArtifact, CLINICAL_EVIDENCE_PORT, DISEASE_PACK_EXAM_SCORER_PORT, ClinicalEvidenceService, DiseasePackInstallService, DiseasePackRegistry, DiseasePackTrustStore, readDiseasePackArchiveFile, type LoadedDiseasePackArtifact } from '../src/modules/clinical-evidence/index.ts'
+import { runDiseasePackArtifactExam } from '../src/disease-pack-exam.ts'
 import { runCli } from '../../cli/src/cli.ts'
 import { createRuntimeDependencies } from '../../cli/src/runtime.ts'
 import { createClinMeshRuntime, type CreateClinMeshSliceRuntimeOptions } from '../src/runtime.ts'
 import { WorkspaceRepository } from '../src/kernel/index.ts'
 import { backupDatabase, canonicalStateHash, expectedSchemaVersion, openClinMeshDatabase, restoreDatabase } from '../src/infrastructure/sqlite/database.ts'
 import { initializeLiveWorld } from '../src/live-init.ts'
+import { GuidelineCorpus } from '../src/infrastructure/sqlite/guideline-corpus.ts'
+import { syntheticGuidelineDocument } from './fixtures/guideline-corpus.ts'
 import { artifactExamFixture } from './fixtures/artifact-exam.ts'
 
 const directories: string[] = []
@@ -204,7 +207,7 @@ describe('W5-3c 正式管理员安装', () => {
       }
       return new DiseasePackRegistry({ worldMode: 'live', builtinPacksModuleDir: root })
     }
-    const serviceFor = (registry: DiseasePackRegistry) => new DiseasePackInstallService({ database: w.runtime.database, commands: w.runtime.commands, registry, exam: w.exam, artifactRoot: join(w.root, 'disease-pack-artifacts') })
+    const serviceFor = (registry: DiseasePackRegistry) => new DiseasePackInstallService({ database: w.runtime.database, commands: w.runtime.commands, registry, exam: { runArtifactExam: runDiseasePackArtifactExam }, artifactRoot: join(w.root, 'disease-pack-artifacts') })
     await serviceFor(registryFor('1.0.0')).preinstallBuiltins()
     await serviceFor(registryFor('2.0.0')).preinstallBuiltins()
     const evidence = await w.list()
@@ -276,6 +279,14 @@ describe('W5-3c 正式管理员安装', () => {
     await rejected(await w.install(await archive(other.artifact)), 'PACK_SIGNATURE_INVALID')
     const unsigned = candidate({}, { id: 'unsigned-live-check' })
     if (world === 'live') await rejected(await w.install(await archive(unsigned)), 'PACK_PUBLISHER_UNTRUSTED')
+    const builtin = w.packs.registry.getArtifact('familial-hypercholesterolemia')
+    const builtinFiles = new Map(builtin.files)
+    builtinFiles.set('signature.json', files.get('signature.json')!)
+    const invalidBuiltin = assembleDiseasePackArtifact(builtinFiles)
+    expect(invalidBuiltin.contentHash).toBe(builtin.contentHash)
+    await rejected(await w.install(await archive(invalidBuiltin)), 'PACK_SIGNATURE_INVALID')
+    expect(() => w.packs.registry.registerArtifact(invalidBuiltin)).toThrowError(expect.objectContaining({ code: 'PACK_SIGNATURE_INVALID' }))
+    expect(() => w.packs.registry.registerInstalledArtifact(invalidBuiltin)).toThrowError(expect.objectContaining({ code: 'PACK_SIGNATURE_INVALID' }))
     expect((await w.list()).filter(row => row.packId === 'independent-exam')).toHaveLength(1)
   }, 60_000)
 
@@ -289,6 +300,76 @@ describe('W5-3c 正式管理员安装', () => {
     expect((await w.runtime.app.request(versionsPath)).status).toBe(401)
     expect((await w.install(bytes, 'origin', {}, 'https://untrusted.example')).status).toBe(403)
     expect((await w.list()).filter(row => row.packId === 'independent-exam')).toEqual([])
+  }, 60_000)
+
+  it.each(['sandbox', 'live'] as const)('%s 正式安装后旧目录考卷、激活及注册不能改写精确版本和字节', async world => {
+    const signed = signedCandidate()
+    const files = new Map(signed.artifact.files)
+    const manifest = { ...signed.artifact.manifest, titleZh: '同版本的另一份受信内容' }
+    files.set('manifest.json', Buffer.from(JSON.stringify(manifest)))
+    files.set('signature.json', Buffer.from(JSON.stringify({ algorithm: 'Ed25519', keyId: 'key-1', signature: sign(null, Buffer.from(serializeDiseasePackSigningPayload({ manifest, files: signed.artifact.checksums })), signed.keys.privateKey).toString('base64') })))
+    const changed = assembleDiseasePackArtifact(files)
+    const root = directory()
+    for (const [name, bytes] of changed.files) {
+      const path = join(root, 'candidate', name)
+      mkdirSync(dirname(path), { recursive: true })
+      writeFileSync(path, bytes)
+    }
+    const w = await open(directory(), signed.trust, world, { diseasePackDirRoot: root })
+    const other = await open(w.root, signed.trust, world)
+    expect((await w.install(await archive(signed.artifact))).status).toBe(200)
+    const before = w.packs.registry.listCatalogSummaries()
+    const versions = await w.list()
+    const stored = join(w.root, 'disease-pack-artifacts', 'disease-packs', `${signed.artifact.contentHash}.tar.gz`)
+    const bytes = readFileSync(stored)
+    for (const path of ['/api/his/v1/admin/disease-packs/exam/run', `/api/his/v1/admin/disease-packs/${manifest.id}/activate`]) {
+      await rejected(await w.runtime.app.request(path, { method: 'POST', headers: { cookie: w.cookie, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': path, 'x-clinmesh-practitioner-role': w.admin.practitionerRoleId! },
+        body: JSON.stringify(path.endsWith('/activate') ? { packDir: 'candidate' } : { packId: manifest.id, packDir: 'candidate' }) }), 'PACK_VERSION_CONTENT_CONFLICT', 409)
+      expect(w.packs.registry.listCatalogSummaries()).toEqual(before)
+    }
+    for (const registry of [w.packs.registry, other.packs.registry]) {
+      expect(() => registry.registerArtifact(changed)).toThrowError(expect.objectContaining({ code: 'PACK_VERSION_CONTENT_CONFLICT' }))
+      expect(registry.hasPack(manifest.id)).toBe(false)
+    }
+    expect(new Map([...w.packs.registry.getArtifact(manifest.id, manifest.version).files].map(([path, data]) => [path, Buffer.from(data)])))
+      .toEqual(new Map([...signed.artifact.files].map(([path, data]) => [path, Buffer.from(data)])))
+    w.packs.registry.activatePack(manifest.id, { packVersion: manifest.version })
+    const current = w.packs.registry.getEffective(manifest.id)
+    expect(() => w.packs.registry.loadDirectory(join(root, 'candidate'))).toThrowError(expect.objectContaining({ code: 'PACK_VERSION_CONTENT_CONFLICT' }))
+    expect(w.packs.registry.getEffective(manifest.id)).toEqual(current)
+    expect(w.packs.registry.getArtifact(manifest.id, manifest.version).contentHash).toBe(signed.artifact.contentHash)
+    expect(await w.list()).toEqual(versions)
+    expect(readFileSync(stored)).toEqual(bytes)
+  }, 60_000)
+
+  it.each(['default', 'internal-testing'] as const)('%s 指南许可策略决定必需与可选发行依赖的实际可用性', async policy => {
+    const root = directory()
+    const guidelineDatabasePath = join(root, 'guidelines.sqlite')
+    const corpus = new GuidelineCorpus({ databasePath: guidelineDatabasePath })
+    const releaseId = 'synthetic-guidelines-unverified'
+    const document = { ...syntheticGuidelineDocument, source: { ...syntheticGuidelineDocument.source,
+      license: { ...syntheticGuidelineDocument.source.license, usage: 'unverified' as const },
+      distribution: { packageId: 'synthetic-guidelines', releaseId, textStatus: 'verified' as const, verificationRecord: 'synthetic-verification' },
+    }, passages: [{ locator: 'PDF 物理第 1 页', text: 'Synthetic guideline original text.' }] }
+    try {
+      corpus.importDocument(document)
+      const w = await open(root, new DiseasePackTrustStore(), 'sandbox', { guidelineDatabasePath, guidelineDeploymentPolicy: policy })
+      const dependency = { id: releaseId, versionRange: '*' }
+      const required = await w.install(await archive(candidate({}, { referenceDataDependencies: [dependency] })))
+      if (policy === 'default') {
+        expect(corpus.readReferences([{ sourceId: document.source.id, version: document.source.version, sha256: document.source.sha256, page: 1 }]).missing).toEqual([{ sourceId: document.source.id, page: 1, reason: 'source-unavailable' }])
+        await rejected(required, 'PACK_INCOMPATIBLE')
+        expect((await w.list()).filter(item => item.packId === 'independent-exam')).toEqual([])
+      } else {
+        expect(required.status, await required.clone().text()).toBe(200)
+      }
+      const optional = await w.install(await archive(candidate({}, { id: 'optional-guideline', referenceDataDependencies: [{ ...dependency, optional: true }] })))
+      expect(optional.status, await optional.clone().text()).toBe(200)
+      const compatibility = adminDiseasePackInstallResponseSchema.parse(await optional.json()).version.compatibility
+      expect(compatibility.referenceDataDependencies).toEqual(policy === 'default' ? [] : [{ id: releaseId, version: releaseId, releaseId }])
+      expect(compatibility.missingOptionalDependencies).toEqual(policy === 'default' ? [{ kind: 'reference-data', ...dependency }] : [])
+      expect((await w.list()).find(item => item.packId === 'optional-guideline')?.compatibility).toEqual(compatibility)
+    } finally { corpus.close() }
   }, 60_000)
 
   it('两个真实数据库连接并发安装冲突版本时只有一个内容身份获准登记', async () => {

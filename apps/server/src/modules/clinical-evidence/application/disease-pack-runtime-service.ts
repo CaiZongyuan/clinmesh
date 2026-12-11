@@ -34,6 +34,7 @@ import {
   type DiseasePackToggleBody,
   type DiseasePackTrustLevel,
   type EffectiveDiseasePack,
+  type InstalledDiseasePackVersion,
   type OperatorVersionLockRecord,
   type PlatformOperatorInput,
   type PlatformOperatorResult,
@@ -95,7 +96,7 @@ import {
   sha256HexBytes,
   type LoadedDiseasePackArtifact,
 } from '../infra/disease-pack-artifact-reader.ts'
-import { DiseasePackTrustStore, verifyDiseasePackSignature } from '../infra/disease-pack-trust.ts'
+import { DiseasePackTrustStore, resolveDiseasePackTrust } from '../infra/disease-pack-trust.ts'
 import { QuickJsOperatorSandbox } from '../infra/operator-sandbox.ts'
 import type {
   ClinicalEvidenceFactLedgerPort,
@@ -233,12 +234,14 @@ export class DiseasePackRegistry {
   readonly #trustStore: DiseasePackTrustStore | undefined
   readonly #builtinArtifacts = new Map<string, LoadedDiseasePackArtifact>()
   readonly #isPersistedBuiltin: ((artifact: LoadedDiseasePackArtifact) => boolean) | undefined
+  readonly #assertPersistedIdentityAndLocks: ((candidate: Pick<InstalledDiseasePackVersion, 'packId' | 'packVersion' | 'contentHash' | 'operatorLocks'>) => void) | undefined
   #loadingBuiltin = false
 
   constructor(options?: {
     worldMode?: 'sandbox' | 'live'
     trustStore?: DiseasePackTrustStore | undefined
     isPersistedBuiltin?: ((artifact: LoadedDiseasePackArtifact) => boolean) | undefined
+    assertPersistedIdentityAndLocks?: ((candidate: Pick<InstalledDiseasePackVersion, 'packId' | 'packVersion' | 'contentHash' | 'operatorLocks'>) => void) | undefined
     /** 仅用于生产产物校验或显式指定官方内置包发现根目录；普通调用默认从当前服务端模块布局发现。 */
     builtinPacksModuleDir?: string
     publicLayer?: PublicLayerPolicyInput
@@ -251,6 +254,7 @@ export class DiseasePackRegistry {
     this.#worldMode = options?.worldMode ?? 'sandbox'
     this.#trustStore = options?.trustStore
     this.#isPersistedBuiltin = options?.isPersistedBuiltin
+    this.#assertPersistedIdentityAndLocks = options?.assertPersistedIdentityAndLocks
     this.#publicLayer = options?.publicLayer ?? DEFAULT_PUBLIC_DISEASE_PACK_LAYER
     this.#registeredClinicianReviewers = options?.registeredClinicianReviewers ?? []
     const disableDefaultDirs =
@@ -309,6 +313,7 @@ export class DiseasePackRegistry {
       worldMode: this.#worldMode,
       trustStore: this.#trustStore,
       isPersistedBuiltin: this.#isPersistedBuiltin,
+      assertPersistedIdentityAndLocks: this.#assertPersistedIdentityAndLocks,
     })
     for (const [hash, artifact] of this.#builtinArtifacts) cloned.#builtinArtifacts.set(hash, artifact)
     for (const effective of this.#entriesByVersion.values()) {
@@ -360,9 +365,18 @@ export class DiseasePackRegistry {
     checksums: readonly DiseasePackFileChecksum[],
     artifactFiles?: ReadonlyMap<string, Uint8Array>,
     makeCurrent = true,
-  ): void {
+  ): EffectiveDiseasePack {
     const packId = merged.pack.manifest.id
     const versionKey = this.#versionKey(packId, merged.pack.manifest.version)
+    const existing = this.#entriesByVersion.get(versionKey)
+    if (existing !== undefined && existing.contentHash !== merged.contentHash) {
+      throw new DiseasePackValidationError('PACK_VERSION_CONTENT_CONFLICT', '同版本内容不可覆盖', 409)
+    }
+    this.#assertPersistedIdentityAndLocks?.({
+      packId, packVersion: merged.pack.manifest.version, contentHash: merged.contentHash,
+      operatorLocks: merged.pack.manifest.operators.map(op => ({ id: op.id, version: op.version, implementationSha256: op.sha256 })),
+    })
+    if (!makeCurrent && existing !== undefined) return existing
     if (makeCurrent) this.#entries.set(packId, merged)
     this.#entriesByVersion.set(versionKey, merged)
     this.#checksumsByPackKey.set(versionKey, checksums)
@@ -370,6 +384,7 @@ export class DiseasePackRegistry {
       this.#artifactFilesByPackKey.set(versionKey, artifactFiles)
     }
     this.#seedOperatorLocks(merged.pack, artifactFiles)
+    return merged
   }
 
   getArtifact(packId: string, packVersion?: string): LoadedDiseasePackArtifact {
@@ -543,12 +558,10 @@ export class DiseasePackRegistry {
     options?: { overlay?: unknown; makeCurrent?: boolean },
   ): EffectiveDiseasePack {
     const artifact = assembleDiseasePackArtifact(snapshot.files)
-    const trusted = this.#loadingBuiltin || this.#builtinArtifacts.has(artifact.contentHash) || this.#isPersistedBuiltin?.(artifact) === true
-      ? 'builtin' : this.#worldMode === 'live' || this.#trustStore !== undefined
-        ? verifyDiseasePackSignature(artifact, this.#trustStore ?? new DiseasePackTrustStore()).status : 'dev-unsigned'
-    if (this.#worldMode === 'live' && trusted === 'dev-unsigned') {
-      throw new DiseasePackValidationError('PACK_PUBLISHER_UNTRUSTED', 'live 不能载入未受信签名的包', 422)
-    }
+    const trusted = resolveDiseasePackTrust(artifact, {
+      store: this.#trustStore ?? new DiseasePackTrustStore(), worldMode: this.#worldMode,
+      builtin: this.#loadingBuiltin || this.#builtinArtifacts.has(artifact.contentHash) || this.#isPersistedBuiltin?.(artifact) === true,
+    })
     this.#verifyKnowledgePublicationReviewers(artifact.pack)
     const merged = mergeThreeLayerPack({
       contentHash: artifact.contentHash,
@@ -557,16 +570,10 @@ export class DiseasePackRegistry {
       publicLayer: this.#publicLayer,
       trustLevel: trusted,
     })
-    this.#storeEffective(merged, artifact.checksums, artifact.files, options?.makeCurrent ?? true)
-    return merged
+    return this.#storeEffective(merged, artifact.checksums, artifact.files, options?.makeCurrent ?? true)
   }
 
   registerInstalledArtifact(artifact: LoadedDiseasePackArtifact): EffectiveDiseasePack {
-    if (this.hasPack(artifact.manifest.id, artifact.manifest.version)) {
-      const existing = this.getEffective(artifact.manifest.id, artifact.manifest.version)
-      if (existing.contentHash !== artifact.contentHash) throw new DiseasePackValidationError('PACK_VERSION_CONTENT_CONFLICT', '同版本内容不可覆盖', 409)
-      return existing
-    }
     return this.registerArtifact(artifact, { makeCurrent: false })
   }
 

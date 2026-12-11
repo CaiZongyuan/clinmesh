@@ -827,6 +827,22 @@ export class GuidelineCorpus {
     })()
   }
 
+  availableReleaseIds(): string[] {
+    return this.#database.transaction(() => {
+      const sources = this.sources()
+      const knownSources = sources.filter(item => item.integrityValid !== false).map(item => item.source)
+      const releaseIds = sources.flatMap(({ source, integrityValid, passageCount, unusablePassageCount }) => {
+        const distribution = source.distribution
+        if (integrityValid === false || distribution?.textStatus !== 'verified'
+          || passageCount <= (unusablePassageCount ?? 0)
+          || !isGuidelineSourceUsable(source, this.#allowNonCommercial, { deploymentPolicy: this.#deploymentPolicy,
+            allowLocalEvaluation: this.#allowLocalEvaluation, knownSources })) return []
+        return [distribution.releaseId]
+      })
+      return [...new Set(releaseIds)].sort()
+    })()
+  }
+
   sources(): GuidelineSourceStatus[] {
     return this.#sourceRows().map(row => ({
       source: guidelineSourceDefinitionSchema.parse(JSON.parse(row.metadata)), passageCount: row.passageCount,

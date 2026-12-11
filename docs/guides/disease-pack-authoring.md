@@ -172,7 +172,7 @@ pnpm_config_verify_deps_before_run=error pnpm disease-pack:author verify --input
 pnpm_config_verify_deps_before_run=error pnpm disease-pack:author exam --input /author/release/signed.tar.gz --trust-file /deployment/public-keys.json --as-of 2026-12-10T08:00:00Z
 ```
 
-签名命令只读取离线 Ed25519 私钥，私钥不写入归档、配置、报告或错误。签名载荷仍是既有规范化 `{ manifest, files: [{ path, sha256 }] }`，历史未声明的可选字段保持缺失；签名文件本身不参与内容哈希。`verify` 与 `exam` 逐字节重新校验制品并使用与服务端相同的只读验签器，密钥编号须与清单一致，签名必须为规范 Base64 的 64 字节 Ed25519 值。轮换密钥按发布者与编号联合选择。签名不符返回 `PACK_SIGNATURE_INVALID`，不受信签名返回 `PACK_PUBLISHER_UNTRUSTED`，不能降级为未签名；没有签名文件时明确报告 `dev-unsigned`，不能解释为受信。`exam` 在验签后调用同一无源码制品考卷及真实沙箱，报告保留逐例结果与零模型调用。
+签名命令只读取离线 Ed25519 私钥，私钥不写入归档、配置、报告或错误。签名载荷仍是既有规范化 `{ manifest, files: [{ path, sha256 }] }`，历史未声明的可选字段保持缺失；签名文件本身不参与内容哈希。`verify` 与 `exam` 逐字节重新校验制品并使用与服务端相同的只读验签器，密钥编号须与清单一致，签名必须为规范 Base64 的 64 字节 Ed25519 值。轮换密钥按发布者与编号联合选择。签名不符返回 `PACK_SIGNATURE_INVALID`，不受信签名返回 `PACK_PUBLISHER_UNTRUSTED`，不能降级为未签名；没有签名文件时明确报告 `dev-unsigned`，不能解释为受信。`exam` 在验签后调用同一无源码制品考卷及真实沙箱，未签名开发包须明确声明 `signingKeyId=null`；已声明密钥的构建结果应先签名，再带对应公钥配置运行考卷。独立生产考卷入口从服务端受信发布者环境配置读取公钥。报告保留逐例结果与零模型调用。
 
 所有命令输出一份 JSON 结构化报告，成功退出 `0`，构建、签名、验签或考卷失败退出 `1`；错误含稳定 `error.code`，不输出底层密钥或文件错误原文。参数、文件 I/O 或私钥格式错误为 `PACK_AUTHOR_COMMAND_FAILED`；配置错误为 `PACK_TRUST_CONFIG_INVALID`。这些命令不登记版本或启用包，制品考卷通过也不代表安装成功。作者编译、签名与仓库源码审计不进入服务端生产运行时，生产仅携带只读验签和制品考卷组件。
 
