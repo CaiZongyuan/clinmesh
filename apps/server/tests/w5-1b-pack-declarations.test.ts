@@ -32,7 +32,7 @@ import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/t
 
 const OFFICIAL_PACKS_ROOT = resolve(import.meta.dirname, '../disease-packs')
 const SYNTHETIC_PACK_DIR = resolve(import.meta.dirname, 'fixtures/disease-packs/synthetic-test-syndrome-pack')
-const PRE_W5_1B_SYNTHETIC_PACK_CONTENT_HASH = '7edc5bcf0fd6bc3d0e39103d0464ec13cdc5d8a06d5a618ed0ba53c49df9686b'
+const SYNTHETIC_PACK_CONTENT_HASH = 'efbe713ff890f9c12e4ad5bc375bc43b52c397cec2a2559c2ce6650d81b5e570'
 
 async function syncDirectoryChecksums(packDir: string) {
   const dataDir = join(packDir, 'data')
@@ -328,10 +328,10 @@ describe('W5-1b Disease Pack Declarations & Read Port', () => {
     expect(canonicalStateHash(runtime.database)).toBe(canonicalHashBefore)
   })
 
-  it('preserves exact pre-W5-1b contentHash for legacy v2 artifacts, restores persisted approvals across restart, and disables v1 fingerprint fallback when new manifest fields are added', async () => {
-    // 1. Existing unmodified v2 fixture preserves exact pre-W5-1b contentHash
+  it('preserves exact contentHash for v2 artifacts without optional manifest declarations, restores persisted approvals across restart, and disables v1 fingerprint fallback when new manifest fields are added', async () => {
+    // 1. Parsing must not inject optional manifest defaults into the pinned typed fixture hash.
     const unmodifiedArtifact = readDiseasePackDirectory(SYNTHETIC_PACK_DIR)
-    expect(unmodifiedArtifact.contentHash).toBe(PRE_W5_1B_SYNTHETIC_PACK_CONTENT_HASH)
+    expect(unmodifiedArtifact.contentHash).toBe(SYNTHETIC_PACK_CONTENT_HASH)
     expect(unmodifiedArtifact.manifest.applicability).toBeUndefined()
     expect(unmodifiedArtifact.manifest.relations).toBeUndefined()
     expect(unmodifiedArtifact.manifest.exclusiveSlots).toBeUndefined()
@@ -355,7 +355,7 @@ describe('W5-1b Disease Pack Declarations & Read Port', () => {
     }
     await writeFile(modManifestPath, `${JSON.stringify(modManifest, null, 2)}\n`, 'utf8')
     const modifiedArtifact = readDiseasePackDirectory(modifiedDir)
-    expect(modifiedArtifact.contentHash).not.toBe(PRE_W5_1B_SYNTHETIC_PACK_CONTENT_HASH)
+    expect(modifiedArtifact.contentHash).not.toBe(SYNTHETIC_PACK_CONTENT_HASH)
     expect(computeLegacyV1DiseasePackFingerprint(modifiedArtifact.pack)).toBeNull()
 
     // 3. Legacy v2 draft pack with persisted activation row restores to active after runtime restart
@@ -406,7 +406,7 @@ describe('W5-1b Disease Pack Declarations & Read Port', () => {
       scopeRow.workspace_id,
       scopeRow.epoch,
       'synthetic-test-syndrome',
-      '1.0.0',
+      draftArtifact.manifest.version,
       expectedDraftHash,
       draftDir,
       'actor-administrator',
@@ -780,7 +780,7 @@ describe('W5-1b Disease Pack Declarations & Read Port', () => {
       {
         matchedTriggerIds: ['acute-chest-pain-workup'],
         packId: 'coronary-cad',
-        version: '2026-12-10.r3',
+        version: '2026-12-10.r4',
       },
     ])
 

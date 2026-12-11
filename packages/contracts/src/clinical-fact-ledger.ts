@@ -22,6 +22,13 @@ export const KNOWN_CLINICAL_FACT_SOURCE_SYSTEMS = [
 export const DEFAULT_CLINICAL_FACT_MAPPING_VERSION = 'clinmesh-fact-map-v1'
 export const DEFAULT_CLINICAL_FACT_HOSPITAL_ID = 'hospital-synthetic-clinmesh'
 
+export function normalizeBedsideItemCode(rawCode: string): string {
+  const trimmed = rawCode.trim()
+  if (trimmed === 'known-coronary-stenosis-ge50') return 'known-coronary-stenosis-ge-50'
+  if (trimmed === 'st-segment-deviation-bedside') return 'st-segment-deviation'
+  return trimmed
+}
+
 export const CLINICAL_FACT_CATEGORIES = [
   'diagnosis',
   'allergy',

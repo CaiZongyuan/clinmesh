@@ -425,7 +425,7 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
         },
         packId: 'synthetic-test-syndrome',
         safetyAdjustments: {
-          examPassThreshold: 0.9,
+          examPassThreshold: 1,
           forbiddenActionAdditions: ['hospital-forbidden-export'],
           validityOverrides: [{ itemCode: '2160-0', maxValidityDays: 7 }],
         },
@@ -446,6 +446,12 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
       'sign-clinical-document',
       'autonomous-treatment-decision',
     ]))
+
+    expect(() => fixture.runtime.diseasePacks.registry.applyHospitalOverlay({
+      hospitalId: 'hospital-alpha',
+      packId: 'synthetic-test-syndrome',
+      safetyAdjustments: { examPassThreshold: 0.9 },
+    })).toThrow(DiseasePackValidationError)
 
     // Attempting to apply an overlay that relaxes validityDays or removes red lines must reject cleanly
     expect(() => fixture.runtime.diseasePacks.registry.applyHospitalOverlay({

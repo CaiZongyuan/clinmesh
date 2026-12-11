@@ -136,6 +136,17 @@
       },
       "descriptionZh": "跨就诊序列、合取/析取与否定组合触发规则（合成测试专用）",
       "id": "synthetic-cross-time-composite-trigger"
+    },
+    {
+      "id": "synthetic-mobility-progression",
+      "condition": {
+        "kind": "sequence",
+        "first": { "kind": "fact", "category": "bedside-questionnaire", "itemCodes": ["synthetic-mobility-score"], "presence": "present", "requireEligible": true, "maxValue": 1, "unit": "point" },
+        "then": { "kind": "fact", "category": "bedside-questionnaire", "itemCodes": ["synthetic-mobility-score"], "presence": "present", "requireEligible": true, "minValue": 3, "unit": "point" },
+        "requireDistinctEncounters": true,
+        "maxGapDays": 1,
+        "timestampField": "effectiveAt"
+      }
     }
   ]
 }

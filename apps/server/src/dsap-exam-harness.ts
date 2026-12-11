@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import Database from 'better-sqlite3'
-import { clinicalRiskAssessmentValuesSchema } from '@clinmesh/contracts/clinical-scores'
+import { bedsideQuestionnaireSnapshotSchema } from '@clinmesh/contracts/clinical-scores'
+import type { DiseasePackExamRiskDeclaration, DiseasePackExamRiskFact } from '@clinmesh/contracts/disease-pack'
+import { normalizeBedsideItemCode, type BedsideQuestionnaireRevisionInput } from '@clinmesh/core/clinical-fact-ledger'
 import { z } from 'zod'
 import { applyMigrations, ClinMeshDatabase, openClinMeshDatabase } from './infrastructure/sqlite/database.ts'
 import {
@@ -307,6 +309,12 @@ function createHarnessFromDatabase(db: ClinMeshDatabase, options: EphemeralExamH
   const inpatientSurgeries = new InpatientSurgeryRepository(db)
   const diagnosticsRepo = new DiagnosticsRepository(db)
 
+  const seedMetadata = new Map<string, {
+    patientId: string
+    encounterId: string
+    declarations: readonly DiseasePackExamRiskDeclaration[]
+    facts: readonly DiseasePackExamRiskFact[]
+  }>()
   const factLedgerReadPort: ClinicalFactLedgerReadPort = {
     listMedicationCatalogItems(scope) {
       return catalogRepo.listMedicationCatalogItems(scope.workspaceId, scope.epoch).map(row => ({
@@ -363,6 +371,33 @@ function createHarnessFromDatabase(db: ClinMeshDatabase, options: EphemeralExamH
           ORDER BY case_id ASC, revision ASC
         `).all(scope.workspaceId, scope.epoch, ...unique),
       )
+    },
+    listPatientBedsideQuestionnaireRevisions(scope, patientId) {
+      if (![...seedMetadata.values()].some(item => item.patientId === patientId)) return undefined
+      const revisionsBySubject = new Map<string, BedsideQuestionnaireRevisionInput[]>()
+      for (const row of factLedgerReadPort.listPatientBedsideQuestionnaireAnswers(scope, patientId)) {
+        const meta = seedMetadata.get(`${row.subject_kind}:${row.subject_id}:${row.revision}`)
+        if (meta === undefined) continue
+        const recordId = `questionnaire-${row.subject_kind}:${row.subject_id}-rev-${row.revision}`
+        const answers = bedsideQuestionnaireSnapshotSchema.parse(JSON.parse(row.answers_json)).answers
+        const revisions = revisionsBySubject.get(row.subject_id) ?? []
+        revisions.push({
+          revisionId: recordId, observationId: recordId, observationVersion: String(row.revision),
+          revisionNumber: row.revision, recordedAt: row.recorded_at, encounterId: meta.encounterId,
+          changedCodes: answers.map(answer => normalizeBedsideItemCode(answer.code)),
+          extraAnswers: answers.map(answer => {
+            const declaration = meta.declarations.find(item => item.code === answer.code)!
+            const seed = meta.facts.find(item => item.code === answer.code)!
+            return {
+              code: answer.code, display: declaration.display, presence: seed.presence,
+              ...(declaration.valueType === 'number' && declaration.unit !== undefined ? { unit: declaration.unit } : {}),
+              value: answer.booleanValue ?? answer.numberValue ?? answer.textValue ?? null,
+            }
+          }),
+        })
+        revisionsBySubject.set(row.subject_id, revisions)
+      }
+      return [...revisionsBySubject.values()]
     },
     listPatientBedsideQuestionnaireAnswers: (scope, patientId) =>
       z.array(z.object({
@@ -422,6 +457,62 @@ function createHarnessFromDatabase(db: ClinMeshDatabase, options: EphemeralExamH
     workspaceId: 'ws-exam',
   }
 
+  fhir.create(context, { resourceType: 'Practitioner', id: 'practitioner-administrator', name: [{ text: '合成考场记录人' }] })
+
+  const subjectIdsByEncounter = new Map<string, string>()
+  function createClinicalSubject(kind: 'outpatient' | 'inpatient', patientId: string, encounterId: string, recordedAt: string): string {
+    const subjectId = kind === 'inpatient' ? encounterId : `case-exam-${randomUUID()}`
+    if (kind === 'outpatient') {
+      const doctorTaskId = `task-exam-doc-${randomUUID()}`
+      fhir.create(context, {
+        encounter: { reference: `Encounter/${encounterId}` },
+        for: { reference: `Patient/${patientId}` },
+        id: doctorTaskId,
+        intent: 'order',
+        resourceType: 'Task',
+        status: 'in-progress',
+      })
+      db.driver.prepare(`
+        INSERT INTO outpatient_case (
+          workspace_id, epoch, case_id, scenario_run_id, patient_id, registration_id,
+          encounter_id, account_id, department_id, location_id, initial_task_id, doctor_task_id,
+          status, arrived_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'first-visit', ?, ?)
+      `).run(
+        context.workspaceId, context.epoch, subjectId, context.scenarioRunId ?? 'run-exam-1',
+        patientId, `reg-exam-${randomUUID()}`, encounterId, `acct-exam-${randomUUID()}`,
+        'dept-cardiology', context.locationId ?? 'dept-cardiology', `task-exam-init-${randomUUID()}`,
+        doctorTaskId, recordedAt, recordedAt,
+      )
+      db.driver.prepare(`
+        INSERT INTO outpatient_case_responsibility (
+          workspace_id, epoch, case_id, practitioner_role_id, assigned_at
+        ) VALUES (?, ?, ?, ?, ?)
+      `).run(context.workspaceId, context.epoch, subjectId, context.practitionerRoleId ?? 'role-admin-exam', recordedAt)
+    } else {
+      db.driver.prepare(`
+        INSERT INTO inpatient_admission (
+          workspace_id, epoch, admission_id, patient_id, inpatient_number, admission_route,
+          ward_id, organization_id, status, financial_status, record_status, registered_at, admitted_at
+        ) VALUES (?, ?, ?, ?, ?, 'direct', 'ward-exam', ?, 'admitted', 'open', 'open', ?, ?)
+      `).run(
+        context.workspaceId, context.epoch, subjectId, patientId, `IP-${subjectId.slice(-8)}`,
+        context.organizationId ?? 'organization-clinmesh', recordedAt, recordedAt,
+      )
+    }
+    db.driver.prepare(`
+      INSERT INTO clinical_request_context (
+        workspace_id, epoch, case_id, outpatient_case_id, admission_id, patient_id, encounter_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      context.workspaceId, context.epoch, subjectId,
+      kind === 'outpatient' ? subjectId : null, kind === 'inpatient' ? subjectId : null,
+      patientId, encounterId,
+    )
+    subjectIdsByEncounter.set(encounterId, subjectId)
+    return subjectId
+  }
+
   return {
     close: () => { if (db.driver.open) db.close() },
     executePackOperator: (registry, input) => new DiseasePackRuntimeService({
@@ -433,7 +524,6 @@ function createHarnessFromDatabase(db: ClinMeshDatabase, options: EphemeralExamH
       const patientId = `patient-exam-${randomUUID()}`
       const encounterId = `enc-exam-${randomUUID()}`
       const priorEncounterId = `enc-exam-prior-${randomUUID()}`
-      const subjectId = subjectOptions.kind === 'inpatient' ? encounterId : `case-exam-${randomUUID()}`
 
       fhir.create(context, {
         birthDate: subjectOptions.birthDate ?? '1964-06-15',
@@ -462,80 +552,7 @@ function createHarnessFromDatabase(db: ClinMeshDatabase, options: EphemeralExamH
         subject: { reference: `Patient/${patientId}` },
       })
 
-      if (subjectOptions.kind === 'outpatient') {
-        const doctorTaskId = `task-exam-doc-${randomUUID()}`
-        fhir.create(context, {
-          encounter: { reference: `Encounter/${encounterId}` },
-          for: { reference: `Patient/${patientId}` },
-          id: doctorTaskId,
-          intent: 'order',
-          resourceType: 'Task',
-          status: 'in-progress',
-        })
-        db.driver.prepare(`
-          INSERT INTO outpatient_case (
-            workspace_id, epoch, case_id, scenario_run_id, patient_id, registration_id,
-            encounter_id, account_id, department_id, location_id, initial_task_id, doctor_task_id,
-            status, arrived_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'first-visit', ?, ?)
-        `).run(
-          context.workspaceId,
-          context.epoch,
-          subjectId,
-          context.scenarioRunId ?? 'run-exam-1',
-          patientId,
-          `reg-exam-${randomUUID()}`,
-          encounterId,
-          `acct-exam-${randomUUID()}`,
-          'dept-cardiology',
-          context.locationId ?? 'dept-cardiology',
-          `task-exam-init-${randomUUID()}`,
-          doctorTaskId,
-          subjectOptions.nowIso,
-          subjectOptions.nowIso,
-        )
-        db.driver.prepare(`
-          INSERT INTO outpatient_case_responsibility (
-            workspace_id, epoch, case_id, practitioner_role_id, assigned_at
-          ) VALUES (?, ?, ?, ?, ?)
-        `).run(
-          context.workspaceId,
-          context.epoch,
-          subjectId,
-          context.practitionerRoleId ?? 'role-admin-exam',
-          subjectOptions.nowIso,
-        )
-      } else {
-        db.driver.prepare(`
-          INSERT INTO inpatient_admission (
-            workspace_id, epoch, admission_id, patient_id, inpatient_number, admission_route,
-            ward_id, organization_id, status, financial_status, record_status, registered_at, admitted_at
-          ) VALUES (?, ?, ?, ?, ?, 'direct', 'ward-exam', ?, 'admitted', 'open', 'open', ?, ?)
-        `).run(
-          context.workspaceId,
-          context.epoch,
-          subjectId,
-          patientId,
-          `IP-${subjectId.slice(-8)}`,
-          context.organizationId ?? 'organization-clinmesh',
-          subjectOptions.nowIso,
-          subjectOptions.nowIso,
-        )
-      }
-
-      db.driver.prepare(`
-        INSERT INTO clinical_request_context (
-          workspace_id, epoch, case_id, outpatient_case_id, admission_id, patient_id, encounter_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        context.workspaceId,
-        context.epoch,
-        subjectId,
-        subjectOptions.kind === 'outpatient' ? subjectId : null,
-        subjectOptions.kind === 'inpatient' ? subjectId : null,
-        patientId,
-        encounterId,
-      )
+      const subjectId = createClinicalSubject(subjectOptions.kind, patientId, encounterId, subjectOptions.nowIso)
 
       return { encounterId, patientId, priorEncounterId, subjectId }
     },
@@ -595,12 +612,51 @@ function createHarnessFromDatabase(db: ClinMeshDatabase, options: EphemeralExamH
       )
     },
     scores,
+    seedBedsideRiskFacts(input) {
+      const groups = new Map<string, { recordedAt: string; facts: DiseasePackExamRiskFact[] }>()
+      for (const fact of input.facts) {
+        const recordedAt = fact.ageDays === undefined
+          ? (fact.encounterSlot === 'first' ? input.priorIso : input.nowIso)
+          : new Date(Date.parse(input.nowIso) - fact.ageDays * 86_400_000).toISOString()
+        const key = `${fact.encounterSlot}:${recordedAt}`
+        const group = groups.get(key) ?? { recordedAt, facts: [] }
+        group.facts.push(fact)
+        groups.set(key, group)
+      }
+      for (const { facts, recordedAt } of [...groups.values()].sort((a, b) => a.recordedAt.localeCompare(b.recordedAt))) {
+        const slot = facts[0]!.encounterSlot
+        const encounterId = slot === 'first' ? input.subject.priorEncounterId : input.subject.encounterId
+        const subjectId = subjectIdsByEncounter.get(encounterId)
+          ?? createClinicalSubject(input.subjectKind, input.subject.patientId, encounterId, input.priorIso)
+        const existing = z.object({ revision: z.number() }).parse(db.driver.prepare(`
+          SELECT COALESCE(MAX(revision), 0) AS revision FROM bedside_questionnaire_answers
+          WHERE workspace_id = ? AND epoch = ? AND subject_kind = ? AND subject_id = ?
+        `).get(context.workspaceId, context.epoch, input.subjectKind, subjectId))
+        const revision = existing.revision + 1
+        const answers = facts.map(fact => ({ code: fact.code,
+          ...(fact.presence === 'unknown' ? { presence: 'unknown' as const }
+            : typeof fact.value === 'boolean' ? { booleanValue: fact.value }
+            : typeof fact.value === 'number' ? { numberValue: fact.value }
+            : { textValue: fact.value }),
+        }))
+        db.driver.prepare(`
+          INSERT INTO bedside_questionnaire_answers (
+            workspace_id, epoch, subject_kind, subject_id, patient_id, revision,
+            answers_json, recorded_by_actor_id, recorded_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(context.workspaceId, context.epoch, input.subjectKind, subjectId, input.subject.patientId, revision, JSON.stringify(answers), context.actorId, recordedAt)
+        scores.seedBedsideAnswers(context, { subjectId, patientId: input.subject.patientId, encounterId, recordedAt, answers })
+        seedMetadata.set(`${input.subjectKind}:${subjectId}:${revision}`, {
+          patientId: input.subject.patientId, encounterId, declarations: input.declarations, facts,
+        })
+      }
+    },
     seedOutpatientCaseExtras(input) {
       const outRow = db.driver.prepare(`
         SELECT case_id FROM outpatient_case WHERE workspace_id = ? AND epoch = ? AND case_id = ?
       `).get(context.workspaceId, context.epoch, input.caseId)
       if (outRow === undefined) {
-        throw new DiseasePackRuntimeError('EXAM_HARNESS_UNAVAILABLE', `考场找不到门诊病例 ${input.caseId}，无法物化 riskAssessment 或 triageVitals`, 503)
+        throw new DiseasePackRuntimeError('EXAM_HARNESS_UNAVAILABLE', `考场找不到门诊病例 ${input.caseId}，无法物化 triageVitals`, 503)
       }
       if (input.triageVitals !== undefined) {
         const obsVitalId = `obs-triage-${randomUUID()}`
@@ -632,34 +688,6 @@ function createHarnessFromDatabase(db: ClinMeshDatabase, options: EphemeralExamH
           JSON.stringify(vitalContent),
           input.nowIso,
           obsVitalId,
-        )
-      }
-      if (input.riskAssessment !== undefined) {
-        const raValues = clinicalRiskAssessmentValuesSchema.parse({
-          anginaEpisodes24h: input.riskAssessment.anginaEpisodes24h ?? null,
-          aspirinUsedLast7Days: input.riskAssessment.aspirinUsedLast7Days ?? null,
-          cardiacArrestOnAdmission: input.riskAssessment.cardiacArrestOnAdmission ?? null,
-          familyHistoryPrematureCad: input.riskAssessment.familyHistoryPrematureCad ?? null,
-          killipClass: input.riskAssessment.killipClass ?? null,
-          knownCoronaryStenosisGe50: input.riskAssessment.knownCoronaryStenosisGe50 ?? null,
-          priorBleedingHistory: input.riskAssessment.priorBleedingHistory ?? null,
-          smokingStatus: input.riskAssessment.smokingStatus ?? null,
-          stSegmentDeviation: input.riskAssessment.stSegmentDeviation ?? null,
-        })
-        db.driver.prepare(`
-          INSERT INTO clinical_risk_assessment (
-            workspace_id, epoch, case_id, revision, assessment_json, observation_id,
-            observation_version, provenance_id, recorded_at, recorded_by
-          ) VALUES (?, ?, ?, 1, ?, ?, '1', ?, ?, ?)
-        `).run(
-          context.workspaceId,
-          context.epoch,
-          input.caseId,
-          JSON.stringify(raValues),
-          `obs-risk-${randomUUID()}`,
-          `prov-risk-${randomUUID()}`,
-          input.nowIso,
-          context.actorId,
         )
       }
     },

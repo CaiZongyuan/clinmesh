@@ -3,6 +3,7 @@ import {
   DEFAULT_CLINICAL_FACT_HOSPITAL_ID,
   DEFAULT_CLINICAL_FACT_MAPPING_VERSION,
   clinicalFactMedicationExposureSchema,
+  normalizeBedsideItemCode,
   type ClinicalFact,
   type ClinicalFactCategory,
   type ClinicalFactItemCode,
@@ -29,7 +30,7 @@ import {
   parseIsoTimestampMs,
 } from './as-of-cutoff.ts'
 
-export { formatShanghaiDateBucket }
+export { formatShanghaiDateBucket, normalizeBedsideItemCode }
 
 export function clinicalReportedFactSourceLabel(sourceSystemId: string, respondent: ClinicalFactValue['respondent'], locale: 'zh-CN' | 'en-US'): string {
   const zh = locale === 'zh-CN'
@@ -689,7 +690,7 @@ export interface BedsideQuestionnaireExtraAnswerInput {
   code: string
   display?: string
   unit?: string
-  presence?: 'unknown'
+  presence?: ClinicalFactPresence
   value: boolean | number | string | null
 }
 
@@ -704,6 +705,7 @@ export interface BedsideQuestionnaireRevisionInput {
   riskWritten?: boolean
   values?: ClinicalRiskAssessmentValues
   extraAnswers?: readonly BedsideQuestionnaireExtraAnswerInput[]
+  encounterId?: string
 }
 
 export interface BedsideQuestionnaireTranscriptionInput {
@@ -2314,13 +2316,6 @@ export const LEGACY_BEDSIDE_QUESTIONNAIRE_FIELDS: readonly QuestionnaireFieldDes
 
 const QUESTIONNAIRE_FIELDS = LEGACY_BEDSIDE_QUESTIONNAIRE_FIELDS
 
-export function normalizeBedsideItemCode(rawCode: string): string {
-  const trimmed = rawCode.trim()
-  if (trimmed === 'known-coronary-stenosis-ge50') return 'known-coronary-stenosis-ge-50'
-  if (trimmed === 'st-segment-deviation-bedside') return 'st-segment-deviation'
-  return trimmed
-}
-
 function encodeScalarQuestionnaireValue(
   code: string,
   rawVal: boolean | number | string | null | undefined,
@@ -2497,7 +2492,8 @@ export function transcribeBedsideQuestionnaireFacts(
         },
         institutionScope: 'local',
         recordStatus: rev.revisionNumber > 1 && supersedesFactId ? 'amended' : 'final',
-        presence: encoded.presence,
+        ...(rev.encounterId === undefined ? {} : { sourceContext: { encounterId: rev.encounterId, codes: [code], text: extra.display ?? code, clinicalStatus: null, onsetAt: null } }),
+        presence: extra.presence ?? encoded.presence,
         supersedesFactId,
         verificationStatus: 'not-applicable',
         ingestedAt: rev.recordedAt,

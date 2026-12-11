@@ -281,6 +281,7 @@ describe('DSAP Exam Runner, 8 Public Traps, 5-Layer Attribution, Activation Gate
     expect(activated.previousStatus).toBe('draft')
     expect(activated.status).toBe('active')
     expect(activated.llmInvocationCount).toBe(0)
+    expect(activated.packRun.caseResults.find(c => c.caseId === 'syn-exam-typed-risk-cross-encounter')).toMatchObject({ passed: true })
 
     // Same-key replay succeeds idempotently
     const replayActivateRes = await postAdminJson(

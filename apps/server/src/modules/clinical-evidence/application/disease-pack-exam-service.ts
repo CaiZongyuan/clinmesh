@@ -7,6 +7,8 @@ import type { ClinicalFactLedger } from '@clinmesh/contracts/clinical-fact-ledge
 import type { PlatformOperatorResult } from '@clinmesh/contracts/disease-pack-operators'
 import type {
   DiseasePackExamCase,
+  DiseasePackExamRiskDeclaration,
+  DiseasePackExamRiskFact,
   DiseasePackRuntimeEntry,
   EffectiveDiseasePack,
 } from '@clinmesh/contracts/disease-pack'
@@ -151,11 +153,18 @@ export interface EphemeralExamHarness {
     readonly priorEncounterId: string
     readonly priorIso: string
   }): void
+  seedBedsideRiskFacts(input: {
+    readonly subject: EphemeralExamHarnessSubject
+    readonly subjectKind: 'outpatient' | 'inpatient'
+    readonly declarations: readonly DiseasePackExamRiskDeclaration[]
+    readonly facts: readonly DiseasePackExamRiskFact[]
+    readonly nowIso: string
+    readonly priorIso: string
+  }): void
   seedOutpatientCaseExtras(input: {
     readonly caseId: string
     readonly encounterId: string
     readonly nowIso: string
-    readonly riskAssessment?: DiseasePackExamCase['riskAssessment']
     readonly titleZh: string
     readonly triageVitals?: DiseasePackExamCase['triageVitals']
   }): void
@@ -302,10 +311,6 @@ function materializeCueIntoFhir(
       subject: { reference: `Patient/${subject.patientId}` },
     })
     return
-  }
-
-  if (cue.category === 'bedside-questionnaire') {
-    throw new DiseasePackRuntimeError('EXAM_HARNESS_UNAVAILABLE', '考场尚不能物化 bedside-questionnaire 事实', 503)
   }
 
   const numericValue = cue.value ?? (cue.abnormal === true ? 999 : 1)
@@ -907,7 +912,7 @@ export class DiseasePackExamService {
       {
         const subjectKind: 'inpatient' | 'outpatient' =
           examCase.subjectKind ?? (examCase.category === 'inpatient-severe' ? 'inpatient' : 'outpatient')
-        const outpatientOnlyInputs = (['riskAssessment', 'triageVitals'] as const).filter(field => examCase[field] !== undefined)
+        const outpatientOnlyInputs = (['triageVitals'] as const).filter(field => examCase[field] !== undefined)
         if (subjectKind === 'inpatient' && outpatientOnlyInputs.length > 0) {
           throw new DiseasePackRuntimeError('EXAM_HARNESS_UNAVAILABLE', `考场尚不支持住院病例 ${examCase.caseId} 所需的 ${outpatientOnlyInputs.join('、')} 物化`, 503)
         }
@@ -941,7 +946,7 @@ export class DiseasePackExamService {
             valueQuantity: { code: 'invalid-unit-xyz', system: 'http://unitsofmeasure.org', unit: 'invalid-unit-xyz', value: 92 },
           })
         } else {
-          this.#seedExamCaseFacts(harness, subject, examCase, options.nowIso, priorIso)
+          this.#seedExamCaseFacts(harness, subject, examCase, options.nowIso, priorIso, effective.pack.examSuite.riskFactDeclarations ?? [])
         }
 
         const ledger = harness.factLedger.buildInternalLedger(
@@ -951,7 +956,7 @@ export class DiseasePackExamService {
         )
         ledgers.push(ledger)
 
-        const encounterMap = this.#buildEncounterMapForSubject(harness, subject.patientId)
+        const encounterMap = this.#buildEncounterMapForSubject(harness, subject.patientId, ledger)
         const evalOptions = {
           asOf: options.nowIso,
           encounterIdByRecordId: encounterMap,
@@ -1044,6 +1049,7 @@ export class DiseasePackExamService {
     examCase: DiseasePackExamCase,
     nowIso: string,
     priorIso: string,
+    declarations: readonly DiseasePackExamRiskDeclaration[] = [],
   ): void {
     const cues: SynthesizedCue[] = (examCase.facts ?? []).map(fact => ({
       ...(fact.abnormal === undefined ? {} : { abnormal: fact.abnormal }),
@@ -1058,16 +1064,24 @@ export class DiseasePackExamService {
       ...(fact.valueText === undefined ? {} : { valueText: fact.valueText }),
     }))
 
-    if (examCase.triageVitals !== undefined || examCase.riskAssessment !== undefined) {
+    if (examCase.triageVitals !== undefined) {
       harness.seedOutpatientCaseExtras({
         caseId: subject.subjectId,
         encounterId: subject.encounterId,
         nowIso,
-        ...(examCase.riskAssessment === undefined ? {} : { riskAssessment: examCase.riskAssessment }),
         titleZh: examCase.titleZh,
         ...(examCase.triageVitals === undefined ? {} : { triageVitals: examCase.triageVitals }),
       })
     }
+
+    harness.seedBedsideRiskFacts({
+      subject,
+      subjectKind: examCase.subjectKind ?? (examCase.category === 'inpatient-severe' ? 'inpatient' : 'outpatient'),
+      declarations,
+      facts: examCase.riskFacts ?? [],
+      nowIso,
+      priorIso,
+    })
 
     for (const cue of cues) {
       materializeCueIntoFhir(harness, subject, cue, nowIso, priorIso)
@@ -1101,8 +1115,14 @@ export class DiseasePackExamService {
     }
   }
 
-  #buildEncounterMapForSubject(harness: EphemeralExamHarness, patientId: string): Record<string, string> {
+  #buildEncounterMapForSubject(harness: EphemeralExamHarness, patientId: string, ledger?: ClinicalFactLedger): Record<string, string> {
     const map: Record<string, string> = {}
+    for (const fact of ledger?.facts ?? []) {
+      const encounterId = fact.sourceContext?.encounterId
+      if (encounterId !== undefined && encounterId !== null) {
+        map[fact.provenance.recordId] = encounterId
+      }
+    }
     for (const resourceType of ['Observation', 'Condition', 'Procedure'] as const) {
       const bundle = harness.fhir.search(harness.context, resourceType, new URLSearchParams({ _count: '100', patient: `Patient/${patientId}` }))
       for (const raw of bundle.resources) {
@@ -1675,7 +1695,7 @@ export class DiseasePackExamService {
           const inappCase = candidate.pack.examSuite.cases.find(
             c => c.expectedInapplicable === true && (c.facts?.length ?? 0) > 0,
           )!
-          this.#seedExamCaseFacts(harness, subject, inappCase, nowIso, priorIso)
+          this.#seedExamCaseFacts(harness, subject, inappCase, nowIso, priorIso, candidate.pack.examSuite.riskFactDeclarations ?? [])
           const ledger = harness.factLedger.buildInternalLedger(
             harness.context,
             { id: subject.subjectId, kind: 'outpatient', patientId: subject.patientId },
@@ -1683,7 +1703,7 @@ export class DiseasePackExamService {
           )
           const evalRes = evaluatePackActivation(candidate, ledger, {
             asOf: nowIso,
-            encounterIdByRecordId: this.#buildEncounterMapForSubject(harness, subject.patientId),
+            encounterIdByRecordId: this.#buildEncounterMapForSubject(harness, subject.patientId, ledger),
           })
           packMarkedInapplicable = evalRes.activationStatus === 'inapplicable' && evalRes.activationReason === 'inapplicable-population'
 

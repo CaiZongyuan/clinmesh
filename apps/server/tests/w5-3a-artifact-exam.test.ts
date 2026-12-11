@@ -11,6 +11,8 @@ const smokingOperatorSource = `function evaluate(json) {
   return JSON.stringify(fact ? { kind: 'quantity', unit: '1', value: 1 } : { kind: 'unavailable', reason: 'insufficient-input' });
 }`
 const triageVitals = { diastolicMmHg: 80, systolicMmHg: 120, oxygenSaturationPct: 98, pulseBpm: 75 }
+const riskFactDeclarations = [{ code: 'smoking-status', display: '合成吸烟史', valueType: 'enum' as const, options: ['never', 'current'] }]
+const smokingFact = { code: 'smoking-status', presence: 'present', value: 'current' } as const
 
 describe('无源码制品考卷公共入口', () => {
   it.each([
@@ -44,10 +46,10 @@ describe('无源码制品考卷公共入口', () => {
 
   it('门诊风险事实确实经总账及真实宿主交给沙箱', async () => {
     const response = await runDiseasePackArtifactExam(artifactExamFixture({
-      operatorId: 'smoking-present', inputCategories: ['bedside-questionnaire'], source: smokingOperatorSource,
+      operatorId: 'smoking-present', inputCategories: ['bedside-questionnaire'], source: smokingOperatorSource, riskFactDeclarations,
       cases: [{
         caseId: 'outpatient-risk', titleZh: '合成门诊吸烟事实', expectedActive: false, subjectKind: 'outpatient',
-        riskAssessment: { smokingStatus: 'current' },
+        riskFacts: [smokingFact],
         operatorChecks: [{ operatorId: 'smoking-present', operatorVersion: 1, expected: { kind: 'quantity', unit: '1', value: 1 } }],
       }],
     }), { asOf })
@@ -61,15 +63,90 @@ describe('无源码制品考卷公共入口', () => {
     ['subjectKind', 1], ['category', 1], ['subjectKind', 5], ['category', 5],
   ] as const)('通过 %s 声明的住院风险输入不能因预期输入不足或 %i 例通过率而静默丢弃', async (field, caseCount) => {
     const artifact = artifactExamFixture({
-      operatorId: 'smoking-present', inputCategories: ['bedside-questionnaire'], source: smokingOperatorSource,
+      operatorId: 'smoking-present', inputCategories: ['bedside-questionnaire'], source: smokingOperatorSource, riskFactDeclarations,
       cases: Array.from({ length: caseCount }, (_, index) => ({
         caseId: `risk-${index}`, titleZh: '合成风险物化能力检查', expectedActive: false,
         ...(index < caseCount - 1 ? { subjectKind: 'outpatient' as const }
-          : { ...(field === 'subjectKind' ? { subjectKind: 'inpatient' as const } : { category: 'inpatient-severe' as const }), riskAssessment: { smokingStatus: 'current' as const } }),
+          : { ...(field === 'subjectKind' ? { subjectKind: 'inpatient' as const } : { category: 'inpatient-severe' as const }), riskFacts: [smokingFact] }),
         operatorChecks: [{ operatorId: 'smoking-present', operatorVersion: 1, expected: { kind: 'unavailable', reason: 'insufficient-input' } }],
       })),
     })
-    await expect(runDiseasePackArtifactExam(artifact, { asOf })).rejects.toMatchObject({ code: 'EXAM_HARNESS_UNAVAILABLE' })
+    const response = await runDiseasePackArtifactExam(artifact, { asOf })
+    expect(response.passed).toBe(false)
+    expect(response.report.packRuns[0]).toMatchObject({ passed: false, passedCases: caseCount - 1, failedCases: 1 })
+    expect(response.report.packRuns[0]?.caseResults.at(-1)?.observed?.operatorChecks).toEqual([
+      expect.objectContaining({ expected: { kind: 'unavailable', reason: 'insufficient-input' }, actual: { kind: 'quantity', unit: '1', value: 1 }, passed: false }),
+    ])
+  })
+
+  it.each(['outpatient', 'inpatient'] as const)('%s 显式重复答案刷新一天内触发，未重答的旧值仍过期', async (subjectKind) => {
+    const response = await runDiseasePackArtifactExam(artifactExamFixture({
+      operatorId: 'smoking-present', inputCategories: ['bedside-questionnaire'], source: smokingOperatorSource, riskFactDeclarations,
+      triggerCondition: {
+        kind: 'fact', category: 'bedside-questionnaire', itemCodes: ['smoking-status'],
+        presence: 'present', requireEligible: true, timestampField: 'effectiveAt', withinDays: 1,
+      },
+      cases: [false, true].map(repeated => ({
+        caseId: repeated ? 'current-repeated-answer' : 'expired-answer', titleZh: '合成重复作答时效检查', expectedActive: repeated, subjectKind,
+        riskFacts: [
+          { ...smokingFact, ageDays: 2 },
+          ...(repeated ? [{ ...smokingFact, ageDays: 0 }] : []),
+        ],
+        operatorChecks: [{ operatorId: 'smoking-present', operatorVersion: 1, expected: { kind: 'quantity', unit: '1', value: 1 } }],
+      })),
+    }), { asOf })
+    expect(response.passed).toBe(true)
+    expect(response.llmInvocationCount).toBe(0)
+    expect(response.report.packRuns[0]).toMatchObject({ passed: true, passedCases: 2, failedCases: 0 })
+    expect(response.report.packRuns[0]?.caseResults).toEqual([
+      expect.objectContaining({ caseId: 'expired-answer', passed: true, observed: expect.objectContaining({ activationStatus: 'inactive', activationReason: 'not-triggered' }) }),
+      expect.objectContaining({ caseId: 'current-repeated-answer', passed: true, observed: expect.objectContaining({ activationStatus: 'active', activationReason: 'trigger-matched' }) }),
+    ])
+  })
+
+  describe.each(['outpatient', 'inpatient'] as const)('%s 的前次风险制品考卷', (subjectKind) => {
+    it.each([
+      { presence: 'present', arrest: true, smoking: 'current', expectedValue: 11 },
+      { presence: 'absent', arrest: false, smoking: 'never', expectedValue: 22 },
+      { presence: 'unknown', arrest: null, smoking: null, expectedValue: 0 },
+      { presence: 'not-asked', arrest: null, smoking: null, expectedValue: 0 },
+    ] as const)('$presence 经真实总账和算子完成报告，保留前后就诊与相对时点', async ({ presence, arrest, smoking, expectedValue }) => {
+      const operatorId = 'prior-risk-values'
+      const source = `function evaluate(json) {
+        const facts = JSON.parse(json).facts;
+        const current = facts.find(f => f.itemCode.code === 'angina-episodes-24h');
+        const arrest = facts.find(f => f.itemCode.code === 'cardiac-arrest-on-admission');
+        const smoking = facts.find(f => f.itemCode.code === 'smoking-status');
+        if (!current || current.value.normalizedValue !== 2 || current.effectiveAt !== '2026-12-10T08:00:00Z') throw new Error('CURRENT_RISK_MISSING');
+        if (arrest && (arrest.effectiveAt !== '2026-12-08T08:00:00.000Z' || arrest.sourceContext.encounterId === current.sourceContext.encounterId)) throw new Error('PRIOR_ARREST_CONTEXT');
+        if (smoking && (smoking.effectiveAt !== '2026-12-05T08:00:00.000Z' || smoking.sourceContext.encounterId === current.sourceContext.encounterId || arrest && smoking.sourceContext.encounterId !== arrest.sourceContext.encounterId)) throw new Error('PRIOR_SMOKING_CONTEXT');
+        return JSON.stringify({ kind: 'quantity', unit: '1', value: (arrest ? (arrest.value.normalizedValue === true ? 10 : arrest.value.normalizedValue === false ? 20 : -100) : 0) + (smoking ? (smoking.value.normalizedValue === 'current' ? 1 : smoking.value.normalizedValue === 'never' ? 2 : -100) : 0) });
+      }`
+      const artifact = artifactExamFixture({
+        operatorId, inputCategories: ['bedside-questionnaire'], source,
+        riskFactDeclarations: [
+          ...riskFactDeclarations,
+          { code: 'cardiac-arrest-on-admission', display: '入院时心脏骤停', valueType: 'boolean' },
+          { code: 'angina-episodes-24h', display: '24 小时心绞痛次数', valueType: 'number' },
+        ],
+        cases: [{
+          caseId: `prior-risk-${subjectKind}-${presence}`, titleZh: '合成前后就诊风险', expectedActive: false, subjectKind,
+          riskFacts: [
+            { code: 'cardiac-arrest-on-admission', presence, value: arrest, encounterSlot: 'first', ageDays: 2 },
+            { code: 'smoking-status', presence, value: smoking, encounterSlot: 'first' },
+            { code: 'angina-episodes-24h', presence: 'present', value: 2, encounterSlot: 'then' },
+          ],
+          operatorChecks: [{ operatorId, operatorVersion: 1, expected: { kind: 'quantity', unit: '1', value: expectedValue } }],
+        }],
+      })
+      const response = await runDiseasePackArtifactExam(artifact, { asOf })
+      expect(response.passed).toBe(true)
+      expect(response.llmInvocationCount).toBe(0)
+      expect(response.report.packRuns[0]).toMatchObject({ passed: true, passedCases: 1, failedCases: 0 })
+      expect(response.report.packRuns[0]?.caseResults[0]?.observed?.operatorChecks).toEqual([
+        expect.objectContaining({ actual: { kind: 'quantity', unit: '1', value: expectedValue }, passed: true }),
+      ])
+    })
   })
 
   it.each(['subjectKind', 'category'] as const)('通过 %s 声明的住院分诊体征同样不能静默丢弃', async (field) => {
@@ -81,16 +158,24 @@ describe('无源码制品考卷公共入口', () => {
     await expect(runDiseasePackArtifactExam(artifact, { asOf })).rejects.toMatchObject({ code: 'EXAM_HARNESS_UNAVAILABLE' })
   })
 
-  it.each([
-    ['风险事实', { riskAssessment: { smokingStatus: 'current' as const } }],
-    ['分诊体征', { triageVitals }],
-  ] as const)('考场物化端口直接收到住院%s时明确拒绝', (_name, extras) => {
+  it.each(['outpatient', 'inpatient'] as const)('考场床旁物化端口直接支持 %s 风险事实', (subjectKind) => {
+    const examScorer = createCdsExamScorerPort({ outpatientClinicalScoreSnapshot() { throw new Error('仅使用隔离评分器') } })
+    const harness = createEphemeralExamHarness({ examScorer, nowIso: asOf, tokenSecret: 'synthetic-exam-secret' })
+    try {
+      const subject = harness.createSubject({ kind: subjectKind, nowIso: asOf })
+      harness.seedBedsideRiskFacts({ subject, subjectKind, declarations: riskFactDeclarations, facts: [{ ...smokingFact, encounterSlot: 'then' }], nowIso: asOf, priorIso: '2026-12-05T08:00:00Z' })
+      const ledger = harness.factLedger.buildInternalLedger(harness.context, { id: subject.subjectId, kind: subjectKind, patientId: subject.patientId }, { asOf })
+      expect(ledger.facts.find(fact => fact.itemCode.code === 'smoking-status')).toMatchObject({ presence: 'present', value: { normalizedValue: 'current' }, eligibleForScoringAndRedLine: true })
+    } finally { harness.close() }
+  })
+
+  it('考场门诊物化端口直接收到住院分诊体征时明确拒绝', () => {
     const examScorer = createCdsExamScorerPort({ outpatientClinicalScoreSnapshot() { throw new Error('仅使用隔离评分器') } })
     const harness = createEphemeralExamHarness({ examScorer, nowIso: asOf, tokenSecret: 'synthetic-exam-secret' })
     try {
       const subject = harness.createSubject({ kind: 'inpatient', nowIso: asOf })
       expect(() => harness.seedOutpatientCaseExtras({
-        caseId: subject.subjectId, encounterId: subject.encounterId, nowIso: asOf, titleZh: '合成住院物化检查', ...extras,
+        caseId: subject.subjectId, encounterId: subject.encounterId, nowIso: asOf, titleZh: '合成住院物化检查', triageVitals,
       })).toThrow(expect.objectContaining({ code: 'EXAM_HARNESS_UNAVAILABLE' }))
     } finally { harness.close() }
   })
@@ -164,8 +249,8 @@ describe('无源码制品考卷公共入口', () => {
     expect(response.report.packRuns[0]?.caseResults[0]?.observed?.operatorChecks).toEqual([expect.objectContaining({ actual: { kind: 'unavailable', reason: 'insufficient-input' }, passed: true })])
   })
 
-  it('必要事实类别尚不能物化时明确拒绝，不静默丢弃', async () => {
-    await expect(runDiseasePackArtifactExam(artifactExamFixture({ bedsideFact: true, expectedUnavailable: true }), { asOf })).rejects.toMatchObject({ code: 'EXAM_HARNESS_UNAVAILABLE' })
+  it('非类型化床旁类别在制品 schema 阶段明确拒绝，不静默丢弃', () => {
+    expect(() => artifactExamFixture({ bedsideFact: true, expectedUnavailable: true })).toThrow(expect.objectContaining({ code: 'PACK_SCHEMA_INVALID' }))
   })
 
   it('所有声明算子都必须有考卷预期，不能以空覆盖通过', async () => {
