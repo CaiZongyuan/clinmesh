@@ -763,7 +763,7 @@ export interface CdsPort {
     context: ActorContext,
     admissionId: string,
     query: Record<string, string>,
-  ): ClinicalPromptBundle
+  ): Promise<ClinicalPromptBundle>
   dismissInpatientClinicalPrompt(
     context: ActorContext,
     input: z.infer<typeof clinicalPromptDismissReplayBodySchema> & { admissionId: string; cardId: string },

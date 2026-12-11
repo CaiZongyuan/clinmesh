@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import type { ClinicalCatalog, DoctorCaseDetail } from '@clinmesh/contracts/his'
-import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, QueryObserver, notifyManager } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -74,6 +74,49 @@ function setup(kind: keyof typeof initialGroups, onEdit?: NonNullable<Parameters
 }
 const editNote = (value: string) => [{ groupKind: 'clinical-note' as const, action: 'patch' as const, operations: [{ kind: 'set' as const, fieldPath: 'clinicalNote.presentIllness', value }] }]
 const editReason = (value: string) => [{ groupKind: 'medication-conclusion' as const, action: 'patch' as const, operations: [{ kind: 'set' as const, fieldPath: 'medicationConclusion.reason', value }] }]
+
+it('病历保存成功而查询通知尚未送达时保留完整输入，通知到达也不覆盖后续输入', async () => {
+  const state = setup('note')
+  state.mount('B')
+  const area = await screen.findByRole('region', { name: 'B' })
+  const input = within(area).getByRole('textbox', { name: '评估' })
+  const notifications: Array<() => void> = []
+  notifyManager.setScheduler(callback => { notifications.push(callback) })
+  const deliverNotifications = () => act(async () => {
+    for (const notify of notifications.splice(0)) notify()
+  })
+  try {
+    await act(async () => {
+      fireEvent.change(input, { target: { value: '修订后明确为甲型流感轻症。' } })
+      fireEvent.blur(input)
+      await state.tabs.get('B')!.flushPendingEdits()
+    })
+    expect(state.saved().groups[0]?.payload.assessment).toBe('修订后明确为甲型流感轻症。')
+    expect(input).toHaveProperty('value', '修订后明确为甲型流感轻症。')
+
+    fireEvent.change(input, { target: { value: '修订后明确为甲型流感轻症。继续观察。' } })
+    await deliverNotifications()
+    expect(input).toHaveProperty('value', '修订后明确为甲型流感轻症。继续观察。')
+    await act(async () => {
+      fireEvent.blur(input)
+      await state.tabs.get('B')!.flushPendingEdits()
+    })
+    expect(state.saved().groups[0]?.payload.assessment).toBe('修订后明确为甲型流感轻症。继续观察。')
+    expect(input).toHaveProperty('value', '修订后明确为甲型流感轻症。继续观察。')
+    await deliverNotifications()
+    expect(input).toHaveProperty('value', '修订后明确为甲型流感轻症。继续观察。')
+    await act(async () => {
+      await state.tabs.get('B')!.enqueueEdit([{ groupKind: 'clinical-note', action: 'patch', operations: [
+        { kind: 'set', fieldPath: 'clinicalNote.assessment', value: '后续服务端评估。' },
+      ] }])
+    })
+    await deliverNotifications()
+    expect(input).toHaveProperty('value', '后续服务端评估。')
+  } finally {
+    notifyManager.setScheduler(callback => { setTimeout(callback, 0) })
+    await deliverNotifications()
+  }
+})
 
 it.each([
   { kind: 'note' as const, refreshBeforeSave: true },

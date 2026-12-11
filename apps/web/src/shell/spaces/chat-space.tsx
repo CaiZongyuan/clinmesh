@@ -776,6 +776,7 @@ export function ChatSpace({
     <SessionRecoveryNotice status={sessionRecovery?.status === 'pending' ? 'pending' : 'unrecoverable'} zh={zh} onNewConversation={startNewDraftSession} />
   ) : (
     <AssistantComposer
+      voiceScopeKey={JSON.stringify([session.user.id, session.actor, selectedSessionId, newSessionScope])}
       attachedEntities={attachedEntities}
       catalog={catalogQuery.data}
       catalogFetching={catalogFetching}

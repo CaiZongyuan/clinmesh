@@ -140,6 +140,10 @@ interface PendingFieldEdit {
   readonly adoptedFromDraftId?: string | undefined
 }
 
+interface LocalFieldEdit extends PendingFieldEdit {
+  readonly savedRevision?: number
+}
+
 export function ClinicalDocumentPage({
   actions,
   allowRevision,
@@ -200,7 +204,7 @@ export function ClinicalDocumentPage({
   const measurementDrafts = useMemo(() => extractPhysicalExamMeasurementDrafts(noteGroup), [noteGroup])
   const hasAdoptedNoteContent = noteGroup !== undefined && hasAdoptedGroupContent('clinical-note', noteGroup.payload)
 
-  const [localEdits, setLocalEdits] = useState<Partial<Record<keyof ClinicalDocumentContent, string>>>({})
+  const [localEdits, setLocalEdits] = useState<Partial<Record<keyof ClinicalDocumentContent, LocalFieldEdit>>>({})
   const [editError, setEditError] = useState<Error | null>(null)
   const pendingEditsRef = useRef<Map<keyof ClinicalDocumentContent, PendingFieldEdit>>(new Map())
   const latestEditsRef = useRef(new Map<keyof ClinicalDocumentContent, PendingFieldEdit>())
@@ -223,6 +227,28 @@ export function ClinicalDocumentPage({
     }
   }, [detail.caseId])
 
+  useEffect(() => {
+    const observedRevision = controller?.changeset?.rev
+    if (observedRevision === undefined) return
+    const acknowledgedFields = ALL_DOCUMENT_FIELDS.filter(field => {
+      const entry = localEdits[field]
+      return entry?.savedRevision !== undefined && entry.savedRevision <= observedRevision
+    })
+    if (acknowledgedFields.length === 0) return
+    for (const field of acknowledgedFields) {
+      if (latestEditsRef.current.get(field)?.sequence === localEdits[field]?.sequence) {
+        latestEditsRef.current.delete(field)
+      }
+    }
+    setLocalEdits(previous => {
+      const next = { ...previous }
+      for (const field of acknowledgedFields) {
+        if (next[field] === localEdits[field]) delete next[field]
+      }
+      return next
+    })
+  }, [controller?.changeset?.rev, localEdits])
+
   const baseDocument = useMemo(
     () => latestSignedDocument?.content ?? createWorkingClinicalDocument(detail),
     [detail, latestSignedDocument],
@@ -235,7 +261,7 @@ export function ClinicalDocumentPage({
       const serverValue = noteGroup !== undefined && typeof noteGroup.payload[payloadKey] === 'string'
         ? noteGroup.payload[payloadKey]
         : undefined
-      const localValue = localEdits[field]
+      const localValue = localEdits[field]?.value
       const fieldPath = clinicalDocumentFieldToChangesetPath(field)
       const resolution = resolveScalarFieldDraftState({
         group: noteGroup,
@@ -339,16 +365,12 @@ export function ClinicalDocumentPage({
         expectedRev: confirmConflictRetry || snapshot.size === 0 ? controller.changeset?.rev ?? 0 : Math.min(...Array.from(snapshot.values(), entry => entry.revision)),
       })
       latestNoteGroupRef.current = findOpenDraftGroup(saved, 'clinical-note')
-      for (const [field, entry] of snapshot) {
-        if (latestEditsRef.current.get(field)?.sequence !== entry.sequence) continue
-        latestEditsRef.current.delete(field)
-      }
       setLocalEdits((prev) => {
         const next = { ...prev }
         let changed = false
-        for (const field of flushedFields) {
-          if (!latestEditsRef.current.has(field) && next[field] === snapshot.get(field)?.value) {
-            delete next[field]
+        for (const [field, entry] of snapshot) {
+          if (next[field]?.sequence === entry.sequence) {
+            next[field] = { ...entry, savedRevision: saved.rev }
             changed = true
           }
         }
@@ -395,7 +417,6 @@ export function ClinicalDocumentPage({
     nextValue: string,
     adoptedFromDraftId?: string,
   ) => {
-    setLocalEdits(prev => ({ ...prev, [field]: nextValue }))
     onDocumentChange({ ...latestMergedRef.current, [field]: nextValue })
     const existingPending = pendingEditsRef.current.get(field)
     const entry: PendingFieldEdit = {
@@ -404,6 +425,7 @@ export function ClinicalDocumentPage({
       value: nextValue,
       adoptedFromDraftId: adoptedFromDraftId ?? existingPending?.adoptedFromDraftId,
     }
+    setLocalEdits(prev => ({ ...prev, [field]: entry }))
     pendingEditsRef.current.set(field, entry)
     latestEditsRef.current.set(field, entry)
 
@@ -444,7 +466,6 @@ export function ClinicalDocumentPage({
     draft: ChangesetAgentDraftEntry,
     nextValue: string,
   ) => {
-    setLocalEdits(prev => ({ ...prev, [field]: nextValue }))
     onDocumentChange({ ...latestMergedRef.current, [field]: nextValue })
     const entry: PendingFieldEdit = {
       revision: controller?.changeset?.rev ?? 0,
@@ -452,6 +473,7 @@ export function ClinicalDocumentPage({
       value: nextValue,
       adoptedFromDraftId: draft.draftId,
     }
+    setLocalEdits(prev => ({ ...prev, [field]: entry }))
     pendingEditsRef.current.set(field, entry)
     latestEditsRef.current.set(field, entry)
     void flushEdits(false).catch(() => {})
@@ -932,7 +954,7 @@ function ClinicalRecordEditor({
   content: ClinicalDocumentContent
   disabled: boolean
   idPrefix: string
-  localEdits: Partial<Record<keyof ClinicalDocumentContent, string>>
+  localEdits: Partial<Record<keyof ClinicalDocumentContent, LocalFieldEdit>>
   locale: WorkspaceLocale
   measurementDrafts: ReturnType<typeof extractPhysicalExamMeasurementDrafts>
   messages: ReturnType<typeof getWorkspaceMessages>

@@ -446,7 +446,7 @@ export function createClinicalEvidenceRouter(deps: ClinicalEvidenceRouterDeps): 
 
   router.get('/api/his/v1/inpatient/admissions/:admissionId/disease-packs', async (context) => {
     try {
-      return context.json(clinicalEvidence.readInpatientDiseasePacks(
+      return context.json(await clinicalEvidence.readInpatientDiseasePacks(
         await resolveActor(context),
         context.req.param('admissionId'),
       ))
@@ -708,7 +708,7 @@ export function createClinicalEvidenceRouter(deps: ClinicalEvidenceRouterDeps): 
 
   router.get('/api/his/v1/outpatient/cases/:caseId/disease-packs', async (context) => {
     try {
-      return context.json(clinicalEvidence.readOutpatientDiseasePacks(
+      return context.json(await clinicalEvidence.readOutpatientDiseasePacks(
         await resolveActor(context),
         context.req.param('caseId'),
       ))

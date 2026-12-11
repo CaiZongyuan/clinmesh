@@ -98,6 +98,7 @@ function ConsultationCollapsedPill({
     deviceId: voiceSettings.selectedDeviceId,
     disabled: readOnly || voiceModuleDisabled,
     policyDisabled: voiceModuleDisabled || voicePolicyDisabled,
+    browserFallbackAllowed: voiceConfig.browserFallbackAllowed,
     onSpeechStart: onInterruptSpeech,
     onFinal: transcript => {
       const cleaned = transcript.trim()

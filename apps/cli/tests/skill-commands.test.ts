@@ -48,13 +48,34 @@ it('W5-2b2：动作上下文示例与受控目录和历史恢复合同一致', a
   expect(operation.input.safeParse({ ...example, timing: 'pci-plan', actionContext: undefined }).success).toBe(false)
   expect(operation.input.safeParse({ ...example, actionContext: { actionId: 'arbitrary.write', contextKey: 'pci-plan' } }).success).toBe(false)
   for (const id of ['doctor.case.clinical-prompts.read', 'inpatient.clinical-prompts.read', 'doctor.case.clinical-prompts.dismiss', 'inpatient.clinical-prompts.dismiss']) {
-    expect(getHisOperation(id).version).toBe(2)
+    expect(getHisOperation(id).version).toBe(id.endsWith('.read') ? 3 : 2)
     expect(getHisOperation(id).summary).toContain('actionContext')
   }
   for (const text of [inpatient, doctor]) {
     expect(text).toContain('原幂等键恢复已有回执')
     expect(text).toContain('INVALID_INPUT')
     expect(text).toContain('contextKey')
+  }
+})
+
+it('W5-2b1：医生和住院比较合同、Skill 与只读命令示例同步，且不承诺默认目标', async () => {
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  for (const [skillName, prefix, subjectFlag] of [
+    ['clinmesh-doctor', 'doctor case', '--case-id'],
+    ['clinmesh-inpatient', 'inpatient', '--admission-id'],
+  ]) {
+    const skill = await readFile(resolve(import.meta.dirname, `../skills/${skillName}/SKILL.md`), 'utf8')
+    const lines = commandLines(skill)
+    for (const [suffix, command] of [['disease-packs.read', 'disease-packs list'], ['clinical-prompts.read', 'clinical-prompts get']]) {
+      const operation = getHisOperation(`${prefix!.replace(' ', '.')}.${suffix}`)
+      const example = lines.find(line => line.startsWith(`clinmesh ${prefix} ${command} ${subjectFlag} `))!
+      expect(inspectExample(program, example).operation?.id).toBe(operation.id)
+      expect(operation).toMatchObject({ version: suffix === 'clinical-prompts.read' ? 3 : 2, mode: 'query', risk: 'read' })
+      expect(operation.summary).toContain('comparison')
+      expect(operation.summary).toContain('仅比较数值与变化，不推断目标或达标')
+    }
+    for (const field of ['comparisons', 'longitudinalComparison.operatorResult', 'baseline', 'latest', 'unit', 'delta', 'contentHash', 'basedOnFactVersions']) expect(skill).toContain(field)
+    expect(skill).toContain('不覆盖医生签批目标')
   }
 })
 

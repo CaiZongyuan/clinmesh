@@ -6,11 +6,11 @@ import { afterEach, describe, expect, it } from 'vitest'
 import WebSocket from 'ws'
 import {
   VOICE_RUNTIME_HEADERS,
-  selectPatientSambertVoice,
   voiceConfigResponseSchema,
   voiceSttServerMessageSchema,
   type VoiceSttServerMessage,
 } from '@clinmesh/contracts/voice'
+import { selectPatientSambertVoice } from '../src/infrastructure/voice/bailian-voices.ts'
 import { readServerConfig } from '../src/config.ts'
 import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import { startServer } from '../src/server.ts'
@@ -183,6 +183,17 @@ describe('Sambert TTS & Paraformer STT upstream clients', () => {
     wsUrl: 'wss://dashscope.aliyuncs.com/api-ws/v1/inference',
     source: 'server',
   }
+
+  it('closes TTS upstream when cancellation happens as the connection resolves', async () => {
+    const fake = createFakeUpstream()
+    const controller = new AbortController()
+    const synthesis = synthesizeSambertWav({
+      credentials, connectUpstream: async () => { controller.abort(); return fake.socket },
+      text: '取消的合成', voice: 'sambert-zhida-v1', signal: controller.signal, timeoutMs: 10,
+    })
+    await expect(synthesis).rejects.toMatchObject({ code: 'VOICE_SESSION_ABORTED' })
+    expect(fake.closed).toBe(true)
+  })
 
   it('synthesizes WAV with a single run-task and NEVER sends finish-task', async () => {
     const fake = createFakeUpstream()
@@ -478,7 +489,8 @@ describe('Voice HTTP routes & authenticated /api/voice/stt WebSocket', () => {
     const configData = voiceConfigResponseSchema.parse(await configRes.json())
     expect(configData.sttProvider).toBe('web-speech')
     expect(configData.ttsProvider).toBe('web-speech')
-    expect(configData.bailianConfigured).toBe(false)
+    expect(configData.sttAvailable).toBe(false)
+    expect(configData.ttsAvailable).toBe(false)
 
     // TTS without token returns 503 VOICE_PROVIDER_UNCONFIGURED
     const unconfiguredTts = await runtime.app.request('/api/voice/tts', {
@@ -505,9 +517,10 @@ describe('Voice HTTP routes & authenticated /api/voice/stt WebSocket', () => {
     const byokConfigText = await byokConfigRes.text()
     expect(byokConfigText).not.toContain(byokSecret)
     const byokConfig = voiceConfigResponseSchema.parse(JSON.parse(byokConfigText))
-    expect(byokConfig.sttProvider).toBe('paraformer-realtime-v2')
-    expect(byokConfig.ttsProvider).toBe('sambert')
-    expect(byokConfig.bailianConfigured).toBe(true)
+    expect(byokConfig.sttProvider).toBe('server')
+    expect(byokConfig.ttsProvider).toBe('server')
+    expect(byokConfig.sttAvailable).toBe(true)
+    expect(byokConfig.ttsAvailable).toBe(true)
 
     // BYOK TTS returns repaired audio/wav and auto-matched female voice header
     const ttsRes = await runtime.app.request('/api/voice/tts', {
@@ -526,7 +539,7 @@ describe('Voice HTTP routes & authenticated /api/voice/stt WebSocket', () => {
     })
     expect(ttsRes.status).toBe(200)
     expect(ttsRes.headers.get('content-type')).toBe('audio/wav')
-    expect(ttsRes.headers.get('x-clinmesh-voice-model')).toBe('sambert-zhiyue-v1')
+    expect(ttsRes.headers.get('x-clinmesh-voice')).toBe('warm-female')
     const wavBytes = new Uint8Array(await ttsRes.arrayBuffer())
     const wavView = new DataView(wavBytes.buffer, wavBytes.byteOffset, wavBytes.byteLength)
     expect(wavView.getUint32(4, true)).toBe(wavBytes.byteLength - 8)
@@ -596,7 +609,7 @@ describe('Voice HTTP routes & authenticated /api/voice/stt WebSocket', () => {
             setTimeout(() => {
               fakeStt.emitText({
                 header: { event: 'result-generated' },
-                payload: { output: { sentence: { text: '胸闷持续两天', sentence_end: true } } },
+                payload: { output: { sentence: { text: '胸闷持续两天', sentence_end: true, begin_time: 120, end_time: 840 } } },
               })
               client.send(JSON.stringify({ type: 'commit' }))
             }, 20)
@@ -608,7 +621,10 @@ describe('Voice HTTP routes & authenticated /api/voice/stt WebSocket', () => {
       })
 
       expect(received.map(item => item.type)).toEqual(['ready', 'interim', 'final'])
-      expect(received[2]).toEqual({ type: 'final', text: '胸闷持续两天' })
+      expect(received[2]).toEqual({
+        type: 'final', text: '胸闷持续两天',
+        segments: [{ id: 'segment-1', text: '胸闷持续两天', finalized: true, timing: { status: 'known', startMs: 120, endMs: 840 } }],
+      })
       expect(fakeStt.sentBinary.length).toBeGreaterThanOrEqual(1)
     } finally {
       await new Promise<void>(resolve => server.close(() => resolve()))
@@ -699,9 +715,9 @@ describe('Voice HTTP routes & authenticated /api/voice/stt WebSocket', () => {
       })
 
       expect(received).toEqual([
-        { type: 'ready', provider: 'paraformer-realtime-v2', mode: 'continuous' },
-        { type: 'interim', text: '完善心电图' },
-        { type: 'final', text: '完善心电图检查' },
+        { type: 'ready', provider: 'server', mode: 'continuous', sampleRate: 16_000 },
+        { type: 'interim', text: '完善心电图', segments: [{ id: 'segment-1', text: '完善心电图', finalized: false, timing: { status: 'unknown' } }] },
+        { type: 'final', text: '完善心电图检查', segments: [{ id: 'segment-1', text: '完善心电图检查', finalized: true, timing: { status: 'unknown' } }] },
         { type: 'empty' },
       ])
     } finally {

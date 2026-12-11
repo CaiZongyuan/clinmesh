@@ -1,6 +1,7 @@
 import {
   VOICE_TTS_MAX_TEXT_LENGTH,
   voiceConfigResponseSchema,
+  voiceSynthesisMetadataSchema,
   type VoiceConfigResponse,
   type VoiceSynthesizeRequest,
 } from '@clinmesh/contracts/voice'
@@ -71,6 +72,11 @@ export async function synthesizeSpeechWav(
   if (!response.ok) {
     throw await parseErrorResponse(response)
   }
+  voiceSynthesisMetadataSchema.parse({
+    voice: response.headers.get('x-clinmesh-voice'),
+    rate: Number(response.headers.get('x-clinmesh-voice-rate')),
+    format: response.headers.get('content-type')?.split(';')[0] === 'audio/wav' ? 'wav' : undefined,
+  })
   return await response.blob()
 }
 
@@ -80,7 +86,7 @@ export function buildVoiceSttWebSocketUrl(): string {
 }
 
 /**
- * Splits long text into natural sentence chunks under the Sambert synthesis limit so
+ * Splits long text into natural sentence chunks under the shared synthesis limit so
  * the first sentence begins playing quickly and long replies never fail length validation.
  */
 export function splitIntoSpeechChunks(
