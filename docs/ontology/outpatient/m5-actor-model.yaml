@@ -33,7 +33,7 @@ actors:
     actorType: HUMAN
     roles:
       - ROLE-PHARMACIST
-    description: 负责审方及按版本化库存批次调剂发药。
+    description: 负责审方、填写理由退回尚未执行的处方，以及按版本化库存批次调剂发药。
   - id: ACT-HUMAN-ADMINISTRATOR
     name: 系统管理员
     actorType: HUMAN
@@ -119,9 +119,10 @@ roles:
     inheritsFrom: []
     permissions:
       - PERM-PHARMACIST-DISPENSE
+      - PERM-PHARMACIST-RETURN
     dataScope: DEPARTMENT
-    abacCondition: workspace_id == actor.workspaceId && epoch == actor.epoch && encounter.status == "completed" && prescription.status == "paid"
-    description: 对应 ClinMesh roleCode=pharmacist，仅受理已完诊、未撤回且费用结清的本院药房处方。
+    abacCondition: workspace_id == actor.workspaceId && epoch == actor.epoch && actor_role == "pharmacist"
+    description: 审方与发药受已完诊、有效处方及收费门禁约束；退回仅由药师本人办理，要求尚未审方发药并填写理由。
   - id: ROLE-ADMINISTRATOR
     name: 系统管理员岗位
     code: administrator
@@ -359,6 +360,18 @@ permissions:
       - btnRecoverPayment
       - btnConfirmMultiPayment
       - btnConfirmRefund
+  - id: PERM-PHARMACIST-RETURN
+    name: 药师本人退回未执行处方
+    code: outpatient.pharmacy.return
+    targetType: BEHAVIOR
+    targetRef: BEH-RX-RETURN
+    dataScope: DEPARTMENT
+    targetAggregate: AGG-PRESCRIPTION
+    allowedBehaviors:
+      - BEH-RX-RETURN
+    abacCondition: workspace_epoch_match && actor_kind == "human" && actor_role == "pharmacist" && prescription_active && not_reviewed && not_dispensed
+    uiControlledElements:
+      - btnReturnPrescription
   - id: PERM-PHARMACIST-DISPENSE
     name: 门诊处方审核与发药
     code: outpatient.pharmacy.review-and-dispense

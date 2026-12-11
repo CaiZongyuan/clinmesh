@@ -235,7 +235,7 @@ export class OutpatientPaymentsService implements BillingOutpatientPaymentsPort 
       'read',
     )
     const patient = this.#fhir.read(input.context, 'Patient', binding.patientId)
-    const withdrawnPrescriptionIds = this.#outpatientContext.listWithdrawnPrescriptionIds(input.context)
+    const withdrawnPrescriptionIds = this.#outpatientContext.listInactivePrescriptionIds(input.context)
     const insurance = this.#getInsurance()
     const charges = this.#repository.listBillingCaseCharges(input.context, input.caseId)
       .filter(charge => {
@@ -289,7 +289,7 @@ export class OutpatientPaymentsService implements BillingOutpatientPaymentsPort 
     this.#assertCashier(input.context)
     const statuses = [input.status === 'pending' ? 'billable' : input.status]
     const excludedWithdrawnSourceRefs = input.category === 'medication' && input.status === 'pending'
-      ? [...this.#outpatientContext.listWithdrawnPrescriptionIds(input.context)].map(id => `Prescription/${id}`)
+      ? [...this.#outpatientContext.listInactivePrescriptionIds(input.context)].map(id => `Prescription/${id}`)
       : []
     const cancelledRequestIds = this.#outpatientContext.listCancelledInvestigationRequestIds(input.context)
     const excludedCancelledChargeItemIds = this.#repository.listInvestigationBillingChargeMappings(input.context)

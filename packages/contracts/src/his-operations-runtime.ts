@@ -200,7 +200,7 @@ import { inpatientDischargeInputSchema, inpatientDischargeIssueInputSchema, inpa
 import { inpatientSurgeryCatalogSchema, inpatientSurgerySchema, inpatientSurgeryResponseSchema, inpatientSurgeryRequestInputSchema, inpatientSurgeryActionInputSchema, inpatientSurgeryConfirmConsentInputSchema, inpatientSurgeryExecuteInputSchema, inpatientSurgeryStartInputSchema, inpatientSurgeryRecordMaterialInputSchema, inpatientSurgeryRecordMedicationInputSchema, inpatientSurgerySupplementMaterialInputSchema, inpatientSurgeryCorrectMaterialInputSchema, inpatientSurgeryCompleteInputSchema, inpatientSurgeryCompletionReviewInputSchema, inpatientSurgeryCompletionPreviewSchema, inpatientSurgeryConvertToPciInputSchema, inpatientSurgeryFinalizeStandbyInputSchema } from './inpatient-surgery.ts'
 import { inpatientInvestigationCatalogSchema,inpatientInvestigationsSchema,inpatientInvestigationIssueInputSchema,inpatientInvestigationActionInputSchema,inpatientInvestigationAcknowledgeInputSchema,inpatientInvestigationResponseSchema } from './inpatient-investigations.ts'
 import { inpatientTransferCatalogSchema,inpatientIncomingTransfersSchema,inpatientTransfersSchema,inpatientTransferRequestInputSchema,inpatientTransferActionInputSchema,inpatientTransferReceiveInputSchema,inpatientTransferResponseSchema } from './inpatient-transfer.ts'
-import { inpatientCatalogSearchInputSchema, inpatientCatalogSearchSchema, inpatientPharmacyListSchema, inpatientPharmacySchema, inpatientPharmacyResponseSchema, inpatientChargesSchema, inpatientChargesResponseSchema, inpatientChargeReverseInputSchema, inpatientExecutionActionInputSchema, inpatientDispenseInputSchema, inpatientFullCatalogSchema, inpatientFullClinicalSchema, inpatientFullClinicalResponseSchema, inpatientOrderIssueInputSchema, inpatientOrderActionInputSchema, inpatientOrderReasonInputSchema, inpatientDiagnosisConfirmInputSchema } from './inpatient-clinical.ts'
+import { inpatientCatalogSearchInputSchema, inpatientCatalogSearchSchema, inpatientPharmacyListSchema, inpatientPharmacySchema, inpatientPharmacyResponseSchema, inpatientChargesSchema, inpatientChargesResponseSchema, inpatientChargeReverseInputSchema, inpatientExecutionActionInputSchema, inpatientDispenseInputSchema, inpatientFullCatalogSchema, inpatientFullClinicalSchema, inpatientFullClinicalResponseSchema, inpatientOrderIssueInputSchema, inpatientOrderReturnInputSchema, inpatientDispenseReturnInputSchema, inpatientOrderReturnResponseSchema, inpatientOrderActionInputSchema, inpatientOrderReasonInputSchema, inpatientDiagnosisConfirmInputSchema } from './inpatient-clinical.ts'
 import {
   inpatientCatalogSchema, inpatientListSchema, inpatientDetailSchema, inpatientCommandResponseSchema,
   inpatientRegistrationInputSchema, inpatientBedInputSchema, inpatientSwapInputSchema, inpatientSwapResponseSchema,
@@ -370,6 +370,8 @@ import {
   triageQueueSchema,
   triageResponseSchema,
   prescriptionDraftResponseSchema,
+  returnPrescriptionRequestSchema,
+  returnPrescriptionResponseSchema,
   prescriptionReviewResponseSchema,
   withdrawPrescriptionResponseSchema,
   workspaceClockSchema,
@@ -839,6 +841,8 @@ const medicationVersionInputSchema = z.object({
   medicationRequestId: z.string().min(1),
   medicationRequestVersion: z.string().regex(/^\d+$/),
 }).strict()
+
+const returnPrescriptionOperationInputSchema = returnPrescriptionRequestSchema.shape.input.extend({ prescriptionId: z.string().min(1) }).strict()
 
 const prescriptionReviewOperationInputSchema = z.object({
   encounterId: z.string().min(1),
@@ -2394,6 +2398,13 @@ const rawOperationRuntimeDefinitions = [
     output: pharmacyQueueSchema,
   },
   {
+    id: 'prescription.return',
+    http: { method: 'POST', path: '/api/his/v1/prescriptions/:prescriptionId/actions/return',
+      encodeBody: raw => { const { prescriptionId: _prescriptionId, ...input } = returnPrescriptionOperationInputSchema.parse(raw); return { expectedVersions: {}, input } } },
+    input: returnPrescriptionOperationInputSchema,
+    output: returnPrescriptionResponseSchema,
+  },
+  {
     http: {
       method: 'POST',
       path: '/api/his/v1/prescriptions/:prescriptionId/actions/review',
@@ -2874,6 +2885,8 @@ const rawOperationRuntimeDefinitions = [
   },
   admOp('inpatient.diagnosis.confirm', '/diagnoses/confirm', inpatientDiagnosisConfirmInputSchema, inpatientFullClinicalResponseSchema),
   admOp('inpatient.order.issue', '/orders/issue', inpatientOrderIssueInputSchema, inpatientFullClinicalResponseSchema),
+  admOp('inpatient.order.return', '/orders/return', inpatientOrderReturnInputSchema, inpatientOrderReturnResponseSchema),
+  admOp('inpatient.dispense.return', '/executions/return', inpatientDispenseReturnInputSchema, inpatientOrderReturnResponseSchema),
   admOp('inpatient.order.verify', '/orders/verify', inpatientOrderActionInputSchema, inpatientFullClinicalResponseSchema),
   admOp('inpatient.order.request-stop', '/orders/request-stop', inpatientOrderReasonInputSchema, inpatientFullClinicalResponseSchema),
   admOp('inpatient.order.verify-stop', '/orders/verify-stop', inpatientOrderActionInputSchema, inpatientFullClinicalResponseSchema),

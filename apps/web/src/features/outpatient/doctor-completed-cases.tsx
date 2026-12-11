@@ -27,6 +27,8 @@ import {
   SearchIcon,
 } from 'lucide-react'
 import { useState, type FormEvent, type ReactNode } from 'react'
+import { DownstreamReturnPanel, readClinicalChangeset } from '../clinical-proposal/index.ts'
+import { useModuleEnabled } from '../../shell/module-availability.ts'
 import { DiseasePackPopover } from '../cds/index.ts'
 import {
   getClinicalCatalog,
@@ -122,6 +124,7 @@ const timelineMessageKeys = {
 const prescriptionStatusMessageKeys = {
   dispensed: 'prescriptionStatus_dispensed',
   paid: 'prescriptionStatus_paid',
+  returned: 'prescriptionStatus_returned',
   signed: 'prescriptionStatus_signed',
   withdrawn: 'prescriptionStatus_withdrawn',
 } satisfies Record<CompletedPrescription['status'], WorkspaceMessageKey>
@@ -416,6 +419,9 @@ function CompletedCaseDetailView({ canCorrectReports, catalog, detail, locale, o
   session: SessionContext
 }): React.JSX.Element {
   const messages = getWorkspaceMessages(locale)
+  const proposalEnabled = useModuleEnabled('clinical-proposal', session)
+  const downstream = useQuery({ queryKey: ['completed-downstream', session.user.id, session.actor, detail.caseId], enabled: proposalEnabled,
+    queryFn: ({ signal }) => readClinicalChangeset('outpatient', detail.caseId, signal), retry: false })
   const imagingView = useImagingViewState(detail.caseId)
   const hasCorrectableClinicalDocument = detail.clinicalDocuments.some(
     document => document.correctionSupported,
@@ -428,6 +434,7 @@ function CompletedCaseDetailView({ canCorrectReports, catalog, detail, locale, o
     ?.withdrawalSupported === true
   return (
     <div className="flex min-w-0 flex-col gap-5">
+      <DownstreamReturnPanel groups={downstream.data?.changeset?.groups ?? []} locale={locale} readOnly />
       <dl className="grid gap-x-6 gap-y-3 text-sm sm:grid-cols-2 lg:grid-cols-3">
         <Fact label={messages.patient} value={detail.patient.name} />
         <Fact label={messages.syntheticIdentifier} value={detail.patient.identifier} />

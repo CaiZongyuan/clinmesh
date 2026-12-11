@@ -12,6 +12,7 @@ import {
   prescriptionDraftContentSchema,
   prescriptionDraftResponseSchema,
   prescriptionReviewResponseSchema,
+  returnPrescriptionResponseSchema,
   prescriptionWithdrawalSchema,
   withdrawPrescriptionResponseSchema,
   type ApiConflict,
@@ -37,6 +38,7 @@ import { z } from 'zod'
 import {
   FhirRepositoryError,
   provenanceAgents,
+  resolveActorKind,
   type ActorContext,
   type CommandEffect,
   type CommandExecutor,
@@ -71,6 +73,7 @@ import type { PharmacyRepository } from '../infra/pharmacy-repository.ts'
 import {
   type PharmacyChangesetExecutionResult,
   type PharmacyContextPort,
+  type PharmacyDownstreamReturnExtension,
   type PharmacyLegacyDraftOwnershipGuard,
   type PharmacyOutpatientContextPort,
   type PharmacyWorkflowErrorCode,
@@ -129,6 +132,7 @@ export class OutpatientPrescriptionService {
   readonly #outpatient: PharmacyOutpatientContextPort
   readonly #repository: PharmacyRepository
   readonly #isLocalPaymentRequired: () => boolean
+  #downstreamReturnExtension: PharmacyDownstreamReturnExtension | undefined
   #legacyDraftOwnershipGuard: PharmacyLegacyDraftOwnershipGuard | undefined
 
   constructor(options: OutpatientPrescriptionServiceOptions) {
@@ -151,6 +155,10 @@ export class OutpatientPrescriptionService {
     clinicalQuality?: ClinicalQualityCheck,
   ): Error {
     return createPharmacyWorkflowError(this.#contextPort, code, message, conflict, reason, clinicalQuality)
+  }
+
+  setDownstreamReturnExtension(extension: PharmacyDownstreamReturnExtension | undefined): void {
+    this.#downstreamReturnExtension = extension
   }
 
   setLegacyDraftOwnershipGuard(guard: PharmacyLegacyDraftOwnershipGuard | undefined): void {
@@ -378,7 +386,7 @@ export class OutpatientPrescriptionService {
     const prescriptionDraft = this.#repository.findPrescriptionDraftState(context, caseId)
     return {
       hasDraft: prescriptionDraft?.draft_json !== null && prescriptionDraft?.draft_json !== undefined,
-      hasIssuedPrescription: prescription !== undefined && prescription.status !== 'withdrawn',
+      hasIssuedPrescription: prescription !== undefined && !['withdrawn', 'returned'].includes(prescription.status),
       hasNoMedicationConclusion: this.noMedicationConclusion(context, caseId) !== undefined,
       prescriptionConclusionSupported: this.prescriptionConclusionSupportedInContext(context),
     }
@@ -603,7 +611,7 @@ export class OutpatientPrescriptionService {
         'PRESCRIPTION_NO_MEDICATION_RECORDED',
       )
     }
-    if (this.#repository.hasPrescriptionForCase(input.context, outpatientCase.case_id)) {
+    if (this.#repository.hasActivePrescriptionForCase(input.context, outpatientCase.case_id)) {
       throw this.#workflowError(
         'WORKFLOW_CONFLICT',
         'The Encounter already has a prescription',
@@ -864,7 +872,7 @@ export class OutpatientPrescriptionService {
         'PRESCRIPTION_DRAFT_STALE',
       )
     }
-    if (this.#repository.hasPrescriptionForCase(input.context, outpatientCase.case_id)) {
+    if (this.#repository.hasActivePrescriptionForCase(input.context, outpatientCase.case_id)) {
       throw this.#workflowError(
         'WORKFLOW_CONFLICT',
         'The Encounter already has a prescription',
@@ -1615,6 +1623,7 @@ export class OutpatientPrescriptionService {
       if (!updated) {
         throw this.#workflowError('WORKFLOW_CONFLICT', 'The prescription changed concurrently')
       }
+      this.#outpatient.clearCasePrescription(input.context, prescription.case_id, input.prescriptionId, withdrawnAt)
       const withdrawal = prescriptionWithdrawalSchema.parse({
         id: withdrawalId,
         prescriptionId: input.prescriptionId,
@@ -1768,6 +1777,55 @@ export class OutpatientPrescriptionService {
       pageSize: input.pageSize,
       total: queuedCases.total,
     }
+  }
+
+  returnPrescription(input: {
+    context: ActorContext
+    expectedPrescriptionVersion: number
+    expectedVersions: Record<string, string>
+    idempotencyKey: string
+    reason: string
+    prescriptionId: string
+  }): CommandResponse<z.infer<typeof returnPrescriptionResponseSchema.shape.data>> {
+    return this.#commands.execute({
+      context: input.context,
+      dataSchema: returnPrescriptionResponseSchema.shape.data,
+      expectedVersions: input.expectedVersions,
+      idempotencyKey: input.idempotencyKey,
+      input: { prescriptionId: input.prescriptionId, expectedPrescriptionVersion: input.expectedPrescriptionVersion, reason: input.reason },
+      operation: 'prescription.return',
+      authorize: () => {
+        this.#outpatient.assertRole(input.context, ['pharmacist'])
+        if (resolveActorKind(input.context) !== 'human') throw this.#workflowError('ROLE_NOT_ALLOWED', '仅药师本人可以退回处方')
+      },
+    }, transaction => {
+      const prescription = this.#repository.findPrescriptionWithReviewAndWithdrawal(input.context, input.prescriptionId)
+      const items = this.#repository.listPrescriptionItemDispensingState(input.context, input.prescriptionId)
+      if (prescription === undefined || !['signed', 'paid'].includes(prescription.status)
+        || prescription.version !== input.expectedPrescriptionVersion || prescription.withdrawal_id !== null
+        || prescription.review_id !== null || items.length === 0 || items.some(item => item.dispensed_quantity > 0)) {
+        throw this.#workflowError('WORKFLOW_CONFLICT', '只能退回尚未审方发药的有效处方')
+      }
+      const reason = input.reason.trim()
+      if (reason.length === 0) throw this.#workflowError('WORKFLOW_CONFLICT', '退回理由不能为空')
+      const reviewId = uuidv7()
+      const returnedAt = this.#contextPort.virtualTime(input.context)
+      this.#repository.insertPrescriptionReview(input.context, { reviewId, prescriptionId: input.prescriptionId,
+        status: 'returned', note: reason, reviewedBy: input.context.actorId, reviewedAt: returnedAt })
+      this.#repository.markPrescriptionReturned(input.context, input.prescriptionId, input.expectedPrescriptionVersion)
+      this.#outpatient.clearCasePrescription(input.context, prescription.case_id, input.prescriptionId, returnedAt)
+      const effects: CommandEffect[] = []
+      for (const item of items) {
+        const request = transaction.fhir.read(input.context, 'MedicationRequest', item.medication_request_id)
+        const updated = transaction.fhir.update(input.context, { ...request, status: 'cancelled' }, request.meta!.versionId!)
+        effects.push({ kind: 'updated', reference: `MedicationRequest/${updated.id}`, versionId: updated.meta!.versionId! })
+      }
+      this.#downstreamReturnExtension?.onReturned({ context: input.context, subjectKind: 'outpatient', subjectId: prescription.case_id,
+        resourceId: input.prescriptionId, source: 'internal-pharmacist-review', reason, returnedAt })
+      return { data: { prescriptionId: input.prescriptionId, prescriptionVersion: prescription.version + 1, reviewId, status: 'returned' as const },
+        effects: [...effects, { kind: 'created', reference: `PrescriptionReview/${reviewId}`, versionId: '1' },
+          { kind: 'updated', reference: `Prescription/${input.prescriptionId}`, versionId: String(prescription.version + 1) }] }
+    })
   }
 
   reviewPrescription(input: {

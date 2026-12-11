@@ -21,7 +21,7 @@ import type { useInpatientWriteIntent } from '../../shell/inpatient-write-intent
 import { InpatientPrimaryAction } from '../../shell/inpatient-workspace-actions.tsx'
 import { WorkspaceActionBar } from '../../shell/workspace-card-layout.tsx'
 import { Skeleton } from '@clinmesh/ui/components/skeleton'
-import { InpatientChangesetBoundary } from '../clinical-proposal/index.ts'
+import { InpatientChangesetBoundary, InpatientDownstreamReturns } from '../clinical-proposal/index.ts'
 import { InpatientInvestigationComposer, InpatientInvestigationDrafts } from './inpatient-investigation-composer.tsx'
 import { formatClinicalDateTime } from '../../shell/clinical-date-time.ts'
 import { formatLabReferenceRange, formatLabResultDisplay } from './inpatient-report-format.ts'
@@ -87,6 +87,7 @@ function InpatientInvestigationsContent({admission,session,locale,write,onOpenSt
         : renderRow()
   }
   return <section aria-label={t('住院检查检验','Inpatient investigations')} className="flex flex-col gap-3">
+    {doctor ? <InpatientDownstreamReturns locale={locale} kind="investigations" readOnly={!canWrite || admission.status !== 'admitted'} /> : null}
     {error?<Alert variant="destructive"><AlertDescription>{t('检查检验读取失败：', 'Investigations failed to load: ')}{getWorkspaceErrorMessage(error,messages)}<Button variant="outline" size="sm" onClick={() => { void facts.refetch(); void catalog.refetch() }}>{t('重试检查检验', 'Retry investigations')}</Button></AlertDescription></Alert>:null}
     {facts.isPending?<Skeleton className="h-24 w-full" />:null}
     {doctor && canWrite && facts.data ? <InpatientInvestigationActionBatch admission={admission} session={session} locale={locale} write={write} data={facts.data} surgeries={surgery.data?.executions}

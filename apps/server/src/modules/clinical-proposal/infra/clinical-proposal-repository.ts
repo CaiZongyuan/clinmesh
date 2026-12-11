@@ -1,5 +1,7 @@
 import {
   changesetAgentDraftEntrySchema,
+  changesetGroupSlotKey,
+  isDownstreamReturnDraftGroupId,
   clinicalChangesetAttentionReasonSchema,
   clinicalChangesetClosedReasonSchema,
   clinicalChangesetDownstreamSourceSchema,
@@ -88,6 +90,10 @@ const clinicalChangesetGroupRowSchema = z.object({
   error_json: z.string().nullable(),
   downstream_status: clinicalChangesetDownstreamStatusSchema.nullable(),
   downstream_source: clinicalChangesetDownstreamSourceSchema.nullable(),
+  downstream_status_seq: z.number().int().nonnegative().nullable(),
+  downstream_updated_at: z.string().nullable(),
+  return_resolved_by_group_id: z.string().nullable(),
+  return_resolved_at: z.string().nullable(),
   downstream_reason: z.string().nullable(),
   return_resolution: clinicalChangesetReturnResolutionSchema.nullable(),
   created_at: z.string().min(1),
@@ -165,6 +171,7 @@ const GROUP_SELECT_COLUMNS = `
   frozen_expected_versions_json, lease_version, reconciliation_state,
   superseded_by_group_id, receipt_json, error_json,
   downstream_status, downstream_source, downstream_reason, return_resolution,
+  downstream_status_seq, downstream_updated_at, return_resolved_by_group_id, return_resolved_at,
   created_at, updated_at
 `
 
@@ -224,6 +231,15 @@ export class ClinicalProposalRepository {
     subjectKind: ClinicalChangesetSubjectKind,
     subjectId: string,
   ): ClinicalChangesetRow | undefined {
+    return this.findLatestChangesetBySubject(scope, subjectKind, subjectId, 'active-only')
+  }
+
+  findLatestChangesetBySubject(
+    scope: ClinicalProposalScope,
+    subjectKind: ClinicalChangesetSubjectKind,
+    subjectId: string,
+    statusFilter: 'active-only' | 'all' = 'all',
+  ): ClinicalChangesetRow | undefined {
     return clinicalChangesetRowSchema.optional().parse(
       this.#database.driver.prepare(`
         SELECT
@@ -233,15 +249,98 @@ export class ClinicalProposalRepository {
           opened_by_actor_id, closed_reason, created_at, updated_at, closed_at
         FROM clinical_changeset
         WHERE workspace_id = ? AND epoch = ? AND subject_kind = ? AND subject_id = ?
-          AND status != 'closed'
+          AND (? = 1 OR status != 'closed')
+        ORDER BY created_at DESC, changeset_id DESC
         LIMIT 1
       `).get(
         scope.workspaceId,
         scope.epoch,
         subjectKind,
         subjectId,
+        statusFilter === 'all' ? 1 : 0,
       ),
     )
+  }
+
+  findExternalGroupByExecutionKey(scope: ClinicalProposalScope, idempotencyKey: string): ClinicalChangesetGroupRow | undefined {
+    return clinicalChangesetGroupRowSchema.optional().parse(this.#database.driver.prepare(`SELECT ${GROUP_SELECT_COLUMNS}
+      FROM clinical_changeset_group WHERE workspace_id = ? AND epoch = ? AND execution_idempotency_key = ?
+        AND status = 'committed' AND execution_binding = 'external-write-port'`).get(scope.workspaceId, scope.epoch, idempotencyKey))
+  }
+
+  listExternalGroupsForTracking(scope: ClinicalProposalScope, afterKey: string, limit: number): ClinicalChangesetGroupRow[] {
+    return z.array(clinicalChangesetGroupRowSchema).parse(this.#database.driver.prepare(`SELECT ${GROUP_SELECT_COLUMNS}
+      FROM clinical_changeset_group WHERE workspace_id = ? AND epoch = ? AND execution_binding = 'external-write-port'
+        AND status = 'committed' AND execution_idempotency_key > ? AND downstream_status IS NOT 'completed'
+      ORDER BY execution_idempotency_key LIMIT ?`).all(scope.workspaceId, scope.epoch, afterKey, limit))
+  }
+
+  findCommittedInternalGroup(scope: ClinicalProposalScope, subjectKind: string, subjectId: string, resourceId: string): ClinicalChangesetGroupRow | undefined {
+    const row = z.object({ changeset_id: z.string(), group_id: z.string() }).optional().parse(this.#database.driver.prepare(`
+      SELECT g.changeset_id, g.group_id FROM clinical_changeset_group g
+      JOIN clinical_changeset c USING (workspace_id, epoch, changeset_id)
+      WHERE g.workspace_id = ? AND g.epoch = ? AND c.subject_kind = ? AND c.subject_id = ?
+        AND g.status = 'committed' AND g.execution_binding = 'internal-command'
+        AND (g.group_kind = 'prescription-sheet' OR (g.group_kind = 'inpatient-order' AND g.order_action = 'issue'))
+        AND (? IN (json_extract(g.receipt_json, '$.data.prescription.id'), json_extract(g.receipt_json, '$.data.orderId'),
+          json_extract(g.receipt_json, '$.response.data.prescription.id'), json_extract(g.receipt_json, '$.response.data.orderId'))
+          OR EXISTS (SELECT 1 FROM json_each(COALESCE(json_extract(g.receipt_json, '$.effects'), json_extract(g.receipt_json, '$.response.effects'), '[]')) effect
+            WHERE json_extract(effect.value, '$.reference') IN ('Prescription/' || ?, 'MedicationRequest/' || ?, 'ServiceRequest/' || ?)))
+    `).get(scope.workspaceId, scope.epoch, subjectKind, subjectId, resourceId, resourceId, resourceId, resourceId))
+    return row === undefined ? undefined : this.findGroupById(scope, row.changeset_id, row.group_id)
+  }
+
+  updateDownstreamStatus(scope: ClinicalProposalScope, group: ClinicalChangesetGroupRow, input: {
+    readonly status: 'accepted' | 'returned' | 'cancelled' | 'completed'
+    readonly seq: number
+    readonly source: 'internal-pharmacist-review' | 'internal-ward-nurse-verification' | 'internal-pharmacist-dispensing' | 'external-system'
+    readonly reason: string | null
+    readonly updatedAt: string
+  }): boolean {
+    return this.#database.driver.prepare(`
+      UPDATE clinical_changeset_group SET downstream_status = ?, downstream_status_seq = ?, downstream_source = ?,
+        downstream_reason = ?, downstream_updated_at = ?, updated_at = ?,
+        return_resolution = NULL, return_resolved_by_group_id = NULL, return_resolved_at = NULL
+      WHERE workspace_id = ? AND epoch = ? AND changeset_id = ? AND group_id = ? AND status = 'committed'
+        AND (downstream_status_seq IS NULL OR downstream_status_seq < ?)
+    `).run(input.status, input.seq, input.source, input.reason, input.updatedAt, input.updatedAt,
+      scope.workspaceId, scope.epoch, group.changeset_id, group.group_id, input.seq).changes === 1
+  }
+
+  resolveDownstreamReturn(scope: ClinicalProposalScope, group: ClinicalChangesetGroupRow, replacementGroupId: string | null, now: string): boolean {
+    return this.#database.driver.prepare(`
+      UPDATE clinical_changeset_group SET return_resolution = ?, return_resolved_by_group_id = ?, return_resolved_at = ?, updated_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND changeset_id = ? AND group_id = ? AND status = 'committed'
+        AND downstream_status IN ('returned', 'cancelled') AND return_resolution IS NULL
+    `).run(replacementGroupId === null ? 'abandoned' : 'resubmitted', replacementGroupId, now, now,
+      scope.workspaceId, scope.epoch, group.changeset_id, group.group_id).changes === 1
+  }
+
+  #resolveReturnsForCommittedReplacement(scope: ClinicalProposalScope, changesetId: string, groupId: string, now: string): void {
+    const replacement = this.findGroupById(scope, changesetId, groupId)!
+    const groups = this.listGroupsByChangeset(scope, changesetId)
+    const lineageGroupIds = new Set([groupId])
+    let expanded = true
+    while (expanded) {
+      expanded = false
+      for (const group of groups) {
+        if (group.status === 'skipped' && group.superseded_by_group_id !== null
+          && lineageGroupIds.has(group.superseded_by_group_id) && !lineageGroupIds.has(group.group_id)) {
+          lineageGroupIds.add(group.group_id)
+          expanded = true
+        }
+      }
+    }
+    for (const returned of groups) {
+      if (returned.created_seq >= replacement.created_seq || returned.status !== 'committed' || returned.return_resolution !== null
+        || (returned.downstream_status !== 'returned' && returned.downstream_status !== 'cancelled')) continue
+      const sameSlot = returned.group_kind === 'inpatient-order'
+        ? [...lineageGroupIds].some(id => isDownstreamReturnDraftGroupId({ createdSeq: returned.created_seq }, id))
+          && replacement.group_kind === returned.group_kind && replacement.order_action === returned.order_action
+        : changesetGroupSlotKey(returned.group_kind, returned.investigation_kind)
+          === changesetGroupSlotKey(replacement.group_kind, replacement.investigation_kind)
+      if (sameSlot) this.resolveDownstreamReturn(scope, returned, groupId, now)
+    }
   }
 
   listGroupsByChangeset(
@@ -903,6 +1002,7 @@ export class ClinicalProposalRepository {
       input.groupId,
       input.leaseVersion,
     )
+    if (result.changes === 1) this.#resolveReturnsForCommittedReplacement(scope, input.changesetId, input.groupId, input.updatedAt)
     return result.changes === 1
   }
 
@@ -1074,6 +1174,7 @@ export class ClinicalProposalRepository {
       input.attemptActorId,
       input.attemptPractitionerRoleId,
     )
+    if (result.changes === 1) this.#resolveReturnsForCommittedReplacement(scope, input.changesetId, input.groupId, input.updatedAt)
     return result.changes === 1
   }
 
@@ -1341,6 +1442,7 @@ export class ClinicalProposalRepository {
       input.groupId,
       input.attemptActorId,
     )
+    if (result.changes === 1) this.#resolveReturnsForCommittedReplacement(scope, input.changesetId, input.groupId, input.updatedAt)
     return result.changes === 1
   }
 
@@ -1698,6 +1800,7 @@ export class ClinicalProposalRepository {
         input.changesetId,
         input.groupId,
       )
+      if (result.changes === 1) this.#resolveReturnsForCommittedReplacement(scope, input.changesetId, input.groupId, input.updatedAt)
       return result.changes === 1
     }
     const result = this.#database.driver.prepare(`

@@ -208,7 +208,7 @@ export function PrescriptionPage({
   const state = detail.medicationConclusion
   const prescription = state?.prescription
   const noMedicationConclusion = state?.noMedication
-  const hasActivePrescription = prescription !== undefined && prescription.status !== 'withdrawn'
+  const hasActivePrescription = prescription !== undefined && !['withdrawn', 'returned'].includes(prescription.status)
   const risks = useOrderSetRisks({ caseId: detail.caseId, scope: 'outpatient' }, recommendationScope)
 
   const rxGroup = findOpenDraftGroup(controller?.changeset, 'prescription-sheet')
@@ -291,7 +291,7 @@ export function PrescriptionPage({
   )
 
   const canEditDraft = !readOnly && noMedicationConclusion === undefined
-    && !hasActivePrescription && mode === 'prescription' && prescription === undefined
+    && !hasActivePrescription && mode === 'prescription'
 
   const lookupReferenceProduct = (catalogItemId: string): ReferenceMedicationCatalogItem | undefined => (
     resolvedReferences.products.get(catalogItemId)
@@ -1089,7 +1089,7 @@ export function PrescriptionPage({
 
   const issuedSummary = prescription === undefined ? null : (
     <div className="flex flex-col gap-3">
-      {readOnly || prescription.status === 'withdrawn' ? null : (
+      {readOnly || !hasActivePrescription ? null : (
         <DoctorRecordReviewNotice
           authoredAt={prescription.authoredAt}
           caseId={detail.caseId}
@@ -1101,7 +1101,7 @@ export function PrescriptionPage({
         />
       )}
       <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2" data-prescription-status="">
-        <Badge className="shrink-0 gap-1" variant={prescription.status === 'withdrawn' ? 'outline' : 'secondary'}>
+        <Badge className="shrink-0 gap-1" variant={prescription.status === 'returned' ? 'warning' : prescription.status === 'withdrawn' ? 'outline' : 'secondary'}>
           {prescription.status === 'withdrawn'
             ? <RotateCcwIcon aria-hidden="true" className="size-3" />
             : <PillIcon aria-hidden="true" className="size-3" />}
@@ -1159,7 +1159,7 @@ export function PrescriptionPage({
           </AlertDialog>
         ) : null}
       </div>
-      {prescription.status === 'withdrawn' ? (
+      {!hasActivePrescription ? (
         <p className="text-xs text-muted-foreground">
           {zh ? '原处方明细保留，已支付记录不会自动退款。' : 'Original prescription details are retained. Payments are not automatically refunded.'}
         </p>
@@ -1297,11 +1297,12 @@ export function PrescriptionPage({
 }
 
 function prescriptionStatusLabel(
-  status: 'dispensed' | 'paid' | 'signed' | 'withdrawn',
+  status: 'dispensed' | 'paid' | 'signed' | 'withdrawn' | 'returned',
   messages: ReturnType<typeof getWorkspaceMessages>,
 ): string {
   if (status === 'signed') return messages.prescriptionStatus_signed
   if (status === 'paid') return messages.prescriptionStatus_paid
   if (status === 'dispensed') return messages.prescriptionStatus_dispensed
+  if (status === 'returned') return messages.prescriptionStatus_returned
   return messages.prescriptionStatus_withdrawn
 }
