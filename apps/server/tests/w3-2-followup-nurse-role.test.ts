@@ -390,7 +390,7 @@ describe('W3-2 followup-nurse role migration, contract, fixture, and zero-UI bou
     // 真实升级至最新版本
     const upgradeResult = applyMigrations(legacyDb)
     expect(upgradeResult).toEqual({
-      applied: [TARGET_MIGRATION, '0147_thyroid-neck-examination.sql', '0148_care-team-assignment.sql', '0149_model-usage-feature-quotas.sql', '0150_clinical-changeset.sql', '0151_agent-action-proposal.sql', '0152_clinician-assistant-actor.sql', '0153_care-team-longitudinal-sources.sql', '0154_bedside-questionnaire-subject-kinds.sql', '0155_duty-roster-entry.sql', '0156_clinical-prompt-action-context.sql'],
+      applied: [TARGET_MIGRATION, '0147_thyroid-neck-examination.sql', '0148_care-team-assignment.sql', '0149_model-usage-feature-quotas.sql', '0150_clinical-changeset.sql', '0151_agent-action-proposal.sql', '0152_clinician-assistant-actor.sql', '0153_care-team-longitudinal-sources.sql', '0154_bedside-questionnaire-subject-kinds.sql', '0155_duty-roster-entry.sql', '0156_clinical-prompt-action-context.sql', '0157_registration-authority-takeover.sql'],
       schemaVersion: expectedSchemaVersion(),
     })
     expect(legacyDb.diagnostics().foreignKeys).toBe(true)
