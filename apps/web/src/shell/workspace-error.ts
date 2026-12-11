@@ -49,6 +49,7 @@ function getConflictStatus(
       ? messages.conflictStatus_clinicalDocumentSigned
       : messages.prescriptionStatus_signed
     case 'superseded': return messages.conflictStatus_superseded
+    case 'returned': return messages.prescriptionStatus_returned
     case 'withdrawn': return messages.prescriptionStatus_withdrawn
   }
 }

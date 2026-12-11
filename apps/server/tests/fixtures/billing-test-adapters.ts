@@ -224,7 +224,7 @@ export function createBillingOutpatientContextAdapter(database: ClinMeshDatabase
         coverageJson: row.coverage_json,
       }))
     },
-    listWithdrawnPrescriptionIds(context) {
+    listInactivePrescriptionIds(context) {
       return new Set(
         z.array(z.object({ prescription_id: z.string() })).parse(
           database.driver.prepare(

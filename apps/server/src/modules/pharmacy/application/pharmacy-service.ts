@@ -8,6 +8,7 @@ import type {
   PharmacyCatalogRow,
   PharmacyChangesetExecutorPort,
   PharmacyDiseasePackRuntimePort,
+  PharmacyDownstreamReturnExtension,
   PharmacyLegacyDraftOwnershipGuard,
   PharmacyPort,
   PharmacySeedInventoryLotInput,
@@ -44,6 +45,11 @@ export class PharmacyService implements PharmacyPort {
 
   setDiseasePacks(diseasePacks: PharmacyDiseasePackRuntimePort): void {
     this.#orderSets.setDiseasePacks(diseasePacks)
+  }
+
+  setDownstreamReturnExtension(extension: PharmacyDownstreamReturnExtension | undefined): void {
+    this.#outpatientPrescriptions.setDownstreamReturnExtension(extension)
+    this.#inpatientOrders.setDownstreamReturnExtension(extension)
   }
 
   setLegacyDraftOwnershipGuard(guard: PharmacyLegacyDraftOwnershipGuard | undefined): void {
@@ -264,6 +270,10 @@ export class PharmacyService implements PharmacyPort {
     return this.#outpatientPrescriptions.pharmacyQueue(input)
   }
 
+  returnPrescription(input: Parameters<PharmacyPort['returnPrescription']>[0]) {
+    return this.#outpatientPrescriptions.returnPrescription(input)
+  }
+
   reviewPrescription(input: Parameters<PharmacyPort['reviewPrescription']>[0]) {
     return this.#outpatientPrescriptions.reviewPrescription(input)
   }
@@ -313,6 +323,10 @@ export class PharmacyService implements PharmacyPort {
 
   issueInpatientOrder(context: ActorContext, raw: unknown, idempotencyKey: string) {
     return this.#inpatientOrders.issue(context, raw, idempotencyKey)
+  }
+
+  returnInpatientOrder(context: ActorContext, raw: unknown, idempotencyKey: string, action: 'return' | 'dispense-return') {
+    return this.#inpatientOrders.returnOrder(context, raw, idempotencyKey, action)
   }
 
   actionInpatientOrder(

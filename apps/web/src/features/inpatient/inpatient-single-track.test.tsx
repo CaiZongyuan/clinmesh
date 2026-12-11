@@ -11,6 +11,45 @@ import { admission, cleanupSingleTrack, mountSingleTrack, session } from './inpa
 
 afterEach(cleanupSingleTrack)
 
+it('被退回的住院组原位显示来源与理由，复制为可编辑新组且再次打开保留已改内容', async () => {
+  const s = mountSingleTrack(), user = userEvent.setup()
+  await user.click(await screen.findByRole('button', { name: '开立医嘱' }))
+  await user.click(await screen.findByRole('button', { name: '选择饮食指导' }))
+  await user.click(screen.getByRole('button', { name: '完成选择' }))
+  const before = s.readChangeset()!, original = before.groups[0]!
+  await s.updateChangeset({ ...before, rev: before.rev + 1, status: 'attention-required', attentionReason: 'downstream-returned', groups: [{ ...original,
+    status: 'committed', downstreamStatus: 'returned', downstreamSource: 'internal-ward-nurse-verification', downstreamReason: '请核对护理数量', returnResolution: null }] })
+  expect(await screen.findByText('请核对护理数量')).toBeTruthy()
+  expect(screen.getByText('病区护士校对')).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: '修改后重签' }))
+  const quantity = await screen.findByRole('spinbutton', { name: '每次数量' })
+  await user.clear(quantity); await user.type(quantity, '2'); await user.tab()
+  await waitFor(() => expect(s.readChangeset()?.groups.find(group => group.status === 'draft')?.payload.doseQuantity).toBe(2))
+  await user.click(screen.getByRole('button', { name: '修改后重签' }))
+  expect(quantity).toHaveProperty('value', '2')
+  expect(s.readChangeset()?.groups.find(group => group.groupId === original.groupId)).toMatchObject({ status: 'committed', payload: original.payload })
+  expect(s.readChangeset()?.groups.find(group => group.status === 'draft')?.groupId).not.toBe(original.groupId)
+  expect(screen.getByRole('button', { name: '签批 (1)' })).toBeTruthy()
+})
+
+it('离院后的真实诊疗组件读取关闭态历史并只读显示迟到退回', async () => {
+  const now = '2026-08-24T01:00:00Z'
+  const changeset = clinicalChangesetViewSchema.parse({ changesetId: 'closed-stay', patientId: admission.patientId, subjectKind: 'inpatient', subjectId: admission.id,
+    rev: 3, status: 'closed', closedReason: 'discharged', closedAt: now, openedByActorId: session.actor.actorId,
+    createdAt: now, updatedAt: now, attentionReason: null, lastPreviewRev: null, lastPreviewAt: null,
+    groups: [{ groupId: 'late-order', groupKind: 'inpatient-order', investigationKind: null, orderAction: 'issue', stepNo: 5, createdSeq: 1,
+      status: 'committed', payload: { kind: 'service', duration: 'temporary', catalogItemId: 'service-2', catalogVersion: 1, doseQuantity: 1 },
+      lockedFieldPaths: [], agentDrafts: [], executionBinding: 'external-write-port', downstreamStatus: 'returned', downstreamSource: 'external-system',
+      downstreamReason: '离院后医院系统退回', returnResolution: null, createdAt: now, updatedAt: '2026-08-24T02:00:00Z' }] })
+  const s = mountSingleTrack('orders', { admission: { ...admission, status: 'departed', departedAt: now }, changeset })
+  expect(await screen.findByText('离院后医院系统退回')).toBeTruthy()
+  expect(screen.getByText('医院系统')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: '修改后重签' })).toBeNull()
+  expect(screen.queryByRole('button', { name: '放弃本组' })).toBeNull()
+  expect(s.requests.some(request => request.path.includes('/clinical-changesets?subjectKind=inpatient&subjectId=admission-1'))).toBe(true)
+  expect(s.posts).toEqual([])
+})
+
 it('住院字段保留首次编辑修订，409 仅刷新，核对后显式重试才提交', async () => {
   let conflict = true
   const s = mountSingleTrack('orders', { onRequest: (path, init) => {

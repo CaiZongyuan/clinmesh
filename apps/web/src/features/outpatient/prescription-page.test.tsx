@@ -20,6 +20,8 @@ import {
   OutpatientTestChangesetProvider,
   type OutpatientChangesetTestRecorder,
 } from './outpatient-changeset.test-support.tsx'
+import { ClinicalDownstreamReturns } from '../clinical-proposal/index.ts'
+import { useOutpatientChangeset } from './outpatient-changeset-context.tsx'
 import { PrescriptionPage, type PrescriptionPageActions } from './prescription-page.tsx'
 
 type Medication = Extract<ClinicalCatalog, { prescriptionConclusionSupported: true }>['medications'][number]
@@ -207,10 +209,16 @@ function createSearch(): ReferenceCatalogSearches['medications'] {
   return { data: undefined, error: new Error('Catalog offline'), isError: true, isFetching: false, isPending: false, onSearch: vi.fn() }
 }
 
+function ReturnedPrescription() {
+  const { controller } = useOutpatientChangeset()!
+  return controller ? <ClinicalDownstreamReturns controller={controller} locale="zh-CN" /> : null
+}
+
 function renderPage(
   overrides: Partial<React.ComponentProps<typeof PrescriptionPage>> = {},
   options: {
     readonly initialChangeset?: ClinicalChangesetView | null | undefined
+    readonly includeReturns?: boolean
     readonly clinicalProposalEnabled?: boolean | undefined
   } = {},
 ) {
@@ -238,6 +246,7 @@ function renderPage(
           recorder={recorder}
           subjectId={props.detail.caseId}
         >
+          {options.includeReturns ? <ReturnedPrescription /> : null}
           {children}
         </OutpatientTestChangesetProvider>
       </QueryClientProvider>
@@ -344,6 +353,32 @@ describe('PrescriptionPage（门诊单轨待签批变更）', () => {
     expect(recorder.current!.dismissals).toEqual([])
   })
 
+  it('先通过添加药品建立并修改普通草稿，再点重签保留医生的新内容', async () => {
+    const original = { ...makePrescriptionGroup([{ rowId: 'old-rx', catalogItemId: medication.id, doseText: '500 mg', frequencyCode: 'PRN', routeCode: 'PO', quantity: 10, courseDays: 3 }]),
+      groupId: 'original-rx', status: 'committed' as const, downstreamStatus: 'returned' as const, downstreamSource: 'internal-pharmacist-review' as const, downstreamReason: '请核对数量' }
+    const mounted = renderPage({ catalog: [{ ...medication, allowedQuantities: [6, 10, 20] }], detail: { ...detail, medicationConclusion: { draftVersion: 1, prescription: { ...issuedPrescription!, status: 'returned' } } } }, { initialChangeset: makeChangesetWithGroups([original]), includeReturns: true })
+    const user = userEvent.setup(), dialog = await openComposer(user)
+    await user.click(dialog.getByRole('button', { name: /选择 合成对乙酰氨基酚/ }))
+    await user.click(dialog.getByRole('combobox', { name: '数量' }))
+    await user.click(screen.getByRole('option', { name: '20' }))
+    await user.click(dialog.getByRole('button', { name: '加入处方' }))
+    await waitFor(() => expect(mounted.recorder.current?.getChangeset()?.groups.find(group => group.status === 'draft')?.payload.items).toEqual([expect.objectContaining({ quantity: 20 })]))
+    await user.click(dialog.getByRole('button', { name: '完成选择' }))
+    const before = mounted.recorder.current!.getChangeset()!, edits = mounted.recorder.current!.edits.length
+    await user.click(screen.getByRole('button', { name: '修改后重签' }))
+    expect(mounted.recorder.current!.edits).toHaveLength(edits)
+    expect(mounted.recorder.current!.getChangeset()).toEqual(before)
+    expect(screen.getByRole('region', { name: '待签批处方清单' }).textContent).toContain('20')
+  })
+
+  it('已退回处方保留原记录，同时允许医生另起待签批处方', async () => {
+    renderPage({ detail: { ...detail, medicationConclusion: { draftVersion: 1, prescription: { ...issuedPrescription!, status: 'returned' } } } })
+    const user = userEvent.setup()
+    expect(screen.getByText('已退回')).toBeTruthy()
+    const composer = await openComposer(user)
+    expect(composer.getByRole('button', { name: /选择 合成对乙酰氨基酚/ })).toBeTruthy()
+    expect(screen.getByText(/处方号 RX-SYNTHETIC-1/)).toBeTruthy()
+  })
   it('保存挂起和失败时保留包装及全部用药输入，原输入可重试且成功后才清空', async () => {
     const mounted = renderPage({ referenceSearch: {
       data: { items: [referenceProduct], page: 1, pageSize: 20, total: 1, releaseId: 'synthetic' },

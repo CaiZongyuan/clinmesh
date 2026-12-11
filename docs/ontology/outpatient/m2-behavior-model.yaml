@@ -214,7 +214,7 @@ behaviors:
     ownerEntity: AGG-DISPENSE
     behaviorType: QUERY
     triggerType: USER_ACTION
-    description: 按调剂状态分页列出已完诊、未撤回且费用已结清的本院药房待审方/待发药处方。
+    description: 按调剂状态分页列出已完诊、未撤回、未退回且费用已结清的本院药房待审方/待发药处方。
     inputParameters:
       - name: status
         label: 调剂状态
@@ -1186,6 +1186,42 @@ behaviors:
       - EV-BILL-CONFIRM-REFUND
 
   # ─── 药房审方发药命令动作 ────────────────────────────────────────────────────
+  - id: BEH-RX-RETURN
+    name: 药师审方退回门诊处方
+    alias: 处方退回医生
+    ownerEntity: AGG-PRESCRIPTION
+    behaviorType: COMMAND
+    triggerType: USER_ACTION
+    description: 药师本人凭处方预期版本与必填理由退回尚未审方发药的有效处方；原处方、签批组及支付历史保留，不隐式退款。未处理退回阻止完诊，医生另建新组重签或放弃原退回。
+    inputParameters:
+      - name: prescriptionId
+        label: 处方标识
+        type: String
+        required: true
+      - name: expectedPrescriptionVersion
+        label: 处方预期版本
+        type: Integer
+        required: true
+      - name: reason
+        label: 退回理由
+        type: String
+        required: true
+    outputParameters:
+      - name: status
+        label: 退回后状态
+        type: String
+        required: true
+    stateChanges:
+      - targetField: status
+        changeType: TRANSITION
+        expression: '"returned"'
+    invokedRules: []
+    producedEvents: []
+    requiredPermissions:
+      - PERM-PHARMACIST-RETURN
+    uiEventRefs:
+      - EV-PHARM-RETURN-RX
+
   - id: BEH-RX-REVIEW
     name: 药师审核门诊本院处方
     alias: 处方药房审核

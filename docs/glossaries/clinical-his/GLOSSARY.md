@@ -155,8 +155,12 @@ _Avoid_: Order set template, prescription, execution plan
 _Avoid_: Clinical Request, Request Orchestration, automatic order execution
 
 **Prescription**:
-按处方号和业务规则归组、用于审核、收费与调剂的一组药品 **Clinical Request**。
+按处方号和业务规则归组、用于审核、收费与调剂的一组药品 **Clinical Request**。门诊同一病例同一时刻最多有一张有效处方；撤回或退回的处方保留原签署与支付历史，并退出后续发药与收费候选，医生可另开新处方。
 _Avoid_: MedicationRequest, Request Orchestration
+
+**Downstream Return**:
+药师审方、病区护士校对、住院药师发药或医院系统在执行前退回临床请求的业务事实，须明确来源和理由。医生可在原位置继续已有草稿，或复制原内容修改后以新组重新签批，也可明确放弃；原签批事实不被覆盖。未处理退回阻止门诊完诊，完诊或离院后的迟到退回仅供历史回看。业务边界见[下游退回与新组重签](../../architecture/orders-and-pharmacy.md#下游退回与新组重签)。
+_Avoid_: Execution failure, prescription withdrawal, refund
 
 **Execution Plan**:
 根据长期或重复 **Clinical Request** 展开的待执行时点和工作安排。

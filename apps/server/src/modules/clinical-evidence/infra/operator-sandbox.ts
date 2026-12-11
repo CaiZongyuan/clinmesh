@@ -22,7 +22,7 @@ import {
 /**
  * 专病包算子 QuickJS 沙箱限额（基于 `quickjs-wasi@3.6.2` 本机实测）：
  * - 内存 16 MiB、栈 256 KiB、输入 JSON 上限 1 MiB；
- * - 指令预算以中断回调计数为主（确定性），另设 50 ms 本线程 CPU 预算覆盖冷编译与执行全过程；
+ * - 指令预算以中断回调计数为主（确定性），另设 50 ms 本线程 CPU 预算累计算子源码编译与客体执行，不计宿主实例装载与加固；
  * - 1000 ms 墙钟看门狗仅在中断回调中防止异常挂起，不用于常规完成判定；
  * - 输出不设额外字节上限，由 16 MiB 内存上限与严格结果 schema 共同约束。
  */
@@ -184,6 +184,7 @@ type TimingFailureReason = 'cpu-budget-exceeded' | 'wall-clock-timeout'
 interface OperatorCallBudget {
   readonly cpuTimeMs: () => number
   readonly durationMs: () => number
+  readonly measureCpu: <T>(operation: () => T) => T
 }
 
 class OperatorTimeBudgetError extends Error {
@@ -224,7 +225,7 @@ function classifyVmError(
  * - 入口严格使用 `platformOperatorInputSchema` 校验后再序列化进入客体；
  * - 编译与执行分离：仅在独立编译实例中生成字节码，并按 `(packId, packVersion, contentHash, opId@opVersion)` 缓存；
  * - 每次调用新建隔离执行实例、调用后立即销毁，裁掉时钟、随机数、动态求值、弱引用、性能计时、Promise 与 Proxy，不注入任何宿主函数；
- * - 确定性中断计数与 50 ms 本线程 CPU 预算共同约束计算，预算覆盖冷编译、实例装载和零回调执行；
+ * - 确定性中断计数与 50 ms 本线程 CPU 预算共同约束计算，累计冷编译与零回调客体执行，排除宿主实例装载与加固；
  * - 独立的 1000 ms 墙钟看门狗仅在中断回调检查，不把调度等待作为常规计算超限。
  */
 export class QuickJsOperatorSandbox {
@@ -312,12 +313,13 @@ export class QuickJsOperatorSandbox {
     })
     try {
       if (budget !== undefined) this.#assertCpuBudget(budget, 'cold compilation')
-      const bytecode = compiler.compile(
+      const compile = () => compiler.compile(
         sourceCode,
         filename,
         EvalFlags.TYPE_GLOBAL | EvalFlags.STRICT,
         CompileFlags.STRIP_SOURCE,
       )
+      const bytecode = budget === undefined ? compile() : budget.measureCpu(compile)
       if (budget !== undefined) this.#assertCpuBudget(budget, 'cold compilation')
       return bytecode
     } catch (error) {
@@ -385,11 +387,24 @@ export class QuickJsOperatorSandbox {
     const wasm = this.#ensureWasmModule()
     const hardeningBytecode = this.#ensureHardeningBytecode()
 
-    // 冷编译、实例装载和执行共享一次 CPU 计量，不将宿主调度等待计入计算预算。
+    // 墙钟覆盖实例准备；CPU 只累计包内容控制的编译与客体执行，两段共用 50 ms。
     const callStartedMs = this.#nowMs()
-    const callStartedCpuMs = this.#cpuTimeMs()
-    const cpuTimeMs = () => Math.max(0, this.#cpuTimeMs() - callStartedCpuMs)
-    const budget: OperatorCallBudget = { cpuTimeMs, durationMs: () => Math.max(0, this.#nowMs() - callStartedMs) }
+    let usedCpuMs = 0
+    let cpuStartedMs: number | null = null
+    const cpuTimeMs = () => usedCpuMs + (cpuStartedMs === null ? 0 : Math.max(0, this.#cpuTimeMs() - cpuStartedMs))
+    const budget: OperatorCallBudget = {
+      cpuTimeMs,
+      durationMs: () => Math.max(0, this.#nowMs() - callStartedMs),
+      measureCpu: <T>(operation: () => T): T => {
+        cpuStartedMs = this.#cpuTimeMs()
+        try {
+          return operation()
+        } finally {
+          usedCpuMs = cpuTimeMs()
+          cpuStartedMs = null
+        }
+      },
+    }
 
     let operatorBytecode: Uint8Array
     let cacheHit = false
@@ -444,20 +459,27 @@ export class QuickJsOperatorSandbox {
       wasm,
     })
 
-    let evaluateHandle: JSValueHandle | null = null
-    let inputHandle: JSValueHandle | null = null
-    let resultHandle: JSValueHandle | null = null
+    const handles: Record<'evaluate' | 'input' | 'result', JSValueHandle | null> = {
+      evaluate: null,
+      input: null,
+      result: null,
+    }
 
     try {
-      this.#assertCpuBudget(budget, 'execution')
       vm.evalBytecode(hardeningBytecode).dispose()
 
       guestActive = true
-      vm.evalBytecode(operatorBytecode).dispose()
+      handles.result = budget.measureCpu(() => {
+        vm.evalBytecode(operatorBytecode).dispose()
+        handles.evaluate = vm.global.getProp('evaluate')
+        if (!handles.evaluate.isFunction) return null
+        handles.input = vm.newString(inputJson)
+        return vm.callFunction(handles.evaluate, vm.undefined, handles.input)
+      })
+      guestActive = false
+      this.#assertCpuBudget(budget, 'execution')
 
-      evaluateHandle = vm.global.getProp('evaluate')
-      if (!evaluateHandle.isFunction) {
-        guestActive = false
+      if (handles.result === null) {
         return {
           cacheHit,
           detail: 'Operator script must define a global evaluate(inputJson) function',
@@ -469,17 +491,12 @@ export class QuickJsOperatorSandbox {
         }
       }
 
-      inputHandle = vm.newString(inputJson)
-      resultHandle = vm.callFunction(evaluateHandle, vm.undefined, inputHandle)
-      guestActive = false
-
-      this.#assertCpuBudget(budget, 'execution')
       const elapsedAfterEvalMs = Math.max(0, this.#nowMs() - callStartedMs)
 
-      if (!resultHandle.isString) {
+      if (!handles.result.isString) {
         return {
           cacheHit,
-          detail: `Operator evaluate() must return a JSON string (received typeof '${resultHandle.typeof}')`,
+          detail: `Operator evaluate() must return a JSON string (received typeof '${handles.result.typeof}')`,
           deterministic: true,
           durationMs: elapsedAfterEvalMs,
           interruptTicks,
@@ -488,7 +505,7 @@ export class QuickJsOperatorSandbox {
         }
       }
 
-      const outputJson = resultHandle.toString()
+      const outputJson = handles.result.toString()
 
       let rawParsed: unknown
       try {
@@ -553,9 +570,9 @@ export class QuickJsOperatorSandbox {
         reason: classified.reason,
       }
     } finally {
-      resultHandle?.dispose()
-      inputHandle?.dispose()
-      evaluateHandle?.dispose()
+      handles.result?.dispose()
+      handles.input?.dispose()
+      handles.evaluate?.dispose()
       vm.dispose()
     }
   }

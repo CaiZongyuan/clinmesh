@@ -70,7 +70,7 @@ function InpatientDischargeContent({ admission, session, locale, write, activity
   const pendingTransfers = activity?.transfers?.transfers.filter(transfer => transfer.status === 'requested' || transfer.status === 'handed-over').length ?? 0
   const outstanding = pendingSurgeries + pendingInvestigations + pendingTransfers
   const issueBlocked = doctor && admission.status === 'admitted' && outstanding > 0
-  const activeOrders = activity?.clinical?.orders.filter(order => !['stopped', 'completed'].includes(order.state)) ?? []
+  const activeOrders = activity?.clinical?.orders.filter(order => !['stopped', 'completed', 'returned'].includes(order.state)) ?? []
   const pendingOrders = activeOrders.length
   // 停嘱须先由医生申请；已申请的等护士核对。
   const doctorStops = activity?.clinical?.orders.filter(order => order.state === 'signed' || order.state === 'verified').length ?? 0

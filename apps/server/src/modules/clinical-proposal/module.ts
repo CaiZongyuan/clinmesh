@@ -1,3 +1,5 @@
+import { z } from 'zod'
+import { externalClinicalWriteStatusEventPayloadSchema } from '@clinmesh/contracts/narrow-ports'
 import { HOSPITAL_CATALOG_PORT, HOSPITAL_CATALOG_REPOSITORY_PORT, REFERENCE_DATA_PORT } from '../hospital-catalog/index.ts'
 import {
   EXTERNAL_EVIDENCE_SOURCE_PORT,
@@ -83,7 +85,7 @@ export function createClinicalProposalModule(
       if (context.unitOfWork === undefined) {
         throw new Error('clinical-proposal module requires kernel unitOfWork')
       }
-      const { businessClock, commands, database, fhir: rootFhir } = context.unitOfWork
+      const { businessClock, commands, database, workspaces, fhir: rootFhir } = context.unitOfWork
       const fhir = rootFhir.forModule('clinical-proposal')
       const service = new ClinicalProposalService({
         accessJudgment,
@@ -190,6 +192,7 @@ export function createClinicalProposalModule(
             linkedInpatient = inpatient
           }
           if (pharmacy !== undefined) {
+            pharmacy.setDownstreamReturnExtension?.({ onReturned: (input) => service.onInternalDownstreamReturned(input) })
             pharmacy.setLegacyDraftOwnershipGuard?.({
               assertLegacyDraftWritable: (guardInput) => service.assertLegacyDraftWritable(guardInput),
             })
@@ -201,6 +204,36 @@ export function createClinicalProposalModule(
             })
             linkedDiagnostics = diagnostics
           }
+
+          const inboundReliability = linkContext.kernel.inboundReliability
+          if (inboundReliability !== undefined) {
+            unregisterHooks.push(inboundReliability.registerMessageHandler('external-clinical-write', handler => {
+              const payload = externalClinicalWriteStatusEventPayloadSchema.parse(handler.payload)
+              const response = handler.executeAsSystem({ dataSchema: z.object({ changed: z.boolean() }).strict(), input: payload }, () => ({
+                data: { changed: service.applyExternalDownstreamStatus(handler.systemActor, payload) }, effects: [],
+              }))
+              return { outcome: response.data.changed ? 'accepted' : 'ignored-stale', effects: response.effects }
+            }))
+          }
+          const lastPollByGroup = new Map<string, number>()
+          unregisterHooks.push(businessClock.registerDueScanner({
+            id: 'clinical-proposal.external-downstream',
+            listDue(input) {
+              const time = Date.parse(input.businessTime)
+              const groups = service.listExternalGroupsForTracking(input.context, input.afterCursor ?? '', input.limit)
+              return { items: groups.filter(group => time - (lastPollByGroup.get(JSON.stringify([input.context.workspaceId, input.context.epoch, group.execution_idempotency_key])) ?? -Infinity) >= 60_000)
+                .map(group => ({ key: group.execution_idempotency_key!, priority: 'routine' as const, payload: group.execution_idempotency_key! })),
+                ...(groups.length === input.limit ? { nextCursor: groups.at(-1)!.execution_idempotency_key! } : {}) }
+            },
+            async handle(item, input) {
+              lastPollByGroup.set(JSON.stringify([input.context.workspaceId, input.context.epoch, item.payload]), Date.parse(input.businessTime))
+              const scenarioRunId = input.context.scenarioRunId ?? workspaces.getActiveScenarioRunId(input.context.workspaceId, input.context.epoch)
+              if (scenarioRunId === undefined) return
+              const actor = identity.resolveSystemActor({ ...input.context, scenarioRunId, actorId: 'actor-system-background',
+                operation: 'inbound.external-clinical-write.status.ingest', resource: 'inbound-event' })
+              await service.pollExternalDownstreamStatus(actor, item.payload)
+            },
+          }))
 
           const inTransactionHooks = linkContext.kernel.inTransactionHooks
           if (inTransactionHooks !== undefined) {
@@ -239,6 +272,7 @@ export function createClinicalProposalModule(
           linkedOutpatient = undefined
           linkedInpatient?.setDischargeChangesetExtension?.(undefined)
           linkedInpatient = undefined
+          linkedPharmacy?.setDownstreamReturnExtension?.(undefined)
           linkedPharmacy?.setLegacyDraftOwnershipGuard?.(undefined)
           linkedPharmacy = undefined
           linkedDiagnostics?.setLegacyDraftOwnershipGuard?.(undefined)

@@ -942,7 +942,7 @@ aggregates:
     name: Prescription
     alias: 门诊处方与用药结论
     aggregateType: AGGREGATE_ROOT
-    description: 门诊处方聚合及互斥的「无需用药」结论。强制单一来源分轨（本院药房 vs 国家参考目录外延处方），受受控给药途径与共享声明式药事安全校验保护，撤回通过追加不可变 prescription_withdrawal 表达。
+    description: 门诊处方聚合及互斥的「无需用药」结论。同次就诊最多一张未撤回、未退回的有效处方；被退回原处方及支付历史保留，医生另建新组重签。强制单一目录来源与受控给药途径，撤回通过不可变事实表达。
     lifecycle:
       - draft
       - signed
@@ -950,6 +950,7 @@ aggregates:
       - reviewed
       - dispensed
       - withdrawn
+      - returned
       - no-medication-confirmed
     tags:
       - clinical-business
@@ -995,6 +996,7 @@ aggregates:
           - reviewed
           - dispensed
           - withdrawn
+          - returned
           - no-medication-confirmed
     entities:
       - name: PrescriptionItem
@@ -1037,6 +1039,10 @@ aggregates:
             required: true
     valueObjects: []
     invariants:
+      - name: oneActivePrescriptionPerEncounter
+        expression: activePrescriptionCount <= 1
+        violationMessage: 同次就诊同一时刻最多一张未撤回且未退回的有效处方；历史原件保留。
+        enforcedAt: ALWAYS
       - name: singleSourceNoMixedPrescription
         expression: catalogSource == "hospital-pharmacy" || totalAmountFen == 0
         violationMessage: 国家参考目录外延处方不产生本院 ChargeItem，也不得与本院药房药品混开在同一张处方内。
@@ -1241,7 +1247,7 @@ aggregates:
     invariants:
       - name: dispenseRequiresCompletedEncounterAndPaidRx
         expression: status != "dispensed" || (encounterCompleted == true && (!requiresLocalPayment || prescriptionPaid == true) && prescriptionWithdrawn == false)
-        violationMessage: 门诊药房仅对 Encounter 已完诊、未撤回的本院处方开放审方与发药；仅在全院 required 收费门禁策略下要求先结清本院费用。
+        violationMessage: 门诊药房仅对 Encounter 已完诊、未撤回、未退回的本院处方开放审方与发药；仅在全院 required 收费门禁策略下要求先结清本院费用。
         enforcedAt: ON_UPDATE
 
 aggregate_associations:

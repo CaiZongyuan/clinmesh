@@ -216,6 +216,24 @@ export function isEnabledChangesetGroupKind(
   return kind !== 'longitudinal-action'
 }
 
+export function isDownstreamReturnDraftGroupId(group: { readonly createdSeq: number }, groupId: string): boolean {
+  const prefix = `return-${group.createdSeq}`
+  return groupId === prefix || groupId.startsWith(`${prefix}-`) && /^[1-9]\d*$/.test(groupId.slice(prefix.length + 1))
+}
+
+export function downstreamReturnDraftGroupId(
+  group: { readonly groupId: string; readonly createdSeq: number },
+  groups: readonly { readonly groupId: string; readonly status: ClinicalChangesetGroupStatus }[] = [],
+): string {
+  const prefix = `return-${group.createdSeq}`
+  let candidate = prefix
+  let attempt = 0
+  while (candidate === group.groupId || groups.some(existing => existing.groupId === candidate && existing.status !== 'draft')) {
+    candidate = `${prefix}-${++attempt}`
+  }
+  return candidate
+}
+
 export function changesetGroupSlotKey(
   groupKind: ClinicalChangesetGroupKind,
   investigationKind?: ClinicalChangesetInvestigationKind | null,
@@ -819,6 +837,10 @@ export const clinicalChangesetGroupViewSchema = z.object({
   downstreamStatus: clinicalChangesetDownstreamStatusSchema.nullable(),
   downstreamSource: clinicalChangesetDownstreamSourceSchema.nullable(),
   downstreamReason: z.string().nullable(),
+  downstreamStatusSeq: z.number().int().nonnegative().nullable().optional(),
+  downstreamUpdatedAt: z.iso.datetime({ offset: true }).nullable().optional(),
+  returnResolvedByGroupId: z.string().min(1).nullable().optional(),
+  returnResolvedAt: z.iso.datetime({ offset: true }).nullable().optional(),
   returnResolution: clinicalChangesetReturnResolutionSchema.nullable(),
   createdAt: z.iso.datetime({ offset: true }),
   updatedAt: z.iso.datetime({ offset: true }),

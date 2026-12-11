@@ -15,6 +15,7 @@ import { ApiClientError, apiGet } from '../../shell/api-client.ts'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { WorkspaceSelect } from '../../shell/workspace-select.tsx'
+import { ClinicalDownstreamReturns } from './downstream-return-panel.tsx'
 import { ChangesetRecoveryPanel } from './changeset-recovery-panel.tsx'
 import { ClinicalSignBar } from './clinical-sign-bar.tsx'
 import { InlineDraftFieldWrapper, SectionDraftToolbar } from './inline-draft-controls.tsx'
@@ -69,6 +70,14 @@ export function InpatientChangesetSigning({ session, locale, disabled = false }:
     onPreviewResultChange={setPreview} onSign={({ groupOverrides, ...input }) => controller.signMutation.mutateAsync({ ...input, selectedGroupIds: [...input.selectedGroupIds], ...(groupOverrides ? { groupOverrides: [...groupOverrides] } : {}) })}
     onApproveActionProposals={ids => controller.approveActionProposalsMutation.mutateAsync(ids)}
     onRejectActionProposal={id => controller.rejectActionProposalMutation.mutateAsync(id)} />
+}
+
+export function InpatientDownstreamReturns({ locale, kind, readOnly = false }: { locale: WorkspaceLocale; kind: 'orders' | 'investigations'; readOnly?: boolean }) {
+  const controller = useInpatientChangeset()
+  if (!controller) return null
+  return <ClinicalDownstreamReturns controller={controller} locale={locale} readOnly={readOnly}
+    groups={controller.changeset?.groups.filter(group => group.groupKind === 'inpatient-order'
+      && (kind === 'investigations' ? group.orderAction === 'investigation-issue' : group.orderAction !== 'investigation-issue'))} />
 }
 
 export function InpatientChangesetRecovery({ session, locale, disabled = false }: { session: SessionContext; locale: WorkspaceLocale; disabled?: boolean }) {

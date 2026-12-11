@@ -15,6 +15,7 @@ import type {
   issuePrescriptionResponseSchema,
   prescriptionDraftResponseSchema,
   prescriptionReviewResponseSchema,
+  returnPrescriptionResponseSchema,
   withdrawPrescriptionResponseSchema,
 } from '@clinmesh/contracts/his'
 import type {
@@ -25,6 +26,7 @@ import type {
   inpatientFullCatalogSchema,
   inpatientFullClinicalResponseSchema,
   inpatientFullClinicalSchema,
+  inpatientOrderReturnResponseSchema,
   inpatientOrderIssueInputSchema,
   inpatientPharmacyListSchema,
   inpatientPharmacyResponseSchema,
@@ -156,6 +158,7 @@ export interface PharmacyOutpatientContextPort {
       readonly pageSize: number
     },
   ): { readonly total: number; readonly rows: PharmacyQueueCaseRow[] }
+  clearCasePrescription(context: RepositoryContext, caseId: string, prescriptionId: string, updatedAt: string): void
   bindCasePrescriptionIfUnset(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     caseId: string,
@@ -330,7 +333,20 @@ export interface PharmacySeedInventoryLotInput {
   readonly quantity: number
 }
 
+export interface PharmacyDownstreamReturnExtension {
+  onReturned(input: {
+    readonly context: ActorContext
+    readonly subjectKind: 'outpatient' | 'inpatient'
+    readonly subjectId: string
+    readonly resourceId: string
+    readonly source: 'internal-pharmacist-review' | 'internal-ward-nurse-verification' | 'internal-pharmacist-dispensing'
+    readonly reason: string
+    readonly returnedAt: string
+  }): void
+}
+
 export interface PharmacyPort {
+  setDownstreamReturnExtension?(extension: PharmacyDownstreamReturnExtension | undefined): void
   setDiseasePacks?(diseasePacks: PharmacyDiseasePackRuntimePort): void
   setLegacyDraftOwnershipGuard?(guard: PharmacyLegacyDraftOwnershipGuard | undefined): void
   readUncommittedPrescriptionDraft?(
@@ -553,6 +569,14 @@ export interface PharmacyPort {
     pageSize: number
     total: number
   }
+  returnPrescription(input: {
+    context: ActorContext
+    expectedPrescriptionVersion: number
+    expectedVersions: Record<string, string>
+    idempotencyKey: string
+    reason: string
+    prescriptionId: string
+  }): CommandResponse<z.infer<typeof returnPrescriptionResponseSchema.shape.data>>
   reviewPrescription(input: {
     context: ActorContext
     expectedPrescriptionVersion: number
@@ -600,6 +624,7 @@ export interface PharmacyPort {
     raw: unknown,
     idempotencyKey: string,
   ): CommandResponse<z.infer<typeof inpatientFullClinicalResponseSchema.shape.data>>
+  returnInpatientOrder(context: ActorContext, raw: unknown, idempotencyKey: string, action: 'return' | 'dispense-return'): CommandResponse<z.infer<typeof inpatientOrderReturnResponseSchema.shape.data>>
   actionInpatientOrder(
     context: ActorContext,
     raw: unknown,

@@ -279,7 +279,7 @@ export interface BillingOutpatientContextPort {
     context: RepositoryContext,
     prescriptionId: string,
   ): BillingPrescriptionItemRow[]
-  listWithdrawnPrescriptionIds(context: RepositoryContext): Set<string>
+  listInactivePrescriptionIds(context: RepositoryContext): Set<string>
   readPrescriptionPaymentState?(
     context: RepositoryContext,
     prescriptionId: string,
@@ -1039,7 +1039,7 @@ export interface BillingDiagnosticsPeerPort {
 
 export interface BillingPharmacyPeerPort {
   listPrescriptionItems(context: RepositoryContext, prescriptionId: string): BillingPrescriptionItemRow[]
-  listWithdrawnPrescriptionIds(context: RepositoryContext): Set<string>
+  listInactivePrescriptionIds(context: RepositoryContext): Set<string>
   readPrescriptionPaymentState(
     context: RepositoryContext,
     prescriptionId: string,

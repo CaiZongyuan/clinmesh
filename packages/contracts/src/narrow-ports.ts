@@ -783,7 +783,7 @@ export const externalClinicalWriteDownstreamStateSchema = z.discriminatedUnion('
     status: z.literal('cancelled'),
     stateSequence: z.number().int().nonnegative(),
     updatedAt: isoDatetimeSchema,
-    reason: nonBlankStringSchema.optional(),
+    reason: nonBlankStringSchema,
   }).strict(),
   z.object({
     status: z.literal('completed'),
@@ -1446,7 +1446,11 @@ export type ExternalClinicalWriteStatusEventPayload = z.infer<
 export const externalClinicalWriteStatusEnvelopeSchema = createInboundStatusStreamEnvelopeSchema(
   z.literal('external-clinical-write'),
   externalClinicalWriteStatusEventPayloadSchema,
-)
+).superRefine((envelope, context) => {
+  if (envelope.eventKind !== 'status') return
+  if (envelope.entityId !== envelope.payload.idempotencyKey) context.addIssue({ code: 'custom', path: ['entityId'], message: 'Entity must match original execution idempotency key' })
+  if (envelope.stateSequence !== envelope.payload.downstreamStatus.stateSequence) context.addIssue({ code: 'custom', path: ['stateSequence'], message: 'Status sequence must match downstream payload' })
+})
 export type ExternalClinicalWriteStatusEnvelope = z.infer<
   typeof externalClinicalWriteStatusEnvelopeSchema
 >

@@ -404,23 +404,77 @@ describe('QuickJsOperatorSandbox (W5-2a1)', () => {
     } finally { spy.mockRestore() }
   })
 
-  it('shares one CPU budget across cold compilation and execution instance loading', async () => {
+  it.each([false, true])('excludes host instance loading, hardening, and disposal from the CPU budget (cached: %s)', async cached => {
+    let wall = 0
     let cpu = 0
     let armed = false
     const create = QuickJS.createSync
     const spy = vi.spyOn(QuickJS, 'createSync').mockImplementation(options => {
       const vm = create(options)
-      if (armed) cpu += 30
+      if (armed) { wall += 250; cpu += 75 }
+      const compile = vm.compile.bind(vm)
+      vi.spyOn(vm, 'compile').mockImplementation((...args) => {
+        if (armed) cpu += 5
+        return compile(...args)
+      })
+      let hardened = false
+      const evalBytecode = vm.evalBytecode.bind(vm)
+      vi.spyOn(vm, 'evalBytecode').mockImplementation((...args) => {
+        if (armed) {
+          cpu += hardened ? 5 : 75
+          if (!hardened) wall += 100
+        }
+        hardened = true
+        return evalBytecode(...args)
+      })
+      const dispose = vm.dispose.bind(vm)
+      vi.spyOn(vm, 'dispose').mockImplementation(() => {
+        if (armed) cpu += 75
+        dispose()
+      })
+      return vm
+    })
+    try {
+      const sandbox = new QuickJsOperatorSandbox({ nowMs: () => wall, cpuTimeMs: () => cpu })
+      const request = makeRequest(`function evaluate() { return JSON.stringify({ kind: 'quantity', unit: 'u', value: 1 }); }`)
+      expect((await sandbox.execute(request)).ok).toBe(true)
+      if (!cached) sandbox.clearBytecodeCache()
+      armed = true
+      expect(await sandbox.execute(request)).toMatchObject({
+        ok: true, cacheHit: cached, durationMs: cached ? 350 : 600,
+        result: { kind: 'quantity', unit: 'u', value: 1 },
+      })
+    } finally { spy.mockRestore() }
+  })
+
+  it('shares one CPU budget across cold compilation and guest execution while excluding host loading', async () => {
+    let cpu = 0
+    const create = QuickJS.createSync
+    const spy = vi.spyOn(QuickJS, 'createSync').mockImplementation(options => {
+      const vm = create(options)
+      cpu += 75
+      const compile = vm.compile.bind(vm)
+      vi.spyOn(vm, 'compile').mockImplementation((...args) => {
+        cpu += 30
+        return compile(...args)
+      })
+      let hardened = false
+      const evalBytecode = vm.evalBytecode.bind(vm)
+      vi.spyOn(vm, 'evalBytecode').mockImplementation((...args) => {
+        cpu += hardened ? 30 : 75
+        hardened = true
+        return evalBytecode(...args)
+      })
       return vm
     })
     try {
       const sandbox = new QuickJsOperatorSandbox({ nowMs: FIXED_CLOCK, cpuTimeMs: () => cpu })
       const request = makeRequest(`function evaluate() { return JSON.stringify({ kind: 'quantity', unit: 'u', value: 1 }); }`)
-      expect((await sandbox.execute(request)).ok).toBe(true)
-      armed = true
-      expect(await sandbox.execute({ ...request, operatorId: 'shared-cpu-budget' })).toMatchObject({
+      const outcome = await sandbox.execute(request)
+      expect(outcome).toMatchObject({
         ok: false, reason: 'cpu-budget-exceeded', deterministic: false, cpuTimeMs: 60, interruptTicks: 0,
       })
+      if (!outcome.ok) expect(outcome.detail).toContain('execution')
     } finally { spy.mockRestore() }
   })
 
@@ -471,6 +525,38 @@ describe('QuickJsOperatorSandbox (W5-2a1)', () => {
     const outcome = await sandbox.execute(makeRequest(source))
     expect(outcome).toMatchObject({ ok: false, deterministic: false, reason: 'cpu-budget-exceeded' })
     if (!outcome.ok) expect(outcome.cpuTimeMs).toBeGreaterThan(50)
+  })
+
+  it('rejects real large-source cold compilation with the native thread CPU clock', async () => {
+    const sandbox = new QuickJsOperatorSandbox()
+    const outcome = await sandbox.execute(makeRequest(
+      `${'0;\n'.repeat(400_000)}\nfunction evaluate() { return JSON.stringify({ kind: 'quantity', unit: 'u', value: 1 }); }`,
+      { operatorId: 'large-source-compilation' },
+    ))
+    expect(outcome).toMatchObject({ ok: false, deterministic: false, reason: 'cpu-budget-exceeded', cacheHit: false })
+    if (!outcome.ok) {
+      expect(outcome.cpuTimeMs).toBeGreaterThan(50)
+      expect(outcome.detail).toContain('cold compilation')
+    }
+    expect(sandbox.cachedBytecodeCount).toBe(0)
+  })
+
+  it('keeps host instance loading within the wall-clock watchdog coverage', async () => {
+    let wall = 0
+    const create = QuickJS.createSync
+    const spy = vi.spyOn(QuickJS, 'createSync').mockImplementation(options => {
+      const vm = create(options)
+      wall += 1100
+      return vm
+    })
+    try {
+      const sandbox = new QuickJsOperatorSandbox({ nowMs: () => wall, cpuTimeMs: FIXED_CLOCK })
+      const outcome = await sandbox.execute(makeRequest(`function evaluate() { while (true) {} }`))
+      expect(outcome).toMatchObject({
+        ok: false, deterministic: false, reason: 'wall-clock-timeout', cpuTimeMs: 0, durationMs: 2200,
+      })
+      expect(outcome.interruptTicks).toBeGreaterThan(0)
+    } finally { spy.mockRestore() }
   })
 
   it('uses the independent wide wall-clock watchdog only in interrupt callbacks', async () => {

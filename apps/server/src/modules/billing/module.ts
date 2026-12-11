@@ -208,8 +208,8 @@ export function createBillingModule(options: CreateBillingModuleOptions): Module
           listPrescriptionItems(scope, prescriptionId) {
             return pharmacyPeerRef?.listPrescriptionItems(scope, prescriptionId) ?? []
           },
-          listWithdrawnPrescriptionIds(scope) {
-            return pharmacyPeerRef?.listWithdrawnPrescriptionIds(scope) ?? new Set()
+          listInactivePrescriptionIds(scope) {
+            return pharmacyPeerRef?.listInactivePrescriptionIds(scope) ?? new Set()
           },
           readPrescriptionPaymentState(scope, prescriptionId) {
             return pharmacyPeerRef?.readPrescriptionPaymentState(scope, prescriptionId)

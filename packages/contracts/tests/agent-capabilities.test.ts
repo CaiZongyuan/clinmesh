@@ -230,6 +230,9 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
       'inbound.dead-letter.discard',
     ] as const
     const humanOnlyBlacklistedWriteIds = [
+      'prescription.return',
+      'inpatient.order.return',
+      'inpatient.dispense.return',
       'admin.duty-roster.revoke',
       'admin.duty-roster.set',
       'admin.integration-assessment.confirm',

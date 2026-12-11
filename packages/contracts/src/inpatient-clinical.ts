@@ -36,12 +36,19 @@ export const inpatientExecutionActionInputSchema = z.object({ admissionId: id, e
 export const inpatientDispenseInputSchema = inpatientExecutionActionInputSchema.extend({ lotSelections: z.array(z.object({
   lotId: id, expectedVersion: z.number().int().positive(), quantity: z.number().int().positive().max(100),
 }).strict()).min(1).max(20) })
+export const inpatientOrderReturnResponseSchema = commandResponseSchema(z.object({
+  admissionId: id, orderId: id, orderVersion: z.number().int().positive(), state: z.literal('returned'), cancelledExecutionIds: z.array(id),
+}).strict())
+export const inpatientOrderReturnInputSchema = inpatientOrderReasonInputSchema
+export const inpatientDispenseReturnInputSchema = inpatientOrderReasonInputSchema.extend({
+  executionId: id, expectedExecutionVersion: z.number().int().positive(),
+}).strict()
 export const inpatientChargeReverseInputSchema = z.object({ admissionId: id, chargeId: id, expectedChargeVersion: z.number().int().positive(), reason: z.string().trim().min(1).max(2000) }).strict()
 const inpatientOrderCommonShape = {
   id, admissionId: id, surgeryExecutionId: id.optional(), duration: z.enum(['long','temporary']),
   catalogItemId: id, catalogVersion: z.number().int().positive(), display: z.string(), doseText: z.string(), doseQuantity: z.number().int().positive(),
   unit: z.string(), frequencyCode: z.enum(['QD','BID','TID','QN','PRN','ONCE']), instructions: z.string().trim().min(1).max(500).optional(),
-  state: z.enum(['signed','verified','stop-requested','stopped','completed']),
+  state: z.enum(['signed','verified','stop-requested','stopped','completed','returned']),
   version: z.number().int().positive(), requestVersion: version, signedAt: z.iso.datetime({ offset: true }), signedBy: z.string(),
   organizationId: id, verifiedAt: z.iso.datetime({ offset: true }).optional(), stoppedAt: z.iso.datetime({ offset: true }).optional(),
   stopReason: z.string().trim().min(1).max(2000).optional(),

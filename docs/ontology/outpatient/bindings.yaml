@@ -617,6 +617,18 @@ operations:
     testRefs:
       - apps/server/tests/shared-payment-collection-http.test.ts
 
+  - ontologyId: BEH-RX-RETURN
+    operationId: prescription.return
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/orders-and-pharmacy.md
+      anchor: "下游退回与新组重签"
+    sourceRefs:
+      - path: apps/server/src/modules/pharmacy/application/outpatient-prescription-service.ts
+    testRefs:
+      - apps/server/tests/w3-15-downstream-return.test.ts
+
   - ontologyId: BEH-RX-REVIEW
     operationId: prescription.review
     status: implemented
