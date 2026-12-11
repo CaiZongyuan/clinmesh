@@ -1,3 +1,4 @@
+import { finishInpatientDraftSelection } from './inpatient-changeset.fixture.ts'
 import { randomUUID } from 'node:crypto'
 import type { Page } from '@playwright/test'
 import { fhirResourceSchema } from '@clinmesh/contracts/fhir'
@@ -221,11 +222,14 @@ export async function runInpatientExamination(
   const composer = page.getByRole('dialog', { name: '开立住院检查', exact: true })
   await composer.getByRole('button', { name: '功能检查', exact: true }).click()
   for (const name of names) await composer.getByRole('button', { name: `选择${name}`, exact: true }).click()
-  for (const input of await composer.getByRole('textbox', { name: '检查指征', exact: true }).all())
-    await input.fill('住院心功能评估')
-  await composer.getByRole('button', { name: '开立所选功能检查（2）', exact: true }).click()
-  await expect(composer.getByText('已成功开立 2 项', { exact: true })).toBeVisible()
-  await composer.getByRole('button', { name: '关闭', exact: true }).click()
+  const indications = composer.getByRole('textbox', { name: '检查指征', exact: true })
+  await expect(indications).toHaveCount(2)
+  for (const input of await indications.all()) await input.fill('住院心功能评估')
+  await finishInpatientDraftSelection(page, 2)
+  await expect(composer).toHaveCount(0)
+  const issued = inpatientInvestigationsSchema.parse(await (await page.request.get(app.origin + path + '/investigations')).json())
+  expect(issued.examinationRequests).toHaveLength(2)
+  expect(issued.examinationRequests.every(request => request.status === 'issued')).toBe(true)
   await signInExaminationRole(page, app, 'ward-nurse')
   await workspace(true)
   const dispatch = page.getByRole('region', { name: '集中送检', exact: true })
