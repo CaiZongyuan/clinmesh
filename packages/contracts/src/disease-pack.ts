@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { diseasePackComparisonDeclarationSchema, diseasePackComparisonResultSchema, type DiseasePackComparisonDeclaration } from './disease-pack-operators.ts'
 import {
   clinicalFactCategorySchema,
   clinicalFactLedgerSchema,
@@ -411,6 +412,7 @@ export type DiseasePackReferenceDependency = z.infer<typeof diseasePackReference
 
 function validateManifestRelationsAndSlots(
   manifest: {
+    readonly comparisons?: readonly DiseasePackComparisonDeclaration[] | undefined
     readonly exclusiveSlots?: readonly DiseasePackExclusiveSlot[] | undefined
     readonly id: string
     readonly operators: readonly DiseasePackOperatorDeclaration[]
@@ -438,6 +440,15 @@ function validateManifestRelationsAndSlots(
       })
     }
     seenEntryFiles.add(op.entryFile)
+  }
+
+  const seenComparisons = new Set<string>()
+  for (const comparison of manifest.comparisons ?? []) {
+    const operator = manifest.operators.find(op => op.id === comparison.operatorRef.id && op.version === comparison.operatorRef.version)
+    if (seenComparisons.has(comparison.id) || operator?.outputKind !== 'comparison') {
+      ctx.addIssue({ code: 'custom', message: 'Comparison IDs must be unique and reference a declared comparison operator', path: ['comparisons'] })
+    }
+    seenComparisons.add(comparison.id)
   }
 
   const seenSlots = new Set<string>()
@@ -474,6 +485,7 @@ function validateManifestRelationsAndSlots(
 }
 
 const diseasePackManifestCoreFields = {
+  comparisons: z.array(diseasePackComparisonDeclarationSchema).max(32).optional(),
   dependencies: z.array(diseasePackDependencySchema).max(32).default([]),
   formatVersion: z.literal(DISEASE_PACK_FORMAT_VERSION),
   id: diseasePackSlugSchema,
@@ -1279,20 +1291,6 @@ export const diseasePackTaskReadinessResultSchema = z.object({
 }).strict()
 export type DiseasePackTaskReadinessResult = z.infer<typeof diseasePackTaskReadinessResultSchema>
 
-export const followUpLdlSummarySchema = z.object({
-  atGoal: z.boolean(),
-  baselineFactId: z.string().min(1),
-  baselineLdlMmolL: z.number().finite().positive(),
-  baselineMeasuredAt: dt,
-  comparisonTextZh: nonEmptyText,
-  deltaMmolL: z.number().finite(),
-  latestFactId: z.string().min(1),
-  latestLdlMmolL: z.number().finite().positive(),
-  latestMeasuredAt: dt,
-  targetLdlMmolL: z.number().finite().positive(),
-}).strict()
-export type FollowUpLdlSummary = z.infer<typeof followUpLdlSummarySchema>
-
 export const diseasePackMatchedConditionSchema = z.object({
   basedOnFactVersions: z.array(clinicalPromptFactVersionRefSchema).max(16),
   descriptionZh: nonEmptyText,
@@ -1310,7 +1308,7 @@ export const diseasePackRuntimeEntrySchema = z.object({
   degradation: diseasePackDegradationStateSchema.optional(),
   exited: z.boolean().optional(),
   exitReasonZh: nonEmptyText.nullable().optional(),
-  followUpLdlSummary: followUpLdlSummarySchema.nullable().optional(),
+  comparisons: z.array(diseasePackComparisonResultSchema).max(32).optional(),
   forbiddenActions: z.array(boundedCode),
   localizations: hospitalOverlayLocalizationsSchema,
   manualOverride: z.enum(['enabled', 'disabled']).nullable(),

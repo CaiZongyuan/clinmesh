@@ -213,6 +213,11 @@ describe('DSAP Exam Runner, 8 Public Traps, 5-Layer Attribution, Activation Gate
 
     const coronaryRun = report.packRuns.find(r => r.packId === 'coronary-cad')!
     expect(coronaryRun.passed).toBe(true)
+    expect(coronaryRun.caseResults.find(result => result.caseId === 'coronary-pci-preop-creatinine-gate')?.observed?.operatorChecks).toEqual([{
+      operatorId: 'ldl-comparison', operatorVersion: 1,
+      expected: { kind: 'unavailable', reason: 'insufficient-input' },
+      actual: { kind: 'unavailable', reason: 'insufficient-input' }, passed: true,
+    }])
     expect(coronaryRun.categoriesCovered).toEqual(expect.arrayContaining([
       'standard-mild',
       'inpatient-severe',

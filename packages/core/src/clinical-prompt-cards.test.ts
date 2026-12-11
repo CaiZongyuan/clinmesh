@@ -382,6 +382,37 @@ function makeCard(overrides: Partial<ClinicalPromptCard> = {}): ClinicalPromptCa
 }
 
 describe('ClinicalPromptCard core engine', () => {
+  it('通用比较接受最长包标识、声明标识与单位，并拒绝归属其他包的结果', () => {
+    const packId = 'p'.repeat(64)
+    const declarationId = 'd'.repeat(64)
+    const unit = 'u'.repeat(64)
+    const effective = makeEffectivePack(packId, { knowledgeSnapshots: [], ruleOutChecklist: [], riskTags: [], stages: [{
+      id: 'synthetic-stage', titleZh: '合成阶段', order: 0, orderSetIds: [], taskIds: [], questionnaireItemCodes: [], topicIds: [],
+      entryCondition: { kind: 'fact', category: 'diagnosis', itemCodes: ['I25'], presence: 'present' },
+    }] })
+    effective.pack = validateAndParseDiseasePack({ ...effective.pack, manifest: { ...effective.pack.manifest,
+      comparisons: [{ id: declarationId, itemCode: 'synthetic-marker', labelZh: '合成指标', operatorRef: { id: 'compare', version: 1 } }],
+      operators: [{ id: 'compare', version: 1, outputKind: 'comparison', entryFile: 'operators/compare.js', inputCategories: ['laboratory'], maxInputFacts: 20, params: [], sha256: SHA_B }],
+    } })
+    const entry: DiseasePackRuntimeEntry = {
+      activationReason: 'trigger-matched', activationStatus: 'active', allowedTools: [], currentStageId: null, forbiddenActions: [],
+      localizations: {}, manualOverride: null, manualOverrideVersion: 0, matchedInapplicableIds: [], matchedInapplicables: [], matchedTriggerIds: [], matchedTriggers: [],
+      packId, packType: 'full', readinessTasks: [], recognitionCard: null, specialty: 'synthetic', stages: [], status: 'active', titleEn: 'Synthetic', titleZh: '合成包', version: effective.pack.manifest.version,
+      comparisons: [{ declarationId, packId, packVersion: effective.pack.manifest.version, contentHash: effective.contentHash, operatorId: 'compare', operatorVersion: 1,
+        basedOnFactVersions: [{ factId: 'old', recordId: 'old', recordType: 'Observation', recordVersion: '1' }, { factId: 'new', recordId: 'new', recordType: 'Observation', recordVersion: '2' }],
+        result: { kind: 'comparison', itemCode: 'synthetic-marker', unit, delta: 1,
+          baseline: { factId: 'old', measuredAt: '2026-08-20T00:00:00Z', value: 1 }, latest: { factId: 'new', measuredAt: '2026-08-24T00:00:00Z', value: 2 } },
+      }],
+    }
+    const build = () => buildTimingPromptCards({ asOf: '2026-08-24T09:00:00Z', evaluatedPacks: [{ effective, entry, vocabulary: PUBLIC_CONCEPT_VOCABULARY }], ledger: makeLedger([]), subjectKind: 'outpatient', timing: 'encounter-open' }).cards
+      .filter(card => card.category === 'longitudinal-comparison')
+    const cards = build()
+    expect(cards).toHaveLength(1)
+    expect(cards[0]!.cardId.length).toBeLessThanOrEqual(128)
+    expect(cards[0]!.longitudinalComparison?.operatorResult?.result.unit).toBe(unit)
+    entry.comparisons![0]!.packId = 'other-pack'
+    expect(build()).toEqual([])
+  })
   it('filters all 5 deterministic safety violation classes without LLM calls', () => {
     const packA = makeEffectivePack('synthetic-pack-a')
     const externalUnverified = makeFact({

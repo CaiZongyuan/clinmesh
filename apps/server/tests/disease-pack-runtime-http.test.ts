@@ -281,6 +281,83 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
     return id
   }
 
+  it.each(['outpatient', 'inpatient'] as const)('规范化并重放 %s 已提交的旧版 LDL 专病包启停回执', async (kind) => {
+    const { fixture } = await setupRuntimeWithSyntheticPack()
+    const subject = kind === 'outpatient'
+      ? await startOutpatientVisitForDoctor(fixture)
+      : await fixture.preparePciAdmission([])
+    const encounterId = 'encounterId' in subject ? subject.encounterId : subject.admissionId
+    const path = 'caseId' in subject
+      ? `/api/his/v1/outpatient/cases/${subject.caseId}`
+      : subject.path
+    const role = kind === 'outpatient' ? 'doctor' : 'inpatient-doctor'
+    const now = Date.parse(currentVirtualTime(fixture))
+    const baselineMeasuredAt = new Date(now - 2 * 86_400_000).toISOString()
+    const latestMeasuredAt = new Date(now - 86_400_000).toISOString()
+    const baselineFactId = insertLocalObservation(fixture, {
+      code: '13457-7', display: 'LDL-C', effectiveAt: baselineMeasuredAt,
+      encounterId, patientId: subject.patientId, unit: 'mmol/L', value: 3.6,
+    })
+    const latestFactId = insertLocalObservation(fixture, {
+      code: '13457-7', display: 'LDL-C', effectiveAt: latestMeasuredAt,
+      encounterId, patientId: subject.patientId, unit: 'mmol/L', value: 1.25,
+    })
+    const togglePath = `${path}/disease-packs/coronary-cad/toggle`
+    const key = randomUUID()
+    const body = { expectedVersion: 0, overrideMode: 'enabled' }
+    const committed = await parsePciResponse(diseasePackToggleResponseSchema, await fixture.request(role, togglePath, body, key))
+    expect(committed.data.manualOverrideVersion).toBe(1)
+    expect(committed.data).not.toHaveProperty('followUpLdlSummary')
+    const legacySummary = {
+      atGoal: true, baselineFactId, baselineLdlMmolL: 3.6, baselineMeasuredAt,
+      comparisonTextZh: 'LDL-C 从 3.6 降至 1.25 mmol/L', deltaMmolL: -2.35,
+      latestFactId, latestLdlMmolL: 1.25, latestMeasuredAt, targetLdlMmolL: 1.4,
+    }
+    const legacyResponse = { ...committed, data: { ...committed.data, followUpLdlSummary: legacySummary } }
+    const persisted = JSON.stringify(legacyResponse)
+    const updateReceipt = fixture.runtime.database.driver.prepare(`
+      UPDATE command_receipt SET response_json = ?
+      WHERE workspace_id = 'workspace-demo' AND epoch = ? AND idempotency_key = ? AND status = 'completed'
+    `)
+    expect(updateReceipt.run(persisted, currentEpoch(fixture), key).changes).toBe(1)
+    const changed = await parsePciResponse(diseasePackToggleResponseSchema, await fixture.request(role, togglePath, {
+      expectedVersion: 1, overrideMode: 'disabled',
+    }))
+    expect(changed.data.manualOverrideVersion).toBe(2)
+    await fixture.restart()
+
+    const replay = await fixture.request(role, togglePath, body, key)
+    expect(replay.status).toBe(200)
+    expect(diseasePackToggleResponseSchema.parse(await replay.json())).toEqual(committed)
+    const current = await fixture.read(role, `${path}/disease-packs`, diseasePackRuntimeBundleSchema)
+    expect(current.packs.find(pack => pack.packId === 'coronary-cad')).toMatchObject({
+      manualOverride: 'disabled', manualOverrideVersion: 2,
+    })
+    const stored = fixture.runtime.database.driver.prepare(`
+      SELECT response_json FROM command_receipt WHERE workspace_id = 'workspace-demo' AND epoch = ? AND idempotency_key = ?
+    `).get(currentEpoch(fixture), key)
+    expect(stored).toEqual({ response_json: persisted })
+
+    const replaceReceipt = (data: unknown) => fixture.runtime.database.driver.prepare(`
+      UPDATE command_receipt SET response_json = ?
+      WHERE workspace_id = 'workspace-demo' AND epoch = ? AND idempotency_key = ?
+    `).run(JSON.stringify({ ...committed, data }), currentEpoch(fixture), key)
+    for (const followUpLdlSummary of [null, { ...legacySummary, comparisonTextZh: '旧'.repeat(1000) }]) {
+      replaceReceipt({ ...committed.data, followUpLdlSummary })
+      const nullableReplay = await fixture.request(role, togglePath, body, key)
+      expect(nullableReplay.status).toBe(200)
+      expect(diseasePackToggleResponseSchema.parse(await nullableReplay.json())).toEqual(committed)
+    }
+    for (const data of [
+      { ...legacyResponse.data, followUpLdlSummary: { ...legacySummary, atGoal: 'true' } },
+      { ...legacyResponse.data, followUpLdlSummary: { ...legacySummary, unexpected: true } },
+      { ...legacyResponse.data, unexpected: true },
+    ]) {
+      replaceReceipt(data)
+      expect((await fixture.request(role, togglePath, body, key)).status).toBe(400)
+    }
+  })
+
   it('accepts open slugs in contracts, validates unregistered topics/templates cleanly (404), and rejects executable pack files', async () => {
     expect(guidelineTopicIdSchema.parse('synthetic-custom-topic-01')).toBe('synthetic-custom-topic-01')
     expect(orderSetTemplateIdSchema.parse('synthetic-custom-orderset-01')).toBe('synthetic-custom-orderset-01')

@@ -175,6 +175,7 @@ async function createFixtureV2PackDir(options: {
 async function bootTestRuntime(options?: {
   readonly diseasePackDirs?: readonly string[] | undefined
   readonly databasePath?: string | undefined
+  readonly includeBuiltinPacks?: boolean | undefined
   readonly demoPassword?: string | undefined
 }) {
   const dir = await mkdtemp(join(tmpdir(), 'clinmesh-w5-2a1-rt-'))
@@ -192,7 +193,7 @@ async function bootTestRuntime(options?: {
     databasePath,
     demoPassword,
     ...(options?.diseasePackDirs === undefined ? {} : { diseasePackDirs: options.diseasePackDirs }),
-    includeBuiltinDraftDiseasePacks: false,
+    includeBuiltinDraftDiseasePacks: options?.includeBuiltinPacks ?? false,
     migrationMode: 'apply',
     skipStartupExamVerification: true,
     trustedOrigins: [origin],
@@ -273,6 +274,57 @@ function makeSyntheticClinicalFact(overrides: Partial<ClinicalFact> = {}): Clini
 }
 
 describe('平台与包算子统一宿主入口 (W5-2a2)', () => {
+  it('冠心病包在真实沙箱中比较规范化血脂，保留最早与最新事实且不默认判达标', async () => {
+    const { actor, runtime, scenario } = await bootTestRuntime({ includeBuiltinPacks: true })
+    const patientId = uuidv7()
+    runtime.fhir.create(scenario, { resourceType: 'Patient', id: patientId })
+    for (const [id, code, value, unit, effectiveDateTime] of [
+      ['baseline', '1700303A', 139.212, 'mg/dL', '2026-12-01T00:00:00Z'],
+      ['latest', '13457-7', 1.25, 'mmol/L', '2026-12-02T00:00:00Z'],
+    ] as const) runtime.fhir.create(scenario, {
+      resourceType: 'Observation', id, status: 'final', category: [{ coding: [{ code: 'laboratory' }] }],
+      code: { coding: [{ code, display: 'LDL-C', system: 'http://loinc.org' }] }, subject: { reference: `Patient/${patientId}` },
+      effectiveDateTime, valueQuantity: { value, unit },
+    })
+    const effective = runtime.workflow.diseasePacks.registry.getEffective('coronary-cad')
+    const request = { context: actor, patientId, asOf: '2026-12-03T00:00:00Z', packId: 'coronary-cad', packVersion: effective.pack.manifest.version, operatorId: 'ldl-comparison', operatorVersion: 1 }
+    const result = await runtime.clinicalEvidence.executePackOperator(request)
+    expect(result).toMatchObject({
+      kind: 'comparison', itemCode: '13457-7', unit: 'mmol/L', delta: -2.35,
+      baseline: { value: 3.6, measuredAt: '2026-12-01T00:00:00.000Z' },
+      latest: { value: 1.25, measuredAt: '2026-12-02T00:00:00.000Z' },
+    })
+    expect(await runtime.clinicalEvidence.executePackOperator(request)).toEqual(result)
+    expect(result).not.toHaveProperty('atGoal')
+    expect(result).not.toHaveProperty('targetLdlMmolL')
+  })
+  it('比较以纪元时间排序并以事实编号决胜；同一时点、无值和不可比较单位均不能补足第二时点', async () => {
+    const { actor, runtime, scenario } = await bootTestRuntime({ includeBuiltinPacks: true })
+    const patientId = uuidv7()
+    runtime.fhir.create(scenario, { resourceType: 'Patient', id: patientId })
+    const add = (id: string, effectiveDateTime: string, value: number, unit = 'mmol/L') => {
+      runtime.fhir.create(scenario, { resourceType: 'Specimen', id, status: 'available', subject: { reference: `Patient/${patientId}` } })
+      return runtime.fhir.create(scenario, {
+        resourceType: 'Observation', id, status: 'final', category: [{ coding: [{ code: 'laboratory' }] }],
+        code: { coding: [{ code: '13457-7', display: 'LDL-C', system: 'http://loinc.org' }] }, subject: { reference: `Patient/${patientId}` },
+        specimen: { reference: `Specimen/${id}` }, effectiveDateTime, valueQuantity: { value, unit },
+      })
+    }
+    add('tie-b', '2026-12-01T08:00:00+08:00', 3.6)
+    add('tie-a', '2026-12-01T00:00:00Z', 3.6)
+    add('wrong-unit', '2026-12-02T00:00:00Z', 8, 'unknown-unit')
+    runtime.fhir.create(scenario, {
+      resourceType: 'Observation', id: 'no-value', status: 'final', category: [{ coding: [{ code: 'laboratory' }] }],
+      code: { coding: [{ code: '13457-7', system: 'http://loinc.org' }] }, subject: { reference: `Patient/${patientId}` }, effectiveDateTime: '2026-12-02T00:00:00Z',
+    })
+    const request = { context: actor, patientId, asOf: '2026-12-03T00:00:00Z', packId: 'coronary-cad', packVersion: runtime.workflow.diseasePacks.registry.getEffective('coronary-cad').pack.manifest.version, operatorId: 'ldl-comparison', operatorVersion: 1 }
+    expect(await runtime.clinicalEvidence.executePackOperator(request)).toEqual({ kind: 'unavailable', reason: 'insufficient-input' })
+    add('follow-a', '2026-12-02T01:00:00+01:00', 1.25)
+    add('follow-z', '2026-12-02T00:00:00Z', 1.25)
+    const result = await runtime.clinicalEvidence.executePackOperator(request)
+    expect(result).toMatchObject({ kind: 'comparison', baseline: { factId: expect.stringContaining('tie-a'), value: 3.6 }, latest: { factId: expect.stringContaining('follow-z'), value: 1.25 }, delta: -2.35 })
+  })
+
   it('趋势先选择目标项目，再按上限截取，2000 条较新的其他项目不能挤掉目标点', async () => {
     const { actor, runtime, scenario } = await bootTestRuntime()
     const patientId = uuidv7()

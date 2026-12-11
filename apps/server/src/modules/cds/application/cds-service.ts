@@ -486,7 +486,7 @@ export class CdsService implements CdsPort {
     context: ActorContext,
     admissionId: string,
     query: Record<string, string>,
-  ): ClinicalPromptBundle {
+  ): Promise<ClinicalPromptBundle> {
     const promptCards = this.#requirePromptCards()
     const inpatientHost = promptCards.inpatientHost
     if (inpatientHost === undefined) {

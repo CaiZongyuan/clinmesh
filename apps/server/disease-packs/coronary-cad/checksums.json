@@ -6,7 +6,7 @@
     },
     {
       "path": "data/exam-suite.json",
-      "sha256": "3047ea837486e46d770794ebf718ff151877f636dc7cabc201ca2d3a1bbb0096"
+      "sha256": "686137315932e42fb65525dd6bd143b257d9bf33376c70c7e36e2aeb228e8ede"
     },
     {
       "path": "data/follow-up-protocols.json",
@@ -43,6 +43,10 @@
     {
       "path": "data/vocabulary.json",
       "sha256": "17d6c01c91034dcfc4e211097ebcaf49c68688523f441c1cfb34bc68ada30f22"
+    },
+    {
+      "path": "operators/ldl-comparison-v1.js",
+      "sha256": "02d78b79b419b13e5d6f5f3c3b149dbde73d2b8f034af9d359af657ae54969c9"
     }
   ]
 }

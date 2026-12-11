@@ -1,8 +1,14 @@
 {
-  "schemaVersion": 1,
   "packs": {
-    "coronary-cad": [],
+    "coronary-cad": [
+      {
+        "id": "ldl-comparison",
+        "implementationSha256": "02d78b79b419b13e5d6f5f3c3b149dbde73d2b8f034af9d359af657ae54969c9",
+        "version": 1
+      }
+    ],
     "familial-hypercholesterolemia": [],
     "t2dm-renal-care": []
-  }
+  },
+  "schemaVersion": 1
 }

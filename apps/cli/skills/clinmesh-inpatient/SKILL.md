@@ -290,6 +290,8 @@ clinmesh inpatient clinical-prompts dismiss --input @inpatient-clinical-prompt-d
 
 专科提示使用 `timing=action` 与包声明的 `actionContext`（已登记 `actionId` 和精确 `contextKey`），HTTP 查询将该对象编码为 JSON；普通生命周期仍使用 `encounter-open`、`order-draft-select`、`order-sign`、`encounter-complete`、`discharge`、`report-arrived`。未登记动作、错主体、未声明或不匹配上下文返回 `INVALID_INPUT`；上下文不授予写权限。PCI 业务质控 gate 与硬拦截不受包启停影响。忽略动作卡时携带同一上下文；历史卡和审计保留原引用，旧 `pci-plan` 写请求仅可用原幂等键恢复已有回执，不能发起新写入。
 
+`disease-packs list` 的 `comparisons` 与 `clinical-prompts get` 在 `encounter-open` / `report-arrived` 返回的 `longitudinalComparison.operatorResult` 是包声明驱动的通用 `comparison`：核对 `baseline` / `latest` 的数值、测量时间、共同 `unit` 与 `delta`，并保留包/包版本、`contentHash`、算子版本及 `basedOnFactVersions`。无声明、有效时点不足、单位不可比较或算子故障时不产出比较；仅展示数值与变化，不推断目标或达标，不覆盖医生签批目标。
+
 `clinical-prompts dismiss` 支持可选字段 `ruleOutItemId`（按单条排雷清单项忽略并保持父提示卡处于 `active` 状态，需在 `includeDismissed=true` 下查看已忽略项详情）以及乐观并发字段 `expectedAuditId`（已忽略项再次覆盖须传入当前 `auditId`，否则返回 `409`）；`clinical-prompts get` 仅返回拦截审计计数 `blockedAuditCount`（不回传被拦截卡名或详情），低危免检评分卡通过 `skippableItemCodes` 结构化声明可免检项目编码，且 `ruleOutItems` 携带可选声明/条件提示 `noteZh` 及最近一次部分或已完成结果摘要 `latestResult`（含数值、正常/异常与时间）。
 
 ## 单次耗材预计、工作稿与整批确认
