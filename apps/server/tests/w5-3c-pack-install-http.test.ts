@@ -14,7 +14,7 @@ import { serializeDiseasePackSigningPayload } from '@clinmesh/core/disease-pack'
 import { assembleDiseasePackArtifact, CLINICAL_EVIDENCE_PORT, DISEASE_PACK_EXAM_SCORER_PORT, ClinicalEvidenceService, DiseasePackInstallService, DiseasePackRegistry, DiseasePackTrustStore, readDiseasePackArchiveFile, type LoadedDiseasePackArtifact } from '../src/modules/clinical-evidence/index.ts'
 import { runCli } from '../../cli/src/cli.ts'
 import { createRuntimeDependencies } from '../../cli/src/runtime.ts'
-import { createClinMeshRuntime, type CreateClinMeshRuntimeOptions } from '../src/runtime.ts'
+import { createClinMeshRuntime, type CreateClinMeshSliceRuntimeOptions } from '../src/runtime.ts'
 import { WorkspaceRepository } from '../src/kernel/index.ts'
 import { backupDatabase, canonicalStateHash, expectedSchemaVersion, openClinMeshDatabase, restoreDatabase } from '../src/infrastructure/sqlite/database.ts'
 import { initializeLiveWorld } from '../src/live-init.ts'
@@ -50,7 +50,7 @@ async function archive(artifact: LoadedDiseasePackArtifact) {
   for await (const chunk of createTar({ cwd: root, gzip: true, portable: true, noMtime: true }, [...artifact.files.keys()])) chunks.push(Buffer.from(chunk))
   return Buffer.concat(chunks).toString('base64')
 }
-async function open(root = directory(), trustStore = new DiseasePackTrustStore(), worldMode: 'sandbox' | 'live' = 'sandbox', extra: Partial<CreateClinMeshRuntimeOptions> = {}) {
+async function open(root = directory(), trustStore = new DiseasePackTrustStore(), worldMode: 'sandbox' | 'live' = 'sandbox', extra: Partial<CreateClinMeshSliceRuntimeOptions> = {}) {
   if (worldMode === 'live' && !existsSync(join(root, 'main.sqlite'))) await initializeLiveWorld({ databasePath: join(root, 'main.sqlite'), adminEmail: 'admin@synthetic.example', adminDisplayName: '合成管理员', adminPassword: password })
   const runtime = await createClinMeshRuntime({
     databasePath: join(root, 'main.sqlite'), authBaseUrl: 'http://localhost', authSecret: 'synthetic-auth-secret-841',

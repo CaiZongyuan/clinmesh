@@ -1,7 +1,7 @@
 {
   "platformVersion": "0.0.0",
   "packs": {
-    "coronary-cad": "47bbea9d434f691a95456e68b63163e611bd8f3a8d418fa81892fcb5eb623b9e",
+    "coronary-cad": "d7bcf887b9ddfd7f07f82f9066110efacce2437260f0fc280088d1ff99f71ce7",
     "familial-hypercholesterolemia": "7060efa5d18b2736965c4ac348fdf6595a1e396b7b485a91d683b2ab936d87a3",
     "t2dm-renal-care": "e4bba283c889116eaf54944a3a525f6d721f2cffac5b8bbed7a72c56157a2e24"
   }

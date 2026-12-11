@@ -669,7 +669,11 @@ export function createClinicalEvidenceModule(
               selfAssembledService.setExternalEvidenceSource(resolvedExternalEvidence)
             }
           }
-          await packInstall?.preinstallBuiltins()
+          const hasInstallExam = !isInjectedClinicalEvidenceOptions(options) && (
+            options.artifactExam !== undefined
+            || (options.createExamHarness !== undefined && startContext.ports.has(DISEASE_PACK_EXAM_SCORER_PORT))
+          )
+          if (hasInstallExam) await packInstall?.preinstallBuiltins()
           const shouldVerify = isInjectedClinicalEvidenceOptions(options)
             ? options.verifyStartupActivePacks === true
             : (options.verifyStartupActivePacks ?? (options.skipStartupExamVerification !== true))

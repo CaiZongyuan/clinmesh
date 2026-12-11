@@ -43,6 +43,7 @@ import {
   ExternalReportPatientUnmatchedError,
   FHIR_ATTACHMENT_SHA256_EXTENSION_URL,
   createClinicalEvidenceModule,
+  encodeDiseasePackArchive,
   expectedSystemActorIdForReportCategory,
   readDiseasePackDirectory,
   type ClinicalEvidencePort,
@@ -397,6 +398,20 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
     while (cleanups.length > 0) {
       await cleanups.pop()!()
     }
+  })
+
+  it('未配置隔离考场的直接模块装配可启动，延后预装且显式安装仍拒绝能力缺失', async () => {
+    const runtime = await bootMinimalRuntime(cleanups)
+    expect(runtime.database.driver.prepare('SELECT count(*) AS count FROM disease_pack_version').get()).toEqual({ count: 0 })
+    const cookie = await runtime.signIn('admin@demo.clinmesh.local')
+    const artifact = readDiseasePackDirectory(fileURLToPath(new URL('../disease-packs/familial-hypercholesterolemia', import.meta.url)))
+    const response = await runtime.app.request('/api/his/v1/admin/disease-packs/install', {
+      method: 'POST', headers: { cookie, origin: ORIGIN, 'content-type': 'application/json', 'idempotency-key': 'missing-install-exam', 'x-clinmesh-practitioner-role': 'practitioner-role-administrator' },
+      body: JSON.stringify({ archiveBase64: Buffer.from(await encodeDiseasePackArchive(artifact)).toString('base64') }),
+    })
+    expect(response.status, await response.clone().text()).toBe(409)
+    expect(apiErrorSchema.parse(await response.json()).error.code).toBe('EXAM_HARNESS_UNAVAILABLE')
+    expect(runtime.database.driver.prepare('SELECT count(*) AS count FROM disease_pack_version').get()).toEqual({ count: 0 })
   })
 
   it('applies migration 0142 with exact DDL constraints, registers authoritative clinical-evidence ownership, and keeps canonicalStateHash identical across fresh, upgrade, and backup/restore paths', async () => {

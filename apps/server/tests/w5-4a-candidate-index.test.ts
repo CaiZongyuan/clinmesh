@@ -124,7 +124,7 @@ describe('W5-4a 确定性候选声明查询', () => {
     const changes = runtime.database.driver.prepare('SELECT total_changes() AS count').get()
     const result = port.findTriggerCandidates({ context, scope: { kind: 'hospital' }, ledger: ledger([fact()]) })
     expect(result).toMatchObject([{
-      packId: 'coronary-cad', version: '2026-12-10.r4',
+      packId: 'coronary-cad', version: '2026-12-11.r1',
       contentHash: runtime.diseasePacks.registry.getEffective('coronary-cad').contentHash,
       matchedTriggerIds: ['acute-chest-pain-workup'],
       evaluation: { status: 'applicable', matchedTriggerIds: ['acute-chest-pain-workup'],
