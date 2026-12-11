@@ -338,7 +338,12 @@ interface PromptSubject {
   patientId: string
 }
 
-type PreparedComparisonResults = ReadonlyMap<string, ReadonlyMap<string, readonly DiseasePackComparisonResult[]>>
+type PreparedPromptComparison = {
+  comparisonsByPack: ReadonlyMap<string, readonly DiseasePackComparisonResult[]>
+  ledger: ClinicalFactLedger
+  runtimeSummary: ReturnType<ClinicalEvidenceDiseasePackRuntimePort['activeRuntimeSummaryForSubject']>
+}
+type PreparedComparisonResults = ReadonlyMap<string, PreparedPromptComparison>
 
 export class ClinicalPromptCardService {
   readonly #clinicalQuality: ClinicalQualityService
@@ -1459,6 +1464,7 @@ export class ClinicalPromptCardService {
     ledger: ClinicalFactLedger,
     asOf: string,
     verificationCache?: RequestGuidelineReadCache,
+    runtimeSummary?: PreparedPromptComparison['runtimeSummary'],
   ): {
     evaluatedPacks: EvaluatedPackForPromptBuild[]
     retiredClaimIds: Set<string>
@@ -1466,7 +1472,7 @@ export class ClinicalPromptCardService {
     snapshotVersionsByPackId: Map<string, string>
   } {
     const encounterMap = this.#diseasePacks.resolvePatientEncounterMap(context, subject.patientId)
-    const runtimeBundle = this.#diseasePacks.activeRuntimeSummaryForSubject(context, subject, asOf, ledger)
+    const runtimeBundle = runtimeSummary ?? this.#diseasePacks.activeRuntimeSummaryForSubject(context, subject, asOf, ledger)
     const entriesByPackId = new Map<string, DiseasePackRuntimeEntry>(
       runtimeBundle.entries.map(entry => [entry.packId, entry]),
     )
@@ -1805,19 +1811,23 @@ export class ClinicalPromptCardService {
   }
 
   async #prepareComparisonResults(context: ActorContext, subject: PromptSubject, query: ClinicalPromptReadQuery, virtualNow: string): Promise<PreparedComparisonResults> {
-    const results = new Map<string, ReadonlyMap<string, readonly DiseasePackComparisonResult[]>>()
+    const results = new Map<string, PreparedPromptComparison>()
     if (query.timing !== undefined && query.timing !== 'encounter-open' && query.timing !== 'report-arrived') return results
     const times = new Set([query.asOf ?? virtualNow, ...(query.reevaluateWithLatestKnowledge === true ? [virtualNow] : [])])
     for (const asOf of times) {
       const ledger = this.#factLedger.buildInternalLedger(context, subject, { asOf, includeSuperseded: false })
       const summary = this.#diseasePacks.activeRuntimeSummaryForSubject(context, subject, asOf, ledger)
-      results.set(asOf, await this.#diseasePacks.evaluateComparisonResults(context, subject, asOf, summary.entries, ledger))
+      results.set(asOf, {
+        comparisonsByPack: await this.#diseasePacks.evaluateComparisonResults(context, subject, asOf, summary.entries, ledger),
+        ledger,
+        runtimeSummary: summary,
+      })
     }
     return results
   }
 
   #evaluateSingleSnapshotPass(input: {
-    comparisonsByPack?: ReadonlyMap<string, readonly DiseasePackComparisonResult[]> | undefined
+    preparedComparison?: PreparedPromptComparison | undefined
     asOf: string
     context: ActorContext
     historicalAsOf?: boolean | undefined
@@ -1840,14 +1850,14 @@ export class ClinicalPromptCardService {
     snapshotVersionsByPackId: Map<string, string>
   } {
     const verificationCache = input.verificationCache ?? new Map()
-    const ledger = this.#factLedger.buildInternalLedger(input.context, input.subject, {
+    const ledger = input.preparedComparison?.ledger ?? this.#factLedger.buildInternalLedger(input.context, input.subject, {
       asOf: input.asOf,
       includeSuperseded: false,
     })
     const encounterMap = this.#diseasePacks.resolvePatientEncounterMap(input.context, input.subject.patientId)
-    const { evaluatedPacks } = this.#evaluatePacksForSubject(input.context, input.subject, ledger, input.asOf, verificationCache)
+    const { evaluatedPacks } = this.#evaluatePacksForSubject(input.context, input.subject, ledger, input.asOf, verificationCache, input.preparedComparison?.runtimeSummary)
     for (const pack of evaluatedPacks) {
-      const comparisons = input.comparisonsByPack?.get(pack.entry.packId)
+      const comparisons = input.preparedComparison?.comparisonsByPack.get(pack.entry.packId)
       if (comparisons !== undefined) pack.entry = { ...pack.entry, comparisons: [...comparisons] }
     }
     const medicationCatalog = input.medicationCatalog ?? this.#buildMedicationCatalog(input.context)
@@ -2024,7 +2034,7 @@ export class ClinicalPromptCardService {
     const isHistoricalReadOnly = query.asOf !== undefined
     const verificationCache: RequestGuidelineReadCache = new Map()
     const baseline = this.#evaluateSingleSnapshotPass({
-      comparisonsByPack: comparisons?.get(baselineAsOf),
+      preparedComparison: comparisons?.get(baselineAsOf),
       asOf: baselineAsOf,
       context,
       historicalAsOf: isHistoricalReadOnly,
@@ -2049,7 +2059,7 @@ export class ClinicalPromptCardService {
 
     if (query.reevaluateWithLatestKnowledge === true) {
       const latest = this.#evaluateSingleSnapshotPass({
-        comparisonsByPack: comparisons?.get(virtualNow),
+        preparedComparison: comparisons?.get(virtualNow),
         asOf: virtualNow,
         context,
         inpatient,

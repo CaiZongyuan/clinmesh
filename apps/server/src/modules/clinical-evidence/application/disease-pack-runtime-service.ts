@@ -201,6 +201,20 @@ const MAX_DERIVED_CACHE_ENTRIES = 512
 const packVocabularyCache = new WeakMap<EffectiveDiseasePack, ConceptVocabulary>()
 const operatorSourceUtf8Decoder = new TextDecoder('utf-8', { fatal: true })
 const isoDateTimeWithOffsetSchema = z.iso.datetime({ offset: true })
+const diseasePackToggleReceiptDataSchema = diseasePackRuntimeEntrySchema.extend({
+  followUpLdlSummary: z.object({
+    atGoal: z.boolean(),
+    baselineFactId: z.string().min(1),
+    baselineLdlMmolL: z.number().finite().positive(),
+    baselineMeasuredAt: isoDateTimeWithOffsetSchema,
+    comparisonTextZh: z.string().trim().min(1).max(1000),
+    deltaMmolL: z.number().finite(),
+    latestFactId: z.string().min(1),
+    latestLdlMmolL: z.number().finite().positive(),
+    latestMeasuredAt: isoDateTimeWithOffsetSchema,
+    targetLdlMmolL: z.number().finite().positive(),
+  }).strict().nullable().optional(),
+}).transform(({ followUpLdlSummary: _legacySummary, ...entry }) => entry)
 
 export class DiseasePackRegistry {
   readonly #entries = new Map<string, EffectiveDiseasePack>()
@@ -1155,7 +1169,7 @@ export class DiseasePackRuntimeService {
         this.#outpatient.assertCaseResponsibility(context, caseId)
       },
       context,
-      dataSchema: diseasePackRuntimeEntrySchema,
+      dataSchema: diseasePackToggleReceiptDataSchema,
       expectedVersions: {},
       idempotencyKey,
       input: { caseId, packId, ...body },
@@ -1184,7 +1198,7 @@ export class DiseasePackRuntimeService {
         inpatient.orders.assertAdmitted(context, admissionId)
       },
       context,
-      dataSchema: diseasePackRuntimeEntrySchema,
+      dataSchema: diseasePackToggleReceiptDataSchema,
       expectedVersions: {},
       idempotencyKey,
       input: { admissionId, packId, ...body },
