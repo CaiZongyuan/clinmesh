@@ -47,6 +47,7 @@ export type DiseasePackErrorCode =
   | 'PACK_ARCHIVE_REJECTED'
   | 'PACK_CODE_FORBIDDEN'
   | 'PACK_SCHEMA_INVALID'
+  | 'PACK_PUBLISHER_UNTRUSTED'
   | 'PACK_SIGNATURE_INVALID'
   | 'PACK_UNVERIFIED_PUBLICATION'
   | 'PACK_FORMULA_VERSION_NOT_FOUND'
@@ -65,7 +66,7 @@ export class DiseasePackValidationError extends Error {
     super(message)
     this.name = 'DiseasePackValidationError'
     this.status = status ?? (
-      code === 'PACK_ARCHIVE_REJECTED' || code === 'PACK_SIGNATURE_INVALID' ? 422 : 400
+      code === 'PACK_ARCHIVE_REJECTED' || code === 'PACK_SIGNATURE_INVALID' || code === 'PACK_PUBLISHER_UNTRUSTED' ? 422 : 400
     )
   }
 }

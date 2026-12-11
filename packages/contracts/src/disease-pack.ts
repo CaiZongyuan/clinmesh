@@ -544,6 +544,17 @@ export const diseasePackSignatureSchema = z.object({
 }).strict()
 export type DiseasePackSignature = z.infer<typeof diseasePackSignatureSchema>
 
+export const diseasePackTrustedPublisherSummarySchema = z.strictObject({
+  algorithm: z.literal('Ed25519'),
+  keyId: z.string().min(1).max(128),
+  publisher: z.string().min(1).max(128),
+  publicKeyFingerprint: diseasePackSha256Schema,
+})
+export type DiseasePackTrustedPublisherSummary = z.infer<typeof diseasePackTrustedPublisherSummarySchema>
+export const diseasePackTrustedPublishersResponseSchema = z.strictObject({
+  publishers: z.array(diseasePackTrustedPublisherSummarySchema),
+})
+
 export const diseasePackStageSchema = z.object({
   entryCondition: diseasePackTriggerNodeSchema,
   id: diseasePackSlugSchema,
