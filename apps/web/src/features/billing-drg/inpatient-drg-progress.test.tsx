@@ -16,6 +16,15 @@ const simulation = inpatientDrgSimulationSchema.parse({
 })
 afterEach(cleanup)
 
+it.each([[359999, null], [360000, '接近'], [400001, '已超']] as const)('医生头部紧凑模式在 %i 分时仅显示必要费用标记', (spent, status) => {
+  render(<DrgProgressBar data={{ ...simulation, formal: { ...simulation.formal, chargesFen: spent } }} costs={undefined} locale="zh-CN" onOpenDrg={() => {}} alertOnly />)
+  if (status === null) expect(screen.queryByRole('button')).toBeNull()
+  else {
+    expect(screen.getByRole('button').textContent).toContain(status)
+    expect(document.querySelector('.clinmesh-inpatient-drg-progress-track')).toBeNull()
+  }
+})
+
 it('没有待实施计划时展示当前病组、已用、支付参考和余额，点击进入 DRG 预分组', async () => {
   const open = vi.fn()
   render(<DrgProgressBar data={simulation} costs={undefined} locale="zh-CN" onOpenDrg={open} />)

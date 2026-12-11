@@ -1,3 +1,5 @@
+import { editClinicalChangesetRequestSchema } from '@clinmesh/contracts/clinical-proposal'
+import { finishInpatientDraftSelection } from './inpatient-changeset.fixture.ts'
 import { openInpatientDrgTools, openInpatientDisclosure, selectInpatientStage } from './inpatient-ui.ts'
 import { inpatientFullCatalogSchema, inpatientFullClinicalSchema } from '@clinmesh/contracts/inpatient-clinical'
 import { inpatientDrgSimulationSchema, inpatientDrgSimulationInputSchema, inpatientMaterialReservationListSchema, type InpatientDrgSimulationInput } from '@clinmesh/contracts/inpatient-drg-simulation'
@@ -65,7 +67,7 @@ test('多手术计划仅按医生选择推演主操作，正式事实与首页�
   expect(record.snapshot.clinical).toMatchObject({ mainProcedureExecutionId: null, operations: [] })
 })
 
-test('外部医嘱变化后页面自动标记评估过期，并锁定已经打开的确认', async ({ page, browserApp }) => {
+test('外部医嘱变化后费用预计仍标记过期，临床签批独立核对当前事实', async ({ page, browserApp }) => {
   const s = await createDrgBrowserPatient(page, browserApp, '合成主动过期患者')
   const catalog = inpatientFullCatalogSchema.parse(await (await s.api.get('/api/his/v1/inpatient/clinical-catalog')).json())
   const service = catalog.services[0]!
@@ -76,7 +78,7 @@ test('外部医嘱变化后页面自动标记评估过期，并锁定已经打�
   await page.getByRole('region', { name: '医嘱项目候选', exact: true }).getByRole('button', { name: new RegExp(service.display) }).click()
   await page.getByRole('button', { name: '费用预计', exact: true }).click()
   const estimate = page.getByRole('region', { name: '费用预计', exact: true })
-  const issueButton = page.getByRole('dialog', { name: '开立医嘱', exact: true }).getByRole('button', { name: '开立所选医嘱（1）', exact: true })
+  const issueButton = page.getByRole('dialog', { name: '开立医嘱', exact: true }).getByRole('button', { name: '完成选择', exact: true })
   await expect(issueButton).toBeEnabled()
   const externalOrder = async () => {
     const clinical = inpatientFullClinicalSchema.parse(await (await s.api.get(`${s.path}/clinical`)).json())
@@ -85,20 +87,20 @@ test('外部医嘱变化后页面自动标记评估过期，并锁定已经打�
   }
   await externalOrder()
   await expect(estimate.getByRole('alert')).toContainText('评估已过期')
-  await expect(issueButton).toBeDisabled()
-  // 自动轮询取得新结果后仍须人工重新预计，不能静默解锁旧预计。
+  await expect(issueButton).toBeEnabled()
+  // 费用预计继续要求人工重新审阅；临床签批不使用该预计指纹。
   const cycle = page.waitForResponse(response => response.url().endsWith(`${s.path}/drg/simulation`))
   await cycle
-  await expect(issueButton).toBeDisabled()
+  await expect(issueButton).toBeEnabled()
   await estimate.getByRole('button', { name: '重新预计', exact: true }).click()
   await expect(issueButton).toBeEnabled()
   await externalOrder()
   await expect(estimate.getByRole('alert')).toContainText('评估已过期')
-  await expect(issueButton).toBeDisabled()
+  await expect(issueButton).toBeEnabled()
   expect(inpatientFullClinicalSchema.parse(await (await s.api.get(`${s.path}/clinical`)).json()).orders).toHaveLength(2)
   await estimate.getByRole('button', { name: '重新预计', exact: true }).click()
   await expect(issueButton).toBeEnabled()
-  await issueButton.click()
+  await finishInpatientDraftSelection(page, 1)
   await expect.poll(async () => inpatientFullClinicalSchema.parse(await (await s.api.get(`${s.path}/clinical`)).json()).orders.length).toBe(3)
 })
 
@@ -113,6 +115,17 @@ test('当前医嘱草稿隔离迟到评估，取消不签发，重新审阅后�
   await page.getByRole('button', { name: '开立医嘱', exact: true }).click()
   await page.getByLabel('医嘱项目', { exact: true }).fill(medication.display)
   await page.getByRole('region', { name: '医嘱项目候选', exact: true }).getByRole('button', { name: `选择${medication.display}`, exact: true }).click()
+  let releaseSave!: () => void, saveStarted!: () => void
+  const saveHeld = new Promise<void>(resolve => { releaseSave = resolve })
+  const saveEntered = new Promise<void>(resolve => { saveStarted = resolve })
+  await page.route('**/api/his/v1/clinical-changesets/actions/edit', async route => {
+    const { input } = editClinicalChangesetRequestSchema.parse(route.request().postDataJSON())
+    if (input.edits.some(edit => edit.operations?.some(operation => operation.kind === 'set' && operation.fieldPath === 'inpatientOrder.doseText' && operation.value === `1${medication.unit}`))) {
+      saveStarted()
+      await saveHeld
+    }
+    await route.continue()
+  })
   await page.getByLabel('每次剂量', { exact: true }).fill(`1${medication.unit}`)
   let release!: () => void
   const held = new Promise<void>(resolve => { release = resolve })
@@ -129,8 +142,11 @@ test('当前医嘱草稿隔离迟到评估，取消不签发，重新审阅后�
   })
   try {
     await page.getByRole('button', { name: '费用预计', exact: true }).click()
+    await saveEntered
+    expect(inputs).toHaveLength(0)
+    releaseSave()
     await expect.poll(() => inputs.length).toBe(1)
-    await page.getByRole('region', { name: `待开：${medication.display}`, exact: true }).getByRole('button', { name: '移除项目', exact: true }).click()
+    await page.getByRole('region', { name: `待签批：${medication.display}`, exact: true }).getByRole('button', { name: '丢弃草稿', exact: true }).click()
     await page.getByLabel('医嘱项目', { exact: true }).fill(service.display)
     await page.getByRole('region', { name: '医嘱项目候选', exact: true }).getByRole('button', { name: new RegExp(service.display) }).click()
     await page.getByRole('button', { name: '费用预计', exact: true }).click()
@@ -146,14 +162,56 @@ test('当前医嘱草稿隔离迟到评估，取消不签发，重新审阅后�
     await expect(simulation).toHaveCount(0)
     expect(inpatientFullClinicalSchema.parse(await (await s.api.get(`${s.path}/clinical`)).json()).orders).toHaveLength(0)
     await page.getByRole('button', { name: '费用预计', exact: true }).click()
-    const issueButton = page.getByRole('dialog', { name: '开立医嘱', exact: true }).getByRole('button', { name: '开立所选医嘱（1）', exact: true })
+    const issueButton = page.getByRole('dialog', { name: '开立医嘱', exact: true }).getByRole('button', { name: '完成选择', exact: true })
     await expect(issueButton).toBeEnabled()
-    await issueButton.click()
+    await finishInpatientDraftSelection(page, 1)
     await expect.poll(async () => inpatientFullClinicalSchema.parse(await (await s.api.get(`${s.path}/clinical`)).json()).orders.length).toBe(1)
   } finally {
+    releaseSave()
     release()
     await page.unrouteAll({ behavior: 'wait' })
   }
+})
+
+test('护理服务数量大于一时按实际数量预计，修改数量重新模拟并签批当前数量', async ({ page, browserApp }) => {
+  const s = await createDrgBrowserPatient(page, browserApp, '合成护理数量预计患者')
+  const catalog = inpatientFullCatalogSchema.parse(await (await s.api.get('/api/his/v1/inpatient/clinical-catalog')).json())
+  const service = catalog.services[0]!
+  const money = (fen: number) => new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY' }).format(fen / 100)
+  const inputs: InpatientDrgSimulationInput[] = []
+  await page.route(`**${s.path}/drg/simulation`, async route => {
+    const input = inpatientDrgSimulationInputSchema.parse(route.request().postDataJSON().input)
+    if (input.services.length > 0) inputs.push(input)
+    const response = await route.fetch()
+    expect(response.status()).toBe(200)
+    inpatientDrgSimulationSchema.parse(await response.json())
+    await route.fulfill({ response })
+  })
+  try {
+    await page.goto(`${browserApp.origin}/inpatient`)
+    await page.getByRole('button', { name: `查看${s.name}`, exact: true }).click()
+    await page.getByRole('button', { name: '开立医嘱', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: '开立医嘱', exact: true })
+    await dialog.getByLabel('医嘱项目', { exact: true }).fill(service.display)
+    await dialog.getByRole('button', { name: `选择${service.display}`, exact: true }).click()
+    const row = dialog.getByRole('region', { name: `待签批：${service.display}`, exact: true })
+    const quantity = row.getByRole('spinbutton', { name: '每次数量', exact: true })
+    await quantity.fill('3')
+    await row.getByRole('button', { name: '费用预计', exact: true }).click()
+    const estimate = row.getByRole('region', { name: '费用预计', exact: true })
+    await expect(estimate).toContainText(`预计总额 ¥0.00 → ${money(service.priceFen * 3)}`)
+    expect(inputs[0]).toEqual({ medications: [], services: [{ serviceId: service.id, serviceVersion: service.version, quantity: 3 }] })
+    await quantity.fill('5')
+    await quantity.press('Tab')
+    await expect(estimate).toContainText(`预计总额 ¥0.00 → ${money(service.priceFen * 5)}`)
+    expect(inputs.at(-1)).toEqual({ medications: [], services: [{ serviceId: service.id, serviceVersion: service.version, quantity: 5 }] })
+    expect(inpatientFullClinicalSchema.parse(await (await s.api.get(`${s.path}/clinical`)).json()).orders).toHaveLength(0)
+    await finishInpatientDraftSelection(page, 1)
+    await expect.poll(async () => inpatientFullClinicalSchema.parse(await (await s.api.get(`${s.path}/clinical`)).json()).orders.length).toBe(1)
+    const clinical = inpatientFullClinicalSchema.parse(await (await s.api.get(`${s.path}/clinical`)).json())
+    expect(clinical.orders[0]).toMatchObject({ kind: 'service', catalogItemId: service.id, doseQuantity: 5 })
+    expect(clinical.chargesFen).toBe(0)
+  } finally { await page.unrouteAll({ behavior: 'wait' }) }
 })
 
 test('实际手术显式引用治疗预留并替换，正式费用与预留不重复计入', async ({ page, browserApp }) => {

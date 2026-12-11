@@ -1,3 +1,4 @@
+import { finishInpatientDraftSelection } from './inpatient-changeset.fixture.ts'
 import type { Locator } from '@playwright/test'
 import { openInpatientDrgTools, selectInpatientStage } from './inpatient-ui.ts'
 import { inpatientFullCatalogSchema, inpatientFullClinicalSchema } from '@clinmesh/contracts/inpatient-clinical'
@@ -23,31 +24,31 @@ async function openReviewedService(page: Page, browserApp: Parameters<typeof cre
   await page.getByRole('region', { name: '医嘱项目候选', exact: true }).getByRole('button', { name: new RegExp(service.display) }).click()
   await page.getByRole('button', { name: '费用预计', exact: true }).click()
   const estimate = page.getByRole('region', { name: '费用预计', exact: true })
-  const issueButton = page.getByRole('dialog', { name: '开立医嘱', exact: true }).getByRole('button', { name: '开立所选医嘱（1）', exact: true })
+  const issueButton = page.getByRole('dialog', { name: '开立医嘱', exact: true }).getByRole('button', { name: '完成选择', exact: true })
   await expect(issueButton).toBeEnabled()
   return { ...s, service, estimate, issueButton, draft: { medications: [], services: [{ serviceId: service.id, serviceVersion: service.version, quantity: 1 }] } }
 }
 
-test('价目变化后已打开的医嘱确认被锁定，必须重新计算审阅', async ({ page, browserApp }) => {
+test('价目变化后费用预计标记过期，临床签批不被预计状态锁定', async ({ page, browserApp }) => {
   const s = await openReviewedService(page, browserApp)
   // No runtime price-maintenance Command exists; change only this test's temporary catalog input.
   browserApp.runtime.database.driver.prepare("UPDATE hospital_service_catalog SET config_json=json_set(config_json,'$.chargeDefinition.priceFen',4321) WHERE service_id=?").run(s.service.id)
   const updated = inpatientFullCatalogSchema.parse(await (await s.api.get('/api/his/v1/inpatient/clinical-catalog')).json())
   expect(updated.services.find(item => item.id === s.service.id)).toMatchObject({ version: s.service.version, priceFen: 4321 })
   await expect(s.estimate.getByRole('alert')).toContainText('评估已过期')
-  await expect(s.issueButton).toBeDisabled()
+  await expect(s.issueButton).toBeEnabled()
   expect(inpatientFullClinicalSchema.parse(await (await s.api.get(`${s.path}/clinical`)).json()).orders).toEqual([])
   const changed = inpatientDrgSimulationSchema.parse(await (await s.api.post(s.path + '/drg/simulation', s.draft)).json())
   expect(changed.coverage.estimatedTotalFen).toBe(4321)
   await expect(s.estimate).toContainText(money(changed.coverage.estimatedTotalFen))
-  await expect(s.issueButton).toBeDisabled()
+  await expect(s.issueButton).toBeEnabled()
   await s.estimate.getByRole('button', { name: '重新预计', exact: true }).click()
   await expect(s.issueButton).toBeEnabled()
-  await s.issueButton.click()
+  await finishInpatientDraftSelection(page, 1)
   await expect.poll(async () => inpatientFullClinicalSchema.parse(await (await s.api.get(`${s.path}/clinical`)).json()).orders.length).toBe(1)
 })
 
-test('服务重启加载新规则后旧确认保持锁定，重新审阅才能签发', async ({ page, browserApp }) => {
+test('服务重启加载新规则后费用预计仍需重新审阅，临床签批保持独立', async ({ page, browserApp }) => {
   const s = await openReviewedService(page, browserApp)
   const previous = inpatientDrgSimulationSchema.parse(await (await s.api.post(s.path + '/drg/simulation', s.draft)).json())
   const directory = await mkdtemp(join(tmpdir(), 'clinmesh-drg-browser-next-'))
@@ -55,16 +56,16 @@ test('服务重启加载新规则后旧确认保持锁定，重新审阅才能�
     await writeDrgBrowserRules(directory, 'synthetic-browser-3')
     await browserApp.restart({ drgRulesDirectory: directory })
     await expect(s.estimate.getByRole('alert')).toContainText('评估已过期')
-    await expect(s.issueButton).toBeDisabled()
+    await expect(s.issueButton).toBeEnabled()
     const changed = inpatientDrgSimulationSchema.parse(await (await s.api.post(s.path + '/drg/simulation', s.draft)).json())
     expect(changed.rulesVersion).toBe('synthetic-browser-3')
     expect(changed.fingerprint).not.toBe(previous.fingerprint)
     await expect(s.estimate).toContainText(money(changed.coverage.estimatedTotalFen))
-    await expect(s.issueButton).toBeDisabled()
+    await expect(s.issueButton).toBeEnabled()
     expect(inpatientFullClinicalSchema.parse(await (await s.api.get(`${s.path}/clinical`)).json()).orders).toEqual([])
     await s.estimate.getByRole('button', { name: '重新预计', exact: true }).click()
     await expect(s.issueButton).toBeEnabled()
-    await s.issueButton.click()
+    await finishInpatientDraftSelection(page, 1)
     await expect.poll(async () => inpatientFullClinicalSchema.parse(await (await s.api.get(`${s.path}/clinical`)).json()).orders.length).toBe(1)
   } finally { await rm(directory, { recursive: true, force: true }) }
 })

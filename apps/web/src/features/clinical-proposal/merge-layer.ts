@@ -490,9 +490,10 @@ export function formatChangesetGroupLabel(
 
 export interface ProposalReceiptTarget {
   readonly targetKind: 'field' | 'section' | 'sign-bar'
-  readonly section?: OutpatientChangesetSection | 'orders' | 'discharge' | undefined
+  readonly section?: OutpatientChangesetSection | 'orders' | 'discharge' | 'investigations' | undefined
   readonly investigationKind?: ClinicalChangesetInvestigationKind | undefined
   readonly fieldPath?: string | undefined
+  readonly groupId?: string | undefined
   readonly groupKind?: ClinicalChangesetGroupKind | undefined
 }
 
@@ -588,6 +589,7 @@ export function extractProposalReceiptsFromBlocks(
   let firstDraftTarget: ProposalReceiptTarget | undefined
   let draftCallCount = 0
   let tier2ActionCount = 0
+  const countedOrderGroups = new Set<string>()
 
   for (const block of blocks) {
     if (block.type !== 'tool-call' || block.status !== 'done' || block.isError === true) continue
@@ -602,6 +604,17 @@ export function extractProposalReceiptsFromBlocks(
       if (!parsedArgs.success && !output.success) continue
       draftCallCount += 1
       const proposals = parsedArgs.success ? parsedArgs.data.proposals : []
+      if (output.success) {
+        const appliedIds = new Set(output.data.appliedDraftIds)
+        for (const group of output.data.changeset.groups) {
+          if (group.groupKind !== 'inpatient-order' || countedOrderGroups.has(group.groupId)
+            || !group.agentDrafts.some(draft => appliedIds.has(draft.draftId) && isAllowedAgentDraftForMerge(group.groupKind, draft))) continue
+          bucketCounts.set('inpatient-order', (bucketCounts.get('inpatient-order') ?? 0) + 1)
+          countedOrderGroups.add(group.groupId)
+          if (!parsedArgs.success) firstDraftTarget ??= { targetKind: 'field', section: group.orderAction === 'investigation-issue' ? 'investigations' : 'orders',
+            groupKind: group.groupKind, groupId: group.groupId, fieldPath: group.agentDrafts.find(draft => appliedIds.has(draft.draftId) && isAllowedAgentDraftForMerge(group.groupKind, draft))?.fieldPath }
+        }
+      }
       let countedInBlock = 0
 
       for (const proposal of proposals) {
@@ -611,16 +624,21 @@ export function extractProposalReceiptsFromBlocks(
           kind: entry.operation === 'list-remove' ? 'list-remove' : 'fill',
           value: entry.value,
         })).length
-        const increment = safeEntryCount
-        if (increment <= 0) continue
-
+        if (safeEntryCount <= 0) continue
+        const responseGroup = output.success ? output.data.changeset.groups.find(group => proposal.groupId ? group.groupId === proposal.groupId : group.groupKind === groupKind && group.orderAction === (proposal.orderAction ?? null) && group.agentDrafts.some(draft => output.data.appliedDraftIds.includes(draft.draftId))) : undefined
+        const groupId = responseGroup?.groupId ?? proposal.groupId
+        const increment = groupKind === 'inpatient-order' ? 1 : safeEntryCount
         countedInBlock += increment
         const bucketKey: DraftBucketKey = groupKind === 'investigation-batch'
           ? `investigation:${investigationKind ?? 'laboratory'}`
           : groupKind === 'longitudinal-action'
             ? 'clinical-note'
             : groupKind
-        bucketCounts.set(bucketKey, (bucketCounts.get(bucketKey) ?? 0) + increment)
+        if (groupKind !== 'inpatient-order') bucketCounts.set(bucketKey, (bucketCounts.get(bucketKey) ?? 0) + increment)
+        else if (!output.success && (!groupId || !countedOrderGroups.has(groupId))) {
+          bucketCounts.set(bucketKey, (bucketCounts.get(bucketKey) ?? 0) + increment)
+          if (groupId) countedOrderGroups.add(groupId)
+        }
 
         if (firstDraftTarget === undefined) {
           const firstEntry = entries.find(entry => isAllowedAgentDraftForMerge(groupKind, {
@@ -628,16 +646,18 @@ export function extractProposalReceiptsFromBlocks(
           }))
           firstDraftTarget = {
             targetKind: firstEntry?.fieldPath !== undefined ? 'field' : 'section',
-            section: mapGroupToTargetSection(groupKind),
+            section: groupKind === 'inpatient-order' && proposal.orderAction === 'investigation-issue' ? 'investigations' : mapGroupToTargetSection(groupKind),
             investigationKind,
             fieldPath: firstEntry?.fieldPath,
+            ...(groupId ? { groupId } : {}),
             groupKind,
           }
         }
       }
 
       if (countedInBlock === 0 && !parsedArgs.success && output.success) {
-        const fallbackCount = output.data.appliedDraftIds.length
+        const orderDraftIds = new Set(output.data.changeset.groups.filter(group => group.groupKind === 'inpatient-order').flatMap(group => group.agentDrafts.map(draft => draft.draftId)))
+        const fallbackCount = output.data.appliedDraftIds.filter(id => !orderDraftIds.has(id)).length
         bucketCounts.set('clinical-note', (bucketCounts.get('clinical-note') ?? 0) + fallbackCount)
         if (firstDraftTarget === undefined) {
           firstDraftTarget = { targetKind: 'section', section: 'record', groupKind: 'clinical-note' }

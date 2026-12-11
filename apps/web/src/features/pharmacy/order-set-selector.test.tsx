@@ -4,7 +4,7 @@ import { inpatientAdmissionSchema } from '@clinmesh/contracts/inpatient'
 import { orderSetDraftBundleSchema, type OrderSetDraftBundle } from '@clinmesh/contracts/order-set-templates'
 import type { DoctorRecommendationState } from '@clinmesh/contracts/doctor-recommendations'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createMockChangesetGroup, createMockChangesetRouter } from '../../shell/role-workspaces.fixture.ts'
@@ -13,10 +13,7 @@ import { ExaminationPage } from '../outpatient/examination-page.tsx'
 import { examinationFixture } from '../outpatient/examination.test-support.ts'
 import { LaboratoryPage } from '../outpatient/laboratory-page.tsx'
 import { PrescriptionPage, type PrescriptionPageActions } from '../outpatient/prescription-page.tsx'
-import { InpatientClinical } from '../inpatient/inpatient-clinical.tsx'
-import { InpatientInvestigations } from '../diagnostics/inpatient-investigations.tsx'
-import { InpatientWriteRecovery } from '../../shell/inpatient-write-recovery.tsx'
-import { useInpatientWriteIntent } from '../../shell/inpatient-write-intent.ts'
+import { mountSingleTrack, cleanupSingleTrack } from '../inpatient/inpatient-single-track.fixture.tsx'
 import { orderSetSelectorOptions } from './order-set-selector.tsx'
 import { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
 
@@ -24,7 +21,7 @@ const messages = getWorkspaceMessages('zh-CN')
 const sha = 'a'.repeat(64)
 
 afterEach(() => {
-  cleanup()
+  cleanupSingleTrack()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
   sessionStorage.clear()
@@ -619,7 +616,7 @@ describe('OrderSetSelectorBar outpatient & inpatient draft hydration', () => {
     client.clear()
   })
 
-  it('scopes InpatientInvestigationComposer to pure investigation templates without dropping medications, and purges/unchecks restricted items on re-apply in InpatientOrderComposer', async () => {
+  it('住院组套待核实与禁忌项移出可签批载荷，核实后单独加入且检查跨页共享', async () => {
     const pureInpatientInvestigations = orderSetSelectorOptions.filter(option =>
       option.scopes.includes('inpatient')
       && option.itemKinds.some(kind => kind === 'laboratory' || kind === 'examination')
@@ -769,6 +766,17 @@ describe('OrderSetSelectorBar outpatient & inpatient draft hydration', () => {
       patientFacts: { ...hydrationReadyBundle.patientFacts, weight: { status: 'missing' } },
     })
 
+    const multipleReviewBundle: OrderSetDraftBundle = orderSetDraftBundleSchema.parse({
+      ...hydrationReviewBundle,
+      drafts: [{
+        ...hydrationReviewBundle.drafts[0]!,
+        counts: { excluded: 0, needsReview: 2, ready: 0, unavailable: 0 },
+        items: hydrationReviewBundle.drafts[0]!.items.map(item => ({
+          ...item, disposition: 'needs-review', reasons: hydrationReviewBundle.drafts[0]!.items[0]!.reasons,
+        })),
+      }],
+    })
+
     const hydrationExcludedBundle: OrderSetDraftBundle = orderSetDraftBundleSchema.parse({
       ...hydrationReadyBundle,
       drafts: [{
@@ -854,7 +862,7 @@ describe('OrderSetSelectorBar outpatient & inpatient draft hydration', () => {
 
     let currentHydration = hydrationReadyBundle
     const writeMethods: string[] = []
-    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const readRequest = async (input: RequestInfo | URL, init?: RequestInit) => {
       const method = (init?.method ?? 'GET').toUpperCase()
       const url = String(input)
       if (method !== 'GET') writeMethods.push(`${method} ${url}`)
@@ -903,67 +911,65 @@ describe('OrderSetSelectorBar outpatient & inpatient draft hydration', () => {
           ],
         })
       }
-      throw new Error(`Unexpected request: ${method} ${url}`)
-    }))
-
-    function Harness() {
-      const write = useInpatientWriteIntent(session, () => undefined)
-      return (
-        <>
-          <InpatientWriteRecovery locale="zh-CN" write={write} />
-          <InpatientClinical admission={admission} locale="zh-CN" session={session} write={write} />
-          <InpatientInvestigations admission={admission} locale="zh-CN" session={session} write={write} />
-        </>
-      )
+      return undefined
     }
-    const client = new QueryClient({ defaultOptions: { mutations: { retry: false }, queries: { retry: false } } })
-    const user = userEvent.setup()
-    render(
-      <QueryClientProvider client={client}>
-        <Harness />
-      </QueryClientProvider>,
-    )
 
-    // 1. Apply ready hydration in InpatientOrderComposer -> checked, and syncs creatinine recheck
+    let mounted = mountSingleTrack('orders', { session, admission, diagnosed: true, medicationsCatalog: [salineCatalogItem], onRequest: readRequest })
+    const user = userEvent.setup()
+
     await user.click(await screen.findByRole('button', { name: '开立医嘱' }))
     const orderDialog = within(screen.getByRole('dialog', { name: '开立医嘱' }))
     await user.click(orderDialog.getByRole('button', { name: '套用专病组套' }))
-    const salineSection = await orderDialog.findByRole('region', { name: '待开：0.9%氯化钠注射液' })
-    expect(within(salineSection).getByRole('checkbox', { name: '选择待开0.9%氯化钠注射液' }).getAttribute('aria-checked')).toBe('true')
-    expect((within(salineSection).getByRole('textbox', { name: '每次剂量' }) as HTMLInputElement).value).toBe('1000 mL')
-    expect((within(salineSection).getByRole('textbox', { name: '给药说明' }) as HTMLInputElement).value).toBe('静脉滴注，按 1 mL/kg/h 调整滴速')
+    const salineSection = await orderDialog.findByRole('region', { name: '待签批：0.9%氯化钠注射液' })
+    expect(within(salineSection).getByRole('textbox', { name: '每次剂量' })).toHaveProperty('value', '1000 mL')
+    expect(within(salineSection).getByDisplayValue('静脉滴注，按 1 mL/kg/h 调整滴速')).toBeDefined()
     expect(within(salineSection).getByRole('button', { name: '临时' }).getAttribute('aria-pressed')).toBe('true')
-    expect(orderDialog.getByText(/同时向「开立住院检查」待开清单加入 1 项/)).toBeTruthy()
-
-    // 2. Re-apply when saline becomes needs-review -> existing row becomes unchecked
+    await waitFor(() => expect(mounted.readChangeset()?.groups).toHaveLength(2))
     currentHydration = hydrationReviewBundle
     await user.click(orderDialog.getByRole('button', { name: '套用专病组套' }))
-    await waitFor(() => {
-      expect(within(salineSection).getByRole('checkbox', { name: '选择待开0.9%氯化钠注射液' }).getAttribute('aria-checked')).toBe('false')
-    })
-    expect(orderDialog.getByText(/缺少体重记录/)).toBeTruthy()
-
-    // 3. Re-apply when saline becomes excluded -> existing row is removed from pending orders
+    expect(await orderDialog.findByText(/缺少体重记录/)).toBeDefined()
+    await waitFor(() => expect(orderDialog.queryByRole('region', { name: '待签批：0.9%氯化钠注射液' })).toBeNull())
+    expect(mounted.readChangeset()?.groups.filter(group => group.status === 'draft' && group.orderAction === 'issue')).toHaveLength(0)
+    await user.click(orderDialog.getByRole('button', { name: '核实后加入' }))
+    const verified = await orderDialog.findByRole('region', { name: '待签批：0.9%氯化钠注射液' })
+    expect(within(verified).getByRole('textbox', { name: '每次剂量' })).toHaveProperty('value', '1000 mL')
+    currentHydration = multipleReviewBundle
+    await user.click(orderDialog.getByRole('button', { name: '套用专病组套' }))
+    await waitFor(() => expect(mounted.readChangeset()?.groups.filter(group => group.status === 'draft')).toHaveLength(0))
+    await user.click(orderDialog.getAllByRole('button', { name: '核实后加入' })[0]!)
+    const firstVerified = await orderDialog.findByRole('region', { name: '待签批：0.9%氯化钠注射液' })
+    const firstGroupId = mounted.readChangeset()!.groups.find(group => group.status === 'draft')!.groupId
+    const quantity = within(firstVerified).getByRole('textbox', { name: '每次剂量' })
+    await user.clear(quantity); await user.type(quantity, '1500 mL'); await user.tab()
+    await waitFor(() => expect(mounted.readChangeset()?.groups.find(group => group.groupId === firstGroupId)?.payload.doseQuantity).toBe(3))
+    await user.click(orderDialog.getAllByRole('button', { name: '核实后加入' })[1]!)
+    await waitFor(() => expect(mounted.readChangeset()?.groups.filter(group => group.status === 'draft')).toHaveLength(2))
+    expect(mounted.readChangeset()?.groups.find(group => group.groupId === firstGroupId)).toMatchObject({ status: 'draft', payload: { doseQuantity: 3 } })
+    expect(quantity).toHaveProperty('value', '1500 mL')
+    expect(mounted.readChangeset()?.groups.find(group => group.status === 'draft' && group.payload.catalogItemId === 'hospital-lab-scr')).toMatchObject({ orderAction: 'investigation-issue', payload: { investigationKind: 'laboratory', indicationCode: 'clinical-evaluation' } })
+    await user.click(orderDialog.getAllByRole('button', { name: '核实后加入' })[0]!)
+    expect(mounted.readChangeset()?.groups.filter(group => group.status === 'draft')).toHaveLength(2)
+    expect(mounted.readChangeset()?.groups.find(group => group.groupId === firstGroupId)?.payload.doseQuantity).toBe(3)
     currentHydration = hydrationExcludedBundle
     await user.click(orderDialog.getByRole('button', { name: '套用专病组套' }))
-    await waitFor(() => {
-      expect(orderDialog.queryByRole('region', { name: '待开：0.9%氯化钠注射液' })).toBeNull()
-    })
-    expect(orderDialog.getByText(/已从待开清单移除受限项 1 项/)).toBeTruthy()
-    await user.click(orderDialog.getByRole('button', { name: '关闭' }))
-
-    // 4. Open InpatientInvestigationComposer: defaults to pure-investigation template (chest-pain-stat-workup) and hydrates both lab & exam
-    await user.click(screen.getByRole('button', { name: '开立住院检查' }))
+    expect(await orderDialog.findByText('已按禁忌剔除')).toBeDefined()
+    await waitFor(() => expect(orderDialog.queryByRole('region', { name: '待签批：0.9%氯化钠注射液' })).toBeNull())
+    expect(mounted.readChangeset()?.groups.filter(group => group.status === 'draft')).toHaveLength(1)
+    await user.click(orderDialog.getByRole('button', { name: '完成选择' }))
+    const saved = mounted.readChangeset()
+    expect(mounted.requests.filter(request => request.init?.method === 'POST').every(request => request.path.endsWith('/clinical-changesets/actions/edit'))).toBe(true)
+    mounted.unmount()
+    mounted = mountSingleTrack('investigations', { session, admission, changeset: saved, onRequest: readRequest })
+    await user.click(await screen.findByRole('button', { name: '开立住院检查' }))
     const invDialog = within(screen.getByRole('dialog', { name: '开立住院检查' }))
     expect(invDialog.getByRole('combobox', { name: '专病组套' }).textContent).toContain('胸痛首诊急查')
-    const scrSection = await invDialog.findByRole('region', { name: '待开：肌酐测定' })
-    expect(within(scrSection).getByRole('checkbox', { name: '选择待开肌酐测定' }).getAttribute('aria-checked')).toBe('true')
-
+    expect(await invDialog.findByRole('region', { name: '待签批：肌酐测定' })).toBeDefined()
     await user.click(invDialog.getByRole('button', { name: '套用专病组套' }))
-    expect(await invDialog.findByRole('region', { name: '待开：高敏心肌肌钙蛋白I测定' })).toBeTruthy()
-    await user.click(invDialog.getByRole('button', { name: '功能检查' }))
-    expect(await invDialog.findByRole('region', { name: '待开：常规十二导联心电图' })).toBeTruthy()
-    expect(writeMethods).toEqual([])
-    client.clear()
+    expect(await invDialog.findByRole('region', { name: '待签批：高敏心肌肌钙蛋白I测定' })).toBeDefined()
+    expect(await invDialog.findByRole('region', { name: '待签批：常规十二导联心电图' })).toBeDefined()
+    expect(mounted.readChangeset()?.groups.filter(group => group.status === 'draft')).toHaveLength(3)
+    expect(mounted.readChangeset()?.groups.filter(group => group.status === 'draft' && group.orderAction === 'issue')).toHaveLength(0)
+    expect(mounted.requests.filter(request => request.init?.method === 'POST').every(request => request.path.endsWith('/clinical-changesets/actions/edit'))).toBe(true)
+    expect(writeMethods.every(path => path.endsWith('/clinical-changesets/actions/edit'))).toBe(true)
   })
 })

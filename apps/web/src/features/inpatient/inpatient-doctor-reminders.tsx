@@ -36,11 +36,7 @@ export function aggregateDoctorReminders(input: {
 }): DoctorReminder[] {
   const zh = input.locale === 'zh-CN', t = (cn: string, en: string) => zh ? cn : en
   const reminders: DoctorReminder[] = []
-  if (input.outstandingFen === null) reminders.push({ key: 'funding-pending', tone: 'warn', summary: t('资金待收费员确认', 'Funds await cashier confirmation'), text: t(
-    '资金或医保结果待收费员确认，请先核对原记录。', 'Funding or insurance is pending; ask the cashier to verify the original records.') })
-  else if (input.outstandingFen === undefined) reminders.push({ key: 'funding-unavailable', tone: 'info', summary: t('待收摘要暂不可用', 'Balance summary unavailable'), text: t(
-    '当前待收摘要暂不可用，请刷新后核对。', 'The current balance summary is unavailable; refresh to verify.') })
-  else if (input.outstandingFen > 0) {
+  if (input.outstandingFen !== undefined && input.outstandingFen !== null && input.outstandingFen > 0) {
     reminders.push({ key: 'arrears', tone: 'crit', summary: t(`需补交 ${formatFen(input.outstandingFen, input.locale)}`, `Amount due ${formatFen(input.outstandingFen, input.locale)}`), text: t(
       `当前需补交 ${formatFen(input.outstandingFen, input.locale)}，请与收费员核对补缴。`,
       `Outstanding balance ${formatFen(input.outstandingFen, input.locale)}; check with the cashier.`) })
@@ -57,19 +53,13 @@ export function aggregateDoctorReminders(input: {
       continue
     }
     if (!['requested', 'ready'].includes(request.status)) continue
-    const missing = [request.preopCheck === null || request.preopCheck === undefined ? t('等病区护士完成术前核对', 'waiting for ward nurse preoperative checks') : null,
-      request.consentConfirmation === null || request.consentConfirmation === undefined ? t('等住院医生确认手术知情同意书已签', 'waiting for the inpatient doctor to confirm signed surgical consent') : null]
+    const missing = [request.consentConfirmation === null || request.consentConfirmation === undefined ? t('等住院医生确认手术知情同意书已签', 'waiting for the inpatient doctor to confirm signed surgical consent') : null]
       .filter((item): item is string => item !== null)
     if (missing.length === 0) continue
     reminders.push({ key: `surgery-${request.id}`, tone: 'warn', stage: 'surgery', summary: t(`术前准备 ${missing.length} 项`, `${missing.length} preparation checks`),
       text: `${request.plannedProcedure.coding.display}：${missing.join(t(' · ', ' · '))}` })
   }
-  const signed = (input.orders ?? []).filter(order => order.state === 'signed').length
-  if (signed > 0) reminders.push({ key: 'orders-signed', tone: 'info', stage: 'orders', summary: t(`待校对医嘱 ${signed} 条`, `${signed} orders awaiting verification`),
-    text: t(`等病区护士校对 ${signed} 条医嘱。`, `Waiting for the ward nurse to verify ${signed} order(s).`) })
-  const open = (input.executions ?? []).filter(execution => ['pending', 'dispensed'].includes(execution.status)).length
-  if (open > 0) reminders.push({ key: 'executions-open', tone: 'info', stage: 'orders', summary: t(`待执行 ${open} 次`, `${open} scheduled executions pending`),
-    text: t(`等病区护士按计划办理 ${open} 次执行；需要发药的药品先由药师发药。`, `Waiting for the ward nurse to complete ${open} scheduled execution(s); medication must first be dispensed by the pharmacist.`) })
+
   return reminders
 }
 

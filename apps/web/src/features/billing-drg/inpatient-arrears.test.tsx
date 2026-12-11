@@ -51,8 +51,7 @@ it.each([
   if (outstandingFen === null) expect(within(list).getByText('资金待确认')).toBeDefined()
   if (recordStatus === 'open') {
     expect(reminders.textContent).not.toContain('请提醒患者补缴')
-    if (outstandingFen === null) expect(reminders.textContent).toContain('待收费员确认')
-    if (outstandingFen === undefined) expect(reminders.textContent).toContain('暂不可用')
+    if (outstandingFen === null || outstandingFen === undefined) expect(reminders.textContent).toBe('')
   }
 })
 

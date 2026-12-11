@@ -1,5 +1,6 @@
 import type { AgentActionProposal } from '@clinmesh/contracts/agent-actions'
 import {
+  previewClinicalChangesetSignInputSchema,
   CLINICAL_PROPOSAL_ERROR_CODES,
   type ChangesetGroupClinicalOverrideInput,
   type ChangesetSignPreviewGroupResult,
@@ -27,6 +28,7 @@ import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { Checkbox } from '@clinmesh/ui/components/checkbox'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@clinmesh/ui/components/select'
+import { Spinner } from '@clinmesh/ui/components/spinner'
 import { Textarea } from '@clinmesh/ui/components/textarea'
 import { cn } from '@clinmesh/ui/lib/utils'
 import {
@@ -140,7 +142,9 @@ export interface ClinicalSignBarProps {
   readonly onNavigateToSection?: ((section: OutpatientChangesetSection) => void) | undefined
   readonly onFocusRecovery?: (() => void) | undefined
   readonly onPreviewResultChange?: ((preview: ClinicalChangesetSignPreviewResult | null) => void) | undefined
+  readonly ariaLabel?: string | undefined
   readonly center?: ReactNode
+  readonly getGroupLabel?: ((group: ClinicalChangesetGroupView) => string) | undefined
   readonly className?: string | undefined
 }
 
@@ -166,9 +170,15 @@ export function ClinicalSignBar({
   onFocusRecovery,
   onPreviewResultChange,
   center,
+  ariaLabel,
+  getGroupLabel,
   className,
 }: ClinicalSignBarProps): React.JSX.Element | null {
   const zh = locale === 'zh-CN'
+  const labelForGroup = (group: Pick<ClinicalChangesetGroupView, 'groupId' | 'groupKind' | 'investigationKind'>) => {
+    const full = changeset?.groups.find(item => item.groupId === group.groupId)
+    return full && getGroupLabel ? getGroupLabel(full) : formatChangesetGroupLabel(group.groupKind, group.investigationKind, locale)
+  }
   const signableGroups = useMemo(() => listSignableDraftGroups(changeset), [changeset])
   const attentionGroups = useMemo(() => listAttentionGroups(changeset), [changeset])
   const totalUnadoptedDrafts = useMemo(() => countTotalSafeUnadoptedDrafts(changeset), [changeset])
@@ -226,6 +236,8 @@ export function ClinicalSignBar({
   const signableCount = signableGroups.length
   const selectedCount = selectedGroups.length
   const pendingApprovalCount = pendingActionProposals.length
+  const selection = previewClinicalChangesetSignInputSchema.shape.selectedGroupIds.safeParse(selectedGroups.map(group => group.groupId))
+  const exceedsCapacity = !selection.success && selection.error.issues.some(issue => issue.code === 'too_big')
 
   // B1：无已采纳待签批内容且无待批准操作时不出现（不保留空栏）
   if (signableCount === 0 && pendingApprovalCount === 0) {
@@ -554,7 +566,7 @@ export function ClinicalSignBar({
         >
           {signableGroups.map((group) => {
             const checked = !unselectedIds.has(group.groupId)
-            const label = formatChangesetGroupLabel(group.groupKind, group.investigationKind, locale)
+            const label = labelForGroup(group)
             return (
               <label key={group.groupId} className="inline-flex cursor-pointer items-center gap-1.5">
                 <Checkbox
@@ -569,15 +581,17 @@ export function ClinicalSignBar({
         </div>
       ) : null}
 
+      {exceedsCapacity ? <p className="text-xs text-warning">{zh ? '所选内容过多，请分次签批' : 'Too many changes selected; sign in smaller groups'}</p> : null}
       <WorkspaceActionBar
+        ariaLabel={ariaLabel}
         center={center}
         showWithoutAction
         summary={<div className="flex min-w-0 flex-wrap items-center gap-2">
           {confirmationMode === 'inline' && activePreview !== null ? (
             <span className="text-xs font-medium text-foreground">
               {zh
-                ? `确认签批：${singleInlineGroup === undefined ? '所选变更' : formatChangesetGroupLabel(singleInlineGroup.groupKind, singleInlineGroup.investigationKind, locale)}`
-                : `Confirm signing: ${singleInlineGroup === undefined ? 'selected change' : formatChangesetGroupLabel(singleInlineGroup.groupKind, singleInlineGroup.investigationKind, locale)}`}
+                ? `确认签批：${singleInlineGroup === undefined ? '所选变更' : labelForGroup(singleInlineGroup)}`
+                : `Confirm signing: ${singleInlineGroup === undefined ? 'selected change' : labelForGroup(singleInlineGroup)}`}
               {activePreview.unadoptedAgentDraftCount > 0 ? (
                 <span className="ml-2 font-normal text-muted-foreground">
                   {zh
@@ -591,12 +605,12 @@ export function ClinicalSignBar({
               {signableCount > 0 ? (
                 <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                   <FileSignatureIcon className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />
-                  <span className="text-foreground">
+                  {changeset?.subjectKind !== 'inpatient' || signableCount === 1 || selectedCount === 0 ? <span className="text-foreground">
                     {signableGroups
                       .filter(group => !unselectedIds.has(group.groupId))
-                      .map(group => formatChangesetGroupLabel(group.groupKind, group.investigationKind, locale))
+                      .map(group => labelForGroup(group))
                       .join(' · ') || (zh ? '未选择签批项' : 'No groups selected')}
-                  </span>
+                  </span> : null}
                   {signableCount > 1 ? (
                     <Button
                       type="button"
@@ -671,9 +685,12 @@ export function ClinicalSignBar({
               type="button"
               size="sm"
               data-agent-confirm
-              disabled={selectedCount === 0 || previewPending || signPending || hasAttentionBlocker}
+              aria-busy={previewPending || undefined}
+              data-busy={previewPending || undefined}
+              disabled={!selection.success || previewPending || signPending || hasAttentionBlocker}
               onClick={() => { void runPreviewForGroups(selectedGroups.map(group => group.groupId)) }}
             >
+              {previewPending ? <Spinner aria-hidden="true" data-icon="inline-start" /> : null}
               {previewPending
                 ? (zh ? '校验中…' : 'Checking…')
                 : (zh ? `签批 (${selectedCount})` : `Sign (${selectedCount})`)}
@@ -723,7 +740,7 @@ export function ClinicalSignBar({
 
               <ul className="flex flex-col gap-2">
                 {activePreview.groups.map((group) => {
-                  const label = formatChangesetGroupLabel(group.groupKind, group.investigationKind, locale)
+                  const label = labelForGroup(group)
                   const hardBlocks = group.issues.filter(issue => issue.severity === 'hard-block')
                   const warnings = group.issues.filter(issue => issue.severity === 'warning')
                   return (
@@ -743,6 +760,7 @@ export function ClinicalSignBar({
                         ) : null}
                       </div>
 
+                      {group.groupKind === 'inpatient-order' || group.groupKind === 'inpatient-discharge' ? <p className="whitespace-pre-wrap text-xs text-muted-foreground">{Object.entries(changeset?.groups.find(item => item.groupId === group.groupId)?.payload ?? {}).filter(([key, value]) => ['reason', 'doseText', 'followUpPlan', 'dischargeSummary', 'medicationsNote', 'indication'].includes(key) && typeof value === 'string').map(([, value]) => String(value)).join(' · ')}</p> : null}
                       {group.issues.length > 0 ? (
                         <ul className="flex flex-col gap-1 text-xs">
                           {group.issues.map((issue, index) => (

@@ -1,3 +1,4 @@
+import { finishInpatientDraftSelection } from './inpatient-changeset.fixture.ts'
 import { selectInpatientStage } from './inpatient-ui.ts'
 import { randomUUID } from 'node:crypto'
 import { createPatientResponseSchema, sessionContextSchema } from '@clinmesh/contracts/his'
@@ -73,12 +74,11 @@ test('住院医生可检索共享目录缺项并自行填写本次剂量开立�
   await suggestions.getByRole('button', { name: /苯磺酸氨氯地平片/ }).click()
   await page.getByRole('textbox', { name: '每次剂量', exact: true }).fill('1片')
   await page.getByRole('group', { name: '医嘱时效', exact: true }).getByRole('button', { name: '临时', exact: true }).click()
-  const issued = page.waitForResponse(response => response.url().endsWith(`${path}/orders/issue`))
-  await page.getByRole('button', { name: '开立所选医嘱（1）', exact: true }).click()
-  await expect(page.getByRole('dialog', { name: '开立医嘱', exact: true }).getByText('已成功开立 1 项', { exact: true })).toBeVisible()
-  await page.getByRole('dialog', { name: '开立医嘱', exact: true }).getByRole('button', { name: '关闭', exact: true }).click()
+  const issued = page.waitForResponse(response => response.url().endsWith('/api/his/v1/clinical-changesets/actions/sign'))
+  await finishInpatientDraftSelection(page, 1)
+  await expect(page.getByRole('dialog', { name: '开立医嘱', exact: true })).toHaveCount(0)
   expect((await issued).status()).toBe(200)
-  await expect(page.locator('article').filter({ hasText: '苯磺酸氨氯地平片' }).filter({ hasText: '待校对' })).toBeVisible()
+  await expect(page.locator('article').filter({ hasText: '苯磺酸氨氯地平片' }).filter({ hasText: '已开立' })).toBeVisible()
   const clinical = inpatientFullClinicalSchema.parse(await (await page.request.get(`${origin}${path}/clinical`)).json())
   expect(clinical.orders).toMatchObject([{ catalogItemId: 'medication-amlodipine', doseText: '1片', doseQuantity: 1, unit: '片' }])
   await selectInpatientStage(page, "检查检验")

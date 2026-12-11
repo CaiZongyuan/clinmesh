@@ -2,6 +2,14 @@ import { describe, expect, it } from 'vitest'
 import { scanUiConsistencySource } from './lint-ui-consistency.ts'
 
 describe('lint-ui-consistency core rules', () => {
+  it('住院医生医嘱与出院源码禁止免责、仿真与内部编号文案，不扩大到护士工作面', () => {
+    for (const path of ['apps/web/src/features/inpatient/inpatient-clinical.tsx', 'apps/web/src/features/inpatient/inpatient-discharge.tsx', 'apps/web/src/features/pharmacy/inpatient-order-composer.tsx']) {
+      const violations = scanUiConsistencySource(path, '<p>仿真环境 · 合成价目 · 内部编号</p>')
+      expect(violations.map(item => item.rule)).toContain('no-clinical-internal-copy')
+    }
+    expect(scanUiConsistencySource('apps/web/src/features/inpatient/inpatient-nurse-bench.tsx', '<p>仿真环境</p>')).toEqual([])
+  })
+
   it('阻断门诊工作面免责、仿真和内部用语，保留 scenario-data、其他工作面与测试夹具', () => {
     const source = `<p>核实前不参与评分 · 合成价目 · FHIR 引用 · 内部编号 · 仅供仿真</p>`
     const violations = scanUiConsistencySource('apps/web/src/features/outpatient/doctor-case-detail.tsx', source)

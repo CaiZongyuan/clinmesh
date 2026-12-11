@@ -158,7 +158,7 @@ it('未选主计划时缺价格不遮住当前口径，选定计划后明确保�
   expect(header().textContent).toContain('已超出 ¥4,100.00')
   const user = userEvent.setup(), primary = screen.getByRole('combobox', { name: '计划主操作（仅预计）' })
   primary.focus(); await user.keyboard('{Enter}'); await user.click(await screen.findByRole('option', { name: /合成计划A/ }))
-  await waitFor(() => expect(header().textContent).toContain('计划耗材费用待核对，预计总费用暂不可用'))
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'DRG 费用进度，点击查看 DRG 预分组' })).toBeNull())
   expect(screen.queryByRole('region', { name: '做完计划手术后' })).toBeNull()
   expect(screen.getByRole('region', { name: '费用与支付参考' }).textContent).toContain('计划耗材费用待核对，预计总费用暂不可用')
 })
@@ -168,9 +168,11 @@ it('正式预留先刷新时旧草稿增量暂不可用，避免与新基线短�
   fixture(false, false, true)
   const user = userEvent.setup(), primary = await screen.findByRole('combobox', { name: '计划主操作（仅预计）' })
   primary.focus(); await user.keyboard('{Enter}'); await user.click(await screen.findByRole('option', { name: /合成计划A/ }))
-  await waitFor(() => expect(screen.getByRole('button', { name: 'DRG 费用进度，点击查看 DRG 预分组' }).textContent).toContain('预计总费用暂不可用'))
-  expect(screen.getByRole('button', { name: 'DRG 费用进度，点击查看 DRG 预分组' }).textContent).toContain('已用 ¥8,100.00')
-  expect(screen.getByRole('button', { name: 'DRG 费用进度，点击查看 DRG 预分组' }).textContent).not.toContain('做完预计')
+  const monitor = await screen.findByRole('region', { name: '费用与支付参考' })
+  await within(monitor).findByText('计划耗材费用待核对，预计总费用暂不可用')
+  expect(screen.queryByRole('button', { name: 'DRG 费用进度，点击查看 DRG 预分组' })).toBeNull()
+  expect(monitor.textContent).toContain('¥8,100.00')
+  expect(screen.queryByRole('region', { name: '做完计划手术后' })).toBeNull()
 })
 
 

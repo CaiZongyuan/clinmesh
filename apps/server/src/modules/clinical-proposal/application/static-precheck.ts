@@ -137,18 +137,12 @@ export function runStaticPrecheck(input: RunStaticPrecheckInput): ChangesetStati
         && payload.kind === 'medication'
         && typeof payload.catalogItemId === 'string'
       ) {
-        const check = input.cds.evaluateInpatientOrderQuality(input.context, {
+        const check = input.cds.previewInpatientClinicalQuality(input.context, {
           admissionId: input.subject.subjectId,
-          patientId: input.subject.patientId,
-          medication: {
-            catalogItemId: payload.catalogItemId,
-            ...(typeof payload.code === 'string' && payload.code.trim().length > 0 ? { code: payload.code.trim() } : {}),
-            display: payload.catalogItemId,
-            pharmacologyClasses: input.cds.medicationClasses(input.context, payload.catalogItemId),
-            ...(typeof payload.doseText === 'string' ? { doseText: payload.doseText } : {}),
-            ...(typeof payload.frequencyCode === 'string' ? { frequencyCode: payload.frequencyCode } : {}),
-          },
-          active: [],
+          gate: 'inpatient-order',
+          catalogItemId: payload.catalogItemId,
+          ...(typeof payload.doseText === 'string' ? { doseText: payload.doseText } : {}),
+          ...(typeof payload.frequencyCode === 'string' ? { frequencyCode: payload.frequencyCode } : {}),
         })
         cdsEvaluated = true
         appendQualityIssues(issues, check)

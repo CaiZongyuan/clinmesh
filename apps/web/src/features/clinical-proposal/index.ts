@@ -1,3 +1,5 @@
+export { applyInpatientOrderSet } from './inpatient-order-set.ts'
+export { InpatientChangesetBoundary, InpatientChangesetRecovery, InpatientChangesetSigning, InpatientDraftFields, inpatientGroupEdit, useInpatientChangeset } from './inpatient-changeset.tsx'
 export {
   acknowledgeClinicalDirective,
   adoptClinicalChangeset,
@@ -75,6 +77,7 @@ export {
 } from './structured-directive-card.tsx'
 export {
   useClinicalChangeset,
+  type ClinicalEditOptions,
   type ClinicalChangesetController,
   type UseClinicalChangesetOptions,
 } from './use-clinical-changeset.ts'

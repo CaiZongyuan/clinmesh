@@ -78,7 +78,7 @@ function readRecord(key: string, scope: Scope): Record | null {
 }
 
 /** 保存人工核对清单与原尝试；正式申请始终由 Query 拥有。 */
-export function useInvestigationActionDrafts({ scope, session, write, refresh }: { scope: Scope; session: SessionContext;
+export function useInvestigationActionDrafts({ scope, session, write, refresh, facts }: { scope: Scope; session: SessionContext; facts: InvestigationActionFacts;
   write: ReturnType<typeof useInpatientWriteIntent>; refresh: () => Promise<InvestigationActionFacts | undefined> }) {
   const key = keyOf(scope), valid = session.actor.roleCode === 'inpatient-doctor' && scope.accountId === session.user.id && signature(scope.actor) === signature(session.actor)
   const read = () => {
@@ -104,8 +104,14 @@ export function useInvestigationActionDrafts({ scope, session, write, refresh }:
     try { discard.ensureCleared(); sessionStorage.setItem(key, JSON.stringify(recordSchema.parse(record))); const next = { key, record, failed: false }; latest.current = next; setStored(next); notify(key); return true }
     catch { const next = { key, record: latest.current.record, failed: true }; latest.current = next; setStored(next); return false }
   }
+  useEffect(() => {
+    const record = latest.current.record
+    if (!record.items.some(item => item.status === 'unknown') && record.rows.some(row => row.selected)) {
+      persist({ ...record, rows: record.rows.map(row => ({ ...row, selected: false })) })
+    }
+  }, [key])
   const blocked = () => !isOwner() || running.current || latest.current.failed || writer.current.blocked || latest.current.record.items.some(item => item.status === 'unknown')
-  const changeRows = (rows: Row[]) => !blocked() && persist({ ...latest.current.record, rows, items: latest.current.record.items.filter(item => item.status !== 'ready') })
+  const changeRows = (rows: Row[]) => !blocked() && persist({ ...latest.current.record, rows: rows.filter(row => row.selected), items: latest.current.record.items.filter(item => item.status !== 'ready') })
   const run = async (recover: boolean, guard: () => boolean) => {
     const isCurrent = () => isOwner() && guard()
     if (!isCurrent() || running.current || latest.current.failed || writer.current.mutation.isPending || writer.current.storageFailure) return
@@ -144,14 +150,15 @@ export function useInvestigationActionDrafts({ scope, session, write, refresh }:
     rows: shown.record.rows, items: shown.record.items, failed: shown.failed, busy,
     blocked: busy || shown.failed || shown.record.items.some(item => item.status === 'unknown') || write.blocked,
     select(snapshots: InvestigationActionSnapshot[], selected: boolean) {
-      const rows = [...latest.current.record.rows]
+      if (selected && (facts.admissionId !== scope.admissionId || snapshots.some(snapshot => !canReviewInvestigationAction(snapshot, facts, scope.action)))) return false
+      const rows = latest.current.record.rows.filter(row => row.selected)
       for (const snapshot of snapshots) {
         const index = rows.findIndex(row => row.snapshot.request.id === snapshot.request.id), row = { revision: crypto.randomUUID(), selected, snapshot }
-        if (index < 0) { if (selected) rows.push(row) } else rows[index] = row
+        if (index < 0) { if (selected) rows.push(row) } else if (selected) rows[index] = row; else rows.splice(index, 1)
       }
       return rows.length <= 20 && changeRows(rows)
     },
-    deselectAll: () => changeRows(latest.current.record.rows.map(row => ({ ...row, selected: false, revision: crypto.randomUUID() }))),
+    deselectAll: () => changeRows([]),
     remove: (id: string) => changeRows(latest.current.record.rows.filter(row => row.snapshot.request.id !== id)),
     clear() {
       if (!isOwner() || running.current || writer.current.blocked || latest.current.record.items.some(item => item.status === 'unknown')) return false

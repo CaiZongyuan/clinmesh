@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { useState } from 'react'
+import { Button } from '@clinmesh/ui/components/button'
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -57,33 +58,36 @@ function fixture(role: SessionContext['actor']['roleCode'] = 'inpatient-doctor',
   }))
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } }); clients.push(client)
   const currentSession = { ...session, actor: { ...session.actor, roleCode: role } }
+  let observed: ReturnType<typeof useInpatientDrgQuery> | undefined
   function Harness() {
     const [open, setOpen] = useState(false)
     const [draft, setDraft] = useState<InpatientDrgSimulationInput>()
     const query = useInpatientDrgQuery({ admission, session: currentSession, active: role === 'inpatient-doctor', draft })
+    observed = query
     const write = useInpatientWriteIntent(currentSession, () => client.invalidateQueries({ queryKey: ['inpatient'] }))
     return <><InpatientDrgHeader admission={admission} session={currentSession} query={query} locale="zh-CN" onOpenDrg={() => setOpen(true)} />
+      <Button onClick={() => setOpen(true)}>查看DRG详情</Button>
       <button onClick={() => { void client.invalidateQueries({ queryKey: ['inpatient'] }) }}>刷新住院事实</button>
       <button onClick={() => setDraft({ medications: [], services: [{ serviceId: 'synthetic-service', serviceVersion: 1, quantity: 1 }] })}>预览待提交医嘱</button>
       {open ? <InpatientDrgPanel query={query} admission={admission} session={currentSession} locale="zh-CN" write={write} /> : null}</>
   }
   render(<QueryClientProvider client={client}><Harness /></QueryClientProvider>)
-  return { reads, update: (next = 200000) => { amount = next }, confirmMain: () => { pendingMainProcedure = false; mainConfirmed = true },
+  return { reads, get query() { if (!observed) throw new Error('Query consumer not mounted'); return observed }, update: (next = 200000) => { amount = next }, confirmMain: () => { pendingMainProcedure = false; mainConfirmed = true },
     failSimulation: () => { simulationFailed = true }, markCostsIncomplete: () => { costsIncomplete = true } }
 }
 
 it('患者头部与 DRG 页复用一次查询，登记后的失效刷新同时更新两处金额', async () => {
   const f = fixture(), user = userEvent.setup()
-  const header = () => screen.getByRole('button', { name: 'DRG 费用进度，点击查看 DRG 预分组' })
-  await waitFor(() => expect(header().textContent).toContain('已用 ¥1,500.00'))
-  await user.click(header())
+  await waitFor(() => expect(f.query.simulation.isSuccess).toBe(true))
+  expect(screen.queryByRole('button', { name: 'DRG 费用进度，点击查看 DRG 预分组' })).toBeNull()
+  await user.click(screen.getByRole('button', { name: '查看DRG详情' }))
   const monitor = await screen.findByRole('region', { name: '费用与支付参考' })
   expect(monitor.textContent).toContain('¥1,500.00')
   expect(f.reads.filter(path => path.endsWith('/drg/simulation'))).toHaveLength(1)
   f.update()
   await user.click(screen.getByRole('button', { name: '刷新住院事实' }))
-  await waitFor(() => expect(header().textContent).toContain('已用 ¥2,000.00'))
-  expect(within(monitor).getByRole('img').getAttribute('aria-label')).toContain('已用 ¥2,000.00')
+  await waitFor(() => expect(within(monitor).getByRole('img').getAttribute('aria-label')).toContain('已用 ¥2,000.00'))
+  expect(screen.queryByRole('button', { name: 'DRG 费用进度，点击查看 DRG 预分组' })).toBeNull()
 })
 
 it('未访问手术页的冷入口保留服务端完整草稿费用，头部和DRG正文均按10800元比较', async () => {
@@ -99,25 +103,27 @@ it('未访问手术页的冷入口保留服务端完整草稿费用，头部和D
   expect(f.reads.filter(path => path.endsWith('/material-estimates'))).toHaveLength(0)
   f.markCostsIncomplete()
   await user.click(screen.getByRole('button', { name: '刷新住院事实' }))
-  await waitFor(() => expect(header().textContent).toContain('预计总费用暂不可用'))
-  expect(header().textContent).toContain('已用 ¥1,500.00 / ¥12,000.00')
-  expect(header().textContent).not.toMatch(/未超|接近|已超|还剩|做完预计/)
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'DRG 费用进度，点击查看 DRG 预分组' })).toBeNull())
+  expect(screen.getByText('计划耗材费用待核对，预计总费用暂不可用')).toBeDefined()
+  expect(f.query.materialProjectionIncomplete).toBe(true)
   f.update(1250000)
   await user.click(screen.getByRole('button', { name: '刷新住院事实' }))
-  await waitFor(() => expect(header().textContent).toContain('已用 ¥12,500.00 / ¥12,000.00'))
-  expect(header().textContent).toContain('已超')
-  expect(header().textContent).not.toMatch(/还剩|超出|做完预计/)
+  await waitFor(() => expect(header().textContent).toContain('已用 ¥12,500.00'))
+  expect(header().textContent).toContain('支付参考 ¥12,000.00')
+  expect(header().textContent).toContain('DRG 已超')
+  expect(header().textContent).not.toContain('做完预计')
   expect(screen.queryByRole('region', { name: '做完计划手术后' })).toBeNull()
   expect(within(header()).queryByRole('img')).toBeNull()
 })
 
 it('带待提交医嘱的独立推演使用该次simulation，不被共享费用核查缓存覆盖', async () => {
-  fixture('inpatient-doctor', false, true)
+  const f = fixture('inpatient-doctor', false, true)
   const user = userEvent.setup()
   const header = () => screen.getByRole('button', { name: 'DRG 费用进度，点击查看 DRG 预分组' })
   await waitFor(() => expect(header().textContent).toContain('做完预计 ¥10,800.00'))
   await user.click(screen.getByRole('button', { name: '预览待提交医嘱' }))
-  await waitFor(() => expect(header().textContent).toContain('做完预计 ¥3,800.00'))
+  await waitFor(() => expect(f.query.simulation.data?.coverage.estimatedTotalFen).toBe(380000))
+  expect(screen.queryByRole('button', { name: 'DRG 费用进度，点击查看 DRG 预分组' })).toBeNull()
 })
 
 it.each<SessionContext['actor']['roleCode']>(['ward-nurse', 'cashier', 'pharmacist', 'medical-records', 'medical-insurance'])('患者头部对 %s 岗位不显示进度也不读取 DRG', async role => {
@@ -128,52 +134,53 @@ it.each<SessionContext['actor']['roleCode']>(['ward-nurse', 'cashier', 'pharmaci
 })
 
 it('页面隐藏时停止患者头部的 DRG 轮询，恢复可见后继续更新', async () => {
-  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
   const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
   const f = fixture()
-  await waitFor(() => expect(screen.getByRole('button', { name: 'DRG 费用进度，点击查看 DRG 预分组' }).textContent).toContain('¥1,500.00'))
+  await act(async () => {})
+  await waitFor(() => expect(f.query.simulation.data?.formal.chargesFen).toBe(150000))
   visibility.mockReturnValue('hidden')
   await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
   const before = f.reads.length
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
   await act(async () => { await vi.advanceTimersByTimeAsync(9_000) })
   expect(f.reads).toHaveLength(before)
   f.update()
   visibility.mockReturnValue('visible')
   await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
-  await waitFor(() => expect(screen.getByRole('button', { name: 'DRG 费用进度，点击查看 DRG 预分组' }).textContent).toContain('已用 ¥2,000.00'))
+  await act(async () => { await vi.advanceTimersByTimeAsync(9_000) })
+  await waitFor(() => expect(f.query.simulation.data?.formal.chargesFen).toBe(200000))
+  expect(screen.queryByRole('button', { name: 'DRG 费用进度，点击查看 DRG 预分组' })).toBeNull()
 })
 
 it('术后预计持续读取当前费用，主操作确认后自然切换正式口径', async () => {
   const f = fixture('inpatient-doctor', true), user = userEvent.setup()
-  const header = () => screen.getByRole('button', { name: 'DRG 费用进度，点击查看 DRG 预分组' })
-  await waitFor(() => expect(header().textContent).toContain('术后预计 FM39'))
-  expect(header().textContent).toContain('待确认主操作')
-  expect(header().textContent).toContain('支付参考 ¥12,000.00')
+  await waitFor(() => expect(f.query.simulation.data?.postoperativeEstimate?.grouping?.drgCode).toBe('FM39'))
+  expect(f.query.simulation.data?.postoperativeEstimate?.paymentReference?.referenceFen).toBe(1200000)
+  expect(screen.queryByRole('button', { name: 'DRG 费用进度，点击查看 DRG 预分组' })).toBeNull()
   f.update()
   await user.click(screen.getByRole('button', { name: '刷新住院事实' }))
-  await waitFor(() => expect(header().textContent).toContain('已用 ¥2,000.00'))
-  expect(header().textContent).toContain('待确认主操作')
+  await waitFor(() => expect(f.query.simulation.data?.formal.chargesFen).toBe(200000))
+  expect(f.query.simulation.data?.postoperativeEstimate?.grouping?.drgCode).toBe('FM39')
   f.confirmMain()
   await user.click(screen.getByRole('button', { name: '刷新住院事实' }))
-  await waitFor(() => expect(header().textContent).toContain('当前病组 FM39'))
-  expect(header().textContent).not.toContain('待确认主操作')
-  expect(header().textContent).toContain('支付参考 ¥12,000.00')
+  await waitFor(() => expect(f.query.simulation.data?.grouping.formal.drgCode).toBe('FM39'))
+  expect(f.query.simulation.data?.postoperativeEstimate).toBeNull()
+  expect(f.query.simulation.data?.paymentReference?.referenceFen).toBe(1200000)
+  expect(screen.queryByRole('button', { name: 'DRG 费用进度，点击查看 DRG 预分组' })).toBeNull()
 })
 
 it('术后预计费用缺价或重新读取失败时不使用部分总额与旧支付参考继续画进度', async () => {
   const f = fixture('inpatient-doctor', true), user = userEvent.setup()
-  const header = () => screen.getByRole('button', { name: 'DRG 费用进度，点击查看 DRG 预分组' })
-  await waitFor(() => expect(header().textContent).toContain('待确认主操作'))
+  await waitFor(() => expect(f.query.simulation.data?.postoperativeEstimate?.grouping?.drgCode).toBe('FM39'))
   f.markCostsIncomplete()
   await user.click(screen.getByRole('button', { name: '刷新住院事实' }))
-  await waitFor(() => expect(header().textContent).toContain('预计总费用暂不可用'))
-  expect(header().textContent).toContain('待确认主操作')
-  expect(header().textContent).toContain('已用 ¥1,500.00 / ¥12,000.00')
+  await waitFor(() => expect(f.query.materialProjectionIncomplete).toBe(true))
+  expect(screen.queryByRole('button', { name: 'DRG 费用进度，点击查看 DRG 预分组' })).toBeNull()
   expect(screen.queryByRole('img')).toBeNull()
   f.failSimulation()
   await user.click(screen.getByRole('button', { name: '刷新住院事实' }))
-  await waitFor(() => expect(header().textContent).toContain('暂无支付参考'))
-  expect(header().textContent).not.toContain('FM39')
-  expect(header().textContent).not.toContain('¥12,000.00')
+  await waitFor(() => expect(f.query.simulation.isError).toBe(true))
+  expect(screen.queryByRole('button', { name: 'DRG 费用进度，点击查看 DRG 预分组' })).toBeNull()
+  expect(screen.queryByText(/FM39|¥12,000.00/)).toBeNull()
   expect(screen.queryByRole('img')).toBeNull()
 })

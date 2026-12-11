@@ -7,6 +7,7 @@ import { inpatientAdmissionSchema } from '@clinmesh/contracts/inpatient'
 import { inpatientFullClinicalSchema } from '@clinmesh/contracts/inpatient-clinical'
 import { inpatientInvestigationAcknowledgeInputSchema, inpatientInvestigationsSchema } from '@clinmesh/contracts/inpatient-investigations'
 import { afterEach, expect, it, vi } from 'vitest'
+import { cleanupSingleTrack, mountSingleTrack as mountChangeset } from './inpatient-single-track.fixture.tsx'
 import { InpatientClinical } from './inpatient-clinical.tsx'
 import { InpatientInvestigations } from '../diagnostics/inpatient-investigations.tsx'
 import { orderDraftKey } from '../pharmacy/inpatient-order-drafts.ts'
@@ -123,14 +124,15 @@ function mount(page: 'orders' | 'investigations', { investigationFacts = investi
         </QueryClientProvider>,
       )
     },
+    refreshImaging: async (available: boolean) => { imagingAvailable = available; await client.invalidateQueries({ queryKey: ['inpatient', activeSession.user.id, activeSession.actor, 'inpatient-imaging-study'] }) },
     refreshInvestigations: async (next: typeof investigationFacts) => { investigationFacts = next; await client.invalidateQueries({ queryKey: ['inpatient'] }) },
     refreshClinical: async (next: typeof clinicalFacts) => { clinicalFacts = next; await client.invalidateQueries({ queryKey: ['inpatient'] }) }
   }
 }
-afterEach(() => { cleanup(); vi.unstubAllGlobals() })
+afterEach(() => { cleanup(); cleanupSingleTrack(); vi.unstubAllGlobals() })
 
-it.each((['verification', 'request-stop', 'verify-stop'] as const).flatMap(action => [false, true].map(logout => ({ action, logout }))))('损坏医嘱私稿在$action退出=$logout时可从页面确认丢弃并重新选择', async ({ action, logout }) => {
-  const doctor = action === 'request-stop', verifying = action === 'verification'
+it.each((['verification', 'verify-stop'] as const).flatMap(action => [false, true].map(logout => ({ action, logout }))))('损坏医嘱私稿在$action退出=$logout时可从页面确认丢弃并重新选择', async ({ action, logout }) => {
+  const doctor = false, verifying = action === 'verification'
   const activeSession: SessionContext = doctor ? session : { ...session, actor: { ...session.actor, roleCode: 'ward-nurse' } }
   const state = verifying ? 'signed' : doctor ? 'verified' : 'stop-requested'
   const clinicalFacts = inpatientFullClinicalSchema.parse({ ...clinical, orders: [{ ...clinical.orders[0], state, ...(!doctor && !verifying ? { stopReason: '合成正式停嘱理由' } : {}) }], executions: [] })
@@ -160,8 +162,8 @@ it.each((['verification', 'request-stop', 'verify-stop'] as const).flatMap(actio
   expect(restored.writes).toHaveLength(0)
 })
 
-it.each(['verification', 'request-stop', 'verify-stop'] as const)('退出清理删除失败后重挂不回显%s私稿，持久标记补清理后可保存新选择', async action => {
-  const doctor = action === 'request-stop', verifying = action === 'verification'
+it.each(['verification', 'verify-stop'] as const)('退出清理删除失败后重挂不回显%s私稿，持久标记补清理后可保存新选择', async action => {
+  const doctor = false, verifying = action === 'verification'
   const activeSession: SessionContext = doctor ? session : { ...session, actor: { ...session.actor, roleCode: 'ward-nurse' } }
   const state = verifying ? 'signed' : doctor ? 'verified' : 'stop-requested'
   const clinicalFacts = inpatientFullClinicalSchema.parse({
@@ -206,8 +208,8 @@ it.each(['verification', 'request-stop', 'verify-stop'] as const)('退出清理�
   } finally { denied.mockRestore() }
 })
 
-it.each(['verification', 'request-stop', 'verify-stop'] as const)('%s确认前核对请求阻止用户关闭，读取失败后可退出且不发送命令', async action => {
-  const doctor = action === 'request-stop', verifying = action === 'verification'
+it.each(['verification', 'verify-stop'] as const)('%s确认前核对请求阻止用户关闭，读取失败后可退出且不发送命令', async action => {
+  const doctor = false, verifying = action === 'verification'
   const activeSession: SessionContext = doctor ? session : { ...session, actor: { ...session.actor, roleCode: 'ward-nurse' } }
   const clinicalFacts = inpatientFullClinicalSchema.parse({
     ...clinical, orders: [{
@@ -251,31 +253,8 @@ it.each(['verification', 'request-stop', 'verify-stop'] as const)('%s确认前�
   } finally { releaseRead() }
 })
 
-it('医生集中停嘱预览逐项最终理由，显式空覆盖必须修正或删除，原单项表单退场', async () => {
-  const facts = inpatientFullClinicalSchema.parse({ ...clinical, orders: [clinical.orders[0], { ...clinical.orders[0], id: 'order-2', display: '合成第二停嘱', state: 'signed' }], executions: [] })
-  const { writes } = mount('orders', { clinicalFacts: facts }), user = userEvent.setup()
-  await user.click(await screen.findByRole('checkbox', { name: '选择停嘱：合成抗血小板药' }))
-  await user.click(screen.getByRole('checkbox', { name: '选择停嘱：合成第二停嘱' }))
-  expect(screen.queryByRole('button', { name: '申请停嘱' })).toBeNull()
-  await user.type(screen.getByRole('textbox', { name: '共同停嘱理由' }), '合成病情好转')
-  await user.click(screen.getByRole('button', { name: '单独填写理由：合成第二停嘱' }))
-  expect(screen.getByRole('button', { name: '集中申请停嘱 (2)' }).hasAttribute('disabled')).toBe(true)
-  await user.type(screen.getByRole('textbox', { name: '单项停嘱理由：合成第二停嘱' }), '合成疗程已满')
-  await user.click(screen.getByRole('button', { name: '集中申请停嘱 (2)' }))
-  let dialog = screen.getByRole('dialog', { name: '集中申请停嘱' })
-  expect(dialog.textContent).toContain('最终停嘱理由：合成病情好转')
-  expect(dialog.textContent).toContain('最终停嘱理由：合成疗程已满')
-  expect(writes).toHaveLength(0)
-  await user.click(within(dialog).getByRole('button', { name: '返回修改' }))
-  await user.click(screen.getByRole('button', { name: '使用共同理由：合成第二停嘱' }))
-  await user.click(screen.getByRole('button', { name: '集中申请停嘱 (2)' }))
-  dialog = screen.getByRole('dialog', { name: '集中申请停嘱' })
-  await user.click(within(dialog).getByRole('button', { name: '确认申请 2 条停嘱' }))
-  await waitFor(() => expect(writes).toHaveLength(2))
-  expect(writes.map(write => write.body)).toMatchObject([
-    { input: { orderId: 'order-1', expectedOrderVersion: 1, reason: '合成病情好转' } },
-    { input: { orderId: 'order-2', expectedOrderVersion: 1, reason: '合成病情好转' } },
-  ])
+it("医生从原行起草停嘱，理由保存到服务端且不再克隆待停清单", async () => {
+  const s = mountChangeset(), user = userEvent.setup(); const row = (await screen.findByText('健康教育')).closest('article')!; await user.click(within(row).getByRole('button', { name: '停嘱' })); await user.click(await within(row).findByRole('button', { name: '疗程结束' })); await waitFor(() => expect(s.readChangeset()?.groups[0]?.payload.reason).toBe('疗程结束')); expect(screen.queryByRole('region', { name: '待停嘱清单' })).toBeNull(); expect(screen.getByRole('button', { name: '签批 (1)' })).toBeDefined(); expect(s.requests.some(request => request.path.endsWith('/orders/request-stop'))).toBe(false);
 })
 
 it('护士独立集中核停，展示正式与历史缺失理由及待执行、已发待给任务影响', async () => {
@@ -318,32 +297,9 @@ it('护士独立集中核停，展示正式与历史缺失理由及待执行、�
   ])
 })
 
-it('批量停嘱跨页选择遵守20条上限，清空选择保留理由，丢弃待办须确认', async () => {
-  const facts = inpatientFullClinicalSchema.parse({ ...clinical, orders: Array.from({ length: 21 }, (_, index) => ({ ...clinical.orders[0], id: `stop-${index}`, display: `合成待停${index + 1}` })), executions: [] })
-  const { writes } = mount('orders', { clinicalFacts: facts }), user = userEvent.setup()
-  const orders = await screen.findByRole('region', { name: '住院医嘱' })
-  await user.click(within(orders).getByRole('button', { name: '全选当前页可停嘱医嘱' }))
-  await user.type(within(orders).getByRole('textbox', { name: '共同停嘱理由' }), '合成共同待办理由')
-  await user.click(within(orders).getByRole('button', { name: '下一页' }))
-  await user.click(within(orders).getByRole('button', { name: '全选当前页可停嘱医嘱' }))
-  await user.click(within(orders).getByRole('button', { name: '下一页' }))
-  await user.click(within(orders).getByRole('button', { name: '全选当前页可停嘱医嘱' }))
-  expect(orders.textContent).toContain('每次最多保留20条停嘱待办')
-  const list = within(orders).getByRole('region', { name: '待停嘱清单' })
-  expect(list.textContent).toContain('(20/20) · 已选 20')
-  await user.click(within(orders).getByRole('button', { name: '清空选择' }))
-  expect(list.textContent).toContain('(20/20) · 已选 0')
-  expect(within(list).getByRole('textbox', { name: '共同停嘱理由' }).getAttribute('value')).toBe('合成共同待办理由')
-  await user.click(within(orders).getByRole('button', { name: '丢弃停嘱待办' }))
-  let dialog = screen.getByRole('dialog', { name: '丢弃停嘱待办？' })
-  await user.click(within(dialog).getByRole('button', { name: '保留待办' }))
-  expect(list.textContent).toContain('(20/20)')
-  await user.click(within(orders).getByRole('button', { name: '丢弃停嘱待办' }))
-  dialog = screen.getByRole('dialog', { name: '丢弃停嘱待办？' })
-  await user.click(within(dialog).getByRole('button', { name: '确认丢弃停嘱待办' }))
-  expect(within(orders).queryByRole('region', { name: '待停嘱清单' })).toBeNull()
-  expect(writes).toHaveLength(0)
-}, 15_000)
+it("停嘱草稿原位丢弃仅处理当前组，正式医嘱与开立入口保留", async () => {
+  const s = mountChangeset(), user = userEvent.setup(); const row = (await screen.findByText('健康教育')).closest('article')!; await user.click(within(row).getByRole('button', { name: '停嘱' })); await user.click(await within(row).findByRole('button', { name: '病情好转' })); await user.click(within(row).getByRole('button', { name: '丢弃草稿' })); await waitFor(() => expect(s.readChangeset()?.groups[0]?.status).toBe('discarded')); expect(screen.getByText('健康教育')).toBeDefined(); expect(screen.getByRole('button', { name: '开立医嘱' })).toBeDefined(); expect(s.requests.some(request => request.path.endsWith('/orders/request-stop'))).toBe(false);
+})
 
 it.each(['dispensed', 'new-task'] as const)('核停确认前执行任务%s变化须显式重新审阅影响，旧预览不发送', async change => {
   const nurse: SessionContext = { ...session, actor: { ...session.actor, roleCode: 'ward-nurse' } }
@@ -370,14 +326,8 @@ it.each(['dispensed', 'new-task'] as const)('核停确认前执行任务%s变化
   await waitFor(() => expect(mounted.writes).toHaveLength(1))
 })
 
-it('医生清空停嘱选择仍保留理由，并可返回原开立操作', async () => {
-  mount('orders')
-  const user = userEvent.setup(), bar = screen.getByRole('complementary', { name: '底部操作' })
-  await user.click(await screen.findByRole('checkbox', { name: '选择停嘱：合成抗血小板药' }))
-  await user.type(screen.getByRole('textbox', { name: '共同停嘱理由' }), '合成待办理由')
-  await user.click(within(screen.getByRole('region', { name: '住院医嘱' })).getByRole('button', { name: '清空选择' }))
-  expect(screen.getByRole('textbox', { name: '共同停嘱理由' }).getAttribute('value')).toBe('合成待办理由')
-  expect(within(bar).getByRole('button', { name: '开立医嘱' })).toBeDefined()
+it("停嘱理由与开立医嘱可以同时原位编辑，不隐藏开立入口", async () => {
+  const s = mountChangeset(), user = userEvent.setup(); const row = (await screen.findByText('健康教育')).closest('article')!; await user.click(within(row).getByRole('button', { name: '停嘱' })); await user.type(await within(row).findByRole('textbox', { name: '停嘱理由' }), '疗程完成'); await user.click(screen.getByRole('button', { name: '开立医嘱' })); await user.click(screen.getByRole('button', { name: '完成选择' })); expect(within(row).getByRole('textbox', { name: '停嘱理由' })).toHaveProperty('value', '疗程完成'); expect(s.readChangeset()?.groups[0]?.payload.reason).toBe('疗程完成');
 })
 
 it('诊断摘要先于医嘱和开立表单，诊断两栏弹窗只查国家临床版且关闭重开保留草稿', async () => {
@@ -428,89 +378,20 @@ it('诊断摘要先于医嘱和开立表单，诊断两栏弹窗只查国家临�
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 }, 15_000)
 
-it('未确诊时弹窗药品标明先确认诊断，护理项目照常可开', async () => {
-  const { writes } = mount('orders', { clinicalFacts: inpatientFullClinicalSchema.parse({ ...clinical, diagnosis: { revision: 0, entries: [] }, orders: [], executions: [] }) })
-  const user = userEvent.setup()
-  const summary = await screen.findByRole('region', { name: '住院诊断摘要' })
-  expect(summary.textContent).toContain('尚未确认')
-  await user.click(within(summary).getByRole('button', { name: '添加诊断' }))
-  const diagnosisDialog = screen.getByRole('dialog', { name: '确认住院诊断' })
-  expect(within(diagnosisDialog).getByRole('status').textContent).toBe('还差：至少加入一条诊断')
-  await user.click(within(diagnosisDialog).getByRole('button', { name: '取消' }))
-  await user.click(screen.getByRole('button', { name: '开立医嘱' }))
-  const dialog = screen.getByRole('dialog', { name: '开立医嘱' })
-  const medicine = await within(dialog).findByRole('button', { name: '选择合成降压药' })
-  expect(medicine.hasAttribute('disabled')).toBe(true)
-  expect(medicine.textContent).toContain('先确认诊断')
-  await user.click(within(dialog).getByRole('button', { name: '选择合成健康教育' }))
-  await user.click(within(dialog).getByRole('button', { name: '开立所选医嘱（1）' }))
-  await waitFor(() => expect(writes).toHaveLength(1))
-  expect(writes[0]).toMatchObject({ path: expect.stringContaining('/orders/issue'), body: { input: { selection: { kind: 'service', serviceId: 'service-1', quantity: 1 } } } })
+it("未确诊时药品禁选，护理项目仍保存待签批而非直接开立", async () => {
+  const s = mountChangeset('orders', { medicationCatalog: true }), user = userEvent.setup(); await user.click(await screen.findByRole('button', { name: '开立医嘱' })); const dialog = screen.getByRole('dialog', { name: '开立医嘱' }); expect(await within(dialog).findByRole('button', { name: '选择合成药品' })).toHaveProperty('disabled', true); await user.click(within(dialog).getByRole('button', { name: '选择饮食指导' })); expect(s.readChangeset()?.groups[0]?.payload.kind).toBe('service'); expect(s.requests.some(request => request.path.endsWith('/orders/issue'))).toBe(false);
 })
 
-it('每条医嘱的费用预计保留单项依据，等待重新预计时不能签发', async () => {
-  let calls = 0, releaseRefresh!: () => void
-  const refreshHeld = new Promise<void>(resolve => { releaseRefresh = resolve })
-  const { writes } = mount('orders', { onSimulation: async () => { calls += 1; if (calls === 2) await refreshHeld } })
-  const user = userEvent.setup()
-  await user.click(await screen.findByRole('button', { name: '开立医嘱' }))
-  const dialog = screen.getByRole('dialog', { name: '开立医嘱' })
-  expect(within(dialog).queryByRole('textbox', { name: '每次剂量' })).toBeNull()
-  const suggestions = await within(dialog).findByRole('region', { name: '医嘱项目候选' })
-  expect((await within(suggestions).findByRole('button', { name: '选择合成降压药' })).textContent).toContain('5 mg · 30片/盒 · 每次 5 mg · 每日一次（QD） · 口服（po） · ¥15.00/片')
-  await user.click(within(suggestions).getByRole('button', { name: /另有 1 项暂不能开立/ }))
-  expect(suggestions.textContent).toContain('合成缺价药暂不能开立：缺院内价格')
-  await user.click(within(suggestions).getByRole('button', { name: '选择合成降压药' }))
-  const row = within(dialog).getByRole('region', { name: '待开：合成降压药' })
-  expect(row.querySelector('[data-order-check-summary]')?.textContent).toBe('5 mg · 30片/盒 · 长期 · 每次 5 mg · 每日一次（QD） · 口服（po） · 1 片')
-  expect((within(row).getByRole('textbox', { name: '每次剂量' }) as HTMLInputElement).value).toBe('5 mg')
-  expect(within(row).getByText('= 1 片')).toBeDefined()
-  await user.click(within(row).getByRole('button', { name: '费用预计' }))
-  const estimate = await within(row).findByRole('region', { name: '费用预计' })
-  await waitFor(() => expect(estimate.textContent).toContain('开立后病组 FR59'))
-  expect(estimate.textContent).toContain('预计总额 ¥50.00 → ¥65.00')
-  await user.click(within(row).getByRole('button', { name: '收起费用预计' }))
-  await user.click(within(row).getByRole('button', { name: '费用预计' }))
-  expect(within(dialog).getByRole('button', { name: '开立所选医嘱（1）' }).hasAttribute('disabled')).toBe(true)
-  releaseRefresh()
-  await waitFor(() => expect(within(dialog).getByRole('button', { name: '开立所选医嘱（1）' }).hasAttribute('disabled')).toBe(false))
-  await user.click(within(dialog).getByRole('button', { name: '开立所选医嘱（1）' }))
-  await waitFor(() => expect(writes.filter(write => write.path.endsWith('/orders/issue'))).toHaveLength(1))
-  expect(writes.find(write => write.path.endsWith('/orders/issue'))).toMatchObject({ body: { input: { expectedDrgFingerprint: 'a'.repeat(64), selection: { kind: 'medication', catalogItemId: 'medication-2', doseText: '5 mg', doseQuantity: 1, frequencyCode: 'QD', routeCode: 'PO' } } } })
+it("逐行费用预计不再阻断开立，费用核对留在费用与 DRG 工作面", async () => {
+  const s = mountChangeset(), user = userEvent.setup(); await user.click(await screen.findByRole('button', { name: '开立医嘱' })); const dialog = screen.getByRole('dialog', { name: '开立医嘱' }); await user.click(await within(dialog).findByRole('button', { name: '选择饮食指导' })); await user.click(within(dialog).getByRole('button', { name: '费用预计' })); await user.click(within(dialog).getByRole('button', { name: '完成选择' })); expect(screen.getByRole('button', { name: '签批 (1)' })).toHaveProperty('disabled', false); expect(s.requests.some(request => request.path.endsWith('/drg/simulation'))).toBe(true);
 })
 
-it('开立被拒时在该行保留服务端原因和输入，关闭后可修改诊断', async () => {
-  mount('orders', { rejectIssue: true })
-  const user = userEvent.setup()
-  await user.click(await screen.findByRole('button', { name: '开立医嘱' }))
-  const dialog = screen.getByRole('dialog', { name: '开立医嘱' })
-  await user.click(await within(dialog).findByRole('button', { name: '选择合成降压药' }))
-  await user.click(within(dialog).getByRole('button', { name: '开立所选医嘱（1）' }))
-  expect((await within(dialog).findByRole('alert')).textContent).toContain('本次住院确诊不符合药品适应症')
-  expect(within(dialog).getByRole('textbox', { name: '每次剂量' }).getAttribute('value')).toBe('5 mg')
-  expect(document.body.textContent).not.toContain('目录或业务规则已变化')
-  await user.click(within(dialog).getByRole('button', { name: '关闭' }))
-  await user.click(screen.getByRole('button', { name: '修改诊断' }))
-  expect(screen.getByRole('dialog', { name: '修改住院诊断' })).toBeDefined()
+it("签批失败保留服务端待签批输入与错误，不能绕过统一签批重发开立", async () => {
+  const s = mountChangeset(), user = userEvent.setup(); await user.click(await screen.findByRole('button', { name: '开立医嘱' })); const dialog = screen.getByRole('dialog', { name: '开立医嘱' }); await user.click(await within(dialog).findByRole('button', { name: '选择饮食指导' })); await user.click(within(dialog).getByRole('button', { name: '完成选择' })); await user.click(screen.getByRole('button', { name: '签批 (1)' })); await user.click(await screen.findByRole('button', { name: '确认签批' })); expect(await screen.findByText('请重新核对当前医嘱')).toBeDefined(); expect(s.readChangeset()?.groups[0]?.status).toBe('draft'); expect(s.requests.some(request => request.path.endsWith('/orders/issue'))).toBe(false);
 })
 
-it('医嘱条目频次显示中文，批量停嘱关闭重开保留共同理由并归还焦点', async () => {
-  mount('orders')
-  const user = userEvent.setup(), bar = screen.getByRole('complementary', { name: '底部操作' })
-  const row = (await within(await screen.findByRole('region', { name: '住院医嘱' })).findByText('合成抗血小板药')).closest('article')!
-  expect(row.textContent).toContain('每日一次（QD） · 08:00')
-  await user.click(within(row).getByRole('checkbox', { name: '选择停嘱：合成抗血小板药' }))
-  expect(within(bar).getByText('还差：逐项停嘱理由')).toBeDefined()
-  const primary = within(bar).getByRole('button', { name: '集中申请停嘱 (1)' })
-  expect(primary.hasAttribute('disabled')).toBe(true)
-  await user.type(screen.getByRole('textbox', { name: '共同停嘱理由' }), '合成患者治疗已完成')
-  await user.click(primary)
-  expect(screen.getByRole('dialog').textContent).toContain('最终停嘱理由：合成患者治疗已完成')
-  await user.keyboard('{Escape}')
-  await waitFor(() => expect(document.activeElement).toBe(primary))
-  expect(screen.getByRole('textbox', { name: '共同停嘱理由' }).getAttribute('value')).toBe('合成患者治疗已完成')
-  await user.click(primary)
-  expect(screen.getByRole('dialog').textContent).toContain('最终停嘱理由：合成患者治疗已完成')
+it("医嘱行保留临床事实，常用停嘱理由原位保存且不增加待停清单", async () => {
+  const s = mountChangeset(), user = userEvent.setup(); const row = (await screen.findByText('健康教育')).closest('article')!; expect(row.textContent).toContain('每次 1次'); await user.click(within(row).getByRole('button', { name: '停嘱' })); const preset = await within(row).findByRole('button', { name: '调整治疗' }); await user.click(preset); await waitFor(() => expect(s.readChangeset()?.groups[0]?.payload.reason).toBe('调整治疗')); expect(document.activeElement).toBe(preset); expect(screen.queryByRole('region', { name: '待停嘱清单' })).toBeNull();
 })
 
 it('待阅检验直接展示完整结果表，开立窗口按需打开', async () => {
@@ -527,58 +408,20 @@ it('待阅检验直接展示完整结果表，开立窗口按需打开', async (
   expect(within(await screen.findByRole('dialog', { name: '开立住院检查' })).getByRole('textbox', { name: '搜索检查检验目录' })).toBeDefined()
   await user.keyboard('{Escape}')
   expect(screen.getByText('合成报告结论')).toBeDefined()
-  expect(screen.queryByRole('button', { name: '已阅' })).toBeNull()
-  await user.click(screen.getByRole('button', { name: '连续阅读住院报告' }))
-  const reader = screen.getByRole('dialog', { name: '住院报告阅读与已阅确认' })
-  expect(within(reader).getByRole('checkbox', { name: '选择已阅：合成肌钙蛋白' }).getAttribute('aria-disabled')).toBe('true')
-  await user.click(within(reader).getByRole('button', { name: '打开报告：合成肌钙蛋白' }))
-  expect(within(reader).getByRole('table').textContent).toContain('肌钙蛋白 I0.02 ng/mL0–0.04正常')
-  await waitFor(() => expect(within(reader).getByRole('checkbox', { name: '选择已阅：合成肌钙蛋白' }).getAttribute('aria-disabled')).not.toBe('true'))
+  expect(screen.queryByRole('button', { name: '连续阅读住院报告' })).toBeNull()
   expect(writes).toHaveLength(0)
+  await user.click(screen.getByRole('button', { name: '已阅' }))
+  await waitFor(() => expect(writes).toHaveLength(1))
+  expect(writes[0]).toMatchObject({ path: expect.stringContaining('/investigations/acknowledge'), body: { input: { requestId: 'request-1', expectedRequestVersion: 1, diagnosticReportId: 'report-1', diagnosticReportVersion: '1' } } })
 })
 
-it('开立窗口按类别折叠不可开立项，检验单项适应证只读且检查单独保留指征', async () => {
-  const catalogItems = [
-    { id: 'lab-single', kind: 'laboratory', display: '合成血常规', version: 1, priceFen: 2000, available: true, indicationCodes: ['fever'] },
-    { id: 'lab-assessment', kind: 'laboratory', display: '合成肌酐测定', version: 1, priceFen: 1200, available: true, indicationCodes: ['clinical-assessment'] },
-    { id: 'lab-unpriced', kind: 'laboratory', display: '合成未定价检验', version: 1, available: false, unavailableReason: 'unpriced', indicationCodes: ['fever'] },
-    { id: 'ct-chest', kind: 'imaging', display: '合成胸部CT', version: 3, priceFen: 30000, available: true, indicationCodes: [] },
-  ]
-  const { writes } = mount('investigations', { catalogItems })
-  const user = userEvent.setup()
-  await user.click(await screen.findByRole('button', { name: '开立住院检查' }))
-  const dialog = await screen.findByRole('dialog', { name: '开立住院检查' })
-  await within(dialog).findByRole('button', { name: '选择合成血常规' })
-  expect(within(dialog).queryByRole('button', { name: '选择合成未定价检验' })).toBeNull()
-  expect(within(dialog).getByText('另有 1 项暂不能开立')).toBeDefined()
-  await user.click(within(dialog).getByRole('button', { name: '查看原因' }))
-  expect(within(dialog).getByText(/未声明住院价格/)).toBeDefined()
-  expect(within(dialog).getByRole('button', { name: '开立所选检验（0）' }).hasAttribute('disabled')).toBe(true)
-  await user.click(within(dialog).getByRole('button', { name: '检查' }))
-  await user.click(within(dialog).getByRole('button', { name: '选择合成胸部CT' }))
-  expect(within(dialog).getByText('住院价格')).toBeDefined()
-  expect(screen.getByText('请填写检查指征（至少 2 字）')).toBeDefined()
-  expect(within(dialog).getByRole('button', { name: '开立所选检查（1）' }).hasAttribute('disabled')).toBe(true)
-  await user.type(within(dialog).getByRole('textbox', { name: '检查指征' }), '合成胸痛待查')
-  expect(within(dialog).getByRole('button', { name: '开立所选检查（1）' }).hasAttribute('disabled')).toBe(false)
-  await user.click(within(dialog).getByRole('button', { name: '检验' }))
-  await user.click(within(dialog).getByRole('button', { name: '选择合成肌酐测定' }))
-  const assessmentRow = within(dialog).getByRole('region', { name: '待开：合成肌酐测定' })
-  expect(within(assessmentRow).getByText('临床评估')).toBeDefined()
-  expect(assessmentRow.textContent).not.toContain('clinical-assessment')
-  await user.click(within(assessmentRow).getByRole('button', { name: '移除项目' }))
-  await user.click(within(dialog).getByRole('button', { name: '选择合成血常规' }))
-  expect(within(dialog).queryByRole('combobox', { name: '检验适应证' })).toBeNull()
-  expect(within(dialog).getByText('发热')).toBeDefined()
-  await user.click(within(dialog).getByRole('button', { name: '开立所选检验（1）' }))
-  await within(dialog).findByText('已成功开立 1 项')
-  await user.click(within(dialog).getByRole('button', { name: '检查' }))
-  expect(within(dialog).getByRole('textbox', { name: '检查指征' }).getAttribute('value')).toBe('合成胸痛待查')
-  expect(writes.at(-1)).toMatchObject({ path: expect.stringContaining('/admission-1/investigations/issue'), body: { input: { catalogVersion: 1, selection: { kind: 'laboratory', catalogItemId: 'lab-single', indicationCode: 'fever' } } } })
+it("住院检查按类别保留适应证和指征，开立入口只保存服务端待签批组", async () => {
+  const s = mountChangeset('investigations'), user = userEvent.setup(); await user.click(await screen.findByRole('button', { name: '开立住院检查' })); const dialog = screen.getByRole('dialog', { name: '开立住院检查' }); await user.click(await within(dialog).findByRole('button', { name: '选择血常规' })); expect(within(dialog).getByRole('combobox', { name: '检验适应证' }).textContent).toContain('发热'); await user.click(within(dialog).getByRole('button', { name: '完成选择' })); expect(await screen.findByRole('region', { name: '待签批住院检查' })).toBeDefined(); expect(s.readChangeset()?.groups[0]?.orderAction).toBe('investigation-issue'); expect(s.requests.some(request => request.path.endsWith('/investigations/issue'))).toBe(false);
 })
 
 it('连续阅读窗口明确打开并选择检验报告，核对后集中确认已阅', async () => {
-  const { writes } = mount('investigations')
+  const first = investigations.laboratoryRequests[0]!
+  const { writes } = mount('investigations', { investigationFacts: inpatientInvestigationsSchema.parse({ ...investigations, laboratoryRequests: [first, { ...first, id: 'request-2', referenceConcept: { ...first.referenceConcept, display: '第二报告' }, report: { ...first.report!, diagnosticReportId: 'report-2' } }] }) })
   const user = userEvent.setup()
   await user.click(await screen.findByRole('button', { name: '连续阅读住院报告' }))
   const reader = screen.getByRole('dialog', { name: '住院报告阅读与已阅确认' })
@@ -596,7 +439,8 @@ it('连续阅读窗口明确打开并选择检验报告，核对后集中确认�
   await waitFor(() => expect(screen.getByRole('region', { name: '报告已阅逐项结果' }).textContent).toContain('成功 1/1'))
   await user.click(screen.getByRole('button', { name: '关闭阅读窗口' }))
   await screen.findByRole('button', { name: '查看全文' })
-  expect(screen.queryByRole('table')).toBeNull()
+  expect(screen.getAllByRole('table')).toHaveLength(1)
+  expect(screen.getByRole('region', { name: '住院检查检验' }).textContent).toContain('第二报告')
 })
 
 it('已阅报告只留摘要，全文与既往修订在同一弹窗回看并归还焦点', async () => {
@@ -653,7 +497,7 @@ it('医生按医嘱查执行记录，护士仍在主页面执行', async () => {
 
 it.each([true, false])('报告直接展示与连续阅读均保留影像首帧门禁 %s', async available => {
   const imaging = inpatientInvestigationsSchema.parse({
-    admissionId: admission.id, sent: [], laboratoryRequests: [], imagingRequests: [{
+    admissionId: admission.id, sent: [], laboratoryRequests: investigations.laboratoryRequests, imagingRequests: [{
       id: 'image-request-1', indication: '合成检查指征', serviceRequestId: 'service-request-1', serviceRequestVersion: '1', taskId: 'task-1', taskVersion: '1', status: 'reported', version: 1,
       service: { id: 'service-1', name: '合成胸部CT', code: 'CT-1', version: 1, applicability: '合成适用范围', bodySite: '胸部', department: '放射科', examCode: 'chest-ct-plain', method: '平扫', modality: 'CT', reportSections: ['findings', 'impression', 'technique'] },
       report: { diagnosticReportId: 'report-1', diagnosticReportVersion: '1', examinedAt: '2026-08-24T09:30:00+08:00', issuedAt: '2026-08-24T09:40:00+08:00', revisionNumber: 1, status: 'final', studyId: 'study-1', findings: '合成所见', impression: '合成印象', technique: '合成检查技术' }
@@ -663,7 +507,35 @@ it.each([true, false])('报告直接展示与连续阅读均保留影像首帧�
   const user = userEvent.setup()
   await screen.findByText('合成所见')
   expect(screen.getByText('合成印象')).toBeDefined()
-  expect(screen.queryByRole('button', { name: '已阅' })).toBeNull()
+  const imageRow = screen.getByText('合成胸部CT').closest('article')!
+  expect(within(imageRow).getByRole('button', { name: '已阅' })).toHaveProperty('disabled', true)
+  if (available) {
+    await user.click(within(imageRow).getByRole('button', { name: '查看影像' }))
+    await user.click(await within(imageRow).findByRole('button', { name: '确认合成帧已显示' }))
+    await waitFor(() => expect(within(imageRow).getByRole('button', { name: '已阅' })).toHaveProperty('disabled', false))
+    await user.click(within(imageRow).getByRole('button', { name: '收起影像' }))
+    expect(within(imageRow).queryByRole('button', { name: '确认合成帧已显示' })).toBeNull()
+    expect(within(imageRow).getByRole('button', { name: '已阅' })).toHaveProperty('disabled', true)
+    expect(within(imageRow).getByText('先查看影像，再已阅')).toBeDefined()
+    await user.click(within(imageRow).getByRole('button', { name: '已阅' }))
+    await user.click(within(imageRow).getByRole('button', { name: '查看影像' }))
+    await within(imageRow).findByRole('button', { name: '确认合成帧已显示' })
+    expect(within(imageRow).getByRole('button', { name: '已阅' })).toHaveProperty('disabled', true)
+    expect(within(imageRow).getByText('先查看影像，再已阅')).toBeDefined()
+    await user.click(within(imageRow).getByRole('button', { name: '已阅' }))
+    expect(mounted.writes).toHaveLength(0)
+    await user.click(within(imageRow).getByRole('button', { name: '确认合成帧已显示' }))
+    await waitFor(() => expect(within(imageRow).getByRole('button', { name: '已阅' })).toHaveProperty('disabled', false))
+    await mounted.refreshImaging(false)
+    await waitFor(() => expect(within(imageRow).getByRole('button', { name: '已阅' })).toHaveProperty('disabled', true))
+    await mounted.refreshImaging(true)
+    await within(imageRow).findByRole('button', { name: '确认合成帧已显示' })
+    expect(within(imageRow).getByRole('button', { name: '已阅' })).toHaveProperty('disabled', true)
+    await user.click(within(imageRow).getByRole('button', { name: '已阅' }))
+    expect(mounted.writes).toHaveLength(0)
+    await user.click(within(imageRow).getByRole('button', { name: '确认合成帧已显示' }))
+    await waitFor(() => expect(within(imageRow).getByRole('button', { name: '已阅' })).toHaveProperty('disabled', false))
+  }
   await user.click(screen.getByRole('button', { name: '连续阅读住院报告' }))
   const reader = screen.getByRole('dialog', { name: '住院报告阅读与已阅确认' })
   const selection = () => within(reader).getByRole('checkbox', { name: '选择已阅：合成胸部CT' })
@@ -867,11 +739,14 @@ it('住院开立医嘱器仅对药品提供说明书抽屉（含旧浏览器草�
     successes: [],
   }))
 
-  mount('orders', {
+  mountChangeset('orders', {
     medicationsCatalog: [medicationWithInsert, unconfiguredMedication],
-    preserveDrafts: true,
+    servicesCatalog: [{ id: 'service-1', display: '合成健康教育', version: 1, priceFen: 1000, unit: '次' }],
+    diagnosed: true,
   })
   const user = userEvent.setup()
+  await user.click(await screen.findByRole('button', { name: '迁入' }))
+  await waitFor(() => expect(screen.queryByRole('button', { name: '迁入' })).toBeNull())
   await user.click(await screen.findByRole('button', { name: '开立医嘱' }))
   const composer = screen.getByRole('dialog', { name: '开立医嘱' })
   const suggestions = await within(composer).findByRole('region', { name: '医嘱项目候选' })
@@ -881,7 +756,7 @@ it('住院开立医嘱器仅对药品提供说明书抽屉（含旧浏览器草�
   const serviceLi = within(suggestions).getByRole('button', { name: '选择合成健康教育' }).closest('li')!
   expect(within(serviceLi).queryByRole('button', { name: '说明书' })).toBeNull()
 
-  const draftRow = within(composer).getByRole('region', { name: '待开：合成降压药' })
+  const draftRow = within(composer).getByRole('region', { name: '待签批：合成降压药' })
   await user.click(within(draftRow).getByRole('button', { name: '说明书' }))
   const sheet = within(await screen.findByRole('dialog', { name: '药品说明书摘要' }))
   expect(sheet.getByText('合成教学参考，非真实上市产品法定说明书')).toBeTruthy()
@@ -926,27 +801,27 @@ it('多给药途径住院药品支持切换受控给药途径，护理服务医�
     defaultRouteCode: 'IV',
     allowedRouteCodes: ['IV', 'IVGTT', 'IH'],
   }
-  const { writes } = mount('orders', { medicationsCatalog: [heparin] })
+  const s = mountChangeset('orders', { medicationsCatalog: [heparin], servicesCatalog: [{ id: 'service-1', display: '合成健康教育', version: 1, priceFen: 1000, unit: '次' }], diagnosed: true })
   const user = userEvent.setup()
   await user.click(await screen.findByRole('button', { name: '开立医嘱' }))
   const composer = screen.getByRole('dialog', { name: '开立医嘱' })
   const suggestions = await within(composer).findByRole('region', { name: '医嘱项目候选' })
   await user.click(await within(suggestions).findByRole('button', { name: '选择肝素钠注射液' }))
-  await user.click(within(suggestions).getByRole('button', { name: '选择合成健康教育' }))
+  const education = within(suggestions).getByRole('button', { name: '选择合成健康教育' })
+  await waitFor(() => expect(education).toHaveProperty('disabled', false))
+  await user.click(education)
 
-  const serviceRow = within(composer).getByRole('region', { name: '待开：合成健康教育' })
+  const serviceRow = await within(composer).findByRole('region', { name: '待签批：合成健康教育' })
   expect(within(serviceRow).queryByRole('combobox', { name: '给药途径' })).toBeNull()
   expect(serviceRow.textContent).not.toContain('给药途径')
 
-  const medRow = within(composer).getByRole('region', { name: '待开：肝素钠注射液' })
+  const medRow = within(composer).getByRole('region', { name: '待签批：肝素钠注射液' })
   expect(medRow.querySelector('[data-order-check-summary]')?.textContent).toContain('静脉注射（iv）')
   await user.click(within(medRow).getByRole('combobox', { name: '给药途径' }))
   await user.click(await screen.findByRole('option', { name: '皮下注射（ih）' }))
   expect(medRow.querySelector('[data-order-check-summary]')?.textContent).toContain('皮下注射（ih）')
 
-  await user.click(within(composer).getByRole('button', { name: '开立所选医嘱（2）' }))
-  await waitFor(() => expect(writes.filter(write => write.path.endsWith('/orders/issue'))).toHaveLength(2))
-  expect(writes.find(write => (write.body as { input?: { selection?: { kind?: string } } }).input?.selection?.kind === 'medication')).toMatchObject({
-    body: { input: { selection: { kind: 'medication', catalogItemId: 'medication-pci-heparin', routeCode: 'IH' } } },
-  })
+  await user.click(within(composer).getByRole('button', { name: '完成选择' }))
+  await waitFor(() => expect(s.readChangeset()?.groups.find(group => group.payload.kind === 'medication')?.payload).toMatchObject({ catalogItemId: 'medication-pci-heparin', routeCode: 'IH' }))
+  expect(s.requests.filter(request => request.path.endsWith('/orders/issue'))).toHaveLength(0)
 })

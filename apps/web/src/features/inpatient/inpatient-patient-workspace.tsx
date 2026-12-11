@@ -14,7 +14,6 @@ import { inpatientCatalogSchema, type InpatientAdmission } from '@clinmesh/contr
 import { z } from 'zod'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
-import { Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@clinmesh/ui/components/dialog'
 import { Field, FieldGroup, FieldLabel, FieldSet } from '@clinmesh/ui/components/field'
 import { ToggleGroup, ToggleGroupItem } from '@clinmesh/ui/components/toggle-group'
 import { TabsContent } from '@clinmesh/ui/components/tabs'
@@ -24,6 +23,8 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { useQuery } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { DiseasePackPopover, useRefetchDiseasePacksOnChange } from '../cds/index.ts'
+import { InpatientChangesetBoundary, InpatientChangesetRecovery, InpatientChangesetSigning, useInpatientChangeset, useClinicalProposalLocatorStore, scrollAndFlashProposalElement } from '../clinical-proposal/index.ts'
+import { InpatientLegacyDraftMigration } from './inpatient-legacy-draft-migration.tsx'
 import { InpatientClinical } from './inpatient-clinical.tsx'
 import { InpatientDoctorReminders } from './inpatient-doctor-reminders.tsx'
 import { InpatientNumber } from '../../shell/inpatient-number.tsx'
@@ -31,7 +32,6 @@ import { inpatientCareDay, inpatientScopeKey } from '../../shell/inpatient-scope
 import { InpatientDrgHeader } from '../billing-drg/index.ts'
 import { useInpatientDrgQuery } from '../billing-drg/index.ts'
 import { InpatientDrgPanel } from '../billing-drg/index.ts'
-import { InpatientDrgUsagePanel } from '../billing-drg/index.ts'
 import { InpatientCharges } from '../billing-drg/index.ts'
 import { InpatientDischarge, InpatientSettlement, inpatientDepartureLabel } from './inpatient-discharge.tsx'
 import { InpatientInvestigations } from '../diagnostics/index.ts'
@@ -50,7 +50,6 @@ import type { useInpatientWriteIntent } from '../../shell/inpatient-write-intent
 import { isInpatientDraftSave } from '../../shell/inpatient-write-intent.ts'
 import { apiGet, getWorkspaceClock, workspaceClockQueryKey } from '../../shell/api-client.ts'
 import { WorkspaceSelect } from '../../shell/workspace-select.tsx'
-import { OrderComposerFooter } from '../../shell/order-composer-layout.tsx'
 import { formatFen, formatShanghaiMinute } from '../../shell/workspace-format.ts'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { patientAge } from '../../shell/workspace-format.ts'
@@ -119,9 +118,16 @@ const stageOwnersEn: Record<InpatientStage, string[]> = {
   record: ['Inpatient doctor submits record', 'Medical records staff review coding', 'Archive'], drg: ['Inpatient doctor confirms diagnoses & procedures', 'AI pre-grouping', 'Coding review'],
 }
 
-export function InpatientPatientWorkspace({ admission, admissions, catalog, allowTransfers, session, locale, write, queue, notices, onBeforeRecordAction, recordContinuation }: Props): React.JSX.Element {
+export function InpatientPatientWorkspace(props: Props): React.JSX.Element {
+  return <InpatientChangesetBoundary admission={props.admission} session={props.session}><InpatientPatientWorkspaceContent {...props} /></InpatientChangesetBoundary>
+}
+
+function InpatientPatientWorkspaceContent({ admission, admissions, catalog, allowTransfers, session, locale, write, queue, notices, onBeforeRecordAction, recordContinuation }: Props): React.JSX.Element {
   const zh = locale === 'zh-CN', t = (cn: string, en: string) => zh ? cn : en
   const role = session.actor.roleCode, nurse = role === 'ward-nurse', doctor = role === 'inpatient-doctor', cashier = role === 'cashier'
+  const controller = useInpatientChangeset()
+  const locateRequest = useClinicalProposalLocatorStore(state => state.request)
+  const clearLocateRequest = useClinicalProposalLocatorStore(state => state.clear)
   const handoffReadonly = admission.careTeamAccess?.handoffReadonly === true
   const canWrite = !handoffReadonly && admission.careTeamAccess?.canWrite !== false
   const handoffUntil = admission.careTeamAccess?.readonlyUntil === undefined
@@ -175,14 +181,18 @@ export function InpatientPatientWorkspace({ admission, admissions, catalog, allo
     queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admission.id}/material-reservations`, inpatientMaterialReservationListSchema, signal) })
   const surgeryView = useSurgeryView()
   const pciPreparation = useInpatientPciPreparation({ admission, session, plans: pciPlans, allPlans: activeSurgeryPlans, locale })
-  const tabs = inpatientStageTabs(activity, allowTransfers, locale)
+  const tabs = inpatientStageTabs(activity, allowTransfers, locale).map(tab => {
+    if (!doctor) return tab
+    const { count: _count, ...item } = tab
+    if (!['orders', 'investigations', 'discharge'].includes(tab.value)) return { ...item, ...(tab.count ? { count: tab.count } : {}) }
+    const groups = controller?.changeset?.groups.filter(group => group.status === 'draft' && (tab.value === 'discharge' ? group.groupKind === 'inpatient-discharge' : group.groupKind === 'inpatient-order' && (tab.value === 'investigations' ? group.orderAction === 'investigation-issue' : group.orderAction !== 'investigation-issue'))) ?? []
+    return { ...item, ...(groups.length ? { count: groups.length } : {}) }
+  })
   const counts = inpatientPending(activity)
   const selectedStage = chosen.success && tabs.some(tab => tab.value === chosen.data) ? chosen.data : undefined
   const defaultStage = inpatientDefaultStage(activity, tabs)
   const active = selectedStage ?? defaultStage
   useRefetchDiseasePacksOnChange(diseasePackTarget, scope, canViewDiseasePacks ? active : '')
-  const [usageOpen, setUsageOpen] = useState(false)
-  const [usageTarget, setUsageTarget] = useState<{ taskId?: string | undefined; taskKind?: 'estimate' | 'followup' | 'explanation' | 'guideline' | undefined }>({})
   const defaultReady = !clock.isPending && (!careOpen || !clinical.isPending && !investigations.isPending && !surgery.isPending && (!allowTransfers || !transfers.isPending))
     && (!reviewNeeded || !surgeryReview.isPending)
   const setTab = view.setTab
@@ -215,6 +225,21 @@ export function InpatientPatientWorkspace({ admission, admissions, catalog, allo
       view.setTab(parsed.data)
     }
   }
+  useEffect(() => {
+    if (!doctor || !locateRequest) return
+    const { nonce, target } = locateRequest
+    const stage = target.section === 'orders' || target.section === 'discharge' || target.section === 'investigations' ? target.section : undefined
+    if (!stage && target.targetKind !== 'sign-bar') return
+    if (stage && stage !== active) { setVisited(current => [...new Set([...current, active, stage])]); setTab(stage) }
+    const frame = requestAnimationFrame(() => {
+      const root = document.querySelector<HTMLElement>(`[data-workspace-id="${CSS.escape(id)}"]`)
+      const group = target.groupId ? root?.querySelector<HTMLElement>(`[data-changeset-group-id="${CSS.escape(target.groupId)}"]`) : undefined
+      const field = target.fieldPath && (!target.groupId || group) ? (group ?? root)?.querySelector<HTMLElement>(`[data-changeset-field="${CSS.escape(target.fieldPath)}"]`) : null
+      scrollAndFlashProposalElement(field ?? group ?? root?.querySelector<HTMLElement>(target.targetKind === 'sign-bar' ? '[data-changeset-sign-bar]' : `[data-inpatient-stage="${stage}"]`) ?? null)
+      clearLocateRequest(nonce)
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [active, clearLocateRequest, doctor, id, locateRequest, setTab])
   const careDay = inpatientCareDay(admission, clock.data?.now)
   const age = clock.data && admission.patientBirthDate ? patientAge(admission.patientBirthDate, new Date(Date.parse(clock.data.now) + 8 * 60 * 60 * 1000)) : undefined
   const gender = admission.patientGender === 'female' ? t('女', 'Female') : admission.patientGender === 'male' ? t('男', 'Male') : admission.patientGender === 'other' ? t('其他', 'Other') : t('性别未登记', 'Gender unavailable')
@@ -367,7 +392,7 @@ export function InpatientPatientWorkspace({ admission, admissions, catalog, allo
     }
     return (zh ? stageOwners : stageOwnersEn)[stage]
   }
-  return <InpatientActionProvider stage={active}><WorkspaceCardLayout id={id} locale={locale} queue={queue} patient={<>{patient}{alerts}</>} flow={inpatientFlow(admission, locale)} action={canWrite ? <InpatientActionOutlet /> : undefined}>
+  return <InpatientActionProvider stage={active}><WorkspaceCardLayout id={id} locale={locale} queue={queue} patient={<>{patient}{alerts}</>} flow={doctor ? [] : inpatientFlow(admission, locale)} action={canWrite ? <div className="flex w-full flex-col gap-2"><InpatientActionOutlet />{doctor ? <InpatientChangesetSigning session={session} locale={locale} disabled={!canWrite} /> : null}</div> : undefined}>
     {showForegroundSuccess ? <InpatientPrimaryAction stage={active} priority={-100}><WorkspaceActionBar tone="complete" summary={<span role="status">{completionLabel}</span>} reason={completionNext} /></InpatientPrimaryAction> : null}
     {careReads.map(({ key, query, label, retryLabel }) => query.error ? <WorkspaceCard key={key}>
       <div className="flex flex-col items-start gap-2">
@@ -376,35 +401,21 @@ export function InpatientPatientWorkspace({ admission, admissions, catalog, allo
       </div>
     </WorkspaceCard> : null)}
     {notices}
+    {doctor && canWrite ? <InpatientLegacyDraftMigration key={`${id}-legacy`} admission={admission} session={session} locale={locale} write={write} disabled={write.blocked} /> : null}
+    {doctor ? <InpatientChangesetRecovery session={session} locale={locale} disabled={!canWrite} /> : null}
     <InpatientTabs id={`${id}-stage`} items={tabs} value={active} onValueChange={changeStage} locale={locale}>
-      {tabs.map(stage => <TabsContent key={stage.value} value={stage.value} data-inpatient-stage={stage.value} keepMounted className="min-h-0 min-w-0 overflow-y-auto">{active === stage.value || visited.includes(stage.value as InpatientStage) ? <InpatientStageCard title={stage.label} turn={turn(stage.value as InpatientStage)} owners={<ol aria-label={t('办理顺序', 'Handling order')} className="flex flex-wrap items-center gap-x-1.5 text-xs">{ownersForStage(stage.value as InpatientStage).map((owner, index) => <li key={index} className="flex items-center gap-1.5">{index > 0 ? <span aria-hidden="true">›</span> : null}{roleLabel && owner.startsWith(roleLabel) ? <strong className="text-foreground">{owner}</strong> : owner}</li>)}</ol>}>
+      {tabs.map(stage => <TabsContent key={stage.value} value={stage.value} data-inpatient-stage={stage.value} keepMounted className="min-h-0 min-w-0 overflow-y-auto">{active === stage.value || visited.includes(stage.value as InpatientStage) ? <InpatientStageCard title={stage.label} turn={doctor ? null : turn(stage.value as InpatientStage)} owners={doctor ? null : <ol aria-label={t('办理顺序', 'Handling order')} className="flex flex-wrap items-center gap-x-1.5 text-xs">{ownersForStage(stage.value as InpatientStage).map((owner, index) => <li key={index} className="flex items-center gap-1.5">{index > 0 ? <span aria-hidden="true">›</span> : null}{roleLabel && owner.startsWith(roleLabel) ? <strong className="text-foreground">{owner}</strong> : owner}</li>)}</ol>}>
         {stage.value === 'admission' ? nurse && canWrite && admission.recordStatus !== 'archived' ? <InpatientBedAssignment admission={admission} admissions={admissions} catalog={catalog} locale={locale} write={write} onOpenStage={changeStage} /> : <InpatientAdmissionReadonlySummary admission={admission} place={place} bedDailyPriceFen={bed?.dailyPriceFen} clinical={clinical.data} locale={locale} /> : null}
         {stage.value === 'orders' ? <InpatientClinical key={admission.id} admission={admission} investigations={investigations.data} session={session} locale={locale} write={write} active={active === stage.value} /> : null}
         {stage.value === 'drg' ? <InpatientDrgPanel query={drgQuery} admission={admission} session={session} locale={locale} write={write} active={active === stage.value} onOpenRecord={changeStage} /> : null}
         {stage.value === 'investigations' ? <InpatientInvestigations active={active === stage.value} admission={admission} session={session} locale={locale} write={write} onOpenStage={changeStage} /> : null}
-        {stage.value === 'surgery' ? <InpatientSurgery view={surgeryView} admission={admission} session={session} locale={locale} write={write} active={active === stage.value} onOpenStage={changeStage} onOpenUsage={(taskId, taskKind) => { setUsageTarget({ taskId, taskKind }); setUsageOpen(true) }} /> : null}
+        {stage.value === 'surgery' ? <InpatientSurgery view={surgeryView} admission={admission} session={session} locale={locale} write={write} active={active === stage.value} onOpenStage={changeStage} /> : null}
         {stage.value === 'transfer' ? <InpatientTransfers admission={admission} session={session} locale={locale} write={write} /> : null}
         {stage.value === 'fees' ? cashier ? <InpatientCharges admission={admission} admissionId={admission.id} session={session} locale={locale} write={write} /> : <InpatientClinical admission={admission} session={session} locale={locale} write={write} view="fees" /> : null}
         {stage.value === 'discharge' ? cashier ? <InpatientSettlement admission={admission} session={session} locale={locale} write={write} /> : <InpatientDischarge admission={admission} session={session} locale={locale} write={write} activity={activity} onOpenStage={changeStage} /> : null}
         {stage.value === 'record' ? <>{role === 'medical-records' || (doctor && admission.recordStatus === 'archived') ? <InpatientRecordDrgSummary admission={admission} session={session} locale={locale} /> : null}<InpatientRecord admission={admission} session={session} locale={locale} write={write} catalog={catalog} onOpenStage={changeStage} onBeforeRecordAction={onBeforeRecordAction} continuation={recordContinuation} /></> : null}
       </InpatientStageCard> : null}</TabsContent>)}
     </InpatientTabs>
-    {doctor ? (
-      <Dialog open={usageOpen} onOpenChange={setUsageOpen}>
-        <DialogContent className="sm:max-w-[720px]">
-          <DialogHeader>
-            <DialogTitle>{t('本次住院 AI 用量', 'AI usage for this admission')}</DialogTitle>
-            <DialogDescription>{admission.patientName}</DialogDescription>
-          </DialogHeader>
-          <div className="max-h-[70vh] overflow-y-auto p-4">
-            <InpatientDrgUsagePanel key={`${admission.id}/${usageTarget.taskId ?? 'all'}`} admissionId={admission.id} taskId={usageTarget.taskId} taskKind={usageTarget.taskKind ?? 'estimate'} session={session} locale={locale} active={usageOpen} readOnly={admission.recordStatus === 'archived' || !canWrite} compact />
-          </div>
-          <OrderComposerFooter hint={t('估算费用不代表真实计费', 'Estimated cost does not represent real billing')}>
-            <DialogClose render={<Button type="button" variant="outline" />}>{t('关闭', 'Close')}</DialogClose>
-          </OrderComposerFooter>
-        </DialogContent>
-      </Dialog>
-    ) : null}
   </WorkspaceCardLayout></InpatientActionProvider>
 }
 

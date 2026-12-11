@@ -4,14 +4,14 @@ import { isRetiredCapturedTable } from './fixtures/historical-payment-schema.ts'
 import { copyFile, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { inpatientCommandResponseSchema, inpatientDetailSchema } from '@clinmesh/contracts/inpatient'
+import { inpatientCatalogSchema, inpatientCommandResponseSchema, inpatientDetailSchema } from '@clinmesh/contracts/inpatient'
 import { inpatientSurgeryCatalogSchema, inpatientSurgeryResponseSchema } from '@clinmesh/contracts/inpatient-surgery'
 import { inpatientTransferCatalogSchema, inpatientTransferResponseSchema } from '@clinmesh/contracts/inpatient-transfer'
 import { inpatientInvestigationResponseSchema, inpatientInvestigationsSchema } from '@clinmesh/contracts/inpatient-investigations'
 import { inpatientChargesSchema } from '@clinmesh/contracts/inpatient-clinical'
 import { commandReceiptLookupSchema } from '@clinmesh/contracts/his-operations'
 import { fhirBundleSchema, fhirResourceSchema } from '@clinmesh/contracts/fhir'
-import { apiErrorSchema, issueImagingRequestResponseSchema, issueLaboratoryRequestResponseSchema, laboratoryServiceSnapshotSchema, sessionContextSchema } from '@clinmesh/contracts/his'
+import { createPatientResponseSchema, apiErrorSchema, issueImagingRequestResponseSchema, issueLaboratoryRequestResponseSchema, laboratoryServiceSnapshotSchema, sessionContextSchema } from '@clinmesh/contracts/his'
 import { installSyntheticImagingAssets } from './fixtures/imaging-catalog.ts'
 import { acuteBronchitis, caseBundle, createImagingRuntime, generateCase, mutation, prepareImaging, signIn, snomed, startConsultation } from './fixtures/imaging-scenario.ts'
 import { applyMigrations, canonicalStateHash, openClinMeshDatabase } from '../src/infrastructure/sqlite/database.ts'
@@ -106,6 +106,53 @@ async function issueInvestigationForDispatch(s: Awaited<ReturnType<typeof setup>
 }
 
 describe('住院检查检验 HTTP 合同', () => {
+  it('取消与重试拒绝其他患者及就诊的申请，逐项校验版本且原取消回执恢复不重复执行', async () => {
+    const s = await setup(), original = await issueInvestigationForDispatch(s, 'laboratory')
+    const patientResponse = await s.runtime.app.request('/api/his/v1/patients', mutation(s.registrar, { expectedVersions: {}, input: { birthDate: '1970-05-12', gender: 'male', identifier: `SYN-W3-11-${randomUUID()}`, name: '合成住院隔离患者' } }))
+    expect(patientResponse.status).toBe(200)
+    const patient = createPatientResponseSchema.parse(await patientResponse.json()).data.patient
+    const patientResource = fhirResourceSchema.parse(await (await s.request(s.registrar, `/fhir/R5/Patient/${patient.id}`)).json())
+    const registeredResponse = await s.request(s.registrar, '/api/his/v1/inpatient/admissions', { expectedEpoch: 'epoch-1', patientId: patient.id, patientVersion: patientResource.meta!.versionId, admissionRoute: 'direct', wardId: 'ward-general', depositFen: 100000 })
+    expect(registeredResponse.status).toBe(200)
+    const registered = inpatientCommandResponseSchema.parse(await registeredResponse.json()).data.admission
+    const catalog = inpatientCatalogSchema.parse(await (await s.request(s.nurse, '/api/his/v1/inpatient/catalog')).json())
+    const bed = catalog.beds.find(bed => bed.wardId === 'ward-general' && bed.admissionId === undefined)
+    expect(bed).toBeDefined()
+    const targetPath = `/api/his/v1/inpatient/admissions/${registered.id}`
+    const receive = await s.request(s.nurse, `${targetPath}/receive`, { encounterVersion: registered.versionId, bedId: bed!.id })
+    expect(receive.status).toBe(200)
+    const input = { requestId: original.id, expectedRequestVersion: original.version, serviceRequestVersion: original.serviceRequestVersion, taskVersion: original.taskVersion }
+    const cashier = await signIn(s.runtime, 'cashier@demo.clinmesh.local')
+    const chargesResponse = await s.request(cashier, `${s.path}/charges`)
+    expect(chargesResponse.status).toBe(200)
+    const chargesBefore = inpatientChargesSchema.parse(await chargesResponse.json())
+    for (const action of ['cancel', 'retry']) {
+      const foreign = await s.request(s.doctor, `${targetPath}/investigations/${action}`, input)
+      expect(foreign.status).toBe(404)
+      expect(apiErrorSchema.parse(await foreign.json()).error.code).toBe('INPATIENT_INVESTIGATION_NOT_FOUND')
+    }
+    const conflict = await s.request(s.doctor, `${s.path}/investigations/cancel`, { ...input, expectedRequestVersion: original.version + 1 })
+    expect(conflict.status).toBe(409)
+    expect(apiErrorSchema.parse(await conflict.json()).error.code).toBe('INPATIENT_INVESTIGATION_VERSION_CONFLICT')
+    expect(inpatientInvestigationsSchema.parse(await (await s.request(s.doctor, `${s.path}/investigations`)).json()).laboratoryRequests[0]?.status).toBe('issued')
+    const key = randomUUID(), response = await s.request(s.doctor, `${s.path}/investigations/cancel`, input, key)
+    expect(response.status).toBe(200)
+    const receipt = inpatientInvestigationResponseSchema.parse(await response.json())
+    const replay = await s.request(s.doctor, `${s.path}/investigations/cancel`, input, key)
+    expect(replay.status).toBe(200)
+    expect(await replay.json()).toEqual(receipt)
+    const lookup = await s.request(s.doctor, `/api/his/v1/command-receipts?${new URLSearchParams({ operationId: 'inpatient.investigation.cancel', idempotencyKey: key })}`)
+    expect(lookup.status).toBe(200)
+    expect(commandReceiptLookupSchema.parse(await lookup.json())).toMatchObject({ status: 'completed', response: receipt })
+    const after = inpatientInvestigationsSchema.parse(await (await s.request(s.doctor, `${s.path}/investigations`)).json())
+    expect(after.laboratoryRequests).toHaveLength(1)
+    expect(after.laboratoryRequests[0]).toMatchObject({ id: original.id, status: 'cancelled', version: original.version + 1 })
+    expect(inpatientInvestigationsSchema.parse(await (await s.request(s.doctor, `${targetPath}/investigations`)).json()).laboratoryRequests).toEqual([])
+    const chargesAfter = await s.request(cashier, `${s.path}/charges`)
+    expect(chargesAfter.status).toBe(200)
+    expect(inpatientChargesSchema.parse(await chargesAfter.json())).toEqual(chargesBefore)
+  })
+
   it('同次住院两项送检各保留原回执，重放不重复送检、审计、报告或费用', async () => {
     const s = await setup()
     const requests = [await issueInvestigationForDispatch(s, 'laboratory'), await issueInvestigationForDispatch(s, 'imaging')]

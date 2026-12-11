@@ -1,3 +1,4 @@
+import { finishInpatientDraftSelection } from './inpatient-changeset.fixture.ts'
 import { expectCompletedSurgeryPreparation, selectInpatientStage } from './inpatient-ui.ts'
 import { randomUUID } from 'node:crypto'
 import { expect, test } from './fixtures.ts'
@@ -73,7 +74,7 @@ test('手术双准备、实际术式与耗材、丢回执恢复及术后医嘱�
   await page.getByRole('button', { name: '整台补录', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '整台补录', exact: true })
   await dialog.getByLabel('实际术式', { exact: true }).click()
-  await page.getByRole('option', { name: /51.2300 · 腹腔镜下胆囊切除术/ }).click()
+  await page.getByRole('option', { name: '51.2300 · 腹腔镜下胆囊切除术', exact: true }).click()
   await expect(dialog.getByRole('spinbutton')).toHaveCount(0)
   await expect(dialog.getByText('179 项耗材因计价单位未确认而未启用', { exact: true })).toBeVisible()
   await dialog.getByLabel('搜索手术耗材', { exact: true }).fill('TJ2023')
@@ -123,11 +124,10 @@ test('手术双准备、实际术式与耗材、丢回执恢复及术后医嘱�
   await page.getByLabel('医嘱项目', { exact: true }).fill('糖尿病健康教育')
   await page.getByRole('region', { name: '医嘱项目候选', exact: true }).getByRole('button', { name: /糖尿病健康教育/ }).click()
   await page.getByLabel('术后医嘱关联手术', { exact: true }).click()
-  await page.getByRole('option', { name: /51.2300 · 腹腔镜下胆囊切除术/ }).click()
+  await page.getByRole('option', { name: '腹腔镜下胆囊切除术', exact: true }).click()
   await page.getByRole('group', { name: '医嘱时效', exact: true }).getByRole('button', { name: '临时', exact: true }).click()
-  await page.getByRole('button', { name: '开立所选医嘱（1）', exact: true }).click()
-  await expect(page.getByRole('dialog', { name: '开立医嘱', exact: true }).getByText('已成功开立 1 项', { exact: true })).toBeVisible()
-  await page.getByRole('dialog', { name: '开立医嘱', exact: true }).getByRole('button', { name: '关闭', exact: true }).click()
-  await expect(page.locator('article').filter({ hasText: '糖尿病健康教育' }).filter({ hasText: '待校对' })).toBeVisible()
+  await finishInpatientDraftSelection(page, 1)
+  await expect(page.getByRole('dialog', { name: '开立医嘱', exact: true })).toHaveCount(0)
+  await expect(page.locator('article').filter({ hasText: '糖尿病健康教育' }).filter({ hasText: '已开立' })).toBeVisible()
   await expect(page.getByText('术后医嘱 · 腹腔镜下胆囊切除术', { exact: true })).toBeVisible()
 })

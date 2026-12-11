@@ -12,7 +12,16 @@ export interface UiConsistencyViolation {
 const REPO_ROOT = resolve(import.meta.dirname, '../..')
 const SCAN_ROOT = join(REPO_ROOT, 'apps', 'web', 'src')
 
-const CLINICAL_INTERNAL_COPY = ['核实前不参与评分', '合成价目', '合成门诊价目', 'Synthetic outpatient price', 'FHIR 引用', '内部编号', '仅供仿真', '仅供演示', '不用于真实诊疗', '仿真环境']
+const CLINICAL_INTERNAL_COPY = ['核实前不参与评分', '合成价目', '合成门诊价目', 'Synthetic outpatient price', 'FHIR 引用', '内部编号', '仅供仿真', '仅供演示', '不用于真实诊疗', '仿真环境', '免责声明', '免责说明', '免责标签', '仿真用语', '未核实', 'FHIR Reference', 'AI 用量']
+const INPATIENT_DOCTOR_COPY_FILES = new Set([
+  'apps/web/src/features/inpatient/inpatient-clinical.tsx',
+  'apps/web/src/features/inpatient/inpatient-discharge.tsx',
+  'apps/web/src/features/inpatient/inpatient-discharge-draft.tsx',
+  'apps/web/src/features/inpatient/inpatient-patient-workspace.tsx',
+  'apps/web/src/features/pharmacy/inpatient-order-composer.tsx',
+  'apps/web/src/features/pharmacy/inpatient-stop-draft.tsx',
+  'apps/web/src/features/diagnostics/inpatient-investigation-composer.tsx',
+])
 const CLINICAL_WORKSPACE_PREFIXES = [
   'apps/web/src/features/outpatient/',
   'apps/web/src/features/diagnostics/outpatient-',
@@ -59,7 +68,7 @@ export function scanUiConsistencySource(relPath: string, raw: string): UiConsist
 
   lines.forEach((line, index) => {
     const lineNumber = index + 1
-    if (CLINICAL_WORKSPACE_PREFIXES.some(prefix => relPath.startsWith(prefix)) && !/\.test\.tsx?$/.test(relPath)) {
+    if ((INPATIENT_DOCTOR_COPY_FILES.has(relPath) || CLINICAL_WORKSPACE_PREFIXES.some(prefix => relPath.startsWith(prefix))) && !/\.test\.tsx?$/.test(relPath)) {
       for (const phrase of CLINICAL_INTERNAL_COPY) {
         if (line.includes(phrase)) violations.push({ file: relPath, line: lineNumber, rule: 'no-clinical-internal-copy', detail: `临床工作面含内部用语「${phrase}」。` })
       }

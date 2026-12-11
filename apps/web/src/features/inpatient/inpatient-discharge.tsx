@@ -1,6 +1,7 @@
 import { formatMedicationRoute } from '@clinmesh/core/medication-safety'
 import { inpatientDischargeEventsSchema, inpatientSettlementPreviewSchema, inpatientPaymentsSchema, type inpatientDepartureMethodSchema } from '@clinmesh/contracts/inpatient-discharge'
-import type { ClinicalOverrideInput } from '@clinmesh/contracts/clinical-quality'
+import { InpatientChangesetBoundary } from '../clinical-proposal/index.ts'
+import { InpatientDischargeDraft, InpatientSignedDischargeSupplement } from './inpatient-discharge-draft.tsx'
 import { InpatientFinancialAdjustments } from '../billing-drg/index.ts'
 import type { InpatientAdmission } from '@clinmesh/contracts/inpatient'
 import type { SessionContext } from '@clinmesh/contracts/his'
@@ -14,7 +15,6 @@ import { Input } from '@clinmesh/ui/components/input'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useState } from 'react'
 import { apiGet } from '../../shell/api-client.ts'
-import { InpatientClinicalQualityBanner } from '../cds/index.ts'
 import { WorkspaceSelect } from '../../shell/workspace-select.tsx'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
@@ -42,7 +42,11 @@ function DischargeChecklist({ label, items, onOpenStage, badge, children }: { la
     </li>)}</ul>{children}</section>
 }
 
-export function InpatientDischarge({ admission, session, locale, write, activity, onOpenStage }: Props): React.JSX.Element {
+export function InpatientDischarge(props: Props): React.JSX.Element {
+  return <InpatientChangesetBoundary admission={props.admission} session={props.session}><InpatientDischargeContent {...props} /></InpatientChangesetBoundary>
+}
+
+function InpatientDischargeContent({ admission, session, locale, write, activity, onOpenStage }: Props): React.JSX.Element {
   const zh = locale === 'zh-CN', t = (cn: string, en: string) => zh ? cn : en
   const doctor = session.actor.roleCode === 'inpatient-doctor', nurse = session.actor.roleCode === 'ward-nurse'
   const canWrite = admission.careTeamAccess?.handoffReadonly !== true && admission.careTeamAccess?.canWrite !== false
@@ -70,7 +74,6 @@ export function InpatientDischarge({ admission, session, locale, write, activity
   const pendingOrders = activeOrders.length
   // 停嘱须先由医生申请；已申请的等护士核对。
   const doctorStops = activity?.clinical?.orders.filter(order => order.state === 'signed' || order.state === 'verified').length ?? 0
-  const nurseStops = activity?.clinical?.orders.filter(order => order.state === 'stop-requested').length ?? 0
   const pendingAdministrations = activity?.clinical?.executions.filter(execution => !['completed', 'cancelled'].includes(execution.status)
     && activity.clinical?.orders.find(order => order.id === execution.orderId)?.kind === 'medication').length ?? 0
   const pendingServices = activity?.clinical?.executions.filter(execution => !['completed', 'cancelled'].includes(execution.status)
@@ -88,22 +91,7 @@ export function InpatientDischarge({ admission, session, locale, write, activity
     : noteMissing ? noteMissing
       : nurse && admission.status === 'discharge-pending' && method === null ? t('还差：选择离院方式。', 'Select the departure method.')
         : nurse && admission.status === 'departed' && admission.financialStatus !== 'settled' ? t('等收费员结算后再清床。', 'Wait for cashier settlement before clearing the bed.') : undefined
-  const action = (operation: 'inpatient.discharge.issue' | 'inpatient.discharge.clear', clinicalOverride?: ClinicalOverrideInput) => (
-    operation === 'inpatient.discharge.issue'
-      ? write.mutation.mutate({
-          operation,
-          input: {
-            admissionId: admission.id,
-            encounterVersion: admission.versionId,
-            reason: effectiveReason,
-            ...(clinicalOverride === undefined ? {} : { clinicalOverride }),
-          },
-        })
-      : write.mutation.mutate({
-          operation,
-          input: { admissionId: admission.id, encounterVersion: admission.versionId, reason: effectiveReason },
-        })
-  )
+  const clearBed = () => write.mutation.mutate({ operation: 'inpatient.discharge.clear', input: { admissionId: admission.id, encounterVersion: admission.versionId, reason: effectiveReason } })
   const canRecall = canWrite && doctor && admission.status === 'departed' && admission.financialStatus === 'open' && !!admission.bedId
   const kinds = { issue:t('出院医嘱','Discharge order'),depart:t('实际离院','Departure'),recall:t('召回','Recall'),clear:t('清床','Bed cleared') }
   const latest = (kind: 'issue' | 'depart') => events.data?.events.filter(event => event.kind === kind).at(-1)
@@ -119,24 +107,11 @@ export function InpatientDischarge({ admission, session, locale, write, activity
     { key: 'orders', done: activity?.clinical !== undefined && pendingOrders === 0, title: t('在用医嘱', 'Active orders'), detail: known(activity?.clinical, pendingOrders, t('已全部停止或完成', 'All stopped or completed'), `${activeOrders.map(order => `${order.display} ${order.doseText} ${inpatientFrequencyLabel(order.frequencyCode, locale, false)}${order.kind === 'medication' ? ` ${formatMedicationRoute(order.routeCode, locale)}` : ''} · ${order.duration === 'long' ? t('长期', 'long-term') : t('临时', 'temporary')}`).join(t('；', '; '))} ${t('未停', 'still active')}`),
       ...(doctorStops ? { owner: t('住院医生', 'Inpatient doctor'), go: { label: t('去停嘱', 'Request stops'), stage: 'orders' as const } } : {}) },
   ]
-  const lastStoppedTime = activity?.clinical?.orders.map(order => order.verifiedAt ?? order.signedAt).filter((v): v is string => Boolean(v)).sort().at(-1) ?? latest('issue')?.virtualTime
-  const stopOrderNames = (activity?.clinical?.orders.filter(order => order.state === 'signed' || order.state === 'verified') ?? []).map(order => order.display).join(t('、', ', '))
-  const beforeDeparture: CheckItem[] = [
-    { key: 'stop', done: activity?.clinical !== undefined && doctorStops === 0,
-      title: activity?.clinical !== undefined && doctorStops === 0 ? t('在用医嘱已全部停止', 'All active orders stopped') : t('停嘱', 'Request stops'),
-      detail: known(activity?.clinical, doctorStops, t('全部长期与临时医嘱均已停止或执行完毕', 'All long-term and temporary orders stopped or completed'), `${t(`${doctorStops} 条医嘱`, `${doctorStops} orders`)}${stopOrderNames ? `（${stopOrderNames}）` : ''}`),
-      ...(doctorStops ? { owner: t('住院医生', 'Inpatient doctor'), go: { label: t('去停嘱', 'Request stops'), stage: 'orders' as const } } : { owner: `${t('住院医生', 'Inpatient doctor')}${lastStoppedTime ? ` · ${formatShanghaiMinute(lastStoppedTime).slice(5)}` : ''}` }) },
-    ...(nurseStops ? [{ key: 'verify-stop', done: false, title: t('核对停嘱', 'Verify stops'), detail: t(`${nurseStops} 条医嘱`, `${nurseStops} orders`), owner: t('病区护士', 'Ward nurse') }] : []),
-    ...(pendingAdministrations + pendingServices ? [{ key: 'execution', done: false, title: t('完成或取消执行', 'Complete or cancel executions'), detail: t(`${pendingAdministrations + pendingServices} 次`, `${pendingAdministrations + pendingServices}`), owner: t('病区护士', 'Ward nurse') }] : []),
-    { key: 'depart', done: false, title: t('核对医嘱、选择离院方式、办理离院', 'Verify orders, choose departure method, record departure'), detail: t('护士在病区工作台办理', 'Recorded by the ward nurse'), owner: t('病区护士', 'Ward nurse') },
-  ]
   const requiredArea = (id: string, label: string, val: string, setVal: (v: string) => void, ph: string, desc: string) => <Field><div className="flex items-baseline gap-1"><FieldLabel htmlFor={id}>{label}</FieldLabel><span aria-hidden="true" className="text-xs text-muted-foreground">{t('必填', 'Required')}</span></div>
     <Textarea id={id} aria-required="true" value={val} placeholder={ph} onChange={e => setVal(e.currentTarget.value)} /><FieldDescription>{desc}</FieldDescription></Field>
-  const noteField = requiredArea('inpatient-discharge-reason', t('出院处理说明','Discharge note'), reason, setReason, t('例如：治疗完成，带药出院，一周后门诊复诊', 'For example: treatment complete, discharged with medication, clinic follow-up in one week'), t('写入出院办理记录，病区护士办理离院时能看到。', 'Saved to the discharge history and shown to the ward nurse at departure.'))
   const doctorHistory = events.data?.events.length ? <section aria-label={t('出院办理记录', 'Discharge history')} className="clinmesh-inpatient-preparation"><h4 className="font-medium">{t('出院办理记录', 'Discharge history')}</h4>
     <ul className="clinmesh-inpatient-preparation-list">{events.data.events.map(event => <li key={event.id} className="text-sm"><time className="tabular-nums text-muted-foreground" dateTime={event.virtualTime}>{formatShanghaiMinute(event.virtualTime).slice(5)}</time>
       <div><strong>{kinds[event.kind]}{event.departureMethod ? ` · ${methods[event.departureMethod]}` : ''}</strong></div><span>{event.reason}</span></li>)}</ul></section> : null
-  const doctorDepartureBadge = `${(doctorStops > 0 ? 1 : 0) + (nurseStops > 0 ? 1 : 0) + (pendingAdministrations + pendingServices > 0 ? 1 : 0) + 1} ${t('项待办', 'pending')}`
   if (doctor) return <section aria-label={t('出院处理','Discharge processing')} className="flex flex-col gap-3">
     {admission.status === 'admitted' ? <>
       <DischargeChecklist label={t('开出院医嘱前', 'Before ordering discharge')} items={beforeIssue} onOpenStage={onOpenStage}
@@ -144,10 +119,7 @@ export function InpatientDischarge({ admission, session, locale, write, activity
         {pendingOrders > 0 ? <p className="text-sm text-muted-foreground">{t('在用医嘱不影响开出院医嘱；病区护士办理离院前，所有医嘱都要停止或完成。', 'Active orders do not block the discharge order, but all orders must be stopped or completed before the ward nurse records departure.')}</p> : null}
         {issueBlocked ? <p className="text-sm text-muted-foreground">{t('先处理以上申请，再开出院医嘱；开出院医嘱不会自动取消手术。', 'Resolve these requests before ordering discharge. A discharge order does not automatically cancel surgery.')}</p> : null}
       </DischargeChecklist>
-      {canWrite ? <FieldSet disabled={write.blocked}><FieldGroup>{noteField}
-        <InpatientClinicalQualityBanner admissionId={admission.id} locale={locale} onSubmitOverride={override => action('inpatient.discharge.issue', override)} operation="inpatient.discharge.issue" pending={blocked || issueBlocked} write={write} />
-        <InpatientPrimaryAction stage="discharge"><WorkspaceActionBar reason={issueBlocked ? t('请先完成或取消未收口的手术、检查检验或转科申请。', 'Complete or cancel outstanding surgery, investigation or transfer requests first.') : noteMissing ?? t('开立后由病区护士办理出院', 'The ward nurse records departure next')} tone={blocked || issueBlocked ? 'blocked' : 'normal'} action={<Button data-agent-confirm={t('开出院医嘱', 'Issue discharge order')} disabled={blocked || issueBlocked} onClick={() => action('inpatient.discharge.issue')}>{t('开出院医嘱','Issue discharge order')}</Button>} /></InpatientPrimaryAction>
-      </FieldGroup></FieldSet> : null}
+      {canWrite ? <InpatientDischargeDraft admission={admission} locale={locale} disabled={write.blocked} /> : null}
     </> : null}
     {admission.status === 'discharge-pending' ? <>
       {latest('issue') ? <section aria-label={t('出院医嘱已开立', 'Discharge order issued')} className="clinmesh-inpatient-preparation">
@@ -157,11 +129,10 @@ export function InpatientDischarge({ admission, session, locale, write, activity
         </div>
         <p className="text-sm text-muted-foreground">{latest('issue')!.reason}</p>
       </section> : null}
-      <DischargeChecklist label={t('病区护士办理出院还差', 'Before the ward nurse records departure')} items={beforeDeparture} onOpenStage={onOpenStage} badge={doctorDepartureBadge} />
-      <p className="text-xs text-muted-foreground">{t('出院医嘱开立后不能撤回；护士办理离院后、结算前可以召回住院。', 'A discharge order cannot be withdrawn once issued; after the nurse records departure and before settlement, the patient can be recalled.')}</p>
+      {doctorStops > 0 ? <p className="text-sm text-warning">{t(`还有 ${doctorStops} 条医嘱需要停嘱`, `${doctorStops} orders need stop requests`)}</p> : null}
       <InpatientPrimaryAction stage="discharge">{doctorStops > 0 && onOpenStage
         ? <WorkspaceActionBar tone="blocked" reason={t(`护士办理出院还差：停 ${doctorStops} 条医嘱（你）`, `Departure needs ${doctorStops} order stops from you`)} action={<Button onClick={() => onOpenStage('orders')}>{t('去诊断医嘱停嘱', 'Request stops in orders')}</Button>} />
-        : <WorkspaceActionBar showWithoutAction reason={t('等病区护士办理出院', 'Waiting for the ward nurse to record departure')} />}</InpatientPrimaryAction>
+        : null}</InpatientPrimaryAction>
     </> : null}
     {admission.status === 'departed' || admission.status === 'cleared' ? <>
       <section aria-label={t('出院与结算摘要', 'Discharge and settlement summary')} className="clinmesh-inpatient-preparation">
@@ -183,7 +154,6 @@ export function InpatientDischarge({ admission, session, locale, write, activity
         <section aria-label={t('已完成出院与清床', 'Discharge and bed clearance complete')} className="clinmesh-inpatient-preparation">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h4 className="font-medium">{t('已完成出院与清床', 'Discharge and bed clearance complete')}</h4>
-            {onOpenStage ? <Button variant="outline" size="sm" onClick={() => onOpenStage('record')}>{t('去病案首页', 'Open medical record')}</Button> : null}
           </div>
           <p className="text-sm text-muted-foreground">{t('患者已出院结算并清床，请核对并提交病案首页。', 'The patient has been discharged, settled and bed-cleared. Review and submit the medical record.')}</p>
         </section>
@@ -191,7 +161,7 @@ export function InpatientDischarge({ admission, session, locale, write, activity
           <WorkspaceActionBar tone="complete" reason={t('已完成出院与清床，病案首页可以提交', 'Discharge and bed clearance complete; medical record is ready to submit')}
             action={onOpenStage ? <Button onClick={() => onOpenStage('record')}>{t('去病案首页', 'Open medical record')}</Button> : undefined} />
         </InpatientPrimaryAction>
-      </> : admission.financialStatus !== 'settled' ? <section aria-label={t('召回住院', 'Recall admission')} className="clinmesh-inpatient-preparation">
+      </> : admission.financialStatus !== 'settled' ? <details><summary className="cursor-pointer text-sm">{t('召回住院', 'Recall admission')}</summary><section aria-label={t('召回住院', 'Recall admission')} className="clinmesh-inpatient-preparation">
         <div className="flex flex-wrap items-center justify-between gap-2"><h4 className="font-medium">{t('召回住院', 'Recall admission')}</h4>
           {canRecall && !recallOpen ? <Button variant="outline" size="sm" disabled={write.blocked} onClick={() => setRecallOpen(true)}>{t('召回住院','Recall admission')}</Button> : null}</div>
         <p className="text-sm text-muted-foreground">{canRecall ? t('患者离院后、收费员结算前，原床还保留，可以召回继续住院。结算后不能召回。', 'Before settlement, while the original bed is held, the patient can be recalled. Recall closes at settlement.')
@@ -200,11 +170,12 @@ export function InpatientDischarge({ admission, session, locale, write, activity
           <InpatientPrimaryAction stage="discharge"><WorkspaceActionBar tone={recallReason.trim() ? 'normal' : 'blocked'} reason={recallReason.trim() ? t('召回后患者回到原床，出院医嘱需要重新开立', 'The patient returns to the original bed') : t('还差：召回理由', 'Enter a recall reason')}
             action={<><Button variant="outline" onClick={() => setRecallOpen(false)}>{t('取消', 'Cancel')}</Button><Button data-agent-confirm={t('确认召回住院', 'Confirm inpatient recall')} variant="destructive" disabled={write.blocked || !recallReason.trim()} onClick={() => write.mutation.mutate({ operation: 'inpatient.discharge.recall', input: { admissionId: admission.id, encounterVersion: admission.versionId, reason: recallReason } })}>{t('确认召回住院', 'Confirm recall')}</Button></>} /></InpatientPrimaryAction>
         </FieldSet> : <InpatientPrimaryAction stage="discharge"><WorkspaceActionBar showWithoutAction reason={t('患者已离院，等收费员结算', 'Patient has departed; waiting for cashier settlement')} /></InpatientPrimaryAction>}
-      </section> : <InpatientPrimaryAction stage="discharge"><WorkspaceActionBar reason={t('已结算，等病区护士清床；病案首页可以提前核对', 'Settled, waiting for ward nurse to clear bed; medical record can be reviewed')}
+      </section></details> : <InpatientPrimaryAction stage="discharge"><WorkspaceActionBar reason={t('已结算，等病区护士清床；病案首页可以提前核对', 'Settled, waiting for ward nurse to clear bed; medical record can be reviewed')}
         action={onOpenStage ? <Button variant="outline" onClick={() => onOpenStage('record')}>{t('去病案首页', 'Open medical record')}</Button> : undefined} /></InpatientPrimaryAction>}
     </> : null}
     {admission.status === 'registered' ? <p className="text-sm text-muted-foreground">{t('患者尚未入科，接诊分床后可开出院医嘱。', 'Receive the patient and assign a bed before ordering discharge.')}</p> : null}
     {events.error ? <p role="alert">{getWorkspaceErrorMessage(events.error,getWorkspaceMessages(locale))}</p> : null}
+    <InpatientSignedDischargeSupplement locale={locale} />
     {doctorHistory}
   </section>
   const nurseBlockerCount = (needsDischargeOrder ? 1 : 0) + (pendingOrders > 0 ? 1 : 0) + (pendingAdministrations > 0 ? 1 : 0) + (pendingServices > 0 ? 1 : 0) + (activity?.clinical === undefined ? 1 : 0)
@@ -255,7 +226,7 @@ export function InpatientDischarge({ admission, session, locale, write, activity
         {needsDischargeOrder ? <InpatientPrimaryAction stage="discharge"><WorkspaceActionBar reason={missing} tone="blocked" action={<Button disabled>{t('办理出院', 'Record departure')}</Button>} /></InpatientPrimaryAction> : null}
         {admission.status === 'discharge-pending' ? <InpatientPrimaryAction stage="discharge"><WorkspaceActionBar reason={missing} tone={blocked || departureBlocked || method === null ? 'blocked' : 'normal'} action={<Button data-agent-confirm={t('确认办理出院', 'Confirm patient departure')} disabled={blocked || method === null || departureBlocked} onClick={() => { if (method) write.mutation.mutate({ operation: 'inpatient.discharge.depart',
           input: { admissionId: admission.id, encounterVersion: admission.versionId, reason: effectiveReason, departureMethod: method } }) }}>{t('办理出院','Record departure')}</Button>} /></InpatientPrimaryAction> : null}
-        {admission.status === 'departed' ? <InpatientPrimaryAction stage="discharge"><WorkspaceActionBar reason={missing ?? t('确认患者已离开病区且床单元整理完毕', 'Confirm the patient has departed and the bed unit is ready')} tone={blocked || admission.financialStatus !== 'settled' ? 'blocked' : 'normal'} action={<Button data-agent-confirm={t('确认清床', 'Confirm bed clearance')} disabled={blocked || admission.financialStatus !== 'settled'} onClick={() => action('inpatient.discharge.clear')}>{t('清床','Clear bed')}</Button>} /></InpatientPrimaryAction> : null}
+        {admission.status === 'departed' ? <InpatientPrimaryAction stage="discharge"><WorkspaceActionBar reason={missing ?? t('确认患者已离开病区且床单元整理完毕', 'Confirm the patient has departed and the bed unit is ready')} tone={blocked || admission.financialStatus !== 'settled' ? 'blocked' : 'normal'} action={<Button data-agent-confirm={t('确认清床', 'Confirm bed clearance')} disabled={blocked || admission.financialStatus !== 'settled'} onClick={clearBed}>{t('清床','Clear bed')}</Button>} /></InpatientPrimaryAction> : null}
       </div>
     </FieldGroup></FieldSet> : null}
     {events.error ? <p role="alert">{getWorkspaceErrorMessage(events.error,getWorkspaceMessages(locale))}</p> : null}

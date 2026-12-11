@@ -8,6 +8,8 @@ Status: implemented
 
 ## Decision
 
+住院医生开立、申请停嘱与检查开立的浏览器私稿提交方式已由[住院单轨草稿与签批决策](2026-12-11-inpatient-single-track-and-investigation-actions.md)部分替代；以下私稿机制继续约束其余集中办理窗口及旧原尝试恢复。
+
 本记录的门诊推荐批量确认路径由[门诊减法与推荐批量确认退役](../simplification/2026-12-10-outpatient-subtraction-and-recommendation-retirement.md)取代；原子性、开单门禁与未知结果恢复的理由继续适用，当前接口以架构合同为准。
 
 在既有共享 Command 与单条幂等回执之上，建立客户端作用域私稿、三类提交恢复模型与跨患者具名冻结续办机制，详细合同见[连续办理私稿与逐项原回执恢复](../../../architecture/clinical-workflows.md)、[存储与事务](../../../architecture/storage.md)、[FHIR 与共享 Command](../../../architecture/fhir-and-commands.md)及[前端架构](../../../architecture/frontend-architecture.md)：

@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { SessionContext } from '@clinmesh/contracts/his'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { locateClinicalProposalTarget } from '../clinical-proposal/index.ts'
+import { clinicalChangesetViewSchema, editClinicalChangesetRequestSchema, type ClinicalChangesetView } from '@clinmesh/contracts/clinical-proposal'
+import { cleanupSingleTrack, mountSingleTrack as mountChangeset } from './inpatient-single-track.fixture.tsx'
 import { InpatientWorkspace } from './inpatient-workspace.tsx'
 
 const session: SessionContext = {
@@ -14,7 +17,8 @@ const admission = { id: 'admission-1', patientId: 'patient-1', patientName: '李
 const catalog = { wards: [{ id: 'ward-general', name: '住院病区', organizationId: 'organization-inpatient', acceptingAdmissions: true }], beds: [{ id: 'bed-1', name: '1床', roomId: 'room-1', wardId: 'ward-general', dailyPriceFen: 5000, admissionId: admission.id }] }
 const scenarioState = { clinicalReview: null, epoch: 'epoch-1', initialStateHash: 'hash-1', kind: 'candidate', scenarioId: 'scenario-1', scenarioRunId: 'scenario-run-1', seed: 1, status: 'active', virtualTime: '2026-08-24T15:00:00+08:00', workspaceId: 'workspace-demo' }
 function mount(activeSession: SessionContext = session) {
-  return render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })}><InpatientWorkspace session={activeSession} locale="zh-CN" /></QueryClientProvider>)
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+  return { ...render(<QueryClientProvider client={client}><InpatientWorkspace session={activeSession} locale="zh-CN" /></QueryClientProvider>), client }
 }
 async function selectStage(user: ReturnType<typeof userEvent.setup>, name: string) {
   const tab = screen.queryByRole('tab', { name })
@@ -30,8 +34,18 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 it('患者横幅常驻，阶段只显示当前业务表单，切换后保留原输入且未访问病案不发请求', async () => {
   const paths: string[] = []
-  vi.stubGlobal('fetch', vi.fn(async (path: string) => {
+  let changeset: ClinicalChangesetView | null = null
+  vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
     paths.push(path)
+    if (path.includes('/clinical-changesets?')) return Response.json({ subjectKind: 'inpatient', subjectId: admission.id, changeset })
+    if (path.includes('/agent-actions/proposals?')) return Response.json({ items: [], total: 0, offset: 0, limit: 100 })
+    if (path.endsWith('/clinical-changesets/actions/edit')) {
+      const { input } = editClinicalChangesetRequestSchema.parse(JSON.parse(String(init?.body))), edit = input.edits[0]!, now = '2026-08-24T01:00:00Z'
+      const payload = { ...changeset?.groups[0]?.payload }
+      for (const operation of edit.operations ?? []) if (operation.kind === 'set') payload[operation.fieldPath.split('.')[1]!] = operation.value
+      changeset = clinicalChangesetViewSchema.parse({ changesetId: 'change-1', patientId: admission.patientId, subjectKind: 'inpatient', subjectId: admission.id, rev: (changeset?.rev ?? 0) + 1, status: 'open', attentionReason: null, lastPreviewRev: null, lastPreviewAt: null, openedByActorId: session.actor.actorId, closedReason: null, closedAt: null, createdAt: now, updatedAt: now, groups: [{ groupId: edit.groupId, groupKind: 'inpatient-discharge', orderAction: null, investigationKind: null, stepNo: 6, createdSeq: 1, status: 'draft', payload, lockedFieldPaths: ['inpatientDischarge.reason'], agentDrafts: [], executionBinding: null, downstreamStatus: null, downstreamSource: null, downstreamReason: null, returnResolution: null, createdAt: now, updatedAt: now }] })
+      return Response.json({ auditId: 'audit-1', requestId: 'request-1', effects: [], warnings: [], data: { changeset, adoptedEntries: [], importedLegacyGroupKinds: [] } })
+    }
     if (path.endsWith('/inpatient/catalog')) return Response.json(catalog)
     if (path.endsWith('/inpatient/transfer-catalog')) return Response.json({ wards: [{ id: 'ward-general', name: '住院病区', organizationId: 'organization-inpatient' }], beds: [] })
     if (path.endsWith('/inpatient/admissions')) return Response.json({ items: [admission] })
@@ -46,7 +60,7 @@ it('患者横幅常驻，阶段只显示当前业务表单，切换后保留原�
     if (path.endsWith('/disease-packs')) return Response.json({ evaluatedAt: scenarioState.virtualTime, packs: [], subjectId: admission.id, subjectKind: 'inpatient' })
     throw new Error(`Unexpected read ${path}`)
   }))
-  mount()
+  const workspace = mount()
   const user = userEvent.setup()
   await user.click(await screen.findByRole('button', { name: '查看李淑芬' }))
   const banner = screen.getByRole('region', { name: '当前住院患者' })
@@ -58,7 +72,8 @@ it('患者横幅常驻，阶段只显示当前业务表单，切换后保留原�
   expect(within(info).getByRole('menuitem', { name: /复制住院号 ZY-0001/ })).toBeTruthy()
   await user.keyboard('{Escape}')
   await waitFor(() => expect(banner.textContent).toContain('住院第 1 天'))
-  expect(within(screen.getByRole('list', { name: '办理流程' })).getByRole('listitem', { current: 'step' }).textContent).toBe('在院诊疗')
+  expect(screen.queryByRole('list', { name: '办理流程' })).toBeNull()
+  expect(screen.getByRole('tablist', { name: '工作分区' }).textContent).not.toContain('待办 0 项')
   expect(screen.getByRole('tab', { name: '诊断医嘱', selected: true })).toBeDefined()
   expect(screen.getByRole('tab', { name: '检查检验', hidden: true })).toBeDefined()
   await screen.findByRole('button', { name: '开立医嘱' })
@@ -72,9 +87,9 @@ it('患者横幅常驻，阶段只显示当前业务表单，切换后保留原�
   await selectStage(user, '出院')
   expect(within(banner).getByText('李淑芬', { exact: true })).toBeDefined()
   expect(screen.queryByRole('textbox', { name: '医嘱项目' })).toBeNull()
-  expect(screen.getByText('住院医生开出院医嘱')).toBeDefined()
-  expect(screen.getByText('病区护士办理出院')).toBeDefined()
-  expect(screen.getByText('收费员结算')).toBeDefined()
+  expect(screen.queryByText('住院医生开出院医嘱')).toBeNull()
+  expect(screen.queryByText('病区护士办理出院')).toBeNull()
+  expect(screen.queryByText('收费员结算')).toBeNull()
   await user.type(screen.getByLabelText('出院处理说明'), '治疗完成，等待原住院确认')
   await selectStage(user, '诊断医嘱')
   await user.click(screen.getByRole('button', { name: '添加诊断' }))
@@ -82,49 +97,25 @@ it('患者横幅常驻，阶段只显示当前业务表单，切换后保留原�
   await user.click(within(screen.getByRole('dialog', { name: '确认住院诊断' })).getByRole('button', { name: '取消' }))
   await selectStage(user, '出院')
   expect((screen.getByLabelText('出院处理说明') as HTMLInputElement).value).toBe('治疗完成，等待原住院确认')
+  const note = screen.getByLabelText('出院处理说明')
+  await user.click(note)
+  act(() => locateClinicalProposalTarget({ targetKind: 'field', section: 'discharge', fieldPath: 'inpatientDischarge.reason' }))
+  await waitFor(() => expect(note.closest('[data-changeset-field]')?.getAttribute('data-proposal-locate-flash')).toBe('true'))
+  expect(document.activeElement).toBe(note)
+  const saved = changeset!
+  changeset = clinicalChangesetViewSchema.parse({ ...saved, rev: saved.rev + 1, groups: [...saved.groups, ...[1, 2].map(number => ({ ...saved.groups[0]!, groupId: `located-order-${number}`, groupKind: 'inpatient-order', orderAction: 'issue', stepNo: 5, createdSeq: number + 1, payload: { kind: 'service', duration: 'temporary', catalogItemId: 'service-2', catalogVersion: 1, doseQuantity: number }, lockedFieldPaths: ['inpatientOrder.doseQuantity'] }))] })
+  await workspace.client.invalidateQueries({ queryKey: ['clinical-proposal'] })
+  act(() => locateClinicalProposalTarget({ targetKind: 'field', section: 'orders', groupId: 'located-order-2', fieldPath: 'inpatientOrder.doseQuantity' }))
+  await waitFor(() => expect(document.querySelector('[data-changeset-group-id="located-order-2"] [data-changeset-field="inpatientOrder.doseQuantity"]')?.getAttribute('data-proposal-locate-flash')).toBe('true'))
+  expect(document.querySelector('[data-changeset-group-id="located-order-1"] [data-changeset-field="inpatientOrder.doseQuantity"]')?.getAttribute('data-proposal-locate-flash')).toBeNull()
   expect(screen.queryByRole('tab', { name: '转科交接' })).toBeNull()
 }, 15_000)
 
-it('开立被业务规则拒绝时只在开立区显示服务端原因，不再出现目录已变化的全局提示', async () => {
-  const medication = { id: 'medication-1', display: '合成降压药', version: 1, priceFen: 1500, unit: '片', doses: [{ doseText: '1片', quantity: 1 }], frequencyCodes: ['QD'], defaultRouteCode: 'PO', allowedRouteCodes: ['PO'], lots: [] }
-  vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
-    if (path === '/api/auth/context') return Response.json(session)
-    if (init?.method === 'POST' && path.endsWith('/orders/issue')) return Response.json({ error: { code: 'CATALOG_CONFLICT', message: '本次住院确诊不符合药品适应症' } }, { status: 409 })
-    if (path.endsWith('/inpatient/catalog')) return Response.json(catalog)
-    if (path.endsWith('/inpatient/transfer-catalog')) return Response.json({ wards: [{ id: 'ward-general', name: '住院病区', organizationId: 'organization-inpatient' }], beds: [] })
-    if (path.endsWith('/inpatient/admissions')) return Response.json({ items: [admission] })
-    if (path.endsWith('/clinical-catalog')) return Response.json({ diagnoses: [], medications: [medication], services: [] })
-    if (path.includes('/inpatient/catalog-search?')) return Response.json({ kind: 'medication', source: 'hospital', page: 1, pageSize: 50, total: 1, items: [{ id: medication.id, display: medication.display, status: 'available', missingFields: [], catalogItemId: medication.id, catalogVersion: 1, medication }] })
-    if (path.endsWith('/clinical')) return Response.json({
-      admissionId: admission.id, encounterVersion: '2', diagnosis: {
-        revision: 1, entries: [{
-          conditionId: 'condition-1', role: 'primary', admissionCondition: '1', ordinal: 1,
-          coding: { id: 'diagnosis-1', code: 'J18.9', display: '合成肺炎', system: 'https://example.test/icd', version: '1', sourceLocator: 'synthetic-fixture' }
-        }]
-      }, orders: [], executions: [], dispenses: [], charges: [], chargesFen: 5000
-    })
-    if (path.endsWith('/surgeries')) return Response.json({ admissionId: admission.id, encounterVersion: '2', virtualTime: scenarioState.virtualTime, requests: [], executions: [] })
-    if (path.endsWith('/investigations')) return Response.json({ admissionId: admission.id, laboratoryRequests: [], imagingRequests: [], sent: [] })
-    if (path.endsWith('/Patient/patient-1')) return Response.json({ resourceType: 'Patient', id: admission.patientId, gender: 'female' })
-    if (path.endsWith('/discharge')) return Response.json({ admissionId: admission.id, events: [] })
-    if (path.endsWith('/workspace/clock')) return Response.json({ mode: 'virtual', now: scenarioState.virtualTime, revision: 1 })
-    if (path.endsWith('/disease-packs')) return Response.json({ evaluatedAt: scenarioState.virtualTime, packs: [], subjectId: admission.id, subjectKind: 'inpatient' })
-    throw new Error(`Unexpected read ${path}`)
-  }))
-  mount()
-  const user = userEvent.setup()
-  await user.click(await screen.findByRole('button', { name: '查看李淑芬' }))
-  await selectStage(user, '诊断医嘱')
-  await user.click(await screen.findByRole('button', { name: '开立医嘱' }))
-  await user.click(await screen.findByRole('button', { name: '查询' }))
-  await user.click(await within(await screen.findByRole('region', { name: '医嘱项目候选' })).findByRole('button', { name: /合成降压药/ }))
-  await user.click(screen.getByRole('button', { name: '开立所选医嘱（1）' }))
-  const issue = screen.getByRole('dialog', { name: '开立医嘱' })
-  expect((await within(issue).findByRole('alert')).textContent).toContain('本次住院确诊不符合药品适应症')
-  expect(document.body.textContent).not.toContain('目录或业务规则已变化')
+it('签批拒绝时错误留在统一签批栏，输入不丢失且不重复旧全局错误', async () => {
+  const s = mountChangeset(), user = userEvent.setup(); await user.click(await screen.findByRole('button', { name: '开立医嘱' })); const composer = screen.getByRole('dialog', { name: '开立医嘱' }); await user.click(await within(composer).findByRole('button', { name: '选择饮食指导' })); await user.click(within(composer).getByRole('button', { name: '完成选择' })); await user.click(screen.getByRole('button', { name: '签批 (1)' })); await user.click(await screen.findByRole('button', { name: '确认签批' })); expect(await screen.findByText('请重新核对当前医嘱')).toBeDefined(); expect(screen.getByRole('region', { name: '待签批医嘱' }).textContent).toContain('饮食指导'); expect(s.readChangeset()?.groups[0]?.status).toBe('draft'); expect(document.body.textContent).not.toContain('目录或业务规则已变化');
 })
 
-it('流程线随住院状态进入办理出院，同时保留可读业务分区', async () => {
+it('医生待出院视图隐藏全院流程，保留可读业务分区', async () => {
   vi.stubGlobal('fetch', vi.fn(async (path: string) => {
     if (path.endsWith('/inpatient/catalog')) return Response.json(catalog)
     if (path.endsWith('/inpatient/transfer-catalog')) return Response.json({ wards: [{ id: 'ward-general', name: '住院病区', organizationId: 'organization-inpatient' }], beds: [] })
@@ -141,8 +132,8 @@ it('流程线随住院状态进入办理出院，同时保留可读业务分区'
   }))
   mount()
   await userEvent.setup().click(await screen.findByRole('button', { name: '查看李淑芬' }))
-  const flow = screen.getByRole('list', { name: '办理流程' })
-  expect(within(flow).getByRole('listitem', { current: 'step' }).textContent).toBe('办理出院')
+  expect(screen.queryByRole('list', { name: '办理流程' })).toBeNull()
+  expect(screen.queryByRole('list', { name: '办理顺序' })).toBeNull()
   expect(screen.getByRole('region', { name: '当前住院患者' }).textContent).toContain('待出院')
   expect(screen.getByRole('tab', { name: '诊断医嘱', hidden: true })).toBeDefined()
   expect(await screen.findByRole('tab', { name: '检查检验', hidden: true })).toBeDefined()
@@ -702,3 +693,5 @@ it('待发先筛在院患者再分页，已发历史使用独立页码且按用�
   await screen.findByRole('button', { name: '查看状态患者11 · 状态药品11 · 2026-08-24 15:00' })
   expect(within(screen.getByRole('navigation', { name: '住院发药分页' })).getByText('2 / 3')).toBeDefined()
 })
+
+afterEach(cleanupSingleTrack)

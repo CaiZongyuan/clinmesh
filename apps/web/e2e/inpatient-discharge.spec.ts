@@ -1,3 +1,4 @@
+import { signInpatientChangeset } from './inpatient-changeset.fixture.ts'
 import { expectInpatientBedCleared } from './inpatient-clearance.fixture.ts'
 import { openInpatientDisclosure, selectWorkspaceMode, selectInpatientStage } from './inpatient-ui.ts'
 import { randomUUID } from 'node:crypto'
@@ -49,7 +50,7 @@ async function setup(page: Page, app: { origin: string; password: string }, with
   await select()
   await selectInpatientStage(page, "出院")
   await page.getByLabel('出院处理说明', { exact: true }).fill('治疗完成')
-  await page.getByRole('button', { name: '开出院医嘱', exact: true }).click()
+  await signInpatientChangeset(page, 1)
   await expect(page.getByRole('region', { name: '当前住院患者', exact: true })).toContainText('待出院')
   await login('ward-nurse')
   await select()

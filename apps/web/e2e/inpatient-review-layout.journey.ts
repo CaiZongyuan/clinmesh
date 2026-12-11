@@ -84,7 +84,7 @@ export async function runInpatientReviewLayout(page: Page, app: { origin: string
     await options.appearance(theme)
     await expect.poll(() => workspace.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1)
     // DRG 小条排在姓名行右侧；患者头部连提醒行不超过两行（窄宽度允许小条换行）。
-    await expect(drgButton).toBeVisible()
+    await expect(drgButton).toHaveCount(0)
     await expect.poll(() => workspace.locator('.clinmesh-card-patient').evaluate(element => element.getBoundingClientRect().height)).toBeLessThanOrEqual(width === 1101 ? 90 : 140)
     if (options.capture && (width === 1101 && theme === 'light' || width === 826 && theme === 'dark')) {
       await workspace.screenshot({ path: info.outputPath(`doctor-surgery-${width}-${theme}.png`), animations: 'disabled' })
@@ -112,10 +112,10 @@ export async function runInpatientReviewLayout(page: Page, app: { origin: string
   await selectInpatientStage(page, '检查检验')
   const investigations = page.getByRole('tabpanel', { name: '检查检验', exact: true })
   await expect(investigations.getByText('暂无检查检验申请', { exact: true })).toBeVisible()
-  await investigations.getByRole('button', { name: '开立住院检查', exact: true }).click()
+  await page.getByRole('button', { name: '开立住院检查', exact: true }).click()
   const composer = page.getByRole('dialog', { name: '开立住院检查', exact: true })
   await expect(composer.getByLabel('搜索检查检验目录', { exact: true })).toBeVisible()
-  await composer.getByRole('button', { name: '关闭', exact: true }).click()
+  await composer.getByRole('button', { name: '完成选择', exact: true }).click()
   await expect(composer).toHaveCount(0)
 
   await subject.api.login('pharmacist')
