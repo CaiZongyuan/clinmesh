@@ -20,6 +20,38 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+it('护理服务按每次数量预计，数量变化重新请求并更新费用展示', async () => {
+  const inputs: InpatientDrgSimulationInput[] = []
+  const s = mountSingleTrack('orders', { onRequest: (path, init) => {
+    if (!path.endsWith('/drg/simulation')) return undefined
+    const input = inpatientDrgSimulationInputSchema.parse(JSON.parse(String(init?.body)).input)
+    inputs.push(input)
+    const quantity = input.services[0]!.quantity
+    return Response.json({ ...simulation, fingerprint: String(quantity).repeat(64),
+      draft: { items: [{ kind: 'service', id: 'service-2', display: '饮食指导', quantity, estimatedFen: 100 * quantity }], missing: [] },
+      coverage: { ...simulation.coverage, estimatedTotalFen: 100 * quantity },
+    })
+  } }), user = userEvent.setup()
+  await user.click(await screen.findByRole('button', { name: '开立医嘱' }))
+  const dialog = await screen.findByRole('dialog', { name: '开立医嘱' })
+  await user.click(await within(dialog).findByRole('button', { name: '选择饮食指导' }))
+  const row = await within(dialog).findByRole('region', { name: '待签批：饮食指导' })
+  const quantity = within(row).getByRole('spinbutton', { name: '每次数量' })
+  fireEvent.change(quantity, { target: { value: '3' } })
+  await user.click(within(row).getByRole('button', { name: '费用预计' }))
+  await waitFor(() => expect(inputs).toEqual([{ medications: [], services: [{ serviceId: 'service-2', serviceVersion: 1, quantity: 3 }] }]))
+  const estimate = await within(row).findByRole('region', { name: '费用预计' })
+  await waitFor(() => expect(estimate.textContent).toContain('预计总额 ¥0.00 → ¥3.00'))
+  expect(s.readChangeset()?.groups[0]?.payload.doseQuantity).toBe(3)
+  fireEvent.change(quantity, { target: { value: '5' } })
+  fireEvent.blur(quantity)
+  await waitFor(() => expect(inputs).toHaveLength(2))
+  expect(inputs[1]).toEqual({ medications: [], services: [{ serviceId: 'service-2', serviceVersion: 1, quantity: 5 }] })
+  await waitFor(() => expect(estimate.textContent).toContain('预计总额 ¥0.00 → ¥5.00'))
+  expect(s.readChangeset()?.groups[0]?.payload.doseQuantity).toBe(5)
+  expect(s.requests.some(request => request.path.endsWith('/preview-sign') || request.path.endsWith('/actions/sign'))).toBe(false)
+})
+
 it.each([false, true])('费用预计等当前草稿保存与 Query 投影完成后只请求一次，延迟通知=%s', async delayNotifications => {
   let releaseSave: () => void = () => undefined
   const saveGate = new Promise<void>(resolve => { releaseSave = resolve })
