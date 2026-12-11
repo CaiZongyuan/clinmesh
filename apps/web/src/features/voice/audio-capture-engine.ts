@@ -150,15 +150,22 @@ export async function startPcm16Capture(
     throw new Error('当前浏览器不支持 Web Audio API。')
   }
 
-  const context = new AudioContextCtor({ sampleRate: VOICE_SAMPLE_RATE })
-  if (context.state === 'suspended') {
-    await context.resume().catch(() => undefined)
-  }
-  const source = context.createMediaStreamSource(stream)
-  // Silent sink keeps the audio graph pulling without outputting microphone audio to speakers.
-  const silentGain = context.createGain()
-  silentGain.gain.value = 0
-  silentGain.connect(context.destination)
+  const { context, source, silentGain } = await (async () => {
+    let createdContext: AudioContext | undefined
+    try {
+      createdContext = new AudioContextCtor({ sampleRate: VOICE_SAMPLE_RATE })
+      if (createdContext.state === 'suspended') await createdContext.resume()
+      const source = createdContext.createMediaStreamSource(stream)
+      const silentGain = createdContext.createGain()
+      silentGain.gain.value = 0
+      silentGain.connect(createdContext.destination)
+      return { context: createdContext, source, silentGain }
+    } catch (error) {
+      for (const track of stream.getTracks()) track.stop()
+      await createdContext?.close().catch(() => undefined)
+      throw error
+    }
+  })()
 
   let stopped = false
   let workletUrl: string | null = null

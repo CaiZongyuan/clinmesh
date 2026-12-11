@@ -46,6 +46,7 @@ import {
   readFromDatabaseFileReadOnly,
   readWorkspaceWorldModesFromDriver,
 } from './infrastructure/sqlite/workspace-repository.ts'
+import type { SttProviderPort, TtsProviderPort } from './infrastructure/voice/provider-ports.ts'
 import type { ConnectVoiceUpstream, ServerVoiceConfig } from './infrastructure/voice/bailian-voice-config.ts'
 import type { VoiceRateLimitConfig } from './infrastructure/voice/voice-rate-limiter.ts'
 import {
@@ -368,6 +369,8 @@ export interface CreateClinMeshRuntimeOptions {
   voice?: ServerVoiceConfig
   voiceLimits?: Partial<VoiceRateLimitConfig>
   voiceConnectUpstream?: ConnectVoiceUpstream
+  voiceSttProvider?: SttProviderPort
+  voiceTtsProvider?: TtsProviderPort
   webRoot?: string
 }
 
@@ -1337,6 +1340,8 @@ async function bootClinMeshRuntime(
         return mod.createVoiceModule({
           ...(options.voice === undefined ? {} : { config: options.voice }),
           ...(options.voiceLimits === undefined ? {} : { limits: options.voiceLimits }),
+          ...(options.voiceSttProvider === undefined ? {} : { sttProvider: options.voiceSttProvider }),
+          ...(options.voiceTtsProvider === undefined ? {} : { ttsProvider: options.voiceTtsProvider }),
           ...(options.voiceConnectUpstream === undefined ? {} : { connectUpstream: options.voiceConnectUpstream }),
           ...clockOptions,
         })

@@ -25,6 +25,9 @@ export function useConsultationSpeech({
     locale,
     resetKey: caseId,
     policyDisabled: moduleDisabled || policyDisabled,
+    browserFallbackAllowed: voiceConfig.browserFallbackAllowed,
+    voices: voiceConfig.voices,
+    ttsOptions: voiceConfig.ttsOptions,
   })
   const knownTurnIdsRef = useRef<Set<string> | null>(null)
   const knownCaseIdRef = useRef(caseId)

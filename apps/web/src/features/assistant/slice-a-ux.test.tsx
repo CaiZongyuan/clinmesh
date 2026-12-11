@@ -1041,14 +1041,10 @@ describe('Slice A Assistant UX & Motion Foundation', () => {
       })
     })
 
-    const sessionCtx = {
+    const sessionCtx: SessionContext = {
       actor: {
         actorId: 'actor-doc-1',
-        userId: 'user-doc-1',
-        email: 'doctor@demo.clinmesh.local',
-        name: '王医生',
         roleCode: 'outpatient-doctor',
-        roleLabel: '门诊医生',
         practitionerId: 'prac-1',
         practitionerRoleId: 'pr-1',
         workspaceId: 'workspace-demo',
@@ -1056,11 +1052,11 @@ describe('Slice A Assistant UX & Motion Foundation', () => {
         scenarioRunId: 'run-1',
       },
       availableRoles: [
-        { id: 'pr-1', code: 'outpatient-doctor', label: '门诊医生' },
-        { id: 'pr-2', code: 'inpatient-doctor', label: '住院医生' },
+        { id: 'pr-1', code: 'outpatient-doctor', locationId: 'loc-1', organizationId: 'org-1', practitionerId: 'prac-1', practitionerName: '王医生' },
+        { id: 'pr-2', code: 'inpatient-doctor', locationId: 'loc-2', organizationId: 'org-1', practitionerId: 'prac-1', practitionerName: '王医生' },
       ],
-      workspace: { id: 'workspace-demo', name: '演示医院', epoch: 'epoch-1', scenarioRunId: 'run-1' },
-    } as unknown as SessionContext
+      user: { id: 'user-doc-1', email: 'doctor@demo.clinmesh.local', name: '王医生' },
+    }
 
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false }, mutations: { retry: false } },

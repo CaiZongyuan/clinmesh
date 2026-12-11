@@ -1184,16 +1184,19 @@ describe('W2-8 deployment policy, encrypted credential store, master key rotatio
     let cancelCalls = 0
     const stubVoice: VoicePort = {
       getConfig: () => ({
-        sttProvider: 'paraformer-realtime-v2',
-        ttsProvider: 'sambert',
-        bailianConfigured: true,
+        sttProvider: 'server',
+        ttsProvider: 'server',
+        sttAvailable: true,
+        ttsAvailable: true,
+        browserFallbackAllowed: true,
+        ttsOptions: ['rate'],
         serverTokenConfigured: true,
-        defaultVoice: 'sambert-zhishu-v1',
+        defaultVoice: 'mature-male',
         sampleRate: 16000,
         voices: [],
         policyDisabled: !policy.isAllowed('cloud-and-browser-voice'),
       }),
-      synthesize: async () => ({ wav: new Uint8Array(), voice: 'sambert-zhishu-v1', rate: 1 }),
+      synthesize: async () => ({ wav: new Uint8Array(), voice: 'mature-male', rate: 1 }),
       openSttSession: async ({ callbacks }) => {
         queueMicrotask(() => callbacks.onReady())
         return {
@@ -1201,7 +1204,7 @@ describe('W2-8 deployment policy, encrypted credential store, master key rotatio
             fedChunks += 1
           },
           commit: () => {},
-          close: () => {},
+          stop: () => {},
           cancel: () => {
             cancelCalls += 1
           },
