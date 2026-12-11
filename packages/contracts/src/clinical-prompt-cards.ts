@@ -12,6 +12,7 @@ import {
   clinicalQualityAlertBasisSchema,
   clinicalQualityPendingIndicationSchema,
 } from './clinical-quality.ts'
+import { diseasePackComparisonResultSchema, operatorFactVersionRefSchema } from './disease-pack-operators.ts'
 import { diseasePackSlugSchema } from './disease-pack-triggers.ts'
 import { commandResponseSchema } from './his.ts'
 import { reviewedInvestigationServiceSchema } from './investigation-billing.ts'
@@ -138,13 +139,7 @@ export const clinicalPromptSuggestionSchema = z.object({
 }).strict()
 export type ClinicalPromptSuggestion = z.infer<typeof clinicalPromptSuggestionSchema>
 
-export const clinicalPromptFactVersionRefSchema = z.object({
-  factId: factRefId,
-  itemCode: boundedCode.optional(),
-  recordId: factRefId,
-  recordType: nonEmptyId,
-  recordVersion: nonEmptyId,
-}).strict()
+export const clinicalPromptFactVersionRefSchema = operatorFactVersionRefSchema
 export type ClinicalPromptFactVersionRef = z.infer<typeof clinicalPromptFactVersionRefSchema>
 
 export const clinicalPromptRiskTagSchema = z.object({
@@ -157,8 +152,9 @@ export type ClinicalPromptRiskTag = z.infer<typeof clinicalPromptRiskTagSchema>
 export const clinicalPromptLongitudinalComparisonSchema = z.object({
   currentValueText: nonEmptyText,
   labelZh: nonEmptyText,
+  operatorResult: diseasePackComparisonResultSchema.optional(),
   previousValueText: nonEmptyText,
-  unit: z.string().trim().min(1).max(32).optional(),
+  unit: z.string().trim().min(1).max(64).optional(),
 }).strict()
 export type ClinicalPromptLongitudinalComparison = z.infer<typeof clinicalPromptLongitudinalComparisonSchema>
 

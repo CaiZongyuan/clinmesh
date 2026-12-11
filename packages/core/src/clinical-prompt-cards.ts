@@ -1637,6 +1637,32 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
       ? undefined
       : effective.pack.stages.find(s => s.id === entry.currentStageId)
 
+    if (isActive && !isConfusableSuppressed && (input.timing === 'encounter-open' || input.timing === 'report-arrived')) {
+      for (const comparison of entry.comparisons ?? []) {
+        const declaration = effective.pack.manifest.comparisons?.find(ref => ref.id === comparison.declarationId)
+        if (!declaration || comparison.packId !== packId || comparison.packVersion !== packVersion
+          || comparison.contentHash !== effective.contentHash || comparison.result.itemCode !== declaration.itemCode
+          || comparison.operatorId !== declaration.operatorRef.id || comparison.operatorVersion !== declaration.operatorRef.version) continue
+        const result = comparison.result
+        const change = result.delta <= 0 ? `下降 ${Math.abs(result.delta)}` : `上升 ${result.delta}`
+        const summary = `${declaration.labelZh} ${result.baseline.value} -> ${result.latest.value} ${result.unit}（${change} ${result.unit}）`
+        cards.push(clinicalPromptCardSchema.parse({
+          basedOnFactVersions: comparison.basedOnFactVersions,
+          blockingTier: 'none',
+          cardId: clampPromptRefToken(`${input.timing}:comparison:${packId}:${declaration.id}`, 128),
+          category: 'longitudinal-comparison',
+          deliveryMode: 'display', detail: summary, indicator: 'info',
+          knowledgeSnapshotVersion: snapshotVersion, knowledgeStatus: packStatus,
+          longitudinalComparison: { labelZh: declaration.labelZh, operatorResult: comparison,
+            previousValueText: `${result.baseline.value}`, currentValueText: `${result.latest.value}`, unit: result.unit },
+          overrideReasons: [], packId, packVersion, riskTags: activeRiskTags,
+          sideBySideGroupKey: `${input.timing}:longitudinal-comparison`,
+          source: { label: `${effective.pack.manifest.titleZh} · 纵向对照` },
+          suggestions: [], summary, timing: input.timing, ...packBadge,
+        }))
+      }
+    }
+
     if (input.timing === 'encounter-open') {
       // 1. Bedside missing questionnaire prompts (preserved for both active & inapplicable diagnostic boundaries)
       const questionnaireCodes = activeStage?.questionnaireItemCodes?.length
@@ -1741,40 +1767,6 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
       // Everything below is active-pack & non-confusable-suppressed clinical advice/treatment/scoring
       if (isActive && !isConfusableSuppressed) {
         // 风险标签不单独成卡，由 attachRiskTagsAndSideBySide 挂在同包其余提示卡上
-        // 4. Longitudinal comparison (e.g. LDL-C 纵向对比)
-        if (entry.followUpLdlSummary) {
-          cards.push(clinicalPromptCardSchema.parse({
-            basedOnFactVersions: toFactVersionRefs(
-              [entry.followUpLdlSummary.baselineFactId, entry.followUpLdlSummary.latestFactId],
-              factsById,
-            ),
-            blockingTier: 'none',
-            cardId: `encounter-open:longitudinal-ldl:${packId}`,
-            category: 'longitudinal-comparison',
-            deliveryMode: 'display',
-            detail: entry.followUpLdlSummary.comparisonTextZh,
-            indicator: entry.followUpLdlSummary.atGoal ? 'info' : 'warning',
-            knowledgeSnapshotVersion: snapshotVersion,
-            knowledgeStatus: packStatus,
-            longitudinalComparison: {
-              currentValueText: `${entry.followUpLdlSummary.latestLdlMmolL}`,
-              labelZh: 'LDL-C 纵向达标复查',
-              previousValueText: `${entry.followUpLdlSummary.baselineLdlMmolL}`,
-              unit: 'mmol/L',
-            },
-            overrideReasons: [],
-            packId,
-            packVersion,
-            riskTags: activeRiskTags,
-            sideBySideGroupKey: 'encounter-open:longitudinal-comparison',
-            source: { label: `${effective.pack.manifest.titleZh} · 纵向对照` },
-            suggestions: [],
-            summary: entry.followUpLdlSummary.comparisonTextZh,
-            timing: 'encounter-open',
-            ...packBadge,
-          }))
-        }
-
         // 5. Point scales (data-driven from pack.pointScales)
         for (const scale of effective.pack.pointScales ?? []) {
           cards.push(buildPointScaleCard(
@@ -1953,38 +1945,6 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
             source: { label: `${effective.pack.manifest.titleZh} · 报告事件` },
             suggestions: [],
             summary: tag.labelZh,
-            timing: 'report-arrived',
-            ...packBadge,
-          }))
-        }
-        if (entry.followUpLdlSummary) {
-          cards.push(clinicalPromptCardSchema.parse({
-            basedOnFactVersions: toFactVersionRefs(
-              [entry.followUpLdlSummary.baselineFactId, entry.followUpLdlSummary.latestFactId],
-              factsById,
-            ),
-            blockingTier: 'none',
-            cardId: `report-arrived:longitudinal-ldl:${packId}`,
-            category: 'longitudinal-comparison',
-            deliveryMode: 'display',
-            detail: entry.followUpLdlSummary.comparisonTextZh,
-            indicator: entry.followUpLdlSummary.atGoal ? 'info' : 'warning',
-            knowledgeSnapshotVersion: snapshotVersion,
-            knowledgeStatus: packStatus,
-            longitudinalComparison: {
-              currentValueText: `${entry.followUpLdlSummary.latestLdlMmolL}`,
-              labelZh: 'LDL-C 纵向达标复查',
-              previousValueText: `${entry.followUpLdlSummary.baselineLdlMmolL}`,
-              unit: 'mmol/L',
-            },
-            overrideReasons: [],
-            packId,
-            packVersion,
-            riskTags: activeRiskTags,
-            sideBySideGroupKey: 'report-arrived:longitudinal-comparison',
-            source: { label: `${effective.pack.manifest.titleZh} · 报告到达纵向对照` },
-            suggestions: [],
-            summary: entry.followUpLdlSummary.comparisonTextZh,
             timing: 'report-arrived',
             ...packBadge,
           }))

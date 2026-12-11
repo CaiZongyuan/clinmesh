@@ -44,6 +44,7 @@ import {
   FHIR_ATTACHMENT_SHA256_EXTENSION_URL,
   createClinicalEvidenceModule,
   expectedSystemActorIdForReportCategory,
+  readDiseasePackDirectory,
   type ClinicalEvidencePort,
 } from '../src/modules/clinical-evidence/index.ts'
 import { createFhirInteropModule } from '../src/modules/fhir-interop/index.ts'
@@ -1365,7 +1366,8 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
     const packDir = await mkdtemp(join(tmpdir(), 'clinmesh-anchor-operator-'))
     cleanups.push(() => rm(packDir, { force: true, recursive: true }))
     await cp(join(import.meta.dirname, '../disease-packs/coronary-cad'), packDir, { recursive: true })
-    await mkdir(join(packDir, 'operators'))
+    const originalPack = readDiseasePackDirectory(packDir)
+    await mkdir(join(packDir, 'operators'), { recursive: true })
     const source = `function evaluate(json) {
       const input = JSON.parse(json);
       if ('anchors' in input || 'findingLinks' in input) throw new Error('anchor leaked');
@@ -1374,12 +1376,9 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
     await writeFile(join(packDir, 'operators/lesion.js'), source)
     const hash = (data: string | Buffer) => createHash('sha256').update(data).digest('hex')
     const manifest = z.record(z.string(), z.unknown()).parse(JSON.parse(await readFile(join(packDir, 'manifest.json'), 'utf8')))
-    manifest['operators'] = [{ id: 'fixture-lesion', version: 1, entryFile: 'operators/lesion.js', sha256: hash(source), inputCategories: ['examination'], maxInputFacts: 10, params: [], outputKind: 'lesion-correspondence' }]
+    manifest['operators'] = [...originalPack.manifest.operators, { id: 'fixture-lesion', version: 1, entryFile: 'operators/lesion.js', sha256: hash(source), inputCategories: ['examination'], maxInputFacts: 10, params: [], outputKind: 'lesion-correspondence' }]
     await writeFile(join(packDir, 'manifest.json'), JSON.stringify(manifest))
-    const files = [{ path: 'operators/lesion.js', sha256: hash(source) }]
-    for (const name of await readdir(join(packDir, 'data'))) {
-      files.push({ path: `data/${name}`, sha256: hash(await readFile(join(packDir, 'data', name))) })
-    }
+    const files = [...originalPack.checksums, { path: 'operators/lesion.js', sha256: hash(source) }]
     await writeFile(join(packDir, 'checksums.json'), JSON.stringify({ files }))
     const runtime = await bootMinimalRuntime(cleanups, '2026-08-24T12:00:00.001+08:00', [packDir])
     const cookie = await runtime.signIn('doctor@demo.clinmesh.local')

@@ -20,6 +20,13 @@
           }
         ],
         "layer": "workflow",
+        "operatorChecks": [
+          {
+            "operatorId": "ldl-comparison",
+            "operatorVersion": 1,
+            "expected": { "kind": "unavailable", "reason": "insufficient-input" }
+          }
+        ],
         "subjectKind": "inpatient",
         "titleZh": "冠心病 PCI 术前肾功就绪门控检验例"
       },

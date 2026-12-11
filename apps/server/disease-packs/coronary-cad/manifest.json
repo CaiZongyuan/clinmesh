@@ -29,6 +29,14 @@
       "CLINIC-CHEST-PAIN"
     ]
   },
+  "comparisons": [
+    {
+      "id": "ldl-follow-up",
+      "itemCode": "13457-7",
+      "labelZh": "LDL-C 纵向复查",
+      "operatorRef": { "id": "ldl-comparison", "version": 1 }
+    }
+  ],
   "dependencies": [],
   "exclusiveSlots": [
     "stages-and-pathway",
@@ -37,7 +45,18 @@
   ],
   "formatVersion": 2,
   "id": "coronary-cad",
-  "operators": [],
+  "operators": [
+    {
+      "entryFile": "operators/ldl-comparison-v1.js",
+      "id": "ldl-comparison",
+      "inputCategories": ["laboratory"],
+      "maxInputFacts": 2000,
+      "outputKind": "comparison",
+      "params": [],
+      "sha256": "02d78b79b419b13e5d6f5f3c3b149dbde73d2b8f034af9d359af657ae54969c9",
+      "version": 1
+    }
+  ],
   "packType": "full",
   "platformVersionRange": ">=0.1.0",
   "publisher": "clinmesh-official",
@@ -80,5 +99,5 @@
   ],
   "titleEn": "Coronary Artery Disease & PCI Pathway",
   "titleZh": "冠心病与冠脉介入专病包",
-  "version": "2026-12-10.r1"
+  "version": "2026-12-10.r3"
 }
