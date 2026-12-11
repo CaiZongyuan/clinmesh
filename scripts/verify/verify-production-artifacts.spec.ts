@@ -178,6 +178,17 @@ afterEach(() => {
 })
 
 describe('verifyProductionArtifacts', () => {
+  it.each([
+    ['disease-pack-author.js', 'export const forbidden = true'],
+    ['hidden-signing.js', 'export const keyOption = "private-key-file"'],
+    ['hidden-builder.js', 'export function compileOperator(source) { return source }'],
+  ])('拒绝生产作者命令或改名后的编译签名代码 %s', async (name, content) => {
+    const files = cleanFixtureFiles()
+    files[`apps/server/dist/${name}`] = content
+    const result = await verifyProductionArtifacts(createFixture(files))
+    expect(result.violations).toContainEqual(expect.objectContaining({ category: 'pack-authoring', target: 'server', file: `apps/server/dist/${name}` }))
+  })
+
   it('rejects repository-only exam audits in runtime bundles', async () => {
     const files = cleanFixtureFiles()
     files['apps/server/dist/repository-audit.js'] = 'export function collectPackIdScanViolations() {}'

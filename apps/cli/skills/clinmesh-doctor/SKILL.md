@@ -265,7 +265,7 @@ clinmesh doctor case bedside-questionnaire get --case-id <case-id>
 clinmesh doctor case bedside-questionnaire record --input @bedside-questionnaire.json --idempotency-key <key>
 clinmesh doctor case clinical-scores get --case-id <case-id>
 clinmesh doctor case clinical-fact-ledger get --case-id <case-id> --as-of 2026-08-24T10:00:00+08:00
-clinmesh doctor case clinical-fact-verification record --input @fact-verification.json --idempotency-key <key>
+clinmesh doctor case clinical-fact-verification record --input @fact-verification.json --idempotency-key <key> --yes
 clinmesh doctor case guideline-topics get --case-id <case-id> --topic-id acute-chest-pain-acs
 clinmesh doctor case order-set-drafts get --case-id <case-id> --template-id chest-pain-stat-workup
 clinmesh doctor case disease-packs list --case-id <case-id>
@@ -284,7 +284,7 @@ clinmesh command receipt get --operation-id encounter.risk-assessment.record --i
 
 `disease-packs list` 的 `comparisons` 与 `clinical-prompts get` 在 `encounter-open` / `report-arrived` 返回的 `longitudinalComparison.operatorResult` 是包声明驱动的通用 `comparison`：核对 `baseline` / `latest` 的数值、测量时间、共同 `unit` 与 `delta`，并保留包/包版本、`contentHash`、算子版本及 `basedOnFactVersions`。无声明、有效时点不足、单位不可比较或算子故障时不产出比较；仅展示数值与变化，不推断目标或达标，不覆盖医生签批目标。
 
-`clinical-prompts dismiss` 支持可选字段 `ruleOutItemId`（按单条排雷清单项忽略并保持父提示卡处于 `active` 状态，需在 `GET .../clinical-prompts?includeDismissed=true` 下查看已忽略项详情）以及乐观并发字段 `expectedAuditId`（同一提示卡或排雷项已忽略时再次覆盖须传入当前 `auditId`，否则返回 `409` 冲突）；`clinical-prompts get` 仅返回拦截审计计数 `blockedAuditCount`（不回传被安全过滤拦截的卡名或详情），低危免检评分卡通过 `skippableItemCodes` 结构化声明可免检项目编码，且 `ruleOutItems` 携带可选声明/条件提示 `noteZh` 及最近一次部分或已完成结果摘要 `latestResult`（含数值、正常/异常与时间）。其中 `doctor.case.clinical-fact-verification.record`、`doctor.case.disease-packs.toggle`、`doctor.case.clinical-prompts.dismiss`、`doctor.case.bedside-questionnaire.record`、`encounter.risk-assessment.record` 以及四类门诊报告已阅确认（`laboratory-report.acknowledge`、`examination-report.acknowledge`、`imaging-report.acknowledge`、`pathology-report.acknowledge`）在 `hisOperationCatalog` 中均属 `risk: 'high-risk-write'` 且 `identities: ['human']`（human mode CLI 须传 `--yes`；Agent mode CLI 仅限 `sandbox` 下的 `evaluation` 授权直接写入并省略 `--yes`——CLI 在发业务 HTTP 请求前按固定顺序本地预检 `worldMode`、授权清单与 `purpose`，不符时以退出码 `3` 拒绝并不发业务请求，与服务端网关一致：清单外返回 `OPERATION_NOT_ALLOWED`，`assist` 授权签发或清单内写操作返回 `OPERATION_IDENTITY_NOT_ALLOWED`，`evaluation` 令牌在 `live` 失效返回 `401 AGENT_TOKEN_INVALID`；内置临床助手会 Park 挂起等待医生一键确认；可选代码执行默认关闭，开启后仅允许编排只读查询（`mode: 'query'`），所有草稿、预检与写入操作均仅允许模型直接调用），而 `encounter.clinical-document.sign.cancel`（仅撤回尚未消费的签署准备，为唯一保留 `identities: ['agent', 'human']` 的写命令）及草稿保存、预检与重试操作保持 `risk: 'write'`（其中草稿与其余 `command` 写操作同样仅限 `sandbox` 下的 `evaluation` 授权直接写入，只读 `query` 与 `preview` 保持 `['agent', 'human']`）。
+`clinical-prompts dismiss` 支持可选字段 `ruleOutItemId`（按单条排雷清单项忽略并保持父提示卡处于 `active` 状态，需在 `GET .../clinical-prompts?includeDismissed=true` 下查看已忽略项详情）以及乐观并发字段 `expectedAuditId`（同一提示卡或排雷项已忽略时再次覆盖须传入当前 `auditId`，否则返回 `409` 冲突）；`clinical-prompts get` 仅返回拦截审计计数 `blockedAuditCount`（不回传被安全过滤拦截的卡名或详情），低危免检评分卡通过 `skippableItemCodes` 结构化声明可免检项目编码，且 `ruleOutItems` 携带可选声明/条件提示 `noteZh` 及最近一次部分或已完成结果摘要 `latestResult`（含数值、正常/异常与时间）。其中 `doctor.case.disease-packs.toggle`、`doctor.case.clinical-prompts.dismiss`、`doctor.case.bedside-questionnaire.record`、`encounter.risk-assessment.record` 以及四类门诊报告已阅确认（`laboratory-report.acknowledge`、`examination-report.acknowledge`、`imaging-report.acknowledge`、`pathology-report.acknowledge`）在 `hisOperationCatalog` 中均属 `risk: 'high-risk-write'` 且 `identities: ['human']`（human mode CLI 须传 `--yes`；Agent mode CLI 仅限 `sandbox` 下的 `evaluation` 授权直接写入并省略 `--yes`——CLI 在发业务 HTTP 请求前按固定顺序本地预检 `worldMode`、授权清单与 `purpose`，不符时以退出码 `3` 拒绝并不发业务请求，与服务端网关一致：清单外返回 `OPERATION_NOT_ALLOWED`，`assist` 授权签发或清单内写操作返回 `OPERATION_IDENTITY_NOT_ALLOWED`，`evaluation` 令牌在 `live` 失效返回 `401 AGENT_TOKEN_INVALID`；内置临床助手会 Park 挂起等待医生一键确认；可选代码执行默认关闭，开启后仅允许编排只读查询（`mode: 'query'`），所有草稿、预检与写入操作均仅允许模型直接调用），而 `encounter.clinical-document.sign.cancel`（仅撤回尚未消费的签署准备，为唯一保留 `identities: ['agent', 'human']` 的写命令）及草稿保存、预检与重试操作保持 `risk: 'write'`（其中草稿与其余 `command` 写操作同样仅限 `sandbox` 下的 `evaluation` 授权直接写入，只读 `query` 与 `preview` 保持 `['agent', 'human']`）。
 
 `bedside-questionnaire.json` 不详合成示例（用受信病例和版本替换占位值）：
 
@@ -347,6 +347,27 @@ clinmesh command receipt get --operation-id encounter.risk-assessment.record --i
 ## 患者级临床事实总账与跨期病灶定锚
 
 临床事实总账支持五类主体（`outpatient`、`inpatient`、`patient`、`care-plan`、`diagnostic-closure`）；跨就诊或无单次就诊上下文时可通过 `evidence.patient.clinical-fact-ledger.read`（`GET /api/his/v1/patients/:patientId/clinical-fact-ledger`）按患者读取含 `DiagnosticReport` 修订覆盖链与 `entered-in-error` 立即撤销语义的事实总账（支持 `--subject-kind patient|care-plan|diagnostic-closure` 与 `--as-of`）。
+
+无当前就诊时，`evidence.patient.clinical-fact-verification.record` 供医生本人单独采信未引用事实，属于 `command · high-risk-write`，仅 `human`、`outpatient-doctor` / `inpatient-doctor`，要求请求级岗位、主体写权与 `expectedSourceVersion`。`patient` 主体编号等于患者编号；`care-plan` / `diagnostic-closure` 由 owning 模块解析归属，无法解析返回 `422 CLINICAL_FACT_SUBJECT_MISMATCH`，版本变化返回 `409 CLINICAL_FACT_VERSION_CONFLICT`。患者可读不代表主体可写。患者级、门诊与住院三个事实采信操作均列入 `HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS`，由医生本人执行；内置助手及全部外部 Agent Grant（包括 `sandbox` `evaluation`）均禁止调用，不能通过审批卡片代为采信。四类自报来源保持真实本院／外院标签，均待采信；未知、未问、无效单位与被取代版本采信后仍不能计算。
+
+```bash
+clinmesh evidence patient clinical-fact-verification record --input @patient-fact-verification.json --idempotency-key <key> --yes
+clinmesh command receipt get --operation-id evidence.patient.clinical-fact-verification.record --idempotency-key <key>
+```
+
+`patient-fact-verification.json` 合成示例：
+
+```json
+{
+  "patientId": "<patient-id>",
+  "subjectKind": "patient",
+  "subjectId": "<patient-id>",
+  "factId": "<reported-fact-id>",
+  "decision": "verified",
+  "expectedSourceVersion": "1",
+  "note": "医生核对患者陈述与出处后采信"
+}
+```
 
 跨期病灶关联（`clinical_finding_link`）用于记录前后两次不同 `Observation` 之间的确认同一病灶（`confirmed-same`）或明确不同病灶（`distinct`）定锚关系。查询入口 `evidence.finding-link.list`（`GET /api/his/v1/patients/:patientId/finding-links`）对执业医生开放只读并支持 `--limit`（默认 `50`、硬上限 `100`）与 `--offset`（默认 `0`）；写入／改判（`evidence.finding-link.record`）与撤销（`evidence.finding-link.revoke`）在 `hisOperationCatalog` 中为 `risk: 'high-risk-write'` 且 `identities: ['human']`，**仅限执业医生本人（`outpatient-doctor` / `inpatient-doctor`）在工作区确认**，所有智能体与非执业医生角色均会被服务端拒绝（403）。同一对 `Observation`（无论先后顺序）同时最多存在一条 `active` 定锚；改判须传入 `supersedesLinkId`，由服务端在同一事务内先将旧行置为 `superseded` 再插入新 `active` 行；若目标 `Observation` 或来源 `DiagnosticReport`/`DocumentReference` 状态为 `entered-in-error`、`cancelled` 等无效态则拒绝并报 `409 FINDING_REFERENCE_INVALID_STATUS`。
 
@@ -424,6 +445,8 @@ clinmesh command receipt get --operation-id care-team.transfer --idempotency-key
 - `clinical-changeset.sign`（`command · high-risk-write`，仅 `human`，门诊医生与住院医生）：校验修订号与预演载荷摘要（不一致返回 `409 CHANGESET_PREVIEW_STALE`，存在 `failed` 或对账冻结组时返回 `409 CHANGESET_ATTENTION_REQUIRED`，仅因 `downstream-returned` 而待处理时不拒绝），药事与生理安全硬性拦截不可通过临床理由放行；短事务冻结步骤快照、每组不可更改的执行绑定与流程定义版本并建立语义锁（执行期间并发编辑／提出／采纳／丢弃／再签／恢复与 `care-team.transfer` 均返回 `409 CHANGESET_EXECUTING`）；按步次（不违反 `stepNo` 前提下内部命令优先于外部写入）逐组执行：内部命令组原子提交并在提交前校验栅栏（失败抛出 `409 CHANGESET_FENCING_LOST` 并整组回滚）；`external-write-port` 组携带冻结业务确定性幂等键与递增 `lease_version` 租约栅栏调用外部写端口，超时或结果不明先按原键查对端回执，仍不明则进入 `ambiguous` 对账冻结且变更转 `attention-required`（绝不自动回滚已提交组）；`structured-directive` 组生成结构化指令回执（`clinical_directive_receipt`）并即刻记为 `committed`；完诊时存在已采纳未签批内容（`no-unsigned-adopted-changeset`）或未确认录入的结构化指令（`structured-directives-acknowledged`）均返回 `409 ENCOUNTER_COMPLETION_BLOCKED`，关闭药房模块时已签批的外部处方或无需用药指令经用药结论扩展端口满足完诊用药条件；完诊通过后自动丢弃未采纳智能体草稿并关闭变更；住院开立出院医嘱时提示未签批的住院医嘱草稿，患者离院时丢弃未签批草稿并关闭变更（`discharged`）。
 - `clinical-changeset.recover`（`command · high-risk-write`，仅 `human`，门诊医生与住院医生）：处理失败组或对账冻结的外部写入组。处于 `executing` 或对账冻结态的外部组不可重试、放弃、退回草稿或同事接手（返回 `409 CHANGESET_GROUP_RECONCILIATION_FROZEN`，同槽位新建草稿返回 `409 CHANGESET_ATTENTION_REQUIRED`），仅支持医生人工核实后通过 `reconcile-verdict` 登记对账结论（`confirmed-applied` → `committed` 或 `confirmed-not-applied` → `failed`）离开冻结。内部失败组支持 `retry-original-key`（仅原执行医生本人，先查原键回执，命中补记 `committed`，否则原键原载荷重放）、`return-to-draft`（仅原执行医生本人）、`discard` 与 `colleague-takeover`（若原回执已存在则自动作废接手并补记 `committed`，否则同事务 `skipped` + 新承接草稿组）；外部失败组仅支持 `retry-original-key`（严禁换键，递增 `lease_version` 租约版本栅栏，旧尝试晚到结果不匹配则忽略）或 `discard`（重开须新建一组）。全部失败与冻结组处理完毕后变更回到 `open`；进程异常中断残留的 `executing` 组在服务端重启恢复时，内部组转为 `failed`，外部写端口组转为 `ambiguous` + 对账冻结，变更进入 `attention-required`。
 - `clinical-changeset.directive.acknowledge`（`command · high-risk-write`，仅 `human`，门诊医生）：记录门诊医生本人已将 `structured-directive` 生成的结构化临床指令录入医院系统的声明（写入 `copy_acknowledged_at` 与 `copy_acknowledged_by_actor_id`，要求幂等键与回执预期状态 `expectedStatus` 并发校验），全部结构化指令确认录入后方可解除 `structured-directives-acknowledged` 完诊阻断。
+
+草稿的 `reportedFactReferences` 为独立的自报事实引用数组，每项是 `{ factId, sourceReference, sourceVersion }`，不替代原 `sourceReferences` FHIR 引用。医生 `clinical-changeset.adopt` 或直接修改草稿的 `clinical-changeset.edit` 在同一事务核验本次实际采纳的引用，患者、主体或版本不符时整次回滚；`confirmStale` 不能越过事实版本门禁。提出、预览、丢弃和未采纳均不采信。草稿与采纳审计保留引用和医生身份，旧 JSON 仍可读；没有智能体采信工具。外院单据身份核对放行独立于事实采信，草稿采纳不放行隔离资料。
 
 ```bash
 clinmesh clinical-changeset read --subject-kind outpatient --subject-id <outpatient-case-id>

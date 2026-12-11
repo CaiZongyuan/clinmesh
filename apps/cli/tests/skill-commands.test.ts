@@ -79,6 +79,22 @@ it('W5-2b1：医生和住院比较合同、Skill 与只读命令示例同步，�
   }
 })
 
+it('W5-3b：受信发布者 CLI 示例绑定只读目录与最小公开摘要', async () => {
+  const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-administrator/SKILL.md'), 'utf8')
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const line = commandLines(skill).find(line => line === 'clinmesh admin disease-packs trusted-publishers list')
+  expect(line).toBeDefined()
+  const op = inspectExample(program, line!).operation!
+  expect(op).toMatchObject({ id: 'admin.disease-packs.trusted-publishers.list', mode: 'query', risk: 'read', roles: ['administrator'], skill: 'clinmesh-administrator', ownerModule: 'clinical-evidence' })
+  expect(op.input.parse({})).toEqual({})
+  expect(op.output.parse({ publishers: [{ publisher: 'synthetic', keyId: 'rotation', algorithm: 'Ed25519', publicKeyFingerprint: 'a'.repeat(64) }] })).toBeDefined()
+  expect(op.output.safeParse({ publishers: [{ publisher: 'synthetic', keyId: 'rotation', algorithm: 'Ed25519', publicKeyFingerprint: 'a'.repeat(64), publicKey: 'forbidden' }] }).success).toBe(false)
+  expect(listHisOperations().filter(op => op.id.includes('trusted-publishers')).map(op => op.id)).toEqual([op.id])
+  expect(skill).toContain('PACK_TRUST_CONFIG_INVALID')
+  expect(skill).toContain('publicKeyFingerprint')
+  expect(skill).toContain('部署方')
+})
+
 const expectedSkills = [
   'clinmesh-administrator',
   'clinmesh-billing',
@@ -2279,6 +2295,40 @@ it('documents external-report ingestion, patient fact ledger, and cross-period f
     expect(line, opId).toBeDefined()
     expect(inspectExample(program, line!).operation?.id).toBe(opId)
   }
+})
+
+it('自报事实无就诊采信目录与医生、住院 Skill 命令保持一致，草稿引用独立于 FHIR 引用', async () => {
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const operation = getHisOperation('evidence.patient.clinical-fact-verification.record')
+  expect(operation).toMatchObject({ ownerModule: 'clinical-evidence', skill: 'clinmesh-doctor', mode: 'command', risk: 'high-risk-write', identities: ['human'], roles: ['outpatient-doctor', 'inpatient-doctor'] })
+  expect(operation.http).toMatchObject({ method: 'POST', path: '/api/his/v1/patients/:patientId/clinical-fact-verifications' })
+  for (const id of [operation.id, 'doctor.case.clinical-fact-verification.record', 'inpatient.clinical-fact-verification.record']) {
+    const verification = getHisOperation(id)
+    expect(() => assertCliOperationPolicy({ authMode: 'human', operation: verification, worldMode: 'sandbox' })).not.toThrow()
+    for (const grantPurpose of ['assist', 'evaluation'] as const) {
+      expect(() => assertCliOperationPolicy({ authMode: 'agent', operation: verification, worldMode: 'sandbox',
+        grantOperationIds: [id], grantPurpose })).toThrow(/not allowed for .* Agent Grants/)
+    }
+  }
+  const valid = { patientId: 'p', subjectKind: 'patient', subjectId: 'p', factId: 'fact-1', expectedSourceVersion: '1' }
+  expect(operation.input.safeParse(valid).success).toBe(true)
+  expect(operation.input.safeParse({ ...valid, expectedSourceVersion: undefined }).success).toBe(false)
+  for (const skill of ['clinmesh-doctor', 'clinmesh-inpatient']) {
+    const text = await readFile(resolve(import.meta.dirname, `../skills/${skill}/SKILL.md`), 'utf8')
+    const line = skill === 'clinmesh-inpatient'
+      ? text.match(/`(clinmesh evidence patient clinical-fact-verification record [^`]+)`/)?.[1]
+      : commandLines(text).find(line => line.startsWith('clinmesh evidence patient clinical-fact-verification record '))
+    expect(line).toBeDefined()
+    expect(inspectExample(program, line!).operation?.id).toBe(operation.id)
+    expect(text).toContain('reportedFactReferences')
+    expect(text).toContain('sourceVersion')
+    expect(text).toContain('CLINICAL_FACT_VERSION_CONFLICT')
+    expect(text).toContain('HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS')
+  }
+  const propose = getHisOperation('clinical-changeset.propose')
+  expect(propose.input.safeParse({ subjectKind: 'outpatient', subjectId: 'case', expectedRev: 0, turnId: 'turn',
+    proposals: [{ groupKind: 'clinical-note', entries: [{ fieldPath: 'clinicalNote.presentIllness', operation: 'set', value: '患者陈述',
+      reportedFactReferences: [{ factId: 'fact-1', sourceReference: 'Previsit/round-1', sourceVersion: '1' }] }] }] }).success).toBe(true)
 })
 
 it('documents care-team.list and care-team.transfer in clinmesh-doctor and clinmesh-inpatient with strict human outpatient-doctor transfer policy', async () => {

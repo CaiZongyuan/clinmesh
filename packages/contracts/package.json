@@ -52,6 +52,7 @@
     "./order-set-templates": "./src/order-set-templates.ts",
     "./clinical-scores": "./src/clinical-scores.ts",
     "./clinical-quality": "./src/clinical-quality.ts",
+    "./clinical-reported-fact": "./src/clinical-reported-fact.ts",
     "./clinical-fact-ledger": "./src/clinical-fact-ledger.ts",
     "./external-reports": "./src/external-reports.ts",
     "./local-source-ingestion": "./src/local-source-ingestion.ts",

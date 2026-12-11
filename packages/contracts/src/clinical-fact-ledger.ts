@@ -5,10 +5,18 @@ const s = z.string()
 const nonEmpty = s.min(1)
 const dt = z.iso.datetime({ offset: true })
 
+export const CLINICAL_REPORTED_FACT_SOURCE_SYSTEMS = [
+  'clinmesh-previsit-intake',
+  'clinmesh-ambient-scribe',
+  'clinmesh-followup-reply',
+  'clinmesh-external-manual-entry',
+] as const
+
 export const KNOWN_CLINICAL_FACT_SOURCE_SYSTEMS = [
   'clinmesh-his-fhir',
   'clinmesh-visible-source-history',
   'clinmesh-bedside-questionnaire',
+  ...CLINICAL_REPORTED_FACT_SOURCE_SYSTEMS,
 ] as const
 
 export const DEFAULT_CLINICAL_FACT_MAPPING_VERSION = 'clinmesh-fact-map-v1'
@@ -68,6 +76,7 @@ export type ClinicalFactNormalizedValue = z.infer<typeof clinicalFactNormalizedV
 export const clinicalFactValueSchema = z.object({
   rawText: s,
   normalizedValue: clinicalFactNormalizedValueSchema,
+  respondent: z.enum(['self', 'family']).optional(),
 }).strict()
 export type ClinicalFactValue = z.infer<typeof clinicalFactValueSchema>
 
@@ -82,6 +91,13 @@ export const clinicalFactProvenanceSchema = z.object({
   recordId: nonEmpty,
   recordVersion: nonEmpty,
   sourceSystemId: nonEmpty,
+  reportedFact: z.object({
+    subjectKind: z.enum(['outpatient', 'inpatient', 'patient', 'care-plan', 'diagnostic-closure']),
+    subjectId: nonEmpty,
+    sourceItemKey: nonEmpty,
+    registeredByActorId: nonEmpty,
+    registeredAt: dt,
+  }).strict().optional(),
   reconciliationSources: z.array(z.object({
     recordType: nonEmpty,
     recordId: nonEmpty,
@@ -119,6 +135,7 @@ export const clinicalFactQualityFlagSchema = z.enum([
   'suspicious',
   'conflict',
   'external-unverified',
+  'reported-unverified',
 ])
 export type ClinicalFactQualityFlag = z.infer<typeof clinicalFactQualityFlagSchema>
 

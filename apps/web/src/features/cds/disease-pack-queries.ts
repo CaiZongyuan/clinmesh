@@ -10,7 +10,7 @@ import {
   toggleDiseasePack,
   type DiseasePackTarget,
 } from '../../shell/api-client.ts'
-import { doctorClinicalScoresKey } from './clinical-scores-panel.tsx'
+import { doctorClinicalScoresKey } from './clinical-score-query-keys.ts'
 
 /** `revision` 由调用方给出：门诊传入随等待报告轮询变化的病例修订，报告到达时换 key 重取；本模块不新增轮询。 */
 export interface DiseasePackReadOptions {

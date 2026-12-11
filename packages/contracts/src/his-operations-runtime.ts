@@ -94,6 +94,7 @@ import {
   outpatientRiskAssessmentOperationInputSchema,
   outpatientRiskAssessmentResponseSchema,
 } from './clinical-scores.ts'
+import { patientClinicalFactVerificationInputSchema } from './clinical-reported-fact.ts'
 import {
   clinicalFactLedgerSchema,
   clinicalFactVerificationResponseSchema,
@@ -149,6 +150,7 @@ import {
   dsapExamRunResponseSchema,
 } from './disease-pack-exam.ts'
 import {
+  diseasePackTrustedPublishersResponseSchema,
   diseasePackCatalogListSchema,
   diseasePackRuntimeBundleSchema,
   diseasePackTaskFactsResponseSchema,
@@ -1959,6 +1961,17 @@ const rawOperationRuntimeDefinitions = [
     output: bedsideQuestionnaireResponseSchema,
   },
   {
+    http: { method: 'POST', path: '/api/his/v1/patients/:patientId/clinical-fact-verifications',
+      encodeBody: (raw: unknown) => {
+        const { patientId: _id, ...input } = patientClinicalFactVerificationInputSchema.parse(raw)
+        return { input }
+      },
+    },
+    id: 'evidence.patient.clinical-fact-verification.record',
+    input: patientClinicalFactVerificationInputSchema,
+    output: clinicalFactVerificationResponseSchema,
+  },
+  {
     http: { method: 'GET', path: '/api/his/v1/outpatient/cases/:caseId/clinical-fact-ledger' },
     id: 'doctor.case.clinical-fact-ledger.read',
     input: outpatientClinicalFactLedgerQuerySchema,
@@ -2619,6 +2632,12 @@ const rawOperationRuntimeDefinitions = [
     http: { method: 'POST', path: '/api/sim/v1/synthetic-cases/authored-pack/prepare', encodeBody: raw => ({ input: authoredCasePackPrepareRequestSchema.shape.input.parse(raw) }) },
     input: authoredCasePackPrepareRequestSchema.shape.input,
     output: authoredCasePackPrepareResponseSchema,
+  },
+  {
+    id: 'admin.disease-packs.trusted-publishers.list',
+    http: { method: 'GET', path: '/api/his/v1/admin/disease-packs/trusted-publishers' },
+    input: emptyInputSchema,
+    output: diseasePackTrustedPublishersResponseSchema,
   },
   {
     id: 'admin.disease-packs.exam.run',

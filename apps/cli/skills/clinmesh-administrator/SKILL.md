@@ -98,12 +98,15 @@ clinmesh command receipt get --operation-id evidence.external-report.ingest --id
 管理员可使用纯机器制品考卷与全部公共陷阱验证候选专病包（零模型调用、零 `Case Truth` 泄漏）；考卷查询不安装或启用。上线激活为独立操作（主观草稿评分 `agent-output-scorer` 不参与上线门禁决策）：
 
 ```bash
+clinmesh admin disease-packs trusted-publishers list
 clinmesh admin disease-packs exam-run
 clinmesh admin disease-packs exam-run --pack-id coronary-cad --pack-version <version> --as-of 2026-12-10T08:00:00Z
 clinmesh admin disease-packs exam-run --pack-dir <shipped-pack-dir> --pack-id <pack-id> --pack-version <version>
 clinmesh admin disease-packs activate --pack-id <pack-id> --idempotency-key <key>
 clinmesh command receipt get --operation-id admin.disease-packs.activate --idempotency-key <key>
 ```
+
+`admin.disease-packs.trusted-publishers.list` 沿用管理员查询身份规则，只返回部署方配置的 `publisher`、`keyId`、`algorithm` 与 `publicKeyFingerprint`（Ed25519 SPKI DER 的 SHA-256），同一发布者可有多把轮换密钥。配置原文、公钥原文、文件位置及私钥不在响应中；运行时只提供查询，配置变更由部署方离线完成后重启生效。`PACK_TRUST_CONFIG_INVALID` 表示部署配置重复、冲突、算法或公钥无效，需由部署方核对；不要通过业务命令上传密钥。离线作者构建、签名、验签与考卷步骤见[专病包制作手册](../../../../docs/guides/disease-pack-authoring.md#离线作者构建签名与校验)。
 
 `admin.disease-packs.exam.run` 按精确 `packVersion` 与 `asOf` 在独立合成考场验证 v2 制品，始终运行全部公共陷阱；报告用 `artifacts` 绑定包版本和 `contentHash`，用 `gateVersion` 标明门禁版本，`checks` 区分 `executed`、`not-run` 与 `not-applicable`。包内 `operatorChecks` 实际经宿主过滤事实并执行 QuickJS，错误输出或超时不能通过；缺少算子预期返回 `422 PACK_EXAM_FAILED`，缺少必要考场/评分能力返回 `EXAM_HARNESS_UNAVAILABLE` / `EXAM_SCORER_UNAVAILABLE`。报告保留五层归因 `failureSummaryByLayer` 与 `activationGateSummary`；`sourceAudit`、`officialOperatorLocks`、`frozenBaseline` 为 `not-run`，`migrationDiffCount` 与 `activePacksRegressionPassed` 为 `null`，`packAdditionAudit.measurementBasis` 为 `unmeasured`。仓库源码审计、官方锁与十例冻结比较通过 `pnpm disease-pack:check <pack-id>` 实际执行；不要把制品报告解释为仓库回归通过。
 

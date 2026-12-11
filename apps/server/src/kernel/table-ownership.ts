@@ -181,6 +181,7 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   refund_transaction: { owner: 'billing' },
 
   // L2: clinical-evidence (clinical fact ledger verification, external report receipts, cross-period finding links, disease packs, local ingestion & identity quarantine)
+  clinical_reported_fact: { owner: 'clinical-evidence' },
   clinical_fact_verification: { owner: 'clinical-evidence' },
   clinical_finding_link: { owner: 'clinical-evidence' },
   disease_pack_activation_override: { owner: 'clinical-evidence' },

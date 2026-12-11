@@ -14,6 +14,7 @@ import {
 } from '../src/config.ts'
 import { DEFAULT_VOICE_RATE_LIMIT_CONFIG } from '../src/infrastructure/voice/voice-rate-limiter.ts'
 import { createDefaultRuntimeAssemblyProfile } from '../src/kernel/index.ts'
+import { DiseasePackTrustStore } from '../src/modules/clinical-evidence/index.ts'
 import { isLocalDevelopmentListener } from '../src/development-bootstrap.ts'
 
 describe('development startup configuration', () => {
@@ -219,6 +220,7 @@ describe('Node.js server configuration', () => {
       authSecret: 'auth-secret-with-at-least-32-characters',
       cursorSecret: 'cursor-secret-with-at-least-32-characters',
       databasePath: '/var/lib/clinmesh/clinmesh.sqlite',
+      diseasePackTrustStore: new DiseasePackTrustStore(),
       guidelineDatabasePath: defaultGuidelineDatabasePath,
       guidelineNonCommercialUse: false,
       guidelineDeploymentPolicy: 'default',

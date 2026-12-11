@@ -145,6 +145,23 @@ pnpm_config_verify_deps_before_run=error pnpm --filter @clinmesh/server guidelin
 
 完成标准：草稿 PR 已创建，CI 通过。
 
+## 离线作者构建、签名与校验
+
+作者目录沿用 v2 布局。清单 `operators[].entryFile` 指向最终 `operators/*.js`、`*.mjs` 或 `*.cjs`，对应源码可为同名 `.ts` 或清单声明的 JavaScript 文件（两者只能存在一个）；每个文件在顶层声明 `function evaluate(inputJson)`，可使用 TypeScript 类型。三种目标扩展名均按全局脚本转译，保留清单声明的路径。编译器只做离线单文件转译，不执行作者代码，不读取项目编译配置，不解析导入、导出或第三方依赖；包内界面、路由、表、写能力或未声明脚本仍由统一严格 schema 和安全读取器拒绝。构建自动生成算子 SHA-256、文件校验清单、规范化内容哈希及 `tar.gz`，复用 4 MiB / 32 MiB / 512 文件 / 16 MiB 全部上限。源码与生成归档分开放置，输出路径须尚不存在。
+
+外部发布者签名前在清单中填写 `publisher` 与 `signingKeyId`；公钥信任配置按[部署指南](deployment.md#专病包受信发布者配置)准备。以下命令在已安装开发依赖的离线作者环境运行，路径使用绝对路径，私钥文件保存在仓库外：
+
+```sh
+pnpm_config_verify_deps_before_run=error pnpm disease-pack:author build --input /author/candidate --output /author/release/unsigned.tar.gz
+pnpm_config_verify_deps_before_run=error pnpm disease-pack:author sign --input /author/release/unsigned.tar.gz --output /author/release/signed.tar.gz --private-key-file /offline-keys/publisher.pk8.pem
+pnpm_config_verify_deps_before_run=error pnpm disease-pack:author verify --input /author/release/signed.tar.gz --trust-file /deployment/public-keys.json
+pnpm_config_verify_deps_before_run=error pnpm disease-pack:author exam --input /author/release/signed.tar.gz --trust-file /deployment/public-keys.json --as-of 2026-12-10T08:00:00Z
+```
+
+签名命令只读取离线 Ed25519 私钥，私钥不写入归档、配置、报告或错误。签名载荷仍是既有规范化 `{ manifest, files: [{ path, sha256 }] }`，历史未声明的可选字段保持缺失；签名文件本身不参与内容哈希。`verify` 与 `exam` 逐字节重新校验制品并使用与服务端相同的只读验签器，密钥编号须与清单一致，签名必须为规范 Base64 的 64 字节 Ed25519 值。轮换密钥按发布者与编号联合选择。签名不符返回 `PACK_SIGNATURE_INVALID`，不受信签名返回 `PACK_PUBLISHER_UNTRUSTED`，不能降级为未签名；没有签名文件时明确报告 `dev-unsigned`，不能解释为受信。`exam` 在验签后调用同一无源码制品考卷及真实沙箱，报告保留逐例结果与零模型调用。
+
+所有命令输出一份 JSON 结构化报告，成功退出 `0`，构建、签名、验签或考卷失败退出 `1`；错误含稳定 `error.code`，不输出底层密钥或文件错误原文。参数、文件 I/O 或私钥格式错误为 `PACK_AUTHOR_COMMAND_FAILED`；配置错误为 `PACK_TRUST_CONFIG_INVALID`。这些命令不登记版本或启用包，制品考卷通过也不代表安装成功。作者编译、签名与仓库源码审计不进入服务端生产运行时，生产仅携带只读验签和制品考卷组件。
+
 ## 医院内网启用（人工确认）
 
 新版本部署后新包为 `draft`，不产生提示。管理员在内置临床助手中请求跑专病包考卷，再请求启用该包：助手调用 `admin.disease-packs.activate` 时弹出审批卡，人工批准后平台重跑考卷门禁，通过才启用并写入审计。跑考卷为只读操作，不需审批。命令行等价操作见 `apps/cli/skills/clinmesh-administrator/SKILL.md` 的“专病包回归考卷与上线激活门禁”。

@@ -1,4 +1,5 @@
 import {
+  CLINICAL_REPORTED_FACT_SOURCE_SYSTEMS,
   DEFAULT_CLINICAL_FACT_HOSPITAL_ID,
   DEFAULT_CLINICAL_FACT_MAPPING_VERSION,
   clinicalFactMedicationExposureSchema,
@@ -30,6 +31,19 @@ import {
 } from './as-of-cutoff.ts'
 
 export { formatShanghaiDateBucket, normalizeBedsideItemCode }
+
+export function clinicalReportedFactSourceLabel(sourceSystemId: string, respondent: ClinicalFactValue['respondent'], locale: 'zh-CN' | 'en-US'): string {
+  const zh = locale === 'zh-CN'
+  switch (sourceSystemId) {
+    case 'clinmesh-previsit-intake': return respondent === 'family'
+      ? zh ? '诊前家属代述' : 'Previsit family report'
+      : zh ? '诊前本人陈述' : 'Previsit self report'
+    case 'clinmesh-ambient-scribe': return zh ? '听写陈述' : 'Ambient scribe'
+    case 'clinmesh-followup-reply': return zh ? '随访回复' : 'Followup reply'
+    case 'clinmesh-external-manual-entry': return zh ? '外院手工录入' : 'External manual entry'
+    default: return sourceSystemId
+  }
+}
 
 export const CLINICAL_FACT_MAPPING_VERSION = DEFAULT_CLINICAL_FACT_MAPPING_VERSION
 const LOINC_SYSTEM = 'http://loinc.org'
@@ -2661,6 +2675,11 @@ export function evaluateClinicalFactLedger(input: ClinicalFactLedgerEvaluationIn
   const latestVerificationByFactId = new Map<string, ClinicalFactVerificationRecord>()
   for (const ver of input.verifications ?? []) {
     if (!isAtOrBeforeCutoff(ver.verifiedAt, input.evaluatedAsOf)) continue
+    const verifiedCandidate = visibleMap.get(ver.factId)
+    if (verifiedCandidate === undefined || ver.patientId !== input.patientId
+      || ver.sourceVersion !== verifiedCandidate.provenance.recordVersion) continue
+    if (verifiedCandidate.provenance.recordType === 'ClinicalReportedFact'
+      && ver.sourceReference !== verifiedCandidate.provenance.recordId) continue
     const verifiedMs = parseIsoTimestampMs(ver.verifiedAt)
     if (verifiedMs === null) continue
     const existing = latestVerificationByFactId.get(ver.factId)
@@ -2788,6 +2807,9 @@ export function evaluateClinicalFactLedger(input: ClinicalFactLedgerEvaluationIn
     if (suspiciousReasons.length > 0) qualityFlags.push('suspicious')
     if (conflictingFactIds.length > 0) qualityFlags.push('conflict')
 
+    const isReportedUnverified = CLINICAL_REPORTED_FACT_SOURCE_SYSTEMS
+      .some(source => source === candidate.provenance.sourceSystemId) && !isVerifiedByClinician
+    if (isReportedUnverified) qualityFlags.push('reported-unverified')
     const isExternalUnverified = candidate.institutionScope === 'external' && !isVerifiedByClinician
     if (isExternalUnverified) qualityFlags.push('external-unverified')
 
@@ -2804,6 +2826,7 @@ export function evaluateClinicalFactLedger(input: ClinicalFactLedgerEvaluationIn
     if (candidate.recordStatus === 'entered-in-error') ineligibleReasons.push('entered-in-error')
     if (candidate.presence === 'not-asked' || candidate.presence === 'unknown') ineligibleReasons.push(candidate.presence)
     if (latestVer?.decision === 'rejected') ineligibleReasons.push('clinician-rejected')
+    if (isReportedUnverified) ineligibleReasons.push('reported-unverified')
     if (isExternalUnverified) ineligibleReasons.push('external-unverified')
     if (isExpiredAtAsOf) ineligibleReasons.push('expired')
 
@@ -2847,7 +2870,7 @@ export function evaluateClinicalFactLedger(input: ClinicalFactLedgerEvaluationIn
       qualityFlags,
       suspiciousReasons,
       conflictingFactIds,
-      requiresRecheckPrompt: isExternalUnverified,
+      requiresRecheckPrompt: isExternalUnverified || isReportedUnverified,
       validityDays,
       isExpiredAtAsOf,
       clinicianVerification,

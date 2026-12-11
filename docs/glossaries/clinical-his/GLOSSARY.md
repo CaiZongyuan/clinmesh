@@ -268,8 +268,11 @@ _Avoid_: Lot number, product code
 
 ## 专病能力平台
 
+**Clinical Reported Fact**:
+诊前本人或家属陈述、环境听写、随访回复与外院手工录入形成的患者自报事实；保留真实机构范围、四态、原文、出处版本与登记主体，修正通过同患者取代链留痕。医生采纳引用它的原位草稿或单独采信后，满足原资格规则的明确值才可用于计算，未知和未问仍为缺项；采信不替代外院身份核对放行。见[患者自报事实合同](../../architecture/clinical-decision-support.md#患者自报事实与草稿采纳)。
+
 **Clinical Fact Ledger**:
-只读、按需从本院 FHIR R5 正式记录、**Visible Source History** 与 **Clinical Risk Assessment** 誊写生成的标准化患者临床事实视图。每条事实保留来源系统、时点、标本、方法、确定性质量标记及医生正式核实状态，并区分明确有、明确否、尚未询问与已问但不详四种存在态；后两态核实后仍属缺项（见[四态床旁答案合同](../../architecture/clinical-decision-support.md#四态床旁答案与确定性缺项)），供下游评分、质控与专病运行时读取，不覆盖原始正本，也不暴露 **Case Truth**。
+只读、按需从本院 FHIR R5 正式记录、**Visible Source History**、**Clinical Risk Assessment** 与 **Clinical Reported Fact** 誊写生成的标准化患者临床事实视图。每条事实保留来源系统、时点、标本、方法、确定性质量标记及医生正式核实状态，并区分明确有、明确否、尚未询问与已问但不详四种存在态；后两态核实后仍属缺项（见[四态床旁答案合同](../../architecture/clinical-decision-support.md#四态床旁答案与确定性缺项)），供下游评分、质控与专病运行时读取，不覆盖原始正本，也不暴露 **Case Truth**。
 _Avoid_: Mutable shadow database, free-text case summary, Case Truth
 
 **Disease Pack**:

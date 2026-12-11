@@ -370,6 +370,25 @@ v2 装配配置 `.data/runtime-assembly.json` 的可选 `deploymentPolicy` 字�
 | `CLINMESH_LAUNCH_FRAME_ANCESTORS` | 无 | 跨站 iframe 内嵌允许的 `https://` 父页面源白名单（逗号分隔、禁止通配符；新页签拉起签发 `SameSite=Lax`，跨站内嵌须走 HTTPS 网关并签发 `SameSite=None; Secure; Partitioned` 与对应 `frame-ancestors` CSP） |
 | `CLINMESH_LAUNCH_TRUST_PROXY` | `false` | 经院内 HTTPS 反向代理终止 TLS 时设为 `true`，信任最右跳 `X-Forwarded-Proto` / `Forwarded` 协议头 |
 
+### 专病包受信发布者配置
+
+部署方在启动服务前，通过 `CLINMESH_DISEASE_PACK_TRUSTED_PUBLISHERS` 提供 JSON 数组，或通过 `CLINMESH_DISEASE_PACK_TRUSTED_PUBLISHERS_FILE` 指定同样内容的本地只读文件，两者互斥。文件相对服务启动目录解析，建议使用绝对路径并以只读挂载或文件权限交付；服务只读取，不写回。省略配置表示没有外部受信发布者，不会从网络下载公钥。示例结构如下，`publicKey` 替换为部署方核验过的 Ed25519 SPKI PEM 公钥：
+
+```json
+[
+  {
+    "publisher": "hospital-reviewed-publisher",
+    "keyId": "release-key-2026",
+    "algorithm": "Ed25519",
+    "publicKey": "-----BEGIN PUBLIC KEY-----\n<SPKI 公钥 Base64>\n-----END PUBLIC KEY-----\n"
+  }
+]
+```
+
+同一发布者可按不同 `keyId` 并列配置轮换公钥；制品清单与签名文件的密钥编号必须相同。重复的发布者/编号（即使公钥相同）、冲突公钥、错算法、私钥、非法公钥或配置源冲突均以 `PACK_TRUST_CONFIG_INVALID` 拒绝启动，诊断不含配置原文、密钥或文件位置。公钥变更由部署方修改配置并重启生效。私钥只留作者离线签名环境，不放进服务器配置、制品或仓库。
+
+管理员可通过 `clinmesh admin disease-packs trusted-publishers list` 或 `GET /api/his/v1/admin/disease-packs/trusted-publishers` 核对发布者、编号、算法及 SPKI DER 的 SHA-256 指纹。查询沿用管理员查询身份规则，只返回公开摘要；无新增、修改、删除密钥的业务操作。离线构建、签名、校验及制品考卷见[专病包制作手册](disease-pack-authoring.md#离线作者构建签名与校验)。这些工具不执行正式安装或启用，当前既有激活入口的边界见[临床决策支持](../architecture/clinical-decision-support.md#临床事实总账与可插拔专病包底座)。
+
 ### 接入评估清单、白名单只读探测与入站可靠性配置
 
 试点接入评估的 11 端口检查表、JSON 起草模板、白名单只读探测安全边界与 CLI 操作详见[院内接入评估清单与只读探测指南](integration-assessment.md)。服务端部署相关的关键环境变量如下：

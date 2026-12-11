@@ -62,7 +62,7 @@ import {
   type PackMatchedCondition,
   type PublicLayerPolicyInput,
 } from '@clinmesh/core/disease-pack'
-import { matchesCoronaryStent } from '@clinmesh/core/clinical-score-input-rules'
+import { isReportedRiskInSubjectScope, matchesCoronaryStent } from '@clinmesh/core/clinical-score-input-rules'
 import { deriveAcuteMeasurementInputs, deriveAdmissionVitalInputs, derivePlatformClinicalHistory, getPlatformOperator, listPlatformOperators, selectPlatformOperatorFacts, type PlatformOperatorDefinition } from '@clinmesh/core/platform-operators'
 import { toFactVersionRefs } from '@clinmesh/core/clinical-prompt-cards'
 import {
@@ -1007,8 +1007,18 @@ export class DiseasePackRuntimeService {
       ...fact, sourceContext: { ...fact.sourceContext,
         ageYears: deriveOperatorSubject(patient, fact.sourceContext.onsetAt ?? fact.sourceContext.measuredAt ?? fact.effectiveAt ?? asOf)?.ageYears ?? null },
     })
-    const facts = selectScorableFactsForOperator(selectFacts?.(allFacts) ?? allFacts, declaration)
     const rawPresentation = this.#operatorPresentation(input, asOf, allFacts, patient)
+    const reportedRiskSubjectId = rawPresentation?.kind === 'inpatient'
+      ? rawPresentation.encounterId
+      : rawPresentation !== undefined && allFacts.some(fact => !isReportedRiskInSubjectScope(fact, undefined))
+        ? this.#outpatientSubjectResolver?.listPatientOutpatientEncounters(input.context, input.patientId)
+          .find(visit => visit.encounter_id === rawPresentation.encounterId)?.case_id
+        : undefined
+    const reportedRiskSubject = rawPresentation !== undefined && reportedRiskSubjectId !== undefined
+      ? { kind: rawPresentation.kind, id: reportedRiskSubjectId }
+      : undefined
+    const scopedFacts = allFacts.filter(fact => isReportedRiskInSubjectScope(fact, reportedRiskSubject))
+    const facts = selectScorableFactsForOperator(selectFacts?.(scopedFacts) ?? scopedFacts, declaration)
     const historicalMeasurements = allFacts.filter(f => f.recordStatus !== 'entered-in-error'
       && f.ineligibleReasons.every(reason => reason === 'expired' || reason === 'superseded' && f.sourceContext?.vitalRevision !== undefined))
     const presentation = rawPresentation === undefined ? undefined : { ...rawPresentation,

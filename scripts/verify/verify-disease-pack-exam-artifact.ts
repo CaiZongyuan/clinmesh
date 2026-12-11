@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { spawnSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
@@ -6,6 +6,8 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { dsapExamRunResponseSchema } from '../../packages/contracts/src/disease-pack-exam.ts'
+import { serializeDiseasePackSigningPayload } from '../../packages/core/src/disease-pack.ts'
+import { diseasePackManifestSchema } from '../../packages/contracts/src/disease-pack.ts'
 
 export function verifyBuiltDiseasePackExam(rootDir: string): void {
   const dist = resolve(rootDir, 'apps/server/dist')
@@ -73,6 +75,25 @@ export function verifyBuiltDiseasePackExam(rootDir: string): void {
     const run = (expectedExit: number) => dsapExamRunResponseSchema.parse(JSON.parse(runProcess(expectedExit).stdout))
     const response = run(0)
     if (!response.passed || response.llmInvocationCount !== 0 || response.report.publicTrapRun.passedTraps !== 8 || response.report.migrationDiffCount !== null || response.report.checks?.operators !== 'executed' || response.report.checks.frozenBaseline !== 'not-run') throw new Error('无源码制品报告缺少真实算子、公共陷阱或诚实的仓库检查状态')
+    const key = generateKeyPairSync('ed25519')
+    const signedManifest = { ...manifest, signingKeyId: 'artifact-rotation-1' }
+    const checksums = Object.entries(sections).map(([path, content]) => ({ path, sha256: sha(content) }))
+    const payload = serializeDiseasePackSigningPayload({ manifest: diseasePackManifestSchema.parse(signedManifest), files: checksums })
+    writeFileSync(join(fixture, 'manifest.json'), JSON.stringify(signedManifest))
+    writeFileSync(join(fixture, 'signature.json'), JSON.stringify({ algorithm: 'Ed25519', keyId: 'artifact-rotation-1', signature: sign(null, Buffer.from(payload), key.privateKey).toString('base64') }))
+    const trust = [{ publisher: manifest.publisher, keyId: 'artifact-rotation-1', algorithm: 'Ed25519', publicKey: key.publicKey.export({ type: 'spki', format: 'pem' }).toString() }]
+    const verifyScript = join(isolated, 'verify-signature.mjs')
+    writeFileSync(verifyScript, `import {readFileSync} from 'node:fs'; import {DiseasePackTrustStore,verifyDiseasePackSignature} from './dist/disease-pack-verifier.js';
+const paths = ${JSON.stringify(['manifest.json', 'checksums.json', 'signature.json', ...Object.keys(sections)])};
+const files = new Map(paths.map(path => [path, readFileSync(new URL('./candidate/' + path, import.meta.url))]));
+const result = verifyDiseasePackSignature({files},new DiseasePackTrustStore(${JSON.stringify(trust)}));
+if(result.status !== 'trusted-signed' || result.keyId !== 'artifact-rotation-1') throw new Error('production signature verification failed');
+files.set('operators/double.js',Buffer.from('function evaluate() {}'));
+let rejected=false; try {verifyDiseasePackSignature({files},new DiseasePackTrustStore(${JSON.stringify(trust)}))} catch(error) {if(error.code !== 'PACK_SIGNATURE_INVALID') throw error; rejected=true}
+if(!rejected) throw new Error('production verifier accepted tampering');`)
+    const signatureResult = spawnSync(process.execPath, [verifyScript], { cwd: isolated, encoding: 'utf8', timeout: 30_000, env: { ...process.env, NODE_PATH: '' } })
+    if (signatureResult.error !== undefined || signatureResult.status !== 0) throw new Error(`独立生产验签失败：${signatureResult.error?.message ?? signatureResult.status}\n${signatureResult.stdout}\n${signatureResult.stderr}`)
+    rmSync(join(fixture, 'signature.json'))
     for (const invalidSource of [
       `function evaluate() { return JSON.stringify({kind:'quantity',unit:'mmol/L',value:99}) }`,
       `function evaluate() { while(true) {} }`,

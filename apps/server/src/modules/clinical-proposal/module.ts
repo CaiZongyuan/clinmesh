@@ -6,7 +6,7 @@ import {
   type ModuleDefinition,
 } from '../../kernel/index.ts'
 import { CDS_PORT } from '../cds/ports.ts'
-import { CLINICAL_EVIDENCE_REPORT_INGESTED_HOOK } from '../clinical-evidence/ports.ts'
+import { CLINICAL_EVIDENCE_REPORT_INGESTED_HOOK, CLINICAL_REPORTED_FACTS_PORT } from '../clinical-evidence/ports.ts'
 import {
   DIAGNOSTICS_CHANGESET_EXECUTOR_PORT,
   DIAGNOSTICS_PORT,
@@ -139,6 +139,7 @@ export function createClinicalProposalModule(
             catalog: linkContext.ports.tryResolve(HOSPITAL_CATALOG_REPOSITORY_PORT),
             referenceData: linkContext.ports.tryResolve(REFERENCE_DATA_PORT),
             resolveExternalEvidence: () => linkContext.ports.tryResolve(EXTERNAL_EVIDENCE_SOURCE_PORT),
+            reportedFacts: linkContext.ports.tryResolve(CLINICAL_REPORTED_FACTS_PORT),
             cds,
             diagnostics,
             diagnosticsExecutor,

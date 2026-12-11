@@ -140,6 +140,7 @@ describe('W2-1 L2 clinical-evidence module extraction, cds prompt cards & zero t
     expect(ceTables).toEqual([
       'clinical_fact_verification',
       'clinical_finding_link',
+      'clinical_reported_fact',
       'disease_pack_activation_override',
       'disease_pack_exit_state',
       'disease_pack_registry_activation',

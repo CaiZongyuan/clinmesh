@@ -40,6 +40,13 @@ export interface ArtifactRule {
 
 export const PRODUCTION_ARTIFACT_RULES: readonly ArtifactRule[] = [
   {
+    category: 'pack-authoring',
+    description: 'Offline pack compilation and private-key signing stay outside production runtime',
+    targets: ['server', 'web'],
+    filenamePatterns: [/disease-pack-author\.[cm]?js$/],
+    contentPatterns: [/clinmesh-pack-author-/, /private-key-file/, /function compileOperator\(/, /function signArtifact\(/],
+  },
+  {
     category: 'repository-pack-exam',
     description: 'Repository-only source scans and frozen baseline comparisons stay outside runtime bundles',
     targets: ['server', 'web'],
