@@ -382,6 +382,15 @@ function makeCard(overrides: Partial<ClinicalPromptCard> = {}): ClinicalPromptCa
 }
 
 describe('ClinicalPromptCard core engine', () => {
+  it('本院待采信过敏陈述不作为已确认过敏拦截用药建议', () => {
+    const reportedAllergy = makeFact({ category: 'allergy', qualityFlags: ['reported-unverified'], eligibleForScoringAndRedLine: false,
+      itemCode: { code: 'aspirin', display: '阿司匹林', system: 'urn:synthetic' }, value: { rawText: '疑似阿司匹林过敏', normalizedValue: true } })
+    const result = filterPromptCardsBeforeDisplay({ ledger: makeLedger([reportedAllergy]), effectivePacks: [], cards: [makeCard({ packId: null,
+      suggestions: [{ actionKind: 'draft-medication', id: 'aspirin', isDraftOnly: true, labelZh: '阿司匹林', itemCodes: ['aspirin'] }] })] })
+    expect(result.blockedRecords).toHaveLength(0)
+    expect(result.visibleCards).toHaveLength(1)
+  })
+
   it('通用比较接受最长包标识、声明标识与单位，并拒绝归属其他包的结果', () => {
     const packId = 'p'.repeat(64)
     const declarationId = 'd'.repeat(64)
@@ -1798,10 +1807,16 @@ describe('ClinicalPromptCard core engine', () => {
       timing: 'encounter-open',
     })
 
+    const localReported = makeFact({
+      factId: 'reported-local-family', institutionScope: 'local', eligibleForScoringAndRedLine: false,
+      qualityFlags: ['reported-unverified'],
+      provenance: { recordId: 'Previsit/round-1', recordType: 'ClinicalReportedFact', recordVersion: '1', sourceSystemId: 'clinmesh-previsit-intake' },
+      value: { rawText: '家属记得肌酐升高', normalizedValue: null, respondent: 'family' },
+    })
     const reportBuilt = buildTimingPromptCards({
       asOf: '2026-08-24T10:00:00Z',
       evaluatedPacks: [{ effective: pack, entry, vocabulary: PUBLIC_CONCEPT_VOCABULARY }],
-      ledger,
+      ledger: makeLedger([...ledger.facts, localReported]),
       subjectKind: 'outpatient',
       timing: 'report-arrived',
     })
@@ -1810,6 +1825,9 @@ describe('ClinicalPromptCard core engine', () => {
     )
     expect(externalCard?.basedOnFactVersions[0]?.factId).toBe(longFactId)
     expect(externalCard?.basedOnFactVersions[0]?.recordId).toBe(longRecordId)
+    const reportedCard = reportBuilt.cards.find(card => card.basedOnFactVersions.some(ref => ref.factId === 'reported-local-family'))
+    expect(reportedCard?.summary).toContain('家属代述')
+    expect(reportedCard?.suggestions[0]?.actionKind).toBe('verify-reported-fact')
 
     const ruleOutCard = built.cards.find(c => c.category === 'rule-out-checklist')
     expect(ruleOutCard?.ruleOutItems[0]?.status).toBe('ordered')

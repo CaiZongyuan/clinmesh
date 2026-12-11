@@ -1,3 +1,4 @@
+import type { ClinicalReportedFact, ClinicalReportedFactInput, ClinicalReportedFactReference, PatientClinicalFactVerificationInput } from '@clinmesh/contracts/clinical-reported-fact'
 import type {
   ClinicalFactCategory,
   ClinicalFactLedger,
@@ -165,6 +166,23 @@ export type DsapInpatientHost = ClinicalEvidenceInpatientHost
 export type DsapOutpatientContext = ClinicalEvidenceOutpatientContext
 
 // ── Consumer-Defined Subject Resolver Ports (implemented by outpatient / inpatient) ─
+
+export interface ClinicalReportedFactsPort {
+  recordPatientVerification(input: { context: ActorContext; body: PatientClinicalFactVerificationInput; idempotencyKey: string }): import('@clinmesh/contracts/clinical-fact-ledger').ClinicalFactVerificationResponse
+  registerInCurrentTransaction(context: ActorContext, input: ClinicalReportedFactInput): ClinicalReportedFact
+  verifyInCurrentTransaction(context: ActorContext, subject: { kind: ClinicalFactSubjectKind; id: string; patientId: string }, references: readonly ClinicalReportedFactReference[]): void
+}
+
+export interface LongitudinalEvidenceSubjectResolverPort {
+  resolveSubject(context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>, kind: 'care-plan' | 'diagnostic-closure', id: string): { patientId: string } | undefined
+}
+
+export const LONGITUDINAL_EVIDENCE_SUBJECT_RESOLVER_PORT = createPortToken<LongitudinalEvidenceSubjectResolverPort>(
+  'clinical-evidence.longitudinal-subject-resolver', { owner: 'clinical-evidence', description: 'Owning module resolves plan and closure patient binding; absent bindings are rejected' },
+)
+export const CLINICAL_REPORTED_FACTS_PORT = createPortToken<ClinicalReportedFactsPort>(
+  'clinical-evidence.reported-facts', { owner: 'clinical-evidence', description: 'Trusted in-process registration and clinician verification in the caller command transaction' },
+)
 
 export interface OutpatientSubjectResolution {
   readonly caseId: string
@@ -596,6 +614,7 @@ export interface ClinicalEvidencePatientFactQueryFilter extends ClinicalEvidence
 }
 
 export interface ClinicalEvidenceRouterPort {
+  readonly reportedFacts?: ClinicalReportedFactsPort | undefined
   readPatientClinicalFactLedger(
     context: ActorContext,
     patientId: string,

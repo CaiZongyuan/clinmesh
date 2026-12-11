@@ -1,3 +1,4 @@
+import { patientClinicalFactVerificationInputSchema } from '@clinmesh/contracts/clinical-reported-fact'
 import {
   patientClinicalFactSubjectKindSchema,
   recordClinicalFactVerificationBodySchema,
@@ -335,6 +336,22 @@ export function createClinicalEvidenceRouter(deps: ClinicalEvidenceRouterDeps): 
           ...(subjectId === undefined ? {} : { subjectId }),
         },
       ))
+    } catch (error) {
+      return clinicalEvidenceErrorResponse(context, error)
+    }
+  })
+
+  router.post('/api/his/v1/patients/:patientId/clinical-fact-verifications', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const requestSchema = z.object({ input: patientClinicalFactVerificationInputSchema.omit({ patientId: true }) }).strict()
+      const request = requestSchema.parse(await context.req.json())
+      if (clinicalEvidence.reportedFacts === undefined) throw new ClinicalFactLedgerError('MODULE_DISABLED', '临床事实核验端口未启用', 503)
+      return context.json(clinicalEvidence.reportedFacts.recordPatientVerification({
+        context: await resolveActor(context),
+        body: { ...request.input, patientId: context.req.param('patientId') },
+        idempotencyKey: requestIdempotencyKey(context),
+      }))
     } catch (error) {
       return clinicalEvidenceErrorResponse(context, error)
     }

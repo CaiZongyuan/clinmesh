@@ -43,13 +43,14 @@ export function PackExternalVerify({ codes, locale, pack }: { codes: readonly st
   const { done, pending } = pack.externalFactsFor(codes)
   if (pending.length === 0 && done.length === 0) return null
   const zh = locale === 'zh-CN'
-  const subject = (fact: { recordType: string }) => fact.recordType === 'Condition' ? zh ? '外院诊断' : 'Outside diagnosis' : zh ? '外院结果' : 'Outside result'
+  const subject = (fact: { recordType: string }) => fact.recordType === 'ClinicalReportedFact' ? zh ? '患者自报' : 'Patient report' : fact.recordType === 'Condition' ? zh ? '外院诊断' : 'Outside diagnosis' : zh ? '外院结果' : 'Outside result'
+  const action = (fact: { recordType: string }) => fact.recordType === 'ClinicalReportedFact' ? zh ? '采信患者自报' : 'Verify patient report' : zh ? `核实${subject(fact)}` : `Verify ${subject(fact).toLowerCase()}`
   return <div className="flex min-w-0 flex-col gap-0.5 text-xs text-muted-foreground" data-external-verify="">
     {done.map(fact => <p key={fact.factId}>{zh ? `${subject(fact)}已核实` : `${subject(fact)} verified`}</p>)}
     {pending.map(fact => <p className="flex flex-wrap items-center gap-x-1" key={fact.factId}>
       <span>{fact.summary}</span>
-      <Button className="h-auto p-0 text-xs text-info" data-agent-confirm={zh ? `核实${subject(fact)}` : `Verify ${subject(fact).toLowerCase()}`} disabled={pack.verify.isPending} onClick={() => pack.verify.run(fact)} size="sm" type="button" variant="link">
-        {zh ? `核实${subject(fact)}` : `Verify ${subject(fact).toLowerCase()}`}
+      <Button className="h-auto p-0 text-xs text-info" data-agent-confirm={action(fact)} disabled={pack.verify.isPending} onClick={() => pack.verify.run(fact)} size="sm" type="button" variant="link">
+        {action(fact)}
       </Button>
       {pack.verify.failedFactId === fact.factId && pack.verify.error !== null ? <span className="text-destructive" role="alert">{getWorkspaceErrorMessage(pack.verify.error, getWorkspaceMessages(locale))}</span> : null}
     </p>)}

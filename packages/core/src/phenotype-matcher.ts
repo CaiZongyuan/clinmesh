@@ -196,7 +196,7 @@ function partitionLedgerFacts(
       notAskedOrErrorCount += 1
       continue
     }
-    if (fact.ineligibleReasons.includes('clinician-rejected')) {
+    if (fact.ineligibleReasons.includes('clinician-rejected') || fact.qualityFlags.includes('reported-unverified')) {
       notAskedOrErrorCount += 1
       continue
     }

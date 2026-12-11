@@ -1330,7 +1330,19 @@ export function dismissClinicalPrompt(target: DiseasePackTarget, cardId: string,
   )
 }
 
-export function verifyClinicalFact(target: DiseasePackTarget, body: RecordClinicalFactVerificationBody, idempotencyKey: string) {
+export function verifyClinicalFact(
+  target: DiseasePackTarget | { kind: 'patient' | 'care-plan' | 'diagnostic-closure'; patientId: string; subjectId: string },
+  body: RecordClinicalFactVerificationBody,
+  idempotencyKey: string,
+) {
+  if (target.kind !== 'outpatient' && target.kind !== 'inpatient') {
+    return apiMutation(
+      `/api/his/v1/patients/${encodeURIComponent(target.patientId)}/clinical-fact-verifications`,
+      clinicalFactVerificationResponseSchema,
+      { input: { ...body, subjectKind: target.kind, subjectId: target.subjectId } },
+      { idempotencyKey },
+    )
+  }
   return apiMutation(
     `${diseasePackBase(target, 'outpatient')}/clinical-fact-verifications`,
     clinicalFactVerificationResponseSchema,

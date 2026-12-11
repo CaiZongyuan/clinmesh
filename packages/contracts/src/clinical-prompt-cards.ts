@@ -121,6 +121,7 @@ export const clinicalPromptSuggestionSchema = z.object({
     'review-guideline',
     'review-differential',
     'verify-external-fact',
+    'verify-reported-fact',
   ]),
   allowedIndicationCodes: z.array(boundedCode).max(32).optional(),
   candidateClasses: z.array(boundedCode).max(16).optional(),

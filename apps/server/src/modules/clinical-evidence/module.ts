@@ -67,6 +67,8 @@ import { createClinicalEvidenceRouter } from './http/routes.ts'
 import { ClinicalEvidenceRepository } from './infra/clinical-evidence-repository.ts'
 import type { QuickJsOperatorSandbox } from './infra/operator-sandbox.ts'
 import {
+  CLINICAL_REPORTED_FACTS_PORT,
+  LONGITUDINAL_EVIDENCE_SUBJECT_RESOLVER_PORT,
   CLINICAL_EVIDENCE_CDS_READ_PORT,
   CLINICAL_EVIDENCE_DIAGNOSTICS_READ_PORT,
   CLINICAL_EVIDENCE_INPATIENT_HOST_PORT,
@@ -240,6 +242,9 @@ export function createClinicalEvidenceModule(
 ): ModuleDefinition {
   return {
     ...CLINICAL_EVIDENCE_MODULE_METADATA,
+    providesPorts: isInjectedClinicalEvidenceOptions(options) && options.clinicalEvidence.reportedFacts === undefined
+      ? CLINICAL_EVIDENCE_MODULE_METADATA.providesPorts
+      : [...CLINICAL_EVIDENCE_MODULE_METADATA.providesPorts, CLINICAL_REPORTED_FACTS_PORT],
     register(context) {
       const identity = context.ports.resolve(IDENTITY_PORT)
       context.ports.resolve(HOSPITAL_CATALOG_PORT)
@@ -578,6 +583,9 @@ export function createClinicalEvidenceModule(
         clinicalEvidence = selfAssembledService
       }
 
+      if (clinicalEvidence.reportedFacts !== undefined) {
+        context.ports.register(CLINICAL_REPORTED_FACTS_PORT, clinicalEvidence.reportedFacts, { providerModuleId: 'clinical-evidence' })
+      }
       context.ports.register(CLINICAL_EVIDENCE_PORT, clinicalEvidence, {
         providerModuleId: 'clinical-evidence',
       })
@@ -610,6 +618,7 @@ export function createClinicalEvidenceModule(
               { providerModuleId: 'clinical-evidence' },
             )
           }
+          selfAssembledService?.factLedger.attachLongitudinalSubjectResolver(linkContext.ports.tryResolve(LONGITUDINAL_EVIDENCE_SUBJECT_RESOLVER_PORT))
           outpatientResolverRef = linkContext.ports.tryResolve(OUTPATIENT_SUBJECT_RESOLVER_PORT)
           inpatientResolverRef = linkContext.ports.tryResolve(INPATIENT_SUBJECT_RESOLVER_PORT)
           diagnosticsReadRef = linkContext.ports.tryResolve(CLINICAL_EVIDENCE_DIAGNOSTICS_READ_PORT)

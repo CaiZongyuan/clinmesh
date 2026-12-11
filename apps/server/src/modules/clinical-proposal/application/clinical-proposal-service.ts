@@ -1,6 +1,8 @@
 import type { HospitalCatalogPort, HospitalCatalogRepository, ReferenceDataService } from '../../hospital-catalog/index.ts'
 import { examinationServiceSnapshotSchema, imagingServiceSnapshotSchema, pathologyServiceSnapshotSchema } from '@clinmesh/contracts/his'
 import type { ExternalEvidenceSourcePort } from '@clinmesh/contracts/narrow-ports'
+import type { ClinicalReportedFactReference } from '@clinmesh/contracts/clinical-reported-fact'
+import type { ClinicalReportedFactsPort } from '../../clinical-evidence/ports.ts'
 import {
   CHANGESET_GROUP_ROOT_PREFIX,
   CHANGESET_GROUP_STEP_NO,
@@ -87,6 +89,7 @@ import {
   ClinicalRequestContextRepository,
   ExpectedVersionConflictError,
   FhirRepositoryError,
+  ModuleDisabledError,
   resolveActorKind,
   withChangesetTelemetry,
   withChangesetTelemetryAsync,
@@ -189,6 +192,7 @@ interface OptionalDependencies {
   catalog?: HospitalCatalogRepository | undefined
   referenceData?: ReferenceDataService | undefined
   resolveExternalEvidence?: (() => ExternalEvidenceSourcePort | undefined) | undefined
+  reportedFacts?: ClinicalReportedFactsPort | undefined
   cds?: CdsPort | undefined
   diagnostics?: DiagnosticsPort | undefined
   diagnosticsExecutor?: DiagnosticsChangesetExecutorPort | undefined
@@ -287,6 +291,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     this.#optional.catalog = deps.catalog
     this.#optional.referenceData = deps.referenceData
     this.#optional.resolveExternalEvidence = deps.resolveExternalEvidence
+    this.#optional.reportedFacts = deps.reportedFacts
     this.#optional.cds = deps.cds
     this.#optional.diagnostics = deps.diagnostics
     this.#optional.diagnosticsExecutor = deps.diagnosticsExecutor
@@ -312,6 +317,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     this.#optional.catalog = undefined
     this.#optional.referenceData = undefined
     this.#optional.resolveExternalEvidence = undefined
+    this.#optional.reportedFacts = undefined
     this.#optional.cds = undefined
     this.#optional.diagnostics = undefined
     this.#optional.diagnosticsExecutor = undefined
@@ -867,6 +873,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
         readonly value?: unknown
         readonly rationale?: string | undefined
         readonly sourceReferences: readonly ChangesetSourceReference[]
+        readonly reportedFactReferences: readonly ClinicalReportedFactReference[]
       }>
     }
 
@@ -898,6 +905,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
         readonly value?: unknown
         readonly rationale?: string | undefined
         readonly sourceReferences: readonly ChangesetSourceReference[]
+        readonly reportedFactReferences: readonly ClinicalReportedFactReference[]
       }> = []
 
       for (const entry of proposal.entries) {
@@ -974,6 +982,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
           ...(entry.value === undefined ? {} : { value: entry.value }),
           ...(entry.rationale === undefined ? {} : { rationale: entry.rationale }),
           sourceReferences: mergeSourceReferences(entry.sourceReferences, verifiedVitalRefs),
+          reportedFactReferences: entry.reportedFactReferences ?? [],
         })
       }
 
@@ -1069,6 +1078,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
             proposedByPractitionerRoleId: input.context.practitionerRoleId ?? null,
             proposedAt: now,
             sourceReferences: [...entry.sourceReferences],
+            reportedFactReferences: [...entry.reportedFactReferences],
             stale: false,
             staleReason: null,
             staleDetectedAt: null,
@@ -1354,6 +1364,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
       })
 
       if (adoptedEntries.length > 0) {
+        this.#verifyAdoptedFacts(input.context, subject, adoptedEntries)
         this.#recordAdoptionAudit(input.context, changesetId, adoptedEntries)
       }
 
@@ -1577,6 +1588,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
       }
 
       if (adoptedEntries.length > 0) {
+        this.#verifyAdoptedFacts(input.context, subject, adoptedEntries)
         this.#recordAdoptionAudit(input.context, changeset.changeset_id, adoptedEntries)
       }
 
@@ -2305,8 +2317,20 @@ export class ClinicalProposalService implements ClinicalProposalPort {
       adoptedByActorId: context.actorId,
       adoptedByPractitionerRoleId: context.practitionerRoleId ?? null,
       mode,
+      reportedFactReferences: draft.reportedFactReferences ?? [],
       staleConfirmed,
     }
+  }
+
+  #verifyAdoptedFacts(context: ActorContext, subject: ResolvedSubject, entries: readonly AdoptedDraftAuditEntry[]): void {
+    const references = entries.flatMap(entry => entry.reportedFactReferences ?? [])
+    if (references.length === 0) return
+    if (this.#optional.reportedFacts === undefined) {
+      throw new ModuleDisabledError('clinical-evidence.reported-facts', 'clinical-evidence', '临床证据核验端口未启用，无法采纳自报事实草稿')
+    }
+    this.#optional.reportedFacts.verifyInCurrentTransaction(context, {
+      kind: subject.subjectKind, id: subject.subjectId, patientId: subject.patientId,
+    }, references)
   }
 
   #recordAdoptionAudit(

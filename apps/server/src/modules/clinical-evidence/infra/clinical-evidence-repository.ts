@@ -1,4 +1,5 @@
-import { clinicalFactVerificationDecisionSchema } from '@clinmesh/contracts/clinical-fact-ledger'
+import type { ClinicalReportedFact } from '@clinmesh/contracts/clinical-reported-fact'
+import { clinicalFactSubjectKindSchema, clinicalFactVerificationDecisionSchema, type ClinicalFactSubjectKind } from '@clinmesh/contracts/clinical-fact-ledger'
 import {
   DEFAULT_EXTERNAL_REPORT_LIST_LIMIT,
   MAX_EXTERNAL_REPORT_LIST_LIMIT,
@@ -10,6 +11,7 @@ import {
 import { isAfterCutoff, isAtOrBeforeCutoff, parseIsoTimestampMs } from '@clinmesh/core/as-of-cutoff'
 import { z } from 'zod'
 import type { ClinMeshDatabase, RepositoryContext } from '../../../kernel/index.ts'
+import { parseClinicalReportedFactRow } from './clinical-reported-fact-repository.ts'
 
 type Scope = Pick<RepositoryContext, 'workspaceId' | 'epoch'>
 
@@ -19,7 +21,7 @@ const countTotalRowSchema = z.object({ total: z.number().int().nonnegative() }).
 
 const clinicalFactVerificationRowSchema = z.object({
   verification_id: z.string().min(1),
-  subject_kind: z.enum(['outpatient', 'inpatient']),
+  subject_kind: clinicalFactSubjectKindSchema,
   subject_id: z.string().min(1),
   patient_id: z.string().min(1),
   fact_id: z.string().min(1),
@@ -184,8 +186,8 @@ export type ExternalReportReceiptDbRow = z.infer<typeof externalReportReceiptRow
 export type ClinicalFindingLinkDbRow = z.infer<typeof clinicalFindingLinkRowSchema>
 
 /**
- * Infrastructure SQLite repository strictly scoped to the 10 `clinical-evidence`-owned tables:
- * `clinical_fact_verification`, `clinical_finding_link`, `external_report_receipt`,
+ * Infrastructure SQLite repository strictly scoped to the 11 `clinical-evidence`-owned tables:
+ * `clinical_fact_verification`, `clinical_reported_fact`, `clinical_finding_link`, `external_report_receipt`,
  * `local_ingestion_batch`, `local_ingestion_quarantine`, `local_ingestion_record`,
  * `disease_pack_activation_override`, `disease_pack_exit_state`,
  * `disease_pack_registry_activation`, and `disease_pack_stage_audit`.
@@ -207,7 +209,7 @@ export class ClinicalEvidenceRepository {
     context: Scope,
     input: {
       readonly verificationId: string
-      readonly subjectKind: 'outpatient' | 'inpatient'
+      readonly subjectKind: ClinicalFactSubjectKind
       readonly subjectId: string
       readonly patientId: string
       readonly factId: string
@@ -248,17 +250,52 @@ export class ClinicalEvidenceRepository {
     )
   }
 
-  listClinicalFactVerifications(context: Scope, patientId: string): ClinicalFactVerificationDbRow[] {
-    return z.array(clinicalFactVerificationRowSchema).parse(
-      this.#database.driver.prepare(`
-        SELECT verification_id, subject_kind, subject_id, patient_id, fact_id, item_code,
-          source_reference, source_version, decision, note, actor_id, practitioner_id,
-          practitioner_role_id, verified_at
-        FROM clinical_fact_verification
-        WHERE workspace_id = ? AND epoch = ? AND patient_id = ?
-        ORDER BY verified_at ASC, verification_id ASC
-      `).all(context.workspaceId, context.epoch, patientId),
-    )
+  listPatientFactEvidence(context: Scope, patientId: string): {
+    reportedFacts: ClinicalReportedFact[]
+    verifications: ClinicalFactVerificationDbRow[]
+  } {
+    const rows = z.array(z.object({
+      record_kind: z.enum(['reported', 'verification']),
+      recorded_at: z.string(),
+      record_id: z.string(),
+      content_json: z.string(),
+    }).strict()).parse(this.#database.driver.prepare(`
+      SELECT 'reported' AS record_kind, registered_at AS recorded_at, reported_fact_id AS record_id,
+        json_object(
+          'reported_fact_id', reported_fact_id, 'patient_id', patient_id,
+          'subject_kind', subject_kind, 'subject_id', subject_id,
+          'source_system_id', source_system_id, 'category', category,
+          'item_code', item_code, 'item_system', item_system, 'item_display', item_display,
+          'presence', presence, 'value_json', value_json, 'institution_scope', institution_scope,
+          'source_reference', source_reference, 'source_version', source_version,
+          'source_item_key', source_item_key, 'supersedes_reported_fact_id', supersedes_reported_fact_id,
+          'effective_at', effective_at, 'registered_by_actor_id', registered_by_actor_id,
+          'registered_at', registered_at
+        ) AS content_json
+      FROM clinical_reported_fact
+      WHERE workspace_id = ? AND epoch = ? AND patient_id = ?
+      UNION ALL
+      SELECT 'verification', verified_at, verification_id,
+        json_object(
+          'verification_id', verification_id, 'subject_kind', subject_kind, 'subject_id', subject_id,
+          'patient_id', patient_id, 'fact_id', fact_id, 'item_code', item_code,
+          'source_reference', source_reference, 'source_version', source_version,
+          'decision', decision, 'note', note, 'actor_id', actor_id,
+          'practitioner_id', practitioner_id, 'practitioner_role_id', practitioner_role_id,
+          'verified_at', verified_at
+        )
+      FROM clinical_fact_verification
+      WHERE workspace_id = ? AND epoch = ? AND patient_id = ?
+      ORDER BY recorded_at, record_id
+    `).all(context.workspaceId, context.epoch, patientId, context.workspaceId, context.epoch, patientId))
+    const reportedFacts: ClinicalReportedFact[] = []
+    const verifications: ClinicalFactVerificationDbRow[] = []
+    for (const row of rows) {
+      const content: unknown = JSON.parse(row.content_json)
+      if (row.record_kind === 'reported') reportedFacts.push(parseClinicalReportedFactRow(content))
+      else verifications.push(clinicalFactVerificationRowSchema.parse(content))
+    }
+    return { reportedFacts, verifications }
   }
 
   listIngestedObservationJsonsByPatient(context: Scope, patientId: string): string[] {

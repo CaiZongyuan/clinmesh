@@ -34,7 +34,7 @@ import {
 } from '@clinmesh/core/clinical-scores'
 import {
   clinicalScoreDiagnosisCodes, clinicalScoreLabCode, clinicalScorePresentation, matchesCoronaryStent, matchesCoronaryRevascularization, evaluateTroponinElevation,
-  qualifiesClinicalScoreMeasurement,
+  isReportedRiskInSubjectScope, qualifiesClinicalScoreMeasurement,
 } from '@clinmesh/core/clinical-score-input-rules'
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
@@ -1775,7 +1775,7 @@ export class ClinicalScoreService {
     const admissionAge = completedAgeYears(birthDateRaw, businessDate(options.presentationIso ?? options.now))
     const sex = patient.gender === 'male' ? 'male' : patient.gender === 'female' ? 'female' : undefined
 
-    const riskAssessment = this.latestRiskAssessment(context, options.caseId)
+    const riskAssessment = this.latestRiskAssessment(context, options.caseId, options.isArchivedCutoff ? options.now : undefined)
     const riskRef: ClinicalScoreSourceReference | undefined = riskAssessment.observationId !== null && riskAssessment.observationVersion !== null
       ? {
           label: '专病风险评估',
@@ -1848,8 +1848,9 @@ export class ClinicalScoreService {
         ))
         .map(f => f.provenance.recordId) ?? [],
     )
-    const verifiedExternalFacts = evaluatedLedger?.facts.filter(
-      f => f.institutionScope === 'external' && f.clinicianVerification.verified && f.eligibleForScoringAndRedLine,
+    const verifiedSupplementalFacts = evaluatedLedger?.facts.filter(
+      f => (f.institutionScope === 'external' || f.provenance.recordType === 'ClinicalReportedFact')
+        && f.clinicianVerification.verified && f.eligibleForScoringAndRedLine,
     ) ?? []
     const eligibleIngestedLocalFacts = evaluatedLedger?.facts.filter(
       f =>
@@ -1860,7 +1861,7 @@ export class ClinicalScoreService {
     ) ?? []
     const factGate = {
       ineligibleObservationIds,
-      verifiedExternalFacts,
+      verifiedSupplementalFacts,
       eligibleIngestedLocalFacts,
       eligibleIngestedByObsId,
       ...(options.isArchivedCutoff ? { historicalCutoffMs: cutoffMs } : {}),
@@ -1940,6 +1941,34 @@ export class ClinicalScoreService {
       options.isArchivedCutoff,
       ineligibleObservationIds,
     )
+    const readReportedRisk = <T>(code: string, schema: z.ZodType<T>): { source: ClinicalScoreSourceReference; value: T } | undefined => {
+      if (riskAssessment.questionnaireAnswers?.some(answer => normalizeBedsideItemCode(answer.code) === code && answer.presence === 'unknown')) return undefined
+      const fact = evaluatedLedger?.facts
+        .filter(fact => fact.provenance.recordType === 'ClinicalReportedFact'
+          && fact.category === 'bedside-questionnaire' && normalizeBedsideItemCode(fact.itemCode.code) === code
+          && isReportedRiskInSubjectScope(fact, { kind: options.inpatient ? 'inpatient' : 'outpatient', id: options.caseId }))
+        .sort((a, b) => (b.effectiveAt ?? b.reportedAt ?? b.ingestedAt).localeCompare(a.effectiveAt ?? a.reportedAt ?? a.ingestedAt)
+          || b.ingestedAt.localeCompare(a.ingestedAt) || a.factId.localeCompare(b.factId))[0]
+      if (fact === undefined || !fact.eligibleForScoringAndRedLine || !fact.clinicianVerification.verified) return undefined
+      const parsed = schema.safeParse(fact.value.normalizedValue)
+      if (!parsed.success) return undefined
+      return { value: parsed.data, source: {
+        label: `已采信自报 ${fact.itemCode.display}`.slice(0, 120),
+        reference: fact.provenance.recordId, versionId: fact.provenance.recordVersion,
+      } }
+    }
+    const fields = clinicalRiskAssessmentFieldsInputSchema.shape
+    const reportedRisk = {
+      anginaEpisodes24h: readReportedRisk('angina-episodes-24h', fields.anginaEpisodes24h.unwrap().unwrap()),
+      aspirinUsedLast7Days: readReportedRisk('aspirin-used-last-7-days', fields.aspirinUsedLast7Days.unwrap().unwrap()),
+      cardiacArrestOnAdmission: readReportedRisk('cardiac-arrest-on-admission', fields.cardiacArrestOnAdmission.unwrap().unwrap()),
+      familyHistoryPrematureCad: readReportedRisk('family-history-premature-cad', fields.familyHistoryPrematureCad.unwrap().unwrap()),
+      killipClass: readReportedRisk('killip-class', fields.killipClass.unwrap().unwrap()),
+      knownCoronaryStenosisGe50: readReportedRisk('known-coronary-stenosis-ge-50', fields.knownCoronaryStenosisGe50.unwrap().unwrap()),
+      priorBleedingHistory: readReportedRisk('prior-bleeding-history', fields.priorBleedingHistory.unwrap().unwrap()),
+      smokingStatus: readReportedRisk('smoking-status', fields.smokingStatus.unwrap().unwrap()),
+      stSegmentDeviation: readReportedRisk('st-segment-deviation', fields.stSegmentDeviation.unwrap().unwrap()),
+    }
     const bedsideKnownStenosis =
       riskRef !== undefined && riskAssessment.values.knownCoronaryStenosisGe50 !== null
         ? { source: riskRef, value: riskAssessment.values.knownCoronaryStenosisGe50 }
@@ -1949,9 +1978,16 @@ export class ClinicalScoreService {
         ? history.knownCoronaryRevascularizationOrStenosisGe50
         : bedsideKnownStenosis?.value === true
           ? bedsideKnownStenosis
-          : (history.knownCoronaryRevascularizationOrStenosisGe50 ?? bedsideKnownStenosis)
-
+          : (history.knownCoronaryRevascularizationOrStenosisGe50 ?? bedsideKnownStenosis ?? reportedRisk.knownCoronaryStenosisGe50)
     const facts: ClinicalScoreObjectiveFacts = {
+      ...(reportedRisk.anginaEpisodes24h === undefined ? {} : { anginaEpisodes24h: reportedRisk.anginaEpisodes24h }),
+      ...(reportedRisk.cardiacArrestOnAdmission === undefined ? {} : { cardiacArrestOnAdmission: reportedRisk.cardiacArrestOnAdmission }),
+      ...(reportedRisk.killipClass === undefined ? {} : { killipClass: reportedRisk.killipClass }),
+      ...(reportedRisk.stSegmentDeviation === undefined ? {} : { stSegmentDeviation: reportedRisk.stSegmentDeviation }),
+      ...(reportedRisk.smokingStatus === undefined ? {} : { smokingStatus: reportedRisk.smokingStatus }),
+      ...(reportedRisk.aspirinUsedLast7Days === undefined ? {} : { aspirinUsedLast7Days: reportedRisk.aspirinUsedLast7Days }),
+      ...(reportedRisk.priorBleedingHistory === undefined ? {} : { priorBleedingHistory: reportedRisk.priorBleedingHistory }),
+      ...(reportedRisk.familyHistoryPrematureCad === undefined ? {} : { familyHistoryPrematureCad: reportedRisk.familyHistoryPrematureCad }),
       acsPresentation: encounterApplicability.acsPresentation,
       pciDaptIndication: encounterApplicability.pciDaptIndication,
       uaNstemiPresentation: encounterApplicability.uaNstemiPresentation,
@@ -2554,7 +2590,7 @@ export class ClinicalScoreService {
       | undefined,
     factGate?: {
       ineligibleObservationIds: ReadonlySet<string>
-      verifiedExternalFacts: readonly ClinicalFact[]
+      verifiedSupplementalFacts: readonly ClinicalFact[]
       eligibleIngestedLocalFacts?: readonly ClinicalFact[]
       eligibleIngestedByObsId?: ReadonlyMap<string, unknown>
       historicalCutoffMs?: number | undefined
@@ -2780,10 +2816,10 @@ export class ClinicalScoreService {
       )
     }
 
-    for (const fact of factGate?.verifiedExternalFacts ?? []) {
+    for (const fact of factGate?.verifiedSupplementalFacts ?? []) {
       appendFactToAnalyteHits(fact, {
-        label: `外院已核实 ${fact.itemCode.display}`.slice(0, 120),
-        reference: fact.provenance.recordId.slice(0, 200),
+        label: `${fact.provenance.recordType === 'ClinicalReportedFact' ? '已采信自报' : '外院已核实'} ${fact.itemCode.display}`.slice(0, 120),
+        reference: fact.provenance.recordId,
         versionId: fact.provenance.recordVersion,
       })
     }

@@ -94,6 +94,7 @@ import {
   outpatientRiskAssessmentOperationInputSchema,
   outpatientRiskAssessmentResponseSchema,
 } from './clinical-scores.ts'
+import { patientClinicalFactVerificationInputSchema } from './clinical-reported-fact.ts'
 import {
   clinicalFactLedgerSchema,
   clinicalFactVerificationResponseSchema,
@@ -1957,6 +1958,17 @@ const rawOperationRuntimeDefinitions = [
     id: 'doctor.case.bedside-questionnaire.record',
     input: outpatientBedsideQuestionnaireRecordInputSchema,
     output: bedsideQuestionnaireResponseSchema,
+  },
+  {
+    http: { method: 'POST', path: '/api/his/v1/patients/:patientId/clinical-fact-verifications',
+      encodeBody: (raw: unknown) => {
+        const { patientId: _id, ...input } = patientClinicalFactVerificationInputSchema.parse(raw)
+        return { input }
+      },
+    },
+    id: 'evidence.patient.clinical-fact-verification.record',
+    input: patientClinicalFactVerificationInputSchema,
+    output: clinicalFactVerificationResponseSchema,
   },
   {
     http: { method: 'GET', path: '/api/his/v1/outpatient/cases/:caseId/clinical-fact-ledger' },

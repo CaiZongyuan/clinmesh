@@ -5,7 +5,7 @@ export class ClinicalFactLedgerError extends Error {
   constructor(
     readonly code: string,
     message: string,
-    readonly status: 400 | 403 | 404 | 409 | 503,
+    readonly status: 400 | 403 | 404 | 409 | 422 | 503,
     readonly reason?: string,
   ) {
     super(message)
