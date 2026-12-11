@@ -155,12 +155,18 @@ export function useSpeechPlayback(options: UseSpeechPlaybackOptions): UseSpeechP
   }, [])
 
   const speak = useCallback(async (id: string, text: string, speakOptions?: SpeakOptions) => {
-    if (policyDisabledRef.current || ttsProviderRef.current === 'unavailable') {
+    if (policyDisabledRef.current) {
       setError(
         localeRef.current === 'zh-CN'
           ? '云语音与浏览器内置语音识别已被部署策略关闭。'
           : 'Cloud voice and browser speech recognition are closed by deployment policy.',
       )
+      return
+    }
+    if (ttsProviderRef.current === 'unavailable') {
+      if (!speakOptions?.silentOnUnsupported) {
+        setError(localeRef.current === 'zh-CN' ? '当前没有可用的语音合成服务。' : 'No speech synthesis service is available.')
+      }
       return
     }
     const chunks = splitIntoSpeechChunks(text)

@@ -142,6 +142,32 @@ describe('provider-neutral browser capture', () => {
 })
 
 describe('provider-neutral browser playback', () => {
+  it.each([false, true])('keeps unavailable automatic playback silent=%s without starting synthesis', async silentOnUnsupported => {
+    const fetchSpeech = vi.fn()
+    const browserSpeak = vi.fn()
+    vi.stubGlobal('fetch', fetchSpeech)
+    vi.stubGlobal('speechSynthesis', { speak: browserSpeak, cancel: vi.fn() })
+    const { result } = renderHook(() => useSpeechPlayback({ ttsProvider: 'unavailable', locale: 'zh-CN' }))
+    await act(async () => { await result.current.speak('patient-turn', '昨天傍晚开始的。', { silentOnUnsupported }) })
+    expect(result.current.error).toBe(silentOnUnsupported ? null : '当前没有可用的语音合成服务。')
+    expect(result.current.isSpeaking).toBe(false)
+    expect(fetchSpeech).not.toHaveBeenCalled()
+    expect(browserSpeak).not.toHaveBeenCalled()
+  })
+
+  it.each(['server', 'web-speech', 'unavailable'] as const)('preserves the deployment policy refusal for %s playback', async ttsProvider => {
+    const fetchSpeech = vi.fn()
+    const browserSpeak = vi.fn()
+    vi.stubGlobal('fetch', fetchSpeech)
+    vi.stubGlobal('speechSynthesis', { speak: browserSpeak, cancel: vi.fn() })
+    const { result } = renderHook(() => useSpeechPlayback({ ttsProvider, policyDisabled: true, locale: 'zh-CN' }))
+    await act(async () => { await result.current.speak('patient-turn', '昨天傍晚开始的。', { silentOnUnsupported: true }) })
+    expect(result.current.error).toBe('云语音与浏览器内置语音识别已被部署策略关闭。')
+    expect(result.current.isSpeaking).toBe(false)
+    expect(fetchSpeech).not.toHaveBeenCalled()
+    expect(browserSpeak).not.toHaveBeenCalled()
+  })
+
   it('aborts prefetched synthesis when the current WAV cannot play', async () => {
     vi.stubGlobal('URL', class extends URL {
       static createObjectURL() { return 'blob:voice-prefetch' }
