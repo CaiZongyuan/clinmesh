@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { clinicalFactSubjectKindSchema } from './clinical-fact-ledger.ts'
 import { operatorSafetyTightenDirectionSchema } from './disease-pack-operators.ts'
 import {
   diseasePackSlugSchema,
@@ -14,6 +15,50 @@ import {
 const nonEmptyText = z.string().trim().min(1).max(1000)
 const boundedCode = z.string().trim().min(1).max(128)
 const boundedVersion = z.string().trim().min(1).max(64)
+
+export const diseasePackCandidateFactVersionSchema = z.object({
+  factId: z.string().min(1),
+  recordId: z.string().min(1),
+  recordType: z.string().min(1),
+  recordVersion: z.string().min(1),
+  sourceSystemId: z.string().min(1),
+}).strict()
+
+const candidateConditionSchema = z.object({
+  id: boundedCode,
+  descriptionZh: z.string().min(1),
+  basedOnFactVersions: z.array(diseasePackCandidateFactVersionSchema),
+}).strict()
+
+export const diseasePackTriggerCandidateSchema = z.object({
+  packId: diseasePackSlugSchema,
+  version: boundedVersion,
+  contentHash: z.string().regex(/^[a-f0-9]{64}$/),
+  matchedTriggerIds: z.array(boundedCode).min(1),
+  basis: z.array(z.object({
+    kind: z.enum(['concept-code', 'chief-complaint', 'fact']),
+    inputCode: boundedCode,
+    matchedCode: boundedCode,
+    triggerId: boundedCode,
+    factId: z.string().min(1).optional(),
+    term: z.string().min(1).optional(),
+  }).strict()),
+  evaluation: z.object({
+    status: z.enum(['candidate-only', 'applicable', 'not-triggered', 'inapplicable']),
+    evaluatedAsOf: z.iso.datetime({ offset: true }),
+    subject: z.object({
+      patientId: z.string().min(1),
+      subjectId: z.string().min(1),
+      subjectKind: clinicalFactSubjectKindSchema,
+    }).strict().nullable(),
+    matchedTriggerIds: z.array(boundedCode),
+    matchedInapplicableIds: z.array(boundedCode),
+    matchedTriggers: z.array(candidateConditionSchema),
+    matchedInapplicables: z.array(candidateConditionSchema),
+    basedOnFactVersions: z.array(diseasePackCandidateFactVersionSchema),
+  }).strict(),
+}).strict()
+export type DiseasePackTriggerCandidate = z.infer<typeof diseasePackTriggerCandidateSchema>
 
 // ── Shared ASCII Word-Boundary Term Matching Helpers ─────────────────────────
 

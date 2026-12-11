@@ -1,4 +1,5 @@
 import type { ClinicalReportedFact, ClinicalReportedFactInput, ClinicalReportedFactReference, PatientClinicalFactVerificationInput } from '@clinmesh/contracts/clinical-reported-fact'
+import type { DiseasePackTriggerCandidate } from '@clinmesh/contracts/disease-pack-declarations'
 import type {
   ClinicalFactCategory,
   ClinicalFactLedger,
@@ -790,11 +791,7 @@ export interface DiseasePackDeclarationContext {
   readonly epoch: string
 }
 
-export interface DiseasePackTriggerCandidate {
-  readonly packId: string
-  readonly version: string
-  readonly matchedTriggerIds: readonly string[]
-}
+export type { DiseasePackTriggerCandidate } from '@clinmesh/contracts/disease-pack-declarations'
 
 export interface DiseasePackDeclarationReadPort {
   /** 按包 ID 与版本读取完整声明；版本不存在返回 undefined */
@@ -810,6 +807,8 @@ export interface DiseasePackDeclarationReadPort {
     readonly scope: DiseasePackDeclarationScope
     readonly conceptCodes?: readonly string[]
     readonly chiefComplaintText?: string
+    readonly ledger?: ClinicalFactLedger
+    readonly asOf?: string
   }): readonly DiseasePackTriggerCandidate[]
 }
 
