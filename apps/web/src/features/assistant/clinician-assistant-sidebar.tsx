@@ -510,6 +510,7 @@ export function ClinicianAssistantSidebar({
       session.actor.practitionerRoleId ?? session.actor.roleCode,
       activeEncounter.encounterId ?? '__none__',
       activeEncounter.caseId ?? '__none__',
+      activeEncounter.patientId ?? '__none__',
     ].join('::'),
     [
       session.user.id,
@@ -520,6 +521,7 @@ export function ClinicianAssistantSidebar({
       session.actor.roleCode,
       activeEncounter.encounterId,
       activeEncounter.caseId,
+      activeEncounter.patientId,
     ],
   )
 
@@ -1543,6 +1545,7 @@ export function ClinicianAssistantSidebar({
             zh={zh}
             onNewConversation={startNewDraftSession}
           /> : <AssistantComposer
+            voiceScopeKey={JSON.stringify([scopeKey, selectedSessionId])}
             attachedEntities={attachedEntities}
             catalog={catalogQuery.data}
             catalogFetching={catalogFetching}

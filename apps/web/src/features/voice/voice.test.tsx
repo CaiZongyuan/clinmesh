@@ -17,7 +17,8 @@ import {
   Outlet,
   RouterProvider,
 } from '@tanstack/react-router'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { createAgent } from '@ui-sdk/react/agent'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { runtimeCapabilityQueryKeys } from '../../shell/runtime-capabilities.ts'
@@ -26,6 +27,7 @@ import { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
 import { ConsultationPageHarness as ConsultationPage } from '../outpatient/consultation-page.fixture.tsx'
 import { AssistantDictationBanner } from './assistant-voice-dictate-button.tsx'
 import { downsampleToPcm16 } from './audio-capture-engine.ts'
+import { useVoiceCapture } from './use-voice-capture.ts'
 import { ConsultationVoiceBar } from './consultation-voice-bar.tsx'
 import { splitIntoSpeechChunks } from './voice-api.ts'
 import { VoiceSettingsCard } from './voice-settings-card.tsx'
@@ -115,6 +117,10 @@ function createVoiceTestQueryClient() {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
+  queryClient.setQueryData(['voice-config', ''], {
+    sttProvider: 'web-speech', ttsProvider: 'web-speech', sttAvailable: false, ttsAvailable: false,
+    browserFallbackAllowed: true, ttsOptions: [], voices: [], defaultVoice: null, sampleRate: 16_000, serverTokenConfigured: false,
+  })
   queryClient.setQueryData(runtimeCapabilityQueryKeys.capabilities, buildAllowedCapabilities())
   return queryClient
 }
@@ -182,9 +188,12 @@ beforeEach(() => {
       return new Response(JSON.stringify({
         sttProvider: 'web-speech',
         ttsProvider: 'web-speech',
-        bailianConfigured: false,
+        sttAvailable: false,
+        ttsAvailable: false,
+        browserFallbackAllowed: true,
+        ttsOptions: [],
         serverTokenConfigured: false,
-        defaultVoice: 'sambert-zhida-v1',
+        defaultVoice: null,
         sampleRate: 16_000,
         voices: [],
       }), { status: 200, headers: { 'Content-Type': 'application/json' } })
@@ -221,6 +230,90 @@ afterEach(() => {
 })
 
 describe('Voice audio utilities', () => {
+  it('preserves browser stop fallback as an unfinalized segment with unknown time', async () => {
+    vi.useFakeTimers()
+    const onFinal = vi.fn()
+    const { result } = renderHook(() => useVoiceCapture({ sttProvider: 'web-speech', locale: 'zh-CN', onFinal }))
+    await act(async () => { await result.current.startContinuous() })
+    const recognition = MockSpeechRecognition.latest!
+    recognition.deferEnd = true
+    act(() => { recognition.emitResult('停止时尚未定稿', false) })
+    act(() => { result.current.stop() })
+    act(() => { vi.advanceTimersByTime(2_000) })
+    expect(onFinal).toHaveBeenCalledExactlyOnceWith('停止时尚未定稿', [
+      { id: 'browser-1-0', text: '停止时尚未定稿', finalized: false, timing: { status: 'unknown' } },
+    ])
+    expect(recognition.aborted).toBe(true)
+  })
+
+  it.each(['hold', 'continuous'] as const)('removes withdrawn browser interim results before %s submission', async mode => {
+    vi.useFakeTimers()
+    const onFinal = vi.fn()
+    const { result } = renderHook(() => useVoiceCapture({ sttProvider: 'web-speech', locale: 'zh-CN', onFinal }))
+    await act(async () => { await (mode === 'hold' ? result.current.beginHold() : result.current.startContinuous()) })
+    const recognition = MockSpeechRecognition.latest!
+    act(() => recognition.emitResult('已撤回尾句', false))
+    expect(result.current.interimText).toBe('已撤回尾句')
+    act(() => recognition.onresult?.({ resultIndex: 0, results: [] }))
+    expect(result.current.interimText).toBe('')
+    expect(result.current.segments).toEqual([])
+    act(() => {
+      vi.advanceTimersByTime(700)
+      if (mode === 'hold') result.current.commitHold()
+      else result.current.stop()
+    })
+    expect(onFinal).not.toHaveBeenCalled()
+  })
+
+  it('removes empty browser interim text before the local stop timeout', async () => {
+    vi.useFakeTimers()
+    const onFinal = vi.fn()
+    const { result } = renderHook(() => useVoiceCapture({ sttProvider: 'web-speech', locale: 'zh-CN', onFinal }))
+    await act(async () => { await result.current.startContinuous() })
+    const recognition = MockSpeechRecognition.latest!
+    recognition.deferEnd = true
+    act(() => recognition.emitResult('撤回的口述', false))
+    act(() => recognition.emitResult('   ', false))
+    expect(result.current.interimText).toBe('')
+    act(() => { result.current.stop(); vi.advanceTimersByTime(1_500) })
+    expect(onFinal).not.toHaveBeenCalled()
+  })
+
+  it('merges only the current browser results after the list shrinks and a new final arrives', async () => {
+    vi.useFakeTimers()
+    const onFinal = vi.fn()
+    const { result } = renderHook(() => useVoiceCapture({ sttProvider: 'web-speech', locale: 'zh-CN', onFinal }))
+    await act(async () => { await result.current.beginHold() })
+    const recognition = MockSpeechRecognition.latest!
+    act(() => recognition.onresult?.({ resultIndex: 0, results: [
+      { isFinal: true, 0: { transcript: '保留定稿。' } },
+      { isFinal: false, 0: { transcript: '临时句' } },
+      { isFinal: false, 0: { transcript: '被撤回尾部' } },
+    ] }))
+    act(() => recognition.onresult?.({ resultIndex: 1, results: [
+      { isFinal: true, 0: { transcript: '保留定稿。' } },
+      { isFinal: true, 0: { transcript: '修订定稿。' } },
+    ] }))
+    expect(result.current.interimText).toBe('保留定稿。修订定稿。')
+    act(() => { vi.advanceTimersByTime(700); result.current.commitHold() })
+    expect(onFinal).toHaveBeenCalledExactlyOnceWith('保留定稿。修订定稿。', [
+      { id: 'browser-1-0', text: '保留定稿。', finalized: true, timing: { status: 'unknown' } },
+      { id: 'browser-1-1', text: '修订定稿。', finalized: true, timing: { status: 'unknown' } },
+    ])
+  })
+
+  it('keeps browser submitted sentence deduplication after interim results are withdrawn', async () => {
+    const onFinal = vi.fn()
+    const { result } = renderHook(() => useVoiceCapture({ sttProvider: 'web-speech', locale: 'zh-CN', onFinal }))
+    await act(async () => { await result.current.startContinuous() })
+    const recognition = MockSpeechRecognition.latest!
+    act(() => recognition.emitResult('已提交。', true))
+    act(() => recognition.onresult?.({ resultIndex: 0, results: [] }))
+    act(() => recognition.emitResult('已提交。', true))
+    act(() => result.current.stop())
+    expect(onFinal).toHaveBeenCalledTimes(1)
+  })
+
   it('downsamples 48kHz Float32 audio into 16kHz Int16 PCM with bounded RMS', () => {
     const input = new Float32Array(480)
     for (let i = 0; i < input.length; i += 1) {
@@ -356,6 +449,34 @@ describe('ConsultationPage voice bar & patient TTS playback', () => {
 })
 
 describe('AssistantComposer voice dictation & VoiceSettingsCard', () => {
+  it.each([
+    { locale: 'zh-CN', demographics: false, label: '患者合成音色', automatic: '使用服务默认音色', unsupported: '自动按患者性别与年龄匹配（推荐）' },
+    { locale: 'en-US', demographics: false, label: 'Patient TTS Voice', automatic: 'Use service default voice', unsupported: 'Auto-match patient gender & age (Recommended)' },
+    { locale: 'zh-CN', demographics: true, label: '患者合成音色', automatic: '自动按患者性别与年龄匹配（推荐）', unsupported: '使用服务默认音色' },
+    { locale: 'en-US', demographics: true, label: 'Patient TTS Voice', automatic: 'Auto-match patient gender & age (Recommended)', unsupported: 'Use service default voice' },
+  ] as const)('shows the declared automatic voice behavior for $locale with demographics=$demographics', async ({ locale, demographics, label, automatic, unsupported }) => {
+    const queryClient = createVoiceTestQueryClient()
+    queryClient.setQueryData(['voice-config', ''], {
+      sttProvider: 'server', ttsProvider: 'server', sttAvailable: true, ttsAvailable: true,
+      browserFallbackAllowed: false, ttsOptions: demographics ? ['patient-demographics'] : [],
+      voices: [{ id: 'neutral', nameZh: '通用音色', nameEn: 'Neutral voice', gender: 'unknown', ageGroup: 'adult' }],
+      defaultVoice: 'neutral', sampleRate: 16_000, serverTokenConfigured: true,
+    })
+    const view = render(<QueryClientProvider client={queryClient}><VoiceSettingsCard locale={locale} /></QueryClientProvider>)
+    try {
+      const select = screen.getByLabelText(label)
+      expect(select.textContent).toBe(automatic)
+      await userEvent.setup().click(select)
+      expect((await screen.findByRole('option', { name: automatic })).textContent).toBe(automatic)
+      expect(screen.queryByRole('option', { name: unsupported })).toBeNull()
+      expect(screen.getByRole('option', { name: locale === 'zh-CN' ? '通用音色' : 'Neutral voice' })).toBeTruthy()
+    } finally {
+      view.unmount()
+      queryClient.clear()
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+    }
+  })
+
   it('dictates speech into AssistantComposer with live interim banner and appends final transcript', () => {
     const onChange = vi.fn()
     renderWithQuery(
@@ -386,6 +507,7 @@ describe('AssistantComposer voice dictation & VoiceSettingsCard', () => {
         sendPending={false}
         stopPending={false}
         value="请帮我"
+        voiceScopeKey="composer-test"
         zh
       />,
     )
@@ -409,7 +531,7 @@ describe('AssistantComposer voice dictation & VoiceSettingsCard', () => {
     act(() => {
       MockSpeechRecognition.latest?.onerror?.({ error: 'network' })
     })
-    expect(screen.getByTestId('assistant-voice-error').textContent).toContain('阿里云百炼')
+    expect(screen.getByTestId('assistant-voice-error').textContent).toContain('服务端语音')
     expect(screen.getByTestId('assistant-voice-open-settings-link')).toBeTruthy()
   })
 
@@ -452,9 +574,12 @@ describe('AssistantComposer voice dictation & VoiceSettingsCard', () => {
       return new Response(JSON.stringify({
         sttProvider: 'web-speech',
         ttsProvider: 'web-speech',
-        bailianConfigured: false,
+        sttAvailable: false,
+        ttsAvailable: false,
+        browserFallbackAllowed: true,
+        ttsOptions: [],
         serverTokenConfigured: false,
-        defaultVoice: 'sambert-zhixiao-v1',
+        defaultVoice: null,
         sampleRate: 16000,
         voices: [],
       }), { status: 200, headers: { 'content-type': 'application/json' } })
@@ -519,6 +644,7 @@ describe('AssistantComposer voice dictation & VoiceSettingsCard', () => {
         sendPending={false}
         stopPending={false}
         value=""
+        voiceScopeKey="composer-test"
         zh
       />,
     )
@@ -701,7 +827,7 @@ describe('AssistantComposer voice dictation & VoiceSettingsCard', () => {
             interimText=""
             isListening={false}
             level={0}
-            needsBailianConfig
+            needsVoiceConfig
             onDismissError={vi.fn()}
             onStop={vi.fn()}
             zh

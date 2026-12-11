@@ -626,6 +626,7 @@ export function ClinicalDocumentPage({
             </Alert>
           ) : null}
 
+          {!allowRevision && latestSignedDocument !== undefined ? <div className="rounded-lg border bg-card p-3"><ClinicalDocumentContentView content={latestSignedDocument.content} messages={messages} /></div> : null}
           {!allowRevision || latestSignedDocument === undefined ? null : (
             <div className="flex flex-col gap-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -747,7 +748,7 @@ export function ClinicalDocumentPage({
             </div>
           )}
 
-          <section aria-labelledby="signed-clinical-document-history-heading" className="flex min-w-0 flex-col gap-3 border-t pt-5" key={detail.caseId}>
+          {signedDocuments.length < 2 ? null : <section aria-labelledby="signed-clinical-document-history-heading" className="flex min-w-0 flex-col gap-3 border-t pt-5" key={detail.caseId}>
             <h4 className="text-sm font-semibold" id="signed-clinical-document-history-heading">
               {messages.signedClinicalDocumentHistory}
             </h4>
@@ -787,7 +788,7 @@ export function ClinicalDocumentPage({
                 </li>
               ))}
             </ol>
-          </section>
+          </section>}
         </>
       ) : (
         <form

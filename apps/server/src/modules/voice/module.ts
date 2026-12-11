@@ -21,6 +21,8 @@ export interface CreateVoiceInjectedOptions {
   readonly config?: undefined
   readonly limits?: undefined
   readonly connectUpstream?: undefined
+  readonly sttProvider?: undefined
+  readonly ttsProvider?: undefined
   readonly deploymentPolicy?: DeploymentPolicyGuard | undefined
   readonly credentials?: ServerCredentialStorePort | undefined
   readonly now?: undefined
@@ -66,6 +68,8 @@ export function createVoiceModule(options: CreateVoiceModuleOptions = {}): Modul
         config: options.config,
         limits: options.limits,
         connectUpstream: options.connectUpstream,
+        sttProvider: options.sttProvider,
+        ttsProvider: options.ttsProvider,
         deploymentPolicy: options.deploymentPolicy ?? context.deploymentPolicy,
         credentials: options.credentials ?? context.credentials,
         now: options.now,
@@ -99,7 +103,8 @@ export function createVoiceModule(options: CreateVoiceModuleOptions = {}): Modul
             details: {
               sttProvider: config.sttProvider,
               ttsProvider: config.ttsProvider,
-              bailianConfigured: config.bailianConfigured,
+              sttAvailable: config.sttAvailable,
+              ttsAvailable: config.ttsAvailable,
             },
           }
         },
@@ -146,7 +151,8 @@ export const voiceModule: ModuleDefinition = {
           details: {
             sttProvider: config.sttProvider,
             ttsProvider: config.ttsProvider,
-            bailianConfigured: config.bailianConfigured,
+            sttAvailable: config.sttAvailable,
+            ttsAvailable: config.ttsAvailable,
           },
         }
       },

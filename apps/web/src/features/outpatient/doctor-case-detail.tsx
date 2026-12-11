@@ -814,11 +814,11 @@ export function CaseDetail({
                         {examPending > 0 ? <Badge className="px-1.5 tabular-nums" variant="secondary">{examPending}</Badge> : null}
                       </TabsTrigger>
                     </TabsList>
-                    <span className="text-xs text-muted-foreground tabular-nums">
+                    {allActiveRequests.length === 0 ? null : <span className="text-xs text-muted-foreground tabular-nums">
                       {zh
                         ? `必需报告审阅进度：${reviewedReports}/${allActiveRequests.length} 已阅`
                         : `Required report review: ${reviewedReports}/${allActiveRequests.length} reviewed`}
-                    </span>
+                    </span>}
                   </div>
                 )
               })()}

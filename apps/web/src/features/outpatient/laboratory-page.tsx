@@ -1,3 +1,5 @@
+import { investigationStatusLabels } from '../diagnostics/index.ts'
+import { OutpatientReportAcknowledgement } from '../diagnostics/index.ts'
 import { OrderComposerLayout, OrderComposerFooter } from '../../shell/order-composer-layout.tsx'
 import { ListRowFieldDrafts } from '../clinical-proposal/index.ts'
 import {
@@ -42,7 +44,7 @@ import {
 import { useQuery } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { searchReferenceLaboratory } from '../../shell/api-client.ts'
-import { indicationLabel, laboratoryGenerationErrorMessage } from '../diagnostics/index.ts'
+import { indicationLabel, outpatientInvestigationErrorMessage } from '../diagnostics/index.ts'
 
 export { indicationLabel }
 import { OrderSetSelectorBar } from '../pharmacy/index.ts'
@@ -834,27 +836,28 @@ function LaboratoryRequestEditor({
           requestAnimationFrame(() => { recordRef.current?.scrollIntoView({ block: 'nearest' }); recordRef.current?.focus() })
         }} />}
       <InvestigationRequestWorkspace
-        actionRecords={actionContext === undefined ? undefined : <OutpatientInvestigationActions locale={locale} context={actionContext} kind="laboratory" records={requests.map(request => ({ request, title: requestName(request), statusLabel: laboratoryRequestStatusLabel(request, messages) }))} onSelectRequest={selectRequest} selectedRequestId={activeRequest?.id} readOnly={propReadOnly} />}
+        actionRecords={actionContext === undefined ? undefined : <OutpatientInvestigationActions locale={locale} context={actionContext} kind="laboratory" records={requests.map(request => ({ request, title: requestName(request), statusLabel: laboratoryRequestStatusLabel(request, locale) }))} onSelectRequest={selectRequest} selectedRequestId={activeRequest?.id} readOnly={propReadOnly} />}
         entry={readOnly ? null : editor} pending={pending}
         locale={locale} selectedRequestId={activeRequest?.id} onSelectRequest={selectRequest}
         requests={requests.map(request => ({ id: request.id, title: requestName(request),
-          statusLabel: laboratoryRequestStatusLabel(request, messages), unread: request.status === 'reported',
+          statusLabel: laboratoryRequestStatusLabel(request, locale), unread: request.status === 'reported',
           inProgress: ['issued', 'accepted', 'in-progress'].includes(request.status) }))}>
         {activeRequest === undefined ? null : (
           <section className="flex min-w-0 flex-col gap-3" aria-label={requestName(activeRequest)} ref={recordRef} tabIndex={-1}>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-semibold">{requestName(activeRequest)}</h3>
-              <Badge variant="outline">{laboratoryRequestStatusLabel(activeRequest, messages)}</Badge>
+              <Badge variant="outline">{laboratoryRequestStatusLabel(activeRequest, locale)}</Badge>
             </div>
             <p className="text-xs text-muted-foreground">{messages.laboratoryIndication}: {indicationLabel(activeRequest.indicationCode, messages)}</p>
             <InvestigationBilling billing={activeRequest.billing} locale={locale} />
             {activeRequest.generationError === undefined ? null : (
               <Alert variant="destructive"><CircleAlertIcon aria-hidden="true" />
-                <AlertTitle>{laboratoryGenerationErrorMessage(activeRequest.generationError.code, locale, activeRequest.generationError.message)}</AlertTitle></Alert>
+                <AlertTitle>{outpatientInvestigationErrorMessage(activeRequest.generationError.code, locale)}</AlertTitle></Alert>
             )}
             {activeRequest.status === 'in-progress' ? (
               <Alert><RefreshCwIcon aria-hidden="true" className="animate-spin" /><AlertTitle>{messages.laboratoryResultPending}</AlertTitle></Alert>
             ) : null}
+            {actionContext === undefined || activeRequest.report === undefined ? null : <OutpatientReportAcknowledgement context={actionContext} record={{ kind: 'laboratory', request: activeRequest, title: requestName(activeRequest) }} locale={locale} readOnly={propReadOnly} ready />}
             {activeRequest.report === undefined ? null : (
               <LaboratoryRequestReport correctionAction={actions.correct}
                 itemName={requestName(activeRequest)} key={`report:${activeRequest.id}:${activeRequest.report.diagnosticReportId}`}
@@ -1223,17 +1226,8 @@ function laboratoryResultName(
   return fallback
 }
 
-function laboratoryRequestStatusLabel(
-  request: LaboratoryRequest,
-  messages: ReturnType<typeof getWorkspaceMessages>,
-): string {
-  if (request.status === 'issued') return messages.laboratoryRequestStatus_issued
-  if (request.status === 'accepted') return messages.laboratoryRequestStatus_accepted
-  if (request.status === 'in-progress') return messages.laboratoryRequestStatus_inProgress
-  if (request.status === 'reported') return messages.laboratoryRequestStatus_reported
-  if (request.status === 'acknowledged') return messages.laboratoryRequestStatus_acknowledged
-  if (request.status === 'generation-failed') return messages.laboratoryRequestStatus_generationFailed
-  return messages.laboratoryRequestStatus_cancelled
+function laboratoryRequestStatusLabel(request: LaboratoryRequest, locale: WorkspaceLocale): string {
+  return investigationStatusLabels[request.status][locale === 'zh-CN' ? 0 : 1]
 }
 
 function laboratoryResultValue(

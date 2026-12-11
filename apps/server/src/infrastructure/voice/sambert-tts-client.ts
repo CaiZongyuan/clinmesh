@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { VOICE_SAMPLE_RATE, type SambertVoiceId } from '@clinmesh/contracts/voice'
+import { VOICE_SAMPLE_RATE } from '@clinmesh/contracts/voice'
+import type { SambertVoiceId } from './bailian-voices.ts'
 import { z } from 'zod'
 import {
   VoiceServiceError,
@@ -101,6 +102,10 @@ export const dashScopeControlEventSchema = z.object({
 export async function synthesizeSambertWav(options: SynthesizeSambertOptions): Promise<Uint8Array> {
   const timeoutMs = options.timeoutMs ?? DEFAULT_TTS_TIMEOUT_MS
   const socket = await options.connectUpstream(options.credentials, options.signal)
+  if (options.signal?.aborted) {
+    socket.close(1000, 'cancelled')
+    throw new VoiceServiceError('VOICE_SESSION_ABORTED', 'TTS request was cancelled')
+  }
   const taskId = randomUUID().replaceAll('-', '')
 
   return await new Promise<Uint8Array>((resolvePromise, rejectPromise) => {
@@ -174,29 +179,27 @@ export async function synthesizeSambertWav(options: SynthesizeSambertOptions): P
         return
       }
       if (header.event === 'task-failed') {
-        const code = header.error_code ?? 'TASK_FAILED'
-        const message = header.error_message ?? 'Sambert synthesis failed'
         finish({
           ok: false,
-          error: new VoiceServiceError('VOICE_UPSTREAM_FAILED', `${code}: ${message}`),
+          error: new VoiceServiceError('VOICE_UPSTREAM_FAILED', 'Speech synthesis upstream failed'),
         })
       }
     })
 
-    socket.onError((error) => {
+    socket.onError(() => {
       finish({
         ok: false,
-        error: new VoiceServiceError('VOICE_UPSTREAM_FAILED', error.message || 'Sambert socket error'),
+        error: new VoiceServiceError('VOICE_UPSTREAM_FAILED', 'Speech synthesis connection failed'),
       })
     })
 
-    socket.onClose((code, reason) => {
+    socket.onClose(() => {
       if (settled) return
       finish({
         ok: false,
         error: new VoiceServiceError(
           'VOICE_UPSTREAM_FAILED',
-          `Sambert stream closed before task-finished (code ${code}${reason ? `: ${reason}` : ''})`,
+          'Speech synthesis connection closed before completion',
         ),
       })
     })

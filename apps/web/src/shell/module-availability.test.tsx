@@ -408,6 +408,7 @@ describe('W2-6 前端 503 MODULE_DISABLED 停轮询、语音降级与按模块�
           readOnly={false}
         />
         <AssistantComposer
+          voiceScopeKey="module-availability-test"
           attachedEntities={[]}
           catalog={undefined}
           catalogFetching={false}

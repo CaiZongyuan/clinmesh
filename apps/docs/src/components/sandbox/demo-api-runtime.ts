@@ -45,8 +45,6 @@ type PatientSearch = z.infer<typeof patientSearchSchema>
 import type { OpenArtifactStatusResponse } from '@clinmesh/contracts/open-artifact'
 import type { OrderSetDraftBundle } from '@clinmesh/contracts/order-set-templates'
 import {
-  CURATED_SAMBERT_VOICES,
-  DEFAULT_SAMBERT_VOICE,
   VOICE_SAMPLE_RATE,
   type VoiceConfigResponse,
 } from '@clinmesh/contracts/voice'
@@ -292,11 +290,14 @@ function createVoiceConfig(): VoiceConfigResponse {
   return {
     sttProvider: 'web-speech',
     ttsProvider: 'web-speech',
-    bailianConfigured: false,
+    sttAvailable: false,
+    ttsAvailable: false,
+    browserFallbackAllowed: true,
+    ttsOptions: [],
     serverTokenConfigured: false,
-    defaultVoice: DEFAULT_SAMBERT_VOICE,
+    defaultVoice: null,
     sampleRate: VOICE_SAMPLE_RATE,
-    voices: [...CURATED_SAMBERT_VOICES],
+    voices: [],
   }
 }
 

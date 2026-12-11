@@ -38,7 +38,7 @@ async function post(page: Page, app: App, path: string, input: unknown) {
 }
 
 async function acknowledgeReports(page: Page, inpatient = false) {
-  await page.getByRole('button', { name: inpatient ? '连续阅读住院报告' : '连续阅读报告', exact: true }).click()
+  await page.getByRole('button', { name: inpatient ? '连续阅读住院报告' : /^(连续阅读报告|查看报告)$/, exact: true }).click()
   const dialog = page.getByRole('dialog', {
     name: inpatient ? '住院报告阅读与已阅确认' : '报告阅读与已阅确认',
     exact: true,

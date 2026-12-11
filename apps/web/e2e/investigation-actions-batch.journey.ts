@@ -49,6 +49,10 @@ export async function runOutpatientInvestigationCancelJourney(page: Page, subjec
   loseSecondResponse = false, step = async (_caption: string) => {}) {
   const panel = page.getByRole('tabpanel', { name: /^检验(?:\s+\d+)?$/ })
   const list = panel.getByRole('region', { name: '申请列表', exact: true })
+  await expect(list.getByRole('checkbox')).toHaveCount(0)
+  await expect(list.getByRole('group', { name: '取消申请操作条' })).toHaveCount(0)
+  await list.getByRole('button', { name: '更多', exact: true }).click()
+  await page.getByRole('menuitem', { name: '多选取消', exact: true }).click()
   await expect(list.getByRole('checkbox', { name: /^选择取消：/ })).toHaveCount(subject.requestIds.length)
   await list.getByRole('button', { name: '全选本页可取消申请', exact: true }).click()
   const drafts = list.getByRole('region', { name: '取消申请完整待处理清单', exact: true })
@@ -103,7 +107,8 @@ export async function runOutpatientInvestigationCancelJourney(page: Page, subjec
     })}`)).json())
     expect(receipt.status).toBe('completed')
     await step('刷新后恢复原取消结果，不再发送前两项；余项仍需重新核对并确认')
-    await trigger.click()
+    await expect(list.getByRole('button', { name: '集中取消申请', exact: true })).toHaveCount(0)
+    await list.getByRole('button', { name: /^取消：/ }).click()
     await expect(dialog.getByRole('article')).toHaveCount(1)
     await dialog.getByRole('button', { name: '确认取消申请', exact: true }).click()
   }

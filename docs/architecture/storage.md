@@ -1,6 +1,6 @@
 # 存储与事务
 
-本文拥有四类物理存储隔离拓扑、Operational SQLite 表所有权、FHIR 与领域存储、标识符、SQLite 事务、outbox、附件、数据库运维与迁移，以及模型调用账本和浏览器未提交私稿存储边界。系统总入口见[系统架构](../ARCHITECTURE.md)，两区数据合规见[数据架构与素材边界](../DATA.md)，业务验证要求见[测试策略](../TESTING.md)。
+本文拥有四类物理存储隔离拓扑、Operational SQLite 表所有权、FHIR 与领域存储、标识符、SQLite 事务、outbox、附件、数据库运维与迁移，以及模型调用账本和浏览器未提交私稿存储边界。门诊推荐批量确认及五张推荐／执行跟踪表已退役，历史迁移和不可变命令回执保留，取舍见[门诊减法与推荐批量确认退役](../decisions/implemented/simplification/2026-12-10-outpatient-subtraction-and-recommendation-retirement.md)。系统总入口见[系统架构](../ARCHITECTURE.md)，两区数据合规见[数据架构与素材边界](../DATA.md)，业务验证要求见[测试策略](../TESTING.md)。
 
 ## 数据架构
 
@@ -56,7 +56,7 @@ fhir_sp_string(workspace_id, epoch, resource_type, resource_id, param, normalize
 #### 模型执行恢复
 
 - **自由问诊回复**：`consultation_reply_attempt` 通过局部唯一索引保证每个医生轮次只有一个 `executing` 尝试，`consultation_reply_intent` 按 Actor／operation／幂等键关联调用者回执；控制阻塞同事务保存 `MODEL_CONTROL_BLOCKED` 与 `model_reply_wait` 恢复输入，启动时将缺少匹配待办的遗留阻塞与崩溃尝试统一转为 `unknown`（仅允许医生显式发起新补答），读取时已保存患者回答始终优先于尝试状态。
-- **诊疗建议与通用模型步骤**：`doctor_recommendation_execution`（含 `_plan`、`_unit`、`_continue`）与通用 `model_task_step`／`model_task_wait` 以 `(workspace_id, epoch, ...)` 复合键隔离保存完整输入指纹、每次外部派发前短事务原子预占的单元／额外次数、结构化输出安全分类 `invalid_code` 与控制拒绝码 `blocked_code`。派发后崩溃窗口保留占用并落为未知，禁止自动重发；人工继续意图仅为一个未知、失败或 `MODEL_RETRY_DISABLED` 单元持久保存单次 `resume_available` 授权并在准入事务内与请求预占原子消费，不重置预算。动态额度拒绝在进程内缓存最多 4096 项政策快照（配置缺失以 `runtime-restart` 区分，重启前不因周期轮询唤醒），政策变更、核对结算或淘汰重启后安全重评；`model_host_wait` 仅保存已验证 Host 任务 claims 与 1 秒心跳租约供状态观测。详见[临床决策支持与质控](clinical-decision-support.md)与[模型请求控制与恢复决策](../decisions/implemented/architecture/2026-10-21-model-request-control-recovery.md)。
+- **通用模型步骤**：`model_task_step`／`model_task_wait` 以 `(workspace_id, epoch, ...)` 复合键隔离保存完整输入指纹、每次外部派发前短事务原子预占的单元／额外次数、结构化输出安全分类 `invalid_code` 与控制拒绝码 `blocked_code`。派发后崩溃窗口保留占用并落为未知，禁止自动重发；人工继续意图仅为一个未知、失败或 `MODEL_RETRY_DISABLED` 单元持久保存单次 `resume_available` 授权并在准入事务内与请求预占原子消费，不重置预算。动态额度拒绝在进程内缓存最多 4096 项政策快照（配置缺失以 `runtime-restart` 区分，重启前不因周期轮询唤醒），政策变更、核对结算或淘汰重启后安全重评；`model_host_wait` 仅保存已验证 Host 任务 claims 与 1 秒心跳租约供状态观测。详见[临床决策支持与质控](clinical-decision-support.md)与[模型请求控制与恢复决策](../decisions/implemented/architecture/2026-10-21-model-request-control-recovery.md)。
 
 ### FHIR 投影
 
@@ -161,4 +161,4 @@ pnpm credentials:reencrypt -- --file "$PWD/.data/server-credentials.enc.json"
 
 门诊与住院集中办理窗口的未提交私稿、勾选集合和待恢复写意图保存在经结构校验的 `sessionStorage`，按账号、完整 Actor 上下文（含 Workspace/Epoch 与岗位）、Patient、本次就诊（Encounter 或 Admission）及具体动作子域严格隔离；关闭弹窗、切换页签／患者或刷新后可恢复，存储读取失败或写入被拒时原位报错并阻止提交新写请求，批量原子性与 `command-receipts` 恢复流程见[连续办理私稿与逐项原回执恢复](clinical-workflows.md#连续办理私稿与逐项原回执恢复)及[连续办理私稿决策](../decisions/implemented/architecture/2026-11-10-clinical-batch-draft-and-receipt-recovery.md)。
 
-退出登录先将私稿命名空间标为不含临床正文的待清理状态（存储完全拒绝访问时以内存标记阻断），裁剪或删除全部未提交私稿并移除标记后才解除读取阻断，防止已退出会话的未发送输入在重新登录后恢复；同时完整保留已发送未决写意图的 scope、命令、幂等键、原行与住院药房同库存批次先前成功证明供原回执核对（报告显示资格与批量共用原因不随记录恢复，无法验证的损坏记录保留原文并阻止读取以免误删原意图），详见[住院命令意图与私稿清理恢复决策](../decisions/implemented/bug-fix/2026-10-20-inpatient-command-intent-recovery.md)。住院医嘱与检查开立在共享写入层收到成功响应或查得原成功回执时持久结算，全局恢复不依赖原弹窗挂载。
+门诊检查取消／重试在离开患者或就诊上下文后清空勾选，原未知写意图及逐项结果继续保留；其他集中办理窗口的未发送私稿恢复规则不变。退出登录先将私稿命名空间标为不含临床正文的待清理状态（存储完全拒绝访问时以内存标记阻断），裁剪或删除全部未提交私稿并移除标记后才解除读取阻断，防止已退出会话的未发送输入在重新登录后恢复；同时完整保留已发送未决写意图的 scope、命令、幂等键、原行与住院药房同库存批次先前成功证明供原回执核对（报告显示资格与批量共用原因不随记录恢复，无法验证的损坏记录保留原文并阻止读取以免误删原意图），详见[住院命令意图与私稿清理恢复决策](../decisions/implemented/bug-fix/2026-10-20-inpatient-command-intent-recovery.md)。住院医嘱与检查开立在共享写入层收到成功响应或查得原成功回执时持久结算，全局恢复不依赖原弹窗挂载。

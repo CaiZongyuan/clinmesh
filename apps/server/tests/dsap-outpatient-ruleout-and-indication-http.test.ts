@@ -1,3 +1,5 @@
+import { issueInvestigationUsingDraft } from './fixtures/outpatient-investigation-issue.ts'
+import { issueImagingRequestResponseSchema, issuePathologyRequestResponseSchema } from '@clinmesh/contracts/his'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -5,7 +7,7 @@ import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import { clinicalFactVerificationResponseSchema } from '@clinmesh/contracts/clinical-fact-ledger'
-import { confirmDoctorPreparationResponseSchema, doctorReviewedInvestigationServiceSchema } from '@clinmesh/contracts/doctor-recommendations'
+import { doctorReviewedInvestigationServiceSchema } from '@clinmesh/contracts/doctor-recommendations'
 import { clinicalPromptBundleSchema } from '@clinmesh/contracts/clinical-prompt-cards'
 import {
   clinicalQualityCheckSchema,
@@ -1199,9 +1201,9 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
     }
 
     // Without clinicalOverride -> 409 CLINICAL_QUALITY_ALERT
-    const blockedRes = await postJson(
+    const blockedRes = await issueInvestigationUsingDraft(
       runtime,
-      `/api/his/v1/doctor/cases/${regCaseId}/recommendations/laboratory/actions/confirm`,
+      regCaseId,
       doctor,
       {
         expectedVersions: { [`Encounter/${reg.encounterId}`]: detailBefore.encounter.versionId },
@@ -1216,9 +1218,9 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
     expect(blockedBody.error.clinicalQuality.alerts[0]?.code).toBe('INVESTIGATION_WITHOUT_INDICATION')
 
     // With clinicalOverride -> 200 & clinicalQuality override receipt
-    const overrideRes = await postJson(
+    const overrideRes = await issueInvestigationUsingDraft(
       runtime,
-      `/api/his/v1/doctor/cases/${regCaseId}/recommendations/laboratory/actions/confirm`,
+      regCaseId,
       doctor,
       {
         expectedVersions: { [`Encounter/${reg.encounterId}`]: detailBefore.encounter.versionId },
@@ -1228,14 +1230,14 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
             note: '虽无典型肺栓塞表现，结合病程仍需 D-二聚体排查',
             reasonCode: clinicalOverrideReasonSchema.options[0]!,
           },
-          expectedDraftVersion: 0,
+          expectedDraftVersion: 1,
           selections: [selection],
         },
       },
     )
     expect(overrideRes.status, await overrideRes.clone().text()).toBe(200)
-    const confirmed = confirmDoctorPreparationResponseSchema.parse(await overrideRes.json())
-    expect(confirmed.data.recordIds).toHaveLength(1)
+    const confirmed = issueLaboratoryRequestResponseSchema.parse(await overrideRes.json())
+    expect(confirmed.data.request.id).toBeTruthy()
     expect(confirmed.clinicalQuality?.alerts.some(a => a.code === 'INVESTIGATION_WITHOUT_INDICATION')).toBe(true)
     const overrideRows = runtime.database.driver.prepare(
       "SELECT operation FROM clinical_quality_override WHERE operation = 'laboratory-request.issue'",
@@ -1381,9 +1383,9 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
       `/api/his/v1/doctor/cases/${visit.outpatientCaseId}`,
       { headers: { cookie: cookies.doctor } },
     )).json())
-    const directConfirmRes = await postJson(
+    const directConfirmRes = await issueInvestigationUsingDraft(
       runtime,
-      `/api/his/v1/doctor/cases/${visit.outpatientCaseId}/recommendations/laboratory/actions/confirm`,
+      visit.outpatientCaseId,
       cookies.doctor,
       {
         expectedVersions: { [`Encounter/${visit.encounterId}`]: detailBeforeDirectOrder.encounter.versionId },
@@ -1402,7 +1404,7 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
       },
     )
     expect(directConfirmRes.status, await directConfirmRes.clone().text()).toBe(200)
-    confirmDoctorPreparationResponseSchema.parse(await directConfirmRes.json())
+    issueLaboratoryRequestResponseSchema.parse(await directConfirmRes.json())
 
     const promptsAfterOrder = clinicalPromptBundleSchema.parse(await (await runtime.app.request(
       `/api/his/v1/doctor/cases/${visit.outpatientCaseId}/clinical-prompts?timing=encounter-open`,
@@ -1818,9 +1820,9 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
           }
       const expectedVersions = { [`Encounter/${clinical.encounter.id}`]: clinical.encounter.versionId }
 
-      const blockedRes = await postJson(
+      const blockedRes = await issueInvestigationUsingDraft(
         runtime,
-        `/api/his/v1/doctor/cases/${visit.outpatientCaseId}/recommendations/${kind}/actions/confirm`,
+        visit.outpatientCaseId,
         visit.doctor,
         {
           expectedVersions,
@@ -1834,9 +1836,9 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
       expect(blockedBody.error.code).toBe('CLINICAL_QUALITY_ALERT')
       expect(blockedBody.error.clinicalQuality.alerts[0]?.code).toBe('INVESTIGATION_WITHOUT_INDICATION')
 
-      const overrideRes = await postJson(
+      const overrideRes = await issueInvestigationUsingDraft(
         runtime,
-        `/api/his/v1/doctor/cases/${visit.outpatientCaseId}/recommendations/${kind}/actions/confirm`,
+        visit.outpatientCaseId,
         visit.doctor,
         {
           expectedVersions,
@@ -1846,14 +1848,14 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
               note: '结合病史确认仍需开具检查',
               reasonCode: clinicalOverrideReasonSchema.options[0]!,
             },
-            expectedDraftVersion: 0,
+            expectedDraftVersion: 1,
             selections: [selection],
           },
         },
       )
       expect(overrideRes.status, await overrideRes.clone().text()).toBe(200)
-      const confirmed = confirmDoctorPreparationResponseSchema.parse(await overrideRes.json())
-      expect(confirmed.data.recordIds).toHaveLength(1)
+      const confirmed = (kind === 'imaging' ? issueImagingRequestResponseSchema : issuePathologyRequestResponseSchema).parse(await overrideRes.json())
+      expect(confirmed.data.request.id).toBeTruthy()
       expect(confirmed.clinicalQuality?.alerts.some(a => a.code === 'INVESTIGATION_WITHOUT_INDICATION')).toBe(true)
       const expectedOp = kind === 'imaging' ? 'imaging-request.issue' : 'pathology-request.issue'
       const overrideRows = runtime.database.driver.prepare(

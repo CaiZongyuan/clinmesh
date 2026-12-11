@@ -66,7 +66,7 @@ it('排班在新建、旧库升级和备份恢复路径保持权威状态哈希�
   const legacy = open('legacy.sqlite')
   applyMigrations(legacy, preDir)
   seed(legacy)
-  expect(applyMigrations(legacy)).toEqual({ applied: [migration, '0156_clinical-prompt-action-context.sql', '0157_registration-authority-takeover.sql'], schemaVersion: expectedSchemaVersion() })
+  expect(applyMigrations(legacy)).toEqual({ applied: [migration, '0156_clinical-prompt-action-context.sql', '0157_registration-authority-takeover.sql', '0158_drop-doctor-recommendations.sql'], schemaVersion: expectedSchemaVersion() })
   insert(legacy)
   expect(canonicalStateHash(legacy)).toBe(hash)
   const backupPath = join(dir, 'backup.sqlite')

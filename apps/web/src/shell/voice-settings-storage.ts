@@ -1,7 +1,6 @@
 import {
   VOICE_RUNTIME_HEADERS,
-  sambertVoiceIdSchema,
-  type SambertVoiceId,
+  voiceIdSchema,
 } from '@clinmesh/contracts/voice'
 import { useSyncExternalStore } from 'react'
 import { z } from 'zod'
@@ -9,7 +8,7 @@ import { z } from 'zod'
 const VOICE_SETTINGS_STORAGE_KEY = 'clinmesh.voice-settings:v1'
 const VOICE_SETTINGS_CHANGE_EVENT = 'clinmesh:voice-settings-change'
 
-const preferredVoiceSchema = z.union([z.literal('auto'), sambertVoiceIdSchema])
+const preferredVoiceSchema = z.union([z.literal('auto'), voiceIdSchema])
 const rawRecordSchema = z.record(z.string(), z.unknown())
 
 const storedVoiceSettingsSchema = z.object({
@@ -20,7 +19,7 @@ const storedVoiceSettingsSchema = z.object({
   selectedDeviceId: z.string().max(256).default(''),
 })
 
-export type PreferredVoiceSetting = 'auto' | SambertVoiceId
+export type PreferredVoiceSetting = string
 export type StoredVoiceSettings = z.infer<typeof storedVoiceSettingsSchema>
 
 export const DEFAULT_VOICE_SETTINGS: StoredVoiceSettings = {

@@ -2,8 +2,10 @@ export {
   VOICE_PORT,
   VoiceServiceError,
   type ConnectVoiceUpstream,
-  type ParaformerSession,
-  type ParaformerSessionCallbacks,
+  type SttSession,
+  type SttSessionCallbacks,
+  type SttProviderPort,
+  type TtsProviderPort,
   type ServerVoiceConfig,
   type SttConnectionLease,
   type SynthesizedSpeechResult,
@@ -14,7 +16,6 @@ export {
 } from './ports.ts'
 export {
   buildVoiceConfigResponse,
-  resolveVoiceSynthesisPlan,
 } from './domain/voice-policy.ts'
 export {
   VoiceService,

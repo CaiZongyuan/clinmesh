@@ -1160,6 +1160,30 @@ export class FhirRepository {
     }).safeParse(pracResource).data?.name?.[0]?.text
   }
 
+  readReferencesBatch(
+    context: RepositoryContext,
+    references: readonly { resourceType: string; id: string }[],
+  ): Map<string, FhirResource> {
+    if (references.length === 0) return new Map()
+    const rows = this.#database.driver.prepare(`
+      SELECT DISTINCT resource.resource_type, resource.resource_id, resource.content_json
+      FROM json_each(?) AS requested
+      JOIN fhir_resource AS resource
+        ON resource.workspace_id = ? AND resource.epoch = ?
+       AND resource.resource_type = json_extract(requested.value, '$.resourceType')
+       AND resource.resource_id = json_extract(requested.value, '$.id')
+       AND resource.deleted = 0
+    `).all(JSON.stringify(references), context.workspaceId, context.epoch) as Array<{
+      resource_type: string
+      resource_id: string
+      content_json: string
+    }>
+    return new Map(rows.map(row => [
+      `${row.resource_type}/${row.resource_id}`,
+      parseStoredResource(row.content_json),
+    ]))
+  }
+
   readBatch(
     context: RepositoryContext,
     resourceType: string,

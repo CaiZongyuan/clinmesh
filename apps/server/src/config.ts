@@ -5,7 +5,7 @@ import { parseEnv } from 'node:util'
 import { z } from 'zod'
 import { modelUsagePolicyConfigSchema, type ModelUsagePolicyConfig } from '@clinmesh/contracts/model-usage'
 import { modelPricingConfigSchema, type ModelPricingConfig } from '@clinmesh/contracts/model-pricing'
-import { sambertVoiceIdSchema, type SambertVoiceId } from '@clinmesh/contracts/voice'
+import { sambertVoiceIdSchema, type SambertVoiceId } from './infrastructure/voice/bailian-voices.ts'
 import {
   RuntimeAssemblyStore,
   WorldModeBootError,

@@ -3,10 +3,6 @@ import {
   doctorCaseHistoryInputSchema,
 } from '@clinmesh/contracts/agent'
 import {
-  confirmDoctorPreparationRequestSchema,
-  doctorRecommendationKindSchema,
-} from '@clinmesh/contracts/doctor-recommendations'
-import {
   cancelClinicalDocumentSignRequestSchema,
   completeEncounterRequestSchema,
   completeHospitalServiceRequestSchema,
@@ -437,34 +433,6 @@ export function createOutpatientRouter(deps: OutpatientRouterDeps): Hono {
       return context.json(outpatient.doctorCompletedCaseDetail(
         await actor(context),
         caseId,
-      ))
-    } catch (error) {
-      return outpatientErrorResponse(context, error)
-    }
-  })
-
-  router.get('/api/his/v1/doctor/cases/:caseId/recommendations/:kind/confirmations/:idempotencyKey', async (context) => {
-    try {
-      return context.json(outpatient.doctorRecommendationsConfirmationReceipt(
-        await actor(context),
-        context.req.param('caseId'),
-        doctorRecommendationKindSchema.parse(context.req.param('kind')),
-        z.string().min(8).max(128).parse(context.req.param('idempotencyKey')),
-      ))
-    } catch (error) {
-      return outpatientErrorResponse(context, error)
-    }
-  })
-
-  router.post('/api/his/v1/doctor/cases/:caseId/recommendations/:kind/actions/confirm', async (context) => {
-    try {
-      identity.assertTrustedMutation(context.req.raw.headers)
-      return context.json(await outpatient.confirmDoctorRecommendations(
-        await actor(context),
-        context.req.param('caseId'),
-        doctorRecommendationKindSchema.parse(context.req.param('kind')),
-        confirmDoctorPreparationRequestSchema.parse(await context.req.json()),
-        requestIdempotencyKey(context),
       ))
     } catch (error) {
       return outpatientErrorResponse(context, error)

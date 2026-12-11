@@ -96,7 +96,9 @@ for (const width of [1280, 390]) test(`keeps manual diagnosis and prescription i
 
   const queueNavigation = page.getByRole('tablist', { name: '门诊诊疗', exact: true })
   await openQueue(page)
-  for (const label of ['在诊', '待诊', '完诊']) await expect(queueNavigation.getByRole('tab', { name: label, exact: true })).toContainText(/\d/)
+  for (const [label, text] of [['在诊', '在诊1'], ['待诊', '待诊'], ['完诊', '完诊']]) {
+    await expect(queueNavigation.getByRole('tab', { name: label!, exact: true })).toHaveText(text!)
+  }
   const widths = await queueNavigation.getByRole('tab').evaluateAll(elements => elements.map(element => element.getBoundingClientRect().width))
   expect(Math.max(...widths) - Math.min(...widths)).toBeLessThanOrEqual(1)
   await closeQueue(page)
@@ -146,10 +148,9 @@ for (const width of [1280, 390]) test(`keeps manual diagnosis and prescription i
   await expect.poll(async () => (await readCase()).diagnosis?.confirmation?.revisionNumber).toBe(2)
   expect((await readCase()).diagnosis?.confirmation?.entries[0]?.note).toBe('合成病例：复核后补充诊断说明。')
   await expect(list.getByRole('cell', { name: '合成病例：复核后补充诊断说明。', exact: true })).toBeVisible()
-  await list.getByLabel('搜索本次诊断').fill('没有匹配项')
-  await expect(list.getByText('没有匹配的诊断', { exact: true })).toBeVisible()
+  await expect(list.getByLabel('搜索本次诊断')).toHaveCount(0)
+  await expect(list.getByRole('group', { name: '筛选诊断' })).toHaveCount(0)
   expect((await readCase()).diagnosis?.confirmation?.entries).toHaveLength(1)
-  await list.getByRole('button', { name: '查看全部诊断', exact: true }).click()
   await diagnosisEntry.getByRole('button', { name: '添加诊断', exact: true }).click()
   const appendComposer = page.getByRole('dialog', { name: '选择诊断', exact: true })
   await expect(appendComposer.getByRole('button', { name: `选择 ${diagnosis.nameZh} ${diagnosis.code}`, exact: true })).toBeVisible()
@@ -280,10 +281,9 @@ for (const width of [1280, 390]) test(`keeps manual diagnosis and prescription i
   await expect(medications).toContainText('必要时（PRN）')
   await expect(medications).toContainText('口服（po）')
   await expect(medications).toContainText(medication.defaultDoseText)
-  await page.getByLabel('搜索处方药品').fill('没有匹配项')
-  await expect(medications.getByText('没有匹配的记录', { exact: true })).toBeVisible()
+  await expect(page.getByLabel('搜索处方药品')).toHaveCount(0)
+  await expect(medications.getByRole('cell', { name: medication.nameZh, exact: true })).toBeVisible()
   expect((await readCase()).medicationConclusion?.prescription?.items).toHaveLength(1)
-  await medications.getByRole('button', { name: '查看全部记录', exact: true }).click()
 
   await page.reload()
   await openWorkspaceTab(page, '处方')

@@ -8,129 +8,44 @@ export const VOICE_RUNTIME_HEADERS = {
   workspace: 'x-clinmesh-voice-workspace',
 } as const
 
-export const voiceSttProviderSchema = z.enum(['paraformer-realtime-v2', 'web-speech'])
+export const voiceSttProviderSchema = z.enum(['server', 'web-speech', 'unavailable'])
 export type VoiceSttProvider = z.infer<typeof voiceSttProviderSchema>
-
-export const voiceTtsProviderSchema = z.enum(['sambert', 'web-speech'])
+export const voiceTtsProviderSchema = voiceSttProviderSchema
 export type VoiceTtsProvider = z.infer<typeof voiceTtsProviderSchema>
-
 export const voiceCaptureModeSchema = z.enum(['continuous', 'hold'])
 export type VoiceCaptureMode = z.infer<typeof voiceCaptureModeSchema>
 
-export const CURATED_SAMBERT_VOICES = [
-  {
-    id: 'sambert-zhida-v1',
-    nameZh: '知达（标准男声）',
-    nameEn: 'Zhida (Standard Male)',
-    gender: 'male',
-    ageGroup: 'adult',
-  },
-  {
-    id: 'sambert-zhishuo-v1',
-    nameZh: '知硕（自然男声）',
-    nameEn: 'Zhishuo (Natural Male)',
-    gender: 'male',
-    ageGroup: 'adult',
-  },
-  {
-    id: 'sambert-zhiye-v1',
-    nameZh: '知晔（青年男声）',
-    nameEn: 'Zhiye (Young Male)',
-    gender: 'male',
-    ageGroup: 'young',
-  },
-  {
-    id: 'sambert-zhishu-v1',
-    nameZh: '知树（沉稳男声）',
-    nameEn: 'Zhishu (Mature Male)',
-    gender: 'male',
-    ageGroup: 'senior',
-  },
-  {
-    id: 'sambert-zhiyue-v1',
-    nameZh: '知悦（温柔女声）',
-    nameEn: 'Zhiyue (Warm Female)',
-    gender: 'female',
-    ageGroup: 'adult',
-  },
-  {
-    id: 'sambert-zhistella-v1',
-    nameZh: '知莎（知性女声）',
-    nameEn: 'Zhistella (Composed Female)',
-    gender: 'female',
-    ageGroup: 'senior',
-  },
-  {
-    id: 'sambert-zhixiao-v1',
-    nameZh: '知笑（青年女声）',
-    nameEn: 'Zhixiao (Young Female)',
-    gender: 'female',
-    ageGroup: 'young',
-  },
-  {
-    id: 'sambert-zhiyuan-v1',
-    nameZh: '知媛（亲切女声）',
-    nameEn: 'Zhiyuan (Friendly Female)',
-    gender: 'female',
-    ageGroup: 'adult',
-  },
-  {
-    id: 'sambert-zhiying-v1',
-    nameZh: '知颖（儿童音色）',
-    nameEn: 'Zhiying (Child)',
-    gender: 'unknown',
-    ageGroup: 'child',
-  },
-  {
-    id: 'sambert-zhimiao-emo-v1',
-    nameZh: '知妙（多情感女声）',
-    nameEn: 'Zhimiao (Expressive Female)',
-    gender: 'female',
-    ageGroup: 'adult',
-  },
-] as const
-
-export const sambertVoiceIdSchema = z.enum([
-  'sambert-zhida-v1',
-  'sambert-zhishuo-v1',
-  'sambert-zhiye-v1',
-  'sambert-zhishu-v1',
-  'sambert-zhiyue-v1',
-  'sambert-zhistella-v1',
-  'sambert-zhixiao-v1',
-  'sambert-zhiyuan-v1',
-  'sambert-zhiying-v1',
-  'sambert-zhimiao-emo-v1',
-])
-export type SambertVoiceId = z.infer<typeof sambertVoiceIdSchema>
-
-export const DEFAULT_SAMBERT_VOICE: SambertVoiceId = 'sambert-zhida-v1'
-
+export const voiceIdSchema = z.string().min(1).max(128)
+export type VoiceId = z.infer<typeof voiceIdSchema>
 export const voiceOptionSchema = z.object({
-  id: sambertVoiceIdSchema,
+  id: voiceIdSchema,
   nameZh: z.string().min(1),
   nameEn: z.string().min(1),
   gender: z.enum(['male', 'female', 'unknown']),
   ageGroup: z.enum(['child', 'young', 'adult', 'senior']),
-})
+}).strict()
 export type VoiceOption = z.infer<typeof voiceOptionSchema>
+export const voiceTtsOptionSchema = z.enum(['rate', 'pitch', 'volume', 'patient-demographics'])
 
 export const voiceConfigResponseSchema = z.object({
   sttProvider: voiceSttProviderSchema,
   ttsProvider: voiceTtsProviderSchema,
-  bailianConfigured: z.boolean(),
+  sttAvailable: z.boolean(),
+  ttsAvailable: z.boolean(),
+  browserFallbackAllowed: z.boolean(),
   serverTokenConfigured: z.boolean(),
   storedCredentialConfigured: z.boolean().optional(),
   policyDisabled: z.boolean().optional(),
-  defaultVoice: sambertVoiceIdSchema,
+  defaultVoice: voiceIdSchema.nullable(),
   sampleRate: z.literal(VOICE_SAMPLE_RATE),
   voices: z.array(voiceOptionSchema),
+  ttsOptions: z.array(voiceTtsOptionSchema),
 })
 export type VoiceConfigResponse = z.infer<typeof voiceConfigResponseSchema>
 
 export const voiceSynthesizeRequestSchema = z.object({
   text: z.string().trim().min(1).max(VOICE_TTS_MAX_TEXT_LENGTH),
-  voice: sambertVoiceIdSchema.optional(),
+  voice: voiceIdSchema.optional(),
   patientGender: z.string().trim().max(32).optional(),
   patientBirthDate: z.string().trim().max(32).optional(),
   rate: z.number().min(0.5).max(2).optional(),
@@ -138,6 +53,39 @@ export const voiceSynthesizeRequestSchema = z.object({
   volume: z.number().int().min(0).max(100).optional(),
 }).strict()
 export type VoiceSynthesizeRequest = z.infer<typeof voiceSynthesizeRequestSchema>
+export const voiceSynthesisMetadataSchema = z.object({
+  voice: voiceIdSchema,
+  rate: z.number().min(0.5).max(2),
+  format: z.literal('wav'),
+}).strict()
+export type VoiceSynthesisMetadata = z.infer<typeof voiceSynthesisMetadataSchema>
+
+export const voiceSegmentTimingSchema = z.discriminatedUnion('status', [
+  z.object({
+    status: z.literal('known'),
+    startMs: z.number().int().nonnegative(),
+    endMs: z.number().int().nonnegative(),
+  }).strict().refine(value => value.endMs >= value.startMs, { message: 'Segment end must not precede start' }),
+  z.object({ status: z.literal('unknown') }).strict(),
+])
+export const voiceSegmentSchema = z.object({
+  id: z.string().min(1).max(128),
+  text: z.string().trim().min(1),
+  finalized: z.boolean(),
+  timing: voiceSegmentTimingSchema,
+}).strict()
+export type VoiceSegment = z.infer<typeof voiceSegmentSchema>
+export const voiceTranscriptSchema = z.object({
+  text: z.string().min(1),
+  segments: z.array(voiceSegmentSchema).min(1),
+}).strict().refine(value => value.text === value.segments.map(segment => segment.text).join(''), {
+  message: 'Transcript text must match its segments',
+})
+export type VoiceTranscript = z.infer<typeof voiceTranscriptSchema>
+
+export function isVoiceSegmentCitable(segment: VoiceSegment): boolean {
+  return segment.finalized && segment.timing.status === 'known'
+}
 
 export const voiceSttClientMessageSchema = z.discriminatedUnion('type', [
   z.object({
@@ -157,67 +105,13 @@ export type VoiceSttClientMessage = z.infer<typeof voiceSttClientMessageSchema>
 export const voiceSttServerMessageSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('ready'),
-    provider: z.literal('paraformer-realtime-v2'),
+    provider: z.literal('server'),
     mode: voiceCaptureModeSchema,
+    sampleRate: z.literal(VOICE_SAMPLE_RATE),
   }).strict(),
-  z.object({
-    type: z.literal('interim'),
-    text: z.string(),
-  }).strict(),
-  z.object({
-    type: z.literal('final'),
-    text: z.string().min(1),
-  }).strict(),
-  z.object({
-    type: z.literal('empty'),
-  }).strict(),
-  z.object({
-    type: z.literal('error'),
-    code: z.string().min(1),
-    message: z.string().min(1),
-  }).strict(),
+  voiceTranscriptSchema.safeExtend({ type: z.literal('interim') }),
+  voiceTranscriptSchema.safeExtend({ type: z.literal('final') }),
+  z.object({ type: z.literal('empty') }).strict(),
+  z.object({ type: z.literal('error'), code: z.string().min(1), message: z.string().min(1) }).strict(),
 ])
 export type VoiceSttServerMessage = z.infer<typeof voiceSttServerMessageSchema>
-
-function calculateAgeFromBirthDate(birthDate: string | undefined, now: Date): number | null {
-  if (birthDate === undefined || birthDate.trim() === '') return null
-  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(birthDate.trim())
-  if (match === null) return null
-  const year = Number(match[1])
-  const month = Number(match[2])
-  const day = Number(match[3])
-  if (!Number.isFinite(year) || !Number.isFinite(month) || !Number.isFinite(day)) return null
-  let age = now.getUTCFullYear() - year
-  const currentMonth = now.getUTCMonth() + 1
-  const currentDay = now.getUTCDate()
-  if (currentMonth < month || (currentMonth === month && currentDay < day)) {
-    age -= 1
-  }
-  return age >= 0 && age <= 130 ? age : null
-}
-
-/**
- * Selects an age- and gender-appropriate free-quota Sambert voice for a synthetic patient.
- */
-export function selectPatientSambertVoice(input: {
-  gender?: string | undefined
-  birthDate?: string | undefined
-  now?: Date | undefined
-}): { voice: SambertVoiceId; rate: number } {
-  const age = calculateAgeFromBirthDate(input.birthDate, input.now ?? new Date())
-  if (age !== null && age < 14) {
-    return { voice: 'sambert-zhiying-v1', rate: 1.0 }
-  }
-  const normalizedGender = input.gender?.trim().toLowerCase()
-  if (normalizedGender === 'female' || normalizedGender === 'f' || normalizedGender === '女') {
-    if (age !== null && age >= 60) return { voice: 'sambert-zhistella-v1', rate: 0.92 }
-    if (age !== null && age < 30) return { voice: 'sambert-zhixiao-v1', rate: 1.02 }
-    return { voice: 'sambert-zhiyue-v1', rate: 1.0 }
-  }
-  if (normalizedGender === 'male' || normalizedGender === 'm' || normalizedGender === '男') {
-    if (age !== null && age >= 60) return { voice: 'sambert-zhishu-v1', rate: 0.92 }
-    if (age !== null && age < 30) return { voice: 'sambert-zhiye-v1', rate: 1.02 }
-    return { voice: 'sambert-zhishuo-v1', rate: 1.0 }
-  }
-  return { voice: DEFAULT_SAMBERT_VOICE, rate: 1.0 }
-}

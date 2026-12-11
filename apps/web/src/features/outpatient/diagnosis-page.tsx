@@ -10,10 +10,7 @@ import type { ClinicalCatalog, DiagnosisDraftEntry, DoctorCaseDetail } from '@cl
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@clinmesh/ui/components/empty'
-import { Input } from '@clinmesh/ui/components/input'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@clinmesh/ui/components/table'
-import { ToggleGroup, ToggleGroupItem } from '@clinmesh/ui/components/toggle-group'
 import { CheckCircleIcon, CircleAlertIcon, PlusIcon, Trash2Icon } from 'lucide-react'
 import { useMemo, useRef, useState } from 'react'
 import { useQueries } from '@tanstack/react-query'
@@ -174,9 +171,6 @@ export function DiagnosisPage({
   const referenceById = new Map(resolvedReferences.flatMap(query => query.data == null ? [] : [[query.data.id, query.data] as const]))
 
   const [editError, setEditError] = useState<Error | null>(null)
-  const [recordQuery, setRecordQuery] = useState('')
-  const [roleFilter, setRoleFilter] = useState<'all' | DiagnosisDraftEntry['role']>('all')
-  const listSearchRef = useRef<HTMLInputElement>(null)
   const [composerOpen, setComposerOpen] = useState(false)
   const [composerEditRowId, setComposerEditRowId] = useState<string>()
   const [composerRevision, resetComposerRevision] = useClinicalEditRevision(controller, composerOpen && (composerEditRowId ?? 'add'))
@@ -388,10 +382,6 @@ export function DiagnosisPage({
   const primaryCount = adoptedItems.filter(item => item.role === 'primary').length
 
   const confirmedEntries = state?.confirmation?.entries ?? []
-  const visibleConfirmedEntries = confirmedEntries.filter((entry) => (
-    (roleFilter === 'all' || entry.role === roleFilter)
-    && `${entry.code} ${entry.display}`.toLocaleLowerCase().includes(recordQuery.trim().toLocaleLowerCase())
-  ))
 
   const composerTarget = useMemo<DiagnosisComposerTarget | undefined>(() => {
     if (composerEditRowId === undefined) return undefined
@@ -558,7 +548,7 @@ export function DiagnosisPage({
 
       {adoptedItems.length === 0 && agentAddRows.length === 0 ? (
         <p className="text-xs text-muted-foreground">
-          {zh ? '暂无待签批诊断，点击“添加诊断”后在底部签批栏统一签署。' : 'No pending diagnosis changes yet.'}
+          {zh ? '暂无待签批诊断' : 'No pending diagnosis changes'}
         </p>
       ) : (
         <div className="flex flex-col gap-2">
@@ -774,46 +764,7 @@ export function DiagnosisPage({
                 onReview={editConfirmedEntries}
               />
             )}
-            <div className="flex flex-wrap items-center gap-2">
-              <Input
-                aria-label={zh ? '搜索本次诊断' : 'Search encounter diagnoses'}
-                className="min-w-[12rem] flex-1"
-                onChange={event => setRecordQuery(event.currentTarget.value)}
-                placeholder={zh ? '疾病名称或编码' : 'Disease name or code'}
-                ref={listSearchRef}
-                value={recordQuery}
-              />
-              <ToggleGroup
-                aria-label={zh ? '筛选诊断' : 'Filter diagnoses'}
-                className="max-w-full flex-wrap"
-                data-view-switch=""
-                onValueChange={(value) => {
-                  const next = value[0]
-                  if (next === 'all' || next === 'primary' || next === 'secondary') setRoleFilter(next)
-                }}
-                size="sm"
-                spacing={1}
-                value={[roleFilter]}
-                variant="outline"
-              >
-                <ToggleGroupItem value="all">{zh ? '全部' : 'All'}</ToggleGroupItem>
-                <ToggleGroupItem value="primary">{messages.primaryDiagnosis}</ToggleGroupItem>
-                <ToggleGroupItem value="secondary">{messages.secondaryDiagnosis}</ToggleGroupItem>
-              </ToggleGroup>
-            </div>
-            {visibleConfirmedEntries.length === 0 ? (
-              <Empty>
-                <EmptyHeader>
-                  <EmptyTitle>{zh ? '没有匹配的诊断' : 'No matching diagnoses'}</EmptyTitle>
-                  <EmptyDescription>
-                    {zh ? '搜索与筛选不会删除本次诊断。' : 'Search and filters do not remove encounter diagnoses.'}
-                  </EmptyDescription>
-                </EmptyHeader>
-                <Button onClick={() => { setRecordQuery(''); setRoleFilter('all') }} size="sm" type="button" variant="outline">
-                  {zh ? '查看全部诊断' : 'View all diagnoses'}
-                </Button>
-              </Empty>
-            ) : (
+            {confirmedEntries.length === 0 ? null : (
               <div className="min-w-0 overflow-x-auto">
                 <Table>
                   <TableHeader>
@@ -825,7 +776,7 @@ export function DiagnosisPage({
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {visibleConfirmedEntries.map((entry, index) => (
+                    {confirmedEntries.map((entry, index) => (
                       <TableRow key={`${entry.catalogItemId}-${index}`}>
                         <TableCell>
                           <Badge variant={entry.role === 'primary' ? 'default' : 'secondary'}>
