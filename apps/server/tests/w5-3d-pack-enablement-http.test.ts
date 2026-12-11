@@ -7,11 +7,12 @@ import { installAndEnableFixturePack } from './fixtures/disease-pack-install.ts'
 import { DiseasePackInstallService, ClinicalEvidenceService, QuickJsOperatorSandbox, assembleDiseasePackArtifact, CLINICAL_EVIDENCE_PORT, DISEASE_PACK_DECLARATION_READ_PORT, encodeDiseasePackArchive, type LoadedDiseasePackArtifact } from '../src/modules/clinical-evidence/index.ts'
 import { runCli } from '../../cli/src/cli.ts'
 import { createRuntimeDependencies } from '../../cli/src/runtime.ts'
-import { apiErrorSchema, createPatientResponseSchema, doctorQueueSchema, registrationCatalogSchema, registrationResponseSchema, triageResponseSchema, startVisitResponseSchema } from '@clinmesh/contracts/his'
+import { apiErrorSchema, commandResponseSchema, createPatientResponseSchema, doctorQueueSchema, registrationCatalogSchema, registrationResponseSchema, triageResponseSchema, startVisitResponseSchema } from '@clinmesh/contracts/his'
+import { commandReceiptLookupSchema } from '@clinmesh/contracts/his-operations'
 import { adminDiseasePackEnablementResponseSchema, adminDiseasePackInstallResponseSchema, adminDiseasePackVersionsResponseSchema, diseasePackCatalogListSchema, diseasePackRuntimeBundleSchema } from '@clinmesh/contracts/disease-pack'
 import { guidelineTopicBundleSchema } from '@clinmesh/contracts/guideline-topics'
 import { orderSetDraftBundleSchema } from '@clinmesh/contracts/order-set-templates'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { artifactExamFixture } from './fixtures/artifact-exam.ts'
 import { WorkspaceRepository } from '../src/kernel/index.ts'
 import { backupDatabase, canonicalStateHash, expectedSchemaVersion, openClinMeshDatabase, restoreDatabase } from '../src/infrastructure/sqlite/database.ts'
@@ -193,6 +194,79 @@ it('范围换版保留医院禁用动作、红线和有效期收紧，精确历�
   expect(packs.registry.getArtifact(old.manifest.id, '1.0.0').contentHash).toBe(old.contentHash)
   expect(packs.registry.getArtifact(old.manifest.id, '2.0.0').contentHash).toBe(newer.contentHash)
   expect(before.pack.manifest.version).toBe('1.0.0')
+}, 60_000)
+
+it.each(['validity', 'exam-threshold', 'red-line'] as const)('目标版本与医院层发生 %s 冲突时拒绝换版，原范围与临床读取保持可用', async conflict => {
+  const w = await open()
+  const subject = await startCase(w)
+  if (!(w.clinical instanceof ClinicalEvidenceService)) throw new Error('需要真实循证服务')
+  const packs = w.clinical.diseasePacks
+  const old = candidate('1.0.0')
+  const base = candidate('2.0.0')
+  const redLine = { id: 'synthetic-shared-red-line', itemCode: '13457-7', conditionSummary: '合成医院必须人工复核' }
+  const files = new Map(base.files)
+  files.set('data/clinical.json', Buffer.from(JSON.stringify({
+    toolPolicy: base.pack.toolPolicy,
+    qualityTightenings: {
+      ...base.pack.qualityTightenings,
+      ...(conflict === 'validity' ? { validityOverrides: [{ itemCode: '13457-7', maxValidityDays: 1 }] } : {}),
+      ...(conflict === 'exam-threshold' ? { examPassThreshold: 1 } : {}),
+      ...(conflict === 'red-line' ? { redLineRules: [{ ...redLine, conditionSummary: '合成新版红线要求专科复核' }] } : {}),
+    },
+  })))
+  files.set('checksums.json', Buffer.from(JSON.stringify({ files: [...files]
+    .filter(([path]) => path !== 'manifest.json' && path !== 'checksums.json')
+    .map(([path, bytes]) => ({ path, sha256: createHash('sha256').update(bytes).digest('hex') })) })))
+  const newer = assembleDiseasePackArtifact(files)
+  await installAndEnableFixturePack(w.runtime, w.admin.cookie, old)
+  packs.registry.registerArtifact(old)
+  packs.registry.applyHospitalOverlay({
+    hospitalId: 'synthetic-hospital', packId: old.manifest.id,
+    safetyAdjustments: { validityOverrides: [{ itemCode: '13457-7', maxValidityDays: 2 }], examPassThreshold: 0.9, redLineAdditions: [redLine] },
+  })
+  const scope = conflict === 'exam-threshold'
+    ? { kind: 'department' as const, departmentCode: w.catalog.getEpochBoundPack(w.admin.actor.workspaceId, w.admin.actor.epoch)!.organization.departments.find(item => item.id === subject.departmentId)!.code }
+    : { kind: 'hospital' as const }
+  const headers = { cookie: w.admin.cookie, origin: 'http://localhost', 'content-type': 'application/json', 'x-clinmesh-practitioner-role': w.admin.actor.practitionerRoleId! }
+  const enable = (version: string, expectedRevision: number, key: string) => w.runtime.app.request(`/api/his/v1/admin/disease-packs/${old.manifest.id}/enable`, {
+    method: 'POST', headers: { ...headers, 'idempotency-key': key }, body: JSON.stringify({ scope, packVersion: version, expectedRevision }),
+  })
+  if (scope.kind === 'department') {
+    const response = await enable('1.0.0', 0, 'department-old-version')
+    expect(response.status).toBe(200)
+    adminDiseasePackEnablementResponseSchema.parse(await response.json())
+  }
+  const versions = async () => {
+    const response = await w.runtime.app.request(`/api/his/v1/admin/disease-packs/versions?packId=${old.manifest.id}`, { headers })
+    expect(response.status).toBe(200)
+    return adminDiseasePackVersionsResponseSchema.parse(await response.json())
+  }
+  const before = (await versions()).items.find(item => item.packVersion === '1.0.0')!.enablements
+  const installed = await w.runtime.app.request('/api/his/v1/admin/disease-packs/install', {
+    method: 'POST', headers: { ...headers, 'idempotency-key': 'install-stricter-version' },
+    body: JSON.stringify({ archiveBase64: Buffer.from(await encodeDiseasePackArchive(newer)).toString('base64') }),
+  })
+  expect(installed.status, await installed.clone().text()).toBe(200)
+  expect(adminDiseasePackInstallResponseSchema.parse(await installed.json()).version.examResult.passed).toBe(true)
+  let notifications = 0
+  const unsubscribe = packs.registry.subscribeToChanges(() => { notifications += 1 })
+  try {
+    const response = await enable('2.0.0', 1, 'incompatible-upgrade')
+    expect(response.status, await response.clone().text()).toBe(400)
+    expect(apiErrorSchema.parse(await response.json()).error.code).toBe('HOSPITAL_OVERLAY_SAFETY_RELAXATION_FORBIDDEN')
+    const after = await versions()
+    expect(after.items.find(item => item.packVersion === '1.0.0')!.enablements).toEqual(before)
+    expect(after.items.find(item => item.packVersion === '2.0.0')!.enablements).toEqual([])
+    expect(notifications).toBe(0)
+    expect(w.declarations.listEnabledDeclarations(w.admin.actor, scope).find(pack => pack.manifest.id === old.manifest.id)?.manifest.version).toBe('1.0.0')
+    const clinical = await w.runtime.app.request(`/api/his/v1/outpatient/cases/${subject.caseId}/disease-packs`, { headers: { cookie: subject.doctor.cookie } })
+    expect(clinical.status).toBe(200)
+    expect(diseasePackRuntimeBundleSchema.parse(await clinical.json()).packs.find(pack => pack.packId === old.manifest.id)?.version).toBe('1.0.0')
+    const retained = packs.registryForSubject(subject.doctor.actor, { id: subject.caseId, kind: 'outpatient' }).getEffective(old.manifest.id)
+    expect(retained.effectiveValidityDaysByItemCode['13457-7']).toBe(2)
+    expect(retained.effectiveExamPassThreshold).toBe(0.9)
+    expect(retained.effectiveRedLines).toContainEqual(redLine)
+  } finally { unsubscribe() }
 }, 60_000)
 
 it('真实临床查询按主体科室读取运行时、组套和指南，不受全院或操作者其他页面范围覆盖', async () => {
@@ -389,7 +463,9 @@ it('管理员按修订停用和启用全院包，声明即时生效且原键只�
     headers: { cookie: w.admin.cookie, 'x-clinmesh-practitioner-role': w.admin.actor.practitionerRoleId! },
   })
   expect(restoredReceipt.status).toBe(200)
-  expect(await restoredReceipt.json()).toMatchObject({ status: 'completed', response: { data: receipt } })
+  const lookup = commandReceiptLookupSchema.parse(await restoredReceipt.json())
+  expect(lookup).toMatchObject({ operationId: 'admin.disease-packs.disable', idempotencyKey: 'disable-1', status: 'completed' })
+  expect(commandResponseSchema(adminDiseasePackEnablementResponseSchema).parse(lookup.response).data).toEqual(receipt)
   expect(adminDiseasePackEnablementResponseSchema.parse(await (await w.mutate('disable', { scope, expectedRevision: 1, note: '合成停用' }, 'disable-1')).json())).toEqual(receipt)
 }, 60_000)
 

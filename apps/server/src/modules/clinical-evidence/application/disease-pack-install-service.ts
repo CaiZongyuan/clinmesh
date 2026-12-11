@@ -88,6 +88,7 @@ export class DiseasePackInstallService {
       const packVersion = 'packVersion' in input ? input.packVersion : (current ?? inherited)?.packVersion
       const installed = this.#versions.list(context.workspaceId, input.packId).find(row => row.version.packVersion === packVersion)?.version
       if (installed === undefined) throw new DiseasePackRuntimeError('PACK_VERSION_NOT_INSTALLED', '只能启停已安装且通过门禁的版本；停用须已有范围记录', 409)
+      if (action === 'enable') this.options.registry.getEffective(input.packId, installed.packVersion)
       const now = (this.options.now?.() ?? new Date()).toISOString()
       const enablement = {
         scope: input.scope, packId: input.packId, packVersion: installed.packVersion, status: action === 'enable' ? 'enabled' as const : 'disabled' as const,
