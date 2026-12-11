@@ -87,6 +87,7 @@ export function mountSingleTrack(page: 'orders' | 'discharge' | 'investigations'
           if (op.kind === 'set') payload[op.fieldPath.split('.')[1]!] = op.value
           if (op.kind === 'clear') delete payload[op.fieldPath.split('.')[1]!]
         }
+        if (edit.groupKind !== 'inpatient-order' && edit.groupKind !== 'inpatient-discharge') throw new Error(`Unexpected inpatient group ${edit.groupKind}`)
         const validation = validateChangesetGroupPayload(edit.groupKind, payload, { orderAction: edit.orderAction, investigationKind: edit.investigationKind })
         if (!validation.success) return Response.json({ error: { code: 'CHANGESET_INVALID_FIELD_PATH', message: `医生编辑后的组载荷不符合 schema：${validation.issues.join('；')}` } }, { status: 400 })
         groups = [...groups.filter(group => group.groupId !== edit.groupId), { groupId: edit.groupId ?? crypto.randomUUID(), groupKind: edit.groupKind, orderAction: edit.orderAction ?? null, investigationKind: null, stepNo: edit.groupKind === 'inpatient-discharge' ? 6 : 5, createdSeq: prior?.createdSeq ?? groups.length + 1, status: edit.action === 'discard-group' ? 'discarded' : 'draft', payload, lockedFieldPaths: [...prior?.lockedFieldPaths ?? [], ...edit.operations?.map(op => op.fieldPath) ?? []], agentDrafts: prior?.agentDrafts ?? [], executionBinding: null, downstreamStatus: null, downstreamSource: null, downstreamReason: null, returnResolution: null, createdAt: now, updatedAt: now }]

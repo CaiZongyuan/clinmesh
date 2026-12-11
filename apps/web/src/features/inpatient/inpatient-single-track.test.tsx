@@ -92,7 +92,7 @@ it('连续输入停止后只保存最终出院说明，签批前完成未发送�
 })
 
 it.each([501, 2001])('出院字段超出 schema 上限（%i 字）时关联具体错误，修正后解除无效标记', async length => {
-  const s = mountSingleTrack('discharge'), user = userEvent.setup()
+  const s = mountSingleTrack('discharge')
   const label = length === 501 ? '出院处理说明' : '随访计划'
   const note = await screen.findByRole('textbox', { name: label })
   await waitFor(() => expect(note).toHaveProperty('disabled', false))
@@ -122,7 +122,7 @@ it.each([false, true])('追加建议保留医生本地输入，首个保存请�
   fireEvent.change(note, { target: { value: '已保存的原说明' } }); fireEvent.blur(note)
   await waitFor(() => expect(s.readChangeset()?.groups[0]?.payload.reason).toBe('已保存的原说明'))
   const prior = s.readChangeset()!, group = prior.groups[0]!, now = '2026-08-24T01:00:00Z'
-  await s.updateChangeset({ ...prior, rev: prior.rev + 1, groups: [{ ...group, agentDrafts: [{ draftId: 'supplement-reason', turnId: 'turn-1', fieldPath: 'inpatientDischarge.reason', kind: 'suggestion', value: '助手补充', proposedByActorId: 'actor-clinician-assistant', proposedByPractitionerRoleId: session.actor.practitionerRoleId, proposedAt: now, sourceReferences: [], stale: false, staleReason: null, staleDetectedAt: null, precheck: { status: 'passed', cdsEvaluated: false, checkedAt: now, issues: [] } }] }] })
+  await s.updateChangeset({ ...prior, rev: prior.rev + 1, groups: [{ ...group, agentDrafts: [{ draftId: 'supplement-reason', turnId: 'turn-1', fieldPath: 'inpatientDischarge.reason', kind: 'suggestion', value: '助手补充', proposedByActorId: 'actor-clinician-assistant', proposedByPractitionerRoleId: session.actor.practitionerRoleId ?? null, proposedAt: now, sourceReferences: [], stale: false, staleReason: null, staleDetectedAt: null, precheck: { status: 'passed', cdsEvaluated: false, checkedAt: now, issues: [] } }] }] })
   await user.click(await screen.findByRole('button', { name: '有补充建议 · 查看' }))
   holdNext = inFlight
   fireEvent.change(note, { target: { value: '医生刚新增的重要说明' } })
