@@ -1,0 +1,58 @@
+diff --git a/dist/index.d.ts b/dist/index.d.ts
+index f693157e39c870c703c62751f62ef317a06f3f49..61a720e05c9b510c47c67b7a0256e916e53f7ba2 100644
+--- a/dist/index.d.ts
++++ b/dist/index.d.ts
+@@ -516,6 +516,7 @@ export declare class QuickJS {
+      * @param options - Optional configuration. Can also pass raw WASM bytes
+      *                  directly for backwards compatibility.
+      */
++    static createSync(options: Omit<QuickJSOptions, 'wasm' | 'extensions'> & { wasm: WebAssembly.Module; extensions?: never }): QuickJS;
+     static create(options?: QuickJSOptions | BufferSource | WebAssembly.Module): Promise<QuickJS>;
+     /**
+      * Restore a QuickJS VM from a snapshot.
+diff --git a/dist/index.js b/dist/index.js
+index 35a1cc175e9d457eb07a2dc7443f963fc0b3b38e..c6e698d54b6fe47ef9391c697180ccf4ce15a743 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -278,6 +278,23 @@ export class QuickJS {
+      * @param options - Optional configuration. Can also pass raw WASM bytes
+      *                  directly for backwards compatibility.
+      */
++    static createSync(options) {
++        if (!(options.wasm instanceof WebAssembly.Module) || options.extensions !== undefined) {
++            throw new TypeError('createSync requires a compiled WebAssembly.Module and does not support extensions');
++        }
++        const vm = new QuickJS(options.wasm);
++        const { instance } = QuickJS.instantiate(options.wasm, vm, options.wasi);
++        vm.setInstance(instance);
++        vm.exports._initialize();
++        const result = options.intrinsics !== undefined
++            ? vm.exports.qjs_init2(options.intrinsics)
++            : vm.exports.qjs_init();
++        if (result !== 0) {
++            throw new Error('Failed to initialize QuickJS runtime');
++        }
++        QuickJS.applyLimits(vm, options);
++        return vm;
++    }
+     static async create(options) {
+         const opts = QuickJS.normalizeOptions(options);
+         const module = await QuickJS.resolveModule(opts.wasm);
+@@ -551,7 +568,7 @@ export class QuickJS {
+             'and can be loaded via your environment\'s preferred mechanism (e.g. ' +
+             "`fetch()`, `node:fs/promises`, or a bundler import like Vite's `?url`).");
+     }
+-    static async instantiate(module, vm, wasiOptions) {
++    static instantiate(module, vm, wasiOptions) {
+         let memory = null;
+         // Create a memory proxy that defers to the actual memory once set.
+         // This allows WASI override factories to close over the memory reference
+@@ -654,7 +671,7 @@ export class QuickJS {
+             const timeSecs = Number((BigInt(hi) << 32n) | BigInt(lo >>> 0));
+             return vm.timezoneOffsetHandler ? vm.timezoneOffsetHandler(timeSecs) : 0;
+         };
+-        const instance = await WebAssembly.instantiate(module, {
++        const instance = new WebAssembly.Instance(module, {
+             env: {
+                 host_call: hostCall,
+                 host_interrupt: hostInterrupt,

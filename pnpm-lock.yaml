@@ -112,6 +112,9 @@ catalogs:
 overrides:
   style-to-js: 2.0.2
 
+patchedDependencies:
+  quickjs-wasi@3.6.2: 19a5ecb4c661e069c2efe67f8f483084017a64c088857dc15ff34f1c38e3240c
+
 importers:
 
   .:
@@ -360,7 +363,7 @@ importers:
         version: 10.4.0
       quickjs-wasi:
         specifier: 3.6.2
-        version: 3.6.2
+        version: 3.6.2(patch_hash=19a5ecb4c661e069c2efe67f8f483084017a64c088857dc15ff34f1c38e3240c)
       semver:
         specifier: 'catalog:'
         version: 7.7.3
@@ -6250,7 +6253,7 @@ snapshots:
 
   '@earendil-works/pi-codemode@1.7.0':
     dependencies:
-      quickjs-wasi: 3.6.2
+      quickjs-wasi: 3.6.2(patch_hash=19a5ecb4c661e069c2efe67f8f483084017a64c088857dc15ff34f1c38e3240c)
 
   '@earendil-works/pi-durable@1.7.0(@smithy/signature-v4@5.7.5)(esbuild@0.25.12)(google-auth-library@10.9.1(supports-color@10.2.2))(react@19.3.1)(supports-color@10.2.2)(undici@8.10.0)(ws@8.23.0)(zod@4.4.3)':
     dependencies:
@@ -10048,7 +10051,7 @@ snapshots:
 
   quick-format-unescaped@4.0.4: {}
 
-  quickjs-wasi@3.6.2: {}
+  quickjs-wasi@3.6.2(patch_hash=19a5ecb4c661e069c2efe67f8f483084017a64c088857dc15ff34f1c38e3240c): {}
 
   react-compiler-runtime@1.0.0(react@19.2.3):
     dependencies:

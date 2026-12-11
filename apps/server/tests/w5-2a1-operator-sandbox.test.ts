@@ -145,6 +145,34 @@ describe('QuickJsOperatorSandbox (W5-2a1)', () => {
     expect(sandbox.cachedBytecodeCount).toBe(2)
   })
 
+  it.each([false, true])('keeps unrelated host microtasks outside the continuous 50 ms sandbox call (cached: %s)', async (cached) => {
+    let clock = 0
+    let armed = false
+    let hostTaskScheduled = false
+    let hostTaskRan = false
+    const sandbox = new QuickJsOperatorSandbox({
+      nowMs: () => {
+        if (armed && !hostTaskScheduled) {
+          hostTaskScheduled = true
+          queueMicrotask(() => {
+            clock += 75
+            hostTaskRan = true
+          })
+        }
+        return clock
+      },
+    })
+    const request = makeRequest(`function evaluate() { return JSON.stringify({ kind: 'quantity', unit: 'u', value: 1 }); }`)
+    if (cached) expect((await sandbox.execute(request)).ok).toBe(true)
+    armed = true
+    const outcome = await sandbox.execute(request)
+    expect(hostTaskRan).toBe(true)
+    expect(outcome).toMatchObject({
+      ok: true, cacheHit: cached, durationMs: 0,
+      result: { kind: 'quantity', unit: 'u', value: 1 },
+    })
+  })
+
   it('prunes clock, random, dynamic eval, weakref, performance, Promise, Proxy, queueMicrotask, and all host capabilities', async () => {
     const sandbox = new QuickJsOperatorSandbox({ nowMs: FIXED_CLOCK })
     const capabilityProbe = `

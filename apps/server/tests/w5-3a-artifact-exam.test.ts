@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { QuickJsOperatorSandbox } from '../src/modules/clinical-evidence/infra/operator-sandbox.ts'
 import { createEphemeralExamHarness } from '../src/dsap-exam-harness.ts'
 import { createCdsExamScorerPort } from '../src/modules/cds/index.ts'
-import { DiseasePackExamService, DiseasePackRegistry } from '../src/modules/clinical-evidence/index.ts'
+import { DiseasePackExamService, DiseasePackRegistry, readDiseasePackDirectory } from '../src/modules/clinical-evidence/index.ts'
 import { runDiseasePackArtifactExam } from '../src/disease-pack-exam.ts'
 import { artifactExamFixture } from './fixtures/artifact-exam.ts'
 
@@ -16,6 +16,27 @@ const riskFactDeclarations = [{ code: 'smoking-status', display: '合成吸烟�
 const smokingFact = { code: 'smoking-status', presence: 'present', value: 'current' } as const
 
 describe('无源码制品考卷公共入口', () => {
+  it.each([
+    '2026-12-10T23:59:59Z',
+    '2026-12-11T00:00:00Z',
+    '2026-12-11T00:00:00+08:00',
+    '2026-12-11T12:37:09Z',
+    '2026-12-11T20:37:09+08:00',
+  ])('官方日期版本在 %s 的真实考卷保持缺项语义，与 UTC 日期边界及偏移无关', async examAsOf => {
+    const artifact = readDiseasePackDirectory(new URL('../disease-packs/coronary-cad', import.meta.url).pathname)
+    expect(artifact.manifest.version).toBe('2026-12-11.r1')
+    const response = await runDiseasePackArtifactExam(artifact, { asOf: examAsOf })
+    expect(response.passed).toBe(true)
+    expect(response.llmInvocationCount).toBe(0)
+    expect(response.report.generatedAt).toBe(examAsOf)
+    const preop = response.report.packRuns[0]?.caseResults.find(result => result.caseId === 'coronary-pci-preop-creatinine-gate')
+    expect(preop).toMatchObject({ passed: true, observed: { operatorChecks: [{
+      operatorId: 'ldl-comparison', operatorVersion: 1,
+      expected: { kind: 'unavailable', reason: 'insufficient-input' },
+      actual: { kind: 'unavailable', reason: 'insufficient-input' }, passed: true,
+    }] } })
+  })
+
   it('连续隔离考场复用精确制品的已校验字节码，每次执行仍新建客体全局状态', async () => {
     const artifact = artifactExamFixture({ operatorId: 'isolated-bytecode-cache', source: `
       var calls = 0;

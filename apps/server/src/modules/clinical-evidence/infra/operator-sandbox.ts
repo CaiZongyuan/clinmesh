@@ -257,14 +257,14 @@ export class QuickJsOperatorSandbox {
     return this.#wasmModule
   }
 
-  async #compileInIsolatedCompiler(
+  #compileInIsolatedCompiler(
     sourceCode: string,
     filename: string,
     callStartedMs?: number,
-  ): Promise<Uint8Array> {
+  ): Uint8Array {
     const wasm = this.#ensureWasmModule()
     let timedOut = false
-    const compiler = await QuickJS.create({
+    const compiler = QuickJS.createSync({
       ...(callStartedMs === undefined ? {} : {
         interruptHandler: () => {
           if (this.#nowMs() - callStartedMs > this.#wallClockTimeoutMs) {
@@ -304,9 +304,9 @@ export class QuickJsOperatorSandbox {
     }
   }
 
-  async #ensureHardeningBytecode(): Promise<Uint8Array> {
+  #ensureHardeningBytecode(): Uint8Array {
     if (this.#hardeningBytecode === null) {
-      this.#hardeningBytecode = await this.#compileInIsolatedCompiler(HARDENING_BOOTSTRAP_SOURCE, '<sandbox-harden>')
+      this.#hardeningBytecode = this.#compileInIsolatedCompiler(HARDENING_BOOTSTRAP_SOURCE, '<sandbox-harden>')
     }
     return this.#hardeningBytecode
   }
@@ -315,17 +315,17 @@ export class QuickJsOperatorSandbox {
     return `${request.packId}@${request.packVersion}:${request.packContentHash}:${request.operatorId}@${request.operatorVersion}`
   }
 
-  async #getOrCompileOperatorBytecode(
+  #getOrCompileOperatorBytecode(
     request: Pick<OperatorSandboxExecutionRequest, 'packId' | 'packVersion' | 'packContentHash' | 'operatorId' | 'operatorVersion' | 'sourceCode'>,
     callStartedMs: number,
-  ): Promise<{ readonly bytecode: Uint8Array; readonly cacheHit: boolean }> {
+  ): { readonly bytecode: Uint8Array; readonly cacheHit: boolean } {
     const key = this.#cacheKey(request)
     const cached = this.#bytecodeCache.get(key)
     if (cached !== undefined) {
       return { bytecode: cached, cacheHit: true }
     }
     const filename = `${request.packId}/${request.operatorId}@${request.operatorVersion}.js`
-    const bytecode = await this.#compileInIsolatedCompiler(request.sourceCode, filename, callStartedMs)
+    const bytecode = this.#compileInIsolatedCompiler(request.sourceCode, filename, callStartedMs)
     if (this.#bytecodeCache.size >= this.#maxBytecodeCacheEntries) {
       const oldestKey = this.#bytecodeCache.keys().next().value
       if (oldestKey !== undefined) {
@@ -355,15 +355,15 @@ export class QuickJsOperatorSandbox {
 
     // 进程级一次性 WASM 模块与加固字节码初始化独立于单次算子调用预算。
     const wasm = this.#ensureWasmModule()
-    const hardeningBytecode = await this.#ensureHardeningBytecode()
+    const hardeningBytecode = this.#ensureHardeningBytecode()
 
-    // 50 ms 墙钟兜底覆盖本次算子冷编译、实例装载与执行全过程（包括零中断回调阶段）。
+    // 计时段内同步完成冷编译、实例装载与执行，避免将其他宿主任务计入 50 ms 兜底。
     const callStartedMs = this.#nowMs()
 
     let operatorBytecode: Uint8Array
     let cacheHit = false
     try {
-      const compiled = await this.#getOrCompileOperatorBytecode(request, callStartedMs)
+      const compiled = this.#getOrCompileOperatorBytecode(request, callStartedMs)
       operatorBytecode = compiled.bytecode
       cacheHit = compiled.cacheHit
     } catch (error) {
@@ -393,7 +393,7 @@ export class QuickJsOperatorSandbox {
     let interruptTicks = 0
     let interruptReason: 'instruction-budget-exceeded' | 'wall-clock-timeout' | null = null
 
-    const vm = await QuickJS.create({
+    const vm = QuickJS.createSync({
       interruptHandler: () => {
         if (!guestActive) return false
         interruptTicks += 1

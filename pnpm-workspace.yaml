@@ -66,3 +66,6 @@ minimumReleaseAgeExclude:
   - '@open-artifact/cli@0.18.0'
   - '@open-artifact/harness-kit@0.18.0'
   - '@open-artifact/protocol@0.18.0'
+
+patchedDependencies:
+  quickjs-wasi@3.6.2: apps/server/patches/quickjs-wasi@3.6.2.patch
