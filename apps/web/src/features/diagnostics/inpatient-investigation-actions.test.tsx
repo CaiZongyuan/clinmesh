@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { PortalContainerProvider } from '@clinmesh/ui/components/portal-context'
 import { elementOf } from '@clinmesh/ui/lib/ui-sdk-bridge'
 import { clinmeshUiAgentBridge as bridge } from '../../shell/ui-agent-bridge.ts'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -57,7 +58,7 @@ function fixture(count = 2, options: { dropResponse?: number; rejectRequest?: nu
     const write = useInpatientWriteIntent(context, () => client.invalidateQueries({ queryKey: ['inpatient'] }))
     return <InpatientInvestigations admission={stay} session={context} locale="zh-CN" write={write} />
   }
-  const mount = (context = session, stay = admission) => render(<QueryClientProvider client={client}><Content context={context} stay={stay} /></QueryClientProvider>)
+  const mount = (context = session, stay = admission, container?: HTMLElement) => render(<QueryClientProvider client={client}><PortalContainerProvider container={container?.ownerDocument.body ?? null}><Content context={context} stay={stay} /></PortalContainerProvider></QueryClientProvider>, container ? { container } : {})
   return { mount, posts, receiptKeys, releaseResponse, read: () => facts, update: (value: Facts) => { facts = value }, refresh: () => client.invalidateQueries({ queryKey: ['inpatient'] }), client }
 }
 async function enterSelection(user: ReturnType<typeof userEvent.setup>, action: 'cancel' | 'retry' = 'cancel', root = screen) {
@@ -286,14 +287,43 @@ it('成功响应后清单保存失败保留原意图，恢复读取原回执且�
 })
 
 it('另一个页面改变所选项目后旧确认窗口拒绝发送未展示的申请', async () => {
+  const frames = new Map<number, FrameRequestCallback>()
+  let frameId = 0
+  vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => { const id = ++frameId; frames.set(id, callback); return id })
+  vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(id => { frames.delete(id) })
   const s = fixture(), user = userEvent.setup(), first = s.mount(); await enterSelection(user)
   await user.click(screen.getByRole('checkbox', { name: '选择取消申请：合成检验项目1' }))
   const dialog = await openConfirmation(user)
-  const other = s.mount()
-  // 模态窗口开放时通过另一页面的真实控件触发输入，不绕过待签批确认。
-  fireEvent.click(await within(other.container).findByRole('button', { name: '更多' }))
-  fireEvent.click(screen.getByRole('menuitem', { name: '多选取消申请' }))
+  // 独立测试文档没有样式表，补齐主测试环境已有的 Popover 显隐支持。
+  const otherPage = document.implementation.createHTMLDocument('另一页面')
+  Object.defineProperty(otherPage, 'defaultView', { value: window })
+  const showPopover = HTMLElement.prototype.showPopover, hidePopover = HTMLElement.prototype.hidePopover
+  vi.spyOn(HTMLElement.prototype, 'showPopover').mockImplementation(function (this: HTMLElement) {
+    if (this.ownerDocument === otherPage) this.style.display = 'block'
+    else showPopover.call(this)
+  })
+  vi.spyOn(HTMLElement.prototype, 'hidePopover').mockImplementation(function (this: HTMLElement) {
+    if (this.ownerDocument === otherPage) this.style.display = 'none'
+    else hidePopover.call(this)
+  })
+  const other = s.mount(session, admission, otherPage.body)
+  const more = await within(other.container).findByRole('button', { name: '更多' })
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    await act(async () => {
+      for (let pass = 0; pass < 3; pass++) {
+        const callbacks = [...frames.values()]; frames.clear()
+        callbacks.forEach(callback => callback(performance.now() + pass * 16))
+      }
+      await vi.runOnlyPendingTimersAsync()
+    })
+  } finally { vi.useRealTimers() }
+  // 独立页面共用业务存储，不共用 document 的模态隔离与 Portal 容器。
+  expect(other.container.closest('[inert]')).toBeNull()
+  fireEvent.click(more)
+  fireEvent.click(within(otherPage.body).getByRole('menuitem', { name: '多选取消申请' }))
   fireEvent.click(within(other.container).getByRole('checkbox', { name: '选择取消申请：合成检验项目2' }))
+  expect(dialog.textContent).not.toContain('合成检验项目2')
   await user.click(within(dialog).getByRole('button', { name: '确认取消申请' }))
   expect(await within(dialog).findByText('申请内容、状态或所选清单已变化；请返回逐项重新核对，本次未发送。')).toBeDefined()
   expect(s.posts).toHaveLength(0); first.unmount(); other.unmount()
