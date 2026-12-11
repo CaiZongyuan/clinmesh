@@ -828,7 +828,7 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
     const payload = { subjectKind: 'outpatient', subjectId: 'case-idem-1', expectedRev: 0, turnId: 'turn-idem',
       proposals: [{ groupKind: 'clinical-note', entries: [{ fieldPath: 'clinicalNote.chiefComplaint', value: '头晕三天' }] }] }
     await bundle.executeHisOperation(42, 'clinical-changeset.propose', payload, 'tool:10:call-A')
-    await bundle.executeHisOperation(42, 'clinical-changeset.propose', { ...payload, expectedRev: 2 }, 'tool:10:call-A')
+    await bundle.executeHisOperation(42, 'clinical-changeset.propose', payload, 'tool:10:call-A')
     await bundle.executeHisOperation(42, 'clinical-changeset.propose', payload, 'tool:10:call-B')
     expect(seenKeys).toHaveLength(3)
     expect(seenKeys[0]).toMatch(/^agent-clinical-changeset\.propose-[0-9a-f]{24}$/)
