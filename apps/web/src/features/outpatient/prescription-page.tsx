@@ -935,7 +935,7 @@ export function PrescriptionPage({
 
   const pendingPrescriptionSection = mode !== 'prescription' || noMedicationConclusion !== undefined ? null : (
     <section aria-label={zh ? '待签批处方清单' : 'Pending prescription items'} className="flex min-w-0 flex-col gap-2.5">
-      {resolvedReferences.error === null ? null : <Alert variant="destructive"><AlertDescription>{zh ? '药品资料读取失败，请重试后核对。' : 'Medication details could not be loaded.'}<Button data-agent-responsibility="" type="button" size="xs" variant="outline" onClick={resolvedReferences.retry}>{zh ? '重试读取药品资料' : 'Retry medication details'}</Button></AlertDescription></Alert>}
+      {resolvedReferences.error === null ? null : <Alert variant="destructive"><AlertDescription>{zh ? '药品资料读取失败，请重试后核对。' : 'Medication details could not be loaded.'}<Button type="button" size="xs" variant="outline" onClick={resolvedReferences.retry}>{zh ? '重试读取药品资料' : 'Retry medication details'}</Button></AlertDescription></Alert>}
       {!readOnly && rxGroup !== undefined && rxUnadoptedCount > 0 ? (
         <SectionDraftToolbar
           disabled={readOnly}

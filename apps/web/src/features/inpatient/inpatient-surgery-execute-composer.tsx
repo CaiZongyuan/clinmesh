@@ -37,7 +37,7 @@ const draftSchema = z.object({ procedureId: z.string(), procedureVersion: z.numb
 }).strict()
 type Discard = { kind: 'clear' } | { kind: 'remove'; id: string; display: string }
 
-export function SurgeryExecuteComposer({ admission, session, request, catalog, reservations, planBasis, primaryLinkedNursingServiceId, dataReady, onRetry, locale, write, open, focused, onOpenChange, returnFocus }: {
+export function SurgeryExecuteComposer({ admission, session, request, catalog, reservations, planBasis, primaryLinkedNursingServiceId, dataReady, onRetry: onReloadSurgeryRecords, locale, write, open, focused, onOpenChange, returnFocus }: {
   admission: InpatientAdmission; session: SessionContext; request: Request; catalog: Catalog | undefined; reservations: InpatientMaterialReservation[];
   planBasis?: InpatientMaterialPlanBasis | undefined; primaryLinkedNursingServiceId?: string | undefined;
   locale: WorkspaceLocale; write: ReturnType<typeof useInpatientWriteIntent>; open: boolean; focused: boolean;
@@ -129,7 +129,7 @@ export function SurgeryExecuteComposer({ admission, session, request, catalog, r
               <FieldDescription>{procedureValid ? isSamePlannedProcedure(actual, plannedProcedure) ? t('默认与计划术式相同', 'Defaults to the planned procedure') : t(`与计划不同（计划：${plannedProcedure.coding.display}）；DRG 预分组按实际术式重算`, `Differs from the planned procedure; DRG uses the performed procedure`) : t('实际术式目录未加载或已变化，请重新选择并核对', 'Procedure catalog is unavailable or changed; review and select again')}</FieldDescription>
               {actual && !procedureValid ? <Button type="button" variant="outline" onClick={() => draft.save({ ...value, procedureVersion: actual.version })}>{t('重新核对术式', 'Review procedure again')}</Button> : null}
             </Field>
-            {!dataReady ? <Alert><AlertDescription>{t('手术资料正在加载或读取失败，暂不能提交；已有输入保留。', 'Surgery data is loading or unavailable. Submission is blocked and input is retained.')}<Button data-agent-responsibility="" type="button" variant="outline" size="sm" onClick={onRetry}>{t('重试手术资料', 'Retry surgery records')}</Button></AlertDescription></Alert> : null}
+            {!dataReady ? <Alert><AlertDescription>{t('手术资料正在加载或读取失败，暂不能提交；已有输入保留。', 'Surgery data is loading or unavailable. Submission is blocked and input is retained.')}<Button type="button" variant="outline" size="sm" onClick={onReloadSurgeryRecords}>{t('重试手术资料', 'Retry surgery records')}</Button></AlertDescription></Alert> : null}
             <div className="grid min-w-0 flex-none gap-4 @min-[38rem]/surgery-execute:grid-cols-2">
               <section aria-label={t('手术耗材目录', 'Surgical material catalog')} className="flex h-[22rem] min-h-0 min-w-0 flex-col gap-3 overflow-hidden">
                 <Field className="shrink-0"><FieldLabel htmlFor={`execute-search-${request.id}`}>{t('搜索手术耗材', 'Search surgical materials')}</FieldLabel><Input id={`execute-search-${request.id}`} value={search} onChange={event => { setSearch(event.currentTarget.value); setPage(0) }} /></Field>

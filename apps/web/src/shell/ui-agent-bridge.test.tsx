@@ -7,7 +7,9 @@ import { Field, FieldLabel } from '@clinmesh/ui/components/field'
 import { Input } from '@clinmesh/ui/components/input'
 import { Tabs, TabsList, TabsTrigger } from '@clinmesh/ui/components/tabs'
 import { Textarea } from '@clinmesh/ui/components/textarea'
+import { ToggleGroup, ToggleGroupItem } from '@clinmesh/ui/components/toggle-group'
 import { withSource } from '@clinmesh/ui/lib/ui-sdk-bridge'
+import userEvent from '@testing-library/user-event'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { AgentAction } from '@ui-sdk/react/agent'
 import { useState } from 'react'
@@ -76,6 +78,57 @@ afterAll(() => {
 })
 
 describe('ui-agent-bridge WebMCP confirmation gate', () => {
+  it.each(['direct-toggle', 'webmcp-toggle', 'direct-setPressed', 'webmcp-setPressed', 'navigate'] as const)('真实医嘱时效在 %s 路径拒绝代填且零编辑请求，人工仍可保存', async path => {
+    const { mountSingleTrack, cleanupSingleTrack } = await import('../features/inpatient/inpatient-single-track.fixture.tsx')
+    const state = mountSingleTrack('orders', { medicationCatalog: true, diagnosed: true }), user = userEvent.setup()
+    try {
+      await user.click(await screen.findByRole('button', { name: '开立医嘱' }))
+      await user.type(screen.getByRole('textbox', { name: '医嘱项目' }), '合成药品')
+      await user.click(await screen.findByRole('button', { name: '选择合成药品' }))
+      await user.click(screen.getByRole('button', { name: '完成选择' }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      const temporary = await screen.findByRole('button', { name: '临时' })
+      await waitFor(() => expect(temporary).toHaveProperty('disabled', false))
+      const group = bridge.snapshot().find(item => item.component === 'toggle' && item.label === '医嘱时效')!
+      expect(group).toBeDefined()
+      const writes = state.posts.length
+      bridge.setConfirmPolicy('allow')
+      const steps = [{ ref: path.endsWith('setPressed') ? '临时' : group.ref, action: path.endsWith('setPressed') ? 'setPressed' : 'toggle', args: path.endsWith('setPressed') ? [true] : ['temporary'] }]
+      const result = path === 'navigate' ? await bridge.navigate('临时') : path.startsWith('webmcp')
+        ? await captured.tools.get('act')!.execute({ steps }) as { ok: boolean }
+        : (await bridge.act({ steps })).result
+      expect(result.ok).toBe(false)
+      expect(state.posts).toHaveLength(writes)
+      expect(state.readChangeset()?.groups[0]?.payload.duration).toBe('long')
+      expect(temporary.getAttribute('aria-pressed')).toBe('false')
+      await user.click(temporary)
+      await waitFor(() => expect(state.readChangeset()?.groups[0]?.payload.duration).toBe('temporary'))
+      expect(state.posts).toHaveLength(writes + 1)
+    } finally { cleanupSingleTrack() }
+  })
+
+  it.each(['direct-toggle', 'webmcp-toggle', 'direct-setPressed', 'webmcp-setPressed', 'navigate'] as const)('单轨中未标记的临床 ToggleGroup 在 %s 路径也拒绝修改，保留辅助切换', async path => {
+    const changed = vi.fn(), filtered = vi.fn()
+    render(<main data-agent-single-track="true"><ToggleGroup aria-label="临床时效" defaultValue={['long']} onValueChange={changed}>
+      <ToggleGroupItem value="long">长期</ToggleGroupItem><ToggleGroupItem value="temporary">临时</ToggleGroupItem>
+    </ToggleGroup><section data-agent-search="true"><ToggleGroup aria-label="目录筛选" defaultValue={['all']} onValueChange={filtered}>
+      <ToggleGroupItem value="all">全部项目</ToggleGroupItem><ToggleGroupItem value="available">可用项目</ToggleGroupItem>
+    </ToggleGroup></section></main>)
+    const clinicalRef = bridge.snapshot().find(item => item.component === 'toggle' && item.label === '临床时效')!.ref
+    const pressed = path.endsWith('setPressed')
+    const input = { steps: [{ ref: pressed ? '临时' : clinicalRef, action: pressed ? 'setPressed' : 'toggle', args: pressed ? [true] : ['temporary'] }] }
+    const denied = path === 'navigate' ? await bridge.navigate('临时') : path.startsWith('webmcp')
+      ? await captured.tools.get('act')!.execute(input) as { ok: boolean } : (await bridge.act(input)).result
+    expect(denied.ok).toBe(false)
+    expect(changed).not.toHaveBeenCalled()
+    const safeRef = bridge.snapshot().find(item => item.component === 'toggle' && item.label === '目录筛选')!.ref
+    const safeInput = { steps: [{ ref: pressed ? '可用项目' : safeRef, action: pressed ? 'setPressed' : 'toggle', args: pressed ? [true] : ['available'] }] }
+    const allowed = path === 'navigate' ? await bridge.navigate('可用项目') : path.startsWith('webmcp')
+      ? await captured.tools.get('act')!.execute(safeInput) as { ok: boolean } : (await bridge.act(safeInput)).result
+    expect(allowed.ok).toBe(true)
+    expect(filtered).toHaveBeenCalledTimes(1)
+  })
+
   it.each(['direct', 'webmcp'] as const)('父组件代理的等价标签在 %s 路径拒绝责任按钮，保留只读按钮', async path => {
     const submit = vi.fn(), read = vi.fn()
     render(<main><Collapsible defaultOpen><CollapsibleTrigger>操作面板</CollapsibleTrigger><CollapsiblePanel>

@@ -106,7 +106,7 @@ export function SectionDraftToolbar({
         {zh ? '全部采纳' : 'Adopt all'}
       </Button>
       {latestTurnId !== undefined ? (
-        <Button
+        <Button agentResponsibility
           disabled={disabled || pending}
           onClick={() => onUndoTurn(latestTurnId)}
           size="xs"
@@ -198,7 +198,7 @@ export function InlineDraftFieldWrapper({
           >
             <CheckIcon aria-hidden="true" className="size-3.5 text-success" />
           </Button>
-          <Button
+          <Button agentResponsibility
             aria-label={zh ? '丢弃' : 'Dismiss'}
             disabled={pending}
             onClick={() => onDismissDraft(resolution.draft.draftId)}
@@ -258,7 +258,7 @@ export function InlineDraftFieldWrapper({
               </div>
               <ClinicalFieldIssueList issues={resolution.issues} locale={locale} stale={resolution.stale} />
               <div className="flex flex-wrap items-center justify-end gap-1.5">
-                <Button
+                <Button agentResponsibility
                   disabled={pending}
                   onClick={() => {
                     setComparisonOpen(false)
@@ -270,7 +270,7 @@ export function InlineDraftFieldWrapper({
                 >
                   {zh ? '替换' : 'Replace'}
                 </Button>
-                {allowAppend ? <Button
+                {allowAppend ? <Button agentResponsibility
                   disabled={pending}
                   onClick={() => {
                     setComparisonOpen(false)
@@ -282,7 +282,7 @@ export function InlineDraftFieldWrapper({
                 >
                   {zh ? '追加' : 'Append'}
                 </Button> : null}
-                <Button
+                <Button agentResponsibility
                   disabled={pending}
                   onClick={() => {
                     setComparisonOpen(false)
@@ -383,7 +383,7 @@ export function InlineDraftListRow({
                 </Button>
               ) : null}
               {onDismiss !== undefined ? (
-                <Button
+                <Button agentResponsibility
                   aria-label={zh ? '丢弃' : 'Dismiss'}
                   disabled={pending}
                   onClick={onDismiss}

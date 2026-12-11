@@ -136,9 +136,11 @@ export function scanUiConsistencySource(relPath: string, raw: string): UiConsist
             || (attr.name.getText(source) === 'variant' && attr.initializer?.getText(source) === '"destructive"'))
           const handlerText = attrs.filter(attr => ['onClick', 'onSelect'].includes(attr.name.getText(source))).map(attr => attr.initializer?.getText(source) ?? '').join(' ')
           const writesState = /\b(?:edit|save|adopt|dismiss|recover)Mutation\.mutate(?:Async)?\s*\(|\bact\s*\([^)]*,\s*['"](?:recheck|in-progress|dismiss)['"]/.test(handlerText)
+            || /\bon(?:Adopt(?:All|Fill)?|UndoTurn|ReplaceWithSuggestion|AppendSuggestion|DismissDraft)\b/.test(handlerText)
+            || (relPath === 'apps/web/src/features/clinical-proposal/inline-draft-controls.tsx' && /\bonDismiss\b/.test(handlerText))
           const auxiliary = !writesState && (/多选|全选|选择签批|去签署|去确认|先处理未完成签批|待批准/.test(text)
             || (/setAttempt\(|setShowUnavailable\(|onSelectCall|onNavigateSection|onOpenStage|setOpen\(true\)/.test(handlerText) && !/mutate|submit|execute|confirm|approve|\.run\(/i.test(handlerText))
-            || (/refetch|\.reload|search\.onSearch/.test(handlerText) && !/mutate|\.run\(|save|submit/i.test(handlerText)))
+            || (/refetch|\.reload|search\.onSearch|\bonReload(?:Catalog|Scores|SurgeryRecords)\b|resolvedReferences\.retry/.test(handlerText) && !/mutate|\.run\(|save|submit/i.test(handlerText)))
           if (!auxiliary && (has('onClick') || has('onSelect')) && (writesState || /提交|签署|签批|确认|作废|发送|批准|采纳|开立|停嘱|取消申请|重试|批量执行/.test(text))
             && !marked('agentResponsibility') && !marked('data-agent-responsibility') && !marked('data-agent-confirm') && !(has('aria-haspopup') && !/mutate|submit|execute|confirm|approve|\.run\(/i.test(handlerText)) && !autoMarked) {
             violations.push({ file: relPath, line: source.getLineAndCharacterOfPosition(opening.getStart(source)).line + 1,

@@ -16,6 +16,7 @@ import {
 } from './clinical-scores-panel.tsx'
 import { PatientVitals } from '../outpatient/patient-summary.tsx'
 import type { useInpatientWriteIntent } from '../../shell/inpatient-write-intent.ts'
+import { clinmeshUiAgentBridge } from '../../shell/ui-agent-bridge.ts'
 import { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
 
 afterEach(() => {
@@ -33,6 +34,25 @@ async function chooseSelectOption(
 }
 
 describe('ClinicalScoresPanel disclosures', () => {
+  it('助手可在评分读取失败后重读，所有请求均只读', async () => {
+    const requests: string[] = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+      requests.push(init?.method ?? 'GET')
+      return Response.json({ error: { code: 'OFFLINE', message: '评分暂不可读' } }, { status: 503 })
+    })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const view = render(<QueryClientProvider client={client}><OutpatientClinicalScoresDisclosure caseId="retry-case" clinicalRevision="1" encounterId="retry-encounter" encounterVersion="1" locale="zh-CN" readOnly scope="retry" /></QueryClientProvider>)
+    try {
+      const details = screen.getByText('专病风险评估与临床评分').closest('details')!
+      details.open = true
+      fireEvent(details, new Event('toggle'))
+      await screen.findByRole('button', { name: '重试' })
+      expect(requests).toEqual(['GET'])
+      expect((await clinmeshUiAgentBridge.act({ steps: [{ ref: '重试', action: 'press' }] })).result.ok).toBe(true)
+      await waitFor(() => expect(requests).toEqual(['GET', 'GET']))
+    } finally { view.unmount(); client.clear() }
+  })
+
   it.each(['outpatient', 'inpatient'] as const)('%s：不详保存回显，远端更新保留未提交的不详草稿', async kind => {
     const record = clinicalRiskAssessmentRecordSchema.parse({
       effectiveStSegmentDeviation: null, observationId: null, observationVersion: null, provenanceId: null,

@@ -153,7 +153,7 @@ function InpatientDraftField({ id, field, group, target, preview, locale, disabl
   const validation = schema.safeParse(Object.fromEntries(Object.entries(values).filter(([, value]) => value !== '' && value !== undefined)))
   const errors = validation.success ? [] : validation.error.issues.map(issue => ({ message: `${field.label}：${issue.message}` }))
   const invalid = errors.length > 0, errorId = `${id}-error`
-  const accessibility = { 'aria-invalid': invalid, 'aria-describedby': invalid ? errorId : undefined }
+  const accessibility = { 'data-agent-responsibility': '', 'aria-invalid': invalid, 'aria-describedby': invalid ? errorId : undefined }
   const props = { id, disabled, ...accessibility, value: currentValue, onBlur: () => { void flush().catch(() => {}) },
     onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => change(event.currentTarget.value, false) }
   const input = field.presentation === 'toggle' && field.options ? <ToggleGroup id={id} aria-label={field.label} {...accessibility} disabled={disabled} value={currentValue ? [currentValue] : []} onValueChange={values => { if (values[0]) change(values[0], true) }}>{field.options.map(item => <ToggleGroupItem key={item.value} value={item.value}>{item.label}</ToggleGroupItem>)}</ToggleGroup>

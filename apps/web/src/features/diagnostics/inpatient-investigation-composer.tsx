@@ -30,7 +30,7 @@ function nonOverlapping(items: readonly CatalogItem[], covered: readonly Catalog
   return items.filter(item => accepted.has(item.id))
 }
 
-export function InpatientInvestigationComposer({ open, onOpenChange, items, surgeries = [], locale, disabled, loading, error, onReload, admissionId, defaultSurgeryExecutionId }: {
+export function InpatientInvestigationComposer({ open, onOpenChange, items, surgeries = [], locale, disabled, loading, error, onReload: onReloadCatalog, admissionId, defaultSurgeryExecutionId }: {
   open: boolean; onOpenChange(open: boolean): void; items: readonly CatalogItem[]; surgeries?: readonly Surgery[]; locale: WorkspaceLocale
   disabled: boolean; loading: boolean; error?: string | undefined; onReload(): void
   admissionId: string; defaultSurgeryExecutionId?: string | undefined
@@ -67,7 +67,7 @@ export function InpatientInvestigationComposer({ open, onOpenChange, items, surg
   ]
   return <Dialog open={open} pending={controller?.editMutation.isPending ?? false} onOpenChange={onOpenChange}><DialogContent className="flex h-[min(760px,calc(100svh-2.5rem))] flex-col sm:max-w-5xl">
     <DialogHeader><DialogTitle>{t('开立住院检查', 'Order inpatient investigation')}</DialogTitle></DialogHeader>
-    <Button variant="outline" size="sm" disabled={loading} onClick={onReload}>{t('刷新目录', 'Refresh catalog')}</Button>
+    <Button variant="outline" size="sm" disabled={loading} onClick={onReloadCatalog}>{t('刷新目录', 'Refresh catalog')}</Button>
     <ToggleGroup aria-label={t('检查类别', 'Investigation category')} value={[kind]} onValueChange={values => { const next = values[0]; if (next === 'laboratory' || next === 'examination' || next === 'imaging') { setKind(next); setPage(0); setQuery('') } }}>
       <ToggleGroupItem value="laboratory">{t('检验', 'Laboratory')}</ToggleGroupItem><ToggleGroupItem value="examination">{t('功能检查', 'Functional examination')}</ToggleGroupItem><ToggleGroupItem value="imaging">{t('检查', 'Imaging')}</ToggleGroupItem>
     </ToggleGroup>
@@ -85,7 +85,7 @@ export function InpatientInvestigationComposer({ open, onOpenChange, items, surg
       {pages > 1 ? <div className="flex justify-between"><Button disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>{t('上一页', 'Previous')}</Button><span>{currentPage + 1}/{pages}</span><Button disabled={currentPage + 1 === pages} onClick={() => setPage(currentPage + 1)}>{t('下一页', 'Next')}</Button></div> : null}
     </div>}><div className="flex flex-col gap-3"><OrderSetSelectorBar draftDestination="changeset" disabled={locked} excludeKinds={['medication']} itemKinds={['laboratory', 'examination']} locale={locale} target={{ scope: 'inpatient', admissionId, ...(defaultSurgeryExecutionId ? { surgeryExecutionId: defaultSurgeryExecutionId } : {}) }} onApply={async (draft, options) => controller ? applyInpatientOrderSet(controller, draft, { surgeryExecutionId: defaultSurgeryExecutionId, reviewedKeys: options?.reviewedKeys }) : { addedCount: 0, reviewCount: 0 }} />
       <InpatientInvestigationDrafts items={items} surgeries={surgeries} locale={locale} disabled={disabled} surgeryExecutionId={defaultSurgeryExecutionId} /></div></OrderComposerLayout>
-    {notice || error ? <Alert variant="destructive"><AlertDescription>{notice || error}<Button data-agent-responsibility="" onClick={onReload}>{t('重试加载', 'Retry loading')}</Button></AlertDescription></Alert> : null}
+    {notice || error ? <Alert variant="destructive"><AlertDescription>{notice || error}<Button onClick={onReloadCatalog}>{t('重试加载', 'Retry loading')}</Button></AlertDescription></Alert> : null}
     <OrderComposerFooter><DialogClose render={<Button variant="outline" />}>{t('完成选择', 'Done')}</DialogClose></OrderComposerFooter>
   </DialogContent></Dialog>
 }

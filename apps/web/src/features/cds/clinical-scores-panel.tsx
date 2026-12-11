@@ -98,7 +98,7 @@ function ClinicalScoresBody({
   loading,
   locale,
   onClearSaveError,
-  onRetry,
+  onRetry: onReloadScores,
   onSaveRisk,
   riskRecord,
   savingRisk,
@@ -162,7 +162,7 @@ function ClinicalScoresBody({
         <Alert variant="destructive">
           <AlertDescription className="flex flex-wrap items-center gap-2">
             <span>{getWorkspaceErrorMessage(error, messages)}</span>
-            <Button data-agent-responsibility="" onClick={onRetry} size="sm" type="button" variant="outline">{t('重试', 'Retry')}</Button>
+            <Button onClick={onReloadScores} size="sm" type="button" variant="outline">{t('重试', 'Retry')}</Button>
           </AlertDescription>
         </Alert>
       ) : null}
@@ -170,7 +170,7 @@ function ClinicalScoresBody({
       <div className="flex flex-col gap-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="font-medium">{t('六项确定性临床评分', 'Deterministic clinical scores')}</span>
-          <Button disabled={loading} onClick={onRetry} size="sm" type="button" variant="ghost">{t('刷新评分', 'Refresh scores')}</Button>
+          <Button disabled={loading} onClick={onReloadScores} size="sm" type="button" variant="ghost">{t('刷新评分', 'Refresh scores')}</Button>
         </div>
         {bundle === undefined ? (
           <p className="text-muted-foreground">{loading ? t('正在读取客观记录并计算…', 'Evaluating from recorded clinical data…') : t('展开后按已记录指标实时计算。', 'Computed from recorded clinical indicators.')}</p>

@@ -402,13 +402,22 @@ type ResponsibilityAction = Pick<AgentAction, 'ref' | 'action'> & {
 }
 
 function isSearchField(element: Element | null): boolean {
-  return element?.matches('input[type="search"], [role="searchbox"], [data-agent-search]') === true
-    || (element?.matches('input') === true && /搜索|检索|search/i.test(element.getAttribute('placeholder') ?? element.getAttribute('aria-label') ?? ''))
+  return element !== null && (element.closest('[data-agent-search]') !== null
+    || element.matches('input[type="search"], [role="searchbox"]')
+    || (element.matches('input') && /搜索|检索|search/i.test(element.getAttribute('placeholder') ?? element.getAttribute('aria-label') ?? '')))
+}
+
+function clinicalEditTarget(element: HTMLElement | null, step?: ResponsibilityAction): HTMLElement | null {
+  if (element === null) return null
+  const field = element.closest<HTMLElement>('input, textarea, select, [role="combobox"], [role="checkbox"], [role="switch"], [role="radio"], [role="radiogroup"], [role="slider"], [role="spinbutton"], [data-slot="toggle"], [data-slot="toggle-group"]')
+  if (field === null || isSearchField(field)) return null
+  return isElementOnSingleTrackSurface(field) || isPhysicalExamFieldTarget(step?.ref ?? '', step?.label ?? field.getAttribute('aria-label') ?? undefined) ? field : null
 }
 
 function blockResponsibility(element: HTMLElement | null, step?: ResponsibilityAction): boolean {
   const submitAction = step !== undefined && (/submit|requestSubmit|key|enter/i.test(step.action) || step.args?.some(arg => typeof arg === 'string' && /^(Enter|Return|Space| )$/.test(arg)))
   const target = responsibilityTarget(element)
+    ?? clinicalEditTarget(element, step)
     ?? (submitAction ? element?.closest('form')?.querySelector<HTMLElement>('[type="submit"], [data-agent-responsibility], [data-agent-confirm]') : null)
   if (target === null || target === undefined) {
     if (!step?.confirm && !submitAction) return false
@@ -425,12 +434,6 @@ async function handleAllow(step: AgentAction, { signal, targets }: { signal: Abo
   if (signal.aborted || targets.length === 0) return false
   if (targets.some(target => blockResponsibility(target, step))) return false
   const target = targets.find(element => element.matches('input, textarea, select')) ?? targets[0]!
-  if (step.action === 'setValue' || step.action === 'setChecked' || step.action === 'clear') {
-    const matched = agent.snapshot().find(c => c.ref === step.ref || c.label === step.ref)
-    if (matched?.component !== 'tabs' && !isSearchField(target)) {
-      if (isPhysicalExamFieldTarget(step.ref, step.label ?? matched?.label) || isElementOnSingleTrackSurface(target)) return false
-    }
-  }
   highlightAgentTarget(target)
   return true
 }
@@ -612,16 +615,6 @@ export const clinmeshUiAgentBridge: ClinMeshUiAgentBridge = {
         }
       }
       if (step.action === 'setValue' || step.action === 'setChecked' || step.action === 'clear') {
-        const isTabSwitch = directMatch?.component === 'tabs'
-        if (!isTabSwitch) {
-          const targetEl = this.findTargetElement(step.ref)
-          if (
-            !isSearchField(targetEl) && (isPhysicalExamFieldTarget(step.ref, directMatch?.label)
-            || isElementOnSingleTrackSurface(targetEl))
-          ) {
-            continue
-          }
-        }
         if (protect) {
           const conflict = isStepTargetingHumanEdit(step.ref, snap)
           if (conflict !== null) {
@@ -684,7 +677,9 @@ export const clinmeshUiAgentBridge: ClinMeshUiAgentBridge = {
         })
         continue
       }
-      if (blockResponsibility(targetEl) || isSubmitControlTarget(targetEl, matchedComp)) {
+      const responsibility = responsibilityTarget(targetEl)
+      if (responsibility !== null || isSubmitControlTarget(targetEl, matchedComp)) {
+        highlightAgentTarget(responsibility ?? targetEl)
         blockedBoundary.push({
           ref: item.ref,
           code: 'FORM_AUTOFILL_SUBMIT_CONTROL_FORBIDDEN',

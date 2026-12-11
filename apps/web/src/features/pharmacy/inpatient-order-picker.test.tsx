@@ -11,6 +11,24 @@ import { cleanupSingleTrack, mountSingleTrack } from '../inpatient/inpatient-sin
 const service = { id: 'service-example', display: '合成护理项目', version: 1, priceFen: 500, unit: '次' }
 afterEach(cleanupSingleTrack)
 
+it.each(['orders', 'investigations'] as const)('助手可重读%s目录加载失败，不触发编辑请求', async page => {
+  const suffix = page === 'orders' ? '/clinical-catalog' : '/investigation-catalog'
+  let reads = 0
+  const state = mountSingleTrack(page, { medicationCatalog: true, diagnosed: true, onRequest: async (path, init) => {
+    if (!path.endsWith(suffix)) return undefined
+    expect(init?.method ?? 'GET').toBe('GET')
+    reads++
+    return reads === 1 ? Response.json({ error: { code: 'OFFLINE', message: '目录暂不可读' } }, { status: 503 }) : undefined
+  } })
+  await userEvent.click(await screen.findByRole('button', { name: page === 'orders' ? '开立医嘱' : '开立住院检查' }))
+  await screen.findByRole('button', { name: '重试加载' })
+  expect((await clinmeshUiAgentBridge.act({ steps: [{ ref: '重试加载', action: 'press' }] })).result.ok).toBe(true)
+  await waitFor(() => expect(screen.queryByRole('button', { name: '重试加载' })).toBeNull())
+  expect(reads).toBe(2)
+  expect(state.posts).toEqual([])
+  expect(state.readChangeset()).toBeNull()
+})
+
 it('助手不能丢弃真实服务端草稿，人工仍可丢弃且仅产生一次写入', async () => {
   const state = mountSingleTrack('orders', { medicationCatalog: true, diagnosed: true }), user = userEvent.setup()
   await user.click(await screen.findByRole('button', { name: '开立医嘱' }))

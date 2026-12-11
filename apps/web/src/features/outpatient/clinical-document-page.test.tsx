@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, render as renderComponent, screen, within } from '@testing-library/react'
+import { cleanup, render as renderComponent, screen, waitFor, within } from '@testing-library/react'
+import { clinmeshUiAgentBridge } from '../../shell/ui-agent-bridge.ts'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactElement } from 'react'
 import userEvent from '@testing-library/user-event'
@@ -39,6 +40,11 @@ const content: ClinicalDocumentContent = {
   familyHistory: '父亲患高血压。', allergyHistory: '无已知过敏。', physicalExamination: '查体正常。',
   menstrualHistory: '患者自述月经规律。', obstetricHistory: '患者自述从未妊娠。',
   auxiliaryExamination: '暂无检查。', assessment: '初步评估。', disposition: '门诊随访。', followUp: '加重及时就诊。',
+}
+const blankDocument: ClinicalDocumentContent = {
+  chiefComplaint: '', historyOfPresentIllness: '', priorMedicalHistory: '', familyHistory: '',
+  allergyHistory: '', menstrualHistory: '', obstetricHistory: '', physicalExamination: '',
+  auxiliaryExamination: '', assessment: '', disposition: '', followUp: '',
 }
 const signed = (revisionNumber: number) => ({
   bundleId: `bundle-${revisionNumber}`, compositionId: `composition-${revisionNumber}`, compositionVersion: '1',
@@ -246,11 +252,8 @@ it('merges collapsed reproductive history fields without duplicate labels, resto
   }))
 })
 
-it('writes in-progress single-track edits to clinical-note changeset, handles assistant fills/suggestions and blocks non-allowed physicalExamination writes (B5)', async () => {
-  const user = userEvent.setup()
-  const { props } = setup()
-  const recorder = { current: null as OutpatientChangesetTestRecorder | null }
-  const initialChangeset: ClinicalChangesetView = {
+function assistantNoteChangeset(): ClinicalChangesetView {
+  return {
     changesetId: 'cs-synthetic-case',
     patientId: 'patient',
     subjectKind: 'outpatient',
@@ -339,17 +342,49 @@ it('writes in-progress single-track edits to clinical-note changeset, handles as
       updatedAt: '2026-12-09T10:00:00+08:00',
     }],
   }
+}
 
-  const emptyDoc: ClinicalDocumentContent = {
-    chiefComplaint: '', historyOfPresentIllness: '', priorMedicalHistory: '', familyHistory: '',
-    allergyHistory: '', menstrualHistory: '', obstetricHistory: '', physicalExamination: '',
-    auxiliaryExamination: '', assessment: '', disposition: '', followUp: '',
+it.each(['替换', '追加', '忽略', '撤销本轮', '丢弃'] as const)('真实病历草稿的%s由本人操作，助手展开建议后仍不能写入或丢弃', async action => {
+  const { props } = setup(), recorder = { current: null as OutpatientChangesetTestRecorder | null }
+  render(<ClinicalDocumentPage {...props} detail={{ ...inProgressDetail, clinicalDocument: { signed: [] } }} workingDocument={blankDocument} />,
+    { initialChangeset: assistantNoteChangeset(), recorder })
+  if (['替换', '追加', '忽略'].includes(action)) {
+    expect((await clinmeshUiAgentBridge.act({ steps: [{ ref: '有补充建议 · 查看', action: 'press' }] })).result.ok).toBe(true)
+    expect(screen.getByText('补充主诉建议：发热伴咳嗽 2 天。')).toBeTruthy()
   }
+  const button = screen.getByRole('button', { name: action })
+  const before = structuredClone(recorder.current!.getChangeset())
+  const result = await clinmeshUiAgentBridge.act({ steps: [{ ref: action, action: 'press' }] })
+  expect(result.result.ok).toBe(false)
+  expect(recorder.current!.edits).toEqual([])
+  expect(recorder.current!.adoptions).toEqual([])
+  expect(recorder.current!.dismissals).toEqual([])
+  expect(recorder.current!.getChangeset()).toEqual(before)
+  expect(button.getAttribute('data-agent-highlight')).toBe('true')
+  await userEvent.click(button)
+  if (action === '替换' || action === '追加') {
+    const expected = `${action === '追加' ? '医生已写主诉。\n' : ''}补充主诉建议：发热伴咳嗽 2 天。`
+    await waitFor(() => expect(recorder.current!.getChangeset()?.groups[0]?.payload.chiefComplaint).toBe(expected))
+    expect(recorder.current!.edits).toHaveLength(1)
+    expect(recorder.current!.dismissals).toEqual([])
+  } else {
+    await waitFor(() => expect(recorder.current!.dismissals).toEqual([action === '撤销本轮'
+      ? { mode: 'turn', turnId: 'turn-1' }
+      : { mode: 'entries', draftIds: [action === '忽略' ? 'd-suggest-cc' : 'd-fill-hpi'] }]))
+    expect(recorder.current!.edits).toEqual([])
+  }
+})
+
+it('writes in-progress single-track edits to clinical-note changeset, handles assistant fills/suggestions and blocks non-allowed physicalExamination writes (B5)', async () => {
+  const user = userEvent.setup()
+  const { props } = setup()
+  const recorder = { current: null as OutpatientChangesetTestRecorder | null }
+  const initialChangeset = assistantNoteChangeset()
   render(
     <ClinicalDocumentPage
       {...props}
       detail={{ ...inProgressDetail, clinicalDocument: { signed: [] } }}
-      workingDocument={emptyDoc}
+      workingDocument={blankDocument}
     />,
     { initialChangeset, recorder },
   )

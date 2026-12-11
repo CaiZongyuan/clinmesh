@@ -41,6 +41,22 @@ describe('lint-ui-consistency core rules', () => {
     ]) expect(scanUiConsistencySource(path, source)).toEqual([])
   })
 
+  it('回调式采纳、替换、追加、丢弃和撤销本轮必须声明人工责任，纯建议展开与查询重读保留', () => {
+    const path = 'apps/web/src/features/clinical-proposal/inline-draft-controls.tsx'
+    for (const handler of [
+      'onAdoptAll', '() => onAdoptFill(draft, false)', '() => onUndoTurn(turnId)',
+      '() => onReplaceWithSuggestion(draft, text)', '() => onAppendSuggestion(draft, text)',
+      '() => onDismissDraft(draft.draftId)', 'onDismiss',
+    ]) {
+      expect(scanUiConsistencySource(path, `<Button onClick={${handler}}>继续</Button>`).map(v => v.rule)).toContain('missing-agent-responsibility')
+      expect(scanUiConsistencySource(path, `<Button agentResponsibility onClick={${handler}}>继续</Button>`)).toEqual([])
+    }
+    for (const handler of ['onReloadScores', 'onReloadCatalog', 'onReloadSurgeryRecords', 'resolvedReferences.retry']) {
+      expect(scanUiConsistencySource(path, `<Button onClick={${handler}}>重试</Button>`)).toEqual([])
+    }
+    expect(scanUiConsistencySource(path, '<Button onClick={() => setComparisonOpen(true)}>有补充建议 · 查看</Button>')).toEqual([])
+  })
+
   it('住院医生医嘱与出院源码禁止免责、仿真与内部编号文案，不扩大到护士工作面', () => {
     for (const path of ['apps/web/src/features/inpatient/inpatient-clinical.tsx', 'apps/web/src/features/inpatient/inpatient-discharge.tsx', 'apps/web/src/features/pharmacy/inpatient-order-composer.tsx']) {
       const violations = scanUiConsistencySource(path, '<p>仿真环境 · 合成价目 · 内部编号</p>')
