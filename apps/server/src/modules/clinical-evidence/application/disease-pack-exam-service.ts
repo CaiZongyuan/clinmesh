@@ -896,12 +896,13 @@ export class DiseasePackExamService {
   #evaluationRegistry(input: {
     packDir?: string | undefined
     packId?: string | undefined
+    packVersion?: string | undefined
   }): DiseasePackRegistry {
     const registry = this.#diseasePacks.registry.cloneForEvaluation()
     if (input.packDir !== undefined) {
       registry.loadDirectory(input.packDir)
     }
-    if (input.packId !== undefined && !registry.hasPack(input.packId)) {
+    if (input.packId !== undefined && !registry.hasPack(input.packId, input.packVersion)) {
       throw new DiseasePackRuntimeError('DISEASE_PACK_NOT_FOUND', `未注册专病包 ${input.packId}`, 404)
     }
     return registry

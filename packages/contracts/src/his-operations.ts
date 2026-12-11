@@ -3064,7 +3064,7 @@ const operationCliMetadataList = [
     requirements: { expectedVersions: false, idempotency: 'required' },
     risk: 'high-risk-write',
     roles: ['administrator'],
-    summary: '管理员人类提交受限 archiveBase64，依次校验归档、签名、实际平台及包/资料依赖、不可变版本与历史算子锁、真实制品考卷；先发布内容寻址资产，再原子登记版本/回执/审计，安装不启用；live 拒绝未签名，两个世界的错误或不受信签名均不降级。显式 optional 资料缺失写入 compatibility.missingOptionalDependencies，必需依赖缺失仍 PACK_INCOMPATIBLE；种子不冒充全量。PACK_ARCHIVE_REJECTED/PACK_SIGNATURE_INVALID/PACK_PUBLISHER_UNTRUSTED/PACK_INCOMPATIBLE/PACK_EXAM_FAILED 为 422；PACK_VERSION_CONTENT_CONFLICT/PACK_OPERATOR_VERSION_CONFLICT 为 409；先以原幂等键恢复回执，禁止换键重复提交；制品文件必须与数据库一同备份',
+    summary: '管理员人类提交受限 archiveBase64，依次校验归档、签名、实际平台及包/资料依赖、不可变版本与历史算子锁、真实制品考卷；先发布内容寻址资产，再原子登记版本/回执/审计，安装不启用；live 拒绝未签名，两个世界的错误或不受信签名均不降级。显式 optional 资料缺失写入 compatibility.missingOptionalDependencies，必需依赖缺失仍 PACK_INCOMPATIBLE；种子不冒充全量。PACK_ARCHIVE_REJECTED/PACK_SIGNATURE_INVALID/PACK_PUBLISHER_UNTRUSTED/PACK_INCOMPATIBLE/PACK_EXAM_FAILED 为 422；PACK_VERSION_CONTENT_CONFLICT/PACK_OPERATOR_VERSION_CONFLICT 为 409；安装重放及 `command receipt get` 均按工作区、原操作者和原管理员岗位跨 Epoch 恢复，禁止换键重复提交；制品文件必须与数据库一同备份',
     version: 2,
   },
   {
@@ -3094,7 +3094,7 @@ const operationCliMetadataList = [
     requirements: { expectedVersions: false, idempotency: 'none' },
     risk: 'read',
     roles: ['administrator'],
-    summary: '按 packId、packVersion、packDir 与 asOf 运行精确 v2 制品考卷：真实沙箱核对 operatorChecks 与全部公共陷阱，零模型调用，不安装或启用；报告 artifacts/contentHash、gateVersion 与 checks，仓库 sourceAudit/officialOperatorLocks/frozenBaseline 为 not-run，migrationDiffCount 和 activePacksRegressionPassed 为 null；缺算子预期返回 422 PACK_EXAM_FAILED，缺考场能力返回 EXAM_HARNESS_UNAVAILABLE/EXAM_SCORER_UNAVAILABLE；packDir 仅限随版本发布的包目录（400 PACK_DIR_NOT_ALLOWED），布局违规返回 422 PACK_ARCHIVE_REJECTED，checksums.json 或算子校验和/签名无效返回 422 PACK_SIGNATURE_INVALID',
+    summary: '按 packId、packVersion、packDir 与 asOf 运行精确 v2 制品考卷，已安装但尚未启用的精确版本也可读取：真实沙箱核对 operatorChecks 与全部公共陷阱，零模型调用，不安装或启用；报告 artifacts/contentHash、gateVersion 与 checks，仓库 sourceAudit/officialOperatorLocks/frozenBaseline 为 not-run，migrationDiffCount 和 activePacksRegressionPassed 为 null；缺算子预期返回 422 PACK_EXAM_FAILED，缺考场能力返回 EXAM_HARNESS_UNAVAILABLE/EXAM_SCORER_UNAVAILABLE；packDir 仅限随版本发布的包目录（400 PACK_DIR_NOT_ALLOWED），布局违规返回 422 PACK_ARCHIVE_REJECTED，checksums.json 或算子校验和/签名无效返回 422 PACK_SIGNATURE_INVALID',
     version: 2,
   },
   {

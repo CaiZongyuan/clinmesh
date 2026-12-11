@@ -106,6 +106,7 @@ export interface CreateClinicalEvidenceSelfAssembleModuleOptions {
   readonly diseasePackArtifactRoot?: string | undefined
   readonly diseasePackTrustStore?: DiseasePackTrustStore | undefined
   readonly baselineProvider?: DiseasePackGoldenBaselineProvider | undefined
+  readonly artifactExam?: Pick<DiseasePackExamService, 'runArtifactExam'> | undefined
   readonly createExamHarness?: EphemeralExamHarnessFactory | undefined
   readonly diseasePacks?: readonly unknown[] | undefined
   readonly diseasePackDirs?: readonly string[] | undefined
@@ -548,7 +549,7 @@ export function createClinicalEvidenceModule(
           tokenSecret: options.tokenSecret,
         })
         packInstall = new DiseasePackInstallService({
-          database, commands, registry: diseasePacks.registry, exam: diseasePackExam,
+          database, commands, registry: diseasePacks.registry, exam: options.artifactExam ?? diseasePackExam,
           artifactRoot: options.diseasePackArtifactRoot ?? join(dirname(database.databasePath), 'disease-pack-artifacts'),
           referenceData, trustStore: options.diseasePackTrustStore, now, guidelines: options.guidelines,
         })

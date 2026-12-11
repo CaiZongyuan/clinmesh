@@ -13,6 +13,7 @@ import {
   GUIDELINE_ANCHOR_FINGERPRINT_MANIFEST_PATH,
 } from './runtime-asset-paths.ts'
 import { createApp } from './app.ts'
+import { runDiseasePackArtifactExam } from './disease-pack-exam.ts'
 import { createEphemeralExamHarness } from './dsap-exam-harness.ts'
 import type { CustomMockResponder } from './infrastructure/agents/byok-provider-resolver.ts'
 import type { LocalCliProviderDiscoveryOptions } from './infrastructure/agents/local-cli-providers.ts'
@@ -1498,6 +1499,7 @@ async function bootClinMeshRuntime(
         createClinicalEvidenceModule({
           diseasePackArtifactRoot: join(resolvedRuntimeDataDir, 'disease-pack-artifacts'),
           ...(options.diseasePackTrustStore === undefined ? {} : { diseasePackTrustStore: options.diseasePackTrustStore }),
+          artifactExam: { runArtifactExam: runDiseasePackArtifactExam },
           createExamHarness: createEphemeralExamHarness,
           guidelineAnchorFingerprints,
           ...(options.diseasePacks === undefined ? {} : { diseasePacks: options.diseasePacks }),

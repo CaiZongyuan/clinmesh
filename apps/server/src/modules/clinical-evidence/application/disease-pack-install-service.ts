@@ -33,7 +33,7 @@ export class DiseasePackInstallService {
     database: ClinMeshDatabase
     commands: CommandExecutor
     registry: DiseasePackRegistry
-    exam: DiseasePackExamService
+    exam: Pick<DiseasePackExamService, 'runArtifactExam'>
     artifactRoot: string
     referenceData?: ReferenceDataService | undefined
     guidelines?: Pick<GuidelineCorpus, 'sources'> | undefined

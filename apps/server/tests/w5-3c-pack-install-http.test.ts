@@ -6,8 +6,12 @@ import { existsSync } from 'node:fs'
 import { create as createTar } from 'tar'
 import { afterEach, describe, expect, it } from 'vitest'
 import { z } from 'zod'
+import { adminDiseasePackInstallResponseSchema, adminDiseasePackVersionsResponseSchema } from '@clinmesh/contracts/disease-pack'
+import { dsapExamRunResponseSchema } from '@clinmesh/contracts/disease-pack-exam'
+import { commandResponseSchema, scenarioCommandResponseSchema } from '@clinmesh/contracts/his'
+import { commandReceiptLookupSchema } from '@clinmesh/contracts/his-operations-runtime'
 import { serializeDiseasePackSigningPayload } from '@clinmesh/core/disease-pack'
-import { assembleDiseasePackArtifact, CLINICAL_EVIDENCE_PORT, ClinicalEvidenceService, DiseasePackInstallService, DiseasePackRegistry, DiseasePackTrustStore, readDiseasePackArchiveFile, type LoadedDiseasePackArtifact } from '../src/modules/clinical-evidence/index.ts'
+import { assembleDiseasePackArtifact, CLINICAL_EVIDENCE_PORT, DISEASE_PACK_EXAM_SCORER_PORT, ClinicalEvidenceService, DiseasePackInstallService, DiseasePackRegistry, DiseasePackTrustStore, readDiseasePackArchiveFile, type LoadedDiseasePackArtifact } from '../src/modules/clinical-evidence/index.ts'
 import { runCli } from '../../cli/src/cli.ts'
 import { createRuntimeDependencies } from '../../cli/src/runtime.ts'
 import { createClinMeshRuntime, type CreateClinMeshRuntimeOptions } from '../src/runtime.ts'
@@ -66,13 +70,17 @@ async function open(root = directory(), trustStore = new DiseasePackTrustStore()
   }
   const cookie = await login()
   const admin = (await runtime.identity.resolveSessionContext(new Headers({ cookie }))).actor
-  const install = (archiveBase64: string, key = createHash('sha256').update(archiveBase64).digest('hex'), extra: Record<string, unknown> = {}, origin = 'http://localhost') => runtime.app.request(installPath, {
-    method: 'POST', headers: { cookie, origin, 'content-type': 'application/json', 'idempotency-key': key, 'x-clinmesh-practitioner-role': admin.practitionerRoleId! }, body: JSON.stringify({ archiveBase64, ...extra }),
-  })
+  const install = async (archiveBase64: string, key = createHash('sha256').update(archiveBase64).digest('hex'), extra: Record<string, unknown> = {}, origin = 'http://localhost') => {
+    const response = await runtime.app.request(installPath, {
+      method: 'POST', headers: { cookie, origin, 'content-type': 'application/json', 'idempotency-key': key, 'x-clinmesh-practitioner-role': admin.practitionerRoleId! }, body: JSON.stringify({ archiveBase64, ...extra }),
+    })
+    if (response.status === 200) adminDiseasePackInstallResponseSchema.parse(await response.clone().json())
+    return response
+  }
   const list = async () => {
     const response = await runtime.app.request(versionsPath, { headers: { cookie } })
     expect(response.status).toBe(200)
-    return z.object({ items: z.array(z.object({ packId: z.string(), packVersion: z.string(), contentHash: z.string() }).passthrough()) }).parse(await response.json()).items
+    return adminDiseasePackVersionsResponseSchema.parse(await response.json()).items
   }
   return { root, runtime, cookie, admin, login, install, list, packs: clinical.diseasePacks, exam: clinical.diseasePackExam }
 }
@@ -91,6 +99,75 @@ async function rejected(response: Response, code: string, status = 422) {
 
 // Each test enters through the real administrator HTTP seam; SQLite/file probes are reserved for fault injection and invariant checks.
 describe('W5-3c 正式管理员安装', () => {
+  it('无 CDS 的门诊切片仍完成真实官方预装，主库不写患者', async () => {
+    const w = await open(directory(), new DiseasePackTrustStore(), 'sandbox', {
+      assembly: { capabilityScope: 'specialist-lite', enabledModules: ['identity', 'hospital-catalog', 'clinical-evidence', 'outpatient'] },
+    })
+    expect(w.runtime.moduleHost.ports.has(DISEASE_PACK_EXAM_SCORER_PORT)).toBe(false)
+    const installed = await w.list()
+    expect(installed).toHaveLength(3)
+    for (const version of installed) {
+      expect(version).toMatchObject({ trustLevel: 'builtin', examResult: { passed: true, llmInvocationCount: 0, report: { gateVersion: 'artifact-exam-v1', checks: { packCases: 'executed', publicTraps: 'executed' } } } })
+    }
+    expect(w.runtime.database.driver.prepare("SELECT count(*) AS count FROM fhir_resource WHERE resource_type='Patient'").get()).toEqual({ count: 0 })
+  }, 60_000)
+
+  it('尚未启用的安装版本可经 HTTP 按精确版本运行考卷，当前项保持不变', async () => {
+    const w = await open()
+    const artifact = candidate()
+    const before = w.packs.registry.listCatalogSummaries()
+    expect((await w.install(await archive(artifact))).status).toBe(200)
+    expect(w.packs.registry.hasPack(artifact.manifest.id)).toBe(false)
+    const response = await w.runtime.app.request('/api/his/v1/admin/disease-packs/exam/run', {
+      method: 'POST', headers: { cookie: w.cookie, origin: 'http://localhost', 'content-type': 'application/json', 'x-clinmesh-practitioner-role': w.admin.practitionerRoleId! },
+      body: JSON.stringify({ packId: artifact.manifest.id, packVersion: artifact.manifest.version }),
+    })
+    expect(response.status, await response.clone().text()).toBe(200)
+    const result = dsapExamRunResponseSchema.parse(await response.json())
+    expect(result).toMatchObject({ passed: true, llmInvocationCount: 0, report: { artifacts: [{ packId: artifact.manifest.id, packVersion: artifact.manifest.version, contentHash: artifact.contentHash }] } })
+    expect(w.packs.registry.listCatalogSummaries()).toEqual(before)
+    expect(w.packs.registry.hasPack(artifact.manifest.id)).toBe(false)
+  }, 60_000)
+
+  it('真正切换 Epoch 后原安装回执可经 HTTP 与管理员 CLI 查询，仍隔离操作者及岗位', async () => {
+    const w = await open()
+    const bytes = await archive(candidate())
+    const response = await w.install(bytes, 'epoch-install')
+    expect(response.status).toBe(200)
+    const installed = adminDiseasePackInstallResponseSchema.parse(await response.json())
+    const reset = await w.runtime.app.request(`/api/sim/v1/scenario-runs/${w.admin.scenarioRunId}/actions/reset`, {
+      method: 'POST', headers: { cookie: w.cookie, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': 'epoch-reset', 'x-clinmesh-practitioner-role': w.admin.practitionerRoleId! }, body: '{}',
+    })
+    expect(reset.status, await reset.clone().text()).toBe(200)
+    const next = scenarioCommandResponseSchema.parse(await reset.json()).data
+    expect(next.epoch).not.toBe(w.admin.epoch)
+    expect((await w.runtime.identity.resolveSessionContext(new Headers({ cookie: w.cookie }))).actor.epoch).toBe(next.epoch)
+    const path = '/api/his/v1/command-receipts?operationId=admin.disease-packs.install&idempotencyKey=epoch-install'
+    const receiptResponse = await w.runtime.app.request(path, { headers: { cookie: w.cookie, 'x-clinmesh-practitioner-role': w.admin.practitionerRoleId! } })
+    expect(receiptResponse.status, await receiptResponse.clone().text()).toBe(200)
+    const receipt = commandReceiptLookupSchema.parse(await receiptResponse.json())
+    expect(receipt.status).toBe('completed')
+    expect(commandResponseSchema(adminDiseasePackInstallResponseSchema).parse(receipt.response).data).toEqual(installed)
+    const doctor = await w.login('doctor@demo.clinmesh.local')
+    const doctorRole = (await w.runtime.identity.resolveSessionContext(new Headers({ cookie: doctor }))).actor.practitionerRoleId!
+    expect((await w.runtime.app.request(path, { headers: { cookie: doctor, 'x-clinmesh-practitioner-role': doctorRole } })).status).toBe(403)
+    expect(() => w.runtime.commands.readReceipt({ ...w.admin, epoch: next.epoch, practitionerRoleId: doctorRole }, 'admin.disease-packs.install', 'epoch-install', 'workspace')).toThrowError(expect.objectContaining({ code: 'COMMAND_RECEIPT_NOT_FOUND' }))
+    expect(() => w.runtime.commands.readReceipt({ ...w.admin, epoch: next.epoch, actorId: 'actor-doctor' }, 'admin.disease-packs.install', 'epoch-install', 'workspace')).toThrowError(expect.objectContaining({ code: 'COMMAND_RECEIPT_NOT_FOUND' }))
+    expect(() => w.runtime.commands.readReceipt({ ...w.admin, workspaceId: 'another-workspace' }, 'admin.disease-packs.install', 'epoch-install', 'workspace')).toThrowError(expect.objectContaining({ code: 'COMMAND_RECEIPT_NOT_FOUND' }))
+    const dependencies = createRuntimeDependencies({ env: { CLINMESH_PROFILE: 'admin' },
+      fetch: async (input, init) => w.runtime.app.fetch(input instanceof Request && init === undefined ? input : new Request(input, init)),
+      profiles: { load: async () => ({ cookie: w.cookie, serverUrl: 'http://localhost', practitionerRoleId: w.admin.practitionerRoleId }), save: async () => undefined, remove: async () => undefined },
+    })
+    let output = ''
+    let errors = ''
+    const exit = await runCli(['--output', 'json', 'command', 'receipt', 'get', '--operation-id', 'admin.disease-packs.install', '--idempotency-key', 'epoch-install'], {
+      stdout: { write: text => { output += text } }, stderr: { write: text => { errors += text } },
+    }, dependencies)
+    expect(exit, errors).toBe(0)
+    expect(z.object({ ok: z.literal(true), data: commandReceiptLookupSchema }).passthrough().parse(JSON.parse(output)).data).toEqual(receipt)
+    expect(adminDiseasePackInstallResponseSchema.parse(await (await w.install(bytes, 'epoch-install')).json())).toEqual(installed)
+  }, 60_000)
+
   it.each(['sandbox', 'live'] as const)('%s 三份官方包预装为不可变内置版本，不写患者或改变临床生效项，重启保持原证据', async world => {
     const w = await open(directory(), new DiseasePackTrustStore(), world)
     const installed = await w.list()
@@ -327,8 +404,8 @@ describe('W5-3c 正式管理员安装', () => {
       expect(exit, errors).toBe(0)
       return JSON.parse(output) as unknown
     }
-    expect(await run(['--output', 'json', 'admin', 'disease-packs', 'install', '--input', '@install.json', '--idempotency-key', 'cli-install', '--yes'])).toMatchObject({ ok: true, data: { installed: true, version: { contentHash: artifact.contentHash } } })
-    expect(await run(['--output', 'json', 'admin', 'disease-packs', 'versions', 'list', '--pack-id', artifact.manifest.id])).toMatchObject({ ok: true, data: { items: [{ contentHash: artifact.contentHash }] } })
+    expect(z.object({ ok: z.literal(true), data: adminDiseasePackInstallResponseSchema }).passthrough().parse(await run(['--output', 'json', 'admin', 'disease-packs', 'install', '--input', '@install.json', '--idempotency-key', 'cli-install', '--yes']))).toMatchObject({ ok: true, data: { installed: true, version: { contentHash: artifact.contentHash } } })
+    expect(z.object({ ok: z.literal(true), data: adminDiseasePackVersionsResponseSchema }).passthrough().parse(await run(['--output', 'json', 'admin', 'disease-packs', 'versions', 'list', '--pack-id', artifact.manifest.id]))).toMatchObject({ ok: true, data: { items: [{ contentHash: artifact.contentHash }] } })
   }, 60_000)
 
   it('工作区隔离查询允许同内容登记，跨工作区不能改同版本内容或历史算子实现', async () => {
