@@ -127,7 +127,11 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
   const usedCatalogItemIds = new Set(entries.map(entry => entry.catalogItemId))
   const unavailableDiagnosis = (catalogItemId: string, referenceConcept: DiagnosisDraftEntry['referenceConcept']) => {
     if (referenceSearch.data?.items.some(item => item.id === catalogItemId && item.status === 'inactive')) return messages.recommendationDiagnosisUnavailable
-    if (!catalogById.has(catalogItemId) && (referenceConcept?.id !== catalogItemId || referenceConcept.sourceLocator === 'operational:diagnosis_catalog')) return messages.recommendationDiagnosisUnavailable
+    // 已恢复的私稿可能缺少目录元数据；仅补校验依据，保留医生尚未保存的临床输入。
+    const reference = referenceConcept
+      ?? state?.draft?.entries.find(entry => entry.catalogItemId === catalogItemId)?.referenceConcept
+      ?? state?.confirmation?.entries.find(entry => entry.catalogItemId === catalogItemId)?.referenceConcept
+    if (!catalogById.has(catalogItemId) && (reference?.id !== catalogItemId || reference.sourceLocator === 'operational:diagnosis_catalog')) return messages.recommendationDiagnosisUnavailable
     return undefined
   }
   const recommendationUnavailableReason = (suggestion: DoctorRecommendationSuggestion) => {

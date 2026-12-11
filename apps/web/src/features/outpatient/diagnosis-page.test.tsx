@@ -265,6 +265,30 @@ describe('diagnosis workspace', () => {
     expect(panel.getAllByRole('checkbox')).toHaveLength(2)
   })
 
+  it.each(['confirmation', 'draft'] as const)('resolves restored diagnosis availability from server %s snapshots without replacing the private edits', async source => {
+    const page = props({ state: confirmedOnlyState(), catalog: [] })
+    const mounted = render(<DiagnosisPage {...page} />), user = userEvent.setup()
+    const composer = await openComposer(user)
+    await user.click(composer.getByRole('button', { name: '编辑待确认诊断 合成诊断1' }))
+    await user.type(composer.getByRole('textbox', { name: '诊断备注' }), ' · 保留尚未保存的补充')
+    await user.click(composer.getByRole('button', { name: '完成选择' }))
+    const confirmation = page.state!.confirmation!
+    const entries = confirmation.entries.map(entry => ({ ...entry, referenceConcept: {
+      id: entry.catalogItemId, code: entry.code, display: entry.display, system: entry.system,
+      version: 'synthetic-reference-v1', sourceLocator: 'synthetic:reference-catalog',
+    } }))
+    mounted.rerender(<DiagnosisPage {...page} state={{ ...page.state!,
+      ...(source === 'confirmation' ? { confirmation: { ...confirmation, entries } } : { draft: { entries } }),
+    }} />)
+    expect(screen.queryAllByText(page.messages.recommendationDiagnosisUnavailable)).toHaveLength(0)
+    await user.click(screen.getByRole('button', { name: '保存全部修改' }))
+    await waitFor(() => expect(page.actions.save.onSubmit).toHaveBeenLastCalledWith([
+      expect.objectContaining({ catalogItemId: 'diagnosis-1', role: 'primary', verificationStatus: 'confirmed', note: '第一条保存备注 · 保留尚未保存的补充' }),
+      expect.objectContaining({ catalogItemId: 'diagnosis-2', role: 'secondary', verificationStatus: 'confirmed', note: '第二条保存备注' }),
+    ]), { timeout: 2000 })
+    expect(screen.getByRole('button', { name: /^确认修订诊断/ })).toHaveProperty('disabled', false)
+  })
+
   it('requires the pending editor to be saved before confirming the old diagnosis group', async () => {
     const page = props({ state: savedState() })
     render(<DiagnosisPage {...page} />)

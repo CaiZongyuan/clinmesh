@@ -423,6 +423,7 @@ export class OutpatientWorkflowContext {
           conditionVersion: resource.meta?.versionId ?? '1', display: coding.display,
           ...(note === undefined ? {} : { note }), role: row.role, system: coding.system,
           verificationStatus: row.verification_status,
+          referenceConcept: referenceConceptSnapshotSchema.parse(JSON.parse(row.coding_snapshot_json)),
         }
       }),
       id: confirmation.confirmation_id, provenanceId: confirmation.provenance_id,

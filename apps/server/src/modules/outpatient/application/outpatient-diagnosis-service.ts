@@ -328,6 +328,7 @@ export class OutpatientDiagnosisService {
         role: entry.role,
         verificationStatus: entry.verificationStatus,
         system: entry.coding.system,
+        referenceConcept: entry.coding,
       })),
       id: confirmationId,
       provenanceId,

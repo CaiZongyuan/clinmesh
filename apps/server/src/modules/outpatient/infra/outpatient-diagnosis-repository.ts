@@ -13,6 +13,7 @@ const diagnosisConfirmationRowSchema = z.object({
 
 const diagnosisEntryRowSchema = z.object({
   catalog_item_id: z.string().min(1),
+  coding_snapshot_json: z.string().min(1),
   condition_id: z.string().min(1),
   ordinal: z.number().int().positive(),
   role: z.enum(['primary', 'secondary']),
@@ -124,7 +125,7 @@ export class OutpatientDiagnosisRepository {
   listEntriesForConfirmation(context: RepositoryContext, confirmationId: string) {
     return z.array(diagnosisEntryRowSchema).parse(
       this.#database.driver.prepare(`
-        SELECT condition_id, catalog_item_id, role, ordinal, verification_status
+        SELECT condition_id, catalog_item_id, coding_snapshot_json, role, ordinal, verification_status
         FROM diagnosis_entry
         WHERE workspace_id = ? AND epoch = ? AND confirmation_id = ?
         ORDER BY ordinal

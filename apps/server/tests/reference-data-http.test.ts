@@ -529,10 +529,15 @@ describe('Reference Data HTTP contract', () => {
     )
     expect(diagnosisResponse.status).toBe(200)
     const diagnosis = confirmDiagnosisResponseSchema.parse(await diagnosisResponse.json()).data
+    const diagnosisReference = {
+      id: 'diagnosis:hypertension', code: 'I10', display: '原发性高血压',
+      sourceLocator: 'concepts[1]', system: 'urn:clinmesh:reference:nhsa-diagnosis', version: '2022',
+    }
     expect(diagnosis.confirmation.entries[0]).toMatchObject({
       code: 'I10',
       display: '原发性高血压',
       system: 'urn:clinmesh:reference:nhsa-diagnosis',
+      referenceConcept: diagnosisReference,
     })
 
     const product = syntheticNhsaMedicationProductSnapshot[0]!
@@ -648,6 +653,8 @@ describe('Reference Data HTTP contract', () => {
     expect(detailResponse.status).toBe(200)
     const detail = doctorCaseDetailSchema.parse(await detailResponse.json())
     expect(detail.diagnosis?.confirmation?.entries[0]?.display).toBe('原发性高血压')
+    expect(detail.diagnosis?.confirmation?.entries[0]?.referenceConcept).toEqual(diagnosisReference)
+    expect(detail.diagnosis?.history?.[0]?.entries[0]?.referenceConcept).toEqual(diagnosisReference)
     expect(detail.medicationConclusion?.prescription?.items[0]?.display).toBe(product.genericName)
     expect(JSON.stringify(detail)).not.toMatch(/新版原发性高血压|新版血常规组合/)
   })

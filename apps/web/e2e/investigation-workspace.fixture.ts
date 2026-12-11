@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { ReferenceMedicationProduct } from '@clinmesh/contracts/reference-data'
+import type { ReferenceConcept, ReferenceMedicationProduct } from '@clinmesh/contracts/reference-data'
 import { runReferenceDatabaseCli } from '../../server/src/reference-database-cli.ts'
 
 export type InvestigationReferenceOptions = {
+  diagnoses?: ReadonlyArray<ReferenceConcept>
   includeCbc?: boolean
   laboratoryNames?: Readonly<Record<string, string>>
   additionalLaboratoryItems?: ReadonlyArray<{ code: string; display: string; loinc: string }>
@@ -28,7 +29,7 @@ export async function createInvestigationReferenceDatabase(directory: string, me
   const artifactJson = `${JSON.stringify({
     schemaVersion: '1',
     medicationProducts,
-    concepts: [...tests.map(item => ({
+    concepts: [...(options.diagnoses ?? []), ...tests.map(item => ({
       code: item.code, display: item.display, domain: 'laboratory',
       id: `wst-886:2026:${item.code}`, sourceLocator: `synthetic:e2e:${item.code}`,
       status: 'active', system, version: '2026',
