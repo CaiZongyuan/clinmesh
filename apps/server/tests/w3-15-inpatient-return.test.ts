@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto'
-import { editClinicalChangesetResponseSchema, previewClinicalChangesetSignResponseSchema, readClinicalChangesetResponseSchema, signClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
-import { createPatientResponseSchema } from '@clinmesh/contracts/his'
+import { editClinicalChangesetResponseSchema, previewClinicalChangesetSignResponseSchema, readClinicalChangesetResponseSchema, recoverClinicalChangesetResponseSchema, signClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
+import { createPatientResponseSchema, sessionContextSchema } from '@clinmesh/contracts/his'
 import { inpatientCommandResponseSchema } from '@clinmesh/contracts/inpatient'
 import { inpatientFullCatalogSchema, inpatientFullClinicalResponseSchema, inpatientFullClinicalSchema, inpatientOrderReturnResponseSchema } from '@clinmesh/contracts/inpatient-clinical'
 import { inpatientDischargeResponseSchema, inpatientSettlementPreviewSchema, inpatientSettlementResponseSchema } from '@clinmesh/contracts/inpatient-discharge'
 import { inpatientTransferResponseSchema } from '@clinmesh/contracts/inpatient-transfer'
+import { createStaffAccountResponseSchema, staffActivationCompleteResponseSchema } from '@clinmesh/contracts/staff-accounts'
 import { afterEach, expect, it } from 'vitest'
+import { CLINICAL_PROPOSAL_PORT } from '../src/modules/clinical-proposal/index.ts'
 import { PHARMACY_PORT } from '../src/modules/pharmacy/index.ts'
 import { DEFAULT_ENABLED_MODULE_IDS } from '../src/kernel/index.ts'
 import { commandHeaders, signIn } from './fixtures/outpatient-workflow-http-helpers.ts'
@@ -116,6 +118,60 @@ it('住院原组退回后以新组重签，重签关联可刷新读取且原医�
   expect(signClinicalChangesetResponseSchema.parse(await signedResponse.json()).data.outcome).toBe('committed')
   expect((await s.read()).groups.find(group => group.groupId === original.groupId)).toMatchObject({ status: 'committed', returnResolution: 'resubmitted', returnResolvedByGroupId: replacementId })
   expect((await s.clinical()).orders.find(order => order.id === s.order.id)?.state).toBe('returned')
+})
+
+it.each([1, 2])('退回复制组失败后经 %i 次同事接手，最终提交解决原退回且只新增一条有效医嘱', async takeovers => {
+  const s = await setup(), original = (await s.read()).groups[0]!
+  expect((await s.post(s.nurse, `${s.base}/orders/return`, { orderId: s.order.id, expectedOrderVersion: s.order.version, reason: '请核实说明' })).status).toBe(200)
+  const admin = await signIn(s.runtime, 'admin@demo.clinmesh.local', PASSWORD)
+  const session = sessionContextSchema.parse(await (await s.runtime.app.request('/api/auth/context', { headers: { cookie: s.doctor } })).json())
+  const response = await s.post(admin, '/api/his/v1/identity/staff-accounts', { displayName: '合成接手医生', email: 'return-takeover@demo.clinmesh.local',
+    roleAssignments: [{ roleCode: 'inpatient-doctor', departmentId: session.actor.organizationId!, wardId: 'ward-general' }] })
+  expect(response.status, await response.clone().text()).toBe(200)
+  const staff = createStaffAccountResponseSchema.parse(await response.json()).data
+  const activated = await s.runtime.app.request('/api/auth/staff-activation/complete', { method: 'POST', headers: { 'content-type': 'application/json', origin: 'http://localhost' },
+    body: JSON.stringify({ activationCode: staff.activationCode, password: PASSWORD }) })
+  expect(activated.status).toBe(200)
+  staffActivationCompleteResponseSchema.parse(await activated.json())
+  const colleague = await signIn(s.runtime, 'return-takeover@demo.clinmesh.local', PASSWORD)
+  const replacementId = `return-${original.createdSeq}`
+  const edited = await s.post(s.doctor, '/api/his/v1/clinical-changesets/actions/edit', { subjectKind: 'inpatient', subjectId: s.admission.id, expectedRev: (await s.read()).rev,
+    edits: [{ groupId: replacementId, groupKind: 'inpatient-order', orderAction: 'issue', operations: Object.entries(original.payload).map(([key, value]) => ({ kind: 'set', fieldPath: `inpatientOrder.${key}`, value })) }] })
+  expect(edited.status, await edited.clone().text()).toBe(200)
+  const proposal = s.runtime.moduleHost.ports.resolve(CLINICAL_PROPOSAL_PORT)
+  const sign = async (cookie: string, groupId: string, fail = false) => {
+    const input = { subjectKind: 'inpatient', subjectId: s.admission.id, expectedRev: (await s.read()).rev, selectedGroupIds: [groupId] }
+    const previewResponse = await s.post(cookie, '/api/his/v1/clinical-changesets/actions/preview-sign', input)
+    expect(previewResponse.status, await previewResponse.clone().text()).toBe(200)
+    const preview = previewClinicalChangesetSignResponseSchema.parse(await previewResponse.json())
+    proposal.setTestHooks?.(fail ? { onBeforeInpatientGroupExecute: () => { throw new Error('合成重签失败') } } : undefined)
+    try {
+      const signed = await s.post(cookie, '/api/his/v1/clinical-changesets/actions/sign', { ...input, expectedRev: preview.rev, previewDigest: preview.payloadDigest })
+      expect(signed.status, await signed.clone().text()).toBe(200)
+      return signClinicalChangesetResponseSchema.parse(await signed.json()).data
+    } finally { proposal.setTestHooks?.(undefined) }
+  }
+  expect((await sign(s.doctor, replacementId, true)).outcome).toBe('partial-attention-required')
+  let failedId = replacementId, signer = s.doctor
+  for (let index = 0; index < takeovers; index++) {
+    signer = index % 2 === 0 ? colleague : s.doctor
+    const takeoverResponse = await s.post(signer, '/api/his/v1/clinical-changesets/actions/recover', { subjectKind: 'inpatient', subjectId: s.admission.id,
+      groupId: failedId, expectedGroupStatus: 'failed', action: 'colleague-takeover', reason: '合成同病区接手' })
+    expect(takeoverResponse.status, await takeoverResponse.clone().text()).toBe(200)
+    const takeover = recoverClinicalChangesetResponseSchema.parse(await takeoverResponse.json()).data
+    expect(takeover.outcome).toBe('taken-over')
+    expect(takeover.changeset.groups.find(group => group.groupId === failedId)).toMatchObject({ status: 'skipped', supersededByGroupId: takeover.supersededByGroupId })
+    expect(takeover.changeset.groups.find(group => group.groupId === original.groupId)).toMatchObject({ returnResolution: null, returnResolvedByGroupId: null })
+    failedId = takeover.supersededByGroupId!
+    if (index < takeovers - 1) expect((await sign(signer, failedId, true)).outcome).toBe('partial-attention-required')
+  }
+  const result = await sign(signer, failedId)
+  expect(result.outcome).toBe('committed')
+  expect((await s.read()).groups.find(group => group.groupId === original.groupId)).toMatchObject({ status: 'committed', returnResolution: 'resubmitted', returnResolvedByGroupId: failedId })
+  expect(await s.read()).toMatchObject({ status: 'open', attentionReason: null })
+  const orders = (await s.clinical()).orders
+  expect(orders).toHaveLength(2)
+  expect(orders.find(order => order.id === s.order.id)?.state).toBe('returned')
 })
 
 it('住院药师已发药后不能退回原医嘱，空理由与错误岗位同样拒绝', async () => {

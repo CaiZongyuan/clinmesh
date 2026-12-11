@@ -117,6 +117,11 @@ it('W3-15：三个退回操作的人类岗位、理由、版本与 Skill 示例�
   }
   const doctor = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
   expect(doctor).toContain('return_resolution')
+  expect(doctor).toContain('在替代组实际提交的同一事务内记录 `return_resolution=resubmitted` 与新组引用')
+  expect(doctor).toContain('冻结、排队、失败和结果不明均不解除原退回，恢复确认提交后再关联')
+  expect(doctor).toContain('沿 `superseded_by_group_id` 保留重签来源')
+  expect(getHisOperation('clinical-changeset.sign').summary).toContain('替代组实际提交的同一事务内')
+  expect(getHisOperation('clinical-changeset.recover').summary).toContain('仅在最终承接组实际提交时解决原下游退回')
   const example = doctor.match(/`changeset-abandon-return\.json`[^]*?```json\n([^]*?)\n```/)
   expect(example).not.toBeNull()
   expect(getHisOperation('clinical-changeset.recover').input.parse(JSON.parse(example![1]!))).toMatchObject({ action: 'discard', expectedGroupStatus: 'committed' })

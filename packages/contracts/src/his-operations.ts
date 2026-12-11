@@ -869,7 +869,7 @@ const operationCliMetadataList = [
     },
     risk: 'high-risk-write',
     roles: ['outpatient-doctor', 'inpatient-doctor'],
-    summary: '医生签批执行所选待签批变更组：校验修订号与预演载荷摘要（409 CHANGESET_PREVIEW_STALE），冻结运行时执行绑定（internal-command / external-write-port / structured-directive）与语义锁（执行期间返回 409 CHANGESET_EXECUTING），按步次且同阶内部先于外部顺序执行；外部写端口以冻结原幂等键与租约版本栅栏提交并在结果不明时先查回执、仍不明则进对账冻结；结构化指令生成回执并即提交',
+    summary: '医生签批执行所选待签批变更组：校验修订号与预演载荷摘要（409 CHANGESET_PREVIEW_STALE），冻结运行时执行绑定（internal-command / external-write-port / structured-directive）与语义锁（执行期间返回 409 CHANGESET_EXECUTING），按步次且同阶内部先于外部顺序执行；外部写端口以冻结原幂等键与租约版本栅栏提交并在结果不明时先查回执、仍不明则进对账冻结；结构化指令生成回执并即提交；替代组实际提交的同一事务内将原下游退回标为 resubmitted 并指向替代组，冻结、失败或结果不明均不提前解除原退回',
     version: 1,
   },
   {
@@ -883,7 +883,7 @@ const operationCliMetadataList = [
     },
     risk: 'high-risk-write',
     roles: ['outpatient-doctor', 'inpatient-doctor'],
-    summary: '医生按组状态并发校验恢复待签批变更异常组：内部失败组支持原键重试、就地回到草稿、放弃与同事接手；外部对账冻结组禁止重试、放弃或接手（409 CHANGESET_GROUP_RECONCILIATION_FROZEN），仅可经人工核实登记对账结论（confirmed-applied 或 confirmed-not-applied）离开冻结；外部失败组仅允许递增租约版本的原键重试或放弃；已提交且被下游退回或取消的组可用 discard 放弃，记录 abandoned 而保持 committed 历史',
+    summary: '医生按组状态并发校验恢复待签批变更异常组：内部失败组支持原键重试、就地回到草稿、放弃与同事接手，接手保留重签来源且仅在最终承接组实际提交时解决原下游退回；外部对账冻结组禁止重试、放弃或接手（409 CHANGESET_GROUP_RECONCILIATION_FROZEN），仅可经人工核实登记对账结论（confirmed-applied 或 confirmed-not-applied）离开冻结；外部失败组仅允许递增租约版本的原键重试或放弃；已提交且被下游退回或取消的组可用 discard 放弃，记录 abandoned 而保持 committed 历史',
     version: 2,
   },
   {

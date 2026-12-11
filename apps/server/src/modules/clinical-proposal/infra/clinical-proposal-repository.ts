@@ -318,11 +318,24 @@ export class ClinicalProposalRepository {
 
   #resolveReturnsForCommittedReplacement(scope: ClinicalProposalScope, changesetId: string, groupId: string, now: string): void {
     const replacement = this.findGroupById(scope, changesetId, groupId)!
-    for (const returned of this.listGroupsByChangeset(scope, changesetId)) {
+    const groups = this.listGroupsByChangeset(scope, changesetId)
+    const lineageGroupIds = new Set([groupId])
+    let expanded = true
+    while (expanded) {
+      expanded = false
+      for (const group of groups) {
+        if (group.status === 'skipped' && group.superseded_by_group_id !== null
+          && lineageGroupIds.has(group.superseded_by_group_id) && !lineageGroupIds.has(group.group_id)) {
+          lineageGroupIds.add(group.group_id)
+          expanded = true
+        }
+      }
+    }
+    for (const returned of groups) {
       if (returned.created_seq >= replacement.created_seq || returned.status !== 'committed' || returned.return_resolution !== null
         || (returned.downstream_status !== 'returned' && returned.downstream_status !== 'cancelled')) continue
       const sameSlot = returned.group_kind === 'inpatient-order'
-        ? isDownstreamReturnDraftGroupId({ createdSeq: returned.created_seq }, groupId)
+        ? [...lineageGroupIds].some(id => isDownstreamReturnDraftGroupId({ createdSeq: returned.created_seq }, id))
           && replacement.group_kind === returned.group_kind && replacement.order_action === returned.order_action
         : changesetGroupSlotKey(returned.group_kind, returned.investigation_kind)
           === changesetGroupSlotKey(replacement.group_kind, replacement.investigation_kind)

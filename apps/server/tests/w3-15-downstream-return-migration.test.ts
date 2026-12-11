@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import { applyMigrations, backupDatabase, canonicalStateHash, expectedSchemaVersion, openClinMeshDatabase, restoreDatabase } from '../src/infrastructure/sqlite/database.ts'
+import { PharmacyRepository } from '../src/modules/pharmacy/infra/pharmacy-repository.ts'
+import { OutpatientCaseRepository } from '../src/modules/outpatient/infra/outpatient-case-repository.ts'
 import { WorkspaceRepository } from '../src/kernel/index.ts'
 
 const migration = '0161_downstream-return.sql'
@@ -54,6 +56,42 @@ it('四表完整重建保留既有记录与执行外键；新建、升级、备�
   expect(restored.canonicalStateHash).toBe(backup.canonicalStateHash)
   const restoredDb = openClinMeshDatabase({ databasePath: join(directory, 'restored.sqlite'), busyTimeoutMs: 5000 })
   try { expect(restoredDb.driver.pragma('foreign_key_check')).toEqual([]) } finally { restoredDb.close() }
+})
+
+it('旧库撤回处方释放当前病例绑定，保留撤回与草稿后可重新签发绑定且不影响有效处方', async () => {
+  const { database } = await setup(true)
+  const scope = { workspaceId: 'w', epoch: 'e' }, now = '2026-08-24T00:00:00.000Z'
+  database.driver.exec(`
+    INSERT INTO workspace_actor VALUES ('w','doctor','human','active','${now}');
+    INSERT INTO practitioner_role_binding (workspace_id,practitioner_role_id,practitioner_id,role_code,organization_id,location_id,active)
+      VALUES ('w','doctor-role','practitioner','outpatient-doctor','dept','location',1);
+    UPDATE outpatient_case SET prescription_id = 'rx' WHERE case_id = 'case';
+    INSERT INTO prescription_withdrawal VALUES ('w','e','withdrawal','rx',1,'doctor','doctor-role','${now}');
+    INSERT INTO prescription_draft_state VALUES ('w','e','case',3,'{"items":[{"catalogItemId":"med","doseText":"1片","frequencyCode":"QD","routeCode":"PO","quantity":5,"courseDays":5}]}','doctor','${now}');
+    INSERT INTO outpatient_case (workspace_id,epoch,case_id,scenario_run_id,patient_id,registration_id,encounter_id,account_id,department_id,location_id,initial_task_id,status,arrived_at,updated_at,prescription_id)
+      VALUES ('w','e','active-case','r','patient-2','reg-2','encounter-2','account-2','dept','location','triage-2','first-visit','${now}','${now}','active-rx');
+    INSERT INTO prescription VALUES ('w','e','active-rx','active-case','RX-ACTIVE','signed',1,'doctor','${now}','${now}');
+  `)
+  const history = database.driver.prepare('SELECT * FROM prescription_withdrawal').all()
+  const pharmacy = new PharmacyRepository(database), cases = new OutpatientCaseRepository(database)
+  const draft = pharmacy.findPrescriptionDraftState(scope, 'case')
+  expect(draft).toMatchObject({ version: 3, draft_json: expect.any(String) })
+  expect(database.driver.pragma('foreign_key_check')).toEqual([])
+  expect(applyMigrations(database)).toEqual({ applied: [migration], schemaVersion: expectedSchemaVersion() })
+  expect(database.driver.prepare("SELECT status FROM prescription WHERE prescription_id = 'rx'").get()).toEqual({ status: 'withdrawn' })
+  expect(database.driver.prepare("SELECT prescription_id FROM outpatient_case WHERE case_id = 'case'").get()).toEqual({ prescription_id: null })
+  expect(database.driver.prepare("SELECT prescription_id FROM outpatient_case WHERE case_id = 'active-case'").get()).toEqual({ prescription_id: 'active-rx' })
+  expect(database.driver.prepare('SELECT * FROM prescription_withdrawal').all()).toEqual(history)
+  expect(pharmacy.findPrescriptionDraftState(scope, 'case')).toEqual(draft)
+  database.driver.transaction(() => {
+    pharmacy.insertPrescription(scope, { prescriptionId: 'new-rx', caseId: 'case', prescriptionNumber: 'RX-NEW', authoredBy: 'doctor', authoredByPractitionerRoleId: 'doctor-role', authoredAt: now })
+    expect(cases.bindPrescriptionIfUnset(scope, 'case', 'new-rx', now)).toBe(true)
+  })()
+  expect(database.driver.prepare("SELECT prescription_id FROM outpatient_case WHERE case_id = 'case'").get()).toEqual({ prescription_id: 'new-rx' })
+  expect(database.driver.prepare("SELECT prescription_id,status FROM prescription WHERE case_id = 'case' ORDER BY prescription_id").all()).toEqual([
+    { prescription_id: 'new-rx', status: 'signed' }, { prescription_id: 'rx', status: 'withdrawn' },
+  ])
+  expect(database.driver.pragma('foreign_key_check')).toEqual([])
 })
 
 it('部分唯一索引仅允许一张有效处方，退回理由必填，住院医嘱和校对记录支持退回', async () => {

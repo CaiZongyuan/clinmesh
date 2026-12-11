@@ -26,6 +26,14 @@ DROP TABLE prescription;
 ALTER TABLE prescription_next RENAME TO prescription;
 CREATE UNIQUE INDEX prescription_active_case_idx ON prescription (workspace_id, epoch, case_id)
   WHERE status NOT IN ('withdrawn', 'returned');
+UPDATE outpatient_case
+SET prescription_id = NULL
+WHERE EXISTS (
+  SELECT 1 FROM prescription p
+  WHERE p.workspace_id = outpatient_case.workspace_id AND p.epoch = outpatient_case.epoch
+    AND p.case_id = outpatient_case.case_id AND p.prescription_id = outpatient_case.prescription_id
+    AND p.status = 'withdrawn'
+);
 
 CREATE TABLE prescription_review_next (
   workspace_id TEXT NOT NULL,
