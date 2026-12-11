@@ -28,6 +28,7 @@ import { ConsultationPageHarness as ConsultationPage } from '../outpatient/consu
 import { AssistantDictationBanner } from './assistant-voice-dictate-button.tsx'
 import { downsampleToPcm16 } from './audio-capture-engine.ts'
 import { useVoiceCapture } from './use-voice-capture.ts'
+import { useSpeechPlayback } from './use-speech-playback.ts'
 import { ConsultationVoiceBar } from './consultation-voice-bar.tsx'
 import { splitIntoSpeechChunks } from './voice-api.ts'
 import { useVoiceConfig } from './use-voice-config.ts'
@@ -169,6 +170,71 @@ function buildPatientTurn(
 }
 
 describe('on-prem capabilities with browser egress closed', () => {
+  it('blocks browser speech while capabilities are unknown, revokes fresh cached permission, and reloads on-prem capability', async () => {
+    const capabilities = buildAllowedCapabilities()
+    let resolveCapabilities!: (response: Response) => void
+    let resolveRevokedConfig!: (response: Response) => void
+    let configRequests = 0
+    const allowedConfig = { sttProvider: 'web-speech', ttsProvider: 'web-speech', sttAvailable: false, ttsAvailable: false,
+      browserFallbackAllowed: true, policyDisabled: false, serverTokenConfigured: false, defaultVoice: null, sampleRate: 16_000, voices: [], ttsOptions: [] }
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes('/api/assembly/v1/capabilities')) return new Promise<Response>(resolve => { resolveCapabilities = resolve })
+      configRequests += 1
+      if (configRequests >= 3) return new Promise<Response>(resolve => { resolveRevokedConfig = resolve })
+      return Response.json(allowedConfig)
+    }))
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const onFinal = vi.fn()
+    const { result, unmount } = renderHook(() => {
+      const voice = useVoiceConfig()
+      const capture = useVoiceCapture({ sttProvider: voice.config.sttProvider, browserFallbackAllowed: voice.config.browserFallbackAllowed,
+        policyDisabled: voice.policyDisabled, locale: 'zh-CN', onFinal })
+      const playback = useSpeechPlayback({ ttsProvider: voice.config.ttsProvider, browserFallbackAllowed: voice.config.browserFallbackAllowed,
+        policyDisabled: voice.policyDisabled, locale: 'zh-CN' })
+      return { voice, capture, playback }
+    }, { wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider> })
+    try {
+      await waitFor(() => expect(result.current.voice.isSuccess).toBe(true))
+      expect(configRequests).toBe(1)
+      expect(result.current.voice.config.browserFallbackAllowed).toBe(false)
+      await act(async () => { await result.current.capture.startContinuous(); await result.current.playback.speak('unknown', '未知策略') })
+      expect(MockSpeechRecognition.latest).toBeNull()
+      expect(spokenUtterances).toEqual([])
+      act(() => resolveCapabilities(Response.json(capabilities)))
+      await waitFor(() => expect(result.current.voice.config.sttProvider).toBe('web-speech'))
+      expect(configRequests).toBe(2)
+      await act(async () => { await result.current.capture.startContinuous() })
+      const recognition = MockSpeechRecognition.latest!
+      expect(recognition.started).toBe(true)
+      let speaking!: Promise<void>
+      act(() => { speaking = result.current.playback.speak('allowed', '允许播放') })
+      expect(spokenUtterances).toHaveLength(1)
+      const cancelledBeforeRevoke = cancelSpeechMock.mock.calls.length
+      act(() => queryClient.setQueryData(runtimeCapabilityQueryKeys.capabilities, {
+        ...capabilities, deploymentPolicy: capabilities.deploymentPolicy.map(item => ({ ...item, allowed: item.item !== 'cloud-and-browser-voice' })),
+      }))
+      await waitFor(() => expect(configRequests).toBe(3))
+      expect(result.current.voice.config.browserFallbackAllowed).toBe(false)
+      expect(result.current.voice.config.sttProvider).toBe('unavailable')
+      expect(recognition.aborted).toBe(true)
+      expect(cancelSpeechMock.mock.calls.length).toBeGreaterThan(cancelledBeforeRevoke)
+      await act(async () => { await result.current.capture.startContinuous(); await result.current.playback.speak('revoked', '禁止播放') })
+      expect(MockSpeechRecognition.latest).toBe(recognition)
+      expect(spokenUtterances).toHaveLength(1)
+      expect(onFinal).not.toHaveBeenCalled()
+      await act(async () => { spokenUtterances[0]!.onend?.(); await speaking })
+      act(() => resolveRevokedConfig(Response.json({ ...allowedConfig, sttProvider: 'server', ttsProvider: 'server',
+        sttAvailable: true, ttsAvailable: true, browserFallbackAllowed: false })))
+      await waitFor(() => expect(result.current.voice.config.sttProvider).toBe('server'))
+      expect(result.current.voice.config.ttsProvider).toBe('server')
+      expect(result.current.voice.policyDisabled).toBe(false)
+      expect(result.current.voice.config.browserFallbackAllowed).toBe(false)
+    } finally {
+      unmount()
+      queryClient.clear()
+    }
+  })
+
   it('keeps server STT/TTS usable in settings and never falls back to browser speech', async () => {
     const capabilities = buildAllowedCapabilities()
     capabilities.deploymentPolicy = capabilities.deploymentPolicy.map(item => ({ ...item, allowed: item.item !== 'cloud-and-browser-voice' }))

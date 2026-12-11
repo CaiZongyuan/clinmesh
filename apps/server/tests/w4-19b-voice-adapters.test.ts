@@ -4,7 +4,8 @@ import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import WebSocket, { WebSocketServer } from 'ws'
-import type { VoiceSegment } from '@clinmesh/contracts/voice'
+import { apiErrorSchema } from '@clinmesh/contracts/his'
+import { voiceConfigResponseSchema, type VoiceSegment } from '@clinmesh/contracts/voice'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -114,13 +115,31 @@ describe('W4-19b actual on-prem voice protocols', () => {
     const headers = { Cookie: cookie, Origin: 'http://localhost', 'Content-Type': 'application/json', ...practitionerRoleHeader(cookie) }
     const config = await runtime.app.request('/api/voice/config', { headers })
     expect(config.status).toBe(200)
-    expect(await config.json()).toMatchObject({ sttAvailable: true, ttsAvailable: true, browserFallbackAllowed: false, policyDisabled: false })
+    expect(voiceConfigResponseSchema.parse(await config.json())).toMatchObject({ sttAvailable: true, ttsAvailable: true, browserFallbackAllowed: false, policyDisabled: false })
     const response = await runtime.app.request('/api/voice/tts', { method: 'POST', headers, body: JSON.stringify({ text: '院内合成' }) })
     expect(response.status, await response.clone().text()).toBe(200)
     expect(Buffer.from(await response.arrayBuffer()).toString('ascii', 0, 4)).toBe('RIFF')
     const server = startServer({ app: runtime.app, hostname: '127.0.0.1', port: 0, identity: runtime.identity, voice: runtime.voice })
     await once(server, 'listening')
     cleanup.push(() => new Promise<void>(resolve => server.close(() => resolve())))
+    const deniedHeaders = { ...headers, 'x-clinmesh-voice-workspace': 'http://127.0.0.1/private' }
+    const rejectedUpgrade = await new Promise<{ status: number | undefined; body: unknown }>((resolve, reject) => {
+      const denied = new WebSocket(`ws://127.0.0.1:${(server.address() as AddressInfo).port}/api/voice/stt`, { headers: deniedHeaders })
+      denied.on('error', reject)
+      denied.once('open', () => { resolve({ status: 101, body: null }); denied.terminate() })
+      denied.once('unexpected-response', (_request, response) => {
+        void (async () => {
+          let body = ''
+          for await (const chunk of response) body += String(chunk)
+          resolve({ status: response.statusCode, body: JSON.parse(body) })
+          denied.terminate()
+        })().catch(reject)
+      })
+    })
+    expect(rejectedUpgrade.status).toBe(403)
+    expect(apiErrorSchema.parse(rejectedUpgrade.body)).toMatchObject({ error: { code: 'DEPLOYMENT_POLICY_DISABLED' } })
+    expect(asr.connections()).toBe(0)
+    expect(asr.controls).toEqual([])
     const socket = new WebSocket(`ws://127.0.0.1:${(server.address() as AddressInfo).port}/api/voice/stt`, { headers })
     const messages: unknown[] = []
     socket.on('message', data => messages.push(voiceSttServerMessageSchema.parse(JSON.parse(String(data)))))
@@ -138,11 +157,10 @@ describe('W4-19b actual on-prem voice protocols', () => {
     asr.send({ mode: '2pass-offline', wav_name, text: '人工口述。', is_final: true, timestamp: '[[0,500]]' })
     await vi.waitFor(() => expect(messages).toContainEqual({ type: 'final', text: '人工口述。', segments: [{ id: 'segment-1', text: '人工口述。', finalized: true, timing: { status: 'known', startMs: 0, endMs: 500 } }] }))
     expect(tts.requests).toHaveLength(1)
-    const deniedHeaders = { ...headers, 'x-clinmesh-voice-workspace': 'http://127.0.0.1/private' }
     for (const [path, method] of [['/api/voice/config', 'GET'], ['/api/voice/tts', 'POST']] as const) {
       const rejected = await runtime.app.request(path, { method, headers: deniedHeaders, ...(method === 'POST' ? { body: JSON.stringify({ text: '拒绝客户端地址' }) } : {}) })
       expect(rejected.status).toBe(403)
-      expect(await rejected.json()).toMatchObject({ error: { code: 'DEPLOYMENT_POLICY_DISABLED' } })
+      expect(apiErrorSchema.parse(await rejected.json())).toMatchObject({ error: { code: 'DEPLOYMENT_POLICY_DISABLED' } })
     }
     socket.send(JSON.stringify({ type: 'start', mode: 'hold', workspace: 'untrusted-workspace' }))
     await vi.waitFor(() => expect(messages).toContainEqual(expect.objectContaining({ type: 'error', code: 'DEPLOYMENT_POLICY_DISABLED' })))
@@ -152,8 +170,80 @@ describe('W4-19b actual on-prem voice protocols', () => {
     oldStore.setVoiceCredential(actor.actorId, { apiKey: 'synthetic-old-key', workspace: 'untrusted-workspace' })
     const storedRejected = await runtime.app.request('/api/voice/config', { headers })
     expect(storedRejected.status).toBe(403)
-    expect(await storedRejected.json()).toMatchObject({ error: { code: 'DEPLOYMENT_POLICY_DISABLED' } })
+    expect(apiErrorSchema.parse(await storedRejected.json())).toMatchObject({ error: { code: 'DEPLOYMENT_POLICY_DISABLED' } })
     expect(tts.requests).toHaveLength(1)
+  })
+
+  it.each(['continuous', 'hold'] as const)('accepts the v1.4.29 modeless empty stop packet and preserves the tail in %s mode', async mode => {
+    const upstream = await funasrServer()
+    const voice = new VoiceService({ config: { sttProvider: 'funasr', sttEndpointId: 'asr' }, deploymentPolicy: new DeploymentPolicyService({ worldMode: 'live', onPremSpeechEndpoints: [`asr=${upstream.url}`] }) })
+    const events = recorder()
+    const session = await voice.openSttSession({ mode, callbacks: events.callbacks })
+    await vi.waitFor(() => expect(upstream.controls).toHaveLength(1))
+    const wav_name = upstream.controls[0]!.wav_name
+    upstream.send({ mode: '2pass-online', wav_name, index: 0, text: '已定稿', is_final: false })
+    upstream.send({ mode: '2pass-offline', wav_name, index: 0, text: '已定稿。', is_final: false })
+    upstream.send({ mode: '2pass-online', wav_name, index: 1, text: '保留尾句', is_final: false })
+    await vi.waitFor(() => expect(events.interims.at(-1)?.text).toContain('保留尾句'))
+    session.stop()
+    await vi.waitFor(() => expect(upstream.controls).toHaveLength(2))
+    upstream.send({ wav_name, text: '', is_final: true, timestamp: 1_700_000_000_000 })
+    await vi.waitFor(() => expect(upstream.connections()).toBe(0), { timeout: 500 })
+    expect(events.errors).toEqual([])
+    expect(events.finals.flatMap(event => event.segments)).toEqual([
+      { id: 'segment-1', text: '已定稿。', finalized: true, timing: { status: 'unknown' } },
+      { id: 'segment-2', text: '保留尾句', finalized: false, timing: { status: 'unknown' } },
+    ])
+    expect(events.finals).toHaveLength(mode === 'hold' ? 1 : 2)
+  })
+
+  it.each([
+    { stopping: false, text: '', is_final: true },
+    { stopping: true, text: '', is_final: false },
+    { stopping: true, text: 'missing mode', is_final: true },
+  ])('rejects a modeless packet outside the empty stop shape: %j', async ({ stopping, text, is_final }) => {
+    const upstream = await funasrServer()
+    const voice = new VoiceService({ config: { sttProvider: 'funasr', sttEndpointId: 'asr' }, deploymentPolicy: new DeploymentPolicyService({ worldMode: 'live', onPremSpeechEndpoints: [`asr=${upstream.url}`] }) })
+    const events = recorder()
+    const session = await voice.openSttSession({ mode: 'continuous', callbacks: events.callbacks })
+    await vi.waitFor(() => expect(upstream.controls).toHaveLength(1))
+    if (stopping) session.stop()
+    upstream.send({ wav_name: upstream.controls[0]!.wav_name, text, is_final })
+    await vi.waitFor(() => expect(events.errors).toEqual(['VOICE_UPSTREAM_FAILED']))
+    await vi.waitFor(() => expect(upstream.connections()).toBe(0))
+  })
+
+  it.each(['continuous', 'hold'] as const)('distinguishes repeated indexed sentences from retransmission in %s mode', async mode => {
+    const upstream = await funasrServer()
+    const voice = new VoiceService({ config: { sttProvider: 'funasr', sttEndpointId: 'asr' }, deploymentPolicy: new DeploymentPolicyService({ worldMode: 'live', onPremSpeechEndpoints: [`asr=${upstream.url}`] }) })
+    const events = recorder()
+    const session = await voice.openSttSession({ mode, callbacks: events.callbacks })
+    await vi.waitFor(() => expect(upstream.controls).toHaveLength(1))
+    const wav_name = upstream.controls[0]!.wav_name
+    const first = { mode: '2pass-offline', wav_name, index: 0, text: '没有。', is_final: false }
+    upstream.send(first)
+    upstream.send(first)
+    upstream.send({ mode: '2pass-online', wav_name, index: 1, text: '没', is_final: false })
+    upstream.send(first)
+    upstream.send({ mode: '2pass-online', wav_name, index: 1, text: '有', is_final: false })
+    await vi.waitFor(() => expect(events.interims.at(-1)?.segments.at(-1)?.text).toBe('没有'))
+    const pendingId = events.interims.at(-1)!.segments.at(-1)!.id
+    upstream.send({ ...first, index: 1 })
+    upstream.send({ ...first, index: 1 })
+    upstream.send({ ...first, index: 2 })
+    upstream.send({ ...first, index: 2 })
+    session.stop()
+    upstream.send({ mode: '2pass-offline', wav_name, text: '', is_final: true })
+    await vi.waitFor(() => expect(upstream.connections()).toBe(0))
+    const segments = events.finals.flatMap(event => event.segments)
+    expect(segments).toEqual([
+      { id: 'segment-1', text: '没有。', finalized: true, timing: { status: 'unknown' } },
+      { id: pendingId, text: '没有。', finalized: true, timing: { status: 'unknown' } },
+      { id: 'segment-3', text: '没有。', finalized: true, timing: { status: 'unknown' } },
+    ])
+    expect(new Set(segments.map(segment => segment.id)).size).toBe(3)
+    expect(events.finals).toHaveLength(mode === 'hold' ? 1 : 3)
+    expect(events.errors).toEqual([])
   })
 
   it('waits for offline correction after a terminal online packet while stopping', async () => {

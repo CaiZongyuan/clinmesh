@@ -22,16 +22,16 @@ export async function startOnPremVoiceProtocols(options: { tail?: boolean } = {}
         if (!emitted) {
           emitted = true
           for (const event of [
-            { mode: '2pass-online', text: '院内口述' },
-            { mode: '2pass-offline', text: '院内口述。', timestamp: '[[0,600]]' },
-            ...(options.tail === false ? [] : [{ mode: '2pass-online', text: '未定稿尾句' }]),
+            { mode: '2pass-online', index: 0, text: '院内口述' },
+            { mode: '2pass-offline', index: 0, text: '院内口述。', timestamp: '[[0,600]]' },
+            ...(options.tail === false ? [] : [{ mode: '2pass-online', index: 1, text: '未定稿尾句' }]),
           ]) socket.send(JSON.stringify({ ...event, wav_name: name, is_final: false }))
         }
         return
       }
       const control = controlSchema.parse(JSON.parse(String(data)))
       if (control.mode === '2pass') { services.starts += 1; name = control.wav_name! }
-      if (control.is_speaking === false) socket.send(JSON.stringify({ mode: '2pass-offline', wav_name: name, text: '', is_final: true }))
+      if (control.is_speaking === false) socket.send(JSON.stringify({ wav_name: name, text: '', is_final: true }))
     })
   })
   const tts = createServer(async (req, res) => {

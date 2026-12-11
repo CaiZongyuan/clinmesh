@@ -60,6 +60,27 @@ async function openCapture(mode: 'hold' | 'continuous' = 'continuous') {
 }
 
 describe('provider-neutral browser capture', () => {
+  it.each([false, true])('revokes only active browser fallback while server capture remains available, fallback=%s', async fallback => {
+    const browserAbort = vi.fn()
+    vi.stubGlobal('SpeechRecognition', class {
+      start() {}
+      abort = browserAbort
+    })
+    const onFinal = vi.fn()
+    const { result, rerender } = renderHook(({ browserFallbackAllowed }) => useVoiceCapture({
+      sttProvider: 'server', browserFallbackAllowed, locale: 'zh-CN', onFinal,
+    }), { initialProps: { browserFallbackAllowed: true } })
+    await act(async () => { await result.current.startContinuous(); ControlledSocket.latest.onopen?.() })
+    const socket = ControlledSocket.latest
+    if (fallback) act(() => socket.emit({ type: 'error', code: 'VOICE_PROVIDER_UNCONFIGURED', message: 'Controlled unavailable provider' }))
+    expect(result.current.activeProvider).toBe(fallback ? 'web-speech' : 'server')
+    rerender({ browserFallbackAllowed: false })
+    expect(browserAbort).toHaveBeenCalledTimes(fallback ? 1 : 0)
+    expect(result.current.isListening).toBe(!fallback)
+    expect(socket.closed).toBe(fallback)
+    expect(onFinal).not.toHaveBeenCalled()
+  })
+
   it('releases microphone tracks when audio graph initialization fails', async () => {
     vi.stubGlobal('AudioContext', class { constructor() { throw new Error('audio initialization failed') } })
     const { result, socket } = await openCapture()
@@ -142,6 +163,27 @@ describe('provider-neutral browser capture', () => {
 })
 
 describe('provider-neutral browser playback', () => {
+  it('cancels active browser fallback when its permission is revoked while keeping server synthesis available', async () => {
+    const browserSpeak = vi.fn()
+    const browserCancel = vi.fn()
+    vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(public text: string) {} })
+    vi.stubGlobal('speechSynthesis', { speak: browserSpeak, cancel: browserCancel })
+    const fetchSpeech = vi.fn(async () => Response.json({ error: { code: 'VOICE_PROVIDER_UNCONFIGURED', message: 'Controlled unavailable provider' } }, { status: 503 }))
+    vi.stubGlobal('fetch', fetchSpeech)
+    const { result, rerender } = renderHook(({ browserFallbackAllowed }) => useSpeechPlayback({
+      ttsProvider: 'server', browserFallbackAllowed, locale: 'zh-CN',
+    }), { initialProps: { browserFallbackAllowed: true } })
+    await act(async () => { void result.current.speak('allowed', '允许的浏览器回退') })
+    expect(browserSpeak).toHaveBeenCalledOnce()
+    const beforeRevoke = browserCancel.mock.calls.length
+    rerender({ browserFallbackAllowed: false })
+    expect(browserCancel).toHaveBeenCalledTimes(beforeRevoke + 1)
+    expect(result.current.isSpeaking).toBe(false)
+    await act(async () => { await result.current.speak('revoked', '仍可请求服务端') })
+    expect(fetchSpeech).toHaveBeenCalledTimes(2)
+    expect(browserSpeak).toHaveBeenCalledOnce()
+  })
+
   it.each([false, true])('keeps unavailable automatic playback silent=%s without starting synthesis', async silentOnUnsupported => {
     const fetchSpeech = vi.fn()
     const browserSpeak = vi.fn()

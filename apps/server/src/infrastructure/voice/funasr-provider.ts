@@ -7,14 +7,18 @@ import { VoiceServiceError, type ServerVoiceConfig } from './bailian-voice-confi
 import { resolveSpeechEndpoint, speechLookup } from './on-prem-endpoint.ts'
 import type { SttProviderPort, SttSession, SttSessionInput } from './provider-ports.ts'
 
-const eventSchema = z.object({
+const resultEventSchema = z.object({
   mode: z.enum(['2pass-online', '2pass-offline']), wav_name: z.string(),
-  text: z.string().max(16_000), is_final: z.boolean(),
+  text: z.string().max(16_000), is_final: z.boolean(), index: z.number().int().nonnegative().optional(),
   timestamp: z.unknown().optional(), stamp_sents: z.unknown().optional(),
 })
+const eventSchema = z.union([
+  resultEventSchema,
+  z.object({ mode: z.undefined().optional(), wav_name: z.string(), text: z.literal(''), is_final: z.literal(true) }),
+])
 const timesSchema = z.array(z.tuple([z.number().int().nonnegative(), z.number().int().nonnegative()])).min(1)
 
-function timingOf(event: z.infer<typeof eventSchema>): VoiceSegment['timing'] {
+function timingOf(event: z.infer<typeof resultEventSchema>): VoiceSegment['timing'] {
   let raw = event.timestamp
   if (typeof raw === 'string') { try { raw = JSON.parse(raw) } catch { return { status: 'unknown' } } }
   if (raw === undefined && Array.isArray(event.stamp_sents)) {
@@ -56,9 +60,15 @@ export class FunAsrProvider implements SttProviderPort {
     const name = randomUUID()
     const completed: VoiceSegment[] = []
     const finalized = new Set<string>()
+    const indexedIds = new Map<number, string>()
     let pending: VoiceSegment | undefined
-    let lastFinal: string | undefined
     let sequence = 0
+    const segmentId = (index: number | undefined) => {
+      if (index === undefined) return pending?.id ?? `segment-${++sequence}`
+      let id = indexedIds.get(index)
+      if (id === undefined) { id = `segment-${++sequence}`; indexedIds.set(index, id) }
+      return id
+    }
     let closed = false
     let stopping = false
     let finishTimer: ReturnType<typeof setTimeout> | undefined
@@ -104,11 +114,17 @@ export class FunAsrProvider implements SttProviderPort {
       const parsed = eventSchema.safeParse(raw)
       if (!parsed.success || parsed.data.wav_name !== name) { fail('VOICE_UPSTREAM_FAILED', 'Speech recognition returned an invalid response'); return }
       const event = parsed.data
+      if (event.mode === undefined) {
+        if (stopping) finish()
+        else fail('VOICE_UPSTREAM_FAILED', 'Speech recognition returned an unexpected stop response')
+        return
+      }
       const terminal = stopping && event.mode === '2pass-offline' && event.is_final
       const text = event.text.trim()
       if (text) {
         const timing = timingOf(event)
-        const key = timing.status === 'known' ? String(timing.startMs) : undefined
+        const key = event.index !== undefined ? `index:${event.index}`
+          : timing.status === 'known' ? `time:${timing.startMs}` : undefined
         if (key && finalized.has(key)) {
           if (terminal) finish()
           return
@@ -118,16 +134,11 @@ export class FunAsrProvider implements SttProviderPort {
             : pending.timing.status === 'known' && timing.status === 'known' && timing.startMs >= pending.timing.endMs
               ? { status: 'known', startMs: pending.timing.startMs, endMs: timing.endMs }
               : { status: 'unknown' }
-          pending = { id: pending?.id ?? `segment-${++sequence}`, text: (pending?.text ?? '') + text, finalized: false, timing: combinedTiming }
+          pending = { id: segmentId(event.index), text: (pending?.text ?? '') + text, finalized: false, timing: combinedTiming }
           emit('onInterim', input.mode === 'hold' ? [...completed, pending] : [pending])
         } else {
-          if (!pending && key === undefined && lastFinal === text) {
-            if (terminal) finish()
-            return
-          }
-          const segment: VoiceSegment = { id: pending?.id ?? `segment-${++sequence}`, text, finalized: true, timing }
+          const segment: VoiceSegment = { id: segmentId(event.index), text, finalized: true, timing }
           if (key) finalized.add(key)
-          lastFinal = text
           pending = undefined
           if (input.mode === 'hold') { completed.push(segment); emit('onInterim', [...completed]) }
           else emit('onFinal', [segment])
