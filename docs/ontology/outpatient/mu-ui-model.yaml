@@ -780,7 +780,7 @@ screens:
       +------------------------------------------------------+
       | 门诊药房工作台                                       |
       | @tblPharmacyQueue                                    |
-      | [btnReviewPrescription] [btnDispensePrescription]    |
+      | [btnReviewPrescription] [btnReturnPrescription] [btnDispensePrescription] |
       +------------------------------------------------------+
     elements:
       - elementId: tblPharmacyQueue
@@ -800,6 +800,14 @@ screens:
         actionType: SUBMIT
         required: false
         permissionRef: PERM-PHARMACIST-DISPENSE
+      - elementId: btnReturnPrescription
+        name: 处方退回按钮
+        label: 退回医生
+        elementType: BUTTON
+        io: ACTION
+        actionType: SUBMIT
+        required: false
+        permissionRef: PERM-PHARMACIST-RETURN
       - elementId: btnDispensePrescription
         name: 发药确认按钮
         label: 确认发药
@@ -829,6 +837,16 @@ screens:
           - stepOrder: 1
             stepType: BEHAVIOR_CALL
             refId: BEH-RX-REVIEW
+      - eventId: EV-PHARM-RETURN-RX
+        name: 药师填写理由退回本院处方
+        triggerElementId: btnReturnPrescription
+        triggerAction: CLICK
+        permissions:
+          - PERM-PHARMACIST-RETURN
+        callChain:
+          - stepOrder: 1
+            stepType: BEHAVIOR_CALL
+            refId: BEH-RX-RETURN
       - eventId: EV-PHARM-DISPENSE-RX
         name: 药师按库存批次发药
         triggerElementId: btnDispensePrescription

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { clinicalChangesetViewSchema } from '@clinmesh/contracts/clinical-proposal'
 import {
   clinicalCatalogSchema,
   doctorCompletedCaseDetailSchema,
@@ -89,6 +90,36 @@ describe('DoctorCompletedCaseLibrary prescription check elements', () => {
       }
       rendered.unmount()
     }
+  })
+
+  it('从完诊病例入口读取关闭态变更并只读展示迟到退回', async () => {
+    const patient = { id: 'late-patient', identifier: 'SYN-LATE', name: '合成迟到退回患者', synthetic: true, versionId: '1' }
+    const detail = doctorCompletedCaseDetailSchema.parse({ caseId: 'late-case', patient, completedAt: '2026-08-24T01:00:00Z', encounter: { id: 'late-encounter', status: 'completed', versionId: '6' }, clinicalDocuments: [], laboratoryRequests: [], timeline: [] })
+    const changeset = clinicalChangesetViewSchema.parse({ changesetId: 'late-changeset', patientId: patient.id, subjectKind: 'outpatient', subjectId: detail.caseId,
+      rev: 3, status: 'closed', closedReason: 'encounter-completed', closedAt: detail.completedAt, openedByActorId: doctorSession.actor.actorId,
+      createdAt: detail.completedAt, updatedAt: detail.completedAt, attentionReason: null, lastPreviewRev: null, lastPreviewAt: null,
+      groups: [{ groupId: 'late-rx', groupKind: 'prescription-sheet', investigationKind: null, orderAction: null, stepNo: 3, createdSeq: 1,
+        status: 'committed', payload: { items: [] }, lockedFieldPaths: [], agentDrafts: [], executionBinding: 'external-write-port',
+        downstreamStatus: 'returned', downstreamSource: 'external-system', downstreamReason: '完诊后医院审方退回', returnResolution: null,
+        createdAt: detail.completedAt, updatedAt: '2026-08-24T02:00:00Z' }] })
+    const paths: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost'); paths.push(`${url.pathname}${url.search}`)
+      if (url.pathname === '/api/his/v1/catalogs/clinical') return Response.json({ diagnoses: [], laboratory: [], medications: [], prescriptionConclusionSupported: true })
+      if (url.pathname === '/api/his/v1/doctor/completed-cases') return Response.json({ items: [{ caseId: detail.caseId, patient, completedAt: detail.completedAt, encounterId: detail.encounter.id, encounterVersion: '6' }], page: 1, pageSize: 20, total: 1 })
+      if (url.pathname === `/api/his/v1/doctor/completed-cases/${detail.caseId}`) return Response.json(detail)
+      if (url.pathname === '/api/his/v1/clinical-changesets') return Response.json({ subjectKind: 'outpatient', subjectId: detail.caseId, changeset })
+      throw new Error(`Unexpected late-return request: ${url.pathname}`)
+    }))
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } }); clients.push(client)
+    render(<QueryClientProvider client={client}><DoctorCompletedCaseLibrary locale="zh-CN" navigation={null} onOpenCorrection={() => {}} session={{ ...doctorSession, enabledModules: ['outpatient', 'clinical-proposal'] }} /></QueryClientProvider>)
+    await userEvent.setup().click(await screen.findByRole('button', { name: `查看病例 ${patient.name}` }))
+    expect(await screen.findByText('完诊后医院审方退回')).toBeTruthy()
+    expect(screen.getByText('医院系统')).toBeTruthy()
+    expect(paths).toContain(`/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=${detail.caseId}`)
+    expect(screen.queryByRole('button', { name: '修改后重签' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '放弃本组' })).toBeNull()
   })
 
   it('renders prescriber name, strength & package, Chinese frequency, and unit with catalog fallback', async () => {

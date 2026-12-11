@@ -200,7 +200,12 @@ export class OutpatientClinicalDocumentService {
       outpatientCase.case_id,
     ) ?? []
     if (extraItems.length === 0) return basePolicy
-    const allItems = [...basePolicy.items, ...extraItems]
+    const allItems = [...basePolicy.items]
+    for (const item of extraItems) {
+      const existing = allItems.findIndex(candidate => candidate.code === item.code)
+      if (existing < 0) allItems.push(item)
+      else if (item.status === 'incomplete') allItems[existing] = item
+    }
     return {
       ...basePolicy,
       canComplete: encounter.status === 'in-progress'

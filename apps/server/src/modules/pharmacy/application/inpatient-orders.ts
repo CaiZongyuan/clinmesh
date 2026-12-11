@@ -8,6 +8,9 @@ import {
   inpatientChargesResponseSchema,
   inpatientChargesSchema,
   inpatientDiagnosisConfirmInputSchema,
+  inpatientDispenseReturnInputSchema,
+  inpatientOrderReturnResponseSchema,
+  inpatientOrderReturnInputSchema,
   inpatientDispenseInputSchema,
   inpatientDispenseSchema,
   inpatientExecutionActionInputSchema,
@@ -40,6 +43,7 @@ import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
 import {
   provenanceAgents,
+  resolveActorKind,
   type ActorContext,
   type CommandEffect,
   type CommandExecutor,
@@ -71,6 +75,7 @@ import type {
 import {
   type PharmacyChangesetExecutionResult,
   type PharmacyContextPort,
+  type PharmacyDownstreamReturnExtension,
   type PharmacyInpatientAdmissionBinding,
   type PharmacyInpatientContextPort,
 } from '../ports.ts'
@@ -114,6 +119,7 @@ export class InpatientOrders {
   readonly #context: PharmacyContextPort
   readonly #fhir: FhirRepository
   readonly #inpatient: PharmacyInpatientContextPort
+  #downstreamReturnExtension: PharmacyDownstreamReturnExtension | undefined
   readonly #repository: PharmacyRepository
 
   constructor(options: InpatientOrdersOptions) {
@@ -125,6 +131,10 @@ export class InpatientOrders {
     this.#fhir = options.fhir
     this.#inpatient = options.inpatientContext
     this.#repository = options.repository
+  }
+
+  setDownstreamReturnExtension(extension: PharmacyDownstreamReturnExtension | undefined): void {
+    this.#downstreamReturnExtension = extension
   }
 
   #parseMedicationConfig(priceFen: number, configJson: string) {
@@ -754,6 +764,57 @@ export class InpatientOrders {
         effects,
         ...(quality.receipt === undefined ? {} : { clinicalQuality: quality.receipt }),
       }
+    })
+  }
+
+  returnOrder(context: ActorContext, raw: unknown, idempotencyKey: string, action: 'return' | 'dispense-return') {
+    const input = (action === 'return' ? inpatientOrderReturnInputSchema : inpatientDispenseReturnInputSchema).parse(raw)
+    return this.#commands.execute({ context, input, idempotencyKey, expectedVersions: {},
+      operation: action === 'return' ? 'inpatient.order.return' : 'inpatient.dispense.return',
+      dataSchema: inpatientOrderReturnResponseSchema.shape.data,
+      authorize: () => {
+        this.#inpatient.assertRole(context, action === 'return' ? ['ward-nurse'] : ['pharmacist'])
+        if (resolveActorKind(context) !== 'human' || context.practitionerRoleId === undefined) {
+          throw createPharmacyInpatientError(this.#context, 'ROLE_NOT_ALLOWED', '仅对应岗位本人可以退回医嘱', 403)
+        }
+        this.#inpatient.admissionBinding(context, input.admissionId)
+      },
+    }, transaction => {
+      this.#inpatient.assertNotArchived(context, input.admissionId)
+      this.assertAdmitted(context, input.admissionId)
+      const order = this.order(context, input.admissionId, input.orderId)
+      if (order.version !== input.expectedOrderVersion || order.state !== (action === 'return' ? 'signed' : 'verified')) {
+        throw createPharmacyInpatientError(this.#context, 'INPATIENT_ORDER_CONFLICT', '医嘱状态或版本已变化，不能退回')
+      }
+      const executions = this.#repository.listInpatientExecutions(context, input.admissionId).filter(item => item.order_id === order.order_id)
+      const dispenses = this.#repository.listInpatientDispenses(context, input.admissionId)
+      if (executions.some(item => item.status === 'dispensed' || item.status === 'completed'
+        || dispenses.some(dispense => dispense.execution_id === item.execution_id))) {
+        throw createPharmacyInpatientError(this.#context, 'INPATIENT_EXECUTION_CONFLICT', '已发药或已执行的医嘱不能退回')
+      }
+      if (action === 'dispense-return') {
+        const executionInput = inpatientDispenseReturnInputSchema.parse(input)
+        const execution = this.execution(context, input.admissionId, executionInput.executionId)
+        if (order.kind !== 'medication' || execution.order_id !== order.order_id || execution.status !== 'pending'
+          || execution.version !== executionInput.expectedExecutionVersion) {
+          throw createPharmacyInpatientError(this.#context, 'INPATIENT_EXECUTION_CONFLICT', '发药任务状态、归属或版本已变化')
+        }
+      } else if (executions.length > 0) {
+        throw createPharmacyInpatientError(this.#context, 'INPATIENT_EXECUTION_CONFLICT', '已生成执行任务的医嘱不能在校对时退回')
+      }
+      const now = this.#context.virtualTime(context)
+      this.#repository.markInpatientOrderReturned(context, { orderId: order.order_id, expectedVersion: order.version,
+        kind: action, actorId: context.actorId, practitionerRoleId: context.practitionerRoleId!, returnedAt: now, reason: input.reason })
+      const effects: CommandEffect[] = []
+      for (const execution of executions) if (execution.status === 'pending') this.updateExecution(context, execution, 'cancelled', effects)
+      const request = transaction.fhir.read(context, order.kind === 'medication' ? 'MedicationRequest' : 'ServiceRequest', order.order_id)
+      const updated = transaction.fhir.update(context, { ...request, status: order.kind === 'medication' ? 'cancelled' : 'revoked',
+        extension: [{ url: 'https://caizongyuan.github.io/clinmesh/fhir/StructureDefinition/inpatient-order-state', valueCode: 'returned' }] }, request.meta!.versionId!)
+      effects.push({ kind: 'updated', reference: `${updated.resourceType}/${updated.id}`, versionId: updated.meta!.versionId! })
+      this.#downstreamReturnExtension?.onReturned({ context, subjectKind: 'inpatient', subjectId: input.admissionId, resourceId: order.order_id,
+        source: action === 'return' ? 'internal-ward-nurse-verification' : 'internal-pharmacist-dispensing', reason: input.reason, returnedAt: now })
+      return { data: { admissionId: input.admissionId, orderId: order.order_id, orderVersion: order.version + 1, state: 'returned' as const,
+        cancelledExecutionIds: executions.filter(item => item.status === 'pending').map(item => item.execution_id) }, effects }
     })
   }
 

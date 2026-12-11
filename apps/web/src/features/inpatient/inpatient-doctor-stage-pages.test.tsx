@@ -239,6 +239,20 @@ it('在院护士出院清单同时说明医生出院医嘱和真实给药执行�
   expect(screen.getByRole('button', { name: '办理出院' }).hasAttribute('disabled')).toBe(true)
 })
 
+it('退回终态及已取消任务不阻断护士出院页面，填写说明和离院方式后可办理', async () => {
+  const pending = { ...admission, status: 'discharge-pending' as const }
+  const nurse: SessionContext = { ...session, actor: { ...session.actor, roleCode: 'ward-nurse', practitionerRoleId: 'role-nurse' } }
+  const returned = inpatientFullClinicalSchema.parse({ ...nursingClinical, orders: nursingClinical.orders.map(order => ({ ...order, state: 'returned' })), executions: nursingClinical.executions.map(execution => ({ ...execution, status: 'cancelled' })) })
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ admissionId: admission.id, events: [] })))
+  mount(write => <InpatientDischarge admission={pending} session={nurse} locale="zh-CN" write={write} activity={{ admission: pending, role: 'ward-nurse', clinical: returned }} />, nurse)
+  const user = userEvent.setup()
+  await user.type(await screen.findByRole('textbox', { name: '出院处理说明' }), '已核对退回医嘱，无待执行任务')
+  await user.click(screen.getByRole('combobox', { name: '离院方式' }))
+  await user.click(screen.getByRole('option', { name: '医嘱离院' }))
+  expect(screen.getByRole('button', { name: '办理出院' })).toHaveProperty('disabled', false)
+  expect(screen.queryByRole('region', { name: '办理出院还差' })).toBeNull()
+})
+
 it("医生开出院医嘱的说明提示不混入护士实际离院的停嘱给药门禁", async () => {
   const s = mountChangeset('discharge', { activity: { admission, role: 'inpatient-doctor', clinical: nursingClinical } }); const user = userEvent.setup(); expect(screen.queryByText(/请住院医生停嘱/)).toBeNull(); const active = screen.getByRole('region', { name: '开出院医嘱前' }).textContent; expect(active).toContain('合成护理待办0 1次 每日一次（QD） 口服（po） · 长期'); expect(active).toContain('合成护理待办1 1次 每日一次（QD） · 长期 未停'); expect(active).not.toContain('项未收口'); const note = screen.getByRole('textbox', { name: '出院处理说明' }); await waitFor(() => expect(note).toHaveProperty('disabled', false)); await user.type(note, '合成医生出院说明'); await user.tab(); expect(screen.getByRole('button', { name: '签批 (1)' })).toHaveProperty('disabled', false); expect(s.readChangeset()?.groups[0]?.payload.reason).toBe('合成医生出院说明');
 })

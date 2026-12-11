@@ -95,6 +95,38 @@ it('W5-3b：受信发布者 CLI 示例绑定只读目录与最小公开摘要', 
   expect(skill).toContain('部署方')
 })
 
+it('W3-15：三个退回操作的人类岗位、理由、版本与 Skill 示例一致，放弃保留原提交组', async () => {
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  for (const [skillName, operationId, role, fileLabel, command] of [
+    ['clinmesh-pharmacy', 'prescription.return', 'pharmacist', 'prescription-return.json', 'clinmesh prescription return'],
+    ['clinmesh-inpatient', 'inpatient.order.return', 'ward-nurse', 'order-return.json', 'clinmesh inpatient return-order'],
+    ['clinmesh-inpatient', 'inpatient.dispense.return', 'pharmacist', 'dispense-return.json', 'clinmesh inpatient return-dispense'],
+  ] as const) {
+    const skill = await readFile(resolve(import.meta.dirname, `../skills/${skillName}/SKILL.md`), 'utf8')
+    const line = commandLines(skill).find(item => item.startsWith(`${command} `))
+    expect(line, operationId).toBeDefined()
+    const operation = getHisOperation(operationId)
+    expect(inspectExample(program, line!).operation?.id).toBe(operationId)
+    expect(operation).toMatchObject({ identities: ['human'], roles: [role], risk: 'write', mode: 'command', ownerModule: 'pharmacy' })
+    const start = skill.indexOf(`\`${fileLabel}\``)
+    const example = skill.slice(start).match(/```json\n([^]*?)\n```/)
+    expect(example, fileLabel).not.toBeNull()
+    const input: unknown = JSON.parse(example![1]!)
+    expect(operation.input.safeParse(input).success).toBe(true)
+    expect(() => assertCliOperationPolicy({ authMode: 'agent', grantOperationIds: [operationId], grantPurpose: 'evaluation', operation, worldMode: 'sandbox' })).toThrow(CliProblem)
+  }
+  const doctor = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
+  expect(doctor).toContain('return_resolution')
+  expect(doctor).toContain('在替代组实际提交的同一事务内记录 `return_resolution=resubmitted` 与新组引用')
+  expect(doctor).toContain('冻结、排队、失败和结果不明均不解除原退回，恢复确认提交后再关联')
+  expect(doctor).toContain('沿 `superseded_by_group_id` 保留重签来源')
+  expect(getHisOperation('clinical-changeset.sign').summary).toContain('替代组实际提交的同一事务内')
+  expect(getHisOperation('clinical-changeset.recover').summary).toContain('仅在最终承接组实际提交时解决原下游退回')
+  const example = doctor.match(/`changeset-abandon-return\.json`[^]*?```json\n([^]*?)\n```/)
+  expect(example).not.toBeNull()
+  expect(getHisOperation('clinical-changeset.recover').input.parse(JSON.parse(example![1]!))).toMatchObject({ action: 'discard', expectedGroupStatus: 'committed' })
+})
+
 it('W5-3c：正式安装、版本查询、原回执恢复与管理员 Skill 示例同步', async () => {
   const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-administrator/SKILL.md'), 'utf8')
   const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })

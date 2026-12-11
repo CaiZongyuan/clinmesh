@@ -74,6 +74,7 @@ import { clinicalOverrideInputSchema, type ClinicalOverrideInput } from '@clinme
 import type { EncounterCompletionItem } from '@clinmesh/contracts/his'
 import {
   externalClinicalWriteCapabilitiesSchema,
+  type ExternalClinicalWriteStatusEventPayload,
   outboundWriteReceiptLookupResultSchema,
   outboundWriteSubmitResultSchema,
   type ExternalClinicalWriteCapabilities,
@@ -89,6 +90,7 @@ import {
   ClinicalRequestContextRepository,
   ExpectedVersionConflictError,
   FhirRepositoryError,
+  InboundMessageProcessingError,
   ModuleDisabledError,
   resolveActorKind,
   withChangesetTelemetry,
@@ -128,7 +130,7 @@ import type {
   OutpatientPort,
   OutpatientScopeLookupPort,
 } from '../../outpatient/ports.ts'
-import type { PharmacyChangesetExecutorPort, PharmacyPort } from '../../pharmacy/ports.ts'
+import type { PharmacyChangesetExecutorPort, PharmacyDownstreamReturnExtension, PharmacyPort } from '../../pharmacy/ports.ts'
 import {
   addLockedFieldPaths,
   applyAgentDraftEntryToPayload,
@@ -434,6 +436,70 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     }
   }
 
+  listExternalGroupsForTracking(scope: Pick<ActorContext, 'workspaceId' | 'epoch'>, afterKey: string, limit: number) {
+    return this.#repository.listExternalGroupsForTracking(scope, afterKey, limit)
+  }
+
+  applyExternalDownstreamStatus(context: ActorContext, payload: ExternalClinicalWriteStatusEventPayload): boolean {
+    const group = this.#repository.findExternalGroupByExecutionKey(context, payload.idempotencyKey)
+    if (group === undefined) throw new InboundMessageProcessingError('handler-error', '外部写入状态未匹配到本工作区的已提交签批组')
+    const subject = this.#repository.findSessionReference(context, { changesetId: group.changeset_id })
+    if (payload.patientId !== undefined && payload.patientId !== subject?.patientId) {
+      throw new InboundMessageProcessingError('patient-unmatched', '外部写入状态的患者与原签批组不一致')
+    }
+    const receipt = parseGroupPayloadJson(group.receipt_json!)
+    if (receipt.externalReceiptId !== payload.externalReceiptId || payload.changesetId !== undefined && payload.changesetId !== group.changeset_id
+      || payload.writeKind !== undefined && (group.group_kind === 'longitudinal-action' || payload.writeKind !== mapGroupToExternalWriteKind(group.group_kind, group.order_action))) {
+      throw new InboundMessageProcessingError('handler-error', '外部状态回执与原签批组不一致')
+    }
+    const projected = projectExternalDownstreamStatus(payload.downstreamStatus)!
+    const changed = this.#repository.updateDownstreamStatus(context, group, projected)
+    if (changed) {
+      if (group.return_resolution !== null) {
+        const history = { downstreamStatus: group.downstream_status, downstreamStatusSeq: group.downstream_status_seq,
+          downstreamSource: group.downstream_source, downstreamReason: group.downstream_reason, downstreamUpdatedAt: group.downstream_updated_at,
+          returnResolution: group.return_resolution, returnResolvedByGroupId: group.return_resolved_by_group_id, returnResolvedAt: group.return_resolved_at }
+        this.#commands.recordAuditEventInCurrentTransaction(context, 'clinical-changeset.downstream-return-superseded',
+          { changesetId: group.changeset_id, groupId: group.group_id, history, nextStatusSeq: projected.seq }, 'success', {
+            entityReference: `ClinicalChangesetGroup/${group.group_id}`, entityRole: 'downstream-return-history',
+            details: [{ type: 'downstream-return', value: JSON.stringify(history) }],
+          })
+      }
+      this.#refreshDownstreamAttention(context, group.changeset_id, projected.updatedAt)
+    }
+    return changed
+  }
+
+  async pollExternalDownstreamStatus(context: ActorContext, groupIdempotencyKey: string): Promise<void> {
+    const port = this.#optional.resolveExternalClinicalWrite?.()
+    if (port === undefined || port.provider === 'unconnected') return
+    if (!externalClinicalWriteCapabilitiesSchema.parse(await port.getCapabilities()).supportsReceiptLookup) return
+    const result = outboundWriteReceiptLookupResultSchema.parse(await port.lookupReceipt({ idempotencyKey: groupIdempotencyKey }))
+    if (result.idempotencyKey !== groupIdempotencyKey || result.status !== 'found' || result.submitStatus !== 'submitted'
+      || result.downstreamStatus === undefined || result.externalReceiptId === undefined) return
+    const payload = { sourceSystem: 'external-receipt-lookup', idempotencyKey: groupIdempotencyKey,
+      externalReceiptId: result.externalReceiptId, downstreamStatus: result.downstreamStatus }
+    this.#commands.execute({ context, dataSchema: z.object({ changed: z.boolean() }).strict(), expectedVersions: {},
+      idempotencyKey: `downstream:${groupIdempotencyKey}:${result.downstreamStatus.stateSequence}`,
+      operation: 'inbound.external-clinical-write.status.ingest', input: payload }, () => ({
+      data: { changed: this.applyExternalDownstreamStatus(context, payload) }, effects: [],
+    }))
+  }
+
+  onInternalDownstreamReturned(input: Parameters<PharmacyDownstreamReturnExtension['onReturned']>[0]): void {
+    const group = this.#repository.findCommittedInternalGroup(input.context, input.subjectKind, input.subjectId, input.resourceId)
+    if (group === undefined) return
+    if (this.#repository.updateDownstreamStatus(input.context, group, { status: 'returned', seq: (group.downstream_status_seq ?? 0) + 1,
+      source: input.source, reason: input.reason, updatedAt: input.returnedAt })) {
+      this.#refreshDownstreamAttention(input.context, group.changeset_id, input.returnedAt)
+    }
+  }
+
+  #refreshDownstreamAttention(context: Pick<ActorContext, 'workspaceId' | 'epoch'>, changesetId: string, now: string): void {
+    const reason = resolveChangesetAttentionReason(this.#repository.listGroupsByChangeset(context, changesetId))
+    this.#repository.updateChangesetAttentionState(context, { changesetId, nextStatus: reason === null ? 'open' : 'attention-required', attentionReason: reason, updatedAt: now })
+  }
+
   evaluateEncounterCompletionConditions(
     context: ActorContext,
     caseId: string,
@@ -467,6 +533,14 @@ export class ClinicalProposalService implements ClinicalProposalPort {
             target: 'clinical-document',
           },
     ]
+
+    const unresolvedReturns = groups.filter(group => group.status === 'committed' && group.return_resolution === null
+      && (group.downstream_status === 'returned' || group.downstream_status === 'cancelled'))
+    for (const returned of unresolvedReturns) {
+      const code = returned.group_kind === 'investigation-batch' ? 'required-reports-acknowledged' : 'medication-conclusion-recorded'
+      if (!items.some(item => item.code === code)) items.push({ code, status: 'incomplete',
+        statusText: '存在尚未重签或放弃的下游退回，请先处理', target: mapGroupKindToCompletionTarget(returned.group_kind, returned.investigation_kind) })
+    }
 
     const directives = this.#repository.listDirectiveReceiptsByChangeset(context, openChangeset.changeset_id)
     if (directives.length > 0) {
@@ -774,7 +848,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
       const subjectKind = assertEnabledSubjectKind(query.subjectKind)
       const subject = this.#resolveAndAuthorizeSubject(context, subjectKind, query.subjectId, 'read')
 
-      const row = this.#repository.findOpenChangesetBySubject(context, subject.subjectKind, subject.subjectId)
+      const row = this.#repository.findLatestChangesetBySubject(context, subject.subjectKind, subject.subjectId)
       if (row === undefined) {
         const emptyResponse = readClinicalChangesetResponseSchema.parse({
           subjectKind: subject.subjectKind,
@@ -2446,6 +2520,10 @@ export class ClinicalProposalService implements ClinicalProposalPort {
         downstreamStatus: group.downstream_status,
         downstreamSource: group.downstream_source,
         downstreamReason: group.downstream_reason,
+        downstreamStatusSeq: group.downstream_status_seq,
+        downstreamUpdatedAt: group.downstream_updated_at,
+        returnResolvedByGroupId: group.return_resolved_by_group_id,
+        returnResolvedAt: group.return_resolved_at,
         returnResolution: group.return_resolution,
         createdAt: group.created_at,
         updatedAt: group.updated_at,
@@ -3967,6 +4045,22 @@ export class ClinicalProposalService implements ClinicalProposalPort {
               expectedGroupStatus: parsed.expectedGroupStatus,
             },
           )
+        }
+
+        if (parsed.action === 'discard' && group.status === 'committed'
+          && (group.downstream_status === 'returned' || group.downstream_status === 'cancelled') && group.return_resolution === null) {
+          return this.#commands.execute({ context: input.context, dataSchema: recoverClinicalChangesetDataSchema, expectedVersions: {},
+            idempotencyKey: input.idempotencyKey, input: parsed, operation: 'clinical-changeset.recover' }, () => {
+            const now = this.#currentTime(input.context)
+            if (!this.#repository.resolveDownstreamReturn(input.context, group, null, now)) {
+              throw new ClinicalProposalError('CHANGESET_REV_CONFLICT', '退回已处理，请刷新后核对', 409)
+            }
+            this.#refreshDownstreamAttention(input.context, changeset.changeset_id, now)
+            const current = this.#repository.findGroupById(input.context, changeset.changeset_id, group.group_id)!
+            return { data: { action: parsed.action, outcome: 'discarded' as const, groupId: group.group_id, supersededByGroupId: null,
+              changeset: this.#loadChangesetViewOrThrow(input.context, subject.subjectKind, subject.subjectId),
+              group: this.#toSignGroupOutcome(current), replacementGroup: null }, effects: [] }
+          })
         }
 
         const groupKind = assertEnabledGroupKind(group.group_kind, subject.subjectKind, {
@@ -6897,7 +6991,7 @@ function projectExternalDownstreamStatus(
         status: 'cancelled',
         seq: state.stateSequence,
         source: 'external-system',
-        reason: state.reason ?? '外部系统已取消该写入',
+        reason: state.reason,
         updatedAt: state.updatedAt,
       }
     case 'completed':

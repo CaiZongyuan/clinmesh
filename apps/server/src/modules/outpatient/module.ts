@@ -780,6 +780,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
             }
           },
           listPharmacyQueueCases: (scope, input) => cases.listPharmacyQueueCases(scope, input),
+          clearCasePrescription: (scope, caseId, prescriptionId, updatedAt) => cases.clearPrescription(scope, caseId, prescriptionId, updatedAt),
           bindCasePrescriptionIfUnset: (scope, caseId, prescriptionId, updatedAt) => (
             cases.bindPrescriptionIfUnset(scope, caseId, prescriptionId, updatedAt)
           ),

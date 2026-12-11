@@ -15,4 +15,23 @@ clinmesh prescription review --input @review.json --idempotency-key <key>
 clinmesh prescription dispense --input @dispense.json --idempotency-key <key>
 ```
 
+## 下游退回
+
+`prescription.return` 仅限药师本人，属于 `command / write`；所有 Agent Grant（含 `sandbox evaluation`）均被拒绝。读取处方当前版本后填写理由，退回只接受未审方且未发药的有效处方。被退回处方不再进入发药队列，支付历史保留，退款由收费员办理。响应未知时先查询原幂等键回执。
+
+```bash
+clinmesh prescription return --input @prescription-return.json --idempotency-key <key>
+clinmesh command receipt get --operation-id prescription.return --idempotency-key <key>
+```
+
+`prescription-return.json`：
+
+```json
+{
+  "prescriptionId": "synthetic-prescription",
+  "expectedPrescriptionVersion": 1,
+  "reason": "请核对疗程与数量"
+}
+```
+
 Dispense records the selected lots and quantities. It does not rewrite the original prescription or imply Administration. Re-read the pharmacy queue after a partial dispense and use new versions for the next intent. Completing all lines may complete the Scenario Run but does not complete the Encounter.

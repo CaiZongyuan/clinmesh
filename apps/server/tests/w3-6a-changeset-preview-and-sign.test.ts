@@ -2122,7 +2122,7 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
       `/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=${ready.started.caseId}`,
       { headers: { cookie: doctorCookie } },
     )).json())
-    expect(readAfterClose.changeset).toBeNull()
+    expect(readAfterClose.changeset).toMatchObject({ status: 'closed', closedReason: 'encounter-completed' })
   })
 
   it('keeps encounter completion as a no-op when clinical-proposal module is disabled', async () => {

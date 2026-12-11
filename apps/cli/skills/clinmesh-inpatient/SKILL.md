@@ -76,6 +76,43 @@ clinmesh command receipt get --operation-id inpatient.admission.receive --idempo
 
 虚拟时间由场景控制人工推进，医院业务 Grant 不拥有时钟权限。床位费只在上海业务日午夜由场景推进触发，不由读取队列或真实时间流逝触发。
 
+## 下游退回
+
+护士本人经 `inpatient.order.return` 退回尚未校对执行的新医嘱；药师本人经 `inpatient.dispense.return` 在发药前退回已校对药嘱，必须同时核对医嘱版本与执行任务版本。三个本院退回操作（含门诊 `prescription.return`）都是 `command / write / human`，禁止全部 Agent Grant（包括 `sandbox evaluation`）。已发药或执行的医嘱不能退回。退回后医嘱进入 `returned` 终态，未执行任务取消，原签批组保持 `committed`，理由与来源在医生中栏显示。响应未知先查询原回执。
+
+```bash
+clinmesh inpatient return-order --input @order-return.json --idempotency-key <key>
+clinmesh inpatient return-dispense --input @dispense-return.json --idempotency-key <key>
+clinmesh command receipt get --operation-id inpatient.order.return --idempotency-key <key>
+clinmesh command receipt get --operation-id inpatient.dispense.return --idempotency-key <key>
+```
+
+`order-return.json`：
+
+```json
+{
+  "admissionId": "synthetic-admission",
+  "orderId": "synthetic-order",
+  "expectedOrderVersion": 1,
+  "reason": "请核对剂量"
+}
+```
+
+`dispense-return.json`：
+
+```json
+{
+  "admissionId": "synthetic-admission",
+  "orderId": "synthetic-order",
+  "expectedOrderVersion": 2,
+  "executionId": "synthetic-execution",
+  "expectedExecutionVersion": 1,
+  "reason": "发药前发现医嘱用量待核实"
+}
+```
+
+医生按[门诊与住院共享的退回处理](../clinmesh-doctor/SKILL.md#下游退回处理)修改新组后重签，或通过 `clinical-changeset.recover` 放弃。原组的 `return_resolution` 记录处理方式；失败或冻结组仍须先恢复。
+
 ## 诊断、医嘱与执行
 
 管理员可读取 `pci-data`，核对固定版本的合成病例底稿、药耗、检验、编码、来源报价及合成补充后，用当前受信 `expectedEpoch` 准备首例资料。住院医生只读该资料。准备只补院内目录和基础库存，实际患者及就诊由正常业务另行建立；重复准备保留既有库存余额、明确价格与业务事实。

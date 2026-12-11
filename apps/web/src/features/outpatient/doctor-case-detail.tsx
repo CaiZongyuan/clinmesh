@@ -55,6 +55,7 @@ import { useDoctorPreparation } from './doctor-preparation-state.tsx'
 import { RevisitEditor } from './doctor-revisit-editor.tsx'
 import { ImagingPage, type ImagingPageActions } from './imaging-page.tsx'
 import {
+  ClinicalDownstreamReturns,
   ChangesetRecoveryPanel,
   StructuredDirectivesList,
   computeOutpatientSectionBadgeCounts,
@@ -772,6 +773,8 @@ export function CaseDetail({
           </DoctorDraftScope></DoctorCasePanel>
 
           <DoctorCasePanel value="laboratory">
+            {changesetController ? <ClinicalDownstreamReturns controller={changesetController} locale={locale} readOnly={clinicalReadOnly}
+              groups={changeset?.groups.filter(group => group.groupKind === 'investigation-batch' && group.investigationKind === investigationView.category)} /> : null}
             {investigationActionContext === undefined ? null : <OutpatientReportReader context={investigationActionContext} detail={detail} locale={locale} readOnly={clinicalReadOnly} />}
             <Tabs onValueChange={value => { if (value === 'laboratory' || value === 'imaging' || value === 'pathology' || value === 'examination') onSelectInvestigation(value) }} value={investigationView.category}>
               {(() => {
@@ -901,6 +904,8 @@ export function CaseDetail({
           </DoctorCasePanel>
 
           <DoctorCasePanel keepMounted={detail.consultation !== undefined} value="prescription"><DoctorDraftScope caseId={detail.caseId} kind="prescription" revision={clinicalReadOnly ? 0 : agentDraftHydrationRevisions['prescription'] ?? 0} locale={locale}>
+            {changesetController ? <ClinicalDownstreamReturns controller={changesetController} locale={locale} readOnly={clinicalReadOnly}
+              groups={changeset?.groups.filter(group => group.groupKind === 'prescription-sheet' || group.groupKind === 'medication-conclusion')} /> : null}
             {detail.consultation === undefined || catalog.isPending ? (
               detail.consultation === undefined ? revisitWorkflow : <Skeleton className="h-72 w-full" />
             ) : catalog.isError ? (

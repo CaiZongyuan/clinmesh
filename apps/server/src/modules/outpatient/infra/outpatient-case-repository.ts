@@ -1189,6 +1189,12 @@ export class OutpatientCaseRepository {
     `).run(diagnosticReportId, doctorTaskId, updatedAt, context.workspaceId, context.epoch, caseId)
   }
 
+  clearPrescription(context: RepositoryContext, caseId: string, prescriptionId: string, updatedAt: string): void {
+    this.#database.driver.prepare(`UPDATE outpatient_case SET prescription_id = NULL, version = version + 1, updated_at = ?
+      WHERE workspace_id = ? AND epoch = ? AND case_id = ? AND prescription_id = ?`)
+      .run(updatedAt, context.workspaceId, context.epoch, caseId, prescriptionId)
+  }
+
   bindPrescriptionIfUnset(
     context: RepositoryContext,
     caseId: string,

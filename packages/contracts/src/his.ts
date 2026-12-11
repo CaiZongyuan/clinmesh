@@ -91,6 +91,7 @@ export const apiConflictSchema = z.object({
     'signed',
     'superseded',
     'withdrawn',
+    'returned',
   ]).optional(),
   currentVersion: z.string().regex(/^\d+$/).optional(),
   expectedVersion: z.string().regex(/^\d+$/).optional(),
@@ -823,7 +824,7 @@ export const issuedPrescriptionSchema = z.object({
   id: z.string().min(1),
   items: z.array(issuedPrescriptionItemSchema).min(1).max(8),
   number: z.string().min(1),
-  status: z.enum(['dispensed', 'paid', 'signed', 'withdrawn']),
+  status: z.enum(['dispensed', 'paid', 'signed', 'withdrawn', 'returned']),
   version: z.number().int().positive(),
   withdrawal: prescriptionWithdrawalSchema.optional(),
 }).strict()
@@ -863,6 +864,21 @@ export const confirmNoMedicationRequestSchema = z.object({
 export const confirmNoMedicationResponseSchema = commandResponseSchema(z.object({
   draftVersion: z.number().int().positive(),
   noMedication: noMedicationConclusionSchema,
+}).strict())
+
+export const returnPrescriptionRequestSchema = z.object({
+  expectedVersions: fhirExpectedVersionsSchema,
+  input: z.object({
+    expectedPrescriptionVersion: z.number().int().positive(),
+    reason: z.string().trim().min(1).max(2000),
+  }).strict(),
+}).strict()
+
+export const returnPrescriptionResponseSchema = commandResponseSchema(z.object({
+  prescriptionId: z.string().min(1),
+  prescriptionVersion: z.number().int().positive(),
+  reviewId: z.string().min(1),
+  status: z.literal('returned'),
 }).strict())
 
 export const withdrawPrescriptionRequestSchema = z.object({

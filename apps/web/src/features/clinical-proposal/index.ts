@@ -1,5 +1,6 @@
+export { ClinicalDownstreamReturns, DownstreamReturnPanel } from './downstream-return-panel.tsx'
 export { applyInpatientOrderSet } from './inpatient-order-set.ts'
-export { InpatientChangesetBoundary, InpatientChangesetRecovery, InpatientChangesetSigning, InpatientDraftFields, inpatientGroupEdit, useInpatientChangeset } from './inpatient-changeset.tsx'
+export { InpatientChangesetBoundary, InpatientDownstreamReturns, InpatientChangesetRecovery, InpatientChangesetSigning, InpatientDraftFields, inpatientGroupEdit, useInpatientChangeset } from './inpatient-changeset.tsx'
 export {
   acknowledgeClinicalDirective,
   adoptClinicalChangeset,
