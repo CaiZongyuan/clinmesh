@@ -262,6 +262,53 @@ describe('on-prem capabilities with browser egress closed', () => {
     queryClient.clear()
   })
 
+  it.each(['zh-CN', 'en-US'] as const)('clears a legacy local workspace under live on-prem policy and recovers capabilities in %s', async locale => {
+    const capabilities = buildAllowedCapabilities()
+    capabilities.deploymentPolicy = capabilities.deploymentPolicy.map(item => ({ ...item, allowed: false }))
+    const savedSettings = { ...DEFAULT_VOICE_SETTINGS, workspace: 'legacy-cloud-workspace', autoSpeakPatient: false, speechRate: 1.15, preferredVoice: 'warm-female', selectedDeviceId: 'synthetic-microphone' }
+    writeVoiceSettings(savedSettings)
+    const configWorkspaces: Array<string | null> = []
+    const writes: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (init?.method && init.method !== 'GET') writes.push(url)
+      if (url.includes('/api/assembly/v1/capabilities')) return Response.json(capabilities)
+      if (url.includes('/api/voice/config')) {
+        const workspace = new Headers(init?.headers).get('x-clinmesh-voice-workspace')
+        configWorkspaces.push(workspace)
+        if (workspace) return Response.json({ error: { code: 'DEPLOYMENT_POLICY_DISABLED', message: 'Live client workspace overrides are forbidden' } }, { status: 403 })
+        return Response.json({ sttProvider: 'server', ttsProvider: 'server', sttAvailable: true, ttsAvailable: true,
+          browserFallbackAllowed: false, policyDisabled: false, serverTokenConfigured: false, defaultVoice: null, sampleRate: 16_000, voices: [], ttsOptions: [] })
+      }
+      return new Response(null, { status: 404 })
+    }))
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    queryClient.setQueryData(runtimeCapabilityQueryKeys.capabilities, capabilities)
+    const view = render(<QueryClientProvider client={queryClient}><VoiceSettingsCard locale={locale} /></QueryClientProvider>)
+    try {
+      await waitFor(() => expect(configWorkspaces).toEqual(['legacy-cloud-workspace']))
+      const workspaceInput = screen.getByLabelText(locale === 'zh-CN' ? '百炼业务空间 ID（可选，X-DashScope-WorkSpace）' : 'Bailian Workspace ID (Optional)')
+      expect(workspaceInput.hasAttribute('disabled')).toBe(true)
+      expect(screen.getByTestId('voice-test-tts-btn').hasAttribute('disabled')).toBe(true)
+      const clear = screen.getByRole('button', { name: locale === 'zh-CN' ? '清除本地业务空间' : 'Clear local workspace' })
+      expect(clear.hasAttribute('disabled')).toBe(false)
+      fireEvent.click(clear)
+      await screen.findByText(locale === 'zh-CN' ? '服务端能力：识别可用 · 合成可用' : 'Server capabilities: STT true · TTS true')
+      expect(configWorkspaces).toEqual(['legacy-cloud-workspace', null])
+      expect(JSON.parse(window.localStorage.getItem('clinmesh.voice-settings:v1')!)).toEqual({ ...savedSettings, workspace: '' })
+      expect((workspaceInput as HTMLInputElement).value).toBe('')
+      expect(workspaceInput.hasAttribute('disabled')).toBe(true)
+      expect(screen.getByTestId('voice-save-credential-btn').hasAttribute('disabled')).toBe(true)
+      expect(screen.getByTestId('voice-test-tts-btn').hasAttribute('disabled')).toBe(false)
+      expect(writes).toEqual([])
+      expect(spokenUtterances).toEqual([])
+      expect(MockSpeechRecognition.latest).toBeNull()
+    } finally {
+      view.unmount()
+      queryClient.clear()
+    }
+  })
+
   it('invalidates a previously allowed cloud configuration when the policy is revoked', async () => {
     let allowed = true
     const capabilities = buildAllowedCapabilities()

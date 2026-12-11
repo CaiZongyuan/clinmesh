@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { voiceSegmentTimingSchema, type VoiceSegment } from '@clinmesh/contracts/voice'
+import { VOICE_SAMPLE_RATE, voiceSegmentTimingSchema, type VoiceSegment } from '@clinmesh/contracts/voice'
 import WebSocket from 'ws'
 import { z } from 'zod'
 import type { DeploymentPolicyGuard } from '../../kernel/deployment-policy.ts'
@@ -18,7 +18,7 @@ const eventSchema = z.union([
 ])
 const timesSchema = z.array(z.tuple([z.number().int().nonnegative(), z.number().int().nonnegative()])).min(1)
 
-function timingOf(event: z.infer<typeof resultEventSchema>): VoiceSegment['timing'] {
+function timingOf(event: z.infer<typeof resultEventSchema>, audioDurationMs: number): VoiceSegment['timing'] {
   let raw = event.timestamp
   if (typeof raw === 'string') { try { raw = JSON.parse(raw) } catch { return { status: 'unknown' } } }
   if (raw === undefined && Array.isArray(event.stamp_sents)) {
@@ -26,7 +26,7 @@ function timingOf(event: z.infer<typeof resultEventSchema>): VoiceSegment['timin
     if (sentences.success) raw = sentences.data.map(sentence => [sentence.start, sentence.end])
   }
   const pairs = timesSchema.safeParse(raw)
-  if (!pairs.success || pairs.data.some(([start, end], i) => end < start || (i > 0 && start < pairs.data[i - 1]![1]))) return { status: 'unknown' }
+  if (!pairs.success || audioDurationMs === 0 || pairs.data.some(([start, end], i) => end < start || end > audioDurationMs || (i > 0 && start < pairs.data[i - 1]![1]))) return { status: 'unknown' }
   const timing = voiceSegmentTimingSchema.safeParse({ status: 'known', startMs: pairs.data[0]![0], endMs: pairs.data.at(-1)![1] })
   return timing.success ? timing.data : { status: 'unknown' }
 }
@@ -40,7 +40,7 @@ export class FunAsrProvider implements SttProviderPort {
   async openSession(input: SttSessionInput): Promise<SttSession> {
     if (input.signal?.aborted) throw new VoiceServiceError('VOICE_SESSION_ABORTED', 'Voice request was cancelled')
     const url = this.#endpoint()
-    const ws = new WebSocket(url, ['binary'], {
+    const ws = new WebSocket(url, {
       followRedirects: false, lookup: speechLookup, maxPayload: 128 * 1024,
       handshakeTimeout: this.config.upstreamTimeoutMs ?? 30_000,
       headers: this.config.sttToken ? { Authorization: `Bearer ${this.config.sttToken}` } : {},
@@ -63,6 +63,7 @@ export class FunAsrProvider implements SttProviderPort {
     const indexedIds = new Map<number, string>()
     let pending: VoiceSegment | undefined
     let sequence = 0
+    let audioBytes = 0
     const segmentId = (index: number | undefined) => {
       if (index === undefined) return pending?.id ?? `segment-${++sequence}`
       let id = indexedIds.get(index)
@@ -122,7 +123,7 @@ export class FunAsrProvider implements SttProviderPort {
       const terminal = stopping && event.mode === '2pass-offline' && event.is_final
       const text = event.text.trim()
       if (text) {
-        const timing = timingOf(event)
+        const timing = timingOf(event, audioBytes / (VOICE_SAMPLE_RATE * 2) * 1_000)
         const key = event.index !== undefined ? `index:${event.index}`
           : timing.status === 'known' ? `time:${timing.startMs}` : undefined
         if (key && finalized.has(key)) {
@@ -147,7 +148,7 @@ export class FunAsrProvider implements SttProviderPort {
       if (terminal) finish()
     })
     try {
-      ws.send(JSON.stringify({ mode: '2pass', wav_name: name, wav_format: 'pcm', audio_fs: 16_000, is_speaking: true, chunk_size: [5, 10, 5], chunk_interval: 10, itn: true }))
+      ws.send(JSON.stringify({ mode: '2pass', wav_name: name, wav_format: 'pcm', audio_fs: VOICE_SAMPLE_RATE, is_speaking: true, chunk_size: [5, 10, 5], chunk_interval: 10, itn: true }))
     } catch {
       cancel()
       throw new VoiceServiceError('VOICE_UPSTREAM_FAILED', 'Speech recognition could not start')
@@ -164,7 +165,7 @@ export class FunAsrProvider implements SttProviderPort {
       feedAudio: chunk => {
         if (closed || stopping || !chunk.length) return
         if (chunk.length % 2 || chunk.length > 256 * 1024) { fail('VOICE_INVALID_AUDIO', 'Speech recognition requires mono PCM16 frames'); return }
-        try { ws.send(chunk, { binary: true }) }
+        try { ws.send(chunk, { binary: true }); audioBytes += chunk.byteLength }
         catch { fail('VOICE_UPSTREAM_FAILED', 'Speech recognition could not send audio') }
       }, commit: stop, stop, cancel,
     }

@@ -341,9 +341,22 @@ export function VoiceSettingsCard({
           ) : null}
 
           <Field>
-            <FieldLabel htmlFor="voice-bailian-workspace-input">
-              {zh ? '百炼业务空间 ID（可选，X-DashScope-WorkSpace）' : 'Bailian Workspace ID (Optional)'}
-            </FieldLabel>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <FieldLabel htmlFor="voice-bailian-workspace-input">
+                {zh ? '百炼业务空间 ID（可选，X-DashScope-WorkSpace）' : 'Bailian Workspace ID (Optional)'}
+              </FieldLabel>
+              {settings.workspace.length > 0 ? (
+                <Button
+                  onClick={() => updateVoiceSettings(current => ({ ...current, workspace: '' }))}
+                  size="sm"
+                  type="button"
+                  variant="ghost"
+                >
+                  <Trash2Icon aria-hidden="true" className="size-3.5" />
+                  {zh ? '清除本地业务空间' : 'Clear local workspace'}
+                </Button>
+              ) : null}
+            </div>
             <Input
               autoCapitalize="none"
               autoComplete="off"

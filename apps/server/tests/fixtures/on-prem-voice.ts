@@ -11,15 +11,17 @@ const controlSchema = z.object({ mode: z.literal('2pass').optional(), wav_name: 
 export async function startOnPremVoiceProtocols(options: { tail?: boolean } = {}) {
   const requests: Array<{ text: string | null; speaker: string | null }> = []
   const services = { endpoints: [] as string[], starts: 0, audioFrames: 0, synthesis: 0, failSynthesis: false, requests }
-  const asr = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+  const asr = new WebSocketServer({ host: '127.0.0.1', port: 0, handleProtocols: () => false })
   await once(asr, 'listening')
   asr.on('connection', socket => {
     let name = ''
     let emitted = false
+    let audioBytes = 0
     socket.on('message', (data, binary) => {
       if (binary) {
         services.audioFrames += 1
-        if (!emitted) {
+        audioBytes += Array.isArray(data) ? data.reduce((sum, buffer) => sum + buffer.byteLength, 0) : data.byteLength
+        if (!emitted && audioBytes >= 19_200) {
           emitted = true
           for (const event of [
             { mode: '2pass-online', index: 0, text: '院内口述' },

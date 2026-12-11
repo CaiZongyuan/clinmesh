@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import WebSocket, { WebSocketServer } from 'ws'
 import { apiErrorSchema } from '@clinmesh/contracts/his'
-import { voiceConfigResponseSchema, type VoiceSegment } from '@clinmesh/contracts/voice'
+import { isVoiceSegmentCitable, voiceConfigResponseSchema, type VoiceSegment } from '@clinmesh/contracts/voice'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -56,12 +56,14 @@ async function cosyServer() {
 }
 
 async function funasrServer() {
-  const upstream = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+  const upstream = new WebSocketServer({ host: '127.0.0.1', port: 0, handleProtocols: () => false })
   await once(upstream, 'listening')
   const controls: Array<Record<string, unknown>> = []
   const audio: Buffer[] = []
+  const requestedProtocols: Array<string | undefined> = []
   let peer: WebSocket | undefined
-  upstream.on('connection', socket => {
+  upstream.on('connection', (socket, request) => {
+    requestedProtocols.push(request.headers['sec-websocket-protocol'])
     peer = socket
     socket.on('message', (data, binary) => {
       if (binary) audio.push(Buffer.from(data as Buffer))
@@ -69,7 +71,7 @@ async function funasrServer() {
     })
   })
   cleanup.push(() => new Promise<void>(resolve => { for (const client of upstream.clients) client.terminate(); upstream.close(() => resolve()) }))
-  return { controls, audio, url: `ws://127.0.0.1:${(upstream.address() as AddressInfo).port}`,
+  return { controls, audio, requestedProtocols, url: `ws://127.0.0.1:${(upstream.address() as AddressInfo).port}`,
     send: (event: unknown) => peer!.send(JSON.stringify(event)),
     disconnect: () => peer!.terminate(), sendRaw: (value: string | Buffer) => peer!.send(value),
     connections: () => upstream.clients.size,
@@ -89,6 +91,22 @@ function recorder() {
 }
 
 describe('W4-19b actual on-prem voice protocols', () => {
+  it('connects to the C++ Runtime without a negotiated subprotocol and sends binary PCM', async () => {
+    const upstream = await funasrServer()
+    const voice = new VoiceService({ config: { sttProvider: 'funasr', sttEndpointId: 'asr' }, deploymentPolicy: new DeploymentPolicyService({ worldMode: 'live', onPremSpeechEndpoints: [`asr=${upstream.url}`] }) })
+    const events = recorder()
+    const session = await voice.openSttSession({ mode: 'hold', callbacks: events.callbacks })
+    const pcm = new Uint8Array([0, 0, 1, 0])
+    session.feedAudio(pcm)
+    await vi.waitFor(() => expect(upstream.audio).toHaveLength(1))
+    expect(upstream.requestedProtocols).toEqual([undefined])
+    expect(upstream.controls[0]).toMatchObject({ mode: '2pass', wav_format: 'pcm', audio_fs: 16_000, is_speaking: true })
+    expect(upstream.audio).toEqual([Buffer.from(pcm)])
+    expect(events.callbacks.onReady).toHaveBeenCalledOnce()
+    expect(events.errors).toEqual([])
+    session.cancel()
+    await vi.waitFor(() => expect(upstream.connections()).toBe(0))
+  })
   it('enables actual staff HTTP/WS on live with cloud/browser closed and no Bailian credentials', async () => {
     const asr = await funasrServer()
     const tts = await cosyServer()
@@ -149,7 +167,7 @@ describe('W4-19b actual on-prem voice protocols', () => {
     await vi.waitFor(() => expect(messages).toContainEqual({ type: 'ready', provider: 'server', mode: 'hold', sampleRate: 16_000 }))
     await vi.waitFor(() => expect(asr.controls).toHaveLength(1))
     const wav_name = asr.controls[0]!.wav_name
-    socket.send(new Uint8Array([0, 0, 1, 0]))
+    socket.send(new Uint8Array(16_000))
     asr.send({ mode: '2pass-online', wav_name, text: '人工口述', is_final: false })
     await vi.waitFor(() => expect(messages).toContainEqual(expect.objectContaining({ type: 'interim', text: '人工口述' })))
     socket.send(JSON.stringify({ type: 'commit' }))
@@ -251,6 +269,7 @@ describe('W4-19b actual on-prem voice protocols', () => {
     const voice = new VoiceService({ config: { sttProvider: 'funasr', sttEndpointId: 'asr' }, deploymentPolicy: new DeploymentPolicyService({ worldMode: 'live', onPremSpeechEndpoints: [`asr=${upstream.url}`] }) })
     const events = recorder()
     const session = await voice.openSttSession({ mode: 'hold', callbacks: events.callbacks })
+    session.feedAudio(new Uint8Array(16_000))
     await vi.waitFor(() => expect(upstream.controls).toHaveLength(1))
     const wav_name = upstream.controls[0]!.wav_name
     session.stop()
@@ -270,6 +289,7 @@ describe('W4-19b actual on-prem voice protocols', () => {
     const session = await voice.openSttSession({ mode: 'continuous', callbacks: events.callbacks })
     await vi.waitFor(() => expect(upstream.controls).toHaveLength(1))
     const wav_name = upstream.controls[0]!.wav_name
+    session.feedAudio(new Uint8Array(32_000))
     upstream.send({ mode: '2pass-offline', wav_name, text: '胸闷。', is_final: false, timestamp: '[[100,500]]' })
     await vi.waitFor(() => expect(events.finals).toHaveLength(1))
     upstream.send({ mode: '2pass-offline', wav_name, text: '胸闷两天。', is_final: false, timestamp: '[[100,840]]' })
@@ -286,6 +306,7 @@ describe('W4-19b actual on-prem voice protocols', () => {
     const session = await voice.openSttSession({ mode: 'continuous', callbacks: events.callbacks })
     await vi.waitFor(() => expect(upstream.controls).toHaveLength(1))
     const wav_name = upstream.controls[0]!.wav_name
+    session.feedAudio(new Uint8Array(16_000))
     const partial = { mode: '2pass-online', wav_name, text: '有时间的临时句', is_final: false, timestamp: '[[100,500]]' }
     upstream.send(partial)
     await vi.waitFor(() => expect(events.interims).toHaveLength(1))
@@ -308,7 +329,9 @@ describe('W4-19b actual on-prem voice protocols', () => {
     expect(voice.getConfig()).toMatchObject({ sttAvailable: true, ttsAvailable: false, browserFallbackAllowed: false })
     const events = recorder()
     const session = await voice.openSttSession({ mode, callbacks: events.callbacks })
-    session.feedAudio(new Uint8Array([0, 0, 1, 0]))
+    const pcm = new Uint8Array(32_000)
+    pcm.set([0, 0, 1, 0])
+    session.feedAudio(pcm)
     await vi.waitFor(() => expect(upstream.controls).toHaveLength(1))
     expect(upstream.controls[0]).toMatchObject({ mode: '2pass', is_speaking: true, wav_format: 'pcm', audio_fs: 16_000, chunk_size: [5, 10, 5] })
     const wav_name = upstream.controls[0]!.wav_name
@@ -325,7 +348,7 @@ describe('W4-19b actual on-prem voice protocols', () => {
     upstream.send({ mode: '2pass-offline', wav_name, text: '', is_final: true })
     await vi.waitFor(() => expect(events.finals).toHaveLength(1))
     expect(events.finals).toEqual([{ text: '胸闷两天。', segments: [{ id: 'segment-1', text: '胸闷两天。', finalized: true, timing: { status: 'known', startMs: 120, endMs: 840 } }] }])
-    expect(upstream.audio.map(bytes => [...bytes])).toEqual([[0, 0, 1, 0]])
+    expect(upstream.audio.map(bytes => [...bytes])).toEqual([[...pcm]])
     expect(events.errors).toEqual([])
     session.cancel()
   })
@@ -347,6 +370,51 @@ describe('W4-19b actual on-prem voice protocols', () => {
     await vi.waitFor(() => expect(upstream.connections()).toBe(0))
     expect(events.finals).toEqual(ending === 'cancel' ? [] : [{ text: '未定稿尾句', segments: [{ id: 'segment-1', text: '未定稿尾句', finalized: false, timing: { status: 'unknown' } }] }])
     expect(events.errors).toEqual(ending === 'disconnect' ? ['VOICE_UPSTREAM_FAILED'] : [])
+  })
+
+  it.each([
+    { timestamp: '[[1700000000000,1700000000500]]' },
+    { timestamp: '[[0,101]]' },
+    { timestamp: '[[150,200]]' },
+    { stamp_sents: [{ start: 1_700_000_000_000, end: 1_700_000_000_500 }] },
+    { stamp_sents: [{ start: 0, end: 101 }] },
+    { stamp_sents: [{ start: 150, end: 200 }] },
+  ])('retains text but rejects acoustic times outside the sent audio session: %j', async timing => {
+    const upstream = await funasrServer()
+    const voice = new VoiceService({ config: { sttProvider: 'funasr', sttEndpointId: 'asr' }, deploymentPolicy: new DeploymentPolicyService({ worldMode: 'live', onPremSpeechEndpoints: [`asr=${upstream.url}`] }) })
+    const events = recorder()
+    const session = await voice.openSttSession({ mode: 'continuous', callbacks: events.callbacks })
+    session.feedAudio(new Uint8Array(3_200))
+    await vi.waitFor(() => expect(upstream.audio).toHaveLength(1))
+    const wav_name = upstream.controls[0]!.wav_name
+    upstream.send({ mode: '2pass-online', wav_name, index: 0, text: '保留文本', is_final: false, ...timing })
+    await vi.waitFor(() => expect(events.interims).toHaveLength(1))
+    expect(events.interims[0]?.segments).toEqual([{ id: 'segment-1', text: '保留文本', finalized: false, timing: { status: 'unknown' } }])
+    upstream.send({ mode: '2pass-offline', wav_name, index: 0, text: '保留文本。', is_final: false, ...timing })
+    await vi.waitFor(() => expect(events.finals).toHaveLength(1))
+    expect(events.finals[0]?.segments).toEqual([{ id: 'segment-1', text: '保留文本。', finalized: true, timing: { status: 'unknown' } }])
+    expect(isVoiceSegmentCitable(events.finals[0]!.segments[0]!)).toBe(false)
+    expect(events.errors).toEqual([])
+    session.cancel()
+  })
+
+  it.each([
+    { timestamp: '[[20,60],[60,100]]' },
+    { timestamp: [[20,60],[60,100]] },
+    { stamp_sents: [{ start: 20, end: 60 }, { start: 60, end: 100 }] },
+  ])('accepts upstream times at the accumulated PCM session boundary: %j', async timing => {
+    const upstream = await funasrServer()
+    const voice = new VoiceService({ config: { sttProvider: 'funasr', sttEndpointId: 'asr' }, deploymentPolicy: new DeploymentPolicyService({ worldMode: 'live', onPremSpeechEndpoints: [`asr=${upstream.url}`] }) })
+    const events = recorder()
+    const session = await voice.openSttSession({ mode: 'continuous', callbacks: events.callbacks })
+    session.feedAudio(new Uint8Array(1_600))
+    session.feedAudio(new Uint8Array(1_600))
+    await vi.waitFor(() => expect(upstream.audio).toHaveLength(2))
+    upstream.send({ mode: '2pass-offline', wav_name: upstream.controls[0]!.wav_name, text: '有效时间。', is_final: false, ...timing })
+    await vi.waitFor(() => expect(events.finals).toHaveLength(1))
+    expect(events.finals[0]?.segments).toEqual([{ id: 'segment-1', text: '有效时间。', finalized: true, timing: { status: 'known', startMs: 20, endMs: 100 } }])
+    expect(isVoiceSegmentCitable(events.finals[0]!.segments[0]!)).toBe(true)
+    session.cancel()
   })
 
   it.each([undefined, 'invalid', '[[50,10]]', '[[0,10.5]]', '[[-1,10]]', '[[0,10],[5,20]]'])('marks missing or illegal acoustic times unknown: %s', async timestamp => {

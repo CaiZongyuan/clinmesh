@@ -91,7 +91,7 @@ export async function verifyBuiltVoice(rootDir: string): Promise<void> {
         const event = voiceSttServerMessageSchema.parse(JSON.parse(String(data)))
         eventTypes.push(event.type)
         if (event.type === 'error') { clearTimeout(timer); reject(new Error(`Production voice rejected recognition: ${event.code} (${event.message}; events=${eventTypes.join(',')}; starts=${protocols.starts}; frames=${protocols.audioFrames})`)); return }
-        if (event.type === 'ready') socket!.send(Buffer.from([0, 0, 1, 0]))
+        if (event.type === 'ready') socket!.send(Buffer.alloc(19_200))
         if (event.type === 'interim') socket!.send(JSON.stringify({ type: 'commit' }))
         if (event.type === 'final') {
           try {
