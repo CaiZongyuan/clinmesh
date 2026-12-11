@@ -1,5 +1,5 @@
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { existsSync } from 'node:fs'
@@ -7,7 +7,7 @@ import { create as createTar } from 'tar'
 import { afterEach, describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import { serializeDiseasePackSigningPayload } from '@clinmesh/core/disease-pack'
-import { assembleDiseasePackArtifact, CLINICAL_EVIDENCE_PORT, ClinicalEvidenceService, DiseasePackInstallService, DiseasePackRegistry, DiseasePackTrustStore, type LoadedDiseasePackArtifact } from '../src/modules/clinical-evidence/index.ts'
+import { assembleDiseasePackArtifact, CLINICAL_EVIDENCE_PORT, ClinicalEvidenceService, DiseasePackInstallService, DiseasePackRegistry, DiseasePackTrustStore, readDiseasePackArchiveFile, type LoadedDiseasePackArtifact } from '../src/modules/clinical-evidence/index.ts'
 import { runCli } from '../../cli/src/cli.ts'
 import { createRuntimeDependencies } from '../../cli/src/runtime.ts'
 import { createClinMeshRuntime, type CreateClinMeshRuntimeOptions } from '../src/runtime.ts'
@@ -91,6 +91,81 @@ async function rejected(response: Response, code: string, status = 422) {
 
 // Each test enters through the real administrator HTTP seam; SQLite/file probes are reserved for fault injection and invariant checks.
 describe('W5-3c 正式管理员安装', () => {
+  it.each(['sandbox', 'live'] as const)('%s 三份官方包预装为不可变内置版本，不写患者或改变临床生效项，重启保持原证据', async world => {
+    const w = await open(directory(), new DiseasePackTrustStore(), world)
+    const installed = await w.list()
+    expect(installed).toHaveLength(3)
+    expect(installed.map(item => item.packId).sort()).toEqual(['coronary-cad', 'familial-hypercholesterolemia', 't2dm-renal-care'])
+    const current = w.packs.registry.listCatalogSummaries()
+    for (const version of installed) {
+      expect(version).toMatchObject({ trustLevel: 'builtin', installedByActorId: null, compatibility: { compatible: true, platformVersion: '0.0.0' }, examResult: { passed: true, llmInvocationCount: 0, report: { gateVersion: 'artifact-exam-v1', checks: { packCases: 'executed', publicTraps: 'executed' } } } })
+      const artifact = readDiseasePackArchiveFile(join(w.root, 'disease-pack-artifacts', 'disease-packs', `${version.contentHash}.tar.gz`))
+      expect(artifact.contentHash).toBe(version.contentHash)
+      expect(artifact.manifest.version).toBe(version.packVersion)
+      expect(current.items.find(item => item.id === version.packId)).toMatchObject({ version: version.packVersion, status: 'active', trustLevel: 'builtin' })
+      expect(version.compatibility).toMatchObject({ missingOptionalDependencies: expect.arrayContaining([{ kind: 'terminology', id: 'cn-health-loinc-zh-cn', versionRange: '*' }]) })
+    }
+    expect(w.runtime.database.driver.prepare("SELECT count(*) AS count FROM fhir_resource WHERE resource_type='Patient'").get()).toEqual({ count: 0 })
+    await w.runtime.close()
+    runtimes.splice(runtimes.indexOf(w.runtime), 1)
+    const restarted = await open(w.root, new DiseasePackTrustStore(), world)
+    expect(await restarted.list()).toEqual(installed)
+    expect(restarted.packs.registry.listCatalogSummaries()).toEqual(current)
+  }, 60_000)
+
+  it('live 历史内置版本从持久证据恢复，源码目录撤走后仍保留字节和永久算子锁', async () => {
+    const w = await open(directory(), new DiseasePackTrustStore(), 'live', { includeBuiltinDraftDiseasePacks: false })
+    const builtins: string[] = []
+    const registryFor = (version: string, source?: string) => {
+      const root = directory()
+      builtins.push(root)
+      const artifact = candidate({ version, ...(source === undefined ? {} : { source }) }, { id: 'synthetic-builtin-history' })
+      for (const [name, bytes] of artifact.files) {
+        const target = join(root, 'disease-packs', 'synthetic-builtin-history', name)
+        mkdirSync(dirname(target), { recursive: true })
+        writeFileSync(target, bytes)
+      }
+      return new DiseasePackRegistry({ worldMode: 'live', builtinPacksModuleDir: root })
+    }
+    const serviceFor = (registry: DiseasePackRegistry) => new DiseasePackInstallService({ database: w.runtime.database, commands: w.runtime.commands, registry, exam: w.exam, artifactRoot: join(w.root, 'disease-pack-artifacts') })
+    await serviceFor(registryFor('1.0.0')).preinstallBuiltins()
+    await serviceFor(registryFor('2.0.0')).preinstallBuiltins()
+    const evidence = await w.list()
+    expect(evidence.map(item => item.packVersion)).toEqual(['1.0.0', '2.0.0'])
+    await expect(serviceFor(registryFor('3.0.0', 'function evaluate() { return JSON.stringify({kind:"quantity",unit:"mmol/L",value:5.2}) }')).preinstallBuiltins()).rejects.toMatchObject({ code: 'PACK_OPERATOR_VERSION_CONFLICT', status: 409 })
+    expect(await w.list()).toEqual(evidence)
+    await w.runtime.close()
+    runtimes.splice(runtimes.indexOf(w.runtime), 1)
+    for (const root of builtins) rmSync(root, { recursive: true, force: true })
+    const restored = await open(w.root, new DiseasePackTrustStore(), 'live', { includeBuiltinDraftDiseasePacks: false })
+    expect(await restored.list()).toEqual(evidence)
+    for (const entry of evidence) {
+      expect(restored.packs.registry.getEffective(entry.packId, entry.packVersion)).toMatchObject({ contentHash: entry.contentHash, trustLevel: 'builtin' })
+      expect(restored.packs.registry.getArtifact(entry.packId, entry.packVersion).contentHash).toBe(entry.contentHash)
+      expect(restored.packs.registry.hasPack(entry.packId)).toBe(false)
+    }
+  }, 60_000)
+
+  it('已登记的内置当前版本不被新安装或后加载的受信升级目录覆盖', async () => {
+    const signed = signedCandidate({ id: 'coronary-cad', version: '2099.0.0', status: 'active' })
+    const w = await open(directory(), signed.trust, 'live')
+    const original = w.packs.registry.getEffective('coronary-cad')
+    expect((await w.install(await archive(signed.artifact))).status).toBe(200)
+    expect(w.packs.registry.getEffective('coronary-cad').contentHash).toBe(original.contentHash)
+    const root = directory()
+    for (const [name, bytes] of signed.artifact.files) {
+      const target = join(root, name)
+      mkdirSync(dirname(target), { recursive: true })
+      writeFileSync(target, bytes)
+    }
+    await w.runtime.close()
+    runtimes.splice(runtimes.indexOf(w.runtime), 1)
+    const restarted = await open(w.root, signed.trust, 'live', { diseasePackDirs: [root] })
+    expect(restarted.packs.registry.getEffective('coronary-cad')).toMatchObject({ contentHash: original.contentHash, pack: { manifest: { version: original.pack.manifest.version } } })
+    expect(restarted.packs.registry.getEffective('coronary-cad', '2099.0.0').contentHash).toBe(signed.artifact.contentHash)
+    expect((await restarted.list()).filter(entry => entry.packId === 'coronary-cad')).toHaveLength(2)
+  }, 60_000)
+
   it('安装通过真实算子考卷，版本可查询但不进入当前临床生效集合，并原样恢复回执', async () => {
     const w = await open()
     const artifact = candidate()
@@ -192,10 +267,12 @@ describe('W5-3c 正式管理员安装', () => {
     const artifact = candidate()
     const bytes = await archive(artifact)
     const storeRoot = join(w.root, 'disease-pack-artifacts')
+    renameSync(storeRoot, `${storeRoot}.saved`)
     writeFileSync(storeRoot, '阻断 staging')
     expect((await w.install(bytes, 'fault-retry')).status).toBe(500)
     expect((await w.list()).filter(row => row.packId === artifact.manifest.id)).toEqual([])
     rmSync(storeRoot)
+    renameSync(`${storeRoot}.saved`, storeRoot)
     const target = join(storeRoot, 'disease-packs', `${artifact.contentHash}.tar.gz`)
     mkdirSync(target, { recursive: true })
     expect((await w.install(bytes, 'fault-retry')).status).toBe(422)
@@ -304,9 +381,7 @@ describe('W5-3c 正式管理员安装', () => {
     expect(await restoreDatabase({ authorityDatabasePath: w.runtime.database.databasePath, backupPath: backup, destinationPath: join(target, 'main.sqlite'), busyTimeoutMs: 5000, expectedSchemaVersion: expectedSchemaVersion() })).toEqual(snapshot)
     const restoredDatabase = openClinMeshDatabase({ databasePath: join(target, 'main.sqlite'), busyTimeoutMs: 5000 })
     try { expect(canonicalStateHash(restoredDatabase)).toBe(before); expect(restoredDatabase.driver.pragma('foreign_key_check')).toEqual([]) } finally { restoredDatabase.close() }
-    const asset = `disease-packs/${artifact.contentHash}.tar.gz`
-    mkdirSync(join(target, 'disease-pack-artifacts', 'disease-packs'), { recursive: true })
-    copyFileSync(join(w.root, 'disease-pack-artifacts', asset), join(target, 'disease-pack-artifacts', asset))
+    cpSync(join(w.root, 'disease-pack-artifacts'), join(target, 'disease-pack-artifacts'), { recursive: true })
     const restored = await open(target)
     expect(await restored.list()).toEqual(items)
     expect(restored.runtime.database.driver.pragma('foreign_key_check')).toEqual([])

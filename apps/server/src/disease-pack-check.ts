@@ -23,6 +23,8 @@ import {
   verifyDeclaredOperatorsAgainstLocks,
   type OfficialOperatorLockFile,
 } from './modules/clinical-evidence/index.ts'
+import { runDsapGoldenBaseline } from './modules/case-simulation/index.ts'
+import { runDiseasePackArtifactExam } from './disease-pack-exam.ts'
 import { runRepositoryDiseasePackExam } from './disease-pack-repository-exam.ts'
 import { createClinMeshRuntime } from './runtime.ts'
 
@@ -342,8 +344,36 @@ export async function runDiseasePackCheck(
   }
 }
 
+export async function refreshDiseasePackBaselines() {
+  const packsRoot = resolveServerPackageAsset('disease-packs')
+  const manifestsDir = resolveServerPackageAsset('data/manifests')
+  const baselinePath = join(manifestsDir, DISEASE_PACK_BASELINE_FILENAME)
+  const previous = packBaselineSchema.parse(JSON.parse(readFileSync(baselinePath, 'utf8')))
+  const registry = new DiseasePackRegistry()
+  const artifacts = registry.listBuiltinArtifacts()
+  for (const artifact of artifacts) {
+    const inspection = runStaticDiseasePackCheck({ manifestsDir, packDir: join(packsRoot, artifact.manifest.id), packId: artifact.manifest.id })
+    if (inspection.problems.length > 0) throw new Error(inspection.problems.join('\n'))
+    const exam = await runDiseasePackArtifactExam(artifact)
+    if (!exam.passed) throw new Error(`制品考卷未通过，未刷新基线：${JSON.stringify(exam)}`)
+  }
+  if (Object.keys(previous.packs).some(id => !artifacts.some(artifact => artifact.manifest.id === id))) {
+    throw new Error('官方包缺失，禁止通过刷新删除既有基线身份')
+  }
+  const frozen = await runDsapGoldenBaseline({ createRuntime: createClinMeshRuntime })
+  if (frozen.baselinePack.llmInvocationCount !== 0 || frozen.baselinePack.frozenCaseIds.length !== 10) throw new Error('冻结基线缺少十例或调用了模型，禁止写出')
+  const next = packBaselineSchema.parse({ platformVersion: serverPackage.version, packs: Object.fromEntries(artifacts.map(artifact => [artifact.manifest.id, artifact.contentHash])) })
+  writeFileSync(baselinePath, `${JSON.stringify(next, null, 2)}\n`)
+  writeFileSync(join(manifestsDir, 'dsap-golden-baseline.json'), `${JSON.stringify(frozen, null, 2)}\n`)
+  return { updatedPacks: artifacts.map(artifact => ({ packId: artifact.manifest.id, packVersion: artifact.manifest.version, previousContentHash: previous.packs[artifact.manifest.id] ?? null, contentHash: artifact.contentHash })), frozenCases: frozen.baselinePack.frozenCaseIds.length, llmInvocationCount: frozen.baselinePack.llmInvocationCount }
+}
+
 async function main(): Promise<void> {
   try {
+    if (process.argv.length === 3 && process.argv[2] === '--refresh-baselines') {
+      console.info(JSON.stringify(await refreshDiseasePackBaselines(), null, 2))
+      return
+    }
     const result = await runDiseasePackCheck(process.argv.slice(2))
     console.info(JSON.stringify(result.summary, null, 2))
     process.exitCode = result.exitCode

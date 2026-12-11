@@ -126,7 +126,7 @@ describe('W2-1 L2 clinical-evidence module extraction, cds prompt cards & zero t
     }
   })
 
-  it('registers clinical-evidence (8 tables), consolidates prompt cards in cds (7 tables), shrinks case-simulation (21 tables), removes runtime git calls, and decouples dsap-exam-harness from cds', () => {
+  it('registers clinical-evidence ownership, consolidates prompt cards in cds (7 tables), shrinks case-simulation (21 tables), removes runtime git calls, and decouples dsap-exam-harness from cds', () => {
     const ceCatalog = CLINMESH_MODULE_CATALOG_BY_ID['clinical-evidence']
     expect(ceCatalog).toEqual({
       id: 'clinical-evidence',
@@ -145,6 +145,7 @@ describe('W2-1 L2 clinical-evidence module extraction, cds prompt cards & zero t
       'disease_pack_exit_state',
       'disease_pack_registry_activation',
       'disease_pack_stage_audit',
+      'disease_pack_version',
       'external_report_receipt',
       'local_ingestion_batch',
       'local_ingestion_quarantine',

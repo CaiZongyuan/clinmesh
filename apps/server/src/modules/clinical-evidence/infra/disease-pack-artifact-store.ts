@@ -1,7 +1,26 @@
 import { closeSync, fsyncSync, linkSync, mkdirSync, mkdtempSync, openSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { create as createTar } from 'tar'
 import { DiseasePackValidationError } from '@clinmesh/core/disease-pack'
-import { readDiseasePackArchiveFile, type LoadedDiseasePackArtifact } from './disease-pack-artifact-reader.ts'
+import { assembleDiseasePackArtifact, readDiseasePackArchiveBytes, readDiseasePackArchiveFile, type LoadedDiseasePackArtifact } from './disease-pack-artifact-reader.ts'
+
+export async function encodeDiseasePackArchive(snapshot: LoadedDiseasePackArtifact): Promise<Uint8Array> {
+  const artifact = assembleDiseasePackArtifact(snapshot.files)
+  const directory = mkdtempSync(join(tmpdir(), 'clinmesh-pack-archive-'))
+  try {
+    for (const [path, bytes] of artifact.files) {
+      const target = join(directory, path)
+      mkdirSync(dirname(target), { recursive: true })
+      writeFileSync(target, bytes, { flag: 'wx', mode: 0o600 })
+    }
+    const chunks: Buffer[] = []
+    for await (const chunk of createTar({ cwd: directory, gzip: true, portable: true, noMtime: true }, [...artifact.files.keys()].sort())) chunks.push(Buffer.from(chunk))
+    const bytes = Buffer.concat(chunks)
+    readDiseasePackArchiveBytes(bytes)
+    return bytes
+  } finally { rmSync(directory, { recursive: true, force: true }) }
+}
 
 export class DiseasePackArtifactStore {
   constructor(readonly root: string) {}

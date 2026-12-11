@@ -24,7 +24,7 @@
   "id": "familial-hypercholesterolemia",
   "operators": [],
   "packType": "recognition",
-  "platformVersionRange": ">=0.1.0",
+  "platformVersionRange": "0.0.0",
   "publisher": "clinmesh-official",
   "referenceDataDependencies": [],
   "relations": [],
@@ -37,19 +37,27 @@
   ],
   "terminologyDependencies": [
     {
-      "id": "icd10-cn",
-      "versionRange": ">=2026"
+      "id": "clinmesh-preview-reference-seed",
+      "versionRange": "clinmesh-preview-reference-seed-v1",
+      "optional": true
     },
     {
-      "id": "loinc",
-      "versionRange": ">=2.77"
+      "id": "cn-health-nhc-icd10-clinical",
+      "versionRange": "nhc-icd10-clinical@2022.r4",
+      "optional": true
     },
     {
-      "id": "wst-886-2026",
-      "versionRange": ">=2026"
+      "id": "cn-health-loinc-zh-cn",
+      "versionRange": "*",
+      "optional": true
+    },
+    {
+      "id": "cn-health-laboratory-cn",
+      "versionRange": "laboratory-cn@2026-09-01.r1",
+      "optional": true
     }
   ],
   "titleEn": "Familial Hypercholesterolemia Recognition Pack",
   "titleZh": "家族性高胆固醇血症（FH）识别专病包",
-  "version": "2026-11-26.r1"
+  "version": "2026-12-11.r1"
 }

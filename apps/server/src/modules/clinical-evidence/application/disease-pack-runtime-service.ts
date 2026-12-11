@@ -231,12 +231,14 @@ export class DiseasePackRegistry {
   readonly #startupDemotionReasons = new Map<string, readonly string[]>()
   readonly #worldMode: 'sandbox' | 'live'
   readonly #trustStore: DiseasePackTrustStore | undefined
-  readonly #builtinContentHashes = new Set<string>()
+  readonly #builtinArtifacts = new Map<string, LoadedDiseasePackArtifact>()
+  readonly #isPersistedBuiltin: ((artifact: LoadedDiseasePackArtifact) => boolean) | undefined
   #loadingBuiltin = false
 
   constructor(options?: {
     worldMode?: 'sandbox' | 'live'
     trustStore?: DiseasePackTrustStore | undefined
+    isPersistedBuiltin?: ((artifact: LoadedDiseasePackArtifact) => boolean) | undefined
     /** 仅用于生产产物校验或显式指定官方内置包发现根目录；普通调用默认从当前服务端模块布局发现。 */
     builtinPacksModuleDir?: string
     publicLayer?: PublicLayerPolicyInput
@@ -248,6 +250,7 @@ export class DiseasePackRegistry {
   }) {
     this.#worldMode = options?.worldMode ?? 'sandbox'
     this.#trustStore = options?.trustStore
+    this.#isPersistedBuiltin = options?.isPersistedBuiltin
     this.#publicLayer = options?.publicLayer ?? DEFAULT_PUBLIC_DISEASE_PACK_LAYER
     this.#registeredClinicianReviewers = options?.registeredClinicianReviewers ?? []
     const disableDefaultDirs =
@@ -258,7 +261,7 @@ export class DiseasePackRegistry {
       try {
         for (const dir of discoverDefaultDiseasePackDirs(options?.builtinPacksModuleDir)) {
           const loaded = this.loadDirectory(dir)
-          this.#builtinContentHashes.add(loaded.contentHash)
+          this.#builtinArtifacts.set(loaded.contentHash, this.getArtifact(loaded.pack.manifest.id, loaded.pack.manifest.version))
         }
       } finally { this.#loadingBuiltin = false }
     }
@@ -305,8 +308,9 @@ export class DiseasePackRegistry {
       registeredClinicianReviewers: this.#registeredClinicianReviewers,
       worldMode: this.#worldMode,
       trustStore: this.#trustStore,
+      isPersistedBuiltin: this.#isPersistedBuiltin,
     })
-    for (const hash of this.#builtinContentHashes) cloned.#builtinContentHashes.add(hash)
+    for (const [hash, artifact] of this.#builtinArtifacts) cloned.#builtinArtifacts.set(hash, artifact)
     for (const effective of this.#entriesByVersion.values()) {
       const versionKey = this.#versionKey(effective.pack.manifest.id, effective.pack.manifest.version)
       const checksums = this.#checksumsByPackKey.get(versionKey) ?? deriveSyntheticChecksumsForPack(effective.pack)
@@ -373,6 +377,12 @@ export class DiseasePackRegistry {
     const files = this.#artifactFilesByPackKey.get(this.#versionKey(packId, effective.pack.manifest.version))
     if (files === undefined) throw new DiseasePackRuntimeError('PACK_EXAM_FAILED', '制品考卷需要已校验的 v2 文件字节', 422)
     return assembleDiseasePackArtifact(files)
+  }
+
+  listBuiltinArtifacts(): readonly LoadedDiseasePackArtifact[] {
+    return [...this.#builtinArtifacts.values()].map(artifact => assembleDiseasePackArtifact(
+      new Map([...artifact.files].map(([path, bytes]) => [path, Uint8Array.from(bytes)])),
+    ))
   }
 
   getOperatorSourceBytes(packId: string, packVersion: string, entryFile: string): Uint8Array | undefined {
@@ -533,7 +543,7 @@ export class DiseasePackRegistry {
     options?: { overlay?: unknown; makeCurrent?: boolean },
   ): EffectiveDiseasePack {
     const artifact = assembleDiseasePackArtifact(snapshot.files)
-    const trusted = this.#loadingBuiltin || this.#builtinContentHashes.has(artifact.contentHash)
+    const trusted = this.#loadingBuiltin || this.#builtinArtifacts.has(artifact.contentHash) || this.#isPersistedBuiltin?.(artifact) === true
       ? 'builtin' : this.#worldMode === 'live' || this.#trustStore !== undefined
         ? verifyDiseasePackSignature(artifact, this.#trustStore ?? new DiseasePackTrustStore()).status : 'dev-unsigned'
     if (this.#worldMode === 'live' && trusted === 'dev-unsigned') {
@@ -662,7 +672,7 @@ export class DiseasePackRegistry {
 
   activatePack(
     packId: string,
-    options?: { packDir?: string },
+    options?: { packDir?: string; packVersion?: string },
   ): { previousStatus: DiseasePackStatus; effective: EffectiveDiseasePack } {
     if (options?.packDir !== undefined && !this.#entries.has(packId)) {
       const loaded = this.loadDirectory(options.packDir)
@@ -679,8 +689,9 @@ export class DiseasePackRegistry {
         )
       }
     }
-    const existing = this.getEffective(packId)
+    const existing = this.getEffective(packId, options?.packVersion)
     const previousStatus = resolveEffectivePackStatus(existing)
+    const overlay = this.#entries.get(packId)?.hospitalOverlay ?? existing.hospitalOverlay
     const versionKey = this.#versionKey(existing.pack.manifest.id, existing.pack.manifest.version)
     const checksums = this.#checksumsByPackKey.get(versionKey) ?? deriveSyntheticChecksumsForPack(existing.pack)
     // 保持制品 manifest、contentHash 与文件集合完全一致，启用态通过独立字段 effectiveStatus 投影。
@@ -688,7 +699,7 @@ export class DiseasePackRegistry {
       contentHash: existing.contentHash,
       diseasePack: existing.pack,
       effectiveStatus: 'active',
-      ...(existing.hospitalOverlay === undefined ? {} : { hospitalOverlay: existing.hospitalOverlay }),
+      ...(overlay === undefined ? {} : { hospitalOverlay: overlay }),
       publicLayer: this.#publicLayer,
       trustLevel: existing.trustLevel,
     })

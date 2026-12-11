@@ -68,6 +68,7 @@ import {
 } from './domain/errors.ts'
 import { createClinicalEvidenceRouter } from './http/routes.ts'
 import { ClinicalEvidenceRepository } from './infra/clinical-evidence-repository.ts'
+import { DiseasePackVersionRepository } from './infra/disease-pack-version-repository.ts'
 import type { QuickJsOperatorSandbox } from './infra/operator-sandbox.ts'
 import {
   CLINICAL_REPORTED_FACTS_PORT,
@@ -275,6 +276,7 @@ export function createClinicalEvidenceModule(
         const fhir = rootFhir.forModule('clinical-evidence')
         const auditQuery = new AuditQuery(database)
         const evidenceRepo = new ClinicalEvidenceRepository(database)
+        const packVersions = new DiseasePackVersionRepository(database)
         const catalogRepo = context.ports.tryResolve(HOSPITAL_CATALOG_REPOSITORY_PORT) as HospitalCatalogRepository | undefined
         const conceptMappings = context.ports.tryResolve(CONCEPT_MAPPING_PORT)
         conceptMappingsRef = conceptMappings
@@ -502,6 +504,7 @@ export function createClinicalEvidenceModule(
           registry: new DiseasePackRegistry({
             worldMode: workspaces.listWorkspaceWorldModes().some(workspace => workspace.worldMode === 'live') ? 'live' : 'sandbox',
             trustStore: options.diseasePackTrustStore,
+            isPersistedBuiltin: artifact => packVersions.isBuiltinArtifact(artifact),
             ...(options.includeBuiltinDraftDiseasePacks === undefined
               ? {}
               : { includeBuiltinDraftPacks: options.includeBuiltinDraftDiseasePacks }),
@@ -547,7 +550,7 @@ export function createClinicalEvidenceModule(
         packInstall = new DiseasePackInstallService({
           database, commands, registry: diseasePacks.registry, exam: diseasePackExam,
           artifactRoot: options.diseasePackArtifactRoot ?? join(dirname(database.databasePath), 'disease-pack-artifacts'),
-          referenceData, trustStore: options.diseasePackTrustStore, now,
+          referenceData, trustStore: options.diseasePackTrustStore, now, guidelines: options.guidelines,
         })
         packInstall.restore()
         conceptMappings?.registerStandardDiagnosisConceptChecker?.(code => (
@@ -658,13 +661,14 @@ export function createClinicalEvidenceModule(
           }
           registerDiagnosticReportFeedInboundHandler(linkContext, clinicalEvidence)
         },
-        start(startContext) {
+        async start(startContext) {
           if (selfAssembledService !== undefined) {
             const resolvedExternalEvidence = startContext.ports.resolve(EXTERNAL_EVIDENCE_SOURCE_PORT)
             if (resolvedExternalEvidence !== selfAssembledService.externalEvidenceSource) {
               selfAssembledService.setExternalEvidenceSource(resolvedExternalEvidence)
             }
           }
+          await packInstall?.preinstallBuiltins()
           const shouldVerify = isInjectedClinicalEvidenceOptions(options)
             ? options.verifyStartupActivePacks === true
             : (options.verifyStartupActivePacks ?? (options.skipStartupExamVerification !== true))

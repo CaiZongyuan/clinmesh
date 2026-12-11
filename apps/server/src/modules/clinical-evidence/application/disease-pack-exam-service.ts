@@ -485,6 +485,19 @@ export class DiseasePackExamService {
     const restoredPackIds: string[] = []
     const skippedPackIds: string[] = []
     for (const row of rows) {
+      if (this.#diseasePacks.registry.hasPack(row.pack_id, row.pack_version)) {
+        const approved = this.#diseasePacks.registry.getEffective(row.pack_id, row.pack_version)
+        if (!matchesApprovedSourceFingerprint(approved, row) || resolveEffectivePackStatus(approved) === 'retired') {
+          skippedPackIds.push(row.pack_id)
+          continue
+        }
+        const current = this.#diseasePacks.registry.hasPack(row.pack_id) ? this.#diseasePacks.registry.getEffective(row.pack_id) : undefined
+        if (current === undefined || current.contentHash !== approved.contentHash || resolveEffectivePackStatus(current) !== 'active') {
+          this.#diseasePacks.registry.activatePack(row.pack_id, { packVersion: row.pack_version })
+          restoredPackIds.push(row.pack_id)
+        }
+        continue
+      }
       if (this.#diseasePacks.registry.hasPack(row.pack_id)) {
         const current = this.#diseasePacks.registry.getEffective(row.pack_id)
         const currentStatus = resolveEffectivePackStatus(current)

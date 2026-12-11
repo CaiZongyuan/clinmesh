@@ -31,6 +31,11 @@ export class DiseasePackVersionRepository {
     return rows.map(parseRow)
   }
 
+  isBuiltinArtifact(artifact: { contentHash: string; manifest: { id: string; version: string } }): boolean {
+    const rows = this.database.driver.prepare("SELECT * FROM disease_pack_version WHERE content_hash = ? AND trust_level = 'builtin'").all(artifact.contentHash)
+    return rows.map(parseRow).some(({ version }) => version.packId === artifact.manifest.id && version.packVersion === artifact.manifest.version)
+  }
+
   assertIdentityAndLocks(candidate: Pick<InstalledDiseasePackVersion, 'packId' | 'packVersion' | 'contentHash' | 'operatorLocks'>): void {
     for (const { version: existing } of this.list()) {
       if (existing.packId !== candidate.packId) continue

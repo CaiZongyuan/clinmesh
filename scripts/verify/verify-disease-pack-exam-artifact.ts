@@ -17,7 +17,7 @@ export function verifyBuiltDiseasePackExam(rootDir: string): void {
     const targetDist = join(isolated, 'dist')
     mkdirSync(targetDist)
     for (const name of readdirSync(dist)) {
-      if (name.endsWith('.js') || ['assets', 'drizzle', 'quickjs.wasm'].includes(name)) {
+      if (name.endsWith('.js') || ['assets', 'drizzle', 'quickjs.wasm', 'disease-packs'].includes(name)) {
         cpSync(join(dist, name), join(targetDist, name), { recursive: true, dereference: true })
       }
     }
@@ -109,12 +109,17 @@ import {DiseasePackTrustStore} from './dist/disease-pack-verifier.js';
 const password='Synthetic-Production-Password-841!';
 const databasePath=new URL('./live.sqlite',import.meta.url).pathname;
 await runLiveInitCli(['--database',databasePath,'--admin-email','admin@synthetic.example','--admin-name','合成产物管理员'],{}, {readPassword:async()=>password});
-const runtime=await createClinMeshRuntime({databasePath,authBaseUrl:'http://localhost',authSecret:'synthetic-production-auth-secret-841',cursorSecret:'synthetic-production-cursor-secret-841',trustedOrigins:['http://localhost'],migrationMode:'verify',includeBuiltinDraftDiseasePacks:false,skipStartupExamVerification:true,diseasePackTrustStore:new DiseasePackTrustStore(${JSON.stringify(trust)}),assembly:{worldMode:'live',capabilityScope:'specialist-lite',enabledModules:['identity','hospital-catalog','data-governance','clinical-evidence','cds']},chatCompletionsProvider:{completeJson:async()=>{throw new Error('FORBIDDEN_MODEL_CALL')}}});
+const runtime=await createClinMeshRuntime({databasePath,authBaseUrl:'http://localhost',authSecret:'synthetic-production-auth-secret-841',cursorSecret:'synthetic-production-cursor-secret-841',trustedOrigins:['http://localhost'],migrationMode:'verify',skipStartupExamVerification:true,diseasePackTrustStore:new DiseasePackTrustStore(${JSON.stringify(trust)}),assembly:{worldMode:'live',capabilityScope:'specialist-lite',enabledModules:['identity','hospital-catalog','data-governance','clinical-evidence','cds']},chatCompletionsProvider:{completeJson:async()=>{throw new Error('FORBIDDEN_MODEL_CALL')}}});
 try {
 const login=await runtime.app.request('/api/auth/sign-in/email',{method:'POST',headers:{origin:'http://localhost','content-type':'application/json'},body:JSON.stringify({email:'admin@synthetic.example',password})});
 if(login.status!==200)throw new Error('production admin login failed');
 const cookie=login.headers.get('set-cookie').split(';')[0];
 const context=await runtime.identity.resolveSessionContext(new Headers({cookie}));
+const builtinResponse=await runtime.app.request('/api/his/v1/admin/disease-packs/versions',{headers:{cookie}});
+const preinstalled=await builtinResponse.json();
+if(builtinResponse.status!==200||preinstalled.items.length!==3||preinstalled.items.some(item=>item.trustLevel!=='builtin'||item.installedByActorId!==null||!item.examResult.passed||!Array.isArray(item.compatibility.missingOptionalDependencies)))throw new Error('production builtin preinstall evidence missing');
+for(const item of preinstalled.items)if(readFileSync(new URL('./disease-pack-artifacts/'+item.artifactKey,import.meta.url)).length===0)throw new Error('production builtin asset missing');
+if(runtime.database.driver.prepare("SELECT count(*) AS count FROM fhir_resource WHERE resource_type='Patient'").get().count!==0)throw new Error('production bootstrap wrote clinical patients');
 const archive=new URL('./install.tar.gz',import.meta.url).pathname;
 await createTar({cwd:new URL('./candidate',import.meta.url).pathname,gzip:true,portable:true,noMtime:true,file:archive},${JSON.stringify(['manifest.json', 'checksums.json', 'signature.json', ...Object.keys(sections)])});
 const body=JSON.stringify({archiveBase64:readFileSync(archive).toString('base64')});
@@ -124,7 +129,7 @@ const result=await installed.json();
 if(installed.status!==200||!result.installed||result.version.trustLevel!=='trusted-signed'||!result.version.examResult.passed||result.version.examResult.llmInvocationCount!==0)throw new Error('production install failed: '+JSON.stringify(result));
 const listed=await runtime.app.request('/api/his/v1/admin/disease-packs/versions',{headers:{cookie}});
 const versions=await listed.json();
-if(listed.status!==200||versions.items.length!==1||versions.items[0].contentHash!==result.version.contentHash)throw new Error('production version evidence mismatch');
+if(listed.status!==200||versions.items.length!==4||versions.items.filter(item=>item.packId===result.version.packId&&item.contentHash===result.version.contentHash).length!==1||versions.items.filter(item=>item.trustLevel==='builtin').length!==3)throw new Error('production version evidence mismatch');
 const replay=await runtime.app.request('/api/his/v1/admin/disease-packs/install',{method:'POST',headers,body});
 if(replay.status!==200||JSON.stringify(await replay.json())!==JSON.stringify(result))throw new Error('production receipt mismatch');
 const catalog=await runtime.app.request('/api/his/v1/catalogs/disease-packs',{headers:{cookie}});

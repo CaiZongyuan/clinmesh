@@ -1,17 +1,15 @@
 import { createPrivateKey, sign } from 'node:crypto'
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { lstatSync, readFileSync, writeFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { create as createTar } from 'tar'
 import ts from 'typescript'
 import { diseasePackManifestSchema } from '@clinmesh/contracts/disease-pack'
 import { DiseasePackValidationError, serializeDiseasePackSigningPayload } from '@clinmesh/core/disease-pack'
 import {
   DiseasePackTrustConfigError,
+  encodeDiseasePackArchive,
   assembleDiseasePackArtifact,
-  readDiseasePackArchiveBytes,
   readDiseasePackArchiveFile,
   readDiseasePackDirectory,
   readDiseasePackDirectoryFiles,
@@ -68,20 +66,7 @@ function buildArtifact(directory: string): LoadedDiseasePackArtifact {
 }
 
 async function publishArchive(artifact: LoadedDiseasePackArtifact, output: string): Promise<void> {
-  const checked = assembleDiseasePackArtifact(artifact.files)
-  const staging = mkdtempSync(join(tmpdir(), 'clinmesh-pack-author-'))
-  try {
-    for (const [path, bytes] of checked.files) {
-      const target = join(staging, path)
-      mkdirSync(dirname(target), { recursive: true })
-      writeFileSync(target, bytes)
-    }
-    const chunks: Buffer[] = []
-    for await (const chunk of createTar({ cwd: staging, gzip: true, portable: true, noMtime: true }, [...checked.files.keys()].sort())) chunks.push(Buffer.from(chunk))
-    const archive = Buffer.concat(chunks)
-    readDiseasePackArchiveBytes(archive)
-    writeFileSync(output, archive, { flag: 'wx' })
-  } finally { rmSync(staging, { force: true, recursive: true }) }
+  writeFileSync(output, await encodeDiseasePackArchive(artifact), { flag: 'wx' })
 }
 
 function signArtifact(artifact: LoadedDiseasePackArtifact, keyFile: string): LoadedDiseasePackArtifact {
