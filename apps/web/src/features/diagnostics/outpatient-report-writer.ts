@@ -47,7 +47,7 @@ export function useOutpatientReportWriter(context: OutpatientInvestigationAction
   const failStorage = () => { storageFailed.current = true; if (mounted.current) setState({ ...read(scope), error: true }); notify('storage') }
   const change = (update: (value: ReportDraft) => ReportDraft) => {
     if (storageFailed.current) return
-    try { const value = loadReportDraft(scope); if (active.has(key) || value.intent !== null) return; saveReportDraft(update(value)); notify('') }
+    try { const value = loadReportDraft(scope); if (active.has(key) || value.intent !== null) return; saveReportDraft(update(value)); notify(''); return true }
     catch (error) { if (error instanceof ReportSelectionLimit) notify('limit'); else failStorage() }
   }
   const result = (value: ReportDraft, row: ReportRow, status: ReportDraft['results'][number]['status'], failure?: ReportFailure): ReportDraft => ({ ...value,

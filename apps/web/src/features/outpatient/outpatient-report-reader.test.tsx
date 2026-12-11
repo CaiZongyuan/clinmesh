@@ -8,7 +8,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { getDoctorCase, signOut } from '../../shell/api-client.ts'
 import { PluginRegistryProvider } from '../../shell/plugin-registry.tsx'
 import { OutpatientReportAcknowledgement } from '../diagnostics/outpatient-report-acknowledgement.tsx'
-import { reportRecords } from '../diagnostics/outpatient-report-reader-store.ts'
+import { loadReportDraft, reportDraftKey, reportRecords, reportScope, reportSnapshot, saveReportDraft, type ReportRow } from '../diagnostics/outpatient-report-reader-store.ts'
 import { OutpatientReportReader } from './outpatient-report-reader.tsx'
 
 vi.setConfig({ testTimeout: 15_000 })
@@ -128,6 +128,59 @@ it('单份报告由人行内一键已阅，持原幂等键恢复丢失响应且�
   expect(api.lookups).toEqual([api.posts[0]!.key])
   expect(api.posts).toHaveLength(1)
   expect(api.get().laboratoryRequests!.requests[0]!.status).toBe('acknowledged')
+})
+
+it.each(['zh-CN', 'en-US'] as const)('行内已阅达到20项上限时提示容量且不阻写，移除后可继续（%s）', async locale => {
+  const api = server(21), user = userEvent.setup(), detail = api.get(), zh = locale === 'zh-CN'
+  const scope = reportScope({ session, caseId: detail.caseId, patientId: detail.patient.id, encounterId: detail.encounter.id, patientName: detail.patient.name, onChanged: () => {} })
+  const rows = reportRecords(detail, locale).slice(0, 20).map(record => {
+    const snapshot = reportSnapshot(record)
+    if (!snapshot) throw new Error('Expected a report snapshot')
+    return { revision: crypto.randomUUID(), snapshot, selected: false }
+  })
+  saveReportDraft({ ...loadReportDraft(scope), rows })
+  const key = reportDraftKey(scope), original = sessionStorage.getItem(key), inline = mount(session, locale, true)
+  const buttons = await screen.findAllByRole('button', { name: zh ? '确认已阅' : 'Acknowledge report' })
+  const write = vi.spyOn(Storage.prototype, 'setItem')
+  await user.click(buttons[20]!)
+  expect(screen.getByRole('status').textContent).toBe(zh ? '最多保留20项，请先移除不需要的报告' : 'Keep at most 20 items. Remove unwanted reports first.')
+  expect(write).not.toHaveBeenCalled()
+  expect(sessionStorage.getItem(key)).toBe(original)
+  expect(buttons.every(button => !button.hasAttribute('disabled'))).toBe(true)
+  expect(screen.queryByText(zh ? '待确认清单存储不可用' : 'Pending-list storage unavailable')).toBeNull()
+  expect(api.posts).toEqual([])
+  expect(api.lookups).toEqual([])
+  inline.unmount()
+  const reader = mount(session, locale)
+  await user.click(await screen.findByRole('button', { name: zh ? '连续阅读报告' : 'Read reports continuously' }))
+  await user.click(screen.getByRole('button', { name: zh ? '移除已阅：合成检验1' : 'Remove acknowledgement: 合成检验1' }))
+  expect(loadReportDraft(scope).rows).toHaveLength(19)
+  reader.unmount(); mount(session, locale, true)
+  await user.click((await screen.findAllByRole('button', { name: zh ? '确认已阅' : 'Acknowledge report' }))[20]!)
+  await waitFor(() => expect(api.get().laboratoryRequests!.requests[20]!.status).toBe('acknowledged'))
+  await waitFor(() => expect(loadReportDraft(scope).intent).toBeNull())
+  expect(api.posts.map(post => post.id)).toEqual(['request-21'])
+  expect(loadReportDraft(scope).rows).toEqual(rows.slice(1))
+})
+
+it('满额已阅清单中的同类申请可行内更新报告版本并确认，不挤占其他待办', async () => {
+  const api = server(20), detail = api.get(), user = userEvent.setup()
+  const scope = reportScope({ session, caseId: detail.caseId, patientId: detail.patient.id, encounterId: detail.encounter.id, patientName: detail.patient.name, onChanged: () => {} })
+  const rows: ReportRow[] = reportRecords(detail, 'zh-CN').map(record => {
+    const snapshot = reportSnapshot(record)
+    if (!snapshot) throw new Error('Expected a report snapshot')
+    return { revision: crypto.randomUUID(), snapshot: record.request.id === 'request-1' ? { ...snapshot, reportVersion: '0' } : snapshot, selected: false }
+  })
+  saveReportDraft({ ...loadReportDraft(scope), rows })
+  mount(session, 'zh-CN', true)
+  await user.click((await screen.findAllByRole('button', { name: '确认已阅' }))[0]!)
+  await waitFor(() => expect(api.get().laboratoryRequests!.requests[0]!.status).toBe('acknowledged'))
+  await waitFor(() => expect(loadReportDraft(scope).intent).toBeNull())
+  expect(api.posts.map(post => post.id)).toEqual(['request-1'])
+  expect(api.posts[0]!.body).toEqual({ expectedVersions: { 'DiagnosticReport/report-1': '1' }, input: { expectedRequestVersion: 1 } })
+  expect(loadReportDraft(scope).rows).toEqual(rows.slice(1))
+  expect(screen.queryByText('最多保留20项，请先移除不需要的报告')).toBeNull()
+  expect(screen.queryByText('待确认清单存储不可用')).toBeNull()
 })
 
 it('影像或切片尚未显示时，行内已阅保持禁用', async () => {
