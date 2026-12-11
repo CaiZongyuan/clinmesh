@@ -405,7 +405,7 @@ describe('outpatient single-track diagnosis workspace', () => {
     expect(recorder.current?.dismissals[0]).toEqual({ mode: 'turn', turnId: 'turn-dx-1' })
   })
 
-  it('loads confirmed diagnoses into changeset only when doctor clicks 修改已确认诊断 and keeps confirmed table searchable & filterable', async () => {
+  it('loads confirmed diagnoses only on explicit editing and presents all eight-or-fewer entries without search or filters', async () => {
     const recorder = { current: null as OutpatientChangesetTestRecorder | null }
     const page = props({ state: confirmedDiagnosisState() })
     render(<DiagnosisPage {...page} />, { recorder })
@@ -418,15 +418,11 @@ describe('outpatient single-track diagnosis workspace', () => {
     expect(list.getByRole('cell', { name: '合成诊断2' })).toBeTruthy()
     expect(list.getByRole('cell', { name: '第二条保存备注' })).toBeTruthy()
 
-    // 搜索与主/次筛选不触发任何写入
-    const search = list.getByRole('textbox', { name: '搜索本次诊断' })
-    await user.type(search, '不存在的诊断')
-    expect(list.getByText('没有匹配的诊断')).toBeTruthy()
-    await user.click(list.getByRole('button', { name: '查看全部诊断' }))
+    expect(list.queryByRole('textbox', { name: '搜索本次诊断' })).toBeNull()
+    expect(list.queryByRole('group', { name: '筛选诊断' })).toBeNull()
     expect(list.getAllByRole('cell', { name: /^合成诊断/ })).toHaveLength(2)
-    await user.click(list.getByRole('button', { name: page.messages.secondaryDiagnosis }))
-    expect(list.queryByRole('cell', { name: '合成诊断1' })).toBeNull()
-    expect(list.getByRole('cell', { name: '合成诊断2' })).toBeTruthy()
+    expect(list.getByText(page.messages.primaryDiagnosis)).toBeTruthy()
+    expect(list.getByText(page.messages.secondaryDiagnosis)).toBeTruthy()
     expect(recorder.current?.edits).toHaveLength(0)
 
     // 显式点击「修改已确认诊断」才将正式记录载入待签批变更

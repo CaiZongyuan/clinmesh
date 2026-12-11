@@ -596,7 +596,7 @@ describe('W3-3 care_team_assignment 迁移、约束与三路径确定性哈希',
     // 正式升级并验证全部 10 条回填记录
     const upgradeResult = applyMigrations(legacyDb)
     expect(upgradeResult).toEqual({
-      applied: [TARGET_MIGRATION, '0149_model-usage-feature-quotas.sql', '0150_clinical-changeset.sql', '0151_agent-action-proposal.sql', '0152_clinician-assistant-actor.sql', '0153_care-team-longitudinal-sources.sql', '0154_bedside-questionnaire-subject-kinds.sql', '0155_duty-roster-entry.sql', '0156_clinical-prompt-action-context.sql', '0157_clinical-reported-facts.sql'],
+      applied: [TARGET_MIGRATION, '0149_model-usage-feature-quotas.sql', '0150_clinical-changeset.sql', '0151_agent-action-proposal.sql', '0152_clinician-assistant-actor.sql', '0153_care-team-longitudinal-sources.sql', '0154_bedside-questionnaire-subject-kinds.sql', '0155_duty-roster-entry.sql', '0156_clinical-prompt-action-context.sql', '0157_registration-authority-takeover.sql', '0158_drop-doctor-recommendations.sql', '0159_clinical-reported-facts.sql'],
       schemaVersion: expectedSchemaVersion(),
     })
     expect(legacyDb.diagnostics().integrity).toBe('ok')

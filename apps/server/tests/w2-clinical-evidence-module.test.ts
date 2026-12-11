@@ -980,8 +980,10 @@ describe('W2-1 L2 clinical-evidence module extraction, cds prompt cards & zero t
     expect(examRes.status, await examRes.clone().text()).toBe(200)
     const exam = dsapExamRunResponseSchema.parse(await examRes.json())
     expect(exam.passed).toBe(true)
-    expect(exam.report.packAdditionAudit.measurementBasis).toBe('static-source-scan')
-    expect(exam.report.packAdditionAudit.platformChangesZero).toBe(true)
+    expect(exam.report.packAdditionAudit.measurementBasis).toBe('unmeasured')
+    expect(exam.report.packAdditionAudit.platformChangesZero).toBe(false)
+    expect(exam.report.checks).toMatchObject({ sourceAudit: 'not-run', officialOperatorLocks: 'not-run', frozenBaseline: 'not-run' })
+    expect(exam.report.migrationDiffCount).toBeNull()
     expect(createEphemeralScorerCalls).toBeGreaterThanOrEqual(1)
     expect(ephemeralOutpatientSnapshotCalls).toBeGreaterThanOrEqual(1)
 

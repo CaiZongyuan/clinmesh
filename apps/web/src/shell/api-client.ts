@@ -164,12 +164,6 @@ import {
   shouldAttachPractitionerRoleHeader,
 } from './page-practitioner-role.ts'
 import {
-  confirmDoctorPreparationRequestSchema,
-  confirmDoctorPreparationResponseSchema,
-  type DoctorPreparationSelection,
-  type DoctorRecommendationKind,
-} from '@clinmesh/contracts/doctor-recommendations'
-import {
   createStaffAccountResponseSchema,
   staffAccountListResponseSchema,
   staffActivationCompleteResponseSchema,
@@ -1500,42 +1494,6 @@ export function getDoctorCase(caseId: string, signal?: AbortSignal) {
     doctorCaseDetailSchema,
     signal,
   )
-}
-
-export async function confirmDoctorPreparation(state: {
-  caseId: string; kind: DoctorRecommendationKind; encounterId: string; encounterVersion: string
-  generation?: number | undefined; inputFingerprint?: string | undefined
-}, expectedDraftVersion: number, selections: DoctorPreparationSelection[], idempotencyKey: string, resolveExistingDraft = false, clinicalOverride?: ClinicalOverrideInput) {
-  const proof = selections.some(selection => selection.source === 'agent')
-    ? { generation: state.generation, inputFingerprint: state.inputFingerprint } : {}
-  const body = confirmDoctorPreparationRequestSchema.parse({
-    expectedVersions: { [`Encounter/${state.encounterId}`]: state.encounterVersion },
-    input: {
-      ...proof,
-      expectedDraftVersion,
-      selections,
-      ...(resolveExistingDraft ? { resolveExistingDraft: true } : {}),
-      ...(clinicalOverride === undefined ? {} : { clinicalOverride }),
-    },
-  })
-  const response = await apiMutation(
-    `/api/his/v1/doctor/cases/${encodeURIComponent(state.caseId)}/recommendations/${state.kind}/actions/confirm`,
-    confirmDoctorPreparationResponseSchema, body, { idempotencyKey },
-  )
-  if (response.data.kind !== state.kind || response.data.caseId !== undefined && response.data.caseId !== state.caseId
-    || response.data.results !== undefined && response.data.results.length !== selections.length) {
-    throw new ApiClientError(502, 'INVALID_RESPONSE', 'The confirmation result does not match the original selection')
-  }
-  return response.data
-}
-
-export async function getDoctorInvestigationConfirmation(caseId: string, kind: DoctorRecommendationKind, idempotencyKey: string) {
-  const response = await apiGet(`/api/his/v1/doctor/cases/${encodeURIComponent(caseId)}/recommendations/${kind}/confirmations/${encodeURIComponent(idempotencyKey)}`,
-    confirmDoctorPreparationResponseSchema)
-  if (response.data.kind !== kind || response.data.caseId !== undefined && response.data.caseId !== caseId) {
-    throw new ApiClientError(502, 'INVALID_RESPONSE', 'The confirmation receipt does not match the original target')
-  }
-  return response.data
 }
 
 export function getEncounterCompletion(encounterId: string, signal?: AbortSignal) {

@@ -14,6 +14,13 @@ export function goldenCaseUnprepopulatedErrorMessage(
   return undefined
 }
 
+export function outpatientInvestigationErrorMessage(code: string, locale: WorkspaceLocale): string {
+  const unsupported = code === 'INVESTIGATION_UNSUPPORTED' || code === 'INVESTIGATION_TRUTH_INCOMPATIBLE'
+  return locale === 'zh-CN'
+    ? unsupported ? '未出结果，请取消或调整申请。' : '未出结果，可重试或取消申请。'
+    : unsupported ? 'No result. Cancel or revise the request.' : 'No result. Retry or cancel the request.'
+}
+
 export function laboratoryGenerationErrorMessage(
   code: string,
   locale: WorkspaceLocale,

@@ -5,12 +5,19 @@ import { fileURLToPath } from 'node:url'
 export interface UiConsistencyViolation {
   readonly file: string
   readonly line: number
-  readonly rule: 'no-bare-html-control' | 'no-direct-ui-sdk-import' | 'no-hardcoded-color'
+  readonly rule: 'no-bare-html-control' | 'no-direct-ui-sdk-import' | 'no-hardcoded-color' | 'no-clinical-internal-copy'
   readonly detail: string
 }
 
 const REPO_ROOT = resolve(import.meta.dirname, '../..')
 const SCAN_ROOT = join(REPO_ROOT, 'apps', 'web', 'src')
+
+const CLINICAL_INTERNAL_COPY = ['核实前不参与评分', '合成价目', '合成门诊价目', 'Synthetic outpatient price', 'FHIR 引用', '内部编号', '仅供仿真', '仅供演示', '不用于真实诊疗', '仿真环境']
+const CLINICAL_WORKSPACE_PREFIXES = [
+  'apps/web/src/features/outpatient/',
+  'apps/web/src/features/diagnostics/outpatient-',
+  'apps/web/src/features/billing-drg/investigation-billing.tsx',
+]
 
 const BARE_CONTROL_RE = /<(button|input|textarea|select)(?=[\s>/]|$)/g
 const DIRECT_UI_SDK_IMPORT_RE =
@@ -52,6 +59,11 @@ export function scanUiConsistencySource(relPath: string, raw: string): UiConsist
 
   lines.forEach((line, index) => {
     const lineNumber = index + 1
+    if (CLINICAL_WORKSPACE_PREFIXES.some(prefix => relPath.startsWith(prefix)) && !/\.test\.tsx?$/.test(relPath)) {
+      for (const phrase of CLINICAL_INTERNAL_COPY) {
+        if (line.includes(phrase)) violations.push({ file: relPath, line: lineNumber, rule: 'no-clinical-internal-copy', detail: `临床工作面含内部用语「${phrase}」。` })
+      }
+    }
 
     if (isTsx) {
       for (const match of line.matchAll(BARE_CONTROL_RE)) {

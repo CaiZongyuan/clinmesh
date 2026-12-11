@@ -6,6 +6,7 @@ import type { ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PackExternalVerify } from './pack-panel-parts.tsx'
 import { usePackPanelSupport } from './pack-panel-support.tsx'
+import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 
 const at = '2026-11-30T10:00:00+08:00'
 const fullFactId = `fact:history:Observation:urn:uuid:${'long-record-id-'.repeat(12)}:1`
@@ -62,11 +63,11 @@ function stub(onVerify?: () => Response, sourceCards = reportCards, ledger = rep
   }))
   return calls
 }
-function Probe({ enabled = true }: { enabled?: boolean }) {
+function Probe({ enabled = true, locale = 'zh-CN' }: { enabled?: boolean; locale?: WorkspaceLocale }) {
   const support = usePackPanelSupport({ caseId: 'case-1', enabled, kind: 'laboratory', revision: 'r1', scope: 'scope' })
   return <section>
     <p>{support.rows.map(row => `${row.label}|${support.packTitle(row.packId)}|${row.settledText ?? (row.value === undefined ? row.blockedReasonZh : `可开:${row.value.kind === 'laboratory' ? row.value.reviewedService?.version : ''}`)}`).join(',')}</p>
-    <PackExternalVerify codes={['2160-0']} locale="zh-CN" pack={support} />
+    <PackExternalVerify codes={['2160-0']} locale={locale} pack={support} />
   </section>
 }
 const wrap = (node: ReactNode) => {
@@ -76,16 +77,21 @@ const wrap = (node: ReactNode) => {
 }
 
 describe('usePackPanelSupport', () => {
-  it('本院自报事实显示来源与版本，经同一控件单独采信', async () => {
+  it.each([
+    { locale: 'zh-CN', action: '采信患者自报' },
+    { locale: 'en-US', action: 'Verify patient report' },
+  ] as const)('$locale 本院自报事实保留采信入口，隐藏评分提示与出处版本，提交仍带确切版本', async ({ locale, action }) => {
     stub(undefined, [card({
       basedOnFactVersions: [{ factId: 'reported-1', itemCode: '2160-0', recordId: 'Previsit/round-1', recordType: 'ClinicalReportedFact', recordVersion: '2' }],
       category: 'missing-fact', timing: 'report-arrived', summary: '诊前家属代述 · 血清肌酐待采信',
       suggestions: [{ actionKind: 'verify-reported-fact', id: 'verify-reported', itemCodes: ['2160-0'], labelZh: '采信家属代述' }],
     })])
-    wrap(<Probe />)
+    wrap(<Probe locale={locale} />)
     expect(await screen.findByText(/诊前家属代述/)).toBeTruthy()
-    const button = await screen.findByRole('button', { name: '采信患者自报' })
-    expect(screen.getByText(/Previsit\/round-1/)).toBeTruthy()
+    const button = await screen.findByRole('button', { name: action })
+    expect(button.getAttribute('data-agent-confirm')).toBe(action)
+    expect(screen.queryByText(/Previsit\/round-1/)).toBeNull()
+    expect(screen.queryByText(/核实前不参与评分|not scored until verified/)).toBeNull()
     await userEvent.setup().click(button)
     await waitFor(() => expect(bodies[0]?.body).toEqual({ input: { expectedSourceVersion: '2', factId: 'reported-1' } }))
   })

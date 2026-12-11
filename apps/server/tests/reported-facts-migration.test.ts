@@ -8,7 +8,7 @@ import {
 } from '../src/infrastructure/sqlite/database.ts'
 import { getTableOwner } from '../src/kernel/index.ts'
 
-const migration = '0157_clinical-reported-facts.sql'
+const migration = '0159_clinical-reported-facts.sql'
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => { for (const close of cleanups.splice(0).reverse()) await close() })
 

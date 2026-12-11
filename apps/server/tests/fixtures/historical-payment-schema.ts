@@ -11,6 +11,8 @@ const retiredCapturedTables = new Set([
   'clinical_document_agent_content', 'consultation_history_addition', 'consultation_history_addition_batch',
   'consultation_recording', 'consultation_recording_batch', 'consultation_recording_candidate_failure',
   'consultation_recording_job', 'consultation_recording_source', 'consultation_recording_verification',
+  'doctor_recommendation_execution_continue', 'doctor_recommendation_execution_unit',
+  'doctor_recommendation_execution_plan', 'doctor_recommendation_execution', 'doctor_recommendation_state',
 ])
 
 /** Historical migrations keep their original preservation contract before the explicit cutover. */
@@ -23,7 +25,7 @@ export function prePaymentCutoverMigrations(database: ClinMeshDatabase): string 
   return directory
 }
 
-/** Current HTTP fixtures have no retired payment, 0043 agent, or 0054..0066 legacy recording tables to project into historical schemas. */
+/** Project current fixtures into old schemas without copying explicitly retired tables. */
 export function isRetiredCapturedTable(database: ClinMeshDatabase, table: string): boolean {
   return retiredCapturedTables.has(table)
     && database.driver.prepare("SELECT 1 FROM captured.sqlite_schema WHERE type='table' AND name=?").get(table) === undefined

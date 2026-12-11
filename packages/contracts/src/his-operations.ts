@@ -3063,8 +3063,8 @@ const operationCliMetadataList = [
     requirements: { expectedVersions: false, idempotency: 'none' },
     risk: 'read',
     roles: ['administrator'],
-    summary: '运行专病包离线确定性回归考卷与 7 类公共陷阱套件（零模型调用、零真值泄漏），输出 5 层归因与标准化报告；packDir 仅限随版本发布的包目录（否则返回 400 PACK_DIR_NOT_ALLOWED），包归档或目录布局违规返回 422 PACK_ARCHIVE_REJECTED，checksums.json 或算子校验和/签名无效返回 422 PACK_SIGNATURE_INVALID',
-    version: 1,
+    summary: '按 packId、packVersion、packDir 与 asOf 运行精确 v2 制品考卷：真实沙箱核对 operatorChecks 与全部公共陷阱，零模型调用，不安装或启用；报告 artifacts/contentHash、gateVersion 与 checks，仓库 sourceAudit/officialOperatorLocks/frozenBaseline 为 not-run，migrationDiffCount 和 activePacksRegressionPassed 为 null；缺算子预期返回 422 PACK_EXAM_FAILED，缺考场能力返回 EXAM_HARNESS_UNAVAILABLE/EXAM_SCORER_UNAVAILABLE；packDir 仅限随版本发布的包目录（400 PACK_DIR_NOT_ALLOWED），布局违规返回 422 PACK_ARCHIVE_REJECTED，checksums.json 或算子校验和/签名无效返回 422 PACK_SIGNATURE_INVALID',
+    version: 2,
   },
   {
     cliPath: ['admin', 'disease-packs', 'activate'],
@@ -4416,16 +4416,8 @@ export const excludedHisRoutes = [
     reason: '负责住院医生的登录会话读取申请理由草稿；不授予独立 CLI 或 Agent Grant 能力。' },
   { method: 'POST', ownerModule: 'inpatient', path: '/api/his/v1/inpatient/admissions/:admissionId/surgeries/request-reason',
     reason: '负责住院医生的登录会话按当前跟进授权准备申请理由草稿；不写正式申请，不提供独立 CLI 或 Agent Grant 授权。' },
-  { method: 'GET', ownerModule: 'outpatient', path: '/api/his/v1/doctor/cases/:caseId/recommendations/:kind/confirmations/:idempotencyKey',
-    reason: '医生 Session 按原病例、诊断、检查或处方类别和幂等键读取自己的确认回执，不授予独立 CLI 或 Agent Grant 能力。' },
   { method: 'PUT', ownerModule: 'outpatient', path: '/api/his/v1/encounters/:encounterId/clinical-document/visit-kind',
     reason: '负责医生首次签署前人工核实临床初诊或随访；Agent 仅读取规则结果，不授予分类写入。' },
-  {
-    method: 'POST',
-    ownerModule: 'outpatient',
-    path: '/api/his/v1/doctor/cases/:caseId/recommendations/:kind/actions/confirm',
-    reason: '医生页面显式确认选中准备项目，在单个受审计 Command 中校验资料及三类检查已审阅的服务与价目快照；只接受医生 Session，不提供独立 CLI 或 Agent Grant 授权，CLI 开单继续绑定已保存草稿。',
-  },
   {
     method: 'POST',
     ownerModule: 'outpatient',

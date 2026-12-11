@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { doctorCaseHistorySchema } from '@clinmesh/contracts/agent'
-import { confirmDoctorPreparationResponseSchema } from '@clinmesh/contracts/doctor-recommendations'
 import {
   clinicalCatalogSchema,
   clinicalDocumentDraftResponseSchema,
@@ -155,7 +154,7 @@ describe('M3.5 Outpatient module', () => {
     }
   })
 
-  it('keeps modules/outpatient/domain pure, enforces 27-table SQL ownership in infra/ only, forbids reverse/legacy imports, and decomposes workflow-service.ts', () => {
+  it('keeps modules/outpatient/domain pure, enforces 22-table SQL ownership in infra/ only, forbids reverse/legacy imports, and decomposes workflow-service.ts', () => {
     const outpatientDir = resolve(SERVER_SRC_DIR, 'modules/outpatient')
     const files = globSync('**/*.ts', { cwd: outpatientDir })
       .map(item => item.replaceAll('\\', '/'))
@@ -166,7 +165,6 @@ describe('M3.5 Outpatient module', () => {
     // Decomposed sub-services exist (no 4,500-line god class!)
     const requiredSubServices = [
       'application/consultation-reply-attempts.ts',
-      'application/doctor-recommendations-service.ts',
       'application/outpatient-case-source-service.ts',
       'application/outpatient-clinical-document-service.ts',
       'application/outpatient-consultation-service.ts',
@@ -193,9 +191,9 @@ describe('M3.5 Outpatient module', () => {
     // Legacy composition/ directory is retired completely (zero composition/workflow-service.ts god class)
     expect(existsSync(resolve(SERVER_SRC_DIR, 'composition'))).toBe(false)
 
-    // Strict 27-table ownership (9 legacy consultation recording tables dropped in 0136)
+    // 旧问诊记录表与推荐执行表均已退役。
     const ownedTables = getTablesByOwner('outpatient')
-    expect(ownedTables).toHaveLength(27)
+    expect(ownedTables).toHaveLength(22)
     const ownedTableSet = new Set(ownedTables)
 
     const sqlTableRegex = /(?<!\bDO\s)\b(?:FROM|JOIN|INTO|UPDATE)\s+([a-z][a-z0-9_]*)\b/gi
@@ -490,7 +488,7 @@ describe('M3.5 Outpatient module', () => {
     expect(health.checks['outpatient']).toMatchObject({
       ok: true,
       details: {
-        ownedTableCount: 27,
+        ownedTableCount: 22,
       },
     })
 
@@ -668,6 +666,7 @@ describe('M3.5 Outpatient module', () => {
     })
     expect(walkinDetailResp.status).toBe(200)
     const walkinDetail = doctorCaseDetailSchema.parse(await walkinDetailResp.json())
+    expect(walkinDetail.payerType).toBeUndefined()
 
     const walkinStartResp = await runtime.app.request(
       `/api/his/v1/encounters/${walkinDetail.encounter.id}/actions/start-first-visit`,
@@ -698,7 +697,7 @@ describe('M3.5 Outpatient module', () => {
       'Patient',
       startedConsultation.patientId,
     ))).toBe('social-insurance')
-    const billingLookup = vi.spyOn(runtime.outpatient.context.billing, 'listInsuredPatientIds')
+    const billingLookup = vi.spyOn(runtime.billing, 'listInsuredPatientIds')
     runtime.outpatient.context.attachPorts({ hasBilling: false })
     try {
       const withoutBillingResp = await runtime.app.request('/api/his/v1/doctor/queue?page=1&pageSize=20', {
@@ -708,11 +707,20 @@ describe('M3.5 Outpatient module', () => {
       const withoutBilling = doctorQueueSchema.parse(await withoutBillingResp.json())
       expect(withoutBilling.items.find(item => item.caseId === caseId)?.payerType).toBe('social-insurance')
       expect(withoutBilling.items.find(item => item.caseId === walkinCaseId)).not.toHaveProperty('payerType')
+      const extensionOnly = doctorCaseDetailSchema.parse(await (await runtime.app.request(`/api/his/v1/doctor/cases/${caseId}`, { headers: { cookie: doctorCookie } })).json())
+      const unknownPayer = doctorCaseDetailSchema.parse(await (await runtime.app.request(`/api/his/v1/doctor/cases/${walkinCaseId}`, { headers: { cookie: doctorCookie } })).json())
+      expect(extensionOnly.payerType).toBe('social-insurance')
+      expect(unknownPayer.payerType).toBeUndefined()
       expect(billingLookup).not.toHaveBeenCalled()
     } finally {
       runtime.outpatient.context.attachPorts({ hasBilling: true })
       billingLookup.mockRestore()
     }
+    const authoritativeBilling = vi.spyOn(runtime.billing, 'listInsuredPatientIds').mockReturnValue(new Set([walkinDetail.patient.id]))
+    try {
+      const billingPayer = doctorCaseDetailSchema.parse(await (await runtime.app.request(`/api/his/v1/doctor/cases/${walkinCaseId}`, { headers: { cookie: doctorCookie } })).json())
+      expect(billingPayer.payerType).toBe('social-insurance')
+    } finally { authoritativeBilling.mockRestore() }
     const startConsultResp = await runtime.app.request(
       `/api/his/v1/encounters/${startedConsultation.encounterId}/actions/start-first-visit`,
       commandRequestInit(doctorCookie, {
@@ -816,7 +824,7 @@ describe('M3.5 Outpatient module', () => {
     const confirmedDiag = confirmDiagnosisResponseSchema.parse(await confirmDiagResp.json()).data
     expect(confirmedDiag.diagnosisVersion).toBeGreaterThanOrEqual(1)
 
-    // Doctor recommendations batch confirm (diagnosis) & confirmation receipt lookup via ModuleHost
+    // 退役批量确认及专用回执入口，现有已确认诊断保持不变。
     if (catalog.diagnoses.length > 1) {
       const detailAfterDiagResp = await runtime.app.request(`/api/his/v1/doctor/cases/${caseId}`, {
         headers: { cookie: doctorCookie },
@@ -839,17 +847,16 @@ describe('M3.5 Outpatient module', () => {
           },
         }, 'POST', recIdempotencyKey),
       )
-      expect(recConfirmResp.status, await recConfirmResp.clone().text()).toBe(200)
-      const recConfirmed = confirmDoctorPreparationResponseSchema.parse(await recConfirmResp.json())
-      expect(recConfirmed.data.recordIds).toHaveLength(1)
+      expect(recConfirmResp.status, await recConfirmResp.clone().text()).toBe(404)
 
       const recReceiptResp = await runtime.app.request(
         `/api/his/v1/doctor/cases/${caseId}/recommendations/diagnosis/confirmations/${recIdempotencyKey}`,
         { headers: { cookie: doctorCookie } },
       )
-      expect(recReceiptResp.status, await recReceiptResp.clone().text()).toBe(200)
-      const recReceipt = confirmDoctorPreparationResponseSchema.parse(await recReceiptResp.json())
-      expect(recReceipt.data.recordIds).toEqual(recConfirmed.data.recordIds)
+      expect(recReceiptResp.status, await recReceiptResp.clone().text()).toBe(404)
+      const unchanged = doctorCaseDetailSchema.parse(await (await runtime.app.request(`/api/his/v1/doctor/cases/${caseId}`, { headers: { cookie: doctorCookie } })).json())
+      expect(unchanged.diagnosis?.confirmation?.id).toBe(confirmedDiag.confirmation.id)
+      expect(unchanged.diagnosis?.confirmation?.entries).toHaveLength(1)
     }
 
     // 8. Record medication conclusion (no-medication) via Pharmacy module so all 7 completion gates pass

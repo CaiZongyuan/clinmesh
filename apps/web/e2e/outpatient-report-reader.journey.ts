@@ -111,7 +111,7 @@ export async function verifyOutpatientReportDiscard(page: Page, subject: ReaderS
   try {
     await page.reload()
     await openOutpatientReportReaderWorkspace(page, subject, async () => {})
-    await page.getByRole('button', { name: '连续阅读报告', exact: true }).click()
+    await page.getByRole('button', { name: /^(连续阅读报告|查看报告)$/, exact: true }).click()
     const reader = page.getByRole('dialog', { name: '报告阅读与已阅确认', exact: true })
     await expect(reader.getByText('待确认清单存储不可用', { exact: true })).toBeVisible()
     await reader.getByRole('button', { name: '丢弃已阅清单', exact: true }).click()
@@ -138,7 +138,7 @@ export async function runOutpatientReportReaderJourney(page: Page, subject: Read
     if (attempts.length === 2) await route.abort('failed')
     else await route.fulfill({ response })
   })
-  const trigger = page.getByRole('button', { name: '连续阅读报告', exact: true })
+  const trigger = page.getByRole('button', { name: /^(连续阅读报告|查看报告)$/, exact: true })
   const reader = page.getByRole('dialog', { name: '报告阅读与已阅确认', exact: true })
   const review = page.getByRole('dialog', { name: '报告已阅核对', exact: true })
   const pending = reader.getByRole('region', { name: '报告完整待确认清单', exact: true })

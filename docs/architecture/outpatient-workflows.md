@@ -21,7 +21,7 @@ ClinMesh 实现现场普通门诊闭环，同一个 `Encounter` 贯穿挂号、�
 
 ### 患者卡付费类型
 
-医生队列的可选 `payerType` 只读取 FHIR `Patient` 的付费类型扩展；收费模块启用时，经 `BillingPort.listInsuredPatientIds` 查询到的参保状态优先返回 `social-insurance`，模块关闭时不调用该端口。两处均无信息时省略字段，患者卡不显示付费类型标签。门诊模块不查询仿真表或合成档案。仅在 `sandbox` 装配的仿真模块经门诊定义的反向端口物化合成 `Patient`，将档案 `insuranceDisplay` 分类后与资源一同写入扩展；门诊、住院与 Epoch 重放共用此物化路径。`live` 世界读取医院系统入站提供的同一扩展，本仓库不实现入站映射。取舍见[患者付费类型来源与模块边界决策](../decisions/implemented/architecture/2026-12-10-patient-payer-type-module-boundary.md)。
+医生队列与当前患者详情的可选 `payerType` 只读取 FHIR `Patient` 的付费类型扩展；收费模块启用时，经 `BillingPort.listInsuredPatientIds` 查询到的参保状态优先返回 `social-insurance`，模块关闭时不调用该端口。两处均无信息时省略字段，患者卡不显示付费类型标签。门诊模块不查询仿真表或合成档案。仅在 `sandbox` 装配的仿真模块经门诊定义的反向端口物化合成 `Patient`，将档案 `insuranceDisplay` 分类后与资源一同写入扩展；门诊、住院与 Epoch 重放共用此物化路径。`live` 世界读取医院系统入站提供的同一扩展，本仓库不实现入站映射。取舍见[患者付费类型来源与模块边界决策](../decisions/implemented/architecture/2026-12-10-patient-payer-type-module-boundary.md)。
 
 ### 院后复诊来源冻结与本院住院摘要白名单
 
@@ -61,13 +61,17 @@ ClinMesh 实现现场普通门诊闭环，同一个 `Encounter` 贯穿挂号、�
 
 签署预览固定 Actor 上下文、`Encounter` 版本、草稿正文与版本及问诊与临床病史上下文快照；正式提交重验依赖与 token，原子创建带稳定章节编码的不可变 FHIR R5 `Composition`、首 `entry` 为该 `Composition` 的自包含 `document Bundle` 与 `Provenance`，不直接完成 `Encounter`。每个病例仅允许一个根文书，`signed_clinical_document` 维护仅接受最新 `Composition` 的线性替代修订链，历史原件永久可读。
 
-现代 `Consultation` 门诊病例将“已签署首版根文书”与“已确认有效主诊断”作为正式开单与确认用药结论的统一前置门禁（门诊工作台主区按 `病历记录 -> 诊断 -> 检验检查 -> 处方` 排列，诊室实时问诊默认收起于底部操作栏居中位置与完诊按钮同行，并可展开为非模态可拖拽悬浮窗）：未签署首版病历时先返回 `409 CLINICAL_DOCUMENT_UNSIGNED`，已签署首版病历但尚无有效已确认主诊断时返回 `409 DIAGNOSIS_UNCONFIRMED`，统一约束四类医技申请签发、处方签发、无需用药结论确认及工作台待办集中确认（草稿保存删除与专病医嘱组套预填在门禁前保持开放；无 `Consultation` 聚合的首期兼容门诊路径与住院医技不受影响）。首版根文书签署后，只要 `Encounter` 仍处于 `in-progress`，主接诊责任医生仍可经 `encounter.clinical-document.draft.set` 保存签后病历修订草稿（含插入放射／病理报告摘要），并在补充辅助检查、评估、处置或随访后经 `clinical-document.revise` 签署线性替代修订并同步草稿基线。取舍见[门诊首版病历签署与诊断前置开单门禁决策](../decisions/implemented/architecture/2026-11-23-outpatient-initial-document-signing-order-gate.md)。
+现代 `Consultation` 门诊病例将“已签署首版根文书”与“已确认有效主诊断”作为正式开单与确认用药结论的统一前置门禁（门诊工作台主区按 `病历记录 -> 诊断 -> 检验检查 -> 处方` 排列，诊室实时问诊默认收起于底部操作栏居中位置与完诊按钮同行，并可展开为非模态可拖拽悬浮窗）：未签署首版病历时先返回 `409 CLINICAL_DOCUMENT_UNSIGNED`，已签署首版病历但尚无有效已确认主诊断时返回 `409 DIAGNOSIS_UNCONFIRMED`，统一约束四类医技申请签发、处方签发、无需用药结论确认及临床变更签批（草稿保存删除与专病医嘱组套预填在门禁前保持开放；无 `Consultation` 聚合的首期兼容门诊路径与住院医技不受影响）。首版根文书签署后，只要 `Encounter` 仍处于 `in-progress`，主接诊责任医生仍可经 `encounter.clinical-document.draft.set` 保存签后病历修订草稿（含插入放射／病理报告摘要），并在补充辅助检查、评估、处置或随访后经 `clinical-document.revise` 签署线性替代修订并同步草稿基线。取舍见[门诊首版病历签署与诊断前置开单门禁决策](../decisions/implemented/architecture/2026-11-23-outpatient-initial-document-signing-order-gate.md)。
+
+## 门诊工作面与次要入口
+
+门诊工作面保留可拖动、可收起的悬浮问诊，紧凑模式与外观设置继续可用，切换病历、诊断、检查或处方页签不关闭问诊。住院证、既往诊疗、专病组套、未命中专病包与心内评分通过二级入口访问。完诊清单只在底部与签批共用位置呈现；诊断与处方的小表完整展示记录，目录搜索仍在选取弹窗内。仅存在多个签署版本时提供历史入口，当前只读病历正文独立可见。检查行内动作、按需多选和报告已阅遵循[检验、检查与报告](examinations-and-reports.md#门诊检查操作入口)。取舍见[门诊减法与推荐批量确认退役](../decisions/implemented/simplification/2026-12-10-outpatient-subtraction-and-recommendation-retirement.md)。
 
 ## 门诊诊断草稿与线性确认修订
 
 参考诊断支持通过 `reference.diagnoses.search` 的 `conceptId` 精确读取当前目录名称与编码，未知或停用 ID 返回空列表。门诊共享待签批诊断及助手草稿刷新后按持久化 ID 恢复展示与编辑目标，不依赖当前搜索页；目录响应由共享 schema 校验。
 
-门诊诊断基于版本化 `diagnosis_catalog` 受控 ICD-10 条目在 `diagnosis_state` 保存 1–8 条诊断、主次角色与可选备注，以 `Encounter` expected version 与单调 `expectedDraftVersion` 做 CAS；保存草稿不创建 `Condition`，提交空 `entries` 显式丢弃草稿并递增版本而不改动已确认诊断。目录弹窗支持连续加入最多 8 项并维护唯一主诊断，与 Agent 建议共用待办清单（含 Agent 项时额外核验准备代次与资料指纹，见[准备临床确认决策](../decisions/implemented/architecture/2026-10-18-prepared-clinical-confirmation.md)）；确认发送前冻结载荷与幂等键，未知结果先查医生 Session 原回执，确定冲突时释放冻结并保留整组草稿（见[连续办理私稿与逐项原回执恢复](clinical-workflows.md#连续办理私稿与逐项原回执恢复)与[浏览器未提交私稿](storage.md#浏览器未提交私稿)）。
+门诊诊断基于版本化 `diagnosis_catalog` 受控 ICD-10 条目在 `diagnosis_state` 保存 1–8 条诊断、主次角色与可选备注，以 `Encounter` expected version 与单调 `expectedDraftVersion` 做 CAS；保存草稿不创建 `Condition`，提交空 `entries` 显式丢弃草稿并递增版本而不改动已确认诊断。目录弹窗支持连续加入最多 8 项并维护唯一主诊断，医生编辑与采纳的智能体草稿统一保存到临床变更，由底部签批栏预演并提交。原推荐批量确认及其专用回执 HTTP 入口不再提供；已经提交的原命令回执保持不可变，检查取消／重试和已阅继续使用通用回执查询恢复。
 
 正式确认要求恰有一个主诊断，在同一事务创建 `encounter-diagnosis` 类别的 FHIR R5 `Condition`、更新 `Encounter.diagnosis.use`、写入 `Provenance`、清空草稿并追加线性 `diagnosis_confirmation`（再次确认将上一版 `Condition` 标为 `verificationStatus=entered-in-error`）；处方审方、病例库筛选与完诊门禁仅读取最新确认版本。
 

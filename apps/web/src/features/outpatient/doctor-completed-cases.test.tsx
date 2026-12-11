@@ -10,6 +10,7 @@ import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DoctorCompletedCaseLibrary } from './doctor-completed-cases.tsx'
+import { examinationFixture } from './examination.test-support.ts'
 
 const clients: QueryClient[] = []
 afterEach(() => {
@@ -46,6 +47,50 @@ const doctorSession: SessionContext = {
 }
 
 describe('DoctorCompletedCaseLibrary prescription check elements', () => {
+  it.each([
+    ['issued', '待执行', 'Pending'],
+    ['accepted', '待执行', 'Pending'],
+    ['in-progress', '检查中', 'In progress'],
+    ['reported', '待阅', 'Unread'],
+    ['acknowledged', '已阅', 'Acknowledged'],
+    ['generation-failed', '未出结果', 'No result'],
+    ['cancelled', '已取消', 'Cancelled'],
+  ] as const)('完诊回看检验与功能检查统一状态词：%s', async (status, zh, en) => {
+    const patient = { id: 'patient-status', identifier: 'SYN-STATUS', name: '合成状态患者', synthetic: true, versionId: '1' }
+    const detail = doctorCompletedCaseDetailSchema.parse({
+      caseId: 'case-status', patient, completedAt: '2026-10-10T12:00:00+08:00',
+      encounter: { id: 'encounter-status', status: 'completed', versionId: '1' }, clinicalDocuments: [], timeline: [],
+      imagingRequests: [], pathologyRequests: [], examinationRequests: [{ ...examinationFixture(), status }],
+      laboratoryRequests: [{ id: 'laboratory-status', indicationCode: 'clinical-evaluation', catalogItemId: 'lab-status', catalogDisplay: '合成检验', previousReports: [], status,
+        ...(status === 'reported' || status === 'acknowledged' ? { report: {
+          diagnosticReportId: 'lab-report-status', diagnosticReportVersion: '1', issuedAt: '2026-10-10T10:00:00+08:00',
+          revisionNumber: 1, status: 'final', specimenId: 'specimen-status', conclusion: '合成检验结论',
+          ...(status === 'acknowledged' ? { acknowledgement: { id: 'ack-status', acknowledgedAt: '2026-10-10T11:00:00+08:00', acknowledgedBy: 'doctor' } } : {}),
+          results: examinationFixture().report!.results.map(result => ({ ...result, observationId: 'observation-status' })),
+        } } : {}),
+        serviceRequestId: 'service-lab', serviceRequestVersion: '1', taskId: 'task-lab', taskVersion: '1', version: 1 }],
+    })
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input), 'http://localhost').pathname
+      if (path === '/api/his/v1/catalogs/clinical') return Response.json({ diagnoses: [], laboratory: [], medications: [], prescriptionConclusionSupported: true })
+      if (path === '/api/his/v1/doctor/completed-cases') return Response.json({ items: [{ caseId: detail.caseId, patient, completedAt: detail.completedAt, encounterId: detail.encounter.id, encounterVersion: '1' }], page: 1, pageSize: 20, total: 1 })
+      if (path === '/api/his/v1/doctor/completed-cases/case-status') return Response.json(detail)
+      throw new Error(`Unexpected status request: ${path}`)
+    }))
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+    for (const [locale, label, openLabel] of [['zh-CN', zh, `查看病例 ${patient.name}`], ['en-US', en, `View case ${patient.name}`]] as const) {
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      clients.push(client)
+      const rendered = render(<QueryClientProvider client={client}><DoctorCompletedCaseLibrary locale={locale} navigation={null} onOpenCorrection={() => {}} session={doctorSession} /></QueryClientProvider>)
+      await userEvent.setup().click(await screen.findByRole('button', { name: openLabel }))
+      for (const title of ['常规十二导联心电图', '合成检验']) {
+        const header = (await screen.findByText(title)).parentElement!
+        expect(within(header).getByText(label, { selector: '[data-slot="badge"]' })).toBeTruthy()
+      }
+      rendered.unmount()
+    }
+  })
+
   it('renders prescriber name, strength & package, Chinese frequency, and unit with catalog fallback', async () => {
     const patient = {
       birthDate: '1988-03-16',

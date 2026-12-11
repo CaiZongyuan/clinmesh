@@ -104,8 +104,10 @@ export function OrderSetSelectorBar({
   const alert = err ? `${t('组套预筛读取失败：', 'Failed to load order set screening: ')}${getWorkspaceErrorMessage(err, getWorkspaceMessages(locale))}` : applyErr
   const flagged = cur?.draft.items.filter(i => badgeFor(i.disposition, zh) !== undefined) ?? []
 
+  const Container = target.scope === 'outpatient' ? 'details' : 'div'
   return (
-    <div className="flex min-w-0 flex-col gap-2 rounded-md border bg-muted/30 p-3">
+    <Container key={key} className="flex min-w-0 flex-col gap-2 rounded-md border bg-muted/30 p-3">
+      {target.scope === 'outpatient' ? <summary className="cursor-pointer text-xs font-medium">{t('专病组套', 'Specialty order sets')}</summary> : null}
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <span className="text-xs font-medium text-muted-foreground">{t('专病组套', 'Specialty order set')}</span>
         <div className="min-w-40 flex-1 max-w-xs">
@@ -151,7 +153,7 @@ export function OrderSetSelectorBar({
           ) : null}
         </div>
       ) : null}
-    </div>
+    </Container>
   )
 }
 

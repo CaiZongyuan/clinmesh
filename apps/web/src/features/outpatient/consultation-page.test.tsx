@@ -55,14 +55,14 @@ it.each(['executing', 'blocked', 'failed', 'unknown'] as const)('shows a persist
     expect(screen.getByRole('button', { name: '等待当前回答' })).toBeDefined()
     expect(screen.getByText('患者回答仍在生成，等待将复用本次回答。')).toBeDefined()
   } else if (status === 'blocked') {
-    expect(screen.getByRole('button', { name: '等待模型控制恢复' })).toHaveProperty('disabled', true)
-    expect(screen.getByText('医生问题已保存，模型控制恢复且本次回答期限仍有效时将自动接续。')).toBeDefined()
+    expect(screen.getByRole('button', { name: '等待恢复' })).toHaveProperty('disabled', true)
+    expect(screen.getByText('问题已保存，等待恢复回答。')).toBeDefined()
   } else {
     expect(screen.queryByRole('status')).toBeNull()
     expect(screen.getByRole('button', { name: '重试患者回答' })).toBeDefined()
     expect(screen.getByText(status === 'unknown'
-      ? '上次回答结果未知，未自动补答。明确重试将使用当前 ClinMesh 模型设置。'
-      : '患者回答失败。重试将使用当前 ClinMesh 模型设置。')).toBeDefined()
+      ? '上次回复未完成，请重试。'
+      : '患者暂未回复，请重试。')).toBeDefined()
   }
 })
 

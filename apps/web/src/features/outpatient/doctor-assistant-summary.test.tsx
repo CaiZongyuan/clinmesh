@@ -6,7 +6,7 @@ import {
   type EncounterCompletionItem, type EncounterCompletionPreview,
 } from '@clinmesh/contracts/his'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen, within } from '@testing-library/react'
+import { cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { type ComponentProps, type ReactNode } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -82,44 +82,19 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-it('事实行显示生命体征与「完诊清单 n/7」，展开后每项写明分区并前往对应页签', async () => {
+it.each([
+  completionView({ data: completionPreview() }),
+  completionView({ isLoading: true }),
+  completionView({ error: new Error('合成网络错误') }),
+])('头部仅显示生命体征与专病入口，完诊清单统一归底部（%j）', completion => {
   const onNavigateToCompletionTarget = vi.fn()
-  const view = mountSummary({ completion: completionView({ data: completionPreview() }), onNavigateToCompletionTarget })
+  const view = mountSummary({ completion, onNavigateToCompletionTarget })
   expect(screen.getByText('体温 38.5℃ · 脉搏 96 · 呼吸 20 · 血压 118/76 · 血氧 98%')).toBeTruthy()
-  const toggle = screen.getByRole('button', { name: '完诊清单 5/7' })
-  expect(toggle.getAttribute('aria-expanded')).toBe('false')
+  expect(screen.queryByRole('button', { name: /完诊清单/ })).toBeNull()
   expect(screen.queryByRole('region', { name: messages.encounterCompletionChecklist })).toBeNull()
-  const user = userEvent.setup()
-  await user.click(toggle)
-  const list = screen.getByRole('region', { name: messages.encounterCompletionChecklist })
-  expect(within(list).getAllByRole('listitem')).toHaveLength(7)
-  expect(within(list).getAllByText(/诊断/).length).toBeGreaterThan(0)
-  await user.click(screen.getByRole('button', { name: '前往诊断完成主诊断确认' }))
-  expect(onNavigateToCompletionTarget).toHaveBeenLastCalledWith('diagnosis')
-  // 横幅可能与其他视图同时挂载，组件内不声明 DOM id。
-  expect(view.container.querySelectorAll('[id]')).toHaveLength(0)
-})
-
-it('未提供前往回调时展开的完诊项保持纯文本', async () => {
-  mountSummary({ completion: completionView({ data: completionPreview() }) })
-  await userEvent.setup().click(screen.getByRole('button', { name: '完诊清单 5/7' }))
-  expect(screen.getByText('主诊断确认')).toBeTruthy()
-  expect(screen.getByText(/尚未确认主诊断/)).toBeTruthy()
-  expect(screen.queryByRole('button', { name: /主诊断确认/ })).toBeNull()
-})
-
-it('完诊清单加载中显示骨架，失败时给出重试', async () => {
-  const user = userEvent.setup()
-  const loading = mountSummary({ completion: completionView({ isLoading: true }) })
-  await user.click(screen.getByRole('button', { name: messages.encounterCompletionChecklist }))
-  expect(loading.container.querySelector('[data-slot="skeleton"]')).not.toBeNull()
-  cleanup()
-  const refetch = vi.fn()
-  mountSummary({ completion: completionView({ error: new Error('合成网络错误'), refetch }) })
-  await user.click(screen.getByRole('button', { name: messages.encounterCompletionChecklist }))
-  expect(screen.getByText(messages.suggestionLoadFailed)).toBeTruthy()
-  await user.click(screen.getByRole('button', { name: messages.suggestionRetry }))
-  expect(refetch).toHaveBeenCalledTimes(1)
+  expect(view.container.querySelector('[data-slot="skeleton"]')).toBeNull()
+  expect(screen.queryByText(messages.suggestionLoadFailed)).toBeNull()
+  expect(onNavigateToCompletionTarget).not.toHaveBeenCalled()
 })
 
 it('完诊后只保留生命体征，不显示完诊清单和助手行', () => {
@@ -148,7 +123,7 @@ it('事实行末尾有「专病包 n」，打开后可关闭', async () => {
   stubDiseasePacks()
   mountSummary({ completion: completionView({ data: completionPreview() }) })
   const button = await screen.findByRole('button', { name: /专病包 1/ })
-  expect(button.parentElement?.previousElementSibling?.querySelector('button')?.textContent).toContain('完诊清单')
+  expect(screen.queryByRole('button', { name: /完诊清单/ })).toBeNull()
   await userEvent.setup().click(button)
   expect(screen.getByRole('button', { name: '关闭' })).toBeTruthy()
 })

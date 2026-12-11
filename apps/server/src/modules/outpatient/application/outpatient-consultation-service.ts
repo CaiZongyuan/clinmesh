@@ -22,7 +22,6 @@ import {
   startVisitResponseSchema,
   type ClinicalCatalog,
   type DoctorQueueView,
-  type PrescriptionConflictReason,
 } from '@clinmesh/contracts/his'
 import {
   scenarioHospitalServiceCatalogItemSchema,
@@ -695,11 +694,7 @@ export class OutpatientConsultationService {
     return history
   }
 
-  #doctorHistoryPatient(
-    context: ActorContext,
-    caseId: string,
-    inactiveReason?: PrescriptionConflictReason,
-  ): string {
+  #doctorHistoryPatient(context: ActorContext, caseId: string): string {
     this.#context.assertRole(context, ['outpatient-doctor'])
     this.#context.externalContext.assertCurrentWorkspaceContext(context)
     this.#context.assertCaseReadable(context, caseId)
@@ -713,7 +708,7 @@ export class OutpatientConsultationService {
       throw new WorkflowError('WORKFLOW_CONFLICT', 'The current outpatient case was not found')
     }
     if (encounter.status !== 'in-progress') {
-      throw new WorkflowError('WORKFLOW_CONFLICT', 'The current outpatient case was not found', undefined, inactiveReason)
+      throw new WorkflowError('WORKFLOW_CONFLICT', 'The current outpatient case was not found')
     }
     return found.patient_id
   }
@@ -782,11 +777,6 @@ export class OutpatientConsultationService {
     })
   }
 
-  doctorRecommendationCase(context: ActorContext, caseId: string, inactiveReason?: PrescriptionConflictReason) {
-    this.#doctorHistoryPatient(context, caseId, inactiveReason)
-    return this.#doctorCaseSnapshot(context, caseId)
-  }
-
   doctorRecommendationMedications(context: ActorContext) {
     return this.#context.pharmacy.doctorRecommendationMedications(context)
   }
@@ -802,8 +792,12 @@ export class OutpatientConsultationService {
       throw new WorkflowError('WORKFLOW_CONFLICT', 'The outpatient case was not found')
     }
     const access = this.#context.assertCaseReadable(context, row.case_id, row.patient_id)
-    const patientResource = this.#context.fhir.readBatch(context, 'Patient', [row.patient_id]).get(row.patient_id)
-    const encounter = this.#context.fhir.readBatch(context, 'Encounter', [row.encounter_id]).get(row.encounter_id)
+    const resources = this.#context.fhir.readReferencesBatch(context, [
+      { resourceType: 'Patient', id: row.patient_id },
+      { resourceType: 'Encounter', id: row.encounter_id },
+    ])
+    const patientResource = resources.get(`Patient/${row.patient_id}`)
+    const encounter = resources.get(`Encounter/${row.encounter_id}`)
     const taskVersion = this.#context.fhir.readVersionIdsBatch(context, 'Task', [row.doctor_task_id]).get(row.doctor_task_id)
     if (patientResource === undefined || encounter === undefined || taskVersion === undefined) {
       throw new WorkflowError('WORKFLOW_CONFLICT', 'The outpatient case was not found')
@@ -856,7 +850,11 @@ export class OutpatientConsultationService {
     const medicationConclusion = this.#context.hasPharmacy
       ? this.#context.pharmacy.medicationConclusionState(context, row.case_id)
       : undefined
+    const payerType = this.#context.hasBilling && this.#context.billing.listInsuredPatientIds(context, [patient.id]).has(patient.id)
+      ? 'social-insurance' as const
+      : readPatientPayerTypeExtension(patientResource)
     return {
+      ...(payerType === undefined ? {} : { payerType }),
       allergies: this.#context.patientAllergyWarnings(context, patient.id),
       careTeamAccess: {
         canClaim: access.canClaim,
