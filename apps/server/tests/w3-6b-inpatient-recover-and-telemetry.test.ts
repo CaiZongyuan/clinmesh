@@ -438,6 +438,49 @@ describe('Preview W3-6b: inpatient executors, recover & colleague takeover, star
     }
   })
 
+  it.each([
+    { doseText: '1片', doseQuantity: 1, canSign: true },
+    { doseText: '3片', doseQuantity: 3, canSign: false },
+  ])('住院制剂剂量 $doseText 在降级预演正确换算并保留极量拦截且无业务写入', async ({ doseText, doseQuantity, canSign }) => {
+    const runtime = await createChangesetEnabledRuntime(cleanups)
+    const registrarCookie = await signIn(runtime, 'registrar@demo.clinmesh.local', TEST_PASSWORD)
+    const nurseCookie = await signIn(runtime, 'ward-nurse@demo.clinmesh.local', TEST_PASSWORD)
+    const doctorCookie = await signIn(runtime, 'inpatient-doctor@demo.clinmesh.local', TEST_PASSWORD)
+    const { admission } = await admitAndReceivePatient({ runtime, registrarCookie, nurseCookie, doctorCookie })
+    const { clinical } = await readInpatientCatalogs(runtime, doctorCookie)
+    const medication = clinical.medications.find(item => item.id === 'medication-amlodipine')!
+    expect(medication).toBeDefined()
+    const edited = await runtime.app.request('/api/his/v1/clinical-changesets/actions/edit', {
+      method: 'POST', headers: commandHeaders(doctorCookie), body: JSON.stringify({ input: {
+        subjectKind: 'inpatient', subjectId: admission.id, expectedRev: 0,
+        edits: [{ groupId: 'g-preparation-dose', groupKind: 'inpatient-order', orderAction: 'issue', action: 'patch',
+          operations: buildMedicationIssueEditOps(medication).map(op => op.fieldPath === 'inpatientOrder.doseText' ? { ...op, value: doseText }
+            : op.fieldPath === 'inpatientOrder.doseQuantity' ? { ...op, value: doseQuantity } : op),
+        }],
+      } }),
+    })
+    expect(edited.status, await edited.clone().text()).toBe(200)
+    const changeset = editClinicalChangesetResponseSchema.parse(await edited.json()).data.changeset
+    const proposal = runtime.moduleHost.ports.resolve(CLINICAL_PROPOSAL_PORT)
+    let clockMs = 0
+    proposal.setTestHooks?.({ nowMs: () => clockMs, onPreviewGroupStart: () => { clockMs += 100 } })
+    const response = await runtime.app.request('/api/his/v1/clinical-changesets/actions/preview-sign', {
+      method: 'POST', headers: previewHeaders(doctorCookie), body: JSON.stringify({ input: {
+        subjectKind: 'inpatient', subjectId: admission.id, expectedRev: changeset.rev, selectedGroupIds: ['g-preparation-dose'],
+      } }),
+    })
+    expect(response.status, await response.clone().text()).toBe(200)
+    const preview = previewClinicalChangesetSignResponseSchema.parse(await response.json())
+    expect(preview, JSON.stringify(preview.groups)).toMatchObject({ degraded: true, canSign })
+    if (canSign) expect(preview.groups[0]!.issues).toEqual([])
+    else expect(preview.groups[0]!.issues).toContainEqual(expect.objectContaining({ severity: 'hard-block', code: 'MEDICATION_DOSE_LIMIT_EXCEEDED' }))
+    const saved = await readInpatientClinical(runtime, doctorCookie, admission.id)
+    expect(saved.orders).toEqual([])
+    expect(saved.executions).toEqual([])
+    expect(saved.chargesFen).toBe(0)
+    proposal.setTestHooks?.(undefined)
+  })
+
   it('executes inpatient-order (issue/request-stop/investigation-issue) and inpatient-discharge with Provenance drafting agents, unsigned draft warnings, departure close, and disabled-module no-op', async () => {
     const runtime = await createChangesetEnabledRuntime(cleanups)
     const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', TEST_PASSWORD)

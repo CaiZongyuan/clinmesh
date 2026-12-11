@@ -9,6 +9,7 @@ export async function applyInpatientOrderSet(controller: ClinicalChangesetContro
   reviewedKeys?: readonly string[] | undefined
 } = {}) {
   const current = await controller.flushPendingEdits()
+  const verifyingItems = options.reviewedKeys !== undefined
   const identity = (action: string, kind: unknown, itemId: unknown, surgeryId: unknown) => JSON.stringify([action, kind, itemId, surgeryId ?? ''])
   const groups = current?.groups.filter(group => group.groupKind === 'inpatient-order' && ['draft', 'queued', 'executing', 'failed', 'ambiguous'].includes(group.status)) ?? []
   const removed = new Set<string>(), edits: EditGroupInput[] = []
@@ -17,7 +18,7 @@ export async function applyInpatientOrderSet(controller: ClinicalChangesetContro
     const verified = item.disposition === 'needs-review' && options.reviewedKeys?.includes(item.key) === true
     if (item.disposition !== 'excluded' && !(item.disposition === 'needs-review' && !verified)) continue
     if (item.disposition === 'needs-review') reviewCount++
-    if (!item.matchedCatalogId) continue
+    if (verifyingItems || !item.matchedCatalogId) continue
     const action = item.kind === 'medication' || item.kind === 'service' ? 'issue' : 'investigation-issue'
     for (const group of groups) {
       if (group.status !== 'draft' || removed.has(group.groupId)) continue
@@ -30,7 +31,7 @@ export async function applyInpatientOrderSet(controller: ClinicalChangesetContro
   for (const item of draft.items) {
     const candidate = item.candidate
     const verified = item.disposition === 'needs-review' && options.reviewedKeys?.includes(item.key) === true
-    const selected = options.reviewedKeys ? verified : item.disposition === 'ready' && (!options.selectedKeys || options.selectedKeys.includes(item.key))
+    const selected = verifyingItems ? verified : item.disposition === 'ready' && (!options.selectedKeys || options.selectedKeys.includes(item.key))
     if (!selected || !candidate) continue
     let values: Record<string, unknown>, action: 'issue' | 'investigation-issue'
     if (candidate.kind === 'medication' && candidate.inpatient) {

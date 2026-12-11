@@ -543,6 +543,45 @@ describe('手术停续策略与术后医嘱重整前端组件', () => {
     expect(await screen.findByRole('alertdialog', { name: '签批确认（4 项）' })).toBeDefined();
    })
 
+  it('逐条核实多个术后待核实项保留已核实内容与编辑，整模板重套仅清理目标手术', async () => {
+    const otherSurgery = { ...pciExecution, id: 'exec-pci-2' }
+    const draft = pciDraftBundleFixture.drafts[0]!
+    const bundle = orderSetDraftBundleSchema.parse({ ...pciDraftBundleFixture, drafts: [{ ...draft,
+      counts: { ...draft.counts, needsReview: 2, ready: 2 },
+      items: draft.items.map(item => item.key === 'postop-ecg-monitoring' ? { ...item, disposition: 'needs-review', reasons: draft.items[0]!.reasons } : item),
+    }] })
+    const s = mountChangeset('postop', { admission, session, surgeries: [pciExecution, otherSurgery], initialSurgeryExecutionId: pciExecution.id,
+      medicationsCatalog: clinicalCatalogFixture.medications, servicesCatalog: clinicalCatalogFixture.services,
+      catalogItems: investigationCatalogFixture.items, orderSetBundle: bundle,
+      onRequest: path => path.endsWith('/clinical') ? Response.json(clinicalFixture) : undefined }), user = userEvent.setup()
+    const dialog = await screen.findByRole('dialog', { name: '术后医嘱重整' })
+    const verifyMedication = async () => user.click(await within(dialog).findByRole('button', { name: '核实后加入：0.9% 氯化钠术后水化' }))
+    const verifyService = async () => user.click(await within(dialog).findByRole('button', { name: '核实后加入：术后持续心电监护' }))
+    await verifyMedication()
+    const medication = await within(dialog).findByRole('region', { name: '待签批：0.9%氯化钠注射液' })
+    const firstGroupId = s.readChangeset()!.groups[0]!.groupId
+    const quantity = within(medication).getByRole('textbox', { name: '每次剂量' })
+    await user.clear(quantity); await user.type(quantity, '1500 mL'); await user.tab()
+    await waitFor(() => expect(s.readChangeset()?.groups.find(group => group.groupId === firstGroupId)?.payload.doseQuantity).toBe(3))
+    await verifyService()
+    await waitFor(() => expect(s.readChangeset()?.groups.filter(group => group.status === 'draft')).toHaveLength(2))
+    expect(s.readChangeset()?.groups.find(group => group.groupId === firstGroupId)).toMatchObject({ status: 'draft', payload: { doseQuantity: 3, surgeryExecutionId: pciExecution.id } })
+    expect(quantity).toHaveProperty('value', '1500 mL')
+    await verifyMedication()
+    expect(s.readChangeset()?.groups.filter(group => group.status === 'draft')).toHaveLength(2)
+    const surgery = within(dialog).getByRole('combobox', { name: '目标手术' })
+    surgery.focus(); await user.keyboard('{Enter}')
+    await user.click(screen.getAllByRole('option')[1]!)
+    await verifyMedication(); await verifyService()
+    await waitFor(() => expect(s.readChangeset()?.groups.filter(group => group.status === 'draft')).toHaveLength(4))
+    await user.click(within(dialog).getByRole('button', { name: '加入所选术后待签批内容' }))
+    await waitFor(() => expect(s.readChangeset()?.groups.filter(group => group.status === 'draft' && group.payload.surgeryExecutionId === otherSurgery.id)).toHaveLength(2))
+    expect(s.readChangeset()?.groups.filter(group => group.status === 'draft' && group.payload.surgeryExecutionId === otherSurgery.id).every(group => group.orderAction === 'investigation-issue')).toBe(true)
+    expect(s.readChangeset()?.groups.filter(group => group.status === 'draft' && group.payload.surgeryExecutionId === pciExecution.id)).toHaveLength(2)
+    expect(s.readChangeset()?.groups.find(group => group.groupId === firstGroupId)).toMatchObject({ status: 'draft', payload: { doseQuantity: 3 } })
+    expect(s.requests.some(request => request.path.endsWith('/orders/issue') || request.path.endsWith('/investigations/issue'))).toBe(false)
+  })
+
   it('多台手术切换与数组刷新保留目标、策略徽标和护理数量，重新预筛不改写已有医生内容', async () => {
     const choleExecution = inpatientSurgeryExecutionSchema.parse({
       actualProcedure: choleProcedure,

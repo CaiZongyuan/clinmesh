@@ -766,6 +766,17 @@ describe('OrderSetSelectorBar outpatient & inpatient draft hydration', () => {
       patientFacts: { ...hydrationReadyBundle.patientFacts, weight: { status: 'missing' } },
     })
 
+    const multipleReviewBundle: OrderSetDraftBundle = orderSetDraftBundleSchema.parse({
+      ...hydrationReviewBundle,
+      drafts: [{
+        ...hydrationReviewBundle.drafts[0]!,
+        counts: { excluded: 0, needsReview: 2, ready: 0, unavailable: 0 },
+        items: hydrationReviewBundle.drafts[0]!.items.map(item => ({
+          ...item, disposition: 'needs-review', reasons: hydrationReviewBundle.drafts[0]!.items[0]!.reasons,
+        })),
+      }],
+    })
+
     const hydrationExcludedBundle: OrderSetDraftBundle = orderSetDraftBundleSchema.parse({
       ...hydrationReadyBundle,
       drafts: [{
@@ -922,6 +933,23 @@ describe('OrderSetSelectorBar outpatient & inpatient draft hydration', () => {
     await user.click(orderDialog.getByRole('button', { name: '核实后加入' }))
     const verified = await orderDialog.findByRole('region', { name: '待签批：0.9%氯化钠注射液' })
     expect(within(verified).getByRole('textbox', { name: '每次剂量' })).toHaveProperty('value', '1000 mL')
+    currentHydration = multipleReviewBundle
+    await user.click(orderDialog.getByRole('button', { name: '套用专病组套' }))
+    await waitFor(() => expect(mounted.readChangeset()?.groups.filter(group => group.status === 'draft')).toHaveLength(0))
+    await user.click(orderDialog.getAllByRole('button', { name: '核实后加入' })[0]!)
+    const firstVerified = await orderDialog.findByRole('region', { name: '待签批：0.9%氯化钠注射液' })
+    const firstGroupId = mounted.readChangeset()!.groups.find(group => group.status === 'draft')!.groupId
+    const quantity = within(firstVerified).getByRole('textbox', { name: '每次剂量' })
+    await user.clear(quantity); await user.type(quantity, '1500 mL'); await user.tab()
+    await waitFor(() => expect(mounted.readChangeset()?.groups.find(group => group.groupId === firstGroupId)?.payload.doseQuantity).toBe(3))
+    await user.click(orderDialog.getAllByRole('button', { name: '核实后加入' })[1]!)
+    await waitFor(() => expect(mounted.readChangeset()?.groups.filter(group => group.status === 'draft')).toHaveLength(2))
+    expect(mounted.readChangeset()?.groups.find(group => group.groupId === firstGroupId)).toMatchObject({ status: 'draft', payload: { doseQuantity: 3 } })
+    expect(quantity).toHaveProperty('value', '1500 mL')
+    expect(mounted.readChangeset()?.groups.find(group => group.status === 'draft' && group.payload.catalogItemId === 'hospital-lab-scr')).toMatchObject({ orderAction: 'investigation-issue', payload: { investigationKind: 'laboratory', indicationCode: 'clinical-evaluation' } })
+    await user.click(orderDialog.getAllByRole('button', { name: '核实后加入' })[0]!)
+    expect(mounted.readChangeset()?.groups.filter(group => group.status === 'draft')).toHaveLength(2)
+    expect(mounted.readChangeset()?.groups.find(group => group.groupId === firstGroupId)?.payload.doseQuantity).toBe(3)
     currentHydration = hydrationExcludedBundle
     await user.click(orderDialog.getByRole('button', { name: '套用专病组套' }))
     expect(await orderDialog.findByText('已按禁忌剔除')).toBeDefined()
