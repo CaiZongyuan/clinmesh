@@ -187,8 +187,6 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
       'admin.disease-packs.activate',
       'local-ingestion.batch.ingest',
       'identity-quarantine.confirm-merge',
-      'doctor.case.clinical-fact-verification.record',
-      'inpatient.clinical-fact-verification.record',
       'doctor.case.disease-packs.toggle',
       'inpatient.disease-packs.toggle',
       'doctor.case.clinical-prompts.dismiss',
@@ -217,6 +215,9 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
     // Human-only / no-agent-grant operations MUST be hard-blacklisted ('deny')
     // and completely excluded from built-in assistant manifests and external Grants (including sandbox evaluation).
     const humanOnlyBlacklistedHighRiskIds = [
+      'evidence.patient.clinical-fact-verification.record',
+      'doctor.case.clinical-fact-verification.record',
+      'inpatient.clinical-fact-verification.record',
       'agent-write-approval.update',
       'care-team.transfer',
       'catalog.concept-mappings.approve',

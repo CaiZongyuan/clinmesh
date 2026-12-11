@@ -2250,6 +2250,14 @@ it('自报事实无就诊采信目录与医生、住院 Skill 命令保持一致
   const operation = getHisOperation('evidence.patient.clinical-fact-verification.record')
   expect(operation).toMatchObject({ ownerModule: 'clinical-evidence', skill: 'clinmesh-doctor', mode: 'command', risk: 'high-risk-write', identities: ['human'], roles: ['outpatient-doctor', 'inpatient-doctor'] })
   expect(operation.http).toMatchObject({ method: 'POST', path: '/api/his/v1/patients/:patientId/clinical-fact-verifications' })
+  for (const id of [operation.id, 'doctor.case.clinical-fact-verification.record', 'inpatient.clinical-fact-verification.record']) {
+    const verification = getHisOperation(id)
+    expect(() => assertCliOperationPolicy({ authMode: 'human', operation: verification, worldMode: 'sandbox' })).not.toThrow()
+    for (const grantPurpose of ['assist', 'evaluation'] as const) {
+      expect(() => assertCliOperationPolicy({ authMode: 'agent', operation: verification, worldMode: 'sandbox',
+        grantOperationIds: [id], grantPurpose })).toThrow(/not allowed for .* Agent Grants/)
+    }
+  }
   const valid = { patientId: 'p', subjectKind: 'patient', subjectId: 'p', factId: 'fact-1', expectedSourceVersion: '1' }
   expect(operation.input.safeParse(valid).success).toBe(true)
   expect(operation.input.safeParse({ ...valid, expectedSourceVersion: undefined }).success).toBe(false)
@@ -2263,6 +2271,7 @@ it('自报事实无就诊采信目录与医生、住院 Skill 命令保持一致
     expect(text).toContain('reportedFactReferences')
     expect(text).toContain('sourceVersion')
     expect(text).toContain('CLINICAL_FACT_VERSION_CONFLICT')
+    expect(text).toContain('HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS')
   }
   const propose = getHisOperation('clinical-changeset.propose')
   expect(propose.input.safeParse({ subjectKind: 'outpatient', subjectId: 'case', expectedRev: 0, turnId: 'turn',

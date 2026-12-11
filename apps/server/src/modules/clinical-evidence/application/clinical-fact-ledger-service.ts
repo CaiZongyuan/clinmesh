@@ -53,7 +53,7 @@ import type {
 import type { ConceptMappingPort } from '../../hospital-catalog/index.ts'
 import type { AccessJudgmentPort } from '../../identity/ports.ts'
 import { ClinicalFactLedgerError } from '../domain/errors.ts'
-import { ClinicalEvidenceRepository } from '../infra/clinical-evidence-repository.ts'
+import { ClinicalEvidenceRepository, type ClinicalFactVerificationDbRow } from '../infra/clinical-evidence-repository.ts'
 import { ClinicalReportedFactRepository } from '../infra/clinical-reported-fact-repository.ts'
 import type {
   LongitudinalEvidenceSubjectResolverPort,
@@ -827,7 +827,8 @@ export class ClinicalFactLedgerService {
     const encounterContextCandidates = this.#loadDischargeAndEncounterContextCandidates(context, subject, asOf)
     const visibleCandidates = this.#transcribeVisibleHistoryRecords(externalEvidence)
     const bedsideCandidates = this.#loadBedsideQuestionnaireCandidates(context, subject.patientId)
-    const verifications = this.#loadClinicianVerifications(context, subject.patientId)
+    const evidence = this.#evidence.listPatientFactEvidence(context, subject.patientId)
+    const verifications = this.#mapClinicianVerifications(evidence.verifications)
 
     const baseCandidates = this.#applyApprovedExactConceptMappings(
       context,
@@ -837,7 +838,7 @@ export class ClinicalFactLedgerService {
         ...encounterContextCandidates,
         ...visibleCandidates,
         ...bedsideCandidates,
-        ...this.#reported.list(context, subject.patientId).map(fact => applyApprovedExactConceptMappingToCandidate({
+        ...evidence.reportedFacts.map(fact => applyApprovedExactConceptMappingToCandidate({
           factId: fact.reportedFactId, category: fact.category, itemCode: fact.itemCode, value: fact.value,
           method: null, specimenOrSite: null, orderedAt: null, effectiveAt: fact.effectiveAt,
           reportedAt: fact.registeredAt, ingestedAt: fact.registeredAt,
@@ -1820,12 +1821,7 @@ export class ClinicalFactLedgerService {
     return [...revisionsBySubject.values()].flatMap(revisions => transcribeBedsideQuestionnaireFacts({ revisions }))
   }
 
-  #loadClinicianVerifications(
-    context: RepositoryContext,
-    patientId: string,
-  ): ClinicalFactVerificationRecord[] {
-    const rows = this.#evidence.listClinicalFactVerifications(context, patientId)
-
+  #mapClinicianVerifications(rows: readonly ClinicalFactVerificationDbRow[]): ClinicalFactVerificationRecord[] {
     return rows.map(row => ({
       verificationId: row.verification_id,
       subjectKind: row.subject_kind,

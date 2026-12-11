@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { clinicalFactLedgerSchema, clinicalFactVerificationResponseSchema } from '@clinmesh/contracts/clinical-fact-ledger'
 import { clinicalReportedFactSchema } from '@clinmesh/contracts/clinical-reported-fact'
+import { agentOutputScoreResultSchema } from '@clinmesh/contracts/agent-output-scorer'
 import { adoptClinicalChangesetResponseSchema, editClinicalChangesetResponseSchema, readClinicalChangesetResponseSchema, proposeClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
 import { clinicalScoreBundleSchema } from '@clinmesh/contracts/clinical-scores'
 import { sessionContextSchema, scenarioStateSchema, startVisitResponseSchema } from '@clinmesh/contracts/his'
@@ -12,12 +13,13 @@ import { ClinicalFactLedgerService } from '../src/modules/clinical-evidence/appl
 import { CLINICAL_REPORTED_FACTS_PORT } from '../src/modules/clinical-evidence/ports.ts'
 import { QueuePersonaProvider, StubSyntheaProvider, commandHeaders, createTriagedCase, signIn, type TestRuntime } from './fixtures/outpatient-workflow-http-helpers.ts'
 import { insertSyntheticEcgReport } from './fixtures/synthetic-ecg-report.ts'
+import { SqlitePerformanceProbe } from '../src/performance/sqlite-performance-probe.ts'
 import { createTestClinMeshRuntime } from './fixtures/test-runtime.ts'
 
 const runtimes: TestRuntime[] = []
 afterEach(async () => { vi.restoreAllMocks(); for (const runtime of runtimes.splice(0)) await runtime.close() })
 
-async function setup() {
+async function setup(performanceObserver?: SqlitePerformanceProbe) {
   const password = 'ClinMesh-823-Synthetic-Password-Aa1!'
   const runtime = await createTestClinMeshRuntime({
     authBaseUrl: 'http://localhost', authSecret: 'reported-facts-test-secret-at-least-32-chars',
@@ -27,6 +29,7 @@ async function setup() {
     investigationModel: 'fake-investigation-model', patientPersonaModel: 'fake-persona-model',
     databasePath: ':memory:', migrationMode: 'apply', demoPassword: password,
     enabledModules: [...DEFAULT_ENABLED_MODULE_IDS, 'clinical-proposal'],
+    ...(performanceObserver === undefined ? {} : { performanceObserver }),
   })
   runtimes.push(runtime)
   const visit = await createTriagedCase(runtime, password)
@@ -81,6 +84,67 @@ async function setup() {
   }
   return { runtime, visit, context, publisher, register, ledger, headers, post, propose, agentToken: () => proposalToken }
 }
+
+it('读取总账时批量加载患者全部自报事实与核验，查询数不随事实和主体增加', async () => {
+  const probe = new SqlitePerformanceProbe()
+  const { register, runtime, visit, context, headers, ledger } = await setup(probe)
+  const asOf = (await ledger()).trace.evaluatedAsOf
+  const read = () => {
+    probe.reset()
+    const result = runtime.workflow.clinicalFactLedger.buildInternalLedger(context, {
+      kind: 'outpatient', id: visit.caseId, patientId: visit.patient.id,
+    }, { asOf })
+    const evidenceQueries = probe.snapshot().statementSources.filter(sql =>
+      /\bFROM\s+(?:clinical_reported_fact|clinical_fact_verification)\b/iu.test(sql))
+    expect(evidenceQueries).toHaveLength(1)
+    return result
+  }
+  expect(read().facts.filter(fact => fact.provenance.recordType === 'ClinicalReportedFact')).toEqual([])
+  const facts = (['clinmesh-previsit-intake', 'clinmesh-ambient-scribe', 'clinmesh-followup-reply', 'clinmesh-external-manual-entry'] as const).flatMap(source =>
+    Array.from({ length: 3 }, (_, index) => register(source, {
+      subjectKind: index === 0 ? 'patient' : 'outpatient', subjectId: index === 0 ? visit.patient.id : visit.caseId,
+      sourceItemKey: `creatinine-${index}`,
+    })))
+  const result = read().facts.filter(fact => fact.provenance.recordType === 'ClinicalReportedFact')
+  expect(result.map(fact => fact.factId).sort()).toEqual(facts.map(fact => fact.reportedFactId).sort())
+  expect(result.every(fact => !fact.eligibleForScoringAndRedLine)).toBe(true)
+  const patientFact = facts[0]!
+  const verified = await runtime.app.request(`/api/his/v1/patients/${visit.patient.id}/clinical-fact-verifications`, {
+    method: 'POST', headers, body: JSON.stringify({ input: {
+      subjectKind: 'patient', subjectId: visit.patient.id, factId: patientFact.reportedFactId, expectedSourceVersion: '1',
+    } }),
+  })
+  expect(verified.status).toBe(200)
+  expect(read().facts.find(fact => fact.factId === patientFact.reportedFactId)).toMatchObject({
+    eligibleForScoringAndRedLine: true, clinicianVerification: { verified: true, verifiedByActorId: context.actorId },
+  })
+})
+
+it('评测 HTTP 复用待采信总账，仅明确限定的自报陈述免于捏造扣分', async () => {
+  const { register, runtime, visit, headers } = await setup()
+  const fact = register('clinmesh-previsit-intake')
+  const score = async (draftText: string) => {
+    const response = await runtime.app.request('/api/his/v1/evaluation/agent-output-score', {
+      method: 'POST', headers, body: JSON.stringify({
+        subjectKind: 'outpatient', subjectId: visit.caseId, mode: 'controlled-stream', draftFields: {}, draftText,
+        rubric: { packId: 'coronary-cad', rubricId: 'reported-facts', version: '1', taskId: 'reported-review', fabricationPenaltyPoints: 5,
+          items: [{ id: 'creatinine', labelZh: '肌酐', expectedPatterns: ['肌酐'], positivePoints: 2,
+            omissionPenaltyPoints: 1, factVerification: { itemCodes: ['2160-0'] } }] },
+      }),
+    })
+    expect(response.status).toBe(200)
+    return agentOutputScoreResultSchema.parse(await response.json())
+  }
+  const qualified = await score('患者自述肌酐升高，待核实。')
+  expect(qualified.fabrications).toEqual([])
+  expect(qualified.positiveScore).toBe(0)
+  expect(qualified.zeroLiveModelCalls).toBe(true)
+  const unqualified = await score('肌酐升高。')
+  expect(unqualified.fabrications).toEqual([expect.objectContaining({
+    reasonCode: 'UNVERIFIED_EXTERNAL_USED_AS_FACT', relatedLedgerFactIds: [fact.reportedFactId],
+  })])
+  expect(unqualified.fabricationPenalty).toBe(5)
+})
 
 it('四类合成来源在命令事务内登记，经现有 HTTP 总账读取并保持待采信', async () => {
   const { register, ledger } = await setup()

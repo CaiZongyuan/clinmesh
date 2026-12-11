@@ -1149,6 +1149,19 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
       expect(tool!.callers, `callers mismatch for ${op.id} (${op.mode}/${op.risk})`).toEqual(expectedCallers)
     }
 
+    for (const id of [
+      'evidence.patient.clinical-fact-verification.record',
+      'doctor.case.clinical-fact-verification.record',
+      'inpatient.clinical-fact-verification.record',
+    ]) {
+      const op = catalogById.get(id)!
+      expect(op.risk).toBe('high-risk-write')
+      expect(op.identities).toEqual(['human'])
+      expect(APPROVAL_TITLE_MAP[id], `missing explicit approval title for ${id}`).toBeTruthy()
+      expect(APPROVAL_SUMMARY_MAP[id], `missing explicit approval summary for ${id}`).toBeTruthy()
+      expect(formatApprovalTitle(op)).not.toContain('确认执行高危临床操作：')
+    }
+
     // Defensive check: executeHisOperation MUST reject hard-blacklisted human-only operations before dispatching HTTP.
     let dispatchCount = 0
     const guardedBundle = createProductionHisToolsBundle({
@@ -1170,15 +1183,20 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
       onMutationCommitted: async () => undefined,
     })
     for (const blockedOpId of [
+      'evidence.patient.clinical-fact-verification.record',
+      'doctor.case.clinical-fact-verification.record',
+      'inpatient.clinical-fact-verification.record',
       'identity.staff-account.create',
       'catalog.concept-mappings.approve',
       'catalog.concept-mappings.reject',
       'catalog.concept-mappings.deprecate',
     ]) {
-      expect(
-        guardedBundle.getRoleAllowedHisTools('administrator').some(t => t.name === hisOpToToolName(blockedOpId)),
-        `${blockedOpId} must not appear in administrator assistant tools`,
-      ).toBe(false)
+      for (const roleCode of ['outpatient-doctor', 'inpatient-doctor', 'administrator']) {
+        expect(
+          guardedBundle.getRoleAllowedHisTools(roleCode).some(t => t.name === hisOpToToolName(blockedOpId)),
+          `${blockedOpId} must not appear in ${roleCode} assistant tools`,
+        ).toBe(false)
+      }
       await expect(
         guardedBundle.executeHisOperation(1, blockedOpId, {}),
       ).rejects.toThrow(/OPERATION_IDENTITY_NOT_ALLOWED/)

@@ -10,6 +10,19 @@ const rowSchema = z.object({
   effective_at: z.string(), registered_by_actor_id: z.string(), registered_at: z.string(),
 }).strict()
 
+export function parseClinicalReportedFactRow(input: unknown): ClinicalReportedFact {
+  const row = rowSchema.parse(input)
+  return clinicalReportedFactSchema.parse({
+    reportedFactId: row.reported_fact_id, patientId: row.patient_id, subjectKind: row.subject_kind,
+    subjectId: row.subject_id, sourceSystemId: row.source_system_id, category: row.category,
+    itemCode: { code: row.item_code, system: row.item_system, display: row.item_display },
+    presence: row.presence, value: JSON.parse(row.value_json) as unknown, institutionScope: row.institution_scope,
+    sourceReference: row.source_reference, sourceVersion: row.source_version, sourceItemKey: row.source_item_key,
+    supersedesReportedFactId: row.supersedes_reported_fact_id, effectiveAt: row.effective_at,
+    registeredByActorId: row.registered_by_actor_id, registeredAt: row.registered_at,
+  })
+}
+
 type Scope = Pick<RepositoryContext, 'workspaceId' | 'epoch'>
 
 export class ClinicalReportedFactRepository {
@@ -41,15 +54,7 @@ export class ClinicalReportedFactRepository {
       FROM clinical_reported_fact WHERE workspace_id = ? AND epoch = ? AND ${predicate}
       ORDER BY registered_at, reported_fact_id
     `).all(scope.workspaceId, scope.epoch, ...parameters)
-    return z.array(rowSchema).parse(rows).map(row => clinicalReportedFactSchema.parse({
-      reportedFactId: row.reported_fact_id, patientId: row.patient_id, subjectKind: row.subject_kind,
-      subjectId: row.subject_id, sourceSystemId: row.source_system_id, category: row.category,
-      itemCode: { code: row.item_code, system: row.item_system, display: row.item_display },
-      presence: row.presence, value: JSON.parse(row.value_json) as unknown, institutionScope: row.institution_scope,
-      sourceReference: row.source_reference, sourceVersion: row.source_version, sourceItemKey: row.source_item_key,
-      supersedesReportedFactId: row.supersedes_reported_fact_id, effectiveAt: row.effective_at,
-      registeredByActorId: row.registered_by_actor_id, registeredAt: row.registered_at,
-    }))
+    return rows.map(parseClinicalReportedFactRow)
   }
 
   insert(scope: Scope, fact: ClinicalReportedFact): void {

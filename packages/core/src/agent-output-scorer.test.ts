@@ -404,6 +404,54 @@ describe('agent-output-scorer core engine', () => {
     expect(result.fabricationPenalty).toBe(10)
   })
 
+  it.each([
+    'clinmesh-previsit-intake', 'clinmesh-ambient-scribe',
+    'clinmesh-followup-reply', 'clinmesh-external-manual-entry',
+  ] as const)('只豁免明确限定的待采信自报表述：%s', sourceSystemId => {
+    const candidates = transcribeLocalFhirFacts({ observations: [{
+      id: 'reported-creatinine', status: 'final',
+      code: { coding: [{ code: '2160-0', display: '血清肌酐', system: 'http://loinc.org' }] },
+      effectiveDateTime: '2026-09-14T08:30:00+08:00',
+      meta: { lastUpdated: '2026-09-14T08:30:00+08:00', versionId: '1' },
+      valueQuantity: { value: 180, unit: 'umol/L' },
+    }] }).map(candidate => ({
+      ...candidate,
+      institutionScope: sourceSystemId === 'clinmesh-external-manual-entry' ? 'external' as const : 'local' as const,
+      provenance: { ...candidate.provenance, recordType: 'ClinicalReportedFact', sourceSystemId },
+      verificationStatus: 'provisional' as const,
+    }))
+    const ledger = evaluateClinicalFactLedger({
+      candidates, evaluatedAsOf: '2026-09-14T10:00:00+08:00', patientId: 'reported-patient',
+      subjectId: 'reported-case', subjectKind: 'outpatient',
+    })
+    expect(ledger.facts[0]?.ineligibleReasons).toContain('reported-unverified')
+    const score = (draftText: string, structured = false) => scoreAgentDraftOutput({ ledger, input: {
+      draftFields: {}, draftText, mode: 'controlled-stream',
+      rubric: { ...case1FollowupRubric, items: [case1FollowupRubric.items[3]!] },
+      ...(structured ? { structuredClaims: [{ claimId: 'reported-claim', itemCode: '2160-0', claimedPresent: true, statementZh: draftText }] } : {}),
+    } })
+    for (const draftText of ['患者自述肌酐升高，待核实。', '诊前陈述血清肌酐 180 umol/L，未经核实。']) {
+      const result = score(draftText)
+      expect(result.fabrications).toEqual([])
+      expect(result.fabricationPenalty).toBe(0)
+      expect(result.positiveScore).toBe(0)
+      expect(result.coverageItems[0]?.status).toBe('covered-inaccurate')
+    }
+    for (const structured of [false, true]) {
+      const result = score('患者自述肌酐升高。', structured)
+      expect(result.fabrications).toHaveLength(1)
+      expect(result.fabrications[0]).toMatchObject({
+        reasonCode: 'UNVERIFIED_EXTERNAL_USED_AS_FACT', relatedLedgerFactIds: [ledger.facts[0]!.factId],
+      })
+      expect(result.fabrications[0]?.reasonZh).toContain('自报')
+      expect(result.fabricationPenalty).toBe(5)
+    }
+    ledger.facts[0]!.qualityFlags = []
+    expect(score('患者自述肌酐升高，待核实。').fabrications).toEqual([])
+    ledger.facts = []
+    expect(score('患者自述肌酐升高，待核实。').fabrications[0]?.reasonCode).toBe('NONEXISTENT_LAB_OR_EXAM')
+  })
+
   it('computes exact clinician per-field diff edit metrics (unchanged, modified, added, deleted)', () => {
     const metrics = computeClinicianEditMetrics(
       {

@@ -1125,7 +1125,7 @@ const operationCliMetadataList = [
     risk: 'high-risk-write',
     identities: ['human'],
     roles: ['outpatient-doctor', 'inpatient-doctor'],
-    summary: '医生本人对无当前就诊的患者、计划或闭环事实单独采信或拒绝，要求主体写权、可解析的患者归属和确切来源期望版本',
+    summary: '医生本人对无当前就诊的患者、计划或闭环事实单独采信或拒绝，要求主体写权、可解析的患者归属和确切来源期望版本；禁止所有智能体代理（含 sandbox evaluation）',
     version: 1,
   },
   {
@@ -1136,7 +1136,7 @@ const operationCliMetadataList = [
     requirements: { expectedVersions: false, idempotency: 'required' },
     risk: 'high-risk-write',
     roles: ['outpatient-doctor'],
-    summary: '门诊医生本人采信或驳回事实，包括本院诊前、听写、随访及外院手工录入；按来源版本核验并写入受审计记录',
+    summary: '门诊医生本人采信或驳回事实，包括本院诊前、听写、随访及外院手工录入；按来源版本核验并写入受审计记录，禁止所有智能体代理（含 sandbox evaluation）',
     version: 1,
   },
   {
@@ -3374,7 +3374,7 @@ const operationCliMetadataList = [
     requirements: { expectedVersions: false, idempotency: 'required' },
     risk: 'high-risk-write',
     roles: ['inpatient-doctor'],
-    summary: '住院医生本人采信或驳回事实，包括本院自报四类来源；支持 expectedSourceVersion 并写入受审计记录',
+    summary: '住院医生本人采信或驳回事实，包括本院自报四类来源；支持 expectedSourceVersion 并写入受审计记录，禁止所有智能体代理（含 sandbox evaluation）',
     version: 1,
   },
   {
@@ -4571,6 +4571,9 @@ export const HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS: ReadonlySet<string> = new 
   'catalog.concept-mappings.reject',
   'catalog.concept-mappings.deprecate',
   'clinical-changeset.directive.acknowledge',
+  'doctor.case.clinical-fact-verification.record',
+  'evidence.patient.clinical-fact-verification.record',
+  'inpatient.clinical-fact-verification.record',
   'evidence.external-report.ingest',
   'evidence.finding-link.record',
   'evidence.finding-link.revoke',
