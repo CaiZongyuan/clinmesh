@@ -28,6 +28,7 @@ import type {
   ClinicalEvidenceInpatientHost,
   ClinicalEvidencePatientFactQueryFilter,
   ClinicalEvidencePort,
+  DiseasePackDeclarationContext,
   DiseasePackDeclarationReadPort,
   DiseasePackExamScorerPort,
   DiseasePackGoldenBaselineProvider,
@@ -56,6 +57,7 @@ export interface ClinicalEvidenceServiceOptions {
   readonly diseasePacks: DiseasePackRuntimeService
   readonly diseasePackExam: DiseasePackExamService
   readonly packDeclarations?: DiseasePackDeclarationReadPort | undefined
+  readonly resolveAsOfForContext?: (context: DiseasePackDeclarationContext) => string
   readonly knowledgePipeline: KnowledgePipelineService
   readonly knowledgeSemantics: KnowledgeSemanticService
   readonly externalEvidenceSource: ExternalEvidenceSourcePort
@@ -91,6 +93,7 @@ export class ClinicalEvidenceService implements ClinicalEvidencePort {
     this.diseasePackExam = options.diseasePackExam
     this.packDeclarations = options.packDeclarations ?? createDiseasePackDeclarationReadPort({
       registry: options.diseasePacks.registry,
+      ...(options.resolveAsOfForContext === undefined ? {} : { resolveAsOfForContext: options.resolveAsOfForContext }),
       resolvePackVocabularyForContext: (context, effective) => (
         options.diseasePacks.resolvePackVocabularyForContext(context, effective)
       ),

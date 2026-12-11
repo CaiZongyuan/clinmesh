@@ -1,12 +1,15 @@
+import type { ClinicalFactLedger } from '@clinmesh/contracts/clinical-fact-ledger'
 import type { ConceptVocabulary } from '@clinmesh/contracts/concept-vocabulary'
+import { diseasePackTriggerCandidateSchema } from '@clinmesh/contracts/disease-pack-declarations'
 import {
-  ASCII_TERM_ONLY_RE,
   diseasePackDeclarationSchema,
-  matchesAsciiWordBoundaryTerm,
   type DiseasePackDeclaration,
   type EffectiveDiseasePack,
 } from '@clinmesh/contracts/disease-pack'
-import { resolveEffectivePackStatus } from '@clinmesh/core/disease-pack'
+import { evaluateConceptMappingEligibility } from '@clinmesh/core/concept-vocabulary'
+import { evaluatePackActivation, resolveEffectivePackStatus } from '@clinmesh/core/disease-pack'
+import { isAtOrBeforeCutoff } from '@clinmesh/core/as-of-cutoff'
+import { DiseasePackCandidateIndex, expandEligibleExactMappings } from '../domain/disease-pack-candidate-index.ts'
 import type {
   ClinicalEvidenceDiseasePackRegistryPort,
   DiseasePackDeclarationContext,
@@ -41,153 +44,90 @@ function buildFrozenDeclaration(effective: EffectiveDiseasePack): DiseasePackDec
   return deepFreeze(structuredClone(declaration))
 }
 
-function textMatchesTerm(rawText: string, compactText: string, term: string): boolean {
-  const trimmed = term.trim()
-  if (trimmed.length < 2) return false
-  if (ASCII_TERM_ONLY_RE.test(trimmed)) {
-    return matchesAsciiWordBoundaryTerm(rawText, trimmed)
-  }
-  const lowerTerm = trimmed.toLowerCase()
-  const compactTerm = lowerTerm.replace(/\s+/g, '')
-  return rawText.includes(lowerTerm) || compactText.includes(compactTerm)
+function eligibleVocabulary(vocabulary: ConceptVocabulary, asOf: string): ConceptVocabulary {
+  return expandEligibleExactMappings({
+    ...vocabulary,
+    mappings: vocabulary.mappings
+      .filter(mapping => evaluateConceptMappingEligibility(mapping, { asOf }).eligibleForScoreAndRedLine)
+      .map(({ approvedAt: _approvedAt, deprecatedAt: _deprecatedAt, ...mapping }) => ({ ...mapping, reviewStatus: 'approved' })),
+  })
 }
 
-function expandConceptCodesWithApprovedExactMappings(
-  rawCodes: readonly string[],
-  vocabulary: ConceptVocabulary,
-): Set<string> {
-  const codes = new Set<string>()
-  for (const raw of rawCodes) {
-    const trimmed = raw.trim()
-    if (trimmed.length > 0) {
-      codes.add(trimmed)
-    }
+function evidenceLedger(ledger: ClinicalFactLedger, asOf: string): ClinicalFactLedger {
+  return {
+    ...ledger,
+    facts: ledger.facts.filter(fact => (
+      (fact.presence === 'present' || fact.presence === 'absent')
+      && (fact.eligibleForScoringAndRedLine || (
+        fact.isExpiredAtAsOf
+        && fact.ineligibleReasons.length > 0
+        && fact.ineligibleReasons.every(reason => reason === 'expired')
+      ))
+      && fact.relation.supersededByFactId === null
+      && fact.recordStatus !== 'entered-in-error'
+      && (fact.institutionScope !== 'external' || fact.clinicianVerification.verified)
+      && isAtOrBeforeCutoff(fact.ingestedAt, asOf)
+      && (fact.effectiveAt === null || isAtOrBeforeCutoff(fact.effectiveAt, asOf))
+    )),
   }
-  if (codes.size === 0) return codes
-
-  const approvedExactMappings = vocabulary.mappings.filter(
-    mapping => mapping.reviewStatus === 'approved' && mapping.relation === 'exact',
-  )
-  let changed = true
-  while (changed) {
-    changed = false
-    for (const mapping of approvedExactMappings) {
-      if (codes.has(mapping.sourceCode) && !codes.has(mapping.targetConceptCode)) {
-        codes.add(mapping.targetConceptCode)
-        changed = true
-      } else if (codes.has(mapping.targetConceptCode) && !codes.has(mapping.sourceCode)) {
-        codes.add(mapping.sourceCode)
-        changed = true
-      }
-    }
-  }
-  return codes
-}
-
-/**
- * 主诉文本确定性匹配：严格限定在专病包制品自身词表（`pack.conceptVocabulary`）的 `synonyms` 中匹配，
- * 不匹配医院叠覆词表，也不匹配节点展示名（`displayZh` / `displayEn`）。
- */
-function matchChiefComplaintAgainstPackSynonyms(
-  chiefComplaintText: string,
-  packVocabulary: ConceptVocabulary | undefined,
-): Set<string> {
-  const matchedCodes = new Set<string>()
-  const trimmedText = chiefComplaintText.trim()
-  if (trimmedText.length === 0 || packVocabulary === undefined) return matchedCodes
-
-  const lowerText = trimmedText.toLowerCase()
-  const compactText = lowerText.replace(/\s+/g, '')
-
-  const approvedExactSourceCodesByTarget = new Map<string, string[]>()
-  for (const mapping of packVocabulary.mappings) {
-    if (mapping.reviewStatus !== 'approved' || mapping.relation !== 'exact') continue
-    const existing = approvedExactSourceCodesByTarget.get(mapping.targetConceptCode)
-    if (existing === undefined) {
-      approvedExactSourceCodesByTarget.set(mapping.targetConceptCode, [mapping.sourceCode])
-    } else {
-      existing.push(mapping.sourceCode)
-    }
-  }
-
-  for (const node of packVocabulary.nodes) {
-    if (node.synonyms.length === 0) continue
-    const hit = node.synonyms.some(synonym => textMatchesTerm(lowerText, compactText, synonym))
-    if (!hit) continue
-
-    matchedCodes.add(node.code)
-    for (const sourceCode of approvedExactSourceCodesByTarget.get(node.code) ?? []) {
-      matchedCodes.add(sourceCode)
-    }
-  }
-
-  return matchedCodes
-}
-
-function matchesTriggerAnchors(
-  candidateCodes: ReadonlySet<string>,
-  anchors: EffectiveDiseasePack['pack']['triggers'][number]['anchors'],
-): boolean {
-  if (candidateCodes.size === 0 || anchors === undefined || anchors.length === 0) {
-    return false
-  }
-  for (const anchor of anchors) {
-    if (anchor.conceptCodes !== undefined) {
-      for (const code of anchor.conceptCodes) {
-        if (candidateCodes.has(code)) return true
-      }
-    }
-    if (anchor.codePrefixes !== undefined) {
-      for (const prefix of anchor.codePrefixes) {
-        for (const code of candidateCodes) {
-          if (code === prefix || code.startsWith(prefix)) {
-            return true
-          }
-        }
-      }
-    }
-  }
-  return false
 }
 
 export interface DiseasePackDeclarationReadServiceOptions {
   readonly registry: ClinicalEvidenceDiseasePackRegistryPort
+  readonly resolveAsOfForContext?: (context: DiseasePackDeclarationContext) => string
+  readonly listEnabledEffectivePacks?: (
+    context: DiseasePackDeclarationContext,
+    scope: DiseasePackDeclarationScope,
+  ) => readonly EffectiveDiseasePack[]
   readonly resolvePackVocabularyForContext?: (
     context: DiseasePackDeclarationContext,
     effective: EffectiveDiseasePack,
   ) => ConceptVocabulary
 }
 
-/**
- * 专病包声明只读服务：实现 `DiseasePackDeclarationReadPort`，
- * 对外仅返回深度冻结的不可变声明快照，不写库、不调用模型。
- */
 export class DiseasePackDeclarationReadService implements DiseasePackDeclarationReadPort {
   readonly #registry: ClinicalEvidenceDiseasePackRegistryPort
-  readonly #resolvePackVocabularyForContext: DiseasePackDeclarationReadServiceOptions['resolvePackVocabularyForContext']
+  readonly #options: DiseasePackDeclarationReadServiceOptions
+  readonly #indexes = new Map<string, { readonly identity: string; readonly index: DiseasePackCandidateIndex }>()
 
   constructor(options: DiseasePackDeclarationReadServiceOptions) {
     this.#registry = options.registry
-    this.#resolvePackVocabularyForContext = options.resolvePackVocabularyForContext
+    this.#options = options
   }
 
   #projectDeclaration(effective: EffectiveDiseasePack): DiseasePackDeclaration {
-    if (this.#registry.getOrComputeDerived !== undefined) {
-      return this.#registry.getOrComputeDerived(
-        'pack-declaration',
-        effective,
-        buildFrozenDeclaration,
-      )
-    }
-    return buildFrozenDeclaration(effective)
+    return this.#registry.getOrComputeDerived?.('pack-declaration', effective, buildFrozenDeclaration)
+      ?? buildFrozenDeclaration(effective)
   }
 
-  #listEnabledEffectivePacks(
-    _context: DiseasePackDeclarationContext,
-    _scope: DiseasePackDeclarationScope,
-  ): readonly EffectiveDiseasePack[] {
-    // W5-3 启用表落地前，“已启用”取现有激活机制下状态为 active 的包，科室范围与全院相同。
-    return this.#registry.listEffective().filter(entry => resolveEffectivePackStatus(entry) === 'active')
+  #listEnabledEffectivePacks(context: DiseasePackDeclarationContext, scope: DiseasePackDeclarationScope): readonly EffectiveDiseasePack[] {
+    // 范围提供方拥有启停裁决；旧激活机制尚无科室覆盖，保留现有全院语义。
+    return this.#options.listEnabledEffectivePacks?.(context, scope)
+      ?? this.#registry.listEffective().filter(entry => resolveEffectivePackStatus(entry) === 'active')
+  }
+
+  #candidateIndex(context: DiseasePackDeclarationContext, scope: DiseasePackDeclarationScope, asOf: string): DiseasePackCandidateIndex {
+    const entries = this.#listEnabledEffectivePacks(context, scope).map(effective => ({
+      effective,
+      vocabulary: eligibleVocabulary(this.#options.resolvePackVocabularyForContext?.(context, effective)
+        ?? this.#registry.resolvePackVocabulary(effective), asOf),
+      packVocabulary: effective.pack.conceptVocabulary === undefined ? undefined : eligibleVocabulary(effective.pack.conceptVocabulary, asOf),
+    })).sort((left, right) => left.effective.pack.manifest.id.localeCompare(right.effective.pack.manifest.id)
+      || left.effective.pack.manifest.version.localeCompare(right.effective.pack.manifest.version))
+    const key = JSON.stringify([context.workspaceId, context.epoch, scope.kind, scope.kind === 'department' ? scope.departmentCode : null])
+    const identity = JSON.stringify(entries.map(({ effective, vocabulary, packVocabulary }) => [
+      effective.pack.manifest.id, effective.pack.manifest.version, effective.contentHash, resolveEffectivePackStatus(effective),
+      effective.pack.triggers, vocabulary, packVocabulary,
+    ]))
+    const cached = this.#indexes.get(key)
+    if (cached?.identity === identity) return cached.index
+    const index = new DiseasePackCandidateIndex(deepFreeze(structuredClone(entries)))
+    if (this.#indexes.size >= 64) {
+      const oldest = this.#indexes.keys().next().value
+      if (oldest !== undefined) this.#indexes.delete(oldest)
+    }
+    this.#indexes.set(key, { identity, index })
+    return index
   }
 
   getDeclaration(packId: string, version: string): DiseasePackDeclaration | undefined {
@@ -208,62 +148,61 @@ export class DiseasePackDeclarationReadService implements DiseasePackDeclaration
     return Object.freeze(declarations)
   }
 
-  findTriggerCandidates(input: {
-    readonly context: DiseasePackDeclarationContext
-    readonly scope: DiseasePackDeclarationScope
-    readonly conceptCodes?: readonly string[]
-    readonly chiefComplaintText?: string
-  }): readonly DiseasePackTriggerCandidate[] {
-    const rawConceptCodes = (input.conceptCodes ?? []).map(code => code.trim()).filter(code => code.length > 0)
-    const trimmedComplaint = input.chiefComplaintText?.trim() ?? ''
-    if (rawConceptCodes.length === 0 && trimmedComplaint.length === 0) {
-      return Object.freeze([])
+  findTriggerCandidates(input: Parameters<DiseasePackDeclarationReadPort['findTriggerCandidates']>[0]): readonly DiseasePackTriggerCandidate[] {
+    const asOf = input.asOf ?? input.ledger?.trace.evaluatedAsOf ?? this.#options.resolveAsOfForContext?.(input.context) ?? new Date().toISOString()
+    if (input.ledger !== undefined && Date.parse(asOf) !== Date.parse(input.ledger.trace.evaluatedAsOf)) {
+      throw new RangeError('Candidate asOf must match ledger.trace.evaluatedAsOf')
     }
-
-    const enabledPacks = this.#listEnabledEffectivePacks(input.context, input.scope)
+    const ledger = input.ledger === undefined ? undefined : evidenceLedger(input.ledger, asOf)
+    const codes = [
+      ...(input.conceptCodes ?? []).map(code => ({ code: code.trim() })),
+      ...(ledger?.facts.map(fact => ({ code: fact.itemCode.code, factId: fact.factId })) ?? []),
+    ].filter(entry => entry.code.length > 0)
+    if (codes.length === 0 && !input.chiefComplaintText?.trim()) return Object.freeze([])
+    const index = this.#candidateIndex(input.context, input.scope, asOf)
+    const recalled = index.recall(codes, input.chiefComplaintText ?? '')
     const candidates: DiseasePackTriggerCandidate[] = []
-
-    for (const effective of enabledPacks) {
-      const candidateCodes = new Set<string>()
-      if (rawConceptCodes.length > 0) {
-        const effectiveVocab = this.#resolvePackVocabularyForContext !== undefined
-          ? this.#resolvePackVocabularyForContext(input.context, effective)
-          : this.#registry.resolvePackVocabulary(effective)
-        for (const expanded of expandConceptCodesWithApprovedExactMappings(rawConceptCodes, effectiveVocab)) {
-          candidateCodes.add(expanded)
-        }
-      }
-      if (trimmedComplaint.length > 0) {
-        for (const matched of matchChiefComplaintAgainstPackSynonyms(
-          trimmedComplaint,
-          effective.pack.conceptVocabulary,
-        )) {
-          candidateCodes.add(matched)
-        }
-      }
-      if (candidateCodes.size === 0) continue
-
-      const matchedTriggerIds: string[] = []
-      for (const trigger of effective.pack.triggers) {
-        if (matchesTriggerAnchors(candidateCodes, trigger.anchors)) {
-          matchedTriggerIds.push(trigger.id)
-        }
-      }
-      if (matchedTriggerIds.length > 0) {
-        candidates.push(Object.freeze({
-          matchedTriggerIds: Object.freeze(matchedTriggerIds),
-          packId: effective.pack.manifest.id,
-          version: effective.pack.manifest.version,
-        }))
-      }
+    for (const [entryIndex, basis] of [...recalled].sort(([left], [right]) => left - right)) {
+      const { effective, vocabulary } = index.entries[entryIndex]!
+      const activation = ledger === undefined ? undefined : evaluatePackActivation(effective, ledger, {
+        asOf,
+        vocabulary,
+        encounterIdByFactId: Object.fromEntries(ledger.facts.flatMap(fact => fact.sourceContext?.encounterId
+          ? [[fact.factId, fact.sourceContext.encounterId]] : [])),
+      })
+      const references = (ids: readonly string[]) => ledger?.facts.filter(fact => ids.includes(fact.factId)).map(fact => ({
+        factId: fact.factId,
+        recordId: fact.provenance.recordId,
+        recordType: fact.provenance.recordType,
+        recordVersion: fact.provenance.recordVersion,
+        sourceSystemId: fact.provenance.sourceSystemId,
+      })) ?? []
+      const projectMatch = (match: { id: string; descriptionZh: string; matchedFactIds: string[] }) => ({
+        id: match.id, descriptionZh: match.descriptionZh, basedOnFactVersions: references(match.matchedFactIds),
+      })
+      candidates.push(deepFreeze(diseasePackTriggerCandidateSchema.parse({
+        packId: effective.pack.manifest.id,
+        version: effective.pack.manifest.version,
+        contentHash: effective.contentHash,
+        matchedTriggerIds: effective.pack.triggers.filter(trigger => basis.some(item => item.triggerId === trigger.id)).map(trigger => trigger.id),
+        basis,
+        evaluation: {
+          status: activation === undefined ? 'candidate-only' : activation.activationStatus === 'active' ? 'applicable'
+            : activation.activationStatus === 'inapplicable' ? 'inapplicable' : 'not-triggered',
+          evaluatedAsOf: asOf,
+          subject: ledger === undefined ? null : { patientId: ledger.patientId, subjectId: ledger.subjectId, subjectKind: ledger.subjectKind },
+          matchedTriggerIds: activation?.matchedTriggerIds ?? [],
+          matchedInapplicableIds: activation?.matchedInapplicableIds ?? [],
+          matchedTriggers: activation?.matchedTriggers.map(projectMatch) ?? [],
+          matchedInapplicables: activation?.matchedInapplicables.map(projectMatch) ?? [],
+          basedOnFactVersions: references([...new Set([...(activation?.matchedTriggers ?? []), ...(activation?.matchedInapplicables ?? [])].flatMap(match => match.matchedFactIds))]),
+        },
+      })))
     }
-
     return Object.freeze(candidates)
   }
 }
 
-export function createDiseasePackDeclarationReadPort(
-  options: DiseasePackDeclarationReadServiceOptions,
-): DiseasePackDeclarationReadPort {
+export function createDiseasePackDeclarationReadPort(options: DiseasePackDeclarationReadServiceOptions): DiseasePackDeclarationReadPort {
   return new DiseasePackDeclarationReadService(options)
 }

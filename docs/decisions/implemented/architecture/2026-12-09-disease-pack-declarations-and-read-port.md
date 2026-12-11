@@ -8,6 +8,8 @@ Status: implemented
 
 ## Decision
 
+候选召回部分由[候选索引与不可变判定快照](2026-12-11-disease-pack-candidate-index.md)扩展为倒排索引与独立精评结果；本记录的声明新节、制品身份与主诉词表边界继续有效。
+
 1. **v2 清单新增字段保持原样可选，读写分离归一化**：在 `packages/contracts/src/disease-pack.ts` 中，`diseasePackManifestSchema` 将 `applicability`（适用科室、专病门诊号别、自动生效依据）、`relations`（`more-specific-than` / `composed-of`，禁自指与重复）与 `exclusiveSlots`（`stages-and-pathway` / `order-sets` / `primary-follow-up-protocol`）声明为可选字段，严禁在制品解析与签名载荷计算期间为未声明这些字段的历史 v2 制品补入默认值，确保字节未变的旧 v2 制品保留完全一致的 `contentHash` 与持久化审批恢复行为；同时在 `computeLegacyV1DiseasePackFingerprint` 中，只要包声明了任意新增清单字段或四个新数据节，即返回 `null`，避免仅改适用条件等新字段的包误复用历史 v1 指纹。对外只读视图由 `diseasePackDeclarationManifestSchema` 归一化为空默认值。
 2. **四类严格 `.strict()` 声明新节与跨节不变量校验**：在 `packages/contracts/src/disease-pack-declarations.ts` 中定义并注册四类新数据节：
    - `data/pre-visit-questions.json`：强制每个问题包含两个独立且文案语义一致的 `unknown` 快捷选项（`cannot-recall` 含“记不清”、`not-tested` 含“没查过”，禁止单选项合并、重复或挂在 `present`/`absent` 上）；防病名泄露校验合并本包标题、识别卡病名与本包自身 `diagnosis` 领域词表节点（展示名与同义词），明确排除症状类词表节点。
