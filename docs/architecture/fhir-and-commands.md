@@ -124,6 +124,8 @@ reference 参数只索引本地相对引用，写入时按注册表校验引用�
 
 ### HIS Command API
 
+正式专病包安装是人类管理员高危 Command，安装重放及公开 `command receipt get` 查询均使用工作区级幂等恢复，跨 Epoch 仍按原工作区、操作者与岗位读取，先恢复既有回执再校验可变资产；版本查询只读并按工作区隔离。输入、错误与不可变证据合同归[临床决策支持](clinical-decision-support.md#统一时点提示卡适应症黄牌表型识别与考卷启用门禁)，操作路径与 DTO 归同一 Operation Catalog。
+
 全部可执行 HIS 与仿真操作的 canonical operation ID、归属模块 `ownerModule`、版本、`cliPath`、`query` / `draft` / `preview` / `propose` / `command` 模式、HTTP 方法与路径、输入／输出 Zod schema、适用世界（`worlds`）、允许主体身份（`identities`）、岗位 allowlist、风险分级及幂等／expectedVersion 合同，均由 [`packages/contracts/src/his-operations.ts`](../../packages/contracts/src/his-operations.ts) 的 `hisOperationCatalog` 与 `excludedHisRoutes` 唯一权威拥有，并由路由覆盖与跨包世界一致性测试校验。其中 `mode: 'propose'`（`risk: 'write'`、`identities: ['agent', 'human']`、`worlds: ['sandbox', 'live']`、`idempotency: 'required'`）经 `CommandExecutor` 仅创建待人工审核的待审项而不改动已生效业务状态；`GET /api/his/v1/operations` 依据 `listActiveHisOperations` 按当前启用模块与 `worldMode` 实时收缩暴露操作集。
 
 普通挂号、合成病例开始（`GET /api/his/v1/registration/synthetic-cases` 仅允许挂号员分页读取同 Workspace `brief-ready` 且未开始病例的安全人口学与版本投影，不含 `Case Truth` 或来源历史）及 Epoch 重放共用门诊发号边界，发行状态、Registration、`Encounter.identifier` 与回执原子提交；异常返回 `REGISTRATION_NUMBER_*` 并保留原意图，持久性见[存储与事务](storage.md#94-标识符)。

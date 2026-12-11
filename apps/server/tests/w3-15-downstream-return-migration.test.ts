@@ -5,7 +5,7 @@ import { afterEach, expect, it } from 'vitest'
 import { applyMigrations, backupDatabase, canonicalStateHash, expectedSchemaVersion, openClinMeshDatabase, restoreDatabase } from '../src/infrastructure/sqlite/database.ts'
 import { WorkspaceRepository } from '../src/kernel/index.ts'
 
-const migration = '0160_downstream-return.sql'
+const migration = '0161_downstream-return.sql'
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => { for (const close of cleanups.splice(0).reverse()) await close() })
 async function setup(legacy = false) {

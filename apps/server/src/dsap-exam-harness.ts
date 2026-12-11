@@ -15,10 +15,12 @@ import {
 import {
   ClinicalFactLedgerService,
   LocalSourceIngestionService,
+  QuickJsOperatorSandbox,
   DiseasePackRuntimeService,
   DiseasePackRuntimeError,
   type ClinicalFactLedgerReadPort,
   type DsapOutpatientContext,
+  type DiseasePackOperatorExecutionFailure,
   type EphemeralExamHarness,
   type EphemeralExamHarnessOptions,
   type EphemeralExamHarnessSubject,
@@ -59,6 +61,7 @@ const dischargeEventRowSchema = z.object({
 }).strict()
 
 let cleanExamTemplate: Buffer | undefined
+const examOperatorSandbox = new QuickJsOperatorSandbox()
 
 function cloneCleanExamDatabase(): ClinMeshDatabase {
   if (cleanExamTemplate !== undefined) {
@@ -515,9 +518,13 @@ function createHarnessFromDatabase(db: ClinMeshDatabase, options: EphemeralExamH
 
   return {
     close: () => { if (db.driver.open) db.close() },
-    executePackOperator: (registry, input) => new DiseasePackRuntimeService({
-      commands, database: db, factLedger, fhir, now: fixedNow, outpatientContext: outpatient, registry,
-    }).executePackOperator(input),
+    executePackOperator: async (registry, input) => {
+      let failure: DiseasePackOperatorExecutionFailure | undefined
+      const result = await new DiseasePackRuntimeService({
+        commands, database: db, factLedger, fhir, now: fixedNow, operatorSandbox: examOperatorSandbox, outpatientContext: outpatient, registry,
+      }).executePackOperator(input, diagnostic => { failure = diagnostic })
+      return { result, ...(failure === undefined ? {} : { failure }) }
+    },
     commands,
     context,
     createSubject(subjectOptions: EphemeralExamHarnessSubjectOptions): EphemeralExamHarnessSubject {

@@ -1,3 +1,4 @@
+import type { DiseasePackInstallService } from '../application/disease-pack-install-service.ts'
 import { patientClinicalFactVerificationInputSchema } from '@clinmesh/contracts/clinical-reported-fact'
 import {
   patientClinicalFactSubjectKindSchema,
@@ -60,6 +61,7 @@ import type { DiseasePackTrustStore } from '../infra/disease-pack-trust.ts'
 import type { ClinicalEvidenceRouterPort } from '../ports.ts'
 
 export interface ClinicalEvidenceRouterDeps {
+  readonly packInstall?: DiseasePackInstallService | undefined
   readonly diseasePackTrustStore?: DiseasePackTrustStore | undefined
   readonly identity: IdentityPort
   readonly clinicalEvidence: ClinicalEvidenceRouterPort
@@ -532,6 +534,27 @@ export function createClinicalEvidenceRouter(deps: ClinicalEvidenceRouterDeps): 
   router.get('/api/his/v1/catalogs/disease-packs', async (context) => {
     try {
       return context.json(clinicalEvidence.listDiseasePackCatalog(await resolveActor(context)))
+    } catch (error) {
+      return clinicalEvidenceErrorResponse(context, error)
+    }
+  })
+
+  router.post('/api/his/v1/admin/disease-packs/install', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const administrator = await identity.resolveAdministratorActor(context.req.raw.headers, context.req.raw.method, context.req.path)
+      if (deps.packInstall === undefined) throw new DiseasePackRuntimeError('PACK_INSTALL_UNAVAILABLE', '未装配正式制品安装能力', 503)
+      return context.json(await deps.packInstall.install(administrator, await context.req.json(), requestIdempotencyKey(context)))
+    } catch (error) {
+      return clinicalEvidenceErrorResponse(context, error)
+    }
+  })
+
+  router.get('/api/his/v1/admin/disease-packs/versions', async (context) => {
+    try {
+      const administrator = await identity.resolveAdministratorActor(context.req.raw.headers, context.req.raw.method, context.req.path)
+      if (deps.packInstall === undefined) throw new DiseasePackRuntimeError('PACK_INSTALL_UNAVAILABLE', '未装配正式制品版本查询能力', 503)
+      return context.json(deps.packInstall.list(administrator, context.req.query()))
     } catch (error) {
       return clinicalEvidenceErrorResponse(context, error)
     }

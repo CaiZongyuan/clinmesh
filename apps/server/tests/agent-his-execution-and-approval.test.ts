@@ -1307,7 +1307,7 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
     expect(card1.title).toBe(APPROVAL_TITLE_MAP['admin.disease-packs.activate'])
     expect(resolveEffectivePackStatus(registry.getEffective(packId))).toBe('draft')
     expect(registry.getEffective(packId).pack.manifest.status).toBe('active')
-    expect(activationRows()).toEqual([])
+    expect(activationRows()).toEqual([{ activated_by_actor_id: 'actor-system-background' }])
 
     await decide(card1.approvalId, false)
     const parked2 = await waitForCondition(
@@ -1318,7 +1318,7 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
     )
     expect(rejectedObserved).toBe(true)
     expect(resolveEffectivePackStatus(registry.getEffective(packId))).toBe('draft')
-    expect(activationRows()).toEqual([])
+    expect(activationRows()).toEqual([{ activated_by_actor_id: 'actor-system-background' }])
 
     await decide(parked2.pendingApprovals![0]!.approvalId, true)
     const settled = await waitForCondition(runtime, adminCookie, sessionId, d => d.session.status !== 'running', 60_000)
@@ -1327,6 +1327,7 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
     // 原制品 manifest.status 与内容哈希保持不可变，启用与降级状态独立投影
     expect(registry.getEffective(packId).pack.manifest.status).toBe('active')
     expect(activationRows()).toEqual([{ activated_by_actor_id: expect.any(String) }])
+    expect(activationRows()).not.toEqual([{ activated_by_actor_id: 'actor-system-background' }])
   }, 120_000)
 
   it('parks inpatient order issue, dispense, surgery execute, and charge reverse behind clinician approval and excludes all four from codemode', async () => {

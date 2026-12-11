@@ -680,7 +680,7 @@ describe('disease-pack operator host runtime integration (W5-2a1)', () => {
     const operators = new DiseasePackRuntimeService({
       commands: runtime.commands, database: runtime.database, fhir: runtime.fhir,
       factLedger: runtime.clinicalEvidence.factLedger, registry: runtime.diseasePacks.registry,
-      operatorSandbox: new QuickJsOperatorSandbox({ nowMs: () => 0 }),
+      operatorSandbox: new QuickJsOperatorSandbox({ nowMs: () => 0, cpuTimeMs: () => 0 }),
       outpatientContext: {
         assertCaseResponsibility: () => {}, assertRole: () => {}, patientAllergyCodes: () => new Set(),
         requireDoctorCase: () => {}, virtualTime: () => '2026-12-09T10:00:00+08:00',
@@ -1154,7 +1154,7 @@ describe('disease-pack operator host runtime integration (W5-2a1)', () => {
     expect(restarted.runtime.diseasePacks.registry.getPackDegradation('fixture-fault-pack', '1.0.0')).toBeUndefined()
   })
 
-  it('disables an operator only after 3 truly consecutive wall-clock timeouts and resets streak on success or input-too-large', async () => {
+  it.each(['cpu-budget-exceeded', 'wall-clock-timeout'] as const)('disables an operator only after 3 consecutive %s failures and resets on success or input-too-large', async reason => {
     const packDir = await createFixtureV2PackDir({
       id: 'fixture-wallclock-pack',
       operators: [
@@ -1172,7 +1172,8 @@ describe('disease-pack operator host runtime integration (W5-2a1)', () => {
             },
           ],
           source: `
-            function evaluate() {
+            function evaluate(json) {
+              if (JSON.parse(json).params.payload === 'spin') while (true) {}
               return JSON.stringify({ kind: 'quantity', unit: 'u', value: 1 });
             }
           `,
@@ -1184,16 +1185,18 @@ describe('disease-pack operator host runtime integration (W5-2a1)', () => {
 
     let injectStall = false
     let syntheticClock = 1000
+    let syntheticCpu = 1000
     const customSandbox = new QuickJsOperatorSandbox({
       maxInputJsonBytes: 256,
       maxInterruptTicks: 100_000,
       nowMs: () => {
-        if (injectStall) {
-          syntheticClock += 60
-        }
+        if (injectStall && reason === 'wall-clock-timeout') syntheticClock += 200
         return syntheticClock
       },
-      wallClockTimeoutMs: 50,
+      cpuTimeMs: () => {
+        if (injectStall && reason === 'cpu-budget-exceeded') syntheticCpu += 60
+        return syntheticCpu
+      },
     })
 
     const { actor, runtime } = await bootTestRuntime({ diseasePackDirs: [packDir] })
@@ -1213,7 +1216,7 @@ describe('disease-pack operator host runtime integration (W5-2a1)', () => {
       registry: runtime.diseasePacks.registry,
     })
 
-    const invoke = (payload = 'ok') => service.executePackOperator({
+    const invoke = (payload = injectStall ? 'spin' : 'ok') => service.executePackOperator({
       asOf: '2026-12-09T10:00:00+08:00',
       context: actor,
       operatorId: 'slow-op',
@@ -1226,7 +1229,7 @@ describe('disease-pack operator host runtime integration (W5-2a1)', () => {
     // Warm bytecode cache with a fast successful call
     expect(await invoke()).toEqual({ kind: 'quantity', unit: 'u', value: 1 })
 
-    // Single injected > 50 ms clock stall returns unavailable(operator-failed) but MUST NOT disable healthy operator
+    // A single timeout rejects this call without disabling the operator.
     injectStall = true
     expect(await invoke()).toEqual({ kind: 'unavailable', reason: 'operator-failed' })
     expect(runtime.diseasePacks.registry.isOperatorDisabled('fixture-wallclock-pack', '1.0.0', 'slow-op', 1)).toBe(false)
@@ -1235,7 +1238,7 @@ describe('disease-pack operator host runtime integration (W5-2a1)', () => {
     injectStall = false
     expect(await invoke()).toEqual({ kind: 'quantity', unit: 'u', value: 1 })
 
-    // 2 consecutive wall-clock timeouts followed by an input-too-large call MUST reset the consecutive streak
+    // Two timing failures followed by input-too-large must reset the streak.
     injectStall = true
     expect(await invoke()).toEqual({ kind: 'unavailable', reason: 'operator-failed' })
     expect(await invoke()).toEqual({ kind: 'unavailable', reason: 'operator-failed' })
@@ -1255,7 +1258,7 @@ describe('disease-pack operator host runtime integration (W5-2a1)', () => {
     expect(await invoke()).toEqual({ kind: 'unavailable', reason: 'operator-failed' })
     expect(runtime.diseasePacks.registry.isOperatorDisabled('fixture-wallclock-pack', '1.0.0', 'slow-op', 1)).toBe(true)
     const degradation = runtime.diseasePacks.registry.getPackDegradation('fixture-wallclock-pack', '1.0.0')
-    expect(degradation?.operators[0]?.reason).toBe('wall-clock-timeout')
+    expect(degradation?.operators[0]?.reason).toBe(reason)
   })
 
   it('does not let an in-memory raw pack without verified artifact bytes pre-occupy the process operator lock', async () => {

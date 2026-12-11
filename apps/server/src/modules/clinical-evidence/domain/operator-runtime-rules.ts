@@ -10,8 +10,8 @@ import { parseIsoTimestampMs } from '@clinmesh/core/as-of-cutoff'
 import { ageAt } from '../../../kernel/patient-age.ts'
 import { DiseasePackRuntimeError } from './errors.ts'
 
-/** 墙钟兜底超时连续达到该次数时，在该包版本上禁用算子并标记包降级。 */
-export const CONSECUTIVE_WALL_CLOCK_TIMEOUT_DISABLE_THRESHOLD = 3 as const
+/** CPU 预算或墙钟看门狗超时连续达到该次数时，在该包版本上禁用算子。 */
+export const CONSECUTIVE_OPERATOR_TIMEOUT_DISABLE_THRESHOLD = 3 as const
 
 function compareCodeUnits(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0

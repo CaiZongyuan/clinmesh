@@ -3068,6 +3068,27 @@ const operationCliMetadataList = [
     worlds: ['sandbox'],
   },
   {
+    cliPath: ['admin', 'disease-packs', 'install'],
+    id: 'admin.disease-packs.install',
+    identities: ['human'],
+    mode: 'command',
+    requirements: { expectedVersions: false, idempotency: 'required' },
+    risk: 'high-risk-write',
+    roles: ['administrator'],
+    summary: '管理员人类提交受限 archiveBase64，依次校验归档、签名、实际平台及包/资料依赖、不可变版本与历史算子锁、真实制品考卷；先发布内容寻址资产，再原子登记版本/回执/审计，安装不启用；live 拒绝未签名，两个世界的错误或不受信签名均不降级。显式 optional 资料缺失写入 compatibility.missingOptionalDependencies，必需依赖缺失仍 PACK_INCOMPATIBLE；种子不冒充全量。PACK_ARCHIVE_REJECTED/PACK_SIGNATURE_INVALID/PACK_PUBLISHER_UNTRUSTED/PACK_INCOMPATIBLE/PACK_EXAM_FAILED 为 422；PACK_VERSION_CONTENT_CONFLICT/PACK_OPERATOR_VERSION_CONFLICT 为 409；安装重放及 `command receipt get` 均按工作区、原操作者和原管理员岗位跨 Epoch 恢复，禁止换键重复提交；制品文件必须与数据库一同备份',
+    version: 2,
+  },
+  {
+    cliPath: ['admin', 'disease-packs', 'versions', 'list'],
+    id: 'admin.disease-packs.versions.list',
+    mode: 'query',
+    requirements: { expectedVersions: false, idempotency: 'none' },
+    risk: 'read',
+    roles: ['administrator'],
+    summary: '按当前工作区及可选 packId 只读查询全部不可变已安装版本、原清单/签名、兼容与成功考卷证据、历史算子锁、内容寻址 artifactKey 与安装署名；兼容快照 missingOptionalDependencies 如实列出 optional 资料缺失，种子不冒充全量；跨 Epoch 保留，安装记录不代表已启用；不提供删除或改写入口',
+    version: 2,
+  },
+  {
     cliPath: ['admin', 'disease-packs', 'trusted-publishers', 'list'],
     id: 'admin.disease-packs.trusted-publishers.list',
     mode: 'query',
@@ -3084,7 +3105,7 @@ const operationCliMetadataList = [
     requirements: { expectedVersions: false, idempotency: 'none' },
     risk: 'read',
     roles: ['administrator'],
-    summary: '按 packId、packVersion、packDir 与 asOf 运行精确 v2 制品考卷：真实沙箱核对 operatorChecks 与全部公共陷阱，零模型调用，不安装或启用；报告 artifacts/contentHash、gateVersion 与 checks，仓库 sourceAudit/officialOperatorLocks/frozenBaseline 为 not-run，migrationDiffCount 和 activePacksRegressionPassed 为 null；缺算子预期返回 422 PACK_EXAM_FAILED，缺考场能力返回 EXAM_HARNESS_UNAVAILABLE/EXAM_SCORER_UNAVAILABLE；packDir 仅限随版本发布的包目录（400 PACK_DIR_NOT_ALLOWED），布局违规返回 422 PACK_ARCHIVE_REJECTED，checksums.json 或算子校验和/签名无效返回 422 PACK_SIGNATURE_INVALID',
+    summary: '按 packId、packVersion、packDir 与 asOf 运行精确 v2 制品考卷，已安装但尚未启用的精确版本也可读取：真实沙箱核对 operatorChecks 与全部公共陷阱，冷编译/实例装载/执行共用 50 ms 本线程 CPU 预算（cpu-budget-exceeded），1000 ms 独立墙钟看门狗仅在中断回调检查（wall-clock-timeout）；零模型调用，不安装或启用；报告 artifacts/contentHash、gateVersion 与 checks，仓库 sourceAudit/officialOperatorLocks/frozenBaseline 为 not-run，migrationDiffCount 和 activePacksRegressionPassed 为 null；缺算子预期返回 422 PACK_EXAM_FAILED，缺考场能力返回 EXAM_HARNESS_UNAVAILABLE/EXAM_SCORER_UNAVAILABLE；packDir 仅限随版本发布的包目录（400 PACK_DIR_NOT_ALLOWED），布局违规返回 422 PACK_ARCHIVE_REJECTED，checksums.json 或算子校验和/签名无效返回 422 PACK_SIGNATURE_INVALID',
     version: 2,
   },
   {
@@ -3908,6 +3929,8 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
   'admin.pci-case.prepare': 'clinmesh-administrator',
   'admin.authored-case-pack.read': 'clinmesh-administrator',
   'admin.authored-case-pack.prepare': 'clinmesh-administrator',
+  'admin.disease-packs.install': 'clinmesh-administrator',
+  'admin.disease-packs.versions.list': 'clinmesh-administrator',
   'admin.disease-packs.trusted-publishers.list': 'clinmesh-administrator',
   'admin.disease-packs.exam.run': 'clinmesh-administrator',
   'admin.disease-packs.activate': 'clinmesh-administrator',
@@ -4121,6 +4144,8 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   'doctor.case.disease-pack-task-facts.read': 'clinical-evidence',
   'doctor.case.disease-pack-tools.authorize': 'clinical-evidence',
   'doctor.case.disease-pack-knowledge.read': 'clinical-evidence',
+  'admin.disease-packs.install': 'clinical-evidence',
+  'admin.disease-packs.versions.list': 'clinical-evidence',
   'admin.disease-packs.trusted-publishers.list': 'clinical-evidence',
   'admin.disease-packs.exam.run': 'clinical-evidence',
   'admin.disease-packs.activate': 'clinical-evidence',
@@ -4595,6 +4620,7 @@ const operationRoutes = hisOperationCatalog.map(operation => ({
 }))
 
 export const HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS: ReadonlySet<string> = new Set([
+  'admin.disease-packs.install',
   'admin.integration-assessment.confirm',
   'admin.model-usage.feature-quotas.read',
   'admin.model-usage.feature-quotas.update',

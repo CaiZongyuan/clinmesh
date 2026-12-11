@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { DataCatalogStore } from '@clinmesh/data-foundation/catalog'
@@ -220,7 +220,7 @@ async function rekeySeededTemplatePasswords(
 
 /**
  * Test-only `createClinMeshRuntime` wrapper that copies a worker-local SQLite template
- * snapshot into each test's own isolated temporary file, injects fast test-only
+ * snapshot and its immutable disease-pack assets into each test's own isolated directory, injects fast test-only
  * password hashing + relaxed temp-DB durability, and wraps `app.request` (never `app.fetch`)
  * with the browser-equivalent `X-ClinMesh-Practitioner-Role` test client helper.
  *
@@ -241,6 +241,8 @@ export async function createTestClinMeshRuntime(
     const resolvedPath = resolve(runtimeOptions.databasePath)
     mkdirSync(dirname(resolvedPath), { recursive: true })
     copyFileSync(templatePath, resolvedPath)
+    const runtimeDataDir = runtimeOptions.dataGovernance?.runtimeDataDir ?? dirname(resolvedPath)
+    cpSync(join(dirname(templatePath), 'disease-pack-artifacts'), join(runtimeDataDir, 'disease-pack-artifacts'), { recursive: true, force: false })
     if (runtimeOptions.demoPassword !== undefined && runtimeOptions.demoPassword !== TEMPLATE_DEMO_PASSWORD) {
       await rekeySeededTemplatePasswords(resolvedPath, runtimeOptions.demoPassword, passwordHasher)
     }

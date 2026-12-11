@@ -66,6 +66,7 @@ export default defineConfig({
         'disease-pack-verifier': 'src/modules/clinical-evidence/infra/disease-pack-trust.ts',
         'disease-pack-exam': 'src/disease-pack-exam.ts',
         'operator-sandbox': 'src/modules/clinical-evidence/infra/operator-sandbox.ts',
+        runtime: 'src/runtime.ts',
         index: 'src/index.ts',
       },
       output: {

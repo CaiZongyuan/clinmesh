@@ -150,6 +150,10 @@ import {
   dsapExamRunResponseSchema,
 } from './disease-pack-exam.ts'
 import {
+  adminDiseasePackInstallInputSchema,
+  adminDiseasePackInstallResponseSchema,
+  adminDiseasePackVersionsQuerySchema,
+  adminDiseasePackVersionsResponseSchema,
   diseasePackTrustedPublishersResponseSchema,
   diseasePackCatalogListSchema,
   diseasePackRuntimeBundleSchema,
@@ -2643,6 +2647,18 @@ const rawOperationRuntimeDefinitions = [
     http: { method: 'POST', path: '/api/sim/v1/synthetic-cases/authored-pack/prepare', encodeBody: raw => ({ input: authoredCasePackPrepareRequestSchema.shape.input.parse(raw) }) },
     input: authoredCasePackPrepareRequestSchema.shape.input,
     output: authoredCasePackPrepareResponseSchema,
+  },
+  {
+    id: 'admin.disease-packs.install',
+    http: { method: 'POST', path: '/api/his/v1/admin/disease-packs/install', encodeBody: raw => adminDiseasePackInstallInputSchema.parse(raw) },
+    input: adminDiseasePackInstallInputSchema,
+    output: adminDiseasePackInstallResponseSchema,
+  },
+  {
+    id: 'admin.disease-packs.versions.list',
+    http: { method: 'GET', path: '/api/his/v1/admin/disease-packs/versions' },
+    input: adminDiseasePackVersionsQuerySchema,
+    output: adminDiseasePackVersionsResponseSchema,
   },
   {
     id: 'admin.disease-packs.trusted-publishers.list',
