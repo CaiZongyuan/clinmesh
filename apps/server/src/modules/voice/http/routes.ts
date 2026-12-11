@@ -275,7 +275,8 @@ function handleVoiceSttConnection(
   const assertVoicePolicyActive = (): boolean => {
     if (deploymentPolicy === undefined) return true
     try {
-      deploymentPolicy.assertAllowed('cloud-and-browser-voice')
+      const config = voice.getConfig({ actorId })
+      if (config.policyDisabled || (!config.sttAvailable && !config.browserFallbackAllowed)) deploymentPolicy.assertAllowed('cloud-and-browser-voice')
       return true
     } catch (error) {
       const code = error instanceof DeploymentPolicyError ? error.code : 'DEPLOYMENT_POLICY_DISABLED'
@@ -527,7 +528,8 @@ export function attachVoiceSttWebSocket(
         options.identity.assertTrustedMutation(headers)
         const session = await options.identity.resolveSessionContext(headers)
         actorId = session.actor.actorId
-        options.deploymentPolicy?.assertAllowed('cloud-and-browser-voice')
+        const config = options.voice.getConfig({ actorId })
+        if (config.policyDisabled || (!config.sttAvailable && !config.browserFallbackAllowed)) options.deploymentPolicy?.assertAllowed('cloud-and-browser-voice')
       } catch (error) {
         if (error instanceof DeploymentPolicyError) {
           rejectUpgrade(socket, 403, error.message, { code: error.code })

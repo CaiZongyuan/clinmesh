@@ -52,6 +52,14 @@ export class VoiceServiceError extends Error {
 }
 
 export interface ServerVoiceConfig {
+  sttProvider?: 'bailian' | 'funasr' | 'disabled' | undefined
+  ttsProvider?: 'bailian' | 'cosyvoice' | 'disabled' | undefined
+  sttEndpointId?: string | undefined
+  ttsEndpointId?: string | undefined
+  sttToken?: string | undefined
+  ttsToken?: string | undefined
+  upstreamTimeoutMs?: number | undefined
+  finishTimeoutMs?: number | undefined
   bailianToken?: string | undefined
   bailianWorkspace?: string | undefined
   bailianWsUrl?: string | undefined

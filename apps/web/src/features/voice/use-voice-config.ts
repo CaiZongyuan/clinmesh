@@ -30,8 +30,10 @@ export function useVoiceConfig(session?: Pick<SessionContext, 'enabledModules'> 
   const workspace = settings.workspace.trim()
   const capabilitiesQuery = useRuntimeCapabilities(voiceEnabled)
 
+  const cloudAndBrowserAllowed = isDeploymentPolicyAllowedInMatrix(capabilitiesQuery.data, 'cloud-and-browser-voice')
+
   const query = useQuery({
-    queryKey: ['voice-config', workspace],
+    queryKey: ['voice-config', workspace, cloudAndBrowserAllowed],
     queryFn: ({ signal }) => getVoiceConfig(signal, settings),
     enabled: voiceEnabled,
     staleTime: 60_000,
@@ -40,7 +42,6 @@ export function useVoiceConfig(session?: Pick<SessionContext, 'enabledModules'> 
 
   const moduleDisabled = !voiceEnabled || isModuleDisabledError(query.error)
   const policyDisabled = query.data?.policyDisabled === true
-    || !isDeploymentPolicyAllowedInMatrix(capabilitiesQuery.data, 'cloud-and-browser-voice')
 
   const baseConfig = moduleDisabled || query.isPending || query.isError
     ? FALLBACK_VOICE_CONFIG

@@ -200,6 +200,15 @@ export function VoiceSettingsCard({
           </Alert>
         ) : null}
 
+        {!config.browserFallbackAllowed && (config.sttAvailable || config.ttsAvailable) ? (
+          <Alert data-testid="voice-browser-fallback-disabled">
+            <LockIcon aria-hidden="true" />
+            <AlertDescription className="text-xs">
+              {zh ? '浏览器语音回退已关闭；识别与播放仅使用当前可用的服务端能力。' : 'Browser voice fallback is closed; recognition and playback use available server capabilities.'}
+            </AlertDescription>
+          </Alert>
+        ) : null}
+
         {!byokAllowed ? (
           <Alert data-testid="voice-byok-policy-disabled-alert">
             <LockIcon aria-hidden="true" />
@@ -256,7 +265,7 @@ export function VoiceSettingsCard({
                 className="min-w-[14rem] flex-1"
                 data-agent-hidden=""
                 data-agent-secret=""
-                disabled={policyDisabled || !byokAllowed || saveKeyMutation.isPending}
+                disabled={!config.browserFallbackAllowed || !byokAllowed || saveKeyMutation.isPending}
                 id="voice-bailian-token-input"
                 onChange={(event) => {
                   setTokenDraft(event.currentTarget.value)
@@ -277,7 +286,7 @@ export function VoiceSettingsCard({
                   : (zh ? '显示百炼 API Key' : 'Show Bailian API key')}
                 aria-pressed={showToken}
                 data-agent-hidden=""
-                disabled={policyDisabled || !byokAllowed}
+                disabled={!config.browserFallbackAllowed || !byokAllowed}
                 onClick={() => setShowToken(prev => !prev)}
                 size="icon"
                 type="button"
@@ -289,7 +298,7 @@ export function VoiceSettingsCard({
                 data-agent-confirm={zh ? '确认将百炼语音 API Key 加密保存到服务端' : 'Confirm encrypting and saving Bailian voice API key to server'}
                 data-agent-hidden=""
                 data-testid="voice-save-credential-btn"
-                disabled={policyDisabled || !byokAllowed || tokenDraft.trim().length === 0 || saveKeyMutation.isPending}
+                disabled={!config.browserFallbackAllowed || !byokAllowed || tokenDraft.trim().length === 0 || saveKeyMutation.isPending}
                 onClick={() => saveKeyMutation.mutate()}
                 size="sm"
                 type="button"
@@ -339,7 +348,7 @@ export function VoiceSettingsCard({
               autoCapitalize="none"
               autoComplete="off"
               autoCorrect="off"
-              disabled={policyDisabled}
+              disabled={!config.browserFallbackAllowed || !byokAllowed}
               id="voice-bailian-workspace-input"
               onChange={(event) => {
                 const nextValue = event.currentTarget.value

@@ -135,6 +135,31 @@ BAILIAN_TTS_VOICE=sambert-zhida-v1
 
 识别临时结果与提交都保留逐句定稿和时间状态；已知时间仅来自上游本次音频会话内的相对整数毫秒。停止、结束超时或断连时已经收到的未定稿尾句可继续供医生人工口述；没有完整上游起止时间时明确为时间未知，浏览器原生识别同样不补造时间。这些尾句及其他时间未知的句段不能作为环境听写事实或查体出处；取消、切换患者及卸载则丢弃未提交内容。完整来源合同见[语音端口](../architecture/agent-integration.md#会话作用域模型路由与语音端口)。
 
+### 院内语音（FunASR 2pass 与 CosyVoice）
+
+STT 与 TTS 独立选择 `bailian`、院内提供方或 `disabled`；未显式选择时保留百炼配置行为。下面的部署使用服务端登记的 speech 端点，不需要百炼 token。`live` 的 `voice` 插件默认关闭，先由管理员在模块装配中显式启用，再重启应用；保持 `cloudAndBrowserVoice=false`，不会打开浏览器识别或合成出口。
+
+```dotenv
+CLINMESH_ON_PREM_SPEECH_ENDPOINTS=asr=ws://127.0.0.1:10095,tts=http://127.0.0.1:50000/inference_sft
+CLINMESH_VOICE_STT_PROVIDER=funasr
+CLINMESH_VOICE_STT_ENDPOINT_ID=asr
+CLINMESH_VOICE_TTS_PROVIDER=cosyvoice
+CLINMESH_VOICE_TTS_ENDPOINT_ID=tts
+CLINMESH_VOICE_UPSTREAM_TIMEOUT_MS=30000
+CLINMESH_VOICE_FINISH_TIMEOUT_MS=5000
+```
+
+`CLINMESH_VOICE_STT_PROVIDER` 可为 `bailian` / `funasr` / `disabled`，`CLINMESH_VOICE_TTS_PROVIDER` 可为 `bailian` / `cosyvoice` / `disabled`。仅配置一种院内能力时把另一种设为 `disabled`，设置页会分别报告识别和合成可用性。端点 ID 必须属于 `CLINMESH_ON_PREM_SPEECH_ENDPOINTS`；识别要求 WS/WSS，合成要求 HTTP/HTTPS，TTS 登记地址必须是完整的 `/inference_sft` 路由。可选 `CLINMESH_VOICE_STT_TOKEN` 与 `CLINMESH_VOICE_TTS_TOKEN` 只由服务端配置，经 `Authorization: Bearer` 发给各自端点，适用于前置院内认证网关；不接受浏览器提供的院内凭据。连接超时范围为 100–120000 ms，停止等待范围为 50–10000 ms。
+
+支持范围固定为以下官方协议，服务模型、权重及离线安装包由部署方另行准备：
+
+- **FunASR `v1.4.29` C++ Runtime 2pass**：按[官方部署参数](https://github.com/modelscope/FunASR/blob/v1.4.29/runtime/docs/SDK_advanced_guide_online.md)运行 `run_server_2pass.sh`，配置本地 Paraformer online/offline、FSMN VAD、CT punctuation 模型目录及 `--port 10095`。有院内 TLS 时使用 WSS；只在隔离的回环网络中可用 `--certfile 0` 配合 WS。ClinMesh 按[官方 WS 协议](https://github.com/modelscope/FunASR/blob/v1.4.29/runtime/docs/websocket_protocol.md)发送 `mode=2pass`、`wav_format=pcm`、`audio_fs=16000`、`chunk_size=[5,10,5]`、`chunk_interval=10`、`itn=true` 及随机 `wav_name`，随后发送单声道小端 PCM16 二进制帧，停止发送 `is_speaking=false`。协议没有独立应用层握手确认，连接成功并发出配置后才回送职工 `ready`。同一连接按顺序输出 online 增量和对应 offline 句末修订；online 不提交为定稿，offline 替换活动句段并只提交一次。可靠的 `timestamp`（JSON 字符串或数组）或 `stamp_sents` 起止必须是本次音频会话的相对整数毫秒；非法值保留文本并标未知。已知时间的重复与迟到修订按声学起点去重；没有时间或句号标识的输出要求上游按句顺序交付，活动句段已结束后的紧邻同文 offline 重发会被抑制。协议不支持跨句乱序修订、累计全文 online 或离线 OpenAI 文件转录接口。
+- **CosyVoice 官方 FastAPI `inference_sft`**：服务代码锁定到 [`074ca6dc9e80a2f424f1f74b48bdd7d3fea531cc`](https://github.com/QwenAudio/CosyVoice/blob/074ca6dc9e80a2f424f1f74b48bdd7d3fea531cc/runtime/python/fastapi/server.py)，使用本地 `CosyVoice-300M-SFT` 权重，启动命令为 `python runtime/python/fastapi/server.py --port 50000 --model_dir /受控模型目录/CosyVoice-300M-SFT`。只支持 `POST application/x-www-form-urlencoded` 的 `tts_text` 和预置 `spk_id`，返回单声道 22050 Hz 小端 PCM16；适配器加 RIFF/WAV 头供现有播放器播放。通用音色 `warm-female` 映射 `中文女`（默认），`standard-male` 映射 `中文男`。不发送语速、音高、音量、人口学或声音克隆参数；仅提供 zero-shot 的 CosyVoice2/3 默认权重不属于此 SFT 配置的兼容范围。每次文本最多 1000 字符，PCM 最多 10 MiB，空值、奇数字节及非 PCM 内容类型拒绝。服务端不跟随任何 HTTP/WS 重定向。
+
+两项服务只向 ClinMesh 后端开放。服务端复用 speech 类别登记及地址守卫，连接时检查 DNS 实际解析结果，链路本地、元数据、未指定及保留禁段不能因登记而放行。`live` 的 HTTP 请求头、WS start 和已保存个人语音凭据均不能选择 workspace 或客户端地址；任何此类选择在接触上游前拒绝。超时、非法协议、上游认证失败与断连返回稳定 `VOICE_*` 错误，不回传上游错误正文、认证材料或口述文本。缺失能力或服务失败时，只在已知且被策略允许时回退浏览器；院内可用本身不会授予浏览器出口。
+
+连通性核验先在受控环境启动两项服务并登记端点，重启已显式启用 `voice` 的 ClinMesh，登录职工设置页核对“识别可用 · 合成可用”和“浏览器语音回退已关闭”；分别试用持续收音、按住口述和合成试听。关闭任一服务时该次操作应停止并保留人工输入，禁止探测云端或浏览器 API。自动验证使用受控协议服务而不运行推理：定向服务端测试覆盖 live HTTP/WS、取消与失败；`pnpm verify:prod-artifacts` 在隔离目录仅装配生产制品和已安装运行依赖，经真实生产入口验证两种院内适配器；浏览器 CI 覆盖问诊、助手和设置入口及零浏览器回退。实际模型质量及硬件容量不由这些协议测试证明。
+
 无论是否配置服务端 `BAILIAN_TOKEN`（含仅由前端请求头传入密钥的 BYOK-only 部署），`ServerConfig` 均无条件启用语音并发与分层速率护栏（超限统一返回 `429` + `Retry-After` 与标准 JSON 错误信封），可通过以下可选环境变量按需调整（均为有界正整数）：
 
 | 环境变量 | 默认值 | 允许范围 | 作用 |

@@ -30,6 +30,7 @@ import { downsampleToPcm16 } from './audio-capture-engine.ts'
 import { useVoiceCapture } from './use-voice-capture.ts'
 import { ConsultationVoiceBar } from './consultation-voice-bar.tsx'
 import { splitIntoSpeechChunks } from './voice-api.ts'
+import { useVoiceConfig } from './use-voice-config.ts'
 import { VoiceSettingsCard } from './voice-settings-card.tsx'
 import { DEFAULT_VOICE_SETTINGS, writeVoiceSettings } from './voice-settings-storage.ts'
 
@@ -117,7 +118,7 @@ function createVoiceTestQueryClient() {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
-  queryClient.setQueryData(['voice-config', ''], {
+  queryClient.setQueryData(['voice-config', '', true], {
     sttProvider: 'web-speech', ttsProvider: 'web-speech', sttAvailable: false, ttsAvailable: false,
     browserFallbackAllowed: true, ttsOptions: [], voices: [], defaultVoice: null, sampleRate: 16_000, serverTokenConfigured: false,
   })
@@ -166,6 +167,53 @@ function buildPatientTurn(
     source: 'patient-agent',
   }
 }
+
+describe('on-prem capabilities with browser egress closed', () => {
+  it('keeps server STT/TTS usable in settings and never falls back to browser speech', async () => {
+    const capabilities = buildAllowedCapabilities()
+    capabilities.deploymentPolicy = capabilities.deploymentPolicy.map(item => ({ ...item, allowed: item.item !== 'cloud-and-browser-voice' }))
+    const config = { sttProvider: 'server', ttsProvider: 'server', sttAvailable: true, ttsAvailable: true,
+      browserFallbackAllowed: false, policyDisabled: false, serverTokenConfigured: false, defaultVoice: 'warm-female', sampleRate: 16_000,
+      voices: [{ id: 'warm-female', nameZh: '中文女声', nameEn: 'Chinese female', gender: 'female', ageGroup: 'adult' }], ttsOptions: [] }
+    const requests: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input); requests.push(url)
+      if (url.includes('/api/assembly/v1/capabilities')) return Response.json(capabilities)
+      if (url.includes('/api/voice/config')) return Response.json(config)
+      if (url.includes('/api/voice/tts')) return new Response(null, { status: 502 })
+      return new Response(null, { status: 404 })
+    }))
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    queryClient.setQueryData(runtimeCapabilityQueryKeys.capabilities, capabilities)
+    render(<QueryClientProvider client={queryClient}><VoiceSettingsCard locale="zh-CN" /></QueryClientProvider>)
+    await screen.findByText('服务端能力：识别可用 · 合成可用')
+    expect(screen.queryByTestId('voice-policy-disabled-alert')).toBeNull()
+    expect(screen.getByTestId('voice-test-tts-btn').hasAttribute('disabled')).toBe(false)
+    fireEvent.click(screen.getByTestId('voice-test-tts-btn'))
+    await waitFor(() => expect(requests.filter(url => url.includes('/api/voice/tts'))).toHaveLength(1))
+    expect(spokenUtterances).toEqual([])
+    expect(MockSpeechRecognition.latest).toBeNull()
+    queryClient.clear()
+  })
+
+  it('invalidates a previously allowed cloud configuration when the policy is revoked', async () => {
+    let allowed = true
+    const capabilities = buildAllowedCapabilities()
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => String(input).includes('/api/voice/config')
+      ? Response.json({ sttProvider: allowed ? 'server' : 'unavailable', ttsProvider: allowed ? 'server' : 'unavailable', sttAvailable: allowed, ttsAvailable: allowed,
+        browserFallbackAllowed: allowed, policyDisabled: !allowed, serverTokenConfigured: true, defaultVoice: null, sampleRate: 16_000, voices: [], ttsOptions: [] })
+      : Response.json(capabilities)))
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    queryClient.setQueryData(runtimeCapabilityQueryKeys.capabilities, capabilities)
+    const { result } = renderHook(() => useVoiceConfig(), { wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider> })
+    await waitFor(() => expect(result.current.config.sttAvailable).toBe(true))
+    allowed = false
+    act(() => { queryClient.setQueryData(runtimeCapabilityQueryKeys.capabilities, { ...capabilities, deploymentPolicy: capabilities.deploymentPolicy.map(item => ({ ...item, allowed: item.item !== 'cloud-and-browser-voice' })) }) })
+    await waitFor(() => expect(result.current.config.sttProvider).toBe('unavailable'))
+    expect(result.current.config.browserFallbackAllowed).toBe(false)
+    queryClient.clear()
+  })
+})
 
 const spokenUtterances: MockSpeechSynthesisUtterance[] = []
 const cancelSpeechMock = vi.fn()
@@ -456,7 +504,7 @@ describe('AssistantComposer voice dictation & VoiceSettingsCard', () => {
     { locale: 'en-US', demographics: true, label: 'Patient TTS Voice', automatic: 'Auto-match patient gender & age (Recommended)', unsupported: 'Use service default voice' },
   ] as const)('shows the declared automatic voice behavior for $locale with demographics=$demographics', async ({ locale, demographics, label, automatic, unsupported }) => {
     const queryClient = createVoiceTestQueryClient()
-    queryClient.setQueryData(['voice-config', ''], {
+    queryClient.setQueryData(['voice-config', '', true], {
       sttProvider: 'server', ttsProvider: 'server', sttAvailable: true, ttsAvailable: true,
       browserFallbackAllowed: false, ttsOptions: demographics ? ['patient-demographics'] : [],
       voices: [{ id: 'neutral', nameZh: '通用音色', nameEn: 'Neutral voice', gender: 'unknown', ageGroup: 'adult' }],

@@ -303,7 +303,7 @@ export function ConsultationVoiceBar({
             aria-pressed={continuousActive}
             className={compact ? 'h-7 shrink-0 gap-1 px-2 text-xs' : 'min-h-8 gap-1.5'}
             data-testid="voice-continuous-btn"
-            disabled={disabled || capture.isPaused}
+            disabled={disabled || capture.isPaused || sttProvider === 'unavailable'}
             onClick={() => {
               if (continuousActive) capture.stop()
               else void capture.startContinuous()
@@ -326,7 +326,7 @@ export function ConsultationVoiceBar({
             aria-pressed={holdingActive}
             className={compact ? 'h-7 shrink-0 touch-pan-x select-none gap-1 px-2 text-xs' : 'min-h-8 touch-pan-x select-none gap-1.5'}
             data-testid="voice-hold-btn"
-            disabled={disabled || capture.isPaused}
+            disabled={disabled || capture.isPaused || sttProvider === 'unavailable'}
             onFocus={() => setFocusedToolbarIndex(1)}
             onKeyDown={(event) => {
               if ((event.key === ' ' || event.key === 'Enter') && !event.repeat && !holdingActive) {

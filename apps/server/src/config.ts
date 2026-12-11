@@ -6,7 +6,8 @@ import { parseEnv } from 'node:util'
 import { z } from 'zod'
 import { modelUsagePolicyConfigSchema, type ModelUsagePolicyConfig } from '@clinmesh/contracts/model-usage'
 import { modelPricingConfigSchema, type ModelPricingConfig } from '@clinmesh/contracts/model-pricing'
-import { sambertVoiceIdSchema, type SambertVoiceId } from './infrastructure/voice/bailian-voices.ts'
+import { sambertVoiceIdSchema } from './infrastructure/voice/bailian-voices.ts'
+import type { ServerVoiceConfig } from './infrastructure/voice/bailian-voice-config.ts'
 import {
   RuntimeAssemblyStore,
   WorldModeBootError,
@@ -215,6 +216,14 @@ const serverEnvironmentSchema = z.object({
     1,
     60_000,
   ),
+  CLINMESH_VOICE_STT_PROVIDER: z.enum(['bailian', 'funasr', 'disabled']).optional(),
+  CLINMESH_VOICE_TTS_PROVIDER: z.enum(['bailian', 'cosyvoice', 'disabled']).optional(),
+  CLINMESH_VOICE_STT_ENDPOINT_ID: z.string().trim().min(1).max(128).optional(),
+  CLINMESH_VOICE_TTS_ENDPOINT_ID: z.string().trim().min(1).max(128).optional(),
+  CLINMESH_VOICE_STT_TOKEN: z.string().trim().min(1).max(512).regex(/^[^\r\n]+$/).optional(),
+  CLINMESH_VOICE_TTS_TOKEN: z.string().trim().min(1).max(512).regex(/^[^\r\n]+$/).optional(),
+  CLINMESH_VOICE_UPSTREAM_TIMEOUT_MS: boundedPositiveIntEnv(30_000, 100, 120_000),
+  CLINMESH_VOICE_FINISH_TIMEOUT_MS: boundedPositiveIntEnv(5_000, 50, 10_000),
   BAILIAN_TOKEN: z.string().trim().min(1).optional(),
   'BAILIAN-TOKEN': z.string().trim().min(1).optional(),
   DASHSCOPE_API_KEY: z.string().trim().min(1).optional(),
@@ -352,12 +361,7 @@ export interface ServerConfig {
     serviceName: string
   }
   trustedOrigins: string[]
-  voice?: {
-    bailianToken?: string
-    bailianWorkspace?: string
-    bailianWsUrl?: string
-    defaultVoice?: SambertVoiceId
-  }
+  voice?: ServerVoiceConfig
   voiceLimits: VoiceRateLimitConfig
   webRoot?: string
 }
@@ -550,7 +554,8 @@ export function readServerConfig(
   const bailianWorkspace = parsed.BAILIAN_WORKSPACE ?? voiceEnvOverrides.BAILIAN_WORKSPACE?.trim()
   const bailianWsUrl = parsed.BAILIAN_VOICE_WS_URL ?? voiceEnvOverrides.BAILIAN_VOICE_WS_URL?.trim()
   const defaultVoice = parsed.BAILIAN_TTS_VOICE
-  const hasVoiceConfig = Boolean(bailianToken || bailianWorkspace || bailianWsUrl || defaultVoice)
+  const hasVoiceConfig = Boolean(bailianToken || bailianWorkspace || bailianWsUrl || defaultVoice
+    || parsed.CLINMESH_VOICE_STT_PROVIDER || parsed.CLINMESH_VOICE_TTS_PROVIDER)
 
   const launchIssuers = parsed.CLINMESH_LAUNCH_ISSUERS === undefined
     ? []
@@ -693,6 +698,14 @@ export function readServerConfig(
     ...(hasVoiceConfig
       ? {
           voice: {
+            sttProvider: parsed.CLINMESH_VOICE_STT_PROVIDER,
+            ttsProvider: parsed.CLINMESH_VOICE_TTS_PROVIDER,
+            sttEndpointId: parsed.CLINMESH_VOICE_STT_ENDPOINT_ID,
+            ttsEndpointId: parsed.CLINMESH_VOICE_TTS_ENDPOINT_ID,
+            sttToken: parsed.CLINMESH_VOICE_STT_TOKEN,
+            ttsToken: parsed.CLINMESH_VOICE_TTS_TOKEN,
+            upstreamTimeoutMs: parsed.CLINMESH_VOICE_UPSTREAM_TIMEOUT_MS,
+            finishTimeoutMs: parsed.CLINMESH_VOICE_FINISH_TIMEOUT_MS,
             ...(bailianToken ? { bailianToken } : {}),
             ...(bailianWorkspace ? { bailianWorkspace } : {}),
             ...(bailianWsUrl ? { bailianWsUrl } : {}),
