@@ -68,9 +68,30 @@ function OrderComposer({ open, onOpenChange, session, admission, diagnosed, medi
 
 export function InpatientOrderDrafts({ session, medications, services, surgeries, locale, disabled = false, surgeryExecutionId }: { session: SessionContext; medications: readonly z.infer<typeof inpatientMedicationSchema>[]; services: readonly z.infer<typeof inpatientServiceSchema>[]; surgeries: z.infer<typeof inpatientSurgerySchema>['executions']; locale: WorkspaceLocale; disabled?: boolean; surgeryExecutionId?: string | undefined }) {
   const controller = useInpatientChangeset(), [insert, setInsert] = useState<MedicationPackageInsertTarget | null>(null), t = (cn: string, en: string) => locale === 'zh-CN' ? cn : en
-  const [reviews, setReviews] = useState<Record<string, NonNullable<OrderDraftRow['estimate']>>>({})
+  const [reviews, setReviews] = useState<Record<string, { estimate: NonNullable<OrderDraftRow['estimate']>; rev: number | null }>>({})
   const drgEnabled = useModuleEnabled('drg-cn', session)
   const estimateReady = useCallback(() => {}, [])
+  const toggleEstimate = async (groupId: string) => {
+    if (reviews[groupId]) {
+      setReviews(current => { const next = { ...current }; delete next[groupId]; return next })
+      return
+    }
+    const generation = crypto.randomUUID()
+    setReviews(current => ({ ...current, [groupId]: { estimate: { generation, stale: false }, rev: null } }))
+    let rev: number | null = null
+    try {
+      const saved = await controller?.flushPendingEdits()
+      if (saved?.groups.some(group => group.groupId === groupId && group.status === 'draft')) rev = saved.rev
+    } catch {}
+    setReviews(current => {
+      const review = current[groupId]
+      if (review?.estimate.generation !== generation) return current
+      const next = { ...current }
+      if (rev === null) delete next[groupId]
+      else next[groupId] = { ...review, rev }
+      return next
+    })
+  }
   const groups = controller?.changeset?.groups.filter(group => group.groupKind === 'inpatient-order' && group.orderAction === 'issue' && group.status === 'draft' && (!surgeryExecutionId || group.payload.surgeryExecutionId === surgeryExecutionId)) ?? []
   if (!groups.length) return null
   return <section aria-label={t('待签批医嘱', 'Pending inpatient orders')} className="flex flex-col gap-3">{groups.map(group => {
@@ -80,7 +101,8 @@ export function InpatientOrderDrafts({ session, medications, services, surgeries
     const isMedication = proposed('kind') === 'medication' || group.agentDrafts.some(draft => draft.fieldPath.endsWith('.doseText'))
     const frequency = inpatientMedicationOrderSchema.shape.frequencyCode.safeParse(proposed('frequencyCode'))
     const route = medicationRouteSchema.safeParse(proposed('routeCode'))
-    const row: OrderDraftRow | undefined = item ? { id: group.groupId, selected: true, pick: medication ? { kind: 'medication', item: medication } : { kind: 'service', item: services.find(service => service.id === item.id)! }, duration: group.payload.duration === 'long' ? 'long' : 'temporary', doseText: typeof group.payload.doseText === 'string' ? group.payload.doseText : '', ...(frequency.success ? { frequencyCode: frequency.data } : {}), ...(route.success ? { routeCode: route.data } : {}), ...(typeof group.payload.doseQuantity === 'number' ? { serviceQuantity: group.payload.doseQuantity } : {}), ...(reviews[group.groupId] ? { estimate: reviews[group.groupId] } : {}) } : undefined
+    const review = reviews[group.groupId]
+    const row: OrderDraftRow | undefined = item ? { id: group.groupId, selected: true, pick: medication ? { kind: 'medication', item: medication } : { kind: 'service', item: services.find(service => service.id === item.id)! }, duration: group.payload.duration === 'long' ? 'long' : 'temporary', doseText: typeof group.payload.doseText === 'string' ? group.payload.doseText : '', ...(frequency.success ? { frequencyCode: frequency.data } : {}), ...(route.success ? { routeCode: route.data } : {}), ...(typeof group.payload.doseQuantity === 'number' ? { serviceQuantity: group.payload.doseQuantity } : {}), ...(review ? { estimate: review.estimate } : {}) } : undefined
     const agentOnly = group.agentDrafts.length > 0 && Object.keys(group.payload).length === 0
     return <section key={group.groupId} aria-label={t(`待签批：${item?.display ?? '医嘱'}`, `Pending: ${item?.display ?? 'order'}`)} data-changeset-row-mode={agentOnly ? 'agent' : 'adopted'} data-changeset-group-id={group.groupId} className={`rounded-md border p-3${agentOnly ? ' border-l-2 border-l-info bg-info/8' : ''}`}>
       <div className="flex items-center justify-between gap-2"><h4 className="text-sm font-medium">{item?.display ?? t('医嘱', 'Order')}</h4>{medication ? <MedicationInsertTriggerButton locale={locale} onOpen={() => setInsert({ title: medication.display, packageInsert: medication.packageInsert })} /> : null}</div>
@@ -101,15 +123,10 @@ export function InpatientOrderDrafts({ session, medications, services, surgeries
         { key: 'reason', label: isMedication ? t('给药说明', 'Instructions') : t('医嘱说明', 'Order note') },
         ...(surgeries.length > 0 ? [{ key: 'surgeryExecutionId', label: t('术后医嘱关联手术', 'Postoperative procedure'), options: [{ value: '', label: t('不关联', 'None') }, ...surgeries.map(surgery => ({ value: surgery.id, label: surgery.actualProcedure.coding.display }))] }] : []),
       ]} />
-      {drgEnabled && row && orderSelection(row) ? <Button size="sm" variant="outline" disabled={disabled} onClick={() => setReviews(current => {
-        const next = { ...current }
-        if (next[group.groupId]) delete next[group.groupId]
-        else next[group.groupId] = { generation: crypto.randomUUID(), stale: false }
-        return next
-      })}>{reviews[group.groupId] ? t('收起费用预计', 'Hide estimate') : t('费用预计', 'Estimate charges')}</Button> : null}
-      {drgEnabled && row?.estimate ? <InpatientOrderRowEstimate row={row} session={session} admissionId={controller?.changeset?.subjectId ?? ''} locale={locale} enabled={!disabled} onReady={estimateReady} onUpdate={(id, patch) => {
+      {drgEnabled && row && orderSelection(row) ? <Button size="sm" variant="outline" disabled={disabled} onClick={() => { void toggleEstimate(group.groupId) }}>{review ? t('收起费用预计', 'Hide estimate') : t('费用预计', 'Estimate charges')}</Button> : null}
+      {drgEnabled && row?.estimate && review?.rev != null && (controller?.changeset?.rev ?? 0) >= review.rev ? <InpatientOrderRowEstimate row={row} session={session} admissionId={controller?.changeset?.subjectId ?? ''} locale={locale} enabled={!disabled} onReady={estimateReady} onUpdate={(id, patch) => {
         if (!patch.estimate) return false
-        setReviews(current => ({ ...current, [id]: patch.estimate! }))
+        setReviews(current => current[id] ? { ...current, [id]: { ...current[id], estimate: patch.estimate! } } : current)
         return true
       }} /> : null}
     </section>

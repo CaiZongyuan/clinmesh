@@ -1,3 +1,4 @@
+import { editClinicalChangesetRequestSchema } from '@clinmesh/contracts/clinical-proposal'
 import { finishInpatientDraftSelection } from './inpatient-changeset.fixture.ts'
 import { openInpatientDrgTools, openInpatientDisclosure, selectInpatientStage } from './inpatient-ui.ts'
 import { inpatientFullCatalogSchema, inpatientFullClinicalSchema } from '@clinmesh/contracts/inpatient-clinical'
@@ -114,6 +115,17 @@ test('当前医嘱草稿隔离迟到评估，取消不签发，重新审阅后�
   await page.getByRole('button', { name: '开立医嘱', exact: true }).click()
   await page.getByLabel('医嘱项目', { exact: true }).fill(medication.display)
   await page.getByRole('region', { name: '医嘱项目候选', exact: true }).getByRole('button', { name: `选择${medication.display}`, exact: true }).click()
+  let releaseSave!: () => void, saveStarted!: () => void
+  const saveHeld = new Promise<void>(resolve => { releaseSave = resolve })
+  const saveEntered = new Promise<void>(resolve => { saveStarted = resolve })
+  await page.route('**/api/his/v1/clinical-changesets/actions/edit', async route => {
+    const { input } = editClinicalChangesetRequestSchema.parse(route.request().postDataJSON())
+    if (input.edits.some(edit => edit.operations?.some(operation => operation.kind === 'set' && operation.fieldPath === 'inpatientOrder.doseText' && operation.value === `1${medication.unit}`))) {
+      saveStarted()
+      await saveHeld
+    }
+    await route.continue()
+  })
   await page.getByLabel('每次剂量', { exact: true }).fill(`1${medication.unit}`)
   let release!: () => void
   const held = new Promise<void>(resolve => { release = resolve })
@@ -130,6 +142,9 @@ test('当前医嘱草稿隔离迟到评估，取消不签发，重新审阅后�
   })
   try {
     await page.getByRole('button', { name: '费用预计', exact: true }).click()
+    await saveEntered
+    expect(inputs).toHaveLength(0)
+    releaseSave()
     await expect.poll(() => inputs.length).toBe(1)
     await page.getByRole('region', { name: `待签批：${medication.display}`, exact: true }).getByRole('button', { name: '丢弃草稿', exact: true }).click()
     await page.getByLabel('医嘱项目', { exact: true }).fill(service.display)
@@ -140,7 +155,7 @@ test('当前医嘱草稿隔离迟到评估，取消不签发，重新审阅后�
     release()
     await expect(simulation).toContainText(`预计总额 ¥0.00 → ${money(service.priceFen)}`)
     expect(inputs[0]!.services).toEqual([])
-    expect(inputs[0]!.medications[0]).toMatchObject({ doseText: medication.doses[0]!.doseText, doseQuantity: 1 })
+    expect(inputs[0]!.medications[0]).toMatchObject({ doseText: `1${medication.unit}`, doseQuantity: 1 })
     expect(inputs.at(-1)!.medications).toEqual([])
     await expect(simulation).toContainText('支付参考 RA15 · ¥3,000.00')
     await page.getByRole('button', { name: '收起费用预计', exact: true }).click()
@@ -152,6 +167,7 @@ test('当前医嘱草稿隔离迟到评估，取消不签发，重新审阅后�
     await finishInpatientDraftSelection(page, 1)
     await expect.poll(async () => inpatientFullClinicalSchema.parse(await (await s.api.get(`${s.path}/clinical`)).json()).orders.length).toBe(1)
   } finally {
+    releaseSave()
     release()
     await page.unrouteAll({ behavior: 'wait' })
   }
