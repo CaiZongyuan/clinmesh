@@ -197,18 +197,14 @@ class RepositoryExamAudit {
   }
 
   #countPackDataJsonFiles(effectivePacks: readonly EffectiveDiseasePack[]): number {
-    const fallbackRoot = resolveServerPackageAsset('disease-packs')
     const seenPackIds = new Set<string>()
     let totalFiles = 0
     for (const effective of effectivePacks) {
       const packId = effective.pack.manifest.id
       if (seenPackIds.has(packId)) continue
       seenPackIds.add(packId)
-      const rootPackDir = resolve(this.#sourceScanRoot, 'apps/server/disease-packs', packId)
-      const targetDir = existsSync(rootPackDir) ? rootPackDir : resolve(fallbackRoot, packId)
-      if (existsSync(targetDir)) {
-        totalFiles += globSync('**/*.json', { cwd: targetDir }).length
-      }
+      const artifact = this.#diseasePacks.registry.getArtifact(packId, effective.pack.manifest.version)
+      totalFiles += [...artifact.files.keys()].filter(path => path.endsWith('.json')).length
     }
     return totalFiles
   }
@@ -314,9 +310,7 @@ class RepositoryExamAudit {
 
 export async function runRepositoryDiseasePackExam(service: DiseasePackExamService, context: ActorContext, rawInput: unknown, options: RepositoryExamOptions = {}) {
   const input = adminDiseasePackExamRunInputSchema.parse(rawInput ?? {})
-  const artifact = await service.runExamSuite(context, input)
-  const registry = service.evaluationRegistry(input)
-  const packs = input.packId === undefined ? registry.listEffective() : [registry.getEffective(input.packId, input.packVersion)]
+  const { response: artifact, registry, packs } = await service.runExamSuiteWithCandidates(context, input)
   const audit = new RepositoryExamAudit(registry, { ...options, baselineProvider: options.baselineProvider ?? service.repositoryBaselineProvider })
   const { migrationCheck, packAdditionAudit, passed } = await audit.inspect(packs, input.packId)
   const sources = service.measureRepositorySources(artifact.report.generatedAt)

@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { cpSync } from 'node:fs'
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join, relative, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { clinicalFactLedgerSchema } from '@clinmesh/contracts/clinical-fact-ledger'
 import { clinicalPromptBundleSchema } from '@clinmesh/contracts/clinical-prompt-cards'
@@ -24,6 +25,7 @@ import { createCaseSimulationGoldenBaselineProvider } from '../src/modules/case-
 import {
   ClinicalEvidenceRepository,
   DiseasePackExamService,
+  readDiseasePackDirectory,
   type DiseasePackExamReadPort,
 } from '../src/modules/clinical-evidence/index.ts'
 import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
@@ -116,7 +118,7 @@ describe('DSAP Exam Runner, 8 Public Traps, 5-Layer Attribution, Activation Gate
     }
   })
 
-  async function setupFixture(options: { withSyntheticPack?: boolean } = {}) {
+  async function setupFixture(options: { withSyntheticPack?: boolean; packDirRoot?: string } = {}) {
     const prepared = await preparePciPaymentDrgFixture()
     cleanups.push(() => rm(prepared.directory, { recursive: true, force: true }))
     prepared.options.registeredClinicianReviewers = [{
@@ -128,7 +130,7 @@ describe('DSAP Exam Runner, 8 Public Traps, 5-Layer Attribution, Activation Gate
     if (options.withSyntheticPack) {
       prepared.options.diseasePackDirs = [SYNTHETIC_PACK_DIR]
     }
-    prepared.options.diseasePackDirRoot = tmpdir()
+    prepared.options.diseasePackDirRoot = options.packDirRoot ?? tmpdir()
     const fixture = await createPciPaymentDrgFixture(prepared)
     cleanups.push(() => fixture.runtime.close())
     return { fixture, prepared }
@@ -685,6 +687,90 @@ describe('DSAP Exam Runner, 8 Public Traps, 5-Layer Attribution, Activation Gate
     cleanups.push(() => fixture3.runtime.close())
     const catalogAfterTamper = await fixture3.read('doctor', '/api/his/v1/catalogs/disease-packs', diseasePackCatalogListSchema)
     expect(catalogAfterTamper.items.find(i => i.id === 'synthetic-draft-restart')).toBeUndefined()
+  })
+
+  async function setupRepositoryCandidate() {
+    const temporaryRoot = resolve(process.cwd(), '.data')
+    await mkdir(temporaryRoot, { recursive: true })
+    const directory = await mkdtemp(join(temporaryRoot, 'issue-839-repository-path-'))
+    cleanups.push(() => rm(directory, { recursive: true, force: true }))
+    const packDir = relative(process.cwd(), join(directory, 'candidate'))
+    const packDirRoot = join(directory, 'allowed')
+    const candidateDir = resolve(packDirRoot, packDir)
+    await cp(resolve(import.meta.dirname, '../disease-packs/t2dm-renal-care'), candidateDir, { recursive: true })
+    await rm(join(candidateDir, 'data/pre-visit-questions.json'))
+    await recomputeDirChecksums(candidateDir)
+    const { fixture } = await setupFixture({ packDirRoot })
+    const cookie = await fixture.login('admin')
+    const actor = await fixture.runtime.identity.resolveRequestActor(new Headers({ cookie, [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-administrator' }), 'POST', '/api/his/v1/admin/disease-packs/exam/run')
+    return { fixture, actor, candidateDir, shadowDir: resolve(process.cwd(), packDir), packDir, packDirRoot }
+  }
+
+  it('仓库考卷接受相对配置包根目录的路径，并审计同一候选制品', async () => {
+    const { fixture, actor, candidateDir, packDir } = await setupRepositoryCandidate()
+    const candidate = readDiseasePackDirectory(candidateDir)
+    const result = await runRepositoryDiseasePackExam(fixture.runtime.workflow.diseasePackExam, actor, { packDir, packId: 't2dm-renal-care' })
+    expect(result.passed).toBe(true)
+    expect(result.report.artifacts).toEqual([{ packId: candidate.manifest.id, packVersion: candidate.manifest.version, contentHash: candidate.contentHash }])
+    expect(result.report.packAdditionAudit.addedEntriesCount.examCases).toBe(candidate.pack.examSuite.cases.length)
+    expect(result.report.packAdditionAudit.packDataFileCount).toBe(candidate.files.size)
+    expect(result.report.checks).toMatchObject({ sourceAudit: 'executed', officialOperatorLocks: 'executed', frozenBaseline: 'executed' })
+    expect(result.report.migrationDiffCount).toBe(0)
+  })
+
+  it('工作目录存在同名干扰制品时仍审计包根目录下已运行的候选', async () => {
+    const { fixture, actor, candidateDir, shadowDir, packDir } = await setupRepositoryCandidate()
+    await cp(candidateDir, shadowDir, { recursive: true })
+    await recomputeDirChecksums(shadowDir, raw => {
+      const suite = raw.examSuite as { cases: Array<{ sourceCaseId?: string }> }
+      suite.cases[0]!.sourceCaseId = 'not-a-repository-case'
+    })
+    const candidate = readDiseasePackDirectory(candidateDir)
+    expect(readDiseasePackDirectory(shadowDir).contentHash).not.toBe(candidate.contentHash)
+    const result = await runRepositoryDiseasePackExam(fixture.runtime.workflow.diseasePackExam, actor, { packDir, packId: 't2dm-renal-care' })
+    expect(result.passed).toBe(true)
+    expect(result.report.artifacts).toEqual([{ packId: candidate.manifest.id, packVersion: candidate.manifest.version, contentHash: candidate.contentHash }])
+    expect(result.report.packAdditionAudit.addedEntriesCount.examCases).toBe(candidate.pack.examSuite.cases.length)
+  })
+
+  it('候选目录在考卷运行期间被替换后，仓库审计仍使用考卷的字节快照', async () => {
+    const { fixture, actor, candidateDir, shadowDir, packDirRoot } = await setupRepositoryCandidate()
+    await cp(candidateDir, shadowDir, { recursive: true })
+    await recomputeDirChecksums(shadowDir, raw => {
+      const suite = raw.examSuite as { cases: Array<{ sourceCaseId?: string }> }
+      suite.cases[0]!.sourceCaseId = 'not-a-repository-case'
+    })
+    const candidate = readDiseasePackDirectory(candidateDir)
+    let replaced = false
+    const service = new DiseasePackExamService({
+      commands: new CommandExecutor(fixture.runtime.database, fixture.runtime.fhir),
+      diseasePacks: fixture.runtime.diseasePacks,
+      baselineProvider: createCaseSimulationGoldenBaselineProvider(createClinMeshRuntime),
+      examScorer: fixture.runtime.workflow.diseasePackExam.attachedExamScorer!,
+      packDirRoot, tokenSecret: 'synthetic-exam-secret',
+      createExamHarness(options) {
+        const harness = createEphemeralExamHarness(options)
+        if (!replaced) {
+          cpSync(shadowDir, candidateDir, { recursive: true })
+          replaced = true
+        }
+        return harness
+      },
+    })
+    const result = await runRepositoryDiseasePackExam(service, actor, { packDir: candidateDir, packId: 't2dm-renal-care' })
+    expect(replaced).toBe(true)
+    expect(readDiseasePackDirectory(candidateDir).contentHash).not.toBe(candidate.contentHash)
+    expect(result.passed).toBe(true)
+    expect(result.report.artifacts).toEqual([{ packId: candidate.manifest.id, packVersion: candidate.manifest.version, contentHash: candidate.contentHash }])
+  })
+
+  it('仓库考卷拒绝包根目录之外的相对路径和绝对路径', async () => {
+    const { fixture, actor, candidateDir, shadowDir, packDirRoot } = await setupRepositoryCandidate()
+    await cp(candidateDir, shadowDir, { recursive: true })
+    for (const packDir of [relative(packDirRoot, shadowDir), shadowDir]) {
+      await expect(runRepositoryDiseasePackExam(fixture.runtime.workflow.diseasePackExam, actor, { packDir, packId: 't2dm-renal-care' }))
+        .rejects.toMatchObject({ code: 'PACK_DIR_NOT_ALLOWED', status: 400 })
+    }
   })
 
   it('仓库检查缺少冻结基线运行器时明确失败，并标为未运行', async () => {

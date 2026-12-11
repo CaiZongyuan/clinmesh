@@ -551,7 +551,7 @@ export class DiseasePackExamService {
     }
 
     if (uncached.length > 0) {
-      const registry = this.evaluationRegistry({})
+      const registry = this.#evaluationRegistry({})
       let examNowMs = Math.max(this.#now().getTime(), Date.parse('2026-01-02T00:00:00.000Z'))
       for (const effective of uncached) {
         for (const snapshot of effective.pack.knowledgeSnapshots ?? []) {
@@ -674,10 +674,15 @@ export class DiseasePackExamService {
   }
 
   async runExamSuite(context: ActorContext, rawInput: unknown): Promise<DsapExamRunResponse> {
+    const { response } = await this.runExamSuiteWithCandidates(context, rawInput)
+    return response
+  }
+
+  async runExamSuiteWithCandidates(context: ActorContext, rawInput: unknown) {
     const input = adminDiseasePackExamRunInputSchema.parse(rawInput ?? {})
     if (context.roleCode !== 'administrator') throw new DiseasePackRuntimeError('ROLE_NOT_ALLOWED', '仅管理员可运行专病包考卷', 403)
     try {
-      const registry = this.evaluationRegistry({ ...input, packDir: this.#allowedPackDir(input.packDir) })
+      const registry = this.#evaluationRegistry({ ...input, packDir: this.#allowedPackDir(input.packDir) })
       const targets = input.packId === undefined ? registry.listEffective() : [registry.getEffective(input.packId, input.packVersion)]
       if (targets.length === 0) throw new DiseasePackRuntimeError('PACK_EXAM_FAILED', '没有可验证的候选制品', 422)
       const asOf = input.asOf ?? this.#now().toISOString()
@@ -693,7 +698,7 @@ export class DiseasePackExamService {
         inspectedSourceSystems: results.flatMap(result => result.report.sourceSystemAgnostic.inspectedSourceSystems),
       })
       this.#commands.auditRead(context, 'admin.disease-packs.exam.run', { packId: input.packId ?? null, packVersion: input.packVersion ?? null, passed: response.passed }, 'success')
-      return response
+      return { response, registry, packs: targets }
     } catch (error) {
       try {
         this.#commands.auditRead(context, 'admin.disease-packs.exam.run', { packId: input.packId ?? null }, 'failed')
@@ -736,7 +741,7 @@ export class DiseasePackExamService {
       return replayed.data
     }
 
-    const registry = this.evaluationRegistry({
+    const registry = this.#evaluationRegistry({
       packDir: input.packDir,
       packId: input.packId,
     })
@@ -870,7 +875,7 @@ export class DiseasePackExamService {
     return resolved
   }
 
-  evaluationRegistry(input: {
+  #evaluationRegistry(input: {
     packDir?: string | undefined
     packId?: string | undefined
   }): DiseasePackRegistry {
