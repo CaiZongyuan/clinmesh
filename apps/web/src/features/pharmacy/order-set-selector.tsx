@@ -190,7 +190,7 @@ function OrderSetRiskNote({ card, locale, risks }: { card: ClinicalPromptCard; l
     <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
       <PackSourceTag titleZh={card.source.label} />
       <span className="min-w-0 flex-1 break-words">{card.detail}</span>
-      {open ? null : <Button onClick={() => setOpen(true)} size="sm" type="button" variant="ghost">{zh ? '不采纳' : 'Dismiss'}</Button>}
+      {open ? null : <Button aria-expanded={open} onClick={() => setOpen(true)} size="sm" type="button" variant="ghost">{zh ? '不采纳' : 'Dismiss'}</Button>}
     </div>
     {open ? <PackDismissForm dismiss={dismiss} locale={locale} onCancel={() => setOpen(false)} target={{ cardId: card.cardId, packId: card.packId ?? null }} timing="order-draft-select" /> : null}
   </div>

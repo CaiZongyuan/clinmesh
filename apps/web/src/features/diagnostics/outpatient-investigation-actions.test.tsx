@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { clinmeshUiAgentBridge as bridge } from '../../shell/ui-agent-bridge.ts'
 import { doctorCaseDetailSchema, imagingRequestSchema, pathologyRequestSchema, type SessionContext } from '@clinmesh/contracts/his'
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -645,4 +646,29 @@ it.each([{ pathology: false, retry: false }, { pathology: true, retry: false }, 
   await waitFor(() => expect(screen.getByRole('region', { name: `${label}申请逐项结果` }).textContent).toContain('成功 1/1'))
   expect(api.posts.map(item => item.id)).toEqual(['request-1', 'request-2', 'request-3'])
   expect(new Set(api.posts.map(item => item.key)).size).toBe(3)
+})
+
+it.each([false, true])('W3-12 门诊行内与批量取消／重试均不能被助手激活（重试=%s）', async retry => {
+  const api = server(false, 2, retry), user = userEvent.setup()
+  api.controls.lossSecond = false
+  mount()
+  const label = retry ? '重试' : '取消'
+  const inline = await screen.findByRole('button', { name: `${label}：合成胸片1` })
+  bridge.setConfirmPolicy('allow')
+  const denied = await bridge.act({ steps: [{ ref: inline.getAttribute('aria-label')!, action: 'press' }] })
+  expect(denied.result.ok).toBe(false)
+  expect(inline.getAttribute('data-agent-highlight')).toBe('true')
+  expect(screen.queryByRole('dialog')).toBeNull()
+  await enterSelection(user, retry ? 'retry' : 'cancel')
+  await user.click(screen.getByRole('button', { name: `全选本页可${label}申请` }))
+  const bulk = screen.getByRole('button', { name: `集中${label}申请` })
+  const batch = await bridge.act({ steps: [{ ref: bulk.textContent!, action: 'press' }] })
+  expect(batch.result.ok).toBe(false)
+  expect(api.posts).toEqual([])
+  await user.click(bulk)
+  const confirm = within(screen.getByRole('dialog')).getByRole('button', { name: retry ? '确认重试申请' : '确认取消申请' })
+  expect((await bridge.act({ steps: [{ ref: confirm.textContent!, action: 'press' }] })).result.ok).toBe(false)
+  expect(api.posts).toEqual([])
+  await user.click(confirm)
+  await waitFor(() => expect(api.posts).toHaveLength(2))
 })

@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { elementOf } from '@clinmesh/ui/lib/ui-sdk-bridge'
+import { clinmeshUiAgentBridge as bridge } from '../../shell/ui-agent-bridge.ts'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -315,4 +317,27 @@ it('同住院两项独立保留大整数 FHIR 版本，不跨患者或跨就诊�
   expect(s.posts.map(post => post.input.taskVersion)).toEqual(['9007199254740993', '9007199254740993'])
   expect(s.posts.every(post => post.path.includes('/admissions/admission-1/'))).toBe(true)
   expect(s.read().laboratoryRequests.map(item => item.taskVersion)).toEqual(['9007199254740994', '9007199254740994'])
+})
+
+it.each([false, true])('W3-12 住院行内与批量取消／重试均不能被助手激活（重试=%s）', async retry => {
+  const state = fixture(2), user = userEvent.setup()
+  if (retry) state.update({ ...state.read(), laboratoryRequests: state.read().laboratoryRequests.map(item => ({ ...item, status: 'generation-failed', generationError: { code: 'PROVIDER_UNAVAILABLE', message: '暂不可用' } })) })
+  state.mount()
+  const inline = (await screen.findAllByRole('button', { name: retry ? '重试' : '取消申请' }))[0]!
+  bridge.setConfirmPolicy('allow')
+  const inlineRef = bridge.snapshot().find(entry => elementOf(entry.ref) === inline)?.ref
+  expect(inlineRef).toBeDefined()
+  expect((await bridge.act({ steps: [{ ref: inlineRef!, action: 'press' }] })).result.ok).toBe(false)
+  expect(inline.getAttribute('data-agent-highlight')).toBe('true')
+  expect(screen.queryByRole('dialog')).toBeNull()
+  await selectAll(user, retry ? 'retry' : 'cancel')
+  const bulk = screen.getByRole('button', { name: retry ? '集中重新生成' : '集中取消申请' })
+  expect((await bridge.act({ steps: [{ ref: bulk.textContent!, action: 'press' }] })).result.ok).toBe(false)
+  expect(state.posts).toEqual([])
+  const dialog = await openConfirmation(user, retry ? 'retry' : 'cancel')
+  const confirmButton = within(dialog).getByRole('button', { name: retry ? '确认重新生成' : '确认取消申请' })
+  expect((await bridge.act({ steps: [{ ref: confirmButton.textContent!, action: 'press' }] })).result.ok).toBe(false)
+  expect(state.posts).toEqual([])
+  await user.click(confirmButton)
+  await waitFor(() => expect(state.posts).toHaveLength(2))
 })

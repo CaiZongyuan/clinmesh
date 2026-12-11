@@ -143,7 +143,7 @@ export function InpatientDrgReviewPanel({ admission, session, locale, write, act
       </div><DialogFooter><DialogClose render={<Button type="button" variant="outline" />}>{t('关闭', 'Close')}</DialogClose></DialogFooter>
     </DialogContent>
   </Dialog> : null
-  const confirmAllButton = canConfirmAll ? <Button type="button" variant={showPrimaryAction ? 'default' : 'outline'} size="sm" disabled={batching || write.blocked || ownTodos.some(todo => !noteFor(todo).trim())} onClick={() => { void confirmAll() }}>{batching ? t('正在逐项确认', 'Confirming each task') : t('一次全部确认', 'Confirm all')}</Button> : null
+  const confirmAllButton = canConfirmAll ? <Button data-agent-responsibility="" type="button" variant={showPrimaryAction ? 'default' : 'outline'} size="sm" disabled={batching || write.blocked || ownTodos.some(todo => !noteFor(todo).trim())} onClick={() => { void confirmAll() }}>{batching ? t('正在逐项确认', 'Confirming each task') : t('一次全部确认', 'Confirm all')}</Button> : null
   const pendingLabel = ownTodos.length > 0 ? t(`${ownTodos.length} 项待你确认`, `${ownTodos.length} to confirm`)
     : openTodos.length > 0 ? t(`${openTodos.length} 项待处理`, `${openTodos.length} pending`)
       : data?.missing.length ? t('核查不完整', 'Review incomplete') : data?.todos.length ? t('已全部确认', 'All confirmed') : t('无待核查差异', 'No review findings')
@@ -208,7 +208,7 @@ export function InpatientDrgReviewPanel({ admission, session, locale, write, act
             {compactClinical && actionable ? <Button type="button" size="sm" variant="ghost" className="px-2 text-xs" aria-label={`${t('修改处理说明', 'Edit disposition note')} ${todo.display}`} aria-expanded={editingTodo === todo.id} onClick={() => setEditingTodo(editingTodo === todo.id ? null : todo.id)}>{t('修改说明', 'Edit note')}</Button> : null}
             {actionable ? <>
               <Button type="button" variant="ghost" size="sm" className={compactClinical ? 'px-2 text-xs' : undefined} disabled={batching || write.blocked || !note.trim()} onClick={() => { void act(todo.id, 'in-progress') }}>{doctor ? t('需要跟进', 'Follow up') : t('标记处理中', 'Start processing')}</Button>
-              <Button type="button" variant="outline" size="sm" className={compactClinical ? 'px-2 text-xs' : undefined} disabled={batching || write.blocked || !note.trim()} onClick={() => { void act(todo.id, 'dismiss') }}>{doctor ? t('按此说明确认', 'Confirm this note') : t('人工判断无需处理', 'Dismiss with reason')}</Button>
+              <Button data-agent-responsibility="" type="button" variant="outline" size="sm" className={compactClinical ? 'px-2 text-xs' : undefined} disabled={batching || write.blocked || !note.trim()} onClick={() => { void act(todo.id, 'dismiss') }}>{doctor ? t('按此说明确认', 'Confirm this note') : t('人工判断无需处理', 'Dismiss with reason')}</Button>
               {!compact ? recheck : null}
             </> : null}
           </div> : null}
@@ -221,7 +221,7 @@ export function InpatientDrgReviewPanel({ admission, session, locale, write, act
       {data.handedOver ? <p>{t('本轮已交接：', 'Handoff completed: ')}{data.handedOver.note}</p> : !readonly && data.status === 'frozen' && ['inpatient-doctor', 'medical-records'].includes(session.actor.roleCode) ? <>
         <Field><FieldLabel htmlFor={`drg-handoff-${admission.id}`}>{t('本轮交接说明', 'Handoff note')}</FieldLabel><Input id={`drg-handoff-${admission.id}`} value={handoff} onChange={event => setHandoff(event.target.value)} maxLength={2000} /></Field>
         <p>{t('交接保留未解决待办的负责岗位，不自动解决问题，也不恢复临床分析。', 'Handoff retains responsibility for unresolved tasks and does not restart analysis.')}</p>
-        <Button disabled={write.blocked || !handoff.trim()} onClick={() => write.mutation.mutate({ operation: 'inpatient.drg.review.handoff', input: { admissionId: admission.id, expectedVersion: data.version, note: handoff.trim() } }, { onSuccess: () => { void review.refetch() } })}>{t('确认交接并保留未解决责任', 'Confirm handoff and unresolved responsibility')}</Button>
+        <Button data-agent-responsibility="" disabled={write.blocked || !handoff.trim()} onClick={() => write.mutation.mutate({ operation: 'inpatient.drg.review.handoff', input: { admissionId: admission.id, expectedVersion: data.version, note: handoff.trim() } }, { onSuccess: () => { void review.refetch() } })}>{t('确认交接并保留未解决责任', 'Confirm handoff and unresolved responsibility')}</Button>
       </> : null}
     </> : null}
   </section>

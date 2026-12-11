@@ -791,7 +791,7 @@ export function PrescriptionPage({
       {noMedSaveFailedRef.current ? <div className="flex flex-col gap-2">
         <p role="alert" className="text-sm text-destructive">{zh ? '说明尚未保存，本地输入已保留。请核对已保存内容后重试；保存成功前不能签批。' : 'Your local rationale is preserved. Review the saved content and retry before signing.'}</p>
         <p className="whitespace-pre-wrap text-sm">{zh ? '已保存说明：' : 'Saved rationale: '}{serverNoMedReason ?? (zh ? '空' : 'Empty')}</p>
-        <Button type="button" size="sm" variant="outline" disabled={mutationPending} onClick={() => { if (noMedEditRef.current !== undefined) void flushNoMedReason(noMedEditRef.current.value, undefined, true) }}>{zh ? (editError instanceof ApiClientError && editError.status === 409 ? '核对后重试保存' : '重试保存') : 'Retry save'}</Button>
+        <Button data-agent-responsibility="" type="button" size="sm" variant="outline" disabled={mutationPending} onClick={() => { if (noMedEditRef.current !== undefined) void flushNoMedReason(noMedEditRef.current.value, undefined, true) }}>{zh ? (editError instanceof ApiClientError && editError.status === 409 ? '核对后重试保存' : '重试保存') : 'Retry save'}</Button>
       </div> : null}
       {readOnly ? null : <OutpatientOrderGateGuidance gate={orderGate} locale={locale} />}
     </section>
@@ -832,7 +832,7 @@ export function PrescriptionPage({
                 {zh ? '添加药品' : 'Add medication'}
               </Button>
               {adoptedItems.length > 0 ? (
-                <Button
+                <Button data-agent-responsibility=""
                   disabled={mutationPending}
                   onClick={() => { void runEdits([{ groupKind: 'prescription-sheet', action: 'discard-group' }]) }}
                   size="sm"
@@ -888,7 +888,7 @@ export function PrescriptionPage({
                       return (
                         <div className="flex min-w-0 items-start justify-between gap-2 text-sm" key={item.rowId}>
                           <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                            <Button
+                            <Button data-agent-responsibility=""
                               aria-label={`${zh ? '编辑待签批药品' : 'Edit pending medicine'} ${label}`}
                               className="h-auto min-w-0 justify-start whitespace-normal text-left"
                               disabled={mutationPending || !catalogById.has(item.catalogItemId) && lookupReferenceProduct(item.catalogItemId) === undefined}
@@ -905,7 +905,7 @@ export function PrescriptionPage({
                               locale={locale}
                               onOpen={() => openInsert(insertTargetFor(item.catalogItemId, refProd))}
                             />
-                            <Button
+                            <Button data-agent-responsibility=""
                               aria-label={`${zh ? '移除待签批药品' : 'Remove pending medicine'} ${label}`}
                               disabled={mutationPending}
                               onClick={() => {
@@ -935,7 +935,7 @@ export function PrescriptionPage({
 
   const pendingPrescriptionSection = mode !== 'prescription' || noMedicationConclusion !== undefined ? null : (
     <section aria-label={zh ? '待签批处方清单' : 'Pending prescription items'} className="flex min-w-0 flex-col gap-2.5">
-      {resolvedReferences.error === null ? null : <Alert variant="destructive"><AlertDescription>{zh ? '药品资料读取失败，请重试后核对。' : 'Medication details could not be loaded.'}<Button type="button" size="xs" variant="outline" onClick={resolvedReferences.retry}>{zh ? '重试读取药品资料' : 'Retry medication details'}</Button></AlertDescription></Alert>}
+      {resolvedReferences.error === null ? null : <Alert variant="destructive"><AlertDescription>{zh ? '药品资料读取失败，请重试后核对。' : 'Medication details could not be loaded.'}<Button data-agent-responsibility="" type="button" size="xs" variant="outline" onClick={resolvedReferences.retry}>{zh ? '重试读取药品资料' : 'Retry medication details'}</Button></AlertDescription></Alert>}
       {!readOnly && rxGroup !== undefined && rxUnadoptedCount > 0 ? (
         <SectionDraftToolbar
           disabled={readOnly}

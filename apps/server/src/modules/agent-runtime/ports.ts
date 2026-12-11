@@ -122,9 +122,7 @@ export interface DelegatedHisSessionContext {
   readonly patientId?: string | null
 }
 
-export interface EphemeralHisAuthContext {
-  readonly cookie?: string
-  readonly authorization?: string
+export interface AssistantSessionScope {
   readonly origin: string
   readonly practitionerRoleId?: string
   readonly roleCode: string
@@ -151,7 +149,7 @@ export interface AgentScopeResolverPort {
     caseId: string | null
   }): ResolvedPatientScope
   assertBoundPatientScopeForOperation(
-    auth: EphemeralHisAuthContext,
+    auth: AssistantSessionScope,
     operationId: string | undefined,
     rawArgs: unknown,
   ): void

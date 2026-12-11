@@ -147,11 +147,11 @@ function InpatientClinicalContent({ admission, investigations, session, locale, 
       <InpatientPrimaryAction stage="orders" priority={-10}><WorkspaceActionBar
         action={<div className="flex flex-wrap items-center gap-2">
           {(surgery.data?.executions.length ?? 0) > 0 ? (
-            <Button variant="outline" disabled={admission.status !== 'admitted' || admission.recordStatus === 'archived'} onClick={() => setPostopComposing(true)}>
+            <Button aria-haspopup="dialog" variant="outline" disabled={admission.status !== 'admitted' || admission.recordStatus === 'archived'} onClick={() => setPostopComposing(true)}>
               {t('开立术后医嘱', 'Issue postoperative orders')}
             </Button>
           ) : null}
-          <Button disabled={admission.status !== 'admitted' || admission.recordStatus === 'archived'} onClick={() => setComposing(true)}>{t('开立医嘱', 'Issue order')}</Button>
+          <Button aria-haspopup="dialog" disabled={admission.status !== 'admitted' || admission.recordStatus === 'archived'} onClick={() => setComposing(true)}>{t('开立医嘱', 'Issue order')}</Button>
         </div>} /></InpatientPrimaryAction>
       {data ? <InpatientOrderComposer key={`${session.user.id}:${scope.join(':')}:${admission.id}`} open={composing && active} onOpenChange={setComposing} active={active} session={session} admission={admission} diagnosed={diagnosed}
         medications={catalog.data?.medications ?? []} services={catalog.data?.services ?? []} surgeries={surgery.data?.executions ?? []} locale={locale} write={write} loading={catalog.isPending} catalogError={catalog.error} onReload={() => void catalog.refetch()} /> : null}

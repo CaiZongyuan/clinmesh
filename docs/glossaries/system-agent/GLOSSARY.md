@@ -91,8 +91,12 @@ _Avoid_: DOM, backend state, Command
 _Avoid_: Committed record, Command, Proposal receipt
 
 **UI Confirmation**:
-人类在 **Workspace Surface** 的目标临床控件原位对 **Clinician Assistant** 发起的高风险界面动作作出的显式批准。拒绝可在侧栏或原位触发，但批准必须在原位核对业务内容后点击；它保护界面到正式业务提交的人机交接边界，不等同于后端签发给受限客户端的一次性 **Approval Grant**。
-_Avoid_: Approval Grant, auto-submit, silent click, chat-box blind approve
+人类在 **Workspace Surface** 核对内容后亲自激活责任控件的行为。**Clinician Assistant** 只能定位与说明，不能在收到批准后代点。非临床审批同样由人操作，它不等同于后端 **Approval Grant**。
+_Avoid_: auto-submit, silent click, chat-box clinical approve
+
+**Responsibility Control**:
+需要人类承担提交、签署、确认、作废、发送或检查取消／重试责任的页面控件。设计系统声明标记，桥接层检查实际目标及祖先并拒绝智能体激活；它不创建另一套 **Clinical Risk Tier**，也不限制导航、搜索或打开入口。
+_Avoid_: risk level, approvable agent click
 
 **Clinical Risk Tier**:
 跨越 **Workspace Surface** 与后端 **Command** 的唯一业务风险分级标准，区分只读观察（`read`）、常规可逆或草稿写入（`write`）与产生正式临床责任、不可逆状态跃迁或资金变动的高风险提交（`high-risk-write`）。前后端所有人工确认门禁均以同一风险分级为单一依据。

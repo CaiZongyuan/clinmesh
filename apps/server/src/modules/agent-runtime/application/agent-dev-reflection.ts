@@ -335,8 +335,8 @@ export function createDevReflectionRuntime(config: DevReflectionConfig = {}): De
       category = 'approval-fatigue'
       title = `单轮连续触发 ${telemetry.turnApprovals} 次医生确认弹窗`
       symptom = `本轮连续挂起 ${telemetry.turnApprovals} 次审批卡片，造成反复打断。`
-      rootCause = '多项临床提交被拆分为逐条调用，未合并通过 batch_confirm_clinical_orders 一次确认。'
-      suggestedFix = '将该组合流程纳入 batch_confirm_clinical_orders 或在系统提示词中强化批量提交优先级。'
+      rootCause = '助手尝试反复发起责任操作。'
+      suggestedFix = '临床建议统一经待签批变更提出，由医生在中栏处理。'
     } else if (isRepeatedError) {
       const topCode = telemetry.topErrorCode ?? 'TOOL_ERROR'
       category = topCode.includes('CONFLICT') || topCode.includes('VERSION')

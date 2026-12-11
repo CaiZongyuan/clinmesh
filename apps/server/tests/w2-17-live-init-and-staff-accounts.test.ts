@@ -1134,7 +1134,7 @@ describe('W2-17: live world initialization, boot guards, W2-2 leftover closure, 
           return Response.json({})
         },
       }),
-      getAuthContext: () => ({
+      getSessionScope: () => ({
         cookie: 'better-auth.session_token=synthetic',
         origin: ORIGIN,
         roleCode: 'administrator',

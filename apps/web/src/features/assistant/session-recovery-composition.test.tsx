@@ -63,11 +63,13 @@ it.each(['sidebar', 'chat'] as const)('%s 只读历史隐藏选文、画布与�
   const router = createRouter({ routeTree: root.addChildren([index]), history: createMemoryHistory({ initialEntries: ['/'] }) })
   render(<QueryClientProvider client={queryClient}><RouterProvider router={router} /></QueryClientProvider>)
   const history = await screen.findByText('仍可查阅的合成历史')
-  expect(screen.getByTestId('assistant-preferences-trigger')).toBeTruthy()
+  if (page === 'chat') expect(screen.getByTestId('assistant-preferences-trigger')).toBeTruthy()
+  else expect(screen.queryByTestId('assistant-preferences-trigger')).toBeNull()
   if (page === 'chat') {
     expect(screen.getByRole('button', { name: '/side' })).toBeTruthy()
     expect(screen.getByRole('button', { name: '创建对话分支' })).toBeTruthy()
   }
+  if (page === 'chat') {
   const range = document.createRange()
   range.selectNodeContents(history)
   const selection = window.getSelection()!
@@ -75,8 +77,9 @@ it.each(['sidebar', 'chat'] as const)('%s 只读历史隐藏选文、画布与�
   selection.addRange(range)
   fireEvent.mouseUp(history)
   await screen.findByTestId('assistant-selection-bar')
-  fireEvent.click(screen.getByRole('button', { name: page === 'sidebar' ? '针对选中片段侧边追问' : '侧边追问' }))
+  fireEvent.click(screen.getByRole('button', { name: '侧边追问' }))
   expect(await screen.findByTestId('assistant-side-chat-panel')).toBeTruthy()
+  }
   detail = { ...detail, session: { ...detail.session, recovery: { status: 'unrecoverable', reason: 'reference-missing' } } }
   act(() => {
     queryClient.setQueryData(agentQueryKeys.sessionDetail('asess-824'), detail)
@@ -90,6 +93,7 @@ it.each(['sidebar', 'chat'] as const)('%s 只读历史隐藏选文、画布与�
   expect(screen.queryByRole('button', { name: '/side' })).toBeNull()
   expect(screen.queryByRole('button', { name: '创建对话分支' })).toBeNull()
   expect(screen.queryByTestId('assistant-preferences-trigger')).toBeNull()
+  if (page === 'chat') {
   fireEvent.click(screen.getByTestId('assistant-inspect-call'))
   expect(await screen.findByTestId('context-inspector-overlay')).toBeTruthy()
   expect(screen.queryByTestId('context-compact-now-btn')).toBeNull()
@@ -98,6 +102,7 @@ it.each(['sidebar', 'chat'] as const)('%s 只读历史隐藏选文、画布与�
   expect(screen.getByRole('button', { name: '刷新上下文快照' })).toBeTruthy()
   expect(screen.getByText('仍可查阅的合成历史')).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: '关闭上下文检查器' }))
+  } else expect(screen.queryByTestId('assistant-inspect-call')).toBeNull()
   if (page === 'sidebar') {
     fireEvent.click(screen.getByTestId('assistant-history-trigger'))
     expect(await screen.findByTestId('assistant-history-popover')).toBeTruthy()

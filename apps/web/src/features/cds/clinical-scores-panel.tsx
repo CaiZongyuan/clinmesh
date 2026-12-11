@@ -162,7 +162,7 @@ function ClinicalScoresBody({
         <Alert variant="destructive">
           <AlertDescription className="flex flex-wrap items-center gap-2">
             <span>{getWorkspaceErrorMessage(error, messages)}</span>
-            <Button onClick={onRetry} size="sm" type="button" variant="outline">{t('重试', 'Retry')}</Button>
+            <Button data-agent-responsibility="" onClick={onRetry} size="sm" type="button" variant="outline">{t('重试', 'Retry')}</Button>
           </AlertDescription>
         </Alert>
       ) : null}

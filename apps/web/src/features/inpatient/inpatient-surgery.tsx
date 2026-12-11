@@ -500,7 +500,7 @@ export function InpatientSurgery({ admission, session, locale, write, active = t
               {t(`策略：${formatPreopOrderPolicy(req.preopOrderPolicy, locale)} · 所有新开立术后医嘱与复查将自动关联本次手术`, `Policy: ${formatPreopOrderPolicy(req.preopOrderPolicy, locale)} · new orders and tests auto-link to this procedure`)}
             </p>
           </div>
-          <Button type="button" size="sm" onClick={() => setPostopOpen(true)}>
+          <Button aria-haspopup="dialog" type="button" size="sm" onClick={() => setPostopOpen(true)}>
             {t('开立术后医嘱', 'Issue postoperative orders')}
           </Button>
         </div>
@@ -1367,7 +1367,7 @@ function SurgeryRequest({ row, catalog, reservations, planBasis, primaryLinkedNu
         <div><strong>{item.title}</strong><span className="text-xs text-muted-foreground">{item.record ? t('已完成', 'Completed') : t('待完成', 'Pending')}</span></div>
         <div className="clinmesh-inpatient-preparation-owner"><span>{item.owner}</span>{item.record ? <time dateTime={item.record.recordedAt}>{formatShanghaiMinute(item.record.recordedAt).slice(5)}</time> : null}
           {item.key === 'consent' && item.record ? <SurgicalConsentPreviewButton admission={admission} request={row} locale={locale} /> : null}
-          {item.key === 'consent' && doctor && canWrite && active && focused && !item.record ? <Button variant="outline" size="sm" disabled={blocked} onClick={event => { consentTrigger.current = event.currentTarget; setPanel('consent') }}>{t('确认已签', 'Confirm signed')}</Button> : null}</div>
+          {item.key === 'consent' && doctor && canWrite && active && focused && !item.record ? <Button data-agent-responsibility="" variant="outline" size="sm" disabled={blocked} onClick={event => { consentTrigger.current = event.currentTarget; setPanel('consent') }}>{t('确认已签', 'Confirm signed')}</Button> : null}</div>
         {item.record ? <p className="col-span-2 col-start-2 text-xs text-muted-foreground">{t('说明：', 'Note: ')}{item.record.note}</p> : null}
         {item.key === 'preop' && nurse && canWrite && active && !item.record ? <Field className="col-span-2 col-start-2"><FieldLabel htmlFor={`surgery-preop-${row.id}`}>{t('术前核对说明', 'Preoperative check note')}</FieldLabel><Input id={`surgery-preop-${row.id}`} maxLength={2000} disabled={blocked} value={preopNote} onChange={event => setPreopNote(event.currentTarget.value)} /></Field> : null}
       </li>)}</ul>
@@ -1400,7 +1400,7 @@ function SurgeryRequest({ row, catalog, reservations, planBasis, primaryLinkedNu
   return <article role="region" aria-label={focused ? t('当前手术计划', 'Current surgery plan') : t('手术计划记录', 'Surgery plan record')} className="flex min-w-0 flex-col gap-4">
     <div className="clinmesh-inpatient-summary flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2"><h4 className="font-semibold">{effectiveProcedure.coding.display}</h4><span className="font-mono text-xs text-muted-foreground">{effectiveProcedure.coding.code}</span>{adHocConverted ? <Badge variant="secondary">{t('同台转 PCI · 已免二次核对与知情同意', 'Ad-hoc PCI · consent & preop waived')}</Badge> : null}<span className="flex-1" /><Badge variant="outline">{status}</Badge>
-        {doctor && canWrite && active && focused ? <Button variant="ghost" size="sm" aria-expanded={panel === 'cancel'} disabled={blocked} onClick={() => setPanel(panel === 'cancel' ? null : 'cancel')}>{adHocConverted ? t('放弃同台 PCI', 'Abandon Ad-hoc PCI') : t('取消申请', 'Cancel request')}</Button> : null}</div>
+        {doctor && canWrite && active && focused ? <Button data-agent-responsibility="" variant="ghost" size="sm" aria-expanded={panel === 'cancel'} disabled={blocked} onClick={() => setPanel(panel === 'cancel' ? null : 'cancel')}>{adHocConverted ? t('放弃同台 PCI', 'Abandon Ad-hoc PCI') : t('取消申请', 'Cancel request')}</Button> : null}</div>
       <SurgeryNoticeSummaryList row={row} locale={locale} includeProcedure={adHocConverted} extraItems={extraNoticeItems} />
       {panel === 'cancel' ? <Field><FieldLabel htmlFor={`surgery-cancel-${row.id}`}>{adHocConverted ? t('放弃同台 PCI 理由', 'Reason for abandoning Ad-hoc PCI') : t('取消理由', 'Cancellation reason')}</FieldLabel><Input id={`surgery-cancel-${row.id}`} autoFocus maxLength={2000} disabled={blocked} value={cancelNote} onChange={event => setCancelNote(event.currentTarget.value)} /></Field> : null}
       {row.cancellation ? <p className="text-sm">{t('取消原因：', 'Cancellation: ')}{row.cancellation.note}</p> : null}

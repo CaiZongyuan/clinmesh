@@ -1,3 +1,4 @@
+import { highlightAgentTarget, responsibilityTarget } from '@clinmesh/ui/lib/agent-responsibility'
 import { createAgent, registerTools, type AgentAction, type AgentComponent } from '@ui-sdk/react/agent'
 import { createHistory, elementOf, stageChanges, type ObservedChange } from '@clinmesh/ui/lib/ui-sdk-bridge'
 import { registerSignOutCleanup } from './sign-out-cleanup.ts'
@@ -76,10 +77,8 @@ export interface ClinMeshUiAgentBridge {
   resolveConfirmation(id: string, approved: boolean): boolean
 }
 
-let confirmPolicy: ConfirmPolicyMode = 'deny'
 const confirmLog: Array<{ confirm: string; ref: string; label?: string; action: string; approved: boolean }> = []
 const pendingConfirmations = new Map<string, PendingUiConfirmation>()
-let approvedStepDecisions = new WeakSet<AgentAction>()
 const recentHumanChanges: ObservedChange[] = []
 const humanEditedByLabel = new Map<string, { ref: string; key: 'value' | 'checked'; value: unknown }>()
 const humanEditedByRef = new Map<string, { label: string; key: 'value' | 'checked'; value: unknown }>()
@@ -396,68 +395,62 @@ function isStepTargetingHumanEdit(ref: string, snapshot: AgentComponent[]): { la
   return null
 }
 
-async function handleAllow(step: AgentAction, { signal }: { signal: AbortSignal }): Promise<boolean> {
-  // 对非页签控件的值修改动作统一施加体格检查与单轨工作面边界守卫（覆盖直接 WebMCP act 调用）
-  if (step.action === 'setValue' || step.action === 'setChecked' || step.action === 'clear') {
-    const snap = agent.snapshot().filter(entry => !entry.offPage)
-    const matchedComp = snap.find(
-      c => c.ref === step.ref || c.label?.toLowerCase() === step.ref.trim().toLowerCase(),
-    )
-    if (matchedComp?.component !== 'tabs') {
-      if (isPhysicalExamFieldTarget(step.ref, step.label ?? matchedComp?.label)) {
-        return false
+type ResponsibilityAction = Pick<AgentAction, 'ref' | 'action'> & {
+  args?: unknown[]
+  label?: string
+  confirm?: string
+}
+
+function resolveActionTarget(step: ResponsibilityAction): HTMLElement | null {
+  const root = elementOf(step.ref) ?? clinmeshUiAgentBridge.findTargetElement(step.ref)
+  if (!(root instanceof HTMLElement)) return null
+  const item = typeof step.args?.[0] === 'string' ? step.args[0] : undefined
+  if (item !== undefined && !root.matches('input, textarea, select')) {
+    const component = agent.snapshot().find(entry => entry.ref === step.ref || entry.label === step.ref)
+    const itemLabel = component === undefined ? item : extractTabItems(component).find(entry => entry.value === item || entry.label === item)?.label ?? item
+    const controlledId = root.getAttribute('aria-controls') ?? root.id.replace(/-trigger$/, '-content')
+    const controlled = controlledId ? document.getElementById(controlledId) : null
+    for (const container of controlled !== null && controlled !== root ? [root, controlled] : [root]) {
+      for (const child of container.querySelectorAll<HTMLElement>('[data-value], [role="tab"], [role^="menuitem"], button')) {
+        if (child.getAttribute('data-value') === item || child.textContent?.trim() === itemLabel || child.getAttribute('aria-label') === itemLabel) return child
       }
-      const targetEl = clinmeshUiAgentBridge.findTargetElement(step.ref)
-      if (isElementOnSingleTrackSurface(targetEl)) {
-        return false
-      }
     }
   }
-  // Blacklist-first default-allow: ONLY controls explicitly marked data-agent-confirm require gating
-  if (!step.confirm) return true
-  if (signal.aborted) return false
-  if (approvedStepDecisions.has(step)) return true
-  if (confirmPolicy === 'allow') {
-    approvedStepDecisions.add(step)
-    confirmLog.push({ confirm: step.confirm, ref: step.ref, ...(step.label ? { label: step.label } : {}), action: step.action, approved: true })
-    return true
+  return root
+}
+
+function isSearchField(element: Element | null): boolean {
+  return element?.matches('input[type="search"], [role="searchbox"], [data-agent-search]') === true
+    || (element?.matches('input') === true && /搜索|检索|search/i.test(element.getAttribute('placeholder') ?? element.getAttribute('aria-label') ?? ''))
+}
+
+function blockResponsibility(element: HTMLElement | null, step?: ResponsibilityAction): boolean {
+  const submitAction = step !== undefined && (/submit|requestSubmit|key|enter/i.test(step.action) || step.args?.some(arg => typeof arg === 'string' && /^(Enter|Return|Space| )$/.test(arg)))
+  const target = responsibilityTarget(element)
+    ?? (submitAction ? element?.closest('form')?.querySelector<HTMLElement>('[type="submit"], [data-agent-responsibility], [data-agent-confirm]') : null)
+  if (target === null || target === undefined) {
+    if (!step?.confirm && !submitAction) return false
   }
-  if (confirmPolicy === 'deny') {
-    confirmLog.push({ confirm: step.confirm, ref: step.ref, ...(step.label ? { label: step.label } : {}), action: step.action, approved: false })
-    return false
-  }
-  return new Promise<boolean>((resolve) => {
-    const id = `confirm-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
-    let settled = false
-    const cleanup = () => {
-      pendingConfirmations.delete(id)
-      signal.removeEventListener('abort', onAbort)
-    }
-    const finish = (approved: boolean) => {
-      if (settled) return
-      settled = true
-      cleanup()
-      if (approved) approvedStepDecisions.add(step)
-      confirmLog.push({ confirm: step.confirm!, ref: step.ref, ...(step.label ? { label: step.label } : {}), action: step.action, approved })
-      resolve(approved)
-    }
-    const onAbort = () => {
-      if (settled) return
-      settled = true
-      cleanup()
-      resolve(false)
-    }
-    signal.addEventListener('abort', onAbort, { once: true })
-    pendingConfirmations.set(id, {
-      id,
-      confirm: step.confirm!,
-      label: step.label,
-      ref: step.ref,
-      action: step.action,
-      args: step.args,
-      resolve: finish,
-    })
+  highlightAgentTarget(target ?? element)
+  if (step !== undefined) confirmLog.push({
+    confirm: '请由本人核对并操作该控件，助手只能定位与说明。',
+    ref: step.ref, ...(step.label ? { label: step.label } : {}), action: step.action, approved: false,
   })
+  return true
+}
+
+async function handleAllow(step: AgentAction, { signal }: { signal: AbortSignal }): Promise<boolean> {
+  if (signal.aborted) return false
+  const target = resolveActionTarget(step)
+  if (blockResponsibility(target, step)) return false
+  if (step.action === 'setValue' || step.action === 'setChecked' || step.action === 'clear') {
+    const matched = agent.snapshot().find(c => c.ref === step.ref || c.label === step.ref)
+    if (matched?.component !== 'tabs' && !isSearchField(target)) {
+      if (isPhysicalExamFieldTarget(step.ref, step.label ?? matched?.label) || isElementOnSingleTrackSurface(target)) return false
+    }
+  }
+  highlightAgentTarget(target)
+  return true
 }
 
 const agent = createAgent({ allow: handleAllow })
@@ -508,6 +501,8 @@ export const clinmeshUiAgentBridge: ClinMeshUiAgentBridge = {
       const byItem = findVisibleElementInMain(itemLabel, 'tab')
       if (byItem) return byItem
     }
+    const exact = elementOf(ref)
+    if (exact instanceof HTMLElement) return exact
     const snap = agent.snapshot().filter(entry => !entry.offPage)
     const matchedComp = snap.find(entry => entry.ref === ref || entry.label === ref)
     const searchLabel = matchedComp?.label ?? ref
@@ -525,6 +520,7 @@ export const clinmeshUiAgentBridge: ClinMeshUiAgentBridge = {
     if (matched !== null) {
       const previousValue = 'value' in matched.tabs ? matched.tabs.value : undefined
       const targetElement = findVisibleElementInMain(matched.label, 'tab')
+      if (blockResponsibility(targetElement)) return { ok: false, error: '请由本人核对并操作该控件。', targetElement }
       // Try switching via ui-sdk Tabs setValue using value first, then label
       let res = await agent.act({
         steps: [{ ref: matched.tabs.ref, action: 'setValue', args: [matched.value] }],
@@ -546,7 +542,8 @@ export const clinmeshUiAgentBridge: ClinMeshUiAgentBridge = {
         }
       }
       // Fallback: click the live non-confirm tab element directly (e.g. responsive hidden tab)
-      if (targetElement && !targetElement.hasAttribute('data-agent-confirm') && !isHiddenFromAgent(targetElement)) {
+      if (targetElement && !blockResponsibility(targetElement) && !isHiddenFromAgent(targetElement)) {
+        highlightAgentTarget(targetElement)
         targetElement.click()
         return {
           ok: true,
@@ -579,7 +576,8 @@ export const clinmeshUiAgentBridge: ClinMeshUiAgentBridge = {
 
     // Fallback: locate a safe non-confirm button/tab in <main>
     const el = findVisibleElementInMain(target, 'tab')
-    if (el && !el.hasAttribute('data-agent-confirm') && !el.closest('[data-agent-confirm]') && !isHiddenFromAgent(el)) {
+    if (el && !blockResponsibility(el) && !isHiddenFromAgent(el)) {
+      highlightAgentTarget(el)
       el.click()
       return {
         ok: true,
@@ -609,7 +607,15 @@ export const clinmeshUiAgentBridge: ClinMeshUiAgentBridge = {
     const confirmBeforeCount = confirmLog.length
 
     const normalizedSteps: typeof input.steps = []
-    for (const step of input.steps) {
+    for (const [index, step] of input.steps.entries()) {
+      if (!options?.signal?.aborted && blockResponsibility(resolveActionTarget(step), step)) {
+        const message = '请由本人核对并操作该控件，助手只能定位与说明。'
+        return {
+          result: { ok: false, appeared: [], steps: [], values: {}, error: { step: index, message } },
+          blockedHumanEdits,
+          needsClinicianConfirm: { confirmMessage: message, ref: step.ref },
+        }
+      }
       // Auto-translate LLM "press" on a tab label (e.g. { ref: "病历记录", action: "press" }) into Tabs setValue!
       const directMatch = snap.find(c => c.ref === step.ref || c.label?.toLowerCase() === step.ref.trim().toLowerCase())
       if (directMatch === undefined && (step.action === 'press' || step.action === 'select' || step.action === 'click')) {
@@ -628,8 +634,8 @@ export const clinmeshUiAgentBridge: ClinMeshUiAgentBridge = {
         if (!isTabSwitch) {
           const targetEl = this.findTargetElement(step.ref)
           if (
-            isPhysicalExamFieldTarget(step.ref, directMatch?.label)
-            || isElementOnSingleTrackSurface(targetEl)
+            !isSearchField(targetEl) && (isPhysicalExamFieldTarget(step.ref, directMatch?.label)
+            || isElementOnSingleTrackSurface(targetEl))
           ) {
             continue
           }
@@ -696,7 +702,7 @@ export const clinmeshUiAgentBridge: ClinMeshUiAgentBridge = {
         })
         continue
       }
-      if (isSubmitControlTarget(targetEl, matchedComp)) {
+      if (blockResponsibility(targetEl) || isSubmitControlTarget(targetEl, matchedComp)) {
         blockedBoundary.push({
           ref: item.ref,
           code: 'FORM_AUTOFILL_SUBMIT_CONTROL_FORBIDDEN',
@@ -771,8 +777,7 @@ export const clinmeshUiAgentBridge: ClinMeshUiAgentBridge = {
     history.clear()
   },
   setConfirmPolicy(mode: ConfirmPolicyMode) {
-    confirmPolicy = mode
-    approvedStepDecisions = new WeakSet<AgentAction>()
+    void mode
   },
   getConfirmLog() {
     return [...confirmLog]

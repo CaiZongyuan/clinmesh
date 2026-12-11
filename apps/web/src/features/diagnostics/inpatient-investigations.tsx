@@ -101,7 +101,7 @@ function InpatientInvestigationsContent({admission,session,locale,write,onOpenSt
     {doctor && canWrite ? <InpatientInvestigationComposer key={`${session.user.id}:${scope.join(':')}:${admission.id}`} admissionId={admission.id}
       open={issuing} onOpenChange={setIssuing} items={catalog.data?.items ?? []} surgeries={surgery.data?.executions ?? []} locale={locale} disabled={blocked} loading={catalog.isPending||catalog.isFetching}
       onReload={()=>void catalog.refetch()} error={catalog.error ? getWorkspaceErrorMessage(catalog.error,messages) : undefined} /> : null}
-    {doctor && canWrite ? <InpatientPrimaryAction stage="investigations" priority={-30}><WorkspaceActionBar action={<Button disabled={admission.status !== 'admitted' || write.blocked} onClick={() => setIssuing(true)}><PlusIcon aria-hidden="true" />{t('开立住院检查', 'Order investigation')}</Button>} /></InpatientPrimaryAction> : null}
+    {doctor && canWrite ? <InpatientPrimaryAction stage="investigations" priority={-30}><WorkspaceActionBar action={<Button aria-haspopup="dialog" disabled={admission.status !== 'admitted' || write.blocked} onClick={() => setIssuing(true)}><PlusIcon aria-hidden="true" />{t('开立住院检查', 'Order investigation')}</Button>} /></InpatientPrimaryAction> : null}
   </section>
 }
 

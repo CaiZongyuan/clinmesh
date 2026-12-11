@@ -694,3 +694,8 @@
   font-size: calc(0.8125rem * var(--clinmesh-font-scale));
   line-height: 1.5;
 }
+
+[data-agent-highlight="true"] {
+  outline: 2px solid var(--primary);
+  outline-offset: 3px;
+}

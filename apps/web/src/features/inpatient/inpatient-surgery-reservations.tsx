@@ -144,7 +144,7 @@ function ReservationBatchSection({ admission, session, locale, write, active = t
         <Field><FieldLabel htmlFor={`${id}-search`}>{creating ? t('搜索未提交新增项', 'Search creation input') : t('搜索当前手术预留', 'Search surgery reservations')}</FieldLabel><Input id={`${id}-search`} value={search} maxLength={200} onChange={event => { setSearch(event.target.value); setPage(1) }} /></Field></FieldGroup>
       <div className="flex flex-wrap items-center gap-2"><Button type="button" variant="outline" size="sm" disabled={!editable || !dataReady || selectable.length === 0} onClick={() => { if (allSelected) saveRows(rows.map(row => selectable.some(item => item.id === row.id) ? { ...row, selected: false, revision: crypto.randomUUID() } : row)); else selectRows(selectable) }}>{allSelected ? t('取消本页选择', 'Deselect this page') : t('全选本页可办理项', 'Select eligible items on this page')}</Button>
         <Button type="button" variant="ghost" size="sm" disabled={!editable || selected.length === 0} onClick={() => saveRows(rows.map(row => ({ ...row, selected: false, revision: crypto.randomUUID() })))}>{t('清空选择', 'Clear selection')}</Button>
-        <Button type="button" variant="ghost" size="sm" disabled={!editable || rows.length === 0 && !commonReason} onClick={() => { setClearOpen(true); setClearFailed(false) }}>{t('清空未提交输入', 'Clear unsubmitted input')}</Button></div>
+        <Button data-agent-responsibility="" type="button" variant="ghost" size="sm" disabled={!editable || rows.length === 0 && !commonReason} onClick={() => { setClearOpen(true); setClearFailed(false) }}>{t('清空未提交输入', 'Clear unsubmitted input')}</Button></div>
       <p role="status" className="text-sm">{t(`已选择 ${selected.length} / ${limit} 项；清空选择保留数量与理由。`, `${selected.length} / ${limit} selected. Clearing selection keeps quantities and reasons.`)}</p>
       {selectionError ? <Alert variant="destructive"><AlertDescription>{selectionError}</AlertDescription></Alert> : null}
       {visible.map(row => <ReservationInputCard key={row.id} row={row} creating={creating} locale={locale} prefix={id} commonReason={commonReason} disabled={!editable} selectionDisabled={!dataReady || !creating && !row.selected && (row.reservation?.status !== 'reserved' || reservationRemaining(row.reservation) <= 0)} problem={row.selected ? problem(row) : null}
@@ -159,7 +159,7 @@ function ReservationBatchSection({ admission, session, locale, write, active = t
     {draft.readFailed ? <Alert variant="destructive"><AlertDescription>
       <p>{t('无法读取原预留清单。原记录已保留，请重试读取；如有待核查的操作，请先恢复原回执。', 'Could not read the reservation list. The original record is retained. Retry reading, or recover the original receipt if an operation is pending.')}</p>
       <div className="flex flex-wrap gap-2">
-        <Button type="button" variant="outline" size="sm" disabled={draft.busy} onClick={draft.retryRead}>{t('重试读取预留清单', 'Retry reading the reservation list')}</Button>
+        <Button data-agent-responsibility="" type="button" variant="outline" size="sm" disabled={draft.busy} onClick={draft.retryRead}>{t('重试读取预留清单', 'Retry reading the reservation list')}</Button>
         {writable && !write.blocked && !unknown ? <Button type="button" variant="outline" size="sm" disabled={draft.busy} onClick={() => { setClearOpen(true); setClearFailed(false) }}>{t('丢弃不可读预留清单', 'Discard unreadable reservation list')}</Button> : null}
       </div>
     </AlertDescription></Alert> : draft.failed ? <Alert variant="destructive"><AlertDescription>{t('未提交输入暂未可靠保存，已保留当前内容。请恢复会话存储后再编辑保存；当前不能发送。', 'Input could not be saved reliably and remains visible. Restore session storage and save again before submitting.')}</AlertDescription></Alert> : null}
@@ -184,7 +184,7 @@ function ReservationBatchSection({ admission, session, locale, write, active = t
     <AlertDialog pending={draft.busy} open={clearOpen && active} onOpenChange={setClearOpen}><AlertDialogContent>
       <AlertDialogHeader><AlertDialogTitle>{t('清空未提交输入？', 'Clear unsubmitted input?')}</AlertDialogTitle><AlertDialogDescription>{t(`将清空${title}的全部数量、理由和选择；正式预留与已用记录不受影响。`, `Clear all quantities, reasons and selections for ${title}. Existing reservations and usage remain.`)}</AlertDialogDescription></AlertDialogHeader>
       {clearFailed ? <Alert variant="destructive"><AlertDescription>{t('清空未能保存，原输入已保留，请修复会话存储后重试。', 'Clearing could not be saved. Original input is kept; restore session storage and retry.')}</AlertDescription></Alert> : null}
-      <AlertDialogFooter><AlertDialogCancel>{t('保留输入', 'Keep input')}</AlertDialogCancel><Button type="button" disabled={draft.busy || unknown || write.blocked} onClick={() => { if (draft.clear()) { setClearOpen(false); setReview(undefined) } else setClearFailed(true) }}>{t('确认清空输入', 'Confirm clearing input')}</Button></AlertDialogFooter>
+      <AlertDialogFooter><AlertDialogCancel>{t('保留输入', 'Keep input')}</AlertDialogCancel><Button data-agent-responsibility="" type="button" disabled={draft.busy || unknown || write.blocked} onClick={() => { if (draft.clear()) { setClearOpen(false); setReview(undefined) } else setClearFailed(true) }}>{t('确认清空输入', 'Confirm clearing input')}</Button></AlertDialogFooter>
     </AlertDialogContent></AlertDialog>
   </section>
 }

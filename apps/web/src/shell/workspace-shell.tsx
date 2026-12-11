@@ -76,7 +76,6 @@ import clinmeshMarkUrl from '../assets/clinmesh-mark.webp'
 import clinmeshWordmarkUrl from '../assets/clinmesh-wordmark.webp'
 import { AppRail } from './app-rail.tsx'
 import { useAppearance } from './appearance-context.tsx'
-import { AgentPresenceOverlay } from './agent-presence-overlay.tsx'
 import { ClinicianAssistantSidebar } from '../features/assistant/index.ts'
 import { GlobalCommandPalette } from './command-palette.tsx'
 import { InboundSyncStatusBanner } from './inbound-sync-banner.tsx'
@@ -529,7 +528,7 @@ function StandaloneDisplayButton({ locale }: { locale: WorkspaceLocale }) {
     } catch { setFailed(true) }
   }
   return (
-    <Button
+    <Button data-agent-responsibility=""
       aria-label={label}
       disabled={!available}
       onClick={() => void toggle()}
@@ -1055,11 +1054,6 @@ export function WorkspaceShell({
             >
               <NavigationProgress sectionKey={activeSection} />
               <main className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-                {clinicalMode && agentRuntimeEnabled ? (
-                  <SectionErrorBoundary locale={locale} resetKey={activeSection} variant="silent">
-                    <AgentPresenceOverlay locale={locale} />
-                  </SectionErrorBoundary>
-                ) : null}
                 {content}
               </main>
               {clinicalMode && agentRuntimeEnabled ? (

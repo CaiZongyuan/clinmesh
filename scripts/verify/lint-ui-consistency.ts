@@ -1,3 +1,4 @@
+import ts from 'typescript'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -5,14 +6,14 @@ import { fileURLToPath } from 'node:url'
 export interface UiConsistencyViolation {
   readonly file: string
   readonly line: number
-  readonly rule: 'no-bare-html-control' | 'no-direct-ui-sdk-import' | 'no-hardcoded-color' | 'no-clinical-internal-copy'
+  readonly rule: 'no-bare-html-control' | 'no-direct-ui-sdk-import' | 'no-hardcoded-color' | 'no-clinical-internal-copy' | 'missing-agent-responsibility'
   readonly detail: string
 }
 
 const REPO_ROOT = resolve(import.meta.dirname, '../..')
 const SCAN_ROOT = join(REPO_ROOT, 'apps', 'web', 'src')
 
-const CLINICAL_INTERNAL_COPY = ['核实前不参与评分', '合成价目', '合成门诊价目', 'Synthetic outpatient price', 'FHIR 引用', '内部编号', '仅供仿真', '仅供演示', '不用于真实诊疗', '仿真环境', '免责声明', '免责说明', '免责标签', '仿真用语', '未核实', 'FHIR Reference', 'AI 用量']
+const CLINICAL_INTERNAL_COPY = ['非正式临床医嘱', '仅供辅助分析', '隐藏病例真值', '源码摘要', '核实前不参与评分', '合成价目', '合成门诊价目', 'Synthetic outpatient price', 'FHIR 引用', '内部编号', '仅供仿真', '仅供演示', '不用于真实诊疗', '仿真环境', '免责声明', '免责说明', '免责标签', '仿真用语', '未核实', 'FHIR Reference', 'AI 用量']
 const INPATIENT_DOCTOR_COPY_FILES = new Set([
   'apps/web/src/features/inpatient/inpatient-clinical.tsx',
   'apps/web/src/features/inpatient/inpatient-discharge.tsx',
@@ -23,6 +24,7 @@ const INPATIENT_DOCTOR_COPY_FILES = new Set([
   'apps/web/src/features/diagnostics/inpatient-investigation-composer.tsx',
 ])
 const CLINICAL_WORKSPACE_PREFIXES = [
+  'apps/web/src/features/assistant/',
   'apps/web/src/features/outpatient/',
   'apps/web/src/features/diagnostics/outpatient-',
   'apps/web/src/features/billing-drg/investigation-billing.tsx',
@@ -68,7 +70,7 @@ export function scanUiConsistencySource(relPath: string, raw: string): UiConsist
 
   lines.forEach((line, index) => {
     const lineNumber = index + 1
-    if ((INPATIENT_DOCTOR_COPY_FILES.has(relPath) || CLINICAL_WORKSPACE_PREFIXES.some(prefix => relPath.startsWith(prefix))) && !/\.test\.tsx?$/.test(relPath)) {
+    if ((INPATIENT_DOCTOR_COPY_FILES.has(relPath) || CLINICAL_WORKSPACE_PREFIXES.some(prefix => relPath.startsWith(prefix) && (prefix !== 'apps/web/src/features/assistant/' || isTsx))) && !/\.test\.tsx?$/.test(relPath)) {
       for (const phrase of CLINICAL_INTERNAL_COPY) {
         if (line.includes(phrase)) violations.push({ file: relPath, line: lineNumber, rule: 'no-clinical-internal-copy', detail: `临床工作面含内部用语「${phrase}」。` })
       }
@@ -118,6 +120,35 @@ export function scanUiConsistencySource(relPath: string, raw: string): UiConsist
     }
   })
 
+  if (isTsx && !/\.test\.tsx?$/.test(relPath)) {
+    const source = ts.createSourceFile(relPath, cleaned, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
+    const visit = (node: ts.Node): void => {
+      if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
+        const opening = ts.isJsxElement(node) ? node.openingElement : node
+        const tag = opening.tagName.getText(source)
+        if (['Button', 'HoldButton', 'DropdownMenuItem', 'AlertDialogAction'].includes(tag)) {
+          const attrs = opening.attributes.properties.filter(ts.isJsxAttribute)
+          const has = (name: string) => attrs.some(attr => attr.name.getText(source) === name)
+          const marked = (name: string) => attrs.some(attr => attr.name.getText(source) === name && !/^\{\s*(?:false|null|undefined)\s*\}$/.test(attr.initializer?.getText(source) ?? ''))
+          const text = (ts.isJsxElement(node) ? node.children.map(child => child.getText(source)).join(' ') : '')
+            + attrs.filter(attr => ['aria-label', 'title'].includes(attr.name.getText(source))).map(attr => attr.initializer?.getText(source) ?? '').join(' ')
+          const autoMarked = tag === 'Button' && attrs.some(attr => (attr.name.getText(source) === 'type' && attr.initializer?.getText(source) === '"submit"')
+            || (attr.name.getText(source) === 'variant' && attr.initializer?.getText(source) === '"destructive"'))
+          const handlerText = attrs.filter(attr => ['onClick', 'onSelect'].includes(attr.name.getText(source))).map(attr => attr.initializer?.getText(source) ?? '').join(' ')
+          const auxiliary = /多选|全选|选择签批|去签署|去确认|先处理未完成签批|待批准/.test(text)
+            || (/setAttempt\(|onSelectCall|onNavigateSection|onOpenStage|setOpen\(true\)/.test(handlerText) && !/mutate|submit|execute|confirm|approve|\.run\(/i.test(handlerText))
+            || (/refetch|\.reload/.test(handlerText) && !/mutate|\.run\(|save|submit/i.test(handlerText))
+          if (!auxiliary && (has('onClick') || has('onSelect')) && /提交|签署|签批|确认|作废|发送|批准|采纳|开立|停嘱|取消申请|重试|批量执行/.test(text)
+            && !marked('agentResponsibility') && !marked('data-agent-responsibility') && !marked('data-agent-confirm') && !(has('aria-haspopup') && !/mutate|submit|execute|confirm|approve|\.run\(/i.test(handlerText)) && !autoMarked) {
+            violations.push({ file: relPath, line: source.getLineAndCharacterOfPosition(opening.getStart(source)).line + 1,
+              rule: 'missing-agent-responsibility', detail: '责任控件须声明 agentResponsibility 或 data-agent-responsibility，供桥接层强制拒绝。' })
+          }
+        }
+      }
+      ts.forEachChild(node, visit)
+    }
+    visit(source)
+  }
   return violations
 }
 

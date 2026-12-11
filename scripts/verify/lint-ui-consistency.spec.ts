@@ -2,6 +2,30 @@ import { describe, expect, it } from 'vitest'
 import { scanUiConsistencySource } from './lint-ui-consistency.ts'
 
 describe('lint-ui-consistency core rules', () => {
+  it('临床右栏信息卡片不得重复免责或输出源码摘要', () => {
+    const path = 'apps/web/src/features/assistant/card.tsx'
+    expect(scanUiConsistencySource(path, '<p>仅供辅助分析 · 源码摘要</p>').map(v => v.rule)).toEqual(['no-clinical-internal-copy', 'no-clinical-internal-copy'])
+  })
+
+  it('责任按钮漏标会失败，导航与已声明责任的按钮通过，覆盖子元素和条件文案', () => {
+    const path = 'apps/web/src/features/diagnostics/inpatient-investigation-list.tsx'
+    for (const source of [
+      '<Button onClick={cancel}>取消申请</Button>',
+      '<Button onClick={retry}><Icon />重试生成</Button>',
+      '<Button onClick={submit}>{busy ? "处理中" : "批量执行"}</Button>',
+      '<Button agentResponsibility={false} onClick={submit}>提交</Button>',
+      '<Button data-agent-responsibility={undefined} onClick={sign}>签署</Button>',
+      '<Button aria-haspopup="dialog" onClick={submit}>提交</Button>',
+      '<DropdownMenuItem onSelect={send}>发送</DropdownMenuItem>',
+    ]) expect(scanUiConsistencySource(path, source).map(v => v.rule)).toContain('missing-agent-responsibility')
+    for (const source of [
+      '<Button agentResponsibility onClick={cancel}>取消申请</Button>',
+      '<Button type="submit">确认</Button>',
+      '<Button data-agent-confirm="签署" onClick={sign}>签署</Button>',
+      '<Button onClick={open}>更多</Button>',
+    ]) expect(scanUiConsistencySource(path, source)).toEqual([])
+  })
+
   it('住院医生医嘱与出院源码禁止免责、仿真与内部编号文案，不扩大到护士工作面', () => {
     for (const path of ['apps/web/src/features/inpatient/inpatient-clinical.tsx', 'apps/web/src/features/inpatient/inpatient-discharge.tsx', 'apps/web/src/features/pharmacy/inpatient-order-composer.tsx']) {
       const violations = scanUiConsistencySource(path, '<p>仿真环境 · 合成价目 · 内部编号</p>')

@@ -95,7 +95,7 @@ export interface AssistantHistoryMenuProps {
   onCreateSession: () => void
   onRenameSession: (sessionId: string, title: string) => void
   onDeleteSession: (sessionId: string) => void
-  onForkSession: (sessionId: string) => void
+  onForkSession?: (sessionId: string) => void
   onExportSession?: (sessionId: string) => void
   zh: boolean
 }
@@ -457,7 +457,7 @@ export function AssistantHistoryMenu({
                         >
                           <PencilIcon aria-hidden="true" />
                         </Button>
-                        <Button
+                        {onForkSession !== undefined ? <Button
                           aria-label={zh ? `分支会话：${item.title}` : `Fork session: ${item.title}`}
                           disabled={item.status === 'running' || item.messageCount === 0 || forkPending}
                           onClick={() => {
@@ -470,7 +470,7 @@ export function AssistantHistoryMenu({
                           variant="ghost"
                         >
                           <GitForkIcon aria-hidden="true" />
-                        </Button>
+                        </Button> : null}
                         <Button
                           aria-label={zh ? `删除会话：${item.title}` : `Delete session: ${item.title}`}
                           disabled={deletePending}

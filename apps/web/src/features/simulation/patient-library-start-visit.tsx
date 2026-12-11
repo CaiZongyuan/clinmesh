@@ -66,13 +66,13 @@ export function StartCaseVisitSheet({ locale, onOpenChange, open, profileId, syn
           <AlertTitle>{state.failure === 'read' ? (zh ? '门诊草稿无法读取' : 'Could not read the visit draft') : (zh ? '门诊草稿未保存' : 'Could not save the visit draft')}</AlertTitle>
           <AlertDescription>{state.failure === 'read' ? (zh ? '原草稿已保留，重读或明确丢弃后才能编辑。' : 'The original draft is retained. Retry reading it or confirm discard to edit.') : (zh ? '本次选择仍保留，请重试保存。' : 'Your choices are still here. Retry saving them.')}</AlertDescription>
           <div className="flex flex-wrap gap-2">
-            <Button variant="outline" disabled={write.blocked} onClick={() => { setConfirmDiscard(false); retry() }}>{state.failure === 'read' ? (zh ? '重试读取草稿' : 'Retry reading draft') : (zh ? '重试保存草稿' : 'Retry saving draft')}</Button>
+            <Button data-agent-responsibility="" variant="outline" disabled={write.blocked} onClick={() => { setConfirmDiscard(false); retry() }}>{state.failure === 'read' ? (zh ? '重试读取草稿' : 'Retry reading draft') : (zh ? '重试保存草稿' : 'Retry saving draft')}</Button>
             {state.failure !== 'read' || write.blocked || confirmDiscard ? null : <Button variant="outline" onClick={() => setConfirmDiscard(true)}>{zh ? '丢弃不可读草稿' : 'Discard unreadable draft'}</Button>}
           </div>
           {state.failure === 'read' && confirmDiscard ? <div className="flex flex-wrap gap-2">
             <p className="w-full">{zh ? '将丢弃本患者未提交的门诊选择。' : 'This discards this patient’s unsubmitted visit choices.'}</p>
             <Button variant="outline" onClick={() => setConfirmDiscard(false)}>{messages.cancel}</Button>
-            <Button disabled={write.blocked} onClick={() => { if (!write.blocked) { discardUnread(); setConfirmDiscard(false) } }}>{zh ? '确认丢弃草稿' : 'Confirm draft discard'}</Button>
+            <Button data-agent-responsibility="" disabled={write.blocked} onClick={() => { if (!write.blocked) { discardUnread(); setConfirmDiscard(false) } }}>{zh ? '确认丢弃草稿' : 'Confirm draft discard'}</Button>
           </div> : null}
         </Alert>}
         {pending === undefined ? null : <Alert><AlertTitle>{zh ? '原门诊开始结果待确认' : 'Original outpatient start needs recovery'}</AlertTitle><AlertDescription>{pending.continuation.current.name}</AlertDescription>{ownPending ? <Button disabled={write.mutation.isPending || write.storageFailure !== null} onClick={() => write.mutation.mutate(undefined)} variant="outline">{zh ? '查询原门诊开始结果' : 'Recover original outpatient start'}</Button> : null}</Alert>}

@@ -58,7 +58,7 @@ function OrderComposer({ open, onOpenChange, session, admission, diagnosed, medi
         <div className="flex flex-col gap-3"><OrderSetSelectorBar draftDestination="changeset" disabled={disabled || controller?.hasPendingEditFailure === true} itemKinds={['medication', 'service']} locale={locale} target={{ scope: 'inpatient', admissionId: admission.id, ...(defaultSurgeryExecutionId ? { surgeryExecutionId: defaultSurgeryExecutionId } : {}) }} onApply={async (draft, options) => controller ? applyInpatientOrderSet(controller, draft, { surgeryExecutionId: defaultSurgeryExecutionId, reviewedKeys: options?.reviewedKeys }) : { addedCount: 0, reviewCount: 0 }} />
         <InpatientOrderDrafts session={session} medications={medications} services={services} surgeries={surgeries} locale={locale} disabled={disabled} surgeryExecutionId={defaultSurgeryExecutionId} /></div>
       </OrderComposerLayout>
-      {error || catalogError ? <Alert variant="destructive"><AlertDescription>{error || catalogError?.message}<Button variant="outline" onClick={onReload}>{t('重试加载', 'Retry loading')}</Button></AlertDescription></Alert> : null}
+      {error || catalogError ? <Alert variant="destructive"><AlertDescription>{error || catalogError?.message}<Button data-agent-responsibility="" variant="outline" onClick={onReload}>{t('重试加载', 'Retry loading')}</Button></AlertDescription></Alert> : null}
       {loading ? <p role="status">{t('正在读取目录', 'Loading catalog')}</p> : null}
       <OrderComposerFooter><DialogClose render={<Button variant="outline" />}>{t('完成选择', 'Done')}</DialogClose></OrderComposerFooter>
       <MedicationPackageInsertSheet locale={locale} target={insert} onClose={() => setInsert(null)} />

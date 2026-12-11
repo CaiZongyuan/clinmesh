@@ -591,7 +591,7 @@ export function BillingWorkspace({ locale, session }: BillingWorkspaceProps): Re
             ? <Button variant="outline" disabled={refundWrite.mutation.isPending} onClick={() => setDiscardingRecoveredDraft(refundWrite.pending?.idempotencyKey)}>{locale === 'zh-CN' ? '丢弃不可读原私稿' : 'Discard unreadable original draft'}</Button>
             : <><p>{locale === 'zh-CN' ? '将丢弃原收款所属患者的整份未提交多费用私稿，包括尚未收款项目的选择和付款输入。再次查询原回执确认成功后才清除；不会再次收款。' : 'This removes the original patient’s entire unsubmitted multi-charge draft, including remaining selections and tender inputs. The original receipt must prove success again before removal; no new payment is collected.'}</p>
               <div className="flex flex-wrap gap-2"><Button variant="outline" disabled={refundWrite.mutation.isPending} onClick={() => setDiscardingRecoveredDraft(undefined)}>{messages.cancel}</Button>
-                <Button disabled={refundWrite.mutation.isPending || refundWrite.storageFailure !== null} onClick={() => {
+                <Button data-agent-responsibility="" disabled={refundWrite.mutation.isPending || refundWrite.storageFailure !== null} onClick={() => {
                   const intent = refundWrite.pending
                   if (!intent || (intent.command.operation !== 'payment.multi-charge.confirm' && intent.command.operation !== 'payment.multi-charge.recover')) return
                   refundWrite.mutation.mutate({ ...intent.command, idempotencyKey: intent.idempotencyKey, recoverOriginal: true, discardUnreadMultiChargeDraft: true })

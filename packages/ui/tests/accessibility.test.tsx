@@ -26,6 +26,20 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '../src/components/tabs
 describe('UI accessibility contracts', () => {
   afterEach(cleanup)
 
+  it('统一输出页面责任标记，普通导航按钮保持可辅助操作', () => {
+    render(<>
+      <Button>查看资料</Button>
+      <Button type="submit">提交</Button>
+      <Button variant="destructive">作废</Button>
+      <Button data-agent-confirm="需要本人确认">确认</Button>
+      <Button agentResponsibility>发送</Button>
+    </>)
+    expect(screen.getByRole('button', { name: '查看资料' }).hasAttribute('data-agent-responsibility')).toBe(false)
+    for (const name of ['提交', '作废', '确认', '发送']) {
+      expect(screen.getByRole('button', { name }).getAttribute('data-agent-responsibility')).toBe('')
+    }
+  })
+
   it('announces an inline loading indicator as status', () => {
     render(<Spinner aria-label="正在提交" />)
 

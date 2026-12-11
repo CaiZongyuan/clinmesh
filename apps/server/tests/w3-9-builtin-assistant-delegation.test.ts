@@ -1696,7 +1696,7 @@ describe('Preview W3-9 (#775): 内置助手主体回填、委托会话与访问�
     // 1) 检查工具定义与参数 Schema 中不再包含诱导填写体格检查的提示词
     const toolsBundle = createProductionHisToolsBundle({
       getDispatcher: () => undefined,
-      getAuthContext: () => undefined,
+      getSessionScope: () => undefined,
       onMutationCommitted: async () => undefined,
     })
     const stageTool = toolsBundle.uiBridgeTools.find(t => t.name === 'ui_stage_form_draft')

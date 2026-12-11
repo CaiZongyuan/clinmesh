@@ -479,7 +479,7 @@ export function DiagnosisCatalogPicker({
           <div data-catalog-results="" className={onConfirm === undefined ? (collapsible ? 'max-h-[12.5rem] overflow-y-auto border-y' : 'min-h-0 flex-1 overflow-y-auto border-y') : 'mx-4 min-h-0 flex-1 overflow-auto border'}>
             {results.isError ? (
               <Alert className="m-2"><CircleAlertIcon aria-hidden="true" /><AlertTitle>{messages.catalogUnavailable}</AlertTitle>
-                <Button disabled={results.isFetching} onClick={() => search.onSearch(query, page)} size="sm" type="button" variant="outline">{locale === 'zh-CN' ? '重试目录' : 'Retry catalog'}</Button>
+                <Button data-agent-responsibility="" disabled={results.isFetching} onClick={() => search.onSearch(query, page)} size="sm" type="button" variant="outline">{locale === 'zh-CN' ? '重试目录' : 'Retry catalog'}</Button>
               </Alert>
             ) : null}
             {(useLocal ? localResults : remoteResults).length === 0 ? (
@@ -1000,7 +1000,7 @@ export function LaboratoryCatalogPicker({ active = true, collapsible = false, lo
         />
         <div hidden={!resultsVisible} id={resultsId} className={cn('min-h-0 flex-1 flex-col gap-3', resultsVisible ? 'flex' : 'hidden')}>
         {results.isPending ? <Skeleton aria-label={locale === 'zh-CN' ? '正在加载检验目录' : 'Loading laboratory catalog'} role="status" className="m-3 min-h-24" /> : results.isError ? (
-          <Alert className="mx-4" variant="destructive"><CircleAlertIcon /><AlertTitle>{locale === 'zh-CN' ? '无法加载本院检验目录' : 'Unable to load the hospital laboratory catalog'}</AlertTitle><Button onClick={() => search.onSearch(query, page)} type="button" variant="outline">{locale === 'zh-CN' ? '重试' : 'Retry'}</Button></Alert>
+          <Alert className="mx-4" variant="destructive"><CircleAlertIcon /><AlertTitle>{locale === 'zh-CN' ? '无法加载本院检验目录' : 'Unable to load the hospital laboratory catalog'}</AlertTitle><Button data-agent-responsibility="" onClick={() => search.onSearch(query, page)} type="button" variant="outline">{locale === 'zh-CN' ? '重试' : 'Retry'}</Button></Alert>
         ) : (
           <div data-catalog-results="" className={onConfirm === undefined ? (collapsible ? 'max-h-[12.5rem] overflow-y-auto border-y' : 'min-h-0 flex-1 overflow-y-auto border-y') : 'mx-4 min-h-0 flex-1 overflow-auto border'}>
             {visibleResults.length === 0 ? (
@@ -1376,7 +1376,7 @@ const confirm = (selection: MedicationCatalogSelection) => {
           <div data-catalog-results="" className={onConfirm === undefined ? (collapsible ? 'max-h-[12.5rem] overflow-y-auto border-y' : 'min-h-0 flex-1 overflow-y-auto border-y') : 'mx-4 min-h-0 max-h-[28rem] flex-1 overflow-auto border'}>
             {!isLocalSource && results.isError ? (
               <Alert className="m-2"><CircleAlertIcon aria-hidden="true" /><AlertTitle>{messages.catalogUnavailable}</AlertTitle>
-                <Button disabled={results.isFetching} onClick={() => search.onSearch(query, page)} size="sm" type="button" variant="outline">{locale === 'zh-CN' ? '重试目录' : 'Retry catalog'}</Button>
+                <Button data-agent-responsibility="" disabled={results.isFetching} onClick={() => search.onSearch(query, page)} size="sm" type="button" variant="outline">{locale === 'zh-CN' ? '重试目录' : 'Retry catalog'}</Button>
               </Alert>
             ) : null}
             {isLocalSource && localResults.length === 0 ? (

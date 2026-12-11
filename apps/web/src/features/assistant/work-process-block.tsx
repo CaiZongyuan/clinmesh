@@ -431,7 +431,7 @@ function ToolRow({
         <CollapsiblePanel>
           <ToolCallDetailCard
             block={block}
-            headerLabel={block.name}
+            headerLabel={friendlyName}
             open={open}
             testId="assistant-tool-detail"
             zh={zh}
@@ -523,7 +523,7 @@ function ToolGroupRow({
               return (
                 <ToolCallDetailCard
                   block={block}
-                  headerLabel={summary ? `#${index + 1} · ${summary}` : `#${index + 1} · ${block.name}`}
+                  headerLabel={summary ? `#${index + 1} · ${summary}` : `#${index + 1} · ${friendlyName}`}
                   key={block.callId}
                   open={open}
                   statusText={stepStatus}
