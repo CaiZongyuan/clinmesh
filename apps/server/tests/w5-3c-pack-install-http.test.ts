@@ -313,6 +313,26 @@ describe('W5-3c 正式管理员安装', () => {
     expect(restored.packs.registry.getArtifact(artifact.manifest.id, artifact.manifest.version).contentHash).toBe(artifact.contentHash)
   }, 60_000)
 
+  it('已安装依赖支持不透明版号精确匹配，参考种子仅满足它自身的显式发行标识', async () => {
+    const w = await open()
+    const dependency = candidate({ version: '2026-12-11.r1' }, { id: 'synthetic-dependency' })
+    expect((await w.install(await archive(dependency))).status).toBe(200)
+    const release = w.runtime.referenceData.current()
+    const source = release.sources[0]!
+    const artifact = candidate({}, {
+      dependencies: [{ packId: dependency.manifest.id, minVersion: dependency.manifest.version }],
+      terminologyDependencies: [{ id: source.sourceId, versionRange: source.upstreamVersion }],
+      referenceDataDependencies: [{ id: release.releaseId, versionRange: release.releaseId }],
+    })
+    const response = await w.install(await archive(artifact))
+    expect(response.status, await response.clone().text()).toBe(200)
+    expect(await response.json()).toMatchObject({ version: { compatibility: { compatible: true,
+      packDependencies: [{ packId: dependency.manifest.id, version: dependency.manifest.version, contentHash: dependency.contentHash }],
+      terminologyDependencies: [{ id: source.sourceId, version: source.upstreamVersion, releaseId: release.releaseId }],
+      referenceDataDependencies: [{ id: release.releaseId, version: release.releaseId, releaseId: release.releaseId }],
+    } } })
+  }, 60_000)
+
   it('实际发行版和包依赖不足、考卷失败、编码/归档非法及客户端信任伪造均不登记', async () => {
     const w = await open()
     for (const changes of [

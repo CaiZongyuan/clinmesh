@@ -128,7 +128,8 @@ export class DiseasePackInstallService {
     const packDependencies: DiseasePackCompatibility['packDependencies'] = []
     for (const dependency of manifest.dependencies) {
       const available = this.#versions.list(context.workspaceId, dependency.packId).map(row => row.version)
-        .find(version => semver.valid(version.packVersion) && semver.valid(dependency.minVersion) && semver.gte(version.packVersion, dependency.minVersion))
+        .find(version => version.packVersion === dependency.minVersion
+          || (semver.valid(version.packVersion) !== null && semver.valid(dependency.minVersion) !== null && semver.gte(version.packVersion, dependency.minVersion)))
       if (available === undefined) missing.push(`包 ${dependency.packId} >=${dependency.minVersion}`)
       else packDependencies.push({ packId: available.packId, version: available.packVersion, contentHash: available.contentHash })
     }

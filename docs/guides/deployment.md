@@ -399,7 +399,7 @@ v2 装配配置 `.data/runtime-assembly.json` 的可选 `deploymentPolicy` 字�
 
 正式安装使用人类管理员的 `clinmesh admin disease-packs install --input @pack-install.json --idempotency-key <key> --yes` 或 `POST /api/his/v1/admin/disease-packs/install`。JSON 只含 `archiveBase64`，为完整 v2 tar.gz 归档的规范 Base64；服务端在解码前限制编码长度，解码后再限制归档为 16 MiB，并执行归档安全校验、当前受信签名验证、兼容性检查、不可变键/历史算子锁检查和真实沙箱制品考卷。`live` 拒绝未签名制品；`sandbox` 仅接收明确无签名且清单 `signingKeyId=null` 的开发包。无效或不受信签名不能降级，信任等级只能由服务端决定；旧目录、原始对象注入和旧考卷/激活路径也不能绕过 live 信任边界。作者构建及签名见[制作手册](disease-pack-authoring.md#离线作者构建签名与校验)。
 
-兼容性按服务端包声明的实际平台版本、当前工作区已安装依赖和实际选用参考发行版检查；资料依赖以发行版 `releaseId` 或其中 `sourceId` 定位，版本可精确匹配实际发行标识，也可对实际 SemVer 使用版本范围。内置最小参考种子只代表它自己，不能满足全量发行版声明；缺失条件以 `422 PACK_INCOMPATIBLE` 列出，不自动下载。`clinmesh admin disease-packs versions list [--pack-id <pack-id>]` 或 `GET /api/his/v1/admin/disease-packs/versions` 只列当前工作区的安装证据、内容键和署名。安装不启用，不能以查询中的最后一项或安装先后决定当前生效版本。随服务发布的官方包仍由既有内置入口加载。
+兼容性按服务端包声明的实际平台版本、当前工作区已安装依赖和实际选用参考发行版检查；包依赖支持严格 SemVer 下界或不透明版号的精确匹配，不猜测任意版号的先后；资料依赖以发行版 `releaseId` 或其中 `sourceId` 定位，版本可精确匹配实际发行标识，也可对实际 SemVer 使用版本范围。内置最小参考种子只代表它自己，不能满足全量发行版声明；缺失条件以 `422 PACK_INCOMPATIBLE` 列出，不自动下载。`clinmesh admin disease-packs versions list [--pack-id <pack-id>]` 或 `GET /api/his/v1/admin/disease-packs/versions` 只列当前工作区的安装证据、内容键和署名。安装不启用，不能以查询中的最后一项或安装先后决定当前生效版本。随服务发布的官方包仍由既有内置入口加载。
 
 制品先在运行数据目录的 `disease-pack-artifacts/disease-packs/.staging-*` 中完整核验和刷盘，再以内容哈希无覆盖原子发布为 `disease-pack-artifacts/disease-packs/<contentHash>.tar.gz`，最后在短 SQLite 事务内复核版本和历史算子锁并登记版本、回执及审计。故障残留但未登记的文件不会被发现为可用包；同键重试会优先恢复原回执，否则核验并复用相同制品，绝不覆盖冲突字节。同包 ID/版本的内容身份和算子实现锁覆盖节点内全部工作区及所有历史版本；修改内容须升包版本，修改算子实现须升算子版本，不提供删除或改写历史入口。
 
