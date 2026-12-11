@@ -26,6 +26,21 @@ describe('lint-ui-consistency core rules', () => {
     ]) expect(scanUiConsistencySource(path, source)).toEqual([])
   })
 
+  it('根据写入副作用检出草稿丢弃和处置动作，不依赖按钮文案', () => {
+    const path = 'apps/web/src/features/clinical-proposal/actions.tsx'
+    for (const source of [
+      '<Button onClick={() => controller.editMutation.mutate({ edits: [{ action: "discard-group" }] })}>丢弃草稿</Button>',
+      '<Button onClick={() => { void act(todo.id, "recheck") }}>复查最新业务记录</Button>',
+      '<Button onClick={() => { void act(todo.id, "in-progress") }}>需要跟进</Button>',
+      '<Button onClick={() => saveMutation.mutate(input)}>继续</Button>',
+    ]) expect(scanUiConsistencySource(path, source).map(v => v.rule)).toContain('missing-agent-responsibility')
+    for (const source of [
+      '<Button onClick={() => setShowUnavailable(true)}>另有项目暂不能开立 · 查看原因</Button>',
+      '<Button onClick={() => search.onSearch(query, page)}>重试目录</Button>',
+      '<Button onClick={() => void query.refetch()}>重试</Button>',
+    ]) expect(scanUiConsistencySource(path, source)).toEqual([])
+  })
+
   it('住院医生医嘱与出院源码禁止免责、仿真与内部编号文案，不扩大到护士工作面', () => {
     for (const path of ['apps/web/src/features/inpatient/inpatient-clinical.tsx', 'apps/web/src/features/inpatient/inpatient-discharge.tsx', 'apps/web/src/features/pharmacy/inpatient-order-composer.tsx']) {
       const violations = scanUiConsistencySource(path, '<p>仿真环境 · 合成价目 · 内部编号</p>')

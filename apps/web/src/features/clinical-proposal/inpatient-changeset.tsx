@@ -194,6 +194,6 @@ export function InpatientDraftFields({ group, newGroup, fields, locale, disabled
     <FieldGroup className="gap-2">{fields.map(field => <InpatientDraftField key={field.key} id={`${formId}-${field.key}`} field={field} group={group} target={target} preview={preview} locale={locale} disabled={locked} transformEdit={transformEdit}
       onChange={(value, options) => save(field.key, value, options)} />)}</FieldGroup>
     {error ? <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert> : null}
-    {!locked && group ? <Button variant="ghost" size="sm" onClick={() => controller.editMutation.mutate({ edits: [{ groupId: group.groupId, groupKind: group.groupKind, ...(group.orderAction ? { orderAction: group.orderAction } : {}), action: 'discard-group' }], options: { expectedRev: controller.changeset?.rev ?? 0 } })}>{locale === 'zh-CN' ? '丢弃草稿' : 'Discard draft'}</Button> : null}
+    {!locked && group ? <Button agentResponsibility variant="ghost" size="sm" onClick={() => controller.editMutation.mutate({ edits: [{ groupId: group.groupId, groupKind: group.groupKind, ...(group.orderAction ? { orderAction: group.orderAction } : {}), action: 'discard-group' }], options: { expectedRev: controller.changeset?.rev ?? 0 } })}>{locale === 'zh-CN' ? '丢弃草稿' : 'Discard draft'}</Button> : null}
   </div>
 }

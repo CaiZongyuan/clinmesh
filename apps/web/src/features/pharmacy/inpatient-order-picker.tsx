@@ -80,7 +80,7 @@ export function InpatientOrderPicker({ id, session, locale, services, diagnosed,
           <span>{item.display}</span><span className="text-xs">{t('暂不能开立：', 'Unavailable: ')}{item.status === 'inactive' ? t('已停用', 'Inactive') : item.missingFields.map(field => missingFieldLabel(field, zh, 'medication')).join(zh ? '、' : ', ')}</span>
         </li>) : null}
       </ul>
-      {!showUnavailable && unavailable.length > 0 ? <Button data-agent-responsibility="" type="button" variant="ghost" size="sm" className="justify-start rounded-none text-muted-foreground" onClick={() => setShowUnavailable(true)}>
+      {!showUnavailable && unavailable.length > 0 ? <Button type="button" variant="ghost" size="sm" className="justify-start rounded-none text-muted-foreground" onClick={() => setShowUnavailable(true)}>
         {t(`另有 ${unavailable.length} 项暂不能开立 · 查看原因`, `${unavailable.length} more unavailable · View reasons`)}</Button> : null}
       {medications.data && available.length + matchedServices.length + unavailable.length === 0 ? <p className="p-3 text-sm text-muted-foreground">{t('没有匹配的项目。', 'No matching items.')}</p> : null}
       {medications.data && medications.data.total > medications.data.pageSize ? <div className="flex items-center justify-between gap-2 p-2 text-xs"><Button size="sm" variant="outline" disabled={page <= 1} onClick={() => setPage(page - 1)}>{t('目录上一页', 'Previous catalog page')}</Button><span>{page} / {Math.ceil(medications.data.total / medications.data.pageSize)}</span><Button size="sm" variant="outline" disabled={page * medications.data.pageSize >= medications.data.total} onClick={() => setPage(page + 1)}>{t('目录下一页', 'Next catalog page')}</Button></div> : null}

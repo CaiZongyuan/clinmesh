@@ -32,6 +32,8 @@ import { resolveAgentApproval, submitAgentUiBridgeResult } from '../features/ass
 import { ClinicianAssistantSidebar } from '../features/assistant/clinician-assistant-sidebar.tsx'
 import { ModelsSettingsPage } from '../features/settings/models-settings-page.tsx'
 import { clinmeshUiAgentBridge } from './ui-agent-bridge.ts'
+import { PluginRegistryProvider } from './plugin-registry.tsx'
+import { useChatHandoffStore } from './spaces/chat-handoff.ts'
 import { WorkspaceTabs } from './workspace-card-layout.tsx'
 import {
   DEFAULT_LLM_SETTINGS,
@@ -601,6 +603,42 @@ describe('Step 3 Models settings and Claude-style Clinician Assistant UI + Conte
     await waitFor(() => expect(sentPayloads).toHaveLength(1))
     await screen.findByText('前往模型与服务商设置')
 
+  })
+
+  it.each(['artifact', 'open-artifact'] as const)('未打开的 %s 卡片跳转全屏聊天时保留所点目标', async kind => {
+    const now = new Date().toISOString()
+    const block = kind === 'artifact'
+      ? { type: 'artifact' as const, callId: 'call-artifact', artifactId: 'art_0123456789ab', versionId: 'artv_0123456789abcdef', title: '合成病情摘要', artifactType: 'markdown' as const, revision: 1, status: 'ready' as const }
+      : { type: 'open-artifact' as const, callId: 'call-canvas', artifactId: 'canvas-1', title: '合成交接画布', artifactType: 'docs', url: 'https://canvas.example.test/edit/1', viewUrl: 'https://canvas.example.test/view/1', status: 'ready' as const }
+    const detail: AgentSessionDetail = {
+      session: { sessionId: 'asess-handoff', conversationId: 1, kind: 'clinician-assistant', title: '产物会话', scope: { workspaceId: 'workspace-demo', epoch: 'epoch-1', roleCode: 'outpatient-doctor', encounterId: null, caseId: null, patientId: null }, forkedFromSessionId: null, status: 'idle', lastError: null, messageCount: 1, createdAt: now, updatedAt: now },
+      messages: [{ id: 'artifact-turn', entryId: 1, role: 'assistant', createdAt: now, blocks: [block], stopReason: 'stop', errorMessage: null, streaming: false }],
+      canRetryLatest: false, latestContextCall: null,
+    }
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname === '/api/agents/sessions') return Response.json({ sessions: [detail.session] })
+      if (url.pathname === '/api/agents/sessions/asess-handoff') return Response.json(detail)
+      if (url.pathname === '/api/assembly/v1/capabilities') return Response.json(buildAllowedCapabilities())
+      if (url.pathname === '/api/agents/providers/catalog') return Response.json(sampleCatalogResponse)
+      if (url.pathname === '/api/agents/memory') return Response.json({ items: [] })
+      throw new Error(`Unexpected handoff fetch: ${url.pathname}`)
+    }))
+    useChatHandoffStore.getState().consumeHandoff()
+    renderWithRouter(<PluginRegistryProvider enabledModules={['collaboration-canvas']}><ClinicianAssistantSidebar locale="zh-CN" onCollapse={vi.fn()} onExpand={vi.fn()} open session={doctorSession} /></PluginRegistryProvider>)
+    await screen.findByText(block.title)
+    expect(document.querySelector('[data-cm-artifact-panel]')).toBeNull()
+    await userEvent.setup().click(await screen.findByRole('button', { name: /在全屏聊天/ }))
+    const handoff = useChatHandoffStore.getState().consumeHandoff()
+    expect(handoff.sessionId).toBe('asess-handoff')
+    expect(handoff.presentationEnabled).toBe(true)
+    if (kind === 'artifact') {
+      expect(handoff.focusedArtifact).toEqual({ artifactId: block.artifactId, versionId: 'artv_0123456789abcdef', title: block.title })
+      expect(handoff.openArtifactTarget).toBeNull()
+    } else {
+      expect(handoff.openArtifactTarget).toEqual({ artifactId: block.artifactId, title: block.title, artifactType: 'docs', url: 'https://canvas.example.test/edit/1', viewUrl: 'https://canvas.example.test/view/1' })
+      expect(handoff.focusedArtifact).toBeNull()
+    }
   })
 
   it('supports P0/P1/P2 assistant workflows: auto-compact default ON, /compact, /side ephemeral chat, @ clinical entity mentions, quote chip, preferences & clinician memory approval, minimap, history search/export, retry banner, and queued steer/followUp', async () => {

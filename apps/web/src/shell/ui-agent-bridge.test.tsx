@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { Button } from '@clinmesh/ui/components/button'
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@clinmesh/ui/components/collapsible'
 import { Checkbox } from '@clinmesh/ui/components/checkbox'
 import { Field, FieldLabel } from '@clinmesh/ui/components/field'
 import { Input } from '@clinmesh/ui/components/input'
@@ -14,7 +15,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { InpatientConfirmation } from './inpatient-confirmation.tsx'
 import { InpatientWriteRecovery } from './inpatient-write-recovery.tsx'
 
-type RegisterToolsAllow = (step: AgentAction, options: { signal: AbortSignal }) => boolean | Promise<boolean>
+type RegisterToolsAllow = (step: AgentAction, options: { signal: AbortSignal; targets: readonly HTMLElement[] }) => boolean | Promise<boolean>
 
 interface RegisteredWebMcpTool {
   name: string
@@ -75,6 +76,35 @@ afterAll(() => {
 })
 
 describe('ui-agent-bridge WebMCP confirmation gate', () => {
+  it.each(['direct', 'webmcp'] as const)('父组件代理的等价标签在 %s 路径拒绝责任按钮，保留只读按钮', async path => {
+    const submit = vi.fn(), read = vi.fn()
+    render(<main><Collapsible defaultOpen><CollapsibleTrigger>操作面板</CollapsibleTrigger><CollapsiblePanel>
+      <Button agentResponsibility onClick={submit}><span>Confirm cancellation</span><span aria-hidden="true">!</span></Button>
+      <Button agentResponsibility onClick={submit}>Résumé Straße</Button>
+      <Button onClick={read}>View details</Button>
+    </CollapsiblePanel></Collapsible></main>)
+    const ref = bridge.snapshot().find(item => item.component === 'collapsible')!.ref
+    const execute = async (label: string) => {
+      const input = { steps: [{ ref, action: 'press', args: [label] }] }
+      return path === 'direct' ? (await bridge.act(input)).result : await captured.tools.get('act')!.execute(input) as { ok: boolean }
+    }
+    for (const label of ['Confirm cancellation', 'confirm cancellation', 'cancellation', 'Confirm the cancellation', 'resume strasse']) {
+      expect((await execute(label)).ok, label).toBe(false)
+      expect(submit).not.toHaveBeenCalled()
+    }
+    expect(screen.getByRole('button', { name: 'Résumé Straße' }).getAttribute('data-agent-highlight')).toBe('true')
+    expect((await execute('view details')).ok).toBe(true)
+    expect(read).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm cancellation' }))
+    expect(submit).toHaveBeenCalledTimes(1)
+  })
+
+  it('无法确定代理激活的真实目标时拒绝执行', async () => {
+    render(<Collapsible defaultOpen><CollapsibleTrigger>空面板</CollapsibleTrigger><CollapsiblePanel /></Collapsible>)
+    const ref = bridge.snapshot().find(item => item.component === 'collapsible')!.ref
+    expect(await captured.allow!({ component: 'collapsible', ref, action: 'press', args: ['unresolved'] }, { signal: new AbortController().signal, targets: [] })).toBe(false)
+  })
+
   it('责任页签按 value 激活时检查真实页签标记，不被父 Tabs 代理绕过', async () => {
     const changed = vi.fn()
     render(<main><Tabs defaultValue="read" onValueChange={changed}><TabsList aria-label="操作页签">
@@ -124,7 +154,7 @@ describe('ui-agent-bridge WebMCP confirmation gate', () => {
     expect(search.result.ok).toBe(true)
     expect(screen.getByRole('searchbox')).toHaveProperty('value', '胸片')
     for (const action of ['submit', 'keyDown']) {
-      const allowed = await captured.allow!({ component: 'input', ref: '搜索检查', action, args: ['Enter'] }, { signal: new AbortController().signal })
+      const allowed = await captured.allow!({ component: 'input', ref: '搜索检查', action, args: ['Enter'] }, { signal: new AbortController().signal, targets: [screen.getByRole('searchbox')] })
       expect(allowed).toBe(false)
     }
     expect(submitted).not.toHaveBeenCalled()
@@ -152,9 +182,10 @@ describe('ui-agent-bridge WebMCP confirmation gate', () => {
       label: '查看详情',
     }
 
+    render(<main><Button>查看详情</Button><Button agentResponsibility>确认提交</Button></main>)
     bridge.setConfirmPolicy('deny')
-    expect(await captured.allow!(confirmStep, { signal: controller.signal })).toBe(false)
-    expect(await captured.allow!(readStep, { signal: controller.signal })).toBe(true)
+    expect(await captured.allow!(confirmStep, { signal: controller.signal, targets: [screen.getByRole('button', { name: '确认提交' })] })).toBe(false)
+    expect(await captured.allow!(readStep, { signal: controller.signal, targets: [screen.getByRole('button', { name: '查看详情' })] })).toBe(true)
   })
 
   it('blocks high-risk data-agent-confirm actions via WebMCP act in deny mode while allowing non-confirm controls', async () => {
@@ -302,7 +333,7 @@ describe('ui-agent-bridge WebMCP confirmation gate', () => {
     render(<Button agentResponsibility onClick={onSubmit}>提交</Button>)
     const controller = new AbortController()
     controller.abort()
-    const allowed = await captured.allow!({ component: 'button', ref: '提交', action: 'press', args: [] }, { signal: controller.signal })
+    const allowed = await captured.allow!({ component: 'button', ref: '提交', action: 'press', args: [] }, { signal: controller.signal, targets: [screen.getByRole('button', { name: '提交' })] })
     expect(allowed).toBe(false)
     expect(onSubmit).not.toHaveBeenCalled()
     expect(bridge.getPendingConfirmations()).toEqual([])

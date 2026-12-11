@@ -24,7 +24,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useActiveEncounterStore } from '../../shell/active-encounter-context.tsx'
 import { useAgentPresenceStore, type AgentPresenceRect } from '../../shell/agent-presence-store.ts'
 import { useLlmSettings } from '../../shell/llm-settings-storage.ts'
-import { useChatHandoffStore } from '../../shell/spaces/chat-handoff.ts'
+import { useChatHandoffStore, type ChatHandoffArtifact, type ChatHandoffOpenArtifact } from '../../shell/spaces/chat-handoff.ts'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { clinicalProposalQueryKeys } from '../clinical-proposal/index.ts'
 import { submitAgentUiBridgeResult } from './agent-sessions-api.ts'
@@ -541,8 +541,10 @@ export function ClinicianAssistantSidebar({
       }
     }
   }, [activeDetail?.messages, selectedSessionId, queryClient])
-  const openFullChat = useCallback(() => {
-    useChatHandoffStore.getState().setHandoff({ sessionId: selectedSessionId, presentationEnabled: true, focusedArtifact: activeArtifact })
+  const openFullChat = useCallback((target?: ChatHandoffArtifact | ChatHandoffOpenArtifact) => {
+    useChatHandoffStore.getState().setHandoff({ sessionId: selectedSessionId, presentationEnabled: true,
+      focusedArtifact: target && 'versionId' in target ? target : target ? null : activeArtifact,
+      openArtifactTarget: target && 'url' in target ? target : null })
     void navigate({ to: '/chat' })
   }, [selectedSessionId, activeArtifact, navigate])
   if (!open) return isRunning ? <Button className="fixed right-3 bottom-3 z-20" onClick={onExpand}>{zh ? '助手生成中…' : 'Assistant running…'}</Button> : null
@@ -573,7 +575,7 @@ export function ClinicianAssistantSidebar({
           selectedSessionId={selectedSessionId} sessions={sessions} workspaceId={session.actor.workspaceId} zh={zh} />
         <DropdownMenu><DropdownMenuTrigger render={<Button aria-label={zh ? '更多助手操作' : 'More assistant actions'} size="icon-sm" variant="ghost" />}><MoreHorizontalIcon aria-hidden="true" /></DropdownMenuTrigger>
           <DropdownMenuContent>
-            <DropdownMenuItem onClick={openFullChat}>{zh ? '在全屏聊天中打开' : 'Open in Chat'}</DropdownMenuItem>
+            <DropdownMenuItem onClick={() => openFullChat()}>{zh ? '在全屏聊天中打开' : 'Open in Chat'}</DropdownMenuItem>
             <DropdownMenuItem onClick={() => { void navigate({ to: '/settings/models' }) }}>{zh ? '模型设置' : 'Model settings'}</DropdownMenuItem>
             {import.meta.env.DEV ? <DropdownMenuItem onClick={() => { void navigate({ to: '/settings/developer/reflections' }) }}>{zh ? '开发者工具' : 'Developer tools'}</DropdownMenuItem> : null}
           </DropdownMenuContent>

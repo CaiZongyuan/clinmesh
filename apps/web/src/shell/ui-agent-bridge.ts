@@ -401,24 +401,6 @@ type ResponsibilityAction = Pick<AgentAction, 'ref' | 'action'> & {
   confirm?: string
 }
 
-function resolveActionTarget(step: ResponsibilityAction): HTMLElement | null {
-  const root = elementOf(step.ref) ?? clinmeshUiAgentBridge.findTargetElement(step.ref)
-  if (!(root instanceof HTMLElement)) return null
-  const item = typeof step.args?.[0] === 'string' ? step.args[0] : undefined
-  if (item !== undefined && !root.matches('input, textarea, select')) {
-    const component = agent.snapshot().find(entry => entry.ref === step.ref || entry.label === step.ref)
-    const itemLabel = component === undefined ? item : extractTabItems(component).find(entry => entry.value === item || entry.label === item)?.label ?? item
-    const controlledId = root.getAttribute('aria-controls') ?? root.id.replace(/-trigger$/, '-content')
-    const controlled = controlledId ? document.getElementById(controlledId) : null
-    for (const container of controlled !== null && controlled !== root ? [root, controlled] : [root]) {
-      for (const child of container.querySelectorAll<HTMLElement>('[data-value], [role="tab"], [role^="menuitem"], button')) {
-        if (child.getAttribute('data-value') === item || child.textContent?.trim() === itemLabel || child.getAttribute('aria-label') === itemLabel) return child
-      }
-    }
-  }
-  return root
-}
-
 function isSearchField(element: Element | null): boolean {
   return element?.matches('input[type="search"], [role="searchbox"], [data-agent-search]') === true
     || (element?.matches('input') === true && /搜索|检索|search/i.test(element.getAttribute('placeholder') ?? element.getAttribute('aria-label') ?? ''))
@@ -439,10 +421,10 @@ function blockResponsibility(element: HTMLElement | null, step?: ResponsibilityA
   return true
 }
 
-async function handleAllow(step: AgentAction, { signal }: { signal: AbortSignal }): Promise<boolean> {
-  if (signal.aborted) return false
-  const target = resolveActionTarget(step)
-  if (blockResponsibility(target, step)) return false
+async function handleAllow(step: AgentAction, { signal, targets }: { signal: AbortSignal; targets: readonly HTMLElement[] }): Promise<boolean> {
+  if (signal.aborted || targets.length === 0) return false
+  if (targets.some(target => blockResponsibility(target, step))) return false
+  const target = targets.find(element => element.matches('input, textarea, select')) ?? targets[0]!
   if (step.action === 'setValue' || step.action === 'setChecked' || step.action === 'clear') {
     const matched = agent.snapshot().find(c => c.ref === step.ref || c.label === step.ref)
     if (matched?.component !== 'tabs' && !isSearchField(target)) {
@@ -608,7 +590,7 @@ export const clinmeshUiAgentBridge: ClinMeshUiAgentBridge = {
 
     const normalizedSteps: typeof input.steps = []
     for (const [index, step] of input.steps.entries()) {
-      if (!options?.signal?.aborted && blockResponsibility(resolveActionTarget(step), step)) {
+      if (!options?.signal?.aborted && blockResponsibility(this.findTargetElement(step.ref), step)) {
         const message = '请由本人核对并操作该控件，助手只能定位与说明。'
         return {
           result: { ok: false, appeared: [], steps: [], values: {}, error: { step: index, message } },

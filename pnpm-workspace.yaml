@@ -64,3 +64,6 @@ minimumReleaseAgeExclude:
   - '@open-artifact/cli@0.18.0'
   - '@open-artifact/harness-kit@0.18.0'
   - '@open-artifact/protocol@0.18.0'
+
+patchedDependencies:
+  '@ui-sdk/core@0.1.0-beta.17': scripts/dev/patches/@ui-sdk__core@0.1.0-beta.17.patch
