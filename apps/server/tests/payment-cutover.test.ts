@@ -82,7 +82,9 @@ describe('explicit synthetic payment cutover', () => {
   it('requires explicit acknowledgement, backs up old facts and atomically opens an empty generation with the original configuration', async () => {
     const { db, path, directory } = await oldDatabase()
     const before = canonicalStateHash(db)
-    const authority = db.driver.prepare('SELECT * FROM registration_number_authority').all()
+    const authority = z.array(z.record(z.string(), z.unknown())).parse(
+      db.driver.prepare('SELECT * FROM registration_number_authority').all(),
+    ).map(row => ({ ...row, recovery_generation: null }))
     db.close()
     const backup = join(directory, 'before.sqlite')
     await expect(runDatabaseCli(['payment-cutover', '--database', path, '--backup', backup], {})).rejects.toThrow('discard-synthetic-runtime')
@@ -99,6 +101,7 @@ describe('explicit synthetic payment cutover', () => {
     expect(count(current, 'charge_record')).toBe(0)
     expect(count(current, 'outpatient_case')).toBe(0)
     expect(current.driver.prepare('SELECT * FROM registration_number_authority').all()).toEqual(authority)
+    expect(count(current, 'registration_authority_takeover_log')).toBe(0)
     expect(current.driver.prepare("SELECT state FROM workspace_epoch WHERE epoch='epoch-1'").get()).toEqual({ state: 'closed' })
     expect(current.driver.prepare('SELECT active_epoch FROM workspace').get()).toEqual({ active_epoch: 'epoch-2' })
     expect(current.driver.prepare("SELECT code,name_zh,config_json FROM outpatient_catalog WHERE epoch='epoch-2'").all())
@@ -214,7 +217,9 @@ describe('explicit synthetic payment cutover', () => {
     for (const [table, original] of originals) {
       const current = db.driver.prepare(`SELECT * FROM ${table}${table === 'audit_head' ? " WHERE epoch='epoch-1'" : ''} ORDER BY rowid`).all()
       expect(current, table).toEqual(
-        table === 'audit_log'
+        table === 'registration_number_authority'
+          ? rowList.parse(original).map(row => ({ ...row, recovery_generation: null }))
+          : table === 'audit_log'
           ? rowList.parse(original).map(row => ({
               ...row,
               agent_grant_id: null,

@@ -26,7 +26,6 @@ import {
   DialogClose,
   DialogContent,
   DialogDescription,
-  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from '@clinmesh/ui/components/dialog'
@@ -47,10 +46,7 @@ import {
   ChevronUpIcon,
   CircleAlertIcon,
   CircleIcon,
-  ListPlusIcon,
   LoaderCircleIcon,
-  PencilIcon,
-  PlusIcon,
   SearchIcon,
 } from 'lucide-react'
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
@@ -69,7 +65,6 @@ import { WorkspaceSelect } from '../../shell/workspace-select.tsx'
 import { DoctorDraftField as Field, useDoctorDraftFieldEdit } from './doctor-draft-fields.tsx'
 import { usePrescriptionComposerDraft, type PrescriptionDraftLine } from './prescription-draft-storage.ts'
 
-type TriggerMode = 'add' | 'replace' | 'select'
 type PrescriptionCatalog = Extract<ClinicalCatalog, { prescriptionConclusionSupported: true }>
 type PrescriptionMedication = PrescriptionCatalog['medications'][number]
 export type MedicationCatalogSource = 'local' | 'reference'
@@ -361,44 +356,6 @@ function CatalogPagination({
   )
 }
 
-function CatalogTriggerButton({
-  catalog,
-  disabled,
-  label,
-  mode,
-  onClick,
-}: {
-  catalog: 'diagnosis' | 'laboratory' | 'medication'
-  disabled?: boolean
-  label: string
-  mode: TriggerMode
-  onClick: () => void
-}) {
-  if (mode === 'replace') {
-    return (
-      <Button
-        data-agent-catalog-trigger={catalog}
-        aria-label={label}
-        disabled={disabled}
-        onClick={onClick}
-        size="icon-sm"
-        title={label}
-        type="button"
-        variant="ghost"
-      >
-        <PencilIcon />
-      </Button>
-    )
-  }
-  return (
-    <Button data-agent-catalog-trigger={catalog} disabled={disabled} onClick={onClick} size="sm" type="button" variant="outline">
-      {mode === 'add'
-        ? <PlusIcon data-icon="inline-start" />
-        : <ListPlusIcon data-icon="inline-start" />}
-      {label}
-    </Button>
-  )
-}
 
 function SelectionButton({
   disabled,
@@ -622,37 +579,7 @@ export function DiagnosisCatalogPicker({
   </section>
 }
 
-export function DiagnosisCatalogDialog({ disabled, excludedIds, localCatalog, locale, mode = 'add', onOpenChange, onSelect, search }: {
-  disabled?: boolean
-  excludedIds: ReadonlySet<string>
-  localCatalog: ClinicalCatalog['diagnoses']
-  locale: WorkspaceLocale
-  mode?: TriggerMode
-  onOpenChange?: (open: boolean) => void
-  onSelect: (selection: DiagnosisCatalogSelection) => void
-  search: ReferenceCatalogSearches['diagnoses']
-}) {
-  const messages = copy[locale]
-  const [open, setOpen] = useState(false)
-  const [selected, setSelected] = useState<DiagnosisCatalogSelection>()
-  const changeOpen = (next: boolean) => {
-    setOpen(next)
-    onOpenChange?.(next)
-  }
-  const confirm = (selection = selected) => {
-    if (selection === undefined || search.isFetching || excludedIds.has(selection.catalogItemId)) return
-    onSelect(selection)
-    changeOpen(false)
-  }
-  return <Dialog onOpenChange={changeOpen} open={open}>
-    <CatalogTriggerButton catalog="diagnosis" {...(disabled === undefined ? {} : { disabled })} label={mode === 'replace' ? messages.replaceDiagnosis : messages.addDiagnosis} mode={mode} onClick={() => { setSelected(undefined); changeOpen(true) }} />
-    <DialogContent data-agent-catalog="diagnosis" className="h-[min(680px,calc(100svh-2rem))] sm:max-w-4xl">
-      <DialogHeader><DialogTitle>{messages.chooseDiagnosis}</DialogTitle><DialogDescription>{messages.diagnosisDescription}</DialogDescription></DialogHeader>
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-0">{open ? <DiagnosisCatalogPicker active={open} excludedIds={excludedIds} localCatalog={localCatalog} locale={locale} onConfirm={confirm} onSearchReset={() => setSelected(undefined)} onSelect={setSelected} search={search} selectedId={selected?.catalogItemId} /> : null}</div>
-      <DialogFooter><DialogClose render={<Button type="button" variant="outline" />}>{messages.close}</DialogClose><Button disabled={selected === undefined || search.isFetching} onClick={() => confirm()} type="button">{messages.confirmDiagnosis}</Button></DialogFooter>
-    </DialogContent>
-  </Dialog>
-}
+
 
 export interface DiagnosisComposerTarget {
   key: string
@@ -1011,7 +938,7 @@ export function MedicationComposerDialog({
           <DialogClose render={<Button type="button" variant="outline" />}>{target === undefined ? (locale === 'zh-CN' ? '完成选择' : 'Finish selecting') : messages.close}</DialogClose>
           <Button aria-busy={disabled || undefined} data-busy={disabled || undefined} data-unavailable={!fieldsValid || disabled ? '' : undefined} disabled={!fieldsValid || disabled} onClick={confirm} type="button">{disabled ? <Spinner aria-hidden="true" data-icon="inline-start" /> : null}{disabled ? (locale === 'zh-CN' ? '正在处理' : 'Processing') : target === undefined ? messages.confirmMedication : messages.updateMedication}</Button>
         </OrderComposerFooter>
-        <MedicationPackageInsertSheet locale={locale} onClose={() => setInsertTarget(null)} target={insertTarget} />
+        <MedicationPackageInsertSheet showDisclaimer={false} locale={locale} onClose={() => setInsertTarget(null)} target={insertTarget} />
       </DialogContent>
     </Dialog>
   )
@@ -1180,40 +1107,7 @@ export function LaboratoryCatalogPicker({ active = true, collapsible = false, lo
   )
 }
 
-export function LaboratoryCatalogDialog({ locale, onSelect, search }: {
-  locale: WorkspaceLocale
-  onSelect: (selection: LaboratoryCatalogSelection) => void
-  search: ReferenceCatalogSearches['laboratory']
-}) {
-  const messages = copy[locale]
-  const [open, setOpen] = useState(false)
-  const [selected, setSelected] = useState<LaboratoryCatalogSelection>()
-  const confirm = (selection = selected) => {
-    if (selection === undefined) return
-    onSelect(selection)
-    setOpen(false)
-  }
-  return (
-    <Dialog onOpenChange={setOpen} open={open}>
-      <CatalogTriggerButton catalog="laboratory" label={messages.selectLaboratory} mode="select"
-        onClick={() => { setSelected(undefined); setOpen(true) }} />
-      <DialogContent className="flex h-[min(720px,calc(100svh-2.5rem))] flex-col overflow-y-auto sm:max-w-4xl">
-        <DialogHeader>
-          <DialogTitle>{messages.chooseLaboratory}</DialogTitle>
-          <DialogDescription>{messages.laboratoryDescription}</DialogDescription>
-        </DialogHeader>
-        <div className="flex min-h-0 flex-1 flex-col p-0"><LaboratoryCatalogPicker active={open} locale={locale} onConfirm={confirm} onSearchReset={() => setSelected(undefined)} onSelect={setSelected}
-          search={search} {...(selected === undefined ? {} : { selectedId: selected.catalogItemId })} /></div>
-        <DialogFooter>
-          <DialogClose render={<Button type="button" variant="outline" />}>{messages.close}</DialogClose>
-          <Button disabled={selected === undefined} onClick={() => confirm()} type="button">
-            {messages.confirmLaboratory}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  )
-}
+
 
 export type MedicationCatalogSelection =
   | { kind: 'local'; medication: PrescriptionMedication }
@@ -1589,40 +1483,4 @@ const confirm = (selection: MedicationCatalogSelection) => {
         ) : null}
         </div>
   </section>
-}
-
-export function MedicationCatalogDialog({ disabled, excludedIds, localCatalog, locale, mode = 'add', onOpenChange, onSelect, search }: {
-  disabled?: boolean
-  excludedIds: ReadonlySet<string>
-  localCatalog: PrescriptionMedication[]
-  locale: WorkspaceLocale
-  mode?: TriggerMode
-  onOpenChange?: (open: boolean) => void
-  onSelect: (selection: MedicationCatalogSelection) => void
-  search: ReferenceCatalogSearches['medications']
-}) {
-  const messages = copy[locale]
-  const [open, setOpen] = useState(false)
-  const [selected, setSelected] = useState<MedicationCatalogSelection>()
-  const changeOpen = (next: boolean) => {
-    setOpen(next)
-    onOpenChange?.(next)
-  }
-  const selectionId = selected === undefined ? undefined : medicationComposerSelectionId(selected)
-  const fetchBusy = selected?.kind === 'reference' && search.isFetching
-  const confirm = (selection = selected) => {
-    if (selection === undefined || (selection.kind === 'reference' && search.isFetching)) return
-    const id = medicationComposerSelectionId(selection)
-    if (excludedIds.has(id)) return
-    onSelect(selection)
-    changeOpen(false)
-  }
-  return <Dialog onOpenChange={changeOpen} open={open}>
-    <CatalogTriggerButton catalog="medication" {...(disabled === undefined ? {} : { disabled })} label={mode === 'replace' ? messages.replaceMedication : messages.addMedication} mode={mode} onClick={() => { setSelected(undefined); changeOpen(true) }} />
-    <DialogContent data-agent-catalog="medication" className="h-[min(720px,calc(100svh-2rem))] sm:max-w-6xl">
-      <DialogHeader><DialogTitle>{messages.chooseMedication}</DialogTitle><DialogDescription>{messages.medicationDescription}</DialogDescription></DialogHeader>
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-0">{open ? <MedicationCatalogPicker active={open} excludedIds={excludedIds} localCatalog={localCatalog} locale={locale} onConfirm={confirm} onSearchReset={() => setSelected(undefined)} onSelect={setSelected} search={search} selectedId={selectionId} /> : null}</div>
-      <DialogFooter><DialogClose render={<Button type="button" variant="outline" />}>{messages.close}</DialogClose><Button disabled={selected === undefined || fetchBusy} onClick={() => confirm()} type="button">{messages.confirmMedication}</Button></DialogFooter>
-    </DialogContent>
-  </Dialog>
 }

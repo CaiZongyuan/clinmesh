@@ -1,4 +1,5 @@
 import { ListRowFieldDrafts } from '../clinical-proposal/index.ts'
+import { investigationStatusLabels } from '../diagnostics/index.ts'
 import {
   serviceIndicationBatchItemSchema,
   type ChangesetAgentDraftEntry,
@@ -36,8 +37,9 @@ import {
 } from '../clinical-proposal/index.ts'
 import {
   ExaminationReportText,
+  OutpatientReportAcknowledgement,
   OutpatientInvestigationActions,
-  goldenCaseUnprepopulatedErrorMessage,
+  outpatientInvestigationErrorMessage,
   type OutpatientInvestigationActionContext,
 } from '../diagnostics/index.ts'
 import { OrderSetSelectorBar } from '../pharmacy/index.ts'
@@ -233,15 +235,7 @@ export function ExaminationPage({
 
   const requests = state?.requests ?? []
   const selected = requests.find(item => item.id === selectedRequestId) ?? requests[0]
-  const label = (request: ExaminationRequest) => ({
-    issued: zh ? '待收费/执行' : 'Issued',
-    accepted: zh ? '已受理' : 'Accepted',
-    'in-progress': zh ? '检查中' : 'In progress',
-    reported: zh ? '待阅' : 'Unread',
-    acknowledged: zh ? '已阅' : 'Acknowledged',
-    cancelled: zh ? '已取消' : 'Cancelled',
-    'generation-failed': zh ? '未取得结果' : 'No result',
-  })[request.status]
+  const label = (request: ExaminationRequest) => investigationStatusLabels[request.status][zh ? 0 : 1]
 
   const service = serviceById.get(serviceId)
 
@@ -425,15 +419,12 @@ export function ExaminationPage({
               <Alert variant="destructive">
                 <AlertTitle>{zh ? '未取得报告' : 'No report'}</AlertTitle>
                 <AlertDescription>
-                  {goldenCaseUnprepopulatedErrorMessage(
-                    selected.generationError.code,
-                    zh ? 'zh-CN' : 'en-US',
-                    selected.generationError.message,
-                  ) ?? selected.generationError.message}
+                  {outpatientInvestigationErrorMessage(selected.generationError.code, locale)}
                 </AlertDescription>
               </Alert>
             ) : null}
             {selected.report ? <ExaminationReportText locale={locale} report={selected.report} /> : null}
+            {actionContext === undefined || selected.report === undefined ? null : <OutpatientReportAcknowledgement context={actionContext} record={{ kind: 'examination', request: selected, title: selected.service.name }} locale={locale} readOnly={propReadOnly} ready />}
             {selected.previousReports.length === 0 ? null : (
               <details className="mt-2">
                 <summary className="cursor-pointer text-xs text-muted-foreground">

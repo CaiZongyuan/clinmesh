@@ -4,7 +4,8 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { CaseLaboratoryCatalogSearch } from '@clinmesh/contracts/his'
 import type { ReferenceMedicationCatalogItem } from '@clinmesh/contracts/reference-data'
-import { DiagnosisCatalogDialog, DiagnosisCatalogPicker, LaboratoryCatalogDialog, LaboratoryCatalogPicker, MedicationCatalogDialog, MedicationCatalogPicker } from './catalog-picker-dialogs.tsx'
+import { DiagnosisCatalogPicker, LaboratoryCatalogPicker, MedicationCatalogPicker } from './catalog-picker-dialogs.tsx'
+import { DiagnosisCatalogDialog, LaboratoryCatalogDialog, MedicationCatalogDialog } from './catalog-picker.test-support.tsx'
 
 const product: ReferenceMedicationCatalogItem = {
   brandName: null, id: 'product-1', code: 'SYN-1', genericName: '合成测试片',

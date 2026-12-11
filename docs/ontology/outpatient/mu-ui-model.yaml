@@ -164,17 +164,18 @@ screens:
       - ROLE-ADMINISTRATOR
     layout: |
       +-----------------------------------------------------------------------+
-      | [cmpPatientBanner] [cmpOrderGateGuidance] [cmpCompletionChecklist]    |
+      | [cmpPatientBanner] [cmpOrderGateGuidance]                              |
       | @tblDoctorQueue | [btnDirectIntake] [btnSearchCompletedCases]            |
       | [btnAskConsultation] [btnSaveClinicalDocDraft] [btnPreviewClinicalDocSign] [btnSignClinicalDoc] [btnReviseClinicalDoc] |
       | [btnConfirmDiagnosis] [btnIssueLabRequest] [btnCancelLabRequest] [btnAckLabReport] [btnCorrectLabReport] |
       | [btnIssuePrescription] [btnConfirmNoMedication] [btnWithdrawPrescription] [btnPreviewCompletion] [btnCompleteEncounter] |
+      | 底部签批／完诊共用位置 [cmpCompletionChecklist]                         |
       | @tblCareTeamAssignments | [btnTransferCareTeam] |
       +-----------------------------------------------------------------------+
     elements:
       - elementId: cmpPatientBanner
         name: 患者页头摘要（PatientBanner）
-        label: 患者身份、门诊号、分诊分级、过敏与工作主诉
+        label: 患者身份、门诊号、权威付费类型（未知隐藏）、分诊分级、过敏与工作主诉
         elementType: CONTAINER
         io: OUT
         required: false
@@ -188,7 +189,7 @@ screens:
         dataBinding: ClinicalDocument.status
       - elementId: cmpCompletionChecklist
         name: 七项完诊检查单（EncounterCompletionChecklist）
-        label: 完诊七项稳定检查项与缺项页签跳转
+        label: 底部完诊七项稳定检查项与缺项页签跳转
         elementType: LISTVIEW
         io: OUT
         required: false

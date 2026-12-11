@@ -103,6 +103,7 @@ export function PatientBanner({
           <h2 className="truncate text-[15px] font-semibold">{detail.patient.name}</h2>
           <div className="flex min-w-0 flex-wrap items-center gap-1.5">
             <span className="text-xs text-muted-foreground">{ageLabel === undefined ? genderLabel : `${genderLabel} · ${ageLabel}`}</span>
+            {detail.payerType === undefined ? null : <Badge variant="outline">{detail.payerType === 'social-insurance' ? messages.payerSocialInsurance : messages.payerSelfPay}</Badge>}
             {detail.triage === undefined ? null : (
               <Badge variant={detail.triage.acuityCode === 'level-1' || detail.triage.acuityCode === 'level-2' ? 'destructive' : detail.triage.acuityCode === 'level-3' ? 'warning' : 'outline'}>
                 {triageAcuityLabel(detail.triage.acuityCode, messages)}
@@ -122,9 +123,10 @@ export function PatientBanner({
             )}
           </div>
           {patientActions === undefined || handoffReadonly || detail.careTeamAccess?.canWrite === false ? null : (
-            <div className="ml-auto flex shrink-0 items-center gap-2">
-              {patientActions}
-            </div>
+            <details key={detail.caseId} className="ml-auto shrink-0 text-xs">
+              <summary className="cursor-pointer">{messages.patient === '患者' ? '更多' : 'More'}</summary>
+              <div className="flex flex-wrap gap-2 pt-2">{patientActions}</div>
+            </details>
           )}
         </div>
         <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">

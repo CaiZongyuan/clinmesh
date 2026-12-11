@@ -209,7 +209,7 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
     }
   }
 
-  it('rejects all 6 outpatient issuance commands and batch confirmations before signing & diagnosis confirmation, preserves drafts, keeps eligibility during post-sign revision drafting, and enforces revision draft completion gate', async () => {
+  it('rejects all 6 outpatient issuance commands before signing & diagnosis confirmation and keeps retired batch routes absent, preserves drafts, keeps eligibility during post-sign revision drafting, and enforces revision draft completion gate', async () => {
     const visit = await setupBreastAndChestConsultation()
     const { runtime, doctor, encounterId, outpatientCaseId } = visit
     const cashier = await signIn(runtime, 'cashier@demo.clinmesh.local')
@@ -326,7 +326,7 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
       }, 'PUT'),
     )).json()).data
 
-    // 2. Unsigned clinical document -> all 6 single commands + batch confirmations fail with 409 CLINICAL_DOCUMENT_UNSIGNED
+    // 2. All 6 current commands retain the signing gate; #777 retires batch routes.
     const assertGateBlocked = async (expectedCode: 'CLINICAL_DOCUMENT_UNSIGNED' | 'DIAGNOSIS_UNCONFIRMED', encounterVer: string) => {
       const expectedVersions = { [`Encounter/${encounterId}`]: encounterVer }
       const singleEndpoints = [
@@ -404,10 +404,7 @@ describe('Outpatient initial clinical document signing & diagnosis order gate (#
           `/api/his/v1/doctor/cases/${outpatientCaseId}/recommendations/${kind}/actions/confirm`,
           mutation(doctor, { expectedVersions, input }),
         )
-        expect(res.status, `batch:${kind}`).toBe(409)
-        expect(apiErrorSchema.parse(await res.json()), `batch:${kind}`).toMatchObject({
-          error: { code: expectedCode },
-        })
+        expect(res.status, `retired batch:${kind}`).toBe(404)
       }
     }
 

@@ -200,14 +200,16 @@ describe('table-ownership manifest', () => {
       'clinical_document_quality',
       'clinical_document_quality_review',
       'doctor_consideration_disposition',
+    ]) {
+      expect(getTableOwner(table)).toBe('outpatient')
+    }
+    for (const table of [
       'doctor_recommendation_state',
       'doctor_recommendation_execution',
       'doctor_recommendation_execution_plan',
       'doctor_recommendation_execution_unit',
       'doctor_recommendation_execution_continue',
-    ]) {
-      expect(getTableOwner(table)).toBe('outpatient')
-    }
+    ]) expect(getTableOwner(table)).toBeUndefined()
 
     expect(getTablesByOwner('clinical-evidence')).toEqual([
       'clinical_fact_verification',

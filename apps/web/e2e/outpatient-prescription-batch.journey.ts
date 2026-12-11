@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { expect, type Page } from '@playwright/test'
-import { confirmDoctorPreparationRequestSchema, confirmDoctorPreparationResponseSchema } from '@clinmesh/contracts/doctor-recommendations'
-import { clinicalCatalogSchema, doctorCaseDetailSchema } from '@clinmesh/contracts/his'
+import { clinicalCatalogSchema, doctorCaseDetailSchema, diagnosisDraftResponseSchema, confirmDiagnosisResponseSchema } from '@clinmesh/contracts/his'
 import { closeQueue, expectConsultationStarted, openQueue } from './queue-overlay.fixture.ts'
 import { signChangesetInWorkspace, signInitialOutpatientRecordAndRefresh } from './outpatient-order-gate.fixture.ts'
 import { currentRoleHeader } from './request-role.ts'
@@ -112,14 +111,18 @@ export async function runOutpatientPrescriptionBatchJourney({ page, browserApp, 
   expect((await readCase()).medicationConclusion?.prescription).toBeUndefined()
   await expect(pending.locator('[data-changeset-row-mode="adopted"]')).toHaveCount(2)
   const before = await readCase()
-  const changed = await page.request.post(`${browserApp.origin}/api/his/v1/doctor/cases/${consultationCase.outpatientCaseId}/recommendations/diagnosis/actions/confirm`, {
-    headers: { origin: browserApp.origin, 'content-type': 'application/json', 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, browserApp.origin)) },
-    data: confirmDoctorPreparationRequestSchema.parse({ expectedVersions: { [`Encounter/${before.encounter.id}`]: before.encounter.versionId },
-      input: { expectedDraftVersion: before.diagnosis?.draftVersion ?? 0,
-        selections: [{ kind: 'diagnosis', source: 'manual', catalogItemId: influenza.id, role: 'primary', note: '合成复核：流感伴呼吸道表现。' }] } }),
+  const savedDiagnosis = await page.request.put(`${browserApp.origin}/api/his/v1/encounters/${before.encounter.id}/diagnosis/draft`, {
+    headers: { origin: browserApp.origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, browserApp.origin)) },
+    data: { expectedVersions: { [`Encounter/${before.encounter.id}`]: before.encounter.versionId }, input: { expectedDraftVersion: before.diagnosis?.draftVersion ?? 0, entries: [{ catalogItemId: influenza.id, role: 'primary', note: '合成复核：流感伴呼吸道表现。' }] } },
+  })
+  expect(savedDiagnosis.status(), await savedDiagnosis.text()).toBe(200)
+  const diagnosisDraft = diagnosisDraftResponseSchema.parse(await savedDiagnosis.json()).data
+  const changed = await page.request.post(`${browserApp.origin}/api/his/v1/encounters/${before.encounter.id}/diagnosis/actions/confirm`, {
+    headers: { origin: browserApp.origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, browserApp.origin)) },
+    data: { expectedVersions: { [`Encounter/${before.encounter.id}`]: before.encounter.versionId }, input: { expectedDraftVersion: diagnosisDraft.draftVersion } },
   })
   expect(changed.status(), await changed.text()).toBe(200)
-  expect(confirmDoctorPreparationResponseSchema.parse(await changed.json()).data.kind).toBe('diagnosis')
+  expect(confirmDiagnosisResponseSchema.parse(await changed.json()).data.confirmation.entries[0]?.catalogItemId).toBe(influenza.id)
   await step('05 · 公开诊断操作复核流感后，刷新核对原两药，重新签批整张处方')
   await reopen()
   expect((await readCase()).diagnosis?.confirmation?.entries[0]?.catalogItemId).toBe(influenza.id)

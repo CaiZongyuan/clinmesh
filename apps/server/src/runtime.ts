@@ -477,7 +477,6 @@ export interface ClinMeshFullRuntime {
   readonly dispatchPatientPersonaJobs: () => Promise<void>
   readonly dispatchPending: () => Promise<void>
   readonly dispatcher: OutboxDispatcher
-  readonly doctorRecommendations: OutpatientService['recommendations']
   readonly drgCn: RuntimeDrgCnHandle | undefined
   readonly fhir: FhirRepository
   readonly fhirInterop: RuntimeFhirInteropHandle | undefined
@@ -2180,7 +2179,6 @@ async function bootClinMeshRuntime(
       dispatchPatientPersonaJobs,
       dispatchPending,
       dispatcher,
-      doctorRecommendations: outpatient.recommendations,
       get drgCn(): RuntimeDrgCnHandle | undefined {
         return resolveDrgCn()
       },

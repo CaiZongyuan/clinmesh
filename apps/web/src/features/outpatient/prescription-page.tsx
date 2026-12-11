@@ -35,9 +35,7 @@ import {
 } from '@clinmesh/ui/components/alert-dialog'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@clinmesh/ui/components/empty'
 import { Field, FieldLabel } from '@clinmesh/ui/components/field'
-import { Input } from '@clinmesh/ui/components/input'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@clinmesh/ui/components/table'
 import { Textarea } from '@clinmesh/ui/components/textarea'
 import { ToggleGroup, ToggleGroupItem } from '@clinmesh/ui/components/toggle-group'
@@ -254,8 +252,7 @@ export function PrescriptionPage({
   const [composerEditRowId, setComposerEditRowId] = useState<string>()
   const [composerRevision, resetComposerRevision] = useClinicalEditRevision(controller, composerOpen && (composerEditRowId ?? 'add'))
   const [pageInsertTarget, setPageInsertTarget] = useState<MedicationPackageInsertTarget | null>(null)
-  const [recordSearch, setRecordSearch] = useState('')
-  const recordSearchRef = useRef<HTMLInputElement>(null)
+  const recordListRef = useRef<HTMLElement>(null)
 
   const referenceProductCache = useRef<Map<string, ReferenceMedicationCatalogItem>>(new Map())
   const catalogById = useMemo(() => new Map(catalog.map(item => [item.id, item])), [catalog])
@@ -637,13 +634,7 @@ export function PrescriptionPage({
     return { key: item.rowId, fields, selection: { kind: 'local', medication } }
   }, [adoptedItems, catalogById, composerEditRowId, resolvedReferences.products])
 
-  const recordTerms = recordSearch.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean)
-  const visibleRecords = (prescription?.items ?? []).filter((item) => {
-    const text = [item.display, item.catalogItemId, item.referenceProduct?.manufacturer, item.referenceProduct?.packageDescription]
-      .join(' ')
-      .toLocaleLowerCase()
-    return recordTerms.every(term => text.includes(term))
-  })
+  const visibleRecords = prescription?.items ?? []
 
   const removeDraftByRowId = useMemo(() => {
     const map = new Map<string, ChangesetAgentDraftEntry>()
@@ -1104,11 +1095,8 @@ export function PrescriptionPage({
           caseId={detail.caseId}
           locale={locale}
           onReview={() => {
-            setRecordSearch('')
-            requestAnimationFrame(() => {
-              recordSearchRef.current?.scrollIntoView({ block: 'nearest' })
-              recordSearchRef.current?.focus()
-            })
+            recordListRef.current?.scrollIntoView({ block: 'nearest' })
+            recordListRef.current?.focus()
           }}
         />
       )}
@@ -1243,25 +1231,8 @@ export function PrescriptionPage({
         records={prescription === undefined ? null : (
           <div className="flex min-w-0 flex-col gap-3 rounded-lg border bg-card p-3">
             {issuedSummary}
-            <section aria-label={zh ? '药品列表' : 'Medication list'} className="flex min-w-0 flex-col gap-3">
-              <Input
-                aria-label={zh ? '搜索处方药品' : 'Search prescription medications'}
-                onChange={event => setRecordSearch(event.currentTarget.value)}
-                placeholder={zh ? '搜索药品名称、编码或厂家' : 'Search name, code, or manufacturer'}
-                ref={recordSearchRef}
-                value={recordSearch}
-              />
-              {visibleRecords.length === 0 ? (
-                <Empty>
-                  <EmptyHeader>
-                    <EmptyTitle>{zh ? '没有匹配的记录' : 'No matching records'}</EmptyTitle>
-                    <EmptyDescription>{zh ? '搜索为空不会删除处方记录。' : 'Searching does not delete prescription records.'}</EmptyDescription>
-                  </EmptyHeader>
-                  <Button onClick={() => setRecordSearch('')} size="sm" type="button" variant="outline">
-                    {zh ? '查看全部记录' : 'Show all records'}
-                  </Button>
-                </Empty>
-              ) : (
+            <section ref={recordListRef} tabIndex={-1} aria-label={zh ? '药品列表' : 'Medication list'} className="flex min-w-0 flex-col gap-3">
+              {visibleRecords.length === 0 ? null : (
                 <div className="min-w-0 overflow-x-auto">
                   <Table>
                     <TableHeader>
@@ -1320,7 +1291,7 @@ export function PrescriptionPage({
         </Alert>
       )}
 
-      <MedicationPackageInsertSheet locale={locale} onClose={() => setPageInsertTarget(null)} target={pageInsertTarget} />
+      <MedicationPackageInsertSheet showDisclaimer={false} locale={locale} onClose={() => setPageInsertTarget(null)} target={pageInsertTarget} />
     </section>
   )
 }

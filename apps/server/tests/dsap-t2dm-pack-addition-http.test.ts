@@ -11,6 +11,7 @@ import { dsapExamRunResponseSchema } from '@clinmesh/contracts/disease-pack-exam
 import { SIMULATION_TRIAL_DISCLAIMER_ZH } from '@clinmesh/contracts/knowledge-claims'
 import { orderSetDraftBundleSchema, orderSetTemplateListSchema } from '@clinmesh/contracts/order-set-templates'
 import {
+  PRACTITIONER_ROLE_HEADER,
   createPatientResponseSchema,
   doctorCaseDetailSchema,
   doctorQueueSchema,
@@ -19,6 +20,7 @@ import {
   startVisitResponseSchema,
   triageResponseSchema,
 } from '@clinmesh/contracts/his'
+import { runRepositoryDiseasePackExam } from '../src/disease-pack-repository-exam.ts'
 import { DiseasePackRegistry, computeDiseasePackContentHash } from '../src/modules/clinical-evidence/index.ts'
 import { listGuidelineTopicDefinitions, type GuidelineDocument } from '../src/modules/cds/index.ts'
 import { listHospitalGeneralLabPanels } from '../src/modules/pharmacy/index.ts'
@@ -433,9 +435,20 @@ describe('DSAP Standalone Pure-JSON T2DM Renal Care Pack Addition', () => {
     expect(examData.passed).toBe(true)
     expect(examData.llmInvocationCount).toBe(0)
     expect(prepared.modelCalls).toBe(0)
-    expect(examData.report.activePacksRegressionPassed).toBe(true)
+    expect(examData.report.activePacksRegressionPassed).toBeNull()
     expect(examData.report.publicTrapRun.passedTraps).toBe(8)
-    expect(examData.report.packAdditionAudit.platformChangesZero).toBe(true)
+    expect(examData.report.packAdditionAudit.measurementBasis).toBe('unmeasured')
+    const actor = await fixture.runtime.identity.resolveRequestActor(new Headers({ cookie: adminCookie, [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-administrator' }), 'POST', '/api/his/v1/admin/disease-packs/exam/run')
+    const repository = await runRepositoryDiseasePackExam(fixture.runtime.workflow.diseasePackExam, actor, {})
+    expect(repository.passed).toBe(true)
+    expect(repository.report.activePacksRegressionPassed).toBe(true)
+    expect(repository.report.packAdditionAudit.platformChangesZero).toBe(true)
+    expect(repository.report.checks).toMatchObject({ sourceAudit: 'executed', officialOperatorLocks: 'executed', frozenBaseline: 'executed' })
+    expect(repository.report.sourceSystemAgnostic.concluded).toBe(true)
+    expect(repository.report.sourceSystemAgnostic.equivalenceVerified).toBe(true)
+    expect(repository.report.sourceSystemAgnostic.inspectedSourceSystems).toEqual(
+      expect.arrayContaining(['clinmesh-his-fhir', 'clinmesh-sim-lis-v2']),
+    )
 
     const t2dmExamRun = examData.report.packRuns.find(r => r.packId === 't2dm-renal-care')
     expect(t2dmExamRun?.passed).toBe(true)

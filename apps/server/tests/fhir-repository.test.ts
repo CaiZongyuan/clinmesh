@@ -146,6 +146,35 @@ describe('FHIR Resource Store', () => {
     reopenedDatabase.close()
   })
 
+  it('按类型与编号批量读取当前资源，隔离工作区、世代、删除与同号类型', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-fhir-batch-'))
+    temporaryDirectories.push(directory)
+    const database = openClinMeshDatabase({ databasePath: join(directory, 'clinmesh.sqlite'), busyTimeoutMs: 5_000 })
+    try {
+      applyMigrations(database)
+      const repository = new FhirRepository(database)
+      const current = { workspaceId: 'batch-a', epoch: 'epoch-1' }
+      const otherWorkspace = { workspaceId: 'batch-b', epoch: 'epoch-1' }
+      const otherEpoch = { workspaceId: 'batch-a', epoch: 'epoch-2' }
+      const workspaces = new WorkspaceRepository(database)
+      for (const context of [current, otherWorkspace, otherEpoch]) {
+        workspaces.install({ ...context, scenarioId: 'batch', scenarioRunId: `run-${context.workspaceId}-${context.epoch}`, workspaceName: '合成批量读取' })
+        repository.create(context, { resourceType: 'Patient', id: 'shared', active: true, name: [{ text: context.workspaceId + context.epoch }] })
+      }
+      const patient = repository.read(current, 'Patient', 'shared')
+      const encounter = repository.create(current, { resourceType: 'Encounter', id: 'shared', status: 'in-progress', subject: { reference: 'Patient/shared' } })
+      repository.create(current, { resourceType: 'Patient', id: 'deleted', active: true })
+      database.driver.prepare("UPDATE fhir_resource SET deleted = 1 WHERE workspace_id = ? AND epoch = ? AND resource_type = 'Patient' AND resource_id = 'deleted'").run(current.workspaceId, current.epoch)
+      expect(repository.readReferencesBatch(current, [
+        { resourceType: 'Patient', id: 'shared' }, { resourceType: 'Encounter', id: 'shared' },
+        { resourceType: 'Patient', id: 'shared' }, { resourceType: 'Patient', id: 'deleted' }, { resourceType: 'Patient', id: 'missing' },
+      ])).toEqual(new Map([['Patient/shared', patient], ['Encounter/shared', encounter]]))
+      expect(repository.readReferencesBatch(otherWorkspace, [{ resourceType: 'Patient', id: 'shared' }]).get('Patient/shared')).toMatchObject({ name: [{ text: 'batch-bepoch-1' }] })
+      expect(repository.readReferencesBatch(otherEpoch, [{ resourceType: 'Patient', id: 'shared' }]).get('Patient/shared')).toMatchObject({ name: [{ text: 'batch-aepoch-2' }] })
+      expect(repository.readReferencesBatch(current, [])).toEqual(new Map())
+    } finally { database.close() }
+  })
+
   it('keeps immutable resources and domain projections on distinct write paths', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'clinmesh-fhir-ownership-'))
     temporaryDirectories.push(directory)

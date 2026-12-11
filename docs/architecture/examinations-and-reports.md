@@ -8,11 +8,17 @@
 
 内核统一维护领域状态机（`issued` -> `accepted` -> `in-progress` -> `reported` -> `acknowledged`，以及 `cancelled` 与 `generation-failed`）、预期版本（CAS）、幂等回执、`AuditEvent` 与 `Action Trace`；各模态策略仅负责提供自身的 outbox 事件、受控系统执行者与报告资源组装。FHIR R5 `ServiceRequest`、`Specimen`、`Observation`、`ImagingStudy` 与 `DiagnosticReport` 各自维护标准生命周期，不把报告修订覆盖到旧资源上。“同一就诊／住院对同一服务同时只能存在一条进行中申请”的互斥约束覆盖全部四类申请，跨模态调用另一类型的操作接口统一返回确定性业务冲突。
 
+## 门诊检查操作入口
+
+四类检查统一显示“待执行、检查中、待阅、已阅、未出结果、已取消”；`issued` 与 `accepted` 同为待执行，不更改服务端生命周期。取消／重试默认在记录行内提供条件按钮；当前患者当前就诊对同一操作至少两项有资格时，在“更多”进入多选，选中后显示紧凑操作条。人工核对冻结集合后逐项执行，重读所属患者与就诊、申请版本、Task／ServiceRequest 版本及费用资格，逐项保留成功、确定失败或未知结果；未知时停发并按原回执恢复。离开该患者或就诊清空勾选，恢复不自动续发余项，不提供跨患者批量入口。
+
+报告正文旁提供单份已阅按钮；启用影像／切片阅片器时须由当前报告版本的当前阅片器实例成功显示后才开放。读取失败、素材不可用、关闭或卸载撤销显示资格；恢复后须由新显示代次重新成功显示，旧代次的迟到回调无效。待阅至少两份时提供连续阅读，少于两份仍可查看历史、结果与恢复原操作。已阅沿用原单项版本绑定、授权与审计合同。
+
 ## 门诊与住院检验申请及标本送检
 
 ### 门诊开立与住院护士送检门禁
 
-门诊病例使用独立的病例级草稿聚合（如 `laboratory_request_state`）维护单调递增草稿版本，以 `Encounter` 与草稿预期版本做 CAS 更新；尚未分配主接诊医生的 `awaiting-doctor` 病例必须先完成接诊责任绑定，才开放医技草稿与正式开立。现代 `Consultation` 门诊病例在门禁前允许保存或删除四类医技草稿及应用专病组套预填，但正式开立（含单项 Command 与工作台集中确认）统一要求先完成首版结构化病历正式电子签名与有效主诊断确认（分别返回 `CLINICAL_DOCUMENT_UNSIGNED` 与 `DIAGNOSIS_UNCONFIRMED`，见[门诊业务流程](outpatient-workflows.md#专科动态病史策略与不可变文书签署修订)）。保存草稿读取当前启用且允许医生开立的 `Hospital Service` 冻结服务与报告定义快照，正式开立重验相同服务身份与版本（直接提交底层 Reference Concept ID 返回目录冲突），创建 `ServiceRequest.status=active` 与 `Task.status=requested`（`focus` 指向该 `ServiceRequest`），开立动作本身不推进门诊 `Encounter` 状态。
+门诊病例使用独立的病例级草稿聚合（如 `laboratory_request_state`）维护单调递增草稿版本，以 `Encounter` 与草稿预期版本做 CAS 更新；尚未分配主接诊医生的 `awaiting-doctor` 病例必须先完成接诊责任绑定，才开放医技草稿与正式开立。现代 `Consultation` 门诊病例在门禁前允许保存或删除四类医技草稿及应用专病组套预填，但正式开立（含单项 Command 与临床变更签批）统一要求先完成首版结构化病历正式电子签名与有效主诊断确认（分别返回 `CLINICAL_DOCUMENT_UNSIGNED` 与 `DIAGNOSIS_UNCONFIRMED`，见[门诊业务流程](outpatient-workflows.md#专科动态病史策略与不可变文书签署修订)）。保存草稿读取当前启用且允许医生开立的 `Hospital Service` 冻结服务与报告定义快照，正式开立重验相同服务身份与版本（直接提交底层 Reference Concept ID 返回目录冲突），创建 `ServiceRequest.status=active` 与 `Task.status=requested`（`focus` 指向该 `ServiceRequest`），开立动作本身不推进门诊 `Encounter` 状态。
 
 住院医技由 `InpatientInvestigations` 适配同一申请内核（严禁住院病例绕行门诊公开接口）：开立通过本次入院登记固定的私有 `source_case_id` 定位同 Epoch 的真实 `Synthetic Case` 解析真值，无合成来源的手工建档患者明确拒绝开立而不以正常值兜底；正式生成的 `ServiceRequest`、`Specimen`、`Observation`、`ImagingStudy` 与 `DiagnosticReport` 均归属当前住院 `Encounter`。`inpatient.investigation.issue`（v5）支持可选 `surgeryExecutionId`，在写事务内校验该执行 ID 属于本次住院已完成的 `Procedure` 后落库 `inpatient_postoperative_investigation`，在创建 FHIR `ServiceRequest` 时写入 `supportingInfo: [{ reference: { reference: 'Procedure/<id>' } }]` 并在住院检验、功能检查与放射读模型中投影该关联。住院目录明确区分“可开展”、“尚未开展”与“未计价”：门诊与住院国内核心检验（覆盖 `laboratory-cn` 全部 15 个常用检验组合与全部原子检验项目，含高敏肌钙蛋白 `hs-cTnI`）按精确 `system + version + code` 对齐共享合成价目表，未声明有效住院价格的项目禁止开立；检验服务同时在目录配置与申请快照中携带结构化采血管容器元数据 `specimenContainer`（管帽颜色、容器规格、标本类别、采集混匀要求与可合管标记 `mergeable`），并在住院检查目录中投影组合标记、细项数与专科分类（含 PCI 术前常规单项分类），与跨模态临床路径专病组套 `Order Set Template` 保持职责正交。申请开立时冻结服务版本、住院价目与 `execution-completed` 计费触发点，仅在首次报告完成时于同一事务计收一次住院费（报告修订不重收，患者已出区或已结算后拒绝补入账）。
 

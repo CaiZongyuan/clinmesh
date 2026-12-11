@@ -35,7 +35,7 @@ import {
   type DoctorCompletedCaseFilters,
 } from '../../shell/api-client.ts'
 import { resolveMedicationDisplayMeta } from './catalog-picker-dialogs.tsx'
-import { ExaminationReportText } from '../diagnostics/index.ts'
+import { ExaminationReportText, investigationStatusLabels } from '../diagnostics/index.ts'
 import { ImagingRequestList, useImagingViewState } from './imaging-page.tsx'
 import { PathologyRequestList } from './pathology-page.tsx'
 import { DoctorWorkspaceLayout } from './responsive-layout.tsx'
@@ -71,7 +71,6 @@ interface FilterFormState {
 type CompletedPrescription = NonNullable<
   NonNullable<DoctorCompletedCaseDetail['medicationConclusion']>['prescription']
 >
-type LaboratoryRequestStatus = DoctorCompletedCaseDetail['laboratoryRequests'][number]['status']
 type CompletedLaboratoryReport = NonNullable<
   DoctorCompletedCaseDetail['laboratoryRequests'][number]['report']
 >
@@ -119,16 +118,6 @@ const timelineMessageKeys = {
   'prescription-issued': 'timeline_prescriptionIssued',
   'prescription-withdrawn': 'timeline_prescriptionWithdrawn',
 } satisfies Record<DoctorCompletedCaseTimelineEvent['kind'], WorkspaceMessageKey>
-
-const laboratoryStatusMessageKeys = {
-  accepted: 'laboratoryRequestStatus_accepted',
-  acknowledged: 'laboratoryRequestStatus_acknowledged',
-  cancelled: 'laboratoryRequestStatus_cancelled',
-  'generation-failed': 'laboratoryRequestStatus_generationFailed',
-  'in-progress': 'laboratoryRequestStatus_inProgress',
-  issued: 'laboratoryRequestStatus_issued',
-  reported: 'laboratoryRequestStatus_reported',
-} satisfies Record<LaboratoryRequestStatus, WorkspaceMessageKey>
 
 const prescriptionStatusMessageKeys = {
   dispensed: 'prescriptionStatus_dispensed',
@@ -557,15 +546,7 @@ function CompletedCaseDetailView({ canCorrectReports, catalog, detail, locale, o
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-sm font-medium">{request.service.name}</span>
                   <Badge variant="outline">
-                    {({
-                      issued: locale === 'zh-CN' ? '待收费/执行' : 'Issued',
-                      accepted: locale === 'zh-CN' ? '已受理' : 'Accepted',
-                      'in-progress': locale === 'zh-CN' ? '检查中' : 'In progress',
-                      reported: locale === 'zh-CN' ? '待阅' : 'Unread',
-                      acknowledged: locale === 'zh-CN' ? '已阅' : 'Acknowledged',
-                      cancelled: locale === 'zh-CN' ? '已取消' : 'Cancelled',
-                      'generation-failed': locale === 'zh-CN' ? '未取得结果' : 'No result',
-                    })[request.status]}
+                    {investigationStatusLabels[request.status][locale === 'zh-CN' ? 0 : 1]}
                   </Badge>
                 </div>
                 <p className="text-xs text-muted-foreground">{request.indication}</p>
@@ -614,7 +595,7 @@ function CompletedCaseDetailView({ canCorrectReports, catalog, detail, locale, o
                       locale === 'zh-CN' ? 'nameZh' : 'nameEn'
                     ] ?? request.catalogDisplay ?? request.catalogItemId ?? '—'}
                   </span>
-                  <Badge variant="outline">{messages[laboratoryStatusMessageKeys[request.status]]}</Badge>
+                  <Badge variant="outline">{investigationStatusLabels[request.status][locale === 'zh-CN' ? 0 : 1]}</Badge>
                 </div>
                 {request.previousReports.map(report => (
                   <LaboratoryReportView current={false} key={report.diagnosticReportId} locale={locale} report={report} />

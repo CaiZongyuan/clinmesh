@@ -16,6 +16,7 @@ test('套用含双抗的组套：药品行下出出血风险提示，不采纳�
   expect(card.attachTargets?.catalogItemIds.length).toBeGreaterThan(0)
   await expect(page.locator('[data-order-set-risk]')).toHaveCount(0)
 
+  await page.locator('summary').filter({ hasText: /^专病组套$/ }).click()
   await page.getByRole('button', { name: '套用专病组套', exact: true }).click()
   // 同一张风险卡挂到组套里的每个双抗药品行下（阿司匹林、氯吡格雷各一行），不是单独的卡片区。
   const notes = page.locator('[data-order-set-risk=""]')

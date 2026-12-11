@@ -68,6 +68,13 @@ function setup() {
   return { actions, props }
 }
 
+it('只有一个签署版本时不提供重复签署历史入口', () => {
+  const { props } = setup()
+  render(<ClinicalDocumentPage {...props} detail={{ ...detail, clinicalDocument: { signed: [signed(1)] } }} allowRevision={false} />)
+  expect(screen.queryByRole('region', { name: '签署历史' })).toBeNull()
+  expect(screen.getByText('第 1 版评估。')).toBeTruthy()
+})
+
 it('places revision first, sorts all signed versions newest first and keeps independent history review out of the form', async () => {
   const user = userEvent.setup()
   const { actions, props } = setup()

@@ -179,6 +179,10 @@ let cachedDefaultMigrations: readonly LoadedMigrationEntry[] | undefined
 
 function defaultMigrationDirectory(): string {
   // 先按本模块自身位置解析，调用方在任何 cwd（如 turbo 从 apps/dsh-web 跑测试）都能找到迁移目录。
+  const bundledDirectory = resolve(dirname(fileURLToPath(import.meta.url)), 'drizzle')
+  if (existsSync(bundledDirectory)) return bundledDirectory
+  const bundledChunkDirectory = resolve(dirname(fileURLToPath(import.meta.url)), '../drizzle')
+  if (existsSync(bundledChunkDirectory)) return bundledChunkDirectory
   const moduleDirectory = resolve(dirname(fileURLToPath(import.meta.url)), '../../../drizzle')
   if (existsSync(moduleDirectory)) return moduleDirectory
   const packageDirectory = resolve(process.cwd(), 'drizzle')
@@ -564,8 +568,16 @@ export function canonicalStateHash(database: ClinMeshDatabase): string {
 }
 
 export function registrationRestoreProtectedHash(database: ClinMeshDatabase): string {
+  return registrationProtectedHash(database, ['registration_number_authority', 'registration_number_counter'])
+}
+
+export function registrationTakeoverProtectedHash(database: ClinMeshDatabase): string {
+  return registrationProtectedHash(database, ['registration_number_authority', 'registration_number_counter', 'registration_authority_takeover_log'])
+}
+
+function registrationProtectedHash(database: ClinMeshDatabase, excluded: string[]): string {
   const canonical = canonicalize({
-    domainTables: canonicalDomainTables(database, new Set(['registration_number_authority', 'registration_number_counter'])),
+    domainTables: canonicalDomainTables(database, new Set(excluded)),
     fhirCurrent: canonicalFhirRows(database, 'fhir_resource'),
     fhirHistory: canonicalFhirRows(database, 'fhir_history'),
   })

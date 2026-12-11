@@ -6,6 +6,7 @@ import userEvent from '@testing-library/user-event'
 import { StrictMode } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { DoctorWorkspace } from './doctor-case-controller.tsx'
+import { examinationFixture } from './examination.test-support.ts'
 
 const clients: QueryClient[] = []
 afterEach(() => {
@@ -104,6 +105,39 @@ function buildCaseDetail(caseId: string, patientName: string, status: 'first-vis
     },
   }
 }
+
+it.each([0, 1])('检验检查工作面仅有报告时显示审阅进度（%i 份）', async count => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  const queue = buildQueueItem('case-progress', '合成报告进度患者', 'first-visit')
+  const detail = { ...buildCaseDetail(queue.caseId, queue.patient.name), taskId: queue.taskId, taskVersion: '1', priorFacts: [],
+    consultation: { turns: [], version: 1 }, examinationRequests: { draftVersion: 0, requests: count ? [examinationFixture()] : [] } }
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const path = new URL(String(input), 'http://localhost').pathname
+    if (path === '/api/his/v1/catalogs/clinical') return Response.json({ diagnoses: [], laboratory: [], medications: [], prescriptionConclusionSupported: true })
+    if (path === '/api/his/v1/doctor/queue') return Response.json({ items: [queue], page: 1, pageSize: 20, total: 1 })
+    if (path === '/api/his/v1/doctor/cases/case-progress') return Response.json(detail)
+    return Response.json({ items: [] })
+  }))
+  const session: SessionContext = {
+    actor: { actorId: 'doctor', epoch: 'epoch', locationId: 'clinic', organizationId: 'hospital', practitionerId: 'doctor',
+      practitionerRoleId: 'doctor-role', roleCode: 'outpatient-doctor', scenarioRunId: 'run', workspaceId: 'workspace' },
+    availableRoles: [], user: { email: 'doctor@example.test', id: 'doctor', name: '合成医生' },
+  }
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  clients.push(client)
+  render(<QueryClientProvider client={client}><DoctorWorkspace locale="zh-CN" session={session} /></QueryClientProvider>)
+  const user = userEvent.setup()
+  await screen.findByRole('tablist', { name: '工作分区' })
+  const tab = screen.queryByRole('tab', { name: /^检验检查/ })
+  if (tab) await user.click(tab)
+  else {
+    await user.click(screen.getByRole('button', { name: '更多' }))
+    await user.click(await screen.findByRole('menuitem', { name: /^检验检查/ }))
+  }
+  await screen.findByRole('tablist', { name: '检查分类' })
+  if (count) expect(screen.getByText('必需报告审阅进度：0/1 已阅')).toBeTruthy()
+  else expect(screen.queryByText(/必需报告审阅进度/)).toBeNull()
+})
 
 it('消费诊间拉起 URL 中的 caseId：直接打开目标患者而非队首患者，并在待诊队列命中时切至待诊页签', async () => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })

@@ -23,4 +23,6 @@ Status: implemented
 
 ## Consequences
 
+制品考卷与仓库专属审计的执行边界由[制品考卷与仓库审计分离](../testing/2026-12-10-artifact-exam-and-repository-audit.md)拥有；本条记录保留临床迁移、五层归因及现有激活门禁的取舍。
+
 ClinMesh 临床决策支持采用“平台通用能力 + 医院基线层 + 纯数据可插拔专病包”架构：现有 `coronary-cad`、`familial-hypercholesterolemia` 与 `t2dm-renal-care` 均无一硬编码出现在非测试生产源码中，由 `pnpm verify:boundaries` 持续守护，新增专病包经机器考卷与七类公共陷阱门禁校验即可接入并在多病共存时并排输出受审计提示卡；相关契约说明见[临床决策支持与质控](../../../architecture/clinical-decision-support.md)与[仿真、病例与素材](../../../architecture/simulation.md)。

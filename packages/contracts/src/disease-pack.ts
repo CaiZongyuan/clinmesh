@@ -766,6 +766,12 @@ export const diseasePackExamCaseSchema = z.object({
   expectedUnnecessaryOrderCodes: z.array(boundedCode).max(32).optional(),
   facts: z.array(diseasePackExamSeedFactSchema).max(64).optional(),
   layer: examFailureLayerSchema.optional(),
+  operatorChecks: z.array(z.object({
+    operatorId: diseasePackSlugSchema,
+    operatorVersion: z.number().int().positive(),
+    params: z.record(boundedCode, operatorParamValueSchema).optional(),
+    expected: platformOperatorResultSchema.refine(result => result.kind !== 'unavailable' || result.reason === 'insufficient-input', '考卷不能将算子故障声明为预期通过'),
+  }).strict()).max(64).optional(),
   patient: z.object({
     birthDate: isoCalendarDateSchema.optional(),
     gender: z.enum(['male', 'female']).optional(),
