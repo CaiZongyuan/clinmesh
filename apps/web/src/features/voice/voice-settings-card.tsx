@@ -145,7 +145,9 @@ export function VoiceSettingsCard({
   const voiceItems = [
     {
       value: 'auto',
-      label: zh ? '自动按患者性别与年龄匹配（推荐）' : 'Auto-match patient gender & age (Recommended)',
+      label: config.ttsOptions.includes('patient-demographics')
+        ? (zh ? '自动按患者性别与年龄匹配（推荐）' : 'Auto-match patient gender & age (Recommended)')
+        : (zh ? '使用服务默认音色' : 'Use service default voice'),
     },
     ...config.voices.map(item => ({
       value: item.id,

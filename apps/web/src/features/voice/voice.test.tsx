@@ -18,6 +18,7 @@ import {
   RouterProvider,
 } from '@tanstack/react-router'
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { createAgent } from '@ui-sdk/react/agent'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { runtimeCapabilityQueryKeys } from '../../shell/runtime-capabilities.ts'
@@ -448,6 +449,34 @@ describe('ConsultationPage voice bar & patient TTS playback', () => {
 })
 
 describe('AssistantComposer voice dictation & VoiceSettingsCard', () => {
+  it.each([
+    { locale: 'zh-CN', demographics: false, label: '患者合成音色', automatic: '使用服务默认音色', unsupported: '自动按患者性别与年龄匹配（推荐）' },
+    { locale: 'en-US', demographics: false, label: 'Patient TTS Voice', automatic: 'Use service default voice', unsupported: 'Auto-match patient gender & age (Recommended)' },
+    { locale: 'zh-CN', demographics: true, label: '患者合成音色', automatic: '自动按患者性别与年龄匹配（推荐）', unsupported: '使用服务默认音色' },
+    { locale: 'en-US', demographics: true, label: 'Patient TTS Voice', automatic: 'Auto-match patient gender & age (Recommended)', unsupported: 'Use service default voice' },
+  ] as const)('shows the declared automatic voice behavior for $locale with demographics=$demographics', async ({ locale, demographics, label, automatic, unsupported }) => {
+    const queryClient = createVoiceTestQueryClient()
+    queryClient.setQueryData(['voice-config', ''], {
+      sttProvider: 'server', ttsProvider: 'server', sttAvailable: true, ttsAvailable: true,
+      browserFallbackAllowed: false, ttsOptions: demographics ? ['patient-demographics'] : [],
+      voices: [{ id: 'neutral', nameZh: '通用音色', nameEn: 'Neutral voice', gender: 'unknown', ageGroup: 'adult' }],
+      defaultVoice: 'neutral', sampleRate: 16_000, serverTokenConfigured: true,
+    })
+    const view = render(<QueryClientProvider client={queryClient}><VoiceSettingsCard locale={locale} /></QueryClientProvider>)
+    try {
+      const select = screen.getByLabelText(label)
+      expect(select.textContent).toBe(automatic)
+      await userEvent.setup().click(select)
+      expect((await screen.findByRole('option', { name: automatic })).textContent).toBe(automatic)
+      expect(screen.queryByRole('option', { name: unsupported })).toBeNull()
+      expect(screen.getByRole('option', { name: locale === 'zh-CN' ? '通用音色' : 'Neutral voice' })).toBeTruthy()
+    } finally {
+      view.unmount()
+      queryClient.clear()
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+    }
+  })
+
   it('dictates speech into AssistantComposer with live interim banner and appends final transcript', () => {
     const onChange = vi.fn()
     renderWithQuery(

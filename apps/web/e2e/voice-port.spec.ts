@@ -110,7 +110,13 @@ test('中立语音在职工问诊、助手输入与设置试听入口完整连�
   await expect(input).toHaveValue('请整理 胸闷两天。 未定稿尾句')
 
   await page.goto(`${browserApp.origin}/settings/models`)
-  await expect(page.getByLabel('患者合成音色', { exact: true })).toContainText('自动按患者')
+  const voiceSelect = page.getByLabel('患者合成音色', { exact: true })
+  await expect(voiceSelect).toHaveText('使用服务默认音色')
+  await voiceSelect.click()
+  await expect(page.getByRole('option', { name: '使用服务默认音色', exact: true })).toBeVisible()
+  await expect(page.getByRole('option', { name: '通用测试音色', exact: true })).toBeVisible()
+  await expect(page.getByRole('option', { name: /自动按患者/ })).toHaveCount(0)
+  await page.keyboard.press('Escape')
   await expect(page.getByText('当前合成服务使用默认语速，不支持调整。', { exact: true })).toBeVisible()
   await page.getByTestId('voice-test-tts-btn').click()
   await expect.poll(() => ttsBodies.length).toBe(1)
@@ -118,4 +124,188 @@ test('中立语音在职工问诊、助手输入与设置试听入口完整连�
   await expect(page.getByTestId('voice-test-tts-btn')).toContainText('停止试听')
   await page.getByTestId('voice-test-tts-btn').click()
   await expect.poll(() => page.evaluate(() => (window as unknown as { __voiceRevokedUrls: string[] }).__voiceRevokedUrls.length)).toBeGreaterThan(0)
+})
+
+type CaptureProbe = {
+  tracks: MediaStreamTrack[]
+  contexts: AudioContext[]
+  connections: Array<{
+    socket: WebSocket
+    message: WebSocket['onmessage']
+    close: WebSocket['onclose']
+  }>
+}
+declare global {
+  interface Window { __voiceCaptureProbe: CaptureProbe }
+}
+
+test('采集中切患者释放问诊与助手资源，旧连接迟到定稿和关闭回调不污染新患者', async ({ page, browserApp }) => {
+  await page.addInitScript(() => {
+    const probe: CaptureProbe = { tracks: [], contexts: [], connections: [] }
+    Object.defineProperty(window, '__voiceCaptureProbe', { value: probe })
+    const NativeContext = window.AudioContext
+    window.AudioContext = class extends NativeContext {
+      constructor(options?: AudioContextOptions) {
+        super(options)
+        probe.contexts.push(this)
+      }
+    }
+    Object.defineProperty(navigator.mediaDevices, 'getUserMedia', { value: async () => {
+      const context = new AudioContext()
+      const destination = context.createMediaStreamDestination()
+      const oscillator = context.createOscillator()
+      oscillator.connect(destination)
+      oscillator.start()
+      for (const track of destination.stream.getTracks()) {
+        probe.tracks.push(track)
+        const stop = track.stop.bind(track)
+        track.stop = () => { stop(); oscillator.stop(); void context.close() }
+      }
+      return destination.stream
+    } })
+    localStorage.setItem('clinmesh.voice-settings:v1', JSON.stringify({ autoSpeakPatient: false }))
+  })
+  const details = ['甲', '乙'].map((name, index) => doctorCaseDetailSchema.parse({
+    registrationNumber: `CM-VOICE-SWITCH-${index}`, allergies: [], caseId: `voice-switch-${index}`,
+    consultation: { turns: [], version: 1 },
+    encounter: { id: `voice-switch-encounter-${index}`, status: 'in-progress', versionId: '1' },
+    laboratoryRequests: { draftVersion: 0, reportingSupported: true, requests: [] },
+    patient: { id: `voice-switch-patient-${index}`, identifier: `SYNTHETIC-VOICE-SWITCH-${index}`, name: `合成语音患者${name}`, gender: 'male', synthetic: true, versionId: '1' },
+    presentation: { chiefComplaint: '合成问诊', summary: '合成问诊', vitalSigns: { temperatureC: 37, pulseBpm: 80,
+      respirationBpm: 18, bloodPressure: { systolicMmHg: 120, diastolicMmHg: 80 }, oxygenSaturationPct: 98 } },
+    priorFacts: [], status: 'first-visit', taskId: `voice-switch-task-${index}`, taskVersion: '1',
+  }))
+  await page.route('**/api/his/v1/doctor/queue?*', route => route.fulfill({ json: doctorQueueSchema.parse({
+    items: details.map(detail => ({ ...detail, encounterId: detail.encounter.id, encounterVersion: '1' })),
+    page: 1, pageSize: 20, total: 2, hasNextPage: false,
+  }) }))
+  await page.route('**/api/his/v1/doctor/cases/voice-switch-*', route => route.fulfill({
+    json: details.find(detail => new URL(route.request().url()).pathname.endsWith(`/${detail.caseId}`)),
+  }))
+  await page.route('**/api/voice/config', route => route.fulfill({ json: {
+    sttProvider: 'server', ttsProvider: 'unavailable', sttAvailable: true, ttsAvailable: false,
+    browserFallbackAllowed: false, serverTokenConfigured: false, defaultVoice: null, sampleRate: 16_000, ttsOptions: [], voices: [],
+  } }))
+  const connections: Array<{ socket: WebSocketRoute; controls: string[]; closed: boolean; audioFrames: number }> = []
+  await page.routeWebSocket('**/api/voice/stt', socket => {
+    const connection = { socket, controls: [] as string[], closed: false, audioFrames: 0 }
+    connections.push(connection)
+    socket.onMessage(data => {
+      if (typeof data !== 'string') { connection.audioFrames += 1; return }
+      const message = JSON.parse(data) as { type: string; mode?: string }
+      connection.controls.push(message.type)
+      if (message.type === 'start') socket.send(JSON.stringify({ type: 'ready', provider: 'server', mode: message.mode, sampleRate: 16_000 }))
+      if (message.type === 'stop') socket.send(JSON.stringify({ type: 'empty' }))
+    })
+    socket.onClose(() => { connection.closed = true; socket.close() })
+  })
+  const asked: Array<{ encounterId: string; text: string }> = []
+  await page.route('**/api/his/v1/encounters/voice-switch-encounter-*/actions/ask-consultation-question', async route => {
+    const body = route.request().postDataJSON() as { input: { message: string } }
+    const encounterId = new URL(route.request().url()).pathname.split('/')[5]!
+    asked.push({ encounterId, text: body.input.message })
+    const detail = details.find(item => item.encounter.id === encounterId)!
+    const turn = { id: 'switch-doctor-turn', kind: 'text', speaker: 'doctor', messageText: body.input.message,
+      recordedAt: '2026-12-10T08:00:00Z', actorId: 'actor-outpatient-doctor', practitionerId: 'practitioner-outpatient-doctor',
+      personaRevision: null, reportReference: null, sequence: 1, source: 'doctor-typed' }
+    const patientTurn = { ...turn, id: 'switch-patient-turn', speaker: 'patient', source: 'patient-agent', sequence: 2,
+      messageText: '乙患者受控合成回复。', actorId: null, practitionerId: null, personaRevision: 1 }
+    detail.consultation = doctorCaseDetailSchema.parse({ ...detail, consultation: { turns: [turn, patientTurn], version: 2 } }).consultation
+    await route.fulfill({ json: { auditId: 'switch-audit', requestId: 'switch-request', effects: [], warnings: [],
+      data: { caseId: detail.caseId, consultationVersion: 2, doctorTurn: turn, patientTurn } } })
+  })
+  const segment = (id: string, text: string, finalized = false) => ({ id, text, finalized, timing: { status: 'unknown' } })
+  const emit = (index: number, type: 'interim' | 'final', text: string) => connections[index]!.socket.send(JSON.stringify({
+    type, text, segments: [segment(`segment-${index}`, text, type === 'final')],
+  }))
+
+  await page.setViewportSize({ width: 1440, height: 1000 })
+  await page.goto(`${browserApp.origin}/consultation`)
+  await page.getByLabel('账户邮箱').fill('doctor@demo.clinmesh.local')
+  await page.getByLabel('账户密码').fill(browserApp.password)
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+  const patient = page.getByRole('region', { name: '当前患者', exact: true })
+  await expect(patient.getByRole('heading', { name: '合成语音患者甲', exact: true })).toBeVisible()
+  await page.evaluate(() => {
+    const probe = window.__voiceCaptureProbe
+    const NativeSocket = window.WebSocket
+    window.WebSocket = class extends NativeSocket {
+      constructor(url: string | URL, protocols?: string | string[]) {
+        super(url, protocols)
+        probe.connections.push({ socket: this, message: null, close: null })
+      }
+    }
+  })
+  await page.getByRole('button', { name: '展开问诊记录', exact: true }).click()
+  const consultation = page.locator('[data-consultation-pip]')
+  await consultation.getByTestId('voice-continuous-btn').click()
+  await expect.poll(() => connections[0]?.audioFrames ?? 0).toBeGreaterThan(0)
+  emit(0, 'interim', '甲患者问诊未提交尾句')
+  await expect(consultation.getByTestId('voice-live-status')).toContainText('甲患者问诊未提交尾句')
+  await page.getByRole('button', { name: '展开临床助手', exact: true }).click()
+  const input = page.getByLabel('向临床助手提问', { exact: true })
+  await page.getByTestId('assistant-voice-dictate-btn').click()
+  await expect.poll(() => connections[1]?.audioFrames ?? 0).toBeGreaterThan(0)
+  emit(1, 'interim', '甲患者助手未提交尾句')
+  await expect(page.getByTestId('assistant-voice-listening-banner')).toContainText('甲患者助手未提交尾句')
+  expect(await page.evaluate(() => {
+    const connections = window.__voiceCaptureProbe.connections
+    for (const connection of connections) {
+      connection.message = connection.socket.onmessage
+      connection.close = connection.socket.onclose
+    }
+    return connections.map(connection => connection.message !== null && connection.close !== null)
+  })).toEqual([true, true])
+
+  await page.getByRole('button', { name: '选择病例 合成语音患者乙', exact: true }).click()
+  await expect(patient.getByRole('heading', { name: '合成语音患者乙', exact: true })).toBeVisible()
+  await expect.poll(() => connections.map(item => ({ cancelled: item.controls.includes('cancel'), closed: item.closed }))).toEqual([
+    { cancelled: true, closed: true }, { cancelled: true, closed: true },
+  ])
+  await expect.poll(() => page.evaluate(() => {
+    const probe = window.__voiceCaptureProbe
+    return { tracks: probe.tracks.map(track => track.readyState), contexts: probe.contexts.map(context => context.state),
+      sockets: probe.connections.map(item => item.socket.readyState) }
+  })).toEqual({ tracks: ['ended', 'ended'], contexts: ['closed', 'closed', 'closed', 'closed'], sockets: [3, 3] })
+  await expect(page.getByTestId('assistant-voice-listening-banner')).toHaveCount(0)
+  await expect(consultation.getByTestId('voice-live-status')).not.toContainText('甲患者')
+  await expect(input).toHaveValue('')
+  expect(asked).toEqual([])
+
+  await consultation.getByTestId('voice-continuous-btn').click()
+  await expect.poll(() => connections[2]?.audioFrames ?? 0).toBeGreaterThan(0)
+  await page.getByTestId('assistant-voice-dictate-btn').click()
+  await expect.poll(() => connections[3]?.audioFrames ?? 0).toBeGreaterThan(0)
+  emit(2, 'interim', '乙患者问诊口述')
+  emit(3, 'interim', '乙患者助手口述')
+  await expect(consultation.getByTestId('voice-live-status')).toContainText('乙患者问诊口述')
+  await expect(page.getByTestId('assistant-voice-listening-banner')).toContainText('乙患者助手口述')
+  await page.evaluate(() => {
+    for (const [index, connection] of window.__voiceCaptureProbe.connections.slice(0, 2).entries()) {
+      const text = `甲患者迟到定稿${index}`
+      connection.message?.call(connection.socket, new MessageEvent('message', { data: JSON.stringify({
+        type: 'final', text, segments: [{ id: `segment-${index}`, text, finalized: true, timing: { status: 'unknown' } }],
+      }) }))
+      connection.close?.call(connection.socket, new CloseEvent('close', { code: 1000 }))
+    }
+  })
+  await expect(input).toHaveValue('')
+  await expect(consultation.getByTestId('voice-live-status')).toContainText('乙患者问诊口述')
+  await expect(page.getByTestId('assistant-voice-listening-banner')).toContainText('乙患者助手口述')
+  expect(asked).toEqual([])
+  emit(2, 'final', '乙患者问诊口述')
+  emit(3, 'final', '乙患者助手口述')
+  await expect.poll(() => asked).toEqual([{ encounterId: 'voice-switch-encounter-1', text: '乙患者问诊口述' }])
+  await expect(input).toHaveValue('乙患者助手口述')
+  await expect(consultation).toContainText('乙患者受控合成回复。')
+  await expect(consultation).not.toContainText('甲患者')
+  await consultation.getByTestId('voice-continuous-btn').click()
+  await page.getByTestId('assistant-voice-dictate-btn').click()
+  await expect.poll(() => connections.every(item => item.closed)).toBe(true)
+  await expect.poll(() => page.evaluate(() => {
+    const probe = window.__voiceCaptureProbe
+    return probe.tracks.every(track => track.readyState === 'ended') && probe.contexts.every(context => context.state === 'closed')
+  })).toBe(true)
+  expect(asked).toEqual([{ encounterId: 'voice-switch-encounter-1', text: '乙患者问诊口述' }])
+  await expect(input).toHaveValue('乙患者助手口述')
 })
