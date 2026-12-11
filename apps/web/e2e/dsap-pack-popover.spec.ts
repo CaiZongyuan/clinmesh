@@ -30,24 +30,31 @@ for (const width of [1280, 390]) test(`血脂比较与来源展开：${width}px 
   const { packs, prompts } = await readDsapPacksAndPrompts(page, dsapApp, visit)
   const coronary = packs.packs.find(pack => pack.packId === 'coronary-cad')!
   const comparison = coronary.comparisons?.[0]
-  expect(comparison).toMatchObject({ result: { kind: 'comparison', delta: -2.35,
+  expect(comparison).toMatchObject({ packId: 'coronary-cad', packVersion: coronary.version,
+    contentHash: expect.stringMatching(/^[a-f0-9]{64}$/), operatorId: 'ldl-comparison', operatorVersion: 1,
+    result: { kind: 'comparison', delta: -2.35,
     baseline: { value: 3.6 }, latest: { value: 1.25 }, unit: 'mmol/L' } })
   expect(comparison?.basedOnFactVersions.map(ref => [ref.recordId, ref.recordVersion])).toEqual([[ids[0], '1'], [ids[1], '2']])
-  expect(prompts.cards.filter(card => card.category === 'longitudinal-comparison')).toHaveLength(1)
+  const comparisonCards = prompts.cards.filter(card => card.category === 'longitudinal-comparison')
+  expect(comparisonCards).toHaveLength(1)
+  expect(comparisonCards[0]!.longitudinalComparison!.operatorResult).toEqual(comparison)
   await page.getByRole('button', { name: /^专病包 2$/ }).click()
   const dialog = page.getByRole('dialog', { name: '专病包' })
   const block = dialog.getByRole('region', { name: coronary.titleZh })
   await expect(block.getByText('3.6 → 1.25 mmol/L', { exact: true })).toBeVisible()
   await expect(block.getByText('下降 2.35 mmol/L', { exact: true })).toBeVisible()
-  for (const time of ['2026-08-20T00:00:00.000Z', '2026-08-24T00:00:00.000Z']) await expect(block.locator(`time[datetime="${time}"]`)).toBeVisible()
+  for (const time of ['2026-08-20T00:00:00.000Z', '2026-08-24T00:00:00.000Z']) await expect(block.locator(`time[datetime="${time}"]`).first()).toBeVisible()
   const sources = block.locator('[data-pack-comparison] details')
   await expect(sources).not.toHaveAttribute('open')
   await sources.locator('summary').click()
   await expect(sources).toHaveAttribute('open', '')
-  await expect(sources.getByText(`coronary-cad@${comparison!.packVersion} · ldl-comparison@1`, { exact: true })).toBeVisible()
-  await expect(sources.getByText(comparison!.contentHash, { exact: true })).toBeVisible()
-  await expect(sources.getByText(`Observation/${ids[0]} · 版本 1`, { exact: true })).toBeVisible()
-  await expect(sources.getByText(`Observation/${ids[1]} · 版本 2`, { exact: true })).toBeVisible()
+  await expect(sources.getByText(coronary.titleZh, { exact: true })).toBeVisible()
+  await expect(sources.getByText('基线检验结果 · 版本 1', { exact: true })).toBeVisible()
+  await expect(sources.getByText('复查检验结果 · 版本 2', { exact: true })).toBeVisible()
+  for (const time of ['2026-08-20T00:00:00.000Z', '2026-08-24T00:00:00.000Z']) await expect(sources.locator(`time[datetime="${time}"]`)).toBeVisible()
+  for (const internal of [`coronary-cad@${comparison!.packVersion}`, 'ldl-comparison@1', comparison!.contentHash, ...ids]) {
+    await expect(dialog).not.toContainText(internal)
+  }
   await expect(block.locator('[data-pack-comparison]').getByText(/达标|1\.4/)).toHaveCount(0)
   for (const pack of packs.packs.filter(pack => pack.activationStatus === 'active' && pack.packId !== 'coronary-cad')) {
     await expect(dialog.getByRole('region', { name: pack.titleZh }).locator('[data-pack-comparison]')).toHaveCount(0)

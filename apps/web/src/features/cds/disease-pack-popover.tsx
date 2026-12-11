@@ -35,7 +35,7 @@ export function conditionText(condition: DiseasePackMatchedCondition): string {
   return condition.factSummaryZh ?? condition.descriptionZh
 }
 
-function Comparison({ card, locale }: { card: ClinicalPromptCard; locale: WorkspaceLocale }) {
+function Comparison({ card, locale, packTitle }: { card: ClinicalPromptCard; locale: WorkspaceLocale; packTitle: string }) {
   const comparison = card.longitudinalComparison
   if (!comparison?.operatorResult) return null
   const evidence = comparison.operatorResult
@@ -48,10 +48,17 @@ function Comparison({ card, locale }: { card: ClinicalPromptCard; locale: Worksp
     <p className="text-muted-foreground"><time dateTime={result.baseline.measuredAt}>{result.baseline.measuredAt}</time>{' → '}<time dateTime={result.latest.measuredAt}>{result.latest.measuredAt}</time></p>
     <details className="min-w-0 break-words text-muted-foreground">
       <summary className="cursor-pointer">{zh ? '来源' : 'Sources'}</summary>
-      <p>{card.source.label}</p>
-      <p>{`${evidence.packId}@${evidence.packVersion} · ${evidence.operatorId}@${evidence.operatorVersion}`}</p>
-      <p>{evidence.contentHash}</p>
-      {evidence.basedOnFactVersions.map(ref => <p key={ref.factId}>{`${ref.recordType}/${ref.recordId} · ${zh ? '版本' : 'version'} ${ref.recordVersion}`}</p>)}
+      <p>{packTitle}</p>
+      {([['baseline', zh ? '基线' : 'Baseline'], ['latest', zh ? '复查' : 'Follow-up']] as const).map(([key, label]) => {
+        const measurement = result[key]
+        const ref = evidence.basedOnFactVersions.find(item => item.factId === measurement.factId)
+        const source = ref?.recordType === 'Observation' ? zh ? '检验结果' : 'lab result'
+          : ref?.recordType === 'DiagnosticReport' ? zh ? '检验报告' : 'lab report' : zh ? '临床记录' : 'clinical record'
+        return <div key={key}>
+          <p>{`${label}${zh ? '' : ' '}${source}${ref === undefined ? '' : ` · ${zh ? '版本' : 'version'} ${ref.recordVersion}`}`}</p>
+          <time dateTime={measurement.measuredAt}>{measurement.measuredAt}</time>
+        </div>
+      })}
     </details>
   </div>
 }
@@ -304,7 +311,7 @@ export function DiseasePackPopover({ asOf, canWrite, chipClassName, locale, revi
           </div>) : null}
           {phase === 'active' || phase === 'recognition' ? (relook ? latest.data : baseline.data)?.cards
             .filter(card => card.packId === entry.packId && card.category === 'longitudinal-comparison' && !card.stale && card.status === 'active')
-            .map(card => <Comparison card={card} key={card.cardId} locale={locale} />) : null}
+            .map(card => <Comparison card={card} key={card.cardId} locale={locale} packTitle={zh ? entry.titleZh : entry.titleEn} />) : null}
           {live && version !== undefined ? <p><span className="text-muted-foreground">{t('知识库 ', 'Knowledge ')}</span>{`${versionLabel} ${version}`}</p> : null}
           {packDiffs.length > 0 ? <ul className="list-disc pl-4">
             {packDiffs.filter(diff => diff.diffStatus !== 'unchanged').map(diff => <li key={diff.cardId}>{`${diffLabels[diff.diffStatus] ?? diff.diffStatus}：${diff.summary}`}</li>)}

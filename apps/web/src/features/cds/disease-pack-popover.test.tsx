@@ -93,12 +93,12 @@ function mount(props: Partial<React.ComponentProps<typeof DiseasePackPopover>> =
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 describe('DiseasePackPopover', () => {
-  it('比较显示前后数值、时间与变化，展开来源保留算子和事实版本且不把结果归给其他包', async () => {
+  it.each(['outpatient', 'inpatient'] as const)('比较来源显示可读名称、测量时间和记录版本，隐藏内部标识且不跨包归属（%s）', async kind => {
     const operatorResult = {
       declarationId: 'metric', packId: 'pack-a', packVersion: '1', contentHash: 'a'.repeat(64), operatorId: 'compare', operatorVersion: 1,
       basedOnFactVersions: [
-        { factId: 'f-old', recordId: 'old', recordType: 'Observation', recordVersion: '2' },
         { factId: 'f-new', recordId: 'new', recordType: 'Observation', recordVersion: '3' },
+        { factId: 'f-old', recordId: 'old', recordType: 'Observation', recordVersion: '2' },
       ],
       result: { kind: 'comparison', itemCode: '13457-7', unit: 'mmol/L', delta: -2.35,
         baseline: { factId: 'f-old', measuredAt: '2026-08-20T00:00:00Z', value: 3.6 },
@@ -108,19 +108,25 @@ describe('DiseasePackPopover', () => {
       ...prompts().cards[0], category: 'longitudinal-comparison', summary: '血脂复查',
       longitudinalComparison: { labelZh: 'LDL-C 纵向复查', previousValueText: '3.6', currentValueText: '1.25', unit: 'mmol/L', operatorResult },
     }] }) })
-    mount()
+    mount({ target: kind === 'outpatient' ? outpatient : { admissionId: 'admission-1', kind } })
     await userEvent.setup().click(await screen.findByRole('button', { name: /专病包 2/ }))
     const first = screen.getByRole('region', { name: '甲包' })
     expect(await within(first).findByText('3.6 → 1.25 mmol/L')).toBeTruthy()
     expect(within(first).getByText('下降 2.35 mmol/L')).toBeTruthy()
-    expect(within(first).getByText('2026-08-20T00:00:00Z')).toBeTruthy()
-    expect(within(first).getByText('2026-08-24T00:00:00Z')).toBeTruthy()
+    expect(within(first).getAllByText('2026-08-20T00:00:00Z')).toHaveLength(2)
+    expect(within(first).getAllByText('2026-08-24T00:00:00Z')).toHaveLength(2)
     const sources = within(first).getByText('来源', { selector: 'summary' })
     await userEvent.setup().click(sources)
     expect(sources.parentElement?.hasAttribute('open')).toBe(true)
-    expect(within(first).getByText(/Observation\/old · 版本 2/)).toBeTruthy()
-    expect(within(first).getByText(/Observation\/new · 版本 3/)).toBeTruthy()
-    expect(within(first).getByText(/compare@1/)).toBeTruthy()
+    const sourceDetails = sources.parentElement!
+    expect(within(sourceDetails).getByText('甲包')).toBeTruthy()
+    expect(within(sourceDetails).getByText('基线检验结果 · 版本 2')).toBeTruthy()
+    expect(within(sourceDetails).getByText('复查检验结果 · 版本 3')).toBeTruthy()
+    expect(sourceDetails.querySelector('time[datetime="2026-08-20T00:00:00Z"]')).toBeTruthy()
+    expect(sourceDetails.querySelector('time[datetime="2026-08-24T00:00:00Z"]')).toBeTruthy()
+    for (const internal of ['pack-a@1', 'compare@1', operatorResult.contentHash, 'Observation/old', 'Observation/new', 'f-old', 'f-new']) {
+      expect(first.textContent).not.toContain(internal)
+    }
     expect(within(first).queryByText(/达标|1\.4/)).toBeNull()
     expect(within(screen.getByRole('region', { name: '乙包' })).queryByText('3.6 → 1.25 mmol/L')).toBeNull()
   })
@@ -156,8 +162,8 @@ describe('DiseasePackPopover', () => {
     expect(await screen.findByText('3.6 → 0.9 mmol/L')).toBeTruthy()
     expect(screen.getByText('下降 2.7 mmol/L')).toBeTruthy()
     await user.click(screen.getByText('来源', { selector: 'summary' }))
-    expect(screen.getByText(/Observation\/new · 版本 4/)).toBeTruthy()
-    expect(screen.queryByText(/Observation\/new · 版本 3/)).toBeNull()
+    expect(screen.getByText('复查检验结果 · 版本 4')).toBeTruthy()
+    expect(screen.queryByText('复查检验结果 · 版本 3')).toBeNull()
     expect(calls.filter(call => call.url.includes('/clinical-prompts') && !call.url.includes('reevaluateWithLatestKnowledge=true'))).toHaveLength(2)
     if (relook) expect(calls.filter(call => call.url.includes('reevaluateWithLatestKnowledge=true'))).toHaveLength(2)
   })
