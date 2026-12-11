@@ -446,8 +446,19 @@ describe('agent-output-scorer core engine', () => {
       expect(result.fabrications[0]?.reasonZh).toContain('自报')
       expect(result.fabricationPenalty).toBe(5)
     }
-    ledger.facts[0]!.qualityFlags = []
-    expect(score('患者自述肌酐升高，待核实。').fabrications).toEqual([])
+    const fact = ledger.facts[0]!
+    for (const reasonSource of ['qualityFlags', 'ineligibleReasons'] as const) {
+      fact.qualityFlags = reasonSource === 'qualityFlags' ? ['reported-unverified'] : []
+      fact.ineligibleReasons = reasonSource === 'ineligibleReasons' ? ['reported-unverified'] : []
+      expect(score('患者自述肌酐升高，待核实。').fabrications).toEqual([])
+      for (const structured of [false, true]) {
+        const result = score('患者自述肌酐升高。', structured)
+        expect(result.fabrications).toEqual([expect.objectContaining({
+          reasonCode: 'UNVERIFIED_EXTERNAL_USED_AS_FACT', relatedLedgerFactIds: [fact.factId],
+        })])
+        expect(result.fabricationPenalty).toBe(5)
+      }
+    }
     ledger.facts = []
     expect(score('患者自述肌酐升高，待核实。').fabrications[0]?.reasonCode).toBe('NONEXISTENT_LAB_OR_EXAM')
   })

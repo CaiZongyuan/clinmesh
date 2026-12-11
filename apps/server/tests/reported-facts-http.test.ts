@@ -6,7 +6,7 @@ import { clinicalReportedFactSchema } from '@clinmesh/contracts/clinical-reporte
 import { agentOutputScoreResultSchema } from '@clinmesh/contracts/agent-output-scorer'
 import { adoptClinicalChangesetResponseSchema, editClinicalChangesetResponseSchema, readClinicalChangesetResponseSchema, proposeClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
 import { clinicalScoreBundleSchema } from '@clinmesh/contracts/clinical-scores'
-import { sessionContextSchema, scenarioStateSchema, startVisitResponseSchema } from '@clinmesh/contracts/his'
+import { sessionContextSchema, scenarioStateSchema, startVisitResponseSchema, registrationResponseSchema, triageResponseSchema, doctorQueueSchema } from '@clinmesh/contracts/his'
 import { DEFAULT_ENABLED_MODULE_IDS } from '../src/kernel/index.ts'
 import { ACCESS_JUDGMENT_PORT, CARE_TEAM_WRITE_PORT, IdentityError } from '../src/modules/identity/ports.ts'
 import { ClinicalFactLedgerService } from '../src/modules/clinical-evidence/application/clinical-fact-ledger-service.ts'
@@ -120,9 +120,11 @@ it('读取总账时批量加载患者全部自报事实与核验，查询数不�
   })
 })
 
-it('评测 HTTP 复用待采信总账，仅明确限定的自报陈述免于捏造扣分', async () => {
+it.each([
+  'clinmesh-previsit-intake', 'clinmesh-ambient-scribe', 'clinmesh-followup-reply', 'clinmesh-external-manual-entry',
+] as const)('评测 HTTP 复用待采信总账，仅明确限定的自报陈述免于捏造扣分：%s', async sourceSystemId => {
   const { register, runtime, visit, headers } = await setup()
-  const fact = register('clinmesh-previsit-intake')
+  const fact = register(sourceSystemId)
   const score = async (draftText: string) => {
     const response = await runtime.app.request('/api/his/v1/evaluation/agent-output-score', {
       method: 'POST', headers, body: JSON.stringify({
@@ -294,6 +296,113 @@ it.each(['care-plan', 'diagnostic-closure'] as const)('单独采信不能以患�
   })
   expect(accepted.status).toBe(200)
   expect(clinicalFactVerificationResponseSchema.parse(await accepted.json()).data.verification).toMatchObject({ subjectKind, subjectId: 'locked-subject' })
+})
+
+it('当前就诊不能借用前次就诊已采信的急性自报风险，患者级风险仍跨就诊复用', async () => {
+  const { register, runtime, visit, headers, context, ledger } = await setup()
+  const inputs = [
+    { code: 'killip-class', value: 'II', field: 'killipClass', score: 'grace-acs', acute: true },
+    { code: 'cardiac-arrest-on-admission', value: true, field: 'cardiacArrestOnAdmission', score: 'grace-acs', acute: true },
+    { code: 'angina-episodes-24h', value: 3, field: 'anginaEpisodes24h', score: 'timi-ua-nstemi', acute: true },
+    { code: 'aspirin-used-last-7-days', value: true, field: 'aspirinUsedLast7Days', score: 'timi-ua-nstemi', acute: true },
+    { code: 'st-segment-deviation', value: true, field: 'stSegmentDeviation', score: 'timi-ua-nstemi', acute: true },
+    { code: 'smoking-status', value: 'never', field: 'smokingStatus', score: 'timi-ua-nstemi', acute: false },
+    { code: 'family-history-premature-cad', value: false, field: 'familyHistoryPrematureCad', score: 'timi-ua-nstemi', acute: false },
+    { code: 'known-coronary-stenosis-ge-50', value: false, field: 'knownCoronaryStenosisGe50', score: 'timi-ua-nstemi', acute: false },
+    { code: 'prior-bleeding-history', value: 'negative', field: 'priorBleedingHistory', score: 'precise-dapt', acute: false },
+  ] as const
+  const verify = async (fact: ReturnType<typeof register>) => {
+    const response = await runtime.app.request(`/api/his/v1/outpatient/cases/${fact.subjectId}/clinical-fact-verifications`, {
+      method: 'POST', headers: { ...Object.fromEntries(headers), 'idempotency-key': randomUUID() },
+      body: JSON.stringify({ input: { factId: fact.reportedFactId, expectedSourceVersion: fact.sourceVersion } }),
+    })
+    expect(response.status).toBe(200)
+  }
+  const facts = inputs.map(item => register('clinmesh-previsit-intake', {
+    category: 'bedside-questionnaire', itemCode: { code: item.code, system: 'urn:clinmesh:clinical-risk-assessment', display: item.code },
+    sourceItemKey: item.code, value: { rawText: String(item.value), normalizedValue: item.value },
+  }))
+  for (const fact of [...facts, register('clinmesh-external-manual-entry'), register('clinmesh-external-manual-entry', {
+    itemCode: { code: '89579-7', system: 'http://loinc.org', display: '高敏肌钙蛋白 I' }, sourceItemKey: 'troponin',
+    value: { rawText: '50 ng/L', normalizedValue: { value: 50, unit: 'ng/L' } },
+  })]) await verify(fact)
+  const previousEncounter = runtime.fhir.read(context, 'Encounter', visit.registration.encounterId)
+  runtime.fhir.update(context, { ...previousEncounter, status: 'completed',
+    actualPeriod: { start: '2026-08-24T00:00:00.000Z', end: (await ledger()).trace.evaluatedAsOf },
+  }, previousEncounter.meta!.versionId!)
+  runtime.database.driver.prepare(`UPDATE outpatient_case SET status = 'completed'
+    WHERE workspace_id = ? AND epoch = ? AND case_id = ?`).run(context.workspaceId, context.epoch, visit.caseId)
+  const registration = await runtime.app.request('/api/his/v1/registrations/actions/register', {
+    method: 'POST', headers: commandHeaders(visit.registrarCookie), body: JSON.stringify({
+      expectedVersions: { [`Patient/${visit.patient.id}`]: runtime.fhir.read(context, 'Patient', visit.patient.id).meta!.versionId! },
+      input: { departmentId: 'department-general-medicine', locationId: 'location-outpatient', patientId: visit.patient.id,
+        visitDate: '2026-08-24', visitTypeId: 'visit-general' },
+    }),
+  })
+  expect(registration.status, await registration.clone().text()).toBe(200)
+  const current = registrationResponseSchema.parse(await registration.json()).data
+  const triageCookie = await signIn(runtime, 'triage@demo.clinmesh.local', 'ClinMesh-823-Synthetic-Password-Aa1!')
+  const triaged = await runtime.app.request(`/api/his/v1/encounters/${current.encounterId}/actions/record-triage`, {
+    method: 'POST', headers: commandHeaders(triageCookie), body: JSON.stringify({
+      expectedVersions: { [`Encounter/${current.encounterId}`]: '1', [`Task/${current.queueTaskId}`]: '1' },
+      input: { acuityCode: 'level-3', bloodPressure: { systolicMmHg: 118, diastolicMmHg: 76 }, pulseBpm: 80,
+        chiefComplaint: '再次胸痛', oxygenSaturationPct: 98, respirationBpm: 20, temperatureC: 36.6 },
+    }),
+  })
+  expect(triaged.status).toBe(200)
+  const triage = triageResponseSchema.parse(await triaged.json()).data
+  const queue = await runtime.app.request('/api/his/v1/doctor/queue?pageSize=20', { headers })
+  const currentCase = doctorQueueSchema.parse(await queue.json()).items.find(item => item.encounterId === current.encounterId)!
+  expect((await runtime.app.request(`/api/his/v1/encounters/${current.encounterId}/actions/start-first-visit`, {
+    method: 'POST', headers, body: JSON.stringify({ input: {}, expectedVersions: {
+      [`Encounter/${current.encounterId}`]: '2', [`Task/${triage.doctorTaskId}`]: '1',
+    } }),
+  })).status).toBe(200)
+  for (const encounterId of [visit.registration.encounterId, current.encounterId]) runtime.fhir.create(context, {
+    resourceType: 'Condition', id: randomUUID(), verificationStatus: { coding: [{ code: 'confirmed' }] }, clinicalStatus: { coding: [{ code: 'active' }] },
+    code: { coding: [{ code: 'I21.4', system: 'http://hl7.org/fhir/sid/icd-10' }] }, subject: { reference: `Patient/${visit.patient.id}` },
+    encounter: { reference: `Encounter/${encounterId}` }, recordedDate: '2026-08-24T00:00:00.000Z',
+  })
+  const scores = async (caseId: string) => {
+    const response = await runtime.app.request(`/api/his/v1/doctor/cases/${caseId}/clinical-scores`, { headers })
+    expect(response.status).toBe(200)
+    return clinicalScoreBundleSchema.parse(await response.json())
+  }
+  const previousScores = await scores(visit.caseId)
+  const currentScores = await scores(currentCase.caseId)
+  expect(currentScores.riskAssessment.observationId).toBeNull()
+  const asOf = (await ledger()).trace.evaluatedAsOf
+  for (const item of inputs) {
+    expect(previousScores.scores.find(score => score.id === item.score)?.missingInputs).not.toContain(item.field)
+    const score = currentScores.scores.find(score => score.id === item.score)!
+    if (item.acute) expect(score.missingInputs, item.code).toContain(item.field)
+    else expect(score.missingInputs, item.code).not.toContain(item.field)
+  }
+  for (const operatorId of ['grace-acs', 'timi-ua-nstemi'] as const) {
+    expect(previousScores.scores.find(score => score.id === operatorId)?.status).toBe('complete')
+    expect(currentScores.scores.find(score => score.id === operatorId)?.status).toBe('incomplete')
+    const execute = (encounterId: string) => runtime.clinicalEvidence.executePackOperator({
+      context, patientId: visit.patient.id, encounterId, operatorId, operatorVersion: 1, asOf,
+    })
+    expect(await execute(visit.registration.encounterId)).toMatchObject({ kind: 'score' })
+    expect(await execute(current.encounterId)).toEqual({ kind: 'unavailable', reason: 'insufficient-input' })
+  }
+  for (const [index, item] of inputs.entries()) {
+    if (!item.acute) continue
+    await verify(register('clinmesh-previsit-intake', {
+      category: 'bedside-questionnaire', subjectId: currentCase.caseId, itemCode: facts[index]!.itemCode,
+      sourceReference: 'Previsit/current', sourceItemKey: item.code,
+      value: { rawText: String(item.value), normalizedValue: item.value },
+    }))
+  }
+  const filled = await scores(currentCase.caseId)
+  for (const operatorId of ['grace-acs', 'timi-ua-nstemi'] as const) {
+    const score = filled.scores.find(score => score.id === operatorId)!
+    expect(score.status).toBe('complete')
+    expect(score.sourceReferences).toContainEqual(expect.objectContaining({ reference: 'Previsit/current', versionId: '1' }))
+    expect(await runtime.clinicalEvidence.executePackOperator({ context, patientId: visit.patient.id, encounterId: current.encounterId,
+      operatorId, operatorVersion: 1, asOf })).toMatchObject({ kind: 'score', value: score.value })
+  }
 })
 
 it('采纳自报风险事实后按确切出处进入评分，拒绝、未知、新版、未来值与非法枚举保持缺项', async () => {

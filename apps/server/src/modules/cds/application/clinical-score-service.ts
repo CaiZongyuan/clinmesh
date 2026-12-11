@@ -34,7 +34,7 @@ import {
 } from '@clinmesh/core/clinical-scores'
 import {
   clinicalScoreDiagnosisCodes, clinicalScoreLabCode, clinicalScorePresentation, matchesCoronaryStent, matchesCoronaryRevascularization, evaluateTroponinElevation,
-  qualifiesClinicalScoreMeasurement,
+  isReportedRiskInSubjectScope, qualifiesClinicalScoreMeasurement,
 } from '@clinmesh/core/clinical-score-input-rules'
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
@@ -1945,7 +1945,8 @@ export class ClinicalScoreService {
       if (riskAssessment.questionnaireAnswers?.some(answer => normalizeBedsideItemCode(answer.code) === code && answer.presence === 'unknown')) return undefined
       const fact = evaluatedLedger?.facts
         .filter(fact => fact.provenance.recordType === 'ClinicalReportedFact'
-          && fact.category === 'bedside-questionnaire' && normalizeBedsideItemCode(fact.itemCode.code) === code)
+          && fact.category === 'bedside-questionnaire' && normalizeBedsideItemCode(fact.itemCode.code) === code
+          && isReportedRiskInSubjectScope(fact, { kind: options.inpatient ? 'inpatient' : 'outpatient', id: options.caseId }))
         .sort((a, b) => (b.effectiveAt ?? b.reportedAt ?? b.ingestedAt).localeCompare(a.effectiveAt ?? a.reportedAt ?? a.ingestedAt)
           || b.ingestedAt.localeCompare(a.ingestedAt) || a.factId.localeCompare(b.factId))[0]
       if (fact === undefined || !fact.eligibleForScoringAndRedLine || !fact.clinicianVerification.verified) return undefined

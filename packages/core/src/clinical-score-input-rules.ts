@@ -1,6 +1,23 @@
 export { hasPositiveStDeviationText, hasPositiveStElevationText, isExplicitNormalStLead } from './clinical-ecg-rules.ts'
 export { evaluateTroponinElevation } from './clinical-troponin-rules.ts'
-import { resolveCanonicalItemCode } from './clinical-fact-ledger.ts'
+import type { ClinicalFact, ClinicalFactSubjectKind } from '@clinmesh/contracts/clinical-fact-ledger'
+import { normalizeBedsideItemCode, resolveCanonicalItemCode } from './clinical-fact-ledger.ts'
+
+const encounterReportedRiskCodes = new Set([
+  'angina-episodes-24h', 'aspirin-used-last-7-days', 'cardiac-arrest-on-admission',
+  'killip-class', 'st-segment-deviation',
+])
+
+export function isReportedRiskInSubjectScope(
+  fact: Pick<ClinicalFact, 'category' | 'itemCode' | 'provenance'>,
+  subject: { kind: ClinicalFactSubjectKind; id: string } | undefined,
+): boolean {
+  if (fact.provenance.recordType !== 'ClinicalReportedFact' || fact.category !== 'bedside-questionnaire'
+    || !encounterReportedRiskCodes.has(normalizeBedsideItemCode(fact.itemCode.code))) return true
+  const reported = fact.provenance.reportedFact
+  return subject !== undefined && (subject.kind === 'outpatient' || subject.kind === 'inpatient')
+    && reported?.subjectKind === subject.kind && reported.subjectId === subject.id
+}
 
 export function clinicalScorePresentation(codes: readonly string[], text: string): 'stemi' | 'ua-nstemi' | 'acs' | undefined {
   if (codes.some(code => /^(?:I21\.[0123]|I22\.[0189])/i.test(code))
