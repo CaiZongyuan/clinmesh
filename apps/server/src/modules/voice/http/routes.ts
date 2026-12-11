@@ -27,6 +27,7 @@ import {
   type SttSession,
   type SttConnectionLease,
   type VoicePort,
+  type VoiceCredentialOverrides,
 } from '../ports.ts'
 
 const MAX_STT_SESSION_MS = 10 * 60 * 1_000
@@ -204,6 +205,13 @@ function sendJson(ws: WebSocket, message: VoiceSttServerMessage): void {
   }
 }
 
+function assertSttAdmission(voice: VoicePort, overrides: VoiceCredentialOverrides, deploymentPolicy?: DeploymentPolicyGuard): void {
+  const config = voice.getConfig(overrides)
+  if (config.policyDisabled || (!config.sttAvailable && !config.browserFallbackAllowed)) {
+    deploymentPolicy?.assertAllowed('cloud-and-browser-voice')
+  }
+}
+
 function handleVoiceSttConnection(
   ws: WebSocket,
   voice: VoicePort,
@@ -273,9 +281,8 @@ function handleVoiceSttConnection(
   }
 
   const assertVoicePolicyActive = (): boolean => {
-    if (deploymentPolicy === undefined) return true
     try {
-      deploymentPolicy.assertAllowed('cloud-and-browser-voice')
+      assertSttAdmission(voice, { actorId }, deploymentPolicy)
       return true
     } catch (error) {
       const code = error instanceof DeploymentPolicyError ? error.code : 'DEPLOYMENT_POLICY_DISABLED'
@@ -527,7 +534,7 @@ export function attachVoiceSttWebSocket(
         options.identity.assertTrustedMutation(headers)
         const session = await options.identity.resolveSessionContext(headers)
         actorId = session.actor.actorId
-        options.deploymentPolicy?.assertAllowed('cloud-and-browser-voice')
+        assertSttAdmission(options.voice, { ...extractVoiceCredentialOverrides(headers), actorId }, options.deploymentPolicy)
       } catch (error) {
         if (error instanceof DeploymentPolicyError) {
           rejectUpgrade(socket, 403, error.message, { code: error.code })

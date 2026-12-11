@@ -128,6 +128,7 @@ export function useSpeechPlayback(options: UseSpeechPlaybackOptions): UseSpeechP
   useEffect(() => { localeRef.current = options.locale }, [options.locale])
 
   const generationRef = useRef(0)
+  const browserPlaybackGenerationRef = useRef<number | null>(null)
   const speakingIdRef = useRef<string | null>(null)
   const abortControllerRef = useRef<AbortController | null>(null)
   const audioRef = useRef<HTMLAudioElement | null>(null)
@@ -135,6 +136,7 @@ export function useSpeechPlayback(options: UseSpeechPlaybackOptions): UseSpeechP
 
   const interrupt = useCallback(() => {
     generationRef.current += 1
+    browserPlaybackGenerationRef.current = null
     if (abortControllerRef.current !== null) {
       abortControllerRef.current.abort()
       abortControllerRef.current = null
@@ -196,9 +198,14 @@ export function useSpeechPlayback(options: UseSpeechPlaybackOptions): UseSpeechP
       if (browserSpeechUnsupported && speakOptions?.silentOnUnsupported) {
         return
       }
-      for (let i = startIndex; i < chunks.length; i += 1) {
-        if (isCancelled()) return
-        await speakWithBrowserSynthesis(chunks[i]!, localeRef.current, resolvedRate, isCancelled)
+      browserPlaybackGenerationRef.current = myGen
+      try {
+        for (let i = startIndex; i < chunks.length; i += 1) {
+          if (isCancelled()) return
+          await speakWithBrowserSynthesis(chunks[i]!, localeRef.current, resolvedRate, isCancelled)
+        }
+      } finally {
+        if (browserPlaybackGenerationRef.current === myGen) browserPlaybackGenerationRef.current = null
       }
     }
 
@@ -272,10 +279,11 @@ export function useSpeechPlayback(options: UseSpeechPlaybackOptions): UseSpeechP
 
   useEffect(() => {
     policyDisabledRef.current = options.policyDisabled === true
-    if (options.policyDisabled || options.ttsProvider === 'unavailable') {
+    if (options.policyDisabled || options.ttsProvider === 'unavailable'
+      || (browserPlaybackGenerationRef.current !== null && options.browserFallbackAllowed === false)) {
       interrupt()
     }
-  }, [options.policyDisabled, options.ttsProvider, interrupt])
+  }, [options.policyDisabled, options.ttsProvider, options.browserFallbackAllowed, interrupt])
 
   useEffect(() => {
     interrupt()

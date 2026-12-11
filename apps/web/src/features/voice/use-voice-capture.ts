@@ -340,8 +340,9 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
   }, [status, teardown])
 
   useEffect(() => {
-    if (options.policyDisabled || options.disabled || options.sttProvider === 'unavailable') teardown()
-  }, [options.policyDisabled, options.disabled, options.sttProvider, teardown])
+    if (options.policyDisabled || options.disabled || options.sttProvider === 'unavailable'
+      || (recognitionRef.current !== null && options.browserFallbackAllowed === false)) teardown()
+  }, [options.policyDisabled, options.disabled, options.sttProvider, options.browserFallbackAllowed, teardown])
   useEffect(() => { teardown(); setError(null); setNotice(null); setSegments([]) }, [options.resetKey, teardown])
   useEffect(() => () => { teardown() }, [teardown])
   useEffect(() => {

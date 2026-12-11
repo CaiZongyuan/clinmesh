@@ -1,5 +1,7 @@
 import type { VoiceConfigResponse, VoiceSynthesizeRequest } from '@clinmesh/contracts/voice'
 import { BailianVoiceProvider, type BailianProviderOptions } from '../../../infrastructure/voice/bailian-provider.ts'
+import { FunAsrProvider } from '../../../infrastructure/voice/funasr-provider.ts'
+import { CosyVoiceProvider } from '../../../infrastructure/voice/cosyvoice-provider.ts'
 import { VoiceServiceError, type VoiceCredentialOverrides } from '../../../infrastructure/voice/bailian-voice-config.ts'
 import type { SttProviderPort, SttSessionInput, TtsProviderPort } from '../../../infrastructure/voice/provider-ports.ts'
 import { VoiceRateLimiter, type VoiceRateLimitConfig } from '../../../infrastructure/voice/voice-rate-limiter.ts'
@@ -14,6 +16,13 @@ export interface VoiceServiceOptions extends BailianProviderOptions {
   ttsProvider?: TtsProviderPort | undefined
 }
 
+const DISABLED_VOICE_PROVIDER: SttProviderPort & TtsProviderPort = {
+  isAvailable: () => false,
+  voices: [], defaultVoice: '', options: [],
+  openSession: async () => { throw new VoiceServiceError('VOICE_PROVIDER_UNCONFIGURED', 'Speech recognition is disabled') },
+  synthesize: async () => { throw new VoiceServiceError('VOICE_PROVIDER_UNCONFIGURED', 'Speech synthesis is disabled') },
+}
+
 export class VoiceService implements VoicePort {
   readonly limiter: VoiceRateLimiter
   readonly #options: VoiceServiceOptions
@@ -24,14 +33,27 @@ export class VoiceService implements VoicePort {
   constructor(options: VoiceServiceOptions = {}) {
     this.#options = options
     this.#cloud = new BailianVoiceProvider(options)
-    this.#stt = options.sttProvider ?? this.#cloud
-    this.#tts = options.ttsProvider ?? this.#cloud
+    this.#stt = options.sttProvider ?? (options.config?.sttProvider === 'funasr'
+      ? new FunAsrProvider(options.config, options.deploymentPolicy)
+      : options.config?.sttProvider === 'disabled' ? DISABLED_VOICE_PROVIDER : this.#cloud)
+    this.#tts = options.ttsProvider ?? (options.config?.ttsProvider === 'cosyvoice'
+      ? new CosyVoiceProvider(options.config, options.deploymentPolicy)
+      : options.config?.ttsProvider === 'disabled' ? DISABLED_VOICE_PROVIDER : this.#cloud)
     this.limiter = new VoiceRateLimiter({ config: options.limits, now: () => (options.now?.() ?? new Date()).getTime() })
   }
 
+  #assertClientSettings(overrides?: VoiceCredentialOverrides): void {
+    const policy = this.#options.deploymentPolicy
+    policy?.assertClientEndpointAllowed(overrides?.workspace)
+    if (policy?.worldMode === 'live' && overrides?.actorId && this.#options.credentials?.exists()) {
+      policy.assertClientEndpointAllowed(this.#options.credentials.getVoiceCredential(overrides.actorId)?.workspace)
+    }
+  }
+
   getConfig(overrides?: VoiceCredentialOverrides): VoiceConfigResponse {
+    this.#assertClientSettings(overrides)
     const browserFallbackAllowed = this.#options.deploymentPolicy?.isAllowed('cloud-and-browser-voice') ?? true
-    const { serverTokenConfigured, storedCredentialConfigured } = this.#options.sttProvider && this.#options.ttsProvider
+    const { serverTokenConfigured, storedCredentialConfigured } = this.#stt !== this.#cloud && this.#tts !== this.#cloud
       ? { serverTokenConfigured: false, storedCredentialConfigured: false }
       : this.#cloud.credentialStatus(overrides)
     return buildVoiceConfigResponse({
@@ -42,7 +64,7 @@ export class VoiceService implements VoicePort {
   }
 
   async synthesize(request: VoiceSynthesizeRequest, overrides?: VoiceCredentialOverrides, signal?: AbortSignal) {
-    this.#options.deploymentPolicy?.assertAllowed('cloud-and-browser-voice')
+    this.#assertClientSettings(overrides)
     this.#tts.assertExecutionAllowed?.(overrides)
     if (!this.#tts.isAvailable(overrides)) throw new VoiceServiceError('VOICE_PROVIDER_UNCONFIGURED', 'Speech synthesis is not configured', 503)
     const unsupported = (request.rate !== undefined && !this.#tts.options.includes('rate'))
@@ -55,7 +77,7 @@ export class VoiceService implements VoicePort {
   }
 
   async openSttSession(input: SttSessionInput) {
-    this.#options.deploymentPolicy?.assertAllowed('cloud-and-browser-voice')
+    this.#assertClientSettings(input.overrides)
     this.#stt.assertExecutionAllowed?.(input.overrides)
     if (!this.#stt.isAvailable(input.overrides)) throw new VoiceServiceError('VOICE_PROVIDER_UNCONFIGURED', 'Speech recognition is not configured', 503)
     return this.#stt.openSession(input)

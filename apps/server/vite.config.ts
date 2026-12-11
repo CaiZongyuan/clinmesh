@@ -49,6 +49,7 @@ export default defineConfig({
     rollupOptions: {
       external: [
         'better-sqlite3',
+        'ws',
         /^@duckdb\//,
         /^@earendil-works\/pi-ai(?:\/|$)/,
         /^@struktoai\/mirage-(?:core|node|pi-durable)(?:\/|$)/,

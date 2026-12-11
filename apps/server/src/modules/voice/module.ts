@@ -124,7 +124,7 @@ export const voiceModule: ModuleDefinition = {
     const identity = context.ports.resolve(IDENTITY_PORT)
     const voice = context.ports.has(VOICE_PORT)
       ? context.ports.resolve(VOICE_PORT)
-      : bindVoicePort(new VoiceService())
+      : bindVoicePort(new VoiceService({ deploymentPolicy: context.deploymentPolicy, credentials: context.credentials }), context.deploymentPolicy)
     if (!context.ports.has(VOICE_PORT)) {
       context.ports.register(VOICE_PORT, voice, { providerModuleId: 'voice' })
     }

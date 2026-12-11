@@ -164,7 +164,7 @@ describe('FloatingConsultationWidget C1 收起态与 C2 悬浮展开态', () => 
     }
     const { client, rerender } = renderWidget(<FloatingConsultationWidget {...props} caseId="case-a" />)
     if (view === 'expanded') fireEvent.click(screen.getByRole('button', { name: '展开问诊记录' }))
-    await waitFor(() => expect(client.getQueryState(['voice-config', ''])?.status).toBe('success'))
+    await waitFor(() => expect(client.getQueryState(['voice-config', '', true])?.status).toBe('success'))
     fireEvent.click(view === 'expanded' ? screen.getByTestId('voice-continuous-btn') : screen.getByRole('button', { name: '开始诊室语音听写' }))
     const recognition = MockSpeechRecognition.latest!
     expect(recognition).toBeTruthy()
@@ -611,7 +611,7 @@ describe('FloatingConsultationWidget C1 收起态与 C2 悬浮展开态', () => 
 
     vi.stubGlobal('SpeechRecognition', MockSpeechRecognition)
     const user = userEvent.setup()
-    renderWidget(
+    const { client } = renderWidget(
       <FloatingConsultationWidget
         action={{ error: null, onAsk: vi.fn(), onRetry: vi.fn(), pending: false }}
         caseId="case-rec-halo"
@@ -630,6 +630,7 @@ describe('FloatingConsultationWidget C1 收起态与 C2 悬浮展开态', () => 
     expect(pill.className).not.toContain('clinmesh-consultation-pill-recording')
     expect(pill.querySelector('[data-consultation-pill-recording-dot]')).toBeNull()
 
+    await waitFor(() => expect(client.getQueryState(['voice-config', '', true])?.status).toBe('success'))
     await user.click(screen.getByRole('button', { name: '开始诊室语音听写' }))
     expect(pill.getAttribute('data-recording')).toBe('true')
     expect(pill.className).toContain('clinmesh-consultation-pill-recording')

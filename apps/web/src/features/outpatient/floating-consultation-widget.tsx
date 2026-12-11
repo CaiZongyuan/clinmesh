@@ -213,7 +213,7 @@ function ConsultationCollapsedPill({
               voiceActive && 'border-info/60 bg-info/15 text-info ring-2 ring-info/30 hover:bg-info/20 hover:text-info',
             )}
             data-consultation-pill-voice=""
-            disabled={capture.isPaused || voicePolicyDisabled}
+            disabled={capture.isPaused || voicePolicyDisabled || voiceConfig.sttProvider === 'unavailable'}
             onClick={() => {
               if (voiceActive) capture.stop()
               else void capture.startContinuous()

@@ -81,7 +81,7 @@ it.each(['patient', 'encounter', 'session', 'chat-session'] as const)('cancels r
   const router = createRouter({ routeTree: root.addChildren([route]), history: createMemoryHistory({ initialEntries: ['/'] }) })
   const view = render(<QueryClientProvider client={queryClient}><RouterProvider router={router} /></QueryClientProvider>)
   await screen.findByTestId('assistant-voice-dictate-btn')
-  await waitFor(() => expect(queryClient.getQueryState(['voice-config', ''])?.status).toBe('success'))
+  await waitFor(() => expect(queryClient.getQueryState(['voice-config', '', true])?.status).toBe('success'))
   if (scope !== 'chat-session') {
     fireEvent.click(screen.getByTestId('assistant-history-trigger'))
     fireEvent.click(await screen.findByRole('button', { name: '切换到会话：session-a' }))

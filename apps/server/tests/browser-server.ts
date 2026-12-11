@@ -1,3 +1,4 @@
+import type { Server as HttpServer } from 'node:http'
 import { once } from 'node:events'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -12,7 +13,7 @@ export async function startBrowserServer(webRoot: string, options: Partial<Pick<
   'activeReferenceReleaseId' | 'referenceDatabasePath' | 'guidelineDatabasePath' | 'guidelineLocalEvaluation' | 'syntheaProvider' | 'chatCompletionsProvider'
   | 'consultationModel' | 'patientPersonaModel' | 'trustedOrigins' | 'autoDispatchIntervalMs' | 'modelPricing' | 'drgRulesDirectory'
   | 'imagingAssetDirectory' | 'imagingCatalogDirectory' | 'pathologyAssetDirectory' | 'pathologyCatalogDirectory' | 'localProviders'
-  | 'mockResponder' | 'mockTokensPerSecond' | 'enabledModules' | 'deploymentPolicy'
+  | 'mockResponder' | 'mockTokensPerSecond' | 'enabledModules' | 'deploymentPolicy' | 'voice' | 'onPremSpeechEndpoints'
 >> & {
   readonly extraEnabledModules?: readonly ClinMeshModuleId[] | undefined
 } = {}) {
@@ -76,6 +77,7 @@ export async function startBrowserServer(webRoot: string, options: Partial<Pick<
       webRoot,
     }
     runtime = await createTestClinMeshRuntime(runtimeOptions)
+    if (runtime.identity) runtime.voice?.attachSttWebSocket?.(server as HttpServer, runtime.identity)
     return { origin, password, close,
       get runtime() { if (runtime === undefined) throw new Error('Browser server is restarting'); return runtime },
       async restart(options: Pick<CreateClinMeshRuntimeOptions, 'drgRulesDirectory'>) {
