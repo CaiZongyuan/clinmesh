@@ -8,7 +8,7 @@ Status: implemented
 
 ## Decision
 
-`QuickJsOperatorSandbox` 在一次连续同步调用中完成算子的冷编译、字节码缓存读取、全新执行实例装载、加固及执行，计时段内没有 `await`。独立 WASM 模块及加固字节码的初始化仍先于该计时段；当前计算限额采用[线程 CPU 预算与独立墙钟看门狗](../architecture/2026-12-11-operator-cpu-budget-and-wall-watchdog.md)定义的 50 ms 本线程 CPU 预算，覆盖范围保持一致。对外 `execute` 保留 Promise 接口，每次执行继续新建、销毁客体，不共享患者状态。
+`QuickJsOperatorSandbox` 在一次连续同步调用中完成算子的冷编译、字节码缓存读取、全新执行实例装载、加固及执行，同步调用内没有 `await`。独立 WASM 模块及加固字节码的初始化仍先于该调用；当前计算限额采用[线程 CPU 预算与独立墙钟看门狗](../architecture/2026-12-11-operator-cpu-budget-and-wall-watchdog.md)定义的 50 ms 本线程 CPU 预算，按[包内容 CPU 计量边界](../architecture/2026-12-11-operator-content-cpu-budget.md)只累计源码编译与客体执行，宿主实例装载与加固不计入 CPU 预算。对外 `execute` 保留 Promise 接口，每次执行继续新建、销毁客体，不共享患者状态。
 
 依赖通过 `pnpm-workspace.yaml` 声明的最小补丁增加 `QuickJS.createSync`：只接收已编译的 `WebAssembly.Module`，不支持扩展，并复用原 WASI、能力裁剪及限额设置。底层实例化使用标准同步 `WebAssembly.Instance`；原 `create` 和 `restore` 继续保留异步接口。补丁位于 `apps/server/patches/`，由冻结锁文件保证开发、CI 与生产依赖副本一致，不在运行时修改全局 WebAssembly API。
 
@@ -18,7 +18,7 @@ Status: implemented
 
 - 仅扩大常规墙钟上限、注入固定时钟、失败后重试或忽略考卷算子失败：不能修正计算预算的归属，或会掩盖正确执行是否真正完成，未采用；独立异常看门狗不承担常规计算判定。
 - 只复用字节码缓存：减少冷编译次数，但缓存命中后仍有异步让出，不能保证连续计时。
-- 从墙钟结果猜测并扣除异步等待，或把执行实例装载移到预算之前：很难精确归因等待耗时，或会改变覆盖范围，未采用；当前直接测量本线程 CPU，装载仍计入同一次计算预算。
+- 从墙钟结果猜测并扣除异步等待：很难精确归因等待耗时，未采用；当前直接测量本线程 CPU，固定宿主装载开销的排除方式由上述包内容计量边界决策定义。
 - 引入工作线程池或复制整个 QuickJS 适配器：增加调度、生命周期或上游同步成本；同步实例化入口已能在原有限额内解决该问题。
 
 ## Consequences
