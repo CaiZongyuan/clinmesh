@@ -89,6 +89,31 @@ it('连续输入停止后只保存最终出院说明，签批前完成未发送�
   expect(s.requests.filter(request => request.path.endsWith('/actions/edit'))).toHaveLength(1)
 })
 
+it('出院草稿丢弃后清空输入，同一工作区再次起草保存到新组并保留原终态', async () => {
+  const s = mountSingleTrack('discharge'), user = userEvent.setup()
+  const note = await screen.findByRole('textbox', { name: '出院处理说明' })
+  await waitFor(() => expect(note).toHaveProperty('disabled', false))
+  await user.type(note, '原出院说明'); await user.tab()
+  await waitFor(() => expect(s.readChangeset()?.groups[0]?.payload.reason).toBe('原出院说明'))
+  const originalId = s.readChangeset()!.groups[0]!.groupId
+  await user.click(screen.getByRole('button', { name: '丢弃草稿' }))
+  await waitFor(() => expect(s.readChangeset()?.groups[0]?.status).toBe('discarded'))
+  expect(screen.getByRole('textbox', { name: '出院处理说明' })).toHaveProperty('value', '')
+  expect(screen.queryByRole('button', { name: /^签批 \(/ })).toBeNull()
+  await user.type(screen.getByRole('textbox', { name: '出院处理说明' }), '重新核对后出院'); await user.tab()
+  await waitFor(() => expect(s.readChangeset()?.groups).toHaveLength(2))
+  const groups = s.readChangeset()!.groups
+  expect(groups.find(group => group.groupId === originalId)).toMatchObject({ status: 'discarded', payload: { reason: '原出院说明' } })
+  const draft = groups.find(group => group.status === 'draft')!
+  expect(draft.groupId).not.toBe(originalId)
+  expect(draft.payload).toEqual({ reason: '重新核对后出院' })
+  await user.type(screen.getByRole('textbox', { name: '随访计划' }), '一周后复查'); await user.tab()
+  await waitFor(() => expect(s.readChangeset()?.groups.find(group => group.groupId === draft.groupId)?.payload.followUpPlan).toBe('一周后复查'))
+  expect(s.readChangeset()?.groups).toHaveLength(2)
+  expect(screen.getByRole('button', { name: '签批 (1)' })).toBeDefined()
+  expect(s.posts.every(path => path.endsWith('/actions/edit'))).toBe(true)
+})
+
 it.each([{ field: 'doseQuantity', value: 3, label: '3' }, { field: 'duration', value: 'long', label: '长期' }])('医生替换 $field 补充建议时保留字段类型并显示临床选项', async ({ field, value, label }) => {
   const s = mountSingleTrack('orders'), user = userEvent.setup()
   await user.click(await screen.findByRole('button', { name: '开立医嘱' }))

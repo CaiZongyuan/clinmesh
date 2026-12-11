@@ -14,7 +14,7 @@ import { Alert, AlertDescription } from '@clinmesh/ui/components/alert'
 import { Button } from '@clinmesh/ui/components/button'
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@clinmesh/ui/components/dialog'
 import { apiGet, getImagingStudy, getImagingStudyBlock } from '../../shell/api-client.ts'
-import { ImagingViewerSlot, useIsPluginEnabled } from '../../shell/plugin-registry.tsx'
+import { ImagingViewerSlot, useIsPluginEnabled, type ImagingViewerSource } from '../../shell/plugin-registry.tsx'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import type { useInpatientWriteIntent } from '../../shell/inpatient-write-intent.ts'
@@ -129,18 +129,23 @@ function InpatientReportDetails({ request, name, locale }: { request: Investigat
 }
 
 function InpatientImage({admissionId,request,locale,scope,onShown,children}:{admissionId:string;request:ImagingRequest;locale:WorkspaceLocale;scope:unknown[];onShown:(reportId:string,shown:boolean)=>void;children:(actions:ReactNode,viewer:ReactNode)=>ReactNode}) {
-  const zh=locale==='zh-CN',[open,setOpen]=useState(false),[shown,setShown]=useState(false)
+  const zh=locale==='zh-CN',[open,setOpen]=useState(false)
   const studyId=request.report!.studyId
   const study=useQuery({queryKey:[...scope,'inpatient-imaging-study',studyId],enabled:open,gcTime:0,queryFn:({signal})=>getImagingStudy(studyId,signal)})
   const source=useMemo(()=>study.data===undefined?undefined:{study:study.data,loadBlock:(path:string,signal:AbortSignal)=>getImagingStudyBlock(studyId,path,signal)},[study.data,studyId])
   const reportId = reportKey(admissionId, request.report!), available = study.data?.available === true && !study.error
-  useEffect(() => { onShown(reportId, shown && available); return () => onShown(reportId, false) }, [onShown, reportId, shown, available])
   const actions = <>
     <Button variant="outline" onClick={()=>setOpen(!open)}>{open?(zh?'收起影像':'Hide images'):(zh?'查看影像':'View images')}</Button>
   </>
   const viewer = <>
     {study.error?<Alert variant="destructive"><AlertDescription>{getWorkspaceErrorMessage(study.error,getWorkspaceMessages(locale))}</AlertDescription></Alert>:null}
-    {open&&source?<ImagingViewerSlot key={studyId} locale={locale} source={source} onFrameShown={()=>{ setShown(true) }}/>:null}
+    {open&&source?<InpatientImageViewer key={`${studyId}:${available}`} locale={locale} source={source} reportId={reportId} available={available} onShown={onShown}/>:null}
   </>
   return children(actions, viewer)
+}
+
+function InpatientImageViewer({ locale, source, reportId, available, onShown }: { locale: WorkspaceLocale; source: ImagingViewerSource; reportId: string; available: boolean; onShown: (reportId: string, shown: boolean) => void }) {
+  const [shown, setShown] = useState(false)
+  useEffect(() => { onShown(reportId, shown && available); return () => onShown(reportId, false) }, [onShown, reportId, shown, available])
+  return <ImagingViewerSlot locale={locale} source={source} onFrameShown={() => setShown(true)} />
 }

@@ -4,13 +4,14 @@ import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { InpatientDraftFields, useInpatientChangeset } from '../clinical-proposal/index.ts'
 
 export function InpatientDischargeDraft({ admission: _admission, locale, disabled }: { admission: InpatientAdmission; locale: WorkspaceLocale; disabled: boolean }) {
-  const controller = useInpatientChangeset(), [groupId] = useState(() => crypto.randomUUID())
+  const controller = useInpatientChangeset(), [groupId, setGroupId] = useState(() => crypto.randomUUID())
+  if (controller?.changeset?.groups.some(group => group.groupId === groupId && group.status !== 'draft')) setGroupId(crypto.randomUUID())
   const group = controller?.changeset?.groups.find(group => group.groupKind === 'inpatient-discharge' && group.status === 'draft')
   const t = (cn: string, en: string) => locale === 'zh-CN' ? cn : en
   const unsigned = controller?.changeset?.groups.filter(group => group.groupKind === 'inpatient-order' && group.status === 'draft').length ?? 0
   return <section aria-label={t('待签批出院医嘱', 'Pending discharge order')} data-agent-single-track="inpatient-discharge">
     {unsigned > 0 ? <p role="status" className="text-sm text-warning">{t(`还有 ${unsigned} 条住院医嘱草稿未签批`, `${unsigned} inpatient order drafts remain unsigned`)}</p> : null}
-    <InpatientDraftFields group={group} newGroup={{ groupId, groupKind: 'inpatient-discharge', orderAction: null }} locale={locale} disabled={disabled}
+    <InpatientDraftFields key={group?.groupId ?? groupId} group={group} newGroup={{ groupId, groupKind: 'inpatient-discharge', orderAction: null }} locale={locale} disabled={disabled}
       fields={[{ key: 'reason', label: t('出院处理说明', 'Discharge note'), multiline: true }, { key: 'followUpPlan', label: t('随访计划', 'Follow-up plan'), multiline: true }, { key: 'dischargeSummary', label: t('出院小结', 'Discharge summary'), multiline: true }, { key: 'medicationsNote', label: t('出院用药说明', 'Discharge medication note'), multiline: true }]} />
   </section>
 }

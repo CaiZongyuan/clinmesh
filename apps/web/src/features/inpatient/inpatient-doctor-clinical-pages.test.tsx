@@ -124,6 +124,7 @@ function mount(page: 'orders' | 'investigations', { investigationFacts = investi
         </QueryClientProvider>,
       )
     },
+    refreshImaging: async (available: boolean) => { imagingAvailable = available; await client.invalidateQueries({ queryKey: ['inpatient', activeSession.user.id, activeSession.actor, 'inpatient-imaging-study'] }) },
     refreshInvestigations: async (next: typeof investigationFacts) => { investigationFacts = next; await client.invalidateQueries({ queryKey: ['inpatient'] }) },
     refreshClinical: async (next: typeof clinicalFacts) => { clinicalFacts = next; await client.invalidateQueries({ queryKey: ['inpatient'] }) }
   }
@@ -508,6 +509,33 @@ it.each([true, false])('报告直接展示与连续阅读均保留影像首帧�
   expect(screen.getByText('合成印象')).toBeDefined()
   const imageRow = screen.getByText('合成胸部CT').closest('article')!
   expect(within(imageRow).getByRole('button', { name: '已阅' })).toHaveProperty('disabled', true)
+  if (available) {
+    await user.click(within(imageRow).getByRole('button', { name: '查看影像' }))
+    await user.click(await within(imageRow).findByRole('button', { name: '确认合成帧已显示' }))
+    await waitFor(() => expect(within(imageRow).getByRole('button', { name: '已阅' })).toHaveProperty('disabled', false))
+    await user.click(within(imageRow).getByRole('button', { name: '收起影像' }))
+    expect(within(imageRow).queryByRole('button', { name: '确认合成帧已显示' })).toBeNull()
+    expect(within(imageRow).getByRole('button', { name: '已阅' })).toHaveProperty('disabled', true)
+    expect(within(imageRow).getByText('先查看影像，再已阅')).toBeDefined()
+    await user.click(within(imageRow).getByRole('button', { name: '已阅' }))
+    await user.click(within(imageRow).getByRole('button', { name: '查看影像' }))
+    await within(imageRow).findByRole('button', { name: '确认合成帧已显示' })
+    expect(within(imageRow).getByRole('button', { name: '已阅' })).toHaveProperty('disabled', true)
+    expect(within(imageRow).getByText('先查看影像，再已阅')).toBeDefined()
+    await user.click(within(imageRow).getByRole('button', { name: '已阅' }))
+    expect(mounted.writes).toHaveLength(0)
+    await user.click(within(imageRow).getByRole('button', { name: '确认合成帧已显示' }))
+    await waitFor(() => expect(within(imageRow).getByRole('button', { name: '已阅' })).toHaveProperty('disabled', false))
+    await mounted.refreshImaging(false)
+    await waitFor(() => expect(within(imageRow).getByRole('button', { name: '已阅' })).toHaveProperty('disabled', true))
+    await mounted.refreshImaging(true)
+    await within(imageRow).findByRole('button', { name: '确认合成帧已显示' })
+    expect(within(imageRow).getByRole('button', { name: '已阅' })).toHaveProperty('disabled', true)
+    await user.click(within(imageRow).getByRole('button', { name: '已阅' }))
+    expect(mounted.writes).toHaveLength(0)
+    await user.click(within(imageRow).getByRole('button', { name: '确认合成帧已显示' }))
+    await waitFor(() => expect(within(imageRow).getByRole('button', { name: '已阅' })).toHaveProperty('disabled', false))
+  }
   await user.click(screen.getByRole('button', { name: '连续阅读住院报告' }))
   const reader = screen.getByRole('dialog', { name: '住院报告阅读与已阅确认' })
   const selection = () => within(reader).getByRole('checkbox', { name: '选择已阅：合成胸部CT' })

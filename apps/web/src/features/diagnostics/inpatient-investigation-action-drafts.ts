@@ -111,7 +111,7 @@ export function useInvestigationActionDrafts({ scope, session, write, refresh, f
     }
   }, [key])
   const blocked = () => !isOwner() || running.current || latest.current.failed || writer.current.blocked || latest.current.record.items.some(item => item.status === 'unknown')
-  const changeRows = (rows: Row[]) => !blocked() && persist({ ...latest.current.record, rows, items: latest.current.record.items.filter(item => item.status !== 'ready') })
+  const changeRows = (rows: Row[]) => !blocked() && persist({ ...latest.current.record, rows: rows.filter(row => row.selected), items: latest.current.record.items.filter(item => item.status !== 'ready') })
   const run = async (recover: boolean, guard: () => boolean) => {
     const isCurrent = () => isOwner() && guard()
     if (!isCurrent() || running.current || latest.current.failed || writer.current.mutation.isPending || writer.current.storageFailure) return
@@ -151,14 +151,14 @@ export function useInvestigationActionDrafts({ scope, session, write, refresh, f
     blocked: busy || shown.failed || shown.record.items.some(item => item.status === 'unknown') || write.blocked,
     select(snapshots: InvestigationActionSnapshot[], selected: boolean) {
       if (selected && (facts.admissionId !== scope.admissionId || snapshots.some(snapshot => !canReviewInvestigationAction(snapshot, facts, scope.action)))) return false
-      const rows = [...latest.current.record.rows]
+      const rows = latest.current.record.rows.filter(row => row.selected)
       for (const snapshot of snapshots) {
         const index = rows.findIndex(row => row.snapshot.request.id === snapshot.request.id), row = { revision: crypto.randomUUID(), selected, snapshot }
-        if (index < 0) { if (selected) rows.push(row) } else rows[index] = row
+        if (index < 0) { if (selected) rows.push(row) } else if (selected) rows[index] = row; else rows.splice(index, 1)
       }
       return rows.length <= 20 && changeRows(rows)
     },
-    deselectAll: () => changeRows(latest.current.record.rows.map(row => ({ ...row, selected: false, revision: crypto.randomUUID() }))),
+    deselectAll: () => changeRows([]),
     remove: (id: string) => changeRows(latest.current.record.rows.filter(row => row.snapshot.request.id !== id)),
     clear() {
       if (!isOwner() || running.current || writer.current.blocked || latest.current.record.items.some(item => item.status === 'unknown')) return false

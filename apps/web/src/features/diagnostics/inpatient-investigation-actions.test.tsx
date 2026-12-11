@@ -164,7 +164,40 @@ it('当前页全选最多20条，跨页搜索保留选择，清空选择后紧�
   expect(screen.getByRole('checkbox', { name: '选择取消申请：合成检验项目26' }).getAttribute('aria-checked')).toBe('false')
   await user.click(screen.getByRole('button', { name: '清空选择' }))
   expect(screen.queryByRole('region', { name: '集中取消申请操作' })).toBeNull()
+  await user.click(screen.getByRole('checkbox', { name: '选择取消申请：合成检验项目26' }))
+  expect(screen.getByRole('region', { name: '集中取消申请操作' }).textContent).toContain('已选 1 项')
+  const dialog = await openConfirmation(user)
+  expect(within(dialog).getAllByRole('article')).toHaveLength(1)
+  expect(within(dialog).getByText('合成检验项目26')).toBeDefined()
   expect(s.posts).toHaveLength(0)
+})
+
+it.each(['selection', 'inline'] as const)('选满20项清空后释放额度，第21项可通过%s入口确认且仅执行新选择', async entry => {
+  const s = fixture(21), user = userEvent.setup(); s.mount()
+  await selectAll(user)
+  await user.click(screen.getByRole('button', { name: '下一页' }))
+  await user.click(screen.getByRole('button', { name: '全选本页可取消申请' }))
+  expect(screen.getByRole('region', { name: '集中取消申请操作' }).textContent).toContain('已选 20 项')
+  await user.click(screen.getByRole('button', { name: '清空选择' }))
+  expect(screen.queryByRole('region', { name: '集中取消申请操作' })).toBeNull()
+  if (entry === 'selection') {
+    await user.click(screen.getByRole('button', { name: '下一页' }))
+    await user.click(screen.getByRole('checkbox', { name: '选择取消申请：合成检验项目21' }))
+    expect(screen.getByRole('region', { name: '集中取消申请操作' }).textContent).toContain('已选 1 项')
+    await openConfirmation(user)
+  } else {
+    await user.click(screen.getByRole('button', { name: '退出多选' }))
+    const row = screen.getByText('合成检验项目21').closest('article')!
+    await user.click(within(row).getByRole('button', { name: '取消申请' }))
+  }
+  const dialog = screen.getByRole('dialog', { name: '集中取消检查申请' })
+  expect(within(dialog).getAllByRole('article')).toHaveLength(1)
+  expect(within(dialog).getByText('合成检验项目21')).toBeDefined()
+  expect(s.posts).toHaveLength(0)
+  await user.click(within(dialog).getByRole('button', { name: '确认取消申请' }))
+  await waitFor(() => expect(s.posts).toHaveLength(1))
+  expect(s.posts[0]?.input.requestId).toBe('request-21')
+  expect(s.read().laboratoryRequests.filter(item => item.status === 'cancelled').map(item => item.id)).toEqual(['request-21'])
 })
 
 it('切换账号、岗位、患者或就诊后清空多选，回到原患者也须重新选择', async () => {
