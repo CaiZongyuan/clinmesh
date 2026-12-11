@@ -29,7 +29,9 @@ const KERNEL_WORLDS: readonly ModuleWorld[] = ['sandbox', 'live']
 const EXPECTED_CLINICAL_EVIDENCE_OPERATIONS = [
   'admin.disease-packs.activate',
   'admin.disease-packs.exam.run',
+  'admin.disease-packs.install',
   'admin.disease-packs.trusted-publishers.list',
+  'admin.disease-packs.versions.list',
   'catalog.concept-vocabulary.read',
   'catalog.disease-packs.list',
   'doctor.case.clinical-fact-ledger.read',

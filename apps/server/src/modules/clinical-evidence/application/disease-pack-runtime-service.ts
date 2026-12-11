@@ -360,6 +360,19 @@ export class DiseasePackRegistry {
     }
   }
 
+  assertLoadedIdentityAndLocks(candidate: Pick<InstalledDiseasePackVersion, 'packId' | 'packVersion' | 'contentHash' | 'operatorLocks'>): void {
+    const existing = this.#entriesByVersion.get(this.#versionKey(candidate.packId, candidate.packVersion))
+    if (existing !== undefined && existing.contentHash !== candidate.contentHash) {
+      throw new DiseasePackValidationError('PACK_VERSION_CONTENT_CONFLICT', '同版本内容不可覆盖', 409)
+    }
+    for (const lock of candidate.operatorLocks) {
+      const locked = this.#operatorLockByPackAndOp.get(this.#operatorLockKey(candidate.packId, lock.id, lock.version))
+      if (locked !== undefined && !isOperatorVersionLockCompatible(locked, lock)) {
+        throw new DiseasePackValidationError('PACK_OPERATOR_VERSION_CONFLICT', `算子 ${lock.id}@${lock.version} 与已加载历史版本的实现冲突`, 409)
+      }
+    }
+  }
+
   #storeEffective(
     merged: EffectiveDiseasePack,
     checksums: readonly DiseasePackFileChecksum[],

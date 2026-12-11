@@ -3,6 +3,7 @@ import { statSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
+import type { ClinicalReviewerRecord } from '@clinmesh/contracts/knowledge-claims'
 import { createEphemeralExamHarness } from './dsap-exam-harness.ts'
 import { createCdsExamScorerPort } from './modules/cds/index.ts'
 import {
@@ -15,13 +16,13 @@ import {
   type LoadedDiseasePackArtifact,
 } from './modules/clinical-evidence/index.ts'
 
-export async function runDiseasePackArtifactExam(artifact: LoadedDiseasePackArtifact, options: { asOf?: string; trustStore?: DiseasePackTrustStore | undefined } = {}) {
+export async function runDiseasePackArtifactExam(artifact: LoadedDiseasePackArtifact, options: { asOf?: string; trustStore?: DiseasePackTrustStore | undefined; registeredClinicianReviewers?: readonly ClinicalReviewerRecord[] | undefined } = {}) {
   const asOf = z.iso.datetime({ offset: true }).parse(options.asOf ?? new Date().toISOString())
   const examScorer = createCdsExamScorerPort({ outpatientClinicalScoreSnapshot() { throw new Error('考卷只能使用隔离评分器') } })
   const harness = createEphemeralExamHarness({ examScorer, nowIso: asOf, tokenSecret: randomUUID() })
   const service = new DiseasePackExamService({
     commands: harness.commands,
-    diseasePacks: { registry: new DiseasePackRegistry({ includeBuiltinDraftPacks: false, trustStore: options.trustStore }) },
+    diseasePacks: { registry: new DiseasePackRegistry({ includeBuiltinDraftPacks: false, trustStore: options.trustStore, ...(options.registeredClinicianReviewers === undefined ? {} : { registeredClinicianReviewers: options.registeredClinicianReviewers }) }) },
     tokenSecret: randomUUID(),
   })
   try {

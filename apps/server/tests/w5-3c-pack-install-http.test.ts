@@ -11,7 +11,7 @@ import { dsapExamRunResponseSchema } from '@clinmesh/contracts/disease-pack-exam
 import { commandResponseSchema, scenarioCommandResponseSchema } from '@clinmesh/contracts/his'
 import { commandReceiptLookupSchema } from '@clinmesh/contracts/his-operations-runtime'
 import { serializeDiseasePackSigningPayload } from '@clinmesh/core/disease-pack'
-import { assembleDiseasePackArtifact, CLINICAL_EVIDENCE_PORT, DISEASE_PACK_EXAM_SCORER_PORT, ClinicalEvidenceService, DiseasePackInstallService, DiseasePackRegistry, DiseasePackTrustStore, readDiseasePackArchiveFile, type LoadedDiseasePackArtifact } from '../src/modules/clinical-evidence/index.ts'
+import { assembleDiseasePackArtifact, CLINICAL_EVIDENCE_PORT, DISEASE_PACK_EXAM_SCORER_PORT, ClinicalEvidenceService, DiseasePackInstallService, DiseasePackRegistry, DiseasePackTrustStore, readDiseasePackArchiveFile, readDiseasePackDirectory, type LoadedDiseasePackArtifact } from '../src/modules/clinical-evidence/index.ts'
 import { runDiseasePackArtifactExam } from '../src/disease-pack-exam.ts'
 import { runCli } from '../../cli/src/cli.ts'
 import { createRuntimeDependencies } from '../../cli/src/runtime.ts'
@@ -102,6 +102,53 @@ async function rejected(response: Response, code: string, status = 422) {
 
 // Each test enters through the real administrator HTTP seam; SQLite/file probes are reserved for fault injection and invariant checks.
 describe('W5-3c 正式管理员安装', () => {
+  it.each(['published', 'clinician-reviewed'] as const)('已登记审核人的 %s 知识可通过正式安装考卷，未知审核人仍拒绝', async status => {
+    const reviewer = { licenseVerified: true as const, reviewerId: 'synthetic-install-reviewer', nameZh: '合成审核人', specialty: 'endocrinology' }
+    const base = readDiseasePackDirectory(new URL('../disease-packs/t2dm-renal-care', import.meta.url).pathname)
+    const files = new Map(base.files)
+    files.set('manifest.json', Buffer.from(JSON.stringify({ ...base.manifest, version: '2099.1.0' })))
+    const knowledge = { knowledgeSnapshots: base.pack.knowledgeSnapshots!.map(snapshot => ({ ...snapshot,
+      claims: snapshot.claims.map(claim => ({ ...claim, status, reviewerId: reviewer.reviewerId })),
+      topics: snapshot.topics.map(topic => ({ ...topic, status, reviewerId: reviewer.reviewerId })),
+    })) }
+    files.set('data/knowledge.json', Buffer.from(JSON.stringify(knowledge)))
+    files.set('checksums.json', Buffer.from(JSON.stringify({ files: base.checksums.map(file => ({ ...file, sha256: createHash('sha256').update(files.get(file.path)!).digest('hex') })) })))
+    const artifact = assembleDiseasePackArtifact(files)
+    const bytes = await archive(artifact)
+    const unregistered = await open()
+    await rejected(await unregistered.install(bytes), 'PACK_UNVERIFIED_PUBLICATION', 400)
+    expect((await unregistered.list()).some(item => item.contentHash === artifact.contentHash)).toBe(false)
+    const w = await open(directory(), new DiseasePackTrustStore(), 'sandbox', { registeredClinicianReviewers: [reviewer] })
+    const response = await w.install(bytes)
+    expect(response.status, await response.clone().text()).toBe(200)
+    const installed = adminDiseasePackInstallResponseSchema.parse(await response.json()).version
+    expect(installed).toMatchObject({ contentHash: artifact.contentHash, examResult: { passed: true, llmInvocationCount: 0 } })
+    expect(w.packs.registry.getEffective(artifact.manifest.id, artifact.manifest.version).pack.knowledgeSnapshots).toEqual(knowledge.knowledgeSnapshots)
+  }, 60_000)
+
+  it('无安装行的旧目录版本即使不再是当前项也保留算子锁，冲突在文件发布前拒绝', async () => {
+    const legacy = candidate({ version: '1.0.0' })
+    const newer = candidate({ version: '2.0.0', operatorId: 'new-double-ldl' })
+    const dirs = [legacy, newer].map(artifact => {
+      const root = directory()
+      for (const [name, bytes] of artifact.files) {
+        mkdirSync(dirname(join(root, name)), { recursive: true })
+        writeFileSync(join(root, name), bytes)
+      }
+      return root
+    })
+    const w = await open(directory(), new DiseasePackTrustStore(), 'sandbox', { diseasePackDirs: dirs })
+    expect((await w.list()).some(item => item.packId === legacy.manifest.id)).toBe(false)
+    expect(w.packs.registry.getEffective(legacy.manifest.id).pack.manifest.version).toBe('2.0.0')
+    const changed = candidate({ version: '3.0.0', source: 'function evaluate() { return JSON.stringify({kind:"quantity",unit:"mmol/L",value:5.2}) }' })
+    await rejected(await w.install(await archive(changed)), 'PACK_OPERATOR_VERSION_CONFLICT', 409)
+    expect(existsSync(join(w.root, 'disease-pack-artifacts', 'disease-packs', `${changed.contentHash}.tar.gz`))).toBe(false)
+    expect(w.packs.registry.hasPack(legacy.manifest.id, changed.manifest.version)).toBe(false)
+    expect((await w.list()).some(item => item.packId === legacy.manifest.id)).toBe(false)
+    expect((await w.install(await archive(candidate({ version: '3.0.0' })))).status).toBe(200)
+    expect(w.packs.registry.getEffective(legacy.manifest.id).pack.manifest.version).toBe('2.0.0')
+  }, 60_000)
+
   it('无 CDS 的门诊切片仍完成真实官方预装，主库不写患者', async () => {
     const w = await open(directory(), new DiseasePackTrustStore(), 'sandbox', {
       assembly: { capabilityScope: 'specialist-lite', enabledModules: ['identity', 'hospital-catalog', 'clinical-evidence', 'outpatient'] },

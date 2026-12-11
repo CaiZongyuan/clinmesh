@@ -79,8 +79,10 @@ export class DiseasePackInstallService {
         worldMode: this.#workspaces.getWorkspaceState(context.workspaceId)?.worldMode ?? 'sandbox',
       })
       const version = await this.#prepareVersion({ workspaceId: context.workspaceId, actorId: context.actorId }, artifact, trustLevel)
+      this.options.registry.assertLoadedIdentityAndLocks(version)
       this.#store.publish(bytes, artifact)
       const result = this.options.commands.execute({ ...invocation, authorize: () => this.#assertAdministrator(context) }, () => {
+        this.options.registry.assertLoadedIdentityAndLocks(version)
         const installed = this.#versions.register(context.workspaceId, version, Buffer.from(artifact.files.get('manifest.json')!).toString('utf8'))
         return { data: { installed: true as const, version: installed }, effects: [{ kind: 'created' as const, reference: `DiseasePack/${version.packId}/_history/${version.packVersion}`, versionId: version.packVersion }] }
       }).data
@@ -126,13 +128,13 @@ export class DiseasePackInstallService {
   async #prepareVersion(context: { workspaceId: string; actorId: string | null }, artifact: LoadedDiseasePackArtifact, trustLevel: DiseasePackTrustLevel) {
     const compatibility = this.#compatibility(context, artifact)
     this.#versions.assertIdentityAndLocks({ packId: artifact.manifest.id, packVersion: artifact.manifest.version, contentHash: artifact.contentHash, operatorLocks: locksFor(artifact) })
-    const existing = this.options.registry.hasPack(artifact.manifest.id, artifact.manifest.version)
-      ? this.options.registry.getEffective(artifact.manifest.id, artifact.manifest.version) : undefined
-    if (existing !== undefined && existing.contentHash !== artifact.contentHash) {
-      throw new DiseasePackValidationError('PACK_VERSION_CONTENT_CONFLICT', '同版本与服务已加载制品内容冲突', 409)
-    }
+    this.options.registry.assertLoadedIdentityAndLocks({ packId: artifact.manifest.id, packVersion: artifact.manifest.version, contentHash: artifact.contentHash, operatorLocks: locksFor(artifact) })
     const examResult = await this.options.exam.runArtifactExam(artifact)
-    if (!examResult.passed) throw new DiseasePackRuntimeError('PACK_EXAM_FAILED', '制品考卷未通过，版本未登记', 422)
+    if (!examResult.passed) {
+      const failures = [...examResult.report.packRuns.flatMap(run => run.caseResults), ...examResult.report.publicTrapRun.caseResults]
+        .filter(result => !result.passed).map(result => `${result.caseId}: ${result.failureReasonZh ?? result.titleZh}`)
+      throw new DiseasePackRuntimeError('PACK_EXAM_FAILED', `制品 ${artifact.manifest.id}@${artifact.manifest.version} 考卷未通过，版本未登记：${failures.join('；')}`, 422)
+    }
     return installedDiseasePackVersionSchema.parse({
       packId: artifact.manifest.id, packVersion: artifact.manifest.version, contentHash: artifact.contentHash,
       publisher: artifact.manifest.publisher, signingKeyId: artifact.manifest.signingKeyId, trustLevel,

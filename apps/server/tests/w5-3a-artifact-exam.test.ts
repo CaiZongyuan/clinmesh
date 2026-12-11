@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { QuickJsOperatorSandbox } from '../src/modules/clinical-evidence/infra/operator-sandbox.ts'
 import { createEphemeralExamHarness } from '../src/dsap-exam-harness.ts'
 import { createCdsExamScorerPort } from '../src/modules/cds/index.ts'
 import { DiseasePackExamService, DiseasePackRegistry } from '../src/modules/clinical-evidence/index.ts'
@@ -15,6 +16,28 @@ const riskFactDeclarations = [{ code: 'smoking-status', display: '合成吸烟�
 const smokingFact = { code: 'smoking-status', presence: 'present', value: 'current' } as const
 
 describe('无源码制品考卷公共入口', () => {
+  it('连续隔离考场复用精确制品的已校验字节码，每次执行仍新建客体全局状态', async () => {
+    const artifact = artifactExamFixture({ operatorId: 'isolated-bytecode-cache', source: `
+      var calls = 0;
+      function evaluate() { calls += 1; return JSON.stringify({kind:'quantity',unit:'mmol/L',value:5.2*calls}); }
+    ` })
+    const execute = QuickJsOperatorSandbox.prototype.execute
+    const cacheHits: boolean[] = []
+    const spy = vi.spyOn(QuickJsOperatorSandbox.prototype, 'execute').mockImplementation(async function (this: QuickJsOperatorSandbox, request) {
+      const result = await execute.call(this, request)
+      cacheHits.push(result.cacheHit)
+      return result
+    })
+    try {
+      const first = await runDiseasePackArtifactExam(artifact, { asOf })
+      const second = await runDiseasePackArtifactExam(artifact, { asOf })
+      expect(first.passed).toBe(true)
+      expect(second.passed).toBe(true)
+      expect(cacheHits).toEqual([false, true])
+      expect(first.llmInvocationCount + second.llmInvocationCount).toBe(0)
+    } finally { spy.mockRestore() }
+  })
+
   it.each([
     ['抛错代码', 'function evaluate() { throw new Error("PACKAGE_CODE_MUST_FAIL") }', false],
     ['包内正确代码', 'function evaluate() { return JSON.stringify({kind:"unavailable",reason:"insufficient-input"}) }', true],

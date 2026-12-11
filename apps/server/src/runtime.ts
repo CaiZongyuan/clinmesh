@@ -1499,7 +1499,7 @@ async function bootClinMeshRuntime(
         createClinicalEvidenceModule({
           diseasePackArtifactRoot: join(resolvedRuntimeDataDir, 'disease-pack-artifacts'),
           ...(options.diseasePackTrustStore === undefined ? {} : { diseasePackTrustStore: options.diseasePackTrustStore }),
-          artifactExam: { runArtifactExam: artifact => runDiseasePackArtifactExam(artifact, { trustStore: options.diseasePackTrustStore }) },
+          artifactExam: { runArtifactExam: artifact => runDiseasePackArtifactExam(artifact, { trustStore: options.diseasePackTrustStore, registeredClinicianReviewers: options.registeredClinicianReviewers }) },
           createExamHarness: createEphemeralExamHarness,
           guidelineAnchorFingerprints,
           ...(options.diseasePacks === undefined ? {} : { diseasePacks: options.diseasePacks }),
