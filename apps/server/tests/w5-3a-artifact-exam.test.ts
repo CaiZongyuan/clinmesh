@@ -17,7 +17,8 @@ const smokingFact = { code: 'smoking-status', presence: 'present', value: 'curre
 
 describe('无源码制品考卷公共入口', () => {
   it.each([
-    { reason: 'wall-clock-timeout', deterministic: false, label: '墙钟超时' },
+    { reason: 'cpu-budget-exceeded', deterministic: false, label: 'CPU 预算超限' },
+    { reason: 'wall-clock-timeout', deterministic: false, label: '墙钟看门狗超时' },
     { reason: 'instruction-budget-exceeded', deterministic: true, label: '中断预算超限' },
     { reason: 'runtime-exception', deterministic: true, label: '执行异常' },
   ] as const)('失败报告保留单次 $reason 的原因与执行测量，不依赖算子已经降级', async failure => {

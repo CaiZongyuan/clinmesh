@@ -125,7 +125,7 @@ export {
   type ResolveQuickJsWasmPathOptions,
 } from './infra/operator-sandbox.ts'
 export {
-  CONSECUTIVE_WALL_CLOCK_TIMEOUT_DISABLE_THRESHOLD,
+  CONSECUTIVE_OPERATOR_TIMEOUT_DISABLE_THRESHOLD,
   deriveOperatorSubject,
   resolveOperatorParams,
   selectScorableFactsForOperator,

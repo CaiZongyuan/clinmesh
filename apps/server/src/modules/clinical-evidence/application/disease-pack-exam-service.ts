@@ -661,7 +661,7 @@ export class DiseasePackExamService {
             result.score = 0
             result.attributedLayer = 'workflow'
             const reason = failure !== undefined
-              ? `${failure.reason === 'wall-clock-timeout' ? '墙钟超时' : failure.reason === 'instruction-budget-exceeded' ? '中断预算超限' : '执行异常'}（${failure.reason}）：${failure.detail}；durationMs=${failure.durationMs ?? 'unknown'}, cpuTimeMs=${failure.cpuTimeMs ?? 'unknown'}, interruptTicks=${failure.interruptTicks ?? 'unknown'}, cacheHit=${failure.cacheHit ?? 'unknown'}`
+              ? `${failure.reason === 'cpu-budget-exceeded' ? 'CPU 预算超限' : failure.reason === 'wall-clock-timeout' ? '墙钟看门狗超时' : failure.reason === 'instruction-budget-exceeded' ? '中断预算超限' : '执行异常'}（${failure.reason}）：${failure.detail}；durationMs=${failure.durationMs ?? 'unknown'}, cpuTimeMs=${failure.cpuTimeMs ?? 'unknown'}, interruptTicks=${failure.interruptTicks ?? 'unknown'}, cacheHit=${failure.cacheHit ?? 'unknown'}`
               : `结果不符：期望 ${JSON.stringify(check.expected)}，实际 ${JSON.stringify(actual)}`
             result.missedChecks.push(`算子 ${check.operatorId}@${check.operatorVersion} ${reason}；asOf=${asOf}`.slice(0, 1000))
             result.failureReasonZh = result.missedChecks.join('；').slice(0, 1000)

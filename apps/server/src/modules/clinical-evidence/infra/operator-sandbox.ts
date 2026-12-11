@@ -22,7 +22,8 @@ import {
 /**
  * 专病包算子 QuickJS 沙箱限额（基于 `quickjs-wasi@3.6.2` 本机实测）：
  * - 内存 16 MiB、栈 256 KiB、输入 JSON 上限 1 MiB；
- * - 指令预算以中断回调计数为主（确定性），另设 50 ms 墙钟兜底覆盖冷编译与执行全过程；
+ * - 指令预算以中断回调计数为主（确定性），另设 50 ms 本线程 CPU 预算覆盖冷编译与执行全过程；
+ * - 1000 ms 墙钟看门狗仅在中断回调中防止异常挂起，不用于常规完成判定；
  * - 输出不设额外字节上限，由 16 MiB 内存上限与严格结果 schema 共同约束。
  */
 export const OPERATOR_SANDBOX_LIMITS = Object.freeze({
@@ -31,7 +32,8 @@ export const OPERATOR_SANDBOX_LIMITS = Object.freeze({
   maxInterruptTicks: 100,
   maxStackSizeBytes: 256 * 1024,
   memoryLimitBytes: 16 * 1024 * 1024,
-  wallClockTimeoutMs: 50,
+  cpuTimeBudgetMs: 50,
+  wallClockTimeoutMs: 1000,
 } as const)
 
 /**
@@ -169,16 +171,25 @@ export interface QuickJsOperatorSandboxOptions {
   readonly maxStackSizeBytes?: number | undefined
   readonly memoryLimitBytes?: number | undefined
   readonly moduleDir?: string | undefined
+  readonly cpuTimeMs?: (() => number) | undefined
+  readonly cpuTimeBudgetMs?: number | undefined
   readonly nowMs?: (() => number) | undefined
   readonly wallClockTimeoutMs?: number | undefined
   readonly wasmBytes?: Uint8Array | undefined
   readonly wasmPath?: string | undefined
 }
 
-class CompileWallClockTimeoutError extends Error {
-  constructor(elapsedMs: number, limitMs: number) {
-    super(`Operator cold compilation exceeded wall-clock timeout (${elapsedMs.toFixed(1)}ms > ${limitMs}ms)`)
-    this.name = 'CompileWallClockTimeoutError'
+type TimingFailureReason = 'cpu-budget-exceeded' | 'wall-clock-timeout'
+
+interface OperatorCallBudget {
+  readonly cpuTimeMs: () => number
+  readonly durationMs: () => number
+}
+
+class OperatorTimeBudgetError extends Error {
+  constructor(readonly reason: TimingFailureReason, phase: 'cold compilation' | 'execution', elapsedMs: number, limitMs: number) {
+    super(`Operator ${phase} exceeded ${reason === 'cpu-budget-exceeded' ? 'CPU time budget' : 'wall-clock watchdog'} (${elapsedMs.toFixed(1)}ms > ${limitMs}ms)`)
+    this.name = 'OperatorTimeBudgetError'
   }
 }
 
@@ -189,13 +200,14 @@ function formatErrorDetail(error: unknown): string {
 
 function classifyVmError(
   error: unknown,
-  interruptReason: 'instruction-budget-exceeded' | 'wall-clock-timeout' | null,
+  interruptReason: 'instruction-budget-exceeded' | TimingFailureReason | null,
 ): { readonly deterministic: boolean; readonly reason: DiseasePackOperatorFailureReason } {
+  if (error instanceof OperatorTimeBudgetError) return { deterministic: false, reason: error.reason }
   if (interruptReason === 'instruction-budget-exceeded') {
     return { deterministic: true, reason: 'instruction-budget-exceeded' }
   }
-  if (interruptReason === 'wall-clock-timeout') {
-    return { deterministic: false, reason: 'wall-clock-timeout' }
+  if (interruptReason === 'cpu-budget-exceeded' || interruptReason === 'wall-clock-timeout') {
+    return { deterministic: false, reason: interruptReason }
   }
   const detail = formatErrorDetail(error)
   if (/out of memory|string too long/i.test(detail)) {
@@ -212,7 +224,8 @@ function classifyVmError(
  * - 入口严格使用 `platformOperatorInputSchema` 校验后再序列化进入客体；
  * - 编译与执行分离：仅在独立编译实例中生成字节码，并按 `(packId, packVersion, contentHash, opId@opVersion)` 缓存；
  * - 每次调用新建隔离执行实例、调用后立即销毁，裁掉时钟、随机数、动态求值、弱引用、性能计时、Promise 与 Proxy，不注入任何宿主函数；
- * - 主中断预算为确定性中断回调计数，辅以覆盖整次调用（含冷编译与零回调阶段）的 50 ms 墙钟兜底。
+ * - 确定性中断计数与 50 ms 本线程 CPU 预算共同约束计算，预算覆盖冷编译、实例装载和零回调执行；
+ * - 独立的 1000 ms 墙钟看门狗仅在中断回调检查，不把调度等待作为常规计算超限。
  */
 export class QuickJsOperatorSandbox {
   readonly #bytecodeCache = new Map<string, Uint8Array>()
@@ -221,6 +234,8 @@ export class QuickJsOperatorSandbox {
   readonly #maxInterruptTicks: number
   readonly #maxStackSizeBytes: number
   readonly #memoryLimitBytes: number
+  readonly #cpuTimeMs: () => number
+  readonly #cpuTimeBudgetMs: number
   readonly #nowMs: () => number
   readonly #wallClockTimeoutMs: number
   readonly #wasmOptions: ResolveQuickJsWasmPathOptions & { readonly wasmBytes?: Uint8Array | undefined }
@@ -233,6 +248,11 @@ export class QuickJsOperatorSandbox {
     this.#maxInterruptTicks = options?.maxInterruptTicks ?? OPERATOR_SANDBOX_LIMITS.maxInterruptTicks
     this.#maxStackSizeBytes = options?.maxStackSizeBytes ?? OPERATOR_SANDBOX_LIMITS.maxStackSizeBytes
     this.#memoryLimitBytes = options?.memoryLimitBytes ?? OPERATOR_SANDBOX_LIMITS.memoryLimitBytes
+    this.#cpuTimeMs = options?.cpuTimeMs ?? (() => {
+      const used = process.threadCpuUsage()
+      return (used.user + used.system) / 1000
+    })
+    this.#cpuTimeBudgetMs = options?.cpuTimeBudgetMs ?? OPERATOR_SANDBOX_LIMITS.cpuTimeBudgetMs
     this.#nowMs = options?.nowMs ?? (() => performance.now())
     this.#wallClockTimeoutMs = options?.wallClockTimeoutMs ?? OPERATOR_SANDBOX_LIMITS.wallClockTimeoutMs
     this.#wasmOptions = {
@@ -258,21 +278,31 @@ export class QuickJsOperatorSandbox {
     return this.#wasmModule
   }
 
+  #assertCpuBudget(budget: OperatorCallBudget, phase: 'cold compilation' | 'execution'): void {
+    const elapsedMs = budget.cpuTimeMs()
+    if (elapsedMs > this.#cpuTimeBudgetMs) {
+      throw new OperatorTimeBudgetError('cpu-budget-exceeded', phase, elapsedMs, this.#cpuTimeBudgetMs)
+    }
+  }
+
+  #interruptTimingFailure(budget: OperatorCallBudget): TimingFailureReason | null {
+    if (budget.cpuTimeMs() > this.#cpuTimeBudgetMs) return 'cpu-budget-exceeded'
+    if (budget.durationMs() > this.#wallClockTimeoutMs) return 'wall-clock-timeout'
+    return null
+  }
+
   #compileInIsolatedCompiler(
     sourceCode: string,
     filename: string,
-    callStartedMs?: number,
+    budget?: OperatorCallBudget,
   ): Uint8Array {
     const wasm = this.#ensureWasmModule()
-    let timedOut = false
+    let interruptReason: TimingFailureReason | null = null
     const compiler = QuickJS.createSync({
-      ...(callStartedMs === undefined ? {} : {
+      ...(budget === undefined ? {} : {
         interruptHandler: () => {
-          if (this.#nowMs() - callStartedMs > this.#wallClockTimeoutMs) {
-            timedOut = true
-            return true
-          }
-          return false
+          interruptReason = this.#interruptTimingFailure(budget)
+          return interruptReason !== null
         },
       }),
       maxStackSize: this.#maxStackSizeBytes,
@@ -281,23 +311,20 @@ export class QuickJsOperatorSandbox {
       wasm,
     })
     try {
+      if (budget !== undefined) this.#assertCpuBudget(budget, 'cold compilation')
       const bytecode = compiler.compile(
         sourceCode,
         filename,
         EvalFlags.TYPE_GLOBAL | EvalFlags.STRICT,
         CompileFlags.STRIP_SOURCE,
       )
-      if (callStartedMs !== undefined) {
-        const elapsedMs = Math.max(0, this.#nowMs() - callStartedMs)
-        if (elapsedMs > this.#wallClockTimeoutMs) {
-          throw new CompileWallClockTimeoutError(elapsedMs, this.#wallClockTimeoutMs)
-        }
-      }
+      if (budget !== undefined) this.#assertCpuBudget(budget, 'cold compilation')
       return bytecode
     } catch (error) {
-      if (timedOut) {
-        const elapsedMs = callStartedMs === undefined ? this.#wallClockTimeoutMs : Math.max(0, this.#nowMs() - callStartedMs)
-        throw new CompileWallClockTimeoutError(elapsedMs, this.#wallClockTimeoutMs)
+      if (interruptReason !== null && budget !== undefined) {
+        const cpu = interruptReason === 'cpu-budget-exceeded'
+        throw new OperatorTimeBudgetError(interruptReason, 'cold compilation',
+          cpu ? budget.cpuTimeMs() : budget.durationMs(), cpu ? this.#cpuTimeBudgetMs : this.#wallClockTimeoutMs)
       }
       throw error
     } finally {
@@ -318,7 +345,7 @@ export class QuickJsOperatorSandbox {
 
   #getOrCompileOperatorBytecode(
     request: Pick<OperatorSandboxExecutionRequest, 'packId' | 'packVersion' | 'packContentHash' | 'operatorId' | 'operatorVersion' | 'sourceCode'>,
-    callStartedMs: number,
+    budget: OperatorCallBudget,
   ): { readonly bytecode: Uint8Array; readonly cacheHit: boolean } {
     const key = this.#cacheKey(request)
     const cached = this.#bytecodeCache.get(key)
@@ -326,7 +353,7 @@ export class QuickJsOperatorSandbox {
       return { bytecode: cached, cacheHit: true }
     }
     const filename = `${request.packId}/${request.operatorId}@${request.operatorVersion}.js`
-    const bytecode = this.#compileInIsolatedCompiler(request.sourceCode, filename, callStartedMs)
+    const bytecode = this.#compileInIsolatedCompiler(request.sourceCode, filename, budget)
     if (this.#bytecodeCache.size >= this.#maxBytecodeCacheEntries) {
       const oldestKey = this.#bytecodeCache.keys().next().value
       if (oldestKey !== undefined) {
@@ -358,22 +385,20 @@ export class QuickJsOperatorSandbox {
     const wasm = this.#ensureWasmModule()
     const hardeningBytecode = this.#ensureHardeningBytecode()
 
-    // 计时段内同步完成冷编译、实例装载与执行，避免将其他宿主任务计入 50 ms 兜底。
+    // 冷编译、实例装载和执行共享一次 CPU 计量，不将宿主调度等待计入计算预算。
     const callStartedMs = this.#nowMs()
-    const callStartedCpu = process.threadCpuUsage()
-    const cpuTimeMs = () => {
-      const used = process.threadCpuUsage(callStartedCpu)
-      return (used.user + used.system) / 1000
-    }
+    const callStartedCpuMs = this.#cpuTimeMs()
+    const cpuTimeMs = () => Math.max(0, this.#cpuTimeMs() - callStartedCpuMs)
+    const budget: OperatorCallBudget = { cpuTimeMs, durationMs: () => Math.max(0, this.#nowMs() - callStartedMs) }
 
     let operatorBytecode: Uint8Array
     let cacheHit = false
     try {
-      const compiled = this.#getOrCompileOperatorBytecode(request, callStartedMs)
+      const compiled = this.#getOrCompileOperatorBytecode(request, budget)
       operatorBytecode = compiled.bytecode
       cacheHit = compiled.cacheHit
     } catch (error) {
-      if (error instanceof CompileWallClockTimeoutError) {
+      if (error instanceof OperatorTimeBudgetError) {
         return {
           cacheHit: false,
           detail: formatErrorDetail(error),
@@ -382,7 +407,7 @@ export class QuickJsOperatorSandbox {
           durationMs: Math.max(0, this.#nowMs() - callStartedMs),
           interruptTicks: 0,
           ok: false,
-          reason: 'wall-clock-timeout',
+          reason: error.reason,
         }
       }
       return {
@@ -399,7 +424,7 @@ export class QuickJsOperatorSandbox {
 
     let guestActive = false
     let interruptTicks = 0
-    let interruptReason: 'instruction-budget-exceeded' | 'wall-clock-timeout' | null = null
+    let interruptReason: 'instruction-budget-exceeded' | TimingFailureReason | null = null
 
     const vm = QuickJS.createSync({
       interruptHandler: () => {
@@ -409,11 +434,8 @@ export class QuickJsOperatorSandbox {
           interruptReason = 'instruction-budget-exceeded'
           return true
         }
-        if (this.#nowMs() - callStartedMs > this.#wallClockTimeoutMs) {
-          interruptReason = 'wall-clock-timeout'
-          return true
-        }
-        return false
+        interruptReason = this.#interruptTimingFailure(budget)
+        return interruptReason !== null
       },
       intrinsics: EXECUTION_INTRINSICS,
       maxStackSize: this.#maxStackSizeBytes,
@@ -427,6 +449,7 @@ export class QuickJsOperatorSandbox {
     let resultHandle: JSValueHandle | null = null
 
     try {
+      this.#assertCpuBudget(budget, 'execution')
       vm.evalBytecode(hardeningBytecode).dispose()
 
       guestActive = true
@@ -450,19 +473,8 @@ export class QuickJsOperatorSandbox {
       resultHandle = vm.callFunction(evaluateHandle, vm.undefined, inputHandle)
       guestActive = false
 
+      this.#assertCpuBudget(budget, 'execution')
       const elapsedAfterEvalMs = Math.max(0, this.#nowMs() - callStartedMs)
-      if (elapsedAfterEvalMs > this.#wallClockTimeoutMs) {
-        return {
-          cacheHit,
-          detail: `Operator execution exceeded wall-clock timeout (${elapsedAfterEvalMs.toFixed(1)}ms > ${this.#wallClockTimeoutMs}ms)`,
-          deterministic: false,
-          cpuTimeMs: cpuTimeMs(),
-          durationMs: elapsedAfterEvalMs,
-          interruptTicks,
-          ok: false,
-          reason: 'wall-clock-timeout',
-        }
-      }
 
       if (!resultHandle.isString) {
         return {

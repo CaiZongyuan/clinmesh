@@ -78,7 +78,7 @@ import {
 import type { ConceptMappingPort } from '../../hospital-catalog/index.ts'
 import { DiseasePackRuntimeError } from '../domain/errors.ts'
 import {
-  CONSECUTIVE_WALL_CLOCK_TIMEOUT_DISABLE_THRESHOLD,
+  CONSECUTIVE_OPERATOR_TIMEOUT_DISABLE_THRESHOLD,
   deriveOperatorSubject,
   resolveOperatorParams,
   selectScorableFactsForOperator,
@@ -226,7 +226,7 @@ export class DiseasePackRegistry {
   readonly #derivedCache = new Map<string, unknown>()
   readonly #operatorLockByPackAndOp = new Map<string, OperatorVersionLockRecord>()
   readonly #degradedOperatorsByPackKey = new Map<string, Map<string, DiseasePackDegradedOperator>>()
-  readonly #consecutiveWallClockTimeouts = new Map<string, number>()
+  readonly #consecutiveTimeouts = new Map<string, number>()
   readonly #publicLayer: PublicLayerPolicyInput
   readonly #registeredClinicianReviewers: readonly ClinicalReviewerRecord[]
   readonly #startupDemotionReasons = new Map<string, readonly string[]>()
@@ -449,7 +449,7 @@ export class DiseasePackRegistry {
   }
 
   recordOperatorSuccess(packId: string, packVersion: string, operatorId: string, operatorVersion: number): void {
-    this.#consecutiveWallClockTimeouts.delete(
+    this.#consecutiveTimeouts.delete(
       this.#operatorTimeoutKey(packId, packVersion, operatorId, operatorVersion),
     )
   }
@@ -470,14 +470,14 @@ export class DiseasePackRegistry {
     const opKey = formatOperatorVersionKey(operatorId, operatorVersion)
     const timeoutKey = this.#operatorTimeoutKey(packId, packVersion, operatorId, operatorVersion)
 
-    if (!failure.deterministic && failure.reason === 'wall-clock-timeout') {
-      const consecutiveCount = (this.#consecutiveWallClockTimeouts.get(timeoutKey) ?? 0) + 1
-      this.#consecutiveWallClockTimeouts.set(timeoutKey, consecutiveCount)
-      if (consecutiveCount < CONSECUTIVE_WALL_CLOCK_TIMEOUT_DISABLE_THRESHOLD) {
+    if (!failure.deterministic && (failure.reason === 'cpu-budget-exceeded' || failure.reason === 'wall-clock-timeout')) {
+      const consecutiveCount = (this.#consecutiveTimeouts.get(timeoutKey) ?? 0) + 1
+      this.#consecutiveTimeouts.set(timeoutKey, consecutiveCount)
+      if (consecutiveCount < CONSECUTIVE_OPERATOR_TIMEOUT_DISABLE_THRESHOLD) {
         return { disabled: false }
       }
     } else {
-      this.#consecutiveWallClockTimeouts.delete(timeoutKey)
+      this.#consecutiveTimeouts.delete(timeoutKey)
     }
 
     let degradedByOp = this.#degradedOperatorsByPackKey.get(versionKey)
@@ -932,7 +932,7 @@ export class DiseasePackRuntimeService {
       const previous = this.registry.getPackDegradation(input.packId, input.packVersion)?.operators
         .find(operator => operator.operatorId === declaration.id && operator.operatorVersion === declaration.version)
       if (previous !== undefined) onFailure?.({
-        reason: previous.reason, deterministic: previous.reason !== 'wall-clock-timeout',
+        reason: previous.reason, deterministic: previous.reason !== 'cpu-budget-exceeded' && previous.reason !== 'wall-clock-timeout',
         detail: previous.detail ?? 'Operator disabled after prior failure',
       })
       return { kind: 'unavailable', reason: 'operator-failed' }
