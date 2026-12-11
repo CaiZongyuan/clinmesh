@@ -150,6 +150,7 @@ import {
 import {
   CLINICAL_EVIDENCE_PORT,
   ClinicalEvidenceService,
+  type DiseasePackTrustStore,
   PRIVATE_CLINICAL_OPERATORS_PORT,
   createClinicalEvidenceModule,
   createGuidelineAnchorFingerprintIndex,
@@ -306,6 +307,7 @@ export interface CreateClinMeshRuntimeOptions {
   enabledModules?: readonly ClinMeshModuleId[]
   /** Test-only optional-module loader overrides (e.g. to exercise Safe-Mode Rollback on optional boot failure). */
   optionalModuleLoaders?: Partial<Record<OptionalPluginModuleId, OptionalModuleLoaderFn>>
+  diseasePackTrustStore?: DiseasePackTrustStore
   diseasePackDirs?: readonly string[]
   /** Root that admin exam run and activation `packDir` must resolve under; tests point it at their temp directory. */
   diseasePackDirRoot?: string
@@ -1494,6 +1496,7 @@ async function bootClinMeshRuntime(
           ...clockOptions,
         }),
         createClinicalEvidenceModule({
+          ...(options.diseasePackTrustStore === undefined ? {} : { diseasePackTrustStore: options.diseasePackTrustStore }),
           createExamHarness: createEphemeralExamHarness,
           guidelineAnchorFingerprints,
           ...(options.diseasePacks === undefined ? {} : { diseasePacks: options.diseasePacks }),

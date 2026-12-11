@@ -41,6 +41,7 @@
 - **药品目录恢复**：已选国家参考品规可按持久化 ID 精确重读名称、包装和途径，用于待签批处方刷新恢复；详见[处方目录合同](../architecture/orders-and-pharmacy.md#本院药房与国家参考目录分轨开具)。
 - **业务时钟与参考目录**：`workspace.clock.read`（`GET /api/his/v1/workspace/clock`）、`reference.releases.list`、`reference.offline-inventories.list`（全部为 `query/read`）。
 - **专病包制品考卷**：`admin.disease-packs.exam.run` 为管理员 `query/read`，可按精确制品版本与判断时点校验，不安装或启用；报告中的仓库检查未运行标记必须保留，不能解读为十例回归通过。输入、结果与离线仓库检查边界见[制品考卷合同](../architecture/clinical-decision-support.md#统一时点提示卡适应症黄牌表型识别与考卷启用门禁)。
+- **专病包受信发布者**：`admin.disease-packs.trusted-publishers.list` 沿用管理员 `query/read` 身份与岗位边界，只返回发布者、密钥编号、算法和公钥指纹等公开摘要，不返回公钥原文、文件位置或配置原文。信任配置在启动时只读加载，运行时没有密钥写操作；详细边界见[只读信任配置合同](../architecture/clinical-decision-support.md#统一时点提示卡适应症黄牌表型识别与考卷启用门禁)与[部署指南](deployment.md#专病包受信发布者配置)，命令示例见[管理员 CLI Skill](../../apps/cli/skills/clinmesh-administrator/SKILL.md)。
 - **部署策略治理**：`admin.deployment-policy.read`（`query/read`）与 `admin.deployment-policy.update`（`command/high-risk-write`，仅人类管理员）。
 - **院内术语映射工作流**：`catalog.concept-mappings.list`（`query/read`，支持 `--as-of` 按历史判断日期回看资格）、`catalog.concept-mappings.propose`（`propose/write`，人／智能体双世界可批量提议），以及列入硬黑名单的纯人类审核操作 `catalog.concept-mappings.{approve,reject,deprecate}`（`command/high-risk-write`，网关与数据库双重防自审）。
 - **院内接入评估与白名单只读探测**：`admin.integration-assessment.read`（`query/read`）、`admin.integration-assessment.propose` 与 `admin.integration-assessment.probe`（`propose/write`，受服务端端点白名单、位运算 SSRF 守卫与 `DeploymentPolicy` 约束），以及列入硬黑名单的纯人类确认操作 `admin.integration-assessment.confirm`（`command/write`）。

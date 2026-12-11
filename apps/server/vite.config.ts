@@ -62,6 +62,7 @@ export default defineConfig({
         'guideline-prepare': 'src/guideline-prepare.ts',
         'guideline-package': 'src/guideline-package.ts',
         'drg-rules-prepare': 'src/drg-rules-prepare.ts',
+        'disease-pack-verifier': 'src/modules/clinical-evidence/infra/disease-pack-trust.ts',
         'disease-pack-exam': 'src/disease-pack-exam.ts',
         'operator-sandbox': 'src/modules/clinical-evidence/infra/operator-sandbox.ts',
         index: 'src/index.ts',

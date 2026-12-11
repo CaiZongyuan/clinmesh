@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import {
@@ -544,6 +544,13 @@ export function assembleDiseasePackArtifact(
   options?: ReadDiseasePackArtifactOptions,
 ): LoadedDiseasePackArtifact {
   const caseFoldedFilePaths = new Map<string, string>()
+  let totalBytes = 0
+  if (files.size > DISEASE_PACK_ARCHIVE_LIMITS.maxFileCount) rejectArchive('专病包文件数超过上限')
+  for (const [path, bytes] of files) {
+    if (bytes.byteLength > DISEASE_PACK_ARCHIVE_LIMITS.maxSingleFileBytes) rejectArchive(`专病包单文件超过上限: ${path}`)
+    totalBytes += bytes.byteLength
+  }
+  if (totalBytes > DISEASE_PACK_ARCHIVE_LIMITS.maxTotalUncompressedBytes) rejectArchive('专病包总大小超过上限')
   for (const filePath of files.keys()) {
     const normalized = normalizeAndValidateTarPath(filePath, false)
     if (normalized !== filePath) {
@@ -774,15 +781,12 @@ export function readDiseasePackArchiveFile(
 }
 
 /** 安全读取目录形态的 v2 专病包（与归档形态使用相同的校验清单、结构、大小写冲突与安全上限）。 */
-export function readDiseasePackDirectory(
-  dirPath: string,
-  options?: ReadDiseasePackArtifactOptions,
-): LoadedDiseasePackArtifact {
+export function readDiseasePackDirectoryFiles(dirPath: string): Map<string, Uint8Array> {
   if (!existsSync(dirPath)) {
     throw new DiseasePackRuntimeError('DISEASE_PACK_DIR_NOT_FOUND', `Disease pack directory was not found: ${dirPath}`, 404)
   }
-  const rootStat = statSync(dirPath)
-  if (!rootStat.isDirectory()) {
+  const rootStat = lstatSync(dirPath)
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
     rejectArchive(`专病包路径不是目录: ${dirPath}`)
   }
 
@@ -810,7 +814,7 @@ export function readDiseasePackDirectory(
         walk(absEntry, relEntry)
         continue
       }
-      if (!entryStat.isFile()) {
+      if (!entryStat.isFile() || entryStat.nlink > 1) {
         rejectArchive(`专病包目录包含不支持的特殊文件: ${relEntry}`)
       }
       const normalizedFile = normalizeAndValidateTarPath(relEntry, false)
@@ -837,5 +841,12 @@ export function readDiseasePackDirectory(
   }
 
   walk(dirPath, '')
-  return assembleDiseasePackArtifact(files, options)
+  return files
+}
+
+export function readDiseasePackDirectory(
+  dirPath: string,
+  options?: ReadDiseasePackArtifactOptions,
+): LoadedDiseasePackArtifact {
+  return assembleDiseasePackArtifact(readDiseasePackDirectoryFiles(dirPath), options)
 }

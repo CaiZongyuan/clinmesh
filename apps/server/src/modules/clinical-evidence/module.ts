@@ -1,3 +1,4 @@
+import type { DiseasePackTrustStore } from './infra/disease-pack-trust.ts'
 import { createHash } from 'node:crypto'
 import type { ClinicalReviewerRecord } from '@clinmesh/contracts/knowledge-claims'
 import {
@@ -93,11 +94,13 @@ import {
 } from './ports.ts'
 
 export interface CreateClinicalEvidenceInjectedModuleOptions {
+  readonly diseasePackTrustStore?: DiseasePackTrustStore | undefined
   readonly clinicalEvidence: ClinicalEvidencePort
   readonly verifyStartupActivePacks?: boolean | undefined
 }
 
 export interface CreateClinicalEvidenceSelfAssembleModuleOptions {
+  readonly diseasePackTrustStore?: DiseasePackTrustStore | undefined
   readonly baselineProvider?: DiseasePackGoldenBaselineProvider | undefined
   readonly createExamHarness?: EphemeralExamHarnessFactory | undefined
   readonly diseasePacks?: readonly unknown[] | undefined
@@ -598,6 +601,7 @@ export function createClinicalEvidenceModule(
       context.mountRoutes('/', createClinicalEvidenceRouter({
         identity,
         clinicalEvidence,
+        diseasePackTrustStore: options.diseasePackTrustStore,
       }))
 
       let accessJudgmentAttached = false

@@ -97,6 +97,8 @@ CLI 命令树、`operations list/schema`、服务端 Agent route matching、Gran
 
 管理员专病包考卷查询沿用 `query/read` 和既有岗位边界，Catalog 投影精确版本、判断时点及诚实的检查执行状态；制品考卷和仓库回归的区别由[临床决策支持合同](clinical-decision-support.md#统一时点提示卡适应症黄牌表型识别与考卷启用门禁)拥有，CLI 与助手不能把未运行的仓库检查表述为通过。
 
+管理员专病包受信发布者查询沿用管理员 `query/read` 身份与岗位边界，只返回发布者、密钥编号、算法和公钥指纹等公开摘要，不返回公钥原文或配置位置；运行时没有密钥增删改操作。只读信任配置与验签边界见[临床决策支持合同](clinical-decision-support.md#统一时点提示卡适应症黄牌表型识别与考卷启用门禁)，部署方式见[受信发布者配置](../guides/deployment.md#专病包受信发布者配置)，命令示例由[管理员 CLI Skill](../../apps/cli/skills/clinmesh-administrator/SKILL.md)拥有。
+
 CLI 没有通用 invoke、任意 URL、method/path/body、SQL、JSON Patch、FHIR write 或 Bundle write。兼容组合 route 不进入命令树，Agent 使用独立 diagnosis、prescription、laboratory request、clinical document 和 Encounter Completion 生命周期。
 
 <a id="79-输入输出与恢复"></a>

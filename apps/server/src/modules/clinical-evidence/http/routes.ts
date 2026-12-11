@@ -56,9 +56,11 @@ import {
   KnowledgeSemanticError,
   LocalSourceIngestionError,
 } from '../domain/errors.ts'
+import type { DiseasePackTrustStore } from '../infra/disease-pack-trust.ts'
 import type { ClinicalEvidenceRouterPort } from '../ports.ts'
 
 export interface ClinicalEvidenceRouterDeps {
+  readonly diseasePackTrustStore?: DiseasePackTrustStore | undefined
   readonly identity: IdentityPort
   readonly clinicalEvidence: ClinicalEvidenceRouterPort
 }
@@ -530,6 +532,15 @@ export function createClinicalEvidenceRouter(deps: ClinicalEvidenceRouterDeps): 
   router.get('/api/his/v1/catalogs/disease-packs', async (context) => {
     try {
       return context.json(clinicalEvidence.listDiseasePackCatalog(await resolveActor(context)))
+    } catch (error) {
+      return clinicalEvidenceErrorResponse(context, error)
+    }
+  })
+
+  router.get('/api/his/v1/admin/disease-packs/trusted-publishers', async (context) => {
+    try {
+      await identity.resolveAdministratorActor(context.req.raw.headers, context.req.raw.method, context.req.path)
+      return context.json({ publishers: deps.diseasePackTrustStore?.list() ?? [] })
     } catch (error) {
       return clinicalEvidenceErrorResponse(context, error)
     }

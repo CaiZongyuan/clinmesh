@@ -39,6 +39,19 @@ afterEach(() => {
 })
 
 describe('verifyPackageBoundaries', () => {
+  it('运行时拒绝作者构建签名及源码审计入口，离线作者可复用只读运行时', () => {
+    const fixture = createFixture({
+      'apps/server/src/disease-pack-author.ts': "import { verify } from './modules/clinical-evidence/index.ts'\nexport const author = verify\n",
+      'apps/server/src/disease-pack-check.ts': 'export const check = 1\n',
+      'apps/server/src/disease-pack-repository-exam.ts': 'export const scan = 1\n',
+      'apps/server/src/runtime.ts': "import { author } from './disease-pack-author.ts'\nexport { check } from './disease-pack-check.ts'\nexport async function bad() { return import('./disease-pack-repository-exam.ts') }\n",
+      'apps/server/src/modules/clinical-evidence/index.ts': 'export const verify = 1\n',
+    })
+    const errors = verifyPackageBoundaries(fixture).errors
+    expect(errors.filter(error => error.includes('authoring or repository-only'))).toHaveLength(3)
+    expect(errors.some(error => error.startsWith('apps/server/src/disease-pack-author.ts:'))).toBe(false)
+  })
+
   it('passes against the real ClinMesh repository with zero violations', () => {
     const result = verifyPackageBoundaries(REPO_ROOT)
     expect(result.errors).toEqual([])

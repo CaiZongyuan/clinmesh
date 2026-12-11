@@ -69,6 +69,12 @@ export {
   type RequestGuidelineReadCache,
 } from './ports.ts'
 export {
+  DiseasePackTrustConfigError,
+  DiseasePackTrustStore,
+  readDiseasePackTrustStore,
+  verifyDiseasePackSignature,
+} from './infra/disease-pack-trust.ts'
+export {
   ClinicalEvidenceService,
   type ClinicalEvidenceServiceOptions,
 } from './application/clinical-evidence-service.ts'
@@ -127,6 +133,7 @@ export {
   readDiseasePackArchiveBytes,
   readDiseasePackArchiveFile,
   readDiseasePackDirectory,
+  readDiseasePackDirectoryFiles,
   sha256HexBytes,
   type LoadedDiseasePackArtifact,
   type ReadDiseasePackArtifactOptions,

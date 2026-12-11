@@ -79,6 +79,22 @@ it('W5-2b1：医生和住院比较合同、Skill 与只读命令示例同步，�
   }
 })
 
+it('W5-3b：受信发布者 CLI 示例绑定只读目录与最小公开摘要', async () => {
+  const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-administrator/SKILL.md'), 'utf8')
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const line = commandLines(skill).find(line => line === 'clinmesh admin disease-packs trusted-publishers list')
+  expect(line).toBeDefined()
+  const op = inspectExample(program, line!).operation!
+  expect(op).toMatchObject({ id: 'admin.disease-packs.trusted-publishers.list', mode: 'query', risk: 'read', roles: ['administrator'], skill: 'clinmesh-administrator', ownerModule: 'clinical-evidence' })
+  expect(op.input.parse({})).toEqual({})
+  expect(op.output.parse({ publishers: [{ publisher: 'synthetic', keyId: 'rotation', algorithm: 'Ed25519', publicKeyFingerprint: 'a'.repeat(64) }] })).toBeDefined()
+  expect(op.output.safeParse({ publishers: [{ publisher: 'synthetic', keyId: 'rotation', algorithm: 'Ed25519', publicKeyFingerprint: 'a'.repeat(64), publicKey: 'forbidden' }] }).success).toBe(false)
+  expect(listHisOperations().filter(op => op.id.includes('trusted-publishers')).map(op => op.id)).toEqual([op.id])
+  expect(skill).toContain('PACK_TRUST_CONFIG_INVALID')
+  expect(skill).toContain('publicKeyFingerprint')
+  expect(skill).toContain('部署方')
+})
+
 const expectedSkills = [
   'clinmesh-administrator',
   'clinmesh-billing',
