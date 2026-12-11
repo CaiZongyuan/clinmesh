@@ -216,6 +216,7 @@ describe('table-ownership manifest', () => {
       'clinical_finding_link',
       'clinical_reported_fact',
       'disease_pack_activation_override',
+      'disease_pack_enablement',
       'disease_pack_exit_state',
       'disease_pack_registry_activation',
       'disease_pack_stage_audit',

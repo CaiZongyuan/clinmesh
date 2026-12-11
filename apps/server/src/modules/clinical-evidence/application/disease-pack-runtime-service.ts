@@ -334,9 +334,9 @@ export class DiseasePackRegistry {
       const checksums = this.#checksumsByPackKey.get(versionKey) ?? deriveSyntheticChecksumsForPack(effective.pack)
       const artifactFiles = this.#artifactFilesByPackKey.get(versionKey)
       cloned.#storeEffective(effective, checksums, artifactFiles, false)
-      const demotions = this.#startupDemotionReasons.get(effective.pack.manifest.id)
+      const demotions = this.#startupDemotionReasons.get(versionKey)
       if (demotions !== undefined) {
-        cloned.#startupDemotionReasons.set(effective.pack.manifest.id, [...demotions])
+        cloned.#startupDemotionReasons.set(versionKey, [...demotions])
       }
     }
     for (const [packId, effective] of this.#entries) {
@@ -699,8 +699,7 @@ export class DiseasePackRegistry {
       throw new DiseasePackRuntimeError('DISEASE_PACK_NOT_FOUND', `未注册专病包 ${label}`, 404)
     }
     const overlay = this.#hospitalOverlays.get(packId)
-    if (overlay === undefined || entry.hospitalOverlay === overlay) return entry
-    return mergeThreeLayerPack({
+    const effective = overlay === undefined || entry.hospitalOverlay === overlay ? entry : mergeThreeLayerPack({
       contentHash: entry.contentHash,
       diseasePack: entry.pack,
       ...(entry.effectiveStatus === undefined ? {} : { effectiveStatus: entry.effectiveStatus }),
@@ -708,6 +707,8 @@ export class DiseasePackRegistry {
       publicLayer: this.#publicLayer,
       trustLevel: entry.trustLevel,
     })
+    return this.startupDemotionReasons(packId, entry.pack.manifest.version) === undefined
+      ? effective : { ...effective, effectiveStatus: 'draft' }
   }
 
   hasPack(packId: string, version?: string): boolean {
@@ -750,31 +751,24 @@ export class DiseasePackRegistry {
       publicLayer: this.#publicLayer,
       trustLevel: existing.trustLevel,
     })
-    this.#startupDemotionReasons.delete(packId)
     this.#storeEffective(merged, checksums, this.#artifactFilesByPackKey.get(versionKey))
-    return { effective: merged, previousStatus }
+    return { effective: this.getEffective(packId, existing.pack.manifest.version), previousStatus }
   }
 
-  demotePackToDraft(packId: string, reasonsZh: readonly string[]): EffectiveDiseasePack {
-    const existing = this.getEffective(packId)
-    const versionKey = this.#versionKey(existing.pack.manifest.id, existing.pack.manifest.version)
-    const checksums = this.#checksumsByPackKey.get(versionKey) ?? deriveSyntheticChecksumsForPack(existing.pack)
-    // 保持制品 manifest、contentHash 与文件集合完全一致，降级态通过独立字段 effectiveStatus 投影。
-    const merged = mergeThreeLayerPack({
-      contentHash: existing.contentHash,
-      diseasePack: existing.pack,
-      effectiveStatus: 'draft',
-      ...(existing.hospitalOverlay === undefined ? {} : { hospitalOverlay: existing.hospitalOverlay }),
-      publicLayer: this.#publicLayer,
-      trustLevel: existing.trustLevel,
-    })
-    this.#startupDemotionReasons.set(packId, [...reasonsZh])
-    this.#storeEffective(merged, checksums, this.#artifactFilesByPackKey.get(versionKey))
-    return merged
+  demotePackToDraft(packId: string, reasonsZh: readonly string[], version?: string): EffectiveDiseasePack {
+    const existing = this.getEffective(packId, version)
+    this.#startupDemotionReasons.set(this.#versionKey(packId, existing.pack.manifest.version), [...reasonsZh])
+    this.#derivedCache.clear()
+    return { ...existing, effectiveStatus: 'draft' }
   }
 
-  startupDemotionReasons(packId: string): readonly string[] | undefined {
-    return this.#startupDemotionReasons.get(packId)
+  markStartupPackVerified(packId: string, version: string): void {
+    if (this.#startupDemotionReasons.delete(this.#versionKey(packId, version))) this.#derivedCache.clear()
+  }
+
+  startupDemotionReasons(packId: string, version?: string): readonly string[] | undefined {
+    const resolvedVersion = version ?? this.#entries.get(packId)?.pack.manifest.version
+    return resolvedVersion === undefined ? undefined : this.#startupDemotionReasons.get(this.#versionKey(packId, resolvedVersion))
   }
 
   listRegisteredClinicianReviewers(): readonly ClinicalReviewerRecord[] {
@@ -2056,6 +2050,7 @@ export class DiseasePackRuntimeService {
     subject: { id: string; kind: 'outpatient' | 'inpatient'; patientId: string },
     asOf: string,
     precomputedLedger?: ClinicalFactLedger,
+    precomputedPacks?: readonly EffectiveDiseasePack[],
   ): {
     activePacks: EffectiveDiseasePack[]
     activeQuestionnaireItems: DeduplicatedQuestionnaireItem[]
@@ -2074,7 +2069,7 @@ export class DiseasePackRuntimeService {
     const allowedOrderSetIds = new Set<string>()
     let hasStageScopeRestriction = false
 
-    for (const effective of this.registryForSubject(context, subject).listEffective()) {
+    for (const effective of precomputedPacks ?? this.registryForSubject(context, subject).listEffective()) {
       const override = this.#loadOverride(context, subject.kind, subject.id, effective.pack.manifest.id, asOf)
       const entry = this.#evaluateSinglePack(context, subject, effective, ledger, encounterMap, override, asOf, {
         includeDegradation: true,

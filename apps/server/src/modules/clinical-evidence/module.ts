@@ -485,13 +485,16 @@ export function createClinicalEvidenceModule(
           ...(mergedPrivateOps?.hospitalOverlays ?? []),
         ]
         const diseasePacks: DiseasePackRuntimeService = new DiseasePackRuntimeService({
-          listEnabledEffectivePacks: (scope, range) => enablements.selected(scope.workspaceId, range).map(row => ({
-            ...diseasePacks.registry.getEffective(row.packId, row.packVersion), effectiveStatus: 'active' as const,
-          })),
+          listEnabledEffectivePacks: (scope, range) => enablements.selected(scope.workspaceId, range)
+            .filter(row => diseasePacks.registry.startupDemotionReasons(row.packId, row.packVersion) === undefined)
+            .map(row => ({ ...diseasePacks.registry.getEffective(row.packId, row.packVersion), effectiveStatus: 'active' as const })),
           resolveDepartmentCode: (scope, departmentId, wardId) => {
+            if (wardId === undefined) {
+              const code = catalogRepo?.findOutpatientDepartmentCode(scope.workspaceId, scope.epoch, departmentId)
+              if (code !== undefined) return code
+            }
             const organization = hospitalCatalog.getEpochBoundPack(scope.workspaceId, scope.epoch)?.organization
-            return wardId === undefined ? catalogRepo?.findOutpatientDepartmentCode(scope.workspaceId, scope.epoch, departmentId)
-              ?? organization?.departments.find(department => department.id === departmentId)?.code
+            return wardId === undefined ? organization?.departments.find(department => department.id === departmentId)?.code
               : organization?.wards.find(ward => ward.id === wardId)?.department
           },
           commands,

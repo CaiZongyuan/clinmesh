@@ -46,7 +46,6 @@ import {
   CARE_TEAM_SERVICE_PORT,
   IdentityError,
 } from '../src/modules/identity/index.ts'
-import { HOSPITAL_CATALOG_PORT } from '../src/modules/hospital-catalog/index.ts'
 import { createFollowupNurseAccountFixture } from './fixtures/followup-nurse.ts'
 import { addSecondaryInpatientWard } from './fixtures/inpatient-secondary-ward.ts'
 import { satisfyOutpatientOrderPrerequisites } from './fixtures/outpatient-order-gate.ts'
@@ -1508,16 +1507,6 @@ describe('W3-3 门诊/住院照护团队 7 个写入点、care-team.list / trans
   it('覆盖住院写入点 #5/#6/#7（入院病区单元池 -> 转科完成原病区 72h UTC Z + 新病区 active -> 出院清床保持 active）', async () => {
     const { password, runtime } = await setupRuntime('clinmesh-w3-3-ip-lifecycle-')
     await addSecondaryInpatientWard(runtime)
-    const catalog = runtime.moduleHost.ports.resolve(HOSPITAL_CATALOG_PORT)
-    const pack = catalog.getEpochBoundPack('workspace-demo', 'epoch-1')!
-    catalog.registerCompiledPack({
-      ...pack,
-      organization: { ...pack.organization, wards: [...pack.organization.wards, {
-        id: 'ward-surgery', name: '外科病区', department: 'surgery',
-        organizationId: 'organization-inpatient-surgery', organizationName: '合成住院外科',
-        rooms: [{ id: 'room-surgery-101', bedNumbers: [1, 2, 3], bedPriceFen: 5000 }],
-      }] },
-    })
 
     const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', password)
     const registrarCookie = await signIn(runtime, 'registrar@demo.clinmesh.local', password)

@@ -30,7 +30,7 @@ afterEach(async () => {
   for (const runtime of runtimes.splice(0)) await runtime.close()
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
-async function open(existingRoot?: string) {
+async function open(existingRoot?: string, options: { includeBuiltinDraftDiseasePacks?: boolean } = {}) {
   const root = existingRoot ?? mkdtempSync(join(tmpdir(), 'clinmesh-842-'))
   roots.push(root)
   const runtime = await createClinMeshRuntime({
@@ -38,6 +38,7 @@ async function open(existingRoot?: string) {
     cursorSecret: 'synthetic-cursor-secret-842', demoPassword: 'Synthetic-Password-Aa1!', migrationMode: 'apply',
     trustedOrigins: ['http://localhost'], skipStartupExamVerification: true,
     chatCompletionsProvider: { completeJson: async () => { throw new Error('禁止模型调用') } },
+    ...options,
   })
   runtimes.push(runtime)
   const login = async (email = 'admin@demo.clinmesh.local') => {
@@ -103,6 +104,47 @@ async function close(runtime: Awaited<ReturnType<typeof createClinMeshRuntime>>)
   await runtime.close()
   runtimes.splice(runtimes.indexOf(runtime), 1)
 }
+
+it('启动公共陷阱拒绝的精确版本不能被范围启用复活，另一版本仍可独立启用', async () => {
+  const w = await open(undefined, { includeBuiltinDraftDiseasePacks: false })
+  if (!(w.clinical instanceof ClinicalEvidenceService)) throw new Error('需要真实循证服务')
+  const packs = w.clinical.diseasePacks
+  const base = candidate('1.0.0')
+  const files = new Map(base.files)
+  files.set('manifest.json', Buffer.from(JSON.stringify({ ...base.manifest, status: 'active' })))
+  const rejected = assembleDiseasePackArtifact(files)
+  const installation = await installAndEnableFixturePack(w.runtime, w.admin.cookie, rejected)
+  expect(installation.installed.version.examResult.passed).toBe(true)
+  packs.registry.registerArtifact(rejected)
+  const subject = await startCase(w)
+  const scope = { kind: 'hospital' as const }
+  expect(w.declarations.listEnabledDeclarations(w.admin.actor, scope).map(pack => pack.manifest.id)).toContain(rejected.manifest.id)
+
+  const result = w.clinical.verifyStartupActivePacks()
+  expect(result.demotedPackIds).toContain(rejected.manifest.id)
+  expect(packs.registry.startupDemotionReasons(rejected.manifest.id)?.length).toBeGreaterThan(0)
+  expect(w.declarations.listEnabledDeclarations(w.admin.actor, scope).some(pack => pack.manifest.id === rejected.manifest.id)).toBe(false)
+  const catalog = await w.runtime.app.request('/api/his/v1/catalogs/disease-packs', { headers: { cookie: w.admin.cookie } })
+  expect(catalog.status).toBe(200)
+  expect(diseasePackCatalogListSchema.parse(await catalog.json()).items.some(pack => pack.id === rejected.manifest.id)).toBe(false)
+  const clinical = await w.runtime.app.request(`/api/his/v1/outpatient/cases/${subject.caseId}/disease-packs`, { headers: { cookie: subject.doctor.cookie } })
+  expect(clinical.status).toBe(200)
+  expect(diseasePackRuntimeBundleSchema.parse(await clinical.json()).packs.some(pack => pack.packId === rejected.manifest.id)).toBe(false)
+
+  const reenabled = await w.runtime.app.request(`/api/his/v1/admin/disease-packs/${rejected.manifest.id}/enable`, {
+    method: 'POST', headers: { cookie: w.admin.cookie, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': 're-enable-startup-rejected', 'x-clinmesh-practitioner-role': w.admin.actor.practitionerRoleId! },
+    body: JSON.stringify({ scope, packVersion: '1.0.0', expectedRevision: 1 }),
+  })
+  expect(reenabled.status).toBe(200)
+  expect(adminDiseasePackEnablementResponseSchema.parse(await reenabled.json()).enablement.revision).toBe(2)
+  packs.registry.activatePack(rejected.manifest.id, { packVersion: '1.0.0' })
+  expect(w.declarations.listEnabledDeclarations(w.admin.actor, scope).some(pack => pack.manifest.id === rejected.manifest.id)).toBe(false)
+  const newer = candidate('2.0.0')
+  await installAndEnableFixturePack(w.runtime, w.admin.cookie, newer, 2)
+  expect(w.declarations.listEnabledDeclarations(w.admin.actor, scope).find(pack => pack.manifest.id === rejected.manifest.id)?.manifest.version).toBe('2.0.0')
+  expect(packs.registryForSubject(subject.doctor.actor, { id: subject.caseId, kind: 'outpatient' }).getEffective(rejected.manifest.id).pack.manifest.version).toBe('2.0.0')
+  expect(packs.registry.getArtifact(rejected.manifest.id, '1.0.0').contentHash).toBe(rejected.contentHash)
+}, 60_000)
 
 it('CLI 启用换版不重启，在途沙箱持有旧版本，随后计算取得新版本且通知只发一次', async () => {
   const w = await open()

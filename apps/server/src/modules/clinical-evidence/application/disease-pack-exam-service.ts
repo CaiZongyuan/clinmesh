@@ -419,7 +419,8 @@ export class DiseasePackExamService {
   verifyStartupActivePacks(): { demotedPackIds: string[]; verifiedPackIds: string[] } {
     const activeEntries = this.#diseasePacks.registry
       .listEffective()
-      .filter(entry => resolveEffectivePackStatus(entry) === 'active')
+      .filter(entry => resolveEffectivePackStatus(entry) === 'active'
+        || this.#diseasePacks.registry.startupDemotionReasons(entry.pack.manifest.id, entry.pack.manifest.version) !== undefined)
     if (activeEntries.length === 0) {
       return { demotedPackIds: [], verifiedPackIds: [] }
     }
@@ -433,9 +434,10 @@ export class DiseasePackExamService {
       const cached = startupPackExamCache.get(cacheKey)
       if (cached !== undefined) {
         if (cached.passed) {
+          this.#diseasePacks.registry.markStartupPackVerified(effective.pack.manifest.id, effective.pack.manifest.version)
           verifiedPackIds.push(effective.pack.manifest.id)
         } else {
-          this.#diseasePacks.registry.demotePackToDraft(effective.pack.manifest.id, cached.reasonsZh)
+          this.#diseasePacks.registry.demotePackToDraft(effective.pack.manifest.id, cached.reasonsZh, effective.pack.manifest.version)
           demotedPackIds.push(effective.pack.manifest.id)
         }
       } else {
@@ -469,7 +471,9 @@ export class DiseasePackExamService {
         }))
         const allActiveInRegistry = registry
           .listEffective()
-          .filter(entry => resolveEffectivePackStatus(entry) === 'active')
+          .filter(entry => resolveEffectivePackStatus(entry) === 'active'
+            || registry.startupDemotionReasons(entry.pack.manifest.id, entry.pack.manifest.version) !== undefined)
+          .map(pickCandidatePackView)
         publicTrapRun = this.#runPublicTraps(harness, allActiveInRegistry, nowIso)
       } finally {
         harness.close()
@@ -489,9 +493,10 @@ export class DiseasePackExamService {
         const passed = run.passed && publicTrapRun.passed
         startupPackExamCache.set(cacheKey, { passed, reasonsZh })
         if (passed) {
+          this.#diseasePacks.registry.markStartupPackVerified(packId, effective.pack.manifest.version)
           verifiedPackIds.push(packId)
         } else {
-          this.#diseasePacks.registry.demotePackToDraft(packId, reasonsZh)
+          this.#diseasePacks.registry.demotePackToDraft(packId, reasonsZh, effective.pack.manifest.version)
           demotedPackIds.push(packId)
         }
       }

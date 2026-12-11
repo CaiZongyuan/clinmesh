@@ -1,7 +1,44 @@
 import assert from 'node:assert/strict'
-import { adminDiseasePackEnablementResponseSchema, adminDiseasePackInstallResponseSchema } from '@clinmesh/contracts/disease-pack'
+import { createHash } from 'node:crypto'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
+import { adminDiseasePackEnablementResponseSchema, adminDiseasePackInstallResponseSchema, DISEASE_PACK_DATA_SECTION_SCHEMAS, diseasePackSchema } from '@clinmesh/contracts/disease-pack'
 import type { ClinMeshFullRuntime } from '../../src/runtime.ts'
-import { encodeDiseasePackArchive, readDiseasePackDirectory, type LoadedDiseasePackArtifact } from '../../src/modules/clinical-evidence/index.ts'
+import { assembleDiseasePackArtifact, encodeDiseasePackArchive, readDiseasePackDirectory, type LoadedDiseasePackArtifact } from '../../src/modules/clinical-evidence/index.ts'
+
+export function fixtureDiseasePackArtifact(rawPack: unknown): LoadedDiseasePackArtifact {
+  const pack = diseasePackSchema.parse(rawPack)
+  assert.equal(pack.manifest.operators.length, 0, '包含算子的夹具须提供真实制品文件')
+  const sections: Record<string, unknown> = { ...pack }
+  const files = new Map<string, Uint8Array>()
+  files.set('manifest.json', Buffer.from(JSON.stringify(pack.manifest)))
+  const written = new Set<string>()
+  for (const [path, schema] of Object.entries(DISEASE_PACK_DATA_SECTION_SCHEMAS)) {
+    const content: Record<string, unknown> = {}
+    for (const key of Object.keys(schema.shape)) {
+      if (sections[key] !== undefined && !written.has(key)) {
+        content[key] = sections[key]
+        written.add(key)
+      }
+    }
+    if (Object.keys(content).length > 0) files.set(path, Buffer.from(JSON.stringify(content)))
+  }
+  files.set('checksums.json', Buffer.from(JSON.stringify({ files: [...files]
+    .filter(([path]) => path !== 'manifest.json')
+    .map(([path, bytes]) => ({ path, sha256: createHash('sha256').update(bytes).digest('hex') })) })))
+  return assembleDiseasePackArtifact(files)
+}
+
+export async function writeFixtureDiseasePack(root: string, rawPack: unknown): Promise<string> {
+  const artifact = fixtureDiseasePackArtifact(rawPack)
+  const directory = join(root, 'pack-fixtures', artifact.contentHash)
+  for (const [path, bytes] of artifact.files) {
+    const target = join(directory, path)
+    await mkdir(dirname(target), { recursive: true })
+    await writeFile(target, bytes)
+  }
+  return directory
+}
 
 export async function packInstallInput(artifact: LoadedDiseasePackArtifact | string) {
   const snapshot = typeof artifact === 'string' ? readDiseasePackDirectory(artifact) : artifact
