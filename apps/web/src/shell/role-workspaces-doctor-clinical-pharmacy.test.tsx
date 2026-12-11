@@ -1803,11 +1803,18 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     await user.click(screen.getByRole('button', { name: '修改病历' }))
     expect(screen.queryByRole('button', { name: '提交病历修订' })).toBeNull()
 
-    await user.type(screen.getByLabelText('家族史'), '父亲患高血压。')
-    await user.type(screen.getByLabelText('过敏史'), '青霉素用药后皮疹。')
-    const assessmentInput = screen.getByLabelText('评估')
+    const assessmentInput = await screen.findByLabelText<HTMLTextAreaElement>('评估')
+    await waitFor(() => {
+      expect(assessmentInput.disabled).toBe(false)
+      expect(assessmentInput.value).toBe(revisedStructuredClinicalDocument.assessment)
+    })
+    await user.click(screen.getByLabelText('家族史'))
+    await user.paste('父亲患高血压。')
+    await user.click(screen.getByLabelText('过敏史'))
+    await user.paste('青霉素用药后皮疹。')
     await user.clear(assessmentInput)
-    await user.type(assessmentInput, '修订后明确为甲型流感轻症。')
+    await user.paste('修订后明确为甲型流感轻症。')
+    expect(assessmentInput.value).toBe('修订后明确为甲型流感轻症。')
     fireEvent.blur(assessmentInput)
     await waitFor(() => {
       const grp = changesets.getChangeset('case-1')?.groups.find(g => g.groupKind === 'clinical-note')
