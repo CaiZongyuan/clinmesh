@@ -14,10 +14,13 @@ Status: implemented
 2. **L0 内核第 ② 档操作提议与审批模式**：新增迁移 [0151_agent-action-proposal.sql](../../../../apps/server/drizzle/0151_agent-action-proposal.sql)，建表 `agent_action_proposal` 并为 `agent_grant_operation` 增加 `access_kind`（`'invoke' | 'propose'`）；在 [agent-action-proposal.ts](../../../../apps/server/src/kernel/agent-action-proposal.ts) 实现提议持久化、逐条／批量审批、禁止自审与五层访问判定过滤。
 3. **免审批不可伪造分发、同事务栅栏与重启恢复**：免审批（`auto`）模式通过进程内 `WeakMap` 与 `AsyncLocalStorage` 绑定分发上下文（外部 HTTP 请求头无法伪造），在目标命令事务的 `beforeCommit` 钩子内条件更新提议为 `executed` 并作为同事务栅栏；启动期扫描未决免审批提议仅按原幂等键回填已有回执或标记 `failed`，绝不自动重跑；门诊完诊与住院离院同事务自动过期未决提议；`runtime-assembly.json` v2 扩展可选 `agentWriteApproval` 配置并在重启与安全模式回滚时完整保留。
 
+4. 前端单轨、串行编辑、跨区签批与旧私稿处理见[门诊共享单轨决策](2026-12-10-outpatient-shared-single-track-editing.md)。
+
 衔接 [统一临床变更集与操作面投影提案](../../proposed/architecture/2026-12-06-unified-clinical-changeset-and-surface-projection.md) 与 [诊疗责任团队、五层访问判定服务与 FHIR 作用域过滤](2026-12-09-care-team-access-judgment-and-fhir-scope.md)。
 
 ## Alternatives considered
 
+- **冲突后换修订号自动重放医生编辑**：重新读取只能发现服务端新状态，不能证明目标字段未变化；无条件重放会静默覆盖其他医生内容。保留输入并显式核对的交互承担必要的冲突处理。
 - **允许智能体通过特殊 HTTP 请求头直接免审批调用第 ② 档操作**：任何可序列化请求头均可被外部代理伪造，破坏网关身份边界与提议审计链路。
 - **在进程启动期自动重放未决免审批提议**：中断前患者临床状态、主诊归属或授权状态可能已变化，盲目重跑会触发重复临床操作或越权写入。
 - **直接覆盖门诊既有旧草稿接口而不加模块开关**：会影响尚未切入待签批工作台的默认部署路径，失去渐进启用与安全隔离能力。

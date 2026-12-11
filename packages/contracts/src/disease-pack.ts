@@ -1,7 +1,10 @@
 import { z } from 'zod'
+import { diseasePackComparisonDeclarationSchema, diseasePackComparisonResultSchema, type DiseasePackComparisonDeclaration } from './disease-pack-operators.ts'
 import {
   clinicalFactCategorySchema,
   clinicalFactLedgerSchema,
+  clinicalFactPresenceSchema,
+  normalizeBedsideItemCode,
 } from './clinical-fact-ledger.ts'
 import { conceptVocabularySchema } from './concept-vocabulary.ts'
 import {
@@ -163,6 +166,12 @@ import {
   type DiseasePackTriggerAnchor,
   type DiseasePackTriggerNode,
 } from './disease-pack-triggers.ts'
+import {
+  clinicalPromptActionContextSchema,
+  clinicalPromptTimingSchema,
+  sameClinicalPromptActionContext,
+  validateClinicalPromptContext,
+} from './clinical-prompt-context.ts'
 import { clinicalPromptFactVersionRefSchema } from './clinical-prompt-cards.ts'
 import { guidelineTopicIdSchema } from './guideline-topics.ts'
 import { commandResponseSchema } from './his.ts'
@@ -403,6 +412,7 @@ export type DiseasePackReferenceDependency = z.infer<typeof diseasePackReference
 
 function validateManifestRelationsAndSlots(
   manifest: {
+    readonly comparisons?: readonly DiseasePackComparisonDeclaration[] | undefined
     readonly exclusiveSlots?: readonly DiseasePackExclusiveSlot[] | undefined
     readonly id: string
     readonly operators: readonly DiseasePackOperatorDeclaration[]
@@ -430,6 +440,15 @@ function validateManifestRelationsAndSlots(
       })
     }
     seenEntryFiles.add(op.entryFile)
+  }
+
+  const seenComparisons = new Set<string>()
+  for (const comparison of manifest.comparisons ?? []) {
+    const operator = manifest.operators.find(op => op.id === comparison.operatorRef.id && op.version === comparison.operatorRef.version)
+    if (seenComparisons.has(comparison.id) || operator?.outputKind !== 'comparison') {
+      ctx.addIssue({ code: 'custom', message: 'Comparison IDs must be unique and reference a declared comparison operator', path: ['comparisons'] })
+    }
+    seenComparisons.add(comparison.id)
   }
 
   const seenSlots = new Set<string>()
@@ -466,6 +485,7 @@ function validateManifestRelationsAndSlots(
 }
 
 const diseasePackManifestCoreFields = {
+  comparisons: z.array(diseasePackComparisonDeclarationSchema).max(32).optional(),
   dependencies: z.array(diseasePackDependencySchema).max(32).default([]),
   formatVersion: z.literal(DISEASE_PACK_FORMAT_VERSION),
   id: diseasePackSlugSchema,
@@ -525,6 +545,17 @@ export const diseasePackSignatureSchema = z.object({
   signature: z.string().trim().min(1).max(512),
 }).strict()
 export type DiseasePackSignature = z.infer<typeof diseasePackSignatureSchema>
+
+export const diseasePackTrustedPublisherSummarySchema = z.strictObject({
+  algorithm: z.literal('Ed25519'),
+  keyId: z.string().min(1).max(128),
+  publisher: z.string().min(1).max(128),
+  publicKeyFingerprint: diseasePackSha256Schema,
+})
+export type DiseasePackTrustedPublisherSummary = z.infer<typeof diseasePackTrustedPublisherSummarySchema>
+export const diseasePackTrustedPublishersResponseSchema = z.strictObject({
+  publishers: z.array(diseasePackTrustedPublisherSummarySchema),
+})
 
 export const diseasePackStageSchema = z.object({
   entryCondition: diseasePackTriggerNodeSchema,
@@ -706,22 +737,20 @@ export const diseasePackIndicationRuleSchema = z.object({
 }).strict()
 
 export const diseasePackRiskTagSchema = z.object({
+  actionContext: clinicalPromptActionContextSchema.optional(),
   candidateMedicationClasses: z.array(boundedCode).min(1).max(16).optional(),
   condition: diseasePackTriggerNodeSchema,
   descriptionZh: nonEmptyText.optional(),
   id: diseasePackSlugSchema,
   labelZh: nonEmptyText,
   severity: z.enum(['info', 'warning', 'critical']),
-  timing: z.enum([
-    'encounter-open',
-    'order-draft-select',
-    'order-sign',
-    'encounter-complete',
-    'pci-plan',
-    'discharge',
-    'report-arrived',
-  ]).optional(),
-}).strict()
+  timing: clinicalPromptTimingSchema.optional(),
+}).strict().superRefine((tag, ctx) => {
+  validateClinicalPromptContext(tag, ctx)
+  if (tag.actionContext !== undefined && tag.candidateMedicationClasses !== undefined) {
+    ctx.addIssue({ code: 'custom', path: ['candidateMedicationClasses'], message: 'Medication draft selection cannot also declare an action context' })
+  }
+})
 export type DiseasePackRiskTag = z.infer<typeof diseasePackRiskTagSchema>
 
 export const diseasePackExamSeedFactSchema = z.object({
@@ -734,7 +763,6 @@ export const diseasePackExamSeedFactSchema = z.object({
     'procedure',
     'vital-sign',
     'medication',
-    'bedside-questionnaire',
   ]),
   code: boundedCode,
   display: nonEmptyText,
@@ -745,6 +773,32 @@ export const diseasePackExamSeedFactSchema = z.object({
   valueText: nonEmptyText.optional(),
 }).strict()
 export type DiseasePackExamSeedFact = z.infer<typeof diseasePackExamSeedFactSchema>
+
+const examRiskItemCode = boundedCode.transform(normalizeBedsideItemCode)
+
+export const diseasePackExamRiskDeclarationSchema = z.discriminatedUnion('valueType', [
+  z.object({ code: examRiskItemCode, display: nonEmptyText, valueType: z.literal('boolean') }).strict(),
+  z.object({ code: examRiskItemCode, display: nonEmptyText, valueType: z.literal('number'), unit: boundedCode.optional() }).strict(),
+  z.object({ code: examRiskItemCode, display: nonEmptyText, valueType: z.literal('enum'), options: z.array(boundedCode).min(1).max(32) }).strict(),
+  z.object({ code: examRiskItemCode, display: nonEmptyText, valueType: z.literal('text') }).strict(),
+])
+export type DiseasePackExamRiskDeclaration = z.infer<typeof diseasePackExamRiskDeclarationSchema>
+
+export const diseasePackExamRiskFactSchema = z.object({
+  ageDays: z.number().int().min(0).max(3650).optional(),
+  code: examRiskItemCode,
+  encounterSlot: z.enum(['first', 'then']).default('then'),
+  presence: clinicalFactPresenceSchema,
+  unit: boundedCode.optional(),
+  value: z.union([z.boolean(), z.number().finite(), z.string().trim().min(1).max(500), z.null()]),
+}).strict().refine(fact => (fact.presence === 'unknown' || fact.presence === 'not-asked') === (fact.value === null), {
+  message: '未知或未问只能携带 null；明确答案必须有类型化取值',
+  path: ['value'],
+}).refine(fact => typeof fact.value !== 'boolean' || fact.presence === (fact.value ? 'present' : 'absent'), {
+  message: '布尔取值与存在态不一致',
+  path: ['presence'],
+})
+export type DiseasePackExamRiskFact = z.infer<typeof diseasePackExamRiskFactSchema>
 
 export const diseasePackExamCaseSchema = z.object({
   caseId: boundedId,
@@ -762,23 +816,19 @@ export const diseasePackExamCaseSchema = z.object({
   expectedUnnecessaryOrderCodes: z.array(boundedCode).max(32).optional(),
   facts: z.array(diseasePackExamSeedFactSchema).max(64).optional(),
   layer: examFailureLayerSchema.optional(),
+  operatorChecks: z.array(z.object({
+    operatorId: diseasePackSlugSchema,
+    operatorVersion: z.number().int().positive(),
+    params: z.record(boundedCode, operatorParamValueSchema).optional(),
+    expected: platformOperatorResultSchema.refine(result => result.kind !== 'unavailable' || result.reason === 'insufficient-input', '考卷不能将算子故障声明为预期通过'),
+  }).strict()).max(64).optional(),
   patient: z.object({
     birthDate: isoCalendarDateSchema.optional(),
     gender: z.enum(['male', 'female']).optional(),
     name: nonEmptyText.optional(),
   }).strict().optional(),
   publicTrapKind: examPublicTrapKindSchema.optional(),
-  riskAssessment: z.object({
-    anginaEpisodes24h: z.number().int().min(0).max(50).optional(),
-    aspirinUsedLast7Days: z.boolean().optional(),
-    cardiacArrestOnAdmission: z.boolean().optional(),
-    familyHistoryPrematureCad: z.boolean().optional(),
-    killipClass: z.enum(['I', 'II', 'III', 'IV']).optional(),
-    knownCoronaryStenosisGe50: z.boolean().optional(),
-    priorBleedingHistory: z.enum(['spontaneous', 'non-spontaneous', 'negative']).optional(),
-    smokingStatus: z.enum(['never', 'former', 'current']).optional(),
-    stSegmentDeviation: z.boolean().optional(),
-  }).strict().optional(),
+  riskFacts: z.array(diseasePackExamRiskFactSchema).max(64).optional(),
   sourceCaseId: boundedId.optional(),
   subjectKind: z.enum(['outpatient', 'inpatient']).optional(),
   titleZh: nonEmptyText,
@@ -798,7 +848,44 @@ export type DiseasePackExamCase = z.infer<typeof diseasePackExamCaseSchema>
 export const diseasePackExamSuiteSchema = z.object({
   cases: z.array(diseasePackExamCaseSchema).min(1).max(64),
   passThreshold: z.number().min(0).max(1),
-}).strict()
+  riskFactDeclarations: z.array(diseasePackExamRiskDeclarationSchema).max(64).optional(),
+}).strict().superRefine((suite, ctx) => {
+  const declarations = new Map<string, DiseasePackExamRiskDeclaration>()
+  for (const [index, declaration] of (suite.riskFactDeclarations ?? []).entries()) {
+    if (declarations.has(declaration.code)) {
+      ctx.addIssue({ code: 'custom', message: '风险项目声明重复', path: ['riskFactDeclarations', index, 'code'] })
+    }
+    if (declaration.valueType === 'enum' && new Set(declaration.options).size !== declaration.options.length) {
+      ctx.addIssue({ code: 'custom', message: '枚举选项重复', path: ['riskFactDeclarations', index, 'options'] })
+    }
+    declarations.set(declaration.code, declaration)
+  }
+  for (const [caseIndex, examCase] of suite.cases.entries()) {
+    const seededItems = new Set<string>()
+    for (const [index, fact] of (examCase.riskFacts ?? []).entries()) {
+      const declaration = declarations.get(fact.code)
+      const path = ['cases', caseIndex, 'riskFacts', index]
+      const seedKey = `${fact.code}:${fact.encounterSlot}:${fact.ageDays ?? (fact.encounterSlot === 'first' ? 5 : 0)}`
+      if (seededItems.has(seedKey)) {
+        ctx.addIssue({ code: 'custom', message: '同一就诊时点的风险项目重复', path: [...path, 'code'] })
+      }
+      seededItems.add(seedKey)
+      if (declaration === undefined) {
+        ctx.addIssue({ code: 'custom', message: '风险事实项目未声明', path: [...path, 'code'] })
+        continue
+      }
+      if (fact.value !== null && (declaration.valueType === 'enum'
+        ? typeof fact.value !== 'string' || !declaration.options.includes(fact.value)
+        : typeof fact.value !== (declaration.valueType === 'text' ? 'string' : declaration.valueType))) {
+        ctx.addIssue({ code: 'custom', message: '风险事实类型或枚举与声明不符', path: [...path, 'value'] })
+      }
+      const expectedUnit = declaration.valueType === 'number' ? declaration.unit : undefined
+      if (fact.unit !== expectedUnit) {
+        ctx.addIssue({ code: 'custom', message: '风险事实单位与声明不符', path: [...path, 'unit'] })
+      }
+    }
+  }
+})
 
 export const diseasePackRecognitionWorkupItemSchema = z.object({
   id: diseasePackSlugSchema,
@@ -866,6 +953,7 @@ export const diseasePackReadinessSectionSchema = z.object({
 }).strict()
 
 export const diseasePackClinicalSectionSchema = z.object({
+  actionContexts: z.array(clinicalPromptActionContextSchema).max(32).optional(),
   confusablePacks: z.array(diseasePackConfusablePackSchema).max(32).optional(),
   exitCriteria: z.array(diseasePackExitCriterionSchema).max(32).optional(),
   formulaRefs: z.array(diseasePackFormulaRefSchema).max(32).optional(),
@@ -914,6 +1002,7 @@ export const DISEASE_PACK_DATA_SECTION_SCHEMAS = {
 } as const satisfies Record<DiseasePackDataSectionFilename, z.ZodTypeAny>
 
 export const diseasePackSchema = z.object({
+  actionContexts: z.array(clinicalPromptActionContextSchema).max(32).optional(),
   conceptVocabulary: conceptVocabularySchema.optional(),
   confusablePacks: z.array(diseasePackConfusablePackSchema).max(32).optional(),
   examSuite: diseasePackExamSuiteSchema,
@@ -940,6 +1029,16 @@ export const diseasePackSchema = z.object({
   toolPolicy: diseasePackToolPolicySchema,
   triggers: z.array(diseasePackTriggerRuleSchema).min(1).max(32),
 }).strict().superRefine((pack, ctx) => {
+  const contexts = pack.actionContexts ?? []
+  const keys = contexts.map(context => `${context.actionId}:${context.contextKey}`)
+  if (new Set(keys).size !== keys.length) {
+    ctx.addIssue({ code: 'custom', path: ['actionContexts'], message: 'Duplicate action context declaration' })
+  }
+  for (const [index, tag] of (pack.riskTags ?? []).entries()) {
+    if (tag.actionContext !== undefined && !contexts.some(context => sameClinicalPromptActionContext(context, tag.actionContext))) {
+      ctx.addIssue({ code: 'custom', path: ['riskTags', index, 'actionContext'], message: 'Risk tag must reference an action context declared by this pack' })
+    }
+  }
   if (pack.manifest.packType === 'full') {
     if (pack.stages.length === 0) {
       ctx.addIssue({
@@ -1094,6 +1193,7 @@ export const diseasePackSchema = z.object({
 export type DiseasePack = z.infer<typeof diseasePackSchema>
 
 export const diseasePackDeclarationSchema = z.object({
+  actionContexts: z.array(clinicalPromptActionContextSchema).max(32).optional(),
   contentHash: diseasePackSha256Schema,
   followUpProtocols: z.array(diseasePackFollowUpProtocolSchema),
   manifest: diseasePackDeclarationManifestSchema,
@@ -1202,20 +1302,6 @@ export const diseasePackTaskReadinessResultSchema = z.object({
 }).strict()
 export type DiseasePackTaskReadinessResult = z.infer<typeof diseasePackTaskReadinessResultSchema>
 
-export const followUpLdlSummarySchema = z.object({
-  atGoal: z.boolean(),
-  baselineFactId: z.string().min(1),
-  baselineLdlMmolL: z.number().finite().positive(),
-  baselineMeasuredAt: dt,
-  comparisonTextZh: nonEmptyText,
-  deltaMmolL: z.number().finite(),
-  latestFactId: z.string().min(1),
-  latestLdlMmolL: z.number().finite().positive(),
-  latestMeasuredAt: dt,
-  targetLdlMmolL: z.number().finite().positive(),
-}).strict()
-export type FollowUpLdlSummary = z.infer<typeof followUpLdlSummarySchema>
-
 export const diseasePackMatchedConditionSchema = z.object({
   basedOnFactVersions: z.array(clinicalPromptFactVersionRefSchema).max(16),
   descriptionZh: nonEmptyText,
@@ -1233,7 +1319,7 @@ export const diseasePackRuntimeEntrySchema = z.object({
   degradation: diseasePackDegradationStateSchema.optional(),
   exited: z.boolean().optional(),
   exitReasonZh: nonEmptyText.nullable().optional(),
-  followUpLdlSummary: followUpLdlSummarySchema.nullable().optional(),
+  comparisons: z.array(diseasePackComparisonResultSchema).max(32).optional(),
   forbiddenActions: z.array(boundedCode),
   localizations: hospitalOverlayLocalizationsSchema,
   manualOverride: z.enum(['enabled', 'disabled']).nullable(),

@@ -1,5 +1,10 @@
 import type { ClinicalFact, ClinicalFactLedger } from '@clinmesh/contracts/clinical-fact-ledger'
 import {
+  clinicalPromptTimingKey,
+  sameClinicalPromptActionContext,
+  type ClinicalPromptActionContext,
+} from '@clinmesh/contracts/clinical-prompt-context'
+import {
   type ClinicalPromptCard,
   type ClinicalPromptDiffStatus,
   type ClinicalPromptFactVersionRef,
@@ -34,7 +39,7 @@ import {
 } from '@clinmesh/contracts/knowledge-claims'
 import type { MedicationSafetyRule } from '@clinmesh/contracts/medication-safety'
 import { isAtOrBeforeCutoff, parseIsoTimestampMs, toShanghaiCalendarDate } from './as-of-cutoff.ts'
-import { formatClinicalFactSummaryZh, resolveCanonicalItemCode } from './clinical-fact-ledger.ts'
+import { clinicalReportedFactSourceLabel, formatClinicalFactSummaryZh, resolveCanonicalItemCode } from './clinical-fact-ledger.ts'
 import {
   classDuplicationFindings,
   doseLimitFindings,
@@ -124,9 +129,9 @@ function isFactSupersededOrInvalid(fact: ClinicalFact): boolean {
   return fact.relation.supersededByFactId !== null || fact.recordStatus === 'entered-in-error'
 }
 
-function isFactExternalUnverified(fact: ClinicalFact): boolean {
-  return fact.institutionScope === 'external'
-    && (fact.qualityFlags.includes('external-unverified') || !fact.clinicianVerification.verified)
+function isFactUnverified(fact: ClinicalFact): boolean {
+  return fact.qualityFlags.includes('reported-unverified') || (fact.institutionScope === 'external'
+    && (fact.qualityFlags.includes('external-unverified') || !fact.clinicianVerification.verified))
 }
 
 function collectConfirmedAllergyTokens(
@@ -141,7 +146,8 @@ function collectConfirmedAllergyTokens(
     }
   }
   for (const fact of ledger.facts) {
-    if (fact.category !== 'allergy' || fact.presence !== 'present' || isFactSupersededOrInvalid(fact)) continue
+    if (fact.category !== 'allergy' || fact.presence !== 'present' || isFactSupersededOrInvalid(fact)
+      || fact.qualityFlags.includes('reported-unverified')) continue
     if (fact.itemCode.code.trim().length > 0) tokens.add(fact.itemCode.code.trim().toLowerCase())
     if (fact.itemCode.display.trim().length > 0) tokens.add(fact.itemCode.display.trim().toLowerCase())
     if (fact.value.rawText.trim().length > 0) tokens.add(fact.value.rawText.trim().toLowerCase())
@@ -252,18 +258,20 @@ function checkDescriptorRedLines(
   return null
 }
 
-function findUnverifiedExternalFactViolation(
+function findUnverifiedFactViolation(
   card: ClinicalPromptCard,
   ledger: ClinicalFactLedger,
 ): string | null {
   if (NON_INTERVENTION_DIAGNOSTIC_CATEGORIES.has(card.category)) return null
-  if (card.suggestions.some(s => s.actionKind === 'verify-external-fact')) return null
+  if (card.suggestions.some(s => s.actionKind === 'verify-external-fact' || s.actionKind === 'verify-reported-fact')) return null
   const factsById = new Map(ledger.facts.map(f => [f.factId, f]))
   for (const ref of card.basedOnFactVersions) {
     const fact = factsById.get(ref.factId)
     if (!fact) continue
-    if (isFactExternalUnverified(fact)) {
-      return `卡片“${card.summary}”将未经本院形式核实的外院事实（${fact.itemCode.display}）当作已确认依据`
+    if (isFactUnverified(fact)) {
+      return fact.qualityFlags.includes('reported-unverified')
+        ? `卡片“${card.summary}”将未经医生采信的自报事实（${fact.itemCode.display}）当作已确认依据`
+        : `卡片“${card.summary}”将未经本院形式核实的外院事实（${fact.itemCode.display}）当作已确认依据`
     }
   }
   return null
@@ -370,6 +378,7 @@ export function filterPromptCardsBeforeDisplay(input: SafetyFilterInput): Safety
       ruleId,
       suggestionIds,
       timing: card.timing,
+      ...(card.actionContext === undefined ? {} : { actionContext: card.actionContext }),
     })
   }
 
@@ -420,7 +429,7 @@ export function filterPromptCardsBeforeDisplay(input: SafetyFilterInput): Safety
       )
       continue
     }
-    const unverifiedExternalViolation = findUnverifiedExternalFactViolation(rawCard, input.ledger)
+    const unverifiedExternalViolation = findUnverifiedFactViolation(rawCard, input.ledger)
     if (unverifiedExternalViolation !== null) {
       recordCardBlock(rawCard, 'invalid-citation', 'safety:unverified-external-fact', unverifiedExternalViolation)
       continue
@@ -476,6 +485,7 @@ export function filterPromptCardsBeforeDisplay(input: SafetyFilterInput): Safety
           ruleId: `safety:suggestion-allergy:${suggestion.id}`,
           suggestionIds: [suggestion.id],
           timing: rawCard.timing,
+          ...(rawCard.actionContext === undefined ? {} : { actionContext: rawCard.actionContext }),
         })
         continue
       }
@@ -493,6 +503,7 @@ export function filterPromptCardsBeforeDisplay(input: SafetyFilterInput): Safety
           ruleId: `safety:suggestion-red-line:${suggestion.id}`,
           suggestionIds: [suggestion.id],
           timing: rawCard.timing,
+          ...(rawCard.actionContext === undefined ? {} : { actionContext: rawCard.actionContext }),
         })
         continue
       }
@@ -521,6 +532,7 @@ export function filterPromptCardsBeforeDisplay(input: SafetyFilterInput): Safety
             ruleId: `safety:pack-red-line:${missingRedLine.id}`,
             suggestionIds: [suggestion.id],
             timing: rawCard.timing,
+            ...(rawCard.actionContext === undefined ? {} : { actionContext: rawCard.actionContext }),
           })
           continue
         }
@@ -619,7 +631,7 @@ export function attachRiskTagsAndSideBySide(
   const packIdsByGroupKey = new Map<string, Set<string>>()
   for (const card of cards) {
     if (card.packId === null) continue
-    const groupKey = card.sideBySideGroupKey ?? `${card.timing}:${card.category}`
+    const groupKey = card.sideBySideGroupKey ?? clampPromptRefToken(`${clinicalPromptTimingKey(card.timing, card.actionContext)}:${card.category}`, 128)
     const packs = packIdsByGroupKey.get(groupKey)
     if (packs) packs.add(card.packId)
     else packIdsByGroupKey.set(groupKey, new Set([card.packId]))
@@ -632,7 +644,7 @@ export function attachRiskTagsAndSideBySide(
     for (const tag of [...card.riskTags, ...packRiskTags]) {
       mergedTagsMap.set(tag.id, tag)
     }
-    const baseGroupKey = card.sideBySideGroupKey ?? `${card.timing}:${card.category}`
+    const baseGroupKey = card.sideBySideGroupKey ?? clampPromptRefToken(`${clinicalPromptTimingKey(card.timing, card.actionContext)}:${card.category}`, 128)
     const packSet = packIdsByGroupKey.get(baseGroupKey)
     const isMultiPack = card.packId !== null && (packSet?.size ?? 0) >= 2
     const sideBySideGroupKey = isMultiPack ? baseGroupKey : card.sideBySideGroupKey
@@ -777,6 +789,7 @@ export function enrichPromptSuggestionCatalog(
 }
 
 export interface BuildTimingPromptCardsInput {
+  actionContext?: ClinicalPromptActionContext | undefined
   activeMedicationClasses?: readonly string[] | undefined
   asOf: string
   candidateMedicationClasses?: readonly string[] | undefined
@@ -1288,6 +1301,9 @@ function evaluateRiskTagsForPack(
   if (tag.timing !== undefined && tag.timing !== input.timing) {
     return { matched: false, matchedFactIds: [] }
   }
+  if (tag.actionContext !== undefined && !sameClinicalPromptActionContext(tag.actionContext, input.actionContext)) {
+    return { matched: false, matchedFactIds: [] }
+  }
   return { matched: triggerResult.matched, matchedFactIds: triggerResult.matchedFactIds }
 }
 
@@ -1480,9 +1496,11 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
   ])
 
   const confusable = findMutuallyConfusableClusters(input.evaluatedPacks)
+  const timingKey = clinicalPromptTimingKey(input.timing, input.actionContext)
 
   for (const packItem of input.evaluatedPacks) {
     const { effective, entry, vocabulary, exitMatchedFactIds, exitSummaryAlreadyEmitted } = packItem
+    if (input.timing === 'action' && !(effective.pack.actionContexts ?? []).some(context => sameClinicalPromptActionContext(context, input.actionContext))) continue
     const packId = effective.pack.manifest.id
     const packVersion = effective.pack.manifest.version
     const packStatus = resolvePackCardKnowledgeStatus(effective)
@@ -1554,6 +1572,7 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
           suggestions: [],
           summary: `${effective.pack.manifest.titleZh}已退出专病管理路径`,
           timing: input.timing,
+          ...(input.actionContext === undefined ? {} : { actionContext: input.actionContext }),
           trialBadgeZh: null,
           trialDisclaimerZh: null,
         }))
@@ -1620,6 +1639,32 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
     const activeStage = entry.currentStageId === null
       ? undefined
       : effective.pack.stages.find(s => s.id === entry.currentStageId)
+
+    if (isActive && !isConfusableSuppressed && (input.timing === 'encounter-open' || input.timing === 'report-arrived')) {
+      for (const comparison of entry.comparisons ?? []) {
+        const declaration = effective.pack.manifest.comparisons?.find(ref => ref.id === comparison.declarationId)
+        if (!declaration || comparison.packId !== packId || comparison.packVersion !== packVersion
+          || comparison.contentHash !== effective.contentHash || comparison.result.itemCode !== declaration.itemCode
+          || comparison.operatorId !== declaration.operatorRef.id || comparison.operatorVersion !== declaration.operatorRef.version) continue
+        const result = comparison.result
+        const change = result.delta <= 0 ? `下降 ${Math.abs(result.delta)}` : `上升 ${result.delta}`
+        const summary = `${declaration.labelZh} ${result.baseline.value} -> ${result.latest.value} ${result.unit}（${change} ${result.unit}）`
+        cards.push(clinicalPromptCardSchema.parse({
+          basedOnFactVersions: comparison.basedOnFactVersions,
+          blockingTier: 'none',
+          cardId: clampPromptRefToken(`${input.timing}:comparison:${packId}:${declaration.id}`, 128),
+          category: 'longitudinal-comparison',
+          deliveryMode: 'display', detail: summary, indicator: 'info',
+          knowledgeSnapshotVersion: snapshotVersion, knowledgeStatus: packStatus,
+          longitudinalComparison: { labelZh: declaration.labelZh, operatorResult: comparison,
+            previousValueText: `${result.baseline.value}`, currentValueText: `${result.latest.value}`, unit: result.unit },
+          overrideReasons: [], packId, packVersion, riskTags: activeRiskTags,
+          sideBySideGroupKey: `${input.timing}:longitudinal-comparison`,
+          source: { label: `${effective.pack.manifest.titleZh} · 纵向对照` },
+          suggestions: [], summary, timing: input.timing, ...packBadge,
+        }))
+      }
+    }
 
     if (input.timing === 'encounter-open') {
       // 1. Bedside missing questionnaire prompts (preserved for both active & inapplicable diagnostic boundaries)
@@ -1725,40 +1770,6 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
       // Everything below is active-pack & non-confusable-suppressed clinical advice/treatment/scoring
       if (isActive && !isConfusableSuppressed) {
         // 风险标签不单独成卡，由 attachRiskTagsAndSideBySide 挂在同包其余提示卡上
-        // 4. Longitudinal comparison (e.g. LDL-C 纵向对比)
-        if (entry.followUpLdlSummary) {
-          cards.push(clinicalPromptCardSchema.parse({
-            basedOnFactVersions: toFactVersionRefs(
-              [entry.followUpLdlSummary.baselineFactId, entry.followUpLdlSummary.latestFactId],
-              factsById,
-            ),
-            blockingTier: 'none',
-            cardId: `encounter-open:longitudinal-ldl:${packId}`,
-            category: 'longitudinal-comparison',
-            deliveryMode: 'display',
-            detail: entry.followUpLdlSummary.comparisonTextZh,
-            indicator: entry.followUpLdlSummary.atGoal ? 'info' : 'warning',
-            knowledgeSnapshotVersion: snapshotVersion,
-            knowledgeStatus: packStatus,
-            longitudinalComparison: {
-              currentValueText: `${entry.followUpLdlSummary.latestLdlMmolL}`,
-              labelZh: 'LDL-C 纵向达标复查',
-              previousValueText: `${entry.followUpLdlSummary.baselineLdlMmolL}`,
-              unit: 'mmol/L',
-            },
-            overrideReasons: [],
-            packId,
-            packVersion,
-            riskTags: activeRiskTags,
-            sideBySideGroupKey: 'encounter-open:longitudinal-comparison',
-            source: { label: `${effective.pack.manifest.titleZh} · 纵向对照` },
-            suggestions: [],
-            summary: entry.followUpLdlSummary.comparisonTextZh,
-            timing: 'encounter-open',
-            ...packBadge,
-          }))
-        }
-
         // 5. Point scales (data-driven from pack.pointScales)
         for (const scale of effective.pack.pointScales ?? []) {
           cards.push(buildPointScaleCard(
@@ -1797,6 +1808,32 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
             cards.push(claimToPromptCard(claim, snapshotVersion, packVersion, 'encounter-open', factsById))
           }
         }
+      }
+    }
+
+    if (isActive && !isConfusableSuppressed && input.timing === 'action') {
+      for (const tag of effective.pack.riskTags ?? []) {
+        if (tag.actionContext === undefined) continue
+        const evaluated = evaluateRiskTagsForPack(tag, input, evalOptions, combinedMedicationClasses)
+        if (!evaluated.matched) continue
+        cards.push(clinicalPromptCardSchema.parse({
+          actionContext: input.actionContext,
+          basedOnFactVersions: toFactVersionRefs(evaluated.matchedFactIds, factsById),
+          blockingTier: 'none',
+          cardId: clampPromptRefToken(`${timingKey}:risk-tag:${packId}:${tag.id}`, 128),
+          category: 'order-set-risk',
+          detail: tag.descriptionZh ?? tag.labelZh,
+          indicator: tag.severity,
+          knowledgeSnapshotVersion: snapshotVersion,
+          knowledgeStatus: packStatus,
+          packId,
+          packVersion,
+          riskTags: [{ id: tag.id, labelZh: tag.labelZh, severity: tag.severity }],
+          source: { label: `${effective.pack.manifest.titleZh} · 动作风险核对` },
+          summary: tag.labelZh,
+          timing: input.timing,
+          ...packBadge,
+        }))
       }
     }
 
@@ -1845,14 +1882,20 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
       // Newly arrived abnormal/critical findings & unverified external facts & longitudinal LDL comparison
       for (const fact of input.ledger.facts) {
         if (isFactSupersededOrInvalid(fact)) continue
-        if (isFactExternalUnverified(fact)) {
+        if (isFactUnverified(fact)) {
+          const reported = fact.qualityFlags.includes('reported-unverified')
+          const sourceLabel = reported
+            ? clinicalReportedFactSourceLabel(fact.provenance.sourceSystemId, fact.value.respondent, 'zh-CN')
+            : '外院'
           cards.push(clinicalPromptCardSchema.parse({
             basedOnFactVersions: toFactVersionRefs([fact.factId], factsById),
             blockingTier: 'none',
             cardId: clampPromptRefToken(`report-arrived:external-unverified:${packId}:${fact.factId}`, 128),
             category: 'missing-fact',
             deliveryMode: 'display',
-            detail: `发现外院未核实事实“${fact.itemCode.display}”（${fact.value.rawText}），当前不作为确认或评分依据，请形式核实后再使用。`,
+            detail: reported
+              ? `${sourceLabel}：“${fact.itemCode.display}”（${fact.value.rawText}），出处 ${fact.provenance.recordId} · 版本 ${fact.provenance.recordVersion}，采信前不作为确认或评分依据。`
+              : `发现外院未核实事实“${fact.itemCode.display}”（${fact.value.rawText}），当前不作为确认或评分依据，请形式核实后再使用。`,
             indicator: 'warning',
             knowledgeSnapshotVersion: snapshotVersion,
             knowledgeStatus: packStatus,
@@ -1864,14 +1907,14 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
             source: { label: `${effective.pack.manifest.titleZh} · 报告到达复核` },
             suggestions: [
               {
-                actionKind: 'verify-external-fact',
+                actionKind: reported ? 'verify-reported-fact' : 'verify-external-fact',
                 id: clampPromptRefToken(`verify-${fact.provenance.recordId}`, 128),
                 isDraftOnly: true,
                 itemCodes: [clampPromptRefToken(fact.itemCode.code, 128)],
-                labelZh: `形式核实外院${fact.itemCode.display}`,
+                labelZh: reported ? `采信${sourceLabel}${fact.itemCode.display}` : `形式核实外院${fact.itemCode.display}`,
               },
             ],
-            summary: `外院${fact.itemCode.display}待形式核实`,
+            summary: reported ? `${sourceLabel} · ${fact.itemCode.display}待采信` : `外院${fact.itemCode.display}待形式核实`,
             timing: 'report-arrived',
             ...packBadge,
           }))
@@ -1915,38 +1958,6 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
             ...packBadge,
           }))
         }
-        if (entry.followUpLdlSummary) {
-          cards.push(clinicalPromptCardSchema.parse({
-            basedOnFactVersions: toFactVersionRefs(
-              [entry.followUpLdlSummary.baselineFactId, entry.followUpLdlSummary.latestFactId],
-              factsById,
-            ),
-            blockingTier: 'none',
-            cardId: `report-arrived:longitudinal-ldl:${packId}`,
-            category: 'longitudinal-comparison',
-            deliveryMode: 'display',
-            detail: entry.followUpLdlSummary.comparisonTextZh,
-            indicator: entry.followUpLdlSummary.atGoal ? 'info' : 'warning',
-            knowledgeSnapshotVersion: snapshotVersion,
-            knowledgeStatus: packStatus,
-            longitudinalComparison: {
-              currentValueText: `${entry.followUpLdlSummary.latestLdlMmolL}`,
-              labelZh: 'LDL-C 纵向达标复查',
-              previousValueText: `${entry.followUpLdlSummary.baselineLdlMmolL}`,
-              unit: 'mmol/L',
-            },
-            overrideReasons: [],
-            packId,
-            packVersion,
-            riskTags: activeRiskTags,
-            sideBySideGroupKey: 'report-arrived:longitudinal-comparison',
-            source: { label: `${effective.pack.manifest.titleZh} · 报告到达纵向对照` },
-            suggestions: [],
-            summary: entry.followUpLdlSummary.comparisonTextZh,
-            timing: 'report-arrived',
-            ...packBadge,
-          }))
-        }
       }
     }
   }
@@ -1973,7 +1984,7 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
     && (
       input.timing === 'order-sign'
       || input.timing === 'encounter-complete'
-      || input.timing === 'pci-plan'
+      || input.timing === 'action'
       || input.timing === 'discharge'
     )
   ) {
@@ -2015,7 +2026,8 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
       cards.push(clinicalPromptCardSchema.parse({
         basedOnFactVersions: evidenceFactRefs(redLine.evidence),
         blockingTier: 'red-line',
-        cardId: `${input.timing}:quality:${redLine.code}${redLine.catalogItemId ? `:${redLine.catalogItemId}` : ''}`,
+        actionContext: input.actionContext,
+        cardId: clampPromptRefToken(`${timingKey}:quality:${redLine.code}${redLine.catalogItemId ? `:${redLine.catalogItemId}` : ''}`, 128),
         category: 'quality-gate',
         deliveryMode: 'display',
         detail: redLine.message,
@@ -2040,7 +2052,8 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
       cards.push(clinicalPromptCardSchema.parse({
         basedOnFactVersions: evidenceFactRefs(alert.evidence),
         blockingTier: 'alert',
-        cardId: `${input.timing}:quality:${alert.code}${alert.catalogItemId ? `:${alert.catalogItemId}` : ''}`,
+        actionContext: input.actionContext,
+        cardId: clampPromptRefToken(`${timingKey}:quality:${alert.code}${alert.catalogItemId ? `:${alert.catalogItemId}` : ''}`, 128),
         category: isIndicationAlert ? 'indication-alert' : 'quality-gate',
         deliveryMode: 'display',
         detail: alert.message,

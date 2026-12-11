@@ -140,6 +140,7 @@ describe('W2-1 L2 clinical-evidence module extraction, cds prompt cards & zero t
     expect(ceTables).toEqual([
       'clinical_fact_verification',
       'clinical_finding_link',
+      'clinical_reported_fact',
       'disease_pack_activation_override',
       'disease_pack_exit_state',
       'disease_pack_registry_activation',
@@ -966,6 +967,7 @@ describe('W2-1 L2 clinical-evidence module extraction, cds prompt cards & zero t
         createEphemeralScorerCalls += 1
         const instance = cdsExamScorerPort.createEphemeralScorer(deps)
         return {
+          ...instance,
           outpatientSnapshot(actor, targetCaseId, cutoff, enforce) {
             ephemeralOutpatientSnapshotCalls += 1
             return instance.outpatientSnapshot(actor, targetCaseId, cutoff, enforce)
@@ -979,8 +981,10 @@ describe('W2-1 L2 clinical-evidence module extraction, cds prompt cards & zero t
     expect(examRes.status, await examRes.clone().text()).toBe(200)
     const exam = dsapExamRunResponseSchema.parse(await examRes.json())
     expect(exam.passed).toBe(true)
-    expect(exam.report.packAdditionAudit.measurementBasis).toBe('static-source-scan')
-    expect(exam.report.packAdditionAudit.platformChangesZero).toBe(true)
+    expect(exam.report.packAdditionAudit.measurementBasis).toBe('unmeasured')
+    expect(exam.report.packAdditionAudit.platformChangesZero).toBe(false)
+    expect(exam.report.checks).toMatchObject({ sourceAudit: 'not-run', officialOperatorLocks: 'not-run', frozenBaseline: 'not-run' })
+    expect(exam.report.migrationDiffCount).toBeNull()
     expect(createEphemeralScorerCalls).toBeGreaterThanOrEqual(1)
     expect(ephemeralOutpatientSnapshotCalls).toBeGreaterThanOrEqual(1)
 

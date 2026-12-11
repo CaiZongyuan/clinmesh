@@ -251,10 +251,13 @@ describe('W2-8 browser credential purge, policy-closed UI, and admin settings pa
         return Response.json({
           sttProvider: 'web-speech',
           ttsProvider: 'web-speech',
-          bailianConfigured: false,
+          sttAvailable: false,
+          ttsAvailable: false,
+          browserFallbackAllowed: false,
+          ttsOptions: [],
           serverTokenConfigured: false,
           policyDisabled: true,
-          defaultVoice: 'sambert-zhixiao-v1',
+          defaultVoice: null,
           sampleRate: 16000,
           voices: [],
         })

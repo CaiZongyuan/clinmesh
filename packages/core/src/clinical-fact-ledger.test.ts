@@ -14,6 +14,86 @@ import {
 import { evaluatePackTrigger } from './disease-pack.ts'
 
 describe('clinical-fact-ledger core transcription and evaluation', () => {
+  it('通用床旁事实保留声明的阴性枚举、零数值、单位和就诊关联，缺值不匹配阴性触发', () => {
+    const asOf = '2026-12-10T08:00:00Z'
+    const candidates = transcribeBedsideQuestionnaireFacts({ revisions: [{
+      revisionId: 'typed-questionnaire', revisionNumber: 1, recordedAt: asOf, encounterId: 'encounter-typed',
+      extraAnswers: [
+        { code: 'synthetic-mobility', display: '合成活动受限', value: 'no-limitation', presence: 'absent' },
+        { code: 'synthetic-count', display: '合成计数', value: 0, unit: 'point', presence: 'present' },
+        { code: 'synthetic-unknown', value: null, presence: 'unknown' },
+        { code: 'synthetic-unasked', value: null, presence: 'not-asked' },
+      ],
+    }] })
+    const ledger = evaluateClinicalFactLedger({ candidates, evaluatedAsOf: asOf, patientId: 'p', subjectId: 'c', subjectKind: 'outpatient' })
+    expect(ledger.facts.find(f => f.itemCode.code === 'synthetic-mobility')).toMatchObject({
+      value: { normalizedValue: 'no-limitation' }, presence: 'absent', eligibleForScoringAndRedLine: true,
+      sourceContext: { encounterId: 'encounter-typed' },
+    })
+    expect(ledger.facts.find(f => f.itemCode.code === 'synthetic-count')).toMatchObject({ value: { normalizedValue: { value: 0, unit: 'point' } }, presence: 'present' })
+    expect(evaluatePackTrigger({ kind: 'fact', itemCodes: ['synthetic-mobility'], presence: 'absent', requireEligible: true }, ledger).matched).toBe(true)
+    expect(evaluatePackTrigger({ kind: 'fact', itemCodes: ['synthetic-unknown', 'synthetic-unasked'], presence: 'absent', requireEligible: false }, ledger).matched).toBe(false)
+  })
+
+  it('FHIR 来源上下文按候选自身版本解析，更正前回放不读取未来肌钙蛋白、就诊或诊断元信息', () => {
+    const first = '2026-12-08T09:00:00Z'
+    const corrected = '2026-12-09T09:00:00Z'
+    const original = {
+      id: 'troponin', status: 'final', meta: { versionId: '1' }, issued: first, effectiveDateTime: first,
+      encounter: { reference: 'Encounter/admission' }, code: { coding: [{ code: '89579-7', display: '高敏肌钙蛋白I' }] },
+      valueQuantity: { value: 1, unit: 'ng/L' }, interpretation: [{ coding: [{ code: 'N' }] }],
+    }
+    const diagnosis = { id: 'diagnosis', meta: { versionId: '1' }, recordedDate: first,
+      encounter: { reference: 'Encounter/admission' }, clinicalStatus: { coding: [{ code: 'active' }] },
+      verificationStatus: { coding: [{ code: 'confirmed' }] }, code: { coding: [{ code: 'I21.4', display: 'NSTEMI' }] }, onsetDateTime: first }
+    const input = {
+      observations: [original, { ...original, meta: { versionId: '2' }, status: 'corrected', issued: corrected,
+        encounter: { reference: 'Encounter/other' }, valueQuantity: { value: 50, unit: 'ng/L' }, interpretation: [{ coding: [{ code: 'H' }] }] }],
+      conditions: [diagnosis, { ...diagnosis, meta: { versionId: '2' }, recordedDate: corrected,
+        encounter: { reference: 'Encounter/other' }, clinicalStatus: { coding: [{ code: 'resolved' }] },
+        code: { coding: [{ code: 'I25.1', display: '冠心病' }] }, onsetDateTime: corrected }],
+    }
+    const evaluate = (candidates: ReturnType<typeof transcribeLocalFhirFacts>, evaluatedAsOf: string) => evaluateClinicalFactLedger({
+      candidates, evaluatedAsOf, patientId: 'p', subjectId: 'admission', subjectKind: 'inpatient',
+    })
+    const candidates = transcribeLocalFhirFacts(input)
+    const before = evaluate(transcribeLocalFhirFacts({ observations: [original], conditions: [diagnosis] }), first)
+    expect(evaluate(candidates, first)).toEqual(before)
+    expect(before.facts.find(f => f.category === 'laboratory')?.sourceContext).toMatchObject({ encounterId: 'admission', cardiacBiomarkerElevated: false })
+    expect(before.facts.find(f => f.category === 'diagnosis')?.sourceContext).toMatchObject({ encounterId: 'admission', codes: ['I21.4'], clinicalStatus: 'active', onsetAt: first })
+    expect(evaluate(candidates.toReversed(), first)).toEqual(before)
+    expect(evaluate(candidates, corrected).facts.find(f => f.category === 'laboratory')?.sourceContext).toMatchObject({ encounterId: 'other', cardiacBiomarkerElevated: true })
+  })
+
+  it.each(['Observation/lead', 'Observation/lead/_history/1'])('首份心电图只读取报告当时的导联版本，后续导联更正不回漏：%s', reference => {
+    const original = { id: 'lead', status: 'final', meta: { versionId: '1' }, issued: '2026-12-08T09:00:00Z',
+      code: { coding: [{ code: 'st-t-anterior' }] }, valueString: 'ST段正常' }
+    const report = { id: 'ecg', status: 'final', meta: { versionId: '1' }, issued: original.issued,
+      code: { coding: [{ code: '11524-6' }] }, result: [{ reference }] }
+    const before = transcribeLocalFhirFacts({ observations: [original], diagnosticReports: [report] }).find(f => f.category === 'examination')!
+    const after = transcribeLocalFhirFacts({ observations: [original, { ...original, meta: { versionId: '2' },
+      issued: '2026-12-09T09:00:00Z', valueString: 'ST段抬高' }], diagnosticReports: [report] }).find(f => f.category === 'examination')!
+    expect(after).toEqual(before)
+    expect(after.sourceContext?.ecg?.stElevation).toBe(false)
+  })
+
+  it('没有时间且只有一个版本的原有心电图导联仍可解析', () => {
+    const candidates = transcribeLocalFhirFacts({
+      observations: [{ id: 'lead', status: 'final', code: { coding: [{ code: 'st-t-anterior' }] }, valueString: '心电图正常' }],
+      diagnosticReports: [{ id: 'ecg', status: 'final', code: { coding: [{ code: '11524-6' }] }, result: [{ reference: 'Observation/lead' }] }],
+    })
+    expect(candidates.find(f => f.category === 'examination')).toMatchObject({ abnormal: false, sourceContext: { ecg: { stElevation: false } } })
+  })
+
+  it('外院历史来源上下文按资源类型、引用和版本解析', () => {
+    const first = { resourceType: 'Condition' as const, sourceReference: 'external/diagnosis', entryId: 'v1', recordVersion: '1',
+      clinicalDate: '2026-12-08', title: '旧诊断', clinical: { code: { coding: [{ code: 'I21.4' }] }, clinicalStatus: { coding: [{ code: 'active' }] }, onsetDateTime: '2026-12-08T09:00:00Z' } }
+    const second = { ...first, entryId: 'v2', recordVersion: '2', clinicalDate: '2026-12-09',
+      clinical: { code: { coding: [{ code: 'I25.1' }] }, clinicalStatus: { coding: [{ code: 'resolved' }] }, onsetDateTime: '2026-12-09T09:00:00Z' } }
+    const candidates = transcribeVisibleSourceHistoryFacts({ entries: [second, first] })
+    expect(candidates.find(c => c.provenance.recordVersion === '1')?.sourceContext).toMatchObject({ codes: ['I21.4'], clinicalStatus: 'active', onsetAt: first.clinical.onsetDateTime })
+    expect(candidates.find(c => c.provenance.recordVersion === '2')?.sourceContext).toMatchObject({ codes: ['I25.1'], clinicalStatus: 'resolved', onsetAt: second.clinical.onsetDateTime })
+  })
   it('不详覆盖已知值且核验不能解除缺项，历史时点与后续明确答案可重现', () => {
     const candidates = transcribeBedsideQuestionnaireFacts({ revisions: [
       { revisionId: 'q1', revisionNumber: 1, recordedAt: '2026-08-24T01:00:00Z', extraAnswers: [{ code: 'smoking-status', value: 'never' }] },

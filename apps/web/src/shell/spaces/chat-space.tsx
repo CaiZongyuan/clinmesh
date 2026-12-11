@@ -57,6 +57,7 @@ import {
   loadDevReflectionCard,
   PendingUiBridgeBanner,
   RetryCountdownBanner,
+  SessionRecoveryNotice,
   searchAgentSessions,
   updateAgentSession,
   useClinicianChatController,
@@ -348,6 +349,8 @@ export function ChatSpace({
     syncSessionSummary,
     applySessionDetailSnapshot,
     startNewDraftSession,
+    isSessionReadOnly,
+    sessionRecovery,
     selectExistingSession,
     handleSend,
     handleEditAndBranch,
@@ -389,6 +392,10 @@ export function ChatSpace({
     queryFn: ({ signal }) => searchAgentSessions(debouncedSearch, undefined, signal),
     enabled: debouncedSearch.length > 0,
   })
+
+  useEffect(() => {
+    if (isSessionReadOnly) setSideChatOpen(false)
+  }, [isSessionReadOnly])
 
   const openArtifactStatusQuery = useQuery({
     queryKey: ['open-artifact-status'],
@@ -765,8 +772,11 @@ export function ChatSpace({
     && devReflections.length === 0
     && (activeDetail?.pendingOpenArtifactWakes?.length ?? 0) === 0
 
-  const renderComposer = (composerVariant: 'inline' | 'hero') => (
+  const renderComposer = (composerVariant: 'inline' | 'hero') => isSessionReadOnly ? (
+    <SessionRecoveryNotice status={sessionRecovery?.status === 'pending' ? 'pending' : 'unrecoverable'} zh={zh} onNewConversation={startNewDraftSession} />
+  ) : (
     <AssistantComposer
+      voiceScopeKey={JSON.stringify([session.user.id, session.actor, selectedSessionId, newSessionScope])}
       attachedEntities={attachedEntities}
       catalog={catalogQuery.data}
       catalogFetching={catalogFetching}
@@ -936,7 +946,7 @@ export function ChatSpace({
         <div className="flex shrink-0 items-center gap-1.5">
           <div className="cm-header-aux-actions flex shrink-0 items-center gap-1">
             <AssistantCapabilitiesMenu roleCode={session.actor.roleCode} zh={zh} />
-            <AssistantPreferencesMenu
+            {!isSessionReadOnly ? <AssistantPreferencesMenu
               autoCompact={autoCompactEnabled}
               customInstructions={effectiveCustomInstructions}
               onOpenOverrideChange={setPreferencesOpen}
@@ -948,10 +958,10 @@ export function ChatSpace({
               sessionId={selectedSessionId}
               workspaceId={session.actor.workspaceId}
               zh={zh}
-            />
+            /> : null}
             {selectedSessionId ? (
               <>
-                <Button
+                {!isSessionReadOnly ? <Button
                   aria-label={zh ? '创建对话分支' : 'Fork conversation'}
                   disabled={groupedMessages.length === 0 || isRunning || forkMutation.isPending}
                   onClick={() => forkMutation.mutate({ sourceSessionId: selectedSessionId })}
@@ -961,7 +971,7 @@ export function ChatSpace({
                   variant="ghost"
                 >
                   <GitForkIcon aria-hidden="true" className="size-3.5" />
-                </Button>
+                </Button> : null}
                 <Button
                   aria-label={zh ? '查看上下文窗口 (/context)' : 'Inspect context window (/context)'}
                   onClick={() => {
@@ -977,7 +987,7 @@ export function ChatSpace({
                 </Button>
               </>
             ) : null}
-            <Button
+            {!isSessionReadOnly ? <Button
               onClick={() => {
                 setSideChatNonce(n => n + 1)
                 setSideChatOpen(open => !open)
@@ -987,7 +997,7 @@ export function ChatSpace({
               variant="outline"
             >
               <span>/side</span>
-            </Button>
+            </Button> : null}
           </div>
 
           {/* Persistent right-pane Artifacts toggle / switcher (never fades out at rest) */}
@@ -1249,7 +1259,8 @@ export function ChatSpace({
                         scrollAnchor={msg.role === 'user'}
                       >
                         <AssistantTurnView
-                          canRetry={Boolean(activeDetail?.canRetryLatest && !isRunning)}
+                          canRetry={Boolean(activeDetail?.canRetryLatest && !isRunning && !isSessionReadOnly)}
+                          readOnly={isSessionReadOnly}
                           forkPending={forkMutation.isPending}
                           isEditingBranch={pendingBranchEdit?.sourceMessageId === msg.id}
                           isLatestAssistant={msg.id === latestAssistantId}
@@ -1389,7 +1400,7 @@ export function ChatSpace({
                 />
               ) : null}
 
-              {(activeDetail?.pendingOpenArtifactWakes?.length ?? 0) > 0 && selectedSessionId !== null ? (
+              {!isSessionReadOnly && (activeDetail?.pendingOpenArtifactWakes?.length ?? 0) > 0 && selectedSessionId !== null ? (
                 <div className="flex flex-col gap-1.5" data-testid="open-artifact-pending-wakes">
                   {activeDetail!.pendingOpenArtifactWakes!.map(wake => (
                     <div
@@ -1453,7 +1464,7 @@ export function ChatSpace({
                 </div>
               ) : null}
 
-              {selectedPassage !== null ? (
+              {selectedPassage !== null && !isSessionReadOnly ? (
                 <div className="cm-selection-quote-bar" data-testid="assistant-selection-bar">
                   <span className="truncate text-muted-foreground">
                     {zh ? `已选中：${selectedPassage.slice(0, 48)}` : `Selected: ${selectedPassage.slice(0, 48)}`}
@@ -1520,9 +1531,7 @@ export function ChatSpace({
             initialSelectedCallId={inspectCallId}
             latestContextCall={activeDetail?.latestContextCall ?? null}
             onClose={() => setContextOpen(false)}
-            onCompact={requestCompact}
-            onReset={requestReset}
-            onToggleAutoCompact={handleToggleAutoCompact}
+            {...(isSessionReadOnly ? {} : { onCompact: requestCompact, onReset: requestReset, onToggleAutoCompact: handleToggleAutoCompact })}
             open={contextOpen && selectedSessionId !== null}
             resetPending={resetMutation.isPending}
             sessionId={selectedSessionId}
@@ -1552,7 +1561,7 @@ export function ChatSpace({
               setSideChatOpen(false)
               focusComposer()
             }}
-            open={sideChatOpen}
+            open={sideChatOpen && !isSessionReadOnly}
             openNonce={sideChatNonce}
             sessionId={selectedSessionId}
             sidebarWidth={0}

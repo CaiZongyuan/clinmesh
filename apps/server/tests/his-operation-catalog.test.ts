@@ -29,6 +29,7 @@ const KERNEL_WORLDS: readonly ModuleWorld[] = ['sandbox', 'live']
 const EXPECTED_CLINICAL_EVIDENCE_OPERATIONS = [
   'admin.disease-packs.activate',
   'admin.disease-packs.exam.run',
+  'admin.disease-packs.trusted-publishers.list',
   'catalog.concept-vocabulary.read',
   'catalog.disease-packs.list',
   'doctor.case.clinical-fact-ledger.read',
@@ -45,6 +46,7 @@ const EXPECTED_CLINICAL_EVIDENCE_OPERATIONS = [
   'evidence.finding-link.record',
   'evidence.finding-link.revoke',
   'evidence.patient.clinical-fact-ledger.read',
+  'evidence.patient.clinical-fact-verification.record',
   'identity-quarantine.confirm-merge',
   'identity-quarantine.list',
   'inpatient.clinical-fact-ledger.read',
@@ -130,11 +132,13 @@ describe('HIS operation route coverage', () => {
     ))
     const excludedRoutes = excludedHisRoutes.map(route => routeKey(route.method, route.path))
 
-    expect(operations).toHaveLength(299)
+    expect(operations).toHaveLength(301)
     expect(canonicalRoutes).toEqual(expect.arrayContaining([
+      'GET /api/his/v1/admin/disease-packs/trusted-publishers',
       'GET /api/his/v1/admin/duty-roster',
       'POST /api/his/v1/admin/duty-roster',
       'POST /api/his/v1/admin/duty-roster/:rosterEntryId/actions/revoke',
+      'POST /api/his/v1/patients/:patientId/clinical-fact-verifications',
       'GET /api/his/v1/admin/model-usage/feature-quotas',
       'PUT /api/his/v1/admin/model-usage/feature-quotas/:feature',
       'POST /api/his/v1/agent-actions/proposals',
@@ -233,12 +237,10 @@ describe('HIS operation route coverage', () => {
       'POST /api/his/v1/inpatient/admissions/:admissionId/pci-selection/save',
       'GET /api/his/v1/inpatient/admissions/:admissionId/guideline-topics',
     ]))
-    expect(excludedHisRoutes).toHaveLength(23)
+    expect(excludedHisRoutes).toHaveLength(21)
     expect(excludedRoutes).toEqual(expect.arrayContaining([
       'GET /api/his/v1/operations',
       'POST /api/his/v1/launch/context-exchange',
-      'GET /api/his/v1/doctor/cases/:caseId/recommendations/:kind/confirmations/:idempotencyKey',
-      'POST /api/his/v1/doctor/cases/:caseId/recommendations/:kind/actions/confirm',
       'GET /api/his/v1/inpatient/admissions/:admissionId/surgeries/request-reason',
       'POST /api/his/v1/inpatient/admissions/:admissionId/surgeries/request-reason',
       'POST /api/his/v1/offline/knowledge-claims/draft-pipeline',

@@ -1,8 +1,10 @@
+import { investigationStatusLabels } from '../diagnostics/index.ts'
+import { OutpatientReportAcknowledgement } from '../diagnostics/index.ts'
 import { OrderComposerLayout, OrderComposerFooter } from '../../shell/order-composer-layout.tsx'
+import { ListRowFieldDrafts } from '../clinical-proposal/index.ts'
 import {
   laboratoryBatchItemSchema,
   type ChangesetAgentDraftEntry,
-  type EditGroupInput,
   type LaboratoryBatchItem,
 } from '@clinmesh/contracts/clinical-proposal'
 import type {
@@ -11,6 +13,7 @@ import type {
   LaboratoryReport,
   LaboratoryRequest,
 } from '@clinmesh/contracts/his'
+import { investigationOrderSetEdits } from './outpatient-order-set-edits.ts'
 import type { OrderSetDraft } from '@clinmesh/contracts/order-set-templates'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import {
@@ -41,7 +44,7 @@ import {
 import { useQuery } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { searchReferenceLaboratory } from '../../shell/api-client.ts'
-import { indicationLabel, laboratoryGenerationErrorMessage } from '../diagnostics/index.ts'
+import { indicationLabel, outpatientInvestigationErrorMessage } from '../diagnostics/index.ts'
 
 export { indicationLabel }
 import { OrderSetSelectorBar } from '../pharmacy/index.ts'
@@ -125,12 +128,13 @@ function ErrorAlert({ message, title }: { message: string; title: string }): Rea
 }
 
 /** 目录与适应证一起核对；加入后继续选下一项，正式开立由统一待开清单执行。 */
-function LaboratoryComposerDialog({ locale, messages, onConfirm, onOpenChange, open, search, addedItems = [], blocked = false }: {
+function LaboratoryComposerDialog({ locale, messages, onConfirm, onOpenChange, open, search, addedItems = [], blocked = false, errorMessage }: {
+  errorMessage?: string | null | undefined
   addedItems?: readonly string[] | undefined
   blocked?: boolean | undefined
   locale: WorkspaceLocale
   messages: ReturnType<typeof getWorkspaceMessages>
-  onConfirm: (selection: LaboratoryCatalogSelection, indicationCode: string) => boolean
+  onConfirm: (selection: LaboratoryCatalogSelection, indicationCode: string) => Promise<boolean>
   onOpenChange: (open: boolean) => void
   open: boolean
   search: ReferenceCatalogSearches['laboratory']
@@ -158,13 +162,13 @@ function LaboratoryComposerDialog({ locale, messages, onConfirm, onOpenChange, o
   const indicationItems = allowedCodes !== undefined
     ? allowedCodes.map(value => ({ value, label: indicationLabel(value, messages) }))
     : indicationCode === '' ? [] : [{ value: indicationCode, label: indicationLabel(indicationCode, messages) }]
-  const confirm = () => {
-    if (selected === undefined || indicationCode === '') return
-    if (!onConfirm(selected, indicationCode)) return
+  const confirm = async () => {
+    if (selected === undefined || indicationCode === '' || blocked) return
+    if (!await onConfirm(selected, indicationCode)) return
     setSelected(undefined); setIndicationCode('')
   }
   return (
-    <Dialog onOpenChange={onOpenChange} open={open}>
+    <Dialog pending={blocked} onOpenChange={onOpenChange} open={open}>
       <DialogContent className="flex h-[min(720px,calc(100svh-2.5rem))] flex-col sm:max-w-4xl" data-agent-catalog="laboratory">
         <DialogHeader>
           <DialogTitle>{zh ? '选择检验项目' : 'Select laboratory item'}</DialogTitle>
@@ -176,6 +180,7 @@ function LaboratoryComposerDialog({ locale, messages, onConfirm, onOpenChange, o
           {open ? <LaboratoryCatalogPicker active={open} locale={locale} onSelect={select} search={search}
             {...(selected === undefined ? {} : { selectedId: selected.catalogItemId })} /> : null}
         </div>}>
+        {errorMessage == null ? null : <p role="alert" className="text-sm text-destructive">{errorMessage}</p>}
         {selected === undefined ? null : (
           <div className="flex min-w-0 flex-col gap-3 border-t pt-3">
             <InvestigationServiceDetails code={selected.code} locale={locale} name={selected.display} price={selected.laboratoryService?.outpatientBilling}
@@ -475,23 +480,30 @@ function LaboratoryRequestEditor({
   const catalogById = useMemo(() => new Map(catalog.map(item => [item.id, item])), [catalog])
   const displayCacheRef = useRef<Map<string, { display: string; outpatientBilling?: ClinicalCatalog['laboratory'][number]['outpatientBilling'] }>>(new Map())
 
-  const hasUnresolvedLabIds = useMemo(() => {
+  const unresolvedLabIds = useMemo(() => {
     const knownInSearch = new Set((referenceSearch.data?.items ?? []).map(item => item.id))
-    const isUnresolved = (id: string) => (
-      !catalogById.has(id) && !displayCacheRef.current.has(id) && !knownInSearch.has(id)
-    )
-    if (adoptedItems.some(item => isUnresolved(item.catalogItemId))) return true
-    for (const draft of safeDrafts) {
-      const parsed = parseAgentLabItem(draft)
-      if (parsed !== undefined && isUnresolved(parsed.catalogItemId)) return true
-    }
-    return false
+    const ids = [...adoptedItems.map(item => item.catalogItemId), ...safeDrafts.flatMap(draft => {
+      const item = parseAgentLabItem(draft)
+      return item === undefined ? [] : [item.catalogItemId]
+    })]
+    return [...new Set(ids)].filter(id => !catalogById.has(id) && !displayCacheRef.current.has(id) && !knownInSearch.has(id)).sort()
   }, [adoptedItems, catalogById, referenceSearch.data?.items, safeDrafts])
 
   const hydratedLabCatalog = useQuery({
-    enabled: active && !readOnly && hasUnresolvedLabIds,
-    queryKey: ['doctor-case-lab-catalog-hydrate', caseId],
-    queryFn: ({ signal }) => searchReferenceLaboratory(caseId, '', 1, signal),
+    enabled: active && unresolvedLabIds.length > 0,
+    queryKey: ['doctor-case-lab-catalog-hydrate', caseId, unresolvedLabIds],
+    queryFn: async ({ signal }) => {
+      const first = await searchReferenceLaboratory(caseId, '', 1, signal)
+      const items = [...first.items]
+      const missing = new Set(unresolvedLabIds)
+      first.items.forEach(item => missing.delete(item.id))
+      for (let page = 2; missing.size > 0 && (page - 1) * first.pageSize < first.total; page += 1) {
+        const next = await searchReferenceLaboratory(caseId, '', page, signal)
+        items.push(...next.items)
+        next.items.forEach(item => missing.delete(item.id))
+      }
+      return { ...first, items }
+    },
     retry: false,
     staleTime: 60_000,
   })
@@ -539,7 +551,7 @@ function LaboratoryRequestEditor({
       ?? request.referenceConcept?.display ?? request.catalogItemId
   }
 
-  const addLaboratoryItem = (selection: LaboratoryCatalogSelection, indication: string): boolean => {
+  const addLaboratoryItem = async (selection: LaboratoryCatalogSelection, indication: string): Promise<boolean> => {
     if (controller === undefined || readOnly || mutationPending) return false
     if (adoptedItems.length >= 8 && !adoptedItems.some(item => item.catalogItemId === selection.catalogItemId)) {
       setNotice(zh ? '最多保留 8 项，请先签批或移除项目。' : 'Keep at most eight tests; sign or remove a test first.')
@@ -553,7 +565,8 @@ function LaboratoryRequestEditor({
     const rowId = buildSafeChangesetRowId('lab', selection.catalogItemId)
     setEditError(null)
     setNotice('')
-    void controller.enqueueEdit([
+    try {
+      await controller.enqueueEdit([
       {
         groupKind: 'investigation-batch',
         investigationKind: 'laboratory',
@@ -571,10 +584,12 @@ function LaboratoryRequestEditor({
           },
         ],
       },
-    ]).catch((error) => {
+      ])
+      return true
+    } catch (error) {
       setEditError(error instanceof Error ? getWorkspaceErrorMessage(error, messages) : messages.serviceErrorDescription)
-    })
-    return true
+      return false
+    }
   }
 
   const removeLabRow = async (rowId: string) => {
@@ -613,74 +628,13 @@ function LaboratoryRequestEditor({
     if (controller === undefined || readOnly) {
       return { addedCount: 0, reviewCount: 0 }
     }
-    const edits: EditGroupInput[] = []
-    let labAdded = 0
-    let reviewCount = 0
-    let examDisplay: string | undefined
-
-    const labOps = draft.items
-      .filter(item => item.candidate?.kind === 'laboratory')
-      .map((item) => {
-        const candidate = item.candidate!
-        if (candidate.kind !== 'laboratory') return null
-        if (item.disposition === 'needs-review') reviewCount += 1
-        labAdded += 1
-        displayCacheRef.current.set(candidate.catalogItemId, {
-          display: candidate.display,
-          ...(candidate.outpatientBilling == null ? {} : { outpatientBilling: candidate.outpatientBilling }),
-        })
-        const rowId = buildSafeChangesetRowId('lab', candidate.catalogItemId)
-        return {
-          kind: 'upsert-row' as const,
-          fieldPath: 'investigation.items',
-          rowId,
-          value: {
-            rowId,
-            catalogItemId: candidate.catalogItemId,
-            indicationCode: candidate.indicationCode,
-          },
-        }
-      })
-      .filter((op): op is NonNullable<typeof op> => op !== null)
-
-    if (labOps.length > 0) {
-      edits.push({
-        groupKind: 'investigation-batch',
-        investigationKind: 'laboratory',
-        action: 'patch',
-        operations: labOps,
-      })
-    }
-
-    const examOps = draft.items
-      .filter(item => item.candidate?.kind === 'examination')
-      .map((item) => {
-        const candidate = item.candidate!
-        if (candidate.kind !== 'examination') return null
-        examDisplay = candidate.display
-        if (item.disposition === 'needs-review') reviewCount += 1
-        const rowId = buildSafeChangesetRowId('exam', candidate.serviceId)
-        return {
-          kind: 'upsert-row' as const,
-          fieldPath: 'investigation.items',
-          rowId,
-          value: {
-            rowId,
-            serviceId: candidate.serviceId,
-            indication: candidate.indication,
-          },
-        }
-      })
-      .filter((op): op is NonNullable<typeof op> => op !== null)
-
-    if (examOps.length > 0) {
-      edits.push({
-        groupKind: 'investigation-batch',
-        investigationKind: 'examination',
-        action: 'patch',
-        operations: examOps,
-      })
-    }
+    const { edits, laboratory, examination, removedCount, reviewCount } = investigationOrderSetEdits(draft, 'laboratory', controller.changeset)
+    const labAdded = laboratory.length
+    const examDisplay = examination.at(-1)?.display
+    for (const candidate of laboratory) displayCacheRef.current.set(candidate.catalogItemId, {
+      display: candidate.display,
+      ...(candidate.outpatientBilling == null ? {} : { outpatientBilling: candidate.outpatientBilling }),
+    })
 
     if (edits.length > 0) {
       setEditError(null)
@@ -694,7 +648,7 @@ function LaboratoryRequestEditor({
       ...(examDisplay === undefined
         ? {}
         : { extraNote: zh ? `已同步加入功能检查「${examDisplay}」` : `Also added functional examination "${examDisplay}"` }),
-      removedCount: 0,
+      removedCount,
       reviewCount,
     }
   }
@@ -728,12 +682,13 @@ function LaboratoryRequestEditor({
       <DoctorDraftEditorScope id={undefined} open={composerOpen}>
         {commit => (
           <LaboratoryComposerDialog
+            errorMessage={editError}
             addedItems={adoptedItems.map(item => resolveLabDisplay(item.catalogItemId).display)}
             blocked={mutationPending}
             locale={locale}
             messages={messages}
-            onConfirm={(selection, indication) => {
-              const accepted = addLaboratoryItem(selection, indication)
+            onConfirm={async (selection, indication) => {
+              const accepted = await addLaboratoryItem(selection, indication)
               if (accepted) {
                 commit()
                 dismissDraftItem(selection.catalogItemId)
@@ -757,6 +712,7 @@ function LaboratoryRequestEditor({
       subtitle: `${messages.laboratoryIndication}：${indicationLabel(item.indicationCode, messages)}`,
       extra: (
         <>
+          <ListRowFieldDrafts group={labGroup} rowId={item.rowId} controller={controller} locale={locale} disabled={readOnly} previewGroup={previewGroup} />
           <InvestigationPrice locale={locale} presentation="inline" price={info.outpatientBilling ?? undefined} />
           <PendingIndicationLine
             catalogItemId={item.catalogItemId}
@@ -789,7 +745,7 @@ function LaboratoryRequestEditor({
       adoptedRows={adoptedRows}
       agentAddRows={agentAddRows}
       emptyText={messages.laboratoryItemEmpty}
-      errorMessage={editError}
+      errorMessage={composerOpen ? null : editError}
       footerContent={
         <>
           {readOnly ? null : <OutpatientOrderGateGuidance gate={orderGate} locale={locale} />}
@@ -880,27 +836,28 @@ function LaboratoryRequestEditor({
           requestAnimationFrame(() => { recordRef.current?.scrollIntoView({ block: 'nearest' }); recordRef.current?.focus() })
         }} />}
       <InvestigationRequestWorkspace
-        actionRecords={actionContext === undefined ? undefined : <OutpatientInvestigationActions locale={locale} context={actionContext} kind="laboratory" records={requests.map(request => ({ request, title: requestName(request), statusLabel: laboratoryRequestStatusLabel(request, messages) }))} onSelectRequest={selectRequest} selectedRequestId={activeRequest?.id} readOnly={propReadOnly} />}
+        actionRecords={actionContext === undefined ? undefined : <OutpatientInvestigationActions locale={locale} context={actionContext} kind="laboratory" records={requests.map(request => ({ request, title: requestName(request), statusLabel: laboratoryRequestStatusLabel(request, locale) }))} onSelectRequest={selectRequest} selectedRequestId={activeRequest?.id} readOnly={propReadOnly} />}
         entry={readOnly ? null : editor} pending={pending}
         locale={locale} selectedRequestId={activeRequest?.id} onSelectRequest={selectRequest}
         requests={requests.map(request => ({ id: request.id, title: requestName(request),
-          statusLabel: laboratoryRequestStatusLabel(request, messages), unread: request.status === 'reported',
+          statusLabel: laboratoryRequestStatusLabel(request, locale), unread: request.status === 'reported',
           inProgress: ['issued', 'accepted', 'in-progress'].includes(request.status) }))}>
         {activeRequest === undefined ? null : (
           <section className="flex min-w-0 flex-col gap-3" aria-label={requestName(activeRequest)} ref={recordRef} tabIndex={-1}>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-semibold">{requestName(activeRequest)}</h3>
-              <Badge variant="outline">{laboratoryRequestStatusLabel(activeRequest, messages)}</Badge>
+              <Badge variant="outline">{laboratoryRequestStatusLabel(activeRequest, locale)}</Badge>
             </div>
             <p className="text-xs text-muted-foreground">{messages.laboratoryIndication}: {indicationLabel(activeRequest.indicationCode, messages)}</p>
             <InvestigationBilling billing={activeRequest.billing} locale={locale} />
             {activeRequest.generationError === undefined ? null : (
               <Alert variant="destructive"><CircleAlertIcon aria-hidden="true" />
-                <AlertTitle>{laboratoryGenerationErrorMessage(activeRequest.generationError.code, locale, activeRequest.generationError.message)}</AlertTitle></Alert>
+                <AlertTitle>{outpatientInvestigationErrorMessage(activeRequest.generationError.code, locale)}</AlertTitle></Alert>
             )}
             {activeRequest.status === 'in-progress' ? (
               <Alert><RefreshCwIcon aria-hidden="true" className="animate-spin" /><AlertTitle>{messages.laboratoryResultPending}</AlertTitle></Alert>
             ) : null}
+            {actionContext === undefined || activeRequest.report === undefined ? null : <OutpatientReportAcknowledgement context={actionContext} record={{ kind: 'laboratory', request: activeRequest, title: requestName(activeRequest) }} locale={locale} readOnly={propReadOnly} ready />}
             {activeRequest.report === undefined ? null : (
               <LaboratoryRequestReport correctionAction={actions.correct}
                 itemName={requestName(activeRequest)} key={`report:${activeRequest.id}:${activeRequest.report.diagnosticReportId}`}
@@ -1269,17 +1226,8 @@ function laboratoryResultName(
   return fallback
 }
 
-function laboratoryRequestStatusLabel(
-  request: LaboratoryRequest,
-  messages: ReturnType<typeof getWorkspaceMessages>,
-): string {
-  if (request.status === 'issued') return messages.laboratoryRequestStatus_issued
-  if (request.status === 'accepted') return messages.laboratoryRequestStatus_accepted
-  if (request.status === 'in-progress') return messages.laboratoryRequestStatus_inProgress
-  if (request.status === 'reported') return messages.laboratoryRequestStatus_reported
-  if (request.status === 'acknowledged') return messages.laboratoryRequestStatus_acknowledged
-  if (request.status === 'generation-failed') return messages.laboratoryRequestStatus_generationFailed
-  return messages.laboratoryRequestStatus_cancelled
+function laboratoryRequestStatusLabel(request: LaboratoryRequest, locale: WorkspaceLocale): string {
+  return investigationStatusLabels[request.status][locale === 'zh-CN' ? 0 : 1]
 }
 
 function laboratoryResultValue(

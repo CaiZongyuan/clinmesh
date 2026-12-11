@@ -1,3 +1,4 @@
+import type { ClinicalPromptCard } from '@clinmesh/contracts/clinical-prompt-cards'
 import type { DiseasePackMatchedCondition, DiseasePackRuntimeEntry, DiseasePackTaskReadinessResult } from '@clinmesh/contracts/disease-pack'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
@@ -32,6 +33,34 @@ function missingByLabel(tasks: readonly DiseasePackTaskReadinessResult[], tier: 
 /** 优先显示后端给出的可读事实摘要（`factSummaryZh`），没有时退回规则描述。 */
 export function conditionText(condition: DiseasePackMatchedCondition): string {
   return condition.factSummaryZh ?? condition.descriptionZh
+}
+
+function Comparison({ card, locale, packTitle }: { card: ClinicalPromptCard; locale: WorkspaceLocale; packTitle: string }) {
+  const comparison = card.longitudinalComparison
+  if (!comparison?.operatorResult) return null
+  const evidence = comparison.operatorResult
+  const result = evidence.result
+  const zh = locale === 'zh-CN'
+  return <div className="flex flex-col gap-1" data-pack-comparison="">
+    <span className="font-medium">{comparison.labelZh}</span>
+    <p>{`${result.baseline.value} → ${result.latest.value} ${result.unit}`}</p>
+    <p>{`${zh ? result.delta <= 0 ? '下降' : '上升' : result.delta <= 0 ? 'Decrease' : 'Increase'} ${Math.abs(result.delta)} ${result.unit}`}</p>
+    <p className="text-muted-foreground"><time dateTime={result.baseline.measuredAt}>{result.baseline.measuredAt}</time>{' → '}<time dateTime={result.latest.measuredAt}>{result.latest.measuredAt}</time></p>
+    <details className="min-w-0 break-words text-muted-foreground">
+      <summary className="cursor-pointer">{zh ? '来源' : 'Sources'}</summary>
+      <p>{packTitle}</p>
+      {([['baseline', zh ? '基线' : 'Baseline'], ['latest', zh ? '复查' : 'Follow-up']] as const).map(([key, label]) => {
+        const measurement = result[key]
+        const ref = evidence.basedOnFactVersions.find(item => item.factId === measurement.factId)
+        const source = ref?.recordType === 'Observation' ? zh ? '检验结果' : 'lab result'
+          : ref?.recordType === 'DiagnosticReport' ? zh ? '检验报告' : 'lab report' : zh ? '临床记录' : 'clinical record'
+        return <div key={key}>
+          <p>{`${label}${zh ? '' : ' '}${source}${ref === undefined ? '' : ` · ${zh ? '版本' : 'version'} ${ref.recordVersion}`}`}</p>
+          <time dateTime={measurement.measuredAt}>{measurement.measuredAt}</time>
+        </div>
+      })}
+    </details>
+  </div>
 }
 
 const diffLabels: Record<string, string> = { added: '新增', 'retired-hidden': '退役', updated: '更新' }
@@ -182,8 +211,8 @@ export function DiseasePackPopover({ asOf, canWrite, chipClassName, locale, revi
   const [relook, setRelook] = useState(false)
   const packs = useDiseasePacks(target, scope, { revision })
   const baseQuery = { timing: 'encounter-open' as const, ...(asOf === undefined ? {} : { asOf }) }
-  const baseline = useClinicalPrompts(target, scope, baseQuery, { enabled: open })
-  const latest = useClinicalPrompts(target, scope, { ...baseQuery, reevaluateWithLatestKnowledge: true }, { enabled: open && relook && asOf !== undefined })
+  const baseline = useClinicalPrompts(target, scope, baseQuery, { enabled: open, revision })
+  const latest = useClinicalPrompts(target, scope, { ...baseQuery, reevaluateWithLatestKnowledge: true }, { enabled: open && relook && asOf !== undefined, revision })
   const toggle = useToggleDiseasePack(target, scope)
   const { isPending: togglePending, reset: resetToggle } = toggle
   const wasOpenRef = useRef(false)
@@ -238,7 +267,7 @@ export function DiseasePackPopover({ asOf, canWrite, chipClassName, locale, revi
     <Button aria-expanded={open} aria-haspopup="dialog" className={cn(chipClassName, outOfScope ? 'border-warning/50 bg-warning/10 text-warning' : null)}
       onClick={toggleOpen} ref={buttonRef} size="sm" type="button" variant="outline">
       <StethoscopeIcon aria-hidden="true" data-icon="inline-start" />
-      {outOfScope ? t('专病包 · 超出范围', 'Disease packs · out of scope') : <>{t('专病包 ', 'Disease packs ')}<strong>{activeCount}</strong></>}
+      {outOfScope ? t('专病包 · 超出范围', 'Disease packs · out of scope') : <>{t('专病包', 'Disease packs')}{target.kind !== 'outpatient' || activeCount > 0 ? <> <strong>{activeCount}</strong></> : null}</>}
       <ChevronDownIcon aria-hidden="true" className={cn('size-3 transition-transform', open ? 'rotate-180' : null)} />
     </Button>
     {!open ? null : <div aria-label={t('专病包', 'Disease packs')} ref={dialogRef} role="dialog"
@@ -280,6 +309,9 @@ export function DiseasePackPopover({ asOf, canWrite, chipClassName, locale, revi
             <span className="text-muted-foreground">{t(cn, en)}</span>
             <ul className="list-disc pl-4">{items.map(([name, titles]) => <li key={name}>{t(`${name}（${titles.join('、')}要用）`, `${name} (needed for ${titles.join(', ')})`)}</li>)}</ul>
           </div>) : null}
+          {phase === 'active' || phase === 'recognition' ? (relook ? latest.data : baseline.data)?.cards
+            .filter(card => card.packId === entry.packId && card.category === 'longitudinal-comparison' && !card.stale && card.status === 'active')
+            .map(card => <Comparison card={card} key={card.cardId} locale={locale} packTitle={zh ? entry.titleZh : entry.titleEn} />) : null}
           {live && version !== undefined ? <p><span className="text-muted-foreground">{t('知识库 ', 'Knowledge ')}</span>{`${versionLabel} ${version}`}</p> : null}
           {packDiffs.length > 0 ? <ul className="list-disc pl-4">
             {packDiffs.filter(diff => diff.diffStatus !== 'unchanged').map(diff => <li key={diff.cardId}>{`${diffLabels[diff.diffStatus] ?? diff.diffStatus}：${diff.summary}`}</li>)}

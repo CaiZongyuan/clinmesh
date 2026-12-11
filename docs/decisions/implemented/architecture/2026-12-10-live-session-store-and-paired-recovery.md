@@ -6,7 +6,7 @@ Status: implemented
 
 智能体异步运行时与临床权威共用一个 SQLite 文件，会竞争写锁；直接换连接路径又会使单文件备份漏掉会话，并可能在恢复缺件时静默建立空库。顺序生成的双库快照没有跨库原子性，历史会话可能引用主库快照未包含的状态，不能在引用完整性尚未证明时重放模型或工具。
 
-本决策部分取代[原 SQLite 独立连接决策](2026-11-30-pi-durable-sqlite-isolation-and-recovery.md)中 live 同文件的选择；保留其短同步提交、异步串行队列与内存共享驱动语义，并承接[单节点运维提案](../../proposed/architecture/2026-12-06-live-single-node-operations-and-on-prem-ai.md)的会话拆分部分。
+本决策部分取代[原 SQLite 独立连接决策](2026-11-30-pi-durable-sqlite-isolation-and-recovery.md)中 live 同文件的选择；保留其短同步提交、异步串行队列与内存共享驱动语义，并承接[单节点运维提案](../../proposed/architecture/2026-12-06-live-single-node-operations-and-on-prem-ai.md)的会话拆分部分。恢复前提前隔离继续有效；逐会话引用证据、核查通过者放行及不可恢复状态由[会话引用核查决策](2026-12-10-session-clinical-references-and-resume-checks.md)拥有。
 
 ## Decision
 
@@ -25,4 +25,4 @@ Status: implemented
 
 ## Consequences
 
-运维必须保留成套备份与完成标记，停止全部写者后才执行转换或常规恢复。发布失败不会覆盖原来源，也不会让退休权威重新发号；恢复候补和半成品的位置成为人工离线核验依据。现有会话每次 live 启动均待核查，历史任务在 Harness 的可运行扫描中被隔离，原始记录仍保存。Storage 适配依赖当前上游的任务扫描契约，升级上游必须重验全局调度、子任务与显式唤醒边界。此决策不建立灾备号码保证或失联旧节点栅栏；运行步骤见[部署指南](../../../guides/deployment.md#live-会话库与常规恢复)，存储合同见[存储与事务](../../../architecture/storage.md#database-operations)。
+运维必须保留成套备份与完成标记，停止全部写者后才执行转换或常规恢复。发布失败不会覆盖原来源，也不会让退休权威重新发号；恢复候补和半成品的位置成为人工离线核验依据。现有会话每次 live 启动均待核查，历史任务在 Harness 的可运行扫描中被隔离，原始记录仍保存。Storage 适配依赖当前上游的任务扫描契约，升级上游必须重验全局调度、子任务与显式唤醒边界。此决策的常规恢复不建立灾备号码保证或失联旧节点栅栏；显式灾备接管的代次和人工运维前提由[灾备权威接管决策](2026-12-10-registration-authority-disaster-takeover.md)补充。运行步骤见[部署指南](../../../guides/deployment.md#live-会话库与常规恢复)，存储合同见[存储与事务](../../../architecture/storage.md#database-operations)。

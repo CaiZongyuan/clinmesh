@@ -618,24 +618,211 @@ function report(label: string, result: string): void {
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `- ${label}：${result}\n`)
 }
 
+interface AptSystem {
+  platform: string
+  readFile(path: string): string
+  sourceFiles(): string[]
+  run(command: string, args: string[], input?: string): void
+}
+
+const aptSystem: AptSystem = {
+  platform: process.platform,
+  readFile: path => readFileSync(path, 'utf8'),
+  sourceFiles: () => [
+    ...(existsSync('/etc/apt/sources.list') ? ['/etc/apt/sources.list'] : []),
+    ...(!existsSync('/etc/apt/sources.list.d') ? [] : readdirSync('/etc/apt/sources.list.d')
+      .filter(name => /^[\w.-]+\.(list|sources)$/.test(name)).map(name => `/etc/apt/sources.list.d/${name}`)),
+  ],
+  run: (command, args, input) => { execFileSync(command, args, { input, stdio: ['pipe', 'inherit', 'inherit'] }) },
+}
+
+function isUbuntuArchive(uri: string, system: AptSystem): boolean {
+  const mirrorList = /^(?:mirror\+)?file:(\/etc\/apt\/[\w./-]+)$/.exec(uri)
+  if (mirrorList) {
+    try {
+      return system.readFile(mirrorList[1]!).split('\n').some(line =>
+        /^https?:\/\//.test(line.trim()) && isUbuntuArchive(line.trim().split(/\s+/)[0]!, system))
+    } catch { return false }
+  }
+  try {
+    const url = new URL(uri)
+    return ['http:', 'https:', 'mirror+http:', 'mirror+https:'].includes(url.protocol)
+      && /^(?:([\w-]+\.)?archive|security|ports)\.ubuntu\.com$/.test(url.hostname)
+      && /^\/ubuntu(?:-ports)?\/?$/.test(url.pathname)
+  } catch { return false }
+}
+
+function deb822Fields(paragraph: string): Map<string, string> {
+  const fields = new Map<string, string>()
+  let key = ''
+  for (const line of paragraph.replace(/#.*$/gm, '').split('\n')) {
+    const field = /^([\w-]+):\s*(.*)$/.exec(line)
+    if (field) {
+      key = field[1]!.toLowerCase()
+      fields.set(key, field[2]!)
+    } else if (/^\s+\S/.test(line) && key) fields.set(key, `${fields.get(key)} ${line.trim()}`)
+  }
+  return fields
+}
+
+function disabledUbuntuMirrorlistSources(codename: string, system: AptSystem): Array<{ path: string; content: string }> {
+  const unavailable = (uri: string) => {
+    const mirrorList = /^(?:mirror\+)?file:(\/etc\/apt\/[\w./-]+)$/.exec(uri)
+    if (!mirrorList) return false
+    try { return !system.readFile(mirrorList[1]!).replace(/#.*$/gm, '').trim() }
+    catch { return true }
+  }
+  const brokenUbuntuEntry = (uris: string[], suites: string[], components: string[], signedBy: string) => {
+    const ubuntu = signedBy ? signedBy.split(/\s+/).includes('/usr/share/keyrings/ubuntu-archive-keyring.gpg')
+      : suites.every(suite => [codename, `${codename}-updates`, `${codename}-security`, `${codename}-backports`].includes(suite))
+        && (suites.some(suite => suite !== codename) || components.some(component => ['universe', 'restricted', 'multiverse'].includes(component)))
+    return ubuntu && uris.some(unavailable) && uris.every(uri => unavailable(uri) || isUbuntuArchive(uri, system))
+  }
+  return system.sourceFiles().flatMap(path => {
+    const original = system.readFile(path)
+    const content = path.endsWith('.list') ? original.replace(/^.*$/gm, line => {
+      const entry = /^\s*deb(?:-src)?\s+(?:\[([^\]]*)\]\s+)?(\S+)\s+(\S+)\s+(.+)$/.exec(line.replace(/#.*$/, ''))
+      if (!entry) return line
+      const signedBy = /(?:^|\s)signed-by=(\S+)/i.exec(entry[1] ?? '')?.[1] ?? ''
+      return brokenUbuntuEntry([entry[2]!], [entry[3]!], entry[4]!.trim().split(/\s+/), signedBy) ? `# ${line}` : line
+    }) : original.split(/(\n[\t ]*\n)/).map(paragraph => {
+      const fields = deb822Fields(paragraph)
+      const values = (name: string) => (fields.get(name) ?? '').trim().split(/\s+/)
+      if (fields.get('enabled')?.trim().toLowerCase() === 'no'
+        || !values('types').some(type => ['deb', 'deb-src'].includes(type))
+        || !brokenUbuntuEntry(values('uris'), values('suites'), values('components'), fields.get('signed-by')?.trim() ?? '')) return paragraph
+      return /^Enabled:/im.test(paragraph)
+        ? paragraph.replace(/^Enabled:[^\n]*(?:\n[\t ]+[^\n]*)*/im, 'Enabled: no')
+        : paragraph.replace(/^(?:[\t ]*\n)*/, '$&Enabled: no\n')
+    }).join('')
+    return content === original ? [] : [{ path, content }]
+  })
+}
+
+function hasUbuntuAptSources(codename: string, system: AptSystem): boolean {
+  const coverage = new Set<string>()
+  const add = (uris: string[], suites: string[], components: string[]) => {
+    if (!uris.some(uri => isUbuntuArchive(uri, system))) return
+    for (const suite of suites) for (const component of components) coverage.add(`${suite}/${component}`)
+  }
+  for (const path of system.sourceFiles()) {
+    const content = system.readFile(path).replace(/#.*$/gm, '')
+    if (path.endsWith('.list')) {
+      for (const line of content.split('\n')) {
+        const entry = /^\s*deb\s+(?:\[[^\]]*\]\s+)?(\S+)\s+(\S+)\s+(.+)$/.exec(line)
+        if (entry) add([entry[1]!], [entry[2]!], entry[3]!.trim().split(/\s+/))
+      }
+    } else {
+      for (const paragraph of content.split(/\n\s*\n/)) {
+        const fields = deb822Fields(paragraph)
+        const values = (name: string) => (fields.get(name) ?? '').trim().split(/\s+/)
+        if (fields.get('enabled')?.trim().toLowerCase() !== 'no' && values('types').includes('deb')) {
+          add(values('uris'), values('suites'), values('components'))
+        }
+      }
+    }
+  }
+  return [codename, `${codename}-updates`, `${codename}-security`].every(suite =>
+    ['main', 'universe'].every(component => coverage.has(`${suite}/${component}`)))
+}
+
+export function ensureUbuntuAptSources(refresh = false, system: AptSystem = aptSystem): void {
+  if (system.platform !== 'linux') {
+    console.log('Playwright apt 源自检：非 Linux，跳过')
+    return
+  }
+  const release = new Map(system.readFile('/etc/os-release').split('\n').map(line => {
+    const equals = line.indexOf('=')
+    return [line.slice(0, equals), line.slice(equals + 1).replace(/^(["'])(.*)\1$/, '$2')]
+  }))
+  if (release.get('ID') !== 'ubuntu') {
+    console.log('Playwright apt 源自检：非 Ubuntu，跳过')
+    return
+  }
+  const codename = release.get('VERSION_CODENAME')
+  if (!codename || !/^[a-z][a-z0-9]*$/.test(codename)) throw new Error('无效的 Ubuntu VERSION_CODENAME')
+  const disabledSources = disabledUbuntuMirrorlistSources(codename, system)
+  const complete = hasUbuntuAptSources(codename, system) && disabledSources.length === 0
+  if (complete) {
+    console.log(`Playwright apt 源自检：${codename} 官方 main/universe、updates/security 源齐全，保留现有配置`)
+  } else {
+    console.log(`Playwright apt 源自检：${codename} 官方源缺失或不完整，补齐 deb822 源`)
+    const mirror = ['http://azure.archive.ubuntu.com/ubuntu', 'http://archive.ubuntu.com/ubuntu'].find(uri => {
+      try {
+        system.run('curl', ['--fail', '--silent', '--show-error', '--location', '--connect-timeout', '5',
+          '--max-time', '15', '--output', '/dev/null', `${uri}/dists/${codename}/InRelease`])
+        return true
+      } catch {
+        console.warn(`Playwright apt 源自检：${uri} 不可达，尝试下一镜像`)
+        return false
+      }
+    })
+    if (!mirror) throw new Error('Ubuntu 归档镜像均不可达，停止安装 Playwright 系统依赖')
+    const source = (uri: string, suites: string) => `Types: deb\nURIs: ${uri}\nSuites: ${suites}\nComponents: main universe\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n`
+    for (const { path, content } of disabledSources) {
+      system.run('sudo', ['-n', 'cp', '--backup=numbered', '--', path, `${path}.clinmesh-backup`])
+      system.run('sudo', ['-n', 'tee', path], content)
+      console.log(`Playwright apt 源自检：已备份 ${path} 并停用不可用的 Ubuntu Mirrorlist 条目`)
+    }
+    system.run('sudo', ['-n', 'tee', '/etc/apt/sources.list.d/clinmesh-ubuntu.sources'],
+      `${source(mirror, `${codename} ${codename}-updates ${codename}-backports`)}\n${source('http://security.ubuntu.com/ubuntu', `${codename}-security`)}`)
+    console.log(`Playwright apt 源自检：已补齐 ${mirror} 与 security.ubuntu.com（${codename}）`)
+  }
+  if (!complete || refresh) {
+    console.log('Playwright apt 源自检：刷新 apt 索引')
+    system.run('sudo', ['-n', 'apt-get', 'update'])
+  }
+}
+
+function isPlaywrightInstallation(args: readonly string[]): boolean {
+  return [PLAYWRIGHT_INSTALL_ARGS, PLAYWRIGHT_INSTALL_DEPS_ARGS].some(installArgs =>
+    args.length === installArgs.length && installArgs.every((part, index) => args[index] === part))
+}
+
 async function execute(args: string[]): Promise<void> {
   const { default: spawn } = await import('cross-spawn')
-  const result = spawn.sync('pnpm', args, { stdio: 'inherit' })
-  if (result.error || result.status !== 0) throw new Error(`pnpm ${args.join(' ')} 未通过`)
+  const installation = isPlaywrightInstallation(args)
+  if (!installation) {
+    const result = spawn.sync('pnpm', args, { stdio: 'inherit' })
+    if (result.error || result.status !== 0) throw new Error(`pnpm ${args.join(' ')} 未通过`)
+    return
+  }
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn('pnpm', args, { stdio: ['inherit', 'pipe', 'pipe'], env: { ...process.env, LC_ALL: 'C' } })
+    let missingPackage = false
+    for (const [stream, output] of [[child.stdout, process.stdout], [child.stderr, process.stderr]] as const) {
+      let tail = ''
+      stream?.on('data', (chunk: Buffer) => {
+        output.write(chunk)
+        tail += chunk.toString()
+        missingPackage ||= /Unable to locate package/i.test(tail)
+        tail = tail.slice(-256)
+      })
+    }
+    child.on('error', reject)
+    child.on('close', code => {
+      if (code === 0) resolve()
+      else reject(new Error(`pnpm ${args.join(' ')} 未通过（退出码 ${code}）${missingPackage ? '：Unable to locate package' : ''}`))
+    })
+  })
 }
 
 export async function executeCiCommand(
   args: string[],
   run: (args: string[]) => Promise<void> = execute,
   wait: (milliseconds: number) => Promise<unknown> = delay,
+  preflight: (refresh?: boolean) => void = ensureUbuntuAptSources,
 ): Promise<void> {
-  const isInstallation = [PLAYWRIGHT_INSTALL_ARGS, PLAYWRIGHT_INSTALL_DEPS_ARGS].some(installArgs =>
-    args.length === installArgs.length && installArgs.every((part, index) => args[index] === part),
-  )
+  const isInstallation = isPlaywrightInstallation(args)
+  if (isInstallation) preflight()
   for (let attempt = 1; ; attempt += 1) {
     try { return await run(args) }
     catch (error) {
       if (!isInstallation || attempt === 3) throw error
+      if (error instanceof Error && /Unable to locate package/i.test(error.message)) {
+        console.warn('Playwright 安装缺少 apt 包，重试前重新自检 Ubuntu 源并刷新索引')
+        preflight(true)
+      }
       console.warn(`Playwright 安装失败（${attempt}/3），10 秒后重试`)
       await wait(10_000)
     }

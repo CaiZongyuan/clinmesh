@@ -7,7 +7,7 @@
 - **包与同步清单**：规则写不出来、数据看不见、指南不在锁定库或需要新目录项时，停下向人说明缺口，由人决定是否另开 Issue 改平台、目录或指南库。包 PR 中平台代码、目录与 `apps/server/src/modules/case-simulation/domain/` 保持零改动。
 - **知识只到试用版**：主张与专题的 `status` 写 `auto-verified`、`reviewerId` 写 `null`，界面显示“试用版 · 未经医生检查，仅用于仿真”。`clinician-reviewed` 与 `published` 需要登记的临床审核人签发，属架构预留，不由开发 Agent 填写。
 - **触发条件直接列编码**：概念映射只有 `approved` 并带审核人时才参与匹配，本流程不产出 `approved` 映射；触发条件、排查项与考卷事实直接写数据中会出现的全部编码，例如同一检验的 LOINC 与本院 WS/T 编码。用药事实以药物概念码（`urn:clinmesh:reference:drug-concept`）记录，同一药物在目录与合成病例中粒度可能不同（如 `CM-DRUG-ATORVASTATIN` 与 `CM-DRUG-ATORVASTATIN-20MG-ORAL-TABLET`），需全部列出。确需概念归并时停下问人。
-- **平台尚不支持的事实**：考卷不写入 `bedside-questionnaire` 事实。规则需要这类事实时，改用能看到的诊断或检验间接表达，并在提示卡与 PR 中写明限制，或停下问人。
+- **床旁风险事实**：考卷通过 `examSuite.riskFactDeclarations` 声明项目、显示名、类型和可选枚举／单位，在病例 `riskFacts` 中写类型化答案与存在态；通用 `facts` 不接收 `bedside-questionnaire`，不通过自然语言、任意 JSON 或 SQL 传入风险值。考场物化为隔离的合成床旁记录，由真实总账和评分器消费，生产临床录入仍遵循原业务合同。
 - 全部病例为合成数据；考卷零模型调用，不运行真实模型。
 
 ## 步骤
@@ -60,22 +60,47 @@
 以最接近的已有包为模板：识别包的 `data/triggers.json`、`data/recognition-card.json`、`data/pre-visit-questions.json` 与 `data/exam-suite.json` 参照 `familial-hypercholesterolemia`，`data/knowledge.json` 参照 `t2dm-renal-care`（`familial-hypercholesterolemia` 没有 `data/knowledge.json`，其 `data/vocabulary.json` 含平台内置的 `approved` 映射，不要照抄）；完整包参照 `coronary-cad` 或 `t2dm-renal-care`。
 
 - `manifest.json`：必须声明 `formatVersion: 2`、`id`、`version`（日期加修订号）、`publisher`、`signingKeyId`（仓内内置官方包填 `null`）、`platformVersionRange`（如 `>=0.1.0 <2.0.0`）、`terminologyDependencies`、`referenceDataDependencies`、`dependencies`、`packType`、`specialty`、`status`（新包写 `draft`）、`supportedTasks`、`titleEn`、`titleZh` 与 `operators`，并按需补充三类声明元数据：`applicability`（适用科室编码 `departmentCodes`、专病门诊号别编码 `specialtyClinicCodes` 与自动生效依据 `autoActivateOn` 下的确诊诊断前缀、已实施专科操作前缀、医院入组标识）、`relations`（与其他包的 `more-specific-than` 或 `composed-of` 关系，禁止指向自身或重复声明；纯鉴别关系不臆造此类关系）与 `exclusiveSlots`（声明本包提供的独占内容：`stages-and-pathway`、`order-sets`、`primary-follow-up-protocol`；其余内容一律视为可叠加）。整包身份由平台基于 `canonicalJson({ manifest, files })` 自动计算 `contentHash`，不再手填 `manifest.fingerprint`。
+- `manifest.comparisons`（可选）：每项声明唯一 `id`、规范化 `itemCode`、展示 `labelZh` 和 `operatorRef: { id, version }`，引用本包已声明且 `outputKind: "comparison"` 的算子。算子仅比较平台已规范化的数值，不重复换算或推断单位；返回 `baseline` / `latest`（事实编号、测量时间、数值）、`itemCode`、共同 `unit` 与 `delta`，无足够时点返回 `unavailable`。宿主校验输出对应实际输入并附加包/版本/哈希及事实版本。展示只描述数值变化，不能用缺少当前主体依据的默认阈值判达标。
 - `checksums.json`：按 `{ "files": [{ "path": "data/...", "sha256": "..." }] }` 登记 `data/*.json` 与已声明 `operators/*.js` 的精确相对路径及 UTF-8 原字节 SHA-256。修改任何数据文件后必须同步更新对应文件的 SHA-256：未列于 `checksums.json` 的散落文件、非法路径或越界脚本以 `PACK_ARCHIVE_REJECTED`（422）拒绝，已登记文件缺失或 SHA-256 不符以 `PACK_SIGNATURE_INVALID`（422）拒绝（完整格式与门禁口径见[临床决策支持与质控](../architecture/clinical-decision-support.md#纯数据专病包格式三层叠覆与受控运行时)）。
 - `data/triggers.json`：触发与不适用人群条件写成 `fact` / `allOf` / `anyOf` / `not` / `sequence` 节点，`itemCodes` 列出第 3 步核对的全部编码；带 `withinDays` 时必须写 `timestampField`。每条触发规则须提供可索引的 `anchors`（精确编码或受控前缀），由规则确定性提取或显式声明；无法提取锚点的通配触发条件会被 schema 拒绝。数据段均按严格 schema 校验（拒绝未定义额外字段），医学自然语言文本中的 `=>`、`function(` 等写法不再触发字符串级代码误拦截。
 - `data/pre-visit-questions.json`：声明面向患者的诊前追问问题（`id`、`conceptCode`、中性问句 `promptZh`、`quickOptions`、`visitKinds` 初诊/复诊适用范围与 `triggerAnchors`）。每条快捷选项映射到 `present | absent | unknown`，且必须包含两个独立的 `unknown` 选项：恰好一个 `unknownKind: "cannot-recall"`（文案明确表达“记不清”）与恰好一个 `unknownKind: "not-tested"`（文案明确表达“没查过”），禁止单选项合并、重复声明或挂在 `present` / `absent` 上；校验器强制拦截问句或快捷选项中出现的本包标题、识别卡病名及本包 `diagnosis` 领域词表节点（展示名与同义词，症状类词表节点允许使用）。
 - `data/follow-up-protocols.json`：声明完整包的随访方案（`Care Protocol`），含 `id`、`version`、`titleZh`、适用阶段 `applicableStageIds`（无论包是否声明阶段均强制校验存在于 `data/stages.json`）、候选随访时点 `candidateTimepoints`（相对计划生效日的 `offsetDays`、前后允许窗口 `windowBeforeDays`/`windowAfterDays` 及按概念编码列出的 `symptom-question` / `measurement` / `medication-adherence` 采集项）、可选派生输入 `derivedInputs`（如由随访血肌酐 `2160-0` 经 `ckd-epi-2021` 派生 eGFR，其 `sourceCollectionConceptCodes` 须在时点采集项中出现）、宣教节点 `educationNodes`、异常分级规则 `abnormalityRules`（每条强制经 `inputSource` 绑定到具体 `collectionItemIds` 或 `derivedInputId` 并核对 `conceptCode` 一致，确定性阈值映射 `urgent-red-flag | same-day-manual | routine`，支持 `discontinuation-inquiry` 表达尚未停药的停药询问）、升级阈值 `escalationThresholds`、退出条件 `exitConditions`、必须面对面的时点 `mandatoryInPersonTimepointIds` 与转介条件 `referralConditions`。
 - `data/summary-blocks.json`：声明门诊摘要积木（`Summary Block`），仅限三类——关键指标与评分（`key-metrics-and-scores`，列出输入概念或平台算子引用并强制声明缺失展示策略 `missingDisplayPolicy`）、多时点趋势（`multi-timepoint-trend`，含概念、时间窗 `windowDays` 与可选 `trendOperatorRef`）与跨期结构化病灶对照（`cross-period-lesion-comparison`，含 `lesionCategory` 与比对属性）。积木只描述临床态势，严格禁止声明建议动作或额外字段。
 - `data/safety-declarations.json`：声明四类安全条目——禁忌（`contraindication`）、禁止动作（`forbidden-action`）、红线阈值（`red-line-threshold`）与数值目标（`numeric-target`）。每条必须携带结构化适用条件 `applicabilityCondition`、包内已有知识主张标识 `citationClaimId` 及与之逐项一致的引文锚点 `anchor`，严禁填写未经包内知识主张引证的临床数值。官方包首期在 `safety-declarations.json` 中只承载数值目标，既有质量收紧、红线与禁忌保留在原位置与原消费方，避免同一事实两处存放。
+- `data/clinical.json`：可选 `actionContexts` 每项仅含平台已登记业务动作 `actionId` 与包上下文键 `contextKey`，禁止额外字段和重复声明。专科风险标签使用 `timing: "action"` 并携带同包已声明的完整 `actionContext`，不能同时声明医嘱草稿药理类别；生命周期标签沿用平台时点。新专科上下文只扩展包数据，业务动作、路由、质控 gate 与写权限仍由平台登记和执行；包启停不能关闭平台硬拦截。
 - `data/recognition-card.json`（识别包）：`suggestedWorkupItems` 每项写明 `purposeZh`，文案区分“规则已看到的事实”与“请医生核实的事项”。
 - `data/knowledge.json`：在 `knowledgeSnapshots` 中写专题与原子主张，`anchor` 与 `references` 填第 2 步的 `sourceId`、`sha256`、`page`、逐字片段与 `locator`（如 `PDF 物理第 9 页`），状态按“边界”一节。`effectiveFrom` 不得晚于运行环境的当前（仿真）时间，否则知识在此之前不生效。
-- `data/exam-suite.json`：每例在包内写 `patient` 与 `facts`（`encounterSlot`、`ageDays`、编码、数值与单位），省略 `sourceCaseId`。至少覆盖正例、反例、不适用人群与一个混杂陷阱（如同一检验因其他原因异常）；至少一个正例写 `expectedKnowledgeClaimValid: true`，让考卷核验知识引用；`passThreshold` 写 `1`。
+- `data/exam-suite.json`：每例在包内写 `patient` 与自含合成 `facts`（`encounterSlot`、`ageDays`、编码、数值与单位），省略 `sourceCaseId`；该编号在制品考卷中仅是来源注记，仓库检查才校验它是否属于固化十例。床旁取值使用同节的 `examSuite.riskFactDeclarations` 与病例 `riskFacts`，见下方类型化风险事实说明。至少覆盖正例、反例、不适用人群与一个混杂陷阱；至少一个正例写 `expectedKnowledgeClaimValid: true`，让考卷核验知识引用；`passThreshold` 写 `1`。有算子时，逐例写 `operatorChecks: [{ operatorId, operatorVersion, params?, expected }]`，`expected` 为完整 `PlatformOperatorResult`，也可明确声明 `unavailable/insufficient-input`。每个声明算子至少被一例覆盖；同名同版本的 `formulaRefs` 不会替代包内代码，代码抛错即失败；`operator-failed` 不能作为预期通过结果。事实先进入隔离库及真实总账，再由宿主过滤后交给沙箱；目前不能物化的事实类别会明确失败，不能靠遗漏输入通过。
 - `operators/*.js`（可选算子模块）：每个算子为脚本形态的单文件模块，在全局定义 `evaluate(inputJson)`（如 `function evaluate(inputJson) { ... }`），接收宿主经严格输入 schema 校验后传入的 `PlatformOperatorInput` JSON 字符串（含 `asOf`、已按白名单过滤的 `facts`、合并校验后的 `params` 及可选 `subject: { ageYears, sex }`），并返回符合声明 `outputKind` 的 `PlatformOperatorResult` JSON 字符串（输入不足以计算时自行返回 `{"kind":"unavailable","reason":"insufficient-input"}`）。算子每次调用运行于全新隔离的 QuickJS-WASM 实例、调用后即销毁，不共享全局状态且必须确定性输出；实例已裁剪 `Date`、`performance`、`Promise`、`Proxy`、`WeakRef`、`eval`、`Function`、`Math.random` 与 `queueMicrotask`，且不注入任何文件、网络、数据库或日志宿主函数。单次调用限额为内存 16 MiB、栈 256 KiB、输入 JSON 上限 1 MiB、确定性指令预算（100 次中断回调）并辅以覆盖冷编译与执行全过程的 50 ms 墙钟兜底（输出不设独立字节上限，由 16 MiB 内存与严格结果 schema 共同约束）。确定性失败（编译失败、缺入口、超出指令预算、内存或栈超限、抛错、输出不合结构或锁校验失败）使该次调用返回 `unavailable`（`operator-failed`）并在进程内禁用该包版本上的该算子、标记包降级；墙钟兜底超时仅在真正连续 3 次时禁用（中间任意成功或 `input-too-large` 等非超时调用均清零计数）；单次输入 JSON 超过 1 MiB（`input-too-large`）只拒绝当次调用返回 `unavailable`（`operator-failed`），不禁用算子也不标记包降级。同一 `id@version` 永久绑定唯一实现 SHA-256，修改算子实现必须递增 `version` 并同步更新 `manifest.json` 与 `checksums.json`，随后使用 `pnpm disease-pack:check <pack-id> --update-operator-lock` 将新版本追加登记至 `data/manifests/disease-pack-operators.lock.json`（不依赖 `.git`，历史锁记录永不修改或删除；门禁合同见[临床决策支持与质控](../architecture/clinical-decision-support.md#纯数据专病包格式三层叠覆与受控运行时)）。
+
+## 类型化考卷风险事实
+
+`examSuite.riskFactDeclarations` 按 `code` 声明项目，每项含 `display` 和 `valueType`：`boolean`、`number`、`enum` 或 `text`。`enum` 必须给出非空且不重复的 `options`，只有 `number` 可声明 `unit`；其他类型禁止携带枚举或单位字段。项目码先按床旁事实合同归一（含已有别名），再做声明匹配及重复校验；同一规范项目不得重复声明，新增专科项目无需修改通用考卷 schema。声明仅定义合成考卷输入，不创建生产临床写能力，也不改变既有评分公式的临床适用范围。
+
+病例 `riskFacts` 每项必须有已声明的 `code`、`presence` 和标量 `value`，可带 `encounterSlot`（`first` 前次就诊，`then` 当前就诊，默认 `then`）、`ageDays`（相对判断时点向前的整日数）及与声明精确一致的数值单位。省略 `ageDays` 时，当前就诊取判断时点，前次就诊取判断时点前五天；显式 `ageDays` 决定事实时点，不改变就诊归属。考场为前后就诊分别关联对应类型的业务主体及临床请求上下文，床旁答案和原风险评分记录共用该主体编号，FHIR 观察与总账保留实际 Encounter 引用；前次答案不会作为当前就诊的风险录入值。同一项目在同一就诊时点不得重复，允许跨就诊或跨时点重复。取值必须匹配声明类型与枚举；布尔 `true` 对应 `present`、`false` 对应 `absent`。枚举和数值的存在态按项目含义显式填写，例如原出血史 `negative` 为 `absent`，次数 0 的临床含义由所属项目确定。
+
+`unknown`（已问但答不清）与 `not-asked`（未问／显式缺值）均必须写 `value: null`，不能写成 `absent`，也不参与评分或阴性触发。未提供的项目不被自动补成阴性；`present` 与 `absent` 必须携带明确标量。未知项目、错误类型、非法枚举、缺失或不匹配单位、额外字段及旧 `riskAssessment` 对象均在包 schema 校验阶段拒绝（`PACK_SCHEMA_INVALID`）；考卷不执行自带 SQL。记录保留声明显示名、原类型、单位、四态、床旁来源与就诊／时间，临床模块自有映射负责把原有风险概念接回现有评分器。
+
+```json
+{
+  "riskFactDeclarations": [
+    { "code": "synthetic-mobility-score", "display": "合成活动评分", "valueType": "number", "unit": "point" }
+  ],
+  "cases": [{
+    "caseId": "synthetic-risk-example",
+    "titleZh": "纯合成类型化风险事实示例",
+    "expectedActive": false,
+    "riskFacts": [{ "code": "synthetic-mobility-score", "presence": "present", "value": 3, "unit": "point", "encounterSlot": "first", "ageDays": 2 }]
+  }],
+  "passThreshold": 1
+}
+```
 
 ## 声明读取端口
 
 下游模块（随访计划、诊前追问、门诊摘要积木及后续选包与仲裁）禁止直接读取注册服务内部状态，必须统一通过 `clinical-evidence` 提供的只读端口 `DiseasePackDeclarationReadPort`（端口令牌 `DISEASE_PACK_DECLARATION_READ_PORT`）消费包声明：
 
-- `getDeclaration(packId, version)`：按包 ID 与精确版本返回深度冻结的不可变 `DiseasePackDeclaration` 快照（含清单、诊前追问、随访方案、摘要积木、安全声明与 `contentHash`）；版本不存在返回 `undefined`。
+- `getDeclaration(packId, version)`：按包 ID 与精确版本返回深度冻结的不可变 `DiseasePackDeclaration` 快照（含清单、动作上下文、诊前追问、随访方案、摘要积木、安全声明与 `contentHash`）；版本不存在返回 `undefined`。
 - `listEnabledDeclarations(context, scope)`：返回指定范围（全院 `hospital` 或科室 `department`）下当前已启用生效包的不可变声明列表（W5-3 启用表落地前按现有激活态筛选，科室范围与全院一致，后续保持端口签名不变）。
 - `findTriggerCandidates({ context, scope, conceptCodes, chiefComplaintText })`：按事实概念码或主诉文本查询命中触发条件锚点的已启用候选包（`{ packId, version, matchedTriggerIds }`），仅用于诊前追加问题与提示、不建立患者绑定；主诉文本严格仅按制品自身词表的 `synonyms` 做确定性匹配（不读医院叠覆词表、不匹配展示名），全路径零模型调用、零数据库写入。
 
@@ -89,7 +114,15 @@ git status -s
 git diff --stat <PR 基线分支>...HEAD
 ```
 
-检查命令不依赖 `.git` 元数据，校验 v2 目录布局、`checksums.json` 中的逐文件 SHA-256 与整包 `contentHash`，以及仓内只追加官方算子版本锁 `data/manifests/disease-pack-operators.lock.json`（修改算子实现未升级版本号或未追加登记即失败；门禁口径见[临床决策支持与质控](../architecture/clinical-decision-support.md#纯数据专病包格式三层叠覆与受控运行时)）。当前平台版本基线中未登记的包须为 `draft`，知识引用须在锁定指南库中且文件指纹一致。随后用临时库运行全部包考卷、7 类公共陷阱与冻结基线。解压的源码包安装依赖后也可运行 `disease-pack:check`。按输出中的 `problems`、`failedCases` 与 `migrationDiffDetails` 修改包，失败原因指向规则本身时回到第 4 步与人确认。
+制品校验可直接使用构建后的离线入口：
+
+```sh
+node apps/server/dist/disease-pack-exam.js <v2目录或tar.gz> 2026-12-10T08:00:00Z
+```
+
+该入口不依赖源码、Git、十例基线或病例原文，实际运行候选版本的全部自含考卷、声明算子及公共陷阱；报告用 `artifacts`、`contentHash`、`gateVersion`、`generatedAt` 绑定证据。`checks` 中仓库审计、官方锁与冻结回归为 `not-run`，冻结差异与既有包回归结论为 `null`。管理员查询可传 `--pack-id`、`--pack-version`、`--pack-dir` 与 `--as-of`，不安装或启用包。缺少必需考场能力、未声明算子预期或算子运行失败均不能放行。住院案例需要 `expectedScoreFormulaIds` 时，当前考场会返回 `EXAM_SCORER_UNAVAILABLE`；声明 `triageVitals` 时，因尚不能为住院主体物化而返回 `EXAM_HARNESS_UNAVAILABLE`；类型化 `riskFacts` 同时支持门诊与住院，经真实总账交给算子。其他案例通过不能抵消能力缺失，即使算子预期为 `insufficient-input` 也不能放行。
+
+`pnpm disease-pack:check <pack-id>` 是独立仓库入口：校验 v2 目录和逐文件 SHA-256、草稿状态、锁定指南引用与只追加官方算子锁（支持 `--update-operator-lock`），实际执行全部包考卷、公共陷阱、源码包 ID 扫描与十例冻结比较。缺源码、缺基线运行能力或出现差异均阻断；它不依赖 `.git`，但需要完整源码和基线，不能用制品报告代替。按输出中的 `problems`、`failedCases` 与 `migrationDiffDetails` 修改包，失败原因指向规则本身时回到第 4 步与人确认。
 
 专病包基线快照以包 ID 登记 v2 `contentHash`，`platformVersion` 必须与 `apps/server/package.json` 的 `version` 一致。检查命令按包 ID 判断是否新增，测试用 v2 加载器核对快照中的内容哈希。平台维护者在平台发版、批准将新包纳入基线或刷新已登记包的内容时更新快照。加包 PR 只提交包目录。见[专病包基线快照](../../data/manifests/disease-pack-baseline.json)。
 
@@ -111,6 +144,23 @@ pnpm_config_verify_deps_before_run=error pnpm --filter @clinmesh/server guidelin
 按[Agent 工程开发](../engineering/agent-development.md)在独立分支提草稿 PR，正文附第 4 步确认的规则表（含原文片段与页码）与第 6 步的检查摘要，交人审查。
 
 完成标准：草稿 PR 已创建，CI 通过。
+
+## 离线作者构建、签名与校验
+
+作者目录沿用 v2 布局。清单 `operators[].entryFile` 指向最终 `operators/*.js`、`*.mjs` 或 `*.cjs`，对应源码可为同名 `.ts` 或清单声明的 JavaScript 文件（两者只能存在一个）；每个文件在顶层声明 `function evaluate(inputJson)`，可使用 TypeScript 类型。三种目标扩展名均按全局脚本转译，保留清单声明的路径。编译器只做离线单文件转译，不执行作者代码，不读取项目编译配置，不解析导入、导出或第三方依赖；包内界面、路由、表、写能力或未声明脚本仍由统一严格 schema 和安全读取器拒绝。构建自动生成算子 SHA-256、文件校验清单、规范化内容哈希及 `tar.gz`，复用 4 MiB / 32 MiB / 512 文件 / 16 MiB 全部上限。源码与生成归档分开放置，输出路径须尚不存在。
+
+外部发布者签名前在清单中填写 `publisher` 与 `signingKeyId`；公钥信任配置按[部署指南](deployment.md#专病包受信发布者配置)准备。以下命令在已安装开发依赖的离线作者环境运行，路径使用绝对路径，私钥文件保存在仓库外：
+
+```sh
+pnpm_config_verify_deps_before_run=error pnpm disease-pack:author build --input /author/candidate --output /author/release/unsigned.tar.gz
+pnpm_config_verify_deps_before_run=error pnpm disease-pack:author sign --input /author/release/unsigned.tar.gz --output /author/release/signed.tar.gz --private-key-file /offline-keys/publisher.pk8.pem
+pnpm_config_verify_deps_before_run=error pnpm disease-pack:author verify --input /author/release/signed.tar.gz --trust-file /deployment/public-keys.json
+pnpm_config_verify_deps_before_run=error pnpm disease-pack:author exam --input /author/release/signed.tar.gz --trust-file /deployment/public-keys.json --as-of 2026-12-10T08:00:00Z
+```
+
+签名命令只读取离线 Ed25519 私钥，私钥不写入归档、配置、报告或错误。签名载荷仍是既有规范化 `{ manifest, files: [{ path, sha256 }] }`，历史未声明的可选字段保持缺失；签名文件本身不参与内容哈希。`verify` 与 `exam` 逐字节重新校验制品并使用与服务端相同的只读验签器，密钥编号须与清单一致，签名必须为规范 Base64 的 64 字节 Ed25519 值。轮换密钥按发布者与编号联合选择。签名不符返回 `PACK_SIGNATURE_INVALID`，不受信签名返回 `PACK_PUBLISHER_UNTRUSTED`，不能降级为未签名；没有签名文件时明确报告 `dev-unsigned`，不能解释为受信。`exam` 在验签后调用同一无源码制品考卷及真实沙箱，报告保留逐例结果与零模型调用。
+
+所有命令输出一份 JSON 结构化报告，成功退出 `0`，构建、签名、验签或考卷失败退出 `1`；错误含稳定 `error.code`，不输出底层密钥或文件错误原文。参数、文件 I/O 或私钥格式错误为 `PACK_AUTHOR_COMMAND_FAILED`；配置错误为 `PACK_TRUST_CONFIG_INVALID`。这些命令不登记版本或启用包，制品考卷通过也不代表安装成功。作者编译、签名与仓库源码审计不进入服务端生产运行时，生产仅携带只读验签和制品考卷组件。
 
 ## 医院内网启用（人工确认）
 

@@ -136,11 +136,11 @@ export function InlineDraftFieldWrapper({
   locale,
   disabled = false,
   pending = false,
-  allowAppend = true,
   onAdoptFill,
   onDismissDraft,
   onReplaceWithSuggestion,
   onAppendSuggestion,
+  allowAppend = true,
   children,
 }: {
   readonly fieldPath: string
@@ -149,10 +149,10 @@ export function InlineDraftFieldWrapper({
   readonly locale: WorkspaceLocale
   readonly disabled?: boolean | undefined
   readonly pending?: boolean | undefined
-  readonly allowAppend?: boolean | undefined
   readonly onAdoptFill: (draft: ChangesetAgentDraftEntry, confirmStale: boolean) => void
   readonly onDismissDraft: (draftId: string) => void
   readonly onReplaceWithSuggestion: (draft: ChangesetAgentDraftEntry, nextValue: string) => void
+  readonly allowAppend?: boolean | undefined
   readonly onAppendSuggestion: (draft: ChangesetAgentDraftEntry, nextValue: string) => void
   readonly children: ReactNode
 }): React.JSX.Element {

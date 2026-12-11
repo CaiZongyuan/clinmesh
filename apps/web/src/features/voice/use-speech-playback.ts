@@ -1,11 +1,11 @@
-import type { SambertVoiceId, VoiceTtsProvider } from '@clinmesh/contracts/voice'
+import type { VoiceConfigResponse, VoiceId, VoiceTtsProvider } from '@clinmesh/contracts/voice'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { isModuleDisabledError } from '../../shell/module-availability.ts'
 import { VoiceApiError, splitIntoSpeechChunks, synthesizeSpeechWav } from './voice-api.ts'
 import { readVoiceSettings } from './voice-settings-storage.ts'
 
 export interface SpeakOptions {
-  voice?: SambertVoiceId | undefined
+  voice?: VoiceId | undefined
   patientGender?: string | undefined
   patientBirthDate?: string | undefined
   rate?: number | undefined
@@ -17,6 +17,9 @@ export interface UseSpeechPlaybackOptions {
   locale: 'zh-CN' | 'en-US'
   resetKey?: string | undefined
   policyDisabled?: boolean | undefined
+  browserFallbackAllowed?: boolean | undefined
+  voices?: VoiceConfigResponse['voices'] | undefined
+  ttsOptions?: VoiceConfigResponse['ttsOptions'] | undefined
 }
 
 export interface UseSpeechPlaybackResult {
@@ -61,6 +64,7 @@ function speakWithBrowserSynthesis(
 function playWavBlob(
   blob: Blob,
   audioRef: { current: HTMLAudioElement | null },
+  releasePlaybackRef: { current: (() => void) | null },
   isCancelled: () => boolean,
 ): Promise<void> {
   return new Promise<void>((resolve, reject) => {
@@ -72,7 +76,11 @@ function playWavBlob(
     const audio = new Audio(url)
     audioRef.current = audio
 
+    let released = false
     const cleanup = () => {
+      if (released) return
+      released = true
+      if (releasePlaybackRef.current === release) releasePlaybackRef.current = null
       if (audioRef.current === audio) audioRef.current = null
       audio.onended = null
       audio.onerror = null
@@ -80,6 +88,8 @@ function playWavBlob(
       URL.revokeObjectURL(url)
     }
 
+    const release = () => { cleanup(); resolve() }
+    releasePlaybackRef.current = release
     audio.onended = () => {
       cleanup()
       resolve()
@@ -108,6 +118,8 @@ export function useSpeechPlayback(options: UseSpeechPlaybackOptions): UseSpeechP
   const [speakingId, setSpeakingId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
+  const configRef = useRef(options)
+  configRef.current = options
   const ttsProviderRef = useRef(options.ttsProvider)
   const localeRef = useRef(options.locale)
   const policyDisabledRef = useRef(options.policyDisabled === true)
@@ -116,12 +128,15 @@ export function useSpeechPlayback(options: UseSpeechPlaybackOptions): UseSpeechP
   useEffect(() => { localeRef.current = options.locale }, [options.locale])
 
   const generationRef = useRef(0)
+  const browserPlaybackGenerationRef = useRef<number | null>(null)
   const speakingIdRef = useRef<string | null>(null)
   const abortControllerRef = useRef<AbortController | null>(null)
   const audioRef = useRef<HTMLAudioElement | null>(null)
+  const releasePlaybackRef = useRef<(() => void) | null>(null)
 
   const interrupt = useCallback(() => {
     generationRef.current += 1
+    browserPlaybackGenerationRef.current = null
     if (abortControllerRef.current !== null) {
       abortControllerRef.current.abort()
       abortControllerRef.current = null
@@ -133,6 +148,7 @@ export function useSpeechPlayback(options: UseSpeechPlaybackOptions): UseSpeechP
       } catch { /* ignore */ }
       audioRef.current = null
     }
+    releasePlaybackRef.current?.()
     if (typeof window !== 'undefined' && typeof window.speechSynthesis !== 'undefined') {
       try { window.speechSynthesis.cancel() } catch { /* ignore */ }
     }
@@ -149,6 +165,12 @@ export function useSpeechPlayback(options: UseSpeechPlaybackOptions): UseSpeechP
       )
       return
     }
+    if (ttsProviderRef.current === 'unavailable') {
+      if (!speakOptions?.silentOnUnsupported) {
+        setError(localeRef.current === 'zh-CN' ? '当前没有可用的语音合成服务。' : 'No speech synthesis service is available.')
+      }
+      return
+    }
     const chunks = splitIntoSpeechChunks(text)
     if (chunks.length === 0) return
 
@@ -163,32 +185,41 @@ export function useSpeechPlayback(options: UseSpeechPlaybackOptions): UseSpeechP
     setError(null)
 
     const settings = readVoiceSettings()
-    const resolvedVoice = speakOptions?.voice
+    const preferredVoice = speakOptions?.voice
       ?? (settings.preferredVoice !== 'auto' ? settings.preferredVoice : undefined)
+    const resolvedVoice = configRef.current.voices?.some(voice => voice.id === preferredVoice) ? preferredVoice : undefined
     const resolvedRate = speakOptions?.rate ?? settings.speechRate
 
     const runWebSpeechChunks = async (startIndex: number) => {
+      if (!(configRef.current.browserFallbackAllowed ?? ttsProviderRef.current === 'web-speech')) return
       const browserSpeechUnsupported = typeof window === 'undefined'
         || typeof window.speechSynthesis === 'undefined'
         || typeof SpeechSynthesisUtterance === 'undefined'
       if (browserSpeechUnsupported && speakOptions?.silentOnUnsupported) {
         return
       }
-      for (let i = startIndex; i < chunks.length; i += 1) {
-        if (isCancelled()) return
-        await speakWithBrowserSynthesis(chunks[i]!, localeRef.current, resolvedRate, isCancelled)
+      browserPlaybackGenerationRef.current = myGen
+      try {
+        for (let i = startIndex; i < chunks.length; i += 1) {
+          if (isCancelled()) return
+          await speakWithBrowserSynthesis(chunks[i]!, localeRef.current, resolvedRate, isCancelled)
+        }
+      } finally {
+        if (browserPlaybackGenerationRef.current === myGen) browserPlaybackGenerationRef.current = null
       }
     }
 
     try {
-      if (ttsProviderRef.current === 'sambert') {
+      if (ttsProviderRef.current === 'server') {
         const fetchChunk = (chunkText: string) => synthesizeSpeechWav(
           {
             text: chunkText,
             ...(resolvedVoice === undefined ? {} : { voice: resolvedVoice }),
-            ...(speakOptions?.patientGender === undefined ? {} : { patientGender: speakOptions.patientGender }),
-            ...(speakOptions?.patientBirthDate === undefined ? {} : { patientBirthDate: speakOptions.patientBirthDate }),
-            ...(resolvedRate === 1 ? {} : { rate: resolvedRate }),
+            ...(configRef.current.ttsOptions?.includes('patient-demographics') ? {
+              ...(speakOptions?.patientGender === undefined ? {} : { patientGender: speakOptions.patientGender }),
+              ...(speakOptions?.patientBirthDate === undefined ? {} : { patientBirthDate: speakOptions.patientBirthDate }),
+            } : {}),
+            ...(resolvedRate === 1 || !configRef.current.ttsOptions?.includes('rate') ? {} : { rate: resolvedRate }),
           },
           abortController.signal,
           settings,
@@ -217,7 +248,8 @@ export function useSpeechPlayback(options: UseSpeechPlaybackOptions): UseSpeechP
           if (isCancelled()) return
           // Prefetch the next sentence chunk while the current WAV plays for seamless transitions.
           pendingBlobPromise = i + 1 < chunks.length ? fetchChunk(chunks[i + 1]!) : null
-          await playWavBlob(wavBlob, audioRef, isCancelled)
+          void pendingBlobPromise?.catch(() => undefined)
+          await playWavBlob(wavBlob, audioRef, releasePlaybackRef, isCancelled)
         }
       } else {
         await runWebSpeechChunks(0)
@@ -228,6 +260,7 @@ export function useSpeechPlayback(options: UseSpeechPlaybackOptions): UseSpeechP
         setError(message)
       }
     } finally {
+      abortController.abort()
       if (!isCancelled()) {
         abortControllerRef.current = null
         speakingIdRef.current = null
@@ -246,10 +279,11 @@ export function useSpeechPlayback(options: UseSpeechPlaybackOptions): UseSpeechP
 
   useEffect(() => {
     policyDisabledRef.current = options.policyDisabled === true
-    if (options.policyDisabled) {
+    if (options.policyDisabled || options.ttsProvider === 'unavailable'
+      || (browserPlaybackGenerationRef.current !== null && options.browserFallbackAllowed === false)) {
       interrupt()
     }
-  }, [options.policyDisabled, interrupt])
+  }, [options.policyDisabled, options.ttsProvider, options.browserFallbackAllowed, interrupt])
 
   useEffect(() => {
     interrupt()

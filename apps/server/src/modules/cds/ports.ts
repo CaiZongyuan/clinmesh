@@ -5,7 +5,7 @@ import type {
 import type {
   ClinicalPromptBundle,
   ClinicalPromptCard,
-  clinicalPromptDismissBodySchema,
+  clinicalPromptDismissReplayBodySchema,
 } from '@clinmesh/contracts/clinical-prompt-cards'
 import type {
   ClinicalOverrideInput,
@@ -756,17 +756,17 @@ export interface CdsPort {
   ): Promise<ClinicalPromptBundle>
   dismissOutpatientClinicalPrompt(
     context: ActorContext,
-    input: z.infer<typeof clinicalPromptDismissBodySchema> & { cardId: string; caseId: string },
+    input: z.infer<typeof clinicalPromptDismissReplayBodySchema> & { cardId: string; caseId: string },
     idempotencyKey: string,
   ): CommandResponse<ClinicalPromptCard>
   readInpatientClinicalPrompts(
     context: ActorContext,
     admissionId: string,
     query: Record<string, string>,
-  ): ClinicalPromptBundle
+  ): Promise<ClinicalPromptBundle>
   dismissInpatientClinicalPrompt(
     context: ActorContext,
-    input: z.infer<typeof clinicalPromptDismissBodySchema> & { admissionId: string; cardId: string },
+    input: z.infer<typeof clinicalPromptDismissReplayBodySchema> & { admissionId: string; cardId: string },
     idempotencyKey: string,
   ): CommandResponse<ClinicalPromptCard>
 }

@@ -7,6 +7,8 @@ import {
   clinicalQualityReceiptSchema,
   type ClinicalOverrideInput,
 } from '@clinmesh/contracts/clinical-quality'
+import { clinicalPromptBundleSchema } from '@clinmesh/contracts/clinical-prompt-cards'
+import { diseasePackToggleResponseSchema } from '@clinmesh/contracts/disease-pack'
 import { fhirResourceSchema } from '@clinmesh/contracts/fhir'
 import {
   apiErrorSchema,
@@ -352,29 +354,28 @@ describe('Two-tier clinical quality gates HTTP integration', () => {
     })
     expect((await fixture.read('doctor', `/api/his/v1/doctor/cases/${renalVisit.caseId}`, doctorCaseDetailSchema)).medicationConclusion?.prescription).toBeUndefined()
 
-    // Also verify confirmPreparation rejects without clinicalOverride when RENAL_CREATININE_MISSING is active
-    const prepBlocked = await fixture.request(
+    const dapaMissingDraft = await saveOutpatientPrescriptionDraft(
+      fixture, renalVisit.encounterId, afterDiag.encounter.versionId,
+      [{ catalogItemId: 'medication-dapagliflozin', doseText: '10 mg', frequencyCode: 'QD', courseDays: 7, quantity: 1 }],
+      savedMetformin.data.draftVersion,
+    )
+    const dapaMissingCreatinine = await fixture.request(
       'doctor',
-      `/api/his/v1/doctor/cases/${renalVisit.caseId}/recommendations/prescription/actions/confirm`,
-      {
-        expectedDraftVersion: savedMetformin.data.draftVersion,
-        resolveExistingDraft: true,
-        selections: [{
-          kind: 'prescription',
-          source: 'manual',
-          catalogItemId: 'medication-dapagliflozin',
-          doseText: '10 mg',
-          frequencyCode: 'QD',
-          routeCode: 'PO',
-          courseDays: 7,
-          quantity: 1,
-        }],
-      },
+      `/api/his/v1/encounters/${renalVisit.encounterId}/prescription/actions/issue`,
+      { expectedDraftVersion: dapaMissingDraft.data.draftVersion },
       randomUUID(),
       { [`Encounter/${renalVisit.encounterId}`]: afterDiag.encounter.versionId },
     )
-    expect(prepBlocked.status).toBe(409)
-    expect(apiErrorSchema.parse(await prepBlocked.json()).error.code).toBe('CLINICAL_QUALITY_ALERT')
+    expect(dapaMissingCreatinine.status).toBe(409)
+    expect(apiErrorSchema.parse(await dapaMissingCreatinine.json()).error).toMatchObject({
+      code: 'CLINICAL_QUALITY_ALERT',
+      clinicalQuality: { alerts: [expect.objectContaining({ code: 'RENAL_CREATININE_MISSING', catalogItemId: 'medication-dapagliflozin' })] },
+    })
+    const restoredMetformin = await saveOutpatientPrescriptionDraft(
+      fixture, renalVisit.encounterId, afterDiag.encounter.versionId,
+      [{ catalogItemId: 'medication-metformin', courseDays: 7, doseText: '500mg', frequencyCode: 'BID', quantity: 14 }],
+      dapaMissingDraft.data.draftVersion,
+    )
 
     // Now insert formal serum creatinine = 3.4 mg/dL (proven eGFR < 30 mL/min/1.73m2) -> flips to Tier-1 RED LINE!
     insertSerumCreatinineReport(fixture, {
@@ -402,7 +403,7 @@ describe('Two-tier clinical quality gates HTTP integration', () => {
     const redLineRes = await fixture.request(
       'doctor',
       `/api/his/v1/encounters/${renalVisit.encounterId}/prescription/actions/issue`,
-      { clinicalOverride: redLineOverrideAttempt, expectedDraftVersion: savedMetformin.data.draftVersion },
+      { clinicalOverride: redLineOverrideAttempt, expectedDraftVersion: restoredMetformin.data.draftVersion },
       randomUUID(),
       { [`Encounter/${renalVisit.encounterId}`]: afterDiag.encounter.versionId },
     )
@@ -414,25 +415,15 @@ describe('Two-tier clinical quality gates HTTP integration', () => {
       },
     })
 
-    // Dapagliflozin via confirmPreparation is also hard-blocked with 409 CLINICAL_QUALITY_RED_LINE even with override!
+    const dapaDraft = await saveOutpatientPrescriptionDraft(
+      fixture, renalVisit.encounterId, afterDiag.encounter.versionId,
+      [{ catalogItemId: 'medication-dapagliflozin', doseText: '10 mg', frequencyCode: 'QD', courseDays: 1, quantity: 1 }],
+      restoredMetformin.data.draftVersion,
+    )
     const dapaRedLineRes = await fixture.request(
       'doctor',
-      `/api/his/v1/doctor/cases/${renalVisit.caseId}/recommendations/prescription/actions/confirm`,
-      {
-        clinicalOverride: redLineOverrideAttempt,
-        expectedDraftVersion: savedMetformin.data.draftVersion,
-        resolveExistingDraft: true,
-        selections: [{
-          kind: 'prescription',
-          source: 'manual',
-          catalogItemId: 'medication-dapagliflozin',
-          doseText: '10 mg',
-          frequencyCode: 'QD',
-          routeCode: 'PO',
-          courseDays: 1,
-          quantity: 1,
-        }],
-      },
+      `/api/his/v1/encounters/${renalVisit.encounterId}/prescription/actions/issue`,
+      { clinicalOverride: redLineOverrideAttempt, expectedDraftVersion: dapaDraft.data.draftVersion },
       randomUUID(),
       { [`Encounter/${renalVisit.encounterId}`]: afterDiag.encounter.versionId },
     )
@@ -454,7 +445,7 @@ describe('Two-tier clinical quality gates HTTP integration', () => {
       renalVisit.encounterId,
       afterDiag.encounter.versionId,
       [{ catalogItemId: 'medication-pci-atorvastatin', courseDays: 1, doseText: '20 mg', frequencyCode: 'QN', quantity: 1 }],
-      savedMetformin.data.draftVersion,
+      dapaDraft.data.draftVersion,
     )
     const preflightRedLines = await fixture.read(
       'doctor',
@@ -641,25 +632,16 @@ describe('Two-tier clinical quality gates HTTP integration', () => {
       { catalogItemId: 'diagnosis-acute-upper-respiratory-infection', role: 'primary' },
     ])
     const prepAbxAfterDiag = await fixture.read('doctor', `/api/his/v1/doctor/cases/${prepAbxVisit.caseId}`, doctorCaseDetailSchema)
+    const prepAbxDraft = await saveOutpatientPrescriptionDraft(
+      fixture, prepAbxVisit.encounterId, prepAbxAfterDiag.encounter.versionId,
+      [{ catalogItemId: 'medication-amoxicillin', doseText: '500 mg', frequencyCode: 'TID', courseDays: 1, quantity: 1 }],
+    )
     const prepAbxConfirmed = await parsePciResponse(
-      z.object({ auditId: z.string(), clinicalQuality: clinicalQualityReceiptSchema }).loose(),
+      issuePrescriptionResponseSchema,
       await fixture.request(
         'doctor',
-        `/api/his/v1/doctor/cases/${prepAbxVisit.caseId}/recommendations/prescription/actions/confirm`,
-        {
-          clinicalOverride: abxOverride,
-          expectedDraftVersion: 0,
-          selections: [{
-            kind: 'prescription',
-            source: 'manual',
-            catalogItemId: 'medication-amoxicillin',
-            doseText: '500 mg',
-            frequencyCode: 'TID',
-            routeCode: 'PO',
-            courseDays: 1,
-            quantity: 1,
-          }],
-        },
+        `/api/his/v1/encounters/${prepAbxVisit.encounterId}/prescription/actions/issue`,
+        { clinicalOverride: abxOverride, expectedDraftVersion: prepAbxDraft.data.draftVersion },
         randomUUID(),
         { [`Encounter/${prepAbxVisit.encounterId}`]: prepAbxAfterDiag.encounter.versionId },
       ),
@@ -668,9 +650,9 @@ describe('Two-tier clinical quality gates HTTP integration', () => {
       auditId: prepAbxConfirmed.auditId,
       epoch: scenario.epoch,
       gate: 'outpatient-prescription',
-      operation: 'doctor.recommendations.confirm',
+      operation: 'encounter.issue-prescription',
       override: abxOverride,
-      overrideId: prepAbxConfirmed.clinicalQuality.overrideId,
+      overrideId: clinicalQualityReceiptSchema.parse(prepAbxConfirmed.clinicalQuality).overrideId,
       workspaceId: scenario.workspaceId,
     })
 
@@ -1118,6 +1100,16 @@ describe('Two-tier clinical quality gates HTTP integration', () => {
 
     const preflightPci = await fixture.read('inpatient-doctor', `${stay.path}/clinical-quality?gate=inpatient-pci-plan`, clinicalQualityCheckSchema)
     expect(preflightPci).toMatchObject({ status: 'alert', alerts: [{ code: 'PCI_NON_ISCHEMIC_LESION', tier: 'alert' }] })
+    const actionContext = { actionId: 'inpatient.pci-selection.confirm', contextKey: 'pci-plan' }
+    const promptPath = `${stay.path}/clinical-prompts?timing=action&actionContext=${encodeURIComponent(JSON.stringify(actionContext))}`
+    const pciPrompts = await fixture.read('inpatient-doctor', promptPath, clinicalPromptBundleSchema)
+    expect(pciPrompts.cards).toContainEqual(expect.objectContaining({
+      timing: 'action', actionContext, cardId: 'pci-plan:quality:PCI_NON_ISCHEMIC_LESION',
+      basedOnFactVersions: expect.arrayContaining([expect.objectContaining({ recordId: scheduledAngio.report_id })]),
+    }))
+    await parsePciResponse(diseasePackToggleResponseSchema, await fixture.request('inpatient-doctor', `${stay.path}/disease-packs/coronary-cad/toggle`, { overrideMode: 'disabled', note: '合成测试：包停用不能放宽 PCI 质控' }))
+    const disabledPrompts = await fixture.read('inpatient-doctor', promptPath, clinicalPromptBundleSchema)
+    expect(disabledPrompts.cards).toContainEqual(expect.objectContaining({ cardId: 'pci-plan:quality:PCI_NON_ISCHEMIC_LESION', timing: 'action', actionContext }))
     const inpatientQueryOverrideRes = await fixture.request('inpatient-doctor', `${stay.path}/clinical-quality?gate=inpatient-pci-plan&admissionId=other-admission`)
     expect(inpatientQueryOverrideRes.status).toBe(400)
 
@@ -1236,6 +1228,7 @@ describe('Two-tier clinical quality gates HTTP integration', () => {
         })],
       },
     })
+    await parsePciResponse(diseasePackToggleResponseSchema, await fixture.request('inpatient-doctor', `${stay.path}/disease-packs/coronary-cad/toggle`, { overrideMode: 'auto', note: '合成测试：恢复自动专病包' }))
     fixture.runtime.database.driver
       .prepare('DELETE FROM inpatient_angiography_report WHERE workspace_id=? AND epoch=? AND report_id=?')
       .run(scenario.workspaceId, scenario.epoch, scheduledAngio2.report_id)

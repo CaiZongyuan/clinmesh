@@ -58,12 +58,12 @@ test('医生原位查看七项完诊清单、定位缺项并明确确认后才�
   await expect(completionBar.getByRole('button', { name: '完诊 5/7', exact: true })).toBeVisible()
   const flow = page.getByRole('list', { name: '办理流程', exact: true })
   await expect(flow.locator('[aria-current="step"]')).toHaveText('接诊')
-  await patient.getByRole('button', { name: '完诊清单 5/7', exact: true }).click()
-  const checklist = patient.getByRole('region', { name: '完诊清单', exact: true })
+  await expect(patient.getByRole('button', { name: /完诊清单/ })).toHaveCount(0)
+  await completionBar.getByRole('button', { name: '完诊 5/7', exact: true }).click()
+  const checklist = page.getByRole('region', { name: '完诊清单', exact: true })
   for (const label of ['主诊断确认', '门诊病历签署', '必需报告查阅', '用药结论记录', '待提交草稿处理', '处置方案', '随访安排']) {
     await expect(checklist.getByText(label, { exact: true })).toBeVisible()
   }
-  await completionBar.getByRole('button', { name: '完诊 5/7', exact: true }).click()
   await expect(page.getByRole('alertdialog')).toHaveCount(0)
   const actions = page.getByRole('region', { name: '完诊操作', exact: true })
   await expect(actions).toContainText('主诊断确认')
@@ -781,9 +781,12 @@ test('长对话悬浮问诊：手动发送文字与语音消息后自动滚动�
     json: {
       sttProvider: 'web-speech',
       ttsProvider: 'web-speech',
-      bailianConfigured: false,
+      sttAvailable: false,
+      ttsAvailable: false,
+      browserFallbackAllowed: true,
+      ttsOptions: [],
       serverTokenConfigured: false,
-      defaultVoice: 'sambert-zhida-v1',
+      defaultVoice: null,
       sampleRate: 16_000,
       voices: [],
     },

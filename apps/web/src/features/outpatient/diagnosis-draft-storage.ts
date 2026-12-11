@@ -71,6 +71,8 @@ export function useDiagnosisComposerDraft(scope: string | undefined, editingId?:
   }
 }
 
+export { draftSchema as legacyDiagnosisDraftSchema, composerStateSchema as legacyDiagnosisComposerSchema }
+
 export function clearDiagnosisPrivateDraftForHydration(scope: string) {
   ensureInvestigationDraftsCleared()
   sessionStorage.removeItem(`${investigationDraftPrefix}diagnosis:v1:${scope}`)

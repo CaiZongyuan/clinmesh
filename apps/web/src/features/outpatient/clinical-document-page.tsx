@@ -1,3 +1,4 @@
+import { ApiClientError } from '../../shell/api-client.ts'
 import type {
   ChangesetAgentDraftEntry,
   ChangesetSignPreviewGroupResult,
@@ -133,8 +134,14 @@ const ALL_DOCUMENT_FIELDS: ReadonlyArray<keyof ClinicalDocumentContent> = [
 const EDIT_DEBOUNCE_MS = 250
 
 interface PendingFieldEdit {
+  readonly revision: number
+  readonly sequence: number
   readonly value: string
   readonly adoptedFromDraftId?: string | undefined
+}
+
+interface LocalFieldEdit extends PendingFieldEdit {
+  readonly savedRevision?: number
 }
 
 export function ClinicalDocumentPage({
@@ -197,21 +204,50 @@ export function ClinicalDocumentPage({
   const measurementDrafts = useMemo(() => extractPhysicalExamMeasurementDrafts(noteGroup), [noteGroup])
   const hasAdoptedNoteContent = noteGroup !== undefined && hasAdoptedGroupContent('clinical-note', noteGroup.payload)
 
-  const [localEdits, setLocalEdits] = useState<Partial<Record<keyof ClinicalDocumentContent, string>>>({})
+  const [localEdits, setLocalEdits] = useState<Partial<Record<keyof ClinicalDocumentContent, LocalFieldEdit>>>({})
   const [editError, setEditError] = useState<Error | null>(null)
   const pendingEditsRef = useRef<Map<keyof ClinicalDocumentContent, PendingFieldEdit>>(new Map())
+  const latestEditsRef = useRef(new Map<keyof ClinicalDocumentContent, PendingFieldEdit>())
+  const editSequenceRef = useRef(0)
+  const saveErrorRef = useRef<Error | null>(null)
+  const conflictErrorRef = useRef<Error | null>(null)
   const debounceTimerRef = useRef<number | undefined>(undefined)
 
   // 切病例时清空本地防抖缓存
   useEffect(() => {
     setLocalEdits({})
     setEditError(null)
+    conflictErrorRef.current = null
+    saveErrorRef.current = null
+    latestEditsRef.current.clear()
     pendingEditsRef.current.clear()
     if (debounceTimerRef.current !== undefined) {
       window.clearTimeout(debounceTimerRef.current)
       debounceTimerRef.current = undefined
     }
   }, [detail.caseId])
+
+  useEffect(() => {
+    const observedRevision = controller?.changeset?.rev
+    if (observedRevision === undefined) return
+    const acknowledgedFields = ALL_DOCUMENT_FIELDS.filter(field => {
+      const entry = localEdits[field]
+      return entry?.savedRevision !== undefined && entry.savedRevision <= observedRevision
+    })
+    if (acknowledgedFields.length === 0) return
+    for (const field of acknowledgedFields) {
+      if (latestEditsRef.current.get(field)?.sequence === localEdits[field]?.sequence) {
+        latestEditsRef.current.delete(field)
+      }
+    }
+    setLocalEdits(previous => {
+      const next = { ...previous }
+      for (const field of acknowledgedFields) {
+        if (next[field] === localEdits[field]) delete next[field]
+      }
+      return next
+    })
+  }, [controller?.changeset?.rev, localEdits])
 
   const baseDocument = useMemo(
     () => latestSignedDocument?.content ?? createWorkingClinicalDocument(detail),
@@ -225,7 +261,7 @@ export function ClinicalDocumentPage({
       const serverValue = noteGroup !== undefined && typeof noteGroup.payload[payloadKey] === 'string'
         ? noteGroup.payload[payloadKey]
         : undefined
-      const localValue = localEdits[field]
+      const localValue = localEdits[field]?.value
       const fieldPath = clinicalDocumentFieldToChangesetPath(field)
       const resolution = resolveScalarFieldDraftState({
         group: noteGroup,
@@ -255,7 +291,12 @@ export function ClinicalDocumentPage({
   const latestSignedRef = useRef(latestSignedDocument)
   latestSignedRef.current = latestSignedDocument
 
-  const flushEdits = useCallback(async (includeInitialBaselineDefaults: boolean): Promise<void> => {
+  const flushEdits = useCallback(async (includeInitialBaselineDefaults: boolean, confirmConflictRetry = false): Promise<void> => {
+    if (saveErrorRef.current !== null && !confirmConflictRetry) throw saveErrorRef.current
+    if (confirmConflictRetry) {
+      conflictErrorRef.current = null
+      saveErrorRef.current = null
+    }
     if (debounceTimerRef.current !== undefined) {
       window.clearTimeout(debounceTimerRef.current)
       debounceTimerRef.current = undefined
@@ -313,19 +354,23 @@ export function ClinicalDocumentPage({
 
     setEditError(null)
     try {
-      await controller.enqueueEdit([
+      const saved = await controller.enqueueEdit([
         {
           groupKind: 'clinical-note',
           action: 'patch',
           operations,
         },
-      ])
+      ], {
+        automatic: !confirmConflictRetry,
+        expectedRev: confirmConflictRetry || snapshot.size === 0 ? controller.changeset?.rev ?? 0 : Math.min(...Array.from(snapshot.values(), entry => entry.revision)),
+      })
+      latestNoteGroupRef.current = findOpenDraftGroup(saved, 'clinical-note')
       setLocalEdits((prev) => {
         const next = { ...prev }
         let changed = false
-        for (const field of flushedFields) {
-          if (!pendingEditsRef.current.has(field) && field in next) {
-            delete next[field]
+        for (const [field, entry] of snapshot) {
+          if (next[field]?.sequence === entry.sequence) {
+            next[field] = { ...entry, savedRevision: saved.rev }
             changed = true
           }
         }
@@ -334,15 +379,14 @@ export function ClinicalDocumentPage({
     } catch (error) {
       // 保存失败时将尚未被更新的待提交字段放回队列，确保失焦或重试不会丢弃未落库输入
       for (const [field, entry] of snapshot.entries()) {
-        if (!pendingEditsRef.current.has(field)) {
+        if (latestEditsRef.current.get(field)?.sequence === entry.sequence && !pendingEditsRef.current.has(field)) {
           pendingEditsRef.current.set(field, entry)
         }
       }
-      setEditError(
-        error instanceof Error
-          ? error
-          : new Error(messages.serviceErrorDescription),
-      )
+      saveErrorRef.current = error instanceof Error ? error : new Error(messages.serviceErrorDescription)
+      if (error instanceof ApiClientError && error.status === 409) conflictErrorRef.current = error
+      setEditError(saveErrorRef.current)
+      throw error
     }
   }, [controller, messages, readOnly])
 
@@ -364,7 +408,7 @@ export function ClinicalDocumentPage({
     }
     debounceTimerRef.current = window.setTimeout(() => {
       debounceTimerRef.current = undefined
-      void flushEdits(false)
+      void flushEdits(false).catch(() => {})
     }, EDIT_DEBOUNCE_MS)
   }, [flushEdits])
 
@@ -373,31 +417,34 @@ export function ClinicalDocumentPage({
     nextValue: string,
     adoptedFromDraftId?: string,
   ) => {
-    setLocalEdits(prev => ({ ...prev, [field]: nextValue }))
     onDocumentChange({ ...latestMergedRef.current, [field]: nextValue })
     const existingPending = pendingEditsRef.current.get(field)
-    pendingEditsRef.current.set(field, {
+    const entry: PendingFieldEdit = {
+      revision: latestEditsRef.current.get(field)?.revision ?? controller?.changeset?.rev ?? 0,
+      sequence: ++editSequenceRef.current,
       value: nextValue,
       adoptedFromDraftId: adoptedFromDraftId ?? existingPending?.adoptedFromDraftId,
-    })
+    }
+    setLocalEdits(prev => ({ ...prev, [field]: entry }))
+    pendingEditsRef.current.set(field, entry)
+    latestEditsRef.current.set(field, entry)
 
     // 若为直接修改助手草稿（视同采纳并锁定）或首次创建病历变更组，立即落库以即时消除淡色并亮起签批栏
     if (adoptedFromDraftId !== undefined || latestNoteGroupRef.current === undefined) {
-      void flushEdits(false)
+      void flushEdits(false).catch(() => {})
     } else {
       scheduleDebouncedFlush()
     }
-  }, [flushEdits, onDocumentChange, scheduleDebouncedFlush])
+  }, [controller, flushEdits, onDocumentChange, scheduleDebouncedFlush])
 
   const handleFieldBlur = useCallback(() => {
     if (pendingEditsRef.current.size > 0) {
-      void flushEdits(false)
+      void flushEdits(false).catch(() => {})
     }
   }, [flushEdits])
 
   const handleAdoptFill = useCallback((draft: ChangesetAgentDraftEntry, confirmStale: boolean) => {
     if (controller === undefined || noteGroup === undefined) return
-    setEditError(null)
     controller.adoptMutation.mutate({
       scope: 'entry',
       groupId: noteGroup.groupId,
@@ -408,7 +455,6 @@ export function ClinicalDocumentPage({
 
   const handleDismissDraft = useCallback((draftId: string) => {
     if (controller === undefined) return
-    setEditError(null)
     controller.dismissMutation.mutate({
       mode: 'entries',
       draftIds: [draftId],
@@ -420,18 +466,21 @@ export function ClinicalDocumentPage({
     draft: ChangesetAgentDraftEntry,
     nextValue: string,
   ) => {
-    setLocalEdits(prev => ({ ...prev, [field]: nextValue }))
     onDocumentChange({ ...latestMergedRef.current, [field]: nextValue })
-    pendingEditsRef.current.set(field, {
+    const entry: PendingFieldEdit = {
+      revision: controller?.changeset?.rev ?? 0,
+      sequence: ++editSequenceRef.current,
       value: nextValue,
       adoptedFromDraftId: draft.draftId,
-    })
-    void flushEdits(false)
-  }, [flushEdits, onDocumentChange])
+    }
+    setLocalEdits(prev => ({ ...prev, [field]: entry }))
+    pendingEditsRef.current.set(field, entry)
+    latestEditsRef.current.set(field, entry)
+    void flushEdits(false).catch(() => {})
+  }, [controller, flushEdits, onDocumentChange])
 
   const handleAdoptAll = useCallback(() => {
     if (controller === undefined || noteGroup === undefined) return
-    setEditError(null)
     controller.adoptMutation.mutate({
       scope: 'section',
       groupId: noteGroup.groupId,
@@ -440,7 +489,6 @@ export function ClinicalDocumentPage({
 
   const handleUndoTurn = useCallback((turnId: string) => {
     if (controller === undefined) return
-    setEditError(null)
     controller.dismissMutation.mutate({
       mode: 'turn',
       turnId,
@@ -449,11 +497,14 @@ export function ClinicalDocumentPage({
 
   const handleDiscardNoteGroup = useCallback(async () => {
     if (controller === undefined) return
-    pendingEditsRef.current.clear()
-    setLocalEdits({})
-    setEditError(null)
     try {
       await controller.enqueueEdit([{ groupKind: 'clinical-note', action: 'discard-group' }])
+      pendingEditsRef.current.clear()
+      latestEditsRef.current.clear()
+      saveErrorRef.current = null
+      conflictErrorRef.current = null
+      setLocalEdits({})
+      setEditError(null)
       if (latestSignedDocument !== undefined) {
         onDocumentChange(latestSignedDocument.content)
       }
@@ -553,10 +604,17 @@ export function ClinicalDocumentPage({
       </div>
 
       {editError === null ? null : (
-        <ErrorAlert
-          message={getWorkspaceErrorMessage(editError, messages)}
-          title={getWorkspaceErrorTitle(editError, messages, messages.operationFailed)}
-        />
+        <div className="flex flex-col gap-2">
+          <ErrorAlert
+            message={conflictErrorRef.current !== null ? (locale === 'zh-CN' ? '其他医生已更新病历，本地输入已保留。请核对已保存内容后重试。' : 'Another clinician updated this record. Review the saved content before retrying your preserved input.') : getWorkspaceErrorMessage(editError, messages)}
+            title={getWorkspaceErrorTitle(editError, messages, messages.operationFailed)}
+          />
+          {conflictErrorRef.current === null ? null : <details className="text-xs"><summary>{locale === 'zh-CN' ? '查看已保存内容' : 'Review saved content'}</summary><dl className="grid gap-1">{ALL_DOCUMENT_FIELDS.flatMap(field => {
+            const value = noteGroup?.payload[CLINICAL_DOCUMENT_TO_NOTE_FIELD[field]]
+            return typeof value !== 'string' ? [] : [<div key={field}><dt className="font-medium">{messages[field]}</dt><dd className="whitespace-pre-wrap">{value}</dd></div>]
+          })}</dl></details>}
+          <Button type="button" size="sm" variant="outline" disabled={controller?.editMutation.isPending} onClick={() => { void flushEdits(true, true).catch(() => {}) }}>{locale === 'zh-CN' ? (conflictErrorRef.current === null ? '重试保存' : '核对后重试保存') : 'Retry save'}</Button>
+        </div>
       )}
 
       {signedDocuments.length > 0 ? (
@@ -568,6 +626,7 @@ export function ClinicalDocumentPage({
             </Alert>
           ) : null}
 
+          {!allowRevision && latestSignedDocument !== undefined ? <div className="rounded-lg border bg-card p-3"><ClinicalDocumentContentView content={latestSignedDocument.content} messages={messages} /></div> : null}
           {!allowRevision || latestSignedDocument === undefined ? null : (
             <div className="flex flex-col gap-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -689,7 +748,7 @@ export function ClinicalDocumentPage({
             </div>
           )}
 
-          <section aria-labelledby="signed-clinical-document-history-heading" className="flex min-w-0 flex-col gap-3 border-t pt-5" key={detail.caseId}>
+          {signedDocuments.length < 2 ? null : <section aria-labelledby="signed-clinical-document-history-heading" className="flex min-w-0 flex-col gap-3 border-t pt-5" key={detail.caseId}>
             <h4 className="text-sm font-semibold" id="signed-clinical-document-history-heading">
               {messages.signedClinicalDocumentHistory}
             </h4>
@@ -729,7 +788,7 @@ export function ClinicalDocumentPage({
                 </li>
               ))}
             </ol>
-          </section>
+          </section>}
         </>
       ) : (
         <form
@@ -895,7 +954,7 @@ function ClinicalRecordEditor({
   content: ClinicalDocumentContent
   disabled: boolean
   idPrefix: string
-  localEdits: Partial<Record<keyof ClinicalDocumentContent, string>>
+  localEdits: Partial<Record<keyof ClinicalDocumentContent, LocalFieldEdit>>
   locale: WorkspaceLocale
   measurementDrafts: ReturnType<typeof extractPhysicalExamMeasurementDrafts>
   messages: ReturnType<typeof getWorkspaceMessages>

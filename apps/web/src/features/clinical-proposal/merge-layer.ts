@@ -4,6 +4,9 @@ import {
   isPhysicalExamFindingFieldPath,
   isPhysicalExamMeasurementFieldPath,
   physicalExamMeasurementItemSchema,
+  proposeClinicalChangesetInputSchema,
+  proposeClinicalChangesetRequestSchema,
+  proposeClinicalChangesetResponseSchema,
   proposeClinicalChangesetDataSchema,
   type ChangesetAgentDraftEntry,
   type ChangesetSignPreviewGroupResult,
@@ -511,15 +514,6 @@ function parseJsonSafe(raw: string | undefined): unknown {
   }
 }
 
-function unwrapProposalArgs(raw: unknown): Record<string, unknown> | undefined {
-  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined
-  const record = raw as Record<string, unknown>
-  if (record.input !== null && typeof record.input === 'object' && !Array.isArray(record.input)) {
-    return record.input as Record<string, unknown>
-  }
-  return record
-}
-
 type DraftBucketKey =
   | 'clinical-note'
   | 'diagnosis-set'
@@ -601,46 +595,28 @@ export function extractProposalReceiptsFromBlocks(
     if (block.type !== 'tool-call' || block.status !== 'done' || block.isError === true) continue
 
     if (block.name === 'clinical_changeset_propose') {
+      const rawArgs = parseJsonSafe(block.argumentsJson)
+      const request = proposeClinicalChangesetRequestSchema.safeParse(rawArgs)
+      const parsedArgs = proposeClinicalChangesetInputSchema.safeParse(request.success ? request.data.input : rawArgs)
+      const rawOutput = parseJsonSafe(block.output)
+      const response = proposeClinicalChangesetResponseSchema.safeParse(rawOutput)
+      const output = proposeClinicalChangesetDataSchema.safeParse(response.success ? response.data.data : rawOutput)
+      if (!parsedArgs.success && !output.success) continue
       draftCallCount += 1
-      const args = unwrapProposalArgs(parseJsonSafe(block.argumentsJson))
-      const proposals = Array.isArray(args?.proposals) ? args.proposals : []
-      const output = unwrapProposalArgs(parseJsonSafe(block.output))
-      const result = proposeClinicalChangesetDataSchema.safeParse(output?.data ?? output)
+      const proposals = parsedArgs.success ? parsedArgs.data.proposals : []
       let countedInBlock = 0
 
-      for (const rawProposal of proposals) {
-        if (rawProposal === null || typeof rawProposal !== 'object' || Array.isArray(rawProposal)) continue
-        const proposal = rawProposal as {
-          readonly groupKind?: unknown
-          readonly investigationKind?: unknown
-          readonly orderAction?: unknown
-          readonly groupId?: unknown
-          readonly entries?: unknown
-        }
-        const groupKind = typeof proposal.groupKind === 'string'
-          ? proposal.groupKind as ClinicalChangesetGroupKind
-          : undefined
-        if (groupKind === undefined) continue
-        const investigationKind = typeof proposal.investigationKind === 'string'
-          ? proposal.investigationKind as ClinicalChangesetInvestigationKind
-          : undefined
-        const entries = Array.isArray(proposal.entries) ? proposal.entries : []
-        const safeEntryCount = entries.filter((entry) => {
-          if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return false
-          const rec = entry as { readonly fieldPath?: unknown; readonly operation?: unknown; readonly value?: unknown }
-          if (typeof rec.fieldPath !== 'string') return false
-          return isAllowedAgentDraftForMerge(groupKind, {
-            fieldPath: rec.fieldPath,
-            kind: rec.operation === 'list-remove' ? 'list-remove' : 'fill',
-            value: rec.value,
-          })
-        }).length
-        const entryCount = Math.max(safeEntryCount, entries.length > 0 ? 0 : 1)
-        if (entryCount <= 0) continue
-        const suppliedGroupId = typeof proposal.groupId === 'string' ? proposal.groupId : undefined
-        const responseGroup = result.success ? result.data.changeset.groups.find(group => suppliedGroupId ? group.groupId === suppliedGroupId : group.groupKind === groupKind && group.orderAction === (proposal.orderAction ?? null) && group.agentDrafts.some(draft => result.data.appliedDraftIds.includes(draft.draftId))) : undefined
-        const groupId = responseGroup?.groupId ?? suppliedGroupId
-        const increment = groupKind === 'inpatient-order' ? 1 : entryCount
+      for (const proposal of proposals) {
+        const { groupKind, investigationKind, entries } = proposal
+        const safeEntryCount = entries.filter(entry => isAllowedAgentDraftForMerge(groupKind, {
+          fieldPath: entry.fieldPath,
+          kind: entry.operation === 'list-remove' ? 'list-remove' : 'fill',
+          value: entry.value,
+        })).length
+        if (safeEntryCount <= 0) continue
+        const responseGroup = output.success ? output.data.changeset.groups.find(group => proposal.groupId ? group.groupId === proposal.groupId : group.groupKind === groupKind && group.orderAction === (proposal.orderAction ?? null) && group.agentDrafts.some(draft => output.data.appliedDraftIds.includes(draft.draftId))) : undefined
+        const groupId = responseGroup?.groupId ?? proposal.groupId
+        const increment = groupKind === 'inpatient-order' ? 1 : safeEntryCount
         countedInBlock += increment
         const bucketKey: DraftBucketKey = groupKind === 'investigation-batch'
           ? `investigation:${investigationKind ?? 'laboratory'}`
@@ -651,9 +627,9 @@ export function extractProposalReceiptsFromBlocks(
         if (groupKind === 'inpatient-order' && groupId) countedOrderGroups.add(groupId)
 
         if (firstDraftTarget === undefined) {
-          const firstEntry = entries.find(
-            entry => entry !== null && typeof entry === 'object' && typeof (entry as { fieldPath?: unknown }).fieldPath === 'string',
-          ) as { readonly fieldPath?: string } | undefined
+          const firstEntry = entries.find(entry => isAllowedAgentDraftForMerge(groupKind, {
+            fieldPath: entry.fieldPath, kind: entry.operation === 'list-remove' ? 'list-remove' : 'fill', value: entry.value,
+          }))
           firstDraftTarget = {
             targetKind: firstEntry?.fieldPath !== undefined ? 'field' : 'section',
             section: groupKind === 'inpatient-order' && proposal.orderAction === 'investigation-issue' ? 'investigations' : mapGroupToTargetSection(groupKind),
@@ -665,14 +641,8 @@ export function extractProposalReceiptsFromBlocks(
         }
       }
 
-      if (countedInBlock === 0) {
-        // 工具输出回退：若参数未完整携带 proposals，尝试从输出 appliedDraftIds 计数
-        const parsedOutput = parseJsonSafe(block.output) as {
-          readonly data?: { readonly appliedDraftIds?: unknown }
-          readonly appliedDraftIds?: unknown
-        } | undefined
-        const applied = parsedOutput?.data?.appliedDraftIds ?? parsedOutput?.appliedDraftIds
-        const fallbackCount = Array.isArray(applied) && applied.length > 0 ? applied.length : 1
+      if (countedInBlock === 0 && !parsedArgs.success && output.success) {
+        const fallbackCount = output.data.appliedDraftIds.length
         bucketCounts.set('clinical-note', (bucketCounts.get('clinical-note') ?? 0) + fallbackCount)
         if (firstDraftTarget === undefined) {
           firstDraftTarget = { targetKind: 'section', section: 'record', groupKind: 'clinical-note' }

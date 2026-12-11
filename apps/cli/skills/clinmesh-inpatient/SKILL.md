@@ -30,7 +30,7 @@ description: ClinMesh 住院登记、诊断、医嘱校对执行、发药给药�
 
 ## CLI 通用入口
 
-住院临床与财务正式提交均以 `hisOperationCatalog` 的 `risk: 'high-risk-write'` 为唯一 `Clinical Risk Tier` 真源（覆盖住院登记/接诊/换床/互换床位、住院证开立、住院诊断确认、医嘱开立/校对/停嘱、发药/给药/护理执行/PRN、手术全链路与耗材/台内药记录及 PCI 选型/术前耗材清单确认、住院检查开立/送检/取消/已阅确认 `inpatient.investigation.acknowledge`、住院护理生命体征 `inpatient.vital-signs.record`、住院专病风险评估 `inpatient.risk-assessment.record`、住院床旁问答录入 `inpatient.bedside-questionnaire.record`、转科全链路、出院/出区/召回/清床/结算、病案提交/审核/归档、DRG 医保核定、费用冲正、全部住院收退款/结算后财务更正以及住院临床事实核实 `inpatient.clinical-fact-verification.record`、专病包手动启停 `inpatient.disease-packs.toggle` 与提示卡忽略 `inpatient.clinical-prompts.dismiss`），且住院全部 `mode: 'command'` 与 `mode: 'draft'` 写操作的 `identities` 均为 `['human']`：human mode CLI 执行任一 `high-risk-write` 命令须传 `--yes`（下方财务示例显式给出 `--yes`）；Agent mode CLI 仅限 `sandbox` 下的 `evaluation` Capability Grant 直接写入并省略 `--yes`（CLI 在发出业务 HTTP 请求前会读取受信上下文中的 `worldMode`、授权清单与 `purpose` 按固定顺序本地预检，世界不开放返回 `OPERATION_WORLD_NOT_ALLOWED`、清单外返回 `OPERATION_NOT_ALLOWED`、身份不符返回 `OPERATION_IDENTITY_NOT_ALLOWED`，均以退出码 `3` 拒绝并不发业务请求；服务端网关同样执行四步拦截，`assist` 授权签发或清单内写操作返回 `403 OPERATION_IDENTITY_NOT_ALLOWED`，清单外调用返回 `403 OPERATION_NOT_ALLOWED`，`evaluation` 令牌在 `live` 世界失效返回 `401 AGENT_TOKEN_INVALID`）；内置 Clinician Assistant 调用 `high-risk-write` 操作会自动 Park 挂起弹出人工确认卡片；可选代码执行默认关闭，管理员开启后仅允许编排只读查询（`mode: 'query'`），所有草稿、预检与写入操作均只允许模型直接调用。草稿保存（`save-*`）、收费/退款/医保预览（含 `inpatient.financial.{payment,refund,insurance}.preview`，`mode: 'preview'`，保留 `identities: ['agent', 'human']`）、费用推演/预留规划（`drg.reservation.*`、`material-estimate.request/cancel`）、术后待办交接、检查重试（`inpatient.investigation.retry`）与 PCI 资料准备保持 `risk: 'write'`（其中 `mode: 'command'` / `mode: 'draft'` 写操作同样仅限 `sandbox` 下的 `evaluation` 授权直接写入）。
+住院临床与财务正式提交均以 `hisOperationCatalog` 的 `risk: 'high-risk-write'` 为唯一 `Clinical Risk Tier` 真源（覆盖住院登记/接诊/换床/互换床位、住院证开立、住院诊断确认、医嘱开立/校对/停嘱、发药/给药/护理执行/PRN、手术全链路与耗材/台内药记录及 PCI 选型/术前耗材清单确认、住院检查开立/送检/取消/已阅确认 `inpatient.investigation.acknowledge`、住院护理生命体征 `inpatient.vital-signs.record`、住院专病风险评估 `inpatient.risk-assessment.record`、住院床旁问答录入 `inpatient.bedside-questionnaire.record`、转科全链路、出院/出区/召回/清床/结算、病案提交/审核/归档、DRG 医保核定、费用冲正、全部住院收退款/结算后财务更正以及专病包手动启停 `inpatient.disease-packs.toggle` 与提示卡忽略 `inpatient.clinical-prompts.dismiss`），且住院全部 `mode: 'command'` 与 `mode: 'draft'` 写操作的 `identities` 均为 `['human']`：human mode CLI 执行任一 `high-risk-write` 命令须传 `--yes`（下方财务示例显式给出 `--yes`）；Agent mode CLI 仅限 `sandbox` 下的 `evaluation` Capability Grant 直接写入并省略 `--yes`（CLI 在发出业务 HTTP 请求前会读取受信上下文中的 `worldMode`、授权清单与 `purpose` 按固定顺序本地预检，世界不开放返回 `OPERATION_WORLD_NOT_ALLOWED`、清单外返回 `OPERATION_NOT_ALLOWED`、身份不符返回 `OPERATION_IDENTITY_NOT_ALLOWED`，均以退出码 `3` 拒绝并不发业务请求；服务端网关同样执行四步拦截，`assist` 授权签发或清单内写操作返回 `403 OPERATION_IDENTITY_NOT_ALLOWED`，清单外调用返回 `403 OPERATION_NOT_ALLOWED`，`evaluation` 令牌在 `live` 世界失效返回 `401 AGENT_TOKEN_INVALID`）；内置 Clinician Assistant 调用 `high-risk-write` 操作会自动 Park 挂起弹出人工确认卡片；可选代码执行默认关闭，管理员开启后仅允许编排只读查询（`mode: 'query'`），所有草稿、预检与写入操作均只允许模型直接调用。草稿保存（`save-*`）、收费/退款/医保预览（含 `inpatient.financial.{payment,refund,insurance}.preview`，`mode: 'preview'`，保留 `identities: ['agent', 'human']`）、费用推演/预留规划（`drg.reservation.*`、`material-estimate.request/cancel`）、术后待办交接、检查重试（`inpatient.investigation.retry`）与 PCI 资料准备保持 `risk: 'write'`（其中 `mode: 'command'` / `mode: 'draft'` 写操作同样仅限 `sandbox` 下的 `evaluation` 授权直接写入）。
 
 ```bash
 clinmesh inpatient catalog
@@ -101,7 +101,7 @@ clinmesh inpatient bedside-questionnaire get --admission-id <admission-id>
 clinmesh inpatient bedside-questionnaire record --input @inpatient-bedside-questionnaire.json --idempotency-key <key>
 clinmesh inpatient clinical-scores --admission-id <admission-id>
 clinmesh inpatient clinical-fact-ledger --admission-id <admission-id> --as-of 2026-08-24T10:00:00+08:00
-clinmesh inpatient clinical-fact-verification record --input @fact-verification.json --idempotency-key <key>
+clinmesh inpatient clinical-fact-verification record --input @fact-verification.json --idempotency-key <key> --yes
 clinmesh inpatient clinical-quality --admission-id <admission-id> --gate inpatient-discharge
 clinmesh inpatient order-set-drafts --admission-id <admission-id> --template-id cin-perioperative-hydration
 clinmesh inpatient order-set-drafts --admission-id <admission-id> --surgery-execution-id <execution-id>
@@ -271,8 +271,26 @@ clinmesh command receipt get --operation-id inpatient.pci-selection.save --idemp
 ```bash
 clinmesh inpatient guideline-topics --admission-id <admission-id> --topic-id contrast-kidney-hydration
 clinmesh inpatient clinical-prompts get --admission-id <admission-id> --timing encounter-open
+clinmesh inpatient clinical-prompts get --input @inpatient-action-prompts.json
 clinmesh inpatient clinical-prompts dismiss --input @inpatient-clinical-prompt-dismiss.json --idempotency-key <key>
 ```
+
+`inpatient-action-prompts.json` 专科动作上下文示例：
+
+```json
+{
+  "admissionId": "synthetic-admission",
+  "timing": "action",
+  "actionContext": {
+    "actionId": "inpatient.pci-selection.confirm",
+    "contextKey": "pci-plan"
+  }
+}
+```
+
+专科提示使用 `timing=action` 与包声明的 `actionContext`（已登记 `actionId` 和精确 `contextKey`），HTTP 查询将该对象编码为 JSON；普通生命周期仍使用 `encounter-open`、`order-draft-select`、`order-sign`、`encounter-complete`、`discharge`、`report-arrived`。未登记动作、错主体、未声明或不匹配上下文返回 `INVALID_INPUT`；上下文不授予写权限。PCI 业务质控 gate 与硬拦截不受包启停影响。忽略动作卡时携带同一上下文；历史卡和审计保留原引用，旧 `pci-plan` 写请求仅可用原幂等键恢复已有回执，不能发起新写入。
+
+`disease-packs list` 的 `comparisons` 与 `clinical-prompts get` 在 `encounter-open` / `report-arrived` 返回的 `longitudinalComparison.operatorResult` 是包声明驱动的通用 `comparison`：核对 `baseline` / `latest` 的数值、测量时间、共同 `unit` 与 `delta`，并保留包/包版本、`contentHash`、算子版本及 `basedOnFactVersions`。无声明、有效时点不足、单位不可比较或算子故障时不产出比较；仅展示数值与变化，不推断目标或达标，不覆盖医生签批目标。
 
 `clinical-prompts dismiss` 支持可选字段 `ruleOutItemId`（按单条排雷清单项忽略并保持父提示卡处于 `active` 状态，需在 `includeDismissed=true` 下查看已忽略项详情）以及乐观并发字段 `expectedAuditId`（已忽略项再次覆盖须传入当前 `auditId`，否则返回 `409`）；`clinical-prompts get` 仅返回拦截审计计数 `blockedAuditCount`（不回传被拦截卡名或详情），低危免检评分卡通过 `skippableItemCodes` 结构化声明可免检项目编码，且 `ruleOutItems` 携带可选声明/条件提示 `noteZh` 及最近一次部分或已完成结果摘要 `latestResult`（含数值、正常/异常与时间）。
 
@@ -955,9 +973,17 @@ clinmesh command receipt get --operation-id inpatient.drg.review.handoff --idemp
 - 住院医生与病区护士（及授权只读智能体）可通过主归属 `clinmesh-doctor` 的 `care-team.list`（`GET /api/his/v1/care-team/assignments`，命令 `clinmesh care-team list --subject-kind inpatient --subject-id <admission-id>`）查询住院主体的照护团队投影记录。
 - 住院按病区单元池共同负责，不提供住院 `care-team.transfer`（`POST /api/his/v1/care-team/actions/transfer`，仅限人类门诊医生用于门诊病例转交，住院医生调用将被 `403 ROLE_NOT_ALLOWED` 拒绝）；跨病区转移继续使用 `inpatient.transfer.*` 流程。
 
+## 无当前就诊的事实采信
+
+住院医生本人可使用主归属 `clinmesh-doctor` 的 `evidence.patient.clinical-fact-verification.record`（`command · high-risk-write`，仅 `human`，需请求级岗位和主体写权限）单独采信未引用事实。输入包含 `patientId`、`subjectKind: patient | care-plan | diagnostic-closure`、`subjectId`、`factId`、`decision`、`expectedSourceVersion` 与可选 `note`；患者主体编号等于患者编号，计划／闭环归属无法解析拒绝（`CLINICAL_FACT_SUBJECT_MISMATCH`），版本漂移拒绝（`CLINICAL_FACT_VERSION_CONFLICT`）。当前住院沿用 `inpatient.clinical-fact-verification.record`；患者级、门诊与住院三个事实采信操作均列入 `HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS`，由医生本人执行；内置助手及全部外部 Agent Grant（包括 `sandbox` `evaluation`）均禁止调用，不能通过审批卡片代为采信。四类自报来源均支持，不以外院标签筛选；未知、未问和非法单位采信后仍不能计算。
+
+医生本人命令：`clinmesh evidence patient clinical-fact-verification record --patient-id <patient-id> --subject-kind patient --subject-id <patient-id> --fact-id <reported-fact-id> --decision verified --expected-source-version 1 --idempotency-key <key> --yes`。回执：`clinmesh command receipt get --operation-id evidence.patient.clinical-fact-verification.record --idempotency-key <key>`。
+
 ## 住院待签批变更与智能体草稿提案（`clinical-changeset.*`）
 
 当部署启用 `clinical-proposal` 模块时，住院医生与委托智能体可通过主归属 `clinmesh-doctor` 的 8 个 `clinical-changeset.*` 操作围绕 `inpatient-order`（步次 5，按 `orderAction` 区分 `issue` 开立、`request-stop` 停嘱与 `investigation-issue` 住院检查开立，每条医嘱独立成组）与 `inpatient-discharge`（步次 6，开立出院医嘱，开立与预演时提示未签批的住院医嘱草稿；患者办理离院时自动丢弃未签批草稿留审计并关闭变更 `discharged`）维护住院待签批变更（仍遵守病区单元池访问裁决、修订号并发控制 `CHANGESET_REV_CONFLICT`、过期草稿确认 `CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED`、体格检查边界 `PHYSICAL_EXAM_SOURCE_NOT_ALLOWED`、预演／签批一致性约束 `CHANGESET_PREVIEW_STALE`、`CHANGESET_EXECUTING`、`CHANGESET_FENCING_LOST`、`CHANGESET_ATTENTION_REQUIRED` 与对账冻结守卫 `CHANGESET_GROUP_RECONCILIATION_FROZEN`）。进程中断残留的执行中内部组会在服务端重启时自动标为 `failed` 并进入 `attention-required`；同病区住院医生可对同事留下的内部失败组执行 `colleague-takeover` 接手，若原医生事务实际已提交则接手自动作废并补记 `committed`。住院耗材预计与 PCI 选型的 2 个既有草稿操作不在旧草稿所有权守卫范围内，保持原有契约不受影响。
+
+草稿可附独立 `reportedFactReferences: [{ factId, sourceReference, sourceVersion }]` 并保留原 `sourceReferences` FHIR 引用；`clinical-changeset.adopt` / `clinical-changeset.edit` 的医生采纳与引用事实采信在同一事务提交，归属或版本失败整次回滚，`confirmStale` 不绕过事实版本校验。仅提出、预览、丢弃不采信；核验审计记录医生本人，不提供智能体采信工具，也不代替外院身份核对放行。
 
 - 读取住院变更：`clinmesh clinical-changeset read --subject-kind inpatient --subject-id <admission-id>`（`clinical-changeset.read`）。
 - 住院智能体提案：`clinmesh clinical-changeset propose --input @inpatient-changeset-propose.json --idempotency-key <key>`（`clinical-changeset.propose`，仅 `agent`）。

@@ -2,15 +2,14 @@ import { registerSignOutCleanup } from '../../shell/sign-out-cleanup.ts'
 import { useEffect, useRef, useState } from 'react'
 import { replaceEqualDeep } from '@tanstack/react-query'
 import { z } from 'zod'
-import { confirmDoctorPreparationResponseSchema, doctorManualInvestigationDraftSchema, doctorPreparationSelectionSchema, doctorRecommendationKindSchema, type DoctorRecommendationKind } from '@clinmesh/contracts/doctor-recommendations'
-import { clinicalOverrideInputSchema } from '@clinmesh/contracts/clinical-quality'
+import { doctorManualInvestigationDraftSchema, doctorPreparationSelectionSchema } from '@clinmesh/contracts/doctor-recommendations'
 import { diagnosisDraftEntrySchema, prescriptionDraftItemSchema } from '@clinmesh/contracts/his'
 import { medicationRouteSchema } from '@clinmesh/contracts/medication-safety'
 import { referenceMedicationProductSchema } from '@clinmesh/contracts/reference-data'
 import { deriveReferenceMedicationRoutes } from '@clinmesh/core/medication-safety'
 import type { OrderSetDraft } from '@clinmesh/contracts/order-set-templates'
-import type { ManualPreparedItem } from './doctor-recommendations.tsx'
-import type { DraftPreferences } from './doctor-preparation-state.tsx'
+import type { PreparationDraft, DraftPreferences } from './doctor-preparation-state.tsx'
+type ManualPreparedItem = { label: string; value: PreparationDraft }
 import { createDraftDiscard } from '../../shell/draft-discard.ts'
 
 export const investigationDraftPrefix = 'clinmesh.outpatient-investigation.'
@@ -168,42 +167,13 @@ export function useInvestigationPreferences(scope: string | undefined) {
     draftPreferencesSchema, { edits: {}, removed: {}, unselected: [], completed: {} })
 }
 
-const confirmationIntentSchema = z.object({
-  state: z.object({ caseId: z.string().min(1), kind: doctorRecommendationKindSchema,
-    encounterId: z.string().min(1), encounterVersion: z.string().regex(/^\d+$/),
-    generation: z.number().int().positive().optional(), inputFingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(),
-  }).strict(),
-  selections: z.array(doctorPreparationSelectionSchema).min(1).max(8), draftVersion: z.number().int().nonnegative(),
-  resolveExistingDraft: z.boolean(), key: z.string().min(8).max(128),
-  clinicalOverride: clinicalOverrideInputSchema.optional(),
-  rows: z.array(z.object({ label: z.string().min(1).max(500), key: z.string(), signature: z.string() }).strict()).min(1).max(8),
-  result: confirmDoctorPreparationResponseSchema.shape.data.optional(),
-}).strict().refine(intent => intent.selections.length === intent.rows.length && intent.selections.every(item => item.kind === intent.state.kind)
-  && (intent.clinicalOverride === undefined || intent.state.kind !== 'diagnosis')
-  && (!intent.selections.some(item => item.source === 'agent') || intent.state.generation !== undefined && intent.state.inputFingerprint !== undefined)
-  && (intent.result === undefined || intent.result.kind === intent.state.kind && (intent.result.caseId === undefined || intent.result.caseId === intent.state.caseId)))
-export type InvestigationConfirmationIntent = z.infer<typeof confirmationIntentSchema>
-export const prepareInvestigationConfirmationIntent = (value: unknown) => confirmationIntentSchema.parse(value)
-export function saveInvestigationConfirmationIntent(scope: string, value: InvestigationConfirmationIntent | null, expectedKey?: string) {
-  try {
-    const key = `${investigationDraftPrefix}confirmation:${scope}`
-    const current = confirmationIntentSchema.nullable().parse(JSON.parse(discard.read(key) ?? 'null'))
-    if (expectedKey === undefined ? current !== null : current?.key !== expectedKey) return false
-    sessionStorage.setItem(key, JSON.stringify(confirmationIntentSchema.nullable().parse(value)))
-    window.dispatchEvent(new Event(storageChanged))
-    return true
-  } catch { return false }
-}
+export { manualItemsSchema as legacyManualInvestigationSchema, examFormSchema as legacyExaminationFormSchema, draftPreferencesSchema as legacyDraftPreferencesSchema }
+
 export function hasStoredInvestigationConfirmation(scope: string) {
   try {
     const raw = discard.read(`${investigationDraftPrefix}confirmation:${scope}`)
     // 只以不存在或本站保存的 null 证明没有原意图；未知或损坏内容均阻止新写入。
     return raw !== null && raw !== 'null'
   } catch { return true }
-}
-export function useInvestigationConfirmationIntent(scope: string | undefined, target: { caseId: string; kind: DoctorRecommendationKind; encounterId: string | undefined }) {
-  return useStoredInvestigationValue(scope === undefined ? undefined : `${confirmationIntentPrefix}${scope}`,
-    confirmationIntentSchema.nullable().refine(value => value === null || value.state.caseId === target.caseId && value.state.kind === target.kind
-      && (target.encounterId === undefined || value.state.encounterId === target.encounterId)), null)
 }
 registerSignOutCleanup(clearInvestigationDrafts)

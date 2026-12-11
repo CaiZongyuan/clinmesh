@@ -1,3 +1,5 @@
+export { applyInpatientOrderSet } from './inpatient-order-set.ts'
+export { InpatientChangesetBoundary, InpatientChangesetRecovery, InpatientChangesetSigning, InpatientDraftFields, inpatientGroupEdit, useInpatientChangeset } from './inpatient-changeset.tsx'
 export {
   acknowledgeClinicalDirective,
   adoptClinicalChangeset,
@@ -12,8 +14,6 @@ export {
   rejectSubjectAgentActionProposal,
   signClinicalChangeset,
 } from './api.ts'
-export { applyInpatientOrderSet } from './inpatient-order-set.ts'
-export { InpatientChangesetBoundary, InpatientChangesetRecovery, InpatientChangesetSigning, InpatientDraftFields, inpatientGroupEdit, useInpatientChangeset } from './inpatient-changeset.tsx'
 export { AssistantProposalReceipt } from './assistant-proposal-receipt.tsx'
 export {
   ChangesetRecoveryPanel,
@@ -31,13 +31,9 @@ export {
   SectionDraftToolbar,
   staleDraftLabel,
 } from './inline-draft-controls.tsx'
-export {
-  clearOutpatientLegacyDrafts,
-  detectOutpatientLegacyDrafts,
-  LegacyDraftMigrationBanner,
-  type LegacyDraftMigrationBannerProps,
-  type LegacyOutpatientDraftDetection,
-} from './legacy-draft-migration-banner.tsx'
+export { ListRowFieldDrafts } from './list-row-field-drafts.tsx'
+export { useClinicalEditRevision } from './use-clinical-edit-revision.ts'
+export { useReferenceMedicationProducts } from './use-reference-medication-products.ts'
 export {
   locateClinicalProposalTarget,
   scrollAndFlashProposalElement,
@@ -81,6 +77,7 @@ export {
 } from './structured-directive-card.tsx'
 export {
   useClinicalChangeset,
+  type ClinicalEditOptions,
   type ClinicalChangesetController,
   type UseClinicalChangesetOptions,
 } from './use-clinical-changeset.ts'

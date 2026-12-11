@@ -528,7 +528,9 @@ describe('手术停续策略与术后医嘱重整前端组件', () => {
     expect(within(dialog).getByText('缺少体重记录，无法按体重核定滴速')).toBeDefined(); expect(s.posts).toHaveLength(0);
     await user.click(within(dialog).getByRole('button', { name: '加入所选术后待签批内容' }));
     await waitFor(() => expect(s.readChangeset()?.groups).toHaveLength(3));
-    await user.click(review); await user.click(within(dialog).getByRole('button', { name: '加入所选术后待签批内容' }));
+    expect(review).toHaveProperty('disabled', true)
+    expect(s.readChangeset()?.groups.some(group => group.payload.kind === 'medication')).toBe(false)
+    await user.click(within(dialog).getByRole('button', { name: '核实后加入：0.9% 氯化钠术后水化' }))
     await waitFor(() => expect(s.readChangeset()?.groups).toHaveLength(4));
     const groups = s.readChangeset()!.groups;
     expect(groups.every(group => group.payload.surgeryExecutionId === pciExecution.id)).toBe(true);

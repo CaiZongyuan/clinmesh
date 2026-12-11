@@ -190,6 +190,75 @@ afterEach(async () => {
 })
 
 describe('outpatient single-track diagnosis workspace', () => {
+  it.each(['saved', 'agent'] as const)('刷新后从精确目录读取 %s 参考诊断的名称与编码，编辑仍指向原行', async source => {
+    const concept = { id: 'reference-dx-remote', code: 'I10.000', display: '目录原发性高血压', domain: 'diagnosis', sourceLocator: 'synthetic', system: 'urn:synthetic:icd', version: '1', status: 'active' }
+    const upstream = globalThis.fetch
+    const reads: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname.endsWith('/reference-catalogs/diagnoses')) {
+        reads.push(url.searchParams.get('conceptId') ?? '')
+        return Response.json({ items: [concept], page: 1, pageSize: 20, total: 1, releaseId: 'synthetic' })
+      }
+      return upstream(input, init)
+    }))
+    const item = { rowId: 'restored-row', catalogItemId: concept.id, role: 'primary' as const, note: '待核实诊断' }
+    const initialChangeset = makeDiagnosisChangeset(source === 'saved' ? { items: [item] } : { agentDrafts: [{
+      draftId: 'remote-draft', turnId: 'turn-remote', fieldPath: 'diagnosis.items[restored-row]', rowId: item.rowId, kind: 'list-add', value: item,
+      proposedByActorId: 'agent-1', proposedByPractitionerRoleId: null, proposedAt: '2026-12-09T10:00:00+08:00', sourceReferences: [], stale: false, staleReason: null, staleDetectedAt: null,
+      precheck: { status: 'passed', cdsEvaluated: false, checkedAt: '2026-12-09T10:00:00+08:00', issues: [] },
+    }] })
+    const recorder = { current: null as OutpatientChangesetTestRecorder | null }
+    render(<DiagnosisPage {...props({ referenceSearch: { ...props().referenceSearch, data: undefined } })} />, { initialChangeset, recorder })
+    expect(await screen.findByText(concept.display)).toBeTruthy()
+    expect(screen.getByText(concept.code)).toBeTruthy()
+    expect(reads).toEqual([concept.id])
+    const user = userEvent.setup()
+    if (source === 'agent') await user.click(screen.getByRole('button', { name: '采纳' }))
+    await user.click(await screen.findByRole('button', { name: `编辑 ${concept.display}` }))
+    const dialog = within(screen.getByRole('dialog'))
+    expect(dialog.getByText(concept.display)).toBeTruthy()
+    expect(dialog.getByRole('textbox', { name: '诊断备注' })).toHaveProperty('value', '待核实诊断')
+    await user.type(dialog.getByRole('textbox', { name: '诊断备注' }), '，医生已核对')
+    await user.click(dialog.getByRole('button', { name: '保存修改' }))
+    await waitFor(() => expect(recorder.current!.getChangeset()?.groups[0]?.payload.items).toEqual([{ ...item, note: '待核实诊断，医生已核对' }]))
+  })
+
+  it('保存失败在当前诊断弹窗明确提示，保留备注并允许原输入重试', async () => {
+    const recorder = { current: null as OutpatientChangesetTestRecorder | null }
+    render(<DiagnosisPage {...props()} />, { recorder })
+    const user = userEvent.setup()
+    const dialog = await openComposer(user)
+    await user.click(dialog.getByRole('button', { name: /选择 合成诊断1/ }))
+    await user.type(dialog.getByRole('textbox', { name: '诊断备注' }), '医生未保存的备注')
+    recorder.current!.failNextEdit(Response.json({ error: { code: 'SAVE_FAILED', message: '保存失败' } }, { status: 503 }))
+    await user.click(dialog.getByRole('button', { name: '加入诊断' }))
+    expect(await dialog.findByRole('alert')).toBeTruthy()
+    expect(dialog.getByRole('textbox', { name: '诊断备注' })).toHaveProperty('value', '医生未保存的备注')
+    expect(recorder.current!.getChangeset()).toBeNull()
+    await user.click(dialog.getByRole('button', { name: '加入诊断' }))
+    await waitFor(() => expect(recorder.current!.getChangeset()?.groups[0]?.payload.items).toEqual([expect.objectContaining({ catalogItemId: 'diagnosis-1', note: '医生未保存的备注' })]))
+  })
+
+  it.each(['替换', '追加', '忽略'] as const)('列表行字段补充建议可查看对比并%s，真实控制器提交后消失', async choice => {
+    const initialChangeset = makeDiagnosisChangeset({ items: [{ rowId: 'dx-1', catalogItemId: 'diagnosis-1', role: 'primary', note: '医生原备注' }], agentDrafts: [{
+      draftId: 'note-suggestion', turnId: 'turn-1', fieldPath: 'diagnosis.items[dx-1].note', kind: 'suggestion', value: '助手补充备注',
+      proposedByActorId: 'agent-1', proposedByPractitionerRoleId: null, proposedAt: '2026-12-09T10:00:00+08:00', sourceReferences: [],
+      stale: false, staleReason: null, staleDetectedAt: null, precheck: { status: 'passed', cdsEvaluated: false, checkedAt: '2026-12-09T10:00:00+08:00', issues: [] },
+    }] })
+    const recorder = { current: null as OutpatientChangesetTestRecorder | null }
+    render(<DiagnosisPage {...props()} />, { initialChangeset, recorder })
+    const user = userEvent.setup()
+    const pending = within(screen.getByRole('region', { name: '待签批诊断清单' }))
+    await user.click(pending.getByRole('button', { name: '有补充建议 · 查看' }))
+    expect(pending.getByText('助手补充备注')).toBeTruthy()
+    expect(pending.getAllByText('医生原备注').length).toBeGreaterThan(0)
+    await user.click(pending.getByRole('button', { name: choice }))
+    await waitFor(() => expect(pending.queryByRole('button', { name: '有补充建议 · 查看' })).toBeNull())
+    const expected = choice === '替换' ? '助手补充备注' : choice === '追加' ? '医生原备注\n助手补充备注' : '医生原备注'
+    expect(recorder.current?.getChangeset()?.groups[0]?.payload.items).toEqual([expect.objectContaining({ note: expected })])
+  })
+
   it('adds diagnoses through the composer directly into clinical-changeset without writing sessionStorage or calling legacy autosave/confirm', async () => {
     const recorder = { current: null as OutpatientChangesetTestRecorder | null }
     const page = props()
@@ -336,7 +405,7 @@ describe('outpatient single-track diagnosis workspace', () => {
     expect(recorder.current?.dismissals[0]).toEqual({ mode: 'turn', turnId: 'turn-dx-1' })
   })
 
-  it('loads confirmed diagnoses into changeset only when doctor clicks 修改已确认诊断 and keeps confirmed table searchable & filterable', async () => {
+  it('loads confirmed diagnoses only on explicit editing and presents all eight-or-fewer entries without search or filters', async () => {
     const recorder = { current: null as OutpatientChangesetTestRecorder | null }
     const page = props({ state: confirmedDiagnosisState() })
     render(<DiagnosisPage {...page} />, { recorder })
@@ -349,15 +418,11 @@ describe('outpatient single-track diagnosis workspace', () => {
     expect(list.getByRole('cell', { name: '合成诊断2' })).toBeTruthy()
     expect(list.getByRole('cell', { name: '第二条保存备注' })).toBeTruthy()
 
-    // 搜索与主/次筛选不触发任何写入
-    const search = list.getByRole('textbox', { name: '搜索本次诊断' })
-    await user.type(search, '不存在的诊断')
-    expect(list.getByText('没有匹配的诊断')).toBeTruthy()
-    await user.click(list.getByRole('button', { name: '查看全部诊断' }))
+    expect(list.queryByRole('textbox', { name: '搜索本次诊断' })).toBeNull()
+    expect(list.queryByRole('group', { name: '筛选诊断' })).toBeNull()
     expect(list.getAllByRole('cell', { name: /^合成诊断/ })).toHaveLength(2)
-    await user.click(list.getByRole('button', { name: page.messages.secondaryDiagnosis }))
-    expect(list.queryByRole('cell', { name: '合成诊断1' })).toBeNull()
-    expect(list.getByRole('cell', { name: '合成诊断2' })).toBeTruthy()
+    expect(list.getByText(page.messages.primaryDiagnosis)).toBeTruthy()
+    expect(list.getByText(page.messages.secondaryDiagnosis)).toBeTruthy()
     expect(recorder.current?.edits).toHaveLength(0)
 
     // 显式点击「修改已确认诊断」才将正式记录载入待签批变更

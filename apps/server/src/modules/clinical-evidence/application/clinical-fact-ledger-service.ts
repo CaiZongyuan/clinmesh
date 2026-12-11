@@ -1,8 +1,10 @@
+import { clinicalReportedFactInputSchema, patientClinicalFactVerificationInputSchema, type PatientClinicalFactVerificationInput, type ClinicalReportedFactInput, type ClinicalReportedFactReference } from '@clinmesh/contracts/clinical-reported-fact'
 import {
   clinicalFactCategorySchema,
   clinicalFactLedgerFilterQuerySchema,
   clinicalFactVerificationResponseSchema,
   DEFAULT_CLINICAL_FACT_HOSPITAL_ID,
+  DEFAULT_CLINICAL_FACT_MAPPING_VERSION,
   patientClinicalFactSubjectKindSchema,
   type ClinicalFactCategory,
   type ClinicalFactLedger,
@@ -13,6 +15,7 @@ import {
   type RecordClinicalFactVerificationBody,
 } from '@clinmesh/contracts/clinical-fact-ledger'
 import { bedsideQuestionnaireSnapshotSchema, clinicalRiskAssessmentValuesSchema } from '@clinmesh/contracts/clinical-scores'
+import { investigationResultContentSchema } from '@clinmesh/contracts/scenario'
 import { fhirResourceSchema } from '@clinmesh/contracts/fhir'
 import {
   applyApprovedExactConceptMappingToCandidate,
@@ -39,19 +42,21 @@ import { isAtOrBeforeCutoff, parseIsoTimestampMs } from '@clinmesh/core/as-of-cu
 import { PUBLIC_CONCEPT_VOCABULARY } from '@clinmesh/core/concept-vocabulary'
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
+import { canonicalJsonHash, resolveActorKind } from '../../../kernel/index.ts'
 import type {
   ActorContext,
   ClinMeshDatabase,
   CommandExecutor,
-  CommandTransaction,
   FhirRepository,
   RepositoryContext,
 } from '../../../kernel/index.ts'
 import type { ConceptMappingPort } from '../../hospital-catalog/index.ts'
 import type { AccessJudgmentPort } from '../../identity/ports.ts'
 import { ClinicalFactLedgerError } from '../domain/errors.ts'
-import { ClinicalEvidenceRepository } from '../infra/clinical-evidence-repository.ts'
+import { ClinicalEvidenceRepository, type ClinicalFactVerificationDbRow } from '../infra/clinical-evidence-repository.ts'
+import { ClinicalReportedFactRepository } from '../infra/clinical-reported-fact-repository.ts'
 import type {
+  LongitudinalEvidenceSubjectResolverPort,
   DsapInpatientHost,
   DsapOutpatientContext,
   ExternalEvidenceQueryResult,
@@ -130,6 +135,9 @@ export type ActivePackPromptsResolver = (
 ) => ActivePackPromptItemInput[]
 
 export interface ClinicalFactLedgerReadPort {
+  listPatientEcgExaminationReports?(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>, patientId: string,
+  ): ReadonlyArray<{ readonly diagnosticReportId: string; readonly contentJson: string }>
   findOutpatientCasePatientId(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     caseId: string,
@@ -240,6 +248,10 @@ export interface ClinicalFactLedgerReadPort {
     readonly recorded_at: string
     readonly revision: number
   }>
+  listPatientBedsideQuestionnaireRevisions?(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    patientId: string,
+  ): ReadonlyArray<Parameters<typeof transcribeBedsideQuestionnaireFacts>[0]['revisions']> | undefined
   listPatientBedsideQuestionnaireAnswers(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     patientId: string,
@@ -361,6 +373,8 @@ const allergyIntoleranceHistoryPayloadSchema = z.object({
 }).loose()
 
 export class ClinicalFactLedgerService {
+  readonly #reported: ClinicalReportedFactRepository
+  #longitudinalResolver: LongitudinalEvidenceSubjectResolverPort | undefined
   #activePromptsResolver: ActivePackPromptsResolver | undefined
   readonly #commands: CommandExecutor
   readonly #conceptMappings: Pick<ConceptMappingPort, 'resolveApprovedExactTarget' | 'resolveApprovedExactTargets'> | undefined
@@ -374,6 +388,7 @@ export class ClinicalFactLedgerService {
   readonly #readPort: ClinicalFactLedgerReadPort | undefined
 
   constructor(options: ClinicalFactLedgerServiceOptions) {
+    this.#reported = new ClinicalReportedFactRepository(options.database)
     this.#accessJudgment = options.accessJudgment
     this.#activePromptsResolver = options.activePromptsResolver
     this.#commands = options.commands
@@ -386,6 +401,87 @@ export class ClinicalFactLedgerService {
     this.#outpatient = options.outpatientContext
     this.#outpatientSubjectResolver = options.outpatientSubjectResolver
     this.#readPort = options.readPort
+  }
+
+  attachLongitudinalSubjectResolver(resolver: LongitudinalEvidenceSubjectResolverPort | undefined): void {
+    this.#longitudinalResolver = resolver
+  }
+
+  #assertSubjectBinding(context: ActorContext, kind: ClinicalFactSubjectKind, id: string, patientId: string): void {
+    const resolvedPatient = kind === 'patient' ? id
+      : kind === 'outpatient' ? this.#findOutpatientCasePatientId(context, id)
+        : kind === 'inpatient' ? this.#inpatientSubjectResolver?.resolveInpatientSubject(context, id)?.patientId
+          : this.#longitudinalResolver?.resolveSubject(context, kind, id)?.patientId
+    if (resolvedPatient !== patientId || !this.#fhir.exists(context, 'Patient', patientId)) {
+      throw new ClinicalFactLedgerError('CLINICAL_FACT_SUBJECT_MISMATCH', '无法确认事实主体与患者归属', 422)
+    }
+  }
+
+  registerInCurrentTransaction(context: ActorContext, input: ClinicalReportedFactInput) {
+    if (!this.#evidence.isInTransaction()) {
+      throw new ClinicalFactLedgerError('CLINICAL_FACT_TRANSACTION_REQUIRED', '事实登记必须在命令事务内执行', 409)
+    }
+    const parsed = clinicalReportedFactInputSchema.parse(input)
+    this.#assertSubjectBinding(context, parsed.subjectKind, parsed.subjectId, parsed.patientId)
+    const existing = this.#reported.findBySource(context, parsed)
+    if (existing !== undefined) {
+      const { reportedFactId: _id, registeredByActorId: _actor, registeredAt: _at, ...original } = existing
+      if (canonicalJsonHash(original) !== canonicalJsonHash(parsed)) {
+        throw new ClinicalFactLedgerError('CLINICAL_REPORTED_FACT_CONFLICT', '同一出处版本条目内容冲突', 409)
+      }
+      return existing
+    }
+    if (parsed.supersedesReportedFactId !== null) {
+      const previous = this.#reported.findById(context, parsed.supersedesReportedFactId)
+      if (previous === undefined || previous.patientId !== parsed.patientId
+        || this.#reported.hasSuccessor(context, previous.reportedFactId)) {
+        throw new ClinicalFactLedgerError('CLINICAL_REPORTED_FACT_CONFLICT', '取代关系无效、跨患者或已经分叉', 409)
+      }
+    }
+    const fact = {
+      ...parsed, reportedFactId: uuidv7(), registeredByActorId: context.actorId,
+      registeredAt: new Date(this.#outpatient.virtualTime(context)).toISOString(),
+    }
+    this.#reported.insert(context, fact)
+    return fact
+  }
+
+  verifyInCurrentTransaction(
+    context: ActorContext,
+    subject: { kind: ClinicalFactSubjectKind; id: string; patientId: string },
+    references: readonly ClinicalReportedFactReference[],
+  ): void {
+    if (!this.#evidence.isInTransaction()) {
+      throw new ClinicalFactLedgerError('CLINICAL_FACT_TRANSACTION_REQUIRED', '事实核验必须在命令事务内执行', 409)
+    }
+    this.#assertVerificationActor(context)
+    this.#assertSubjectBinding(context, subject.kind, subject.id, subject.patientId)
+    if (this.#accessJudgment === undefined) throw new ClinicalFactLedgerError('ROLE_NOT_ALLOWED', '访问裁决未就绪', 403)
+    this.#accessJudgment.assertSubjectWrite(context, { subjectKind: subject.kind, subjectId: subject.id, patientId: subject.patientId })
+    const now = this.#outpatient.virtualTime(context)
+    const facts = this.#reported.list(context, subject.patientId)
+    for (const reference of references) {
+      const fact = facts.find(row => row.reportedFactId === reference.factId)
+      if (fact === undefined || fact.subjectKind !== subject.kind || fact.subjectId !== subject.id) {
+        throw new ClinicalFactLedgerError('CLINICAL_FACT_SUBJECT_MISMATCH', '草稿事实不属于本患者和主体', 422)
+      }
+      if (fact.sourceReference !== reference.sourceReference || fact.sourceVersion !== reference.sourceVersion
+        || facts.some(row => row.supersedesReportedFactId === fact.reportedFactId
+          && isAtOrBeforeCutoff(row.registeredAt, now) && isAtOrBeforeCutoff(row.effectiveAt, now))) {
+        throw new ClinicalFactLedgerError('CLINICAL_FACT_VERSION_CONFLICT', '草稿引用的事实出处版本已变化', 409)
+      }
+      const result = this.#persistVerification(context, subject, { factId: fact.reportedFactId, expectedSourceVersion: reference.sourceVersion }, now)
+      this.#commands.recordAuditEventInCurrentTransaction(context, 'clinical-fact.draft-verified', {
+        subjectKind: subject.kind, subjectId: subject.id, reference, verification: result.data.verification,
+      }, 'success')
+    }
+  }
+
+  #assertVerificationActor(context: ActorContext): void {
+    if (resolveActorKind(context) !== 'human' || !['outpatient-doctor', 'inpatient-doctor'].includes(context.roleCode)
+      || context.practitionerRoleId === undefined) {
+      throw new ClinicalFactLedgerError('ROLE_NOT_ALLOWED', '事实采信仅允许有请求级岗位的人类医生', 403)
+    }
   }
 
   get externalEvidenceSource(): ExternalEvidenceSourcePort {
@@ -532,6 +628,21 @@ export class ClinicalFactLedgerService {
     }
   }
 
+  recordPatientVerification(input: { context: ActorContext; body: PatientClinicalFactVerificationInput; idempotencyKey: string }): ClinicalFactVerificationResponse {
+    const body = patientClinicalFactVerificationInputSchema.parse(input.body)
+    const subject = { kind: body.subjectKind, id: body.subjectId, patientId: body.patientId }
+    return this.#commands.execute({
+      context: input.context, input: body, operation: 'evidence.patient.clinical-fact-verification.record',
+      idempotencyKey: input.idempotencyKey, expectedVersions: {}, dataSchema: clinicalFactVerificationResponseSchema.shape.data,
+      authorize: () => {
+        this.#assertVerificationActor(input.context)
+        this.#assertSubjectBinding(input.context, subject.kind, subject.id, subject.patientId)
+        if (this.#accessJudgment === undefined) throw new ClinicalFactLedgerError('ROLE_NOT_ALLOWED', '访问裁决未就绪', 403)
+        this.#accessJudgment.assertSubjectWrite(input.context, { subjectKind: subject.kind, subjectId: subject.id, patientId: subject.patientId })
+      },
+    }, () => this.#persistVerification(input.context, subject, body, this.#outpatient.virtualTime(input.context)))
+  }
+
   recordOutpatientVerification(input: {
     context: ActorContext
     caseId: string
@@ -540,6 +651,7 @@ export class ClinicalFactLedgerService {
   }): ClinicalFactVerificationResponse {
     return this.#commands.execute({
       authorize: () => {
+        this.#assertVerificationActor(input.context)
         this.#outpatient.requireDoctorCase(input.context, input.caseId)
         this.#outpatient.assertCaseResponsibility(input.context, input.caseId)
       },
@@ -549,14 +661,13 @@ export class ClinicalFactLedgerService {
       idempotencyKey: input.idempotencyKey,
       input: { caseId: input.caseId, ...input.body },
       operation: 'doctor.case.clinical-fact-verification.record',
-    }, transaction => {
+    }, () => {
       const patientId = this.#findOutpatientCasePatientId(input.context, input.caseId)
       if (patientId === undefined) {
         throw new ClinicalFactLedgerError('OUTPATIENT_CASE_NOT_FOUND', `Outpatient case ${input.caseId} was not found`, 404)
       }
       const now = this.#outpatient.virtualTime(input.context)
       return this.#persistVerification(
-        transaction,
         input.context,
         { kind: 'outpatient', id: input.caseId, patientId },
         input.body,
@@ -576,6 +687,7 @@ export class ClinicalFactLedgerService {
   ): ClinicalFactVerificationResponse {
     return inpatient.commands.execute({
       authorize: () => {
+        this.#assertVerificationActor(input.context)
         inpatient.assertRole(input.context, ['inpatient-doctor'])
         inpatient.admissionBinding(input.context, input.admissionId)
       },
@@ -585,11 +697,10 @@ export class ClinicalFactLedgerService {
       idempotencyKey: input.idempotencyKey,
       input: { admissionId: input.admissionId, ...input.body },
       operation: 'inpatient.clinical-fact-verification.record',
-    }, transaction => {
+    }, () => {
       const binding = inpatient.admissionBinding(input.context, input.admissionId)
       const now = inpatient.virtualTime(input.context)
       return this.#persistVerification(
-        transaction,
         input.context,
         { kind: 'inpatient', id: input.admissionId, patientId: binding.patientId },
         input.body,
@@ -599,9 +710,8 @@ export class ClinicalFactLedgerService {
   }
 
   #persistVerification(
-    transaction: CommandTransaction,
     context: ActorContext,
-    subject: { kind: 'outpatient' | 'inpatient'; id: string; patientId: string },
+    subject: { kind: ClinicalFactSubjectKind; id: string; patientId: string },
     body: RecordClinicalFactVerificationBody,
     now: string,
   ) {
@@ -617,6 +727,20 @@ export class ClinicalFactLedgerService {
         404,
       )
     }
+    if (targetFact.provenance.recordType === 'ClinicalReportedFact') {
+      const reported = this.#reported.findById(context, targetFact.factId)
+      if (reported === undefined || reported.patientId !== subject.patientId) {
+        throw new ClinicalFactLedgerError('CLINICAL_FACT_SUBJECT_MISMATCH', '事实不属于本患者', 422)
+      }
+      this.#assertSubjectBinding(context, reported.subjectKind, reported.subjectId, reported.patientId)
+      if (this.#accessJudgment === undefined) throw new ClinicalFactLedgerError('ROLE_NOT_ALLOWED', '访问裁决未就绪', 403)
+      this.#accessJudgment.assertSubjectWrite(context, {
+        subjectKind: reported.subjectKind, subjectId: reported.subjectId, patientId: reported.patientId,
+      })
+      if (reported.subjectKind !== subject.kind || reported.subjectId !== subject.id) {
+        throw new ClinicalFactLedgerError('CLINICAL_FACT_SUBJECT_MISMATCH', '事实不属于请求主体', 422)
+      }
+    }
     if (
       body.expectedSourceVersion !== undefined
       && body.expectedSourceVersion !== targetFact.provenance.recordVersion
@@ -630,7 +754,7 @@ export class ClinicalFactLedgerService {
 
     const verificationId = uuidv7()
     const decision = body.decision ?? 'verified'
-    const sourceReference = targetFact.provenance.recordId.includes('/')
+    const sourceReference = targetFact.provenance.recordType === 'ClinicalReportedFact' || targetFact.provenance.recordId.includes('/')
       ? targetFact.provenance.recordId
       : `${targetFact.provenance.recordType}/${targetFact.provenance.recordId}`
 
@@ -650,9 +774,6 @@ export class ClinicalFactLedgerService {
       verificationId,
       verifiedAt: now,
     })
-
-    // Maintain transaction command audit effect contract without duplicating state
-    void transaction
 
     const refreshedLedger = this.buildInternalLedger(context, subject, {
       asOf: now,
@@ -710,7 +831,8 @@ export class ClinicalFactLedgerService {
     const encounterContextCandidates = this.#loadDischargeAndEncounterContextCandidates(context, subject, asOf)
     const visibleCandidates = this.#transcribeVisibleHistoryRecords(externalEvidence)
     const bedsideCandidates = this.#loadBedsideQuestionnaireCandidates(context, subject.patientId)
-    const verifications = this.#loadClinicianVerifications(context, subject.patientId)
+    const evidence = this.#evidence.listPatientFactEvidence(context, subject.patientId)
+    const verifications = this.#mapClinicianVerifications(evidence.verifications)
 
     const baseCandidates = this.#applyApprovedExactConceptMappings(
       context,
@@ -720,6 +842,20 @@ export class ClinicalFactLedgerService {
         ...encounterContextCandidates,
         ...visibleCandidates,
         ...bedsideCandidates,
+        ...evidence.reportedFacts.map(fact => applyApprovedExactConceptMappingToCandidate({
+          factId: fact.reportedFactId, category: fact.category, itemCode: fact.itemCode, value: fact.value,
+          method: null, specimenOrSite: null, orderedAt: null, effectiveAt: fact.effectiveAt,
+          reportedAt: fact.registeredAt, ingestedAt: fact.registeredAt,
+          provenance: { recordType: 'ClinicalReportedFact', recordId: fact.sourceReference,
+            recordVersion: fact.sourceVersion, sourceSystemId: fact.sourceSystemId,
+            reportedFact: { subjectKind: fact.subjectKind, subjectId: fact.subjectId, sourceItemKey: fact.sourceItemKey,
+              registeredByActorId: fact.registeredByActorId, registeredAt: fact.registeredAt } },
+          institutionScope: fact.institutionScope, recordStatus: 'final' as const, presence: fact.presence,
+          supersedesFactId: fact.supersedesReportedFactId, verificationStatus: 'provisional' as const,
+          mappingVersion: DEFAULT_CLINICAL_FACT_MAPPING_VERSION,
+          ...(typeof fact.value.normalizedValue === 'object' && fact.value.normalizedValue !== null && 'unit' in fact.value.normalizedValue
+            ? { sourceQuantityForQc: { numericValue: fact.value.normalizedValue.value, rawUnit: fact.value.normalizedValue.unit } } : {}),
+        }, { mappingVersion: DEFAULT_CLINICAL_FACT_MAPPING_VERSION, targetConceptCode: resolveCanonicalItemCode(fact.itemCode.code) })),
       ],
       asOf,
     )
@@ -1122,7 +1258,17 @@ export class ClinicalFactLedgerService {
       }
     }
 
-    return transcribeLocalFhirFacts({
+    const ecgRows = diagnosticReports.length === 0 ? [] : this.#readPort?.listPatientEcgExaminationReports?.(context, patientId) ?? []
+    const ecgContentByReportId: NonNullable<Parameters<typeof transcribeLocalFhirFacts>[0]['ecgContentByReportId']> = Object.fromEntries(
+      ecgRows.flatMap(row => {
+        const content = investigationResultContentSchema.safeParse(JSON.parse(row.contentJson))
+        return content.success ? [[diagnosticReportVersionKey(row.diagnosticReportId, '1'), { conclusion: content.data.conclusion, leads: content.data.results
+          .filter(result => ['st-t-anterior', 'st-t-inferior', 'st-t-lateral'].includes(result.code))
+          .map(result => ({ code: result.code, value: typeof result.value === 'string' ? result.value : '', interpretation: result.interpretation })) }]] : []
+      }),
+    )
+    const candidates = transcribeLocalFhirFacts({
+      ecgContentByReportId,
       observations,
       diagnosticReports,
       conditions,
@@ -1142,6 +1288,12 @@ export class ClinicalFactLedgerService {
       ingestedAtByReportKey,
       institutionScopeByReportKey,
     })
+    const vitalRevisions = new Map(vitalRevRows.map(row => [row.observation_id, row.revision]))
+    for (const candidate of candidates) {
+      const revision = vitalRevisions.get(candidate.provenance.recordId)
+      if (revision !== undefined && candidate.sourceContext !== undefined) candidate.sourceContext.vitalRevision = revision
+    }
+    return candidates
   }
 
   /** R5 orders reference Medication/<catalogItemId>; record the catalog drug concept, else the Medication resource code. */
@@ -1627,6 +1779,10 @@ export class ClinicalFactLedgerService {
     context: RepositoryContext,
     patientId: string,
   ): TranscribedClinicalFactCandidate[] {
+    const typedRevisions = this.#readPort?.listPatientBedsideQuestionnaireRevisions?.(context, patientId)
+    if (typedRevisions !== undefined) {
+      return typedRevisions.flatMap(revisions => transcribeBedsideQuestionnaireFacts({ revisions }))
+    }
     const rows = this.#readPort?.listPatientClinicalRiskAssessments(context, patientId) ?? []
 
     const byCaseId = new Map<string, Array<(typeof rows)[number]>>()
@@ -1673,12 +1829,7 @@ export class ClinicalFactLedgerService {
     return [...revisionsBySubject.values()].flatMap(revisions => transcribeBedsideQuestionnaireFacts({ revisions }))
   }
 
-  #loadClinicianVerifications(
-    context: RepositoryContext,
-    patientId: string,
-  ): ClinicalFactVerificationRecord[] {
-    const rows = this.#evidence.listClinicalFactVerifications(context, patientId)
-
+  #mapClinicianVerifications(rows: readonly ClinicalFactVerificationDbRow[]): ClinicalFactVerificationRecord[] {
     return rows.map(row => ({
       verificationId: row.verification_id,
       subjectKind: row.subject_kind,

@@ -1,7 +1,7 @@
 import type {
   ClinicalPromptBundle,
   ClinicalPromptCard,
-  clinicalPromptDismissBodySchema,
+  clinicalPromptDismissReplayBodySchema,
 } from '@clinmesh/contracts/clinical-prompt-cards'
 import type {
   ClinicalOverrideInput,
@@ -296,7 +296,7 @@ export class CdsService implements CdsPort {
       readonly reportReferences?: readonly string[] | undefined
     },
   ): ClinicalQualityCheck {
-    return this.#clinicalQuality.inpatientPciPlan(
+    const check = this.#clinicalQuality.inpatientPciPlan(
       this.#requireInpatientData(),
       context,
       input.admissionId,
@@ -305,6 +305,16 @@ export class CdsService implements CdsPort {
         ...(input.reportReferences === undefined ? {} : { reportReferences: input.reportReferences }),
       },
     )
+    const promptCards = this.#requirePromptCards()
+    const inpatientHost = promptCards.inpatientHost
+    if (inpatientHost === undefined) {
+      throw new CdsDomainError('CDS_INPATIENT_UNAVAILABLE', 'Inpatient host is not wired into CDS prompt cards', 503)
+    }
+    promptCards.evaluateInpatientActionPrompts(inpatientHost, context, input.admissionId, {
+      actionId: 'inpatient.pci-selection.confirm',
+      contextKey: 'pci-plan',
+    }, check)
+    return check
   }
 
   checkOrderIndication(input: {
@@ -466,7 +476,7 @@ export class CdsService implements CdsPort {
 
   dismissOutpatientClinicalPrompt(
     context: ActorContext,
-    input: z.infer<typeof clinicalPromptDismissBodySchema> & { cardId: string; caseId: string },
+    input: z.infer<typeof clinicalPromptDismissReplayBodySchema> & { cardId: string; caseId: string },
     idempotencyKey: string,
   ): CommandResponse<ClinicalPromptCard> {
     return this.#requirePromptCards().dismissOutpatientPrompt(context, input, idempotencyKey)
@@ -476,7 +486,7 @@ export class CdsService implements CdsPort {
     context: ActorContext,
     admissionId: string,
     query: Record<string, string>,
-  ): ClinicalPromptBundle {
+  ): Promise<ClinicalPromptBundle> {
     const promptCards = this.#requirePromptCards()
     const inpatientHost = promptCards.inpatientHost
     if (inpatientHost === undefined) {
@@ -487,7 +497,7 @@ export class CdsService implements CdsPort {
 
   dismissInpatientClinicalPrompt(
     context: ActorContext,
-    input: z.infer<typeof clinicalPromptDismissBodySchema> & { admissionId: string; cardId: string },
+    input: z.infer<typeof clinicalPromptDismissReplayBodySchema> & { admissionId: string; cardId: string },
     idempotencyKey: string,
   ): CommandResponse<ClinicalPromptCard> {
     const promptCards = this.#requirePromptCards()

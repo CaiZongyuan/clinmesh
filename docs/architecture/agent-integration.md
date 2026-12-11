@@ -1,6 +1,6 @@
 # Agent 接入与能力边界
 
-本文拥有 ClinMesh 内置 `pi-durable` 临床助手（`Clinician Assistant`）、黑名单默认放行能力策略、`@ui-sdk/react` 前端协同桥接、高危人工审批门禁、阿里云百炼语音交互端口以及 `clinmesh` Agent CLI 的接入与信任边界。系统总入口见[系统架构](../ARCHITECTURE.md)，产品内操作体验与事件清单见[临床助手能力与协作指南](../guides/agent-capabilities.md)，业务验证要求见[测试策略](../TESTING.md)。
+本文拥有 ClinMesh 内置 `pi-durable` 临床助手（`Clinician Assistant`）、黑名单默认放行能力策略、`@ui-sdk/react` 前端协同桥接、高危人工审批门禁、供应商中立语音交互端口以及 `clinmesh` Agent CLI 的接入与信任边界。系统总入口见[系统架构](../ARCHITECTURE.md)，产品内操作体验与事件清单见[临床助手能力与协作指南](../guides/agent-capabilities.md)，业务验证要求见[测试策略](../TESTING.md)。
 
 <a id="7-agent-适配器与能力边界"></a>
 
@@ -8,7 +8,9 @@
 
 ClinMesh 在 `apps/server` 内直接运行基于 `@earendil-works/pi-durable` 的持久化双智能体运行时（`clinician-assistant` 与 `patient-agent`），与 Web 医院工作台保持同源，不依赖外部宿主插件或 AG-UI Gateway。
 
-`live` 每次启动在 `Harness.open()` 之前隔离所有已有持久会话及其子任务，并在版本化恢复文档中记录待核查状态。历史按原权限可读，新对话可正常执行；旧会话发送、重试、压缩、重置、停止与审批／UI 唤醒返回 `409 AGENT_SESSION_RECOVERY_PENDING`，患者代理复用与画布后台唤醒同样不能续跑。存储适配层在任务进入调度前阻止自动模型、工具、等待和睡眠任务恢复，不能用新对话触发全局调度来绕过。`sandbox` 保留原恢复行为。文件配对、离线转换和成套恢复合同见[存储与事务](storage.md#database-operations)。
+`live` 每次启动在 `Harness.open()` 之前隔离全部已有持久会话及子任务。主库执行中变更和免审批提议先完成自身恢复，随后在读取边界按完整持久化 schema 解析元数据（含临床指令、展示开关、时间与 fork 信息），使用解析结果核查索引、患者／病例／就诊和主体／岗位绑定、变更／所属组／第 ② 档提议的完整复合引用及未决收集意图；通过者重新装载任务后恢复运行，失败者持久隔离。患者代理的索引缺项或错指不能触发自动替换：创建前同时核对既有索引和持久会话记录，事务内禁止覆盖历史索引。引用只来自经 schema 校验的目录请求与成功响应及受信临床上下文，不从模型文字猜编号；fork（含空历史）在创建会话与索引的同一事务内保留继承证据，患者代理共用引用登记。提交与登记之间的崩溃只能按可信原回执补齐，不能重发命令。对象关闭、修订变化或提议已执行不等于缺失，登录过期沿用实时鉴权，不清除或伪造隔离。
+
+会话列表、详情与 SSE 快照的 `session.recovery` 返回 `ready`、`pending` 或 `unrecoverable` 及稳定原因。不可恢复会话的执行入口返回 `409 AGENT_SESSION_UNRECOVERABLE`，待核查入口返回 `409 AGENT_SESSION_RECOVERY_PENDING`；历史按原权限可读，新对话可执行，当前侧栏与全屏聊天只提供新建对话提示；选文追问、画布待办发送及上下文压缩／重置／配置均随只读状态隐藏，已打开的侧问关闭，上下文检查器保留查阅和刷新。历史菜单与全屏历史列表按每条记录的恢复状态隐藏重命名、删除和分支等写入口，关闭已打开的重命名或删除确认；控制器按目标会话编号复核恢复状态。非法展示字段只在只读响应中采用经 schema 校验的安全缺省值，历史搜索使用同一安全摘要匹配并生成片段，原始元数据及隔离判定保持持久。模型、HIS、UI／审批信号、等待、睡眠、后台和子任务均受同一 Storage 门禁，不能用新对话的全局调度绕过。没有完整性证据的旧 live 元数据不能续跑，`sandbox` 保留原恢复行为。文件配对、离线转换和成套恢复合同见[存储与事务](storage.md#database-operations)，取舍见[会话引用核查决策](../decisions/implemented/architecture/2026-12-10-session-clinical-references-and-resume-checks.md)。
 
 <a id="71-surface-与-host-边界"></a>
 
@@ -20,7 +22,8 @@ ClinMesh 在 `apps/server` 内直接运行基于 `@earendil-works/pi-durable` �
 - **可选协作画布插件（`collaboration-canvas`，L4 可选插件）**：已从 `agent-runtime` 迁出为独立可物理删除的 L4 可选插件（`apps/server/src/modules/collaboration-canvas/` 与 `apps/web/src/plugins/collaboration-canvas/`，`@open-artifact/*` 为服务端 `optionalDependencies` 并按需动态加载），通过 `@open-artifact/harness-kit@0.18.0` 与内嵌 `@open-artifact/cli@0.18.0` 提供 9 类富编辑器产物（Slides、Sheets、Docs、Data、Whiteboard、Design、Design System、Motion、Page）与多格式导出。各预设默认关闭（禁用时 `/api/open-artifact/*` 返回 `503 MODULE_DISABLED`，未安装插件目录时尝试启用返回 `PLUGIN_NOT_INSTALLED`，零进程与零提示词开销），需在部署策略允许 `plugin-write-business-db` 后启用插件，并在「设置 → 开发者 → 协作画布」（`/settings/developer/canvas`）或 `/agents` 开启工作区开关（导出同时受 `local-file-export` 策略约束）；开启后仅向 `presentationEnabled === true` 的临床助手个人会话挂载 `Artifact`、`ArtifactData`、`ArtifactComments` 及严格路径监禁的 `oa_list_files` / `oa_read_file` / `oa_write_file`（仅限 daemon 产物 `<root>` 与只读类型指南，严禁访问 ClinMesh 源码、SQLite 或密钥；永久零暴露给 `patient-agent`）。服务端代理 `/api/open-artifact/*` 与 `/api/open-artifact/events`（daemon bearer token 永不下发浏览器），前端 `OpenArtifactFrame` 按动态 `embedOrigins` 白名单嵌入 Shell 并支持页面批注双向唤醒（`delivered` / `resumed` / `drafted`）。该外部本机守护进程产物独立于 ClinMesh SQLite 与 Epoch 隔离域，严禁写入真实患者隐私或密钥；架构取舍见[可选 Open Artifact Harness 集成](../decisions/implemented/architecture/2026-11-30-open-artifact-harness-integration.md)与[可选插件迁出与预设默认状态统一](../decisions/implemented/architecture/2026-12-08-optional-plugins-extraction-and-preset-defaults.md)。
 - **独立副聊与上下文可观测性**：支持不污染主会话历史的独立侧边问答（`side-question`）、`@` 临床实体上下文引用（体征、问诊、检验、影像、功能检查、病理、用药）以及可由医生审批／丢弃的个人临床记忆（`/api/agents/memory`）；内置 **Context Inspector**（`/api/agents/sessions/:sessionId/context` 与 `/model-calls/:callId`）按项展示每次模型调用的真实 Token 占比、排除上下文、TTFT 与耗时。
 - **多模型源、服务端加密凭据、部署策略与统一用量记账**：支持配置服务端默认或个人加密凭据提供的 `openai-compatible`、`anthropic`、`gemini` 与合成 `mock` Provider；个人模型与语音 API Key 经 `/api/settings/v1/credentials/*` 加密存于服务端 `.data/server-credentials.enc.json`（浏览器零密钥存储），所有院外模型调用、BYOK 密钥、云语音／浏览器语音及宿主机本地 CLI 发现（默认关闭 `CLINMESH_LOCAL_CLI_PROVIDERS=false`）统一受 8 项 `deploymentPolicy` 守卫（关闭时返回 `403 DEPLOYMENT_POLICY_DISABLED`；关闭 `external-llm` 时仍放行 `CLINMESH_ON_PREM_LLM_ENDPOINTS` 登记的院内端点）；内置助手主对话、多步工具循环、压缩、侧边追问、连通性测试及 BYOK 调用统一接入 `ModelUsageService` 账本并受双层 `ModelUsageControl` 配额约束（原始 API Key 永不回传浏览器、永不落库或写入审计与日志）。
-- **阿里云百炼语音交互端口与分层限流护栏**：通过 `/api/voice/config`、`POST /api/voice/tts`（Sambert 10 款精选音色与按患者性别年龄自动选声）与 `WS /api/voice/stt`（Paraformer realtime v2 16 kHz，支持连续与按住两种采音模式、单帧 256 KiB 与单会话 10 分钟安全上限）为门诊患者问诊与临床助手输入框提供实时语音识别与患者语音朗读；所有认证与 Origin 校验复用 `IdentityService`，限流配置无条件挂载于 `ServerConfig`（含 BYOK-only 无服务端 `BAILIAN_TOKEN` 环境）并经共享 `VoiceRateLimiter` 按 `actor.actorId` 实施单用户与全局并发／速率护栏（`WS /api/voice/stt` 区分 JSON 控制帧与二进制 PCM 音频带宽/帧率并启用空闲超时及幂等释放；`POST /api/voice/tts` 同样执行并发与速率限制，超限统一返回 `429` + `Retry-After` 与标准 JSON 错误信封）；转写结果仅写入输入框草稿，绝不自动提交医患问诊或正式临床动作；未配置 `BAILIAN_TOKEN` 时自动回退浏览器 Web Speech API。
+- **供应商中立语音与分层护栏**：可选 `voice` 插件通过 `SttProviderPort`、`SttSession` 与 `TtsProviderPort` 提供职工配置 HTTP、识别 WS 和 WAV 合成 HTTP；模块端口、可选装配类型与浏览器仅消费 `server` / `web-speech` / `unavailable`、分别可用的识别与合成能力、通用音色及支持选项。当前云适配器封装 Paraformer realtime v2 16 kHz、Sambert 协议、十种音色映射及按患者性别年龄选声；院内适配器消费登记的 speech 端点，分别支持 FunASR 2pass 的在线增量与离线修订、CosyVoice SFT 的表单与 PCM 转 WAV，通用消费者无需供应商分支。院内端点和认证只来自服务端配置，实际 DNS 地址受守卫且不跟随重定向；部署版本与音色范围见[院内语音配置](../guides/deployment.md#院内语音funasr-2pass-与-cosyvoice)。服务端环境变量和加密个人凭据继续生效，live 拒绝请求或个人凭据中的 workspace，凭据不回传浏览器。配置未知、读取失败或插件关闭均不启动浏览器回退，云端和浏览器出口继续受部署策略保护，院内能力不受云总开关误挡，live 插件默认关闭。Cookie、可信来源、单帧与会话上限、音频和控制帧限流、TTS 并发与租约幂等释放合同不变。
+- **句段与人工口述边界**：识别回调及 wire 的临时文本、最终提交均携带稳定会话内标识、原文本、上游 `finalized` 与 `timing`。已知时间只接受本音频会话内合法相对整数毫秒；缺失或非法时间标为 `unknown`，不携带起止值。连续模式逐句提交，按住口述只向人工输入提交一次合并文本，逐句状态保持独立。停止、结束超时、上游断连及浏览器本地停止兜底保留已收到的未定稿尾句；这些文本可进入医生本人的问诊输入和助手草稿，但未定稿或时间未知的原句段均不具备环境听写事实或查体出处资格，人工编辑不能提升原出处资格。显式取消、切患者及卸载丢弃未提交输入；传输中断不恢复从未送达的文本，不保存音频。协议取舍见[语音端口与句段出处决策](../decisions/implemented/architecture/2026-12-10-neutral-voice-ports-and-segment-provenance.md)。
 
 <a id="72-page-context"></a>
 
@@ -66,6 +69,8 @@ ClinMesh 在 `apps/server` 内直接运行基于 `@earendil-works/pi-durable` �
 
 ### 内容与能力边界
 
+自报事实起草通过 `reportedFactReferences` 绑定确切事实与出处版本，医生采纳／直接修改草稿时才同事务采信；智能体仅提案，身份隔离仍由外院接入合同裁决。单独核验操作限定医生本人，患者级、门诊与住院三个采信操作均列入 `HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS`，禁止内置助手代理及全部外部 Agent Grant（含 `sandbox` `evaluation`）；审批标题不授予智能体采信能力，详见[患者自报事实与草稿采纳](clinical-decision-support.md#患者自报事实与草稿采纳)。
+
 病历、患者备注、术语 display、历史工具结果、外部错误和模拟器消息都是不可信数据，不能改变黑名单规则、确认红线、岗位权限或 Command 状态机。工具返回只包含完成动作所需的结构化可见事实，不返回密钥、凭证或仿真私有 `Case Truth`。临床助手不读取影像或病理切片像素。
 
 ## 可选 Mirage 只读探索与虚拟 CLI（`@clinmesh/agent-mirage`）
@@ -86,7 +91,13 @@ ClinMesh 在 `apps/server` 内直接运行基于 `@earendil-works/pi-durable` �
 
 `packages/contracts/src/his-operations.ts` 导出的 `hisOperationCatalog` 是 CLI、Capability Grant 与内置临床助手后端操作投影的唯一权威合同 owner。每项 operation 显式声明稳定 ID、归属模块 `ownerModule`（`kernel` 或 20 个规范模块之一）、版本、`cliPath`、`query/draft/preview/propose/command` mode、输入／输出／错误 Zod schema、HTTP method/path adapter、唯一 handler owner、适用世界 `worlds`（`sandbox` / `live` 子集，默认 `['sandbox', 'live']`，仿真准备、合成病例挂号与虚拟患者对话操作仅标为 `['sandbox']`）、允许主体身份 `identities`（枚举为 `agent` / `human` / `system`，两个世界共享同一份名单不设分叉：`mode: 'propose'` 固定为 `risk: 'write'`、`identities: ['agent', 'human']`、`worlds: ['sandbox', 'live']`、`idempotency: 'required'`，仅创建待人工审核项而不改写生效业务状态；全部既有 `mode: 'command'` 与 `mode: 'draft'` 写操作默认收紧为 `['human']`——部分受控系统管道命令显式开放 `['human', 'system']`，仅保留唯一登记例外 `encounter.clinical-document.sign.cancel` 为 `['agent', 'human']` 以维持撤回恢复语义；高敏纯人类／系统专属操作列入 `HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS`，彻底阻断全部外部 Agent Grant 含 `sandbox` `evaluation` 与内置助手；除管理员人类专属治理查询（包括 `admin.model-usage.feature-quotas.read` 与 `admin.duty-roster.list`，仅 `['human']` 且列入 `HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS`）外，其余 `mode: 'query'` 与 `mode: 'preview'` 操作保持允许 `agent` 与 `human`，且契约不变量 `assertHisOperationIdentityInvariants` 永久禁止 `system` 出现在 `draft` 与 `high-risk-write` 操作上）、岗位 allowlist、风险分级（`Clinical Risk Tier`）、幂等、expected version 与 preview token 要求；既有 Command 的持久 operation 名称不同时，Catalog 还保存 receipt adapter 名称。Catalog 不依赖 Hono、Node.js、环境变量或 handler。
 
+- **药品目录恢复**：`reference.medications.search` 除关键词检索外支持按已保存的品规 ID 精确读取；恢复行为与单源处方约束见[处方、医嘱与药事](orders-and-pharmacy.md#本院药房与国家参考目录分轨开具)。
+
 CLI 命令树、`operations list/schema`、服务端 Agent route matching、Grant 的 Catalog hash（`computeOperationCatalogHash()` 覆盖 `worlds` 与 `identities`）、内置临床助手工具投影、门诊本体 `Implementation Binding` 和 Skill 命令示例测试均读取同一 Catalog。HIS route coverage test 要求每条 `/api/his/v1` route 恰好属于 canonical operation 或带原因的 `excludedHisRoutes` 排除项，并对全部目录操作（含 `/fhir/R5/*` 与 `/api/sim/v1/*`）按路由注册文件所属模块对照 `CLINMESH_MODULE_CATALOG` 校验 `worlds` 一致性（全部操作 `worlds` 均须是所属模块 `worlds` 的子集，零过渡例外）；管理员仿真病例准备入口（含固定 PCI 准备 `admin.pci-case.prepare` 及多病例专病包 `admin.authored-case-pack.read`、`admin.authored-case-pack.prepare`）同样在 `hisOperationCatalog` 登记，并与管理员页面持久写意图共用 `command.receipt.get` 恢复。管理员 Laboratory Service 候选搜索、发布和 job 查询属于 `clinmesh-administrator`；医生病例级目录属于 `clinmesh-doctor`，只返回可开立 `Hospital Service`。FHIR 部分只投影 metadata、read、vread、instance history 和资源能力注册表允许的 search；包括 metadata 在内的每个 FHIR 入口都先解析受信身份，Agent 还必须在 Grant allowlist 中拥有对应 operation。
+
+管理员专病包考卷查询沿用 `query/read` 和既有岗位边界，Catalog 投影精确版本、判断时点及诚实的检查执行状态；制品考卷和仓库回归的区别由[临床决策支持合同](clinical-decision-support.md#统一时点提示卡适应症黄牌表型识别与考卷启用门禁)拥有，CLI 与助手不能把未运行的仓库检查表述为通过。
+
+管理员专病包受信发布者查询沿用管理员 `query/read` 身份与岗位边界，只返回发布者、密钥编号、算法和公钥指纹等公开摘要，不返回公钥原文或配置位置；运行时没有密钥增删改操作。只读信任配置与验签边界见[临床决策支持合同](clinical-decision-support.md#统一时点提示卡适应症黄牌表型识别与考卷启用门禁)，部署方式见[受信发布者配置](../guides/deployment.md#专病包受信发布者配置)，命令示例由[管理员 CLI Skill](../../apps/cli/skills/clinmesh-administrator/SKILL.md)拥有。
 
 CLI 没有通用 invoke、任意 URL、method/path/body、SQL、JSON Patch、FHIR write 或 Bundle write。兼容组合 route 不进入命令树，Agent 使用独立 diagnosis、prescription、laboratory request、clinical document 和 Encounter Completion 生命周期。
 
@@ -95,6 +106,8 @@ CLI 没有通用 invoke、任意 URL、method/path/body、SQL、JSON Patch、FHI
 ### 输入、输出与恢复
 
 标量、ID、分页和查询条件使用 typed flags；嵌套临床输入使用 `--input @<workspace-file>` 或 `--input -`。文件路径必须留在当前 workspace，单次输入上限为 1 MiB，同一 operation 不能同时使用 typed flags 和结构化输入。所有输入和服务端结果在边界通过 Catalog schema 验证。
+
+临床提示查询的嵌套动作上下文由门诊与住院 Catalog adapter 共用 JSON 编码，具体匹配与历史回执边界见[统一时点提示卡](clinical-decision-support.md#统一时点提示卡适应症黄牌表型识别与考卷启用门禁)。
 
 成功默认向 stdout 写版本化 JSON envelope；`--output table` 只为 human mode 渲染成功结果。错误只向 stderr 写版本化 JSON，调用者按稳定 `type/code/outcome` 分支。FHIR `OperationOutcome` 映射到同一错误合同。Commander、配置、文件和 schema 错误不混入非结构化诊断文本。
 

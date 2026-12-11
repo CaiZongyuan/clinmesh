@@ -21,6 +21,8 @@ export interface CreateVoiceInjectedOptions {
   readonly config?: undefined
   readonly limits?: undefined
   readonly connectUpstream?: undefined
+  readonly sttProvider?: undefined
+  readonly ttsProvider?: undefined
   readonly deploymentPolicy?: DeploymentPolicyGuard | undefined
   readonly credentials?: ServerCredentialStorePort | undefined
   readonly now?: undefined
@@ -66,6 +68,8 @@ export function createVoiceModule(options: CreateVoiceModuleOptions = {}): Modul
         config: options.config,
         limits: options.limits,
         connectUpstream: options.connectUpstream,
+        sttProvider: options.sttProvider,
+        ttsProvider: options.ttsProvider,
         deploymentPolicy: options.deploymentPolicy ?? context.deploymentPolicy,
         credentials: options.credentials ?? context.credentials,
         now: options.now,
@@ -99,7 +103,8 @@ export function createVoiceModule(options: CreateVoiceModuleOptions = {}): Modul
             details: {
               sttProvider: config.sttProvider,
               ttsProvider: config.ttsProvider,
-              bailianConfigured: config.bailianConfigured,
+              sttAvailable: config.sttAvailable,
+              ttsAvailable: config.ttsAvailable,
             },
           }
         },
@@ -119,7 +124,7 @@ export const voiceModule: ModuleDefinition = {
     const identity = context.ports.resolve(IDENTITY_PORT)
     const voice = context.ports.has(VOICE_PORT)
       ? context.ports.resolve(VOICE_PORT)
-      : bindVoicePort(new VoiceService())
+      : bindVoicePort(new VoiceService({ deploymentPolicy: context.deploymentPolicy, credentials: context.credentials }), context.deploymentPolicy)
     if (!context.ports.has(VOICE_PORT)) {
       context.ports.register(VOICE_PORT, voice, { providerModuleId: 'voice' })
     }
@@ -146,7 +151,8 @@ export const voiceModule: ModuleDefinition = {
           details: {
             sttProvider: config.sttProvider,
             ttsProvider: config.ttsProvider,
-            bailianConfigured: config.bailianConfigured,
+            sttAvailable: config.sttAvailable,
+            ttsAvailable: config.ttsAvailable,
           },
         }
       },

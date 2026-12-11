@@ -17,6 +17,7 @@ import { cleanup, render as renderView, screen, waitFor, within } from '@testing
 import userEvent from '@testing-library/user-event'
 import type { ComponentProps } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createMockChangesetGroup, createMockChangesetRouter } from '../../shell/role-workspaces.fixture.ts'
 import { getDoctorCase } from '../../shell/api-client.ts'
 import { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
 import { LaboratoryPage } from './laboratory-page.tsx'
@@ -286,6 +287,22 @@ afterEach(() => {
 })
 
 describe('outpatient single-track laboratory workspace', () => {
+  it('保存失败在当前检验弹窗明确提示，保留项目及适应证并允许原输入重试', async () => {
+    const recorder = { current: null as OutpatientChangesetTestRecorder | null }
+    render(<LaboratoryPage {...props()} />, { recorder })
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: '添加检验' }))
+    const dialog = within(screen.getByRole('dialog', { name: '选择检验项目' }))
+    await user.click(dialog.getByRole('button', { name: `选择 ${service.nameZh} SYN-1` }))
+    recorder.current!.failNextEdit(Response.json({ error: { code: 'SAVE_FAILED', message: '保存失败' } }, { status: 503 }))
+    await user.click(dialog.getByRole('button', { name: '加入检验' }))
+    expect(await dialog.findByRole('alert')).toBeTruthy()
+    expect(dialog.getByRole('button', { name: '加入检验' })).toHaveProperty('disabled', false)
+    expect(recorder.current!.getChangeset()).toBeNull()
+    await user.click(dialog.getByRole('button', { name: '加入检验' }))
+    await waitFor(() => expect(recorder.current!.getChangeset()?.groups[0]?.payload.items).toEqual([expect.objectContaining({ catalogItemId: service.id, indicationCode: 'clinical-evaluation' })]))
+  })
+
   it('continuously adds laboratory tests into clinical-changeset without writing sessionStorage or calling legacy confirm/draft endpoints, and enforces the 8-item cap', async () => {
     const services = Array.from({ length: 9 }, (_, index) => ({
       ...service,
@@ -320,6 +337,27 @@ describe('outpatient single-track laboratory workspace', () => {
     expect(recorder.current?.edits.at(-1)).toEqual([
       { groupKind: 'investigation-batch', investigationKind: 'laboratory', action: 'discard-group' },
     ])
+  })
+
+  it.each(['adopted', 'agent'] as const)('recovers laboratory names and prices beyond page one after reload (%s)', async source => {
+    const pages: number[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname.endsWith('/reference-catalogs/laboratory')) {
+        const page = Number(url.searchParams.get('page'))
+        pages.push(page)
+        return Response.json({ items: page === 1 ? Array.from({ length: 20 }, (_, index) => ({ ...service, id: `other-${index}` })) : [service], page, pageSize: 20, total: 21 })
+      }
+      throw new Error(`Unexpected request: ${url.pathname}`)
+    }))
+    const row = { rowId: 'lab-restored', catalogItemId: service.id, indicationCode: 'clinical-evaluation' }
+    const group = createMockChangesetGroup({ groupKind: 'investigation-batch', investigationKind: 'laboratory', payload: { items: source === 'adopted' ? [row] : [] } })
+    if (source === 'agent') group.agentDrafts.push({ draftId: 'draft-lab-restored', fieldPath: 'investigation.items', rowId: row.rowId, kind: 'list-add', value: row, turnId: 'turn-restored', proposedByActorId: 'agent-test', proposedByPractitionerRoleId: null, proposedAt: group.createdAt, sourceReferences: [], stale: false, staleReason: null, staleDetectedAt: null, precheck: { status: 'passed', cdsEvaluated: false, checkedAt: group.createdAt, issues: [] } })
+    const router = createMockChangesetRouter({ initialBySubject: { [detail.caseId]: [group] } })
+    render(<LaboratoryPage {...props({ referenceSearch: { data: undefined, error: null, isError: false, isFetching: false, isPending: false, onSearch: vi.fn() } })} />, { initialChangeset: router.getChangeset(detail.caseId) })
+    await waitFor(() => expect(screen.getByText(service.nameZh)).toBeTruthy())
+    expect(pages).toEqual([1, 2])
+    expect(screen.getByText(/25[.]00/)).toBeTruthy()
   })
 
   it('keeps service facts and outpatient price inside the composer and supports catalog pagination/retry', async () => {
@@ -429,15 +467,14 @@ describe('outpatient single-track laboratory workspace', () => {
     const api = recoveryApi(failed)
     renderRecovery(api, { locale, messages: getWorkspaceMessages(locale) })
     expect(screen.getByText(locale === 'zh-CN'
-      ? '该病例的合成检验真值与申请的结果定义或单位不兼容，无法生成结果。请取消此申请。'
-      : 'This case’s synthetic laboratory truth is incompatible with the requested result definition or unit. Cancel this request.')).toBeTruthy()
+      ? '未出结果，请取消或调整申请。'
+      : 'No result. Cancel or revise the request.')).toBeTruthy()
     const title = locale === 'zh-CN' ? '不兼容合成检验' : service.nameEn
-    expect(screen.getByRole('checkbox', { name: locale === 'zh-CN' ? `选择重试：${title}` : `Select retry: ${title}` }).getAttribute('aria-disabled')).toBe('true')
+    expect(screen.queryByRole('button', { name: locale === 'zh-CN' ? `重试：${title}` : `Retry：${title}` })).toBeNull()
     const user = userEvent.setup()
-    await user.click(screen.getByRole('checkbox', { name: locale === 'zh-CN' ? `选择取消：${title}` : `Select cancellation: ${title}` }))
-    await user.click(screen.getByRole('button', { name: locale === 'zh-CN' ? '集中取消申请' : 'Cancel selected requests' }))
+    await user.click(screen.getByRole('button', { name: locale === 'zh-CN' ? `取消：${title}` : `Cancel：${title}` }))
     const confirmation = within(screen.getByRole('dialog', { name: locale === 'zh-CN' ? '集中取消申请核对' : 'Review request cancellations' }))
-    expect(confirmation.getByText(locale === 'zh-CN' ? '未取得结果 · 取消原因：不再需要' : /Reason: no longer needed/)).toBeTruthy()
+    expect(confirmation.getByText(locale === 'zh-CN' ? '未出结果 · 取消原因：不再需要' : /Reason: no longer needed/)).toBeTruthy()
     expect(api.posts).toHaveLength(0)
     await user.click(confirmation.getByRole('button', { name: locale === 'zh-CN' ? '确认取消申请' : 'Confirm cancellations' }))
     await waitFor(() => expect(screen.getByRole('region', { name: locale === 'zh-CN' ? '取消申请逐项结果' : 'Cancellation results' }).textContent).toContain(locale === 'zh-CN' ? '本次办理已结束 · 成功 1/1' : 'Succeeded 1/1'))
@@ -465,9 +502,8 @@ describe('outpatient single-track laboratory workspace', () => {
       renderRecovery(api)
       const unsupported = code === 'INVESTIGATION_UNSUPPORTED'
       const label = unsupported ? '取消' : '重试'
-      expect(screen.getByRole('checkbox', { name: '选择重试：失败合成检验' }).getAttribute('aria-disabled') === 'true').toBe(unsupported)
-      await user.click(screen.getByRole('checkbox', { name: `选择${label}：失败合成检验` }))
-      await user.click(screen.getByRole('button', { name: `集中${label}申请` }))
+      expect(screen.queryByRole('button', { name: '重试：失败合成检验' }) === null).toBe(unsupported)
+      await user.click(screen.getByRole('button', { name: `${label}：失败合成检验` }))
       await user.click(within(screen.getByRole('dialog', { name: `集中${label}申请核对` })).getByRole('button', { name: `确认${label}申请` }))
       await waitFor(() => expect(screen.getByRole('region', { name: `${label}申请逐项结果` }).textContent).toContain('本次办理已结束 · 成功 1/1'))
     },

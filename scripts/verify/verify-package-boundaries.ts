@@ -2937,6 +2937,14 @@ export function verifyPackageBoundaries(
           continue
         }
         if (resolved === undefined) continue
+        const offlinePackCommands = new Set([
+          'apps/server/src/disease-pack-author.ts',
+          'apps/server/src/disease-pack-check.ts',
+          'apps/server/src/disease-pack-repository-exam.ts',
+        ])
+        if (offlinePackCommands.has(resolved) && !offlinePackCommands.has(relPath)) {
+          errors.push(`${relPath}:${imp.line}: runtime must not import authoring or repository-only disease pack commands ("${resolved}")`)
+        }
         if (resolved === 'apps/server/benchmarks' || resolved.startsWith('apps/server/benchmarks/')) {
           errors.push(
             `${relPath}:${imp.line}: runtime source must not import agent benchmarks "${resolved}"`,

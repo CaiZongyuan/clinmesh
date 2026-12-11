@@ -11,6 +11,42 @@ import { admission, cleanupSingleTrack, mountSingleTrack, session } from './inpa
 
 afterEach(cleanupSingleTrack)
 
+it('住院字段保留首次编辑修订，409 仅刷新，核对后显式重试才提交', async () => {
+  let conflict = true
+  const s = mountSingleTrack('orders', { onRequest: (path, init) => {
+    if (path.endsWith('/actions/edit')) {
+      const body = editClinicalChangesetRequestSchema.parse(JSON.parse(String(init?.body))).input
+      if (conflict && body.edits.some(edit => edit.operations?.some(operation => operation.kind === 'set' && operation.fieldPath === 'inpatientOrder.doseQuantity' && operation.value === 3))) {
+        expect(body.expectedRev).toBe(1)
+        conflict = false
+        return Response.json({ error: { code: 'CHANGESET_REV_CONFLICT', message: '另一医生已更新' } }, { status: 409 })
+      }
+    }
+    return undefined
+  } }), user = userEvent.setup()
+  await user.click(await screen.findByRole('button', { name: '开立医嘱' }))
+  await user.click(await screen.findByRole('button', { name: '选择饮食指导' }))
+  await user.click(screen.getByRole('button', { name: '完成选择' }))
+  const quantity = await screen.findByRole('spinbutton', { name: '每次数量' })
+  await user.clear(quantity); await user.type(quantity, '3')
+  const prior = s.readChangeset()!
+  await s.updateChangeset({ ...prior, rev: 2, groups: prior.groups.map(group => ({ ...group, payload: { ...group.payload, doseQuantity: 2 } })) })
+  await user.tab()
+  await screen.findByRole('button', { name: '核对后重试保存' })
+  expect(quantity).toHaveProperty('value', '3')
+  expect(s.readChangeset()?.groups[0]?.payload.doseQuantity).toBe(2)
+  expect(s.requests.filter(request => request.path.endsWith('/actions/edit'))).toHaveLength(2)
+  fireEvent.blur(quantity)
+  fireEvent.click(screen.getByRole('button', { name: '签批 (1)' }))
+  await within(screen.getByRole('region', { name: '签批与待批准操作' }).closest<HTMLElement>('[data-changeset-sign-bar]')!).findByRole('alert')
+  expect(s.requests.some(request => request.path.endsWith('/preview-sign') || request.path.endsWith('/actions/sign'))).toBe(false)
+  expect(s.requests.filter(request => request.path.endsWith('/actions/edit'))).toHaveLength(2)
+  await user.click(screen.getByRole('button', { name: '核对后重试保存' }))
+  await waitFor(() => expect(s.readChangeset()?.groups[0]?.payload.doseQuantity).toBe(3))
+  const last = s.requests.filter(request => request.path.endsWith('/actions/edit')).at(-1)!
+  expect(editClinicalChangesetRequestSchema.parse(JSON.parse(String(last.init?.body))).input.expectedRev).toBe(2)
+})
+
 it('未保存字段失败时签批不预演旧值，显式重试保存后才允许预演', async () => {
   let rejectQuantity = true
   const s = mountSingleTrack('orders', { onRequest: (path, init) => {
@@ -140,7 +176,7 @@ it('跨日累积的待签批组超过协议容量时保留全部内容，调整�
   expect(s.requests.some(request => request.path.endsWith('/preview-sign'))).toBe(false)
 })
 
-it('草稿写入响应丢失后，重试只恢复未保存字段，不覆盖后来已保存的数量', async () => {
+it('草稿写入失败后保留后续输入，只有显式重试才保存最新数量', async () => {
   let rejectFirst = true
   const s = mountSingleTrack('orders', { onRequest: path => {
     if (rejectFirst && path.endsWith('/actions/edit')) { rejectFirst = false; return Response.json({ error: { code: 'SERVICE_UNAVAILABLE', message: '保存结果未知' } }, { status: 503 }) }
@@ -157,7 +193,8 @@ it('草稿写入响应丢失后，重试只恢复未保存字段，不覆盖后�
   await s.updateChangeset(clinicalChangesetViewSchema.parse({ changesetId: 'changeset-1', patientId: admission.patientId, subjectKind: 'inpatient', subjectId: admission.id, rev: 1, status: 'open', attentionReason: null, lastPreviewRev: null, lastPreviewAt: null, openedByActorId: session.actor.actorId, closedReason: null, closedAt: null, createdAt: now, updatedAt: now, groups: [{ groupId: original.groupId, groupKind: 'inpatient-order', orderAction: 'issue', investigationKind: null, stepNo: 5, createdSeq: 1, status: 'draft', payload: { kind: 'service', duration: 'temporary', catalogItemId: 'service-2', catalogVersion: 1, doseQuantity: 1 }, lockedFieldPaths: [], agentDrafts: [], executionBinding: null, downstreamStatus: null, downstreamSource: null, downstreamReason: null, returnResolution: null, createdAt: now, updatedAt: now }] }))
   const quantity = await within(composer).findByRole('spinbutton', { name: '每次数量' })
   await user.clear(quantity); await user.type(quantity, '3'); await user.tab()
-  await waitFor(() => expect(s.readChangeset()?.groups[0]?.payload.doseQuantity).toBe(3))
+  expect(quantity).toHaveProperty('value', '3')
+  expect(s.readChangeset()?.groups[0]?.payload.doseQuantity).toBe(1)
   await user.click(within(composer).getByRole('button', { name: '完成选择' }))
   await user.click(screen.getByRole('button', { name: '重试保存' }))
   await waitFor(() => expect(screen.queryByText('有修改尚未保存，请重试后再签批。')).toBeNull())

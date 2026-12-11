@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { LegacyDraftMigrationBanner, detectOutpatientLegacyDrafts } from '../outpatient/index.ts'
 import type { AgentActionProposal } from '@clinmesh/contracts/agent-actions'
 import type { AgentContentBlock } from '@clinmesh/contracts/agent-sessions'
 import {
@@ -11,7 +12,7 @@ import {
 } from '@clinmesh/contracts/clinical-proposal'
 import { Textarea } from '@clinmesh/ui/components/textarea'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiClientError } from '../../shell/api-client.ts'
 import {
@@ -20,12 +21,10 @@ import {
   ClinicalSignBar,
   InlineDraftFieldWrapper,
   InlineDraftListRow,
-  LegacyDraftMigrationBanner,
   PhysicalExamMeasurementsDraftList,
   SectionDraftToolbar,
   StructuredDirectiveCard,
   computeOutpatientSectionBadgeCounts,
-  detectOutpatientLegacyDrafts,
   extractPhysicalExamMeasurementDrafts,
   extractProposalReceiptsFromBlocks,
   filterSafeAgentDrafts,
@@ -527,6 +526,47 @@ describe('底部签批栏与原位／汇总确认流', () => {
     }))
   })
 
+  it('单组无提示但预演降级时使用汇总确认，并仍能成功提交同一签批载荷', async () => {
+    const preview = makePreview({
+      degraded: true,
+      degradedMessage: 'internal preview budget exceeded',
+      requiresSummaryConfirmation: true,
+      groups: makePreview().groups.map(group => ({ ...group, status: 'degraded' })),
+    })
+    const onPreviewSign = vi.fn().mockResolvedValue(preview)
+    const onSign = vi.fn().mockResolvedValue({})
+
+    render(
+      <ClinicalSignBar
+        changeset={makeChangeset([makeGroup({ payload: { chiefComplaint: '胸闷 3 天' } })])}
+        pendingActionProposals={[]}
+        locale="zh-CN"
+        onPreviewSign={onPreviewSign}
+        onSign={onSign}
+        onApproveActionProposals={vi.fn()}
+        onRejectActionProposal={vi.fn()}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '签批 (1)' }))
+    const summary = await screen.findByRole('alertdialog', { name: '签批确认（1 项）' })
+    expect(onPreviewSign).toHaveBeenCalledWith(['grp-note-1'])
+    expect(within(summary).getByText('部分安全校验将在签批执行时进行')).toBeTruthy()
+    expect(screen.queryByText('internal preview budget exceeded')).toBeNull()
+    expect(onSign).not.toHaveBeenCalled()
+    const confirm = within(summary).getByRole('button', { name: '确认签批' })
+    expect(confirm.hasAttribute('data-agent-confirm')).toBe(true)
+    expect((confirm as HTMLButtonElement).disabled).toBe(false)
+    fireEvent.click(confirm)
+    await waitFor(() => expect(onSign).toHaveBeenCalledExactlyOnceWith({
+      expectedRev: 1,
+      selectedGroupIds: ['grp-note-1'],
+      previewDigest: DIGEST,
+      expectedVersions: { 'Encounter/enc-1': '1' },
+    }))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+  })
+
   it('多组、有需填理由提示、预演降级或有未处理草稿时弹出汇总确认并仅展示临床降级话术', async () => {
     const preview = makePreview({
       selectedGroupIds: ['grp-note-1', 'grp-rx-1'],
@@ -757,6 +797,20 @@ describe('底部签批栏与原位／汇总确认流', () => {
 })
 
 describe('结构化指令卡片与恢复界面', () => {
+  it('完整展示真实回执中的途径、疗程、说明和病理送检手术', () => {
+    const directive: ClinicalDirectiveReceiptView = { directiveId: 'directive-details', changesetId: 'cs-1', groupId: 'grp-1', patientId: 'pat-1', directiveKind: 'prescription-sheet', investigationKind: null, status: 'pending-copy-acknowledgement', authoredByActorId: 'doc-1', authoredByPractitionerRoleId: 'role-1', copyAcknowledgedAt: null, copyAcknowledgedByActorId: null, createdAt: NOW, structuredSummary: { items: [{ rowId: 'rx-1', catalogItemId: 'medication-oseltamivir', display: '磷酸奥司他韦胶囊', doseText: '75 mg', frequencyCode: 'BID', routeCode: 'PO', courseDays: 5, quantity: 10, instructions: '饭后服用' }] } }
+    const { rerender } = render(<StructuredDirectiveCard directive={directive} locale="zh-CN" onAcknowledge={vi.fn()} />)
+    expect(document.body.textContent).toContain('磷酸奥司他韦胶囊')
+    expect(document.body.textContent).toContain('口服')
+    expect(document.body.textContent).toContain('5 天')
+    expect(document.body.textContent).toContain('饭后服用')
+    rerender(<StructuredDirectiveCard directive={{ ...directive, directiveKind: 'investigation-batch', investigationKind: 'pathology', structuredSummary: { items: [{ rowId: 'path-1', serviceId: 'path-breast', display: '乳腺切片会诊', purpose: '核对切缘', sourceProcedureReference: 'Procedure/source-1', sourceProcedureDisplay: '乳腺病灶切除术 · 2023-01-05' }] } }} locale="zh-CN" onAcknowledge={vi.fn()} />)
+    expect(document.body.textContent).toContain('乳腺切片会诊')
+    expect(document.body.textContent).toContain('核对切缘')
+    expect(document.body.textContent).toContain('乳腺病灶切除术 · 2023-01-05')
+    expect(document.body.textContent).toContain('Procedure/source-1')
+  })
+
   it('结构化指令仅显示“待录入医院系统”与“确认已录入”（带 data-agent-confirm），不显示已写入医院系统', () => {
     const directive: ClinicalDirectiveReceiptView = {
       directiveId: 'dir-1',
@@ -866,12 +920,13 @@ describe('右栏一行回执与门诊旧私稿迁入横幅（B2 / B6）', () => 
   it('住院多字段提议按医嘱组计数，并从服务端回执定位该组而不是首条同名字段', () => {
     const entries = [makeDraft({ draftId: 'entry-kind', fieldPath: 'inpatientOrder.kind', value: 'service', sourceReferences: [] }), makeDraft({ draftId: 'entry-quantity', fieldPath: 'inpatientOrder.doseQuantity', value: 2, sourceReferences: [] })]
     const group = makeGroup({ groupId: 'second-order', groupKind: 'inpatient-order', orderAction: 'issue', stepNo: 5, agentDrafts: entries })
-    const blocks: AgentContentBlock[] = [{ type: 'tool-call', callId: 'inpatient-call', name: 'clinical_changeset_propose', status: 'done', argumentsJson: JSON.stringify({ proposals: [{ groupKind: 'inpatient-order', orderAction: 'issue', entries: entries.map(entry => ({ fieldPath: entry.fieldPath, value: entry.value })) }] }), output: JSON.stringify({ data: { changeset: { ...makeChangeset([group]), subjectKind: 'inpatient', subjectId: 'admission-1' }, appliedDraftIds: entries.map(entry => entry.draftId), precheckByGroup: { 'second-order': entries[0]!.precheck } } }) }]
+    const blocks: AgentContentBlock[] = [{ type: 'tool-call', callId: 'inpatient-call', name: 'clinical_changeset_propose', status: 'done', argumentsJson: JSON.stringify({ subjectKind: 'inpatient', subjectId: 'admission-1', expectedRev: 1, turnId: 'turn-1', proposals: [{ groupKind: 'inpatient-order', orderAction: 'issue', entries: entries.map(entry => ({ fieldPath: entry.fieldPath, value: entry.value })) }] }), output: JSON.stringify({ requestId: 'inpatient-request', auditId: 'inpatient-audit', effects: [], warnings: [], data: { changeset: { ...makeChangeset([group]), subjectKind: 'inpatient', subjectId: 'admission-1' }, appliedDraftIds: entries.map(entry => entry.draftId), precheckByGroup: { 'second-order': entries[0]!.precheck } } }) }]
     render(<AssistantProposalReceipt blocks={blocks} locale="zh-CN" />)
     expect(screen.getByText('已在中栏起草：住院医嘱 1 条')).toBeDefined()
     fireEvent.click(screen.getByRole('button', { name: '定位' }))
     expect(useClinicalProposalLocatorStore.getState().request?.target).toMatchObject({ section: 'orders', groupId: 'second-order', fieldPath: 'inpatientOrder.kind' })
   })
+
 
   it('多次 clinical_changeset_propose 合并为一行带“定位”链接的回执，不含修订号、时间戳或采纳签批按钮', () => {
     const blocks: AgentContentBlock[] = [
@@ -882,6 +937,7 @@ describe('右栏一行回执与门诊旧私稿迁入横幅（B2 / B6）', () => 
         status: 'done',
         argumentsJson: JSON.stringify({
           input: {
+            subjectKind: 'outpatient', subjectId: 'case-1', expectedRev: 0, turnId: 'turn-1',
             proposals: [
               {
                 groupKind: 'clinical-note',
@@ -898,6 +954,7 @@ describe('右栏一行回执与门诊旧私稿迁入横幅（B2 / B6）', () => 
         status: 'done',
         argumentsJson: JSON.stringify({
           input: {
+            subjectKind: 'outpatient', subjectId: 'case-1', expectedRev: 1, turnId: 'turn-1',
             proposals: [
               {
                 groupKind: 'diagnosis-set',
@@ -1038,6 +1095,11 @@ describe('右栏一行回执与门诊旧私稿迁入横幅（B2 / B6）', () => 
 })
 
 describe('刷新保焦点、保实例与保滚动位置', () => {
+  it('损坏的工具参数和回执不生成虚构草稿回执', () => {
+    const blocks: AgentContentBlock[] = [{ type: 'tool-call', callId: 'bad-proposal', name: 'clinical_changeset_propose', status: 'done', argumentsJson: JSON.stringify({ proposals: [{ groupKind: 'invalid-kind', entries: [{ fieldPath: 'clinicalNote.presentIllness', value: '不可信输入' }] }] }), output: JSON.stringify({ data: { appliedDraftIds: [123] } }) }]
+    expect(extractProposalReceiptsFromBlocks(blocks, 'zh-CN')).toEqual([])
+  })
+
   beforeEach(() => {
     vi.restoreAllMocks()
   })

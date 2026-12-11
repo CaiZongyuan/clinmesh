@@ -1,7 +1,17 @@
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
+import type { DiseasePackComparisonResult } from '@clinmesh/contracts/disease-pack-operators'
 import type { ClinicalFactLedger } from '@clinmesh/contracts/clinical-fact-ledger'
 import {
+  CLINICAL_PROMPT_ACTIONS,
+  LEGACY_CLINICAL_PROMPT_CONTEXT,
+  clinicalPromptActionContextSchema,
+  sameClinicalPromptActionContext,
+  type ClinicalPromptActionContext,
+} from '@clinmesh/contracts/clinical-prompt-context'
+import {
+  ASYNC_CLINICAL_PROMPT_TIMINGS,
+  SYNC_CLINICAL_PROMPT_TIMINGS,
   type ClinicalPromptBundle,
   type ClinicalPromptCard,
   type ClinicalPromptHistoricalReplay,
@@ -258,6 +268,15 @@ const optionalBooleanOrFlag = z.custom<boolean | 'true' | 'false'>(
 ).optional()
 
 const rawQueryInputSchema = z.object({
+  actionContext: z.union([
+    clinicalPromptActionContextSchema,
+    z.string().max(512).transform((value, ctx) => {
+      try { return JSON.parse(value) as unknown } catch {
+        ctx.addIssue({ code: 'custom', message: 'actionContext must be JSON' })
+        return z.NEVER
+      }
+    }).pipe(clinicalPromptActionContextSchema),
+  ]).optional(),
   asOf: z.string().optional(),
   candidateMedicationClasses: z.string().optional(),
   catalogItemId: z.string().optional(),
@@ -277,6 +296,7 @@ function parseQueryBoolean(value: boolean | 'true' | 'false' | undefined): boole
 export function parsePromptReadQuery(raw: unknown): ClinicalPromptReadQuery {
   const checked = rawQueryInputSchema.parse(raw ?? {})
   return clinicalPromptReadQuerySchema.parse({
+    ...(checked.actionContext === undefined ? {} : { actionContext: checked.actionContext }),
     ...(checked.asOf === undefined ? {} : { asOf: checked.asOf }),
     ...(checked.candidateMedicationClasses === undefined
       ? {}
@@ -318,6 +338,13 @@ interface PromptSubject {
   patientId: string
 }
 
+type PreparedPromptComparison = {
+  comparisonsByPack: ReadonlyMap<string, readonly DiseasePackComparisonResult[]>
+  ledger: ClinicalFactLedger
+  runtimeSummary: ReturnType<ClinicalEvidenceDiseasePackRuntimePort['activeRuntimeSummaryForSubject']>
+}
+type PreparedComparisonResults = ReadonlyMap<string, PreparedPromptComparison>
+
 export class ClinicalPromptCardService {
   readonly #clinicalQuality: ClinicalQualityService
   readonly #clinicalScores: ClinicalScoreService
@@ -352,11 +379,9 @@ export class ClinicalPromptCardService {
         .filter(effect => effect.reference.startsWith('DiagnosticReport/'))
         .map(effect => effect.reference)
       if (reportRefs.length === 0) return
-      try {
-        this.#handleReportEffectsPostCommit(context, reportRefs)
-      } catch {
-        // Post-commit refresh runs non-blockingly and must never disrupt committed report writes.
-      }
+      void this.#handleReportEffectsPostCommit(context, reportRefs).catch(() => {
+        // Post-commit refresh must never disrupt committed report writes.
+      })
     })
   }
 
@@ -400,6 +425,7 @@ export class ClinicalPromptCardService {
             medicationCatalog,
           )
         : undefined
+      const comparisons = await this.#prepareComparisonResults(context, subject, query, virtualNow)
       const bundle = this.#evaluatePromptsForSubject(
         context,
         subject,
@@ -414,6 +440,7 @@ export class ClinicalPromptCardService {
           latest: latestMedicationResolution,
           medicationCatalog,
         },
+        comparisons,
       )
       this.#commands.auditRead(
         context,
@@ -432,12 +459,12 @@ export class ClinicalPromptCardService {
     }
   }
 
-  readInpatientPrompts(
+  async readInpatientPrompts(
     inpatient: ClinicalPromptCardInpatientHost,
     context: ActorContext,
     admissionId: string,
     rawQuery: unknown,
-  ): ClinicalPromptBundle {
+  ): Promise<ClinicalPromptBundle> {
     try {
       inpatient.assertReadRole(context, ['inpatient-doctor', 'ward-nurse', 'medical-records'])
       const query = parsePromptReadQuery(rawQuery)
@@ -448,7 +475,9 @@ export class ClinicalPromptCardService {
         kind: 'inpatient',
         patientId: binding.patientId,
       }
-      const bundle = this.#evaluatePromptsForSubject(context, subject, query, inpatient.virtualTime(context), true, inpatient)
+      const virtualNow = inpatient.virtualTime(context)
+      const comparisons = await this.#prepareComparisonResults(context, subject, query, virtualNow)
+      const bundle = this.#evaluatePromptsForSubject(context, subject, query, virtualNow, true, inpatient, undefined, undefined, undefined, comparisons)
       inpatient.commands.auditRead(context, 'inpatient.clinical-prompts.read', { admissionId, ...query }, 'success')
       return bundle
     } catch (error) {
@@ -461,7 +490,30 @@ export class ClinicalPromptCardService {
     }
   }
 
+  evaluateInpatientActionPrompts(
+    inpatient: ClinicalPromptCardInpatientHost,
+    context: ActorContext,
+    admissionId: string,
+    actionContext: ClinicalPromptActionContext,
+    qualityCheck: ClinicalQualityCheck,
+  ): ClinicalPromptBundle {
+    const binding = inpatient.readAdmissionBinding(context, admissionId)
+    return this.#evaluatePromptsForSubject(
+      context,
+      { encounterId: admissionId, id: admissionId, kind: 'inpatient', patientId: binding.patientId },
+      { timing: 'action', actionContext },
+      inpatient.virtualTime(context),
+      true,
+      inpatient,
+      undefined,
+      undefined,
+      { actionQualityCheck: qualityCheck },
+    )
+  }
+
   dismissOutpatientPrompt(context: ActorContext, rawInput: unknown, idempotencyKey: string) {
+    const replay = this.#replayLegacyDismiss(context, rawInput, idempotencyKey, 'doctor.case.clinical-prompts.dismiss')
+    if (replay !== null) return replay
     const input = outpatientClinicalPromptDismissInputSchema.parse(rawInput)
     return this.#commands.execute(
       {
@@ -491,6 +543,8 @@ export class ClinicalPromptCardService {
     rawInput: unknown,
     idempotencyKey: string,
   ) {
+    const replay = this.#replayLegacyDismiss(context, rawInput, idempotencyKey, 'inpatient.clinical-prompts.dismiss')
+    if (replay !== null) return replay
     const input = inpatientClinicalPromptDismissInputSchema.parse(rawInput)
     return inpatient.commands.execute(
       {
@@ -725,10 +779,10 @@ export class ClinicalPromptCardService {
    * 2. 重新评估 `report-arrived` 触发卡片并保留已标陈旧的卡片状态
    * 3. 刷新住院已有待解锁 `inpatient_guideline_advice` 任务就绪状态
    */
-  handleReportArrived(
+  async handleReportArrived(
     context: ActorContext,
     subject: PromptSubject,
-  ): void {
+  ): Promise<void> {
     const asOf = this.#outpatient.virtualTime(context)
     const fullLedger = this.#factLedger.buildInternalLedger(context, subject, {
       asOf,
@@ -772,6 +826,7 @@ export class ClinicalPromptCardService {
       }
     }
 
+    const comparisons = await this.#prepareComparisonResults(context, subject, { timing: 'report-arrived' }, asOf)
     const evaluated = this.#evaluatePromptsForSubject(
       context,
       subject,
@@ -781,11 +836,13 @@ export class ClinicalPromptCardService {
       this.#inpatient,
       staleCardIds,
       true,
+      undefined,
+      comparisons,
     )
     this.#persistSnapshots(context, subject, evaluated.cards, asOf, asOf, staleCardIds)
   }
 
-  #handleReportEffectsPostCommit(context: ActorContext, reportRefs: readonly string[]): void {
+  async #handleReportEffectsPostCommit(context: ActorContext, reportRefs: readonly string[]): Promise<void> {
     const seenSubjects = new Set<string>()
     for (const ref of reportRefs) {
       const reportId = ref.replace(/^DiagnosticReport\//, '').split('/_history/')[0]!
@@ -807,7 +864,7 @@ export class ClinicalPromptCardService {
         const key = `outpatient:${outpatientRow.case_id}`
         if (seenSubjects.has(key)) continue
         seenSubjects.add(key)
-        this.handleReportArrived(context, {
+        await this.handleReportArrived(context, {
           encounterId: outpatientRow.encounter_id,
           id: outpatientRow.case_id,
           kind: 'outpatient',
@@ -821,7 +878,7 @@ export class ClinicalPromptCardService {
         const key = `inpatient:${inpatientRow.admission_id}`
         if (seenSubjects.has(key)) continue
         seenSubjects.add(key)
-        this.handleReportArrived(context, {
+        await this.handleReportArrived(context, {
           encounterId: inpatientRow.admission_id,
           id: inpatientRow.admission_id,
           kind: 'inpatient',
@@ -1407,6 +1464,7 @@ export class ClinicalPromptCardService {
     ledger: ClinicalFactLedger,
     asOf: string,
     verificationCache?: RequestGuidelineReadCache,
+    runtimeSummary?: PreparedPromptComparison['runtimeSummary'],
   ): {
     evaluatedPacks: EvaluatedPackForPromptBuild[]
     retiredClaimIds: Set<string>
@@ -1414,7 +1472,7 @@ export class ClinicalPromptCardService {
     snapshotVersionsByPackId: Map<string, string>
   } {
     const encounterMap = this.#diseasePacks.resolvePatientEncounterMap(context, subject.patientId)
-    const runtimeBundle = this.#diseasePacks.activeRuntimeSummaryForSubject(context, subject, asOf, ledger)
+    const runtimeBundle = runtimeSummary ?? this.#diseasePacks.activeRuntimeSummaryForSubject(context, subject, asOf, ledger)
     const entriesByPackId = new Map<string, DiseasePackRuntimeEntry>(
       runtimeBundle.entries.map(entry => [entry.packId, entry]),
     )
@@ -1473,7 +1531,7 @@ export class ClinicalPromptCardService {
       if (entry.activationStatus === 'active') {
         const tags: ClinicalPromptRiskTag[] = []
         for (const tag of effective.pack.riskTags ?? []) {
-          if (tag.candidateMedicationClasses !== undefined || tag.timing === 'order-draft-select') continue
+          if (tag.candidateMedicationClasses !== undefined || tag.timing === 'order-draft-select' || tag.actionContext !== undefined) continue
           if (evaluatePackTrigger(tag.condition, ledger, { asOf, encounterIdByRecordId: encounterMap, vocabulary }).matched) {
             tags.push({ id: tag.id, labelZh: tag.labelZh, severity: tag.severity })
           }
@@ -1643,10 +1701,10 @@ export class ClinicalPromptCardService {
       })
       return indication === undefined ? base : this.#clinicalQuality.mergeChecks(base, indication.check)
     }
-    if (timing === 'pci-plan') {
+    if (timing === 'action' && query.actionContext !== undefined) {
       return this.#clinicalQuality.previewInpatient(toCdsInpatientPort(inpatient), context, {
         admissionId: subject.id,
-        gate: 'inpatient-pci-plan',
+        gate: CLINICAL_PROMPT_ACTIONS[query.actionContext.actionId].qualityGate,
       })
     }
     if (timing === 'discharge') {
@@ -1752,7 +1810,24 @@ export class ClinicalPromptCardService {
     return combined
   }
 
+  async #prepareComparisonResults(context: ActorContext, subject: PromptSubject, query: ClinicalPromptReadQuery, virtualNow: string): Promise<PreparedComparisonResults> {
+    const results = new Map<string, PreparedPromptComparison>()
+    if (query.timing !== undefined && query.timing !== 'encounter-open' && query.timing !== 'report-arrived') return results
+    const times = new Set([query.asOf ?? virtualNow, ...(query.reevaluateWithLatestKnowledge === true ? [virtualNow] : [])])
+    for (const asOf of times) {
+      const ledger = this.#factLedger.buildInternalLedger(context, subject, { asOf, includeSuperseded: false })
+      const summary = this.#diseasePacks.activeRuntimeSummaryForSubject(context, subject, asOf, ledger)
+      results.set(asOf, {
+        comparisonsByPack: await this.#diseasePacks.evaluateComparisonResults(context, subject, asOf, summary.entries, ledger),
+        ledger,
+        runtimeSummary: summary,
+      })
+    }
+    return results
+  }
+
   #evaluateSingleSnapshotPass(input: {
+    preparedComparison?: PreparedPromptComparison | undefined
     asOf: string
     context: ActorContext
     historicalAsOf?: boolean | undefined
@@ -1760,6 +1835,7 @@ export class ClinicalPromptCardService {
     medicationCatalog?: ReadonlyMap<string, PromptMedicationDescriptor> | undefined
     outpatientMedicationResolution?: OutpatientActiveMedicationResolution | undefined
     query: ClinicalPromptReadQuery
+    qualityCheck?: ClinicalQualityCheck | undefined
     recordAudit: boolean
     subject: PromptSubject
     systemBackgroundRefresh?: boolean | undefined
@@ -1774,12 +1850,16 @@ export class ClinicalPromptCardService {
     snapshotVersionsByPackId: Map<string, string>
   } {
     const verificationCache = input.verificationCache ?? new Map()
-    const ledger = this.#factLedger.buildInternalLedger(input.context, input.subject, {
+    const ledger = input.preparedComparison?.ledger ?? this.#factLedger.buildInternalLedger(input.context, input.subject, {
       asOf: input.asOf,
       includeSuperseded: false,
     })
     const encounterMap = this.#diseasePacks.resolvePatientEncounterMap(input.context, input.subject.patientId)
-    const { evaluatedPacks } = this.#evaluatePacksForSubject(input.context, input.subject, ledger, input.asOf, verificationCache)
+    const { evaluatedPacks } = this.#evaluatePacksForSubject(input.context, input.subject, ledger, input.asOf, verificationCache, input.preparedComparison?.runtimeSummary)
+    for (const pack of evaluatedPacks) {
+      const comparisons = input.preparedComparison?.comparisonsByPack.get(pack.entry.packId)
+      if (comparisons !== undefined) pack.entry = { ...pack.entry, comparisons: [...comparisons] }
+    }
     const medicationCatalog = input.medicationCatalog ?? this.#buildMedicationCatalog(input.context)
     const { classesByTemplateId: templateClassesByTemplateId, itemsByTemplateId: templateMedicationItemsByTemplateId } =
       this.#resolveTemplateMedicationMaps(medicationCatalog)
@@ -1801,7 +1881,7 @@ export class ClinicalPromptCardService {
       .map(s => s.trim())
       .filter(Boolean)
 
-    const qualityCheck = this.#qualityCheckForTiming(
+    const qualityCheck = input.qualityCheck ?? this.#qualityCheckForTiming(
       input.context,
       input.subject,
       input.timing,
@@ -1813,6 +1893,7 @@ export class ClinicalPromptCardService {
     const resolveCatalogItemForCodes = this.#buildOrderCatalogLookup(input.context)
 
     const built = buildTimingPromptCards({
+      actionContext: input.query.actionContext,
       activeMedicationClasses,
       asOf: input.asOf,
       ...(candidateMedicationClasses === undefined ? {} : { candidateMedicationClasses }),
@@ -1925,24 +2006,42 @@ export class ClinicalPromptCardService {
     inpatient?: ClinicalPromptCardInpatientHost,
     preserveStaleCardIds?: ReadonlySet<string>,
     systemBackgroundRefresh?: boolean,
-    outpatientMedicationContext?: {
+    evaluationContext?: {
+      readonly actionQualityCheck?: ClinicalQualityCheck | undefined
       readonly baseline?: OutpatientActiveMedicationResolution | undefined
       readonly latest?: OutpatientActiveMedicationResolution | undefined
       readonly medicationCatalog?: ReadonlyMap<string, PromptMedicationDescriptor> | undefined
     },
+    comparisons?: PreparedComparisonResults,
   ): ClinicalPromptBundle {
     const timing: ClinicalPromptTiming = query.timing ?? 'encounter-open'
+    if (query.actionContext !== undefined) {
+      const actionContext = query.actionContext
+      const declared = this.#diseasePacks.registry.listEffective().some(effective =>
+        effective.pack.actionContexts?.some(item => sameClinicalPromptActionContext(item, actionContext)),
+      )
+      if (
+        CLINICAL_PROMPT_ACTIONS[actionContext.actionId].subjectKind !== subject.kind
+        || (evaluationContext?.actionQualityCheck === undefined && !declared)
+        || (evaluationContext?.actionQualityCheck !== undefined
+          && evaluationContext.actionQualityCheck.gate !== CLINICAL_PROMPT_ACTIONS[actionContext.actionId].qualityGate)
+      ) {
+        throw new ClinicalPromptCardError('INVALID_INPUT', '动作上下文未由当前包声明或不适用于当前主体', 400)
+      }
+    }
     const baselineAsOf = query.asOf ?? virtualNow
 
     const isHistoricalReadOnly = query.asOf !== undefined
     const verificationCache: RequestGuidelineReadCache = new Map()
     const baseline = this.#evaluateSingleSnapshotPass({
+      preparedComparison: comparisons?.get(baselineAsOf),
       asOf: baselineAsOf,
       context,
       historicalAsOf: isHistoricalReadOnly,
       inpatient,
-      medicationCatalog: outpatientMedicationContext?.medicationCatalog,
-      outpatientMedicationResolution: outpatientMedicationContext?.baseline,
+      medicationCatalog: evaluationContext?.medicationCatalog,
+      outpatientMedicationResolution: evaluationContext?.baseline,
+      qualityCheck: evaluationContext?.actionQualityCheck,
       query,
       recordAudit: persistSnapshot && !isHistoricalReadOnly,
       subject,
@@ -1960,11 +2059,12 @@ export class ClinicalPromptCardService {
 
     if (query.reevaluateWithLatestKnowledge === true) {
       const latest = this.#evaluateSingleSnapshotPass({
+        preparedComparison: comparisons?.get(virtualNow),
         asOf: virtualNow,
         context,
         inpatient,
-        medicationCatalog: outpatientMedicationContext?.medicationCatalog,
-        outpatientMedicationResolution: outpatientMedicationContext?.latest,
+        medicationCatalog: evaluationContext?.medicationCatalog,
+        outpatientMedicationResolution: evaluationContext?.latest,
         query,
         recordAudit: persistSnapshot && !isHistoricalReadOnly,
         subject,
@@ -2058,7 +2158,7 @@ export class ClinicalPromptCardService {
 
     // Merge stale state from persisted snapshots when reading current view after report amendment
     if (query.asOf === undefined && query.reevaluateWithLatestKnowledge !== true) {
-      workingCards = this.#mergePersistedStaleSnapshots(context, subject, timing, workingCards)
+      workingCards = this.#mergePersistedStaleSnapshots(context, subject, timing, workingCards, query.actionContext)
     }
 
     // Never re-surface stale snapshots from packs that are currently exited
@@ -2132,28 +2232,26 @@ export class ClinicalPromptCardService {
     subject: PromptSubject,
     timing: ClinicalPromptTiming,
     freshCards: readonly ClinicalPromptCard[],
+    actionContext?: ClinicalPromptActionContext,
   ): ClinicalPromptCard[] {
-    const persistedRows = this.#promptCards.listPromptCardSnapshotsBySubjectAndTiming(
-      context,
-      subject.kind,
-      subject.id,
-      timing,
-    )
+    const persistedRows = this.#promptCards.listPromptCardSnapshotsBySubject(context, subject.kind, subject.id)
     if (persistedRows.length === 0) return [...freshCards]
 
     const staleById = new Map<string, ClinicalPromptCard>()
     for (const row of persistedRows) {
       const card = clinicalPromptCardSchema.parse(JSON.parse(row.card_json))
+      if (card.timing !== timing || !sameClinicalPromptActionContext(card.actionContext, actionContext)) continue
       // Candidate cards owned by recommendation / guideline-advice views are persisted solely for dismiss tracking
       // and must never re-enter GET /clinical-prompts even when marked stale.
       if (card.cardId.startsWith('rec:') || card.cardId.startsWith('cons:') || card.category === 'guideline-advice') {
         continue
       }
+      if (card.category === 'longitudinal-comparison' && card.longitudinalComparison?.operatorResult === undefined) continue
       if (card.stale) staleById.set(card.cardId, card)
     }
     if (staleById.size === 0) return [...freshCards]
 
-    const merged = freshCards.map(card => staleById.get(card.cardId) ?? card)
+    const merged = freshCards.map(card => card.category === 'longitudinal-comparison' ? card : staleById.get(card.cardId) ?? card)
     const seen = new Set(merged.map(c => c.cardId))
     for (const staleCard of staleById.values()) {
       if (!seen.has(staleCard.cardId)) merged.push(staleCard)
@@ -2202,6 +2300,7 @@ export class ClinicalPromptCardService {
         cardId: block.cardId,
         detailHash: canonicalJsonHash(block),
         detailZh: block.detailZh,
+        ...(block.actionContext === undefined ? {} : { actionContext: block.actionContext }),
         ruleId: block.ruleId,
         suggestionIds: block.suggestionIds,
       })
@@ -2244,10 +2343,21 @@ export class ClinicalPromptCardService {
     return new Map(filteredRows.map(row => [row.card_id, row]))
   }
 
+  #replayLegacyDismiss(
+    context: ActorContext,
+    input: unknown,
+    idempotencyKey: string,
+    operation: 'doctor.case.clinical-prompts.dismiss' | 'inpatient.clinical-prompts.dismiss',
+  ) {
+    if (!z.object({ timing: z.literal(LEGACY_CLINICAL_PROMPT_CONTEXT.timing) }).loose().safeParse(input).success) return null
+    return this.#commands.replayIfExists({ context, dataSchema: clinicalPromptCardSchema, expectedVersions: {}, idempotencyKey, input, operation })
+  }
+
   #executeDismiss(
     context: ActorContext,
     subject: PromptSubject,
     input: {
+      actionContext?: ClinicalPromptActionContext | undefined
       cardId: string
       expectedAuditId?: string | undefined
       note: string
@@ -2271,14 +2381,14 @@ export class ClinicalPromptCardService {
       ? clinicalPromptCardSchema.parse(JSON.parse(persisted.card_json))
       : undefined
     if (!targetCard) {
-      const candidateTimings: ClinicalPromptTiming[] = input.timing
-        ? [input.timing]
-        : ['encounter-open', 'order-draft-select', 'order-sign', 'encounter-complete', 'pci-plan', 'discharge', 'report-arrived']
-      for (const timing of candidateTimings) {
+      const candidateQueries: ClinicalPromptReadQuery[] = input.timing
+        ? [{ timing: input.timing, ...(input.actionContext === undefined ? {} : { actionContext: input.actionContext }) }]
+        : [...SYNC_CLINICAL_PROMPT_TIMINGS, ...ASYNC_CLINICAL_PROMPT_TIMINGS].map(timing => ({ timing }))
+      for (const query of candidateQueries) {
         const bundle = this.#evaluatePromptsForSubject(
           context,
           subject,
-          { includeDismissed: true, timing },
+          { includeDismissed: true, ...query },
           now,
           false,
           inpatient,
@@ -2293,6 +2403,13 @@ export class ClinicalPromptCardService {
 
     if (!targetCard) {
       throw new ClinicalPromptCardError('CLINICAL_PROMPT_CARD_NOT_FOUND', `未找到临床提示卡 ${input.cardId}`, 404)
+    }
+
+    if (
+      (targetCard.timing === 'action' && input.timing !== 'action')
+      || !sameClinicalPromptActionContext(input.actionContext, targetCard.actionContext)
+    ) {
+      throw new ClinicalPromptCardError('INVALID_INPUT', '忽略请求的动作上下文与提示卡不匹配', 400)
     }
 
     if (input.ruleOutItemId !== undefined) {

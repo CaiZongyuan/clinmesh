@@ -2037,6 +2037,26 @@ export class DiagnosticsRepository {
 
   // ── Peer-port own-table read helpers (clinical-evidence / billing / cds / agent-runtime) ──
 
+  listPatientEcgExaminationReports(context: RepoScope, patientId: string): Array<{ diagnosticReportId: string; contentJson: string }> {
+    const caseIds = this.#requestContexts.listCaseIdsByPatientId(context, patientId)
+    if (caseIds.length === 0) return []
+    const placeholders = caseIds.map(() => '?').join(', ')
+    return z.array(z.object({ diagnostic_report_id: z.string(), content_json: z.string() }).strict()).parse(
+      this.#database.driver.prepare(`
+        SELECT c.diagnostic_report_id, c.content_json
+        FROM examination_report_content c
+        JOIN laboratory_request r
+          ON r.workspace_id = c.workspace_id AND r.epoch = c.epoch
+         AND r.request_id = c.request_id AND r.diagnostic_report_id = c.diagnostic_report_id
+        JOIN examination_request_detail d
+          ON d.workspace_id = c.workspace_id AND d.epoch = c.epoch AND d.request_id = c.request_id
+        WHERE c.workspace_id = ? AND c.epoch = ? AND c.case_id IN (${placeholders})
+          AND d.exam_code = 'ecg-12-lead' AND r.status IN ('reported', 'acknowledged')
+        ORDER BY julianday(COALESCE(c.issued_at, r.authored_at)) ASC, c.diagnostic_report_id ASC
+      `).all(context.workspaceId, context.epoch, ...caseIds),
+    ).map(row => ({ diagnosticReportId: row.diagnostic_report_id, contentJson: row.content_json }))
+  }
+
   listPatientLaboratoryRequests(
     context: RepoScope,
     patientId: string,

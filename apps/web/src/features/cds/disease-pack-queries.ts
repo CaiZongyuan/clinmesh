@@ -10,7 +10,7 @@ import {
   toggleDiseasePack,
   type DiseasePackTarget,
 } from '../../shell/api-client.ts'
-import { doctorClinicalScoresKey } from './clinical-scores-panel.tsx'
+import { doctorClinicalScoresKey } from './clinical-score-query-keys.ts'
 
 /** `revision` 由调用方给出：门诊传入随等待报告轮询变化的病例修订，报告到达时换 key 重取；本模块不新增轮询。 */
 export interface DiseasePackReadOptions {
@@ -36,8 +36,17 @@ export const diseasePackKeys = {
   ): boolean => queryKey[0] === DISEASE_PACK_ROOT_KEY && queryKey[2] === kind && (id === undefined || queryKey[3] === id),
   packs: (scope: unknown, target: DiseasePackTarget, revision?: string) =>
     [...diseasePackKeys.subject(scope, target), 'packs', revision ?? null] as const,
-  prompts: (scope: unknown, target: DiseasePackTarget, query: ClinicalPromptReadQuery, revision?: string) =>
-    [...diseasePackKeys.subject(scope, target), PROMPTS_SEGMENT, Object.entries(query).filter(([, v]) => v !== undefined).sort(([a], [b]) => a.localeCompare(b)), revision ?? null] as const,
+  prompts: (scope: unknown, target: DiseasePackTarget, query: ClinicalPromptReadQuery, revision?: string) => [
+    ...diseasePackKeys.subject(scope, target),
+    PROMPTS_SEGMENT,
+    Object.entries(query)
+      .filter(([, value]) => value !== undefined)
+      .map(([key, value]) => [key, key === 'actionContext' && query.actionContext !== undefined
+        ? [query.actionContext.actionId, query.actionContext.contextKey]
+        : value] as const)
+      .sort(([left], [right]) => left.localeCompare(right)),
+    revision ?? null,
+  ] as const,
   promptsIncludeDismissed: (queryKey: readonly unknown[]): boolean => {
     const params = queryKey[4] === PROMPTS_SEGMENT && Array.isArray(queryKey[PROMPTS_PARAMS_INDEX])
       ? queryKey[PROMPTS_PARAMS_INDEX] as ReadonlyArray<readonly [string, unknown]>

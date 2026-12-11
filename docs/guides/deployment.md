@@ -131,7 +131,34 @@ BAILIAN_TTS_VOICE=sambert-zhida-v1
 # CLINMESH_VOICE_ENV_FILE=
 ```
 
-未配置 `BAILIAN_TOKEN` 时，ClinMesh 自动降级为浏览器原生 Web Speech API（语音识别与朗读），不影响临床业务启动。
+未配置 `BAILIAN_TOKEN` 且未保存个人服务端加密语音密钥时，仅在插件启用、配置已成功读取且部署策略允许时使用浏览器 Web Speech API；配置加载中、失败或插件关闭均不先行启动浏览器识别或合成。现有环境变量 `BAILIAN_TTS_VOICE` 保留云音色配置；设置页依据服务端独立的 STT/TTS 能力与通用音色工作，不再按模型名判断引擎。旧云音色偏好不在当前能力列表中时按自动选声处理，不传给其他提供方；不支持的语速调整在界面明确不可用，直接请求不支持的合成选项返回 `400 VOICE_OPTION_UNSUPPORTED`。
+
+识别临时结果与提交都保留逐句定稿和时间状态；已知时间仅来自上游本次音频会话内的相对整数毫秒。停止、结束超时或断连时已经收到的未定稿尾句可继续供医生人工口述；没有完整上游起止时间时明确为时间未知，浏览器原生识别同样不补造时间。这些尾句及其他时间未知的句段不能作为环境听写事实或查体出处；取消、切换患者及卸载则丢弃未提交内容。完整来源合同见[语音端口](../architecture/agent-integration.md#会话作用域模型路由与语音端口)。
+
+### 院内语音（FunASR 2pass 与 CosyVoice）
+
+STT 与 TTS 独立选择 `bailian`、院内提供方或 `disabled`；未显式选择时保留百炼配置行为。下面的部署使用服务端登记的 speech 端点，不需要百炼 token。`live` 的 `voice` 插件默认关闭，先由管理员在模块装配中显式启用，再重启应用；保持 `cloudAndBrowserVoice=false`，不会打开浏览器识别或合成出口。
+
+```dotenv
+CLINMESH_ON_PREM_SPEECH_ENDPOINTS=asr=ws://127.0.0.1:10095,tts=http://127.0.0.1:50000/inference_sft
+CLINMESH_VOICE_STT_PROVIDER=funasr
+CLINMESH_VOICE_STT_ENDPOINT_ID=asr
+CLINMESH_VOICE_TTS_PROVIDER=cosyvoice
+CLINMESH_VOICE_TTS_ENDPOINT_ID=tts
+CLINMESH_VOICE_UPSTREAM_TIMEOUT_MS=30000
+CLINMESH_VOICE_FINISH_TIMEOUT_MS=5000
+```
+
+`CLINMESH_VOICE_STT_PROVIDER` 可为 `bailian` / `funasr` / `disabled`，`CLINMESH_VOICE_TTS_PROVIDER` 可为 `bailian` / `cosyvoice` / `disabled`。仅配置一种院内能力时把另一种设为 `disabled`，设置页会分别报告识别和合成可用性。端点 ID 必须属于 `CLINMESH_ON_PREM_SPEECH_ENDPOINTS`；识别要求 WS/WSS，合成要求 HTTP/HTTPS，TTS 登记地址必须是完整的 `/inference_sft` 路由。可选 `CLINMESH_VOICE_STT_TOKEN` 与 `CLINMESH_VOICE_TTS_TOKEN` 只由服务端配置，经 `Authorization: Bearer` 发给各自端点，适用于前置院内认证网关；不接受浏览器提供的院内凭据。连接超时范围为 100–120000 ms，停止等待范围为 50–10000 ms。
+
+支持范围固定为以下官方协议，服务模型、权重及离线安装包由部署方另行准备：
+
+- **FunASR `v1.4.29` C++ Runtime 2pass**：按[官方部署参数](https://github.com/modelscope/FunASR/blob/v1.4.29/runtime/docs/SDK_advanced_guide_online.md)运行 `run_server_2pass.sh`，配置本地 Paraformer online/offline、FSMN VAD、CT punctuation 模型目录及 `--port 10095`。有院内 TLS 时使用 WSS；只在隔离的回环网络中可用 `--certfile 0` 配合 WS。ClinMesh 按[官方 WS 协议](https://github.com/modelscope/FunASR/blob/v1.4.29/runtime/docs/websocket_protocol.md)发送 `mode=2pass`、`wav_format=pcm`、`audio_fs=16000`、`chunk_size=[5,10,5]`、`chunk_interval=10`、`itn=true` 及随机 `wav_name`，随后发送单声道小端 PCM16 二进制帧，停止发送 `is_speaking=false`。WS 握手不请求子协议，兼容该 C++ Runtime 不选择或回显 `Sec-WebSocket-Protocol` 的行为；二进制音频帧不依赖 `binary` 子协议。协议没有独立应用层握手确认，连接成功并发出配置后才回送职工 `ready`。同一连接按顺序输出 online 增量和对应 offline 句末修订；online 不提交为定稿，offline 替换活动句段并只提交一次。使用 C++ Runtime 的非负整数 `index` 合并同句两阶段并抑制同编号重发，不同编号即使文本相同、时间未知也分别保留。停止后接受[锁定版本实现](https://github.com/modelscope/FunASR/blob/v1.4.29/runtime/websocket/bin/websocket-server-2pass.cpp)发送的 `text=""`、`is_final=true`、匹配 `wav_name` 且缺省 `mode` 的结束包，正常释放连接并保留尾句；未停止时或缺模式的非空结果仍拒绝。可靠的 `timestamp`（JSON 字符串或数组）或 `stamp_sents` 起止必须是本次音频会话的相对整数毫秒，且不得超过本连接已发送 PCM16 样本对应的音频时长；绝对时间、越界区间及其他非法值保留文本并标未知。样本数只用于验证上界，不据此补造或截断上游起止。缺少 `index` 时仅以可靠声学起点识别重复与迟到修订；没有身份和时间的输出按句顺序交付，不按文本相同合并不同句。协议不支持跨句乱序修订、累计全文 online 或离线 OpenAI 文件转录接口。
+- **CosyVoice 官方 FastAPI `inference_sft`**：服务代码锁定到 [`074ca6dc9e80a2f424f1f74b48bdd7d3fea531cc`](https://github.com/QwenAudio/CosyVoice/blob/074ca6dc9e80a2f424f1f74b48bdd7d3fea531cc/runtime/python/fastapi/server.py)，使用本地 `CosyVoice-300M-SFT` 权重，启动命令为 `python runtime/python/fastapi/server.py --port 50000 --model_dir /受控模型目录/CosyVoice-300M-SFT`。只支持 `POST application/x-www-form-urlencoded` 的 `tts_text` 和预置 `spk_id`，返回单声道 22050 Hz 小端 PCM16；适配器加 RIFF/WAV 头供现有播放器播放。通用音色 `warm-female` 映射 `中文女`（默认），`standard-male` 映射 `中文男`。不发送语速、音高、音量、人口学或声音克隆参数；仅提供 zero-shot 的 CosyVoice2/3 默认权重不属于此 SFT 配置的兼容范围。每次文本最多 1000 字符，PCM 最多 10 MiB，空值、奇数字节及非 PCM 内容类型拒绝。服务端不跟随任何 HTTP/WS 重定向。
+
+两项服务只向 ClinMesh 后端开放。服务端复用 speech 类别登记及地址守卫，连接时检查 DNS 实际解析结果，链路本地、元数据、未指定及保留禁段不能因登记而放行。`live` 的 HTTP 与 WS 升级请求头、WS start 和已保存个人语音凭据均不能选择 workspace 或客户端地址；任何此类选择在接触上游前拒绝。超时、非法协议、上游认证失败与断连返回稳定 `VOICE_*` 错误，不回传上游错误正文、认证材料或口述文本。缺失能力或服务失败时，只在配置和当前已知策略均允许时回退浏览器；能力矩阵未知时不启动浏览器语音，策略撤销时立即停止已有浏览器识别与合成并重新读取服务端能力，允许的院内能力继续独立裁决。院内可用本身不会授予浏览器出口。
+
+连通性核验先在受控环境启动两项服务并登记端点，重启已显式启用 `voice` 的 ClinMesh，登录职工设置页核对“识别可用 · 合成可用”和“浏览器语音回退已关闭”；若浏览器此前保存过百炼业务空间，先点“清除本地业务空间”，移除旧覆盖并自动重读能力；此操作只清除本地 workspace，其他语音偏好及服务端凭据保留，云配置输入仍遵守部署策略。分别试用持续收音、按住口述和合成试听。关闭任一服务时该次操作应停止并保留人工输入，禁止探测云端或浏览器 API。自动验证使用受控协议服务而不运行推理：定向服务端测试覆盖 live HTTP/WS、取消与失败；`pnpm verify:prod-artifacts` 在隔离目录仅装配生产制品和已安装运行依赖，经真实生产入口验证两种院内适配器；浏览器 CI 覆盖问诊、助手和设置入口及零浏览器回退。实际模型质量及硬件容量不由这些协议测试证明。
 
 无论是否配置服务端 `BAILIAN_TOKEN`（含仅由前端请求头传入密钥的 BYOK-only 部署），`ServerConfig` 均无条件启用语音并发与分层速率护栏（超限统一返回 `429` + `Retry-After` 与标准 JSON 错误信封），可通过以下可选环境变量按需调整（均为有界正整数）：
 
@@ -286,9 +313,41 @@ pnpm --filter @clinmesh/server db:restore --authority-database "$PWD/.data/clinm
 
 目标文件之间不得互为父子路径，也不得占用主库、会话库、完成标记或来源库的 WAL/SHM 路径；转换目标若残留任何 sidecar 即拒绝，不消费旧日志。`<主库路径>.session-store.json` 是配对完成标记，禁止手写或用同名空文件补齐。标记或会话文件缺失、错配、主库残留旧运行时表均拒绝启动。转换失败保留来源旧表；如已出现目标或标记，先保全来源与残留文件，离线核验后将未完成目标和标记移入隔离位置，再使用新的目标路径执行，禁止启动旧版本继续双写。备份缺件或缺少清单视为未完成，不得用同名文件静默补齐。
 
-恢复第二文件或完成标记失败时输出 `REGISTRATION_NUMBER_RECOVERY_UNVERIFIED`，保留候补位置与诊断。已退休旧权威继续退休，半套目标不可启动；由负责人安排离线核验和后续发布，禁止重新激活旧权威或覆盖目标。没有现役权威的灾备接管不在此入口提供。已退休库可备份留证，但该备份不能用于常规重新激活，恢复在退休现役权威之前拒绝它。
+恢复第二文件或完成标记失败时输出 `REGISTRATION_NUMBER_RECOVERY_UNVERIFIED`，保留候补位置与诊断。已退休旧权威继续退休，半套目标不可启动；由负责人安排离线核验和后续发布，禁止重新激活旧权威或覆盖目标。来源不可达时仅按[显式灾备接管](#live-灾备权威接管)执行；可达但身份不符、损坏或已退休的权威不得伪装为失联。已退休库可备份留证，但该备份不能用于常规重新激活，恢复在退休现役权威之前拒绝它。
 
-当前 live 旧会话均待引用核查：历史按原权限可读，可新建对话；旧会话模型、HIS 工具、UI 信号、等待和睡眠任务禁止恢复，继续与重试也不能绕过。守卫早于 Harness 打开。存储合同见[数据库运维](../architecture/storage.md#database-operations)，理由见[live 会话存储决策](../decisions/implemented/architecture/2026-12-10-live-session-store-and-paired-recovery.md)。
+live 每次启动先隔离旧会话，在主库自身恢复完成后逐会话核查引用和绑定；通过者恢复，缺对象、错归属、非法或旧元数据、无法按原回执补齐的收集意图会持久标为不可恢复。历史按原权限可读，可新建对话；不可恢复会话的模型、HIS、UI／审批信号、等待／睡眠、后台及子任务均不能续跑，继续、重试或重新登录不能绕过。会话查询返回状态和稳定原因，临床界面只显示历史只读及新建对话提示。核查不会重发原命令，也不会因对象已关闭或修订变化而直接隔离。存储合同见[数据库运维](../architecture/storage.md#database-operations)，引用与入口合同见[Agent 接入](../architecture/agent-integration.md#内置临床助手运行时pi-durable)，理由见[会话引用核查决策](../decisions/implemented/architecture/2026-12-10-session-clinical-references-and-resume-checks.md)。
+
+### live 灾备权威接管
+
+主机全毁、现役发号权威不可达时，只允许离线运维 CLI 对完整 live 备份集显式接管。接管前必须由运维完成以下步骤并在变更工单中留证；任一条件无法确认时停止接管：
+
+1. 旧节点断电并物理断网，旧盘、镜像和可启动介质封存，标记禁止上线发号。
+2. 排查并停用其他恢复实例、旧快照启动任务与自动拉起配置，确认本次输出是唯一接管实例。
+3. 记录隔离操作、确认人、执行者及工单／证据引用；确认声明须涵盖旧节点隔离封存和唯一实例。CLI 只验证声明非空并留日志，无法侦测失联旧盘、远程退休旧盘或证明没有其他离线副本。
+4. 通知实际接入方：灾后新号为 `CM-OP-R<完整小写恢复代次UUID>-YYYYMMDD-流水`，完整 UUID 不得截短，流水至少六位且可增长。确认 API/FHIR 标识、检索、界面换行、复制、打印及接入方存储与校验能保真传递；历史号码和原幂等回执不改写。
+
+用全新输出路径执行，并把 stdout 的 JSON 保存为受控外部恢复报告；报告可能包含运维材料引用，不放入公开仓库。`--authority-database` 可指向已确认不可达的旧路径，省略也可接管；存在可达权威时必须给出实际路径，不能通过省略或改写路径替代人工隔离。可达的损坏、身份不符、已退休权威不能走失联分支；可信可达权威应使用上一节常规恢复。
+
+```sh
+pnpm_config_verify_deps_before_run=error pnpm --filter @clinmesh/server db:restore \
+  --backup "$PWD/.data/live-backup-set" \
+  --destination "$PWD/.data/clinmesh-disaster-restored.sqlite" \
+  --takeover disaster-recovery \
+  --reason "主机损毁，按批准工单接管" \
+  --executed-by "运维执行者" \
+  --isolation-confirmation "确认人；工单及证据引用；旧节点断电断网、旧盘封存；其他实例已停、唯一接管已确认" \
+  > "$PWD/.data/disaster-recovery-report.json"
+```
+
+生产入口 `node apps/server/dist/database-cli.js restore` 使用相同参数。缺少显式模式返回 `RESTORE_AUTHORITY_TAKEOVER_REQUIRED`，缺隔离声明返回 `RESTORE_ISOLATION_CONFIRMATION_REQUIRED`；理由与执行者同样必填。不得传入自行指定的 UUID、恢复代次或安全间隔。
+
+核验报告的 `sourceStateHash` 等于成套清单的全哈希。接管前三表投影从已通过文件 SHA 和全哈希检查的来源另算；接管后的 `protectedStateHash` 排除且仅排除权威、计数器、接管日志三表，不能拿清单原先排除两张发号表的 `protectedStateHash` 直接比较。日志参与默认 canonical，接管后的 `canonicalStateHash` 仅保存于外部报告，避免包含自身的循环哈希。报告还记录备份集、主文件 SHA、新旧权威、代次、人工确认、补齐日期范围和重绑定后会话 SHA／逻辑校验信息。
+
+候补先全部验证，再同事务改变权威、代次、逐日计数摘要和日志；主库配对元数据、会话版本化身份和最后完成标记同步绑定新权威。两份文件及标记均发布成功后才切换 Server 路径启动，沿用主库恢复、逐会话引用核查、隔离及通过者续跑顺序。换权威不会解除不可恢复状态。跨日、重启和后续常规备份恢复保留恢复代次；再次灾备生成新代次，仍须重新完成人工隔离与唯一实例确认。
+
+接管开始后的失败返回 `RESTORE_AUTHORITY_TAKEOVER_FAILED` 并保留候补路径；保全错误、报告、备份与残留目标，交负责人离线核验，不启动半套、不手写标记、不覆盖重试，也不把旧盘重新设为 active。旧盘找回仅在受控只读环境核查，禁止重新上线发号；发现重复接管实例时立即停写、隔离并升级处置，禁止自行拼库或改写历史号码／审计。常规恢复已退休的旧权威继续不可逆退休。
+
+自动化合成演练只证明确认必填、日志、号码、哈希、配对及恢复门禁，不证明机房物理条件。实际物理隔离、封存、唯一接管和下游适配按工单记录人工证据；完整离线交付包及整套交付演练由交付流程集成，本节单项验证不替代它们。
 
 ### 8 项部署策略与能力矩阵
 
@@ -335,6 +394,25 @@ v2 装配配置 `.data/runtime-assembly.json` 的可选 `deploymentPolicy` 字�
 | `CLINMESH_LAUNCH_CLOCK_TOLERANCE_SECONDS` | `5` | 时钟偏差容差秒数（整数 `0–5`；不放宽 `exp - iat <= 60s` 独立上限） |
 | `CLINMESH_LAUNCH_FRAME_ANCESTORS` | 无 | 跨站 iframe 内嵌允许的 `https://` 父页面源白名单（逗号分隔、禁止通配符；新页签拉起签发 `SameSite=Lax`，跨站内嵌须走 HTTPS 网关并签发 `SameSite=None; Secure; Partitioned` 与对应 `frame-ancestors` CSP） |
 | `CLINMESH_LAUNCH_TRUST_PROXY` | `false` | 经院内 HTTPS 反向代理终止 TLS 时设为 `true`，信任最右跳 `X-Forwarded-Proto` / `Forwarded` 协议头 |
+
+### 专病包受信发布者配置
+
+部署方在启动服务前，通过 `CLINMESH_DISEASE_PACK_TRUSTED_PUBLISHERS` 提供 JSON 数组，或通过 `CLINMESH_DISEASE_PACK_TRUSTED_PUBLISHERS_FILE` 指定同样内容的本地只读文件，两者互斥。文件相对服务启动目录解析，建议使用绝对路径并以只读挂载或文件权限交付；服务只读取，不写回。省略配置表示没有外部受信发布者，不会从网络下载公钥。示例结构如下，`publicKey` 替换为部署方核验过的 Ed25519 SPKI PEM 公钥：
+
+```json
+[
+  {
+    "publisher": "hospital-reviewed-publisher",
+    "keyId": "release-key-2026",
+    "algorithm": "Ed25519",
+    "publicKey": "-----BEGIN PUBLIC KEY-----\n<SPKI 公钥 Base64>\n-----END PUBLIC KEY-----\n"
+  }
+]
+```
+
+同一发布者可按不同 `keyId` 并列配置轮换公钥；制品清单与签名文件的密钥编号必须相同。重复的发布者/编号（即使公钥相同）、冲突公钥、错算法、私钥、非法公钥或配置源冲突均以 `PACK_TRUST_CONFIG_INVALID` 拒绝启动，诊断不含配置原文、密钥或文件位置。公钥变更由部署方修改配置并重启生效。私钥只留作者离线签名环境，不放进服务器配置、制品或仓库。
+
+管理员可通过 `clinmesh admin disease-packs trusted-publishers list` 或 `GET /api/his/v1/admin/disease-packs/trusted-publishers` 核对发布者、编号、算法及 SPKI DER 的 SHA-256 指纹。查询沿用管理员查询身份规则，只返回公开摘要；无新增、修改、删除密钥的业务操作。离线构建、签名、校验及制品考卷见[专病包制作手册](disease-pack-authoring.md#离线作者构建签名与校验)。这些工具不执行正式安装或启用，当前既有激活入口的边界见[临床决策支持](../architecture/clinical-decision-support.md#临床事实总账与可插拔专病包底座)。
 
 ### 接入评估清单、白名单只读探测与入站可靠性配置
 

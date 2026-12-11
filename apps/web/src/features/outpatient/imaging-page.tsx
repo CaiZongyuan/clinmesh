@@ -1,4 +1,6 @@
+import { investigationStatusLabels as statusLabels } from '../diagnostics/index.ts'
 import { OrderComposerLayout, OrderComposerFooter, OrderComposerSearch, OrderCatalogCandidate } from '../../shell/order-composer-layout.tsx'
+import { ListRowFieldDrafts } from '../clinical-proposal/index.ts'
 import {
   serviceIndicationBatchItemSchema,
   type ChangesetAgentDraftEntry,
@@ -40,7 +42,7 @@ import { DoctorRecordReviewNotice } from './doctor-record-review-notice.tsx'
 import { InvestigationBilling, InvestigationPrice } from '../billing-drg/index.ts'
 import { InvestigationServiceDetails, ReportText } from '../diagnostics/index.ts'
 import { InvestigationRequestWorkspace } from './investigation-request-workspace.tsx'
-import { OutpatientInvestigationActions } from '../diagnostics/index.ts'
+import { OutpatientInvestigationActions, OutpatientReportAcknowledgement } from '../diagnostics/index.ts'
 import type { OutpatientInvestigationActionContext } from '../diagnostics/index.ts'
 import { OutpatientOrderGateGuidance, type OutpatientOrderPrerequisiteGate } from './outpatient-order-gate.tsx'
 import { PendingIndicationLine } from '../cds/index.ts'
@@ -50,6 +52,7 @@ import {
   findOpenDraftGroup,
 } from '../clinical-proposal/index.ts'
 import { buildSafeChangesetRowId, useOutpatientChangeset } from './outpatient-changeset-context.tsx'
+import { useReportViewerDisplay } from './use-report-viewer-display.ts'
 import { OutpatientInvestigationDraftList } from './outpatient-investigation-draft-list.tsx'
 
 interface ImagingRequestState {
@@ -108,15 +111,7 @@ const summaryInsertionLabels: Record<ImagingSummaryInsertion, [string, string]> 
   'too-long': ['病历“辅助检查”已接近长度上限，未插入。', 'The clinical document field is near its length limit; nothing was inserted.'],
 }
 
-const statusLabels: Record<ImagingRequest['status'], [string, string]> = {
-  accepted: ['已受理', 'Accepted'],
-  acknowledged: ['医生已阅', 'Acknowledged'],
-  cancelled: ['已取消', 'Cancelled'],
-  'generation-failed': ['未取得结果', 'No result'],
-  'in-progress': ['检查中', 'In progress'],
-  issued: ['已开具', 'Issued'],
-  reported: ['已报告', 'Reported'],
-}
+
 
 /** 管理员更正表单：只选择同一素材另一份已复核发布的报告内容修订，不接受自由改写。 */
 function ImagingReportCorrection({ locale, onChanged, report, request, session }: {
@@ -193,7 +188,8 @@ function ImagingReportCorrection({ locale, onChanged, report, request, session }
 }
 
 /** 一条放射申请：状态、报告、影像入口，以及进行中病例的取消、重试与确认已阅。 */
-function ImagingRequestItem({ actions, active, locale, readOnly: _readOnly, request, selectedReportId }: {
+function ImagingRequestItem({ actionContext, actions, active, locale, readOnly, request, selectedReportId }: {
+  actionContext?: OutpatientInvestigationActionContext | undefined
   actions: ImagingPageActions
   active: boolean
   locale: WorkspaceLocale
@@ -208,6 +204,7 @@ function ImagingRequestItem({ actions, active, locale, readOnly: _readOnly, requ
   const viewerOpen = imagingViewerEnabled && active && view.isOpen(request.id)
   const diagnosticReportId = request.report?.diagnosticReportId
   const studyId = request.report?.studyId
+  const displayIdentity = JSON.stringify([diagnosticReportId, request.report?.diagnosticReportVersion, studyId])
   const study = useQuery({
     enabled: viewerOpen && studyId !== undefined,
     gcTime: 0,
@@ -219,9 +216,11 @@ function ImagingRequestItem({ actions, active, locale, readOnly: _readOnly, requ
     ? undefined
     : { loadBlock: (path, signal) => getImagingStudyBlock(studyId, path, signal), study: study.data },
   [study.data, studyId])
+  const viewerMounted = viewerOpen && !study.isPending && !study.isError && source !== undefined
+  const display = useReportViewerDisplay(displayIdentity, viewerMounted ? source : undefined)
   const handleFrameShown = useCallback(() => {
-    if (diagnosticReportId !== undefined) view.markShown(diagnosticReportId)
-  }, [diagnosticReportId, view])
+    if (diagnosticReportId !== undefined && display.markShown()) view.markShown(diagnosticReportId)
+  }, [diagnosticReportId, display.markShown, view])
   return (
     <li className="border-t py-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -241,6 +240,7 @@ function ImagingRequestItem({ actions, active, locale, readOnly: _readOnly, requ
         <>
           <ReportText locale={locale} report={request.report} />
           <div className="mt-2 flex flex-wrap items-center gap-2">
+            {actionContext === undefined ? null : <OutpatientReportAcknowledgement context={actionContext} record={{ kind: 'imaging', request, title: request.service.name }} locale={locale} readOnly={readOnly} ready={!imagingViewerEnabled || display.shown} />}
             {imagingViewerEnabled ? (
               <Button onClick={() => view.setOpen(request.id, !viewerOpen)} size="sm" variant="outline">
                 {viewerOpen ? (zh ? '收起影像' : 'Hide images') : (zh ? '打开影像' : 'Open images')}
@@ -274,7 +274,7 @@ function ImagingRequestItem({ actions, active, locale, readOnly: _readOnly, requ
             </Alert>
           ) : (
             <div className="mt-2">
-              <ImagingViewerSlot key={studyId} locale={locale} onFrameShown={handleFrameShown} source={source} />
+              <ImagingViewerSlot key={display.generation} locale={locale} onFrameShown={handleFrameShown} source={source} />
             </div>
           )}
           {request.previousReports.length === 0 ? null : (
@@ -296,7 +296,8 @@ function ImagingRequestItem({ actions, active, locale, readOnly: _readOnly, requ
 }
 
 /** 放射申请列表；已完诊病例以只读方式复用。 */
-export function ImagingRequestList({ actions, active = true, locale, readOnly, requests, selectedReportId }: {
+export function ImagingRequestList({ actionContext, actions, active = true, locale, readOnly, requests, selectedReportId }: {
+  actionContext?: OutpatientInvestigationActionContext | undefined
   actions: ImagingPageActions
   active?: boolean | undefined
   locale: WorkspaceLocale
@@ -309,6 +310,7 @@ export function ImagingRequestList({ actions, active = true, locale, readOnly, r
     <ul>
       {requests.map(request => (
         <ImagingRequestItem
+          actionContext={actionContext}
           actions={actions}
           active={active}
           key={`${request.id}:${request.report?.diagnosticReportId ?? 'none'}`}
@@ -328,7 +330,7 @@ function ImagingComposerDialog({ addedItems, draftPending, locale, notice, onCon
   draftPending: boolean
   locale: WorkspaceLocale
   notice: string
-  onConfirm: (input: { indication: string; serviceId: string }) => boolean
+  onConfirm: (input: { indication: string; serviceId: string }) => Promise<boolean>
   onOpenChange: (open: boolean) => void
   open: boolean
   services: Array<{ available: boolean; service: ImagingServiceSnapshot }> | undefined
@@ -355,12 +357,12 @@ function ImagingComposerDialog({ addedItems, draftPending, locale, notice, onCon
     setServiceId(item.service.id)
     setIndication('')
   }
-  const confirm = () => {
-    if (serviceId === null || !imagingIndicationSchema.safeParse(indication).success) return
-    if (onConfirm({ indication: indication.trim(), serviceId })) { setServiceId(null); setIndication('') }
+  const confirm = async () => {
+    if (serviceId === null || draftPending || !imagingIndicationSchema.safeParse(indication).success) return
+    if (await onConfirm({ indication: indication.trim(), serviceId })) { setServiceId(null); setIndication('') }
   }
   return (
-    <Dialog onOpenChange={onOpenChange} open={open}>
+    <Dialog pending={draftPending} onOpenChange={onOpenChange} open={open}>
       <DialogContent className="flex h-[min(720px,calc(100svh-2.5rem))] flex-col sm:max-w-4xl" data-agent-catalog="imaging">
         <DialogHeader>
           <DialogTitle>{zh ? '选择放射检查' : 'Select an examination'}</DialogTitle>
@@ -557,8 +559,8 @@ export function ImagingPage({
             addedItems={adoptedItems.map(item => serviceById.get(item.serviceId)?.name ?? item.serviceId)}
             draftPending={mutationPending}
             locale={locale}
-            notice={notice}
-            onConfirm={({ indication, serviceId }) => {
+            notice={editError ?? notice}
+            onConfirm={async ({ indication, serviceId }) => {
               if (controller === undefined || effectiveReadOnly) return false
               if (adoptedItems.length >= 8 && !adoptedItems.some(item => item.serviceId === serviceId)) {
                 setNotice(zh ? '最多保留 8 项，请先签批或移除项目。' : 'Keep at most eight examinations; sign or remove one first.')
@@ -569,7 +571,8 @@ export function ImagingPage({
               const rowId = buildSafeChangesetRowId('img', serviceId)
               setEditError(null)
               setNotice('')
-              void controller.enqueueEdit([
+              try {
+                await controller.enqueueEdit([
                 {
                   groupKind: 'investigation-batch',
                   investigationKind: 'imaging',
@@ -587,9 +590,11 @@ export function ImagingPage({
                     },
                   ],
                 },
-              ]).catch((error) => {
+                ])
+              } catch (error) {
                 setEditError(error instanceof Error ? getWorkspaceErrorMessage(error, messages) : messages.serviceErrorDescription)
-              })
+                return false
+              }
               commit()
               dismissDraftItem(serviceId)
               return true
@@ -611,6 +616,7 @@ export function ImagingPage({
       subtitle: item.indication,
       extra: (
         <>
+          <ListRowFieldDrafts group={imagingGroup} rowId={item.rowId} controller={controller} locale={locale} disabled={effectiveReadOnly} previewGroup={previewGroup} />
           <InvestigationPrice locale={locale} presentation="inline" price={svc?.outpatientBilling ?? undefined} />
           <PendingIndicationLine
             catalogItemId={item.serviceId}
@@ -648,7 +654,7 @@ export function ImagingPage({
       adoptedRows={adoptedRows}
       agentAddRows={agentAddRows}
       emptyText={zh ? '暂无待签批放射检查' : 'No pending imaging examinations'}
-      errorMessage={editError}
+      errorMessage={composerOpen ? null : editError}
       footerContent={effectiveReadOnly ? null : <OutpatientOrderGateGuidance gate={orderGate} locale={locale} />}
       group={imagingGroup}
       headerActions={effectiveReadOnly || services.isPending || services.isError ? null : addButton}
@@ -706,7 +712,7 @@ export function ImagingPage({
         selectedRequestId={selectedRequest?.id}
       >
         {selectedRequest === undefined ? null : <div aria-label={zh ? '放射申请详情' : 'Imaging request details'} role="region" ref={recordRef} tabIndex={-1}>
-          <ImagingRequestList actions={actions} active={active} locale={locale} readOnly={readOnly} requests={[selectedRequest]} selectedReportId={selectedReportId} />
+          <ImagingRequestList actionContext={actionContext} actions={actions} active={active} locale={locale} readOnly={readOnly} requests={[selectedRequest]} selectedReportId={selectedReportId} />
         </div>}
       </InvestigationRequestWorkspace>
     </section>

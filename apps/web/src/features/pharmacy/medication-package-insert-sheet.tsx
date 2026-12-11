@@ -49,10 +49,12 @@ export function MedicationPackageInsertSheet({
   locale,
   onClose,
   target,
+  showDisclaimer = true,
 }: {
   locale: WorkspaceLocale
   onClose: () => void
   target: MedicationPackageInsertTarget | null
+  showDisclaimer?: boolean
 }): React.JSX.Element {
   const zh = locale === 'zh-CN'
   const insert = target?.packageInsert
@@ -90,9 +92,9 @@ export function MedicationPackageInsertSheet({
             </p>
           ) : (
             <>
-              <p className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs font-medium text-foreground">
+              {showDisclaimer ? <p className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs font-medium text-foreground">
                 {insert.disclaimer}
-              </p>
+              </p> : null}
               <dl className="flex flex-col gap-3">
                 {sections.map(([label, value]) => (
                   <div className="flex flex-col gap-1 border-b pb-2.5 last:border-b-0 last:pb-0" key={label}>

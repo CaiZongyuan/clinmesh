@@ -1,9 +1,6 @@
 import WebSocket from 'ws'
-import {
-  DEFAULT_SAMBERT_VOICE,
-  VOICE_RUNTIME_HEADERS,
-  type SambertVoiceId,
-} from '@clinmesh/contracts/voice'
+import { VOICE_RUNTIME_HEADERS, type VoiceId } from '@clinmesh/contracts/voice'
+import { DEFAULT_SAMBERT_VOICE, sambertVoiceIdSchema, type SambertVoiceId } from './bailian-voices.ts'
 
 export const DEFAULT_DASHSCOPE_WS_URL = 'wss://dashscope.aliyuncs.com/api-ws/v1/inference'
 export const DEFAULT_HANDSHAKE_TIMEOUT_MS = 10_000
@@ -17,6 +14,7 @@ export type VoiceServiceErrorCode =
   | 'VOICE_SESSION_ABORTED'
   | 'VOICE_RATE_LIMITED'
   | 'VOICE_CONCURRENCY_LIMIT'
+  | 'VOICE_OPTION_UNSUPPORTED'
 
 export type VoiceServiceErrorStatus = 400 | 401 | 429 | 502 | 503 | 504
 
@@ -35,7 +33,7 @@ export class VoiceServiceError extends Error {
     this.name = 'VoiceServiceError'
     this.code = code
     this.status = status ?? (
-      code === 'VOICE_PROVIDER_UNCONFIGURED'
+      code === 'VOICE_OPTION_UNSUPPORTED' ? 400 : code === 'VOICE_PROVIDER_UNCONFIGURED'
         ? 503
         : code === 'VOICE_UPSTREAM_AUTH_FAILED'
           ? 401
@@ -54,10 +52,18 @@ export class VoiceServiceError extends Error {
 }
 
 export interface ServerVoiceConfig {
+  sttProvider?: 'bailian' | 'funasr' | 'disabled' | undefined
+  ttsProvider?: 'bailian' | 'cosyvoice' | 'disabled' | undefined
+  sttEndpointId?: string | undefined
+  ttsEndpointId?: string | undefined
+  sttToken?: string | undefined
+  ttsToken?: string | undefined
+  upstreamTimeoutMs?: number | undefined
+  finishTimeoutMs?: number | undefined
   bailianToken?: string | undefined
   bailianWorkspace?: string | undefined
   bailianWsUrl?: string | undefined
-  defaultVoice?: SambertVoiceId | undefined
+  defaultVoice?: VoiceId | undefined
 }
 
 export interface VoiceCredentialOverrides {
@@ -160,7 +166,7 @@ export function resolveBailianCredentials(
 }
 
 export function defaultSambertVoiceOf(serverConfig: ServerVoiceConfig | undefined): SambertVoiceId {
-  return serverConfig?.defaultVoice ?? DEFAULT_SAMBERT_VOICE
+  return sambertVoiceIdSchema.parse(serverConfig?.defaultVoice ?? DEFAULT_SAMBERT_VOICE)
 }
 
 function toUint8Array(data: WebSocket.RawData): Uint8Array {
@@ -246,7 +252,7 @@ export function connectDashScopeWebSocket(
         isTimeout ? 'VOICE_UPSTREAM_TIMEOUT' : 'VOICE_UPSTREAM_FAILED',
         isTimeout
           ? 'Timed out connecting to Bailian voice service.'
-          : `Failed to connect to Bailian voice service: ${message}`,
+          : 'Failed to connect to Bailian voice service.',
       ))
     })
 

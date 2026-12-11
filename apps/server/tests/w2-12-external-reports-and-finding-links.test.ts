@@ -1,5 +1,5 @@
-import { randomUUID } from 'node:crypto'
-import { copyFile, mkdir, mkdtemp, readdir, rm } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
+import { copyFile, cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -44,6 +44,7 @@ import {
   FHIR_ATTACHMENT_SHA256_EXTENSION_URL,
   createClinicalEvidenceModule,
   expectedSystemActorIdForReportCategory,
+  readDiseasePackDirectory,
   type ClinicalEvidencePort,
 } from '../src/modules/clinical-evidence/index.ts'
 import { createFhirInteropModule } from '../src/modules/fhir-interop/index.ts'
@@ -101,6 +102,7 @@ interface RuntimeHarness {
 async function bootMinimalRuntime(
   cleanups: Array<() => Promise<void> | void>,
   initialIso = '2026-08-24T09:00:00+08:00',
+  diseasePackDirs?: readonly string[],
 ): Promise<RuntimeHarness> {
   const dir = await mkdtemp(join(tmpdir(), 'clinmesh-w2-12-runtime-'))
   cleanups.push(() => rm(dir, { recursive: true, force: true }))
@@ -240,6 +242,7 @@ async function bootMinimalRuntime(
         referenceData,
       }),
       createClinicalEvidenceModule({
+        ...(diseasePackDirs === undefined ? {} : { diseasePackDirs }),
         now: nowFn,
         skipStartupExamVerification: true,
         tokenSecret: TEST_SECRET,
@@ -609,7 +612,7 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
     expect(applyMigrations(legacyDb, preDir).schemaVersion).toBe(preFiles.length)
     seedBaseAndW212Rows(legacyDb)
     expect(applyMigrations(legacyDb)).toEqual({
-      applied: [targetMigration, '0143_launch-ticket-jti.sql', '0144_inbound-processed-message.sql', '0145_command-delegation-columns.sql', '0146_practitioner-role-followup-nurse.sql', '0147_thyroid-neck-examination.sql', '0148_care-team-assignment.sql', '0149_model-usage-feature-quotas.sql', '0150_clinical-changeset.sql', '0151_agent-action-proposal.sql', '0152_clinician-assistant-actor.sql', '0153_care-team-longitudinal-sources.sql', '0154_bedside-questionnaire-subject-kinds.sql', '0155_duty-roster-entry.sql'],
+      applied: [targetMigration, '0143_launch-ticket-jti.sql', '0144_inbound-processed-message.sql', '0145_command-delegation-columns.sql', '0146_practitioner-role-followup-nurse.sql', '0147_thyroid-neck-examination.sql', '0148_care-team-assignment.sql', '0149_model-usage-feature-quotas.sql', '0150_clinical-changeset.sql', '0151_agent-action-proposal.sql', '0152_clinician-assistant-actor.sql', '0153_care-team-longitudinal-sources.sql', '0154_bedside-questionnaire-subject-kinds.sql', '0155_duty-roster-entry.sql', '0156_clinical-prompt-action-context.sql', '0157_registration-authority-takeover.sql', '0158_drop-doctor-recommendations.sql', '0159_clinical-reported-facts.sql'],
       schemaVersion: expectedSchemaVersion(),
     })
     seedAuthoritativeW212Tables(legacyDb)
@@ -1357,6 +1360,84 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
     expect(declaredTypes).not.toContain('BodyStructure')
     expect(declaredTypes).not.toContain('QuestionnaireResponse')
     expect(declaredTypes).not.toContain('RequestOrchestration')
+  })
+
+  it('W5-2a2：人工定锚覆盖双向观察对并补入遗漏对，取代和撤销后不复用旧决定', async () => {
+    const packDir = await mkdtemp(join(tmpdir(), 'clinmesh-anchor-operator-'))
+    cleanups.push(() => rm(packDir, { force: true, recursive: true }))
+    await cp(join(import.meta.dirname, '../disease-packs/coronary-cad'), packDir, { recursive: true })
+    const originalPack = readDiseasePackDirectory(packDir)
+    await mkdir(join(packDir, 'operators'), { recursive: true })
+    const source = `function evaluate(json) {
+      const input = JSON.parse(json);
+      if ('anchors' in input || 'findingLinks' in input) throw new Error('anchor leaked');
+      return JSON.stringify({ kind: 'lesion-correspondence', pairs: [{ from: 'obs-b', to: 'obs-a', relation: 'uncertain' }] });
+    }`
+    await writeFile(join(packDir, 'operators/lesion.js'), source)
+    const hash = (data: string | Buffer) => createHash('sha256').update(data).digest('hex')
+    const manifest = z.record(z.string(), z.unknown()).parse(JSON.parse(await readFile(join(packDir, 'manifest.json'), 'utf8')))
+    manifest['operators'] = [...originalPack.manifest.operators, { id: 'fixture-lesion', version: 1, entryFile: 'operators/lesion.js', sha256: hash(source), inputCategories: ['examination'], maxInputFacts: 10, params: [], outputKind: 'lesion-correspondence' }]
+    await writeFile(join(packDir, 'manifest.json'), JSON.stringify(manifest))
+    const files = [...originalPack.checksums, { path: 'operators/lesion.js', sha256: hash(source) }]
+    await writeFile(join(packDir, 'checksums.json'), JSON.stringify({ files }))
+    const runtime = await bootMinimalRuntime(cleanups, '2026-08-24T12:00:00.001+08:00', [packDir])
+    const cookie = await runtime.signIn('doctor@demo.clinmesh.local')
+    const actor = await runtime.identity.resolveRequestActor(new Headers({ cookie }), 'GET', '/api/his/v1/catalogs/disease-packs')
+    const patientId = runtime.createPatient({ id: 'anchor-patient', name: '合成定锚患者', birthDate: '1960-01-01' })
+    for (const suffix of ['a', 'b', 'c', 'd']) {
+      runtime.fhir.create(actor, { resourceType: 'Observation', id: `obs-${suffix}`, status: 'final', subject: { reference: `Patient/${patientId}` }, code: { text: '合成结节' } })
+      runtime.fhir.create(actor, { resourceType: 'DiagnosticReport', id: `report-${suffix}`, status: 'final', subject: { reference: `Patient/${patientId}` }, code: { text: '合成报告' }, result: [{ reference: `Observation/obs-${suffix}` }] })
+    }
+    const record = async (from: string, to: string, decision: 'confirmed-same' | 'distinct', supersedesLinkId?: string) => {
+      const response = await runtime.app.request(`/api/his/v1/patients/${patientId}/finding-links`, {
+        method: 'POST', headers: authedHeaders(cookie, randomUUID()),
+        body: JSON.stringify({ bodySiteConceptCode: '44029006', earlierObservationId: `obs-${from}`, laterObservationId: `obs-${to}`, earlierSourceRef: `DiagnosticReport/report-${from}`, laterSourceRef: `DiagnosticReport/report-${to}`, decision, ...(supersedesLinkId === undefined ? {} : { supersedesLinkId }) }),
+      })
+      expect(response.status).toBe(200)
+      return recordClinicalFindingLinkResponseSchema.parse(await response.json()).data.link
+    }
+    const execute = (asOf = '2026-08-24T13:00:00+08:00') => runtime.clinicalEvidence.executePackOperator({ context: actor, asOf, packId: 'coronary-cad', packVersion: String(manifest['version']), operatorId: 'fixture-lesion', patientId })
+    const first = await record('a', 'b', 'confirmed-same')
+    await record('c', 'd', 'distinct')
+    expect(await execute()).toEqual({ kind: 'lesion-correspondence', pairs: [
+      { from: 'obs-b', to: 'obs-a', relation: 'same' },
+      { from: 'obs-c', to: 'obs-d', relation: 'different' },
+    ] })
+    runtime.advanceClock('2026-08-24T12:10:00.001+08:00')
+    const second = await record('b', 'a', 'distinct', first.linkId)
+    expect(await execute()).toMatchObject({ pairs: [
+      { from: 'obs-b', to: 'obs-a', relation: 'different' },
+      { from: 'obs-c', to: 'obs-d', relation: 'different' },
+    ] })
+    runtime.advanceClock('2026-08-24T12:20:00.001+08:00')
+    const revoked = await runtime.app.request(`/api/his/v1/patients/${patientId}/finding-links/${second.linkId}/revoke`, { method: 'POST', headers: authedHeaders(cookie, randomUUID()), body: JSON.stringify({ note: '撤销合成定锚' }) })
+    expect(revoked.status).toBe(200)
+    expect(await execute()).toEqual({ kind: 'lesion-correspondence', pairs: [
+      { from: 'obs-b', to: 'obs-a', relation: 'uncertain' },
+      { from: 'obs-c', to: 'obs-d', relation: 'different' },
+    ] })
+    for (const [asOf, relation] of [
+      ['2026-08-24T12:00:00.0006+08:00', 'uncertain'],
+      ['2026-08-24T12:00:00.001+08:00', 'same'],
+      ['2026-08-24T12:00:00.0016+08:00', 'same'],
+      ['2026-08-24T12:10:00.0006+08:00', 'same'],
+      ['2026-08-24T12:10:00.001+08:00', 'different'],
+      ['2026-08-24T04:10:00.0016Z', 'different'],
+      ['2026-08-24T12:20:00.0006+08:00', 'different'],
+      ['2026-08-24T12:20:00.001+08:00', 'uncertain'],
+      ['2026-08-24T04:20:00.0016Z', 'uncertain'],
+    ]) {
+      const result = await execute(asOf)
+      expect(result.kind, asOf).toBe('lesion-correspondence')
+      if (result.kind === 'lesion-correspondence') expect(result.pairs.find(pair => pair.from === 'obs-b' && pair.to === 'obs-a'), asOf).toEqual({ from: 'obs-b', to: 'obs-a', relation })
+    }
+    expect(await execute('2026-08-24T12:05:00+08:00')).toEqual({ kind: 'lesion-correspondence', pairs: [
+      { from: 'obs-b', to: 'obs-a', relation: 'same' },
+      { from: 'obs-c', to: 'obs-d', relation: 'different' },
+    ] })
+    expect(await execute('2026-08-24T11:59:00+08:00')).toEqual({ kind: 'lesion-correspondence', pairs: [
+      { from: 'obs-b', to: 'obs-a', relation: 'uncertain' },
+    ] })
   })
 
   it('enforces unordered uniqueness, atomic single-transaction re-adjudication, revocation, and licensed human doctor exclusivity on clinical_finding_link', async () => {

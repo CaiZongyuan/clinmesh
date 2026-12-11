@@ -18,19 +18,20 @@ export function missingInvestigationPrice(locale: WorkspaceLocale) {
 export function InvestigationPrice({ locale, price, presentation = 'summary' }: { locale: WorkspaceLocale; price?: OutpatientInvestigationPrice | undefined; presentation?: 'summary' | 'fact' | 'inline' }) {
   if (price === undefined) return <p className={presentation === 'fact' ? 'text-sm text-muted-foreground' : 'text-xs text-muted-foreground'}>{missingInvestigationPrice(locale)}</p>
   const zh = locale === 'zh-CN'
-  if (presentation === 'inline') return <p className="text-xs text-muted-foreground tabular-nums" title={`${price.source} · ${zh ? `第 ${price.version} 版` : `v${price.version}`} · ${zh ? '生效日期 ' : 'Effective '}${price.effectiveOn}`}>
+  const priceVersion = `${zh ? `第 ${price.version} 版` : `v${price.version}`} · ${zh ? '生效日期 ' : 'Effective '}${price.effectiveOn}`
+  if (presentation === 'inline') return <p className="text-xs text-muted-foreground tabular-nums" title={priceVersion}>
     {zh ? '本院门诊价格：' : 'Hospital outpatient price: '}{formatFen(price.priceFen, locale)} / {price.unit} · {zh ? '数量 1' : 'Quantity 1'}
   </p>
   if (presentation === 'fact') return <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1 text-sm">
     <span className="tabular-nums">{formatFen(price.priceFen, locale)} / {price.unit} × 1</span>
     <details className="min-w-0 text-xs text-muted-foreground"><summary className="cursor-pointer underline underline-offset-4">{zh ? '价目说明' : 'Price details'}</summary>
-      <p className="mt-1 break-all">{price.source} · {zh ? `第 ${price.version} 版` : `v${price.version}`} · {zh ? '生效日期 ' : 'Effective '}{price.effectiveOn}</p>
+      <p className="mt-1">{priceVersion}</p>
     </details>
   </div>
   return <div className="text-xs text-muted-foreground">
     <p>{zh ? '本院门诊价格：' : 'Hospital outpatient price: '}{formatFen(price.priceFen, locale)} / {price.unit} · {zh ? '数量 1' : 'Quantity 1'}</p>
-    <details><summary className="cursor-pointer">{price.source.startsWith('synthetic-') ? zh ? '合成门诊价目' : 'Synthetic outpatient price' : zh ? '价目来源' : 'Price source'}</summary>
-      <p className="break-all">{price.source} · {zh ? `第 ${price.version} 版` : `v${price.version}`} · {zh ? '生效日期 ' : 'Effective '}{price.effectiveOn}</p>
+    <details><summary className="cursor-pointer">{zh ? '价目详情' : 'Price details'}</summary>
+      <p>{priceVersion}</p>
     </details>
   </div>
 }

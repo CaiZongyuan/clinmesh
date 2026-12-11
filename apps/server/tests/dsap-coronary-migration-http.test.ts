@@ -898,7 +898,7 @@ describe('Coronary Migration: Data Pack, Hospital Separation, Bedside Questionna
     const outOrderSets = await fixture.read('doctor', `/api/his/v1/doctor/cases/${v1.caseId}/order-set-drafts`, orderSetDraftBundleSchema)
     for (const bundle of [outScores, outTopics, outQuality, outOrderSets]) {
       expect(bundle.packId).toBe('coronary-cad')
-      expect(bundle.packVersion).toBe('2026-11-26.r1')
+      expect(bundle.packVersion).toBe('2026-12-10.r4')
       expect(bundle.sourcePacks?.map(s => s.packId)).toContain('coronary-cad')
     }
 
@@ -938,7 +938,7 @@ describe('Coronary Migration: Data Pack, Hospital Separation, Bedside Questionna
     const inOrderSets = await fixture.read('inpatient-doctor', `${stay.path}/order-set-drafts`, orderSetDraftBundleSchema)
     for (const bundle of [inScores, inTopics, inQuality, inOrderSets]) {
       expect(bundle.packId).toBe('coronary-cad')
-      expect(bundle.packVersion).toBe('2026-11-26.r1')
+      expect(bundle.packVersion).toBe('2026-12-10.r4')
       expect(bundle.sourcePacks?.map(s => s.packId)).toContain('coronary-cad')
     }
 
@@ -977,13 +977,10 @@ describe('Coronary Migration: Data Pack, Hospital Separation, Bedside Questionna
     expect(followUpCoronary.activationStatus).toBe('active')
     expect(followUpCoronary.currentStageId).toBe('follow-up')
     expect(followUpCoronary.readinessTasks.map(r => r.taskId)).toEqual(['followup-review'])
-    expect(followUpCoronary.followUpLdlSummary).toMatchObject({
-      atGoal: true,
-      baselineLdlMmolL: 3.6,
-      deltaMmolL: -2.35,
-      latestLdlMmolL: 1.25,
+    expect(followUpCoronary.comparisons?.[0]?.result).toMatchObject({
+      baseline: { value: 3.6 }, delta: -2.35, latest: { value: 1.25 }, unit: 'mmol/L',
     })
-    expect(followUpCoronary.followUpLdlSummary?.comparisonTextZh).toContain('3.6 -> 1.25 mmol/L')
+    expect(followUpCoronary.comparisons?.[0]?.result).not.toHaveProperty('atGoal')
 
     const stageAuditRows = fixture.runtime.database.driver.prepare(`
       SELECT to_stage_id FROM disease_pack_stage_audit

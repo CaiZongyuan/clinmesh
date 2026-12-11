@@ -46,6 +46,7 @@ import {
   readFromDatabaseFileReadOnly,
   readWorkspaceWorldModesFromDriver,
 } from './infrastructure/sqlite/workspace-repository.ts'
+import type { SttProviderPort, TtsProviderPort } from './infrastructure/voice/provider-ports.ts'
 import type { ConnectVoiceUpstream, ServerVoiceConfig } from './infrastructure/voice/bailian-voice-config.ts'
 import type { VoiceRateLimitConfig } from './infrastructure/voice/voice-rate-limiter.ts'
 import {
@@ -149,6 +150,7 @@ import {
 import {
   CLINICAL_EVIDENCE_PORT,
   ClinicalEvidenceService,
+  type DiseasePackTrustStore,
   PRIVATE_CLINICAL_OPERATORS_PORT,
   createClinicalEvidenceModule,
   createGuidelineAnchorFingerprintIndex,
@@ -305,6 +307,7 @@ export interface CreateClinMeshRuntimeOptions {
   enabledModules?: readonly ClinMeshModuleId[]
   /** Test-only optional-module loader overrides (e.g. to exercise Safe-Mode Rollback on optional boot failure). */
   optionalModuleLoaders?: Partial<Record<OptionalPluginModuleId, OptionalModuleLoaderFn>>
+  diseasePackTrustStore?: DiseasePackTrustStore
   diseasePackDirs?: readonly string[]
   /** Root that admin exam run and activation `packDir` must resolve under; tests point it at their temp directory. */
   diseasePackDirRoot?: string
@@ -368,6 +371,8 @@ export interface CreateClinMeshRuntimeOptions {
   voice?: ServerVoiceConfig
   voiceLimits?: Partial<VoiceRateLimitConfig>
   voiceConnectUpstream?: ConnectVoiceUpstream
+  voiceSttProvider?: SttProviderPort
+  voiceTtsProvider?: TtsProviderPort
   webRoot?: string
 }
 
@@ -477,7 +482,6 @@ export interface ClinMeshFullRuntime {
   readonly dispatchPatientPersonaJobs: () => Promise<void>
   readonly dispatchPending: () => Promise<void>
   readonly dispatcher: OutboxDispatcher
-  readonly doctorRecommendations: OutpatientService['recommendations']
   readonly drgCn: RuntimeDrgCnHandle | undefined
   readonly fhir: FhirRepository
   readonly fhirInterop: RuntimeFhirInteropHandle | undefined
@@ -1338,6 +1342,8 @@ async function bootClinMeshRuntime(
         return mod.createVoiceModule({
           ...(options.voice === undefined ? {} : { config: options.voice }),
           ...(options.voiceLimits === undefined ? {} : { limits: options.voiceLimits }),
+          ...(options.voiceSttProvider === undefined ? {} : { sttProvider: options.voiceSttProvider }),
+          ...(options.voiceTtsProvider === undefined ? {} : { ttsProvider: options.voiceTtsProvider }),
           ...(options.voiceConnectUpstream === undefined ? {} : { connectUpstream: options.voiceConnectUpstream }),
           ...clockOptions,
         })
@@ -1490,6 +1496,7 @@ async function bootClinMeshRuntime(
           ...clockOptions,
         }),
         createClinicalEvidenceModule({
+          ...(options.diseasePackTrustStore === undefined ? {} : { diseasePackTrustStore: options.diseasePackTrustStore }),
           createExamHarness: createEphemeralExamHarness,
           guidelineAnchorFingerprints,
           ...(options.diseasePacks === undefined ? {} : { diseasePacks: options.diseasePacks }),
@@ -1976,6 +1983,14 @@ async function bootClinMeshRuntime(
     if (kernelTasks.length > 0) {
       stopKernelStartupTasks = moduleHost.startKernelTasks(kernelTasks)
     }
+    await agentRuntime?.agentSessions.completeStartupRecovery?.({
+      readChangeset: (scope, query) => clinicalProposal?.readSessionReference?.(scope, query),
+      lookupReceipt: identity => {
+        const result = commands.lookupRecoveryReceipt(identity)
+        return result.found ? result.receipt : undefined
+      },
+      readProposal: (scope, proposalId) => agentActionProposals.readSessionReference(scope, proposalId),
+    })
 
     const close = (): Promise<void> => {
       if (closePromise !== undefined) return closePromise
@@ -2172,7 +2187,6 @@ async function bootClinMeshRuntime(
       dispatchPatientPersonaJobs,
       dispatchPending,
       dispatcher,
-      doctorRecommendations: outpatient.recommendations,
       get drgCn(): RuntimeDrgCnHandle | undefined {
         return resolveDrgCn()
       },

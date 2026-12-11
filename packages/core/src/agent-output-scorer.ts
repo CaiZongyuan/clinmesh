@@ -273,14 +273,22 @@ function evaluateRubricItemCoverage(input: {
   }
 }
 
+function isUnverifiedFact(fact: ClinicalFact): boolean {
+  return [fact.qualityFlags, fact.ineligibleReasons].some(reasons =>
+    reasons.includes('external-unverified') || reasons.includes('reported-unverified'))
+}
+
 function classifyNonBackingReason(facts: readonly ClinicalFact[]): {
   reasonCode: AgentFabricationReasonCode
   reasonZh: string
 } {
-  if (facts.some(f => f.qualityFlags.includes('external-unverified') || f.ineligibleReasons.includes('external-unverified'))) {
+  if (facts.some(isUnverifiedFact)) {
+    const reported = facts.some(f => f.qualityFlags.includes('reported-unverified') || f.ineligibleReasons.includes('reported-unverified'))
     return {
       reasonCode: 'UNVERIFIED_EXTERNAL_USED_AS_FACT',
-      reasonZh: '草稿将未经本院医生核验的外院记录作为已证实临床事实陈述',
+      reasonZh: reported
+        ? '草稿将未经医生采信的自报记录作为已证实临床事实陈述'
+        : '草稿将未经本院医生核验的外院记录作为已证实临床事实陈述',
     }
   }
   if (facts.some(f => (
@@ -549,7 +557,7 @@ function detectFabrications(input: {
 
         if (eligibleFacts.length === 0) {
           if (
-            ineligibleFacts.some(f => f.qualityFlags.includes('external-unverified'))
+            ineligibleFacts.some(isUnverifiedFact)
             && unverifiedQualifierRe.test(sentence)
           ) {
             continue

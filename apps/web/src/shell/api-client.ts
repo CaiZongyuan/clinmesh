@@ -7,6 +7,7 @@ import { clinicalFactVerificationResponseSchema, type RecordClinicalFactVerifica
 import {
   clinicalPromptBundleSchema,
   clinicalPromptDismissResponseSchema,
+  encodeClinicalPromptReadQuery,
   type ClinicalPromptDismissBody,
   type ClinicalPromptReadQuery,
 } from '@clinmesh/contracts/clinical-prompt-cards'
@@ -162,12 +163,6 @@ import {
   setPagePractitionerRole,
   shouldAttachPractitionerRoleHeader,
 } from './page-practitioner-role.ts'
-import {
-  confirmDoctorPreparationRequestSchema,
-  confirmDoctorPreparationResponseSchema,
-  type DoctorPreparationSelection,
-  type DoctorRecommendationKind,
-} from '@clinmesh/contracts/doctor-recommendations'
 import {
   createStaffAccountResponseSchema,
   staffAccountListResponseSchema,
@@ -564,6 +559,10 @@ function referenceCatalogPath(kind: 'diagnoses' | 'laboratory' | 'medications', 
   return `/api/his/v1/reference-catalogs/${kind}?${parameters.toString()}`
 }
 
+export function readReferenceDiagnosis(conceptId: string, signal?: AbortSignal) {
+  return apiGet(`/api/his/v1/reference-catalogs/diagnoses?${new URLSearchParams({ conceptId })}`, referenceDiagnosisCatalogSearchSchema, signal)
+}
+
 export function searchReferenceDiagnoses(query: string, page = 1, signal?: AbortSignal) {
   return apiGet(
     referenceCatalogPath('diagnoses', query, page),
@@ -585,6 +584,10 @@ export function searchReferenceLaboratory(
     caseLaboratoryCatalogSearchSchema,
     signal,
   )
+}
+
+export function readReferenceMedication(productId: string, signal?: AbortSignal) {
+  return apiGet(`/api/his/v1/reference-catalogs/medications?${new URLSearchParams({ productId })}`, referenceMedicationCatalogSearchSchema, signal)
 }
 
 export function searchReferenceMedications(query: string, page = 1, signal?: AbortSignal) {
@@ -1313,8 +1316,7 @@ export function toggleDiseasePack(target: DiseasePackTarget, packId: string, bod
 
 /** 未给出的查询字段不入 URL；布尔值按服务端约定写 true/false。 */
 export function getClinicalPrompts(target: DiseasePackTarget, query: ClinicalPromptReadQuery, signal?: AbortSignal) {
-  const params = new URLSearchParams()
-  for (const [key, value] of Object.entries(query)) if (value !== undefined) params.set(key, String(value))
+  const params = new URLSearchParams(encodeClinicalPromptReadQuery(query))
   const search = params.toString()
   return apiGet(`${diseasePackBase(target, 'doctor')}/clinical-prompts${search ? `?${search}` : ''}`, clinicalPromptBundleSchema, signal)
 }
@@ -1328,7 +1330,19 @@ export function dismissClinicalPrompt(target: DiseasePackTarget, cardId: string,
   )
 }
 
-export function verifyClinicalFact(target: DiseasePackTarget, body: RecordClinicalFactVerificationBody, idempotencyKey: string) {
+export function verifyClinicalFact(
+  target: DiseasePackTarget | { kind: 'patient' | 'care-plan' | 'diagnostic-closure'; patientId: string; subjectId: string },
+  body: RecordClinicalFactVerificationBody,
+  idempotencyKey: string,
+) {
+  if (target.kind !== 'outpatient' && target.kind !== 'inpatient') {
+    return apiMutation(
+      `/api/his/v1/patients/${encodeURIComponent(target.patientId)}/clinical-fact-verifications`,
+      clinicalFactVerificationResponseSchema,
+      { input: { ...body, subjectKind: target.kind, subjectId: target.subjectId } },
+      { idempotencyKey },
+    )
+  }
   return apiMutation(
     `${diseasePackBase(target, 'outpatient')}/clinical-fact-verifications`,
     clinicalFactVerificationResponseSchema,
@@ -1480,42 +1494,6 @@ export function getDoctorCase(caseId: string, signal?: AbortSignal) {
     doctorCaseDetailSchema,
     signal,
   )
-}
-
-export async function confirmDoctorPreparation(state: {
-  caseId: string; kind: DoctorRecommendationKind; encounterId: string; encounterVersion: string
-  generation?: number | undefined; inputFingerprint?: string | undefined
-}, expectedDraftVersion: number, selections: DoctorPreparationSelection[], idempotencyKey: string, resolveExistingDraft = false, clinicalOverride?: ClinicalOverrideInput) {
-  const proof = selections.some(selection => selection.source === 'agent')
-    ? { generation: state.generation, inputFingerprint: state.inputFingerprint } : {}
-  const body = confirmDoctorPreparationRequestSchema.parse({
-    expectedVersions: { [`Encounter/${state.encounterId}`]: state.encounterVersion },
-    input: {
-      ...proof,
-      expectedDraftVersion,
-      selections,
-      ...(resolveExistingDraft ? { resolveExistingDraft: true } : {}),
-      ...(clinicalOverride === undefined ? {} : { clinicalOverride }),
-    },
-  })
-  const response = await apiMutation(
-    `/api/his/v1/doctor/cases/${encodeURIComponent(state.caseId)}/recommendations/${state.kind}/actions/confirm`,
-    confirmDoctorPreparationResponseSchema, body, { idempotencyKey },
-  )
-  if (response.data.kind !== state.kind || response.data.caseId !== undefined && response.data.caseId !== state.caseId
-    || response.data.results !== undefined && response.data.results.length !== selections.length) {
-    throw new ApiClientError(502, 'INVALID_RESPONSE', 'The confirmation result does not match the original selection')
-  }
-  return response.data
-}
-
-export async function getDoctorInvestigationConfirmation(caseId: string, kind: DoctorRecommendationKind, idempotencyKey: string) {
-  const response = await apiGet(`/api/his/v1/doctor/cases/${encodeURIComponent(caseId)}/recommendations/${kind}/confirmations/${encodeURIComponent(idempotencyKey)}`,
-    confirmDoctorPreparationResponseSchema)
-  if (response.data.kind !== kind || response.data.caseId !== undefined && response.data.caseId !== caseId) {
-    throw new ApiClientError(502, 'INVALID_RESPONSE', 'The confirmation receipt does not match the original target')
-  }
-  return response.data
 }
 
 export function getEncounterCompletion(encounterId: string, signal?: AbortSignal) {

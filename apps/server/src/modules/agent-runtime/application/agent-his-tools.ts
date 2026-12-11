@@ -21,6 +21,7 @@ import {
 } from '@clinmesh/contracts/agent-capabilities'
 import { PRACTITIONER_ROLE_HEADER } from '@clinmesh/contracts/his'
 import {
+  commandReceiptLookupSchema,
   getHisOperation,
   hisOperationCatalog,
   isHisOperationEnabled,
@@ -36,6 +37,7 @@ import {
   bindInProcessDelegatedSessionRequest,
   type ClinMeshTelemetry,
 } from '../../../kernel/index.ts'
+import { collectsClinicalReferences, type ReferenceReceiptIdentity } from './agent-session-references.ts'
 import type { DevReflectionRuntime } from './agent-dev-reflection.ts'
 import type {
   AgentScopeResolverPort,
@@ -767,6 +769,7 @@ export const APPROVAL_TITLE_MAP: Readonly<Record<string, string>> = {
   'admin.disease-packs.activate': '启用专病包进入线上临床运行时',
   'local-ingestion.batch.ingest': '接入本院跨系统辅检批次并执行身份隔离校验',
   'identity-quarantine.confirm-merge': '确认合并或拒认隔离区跨源患者身份',
+  'evidence.patient.clinical-fact-verification.record': '医生本人采信或驳回患者、计划或闭环临床事实',
   'doctor.case.clinical-fact-verification.record': '核实或驳回门诊临床事实总账条目',
   'inpatient.clinical-fact-verification.record': '核实或驳回住院临床事实总账条目',
   'doctor.case.disease-packs.toggle': '手动切换门诊病例专病包启停状态',
@@ -884,8 +887,9 @@ export const APPROVAL_SUMMARY_MAP: Readonly<Record<string, string>> = {
   'admin.disease-packs.activate': '校对回归门槛与 7 类公共陷阱全部通过后正式启用目标专病包。',
   'local-ingestion.batch.ingest': '对本院跨系统辅检批次执行完整性门禁、单位规范化与跨源患者身份隔离校验后落库。',
   'identity-quarantine.confirm-merge': '核对身份信息与出生日期后确认并档或拒认为不同患者。',
-  'doctor.case.clinical-fact-verification.record': '由门诊接诊医生正式核实或驳回可疑、冲突或外院临床事实条目。',
-  'inpatient.clinical-fact-verification.record': '由住院管床医生正式核实或驳回可疑、冲突或外院临床事实条目。',
+  'evidence.patient.clinical-fact-verification.record': '由具备原主体写权限的门诊或住院医生本人，按确切来源版本采信或驳回患者、计划或闭环事实；智能体不能代为采信。',
+  'doctor.case.clinical-fact-verification.record': '由门诊接诊医生本人正式采信或驳回自报、可疑、冲突或外院临床事实条目。',
+  'inpatient.clinical-fact-verification.record': '由住院管床医生本人正式采信或驳回自报、可疑、冲突或外院临床事实条目。',
   'doctor.case.disease-packs.toggle': '受审计手动开启、关闭或恢复当前门诊病例的专病包激活状态。',
   'inpatient.disease-packs.toggle': '受审计手动开启、关闭或恢复当前住院患者的专病包激活状态。',
   'doctor.case.clinical-prompts.dismiss': '按受控原因编码与理由忽略门诊临床提示卡或单条排雷清单项。',
@@ -990,6 +994,11 @@ export interface HisToolsBundleOptions {
   readonly worldMode?: WorldMode | undefined
   readonly getEnabledModules?: (() => readonly ContractModuleId[] | ReadonlySet<ContractModuleId> | undefined) | undefined
   readonly getWorldMode?: (() => WorldMode | undefined) | undefined
+  readonly beforeReferenceOperation?: (input: {
+    conversationId: number; operationId: string; input: unknown; receipt: ReferenceReceiptIdentity | null
+  }) => Promise<{ intentId: string; recoverFromReceipt?: true } | undefined>
+  readonly afterReferenceOperation?: (conversationId: number, intentId: string, operationId: string, output: unknown) => Promise<void>
+  readonly failedReferenceOperation?: (conversationId: number, intentId: string) => Promise<void>
   readonly telemetry?: ClinMeshTelemetry | undefined
 }
 
@@ -1308,30 +1317,58 @@ export function createProductionHisToolsBundle(
         headers,
         ...(body === undefined ? {} : { body }),
       })
-      if (delegatedSession !== undefined) {
-        // 进程内不可伪造委托会话上下文：不携带任何医生 Cookie 或 Authorization 凭据
-        bindInProcessDelegatedSessionRequest(request.headers, {
-          actorId: delegatedSession.actorId,
-          delegatingActorId: delegatedSession.delegatingActorId,
-          delegatedSessionId: delegatedSession.delegatedSessionId,
-          workspaceId: delegatedSession.workspaceId,
-          epoch: delegatedSession.epoch,
-          scenarioRunId: delegatedSession.scenarioRunId,
-          practitionerRoleId: delegatedSession.practitionerRoleId,
-          practitionerId: delegatedSession.practitionerId,
-          roleCode: delegatedSession.roleCode,
-          organizationId: delegatedSession.organizationId,
-          locationId: delegatedSession.locationId,
-        })
+      const delegatedBinding = delegatedSession === undefined ? undefined : {
+        actorId: delegatedSession.actorId,
+        delegatingActorId: delegatedSession.delegatingActorId,
+        delegatedSessionId: delegatedSession.delegatedSessionId,
+        workspaceId: delegatedSession.workspaceId,
+        epoch: delegatedSession.epoch,
+        scenarioRunId: delegatedSession.scenarioRunId,
+        practitionerRoleId: delegatedSession.practitionerRoleId,
+        practitionerId: delegatedSession.practitionerId,
+        roleCode: delegatedSession.roleCode,
+        organizationId: delegatedSession.organizationId,
+        locationId: delegatedSession.locationId,
+      }
+      if (delegatedBinding !== undefined) bindInProcessDelegatedSessionRequest(request.headers, delegatedBinding)
+      const key = headers.get('idempotency-key')
+      const collection = await options.beforeReferenceOperation?.({
+        conversationId, operationId: op.id, input,
+        receipt: key === null ? null : {
+          workspaceId: scopeAuth.workspaceId, epoch: scopeAuth.epoch,
+          actorId: delegatedSession?.actorId ?? scopeAuth.actorId ?? '',
+          practitionerRoleId: scopeAuth.practitionerRoleId ?? null,
+          delegatingActorId: delegatedSession?.delegatingActorId ?? null,
+          delegatedSessionId: delegatedSession?.delegatedSessionId ?? null,
+          operation: op.commandOperation ?? op.id, idempotencyKey: key,
+        },
+      })
+      if (collection?.recoverFromReceipt === true) {
+        if (key === null) throw new Error('Original reference receipt key missing')
+        const receiptInput = { operationId: op.id, idempotencyKey: key }
+        assertBoundPatientScope(options.scopeResolver, scopeAuth, 'command.receipt.get', receiptInput)
+        const receiptUrl = new URL(getHisOperation('command.receipt.get').http.path, scopeAuth.origin)
+        receiptUrl.search = encodeQuery(receiptInput).toString()
+        const receiptRequest = new Request(receiptUrl, { headers })
+        if (delegatedBinding !== undefined) bindInProcessDelegatedSessionRequest(receiptRequest.headers, delegatedBinding)
+        const receiptResponse = await dispatcher.dispatch(receiptRequest)
+        const receiptText = await receiptResponse.text()
+        if (!receiptResponse.ok) throw new Error(formatHttpError(receiptResponse.status, receiptText))
+        const receipt = commandReceiptLookupSchema.parse(JSON.parse(receiptText) as unknown)
+        if (receipt.status !== 'completed' || receipt.operationId !== op.id || receipt.idempotencyKey !== key) throw new Error('Original reference receipt mismatch')
+        return op.output.parse(receipt.response)
       }
       const response = await dispatcher.dispatch(request)
       const rawText = await response.text()
       if (!response.ok) {
+        if (collection !== undefined && response.status < 500) await options.failedReferenceOperation?.(conversationId, collection.intentId)
         const formatted = formatHttpError(response.status, rawText)
         const watchdogHint = options.devReflection?.recordToolOutcome(conversationId, operationId, false, formatted)
         throw new Error(watchdogHint ? `${formatted}\n${watchdogHint}` : formatted)
       }
-      const parsedJson = rawText.length > 0 ? JSON.parse(rawText) as unknown : {}
+      const responseJson: unknown = rawText.length > 0 ? JSON.parse(rawText) as unknown : {}
+      const parsedJson = collectsClinicalReferences(op.id) ? op.output.parse(responseJson) : responseJson
+      if (collection !== undefined) await options.afterReferenceOperation?.(conversationId, collection.intentId, op.id, parsedJson)
       options.devReflection?.recordToolOutcome(conversationId, operationId, true)
       if (op.risk !== 'read') {
         await options.onMutationCommitted(conversationId, op.id).catch(() => undefined)

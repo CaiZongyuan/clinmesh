@@ -429,6 +429,17 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
 
   // Sole source of truth: TanStack Query cache (zero liveDetail dual-write)
   const activeDetail = selectedSessionId !== null ? (detailQuery.data ?? null) : null
+  const sessionRecovery = activeDetail?.session.recovery
+  const isSessionReadOnly = sessionRecovery !== undefined && sessionRecovery.status !== 'ready'
+  const assertSessionRunnable = (sessionId: string | null = selectedSessionId) => {
+    if (sessionId === null) return
+    const detail = queryClient.getQueryData<AgentSessionDetail>(agentQueryKeys.sessionDetail(sessionId))
+    const summaries = queryClient.getQueriesData<ListAgentSessionsResponse>({ queryKey: agentQueryKeys.sessionListScope(actorScope) })
+      .flatMap(([, data]) => data?.sessions.filter(item => item.sessionId === sessionId) ?? [])
+    if ([detail?.session, ...summaries].some(item => item?.recovery !== undefined && item.recovery.status !== 'ready')) {
+      throw new Error(zh ? '此对话无法继续，请新建对话。' : 'This conversation cannot continue. Start a new conversation.')
+    }
+  }
 
   const entitiesEncounterId = clinicalEntitiesMode === 'workbench'
     ? newSessionScope.encounterId
@@ -538,6 +549,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
       whenBusy,
       branchEdit,
     }: SendMutationVariables) => {
+      assertSessionRunnable()
       let targetSessionId = selectedSessionId
       let createdFreshBaseline: {
         sessionId: string
@@ -654,6 +666,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
   const recallQueueMutation = useMutation({
     mutationFn: (submissionId: number) => {
       if (selectedSessionId === null) throw new Error('No active session')
+      assertSessionRunnable()
       return recallQueuedAgentInput(selectedSessionId, submissionId)
     },
     onSuccess: ({ recalled, content, detail }) => {
@@ -671,6 +684,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
   const stopMutation = useMutation({
     mutationFn: () => {
       if (selectedSessionId === null) throw new Error('No active session')
+      assertSessionRunnable()
       return stopAgentSession(selectedSessionId)
     },
     onSuccess: (updated) => {
@@ -685,6 +699,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
   const retryMutation = useMutation({
     mutationFn: () => {
       if (selectedSessionId === null) throw new Error('No active session')
+      assertSessionRunnable()
       return retryLatestAgentMessage(selectedSessionId)
     },
     onSuccess: (updated) => {
@@ -699,6 +714,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
   const resolveApprovalMutation = useMutation({
     mutationFn: ({ approvalId, approved }: { approvalId: string; approved: boolean }) => {
       if (selectedSessionId === null) throw new Error('No active session')
+      assertSessionRunnable()
       return resolveAgentApproval(selectedSessionId, approvalId, { approved })
     },
     onSuccess: (updated, variables) => {
@@ -745,11 +761,14 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
       customInstructions?: string | null
       autoCompact?: boolean
       presentationEnabled?: boolean
-    }) => updateAgentSession(sessionId, {
-      ...(customInstructions === undefined ? {} : { customInstructions }),
-      ...(autoCompact === undefined ? {} : { autoCompact }),
-      ...(presentationEnabled === undefined ? {} : { presentationEnabled }),
-    }),
+    }) => {
+      assertSessionRunnable(sessionId)
+      return updateAgentSession(sessionId, {
+        ...(customInstructions === undefined ? {} : { customInstructions }),
+        ...(autoCompact === undefined ? {} : { autoCompact }),
+        ...(presentationEnabled === undefined ? {} : { presentationEnabled }),
+      })
+    },
     onSuccess: ({ session: updated }) => {
       setActionError(null)
       patchSessionSummaryInDetailCache(queryClient, updated)
@@ -762,6 +781,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
 
   const compactMutation = useMutation({
     mutationFn: () => {
+      assertSessionRunnable()
       if (selectedSessionId === null) throw new Error('No active session')
       return compactAgentSession(selectedSessionId, {})
     },
@@ -780,6 +800,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
 
   const resetMutation = useMutation({
     mutationFn: () => {
+      assertSessionRunnable()
       if (selectedSessionId === null) throw new Error('No active session')
       return resetAgentSession(selectedSessionId, {})
     },
@@ -839,8 +860,10 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
   })
 
   const renameMutation = useMutation({
-    mutationFn: ({ sessionId, title }: { sessionId: string; title: string }) =>
-      renameAgentSession(sessionId, title),
+    mutationFn: ({ sessionId, title }: { sessionId: string; title: string }) => {
+      assertSessionRunnable(sessionId)
+      return renameAgentSession(sessionId, title)
+    },
     onSuccess: ({ session: renamed }) => {
       setActionError(null)
       patchSessionSummaryInDetailCache(queryClient, renamed)
@@ -857,7 +880,10 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
     }: {
       sourceSessionId: string
       atEntryId?: number
-    }) => forkAgentSession(sourceSessionId, atEntryId === undefined ? {} : { atEntryId }),
+    }) => {
+      assertSessionRunnable(sourceSessionId)
+      return forkAgentSession(sourceSessionId, atEntryId === undefined ? {} : { atEntryId })
+    },
     onSuccess: (forked) => {
       setActionError(null)
       setComposingNewSession(false)
@@ -874,7 +900,10 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
   })
 
   const deleteMutation = useMutation({
-    mutationFn: (sessionId: string) => deleteAgentSession(sessionId),
+    mutationFn: (sessionId: string) => {
+      assertSessionRunnable(sessionId)
+      return deleteAgentSession(sessionId)
+    },
     onSuccess: (_data, deletedId) => {
       setActionError(null)
       const wasSelected = selectedSessionId === deletedId
@@ -924,16 +953,16 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
     return list
   }, [groupedMessages])
 
-  const pendingApprovals = activeDetail?.pendingApprovals ?? []
-  const pendingUiRequests = activeDetail?.pendingUiRequests ?? []
+  const pendingApprovals = isSessionReadOnly ? [] : activeDetail?.pendingApprovals ?? []
+  const pendingUiRequests = isSessionReadOnly ? [] : activeDetail?.pendingUiRequests ?? []
   const devReflections = useMemo(
     () => (import.meta.env.DEV
       ? (activeDetail?.devReflections ?? []).filter(item => item.status !== 'dismissed')
       : []),
     [activeDetail?.devReflections],
   )
-  const queuedInputs = activeDetail?.queuedInputs ?? []
-  const retryState = activeDetail?.retryState ?? null
+  const queuedInputs = isSessionReadOnly ? [] : activeDetail?.queuedInputs ?? []
+  const retryState = isSessionReadOnly ? null : activeDetail?.retryState ?? null
   const compactionActive = Boolean(activeDetail?.compactionState?.active)
   const hasMessages = (activeDetail?.messages.length ?? 0) > 0
   const clinicalEntities = clinicalEntitiesQuery.data?.entities ?? []
@@ -1073,7 +1102,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
       quotedText,
       attachedEntities,
     })
-    if (composed.length === 0 || sendMutation.isPending) return
+    if (composed.length === 0 || sendMutation.isPending || isSessionReadOnly) return
     const effectiveMode = mode ?? (isRunning ? 'followUp' : 'reject')
     if (isRunning && effectiveMode === 'reject') return
     sendMutation.mutate({
@@ -1083,10 +1112,10 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
       branchEdit: pendingBranchEdit,
       clearDraftOnSuccess: true,
     })
-  }, [attachedEntities, composerText, isRunning, pendingBranchEdit, quotedText, sendMutation])
+  }, [attachedEntities, composerText, isRunning, isSessionReadOnly, pendingBranchEdit, quotedText, sendMutation])
 
   const handleEditAndBranch = useCallback((userMessage: AgentSessionMessage) => {
-    if (selectedSessionId === null) return
+    if (selectedSessionId === null || isSessionReadOnly) return
     const promptText = extractMessagePlainText(userMessage)
     const point = resolveBranchEditPoint(activeDetail?.messages ?? [], userMessage.id)
     setPendingBranchEdit({
@@ -1108,6 +1137,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
     composerText,
     focusComposer,
     pendingBranchEdit,
+    isSessionReadOnly,
     selectedSessionId,
   ])
 
@@ -1150,22 +1180,25 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
   ])
 
   const requestCompact = useCallback(() => {
+    if (isSessionReadOnly) return
     if (selectedSessionId !== null && hasMessages && !isRunning) {
       compactMutation.mutate()
     } else {
       flashNotice(zh ? '当前会话尚无对话内容或正在生成，暂不可压缩。' : 'No completed turns to compact yet.')
     }
-  }, [compactMutation, flashNotice, hasMessages, isRunning, selectedSessionId, zh])
+  }, [compactMutation, flashNotice, hasMessages, isRunning, isSessionReadOnly, selectedSessionId, zh])
 
   const requestReset = useCallback(() => {
+    if (isSessionReadOnly) return
     if (selectedSessionId !== null && hasMessages && !isRunning) {
       resetMutation.mutate()
     } else {
       flashNotice(zh ? '当前会话尚无对话内容或正在生成，暂无需重置。' : 'No active turns to reset yet.')
     }
-  }, [flashNotice, hasMessages, isRunning, resetMutation, selectedSessionId, zh])
+  }, [flashNotice, hasMessages, isRunning, isSessionReadOnly, resetMutation, selectedSessionId, zh])
 
   const handleToggleAutoCompact = useCallback((enabled: boolean) => {
+    if (isSessionReadOnly) return
     if (selectedSessionId !== null) {
       updateSettingsMutation.mutate({ sessionId: selectedSessionId, autoCompact: enabled })
     } else {
@@ -1176,7 +1209,7 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
           : (zh ? '新会话将默认关闭自动上下文压缩。' : 'Auto-compaction disabled for next session.'),
       )
     }
-  }, [flashNotice, selectedSessionId, updateSettingsMutation, zh])
+  }, [flashNotice, isSessionReadOnly, selectedSessionId, updateSettingsMutation, zh])
 
   const handleTogglePresentation = useCallback((enabled: boolean) => {
     if (selectedSessionId !== null) {
@@ -1225,6 +1258,8 @@ export function useClinicianChatController(options: UseClinicianChatControllerOp
     sessions,
     detailQuery,
     activeDetail,
+    sessionRecovery,
+    isSessionReadOnly,
     clinicalEntitiesQuery,
     clinicalEntities,
     catalogQuery,

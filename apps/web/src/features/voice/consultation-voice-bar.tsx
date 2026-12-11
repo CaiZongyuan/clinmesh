@@ -81,6 +81,7 @@ export interface ConsultationVoiceBarProps {
   ttsProvider: VoiceTtsProvider
   disabled: boolean
   policyDisabled?: boolean | undefined
+  browserFallbackAllowed?: boolean | undefined
   isSpeaking: boolean
   speechError: string | null
   onFinalTranscript: (text: string) => void
@@ -96,6 +97,7 @@ export function ConsultationVoiceBar({
   ttsProvider,
   disabled,
   policyDisabled = false,
+  browserFallbackAllowed,
   isSpeaking,
   speechError,
   onFinalTranscript,
@@ -117,6 +119,7 @@ export function ConsultationVoiceBar({
     deviceId: settings.selectedDeviceId,
     disabled,
     policyDisabled,
+    browserFallbackAllowed,
     onFinal: onFinalTranscript,
     onSpeechStart,
   })
@@ -240,9 +243,11 @@ export function ConsultationVoiceBar({
   const continuousActive = capture.activeMode === 'continuous' && capture.isListening
   const holdingActive = capture.activeMode === 'hold' && (capture.status === 'holding' || capture.status === 'connecting')
   const levelPercent = Math.round(Math.min(1, Math.max(0, capture.level)) * 100)
-  const providerBadgeLabel = sttProvider === 'paraformer-realtime-v2' || ttsProvider === 'sambert'
-    ? (zh ? '百炼语音' : 'Bailian Voice')
-    : (zh ? '浏览器语音' : 'Browser Voice')
+  const providerBadgeLabel = sttProvider === 'server' || ttsProvider === 'server'
+    ? (zh ? '服务端语音' : 'Server Voice')
+    : sttProvider === 'unavailable' && ttsProvider === 'unavailable'
+      ? (zh ? '语音不可用' : 'Voice unavailable')
+      : (zh ? '浏览器语音' : 'Browser Voice')
 
   const toolbarFocusProps = supportsFocusGroup
     ? ({ focusgroup: 'toolbar wrap' } as Record<string, string>)
@@ -298,7 +303,7 @@ export function ConsultationVoiceBar({
             aria-pressed={continuousActive}
             className={compact ? 'h-7 shrink-0 gap-1 px-2 text-xs' : 'min-h-8 gap-1.5'}
             data-testid="voice-continuous-btn"
-            disabled={disabled || capture.isPaused}
+            disabled={disabled || capture.isPaused || sttProvider === 'unavailable'}
             onClick={() => {
               if (continuousActive) capture.stop()
               else void capture.startContinuous()
@@ -321,7 +326,7 @@ export function ConsultationVoiceBar({
             aria-pressed={holdingActive}
             className={compact ? 'h-7 shrink-0 touch-pan-x select-none gap-1 px-2 text-xs' : 'min-h-8 touch-pan-x select-none gap-1.5'}
             data-testid="voice-hold-btn"
-            disabled={disabled || capture.isPaused}
+            disabled={disabled || capture.isPaused || sttProvider === 'unavailable'}
             onFocus={() => setFocusedToolbarIndex(1)}
             onKeyDown={(event) => {
               if ((event.key === ' ' || event.key === 'Enter') && !event.repeat && !holdingActive) {
@@ -521,10 +526,10 @@ export function ConsultationVoiceBar({
           <CircleAlertIcon aria-hidden="true" />
           <AlertDescription className="space-y-2 text-xs">
             <p>{capture.error ?? speechError}</p>
-            {capture.needsBailianConfig ? (
+            {capture.needsVoiceConfig ? (
               <VoiceSettingsLinkButton
                 iconClassName="size-3.5"
-                label={zh ? '前往配置百炼语音' : 'Configure Bailian Voice'}
+                label={zh ? '前往配置语音' : 'Configure Voice'}
                 testId="voice-open-settings-link"
               />
             ) : null}

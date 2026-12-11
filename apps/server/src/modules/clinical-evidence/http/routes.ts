@@ -1,3 +1,4 @@
+import { patientClinicalFactVerificationInputSchema } from '@clinmesh/contracts/clinical-reported-fact'
 import {
   patientClinicalFactSubjectKindSchema,
   recordClinicalFactVerificationBodySchema,
@@ -55,9 +56,11 @@ import {
   KnowledgeSemanticError,
   LocalSourceIngestionError,
 } from '../domain/errors.ts'
+import type { DiseasePackTrustStore } from '../infra/disease-pack-trust.ts'
 import type { ClinicalEvidenceRouterPort } from '../ports.ts'
 
 export interface ClinicalEvidenceRouterDeps {
+  readonly diseasePackTrustStore?: DiseasePackTrustStore | undefined
   readonly identity: IdentityPort
   readonly clinicalEvidence: ClinicalEvidenceRouterPort
 }
@@ -340,6 +343,22 @@ export function createClinicalEvidenceRouter(deps: ClinicalEvidenceRouterDeps): 
     }
   })
 
+  router.post('/api/his/v1/patients/:patientId/clinical-fact-verifications', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const requestSchema = z.object({ input: patientClinicalFactVerificationInputSchema.omit({ patientId: true }) }).strict()
+      const request = requestSchema.parse(await context.req.json())
+      if (clinicalEvidence.reportedFacts === undefined) throw new ClinicalFactLedgerError('MODULE_DISABLED', '临床事实核验端口未启用', 503)
+      return context.json(clinicalEvidence.reportedFacts.recordPatientVerification({
+        context: await resolveActor(context),
+        body: { ...request.input, patientId: context.req.param('patientId') },
+        idempotencyKey: requestIdempotencyKey(context),
+      }))
+    } catch (error) {
+      return clinicalEvidenceErrorResponse(context, error)
+    }
+  })
+
   router.get('/api/his/v1/patients/:patientId/finding-links', async (context) => {
     try {
       const rawQuery = context.req.query()
@@ -429,7 +448,7 @@ export function createClinicalEvidenceRouter(deps: ClinicalEvidenceRouterDeps): 
 
   router.get('/api/his/v1/inpatient/admissions/:admissionId/disease-packs', async (context) => {
     try {
-      return context.json(clinicalEvidence.readInpatientDiseasePacks(
+      return context.json(await clinicalEvidence.readInpatientDiseasePacks(
         await resolveActor(context),
         context.req.param('admissionId'),
       ))
@@ -513,6 +532,15 @@ export function createClinicalEvidenceRouter(deps: ClinicalEvidenceRouterDeps): 
   router.get('/api/his/v1/catalogs/disease-packs', async (context) => {
     try {
       return context.json(clinicalEvidence.listDiseasePackCatalog(await resolveActor(context)))
+    } catch (error) {
+      return clinicalEvidenceErrorResponse(context, error)
+    }
+  })
+
+  router.get('/api/his/v1/admin/disease-packs/trusted-publishers', async (context) => {
+    try {
+      await identity.resolveAdministratorActor(context.req.raw.headers, context.req.raw.method, context.req.path)
+      return context.json({ publishers: deps.diseasePackTrustStore?.list() ?? [] })
     } catch (error) {
       return clinicalEvidenceErrorResponse(context, error)
     }
@@ -691,7 +719,7 @@ export function createClinicalEvidenceRouter(deps: ClinicalEvidenceRouterDeps): 
 
   router.get('/api/his/v1/outpatient/cases/:caseId/disease-packs', async (context) => {
     try {
-      return context.json(clinicalEvidence.readOutpatientDiseasePacks(
+      return context.json(await clinicalEvidence.readOutpatientDiseasePacks(
         await resolveActor(context),
         context.req.param('caseId'),
       ))

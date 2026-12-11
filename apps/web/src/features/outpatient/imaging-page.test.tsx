@@ -191,6 +191,26 @@ describe('doctor imaging page', () => {
   })
   afterEach(() => { cleanup(); sessionStorage.clear(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
+  it('保存失败保留放射项目和检查指征，成功重试后才清空', async () => {
+    stubFetch(({ path }) => Response.json(path.endsWith('/imaging-services') ? { items: services.items.map(item => ({ ...item, available: true })) } : { items: [], cards: [], packs: [] }))
+    const recorder = { current: null as OutpatientChangesetTestRecorder | null }
+    renderPage(<Page onChanged={() => undefined} state={{ draftVersion: 0, requests: [] }} />, { recorder })
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: '添加放射检查' }))
+    const dialog = within(screen.getByRole('dialog'))
+    await user.click(dialog.getByRole('button', { name: new RegExp(`^${ctService.name}`) }))
+    await user.type(dialog.getByLabelText('检查指征'), '持续咳嗽待排肺部病变')
+    recorder.current!.failNextEdit(Response.json({ error: { code: 'SAVE_FAILED', message: '保存失败' } }, { status: 503 }))
+    await user.click(dialog.getByRole('button', { name: '加入放射检查' }))
+    await waitFor(() => expect(dialog.getByRole('button', { name: '加入放射检查' })).toHaveProperty('disabled', false))
+    expect(dialog.getByRole('alert').textContent).toBeTruthy()
+    expect(dialog.getByLabelText('检查指征')).toHaveProperty('value', '持续咳嗽待排肺部病变')
+    expect(recorder.current?.getChangeset()).toBeNull()
+    await user.click(dialog.getByRole('button', { name: '加入放射检查' }))
+    await waitFor(() => expect(dialog.queryByLabelText('检查指征')).toBeNull())
+    expect(recorder.current?.getChangeset()?.groups[0]?.payload.items).toEqual([expect.objectContaining({ serviceId: ctService.id, indication: '持续咳嗽待排肺部病变' })])
+  })
+
   it('continuously adds two independent imaging examinations directly into clinical-changeset without writing sessionStorage or legacy endpoints', async () => {
     const calls = stubFetch(({ path }) => Response.json(path.endsWith('/imaging-services')
       ? { items: services.items.map(item => ({ ...item, available: true })) }
@@ -370,7 +390,7 @@ describe('doctor imaging page', () => {
     expect(screen.getByText(/第 1 版/)).toBeTruthy()
     expect(screen.queryByText('胸片报告结论。')).toBeNull()
     expect(await screen.findByRole('button', { name: '添加放射检查' })).toBeTruthy()
-    await user.click(screen.getByRole('button', { name: /胸片.*已报告/ }))
+    await user.click(screen.getByRole('button', { name: /胸片.*待阅/ }))
     expect(screen.getByText('胸片报告结论。')).toBeTruthy()
     expect(screen.queryByText(report.impression)).toBeNull()
   })
@@ -706,15 +726,14 @@ describe('doctor imaging page', () => {
     const reported = (await within(screen.getByRole('region', { name: '放射申请详情' })).findByText('胸部 CT 平扫')).closest('li')!
     await user.click(within(reported).getByRole('button', { name: '打开影像' }))
     expect(await within(reported).findByText(/影像暂不可用/)).toBeTruthy()
-    expect(within(reported).queryByRole('button', { name: '确认已阅' })).toBeNull()
+    expect(within(reported).getByRole('button', { name: '确认已阅' })).toHaveProperty('disabled', true)
     expect(within(reported).getByText('右肺见一实性肿块（Im 85），长径约 31 mm，未见钙化。')).toBeTruthy()
-    await user.click(screen.getByRole('button', { name: /胸片.*未取得结果/ }))
+    await user.click(screen.getByRole('button', { name: /胸片.*未出结果/ }))
     const failed = within(screen.getByRole('region', { name: '放射申请详情' })).getByText('胸片').closest('li')!
     expect(within(failed).getByText(/没有取得结果/)).toBeTruthy()
     expect(within(failed).queryByText(/IMAGING_RESULT_UNAVAILABLE/)).toBeNull()
-    expect(screen.getByRole('checkbox', { name: '选择取消：胸片' }).getAttribute('aria-disabled')).not.toBe('true')
-    await user.click(screen.getByRole('checkbox', { name: '选择重试：胸片' }))
-    await user.click(screen.getByRole('button', { name: '集中重试申请' }))
+    expect(screen.getByRole('button', { name: '取消：胸片' })).toHaveProperty('disabled', false)
+    await user.click(screen.getByRole('button', { name: '重试：胸片' }))
     const preview = within(screen.getByRole('dialog', { name: '集中重试申请核对' }))
     expect(calls.filter(call => call.method === 'POST')).toHaveLength(0)
     await user.click(preview.getByRole('button', { name: '确认重试申请' }))

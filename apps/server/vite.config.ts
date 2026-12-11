@@ -15,13 +15,16 @@ function shipOfficialRuntimeAssetsPlugin(): Plugin {
     name: 'clinmesh-ship-official-runtime-assets',
     closeBundle() {
       const distDir = resolve(packageRoot, 'dist')
-      for (const relativeDir of ['disease-packs', 'hospital-overlays'] as const) {
+      for (const relativeDir of ['disease-packs', 'hospital-overlays', 'drizzle'] as const) {
         const sourceDir = resolve(packageRoot, relativeDir)
         if (!existsSync(sourceDir)) continue
         const targetDir = resolve(distDir, relativeDir)
         rmSync(targetDir, { force: true, recursive: true })
         cpSync(sourceDir, targetDir, { recursive: true })
       }
+      const hospitalPackTarget = resolve(distDir, 'data/hospital-packs')
+      mkdirSync(dirname(hospitalPackTarget), { recursive: true })
+      cpSync(resolve(packageRoot, '../../data/hospital-packs'), hospitalPackTarget, { recursive: true })
       const quickJsWasmSource = req.resolve('quickjs-wasi/quickjs.wasm')
       copyFileSync(quickJsWasmSource, resolve(distDir, 'quickjs.wasm'))
       for (const path of OFFLINE_RUNTIME_ASSET_PATHS) {
@@ -46,6 +49,7 @@ export default defineConfig({
     rollupOptions: {
       external: [
         'better-sqlite3',
+        'ws',
         /^@duckdb\//,
         /^@earendil-works\/pi-ai(?:\/|$)/,
         /^@struktoai\/mirage-(?:core|node|pi-durable)(?:\/|$)/,
@@ -59,6 +63,8 @@ export default defineConfig({
         'guideline-prepare': 'src/guideline-prepare.ts',
         'guideline-package': 'src/guideline-package.ts',
         'drg-rules-prepare': 'src/drg-rules-prepare.ts',
+        'disease-pack-verifier': 'src/modules/clinical-evidence/infra/disease-pack-trust.ts',
+        'disease-pack-exam': 'src/disease-pack-exam.ts',
         'operator-sandbox': 'src/modules/clinical-evidence/infra/operator-sandbox.ts',
         index: 'src/index.ts',
       },

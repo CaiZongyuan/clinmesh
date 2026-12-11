@@ -69,6 +69,7 @@ export function mountSingleTrack(page: 'orders' | 'discharge' | 'investigations'
       const { input } = editClinicalChangesetRequestSchema.parse(JSON.parse(String(init?.body)))
       expect(input.subjectKind).toBe('inpatient')
       expect(input.subjectId).toBe(admission.id)
+      if (input.expectedRev !== (changeset?.rev ?? 0)) return Response.json({ error: { code: 'CHANGESET_REV_CONFLICT', message: '待签批变更已更新，请核对后重试' } }, { status: 409 })
       const now = '2026-08-24T01:00:00Z'
       let groups = [...changeset?.groups ?? []]
       for (const edit of input.edits) {

@@ -1,6 +1,7 @@
 import type { IncomingMessage, Server as HttpServer } from 'node:http'
 import type { Duplex } from 'node:stream'
 import {
+  VOICE_SAMPLE_RATE,
   voiceSttClientMessageSchema,
   voiceSynthesizeRequestSchema,
   type VoiceSttServerMessage,
@@ -23,9 +24,10 @@ import { IdentityError, type IdentityPort } from '../../identity/index.ts'
 import {
   VoiceRateLimiter,
   VoiceServiceError,
-  type ParaformerSession,
+  type SttSession,
   type SttConnectionLease,
   type VoicePort,
+  type VoiceCredentialOverrides,
 } from '../ports.ts'
 
 const MAX_STT_SESSION_MS = 10 * 60 * 1_000
@@ -102,7 +104,8 @@ export function createVoiceRouter(deps: VoiceRouterDeps): Hono {
           headers: {
             'Cache-Control': 'no-store',
             'Content-Type': 'audio/wav',
-            'X-ClinMesh-Voice-Model': result.voice,
+            'X-ClinMesh-Voice': result.voice,
+            'X-ClinMesh-Voice-Rate': String(result.rate),
           },
         })
       } finally {
@@ -202,6 +205,13 @@ function sendJson(ws: WebSocket, message: VoiceSttServerMessage): void {
   }
 }
 
+function assertSttAdmission(voice: VoicePort, overrides: VoiceCredentialOverrides, deploymentPolicy?: DeploymentPolicyGuard): void {
+  const config = voice.getConfig(overrides)
+  if (config.policyDisabled || (!config.sttAvailable && !config.browserFallbackAllowed)) {
+    deploymentPolicy?.assertAllowed('cloud-and-browser-voice')
+  }
+}
+
 function handleVoiceSttConnection(
   ws: WebSocket,
   voice: VoicePort,
@@ -210,7 +220,7 @@ function handleVoiceSttConnection(
   actorId: string,
   deploymentPolicy?: DeploymentPolicyGuard | undefined,
 ): void {
-  let activeSession: ParaformerSession | null = null
+  let activeSession: SttSession | null = null
   let openingPromise: Promise<void> | null = null
   let openingAbort: AbortController | null = null
   let generation = 0
@@ -236,7 +246,7 @@ function handleVoiceSttConnection(
     activeSession = null
     if (current !== null) {
       if (mode === 'cancel') current.cancel()
-      else current.close()
+      else current.stop()
     }
   }
 
@@ -271,9 +281,8 @@ function handleVoiceSttConnection(
   }
 
   const assertVoicePolicyActive = (): boolean => {
-    if (deploymentPolicy === undefined) return true
     try {
-      deploymentPolicy.assertAllowed('cloud-and-browser-voice')
+      assertSttAdmission(voice, { actorId }, deploymentPolicy)
       return true
     } catch (error) {
       const code = error instanceof DeploymentPolicyError ? error.code : 'DEPLOYMENT_POLICY_DISABLED'
@@ -393,15 +402,15 @@ function handleVoiceSttConnection(
         callbacks: {
           onReady: () => {
             if (closed || currentGen !== generation) return
-            sendJson(ws, { type: 'ready', provider: 'paraformer-realtime-v2', mode: message.mode })
+            sendJson(ws, { type: 'ready', provider: 'server', mode: message.mode, sampleRate: VOICE_SAMPLE_RATE })
           },
-          onInterim: (text) => {
+          onInterim: (text, segments) => {
             if (closed || currentGen !== generation) return
-            sendJson(ws, { type: 'interim', text })
+            sendJson(ws, { type: 'interim', text, segments })
           },
-          onFinal: (text) => {
+          onFinal: (text, segments) => {
             if (closed || currentGen !== generation) return
-            sendJson(ws, { type: 'final', text })
+            sendJson(ws, { type: 'final', text, segments })
           },
           onEmpty: () => {
             if (closed || currentGen !== generation) return
@@ -469,12 +478,12 @@ function handleVoiceSttConnection(
     if (message.type === 'stop') {
       if (!assertVoicePolicyActive()) return
       if (activeSession !== null) {
-        activeSession.close()
+        activeSession.stop()
       } else if (openingPromise !== null) {
         const expectedGen = generation
         void openingPromise.then(() => {
           if (!closed && expectedGen === generation && activeSession !== null && assertVoicePolicyActive()) {
-            activeSession.close()
+            activeSession.stop()
           }
         })
       } else {
@@ -525,7 +534,7 @@ export function attachVoiceSttWebSocket(
         options.identity.assertTrustedMutation(headers)
         const session = await options.identity.resolveSessionContext(headers)
         actorId = session.actor.actorId
-        options.deploymentPolicy?.assertAllowed('cloud-and-browser-voice')
+        assertSttAdmission(options.voice, { ...extractVoiceCredentialOverrides(headers), actorId }, options.deploymentPolicy)
       } catch (error) {
         if (error instanceof DeploymentPolicyError) {
           rejectUpgrade(socket, 403, error.message, { code: error.code })

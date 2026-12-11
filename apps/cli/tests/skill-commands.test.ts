@@ -39,6 +39,62 @@ it('W4-3a：医生与住院不详示例符合目录输入，矛盾答案被拒�
   }
 })
 
+it('W5-2b2：动作上下文示例与受控目录和历史恢复合同一致', async () => {
+  const inpatient = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-inpatient/SKILL.md'), 'utf8')
+  const doctor = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
+  const example = JSON.parse(inpatient.match(/`inpatient-action-prompts\.json`[^]*?```json\n([^]*?)\n```/)![1]!) as Record<string, unknown>
+  const operation = getHisOperation('inpatient.clinical-prompts.read')
+  expect(operation.input.parse(example)).toEqual({ admissionId: 'synthetic-admission', timing: 'action', actionContext: { actionId: 'inpatient.pci-selection.confirm', contextKey: 'pci-plan' } })
+  expect(operation.input.safeParse({ ...example, timing: 'pci-plan', actionContext: undefined }).success).toBe(false)
+  expect(operation.input.safeParse({ ...example, actionContext: { actionId: 'arbitrary.write', contextKey: 'pci-plan' } }).success).toBe(false)
+  for (const id of ['doctor.case.clinical-prompts.read', 'inpatient.clinical-prompts.read', 'doctor.case.clinical-prompts.dismiss', 'inpatient.clinical-prompts.dismiss']) {
+    expect(getHisOperation(id).version).toBe(id.endsWith('.read') ? 3 : 2)
+    expect(getHisOperation(id).summary).toContain('actionContext')
+  }
+  for (const text of [inpatient, doctor]) {
+    expect(text).toContain('原幂等键恢复已有回执')
+    expect(text).toContain('INVALID_INPUT')
+    expect(text).toContain('contextKey')
+  }
+})
+
+it('W5-2b1：医生和住院比较合同、Skill 与只读命令示例同步，且不承诺默认目标', async () => {
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  for (const [skillName, prefix, subjectFlag] of [
+    ['clinmesh-doctor', 'doctor case', '--case-id'],
+    ['clinmesh-inpatient', 'inpatient', '--admission-id'],
+  ]) {
+    const skill = await readFile(resolve(import.meta.dirname, `../skills/${skillName}/SKILL.md`), 'utf8')
+    const lines = commandLines(skill)
+    for (const [suffix, command] of [['disease-packs.read', 'disease-packs list'], ['clinical-prompts.read', 'clinical-prompts get']]) {
+      const operation = getHisOperation(`${prefix!.replace(' ', '.')}.${suffix}`)
+      const example = lines.find(line => line.startsWith(`clinmesh ${prefix} ${command} ${subjectFlag} `))!
+      expect(inspectExample(program, example).operation?.id).toBe(operation.id)
+      expect(operation).toMatchObject({ version: suffix === 'clinical-prompts.read' ? 3 : 2, mode: 'query', risk: 'read' })
+      expect(operation.summary).toContain('comparison')
+      expect(operation.summary).toContain('仅比较数值与变化，不推断目标或达标')
+    }
+    for (const field of ['comparisons', 'longitudinalComparison.operatorResult', 'baseline', 'latest', 'unit', 'delta', 'contentHash', 'basedOnFactVersions']) expect(skill).toContain(field)
+    expect(skill).toContain('不覆盖医生签批目标')
+  }
+})
+
+it('W5-3b：受信发布者 CLI 示例绑定只读目录与最小公开摘要', async () => {
+  const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-administrator/SKILL.md'), 'utf8')
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const line = commandLines(skill).find(line => line === 'clinmesh admin disease-packs trusted-publishers list')
+  expect(line).toBeDefined()
+  const op = inspectExample(program, line!).operation!
+  expect(op).toMatchObject({ id: 'admin.disease-packs.trusted-publishers.list', mode: 'query', risk: 'read', roles: ['administrator'], skill: 'clinmesh-administrator', ownerModule: 'clinical-evidence' })
+  expect(op.input.parse({})).toEqual({})
+  expect(op.output.parse({ publishers: [{ publisher: 'synthetic', keyId: 'rotation', algorithm: 'Ed25519', publicKeyFingerprint: 'a'.repeat(64) }] })).toBeDefined()
+  expect(op.output.safeParse({ publishers: [{ publisher: 'synthetic', keyId: 'rotation', algorithm: 'Ed25519', publicKeyFingerprint: 'a'.repeat(64), publicKey: 'forbidden' }] }).success).toBe(false)
+  expect(listHisOperations().filter(op => op.id.includes('trusted-publishers')).map(op => op.id)).toEqual([op.id])
+  expect(skill).toContain('PACK_TRUST_CONFIG_INVALID')
+  expect(skill).toContain('publicKeyFingerprint')
+  expect(skill).toContain('部署方')
+})
+
 const expectedSkills = [
   'clinmesh-administrator',
   'clinmesh-billing',
@@ -594,12 +650,12 @@ it('独立检查收费示例按原费用收款并保留取消退款与历史兼�
     expect(cancel.roles).toEqual(['outpatient-doctor'])
   }
   expect(doctor).toContain('CATALOG_CONFLICT')
-  expect(doctor).toContain('reviewedService')
+  expect(doctor).toContain('统一签批')
   const confirmationPath = '/api/his/v1/doctor/cases/:caseId/recommendations/:kind/actions/confirm'
   expect(listHisOperations().some(operation => operation.http.path === confirmationPath)).toBe(false)
-  expect(excludedHisRoutes.find(route => route.path === confirmationPath)?.reason).toContain('不提供独立 CLI 或 Agent Grant')
+  expect(excludedHisRoutes.some(route => String(route.path) === confirmationPath)).toBe(false)
   for (const term of ['original `requestId`', '`chargeItemId`', 'legacy-unbilled', 'Pending cancellation refunds keep the Scenario Run active']) expect(billing).toContain(term)
-  for (const term of ['CATALOG_CONFLICT', 'legacy-unbilled', 'Ordinary cancellation rejects', 'insurance.cancel', 'no second charge', 'reviewedService', 'explicitly review again', 'no CLI command or Agent Grant']) expect(workflows).toContain(term)
+  for (const term of ['CATALOG_CONFLICT', 'legacy-unbilled', 'Ordinary cancellation rejects', 'insurance.cancel', 'no second charge', 'clinical changeset', 'explicitly review again', 'no CLI command or Agent Grant']) expect(workflows).toContain(term)
 })
 
 it('门诊功能检查目录示例与 Catalog 同步列出甲状腺超声', async () => {
@@ -858,7 +914,7 @@ it('住院命令与岗位、版本、幂等及技能示例同步', async () => {
   for (const kind of ['diagnoses', 'medications', 'laboratory']) {
     const operation = getHisOperation(`reference.${kind}.search`)
     expect(operation.roles).toContain('inpatient-doctor')
-    expect(operation.version).toBe(kind === 'medications' ? 4 : 2)
+    expect(operation.version).toBe({ diagnoses: 3, medications: 5, laboratory: 2 }[kind])
     expect(referenceSkill).toContain(operation.id)
     const line = commandLines(referenceSkill).find(line => line.startsWith(`clinmesh reference ${kind} search `))!
     expect(inspectExample(program, line).operation?.id).toBe(operation.id)
@@ -1233,15 +1289,32 @@ it('药物频次、审方拒绝与CLI Skill的当前合同保持一致', async (
   expect(getHisOperation('encounter.medication-conclusion.confirm-none').version).toBe(2)
 })
 
+it('参考诊断精确读取示例与操作版本、schema 保持一致', async () => {
+  const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
+  const operation = getHisOperation('reference.diagnoses.search')
+  expect(operation.version).toBe(3)
+  expect(skill).toContain('`reference.diagnoses.search` version 3')
+  expect(operation.input.parse({ conceptId: 'diagnosis:synthetic-hypertension' })).toEqual({ conceptId: 'diagnosis:synthetic-hypertension', page: 1, pageSize: 20 })
+  const example = commandLines(skill).find(line => line.startsWith('clinmesh reference diagnoses search --concept-id '))
+  expect(example).toBeDefined()
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  expect(inspectExample(program, example!).operation?.id).toBe(operation.id)
+})
+
 it('门诊处方操作、错误reason与clinmesh-doctor单源外延处方说明保持一致', async () => {
   const doctorSkill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
   const workflowsRef = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/references/clinical-workflows.md'), 'utf8')
   const pharmacySkill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-pharmacy/SKILL.md'), 'utf8')
   expect(getHisOperation('encounter.prescription.draft.set').summary).toContain('single-source')
   expect(getHisOperation('encounter.prescription.issue').summary).toContain('external electronic prescription')
-  expect(getHisOperation('reference.medications.search').version).toBe(4)
+  expect(getHisOperation('reference.medications.search').version).toBe(5)
   expect(getHisOperation('reference.medications.search').input.safeParse({ query: '氯' }).success).toBe(true)
-  expect(doctorSkill).toContain('`reference.medications.search` version 4')
+  expect(doctorSkill).toContain('`reference.medications.search` version 5')
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const exactProductExample = commandLines(doctorSkill).find(line => line.startsWith('clinmesh reference medications search --product-id '))
+  expect(exactProductExample).toBeDefined()
+  expect(inspectExample(program, exactProductExample!).operation?.id).toBe('reference.medications.search')
+  expect(getHisOperation('reference.medications.search').input.parse({ productId: 'synthetic-product-12' })).toEqual({ productId: 'synthetic-product-12', page: 1, pageSize: 20 })
   expect(pharmacySkill).toContain('routeCode')
   for (const reason of prescriptionConflictReasonSchema.options) {
     expect(hisOperationErrorSchema.parse({
@@ -1538,6 +1611,21 @@ it('keeps concept vocabulary and disease-pack knowledge read-only Skill examples
     replayed: false,
     status: 'succeeded',
   }).success).toBe(false)
+})
+
+it('制品考卷 CLI 支持精确版本和判断时点，并诚实标识仓库未运行检查', async () => {
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-administrator/SKILL.md'), 'utf8')
+  const line = commandLines(skill).find(item => item.startsWith('clinmesh admin disease-packs exam-run --pack-id') && item.includes('--pack-version'))
+  expect(line).toBeDefined()
+  const op = inspectExample(program, line!).operation!
+  expect(op).toMatchObject({ id: 'admin.disease-packs.exam.run', version: 2, mode: 'query', risk: 'read', roles: ['administrator'] })
+  expect(op.input.parse({ packId: 'independent-exam', packVersion: '1.2.3', asOf: '2026-12-10T08:00:00Z' })).toMatchObject({ packVersion: '1.2.3', asOf: '2026-12-10T08:00:00Z' })
+  for (const token of ['artifacts', 'contentHash', 'gateVersion', 'checks', 'not-run', 'not-applicable', 'null', 'PACK_EXAM_FAILED', 'operatorChecks']) {
+    expect(skill).toContain(token)
+  }
+  expect(op.summary).toContain('packVersion')
+  expect(op.summary).toContain('not-run')
 })
 
 it('keeps readiness annotations, pending indications, and indication basis aligned between catalog summaries and skills', async () => {
@@ -2207,6 +2295,40 @@ it('documents external-report ingestion, patient fact ledger, and cross-period f
     expect(line, opId).toBeDefined()
     expect(inspectExample(program, line!).operation?.id).toBe(opId)
   }
+})
+
+it('自报事实无就诊采信目录与医生、住院 Skill 命令保持一致，草稿引用独立于 FHIR 引用', async () => {
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const operation = getHisOperation('evidence.patient.clinical-fact-verification.record')
+  expect(operation).toMatchObject({ ownerModule: 'clinical-evidence', skill: 'clinmesh-doctor', mode: 'command', risk: 'high-risk-write', identities: ['human'], roles: ['outpatient-doctor', 'inpatient-doctor'] })
+  expect(operation.http).toMatchObject({ method: 'POST', path: '/api/his/v1/patients/:patientId/clinical-fact-verifications' })
+  for (const id of [operation.id, 'doctor.case.clinical-fact-verification.record', 'inpatient.clinical-fact-verification.record']) {
+    const verification = getHisOperation(id)
+    expect(() => assertCliOperationPolicy({ authMode: 'human', operation: verification, worldMode: 'sandbox' })).not.toThrow()
+    for (const grantPurpose of ['assist', 'evaluation'] as const) {
+      expect(() => assertCliOperationPolicy({ authMode: 'agent', operation: verification, worldMode: 'sandbox',
+        grantOperationIds: [id], grantPurpose })).toThrow(/not allowed for .* Agent Grants/)
+    }
+  }
+  const valid = { patientId: 'p', subjectKind: 'patient', subjectId: 'p', factId: 'fact-1', expectedSourceVersion: '1' }
+  expect(operation.input.safeParse(valid).success).toBe(true)
+  expect(operation.input.safeParse({ ...valid, expectedSourceVersion: undefined }).success).toBe(false)
+  for (const skill of ['clinmesh-doctor', 'clinmesh-inpatient']) {
+    const text = await readFile(resolve(import.meta.dirname, `../skills/${skill}/SKILL.md`), 'utf8')
+    const line = skill === 'clinmesh-inpatient'
+      ? text.match(/`(clinmesh evidence patient clinical-fact-verification record [^`]+)`/)?.[1]
+      : commandLines(text).find(line => line.startsWith('clinmesh evidence patient clinical-fact-verification record '))
+    expect(line).toBeDefined()
+    expect(inspectExample(program, line!).operation?.id).toBe(operation.id)
+    expect(text).toContain('reportedFactReferences')
+    expect(text).toContain('sourceVersion')
+    expect(text).toContain('CLINICAL_FACT_VERSION_CONFLICT')
+    expect(text).toContain('HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS')
+  }
+  const propose = getHisOperation('clinical-changeset.propose')
+  expect(propose.input.safeParse({ subjectKind: 'outpatient', subjectId: 'case', expectedRev: 0, turnId: 'turn',
+    proposals: [{ groupKind: 'clinical-note', entries: [{ fieldPath: 'clinicalNote.presentIllness', operation: 'set', value: '患者陈述',
+      reportedFactReferences: [{ factId: 'fact-1', sourceReference: 'Previsit/round-1', sourceVersion: '1' }] }] }] }).success).toBe(true)
 })
 
 it('documents care-team.list and care-team.transfer in clinmesh-doctor and clinmesh-inpatient with strict human outpatient-doctor transfer policy', async () => {

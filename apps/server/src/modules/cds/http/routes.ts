@@ -1,4 +1,4 @@
-import { clinicalPromptDismissBodySchema } from '@clinmesh/contracts/clinical-prompt-cards'
+import { clinicalPromptDismissReplayBodySchema } from '@clinmesh/contracts/clinical-prompt-cards'
 import {
   inpatientClinicalQualityInputSchema,
   outpatientClinicalQualityInputSchema,
@@ -228,7 +228,7 @@ export function createCdsRouter(deps: CdsRouterDeps): Hono {
 
   router.get('/api/his/v1/inpatient/admissions/:admissionId/clinical-prompts', async (context) => {
     try {
-      return context.json(cds.readInpatientClinicalPrompts(
+      return context.json(await cds.readInpatientClinicalPrompts(
         await actor(context),
         context.req.param('admissionId'),
         context.req.query(),
@@ -241,7 +241,7 @@ export function createCdsRouter(deps: CdsRouterDeps): Hono {
   router.post('/api/his/v1/inpatient/admissions/:admissionId/clinical-prompts/:cardId/dismiss', async (context) => {
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
-      const body = z.object({ input: clinicalPromptDismissBodySchema }).strict().parse(await context.req.json())
+      const body = z.object({ input: clinicalPromptDismissReplayBodySchema }).strict().parse(await context.req.json())
       return context.json(cds.dismissInpatientClinicalPrompt(
         await actor(context),
         {
@@ -358,7 +358,7 @@ export function createCdsRouter(deps: CdsRouterDeps): Hono {
   router.post('/api/his/v1/doctor/cases/:caseId/clinical-prompts/:cardId/dismiss', async (context) => {
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
-      const body = z.object({ input: clinicalPromptDismissBodySchema }).strict().parse(await context.req.json())
+      const body = z.object({ input: clinicalPromptDismissReplayBodySchema }).strict().parse(await context.req.json())
       return context.json(cds.dismissOutpatientClinicalPrompt(
         await actor(context),
         {

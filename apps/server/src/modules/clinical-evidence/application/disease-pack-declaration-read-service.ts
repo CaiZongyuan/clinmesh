@@ -30,6 +30,7 @@ function deepFreeze<T>(value: T): T {
 
 function buildFrozenDeclaration(effective: EffectiveDiseasePack): DiseasePackDeclaration {
   const declaration = diseasePackDeclarationSchema.parse({
+    ...(effective.pack.actionContexts === undefined ? {} : { actionContexts: effective.pack.actionContexts }),
     contentHash: effective.contentHash,
     followUpProtocols: effective.pack.followUpProtocols ?? [],
     manifest: effective.pack.manifest,

@@ -1,4 +1,5 @@
 import type {
+  ClinicalChangesetSubjectKind,
   AcknowledgeClinicalDirectiveInput,
   AcknowledgeClinicalDirectiveResponse,
   AdoptClinicalChangesetInput,
@@ -83,7 +84,18 @@ export interface ClinicalProposalTestHooks {
   }) => Promise<void> | void) | undefined
 }
 
+export interface SessionChangesetReference {
+  readonly changesetId: string
+  readonly patientId: string
+  readonly subjectKind: ClinicalChangesetSubjectKind
+  readonly subjectId: string
+  readonly groupIds: readonly string[]
+}
+
 export interface ClinicalProposalPort {
+  readSessionReference?(scope: { workspaceId: string; epoch: string }, query:
+    { changesetId: string } | { subjectKind: ClinicalChangesetSubjectKind; subjectId: string }
+  ): SessionChangesetReference | undefined
   readChangeset(
     context: ActorContext,
     query: ReadClinicalChangesetQuery,

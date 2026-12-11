@@ -9,6 +9,19 @@ describe('lint-ui-consistency core rules', () => {
     }
     expect(scanUiConsistencySource('apps/web/src/features/inpatient/inpatient-nurse-bench.tsx', '<p>仿真环境</p>')).toEqual([])
   })
+
+  it('阻断门诊工作面免责、仿真和内部用语，保留 scenario-data、其他工作面与测试夹具', () => {
+    const source = `<p>核实前不参与评分 · 合成价目 · FHIR 引用 · 内部编号 · 仅供仿真</p>`
+    const violations = scanUiConsistencySource('apps/web/src/features/outpatient/doctor-case-detail.tsx', source)
+    expect(violations.filter(item => item.rule === 'no-clinical-internal-copy').map(item => item.detail)).toHaveLength(5)
+    expect(scanUiConsistencySource('apps/web/src/features/billing-drg/investigation-billing.tsx', '<summary>合成门诊价目</summary>').map(item => item.rule)).toEqual(['no-clinical-internal-copy'])
+    expect(scanUiConsistencySource('apps/web/src/features/diagnostics/outpatient-report-reader.tsx', '<p>仅供仿真</p>').map(item => item.rule)).toEqual(['no-clinical-internal-copy'])
+    expect(scanUiConsistencySource('apps/web/src/features/simulation/scenario-data.tsx', source)).toEqual([])
+    expect(scanUiConsistencySource('apps/web/src/features/inpatient/orders.tsx', source)).toEqual([])
+    expect(scanUiConsistencySource('apps/web/src/features/outpatient/case.test.tsx', source)).toEqual([])
+    expect(scanUiConsistencySource('apps/web/src/features/outpatient/case.tsx', '// 合成价目\n<p>待阅</p>')).toEqual([])
+  })
+
   it('flags bare HTML controls, disallowed @ui-sdk imports, raw Tailwind colors, and magic hex in tsx', () => {
     const source = [
       `import { Button } from '@ui-sdk/react'`,

@@ -661,6 +661,7 @@ export function createDiagnosticsModule(options: CreateDiagnosticsModuleOptions 
       context.ports.register(
         CLINICAL_EVIDENCE_DIAGNOSTICS_READ_PORT,
         {
+          listPatientEcgExaminationReports: (scope, patientId) => repository.listPatientEcgExaminationReports(scope, patientId),
           listPatientLaboratoryRequests: (scope, patientId) => (
             repository.listPatientLaboratoryRequests(scope, patientId)
           ),

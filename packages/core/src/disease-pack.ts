@@ -22,9 +22,10 @@ import {
   type DiseasePackTrustLevel,
   type DeduplicatedQuestionnaireItem,
   type EffectiveDiseasePack,
-  type FollowUpLdlSummary,
   type HospitalOverlay,
 } from '@clinmesh/contracts/disease-pack'
+import { getPlatformOperator, listPlatformOperators, type PlatformFormulaDefinition } from './platform-operators.ts'
+export type { PlatformFormulaDefinition } from './platform-operators.ts'
 import {
   formatShanghaiDateBucket,
   parseIsoTimestampMs,
@@ -46,6 +47,7 @@ export type DiseasePackErrorCode =
   | 'PACK_ARCHIVE_REJECTED'
   | 'PACK_CODE_FORBIDDEN'
   | 'PACK_SCHEMA_INVALID'
+  | 'PACK_PUBLISHER_UNTRUSTED'
   | 'PACK_SIGNATURE_INVALID'
   | 'PACK_UNVERIFIED_PUBLICATION'
   | 'PACK_FORMULA_VERSION_NOT_FOUND'
@@ -64,70 +66,19 @@ export class DiseasePackValidationError extends Error {
     super(message)
     this.name = 'DiseasePackValidationError'
     this.status = status ?? (
-      code === 'PACK_ARCHIVE_REJECTED' || code === 'PACK_SIGNATURE_INVALID' ? 422 : 400
+      code === 'PACK_ARCHIVE_REJECTED' || code === 'PACK_SIGNATURE_INVALID' || code === 'PACK_PUBLISHER_UNTRUSTED' ? 422 : 400
     )
   }
 }
 
-export interface PlatformFormulaDefinition {
-  readonly formulaId: string
-  readonly version: number
-  readonly titleZh: string
-  readonly titleEn: string
-  readonly category: 'renal' | 'cardiovascular-risk' | 'lipid'
-}
-
-const PLATFORM_FORMULAS: readonly PlatformFormulaDefinition[] = [
-  {
-    category: 'renal',
-    formulaId: 'ckd-epi-2021',
-    titleEn: 'CKD-EPI 2021 eGFR',
-    titleZh: 'CKD-EPI 2021 估算肾小球滤过率',
-    version: 1,
-  },
-  {
-    category: 'renal',
-    formulaId: 'cockcroft-gault',
-    titleEn: 'Cockcroft-Gault Creatinine Clearance',
-    titleZh: 'Cockcroft-Gault 肌酐清除率',
-    version: 1,
-  },
-  {
-    category: 'cardiovascular-risk',
-    formulaId: 'grace-acs',
-    titleEn: 'GRACE ACS Risk Score',
-    titleZh: 'GRACE 急性冠脉综合征评分',
-    version: 1,
-  },
-  {
-    category: 'cardiovascular-risk',
-    formulaId: 'timi-ua-nstemi',
-    titleEn: 'TIMI UA/NSTEMI Risk Score',
-    titleZh: 'TIMI UA/NSTEMI 危险评分',
-    version: 1,
-  },
-  {
-    category: 'cardiovascular-risk',
-    formulaId: 'precise-dapt',
-    titleEn: 'PRECISE-DAPT Bleeding Score',
-    titleZh: 'PRECISE-DAPT 出血风险评分',
-    version: 1,
-  },
-  {
-    category: 'lipid',
-    formulaId: 'ascvd-ldl-target',
-    titleEn: 'ASCVD Risk & LDL-C Goal',
-    titleZh: 'ASCVD 危险分层与 LDL-C 目标值',
-    version: 1,
-  },
-]
+const PLATFORM_FORMULAS = listPlatformOperators().flatMap(operator => operator.formula === undefined ? [] : [operator.formula])
 
 export const PLATFORM_FORMULA_REGISTRY: ReadonlyMap<string, PlatformFormulaDefinition> = new Map(
   PLATFORM_FORMULAS.map(item => [`${item.formulaId}@${item.version}`, item]),
 )
 
 export function hasPlatformFormulaVersion(formulaId: string, version: number): boolean {
-  return PLATFORM_FORMULA_REGISTRY.has(`${formulaId}@${version}`)
+  return getPlatformOperator(formulaId, version) !== undefined
 }
 
 export function listPlatformFormulas(): readonly PlatformFormulaDefinition[] {
@@ -1757,55 +1708,4 @@ export function deduplicateQuestionnaireItems(
   }
 
   return [...byCode.values()]
-}
-
-/** Compute longitudinal LDL-C comparison (earliest eligible baseline vs latest follow-up measurement in mmol/L). */
-export function evaluateLongitudinalLdlComparison(
-  ledger: ClinicalFactLedger,
-  targetLdlMmolL = 1.4,
-): FollowUpLdlSummary | null {
-  const ldlFacts: Array<{ factId: string; measuredAt: string; measuredMs: number; valueMmolL: number }> = []
-  for (const fact of ledger.facts) {
-    if (!fact.eligibleForScoringAndRedLine || fact.presence !== 'present') continue
-    if (fact.category !== 'laboratory') continue
-    if (resolveCanonicalItemCode(fact.itemCode.code) !== '13457-7') continue
-    const rawVal = fact.value.normalizedValue
-    if (typeof rawVal !== 'object' || rawVal === null || !('value' in rawVal) || typeof rawVal.value !== 'number') continue
-    const unitLower = rawVal.unit.trim().toLowerCase()
-    const mmol = unitLower === 'mg/dl' ? rawVal.value / 38.67 : rawVal.value
-    if (!Number.isFinite(mmol) || mmol <= 0) continue
-    const measuredAt = fact.effectiveAt ?? fact.reportedAt ?? fact.ingestedAt
-    const measuredMs = parseTimestampMs(measuredAt) ?? 0
-    ldlFacts.push({
-      factId: fact.factId,
-      measuredAt,
-      measuredMs,
-      valueMmolL: Math.round(mmol * 100) / 100,
-    })
-  }
-
-  if (ldlFacts.length < 2) return null
-  ldlFacts.sort((a, b) => (a.measuredMs !== b.measuredMs ? a.measuredMs - b.measuredMs : a.factId.localeCompare(b.factId)))
-
-  const baseline = ldlFacts[0]!
-  const latest = ldlFacts[ldlFacts.length - 1]!
-  const deltaMmolL = Math.round((latest.valueMmolL - baseline.valueMmolL) * 100) / 100
-  const atGoal = latest.valueMmolL < targetLdlMmolL
-  const changeDesc = deltaMmolL <= 0
-    ? `下降 ${Math.abs(deltaMmolL)} mmol/L`
-    : `上升 ${deltaMmolL} mmol/L`
-  const goalDesc = atGoal ? `已达标 (< ${targetLdlMmolL} mmol/L)` : `未达标 (目标 < ${targetLdlMmolL} mmol/L)`
-
-  return {
-    atGoal,
-    baselineFactId: baseline.factId,
-    baselineLdlMmolL: baseline.valueMmolL,
-    baselineMeasuredAt: baseline.measuredAt,
-    comparisonTextZh: `LDL-C ${baseline.valueMmolL} -> ${latest.valueMmolL} mmol/L（${changeDesc}，${goalDesc}）`,
-    deltaMmolL,
-    latestFactId: latest.factId,
-    latestLdlMmolL: latest.valueMmolL,
-    latestMeasuredAt: latest.measuredAt,
-    targetLdlMmolL,
-  }
 }

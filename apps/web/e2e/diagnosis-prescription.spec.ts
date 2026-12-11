@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { readClinicalChangesetResponseSchema, signClinicalChangesetRequestSchema } from '@clinmesh/contracts/clinical-proposal'
+import { editClinicalChangesetRequestSchema, prescriptionSheetGroupPayloadSchema, readClinicalChangesetResponseSchema, signClinicalChangesetRequestSchema } from '@clinmesh/contracts/clinical-proposal'
 import {
   billingCaseSchema,
   billingQueueSchema,
@@ -71,10 +71,14 @@ const test = base.extend<{ consultationCase: Awaited<ReturnType<typeof startCons
 for (const width of [1280, 390]) test(`keeps manual diagnosis and prescription issuance available when Agent reads fail at ${width}px`, async ({ page, browserApp, consultationCase }) => {
   const errors: string[] = []
   const signRequests: unknown[] = []
+  const editRequests: z.infer<typeof editClinicalChangesetRequestSchema>[] = []
   await page.route(/\/recommendations\/(diagnosis|prescription|laboratory|imaging|pathology)$/, route => route.abort('failed'))
   page.on('request', request => {
     if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/his/v1/clinical-changesets/actions/sign') {
       signRequests.push(signClinicalChangesetRequestSchema.parse(request.postDataJSON()))
+    }
+    if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/his/v1/clinical-changesets/actions/edit') {
+      editRequests.push(editClinicalChangesetRequestSchema.parse(request.postDataJSON()))
     }
   })
   page.on('pageerror', error => errors.push(error.message))
@@ -92,7 +96,9 @@ for (const width of [1280, 390]) test(`keeps manual diagnosis and prescription i
 
   const queueNavigation = page.getByRole('tablist', { name: '门诊诊疗', exact: true })
   await openQueue(page)
-  for (const label of ['在诊', '待诊', '完诊']) await expect(queueNavigation.getByRole('tab', { name: label, exact: true })).toContainText(/\d/)
+  for (const [label, text] of [['在诊', '在诊1'], ['待诊', '待诊'], ['完诊', '完诊']]) {
+    await expect(queueNavigation.getByRole('tab', { name: label!, exact: true })).toHaveText(text!)
+  }
   const widths = await queueNavigation.getByRole('tab').evaluateAll(elements => elements.map(element => element.getBoundingClientRect().width))
   expect(Math.max(...widths) - Math.min(...widths)).toBeLessThanOrEqual(1)
   await closeQueue(page)
@@ -142,10 +148,9 @@ for (const width of [1280, 390]) test(`keeps manual diagnosis and prescription i
   await expect.poll(async () => (await readCase()).diagnosis?.confirmation?.revisionNumber).toBe(2)
   expect((await readCase()).diagnosis?.confirmation?.entries[0]?.note).toBe('合成病例：复核后补充诊断说明。')
   await expect(list.getByRole('cell', { name: '合成病例：复核后补充诊断说明。', exact: true })).toBeVisible()
-  await list.getByLabel('搜索本次诊断').fill('没有匹配项')
-  await expect(list.getByText('没有匹配的诊断', { exact: true })).toBeVisible()
+  await expect(list.getByLabel('搜索本次诊断')).toHaveCount(0)
+  await expect(list.getByRole('group', { name: '筛选诊断' })).toHaveCount(0)
   expect((await readCase()).diagnosis?.confirmation?.entries).toHaveLength(1)
-  await list.getByRole('button', { name: '查看全部诊断', exact: true }).click()
   await diagnosisEntry.getByRole('button', { name: '添加诊断', exact: true }).click()
   const appendComposer = page.getByRole('dialog', { name: '选择诊断', exact: true })
   await expect(appendComposer.getByRole('button', { name: `选择 ${diagnosis.nameZh} ${diagnosis.code}`, exact: true })).toBeVisible()
@@ -183,9 +188,68 @@ for (const width of [1280, 390]) test(`keeps manual diagnosis and prescription i
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await expect(pendingPrescription).toContainText(medication.nameZh)
 
-  // 清空待签批处方后重新添加 20片/盒 包装
-  await medicationEntry.getByRole('button', { name: '清空待签批处方', exact: true }).click()
-  await expect.poll(async () => (await readChangeset())?.groups.some(g => g.groupKind === 'prescription-sheet' && g.status === 'draft') ?? false).toBe(false)
+  await pendingPrescription.getByRole('button', { name: `编辑 ${medication.nameZh}`, exact: true }).click()
+  const editComposer = page.getByRole('dialog', { name: '编辑药品', exact: true })
+  await expect(editComposer.getByRole('tab', { name: '国家参考目录', exact: true })).toHaveAttribute('aria-selected', 'true')
+  const editDose = editComposer.getByLabel('剂量', { exact: true })
+  await expect(editDose).toHaveValue(medication.defaultDoseText)
+  const editPath = '**/clinical-changesets/actions/edit'
+  let rejectedSave = false
+  await page.route(editPath, route => {
+    if (!rejectedSave && route.request().method() === 'POST') {
+      rejectedSave = true
+      return route.abort('failed')
+    }
+    return route.continue()
+  })
+  await editDose.fill('500 mg（合成新输入）')
+  await editComposer.getByRole('button', { name: '保存修改', exact: true }).click()
+  await expect(editComposer).toBeVisible()
+  await expect(editDose).toHaveValue('500 mg（合成新输入）')
+  await expect(editComposer.getByLabel('频次', { exact: true })).toHaveValue(medication.defaultFrequencyCode)
+  await expect(editComposer.getByLabel('疗程', { exact: true })).toHaveValue(String(medication.defaultCourseDays))
+  await expect(editComposer.getByLabel('数量', { exact: true })).toHaveValue(String(medication.defaultQuantity))
+  await expect(editComposer.getByRole('region', { name: '用药信息', exact: true })).toContainText('10片/盒')
+  await expect(editComposer.getByRole('button', { name: '保存修改', exact: true })).toBeEnabled()
+  expect(rejectedSave).toBe(true)
+  await editComposer.getByRole('button', { name: '保存修改', exact: true }).click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(pendingPrescription).toContainText('500 mg（合成新输入）')
+  await expect.poll(async () => {
+    const group = (await readChangeset())?.groups.find(item => item.groupKind === 'prescription-sheet' && item.status === 'draft')
+    return group === undefined ? undefined : prescriptionSheetGroupPayloadSchema.parse(group.payload).items[0]?.doseText
+  }).toBe('500 mg（合成新输入）')
+  await page.unroute(editPath)
+  await expect(page.getByRole('button', { name: '正式开具处方', exact: true })).toHaveCount(0)
+
+  let releaseDeletion: () => void = () => {}
+  let deletionCompleted: () => void = () => {}
+  const deletionHeld = new Promise<void>(resolve => { releaseDeletion = resolve })
+  const deletionReady = new Promise<void>(resolve => { deletionCompleted = resolve })
+  await page.route(editPath, async route => {
+    if (route.request().method() !== 'POST') return route.continue()
+    const request = editClinicalChangesetRequestSchema.parse(route.request().postDataJSON())
+    if (!request.input.edits.some(edit => edit.groupKind === 'prescription-sheet' && edit.action === 'discard-group')) return route.continue()
+    const response = await route.fetch()
+    expect(response.status()).toBe(200)
+    deletionCompleted()
+    await deletionHeld
+    await route.fulfill({ response })
+  })
+  try {
+    await medicationEntry.getByRole('button', { name: '清空待签批处方', exact: true }).click()
+    await deletionReady
+    await expect(page.getByRole('alertdialog')).toHaveCount(0)
+    await expect(medicationEntry.getByRole('button', { name: '添加药品', exact: true })).toBeDisabled()
+    releaseDeletion()
+    await expect.poll(async () => (await readChangeset())?.groups.some(g => g.groupKind === 'prescription-sheet' && g.status === 'draft') ?? false).toBe(false)
+    await expect(pendingPrescription.getByRole('button', { name: /^编辑 / })).toHaveCount(0)
+    await expect(medicationEntry.getByRole('button', { name: '添加药品', exact: true })).toBeEnabled()
+    await expect(medicationEntry.getByText('存在未完成的药品信息，点击对应条目补全后才能开具。', { exact: true })).toHaveCount(0)
+  } finally {
+    releaseDeletion()
+    await page.unroute(editPath)
+  }
 
   await medicationEntry.getByRole('button', { name: '添加药品', exact: true }).click()
   const finalComposer = page.getByRole('dialog', { name: '选择药品', exact: true })
@@ -210,16 +274,16 @@ for (const width of [1280, 390]) test(`keeps manual diagnosis and prescription i
   const medications = page.getByRole('region', { name: '药品列表', exact: true })
   await expect(medications).toBeVisible()
   await expect.poll(async () => (await readCase()).medicationConclusion?.prescription?.status).toBe('signed')
+  await expect(medicationEntry).toBeVisible()
   await expect(page.locator('[data-prescription-status]')).toContainText('开方医生 合成门诊医生')
   await expect(medications.getByRole('cell', { name: medication.nameZh, exact: true })).toBeVisible()
   await expect(medications).toContainText('500 mg · 20片/盒')
   await expect(medications).toContainText('必要时（PRN）')
   await expect(medications).toContainText('口服（po）')
   await expect(medications).toContainText(medication.defaultDoseText)
-  await page.getByLabel('搜索处方药品').fill('没有匹配项')
-  await expect(medications.getByText('没有匹配的记录', { exact: true })).toBeVisible()
+  await expect(page.getByLabel('搜索处方药品')).toHaveCount(0)
+  await expect(medications.getByRole('cell', { name: medication.nameZh, exact: true })).toBeVisible()
   expect((await readCase()).medicationConclusion?.prescription?.items).toHaveLength(1)
-  await medications.getByRole('button', { name: '查看全部记录', exact: true }).click()
 
   await page.reload()
   await openWorkspaceTab(page, '处方')
@@ -234,7 +298,14 @@ for (const width of [1280, 390]) test(`keeps manual diagnosis and prescription i
   expect((await readCase()).medicationConclusion?.noMedication).toBeDefined()
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
   expect(signRequests).toHaveLength(4)
+  expect(editRequests.length).toBeGreaterThan(0)
+  for (const request of editRequests) {
+    expect('generation' in request.input).toBe(false)
+    expect('inputFingerprint' in request.input).toBe(false)
+    expect(request.input.edits.flatMap(edit => edit.operations ?? []).every(operation => !('adoptedFromDraftId' in operation) || operation.adoptedFromDraftId === undefined)).toBe(true)
+  }
   expect((await readCase()).medicationConclusion?.prescription?.items[0]?.catalogItemId).toBe('synthetic-acetaminophen-20')
+  expect((await readCase()).medicationConclusion?.prescription?.items[0]?.referenceProduct).toMatchObject({ id: 'synthetic-acetaminophen-20', packageDescription: '20片/盒' })
   expect(errors).toEqual([])
 })
 

@@ -73,6 +73,23 @@ function commonAncestor(a: Element, b: Element): Element | null {
 }
 
 describe('PatientBanner 紧凑布局', () => {
+  it('开具住院证等患者操作收在更多入口内，切病例重置折叠', async () => {
+    const detail = bannerDetail()
+    const props = { messages, statusText: messages.status_firstVisit, patientActions: <Button>开具住院证</Button> }
+    const view = render(<PatientBanner {...props} detail={detail} />)
+    expect(screen.getByRole('button', { name: '开具住院证' }).closest('details')?.open).toBe(false)
+    await userEvent.click(screen.getByText('更多'))
+    expect(screen.getByRole('button', { name: '开具住院证' }).closest('details')?.open).toBe(true)
+    view.rerender(<PatientBanner {...props} detail={{ ...detail, caseId: 'another-case' }} />)
+    expect(screen.getByRole('button', { name: '开具住院证' }).closest('details')?.open).toBe(false)
+  })
+
+  it.each([undefined, 'social-insurance', 'self-pay'] as const)('仅显示详情端口提供的付费类型：%s', payerType => {
+    const detail = doctorCaseDetailSchema.parse({ ...bannerDetail(), payerType })
+    render(<PatientBanner detail={detail} messages={messages} statusText={messages.status_firstVisit} />)
+    expect(screen.queryByText(messages.payerSocialInsurance) !== null).toBe(payerType === 'social-insurance')
+    expect(screen.queryByText(messages.payerSelfPay) !== null).toBe(payerType === 'self-pay')
+  })
   it('签署后按最新修订展示主诉，忽略残留工作稿和签署数组顺序', () => {
     const detail = bannerDetail()
     const signed = (revisionNumber: number) => ({
@@ -183,18 +200,20 @@ describe('PatientBanner 紧凑布局', () => {
     expect(screen.queryByText(messages.encounterReadOnly)).toBeNull()
   })
 
-  it('复制完整的当前门诊号，切换病例后不保留旧号码或成功反馈', async () => {
+  it.each(['CM-OP-20261020-1234567', 'CM-OP-R12345678-1234-4234-8234-123456789abc-20261020-1234567'])(
+    '复制完整的当前门诊号 %s，切换病例后不保留旧号码或成功反馈', async nextNumber => {
     const user = userEvent.setup()
     const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined)
     const { rerender } = renderBanner()
     await user.click(screen.getByRole('button', { name: '复制门诊号 CM-OP-20261020-000123' }))
     expect(write).toHaveBeenLastCalledWith('CM-OP-20261020-000123')
     expect(screen.getByRole('status').textContent).toBe('门诊号已复制')
-    rerender(<PatientBanner detail={{ ...bannerDetail(), caseId: 'case-next', registrationNumber: 'CM-OP-20261020-1234567' }} messages={messages} statusText={messages.status_firstVisit} />)
+    rerender(<PatientBanner detail={{ ...bannerDetail(), caseId: 'case-next', registrationNumber: nextNumber }} messages={messages} statusText={messages.status_firstVisit} />)
     expect(screen.queryByText('CM-OP-20261020-000123')).toBeNull()
     expect(screen.queryByText('门诊号已复制')).toBeNull()
-    await user.click(screen.getByRole('button', { name: '复制门诊号 CM-OP-20261020-1234567' }))
-    expect(write).toHaveBeenLastCalledWith('CM-OP-20261020-1234567')
+    expect(screen.getByText(nextNumber)).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: `复制门诊号 ${nextNumber}` }))
+    expect(write).toHaveBeenLastCalledWith(nextNumber)
   })
 
   it('缺少门诊号时显示未记录，复制被拒绝时只显示失败', async () => {

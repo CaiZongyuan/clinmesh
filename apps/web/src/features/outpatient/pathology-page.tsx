@@ -1,4 +1,6 @@
+import { investigationStatusLabels as statusLabels } from '../diagnostics/index.ts'
 import { OrderComposerLayout, OrderComposerFooter, OrderComposerSearch, OrderCatalogCandidate } from '../../shell/order-composer-layout.tsx'
+import { ListRowFieldDrafts } from '../clinical-proposal/index.ts'
 import {
   pathologyBatchItemSchema,
   type ChangesetAgentDraftEntry,
@@ -43,7 +45,7 @@ import type { ImagingSummaryInsertion, ImagingViewState } from './imaging-page.t
 import { InvestigationBilling, InvestigationPrice } from '../billing-drg/index.ts'
 import { InvestigationServiceDetails } from '../diagnostics/index.ts'
 import { InvestigationRequestWorkspace } from './investigation-request-workspace.tsx'
-import { OutpatientInvestigationActions } from '../diagnostics/index.ts'
+import { OutpatientInvestigationActions, OutpatientReportAcknowledgement } from '../diagnostics/index.ts'
 import type { OutpatientInvestigationActionContext } from '../diagnostics/index.ts'
 import { OutpatientOrderGateGuidance, type OutpatientOrderPrerequisiteGate } from './outpatient-order-gate.tsx'
 import {
@@ -52,6 +54,7 @@ import {
   findOpenDraftGroup,
 } from '../clinical-proposal/index.ts'
 import { buildSafeChangesetRowId, useOutpatientChangeset } from './outpatient-changeset-context.tsx'
+import { useReportViewerDisplay } from './use-report-viewer-display.ts'
 import { OutpatientInvestigationDraftList } from './outpatient-investigation-draft-list.tsx'
 
 interface PathologyRequestState {
@@ -79,15 +82,7 @@ const summaryInsertionLabels: Record<ImagingSummaryInsertion, [string, string]> 
   'too-long': ['病历“辅助检查”已接近长度上限，未插入。', 'The clinical document field is near its length limit; nothing was inserted.'],
 }
 
-const statusLabels: Record<PathologyRequest['status'], [string, string]> = {
-  accepted: ['已收片', 'Slides received'],
-  acknowledged: ['医生已阅', 'Acknowledged'],
-  cancelled: ['已取消', 'Cancelled'],
-  'generation-failed': ['未取得结果', 'No result'],
-  'in-progress': ['阅片中', 'Under review'],
-  issued: ['已开立', 'Issued'],
-  reported: ['报告已出', 'Reported'],
-}
+
 
 function procedureLabel(procedure: PathologySourceProcedure): string {
   return `${procedure.display ?? procedure.code} · ${procedure.performedAt.slice(0, 10)}`
@@ -195,7 +190,8 @@ function PathologyReportCorrection({ locale, onChanged, report, request, session
 }
 
 /** 一条会诊申请：状态、报告、切片入口，以及进行中病例的取消、重试与确认已阅。 */
-function PathologyRequestItem({ actions, active, locale, readOnly: _readOnly, request, selectedReportId }: {
+function PathologyRequestItem({ actionContext, actions, active, locale, readOnly, request, selectedReportId }: {
+  actionContext?: OutpatientInvestigationActionContext | undefined
   actions: PathologyPageActions
   active: boolean
   locale: WorkspaceLocale
@@ -213,6 +209,7 @@ function PathologyRequestItem({ actions, active, locale, readOnly: _readOnly, re
   const viewerOpen = imagingViewerEnabled && active && view.isOpen(request.id)
   const diagnosticReportId = request.report?.diagnosticReportId
   const studyId = request.report?.studyId
+  const displayIdentity = JSON.stringify([diagnosticReportId, request.report?.diagnosticReportVersion, studyId])
   const study = useQuery({
     enabled: viewerOpen && studyId !== undefined,
     gcTime: 0,
@@ -224,9 +221,11 @@ function PathologyRequestItem({ actions, active, locale, readOnly: _readOnly, re
     ? undefined
     : { loadBlock: (path, signal) => getImagingStudyBlock(studyId, path, signal), study: study.data },
   [study.data, studyId])
+  const viewerMounted = viewerOpen && !study.isPending && !study.isError && source !== undefined
+  const display = useReportViewerDisplay(displayIdentity, viewerMounted ? source : undefined)
   const handleSlideShown = useCallback(() => {
-    if (diagnosticReportId !== undefined) view.markShown(diagnosticReportId)
-  }, [diagnosticReportId, view])
+    if (diagnosticReportId !== undefined && display.markShown()) view.markShown(diagnosticReportId)
+  }, [diagnosticReportId, display.markShown, view])
   return (
     <li className="border-t py-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -247,6 +246,7 @@ function PathologyRequestItem({ actions, active, locale, readOnly: _readOnly, re
         <>
           <ReportText locale={locale} report={request.report} />
           <div className="mt-2 flex flex-wrap items-center gap-2">
+            {actionContext === undefined ? null : <OutpatientReportAcknowledgement context={actionContext} record={{ kind: 'pathology', request, title: request.service.name }} locale={locale} readOnly={readOnly} ready={!imagingViewerEnabled || display.shown} />}
             {imagingViewerEnabled ? (
               <Button onClick={() => view.setOpen(request.id, !viewerOpen)} size="sm" variant="outline">
                 {viewerOpen ? (zh ? '收起切片' : 'Hide slide') : (zh ? '打开切片' : 'Open slide')}
@@ -280,7 +280,7 @@ function PathologyRequestItem({ actions, active, locale, readOnly: _readOnly, re
             </Alert>
           ) : (
             <div className="mt-2">
-              <ImagingViewerSlot key={studyId} locale={locale} onFrameShown={handleSlideShown} source={source} />
+              <ImagingViewerSlot key={display.generation} locale={locale} onFrameShown={handleSlideShown} source={source} />
             </div>
           )}
           {request.previousReports.length === 0 ? null : (
@@ -302,7 +302,8 @@ function PathologyRequestItem({ actions, active, locale, readOnly: _readOnly, re
 }
 
 /** 会诊申请列表；已完诊病例以只读方式复用。 */
-export function PathologyRequestList({ actions, active = true, locale, readOnly, requests, selectedReportId }: {
+export function PathologyRequestList({ actionContext, actions, active = true, locale, readOnly, requests, selectedReportId }: {
+  actionContext?: OutpatientInvestigationActionContext | undefined
   actions: PathologyPageActions
   active?: boolean | undefined
   locale: WorkspaceLocale
@@ -315,6 +316,7 @@ export function PathologyRequestList({ actions, active = true, locale, readOnly,
     <ul>
       {requests.map(request => (
         <PathologyRequestItem
+          actionContext={actionContext}
           actions={actions}
           active={active}
           key={`${request.id}:${request.report?.diagnosticReportId ?? 'none'}`}
@@ -334,7 +336,7 @@ function PathologyComposerDialog({ addedItems, draftPending, locale, notice, onC
   draftPending: boolean
   locale: WorkspaceLocale
   notice: string
-  onConfirm: (target: { purpose: string; procedureReference: string; serviceId: string }) => boolean
+  onConfirm: (target: { purpose: string; procedureReference: string; serviceId: string }) => Promise<boolean>
   onOpenChange: (open: boolean) => void
   open: boolean
   services: Array<{ available: boolean; service: PathologyServiceSnapshot; sourceProcedures: PathologySourceProcedure[] }> | undefined
@@ -365,14 +367,14 @@ function PathologyComposerDialog({ addedItems, draftPending, locale, notice, onC
     setServiceId(item.service.id)
     setProcedureReference(item.sourceProcedures[0]?.sourceReference ?? null)
   }
-  const confirm = () => {
-    if (serviceId === null || procedureReference === null || !pathologyPurposeSchema.safeParse(purpose).success) return
-    if (onConfirm({ purpose, procedureReference, serviceId })) {
+  const confirm = async () => {
+    if (serviceId === null || draftPending || procedureReference === null || !pathologyPurposeSchema.safeParse(purpose).success) return
+    if (await onConfirm({ purpose, procedureReference, serviceId })) {
       setServiceId(null); setProcedureReference(null); setPurpose('')
     }
   }
   return (
-    <Dialog onOpenChange={onOpenChange} open={open}>
+    <Dialog pending={draftPending} onOpenChange={onOpenChange} open={open}>
       <DialogContent className="flex h-[min(720px,calc(100svh-2.5rem))] flex-col sm:max-w-4xl" data-agent-catalog="pathology">
         <DialogHeader>
           <DialogTitle>{zh ? '选择病理会诊' : 'Select a pathology consultation'}</DialogTitle>
@@ -593,8 +595,8 @@ export function PathologyPage({ actions, active = true, actionContext, caseId, e
             addedItems={adoptedItems.map(item => serviceItemById.get(item.serviceId)?.service.name ?? item.serviceId)}
             draftPending={mutationPending}
             locale={locale}
-            notice={notice}
-            onConfirm={({ purpose, procedureReference, serviceId }) => {
+            notice={editError ?? notice}
+            onConfirm={async ({ purpose, procedureReference, serviceId }) => {
               if (controller === undefined || effectiveReadOnly) return false
               if (adoptedItems.length >= 8 && !adoptedItems.some(item => item.serviceId === serviceId)) {
                 setNotice(zh ? '最多保留 8 项，请先签批或移除项目。' : 'Keep at most eight consultations; sign or remove one first.')
@@ -605,7 +607,8 @@ export function PathologyPage({ actions, active = true, actionContext, caseId, e
               const rowId = buildSafeChangesetRowId('path', serviceId)
               setEditError(null)
               setNotice('')
-              void controller.enqueueEdit([
+              try {
+                await controller.enqueueEdit([
                 {
                   groupKind: 'investigation-batch',
                   investigationKind: 'pathology',
@@ -624,9 +627,11 @@ export function PathologyPage({ actions, active = true, actionContext, caseId, e
                     },
                   ],
                 },
-              ]).catch((error) => {
+                ])
+              } catch (error) {
                 setEditError(error instanceof Error ? getWorkspaceErrorMessage(error, messages) : messages.serviceErrorDescription)
-              })
+                return false
+              }
               commit()
               dismissDraftItem(serviceId)
               return true
@@ -649,6 +654,7 @@ export function PathologyPage({ actions, active = true, actionContext, caseId, e
       subtitle: item.purpose,
       extra: (
         <>
+          <ListRowFieldDrafts group={pathologyGroup} rowId={item.rowId} controller={controller} locale={locale} disabled={effectiveReadOnly} previewGroup={previewGroup} />
           <p className="text-xs text-muted-foreground">
             {zh ? '送检手术：' : 'Source procedure: '}
             {procedure === undefined ? item.sourceProcedureReference : procedureLabel(procedure)}
@@ -693,7 +699,7 @@ export function PathologyPage({ actions, active = true, actionContext, caseId, e
       adoptedRows={adoptedRows}
       agentAddRows={agentAddRows}
       emptyText={zh ? '暂无待签批病理会诊' : 'No pending pathology consultations'}
-      errorMessage={editError}
+      errorMessage={composerOpen ? null : editError}
       footerContent={effectiveReadOnly ? null : <OutpatientOrderGateGuidance gate={orderGate} locale={locale} />}
       group={pathologyGroup}
       headerActions={effectiveReadOnly || services.isPending || services.isError ? null : addButton}
@@ -750,7 +756,7 @@ export function PathologyPage({ actions, active = true, actionContext, caseId, e
         }))}
         selectedRequestId={selectedRequest?.id}
       >
-        {selectedRequest === undefined ? null : <div ref={recordRef} tabIndex={-1}><PathologyRequestList actions={actions} active={active} locale={locale} readOnly={readOnly} requests={[selectedRequest]} selectedReportId={selectedReportId} /></div>}
+        {selectedRequest === undefined ? null : <div ref={recordRef} tabIndex={-1}><PathologyRequestList actionContext={actionContext} actions={actions} active={active} locale={locale} readOnly={readOnly} requests={[selectedRequest]} selectedReportId={selectedReportId} /></div>}
       </InvestigationRequestWorkspace>
     </section>
   )

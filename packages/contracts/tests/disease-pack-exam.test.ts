@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { diseasePackExamCaseSchema, diseasePackSchema } from '@clinmesh/contracts/disease-pack'
+import { diseasePackExamCaseSchema, diseasePackExamSuiteSchema, diseasePackSchema } from '@clinmesh/contracts/disease-pack'
 import {
   EXAM_CATEGORIES,
   EXAM_FAILURE_LAYERS,
@@ -93,6 +93,126 @@ describe('Disease Pack Exam & Standardized Report Contracts', () => {
       },
     })
     expect(badPack.success).toBe(false)
+  })
+
+  it('accepts a declared typed bedside risk seed without adding a specialty field', () => {
+    const suite = diseasePackExamSuiteSchema.parse({
+      riskFactDeclarations: [
+        { code: 'synthetic-mobility-score', display: '合成活动评分', valueType: 'number', unit: 'point' },
+      ],
+      cases: [{
+        caseId: 'typed-risk', expectedActive: false, titleZh: '合成类型化事实',
+        riskFacts: [{ code: 'synthetic-mobility-score', value: 3, presence: 'present', unit: 'point', encounterSlot: 'first', ageDays: 2 }],
+      }],
+      passThreshold: 1,
+    })
+    expect(suite.cases[0]?.riskFacts).toEqual([
+      { code: 'synthetic-mobility-score', value: 3, presence: 'present', unit: 'point', encounterSlot: 'first', ageDays: 2 },
+    ])
+  })
+
+  it.each([
+    ['未声明项目', { code: 'missing', value: true, presence: 'present' }],
+    ['错类型', { code: 'test-flag', value: 'true', presence: 'present' }],
+    ['非法枚举', { code: 'test-grade', value: 'other', presence: 'present' }],
+    ['非法单位', { code: 'test-number', value: 3, unit: 'kg', presence: 'present' }],
+    ['缺失单位', { code: 'test-number', value: 3, presence: 'present' }],
+    ['布尔值夹带单位', { code: 'test-flag', value: true, unit: '1', presence: 'present' }],
+    ['不详夹带值', { code: 'test-flag', value: false, presence: 'unknown' }],
+    ['未问夹带值', { code: 'test-flag', value: true, presence: 'not-asked' }],
+    ['阴性缺值', { code: 'test-flag', value: null, presence: 'absent' }],
+    ['布尔存在态矛盾', { code: 'test-flag', value: false, presence: 'present' }],
+    ['任意 JSON 值', { code: 'test-flag', value: { hidden: true }, presence: 'present' }],
+    ['额外字段', { code: 'test-flag', value: true, presence: 'present', sql: 'SELECT 1' }],
+  ])('拒绝%s', (_title, fact) => {
+    const parsed = diseasePackExamSuiteSchema.safeParse({
+      riskFactDeclarations: [
+        { code: 'test-flag', display: '测试布尔', valueType: 'boolean' },
+        { code: 'test-grade', display: '测试枚举', valueType: 'enum', options: ['mild'] },
+        { code: 'test-number', display: '测试数值', valueType: 'number', unit: 'point' },
+      ],
+      cases: [{ caseId: 'bad-seed', expectedActive: false, titleZh: '非法种子', riskFacts: [fact] }],
+      passThreshold: 1,
+    })
+    expect(parsed.success).toBe(false)
+  })
+
+  it('拒绝重复声明、无类型声明、空枚举、重复枚举、额外声明字段及重复同一时点项目', () => {
+    const declaration = { code: 'test-flag', display: '测试布尔', valueType: 'boolean' }
+    const seed = { code: 'test-flag', value: true, presence: 'present' }
+    const base = { cases: [{ caseId: 'bad-declaration', expectedActive: false, titleZh: '非法声明', riskFacts: [seed] }], passThreshold: 1 }
+    for (const declarations of [
+      [declaration, declaration], [{ code: 'test-flag', display: '无类型' }],
+      [{ ...declaration, valueType: 'enum', options: [] }],
+      [{ ...declaration, valueType: 'enum', options: ['mild', 'mild'] }],
+      [{ ...declaration, extra: {} }],
+    ]) expect(diseasePackExamSuiteSchema.safeParse({ ...base, riskFactDeclarations: declarations }).success).toBe(false)
+    expect(diseasePackExamSuiteSchema.safeParse({ ...base, riskFactDeclarations: [declaration], cases: [{ ...base.cases[0], riskFacts: [seed, seed] }] }).success).toBe(false)
+    expect(diseasePackExamSuiteSchema.safeParse({ ...base, riskFactDeclarations: [declaration], cases: [{ ...base.cases[0], riskFacts: [seed, { ...seed, ageDays: 0 }] }] }).success).toBe(false)
+    expect(diseasePackExamCaseSchema.safeParse({ ...base.cases[0], riskAssessment: { killipClass: 'I' } }).success).toBe(false)
+    expect(diseasePackExamCaseSchema.safeParse({ ...base.cases[0], facts: [{ category: 'bedside-questionnaire', code: 'test-flag', display: '未类型化床旁项目', value: 1 }] }).success).toBe(false)
+  })
+
+  it.each([
+    ['st-segment-deviation', 'st-segment-deviation-bedside'],
+    ['known-coronary-stenosis-ge-50', 'known-coronary-stenosis-ge50'],
+  ])('按规范项目码拒绝 %s 与别名 %s 的重复声明', (code, alias) => {
+    const declaration = { code, display: '床旁风险', valueType: 'boolean' }
+    const duplicateDeclarations = diseasePackExamSuiteSchema.safeParse({
+      passThreshold: 1,
+      cases: [{ caseId: 'alias-conflict', expectedActive: false, titleZh: '别名冲突' }],
+      riskFactDeclarations: [declaration, { ...declaration, code: alias }],
+    })
+    expect(duplicateDeclarations.success).toBe(false)
+    if (!duplicateDeclarations.success) {
+      expect(duplicateDeclarations.error.issues).toContainEqual(expect.objectContaining({ path: ['riskFactDeclarations', 1, 'code'], message: '风险项目声明重复' }))
+    }
+  })
+
+  it.each([
+    ['st-segment-deviation', 'st-segment-deviation-bedside'],
+    ['known-coronary-stenosis-ge-50', 'known-coronary-stenosis-ge50'],
+  ])('按规范项目码拒绝 %s 与别名 %s 的同一时点答案', (code, alias) => {
+    const declaration = { code, display: '床旁风险', valueType: 'boolean' }
+    const base = { passThreshold: 1, cases: [{ caseId: 'alias-conflict', expectedActive: false, titleZh: '别名冲突' }] }
+    for (const answer of [
+      { presence: 'absent', value: false },
+      { presence: 'unknown', value: null },
+      { presence: 'not-asked', value: null },
+    ]) {
+      for (const timing of [{}, { encounterSlot: 'then', ageDays: 0 }, { encounterSlot: 'first', ageDays: 5 }]) {
+        const duplicateFacts = diseasePackExamSuiteSchema.safeParse({
+          ...base, riskFactDeclarations: [declaration],
+          cases: [{ ...base.cases[0], riskFacts: [
+            { code, presence: 'present', value: true, ...(timing.encounterSlot === 'first' ? { encounterSlot: 'first' } : {}) },
+            { code: alias, ...answer, ...timing },
+          ] }],
+        })
+        expect(duplicateFacts.success).toBe(false)
+        if (!duplicateFacts.success) {
+          expect(duplicateFacts.error.issues).toContainEqual(expect.objectContaining({ path: ['cases', 0, 'riskFacts', 1, 'code'], message: '同一就诊时点的风险项目重复' }))
+        }
+      }
+    }
+  })
+
+  it.each([
+    ['st-segment-deviation', 'st-segment-deviation-bedside'],
+    ['known-coronary-stenosis-ge-50', 'known-coronary-stenosis-ge50'],
+  ])('统一 %s 与别名 %s 的声明匹配，保留不同时点及就诊的答案', (code, alias) => {
+    for (const [declarationCode, factCode] of [[code, alias], [alias, code]]) {
+      const suite = diseasePackExamSuiteSchema.parse({
+        passThreshold: 1,
+        riskFactDeclarations: [{ code: declarationCode, display: '床旁风险', valueType: 'boolean' }],
+        cases: [{ caseId: 'alias-history', expectedActive: false, titleZh: '别名历史', riskFacts: [
+          { code: factCode, presence: 'present', value: true, ageDays: 1 },
+          { code: declarationCode, presence: 'unknown', value: null },
+          { code: factCode, presence: 'absent', value: false, encounterSlot: 'first', ageDays: 0 },
+        ] }],
+      })
+      expect(suite.riskFactDeclarations?.[0]?.code).toBe(code)
+      expect(suite.cases[0]?.riskFacts?.map(fact => fact.code)).toEqual([code, code, code])
+    }
   })
 
   it('validates exam case results, pack run results, standardized reports, and admin gate payloads', () => {

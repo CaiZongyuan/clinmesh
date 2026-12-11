@@ -66,6 +66,8 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 it('检验集中重试只选可重试项目，与取消清单分别核对并逐项使用原重试Command', async () => {
   const api = server(), user = userEvent.setup()
   render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><Harness /></QueryClientProvider>)
+  await user.click(await screen.findByRole('button', { name: '更多' }))
+  await user.click(screen.getByRole('menuitem', { name: '多选重试' }))
   const unsupported = await screen.findByRole('checkbox', { name: '选择重试：合成检验3' })
   expect(unsupported.getAttribute('aria-disabled')).toBe('true')
   await user.click(screen.getByRole('button', { name: '全选本页可重试申请' }))

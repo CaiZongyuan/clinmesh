@@ -193,6 +193,27 @@ describe('doctor pathology consultation page', () => {
   beforeEach(() => { sessionStorage.clear() })
   afterEach(() => { cleanup(); sessionStorage.clear(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
+  it('保存失败保留送检手术和会诊目的，原输入可重试', async () => {
+    stubFetch(({ path }) => Response.json(path.endsWith('/pathology-services') ? services : { items: [], cards: [], packs: [] }))
+    const recorder = { current: null as OutpatientChangesetTestRecorder | null }
+    renderPage(<Page onChanged={vi.fn()} state={{ draftVersion: 0, requests: [] }} />, { recorder })
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: '添加病理会诊' }))
+    const dialog = within(screen.getByRole('dialog'))
+    await user.click(dialog.getByRole('button', { name: /乳腺切片病理会诊/ }))
+    await user.type(dialog.getByLabelText('会诊目的'), '复核手术切缘')
+    recorder.current!.failNextEdit(Response.json({ error: { code: 'SAVE_FAILED', message: '保存失败' } }, { status: 503 }))
+    await user.click(dialog.getByRole('button', { name: '加入病理会诊' }))
+    await waitFor(() => expect(dialog.getByRole('button', { name: '加入病理会诊' })).toHaveProperty('disabled', false))
+    expect(dialog.getByRole('alert').textContent).toBeTruthy()
+    expect(dialog.getByLabelText('会诊目的')).toHaveProperty('value', '复核手术切缘')
+    expect(dialog.getByRole('combobox', { name: '送检的既往手术' }).textContent).toContain(lumpectomy.display)
+    expect(recorder.current?.getChangeset()).toBeNull()
+    await user.click(dialog.getByRole('button', { name: '加入病理会诊' }))
+    await waitFor(() => expect(dialog.queryByLabelText('会诊目的')).toBeNull())
+    expect(recorder.current?.getChangeset()?.groups[0]?.payload.items).toEqual([expect.objectContaining({ serviceId: service.id, sourceProcedureReference: lumpectomy.sourceReference, purpose: '复核手术切缘' })])
+  })
+
   it('continuously adds pathology consultations with independent source procedures and purposes directly into clinical-changeset', async () => {
     const calls = stubFetch(({ path }) => Response.json(path.endsWith('/pathology-services')
       ? {
@@ -368,7 +389,7 @@ describe('doctor pathology consultation page', () => {
     expect(screen.queryByText('第二份切片会诊诊断。')).toBeNull()
     expect(await screen.findByRole('button', { name: '添加病理会诊' })).toBeTruthy()
     expect(screen.queryByRole('dialog')).toBeNull()
-    await user.click(screen.getByRole('button', { name: /乳腺切片病理会诊.*医生已阅/ }))
+    await user.click(screen.getByRole('button', { name: /乳腺切片病理会诊.*已阅/ }))
     expect(screen.getByText('第二份切片会诊诊断。')).toBeTruthy()
     expect(screen.queryByText(report.diagnosis)).toBeNull()
   })
@@ -456,7 +477,7 @@ describe('doctor pathology consultation page', () => {
     )
 
     const item = await screen.findByRole('region', { name: '申请详情' })
-    expect(within(item).getByText('报告已出')).toBeTruthy()
+    expect(within(item).getByText('待阅')).toBeTruthy()
     expect(within(item).getByText(/第 1 版/)).toBeTruthy()
     expect(within(item).getByText('送检手术：乳房肿块切除术 · 2022-04-01')).toBeTruthy()
     expect(within(item).getByText('既往手术：乳房肿块切除术 · 2022-04-01；HE 染色切片 1 张')).toBeTruthy()
@@ -518,13 +539,12 @@ describe('doctor pathology consultation page', () => {
     )
 
     const failed = await screen.findByRole('region', { name: '申请详情' })
-    expect(within(failed).getByText('未取得结果')).toBeTruthy()
+    expect(within(failed).getByText('未出结果')).toBeTruthy()
     expect(within(failed).getByText('本次会诊没有取得结果，未生成报告。可以重试，或取消该申请。')).toBeTruthy()
     // 失败原因的内部代码不显示给医生。
     expect(within(failed).queryByText(/PATHOLOGY_RESULT_UNAVAILABLE/)).toBeNull()
-    expect(screen.getAllByRole('checkbox', { name: '选择取消：乳腺切片病理会诊' })[0]!.getAttribute('aria-disabled')).not.toBe('true')
-    await user.click(screen.getAllByRole('checkbox', { name: '选择重试：乳腺切片病理会诊' })[0]!)
-    await user.click(screen.getByRole('button', { name: '集中重试申请' }))
+    expect(screen.getAllByRole('button', { name: '取消：乳腺切片病理会诊' })[0]!).toHaveProperty('disabled', false)
+    await user.click(screen.getAllByRole('button', { name: '重试：乳腺切片病理会诊' })[0]!)
     expect(calls.filter(call => call.method === 'POST')).toHaveLength(0)
     await user.click(within(screen.getByRole('dialog', { name: '集中重试申请核对' })).getByRole('button', { name: '确认重试申请' }))
     await waitFor(() => expect(screen.getByRole('region', { name: '重试申请逐项结果' }).textContent).toContain('成功 1/1'))
@@ -532,9 +552,9 @@ describe('doctor pathology consultation page', () => {
       method: 'POST', path: '/api/his/v1/pathology-requests/request-1/actions/retry' })
 
     const postCountBeforeCorrection = calls.filter(call => call.method === 'POST').length
-    await user.click(screen.getByRole('button', { name: /乳腺切片病理会诊.*医生已阅/ }))
+    await user.click(screen.getByRole('button', { name: /乳腺切片病理会诊.*已阅/ }))
     const acknowledged = screen.getByRole('region', { name: '申请详情' })
-    expect(within(acknowledged).getByText('医生已阅')).toBeTruthy()
+    expect(within(acknowledged).getByText('已阅')).toBeTruthy()
     expect(within(acknowledged).queryByRole('button', { name: '确认已阅' })).toBeNull()
     await user.click(within(acknowledged).getByText('更正报告（管理员）'))
     await user.type(within(acknowledged).getByLabelText('报告内容修订号'), '2')

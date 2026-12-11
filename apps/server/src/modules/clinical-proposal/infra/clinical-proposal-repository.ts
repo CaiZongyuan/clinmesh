@@ -198,6 +198,27 @@ export class ClinicalProposalRepository {
     this.#database = database
   }
 
+  findSessionReference(
+    scope: ClinicalProposalScope,
+    query: { changesetId: string } | { subjectKind: ClinicalChangesetSubjectKind; subjectId: string },
+  ): { changesetId: string; patientId: string; subjectKind: ClinicalChangesetSubjectKind; subjectId: string; groupIds: string[] } | undefined {
+    const row = z.object({ changeset_id: z.string().min(1), patient_id: z.string().min(1),
+      subject_kind: clinicalChangesetSubjectKindSchema, subject_id: z.string().min(1) }).optional().parse(
+      'changesetId' in query
+        ? this.#database.driver.prepare(`SELECT changeset_id, patient_id, subject_kind, subject_id FROM clinical_changeset
+            WHERE workspace_id = ? AND epoch = ? AND changeset_id = ?`).get(scope.workspaceId, scope.epoch, query.changesetId)
+        : this.#database.driver.prepare(`SELECT changeset_id, patient_id, subject_kind, subject_id FROM clinical_changeset
+            WHERE workspace_id = ? AND epoch = ? AND subject_kind = ? AND subject_id = ? AND status != 'closed'`)
+          .get(scope.workspaceId, scope.epoch, query.subjectKind, query.subjectId),
+    )
+    if (row === undefined) return undefined
+    const groups = z.array(z.object({ group_id: z.string().min(1) })).parse(this.#database.driver.prepare(
+      'SELECT group_id FROM clinical_changeset_group WHERE workspace_id = ? AND epoch = ? AND changeset_id = ? ORDER BY group_id',
+    ).all(scope.workspaceId, scope.epoch, row.changeset_id))
+    return { changesetId: row.changeset_id, patientId: row.patient_id, subjectKind: row.subject_kind, subjectId: row.subject_id,
+      groupIds: groups.map(group => group.group_id) }
+  }
+
   findOpenChangesetBySubject(
     scope: ClinicalProposalScope,
     subjectKind: ClinicalChangesetSubjectKind,

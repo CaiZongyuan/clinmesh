@@ -1,11 +1,13 @@
+import { ListRowFieldDrafts } from '../clinical-proposal/index.ts'
+import { investigationStatusLabels } from '../diagnostics/index.ts'
 import {
   serviceIndicationBatchItemSchema,
   type ChangesetAgentDraftEntry,
   type ClinicalChangesetSignPreviewResult,
-  type EditGroupInput,
   type ServiceIndicationBatchItem,
 } from '@clinmesh/contracts/clinical-proposal'
 import type { DoctorCaseDetail, ExaminationRequest } from '@clinmesh/contracts/his'
+import { investigationOrderSetEdits } from './outpatient-order-set-edits.ts'
 import type { OrderSetDraft } from '@clinmesh/contracts/order-set-templates'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Button } from '@clinmesh/ui/components/button'
@@ -35,8 +37,9 @@ import {
 } from '../clinical-proposal/index.ts'
 import {
   ExaminationReportText,
+  OutpatientReportAcknowledgement,
   OutpatientInvestigationActions,
-  goldenCaseUnprepopulatedErrorMessage,
+  outpatientInvestigationErrorMessage,
   type OutpatientInvestigationActionContext,
 } from '../diagnostics/index.ts'
 import { OrderSetSelectorBar } from '../pharmacy/index.ts'
@@ -209,70 +212,9 @@ export function ExaminationPage({
     if (controller === undefined || readOnly) {
       return { addedCount: 0, reviewCount: 0 }
     }
-    const edits: EditGroupInput[] = []
-    let examAdded = 0
-    let labAdded = 0
-    let reviewCount = 0
-
-    const examOps = draft.items
-      .filter(item => item.candidate?.kind === 'examination')
-      .map((item) => {
-        const candidate = item.candidate!
-        if (candidate.kind !== 'examination') return null
-        if (item.disposition === 'needs-review') reviewCount += 1
-        examAdded += 1
-        const rowId = buildSafeChangesetRowId('exam', candidate.serviceId)
-        return {
-          kind: 'upsert-row' as const,
-          fieldPath: 'investigation.items',
-          rowId,
-          value: {
-            rowId,
-            serviceId: candidate.serviceId,
-            indication: candidate.indication,
-          },
-        }
-      })
-      .filter((op): op is NonNullable<typeof op> => op !== null)
-
-    if (examOps.length > 0) {
-      edits.push({
-        groupKind: 'investigation-batch',
-        investigationKind: 'examination',
-        action: 'patch',
-        operations: examOps,
-      })
-    }
-
-    const labOps = draft.items
-      .filter(item => item.candidate?.kind === 'laboratory')
-      .map((item) => {
-        const candidate = item.candidate!
-        if (candidate.kind !== 'laboratory') return null
-        if (item.disposition === 'needs-review') reviewCount += 1
-        labAdded += 1
-        const rowId = buildSafeChangesetRowId('lab', candidate.catalogItemId)
-        return {
-          kind: 'upsert-row' as const,
-          fieldPath: 'investigation.items',
-          rowId,
-          value: {
-            rowId,
-            catalogItemId: candidate.catalogItemId,
-            indicationCode: candidate.indicationCode,
-          },
-        }
-      })
-      .filter((op): op is NonNullable<typeof op> => op !== null)
-
-    if (labOps.length > 0) {
-      edits.push({
-        groupKind: 'investigation-batch',
-        investigationKind: 'laboratory',
-        action: 'patch',
-        operations: labOps,
-      })
-    }
+    const { edits, laboratory, examination, removedCount, reviewCount } = investigationOrderSetEdits(draft, 'examination', controller.changeset)
+    const examAdded = examination.length
+    const labAdded = laboratory.length
 
     if (edits.length > 0) {
       setEditError(null)
@@ -286,22 +228,14 @@ export function ExaminationPage({
       ...(labAdded > 0
         ? { extraNote: zh ? `同时向「检验」待签批清单加入 ${labAdded} 项` : `Also added ${labAdded} item(s) to Laboratory` }
         : {}),
-      removedCount: 0,
+      removedCount,
       reviewCount,
     }
   }
 
   const requests = state?.requests ?? []
   const selected = requests.find(item => item.id === selectedRequestId) ?? requests[0]
-  const label = (request: ExaminationRequest) => ({
-    issued: zh ? '待收费/执行' : 'Issued',
-    accepted: zh ? '已受理' : 'Accepted',
-    'in-progress': zh ? '检查中' : 'In progress',
-    reported: zh ? '待阅' : 'Unread',
-    acknowledged: zh ? '已阅' : 'Acknowledged',
-    cancelled: zh ? '已取消' : 'Cancelled',
-    'generation-failed': zh ? '未取得结果' : 'No result',
-  })[request.status]
+  const label = (request: ExaminationRequest) => investigationStatusLabels[request.status][zh ? 0 : 1]
 
   const service = serviceById.get(serviceId)
 
@@ -313,6 +247,7 @@ export function ExaminationPage({
       subtitle: item.indication,
       extra: (
         <>
+          <ListRowFieldDrafts group={examGroup} rowId={item.rowId} controller={controller} locale={locale} disabled={readOnly} previewGroup={previewGroup} />
           {svc ? <InvestigationPrice locale={locale} presentation="inline" price={svc.outpatientBilling} /> : null}
           <PendingIndicationLine
             catalogItemId={item.serviceId}
@@ -484,16 +419,13 @@ export function ExaminationPage({
               <Alert variant="destructive">
                 <AlertTitle>{zh ? '未取得报告' : 'No report'}</AlertTitle>
                 <AlertDescription>
-                  {goldenCaseUnprepopulatedErrorMessage(
-                    selected.generationError.code,
-                    zh ? 'zh-CN' : 'en-US',
-                    selected.generationError.message,
-                  ) ?? selected.generationError.message}
+                  {outpatientInvestigationErrorMessage(selected.generationError.code, locale)}
                 </AlertDescription>
               </Alert>
             ) : null}
             {selected.report ? <ExaminationReportText locale={locale} report={selected.report} /> : null}
-            {selected.previousReports.length > 0 ? (
+            {actionContext === undefined || selected.report === undefined ? null : <OutpatientReportAcknowledgement context={actionContext} record={{ kind: 'examination', request: selected, title: selected.service.name }} locale={locale} readOnly={propReadOnly} ready />}
+            {selected.previousReports.length === 0 ? null : (
               <details className="mt-2">
                 <summary className="cursor-pointer text-xs text-muted-foreground">
                   {zh ? `历史报告 · ${selected.previousReports.length}` : `Earlier reports · ${selected.previousReports.length}`}
@@ -504,7 +436,7 @@ export function ExaminationPage({
                   ))}
                 </div>
               </details>
-            ) : null}
+            )}
           </div>
         ) : (
           <p>{zh ? '尚未开立功能检查' : 'No functional examination issued'}</p>

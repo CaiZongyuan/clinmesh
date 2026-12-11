@@ -25,6 +25,7 @@ import {
   preparePciPaymentDrgFixture,
   type PciPaymentDrgFixture,
 } from './fixtures/pci-payment-drg.ts'
+import type { ActorContext } from '../src/kernel/index.ts'
 import { insertSyntheticEcgReport } from './fixtures/synthetic-ecg-report.ts'
 
 const fixtures: PciPaymentDrgFixture[] = []
@@ -115,6 +116,93 @@ function insertSyntheticLabReport(
 }
 
 describe('Clinical Risk Assessment & Deterministic Clinical Scores HTTP', () => {
+  it('平台六公式在真实入院、显示名 PCI、复测与肌钙蛋白更正前回放上与 ClinicalScoreService 对拍', async () => {
+    const fixture = await createPciPaymentDrgFixture(await preparePciPaymentDrgFixture())
+    fixtures.push(fixture)
+    const stay = await fixture.admitSyntheticCase(['I25.103'], 'bed-general-1')
+    const scenario = await fixture.read('admin', '/api/sim/v1/scenario-runs/current', scenarioStateSchema)
+    const scope = { workspaceId: scenario.workspaceId, epoch: scenario.epoch }
+    const actor: ActorContext = { ...scope, scenarioRunId: scenario.scenarioRunId, actorId: 'actor-inpatient-doctor', roleCode: 'inpatient-doctor' }
+    fixture.runtime.fhir.create(scope, { resourceType: 'Condition', id: uuidv7(),
+      verificationStatus: { coding: [{ code: 'confirmed' }] }, clinicalStatus: { coding: [{ code: 'active' }] },
+      code: { coding: [{ code: 'local-nstemi', display: '非ST段抬高型心肌梗死（NSTEMI）', system: 'local' }] },
+      subject: { reference: `Patient/${stay.patientId}` }, encounter: { reference: `Encounter/${stay.admissionId}` },
+      onsetDateTime: scenario.virtualTime, recordedDate: scenario.virtualTime,
+    })
+    const vitals = { bloodPressure: { systolicMmHg: 160, diastolicMmHg: 80 }, pulseBpm: 100, weightKg: 70, heightCm: 170,
+      oxygenSaturationPct: 97, respirationBpm: 18, temperatureC: 36.7 }
+    const firstVitals = await parsePciResponse(inpatientFullClinicalResponseSchema, await fixture.request('ward-nurse', `${stay.path}/vital-signs`, {
+      ...vitals, encounterVersion: stay.encounterVersion, expectedRevision: 0,
+    }))
+    const riskResponse = await fixture.runtime.app.request(`http://localhost${stay.path}/risk-assessment`, {
+      method: 'PUT', headers: { cookie: await fixture.login('inpatient-doctor'), origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': randomUUID() },
+      body: JSON.stringify({ input: { encounterVersion: firstVitals.data.encounterVersion, expectedRevision: 0,
+        fields: { killipClass: 'I', cardiacArrestOnAdmission: false, stSegmentDeviation: false, aspirinUsedLast7Days: false,
+          anginaEpisodes24h: 0, smokingStatus: 'never', familyHistoryPrematureCad: false, priorBleedingHistory: 'negative', knownCoronaryStenosisGe50: false } } }),
+    })
+    const risk = await parsePciResponse(inpatientFullClinicalResponseSchema, riskResponse)
+    const addLabs = (at: string, repeat: boolean) => insertSyntheticLabReport(fixture, { ...scope, patientId: stay.patientId, caseId: stay.admissionId, encounterId: stay.admissionId,
+      issuedAt: at, results: [
+        { code: '1700404A', display: '血清肌酐', unit: 'mg/dL', value: repeat ? 2 : 1 },
+        { code: '0100401A', display: '血红蛋白', unit: 'g/L', value: repeat ? 100 : 140 },
+        { code: '0100101A', display: '白细胞计数', unit: '10*9/L', value: repeat ? 14 : 6 },
+        { code: '2000404A', display: '低密度脂蛋白胆固醇', unit: 'mmol/L', value: repeat ? 2 : 5 },
+        { code: '2100404B', display: '高敏肌钙蛋白I', unit: 'ng/L', value: 1, interpretationCode: 'N' },
+      ],
+    })
+    const admissionLabs = addLabs(scenario.virtualTime, false)
+    fixture.runtime.fhir.createProjection(scope, { resourceType: 'Procedure', id: uuidv7(), status: 'completed',
+      code: { coding: [{ code: 'local-pci', display: 'coronary stent', system: 'local' }] },
+      subject: { reference: `Patient/${stay.patientId}` }, encounter: { reference: `Encounter/${stay.admissionId}` }, performedDateTime: scenario.virtualTime,
+    })
+    const compare = async (asOf: string) => {
+      const bundle = await fixture.read('inpatient-doctor', `${stay.path}/clinical-scores`, clinicalScoreBundleSchema)
+      for (const [operatorId, scoreId] of [ ['ckd-epi-2021', 'ckd-epi-2021-egfr'], ['cockcroft-gault', 'cockcroft-gault-crcl'],
+        ['grace-acs', 'grace-acs'], ['timi-ua-nstemi', 'timi-ua-nstemi'], ['precise-dapt', 'precise-dapt'], ['ascvd-ldl-target', 'ascvd-ldl-target'],
+      ] as const) {
+        const old = bundle.scores.find(s => s.id === scoreId)!
+        const actual = await fixture.runtime.clinicalEvidence.executePackOperator({ context: actor, patientId: stay.patientId, encounterId: stay.admissionId,
+          operatorId, operatorVersion: 1, asOf })
+        expect(actual, operatorId).toMatchObject(old.status === 'incomplete' ? { kind: 'unavailable', reason: 'insufficient-input' }
+          : { kind: 'score', value: old.value, band: old.tierCode, inputsMissing: old.missingInputs })
+      }
+      expect(bundle.scores.find(s => s.id === 'precise-dapt')?.status).toBe('complete')
+      return bundle
+    }
+    const before = await compare(scenario.virtualTime)
+    const nextTime = new Date(Date.parse(scenario.virtualTime) + 24 * 60 * 60 * 1000).toISOString()
+    expect((await fixture.request('admin', `/api/sim/v1/scenario-runs/${scenario.scenarioRunId}/actions/advance-time`, {
+      expectedVirtualTime: scenario.virtualTime, targetVirtualTime: nextTime,
+    })).status).toBe(200)
+    await parsePciResponse(inpatientFullClinicalResponseSchema, await fixture.request('ward-nurse', `${stay.path}/vital-signs`, {
+      ...vitals, bloodPressure: { systolicMmHg: 110, diastolicMmHg: 70 }, pulseBpm: 60, weightKg: 90,
+      encounterVersion: risk.data.encounterVersion, expectedRevision: 1,
+    }))
+    addLabs(nextTime, true)
+    const after = await compare(nextTime)
+    for (const id of ['grace-acs', 'timi-ua-nstemi', 'precise-dapt']) expect(after.scores.find(s => s.id === id)?.value).toBe(before.scores.find(s => s.id === id)?.value)
+    for (const id of ['ckd-epi-2021-egfr', 'cockcroft-gault-crcl']) expect(after.scores.find(s => s.id === id)?.value).not.toBe(before.scores.find(s => s.id === id)?.value)
+    for (const [operatorId, scoreId] of [['ckd-epi-2021', 'ckd-epi-2021-egfr'], ['cockcroft-gault', 'cockcroft-gault-crcl'],
+      ['grace-acs', 'grace-acs'], ['timi-ua-nstemi', 'timi-ua-nstemi'], ['precise-dapt', 'precise-dapt'], ['ascvd-ldl-target', 'ascvd-ldl-target']] as const) {
+      const old = before.scores.find(s => s.id === scoreId)!
+      const replay = await fixture.runtime.clinicalEvidence.executePackOperator({ context: actor, patientId: stay.patientId, encounterId: stay.admissionId, operatorId, operatorVersion: 1, asOf: scenario.virtualTime })
+      expect(replay, operatorId).toMatchObject(old.status === 'incomplete' ? { kind: 'unavailable', reason: 'insufficient-input' }
+        : { kind: 'score', value: old.value, band: old.tierCode, inputsMissing: old.missingInputs })
+    }
+    const troponin = fixture.runtime.fhir.read(scope, 'Observation', admissionLabs.obsIds[4]!)
+    fixture.runtime.fhir.update(scope, { ...troponin, status: 'corrected', issued: nextTime,
+      valueQuantity: { value: 50, unit: 'ng/L' }, interpretation: [{ coding: [{ code: 'H' }] }],
+    }, troponin.meta!.versionId!)
+    const correctedScores = await compare(nextTime)
+    for (const id of ['grace-acs', 'timi-ua-nstemi'] as const) {
+      expect(correctedScores.scores.find(s => s.id === id)?.value).toBeGreaterThan(before.scores.find(s => s.id === id)!.value!)
+      const original = before.scores.find(s => s.id === id)!
+      expect(await fixture.runtime.clinicalEvidence.executePackOperator({ context: actor, patientId: stay.patientId,
+        encounterId: stay.admissionId, operatorId: id, operatorVersion: 1, asOf: scenario.virtualTime }))
+        .toMatchObject({ kind: 'score', value: original.value, band: original.tierCode, inputsMissing: original.missingInputs })
+    }
+  })
+
   it('records inpatient nursing vitals and risk assessment idempotently with Provenance, rejects query overrides, and computes all 6 scores from objective records', async () => {
     const prepared = await preparePciPaymentDrgFixture()
     const fixture = await createPciPaymentDrgFixture(prepared)
@@ -478,6 +566,14 @@ describe('Clinical Risk Assessment & Deterministic Clinical Scores HTTP', () => 
       versionId: '1',
     }))
     expect(scoresAfterLateCorrection.scores.find(item => item.id === 'timi-ua-nstemi')?.status).toBe('complete')
+    for (const operatorId of ['grace-acs', 'timi-ua-nstemi'] as const) {
+      const legacy = scoresAfterLateCorrection.scores.find(s => s.id === operatorId)!
+      const actual = await fixture.runtime.clinicalEvidence.executePackOperator({
+        context: { workspaceId: scenario.workspaceId, epoch: scenario.epoch, scenarioRunId: scenario.scenarioRunId, actorId: 'actor-inpatient-doctor', roleCode: 'inpatient-doctor' },
+        patientId: stay.patientId, encounterId: stay.admissionId, operatorId, operatorVersion: 1, asOf: lateCorrectionTime,
+      })
+      expect(actual, operatorId).toMatchObject({ kind: 'score', value: legacy.value, band: legacy.tierCode, inputsMissing: legacy.missingInputs })
+    }
     expect(scoresAfterLateCorrection.scores.find(item => item.id === 'ascvd-ldl-target')).toMatchObject({
       ldlGoalEvaluation: { atGoal: false, currentLdlMmolL: 2.25 },
       status: 'complete',

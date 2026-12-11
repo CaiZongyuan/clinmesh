@@ -1,11 +1,13 @@
+import { investigationStatusLabels as requestStatusLabels } from './investigation-status.ts'
 import { getHisOperation, commandReceiptLookupSchema } from '@clinmesh/contracts/his-operations-runtime'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { Checkbox } from '@clinmesh/ui/components/checkbox'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@clinmesh/ui/components/dialog'
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@clinmesh/ui/components/empty'
-import { Field, FieldLabel, FieldSet, FieldLegend } from '@clinmesh/ui/components/field'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@clinmesh/ui/components/dropdown-menu'
+import { Empty, EmptyHeader, EmptyTitle } from '@clinmesh/ui/components/empty'
+import { Field, FieldLabel } from '@clinmesh/ui/components/field'
 import { Input } from '@clinmesh/ui/components/input'
 import { ToggleGroup, ToggleGroupItem } from '@clinmesh/ui/components/toggle-group'
 import { useEffect, useRef, useState } from 'react'
@@ -17,11 +19,8 @@ import { ActionDraftStorageError, actionCommand, actionKey, actionScope, discard
   type OutpatientInvestigationActionContext } from './outpatient-investigation-action-store.ts'
 
 const activeScopes = new Set<string>()
-const requestStatusLabels: Record<InvestigationRequest['status'], [string, string]> = {
-  issued: ['已开具', 'Issued'], accepted: ['已受理', 'Accepted'], 'in-progress': ['检查中', 'In progress'],
-  reported: ['已报告', 'Reported'], acknowledged: ['医生已阅', 'Acknowledged'],
-  'generation-failed': ['未取得结果', 'No result'], cancelled: ['已取消', 'Cancelled'],
-}
+const displayedScopes = new Map<string, number>()
+
 const actionLabels = {
   cancel: {
     label: ['取消', 'Cancel'], main: ['集中取消申请', 'Cancel selected requests'],
@@ -123,8 +122,10 @@ function useActionList(context: OutpatientInvestigationActionContext, kind: Inve
     try {
       const value = loadActionDraft(scope)
       if (activeScopes.has(key) || value.intent !== null) return
-      saveActionDraft(update(value))
+      const updated = update(value)
+      saveActionDraft(updated)
       notify('')
+      return updated
     } catch (error) {
       if (error instanceof ActionSelectionLimit) { notify('最多保留20项，请先移除不需要的项目'); return }
       failedStorage.current = key
@@ -293,6 +294,7 @@ export function OutpatientInvestigationActions({ context, kind, locale, records,
   const [query, setQuery] = useState(''), [page, setPage] = useState(0)
   const [filter, setFilter] = useState<'all' | 'unread' | 'progress'>('all')
   const [preview, setPreview] = useState<{ action: InvestigationAction; rows: ActionRow[] } | null>(null)
+  const [multiple, setMultiple] = useState<InvestigationAction | null>(null)
   const [discard, setDiscard] = useState<InvestigationAction | null>(null)
   const lists = { cancel, retry }, pending = cancel.busy || retry.busy || cancel.draft?.intent != null || retry.draft?.intent != null
   const blocked = pending || cancel.error || retry.error || readOnly
@@ -300,10 +302,30 @@ export function OutpatientInvestigationActions({ context, kind, locale, records,
     && (filter === 'all' || (filter === 'unread' ? item.request.status === 'reported' : ['issued', 'accepted', 'in-progress'].includes(item.request.status))))
   const currentPage = Math.min(page, Math.max(0, Math.ceil(filtered.length / 10) - 1)), visible = filtered.slice(currentPage * 10, currentPage * 10 + 10)
   const scopeKey = JSON.stringify(actionScope(context, kind, 'cancel'))
-  useEffect(() => { setPreview(null); setDiscard(null); setQuery(''); setFilter('all'); setPage(0) }, [scopeKey])
+  useEffect(() => {
+    setPreview(null); setDiscard(null); setMultiple(null); setQuery(''); setFilter('all'); setPage(0)
+    const clear = () => {
+      for (const action of ['cancel', 'retry'] as const) {
+        try {
+          const draft = loadActionDraft(actionScope(context, kind, action))
+          if (draft.rows.some(row => row.selected)) saveActionDraft({ ...draft, rows: draft.rows.map(row => ({ ...row, selected: false })) })
+        } catch { /* 存储故障由清单的阻写状态呈现。 */ }
+      }
+    }
+    displayedScopes.set(scopeKey, (displayedScopes.get(scopeKey) ?? 0) + 1)
+    return () => {
+      const remaining = (displayedScopes.get(scopeKey) ?? 1) - 1
+      if (remaining > 0) displayedScopes.set(scopeKey, remaining)
+      else { displayedScopes.delete(scopeKey); clear() }
+    }
+  }, [scopeKey])
   const select = (action: InvestigationAction, values: InvestigationActionRecord[], checked: boolean) => lists[action].change(value => {
     let rows = value.rows.map(row => values.some(item => item.request.id === row.snapshot.id) ? { ...row, selected: checked } : row)
-    if (checked) for (const item of values) if (!rows.some(row => row.snapshot.id === item.request.id)) rows = [...rows, { revision: newIdempotencyKey(), snapshot: requestSnapshot(item.request, item.title), selected: true }]
+    if (checked) for (const item of values) {
+      if (unavailableAction(item.request, action) !== undefined) continue
+      const old = rows.find(row => row.snapshot.id === item.request.id)
+      if (old === undefined) rows = [...rows, { revision: newIdempotencyKey(), snapshot: requestSnapshot(item.request, item.title), selected: true }]
+    }
     if (rows.length > 20) throw new ActionSelectionLimit()
     return { ...value, rows }
   })
@@ -312,11 +334,23 @@ export function OutpatientInvestigationActions({ context, kind, locale, records,
     if (!sameSnapshot(row, current)) return '申请状态、费用或内容已变化，请重新核对'
     return current === undefined ? '申请已不存在' : unavailableAction(current, action)
   }
+  const openInline = (action: InvestigationAction, item: InvestigationActionRecord) => {
+    const draft = lists[action].change(value => {
+      if (value.rows.length >= 20 && !value.rows.some(row => row.snapshot.id === item.request.id)) throw new ActionSelectionLimit()
+      const row = { revision: newIdempotencyKey(), snapshot: requestSnapshot(item.request, item.title), selected: true }
+      return { ...value, rows: [...value.rows.filter(old => old.snapshot.id !== item.request.id).map(old => ({ ...old, selected: false })), row] }
+    })
+    const row = draft?.rows.find(row => row.snapshot.id === item.request.id && row.selected)
+    if (row) setPreview({ action, rows: [structuredClone(row)] })
+  }
+  const available = (['cancel', 'retry'] as const).filter(action => records.filter(item => unavailableAction(item.request, action) === undefined).length >= 2)
+  const unread = records.filter(item => item.request.status === 'reported').length
   return <section aria-label={text(['申请列表', 'Request list'])} className="flex min-w-0 flex-col gap-3 rounded-lg border p-3">
     <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
       <h4 className="text-sm font-semibold">{text(['已开具', 'Issued'])}</h4>
-      <p className="text-xs text-muted-foreground">{zh ? `共 ${records.length} 份申请 · ${records.filter(item => item.request.status === 'reported').length} 份待阅`
-        : `${records.length} requests · ${records.filter(item => item.request.status === 'reported').length} unread`}</p>
+      {records.length === 0 ? null : <p className="text-xs text-muted-foreground">{zh ? `共 ${records.length} 份申请` : `${records.length} requests`}{unread === 0 ? '' : zh ? ` · ${unread} 份待阅` : ` · ${unread} unread`}</p>}
+      {available.length > 0 && !readOnly ? <DropdownMenu><DropdownMenuTrigger render={<Button size="sm" variant="ghost" />}>{text(['更多', 'More'])}</DropdownMenuTrigger><DropdownMenuContent>{available.map(action => <DropdownMenuItem key={action} disabled={blocked} onClick={() => setMultiple(action)}>{text(action === 'cancel' ? ['多选取消', 'Select cancellations'] : ['多选重试', 'Select retries'])}</DropdownMenuItem>)}</DropdownMenuContent></DropdownMenu> : null}
+      {multiple === null ? null : <Button size="sm" variant="ghost" onClick={() => { lists[multiple].change(value => ({ ...value, rows: value.rows.map(row => ({ ...row, selected: false })) })); setMultiple(null) }}>{text(['退出多选', 'Exit selection'])}</Button>}
     </div>
     <Input aria-label={text(['搜索申请', 'Search requests'])} placeholder={text(['搜索申请名称', 'Search request names'])} value={query} onChange={event => { setQuery(event.target.value); setPage(0) }} />
     <ToggleGroup data-view-switch="" aria-label={text(['筛选申请', 'Filter requests'])} className="max-w-full flex-wrap" value={[filter]} size="sm" variant="outline"
@@ -328,18 +362,20 @@ export function OutpatientInvestigationActions({ context, kind, locale, records,
     {(['cancel', 'retry'] as const).map(action => {
       const list = lists[action], copy = actionLabels[action]
       const rows = list.draft?.rows ?? [], selected = rows.filter(row => row.selected)
-      return <FieldSet key={action}>
-        <FieldLegend variant="label">{text(copy.label)}{text(['申请', ' requests'])} · {text(['待处理', 'Pending'])} {rows.length}/20 · {text(['已选', 'Selected'])} {selected.length}</FieldLegend>
-        <div className="flex flex-wrap gap-2">
+      return <div key={action} className="flex flex-col gap-2">
+        {multiple !== action || selected.length === 0 ? null : <div role="group" aria-label={text(action === 'cancel' ? ['取消申请操作条', 'Cancellation actions'] : ['重试申请操作条', 'Retry actions'])} className="flex flex-wrap items-center gap-2">
+          <span className="text-xs">{selected.length}</span>
           <Button disabled={blocked || selected.length === 0} onClick={() => setPreview({ action, rows: structuredClone(selected) })} size="sm">{text(copy.main)}</Button>
           <Button disabled={blocked} onClick={() => select(action, visible.filter(item => unavailableAction(item.request, action) === undefined), true)} size="sm" variant="outline">{text(copy.selectPage)}</Button>
           <Button disabled={blocked || selected.length === 0} onClick={() => list.change(value => ({ ...value, rows: value.rows.map(row => ({ ...row, selected: false })) }))} size="sm" variant="outline">{text(copy.clear)}</Button>
           <Button disabled={pending || rows.length === 0 && !list.error} onClick={() => setDiscard(action)} size="sm" variant="outline">{text(copy.discard)}</Button>
-        </div>
+        </div>}
+        {multiple !== action || selected.length > 0 ? null : <Button disabled={blocked} onClick={() => select(action, visible.filter(item => unavailableAction(item.request, action) === undefined), true)} size="sm" variant="ghost">{text(copy.selectPage)}</Button>}
+        {selected.length !== 0 && !list.error || rows.length === 0 && !list.error || list.draft?.intent != null ? null : <Button disabled={pending} onClick={() => setDiscard(action)} size="sm" variant="ghost">{text(copy.discard)}</Button>}
         {list.error ? <Alert variant="destructive"><AlertTitle>{text(['待处理清单存储不可用', 'Pending-list storage unavailable'])}</AlertTitle><AlertDescription>{text(['无法核对原操作，已停止写入。', 'The original action cannot be verified. Writes have stopped.'])}<Button onClick={list.reload} size="sm" variant="outline">{text(['重新读取清单', 'Reload pending list'])}</Button></AlertDescription></Alert> : null}
         {list.message ? <p role="status" className="text-sm">{actionMessage(list.message, locale)}</p> : null}
-        {list.draft?.intent == null ? null : <Alert><AlertTitle>{text(copy.unknown)}</AlertTitle><AlertDescription><Button data-agent-confirm={action === 'cancel' ? text(copy.recover) : undefined} disabled={list.busy || list.error} onClick={() => void list.run(null)} size="sm">{text(copy.recover)}</Button></AlertDescription></Alert>}
-        {rows.length === 0 ? null : <section aria-label={text(copy.pending)} className="flex flex-col gap-2">
+        {list.draft?.intent == null ? null : <Alert><AlertTitle>{text(copy.unknown)}</AlertTitle><AlertDescription><Button data-agent-confirm={text(copy.recover)} disabled={list.busy || list.error} onClick={() => void list.run(null)} size="sm">{text(copy.recover)}</Button></AlertDescription></Alert>}
+        {multiple !== action || rows.length === 0 ? null : <section aria-label={text(copy.pending)} className="flex flex-col gap-2">
           {rows.map(row => <div key={row.revision} className="flex flex-wrap items-center gap-2">
             <Field orientation="horizontal"><Checkbox aria-label={`${text(copy.pendingItem)}${row.snapshot.title}`} checked={row.selected} disabled={blocked} onCheckedChange={checked => list.change(value => ({ ...value, rows: value.rows.map(item => item.revision === row.revision ? { ...item, selected: checked } : item) }))} /><FieldLabel>{row.snapshot.title}</FieldLabel></Field>
             {issue(row, action) ? <p className="text-sm text-destructive">{actionMessage(issue(row, action), locale)}</p> : null}
@@ -351,23 +387,23 @@ export function OutpatientInvestigationActions({ context, kind, locale, records,
           <p role="status">{list.busy ? text(['办理中', 'Processing']) : list.draft.intent === null ? text(['本次办理已结束', 'This attempt has finished']) : text(['已停止，原结果待查明', 'Stopped; the original result is unknown'])} · {text(['成功', 'Succeeded'])} {list.draft.results.filter(item => item.status === 'success').length}/{list.draft.results.length}</p>
           {list.draft.results.map(item => <p key={item.revision}>{item.title}{text(['：', ': '])}{actionMessage(item.message, locale)}</p>)}
         </section> : null}
-      </FieldSet>
+      </div>
     })}
-    {visible.length === 0 ? <Empty><EmptyHeader><EmptyTitle>{text(['没有匹配的申请', 'No matching requests'])}</EmptyTitle><EmptyDescription>{text(['搜索为空不会删除申请记录。', 'Searching does not delete request records.'])}</EmptyDescription></EmptyHeader>
+    {visible.length === 0 ? <Empty><EmptyHeader><EmptyTitle>{text(['暂无申请', 'No requests'])}</EmptyTitle></EmptyHeader>
       <Button onClick={() => { setQuery(''); setFilter('all'); setPage(0) }} size="sm" variant="outline">{text(['查看全部申请', 'Show all requests'])}</Button>
     </Empty> : <ul className="flex flex-col gap-2">{visible.map(item => <li className="flex flex-col gap-2 rounded-lg border p-3" key={item.request.id}>
       <Button aria-label={`${item.title} ${item.statusLabel}`} aria-pressed={selectedRequestId === item.request.id} onClick={() => onSelectRequest(item.request.id)} size="sm" variant="ghost" className="h-auto min-w-0 justify-start whitespace-normal text-left">{item.title}<Badge variant={item.request.status === 'reported' ? 'warning' : 'outline'}>{item.statusLabel}</Badge></Button>
-      {(['cancel', 'retry'] as const).map(action => <Field orientation="horizontal" key={action}>
+      {(['cancel', 'retry'] as const).map(action => multiple === action ? <Field orientation="horizontal" key={action}>
         <Checkbox aria-label={`${text(actionLabels[action].select)}${item.title}`} disabled={blocked || unavailableAction(item.request, action) !== undefined}
           checked={lists[action].draft?.rows.some(row => row.snapshot.id === item.request.id && row.selected) ?? false} onCheckedChange={checked => select(action, [item], checked)} />
-        <FieldLabel>{text(actionLabels[action].label)}<span className="text-xs text-muted-foreground">{actionMessage(unavailableAction(item.request, action), locale)}</span></FieldLabel>
-      </Field>)}
+        <FieldLabel>{text(actionLabels[action].label)}</FieldLabel>
+      </Field> : unavailableAction(item.request, action) !== undefined || readOnly ? null : <Button key={action} size="sm" variant="outline" disabled={blocked} aria-label={`${text(actionLabels[action].label)}：${item.title}`} onClick={() => openInline(action, item)}>{text(actionLabels[action].label)}</Button>)}
     </li>)}</ul>}
     <div className="flex items-center gap-2"><Button disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)} size="sm" variant="outline">{text(['上一页申请', 'Previous requests page'])}</Button><span>{text(['第 ', 'Page '])}{currentPage + 1}/{Math.max(1, Math.ceil(filtered.length / 10))}{text([' 页 · 每页10项', ' · 10 per page'])}</span><Button disabled={(currentPage + 1) * 10 >= filtered.length} onClick={() => setPage(currentPage + 1)} size="sm" variant="outline">{text(['下一页申请', 'Next requests page'])}</Button></div>
     <Dialog open={preview !== null} onOpenChange={open => { if (!open) setPreview(null) }}>
       <DialogContent><DialogHeader><DialogTitle>{text(actionLabels[preview?.action ?? 'cancel'].preview)}</DialogTitle><DialogDescription>{context.patientName}{text([' · 同患者同次就诊，逐项办理。', ' · Requests for this patient and encounter are processed individually. '])}{preview?.action === 'cancel' ? text(['取消不等于退款；退款须按原交易另行办理。未知资金须先查明，有效医保待遇须先撤销。', 'Cancellation does not issue a refund; refunds must be handled separately against the original transaction. Resolve unknown funds and cancel active insurance benefits first.']) : text(['仅重试未取得结果且仍支持重试的申请。', 'Only eligible requests without a result will be retried.'])}</DialogDescription></DialogHeader>
         <div className="flex max-h-[55vh] flex-col gap-3 overflow-y-auto">{preview?.rows.map(row => <article key={row.revision}><strong>{row.snapshot.title}</strong><p>{text(requestStatusLabels[row.snapshot.status])} · {preview.action === 'cancel' ? text(['取消原因：不再需要', 'Reason: no longer needed']) : text(['重试取得结果', 'Retry to obtain a result'])}</p>{issue(row, preview.action) ? <p className="text-destructive">{actionMessage(issue(row, preview.action), locale)}</p> : null}</article>)}</div>
-        <Button data-agent-confirm={preview?.action === 'cancel' ? text(actionLabels.cancel.confirm) : undefined} disabled={blocked || preview === null || preview.rows.some(row => issue(row, preview.action) !== undefined)} onClick={() => { if (preview) { const plan = preview; setPreview(null); void lists[plan.action].run(plan.rows) } }}>{text(actionLabels[preview?.action ?? 'cancel'].confirm)}</Button>
+        <Button data-agent-confirm={text(actionLabels[preview?.action ?? 'cancel'].confirm)} disabled={blocked || preview === null || preview.rows.some(row => issue(row, preview.action) !== undefined)} onClick={() => { if (preview) { const plan = preview; setPreview(null); void lists[plan.action].run(plan.rows) } }}>{text(actionLabels[preview?.action ?? 'cancel'].confirm)}</Button>
       </DialogContent>
     </Dialog>
     <Dialog open={discard !== null} onOpenChange={open => { if (!open) setDiscard(null) }}><DialogContent><DialogHeader><DialogTitle>{text(['确认丢弃待处理清单', 'Confirm discarding the pending list'])}</DialogTitle><DialogDescription>{text(['将移除本动作的待处理项目；不会取消已开具申请，也不会删除正式记录。', 'This removes pending items for this action. It does not cancel issued requests or delete clinical records.'])}</DialogDescription></DialogHeader><Button disabled={pending} onClick={() => { if (discard && lists[discard].discard()) setDiscard(null) }}>{text(['确认丢弃', 'Confirm discard'])}</Button></DialogContent></Dialog>

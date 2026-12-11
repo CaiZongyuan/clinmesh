@@ -40,6 +40,7 @@ const referenceCatalogQuerySchema = z.object({
 }).strict()
 
 const referenceMedicationCatalogQuerySchema = referenceCatalogQuerySchema.extend({
+  productId: z.string().trim().min(1).max(256).optional(),
   query: z.string().trim().min(1).max(100).optional(),
 }).strict()
 
@@ -67,12 +68,14 @@ function parseReferenceCatalogQuery(context: Context): {
 function parseReferenceMedicationCatalogQuery(context: Context): {
   page: number
   pageSize: number
+  productId?: string
   query?: string
 } {
   const parsed = referenceMedicationCatalogQuerySchema.parse(context.req.query())
   return {
     page: parsed.page,
     pageSize: parsed.pageSize,
+    ...(parsed.productId === undefined ? {} : { productId: parsed.productId }),
     ...(parsed.query === undefined ? {} : { query: parsed.query }),
   }
 }
@@ -199,7 +202,7 @@ export function createHospitalCatalogRouter(deps: HospitalCatalogRouterDeps): Ho
         )
         return context.json(referenceData.searchDiagnoses(
           actor,
-          parseReferenceCatalogQuery(context),
+          referenceCatalogQuerySchema.extend({ conceptId: z.string().trim().min(1).max(256).optional() }).strict().parse(context.req.query()),
         ))
       } catch (error) {
         return catalogErrorResponse(context, error)

@@ -1,3 +1,4 @@
+import type { ClinicalReportedFact, ClinicalReportedFactInput, ClinicalReportedFactReference, PatientClinicalFactVerificationInput } from '@clinmesh/contracts/clinical-reported-fact'
 import type {
   ClinicalFactCategory,
   ClinicalFactLedger,
@@ -17,7 +18,8 @@ import type {
   RevokeClinicalFindingLinkBody,
   RevokeClinicalFindingLinkResponse,
 } from '@clinmesh/contracts/external-reports'
-import type { ClinicalScoreBundle } from '@clinmesh/contracts/clinical-scores'
+import type { DiseasePackComparisonResult } from '@clinmesh/contracts/disease-pack-operators'
+import type { BedsideQuestionnaireValueInput, ClinicalScoreBundle } from '@clinmesh/contracts/clinical-scores'
 import type { ConceptVocabulary } from '@clinmesh/contracts/concept-vocabulary'
 import type {
   DeduplicatedQuestionnaireItem,
@@ -165,6 +167,23 @@ export type DsapOutpatientContext = ClinicalEvidenceOutpatientContext
 
 // ── Consumer-Defined Subject Resolver Ports (implemented by outpatient / inpatient) ─
 
+export interface ClinicalReportedFactsPort {
+  recordPatientVerification(input: { context: ActorContext; body: PatientClinicalFactVerificationInput; idempotencyKey: string }): import('@clinmesh/contracts/clinical-fact-ledger').ClinicalFactVerificationResponse
+  registerInCurrentTransaction(context: ActorContext, input: ClinicalReportedFactInput): ClinicalReportedFact
+  verifyInCurrentTransaction(context: ActorContext, subject: { kind: ClinicalFactSubjectKind; id: string; patientId: string }, references: readonly ClinicalReportedFactReference[]): void
+}
+
+export interface LongitudinalEvidenceSubjectResolverPort {
+  resolveSubject(context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>, kind: 'care-plan' | 'diagnostic-closure', id: string): { patientId: string } | undefined
+}
+
+export const LONGITUDINAL_EVIDENCE_SUBJECT_RESOLVER_PORT = createPortToken<LongitudinalEvidenceSubjectResolverPort>(
+  'clinical-evidence.longitudinal-subject-resolver', { owner: 'clinical-evidence', description: 'Owning module resolves plan and closure patient binding; absent bindings are rejected' },
+)
+export const CLINICAL_REPORTED_FACTS_PORT = createPortToken<ClinicalReportedFactsPort>(
+  'clinical-evidence.reported-facts', { owner: 'clinical-evidence', description: 'Trusted in-process registration and clinician verification in the caller command transaction' },
+)
+
 export interface OutpatientSubjectResolution {
   readonly caseId: string
   readonly encounterId: string
@@ -215,6 +234,9 @@ export interface InpatientSubjectResolverPort {
 }
 
 export interface ClinicalEvidenceDiagnosticsReadPort {
+  listPatientEcgExaminationReports?(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>, patientId: string,
+  ): ReadonlyArray<{ readonly diagnosticReportId: string; readonly contentJson: string }>
   listPatientLaboratoryRequests(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     patientId: string,
@@ -448,8 +470,18 @@ export interface EphemeralExamScorerDeps {
   readonly standardMedicationSafety: (catalogItemId: string) => MedicationSafetyRule | undefined
 }
 
+export interface EphemeralExamScorer extends EphemeralExamScorerInstance {
+  seedBedsideAnswers(context: ActorContext, input: {
+    readonly subjectId: string
+    readonly patientId: string
+    readonly encounterId: string
+    readonly recordedAt: string
+    readonly answers: readonly BedsideQuestionnaireValueInput[]
+  }): void
+}
+
 export interface DiseasePackExamScorerPort extends EphemeralExamScorerInstance {
-  createEphemeralScorer(deps: EphemeralExamScorerDeps): EphemeralExamScorerInstance
+  createEphemeralScorer(deps: EphemeralExamScorerDeps): EphemeralExamScorer
 }
 
 export const DISEASE_PACK_EXAM_SCORER_PORT = createPortToken<DiseasePackExamScorerPort>(
@@ -514,16 +546,18 @@ export interface ClinicalEvidenceDiseasePackRegistryPort {
   resolvePackVocabulary(effective: EffectiveDiseasePack): ConceptVocabulary
 }
 
-export interface ExecuteDiseasePackOperatorInput {
+export type ExecuteDiseasePackOperatorInput = {
   readonly asOf: string
   readonly context: ActorContext
   readonly operatorId: string
   readonly operatorVersion?: number | undefined
-  readonly packId: string
-  readonly packVersion: string
   readonly params?: Readonly<Record<string, OperatorParamValue>> | undefined
   readonly patientId: string
-}
+  readonly encounterId?: string | undefined
+} & (
+  | { readonly packId: string; readonly packVersion: string }
+  | { readonly packId?: undefined; readonly packVersion?: undefined }
+)
 
 export interface ClinicalEvidenceActiveRuntimeSummary {
   readonly activePacks: readonly EffectiveDiseasePack[]
@@ -544,6 +578,13 @@ export interface ClinicalEvidenceDiseasePackRuntimePort {
     asOf: string,
     precomputedLedger?: ClinicalFactLedger,
   ): ClinicalEvidenceActiveRuntimeSummary
+  evaluateComparisonResults(
+    context: ActorContext,
+    subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient'; readonly patientId: string },
+    asOf: string,
+    entries: readonly DiseasePackRuntimeEntry[],
+    ledger: ClinicalFactLedger,
+  ): Promise<ReadonlyMap<string, readonly DiseasePackComparisonResult[]>>
   executePackOperator(input: ExecuteDiseasePackOperatorInput): Promise<PlatformOperatorResult>
   readExitMetadata(
     context: Pick<ActorContext, 'workspaceId' | 'epoch'>,
@@ -583,6 +624,7 @@ export interface ClinicalEvidencePatientFactQueryFilter extends ClinicalEvidence
 }
 
 export interface ClinicalEvidenceRouterPort {
+  readonly reportedFacts?: ClinicalReportedFactsPort | undefined
   readPatientClinicalFactLedger(
     context: ActorContext,
     patientId: string,

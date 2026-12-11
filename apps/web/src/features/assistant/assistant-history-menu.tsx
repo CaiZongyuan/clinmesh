@@ -152,6 +152,12 @@ export function AssistantHistoryMenu({
 
   const treeNodes = useMemo(() => orderSessionsAsTree(sessions), [sessions])
 
+  useEffect(() => {
+    const writableIds = new Set(sessions.filter(item => item.recovery === undefined || item.recovery.status === 'ready').map(item => item.sessionId))
+    setEditingSessionId(current => current !== null && !writableIds.has(current) ? null : current)
+    setConfirmDeleteId(current => current !== null && !writableIds.has(current) ? null : current)
+  }, [sessions])
+
   const handleOpenChange = (nextOpen: boolean) => {
     setOpen(nextOpen)
     if (!nextOpen) {
@@ -281,8 +287,9 @@ export function AssistantHistoryMenu({
           <div className="cm-assistant-scroll flex max-h-72 flex-col gap-1 overflow-y-auto pr-0.5">
             {treeNodes.map(({ session: item, depth }) => {
               const isSelected = item.sessionId === selectedSessionId
-              const isEditing = editingSessionId === item.sessionId
-              const isConfirmingDelete = confirmDeleteId === item.sessionId
+              const canWrite = item.recovery === undefined || item.recovery.status === 'ready'
+              const isEditing = canWrite && editingSessionId === item.sessionId
+              const isConfirmingDelete = canWrite && confirmDeleteId === item.sessionId
 
               if (isEditing) {
                 return (
@@ -434,48 +441,52 @@ export function AssistantHistoryMenu({
                         <DownloadIcon aria-hidden="true" />
                       </Button>
                     ) : null}
-                    <Button
-                      aria-label={zh ? `重命名会话：${item.title}` : `Rename session: ${item.title}`}
-                      onClick={() => {
-                        setConfirmDeleteId(null)
-                        setRenameDraft(item.title)
-                        setEditingSessionId(item.sessionId)
-                      }}
-                      size="icon-xs"
-                      title={zh ? '重命名' : 'Rename'}
-                      type="button"
-                      variant="ghost"
-                    >
-                      <PencilIcon aria-hidden="true" />
-                    </Button>
-                    <Button
-                      aria-label={zh ? `分支会话：${item.title}` : `Fork session: ${item.title}`}
-                      disabled={item.status === 'running' || item.messageCount === 0 || forkPending}
-                      onClick={() => {
-                        onForkSession(item.sessionId)
-                        setOpen(false)
-                      }}
-                      size="icon-xs"
-                      title={zh ? '创建分支' : 'Fork'}
-                      type="button"
-                      variant="ghost"
-                    >
-                      <GitForkIcon aria-hidden="true" />
-                    </Button>
-                    <Button
-                      aria-label={zh ? `删除会话：${item.title}` : `Delete session: ${item.title}`}
-                      disabled={deletePending}
-                      onClick={() => {
-                        setEditingSessionId(null)
-                        setConfirmDeleteId(item.sessionId)
-                      }}
-                      size="icon-xs"
-                      title={zh ? '删除' : 'Delete'}
-                      type="button"
-                      variant="ghost"
-                    >
-                      <Trash2Icon aria-hidden="true" />
-                    </Button>
+                    {canWrite ? (
+                      <>
+                        <Button
+                          aria-label={zh ? `重命名会话：${item.title}` : `Rename session: ${item.title}`}
+                          onClick={() => {
+                            setConfirmDeleteId(null)
+                            setRenameDraft(item.title)
+                            setEditingSessionId(item.sessionId)
+                          }}
+                          size="icon-xs"
+                          title={zh ? '重命名' : 'Rename'}
+                          type="button"
+                          variant="ghost"
+                        >
+                          <PencilIcon aria-hidden="true" />
+                        </Button>
+                        <Button
+                          aria-label={zh ? `分支会话：${item.title}` : `Fork session: ${item.title}`}
+                          disabled={item.status === 'running' || item.messageCount === 0 || forkPending}
+                          onClick={() => {
+                            onForkSession(item.sessionId)
+                            setOpen(false)
+                          }}
+                          size="icon-xs"
+                          title={zh ? '创建分支' : 'Fork'}
+                          type="button"
+                          variant="ghost"
+                        >
+                          <GitForkIcon aria-hidden="true" />
+                        </Button>
+                        <Button
+                          aria-label={zh ? `删除会话：${item.title}` : `Delete session: ${item.title}`}
+                          disabled={deletePending}
+                          onClick={() => {
+                            setEditingSessionId(null)
+                            setConfirmDeleteId(item.sessionId)
+                          }}
+                          size="icon-xs"
+                          title={zh ? '删除' : 'Delete'}
+                          type="button"
+                          variant="ghost"
+                        >
+                          <Trash2Icon aria-hidden="true" />
+                        </Button>
+                      </>
+                    ) : null}
                   </div>
                 </div>
               )

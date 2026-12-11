@@ -434,6 +434,10 @@ export class IdentityService implements IdentityPort {
     this.#delegatedSessionVerifier = verifier ?? this.#defaultDelegatedSessionVerifier
   }
 
+  hasStoredAssistantBinding(input: Parameters<IdentityRepository['hasStoredAssistantBinding']>[0]): boolean {
+    return this.#repository.hasStoredAssistantBinding(input)
+  }
+
   verifyDelegatedSession(input: {
     readonly actorId: string
     readonly delegatedSessionId: string

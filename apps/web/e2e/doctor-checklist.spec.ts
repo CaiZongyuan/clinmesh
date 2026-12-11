@@ -69,15 +69,15 @@ test('医生卡片工作台在三档容器宽度保留患者、七项清单与�
   await page.getByLabel('账户密码').fill(browserApp.password)
   await page.getByRole('button', { name: '登录', exact: true }).click()
   const banner = page.getByRole('region', { name: '当前患者' })
-  const completionSection = banner.getByRole('region', { name: '完诊清单' })
+  const completionSection = page.getByRole('region', { name: '完诊清单', exact: true })
 
   await expect(page.getByRole('region', { name: '当前操作', exact: true }).getByRole('button', { name: '完诊 2/7', exact: true })).toBeVisible()
   await expect(banner.getByText(/体温 .+℃ · 脉搏 /)).toBeVisible()
-  await banner.getByRole('button', { name: '完诊清单 2/7', exact: true }).click()
+  await page.getByRole('region', { name: '当前操作', exact: true }).getByRole('button', { name: '完诊 2/7', exact: true }).click()
   for (const label of ['主诊断确认', '门诊病历签署', '必需报告查阅', '用药结论记录', '待提交草稿处理', '处置方案', '随访安排']) {
     await expect(completionSection.getByText(label, { exact: true })).toBeVisible()
   }
-  await banner.getByRole('button', { name: '完诊清单 2/7', exact: true }).click()
+  await page.getByRole('region', { name: '完诊操作', exact: true }).getByRole('button', { name: '返回', exact: true }).click()
   await expect(page.getByRole('complementary', { name: '诊疗建议' })).toHaveCount(0)
   const workspace = page.locator('[data-workspace-id="outpatient-doctor"]')
   const queue = page.getByRole('complementary', { name: '候诊队列', exact: true })
@@ -97,7 +97,8 @@ test('医生卡片工作台在三档容器宽度保留患者、七项清单与�
     if (!await record.isVisible()) { await page.getByRole('button', { name: '更多', exact: true }).click(); await page.getByRole('menuitem').filter({ has: page.getByText('病历记录', { exact: true }) }).click() }
     await record.click()
     await expect(record).toHaveAttribute('aria-selected', 'true')
-    await expect(banner.getByRole('button', { name: '完诊清单 2/7', exact: true })).toBeVisible()
+    await expect(banner.getByRole('button', { name: /完诊清单/ })).toHaveCount(0)
+    await expect(page.getByRole('region', { name: '当前操作', exact: true }).getByRole('button', { name: '完诊 2/7', exact: true })).toBeVisible()
     for (const colorScheme of ['light', 'dark'] as const) {
       await page.emulateMedia({ colorScheme })
       await expect.poll(() => page.locator('.clinmesh-web-root').evaluate(element => element.classList.contains('dark'))).toBe(colorScheme === 'dark')
@@ -112,8 +113,8 @@ test('医生卡片工作台在三档容器宽度保留患者、七项清单与�
   await page.getByRole('button', { name: '展开队列', exact: true }).click()
   await page.getByRole('button', { name: '选择病例 布局测试乙', exact: true }).click()
   await expect(banner.getByRole('heading', { name: '布局测试乙' })).toBeVisible()
-  await banner.getByRole('button', { name: '完诊清单 3/7', exact: true }).click()
-  await expect(completionSection.getByText('主诊断已确认', { exact: true })).toBeVisible()
+  await page.getByRole('region', { name: '当前操作', exact: true }).getByRole('button', { name: '完诊 3/7', exact: true }).click()
+  await expect(completionSection.getByText('主诊断确认', { exact: true })).toBeVisible()
   await page.goto(`${browserApp.origin}/settings`)
   await page.getByRole('button', { name: '大', exact: true }).click()
   await expect(page.locator('.clinmesh-web-root')).toHaveAttribute('data-font-size', 'large')
@@ -196,7 +197,7 @@ test('queue tabs retain complete English labels within the queue card', async ({
   expect(geo.maxTriggerBottom).toBeLessThanOrEqual(geo.listBottom + 0.5)
   for (const label of ['In care', 'Waiting', 'Completed']) {
     const tab = aside.getByRole('tab', { name: label, exact: true })
-    await expect(tab).toContainText(/\d/)
-    await expect(tab).toHaveAccessibleDescription(/\d+ cases?/)
+    await expect(tab).toHaveText(label)
+    await expect(tab).toHaveAccessibleDescription('')
   }
 })

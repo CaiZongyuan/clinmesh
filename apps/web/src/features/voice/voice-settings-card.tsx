@@ -1,5 +1,5 @@
 import type { SessionContext } from '@clinmesh/contracts/his'
-import { CURATED_SAMBERT_VOICES, type SambertVoiceId } from '@clinmesh/contracts/voice'
+import type { VoiceId } from '@clinmesh/contracts/voice'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
@@ -135,6 +135,9 @@ export function VoiceSettingsCard({
     locale,
     resetKey: 'voice-settings-test',
     policyDisabled,
+    browserFallbackAllowed: config.browserFallbackAllowed,
+    voices: config.voices,
+    ttsOptions: config.ttsOptions,
   })
 
   if (moduleDisabled) return null
@@ -142,9 +145,11 @@ export function VoiceSettingsCard({
   const voiceItems = [
     {
       value: 'auto',
-      label: zh ? '自动按患者性别与年龄匹配（推荐）' : 'Auto-match patient gender & age (Recommended)',
+      label: config.ttsOptions.includes('patient-demographics')
+        ? (zh ? '自动按患者性别与年龄匹配（推荐）' : 'Auto-match patient gender & age (Recommended)')
+        : (zh ? '使用服务默认音色' : 'Use service default voice'),
     },
-    ...CURATED_SAMBERT_VOICES.map(item => ({
+    ...config.voices.map(item => ({
       value: item.id,
       label: zh ? item.nameZh : item.nameEn,
     })),
@@ -154,31 +159,29 @@ export function VoiceSettingsCard({
     ? '您好医生，我是合成患者，语音合成与实时转写已就绪。'
     : 'Hello doctor, synthetic patient speech synthesis and realtime dictation are ready.'
 
-  const hasStoredVoiceCredential = voiceCredential?.configured === true || config.storedCredentialConfigured === true
-
   return (
     <WorkspaceCard
       title={(
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="flex items-center gap-1.5" id="settings-voice-heading">
             <MicIcon aria-hidden="true" className="size-4" />
-            <span>{zh ? '语音交互（阿里云百炼 STT / TTS 与浏览器回退）' : 'Voice (Bailian STT / TTS & Browser Fallback)'}</span>
+            <span>{zh ? '语音交互（识别、合成与浏览器回退）' : 'Voice (Recognition, Playback & Browser Fallback)'}</span>
           </h2>
           {policyDisabled ? (
             <Badge data-testid="voice-policy-disabled-badge" variant="destructive">
               <LockIcon aria-hidden="true" className="size-3" />
               {zh ? '已被部署策略关闭' : 'Closed by deployment policy'}
             </Badge>
-          ) : config.bailianConfigured ? (
+          ) : config.sttAvailable || config.ttsAvailable ? (
             <Badge variant="secondary">
               <ShieldCheckIcon aria-hidden="true" className="size-3" />
-              {hasStoredVoiceCredential
-                ? (zh ? '百炼服务端加密凭据已就绪（Paraformer + Sambert）' : 'Bailian server credential ready')
-                : (zh ? '百炼服务端已就绪（Paraformer + Sambert）' : 'Bailian server ready')}
+              {zh ? `服务端能力：识别${config.sttAvailable ? '可用' : '不可用'} · 合成${config.ttsAvailable ? '可用' : '不可用'}` : `Server capabilities: STT ${config.sttAvailable} · TTS ${config.ttsAvailable}`}
             </Badge>
           ) : (
             <Badge variant="outline">
-              {zh ? '浏览器内置 Web Speech 回退' : 'Browser Web Speech fallback'}
+              {config.browserFallbackAllowed
+                ? (zh ? '浏览器内置 Web Speech 回退' : 'Browser Web Speech fallback')
+                : (zh ? '语音能力尚不可用' : 'Voice capability unavailable')}
             </Badge>
           )}
         </div>
@@ -193,6 +196,15 @@ export function VoiceSettingsCard({
               {zh
                 ? '当前部署策略已关闭云语音（阿里云百炼）与浏览器内置语音识别（SpeechRecognition / speechSynthesis）。如需开启，请由管理员前往「设置 → 模块装配与分层数据包 → 部署策略」调整。'
                 : 'Cloud voice (Bailian) and browser speech recognition are closed by deployment policy. Ask an administrator to update Deployment Policy if needed.'}
+            </AlertDescription>
+          </Alert>
+        ) : null}
+
+        {!config.browserFallbackAllowed && (config.sttAvailable || config.ttsAvailable) ? (
+          <Alert data-testid="voice-browser-fallback-disabled">
+            <LockIcon aria-hidden="true" />
+            <AlertDescription className="text-xs">
+              {zh ? '浏览器语音回退已关闭；识别与播放仅使用当前可用的服务端能力。' : 'Browser voice fallback is closed; recognition and playback use available server capabilities.'}
             </AlertDescription>
           </Alert>
         ) : null}
@@ -253,7 +265,7 @@ export function VoiceSettingsCard({
                 className="min-w-[14rem] flex-1"
                 data-agent-hidden=""
                 data-agent-secret=""
-                disabled={policyDisabled || !byokAllowed || saveKeyMutation.isPending}
+                disabled={!config.browserFallbackAllowed || !byokAllowed || saveKeyMutation.isPending}
                 id="voice-bailian-token-input"
                 onChange={(event) => {
                   setTokenDraft(event.currentTarget.value)
@@ -274,7 +286,7 @@ export function VoiceSettingsCard({
                   : (zh ? '显示百炼 API Key' : 'Show Bailian API key')}
                 aria-pressed={showToken}
                 data-agent-hidden=""
-                disabled={policyDisabled || !byokAllowed}
+                disabled={!config.browserFallbackAllowed || !byokAllowed}
                 onClick={() => setShowToken(prev => !prev)}
                 size="icon"
                 type="button"
@@ -286,7 +298,7 @@ export function VoiceSettingsCard({
                 data-agent-confirm={zh ? '确认将百炼语音 API Key 加密保存到服务端' : 'Confirm encrypting and saving Bailian voice API key to server'}
                 data-agent-hidden=""
                 data-testid="voice-save-credential-btn"
-                disabled={policyDisabled || !byokAllowed || tokenDraft.trim().length === 0 || saveKeyMutation.isPending}
+                disabled={!config.browserFallbackAllowed || !byokAllowed || tokenDraft.trim().length === 0 || saveKeyMutation.isPending}
                 onClick={() => saveKeyMutation.mutate()}
                 size="sm"
                 type="button"
@@ -329,14 +341,27 @@ export function VoiceSettingsCard({
           ) : null}
 
           <Field>
-            <FieldLabel htmlFor="voice-bailian-workspace-input">
-              {zh ? '百炼业务空间 ID（可选，X-DashScope-WorkSpace）' : 'Bailian Workspace ID (Optional)'}
-            </FieldLabel>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <FieldLabel htmlFor="voice-bailian-workspace-input">
+                {zh ? '百炼业务空间 ID（可选，X-DashScope-WorkSpace）' : 'Bailian Workspace ID (Optional)'}
+              </FieldLabel>
+              {settings.workspace.length > 0 ? (
+                <Button
+                  onClick={() => updateVoiceSettings(current => ({ ...current, workspace: '' }))}
+                  size="sm"
+                  type="button"
+                  variant="ghost"
+                >
+                  <Trash2Icon aria-hidden="true" className="size-3.5" />
+                  {zh ? '清除本地业务空间' : 'Clear local workspace'}
+                </Button>
+              ) : null}
+            </div>
             <Input
               autoCapitalize="none"
               autoComplete="off"
               autoCorrect="off"
-              disabled={policyDisabled}
+              disabled={!config.browserFallbackAllowed || !byokAllowed}
               id="voice-bailian-workspace-input"
               onChange={(event) => {
                 const nextValue = event.currentTarget.value
@@ -354,7 +379,7 @@ export function VoiceSettingsCard({
                 {zh ? '患者合成音色' : 'Patient TTS Voice'}
               </FieldLabel>
               <WorkspaceSelect
-                disabled={policyDisabled}
+                disabled={policyDisabled || config.ttsProvider !== 'server'}
                 id="voice-preferred-speaker-select"
                 items={voiceItems}
                 onValueChange={(value) => {
@@ -365,7 +390,7 @@ export function VoiceSettingsCard({
                     }))
                   }
                 }}
-                value={settings.preferredVoice}
+                value={config.voices.some(voice => voice.id === settings.preferredVoice) ? settings.preferredVoice : 'auto'}
               />
             </Field>
 
@@ -374,7 +399,7 @@ export function VoiceSettingsCard({
                 {zh ? '朗读语速' : 'Speech Rate'}
               </FieldLabel>
               <WorkspaceSelect
-                disabled={policyDisabled}
+                disabled={policyDisabled || (config.ttsProvider === 'server' && !config.ttsOptions.includes('rate'))}
                 id="voice-speech-rate-select"
                 items={SPEECH_RATE_OPTIONS.map(item => ({
                   value: item.value,
@@ -386,8 +411,11 @@ export function VoiceSettingsCard({
                     updateVoiceSettings(current => ({ ...current, speechRate: parsed }))
                   }
                 }}
-                value={String(settings.speechRate)}
+                value={config.ttsProvider === 'server' && !config.ttsOptions.includes('rate') ? '1' : String(settings.speechRate)}
               />
+              {config.ttsProvider === 'server' && !config.ttsOptions.includes('rate') ? (
+                <FieldDescription>{zh ? '当前合成服务使用默认语速，不支持调整。' : 'This speech service uses its default rate.'}</FieldDescription>
+              ) : null}
             </Field>
           </div>
         </FieldGroup>
@@ -395,10 +423,10 @@ export function VoiceSettingsCard({
         <div className="flex flex-wrap items-center gap-2">
           <Button
             data-testid="voice-test-tts-btn"
-            disabled={policyDisabled}
+            disabled={policyDisabled || config.ttsProvider === 'unavailable'}
             onClick={() => {
               void speech.toggleSpeak('voice-settings-sample', sampleText, {
-                voice: settings.preferredVoice === 'auto' ? undefined : settings.preferredVoice as SambertVoiceId,
+                voice: settings.preferredVoice === 'auto' ? undefined : settings.preferredVoice as VoiceId,
                 rate: settings.speechRate,
               })
             }}

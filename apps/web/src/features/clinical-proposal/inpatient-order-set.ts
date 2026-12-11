@@ -10,14 +10,27 @@ export async function applyInpatientOrderSet(controller: ClinicalChangesetContro
 } = {}) {
   const current = await controller.flushPendingEdits()
   const identity = (action: string, kind: unknown, itemId: unknown, surgeryId: unknown) => JSON.stringify([action, kind, itemId, surgeryId ?? ''])
-  const existing = new Set(current?.groups.filter(group => group.groupKind === 'inpatient-order' && ['draft', 'queued', 'executing', 'failed', 'ambiguous'].includes(group.status)).map(group => identity(group.orderAction ?? '', group.payload.kind ?? group.payload.investigationKind, group.payload.catalogItemId ?? group.payload.serviceId, group.payload.surgeryExecutionId)))
-  const edits: EditGroupInput[] = []
-  let reviewCount = 0, investigations = 0
+  const groups = current?.groups.filter(group => group.groupKind === 'inpatient-order' && ['draft', 'queued', 'executing', 'failed', 'ambiguous'].includes(group.status)) ?? []
+  const removed = new Set<string>(), edits: EditGroupInput[] = []
+  let reviewCount = 0, investigations = 0, addedCount = 0
+  for (const item of draft.items) {
+    const verified = item.disposition === 'needs-review' && options.reviewedKeys?.includes(item.key) === true
+    if (item.disposition !== 'excluded' && !(item.disposition === 'needs-review' && !verified)) continue
+    if (item.disposition === 'needs-review') reviewCount++
+    if (!item.matchedCatalogId) continue
+    const action = item.kind === 'medication' || item.kind === 'service' ? 'issue' : 'investigation-issue'
+    for (const group of groups) {
+      if (group.status !== 'draft' || removed.has(group.groupId)) continue
+      if (identity(group.orderAction ?? '', group.payload.kind ?? group.payload.investigationKind, group.payload.catalogItemId ?? group.payload.serviceId, group.payload.surgeryExecutionId) !== identity(action, item.kind, item.matchedCatalogId, options.surgeryExecutionId)) continue
+      edits.push({ groupId: group.groupId, groupKind: 'inpatient-order', orderAction: action, action: 'discard-group' })
+      removed.add(group.groupId)
+    }
+  }
+  const existing = new Set(groups.filter(group => !removed.has(group.groupId)).map(group => identity(group.orderAction ?? '', group.payload.kind ?? group.payload.investigationKind, group.payload.catalogItemId ?? group.payload.serviceId, group.payload.surgeryExecutionId)))
   for (const item of draft.items) {
     const candidate = item.candidate
-    const selected = options.selectedKeys ? options.selectedKeys.includes(item.key) && ['ready', 'needs-review'].includes(item.disposition)
-      : item.disposition === 'ready' || item.disposition === 'needs-review' && options.reviewedKeys?.includes(item.key) === true
-    if (item.disposition === 'needs-review' && !selected) reviewCount++
+    const verified = item.disposition === 'needs-review' && options.reviewedKeys?.includes(item.key) === true
+    const selected = options.reviewedKeys ? verified : item.disposition === 'ready' && (!options.selectedKeys || options.selectedKeys.includes(item.key))
     if (!selected || !candidate) continue
     let values: Record<string, unknown>, action: 'issue' | 'investigation-issue'
     if (candidate.kind === 'medication' && candidate.inpatient) {
@@ -34,8 +47,9 @@ export async function applyInpatientOrderSet(controller: ClinicalChangesetContro
     if (existing.has(key)) continue
     existing.add(key)
     edits.push(inpatientGroupEdit({ groupId: crypto.randomUUID(), groupKind: 'inpatient-order', orderAction: action }, { ...values, ...(options.surgeryExecutionId ? { surgeryExecutionId: options.surgeryExecutionId } : {}) }))
+    addedCount++
     if (action === 'investigation-issue') investigations++
   }
-  for (let index = 0; index < edits.length; index += 16) await controller.enqueueEdit(edits.slice(index, index + 16))
-  return { addedCount: edits.length, reviewCount, investigations }
+  for (let index = 0; index < edits.length; index += 16) await controller.enqueueEdit(edits.slice(index, index + 16), { expectedRev: controller.readCachedChangeset()?.rev ?? 0 })
+  return { addedCount, reviewCount, investigations, removedCount: removed.size }
 }

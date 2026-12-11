@@ -3,6 +3,9 @@ import {
   clinicalFactCategorySchema,
   clinicalFactInstitutionScopeSchema,
   clinicalFactItemCodeSchema,
+  clinicalFactMedicationExposureSchema,
+  clinicalFactNormalizedQuantitySchema,
+  clinicalFactSourceContextSchema,
   clinicalFactSpecimenOrSiteSchema,
   clinicalFactValueSchema,
 } from './clinical-fact-ledger.ts'
@@ -21,6 +24,9 @@ const dt = z.iso.datetime({ offset: true })
  */
 export const scorableFactSchema = z.object({
   abnormal: z.boolean().nullable().optional(),
+  medicationExposure: clinicalFactMedicationExposureSchema.optional(),
+  sourceStatus: nonEmptyText.optional(),
+  sourceContext: clinicalFactSourceContextSchema.optional(),
   category: clinicalFactCategorySchema,
   effectiveAt: dt.nullable(),
   eligibleForScoringAndRedLine: z.literal(true),
@@ -41,6 +47,7 @@ export const PLATFORM_OPERATOR_OUTPUT_KINDS = [
   'quantity',
   'classification',
   'trend',
+  'comparison',
   'lesion-correspondence',
 ] as const
 export const platformOperatorOutputKindSchema = z.enum(PLATFORM_OPERATOR_OUTPUT_KINDS)
@@ -187,6 +194,30 @@ export type PlatformOperatorSubjectSex = z.infer<typeof platformOperatorSubjectS
 export const platformOperatorSubjectSchema = z.object({
   ageYears: z.number().int().min(0).max(150).nullable(),
   sex: platformOperatorSubjectSexSchema,
+  clinicalHistory: z.object({
+    ckdLt30Chronicity: z.enum(['confirmed', 'excluded']).optional(),
+    ckdLt60Chronicity: z.enum(['confirmed', 'excluded']).optional(),
+    cadOnsetAgeYears: z.number().int().min(0).max(150).optional(),
+    severeAscvdEventCount: z.number().int().nonnegative().optional(),
+  }).strict().optional(),
+  presentation: z.object({
+    encounterId: z.string().min(1),
+    kind: z.enum(['inpatient', 'outpatient']),
+    startedAt: dt.nullable(),
+    admissionAt: dt.nullable(),
+    ageYears: z.number().int().min(0).max(150).nullable(),
+    earliestSurgeryAt: dt.nullable(),
+    earliestMedicationAt: dt.nullable(),
+    admissionHeartRateBpm: z.number().finite().nullable().optional(),
+    admissionSystolicBpMmHg: z.number().finite().nullable().optional(),
+    baselineWeightKg: z.number().finite().nullable().optional(),
+    admissionSerumCreatinine: clinicalFactNormalizedQuantitySchema.nullable().optional(),
+    baselineSerumCreatinine: clinicalFactNormalizedQuantitySchema.nullable().optional(),
+    baselineHemoglobin: clinicalFactNormalizedQuantitySchema.nullable().optional(),
+    baselineWbc: clinicalFactNormalizedQuantitySchema.nullable().optional(),
+    elevatedCardiacBiomarker: z.boolean().nullable().optional(),
+    pciDaptIndication: z.boolean().optional(),
+  }).strict().optional(),
 }).strict()
 export type PlatformOperatorSubject = z.infer<typeof platformOperatorSubjectSchema>
 
@@ -263,6 +294,54 @@ export const platformOperatorTrendResultSchema = z.object({
 }).strict()
 export type PlatformOperatorTrendResult = z.infer<typeof platformOperatorTrendResultSchema>
 
+const comparisonMeasurementSchema = z.object({
+  factId: z.string().trim().min(1).max(512),
+  measuredAt: dt,
+  value: z.number().finite(),
+}).strict()
+
+export const platformOperatorComparisonResultSchema = z.object({
+  baseline: comparisonMeasurementSchema,
+  delta: z.number().finite(),
+  itemCode: boundedCode,
+  kind: z.literal('comparison'),
+  latest: comparisonMeasurementSchema,
+  unit: z.string().trim().min(1).max(64),
+}).strict().superRefine((result, ctx) => {
+  if (result.baseline.factId === result.latest.factId || Math.abs(result.latest.value - result.baseline.value - result.delta) > 0.000001) {
+    ctx.addIssue({ code: 'custom', message: 'Comparison requires distinct facts and a delta matching latest minus baseline' })
+  }
+})
+export type PlatformOperatorComparisonResult = z.infer<typeof platformOperatorComparisonResultSchema>
+
+export const diseasePackComparisonDeclarationSchema = z.object({
+  id: diseasePackSlugSchema,
+  itemCode: boundedCode,
+  labelZh: z.string().trim().min(1).max(256),
+  operatorRef: z.object({ id: diseasePackSlugSchema, version: z.number().int().positive() }).strict(),
+}).strict()
+export type DiseasePackComparisonDeclaration = z.infer<typeof diseasePackComparisonDeclarationSchema>
+
+export const operatorFactVersionRefSchema = z.object({
+  factId: z.string().trim().min(1).max(512),
+  itemCode: boundedCode.optional(),
+  recordId: z.string().trim().min(1).max(512),
+  recordType: boundedCode,
+  recordVersion: boundedCode,
+}).strict()
+
+export const diseasePackComparisonResultSchema = z.object({
+  basedOnFactVersions: z.array(operatorFactVersionRefSchema).length(2),
+  contentHash: diseasePackSha256Schema,
+  declarationId: diseasePackSlugSchema,
+  operatorId: diseasePackSlugSchema,
+  operatorVersion: z.number().int().positive(),
+  packId: diseasePackSlugSchema,
+  packVersion: z.string().trim().min(1).max(64),
+  result: platformOperatorComparisonResultSchema,
+}).strict()
+export type DiseasePackComparisonResult = z.infer<typeof diseasePackComparisonResultSchema>
+
 export const lesionCorrespondenceRelationSchema = z.enum(['same', 'different', 'uncertain'])
 export type LesionCorrespondenceRelation = z.infer<typeof lesionCorrespondenceRelationSchema>
 
@@ -293,6 +372,7 @@ export const platformOperatorResultSchema = z.discriminatedUnion('kind', [
   platformOperatorQuantityResultSchema,
   platformOperatorClassificationResultSchema,
   platformOperatorTrendResultSchema,
+  platformOperatorComparisonResultSchema,
   platformOperatorLesionCorrespondenceResultSchema,
   platformOperatorUnavailableResultSchema,
 ])

@@ -5,9 +5,12 @@
 ## 运行筛选、并发与性能门禁
 
 - **Vitest 定向命令**：单跑文件统一用 `pnpm --filter <package> exec vitest run <file> [-t <pattern>]` 并核对 `Test Files` 数量——`pnpm --filter <pkg> test -- <file>` 会保留额外 `--` 跑整包，根级裸跑 `npx vitest run apps/server/tests/...` 会套用根默认 `5s` 超时使 `apps/server` 的 `15s` 配置失效。共享重型夹具放入局部 `beforeAll`/`beforeEach`（配 `afterAll`/`afterEach` 释放），每个 `it` 只测单一行为；交互最重的单测触及 `5s` 边界时按文件内先例局部标 `15_000`，不全局放宽默认时限。
-- **多任务并发争用与缓存隔离**：本地多 worktree 共用 CPU/内存，重检查可用仓库外 `flock` 串行化；小内存宿主跑 `@clinmesh/web` jsdom 可传 `--maxWorkers=4`，全局限流若设 `TURBO_ENV_MODE=loose VITEST_MAX_WORKERS=1` 须注意与默认 `strict` 缓存隔离，且报告中如实注明受限并发。长检查运行期间禁止中途改源码，中断 Turbo 串行链须按整棵进程树停止。
+- **多任务并发争用与缓存隔离**：本地多 worktree 共用 CPU/内存；编排宿主上的全量 Vitest、typecheck、build 等重内存命令必须通过 `/home/jh1/cm-orch/bin/heavy.sh <命令...>` 获取全局串行锁，并显式限制适用的工具并发（Vitest `--maxWorkers=4`、Turbo `--concurrency=2`，独立 tsc 串行），避免并行重任务耗尽内存；定向测试不受包装要求限制。被强制终止后先检查 Git 状态与实际日志，只补未完成的检查，复用仍有效的全量证据。小内存宿主跑 `@clinmesh/web` jsdom 可传 `--maxWorkers=4`，全局限流若设 `TURBO_ENV_MODE=loose VITEST_MAX_WORKERS=1` 须注意与默认 `strict` 缓存隔离，且报告中如实注明受限并发。长检查运行期间禁止中途改源码，中断 Turbo 串行链须按整棵进程树停止。
 - **Tailwind 扫描范围与浏览器并发**：Web 样式与字号／主题合同以仓库根扫描 Tailwind 候选，修改 Markdown 中类名文本也可能改变生成 CSS。重型浏览器合同并发超时而单例正常时，可沿用 `test.describe.configure({ mode: 'default' })` 串行同文件用例并保留全部隔离与断言；先前文件若触发生产 Vite build 污染 `NODE_ENV`，检查 Better Auth 是否在复用 worker 中开启了生产注册限流。
 - **`perf:ci` 与集合判重陷阱**：`perf:ci` 在临时 SQLite 上运行固定合成门禁（约 13 秒，无需压测许可），统计主文件 + WAL + SHM 总增长——短事务更新多列优先建单个复合索引而非多个单列索引；新增每 Epoch 基线数据（如新 Hospital Service）时同步更新 `apps/server/performance-baselines.json`。Zod `superRefine` 校验可选字段不重复时先 `filter` 非空项再进 `Set`，严禁用 `x.field ?? ''` 把多项缺值全部判为重复。
+
+- **SQLite 文件保真与建库成本**：数 MB 数据库 Buffer 的 `toEqual` 会枚举数百万字节属性；来源不变改用 `Buffer.equals` 保留全量逐字节断言。灾备场景可复制已关闭并 checkpoint 的双库、配对标记和完整备份模板，涉及备份前修改时重新备份；首次模板构建计入用例，不能缓存验证结果，取舍见[慢测试执行成本](../decisions/implemented/testing/2026-12-10-slow-test-execution-cost.md)。
+- **受控病历输入与查询通知**：保存成功不代表 Query observer 已渲染新修订；过早清除本地输入会回显旧 payload 并打断连续键入。用真实控制器暂停通知调度重现窗口，验证完整输入、通知到达时较新输入不丢失及之后服务端更新仍能回显；接线测试等待字段就绪后可用 `user.paste` 输入全文。
 
 ## 私稿、持久写意图与跨页状态
 

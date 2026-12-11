@@ -361,9 +361,12 @@ describe('Step 3 Models settings and Claude-style Clinician Assistant UI + Conte
         return Response.json({
           sttProvider: 'web-speech',
           ttsProvider: 'web-speech',
-          bailianConfigured: false,
+          sttAvailable: false,
+          ttsAvailable: false,
+          browserFallbackAllowed: true,
+          ttsOptions: [],
           serverTokenConfigured: false,
-          defaultVoice: 'sambert-zhixiao-v1',
+          defaultVoice: null,
           sampleRate: 16000,
           voices: [],
         })

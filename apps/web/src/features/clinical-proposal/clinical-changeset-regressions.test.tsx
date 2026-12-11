@@ -1,0 +1,153 @@
+// @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
+import { Button } from '@clinmesh/ui/components/button'
+import { ClinicalDocumentPage, type ClinicalDocumentPageActions } from '../outpatient/clinical-document-page.tsx'
+import type { DoctorCaseDetail } from '@clinmesh/contracts/his'
+import { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
+import type { ReactNode } from 'react'
+import { afterEach, expect, it, vi } from 'vitest'
+import { createMockChangesetGroup, createMockChangesetRouter, structuredClinicalDocument } from '../../shell/role-workspaces.fixture.ts'
+import { useClinicalChangeset } from './use-clinical-changeset.ts'
+
+const clients: QueryClient[] = []
+afterEach(() => {
+  cleanup()
+  clients.splice(0).forEach(client => client.clear())
+  vi.unstubAllGlobals()
+})
+
+function setup() {
+  const router = createMockChangesetRouter({ initialBySubject: {
+    'case-conflict': [createMockChangesetGroup({ groupKind: 'clinical-note', payload: { presentIllness: '原病历' } })],
+  } })
+  let fail = false
+  const writes: string[] = []
+  const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), 'http://localhost')
+    if (init?.method === 'POST') {
+      writes.push(url.pathname)
+      if (fail) return Response.json({ error: { code: 'CHANGESET_REV_CONFLICT', message: '病历已由其他医生修改，请核对后重试' } }, { status: 409 })
+    }
+    return await router.handle(url, init) ?? Response.json({ items: [], total: 0 })
+  })
+  vi.stubGlobal('fetch', fetch)
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  clients.push(client)
+  const hook = renderHook(() => useClinicalChangeset({ subjectKind: 'outpatient', subjectId: 'case-conflict', enabled: true, pollIntervalMs: 60_000 }), {
+    wrapper: ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+  })
+  return { ...hook, router, writes, setFailure: (value: boolean) => { fail = value } }
+}
+
+it.each(['edit', 'adopt', 'dismiss'] as const)('修订冲突后重新读取但不自动重放 %s，保留其他医生内容', async (action) => {
+  const state = setup()
+  await waitFor(() => expect(state.result.current.changeset?.rev).toBe(1))
+  const initial = state.router.getChangeset('case-conflict')!
+  state.router.setChangeset('case-conflict', { ...initial, rev: 2, groups: initial.groups.map(group => ({ ...group, payload: { presentIllness: '另一位医生的新内容' } })) })
+  state.setFailure(true)
+  await act(async () => {
+    const controller = state.result.current
+    const promise = action === 'edit'
+      ? controller.enqueueEdit([{ groupKind: 'clinical-note', action: 'patch', operations: [{ kind: 'set', fieldPath: 'clinicalNote.presentIllness', value: '本地未保存内容' }] }])
+      : action === 'adopt'
+        ? controller.adoptMutation.mutateAsync({ scope: 'section', groupId: initial.groups[0]!.groupId })
+        : controller.dismissMutation.mutateAsync({ mode: 'turn', turnId: 'turn-1' })
+    await expect(promise).rejects.toMatchObject({ code: 'CHANGESET_REV_CONFLICT' })
+  })
+  expect(state.writes).toHaveLength(1)
+  await waitFor(() => expect(state.result.current.changeset?.groups[0]?.payload.presentIllness).toBe('另一位医生的新内容'))
+})
+
+it('保存失败必须阻断 flush、签批预演及执行；显式重试成功后才恢复', async () => {
+  const state = setup()
+  await waitFor(() => expect(state.result.current.changeset?.rev).toBe(1))
+  const edits = [{ groupKind: 'clinical-note' as const, action: 'patch' as const, operations: [{ kind: 'set' as const, fieldPath: 'clinicalNote.presentIllness', value: '待保存内容' }] }]
+  state.setFailure(true)
+  await act(async () => {
+    await expect(state.result.current.enqueueEdit(edits)).rejects.toBeDefined()
+    await expect(state.result.current.flushPendingEdits()).rejects.toBeDefined()
+    await expect(state.result.current.previewSignMutation.mutateAsync({ selectedGroupIds: ['grp-clinical-note-default-1'] })).rejects.toBeDefined()
+    await expect(state.result.current.signMutation.mutateAsync({ expectedRev: 1, selectedGroupIds: ['grp-clinical-note-default-1'], previewDigest: 'a'.repeat(64), expectedVersions: {} })).rejects.toBeDefined()
+  })
+  expect(state.writes.some(path => path.endsWith('/preview-sign'))).toBe(false)
+  expect(state.writes.some(path => path.endsWith('/sign'))).toBe(false)
+  state.setFailure(false)
+  await act(async () => { await state.result.current.enqueueEdit(edits) })
+  await expect(state.result.current.flushPendingEdits()).resolves.toMatchObject({ rev: 2 })
+})
+
+it('切换病例后迟到保存只更新原病例队列，不污染当前病例的修订号', async () => {
+  let releaseFirst: () => void = () => { throw new Error('首病例请求尚未挂起') }
+  const held = new Promise<void>(resolve => { releaseFirst = resolve })
+  const router = createMockChangesetRouter({ initialBySubject: { 'case-a': [createMockChangesetGroup({ groupKind: 'clinical-note', payload: { presentIllness: '原内容' } })] }, onEdit: async input => {
+    if (input.subjectId === 'case-a') await held
+    return undefined
+  } })
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => await router.handle(new URL(String(input), 'http://localhost'), init) ?? Response.json({ items: [], total: 0 })))
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  clients.push(client)
+  const hook = renderHook(({ subjectId }) => useClinicalChangeset({ subjectKind: 'outpatient', subjectId, enabled: true, pollIntervalMs: 60_000 }), {
+    initialProps: { subjectId: 'case-a' }, wrapper: ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+  })
+  await waitFor(() => expect(hook.result.current.changeset?.rev).toBe(1))
+  const edits = [{ groupKind: 'clinical-note' as const, action: 'patch' as const, operations: [{ kind: 'set' as const, fieldPath: 'clinicalNote.presentIllness', value: '新内容' }] }]
+  const first = hook.result.current.enqueueEdit(edits)
+  await waitFor(() => expect(router.editHistory).toHaveLength(1))
+  hook.rerender({ subjectId: 'case-b' })
+  await act(async () => { await hook.result.current.enqueueEdit(edits) })
+  await act(async () => { releaseFirst(); await first })
+  await act(async () => { await expect(hook.result.current.enqueueEdit(edits)).resolves.toMatchObject({ subjectId: 'case-b', rev: 2 }) })
+  expect(router.getChangeset('case-a')?.rev).toBe(2)
+  expect(router.getChangeset('case-b')?.rev).toBe(2)
+})
+
+it.each(['SAVE_FAILED', 'CHANGESET_REV_CONFLICT'])('真实病历页面在 %s 时保留输入并阻断预演，冲突必须核对后显式重试', async code => {
+  const subjectId = 'case-document-save'
+  const group = createMockChangesetGroup({ groupKind: 'clinical-note', payload: { presentIllness: '原病历' } })
+  const router = createMockChangesetRouter({ initialBySubject: { [subjectId]: [group] } })
+  let fail = true
+  let writes = 0
+  let previews = 0
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), 'http://localhost')
+    if (url.pathname.endsWith('/actions/edit')) {
+      writes += 1
+      if (fail) return Response.json({ error: { code, message: '保存失败，请核对后重试' } }, { status: code === 'SAVE_FAILED' ? 503 : 409 })
+    }
+    if (url.pathname.endsWith('/preview-sign')) previews += 1
+    return await router.handle(url, init) ?? Response.json({ items: [], total: 0 })
+  }))
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  clients.push(client)
+  const detail: DoctorCaseDetail = { registrationNumber: null, allergies: [], caseId: subjectId, encounter: { id: 'enc-document', status: 'in-progress', versionId: '1' }, patient: { id: 'pat-document', identifier: 'SYNTHETIC', name: '合成患者', synthetic: true, versionId: '1' }, presentation: null, priorFacts: [], status: 'first-visit', taskId: 'task-document', taskVersion: '1' }
+  const actions: ClinicalDocumentPageActions = {
+    prepareSign: { data: undefined, error: null, onReset: vi.fn(), onSubmit: vi.fn(), pending: false },
+    revise: { error: null, onSubmit: vi.fn(), pending: false, success: false }, sign: { error: null, onSubmit: vi.fn(), pending: false, success: false },
+  }
+  function Probe() {
+    const controller = useClinicalChangeset({ subjectKind: 'outpatient', subjectId, enabled: true, pollIntervalMs: 60_000 })
+    if (controller.changeset === null) return null
+    return <><ClinicalDocumentPage actions={actions} allowRevision detail={detail} changesetController={controller} elementId="document-save-regression" locale="zh-CN" messages={getWorkspaceMessages('zh-CN')} onDocumentChange={() => {}} workingDocument={structuredClinicalDocument} /><Button onClick={() => controller.previewSignMutation.mutate({ selectedGroupIds: [group.groupId] })}>预演签批测试入口</Button></>
+  }
+  render(<QueryClientProvider client={client}><Probe /></QueryClientProvider>)
+  const input = await screen.findByRole('textbox', { name: '现病史' })
+  fireEvent.change(input, { target: { value: '医生尚未保存的新病历' } })
+  fireEvent.blur(input)
+  await screen.findByRole('button', { name: code === 'SAVE_FAILED' ? '重试保存' : '核对后重试保存' })
+  expect(input).toHaveProperty('value', '医生尚未保存的新病历')
+  if (code === 'CHANGESET_REV_CONFLICT') {
+    fireEvent.blur(input)
+    expect(writes).toBe(1)
+    expect(screen.getByText('查看已保存内容')).toBeTruthy()
+  }
+  fireEvent.click(screen.getByRole('button', { name: '预演签批测试入口' }))
+  await waitFor(() => expect(screen.getByRole('button', { name: code === 'SAVE_FAILED' ? '重试保存' : '核对后重试保存' })).toHaveProperty('disabled', false))
+  expect(previews).toBe(0)
+  expect(input).toHaveProperty('value', '医生尚未保存的新病历')
+  fail = false
+  fireEvent.click(screen.getByRole('button', { name: code === 'SAVE_FAILED' ? '重试保存' : '核对后重试保存' }))
+  await waitFor(() => expect(router.getChangeset(subjectId)?.groups[0]?.payload.presentIllness).toBe('医生尚未保存的新病历'))
+  fireEvent.click(screen.getByRole('button', { name: '预演签批测试入口' }))
+  await waitFor(() => expect(previews).toBe(1))
+})

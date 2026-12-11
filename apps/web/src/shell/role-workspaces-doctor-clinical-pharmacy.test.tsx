@@ -480,9 +480,12 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     expect(within(patientBanner).getByRole('img', { name: '王晓明 患者' })).toBeTruthy()
     expect(screen.queryByRole('complementary', { name: '病例上下文' })).toBeNull()
     expect(screen.queryByRole('button', { name: '收起右侧边栏' })).toBeNull()
-    await user.click(await within(patientBanner).findByRole('button', { name: '完诊清单 2/7' }))
-    const stackCompletion = within(patientBanner).getByRole('region', { name: '完诊清单' })
-    expect(within(stackCompletion).getAllByRole('listitem')).toHaveLength(7)
+    expect(within(patientBanner).queryByRole('button', { name: /^完诊清单/ })).toBeNull()
+    await user.click(await screen.findByRole('button', { name: '完诊 2/7' }))
+    const stackCompletion = screen.getByRole('region', { name: '完诊清单' })
+    expect(within(stackCompletion).getAllByRole('listitem')).toHaveLength(5)
+    expect(within(stackCompletion).getByText('已完成 2 / 7 项')).toBeTruthy()
+    await user.click(within(screen.getByRole('region', { name: '完诊操作' })).getByRole('button', { name: '返回' }))
     await openRoleConsultationWindow(user)
     await user.type(screen.getByRole('textbox', { name: '向患者提问' }), questionText)
     await user.click(screen.getByRole('button', { name: '向患者提问' }))
@@ -510,6 +513,8 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     await user.click(screen.getByRole('button', { name: '选择病例 王晓明' }))
     await openRoleWorkspaceTab(user, '病历记录')
     const history = screen.getByLabelText('现病史') as HTMLTextAreaElement
+    const displayedExam = (screen.getByLabelText('体格检查') as HTMLTextAreaElement).value
+    expect(displayedExam.length).toBeGreaterThan(0)
     await user.clear(history)
     fireEvent.change(history, { target: { value: '患者三天前受凉后出现咳嗽、发热。' } })
     await user.click(screen.getByRole('button', { name: '选择病例 李静' }))
@@ -520,6 +525,13 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     expect(screen.queryByRole('button', { name: '保存病历草稿' })).toBeNull()
     expect(await screen.findByRole('button', { name: '签批 (1)' })).toBeTruthy()
     expect(screen.queryByText(/草稿版本|版本 \d/)).toBeNull()
+    await openRoleWorkspaceTab(user, '诊断')
+    await user.click(await screen.findByRole('button', { name: '签批 (1)' }))
+    await waitFor(() => expect(changesets.getChangeset('case-1')?.groups.find(group => group.groupKind === 'clinical-note')?.payload).toMatchObject({
+      chiefComplaint: '咳嗽、发热三天',
+      presentIllness: '患者三天前受凉后出现咳嗽、发热。',
+      physicalExamination: displayedExam,
+    }))
     const copyBeforeFailedRead = within(screen.getByRole('region', { name: '当前患者' })).getByRole('button', { name: /^复制门诊号/ })
     await user.click(screen.getByRole('button', { name: '选择病例 读取失败合成患者' }))
     expect(await screen.findByText('诊疗服务不可用')).toBeTruthy()
@@ -713,7 +725,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     expect(screen.getByRole('tab', { name: '处方', hidden: true })).toBeTruthy()
     expect(screen.getByRole('tab', { name: '检验检查', hidden: true })).toBeTruthy()
     const trigger = await screen.findByRole('button', { name: '完诊 7/7' })
-    // 完诊入口在底部操作栏，患者头部只保留完诊清单。
+    // 完诊入口与完整清单共用底部操作栏。
     expect(trigger.closest('[role="region"][aria-label="当前操作"]')).not.toBeNull()
     expect(within(screen.getByRole('region', { name: '当前患者' })).queryByRole('button', { name: /^完诊 \d/ })).toBeNull()
     await user.click(trigger)
@@ -723,7 +735,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
 
     expect(await screen.findByText('已完诊 · 病例只读')).toBeTruthy()
     expect(within(screen.getByRole('complementary', { name: '候诊队列' })).queryByRole('button', { name: /^选择病例 / })).toBeNull()
-    expect(within(screen.getByRole('complementary', { name: '候诊队列' })).getByRole('tab', { name: '在诊' }).textContent).toContain('0')
+    expect(within(screen.getByRole('complementary', { name: '候诊队列' })).getByRole('tab', { name: '在诊' }).textContent).toBe('在诊')
     expect(screen.queryByRole('button', { name: '向患者提问' })).toBeNull()
     expect(screen.queryByRole('button', { name: '提交病历修订' })).toBeNull()
     expect(screen.queryByRole('button', { name: '撤回处方' })).toBeNull()
@@ -731,7 +743,8 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     await openRoleWorkspaceTab(user, '处方')
     expect(screen.getByText('已确认无需用药')).toBeTruthy()
     await openRoleWorkspaceTab(user, '病历记录')
-    expect(screen.getByRole('heading', { name: '签署历史' })).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: '签署历史' })).toBeNull()
+    expect(screen.getByText(structuredClinicalDocument.historyOfPresentIllness)).toBeTruthy()
   })
 
   it('shows the server diagnosis primary validation error in the doctor workspace', async () => {
@@ -1655,6 +1668,8 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     await user.clear(retryAssessment)
     await user.type(retryAssessment, '复核并合并并发编辑后的最终评估。')
     fireEvent.blur(retryAssessment)
+    expect(changesets.getChangeset('case-1')?.groups.find(group => group.groupKind === 'clinical-note')?.payload.assessment).toBe(structuredClinicalDocument.assessment)
+    await user.click(await screen.findByRole('button', { name: '核对后重试保存' }))
     await waitFor(() => {
       const grp = changesets.getChangeset('case-1')?.groups.find(g => g.groupKind === 'clinical-note')
       expect(grp?.payload.assessment).toBe('复核并合并并发编辑后的最终评估。')
@@ -1662,8 +1677,11 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     await user.click(await screen.findByRole('button', { name: '签批 (1)' }))
     await user.click(await screen.findByRole('button', { name: '确认签批' }))
 
-    expect(await screen.findByRole('heading', { name: '签署历史' })).toBeTruthy()
-    expect(screen.getByText('第 1 次签署')).toBeTruthy()
+    expect(await screen.findByRole('heading', { name: '门诊病历已签署' })).toBeTruthy()
+    expect(screen.getByText('复核并合并并发编辑后的最终评估。')).toBeTruthy()
+    expect(screen.getByRole('button', { name: '修改病历' })).toBeTruthy()
+    expect(screen.queryByText('已完诊 · 病例只读')).toBeNull()
+    expect(screen.queryByRole('heading', { name: '签署历史' })).toBeNull()
   })
 
   it('binds a Clinical Document revision confirmation to its previewed source version', async () => {
@@ -1792,11 +1810,18 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     await user.click(screen.getByRole('button', { name: '修改病历' }))
     expect(screen.queryByRole('button', { name: '提交病历修订' })).toBeNull()
 
-    await user.type(screen.getByLabelText('家族史'), '父亲患高血压。')
-    await user.type(screen.getByLabelText('过敏史'), '青霉素用药后皮疹。')
-    const assessmentInput = screen.getByLabelText('评估')
+    const assessmentInput = await screen.findByLabelText<HTMLTextAreaElement>('评估')
+    await waitFor(() => {
+      expect(assessmentInput.disabled).toBe(false)
+      expect(assessmentInput.value).toBe(revisedStructuredClinicalDocument.assessment)
+    })
+    await user.click(screen.getByLabelText('家族史'))
+    await user.paste('父亲患高血压。')
+    await user.click(screen.getByLabelText('过敏史'))
+    await user.paste('青霉素用药后皮疹。')
     await user.clear(assessmentInput)
-    await user.type(assessmentInput, '修订后明确为甲型流感轻症。')
+    await user.paste('修订后明确为甲型流感轻症。')
+    expect(assessmentInput.value).toBe('修订后明确为甲型流感轻症。')
     fireEvent.blur(assessmentInput)
     await waitFor(() => {
       const grp = changesets.getChangeset('case-1')?.groups.find(g => g.groupKind === 'clinical-note')
@@ -2997,9 +3022,8 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     await waitFor(() => expect(laboratoryDraftDeletionRequest).toBeDefined())
 
     expect(await screen.findByText('尚未选择检验项目')).toBeTruthy()
-    await user.click(within(screen.getByRole('region', { name: '申请列表' })).getByRole('button', { name: /血常规 已开具/ }))
-    await user.click(screen.getAllByRole('checkbox', { name: '选择取消：血常规' }).find(item => item.getAttribute('aria-disabled') !== 'true')!)
-    await user.click(screen.getByRole('button', { name: '集中取消申请' }))
+    await user.click(within(screen.getByRole('region', { name: '申请列表' })).getByRole('button', { name: /血常规 待执行/ }))
+    await user.click(screen.getByRole('button', { name: '取消：血常规' }))
     const laboratoryCancellationDialog = await screen.findByRole('dialog', { name: '集中取消申请核对' })
     expect(within(laboratoryCancellationDialog).getByText('血常规')).toBeTruthy()
     await user.click(within(laboratoryCancellationDialog).getByRole('button', { name: '确认取消申请' }))

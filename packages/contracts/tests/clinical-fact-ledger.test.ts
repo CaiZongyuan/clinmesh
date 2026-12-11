@@ -117,6 +117,10 @@ describe('clinical-fact-ledger contracts', () => {
       'clinmesh-his-fhir',
       'clinmesh-visible-source-history',
       'clinmesh-bedside-questionnaire',
+      'clinmesh-previsit-intake',
+      'clinmesh-ambient-scribe',
+      'clinmesh-followup-reply',
+      'clinmesh-external-manual-entry',
     ])
   })
 

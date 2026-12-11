@@ -31,6 +31,7 @@ export interface ExternalUnverifiedFact {
   itemCode: string | undefined
   itemCodes: readonly string[]
   recordType: string
+  sourceReference?: string | undefined
   recordVersion: string
   summary: string
 }
@@ -90,10 +91,10 @@ export function packSuggestionRows(kind: PackSuggestionRow['kind'], cards: reado
 export function externalUnverifiedFacts(cards: readonly ClinicalPromptCard[]): ExternalUnverifiedFact[] {
   const facts = new Map<string, ExternalUnverifiedFact>()
   for (const card of cards) {
-    const suggestion = card.suggestions.find(item => item.actionKind === 'verify-external-fact')
+    const suggestion = card.suggestions.find(item => item.actionKind === 'verify-external-fact' || item.actionKind === 'verify-reported-fact')
     const ref = card.basedOnFactVersions[0]
     if (suggestion === undefined || ref === undefined || facts.has(ref.factId)) continue
-    facts.set(ref.factId, { factId: ref.factId, itemCode: ref.itemCode, itemCodes: suggestion.itemCodes ?? [], recordType: ref.recordType, recordVersion: ref.recordVersion, summary: card.summary })
+    facts.set(ref.factId, { factId: ref.factId, itemCode: ref.itemCode, itemCodes: suggestion.itemCodes ?? [], recordType: ref.recordType, ...(ref.recordType === 'ClinicalReportedFact' ? { sourceReference: ref.recordId } : {}), recordVersion: ref.recordVersion, summary: card.summary })
   }
   return [...facts.values()]
 }

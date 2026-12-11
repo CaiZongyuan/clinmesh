@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { diseasePackRuntimeBundleSchema, type DiseasePackRuntimeBundle } from '@clinmesh/contracts/disease-pack'
 import { clinicalQualityCheckSchema, type ClinicalQualityCheck } from '@clinmesh/contracts/clinical-quality'
 import { clinicalScoreBundleSchema, type ClinicalScoreBundle } from '@clinmesh/contracts/clinical-scores'
 import { guidelineTopicBundleSchema, type GuidelineTopicBundle } from '@clinmesh/contracts/guideline-topics'
@@ -462,6 +463,18 @@ function diagnosisCatalogIdForCode(code: string): string {
   return `nhsa-diagnosis:nhc-icd10-clinical@2022.r4:${code}`
 }
 
+function normalizeComparisons(bundle: DiseasePackRuntimeBundle) {
+  return bundle.packs.flatMap(pack => (pack.comparisons ?? []).map(comparison => ({
+    contentHash: comparison.contentHash, declarationId: comparison.declarationId,
+    operatorId: comparison.operatorId, operatorVersion: comparison.operatorVersion,
+    packId: comparison.packId, packVersion: comparison.packVersion,
+    itemCode: comparison.result.itemCode, unit: comparison.result.unit, delta: comparison.result.delta,
+    baseline: { measuredAt: comparison.result.baseline.measuredAt, value: comparison.result.baseline.value },
+    latest: { measuredAt: comparison.result.latest.measuredAt, value: comparison.result.latest.value },
+    factVersions: comparison.basedOnFactVersions.map(ref => ({ recordType: ref.recordType, recordVersion: ref.recordVersion })),
+  })))
+}
+
 export async function runDsapGoldenBaseline(options: RunDsapGoldenBaselineOptions) {
   const directory = await mkdtemp(join(tmpdir(), 'clinmesh-dsap-golden-baseline-'))
   let runtime: DsapGoldenBaselineRuntime | undefined
@@ -802,7 +815,11 @@ export async function runDsapGoldenBaseline(options: RunDsapGoldenBaselineOption
           await requestJson(`/api/his/v1/doctor/cases/${started.outpatientCaseId}/order-set-drafts`, cookies.doctor),
         ))
 
+        const comparisons = normalizeComparisons(diseasePackRuntimeBundleSchema.parse(
+          await requestJson(`/api/his/v1/outpatient/cases/${started.outpatientCaseId}/disease-packs`, cookies.doctor),
+        ))
         caseSnapshots.push({
+          comparisons,
           clinicalQualityGates: {
             'outpatient-completion': outpatientCompletionGate,
             'outpatient-prescription': outpatientPrescriptionGate,
@@ -1039,7 +1056,11 @@ export async function runDsapGoldenBaseline(options: RunDsapGoldenBaselineOption
           await requestJson(`${admissionPath}/order-set-drafts`, cookies.inpatientDoctor),
         ))
 
+        const comparisons = normalizeComparisons(diseasePackRuntimeBundleSchema.parse(
+          await requestJson(`${admissionPath}/disease-packs`, cookies.inpatientDoctor),
+        ))
         caseSnapshots.push({
+          comparisons,
           clinicalQualityGates: {
             'inpatient-discharge': dischargeGate,
             'inpatient-pci-plan': pciPlanGate,

@@ -1,10 +1,14 @@
 import {
+  CLINICAL_REPORTED_FACT_SOURCE_SYSTEMS,
   DEFAULT_CLINICAL_FACT_HOSPITAL_ID,
   DEFAULT_CLINICAL_FACT_MAPPING_VERSION,
+  clinicalFactMedicationExposureSchema,
+  normalizeBedsideItemCode,
   type ClinicalFact,
   type ClinicalFactCategory,
   type ClinicalFactItemCode,
   type ClinicalFactLedger,
+  type ClinicalFactMedicationExposure,
   type ClinicalFactPresence,
   type ClinicalFactQualityFlag,
   type ClinicalFactRecordStatus,
@@ -16,6 +20,9 @@ import {
   type ClinicalFactVerificationStatus,
 } from '@clinmesh/contracts/clinical-fact-ledger'
 import type { ClinicalRiskAssessmentValues } from '@clinmesh/contracts/clinical-scores'
+import { resolveMedicationBoundsDurationMs } from './medication-exposure.ts'
+import { evaluateTroponinElevation } from './clinical-troponin-rules.ts'
+import { hasPositiveStDeviationText, hasPositiveStElevationText, isExplicitNormalStLead } from './clinical-ecg-rules.ts'
 import {
   formatShanghaiDateBucket,
   isAtOrBeforeCutoff,
@@ -23,7 +30,20 @@ import {
   parseIsoTimestampMs,
 } from './as-of-cutoff.ts'
 
-export { formatShanghaiDateBucket }
+export { formatShanghaiDateBucket, normalizeBedsideItemCode }
+
+export function clinicalReportedFactSourceLabel(sourceSystemId: string, respondent: ClinicalFactValue['respondent'], locale: 'zh-CN' | 'en-US'): string {
+  const zh = locale === 'zh-CN'
+  switch (sourceSystemId) {
+    case 'clinmesh-previsit-intake': return respondent === 'family'
+      ? zh ? '诊前家属代述' : 'Previsit family report'
+      : zh ? '诊前本人陈述' : 'Previsit self report'
+    case 'clinmesh-ambient-scribe': return zh ? '听写陈述' : 'Ambient scribe'
+    case 'clinmesh-followup-reply': return zh ? '随访回复' : 'Followup reply'
+    case 'clinmesh-external-manual-entry': return zh ? '外院手工录入' : 'External manual entry'
+    default: return sourceSystemId
+  }
+}
 
 export const CLINICAL_FACT_MAPPING_VERSION = DEFAULT_CLINICAL_FACT_MAPPING_VERSION
 const LOINC_SYSTEM = 'http://loinc.org'
@@ -161,7 +181,7 @@ const CANONICAL_CONCEPT_SPECS: readonly CanonicalConceptSpec[] = [
     canonicalUnit: 'mmol/L',
     normalize: (value, unit) => (unit === 'mmol/L' ? value : value / 38.67),
     plausibleRange: { min: 1, max: 25 },
-    aliases: ['2093-3', '1700301A'],
+    aliases: ['2093-3', '1700301A', '2000104A', '14647-2'],
   },
   {
     canonicalCode: '2085-9',
@@ -173,7 +193,7 @@ const CANONICAL_CONCEPT_SPECS: readonly CanonicalConceptSpec[] = [
     canonicalUnit: 'mmol/L',
     normalize: (value, unit) => (unit === 'mmol/L' ? value : value / 38.67),
     plausibleRange: { min: 0.2, max: 5 },
-    aliases: ['2085-9', '1700302A'],
+    aliases: ['2085-9', '1700302A', '2000304A', '14646-4'],
   },
   {
     canonicalCode: '13457-7',
@@ -185,7 +205,7 @@ const CANONICAL_CONCEPT_SPECS: readonly CanonicalConceptSpec[] = [
     canonicalUnit: 'mmol/L',
     normalize: (value, unit) => (unit === 'mmol/L' ? value : value / 38.67),
     plausibleRange: { min: 0.2, max: 20 },
-    aliases: ['13457-7', '18262-6', '2089-1', '1700303A'],
+    aliases: ['13457-7', '18262-6', '2089-1', '1700303A', '2000404A'],
   },
   {
     canonicalCode: '2571-8',
@@ -209,7 +229,7 @@ const CANONICAL_CONCEPT_SPECS: readonly CanonicalConceptSpec[] = [
     canonicalUnit: 'g/dL',
     normalize: (value, unit) => (unit === 'g/dL' ? value : value / 10),
     plausibleRange: { min: 2, max: 25 },
-    aliases: ['718-7'],
+    aliases: ['718-7', '0100401A'],
   },
   {
     canonicalCode: '6690-2',
@@ -221,7 +241,7 @@ const CANONICAL_CONCEPT_SPECS: readonly CanonicalConceptSpec[] = [
     canonicalUnit: '10*9/L',
     normalize: value => value,
     plausibleRange: { min: 0.1, max: 200 },
-    aliases: ['6690-2', '26464-8'],
+    aliases: ['6690-2', '26464-8', '0100101A'],
   },
   {
     canonicalCode: '2823-3',
@@ -462,7 +482,15 @@ export interface FhirObservationComponentLike {
   referenceRange?: readonly FhirReferenceRangeLike[]
 }
 
-export interface FhirObservationLike {
+interface FhirSourceContextLike {
+  encounter?: { reference?: string | undefined } | undefined
+  code?: FhirCodeableConceptLike | undefined
+  clinicalStatus?: FhirCodeableConceptLike | undefined
+  onsetDateTime?: string | undefined
+  onsetPeriod?: { start?: string | undefined } | undefined
+}
+
+export interface FhirObservationLike extends FhirSourceContextLike {
   resourceType?: 'Observation'
   id: string
   identifier?: readonly { system?: string; value?: string }[]
@@ -486,7 +514,7 @@ export interface FhirObservationLike {
   meta?: { versionId?: string; lastUpdated?: string }
 }
 
-export interface FhirDiagnosticReportLike {
+export interface FhirDiagnosticReportLike extends FhirSourceContextLike {
   resourceType?: 'DiagnosticReport'
   id: string
   status: string
@@ -502,7 +530,7 @@ export interface FhirDiagnosticReportLike {
   meta?: { versionId?: string; lastUpdated?: string }
 }
 
-export interface FhirConditionLike {
+export interface FhirConditionLike extends FhirSourceContextLike {
   resourceType?: 'Condition'
   id: string
   clinicalStatus?: FhirCodeableConceptLike
@@ -525,7 +553,37 @@ export interface FhirAllergyIntoleranceLike {
   meta?: { versionId?: string; lastUpdated?: string }
 }
 
-export interface FhirMedicationLike {
+interface MedicationTimingLike {
+  effectiveDosePeriod?: { start?: string; end?: string }
+  effectivePeriod?: { start?: string | undefined; end?: string | undefined } | undefined
+  occurrencePeriod?: { start?: string; end?: string }
+  occurencePeriod?: { start?: string; end?: string }
+  occurenceDateTime?: string
+  effectiveDateTime?: string | undefined
+  occurrenceDateTime?: string | undefined
+  recorded?: string
+  statusChanged?: string
+  whenHandedOver?: string
+  whenPrepared?: string
+  request?: { reference?: string }
+  authorizingPrescription?: readonly { reference?: string }[]
+  daysSupply?: FhirQuantityLike
+  dispenseRequest?: { expectedSupplyDuration?: FhirQuantityLike }
+  dosageInstruction?: readonly {
+    text?: string | undefined
+    timing?: {
+      repeat?: {
+        frequency?: number | undefined
+        period?: number | undefined
+        periodUnit?: string | undefined
+        boundsPeriod?: { start?: string | undefined; end?: string | undefined } | undefined
+        boundsDuration?: FhirQuantityLike | undefined
+      } | undefined
+    } | undefined
+  }[] | undefined
+}
+
+export interface FhirMedicationLike extends MedicationTimingLike, FhirSourceContextLike {
   resourceType: 'MedicationRequest' | 'MedicationAdministration' | 'MedicationDispense'
   id: string
   status: string
@@ -536,16 +594,11 @@ export interface FhirMedicationLike {
   medicationCodeableConcept?: FhirCodeableConceptLike
   medicationReference?: { display?: string }
   authoredOn?: string
-  effectiveDateTime?: string
-  effectivePeriod?: { start?: string; end?: string }
-  occurrenceDateTime?: string
-  whenHandedOver?: string
-  dosageInstruction?: readonly { text?: string }[]
   dosage?: { text?: string; dose?: FhirQuantityLike }
   meta?: { versionId?: string; lastUpdated?: string }
 }
 
-export interface FhirProcedureLike {
+export interface FhirProcedureLike extends FhirSourceContextLike {
   resourceType?: 'Procedure'
   id: string
   status: string
@@ -559,6 +612,7 @@ export interface FhirProcedureLike {
 }
 
 export interface LocalFhirTranscriptionInput {
+  ecgContentByReportId?: Readonly<Record<string, { conclusion: string; leads: ReadonlyArray<{ code: string; value: string; interpretation?: string | undefined }> }>>
   observations?: readonly FhirObservationLike[]
   diagnosticReports?: readonly FhirDiagnosticReportLike[]
   conditions?: readonly FhirConditionLike[]
@@ -594,14 +648,11 @@ export interface VisibleSourceObservationFieldsLike {
   valueString?: string | undefined
 }
 
-export interface VisibleSourceClinicalLike extends VisibleSourceObservationFieldsLike {
+export interface VisibleSourceClinicalLike extends VisibleSourceObservationFieldsLike, MedicationTimingLike, FhirSourceContextLike {
   authoredOn?: string | undefined
   bodySite?: FhirCodeableConceptLike | readonly FhirCodeableConceptLike[] | undefined
   component?: readonly VisibleSourceObservationFieldsLike[] | undefined
   conclusion?: string | undefined
-  dosageInstruction?: readonly { text?: string | undefined }[] | undefined
-  effectiveDateTime?: string | undefined
-  effectivePeriod?: { start?: string | undefined; end?: string | undefined } | undefined
   issued?: string | undefined
   medication?: {
     concept?: FhirCodeableConceptLike | undefined
@@ -609,7 +660,6 @@ export interface VisibleSourceClinicalLike extends VisibleSourceObservationField
   } | undefined
   medicationCodeableConcept?: FhirCodeableConceptLike | undefined
   medicationReference?: { display?: string | undefined } | undefined
-  occurrenceDateTime?: string | undefined
   onsetDateTime?: string | undefined
   performedDateTime?: string | undefined
   recordedDate?: string | undefined
@@ -640,7 +690,7 @@ export interface BedsideQuestionnaireExtraAnswerInput {
   code: string
   display?: string
   unit?: string
-  presence?: 'unknown'
+  presence?: ClinicalFactPresence
   value: boolean | number | string | null
 }
 
@@ -655,6 +705,7 @@ export interface BedsideQuestionnaireRevisionInput {
   riskWritten?: boolean
   values?: ClinicalRiskAssessmentValues
   extraAnswers?: readonly BedsideQuestionnaireExtraAnswerInput[]
+  encounterId?: string
 }
 
 export interface BedsideQuestionnaireTranscriptionInput {
@@ -701,6 +752,9 @@ export interface TranscribedClinicalFactCandidate {
   }
   sexRestrictionHint?: 'female' | 'male' | null
   abnormal?: boolean | null | undefined
+  medicationExposure?: ClinicalFactMedicationExposure
+  sourceStatus?: string
+  sourceContext?: import('@clinmesh/contracts/clinical-fact-ledger').ClinicalFactSourceContext
 }
 
 /**
@@ -1125,15 +1179,36 @@ function inferSexRestrictionFromCodeOrText(code: string, display: string): 'fema
   return null
 }
 
+function medicationExposure(med: MedicationTimingLike & { authoredOn?: string | undefined }, resourceType: ClinicalFactMedicationExposure['resourceType'], reference: string, status: string): ClinicalFactMedicationExposure {
+  const bounds = med.dosageInstruction?.[0]?.timing?.repeat
+  const startAt = pickTimestamp(med.whenHandedOver, med.whenPrepared, med.effectiveDosePeriod?.start, bounds?.boundsPeriod?.start,
+    med.occurencePeriod?.start, med.occurrencePeriod?.start, med.effectivePeriod?.start,
+    med.occurenceDateTime, med.occurrenceDateTime, med.effectiveDateTime, med.authoredOn, med.recorded)
+  const duration = med.daysSupply ?? bounds?.boundsDuration ?? med.dispenseRequest?.expectedSupplyDuration
+  const resolvedDuration = resolveMedicationBoundsDurationMs(duration)
+  const durationMs = typeof resolvedDuration === 'number' ? resolvedDuration : null
+  const ends = [pickTimestamp(med.effectiveDosePeriod?.end, bounds?.boundsPeriod?.end, med.occurencePeriod?.end, med.occurrencePeriod?.end, med.effectivePeriod?.end),
+    ['stopped', 'completed', 'on-hold', 'cancelled'].includes(status) ? pickTimestamp(med.statusChanged) : null]
+    .filter((time): time is string => time !== null)
+  const endAt = ends.sort((a, b) => Date.parse(a) - Date.parse(b))[0] ?? null
+  return clinicalFactMedicationExposureSchema.parse({
+    resourceType, reference, status, startAt, endAt, durationMs,
+    requestReference: med.request?.reference ?? med.authorizingPrescription?.[0]?.reference ?? null,
+  })
+}
+
 export function transcribeLocalFhirFacts(input: LocalFhirTranscriptionInput): TranscribedClinicalFactCandidate[] {
   const mappingVersion = input.mappingVersion ?? CLINICAL_FACT_MAPPING_VERSION
   const defaultSourceSystemId = input.sourceSystemId ?? 'clinmesh-his-fhir'
   const candidates: TranscribedClinicalFactCandidate[] = []
 
   const obsById = new Map<string, FhirObservationLike>()
+  const obsByVersionKey = new Map<string, FhirObservationLike>()
   const obsVersionsById = new Map<string, FhirObservationLike[]>()
   for (const obs of input.observations ?? []) {
-    obsById.set(obs.id, obs)
+    obsByVersionKey.set(observationVersionKey(obs.id, obs.meta?.versionId), obs)
+    const latest = obsById.get(obs.id)
+    if (latest === undefined || compareVersionIds(latest.meta?.versionId ?? '1', obs.meta?.versionId ?? '1') < 0) obsById.set(obs.id, obs)
     const list = obsVersionsById.get(obs.id)
     if (list) list.push(obs)
     else obsVersionsById.set(obs.id, [obs])
@@ -1149,6 +1224,26 @@ export function transcribeLocalFhirFacts(input: LocalFhirTranscriptionInput): Tr
   // (1) explicit supersedesReportVersionKey, (2) DiagnosticReport version history (same id),
   // and (3) explicit supersedesReportId. Shared ServiceRequest basedOn is NOT sufficient on its own
   // because independent reports from different source systems / filler report numbers may share one order.
+  const observationsForReport = (report: FhirDiagnosticReportLike): ReadonlyMap<string, FhirObservationLike> => {
+    const resolved = new Map<string, FhirObservationLike>()
+    const cutoff = parseIsoTimestampMs(report.issued ?? report.effectiveDateTime ?? report.meta?.lastUpdated)
+    for (const ref of report.result ?? []) {
+      const match = /^Observation\/([^/]+)(?:\/_history\/([^/]+))?$/.exec(ref.reference ?? '')
+      if (match === null) continue
+      const id = match[1]!
+      const version = match[2]
+      const versions = obsVersionsById.get(id) ?? []
+      const observation = version === undefined
+        ? versions.findLast(obs => {
+            const recorded = parseIsoTimestampMs(obs.issued ?? obs.effectiveDateTime ?? obs.meta?.lastUpdated)
+            return cutoff === null || recorded === null ? versions.length === 1 : recorded <= cutoff
+          })
+        : obsByVersionKey.get(observationVersionKey(id, version))
+      if (observation !== undefined) resolved.set(ref.reference!.slice('Observation/'.length), observation)
+    }
+    return resolved
+  }
+
   const reportByVersionKey = new Map<string, FhirDiagnosticReportLike>()
   const reportsById = new Map<string, FhirDiagnosticReportLike[]>()
   for (const report of input.diagnosticReports ?? []) {
@@ -1166,6 +1261,9 @@ export function transcribeLocalFhirFacts(input: LocalFhirTranscriptionInput): Tr
       list.sort((a, b) => compareVersionIds(a.meta?.versionId ?? '1', b.meta?.versionId ?? '1'))
     }
   }
+
+  const ecgContentForReport = (report: FhirDiagnosticReportLike) => readOwnRecordValue(input.ecgContentByReportId, diagnosticReportVersionKey(report.id, report.meta?.versionId))
+    ?? ((reportsById.get(report.id)?.length ?? 0) === 1 ? readOwnRecordValue(input.ecgContentByReportId, report.id) : undefined)
 
   const prevReportKeyByReportKey = new Map<string, string>()
   for (const [curKey, prevKey] of Object.entries(input.supersedesReportVersionKey ?? {})) {
@@ -1324,7 +1422,7 @@ export function transcribeLocalFhirFacts(input: LocalFhirTranscriptionInput): Tr
         for (const ref of prevReport.result ?? []) {
           const prevResultObsId = ref.reference?.replace(/^Observation\//, '')
           if (!prevResultObsId || prevResultObsId === obs.id) continue
-          const prevObs = obsById.get(prevResultObsId)
+          const prevObs = observationsForReport(prevReport).get(prevResultObsId)
           if (!prevObs || !mapFhirReportOrObsStatus(prevObs.status)) continue
           if (hasMatchingObservationIdentifier(obs, prevObs)) {
             const prevObsVer = prevObs.meta?.versionId ?? '1'
@@ -1337,7 +1435,7 @@ export function transcribeLocalFhirFacts(input: LocalFhirTranscriptionInput): Tr
         for (const ref of prevReport.result ?? []) {
           const prevResultObsId = ref.reference?.replace(/^Observation\//, '')
           if (!prevResultObsId || prevResultObsId === obs.id) continue
-          const prevObs = obsById.get(prevResultObsId)
+          const prevObs = observationsForReport(prevReport).get(prevResultObsId)
           if (!prevObs || !mapFhirReportOrObsStatus(prevObs.status)) continue
           const { itemCode } = pickCodingConcept(prevObs.code, prevObs.id, prevObs.id)
           if (itemCode.code === canonicalCode) {
@@ -1589,7 +1687,7 @@ export function transcribeLocalFhirFacts(input: LocalFhirTranscriptionInput): Tr
       }
     }
 
-    const { itemCode, method, spec } = pickCodingConcept(report.code, report.id, report.code?.text ?? report.id)
+    const { itemCode, method, spec } = pickCodingConcept(ecgContentForReport(report) === undefined ? report.code : { coding: [{ code: '11524-6' }] }, report.id, report.code?.text ?? report.id)
     const isExamOrImaging = spec?.categoryHint === 'examination'
       || Boolean(report.category?.some(cat =>
         cat.coding?.some(c => {
@@ -1603,10 +1701,8 @@ export function transcribeLocalFhirFacts(input: LocalFhirTranscriptionInput): Tr
         || c.system === 'https://caizongyuan.github.io/clinmesh/fhir/CodeSystem/imaging-service'
         || ['ECG-12', '11524-6', 'examination-ecg-12-lead', 'TTE', '18043-0', 'examination-tte'].includes(c.code ?? ''),
       ))
-    const hasResultObservations = Boolean(report.result && report.result.some(r => {
-      const obsId = r.reference?.replace(/^Observation\//, '')
-      return Boolean(obsId && obsById.has(obsId))
-    }))
+    const reportObservations = observationsForReport(report)
+    const hasResultObservations = reportObservations.size > 0
     const conclusionText = report.conclusion?.trim()
       || report.conclusionCode?.map(c => c.text ?? c.coding?.[0]?.display).filter(Boolean).join('；')
       || ''
@@ -1624,7 +1720,7 @@ export function transcribeLocalFhirFacts(input: LocalFhirTranscriptionInput): Tr
     }
 
     const reportAbnormal = isExamOrImaging && recordStatus !== 'entered-in-error'
-      ? inferExamDiagnosticReportAbnormal(report, obsById, conclusionText)
+      ? inferExamDiagnosticReportAbnormal(report, reportObservations, conclusionText)
       : undefined
     const reportFactId = buildFactId(reportSourceSystemId, 'DiagnosticReport', report.id, recordVersion)
     emittedReportFactIdByReportKey.set(reportKey, reportFactId)
@@ -1774,25 +1870,14 @@ export function transcribeLocalFhirFacts(input: LocalFhirTranscriptionInput): Tr
       || med.dosage?.text
       || (med.dosage?.dose?.value !== undefined ? `${med.dosage.dose.value}${med.dosage.dose.unit ?? ''}` : '')
     const rawText = dosageText ? `${itemCode.display} (${dosageText})` : itemCode.display
-    const ingestedAt = pickTimestamp(
-      med.whenHandedOver,
-      med.occurrenceDateTime,
-      med.effectiveDateTime,
-      med.effectivePeriod?.start,
-      med.authoredOn,
-      med.meta?.lastUpdated,
-    ) ?? new Date(0).toISOString()
-    const effectiveAt = pickTimestamp(
-      med.whenHandedOver,
-      med.occurrenceDateTime,
-      med.effectiveDateTime,
-      med.effectivePeriod?.start,
-      med.authoredOn,
-    )
+    const exposure = medicationExposure(med, med.resourceType, `${med.resourceType}/${med.id}`, med.status)
+    const effectiveAt = exposure.startAt
+    const ingestedAt = pickTimestamp(effectiveAt, med.authoredOn, med.meta?.lastUpdated) ?? new Date(0).toISOString()
 
     candidates.push({
       factId: buildFactId(defaultSourceSystemId, med.resourceType, med.id, recordVersion),
       category: 'medication',
+      medicationExposure: exposure,
       itemCode,
       value: {
         rawText,
@@ -1831,6 +1916,7 @@ export function transcribeLocalFhirFacts(input: LocalFhirTranscriptionInput): Tr
     candidates.push({
       factId: buildFactId(defaultSourceSystemId, 'Procedure', proc.id, recordVersion),
       category: 'procedure',
+      sourceStatus: proc.status,
       itemCode,
       value: {
         rawText: outcomeText ? `${itemCode.display}: ${outcomeText}` : itemCode.display,
@@ -1855,6 +1941,28 @@ export function transcribeLocalFhirFacts(input: LocalFhirTranscriptionInput): Tr
       ingestedAt,
       mappingVersion,
     })
+  }
+
+  const sourceResources = new Map<string, FhirSourceContextLike>()
+  for (const [type, resources] of [
+    ['Observation', input.observations], ['DiagnosticReport', input.diagnosticReports],
+    ['Condition', input.conditions], ['Procedure', input.procedures],
+  ] as const) for (const resource of resources ?? []) sourceResources.set(`${type}/${resource.id}/${resource.meta?.versionId ?? '1'}`, resource)
+  for (const med of input.medications ?? []) sourceResources.set(`${med.resourceType}/${med.id}/${med.meta?.versionId ?? '1'}`, med)
+  for (const candidate of candidates) {
+    const resource = sourceResources.get(`${candidate.provenance.recordType}/${candidate.provenance.recordId}/${candidate.provenance.recordVersion}`)
+    if (resource === undefined) continue
+    const observation = candidate.provenance.recordType === 'Observation' ? obsByVersionKey.get(observationVersionKey(candidate.provenance.recordId, candidate.provenance.recordVersion)) : undefined
+    candidate.sourceContext = {
+      encounterId: resource.encounter?.reference?.replace(/^Encounter\//, '') ?? null,
+      recordId: candidate.provenance.recordId,
+      codes: (resource.code?.coding ?? []).map(c => c.code).filter((code): code is string => Boolean(code)),
+      text: [resource.code?.text, ...(resource.code?.coding ?? []).map(c => c.display)].filter(Boolean).join(' '),
+      clinicalStatus: resource.clinicalStatus?.coding?.[0]?.code ?? null,
+      ...(observation === undefined || candidate.category !== 'laboratory' ? {} : { cardiacBiomarkerElevated: evaluateTroponinElevation(observation) ?? null }),
+      onsetAt: pickTimestamp(resource.onsetDateTime, resource.onsetPeriod?.start,
+        /^\d{4}-\d{2}-\d{2}$/.test(resource.onsetDateTime ?? '') ? `${resource.onsetDateTime}T00:00:00+08:00` : undefined),
+    }
   }
 
   // Link sequential versions of the same FHIR resource as superseding earlier revisions
@@ -1882,6 +1990,37 @@ export function transcribeLocalFhirFacts(input: LocalFhirTranscriptionInput): Tr
           group[i]!.recordStatus = 'amended'
         }
       }
+    }
+  }
+
+  const byFactId = new Map(candidates.map(candidate => [candidate.factId, candidate]))
+  for (const candidate of candidates) {
+    let root = candidate
+    const visited = new Set<string>()
+    while (root.supersedesFactId !== null && !visited.has(root.factId)) {
+      visited.add(root.factId)
+      const prior = byFactId.get(root.supersedesFactId)
+      if (prior === undefined) break
+      root = prior
+    }
+    if (candidate.sourceContext !== undefined) {
+      candidate.sourceContext.measuredAt = candidate.category === 'laboratory' || candidate.category === 'examination' ? root.effectiveAt : candidate.effectiveAt
+      const specimenReport = candidate.category === 'laboratory' ? reportByResultObsId.get(root.provenance.recordId) : undefined
+      if (specimenReport !== undefined) candidate.sourceContext.specimenGroup = `DiagnosticReport/${specimenReport.id}`
+    }
+    const report = candidate.provenance.recordType === 'DiagnosticReport' ? reportByVersionKey.get(diagnosticReportVersionKey(candidate.provenance.recordId, candidate.provenance.recordVersion)) : undefined
+    if (report === undefined || candidate.itemCode.code !== '11524-6' || candidate.sourceContext === undefined) continue
+    const observations = [...observationsForReport(report).values()]
+    const content = ecgContentForReport(report)
+    const leads = content?.leads ?? observations.filter(obs => obs.code?.coding?.some(c => ['st-t-anterior', 'st-t-inferior', 'st-t-lateral'].includes(c.code ?? '')))
+      .map(obs => ({ value: obs.valueString ?? '', interpretation: inferObservationAbnormal(obs) === true ? 'abnormal' : undefined }))
+    const text = [content?.conclusion ?? report.conclusion, ...leads.map(lead => lead.value)].filter(Boolean).join('；')
+    const positive = hasPositiveStDeviationText(text)
+    const allNormal = leads.length === 3 && leads.every(lead => isExplicitNormalStLead(lead.value, lead.interpretation))
+    candidate.sourceContext.ecg = {
+      stElevation: hasPositiveStElevationText(text), stDeviation: positive ? true : allNormal ? false : null,
+      explicitNonStElevation: leads.length === 3 && leads.every(lead => isExplicitNormalStLead(lead.value, lead.interpretation) || hasPositiveStDeviationText(lead.value))
+        || /(?:无|未见|否认)(?:明显)?\s*ST\s*段?\s*(?:抬高|上抬)|\bno\s+ST[- ]?(?:segment\s*)?elevation\b/i.test(text),
     }
   }
 
@@ -2080,6 +2219,7 @@ export function transcribeVisibleSourceHistoryFacts(
       candidates.push({
         factId: buildFactId('clinmesh-visible-source-history', entry.resourceType, entry.sourceReference, recordVersion),
         category: 'medication',
+        medicationExposure: medicationExposure(c, entry.resourceType, entry.sourceReference, c.status ?? 'unknown'),
         itemCode,
         value: {
           rawText: doseText ? `${itemCode.display} (${doseText})` : entry.title,
@@ -2112,6 +2252,7 @@ export function transcribeVisibleSourceHistoryFacts(
       candidates.push({
         factId: buildFactId('clinmesh-visible-source-history', entry.resourceType, entry.sourceReference, recordVersion),
         category: 'procedure',
+        ...(c.status === undefined ? {} : { sourceStatus: c.status }),
         itemCode,
         value: {
           rawText: entry.title,
@@ -2139,6 +2280,19 @@ export function transcribeVisibleSourceHistoryFacts(
     }
   }
 
+  const entriesByVersion = new Map(input.entries.map(entry => [`${entry.resourceType}/${entry.sourceReference}/${entry.recordVersion ?? '1'}`, entry]))
+  for (const candidate of candidates) {
+    const entry = entriesByVersion.get(`${candidate.provenance.recordType}/${candidate.provenance.recordId}/${candidate.provenance.recordVersion}`)
+    if (entry === undefined) continue
+    const c = entry.clinical
+    candidate.sourceContext = {
+      encounterId: null,
+      codes: (c.code?.coding ?? []).map(code => code.code).filter((code): code is string => Boolean(code)),
+      text: [c.code?.text, ...(c.code?.coding ?? []).map(code => code.display)].filter(Boolean).join(' '),
+      clinicalStatus: c.clinicalStatus?.coding?.[0]?.code ?? null,
+      onsetAt: pickTimestamp(c.onsetDateTime),
+    }
+  }
   return candidates
 }
 
@@ -2161,13 +2315,6 @@ export const LEGACY_BEDSIDE_QUESTIONNAIRE_FIELDS: readonly QuestionnaireFieldDes
 ]
 
 const QUESTIONNAIRE_FIELDS = LEGACY_BEDSIDE_QUESTIONNAIRE_FIELDS
-
-export function normalizeBedsideItemCode(rawCode: string): string {
-  const trimmed = rawCode.trim()
-  if (trimmed === 'known-coronary-stenosis-ge50') return 'known-coronary-stenosis-ge-50'
-  if (trimmed === 'st-segment-deviation-bedside') return 'st-segment-deviation'
-  return trimmed
-}
 
 function encodeScalarQuestionnaireValue(
   code: string,
@@ -2345,7 +2492,8 @@ export function transcribeBedsideQuestionnaireFacts(
         },
         institutionScope: 'local',
         recordStatus: rev.revisionNumber > 1 && supersedesFactId ? 'amended' : 'final',
-        presence: encoded.presence,
+        ...(rev.encounterId === undefined ? {} : { sourceContext: { encounterId: rev.encounterId, codes: [code], text: extra.display ?? code, clinicalStatus: null, onsetAt: null } }),
+        presence: extra.presence ?? encoded.presence,
         supersedesFactId,
         verificationStatus: 'not-applicable',
         ingestedAt: rev.recordedAt,
@@ -2527,6 +2675,11 @@ export function evaluateClinicalFactLedger(input: ClinicalFactLedgerEvaluationIn
   const latestVerificationByFactId = new Map<string, ClinicalFactVerificationRecord>()
   for (const ver of input.verifications ?? []) {
     if (!isAtOrBeforeCutoff(ver.verifiedAt, input.evaluatedAsOf)) continue
+    const verifiedCandidate = visibleMap.get(ver.factId)
+    if (verifiedCandidate === undefined || ver.patientId !== input.patientId
+      || ver.sourceVersion !== verifiedCandidate.provenance.recordVersion) continue
+    if (verifiedCandidate.provenance.recordType === 'ClinicalReportedFact'
+      && ver.sourceReference !== verifiedCandidate.provenance.recordId) continue
     const verifiedMs = parseIsoTimestampMs(ver.verifiedAt)
     if (verifiedMs === null) continue
     const existing = latestVerificationByFactId.get(ver.factId)
@@ -2654,6 +2807,9 @@ export function evaluateClinicalFactLedger(input: ClinicalFactLedgerEvaluationIn
     if (suspiciousReasons.length > 0) qualityFlags.push('suspicious')
     if (conflictingFactIds.length > 0) qualityFlags.push('conflict')
 
+    const isReportedUnverified = CLINICAL_REPORTED_FACT_SOURCE_SYSTEMS
+      .some(source => source === candidate.provenance.sourceSystemId) && !isVerifiedByClinician
+    if (isReportedUnverified) qualityFlags.push('reported-unverified')
     const isExternalUnverified = candidate.institutionScope === 'external' && !isVerifiedByClinician
     if (isExternalUnverified) qualityFlags.push('external-unverified')
 
@@ -2670,6 +2826,7 @@ export function evaluateClinicalFactLedger(input: ClinicalFactLedgerEvaluationIn
     if (candidate.recordStatus === 'entered-in-error') ineligibleReasons.push('entered-in-error')
     if (candidate.presence === 'not-asked' || candidate.presence === 'unknown') ineligibleReasons.push(candidate.presence)
     if (latestVer?.decision === 'rejected') ineligibleReasons.push('clinician-rejected')
+    if (isReportedUnverified) ineligibleReasons.push('reported-unverified')
     if (isExternalUnverified) ineligibleReasons.push('external-unverified')
     if (isExpiredAtAsOf) ineligibleReasons.push('expired')
 
@@ -2713,13 +2870,16 @@ export function evaluateClinicalFactLedger(input: ClinicalFactLedgerEvaluationIn
       qualityFlags,
       suspiciousReasons,
       conflictingFactIds,
-      requiresRecheckPrompt: isExternalUnverified,
+      requiresRecheckPrompt: isExternalUnverified || isReportedUnverified,
       validityDays,
       isExpiredAtAsOf,
       clinicianVerification,
       eligibleForScoringAndRedLine: ineligibleReasons.length === 0,
       ineligibleReasons,
       ...(candidate.abnormal === undefined ? {} : { abnormal: candidate.abnormal }),
+      ...(candidate.medicationExposure === undefined ? {} : { medicationExposure: candidate.medicationExposure }),
+      ...(candidate.sourceStatus === undefined ? {} : { sourceStatus: candidate.sourceStatus }),
+      ...(candidate.sourceContext === undefined ? {} : { sourceContext: candidate.sourceContext }),
     })
   }
 

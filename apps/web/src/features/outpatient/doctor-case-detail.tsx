@@ -1,3 +1,4 @@
+import { LegacyDraftMigrationBanner } from './legacy-draft-migration-banner.tsx'
 import { ExaminationPage } from './examination-page.tsx'
 import { resolveOutpatientOrderPrerequisiteGate } from './outpatient-order-gate.tsx'
 import { doctorCaseSectionSchema, type DoctorCaseSection } from '@clinmesh/contracts/agent'
@@ -55,7 +56,6 @@ import { RevisitEditor } from './doctor-revisit-editor.tsx'
 import { ImagingPage, type ImagingPageActions } from './imaging-page.tsx'
 import {
   ChangesetRecoveryPanel,
-  LegacyDraftMigrationBanner,
   StructuredDirectivesList,
   computeOutpatientSectionBadgeCounts,
   countSafeUnadoptedDraftsInGroup,
@@ -689,7 +689,7 @@ export function CaseDetail({
             {messages.medicalRecord} · {messages.clinicalDocumentUpdatesShort}
           </Button>}
 
-          <DoctorCasePanel value="record"><DoctorDraftScope caseId={detail.caseId} kind="record" revision={clinicalReadOnly ? 0 : agentDraftHydrationRevisions['record'] ?? 0} locale={locale}>
+          <DoctorCasePanel keepMounted={usesStructuredClinicalDocument(detail)} value="record"><DoctorDraftScope caseId={detail.caseId} kind="record" revision={clinicalReadOnly ? 0 : agentDraftHydrationRevisions['record'] ?? 0} locale={locale}>
             <div className="flex flex-col gap-4">
               <div className="min-w-0">
                 {visitNotStarted ? (
@@ -814,11 +814,11 @@ export function CaseDetail({
                         {examPending > 0 ? <Badge className="px-1.5 tabular-nums" variant="secondary">{examPending}</Badge> : null}
                       </TabsTrigger>
                     </TabsList>
-                    <span className="text-xs text-muted-foreground tabular-nums">
+                    {allActiveRequests.length === 0 ? null : <span className="text-xs text-muted-foreground tabular-nums">
                       {zh
                         ? `必需报告审阅进度：${reviewedReports}/${allActiveRequests.length} 已阅`
                         : `Required report review: ${reviewedReports}/${allActiveRequests.length} reviewed`}
-                    </span>
+                    </span>}
                   </div>
                 )
               })()}

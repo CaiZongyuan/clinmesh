@@ -27,6 +27,7 @@
   },
   "cases": [
     {
+      "comparisons": [],
       "clinicalQualityGates": {
         "outpatient-completion": {
           "alerts": [
@@ -498,6 +499,7 @@
       "recommendedEntry": "outpatient"
     },
     {
+      "comparisons": [],
       "clinicalQualityGates": {
         "inpatient-discharge": {
           "alerts": [
@@ -1085,6 +1087,7 @@
       "recommendedEntry": "inpatient"
     },
     {
+      "comparisons": [],
       "clinicalQualityGates": {
         "inpatient-discharge": {
           "alerts": [
@@ -1672,6 +1675,7 @@
       "recommendedEntry": "inpatient"
     },
     {
+      "comparisons": [],
       "clinicalQualityGates": {
         "inpatient-discharge": {
           "alerts": [
@@ -2259,6 +2263,7 @@
       "recommendedEntry": "inpatient"
     },
     {
+      "comparisons": [],
       "clinicalQualityGates": {
         "outpatient-completion": {
           "alerts": [],
@@ -2714,6 +2719,7 @@
       "recommendedEntry": "outpatient"
     },
     {
+      "comparisons": [],
       "clinicalQualityGates": {
         "outpatient-completion": {
           "alerts": [
@@ -3188,6 +3194,7 @@
       "recommendedEntry": "outpatient"
     },
     {
+      "comparisons": [],
       "clinicalQualityGates": {
         "outpatient-completion": {
           "alerts": [
@@ -3653,6 +3660,7 @@
       "recommendedEntry": "outpatient"
     },
     {
+      "comparisons": [],
       "clinicalQualityGates": {
         "outpatient-completion": {
           "alerts": [],
@@ -4115,6 +4123,7 @@
       "recommendedEntry": "outpatient"
     },
     {
+      "comparisons": [],
       "clinicalQualityGates": {
         "outpatient-completion": {
           "alerts": [
@@ -4585,6 +4594,7 @@
       "recommendedEntry": "outpatient"
     },
     {
+      "comparisons": [],
       "clinicalQualityGates": {
         "outpatient-completion": {
           "alerts": [

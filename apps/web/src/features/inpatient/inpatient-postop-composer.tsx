@@ -62,10 +62,10 @@ function PostopComposer({ open, onOpenChange, active, session, admission, surger
   const busy = controller?.editMutation.isPending === true
   const disabled = write.blocked || !controller || controller.changesetQuery.isPending || controller.changesetQuery.isError || controller.changeset?.status === 'executing' || controller.signMutation.isPending || controller.recoverMutation.isPending || admission.status !== 'admitted' || admission.recordStatus === 'archived' || !surgeryId
   const selectedKey = (key: string) => `${surgeryId}:${draft?.fingerprint ?? ''}:${key}`
-  const checked = (item: NonNullable<typeof draft>['items'][number]) => ['ready', 'needs-review'].includes(item.disposition) && (selected[selectedKey(item.key)] ?? item.disposition === 'ready')
-  const apply = async () => {
+  const checked = (item: NonNullable<typeof draft>['items'][number]) => item.disposition === 'ready' && (selected[selectedKey(item.key)] ?? true)
+  const apply = async (reviewedKey?: string) => {
     if (!draft || !controller || disabled) return
-    try { await applyInpatientOrderSet(controller, draft, { surgeryExecutionId: surgeryId, selectedKeys: draft.items.filter(checked).map(item => item.key) }); setError('') }
+    try { await applyInpatientOrderSet(controller, draft, { surgeryExecutionId: surgeryId, selectedKeys: draft.items.filter(checked).map(item => item.key), ...(reviewedKey ? { reviewedKeys: [reviewedKey] } : {}) }); setError('') }
     catch (error) { setError(getWorkspaceErrorMessage(error instanceof Error ? error : new Error(), getWorkspaceMessages(locale))) }
   }
   if (!open || !active) return null
@@ -81,9 +81,9 @@ function PostopComposer({ open, onOpenChange, active, session, admission, surger
           <Button variant="outline" disabled={disabled || busy || controller?.hasPendingEditFailure || !investigations.isSuccess} onClick={() => setInvestigationOpen(true)}>{t('添加术后复查', 'Add postoperative investigation')}</Button>
         </div>
         {draft ? <section data-agent-single-track="true" aria-label={t('术后组套预筛', 'Postoperative screening')} className="flex flex-col gap-2"><h3 className="text-sm font-medium">{locale === 'zh-CN' ? draft.template.titleZh : draft.template.titleEn}</h3>
-          {draft.items.map(item => <article key={item.key} className="flex flex-col gap-1 border-b py-2 text-sm"><label className="flex items-center gap-2"><Checkbox aria-label={t(`选择术后建议：${item.titleZh}`, `Select postoperative suggestion: ${item.titleZh}`)} checked={checked(item)} disabled={disabled || busy || !item.candidate || !['ready', 'needs-review'].includes(item.disposition)} onCheckedChange={value => setSelected(current => ({ ...current, [selectedKey(item.key)]: value }))} /><span>{item.titleZh}</span>
+          {draft.items.map(item => <article key={item.key} className="flex flex-col gap-1 border-b py-2 text-sm"><label className="flex items-center gap-2"><Checkbox aria-label={t(`选择术后建议：${item.titleZh}`, `Select postoperative suggestion: ${item.titleZh}`)} checked={checked(item)} disabled={disabled || busy || !item.candidate || item.disposition !== 'ready'} onCheckedChange={value => setSelected(current => ({ ...current, [selectedKey(item.key)]: value }))} /><span>{item.titleZh}</span>
             {item.disposition === 'ready' ? null : <Badge variant={item.disposition === 'skipped' ? 'outline' : 'warning'}>{item.disposition === 'skipped' ? t('术前已在用，跳过', 'Already active; skipped') : item.disposition === 'excluded' ? t('按禁忌剔除', 'Excluded') : item.disposition === 'needs-review' ? t('待核实', 'Needs verification') : t('暂不可开立', 'Unavailable')}</Badge>}
-          </label>{item.reasons.length > 0 ? <p className="text-xs text-muted-foreground">{item.reasons.map(reason => reason.messageZh).join(' · ')}</p> : null}</article>)}
+          </label>{item.reasons.length > 0 ? <p className="text-xs text-muted-foreground">{item.reasons.map(reason => reason.messageZh).join(' · ')}</p> : null}{item.disposition === 'needs-review' && item.candidate ? <Button data-agent-confirm aria-label={t(`核实后加入：${item.titleZh}`, `Add after verification: ${item.titleZh}`)} variant="outline" size="sm" disabled={disabled || busy} onClick={() => { void apply(item.key) }}>{t('核实后加入', 'Add after verification')}</Button> : null}</article>)}
           <Button data-agent-confirm disabled={disabled || busy || controller?.hasPendingEditFailure || bundle.isFetching || !draft.items.some(checked)} onClick={() => { void apply() }}>{t('加入所选术后待签批内容', 'Add selected postoperative changes')}</Button>
         </section> : null}
         {!orderOpen && !investigationOpen ? <><InpatientOrderDrafts session={session} medications={catalog.data?.medications ?? []} services={catalog.data?.services ?? []} surgeries={[...surgeries]} locale={locale} disabled={disabled} surgeryExecutionId={surgeryId} />

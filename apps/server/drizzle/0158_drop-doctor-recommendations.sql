@@ -1,0 +1,5 @@
+DROP TABLE doctor_recommendation_execution_continue;
+DROP TABLE doctor_recommendation_execution_unit;
+DROP TABLE doctor_recommendation_execution_plan;
+DROP TABLE doctor_recommendation_execution;
+DROP TABLE doctor_recommendation_state;

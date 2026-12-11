@@ -51,6 +51,21 @@ function sampleScorableFact(overrides: Record<string, unknown> = {}) {
 }
 
 describe('disease-pack v2 format & platform operator contracts', () => {
+  it('接收带前后事实与规范单位的比较，拒绝目标判断、非数值、缺引用和错误变化量', () => {
+    const comparison = {
+      kind: 'comparison', itemCode: '13457-7', unit: 'mmol/L', delta: -2.35,
+      baseline: { factId: 'baseline', measuredAt: '2026-09-01T00:00:00Z', value: 3.6 },
+      latest: { factId: 'latest', measuredAt: '2026-09-24T00:00:00Z', value: 1.25 },
+    }
+    expect(platformOperatorResultSchema.parse(comparison)).toEqual(comparison)
+    for (const invalid of [
+      { ...comparison, atGoal: true },
+      { ...comparison, delta: Number.NaN },
+      { ...comparison, delta: 99 },
+      { ...comparison, baseline: { measuredAt: comparison.baseline.measuredAt, value: 3.6 } },
+      { ...comparison, latest: { ...comparison.latest, factId: 'baseline' } },
+    ]) expect(platformOperatorResultSchema.safeParse(invalid).success).toBe(false)
+  })
   it('validates all six PlatformOperatorResult variants including lesion-correspondence uncertain', () => {
     const validResults = [
       {
@@ -150,6 +165,19 @@ describe('disease-pack v2 format & platform operator contracts', () => {
     expect(scorableFactSchema.safeParse(sampleScorableFact({ presence: 'unknown' })).success).toBe(false)
     expect(scorableFactSchema.safeParse(sampleScorableFact({ eligibleForScoringAndRedLine: false })).success).toBe(false)
     expect(scorableFactSchema.safeParse(sampleScorableFact({ recordStatus: 'entered-in-error' })).success).toBe(false)
+  })
+
+  it('用药暴露与手术状态可过算子边界，拒绝损坏时间、负疗程和额外患者字段', () => {
+    const medicationExposure = {
+      resourceType: 'MedicationRequest', reference: 'MedicationRequest/statin', requestReference: null,
+      status: 'stopped', startAt: '2026-09-01T00:00:00Z', endAt: '2026-09-10T00:00:00Z', durationMs: null,
+    }
+    const medication = sampleScorableFact({ category: 'medication', medicationExposure })
+    expect(scorableFactSchema.parse(medication)).toEqual(medication)
+    for (const invalid of [{ startAt: 'yesterday' }, { durationMs: -1 }, { patientName: '合成患者' }, { requestReference: 1 }]) {
+      expect(scorableFactSchema.safeParse({ ...medication, medicationExposure: { ...medicationExposure, ...invalid } }).success).toBe(false)
+    }
+    expect(scorableFactSchema.parse(sampleScorableFact({ category: 'procedure', sourceStatus: 'completed' }))).toMatchObject({ sourceStatus: 'completed' })
   })
 
   it('validates optional subject demographics on PlatformOperatorInput and rejects identity fields', () => {

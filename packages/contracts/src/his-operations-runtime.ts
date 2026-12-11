@@ -69,6 +69,7 @@ import {
 import {
   clinicalPromptBundleSchema,
   clinicalPromptDismissResponseSchema,
+  encodeClinicalPromptReadQuery,
   inpatientClinicalPromptDismissInputSchema,
   inpatientClinicalPromptReadInputSchema,
   outpatientClinicalPromptDismissInputSchema,
@@ -93,6 +94,7 @@ import {
   outpatientRiskAssessmentOperationInputSchema,
   outpatientRiskAssessmentResponseSchema,
 } from './clinical-scores.ts'
+import { patientClinicalFactVerificationInputSchema } from './clinical-reported-fact.ts'
 import {
   clinicalFactLedgerSchema,
   clinicalFactVerificationResponseSchema,
@@ -148,6 +150,7 @@ import {
   dsapExamRunResponseSchema,
 } from './disease-pack-exam.ts'
 import {
+  diseasePackTrustedPublishersResponseSchema,
   diseasePackCatalogListSchema,
   diseasePackRuntimeBundleSchema,
   diseasePackTaskFactsResponseSchema,
@@ -398,7 +401,12 @@ const referenceCatalogSearchInputSchema = z.object({
   query: z.string().trim().min(3).max(100).optional(),
 }).strict()
 
+const referenceDiagnosisCatalogSearchInputSchema = referenceCatalogSearchInputSchema.extend({
+  conceptId: z.string().trim().min(1).max(256).optional(),
+}).strict()
+
 const referenceMedicationCatalogSearchInputSchema = referenceCatalogSearchInputSchema.extend({
+  productId: z.string().trim().min(1).max(256).optional(),
   query: z.string().trim().min(1).max(100).optional(),
 }).strict()
 
@@ -1425,7 +1433,7 @@ const rawOperationRuntimeDefinitions = [
       path: '/api/his/v1/reference-catalogs/diagnoses',
     },
     id: 'reference.diagnoses.search',
-    input: referenceCatalogSearchInputSchema,
+    input: referenceDiagnosisCatalogSearchInputSchema,
     output: referenceDiagnosisCatalogSearchSchema,
   },
   {
@@ -1953,6 +1961,17 @@ const rawOperationRuntimeDefinitions = [
     output: bedsideQuestionnaireResponseSchema,
   },
   {
+    http: { method: 'POST', path: '/api/his/v1/patients/:patientId/clinical-fact-verifications',
+      encodeBody: (raw: unknown) => {
+        const { patientId: _id, ...input } = patientClinicalFactVerificationInputSchema.parse(raw)
+        return { input }
+      },
+    },
+    id: 'evidence.patient.clinical-fact-verification.record',
+    input: patientClinicalFactVerificationInputSchema,
+    output: clinicalFactVerificationResponseSchema,
+  },
+  {
     http: { method: 'GET', path: '/api/his/v1/outpatient/cases/:caseId/clinical-fact-ledger' },
     id: 'doctor.case.clinical-fact-ledger.read',
     input: outpatientClinicalFactLedgerQuerySchema,
@@ -2034,7 +2053,13 @@ const rawOperationRuntimeDefinitions = [
     output: diseasePackKnowledgeEvaluationSchema,
   },
   {
-    http: { method: 'GET', path: '/api/his/v1/doctor/cases/:caseId/clinical-prompts' },
+    http: {
+      method: 'GET', path: '/api/his/v1/doctor/cases/:caseId/clinical-prompts',
+      encodeQuery: (raw: unknown) => {
+        const { caseId: _caseId, ...query } = outpatientClinicalPromptReadInputSchema.parse(raw)
+        return encodeClinicalPromptReadQuery(query)
+      },
+    },
     id: 'doctor.case.clinical-prompts.read',
     input: outpatientClinicalPromptReadInputSchema,
     output: clinicalPromptBundleSchema,
@@ -2609,6 +2634,12 @@ const rawOperationRuntimeDefinitions = [
     output: authoredCasePackPrepareResponseSchema,
   },
   {
+    id: 'admin.disease-packs.trusted-publishers.list',
+    http: { method: 'GET', path: '/api/his/v1/admin/disease-packs/trusted-publishers' },
+    input: emptyInputSchema,
+    output: diseasePackTrustedPublishersResponseSchema,
+  },
+  {
     id: 'admin.disease-packs.exam.run',
     http: {
       method: 'POST',
@@ -2758,7 +2789,16 @@ const rawOperationRuntimeDefinitions = [
   admQuery('inpatient.clinical-quality.read', '/clinical-quality', clinicalQualityCheckSchema, inpatientClinicalQualityInputSchema),
   admQuery('inpatient.order-set-drafts.read', '/order-set-drafts', orderSetDraftBundleSchema, inpatientOrderSetDraftsInputSchema),
   admQuery('inpatient.disease-packs.read', '/disease-packs', diseasePackRuntimeBundleSchema, inpatientDiseasePackReadQuerySchema),
-  admQuery('inpatient.clinical-prompts.read', '/clinical-prompts', clinicalPromptBundleSchema, inpatientClinicalPromptReadInputSchema),
+  {
+    ...admQuery('inpatient.clinical-prompts.read', '/clinical-prompts', clinicalPromptBundleSchema, inpatientClinicalPromptReadInputSchema),
+    http: {
+      method: 'GET', path: '/api/his/v1/inpatient/admissions/:admissionId/clinical-prompts',
+      encodeQuery: (raw: unknown) => {
+        const { admissionId: _admissionId, ...query } = inpatientClinicalPromptReadInputSchema.parse(raw)
+        return encodeClinicalPromptReadQuery(query)
+      },
+    },
+  },
   {
     id: 'inpatient.clinical-prompts.dismiss',
     http: {

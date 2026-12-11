@@ -366,6 +366,7 @@ export interface AssistantTurnViewProps {
   isEditingBranch: boolean
   canRetry: boolean
   retryPending: boolean
+  readOnly?: boolean | undefined
   forkPending: boolean
   showLiveThinking: boolean
   onRetry: () => void
@@ -402,6 +403,7 @@ export function AssistantTurnView({
   isNewlySentUser = false,
   isRunning,
   isEditingBranch,
+  readOnly = false,
   canRetry,
   retryPending,
   forkPending,
@@ -450,7 +452,7 @@ export function AssistantTurnView({
       : ''
     const isCollapsible = heuristicLongUser || userExceedsHeight
     const isClamped = isCollapsible && !userExpanded
-    const canEdit = onSubmitInlineEdit !== undefined || onEditAndBranch !== undefined
+    const canEdit = !readOnly && (onSubmitInlineEdit !== undefined || onEditAndBranch !== undefined)
 
     const startEdit = () => {
       if (onSubmitInlineEdit !== undefined) {
@@ -752,7 +754,7 @@ export function AssistantTurnView({
                   <span>{zh ? '引用' : 'Quote'}</span>
                 </Button>
 
-                <Button
+                {!readOnly ? <Button
                   aria-label={zh ? '针对此条回复打开侧边追问' : 'Open side chat about this reply'}
                   className="h-6 gap-1 px-1.5 text-[0.6875rem] text-muted-foreground hover:text-foreground"
                   data-testid="assistant-side-reply"
@@ -763,11 +765,11 @@ export function AssistantTurnView({
                 >
                   <MessageSquareQuoteIcon aria-hidden="true" className="size-3" />
                   <span>{zh ? '侧边追问' : 'Side'}</span>
-                </Button>
+                </Button> : null}
               </>
             ) : null}
 
-            {message.entryId !== null ? (
+            {!readOnly && message.entryId !== null ? (
               <Button
                 aria-label={zh ? '从此条回复创建新分支' : 'Fork conversation from this reply'}
                 className="h-6 gap-1 px-1.5 text-[0.6875rem] text-muted-foreground hover:text-foreground"
@@ -802,7 +804,7 @@ export function AssistantTurnView({
               </Button>
             ) : null}
 
-            {isLatestAssistant && canRetry ? (
+            {isLatestAssistant && canRetry && !readOnly ? (
               <Button
                 aria-label={zh ? '重试最新问题' : 'Retry latest'}
                 className="h-6 gap-1 px-1.5 text-[0.6875rem] text-muted-foreground hover:text-foreground"

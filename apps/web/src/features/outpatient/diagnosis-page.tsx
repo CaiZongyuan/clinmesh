@@ -1,3 +1,4 @@
+import { ListRowFieldDrafts, useClinicalEditRevision } from '../clinical-proposal/index.ts'
 import {
   diagnosisGroupItemSchema,
   type ChangesetAgentDraftEntry,
@@ -9,12 +10,11 @@ import type { ClinicalCatalog, DiagnosisDraftEntry, DoctorCaseDetail } from '@cl
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@clinmesh/ui/components/empty'
-import { Input } from '@clinmesh/ui/components/input'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@clinmesh/ui/components/table'
-import { ToggleGroup, ToggleGroupItem } from '@clinmesh/ui/components/toggle-group'
 import { CheckCircleIcon, CircleAlertIcon, PlusIcon, Trash2Icon } from 'lucide-react'
 import { useMemo, useRef, useState } from 'react'
+import { useQueries } from '@tanstack/react-query'
+import { readReferenceDiagnosis } from '../../shell/api-client.ts'
 import { getWorkspaceErrorMessage, getWorkspaceErrorTitle } from '../../shell/workspace-error.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import {
@@ -29,6 +29,7 @@ import {
 } from '../clinical-proposal/index.ts'
 import {
   DiagnosisComposerDialog,
+  diagnosisReferenceSnapshot,
   type DiagnosisCatalogSelection,
   type DiagnosisComposerTarget,
   type ReferenceCatalogSearches,
@@ -156,13 +157,23 @@ export function DiagnosisPage({
     [state?.confirmation?.entries],
   )
   const referenceDisplayCache = useRef<Map<string, CachedDiagnosisDisplay>>(new Map())
+  const referenceIds = [...new Set([...adoptedItems, ...agentAddRows.map(row => row.item)].map(item => item.catalogItemId))]
+    .filter(id => !catalogById.has(id) && !confirmedById.has(id)).sort()
+  const resolvedReferences = useQueries({ queries: referenceIds.map(conceptId => ({
+    queryKey: ['reference-catalog', 'diagnoses', 'concept', conceptId],
+    queryFn: async ({ signal }: { signal: AbortSignal }) => {
+      const result = await readReferenceDiagnosis(conceptId, signal)
+      return result.items.find(item => item.id === conceptId) ?? null
+    },
+    staleTime: 60_000,
+    retry: false,
+  })) })
+  const referenceById = new Map(resolvedReferences.flatMap(query => query.data == null ? [] : [[query.data.id, query.data] as const]))
 
   const [editError, setEditError] = useState<Error | null>(null)
-  const [recordQuery, setRecordQuery] = useState('')
-  const [roleFilter, setRoleFilter] = useState<'all' | DiagnosisDraftEntry['role']>('all')
-  const listSearchRef = useRef<HTMLInputElement>(null)
   const [composerOpen, setComposerOpen] = useState(false)
   const [composerEditRowId, setComposerEditRowId] = useState<string>()
+  const [composerRevision, resetComposerRevision] = useClinicalEditRevision(controller, composerOpen && (composerEditRowId ?? 'add'))
 
   const mutationPending = controller !== undefined && (
     controller.editMutation.isPending
@@ -188,12 +199,12 @@ export function DiagnosisPage({
         ...(confirmed.referenceConcept === undefined ? {} : { referenceConcept: confirmed.referenceConcept }),
       }
     }
-    const fromSearch = referenceSearch.data?.items.find(item => item.id === catalogItemId)
+    const fromSearch = referenceById.get(catalogItemId) ?? referenceSearch.data?.items.find(item => item.id === catalogItemId)
     if (fromSearch !== undefined) {
       return {
         code: fromSearch.code,
         display: fromSearch.display,
-        referenceConcept: fromSearch,
+        referenceConcept: diagnosisReferenceSnapshot(fromSearch),
       }
     }
     return { code: catalogItemId, display: catalogItemId }
@@ -207,9 +218,11 @@ export function DiagnosisPage({
         discard
           ? { groupKind: 'diagnosis-set', action: 'discard-group' }
           : { groupKind: 'diagnosis-set', action: 'patch', operations: [...operations] },
-      ])
+      ], { expectedRev: composerRevision })
+      resetComposerRevision()
       return true
     } catch (error) {
+      resetComposerRevision()
       setEditError(error instanceof Error ? error : new Error(messages.serviceErrorDescription))
       return false
     }
@@ -220,7 +233,7 @@ export function DiagnosisPage({
     [adoptedItems],
   )
 
-  const addEntry = (selection: DiagnosisCatalogSelection, role: DiagnosisDraftEntry['role'], note: string): boolean => {
+  const addEntry = async (selection: DiagnosisCatalogSelection, role: DiagnosisDraftEntry['role'], note: string): Promise<boolean> => {
     if (readOnly || mutationPending) return false
     if (adoptedItems.length >= 8 || adoptedItems.some(item => item.catalogItemId === selection.catalogItemId)) return false
     referenceDisplayCache.current.set(selection.catalogItemId, {
@@ -259,11 +272,10 @@ export function DiagnosisPage({
         ...(trimmedNote.length === 0 ? {} : { note: trimmedNote }),
       },
     })
-    void runGroupEdit(operations)
-    return true
+    return runGroupEdit(operations)
   }
 
-  const applyEntryEdit = (rowId: string, selection: DiagnosisCatalogSelection, role: DiagnosisDraftEntry['role'], note: string): boolean => {
+  const applyEntryEdit = async (rowId: string, selection: DiagnosisCatalogSelection, role: DiagnosisDraftEntry['role'], note: string): Promise<boolean> => {
     if (readOnly || mutationPending) return false
     const target = adoptedItems.find(item => item.rowId === rowId)
     if (target === undefined) return false
@@ -310,8 +322,7 @@ export function DiagnosisPage({
         ...(trimmedNote.length === 0 ? {} : { note: trimmedNote }),
       },
     })
-    void runGroupEdit(operations)
-    return true
+    return runGroupEdit(operations)
   }
 
   const removeEntry = (rowId: string) => {
@@ -371,10 +382,6 @@ export function DiagnosisPage({
   const primaryCount = adoptedItems.filter(item => item.role === 'primary').length
 
   const confirmedEntries = state?.confirmation?.entries ?? []
-  const visibleConfirmedEntries = confirmedEntries.filter((entry) => (
-    (roleFilter === 'all' || entry.role === roleFilter)
-    && `${entry.code} ${entry.display}`.toLocaleLowerCase().includes(recordQuery.trim().toLocaleLowerCase())
-  ))
 
   const composerTarget = useMemo<DiagnosisComposerTarget | undefined>(() => {
     if (composerEditRowId === undefined) return undefined
@@ -390,7 +397,7 @@ export function DiagnosisPage({
       ...(info.referenceConcept === undefined ? {} : { referenceConcept: info.referenceConcept }),
       role: target.role,
     }
-  }, [adoptedItems, composerEditRowId, catalogById, confirmedById, locale])
+  }, [adoptedItems, composerEditRowId, catalogById, confirmedById, locale, referenceById, referenceSearch.data])
 
   const composerDefaultRole: DiagnosisDraftEntry['role'] = adoptedItems.some(item => item.role === 'primary')
     ? 'secondary'
@@ -450,6 +457,7 @@ export function DiagnosisPage({
       <DoctorDraftEditorScope id={composerEditRowId === undefined ? undefined : adoptedItems.find(item => item.rowId === composerEditRowId)?.catalogItemId} open={composerOpen}>
         {commit => (
           <DiagnosisComposerDialog
+            errorMessage={editError === null ? null : getWorkspaceErrorMessage(editError, messages)}
             atCapacity={adoptedItems.length >= 8}
             defaultRole={composerDefaultRole}
             disabled={mutationPending}
@@ -458,13 +466,13 @@ export function DiagnosisPage({
               : new Set(adoptedItems.filter(item => item.rowId !== composerEditRowId).map(item => item.catalogItemId))}
             localCatalog={catalog}
             locale={locale}
-            onConfirm={(selection, role, note) => {
+            onConfirm={async (selection, role, note) => {
               const previous = composerEditRowId === undefined
                 ? undefined
                 : adoptedItems.find(item => item.rowId === composerEditRowId)
               const accepted = composerEditRowId === undefined
-                ? addEntry(selection, role, note)
-                : applyEntryEdit(composerEditRowId, selection, role, note)
+                ? await addEntry(selection, role, note)
+                : await applyEntryEdit(composerEditRowId, selection, role, note)
               if (!accepted) return false
               commit()
               if (previous?.catalogItemId !== selection.catalogItemId) dismissDraftItem(selection.catalogItemId)
@@ -540,7 +548,7 @@ export function DiagnosisPage({
 
       {adoptedItems.length === 0 && agentAddRows.length === 0 ? (
         <p className="text-xs text-muted-foreground">
-          {zh ? '暂无待签批诊断，点击“添加诊断”后在底部签批栏统一签署。' : 'No pending diagnosis changes yet.'}
+          {zh ? '暂无待签批诊断' : 'No pending diagnosis changes'}
         </p>
       ) : (
         <div className="flex flex-col gap-2">
@@ -616,6 +624,7 @@ export function DiagnosisPage({
                     <span className="font-mono text-xs text-muted-foreground">{info.code}</span>
                   </div>
                   {entry.note ? <p className="text-xs text-muted-foreground break-words">{entry.note}</p> : null}
+                  <ListRowFieldDrafts group={dxGroup} rowId={entry.rowId} controller={controller} locale={locale} disabled={readOnly} previewGroup={previewGroup} />
                 </div>
               </InlineDraftListRow>
             )
@@ -699,7 +708,7 @@ export function DiagnosisPage({
         </div>
       </div>
 
-      {editError === null ? null : (
+      {editError === null || composerOpen ? null : (
         <Alert variant="destructive">
           <CircleAlertIcon aria-hidden="true" />
           <AlertTitle>{getWorkspaceErrorTitle(editError, messages, messages.operationFailed)}</AlertTitle>
@@ -755,46 +764,7 @@ export function DiagnosisPage({
                 onReview={editConfirmedEntries}
               />
             )}
-            <div className="flex flex-wrap items-center gap-2">
-              <Input
-                aria-label={zh ? '搜索本次诊断' : 'Search encounter diagnoses'}
-                className="min-w-[12rem] flex-1"
-                onChange={event => setRecordQuery(event.currentTarget.value)}
-                placeholder={zh ? '疾病名称或编码' : 'Disease name or code'}
-                ref={listSearchRef}
-                value={recordQuery}
-              />
-              <ToggleGroup
-                aria-label={zh ? '筛选诊断' : 'Filter diagnoses'}
-                className="max-w-full flex-wrap"
-                data-view-switch=""
-                onValueChange={(value) => {
-                  const next = value[0]
-                  if (next === 'all' || next === 'primary' || next === 'secondary') setRoleFilter(next)
-                }}
-                size="sm"
-                spacing={1}
-                value={[roleFilter]}
-                variant="outline"
-              >
-                <ToggleGroupItem value="all">{zh ? '全部' : 'All'}</ToggleGroupItem>
-                <ToggleGroupItem value="primary">{messages.primaryDiagnosis}</ToggleGroupItem>
-                <ToggleGroupItem value="secondary">{messages.secondaryDiagnosis}</ToggleGroupItem>
-              </ToggleGroup>
-            </div>
-            {visibleConfirmedEntries.length === 0 ? (
-              <Empty>
-                <EmptyHeader>
-                  <EmptyTitle>{zh ? '没有匹配的诊断' : 'No matching diagnoses'}</EmptyTitle>
-                  <EmptyDescription>
-                    {zh ? '搜索与筛选不会删除本次诊断。' : 'Search and filters do not remove encounter diagnoses.'}
-                  </EmptyDescription>
-                </EmptyHeader>
-                <Button onClick={() => { setRecordQuery(''); setRoleFilter('all') }} size="sm" type="button" variant="outline">
-                  {zh ? '查看全部诊断' : 'View all diagnoses'}
-                </Button>
-              </Empty>
-            ) : (
+            {confirmedEntries.length === 0 ? null : (
               <div className="min-w-0 overflow-x-auto">
                 <Table>
                   <TableHeader>
@@ -806,7 +776,7 @@ export function DiagnosisPage({
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {visibleConfirmedEntries.map((entry, index) => (
+                    {confirmedEntries.map((entry, index) => (
                       <TableRow key={`${entry.catalogItemId}-${index}`}>
                         <TableCell>
                           <Badge variant={entry.role === 'primary' ? 'default' : 'secondary'}>
