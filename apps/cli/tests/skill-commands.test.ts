@@ -95,6 +95,34 @@ it('W5-3b：受信发布者 CLI 示例绑定只读目录与最小公开摘要', 
   expect(skill).toContain('部署方')
 })
 
+it('W5-3c：正式安装、版本查询、原回执恢复与管理员 Skill 示例同步', async () => {
+  const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-administrator/SKILL.md'), 'utf8')
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const lines = commandLines(skill)
+  const install = getHisOperation('admin.disease-packs.install')
+  expect(install).toMatchObject({ version: 2, identities: ['human'], mode: 'command', risk: 'high-risk-write', roles: ['administrator'], ownerModule: 'clinical-evidence', worlds: ['sandbox', 'live'], skill: 'clinmesh-administrator' })
+  const example = lines.find(line => line.startsWith('clinmesh admin disease-packs install '))!
+  expect(inspectExample(program, example).operation?.id).toBe(install.id)
+  expect(example).toContain('--yes')
+  expect(example).toContain('--idempotency-key')
+  const input: unknown = JSON.parse(skill.match(/`pack-install\.json`[^]*?```json\n([^]*?)\n```/)![1]!)
+  expect(install.input.parse(input)).toEqual({ archiveBase64: 'H4sIAAAAAAAA/w==' })
+  expect(install.input.safeParse({ archiveBase64: 'YQ==', trustLevel: 'builtin' }).success).toBe(false)
+  const query = getHisOperation('admin.disease-packs.versions.list')
+  expect(query).toMatchObject({ version: 2, mode: 'query', risk: 'read', roles: ['administrator'] })
+  expect(query.summary).toContain('missingOptionalDependencies')
+  expect(install.summary).toContain('missingOptionalDependencies')
+  expect(skill).toContain('compatibility.missingOptionalDependencies')
+  expect(inspectExample(program, lines.find(line => line === 'clinmesh admin disease-packs versions list')!).operation?.id).toBe(query.id)
+  expect(lines).toContain('clinmesh command receipt get --operation-id admin.disease-packs.install --idempotency-key <install-key>')
+  expect(install.summary).toContain('原管理员岗位跨 Epoch 恢复')
+  expect(skill).toContain('使用原操作者和原管理员岗位')
+  expect(getHisOperation('admin.disease-packs.exam.run').summary).toContain('已安装但尚未启用')
+  expect(skill).toContain('已安装但尚未启用的精确版本')
+  expect(() => assertCliOperationPolicy({ authMode: 'agent', grantOperationIds: [install.id], grantPurpose: 'evaluation', operation: install, worldMode: 'sandbox' })).toThrow(CliProblem)
+  for (const code of ['PACK_ARCHIVE_REJECTED', 'PACK_SIGNATURE_INVALID', 'PACK_PUBLISHER_UNTRUSTED', 'PACK_INCOMPATIBLE', 'PACK_EXAM_FAILED', 'PACK_VERSION_CONTENT_CONFLICT', 'PACK_OPERATOR_VERSION_CONFLICT']) expect(skill).toContain(code)
+})
+
 const expectedSkills = [
   'clinmesh-administrator',
   'clinmesh-billing',

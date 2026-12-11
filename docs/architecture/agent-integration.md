@@ -91,6 +91,8 @@ ClinMesh 在 `apps/server` 内直接运行基于 `@earendil-works/pi-durable` �
 
 CLI 命令树、`operations list/schema`、服务端 Agent route matching、Grant 的 Catalog hash（`computeOperationCatalogHash()` 覆盖 `worlds` 与 `identities`）、内置临床助手工具投影、门诊本体 `Implementation Binding` 和 Skill 命令示例测试均读取同一 Catalog。HIS route coverage test 要求每条 `/api/his/v1` route 恰好属于 canonical operation 或带原因的 `excludedHisRoutes` 排除项，并对全部目录操作（含 `/fhir/R5/*` 与 `/api/sim/v1/*`）按路由注册文件所属模块对照 `CLINMESH_MODULE_CATALOG` 校验 `worlds` 一致性（全部操作 `worlds` 均须是所属模块 `worlds` 的子集，零过渡例外）；管理员仿真病例准备入口（含固定 PCI 准备 `admin.pci-case.prepare` 及多病例专病包 `admin.authored-case-pack.read`、`admin.authored-case-pack.prepare`）同样在 `hisOperationCatalog` 登记，并与管理员页面持久写意图共用 `command.receipt.get` 恢复。管理员 Laboratory Service 候选搜索、发布和 job 查询属于 `clinmesh-administrator`；医生病例级目录属于 `clinmesh-doctor`，只返回可开立 `Hospital Service`。FHIR 部分只投影 metadata、read、vread、instance history 和资源能力注册表允许的 search；包括 metadata 在内的每个 FHIR 入口都先解析受信身份，Agent 还必须在 Grant allowlist 中拥有对应 operation。
 
+管理员专病包正式安装 `admin.disease-packs.install` 是人类专属高危操作，列入 `HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS`，由人类直接通过 CLI/HTTP 执行并使用原幂等键恢复；版本查询保持管理员 `query/read`。安装只接收受限归档编码，详细合同与命令示例分别归[临床决策支持](clinical-decision-support.md#统一时点提示卡适应症黄牌表型识别与考卷启用门禁)与[管理员 CLI Skill](../../apps/cli/skills/clinmesh-administrator/SKILL.md)。
+
 管理员专病包考卷查询沿用 `query/read` 和既有岗位边界，Catalog 投影精确版本、判断时点及诚实的检查执行状态；制品考卷和仓库回归的区别由[临床决策支持合同](clinical-decision-support.md#统一时点提示卡适应症黄牌表型识别与考卷启用门禁)拥有，CLI 与助手不能把未运行的仓库检查表述为通过。
 
 管理员专病包受信发布者查询沿用管理员 `query/read` 身份与岗位边界，只返回发布者、密钥编号、算法和公钥指纹等公开摘要，不返回公钥原文或配置位置；运行时没有密钥增删改操作。只读信任配置与验签边界见[临床决策支持合同](clinical-decision-support.md#统一时点提示卡适应症黄牌表型识别与考卷启用门禁)，部署方式见[受信发布者配置](../guides/deployment.md#专病包受信发布者配置)，命令示例由[管理员 CLI Skill](../../apps/cli/skills/clinmesh-administrator/SKILL.md)拥有。

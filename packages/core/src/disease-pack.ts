@@ -49,6 +49,9 @@ export type DiseasePackErrorCode =
   | 'PACK_SCHEMA_INVALID'
   | 'PACK_PUBLISHER_UNTRUSTED'
   | 'PACK_SIGNATURE_INVALID'
+  | 'PACK_INCOMPATIBLE'
+  | 'PACK_VERSION_CONTENT_CONFLICT'
+  | 'PACK_OPERATOR_VERSION_CONFLICT'
   | 'PACK_UNVERIFIED_PUBLICATION'
   | 'PACK_FORMULA_VERSION_NOT_FOUND'
   | 'HOSPITAL_OVERLAY_PACK_MISMATCH'
@@ -56,17 +59,18 @@ export type DiseasePackErrorCode =
   | 'TASK_NOT_FOUND_IN_PACK'
 
 export class DiseasePackValidationError extends Error {
-  readonly status: 400 | 422
+  readonly status: 400 | 409 | 422
 
   constructor(
     readonly code: DiseasePackErrorCode,
     message: string,
-    status?: 400 | 422,
+    status?: 400 | 409 | 422,
   ) {
     super(message)
     this.name = 'DiseasePackValidationError'
     this.status = status ?? (
-      code === 'PACK_ARCHIVE_REJECTED' || code === 'PACK_SIGNATURE_INVALID' || code === 'PACK_PUBLISHER_UNTRUSTED' ? 422 : 400
+      code === 'PACK_VERSION_CONTENT_CONFLICT' || code === 'PACK_OPERATOR_VERSION_CONFLICT' ? 409
+        : code === 'PACK_ARCHIVE_REJECTED' || code === 'PACK_SIGNATURE_INVALID' || code === 'PACK_PUBLISHER_UNTRUSTED' || code === 'PACK_INCOMPATIBLE' ? 422 : 400
     )
   }
 }

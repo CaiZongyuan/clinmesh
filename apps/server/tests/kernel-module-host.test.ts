@@ -219,6 +219,7 @@ describe('table-ownership manifest', () => {
       'disease_pack_exit_state',
       'disease_pack_registry_activation',
       'disease_pack_stage_audit',
+      'disease_pack_version',
       'external_report_receipt',
       'local_ingestion_batch',
       'local_ingestion_quarantine',

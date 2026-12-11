@@ -78,6 +78,7 @@ import {
   DiseasePackRuntimeError,
   computeLegacyV1DiseasePackFingerprint,
   resolveServerPackageAsset,
+  type DiseasePackOperatorExecutionFailure,
   type DiseasePackRuntimeService,
 } from './disease-pack-runtime-service.ts'
 import type { LocalSourceIngestionService } from './local-source-ingestion-service.ts'
@@ -139,7 +140,10 @@ export interface EphemeralExamHarnessOptions {
 }
 
 export interface EphemeralExamHarness {
-  executePackOperator?(registry: DiseasePackRegistry, input: ExecuteDiseasePackOperatorInput): Promise<PlatformOperatorResult>
+  executePackOperator?(registry: DiseasePackRegistry, input: ExecuteDiseasePackOperatorInput): Promise<{
+    result: PlatformOperatorResult
+    failure?: DiseasePackOperatorExecutionFailure
+  }>
   readonly context: ActorContext
   readonly fhir: FhirRepository
   readonly commands: CommandExecutor
@@ -485,6 +489,19 @@ export class DiseasePackExamService {
     const restoredPackIds: string[] = []
     const skippedPackIds: string[] = []
     for (const row of rows) {
+      if (this.#diseasePacks.registry.hasPack(row.pack_id, row.pack_version)) {
+        const approved = this.#diseasePacks.registry.getEffective(row.pack_id, row.pack_version)
+        if (!matchesApprovedSourceFingerprint(approved, row) || resolveEffectivePackStatus(approved) === 'retired') {
+          skippedPackIds.push(row.pack_id)
+          continue
+        }
+        const current = this.#diseasePacks.registry.hasPack(row.pack_id) ? this.#diseasePacks.registry.getEffective(row.pack_id) : undefined
+        if (current === undefined || current.contentHash !== approved.contentHash || resolveEffectivePackStatus(current) !== 'active') {
+          this.#diseasePacks.registry.activatePack(row.pack_id, { packVersion: row.pack_version })
+          restoredPackIds.push(row.pack_id)
+        }
+        continue
+      }
       if (this.#diseasePacks.registry.hasPack(row.pack_id)) {
         const current = this.#diseasePacks.registry.getEffective(row.pack_id)
         const currentStatus = resolveEffectivePackStatus(current)
@@ -499,11 +516,7 @@ export class DiseasePackExamService {
       }
       if (row.pack_dir !== null && existsSync(row.pack_dir)) {
         try {
-          const probe = new DiseasePackRegistry({
-            includeBuiltinDraftPacks: false,
-            packs: [],
-            registeredClinicianReviewers: this.#diseasePacks.registry.listRegisteredClinicianReviewers(),
-          })
+          const probe = this.#diseasePacks.registry.cloneForEvaluation()
           const loaded = probe.loadDirectory(row.pack_dir)
           if (
             loaded.pack.manifest.id === row.pack_id
@@ -624,7 +637,7 @@ export class DiseasePackExamService {
       if (artifact.contentHash !== snapshot.contentHash) {
         throw new DiseasePackRuntimeError('PACK_EXAM_FAILED', '制品快照内容哈希不符', 422)
       }
-      const registry = new DiseasePackRegistry({ includeBuiltinDraftPacks: false, registeredClinicianReviewers: this.#diseasePacks.registry.listRegisteredClinicianReviewers() })
+      const registry = this.#diseasePacks.registry.cloneForEvaluation()
       const effective = registry.registerArtifact(artifact)
       harness ??= this.#openExamHarness(asOf)
       validateRuleOutCheckItemConsistency(effective.pack)
@@ -636,18 +649,21 @@ export class DiseasePackExamService {
           if (harness.executePackOperator === undefined) {
             throw new DiseasePackRuntimeError('EXAM_HARNESS_UNAVAILABLE', '考场缺少真实算子宿主', 503)
           }
-          const actual = await harness.executePackOperator(registry, {
+          const { result: actual, failure } = await harness.executePackOperator(registry, {
             asOf, context: harness.context, packId: artifact.manifest.id, packVersion: artifact.manifest.version,
             operatorId: check.operatorId, operatorVersion: check.operatorVersion, params: check.params, patientId: subject.patientId,
           })
           const passed = !(actual.kind === 'unavailable' && actual.reason === 'operator-failed') && isDeepStrictEqual(actual, check.expected)
-          checks.push({ ...check, actual, passed })
+          checks.push({ ...check, actual, passed, ...(failure === undefined ? {} : { failure }) })
           if (!passed) {
             operatorFailed = true
             result.passed = false
             result.score = 0
             result.attributedLayer = 'workflow'
-            result.missedChecks.push(`算子 ${check.operatorId}@${check.operatorVersion} 结果不符或执行失败`)
+            const reason = failure !== undefined
+              ? `${failure.reason === 'cpu-budget-exceeded' ? 'CPU 预算超限' : failure.reason === 'wall-clock-timeout' ? '墙钟看门狗超时' : failure.reason === 'instruction-budget-exceeded' ? '中断预算超限' : '执行异常'}（${failure.reason}）：${failure.detail}；durationMs=${failure.durationMs ?? 'unknown'}, cpuTimeMs=${failure.cpuTimeMs ?? 'unknown'}, interruptTicks=${failure.interruptTicks ?? 'unknown'}, cacheHit=${failure.cacheHit ?? 'unknown'}`
+              : `结果不符：期望 ${JSON.stringify(check.expected)}，实际 ${JSON.stringify(actual)}`
+            result.missedChecks.push(`算子 ${check.operatorId}@${check.operatorVersion} ${reason}；asOf=${asOf}`.slice(0, 1000))
             result.failureReasonZh = result.missedChecks.join('；').slice(0, 1000)
           }
         }
@@ -883,12 +899,13 @@ export class DiseasePackExamService {
   #evaluationRegistry(input: {
     packDir?: string | undefined
     packId?: string | undefined
+    packVersion?: string | undefined
   }): DiseasePackRegistry {
     const registry = this.#diseasePacks.registry.cloneForEvaluation()
     if (input.packDir !== undefined) {
       registry.loadDirectory(input.packDir)
     }
-    if (input.packId !== undefined && !registry.hasPack(input.packId)) {
+    if (input.packId !== undefined && !registry.hasPack(input.packId, input.packVersion)) {
       throw new DiseasePackRuntimeError('DISEASE_PACK_NOT_FOUND', `未注册专病包 ${input.packId}`, 404)
     }
     return registry

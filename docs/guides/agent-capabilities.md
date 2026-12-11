@@ -33,6 +33,8 @@
 
 内置助手只投影操作目录中符合委托规则的子集。人类 CLI、外部智能体授权与内置助手具有各自的身份合同；不能把某项操作允许人类调用理解为助手也可代理执行。平台治理、术语映射、院内接入、报告入账、科室排班与模型配额以各自操作目录和 [CLI Skills](../../apps/cli/skills) 为准，内置助手不投影直接命令工具。跨运行入口的身份、岗位与恢复细则见[Agent 接入合同](../architecture/agent-integration.md#77-agent-cli-与-operation-catalog)。
 
+- **专病包正式安装与版本查询**：`admin.disease-packs.install` 为人类管理员专属高危写入，彻底排除出助手及全部外部 Agent Grant，经原幂等键恢复回执；安装不启用。`admin.disease-packs.versions.list` 按工作区只读查询永久保留的版本和证据。详细合同见[临床决策支持](../architecture/clinical-decision-support.md#统一时点提示卡适应症黄牌表型识别与考卷启用门禁)，命令示例归[管理员 CLI Skill](../../apps/cli/skills/clinmesh-administrator/SKILL.md)。
+
 <a id="反馈时序"></a>
 
 ## 页面辅助与反馈

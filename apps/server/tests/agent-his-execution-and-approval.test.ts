@@ -797,12 +797,43 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
     expect(toolErrors.find(e => e.toolName === 'batch_confirm_clinical_orders')?.text).toContain('not available')
   })
 
-  it('提议幂等键对同一持久调用保持稳定，不同调用保持隔离', () => {
+  it('提议幂等键对同一持久调用保持稳定，不同调用保持隔离', async () => {
     const base = { operationId: 'clinical-changeset.propose', conversationId: 42, taskId: 10, callId: 'call-A', canonicalInputHash: 'known-input-hash' }
     const first = deriveDeterministicIdempotencyKey(base)
     expect(first).toMatch(/^agent-clinical-changeset\.propose-[0-9a-f]{24}$/)
     expect(deriveDeterministicIdempotencyKey(base)).toBe(first)
     expect(deriveDeterministicIdempotencyKey({ ...base, callId: 'call-B' })).not.toBe(first)
+    expect(deriveDeterministicIdempotencyKey({ ...base, conversationId: 43 })).not.toBe(first)
+    expect(deriveDeterministicIdempotencyKey({ ...base, taskId: 11 })).not.toBe(first)
+
+    const seenKeys: Array<string | null> = []
+    const bundle = createProductionHisToolsBundle({
+      getSessionScope: () => undefined,
+      getDelegatedSessionContext: () => ({ actorId: 'actor-clinician-assistant', delegatingActorId: 'doctor-idem', delegatedSessionId: 'session-idem',
+        workspaceId: 'workspace-demo', epoch: 'epoch-1', scenarioRunId: 'run-1', practitionerRoleId: 'role-doctor', practitionerId: 'doctor-idem',
+        roleCode: 'outpatient-doctor', organizationId: 'organization-clinmesh', locationId: 'location-outpatient', origin, caseId: 'case-idem-1', encounterId: 'enc-idem-1', patientId: 'pat-idem-1' }),
+      getDispatcher: () => ({ dispatch: async request => {
+        seenKeys.push(request.headers.get('idempotency-key'))
+        expect(new URL(request.url).pathname).toBe('/api/his/v1/clinical-changesets/actions/propose')
+        expect(request.headers.get('cookie')).toBeNull()
+        expect(request.headers.get('authorization')).toBeNull()
+        return Response.json({ requestId: 'request-idem', auditId: 'audit-idem', effects: [], warnings: [], data: {
+          changeset: { changesetId: 'changeset-idem', subjectKind: 'outpatient', subjectId: 'case-idem-1', patientId: 'pat-idem-1', rev: 1, status: 'open', attentionReason: null,
+            lastPreviewRev: null, lastPreviewAt: null, openedByActorId: 'actor-clinician-assistant', closedReason: null, createdAt: '2026-12-10T00:00:00Z', updatedAt: '2026-12-10T00:00:00Z', closedAt: null, groups: [] },
+          appliedDraftIds: [], precheckByGroup: {},
+        } })
+      } }),
+      onMutationCommitted: async () => undefined,
+    })
+    const payload = { subjectKind: 'outpatient', subjectId: 'case-idem-1', expectedRev: 0, turnId: 'turn-idem',
+      proposals: [{ groupKind: 'clinical-note', entries: [{ fieldPath: 'clinicalNote.chiefComplaint', value: '头晕三天' }] }] }
+    await bundle.executeHisOperation(42, 'clinical-changeset.propose', payload, 'tool:10:call-A')
+    await bundle.executeHisOperation(42, 'clinical-changeset.propose', { ...payload, expectedRev: 2 }, 'tool:10:call-A')
+    await bundle.executeHisOperation(42, 'clinical-changeset.propose', payload, 'tool:10:call-B')
+    expect(seenKeys).toHaveLength(3)
+    expect(seenKeys[0]).toMatch(/^agent-clinical-changeset\.propose-[0-9a-f]{24}$/)
+    expect(seenKeys[1]).toBe(seenKeys[0])
+    expect(seenKeys[2]).not.toBe(seenKeys[0])
   })
 
   it('authoritatively backfills/rejects session scope and blocks all cross-patient sub-resource, swap-bed, and list ops', async () => {

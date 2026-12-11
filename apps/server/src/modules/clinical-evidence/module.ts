@@ -1,3 +1,5 @@
+import { dirname, join } from 'node:path'
+import { DiseasePackInstallService } from './application/disease-pack-install-service.ts'
 import type { DiseasePackTrustStore } from './infra/disease-pack-trust.ts'
 import { createHash } from 'node:crypto'
 import type { ClinicalReviewerRecord } from '@clinmesh/contracts/knowledge-claims'
@@ -66,6 +68,7 @@ import {
 } from './domain/errors.ts'
 import { createClinicalEvidenceRouter } from './http/routes.ts'
 import { ClinicalEvidenceRepository } from './infra/clinical-evidence-repository.ts'
+import { DiseasePackVersionRepository } from './infra/disease-pack-version-repository.ts'
 import type { QuickJsOperatorSandbox } from './infra/operator-sandbox.ts'
 import {
   CLINICAL_REPORTED_FACTS_PORT,
@@ -100,8 +103,10 @@ export interface CreateClinicalEvidenceInjectedModuleOptions {
 }
 
 export interface CreateClinicalEvidenceSelfAssembleModuleOptions {
+  readonly diseasePackArtifactRoot?: string | undefined
   readonly diseasePackTrustStore?: DiseasePackTrustStore | undefined
   readonly baselineProvider?: DiseasePackGoldenBaselineProvider | undefined
+  readonly artifactExam?: Pick<DiseasePackExamService, 'runArtifactExam'> | undefined
   readonly createExamHarness?: EphemeralExamHarnessFactory | undefined
   readonly diseasePacks?: readonly unknown[] | undefined
   readonly diseasePackDirs?: readonly string[] | undefined
@@ -254,6 +259,7 @@ export function createClinicalEvidenceModule(
 
       let clinicalEvidence: ClinicalEvidencePort
       let selfAssembledService: ClinicalEvidenceService | undefined
+      let packInstall: DiseasePackInstallService | undefined
       let conceptMappingsRef: ConceptMappingPort | undefined
       let outpatientResolverRef: OutpatientSubjectResolverPort | undefined
       let inpatientResolverRef: InpatientSubjectResolverPort | undefined
@@ -271,6 +277,7 @@ export function createClinicalEvidenceModule(
         const fhir = rootFhir.forModule('clinical-evidence')
         const auditQuery = new AuditQuery(database)
         const evidenceRepo = new ClinicalEvidenceRepository(database)
+        const packVersions = new DiseasePackVersionRepository(database)
         const catalogRepo = context.ports.tryResolve(HOSPITAL_CATALOG_REPOSITORY_PORT) as HospitalCatalogRepository | undefined
         const conceptMappings = context.ports.tryResolve(CONCEPT_MAPPING_PORT)
         conceptMappingsRef = conceptMappings
@@ -496,6 +503,10 @@ export function createClinicalEvidenceModule(
           outpatientContext,
           readPort: diseasePackRuntimeReadPort,
           registry: new DiseasePackRegistry({
+            worldMode: workspaces.listWorkspaceWorldModes().some(workspace => workspace.worldMode === 'live') ? 'live' : 'sandbox',
+            trustStore: options.diseasePackTrustStore,
+            isPersistedBuiltin: artifact => packVersions.isBuiltinArtifact(artifact),
+            assertPersistedIdentityAndLocks: candidate => packVersions.assertIdentityAndLocks(candidate),
             ...(options.includeBuiltinDraftDiseasePacks === undefined
               ? {}
               : { includeBuiltinDraftPacks: options.includeBuiltinDraftDiseasePacks }),
@@ -538,6 +549,12 @@ export function createClinicalEvidenceModule(
           ...(referenceData === undefined ? {} : { referenceData }),
           tokenSecret: options.tokenSecret,
         })
+        packInstall = new DiseasePackInstallService({
+          database, commands, registry: diseasePacks.registry, exam: options.artifactExam ?? diseasePackExam,
+          artifactRoot: options.diseasePackArtifactRoot ?? join(dirname(database.databasePath), 'disease-pack-artifacts'),
+          referenceData, trustStore: options.diseasePackTrustStore, now, guidelines: options.guidelines,
+        })
+        packInstall.restore()
         conceptMappings?.registerStandardDiagnosisConceptChecker?.(code => (
           diseasePacks.registry.listEffective().some(entry => (
             (entry.pack.conceptVocabulary?.nodes.some(node => node.domain === 'diagnosis' && node.code === code) ?? false)
@@ -603,6 +620,7 @@ export function createClinicalEvidenceModule(
         identity,
         clinicalEvidence,
         diseasePackTrustStore: options.diseasePackTrustStore,
+        packInstall,
       }))
 
       let accessJudgmentAttached = false
@@ -645,13 +663,18 @@ export function createClinicalEvidenceModule(
           }
           registerDiagnosticReportFeedInboundHandler(linkContext, clinicalEvidence)
         },
-        start(startContext) {
+        async start(startContext) {
           if (selfAssembledService !== undefined) {
             const resolvedExternalEvidence = startContext.ports.resolve(EXTERNAL_EVIDENCE_SOURCE_PORT)
             if (resolvedExternalEvidence !== selfAssembledService.externalEvidenceSource) {
               selfAssembledService.setExternalEvidenceSource(resolvedExternalEvidence)
             }
           }
+          const hasInstallExam = !isInjectedClinicalEvidenceOptions(options) && (
+            options.artifactExam !== undefined
+            || (options.createExamHarness !== undefined && startContext.ports.has(DISEASE_PACK_EXAM_SCORER_PORT))
+          )
+          if (hasInstallExam) await packInstall?.preinstallBuiltins()
           const shouldVerify = isInjectedClinicalEvidenceOptions(options)
             ? options.verifyStartupActivePacks === true
             : (options.verifyStartupActivePacks ?? (options.skipStartupExamVerification !== true))

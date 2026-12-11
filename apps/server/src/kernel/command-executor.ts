@@ -1795,10 +1795,12 @@ export class CommandExecutor {
     context: ActorContext,
     operationId: string,
     idempotencyKey: string,
+    idempotencyScope: 'epoch' | 'workspace' = 'epoch',
   ) {
+    const epochCondition = idempotencyScope === 'workspace' ? '' : 'AND epoch = ?'
     const queryArgs = [
       context.workspaceId,
-      context.epoch,
+      ...(idempotencyScope === 'workspace' ? [] : [context.epoch]),
       context.actorId,
       context.practitionerRoleId ?? null,
       operationId,
@@ -1809,7 +1811,7 @@ export class CommandExecutor {
       rawRow = this.#database.driver.prepare(`
         SELECT agent_grant_id, delegating_actor_id, delegated_session_id, response_json, status
         FROM command_receipt
-        WHERE workspace_id = ? AND epoch = ? AND actor_id = ?
+        WHERE workspace_id = ? ${epochCondition} AND actor_id = ?
           AND practitioner_role_id IS ? AND operation = ? AND idempotency_key = ?
       `).get(...queryArgs)
     } catch (error) {
@@ -1818,7 +1820,7 @@ export class CommandExecutor {
           rawRow = this.#database.driver.prepare(`
             SELECT agent_grant_id, NULL AS delegating_actor_id, NULL AS delegated_session_id, response_json, status
             FROM command_receipt
-            WHERE workspace_id = ? AND epoch = ? AND actor_id = ?
+            WHERE workspace_id = ? ${epochCondition} AND actor_id = ?
               AND practitioner_role_id IS ? AND operation = ? AND idempotency_key = ?
           `).get(...queryArgs)
         } catch (nestedError) {
@@ -1826,7 +1828,7 @@ export class CommandExecutor {
           rawRow = this.#database.driver.prepare(`
             SELECT NULL AS agent_grant_id, NULL AS delegating_actor_id, NULL AS delegated_session_id, response_json, status
             FROM command_receipt
-            WHERE workspace_id = ? AND epoch = ? AND actor_id = ?
+            WHERE workspace_id = ? ${epochCondition} AND actor_id = ?
               AND practitioner_role_id IS ? AND operation = ? AND idempotency_key = ?
           `).get(...queryArgs)
         }
@@ -1834,7 +1836,7 @@ export class CommandExecutor {
         rawRow = this.#database.driver.prepare(`
           SELECT NULL AS agent_grant_id, NULL AS delegating_actor_id, NULL AS delegated_session_id, response_json, status
           FROM command_receipt
-          WHERE workspace_id = ? AND epoch = ? AND actor_id = ?
+          WHERE workspace_id = ? ${epochCondition} AND actor_id = ?
             AND practitioner_role_id IS ? AND operation = ? AND idempotency_key = ?
         `).get(...queryArgs)
       } else {
@@ -2305,7 +2307,8 @@ export function readHisCommandReceipt(
       : operationId,
   )
   try {
-    const receipt = commands.readReceipt(context, operation.commandOperation ?? operation.id, idempotencyKey)
+    const receipt = commands.readReceipt(context, operation.commandOperation ?? operation.id, idempotencyKey,
+      operation.id === 'admin.disease-packs.install' ? 'workspace' : 'epoch')
     return { ...receipt, operationId }
   } catch (error) {
     if (!(error instanceof CommandReceiptNotFoundError)) throw error

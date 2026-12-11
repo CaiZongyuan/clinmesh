@@ -214,6 +214,7 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
     // Human-only / no-agent-grant operations MUST be hard-blacklisted ('deny')
     // and completely excluded from built-in assistant manifests and external Grants (including sandbox evaluation).
     const humanOnlyBlacklistedHighRiskIds = [
+      'admin.disease-packs.install',
       'evidence.patient.clinical-fact-verification.record',
       'doctor.case.clinical-fact-verification.record',
       'inpatient.clinical-fact-verification.record',

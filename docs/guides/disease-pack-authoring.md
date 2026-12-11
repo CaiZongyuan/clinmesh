@@ -59,7 +59,7 @@
 
 以最接近的已有包为模板：识别包的 `data/triggers.json`、`data/recognition-card.json`、`data/pre-visit-questions.json` 与 `data/exam-suite.json` 参照 `familial-hypercholesterolemia`，`data/knowledge.json` 参照 `t2dm-renal-care`（`familial-hypercholesterolemia` 没有 `data/knowledge.json`，其 `data/vocabulary.json` 含平台内置的 `approved` 映射，不要照抄）；完整包参照 `coronary-cad` 或 `t2dm-renal-care`。
 
-- `manifest.json`：必须声明 `formatVersion: 2`、`id`、`version`（日期加修订号）、`publisher`、`signingKeyId`（仓内内置官方包填 `null`）、`platformVersionRange`（如 `>=0.1.0 <2.0.0`）、`terminologyDependencies`、`referenceDataDependencies`、`dependencies`、`packType`、`specialty`、`status`（新包写 `draft`）、`supportedTasks`、`titleEn`、`titleZh` 与 `operators`，并按需补充三类声明元数据：`applicability`（适用科室编码 `departmentCodes`、专病门诊号别编码 `specialtyClinicCodes` 与自动生效依据 `autoActivateOn` 下的确诊诊断前缀、已实施专科操作前缀、医院入组标识）、`relations`（与其他包的 `more-specific-than` 或 `composed-of` 关系，禁止指向自身或重复声明；纯鉴别关系不臆造此类关系）与 `exclusiveSlots`（声明本包提供的独占内容：`stages-and-pathway`、`order-sets`、`primary-follow-up-protocol`；其余内容一律视为可叠加）。整包身份由平台基于 `canonicalJson({ manifest, files })` 自动计算 `contentHash`，不再手填 `manifest.fingerprint`。
+- `manifest.json`：必须声明 `formatVersion: 2`、`id`、`version`（日期加修订号）、`publisher`、`signingKeyId`（仓内内置官方包填 `null`）、`platformVersionRange`（当前三份官方包为精确 `0.0.0`）、`terminologyDependencies`、`referenceDataDependencies`、`dependencies`、`packType`、`specialty`、`status`（新包写 `draft`）、`supportedTasks`、`titleEn`、`titleZh` 与 `operators`，并按需补充三类声明元数据：`applicability`（适用科室编码 `departmentCodes`、专病门诊号别编码 `specialtyClinicCodes` 与自动生效依据 `autoActivateOn` 下的确诊诊断前缀、已实施专科操作前缀、医院入组标识）、`relations`（与其他包的 `more-specific-than` 或 `composed-of` 关系，禁止指向自身或重复声明；纯鉴别关系不臆造此类关系）与 `exclusiveSlots`（声明本包提供的独占内容：`stages-and-pathway`、`order-sets`、`primary-follow-up-protocol`；其余内容一律视为可叠加）。整包身份由平台基于 `canonicalJson({ manifest, files })` 自动计算 `contentHash`，不再手填 `manifest.fingerprint`。
 - `manifest.comparisons`（可选）：每项声明唯一 `id`、规范化 `itemCode`、展示 `labelZh` 和 `operatorRef: { id, version }`，引用本包已声明且 `outputKind: "comparison"` 的算子。算子仅比较平台已规范化的数值，不重复换算或推断单位；返回 `baseline` / `latest`（事实编号、测量时间、数值）、`itemCode`、共同 `unit` 与 `delta`，无足够时点返回 `unavailable`。宿主校验输出对应实际输入并附加包/版本/哈希及事实版本。展示只描述数值变化，不能用缺少当前主体依据的默认阈值判达标。
 - `checksums.json`：按 `{ "files": [{ "path": "data/...", "sha256": "..." }] }` 登记 `data/*.json` 与已声明 `operators/*.js` 的精确相对路径及 UTF-8 原字节 SHA-256。修改任何数据文件后必须同步更新对应文件的 SHA-256：未列于 `checksums.json` 的散落文件、非法路径或越界脚本以 `PACK_ARCHIVE_REJECTED`（422）拒绝，已登记文件缺失或 SHA-256 不符以 `PACK_SIGNATURE_INVALID`（422）拒绝（完整格式与门禁口径见[临床决策支持与质控](../architecture/clinical-decision-support.md#纯数据专病包格式三层叠覆与受控运行时)）。
 - `data/triggers.json`：触发与不适用人群条件写成 `fact` / `allOf` / `anyOf` / `not` / `sequence` 节点，`itemCodes` 列出第 3 步核对的全部编码；带 `withinDays` 时必须写 `timestampField`。每条触发规则须提供可索引的 `anchors`（精确编码或受控前缀），由规则确定性提取或显式声明；无法提取锚点的通配触发条件会被 schema 拒绝。数据段均按严格 schema 校验（拒绝未定义额外字段），医学自然语言文本中的 `=>`、`function(` 等写法不再触发字符串级代码误拦截。
@@ -71,7 +71,7 @@
 - `data/recognition-card.json`（识别包）：`suggestedWorkupItems` 每项写明 `purposeZh`，文案区分“规则已看到的事实”与“请医生核实的事项”。
 - `data/knowledge.json`：在 `knowledgeSnapshots` 中写专题与原子主张，`anchor` 与 `references` 填第 2 步的 `sourceId`、`sha256`、`page`、逐字片段与 `locator`（如 `PDF 物理第 9 页`），状态按“边界”一节。`effectiveFrom` 不得晚于运行环境的当前（仿真）时间，否则知识在此之前不生效。
 - `data/exam-suite.json`：每例在包内写 `patient` 与自含合成 `facts`（`encounterSlot`、`ageDays`、编码、数值与单位），省略 `sourceCaseId`；该编号在制品考卷中仅是来源注记，仓库检查才校验它是否属于固化十例。床旁取值使用同节的 `examSuite.riskFactDeclarations` 与病例 `riskFacts`，见下方类型化风险事实说明。至少覆盖正例、反例、不适用人群与一个混杂陷阱；至少一个正例写 `expectedKnowledgeClaimValid: true`，让考卷核验知识引用；`passThreshold` 写 `1`。有算子时，逐例写 `operatorChecks: [{ operatorId, operatorVersion, params?, expected }]`，`expected` 为完整 `PlatformOperatorResult`，也可明确声明 `unavailable/insufficient-input`。每个声明算子至少被一例覆盖；同名同版本的 `formulaRefs` 不会替代包内代码，代码抛错即失败；`operator-failed` 不能作为预期通过结果。事实先进入隔离库及真实总账，再由宿主过滤后交给沙箱；目前不能物化的事实类别会明确失败，不能靠遗漏输入通过。
-- `operators/*.js`（可选算子模块）：每个算子为脚本形态的单文件模块，在全局定义 `evaluate(inputJson)`（如 `function evaluate(inputJson) { ... }`），接收宿主经严格输入 schema 校验后传入的 `PlatformOperatorInput` JSON 字符串（含 `asOf`、已按白名单过滤的 `facts`、合并校验后的 `params` 及可选 `subject: { ageYears, sex }`），并返回符合声明 `outputKind` 的 `PlatformOperatorResult` JSON 字符串（输入不足以计算时自行返回 `{"kind":"unavailable","reason":"insufficient-input"}`）。算子每次调用运行于全新隔离的 QuickJS-WASM 实例、调用后即销毁，不共享全局状态且必须确定性输出；实例已裁剪 `Date`、`performance`、`Promise`、`Proxy`、`WeakRef`、`eval`、`Function`、`Math.random` 与 `queueMicrotask`，且不注入任何文件、网络、数据库或日志宿主函数。单次调用限额为内存 16 MiB、栈 256 KiB、输入 JSON 上限 1 MiB、确定性指令预算（100 次中断回调）并辅以覆盖冷编译与执行全过程的 50 ms 墙钟兜底（输出不设独立字节上限，由 16 MiB 内存与严格结果 schema 共同约束）。确定性失败（编译失败、缺入口、超出指令预算、内存或栈超限、抛错、输出不合结构或锁校验失败）使该次调用返回 `unavailable`（`operator-failed`）并在进程内禁用该包版本上的该算子、标记包降级；墙钟兜底超时仅在真正连续 3 次时禁用（中间任意成功或 `input-too-large` 等非超时调用均清零计数）；单次输入 JSON 超过 1 MiB（`input-too-large`）只拒绝当次调用返回 `unavailable`（`operator-failed`），不禁用算子也不标记包降级。同一 `id@version` 永久绑定唯一实现 SHA-256，修改算子实现必须递增 `version` 并同步更新 `manifest.json` 与 `checksums.json`，随后使用 `pnpm disease-pack:check <pack-id> --update-operator-lock` 将新版本追加登记至 `data/manifests/disease-pack-operators.lock.json`（不依赖 `.git`，历史锁记录永不修改或删除；门禁合同见[临床决策支持与质控](../architecture/clinical-decision-support.md#纯数据专病包格式三层叠覆与受控运行时)）。
+- `operators/*.js`（可选算子模块）：每个算子为脚本形态的单文件模块，在全局定义 `evaluate(inputJson)`（如 `function evaluate(inputJson) { ... }`），接收宿主经严格输入 schema 校验后传入的 `PlatformOperatorInput` JSON 字符串（含 `asOf`、已按白名单过滤的 `facts`、合并校验后的 `params` 及可选 `subject: { ageYears, sex }`），并返回符合声明 `outputKind` 的 `PlatformOperatorResult` JSON 字符串（输入不足以计算时自行返回 `{"kind":"unavailable","reason":"insufficient-input"}`）。算子每次调用运行于全新隔离的 QuickJS-WASM 实例、调用后即销毁，不共享全局状态且必须确定性输出；实例已裁剪 `Date`、`performance`、`Promise`、`Proxy`、`WeakRef`、`eval`、`Function`、`Math.random` 与 `queueMicrotask`，且不注入任何文件、网络、数据库或日志宿主函数。单次调用限额为内存 16 MiB、栈 256 KiB、输入 JSON 上限 1 MiB、确定性指令预算（100 次中断回调）与覆盖冷编译、实例装载及执行的 50 ms 本线程 CPU 预算；独立 1000 ms 墙钟看门狗仅在中断回调中检查（输出不设独立字节上限，由 16 MiB 内存与严格结果 schema 共同约束）。确定性失败（编译失败、缺入口、超出指令预算、内存或栈超限、抛错、输出不合结构或锁校验失败）使该次调用返回 `unavailable`（`operator-failed`）并在进程内禁用该包版本上的该算子、标记包降级；CPU 预算超限（`cpu-budget-exceeded`）与独立墙钟看门狗超时（`wall-clock-timeout`）均作为耗时故障，只有真正连续 3 次时禁用（中间任意成功或 `input-too-large` 等非超时调用均清零计数）；单次输入 JSON 超过 1 MiB（`input-too-large`）只拒绝当次调用返回 `unavailable`（`operator-failed`），不禁用算子也不标记包降级。同一 `id@version` 永久绑定唯一实现 SHA-256，修改算子实现必须递增 `version` 并同步更新 `manifest.json` 与 `checksums.json`，随后使用 `pnpm disease-pack:check <pack-id> --update-operator-lock` 将新版本追加登记至 `data/manifests/disease-pack-operators.lock.json`（不依赖 `.git`，历史锁记录永不修改或删除；门禁合同见[临床决策支持与质控](../architecture/clinical-decision-support.md#纯数据专病包格式三层叠覆与受控运行时)）。
 
 ## 类型化考卷风险事实
 
@@ -124,7 +124,17 @@ node apps/server/dist/disease-pack-exam.js <v2目录或tar.gz> 2026-12-10T08:00:
 
 `pnpm disease-pack:check <pack-id>` 是独立仓库入口：校验 v2 目录和逐文件 SHA-256、草稿状态、锁定指南引用与只追加官方算子锁（支持 `--update-operator-lock`），实际执行全部包考卷、公共陷阱、源码包 ID 扫描与十例冻结比较。缺源码、缺基线运行能力或出现差异均阻断；它不依赖 `.git`，但需要完整源码和基线，不能用制品报告代替。按输出中的 `problems`、`failedCases` 与 `migrationDiffDetails` 修改包，失败原因指向规则本身时回到第 4 步与人确认。
 
+资料依赖通过实际发行版或 sourceId 声明；显式 `optional: true` 的缺失项写入 `compatibility.missingOptionalDependencies`，未标可选的缺失仍拒绝安装。保留缺省字段缺失，不向历史签名载荷补默认值；最小种子只声明它自己的发行标识，全量目录另行记录。
+
 专病包基线快照以包 ID 登记 v2 `contentHash`，`platformVersion` 必须与 `apps/server/package.json` 的 `version` 一致。检查命令按包 ID 判断是否新增，测试用 v2 加载器核对快照中的内容哈希。平台维护者在平台发版、批准将新包纳入基线或刷新已登记包的内容时更新快照。加包 PR 只提交包目录。见[专病包基线快照](../../data/manifests/disease-pack-baseline.json)。
+
+批准修改官方清单并升版后，使用现有检查入口的显式刷新模式，先实际执行静态/算子锁检查、制品考卷和十例生成器，再写出包内容哈希及受影响的冻结基线；不手填哈希、不删减安全断言：
+
+```sh
+pnpm_config_verify_deps_before_run=error pnpm disease-pack:check --refresh-baselines
+```
+
+该命令属于重验证，受本机编排约束时需经全局 heavy.sh 串行运行。指南锚点仍按下述原文库命令独立核验生成。
 
 官方包的知识锚点清单绑定整个制品的 `contentHash`。修改已登记的官方包或锁定指南来源后，在最新基线上运行以下命令。并行 PR 涉及同一清单时，后合入的一方在换基后重算并提交 `data/manifests/guideline-anchor-fingerprints.json`。
 
@@ -145,6 +155,10 @@ pnpm_config_verify_deps_before_run=error pnpm --filter @clinmesh/server guidelin
 
 完成标准：草稿 PR 已创建，CI 通过。
 
+## 正式安装
+
+将离线构建/签名后的归档编码到仅含 `archiveBase64` 的 JSON 文件，由人类管理员通过 `clinmesh admin disease-packs install --input @pack-install.json --idempotency-key <key> --yes` 安装；通过后可用 `clinmesh admin disease-packs versions list --pack-id <pack-id>` 查询原清单、签名、兼容、成功制品考卷、算子锁及内容寻址引用。安装只登记不可变版本，不启用，也不覆盖当前生效版本；新内容必须升包版本，改变算子实现必须升算子版本，所有历史版本及字节保留。`live` 必须有当前受信签名，`sandbox` 的未签名开发包必须无签名且 `signingKeyId=null`；已签名包在两个世界都不能降级。输入、兼容依赖、错误恢复与数据库/文件备份的完整边界见[部署指南](deployment.md#专病包制品安装与备份)与管理员 Skill。制品考卷通过不代替正式安装结果。
+
 ## 离线作者构建、签名与校验
 
 作者目录沿用 v2 布局。清单 `operators[].entryFile` 指向最终 `operators/*.js`、`*.mjs` 或 `*.cjs`，对应源码可为同名 `.ts` 或清单声明的 JavaScript 文件（两者只能存在一个）；每个文件在顶层声明 `function evaluate(inputJson)`，可使用 TypeScript 类型。三种目标扩展名均按全局脚本转译，保留清单声明的路径。编译器只做离线单文件转译，不执行作者代码，不读取项目编译配置，不解析导入、导出或第三方依赖；包内界面、路由、表、写能力或未声明脚本仍由统一严格 schema 和安全读取器拒绝。构建自动生成算子 SHA-256、文件校验清单、规范化内容哈希及 `tar.gz`，复用 4 MiB / 32 MiB / 512 文件 / 16 MiB 全部上限。源码与生成归档分开放置，输出路径须尚不存在。
@@ -158,7 +172,7 @@ pnpm_config_verify_deps_before_run=error pnpm disease-pack:author verify --input
 pnpm_config_verify_deps_before_run=error pnpm disease-pack:author exam --input /author/release/signed.tar.gz --trust-file /deployment/public-keys.json --as-of 2026-12-10T08:00:00Z
 ```
 
-签名命令只读取离线 Ed25519 私钥，私钥不写入归档、配置、报告或错误。签名载荷仍是既有规范化 `{ manifest, files: [{ path, sha256 }] }`，历史未声明的可选字段保持缺失；签名文件本身不参与内容哈希。`verify` 与 `exam` 逐字节重新校验制品并使用与服务端相同的只读验签器，密钥编号须与清单一致，签名必须为规范 Base64 的 64 字节 Ed25519 值。轮换密钥按发布者与编号联合选择。签名不符返回 `PACK_SIGNATURE_INVALID`，不受信签名返回 `PACK_PUBLISHER_UNTRUSTED`，不能降级为未签名；没有签名文件时明确报告 `dev-unsigned`，不能解释为受信。`exam` 在验签后调用同一无源码制品考卷及真实沙箱，报告保留逐例结果与零模型调用。
+签名命令只读取离线 Ed25519 私钥，私钥不写入归档、配置、报告或错误。签名载荷仍是既有规范化 `{ manifest, files: [{ path, sha256 }] }`，历史未声明的可选字段保持缺失；签名文件本身不参与内容哈希。`verify` 与 `exam` 逐字节重新校验制品并使用与服务端相同的只读验签器，密钥编号须与清单一致，签名必须为规范 Base64 的 64 字节 Ed25519 值。轮换密钥按发布者与编号联合选择。签名不符返回 `PACK_SIGNATURE_INVALID`，不受信签名返回 `PACK_PUBLISHER_UNTRUSTED`，不能降级为未签名；没有签名文件时明确报告 `dev-unsigned`，不能解释为受信。`exam` 在验签后调用同一无源码制品考卷及真实沙箱，未签名开发包须明确声明 `signingKeyId=null`；已声明密钥的构建结果应先签名，再带对应公钥配置运行考卷。独立生产考卷入口从服务端受信发布者环境配置读取公钥。报告保留逐例结果与零模型调用。
 
 所有命令输出一份 JSON 结构化报告，成功退出 `0`，构建、签名、验签或考卷失败退出 `1`；错误含稳定 `error.code`，不输出底层密钥或文件错误原文。参数、文件 I/O 或私钥格式错误为 `PACK_AUTHOR_COMMAND_FAILED`；配置错误为 `PACK_TRUST_CONFIG_INVALID`。这些命令不登记版本或启用包，制品考卷通过也不代表安装成功。作者编译、签名与仓库源码审计不进入服务端生产运行时，生产仅携带只读验签和制品考卷组件。
 

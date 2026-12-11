@@ -303,54 +303,59 @@ function responseDroppingProxy(upstreamOrigin: string): Server {
   })
 }
 
-describe('clinmesh CLI process over real HTTP', () => {
-  it('recovers one response-lost Agent write through its Command receipt without duplicating the Effect', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-cli-process-'))
-    const password = 'synthetic-cli-process-password'
-    const port = await reservePort()
-    const serverOrigin = `http://127.0.0.1:${port}`
-    const runtime = await createClinMeshRuntime({
-      authBaseUrl: serverOrigin,
-      authSecret: 'synthetic-cli-process-secret-32-bytes',
-      cursorSecret: 'synthetic-cli-process-cursor-secret',
-      databasePath: join(directory, 'clinmesh.sqlite'),
-      demoPassword: password,
-      migrationMode: 'apply',
-      trustedOrigins: [serverOrigin],
-    })
-    const server = startServer({ app: runtime.app, hostname: '127.0.0.1', port })
-    expect(await listen(server)).toBe(serverOrigin)
-    cleanups.push(async () => {
-      await closeServer(server)
-      await runtime.close()
-      await rm(directory, { force: true, recursive: true })
-    })
+async function createAdministratorCliProcessFixture() {
+  const directory = await mkdtemp(join(tmpdir(), 'clinmesh-cli-process-'))
+  const password = 'synthetic-cli-process-password'
+  const port = await reservePort()
+  const serverOrigin = `http://127.0.0.1:${port}`
+  const runtime = await createClinMeshRuntime({
+    authBaseUrl: serverOrigin,
+    authSecret: 'synthetic-cli-process-secret-32-bytes',
+    cursorSecret: 'synthetic-cli-process-cursor-secret',
+    databasePath: join(directory, 'clinmesh.sqlite'),
+    demoPassword: password,
+    migrationMode: 'apply',
+    trustedOrigins: [serverOrigin],
+  })
+  const server = startServer({ app: runtime.app, hostname: '127.0.0.1', port })
+  expect(await listen(server)).toBe(serverOrigin)
+  cleanups.push(async () => {
+    await closeServer(server)
+    await runtime.close()
+    await rm(directory, { force: true, recursive: true })
+  })
 
-    const humanEnv = { CLINMESH_CONFIG_DIR: join(directory, 'cli-config') }
-    const humanLogin = await runCli([
-      'auth', 'login',
-      '--profile', 'admin',
-      '--server-url', serverOrigin,
-      '--email', 'admin@demo.clinmesh.local',
-      '--password-stdin',
-    ], humanEnv, `${password}\n`)
-    expect(humanLogin).toMatchObject({ code: 0, stderr: '' })
-    expect(JSON.parse(humanLogin.stdout)).toMatchObject({
-      data: { authMode: 'human', profile: 'admin', serverUrl: serverOrigin },
-      ok: true,
-    })
-    const humanContext = await runCli(
-      ['context', 'show', '--profile', 'admin'],
-      humanEnv,
-    )
-    expect(humanContext).toMatchObject({ code: 0, stderr: '' })
-    expect(JSON.parse(humanContext.stdout)).toMatchObject({
-      data: {
-        actor: { roleCode: 'administrator', workspaceId: 'workspace-demo' },
-        worldMode: 'sandbox',
-      },
-      ok: true,
-    })
+  const humanEnv = { CLINMESH_CONFIG_DIR: join(directory, 'cli-config') }
+  const humanLogin = await runCli([
+    'auth', 'login',
+    '--profile', 'admin',
+    '--server-url', serverOrigin,
+    '--email', 'admin@demo.clinmesh.local',
+    '--password-stdin',
+  ], humanEnv, `${password}\n`)
+  expect(humanLogin).toMatchObject({ code: 0, stderr: '' })
+  expect(JSON.parse(humanLogin.stdout)).toMatchObject({
+    data: { authMode: 'human', profile: 'admin', serverUrl: serverOrigin },
+    ok: true,
+  })
+  const humanContext = await runCli(
+    ['context', 'show', '--profile', 'admin'],
+    humanEnv,
+  )
+  expect(humanContext).toMatchObject({ code: 0, stderr: '' })
+  expect(JSON.parse(humanContext.stdout)).toMatchObject({
+    data: {
+      actor: { roleCode: 'administrator', workspaceId: 'workspace-demo' },
+      worldMode: 'sandbox',
+    },
+    ok: true,
+  })
+  return { humanEnv, serverOrigin }
+}
+
+describe('clinmesh CLI process over real HTTP', () => {
+  it('prepares PCI data idempotently and synchronizes the local data catalog through built CLI processes', async () => {
+    const { humanEnv } = await createAdministratorCliProcessFixture()
 
     const prepareArgs = ['admin', 'pci-case', 'prepare', '--expected-epoch', 'epoch-1', '--profile', 'admin', '--idempotency-key', 'cli-pci-prepare-1']
     const prepared = cliData(await runCli(prepareArgs, humanEnv), 'admin.pci-case.prepare', pciCaseSourceResponseSchema)
@@ -366,7 +371,10 @@ describe('clinmesh CLI process over real HTTP', () => {
       data: { registeredCount: expect.any(Number) },
       ok: true,
     })
+  }, 30_000)
 
+  it('recovers one response-lost Agent write through its Command receipt without duplicating the Effect', async () => {
+    const { humanEnv, serverOrigin } = await createAdministratorCliProcessFixture()
     const clientCreateOutput = await runCli([
       'agent', 'client', 'create',
       '--profile', 'admin',

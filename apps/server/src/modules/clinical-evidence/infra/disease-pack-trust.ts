@@ -2,7 +2,7 @@ import { createHash, createPublicKey, verify, type KeyObject } from 'node:crypto
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { z } from 'zod'
-import type { DiseasePackTrustedPublisherSummary } from '@clinmesh/contracts/disease-pack'
+import type { DiseasePackTrustedPublisherSummary, DiseasePackTrustLevel } from '@clinmesh/contracts/disease-pack'
 import { DiseasePackValidationError, serializeDiseasePackSigningPayload } from '@clinmesh/core/disease-pack'
 import { assembleDiseasePackArtifact, type LoadedDiseasePackArtifact } from './disease-pack-artifact-reader.ts'
 
@@ -69,6 +69,22 @@ export function readDiseasePackTrustStore(
   } catch {
     throw new DiseasePackTrustConfigError()
   }
+}
+
+export function resolveDiseasePackTrust(artifact: LoadedDiseasePackArtifact, options: {
+  store: DiseasePackTrustStore
+  worldMode: 'sandbox' | 'live'
+  builtin?: boolean
+}): DiseasePackTrustLevel {
+  const verification = verifyDiseasePackSignature(artifact, options.store)
+  if (verification.status === 'dev-unsigned' && artifact.manifest.signingKeyId !== null) {
+    throw new DiseasePackValidationError('PACK_PUBLISHER_UNTRUSTED', '未签名开发包须明确声明 signingKeyId=null', 422)
+  }
+  if (options.builtin === true) return 'builtin'
+  if (verification.status === 'dev-unsigned' && options.worldMode === 'live') {
+    throw new DiseasePackValidationError('PACK_PUBLISHER_UNTRUSTED', 'live 仅接受受信签名的包', 422)
+  }
+  return verification.status
 }
 
 export function verifyDiseasePackSignature(artifact: LoadedDiseasePackArtifact, store: DiseasePackTrustStore) {

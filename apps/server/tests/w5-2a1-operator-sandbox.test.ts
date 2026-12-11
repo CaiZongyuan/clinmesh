@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { QuickJS } from 'quickjs-wasi'
 import type { PlatformOperatorInput } from '@clinmesh/contracts/disease-pack-operators'
 import {
   OPERATOR_SANDBOX_LIMITS,
@@ -67,7 +68,9 @@ describe('QuickJsOperatorSandbox (W5-2a1)', () => {
     expect(OPERATOR_SANDBOX_LIMITS.memoryLimitBytes).toBe(16 * 1024 * 1024)
     expect(OPERATOR_SANDBOX_LIMITS.maxStackSizeBytes).toBe(256 * 1024)
     expect(OPERATOR_SANDBOX_LIMITS.maxInputJsonBytes).toBe(1 * 1024 * 1024)
-    expect(OPERATOR_SANDBOX_LIMITS.wallClockTimeoutMs).toBe(50)
+    expect(OPERATOR_SANDBOX_LIMITS.maxInterruptTicks).toBe(100)
+    expect(OPERATOR_SANDBOX_LIMITS.cpuTimeBudgetMs).toBe(50)
+    expect(OPERATOR_SANDBOX_LIMITS.wallClockTimeoutMs).toBe(1000)
     expect('maxOutputJsonBytes' in OPERATOR_SANDBOX_LIMITS).toBe(false)
   })
 
@@ -143,6 +146,34 @@ describe('QuickJsOperatorSandbox (W5-2a1)', () => {
     expect(third.ok).toBe(true)
     expect(third.cacheHit).toBe(false)
     expect(sandbox.cachedBytecodeCount).toBe(2)
+  })
+
+  it.each([false, true])('keeps unrelated host microtasks outside the continuous CPU-metered sandbox call (cached: %s)', async (cached) => {
+    let clock = 0
+    let armed = false
+    let hostTaskScheduled = false
+    let hostTaskRan = false
+    const sandbox = new QuickJsOperatorSandbox({
+      nowMs: () => {
+        if (armed && !hostTaskScheduled) {
+          hostTaskScheduled = true
+          queueMicrotask(() => {
+            clock += 75
+            hostTaskRan = true
+          })
+        }
+        return clock
+      },
+    })
+    const request = makeRequest(`function evaluate() { return JSON.stringify({ kind: 'quantity', unit: 'u', value: 1 }); }`)
+    if (cached) expect((await sandbox.execute(request)).ok).toBe(true)
+    armed = true
+    const outcome = await sandbox.execute(request)
+    expect(hostTaskRan).toBe(true)
+    expect(outcome).toMatchObject({
+      ok: true, cacheHit: cached, durationMs: 0,
+      result: { kind: 'quantity', unit: 'u', value: 1 },
+    })
   })
 
   it('prunes clock, random, dynamic eval, weakref, performance, Promise, Proxy, queueMicrotask, and all host capabilities', async () => {
@@ -231,8 +262,8 @@ describe('QuickJsOperatorSandbox (W5-2a1)', () => {
   })
 
   it('deterministically interrupts malicious and faulty operators without affecting healthy operators', async () => {
-    // Inject a fixed clock so deterministic instruction/memory/stack limits are never preempted by host CPU load.
-    const sandbox = new QuickJsOperatorSandbox({ nowMs: FIXED_CLOCK })
+    // Hold timing clocks fixed while checking deterministic instruction, memory and stack limits.
+    const sandbox = new QuickJsOperatorSandbox({ nowMs: FIXED_CLOCK, cpuTimeMs: FIXED_CLOCK })
 
     const maliciousCases: Array<{
       readonly label: string
@@ -351,73 +382,105 @@ describe('QuickJsOperatorSandbox (W5-2a1)', () => {
     }
   })
 
-  it('classifies wall-clock fallback timeout as non-deterministic across interrupt, cold-compile, and zero-callback phases', async () => {
-    // 1. Interrupt-phase wall-clock timeout
-    let interruptClock = 1000
+  it.each([false, true])('accepts external wall-clock waiting without charging the CPU budget (cached: %s)', async cached => {
+    let wall = 0
+    let cpu = 0
+    let armed = false
+    const create = QuickJS.createSync
+    const spy = vi.spyOn(QuickJS, 'createSync').mockImplementation(options => {
+      const vm = create(options)
+      if (armed) { wall += 250; cpu += 5 }
+      return vm
+    })
+    try {
+      const sandbox = new QuickJsOperatorSandbox({ nowMs: () => wall, cpuTimeMs: () => cpu })
+      const request = makeRequest(`function evaluate() { return JSON.stringify({ kind: 'quantity', unit: 'u', value: 1 }); }`)
+      if (cached) expect((await sandbox.execute(request)).ok).toBe(true)
+      armed = true
+      expect(await sandbox.execute(request)).toMatchObject({
+        ok: true, cacheHit: cached, durationMs: cached ? 250 : 500,
+        result: { kind: 'quantity', unit: 'u', value: 1 },
+      })
+    } finally { spy.mockRestore() }
+  })
+
+  it('shares one CPU budget across cold compilation and execution instance loading', async () => {
+    let cpu = 0
+    let armed = false
+    const create = QuickJS.createSync
+    const spy = vi.spyOn(QuickJS, 'createSync').mockImplementation(options => {
+      const vm = create(options)
+      if (armed) cpu += 30
+      return vm
+    })
+    try {
+      const sandbox = new QuickJsOperatorSandbox({ nowMs: FIXED_CLOCK, cpuTimeMs: () => cpu })
+      const request = makeRequest(`function evaluate() { return JSON.stringify({ kind: 'quantity', unit: 'u', value: 1 }); }`)
+      expect((await sandbox.execute(request)).ok).toBe(true)
+      armed = true
+      expect(await sandbox.execute({ ...request, operatorId: 'shared-cpu-budget' })).toMatchObject({
+        ok: false, reason: 'cpu-budget-exceeded', deterministic: false, cpuTimeMs: 60, interruptTicks: 0,
+      })
+    } finally { spy.mockRestore() }
+  })
+
+  it('enforces the CPU budget in interrupt, cold-compile, and zero-callback phases', async () => {
+    let interruptCpu = 0
     const interruptSandbox = new QuickJsOperatorSandbox({
       maxInterruptTicks: 100_000,
-      nowMs: () => {
-        interruptClock += 30
-        return interruptClock
-      },
-      wallClockTimeoutMs: 50,
+      nowMs: FIXED_CLOCK,
+      cpuTimeMs: () => { interruptCpu += 2; return interruptCpu },
     })
-
-    const interruptOutcome = await interruptSandbox.execute(makeRequest(
-      `function evaluate() { let s = 0; for (let i = 0; i < 1000000; i++) s += i; return JSON.stringify({ kind: 'quantity', unit: 'u', value: s }); }`,
-      { operatorId: 'slow-wall-clock' },
+    const interrupted = await interruptSandbox.execute(makeRequest(
+      `function evaluate() { while (true) {} }`, { operatorId: 'cpu-interrupt' },
     ))
-    expect(interruptOutcome.ok).toBe(false)
-    if (!interruptOutcome.ok) {
-      expect(interruptOutcome.deterministic).toBe(false)
-      expect(interruptOutcome.reason).toBe('wall-clock-timeout')
-    }
+    expect(interrupted).toMatchObject({ ok: false, deterministic: false, reason: 'cpu-budget-exceeded' })
+    expect(interrupted.interruptTicks).toBeGreaterThan(0)
 
-    // 2. Cold-compile wall-clock timeout (clock jumps > 50 ms during first compilation)
-    let compileClock = 1000
+    let compileCpu = 0
     const compileSandbox = new QuickJsOperatorSandbox({
-      nowMs: () => {
-        compileClock += 60
-        return compileClock
-      },
-      wallClockTimeoutMs: 50,
+      nowMs: FIXED_CLOCK,
+      cpuTimeMs: () => { compileCpu += 60; return compileCpu },
     })
-    const compileOutcome = await compileSandbox.execute(makeRequest(
+    const compiled = await compileSandbox.execute(makeRequest(
       `function evaluate() { return JSON.stringify({ kind: 'quantity', unit: 'u', value: 1 }); }`,
-      { operatorId: 'slow-cold-compile' },
+      { operatorId: 'cpu-cold-compile' },
     ))
-    expect(compileOutcome.ok).toBe(false)
-    if (!compileOutcome.ok) {
-      expect(compileOutcome.deterministic).toBe(false)
-      expect(compileOutcome.reason).toBe('wall-clock-timeout')
-    }
+    expect(compiled).toMatchObject({ ok: false, deterministic: false, reason: 'cpu-budget-exceeded', interruptTicks: 0 })
+    if (!compiled.ok) expect(compiled.detail).toContain('cold compilation')
 
-    // 3. Zero-callback execution wall-clock timeout (cached bytecode, 0 interrupt ticks, clock stalls > 50 ms)
-    let zeroTickStall = false
-    let zeroTickClock = 1000
-    const zeroTickSandbox = new QuickJsOperatorSandbox({
-      nowMs: () => {
-        if (zeroTickStall) {
-          zeroTickClock += 60
-        }
-        return zeroTickClock
-      },
-      wallClockTimeoutMs: 50,
+    let stall = false
+    let cpu = 0
+    const sandbox = new QuickJsOperatorSandbox({
+      nowMs: FIXED_CLOCK,
+      cpuTimeMs: () => { if (stall) cpu += 60; return cpu },
     })
-    const fastSource = `function evaluate() { return JSON.stringify({ kind: 'quantity', unit: 'u', value: 1 }); }`
-    // Warm the bytecode cache first
-    const warmOutcome = await zeroTickSandbox.execute(makeRequest(fastSource, { operatorId: 'zero-tick-op' }))
-    expect(warmOutcome.ok).toBe(true)
+    const request = makeRequest(`function evaluate() { return JSON.stringify({ kind: 'quantity', unit: 'u', value: 1 }); }`, { operatorId: 'cpu-zero-tick' })
+    expect((await sandbox.execute(request)).ok).toBe(true)
+    stall = true
+    expect(await sandbox.execute(request)).toMatchObject({
+      ok: false, deterministic: false, reason: 'cpu-budget-exceeded', cacheHit: true, interruptTicks: 0,
+    })
+  })
 
-    // Inject > 50 ms stall on zero-callback execution
-    zeroTickStall = true
-    const stalledOutcome = await zeroTickSandbox.execute(makeRequest(fastSource, { operatorId: 'zero-tick-op' }))
-    expect(stalledOutcome.ok).toBe(false)
-    if (!stalledOutcome.ok) {
-      expect(stalledOutcome.deterministic).toBe(false)
-      expect(stalledOutcome.reason).toBe('wall-clock-timeout')
-      expect(stalledOutcome.interruptTicks).toBe(0)
-    }
+  it.each([
+    `function evaluate() { while (true) {} }`,
+    `function evaluate() { let sum = 0; for (let i = 0; i < 10000000; i++) sum += i; return JSON.stringify({kind:'quantity',unit:'u',value:sum}); }`,
+  ])('rejects real unbounded or heavy computation with the native thread CPU clock', async source => {
+    const sandbox = new QuickJsOperatorSandbox({ maxInterruptTicks: 1_000_000 })
+    const outcome = await sandbox.execute(makeRequest(source))
+    expect(outcome).toMatchObject({ ok: false, deterministic: false, reason: 'cpu-budget-exceeded' })
+    if (!outcome.ok) expect(outcome.cpuTimeMs).toBeGreaterThan(50)
+  })
+
+  it('uses the independent wide wall-clock watchdog only in interrupt callbacks', async () => {
+    let wall = 0
+    const sandbox = new QuickJsOperatorSandbox({
+      nowMs: () => { wall += 100; return wall }, cpuTimeMs: FIXED_CLOCK, maxInterruptTicks: 100_000,
+    })
+    const outcome = await sandbox.execute(makeRequest(`function evaluate() { while (true) {} }`))
+    expect(outcome).toMatchObject({ ok: false, deterministic: false, reason: 'wall-clock-timeout', cpuTimeMs: 0 })
+    expect(outcome.interruptTicks).toBeGreaterThan(0)
   })
 
   it('rejects serialized input JSON exceeding 1 MiB before instantiating a VM', async () => {
@@ -445,8 +508,8 @@ describe('QuickJsOperatorSandbox (W5-2a1)', () => {
   })
 
   it('executes cleanly over 2000 scorable facts within the default 1 MiB input and instruction budgets', async () => {
-    // Inject a fixed clock so this test validates the 1 MiB input and instruction budgets deterministically under CI CPU contention.
-    const sandbox = new QuickJsOperatorSandbox({ nowMs: FIXED_CLOCK })
+    // Hold timing clocks fixed while checking the 1 MiB input and instruction budgets.
+    const sandbox = new QuickJsOperatorSandbox({ nowMs: FIXED_CLOCK, cpuTimeMs: FIXED_CLOCK })
     const baseFact = sampleInput().facts[0]!
     const input2000 = sampleInput({
       facts: Array.from({ length: 2000 }, (_, idx) => ({
