@@ -2022,6 +2022,42 @@ describe('Preview W3-7: external-write-port, structured-directive, lease fencing
     expect(extPreview.canSign).toBe(true)
     const [compRef, compVer] = Object.entries(extPreview.expectedVersions).find(([ref]) => ref.startsWith('Composition/'))!
     const compId = compRef.slice('Composition/'.length)
+    const encRef = `Encounter/${kaseExt.encounterId}`
+    const rxSelection = {
+      subjectKind: 'outpatient', subjectId: kaseExt.caseId, expectedRev: rxEdit.rev,
+      selectedGroupIds: [extRxGroup.groupId],
+    }
+    const partial = { [encRef]: extPreview.expectedVersions[encRef] }
+    const partialPreview = previewClinicalChangesetSignResponseSchema.parse(await (await extRuntime.app.request(
+      '/api/his/v1/clinical-changesets/actions/preview-sign', {
+        method: 'POST', headers: previewHeaders(extDoc),
+        body: JSON.stringify({ input: { ...rxSelection, expectedVersions: partial } }),
+      },
+    )).json())
+    expect(partialPreview.expectedVersions).toEqual(extPreview.expectedVersions)
+    const assertUnexecuted = () => {
+      expect(externalSubmitCalls).toBe(0)
+      expect(extRuntime.database.driver.prepare(`
+        SELECT c.status, c.rev, g.status AS group_status, g.run_id, g.frozen_expected_versions_json
+        FROM clinical_changeset c JOIN clinical_changeset_group g ON c.changeset_id = g.changeset_id
+        WHERE g.group_id = ?
+      `).get(extRxGroup.groupId)).toEqual({
+        status: 'open', rev: rxEdit.rev, group_status: 'draft', run_id: null, frozen_expected_versions_json: null,
+      })
+    }
+    for (const expectedVersions of [
+      partial, {}, { [compRef]: compVer },
+      { ...extPreview.expectedVersions, 'Patient/extra': '1' },
+      { ...extPreview.expectedVersions, [encRef]: '999' },
+    ]) {
+      const rejected = await extRuntime.app.request('/api/his/v1/clinical-changesets/actions/sign', {
+        method: 'POST', headers: cmdHeaders(extDoc),
+        body: JSON.stringify({ input: { ...rxSelection, previewDigest: partialPreview.payloadDigest, expectedVersions } }),
+      })
+      expect(rejected.status).toBe(409)
+      expect(apiErrorSchema.parse(await rejected.json()).error.code).toBe('CHANGESET_PREVIEW_STALE')
+      assertUnexecuted()
+    }
 
     // 另一标签页在预演与签批之间修订签署病历（不改 Encounter 版本）
     const reviseExtRes = await extRuntime.app.request(
@@ -2068,6 +2104,7 @@ describe('Preview W3-7: external-write-port, structured-directive, lease fencing
     expect(staleExtSignRes.status).toBe(409)
     expect(apiErrorSchema.parse(await staleExtSignRes.json()).error.code).toBe('EXPECTED_VERSION_CONFLICT')
     expect(externalSubmitCalls).toBe(0)
+    assertUnexecuted()
 
     // 同样验证 structured-directive 路径在病历并发修订后拒绝签发指令且不写 clinical_directive_receipt
     const dirRuntime = await createSpecialistLiteRuntime()

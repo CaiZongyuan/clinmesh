@@ -897,6 +897,7 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
           expectedRev: reviseChangeset.rev,
           selectedGroupIds: [reviseGroup.groupId],
           previewDigest: revisePreview.payloadDigest,
+          expectedVersions: Object.fromEntries(Object.entries(revisePreview.expectedVersions).reverse()),
         },
       }),
     })
@@ -1923,25 +1924,83 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
 
     // 外部直接更新 Encounter 递增其 versionId
     const enc = runtime.fhir.read(repoCtx, 'Encounter', started.encounterId)
-    runtime.fhir.update(repoCtx, { ...enc }, enc.meta!.versionId!)
-
-    const concurrentEncounterSignRes = await runtime.app.request('/api/his/v1/clinical-changesets/actions/sign', {
-      method: 'POST',
-      headers: commandHeaders(doctorCookie),
-      body: JSON.stringify({
-        input: {
-          subjectKind: 'outpatient',
-          subjectId: started.caseId,
-          expectedRev: cs.rev,
-          selectedGroupIds: [noteId],
-          previewDigest: notePrev.payloadDigest,
-        },
-      }),
+    const updated = runtime.fhir.update(repoCtx, { ...enc }, enc.meta!.versionId!)
+    const selection = {
+      subjectKind: 'outpatient', subjectId: started.caseId, expectedRev: cs.rev, selectedGroupIds: [noteId],
+    }
+    const signNote = (previewDigest: string, expectedVersions?: Record<string, string>) =>
+      runtime.app.request('/api/his/v1/clinical-changesets/actions/sign', {
+        method: 'POST', headers: commandHeaders(doctorCookie),
+        body: JSON.stringify({ input: { ...selection, previewDigest, expectedVersions } }),
+      })
+    const state = () => ({
+      counts: snapshotDatabaseCounts(runtime),
+      changeset: runtime.database.driver.prepare('SELECT status, rev FROM clinical_changeset WHERE changeset_id = ?').get(cs.changesetId),
+      group: runtime.database.driver.prepare('SELECT status, run_id, frozen_expected_versions_json FROM clinical_changeset_group WHERE group_id = ?').get(noteId),
     })
+    const before = state()
+    const latest = { [`Encounter/${started.encounterId}`]: updated.meta!.versionId! }
+    const concurrentEncounterSignRes = await signNote(notePrev.payloadDigest)
     expect(concurrentEncounterSignRes.status).toBe(409)
     expect(apiErrorSchema.parse(await concurrentEncounterSignRes.json())).toMatchObject({
       error: { code: 'EXPECTED_VERSION_CONFLICT' },
     })
+    expect(state()).toEqual(before)
+    expect((await signNote(notePrev.payloadDigest, latest)).status).toBe(409)
+    expect(state()).toEqual(before)
+
+    const refreshed = previewClinicalChangesetSignResponseSchema.parse(await (await runtime.app.request(
+      '/api/his/v1/clinical-changesets/actions/preview-sign', {
+        method: 'POST', headers: previewHeaders(doctorCookie), body: JSON.stringify({ input: selection }),
+      },
+    )).json())
+    expect(refreshed.expectedVersions).toEqual(latest)
+    expect(refreshed.payloadDigest).not.toBe(notePrev.payloadDigest)
+    expect((await signNote(notePrev.payloadDigest)).status).toBe(409)
+    expect(state()).toEqual(before)
+    const signed = await signNote(refreshed.payloadDigest, latest)
+    expect(signed.status).toBe(200)
+    const afterNote = signClinicalChangesetResponseSchema.parse(await signed.json()).data.changeset
+    const diagnosisSelection = {
+      ...selection, expectedRev: afterNote.rev,
+      selectedGroupIds: [cs.groups.find(g => g.groupKind === 'diagnosis-set')!.groupId],
+    }
+    const diagnosisPreview = previewClinicalChangesetSignResponseSchema.parse(await (await runtime.app.request(
+      '/api/his/v1/clinical-changesets/actions/preview-sign', {
+        method: 'POST', headers: previewHeaders(doctorCookie), body: JSON.stringify({ input: diagnosisSelection }),
+      },
+    )).json())
+    const composition = Object.keys(diagnosisPreview.expectedVersions).find(ref => ref.startsWith('Composition/'))!
+    const service = runtime.moduleHost.ports.resolve(CLINICAL_PROPOSAL_PORT)
+    service.setTestHooks?.({
+      onAfterFreeze: async () => {
+        const revision = await runtime.app.request(
+          `/api/his/v1/clinical-documents/${composition.slice('Composition/'.length)}/actions/revise`, {
+            method: 'POST', headers: commandHeaders(doctorCookie),
+            body: JSON.stringify({
+              expectedVersions: diagnosisPreview.expectedVersions,
+              input: {
+                reason: '冻结后并发修订',
+                document: {
+                  chiefComplaint: '发热两天', historyOfPresentIllness: '发热伴咽痛两天。',
+                  priorMedicalHistory: '既往体健。', allergyHistory: '奥司他韦过敏。',
+                  physicalExamination: '咽部充血。', assessment: '流感。', disposition: '对症处理。', followUp: '不适随诊。',
+                },
+              },
+            }),
+          },
+        )
+        expect(revision.status, await revision.clone().text()).toBe(200)
+      },
+    })
+    const result = await runtime.app.request('/api/his/v1/clinical-changesets/actions/sign', {
+      method: 'POST', headers: commandHeaders(doctorCookie),
+      body: JSON.stringify({ input: { ...diagnosisSelection, previewDigest: diagnosisPreview.payloadDigest } }),
+    })
+    service.setTestHooks?.(undefined)
+    expect(result.status).toBe(409)
+    expect(apiErrorSchema.parse(await result.json()).error.code).toBe('EXPECTED_VERSION_CONFLICT')
+    expect(tableRowCount(runtime, 'diagnosis_confirmation')).toBe(before.counts.diagnosis_confirmation)
   })
 
   it('blocks encounter completion when adopted unsigned changeset content exists and auto-discards unadopted drafts while closing changeset on completion', async () => {

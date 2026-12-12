@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import type { HospitalCatalogPort, HospitalCatalogRepository, ReferenceDataService } from '../../hospital-catalog/index.ts'
 import { examinationServiceSnapshotSchema, imagingServiceSnapshotSchema, pathologyServiceSnapshotSchema } from '@clinmesh/contracts/his'
 import type { ExternalEvidenceSourcePort } from '@clinmesh/contracts/narrow-ports'
@@ -2598,12 +2599,19 @@ export class ClinicalProposalService implements ClinicalProposalPort {
         this.#assertOutpatientSignPrerequisites(subject, orderedPlans, outpatientBaseline)
 
         const initialExpectedVersions = this.#resolveInitialExpectedVersions(
-          parsed.expectedVersions,
-          undefined,
           outpatientBaseline,
           inpatientBaseline,
         )
-        const payloadDigest = computePreviewPayloadDigest(loaded.changeset.rev, orderedPlans)
+        for (const [reference, expectedVersion] of Object.entries(parsed.expectedVersions ?? {})) {
+          const currentVersion = initialExpectedVersions[reference]
+          if (currentVersion !== expectedVersion) {
+            throw new ExpectedVersionConflictError(
+              `资源 ${reference} 与当前签批基线不一致，请刷新后重新预演`,
+              { reference, expectedVersion, ...(currentVersion === undefined ? {} : { currentVersion }) },
+            )
+          }
+        }
+        const payloadDigest = computePreviewPayloadDigest(loaded.changeset.rev, orderedPlans, initialExpectedVersions)
         const preparedByGroupId = await this.#prepareAsyncGroupContexts(
           input.context,
           subject,
@@ -2956,17 +2964,20 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     const persistedPreview = loaded.changeset.last_preview_json === null
       ? undefined
       : clinicalChangesetSignPreviewResultSchema.parse(JSON.parse(loaded.changeset.last_preview_json))
-    const currentDigest = computePreviewPayloadDigest(loaded.changeset.rev, orderedPlans)
+    const currentDigest = persistedPreview === undefined
+      ? undefined
+      : computePreviewPayloadDigest(loaded.changeset.rev, orderedPlans, persistedPreview.expectedVersions)
     if (
       persistedPreview === undefined
       || loaded.changeset.last_preview_rev !== loaded.changeset.rev
       || persistedPreview.rev !== parsed.expectedRev
       || persistedPreview.payloadDigest !== parsed.previewDigest
       || currentDigest !== parsed.previewDigest
+      || (parsed.expectedVersions !== undefined && !isDeepStrictEqual(parsed.expectedVersions, persistedPreview.expectedVersions))
     ) {
       throw new ClinicalProposalError(
         CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_PREVIEW_STALE,
-        '待签批变更修订号或所选组内容与最近一次签批预演不一致，请重新预演后再签批',
+        '待签批变更修订号、所选组内容或期望版本与最近一次签批预演不一致，请重新预演后再签批',
         409,
         {
           currentDigest,
@@ -3012,12 +3023,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
       }
     }
 
-    const initialExpectedVersions = this.#resolveInitialExpectedVersions(
-      parsed.expectedVersions,
-      persistedPreview.expectedVersions,
-      outpatientBaseline,
-      inpatientBaseline,
-    )
+    const initialExpectedVersions = persistedPreview.expectedVersions
     const preparedByGroupId = await this.#prepareAsyncGroupContexts(
       input.context,
       subject,
@@ -3099,13 +3105,15 @@ export class ClinicalProposalService implements ClinicalProposalPort {
               { groupId: blockingGroup.group_id, status: blockingGroup.status },
             )
           }
-          if (currentChangeset.rev !== parsed.expectedRev) {
+          if (currentChangeset.rev !== parsed.expectedRev
+            || currentChangeset.last_preview_json !== loaded.changeset.last_preview_json) {
             throw new ClinicalProposalError(
               CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_PREVIEW_STALE,
-              '待签批变更修订号已变化，请重新预演后再签批',
+              '待签批变更修订号或预演结果已变化，请重新预演后再签批',
               409,
             )
           }
+          this.#assertExpectedVersionsCurrent(input.context, subject, initialExpectedVersions)
           const frozeChangeset = this.#repository.freezeChangesetForSign(input.context, {
             changesetId: currentChangeset.changeset_id,
             expectedRev: parsed.expectedRev,
@@ -4780,14 +4788,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
             const frozenExpectedVersions = z.record(z.string(), z.string()).parse(
               JSON.parse(currentGroup.frozen_expected_versions_json),
             )
-            this.#assertFrozenExpectedVersionsUnchanged(input.context, frozenExpectedVersions)
-
-            if (currentGroup.frozen_expected_versions_json !== null) {
-              const frozenExpectedVersions = z.record(z.string(), z.string()).parse(
-                JSON.parse(currentGroup.frozen_expected_versions_json),
-              )
-              this.#assertExpectedVersionsCurrent(input.context, subject, frozenExpectedVersions)
-            }
+            this.#assertExpectedVersionsCurrent(input.context, subject, frozenExpectedVersions)
 
             const currentPayload = parseGroupPayloadJson(currentGroup.payload_json)
             if (
@@ -6282,17 +6283,9 @@ export class ClinicalProposalService implements ClinicalProposalPort {
   }
 
   #resolveInitialExpectedVersions(
-    explicitVersions: Readonly<Record<string, string>> | undefined,
-    previewVersions: Readonly<Record<string, string>> | undefined,
     outpatientBaseline: OutpatientChangesetSignBaseline | undefined,
     inpatientBaseline: InpatientChangesetSignBaseline | undefined,
   ): Record<string, string> {
-    if (explicitVersions !== undefined && Object.keys(explicitVersions).length > 0) {
-      return { ...explicitVersions }
-    }
-    if (previewVersions !== undefined && Object.keys(previewVersions).length > 0) {
-      return { ...previewVersions }
-    }
     if (outpatientBaseline !== undefined) {
       return {
         [`Encounter/${outpatientBaseline.encounterId}`]: outpatientBaseline.encounterVersion,
@@ -6384,6 +6377,9 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     readonly updatedVersions: Readonly<Record<string, string>>
   } {
     const { groupKind, payload, group } = input.plan
+    if (!input.isPreview) {
+      this.#assertExpectedVersionsCurrent(input.context, input.subject, input.expectedVersions)
+    }
 
     if (input.subject.subjectKind === 'inpatient') {
       if (input.inpatientBaseline === undefined) {
