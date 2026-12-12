@@ -119,6 +119,17 @@ it('启动公共陷阱拒绝的精确版本不能被范围启用复活，另一�
   expect(installation.installed.version.examResult.passed).toBe(true)
   packs.registry.registerArtifact(rejected)
   const subject = await startCase(w)
+  const pinned = await startCase(w)
+  const key = { patientId: pinned.patientId, subjectKind: 'outpatient' as const, subjectId: pinned.caseId }
+  const adopted = subjectPackWriteResponseSchema.parse(await pinned.post('doctor@demo.clinmesh.local', `/api/his/v1/patients/${pinned.patientId}/disease-pack-bindings/adopt`, {
+    subjectKind: key.subjectKind, subjectId: key.subjectId, packId: rejected.manifest.id, packVersion: '1.0.0', expectedRevision: 0, reason: '启动核验前采用',
+  })).data.binding
+  const readPinned = async () => {
+    const response = await w.runtime.app.request(`/api/his/v1/outpatient/cases/${pinned.caseId}/disease-packs`, { headers: { cookie: pinned.doctor.cookie } })
+    expect(response.status, await response.clone().text()).toBe(200)
+    return diseasePackRuntimeBundleSchema.parse(await response.json()).packs.find(pack => pack.packId === rejected.manifest.id)
+  }
+  expect(await readPinned()).toMatchObject({ version: '1.0.0', activationStatus: 'active', bindingStatus: 'adopted' })
   const scope = { kind: 'hospital' as const }
   expect(w.declarations.listEnabledDeclarations(w.admin.actor, scope).map(pack => pack.manifest.id)).toContain(rejected.manifest.id)
 
@@ -132,6 +143,7 @@ it('启动公共陷阱拒绝的精确版本不能被范围启用复活，另一�
   const clinical = await w.runtime.app.request(`/api/his/v1/outpatient/cases/${subject.caseId}/disease-packs`, { headers: { cookie: subject.doctor.cookie } })
   expect(clinical.status).toBe(200)
   expect(diseasePackRuntimeBundleSchema.parse(await clinical.json()).packs.some(pack => pack.packId === rejected.manifest.id)).toBe(false)
+  expect(await readPinned()).toBeUndefined()
 
   const reenabled = await w.runtime.app.request(`/api/his/v1/admin/disease-packs/${rejected.manifest.id}/enable`, {
     method: 'POST', headers: { cookie: w.admin.cookie, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': 're-enable-startup-rejected', 'x-clinmesh-practitioner-role': w.admin.actor.practitionerRoleId! },
@@ -144,6 +156,8 @@ it('启动公共陷阱拒绝的精确版本不能被范围启用复活，另一�
   const newer = candidate('2.0.0')
   await installAndEnableFixturePack(w.runtime, w.admin.cookie, newer, 2)
   expect(w.declarations.listEnabledDeclarations(w.admin.actor, scope).find(pack => pack.manifest.id === rejected.manifest.id)?.manifest.version).toBe('2.0.0')
+  expect(await readPinned()).toBeUndefined()
+  expect(w.declarations.readSubjectBindings!(pinned.doctor.actor, key).items.map(item => item.binding)).toEqual([adopted])
   expect(packs.registryForSubject(subject.doctor.actor, { id: subject.caseId, kind: 'outpatient' }).getEffective(rejected.manifest.id).pack.manifest.version).toBe('2.0.0')
   expect(packs.registry.getArtifact(rejected.manifest.id, '1.0.0').contentHash).toBe(rejected.contentHash)
 }, 60_000)

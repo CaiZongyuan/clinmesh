@@ -1267,10 +1267,12 @@ export class DiseasePackRuntimeService {
     if (this.#scopeOptions.listEnabledEffectivePacks === undefined) return { registry: this.registry, bindings }
     const { scope, patientId } = this.#visitScope(context, subject)
     const locked = this.#bindings?.listLocked(context, { subjectKind: subject.kind, subjectId: subject.id }, patientId) ?? []
-    for (const row of locked) {
+    // 版本自首次绑定起锁定；后续手工选择不能提前作用于历史时点。
+    const pinned = asOf === undefined ? locked : locked.filter(row => isAtOrBeforeCutoff(row.createdAt, asOf))
+    for (const row of pinned) {
       if (asOf === undefined || isAtOrBeforeCutoff(row.updatedAt, asOf)) bindings.set(row.packId, row)
     }
-    return { registry: this.#scopeRegistry(context, scope, [...bindings.values()]), bindings }
+    return { registry: this.#scopeRegistry(context, scope, pinned), bindings }
   }
 
   registryForContext(context: DiseasePackDeclarationContext): ClinicalEvidenceDiseasePackRegistryPort {
@@ -1279,7 +1281,14 @@ export class DiseasePackRuntimeService {
 
   #scopeRegistry(context: DiseasePackDeclarationContext, scope: DiseasePackDeclarationScope, locked: SubjectPackBinding[] = []): ClinicalEvidenceDiseasePackRegistryPort {
     const selected = new Map(this.listEnabledEffectivePacks(context, scope).map(entry => [entry.pack.manifest.id, entry]))
-    for (const row of locked) selected.set(row.packId, this.registry.getEffective(row.packId, row.packVersion))
+    for (const row of locked) {
+      if (this.registry.startupDemotionReasons(row.packId, row.packVersion) !== undefined) {
+        // 锁定版本被降级时，同包的当前启用版本也不能替代它。
+        selected.delete(row.packId)
+      } else {
+        selected.set(row.packId, this.registry.getEffective(row.packId, row.packVersion))
+      }
+    }
     const entries = [...selected.values()]
     return {
       listEffective: () => entries,
@@ -2075,8 +2084,8 @@ export class DiseasePackRuntimeService {
     subject: { id: string; kind: 'outpatient' | 'inpatient'; patientId: string },
     asOf: string,
     precomputedLedger?: ClinicalFactLedger,
-    precomputedPacks?: readonly EffectiveDiseasePack[],
   ): {
+    registry: ClinicalEvidenceDiseasePackRegistryPort
     activePacks: EffectiveDiseasePack[]
     activeQuestionnaireItems: DeduplicatedQuestionnaireItem[]
     allowedPackOrderSetIds: string[]
@@ -2096,8 +2105,12 @@ export class DiseasePackRuntimeService {
     let hasStageScopeRestriction = false
 
     const { registry, bindings } = this.#subjectSnapshot(context, subject, asOf)
-    for (const effective of precomputedPacks ?? registry.listEffective()) {
-      const override = this.#loadOverride(context, subject.kind, subject.id, effective.pack.manifest.id, bindings.get(effective.pack.manifest.id), asOf)
+    const packs = registry.listEffective()
+    const legacy = packs.some(entry => !bindings.has(entry.pack.manifest.id))
+      ? this.#evidence.listPackOverrides(context, subject.kind, subject.id) : undefined
+    for (const effective of packs) {
+      const packId = effective.pack.manifest.id
+      const override = this.#loadOverride(context, subject.kind, subject.id, packId, bindings.get(packId), asOf, legacy)
       const entry = this.#evaluateSinglePack(context, subject, effective, ledger, encounterMap, override, asOf, {
         includeDegradation: true,
       })
@@ -2124,6 +2137,7 @@ export class DiseasePackRuntimeService {
       titleZh: effective.pack.manifest.titleZh,
     }))
     return {
+      registry,
       activePacks,
       activeQuestionnaireItems,
       allowedPackOrderSetIds: [...allowedOrderSetIds],
@@ -2417,6 +2431,7 @@ export class DiseasePackRuntimeService {
     packId: string,
     binding: SubjectPackBinding | undefined,
     asOf?: string,
+    legacy?: ReadonlyMap<string, DiseasePackOverrideRow>,
   ): RuntimeOverride | undefined {
     if (binding) {
       const evidence = binding.evidence[0]!
@@ -2426,7 +2441,7 @@ export class DiseasePackRuntimeService {
         note: binding.status === 'suggested' ? null : evidence.note === undefined ? evidence.reason.slice(0, 500) : evidence.note,
       }
     }
-    const row = this.#evidence.findPackOverride(context, subjectKind, subjectId, packId)
+    const row = legacy === undefined ? this.#evidence.findPackOverride(context, subjectKind, subjectId, packId) : legacy.get(packId)
     if (row === undefined) return undefined
     if (asOf !== undefined && !isAtOrBeforeCutoff(row.updated_at, asOf)) {
       return undefined

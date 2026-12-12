@@ -581,6 +581,7 @@ export type ExecuteDiseasePackOperatorInput = {
 )
 
 export interface ClinicalEvidenceActiveRuntimeSummary {
+  readonly registry: ClinicalEvidenceDiseasePackRegistryPort
   readonly activePacks: readonly EffectiveDiseasePack[]
   readonly activeQuestionnaireItems: readonly DeduplicatedQuestionnaireItem[]
   readonly allowedPackOrderSetIds: readonly string[]
@@ -600,7 +601,6 @@ export interface ClinicalEvidenceDiseasePackRuntimePort {
     subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient'; readonly patientId: string },
     asOf: string,
     precomputedLedger?: ClinicalFactLedger,
-    precomputedPacks?: readonly EffectiveDiseasePack[],
   ): ClinicalEvidenceActiveRuntimeSummary
   evaluateComparisonResults(
     context: ActorContext,
