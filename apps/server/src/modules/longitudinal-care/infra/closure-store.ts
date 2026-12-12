@@ -17,19 +17,20 @@ export function closureStore(database: ClinMeshDatabase, fhir: FhirRepository, a
         AND status NOT IN ('closed','cancelled') LIMIT 1`).get(actor.workspaceId, actor.epoch) !== undefined
     },
     open(actor: ActorContext, input: {
-      id: string; patientId: string; encounterId: string; organizationId: string; owner: string; completedAt: string; ids: string[]
+      id: string; patientId: string; encounterId: string | null; organizationId: string; owner: string; completedAt: string; ids: string[]
     }) {
       const { id, patientId, encounterId, organizationId, owner, completedAt, ids } = input
       const scope = [actor.workspaceId, actor.epoch, id]
       db.prepare(`INSERT INTO diagnostic_closure(workspace_id,epoch,closure_id,task_id,patient_id,
         origin_encounter_id,organization_id,owner_role_id,kind,status,created_at,updated_at)
-        VALUES (?,?,?,?,?,?,?,?,'in-flight-encounter','awaiting-report',?,?)`)
-        .run(...scope, id, patientId, encounterId, organizationId, owner, completedAt, completedAt)
+        VALUES (?,?,?,?,?,?,?,?,?,'awaiting-report',?,?)`)
+        .run(...scope, id, patientId, encounterId, organizationId, owner,
+          encounterId === null ? 'external-order-tracking' : 'in-flight-encounter', completedAt, completedAt)
       const insert = db.prepare(`INSERT INTO diagnostic_closure_report_link
         (workspace_id,epoch,closure_id,link_id,service_request_id,status) VALUES (?,?,?,?,?,'waiting')`)
       for (const request of ids) {
         z.object({ subject: z.object({ reference: z.literal(`Patient/${patientId}`) }),
-          encounter: z.object({ reference: z.literal(`Encounter/${encounterId}`) }),
+          encounter: encounterId === null ? z.never().optional() : z.object({ reference: z.literal(`Encounter/${encounterId}`) }),
         }).parse(fhir.read(actor, 'ServiceRequest', request))
         insert.run(...scope, randomUUID(), request)
       }

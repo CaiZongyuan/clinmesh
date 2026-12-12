@@ -188,6 +188,18 @@ export class ClinicalEvidenceService implements ClinicalEvidencePort {
     return this.externalReports.ingestExternalReport(input)
   }
 
+  reconcileOrder(...args: Parameters<ExternalReportIngestionService['reconcileOrder']>) {
+    this.externalReports.reconcileOrder(...args)
+  }
+
+  registerOrderTracking(...args: Parameters<ExternalReportIngestionService['registerOrderTracking']>) {
+    return this.externalReports.registerOrderTracking(...args)
+  }
+
+  matchFeedPatient(...args: Parameters<ExternalReportIngestionService['matchFeedPatient']>) {
+    return this.externalReports.matchFeedPatient(...args)
+  }
+
   ingestFromDiagnosticReportFeed(input: {
     readonly context: ActorContext
     readonly envelope: DiagnosticReportFeedEnvelope

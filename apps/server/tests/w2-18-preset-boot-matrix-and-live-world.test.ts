@@ -1,3 +1,5 @@
+import { closureListResponseSchema } from '@clinmesh/contracts/longitudinal-care'
+import { createReferenceNarrowPortAdapterSuite } from '../src/adapters/index.ts'
 import { patientSessionSchema } from '@clinmesh/contracts/patient-channel'
 import { issueEntryResponseSchema } from '@clinmesh/contracts/patient-channel-issue'
 import { PATIENT_CHANNEL_PORT } from '../src/modules/identity/ports.ts'
@@ -232,8 +234,8 @@ function assertCapabilityStatementTargetsClosed(
 async function createAndActivateLiveDoctor(
   runtime: ClinMeshSliceRuntime,
   adminCookie: string,
-  input: { readonly email: string; readonly displayName: string; readonly departmentId: string },
-): Promise<{ readonly doctorCookie: string; readonly practitionerId: string; readonly practitionerRoleId: string; readonly locationId: string }> {
+  input: { readonly email: string; readonly displayName: string; readonly departmentId: string; readonly roleCode?: 'pharmacist' },
+): Promise<{ readonly actorId: string; readonly doctorCookie: string; readonly practitionerId: string; readonly practitionerRoleId: string; readonly locationId: string }> {
   const createRes = await runtime.app.request('/api/his/v1/identity/staff-accounts', {
     method: 'POST',
     headers: commandHeaders(adminCookie),
@@ -241,7 +243,7 @@ async function createAndActivateLiveDoctor(
       input: {
         email: input.email,
         displayName: input.displayName,
-        roleAssignments: [{ roleCode: 'outpatient-doctor', departmentId: input.departmentId }],
+        roleAssignments: [{ roleCode: input.roleCode ?? 'outpatient-doctor', departmentId: input.departmentId }],
       },
     }),
   })
@@ -264,6 +266,7 @@ async function createAndActivateLiveDoctor(
   const doctorLogin = await signIn(runtime.app, input.email, LIVE_DOCTOR_PASSWORD)
   expect(doctorLogin.status).toBe(200)
   return {
+    actorId: created.actorId,
     doctorCookie: doctorLogin.cookie,
     practitionerId: created.practitionerId,
     practitionerRoleId: roleBinding.practitionerRoleId,
@@ -999,6 +1002,200 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
       await expectFhirResourceRejected(p01Fhir.app, doctorLogin.cookie, blocked)
     }
   }, 45_000)
+
+  it.each(['p-02','p-03'] as const)('W4-6b %s 订阅医院申请，责任医生按组织追踪无原就诊闭环', async preset => {
+    const dir = await makeTempDir('clinmesh-inbound-')
+    const databasePath = join(dir, 'live.sqlite')
+    const adminEmail = 'admin@clinic.example'
+    const { workspaceId, epoch } = await initializeLiveWorld({
+      databasePath, adminEmail, adminDisplayName: '院管', adminPassword: LIVE_ADMIN_PASSWORD,
+      hospitalOrganizationId: 'hospital', hospitalName: '测试医院',
+      departments: [{ id: 'clinic', name: '门诊' }], passwordHasher: FAST_TEST_PASSWORD_HASHER,
+    })
+    const scope = { workspaceId, epoch }
+    const suite = createReferenceNarrowPortAdapterSuite()
+    const runtime = await createClinMeshRuntime({
+      assembly: { preset, worldMode: 'live', capabilityScope: 'specialist-lite',
+        enabledModules: getPresetDefaultEnabledModuleIds({ preset }), externalPorts: suite.bindings },
+      authBaseUrl: ORIGIN, authSecret: AUTH_SECRET, cursorSecret: CURSOR_SECRET, databasePath,
+      dataGovernance: { runtimeDataDir: dir, syncOnBoot: false }, migrationMode: 'verify',
+      passwordHasher: FAST_TEST_PASSWORD_HASHER, skipStartupExamVerification: true, trustedOrigins: [ORIGIN],
+    })
+    try {
+      const admin = await signIn(runtime.app, adminEmail, LIVE_ADMIN_PASSWORD)
+      const doctor = await createAndActivateLiveDoctor(runtime, admin.cookie, {
+        email: 'doctor@clinic.example', displayName: '合成医生', departmentId: 'clinic',
+      })
+      const { actorId, practitionerId, practitionerRoleId } = doctor
+      suite.staffIdentity.upsertStaff({ actorId, practitionerId, displayName: '合成医生', active: true,
+        externalStaffId: 'D1', roles: [{ practitionerRoleId, active: true, roleCode: 'outpatient-doctor', departmentId: 'clinic' }] })
+      runtime.fhir.forModule('clinical-evidence').create(scope, {
+        resourceType: 'Patient', id: 'pat', active: true, identifier: [{ system: 'urn:mrn', value: '123' }],
+      })
+      const sourceSystem = 'his'
+      const order = { sourceSystem, placerOrderNo: 'A', externalPatientId: 'urn:mrn|123',
+        category: 'laboratory', status: 'active', serviceCode: 'CBC', serviceDisplay: '血常规',
+        responsibleStaffId: 'D1', authoredOn: '2026-12-08T10:00:00.000Z' } as const
+      const poll = () => runtime.inboundReliability.pollSource({ ...scope, portKey: 'service-request-feed', sourceSystem })
+      suite.serviceRequestFeed.emitEvent({ sourceSystem, sourceId: 'A', payload: order })
+      expect(await poll(), JSON.stringify(runtime.inboundReliability.listDeadLetters(scope))).toMatchObject({ processedCount: 1 })
+      async function list() {
+        const response = await runtime.app.request('/api/his/v1/longitudinal/closures', { headers: commandHeaders(doctor.doctorCookie) })
+        return closureListResponseSchema.parse(await response.json()).closures
+      }
+      const rows = await list()
+      expect(rows).toMatchObject([{ patientId: 'pat', ownerRoleId: practitionerRoleId,
+        organizationId: 'clinic', originEncounterId: null, status: 'awaiting-report', pendingRequestIds: [expect.any(String)] }])
+      const request = rows[0]!.pendingRequestIds[0]!
+      expect(runtime.fhir.read(scope, 'ServiceRequest', request)).toMatchObject({ identifier: [{ value: 'A' }] })
+      expect(runtime.fhir.read(scope, 'Task', rows[0]!.taskId)).toMatchObject({
+        meta: { versionId: '1' }, owner: { reference: 'PractitionerRole/' + practitionerRoleId },
+      })
+      async function report(no: string | undefined, status: 'partial' | 'final' | 'amended' | 'corrected', revision: number, key = 'L1', serviceRequestId?: string) {
+        suite.diagnosticReportFeed.emitReportRevision({
+          action: status === 'amended' ? 'amend' : status === 'corrected' ? 'correct' : 'create',
+          sourceRevision: String(revision), payload: { sourceSystem: 'lis', fillerReportNo: key,
+            ...(no ? { placerOrderNo: no } : {}), ...(serviceRequestId ? { serviceRequestId } : {}),
+            externalPatientId: order.externalPatientId,
+            category: 'laboratory', reportStatus: status, conclusionText: '合成结果', observations: [] },
+        })
+        const result = await runtime.inboundReliability.pollSource({ ...scope, portKey: 'diagnostic-report-feed', sourceSystem: 'lis' })
+        expect(result, JSON.stringify(runtime.inboundReliability.listDeadLetters(scope))).toMatchObject({ processedCount: 1 })
+      }
+      async function receipts(query = '') {
+        const res = await runtime.app.request('/api/his/v1/evidence/external-reports' + query, { headers: commandHeaders(admin.cookie) })
+        return z.object({ items: z.array(z.record(z.string(), z.unknown())) }).parse(await res.json()).items
+      }
+      await report('A', 'final', 1)
+      expect(await receipts()).toMatchObject([{ placerOrderNo: 'A', serviceRequestId: request, orphanQueued: false }])
+      expect(await list()).toMatchObject([{ status: 'pending-review', pendingRequestIds: [],
+        reports: [{ reportVersion: 1, pendingReview: true }] }])
+      await report('A', 'amended', 2)
+      await report('A', 'corrected', 3)
+      expect((await list())[0]!.reports).toMatchObject([
+        { reportStatus: 'final', pendingReview: false },
+        { reportStatus: 'amended', pendingReview: false },
+        { reportStatus: 'corrected', reportVersion: 3, pendingReview: true },
+      ])
+      // Live 不允许切换 Epoch，仅在临时库构造历史同人同号申请。
+      const historical = { workspaceId, epoch: 'historical' }
+      runtime.database.driver.prepare(`INSERT INTO workspace_epoch
+        (workspace_id, epoch, state, scenario_id, created_at, activated_at, closed_at)
+        VALUES (?, ?, 'closed', 'historical', ?, ?, ?)`)
+        .run(workspaceId, historical.epoch, order.authoredOn, order.authoredOn, order.authoredOn)
+      runtime.fhir.forModule('clinical-evidence').create(historical, {
+        resourceType: 'Patient', id: 'pat', active: true, identifier: [{ system: 'urn:mrn', value: '123' }],
+      })
+      runtime.fhir.forModule('longitudinal-care').create(historical, {
+        resourceType: 'ServiceRequest', id: 'historical-B', status: 'active', intent: 'order',
+        subject: { reference: 'Patient/pat' }, identifier: [{ system: 'urn:clinmesh:placer-order', value: 'B' }],
+      })
+      await report('B', 'partial', 1, 'early')
+      expect(await receipts('?orphanOnly=true')).toMatchObject([{ fillerReportNo: 'early', placerOrderNo: 'B' }])
+      await report(undefined, 'final', 1, 'missing')
+      expect(await receipts('?orphanOnly=true')).toHaveLength(2)
+      function send(no: string, status: typeof order.status | 'revoked' | 'entered-in-error' | 'completed' = 'active') {
+        suite.serviceRequestFeed.emitEvent({ sourceSystem, sourceId: no, payload: { ...order, status, placerOrderNo: no } })
+      }
+      send('B')
+      send('B')
+      expect(await poll(), JSON.stringify(runtime.inboundReliability.listDeadLetters(scope))).toMatchObject({ processedCount: 2 })
+      expect(await receipts('?orphanOnly=true')).toMatchObject([{ fillerReportNo: 'missing' }])
+      const partial = (await list()).find(c => c.status === 'partial-reported')!
+      const currentRequest = partial.pendingRequestIds[0]!
+      expect(currentRequest).not.toBe('historical-B')
+      expect(runtime.fhir.read(scope, 'ServiceRequest', currentRequest)).toMatchObject({ identifier: [{ value: 'B' }] })
+      expect(await receipts()).toContainEqual(expect.objectContaining({ fillerReportNo: 'early', serviceRequestId: currentRequest }))
+      expect(partial).toMatchObject({ pendingRequestIds: [expect.any(String)], reports: [{ reportStatus: 'partial' }] })
+      expect(runtime.fhir.read(scope, 'Task', partial.taskId).meta?.versionId).toBe('2')
+      expect(await list()).toHaveLength(2)
+      send('C')
+      await poll()
+      const waiting = (await list()).find(c => c.status === 'awaiting-report')!
+      send('A', 'completed')
+      send('B', 'revoked')
+      send('C', 'entered-in-error')
+      await poll()
+      expect(runtime.fhir.read(scope, 'ServiceRequest', request).status).toBe('completed')
+      expect(runtime.fhir.read(scope, 'Task', rows[0]!.taskId)).toMatchObject({ businessStatus: { text: 'pending-review' } })
+      expect(runtime.fhir.read(scope, 'Task', waiting.taskId)).toMatchObject({ status: 'cancelled' })
+      expect(runtime.fhir.vread(scope, 'Task', partial.taskId, '2')).toMatchObject({ businessStatus: { text: 'partial-reported' } })
+      expect((await list()).find(c => c.taskId === partial.taskId)).toMatchObject({
+        status: 'pending-review', cancelledRequestIds: partial.pendingRequestIds, pendingRequestIds: [],
+        reports: [{ reportStatus: 'partial', pendingReview: true }],
+      })
+      runtime.fhir.forModule('clinical-evidence').create(scope, {
+        resourceType: 'Patient', id: 'other', active: true, identifier: [{ system: 'urn:mrn', value: '456' }],
+      })
+      suite.serviceRequestFeed.emitEvent({ sourceSystem, sourceId: 'other',
+        payload: { ...order, externalPatientId: 'urn:mrn|456' } })
+      expect(await poll()).toMatchObject({ processedCount: 1 })
+      await report('A', 'final', 1, 'same-no')
+      expect(await receipts()).toContainEqual(expect.objectContaining({ fillerReportNo: 'same-no', serviceRequestId: request }))
+      suite.serviceRequestFeed.emitEvent({ sourceSystem: 'his2', sourceId: 'A', payload: { ...order, sourceSystem: 'his2' } })
+      expect(await runtime.inboundReliability.pollSource({ ...scope, portKey: 'service-request-feed', sourceSystem: 'his2' }))
+        .toMatchObject({ processedCount: 1 })
+      await report('A', 'final', 1, 'ambiguous')
+      expect(await receipts('?orphanOnly=true')).toContainEqual(expect.objectContaining({ fillerReportNo: 'ambiguous' }))
+      suite.serviceRequestFeed.emitEvent({ sourceSystem: 'his2', sourceId: 'A',
+        payload: { ...order, sourceSystem: 'his2', status: 'revoked' } })
+      expect(await runtime.inboundReliability.pollSource({ ...scope, portKey: 'service-request-feed', sourceSystem: 'his2' }))
+        .toMatchObject({ processedCount: 1 })
+      await report('A', 'final', 1, 'late-after-revocation')
+      expect(await receipts('?orphanOnly=true')).toContainEqual(expect.objectContaining({ fillerReportNo: 'late-after-revocation' }))
+      expect(await receipts()).toContainEqual(expect.objectContaining({ fillerReportNo: 'same-no', serviceRequestId: request }))
+      await report(undefined, 'final', 1, 'missing-with-id', request)
+      expect(await receipts('?orphanOnly=true')).toContainEqual(expect.objectContaining({ fillerReportNo: 'missing-with-id' }))
+      expect(runtime.fhir.readSourceModule(scope, 'ServiceRequest', request)).toBe('longitudinal-care')
+      const beforeRetry = await list()
+      const role = { practitionerRoleId, active: true, roleCode: 'outpatient-doctor', departmentId: 'clinic' }
+      const staff = { actorId, practitionerId, active: true, displayName: '合成医生', externalStaffId: 'D2' }
+      suite.serviceRequestFeed.emitEvent({ sourceSystem, sourceId: 'noPatient',
+        payload: { ...order, externalPatientId: 'urn:mrn|unmatched' } })
+      await poll()
+      suite.staffIdentity.upsertStaff({ ...staff, roles: [role, { ...role, practitionerRoleId: 'extra' }] })
+      for (const [no, overrides] of Object.entries({
+        noOwner: { responsibleStaffId: undefined, requesterStaffId: 'D1' },
+        ambiguous: { responsibleStaffId: 'D2' },
+      })) {
+        suite.serviceRequestFeed.emitEvent({ sourceSystem, sourceId: no, payload: { ...order, placerOrderNo: no, ...overrides } })
+      }
+      expect(await poll()).toMatchObject({ processedCount: 0 })
+      const errors = runtime.inboundReliability.listDeadLetters(scope).items
+      expect(errors).toHaveLength(3)
+      expect(errors).toContainEqual(expect.objectContaining({ failureKind: 'patient-unmatched' }))
+      expect(errors).toContainEqual(expect.objectContaining({ failureSummary: '申请缺少责任职工' }))
+      const ambiguous = errors.find(item => item.failureSummary.includes('不唯一'))!
+      suite.staffIdentity.upsertStaff({ ...staff, roles: [role] })
+      const retry = await runtime.app.request('/api/his/v1/inbound/dead-letters/' + ambiguous.deadLetterId + '/actions/retry', {
+        method: 'POST', headers: commandHeaders(admin.cookie), body: JSON.stringify({ input: {} }),
+      })
+      expect(await retry.json()).toMatchObject({ data: { outcome: 'resolved' } })
+      expect((await list()).filter(c => c.status === 'awaiting-report' && !beforeRetry.some(b => b.closureId === c.closureId))).toHaveLength(1)
+      for (const externalPatientId of ['123', 'unknown']) {
+        suite.patientEncounterFeed.emitEvent({ sourceSystem, sourceId: externalPatientId,
+          payload: { sourceSystem, externalPatientId, patientIdentifierSystem: 'urn:mrn', eventType: 'patient-upserted' } })
+      }
+      expect(await runtime.inboundReliability.pollSource({ ...scope, portKey: 'patient-encounter-feed', sourceSystem }))
+        .toMatchObject({ processedCount: 1 })
+      expect(runtime.fhir.listActiveByType(scope, 'Patient')).toHaveLength(2)
+      const pharmacist = await createAndActivateLiveDoctor(runtime, admin.cookie, {
+        email: 'pharmacist@clinic.example', displayName: '合成药师', departmentId: 'clinic', roleCode: 'pharmacist',
+      })
+      suite.staffIdentity.upsertStaff({ actorId: pharmacist.actorId, practitionerId: pharmacist.practitionerId,
+        externalStaffId: 'P1', active: true, displayName: '合成药师',
+        roles: [{ ...role, practitionerRoleId: pharmacist.practitionerRoleId, roleCode: 'pharmacist' }] })
+      const tasks = runtime.fhir.listActiveByType(scope, 'Task')
+      suite.serviceRequestFeed.emitEvent({ sourceSystem, sourceId: 'P',
+        payload: { ...order, placerOrderNo: 'P', responsibleStaffId: 'P1' } })
+      expect(await poll()).toMatchObject({ processedCount: 0 })
+      expect(runtime.inboundReliability.listDeadLetters(scope).items).toContainEqual(
+        expect.objectContaining({ failureKind: 'handler-error', failureSummary: '责任岗位不能担任检查结果闭环主诊' }))
+      expect(runtime.fhir.listActiveByType(scope, 'Task')).toEqual(tasks)
+    } finally {
+      await runtime.close()
+    }
+  })
 
   it('Preset 4 (P-02: live × specialist-lite) boots initialized live DB, runs external report ingestion + fact ledger smoke, and exposes exact 6 P-02 FHIR resources with pruned encounter searchParam', async () => {
     const dir = await makeTempDir('clinmesh-w2-18-preset-p02-')
