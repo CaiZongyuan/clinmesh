@@ -64,6 +64,31 @@ export const confirmPatientPackBindingResponseSchema = commandResponseSchema(z.o
 export type ConfirmPatientPackBindingBody = z.infer<typeof confirmPatientPackBindingBodySchema>
 export type PatientPackEnrollment = z.infer<typeof patientPackEnrollmentSchema>
 
+export const subjectPackKeySchema = z.object({
+  patientId: text, subjectKind: z.enum(['outpatient', 'inpatient', 'patient', 'care-plan', 'diagnostic-closure']), subjectId: text,
+}).strict()
+const packIdentity = z.object({ packId: confirmPatientPackBindingBodySchema.shape.packId, packVersion: text }).strict()
+export const subjectPackWriteInputSchema = subjectPackKeySchema.extend({
+  ...packIdentity.shape, expectedRevision: confirmPatientPackBindingBodySchema.shape.expectedRevision,
+  reason: confirmPatientPackBindingBodySchema.shape.reason,
+})
+export const subjectPackWriteBodySchema = subjectPackWriteInputSchema.omit({ patientId: true })
+export const subjectPackChoicesSchema = z.record(z.string().regex(/^[a-z][a-z0-9.-]{0,127}$/), packIdentity.extend({
+  section: z.enum(['followUpProtocols', 'safetyDeclarations', 'summaryBlocks', 'preVisitQuestions']), declarationId: text,
+}))
+export const subjectPackBindingSchema = subjectPackKeySchema.extend({
+  ...packIdentity.shape, bindingId: text, bindingKind: z.literal('subject'), status: z.enum(['suggested', 'adopted', 'disabled']),
+  sourceKind: z.literal('clinician-confirm'), decisionChoices: subjectPackChoicesSchema,
+  evidence: z.array(z.object({ kind: z.literal('clinician-confirm'), practitionerRoleId: text, note: z.string().max(500).nullable().optional(), reason: confirmPatientPackBindingBodySchema.shape.reason }).strict()).min(1),
+  revision: z.number().int().positive(), createdByActorId: text, updatedByActorId: text, createdAt: z.iso.datetime(), updatedAt: z.iso.datetime(),
+}).refine(row => (row.subjectKind !== 'patient' || row.patientId === row.subjectId) && Object.values(row.decisionChoices).every(choice =>
+  row.status === 'adopted' && choice.packId === row.packId && choice.packVersion === row.packVersion))
+export const subjectPackReadResponseSchema = subjectPackKeySchema.extend({ items: z.array(subjectPackBindingSchema) })
+export const subjectPackWriteResponseSchema = commandResponseSchema(z.object({ binding: subjectPackBindingSchema }).strict())
+export type SubjectPackKey = z.infer<typeof subjectPackKeySchema>
+export type SubjectPackBinding = z.infer<typeof subjectPackBindingSchema>
+export type SubjectPackWriteInput = z.infer<typeof subjectPackWriteInputSchema>
+
 export const packBindingPlanSnapshotSchema = z.object({
   planId: text, version: text, packVersion: text,
   responsibility: z.object({ subjectKind: z.literal('care-plan'), subjectId: text, organizationId: text }).strict(),

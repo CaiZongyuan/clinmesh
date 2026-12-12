@@ -1114,6 +1114,7 @@ describe('disease-pack operator host runtime integration (W5-2a1)', () => {
       body: JSON.stringify({
         input: {
           note: '手动启用以验证回执不持久化降级状态',
+          expectedVersion: 0,
           overrideMode: 'enabled',
         },
       }),
@@ -1143,6 +1144,7 @@ describe('disease-pack operator host runtime integration (W5-2a1)', () => {
       body: JSON.stringify({
         input: {
           note: '手动启用以验证回执不持久化降级状态',
+          expectedVersion: 0,
           overrideMode: 'enabled',
         },
       }),

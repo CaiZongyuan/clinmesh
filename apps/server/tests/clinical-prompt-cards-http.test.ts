@@ -380,6 +380,41 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     return id
   }
 
+  it('历史比较在主体采用后、停用前仍锁定首次采用的包版本', async () => {
+    const { fixture } = await setupFixture()
+    const visit = await createOutpatientVisit(fixture, '冠心病血脂复查')
+    insertCondition(fixture, { ...visit, code: 'I25.1', display: '冠心病' })
+    for (const [value, effectiveAt] of [[3.6, '2026-08-20T00:00:00Z'], [1.25, '2026-08-24T00:00:00Z']] as const) {
+      insertLabObservation(fixture, { ...visit, code: '13457-7', display: 'LDL-C', unit: 'mmol/L', value, effectiveAt })
+    }
+    const packs = fixture.runtime.workflow.diseasePacks
+    const old = packs.registry.getArtifact('coronary-cad')
+    const toggle = `/api/his/v1/outpatient/cases/${visit.caseId}/disease-packs/coronary-cad/toggle`
+    const adopted = await parsePciResponse(diseasePackToggleResponseSchema, await fixture.request('doctor', toggle, { overrideMode: 'enabled', expectedVersion: 0 }))
+    expect(adopted.data.version).toBe(old.manifest.version)
+    const scenario = await fixture.read('admin', '/api/sim/v1/scenario-runs/current', z.object({ scenarioRunId: z.string(), virtualTime: z.string() }).loose())
+    const asOf = new Date(Date.parse(scenario.virtualTime) + 60_000).toISOString()
+    await installAndEnableFixturePack(fixture.runtime, await fixture.login('admin'), versionedArtifact(old, '2099.0.0'), 1)
+    const advanced = await fixture.request('admin', `/api/sim/v1/scenario-runs/${scenario.scenarioRunId}/actions/advance-time`, {
+      expectedVirtualTime: scenario.virtualTime, targetVirtualTime: new Date(Date.parse(asOf) + 60_000).toISOString(),
+    })
+    expect(advanced.status, await advanced.clone().text()).toBe(200)
+    const disabled = await parsePciResponse(diseasePackToggleResponseSchema, await fixture.request('doctor', toggle, { overrideMode: 'disabled', expectedVersion: 1 }))
+    expect(disabled.data).toMatchObject({ bindingStatus: 'disabled', version: old.manifest.version })
+    const path = `/api/his/v1/doctor/cases/${visit.caseId}/clinical-prompts`
+    const actor = await fixture.runtime.identity.resolveRequestActor(new Headers({ cookie: await fixture.login('doctor') }), 'GET', path)
+    const subject = { kind: 'outpatient' as const, id: visit.caseId, patientId: visit.patientId }
+    for (const timing of ['encounter-open', 'report-arrived']) {
+      const history = await fixture.read('doctor', `${path}?timing=${timing}&asOf=${encodeURIComponent(asOf)}`, clinicalPromptBundleSchema)
+      const card = history.cards.find(item => item.category === 'longitudinal-comparison')
+      expect(card?.longitudinalComparison?.operatorResult).toMatchObject({ packVersion: old.manifest.version, contentHash: old.contentHash })
+    }
+    const summary = packs.activeRuntimeSummaryForSubject(actor, subject, asOf)
+    expect(summary.entries.find(entry => entry.packId === 'coronary-cad')).toMatchObject({ version: old.manifest.version, activationStatus: 'active' })
+    const now = await fixture.read('doctor', `${path}?timing=encounter-open`, clinicalPromptBundleSchema)
+    expect(now.cards.filter(card => card.category === 'longitudinal-comparison')).toEqual([])
+  })
+
   it('两条提示 HTTP 链仅消费本包声明的沙箱比较，展示事实版本、规范单位和变化而不判达标', async () => {
     const { fixture, modelCalls } = await setupFixture()
     const visit = await createOutpatientVisit(fixture, '冠心病血脂复查')
@@ -1065,7 +1100,7 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     expect(readActionSnapshots()).toContainEqual(expect.objectContaining(expectedCard))
     await parsePciResponse(diseasePackToggleResponseSchema, await fixture.request(
       'inpatient-doctor', `${stay.path}/disease-packs/synthetic-test-syndrome/toggle`,
-      { overrideMode: 'disabled', note: '合成测试：停用包不再消费该包动作风险卡' },
+      { expectedVersion: 0, overrideMode: 'disabled', note: '合成测试：停用包不再消费该包动作风险卡' },
     ))
     fixture.runtime.database.driver.prepare(`
       DELETE FROM clinical_prompt_card_snapshot WHERE workspace_id = ? AND epoch = ? AND subject_id = ? AND timing = 'action'
@@ -1785,6 +1820,7 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
       `/api/his/v1/outpatient/cases/${visit.caseId}/disease-packs/coronary-cad/toggle`,
       {
         note: '当前时点手动关闭专病包',
+        expectedVersion: 0,
         overrideMode: 'disabled',
       },
     )
@@ -1843,7 +1879,7 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     expect((await fixture.request(
       'doctor',
       `/api/his/v1/outpatient/cases/${visit.caseId}/disease-packs/coronary-cad/toggle`,
-      { note: '测试坏时间戳开关', overrideMode: 'disabled' },
+      { expectedVersion: 0, note: '测试坏时间戳开关', overrideMode: 'disabled' },
     )).status).toBe(200)
 
     fixture.runtime.database.driver.prepare(`
