@@ -12,6 +12,7 @@ import {
   CHANGESET_SAGA_DEFINITION_VERSION,
   CLINICAL_PROPOSAL_ERROR_CODES,
   acknowledgeClinicalDirectiveDataSchema,
+  downstreamCorrectionSchema,
   acknowledgeClinicalDirectiveInputSchema,
   adoptClinicalChangesetDataSchema,
   adoptClinicalChangesetInputSchema,
@@ -455,6 +456,24 @@ export class ClinicalProposalService implements ClinicalProposalPort {
       throw new InboundMessageProcessingError('handler-error', '外部状态回执与原签批组不一致')
     }
     const projected = projectExternalDownstreamStatus(payload.downstreamStatus)!
+    if (group.downstream_status === 'completed') {
+      if (projected.status !== 'returned' && projected.status !== 'cancelled') {
+        return this.#repository.advanceCompletedSequence(context, group, projected.seq)
+      }
+      const correction = downstreamCorrectionSchema.parse({
+        downstreamStatus: projected.status, downstreamStatusSeq: projected.seq, downstreamSource: projected.source,
+        downstreamReason: projected.reason, downstreamUpdatedAt: projected.updatedAt, returnResolution: 'correction',
+        ...(payload.downstreamStatus.status === 'returned' ? { returnedBy: payload.downstreamStatus.returnedBy } : {}),
+      })
+      const snapshot = JSON.stringify(correction)
+      if (!this.#repository.advanceCompletedSequence(context, group, projected.seq, snapshot)) return false
+      this.#commands.recordAuditEventInCurrentTransaction(context, 'clinical-changeset.downstream-correction',
+        { changesetId: group.changeset_id, groupId: group.group_id, correction }, 'success', {
+          entityReference: `ClinicalChangesetGroup/${group.group_id}`, entityRole: 'downstream-return-history',
+          details: [{ type: 'downstream-correction', value: snapshot }],
+        })
+      return true
+    }
     const history = group.return_resolution === null ? undefined : { downstreamStatus: group.downstream_status, downstreamStatusSeq: group.downstream_status_seq,
       downstreamSource: group.downstream_source, downstreamReason: group.downstream_reason, downstreamUpdatedAt: group.downstream_updated_at,
       returnResolution: group.return_resolution, returnResolvedByGroupId: group.return_resolved_by_group_id, returnResolvedAt: group.return_resolved_at }
