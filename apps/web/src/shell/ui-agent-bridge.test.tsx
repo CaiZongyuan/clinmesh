@@ -78,6 +78,90 @@ afterAll(() => {
 })
 
 describe('ui-agent-bridge WebMCP confirmation gate', () => {
+  async function expectDoctorOnly(label: string) {
+    const button = screen.getByRole('button', { name: label })
+    const child = button.firstElementChild ?? button.appendChild(document.createElement('span'))
+    const ref = bridge.snapshot().find(entry => entry.label === label)!.ref
+    const gate = (target: Element, action: string, args: string[]) => captured.allow!(
+      { component: 'button', ref, action, args },
+      { signal: new AbortController().signal, targets: [target as HTMLElement] },
+    )
+    const attempts = {
+      press: async () => (await bridge.act({ steps: [{ ref: label, action: 'press' }] })).result.ok,
+      webmcp: async () => (await captured.tools.get('act')!.execute({ steps: [{ ref, action: 'press' }] }) as { ok: boolean }).ok,
+      webmcpLabel: async () => {
+        const before = bridge.getConfirmLog().length
+        const result = await captured.tools.get('act')!.execute({ steps: [{ ref: label, action: 'press' }] })
+        expect(result).toMatchObject({ ok: false, error: { message: `The app refused press on ${ref}.` } })
+        expect(bridge.getConfirmLog().slice(before)).toEqual([expect.objectContaining({
+          ref, approved: false, confirm: '请由本人核对并操作该控件，助手只能定位与说明。',
+        })])
+        return (result as { ok: boolean }).ok
+      },
+      click: async () => (await bridge.act({ steps: [{ ref, action: 'click' }] })).result.ok,
+      navigate: async () => (await bridge.navigate(label)).ok,
+      child: () => gate(child, 'click', []),
+      enter: () => gate(button, 'keyDown', ['Enter']),
+      space: () => gate(button, 'keyDown', [' ']),
+    }
+    for (const [path, attempt] of Object.entries(attempts)) {
+      button.removeAttribute('data-agent-highlight')
+      expect(await attempt(), path).toBe(false)
+      expect(button.getAttribute('data-agent-highlight'), path).toBe('true')
+    }
+    return button
+  }
+
+  it('WebMCP 对同名拒绝按钮要求精确引用，不猜测高亮目标', async () => {
+    const reject = vi.fn()
+    render(<main><Button agentResponsibility onClick={reject}>拒绝</Button><Button agentResponsibility onClick={reject}>拒绝</Button></main>)
+    const result = await captured.tools.get('act')!.execute({ steps: [{ ref: '拒绝', action: 'press' }] })
+    expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining('Use a ref') } })
+    expect(document.querySelector('[data-agent-highlight]')).toBeNull()
+    expect(reject).not.toHaveBeenCalled()
+  })
+
+  it('助手可以展开待批准详情，但拒绝提议只能由医生操作', async () => {
+    const { ClinicalSignBar } = await import('../features/clinical-proposal/clinical-sign-bar.tsx')
+    const reject = vi.fn().mockResolvedValue(undefined)
+    const approve = vi.fn()
+    const now = '2026-08-24T01:00:00.000Z'
+    render(<main><ClinicalSignBar changeset={null} locale="zh-CN" onPreviewSign={vi.fn()} onSign={vi.fn()}
+      onApproveActionProposals={approve} onRejectActionProposal={reject} pendingActionProposals={[{
+        proposalId: '00000000-0000-4000-8000-000000000001', operationId: 'outpatient.encounter.complete',
+        commandOperation: 'outpatient.encounter.complete', operationSummary: '申请复测血压', ownerModule: 'outpatient',
+        approvalMode: 'batch', allowedRoles: ['outpatient-doctor'], status: 'pending', subjectKind: 'outpatient',
+        subjectId: 'case-1', patientId: 'pat-1', input: {}, expectedVersions: {}, proposedByActorId: 'agent-1',
+        delegatedPractitionerRoleId: 'pr-doc-1', agentGrantId: null, delegatingActorId: 'doc-1', delegatedSessionId: null,
+        rationale: '复测血压', decidedByActorId: null, decidedByPractitionerRoleId: null, decidedAt: null, decisionNote: null,
+        executionActorId: null, executionIdempotencyKey: 'idem-prop-1', receipt: null, error: null, createdAt: now, updatedAt: now,
+      }]} /></main>)
+    bridge.setConfirmPolicy('allow')
+    expect((await bridge.act({ steps: [{ ref: '待批准 1', action: 'press' }] })).result.ok).toBe(true)
+    expect(await screen.findByText('申请复测血压')).toBeTruthy()
+    const button = await expectDoctorOnly('拒绝')
+    expect(reject).not.toHaveBeenCalled()
+    expect(approve).not.toHaveBeenCalled()
+    fireEvent.click(button)
+    expect(reject).toHaveBeenCalledExactlyOnceWith('00000000-0000-4000-8000-000000000001')
+  })
+
+  it('无同槽草稿时助手不能修改后重签，医生点击只创建一份新稿', async () => {
+    const { DownstreamReturnPanel } = await import('../features/clinical-proposal/downstream-return-panel.tsx')
+    const resubmit = vi.fn().mockResolvedValue(undefined)
+    render(<main><DownstreamReturnPanel locale="zh-CN" onResubmit={resubmit} groups={[{
+      groupId: 'signed-prescription', groupKind: 'prescription-sheet', investigationKind: null, orderAction: null,
+      stepNo: 3, createdSeq: 4, status: 'committed', executionBinding: 'internal-command', payload: { items: [] },
+      lockedFieldPaths: [], agentDrafts: [], downstreamStatus: 'returned', downstreamSource: 'internal-pharmacist-review',
+      downstreamReason: '核对疗程', returnResolution: null, createdAt: '2026-08-24T01:00:00.000Z', updatedAt: '2026-08-24T01:01:00.000Z',
+    }]} /></main>)
+    bridge.setConfirmPolicy('allow')
+    const button = await expectDoctorOnly('修改后重签')
+    expect(resubmit).not.toHaveBeenCalled()
+    fireEvent.click(button)
+    expect(resubmit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ groupId: 'return-4', groupKind: 'prescription-sheet' }))
+  })
+
   it.each(['direct-toggle', 'webmcp-toggle', 'direct-setPressed', 'webmcp-setPressed', 'navigate'] as const)('真实医嘱时效在 %s 路径拒绝代填且零编辑请求，人工仍可保存', async path => {
     const { mountSingleTrack, cleanupSingleTrack } = await import('../features/inpatient/inpatient-single-track.fixture.tsx')
     const state = mountSingleTrack('orders', { medicationCatalog: true, diagnosed: true }), user = userEvent.setup()
