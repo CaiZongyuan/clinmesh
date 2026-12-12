@@ -1,9 +1,15 @@
 import { randomUUID } from 'node:crypto'
 import { diseasePackToggleResponseSchema } from '@clinmesh/contracts/disease-pack'
-import { doctorCompletedCaseDetailSchema, doctorCompletedCaseListSchema } from '@clinmesh/contracts/his'
+import { doctorCompletedCaseDetailSchema, doctorCompletedCaseListSchema, doctorQueueSchema } from '@clinmesh/contracts/his'
 import { expect, openDsapScenario, readDsapPacksAndPrompts, selectDsapPatient, test } from './dsap.fixture.ts'
 
 test.describe.configure({ timeout: 180_000 })
+
+function barrier() {
+  let release!: () => void
+  const ready = new Promise<void>(resolve => { release = resolve })
+  return { ready, release }
+}
 
 for (const width of [1280, 390]) test(`血脂比较与来源展开：${width}px 真实弹层保留数值、时间和版本且不跨包重复`, async ({ page, dsapApp }) => {
   await page.setViewportSize({ width, height: 900 })
@@ -24,10 +30,52 @@ for (const width of [1280, 390]) test(`血脂比较与来源展开：${width}px 
   }
   const original = runtime.fhir.read(scope, 'Observation', ids[1]!)
   runtime.fhir.update(scope, { ...original, status: 'corrected', valueQuantity: { value: 1.25, unit: 'mmol/L' } }, original.meta!.versionId!)
+  const queue = barrier()
+  const detail = barrier()
+  const defaultVisit = dsapApp.scenarios.cases.highRiskNstemi
+  let queuePending = false
+  let detailPending = false
+  let detailReleased = false
+  await page.route(url => url.pathname === '/api/his/v1/doctor/queue' && url.searchParams.get('view') === 'active', async route => {
+    const response = await route.fetch()
+    const data = doctorQueueSchema.parse(await response.json())
+    // 固定另一位合成患者排首位，避免默认患者恰好就是目标患者。
+    const items = data.items.sort((a, b) => Number(b.caseId === defaultVisit.caseId) - Number(a.caseId === defaultVisit.caseId))
+    expect(items[0]?.caseId).toBe(defaultVisit.caseId)
+    queuePending = true
+    await queue.ready
+    await route.fulfill({ response, json: { ...data, items } })
+  })
+  await page.route(url => url.pathname === `/api/his/v1/doctor/cases/${encodeURIComponent(defaultVisit.caseId)}`, async route => {
+    const response = await route.fetch()
+    expect(response.ok()).toBe(true)
+    detailPending = true
+    await detail.ready
+    await route.fulfill({ response })
+    detailReleased = true
+  })
+  if (width === 390) queue.release()
   await openDsapScenario(page, dsapApp, visit)
-  const picker = page.getByRole('button', { name: `选择病例 ${visit.patientName}`, exact: true })
-  if (!await picker.isVisible()) await page.getByRole('button', { name: '展开队列', exact: true }).click()
+  await expect.poll(() => queuePending).toBe(true)
+  if (width === 390) await expect.poll(() => detailPending).toBe(true)
+  // 宽屏队列展开后病例仍可能在加载，只有开关能区分加载与收起。
+  const queueToggle = page.getByRole('button', { name: /^(展开|收起)队列$/ })
+  if (width === 1280) {
+    await expect(queueToggle).toHaveAttribute('aria-expanded', 'true')
+    await expect(page.getByRole('button', { name: `选择病例 ${visit.patientName}`, exact: true })).toHaveCount(0)
+  }
+  if (await queueToggle.getAttribute('aria-expanded') === 'false') {
+    await page.getByRole('button', { name: '展开队列', exact: true }).click()
+  }
+  if (width === 1280) queue.release()
+  await expect.poll(() => detailPending).toBe(true)
   await selectDsapPatient(page, visit)
+  const currentPatient = page.getByRole('region', { name: '当前患者', exact: true })
+    .getByRole('heading', { name: visit.patientName, exact: true })
+  await expect(currentPatient).toBeVisible()
+  detail.release()
+  await expect.poll(() => detailReleased).toBe(true)
+  await expect(currentPatient).toBeVisible()
   const { packs, prompts } = await readDsapPacksAndPrompts(page, dsapApp, visit)
   const coronary = packs.packs.find(pack => pack.packId === 'coronary-cad')!
   const comparison = coronary.comparisons?.[0]
