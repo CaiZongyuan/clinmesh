@@ -295,6 +295,7 @@ export interface PharmacyDiseasePackRegistryPort {
 }
 
 export interface PharmacyActiveRuntimeSummary {
+  readonly registry?: PharmacyDiseasePackRegistryPort
   readonly blockedPackIds?: readonly string[]
   readonly allowedPackOrderSetIds: readonly string[]
   readonly hasStageScopeRestriction: boolean
