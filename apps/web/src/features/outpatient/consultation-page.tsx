@@ -75,6 +75,7 @@ export function ConsultationPage({
   patientGender,
   patientName,
   readOnly,
+  suppressVoice = false,
   speech,
 }: {
   action: ConsultationPageAction
@@ -89,6 +90,7 @@ export function ConsultationPage({
   patientGender?: string | undefined
   patientName: string
   readOnly: boolean
+  suppressVoice?: boolean
   speech: UseSpeechPlaybackResult
 }): React.JSX.Element {
   const [uncontrolledMessage, setUncontrolledMessage] = useState('')
@@ -215,7 +217,7 @@ export function ConsultationPage({
       </MessageScrollerProvider>
       {readOnly ? null : (
         <div className="flex shrink-0 flex-col gap-2">
-          {voiceModuleDisabled ? null : (
+          {voiceModuleDisabled || suppressVoice ? null : (
             <ConsultationVoiceBar
               caseId={caseId}
               compact={compact}

@@ -58,6 +58,10 @@ clinmesh reference laboratory search --query 血红蛋白 --page 1 --page-size 2
 
 同患者出院后可从挂号入口建立独立门诊问诊。病例历史使用上面的 case-scoped 命令；先检索，再用返回的 entryId 读取详情。local-completed 包含当前医生经治的完诊门诊和当前患者的已出院住院摘要；record.kind 为 inpatient 时保留住院日期、正式诊断、已完成手术和报告，以及药物医嘱的剂量、给药途径（`routeCode`）、频次与状态，不当作本次处方。visible-source 只返回物化可见病史，缺失表示未记录；完诊病例库仍只含门诊。
 
+## 知情听写
+
+`voice ambient-scribe` 下的查看、知情与拒绝、隐私暂停、恢复、查体专道和说话人标记仅供当前接诊医生本人操作。助手不得调用、代点或通过 UI 模拟按键。`AMBIENT_SCRIBE_DECLINED` 表示本诊次已拒绝，禁止重试开启；撤回拒绝和重新同意是两个独立的人类操作。
+
 ## 下游退回处理
 
 `clinical-changeset.read` 返回原签批组的 `downstreamStatus`、`downstreamStatusSeq`、`downstreamSource`、`downstreamReason` 与 `returnResolution`。未处理的 `returned` 或 `cancelled` 使变更进入 `attention-required / downstream-returned`，阻止完诊；仍可编辑与签批。存在失败或冻结组时先恢复异常组。医院推送和按原幂等键查询的状态只按序号前进。较新状态覆盖前的已处理记录见原组 `returnHistory`，只供回看。重签在途来源失效且医院已受理时保留原键和回执并冻结，医生核实原回执后仅可登记 `confirmed-applied`，不能重发或解除新退回。

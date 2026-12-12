@@ -6,6 +6,8 @@ import {
   type ServerCredentialStorePort,
 } from '../../kernel/index.ts'
 import { IDENTITY_PORT, type IdentityPort } from '../identity/ports.ts'
+import { OUTPATIENT_SCOPE_LOOKUP_PORT } from '../outpatient/ports.ts'
+import { AmbientScribeService } from './application/ambient-scribe.ts'
 import { VoiceService, type VoiceServiceOptions } from './application/voice-service.ts'
 import { attachVoiceSttWebSocket, createVoiceRouter } from './http/routes.ts'
 import { VOICE_PORT, type VoicePort } from './ports.ts'
@@ -38,7 +40,7 @@ const VOICE_MODULE_METADATA = {
   tier: 'optional',
   worlds: ['sandbox', 'live'],
   requires: ['identity'],
-  ownedTables: [] as readonly string[],
+  ownedTables: ['ambient_scribe_session', 'ambient_scribe_segment'],
   providesPorts: [VOICE_PORT],
   consumesPorts: [IDENTITY_PORT],
 } as const satisfies Omit<ModuleDefinition, 'register'>
@@ -46,6 +48,7 @@ const VOICE_MODULE_METADATA = {
 function bindVoicePort(
   voice: VoicePort,
   deploymentPolicy?: DeploymentPolicyGuard,
+  ambient?: AmbientScribeService,
 ): VoicePort {
   if (voice.attachSttWebSocket !== undefined) return voice
   return {
@@ -54,7 +57,7 @@ function bindVoicePort(
     synthesize: (request, overrides, signal) => voice.synthesize(request, overrides, signal),
     openSttSession: input => voice.openSttSession(input),
     attachSttWebSocket: (server: HttpServer, identity: IdentityPort) => (
-      attachVoiceSttWebSocket(server, { identity, voice, deploymentPolicy })
+      attachVoiceSttWebSocket(server, { identity, voice, deploymentPolicy, ambient })
     ),
   }
 }
@@ -74,12 +77,15 @@ export function createVoiceModule(options: CreateVoiceModuleOptions = {}): Modul
         credentials: options.credentials ?? context.credentials,
         now: options.now,
       })
-      const boundVoice = bindVoicePort(rawVoice, options.deploymentPolicy ?? context.deploymentPolicy)
+      const ambient = context.unitOfWork && new AmbientScribeService(context.unitOfWork, (actor, caseId) =>
+        context.ports.tryResolve(OUTPATIENT_SCOPE_LOOKUP_PORT)?.isActiveResponsibleCase(actor, caseId) === true)
+      const boundVoice = bindVoicePort(rawVoice, options.deploymentPolicy ?? context.deploymentPolicy, ambient)
       context.ports.register(VOICE_PORT, boundVoice, { providerModuleId: 'voice' })
 
       context.mountRoutes('/', createVoiceRouter({
         identity,
         voice: boundVoice,
+        ambient,
       }))
       options.onAttach?.(boundVoice)
 

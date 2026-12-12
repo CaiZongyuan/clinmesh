@@ -83,7 +83,7 @@ it('旧核验逐列与索引保留；升级、新建库与备份恢复保留相�
   const rows = database.driver.prepare('SELECT * FROM clinical_fact_verification').all()
   const indexSql = "SELECT name, sql FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'clinical_fact_verification' ORDER BY name"
   const indexes = database.driver.prepare(indexSql).all()
-  expect(applyMigrations(database).applied).toEqual([migration, '0160_disease-pack-version.sql', '0161_downstream-return.sql', '0162_disease-pack-enablement.sql', '0163_patient-pack-binding.sql', '0166_diagnostic-closure.sql', '0168_patient-channel-session.sql', '0172_changeset-return-source.sql'])
+  expect(applyMigrations(database).applied).toEqual([migration, '0160_disease-pack-version.sql', '0161_downstream-return.sql', '0162_disease-pack-enablement.sql', '0163_patient-pack-binding.sql', '0166_diagnostic-closure.sql', '0168_patient-channel-session.sql', '0170_ambient-scribe.sql', '0172_changeset-return-source.sql'])
   expect(database.driver.prepare('SELECT * FROM clinical_fact_verification').all()).toEqual(rows)
   expect(database.driver.prepare(indexSql).all()).toEqual(indexes)
   const { database: fresh } = await setup()
