@@ -24,6 +24,10 @@
 
 结果和随访必须通过出生日期核对，复诊可选，初诊和未核对会话不能解锁既往。同一工作区、Epoch、患者和事项沿用最近一次签发记录的核对状态：锁定前核对成功清零连续失败计数，连续五次失败后锁定该事项，不自动解锁。凭据过期、吊销、换领或恢复已锁定的备份均不解除锁定。兑换和核对按自然分钟限制每来源 60 次、每凭据 6 次；单会话写入每分钟 30 次、累计 300 次，上传每分钟 4 次、累计 20 次。分钟计数在服务进程内，失败、锁定和累计额度持久化。签发、展示、核对、换领与兑换均不登记通知交付或启动回复计时。
 
+患者通过独立 Cookie 访问 `GET /api/patient-channel/consent`，仅返回本人的通道状态。`POST /api/patient-channel/consent/opt-out` 要求受信 Origin 和空 JSON 对象。身份模块在同一事务内复核会话、领域对象与患者，以 `system:patient-channel` 全渠道退订。权限仅在同步命令内有效，模型和职工均无代写入口。退订不改变任何计划的签批。死亡关闭吊销会话并阻止再次签发。
+
+诊前直入沿用 `actor-previsit-intake-system`。身份模块复核诊前 Cookie、会话编号、挂号和患者，仅在同步调用期间授权。直入命令要求目标患者匹配且幂等键为该会话编号，仍拒绝重复建立活跃病例。随访主体 `system:followup` 操作白名单为空，未启用工作项解析器或代办动作。后台同步主体不代理退订。
+
 #### 诊间单点拉起上下文兑换（`/api/his/v1/launch/context-exchange`）
 
 `identity` 模块提供 `POST /api/his/v1/launch/context-exchange`（已显式排除出 CLI 与 Agent Grant 目录），用于承接院内系统以单次短效签名票据发起的诊间拉起，并将载荷字段对齐 SMART App Launch 2.2.0 上下文语义（患者、就诊、执业人员、发起意图）：
@@ -52,7 +56,7 @@ AND workflow state and target references
 
 当前没有 SMART/resource scope、标准 Patient compartment 或通用字段策略引擎。Agent Capability Grant 是 ClinMesh task authority，不等同于通用 delegation grant；未来引入标准 scope 或字段策略时只能继续收窄以上权限。
 
-人类医院岗位由 `RoleCode` 定义，典型角色包括 `registrar`、`outpatient-doctor`、`triage-nurse`、`pharmacist`、`cashier`、`inpatient-doctor`、`ward-nurse`、`medical-records`、`medical-insurance` 与 `administrator`。非人类系统主体使用与 `RoleCode` 分立的系统角色枚举（`system-background`、`lis-system`、`ris-system`、`pathology-system`、`previsit-intake-system`、`followup-care-system`、`patient-channel-system`），通过 `ActorContext.actorKind`（`'human' | 'agent' | 'system'`，省略时默认为 `'human'`）区分主体类别；当前工作区安装与迁移回填为每个工作区落库后台与检验、放射、病理四个 `workspace_actor(kind = 'system')` 主体（`actor-system-background`、`actor-lis-system`、`actor-ris-system`、`actor-pathology-system`），其中 `actor-system-background` 承担内核入站可靠性管线分派与受控后台入站处理。
+人类医院岗位由 `RoleCode` 定义，典型角色包括 `registrar`、`outpatient-doctor`、`triage-nurse`、`pharmacist`、`cashier`、`inpatient-doctor`、`ward-nurse`、`medical-records`、`medical-insurance` 与 `administrator`。非人类系统主体使用与 `RoleCode` 分立的系统角色枚举（`system-background`、`lis-system`、`ris-system`、`pathology-system`、`previsit-intake-system`、`followup-care-system`、`patient-channel-system`），通过 `ActorContext.actorKind`（`'human' | 'agent' | 'system'`，省略时默认为 `'human'`）区分主体类别；当前工作区安装与迁移回填为每个工作区落库后台与检验、放射、病理、诊前直入、随访、患者通道七个 `workspace_actor(kind = 'system')` 主体（`actor-system-background`、`actor-lis-system`、`actor-ris-system`、`actor-pathology-system`、`actor-previsit-intake-system`、`system:followup`、`system:patient-channel`），其中 `actor-system-background` 承担内核入站可靠性管线分派与受控后台入站处理。
 
 只有 `administrator` 能 reset Scenario、管理 Agent Client/Grant、触发入站补拉／死信处置或发起检验、放射与病理报告更正；报告更正直接以管理员本人及 `administrator` 角色执行并落库 `Provenance`、审计记录与命令回执（管理员可按本人身份查询该回执），不再改写为系统角色。`actor-system-background`、`lis-system`、`ris-system`、`pathology-system` 与 `previsit-intake-system` 等受控系统执行者不具有交互式登录、`PractitionerRole` 绑定或任意患者搜索能力；后台自动医技回报、入站数据流分派与外部同步门诊直入接诊（`outpatient.case.direct-intake`）等允许的系统操作必须经身份层显式系统主体入口校验 `workspace_actor` 中存在且满足 `kind = 'system'`、`status = 'active'` 及进程内操作与资源白名单，越权或未激活主体确定性拒绝。请求正文不能声明系统角色或提交任意 FHIR 内容。内置 `Clinician Assistant` 继承当前已登录人类岗位并受硬黑名单（`AGENT_HARD_BLACKLIST_RULES` 动态同步 `HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS`）与高危确认红线约束，任务 Agent 通过一个 Grant 承担现有单一 Practitioner Role；两者都不新增医院岗位代码。住院医生、病区护士、病案人员与医保办按[住院与手术流程](inpatient-workflows.md)参与当前闭环；完整库存、财务交账和独立审计员等尚未实现的岗位不进入 seed、导航或授权矩阵。
 
