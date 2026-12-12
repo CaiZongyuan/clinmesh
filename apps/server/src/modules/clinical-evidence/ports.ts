@@ -1,3 +1,4 @@
+import type { SubjectPackBinding, SubjectPackKey, SubjectPackWriteInput, PatientPackEnrollment } from '@clinmesh/contracts/patient-pack-binding'
 import type { packBindingPlanInventorySchema, packBindingPlanSnapshotSchema } from '@clinmesh/contracts/patient-pack-binding'
 import type { ClinicalReportedFact, ClinicalReportedFactInput, ClinicalReportedFactReference, PatientClinicalFactVerificationInput } from '@clinmesh/contracts/clinical-reported-fact'
 import type { DiseasePackTriggerCandidate } from '@clinmesh/contracts/disease-pack-declarations'
@@ -198,6 +199,8 @@ export const CLINICAL_REPORTED_FACTS_PORT = createPortToken<ClinicalReportedFact
 )
 
 export interface OutpatientSubjectResolution {
+  readonly visitTypeId?: string | undefined
+  readonly writable?: boolean
   readonly departmentId?: string | undefined
   readonly caseId: string
   readonly encounterId: string
@@ -218,6 +221,7 @@ export interface OutpatientSubjectResolverPort {
 }
 
 export interface InpatientSubjectResolution {
+  readonly writable?: boolean
   readonly wardId?: string | undefined
   readonly departmentId?: string | undefined
   readonly admissionId: string
@@ -806,7 +810,24 @@ export interface DiseasePackDeclarationContext {
 
 export type { DiseasePackTriggerCandidate } from '@clinmesh/contracts/disease-pack-declarations'
 
+export interface PlanPackSignatureOwner {
+  resolveForSignature(context: ActorContext, planId: string): { patientId: string; scope: DiseasePackDeclarationScope } | undefined
+}
+
+export interface SubjectPackTransactionPort {
+  adoptInTransaction(context: ActorContext, input: SubjectPackWriteInput & { subjectKind: 'care-plan' }, owner: PlanPackSignatureOwner,
+    choices?: SubjectPackBinding['decisionChoices']): SubjectPackBinding
+}
+
+export const SUBJECT_PACK_TRANSACTION_PORT = createPortToken<SubjectPackTransactionPort>(
+  'clinical-evidence.subject-pack-transaction', { owner: 'clinical-evidence', description: '计划签批事务内采用指定版本及医生明确选择' },
+)
+
 export interface DiseasePackDeclarationReadPort {
+  readSubjectBindings?(context: DiseasePackDeclarationContext, key: SubjectPackKey): {
+    enrollments: PatientPackEnrollment[]
+    items: Array<{ binding: SubjectPackBinding; declaration: DiseasePackDeclaration }>
+  }
   /** 按包 ID 与版本读取完整声明；版本不存在返回 undefined */
   getDeclaration(packId: string, version: string): DiseasePackDeclaration | undefined
   /** 列出某范围已启用包的声明 */

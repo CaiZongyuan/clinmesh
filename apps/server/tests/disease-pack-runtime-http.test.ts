@@ -576,7 +576,7 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
     expect(afterRestart.packs.find(p => p.packId === 'synthetic-test-syndrome')?.manualOverrideNote).toBeUndefined()
     expect(afterRestart.packs.find(p => p.packId === 'synthetic-test-syndrome')?.manualOverrideVersion).toBe(2)
 
-    // Restore auto clears manual override, note and resets version to 0
+    // Restore auto clears manual choice, keeps the lock and advances its revision.
     const autoRes = await fixture.request(
       'inpatient-doctor',
       `${stay.path}/disease-packs/synthetic-test-syndrome/toggle`,
@@ -586,8 +586,9 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
     const autoParsed = diseasePackToggleResponseSchema.parse(await autoRes.json())
     expect(autoParsed.data.manualOverride).toBeNull()
     expect(autoParsed.data.manualOverrideNote).toBeUndefined()
-    expect(autoParsed.data.manualOverrideVersion).toBe(0)
-    expect(autoParsed.data.activationStatus).toBe('active')
+    expect(autoParsed.data.manualOverrideVersion).toBe(3)
+    expect(autoParsed.data.bindingStatus).toBe('suggested')
+    expect(autoParsed.data.activationStatus).toBe('inactive')
     expect(autoParsed.data.activationReason).toBe('trigger-matched')
 
     const auditCount = fixture.runtime.database.driver.prepare(`

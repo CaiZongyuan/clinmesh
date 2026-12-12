@@ -60,9 +60,10 @@ function setup(options: {
           return {
             ...rest,
             activationReason: autoActive ? 'trigger-matched' as const : 'not-triggered' as const,
-            activationStatus: autoActive ? 'active' as const : 'inactive' as const,
+            activationStatus: 'inactive' as const,
+            bindingStatus: 'suggested' as const,
             manualOverride: null,
-            manualOverrideVersion: 0,
+            manualOverrideVersion: item.manualOverrideVersion + 1,
           }
         }
         const { exited: _exited, exitReasonZh: _exitReason, manualOverrideNote: _prevNote, ...rest } = item
@@ -71,6 +72,7 @@ function setup(options: {
           ...(body.overrideMode === 'disabled'
             ? { activationReason: 'manual-disabled' as const, activationStatus: 'inactive' as const }
             : { activationReason: 'manual-enabled' as const, activationStatus: 'active' as const, exited: false }),
+          bindingStatus: body.overrideMode === 'disabled' ? 'disabled' as const : 'adopted' as const,
           manualOverride: body.overrideMode,
           ...(body.note ? { manualOverrideNote: body.note } : {}),
           manualOverrideVersion: item.manualOverrideVersion + 1,
@@ -220,7 +222,7 @@ describe('DiseasePackPopover', () => {
     mount()
     const user = userEvent.setup()
     await user.click(await screen.findByRole('button', { name: /专病包 1/ }))
-    await user.click(screen.getByRole('button', { name: '关闭' }))
+    await user.click(screen.getByRole('button', { name: '本次停用' }))
     await user.type(screen.getByLabelText(/关闭说明/), '本次就诊不需要')
     await user.click(screen.getByRole('button', { name: '确认关闭' }))
     await waitFor(() => expect(screen.getAllByText('已关闭').length).toBeGreaterThan(0))
@@ -231,7 +233,13 @@ describe('DiseasePackPopover', () => {
     expect(JSON.stringify(close.headers)).toMatch(/idempotency/i)
     expect(screen.getByRole('button', { name: /^专病包$/ })).toBeTruthy()
     await user.click(screen.getByRole('button', { name: '恢复自动' }))
+    const adopt = await screen.findByRole('button', { name: '本次采用' })
+    expect(adopt.hasAttribute('data-agent-responsibility')).toBe(true)
+    expect(screen.getByText(/不改变长期入组/)).toBeTruthy()
+    expect(screen.queryByText(/甲包阶段/)).toBeNull()
+    await user.click(adopt)
     await waitFor(() => expect(screen.getByRole('button', { name: /专病包 1/ })).toBeTruthy())
+    expect(calls.filter(call => call.method === 'POST')[2]!.body).toEqual({ input: { expectedVersion: 2, overrideMode: 'enabled' } })
     expect(calls.filter(call => call.method === 'POST')[1]!.body).toEqual({ input: { expectedVersion: 1, overrideMode: 'auto' } })
     expect(screen.queryByText('本次就诊不需要')).toBeNull()
   })
@@ -264,7 +272,7 @@ describe('DiseasePackPopover', () => {
     expect(within(blockC).queryByText('为什么启用')).toBeNull()
     expect(within(blockC).queryByRole('list')).toBeNull()
     // Untriggered manually-enabled pack offers 恢复自动 (not 关闭, avoiding lingering disabled stub)
-    expect(within(blockC).queryByRole('button', { name: '关闭' })).toBeNull()
+    expect(within(blockC).getByRole('button', { name: '本次停用' }).hasAttribute('data-agent-responsibility')).toBe(true)
 
     // Enable 丁包 without a note -> shows 手动 badge only, no extra note line
     await user.click(screen.getByRole('button', { name: /手动启用其他专病包/ }))
@@ -377,7 +385,7 @@ describe('DiseasePackPopover', () => {
     expect(within(dialog).getByRole('button', { name: '重新启用' }).getAttribute('data-agent-confirm')).toContain('乙包')
 
     // Closing reveal button has no data-agent-confirm, while 确认关闭 submit button does
-    const closeReveal = within(dialog).getByRole('button', { name: '关闭' })
+    const closeReveal = within(dialog).getByRole('button', { name: '本次停用' })
     expect(closeReveal.hasAttribute('data-agent-confirm')).toBe(false)
     await user.click(closeReveal)
     expect(within(dialog).getByRole('button', { name: '确认关闭' }).getAttribute('data-agent-confirm')).toContain('甲包')
@@ -420,7 +428,7 @@ describe('DiseasePackPopover', () => {
     mount({ asOf, canWrite: false })
     const user = userEvent.setup()
     await user.click(await screen.findByRole('button', { name: /专病包 1/ }))
-    expect(screen.queryByRole('button', { name: '关闭' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '本次停用' })).toBeNull()
     expect(screen.queryByRole('button', { name: /手动启用/ })).toBeNull()
     expect(await screen.findByText(/就诊当时 2026\.06\.v1/)).toBeTruthy()
     expect(urls.every(url => url.includes(`asOf=${encodeURIComponent(asOf)}`))).toBe(true)
@@ -448,7 +456,7 @@ describe('DiseasePackPopover', () => {
     const button = await screen.findByRole('button', { name: /专病包 1/ })
     await user.click(button)
     expect(button.getAttribute('aria-expanded')).toBe('true')
-    expect(screen.queryByRole('button', { name: '关闭' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '本次停用' })).toBeNull()
     await user.keyboard('{Escape}')
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(document.activeElement).toBe(button)

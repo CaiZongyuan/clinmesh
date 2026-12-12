@@ -171,6 +171,15 @@ it('CLI 启用换版不重启，在途沙箱持有旧版本，随后计算取得
   let notifications = 0
   const unsubscribe = packs.registry.subscribeToChanges(() => { notifications += 1 })
   await enable('1.0.0', 0)
+  const pinned = await startCase(w)
+  const adopt = async (visit: typeof subject, packVersion: string) => {
+    const response = await w.runtime.app.request(`/api/his/v1/patients/${visit.patientId}/disease-pack-bindings/adopt`, {
+      method: 'POST', headers: { cookie: visit.doctor.cookie, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': randomUUID(), 'x-clinmesh-practitioner-role': visit.doctor.actor.practitionerRoleId! },
+      body: JSON.stringify({ input: { subjectKind: 'outpatient', subjectId: visit.caseId, packId: old.manifest.id, packVersion, expectedRevision: 0, reason: '合成版本锁定' } }),
+    })
+    expect(response.status, await response.clone().text()).toBe(200)
+  }
+  await adopt(pinned, '1.0.0')
   const selected = packs.registryForSubject(subject.doctor.actor, { id: subject.caseId, kind: 'outpatient' }).getEffective(old.manifest.id)
   const entered = signal()
   const release = signal()
@@ -190,6 +199,9 @@ it('CLI 启用换版不重启，在途沙箱持有旧版本，随后计算取得
   expect(await inFlight).toEqual({ kind: 'quantity', value: 1, unit: 'mmol/L' })
   const next = packs.registryForSubject(subject.doctor.actor, { id: subject.caseId, kind: 'outpatient' }).getEffective(old.manifest.id)
   expect(next.pack.manifest.version).toBe('2.0.0')
+  await adopt(subject, '2.0.0')
+  expect(packs.registryForSubject(pinned.doctor.actor, { kind: 'outpatient', id: pinned.caseId }).getEffective(old.manifest.id).pack.manifest.version).toBe('1.0.0')
+  expect(w.declarations.readSubjectBindings!(pinned.doctor.actor, { patientId: pinned.patientId, subjectKind: 'outpatient', subjectId: pinned.caseId }).items[0]?.declaration.contentHash).toBe(old.contentHash)
   expect(await packs.executePackOperator({ ...input, packVersion: next.pack.manifest.version, operatorId: 'new-quantity' })).toEqual({ kind: 'quantity', value: 2, unit: 'mmol/L' })
   await enable('2.0.0', 1)
   expect(notifications).toBe(2)

@@ -1582,7 +1582,8 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
 
     const isInapplicable = entry.activationStatus === 'inapplicable'
     const isActive = entry.activationStatus === 'active'
-    if (!isActive && !isInapplicable) continue
+    const suggested = entry.bindingStatus === 'suggested' && entry.activationReason === 'trigger-matched'
+    if (!isActive && !isInapplicable && !suggested) continue
 
     const isConfusableSuppressed = isActive && confusable.suppressedPackIds.has(packId)
     const activeRiskTags: ClinicalPromptRiskTag[] = []
@@ -1640,7 +1641,7 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
       ? undefined
       : effective.pack.stages.find(s => s.id === entry.currentStageId)
 
-    if (isActive && !isConfusableSuppressed && (input.timing === 'encounter-open' || input.timing === 'report-arrived')) {
+    if ((isActive || suggested) && !isConfusableSuppressed && (input.timing === 'encounter-open' || input.timing === 'report-arrived')) {
       for (const comparison of entry.comparisons ?? []) {
         const declaration = effective.pack.manifest.comparisons?.find(ref => ref.id === comparison.declarationId)
         if (!declaration || comparison.packId !== packId || comparison.packVersion !== packVersion

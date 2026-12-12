@@ -187,8 +187,6 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
       'admin.disease-packs.enable',
       'local-ingestion.batch.ingest',
       'identity-quarantine.confirm-merge',
-      'doctor.case.disease-packs.toggle',
-      'inpatient.disease-packs.toggle',
       'doctor.case.clinical-prompts.dismiss',
       'inpatient.clinical-prompts.dismiss',
       // W0-3a upgraded clinical facts, report acknowledgements, and patient identity/registration
@@ -217,6 +215,10 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
     const humanOnlyBlacklistedHighRiskIds = [
       'admin.disease-packs.dev-reload',
       'doctor.patient.disease-pack-binding.confirm',
+      'doctor.patient.disease-pack-binding.adopt',
+      'doctor.patient.disease-pack-binding.disable',
+      'doctor.case.disease-packs.toggle',
+      'inpatient.disease-packs.toggle',
       'admin.disease-packs.install',
       'evidence.patient.clinical-fact-verification.record',
       'doctor.case.clinical-fact-verification.record',

@@ -86,7 +86,7 @@ test('门诊双包：关闭一个包展示可选说明并恢复自动，接口�
 
   const first = active[0]!
   const firstBlock = dialog.getByRole('region', { name: first.titleZh })
-  await firstBlock.getByRole('button', { name: '关闭', exact: true }).click()
+  await firstBlock.getByRole('button', { name: '本次停用', exact: true }).click()
   await firstBlock.getByLabel('关闭说明（选填）').fill('本次就诊不需要该专病包')
   const closed = page.waitForResponse(response => response.url().endsWith(`/disease-packs/${first.packId}/toggle`) && response.request().method() === 'POST')
   await firstBlock.getByRole('button', { name: '确认关闭' }).click()
@@ -106,7 +106,10 @@ test('门诊双包：关闭一个包展示可选说明并恢复自动，接口�
   const restored = page.waitForResponse(response => response.url().endsWith(`/disease-packs/${first.packId}/toggle`) && response.request().method() === 'POST')
   await firstBlock.getByRole('button', { name: '恢复自动', exact: true }).click()
   expect(((await (await restored).json()) as { data: { activationStatus: string; manualOverride: string | null; manualOverrideVersion: number } }).data)
-    .toMatchObject({ activationStatus: 'active', manualOverride: null, manualOverrideVersion: 0 })
+    .toMatchObject({ activationStatus: 'inactive', bindingStatus: 'suggested', manualOverride: null, manualOverrideVersion: 2 })
+  await expect(firstBlock.getByText('建议采用')).toBeVisible()
+  await expect(page.getByRole('button', { name: /^专病包 1$/ })).toBeVisible()
+  await firstBlock.getByRole('button', { name: '本次采用' }).click()
   await expect(page.getByRole('button', { name: /^专病包 2$/ })).toBeVisible()
   await expect(firstBlock.getByText('本次就诊不需要该专病包')).toHaveCount(0)
   await page.keyboard.press('Escape')
@@ -227,7 +230,7 @@ test('回看已完诊病例：只读，显示就诊当时的知识版本，可�
   await page.getByRole('button', { name: /^专病包 \d+$/ }).click()
   const dialog = page.getByRole('dialog', { name: '专病包' })
   await expect(dialog.getByText('就诊当时 2026.06.v1')).toBeVisible()
-  await expect(dialog.getByRole('button', { name: '关闭', exact: true })).toHaveCount(0)
+  await expect(dialog.getByRole('button', { name: '本次停用', exact: true })).toHaveCount(0)
   await expect(dialog.getByRole('button', { name: /手动启用/ })).toHaveCount(0)
   await dialog.getByRole('button', { name: '用最新知识重看' }).click()
   await expect(dialog.getByText(`最新 ${latestVersion}`)).toBeVisible()
@@ -284,6 +287,8 @@ test('住院头部专病包：在院医生可查看启停与切页刷新，病�
   await expect(block.getByText('住院已安排专科会诊')).toBeVisible()
 
   await block.getByRole('button', { name: '恢复自动', exact: true }).click()
+  await expect(block.getByText('建议采用')).toBeVisible()
+  await block.getByRole('button', { name: '本次采用' }).click()
   await expect(alertsRow.getByRole('button', { name: new RegExp(`^专病包 ${active.length}$`) })).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(dialog).toBeHidden()
