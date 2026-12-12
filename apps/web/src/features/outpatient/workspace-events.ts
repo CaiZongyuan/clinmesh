@@ -10,7 +10,7 @@ export function subscribeDoctorEvents(
   client: QueryClient,
   userId: string,
   actor: SessionContext['actor'],
-  caseId: string | undefined,
+  getActiveCaseId: () => string | undefined,
 ) {
   const role = actor.practitionerRoleId
   const scope = [actor.workspaceId, actor.epoch, actor.actorId, role]
@@ -30,6 +30,7 @@ export function subscribeDoctorEvents(
     for (const family of ['doctor-queue', 'doctor-completed-cases']) {
       void client.invalidateQueries({ queryKey: [family, ...scope] })
     }
+    const caseId = getActiveCaseId()
     if (!caseId || (frame.type === 'invalidate' && frame.event.family !== 'clock' && frame.event.subjectId !== caseId)) return
     void client.invalidateQueries({ queryKey: completedDownstreamKey(userId, actor, caseId), exact: true })
     void client.invalidateQueries({ queryKey: ['doctor-completed-case', ...scope, caseId] })

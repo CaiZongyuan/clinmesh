@@ -123,12 +123,13 @@ function DoctorWorkspaceScope({
     CompletedCaseCorrectionNavigation
   >()
   const queryClient = useQueryClient()
-  const [activeCaseId, setActiveCaseId] = useState<string>()
+  const activeCaseId = useRef<string | undefined>(undefined)
+  const setActiveCaseId = useCallback((caseId: string | undefined) => { activeCaseId.current = caseId }, [])
   const { workspaceId, epoch, actorId, practitionerRoleId } = session.actor
   const scope = useMemo(() => [workspaceId, epoch, actorId, practitionerRoleId] as const,
     [workspaceId, epoch, actorId, practitionerRoleId])
-  useEffect(() => subscribeDoctorEvents(queryClient, session.user.id, session.actor, activeCaseId),
-    [activeCaseId, queryClient, session.user.id, session.actor])
+  useEffect(() => subscribeDoctorEvents(queryClient, session.user.id, session.actor, () => activeCaseId.current),
+    [queryClient, session.user.id, session.actor])
   const activeQueue = useQuery({ queryKey: ['doctor-queue', ...scope, 'active', 1], queryFn: ({ signal }) => getDoctorQueue(signal, 1, 'active') })
   const waitingQueue = useQuery({ queryKey: ['doctor-queue', ...scope, 'waiting', 1], queryFn: ({ signal }) => getDoctorQueue(signal, 1, 'waiting') })
   const completedQueue = useQuery({ queryKey: ['doctor-completed-cases', ...scope, {}, 1], queryFn: ({ signal }) => getDoctorCompletedCases({}, signal) })
