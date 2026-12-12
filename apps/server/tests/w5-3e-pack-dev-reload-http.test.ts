@@ -9,7 +9,8 @@ import { activeHisOperationsResponseSchema } from '@clinmesh/contracts/his-opera
 import { commandReceiptLookupSchema } from '@clinmesh/contracts/his-operations-runtime'
 import { createClinMeshRuntime, type CreateClinMeshRuntimeOptions } from '../src/runtime.ts'
 import { initializeLiveWorld } from '../src/live-init.ts'
-import { assembleDiseasePackArtifact, DISEASE_PACK_DECLARATION_READ_PORT, type LoadedDiseasePackArtifact } from '../src/modules/clinical-evidence/index.ts'
+import { assembleDiseasePackArtifact, DiseasePackExamService, DISEASE_PACK_DECLARATION_READ_PORT, type LoadedDiseasePackArtifact } from '../src/modules/clinical-evidence/index.ts'
+import { apiErrorSchema } from '@clinmesh/contracts/his'
 import { generateKeyPairSync, sign } from 'node:crypto'
 import { serializeDiseasePackSigningPayload } from '@clinmesh/core/disease-pack'
 import { runCli } from '../../cli/src/cli.ts'
@@ -67,6 +68,44 @@ async function open(extra: Partial<CreateClinMeshRuntimeOptions> = {}, worldMode
   }
   return { root, directory, runtime, cookie, actor, post, reload, list, declarations: runtime.moduleHost.ports.resolve(DISEASE_PACK_DECLARATION_READ_PORT) }
 }
+
+it('并发同键重载只发布胜出回执对应的版本与算子锁', async () => {
+  const w = await open()
+  const winner = candidate()
+  save(w.directory, candidate('2.0.0', { operatorId: 'next-double' }))
+  let notifyExamDone!: () => void
+  let releaseExam!: () => void
+  const examDone = new Promise<void>(resolve => { notifyExamDone = resolve })
+  const resume = new Promise<void>(resolve => { releaseExam = resolve })
+  const original = DiseasePackExamService.prototype.runArtifactExam
+  const barrier = vi.spyOn(DiseasePackExamService.prototype, 'runArtifactExam').mockImplementationOnce(async function (this: DiseasePackExamService, ...args) {
+    const result = await original.apply(this, args)
+    notifyExamDone()
+    await resume
+    return result
+  })
+  const pending = w.reload('concurrent-reload')
+  let committed: Response
+  try {
+    await examDone
+    save(w.directory, winner)
+    committed = await w.reload('concurrent-reload')
+  } finally {
+    releaseExam()
+  }
+  const replay = await pending
+  barrier.mockRestore()
+  expect(committed.status).toBe(200)
+  expect(replay.status).toBe(200)
+  const receipt = adminDiseasePackInstallResponseSchema.parse(await committed.json())
+  expect(receipt.version.contentHash).toBe(winner.contentHash)
+  expect(adminDiseasePackInstallResponseSchema.parse(await replay.json())).toEqual(receipt)
+  expect((await w.list()).map(item => item.contentHash)).toEqual([winner.contentHash])
+  expect(w.declarations.getDeclaration('independent-exam', '1.0.0')?.contentHash).toBe(winner.contentHash)
+  expect(w.declarations.getDeclaration('independent-exam', '2.0.0')).toBeUndefined()
+  save(w.directory, candidate('2.0.0', { operatorId: 'next-double', source: 'function evaluate(){return JSON.stringify({kind:"quantity",unit:"mmol/L",value:5.2})}' }))
+  expect((await w.reload('fresh-reload')).status).toBe(200)
+}, 60_000)
 
 it('登记目录显式重载只安装，单独启用后读取新版本，同键恢复不再读取目录', async () => {
   const w = await open()
@@ -206,7 +245,7 @@ it('管理员真实 CLI 显式重载，提交失败沿原键恢复，启用修�
 
 async function denied(response: Response, code: string, status: number) {
   expect(response.status, await response.clone().text()).toBe(status)
-  expect(await response.json()).toMatchObject({ error: { code } })
+  expect(apiErrorSchema.parse(await response.json())).toMatchObject({ error: { code } })
 }
 async function discovery(w: Awaited<ReturnType<typeof open>>) {
   const response = await w.runtime.app.request('/api/his/v1/operations', { headers: { cookie: w.cookie } })
@@ -218,16 +257,19 @@ it.each(['live', 'production', 'production-override', 'capability-disabled', 'da
   const w = await open(mode === 'capability-disabled' ? { diseasePackDevDirectories: undefined } : mode === 'production' ? { isDevelopmentMode: false } : {}, mode === 'live' ? 'live' : 'sandbox')
   if (mode === 'production-override') vi.stubEnv('NODE_ENV', 'production')
   if (mode === 'database-world-mismatch') w.runtime.database.driver.prepare("UPDATE workspace SET world_mode='live' WHERE workspace_id=?").run(w.actor.workspaceId)
-  const stat = vi.spyOn(fs, 'lstatSync')
+  save(w.directory, candidate())
+  const probes = (['realpathSync', 'lstatSync', 'readdirSync', 'openSync', 'readFileSync'] as const).map(name => vi.spyOn(fs, name))
   syncBuiltinESMExports()
   await denied(await w.reload('forbidden'), 'PACK_DEV_RELOAD_NOT_ALLOWED', 403)
   await denied(await w.runtime.app.request('/api/his/v1/admin/disease-packs/dev-reload', {
     method: 'POST', headers: { cookie: w.cookie, origin: 'http://localhost', 'content-type': 'application/json', 'x-clinmesh-practitioner-role': w.actor.practitionerRoleId! }, body: '{invalid-json',
   }), 'PACK_DEV_RELOAD_NOT_ALLOWED', 403)
-  expect(stat.mock.calls.filter(args => String(args[0]).includes(join(w.root, 'author')))).toEqual([])
-  stat.mockRestore()
-  syncBuiltinESMExports()
   expect((await discovery(w)).some(operation => operation.id === 'admin.disease-packs.dev-reload')).toBe(false)
+  for (const probe of probes) {
+    expect(probe.mock.calls.filter(args => String(args[0]).includes(join(w.root, 'author')))).toEqual([])
+    probe.mockRestore()
+  }
+  syncBuiltinESMExports()
   expect(await w.list()).toEqual([])
   expect(w.runtime.database.driver.prepare("SELECT count(*) AS count FROM command_receipt WHERE operation='admin.disease-packs.dev-reload'").get()).toEqual({ count: 0 })
 }, 60_000)

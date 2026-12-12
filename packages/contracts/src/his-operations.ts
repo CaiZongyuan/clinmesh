@@ -3098,7 +3098,7 @@ const operationCliMetadataList = [
     risk: 'high-risk-write',
     roles: ['administrator'],
     worlds: ['sandbox'],
-    summary: '仅管理员人类在库内 sandbox、实际开发模式且已登记目录能力时，以 directoryKey 显式重载稳定快照；live/生产/世界不符或未开启能力在读开发文件前返回 403 PACK_DEV_RELOAD_NOT_ALLOWED；未知键与范围外目录 PACK_DIR_NOT_ALLOWED，链接或读取中变化 PACK_ARCHIVE_REJECTED。共用正式安装验签、兼容、历史算子锁与制品考卷，只安装不启用；同包版本异内容 PACK_VERSION_CONTENT_CONFLICT，实现未升版本 PACK_OPERATOR_VERSION_CONFLICT；用既有 enable 独立启用，回执按工作区、原操作者及岗位跨 Epoch 恢复',
+    summary: '仅管理员人类在库内 sandbox、实际开发模式且已登记目录能力时，以 directoryKey 显式重载稳定快照；live/生产/世界不符或未开启能力在读开发文件前返回 403 PACK_DEV_RELOAD_NOT_ALLOWED。目录映射中的绝对路径或 `..` 导致启动配置校验失败。请求未知键返回 400 PACK_DIR_NOT_ALLOWED，链接逃逸返回 422 PACK_ARCHIVE_REJECTED，读取中变化同样拒绝。共用正式安装验签、兼容、历史算子锁与制品考卷，只安装不启用；同包版本异内容 PACK_VERSION_CONTENT_CONFLICT，实现未升版本 PACK_OPERATOR_VERSION_CONFLICT；用既有 enable 独立启用，回执按工作区、原操作者及岗位跨 Epoch 恢复',
     version: 1,
   },
   {

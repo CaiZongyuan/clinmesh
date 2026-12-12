@@ -168,13 +168,12 @@ export class DiseasePackInstallService {
       authorize()
       this.options.registry.assertLoadedIdentityAndLocks(version)
       this.#store.publish(bytes, artifact)
-      const result = this.options.commands.execute({ ...invocation, authorize }, () => {
+      return this.options.commands.execute({ ...invocation, authorize }, transaction => {
         this.options.registry.assertLoadedIdentityAndLocks(version)
         const installed = this.#versions.register(context.workspaceId, version, Buffer.from(artifact.files.get('manifest.json')!).toString('utf8'))
+        transaction.onCommit(() => this.options.registry.registerInstalledArtifact({ ...artifact, trustLevel: installed.trustLevel }))
         return { data: { installed: true as const, version: installed }, effects: [{ kind: 'created' as const, reference: `DiseasePack/${version.packId}/_history/${version.packVersion}`, versionId: version.packVersion }] }
       }).data
-      this.options.registry.registerInstalledArtifact({ ...artifact, trustLevel: result.version.trustLevel })
-      return result
     } catch (error) {
       this.options.commands.auditRead(context, operation, { failed: true }, 'failed')
       throw error

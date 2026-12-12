@@ -200,7 +200,7 @@ clinmesh catalog disease-packs list
 
 `pack-dev-reload.json` 为 `{"directoryKey":"candidate"}`。解包前准备一个干净的候选目录，刷新时移除旧构建残留；读取过程中修改文件会拒绝本次快照，不自动重试。读取先检查完整文件清单及元数据，通过无跟随链接的文件描述符限量读取，再复核目录集合、身份、大小与修改时间；独立 staging 归档复用正式安装的全部门禁。签名不受信或无效不能降级，无签名开发包明确标记 `dev-unsigned`。改变内容须升包版本，改变实现还须升算子版本；同版本异内容仍返回 `PACK_VERSION_CONTENT_CONFLICT`，算子实现未升版本返回 `PACK_OPERATOR_VERSION_CONFLICT`。失败保持上一版本及范围可用；成功只安装，启用仍需现有 `enable` 与期望修订号，无文件监视或自动生效。旧版本及在途引用保留。
 
-结果未知时先用 `clinmesh command receipt get --operation-id admin.disease-packs.dev-reload --idempotency-key <reload-key>` 查询原回执；同键重放不重新读取目录，按工作区、原操作者与原岗位跨 Epoch 恢复。未知目录键或越界配置为 `400 PACK_DIR_NOT_ALLOWED`，链接、超限或读取中变化为 `422 PACK_ARCHIVE_REJECTED`；签名、兼容与考卷错误沿用正式安装。完整 CLI 输入与恢复语义见[管理员 Skill](../../apps/cli/skills/clinmesh-administrator/SKILL.md#sandbox-开发目录显式重载)。
+结果未知时先用 `clinmesh command receipt get --operation-id admin.disease-packs.dev-reload --idempotency-key <reload-key>` 查询原回执；同键重放不重新读取目录，按工作区、原操作者与原岗位跨 Epoch 恢复。目录映射中的绝对路径或 `..` 导致启动配置校验失败。请求未知键返回 `400 PACK_DIR_NOT_ALLOWED`，链接逃逸、超限或读取中变化返回 `422 PACK_ARCHIVE_REJECTED`；签名、兼容与考卷错误沿用正式安装。完整 CLI 输入与恢复语义见[管理员 Skill](../../apps/cli/skills/clinmesh-administrator/SKILL.md#sandbox-开发目录显式重载)。
 
 ## 医院内网启用（人工确认）
 

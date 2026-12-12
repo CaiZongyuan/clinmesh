@@ -175,6 +175,10 @@ it('W5-3e：显式开发重载 Skill 示例保持窄输入、人类专属与独�
   expect(lines.some(line => line.startsWith('clinmesh admin disease-packs versions list'))).toBe(true)
   expect(skill).toContain('PACK_DEV_RELOAD_NOT_ALLOWED')
   expect(skill).toContain('CLINMESH_DISEASE_PACK_DEV_DIRECTORIES')
+  for (const text of [skill, operation.summary]) {
+    expect(text).toContain('绝对路径或 `..` 导致启动配置校验失败')
+    expect(text).toContain('未知键返回 400 PACK_DIR_NOT_ALLOWED，链接逃逸返回 422 PACK_ARCHIVE_REJECTED')
+  }
   expect(() => assertCliOperationPolicy({ authMode: 'agent', grantOperationIds: [operation.id], grantPurpose: 'evaluation', operation, worldMode: 'sandbox' })).toThrow(CliProblem)
 })
 
