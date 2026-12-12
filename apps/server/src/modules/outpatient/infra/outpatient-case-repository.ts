@@ -88,6 +88,14 @@ export class OutpatientCaseRepository {
 
   // ── Case Lookups & Responsibility ──────────────────────────────────────────
 
+  isActiveResponsibleCase(context: RepositoryContext & { scenarioRunId: string; practitionerRoleId?: string }, caseId: string) {
+    return context.practitionerRoleId !== undefined && this.#database.driver.prepare(`
+      SELECT 1 FROM outpatient_case c JOIN outpatient_case_responsibility r USING(workspace_id,epoch,case_id)
+      WHERE c.workspace_id=? AND c.epoch=? AND c.case_id=? AND c.scenario_run_id=?
+        AND c.status!='completed' AND r.practitioner_role_id=?
+    `).get(context.workspaceId, context.epoch, caseId, context.scenarioRunId, context.practitionerRoleId) !== undefined
+  }
+
   findCaseById(context: RepositoryContext, caseId: string): OutpatientCaseRow | undefined {
     return caseEncounterRowSchema.optional().parse(
       this.#database.driver.prepare(`

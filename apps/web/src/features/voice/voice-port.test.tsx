@@ -60,6 +60,36 @@ async function openCapture(mode: 'hold' | 'continuous' = 'continuous') {
 }
 
 describe('provider-neutral browser capture', () => {
+  it('does not race a cancelled media permission prompt with another microphone', async () => {
+    let grant!: (stream: MediaStream) => void
+    const permission = new Promise<MediaStream>(resolve => { grant = resolve })
+    vi.mocked(navigator.mediaDevices.getUserMedia).mockReturnValueOnce(permission)
+    const { result, socket } = await openCapture()
+    act(() => result.current.cancel())
+    const other = renderHook(() => useVoiceCapture({ sttProvider:'server', locale:'zh-CN', onFinal:vi.fn() }))
+    await act(async () => other.result.current.beginHold())
+    const opened = ControlledSocket.latest
+    await act(async () => grant({ getTracks: () => [{ stop: stopTrack }] } as unknown as MediaStream))
+    expect(stopTrack).toHaveBeenCalledOnce()
+    expect(opened).toBe(socket)
+  })
+  it('waits for ambient admission before opening the single page microphone and releases it synchronously', async () => {
+    const hook = renderHook(() => useVoiceCapture({ sttProvider:'server', locale:'zh-CN', onFinal:vi.fn() }))
+    await act(async () => { await hook.result.current.startContinuous({ caseId:'c',sessionId:'s',revision:1 }) })
+    const socket = ControlledSocket.latest
+    await act(async () => socket.onopen?.())
+    expect(navigator.mediaDevices.getUserMedia).not.toHaveBeenCalled()
+    await act(async () => socket.emit({ type:'ready', provider:'server', mode:'continuous', sampleRate:16000 }))
+    expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledOnce()
+    const other = renderHook(() => useVoiceCapture({ sttProvider:'server', locale:'zh-CN', onFinal:vi.fn() }))
+    await act(async () => other.result.current.beginHold())
+    expect(ControlledSocket.latest).toBe(socket)
+    act(() => hook.result.current.cancel())
+    expect(stopTrack).toHaveBeenCalledOnce()
+    expect(socket.closed).toBe(true)
+    await act(async () => other.result.current.beginHold())
+    expect(ControlledSocket.latest).not.toBe(socket)
+  })
   it.each([false, true])('revokes only active browser fallback while server capture remains available, fallback=%s', async fallback => {
     const browserAbort = vi.fn()
     vi.stubGlobal('SpeechRecognition', class {

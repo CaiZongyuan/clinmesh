@@ -147,7 +147,7 @@ const CLINMESH_MODULE_CATALOG_ENTRIES = [
     layer: 4,
     tier: 'optional',
     worlds: ['sandbox', 'live'],
-    disabledRoutePrefixes: ['/api/voice/*'],
+    disabledRoutePrefixes: ['/api/voice/*', '/api/his/v1/voice/*'],
   },
   {
     id: 'fhir-interop',

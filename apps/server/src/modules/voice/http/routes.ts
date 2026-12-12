@@ -2,6 +2,7 @@ import type { IncomingMessage, Server as HttpServer } from 'node:http'
 import type { Duplex } from 'node:stream'
 import {
   VOICE_SAMPLE_RATE,
+  ambientControls, ambientQuerySchema, type AmbientAction,
   voiceSttClientMessageSchema,
   voiceSynthesizeRequestSchema,
   type VoiceSttServerMessage,
@@ -13,14 +14,18 @@ import {
   apiErrorBody,
   deploymentPolicyErrorResponse,
   invalidInputResponse,
+  requestIdempotencyKey,
 } from '../../../http/http-helpers.ts'
 import { extractVoiceCredentialOverrides } from '../../../infrastructure/voice/bailian-voice-config.ts'
 import {
   CredentialStoreError,
+  CommandConflictError,
   DeploymentPolicyError,
   type DeploymentPolicyGuard,
+  type ActorContext,
 } from '../../../kernel/index.ts'
 import { IdentityError, type IdentityPort } from '../../identity/index.ts'
+import { AmbientError, type AmbientScribeService } from '../application/ambient-scribe.ts'
 import {
   VoiceRateLimiter,
   VoiceServiceError,
@@ -45,7 +50,8 @@ function voiceErrorResponse(
   if (error instanceof VoiceServiceError && error.retryAfterSec !== undefined) {
     context.header('Retry-After', String(error.retryAfterSec))
   }
-  if (error instanceof IdentityError || error instanceof VoiceServiceError || error instanceof CredentialStoreError) {
+  if (error instanceof CommandConflictError) return context.json(apiErrorBody(context, error.code, error.message), 409)
+  if (error instanceof AmbientError || error instanceof IdentityError || error instanceof VoiceServiceError || error instanceof CredentialStoreError) {
     return context.json(apiErrorBody(context, error.code, error.message), error.status)
   }
   if (error instanceof DeploymentPolicyError) {
@@ -55,6 +61,7 @@ function voiceErrorResponse(
 }
 
 export interface VoiceRouterDeps {
+  readonly ambient?: AmbientScribeService | undefined
   readonly identity: IdentityPort
   readonly voice: VoicePort
 }
@@ -62,6 +69,33 @@ export interface VoiceRouterDeps {
 export function createVoiceRouter(deps: VoiceRouterDeps): Hono {
   const router = new Hono()
   const { identity, voice } = deps
+  const ambient = deps.ambient
+  if (ambient) {
+    router.get('/api/his/v1/voice/ambient-scribe', async context => {
+      context.header('Cache-Control', 'no-store')
+      try {
+        const actor = await identity.resolveActorContext(context.req.raw.headers, 'voice.ambient-scribe.read', { requirePractitionerRoleHeader: true })
+        return context.json(ambient.read(actor, ambientQuerySchema.parse(context.req.query()).caseId))
+      } catch (error) { return voiceErrorResponse(context, error) }
+    })
+    const control = (action: AmbientAction) => async (context: Context) => {
+      context.header('Cache-Control', 'no-store')
+      try {
+        identity.assertTrustedMutation(context.req.raw.headers)
+        const actor = await identity.resolveActorContext(context.req.raw.headers, `voice.ambient-scribe.${action}`, { requirePractitionerRoleHeader: true })
+        const { input } = z.strictObject({ input: ambientControls[action] }).parse(await context.req.json())
+        return context.json(ambient.control(actor, action, input, requestIdempotencyKey(context)))
+      } catch (error) { return voiceErrorResponse(context, error) }
+    }
+    router.post('/api/his/v1/voice/ambient-scribe/start', control('start'))
+    router.post('/api/his/v1/voice/ambient-scribe/pause', control('pause'))
+    router.post('/api/his/v1/voice/ambient-scribe/resume', control('resume'))
+    router.post('/api/his/v1/voice/ambient-scribe/decline', control('decline'))
+    router.post('/api/his/v1/voice/ambient-scribe/withdraw-decline', control('withdraw-decline'))
+    router.post('/api/his/v1/voice/ambient-scribe/end', control('end'))
+    router.post('/api/his/v1/voice/ambient-scribe/exam-lane.toggle', control('exam-lane.toggle'))
+    router.post('/api/his/v1/voice/ambient-scribe/speaker', control('speaker'))
+  }
   const limiter = voice.limiter ?? new VoiceRateLimiter()
 
   router.get('/api/voice/config', async (context) => {
@@ -217,9 +251,12 @@ function handleVoiceSttConnection(
   voice: VoicePort,
   lease: SttConnectionLease,
   idleTimeoutMs: number,
-  actorId: string,
+  actor: ActorContext,
+  ambient: AmbientScribeService | undefined,
   deploymentPolicy?: DeploymentPolicyGuard | undefined,
 ): void {
+  const { actorId } = actor
+  let stream: ReturnType<AmbientScribeService['bind']> | undefined
   let activeSession: SttSession | null = null
   let openingPromise: Promise<void> | null = null
   let openingAbort: AbortController | null = null
@@ -236,6 +273,8 @@ function handleVoiceSttConnection(
   }
 
   const teardownSession = (mode: 'close' | 'cancel') => {
+    stream?.release()
+    stream = undefined
     generation += 1
     clearPendingBinary()
     if (openingAbort !== null) {
@@ -282,6 +321,10 @@ function handleVoiceSttConnection(
 
   const assertVoicePolicyActive = (): boolean => {
     try {
+      if (stream && (!stream.valid() || (stream.browser && !voice.getConfig({ actorId }).browserFallbackAllowed))) {
+        closeWithError('AMBIENT_SCRIBE_FORBIDDEN', '听写授权失效', 1008, 'scribe-closed')
+        return false
+      }
       assertSttAdmission(voice, { actorId }, deploymentPolicy)
       return true
     } catch (error) {
@@ -345,7 +388,8 @@ function handleVoiceSttConnection(
         closeWithError('VOICE_RATE_LIMITED', audioDecision.message, 1008, 'audio-rate-limited')
         return
       }
-      if (chunk.byteLength === 0) return
+      if (chunk.byteLength === 0 || stream?.browser) return
+      stream?.audio(chunk.byteLength)
       resetIdleTimer()
       if (activeSession !== null) {
         activeSession.feedAudio(chunk)
@@ -384,9 +428,28 @@ function handleVoiceSttConnection(
 
     resetIdleTimer()
     const message = parsed.data
+    if (message.type === 'browser') {
+      if (stream?.browser && assertVoicePolicyActive()) {
+        stream.save([{ id: message.id, text: message.text, finalized: message.finalized, timing: { status: 'unknown' } }])
+      }
+      return
+    }
     if (message.type === 'start') {
       if (!assertVoicePolicyActive()) return
       teardownSession('cancel')
+      if (message.ambient) {
+        try {
+          if (!ambient || message.mode !== 'continuous') throw new AmbientError('AMBIENT_SCRIBE_FORBIDDEN', 403)
+          stream = ambient.bind(actor, message.ambient, () => closeWithError('AMBIENT_SCRIBE_CLOSED', '听写已停止', 1000, 'scribe-closed'))
+          if (stream.browser) {
+            if (assertVoicePolicyActive()) sendJson(ws, { type: 'ready', provider: 'server', mode: 'continuous', sampleRate: VOICE_SAMPLE_RATE })
+            return
+          }
+        } catch (error) {
+          closeWithError(error instanceof AmbientError ? error.code : 'AMBIENT_SCRIBE_FORBIDDEN', '听写未授权', 1008, 'scribe-denied')
+          return
+        }
+      }
       const currentGen = generation
       const controller = new AbortController()
       openingAbort = controller
@@ -406,10 +469,12 @@ function handleVoiceSttConnection(
           },
           onInterim: (text, segments) => {
             if (closed || currentGen !== generation) return
+            stream?.save(segments)
             sendJson(ws, { type: 'interim', text, segments })
           },
           onFinal: (text, segments) => {
             if (closed || currentGen !== generation) return
+            stream?.save(segments)
             sendJson(ws, { type: 'final', text, segments })
           },
           onEmpty: () => {
@@ -500,6 +565,7 @@ export function attachVoiceSttWebSocket(
     voice: VoicePort
     deploymentPolicy?: DeploymentPolicyGuard | undefined
     limiter?: VoiceRateLimiter | undefined
+    ambient?: AmbientScribeService | undefined
   },
 ): WebSocketServer {
   const limiter = options.limiter ?? options.voice.limiter ?? new VoiceRateLimiter()
@@ -529,12 +595,14 @@ export function attachVoiceSttWebSocket(
 
     const headers = incomingMessageToHeaders(request)
     void (async () => {
-      let actorId: string
+      let actor: ActorContext
       try {
         options.identity.assertTrustedMutation(headers)
+        const role = new URL(request.url ?? '/', 'http://localhost').searchParams.get('practitionerRoleId')
+        if (role) headers.set('X-ClinMesh-Practitioner-Role', role)
         const session = await options.identity.resolveSessionContext(headers)
-        actorId = session.actor.actorId
-        assertSttAdmission(options.voice, { ...extractVoiceCredentialOverrides(headers), actorId }, options.deploymentPolicy)
+        actor = session.actor
+        assertSttAdmission(options.voice, { ...extractVoiceCredentialOverrides(headers), actorId: actor.actorId }, options.deploymentPolicy)
       } catch (error) {
         if (error instanceof DeploymentPolicyError) {
           rejectUpgrade(socket, 403, error.message, { code: error.code })
@@ -550,7 +618,7 @@ export function attachVoiceSttWebSocket(
         return
       }
 
-      const acquired = limiter.acquireSttConnection(actorId)
+      const acquired = limiter.acquireSttConnection(actor.actorId)
       if (!acquired.allowed) {
         rejectUpgrade(socket, 429, acquired.message, {
           code: acquired.reason === 'concurrency-limit' ? 'VOICE_CONCURRENCY_LIMIT' : 'VOICE_RATE_LIMITED',
@@ -574,7 +642,8 @@ export function attachVoiceSttWebSocket(
             options.voice,
             lease,
             limiter.config.sttIdleTimeoutMs,
-            actorId,
+            actor,
+            options.ambient,
             options.deploymentPolicy,
           )
         })

@@ -1,11 +1,15 @@
 import {
   VOICE_SAMPLE_RATE, voiceSttServerMessageSchema,
-  type VoiceCaptureMode, type VoiceSegment, type VoiceSttProvider,
+  type AmbientBinding, type VoiceCaptureMode, type VoiceSegment, type VoiceSttProvider,
 } from '@clinmesh/contracts/voice'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { startPcm16Capture, type Pcm16CaptureHandle } from './audio-capture-engine.ts'
 import { buildVoiceSttWebSocketUrl } from './voice-api.ts'
 import { readVoiceSettings } from './voice-settings-storage.ts'
+import { getPagePractitionerRole } from '../../shell/page-practitioner-role.ts'
+
+let microphone: symbol | null = null
+let openingMicrophone = false
 
 export const HOLD_MIN_DURATION_MS = 600
 export type VoiceCaptureStatus = 'idle' | 'connecting' | 'listening' | 'holding' | 'committing' | 'paused'
@@ -72,7 +76,8 @@ export interface UseVoiceCaptureResult {
   devices: AudioInputDeviceOption[]
   isListening: boolean
   isPaused: boolean
-  startContinuous: () => Promise<void>
+  startContinuous: (binding?: AmbientBinding) => Promise<void>
+  cancel: () => void
   stop: () => void
   togglePause: () => void
   beginHold: () => Promise<void>
@@ -96,6 +101,8 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
   const [notice, setNotice] = useState<string | null>(null)
   const [devices, setDevices] = useState<AudioInputDeviceOption[]>([])
   const generation = useRef(0)
+  const owner = useRef(Symbol())
+  const opening = useRef<AbortController | null>(null)
   const modeRef = useRef<VoiceCaptureMode | null>(null)
   const stopping = useRef(false)
   const startedAt = useRef(0)
@@ -109,6 +116,9 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
     && (latest.current.browserFallbackAllowed ?? latest.current.sttProvider === 'web-speech')
 
   const teardown = useCallback((nextStatus: VoiceCaptureStatus = 'idle') => {
+    if (microphone === owner.current) microphone = null
+    opening.current?.abort()
+    opening.current = null
     generation.current += 1
     clearTimeout(timerRef.current)
     timerRef.current = undefined
@@ -159,9 +169,10 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
   }, [])
 
   const startBrowser = useCallback((mode: VoiceCaptureMode) => {
-    if (!browserAllowed()) return
+    if (!browserAllowed()) return teardown()
     const Ctor = getBrowserSpeechRecognitionCtor()
     if (!Ctor) {
+      teardown()
       setNeedsVoiceConfig(true)
       setError(zh ? '当前浏览器不支持语音识别，请前往设置配置语音服务。' : 'Configure speech recognition in Settings.')
       return
@@ -190,6 +201,9 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
         const id = `browser-${browserRun}-${i}`
         if (submitted.current.has(id) || results.get(i)?.finalized) continue
         const segment: VoiceSegment = { id, text, finalized: result?.isFinal === true, timing: { status: 'unknown' } }
+        if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN && (results.get(i)?.text !== text || segment.finalized)) {
+          wsRef.current.send(JSON.stringify({ type: 'browser', id, text, finalized: segment.finalized }))
+        }
         results.set(i, segment)
         if (mode === 'continuous' && segment.finalized) submit([segment], mode)
       }
@@ -217,10 +231,14 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
     try { recognition.start() } catch (failure) { teardown(); setError(formatVoiceErrorMessage(failure, zh)) }
   }, [finishLocally, submit, teardown, updatePending, zh])
 
-  const startServer = useCallback((mode: VoiceCaptureMode) => {
+  const startServer = useCallback((mode: VoiceCaptureMode, ambient?: AmbientBinding) => {
     const token = generation.current
     const settings = readVoiceSettings()
-    const ws = new WebSocket(buildVoiceSttWebSocketUrl())
+    const url = new URL(buildVoiceSttWebSocketUrl())
+    const role = getPagePractitionerRole()
+    if (ambient && role) url.searchParams.set('practitionerRoleId', role)
+    const ws = new WebSocket(url.href)
+    let started = false
     ws.binaryType = 'arraybuffer'
     wsRef.current = ws
     modeRef.current = mode
@@ -229,9 +247,19 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
       if (token !== generation.current || latest.current.policyDisabled) return
       ws.send(JSON.stringify({
         type: 'start', mode, sampleRate: VOICE_SAMPLE_RATE, languageHints: ['zh', 'en'],
+        ambient,
         ...(settings.workspace.trim() ? { workspace: settings.workspace.trim() } : {}),
       }))
+      if (!ambient) openMic()
+    }
+    const openMic = () => {
+      if (started || stopping.current || latest.current.policyDisabled) return
+      started = true
+      if (ambient?.browser) return startBrowser(mode)
+      openingMicrophone = true
+      opening.current = new AbortController()
       void startPcm16Capture({
+        signal: opening.current.signal,
         deviceId: latest.current.deviceId ?? settings.selectedDeviceId,
         onChunk: (chunk, rms) => {
           if (token !== generation.current || stopping.current || latest.current.policyDisabled) return
@@ -239,6 +267,7 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
           if (ws.readyState === WebSocket.OPEN) ws.send(chunk)
         },
       }).then(async handle => {
+        openingMicrophone = false
         if (token !== generation.current || stopping.current || latest.current.policyDisabled) { handle.stop(); return }
         pcmRef.current = handle
         setStatus(mode === 'hold' ? 'holding' : 'listening')
@@ -250,6 +279,7 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
           })))
         } catch { /* device enumeration is optional */ }
       }).catch((failure: unknown) => {
+        openingMicrophone = false
         if (token !== generation.current) return
         teardown(); setError(formatVoiceErrorMessage(failure, zh))
       })
@@ -261,6 +291,7 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
       const parsed = voiceSttServerMessageSchema.safeParse(raw)
       if (!parsed.success) return
       const message = parsed.data
+      if (ambient && message.type === 'ready') openMic()
       if (message.type === 'interim') updatePending(message.segments)
       if (message.type === 'final') {
         submit(message.segments, mode)
@@ -273,8 +304,9 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
         else if (mode === 'hold') { teardown(); setNotice(zh ? '未识别到有效语音内容。' : 'No speech detected.') }
       }
       if (message.type === 'error') {
-        if (message.code === 'VOICE_PROVIDER_UNCONFIGURED' && browserAllowed() && !pending.current.length) {
+        if (!ambient && !stopping.current && message.code === 'VOICE_PROVIDER_UNCONFIGURED' && browserAllowed() && !pending.current.length) {
           teardown()
+          microphone = owner.current
           startBrowser(mode)
           return
         }
@@ -292,7 +324,8 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
     ws.onclose = () => { if (token === generation.current) finishLocally() }
   }, [finishLocally, startBrowser, submit, teardown, updatePending, zh])
 
-  const start = useCallback(async (mode: VoiceCaptureMode) => {
+  const start = useCallback(async (mode: VoiceCaptureMode, binding?: AmbientBinding) => {
+    if (openingMicrophone || (microphone !== null && microphone !== owner.current)) return
     if (latest.current.disabled) return
     if (latest.current.policyDisabled) {
       teardown()
@@ -302,9 +335,11 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
     }
     if (latest.current.sttProvider === 'unavailable') return
     teardown()
+    microphone = owner.current
     startedAt.current = Date.now()
     setError(null); setNeedsVoiceConfig(false); setNotice(null); setSegments([])
-    if (latest.current.sttProvider === 'server') startServer(mode)
+    if (binding) startServer(mode, { ...binding, browser: latest.current.sttProvider === 'web-speech' })
+    else if (latest.current.sttProvider === 'server') startServer(mode)
     else startBrowser(mode)
   }, [startBrowser, startServer, teardown, zh])
 
@@ -316,6 +351,7 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
   const stopCapture = useCallback((type: 'commit' | 'stop') => {
     if (!modeRef.current || stopping.current) return
     stopping.current = true
+    opening.current?.abort()
     pcmRef.current?.stop(); pcmRef.current = null
     setLevel(0); setStatus('committing')
     timerRef.current = setTimeout(finishLocally, wsRef.current ? 6_000 : 1_500)
@@ -354,7 +390,7 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
   return {
     status, activeMode, activeProvider, interimText, segments, level, error, needsVoiceConfig, notice, devices,
     isListening: ['connecting', 'listening', 'holding', 'committing'].includes(status), isPaused: status === 'paused',
-    startContinuous: () => start('continuous'), beginHold: () => start('hold'), stop, togglePause, commitHold, cancelHold,
+    startContinuous: binding => start('continuous', binding), cancel: () => teardown(), beginHold: () => start('hold'), stop, togglePause, commitHold, cancelHold,
     clearError: () => { setError(null); setNeedsVoiceConfig(false); setNotice(null) },
   }
 }

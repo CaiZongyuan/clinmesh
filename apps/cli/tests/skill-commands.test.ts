@@ -12,6 +12,17 @@ import { type Command, type Option } from 'commander'
 import { createCliProgram } from '../src/cli.ts'
 import { CliProblem, assertCliOperationPolicy } from '../src/operation-policy.ts'
 
+it('keeps ambient dictation out of the assistant and bound to the treating doctor', async () => {
+  const skill = await readTextFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
+  expect(skill).toContain('`voice ambient-scribe`')
+  expect(skill).toContain('助手不得调用、代点')
+  for (const action of ['read','start','pause','resume','decline','withdraw-decline','end','exam-lane.toggle','speaker']) {
+    expect(getHisOperation(`voice.ambient-scribe.${action}`)).toMatchObject({
+      cliPath: ['voice','ambient-scribe',action], identities: ['human'], roles: ['outpatient-doctor'], ownerModule: 'voice', skill: 'clinmesh-doctor',
+    })
+  }
+})
+
 async function readFile(path: string, encoding: 'utf8') {
   return (await readTextFile(path, encoding)).replaceAll('\r\n', '\n')
 }
@@ -1931,6 +1942,7 @@ it('documents sandbox evaluation-only Agent direct-write boundaries across all 8
     'inbound.dead-letters.list',
   ])
   const humanOnlyQueryIds = new Set([
+    'voice.ambient-scribe.read',
     'admin.duty-roster.list',
     'admin.model-usage.feature-quotas.read',
   ])

@@ -1,0 +1,141 @@
+import { randomUUID } from 'node:crypto'
+import { AmbientRepository } from '../infra/ambient-repository.ts'
+import { voiceSegmentSchema, type AmbientBinding, type VoiceSegment } from '@clinmesh/contracts/voice'
+import { shanghaiBusinessDate } from '@clinmesh/contracts/scenario'
+import { ambientSessionSchema, type AmbientAction, type AmbientInput, type AmbientSession } from '@clinmesh/contracts/voice'
+import type { ActorContext, UnitOfWork } from '../../../kernel/index.ts'
+
+export class AmbientError extends Error {
+  constructor(readonly code: string, readonly status: 403 | 409 = 409) { super(code) }
+}
+
+function conflict(): never { throw new AmbientError('AMBIENT_SCRIBE_CONFLICT') }
+export class AmbientScribeService {
+  private readonly grants = new Map<string, { actor: ActorContext; revision: number; close?: () => void; toggle?: (active: boolean) => void }>()
+  private readonly repository: AmbientRepository
+  constructor(private readonly work: UnitOfWork, private readonly responsible: (actor: ActorContext, caseId: string) => boolean) {
+    this.repository = new AmbientRepository(work.database.driver)
+  }
+
+  private check(actor: ActorContext, caseId: string) {
+    if (actor.actorKind !== 'human' || actor.agentGrantId || actor.delegatedSessionId || actor.roleCode !== 'outpatient-doctor'
+      || !this.responsible(actor, caseId)) throw new AmbientError('AMBIENT_SCRIBE_FORBIDDEN', 403)
+  }
+
+  read(actor: ActorContext, caseId: string) {
+    this.check(actor, caseId)
+    return this.repository.read(actor, caseId)
+  }
+
+  bind(actor: ActorContext, binding: AmbientBinding, close: () => void) {
+    const { caseId, sessionId, revision } = binding
+    this.check(actor, caseId)
+    const current = this.repository.latest(actor, caseId)
+    const grant = this.grants.get(sessionId)
+    if (current?.status === 'declined') throw new AmbientError('AMBIENT_SCRIBE_DECLINED')
+    if (!grant || grant.close || grant.actor.actorId !== actor.actorId || grant.actor.practitionerRoleId !== actor.practitionerRoleId
+      || grant.revision !== revision || current?.sessionId !== sessionId || current.status !== 'recording') conflict()
+    const streamId = randomUUID()
+    const scope = [actor.workspaceId, actor.epoch, sessionId]
+    let bytes = 0
+    const lanes: { start: number; end?: number }[] = []
+    grant.close = close
+    grant.toggle = active => {
+      const last = lanes.at(-1)
+      if (last && last.end === undefined) last.end = bytes
+      if (active) lanes.push({ start: bytes })
+    }
+    const valid = () => this.grants.get(sessionId) === grant && this.responsible(actor, caseId)
+    return {
+      browser: binding.browser === true,
+      valid,
+      release: () => { if (this.grants.get(sessionId) === grant) this.grants.delete(sessionId) },
+      audio: (size: number) => { bytes += size },
+      save: (segments: VoiceSegment[]) => {
+        if (!valid()) return
+        for (const value of segments) {
+          const { finalized, timing } = voiceSegmentSchema.parse(value)
+          const known = timing.status === 'known'
+          // 16 kHz mono PCM16: 32 bytes/ms. Never infer missing provider timestamps.
+          const exam = finalized && known && timing.endMs > timing.startMs && lanes.some(lane =>
+            timing.startMs * 32 >= lane.start && timing.endMs * 32 <= (lane.end ?? bytes))
+          this.repository.saveSegment(scope, streamId, value, exam)
+        }
+      },
+    }
+  }
+
+  control(actor: ActorContext, action: AmbientAction, input: AmbientInput, idempotencyKey: string) {
+    let changed = false
+    const result = this.work.commands.execute({
+      context: actor, operation: `voice.ambient-scribe.${action}`, idempotencyKey, expectedVersions: {}, input,
+      dataSchema: ambientSessionSchema, authorize: () => this.check(actor, input.caseId),
+    }, () => {
+      const { caseId } = input
+      const old = this.repository.latest(actor, caseId)
+      if (old?.status === 'declined' && action !== 'withdraw-decline' && action !== 'speaker' && action !== 'decline') {
+        throw new AmbientError('AMBIENT_SCRIBE_DECLINED')
+      }
+      if (action !== 'decline' && (old?.revision ?? 0) !== input.revision) conflict()
+      const now = this.work.businessClock.tryNow(actor) ?? conflict()
+      const at = new Date(now).toISOString()
+      const create = !old || (old.status === 'ended' && action !== 'speaker')
+      const session: AmbientSession = create ? {
+        sessionId: randomUUID(), caseId, businessDate: shanghaiBusinessDate(at), status: 'pending',
+        pauseCount: 0, declinedAt: null, examActive: false, revision: 0,
+      } : old
+      const { status, sessionId } = session
+      switch (action) {
+        case 'start':
+          if (status !== 'pending' && status !== 'recording') conflict()
+          session.status = 'recording'
+          session.examActive = false
+          break
+        case 'pause':
+          if (status !== 'recording') conflict()
+          session.status = 'paused'
+          session.pauseCount++
+          break
+        case 'resume':
+          if (status !== 'paused') conflict()
+          session.status = 'recording'
+          break
+        case 'decline':
+          session.status = 'declined'
+          session.declinedAt = at
+          break
+        case 'withdraw-decline':
+          if (status !== 'declined') conflict()
+          session.status = 'pending'
+          break
+        case 'end':
+          if (create) conflict()
+          session.status = 'ended'
+          break
+        case 'exam-lane.toggle':
+          if (status !== 'recording' || !('active' in input)) conflict()
+          session.examActive = input.active
+          break
+        case 'speaker':
+          if (!('speaker' in input) || !this.repository.markSpeaker(actor, input)) conflict()
+          break
+      }
+      if (session.status !== 'recording') session.examActive = false
+      session.revision = (old?.revision ?? 0) + 1
+      this.repository.save(actor, session, at)
+      changed = true
+      return { data: session, effects: [{ kind: create ? 'created' : 'updated', reference: `AmbientScribeSession/${sessionId}`, versionId: String(session.revision) }] }
+    })
+    if (changed && action !== 'speaker') {
+      const { sessionId, revision, examActive } = result.data
+      const grant = this.grants.get(sessionId)
+      if (action === 'exam-lane.toggle') grant?.toggle?.(examActive)
+      else {
+        this.grants.delete(sessionId)
+        grant?.close?.()
+        if (action === 'start' || action === 'resume') this.grants.set(sessionId, { actor, revision })
+      }
+    }
+    return result
+  }
+}

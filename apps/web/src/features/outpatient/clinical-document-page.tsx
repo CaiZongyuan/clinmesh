@@ -560,6 +560,7 @@ export function ClinicalDocumentPage({
         content={mergedDocument}
         disabled={readOnly}
         historyRequirements={detail.clinicalHistory}
+        caseId={detail.caseId}
         idPrefix={`clinical-record-${detail.caseId}`}
         localEdits={localEdits}
         locale={locale}
@@ -932,6 +933,7 @@ interface EditorFieldSpec {
 }
 
 function ClinicalRecordEditor({
+  caseId,
   content,
   disabled,
   idPrefix,
@@ -953,6 +955,7 @@ function ClinicalRecordEditor({
   historyRequirements: ClinicalHistoryRequirements | undefined
   content: ClinicalDocumentContent
   disabled: boolean
+  caseId: string
   idPrefix: string
   localEdits: Partial<Record<keyof ClinicalDocumentContent, LocalFieldEdit>>
   locale: WorkspaceLocale
@@ -1037,6 +1040,7 @@ function ClinicalRecordEditor({
             <ClinicalDocumentUpdateControl field={field} updates={updates}>
               {multiline ? (
                 <Textarea
+                  data-dictation-case={caseId}
                   disabled={disabled}
                   className="min-h-[4.5rem] resize-y"
                   id={id}
@@ -1049,6 +1053,7 @@ function ClinicalRecordEditor({
                 />
               ) : (
                 <Input
+                  data-dictation-case={caseId}
                   disabled={disabled}
                   id={id}
                   maxLength={maxLength}

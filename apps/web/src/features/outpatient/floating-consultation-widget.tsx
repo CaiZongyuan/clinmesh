@@ -20,6 +20,7 @@ import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspac
 import { useVoiceCapture, useVoiceConfig, useVoiceSettings } from '../voice/index.ts'
 import { ConsultationPage, type ConsultationPageAction } from './consultation-page.tsx'
 import { useConsultationSpeech } from './use-consultation-speech.ts'
+import { useDoctorDictation } from './use-doctor-dictation.tsx'
 import {
   clampFloatingConsultationRect,
   computeFloatingConsultationSnapRect,
@@ -55,6 +56,7 @@ function readViewport(): ViewportSize {
 }
 
 function ConsultationCollapsedPill({
+  dictation,
   action,
   caseId,
   consultation,
@@ -67,6 +69,7 @@ function ConsultationCollapsedPill({
   patientName,
   readOnly,
 }: {
+  dictation: ReturnType<typeof useDoctorDictation>
   action: ConsultationPageAction
   caseId: string
   consultation: NonNullable<DoctorCaseDetail['consultation']>
@@ -96,7 +99,7 @@ function ConsultationCollapsedPill({
     locale,
     resetKey: caseId,
     deviceId: voiceSettings.selectedDeviceId,
-    disabled: readOnly || voiceModuleDisabled,
+    disabled: readOnly || voiceModuleDisabled || dictation.exclusive,
     policyDisabled: voiceModuleDisabled || voicePolicyDisabled,
     browserFallbackAllowed: voiceConfig.browserFallbackAllowed,
     onSpeechStart: onInterruptSpeech,
@@ -204,7 +207,8 @@ function ConsultationCollapsedPill({
           </Button>
         ) : null}
 
-        {readOnly || voiceModuleDisabled ? null : (
+        {dictation.controls}
+        {readOnly || voiceModuleDisabled || dictation.exclusive ? null : (
           <Button
             aria-label={voiceActive ? (zh ? '停止诊室语音听写' : 'Stop consultation dictation') : (zh ? '开始诊室语音听写' : 'Start consultation dictation')}
             aria-pressed={voiceActive}
@@ -272,6 +276,7 @@ export function FloatingConsultationWidget({
   readOnly,
 }: FloatingConsultationWidgetProps): React.JSX.Element {
   const zh = locale === 'zh-CN'
+  const dictation = useDoctorDictation(caseId, locale, readOnly)
   const portalContainer = usePortalContainer()
   const anchorRef = useRef<HTMLDivElement>(null)
   const [viewport, setViewport] = useState<ViewportSize>(() => readViewport())
@@ -390,6 +395,7 @@ export function FloatingConsultationWidget({
 
   const collapsedPill = (
     <ConsultationCollapsedPill
+      dictation={dictation}
       action={action}
       caseId={caseId}
       consultation={consultation}
@@ -548,9 +554,11 @@ export function FloatingConsultationWidget({
             </div>
           </div>
 
+          {dictation.controls}
           {/* Embedded ConsultationPage */}
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-2">
             <ConsultationPage
+              suppressVoice={dictation.exclusive}
               action={action}
               caseId={caseId}
               compact
