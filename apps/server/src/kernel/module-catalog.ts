@@ -129,6 +129,13 @@ const CLINMESH_MODULE_CATALOG_ENTRIES = [
     disabledRoutePrefixes: [],
   },
   {
+    id: 'longitudinal-care',
+    layer: 3,
+    tier: 'domain',
+    worlds: ['sandbox', 'live'],
+    disabledRoutePrefixes: [],
+  },
+  {
     id: 'case-simulation',
     layer: 3,
     tier: 'domain',
@@ -273,7 +280,7 @@ export function getPresetDefaultEnabledModuleIds(options: {
   }
   if (options.preset === 'p-03') {
     return options.includeOutpatient === true
-      ? [...ASSEMBLY_PRESET_DEFINITIONS['p-01'].defaultEnabledModules]
+      ? ASSEMBLY_PRESET_DEFINITIONS['p-03'].defaultEnabledModules.flatMap(id => id === 'clinical-proposal' ? ['outpatient' as const, id] : [id])
       : [...ASSEMBLY_PRESET_DEFINITIONS['p-03'].defaultEnabledModules]
   }
 

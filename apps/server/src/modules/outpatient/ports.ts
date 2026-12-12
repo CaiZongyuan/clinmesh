@@ -1108,6 +1108,7 @@ export interface OutpatientMedicationConclusionExtensionPort {
 export type OutpatientReportClosureKind = 'laboratory' | 'imaging' | 'pathology' | 'examination'
 
 export interface OutpatientReportClosureEvaluation {
+  readonly handoffCount?: number | undefined
   readonly allClosed: boolean
   readonly firstUnclosedKind?: OutpatientReportClosureKind | undefined
   readonly pendingDraftTarget?: OutpatientReportClosureKind | undefined
@@ -1124,7 +1125,17 @@ export interface OutpatientReportClosurePort {
 }
 
 export interface OutpatientReportClosureExtensionPort {
+  wasHandedOff?(context: ActorContext, encounterId: string): boolean
+  hasOpenWork?(context: ActorContext): boolean
+  handoff?(context: ActorContext, input: {
+    caseId: string
+    encounterId: string
+    patientId: string
+    organizationId: string
+    completedAt: string
+  }): CommandEffect[]
   evaluate(context: ActorContext, caseId: string): {
+    readonly handoffCount?: number | undefined
     readonly inFlightClosureSatisfied?: boolean | undefined
     readonly hasUnclosedClosureTask?: boolean | undefined
     readonly firstUnclosedKind?: OutpatientReportClosureKind | undefined
