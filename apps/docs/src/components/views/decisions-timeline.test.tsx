@@ -11,6 +11,7 @@ import {
   isForbiddenPublicSource,
 } from '../../../public-manifest.ts'
 import { extractDecisionsProjection, type DecisionRecord } from '../../../scripts/extractors/extract-decisions.ts'
+import { compactDecisions, expandDecisions } from '../../lib/decisions-projection.ts'
 import type { PortalBuildMeta } from '../source-link.tsx'
 
 vi.mock('@rspress/core/runtime', () => ({
@@ -57,9 +58,9 @@ const countCategories = (decisions: readonly DecisionRecord[]) => ({
   process: decisions.filter(d => d.category === 'process').length,
   testing: decisions.filter(d => d.category === 'testing').length,
 })
-function decisionViewProjection(viewDecisions: readonly DecisionRecord[]): typeof projection {
+function decisionViewProjection(viewDecisions: readonly DecisionRecord[]) {
   const viewIds = new Set(viewDecisions.map(d => d.id))
-  return {
+  return compactDecisions({
     decisions: viewDecisions.map(d => ({
       ...d,
       refs: d.refs.filter(ref => viewIds.has(ref.to)),
@@ -81,7 +82,7 @@ function decisionViewProjection(viewDecisions: readonly DecisionRecord[]): typeo
       )).size,
       byCategory: countCategories(viewDecisions),
     },
-  }
+  })
 }
 const viewProjection = decisionViewProjection(viewDecisions)
 
@@ -104,10 +105,17 @@ afterEach(() => {
 })
 
 describe('extractDecisionsProjection', () => {
+  it('round-trips every decision field and aggregate through the published JSON format', () => {
+    const json = JSON.stringify(compactDecisions(projection))
+    expect(expandDecisions(JSON.parse(json))).toStrictEqual(projection)
+  })
+
   it('strictly projects only implemented decisions, excludes proposed/rejected, annotates 8 curated pages, and stays deterministic under 500 KB', () => {
     const secondRun = extractDecisionsProjection(REPO_ROOT)
-    const json1 = JSON.stringify(projection)
-    const json2 = JSON.stringify(secondRun)
+    const fullJson = JSON.stringify(projection)
+    expect(fullJson).toBe(JSON.stringify(secondRun))
+    const json1 = JSON.stringify(compactDecisions(projection))
+    const json2 = JSON.stringify(compactDecisions(secondRun))
 
     // Strict byte-for-byte determinism
     expect(json1).toBe(json2)
@@ -150,6 +158,7 @@ describe('extractDecisionsProjection', () => {
 
     // Zero forbidden output pattern matches
     for (const rule of FORBIDDEN_OUTPUT_PATTERNS) {
+      expect(rule.pattern.test(fullJson), `Matched forbidden pattern: ${rule.label}`).toBe(false)
       expect(rule.pattern.test(json1), `Matched forbidden pattern: ${rule.label}`).toBe(false)
     }
   })
