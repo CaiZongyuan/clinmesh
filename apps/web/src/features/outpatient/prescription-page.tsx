@@ -58,6 +58,7 @@ import {
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import {
   InlineDraftFieldWrapper,
+  CommittedRowRemoval,
   InlineDraftListRow,
   SectionDraftToolbar,
   countSafeUnadoptedDraftsInGroup,
@@ -636,10 +637,11 @@ export function PrescriptionPage({
 
   const visibleRecords = prescription?.items ?? []
 
+  const expiredRemovals = safeRxDrafts.filter(draft => draft.kind === 'list-remove' && draft.committedRow)
   const removeDraftByRowId = useMemo(() => {
     const map = new Map<string, ChangesetAgentDraftEntry>()
     for (const draft of safeRxDrafts) {
-      if (draft.kind === 'list-remove' && draft.rowId !== undefined) {
+      if (draft.kind === 'list-remove' && !draft.committedRow && draft.rowId !== undefined) {
         map.set(draft.rowId, draft)
       }
     }
@@ -953,12 +955,18 @@ export function PrescriptionPage({
         />
       ) : null}
 
-      {adoptedItems.length === 0 && agentAddRxRows.length === 0 ? (
+      {expiredRemovals.length === 0 && adoptedItems.length === 0 && agentAddRxRows.length === 0 ? (
         <p className="text-xs text-muted-foreground">
           {zh ? '暂无待签批处方药品，添加药品后请在底部签批栏统一签批。' : 'No pending prescription medications.'}
         </p>
       ) : (
         <div className="flex flex-col gap-2">
+          {expiredRemovals.map(draft => (
+            <CommittedRowRemoval
+              key={draft.draftId} draft={draft} locale={locale} disabled={readOnly}
+              pending={mutationPending} onDismiss={draftId => controller?.dismissMutation.mutate({ mode: 'entries', draftIds: [draftId] })}
+            />
+          ))}
           {adoptedItems.map((item) => {
             const { label, summary, refProd } = formatMedicationRowSummary(item)
             const removeDraft = removeDraftByRowId.get(item.rowId)

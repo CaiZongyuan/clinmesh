@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { OutpatientInvestigationDraftList } from '../outpatient/outpatient-investigation-draft-list.tsx'
 import { LegacyDraftMigrationBanner, detectOutpatientLegacyDrafts } from '../outpatient/index.ts'
 import type { AgentActionProposal } from '@clinmesh/contracts/agent-actions'
 import type { AgentContentBlock } from '@clinmesh/contracts/agent-sessions'
@@ -190,6 +191,32 @@ afterEach(() => {
     useClinicalProposalLocatorStore.getState().clear(req.nonce)
   }
   vi.restoreAllMocks()
+})
+
+it('已签行的移除建议仅可丢弃，处方字段建议展示核对后的完整新行', () => {
+  const remove = makeDraft({
+    draftId: 'remove', kind: 'list-remove', fieldPath: 'investigation.items', rowId: 'lab-1', stale: true,
+    committedRow: { rowId: 'lab-1', catalogItemId: 'lab-cbc', indicationCode: 'fever' },
+  })
+  const dismiss = vi.fn()
+  render(<OutpatientInvestigationDraftList
+    investigationKind="laboratory"
+    group={makeGroup({ groupKind: 'investigation-batch', investigationKind: 'laboratory', agentDrafts: [remove] })}
+    adoptedRows={[]} agentAddRows={[]} locale="zh-CN" readOnly={false} emptyText="空" regionLabel="检验"
+    onRemoveAdoptedRow={vi.fn()} onAdoptDraft={vi.fn()} onAdoptAll={vi.fn()} onDismissDraft={dismiss} onUndoTurn={vi.fn()}
+  />)
+  expect(screen.getByText(/lab-cbc/)).toBeTruthy()
+  expect(screen.queryByRole('button', { name: '采纳移除' })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: '丢弃' }))
+  expect(dismiss).toHaveBeenCalledWith('remove')
+  const row = { rowId: 'rx-1', catalogItemId: 'medication-oseltamivir', doseText: '75 mg', frequencyCode: 'BID', routeCode: 'PO', quantity: 10 } as const
+  const dose = makeDraft({
+    kind: 'suggestion', fieldPath: 'prescription.items[rx-1].doseText', rowId: 'rx-1', value: '30 mg', stale: true, committedRow: row,
+  })
+  expect(filterSafeAgentDrafts('prescription-sheet', [dose])).toMatchObject([
+    { draftId: dose.draftId, kind: 'list-add', stale: true, value: { ...row, doseText: '30 mg' } },
+  ])
+  expect(dose.committedRow).toEqual(row)
 })
 
 describe('B1 原位草稿与 B5 体格检查前端合并守卫', () => {

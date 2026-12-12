@@ -27,6 +27,7 @@ export {
 export {
   ClinicalFieldIssueList,
   InlineDraftFieldWrapper,
+  CommittedRowRemoval,
   InlineDraftListRow,
   PhysicalExamMeasurementsDraftList,
   SectionDraftToolbar,

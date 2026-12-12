@@ -107,7 +107,13 @@ export function filterSafeAgentDrafts(
   groupKind: ClinicalChangesetGroupKind,
   drafts: readonly ChangesetAgentDraftEntry[],
 ): ChangesetAgentDraftEntry[] {
-  return drafts.filter(entry => isAllowedAgentDraftForMerge(groupKind, entry))
+  return drafts.filter(entry => isAllowedAgentDraftForMerge(groupKind, entry)).map(entry => {
+    // 只在展示层合成供医生核对的新行。采纳仍按原 draftId 提交，服务端只应用该字段。
+    if (entry.committedRow === undefined || entry.kind === 'list-remove') return entry
+    const field = entry.fieldPath.split('].')[1]
+    if (!field) return entry
+    return { ...entry, kind: 'list-add', value: { ...entry.committedRow, [field]: entry.value } }
+  })
 }
 
 export function extractPhysicalExamMeasurementDrafts(

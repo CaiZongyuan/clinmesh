@@ -18,6 +18,7 @@ import { readReferenceDiagnosis } from '../../shell/api-client.ts'
 import { getWorkspaceErrorMessage, getWorkspaceErrorTitle } from '../../shell/workspace-error.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import {
+  CommittedRowRemoval,
   InlineDraftListRow,
   SectionDraftToolbar,
   countSafeUnadoptedDraftsInGroup,
@@ -141,10 +142,11 @@ export function DiagnosisPage({
       })
   ), [safeDrafts])
 
+  const expiredRemovals = safeDrafts.filter(draft => draft.kind === 'list-remove' && draft.committedRow)
   const removeDraftByRowId = useMemo(() => {
     const map = new Map<string, ChangesetAgentDraftEntry>()
     for (const draft of safeDrafts) {
-      if (draft.kind === 'list-remove' && draft.rowId !== undefined) {
+      if (draft.kind === 'list-remove' && !draft.committedRow && draft.rowId !== undefined) {
         map.set(draft.rowId, draft)
       }
     }
@@ -546,12 +548,18 @@ export function DiagnosisPage({
         />
       ) : null}
 
-      {adoptedItems.length === 0 && agentAddRows.length === 0 ? (
+      {expiredRemovals.length === 0 && adoptedItems.length === 0 && agentAddRows.length === 0 ? (
         <p className="text-xs text-muted-foreground">
           {zh ? '暂无待签批诊断' : 'No pending diagnosis changes'}
         </p>
       ) : (
         <div className="flex flex-col gap-2">
+          {expiredRemovals.map(draft => (
+            <CommittedRowRemoval
+              key={draft.draftId} draft={draft} locale={locale} disabled={readOnly}
+              pending={mutationPending} onDismiss={draftId => controller?.dismissMutation.mutate({ mode: 'entries', draftIds: [draftId] })}
+            />
+          ))}
           {adoptedItems.map((entry) => {
             const info = resolveDisplay(entry.catalogItemId)
             const removeDraft = removeDraftByRowId.get(entry.rowId)

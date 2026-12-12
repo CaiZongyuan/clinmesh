@@ -724,7 +724,10 @@ export const changesetAgentDraftKindSchema = z.enum([
 ])
 export type ChangesetAgentDraftKind = z.infer<typeof changesetAgentDraftKindSchema>
 
+export const committedDraftRowSchema = z.union([diagnosisGroupItemSchema, investigationBatchItemSchema, prescriptionGroupItemSchema])
+
 export const changesetAgentDraftEntrySchema = z.object({
+  committedRow: committedDraftRowSchema.optional(),
   draftId: z.string().min(1),
   turnId: z.string().min(1),
   fieldPath: z.string().min(1),
