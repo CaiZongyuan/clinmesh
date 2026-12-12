@@ -277,6 +277,10 @@ pnpm --filter @clinmesh/server db:restore --authority-database ./.data/clinmesh.
 
 > **签批预演容量限制**：预演持锁 p95 仍超预算。熔断后退回静态预检，部分安全校验留到签批执行时进行。演练时不能把降级当成完整预演通过；实测数据、熔断阈值与达标跟踪见[预演合同](../architecture/clinical-workflows.md#预演与执行)。
 
+### 患者通道公网边界
+
+`live` 的公网反向代理只允许患者页面 `/p/*` 和患者接口 `/api/patient-channel/*`，未部署的路径保持关闭。使用 HTTPS，保留并配置受信 Origin；禁止公开职工端、认证、签发、FHIR、管理和渠道回调入口，禁止记录请求体、响应体与 Cookie。通道限流使用直连地址，不信任客户端转发头；共用代理时还需在代理侧按真实来源地址限流，并评估共享出口配额。详见[患者通道认证](../architecture/security-and-reliability.md#患者通道认证)。
+
 ### 真实世界空库初始化与首次启动
 
 真实世界不安装演示场景、不写入合成账号，且严禁设置 `CLINMESH_DEMO_PASSWORD`。首次部署必须在持久化空 SQLite 文件上执行 `pnpm --filter @clinmesh/server live:init`（禁止 `:memory:`），原子创建唯一 `world_mode = 'live'` 工作区、唯一常驻 Epoch、常驻场景运行、`wall` 模式业务时钟、4 个系统主体（`actor-system-background` 与检验／放射／病理系统主体）、基础医院机构／科室／病区与首位已激活管理员：
