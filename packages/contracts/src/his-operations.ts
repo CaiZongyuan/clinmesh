@@ -855,7 +855,7 @@ const operationCliMetadataList = [
     },
     risk: 'read',
     roles: ['outpatient-doctor', 'inpatient-doctor'],
-    summary: '医生签批前预演所选待签批变更组：在单一写事务内按步次以嵌套保存点执行可预演内部命令、传导组间资源版本并无条件回滚；走外部写端口或结构化指令的组不进写事务预演，仅执行静态预检与前序门禁检查；工作区串行且超 80ms 熔断降级至静态预检；门诊未签病历或主诊断而仅选检查／处方返回 409 CHANGESET_PREREQUISITE_UNSIGNED',
+    summary: '医生签批前预演所选待签批变更组：保存完整 expectedVersions 作为服务端预演基线，与修订号及所选组载荷共同生成 payloadDigest；在单一写事务内按步次以嵌套保存点执行可预演内部命令、传导组间资源版本并无条件回滚；走外部写端口或结构化指令的组不进写事务预演，仅执行静态预检与前序门禁检查；工作区串行且超 80ms 熔断降级至静态预检；门诊未签病历或主诊断而仅选检查／处方返回 409 CHANGESET_PREREQUISITE_UNSIGNED',
     version: 1,
   },
   {
@@ -869,7 +869,7 @@ const operationCliMetadataList = [
     },
     risk: 'high-risk-write',
     roles: ['outpatient-doctor', 'inpatient-doctor'],
-    summary: '医生签批执行所选待签批变更组：校验修订号与预演载荷摘要（409 CHANGESET_PREVIEW_STALE），冻结运行时执行绑定（internal-command / external-write-port / structured-directive）与语义锁（执行期间返回 409 CHANGESET_EXECUTING），按步次且同阶内部先于外部顺序执行；外部写端口以冻结原幂等键与租约版本栅栏提交并在结果不明时先查回执、仍不明则进对账冻结；结构化指令生成回执并即提交；替代组实际提交的同一事务内将原下游退回标为 resubmitted 并指向替代组，冻结、失败或结果不明均不提前解除原退回',
+    summary: '医生签批执行所选待签批变更组：沿用服务端预演基线，expectedVersions 须省略或完整回显；修订号或摘要不符、空表、缺键、增键或改值均返回 409 CHANGESET_PREVIEW_STALE。冻结前资源版本漂移返回 409 EXPECTED_VERSION_CONFLICT。两者均须重新预演，以新结果的 payloadDigest 作为 previewDigest 再签批。冻结运行时执行绑定（internal-command / external-write-port / structured-directive）与语义锁（执行期间返回 409 CHANGESET_EXECUTING），按步次且同阶内部先于外部顺序执行；外部写端口以冻结原幂等键与租约版本栅栏提交并在结果不明时先查回执、仍不明则进对账冻结；结构化指令生成回执并即提交；替代组实际提交的同一事务内将原下游退回标为 resubmitted 并指向替代组，冻结、失败或结果不明均不提前解除原退回',
     version: 1,
   },
   {
