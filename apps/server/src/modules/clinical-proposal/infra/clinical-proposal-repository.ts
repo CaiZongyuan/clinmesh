@@ -1,7 +1,8 @@
 import {
   changesetAgentDraftEntrySchema,
-  changesetGroupSlotKey,
-  isDownstreamReturnDraftGroupId,
+  changesetReturnSourceSchema,
+  changesetReturnHistorySchema,
+  type ChangesetReturnSource,
   clinicalChangesetAttentionReasonSchema,
   clinicalChangesetClosedReasonSchema,
   clinicalChangesetDownstreamSourceSchema,
@@ -27,6 +28,7 @@ import {
 } from '@clinmesh/contracts/clinical-proposal'
 import { z } from 'zod'
 import type { ClinMeshDatabase, RepositoryContext } from '../../../kernel/index.ts'
+import { ClinicalProposalError } from '../domain/errors.ts'
 
 export type ClinicalProposalScope = Pick<RepositoryContext, 'workspaceId' | 'epoch'>
 
@@ -95,6 +97,8 @@ const clinicalChangesetGroupRowSchema = z.object({
   return_resolved_by_group_id: z.string().nullable(),
   return_resolved_at: z.string().nullable(),
   downstream_reason: z.string().nullable(),
+  return_source: z.string().transform(raw => changesetReturnSourceSchema.parse(JSON.parse(raw))).nullable(),
+  return_history: z.string().transform(raw => changesetReturnHistorySchema.parse(JSON.parse(raw))),
   return_resolution: clinicalChangesetReturnResolutionSchema.nullable(),
   created_at: z.string().min(1),
   updated_at: z.string().min(1),
@@ -170,6 +174,8 @@ const GROUP_SELECT_COLUMNS = `
   attempt_practitioner_role_id, frozen_acting_context_json,
   frozen_expected_versions_json, lease_version, reconciliation_state,
   superseded_by_group_id, receipt_json, error_json,
+  return_source_json AS return_source,
+  return_history_json AS return_history,
   downstream_status, downstream_source, downstream_reason, return_resolution,
   downstream_status_seq, downstream_updated_at, return_resolved_by_group_id, return_resolved_at,
   created_at, updated_at
@@ -296,14 +302,17 @@ export class ClinicalProposalRepository {
     readonly source: 'internal-pharmacist-review' | 'internal-ward-nurse-verification' | 'internal-pharmacist-dispensing' | 'external-system'
     readonly reason: string | null
     readonly updatedAt: string
-  }): boolean {
+  }, resolvedHistory?: string): boolean {
     return this.#database.driver.prepare(`
       UPDATE clinical_changeset_group SET downstream_status = ?, downstream_status_seq = ?, downstream_source = ?,
         downstream_reason = ?, downstream_updated_at = ?, updated_at = ?,
+        return_history_json = CASE WHEN ? IS NULL THEN return_history_json
+          ELSE json_insert(return_history_json, '$[#]', json(?)) END,
         return_resolution = NULL, return_resolved_by_group_id = NULL, return_resolved_at = NULL
       WHERE workspace_id = ? AND epoch = ? AND changeset_id = ? AND group_id = ? AND status = 'committed'
         AND (downstream_status_seq IS NULL OR downstream_status_seq < ?)
     `).run(input.status, input.seq, input.source, input.reason, input.updatedAt, input.updatedAt,
+      resolvedHistory ?? null, resolvedHistory ?? null,
       scope.workspaceId, scope.epoch, group.changeset_id, group.group_id, input.seq).changes === 1
   }
 
@@ -316,30 +325,32 @@ export class ClinicalProposalRepository {
       scope.workspaceId, scope.epoch, group.changeset_id, group.group_id).changes === 1
   }
 
+  findPendingReturnSource(scope: ClinicalProposalScope, changesetId: string, source: ChangesetReturnSource): ClinicalChangesetGroupRow | undefined {
+    const original = this.findGroupById(scope, changesetId, source.groupId)
+    if (source.changesetId !== changesetId || original?.status !== 'committed' || original.return_resolution !== null
+      || original.downstream_status_seq !== source.downstreamStatusSeq
+      || (original.downstream_status !== 'returned' && original.downstream_status !== 'cancelled')) return undefined
+    return original
+  }
+
+  requireReturnSource(scope: ClinicalProposalScope, changesetId: string, source: ChangesetReturnSource): ClinicalChangesetGroupRow {
+    const original = this.findPendingReturnSource(scope, changesetId, source)
+    if (!original) {
+      throw new ClinicalProposalError('CHANGESET_GROUP_MISMATCH', '重签来源已失效，请刷新后重新选择退回组', 409)
+    }
+    return original
+  }
+
   #resolveReturnsForCommittedReplacement(scope: ClinicalProposalScope, changesetId: string, groupId: string, now: string): void {
     const replacement = this.findGroupById(scope, changesetId, groupId)!
-    const groups = this.listGroupsByChangeset(scope, changesetId)
-    const lineageGroupIds = new Set([groupId])
-    let expanded = true
-    while (expanded) {
-      expanded = false
-      for (const group of groups) {
-        if (group.status === 'skipped' && group.superseded_by_group_id !== null
-          && lineageGroupIds.has(group.superseded_by_group_id) && !lineageGroupIds.has(group.group_id)) {
-          lineageGroupIds.add(group.group_id)
-          expanded = true
-        }
-      }
+    if (!replacement.return_source) return
+    const original = this.findPendingReturnSource(scope, changesetId, replacement.return_source)
+    if (!original) {
+      if (replacement.reconciliation_state === 'confirmed-applied') return
+      throw new ClinicalProposalError('CHANGESET_GROUP_MISMATCH', '重签来源已失效，请刷新后重新选择退回组', 409)
     }
-    for (const returned of groups) {
-      if (returned.created_seq >= replacement.created_seq || returned.status !== 'committed' || returned.return_resolution !== null
-        || (returned.downstream_status !== 'returned' && returned.downstream_status !== 'cancelled')) continue
-      const sameSlot = returned.group_kind === 'inpatient-order'
-        ? [...lineageGroupIds].some(id => isDownstreamReturnDraftGroupId({ createdSeq: returned.created_seq }, id))
-          && replacement.group_kind === returned.group_kind && replacement.order_action === returned.order_action
-        : changesetGroupSlotKey(returned.group_kind, returned.investigation_kind)
-          === changesetGroupSlotKey(replacement.group_kind, replacement.investigation_kind)
-      if (sameSlot) this.resolveDownstreamReturn(scope, returned, groupId, now)
+    if (!this.resolveDownstreamReturn(scope, original, groupId, now)) {
+      throw new ClinicalProposalError('CHANGESET_REV_CONFLICT', '重签来源状态已变化', 409)
     }
   }
 
@@ -503,6 +514,7 @@ export class ClinicalProposalRepository {
       readonly groupKind: ClinicalChangesetGroupKind
       readonly investigationKind: ClinicalChangesetInvestigationKind | null
       readonly orderAction: ClinicalChangesetOrderAction | null
+      readonly returnSource?: ChangesetReturnSource | null | undefined
       readonly stepNo: number
       readonly createdSeq: number
       readonly payloadJson: string
@@ -515,8 +527,8 @@ export class ClinicalProposalRepository {
       INSERT INTO clinical_changeset_group (
         workspace_id, epoch, changeset_id, group_id, group_kind, investigation_kind,
         order_action, step_no, created_seq, payload_json, locked_field_paths_json,
-        agent_draft_json, status, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?)
+        agent_draft_json, return_source_json, status, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?)
     `).run(
       scope.workspaceId,
       scope.epoch,
@@ -530,6 +542,7 @@ export class ClinicalProposalRepository {
       input.payloadJson,
       input.lockedFieldPathsJson,
       input.agentDraftJson,
+      input.returnSource ? JSON.stringify(input.returnSource) : null,
       input.now,
       input.now,
     )
@@ -1050,6 +1063,7 @@ export class ClinicalProposalRepository {
       readonly groupId: string
       readonly leaseVersion: number
       readonly errorJson: string
+      readonly receiptJson?: string | undefined
       readonly updatedAt: string
     },
   ): boolean {
@@ -1057,6 +1071,7 @@ export class ClinicalProposalRepository {
       UPDATE clinical_changeset_group
       SET status = 'ambiguous',
           reconciliation_state = 'frozen',
+          receipt_json = ?,
           error_json = ?,
           updated_at = ?
       WHERE workspace_id = ? AND epoch = ? AND changeset_id = ? AND group_id = ?
@@ -1064,6 +1079,7 @@ export class ClinicalProposalRepository {
         AND execution_binding = 'external-write-port'
         AND lease_version = ?
     `).run(
+      input.receiptJson ?? null,
       input.errorJson,
       input.updatedAt,
       scope.workspaceId,

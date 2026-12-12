@@ -216,10 +216,12 @@ export function isEnabledChangesetGroupKind(
   return kind !== 'longitudinal-action'
 }
 
-export function isDownstreamReturnDraftGroupId(group: { readonly createdSeq: number }, groupId: string): boolean {
-  const prefix = `return-${group.createdSeq}`
-  return groupId === prefix || groupId.startsWith(`${prefix}-`) && /^[1-9]\d*$/.test(groupId.slice(prefix.length + 1))
-}
+export const changesetReturnSourceSchema = z.object({
+  changesetId: z.string().min(1).max(128),
+  groupId: z.string().min(1).max(128),
+  downstreamStatusSeq: z.number().int().nonnegative(),
+}).strict()
+export type ChangesetReturnSource = z.infer<typeof changesetReturnSourceSchema>
 
 export function downstreamReturnDraftGroupId(
   group: { readonly groupId: string; readonly createdSeq: number },
@@ -228,7 +230,7 @@ export function downstreamReturnDraftGroupId(
   const prefix = `return-${group.createdSeq}`
   let candidate = prefix
   let attempt = 0
-  while (candidate === group.groupId || groups.some(existing => existing.groupId === candidate && existing.status !== 'draft')) {
+  while (candidate === group.groupId || groups.some(existing => existing.groupId === candidate)) {
     candidate = `${prefix}-${++attempt}`
   }
   return candidate
@@ -814,6 +816,17 @@ export const clinicalDirectiveReceiptViewSchema = z.object({
 }).strict()
 export type ClinicalDirectiveReceiptView = z.infer<typeof clinicalDirectiveReceiptViewSchema>
 
+export const changesetReturnHistorySchema = z.array(z.object({
+  downstreamStatus: z.enum(['returned', 'cancelled']),
+  downstreamStatusSeq: z.number().int().nonnegative(),
+  downstreamSource: clinicalChangesetDownstreamSourceSchema,
+  downstreamReason: z.string().min(1),
+  downstreamUpdatedAt: z.iso.datetime({ offset: true }),
+  returnResolution: clinicalChangesetReturnResolutionSchema,
+  returnResolvedByGroupId: z.string().min(1).nullable(),
+  returnResolvedAt: z.iso.datetime({ offset: true }),
+}).strict())
+
 export const clinicalChangesetGroupViewSchema = z.object({
   groupId: z.string().min(1),
   groupKind: clinicalChangesetGroupKindSchema,
@@ -837,6 +850,8 @@ export const clinicalChangesetGroupViewSchema = z.object({
   downstreamStatus: clinicalChangesetDownstreamStatusSchema.nullable(),
   downstreamSource: clinicalChangesetDownstreamSourceSchema.nullable(),
   downstreamReason: z.string().nullable(),
+  returnSource: changesetReturnSourceSchema.optional(),
+  returnHistory: changesetReturnHistorySchema.optional(),
   downstreamStatusSeq: z.number().int().nonnegative().nullable().optional(),
   downstreamUpdatedAt: z.iso.datetime({ offset: true }).nullable().optional(),
   returnResolvedByGroupId: z.string().min(1).nullable().optional(),
@@ -974,6 +989,7 @@ export const clinicianFieldEditOperationSchema = z.discriminatedUnion('kind', [
 export type ClinicianFieldEditOperation = z.infer<typeof clinicianFieldEditOperationSchema>
 
 export const editGroupInputSchema = z.object({
+  returnSource: changesetReturnSourceSchema.optional(),
   groupId: z.string().trim().min(1).max(128).optional(),
   groupKind: clinicalChangesetGroupKindSchema,
   investigationKind: clinicalChangesetInvestigationKindSchema.optional(),

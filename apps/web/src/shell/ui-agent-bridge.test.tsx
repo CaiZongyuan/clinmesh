@@ -149,10 +149,10 @@ describe('ui-agent-bridge WebMCP confirmation gate', () => {
   it('无同槽草稿时助手不能修改后重签，医生点击只创建一份新稿', async () => {
     const { DownstreamReturnPanel } = await import('../features/clinical-proposal/downstream-return-panel.tsx')
     const resubmit = vi.fn().mockResolvedValue(undefined)
-    render(<main><DownstreamReturnPanel locale="zh-CN" onResubmit={resubmit} groups={[{
+    render(<main><DownstreamReturnPanel changesetId="cs" locale="zh-CN" onResubmit={resubmit} groups={[{
       groupId: 'signed-prescription', groupKind: 'prescription-sheet', investigationKind: null, orderAction: null,
       stepNo: 3, createdSeq: 4, status: 'committed', executionBinding: 'internal-command', payload: { items: [] },
-      lockedFieldPaths: [], agentDrafts: [], downstreamStatus: 'returned', downstreamSource: 'internal-pharmacist-review',
+      lockedFieldPaths: [], agentDrafts: [], downstreamStatusSeq: 1, downstreamStatus: 'returned', downstreamSource: 'internal-pharmacist-review',
       downstreamReason: '核对疗程', returnResolution: null, createdAt: '2026-08-24T01:00:00.000Z', updatedAt: '2026-08-24T01:01:00.000Z',
     }]} /></main>)
     bridge.setConfirmPolicy('allow')

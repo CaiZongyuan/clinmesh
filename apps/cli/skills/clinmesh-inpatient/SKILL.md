@@ -111,7 +111,7 @@ clinmesh command receipt get --operation-id inpatient.dispense.return --idempote
 }
 ```
 
-医生按[门诊与住院共享的退回处理](../clinmesh-doctor/SKILL.md#下游退回处理)修改新组后重签，或通过 `clinical-changeset.recover` 放弃。原组的 `return_resolution` 记录处理方式；失败或冻结组仍须先恢复。
+医生按[门诊与住院共享的退回处理](../clinmesh-doctor/SKILL.md#下游退回处理)在新医嘱组显式填写 `returnSource` 后修改重签，或通过 `clinical-changeset.recover` 放弃。原组的 `return_resolution` 记录处理方式，`returnHistory` 保留被后续状态替换的已处理记录；失败或冻结组仍须先恢复。
 
 ## 诊断、医嘱与执行
 
