@@ -1,5 +1,5 @@
 import { v7 as uuidv7 } from 'uuid'
-import { confirmPatientPackBindingBodySchema, confirmPatientPackBindingResponseSchema, patientPackEnrollmentSchema, readPatientPackBindingsResponseSchema, type ConfirmPatientPackBindingBody } from '@clinmesh/contracts/patient-pack-binding'
+import { confirmPatientPackBindingResponseSchema, patientPackEnrollmentSchema, readPatientPackBindingsResponseSchema, type ConfirmPatientPackBindingBody } from '@clinmesh/contracts/patient-pack-binding'
 import { resolveActorKind, type ActorContext, type CommandExecutor, type FhirRepository } from '../../../kernel/index.ts'
 import type { AccessJudgmentPort, CareTeamServicePort } from '../../identity/ports.ts'
 import type { ClinicalEvidenceFactLedgerPort, ClinicalEvidenceDiseasePackRuntimePort, InpatientSubjectResolverPort, OutpatientSubjectResolverPort } from '../ports.ts'
@@ -47,8 +47,7 @@ export class PatientPackBindingService {
     }
   }
 
-  confirm(context: ActorContext, patientId: string, rawBody: ConfirmPatientPackBindingBody, idempotencyKey: string) {
-    const body = confirmPatientPackBindingBodySchema.parse(rawBody)
+  confirm(context: ActorContext, patientId: string, body: ConfirmPatientPackBindingBody, idempotencyKey: string) {
     let patientOrganizationId: string | undefined
     return this.options.commands.execute({
       context, input: { patientId, ...body }, operation: 'doctor.patient.disease-pack-binding.confirm', idempotencyKey, idempotencyScope: 'workspace',

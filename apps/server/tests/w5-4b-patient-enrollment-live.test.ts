@@ -11,8 +11,7 @@ import { CARE_TEAM_WRITE_PORT } from '../src/modules/identity/ports.ts'
 import { createClinMeshRuntime } from '../src/runtime.ts'
 import { initializeLiveWorld } from '../src/live-init.ts'
 import { FAST_TEST_PASSWORD_HASHER } from './fixtures/test-runtime.ts'
-import { runCli } from '../../cli/src/cli.ts'
-import { createRuntimeDependencies } from '../../cli/src/runtime.ts'
+import { confirmEnrollmentCli } from './fixtures/patient-pack-cli.ts'
 
 it('live 空库真实岗位激活后，医生经 HTTP／CLI 确认无就诊患者责任入组，管理员不能代签', async () => {
   const root = mkdtempSync(join(tmpdir(), 'clinmesh-866-live-'))
@@ -61,13 +60,8 @@ it('live 空库真实岗位激活后，医生经 HTTP／CLI 确认无就诊患�
     const confirmed = await runtime.app.request(path, { method: 'POST', headers: headers(doctor), body: JSON.stringify({ input: body }) })
     expect(confirmed.status, await confirmed.clone().text()).toBe(200)
     expect(confirmPatientPackBindingResponseSchema.parse(await confirmed.json()).data.binding).toMatchObject({ status: 'active', revision: 1, patientId, packVersion: null })
-    const dependencies = createRuntimeDependencies({ env: { CLINMESH_PROFILE: 'doctor' },
-      fetch: async (input, init) => runtime.app.fetch(input instanceof Request && init === undefined ? input : new Request(input, init)),
-      profiles: { load: async () => ({ cookie: doctor.cookie, serverUrl: 'http://localhost', practitionerRoleId: doctor.actor.practitionerRoleId }), save: async () => undefined, remove: async () => undefined },
-    })
-    let error = ''
-    const exit = await runCli(['doctor', 'patient', 'disease-pack-binding', 'confirm', '--input', '-', '--idempotency-key', 'live-cli-866', '--yes'], { stdout: { write: () => undefined }, stderr: { write: text => { error += text } } }, { ...dependencies, readStdin: async () => JSON.stringify({ patientId, ...body, expectedRevision: 1 }) })
-    expect(exit, error).toBe(0)
+    const receipt = await confirmEnrollmentCli(runtime, doctor, { patientId, ...body, expectedRevision: 1 }, 'live-cli-866')
+    expect(receipt.data.binding.revision).toBe(2)
     const read = await runtime.app.request(`/api/his/v1/patients/${patientId}/disease-pack-bindings`, { headers: headers(doctor) })
     expect(read.status).toBe(200)
     expect(readPatientPackBindingsResponseSchema.parse(await read.json()).items).toMatchObject([{ revision: 2, updatedByActorId: doctor.actor.actorId, activatedByActorId: doctor.actor.actorId }])

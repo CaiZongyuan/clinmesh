@@ -1,5 +1,5 @@
 import type { PatientPackBindingService } from '../application/patient-pack-binding-service.ts'
-import { confirmPatientPackBindingBodySchema } from '@clinmesh/contracts/patient-pack-binding'
+import { confirmPatientPackBindingBodySchema, readPatientPackBindingsInputSchema } from '@clinmesh/contracts/patient-pack-binding'
 import type { DiseasePackInstallService } from '../application/disease-pack-install-service.ts'
 import { patientClinicalFactVerificationInputSchema } from '@clinmesh/contracts/clinical-reported-fact'
 import {
@@ -280,7 +280,8 @@ export function createClinicalEvidenceRouter(deps: ClinicalEvidenceRouterDeps): 
   router.get('/api/his/v1/patients/:patientId/disease-pack-bindings', async (context) => {
     try {
       if (deps.patientPackBindings === undefined) throw new DiseasePackRuntimeError('MODULE_DISABLED', '患者入组能力未装配', 503)
-      return context.json(deps.patientPackBindings.read(await resolveActor(context), context.req.param('patientId')))
+      const { patientId } = readPatientPackBindingsInputSchema.parse(context.req.param())
+      return context.json(deps.patientPackBindings.read(await resolveActor(context), patientId))
     } catch (error) {
       return clinicalEvidenceErrorResponse(context, error)
     }
@@ -291,7 +292,8 @@ export function createClinicalEvidenceRouter(deps: ClinicalEvidenceRouterDeps): 
       identity.assertTrustedMutation(context.req.raw.headers)
       const body = confirmPatientPackBindingBodySchema.parse(unwrapOfflineBody(await context.req.json()))
       if (deps.patientPackBindings === undefined) throw new DiseasePackRuntimeError('MODULE_DISABLED', '患者入组能力未装配', 503)
-      return context.json(deps.patientPackBindings.confirm(await resolveActor(context), context.req.param('patientId'), body, requestIdempotencyKey(context)))
+      const { patientId } = readPatientPackBindingsInputSchema.parse(context.req.param())
+      return context.json(deps.patientPackBindings.confirm(await resolveActor(context), patientId, body, requestIdempotencyKey(context)))
     } catch (error) {
       return clinicalEvidenceErrorResponse(context, error)
     }

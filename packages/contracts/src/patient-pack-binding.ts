@@ -9,7 +9,7 @@ export const packBindingResponsibilitySchema = z.object({
 }).strict()
 export const packBindingBasisSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('clinician-assessment'), note: z.string().trim().min(1).max(1000) }).strict(),
-  z.object({ kind: z.literal('clinical-fact'), factId: text, sourceReference: z.string().min(1).max(512), sourceVersion: text }).strict(),
+  z.object({ kind: z.literal('clinical-fact'), factId: text, sourceReference: z.string().min(1).max('ClinicalReportedFact/'.length + 512), sourceVersion: text }).strict(),
 ])
 export const confirmPatientPackBindingBodySchema = z.object({
   packId: z.string().trim().min(1).max(64),
@@ -27,9 +27,17 @@ export const clinicianPackBindingEvidenceSchema = z.object({
   reason: z.string().trim().min(1).max(1000),
   basis: z.array(packBindingBasisSchema).min(1).max(100),
 }).strict()
+const enrollmentCandidateSchema = diseasePackTriggerCandidateSchema.extend({
+  basis: diseasePackTriggerCandidateSchema.shape.basis.min(1),
+}).refine(({ basis, matchedTriggerIds }) => {
+  const supported = new Set(basis.map(item => item.triggerId))
+  const matched = new Set(matchedTriggerIds)
+  return supported.size === matched.size && matchedTriggerIds.every(id => supported.has(id))
+}, '入组建议的触发器与依据必须相符')
+
 export const packBindingEvidenceSchema = z.discriminatedUnion('kind', [
   clinicianPackBindingEvidenceSchema,
-  z.object({ kind: z.literal('trigger-suggestion'), candidate: diseasePackTriggerCandidateSchema }).strict(),
+  z.object({ kind: z.literal('trigger-suggestion'), candidate: enrollmentCandidateSchema }).strict(),
 ])
 export const patientPackEnrollmentSchema = z.object({
   bindingId: text,
