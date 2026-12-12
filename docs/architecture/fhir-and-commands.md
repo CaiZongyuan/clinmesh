@@ -109,6 +109,10 @@ reference 参数只索引本地相对引用，写入时按注册表校验引用�
 
 `identity.patient-channel.entry.issue` 的凭据只随首次成功响应返回，重放仅返回不含凭据的命令回执。患者接口独立于职工 Command：无效、已兑换或过期返回 `401 PATIENT_CHANNEL_ENTRY_INVALID`，核对失败或锁定返回 `401 PATIENT_CHANNEL_VERIFICATION_FAILED`，越域返回 `403 PATIENT_CHANNEL_SCOPE_DENIED`，超限返回 `429 PATIENT_CHANNEL_RATE_LIMITED`。见[患者通道认证](security-and-reliability.md#患者通道认证)。
 
+全院预设启用 FHIR 时，身份模块按患者 ID 投影只读 R5 `Consent`。首次显式变更建立资源，`subject` 指向 Patient，支持 `patient` 搜索。读取、搜索和历史均按患者权限裁决。待确认、已同意、已退订、死亡关闭分别编码为 `pending`、`consented`、`opted-out`、`death-closed`，保存在 `channel-consent-status` 扩展。仅已同意映射为 `active/permit`，待确认为 `draft/deny`，其余为 `inactive/deny`。依据标识保存在 `sourceReference.identifier`。
+
+自动外发复核仅接受有效授权。退订返回 `409 PATIENT_CHANNEL_OPTED_OUT`，死亡关闭返回 `409 PATIENT_CHANNEL_DEATH_CLOSED`，缺少授权返回 `409 PATIENT_CHANNEL_CONSENT_REQUIRED`。受信变更的版本冲突返回 `409 PATIENT_CHANNEL_CONSENT_CONFLICT`。
+
 ### 路径规划与 FHIR 写入策略
 
 | 路径 | 职责与边界 |

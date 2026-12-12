@@ -43,7 +43,6 @@ import { useActiveEncounterStore } from '../../shell/active-encounter-context.ts
 import { useModuleEnabled } from '../../shell/module-availability.ts'
 import {
   ClinicalSignBar,
-  listSignableDraftGroups,
   scrollAndFlashProposalElement,
   useClinicalChangeset,
 } from '../clinical-proposal/index.ts'
@@ -332,6 +331,7 @@ function DoctorCaseController({ onActiveCaseChange, ...props }: DoctorCaseContro
   const changesetController = useClinicalChangeset({
     subjectKind: 'outpatient',
     subjectId: activeCaseId,
+    patientId: detail.data?.patient.id,
     enabled: consulting && clinicalProposalEnabled,
     onClinicalDataCommitted: async () => {
       if (activeCaseId !== undefined) {
@@ -339,11 +339,6 @@ function DoctorCaseController({ onActiveCaseChange, ...props }: DoctorCaseContro
       }
     },
   })
-  const signableGroups = listSignableDraftGroups(changesetController.changeset)
-  const pendingActionProposals = changesetController.pendingActionProposals
-  const showClinicalSignBar = consulting
-    && clinicalProposalEnabled
-    && (signableGroups.length > 0 || pendingActionProposals.length > 0)
   const completionAction: EncounterCompletionAction = {
     error: completeCaseEncounter.variables?.caseId === activeCaseId ? completeCaseEncounter.error : null,
     onSubmit: clinicalOverride => {
@@ -355,6 +350,21 @@ function DoctorCaseController({ onActiveCaseChange, ...props }: DoctorCaseContro
     pending: completeCaseEncounter.isPending && completeCaseEncounter.variables?.caseId === activeCaseId,
     success: completeCaseEncounter.isSuccess && completeCaseEncounter.variables?.caseId === activeCaseId,
   }
+  const completionBar = (
+    <WorkspaceActionBar
+      center={floatingConsultationExpanded ? undefined : <div className="min-w-0" ref={setConsultationPillHost} />}
+      action={
+        <Button data-completion-trigger="" type="button"
+          ref={element => { if (element && restoreCompletionTrigger.current) { restoreCompletionTrigger.current = false; element.focus() } }}
+          disabled={completion.isPending || completion.isError || completion.data === undefined}
+          title={completion.isError ? messages.encounterCompletionUnavailable : undefined}
+          onClick={() => { if (activeCaseId !== undefined) setCompletionReview({ caseId: activeCaseId, signature: completionSignature }) }}>
+          <ClipboardCheckIcon aria-hidden="true" data-icon="inline-start" />
+          {messages.finishEncounter} {completion.data === undefined ? '' : `${completion.data.items.filter(item => item.status === 'complete').length}/${completion.data.items.length}`}
+        </Button>
+      }
+    />
+  )
   const dockConsultationPill = consulting && !completionAction.success
     && !(completionReview !== undefined && completionReview.caseId === activeCaseId && completion.data !== undefined)
   return (
@@ -377,8 +387,10 @@ function DoctorCaseController({ onActiveCaseChange, ...props }: DoctorCaseContro
           action={completionAction} basisCurrent={!completion.isFetching && !completion.isError && completionReview.signature === completionSignature}
           locale={locale} messages={messages} onBack={closeCompletion}
           onNavigate={target => { completionNavigate?.(target); setCompletionReview(undefined) }} preview={completion.data} />
-        : showClinicalSignBar ? (
+        : consulting && clinicalProposalEnabled ? (
           <ClinicalSignBar
+            key={changesetController.approvalScope}
+            fallback={completionBar}
             approvalPending={
               changesetController.approveActionProposalsMutation.isPending
               || changesetController.rejectActionProposalMutation.isPending
@@ -404,25 +416,11 @@ function DoctorCaseController({ onActiveCaseChange, ...props }: DoctorCaseContro
               expectedVersions: input.expectedVersions,
               ...(input.groupOverrides === undefined ? {} : { groupOverrides: [...input.groupOverrides] }),
             })}
-            pendingActionProposals={pendingActionProposals}
+            pendingActionProposals={changesetController.pendingActionProposals}
             previewPending={changesetController.previewSignMutation.isPending}
             signPending={changesetController.signMutation.isPending}
           />
-        ) : consulting ? (
-          <WorkspaceActionBar
-            center={floatingConsultationExpanded ? undefined : <div className="min-w-0" ref={setConsultationPillHost} />}
-            action={
-              <Button data-completion-trigger="" type="button"
-                ref={element => { if (element && restoreCompletionTrigger.current) { restoreCompletionTrigger.current = false; element.focus() } }}
-                disabled={completion.isPending || completion.isError || completion.data === undefined}
-                title={completion.isError ? messages.encounterCompletionUnavailable : undefined}
-                onClick={() => { if (activeCaseId !== undefined) setCompletionReview({ caseId: activeCaseId, signature: completionSignature }) }}>
-                <ClipboardCheckIcon aria-hidden="true" data-icon="inline-start" />
-                {messages.finishEncounter} {completion.data === undefined ? '' : `${completion.data.items.filter(item => item.status === 'complete').length}/${completion.data.items.length}`}
-              </Button>
-            }
-          />
-        )
+        ) : consulting ? completionBar
         : !detailUnavailable && !handoffReadonly && detail.data !== undefined && detail.data.encounter.status === 'in-progress' && detail.data.status === 'awaiting-doctor' && (canClaim || canWrite) ? (
           <WorkspaceActionBar
             summary={messages.status_awaitingDoctor}

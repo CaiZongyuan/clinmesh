@@ -1,3 +1,4 @@
+import { seedPatientChannelPrincipals } from './fixtures/patient-channel-migration.ts'
 import { randomUUID } from 'node:crypto'
 import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -334,6 +335,7 @@ describe('0150_clinical-changeset migration, CHECK constraints, unique indexes, 
     expect(freshApplied.applied).toContain(TARGET_MIGRATION)
     expect(freshApplied.schemaVersion).toBe(expectedSchemaVersion())
     const freshSeed = seedMinimalMigrationFixtures(freshDb)
+    seedPatientChannelPrincipals(freshDb)
 
     // 2. 旧库升级路径（含失败回滚验证）
     const upgradePath = join(dir, 'upgrade.sqlite')
@@ -352,7 +354,7 @@ describe('0150_clinical-changeset migration, CHECK constraints, unique indexes, 
 
     const upgradeApplied = applyMigrations(upgradeDb)
     expect(upgradeApplied).toEqual({
-      applied: [TARGET_MIGRATION, '0151_agent-action-proposal.sql', '0152_clinician-assistant-actor.sql', '0153_care-team-longitudinal-sources.sql', '0154_bedside-questionnaire-subject-kinds.sql', '0155_duty-roster-entry.sql', '0156_clinical-prompt-action-context.sql', '0157_registration-authority-takeover.sql', '0158_drop-doctor-recommendations.sql', '0159_clinical-reported-facts.sql', '0160_disease-pack-version.sql', '0161_downstream-return.sql', '0162_disease-pack-enablement.sql', '0163_patient-pack-binding.sql', '0166_diagnostic-closure.sql', '0167_external-report-placer.sql', '0168_patient-channel-session.sql', '0170_ambient-scribe.sql', '0172_changeset-return-source.sql', '0173_subject-stage-audit.sql'],
+      applied: [TARGET_MIGRATION, '0151_agent-action-proposal.sql', '0152_clinician-assistant-actor.sql', '0153_care-team-longitudinal-sources.sql', '0154_bedside-questionnaire-subject-kinds.sql', '0155_duty-roster-entry.sql', '0156_clinical-prompt-action-context.sql', '0157_registration-authority-takeover.sql', '0158_drop-doctor-recommendations.sql', '0159_clinical-reported-facts.sql', '0160_disease-pack-version.sql', '0161_downstream-return.sql', '0162_disease-pack-enablement.sql', '0163_patient-pack-binding.sql', '0166_diagnostic-closure.sql', '0167_external-report-placer.sql', '0168_patient-channel-session.sql', '0169_patient-channel-consent.sql', '0170_ambient-scribe.sql', '0172_changeset-return-source.sql', '0173_subject-stage-audit.sql'],
       schemaVersion: expectedSchemaVersion(),
     })
     expect(applyMigrations(upgradeDb)).toEqual({

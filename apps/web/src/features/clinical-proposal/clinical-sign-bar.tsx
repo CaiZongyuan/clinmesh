@@ -1,4 +1,4 @@
-import type { AgentActionProposal } from '@clinmesh/contracts/agent-actions'
+import type { AgentActionApproveResponseData, AgentActionProposal, AgentActionRejectResponseData } from '@clinmesh/contracts/agent-actions'
 import {
   previewClinicalChangesetSignInputSchema,
   CLINICAL_PROPOSAL_ERROR_CODES,
@@ -122,6 +122,57 @@ function extractProposalSummary(proposal: AgentActionProposal, zh: boolean): str
   return zh ? `待批准操作（${proposal.operationId}）` : `Pending action (${proposal.operationId})`
 }
 
+// 与 agentActionApproveInputSchema 的单次提交上限一致。
+const APPROVAL_BATCH_LIMIT = 50
+
+function approvalReason(code: string | undefined, zh: boolean, operationId?: string) {
+  switch (code) {
+    case 'VERSION_CONFLICT':
+      if (operationId === 'inpatient.drg.review.todo.act') return zh ? '待办版本已变化' : 'Task version changed'
+      return zh ? '记录版本变化，请重新核对' : 'Record version changed. Review again.'
+    case 'PROPOSAL_NOT_BATCH_APPROVABLE':
+      return zh ? '审批策略已变更，请逐条批准' : 'Approval policy changed. Approve individually.'
+    case 'PROPOSAL_SELF_APPROVAL_FORBIDDEN':
+      return zh ? '不能审批本人提出的操作' : 'You cannot approve your own proposal.'
+    case 'PROPOSAL_NOT_PENDING':
+      return zh ? '提议已不在待批状态' : 'Proposal is no longer pending.'
+    case 'PROPOSAL_NOT_FOUND':
+      return zh ? '找不到该提议' : 'Proposal not found.'
+    case 'FORBIDDEN':
+      return zh ? '当前角色无审批权限' : 'Your role cannot approve this proposal.'
+    default:
+      return zh ? '审批未完成，请刷新后核对提议状态' : 'Approval incomplete. Refresh to check the proposal status.'
+  }
+}
+
+function approvalError(error: unknown, zh: boolean) {
+  return approvalReason(error instanceof ApiClientError ? error.code : undefined, zh)
+}
+
+interface ApprovalFeedback {
+  proposal: AgentActionProposal
+  success: boolean
+  terminal: boolean
+  message: string
+}
+
+function ProposalDetails({ proposal, zh }: { proposal: AgentActionProposal; zh: boolean }) {
+  const patientLevel = proposal.subjectKind === 'patient' || proposal.subjectKind === null
+  const parameters = proposal.input && typeof proposal.input === 'object' && !Array.isArray(proposal.input)
+    ? Object.entries(proposal.input).map(([key, value]) => `${key} = ${JSON.stringify(value)}`).join(' · ')
+    : JSON.stringify(proposal.input)
+  return (
+    <div className="min-w-0 flex-1 basis-48 space-y-1 wrap-anywhere">
+      <span className="font-medium">{extractProposalSummary(proposal, zh)}</span>
+      <p>{patientLevel
+        ? (zh ? `患者级 · ${proposal.patientId}` : `Patient · ${proposal.patientId}`)
+        : (zh ? `当前就诊 · ${proposal.subjectId}` : `Current visit · ${proposal.subjectId}`)}</p>
+      <p>{zh ? '参数' : 'Parameters'} · {parameters || '—'}</p>
+      <p className="whitespace-pre-wrap">{zh ? '理由' : 'Rationale'} · {proposal.rationale}</p>
+    </div>
+  )
+}
+
 export interface ClinicalSignBarProps {
   readonly changeset: ClinicalChangesetView | null
   readonly pendingActionProposals: readonly AgentActionProposal[]
@@ -137,12 +188,13 @@ export interface ClinicalSignBarProps {
     readonly expectedVersions: Record<string, string>
     readonly groupOverrides?: readonly ChangesetGroupClinicalOverrideInput[]
   }) => Promise<unknown>
-  readonly onApproveActionProposals: (proposalIds: readonly string[]) => Promise<unknown>
-  readonly onRejectActionProposal: (proposalId: string) => Promise<unknown>
+  readonly onApproveActionProposals: (proposalIds: readonly string[]) => Promise<AgentActionApproveResponseData>
+  readonly onRejectActionProposal: (proposalId: string) => Promise<AgentActionRejectResponseData>
   readonly onNavigateToSection?: ((section: OutpatientChangesetSection) => void) | undefined
   readonly onFocusRecovery?: (() => void) | undefined
   readonly onPreviewResultChange?: ((preview: ClinicalChangesetSignPreviewResult | null) => void) | undefined
   readonly ariaLabel?: string | undefined
+  readonly fallback?: ReactNode
   readonly center?: ReactNode
   readonly getGroupLabel?: ((group: ClinicalChangesetGroupView) => string) | undefined
   readonly className?: string | undefined
@@ -157,7 +209,7 @@ export interface ClinicalSignBarProps {
  */
 export function ClinicalSignBar({
   changeset,
-  pendingActionProposals,
+  pendingActionProposals: proposals,
   locale,
   previewPending = false,
   signPending: mutationPending = false,
@@ -169,6 +221,7 @@ export function ClinicalSignBar({
   onNavigateToSection,
   onFocusRecovery,
   onPreviewResultChange,
+  fallback,
   center,
   ariaLabel,
   getGroupLabel,
@@ -220,6 +273,28 @@ export function ClinicalSignBar({
     }
   }, [activePreview, changeset, onPreviewResultChange])
 
+  const [results, setResults] = useState<ApprovalFeedback[]>([])
+  const [completed, setCompleted] = useState<ReadonlySet<string>>(() => new Set())
+  const pendingActionProposals = proposals.filter(item => !completed.has(item.proposalId))
+  const feedback = results.length > 0 ? (
+    <section aria-live="polite" className="max-h-[30vh] overflow-y-auto rounded-md border bg-card p-2 text-xs">
+      <div className="flex items-center justify-between">
+        <strong>{zh ? '审批结果' : 'Approval results'}</strong>
+        <Button type="button" size="sm" variant="ghost" onClick={() => setResults([])}>
+          {zh ? '关闭结果' : 'Dismiss results'}
+        </Button>
+      </div>
+      <ul className="space-y-2">
+        {results.map(({ proposal, message, success }) => (
+          <li key={proposal.proposalId} className="border-t pt-1">
+            <strong className={success ? 'text-foreground' : 'text-destructive'}>{message}</strong>
+            <ProposalDetails proposal={proposal} zh={zh} />
+          </li>
+        ))}
+      </ul>
+    </section>
+  ) : null
+
   // 若无任何待批准项则自动收起审批展开区
   useEffect(() => {
     if (pendingActionProposals.length === 0 && approvalsExpanded) {
@@ -231,10 +306,13 @@ export function ClinicalSignBar({
     () => signableGroups.filter(group => !unselectedIds.has(group.groupId)),
     [signableGroups, unselectedIds],
   )
-  const batchApprovableProposals = useMemo(
-    () => pendingActionProposals.filter(item => item.approvalMode === 'batch'),
-    [pendingActionProposals],
-  )
+  const batchApprovableProposals = pendingActionProposals.filter(item => item.approvalMode === 'batch')
+
+  const batch = batchApprovableProposals.slice(0, APPROVAL_BATCH_LIMIT)
+  const limited = batch.length < batchApprovableProposals.length
+  const batchLabel = limited
+    ? (zh ? `批准前 ${batch.length} 条可批项（共 ${batchApprovableProposals.length} 条）` : `Approve first ${batch.length} of ${batchApprovableProposals.length} eligible actions`)
+    : (zh ? `全部批准（${batch.length}）` : `Approve all (${batch.length})`)
 
   const signableCount = signableGroups.length
   const selectedCount = selectedGroups.length
@@ -244,7 +322,7 @@ export function ClinicalSignBar({
 
   // B1：无已采纳待签批内容且无待批准操作时不出现（不保留空栏）
   if (signableCount === 0 && pendingApprovalCount === 0) {
-    return null
+    return feedback || fallback ? <>{feedback}{fallback}</> : null
   }
 
   const toggleGroupSelection = (groupId: string, checked: boolean) => {
@@ -373,31 +451,38 @@ export function ClinicalSignBar({
     }
   }
 
-  const handleApproveOne = async (proposalId: string) => {
-    setActionError(null)
+  const recordResults = (entries: ApprovalFeedback[]) => {
+    const ids = new Set(entries.map(item => item.proposal.proposalId))
+    setResults(previous => [...entries, ...previous.filter(item => !ids.has(item.proposal.proposalId))])
+    setCompleted(previous => new Set([...previous, ...entries.filter(item => item.terminal).map(item => item.proposal.proposalId)]))
+  }
+
+  const approve = async (selected: readonly AgentActionProposal[]) => {
     try {
-      await onApproveActionProposals([proposalId])
+      const response = await onApproveActionProposals(selected.map(item => item.proposalId))
+      recordResults(selected.map(proposal => {
+        const matches = response.results.filter(item => item.proposalId === proposal.proposalId)
+        const result = matches.length === 1 ? matches[0] : undefined
+        const target = result?.proposal?.proposalId === proposal.proposalId ? result.proposal : null
+        const success = result?.ok === true && result.error === null && target?.status === 'executed'
+        const message = success ? (zh ? '已执行' : 'Executed')
+          : result?.error ? `${zh ? '执行失败' : 'Execution failed'} · ${approvalReason(result.error.code, zh, proposal.operationId)}`
+            : (zh ? '执行结果未确认' : 'Execution unconfirmed')
+        return { proposal, success, message, terminal: target !== null && target.status !== 'pending' }
+      }))
     } catch (error) {
-      setActionError(formatSignBarError(error, locale))
+      recordResults(selected.map(proposal => ({ proposal, success: false, terminal: false, message: approvalError(error, zh) })))
     }
   }
 
-  const handleApproveAllBatch = async () => {
-    if (batchApprovableProposals.length === 0) return
-    setActionError(null)
+  const reject = async (proposal: AgentActionProposal) => {
     try {
-      await onApproveActionProposals(batchApprovableProposals.map(item => item.proposalId))
+      const response = await onRejectActionProposal(proposal.proposalId)
+      const success = response.proposal.proposalId === proposal.proposalId && response.proposal.status === 'rejected'
+      recordResults([{ proposal, success, terminal: success, message: success
+        ? (zh ? '已拒绝' : 'Rejected') : (zh ? '拒绝结果未确认' : 'Rejection unconfirmed') }])
     } catch (error) {
-      setActionError(formatSignBarError(error, locale))
-    }
-  }
-
-  const handleRejectOne = async (proposalId: string) => {
-    setActionError(null)
-    try {
-      await onRejectActionProposal(proposalId)
-    } catch (error) {
-      setActionError(formatSignBarError(error, locale))
+      recordResults([{ proposal, success: false, terminal: false, message: approvalError(error, zh) }])
     }
   }
 
@@ -496,10 +581,11 @@ export function ClinicalSignBar({
         </div>
       ) : null}
 
+      {feedback}
       {approvalsExpanded && pendingApprovalCount > 0 ? (
         <div
           data-changeset-approvals-drawer="true"
-          className="flex flex-col gap-2 rounded-md border border-border bg-muted/30 p-2.5"
+          className="flex max-h-[40vh] flex-col gap-2 overflow-y-auto rounded-md border border-border bg-muted/30 p-2.5"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-medium text-foreground">
@@ -512,10 +598,10 @@ export function ClinicalSignBar({
                 variant="default"
                 data-agent-confirm
                 disabled={approvalPending}
-                onClick={() => { void handleApproveAllBatch() }}
+                onClick={() => { void approve(batch) }}
               >
                 <CheckIcon className="mr-1 size-3.5" aria-hidden="true" />
-                {zh ? `全部批准（${batchApprovableProposals.length}）` : `Approve all (${batchApprovableProposals.length})`}
+                {batchLabel}
               </Button>
             ) : null}
           </div>
@@ -526,16 +612,12 @@ export function ClinicalSignBar({
                 data-agent-action-proposal-id={proposal.proposalId}
                 className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/80 bg-card px-2.5 py-1.5 text-xs"
               >
-                <div className="flex min-w-0 flex-1 items-center gap-2">
-                  <span className="truncate font-medium text-foreground">
-                    {extractProposalSummary(proposal, zh)}
-                  </span>
-                  {proposal.approvalMode === 'batch' ? (
-                    <Badge variant="outline" className="shrink-0 text-[11px]">
-                      {zh ? '可批量' : 'Batch'}
-                    </Badge>
-                  ) : null}
-                </div>
+                <ProposalDetails proposal={proposal} zh={zh} />
+                <Badge variant="outline">
+                  {proposal.approvalMode !== 'batch' ? (zh ? '逐条批准' : 'Individual')
+                    : !limited ? (zh ? '可批量' : 'Batch')
+                      : batch.includes(proposal) ? (zh ? '本批批准' : 'This batch') : (zh ? '下批待审' : 'Later batch')}
+                </Badge>
                 <div className="flex shrink-0 items-center gap-1.5">
                   <Button
                     type="button"
@@ -543,7 +625,7 @@ export function ClinicalSignBar({
                     variant="default"
                     data-agent-confirm
                     disabled={approvalPending}
-                    onClick={() => { void handleApproveOne(proposal.proposalId) }}
+                    onClick={() => { void approve([proposal]) }}
                   >
                     <CheckIcon className="mr-1 size-3.5" aria-hidden="true" />
                     {zh ? '批准' : 'Approve'}
@@ -555,7 +637,7 @@ export function ClinicalSignBar({
                     agentResponsibility
                     aria-label={rejectLabel}
                     disabled={approvalPending}
-                    onClick={() => { void handleRejectOne(proposal.proposalId) }}
+                    onClick={() => { void reject(proposal) }}
                   >
                     <XIcon className="mr-1 size-3.5" aria-hidden="true" />
                     {/* SDK 将同一行的文本用于寻址，避免“批准”也匹配“拒绝”。 */}

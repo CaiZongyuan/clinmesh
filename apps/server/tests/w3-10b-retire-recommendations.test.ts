@@ -1,3 +1,4 @@
+import { seedPatientChannelPrincipals } from './fixtures/patient-channel-migration.ts'
 import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -33,6 +34,7 @@ it('退役推荐表后，新建库、含存量执行链的旧库升级与备份�
     const fresh = open('fresh.sqlite')
     expect(applyMigrations(fresh).applied).toContain(migration)
     seed(fresh)
+    seedPatientChannelPrincipals(fresh)
     expect(tables(fresh)).toEqual([])
     const hash = canonicalStateHash(fresh)
     const legacy = open('legacy.sqlite')
@@ -56,7 +58,7 @@ it('退役推荐表后，新建库、含存量执行链的旧库升级与备份�
     expect(canonicalStateHash(legacy)).toBe(legacyHash)
     expect(legacy.diagnostics().foreignKeys).toBe(true)
     expect(legacy.driver.pragma('foreign_key_check')).toEqual([])
-    expect(applyMigrations(legacy)).toEqual({ applied: [migration, '0159_clinical-reported-facts.sql', '0160_disease-pack-version.sql', '0161_downstream-return.sql', '0162_disease-pack-enablement.sql', '0163_patient-pack-binding.sql', '0166_diagnostic-closure.sql', '0167_external-report-placer.sql', '0168_patient-channel-session.sql', '0170_ambient-scribe.sql', '0172_changeset-return-source.sql', '0173_subject-stage-audit.sql'], schemaVersion: expectedSchemaVersion() })
+    expect(applyMigrations(legacy)).toEqual({ applied: [migration, '0159_clinical-reported-facts.sql', '0160_disease-pack-version.sql', '0161_downstream-return.sql', '0162_disease-pack-enablement.sql', '0163_patient-pack-binding.sql', '0166_diagnostic-closure.sql', '0167_external-report-placer.sql', '0168_patient-channel-session.sql', '0169_patient-channel-consent.sql', '0170_ambient-scribe.sql', '0172_changeset-return-source.sql', '0173_subject-stage-audit.sql'], schemaVersion: expectedSchemaVersion() })
     expect(tables(legacy)).toEqual([])
     expect(legacy.driver.pragma('foreign_key_check')).toEqual([])
     expect(canonicalStateHash(legacy)).toBe(hash)
