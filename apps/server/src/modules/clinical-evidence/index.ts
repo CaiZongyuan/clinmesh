@@ -189,8 +189,6 @@ export {
   ClinicalEvidenceRepository,
   type ClinicalFactVerificationDbRow,
   type ClinicalFindingLinkDbRow,
-  type DiseasePackExitStateRow,
-  type DiseasePackOverrideRow,
   type EligibleIngestedRecordRow,
   type ExternalReportReceiptDbRow,
   type LinkedExternalIdRow,

@@ -163,7 +163,7 @@ describe('预演事务内临床事实读取的版本与语句预算', () => {
   it('前项新申请即时进入后项账本，保存点回滚清除曾读取的暂存事实，外层回滚不留下状态', async () => {
     const s = await setup()
     const hash = canonicalStateHash(s.runtime.database)
-    s.runtime.commands.runSilentPreview(() => {
+    const exercise = () => s.runtime.commands.runSilentPreview(() => {
       expect(s.read().facts.some(fact => fact.provenance.recordId === 'preview-order-one')).toBe(false)
       s.request('preview-order-one')
       const afterFirst = s.read()
@@ -177,7 +177,10 @@ describe('预演事务内临床事实读取的版本与语句预算', () => {
       expect(s.read().facts.some(fact => fact.provenance.recordId === 'preview-order-rolled-back')).toBe(false)
       expect(s.read().facts.some(fact => fact.provenance.recordId === 'preview-order-one')).toBe(true)
       expect(s.read(['laboratory']).facts.every(fact => fact.category === 'laboratory')).toBe(true)
+      return afterFirst
     })
+    const locked = exercise()
+    expect(s.runtime.database.withPreviewSnapshot(exercise).result).toEqual(locked.result)
     expect(canonicalStateHash(s.runtime.database)).toBe(hash)
     s.runtime.commands.runSilentPreview(() => {
       expect(s.read().facts.some(fact => fact.provenance.recordId === 'preview-order-one')).toBe(false)

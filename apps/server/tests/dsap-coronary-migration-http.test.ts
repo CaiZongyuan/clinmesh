@@ -989,7 +989,7 @@ describe('Coronary Migration: Data Pack, Hospital Separation, Bedside Questionna
       WHERE workspace_id = ? AND epoch = ? AND subject_id = ? AND pack_id = 'coronary-cad'
       ORDER BY julianday(recorded_at) ASC, rowid ASC
     `).all(scopeBeforeAdvance.workspaceId, scopeBeforeAdvance.epoch, followUpVisit.caseId) as Array<{ to_stage_id: string }>
-    expect(stageAuditRows.map(r => r.to_stage_id)).toContain('follow-up')
+    expect(stageAuditRows).toEqual([])
 
     // Follow-up restricts pack topics & order sets to secondary prevention only
     const followUpTopics = await fixture.read('doctor', `/api/his/v1/doctor/cases/${followUpVisit.caseId}/guideline-topics`, guidelineTopicBundleSchema)

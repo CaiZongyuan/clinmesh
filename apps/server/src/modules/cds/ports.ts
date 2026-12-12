@@ -510,6 +510,7 @@ export interface CdsActiveRuntimeSummary {
 
 export interface CdsDiseasePackRuntimePort {
   readonly registry: CdsDiseasePackRegistryPort
+  declaresActionContext?(context: ActorContext, subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient' }, action: import('@clinmesh/contracts/clinical-prompt-context').ClinicalPromptActionContext): boolean
   registryForSubject?(context: ActorContext, subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient' }): CdsDiseasePackRegistryPort
   registryForContext?(context: ActorContext): CdsDiseasePackRegistryPort
   activeRuntimeSummaryForSubject(
