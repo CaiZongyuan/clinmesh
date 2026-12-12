@@ -1,3 +1,4 @@
+import { confirmPatientPackBindingInputSchema, confirmPatientPackBindingResponseSchema, readPatientPackBindingsInputSchema, readPatientPackBindingsResponseSchema } from './patient-pack-binding.ts'
 import {
   dutyRosterCommandResponseSchema, listDutyRosterQuerySchema, listDutyRosterResponseSchema,
   revokeDutyRosterInputSchema, setDutyRosterInputSchema,
@@ -2011,6 +2012,24 @@ const rawOperationRuntimeDefinitions = [
     id: 'doctor.case.order-set-drafts.read',
     input: outpatientOrderSetDraftsInputSchema,
     output: orderSetDraftBundleSchema,
+  },
+  {
+    id: 'doctor.patient.disease-pack-binding.read',
+    http: { method: 'GET', path: '/api/his/v1/patients/:patientId/disease-pack-bindings' },
+    input: readPatientPackBindingsInputSchema,
+    output: readPatientPackBindingsResponseSchema,
+  },
+  {
+    id: 'doctor.patient.disease-pack-binding.confirm',
+    http: {
+      method: 'POST', path: '/api/his/v1/patients/:patientId/disease-pack-bindings/confirm',
+      encodeBody: (raw: unknown) => {
+        const { patientId: _patientId, ...input } = confirmPatientPackBindingInputSchema.parse(raw)
+        return { input }
+      },
+    },
+    input: confirmPatientPackBindingInputSchema,
+    output: confirmPatientPackBindingResponseSchema,
   },
   {
     http: { method: 'GET', path: '/api/his/v1/outpatient/cases/:caseId/disease-packs' },

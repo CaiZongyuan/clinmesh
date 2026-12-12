@@ -1,0 +1,69 @@
+import { z } from 'zod'
+import { commandResponseSchema } from './his.ts'
+import { diseasePackTriggerCandidateSchema } from './disease-pack-declarations.ts'
+
+const text = z.string().trim().min(1).max(128)
+export const packBindingResponsibilitySchema = z.object({
+  kind: z.enum(['outpatient', 'inpatient', 'patient']),
+  id: text,
+}).strict()
+export const packBindingBasisSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('clinician-assessment'), note: z.string().trim().min(1).max(1000) }).strict(),
+  z.object({ kind: z.literal('clinical-fact'), factId: text, sourceReference: z.string().min(1).max(512), sourceVersion: text }).strict(),
+])
+export const confirmPatientPackBindingBodySchema = z.object({
+  packId: z.string().trim().min(1).max(64),
+  responsibility: packBindingResponsibilitySchema,
+  expectedRevision: z.number().int().nonnegative(),
+  reason: z.string().trim().min(1).max(1000),
+  evidence: z.array(packBindingBasisSchema).min(1).max(100),
+}).strict()
+export const confirmPatientPackBindingInputSchema = confirmPatientPackBindingBodySchema.extend({ patientId: text })
+export const readPatientPackBindingsInputSchema = z.object({ patientId: text }).strict()
+export const clinicianPackBindingEvidenceSchema = z.object({
+  kind: z.literal('clinician-confirm'),
+  responsibility: packBindingResponsibilitySchema,
+  practitionerRoleId: text,
+  reason: z.string().trim().min(1).max(1000),
+  basis: z.array(packBindingBasisSchema).min(1).max(100),
+}).strict()
+export const packBindingEvidenceSchema = z.discriminatedUnion('kind', [
+  clinicianPackBindingEvidenceSchema,
+  z.object({ kind: z.literal('trigger-suggestion'), candidate: diseasePackTriggerCandidateSchema }).strict(),
+])
+export const patientPackEnrollmentSchema = z.object({
+  bindingId: text,
+  bindingKind: z.literal('enrollment'),
+  patientId: text,
+  packId: z.string().min(1).max(64),
+  subjectKind: z.null(), subjectId: z.null(), packVersion: z.null(),
+  status: z.enum(['suggested', 'active', 'exited']),
+  sourceKind: z.enum(['clinician-confirm', 'trigger-suggestion']),
+  evidence: z.array(packBindingEvidenceSchema).min(1),
+  decisionChoices: z.object({}).strict(),
+  revision: z.number().int().positive(),
+  activatedAt: z.iso.datetime().nullable(), activatedByActorId: text.nullable(),
+  exitedAt: z.iso.datetime().nullable(), exitedByActorId: text.nullable(), exitReason: z.string().min(1).nullable(),
+  createdByActorId: text, updatedByActorId: text,
+  createdAt: z.iso.datetime(), updatedAt: z.iso.datetime(),
+}).strict()
+export const readPatientPackBindingsResponseSchema = z.object({ patientId: text, items: z.array(patientPackEnrollmentSchema) }).strict()
+export const confirmPatientPackBindingResponseSchema = commandResponseSchema(z.object({ binding: patientPackEnrollmentSchema }).strict())
+export type ConfirmPatientPackBindingBody = z.infer<typeof confirmPatientPackBindingBodySchema>
+export type PatientPackEnrollment = z.infer<typeof patientPackEnrollmentSchema>
+
+export const packBindingPlanSnapshotSchema = z.object({
+  planId: text, version: text, packVersion: text,
+  responsibility: z.object({ subjectKind: z.literal('care-plan'), subjectId: text, organizationId: text }).strict(),
+}).strict()
+export const packBindingPlanInventorySchema = z.discriminatedUnion('status', [
+  z.object({ status: z.literal('complete'), plans: z.array(packBindingPlanSnapshotSchema) }).strict(),
+  z.object({ status: z.literal('not-installed'), plans: z.tuple([]) }).strict(),
+  z.object({ status: z.literal('unavailable'), reason: z.string().min(1).max(500) }).strict(),
+])
+export const packBindingPlanImpactSchema = z.discriminatedUnion('status', [
+  z.object({ status: z.literal('complete'), plans: z.array(packBindingPlanSnapshotSchema), fingerprint: z.string().regex(/^[0-9a-f]{64}$/) }).strict(),
+  z.object({ status: z.literal('not-installed'), plans: z.tuple([]), fingerprint: z.string().regex(/^[0-9a-f]{64}$/) }).strict(),
+  z.object({ status: z.literal('unavailable'), reason: z.string().min(1).max(500) }).strict(),
+])
+export type PackBindingPlanImpact = z.infer<typeof packBindingPlanImpactSchema>

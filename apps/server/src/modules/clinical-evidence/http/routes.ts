@@ -1,3 +1,5 @@
+import type { PatientPackBindingService } from '../application/patient-pack-binding-service.ts'
+import { confirmPatientPackBindingBodySchema } from '@clinmesh/contracts/patient-pack-binding'
 import type { DiseasePackInstallService } from '../application/disease-pack-install-service.ts'
 import { patientClinicalFactVerificationInputSchema } from '@clinmesh/contracts/clinical-reported-fact'
 import {
@@ -62,6 +64,7 @@ import type { DiseasePackTrustStore } from '../infra/disease-pack-trust.ts'
 import type { ClinicalEvidenceRouterPort } from '../ports.ts'
 
 export interface ClinicalEvidenceRouterDeps {
+  readonly patientPackBindings?: PatientPackBindingService | undefined
   readonly packInstall?: DiseasePackInstallService | undefined
   readonly diseasePackTrustStore?: DiseasePackTrustStore | undefined
   readonly identity: IdentityPort
@@ -273,6 +276,26 @@ export function createClinicalEvidenceRouter(deps: ClinicalEvidenceRouterDeps): 
     context.req.raw.method,
     context.req.path,
   )
+
+  router.get('/api/his/v1/patients/:patientId/disease-pack-bindings', async (context) => {
+    try {
+      if (deps.patientPackBindings === undefined) throw new DiseasePackRuntimeError('MODULE_DISABLED', '患者入组能力未装配', 503)
+      return context.json(deps.patientPackBindings.read(await resolveActor(context), context.req.param('patientId')))
+    } catch (error) {
+      return clinicalEvidenceErrorResponse(context, error)
+    }
+  })
+
+  router.post('/api/his/v1/patients/:patientId/disease-pack-bindings/confirm', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const body = confirmPatientPackBindingBodySchema.parse(unwrapOfflineBody(await context.req.json()))
+      if (deps.patientPackBindings === undefined) throw new DiseasePackRuntimeError('MODULE_DISABLED', '患者入组能力未装配', 503)
+      return context.json(deps.patientPackBindings.confirm(await resolveActor(context), context.req.param('patientId'), body, requestIdempotencyKey(context)))
+    } catch (error) {
+      return clinicalEvidenceErrorResponse(context, error)
+    }
+  })
 
   // ── External Report Ingestion, Patient Fact Ledger & Finding Links ───────
 

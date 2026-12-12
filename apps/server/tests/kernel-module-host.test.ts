@@ -225,6 +225,7 @@ describe('table-ownership manifest', () => {
       'local_ingestion_batch',
       'local_ingestion_quarantine',
       'local_ingestion_record',
+      'patient_pack_binding',
     ])
 
     expect(getTablesByOwner('cds')).toEqual([

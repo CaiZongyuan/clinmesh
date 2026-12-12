@@ -56,6 +56,7 @@
     "./clinical-fact-ledger": "./src/clinical-fact-ledger.ts",
     "./external-reports": "./src/external-reports.ts",
     "./local-source-ingestion": "./src/local-source-ingestion.ts",
+    "./patient-pack-binding": "./src/patient-pack-binding.ts",
     "./disease-pack": "./src/disease-pack.ts",
     "./disease-pack-declarations": "./src/disease-pack-declarations.ts",
     "./disease-pack-operators": "./src/disease-pack-operators.ts",
