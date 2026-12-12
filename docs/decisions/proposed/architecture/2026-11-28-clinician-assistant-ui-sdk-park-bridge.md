@@ -4,7 +4,7 @@ Status: proposed
 
 ## Problem
 
-> 注：本提案中关于前后端审批边界与 `Clinical Risk Tier` 单一真源的分歧已收敛并部分由[Clinician Assistant 双轨高危审批与单一 Clinical Risk Tier 真源](../../implemented/architecture/2026-11-30-clinician-assistant-approval-and-risk-tier.md)正式落地取代；关于 `codemode` 默认关闭与仅允许只读查询（`mode: 'query'`）的边界由[pi-codemode 收敛为默认关闭的可选只读执行策略](../../implemented/architecture/2026-12-07-codemode-optional-readonly-policy.md)正式落地取代；面向跨时间纵向闭环的写路径收敛与后台事件预消化进一步由[统一后端 Clinical Changeset 提案流、多目标执行绑定与前端原位差异投影](./2026-12-06-unified-clinical-changeset-and-surface-projection.md)更新，本提案继续保留 `@ui-sdk/react` 只读上下文感知、导航与原位差异预览工程细则。
+> 注：本提案中关于前后端审批边界与 `Clinical Risk Tier` 单一真源的分歧已收敛并部分由[Clinician Assistant 双轨高危审批与单一 Clinical Risk Tier 真源](../../implemented/architecture/2026-11-30-clinician-assistant-approval-and-risk-tier.md)正式落地取代；关于 `codemode` 默认关闭与仅允许只读查询（`mode: 'query'`）的边界由[pi-codemode 收敛为默认关闭的可选只读执行策略](../../implemented/architecture/2026-12-07-codemode-optional-readonly-policy.md)正式落地取代；本提案的页面正式提交与挂起确认写路径已由[统一待签批变更](../../implemented/architecture/2026-12-06-unified-clinical-changeset-and-surface-projection.md)部分取代；后台事件预消化另见[异步起草提案](./2026-12-06-unified-clinical-changeset-and-surface-projection.md)，本提案继续保留 `@ui-sdk/react` 只读上下文感知、导航与原位差异预览工程细则。
 
 ClinMesh 已在 Step 2 将前端交互组件迁移至 `@ui-sdk/react`，并在 Step 3 用 `@earendil-works/pi-durable` 落地了持久化双智能体运行时（当前通过 SSE + POST 驱动）。在进入 Step 4 打通 `Clinician Assistant` 与临床工作台联动时，面临五个直接影响稳定性、医疗安全与部署兼容性的结构性矛盾：
 
@@ -18,7 +18,7 @@ ClinMesh 已在 Step 2 将前端交互组件迁移至 `@ui-sdk/react`，并在 S
 
 1. **确立前后端互补双轨边界**：
    - **后端只读面**（`Clinical Read View`）：负责全量结构化临床事实、既往史、检验/影像报告、目录、确定性评分、质控与指南读取，不受当前页签/分页遮挡，服务端硬隔离 `Case Truth`。
-   - **前端 `@ui-sdk/react` 面**（`Workspace Surface`）：负责读取未保存草稿、视觉呈现、页面导航、草稿暂存（`Staged Draft`）及发起正式提交。内置 `Clinician Assistant` 不挂载绕过界面的后端写工具。
+   - **前端 `@ui-sdk/react` 面**（`Workspace Surface`）：负责读取未保存草稿、视觉呈现、页面导航及未接入单轨表单的浏览器内暂存，不发起正式提交。内置 `Clinician Assistant` 不挂载绕过界面的后端写工具。
    - 侧栏容器 `<aside data-clinmesh-assistant-sidebar>` 必须标注 `data-agent-hidden`，彻底隔离助手自身控件。
 2. **采用 `pi-durable` 原生 Park + Signal 桥接（零新增 UI WebSocket）**：
    - 所有客户端 UI 工具（`ui_snapshot`、`ui_query`、`ui_act`、`ui_stage`、`ui_undo_agent`）标记为 `replay: "unsafe"` 的易失交互（`Volatile Interaction`）。
@@ -28,11 +28,11 @@ ClinMesh 已在 Step 2 将前端交互组件迁移至 `@ui-sdk/react`，并在 S
 3. **全面复用 `@ui-sdk/react` 原生协作能力与三层渐进式前端上下文工程**：
    - **L0 轻量增量大纲（~200 tok，尾置在当轮用户消息后以保护 Prompt Cache）**：携带当前路由、病例/就诊绑定、激活页签、未保存脏字段摘要，以及由 `agent.subscribe()` 采集的医生最近手工编辑增量。
    - **L1 作用域按需读取**：优先按当前激活卡片/弹窗作用域快照或 `ui_query`，避免全页倾倒与盲目 `reveals: true` 切页。
-   - **L2 批处理与极少量临床复合原语**：常规多步表单走 `ui_act({ steps })` 单次批量执行；针对两栏开单弹窗、多行处方/诊断与结构化病历等高频多步交互，补充 3–5 个带声明式 `agent` key 的 `definePrimitive`。
+   - **L2 页面辅助**：批量动作仅用于允许的导航、定位和搜索，不得代替临床签批。
    - **草稿暂存与手改保护**：复用 `stageChanges` + `createHistory(agent)` / `history.undoSource("agent")` 实现一键撤回助手修改且保留医生后续手改；对正在聚焦或已由医生手改（`source !== "agent"`）的冲突字段，在回调中 `details.cancel()` 拦截静默覆写并仅对冲突字段展示采纳/忽略建议条。
 4. **防盲点原位确认与脚本安全红线**：
-   - 命中 `data-agent-confirm` 的高风险动作严格执行“拒绝可双端点，高风险批准必须左侧临床目标控件原位核对后点击”；右侧侧栏同步展示静态等待卡片与一键定位滚动按钮，不提供聊天框内直接提交批准。
-   - 可选 `codemode` 默认关闭；即便由管理员开启，也仅允许编排 `mode: 'query'` 只读查询，所有草稿、预检、前端 UI 桥接工具与高危确认操作均通过 `callers: ["model"]` 强制由模型在顶层显式发起。
+   - 责任控件仅允许高亮说明，由人自行操作；不挂起工具等待医生点击后代提交。
+   - 可选 `codemode` 默认关闭；即便由管理员开启，也仅允许编排 `mode: 'query'` 只读查询。
 5. **无感伴随模式（`Ambient Mode`）严格降权**：
    - 默认关闭；开启后仅由高价值临床事件（新问诊终态轮次、新报告签发）触发 `Ambient Trigger`，不监听敲键输入。
    - 通过 `pi-durable` `whenBusy: "followUp"` 投递，绝不打断医生正在进行的主动对话；通过会话级 `beforeTool` 钩子硬禁在 Ambient 回合触发任何高风险 `UI Confirmation`。
@@ -47,7 +47,7 @@ ClinMesh 已在 Step 2 将前端交互组件迁移至 `@ui-sdk/react`，并在 S
 ## Acceptance criteria
 
 - 侧栏容器标有 `data-agent-hidden`，`agent.snapshot()` 不包含任何助手侧栏控件。
-- `ui_act` 触发 `data-agent-confirm` 后，服务端工具任务进入 `sleeping` 挂起状态，在左侧目标控件原位点击确认后唤醒 `pi-durable` 并完成正式提交；刷新页面、切换患者或点击停止均干净终止且后端零写入、零重放。
+- `ui_act` 尝试激活责任控件时被拒绝，不产生业务写入；刷新页面、切换患者或点击停止均不重放。
 - 医生手改某字段后，助手再尝试修改该字段不会静默覆写；点击撤回助手草稿调用 `history.undoSource("agent")` 只回退助手改动并保留医生手改。
 - 默认关闭代码执行；管理员开启可选只读 `codemode` 时，脚本尝试调用任何草稿、预检、UI 桥接或高风险确认动作均被 `callers` 硬性拒绝。
 - Ambient Mode 开启时仅在问诊终态轮次或新报告签发后经 `followUp` 触发草稿更新，且严禁弹出 `data-agent-confirm` 确认条。

@@ -10,7 +10,7 @@
 
 系统使用 Better Auth 管理 User Account、登录凭证、浏览器 cookie session 和会话撤销，永久禁用公开注册。`sandbox` 世界运行时凭 `CLINMESH_DEMO_PASSWORD` 为十个医院岗位幂等创建预置合成演示账户；`live` 世界严禁配置 `CLINMESH_DEMO_PASSWORD`（启动前即以 `LIVE_DEMO_PASSWORD_FORBIDDEN` 零写入拒绝），不安装演示场景也不创建合成账户，必须先经 `pnpm --filter @clinmesh/server live:init`（口令仅由隐显 TTY 或 stdin 输入、至少 12 位）在空库原子初始化唯一 `live` 工作区与首位激活管理员，后续职工由人类管理员经 `identity.staff-account.create` 创建岗位绑定（必选科室、住院岗位必选病区）并下发 24 小时一次性激活码（仅在 Better Auth `verification` 表存 SHA-256 哈希，页面经 `/activate#code=...` Fragment 交付并立即擦除地址栏，明文绝不落库、不进命令回执、不进日志或模型上下文），由职工本人自设至少 12 位口令完成激活（详见[真实世界空库初始化与职工一次性哈希激活决策](../decisions/implemented/architecture/2026-12-08-live-world-empty-init-and-staff-activation.md)）。Better Auth 不拥有 Workspace Membership、Practitioner Role、地点或 Scenario 权限。
 
-每个受保护请求先验证浏览器会话，再由 ClinMesh Identity & Access 模块重新解析 active Workspace Membership、选择的 Practitioner Role、active Epoch、组织和地点，形成受信 Actor context。浏览器写请求（POST/PUT/PATCH/DELETE）统一经 `assertTrustedMutation` 校验可信同源或 `CLINMESH_TRUSTED_ORIGINS` 白名单 Origin，防止跨站伪造；岗位切换通过服务端动作保存当前 session 的角色选择，后续业务 Command 以该 Actor context 写入审计。cookie 或请求体中的角色、Workspace 和 Epoch 不能替代数据库事实。
+每个受保护请求先验证浏览器会话，再由 ClinMesh Identity & Access 模块重新解析 active Workspace Membership、选择的 Practitioner Role、active Epoch、组织和地点，形成受信 Actor context。浏览器写请求（POST/PUT/PATCH/DELETE）统一经 `assertTrustedMutation` 校验可信同源或 `CLINMESH_TRUSTED_ORIGINS` 白名单 Origin，防止跨站伪造；发起页面通过 `X-ClinMesh-Practitioner-Role` 指定本次执业岗位，业务写请求缺失时返回 `400 PRACTITIONER_ROLE_REQUIRED`，读请求缺失时使用会话默认岗位；免岗位端点由封闭清单限定。诊间拉起选定岗位作为会话默认值。管理员更正单独携带管理员岗位，不切换整个会话；审计记录实际执行岗位。cookie 或请求体中的角色、Workspace 和 Epoch 不能替代数据库事实。
 
 可选岗位和显式岗位切换要求当前 Workspace/Epoch 存在未删除的 FHIR PractitionerRole，并同时满足原 Membership 授权与有效岗位绑定。旧 Epoch 的岗位资源、Workspace 级绑定和原回执继续保留；reset 或重新安装场景不使尚未安装于新 Epoch 的旧岗位重新成为可选职责。显式选择缺少当前有效资源的岗位返回 `ROLE_NOT_ALLOWED`，不保存该选择；新 Agent Grant 只能绑定管理员当前可选的岗位。Location 名称仅是可选显示元数据，按当前 Workspace/Epoch LEFT JOIN 读取，位置不存在或已删除不会移除仍有效的岗位或改变 Actor 权限。
 
@@ -48,7 +48,11 @@ AND workflow state and target references
 
 只有 `administrator` 能 reset Scenario、管理 Agent Client/Grant、触发入站补拉／死信处置或发起检验、放射与病理报告更正；报告更正直接以管理员本人及 `administrator` 角色执行并落库 `Provenance`、审计记录与命令回执（管理员可按本人身份查询该回执），不再改写为系统角色。`actor-system-background`、`lis-system`、`ris-system`、`pathology-system` 与 `previsit-intake-system` 等受控系统执行者不具有交互式登录、`PractitionerRole` 绑定或任意患者搜索能力；后台自动医技回报、入站数据流分派与外部同步门诊直入接诊（`outpatient.case.direct-intake`）等允许的系统操作必须经身份层显式系统主体入口校验 `workspace_actor` 中存在且满足 `kind = 'system'`、`status = 'active'` 及进程内操作与资源白名单，越权或未激活主体确定性拒绝。请求正文不能声明系统角色或提交任意 FHIR 内容。内置 `Clinician Assistant` 继承当前已登录人类岗位并受硬黑名单（`AGENT_HARD_BLACKLIST_RULES` 动态同步 `HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS`）与高危确认红线约束，任务 Agent 通过一个 Grant 承担现有单一 Practitioner Role；两者都不新增医院岗位代码。住院医生、病区护士、病案人员与医保办按[住院与手术流程](inpatient-workflows.md)参与当前闭环；完整库存、财务交账和独立审计员等尚未实现的岗位不进入 seed、导航或授权矩阵。
 
-查询授权必须下推 SQL。不能先查 100 个患者，再在 JavaScript 中删掉 90 个；否则 total、排序、include 和时间差都可能泄漏信息。
+### 照护团队与请求级执业岗位
+
+岗位权限与患者责任范围必须同时满足。`identity` 在业务生命周期事务内维护 `care_team_assignment`；门诊显式转交同步更新主诊责任，交接只读窗口为 72 小时，不转让原签名。随访护士（`followup-nurse`）不因团队成员身份获得医生签署权。
+
+`ACCESS_JUDGMENT_PORT` 分层核对系统主体范围、管理员隔离、个人责任、科室或病区单元池与业务模块贡献的关联任务，分别裁决读、写和认领。管理员不因管理权限获得全院临床读写权。列表先用 SQL 限定范围再排序、分页与统计；FHIR 读取、检索、历史和关联展开遵守同一范围，越界单资源读取返回 404。
 
 ### 科室值班与备班
 
