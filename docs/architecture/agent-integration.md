@@ -113,7 +113,7 @@ CLI 没有通用 invoke、任意 URL、method/path/body、SQL、JSON Patch、FHI
 
 ### Human 与 Agent 身份
 
-患者长期专病入组查询允许有患者读取权限的医生及获授权智能体，确认限定人类医生本人和当前责任主体写权；内置助手与外部 Agent Grant 均不能代签。共享目录驱动 `doctor patient disease-pack-binding` CLI 分组与 `--yes` 高危确认，恢复使用原医生岗位和原幂等键，完整合同见[患者长期入组](clinical-decision-support.md#患者长期入组与主体绑定)。
+患者长期专病入组查询允许有患者读取权限的医生及获授权智能体，退出影响查询另核验患者与全部计划责任；确认、重新入组及退出仅限人类责任医生本人，内置助手与外部 Agent Grant 均不能代签或代点。共享目录驱动 `doctor patient disease-pack-binding` CLI 分组与 `--yes` 高危确认，恢复使用原医生岗位和原幂等键，完整合同见[患者长期入组](clinical-decision-support.md#患者长期入组与主体绑定)。
 
 指定主体的专病采用查询按主体读取权裁决。采用、停用及两类病例 toggle 均限制为人类医生，助手不能通过工具或界面代点责任控件。
 

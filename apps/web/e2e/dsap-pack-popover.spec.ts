@@ -1,9 +1,47 @@
 import { randomUUID } from 'node:crypto'
+import { CARE_TEAM_WRITE_PORT } from '../../server/src/modules/identity/ports.ts'
 import { diseasePackToggleResponseSchema } from '@clinmesh/contracts/disease-pack'
 import { doctorCompletedCaseDetailSchema, doctorCompletedCaseListSchema } from '@clinmesh/contracts/his'
 import { expect, openDsapScenario, readDsapPacksAndPrompts, selectDsapPatient, test } from './dsap.fixture.ts'
 
 test.describe.configure({ timeout: 180_000 })
+
+test('门诊退出长期管理：先看影响再本人确认，不改变本次采用', async ({ page, dsapApp }) => {
+  const visit = dsapApp.scenarios.cases.epigastricDiabetesRuleOut
+  const { runtime, origin } = dsapApp
+  await openDsapScenario(page, dsapApp, visit)
+  await selectDsapPatient(page, visit)
+  const cookie = (await page.context().cookies(origin)).map(entry => `${entry.name}=${entry.value}`).join('; ')
+  const { actor } = await runtime.identity.resolveSessionContext(new Headers({ cookie }))
+  const { patientId, caseId } = visit
+  runtime.commands.runInTransaction(() => runtime.moduleHost.ports.resolve(CARE_TEAM_WRITE_PORT).recordBackupDoctorTakeover(actor, {
+    subjectKind: 'patient', subjectId: patientId, patientId, organizationId: actor.organizationId!, practitionerRoleId: actor.practitionerRoleId!,
+  }))
+  const base = `${origin}/api/his/v1/patients/${patientId}/disease-pack-bindings`
+  const enrolled = await page.request.post(`${base}/confirm`, {
+    headers: { origin, 'idempotency-key': randomUUID(), 'x-clinmesh-practitioner-role': actor.practitionerRoleId! },
+    data: { input: { packId: 'coronary-cad', responsibility: { kind: 'outpatient', id: caseId }, expectedRevision: 0,
+      reason: '医生确认入组', evidence: [{ kind: 'clinician-assessment', note: '核对合成病史' }] } },
+  })
+  expect(enrolled.status(), await enrolled.text()).toBe(200)
+  const choices = async () => (await readDsapPacksAndPrompts(page, dsapApp, visit)).packs.packs.map(pack => [pack.packId, pack.activationStatus, pack.manualOverride, pack.manualOverrideVersion])
+  const before = await choices()
+  await page.getByRole('button', { name: '专病包 2' }).click()
+  const dialog = page.getByRole('dialog', { name: '专病包' })
+  await expect(dialog.getByRole('button', { name: '本次停用' }).first()).toBeVisible()
+  await dialog.getByRole('button', { name: '退出长期管理' }).click()
+  await expect(dialog.getByText('无受影响计划')).toBeVisible()
+  const confirm = dialog.getByRole('button', { name: '本人确认退出' })
+  await expect(confirm).toBeDisabled()
+  await expect(confirm).toHaveAttribute('data-agent-responsibility', '')
+  await dialog.getByLabel('退出理由').fill('合成转诊交接')
+  const response = page.waitForResponse(result => result.url() === `${base}/exit`)
+  await confirm.click()
+  expect((await response).status()).toBe(200)
+  await expect(dialog.getByText(/已退出长期管理/)).toBeVisible()
+  await expect(dialog.getByText('合成转诊交接')).toBeVisible()
+  expect(await choices()).toEqual(before)
+})
 
 for (const width of [1280, 390]) test(`血脂比较与来源展开：${width}px 真实弹层保留数值、时间和版本且不跨包重复`, async ({ page, dsapApp }) => {
   await page.setViewportSize({ width, height: 900 })

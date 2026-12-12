@@ -93,7 +93,18 @@ clinmesh doctor patient disease-pack-binding disable --input @subject-pack.json 
 clinmesh doctor patient disease-pack-binding get --patient-id <patient-id>
 clinmesh doctor patient disease-pack-binding confirm --input @patient-pack-confirm.json --idempotency-key <confirm-key> --yes
 clinmesh command receipt get --operation-id doctor.patient.disease-pack-binding.confirm --idempotency-key <confirm-key>
+clinmesh doctor patient disease-pack-binding exit-impact get --patient-id <patient-id> --pack-id <pack-id>
+clinmesh doctor patient disease-pack-binding exit --input @patient-pack-exit.json --idempotency-key <exit-key> --yes
+clinmesh command receipt get --operation-id doctor.patient.disease-pack-binding.exit --idempotency-key <exit-key>
 ```
+
+退出长期管理必须先看完整影响，核对患者、包、入组修订及每份计划状态、版本和责任范围。仅具患者长期责任及全部计划写权的人类医生可本人确认；智能体只可获授权读取或定位，不可代点。`patient-pack-exit.json` 合成示例（以实际预览的 revision 和 fingerprint 替换）：
+
+```json
+{"patientId":"synthetic-patient","packId":"coronary-cad","expectedRevision":1,"fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","reason":"已完成转诊交接"}
+```
+
+`PACK_BINDING_IMPACT_UNAVAILABLE` 或责任不足时停止，不得把未知当空集。`PACK_BINDING_IMPACT_CHANGED` 或 `PACK_BINDING_REV_CONFLICT` 需重新预览并由本人决定；`PACK_BINDING_NOT_ACTIVE` 重读入组。响应丢失先按原键恢复。退出不改变任何就诊选择或有效计划，计划处置另走签批。
 
 本次采用与停用独立于长期入组。`subject-pack.json` 仅供责任人类医生填写，按实际患者、主体、范围启用或锁定版本及理由提交：
 
@@ -120,7 +131,7 @@ toggle 新写入必须传 `expectedVersion`（创建为 0），缺失或过期�
 
 核验后原样传递事实编号，factId 最长 512 字符，不可截短。触发建议只能作为附加出处，不能单独证明入组生效。
 
-创建带 `expectedRevision: 0`，已有入组带查询返回的修订号，`PACK_BINDING_REV_CONFLICT` 时重新读取再由医生决定新意图。`clinical-fact` 依据须携带总账的 `factId`、`sourceReference`（`provenance.recordType/recordId`）及 `sourceVersion`，当前未核验、非 present、来源或版本变化返回 `PACK_BINDING_EVIDENCE_INVALID`；主体患者不匹配返回 `PACK_BINDING_SUBJECT_MISMATCH`。输入为封闭 schema，模型不能自报确诊、科室、信任或已确认状态。结果只保存长期入组，不含包版本、就诊／计划选择；病例开关独立，本入口不提供退出；对已退出记录重新确认返回 `409 PACK_BINDING_REENROLLMENT_NOT_ALLOWED`。
+创建带 `expectedRevision: 0`，已有入组带查询返回的修订号，`PACK_BINDING_REV_CONFLICT` 时重新读取再由医生决定新意图。`clinical-fact` 依据须携带总账的 `factId`、`sourceReference`（`provenance.recordType/recordId`）及 `sourceVersion`，当前未核验、非 present、来源或版本变化返回 `PACK_BINDING_EVIDENCE_INVALID`；主体患者不匹配返回 `PACK_BINDING_SUBJECT_MISMATCH`。输入为封闭 schema，模型不能自报确诊、科室、信任或已确认状态。病例开关独立。退出后重新入组须医生本人使用新键明确 `confirm`，重新核验当前责任、范围和依据，不能由后台复查恢复。
 
 结果未知时保留原输入和原键，使用原操作者及原医生岗位恢复回执；包停用、责任变化或关闭 Epoch 后仍先恢复首次回执，支持跨 Epoch 查询／原键重放，不能把旧回执当作新 Epoch 的入组记录。新意图使用新键并重新核验当前责任。
 

@@ -1,3 +1,4 @@
+import { confirmPatientPackBindingResponseSchema, exitImpactResponseSchema, readPatientPackBindingsResponseSchema, type ExitPatientPackBindingBody } from '@clinmesh/contracts/patient-pack-binding'
 import {
   clinicalScoreBundleSchema,
   outpatientRiskAssessmentResponseSchema,
@@ -1303,6 +1304,20 @@ function diseasePackBase(target: DiseasePackTarget, outpatientPrefix: string) {
 
 export function getDiseasePacks(target: DiseasePackTarget, signal?: AbortSignal) {
   return apiGet(`${diseasePackBase(target, 'outpatient')}/disease-packs`, diseasePackRuntimeBundleSchema, signal)
+}
+
+const patientPackPath = (patientId: string) => `/api/his/v1/patients/${encodeURIComponent(patientId)}/disease-pack-bindings`
+
+export function getPatientPacks(patientId: string, signal: AbortSignal) {
+  return apiGet(patientPackPath(patientId), readPatientPackBindingsResponseSchema, signal)
+}
+
+export function getPackExitImpact(patientId: string, packId: string, signal: AbortSignal) {
+  return apiGet(`${patientPackPath(patientId)}/${encodeURIComponent(packId)}/exit-impact`, exitImpactResponseSchema, signal)
+}
+
+export function exitPatientPack(patientId: string, input: ExitPatientPackBindingBody, idempotencyKey: string) {
+  return apiMutation(`${patientPackPath(patientId)}/exit`, confirmPatientPackBindingResponseSchema, { input }, { idempotencyKey })
 }
 
 export function toggleDiseasePack(target: DiseasePackTarget, packId: string, body: DiseasePackToggleBody, idempotencyKey: string) {

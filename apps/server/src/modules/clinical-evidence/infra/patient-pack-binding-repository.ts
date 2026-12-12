@@ -3,7 +3,7 @@ import { z } from 'zod'
 import type { ClinMeshDatabase, RepositoryContext } from '../../../kernel/index.ts'
 import { DiseasePackRuntimeError } from '../domain/errors.ts'
 
-const storedSchema = patientPackEnrollmentSchema.omit({ evidence: true, decisionChoices: true }).extend({ evidenceJson: z.string(), decisionChoicesJson: z.string() })
+const storedSchema = patientPackEnrollmentSchema.omit({ evidence: true, decisionChoices: true, affectedPlans: true }).extend({ evidenceJson: z.string(), decisionChoicesJson: z.string(), affectedPlansJson: z.string().nullable() })
 type Scope = Pick<RepositoryContext, 'workspaceId' | 'epoch'>
 
 export class PatientPackBindingRepository {
@@ -46,14 +46,15 @@ export class PatientPackBindingRepository {
         subject_kind AS subjectKind, subject_id AS subjectId, pack_version AS packVersion, status,
         source_kind AS sourceKind, evidence_json AS evidenceJson, decision_choices_json AS decisionChoicesJson, revision,
         activated_at AS activatedAt, activated_by_actor_id AS activatedByActorId,
-        exited_at AS exitedAt, exited_by_actor_id AS exitedByActorId, exit_reason AS exitReason,
+        exited_at AS exitedAt, exited_by_actor_id AS exitedByActorId, exit_reason AS exitReason, affected_plans_json AS affectedPlansJson,
         created_by_actor_id AS createdByActorId, updated_by_actor_id AS updatedByActorId,
         created_at AS createdAt, updated_at AS updatedAt
       FROM patient_pack_binding WHERE workspace_id=? AND epoch=? AND patient_id=? AND binding_kind='enrollment'
       ORDER BY pack_id, binding_id
     `).all(scope.workspaceId, scope.epoch, patientId).map(raw => {
-      const { evidenceJson, decisionChoicesJson, ...row } = storedSchema.parse(raw)
-      const binding = patientPackEnrollmentSchema.parse({ ...row, evidence: JSON.parse(evidenceJson) as unknown, decisionChoices: JSON.parse(decisionChoicesJson) as unknown })
+      const { evidenceJson, decisionChoicesJson, affectedPlansJson, ...row } = storedSchema.parse(raw)
+      const binding = patientPackEnrollmentSchema.parse({ ...row, evidence: JSON.parse(evidenceJson) as unknown, decisionChoices: JSON.parse(decisionChoicesJson) as unknown,
+        ...(affectedPlansJson === null ? {} : { affectedPlans: JSON.parse(affectedPlansJson) as unknown }) })
       if ((binding.status !== 'suggested' && binding.sourceKind !== 'clinician-confirm')
         || !binding.evidence.some(entry => entry.kind === binding.sourceKind)
         || binding.evidence.some(entry => entry.kind === 'trigger-suggestion' && (entry.candidate.packId !== binding.packId
@@ -76,10 +77,12 @@ export class PatientPackBindingRepository {
         binding.createdByActorId, binding.updatedByActorId, binding.createdAt, binding.updatedAt)
     } else {
       const result = this.database.driver.prepare(`
-        UPDATE patient_pack_binding SET status=?, source_kind=?, evidence_json=?, revision=?, activated_at=?, activated_by_actor_id=?, updated_by_actor_id=?, updated_at=?
+        UPDATE patient_pack_binding SET status=?, source_kind=?, evidence_json=?, revision=?, activated_at=?, activated_by_actor_id=?, updated_by_actor_id=?, updated_at=?,
+          exited_at=?, exited_by_actor_id=?, exit_reason=?, affected_plans_json=?
         WHERE workspace_id=? AND epoch=? AND binding_id=? AND revision=? AND binding_kind='enrollment'
       `).run(binding.status, binding.sourceKind, JSON.stringify(binding.evidence), binding.revision, binding.activatedAt,
-        binding.activatedByActorId, binding.updatedByActorId, binding.updatedAt, scope.workspaceId, scope.epoch, binding.bindingId, expectedRevision)
+        binding.activatedByActorId, binding.updatedByActorId, binding.updatedAt, binding.exitedAt, binding.exitedByActorId, binding.exitReason,
+        binding.affectedPlans === undefined ? null : JSON.stringify(binding.affectedPlans), scope.workspaceId, scope.epoch, binding.bindingId, expectedRevision)
       if (result.changes !== 1) throw new DiseasePackRuntimeError('PACK_BINDING_REV_CONFLICT', '入组修订已变化，请重新读取', 409)
     }
   }

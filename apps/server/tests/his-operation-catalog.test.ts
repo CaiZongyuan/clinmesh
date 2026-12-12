@@ -47,6 +47,8 @@ const EXPECTED_CLINICAL_EVIDENCE_OPERATIONS = [
   'doctor.patient.disease-pack-binding.adopt',
   'doctor.patient.disease-pack-binding.confirm',
   'doctor.patient.disease-pack-binding.disable',
+  'doctor.patient.disease-pack-binding.exit',
+  'doctor.patient.disease-pack-binding.exit-impact.read',
   'doctor.patient.disease-pack-binding.read',
   'evidence.external-report.ingest',
   'evidence.external-report.list',
@@ -141,7 +143,7 @@ describe('HIS operation route coverage', () => {
     ))
     const excludedRoutes = excludedHisRoutes.map(route => routeKey(route.method, route.path))
 
-    expect(operations).toHaveLength(313)
+    expect(operations).toHaveLength(315)
     expect(canonicalRoutes).toEqual(expect.arrayContaining([
       'POST /api/his/v1/admin/disease-packs/:packId/enable',
       'POST /api/his/v1/admin/disease-packs/:packId/disable',
@@ -156,6 +158,8 @@ describe('HIS operation route coverage', () => {
       'POST /api/his/v1/admin/duty-roster',
       'POST /api/his/v1/admin/duty-roster/:rosterEntryId/actions/revoke',
       'GET /api/his/v1/patients/:patientId/disease-pack-bindings',
+      'GET /api/his/v1/patients/:patientId/disease-pack-bindings/:packId/exit-impact',
+      'POST /api/his/v1/patients/:patientId/disease-pack-bindings/exit',
       'POST /api/his/v1/patients/:patientId/disease-pack-bindings/confirm',
       'POST /api/his/v1/patients/:patientId/clinical-fact-verifications',
       'GET /api/his/v1/admin/model-usage/feature-quotas',
