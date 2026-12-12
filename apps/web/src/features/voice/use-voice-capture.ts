@@ -77,6 +77,7 @@ export interface UseVoiceCaptureResult {
   isListening: boolean
   isPaused: boolean
   startContinuous: (binding?: AmbientBinding) => Promise<void>
+  examBoundary: (revision: number) => void
   cancel: () => void
   stop: () => void
   togglePause: () => void
@@ -102,6 +103,8 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
   const [devices, setDevices] = useState<AudioInputDeviceOption[]>([])
   const generation = useRef(0)
   const owner = useRef(Symbol())
+  const restartMic = useRef<((revision: number) => void) | null>(null)
+  const flushBrowser = useRef<(() => void) | null>(null)
   const opening = useRef<AbortController | null>(null)
   const modeRef = useRef<VoiceCaptureMode | null>(null)
   const stopping = useRef(false)
@@ -116,6 +119,9 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
     && (latest.current.browserFallbackAllowed ?? latest.current.sttProvider === 'web-speech')
 
   const teardown = useCallback((nextStatus: VoiceCaptureStatus = 'idle') => {
+    restartMic.current = null
+    flushBrowser.current?.()
+    flushBrowser.current = null
     if (microphone === owner.current) microphone = null
     opening.current?.abort()
     opening.current = null
@@ -185,6 +191,19 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
     recognition.interimResults = true
     let browserRun = 1
     const results = new Map<number, VoiceSegment>()
+    const revisions = new Map<string, VoiceSegment>()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const send = ({ id, text, finalized }: VoiceSegment) => {
+      const ws = wsRef.current
+      if (ws && ws.readyState === WebSocket.OPEN && browserAllowed()) ws.send(JSON.stringify({ type: 'browser', id, text, finalized }))
+    }
+    const flush = () => {
+      clearTimeout(timer)
+      timer = undefined
+      revisions.forEach(send)
+      revisions.clear()
+    }
+    flushBrowser.current = flush
     modeRef.current = mode
     setActiveProvider('web-speech'); setActiveMode(mode)
     setStatus(mode === 'hold' ? 'holding' : 'listening')
@@ -201,8 +220,15 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
         const id = `browser-${browserRun}-${i}`
         if (submitted.current.has(id) || results.get(i)?.finalized) continue
         const segment: VoiceSegment = { id, text, finalized: result?.isFinal === true, timing: { status: 'unknown' } }
-        if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN && (results.get(i)?.text !== text || segment.finalized)) {
-          wsRef.current.send(JSON.stringify({ type: 'browser', id, text, finalized: segment.finalized }))
+        if (wsRef.current && (results.get(i)?.text !== text || segment.finalized)) {
+          if (segment.finalized) {
+            revisions.delete(id)
+            flush()
+            send(segment)
+          } else {
+            revisions.set(id, segment)
+            timer ??= setTimeout(flush, 200)
+          }
         }
         results.set(i, segment)
         if (mode === 'continuous' && segment.finalized) submit([segment], mode)
@@ -212,6 +238,7 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
     recognition.onend = () => {
       if (token !== generation.current) return
       if (mode === 'continuous' && !stopping.current && browserAllowed()) {
+        flush()
         submit(pending.current, mode)
         results.clear()
         browserRun += 1
@@ -257,12 +284,13 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
       started = true
       if (ambient?.browser) return startBrowser(mode)
       openingMicrophone = true
-      opening.current = new AbortController()
+      const controller = new AbortController()
+      opening.current = controller
       void startPcm16Capture({
-        signal: opening.current.signal,
+        signal: controller.signal,
         deviceId: latest.current.deviceId ?? settings.selectedDeviceId,
         onChunk: (chunk, rms) => {
-          if (token !== generation.current || stopping.current || latest.current.policyDisabled) return
+          if (controller.signal.aborted || token !== generation.current || stopping.current || latest.current.policyDisabled) return
           setLevel(rms)
           if (ws.readyState === WebSocket.OPEN) ws.send(chunk)
         },
@@ -270,6 +298,15 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
         openingMicrophone = false
         if (token !== generation.current || stopping.current || latest.current.policyDisabled) { handle.stop(); return }
         pcmRef.current = handle
+        if (ambient) restartMic.current = revision => {
+          if (ws.readyState !== WebSocket.OPEN || !pcmRef.current || token !== generation.current) return
+          controller.abort()
+          handle.stop()
+          pcmRef.current = null
+          started = false
+          ws.send(JSON.stringify({ type: 'exam-boundary', revision }))
+          openMic()
+        }
         setStatus(mode === 'hold' ? 'holding' : 'listening')
         latest.current.onSpeechStart?.()
         try {
@@ -390,6 +427,7 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
   return {
     status, activeMode, activeProvider, interimText, segments, level, error, needsVoiceConfig, notice, devices,
     isListening: ['connecting', 'listening', 'holding', 'committing'].includes(status), isPaused: status === 'paused',
+    examBoundary: revision => restartMic.current?.(revision),
     startContinuous: binding => start('continuous', binding), cancel: () => teardown(), beginHold: () => start('hold'), stop, togglePause, commitHold, cancelHold,
     clearError: () => { setError(null); setNeedsVoiceConfig(false); setNotice(null) },
   }

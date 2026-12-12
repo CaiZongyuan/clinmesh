@@ -60,6 +60,35 @@ async function openCapture(mode: 'hold' | 'continuous' = 'continuous') {
 }
 
 describe('provider-neutral browser capture', () => {
+  it('restarts capture after confirmation before marking an exam boundary', async () => {
+    const hook = renderHook(() => useVoiceCapture({ sttProvider:'server', locale:'zh-CN', onFinal:vi.fn() }))
+    await act(async () => hook.result.current.startContinuous({caseId:'c',sessionId:'s',revision:1}))
+    const socket = ControlledSocket.latest
+    await act(async () => { socket.onopen?.(); socket.emit({type:'ready',provider:'server',mode:'continuous',sampleRate:16000}) })
+    await act(async () => hook.result.current.examBoundary(2))
+    expect(stopTrack).toHaveBeenCalledOnce()
+    expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledTimes(2)
+    expect(JSON.parse(socket.sent.at(-1)!)).toEqual({type:'exam-boundary',revision:2})
+  })
+  it('coalesces browser revisions and sends the final immediately', async () => {
+    vi.useFakeTimers()
+    let result!: (event: unknown) => void
+    vi.stubGlobal('SpeechRecognition', class {
+      set onresult(fn: (event: unknown) => void) { result = fn }
+      start() {}
+      abort() {}
+    })
+    const hook = renderHook(() => useVoiceCapture({ sttProvider:'web-speech',browserFallbackAllowed:true,locale:'zh-CN',onFinal:vi.fn() }))
+    await act(async () => hook.result.current.startContinuous({caseId:'c',sessionId:'s',revision:1}))
+    const socket = ControlledSocket.latest
+    act(() => {
+      socket.onopen?.(); socket.emit({type:'ready',provider:'server',mode:'continuous',sampleRate:16000})
+      for (let i=0;i<=40;i++) result({results:[{0:{transcript:`修订${i}`},isFinal:i===40}]})
+    })
+    expect(JSON.parse(socket.sent.at(-1)!)).toMatchObject({type:'browser',text:'修订40',finalized:true})
+    act(() => vi.advanceTimersByTime(1000))
+    expect(socket.sent.length).toBeLessThanOrEqual(3)
+  })
   it('does not race a cancelled media permission prompt with another microphone', async () => {
     let grant!: (stream: MediaStream) => void
     const permission = new Promise<MediaStream>(resolve => { grant = resolve })

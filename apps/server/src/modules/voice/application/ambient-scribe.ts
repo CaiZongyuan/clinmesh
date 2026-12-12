@@ -3,7 +3,7 @@ import { AmbientRepository } from '../infra/ambient-repository.ts'
 import { voiceSegmentSchema, type AmbientBinding, type VoiceSegment } from '@clinmesh/contracts/voice'
 import { shanghaiBusinessDate } from '@clinmesh/contracts/scenario'
 import { ambientSessionSchema, type AmbientAction, type AmbientInput, type AmbientSession } from '@clinmesh/contracts/voice'
-import type { ActorContext, UnitOfWork } from '../../../kernel/index.ts'
+import { WorkspaceContextError, type ActorContext, type UnitOfWork } from '../../../kernel/index.ts'
 
 export class AmbientError extends Error {
   constructor(readonly code: string, readonly status: 403 | 409 = 409) { super(code) }
@@ -11,7 +11,7 @@ export class AmbientError extends Error {
 
 function conflict(): never { throw new AmbientError('AMBIENT_SCRIBE_CONFLICT') }
 export class AmbientScribeService {
-  private readonly grants = new Map<string, { actor: ActorContext; revision: number; close?: () => void; toggle?: (active: boolean) => void }>()
+  private readonly grants = new Map<string, { actor: ActorContext; revision: number; close?: () => void; toggle?: (revision: number | null) => void }>()
   private readonly repository: AmbientRepository
   constructor(private readonly work: UnitOfWork, private readonly responsible: (actor: ActorContext, caseId: string) => boolean) {
     this.repository = new AmbientRepository(work.database.driver)
@@ -30,6 +30,7 @@ export class AmbientScribeService {
   bind(actor: ActorContext, binding: AmbientBinding, close: () => void) {
     const { caseId, sessionId, revision } = binding
     this.check(actor, caseId)
+    this.work.workspaces.assertActive(actor, actor.scenarioRunId)
     const current = this.repository.latest(actor, caseId)
     const grant = this.grants.get(sessionId)
     if (current?.status === 'declined') throw new AmbientError('AMBIENT_SCRIBE_DECLINED')
@@ -40,19 +41,33 @@ export class AmbientScribeService {
     let bytes = 0
     const lanes: { start: number; end?: number }[] = []
     grant.close = close
-    grant.toggle = active => {
+    let awaitingBoundary: number | null = null
+    grant.toggle = next => {
       const last = lanes.at(-1)
       if (last && last.end === undefined) last.end = bytes
-      if (active) lanes.push({ start: bytes })
+      awaitingBoundary = next
     }
-    const valid = () => this.grants.get(sessionId) === grant && this.responsible(actor, caseId)
+    const valid = () => {
+      if (this.grants.get(sessionId) !== grant) return false
+      try {
+        this.work.workspaces.assertActive(actor, actor.scenarioRunId)
+        return this.responsible(actor, caseId)
+      } catch (error) {
+        if (error instanceof WorkspaceContextError) return false
+        throw error
+      }
+    }
     return {
       browser: binding.browser === true,
       valid,
       release: () => { if (this.grants.get(sessionId) === grant) this.grants.delete(sessionId) },
       audio: (size: number) => { bytes += size },
+      boundary: (confirmed: number) => {
+        if (confirmed !== awaitingBoundary) return
+        awaitingBoundary = null
+        lanes.push({ start: bytes })
+      },
       save: (segments: VoiceSegment[]) => {
-        if (!valid()) return
         for (const value of segments) {
           const { finalized, timing } = voiceSegmentSchema.parse(value)
           const known = timing.status === 'known'
@@ -129,7 +144,7 @@ export class AmbientScribeService {
     if (changed && action !== 'speaker') {
       const { sessionId, revision, examActive } = result.data
       const grant = this.grants.get(sessionId)
-      if (action === 'exam-lane.toggle') grant?.toggle?.(examActive)
+      if (action === 'exam-lane.toggle') grant?.toggle?.(examActive ? revision : null)
       else {
         this.grants.delete(sessionId)
         grant?.close?.()

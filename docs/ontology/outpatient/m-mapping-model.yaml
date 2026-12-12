@@ -192,6 +192,33 @@ mappings:
             column: recorded_at
             columnType: ISO_DATETIME
 
+  - id: MAP-AMBIENT-SCRIBE
+    objectRef: AGG-AMBIENT-SCRIBE
+    objectRole: AGGREGATE_ROOT
+    objectName: AmbientScribeSession
+    mappingNote: 听写会话与转写句段由语音模块保存，病例及岗位由门诊端口核验，不持久化音频。
+    tableMappings:
+      - tableName: ambient_scribe_session
+        tableRole: MASTER
+        primaryKey: workspace_id,epoch,session_id
+        tableNote: 按诊次核验拒绝锁。
+        columnMappings:
+          - { attributeRef: id, column: session_id, columnType: UUID_TEXT, isPrimaryKey: true }
+          - { attributeRef: status, column: status, columnType: TEXT }
+          - { attributeRef: pauseCount, column: pause_count, columnType: INTEGER }
+      - tableName: ambient_scribe_segment
+        tableRole: DETAIL
+        primaryKey: workspace_id,epoch,session_id,seq
+        tableNote: 流内标识去重，按会话句序展示。
+        foreignKeys:
+          - fkName: fk_ambient_segment_session
+            localColumn: session_id
+            targetTable: ambient_scribe_session
+            targetColumn: session_id
+        columnMappings:
+          - { attributeRef: AmbientScribeSegment.seq, column: seq, columnType: INTEGER, isPrimaryKey: true }
+          - { attributeRef: AmbientScribeSegment.transcript, column: transcript, columnType: TEXT }
+
   - id: MAP-CONSULTATION
     objectRef: AGG-CONSULTATION
     objectRole: AGGREGATE_ROOT

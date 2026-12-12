@@ -52,6 +52,12 @@ _Avoid_: Patient, Appointment, Episode
 某次 **Encounter** 在候诊、叫号或岗位工作队列中的待处理工作。
 _Avoid_: Appointment status, Encounter status
 
+**Ambient Scribe Session**:
+环境听写会话。接诊医生记录患者同意后持续转写，隐私暂停立即停采并计次；拒绝锁覆盖同一诊次，跨日仍有效。记录撤回拒绝只回到待知情，必须重新同意。医生主动按住口述属于本人编辑，不依赖环境听写授权。
+
+**Ambient Scribe Segment**:
+环境听写句段。按会话保留句序，同流同句原位修订，默认说话人待定。上游定稿与声学时间是否已知分别记录；未知时间尾句仅供人工查看，跨越或无法确定口述查体专道边界的句段不能作为查体出处。
+
 **Consultation Record**:
 一次 **Encounter** 中按发生顺序保存的医患对话轮次，包括医生发言、患者回答和患者持有的报告。它保留当时原文，不等同于医生整理和签署的临床文书。
 _Avoid_: Clinical Document, chat transcript, medical record

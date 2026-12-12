@@ -123,6 +123,7 @@ export const voiceSttClientMessageSchema = z.discriminatedUnion('type', [
     workspace: z.string().trim().min(1).max(128).optional(),
   }).strict(),
   z.strictObject({ type: z.literal('browser'), id: voiceIdSchema, text: z.string().trim().min(1).max(4000), finalized: z.boolean() }),
+  z.strictObject({ type: z.literal('exam-boundary'), revision: z.int().positive() }),
   z.object({ type: z.literal('commit') }).strict(),
   z.object({ type: z.literal('cancel') }).strict(),
   z.object({ type: z.literal('stop') }).strict(),

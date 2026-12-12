@@ -1,15 +1,15 @@
 import { startBrowserServer } from '../../server/tests/browser-server.ts'
 import { persona, startConsultationCase, StubSyntheaProvider } from '../../server/tests/fixtures/consultation.ts'
-import { startOnPremVoiceProtocols } from '../../server/tests/fixtures/on-prem-voice.ts'
+import { startControlledCloudDictation, startOnPremVoiceProtocols } from '../../server/tests/fixtures/on-prem-voice.ts'
 import { expect, test } from './fixtures.ts'
 import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
 
-test('医生本人同意后听写，隐私暂停零帧，拒绝后仍可口述查体', async ({ page, webRoot }) => {
-  const voice = await startOnPremVoiceProtocols()
+for (const provider of ['院内','受控云']) test(`${provider}：医生本人同意后听写，隐私暂停零帧，拒绝后仍可口述查体`, async ({ page, webRoot }) => {
+  const voice = provider === '院内' ? await startOnPremVoiceProtocols() : await startControlledCloudDictation()
   const server = await startBrowserServer(webRoot, {
     extraEnabledModules: ['clinical-proposal','voice'], syntheaProvider: new StubSyntheaProvider(),
     chatCompletionsProvider: { async completeJson() { return { content: JSON.stringify(persona), model: 'synthetic' } } },
-    onPremSpeechEndpoints: voice.endpoints, voice: { sttProvider: 'funasr', sttEndpointId: 'asr' },
+    ...('endpoints' in voice ? {onPremSpeechEndpoints:voice.endpoints,voice:{sttProvider:'funasr' as const,sttEndpointId:'asr'}} : {voice:voice.voice}),
   })
   try {
     await startConsultationCase(server.runtime, server.password, server.origin)
@@ -51,6 +51,12 @@ test('医生本人同意后听写，隐私暂停零帧，拒绝后仍可口述�
     expect(voice.audioFrames).toBe(frames)
     await button('患者拒绝录音').click()
     await expect(button('记录撤回拒绝')).toBeEnabled()
+    await page.reload()
+    await openWorkspaceTab(page,'病历记录')
+    await button('听写与口述').click()
+    await expect(button('记录撤回拒绝')).toBeEnabled()
+    await expect(button('患者同意开启')).toHaveCount(0)
+    expect(voice.starts).toBe(1)
     await button('按住口述').click()
     await page.keyboard.press('Escape')
     const field = page.locator('textarea[data-dictation-case][id$="physicalExamination"]')
@@ -61,5 +67,16 @@ test('医生本人同意后听写，隐私暂停零帧，拒绝后仍可口述�
     await page.keyboard.up('Space'); await page.keyboard.up('Alt')
     await expect(field).toHaveValue('院内口述。未定稿尾句')
     expect(voice.starts).toBe(2)
+    const other = page.getByLabel('家族史',{exact:true})
+    const prior = await other.inputValue()
+    const before = voice.audioFrames
+    await field.focus()
+    await page.keyboard.down('Alt'); await page.keyboard.down('Space')
+    await expect.poll(() => voice.audioFrames).toBeGreaterThan(before+3)
+    await other.focus()
+    await page.keyboard.up('Space'); await page.keyboard.up('Alt')
+    await page.waitForTimeout(700)
+    await expect(field).toHaveValue('院内口述。未定稿尾句')
+    await expect(other).toHaveValue(prior)
   } finally { await server.close(); await voice.close() }
 })

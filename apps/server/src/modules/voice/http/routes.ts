@@ -389,20 +389,16 @@ function handleVoiceSttConnection(
         return
       }
       if (chunk.byteLength === 0 || stream?.browser) return
-      stream?.audio(chunk.byteLength)
       resetIdleTimer()
       if (activeSession !== null) {
         activeSession.feedAudio(chunk)
+        stream?.audio(chunk.byteLength)
       } else if (openingPromise !== null && pendingBinaryBytes + chunk.byteLength <= MAX_PENDING_BINARY_BYTES) {
         pendingBinary.push(chunk)
         pendingBinaryBytes += chunk.byteLength
+      } else if (stream) {
+        closeWithError('AMBIENT_SCRIBE_CONFLICT', '听写音频不连续', 1008, 'audio-gap')
       }
-      return
-    }
-
-    const controlDecision = lease.consumeControl()
-    if (!controlDecision.allowed) {
-      closeWithError('VOICE_RATE_LIMITED', controlDecision.message, 1008, 'control-rate-limited')
       return
     }
 
@@ -413,21 +409,25 @@ function handleVoiceSttConnection(
         : Buffer.from(rawDataToUint8Array(data)).toString('utf8')
 
     let parsedJson: unknown
-    try {
-      parsedJson = JSON.parse(rawText)
-    } catch {
-      sendJson(ws, { type: 'error', code: 'INVALID_MESSAGE', message: 'Voice control frame must be valid JSON.' })
+    try { parsedJson = JSON.parse(rawText) } catch { parsedJson = undefined }
+    const parsed = voiceSttClientMessageSchema.safeParse(parsedJson)
+    const transcript = stream?.browser && parsed.data?.type === 'browser'
+    const decision = transcript ? lease.consumeAudio(Buffer.byteLength(rawText)) : lease.consumeControl()
+    if (!decision.allowed) {
+      closeWithError('VOICE_RATE_LIMITED', decision.message, 1008, transcript ? 'transcript-rate-limited' : 'control-rate-limited')
       return
     }
-
-    const parsed = voiceSttClientMessageSchema.safeParse(parsedJson)
     if (!parsed.success) {
-      sendJson(ws, { type: 'error', code: 'INVALID_MESSAGE', message: 'Invalid voice control payload.' })
+      sendJson(ws, { type: 'error', code: 'INVALID_MESSAGE', message: parsedJson === undefined ? 'Voice control frame must be valid JSON.' : 'Invalid voice control payload.' })
       return
     }
 
     resetIdleTimer()
     const message = parsed.data
+    if (message.type === 'exam-boundary') {
+      if (stream && !stream.browser && activeSession && assertVoicePolicyActive()) stream.boundary(message.revision)
+      return
+    }
     if (message.type === 'browser') {
       if (stream?.browser && assertVoicePolicyActive()) {
         stream.save([{ id: message.id, text: message.text, finalized: message.finalized, timing: { status: 'unknown' } }])
@@ -468,12 +468,12 @@ function handleVoiceSttConnection(
             sendJson(ws, { type: 'ready', provider: 'server', mode: message.mode, sampleRate: VOICE_SAMPLE_RATE })
           },
           onInterim: (text, segments) => {
-            if (closed || currentGen !== generation) return
+            if (closed || currentGen !== generation || (stream && !assertVoicePolicyActive())) return
             stream?.save(segments)
             sendJson(ws, { type: 'interim', text, segments })
           },
           onFinal: (text, segments) => {
-            if (closed || currentGen !== generation) return
+            if (closed || currentGen !== generation || (stream && !assertVoicePolicyActive())) return
             stream?.save(segments)
             sendJson(ws, { type: 'final', text, segments })
           },
@@ -499,6 +499,7 @@ function handleVoiceSttConnection(
         for (const chunk of pendingBinary) {
           if (!assertVoicePolicyActive()) return
           session.feedAudio(chunk)
+          stream?.audio(chunk.byteLength)
         }
         clearPendingBinary()
       }).catch((error: unknown) => {
