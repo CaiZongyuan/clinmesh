@@ -1,3 +1,5 @@
+import { closureListQuerySchema, closureListResponseSchema, closureReadQuerySchema, closureReadResponseSchema } from './longitudinal-care.ts'
+import { issueEntryInputSchema, issueEntryResponseSchema } from './patient-channel-issue.ts'
 import { subjectPackKeySchema, subjectPackWriteInputSchema, subjectPackWriteResponseSchema, subjectPackReadResponseSchema, confirmPatientPackBindingInputSchema, confirmPatientPackBindingResponseSchema, readPatientPackBindingsInputSchema, readPatientPackBindingsResponseSchema } from './patient-pack-binding.ts'
 import { exitImpactInputSchema, exitImpactResponseSchema, exitPatientPackBindingInputSchema } from './patient-pack-binding.ts'
 import {
@@ -1754,6 +1756,12 @@ const rawOperationRuntimeDefinitions = [
     output: createStaffAccountResponseSchema,
   },
   {
+    id: 'identity.patient-channel.entry.issue',
+    http: { method: 'POST', path: '/api/his/v1/identity/patient-channel/entries', encodeBody: raw => ({ input: issueEntryInputSchema.parse(raw) }) },
+    input: issueEntryInputSchema,
+    output: issueEntryResponseSchema,
+  },
+  {
     id: 'admin.duty-roster.list',
     http: { method: 'GET', path: '/api/his/v1/admin/duty-roster' },
     input: listDutyRosterQuerySchema,
@@ -1792,6 +1800,18 @@ const rawOperationRuntimeDefinitions = [
     id: 'care-team.transfer',
     input: transferCareTeamInputSchema,
     output: transferCareTeamResponseSchema,
+  },
+  {
+    http: { method: 'GET', path: '/api/his/v1/longitudinal/closures' },
+    id: 'longitudinal.closure.list',
+    input: closureListQuerySchema,
+    output: closureListResponseSchema,
+  },
+  {
+    http: { method: 'GET', path: '/api/his/v1/longitudinal/closures/:closureId' },
+    id: 'longitudinal.closure.read',
+    input: closureReadQuerySchema,
+    output: closureReadResponseSchema,
   },
   {
     http: {

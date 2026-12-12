@@ -1084,6 +1084,7 @@ export class PathologyRequestService {
           }
         : {}),
       operation: 'pathology-report.correct',
+      contextRequirement: 'current',
     }, (transaction) => {
       if ('error' in input.resolution) throw input.resolution.error
       const { result } = input.resolution
@@ -1418,7 +1419,7 @@ export class PathologyRequestService {
     return chain.reverse().map((entry, index) => {
       const content = this.#reportContent(context, entry.diagnosticReportId)
       const resource = this.#fhir.read(context, 'DiagnosticReport', entry.diagnosticReportId)
-      const acknowledgement = this.#repository.findReportAcknowledgement(context, entry.diagnosticReportId)
+      const acknowledgement = this.#repository.findReportAcknowledgement(context, entry.diagnosticReportId, Number(resource.meta!.versionId))
       return pathologyReportSchema.parse({
         ...(acknowledgement === undefined
           ? {}

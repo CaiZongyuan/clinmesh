@@ -269,6 +269,14 @@ export class DiagnosticsRepository {
 
   // ── Shared ClinicalRequestKernel queries ────────────────────────────────────
 
+  pendingServiceRequestIds(context: RepoScope, caseId: string) {
+    return z.array(z.object({ id: z.string().min(1) })).parse(this.#database.driver.prepare(`
+      SELECT service_request_id AS id FROM laboratory_request
+      WHERE workspace_id=? AND epoch=? AND case_id=?
+        AND status IN ('issued','accepted','in-progress','generation-failed') ORDER BY service_request_id
+    `).all(context.workspaceId, context.epoch, caseId)).map(row => row.id)
+  }
+
   listOpenRequestStatuses(context: RepoScope, caseId: string): ClinicalRequestStatus[] {
     const rows = z.array(z.object({ status: clinicalRequestStatusSchema })).parse(
       this.#database.driver.prepare(`
@@ -464,14 +472,14 @@ export class DiagnosticsRepository {
     return result.changes === 1
   }
 
-  findReportAcknowledgement(context: RepoScope, diagnosticReportId: string) {
+  findReportAcknowledgement(context: RepoScope, diagnosticReportId: string, reportVersion: number) {
     return reportAcknowledgementRowSchema.optional().parse(
       this.#database.driver.prepare(`
         SELECT acknowledgement_id, acknowledged_at, acknowledged_by,
           diagnostic_report_id, request_id, request_version
         FROM laboratory_report_acknowledgement
-        WHERE workspace_id = ? AND epoch = ? AND diagnostic_report_id = ?
-      `).get(context.workspaceId, context.epoch, diagnosticReportId),
+        WHERE workspace_id = ? AND epoch = ? AND diagnostic_report_id = ? AND diagnostic_report_version = ?
+      `).get(context.workspaceId, context.epoch, diagnosticReportId, reportVersion),
     )
   }
 
@@ -479,6 +487,7 @@ export class DiagnosticsRepository {
     context: RepoScope,
     input: {
       acknowledgementId: string
+      reportVersion: number
       requestId: string
       diagnosticReportId: string
       acknowledgedBy: string
@@ -491,8 +500,8 @@ export class DiagnosticsRepository {
       INSERT INTO laboratory_report_acknowledgement (
         workspace_id, epoch, acknowledgement_id, request_id, diagnostic_report_id,
         acknowledged_by, acknowledged_by_practitioner_role_id, acknowledged_at,
-        request_version
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        request_version, diagnostic_report_version
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       context.workspaceId,
       context.epoch,
@@ -503,6 +512,7 @@ export class DiagnosticsRepository {
       input.acknowledgedByPractitionerRoleId,
       input.acknowledgedAt,
       input.requestVersion,
+      input.reportVersion,
     )
   }
 

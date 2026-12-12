@@ -55,6 +55,7 @@ const CLINICAL_PROPOSAL_MODULE_METADATA = {
   worlds: ['sandbox', 'live'],
   requires: ['identity'],
   optionalConsumes: [
+    'longitudinal-care',
     'cds',
     'clinical-evidence',
     'outpatient',

@@ -134,6 +134,7 @@ import {
   CLINICAL_PROPOSAL_PORT,
   createClinicalProposalModule,
 } from './modules/clinical-proposal/index.ts'
+import { longitudinalCareModule } from './modules/longitudinal-care/index.ts'
 import {
   CASE_SIMULATION_PORT,
   CaseSimulationService,
@@ -1560,6 +1561,7 @@ async function bootClinMeshRuntime(
           ...clockOptions,
         }),
         createInpatientModule(),
+        ...(desiredEnabledModules.includes('longitudinal-care') ? [longitudinalCareModule] : []),
         ...(desiredEnabledModules.includes('clinical-proposal')
           ? [createClinicalProposalModule({ ...clockOptions })]
           : []),

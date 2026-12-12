@@ -16,7 +16,7 @@ import { getHisOperation, isHumanOnlyNoAgentGrantOperation } from '../src/his-op
 import { ASSEMBLY_PRESET_DEFINITIONS, CONTRACT_MODULE_IDS } from '../src/module-ids.ts'
 
 describe('clinical-proposal contracts', () => {
-  it('仅在默认启用门诊或住院的预设中装配 clinical-proposal', () => {
+  it('默认启用门诊、住院或纵向照护时装配 clinical-proposal', () => {
     expect(CONTRACT_MODULE_IDS).toContain('clinical-proposal')
     expect(Object.values(ASSEMBLY_PRESET_DEFINITIONS).map(preset => [
       preset.id, preset.defaultEnabledModules.filter(id => id === 'clinical-proposal'),
@@ -24,8 +24,8 @@ describe('clinical-proposal contracts', () => {
       ['full-hospital', ['clinical-proposal']],
       ['specialist-lite', ['clinical-proposal']],
       ['p-01', ['clinical-proposal']],
-      ['p-02', []],
-      ['p-03', []],
+      ['p-02', ['clinical-proposal']],
+      ['p-03', ['clinical-proposal']],
     ])
   })
 

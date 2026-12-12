@@ -17,6 +17,13 @@ clinmesh registration create --input @registration.json --idempotency-key <key>
 clinmesh registration list
 ```
 
+Human staff only: `identity.patient-channel.entry.issue` is never available to Agents, including evaluation Grants. For a previsit use `{"scopeKind":"previsit","scopeId":"<registrationId>"}` in `entry.json`. Never include a patient ID, verification claim or birth date. The one-time token appears only on first success. Do not log it. Replaying the receipt cannot recover it; a new key replaces the old entry without clearing verification lockout. Issuance is not delivery.
+
+```bash
+clinmesh identity patient-channel entry issue --input @entry.json --idempotency-key <key> --yes
+clinmesh command receipt get --operation-id identity.patient-channel.entry.issue --idempotency-key <key>
+```
+
 For a generated case with an active successful Patient Brief, search the registrar queue by name or medical record number, then start the normal outpatient flow. The queue returns the identity and Case/Brief/Profile revisions required for registration; it does not expose Case Truth, source Bundles, or generation configuration. Do not use the retired Virtual Patient or Scenario Dataset entrypoints.
 
 ```bash

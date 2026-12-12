@@ -146,6 +146,18 @@ export const MODULE_HOVER_GUIDES: Readonly<Record<ClinMeshModuleId, StructuredHo
     howToUseZh: '标准运行域（锁定开启），全部住院子域已解耦为无环模块。',
     howToUseEn: 'Required runtime domain (locked ON) with acyclic modular inpatient sub-domains.',
   },
+  'longitudinal-care': {
+    titleZh: '纵向照护（L3 Domain）',
+    titleEn: 'Longitudinal Care (L3 Domain)',
+    summaryZh: '接续门诊在途检查的复核责任。',
+    summaryEn: 'Tracks outstanding results after an encounter.',
+    exampleLabelZh: '典型场景',
+    exampleLabelEn: 'Example',
+    exampleCodeZh: '完诊转交 -> 分批回报 -> 待复核',
+    exampleCodeEn: 'Handoff -> Partial reports -> Pending review',
+    howToUseZh: '已出报告均已阅时，剩余检查随完诊转入主诊医生负责的闭环。',
+    howToUseEn: 'Outstanding requests stay with the attending after all available reports are reviewed.',
+  },
   'clinical-proposal': {
     titleZh: '待签批变更与智能体提案（L3 Domain）',
     titleEn: 'Clinical Changeset & Proposals (L3 Domain)',

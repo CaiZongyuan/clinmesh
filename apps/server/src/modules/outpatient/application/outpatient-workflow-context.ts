@@ -161,9 +161,8 @@ export class OutpatientWorkflowContext {
       evaluate: (context, caseId) => {
         const extension = this.#reportClosureExtension?.evaluate(context, caseId)
         if (this.#hasDiagnostics) {
-          const allBuiltInClosed = this.#diagnostics
-            .openRequestStatuses(context, caseId)
-            .every(status => status === 'acknowledged')
+          const statuses = this.#diagnostics.openRequestStatuses(context, caseId)
+          const allBuiltInClosed = statuses.every(status => status === 'acknowledged')
           const firstUnacknowledged = this.#diagnostics.firstUnacknowledgedRequestKind(context, caseId)
           const pendingDraftTarget = this.#diagnostics.pendingInvestigationDraftTarget(context, caseId)
           if (extension?.hasUnclosedClosureTask === true) {
@@ -174,9 +173,10 @@ export class OutpatientWorkflowContext {
               source: extension.source ?? 'closure-task-extension',
             }
           }
-          if (!allBuiltInClosed && extension?.inFlightClosureSatisfied === true) {
+          if (!allBuiltInClosed && !statuses.includes('reported') && extension?.inFlightClosureSatisfied === true) {
             return {
               allClosed: true,
+              handoffCount: extension.handoffCount,
               ...(pendingDraftTarget === undefined ? {} : { pendingDraftTarget }),
               source: extension.source ?? 'closure-task-extension',
             }
@@ -393,6 +393,7 @@ export class OutpatientWorkflowContext {
     const encounters = this.fhir.readBatch(context, 'Encounter', candidates.map(item => item.encounter_id))
     for (const candidate of candidates) {
       const encounter = encounters.get(candidate.encounter_id)
+      if (encounter?.status === 'completed' && this.#reportClosureExtension?.wasHandedOff?.(context, candidate.encounter_id)) continue
       const isEffectivelyFinished = encounter?.status === 'completed'
         && !['awaiting-medication-payment', 'awaiting-dispense'].includes(candidate.status)
         && (!this.#hasPharmacy || (
@@ -765,6 +766,8 @@ export class OutpatientWorkflowContext {
     return extractPractitionerDisplayName(roleResource, pracResource)
   }
 
+  get reportClosureExtension() { return this.#reportClosureExtension }
+
   completeScenarioIfReady(
     context: ActorContext,
     now?: string,
@@ -772,6 +775,7 @@ export class OutpatientWorkflowContext {
     const remaining = this.cases.countIncompleteCasesInScenarioRun(context)
     if (
       remaining > 0
+      || this.#reportClosureExtension?.hasOpenWork?.(context)
       || this.externalContext.hasActiveInpatientWork(context)
       || (this.#hasBilling && this.billing.hasPendingCancellationRefunds(context))
     ) {
