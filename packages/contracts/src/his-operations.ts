@@ -1174,7 +1174,7 @@ const operationCliMetadataList = [
     identities: ['human'], mode: 'command', risk: 'high-risk-write',
     requirements: { expectedVersions: false, idempotency: 'required' },
     roles: ['outpatient-doctor', 'inpatient-doctor'],
-    summary: '仅当前责任人类医生确认患者长期入组；responsibility 必须解析为本患者且当前可写，患者责任须已建立；expectedRevision 创建为 0，变更携带已读修订，冲突 PACK_BINDING_REV_CONFLICT；封闭 evidence 仅接收医生判断或核验事实版本，非法依据 PACK_BINDING_EVIDENCE_INVALID；不含包版本或主体选择，不支持退出或重新入组；原键先重放原回执再检查可变状态，原医生岗位可跨 Epoch 恢复回执',
+    summary: '仅当前责任人类医生确认患者长期入组；responsibility 必须解析为本患者且当前可写，患者责任须已建立；expectedRevision 创建为 0，变更携带已读修订，冲突 PACK_BINDING_REV_CONFLICT；封闭 evidence 仅接收医生判断或核验事实版本，非法依据 PACK_BINDING_EVIDENCE_INVALID；不含包版本或主体选择，不支持退出，退出记录拒绝重新入组为 PACK_BINDING_REENROLLMENT_NOT_ALLOWED；原键先重放原回执再检查可变状态，原医生岗位可跨 Epoch 恢复回执',
     version: 1,
   },
   {
