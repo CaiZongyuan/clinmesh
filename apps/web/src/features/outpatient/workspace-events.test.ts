@@ -32,7 +32,7 @@ it('resumes after the last complete frame, ignores late frames and scopes gap re
     send(event(4).slice(12))
     await vi.waitFor(() => expect([queue, detail, draft, foreign].map(invalid)).toEqual([true, true, true, false]))
     client.setQueryData(detail, 'fresh')
-    send(event(4) + event(2) + event(5).slice(0, 10))
+    send(event(4) + event(2) + event(5).replace('5.token', 'bad') + event(6).slice(0, 10))
     feed.close()
     await vi.waitFor(() => expect(requests).toHaveLength(2), { timeout: 3000 })
     expect(new Headers(requests[1]?.headers).get('last-event-id')).toBe('4.token')
@@ -46,4 +46,31 @@ it('resumes after the last complete frame, ignores late frames and scopes gap re
     client.clear()
   }
   expect(requests[1]?.signal?.aborted).toBe(true)
+})
+
+it('refreshes only the selected completed detail on events and gaps', async () => {
+  const client = new QueryClient()
+  const scope = ['ws', 'epoch', 'doctor', 'role'] as const
+  const detail = ['doctor-completed-case', ...scope, 'case']
+  const other = ['doctor-completed-case', ...scope, 'other']
+  client.setQueryData(other, 'other')
+  let feed!: ReadableStreamDefaultController<Uint8Array>
+  vi.stubGlobal('fetch', () => new Response(new ReadableStream({ start(controller) { feed = controller } })))
+  const stop = subscribeDoctorEvents(client, scope, 'case')
+  try {
+    for (const frame of [
+      { type: 'invalidate', cursor: '1.token', event: { family: 'outpatient', subjectId: 'case', revision: 1 } },
+      { type: 'gap', cursor: '0.new' },
+    ]) {
+      client.setQueryData(detail, 'fresh')
+      feed.enqueue(new TextEncoder().encode(JSON.stringify(frame) + '\n'))
+      await vi.waitFor(() => expect(client.getQueryState(detail)?.isInvalidated).toBe(true))
+      expect(client.getQueryState(other)?.isInvalidated).toBe(false)
+    }
+  } finally {
+    stop()
+    feed.close()
+    vi.unstubAllGlobals()
+    client.clear()
+  }
 })

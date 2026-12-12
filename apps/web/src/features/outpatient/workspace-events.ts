@@ -1,4 +1,4 @@
-import { PRACTITIONER_ROLE_HEADER, workspaceEventFrameSchema } from '@clinmesh/contracts/his'
+import { PRACTITIONER_ROLE_HEADER, workspaceCursorPosition, workspaceEventFrameSchema } from '@clinmesh/contracts/his'
 import type { QueryClient } from '@tanstack/react-query'
 import { clinicalProposalQueryKeys } from '../clinical-proposal/index.ts'
 
@@ -17,7 +17,7 @@ export function subscribeDoctorEvents(
 
   function consume(line: string) {
     const frame = workspaceEventFrameSchema.parse(JSON.parse(line))
-    if (frame.type !== 'gap' && cursor && Number(frame.cursor.split('.')[0]) <= Number(cursor.split('.')[0])) return
+    if (frame.type !== 'gap' && cursor && workspaceCursorPosition(frame.cursor) <= workspaceCursorPosition(cursor)) return
     cursor = frame.cursor
     delay = 500
     if (frame.type === 'heartbeat') return
@@ -25,6 +25,7 @@ export function subscribeDoctorEvents(
       void client.invalidateQueries({ queryKey: [family, ...scope] })
     }
     if (!caseId || (frame.type === 'invalidate' && frame.event.family !== 'clock' && frame.event.subjectId !== caseId)) return
+    void client.invalidateQueries({ queryKey: ['doctor-completed-case', ...scope, caseId] })
     void client.invalidateQueries({ queryKey: ['doctor-case', ...scope, caseId] })
     void client.invalidateQueries({ queryKey: clinicalProposalQueryKeys.changeset('outpatient', caseId) })
   }

@@ -81,6 +81,8 @@ ClinMesh 在 `apps/server` 内直接运行基于 `@earendil-works/pi-durable` �
 
 ## Agent CLI 与 Operation Catalog
 
+`clinmesh operations schema workspace.events` 展示的是 NDJSON 单帧合同，不是一次性 JSON 响应。`GET /api/his/v1/workspace/events` 仅供职工浏览器携带登录会话与 `X-ClinMesh-Practitioner-Role` 订阅；目录可发现不代表 Agent 可调用。失效帧只含查询族、主体编号和修订号，控制游标仅供 `Last-Event-ID` 续传；收到 `gap` 按当前授权重查。
+
 `apps/cli` 发布可安装的 `clinmesh` 命令。它是现有 HTTP/FHIR/Data API adapter 的 schema 驱动消费者，除 `hisOperationCatalog` 业务命令与 5 个只读 FHIR 操作外，另提供管理员 `clinmesh data` 命令组（资产目录查询同步、`clinmesh.pack.v1` 校验导入导出、Local/S3/R2/HF/HTTPS 远端推送拉取），不直接访问 Repository、SQLite 或业务状态机。
 
 ### HIS Operation Catalog

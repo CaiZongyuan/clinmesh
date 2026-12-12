@@ -1,5 +1,5 @@
 import { createHmac, randomBytes } from 'node:crypto'
-import type { WorkspaceEventFrame } from '@clinmesh/contracts/his'
+import { workspaceCursorPosition, workspaceCursorSchema, type WorkspaceEventFrame } from '@clinmesh/contracts/his'
 import type { Context } from 'hono'
 import { z } from 'zod'
 import type { CreateAppOptions } from '../app.ts'
@@ -39,6 +39,9 @@ export function createWorkspaceEventsHandler(identity: IdentityPort, clock: Busi
       if (kind === 'ClinicalChangeset') {
         const subject = proposals?.readSessionReference?.(scope, { changesetId: id })
         if (subject?.subjectKind === 'outpatient') cases.add(subject.subjectId)
+      } else if (kind === 'Composition') {
+        const caseId = outpatient?.findCaseIdByComposition(scope, id)
+        if (caseId) cases.add(caseId)
       } else if (kind === 'Encounter' || kind === 'ServiceRequest') {
         const subject = kind === 'Encounter' ? outpatient?.findCaseScopeByEncounterId(scope, id)
           : outpatient?.findCaseScopeByServiceRequestId(scope, id)
@@ -70,8 +73,9 @@ export function createWorkspaceEventsHandler(identity: IdentityPort, clock: Busi
     const scope = binding(actor)
     const sign = (position: number) => `${position}.${createHmac('sha256', key).update(scope).update(String(position)).digest('base64url')}`
     const previous = headers.get('last-event-id')
-    let position = previous === null ? latest : Number(previous.split('.')[0])
-    if (previous !== null && (!Number.isSafeInteger(position) || previous !== sign(position))) position = -1
+    const parsed = workspaceCursorSchema.safeParse(previous)
+    let position = previous === null ? latest : parsed.success ? workspaceCursorPosition(parsed.data) : -1
+    if (previous !== null && previous !== sign(position)) position = -1
     let initial = previous === null
     let closed = false
     let wake: (() => void) | undefined

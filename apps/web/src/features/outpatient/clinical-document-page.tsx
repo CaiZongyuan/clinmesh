@@ -420,7 +420,7 @@ export function ClinicalDocumentPage({
     nextValue: string,
     adoptedFromDraftId?: string,
   ) => {
-    onDocumentChange({ ...latestMergedRef.current, [field]: nextValue })
+    onDocumentChange({ ...workingDocument, [field]: nextValue })
     const existingPending = pendingEditsRef.current.get(field)
     const entry: PendingFieldEdit = {
       revision: latestEditsRef.current.get(field)?.revision ?? controller?.changeset?.rev ?? 0,
@@ -438,7 +438,7 @@ export function ClinicalDocumentPage({
     } else {
       scheduleDebouncedFlush()
     }
-  }, [controller, flushEdits, onDocumentChange, scheduleDebouncedFlush])
+  }, [controller, flushEdits, onDocumentChange, scheduleDebouncedFlush, workingDocument])
 
   const handleFieldBlur = useCallback(() => {
     if (pendingEditsRef.current.size > 0) {
@@ -469,7 +469,7 @@ export function ClinicalDocumentPage({
     draft: ChangesetAgentDraftEntry,
     nextValue: string,
   ) => {
-    onDocumentChange({ ...latestMergedRef.current, [field]: nextValue })
+    onDocumentChange({ ...workingDocument, [field]: nextValue })
     const entry: PendingFieldEdit = {
       revision: controller?.changeset?.rev ?? 0,
       sequence: ++editSequenceRef.current,
@@ -480,7 +480,7 @@ export function ClinicalDocumentPage({
     pendingEditsRef.current.set(field, entry)
     latestEditsRef.current.set(field, entry)
     void flushEdits(false).catch(() => {})
-  }, [controller, flushEdits, onDocumentChange])
+  }, [controller, flushEdits, onDocumentChange, workingDocument])
 
   const handleAdoptAll = useCallback(() => {
     if (controller === undefined || noteGroup === undefined) return

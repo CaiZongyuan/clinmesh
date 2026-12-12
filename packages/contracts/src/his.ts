@@ -27,10 +27,17 @@ export { worldModeSchema }
 
 export const businessClockModeSchema = z.enum(['virtual', 'wall'])
 
+export function workspaceCursorPosition(cursor: string): number {
+  return Number(cursor.slice(0, cursor.indexOf('.')))
+}
+
+export const workspaceCursorSchema = z.string().regex(/^(0|[1-9]\d{0,15})\.[A-Za-z0-9_-]+$/)
+  .refine(cursor => Number.isSafeInteger(workspaceCursorPosition(cursor)))
+
 export const workspaceEventFrameSchema = z.discriminatedUnion('type', [
-  z.strictObject({ type: z.enum(['ready', 'gap', 'heartbeat']), cursor: z.string().min(1) }),
+  z.strictObject({ type: z.enum(['ready', 'gap', 'heartbeat']), cursor: workspaceCursorSchema }),
   z.strictObject({
-    type: z.literal('invalidate'), cursor: z.string().min(1),
+    type: z.literal('invalidate'), cursor: workspaceCursorSchema,
     event: z.strictObject({
       family: z.enum(['clock', 'outpatient', 'queue']), subjectId: z.string().min(1), revision: z.int().nonnegative(),
     }),

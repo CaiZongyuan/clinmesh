@@ -66,7 +66,6 @@ import {
 } from './clinical-document-page.tsx'
 import { useClinicalDocumentUpdates } from './clinical-document-updates.tsx'
 import { caseInvestigationRequests, isAwaitingResult, isLaboratoryRequestCatalogItemId, type DoctorAgentDraftHydrationRevisions, type DoctorAgentDraftKind, type DoctorCaseControllerProps, type InvestigationCategory, type InvestigationView, type ReferenceCatalogSearchParameters } from './doctor-case-support.tsx'
-import { subscribeDoctorEvents } from './workspace-events.ts'
 import { useImagingViewState } from './imaging-page.tsx'
 import {
   type LaboratoryReportCorrectionInput
@@ -158,7 +157,6 @@ export function useDoctorCaseModel({
     }))
   }, [])
   const activeCaseId = selectedCaseId ?? visibleQueue.data?.items[0]?.caseId
-  useEffect(() => subscribeDoctorEvents(queryClient, scope, activeCaseId), [activeCaseId, queryClient, scope])
   const activeCaseIdRef = useRef(activeCaseId)
   activeCaseIdRef.current = activeCaseId
   const [investigationSelection, setInvestigationSelection] = useState<InvestigationView>()

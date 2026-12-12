@@ -52,6 +52,8 @@ import { WorkspaceSelect } from '../../shell/workspace-select.tsx'
 import { WorkspaceHeaderPatient } from '../../shell/workspace-card-layout.tsx'
 
 interface DoctorCompletedCaseLibraryProps {
+  selectedCaseId: string | undefined
+  setSelectedCaseId: (caseId: string | undefined) => void
   navigation: ReactNode
   locale: WorkspaceLocale
   onOpenCorrection: (caseId: string, target: CompletedCaseCorrectionTarget) => void
@@ -158,6 +160,8 @@ function formatDateTime(value: string, locale: WorkspaceLocale): string {
 }
 
 export function DoctorCompletedCaseLibrary({
+  selectedCaseId,
+  setSelectedCaseId,
   navigation,
   locale,
   onOpenCorrection,
@@ -168,7 +172,6 @@ export function DoctorCompletedCaseLibrary({
   const [draftFilters, setDraftFilters] = useState<FilterFormState>(emptyFilters)
   const [filters, setFilters] = useState<DoctorCompletedCaseFilters>({})
   const [page, setPage] = useState(1)
-  const [selectedCaseId, setSelectedCaseId] = useState<string>()
   const catalog = useQuery({
     queryFn: ({ signal }) => getClinicalCatalog(signal),
     queryKey: ['clinical-catalog', ...scope],

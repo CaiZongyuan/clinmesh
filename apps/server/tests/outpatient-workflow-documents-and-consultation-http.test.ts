@@ -904,7 +904,19 @@ describe('outpatient workflow HTTP contract: clinical documents and consultation
         method: 'POST',
       },
     )
+    const observer = await signIn(runtime, 'doctor@demo.clinmesh.local', password)
+    const stream = await runtime.app.request('/api/his/v1/workspace/events', {
+      headers: { cookie: observer, 'X-ClinMesh-Practitioner-Role': 'practitioner-role-outpatient-doctor' },
+    })
+    const reader = stream.body!.getReader()
+    const nextFrame = async () => JSON.parse(new TextDecoder().decode((await reader.read()).value)) as unknown
+    expect(await nextFrame()).toMatchObject({ type: 'ready' })
     const revisionResponse = await revise()
+    try {
+      expect(await nextFrame()).toMatchObject({ type: 'invalidate', event: { family: 'outpatient', subjectId: started.caseId } })
+    } finally {
+      await reader.cancel()
+    }
     expect(revisionResponse.status).toBe(200)
     const revision = clinicalDocumentRevisionResponseSchema.parse(await revisionResponse.json())
     expect(revision.data).toMatchObject({
