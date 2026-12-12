@@ -594,6 +594,7 @@ export interface ClinicalEvidenceActiveRuntimeSummary {
 }
 
 export interface ClinicalEvidenceDiseasePackRuntimePort {
+  declaresActionContext?(context: ActorContext, subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient' }, action: import('@clinmesh/contracts/clinical-prompt-context').ClinicalPromptActionContext): boolean
   registryForSubject?(context: ActorContext, subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient' }): ClinicalEvidenceDiseasePackRegistryPort
   registryForContext?(context: ActorContext): ClinicalEvidenceDiseasePackRegistryPort
   readonly registry: ClinicalEvidenceDiseasePackRegistryPort

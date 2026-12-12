@@ -2009,9 +2009,10 @@ export class ClinicalPromptCardService {
     const timing: ClinicalPromptTiming = query.timing ?? 'encounter-open'
     if (query.actionContext !== undefined) {
       const actionContext = query.actionContext
-      const declared = (this.#diseasePacks.registryForSubject?.(context, subject) ?? this.#diseasePacks.registry).listEffective().some(effective =>
-        effective.pack.actionContexts?.some(item => sameClinicalPromptActionContext(item, actionContext)),
-      )
+      const declared = this.#diseasePacks.declaresActionContext?.(context, subject, actionContext)
+        ?? (this.#diseasePacks.registryForSubject?.(context, subject) ?? this.#diseasePacks.registry).listEffective().some(effective =>
+          effective.pack.actionContexts?.some(item => sameClinicalPromptActionContext(item, actionContext)),
+        )
       if (
         CLINICAL_PROMPT_ACTIONS[actionContext.actionId].subjectKind !== subject.kind
         || (evaluationContext?.actionQualityCheck === undefined && !declared)

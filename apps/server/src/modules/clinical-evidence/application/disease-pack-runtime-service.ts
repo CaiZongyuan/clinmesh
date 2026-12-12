@@ -1,3 +1,4 @@
+import { sameClinicalPromptActionContext, type ClinicalPromptActionContext } from '@clinmesh/contracts/clinical-prompt-context'
 import type { PatientPackBindingService } from './patient-pack-binding-service.ts'
 import type { SubjectPackBinding } from '@clinmesh/contracts/patient-pack-binding'
 import type { ClinicalEvidenceDiseasePackRegistryPort, DiseasePackDeclarationContext, DiseasePackDeclarationScope } from '../ports.ts'
@@ -1254,6 +1255,13 @@ export class DiseasePackRuntimeService {
   enabledForVisit(context: DiseasePackDeclarationContext, subject: { id: string; kind: 'outpatient' | 'inpatient' }, packId: string) {
     return this.listEnabledEffectivePacks(context, this.#visitScope(context, subject).scope)
       .find(entry => entry.pack.manifest.id === packId)?.pack.manifest.version
+  }
+
+  declaresActionContext(context: DiseasePackDeclarationContext, subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient' }, action: ClinicalPromptActionContext): boolean {
+    // 医生停用主体建议后，已锁版本声明的安全质控动作仍然有效。
+    return this.#subjectSnapshot(context, subject).registry.listEffective().some(effective =>
+      effective.pack.actionContexts?.some(item => sameClinicalPromptActionContext(item, action)),
+    )
   }
 
   registryForSubject(context: DiseasePackDeclarationContext, subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient' }, asOf?: string): ClinicalEvidenceDiseasePackRegistryPort {
