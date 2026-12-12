@@ -152,6 +152,7 @@ import {
   adminDiseasePackEnableInputSchema,
   adminDiseasePackDisableInputSchema,
   adminDiseasePackEnablementResponseSchema,
+  adminDiseasePackDevReloadInputSchema,
   adminDiseasePackInstallInputSchema,
   adminDiseasePackInstallResponseSchema,
   adminDiseasePackVersionsQuerySchema,
@@ -2667,6 +2668,12 @@ const rawOperationRuntimeDefinitions = [
     } },
     input: adminDiseasePackDisableInputSchema,
     output: adminDiseasePackEnablementResponseSchema,
+  },
+  {
+    id: 'admin.disease-packs.dev-reload',
+    http: { method: 'POST', path: '/api/his/v1/admin/disease-packs/dev-reload', encodeBody: raw => adminDiseasePackDevReloadInputSchema.parse(raw) },
+    input: adminDiseasePackDevReloadInputSchema,
+    output: adminDiseasePackInstallResponseSchema,
   },
   {
     id: 'admin.disease-packs.install',

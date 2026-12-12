@@ -559,6 +559,8 @@ export const diseasePackTrustedPublishersResponseSchema = z.strictObject({
   publishers: z.array(diseasePackTrustedPublisherSummarySchema),
 })
 
+export const adminDiseasePackDevReloadInputSchema = z.strictObject({ directoryKey: z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/) })
+
 export const adminDiseasePackInstallInputSchema = z.strictObject({
   archiveBase64: z.string().min(4).max(4 * Math.ceil(DISEASE_PACK_ARCHIVE_LIMITS.maxArchiveBytes / 3))
     .regex(/^[A-Za-z0-9+/]+={0,2}$/).refine(value => value.length % 4 === 0),

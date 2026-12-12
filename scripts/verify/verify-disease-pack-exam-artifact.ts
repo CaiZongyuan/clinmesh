@@ -8,6 +8,7 @@ import { dirname, join, resolve } from 'node:path'
 import { z } from 'zod'
 import { dsapExamRunResponseSchema } from '../../packages/contracts/src/disease-pack-exam.ts'
 import { serializeDiseasePackSigningPayload } from '../../packages/core/src/disease-pack.ts'
+import { OFFLINE_RUNTIME_ASSET_PATHS } from '../../apps/server/src/runtime-asset-paths.ts'
 import { diseasePackManifestSchema } from '../../packages/contracts/src/disease-pack.ts'
 
 export function verifyBuiltDiseasePackExam(rootDir: string): void {
@@ -102,7 +103,8 @@ if(!rejected) throw new Error('production verifier accepted tampering');`)
     copyDependency('tar', serverRequire)
     copyDependency('@earendil-works/pi-ai', serverRequire)
     const installScript = join(isolated, 'install-admin.mjs')
-    writeFileSync(installScript, `import {readFileSync} from 'node:fs';
+    writeFileSync(installScript, `import fs, {readFileSync} from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
 import {create as createTar} from 'tar';
 import {createClinMeshRuntime} from './dist/runtime.js';
 import {runLiveInitCli} from './dist/live-init-cli.js';
@@ -110,12 +112,24 @@ import {DiseasePackTrustStore} from './dist/disease-pack-verifier.js';
 const password='Synthetic-Production-Password-841!';
 const databasePath=new URL('./live.sqlite',import.meta.url).pathname;
 await runLiveInitCli(['--database',databasePath,'--admin-email','admin@synthetic.example','--admin-name','合成产物管理员'],{}, {readPassword:async()=>password});
-const runtime=await createClinMeshRuntime({databasePath,authBaseUrl:'http://localhost',authSecret:'synthetic-production-auth-secret-841',cursorSecret:'synthetic-production-cursor-secret-841',trustedOrigins:['http://localhost'],migrationMode:'verify',skipStartupExamVerification:true,diseasePackTrustStore:new DiseasePackTrustStore(${JSON.stringify(trust)}),assembly:{worldMode:'live',capabilityScope:'specialist-lite',enabledModules:['identity','hospital-catalog','data-governance','clinical-evidence','cds']},chatCompletionsProvider:{completeJson:async()=>{throw new Error('FORBIDDEN_MODEL_CALL')}}});
+const blockedDevRoot=new URL('./forbidden-dev-root',import.meta.url).pathname;
+let devReads=0;
+for(const name of ['lstatSync','realpathSync','readdirSync','openSync','readFileSync']){const original=fs[name];fs[name]=function(path,...args){if(String(path).startsWith(blockedDevRoot)){devReads+=1;throw new Error('FORBIDDEN_DEV_RELOAD_READ')}return original.call(this,path,...args)}}
+syncBuiltinESMExports();
+const devOptions={isDevelopmentMode:true,diseasePackDevDirectories:{root:blockedDevRoot,directories:{candidate:'candidate'}}};
+const assertReloadDenied=async(runtime,cookie,practitionerRoleId)=>{
+const response=await runtime.app.request('/api/his/v1/admin/disease-packs/dev-reload',{method:'POST',headers:{cookie,origin:'http://localhost','content-type':'application/json','idempotency-key':'production-reload-843','x-clinmesh-practitioner-role':practitionerRoleId},body:JSON.stringify({directoryKey:'candidate'})});
+const body=await response.json();if(response.status!==403||body.error?.code!=='PACK_DEV_RELOAD_NOT_ALLOWED'||devReads!==0)throw new Error('production dev-reload was not denied before file access: '+JSON.stringify(body));
+const operations=await (await runtime.app.request('/api/his/v1/operations',{headers:{cookie}})).json();if(operations.operations.some(op=>op.id==='admin.disease-packs.dev-reload'))throw new Error('production discovery exposed dev-reload');
+if(runtime.database.driver.prepare("SELECT count(*) AS count FROM command_receipt WHERE operation='admin.disease-packs.dev-reload'").get().count!==0)throw new Error('production dev-reload created a receipt');
+};
+const runtime=await createClinMeshRuntime({...devOptions,databasePath,authBaseUrl:'http://localhost',authSecret:'synthetic-production-auth-secret-841',cursorSecret:'synthetic-production-cursor-secret-841',trustedOrigins:['http://localhost'],migrationMode:'verify',skipStartupExamVerification:true,diseasePackTrustStore:new DiseasePackTrustStore(${JSON.stringify(trust)}),assembly:{worldMode:'live',capabilityScope:'specialist-lite',enabledModules:['identity','hospital-catalog','data-governance','clinical-evidence','cds']},chatCompletionsProvider:{completeJson:async()=>{throw new Error('FORBIDDEN_MODEL_CALL')}}});
 try {
 const login=await runtime.app.request('/api/auth/sign-in/email',{method:'POST',headers:{origin:'http://localhost','content-type':'application/json'},body:JSON.stringify({email:'admin@synthetic.example',password})});
 if(login.status!==200)throw new Error('production admin login failed');
 const cookie=login.headers.get('set-cookie').split(';')[0];
 const context=await runtime.identity.resolveSessionContext(new Headers({cookie}));
+await assertReloadDenied(runtime,cookie,context.actor.practitionerRoleId);
 const builtinResponse=await runtime.app.request('/api/his/v1/admin/disease-packs/versions',{headers:{cookie}});
 const preinstalled=await builtinResponse.json();
 if(builtinResponse.status!==200||preinstalled.items.length!==3||preinstalled.items.some(item=>item.trustLevel!=='builtin'||item.installedByActorId!==null||!item.examResult.passed||!Array.isArray(item.compatibility.missingOptionalDependencies)))throw new Error('production builtin preinstall evidence missing');
@@ -136,11 +150,30 @@ if(replay.status!==200||JSON.stringify(await replay.json())!==JSON.stringify(res
 const catalog=await runtime.app.request('/api/his/v1/catalogs/disease-packs',{headers:{cookie}});
 if((await catalog.json()).items.some(item=>item.id===result.version.packId))throw new Error('production installation implicitly enabled package');
 console.info('production administrator install/query/replay passed; model calls=0');
-} finally {await runtime.close()}`)
+} finally {await runtime.close()}
+const sandbox=await createClinMeshRuntime({...devOptions,databasePath:new URL('./sandbox.sqlite',import.meta.url).pathname,authBaseUrl:'http://localhost',authSecret:'synthetic-production-auth-secret-843',cursorSecret:'synthetic-production-cursor-secret-843',trustedOrigins:['http://localhost'],migrationMode:'apply',demoPassword:password,skipStartupExamVerification:true,assembly:{worldMode:'sandbox',capabilityScope:'specialist-lite',enabledModules:['identity','hospital-catalog','data-governance','clinical-evidence','cds']},chatCompletionsProvider:{completeJson:async()=>{throw new Error('FORBIDDEN_MODEL_CALL')}}});
+try{
+const login=await sandbox.app.request('/api/auth/sign-in/email',{method:'POST',headers:{origin:'http://localhost','content-type':'application/json'},body:JSON.stringify({email:'admin@demo.clinmesh.local',password})});
+if(login.status!==200)throw new Error('production sandbox login failed');
+const cookie=login.headers.get('set-cookie').split(';')[0];
+const context=await sandbox.identity.resolveSessionContext(new Headers({cookie}));
+await assertReloadDenied(sandbox,cookie,context.actor.practitionerRoleId);
+console.info('production sandbox/live dev-reload denied before file reads and hidden from discovery; receipts=0');
+}finally{await sandbox.close()}`)
     const installPreload = join(isolated, 'forbid-install-source.mjs')
     writeFileSync(installPreload, `import fs from 'node:fs'; import {syncBuiltinESMExports} from 'node:module'; const read=fs.readFileSync; fs.readFileSync=function(path,...args){const name=String(path);if(!name.includes('/node_modules/') && /(?:\\/src\\/|\\/\\.git\\/|dsap-golden-baseline|case-simulation\\/domain)/.test(name))throw new Error('FORBIDDEN_INSTALL_READ:'+name);return read.call(this,path,...args)};syncBuiltinESMExports();`)
-    const installResult = spawnSync(process.execPath, ['--import', installPreload, installScript], { cwd: isolated, encoding: 'utf8', timeout: 45_000, env: { ...process.env, NODE_PATH: '' } })
-    if (installResult.error !== undefined || installResult.status !== 0) throw new Error(`无源码正式管理员安装失败：${installResult.error?.message ?? installResult.status}\n${installResult.stdout}\n${installResult.stderr}`)
+    try {
+      cpSync(resolve(rootDir, 'apps/server/reference-drizzle'), join(isolated, 'reference-drizzle'), { recursive: true })
+      for (const path of OFFLINE_RUNTIME_ASSET_PATHS) {
+        mkdirSync(dirname(join(targetDist, path)), { recursive: true })
+        cpSync(join(dist, path), join(targetDist, path))
+      }
+      const installResult = spawnSync(process.execPath, ['--import', installPreload, installScript], { cwd: isolated, encoding: 'utf8', timeout: 45_000, env: { ...process.env, NODE_PATH: '', NODE_ENV: 'development' } })
+      if (installResult.error !== undefined || installResult.status !== 0) throw new Error(`无源码正式管理员安装失败：${installResult.error?.message ?? installResult.status}\n${installResult.stdout}\n${installResult.stderr}`)
+    } finally {
+      rmSync(join(isolated, 'reference-drizzle'), { recursive: true, force: true })
+      rmSync(join(targetDist, 'data/manifests'), { recursive: true, force: true })
+    }
     rmSync(join(fixture, 'signature.json'))
     for (const invalidSource of [
       `function evaluate() { return JSON.stringify({kind:'quantity',unit:'mmol/L',value:99}) }`,

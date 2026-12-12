@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util'
 import semver from 'semver'
 import {
   adminDiseasePackEnableInputSchema, adminDiseasePackDisableInputSchema, adminDiseasePackEnablementResponseSchema,
-  adminDiseasePackInstallInputSchema, adminDiseasePackInstallResponseSchema, adminDiseasePackVersionsQuerySchema,
+  adminDiseasePackDevReloadInputSchema, adminDiseasePackInstallInputSchema, adminDiseasePackInstallResponseSchema, adminDiseasePackVersionsQuerySchema,
   adminDiseasePackVersionsResponseSchema, DISEASE_PACK_ARCHIVE_LIMITS, diseasePackCompatibilitySchema,
   installedDiseasePackVersionSchema, type InstalledDiseasePackVersion, type DiseasePackCompatibility, type DiseasePackTrustLevel,
 } from '@clinmesh/contracts/disease-pack'
@@ -22,6 +22,8 @@ import { DiseasePackEnablementRepository } from '../infra/disease-pack-enablemen
 import { DiseasePackVersionRepository } from '../infra/disease-pack-version-repository.ts'
 import { DiseasePackRuntimeError } from '../domain/errors.ts'
 import type { DiseasePackExamService } from './disease-pack-exam-service.ts'
+import { isServerDevelopmentMode } from '../../../kernel/deployment-policy.ts'
+import { diseasePackDevDirectoriesSchema, readDiseasePackDevSnapshot, type DiseasePackDevDirectories } from '../infra/disease-pack-dev-directory.ts'
 import type { DiseasePackRegistry } from './disease-pack-runtime-service.ts'
 
 type LegacyActivation = z.infer<typeof legacyActivationSchema>
@@ -43,12 +45,14 @@ export class DiseasePackInstallService {
   readonly #store: DiseasePackArtifactStore
   readonly #workspaces: WorkspaceRepository
   readonly #legacy: LegacyPackActivationRepository
+  readonly #devDirectories: DiseasePackDevDirectories | undefined
   constructor(readonly options: {
     database: ClinMeshDatabase
     commands: CommandExecutor
     registry: DiseasePackRegistry
     exam: Pick<DiseasePackExamService, 'runArtifactExam'>
     artifactRoot: string
+    devReload?: { directories?: DiseasePackDevDirectories | undefined; worldMode: 'sandbox' | 'live'; isDevelopmentMode: boolean } | undefined
     referenceData?: ReferenceDataService | undefined
     guidelines?: Pick<GuidelineCorpus, 'availableReleaseIds'> | undefined
     trustStore?: DiseasePackTrustStore | undefined
@@ -56,6 +60,7 @@ export class DiseasePackInstallService {
     validateDepartment?: ((context: ActorContext, departmentCode: string) => boolean) | undefined
     now?: (() => Date) | undefined
   }) {
+    this.#devDirectories = options.devReload?.directories === undefined ? undefined : diseasePackDevDirectoriesSchema.parse(options.devReload.directories)
     this.#enablements = new DiseasePackEnablementRepository(options.database)
     this.#versions = new DiseasePackVersionRepository(options.database)
     this.#store = new DiseasePackArtifactStore(options.artifactRoot)
@@ -110,27 +115,60 @@ export class DiseasePackInstallService {
       if (parsed.error.issues.some(issue => issue.path[0] === 'archiveBase64')) throw new DiseasePackValidationError('PACK_ARCHIVE_REJECTED', '归档编码无效或超过 16 MiB 编码上限', 422)
       throw parsed.error
     }
-    const input = parsed.data
+    return this.#installArchive(context, parsed.data, idempotencyKey, 'admin.disease-packs.install', () => {
+      const bytes = Buffer.from(parsed.data.archiveBase64, 'base64')
+      if (bytes.length > DISEASE_PACK_ARCHIVE_LIMITS.maxArchiveBytes || bytes.toString('base64') !== parsed.data.archiveBase64) {
+        throw new DiseasePackValidationError('PACK_ARCHIVE_REJECTED', '归档 Base64 编码不规范或解码后超过 16 MiB', 422)
+      }
+      return bytes
+    })
+  }
+
+  isDevReloadAllowed(workspaceId: string): boolean {
+    return isServerDevelopmentMode() && this.options.devReload?.isDevelopmentMode === true
+      && this.options.devReload.worldMode === 'sandbox' && this.#devDirectories !== undefined
+      && this.#workspaces.getWorkspaceState(workspaceId)?.worldMode === 'sandbox'
+      && this.#workspaces.listWorkspaceWorldModes().every(workspace => workspace.worldMode === 'sandbox')
+  }
+
+  async devReload(context: ActorContext, rawInput: unknown, idempotencyKey: string) {
+    this.#assertAdministrator(context)
+    this.#assertDevReloadAllowed(context)
+    const input = adminDiseasePackDevReloadInputSchema.parse(rawInput)
+    return this.#installArchive(context, input, idempotencyKey, 'admin.disease-packs.dev-reload', async () => {
+      const snapshot = readDiseasePackDevSnapshot(this.#devDirectories!, input.directoryKey)
+      return encodeDiseasePackArchive(snapshot)
+    })
+  }
+
+  #assertDevReloadAllowed(context: ActorContext): void {
+    if (!this.isDevReloadAllowed(context.workspaceId)) throw new DiseasePackRuntimeError('PACK_DEV_RELOAD_NOT_ALLOWED', '仅允许库内 sandbox、开发运行装配且已登记本地目录能力的进程显式重载', 403)
+  }
+
+  async #installArchive(context: ActorContext, input: unknown, idempotencyKey: string, operation: 'admin.disease-packs.install' | 'admin.disease-packs.dev-reload', loadBytes: () => Uint8Array | Promise<Uint8Array>) {
+    const authorize = () => {
+      this.#assertAdministrator(context)
+      if (operation === 'admin.disease-packs.dev-reload') this.#assertDevReloadAllowed(context)
+    }
     const invocation = {
-      context, input, idempotencyKey, operation: 'admin.disease-packs.install', expectedVersions: {},
+      context, input, idempotencyKey, operation, expectedVersions: {},
       idempotencyScope: 'workspace' as const, dataSchema: adminDiseasePackInstallResponseSchema,
     }
     const replayed = this.options.commands.replayIfExists(invocation)
     if (replayed !== null) return replayed.data
     try {
-      const bytes = Buffer.from(input.archiveBase64, 'base64')
-      if (bytes.length > DISEASE_PACK_ARCHIVE_LIMITS.maxArchiveBytes || bytes.toString('base64') !== input.archiveBase64) {
-        throw new DiseasePackValidationError('PACK_ARCHIVE_REJECTED', '归档 Base64 编码不规范或解码后超过 16 MiB', 422)
-      }
+      const bytes = await loadBytes()
+      authorize()
       const artifact = readDiseasePackArchiveBytes(bytes)
       const trustLevel = resolveDiseasePackTrust(artifact, {
         store: this.options.trustStore ?? new DiseasePackTrustStore(),
         worldMode: this.#workspaces.getWorkspaceState(context.workspaceId)?.worldMode ?? 'sandbox',
       })
       const version = await this.#prepareVersion({ workspaceId: context.workspaceId, actorId: context.actorId }, artifact, trustLevel)
+      authorize()
       this.options.registry.assertLoadedIdentityAndLocks(version)
       this.#store.publish(bytes, artifact)
-      const result = this.options.commands.execute({ ...invocation, authorize: () => this.#assertAdministrator(context) }, () => {
+      const result = this.options.commands.execute({ ...invocation, authorize }, () => {
         this.options.registry.assertLoadedIdentityAndLocks(version)
         const installed = this.#versions.register(context.workspaceId, version, Buffer.from(artifact.files.get('manifest.json')!).toString('utf8'))
         return { data: { installed: true as const, version: installed }, effects: [{ kind: 'created' as const, reference: `DiseasePack/${version.packId}/_history/${version.packVersion}`, versionId: version.packVersion }] }
@@ -138,7 +176,7 @@ export class DiseasePackInstallService {
       this.options.registry.registerInstalledArtifact({ ...artifact, trustLevel: result.version.trustLevel })
       return result
     } catch (error) {
-      this.options.commands.auditRead(context, 'admin.disease-packs.install', { failed: true }, 'failed')
+      this.options.commands.auditRead(context, operation, { failed: true }, 'failed')
       throw error
     }
   }
