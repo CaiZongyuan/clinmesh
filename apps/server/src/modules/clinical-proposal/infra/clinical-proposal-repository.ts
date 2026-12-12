@@ -1,6 +1,7 @@
 import {
   changesetAgentDraftEntrySchema,
   changesetReturnSourceSchema,
+  changesetReturnHistorySchema,
   type ChangesetReturnSource,
   clinicalChangesetAttentionReasonSchema,
   clinicalChangesetClosedReasonSchema,
@@ -97,6 +98,7 @@ const clinicalChangesetGroupRowSchema = z.object({
   return_resolved_at: z.string().nullable(),
   downstream_reason: z.string().nullable(),
   return_source: z.string().transform(raw => changesetReturnSourceSchema.parse(JSON.parse(raw))).nullable(),
+  return_history: z.string().transform(raw => changesetReturnHistorySchema.parse(JSON.parse(raw))),
   return_resolution: clinicalChangesetReturnResolutionSchema.nullable(),
   created_at: z.string().min(1),
   updated_at: z.string().min(1),
@@ -173,6 +175,7 @@ const GROUP_SELECT_COLUMNS = `
   frozen_expected_versions_json, lease_version, reconciliation_state,
   superseded_by_group_id, receipt_json, error_json,
   return_source_json AS return_source,
+  return_history_json AS return_history,
   downstream_status, downstream_source, downstream_reason, return_resolution,
   downstream_status_seq, downstream_updated_at, return_resolved_by_group_id, return_resolved_at,
   created_at, updated_at
@@ -299,14 +302,17 @@ export class ClinicalProposalRepository {
     readonly source: 'internal-pharmacist-review' | 'internal-ward-nurse-verification' | 'internal-pharmacist-dispensing' | 'external-system'
     readonly reason: string | null
     readonly updatedAt: string
-  }): boolean {
+  }, resolvedHistory?: string): boolean {
     return this.#database.driver.prepare(`
       UPDATE clinical_changeset_group SET downstream_status = ?, downstream_status_seq = ?, downstream_source = ?,
         downstream_reason = ?, downstream_updated_at = ?, updated_at = ?,
+        return_history_json = CASE WHEN ? IS NULL THEN return_history_json
+          ELSE json_insert(return_history_json, '$[#]', json(?)) END,
         return_resolution = NULL, return_resolved_by_group_id = NULL, return_resolved_at = NULL
       WHERE workspace_id = ? AND epoch = ? AND changeset_id = ? AND group_id = ? AND status = 'committed'
         AND (downstream_status_seq IS NULL OR downstream_status_seq < ?)
     `).run(input.status, input.seq, input.source, input.reason, input.updatedAt, input.updatedAt,
+      resolvedHistory ?? null, resolvedHistory ?? null,
       scope.workspaceId, scope.epoch, group.changeset_id, group.group_id, input.seq).changes === 1
   }
 
@@ -338,7 +344,11 @@ export class ClinicalProposalRepository {
   #resolveReturnsForCommittedReplacement(scope: ClinicalProposalScope, changesetId: string, groupId: string, now: string): void {
     const replacement = this.findGroupById(scope, changesetId, groupId)!
     if (!replacement.return_source) return
-    const original = this.requireReturnSource(scope, changesetId, replacement.return_source)
+    const original = this.findPendingReturnSource(scope, changesetId, replacement.return_source)
+    if (!original) {
+      if (replacement.reconciliation_state === 'confirmed-applied') return
+      throw new ClinicalProposalError('CHANGESET_GROUP_MISMATCH', '重签来源已失效，请刷新后重新选择退回组', 409)
+    }
     if (!this.resolveDownstreamReturn(scope, original, groupId, now)) {
       throw new ClinicalProposalError('CHANGESET_REV_CONFLICT', '重签来源状态已变化', 409)
     }
@@ -1053,6 +1063,7 @@ export class ClinicalProposalRepository {
       readonly groupId: string
       readonly leaseVersion: number
       readonly errorJson: string
+      readonly receiptJson?: string | undefined
       readonly updatedAt: string
     },
   ): boolean {
@@ -1060,6 +1071,7 @@ export class ClinicalProposalRepository {
       UPDATE clinical_changeset_group
       SET status = 'ambiguous',
           reconciliation_state = 'frozen',
+          receipt_json = ?,
           error_json = ?,
           updated_at = ?
       WHERE workspace_id = ? AND epoch = ? AND changeset_id = ? AND group_id = ?
@@ -1067,6 +1079,7 @@ export class ClinicalProposalRepository {
         AND execution_binding = 'external-write-port'
         AND lease_version = ?
     `).run(
+      input.receiptJson ?? null,
       input.errorJson,
       input.updatedAt,
       scope.workspaceId,

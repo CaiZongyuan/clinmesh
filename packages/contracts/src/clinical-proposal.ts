@@ -816,6 +816,17 @@ export const clinicalDirectiveReceiptViewSchema = z.object({
 }).strict()
 export type ClinicalDirectiveReceiptView = z.infer<typeof clinicalDirectiveReceiptViewSchema>
 
+export const changesetReturnHistorySchema = z.array(z.object({
+  downstreamStatus: z.enum(['returned', 'cancelled']),
+  downstreamStatusSeq: z.number().int().nonnegative(),
+  downstreamSource: clinicalChangesetDownstreamSourceSchema,
+  downstreamReason: z.string().min(1),
+  downstreamUpdatedAt: z.iso.datetime({ offset: true }),
+  returnResolution: clinicalChangesetReturnResolutionSchema,
+  returnResolvedByGroupId: z.string().min(1).nullable(),
+  returnResolvedAt: z.iso.datetime({ offset: true }),
+}).strict())
+
 export const clinicalChangesetGroupViewSchema = z.object({
   groupId: z.string().min(1),
   groupKind: clinicalChangesetGroupKindSchema,
@@ -840,6 +851,7 @@ export const clinicalChangesetGroupViewSchema = z.object({
   downstreamSource: clinicalChangesetDownstreamSourceSchema.nullable(),
   downstreamReason: z.string().nullable(),
   returnSource: changesetReturnSourceSchema.optional(),
+  returnHistory: changesetReturnHistorySchema.optional(),
   downstreamStatusSeq: z.number().int().nonnegative().nullable().optional(),
   downstreamUpdatedAt: z.iso.datetime({ offset: true }).nullable().optional(),
   returnResolvedByGroupId: z.string().min(1).nullable().optional(),

@@ -101,7 +101,7 @@ it('医院推送经内核入站更新组，乱序不回退，坏报文进入死�
   expect(await s.ingest(broken)).toMatchObject({ outcome: 'dead-lettered' })
 })
 
-it.each(['并发放弃', '冻结后来源失效'])('重签拒绝跨就诊、重复创建及已处理的来源：%s', async race => {
+it.each(['并发放弃', '冻结后来源失效', '在途来源失效'])('重签拒绝跨就诊、重复创建及已处理的来源：%s', async race => {
   const s = await setup()
   await s.ingest(s.adapter.returnSubmission(s.group.executionIdempotencyKey!, { returnReason: '核对处方', returnedBy: '药房', stateSequence: 2 }).envelope)
   const current = await s.read()
@@ -117,6 +117,39 @@ it.each(['并发放弃', '冻结后来源失效'])('重签拒绝跨就诊、重�
   expect((await edit(source)).status).toBe(409)
   const input = { ...subject, expectedRev: draft.rev, selectedGroupIds: draft.groups.filter(g => g.status === 'draft').map(g => g.groupId) }
   const preview = previewClinicalChangesetSignResponseSchema.parse(await (await s.post(s.doctor, '/api/his/v1/clinical-changesets/actions/preview-sign', { input })).json())
+  if (race === '在途来源失效') {
+    const send = s.adapter.submitCommand.bind(s.adapter)
+    let receiptId = ''
+    const submit = vi.spyOn(s.adapter, 'submitCommand').mockImplementationOnce(async command => {
+      const result = await send(command)
+      if (result.status === 'submitted') receiptId = result.externalReceiptId
+      const newer = s.adapter.returnSubmission(s.group.executionIdempotencyKey!, { returnReason: '再次退回', returnedBy: '药房', stateSequence: 3 })
+      expect(await s.ingest(newer.envelope)).toMatchObject({ outcome: 'accepted' })
+      return result
+    })
+    const response = await s.post(s.doctor, '/api/his/v1/clinical-changesets/actions/sign', { input: { ...input, expectedRev: preview.rev, previewDigest: preview.payloadDigest } })
+    expect(receiptId).not.toBe('')
+    expect(response.status, await response.clone().text()).toBe(200)
+    const signed = signClinicalChangesetResponseSchema.parse(await response.json()).data
+    const key = submit.mock.calls[0]![0].idempotencyKey
+    expect(signed.groups[0]).toMatchObject({ status: 'ambiguous', reconciliationState: 'frozen', executionIdempotencyKey: key, receipt: { externalReceiptId: receiptId } })
+    const groupId = input.selectedGroupIds[0]!
+    const frozen = (await s.read()).groups.find(g => g.groupId === groupId)
+    expect(frozen).toMatchObject({ status: 'ambiguous', executionIdempotencyKey: key, error: { reason: 'stale-return-source' } })
+    const recover = (action: string, reconciliationVerdict?: string) => s.post(s.doctor, '/api/his/v1/clinical-changesets/actions/recover', { input: {
+      ...subject, groupId, expectedGroupStatus: 'ambiguous', action, reconciliationVerdict, reason: '核实医院回执',
+    } })
+    expect((await recover('retry-original-key')).status).toBe(409)
+    expect((await recover('reconcile-verdict', 'confirmed-not-applied')).status).toBe(409)
+    const applied = await recover('reconcile-verdict', 'confirmed-applied')
+    expect(applied.status, await applied.clone().text()).toBe(200)
+    expect(await applied.json()).toMatchObject({ data: { group: { status: 'committed', receipt: { externalReceiptId: receiptId, idempotencyKey: key } } } })
+    const after = await s.read()
+    expect(after.groups.find(g => g.groupId === source.groupId)).toMatchObject({ downstreamStatusSeq: 3, returnResolution: null, downstreamReason: '再次退回' })
+    expect(after.attentionReason).toBe('downstream-returned')
+    expect(submit).toHaveBeenCalledTimes(1)
+    return
+  }
   if (race === '冻结后来源失效') {
     const submit = vi.spyOn(s.adapter, 'submitCommand')
     const proposal = s.runtime.moduleHost.ports.resolve(CLINICAL_PROPOSAL_PORT)
@@ -256,6 +289,10 @@ it.each(['abandoned', 'resubmitted'] as const)('已处理退回仍接受较新�
   }
   expect(await s.ingest(accepted.envelope)).toMatchObject({ outcome: resolution === 'abandoned' ? 'ignored-stale' : 'accepted' })
   expect((await s.read()).groups.find(group => group.groupId === s.group.groupId)).toMatchObject({ downstreamStatus: 'accepted', downstreamStatusSeq: 3, returnResolution: null })
+  expect((await s.read()).groups.find(g => g.groupId === s.group.groupId)).toMatchObject({ returnHistory: [{
+    downstreamStatusSeq: 2, downstreamStatus: 'returned', downstreamReason: '医院审方退回', returnResolution: resolution,
+    returnResolvedByGroupId: resolved.returnResolvedByGroupId, returnResolvedAt: resolved.returnResolvedAt,
+  }] })
   const history = z.array(z.object({ snapshot: z.string() })).parse(s.runtime.database.driver.prepare(`
     SELECT json_extract(d.value, '$.valueString') AS snapshot FROM fhir_resource r
     JOIN json_each(r.content_json, '$.entity') e JOIN json_each(e.value, '$.detail') d

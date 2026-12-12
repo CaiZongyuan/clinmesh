@@ -785,7 +785,7 @@ const operationCliMetadataList = [
     },
     risk: 'read',
     roles: ['outpatient-doctor', 'inpatient-doctor'],
-    summary: '读取指定门诊或住院主体的未关闭待签批变更（含医生内容层、锁定字段集合与智能体草稿层）',
+    summary: '读取指定门诊或住院主体的未关闭待签批变更（含医生内容层、锁定字段集合、智能体草稿层和已归档退回记录 returnHistory）',
     version: 1,
   },
   {
@@ -883,7 +883,7 @@ const operationCliMetadataList = [
     },
     risk: 'high-risk-write',
     roles: ['outpatient-doctor', 'inpatient-doctor'],
-    summary: '医生按组状态并发校验恢复待签批变更异常组：内部失败组支持原键重试、就地回到草稿、放弃与同事接手，接手保留重签来源且仅在最终承接组实际提交时解决原下游退回；外部对账冻结组禁止重试、放弃或接手（409 CHANGESET_GROUP_RECONCILIATION_FROZEN），仅可经人工核实登记对账结论（confirmed-applied 或 confirmed-not-applied）离开冻结；外部失败组仅允许递增租约版本的原键重试或放弃；已提交且被下游退回或取消的组可用 discard 放弃，记录 abandoned 而保持 committed 历史',
+    summary: '医生按组状态并发校验恢复待签批变更异常组：内部失败组支持原键重试、就地回到草稿、放弃与同事接手，接手保留重签来源且仅在最终承接组实际提交时解决原下游退回；外部对账冻结组禁止重试、放弃或接手（409 CHANGESET_GROUP_RECONCILIATION_FROZEN），仅可经人工核实登记对账结论（confirmed-applied 或 confirmed-not-applied）离开冻结；重签在途来源失效且医院已受理时仅允许按原回执 confirmed-applied，不解除新退回；外部失败组仅允许递增租约版本的原键重试或放弃；已提交且被下游退回或取消的组可用 discard 放弃，记录 abandoned 而保持 committed 历史',
     version: 2,
   },
   {

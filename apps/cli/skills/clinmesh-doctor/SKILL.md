@@ -60,7 +60,7 @@ clinmesh reference laboratory search --query 血红蛋白 --page 1 --page-size 2
 
 ## 下游退回处理
 
-`clinical-changeset.read` 返回原签批组的 `downstreamStatus`、`downstreamStatusSeq`、`downstreamSource`、`downstreamReason` 与 `returnResolution`。未处理的 `returned` 或 `cancelled` 使变更进入 `attention-required / downstream-returned`，阻止完诊；仍可编辑与签批。存在失败或冻结组时先恢复异常组。医院推送和按原幂等键查询的状态只按序号前进。
+`clinical-changeset.read` 返回原签批组的 `downstreamStatus`、`downstreamStatusSeq`、`downstreamSource`、`downstreamReason` 与 `returnResolution`。未处理的 `returned` 或 `cancelled` 使变更进入 `attention-required / downstream-returned`，阻止完诊；仍可编辑与签批。存在失败或冻结组时先恢复异常组。医院推送和按原幂等键查询的状态只按序号前进。较新状态覆盖前的已处理记录见原组 `returnHistory`，只供回看。重签在途来源失效且医院已受理时保留原键和回执并冻结，医生核实原回执后仅可登记 `confirmed-applied`，不能重发或解除新退回。
 
 医生在原位选择“修改后重签”，将内容复制到新组并用原编辑器核对后签批；原组保持 `committed`，在替代组实际提交的同一事务内记录 `return_resolution=resubmitted` 与新组引用。冻结、排队、失败和结果不明均不解除原退回，恢复确认提交后再关联。医生仅在新组的 patch 中传入从读取结果取得的 `returnSource`（变更编号、原组编号与下游状态序号），后续编辑不重复传。类型、检查类别与医嘱动作须相同；位置和组编号不代表关联。来源失效或已有草稿冲突返回 409 `CHANGESET_GROUP_MISMATCH`，刷新后先处理现有草稿。失败组接手时复制 `returnSource`，最终承接组提交后原退回指向该承接组。签批生成新执行幂等键。
 

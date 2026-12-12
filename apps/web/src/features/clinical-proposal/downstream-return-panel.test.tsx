@@ -34,13 +34,33 @@ it('已丢弃的复制稿保留历史，医生可以再次创建新的重签稿'
 
 it('只展开待办，已解决记录折叠，零待办不显示警示', () => {
   const resolved = { ...returned, groupId: 'done', returnResolution: 'abandoned' as const, downstreamReason: '已核实' }
-  const { rerender } = render(<DownstreamReturnPanel groups={[returned, resolved]} locale="zh-CN" />)
+  const { container, rerender } = render(<DownstreamReturnPanel groups={[returned, resolved]} locale="zh-CN" />)
+  const warnings = () => container.querySelectorAll('[data-downstream-returns] [data-variant="warning"]')
+  expect(warnings()).toHaveLength(1)
+  expect(warnings()[0]?.closest('section')?.dataset.returnedGroupId).toBe(returned.groupId)
   expect(screen.getByText('请核对疗程').closest('details')).toBeNull()
   expect(screen.getByText('已核实').closest('details')?.open).toBe(false)
   rerender(<DownstreamReturnPanel groups={[resolved]} locale="zh-CN" />)
   expect(screen.queryByRole('status')).toBeNull()
+  expect(warnings()).toHaveLength(0)
   fireEvent.click(screen.getByText(/退回历史/))
   expect(screen.getByText('已放弃').closest('details')?.open).toBe(true)
+})
+
+it('后续受理仍可展开历史，再次退回只警示新序号，按原组与序号去重', () => {
+  const record = { downstreamStatus: 'returned' as const, downstreamStatusSeq: 2, downstreamReason: '旧审方理由', downstreamSource: 'external-system' as const,
+    downstreamUpdatedAt: returned.updatedAt, returnResolvedAt: returned.updatedAt, returnResolution: 'resubmitted' as const, returnResolvedByGroupId: 'replacement' }
+  const accepted = { ...returned, downstreamStatus: 'accepted' as const, downstreamStatusSeq: 3, returnHistory: [record, record] }
+  const { container, rerender } = render(<DownstreamReturnPanel groups={[accepted]} locale="zh-CN" />)
+  expect(screen.getByText('退回历史 (1)')).toBeTruthy()
+  expect(container.querySelectorAll('[data-variant="warning"]')).toHaveLength(0)
+  const next = { ...accepted, downstreamStatus: 'cancelled' as const, downstreamStatusSeq: 4, downstreamReason: '最新理由' }
+  rerender(<DownstreamReturnPanel groups={[next, { ...accepted, groupId: 'another' }]} locale="zh-CN" />)
+  expect(screen.getByText('最新理由').closest('details')).toBeNull()
+  expect(container.querySelectorAll('[data-variant="warning"]')).toHaveLength(1)
+  fireEvent.click(screen.getByText('退回历史 (2)'))
+  expect(screen.getAllByText('旧审方理由')).toHaveLength(2)
+  expect(screen.getAllByText('已重新签批')).toHaveLength(2)
 })
 
 it('已完诊仍显示迟到退回，已处理或只读时不提供写入口', () => {

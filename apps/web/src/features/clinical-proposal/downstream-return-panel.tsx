@@ -24,6 +24,11 @@ function resubmissionEdit(group: ClinicalChangesetGroupView, groups: readonly Cl
   }
 }
 
+function isLinkedDraft(draft: ClinicalChangesetGroupView, original: ClinicalChangesetGroupView) {
+  return draft.returnSource?.groupId === original.groupId
+    && draft.returnSource.downstreamStatusSeq === original.downstreamStatusSeq
+}
+
 export function DownstreamReturnPanel({ groups, changesetId, locale, readOnly = false, disabled = false, onResubmit, onAbandon }: {
   readonly changesetId?: string | undefined
   readonly groups: readonly ClinicalChangesetGroupView[]
@@ -36,7 +41,14 @@ export function DownstreamReturnPanel({ groups, changesetId, locale, readOnly = 
   const [pending, setPending] = useState(false), [error, setError] = useState('')
   const zh = locale === 'zh-CN'
   const [selectedId, setSelectedId] = useState<string>()
-  const returned = groups.filter(group => group.downstreamStatus === 'returned' || group.downstreamStatus === 'cancelled')
+  const returned = groups.flatMap(group => {
+    const records = new Map<number | null | undefined, ClinicalChangesetGroupView>()
+    for (const record of group.returnHistory ?? []) records.set(record.downstreamStatusSeq, { ...group, ...record })
+    if (group.downstreamStatus === 'returned' || group.downstreamStatus === 'cancelled') {
+      records.set(group.downstreamStatusSeq, group)
+    }
+    return [...records.values()]
+  })
   if (returned.length === 0) return null
   const run = async (action: () => Promise<unknown>) => {
     setPending(true); setError('')
@@ -47,7 +59,7 @@ export function DownstreamReturnPanel({ groups, changesetId, locale, readOnly = 
   const history = returned.filter(group => group.returnResolution)
   const existingDraft = (group: ClinicalChangesetGroupView) => groups.find(draft => draft.status === 'draft' && (
     group.groupKind === 'inpatient-order'
-      ? draft.returnSource?.groupId === group.groupId && draft.returnSource.downstreamStatusSeq === group.downstreamStatusSeq
+      ? isLinkedDraft(draft, group)
       : changesetGroupSlotKey(draft.groupKind, draft.investigationKind) === changesetGroupSlotKey(group.groupKind, group.investigationKind)
   ))
   const showDraft = (draft: ClinicalChangesetGroupView) => {
@@ -58,8 +70,8 @@ export function DownstreamReturnPanel({ groups, changesetId, locale, readOnly = 
   }
   const renderGroup = (group: ClinicalChangesetGroupView) => {
     const draft = !readOnly && !group.returnResolution ? existingDraft(group) : undefined
-    const linked = draft?.returnSource?.groupId === group.groupId && draft.returnSource.downstreamStatusSeq === group.downstreamStatusSeq
-    return <section key={group.groupId} data-returned-group-id={group.groupId} className={group.returnResolution || readOnly ? 'border-t py-2 text-sm' : 'rounded-md border border-warning/40 bg-warning/5 p-3 text-sm'}>
+    const linked = draft && isLinkedDraft(draft, group)
+    return <section key={`${group.groupId}:${group.downstreamStatusSeq}`} data-returned-group-id={group.groupId} data-returned-seq={group.downstreamStatusSeq} className={group.returnResolution || readOnly ? 'border-t py-2 text-sm' : 'rounded-md border border-warning/40 bg-warning/5 p-3 text-sm'}>
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-medium">{formatChangesetGroupLabel(group.groupKind, group.investigationKind, locale)}</span>
         <Badge variant={group.returnResolution || readOnly ? 'outline' : 'warning'}>{group.downstreamStatus === 'cancelled' ? (zh ? '下游已取消' : 'Cancelled downstream') : (zh ? '已退回' : 'Returned')}</Badge>
