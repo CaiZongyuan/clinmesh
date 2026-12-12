@@ -259,6 +259,20 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
     try { recognition.start() } catch (failure) { teardown(); setError(formatVoiceErrorMessage(failure, zh)) }
   }, [finishLocally, submit, teardown, updatePending, zh])
 
+  const stopCapture = useCallback((type: 'commit' | 'stop') => {
+    if (!modeRef.current || stopping.current) return
+    stopping.current = true
+    opening.current?.abort()
+    pcmRef.current?.stop(); pcmRef.current = null
+    setLevel(0); setStatus('committing')
+    timerRef.current = setTimeout(finishLocally, wsRef.current ? 6_000 : 1_500)
+    try {
+      if (wsRef.current?.readyState === WebSocket.OPEN) wsRef.current.send(JSON.stringify({ type }))
+      else if (recognitionRef.current) recognitionRef.current.stop()
+      else finishLocally()
+    } catch { finishLocally() }
+  }, [finishLocally])
+
   const startServer = useCallback((mode: VoiceCaptureMode, ambient?: AmbientBinding) => {
     const token = generation.current
     const settings = readVoiceSettings()
@@ -300,14 +314,7 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
         if (token !== generation.current || stopping.current || latest.current.policyDisabled) { handle.stop(); return }
         pcmRef.current = handle
         if (!ambient && mode === 'continuous' && microphone?.owner === owner.current) {
-          // Only the microphone moves. Already-sent speech still belongs to the original socket.
-          microphone.yieldInput = () => {
-            controller.abort()
-            handle.stop()
-            pcmRef.current = null
-            setLevel(0)
-            setStatus('committing')
-          }
+          microphone.yieldInput = () => stopCapture('stop')
         }
         if (ambient) restartMic.current = revision => {
           if (ws.readyState !== WebSocket.OPEN || !pcmRef.current || token !== generation.current) return
@@ -370,7 +377,7 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
       setError(zh ? '语音识别连接中断，请检查网络或服务配置。' : 'Voice recognition connection failed.')
     }
     ws.onclose = () => { if (token === generation.current) finishLocally() }
-  }, [finishLocally, startBrowser, submit, teardown, updatePending, zh])
+  }, [finishLocally, startBrowser, stopCapture, submit, teardown, updatePending, zh])
 
   const start = useCallback(async (mode: VoiceCaptureMode, binding?: AmbientBinding) => {
     if (openingMicrophone) return
@@ -400,19 +407,6 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
     teardown()
     if (reason) setNotice(reason)
   }, [teardown])
-  const stopCapture = useCallback((type: 'commit' | 'stop') => {
-    if (!modeRef.current || stopping.current) return
-    stopping.current = true
-    opening.current?.abort()
-    pcmRef.current?.stop(); pcmRef.current = null
-    setLevel(0); setStatus('committing')
-    timerRef.current = setTimeout(finishLocally, wsRef.current ? 6_000 : 1_500)
-    try {
-      if (wsRef.current?.readyState === WebSocket.OPEN) wsRef.current.send(JSON.stringify({ type }))
-      else if (recognitionRef.current) recognitionRef.current.stop()
-      else finishLocally()
-    } catch { finishLocally() }
-  }, [finishLocally])
   const commitHold = useCallback(() => {
     if (modeRef.current !== 'hold') return
     if (Date.now() - startedAt.current < HOLD_MIN_DURATION_MS) {
