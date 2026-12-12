@@ -717,9 +717,11 @@ export function computePreviewPayloadDigest(
     readonly executionBinding?: ClinicalChangesetExecutionBinding | null | undefined
     readonly payloadSha256: string
   }>,
+  expectedVersions: Readonly<Record<string, string>>,
 ): string {
   return createHash('sha256').update(canonicalJsonStringify({
     rev,
+    expectedVersions,
     groups: sortedGroups.map(group => ({
       groupId: group.groupId,
       groupKind: group.groupKind,
