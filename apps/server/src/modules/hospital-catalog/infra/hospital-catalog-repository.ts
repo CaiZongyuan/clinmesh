@@ -1044,6 +1044,10 @@ export class HospitalCatalogRepository {
     }
   }
 
+  hasDepartmentCode(workspaceId: string, epoch: string, code: string): boolean {
+    return this.#database.driver.prepare("SELECT 1 FROM outpatient_catalog WHERE workspace_id = ? AND epoch = ? AND kind = 'department' AND code = ?").get(workspaceId, epoch, code) !== undefined
+  }
+
   findOutpatientDepartmentCode(
     workspaceId: string,
     epoch: string,

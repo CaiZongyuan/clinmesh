@@ -14,11 +14,15 @@ import {
 import { extractArchitectureProjection } from '../../../scripts/extractors/extract-architecture.ts'
 import { extractDecisionsProjection } from '../../../scripts/extractors/extract-decisions.ts'
 import {
+  buildEntityHubGraph,
+  compactEntityHub,
   extractEntityHubProjection,
   type HubEntityKind,
+  type HubEntityRecord,
 } from '../../../scripts/extractors/extract-entities.ts'
 import { extractGlossariesProjection } from '../../../scripts/extractors/extract-glossaries.ts'
 import { extractOperationsProjection } from '../../../scripts/extractors/extract-operations.ts'
+import { decodeEntityHub } from '../../lib/entity-hub.ts'
 import type { PortalBuildMeta } from '../source-link.tsx'
 
 const MockRouterContext = createContext<boolean>(false)
@@ -77,7 +81,7 @@ const entityHubInput = {
   decisions: decisionsProjection,
 } as const
 
-const entityHubProjection = extractEntityHubProjection(entityHubInput)
+const entityHubProjection = buildEntityHubGraph(entityHubInput)
 const viewIds = new Set([
   ...entityHubProjection.featuredHubIds,
   'term:encounter',
@@ -92,12 +96,12 @@ const countsByKind = { ...entityHubProjection.stats.countsByKind }
 for (const kind of Object.keys(countsByKind) as HubEntityKind[]) {
   countsByKind[kind] = viewEntities.filter(entity => entity.kind === kind).length
 }
-const viewProjection: typeof entityHubProjection = {
+const viewProjection = compactEntityHub({
   entities: viewEntities,
   relations: viewRelations,
   featuredHubIds: entityHubProjection.featuredHubIds,
   stats: { totalEntities: viewEntities.length, totalRelations: viewRelations.length, countsByKind },
-}
+})
 
 beforeAll(() => {
   if (typeof HTMLElement !== 'undefined') {
@@ -122,6 +126,17 @@ afterEach(() => {
 })
 
 describe('extractEntityHubProjection', () => {
+  it('restores every entity and ordered edge after a compact JSON round trip', () => {
+    const json = JSON.stringify(extractEntityHubProjection(entityHubInput))
+    expect(decodeEntityHub(JSON.parse(json))).toStrictEqual(entityHubProjection)
+  })
+
+  it('omits keywords already represented by the entity domain', () => {
+    for (const entity of entityHubProjection.entities) {
+      if (entity.domain !== undefined) expect(entity.keywords ?? [], entity.id).not.toContain(entity.domain)
+    }
+  })
+
   it('deterministically aggregates >= 500 entities across all 8 kinds with compact payload and zero leaks', () => {
     const first = extractEntityHubProjection(entityHubInput)
     const second = extractEntityHubProjection(entityHubInput)
@@ -172,7 +187,7 @@ describe('extractEntityHubProjection', () => {
     // All entity IDs unique and all relation endpoints resolve to real entities
     const entityIds = new Set(first.entities.map(e => e.id))
     expect(entityIds.size).toBe(first.entities.length)
-    for (const edge of first.relations) {
+    for (const edge of decodeEntityHub(first).relations) {
       expect(entityIds.has(edge.source), `dangling source: ${edge.source}`).toBe(true)
       expect(entityIds.has(edge.target), `dangling target: ${edge.target}`).toBe(true)
       expect(edge.source).not.toBe(edge.target)
@@ -216,6 +231,17 @@ describe('extractEntityHubProjection', () => {
 })
 
 describe('EntityHubView', () => {
+  it('finds domain metadata after redundant domain keywords are omitted', async () => {
+    const user = userEvent.setup()
+    const entity: HubEntityRecord = { id: 'adr:domain-probe', kind: 'adr', title: '独立域索引', summary: '按实体域检索', badges: [],
+      domain: 'architecture', portalRoute: '/architecture/decisions/' }
+    render(<MemoryRouter><EntityHubView meta={TEST_META} data={{ entities: [entity], relations: [], featuredHubIds: [entity.id],
+      stats: { totalEntities: 1, totalRelations: 0, countsByKind: { object: 0, term: 0, action: 0, rule: 0, operation: 0, module: 0, adr: 1, doc: 0 } },
+    }} /></MemoryRouter>)
+    await user.type(screen.getByLabelText('筛选索引树实体'), 'architecture')
+    expect(within(screen.getByRole('tree', { name: '按层级组织的统一实体目录树' })).getByText(entity.title)).toBeTruthy()
+  })
+
   it('renders PortalShell, default core entity, outlink/backlink navigation with Breadcrumb history, and sidebar filtering', async () => {
     const user = userEvent.setup()
     render(

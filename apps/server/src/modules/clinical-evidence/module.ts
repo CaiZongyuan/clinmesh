@@ -1,4 +1,5 @@
 import { dirname, join } from 'node:path'
+import { DiseasePackEnablementRepository } from './infra/disease-pack-enablement-repository.ts'
 import { DiseasePackInstallService } from './application/disease-pack-install-service.ts'
 import type { DiseasePackTrustStore } from './infra/disease-pack-trust.ts'
 import { createHash } from 'node:crypto'
@@ -38,7 +39,6 @@ import {
 import { ClinicalFindingLinkService } from './application/clinical-finding-link-service.ts'
 import {
   DiseasePackExamService,
-  type DiseasePackExamReadPort,
   type EphemeralExamHarnessFactory,
 } from './application/disease-pack-exam-service.ts'
 import {
@@ -255,7 +255,7 @@ export function createClinicalEvidenceModule(
       : [...CLINICAL_EVIDENCE_MODULE_METADATA.providesPorts, CLINICAL_REPORTED_FACTS_PORT],
     register(context) {
       const identity = context.ports.resolve(IDENTITY_PORT)
-      context.ports.resolve(HOSPITAL_CATALOG_PORT)
+      const hospitalCatalog = context.ports.resolve(HOSPITAL_CATALOG_PORT)
 
       let clinicalEvidence: ClinicalEvidencePort
       let selfAssembledService: ClinicalEvidenceService | undefined
@@ -278,6 +278,7 @@ export function createClinicalEvidenceModule(
         const auditQuery = new AuditQuery(database)
         const evidenceRepo = new ClinicalEvidenceRepository(database)
         const packVersions = new DiseasePackVersionRepository(database)
+        const enablements = new DiseasePackEnablementRepository(database)
         const catalogRepo = context.ports.tryResolve(HOSPITAL_CATALOG_REPOSITORY_PORT) as HospitalCatalogRepository | undefined
         const conceptMappings = context.ports.tryResolve(CONCEPT_MAPPING_PORT)
         conceptMappingsRef = conceptMappings
@@ -432,15 +433,6 @@ export function createClinicalEvidenceModule(
           },
         }
 
-        const diseasePackExamReadPort: DiseasePackExamReadPort = {
-          listActivePersistedPackActivations() {
-            if (!evidenceRepo.hasDiseasePackRegistryActivationTable()) return []
-            const scopes = workspaces.listActiveScenarioRunScopes()
-            return scopes.flatMap(scope => evidenceRepo.listDiseasePackRegistryActivationsByScope(scope))
-              .toSorted((left, right) => left.pack_id.localeCompare(right.pack_id))
-          },
-        }
-
         const knowledgePipelineReadPort: KnowledgePipelineReadPort = {
           findInpatientAdmissionPatientId(scope, admissionId) {
             return inpatientResolverRef?.resolveInpatientSubject(scope, admissionId)?.patientId
@@ -492,7 +484,19 @@ export function createClinicalEvidenceModule(
           ...(options.hospitalOverlays ?? []),
           ...(mergedPrivateOps?.hospitalOverlays ?? []),
         ]
-        const diseasePacks = new DiseasePackRuntimeService({
+        const diseasePacks: DiseasePackRuntimeService = new DiseasePackRuntimeService({
+          listEnabledEffectivePacks: (scope, range) => enablements.selected(scope.workspaceId, range)
+            .filter(row => diseasePacks.registry.startupDemotionReasons(row.packId, row.packVersion) === undefined)
+            .map(row => ({ ...diseasePacks.registry.getEffective(row.packId, row.packVersion), effectiveStatus: 'active' as const })),
+          resolveDepartmentCode: (scope, departmentId, wardId) => {
+            if (wardId === undefined) {
+              const code = catalogRepo?.findOutpatientDepartmentCode(scope.workspaceId, scope.epoch, departmentId)
+              if (code !== undefined) return code
+            }
+            const organization = hospitalCatalog.getEpochBoundPack(scope.workspaceId, scope.epoch)?.organization
+            return wardId === undefined ? organization?.departments.find(department => department.id === departmentId)?.code
+              : organization?.wards.find(ward => ward.id === wardId)?.department
+          },
           commands,
           ...(conceptMappings === undefined ? {} : { conceptMappings }),
           database,
@@ -545,7 +549,6 @@ export function createClinicalEvidenceModule(
           diseasePacks,
           now,
           ...(options.diseasePackDirRoot === undefined ? {} : { packDirRoot: options.diseasePackDirRoot }),
-          readPort: diseasePackExamReadPort,
           ...(referenceData === undefined ? {} : { referenceData }),
           tokenSecret: options.tokenSecret,
         })
@@ -553,14 +556,21 @@ export function createClinicalEvidenceModule(
           database, commands, registry: diseasePacks.registry, exam: options.artifactExam ?? diseasePackExam,
           artifactRoot: options.diseasePackArtifactRoot ?? join(dirname(database.databasePath), 'disease-pack-artifacts'),
           referenceData, trustStore: options.diseasePackTrustStore, now, guidelines: options.guidelines,
+          onEnablementChanged: () => diseasePacks.registry.notifyEnablementChanged(),
+          validateDepartment: (scope, code) => {
+            const organization = hospitalCatalog.getEpochBoundPack(scope.workspaceId, scope.epoch)?.organization
+            return catalogRepo?.hasDepartmentCode(scope.workspaceId, scope.epoch, code) === true
+              || organization?.departments.some(department => department.code === code) === true || organization?.wards.some(ward => ward.department === code) === true
+          },
         })
         packInstall.restore()
-        conceptMappings?.registerStandardDiagnosisConceptChecker?.(code => (
-          diseasePacks.registry.listEffective().some(entry => (
+        conceptMappings?.registerStandardDiagnosisConceptChecker?.((code, scope, subject) => {
+          const registry = subject === undefined ? diseasePacks.registryForContext(scope) : diseasePacks.registryForSubject(scope, subject)
+          return registry.listEffective().some(entry => (
             (entry.pack.conceptVocabulary?.nodes.some(node => node.domain === 'diagnosis' && node.code === code) ?? false)
             || (entry.hospitalOverlay?.conceptVocabulary?.nodes.some(node => node.domain === 'diagnosis' && node.code === code) ?? false)
           ))
-        ))
+        })
         const knowledgeSemantics = new KnowledgeSemanticService({
           commands,
           ...(conceptMappings === undefined ? {} : { conceptMappings }),
@@ -586,8 +596,6 @@ export function createClinicalEvidenceModule(
             ? {}
             : { registeredReviewers: options.registeredClinicianReviewers }),
         })
-        diseasePackExam.restorePersistedActivations()
-
         selfAssembledService = new ClinicalEvidenceService({
           resolveAsOfForContext: scope => businessClock.tryNow(scope) ?? now().toISOString(),
           diseasePackExam,
@@ -674,7 +682,10 @@ export function createClinicalEvidenceModule(
             options.artifactExam !== undefined
             || (options.createExamHarness !== undefined && startContext.ports.has(DISEASE_PACK_EXAM_SCORER_PORT))
           )
-          if (hasInstallExam) await packInstall?.preinstallBuiltins()
+          if (hasInstallExam) {
+            await packInstall?.preinstallBuiltins()
+            await packInstall?.convertLegacyActivations()
+          }
           const shouldVerify = isInjectedClinicalEvidenceOptions(options)
             ? options.verifyStartupActivePacks === true
             : (options.verifyStartupActivePacks ?? (options.skipStartupExamVerification !== true))

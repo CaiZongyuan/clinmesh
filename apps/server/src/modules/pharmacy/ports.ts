@@ -303,6 +303,8 @@ export interface PharmacyActiveRuntimeSummary {
 
 export interface PharmacyDiseasePackRuntimePort {
   readonly registry: PharmacyDiseasePackRegistryPort
+  registryForSubject?(context: ActorContext, subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient' }): PharmacyDiseasePackRegistryPort
+  registryForContext?(context: ActorContext): PharmacyDiseasePackRegistryPort
   activeRuntimeSummaryForSubject(
     context: ActorContext,
     subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient'; readonly patientId: string },

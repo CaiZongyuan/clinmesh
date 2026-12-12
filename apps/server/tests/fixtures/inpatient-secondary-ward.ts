@@ -1,5 +1,8 @@
 import { z } from 'zod'
+import { cp, mkdtemp, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import type { createClinMeshRuntime } from '../../src/runtime.ts'
+import { epochPackScope, HOSPITAL_CATALOG_PORT, loadHospitalPackFromDir, resolveHospitalPackDir } from '../../src/modules/hospital-catalog/index.ts'
 
 /** 显式安排旧双病区环境；生产默认环境只包含一个住院科、一个病区。 */
 export async function addSecondaryInpatientWard(runtime: Awaited<ReturnType<typeof createClinMeshRuntime>>): Promise<void> {
@@ -48,5 +51,34 @@ export async function addSecondaryInpatientWard(runtime: Awaited<ReturnType<type
   } catch (error) {
     database.driver.exec('ROLLBACK')
     throw error
+  }
+  const catalog = runtime.moduleHost.ports.resolve(HOSPITAL_CATALOG_PORT)
+  const pack = catalog.getEpochBoundPack(context.workspaceId, context.epoch)
+  if (pack === undefined) throw new Error('旧双病区夹具需要当前 Epoch 医院配置')
+  if (!pack.organization.wards.some(ward => ward.id === 'ward-surgery')) {
+    const directory = await mkdtemp(join(runtime.dataGovernance.runtimeDataDir, 'legacy-hospital-'))
+    await cp(resolveHospitalPackDir(pack.packId), directory, { recursive: true })
+    await writeFile(join(directory, 'pack.json'), JSON.stringify({ ...pack.raw, version: `${pack.version}-legacy-${context.epoch}`,
+      organization: { ...pack.organization, wards: [...pack.organization.wards, {
+        id: 'ward-surgery', name: '外科病区', department: 'surgery',
+        organizationId: 'organization-inpatient-surgery', organizationName: '合成住院外科',
+        rooms: [{ id: 'room-surgery-101', bedNumbers: [1, 2, 3], bedPriceFen: 5000 }],
+      }] },
+    }))
+    const legacy = loadHospitalPackFromDir(directory)
+    catalog.registerCompiledPack(legacy)
+    runtime.dataGovernance.catalog.registerAsset({
+      schemaVersion: 'clinmesh.asset.v1', id: legacy.packId, version: legacy.version,
+      category: 'hospital', packKind: 'hospital-config-pack', title: '合成旧双病区配置',
+      classification: 'synthetic', origin: 'authored-synthetic',
+      source: { publisher: 'ClinMesh', sourceId: legacy.packId },
+      license: { id: 'CC0-1.0', redistribution: true },
+      storage: { format: 'clinmesh.hospital-pack.v1', uri: directory, sha256: legacy.contentHash },
+      createdAt: '2026-08-24T00:00:00.000Z',
+    })
+    runtime.dataGovernance.catalog.switchPack({
+      scope: epochPackScope(context.workspaceId, context.epoch), packKind: 'hospital-config-pack',
+      packId: legacy.packId, version: legacy.version, activatedBy: 'synthetic-legacy-fixture', notes: '仅安排原 Epoch 的历史病区配置',
+    })
   }
 }

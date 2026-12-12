@@ -682,10 +682,13 @@ export class ClinicalScoreService {
         ? (extractEncounterEndIso(rawEncounter) ?? (caseFacts.visitDate ? `${caseFacts.visitDate}T23:59:59.999+08:00` : now))
         : now
       const scores = this.outpatientSnapshot(context, caseId, referenceCutoffIso, encCompleted)
+      const registry = this.#diseasePacks?.registryForSubject?.(context, { id: caseId, kind: 'outpatient' }) ?? this.#diseasePacks?.registry
       const activeRuntime = this.#diseasePacks?.activeRuntimeSummaryForSubject(
         context,
         { id: caseId, kind: 'outpatient', patientId: caseFacts.patientId },
         referenceCutoffIso,
+        undefined,
+        registry?.listEffective(),
       )
       bundle = buildSynchronousTopicBundle({
         activeRuntime,
@@ -701,7 +704,7 @@ export class ClinicalScoreService {
         patientId: caseFacts.patientId,
         populationReferenceIso: encCompleted ? referenceCutoffIso : (caseFacts.visitDate ?? now),
         referenceCutoffIso,
-        registry: this.#diseasePacks?.registry,
+        registry,
         scores,
         topicId,
       })

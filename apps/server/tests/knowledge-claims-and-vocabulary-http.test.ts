@@ -36,6 +36,7 @@ import {
   preparePciPaymentDrgFixture,
   type PciPaymentDrgFixture,
 } from './fixtures/pci-payment-drg.ts'
+import { installAndEnableFixturePack, writeFixtureDiseasePack } from './fixtures/disease-pack-install.ts'
 
 const SYNTHETIC_PACK_DIR = resolve(import.meta.dirname, 'fixtures/disease-packs/synthetic-test-syndrome-pack')
 
@@ -115,22 +116,22 @@ describe('Concept Vocabulary & Knowledge Claims HTTP Contracts', () => {
       prepared.options.guidelineDatabasePath = guidelineDbPath
     }
 
-    prepared.options.diseasePackDirs = [SYNTHETIC_PACK_DIR]
+    prepared.options.diseasePackDirs = [SYNTHETIC_PACK_DIR,
+      ...await Promise.all((options.extraPacks ?? []).map(pack => writeFixtureDiseasePack(prepared.directory, pack)))]
     prepared.options.registeredClinicianReviewers = [{
       licenseVerified: true,
       nameZh: '合成测试审核人',
       reviewerId: 'reviewer-syn-cardio-01',
       specialty: 'cardiology',
     }]
-    if (options.extraPacks !== undefined) {
-      prepared.options.diseasePacks = options.extraPacks
-    }
     if (options.hospitalOverlays !== undefined) {
       prepared.options.hospitalOverlays = options.hospitalOverlays
     }
 
     const fixture = await createPciPaymentDrgFixture(prepared)
     cleanups.push(() => fixture.runtime.close())
+    const admin = await fixture.login('admin')
+    for (const directory of prepared.options.diseasePackDirs) await installAndEnableFixturePack(fixture.runtime, admin, directory)
     return { fixture, writer }
   }
 
@@ -312,7 +313,7 @@ describe('Concept Vocabulary & Knowledge Claims HTTP Contracts', () => {
         id: 'hs-troponin-pack',
         operators: [],
         packType: 'recognition',
-        platformVersionRange: '>=0.1.0 <2.0.0',
+        platformVersionRange: '>=0.0.0 <2.0.0',
         publisher: 'clinmesh-synthetic-test',
         referenceDataDependencies: [],
         signingKeyId: null,
@@ -589,7 +590,7 @@ describe('Concept Vocabulary & Knowledge Claims HTTP Contracts', () => {
         id: 'anchor-iso-pack',
         operators: [],
         packType: 'recognition',
-        platformVersionRange: '>=0.1.0 <2.0.0',
+        platformVersionRange: '>=0.0.0 <2.0.0',
         publisher: 'clinmesh-synthetic-test',
         referenceDataDependencies: [],
         signingKeyId: null,

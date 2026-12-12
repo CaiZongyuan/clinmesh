@@ -27,7 +27,8 @@ interface RegisteredRouteEntry {
 const KERNEL_WORLDS: readonly ModuleWorld[] = ['sandbox', 'live']
 
 const EXPECTED_CLINICAL_EVIDENCE_OPERATIONS = [
-  'admin.disease-packs.activate',
+  'admin.disease-packs.disable',
+      'admin.disease-packs.enable',
   'admin.disease-packs.exam.run',
   'admin.disease-packs.install',
   'admin.disease-packs.trusted-publishers.list',
@@ -134,8 +135,10 @@ describe('HIS operation route coverage', () => {
     ))
     const excludedRoutes = excludedHisRoutes.map(route => routeKey(route.method, route.path))
 
-    expect(operations).toHaveLength(306)
+    expect(operations).toHaveLength(307)
     expect(canonicalRoutes).toEqual(expect.arrayContaining([
+      'POST /api/his/v1/admin/disease-packs/:packId/enable',
+      'POST /api/his/v1/admin/disease-packs/:packId/disable',
       'POST /api/his/v1/prescriptions/:prescriptionId/actions/return',
       'POST /api/his/v1/inpatient/admissions/:admissionId/orders/return',
       'POST /api/his/v1/inpatient/admissions/:admissionId/executions/return',

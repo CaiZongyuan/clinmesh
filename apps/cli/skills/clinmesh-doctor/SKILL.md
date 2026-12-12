@@ -284,6 +284,7 @@ clinmesh doctor completed-cases get --case-id <case-id>
 ```bash
 clinmesh catalog order-set-templates list --scope outpatient
 clinmesh catalog disease-packs list
+clinmesh catalog disease-packs list --subject-kind outpatient --subject-id <case-id>
 clinmesh catalog concept-vocabulary get --as-of 2026-08-24
 clinmesh doctor case bedside-questionnaire get --case-id <case-id>
 clinmesh doctor case bedside-questionnaire record --input @bedside-questionnaire.json --idempotency-key <key>

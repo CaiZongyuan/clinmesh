@@ -1,3 +1,4 @@
+import { installAndEnableFixturePack } from './fixtures/disease-pack-install.ts'
 import { randomUUID } from 'node:crypto'
 import { copyFileSync, globSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -14,6 +15,7 @@ import {
 } from '@clinmesh/contracts/clinical-prompt-cards'
 import { conceptVocabularyCatalogResponseSchema } from '@clinmesh/contracts/concept-vocabulary'
 import {
+  adminDiseasePackEnablementResponseSchema,
   diseasePackCatalogListSchema,
   diseasePackRuntimeBundleSchema,
   diseasePackTaskFactsResponseSchema,
@@ -21,7 +23,6 @@ import {
   diseasePackToolAuthorizeResponseSchema,
 } from '@clinmesh/contracts/disease-pack'
 import {
-  diseasePackActivationGateResponseSchema,
   dsapExamRunResponseSchema,
 } from '@clinmesh/contracts/disease-pack-exam'
 import { apiErrorSchema } from '@clinmesh/contracts/his'
@@ -142,6 +143,7 @@ describe('W2-1 L2 clinical-evidence module extraction, cds prompt cards & zero t
       'clinical_finding_link',
       'clinical_reported_fact',
       'disease_pack_activation_override',
+      'disease_pack_enablement',
       'disease_pack_exit_state',
       'disease_pack_registry_activation',
       'disease_pack_stage_audit',
@@ -357,6 +359,7 @@ describe('W2-1 L2 clinical-evidence module extraction, cds prompt cards & zero t
 
     const app = new Hono()
     host.mountRoutes(app)
+    hospitalCatalog.bindEpochPack({ workspaceId: 'workspace-demo', epoch: 'epoch-1' })
 
     expect(host.bootedModules).not.toContain('case-simulation')
     expect(host.bootedModules).toContain('clinical-evidence')
@@ -458,6 +461,7 @@ describe('W2-1 L2 clinical-evidence module extraction, cds prompt cards & zero t
       return cookie
     }
     const adminCookie = await signIn('admin@demo.clinmesh.local')
+    await installAndEnableFixturePack({ app, identity }, adminCookie, SYNTHETIC_PACK_DIR)
     const doctorCookie = await signIn('doctor@demo.clinmesh.local')
     const inpatientDoctorCookie = await signIn('inpatient-doctor@demo.clinmesh.local')
 
@@ -950,23 +954,20 @@ describe('W2-1 L2 clinical-evidence module extraction, cds prompt cards & zero t
     expect(ipDismissRes.status, await ipDismissRes.clone().text()).toBe(200)
     expect(clinicalPromptDismissResponseSchema.parse(await ipDismissRes.json()).data.status).toBe('dismissed')
 
-    // ── E. Admin Exam Runner + Activation Gate (proving real DISEASE_PACK_EXAM_SCORER_PORT usage) ─
+    // ── E. Admin Exam Runner + Scoped Enablement (proving real DISEASE_PACK_EXAM_SCORER_PORT usage) ─
     // 1) Detaching DISEASE_PACK_EXAM_SCORER_PORT must fail closed with 503 EXAM_SCORER_UNAVAILABLE (never silent bypass)
     clinicalEvidence.attachExamScorer(undefined)
-    const activationRows = () => database.driver.prepare(`
-      SELECT activated_by_actor_id FROM disease_pack_registry_activation
+    const departmentCode = hospitalCatalog.getEpochBoundPack('workspace-demo', 'epoch-1')!.organization.departments[0]!.code
+    const enablementRows = () => database.driver.prepare(`
+      SELECT status, revision, enabled_by_actor_id FROM disease_pack_enablement
       WHERE workspace_id = 'workspace-demo' AND pack_id = 'coronary-cad'
-    `).all()
-    expect(activationRows()).toEqual([{ activated_by_actor_id: 'actor-system-background' }])
-    const rejectedActivation = await postJson(adminCookie, '/api/his/v1/admin/disease-packs/coronary-cad/activate', {
-      note: '考卷服务未连接时拒绝管理员启用',
-    })
-    expect(rejectedActivation.status).toBe(503)
-    expect(apiErrorSchema.parse(await rejectedActivation.json()).error.code).toBe('EXAM_SCORER_UNAVAILABLE')
-    expect(activationRows()).toEqual([{ activated_by_actor_id: 'actor-system-background' }])
+        AND scope_kind = 'department' AND scope_key = ?
+    `).all(departmentCode)
+    expect(enablementRows()).toEqual([])
     const detachedExamRes = await postJson(adminCookie, '/api/his/v1/admin/disease-packs/exam/run', { packId: 'coronary-cad' }, false)
     expect(detachedExamRes.status).toBe(503)
     expect(apiErrorSchema.parse(await detachedExamRes.json()).error.code).toBe('EXAM_SCORER_UNAVAILABLE')
+    expect(enablementRows()).toEqual([])
 
     // 2) Re-attach tracked wrapper over cds's registered DISEASE_PACK_EXAM_SCORER_PORT and prove real invocation
     let createEphemeralScorerCalls = 0
@@ -1000,13 +1001,16 @@ describe('W2-1 L2 clinical-evidence module extraction, cds prompt cards & zero t
     expect(createEphemeralScorerCalls).toBeGreaterThanOrEqual(1)
     expect(ephemeralOutpatientSnapshotCalls).toBeGreaterThanOrEqual(1)
 
-    const activateRes = await postJson(adminCookie, '/api/his/v1/admin/disease-packs/coronary-cad/activate', {
-      note: '无仿真环境下验证专病包激活门禁通过',
+    const enableRes = await postJson(adminCookie, '/api/his/v1/admin/disease-packs/coronary-cad/enable', {
+      scope: { kind: 'department', departmentCode }, packVersion: clinicalEvidence.diseasePacks.registry.getEffective('coronary-cad').pack.manifest.version,
+      expectedRevision: 0, note: '无仿真环境下验证已安装版本按科室启用并记录管理员署名',
     })
-    expect(activateRes.status, await activateRes.clone().text()).toBe(200)
-    expect(diseasePackActivationGateResponseSchema.parse(await activateRes.json()).activated).toBe(true)
+    expect(enableRes.status, await enableRes.clone().text()).toBe(200)
     const adminActor = (await identity.resolveSessionContext(new Headers({ cookie: adminCookie, ...practitionerRoleHeader(adminCookie) }))).actor
-    expect(activationRows()).toEqual([{ activated_by_actor_id: adminActor.actorId }])
+    expect(adminDiseasePackEnablementResponseSchema.parse(await enableRes.json()).enablement).toMatchObject({
+      scope: { kind: 'department', departmentCode }, status: 'enabled', revision: 1, enabledByActorId: adminActor.actorId,
+    })
+    expect(enablementRows()).toEqual([{ status: 'enabled', revision: 1, enabled_by_actor_id: adminActor.actorId }])
     expect(adminActor.actorId).not.toBe('actor-system-background')
 
     // ── F. ALL 5 Offline Knowledge Pipeline & Search routes ──────────────────

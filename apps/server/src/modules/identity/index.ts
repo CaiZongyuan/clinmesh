@@ -1,3 +1,4 @@
+export { hasHistoricalWorkspaceActor } from './infra/identity-repository.ts'
 export {
   assertOperationGatewayPolicy,
   computeOperationCatalogHash,

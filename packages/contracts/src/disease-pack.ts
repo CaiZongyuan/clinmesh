@@ -615,7 +615,39 @@ export const installedDiseasePackVersionSchema = z.strictObject({
 export type InstalledDiseasePackVersion = z.infer<typeof installedDiseasePackVersionSchema>
 export const adminDiseasePackInstallResponseSchema = z.strictObject({ installed: z.literal(true), version: installedDiseasePackVersionSchema })
 export const adminDiseasePackVersionsQuerySchema = z.strictObject({ packId: diseasePackSlugSchema.optional() })
-export const adminDiseasePackVersionsResponseSchema = z.strictObject({ items: z.array(installedDiseasePackVersionSchema) })
+export const diseasePackCatalogQuerySchema = z.strictObject({
+  subjectKind: z.enum(['outpatient', 'inpatient']).optional(),
+  subjectId: z.string().trim().min(1).optional(),
+}).refine(query => (query.subjectKind === undefined) === (query.subjectId === undefined), '主体类型与编号必须同时提供')
+
+export const diseasePackEnablementScopeSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('hospital') }),
+  z.strictObject({ kind: z.literal('department'), departmentCode: z.string().trim().min(1).max(128).refine(code => code !== '*') }),
+])
+export const diseasePackEnablementSchema = z.strictObject({
+  scope: diseasePackEnablementScopeSchema,
+  packId: diseasePackSlugSchema,
+  packVersion: z.string().min(1),
+  status: z.enum(['enabled', 'disabled']),
+  revision: z.number().int().positive(),
+  enabledByActorId: z.string().nullable(),
+  enabledAt: z.iso.datetime(),
+  disabledByActorId: z.string().nullable(),
+  disabledAt: z.iso.datetime().nullable(),
+  note: z.string().trim().min(1).max(500).nullable(),
+})
+export type DiseasePackEnablement = z.infer<typeof diseasePackEnablementSchema>
+const diseasePackEnablementBodySchema = z.strictObject({
+  scope: diseasePackEnablementScopeSchema,
+  expectedRevision: z.number().int().nonnegative(),
+  note: z.string().trim().min(1).max(500).optional(),
+})
+export const adminDiseasePackEnableBodySchema = diseasePackEnablementBodySchema.extend({ packVersion: z.string().min(1) })
+export const adminDiseasePackDisableBodySchema = diseasePackEnablementBodySchema
+export const adminDiseasePackEnableInputSchema = adminDiseasePackEnableBodySchema.extend({ packId: diseasePackSlugSchema })
+export const adminDiseasePackDisableInputSchema = adminDiseasePackDisableBodySchema.extend({ packId: diseasePackSlugSchema })
+export const adminDiseasePackEnablementResponseSchema = z.strictObject({ enablement: diseasePackEnablementSchema })
+export const adminDiseasePackVersionsResponseSchema = z.strictObject({ items: z.array(installedDiseasePackVersionSchema.extend({ enablements: z.array(diseasePackEnablementSchema).optional() })) })
 
 export const diseasePackStageSchema = z.object({
   entryCondition: diseasePackTriggerNodeSchema,

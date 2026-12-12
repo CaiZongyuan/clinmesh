@@ -37,6 +37,7 @@ import {
 import { authoredCasePackPrepareResponseSchema } from '@clinmesh/contracts/inpatient-pci-data'
 import { inpatientSurgeryCatalogSchema, inpatientSurgeryResponseSchema } from '@clinmesh/contracts/inpatient-surgery'
 import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
+import { fixtureDiseasePackArtifact, installAndEnableFixturePack, writeFixtureDiseasePack } from './fixtures/disease-pack-install.ts'
 import { installSyntheticImagingAssets } from './fixtures/imaging-catalog.ts'
 import {
   SequenceSyntheaProvider,
@@ -773,7 +774,7 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
         id: 'synthetic-scale-alpha',
         operators: [],
         packType: 'full',
-        platformVersionRange: '>=0.1.0 <2.0.0',
+        platformVersionRange: '>=0.0.0 <2.0.0',
         publisher: 'clinmesh-synthetic-test',
         referenceDataDependencies: [],
         signingKeyId: null,
@@ -891,7 +892,7 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
         id: 'synthetic-diff-beta',
         operators: [],
         packType: 'full',
-        platformVersionRange: '>=0.1.0 <2.0.0',
+        platformVersionRange: '>=0.0.0 <2.0.0',
         publisher: 'clinmesh-synthetic-test',
         referenceDataDependencies: [],
         signingKeyId: null,
@@ -947,7 +948,7 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
       cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
       databasePath: join(directory, 'syn.sqlite'),
       demoPassword,
-      diseasePacks: [packAlpha, packBeta],
+      diseasePackDirs: await Promise.all([packAlpha, packBeta].map(pack => writeFixtureDiseasePack(directory, pack))),
       migrationMode: 'apply',
       trustedOrigins: ['http://localhost'],
     })
@@ -956,6 +957,8 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
       await rm(directory, { force: true, recursive: true })
     })
 
+    const admin = await signIn(runtime, 'admin@demo.clinmesh.local')
+    for (const pack of [packAlpha, packBeta]) await installAndEnableFixturePack(runtime, admin, fixtureDiseasePackArtifact(pack))
     const registrar = await signIn(runtime, 'registrar@demo.clinmesh.local')
     const triage = await signIn(runtime, 'triage@demo.clinmesh.local')
     const doctor = await signIn(runtime, 'doctor@demo.clinmesh.local')
@@ -1095,7 +1098,7 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
         id: 'synthetic-rec-override-pack',
         operators: [],
         packType: 'full',
-        platformVersionRange: '>=0.1.0 <2.0.0',
+        platformVersionRange: '>=0.0.0 <2.0.0',
         publisher: 'clinmesh-synthetic-test',
         referenceDataDependencies: [],
         signingKeyId: null,
@@ -1143,7 +1146,7 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
       cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
       databasePath: join(directory, 'rec-ov.sqlite'),
       demoPassword,
-      diseasePacks: [packIndication],
+      diseasePackDirs: [await writeFixtureDiseasePack(directory, packIndication)],
       migrationMode: 'apply',
       referenceDatabasePath,
       trustedOrigins: ['http://localhost'],
@@ -1154,6 +1157,7 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
     })
 
     const admin = await signIn(runtime, 'admin@demo.clinmesh.local')
+    await installAndEnableFixturePack(runtime, admin, fixtureDiseasePackArtifact(packIndication))
     const triage = await signIn(runtime, 'triage@demo.clinmesh.local')
     const doctor = await signIn(runtime, 'doctor@demo.clinmesh.local')
     const scenario = scenarioStateSchema.parse(await (await runtime.app.request(
@@ -1669,7 +1673,7 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
           id: 'synthetic-img-path-override-pack',
           operators: [],
           packType: 'full',
-          platformVersionRange: '>=0.1.0 <2.0.0',
+          platformVersionRange: '>=0.0.0 <2.0.0',
           publisher: 'clinmesh-synthetic-test',
           referenceDataDependencies: [],
           signingKeyId: null,
@@ -1742,7 +1746,7 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
         cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
         databasePath: join(directory, 'operational.sqlite'),
         demoPassword,
-        diseasePacks: [packIndication],
+        diseasePackDirs: [await writeFixtureDiseasePack(directory, packIndication)],
         imagingAssetDirectory,
         imagingCatalogDirectory,
         investigationModel: 'fake-investigation-model',
@@ -1763,6 +1767,7 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
       })
 
       const admin = await signIn(runtime)
+      await installAndEnableFixturePack(runtime, admin, fixtureDiseasePackArtifact(packIndication))
       const sourceCaseId = await generateCase(runtime, admin)
       const visit = await startConsultation(runtime, admin, sourceCaseId)
       await satisfyOutpatientOrderPrerequisites(runtime, visit.doctor, visit.outpatientCaseId)

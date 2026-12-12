@@ -10,7 +10,7 @@ import {
 } from '@clinmesh/contracts/disease-pack'
 import { DiseasePackValidationError } from '@clinmesh/core/disease-pack'
 import { canonicalStateHash, type ClinMeshDatabase } from '../src/infrastructure/sqlite/database.ts'
-import { ModuleHost, type ModuleDefinition } from '../src/kernel/index.ts'
+import { ModuleHost, WorkspaceRepository, type ModuleDefinition } from '../src/kernel/index.ts'
 import {
   DISEASE_PACK_DECLARATION_READ_PORT,
   DiseasePackRegistry,
@@ -32,7 +32,7 @@ import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/t
 
 const OFFICIAL_PACKS_ROOT = resolve(import.meta.dirname, '../disease-packs')
 const SYNTHETIC_PACK_DIR = resolve(import.meta.dirname, 'fixtures/disease-packs/synthetic-test-syndrome-pack')
-const SYNTHETIC_PACK_CONTENT_HASH = 'efbe713ff890f9c12e4ad5bc375bc43b52c397cec2a2559c2ce6650d81b5e570'
+const SYNTHETIC_PACK_CONTENT_HASH = '9deb4e9c423b4304254b528ae469f71b466b4c6267c76acf0dc185b186f25c0d'
 
 async function syncDirectoryChecksums(packDir: string) {
   const dataDir = join(packDir, 'data')
@@ -170,7 +170,7 @@ describe('W5-1b Disease Pack Declarations & Read Port', () => {
     const canonicalHashBefore = canonicalStateHash(runtime.database)
     const allTablesHashBefore = readAllSqliteTablesHash(runtime.database)
     const totalChangesBefore = readSqliteTotalChanges(runtime.database)
-    const context = { epoch: 'epoch-1', workspaceId: 'workspace-default' }
+    const context = new WorkspaceRepository(runtime.database).listActiveWorkspaceEpochs()[0]!
 
     // 1. listEnabledDeclarations returns only active packs (excludes draft-lipid-pack)
     const hospitalEnabled = port.listEnabledDeclarations(context, { kind: 'hospital' })
@@ -396,6 +396,8 @@ describe('W5-1b Disease Pack Declarations & Read Port', () => {
         .some(item => item.manifest.id === 'synthetic-test-syndrome'),
     ).toBe(false)
 
+    runtime1.database.driver.exec(await readFile(new URL('../drizzle/0131_disease-pack-activation.sql', import.meta.url), 'utf8'))
+    runtime1.database.driver.prepare('DELETE FROM runtime_metadata WHERE key=?').run('clinical-evidence.pack-activation-conversion.v1')
     // Simulate pre-existing persisted activation row stored with the exact legacy v2 contentHash
     runtime1.database.driver.prepare(`
       INSERT INTO disease_pack_registry_activation (

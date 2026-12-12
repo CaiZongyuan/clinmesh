@@ -1,8 +1,9 @@
+import { installAndEnableFixturePack, packInstallInput } from './fixtures/disease-pack-install.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { cpSync } from 'node:fs'
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, relative, resolve } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import { afterAll, afterEach, describe, expect, it } from 'vitest'
 import { clinicalFactLedgerSchema } from '@clinmesh/contracts/clinical-fact-ledger'
 import { clinicalPromptBundleSchema } from '@clinmesh/contracts/clinical-prompt-cards'
@@ -11,7 +12,6 @@ import { diseasePackCatalogListSchema, diseasePackRuntimeBundleSchema } from '@c
 import {
   EXAM_FAILURE_LAYERS,
   EXAM_PUBLIC_TRAP_KINDS,
-  diseasePackActivationGateResponseSchema,
   dsapExamRunResponseSchema,
 } from '@clinmesh/contracts/disease-pack-exam'
 import { PRACTITIONER_ROLE_HEADER, apiErrorSchema, createPatientResponseSchema, doctorCaseDetailSchema, doctorQueueSchema, registrationCatalogSchema, registrationResponseSchema, startVisitResponseSchema, triageResponseSchema } from '@clinmesh/contracts/his'
@@ -20,13 +20,11 @@ import { resolveEffectivePackStatus, validateAndParseDiseasePack } from '@clinme
 import { runRepositoryDiseasePackExam } from '../src/disease-pack-repository-exam.ts'
 import { createEphemeralExamHarness } from '../src/dsap-exam-harness.ts'
 import { artifactExamFixture } from './fixtures/artifact-exam.ts'
-import { canonicalJsonHash, CommandExecutor, WorkspaceRepository } from '../src/kernel/index.ts'
+import { canonicalJsonHash, CommandExecutor } from '../src/kernel/index.ts'
 import { createCaseSimulationGoldenBaselineProvider } from '../src/modules/case-simulation/index.ts'
 import {
-  ClinicalEvidenceRepository,
   DiseasePackExamService,
   readDiseasePackDirectory,
-  type DiseasePackExamReadPort,
 } from '../src/modules/clinical-evidence/index.ts'
 import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import type { ClinMeshDatabase } from '../src/infrastructure/sqlite/database.ts'
@@ -39,18 +37,6 @@ function clinicalStateHash(database: ClinMeshDatabase): string {
   })))
 }
 
-function createDiseasePackExamReadAdapter(database: ClinMeshDatabase): DiseasePackExamReadPort {
-  const evidenceRepo = new ClinicalEvidenceRepository(database)
-  const workspaces = new WorkspaceRepository(database)
-  return {
-    listActivePersistedPackActivations() {
-      if (!evidenceRepo.hasDiseasePackRegistryActivationTable()) return []
-      return workspaces.listActiveScenarioRunScopes()
-        .flatMap(scope => evidenceRepo.listDiseasePackRegistryActivationsByScope(scope))
-        .toSorted((left, right) => left.pack_id.localeCompare(right.pack_id))
-    },
-  }
-}
 import { createPciPaymentDrgFixture, parsePciResponse, preparePciPaymentDrgFixture, type PciPaymentDrgFixture } from './fixtures/pci-payment-drg.ts'
 import { payOutpatientInvestigation } from './fixtures/pay-outpatient-investigation.ts'
 import { satisfyOutpatientOrderPrerequisites } from './fixtures/outpatient-order-gate.ts'
@@ -133,6 +119,7 @@ describe('DSAP Exam Runner, 8 Public Traps, 5-Layer Attribution, Activation Gate
     prepared.options.diseasePackDirRoot = options.packDirRoot ?? tmpdir()
     const fixture = await createPciPaymentDrgFixture(prepared)
     resources.push(() => fixture.runtime.close())
+    if (options.withSyntheticPack) await installAndEnableFixturePack(fixture.runtime, await fixture.login('admin'), SYNTHETIC_PACK_DIR)
     return { fixture, prepared }
   }
 
@@ -179,7 +166,7 @@ describe('DSAP Exam Runner, 8 Public Traps, 5-Layer Attribution, Activation Gate
     await expect(runRepositoryDiseasePackExam(fixture.runtime.workflow.diseasePackExam, actor, { packDir, packId: 'independent-exam', packVersion: '1.2.3' })).rejects.toMatchObject({ code: 'EXAM_SOURCE_CASE_NOT_FOUND' })
   })
 
-  it('runs machine-only exam & 8 public traps via HTTP, blocks failing pack activation (409 DSAP_EXAM_GATE_FAILED), and attributes unit faults to data-normalization', async () => {
+  it('runs machine-only exam & 8 public traps via HTTP, 拒绝失败制品安装（422 PACK_EXAM_FAILED）, and attributes unit faults to data-normalization', async () => {
     const { fixture, prepared } = await setupFixture()
 
     // Non-admin role cannot invoke admin exam runner
@@ -244,7 +231,7 @@ describe('DSAP Exam Runner, 8 Public Traps, 5-Layer Attribution, Activation Gate
         .every(c => c.attributedLayer === 'data-normalization'),
     ).toBe(true)
 
-    // 3. Activation Gate: passing draft pack activates cleanly; corrupted draft pack returns 409 DSAP_EXAM_GATE_FAILED
+    // 安装门禁与启用分开；失败制品不登记。
     const passingDraftDir = await mkdtemp(join(tmpdir(), 'clinmesh-draft-pass-'))
     cleanups.push(() => rm(passingDraftDir, { recursive: true, force: true }))
     await cp(SYNTHETIC_PACK_DIR, passingDraftDir, { recursive: true })
@@ -265,35 +252,14 @@ describe('DSAP Exam Runner, 8 Public Traps, 5-Layer Attribution, Activation Gate
       }
     })
 
-    const activateKey = randomUUID()
-    const activateOkRes = await postAdminJson(
-      fixture,
-      'admin',
-      '/api/his/v1/admin/disease-packs/synthetic-draft-pass/activate',
-      { note: '验证通过后启用', packDir: passingDraftDir },
-      activateKey,
-    )
-    expect(activateOkRes.status, await activateOkRes.clone().text()).toBe(200)
-    const activated = diseasePackActivationGateResponseSchema.parse(await activateOkRes.json())
-    expect(activated.activated).toBe(true)
-    expect(activated.blocksActivation).toBe(false)
-    expect(activated.gateDecision).toBe('approved')
-    expect(activated.previousStatus).toBe('draft')
-    expect(activated.status).toBe('active')
-    expect(activated.llmInvocationCount).toBe(0)
-    expect(activated.packRun.caseResults.find(c => c.caseId === 'syn-exam-typed-risk-cross-encounter')).toMatchObject({ passed: true })
+    const passing = await installAndEnableFixturePack(fixture.runtime, await fixture.login('admin'), passingDraftDir)
+    const activated = passing.enabled
+    expect(activated.enablement).toMatchObject({ packId: 'synthetic-draft-pass', status: 'enabled', revision: 1 })
+    expect(passing.installed.version.examResult.llmInvocationCount).toBe(0)
+    expect(passing.installed.version.examResult.report.packRuns[0]!.caseResults.find(c => c.caseId === 'syn-exam-typed-risk-cross-encounter')).toMatchObject({ passed: true })
+    expect((await installAndEnableFixturePack(fixture.runtime, await fixture.login('admin'), passingDraftDir)).enabled).toEqual(activated)
 
-    // Same-key replay succeeds idempotently
-    const replayActivateRes = await postAdminJson(
-      fixture,
-      'admin',
-      '/api/his/v1/admin/disease-packs/synthetic-draft-pass/activate',
-      { note: '验证通过后启用', packDir: passingDraftDir },
-      activateKey,
-    )
-    expect(replayActivateRes.status).toBe(200)
-
-    // Corrupted pack exam suite -> exam/run fails AND activate returns 409 DSAP_EXAM_GATE_FAILED
+    // 相同错误同时由独立考卷和安装门禁观察到。
     const failingDraftDir = await mkdtemp(join(tmpdir(), 'clinmesh-draft-fail-'))
     cleanups.push(() => rm(failingDraftDir, { recursive: true, force: true }))
     await cp(SYNTHETIC_PACK_DIR, failingDraftDir, { recursive: true })
@@ -330,27 +296,16 @@ describe('DSAP Exam Runner, 8 Public Traps, 5-Layer Attribution, Activation Gate
     const blockActivateRes = await postAdminJson(
       fixture,
       'admin',
-      '/api/his/v1/admin/disease-packs/synthetic-draft-fail/activate',
-      { packDir: failingDraftDir },
+      '/api/his/v1/admin/disease-packs/install',
+      await packInstallInput(failingDraftDir),
       randomUUID(),
     )
-    expect(blockActivateRes.status).toBe(409)
-    const blockPayload = await blockActivateRes.json() as {
-      error: {
-        code: string
-        details: {
-          blocksActivation: boolean
-          failedCases: Array<{ attributedLayer: string | null }>
-          layerFailures: Record<string, number>
-          packId: string
-        }
-      }
-    }
-    expect(apiErrorSchema.parse(blockPayload).error.code).toBe('DSAP_EXAM_GATE_FAILED')
-    expect(blockPayload.error.details.blocksActivation).toBe(true)
-    expect(blockPayload.error.details.packId).toBe('synthetic-draft-fail')
-    expect(blockPayload.error.details.failedCases.length).toBeGreaterThan(0)
-    expect(blockPayload.error.details.layerFailures.workflow).toBeGreaterThan(0)
+    expect(blockActivateRes.status).toBe(422)
+    expect(apiErrorSchema.parse(await blockActivateRes.json()).error.code).toBe('PACK_EXAM_FAILED')
+    const failedCases = failExam.report.packRuns.flatMap(run => run.caseResults).filter(result => !result.passed)
+    expect(failedCases.length).toBeGreaterThan(0)
+    expect(failedCases.some(result => result.attributedLayer === 'workflow')).toBe(true)
+    expect(fixture.runtime.diseasePacks.registry.hasPack('synthetic-draft-fail')).toBe(false)
 
     // Corrupting a clinical rule threshold (maxGapDays: 30 -> 1) WITHOUT changing examSuite fails exam & blocks activation
     const thresholdFailDir = await mkdtemp(join(tmpdir(), 'clinmesh-threshold-fail-'))
@@ -379,12 +334,12 @@ describe('DSAP Exam Runner, 8 Public Traps, 5-Layer Attribution, Activation Gate
     const thresholdBlockRes = await postAdminJson(
       fixture,
       'admin',
-      '/api/his/v1/admin/disease-packs/synthetic-threshold-fail/activate',
-      { packDir: thresholdFailDir },
+      '/api/his/v1/admin/disease-packs/install',
+      await packInstallInput(thresholdFailDir),
       randomUUID(),
     )
-    expect(thresholdBlockRes.status).toBe(409)
-    expect(apiErrorSchema.parse(await thresholdBlockRes.json()).error.code).toBe('DSAP_EXAM_GATE_FAILED')
+    expect(thresholdBlockRes.status).toBe(422)
+    expect(apiErrorSchema.parse(await thresholdBlockRes.json()).error.code).toBe('PACK_EXAM_FAILED')
     expect(prepared.modelCalls).toBe(0)
   }, 60_000)
 
@@ -606,7 +561,7 @@ describe('DSAP Exam Runner, 8 Public Traps, 5-Layer Attribution, Activation Gate
     expect((fixture.runtime.workflow.diseasePacks.registry.startupDemotionReasons('synthetic-tampered-active') ?? []).length).toBeGreaterThan(0)
 
     const catalog = await fixture.read('doctor', '/api/his/v1/catalogs/disease-packs', diseasePackCatalogListSchema)
-    expect(catalog.items.find(i => i.id === 'synthetic-tampered-active')?.status).toBe('draft')
+    expect(catalog.items.find(i => i.id === 'synthetic-tampered-active')).toBeUndefined()
   })
 
   it('rejects packDir outside the shipped disease-packs directory for exam run and activation', async () => {
@@ -625,12 +580,12 @@ describe('DSAP Exam Runner, 8 Public Traps, 5-Layer Attribution, Activation Gate
       const activateRes = await postAdminJson(
         fixture,
         'admin',
-        '/api/his/v1/admin/disease-packs/synthetic-test-syndrome/activate',
-        { packDir },
+        '/api/his/v1/admin/disease-packs/synthetic-test-syndrome/enable',
+        { packDir, packVersion: '1.0.1', scope: { kind: 'hospital' }, expectedRevision: 0 },
         randomUUID(),
       )
       expect(activateRes.status, packDir).toBe(400)
-      expect(apiErrorSchema.parse(await activateRes.json()).error.code).toBe('PACK_DIR_NOT_ALLOWED')
+      expect(apiErrorSchema.parse(await activateRes.json()).error.code).toBe('INVALID_INPUT')
     }
   })
 
@@ -667,14 +622,7 @@ describe('DSAP Exam Runner, 8 Public Traps, 5-Layer Attribution, Activation Gate
     }]
 
     const fixture1 = await createPciPaymentDrgFixture(prepared)
-    const activateRes = await postAdminJson(
-      fixture1,
-      'admin',
-      '/api/his/v1/admin/disease-packs/synthetic-draft-restart/activate',
-      { note: '考卷通过后持久化上线', packDir: draftDir },
-      randomUUID(),
-    )
-    expect(activateRes.status, await activateRes.clone().text()).toBe(200)
+    const installed = await installAndEnableFixturePack(fixture1.runtime, await fixture1.login('admin'), draftDir)
     const catalogBeforeRestart = await fixture1.read('doctor', '/api/his/v1/catalogs/disease-packs', diseasePackCatalogListSchema)
     expect(catalogBeforeRestart.items.find(i => i.id === 'synthetic-draft-restart')?.status).toBe('active')
     await fixture1.runtime.close()
@@ -690,9 +638,11 @@ describe('DSAP Exam Runner, 8 Public Traps, 5-Layer Attribution, Activation Gate
       ;(raw.manifest as Record<string, unknown>).titleZh = '重启前已篡改版本的专病包'
     })
     const fixture3 = await createPciPaymentDrgFixture(prepared)
-    cleanups.push(() => fixture3.runtime.close())
     const catalogAfterTamper = await fixture3.read('doctor', '/api/his/v1/catalogs/disease-packs', diseasePackCatalogListSchema)
-    expect(catalogAfterTamper.items.find(i => i.id === 'synthetic-draft-restart')).toBeUndefined()
+    expect(catalogAfterTamper.items.find(i => i.id === 'synthetic-draft-restart')?.status).toBe('active')
+    await fixture3.runtime.close()
+    await writeFile(join(dirname(prepared.options.databasePath), 'disease-pack-artifacts', installed.installed.version.artifactKey), 'tampered archive')
+    await expect(createPciPaymentDrgFixture(prepared)).rejects.toMatchObject({ code: 'PACK_ARCHIVE_REJECTED' })
   })
 
   async function setupRepositoryCandidate(resources = cleanups) {
@@ -735,7 +685,7 @@ describe('DSAP Exam Runner, 8 Public Traps, 5-Layer Attribution, Activation Gate
       const { fixture, actor, candidateDir, packDir } = candidateFixture
       const candidate = readDiseasePackDirectory(candidateDir)
       const result = await runRepositoryDiseasePackExam(fixture.runtime.workflow.diseasePackExam, actor, { packDir, packId: 't2dm-renal-care' })
-      expect(result.passed).toBe(true)
+      expect(result.passed, JSON.stringify(result.report)).toBe(true)
       expect(result.report.artifacts).toEqual([{ packId: candidate.manifest.id, packVersion: candidate.manifest.version, contentHash: candidate.contentHash }])
       expect(result.report.packAdditionAudit.addedEntriesCount.examCases).toBe(candidate.pack.examSuite.cases.length)
       expect(result.report.packAdditionAudit.packDataFileCount).toBe(candidate.files.size)
@@ -835,7 +785,6 @@ describe('DSAP Exam Runner, 8 Public Traps, 5-Layer Attribution, Activation Gate
       database: fixture.runtime.database,
       diseasePacks: fixture.runtime.diseasePacks,
       examScorer: fixture.runtime.workflow.diseasePackExam.attachedExamScorer!,
-      readPort: createDiseasePackExamReadAdapter(fixture.runtime.database),
       tokenSecret: 'test-secret',
     })
     const dirtyRes = await runRepositoryDiseasePackExam(dirtyExamService,
@@ -916,7 +865,6 @@ describe('DSAP Exam Runner, 8 Public Traps, 5-Layer Attribution, Activation Gate
       database: fixture.runtime.database,
       diseasePacks: fixture.runtime.workflow.diseasePacks,
       examScorer: fixture.runtime.workflow.diseasePackExam.attachedExamScorer!,
-      readPort: createDiseasePackExamReadAdapter(fixture.runtime.database),
       tokenSecret: 'test-secret',
     })
     const driftedRes = await runRepositoryDiseasePackExam(driftedExamService, adminActor, { includePublicTraps: false, packId: 't2dm-renal-care' }, {
@@ -953,11 +901,12 @@ describe('DSAP Exam Runner, 8 Public Traps, 5-Layer Attribution, Activation Gate
     const brokenTriggerRes = await postAdminJson(
       fixture,
       'admin',
-      '/api/his/v1/admin/disease-packs/synthetic-trigger-broken/activate',
-      { packDir: triggerFailDir },
+      '/api/his/v1/admin/disease-packs/install',
+      await packInstallInput(triggerFailDir),
       randomUUID(),
     )
-    expect(brokenTriggerRes.status).toBe(409)
+    expect(brokenTriggerRes.status).toBe(422)
+    expect(apiErrorSchema.parse(await brokenTriggerRes.json()).error.code).toBe('PACK_EXAM_FAILED')
 
     // Workspace/epoch isolation for disease_pack_registry_activation
     const draftDir = await mkdtemp(join(tmpdir(), 'clinmesh-epoch-iso-'))
@@ -979,19 +928,9 @@ describe('DSAP Exam Runner, 8 Public Traps, 5-Layer Attribution, Activation Gate
         }
       }
     })
-    const actIsoRes = await postAdminJson(
-      fixture,
-      'admin',
-      '/api/his/v1/admin/disease-packs/synthetic-epoch-iso/activate',
-      { packDir: draftDir },
-      randomUUID(),
-    )
-    expect(actIsoRes.status, await actIsoRes.clone().text()).toBe(200)
-    expect(
-      fixture.runtime.workflow.diseasePackExam.restorePersistedActivations({
-        epoch: 'other-epoch',
-        workspaceId: scopeRow.workspace_id,
-      }).restoredPackIds,
-    ).toEqual([])
+    const iso = await installAndEnableFixturePack(fixture.runtime, await fixture.login('admin'), draftDir)
+    expect(iso.enabled.enablement.status).toBe('enabled')
+    expect(fixture.runtime.workflow.diseasePacks.listEnabledEffectivePacks({ ...adminActor, epoch: 'other-epoch' }, { kind: 'hospital' }).some(entry => entry.pack.manifest.id === 'synthetic-epoch-iso')).toBe(true)
+    expect(fixture.runtime.workflow.diseasePacks.listEnabledEffectivePacks({ ...adminActor, workspaceId: 'other-workspace' }, { kind: 'hospital' })).toEqual([])
   }, 60_000)
 })

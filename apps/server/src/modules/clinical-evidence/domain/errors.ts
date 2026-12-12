@@ -1,4 +1,3 @@
-import type { ExamCaseResult, ExamLayerFailureCountMap } from '@clinmesh/contracts/disease-pack-exam'
 import type { ExternalReportIngestionChannel } from '@clinmesh/contracts/external-reports'
 
 export class ClinicalFactLedgerError extends Error {
@@ -110,30 +109,6 @@ export class DiseasePackRuntimeError extends Error {
   ) {
     super(message)
     this.name = 'DiseasePackRuntimeError'
-  }
-}
-
-export class DiseasePackExamGateError extends Error {
-  readonly status = 409 as const
-  readonly code = 'DSAP_EXAM_GATE_FAILED' as const
-
-  constructor(
-    message: string,
-    readonly details: {
-      readonly blocksActivation: true
-      readonly packId: string
-      readonly failedCases: readonly ExamCaseResult[]
-      readonly layerFailures: ExamLayerFailureCountMap
-      readonly reasonsZh: readonly string[]
-      readonly regressionChecks: ReadonlyArray<{
-        readonly packId: string
-        readonly passed: boolean
-        readonly passRate: number
-      }>
-    },
-  ) {
-    super(message)
-    this.name = 'DiseasePackExamGateError'
   }
 }
 

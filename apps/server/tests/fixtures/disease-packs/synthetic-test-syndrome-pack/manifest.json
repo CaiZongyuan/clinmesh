@@ -4,7 +4,7 @@
   "id": "synthetic-test-syndrome",
   "operators": [],
   "packType": "full",
-  "platformVersionRange": ">=0.1.0",
+  "platformVersionRange": ">=0.0.0",
   "publisher": "clinmesh-test",
   "referenceDataDependencies": [],
   "signingKeyId": null,

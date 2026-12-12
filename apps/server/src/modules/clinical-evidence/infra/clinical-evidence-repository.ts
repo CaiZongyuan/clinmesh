@@ -124,13 +124,6 @@ const stageAuditLatestSchema = z.object({
   to_stage_id: z.string(),
 }).strict()
 
-const persistedPackActivationRowSchema = z.object({
-  pack_dir: z.string().nullable(),
-  pack_id: z.string().min(1),
-  pack_version: z.string().min(1),
-  source_fingerprint: z.string().min(1),
-}).strict()
-
 // ── External Report Receipt & Clinical Finding Link Schemas ─────────────────
 
 const externalReportReceiptRowSchema = z.object({
@@ -181,7 +174,6 @@ export type LocalIngestionRecordSubjectRow = z.infer<typeof localIngestionRecord
 export type LocalIngestionRecordProjectRow = z.infer<typeof localIngestionRecordProjectRowSchema>
 export type DiseasePackOverrideRow = z.infer<typeof diseasePackOverrideRowSchema>
 export type DiseasePackExitStateRow = z.infer<typeof diseasePackExitStateRowSchema>
-export type PersistedPackActivationRow = z.infer<typeof persistedPackActivationRowSchema>
 export type ExternalReportReceiptDbRow = z.infer<typeof externalReportReceiptRowSchema>
 export type ClinicalFindingLinkDbRow = z.infer<typeof clinicalFindingLinkRowSchema>
 
@@ -190,7 +182,7 @@ export type ClinicalFindingLinkDbRow = z.infer<typeof clinicalFindingLinkRowSche
  * `clinical_fact_verification`, `clinical_reported_fact`, `clinical_finding_link`, `external_report_receipt`,
  * `local_ingestion_batch`, `local_ingestion_quarantine`, `local_ingestion_record`,
  * `disease_pack_activation_override`, `disease_pack_exit_state`,
- * `disease_pack_registry_activation`, and `disease_pack_stage_audit`.
+ * and `disease_pack_stage_audit`.
  */
 export class ClinicalEvidenceRepository {
   readonly #database: ClinMeshDatabase
@@ -1044,63 +1036,6 @@ export class ClinicalEvidenceRepository {
       input.toStageId,
       input.recordedByActorId,
       input.recordedAt,
-    )
-  }
-
-  // ── Disease Pack Registry Activation ──────────────────────────────────────
-
-  hasDiseasePackRegistryActivationTable(): boolean {
-    return this.#database.driver.prepare(`
-      SELECT 1 AS found FROM sqlite_master
-      WHERE type = 'table' AND name = 'disease_pack_registry_activation'
-    `).get() !== undefined
-  }
-
-  listDiseasePackRegistryActivationsByScope(scope: Scope): PersistedPackActivationRow[] {
-    return z.array(persistedPackActivationRowSchema).parse(
-      this.#database.driver.prepare(`
-        SELECT pack_id, pack_version, source_fingerprint, pack_dir
-        FROM disease_pack_registry_activation
-        WHERE workspace_id = ? AND epoch = ?
-        ORDER BY pack_id ASC
-      `).all(scope.workspaceId, scope.epoch),
-    )
-  }
-
-  upsertDiseasePackRegistryActivation(
-    context: Scope,
-    input: {
-      readonly packId: string
-      readonly packVersion: string
-      readonly sourceFingerprint: string
-      readonly packDir: string | null
-      readonly activatedByActorId: string
-      readonly activatedAt: string
-      readonly note: string | null
-    },
-  ): void {
-    this.#database.driver.prepare(`
-      INSERT INTO disease_pack_registry_activation (
-        workspace_id, epoch, pack_id, pack_version, source_fingerprint, pack_dir,
-        activated_by_actor_id, activated_at, note
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(workspace_id, epoch, pack_id) DO UPDATE SET
-        pack_version = excluded.pack_version,
-        source_fingerprint = excluded.source_fingerprint,
-        pack_dir = excluded.pack_dir,
-        activated_by_actor_id = excluded.activated_by_actor_id,
-        activated_at = excluded.activated_at,
-        note = excluded.note
-    `).run(
-      context.workspaceId,
-      context.epoch,
-      input.packId,
-      input.packVersion,
-      input.sourceFingerprint,
-      input.packDir,
-      input.activatedByActorId,
-      input.activatedAt,
-      input.note,
     )
   }
 

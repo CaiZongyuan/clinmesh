@@ -48,6 +48,8 @@ import {
 import {
   ConceptMappingError,
   type ConceptMappingPort,
+  type DiagnosisMappingSubject,
+  type StandardDiagnosisConceptChecker,
   type HospitalCatalogPort,
 } from '../ports.ts'
 import type { ReferenceDataService } from './reference-data-service.ts'
@@ -154,7 +156,7 @@ export class ConceptMappingService implements ConceptMappingPort {
   readonly #repository: ConceptMappingRepository
   readonly #resolveVirtualTime: ConceptMappingServiceOptions['resolveVirtualTime']
   readonly #workspaces: WorkspaceRepository
-  #extraDiagnosisConceptChecker: ((code: string) => boolean) | undefined
+  #extraDiagnosisConceptChecker: StandardDiagnosisConceptChecker | undefined
 
   constructor(options: ConceptMappingServiceOptions) {
     this.#commands = options.commands
@@ -165,7 +167,7 @@ export class ConceptMappingService implements ConceptMappingPort {
     this.#workspaces = options.workspaces
   }
 
-  registerStandardDiagnosisConceptChecker(checker: ((code: string) => boolean) | undefined): void {
+  registerStandardDiagnosisConceptChecker(checker: StandardDiagnosisConceptChecker | undefined): void {
     this.#extraDiagnosisConceptChecker = checker
   }
 
@@ -870,6 +872,7 @@ export class ConceptMappingService implements ConceptMappingPort {
       readonly hospitalId?: string
       readonly sourceCode: string
       readonly sourceSystem: string
+      readonly subject?: DiagnosisMappingSubject
     },
   ): boolean {
     const effectiveHospitalId = input.hospitalId ?? this.#defaultHospitalId(scope.workspaceId)
@@ -889,12 +892,12 @@ export class ConceptMappingService implements ConceptMappingPort {
       }
     }
     if (eligibleRows.length !== 1) return false
-    return this.#isDiagnosisStandardConcept(eligibleRows[0]!.target_concept_code)
+    return this.#isDiagnosisStandardConcept(scope, eligibleRows[0]!.target_concept_code, input.subject)
   }
 
-  #isDiagnosisStandardConcept(targetConceptCode: string): boolean {
+  #isDiagnosisStandardConcept(scope: Pick<RepositoryContext, 'workspaceId' | 'epoch'>, targetConceptCode: string, subject?: DiagnosisMappingSubject): boolean {
     if (PUBLIC_DIAGNOSIS_CONCEPT_CODES.has(targetConceptCode)) return true
-    if (this.#extraDiagnosisConceptChecker?.(targetConceptCode) === true) return true
+    if (this.#extraDiagnosisConceptChecker?.(targetConceptCode, scope, subject) === true) return true
     if (this.#referenceData?.hasActiveDiagnosisCode(targetConceptCode) === true) return true
     return false
   }

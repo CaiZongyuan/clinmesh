@@ -132,6 +132,17 @@ export class ConceptMappingError extends Error {
   }
 }
 
+export interface DiagnosisMappingSubject {
+  readonly kind: 'outpatient' | 'inpatient'
+  readonly id: string
+}
+
+export type StandardDiagnosisConceptChecker = (
+  code: string,
+  context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+  subject?: DiagnosisMappingSubject,
+) => boolean
+
 export interface ConceptMappingPort {
   list(context: ActorContext, rawQuery: unknown): HospitalConceptMappingListResponse
   propose(context: ActorContext, rawInput: unknown, idempotencyKey: string): ProposeHospitalConceptMappingsResponse
@@ -171,9 +182,10 @@ export interface ConceptMappingPort {
       readonly hospitalId?: string
       readonly sourceCode: string
       readonly sourceSystem: string
+      readonly subject?: DiagnosisMappingSubject
     },
   ): boolean
-  registerStandardDiagnosisConceptChecker?(checker: ((code: string) => boolean) | undefined): void
+  registerStandardDiagnosisConceptChecker?(checker: StandardDiagnosisConceptChecker | undefined): void
 }
 
 export interface EpochPackBinding {
