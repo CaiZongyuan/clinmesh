@@ -1,3 +1,5 @@
+import { directIntakeResponseSchema } from '@clinmesh/contracts/his'
+import { subjectPackWriteResponseSchema, subjectPackReadResponseSchema, readPatientPackBindingsResponseSchema, confirmPatientPackBindingResponseSchema } from '@clinmesh/contracts/patient-pack-binding'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -62,14 +64,14 @@ async function open(existingRoot?: string, options: { includeBuiltinDraftDisease
 }
 
 async function startCase(w: Awaited<ReturnType<typeof open>>) {
-  const post = async (email: string, path: string, input: unknown, expectedVersions: Record<string, string> = {}) => {
+  const post = async (email: string, path: string, input: unknown, expectedVersions?: Record<string, string>) => {
     const session = await w.login(email)
     const response = await w.runtime.app.request(path, { method: 'POST', headers: { cookie: session.cookie, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': randomUUID(), 'x-clinmesh-practitioner-role': session.actor.practitionerRoleId! }, body: JSON.stringify({ input, expectedVersions }) })
     expect(response.status, await response.clone().text()).toBe(200)
     return response.json() as Promise<unknown>
   }
   const registrar = 'registrar@demo.clinmesh.local'
-  const patient = createPatientResponseSchema.parse(await post(registrar, '/api/his/v1/patients', { birthDate: '1964-06-15', gender: 'male', identifier: `SYN-842-${randomUUID()}`, name: '合成范围患者' })).data.patient
+  const patient = createPatientResponseSchema.parse(await post(registrar, '/api/his/v1/patients', { birthDate: '1964-06-15', gender: 'male', identifier: `SYN-842-${randomUUID()}`, name: '合成范围患者' }, {})).data.patient
   const session = await w.login(registrar)
   const catalog = registrationCatalogSchema.parse(await (await w.runtime.app.request('/api/his/v1/catalogs/registration', { headers: { cookie: session.cookie } })).json())
   const registered = registrationResponseSchema.parse(await post(registrar, '/api/his/v1/registrations/actions/register', {
@@ -83,7 +85,7 @@ async function startCase(w: Awaited<ReturnType<typeof open>>) {
   startVisitResponseSchema.parse(await post('doctor@demo.clinmesh.local', `/api/his/v1/encounters/${registered.encounterId}/actions/start-first-visit`, {}, { [`Encounter/${registered.encounterId}`]: triaged.encounterVersion, [`Task/${triaged.doctorTaskId}`]: '1' }))
   const doctor = await w.login('doctor@demo.clinmesh.local')
   const queue = doctorQueueSchema.parse(await (await w.runtime.app.request('/api/his/v1/doctor/queue', { headers: { cookie: doctor.cookie } })).json())
-  return { patientId: patient.id, caseId: queue.items.find(item => item.encounterId === registered.encounterId)!.caseId, departmentId: catalog.departments[0]!.id, doctor }
+  return { patientId: patient.id, caseId: queue.items.find(item => item.encounterId === registered.encounterId)!.caseId, departmentId: catalog.departments[0]!.id, doctor, post, locationId: catalog.locations[0]!.id }
 }
 
 function candidate(version: string, options: Parameters<typeof artifactExamFixture>[0] = {}): LoadedDiseasePackArtifact {
@@ -117,6 +119,17 @@ it('启动公共陷阱拒绝的精确版本不能被范围启用复活，另一�
   expect(installation.installed.version.examResult.passed).toBe(true)
   packs.registry.registerArtifact(rejected)
   const subject = await startCase(w)
+  const pinned = await startCase(w)
+  const key = { patientId: pinned.patientId, subjectKind: 'outpatient' as const, subjectId: pinned.caseId }
+  const adopted = subjectPackWriteResponseSchema.parse(await pinned.post('doctor@demo.clinmesh.local', `/api/his/v1/patients/${pinned.patientId}/disease-pack-bindings/adopt`, {
+    subjectKind: key.subjectKind, subjectId: key.subjectId, packId: rejected.manifest.id, packVersion: '1.0.0', expectedRevision: 0, reason: '启动核验前采用',
+  })).data.binding
+  const readPinned = async () => {
+    const response = await w.runtime.app.request(`/api/his/v1/outpatient/cases/${pinned.caseId}/disease-packs`, { headers: { cookie: pinned.doctor.cookie } })
+    expect(response.status, await response.clone().text()).toBe(200)
+    return diseasePackRuntimeBundleSchema.parse(await response.json()).packs.find(pack => pack.packId === rejected.manifest.id)
+  }
+  expect(await readPinned()).toMatchObject({ version: '1.0.0', activationStatus: 'active', bindingStatus: 'adopted' })
   const scope = { kind: 'hospital' as const }
   expect(w.declarations.listEnabledDeclarations(w.admin.actor, scope).map(pack => pack.manifest.id)).toContain(rejected.manifest.id)
 
@@ -130,6 +143,7 @@ it('启动公共陷阱拒绝的精确版本不能被范围启用复活，另一�
   const clinical = await w.runtime.app.request(`/api/his/v1/outpatient/cases/${subject.caseId}/disease-packs`, { headers: { cookie: subject.doctor.cookie } })
   expect(clinical.status).toBe(200)
   expect(diseasePackRuntimeBundleSchema.parse(await clinical.json()).packs.some(pack => pack.packId === rejected.manifest.id)).toBe(false)
+  expect(await readPinned()).toBeUndefined()
 
   const reenabled = await w.runtime.app.request(`/api/his/v1/admin/disease-packs/${rejected.manifest.id}/enable`, {
     method: 'POST', headers: { cookie: w.admin.cookie, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': 're-enable-startup-rejected', 'x-clinmesh-practitioner-role': w.admin.actor.practitionerRoleId! },
@@ -142,6 +156,8 @@ it('启动公共陷阱拒绝的精确版本不能被范围启用复活，另一�
   const newer = candidate('2.0.0')
   await installAndEnableFixturePack(w.runtime, w.admin.cookie, newer, 2)
   expect(w.declarations.listEnabledDeclarations(w.admin.actor, scope).find(pack => pack.manifest.id === rejected.manifest.id)?.manifest.version).toBe('2.0.0')
+  expect(await readPinned()).toBeUndefined()
+  expect(w.declarations.readSubjectBindings!(pinned.doctor.actor, key).items.map(item => item.binding)).toEqual([adopted])
   expect(packs.registryForSubject(subject.doctor.actor, { id: subject.caseId, kind: 'outpatient' }).getEffective(rejected.manifest.id).pack.manifest.version).toBe('2.0.0')
   expect(packs.registry.getArtifact(rejected.manifest.id, '1.0.0').contentHash).toBe(rejected.contentHash)
 }, 60_000)
@@ -171,6 +187,27 @@ it('CLI 启用换版不重启，在途沙箱持有旧版本，随后计算取得
   let notifications = 0
   const unsubscribe = packs.registry.subscribeToChanges(() => { notifications += 1 })
   await enable('1.0.0', 0)
+  const pinned = await startCase(w)
+  const doctorEmail = 'doctor@demo.clinmesh.local'
+  const base = (patientId: string) => `/api/his/v1/patients/${patientId}/disease-pack-bindings`
+  const write = async (visit: Pick<typeof subject, 'caseId' | 'patientId'>, packVersion: string, action: 'adopt' | 'disable') => {
+    const result = await pinned.post(doctorEmail, `${base(visit.patientId)}/${action}`, {
+      subjectKind: 'outpatient', subjectId: visit.caseId, packId: old.manifest.id, packVersion, expectedRevision: 0, reason: '合成版本锁定',
+    })
+    const { binding } = subjectPackWriteResponseSchema.parse(result).data
+    expect(binding).toMatchObject({ subjectId: visit.caseId, patientId: visit.patientId, packVersion, revision: 1, status: action === 'adopt' ? 'adopted' : 'disabled' })
+    return binding
+  }
+  const get = async (suffix: string) => {
+    const response = await w.runtime.app.request(base(pinned.patientId) + suffix, { headers: { cookie: pinned.doctor.cookie, 'x-clinmesh-practitioner-role': pinned.doctor.actor.practitionerRoleId! } })
+    expect(response.status, await response.clone().text()).toBe(200)
+    return response.json() as Promise<unknown>
+  }
+  const enrollment = confirmPatientPackBindingResponseSchema.parse(await pinned.post(doctorEmail, `${base(pinned.patientId)}/confirm`, {
+    packId: old.manifest.id, responsibility: { kind: 'outpatient', id: pinned.caseId }, expectedRevision: 0,
+    reason: '合成长期入组', evidence: [{ kind: 'clinician-assessment', note: '核对长期管理依据' }],
+  })).data.binding
+  const first = await write(pinned, '1.0.0', 'adopt')
   const selected = packs.registryForSubject(subject.doctor.actor, { id: subject.caseId, kind: 'outpatient' }).getEffective(old.manifest.id)
   const entered = signal()
   const release = signal()
@@ -190,6 +227,25 @@ it('CLI 启用换版不重启，在途沙箱持有旧版本，随后计算取得
   expect(await inFlight).toEqual({ kind: 'quantity', value: 1, unit: 'mmol/L' })
   const next = packs.registryForSubject(subject.doctor.actor, { id: subject.caseId, kind: 'outpatient' }).getEffective(old.manifest.id)
   expect(next.pack.manifest.version).toBe('2.0.0')
+  await write(subject, '2.0.0', 'adopt')
+  const departmentId = 'other-department-867'
+  const actor = pinned.doctor.actor
+  expect(departmentId).not.toBe(pinned.departmentId)
+  w.runtime.fhir.create(actor, { resourceType: 'Organization', id: departmentId, active: true, name: '合成第二科室', partOf: { reference: `Organization/${actor.organizationId}` } })
+  w.runtime.database.driver.prepare(`INSERT INTO outpatient_catalog (workspace_id,epoch,item_id,kind,code,name_zh,name_en) VALUES (?,?,?,'department','other-867','合成第二科室','Synthetic')`).run(actor.workspaceId, actor.epoch, departmentId)
+  w.runtime.database.driver.prepare("UPDATE outpatient_case SET status='completed' WHERE case_id=?").run(pinned.caseId)
+  const second = directIntakeResponseSchema.parse(await pinned.post(doctorEmail, '/api/his/v1/outpatient/cases/actions/direct-intake', {
+    patientId: pinned.patientId, departmentId, locationId: pinned.locationId, initialStatus: 'first-visit', intakeSource: 'direct-intake',
+  }, { [`Patient/${pinned.patientId}`]: '1' })).data
+  expect(second.patientId).toBe(pinned.patientId)
+  expect(second.caseId).not.toBe(pinned.caseId)
+  const disabledBinding = await write(second, '2.0.0', 'disable')
+  for (const row of [first, disabledBinding]) {
+    expect(subjectPackReadResponseSchema.parse(await get(`/subjects/outpatient/${row.subjectId}`)).items).toEqual([row])
+  }
+  expect(readPatientPackBindingsResponseSchema.parse(await get('')).items).toEqual([enrollment])
+  expect(packs.registryForSubject(pinned.doctor.actor, { kind: 'outpatient', id: pinned.caseId }).getEffective(old.manifest.id).pack.manifest.version).toBe('1.0.0')
+  expect(w.declarations.readSubjectBindings!(pinned.doctor.actor, { patientId: pinned.patientId, subjectKind: 'outpatient', subjectId: pinned.caseId }).items[0]?.declaration.contentHash).toBe(old.contentHash)
   expect(await packs.executePackOperator({ ...input, packVersion: next.pack.manifest.version, operatorId: 'new-quantity' })).toEqual({ kind: 'quantity', value: 2, unit: 'mmol/L' })
   await enable('2.0.0', 1)
   expect(notifications).toBe(2)

@@ -1,5 +1,5 @@
 import type { PatientPackBindingService } from '../application/patient-pack-binding-service.ts'
-import { confirmPatientPackBindingBodySchema, readPatientPackBindingsInputSchema } from '@clinmesh/contracts/patient-pack-binding'
+import { subjectPackKeySchema, subjectPackWriteBodySchema, confirmPatientPackBindingBodySchema, readPatientPackBindingsInputSchema } from '@clinmesh/contracts/patient-pack-binding'
 import type { DiseasePackInstallService } from '../application/disease-pack-install-service.ts'
 import { patientClinicalFactVerificationInputSchema } from '@clinmesh/contracts/clinical-reported-fact'
 import {
@@ -286,6 +286,29 @@ export function createClinicalEvidenceRouter(deps: ClinicalEvidenceRouterDeps): 
       return clinicalEvidenceErrorResponse(context, error)
     }
   })
+
+  router.get('/api/his/v1/patients/:patientId/disease-pack-bindings/subjects/:subjectKind/:subjectId', async (context) => {
+    try {
+      if (!deps.patientPackBindings) throw new DiseasePackRuntimeError('MODULE_DISABLED', '主体采用能力未装配', 503)
+      return context.json(deps.patientPackBindings.readSubject(await resolveActor(context), subjectPackKeySchema.parse(context.req.param())))
+    } catch (error) {
+      return clinicalEvidenceErrorResponse(context, error)
+    }
+  })
+
+  const writeSubject = async (context: Context, action: 'adopt' | 'disable') => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      if (!deps.patientPackBindings) throw new DiseasePackRuntimeError('MODULE_DISABLED', '主体采用能力未装配', 503)
+      const body = subjectPackWriteBodySchema.parse(unwrapOfflineBody(await context.req.json()))
+      const { patientId } = readPatientPackBindingsInputSchema.parse(context.req.param())
+      return context.json(deps.patientPackBindings.writeSubject(await resolveActor(context), { patientId, ...body }, action, requestIdempotencyKey(context)))
+    } catch (error) {
+      return clinicalEvidenceErrorResponse(context, error)
+    }
+  }
+  router.post('/api/his/v1/patients/:patientId/disease-pack-bindings/adopt', context => writeSubject(context, 'adopt'))
+  router.post('/api/his/v1/patients/:patientId/disease-pack-bindings/disable', context => writeSubject(context, 'disable'))
 
   router.post('/api/his/v1/patients/:patientId/disease-pack-bindings/confirm', async (context) => {
     try {
