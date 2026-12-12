@@ -887,7 +887,7 @@ describe('HIS operation catalog', () => {
       'clinmesh-fhir': 5,
       'clinmesh-inpatient': 130,
       'clinmesh-pharmacy': 4,
-      'clinmesh-registration': 10,
+      'clinmesh-registration': 11,
       'clinmesh-shared': 7,
       'clinmesh-triage': 2,
     })

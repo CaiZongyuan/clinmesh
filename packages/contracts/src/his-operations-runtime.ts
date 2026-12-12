@@ -1,3 +1,4 @@
+import { issueEntryInputSchema, issueEntryResponseSchema } from './patient-channel-issue.ts'
 import { subjectPackKeySchema, subjectPackWriteInputSchema, subjectPackWriteResponseSchema, subjectPackReadResponseSchema, confirmPatientPackBindingInputSchema, confirmPatientPackBindingResponseSchema, readPatientPackBindingsInputSchema, readPatientPackBindingsResponseSchema } from './patient-pack-binding.ts'
 import {
   dutyRosterCommandResponseSchema, listDutyRosterQuerySchema, listDutyRosterResponseSchema,
@@ -1752,6 +1753,12 @@ const rawOperationRuntimeDefinitions = [
     id: 'identity.staff-account.create',
     input: createStaffAccountInputSchema,
     output: createStaffAccountResponseSchema,
+  },
+  {
+    id: 'identity.patient-channel.entry.issue',
+    http: { method: 'POST', path: '/api/his/v1/identity/patient-channel/entries', encodeBody: raw => ({ input: issueEntryInputSchema.parse(raw) }) },
+    input: issueEntryInputSchema,
+    output: issueEntryResponseSchema,
   },
   {
     id: 'admin.duty-roster.list',

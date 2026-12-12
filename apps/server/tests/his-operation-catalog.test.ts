@@ -142,7 +142,7 @@ describe('HIS operation route coverage', () => {
     ))
     const excludedRoutes = excludedHisRoutes.map(route => routeKey(route.method, route.path))
 
-    expect(operations).toHaveLength(314)
+    expect(operations).toHaveLength(315)
     expect(canonicalRoutes).toEqual(expect.arrayContaining([
       'GET /api/his/v1/workspace/events',
       'POST /api/his/v1/admin/disease-packs/:packId/enable',
@@ -173,6 +173,7 @@ describe('HIS operation route coverage', () => {
       'PUT /api/his/v1/admin/agent-write-approval',
       'GET /api/his/v1/identity/staff-accounts',
       'POST /api/his/v1/identity/staff-accounts',
+      'POST /api/his/v1/identity/patient-channel/entries',
       'GET /api/his/v1/care-team/assignments',
       'POST /api/his/v1/care-team/actions/transfer',
       'GET /api/his/v1/clinical-changesets',
@@ -351,6 +352,10 @@ describe('HIS operation route coverage', () => {
     // All 26 W0 transition exceptions are cleared: every catalog operation's worlds is a subset of its owning module's worlds.
     expect(exceedingOperations).toEqual([])
 
+    expect([...ownerByOperationId.entries()]
+      .filter(([, owner]) => owner === 'clinical-evidence')
+      .map(([id]) => id)
+      .toSorted()).toEqual(EXPECTED_CLINICAL_EVIDENCE_OPERATIONS)
     for (const id of EXPECTED_CLINICAL_EVIDENCE_OPERATIONS) {
       expect(ownerByOperationId.get(id), id).toBe('clinical-evidence')
     }
