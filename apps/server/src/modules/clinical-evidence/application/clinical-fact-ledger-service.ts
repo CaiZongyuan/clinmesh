@@ -814,12 +814,29 @@ export class ClinicalFactLedgerService {
     }
   }
 
+  canMemoizePreviewReads(): boolean {
+    return this.#externalEvidenceSource.provider === 'internal'
+  }
+
   buildInternalLedger(
     context: ActorContext,
     subject: { kind: ClinicalFactSubjectKind; id: string; patientId: string },
     options?: ClinicalFactLedgerQueryOptions & { asOf: string },
   ): ClinicalFactLedger {
     const asOf = options?.asOf ?? new Date().toISOString()
+    if (!this.canMemoizePreviewReads()) {
+      return this.#buildInternalLedger(context, subject, { ...options, asOf })
+    }
+    return this.#commands.memoizePreviewRead(this, JSON.stringify(['ledger', context, subject, options, asOf]),
+      () => this.#buildInternalLedger(context, subject, { ...options, asOf }))
+  }
+
+  #buildInternalLedger(
+    context: ActorContext,
+    subject: { kind: ClinicalFactSubjectKind; id: string; patientId: string },
+    options: ClinicalFactLedgerQueryOptions & { asOf: string },
+  ): ClinicalFactLedger {
+    const asOf = options.asOf
     const patientResource = this.#safeReadPatient(context, subject.patientId)
     const rawGender = typeof patientResource?.['gender'] === 'string' ? patientResource['gender'] : undefined
     const parsedGender = patientSexSchema.safeParse(rawGender)

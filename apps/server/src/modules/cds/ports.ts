@@ -522,6 +522,7 @@ export interface CdsDiseasePackRuntimePort {
 }
 
 export interface CdsFactLedgerPort {
+  canMemoizePreviewReads?(): boolean
   buildInternalLedger(
     context: ActorContext,
     subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient'; readonly patientId: string },

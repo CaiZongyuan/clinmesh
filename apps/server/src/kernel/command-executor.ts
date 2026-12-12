@@ -575,7 +575,10 @@ interface PendingListenerNotification {
   readonly effects: CommandEffect[]
 }
 
+const previewReadVersionSchema = z.object({ version: z.number().int().nonnegative() })
+
 interface CommandTransactionScopeFrame {
+  previewReads?: { readonly version: number; readonly values: Map<object, Map<string, unknown>> }
   readonly callbacks: Array<() => void>
   readonly listenerNotifications: PendingListenerNotification[]
   outboxEnqueued: boolean
@@ -645,6 +648,28 @@ export class CommandExecutor {
     return this.#scopeStack[this.#scopeStack.length - 1]?.silent === true
   }
 
+  /** 仅在托管静默预演内复用可克隆的只读快照；任意本连接写入或保存点回滚使旧快照失效。 */
+  memoizePreviewRead<T>(owner: object, key: string, read: () => T): T {
+    const frame = this.#scopeStack[0]
+    if (frame?.silent !== true || !this.isInSilentScope() || !this.#database.driver.inTransaction) return read()
+    const { version } = previewReadVersionSchema.parse(
+      this.#database.driver.prepare('SELECT total_changes() AS version').get(),
+    )
+    if (frame.previewReads?.version !== version) {
+      frame.previewReads = { version, values: new Map() }
+    }
+    const snapshot = frame.previewReads
+    let values = snapshot.values.get(owner)
+    if (values === undefined) {
+      values = new Map()
+      snapshot.values.set(owner, values)
+    }
+    if (values.has(key)) return structuredClone(values.get(key)) as T
+    const result = read()
+    if (frame.previewReads === snapshot) values.set(key, structuredClone(result))
+    return result
+  }
+
   /** 内核内部：为外层事务或嵌套保存点压入后置回调与事件暂存帧。 */
   beginTransactionScope(options: { readonly silent?: boolean } = {}): void {
     const parent = this.#scopeStack[this.#scopeStack.length - 1]
@@ -689,6 +714,8 @@ export class CommandExecutor {
 
   /** 内核内部：在事务或保存点回滚后弹栈并丢弃本帧暂存回调、监听通知与 Outbox 唤醒。 */
   rollbackTransactionScope(): readonly (() => void)[] {
+    const root = this.#scopeStack[0]
+    if (root !== undefined) delete root.previewReads
     const frame = this.#scopeStack.pop()
     if (frame === undefined) return []
     return frame.silent ? frame.silentCollectedCallbacks : []

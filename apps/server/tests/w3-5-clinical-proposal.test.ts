@@ -37,6 +37,8 @@ import {
 import {
   AuditQuery,
   DEFAULT_ENABLED_MODULE_IDS,
+  RuntimeAssemblyStore,
+  createDefaultRuntimeAssemblyProfile,
   getTableOwner,
   getTablesByOwner,
   verifyTableOwnershipCoverage,
@@ -660,7 +662,7 @@ describe('0150_clinical-changeset migration, CHECK constraints, unique indexes, 
   })
 })
 
-describe('clinical-proposal module disabled by default and opt-in activation', () => {
+describe('clinical-proposal explicit disabled assembly', () => {
   const cleanups: Array<() => Promise<void>> = []
 
   afterEach(async () => {
@@ -669,12 +671,19 @@ describe('clinical-proposal module disabled by default and opt-in activation', (
     }
   })
 
-  it('keeps clinical-proposal disabled on default full-hospital boot (503 MODULE_DISABLED) and leaves legacy draft ops unaffected', async () => {
+  it('keeps clinical-proposal disabled in the persisted full-hospital assembly (503 MODULE_DISABLED) and leaves legacy draft ops unaffected', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-w3-5-disabled-'))
+    cleanups.push(() => rm(directory, { recursive: true, force: true }))
+    const runtimeAssemblyPath = join(directory, 'runtime-assembly.json')
+    new RuntimeAssemblyStore({ filePath: runtimeAssemblyPath }).write(createDefaultRuntimeAssemblyProfile({
+      preset: 'full-hospital', enabledModules: DEFAULT_ENABLED_MODULE_IDS.filter(id => id !== 'clinical-proposal'),
+    }))
     const runtime = await createClinMeshRuntime({
       authBaseUrl: ORIGIN,
       authSecret: 'test-w3-5-default-auth-secret-with-at-least-32-chars',
       cursorSecret: 'test-w3-5-default-cursor-secret-with-at-least-32-chars',
       databasePath: ':memory:',
+      dataGovernance: { runtimeDataDir: directory, runtimeAssemblyPath, syncOnBoot: false },
       demoPassword: TEST_PASSWORD,
       migrationMode: 'apply',
       trustedOrigins: [ORIGIN],

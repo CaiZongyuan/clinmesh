@@ -24,11 +24,12 @@ import {
   type QualityMedication,
   type RenalFunctionFact,
 } from '@clinmesh/core/clinical-quality'
+import { resolveEffectiveConceptVocabulary } from '@clinmesh/core/concept-vocabulary'
 import { resolveInpatientDose } from '@clinmesh/core/inpatient-dose'
-import { evaluateOrderIndicationRules, type OrderIndicationOrderKind } from '@clinmesh/core/indication-rules'
+import { evaluateOrderIndicationRules, hasPotentialOrderIndicationRules, type OrderIndicationOrderKind } from '@clinmesh/core/indication-rules'
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
-import type { ActorContext, CommandEffect, CommandExecutor, FhirRepository } from '../../../kernel/index.ts'
+import { canonicalJsonHash, type ActorContext, type CommandEffect, type CommandExecutor, type FhirRepository } from '../../../kernel/index.ts'
 import { inpatientMedicationConfigSchema } from '../../hospital-catalog/index.ts'
 import type { CdsRepository } from '../infra/cds-repository.ts'
 import {
@@ -377,6 +378,13 @@ export class ClinicalQualityService {
     if (!this.#factLedger || !this.#diseasePacks) {
       return this.#result(input.context, input.gate, [], [])
     }
+    if (this.#commands.isInSilentScope() && this.#factLedger.canMemoizePreviewReads?.() === true && !hasPotentialOrderIndicationRules({
+      itemCode: input.itemCode, orderKind: input.orderKind,
+      ...(input.candidateCodes === undefined ? {} : { candidateCodes: input.candidateCodes }),
+      packs: this.#diseasePacks.registry.listEffective().map(effective => effective.pack),
+    })) {
+      return this.#result(input.context, input.gate, [], [])
+    }
     const ledger = this.#factLedger.buildInternalLedger(input.context, input.subject, {
       asOf: input.asOf,
       includeSuperseded: false,
@@ -393,7 +401,18 @@ export class ClinicalQualityService {
         return []
       }
       const effective = runtimeSummary.activePacks.find(p => p.pack.manifest.id === entry.packId)
-      return effective === undefined ? [] : [{ effective, entry }]
+      if (effective === undefined) return []
+      const compile = (item: typeof effective) => ({
+        pack: item.pack,
+        vocabulary: resolveEffectiveConceptVocabulary({
+          ...(item.hospitalOverlay?.conceptVocabulary === undefined ? {} : { hospitalLayer: item.hospitalOverlay.conceptVocabulary }),
+          ...(item.pack.conceptVocabulary === undefined ? {} : { packLayer: item.pack.conceptVocabulary }),
+        }),
+      })
+      const compiled = this.#diseasePacks!.registry.getOrComputeDerived?.(
+        `cds:order-indications:${canonicalJsonHash(effective.hospitalOverlay ?? null)}`, effective, compile,
+      ) ?? compile(effective)
+      return [{ ...compiled, entry }]
     })
     const evalResult = evaluateOrderIndicationRules({
       asOf: input.asOf,

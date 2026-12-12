@@ -26,7 +26,7 @@ import {
   staffActivationCompleteResponseSchema,
 } from '@clinmesh/contracts/staff-accounts'
 import { afterEach, describe, expect, it } from 'vitest'
-import { AuditQuery, DEFAULT_ENABLED_MODULE_IDS } from '../src/kernel/index.ts'
+import { AuditQuery, DEFAULT_ENABLED_MODULE_IDS, RuntimeAssemblyStore, createDefaultRuntimeAssemblyProfile } from '../src/kernel/index.ts'
 import { CLINICAL_PROPOSAL_PORT } from '../src/modules/clinical-proposal/ports.ts'
 import { installSyntheticImagingAssets } from './fixtures/imaging-catalog.ts'
 import {
@@ -2126,6 +2126,12 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
   })
 
   it('keeps encounter completion as a no-op when clinical-proposal module is disabled', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-disabled-proposal-'))
+    cleanups.push(() => rm(directory, { recursive: true, force: true }))
+    const runtimeAssemblyPath = join(directory, 'runtime-assembly.json')
+    new RuntimeAssemblyStore({ filePath: runtimeAssemblyPath }).write(createDefaultRuntimeAssemblyProfile({
+      preset: 'full-hospital', enabledModules: DEFAULT_ENABLED_MODULE_IDS.filter(id => id !== 'clinical-proposal'),
+    }))
     const runtime = await createClinMeshRuntime({
       authBaseUrl: ORIGIN,
       authSecret: 'test-w3-6a-disabled-auth-secret-with-at-least-32-chars',
@@ -2133,6 +2139,7 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
       consultationModel: 'fake-consultation-model',
       cursorSecret: 'test-w3-6a-disabled-cursor-secret-with-at-least-32-chars',
       databasePath: ':memory:',
+      dataGovernance: { runtimeDataDir: directory, runtimeAssemblyPath, syncOnBoot: false },
       demoPassword: TEST_PASSWORD,
       investigationModel: 'fake-investigation-model',
       migrationMode: 'apply',

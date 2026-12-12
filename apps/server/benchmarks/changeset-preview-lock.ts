@@ -2,6 +2,9 @@ import assert from 'node:assert/strict'
 import { cpus, platform, release } from 'node:os'
 import { Session } from 'node:inspector/promises'
 import { CLINICAL_PROPOSAL_PORT } from '../src/modules/clinical-proposal/ports.ts'
+import { ClinicalQualityService } from '../src/modules/cds/index.ts'
+import { ClinicalFactLedgerService } from '../src/modules/clinical-evidence/index.ts'
+import { OutpatientLaboratoryService } from '../src/modules/diagnostics/index.ts'
 import type { SqlitePerformanceObserver } from '../src/infrastructure/sqlite/performance-observer.ts'
 import { samplePreviewLocks } from './changeset-preview-samples.ts'
 import {
@@ -17,6 +20,25 @@ const SAMPLE_COUNT = 100
 const profiling = process.env.CLINMESH_PREVIEW_PROFILE === '1'
 const cpu = profiling ? new Session() : undefined
 const phases: Array<Record<string, number>> = []
+const callProfiles: Array<Record<string, { calls: number; milliseconds: number; statements: number }>> = []
+const sqlProfiles = new Map<string, { calls: number; milliseconds: number }>()
+const restores: Array<() => void> = []
+let activeCalls: (typeof callProfiles)[number] | undefined
+let currentCall = 'outside-method'
+let laboratoryItem = 0
+let formalSample = false
+function profileCall<T>(name: string, work: () => T): T {
+  if (activeCalls === undefined) return work()
+  const previous = currentCall
+  currentCall = name
+  const entry = activeCalls[name] ??= { calls: 0, milliseconds: 0, statements: 0 }
+  const startedAt = performance.now()
+  entry.calls += 1
+  try { return work() } finally {
+    entry.milliseconds += performance.now() - startedAt
+    currentCall = previous
+  }
+}
 let activePhases: Record<string, number> | undefined
 let phaseStartedAt = 0
 let phaseName = 'lock-preamble'
@@ -32,11 +54,23 @@ const observer: SqlitePerformanceObserver = {
       transactionStartedAt = observedAt - measurement.durationMs
       if (profiling) {
         activePhases = { 'lock-acquire': measurement.durationMs, 'sql-inside-lock': 0 }
+        activeCalls = {}
+        formalSample = samples.length >= WARMUP_COUNT
+        currentCall = 'outside-method'
         phaseStartedAt = observedAt
         phaseName = 'lock-preamble'
       }
     } else if (activePhases !== undefined) {
       activePhases['sql-inside-lock']! += measurement.durationMs
+      const call = activeCalls?.[currentCall]
+      if (call !== undefined) call.statements += 1
+      if (formalSample) {
+        const key = `${currentCall}: ${measurement.sql.replace(/\s+/g, ' ').trim()}`
+        const entry = sqlProfiles.get(key) ?? { calls: 0, milliseconds: 0 }
+        entry.calls += 1
+        entry.milliseconds += measurement.durationMs
+        sqlProfiles.set(key, entry)
+      }
     }
     if (sql === 'ROLLBACK' && transactionStartedAt !== undefined) {
       samples.push(observedAt - transactionStartedAt)
@@ -45,6 +79,8 @@ const observer: SqlitePerformanceObserver = {
         activePhases[phaseName] = observedAt - measurement.durationMs - phaseStartedAt
         activePhases.rollback = measurement.durationMs
         phases.push(activePhases)
+        callProfiles.push(activeCalls!)
+        activeCalls = undefined
         activePhases = undefined
       }
     }
@@ -58,6 +94,27 @@ try {
   const doctor = await presetSmokeDoctor(harness.runtime, admin)
   const changeset = await presetSmokeTypicalDraft(harness.runtime, admin, doctor)
   if (cpu !== undefined) {
+    const quality = ClinicalQualityService.prototype.checkOrderIndication
+    ClinicalQualityService.prototype.checkOrderIndication = function (this: ClinicalQualityService, ...args: Parameters<typeof quality>) {
+      return profileCall(`${phaseName}.item-${laboratoryItem}.indication`, () => quality.apply(this, args))
+    }
+    restores.push(() => { ClinicalQualityService.prototype.checkOrderIndication = quality })
+    const ledger = ClinicalFactLedgerService.prototype.buildInternalLedger
+    ClinicalFactLedgerService.prototype.buildInternalLedger = function (this: ClinicalFactLedgerService, ...args: Parameters<typeof ledger>) {
+      return profileCall(`${phaseName}.item-${laboratoryItem}.ledger`, () => ledger.apply(this, args))
+    }
+    restores.push(() => { ClinicalFactLedgerService.prototype.buildInternalLedger = ledger })
+    const draft = OutpatientLaboratoryService.prototype.applySaveLaboratoryRequestDraft
+    OutpatientLaboratoryService.prototype.applySaveLaboratoryRequestDraft = function (this: OutpatientLaboratoryService, ...args: Parameters<typeof draft>) {
+      if (activeCalls !== undefined) laboratoryItem += 1
+      return profileCall(`laboratory.item-${laboratoryItem}.draft`, () => draft.apply(this, args))
+    }
+    restores.push(() => { OutpatientLaboratoryService.prototype.applySaveLaboratoryRequestDraft = draft })
+    const issue = OutpatientLaboratoryService.prototype.applyIssueLaboratoryRequest
+    OutpatientLaboratoryService.prototype.applyIssueLaboratoryRequest = function (this: OutpatientLaboratoryService, ...args: Parameters<typeof issue>) {
+      return profileCall(`laboratory.item-${laboratoryItem}.issue`, () => issue.apply(this, args))
+    }
+    restores.push(() => { OutpatientLaboratoryService.prototype.applyIssueLaboratoryRequest = issue })
     cpu.connect()
     await cpu.post('Profiler.enable')
     await cpu.post('Profiler.start')
@@ -67,6 +124,7 @@ try {
         const now = performance.now()
         activePhases[phaseName] = now - phaseStartedAt
         phaseName = info.groupKind
+        laboratoryItem = 0
         phaseStartedAt = now
       },
     })
@@ -126,6 +184,16 @@ try {
           const frame = nodesById.get(nodeId)!.callFrame
           return { functionName: frame.functionName, url: frame.url, lineNumber: frame.lineNumber + 1, milliseconds }
         }),
+      callSummary: Object.fromEntries([...new Set(callProfiles.slice(WARMUP_COUNT).flatMap(calls => Object.keys(calls)))].map(name => {
+        const entries = callProfiles.slice(WARMUP_COUNT).map(calls => calls[name]).filter(entry => entry !== undefined)
+        const times = entries.map(entry => entry.milliseconds).toSorted((a, b) => a - b)
+        return [name, { previews: entries.length, calls: entries.reduce((sum, entry) => sum + entry.calls, 0),
+          statements: entries.reduce((sum, entry) => sum + entry.statements, 0),
+          meanMilliseconds: times.reduce((sum, value) => sum + value, 0) / times.length,
+          p95Milliseconds: times[Math.ceil(times.length * 0.95) - 1] }]
+      })),
+      topSqlByCount: [...sqlProfiles.entries()].toSorted((a, b) => b[1].calls - a[1].calls).slice(0, 40)
+        .map(([sql, value]) => ({ sql, ...value })),
       cpuHashFrames: profile.nodes.filter(node => node.callFrame.functionName === 'canonicalStateHash').map(node => node.callFrame),
       rawFormalPhases: formalPhases,
     }
@@ -142,6 +210,7 @@ try {
   }, null, 2))
   process.exitCode = sampling.exitCode
 } finally {
+  for (const restore of restores.reverse()) restore()
   cpu?.disconnect()
   await harness.close()
 }

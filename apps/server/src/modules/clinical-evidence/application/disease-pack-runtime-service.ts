@@ -1819,6 +1819,16 @@ export class DiseasePackRuntimeService {
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     effective: EffectiveDiseasePack,
   ): ConceptVocabulary {
+    return this.#commands.memoizePreviewRead(this, JSON.stringify([
+      'vocabulary', context.workspaceId, context.epoch, effective.pack.manifest.id,
+      effective.pack.manifest.version, effective.contentHash, effective.hospitalOverlay,
+    ]), () => this.#resolvePackVocabularyForContext(context, effective))
+  }
+
+  #resolvePackVocabularyForContext(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    effective: EffectiveDiseasePack,
+  ): ConceptVocabulary {
     const base = this.registry.resolvePackVocabulary(effective)
     const merged = mergePersistedHospitalConceptMappings({
       baseHospitalLayer: effective.hospitalOverlay?.conceptVocabulary,
@@ -2360,6 +2370,12 @@ export class DiseasePackRuntimeService {
   }
 
   #resolveEncounterMap(context: ActorContext, patientId: string): Record<string, string> {
+    return this.#commands.memoizePreviewRead(this,
+      JSON.stringify(['encounters', context.workspaceId, context.epoch, patientId]),
+      () => this.#readEncounterMap(context, patientId))
+  }
+
+  #readEncounterMap(context: ActorContext, patientId: string): Record<string, string> {
     const map: Record<string, string> = {}
     for (const resourceType of ['Observation', 'DiagnosticReport', 'Condition', 'MedicationRequest', 'Procedure'] as const) {
       let cursor: string | undefined
