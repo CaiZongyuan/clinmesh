@@ -33,6 +33,7 @@ import type { AgentSurfaceStats } from '../src/components/agent-surface-overview
 import type { LandingMetrics } from '../src/components/landing-page.tsx'
 import { validateLandingFixtures } from '../src/components/landing/landing-fixtures.ts'
 import type { PortalBuildMeta } from '../src/components/source-link.tsx'
+import { compactDecisions } from '../src/lib/decisions-projection.ts'
 import {
   extractAllPortalProjections,
   extractArchitectureProjection,
@@ -704,7 +705,7 @@ export function projectDocSite(options?: {
   writeUtf8Lf(resolve(generatedDataRoot, 'architecture.json'), JSON.stringify(projections.architecture))
   writeUtf8Lf(resolve(generatedDataRoot, 'agent-surface.json'), JSON.stringify(agentSurfaceStats))
   writeUtf8Lf(resolve(generatedDataRoot, 'glossaries.json'), JSON.stringify(projections.glossaries))
-  writeUtf8Lf(resolve(generatedDataRoot, 'decisions.json'), JSON.stringify(projections.decisions))
+  writeUtf8Lf(resolve(generatedDataRoot, 'decisions.json'), JSON.stringify(compactDecisions(projections.decisions)))
   writeUtf8Lf(resolve(generatedDataRoot, 'operations.json'), JSON.stringify(projections.operations))
   writeUtf8Lf(resolve(generatedDataRoot, 'mechanism-command.json'), JSON.stringify(projections.commandMechanism))
   writeUtf8Lf(resolve(generatedDataRoot, 'design-system.json'), JSON.stringify(projections.designSystem))
