@@ -14,12 +14,15 @@ import {
 import { extractArchitectureProjection } from '../../../scripts/extractors/extract-architecture.ts'
 import { extractDecisionsProjection } from '../../../scripts/extractors/extract-decisions.ts'
 import {
+  buildEntityHubGraph,
+  compactEntityHub,
   extractEntityHubProjection,
   type HubEntityKind,
   type HubEntityRecord,
 } from '../../../scripts/extractors/extract-entities.ts'
 import { extractGlossariesProjection } from '../../../scripts/extractors/extract-glossaries.ts'
 import { extractOperationsProjection } from '../../../scripts/extractors/extract-operations.ts'
+import { decodeEntityHub } from '../../lib/entity-hub.ts'
 import type { PortalBuildMeta } from '../source-link.tsx'
 
 const MockRouterContext = createContext<boolean>(false)
@@ -78,7 +81,7 @@ const entityHubInput = {
   decisions: decisionsProjection,
 } as const
 
-const entityHubProjection = extractEntityHubProjection(entityHubInput)
+const entityHubProjection = buildEntityHubGraph(entityHubInput)
 const viewIds = new Set([
   ...entityHubProjection.featuredHubIds,
   'term:encounter',
@@ -93,12 +96,12 @@ const countsByKind = { ...entityHubProjection.stats.countsByKind }
 for (const kind of Object.keys(countsByKind) as HubEntityKind[]) {
   countsByKind[kind] = viewEntities.filter(entity => entity.kind === kind).length
 }
-const viewProjection: typeof entityHubProjection = {
+const viewProjection = compactEntityHub({
   entities: viewEntities,
   relations: viewRelations,
   featuredHubIds: entityHubProjection.featuredHubIds,
   stats: { totalEntities: viewEntities.length, totalRelations: viewRelations.length, countsByKind },
-}
+})
 
 beforeAll(() => {
   if (typeof HTMLElement !== 'undefined') {
@@ -123,6 +126,11 @@ afterEach(() => {
 })
 
 describe('extractEntityHubProjection', () => {
+  it('restores every entity and ordered edge after a compact JSON round trip', () => {
+    const json = JSON.stringify(extractEntityHubProjection(entityHubInput))
+    expect(decodeEntityHub(JSON.parse(json))).toStrictEqual(entityHubProjection)
+  })
+
   it('omits keywords already represented by the entity domain', () => {
     for (const entity of entityHubProjection.entities) {
       if (entity.domain !== undefined) expect(entity.keywords ?? [], entity.id).not.toContain(entity.domain)
@@ -179,7 +187,7 @@ describe('extractEntityHubProjection', () => {
     // All entity IDs unique and all relation endpoints resolve to real entities
     const entityIds = new Set(first.entities.map(e => e.id))
     expect(entityIds.size).toBe(first.entities.length)
-    for (const edge of first.relations) {
+    for (const edge of decodeEntityHub(first).relations) {
       expect(entityIds.has(edge.source), `dangling source: ${edge.source}`).toBe(true)
       expect(entityIds.has(edge.target), `dangling target: ${edge.target}`).toBe(true)
       expect(edge.source).not.toBe(edge.target)
