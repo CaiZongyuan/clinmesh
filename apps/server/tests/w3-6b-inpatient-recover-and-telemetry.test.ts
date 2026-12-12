@@ -55,6 +55,7 @@ import {
   type TestRuntime,
 } from './fixtures/outpatient-workflow-http-helpers.ts'
 import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
+import { withLockedPreview } from './fixtures/locked-preview.ts'
 
 const ORIGIN = 'http://localhost'
 const TEST_PASSWORD = 'ClinMesh-W3-6b-Synthetic-Password-Aa1!'
@@ -219,6 +220,7 @@ async function admitAndReceivePatient(input: {
   readonly bedId?: string
   readonly existingPatientId?: string
   readonly patientName?: string
+  readonly diagnosisId?: string
 }) {
   let patientId: string
   let patientVersion: string
@@ -290,7 +292,7 @@ async function admitAndReceivePatient(input: {
     })
     expect(clinicalCatalogRes.status).toBe(200)
     const clinicalCatalog = inpatientFullCatalogSchema.parse(await clinicalCatalogRes.json())
-    const diagEntries = clinicalCatalog.diagnoses.slice(0, 1).map((diag) => ({
+    const diagEntries = clinicalCatalog.diagnoses.filter(diag => input.diagnosisId === undefined || diag.id === input.diagnosisId).slice(0, 1).map((diag) => ({
       catalogItemId: diag.id,
       role: 'primary' as const,
       admissionCondition: '1' as const,
@@ -446,7 +448,7 @@ describe('Preview W3-6b: inpatient executors, recover & colleague takeover, star
     const registrarCookie = await signIn(runtime, 'registrar@demo.clinmesh.local', TEST_PASSWORD)
     const nurseCookie = await signIn(runtime, 'ward-nurse@demo.clinmesh.local', TEST_PASSWORD)
     const doctorCookie = await signIn(runtime, 'inpatient-doctor@demo.clinmesh.local', TEST_PASSWORD)
-    const { admission } = await admitAndReceivePatient({ runtime, registrarCookie, nurseCookie, doctorCookie })
+    const { admission } = await admitAndReceivePatient({ runtime, registrarCookie, nurseCookie, doctorCookie, diagnosisId: 'diagnosis-hypertension' })
     const { clinical } = await readInpatientCatalogs(runtime, doctorCookie)
     const medication = clinical.medications.find(item => item.id === 'medication-amlodipine')!
     expect(medication).toBeDefined()
@@ -463,7 +465,7 @@ describe('Preview W3-6b: inpatient executors, recover & colleague takeover, star
     const changeset = editClinicalChangesetResponseSchema.parse(await edited.json()).data.changeset
     const proposal = runtime.moduleHost.ports.resolve(CLINICAL_PROPOSAL_PORT)
     let clockMs = 0
-    proposal.setTestHooks?.({ nowMs: () => clockMs, onPreviewGroupStart: () => { clockMs += 100 } })
+    proposal.setTestHooks?.({ nowMs: () => (clockMs += 100) })
     const response = await runtime.app.request('/api/his/v1/clinical-changesets/actions/preview-sign', {
       method: 'POST', headers: previewHeaders(doctorCookie), body: JSON.stringify({ input: {
         subjectKind: 'inpatient', subjectId: admission.id, expectedRev: changeset.rev, selectedGroupIds: ['g-preparation-dose'],
@@ -482,7 +484,9 @@ describe('Preview W3-6b: inpatient executors, recover & colleague takeover, star
   })
 
   it('executes inpatient-order (issue/request-stop/investigation-issue) and inpatient-discharge with Provenance drafting agents, unsigned draft warnings, departure close, and disabled-module no-op', async () => {
-    const runtime = await createChangesetEnabledRuntime(cleanups)
+    const tempDir = await mkdtemp(join(tmpdir(), 'clinmesh-discharge-preview-'))
+    cleanups.push(async () => { await rm(tempDir, { recursive: true, force: true }) })
+    const runtime = await createChangesetEnabledRuntime(cleanups, { databasePath: join(tempDir, 'hospital.sqlite') })
     const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', TEST_PASSWORD)
     const registrarCookie = await signIn(runtime, 'registrar@demo.clinmesh.local', TEST_PASSWORD)
     const nurseCookie = await signIn(runtime, 'ward-nurse@demo.clinmesh.local', TEST_PASSWORD)
@@ -771,14 +775,22 @@ describe('Preview W3-6b: inpatient executors, recover & colleague takeover, star
         previewClockMs += 10
       },
     })
-    const { preview: dischargePreview, signRes: dischargeSignRes } = await previewAndSign({
-      runtime,
-      cookie: doctorCookie,
+    const dischargeInput = {
       subjectKind: 'inpatient',
       subjectId: admission.id,
       expectedRev: csBeforeDischarge.rev,
       selectedGroupIds: ['g-discharge', 'g-stop-med', 'g-stop-svc'],
+    } as const
+    const locked = await withLockedPreview(runtime.database, async () => {
+      const response = await runtime.app.request('/api/his/v1/clinical-changesets/actions/preview-sign', {
+        method: 'POST', headers: previewHeaders(doctorCookie), body: JSON.stringify({ input: dischargeInput }),
+      })
+      return previewClinicalChangesetSignResponseSchema.parse(await response.json())
     })
+    const { preview: dischargePreview, signRes: dischargeSignRes } = await previewAndSign({
+      runtime, cookie: doctorCookie, ...dischargeInput,
+    })
+    expect({ ...locked, checkedAt: dischargePreview.checkedAt }).toEqual(dischargePreview)
     clinicalProposal.setTestHooks?.(undefined)
     expect(dischargePreview.degraded).toBe(false)
     expect(dischargePreview.canSign).toBe(true)

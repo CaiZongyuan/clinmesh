@@ -19,6 +19,7 @@ import {
   type ClinicalChangesetInvestigationKind,
   type ClinicalChangesetOrderAction,
   type ClinicalChangesetReturnResolution,
+  type ClinicalChangesetSignPreviewResult,
   type ClinicalChangesetSubjectKind,
   type EnabledChangesetGroupKind,
   type EnabledChangesetSubjectKind,
@@ -717,11 +718,21 @@ export function computePreviewPayloadDigest(
     readonly executionBinding?: ClinicalChangesetExecutionBinding | null | undefined
     readonly payloadSha256: string
   }>,
-  expectedVersions: Readonly<Record<string, string>>,
+  preview: Omit<ClinicalChangesetSignPreviewResult, 'payloadDigest' | 'checkedAt'>,
 ): string {
   return createHash('sha256').update(canonicalJsonStringify({
     rev,
-    expectedVersions,
+    changesetId: preview.changesetId,
+    subjectKind: preview.subjectKind,
+    subjectId: preview.subjectId,
+    expectedVersions: preview.expectedVersions,
+    selectedGroupIds: preview.selectedGroupIds,
+    results: preview.groups,
+    canSign: preview.canSign,
+    degraded: preview.degraded,
+    degradedMessage: preview.degradedMessage,
+    requiresSummaryConfirmation: preview.requiresSummaryConfirmation,
+    unadoptedAgentDraftCount: preview.unadoptedAgentDraftCount,
     groups: sortedGroups.map(group => ({
       groupId: group.groupId,
       groupKind: group.groupKind,

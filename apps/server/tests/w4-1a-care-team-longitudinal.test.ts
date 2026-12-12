@@ -26,7 +26,7 @@ import {
   expectedSchemaVersion,
   openClinMeshDatabase,
   restoreDatabase,
-  type ClinMeshDatabase,
+  ClinMeshDatabase,
 } from '../src/infrastructure/sqlite/database.ts'
 import { inpatientCommandResponseSchema } from '@clinmesh/contracts/inpatient'
 import {
@@ -1817,15 +1817,13 @@ describe('W4-1a SQL pushdown parity vs per-item judgment and strict EXPLAIN QUER
     const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local', password)
     const actor = (await runtime.identity.resolveSessionContext(new Headers({ cookie: doctorCookie }))).actor
     const queries: string[] = []
-    const database: ClinMeshDatabase = {
-      ...runtime.database,
-      close: () => runtime.database.close(),
-      diagnostics: () => runtime.database.diagnostics(),
-      driver: instrumentSqliteDriver(runtime.database.driver, {
+    const database = new ClinMeshDatabase(
+      instrumentSqliteDriver(runtime.database.driver, {
         observeStatement: measurement => { if (measurement.kind === 'query') queries.push(measurement.sql) },
         observeTransaction: () => {},
       }),
-    }
+      runtime.database,
+    )
     const access = new AccessJudgmentService({ database, fhir: new FhirRepository(database) })
     expect(access.evaluatePatientAccess(actor, 'patient-without-assignments')).toEqual({
       canRead: false, canWrite: false, source: 'denied',
