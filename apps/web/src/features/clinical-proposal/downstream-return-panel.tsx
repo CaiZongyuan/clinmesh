@@ -49,7 +49,7 @@ export function DownstreamReturnPanel({ groups, locale, readOnly = false, disabl
       </div>
       <p className="mt-2 whitespace-pre-wrap">{group.downstreamReason}</p>
       {!readOnly && group.returnResolution === null ? <div className="mt-2 flex flex-wrap gap-2">
-        {onResubmit ? <Button size="sm" variant="outline" disabled={disabled || pending} onClick={() => { void run(() => onResubmit(resubmissionEdit(group, groups))) }}>{zh ? '修改后重签' : 'Edit and resubmit'}</Button> : null}
+        {onResubmit ? <Button size="sm" variant="outline" agentResponsibility disabled={disabled || pending} onClick={() => { void run(() => onResubmit(resubmissionEdit(group, groups))) }}>{zh ? '修改后重签' : 'Edit and resubmit'}</Button> : null}
         {onAbandon ? <Button size="sm" variant="outline" disabled={disabled || pending} data-agent-confirm={zh ? '放弃被退回或取消的组' : 'Abandon returned group'} onClick={() => { void run(() => onAbandon(group)) }}>{zh ? '放弃本组' : 'Abandon group'}</Button> : null}
       </div> : null}
     </section>)}

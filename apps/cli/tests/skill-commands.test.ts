@@ -2701,6 +2701,17 @@ it('documents clinical-changeset read/propose/edit/adopt/dismiss/sign.preview/si
     }
   }
 
+  const preview = getHisOperation('clinical-changeset.sign.preview')
+  const sign = getHisOperation('clinical-changeset.sign')
+  expect(preview.summary).toContain('服务端预演基线')
+  expect(sign.requirements.expectedVersions).toBe(false)
+  for (const text of [sign.summary, doctorSkill]) {
+    expect(text).toContain('服务端预演基线')
+    expect(text).toMatch(/expectedVersions.{0,12}省略.{0,8}完整回显/)
+    expect(text).toMatch(/空表、缺键、增键或改值.{0,20}CHANGESET_PREVIEW_STALE/)
+    expect(text).toMatch(/EXPECTED_VERSION_CONFLICT.{0,60}重新预演.{0,40}payloadDigest.{0,20}previewDigest/)
+  }
+
   for (const [fileLabel, opId] of [
     ['changeset-propose.json', 'clinical-changeset.propose'],
     ['changeset-edit.json', 'clinical-changeset.edit'],
@@ -2716,6 +2727,10 @@ it('documents clinical-changeset read/propose/edit/adopt/dismiss/sign.preview/si
     expect(match, `JSON example for ${fileLabel}`).not.toBeNull()
     const parsedInput = JSON.parse(match![1]!)
     expect(getHisOperation(opId).input.safeParse(parsedInput).success, fileLabel).toBe(true)
+    if (opId === 'clinical-changeset.sign') {
+      expect(parsedInput).not.toHaveProperty('expectedVersions')
+      expect(parsedInput.previewDigest).toMatch(/^[a-f0-9]{64}$/)
+    }
   }
 
   for (const inlineCmd of [

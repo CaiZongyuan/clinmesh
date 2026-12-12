@@ -624,7 +624,11 @@ clinmesh command receipt get --operation-id clinical-changeset.directive.acknowl
 }
 ```
 
-`changeset-sign.json` 合成示例（仅限人类医生调用，`previewDigest` 取自最近一次签批前预演结果）：
+签批使用服务端预演基线：`sign preview` 保存完整资源版本集，并将它与修订号、所选组载荷一起绑定到 `payloadDigest`。`sign commit` 的 `expectedVersions` 须省略或完整回显该次预演返回的版本表。空表、缺键、增键或改值均返回 `409 CHANGESET_PREVIEW_STALE`，不能用刷新后读到的新版替换预演版本。
+
+冻结前发现资源版本漂移会返回 `409 EXPECTED_VERSION_CONFLICT`。遇到上述任一冻结前冲突，组仍是草稿，无须退回草稿。重新读取变更并重新预演，医生核对后将新结果的 `payloadDigest` 填入 `previewDigest`，用新幂等键执行 `sign commit`。
+
+`changeset-sign.json` 合成示例（仅限人类医生调用，省略版本表，`previewDigest` 取自最近一次签批前预演结果）：
 
 ```json
 {

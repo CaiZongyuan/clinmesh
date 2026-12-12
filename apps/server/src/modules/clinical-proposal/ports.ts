@@ -44,6 +44,8 @@ export interface ClinicalProposalTestHooks {
     readonly groupKind: string
     readonly index: number
   }) => void) | undefined
+  readonly onBeforeFreeze?: (() => Promise<void>) | undefined
+  readonly onBetweenGroups?: (() => void) | undefined
   readonly onAfterFreeze?: ((info: {
     readonly changesetId: string
     readonly runId: string
