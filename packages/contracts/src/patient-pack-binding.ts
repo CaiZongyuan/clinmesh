@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { recordClinicalFactVerificationBodySchema } from './clinical-fact-ledger.ts'
 import { commandResponseSchema } from './his.ts'
 import { diseasePackTriggerCandidateSchema } from './disease-pack-declarations.ts'
 
@@ -9,7 +10,10 @@ export const packBindingResponsibilitySchema = z.object({
 }).strict()
 export const packBindingBasisSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('clinician-assessment'), note: z.string().trim().min(1).max(1000) }).strict(),
-  z.object({ kind: z.literal('clinical-fact'), factId: text, sourceReference: z.string().min(1).max('ClinicalReportedFact/'.length + 512), sourceVersion: text }).strict(),
+  z.object({
+    kind: z.literal('clinical-fact'), factId: recordClinicalFactVerificationBodySchema.shape.factId,
+    sourceReference: z.string().min(1).max('ClinicalReportedFact/'.length + 512), sourceVersion: text,
+  }).strict(),
 ])
 export const confirmPatientPackBindingBodySchema = z.object({
   packId: z.string().trim().min(1).max(64),

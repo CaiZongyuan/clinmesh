@@ -23,7 +23,8 @@ export class PatientPackBindingRepository {
     `).all(scope.workspaceId, scope.epoch, patientId).map(raw => {
       const { evidenceJson, decisionChoicesJson, ...row } = storedSchema.parse(raw)
       const binding = patientPackEnrollmentSchema.parse({ ...row, evidence: JSON.parse(evidenceJson) as unknown, decisionChoices: JSON.parse(decisionChoicesJson) as unknown })
-      if (!binding.evidence.some(entry => entry.kind === binding.sourceKind)
+      if ((binding.status !== 'suggested' && binding.sourceKind !== 'clinician-confirm')
+        || !binding.evidence.some(entry => entry.kind === binding.sourceKind)
         || binding.evidence.some(entry => entry.kind === 'trigger-suggestion' && (entry.candidate.packId !== binding.packId
           || (entry.candidate.evaluation.subject !== null && entry.candidate.evaluation.subject.patientId !== binding.patientId)))) {
         throw new DiseasePackRuntimeError('PACK_BINDING_EVIDENCE_INVALID', '入组出处与患者或专病包不匹配', 422)

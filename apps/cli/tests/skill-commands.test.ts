@@ -171,6 +171,12 @@ it('W5-4b：长期入组 CLI 示例、封闭依据、医生本人边界及恢复
   for (const key of ['packVersion', 'subjectId', 'trustLevel', 'departmentCode', 'status']) expect(confirm.input.safeParse({ ...(typeof example === 'object' && example !== null ? example : {}), [key]: 'forbidden' }).success).toBe(false)
   expect(() => assertCliOperationPolicy({ authMode: 'agent', grantOperationIds: [confirm.id], grantPurpose: 'evaluation', operation: confirm, worldMode: 'sandbox' })).toThrow(CliProblem)
   for (const text of ['PACK_BINDING_REV_CONFLICT', 'PACK_BINDING_EVIDENCE_INVALID', 'PACK_BINDING_SUBJECT_MISMATCH', 'PACK_BINDING_REENROLLMENT_NOT_ALLOWED', '原医生岗位', '跨 Epoch', '患者可读不等于责任主体可写']) expect(skill).toContain(text)
+  expect(confirm.summary).toContain('factId 最长 512 字符')
+  expect(skill).toContain('factId 最长 512 字符')
+  const basis = { kind: 'clinical-fact', sourceReference: 'Condition/synthetic', sourceVersion: '1' }
+  const input = typeof example === 'object' && example !== null ? example : {}
+  expect(confirm.input.safeParse({ ...input, evidence: [{ ...basis, factId: 'a'.repeat(512) }] }).success).toBe(true)
+  expect(confirm.input.safeParse({ ...input, evidence: [{ ...basis, factId: 'a'.repeat(513) }] }).success).toBe(false)
   expect(confirm.summary).toContain('PACK_BINDING_REENROLLMENT_NOT_ALLOWED')
   expect(lines).toContain('clinmesh command receipt get --operation-id doctor.patient.disease-pack-binding.confirm --idempotency-key <confirm-key>')
   expect(listHisOperations().filter(op => op.id.startsWith('doctor.patient.disease-pack-binding.')).map(op => op.id).sort()).toEqual([confirm.id, read.id])

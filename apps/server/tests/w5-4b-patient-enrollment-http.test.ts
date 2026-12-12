@@ -3,7 +3,7 @@ import { selectAdditionalDoctorRole } from './fixtures/outpatient-workflow-http-
 import { HOSPITAL_CATALOG_PORT } from '../src/modules/hospital-catalog/index.ts'
 import { CLINICAL_REPORTED_FACTS_PORT, DISEASE_PACK_DECLARATION_READ_PORT } from '../src/modules/clinical-evidence/ports.ts'
 import { clinicalReportedFactSchema } from '@clinmesh/contracts/clinical-reported-fact'
-import { clinicalFactVerificationResponseSchema } from '@clinmesh/contracts/clinical-fact-ledger'
+import { clinicalFactLedgerSchema, clinicalFactVerificationResponseSchema } from '@clinmesh/contracts/clinical-fact-ledger'
 import { confirmPatientPackBindingResponseSchema, readPatientPackBindingsResponseSchema } from '@clinmesh/contracts/patient-pack-binding'
 import { commandReceiptLookupSchema } from '@clinmesh/contracts/his-operations'
 import { confirmEnrollmentCli } from './fixtures/patient-pack-cli.ts'
@@ -178,6 +178,55 @@ it('封闭输入拒绝自报状态、科室、信任、确诊及无依据；护�
   expect((await w.confirm(a.patientId, { ...body, evidence: [{ kind: 'clinical-fact', factId: 'missing', sourceReference: 'Condition/missing', sourceVersion: '1' }] })).status).toBe(422)
   expect(readPatientPackBindingsResponseSchema.parse(await (await w.read(a.patientId)).json()).items).toEqual([])
   expect(readPatientPackBindingsResponseSchema.parse(await (await w.read(b.patientId)).json()).items).toEqual([])
+  const confirmed = await w.confirm(a.patientId, body)
+  expect(confirmed.status).toBe(200)
+  const binding = confirmPatientPackBindingResponseSchema.parse(await confirmed.json()).data.binding
+  expect(binding.patientId).toBe(a.patientId)
+  expect(await (await w.read(a.patientId)).json()).toEqual({ patientId: a.patientId, items: [binding] })
+  expect(await (await w.read(b.patientId)).json()).toEqual({ patientId: b.patientId, items: [] })
+}, 60_000)
+
+it('仅凭触发建议不得读取或更新异常生效入组', async () => {
+  const w = await open()
+  const { caseId, patientId } = await startCase(w)
+  const candidate = w.runtime.moduleHost.ports.resolve(DISEASE_PACK_DECLARATION_READ_PORT)
+    .findTriggerCandidates({ context: w.doctor.actor, scope: { kind: 'hospital' }, chiefComplaintText: '胸痛' }).find(row => row.packId === 'coronary-cad')!
+  expect(candidate.basis.length).toBeGreaterThan(0)
+  const actor = w.doctor.actor
+  const time = '2026-01-01T00:00:00.000Z'
+  w.runtime.database.driver.prepare(`INSERT INTO patient_pack_binding (workspace_id,epoch,binding_id,binding_kind,patient_id,pack_id,status,source_kind,evidence_json,revision,created_by_actor_id,updated_by_actor_id,created_at,updated_at,activated_at,activated_by_actor_id)
+    VALUES (?,?,'invalid-active','enrollment',?,'coronary-cad','active','trigger-suggestion',?,1,?,?,?,?,?,?)`)
+    .run(actor.workspaceId, actor.epoch, patientId, JSON.stringify([{ kind: 'trigger-suggestion', candidate }]), actor.actorId, actor.actorId, time, time, time, actor.actorId)
+  for (const response of [await w.read(patientId), await w.confirm(patientId, confirmation(caseId, 1))]) {
+    expect(response.status).toBe(422)
+    expect(await response.json()).toMatchObject({ error: { code: 'PACK_BINDING_EVIDENCE_INVALID' } })
+  }
+}, 60_000)
+
+it('医生采信长编号外院事实后可精确确认并重读入组依据', async () => {
+  const w = await open()
+  const { caseId, patientId } = await startCase(w)
+  const sourceReference = 'external-866'.padEnd(400, 'x')
+  w.runtime.clinicalEvidence.attachExternalVisibleHistoryReader(input => input.subject.patientId !== patientId ? [] : [{
+    entryId: 'history-866', sourceReference, resourceType: 'Condition', title: '合成冠心病史', clinicalDate: '2026-08-20T09:00:00+08:00',
+    clinical: { title: '合成冠心病史', code: { coding: [{ code: 'I25.1', display: '冠心病' }] }, verificationStatus: { coding: [{ code: 'confirmed' }] } },
+  }])
+  const path = `/api/his/v1/outpatient/cases/${caseId}`
+  const headers = { cookie: w.doctor.cookie, 'x-clinmesh-practitioner-role': w.doctor.actor.practitionerRoleId! }
+  const ledger = clinicalFactLedgerSchema.parse(await (await w.runtime.app.request(`${path}/clinical-fact-ledger`, { headers })).json())
+  const fact = ledger.facts.find(row => row.provenance.recordId === sourceReference)!
+  expect(fact.factId.length).toBeGreaterThan(128)
+  const verified = await w.runtime.app.request(`${path}/clinical-fact-verifications`, {
+    method: 'POST', headers: { ...headers, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': randomUUID() },
+    body: JSON.stringify({ input: { factId: fact.factId, expectedSourceVersion: fact.provenance.recordVersion } }),
+  })
+  expect(verified.status, await verified.clone().text()).toBe(200)
+  const evidence = [{ kind: 'clinical-fact', factId: fact.factId, sourceReference: `Condition/${sourceReference}`, sourceVersion: fact.provenance.recordVersion }]
+  const response = await w.confirm(patientId, { ...confirmation(caseId), evidence })
+  expect(response.status, await response.clone().text()).toBe(200)
+  const binding = confirmPatientPackBindingResponseSchema.parse(await response.json()).data.binding
+  expect(binding.evidence).toMatchObject([{ basis: evidence }])
+  expect(await (await w.read(patientId)).json()).toEqual({ patientId, items: [binding] })
 }, 60_000)
 
 it('交班只读及已完成责任不能确认入组；另一当前主体写权也不能使旧责任恢复写入', async () => {
@@ -297,10 +346,15 @@ it('不同主体病例开关不覆盖入组；建议可确认，退出记录不�
   const confirmed = await w.confirm(subject.patientId, confirmation(subject.caseId))
   expect(confirmed.status).toBe(200)
   const original = readPatientPackBindingsResponseSchema.parse(await (await w.read(subject.patientId)).json())
-  const toggle = await w.runtime.app.request(`/api/his/v1/outpatient/cases/${subject.caseId}/disease-packs/coronary-cad/toggle`, {
-    method: 'POST', headers: { cookie: w.doctor.cookie, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': randomUUID(), 'x-clinmesh-practitioner-role': w.doctor.actor.practitionerRoleId! }, body: JSON.stringify({ input: { overrideMode: 'disabled', note: '仅停用本次就诊' } }),
-  })
-  expect(toggle.status, await toggle.clone().text()).toBe(200)
+  const disableCasePack = async (caseId: string, note?: string) => {
+    const toggle = await w.runtime.app.request(`/api/his/v1/outpatient/cases/${caseId}/disease-packs/coronary-cad/toggle`, {
+      method: 'POST', headers: { cookie: w.doctor.cookie, origin: 'http://localhost', 'content-type': 'application/json',
+        'idempotency-key': randomUUID(), 'x-clinmesh-practitioner-role': w.doctor.actor.practitionerRoleId! },
+      body: JSON.stringify({ input: { overrideMode: 'disabled', note } }),
+    })
+    expect(toggle.status, await toggle.clone().text()).toBe(200)
+  }
+  await disableCasePack(subject.caseId, '仅停用本次就诊')
   expect(await (await w.read(subject.patientId)).json()).toEqual(original)
   const catalog = registrationCatalogSchema.parse(await (await w.runtime.app.request('/api/his/v1/catalogs/registration', { headers: { cookie: (await w.login('registrar@demo.clinmesh.local')).cookie } })).json())
   const departmentId = 'department-other-866'
@@ -313,10 +367,7 @@ it('不同主体病例开关不覆盖入组；建议可确认，退出记录不�
   }, { ['Patient/' + subject.patientId]: '1' })).data
   expect(second.patientId).toBe(subject.patientId)
   expect(second.caseId).not.toBe(subject.caseId)
-  const secondToggle = await w.runtime.app.request(`/api/his/v1/outpatient/cases/${second.caseId}/disease-packs/coronary-cad/toggle`, {
-    method: 'POST', headers: { cookie: w.doctor.cookie, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': randomUUID(), 'x-clinmesh-practitioner-role': w.doctor.actor.practitionerRoleId! }, body: JSON.stringify({ input: { overrideMode: 'disabled' } }),
-  })
-  expect(secondToggle.status, await secondToggle.clone().text()).toBe(200)
+  await disableCasePack(second.caseId)
   expect(await (await w.read(subject.patientId)).json()).toEqual(original)
   const candidate = w.runtime.moduleHost.ports.resolve(DISEASE_PACK_DECLARATION_READ_PORT).findTriggerCandidates({ context: w.doctor.actor, scope: { kind: 'hospital' }, chiefComplaintText: '胸痛' }).find(row => row.packId === 'coronary-cad')!
   expect(candidate).toBeDefined()
