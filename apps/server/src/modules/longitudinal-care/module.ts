@@ -61,6 +61,22 @@ export const longitudinalCareModule: ModuleDefinition = {
       },
     }, { providerModuleId: 'longitudinal-care' })
 
+    function reviewState(actor: ActorContext, closureId: string) {
+      const links = tracking.links(actor, closureId)
+      const superseded = new Set<string>()
+      for (const report of links.reports) {
+        if (report.reportStatus !== 'corrected') continue
+        const previous = diagnostics?.supersededReportId(actor, report.reportId)
+        if (previous) superseded.add(previous)
+      }
+      const reports = links.reports.map(report => ({
+        ...report,
+        superseded: superseded.has(report.reportId),
+        pendingReview: !superseded.has(report.reportId) && !diagnostics?.isReportAcknowledged(actor, report.reportId, report.reportVersion),
+      }))
+      return { ...links, reports }
+    }
+
     context.ports.register(CLOSURE_RESOLUTION_PORT, {
       assertResolvable(actor, { closureId, resolution, resolutionNote }) {
         workspaces.assertCurrent(actor, actor.scenarioRunId)
@@ -68,15 +84,15 @@ export const longitudinalCareModule: ModuleDefinition = {
         if (!closure || closure.status === 'closed' || closure.status === 'cancelled') {
           throw new ClosureResolutionError('没有可结束的检查结果闭环')
         }
-        const links = tracking.links(actor, closureId)
-        const reports = links.reports.map(({ reportId, reportVersion, disposition }) => ({
-          reportId, reportVersion, reviewed: diagnostics?.isReportAcknowledged(actor, reportId, reportVersion),
-          contact: disposition?.contact, responsibility: disposition?.responsibility,
+        const links = reviewState(actor, closureId)
+        const reports = links.reports.filter(r => !r.superseded).map(r => ({
+          reportId: r.reportId, reportVersion: r.reportVersion, reviewed: !r.pendingReview,
+          contact: r.disposition?.contact, responsibility: r.disposition?.responsibility,
         }))
         assertClosureResolution({
           resolvedByRoleId: actor.practitionerRoleId, resolution, resolutionNote, contact: closure.contact,
           pendingRequestIds: links.pendingRequestIds, reports,
-          openResponsibilities: reports.filter(r => !r.responsibility || r.responsibility === 'open').map(r => r.reportId),
+          openResponsibilities: links.reports.filter(r => r.disposition?.responsibility === 'open').map(r => r.reportId),
         })
       },
     }, { providerModuleId: 'longitudinal-care' })
@@ -85,16 +101,14 @@ export const longitudinalCareModule: ModuleDefinition = {
       workspaces.assertCurrent(actor, actor.scenarioRunId)
       const rows = store.list(actor, filter)
       return Promise.all(rows.map(async row => {
-        const links = tracking.links(actor, row.closureId)
-        const reports = links.reports.map(report => ({ ...report,
-          pendingReview: !diagnostics?.isReportAcknowledged(actor, report.reportId, report.reportVersion),
-        }))
+        const links = reviewState(actor, row.closureId)
+        const { reports } = links
         const alerts = reports.length ? await context.ports.tryResolve(CRITICAL_ALERT_STATUS_PORT)?.queryCurrentStatus({
           workspaceId: actor.workspaceId, epoch: actor.epoch, patientId: row.patientId,
         }) : undefined
         const criticalAlerts = alerts?.status === 'ready' ? alerts.data.alerts.filter(alert => alert.patientId === row.patientId
           && reports.some(r => r.reportId === alert.diagnosticReportId)) : null
-        return { ...row, ...links, reports, criticalAlerts }
+        return { ...row, ...links, criticalAlerts }
       }))
     }
 
@@ -102,9 +116,22 @@ export const longitudinalCareModule: ModuleDefinition = {
     return {
       link(link) {
         diagnostics = link.ports.tryResolve(DIAGNOSTICS_PORT)
+        const outpatient = link.ports.tryResolve(OUTPATIENT_SCOPE_LOOKUP_PORT)
+        const unregister = diagnostics?.registerReportReviewAuthorizer?.(({ context: actor, serviceRequestId, diagnosticReportId, caseId }) => {
+          if (actor.roleCode !== 'outpatient-doctor' || !outpatient) return false
+          const closure = tracking.find(actor, serviceRequestId)
+          if (!closure || closure.owner !== actor.practitionerRoleId) return false
+          const scope = outpatient.findCaseScopeByCaseId(actor, caseId)
+          if (scope?.encounterId !== closure.encounter || scope.patientId !== closure.patient) return false
+          const decision = access.evaluateSubjectAccess(actor, {
+            subjectKind: 'diagnostic-closure', subjectId: closure.id, patientId: closure.patient,
+          })
+          return decision.canWrite && decision.source === 'personal-responsibility'
+            && tracking.links(actor, closure.id).reports.some(r => r.reportId === diagnosticReportId && r.serviceRequestIds.includes(serviceRequestId))
+        })
+        if (unregister) unsubscribe.push(unregister)
         const hooks = link.kernel.inTransactionHooks
         if (diagnostics && hooks) {
-          const outpatient = link.ports.tryResolve(OUTPATIENT_SCOPE_LOOKUP_PORT)
           unsubscribe.push(hooks.register(DIAGNOSTICS_REPORT_PUBLISHED_HOOK, {
             subscriberModuleId: 'longitudinal-care',
             handler(payload) {

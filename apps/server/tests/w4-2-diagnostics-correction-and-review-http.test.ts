@@ -2,6 +2,7 @@ import { backupDatabase, canonicalStateHash, expectedSchemaVersion, openClinMesh
 import { WorkspaceRepository } from '../src/kernel/index.ts'
 import { IDENTITY_PORT } from '../src/modules/identity/ports.ts'
 import { scenarioCommandResponseSchema } from '@clinmesh/contracts/his'
+import { CLOSURE_RESOLUTION_PORT } from '../src/modules/longitudinal-care/ports.ts'
 import { closureListResponseSchema } from '@clinmesh/contracts/longitudinal-care'
 import { randomUUID } from 'node:crypto'
 import { rm } from 'node:fs/promises'
@@ -340,7 +341,7 @@ async function setupFourDiagnosticsVisit(deferReports = false) {
 
 describe('Preview W4-2｜四类医技更正、同事务钩子与功能检查更正', () => {
   it('四类医技在完诊后真实分批回报，不丢失主诊责任', async () => {
-    const { runtime, doctorCookie, gate, examGate, encounterId, examEncounterId, readCase, outpatientCaseId, examCaseId } = await setupFourDiagnosticsVisit(true)
+    const { runtime, adminCookie, doctorCookie, gate, examGate, encounterId, examEncounterId, readCase, outpatientCaseId, examCaseId } = await setupFourDiagnosticsVisit(true)
     for (const [id, caseId, basis] of [[encounterId, outpatientCaseId, gate], [examEncounterId, examCaseId, examGate]] as const) {
       const before = await readCase(caseId)
       const versions = async () => ({ [`Encounter/${id}`]: (await readCase(caseId)).encounter.versionId })
@@ -371,6 +372,26 @@ describe('Preview W4-2｜四类医技更正、同事务钩子与功能检查更�
     const closures = await list()
     expect(closures.map(c => c.status)).toEqual(['pending-review', 'pending-review'])
     expect(closures.map(c => c.reports.length).sort()).toEqual([1, 3])
+    const other = await createActivatedStaffDoctor({
+      runtime, adminCookie, displayName: '非责任医生', email: `other-${randomUUID()}@demo.clinmesh.local`,
+      roleAssignment: { roleCode: 'outpatient-doctor', departmentId: 'organization-clinmesh' },
+    })
+    const lab = (await readCase(outpatientCaseId)).laboratoryRequests!.requests[0]!
+    const labReport = lab.report!
+    const acknowledgeLab = (cookie: string) => runtime.app.request(
+      `/api/his/v1/laboratory-requests/${lab.id}/reports/${labReport.diagnosticReportId}/actions/acknowledge`,
+      mutation(cookie, { expectedVersions: { [`DiagnosticReport/${labReport.diagnosticReportId}`]: labReport.diagnosticReportVersion },
+        input: { expectedRequestVersion: lab.version } }),
+    )
+    const denied = await acknowledgeLab(other.cookie)
+    expect(denied.status).toBe(403)
+    expect(apiErrorSchema.parse(await denied.json()).error.code).toBe('ROLE_NOT_ALLOWED')
+    const acknowledged = await acknowledgeLab(doctorCookie)
+    expect(acknowledged.status, await acknowledged.clone().text()).toBe(200)
+    acknowledgeLaboratoryReportResponseSchema.parse(await acknowledged.json())
+    const labClosure = (await list()).find(c => c.originEncounterId === encounterId)!
+    expect(labClosure.reports.filter(r => !r.pendingReview).map(r => r.reportId)).toEqual([labReport.diagnosticReportId])
+    expect(labClosure.reports.filter(r => r.pendingReview)).toHaveLength(2)
     const authorityDatabasePath = runtime.database.databasePath
     const backupPath = `${authorityDatabasePath}.backup`
     const destinationPath = `${authorityDatabasePath}.restored`
@@ -383,6 +404,41 @@ describe('Preview W4-2｜四类医技更正、同事务钩子与功能检查更�
       expect(restored.driver.prepare("SELECT count(*) AS n FROM diagnostic_closure_report_link WHERE status='reported'").get()).toEqual({ n: 4 })
       expect(restored.driver.pragma('foreign_key_check')).toEqual([])
     } finally { restored.close() }
+
+    const examClosure = closures.find(c => c.originEncounterId === examEncounterId)!
+    const exam = (await readCase(examCaseId)).examinationRequests!.requests[0]!
+    const original = exam.report!
+    const path = `/api/his/v1/examination-requests/${exam.id}/reports`
+    const correction = await runtime.app.request(`${path}/${original.diagnosticReportId}/actions/correct`, mutation(adminCookie, {
+      expectedVersions: { [`DiagnosticReport/${original.diagnosticReportId}`]: original.diagnosticReportVersion },
+      input: { expectedRequestVersion: exam.version, conclusion: '复核后更正心率', reason: '核对原始记录',
+        results: [{ code: 'ventricular-rate', display: '心室率', interpretation: 'normal',
+          referenceRange: { low: 60, high: 100, text: '60-100 bpm' },
+          unit: { code: '/min', display: '次/分', system: 'http://unitsofmeasure.org' }, value: 80 }] },
+    }))
+    expect(correction.status, await correction.clone().text()).toBe(200)
+    const current = correctExaminationReportResponseSchema.parse(await correction.json()).data
+    const reviews = async () => (await list()).find(c => c.closureId === examClosure.closureId)!.reports
+    expect((await reviews()).map(r => r.reportId).sort()).toEqual([original.diagnosticReportId, current.diagnosticReportId].sort())
+    expect((await reviews()).filter(r => r.pendingReview).map(r => r.reportId)).toEqual([current.diagnosticReportId])
+    const actor = await runtime.moduleHost.ports.resolve(IDENTITY_PORT).resolveRequestActor(new Headers({ cookie: doctorCookie }), 'GET', '/api/his/v1/longitudinal/closures')
+    const check = () => runtime.moduleHost.ports.resolve(CLOSURE_RESOLUTION_PORT).assertResolvable(actor, {
+      closureId: examClosure.closureId, resolution: 'normal-no-contact-needed',
+    })
+    const db = runtime.database.driver
+    db.prepare(`UPDATE diagnostic_closure_report_link SET events_json=json_insert(events_json,'$[#]',json(?))
+      WHERE closure_id=? AND report_id=? AND report_version=1`).run(
+      JSON.stringify({ kind: 'disposition', contact: 'not-required', responsibility: 'resolved' }), examClosure.closureId, current.diagnosticReportId,
+    )
+    expect(check).toThrow(expect.objectContaining({ status: 422, code: 'CLOSURE_RESOLUTION_INVALID' }))
+    const confirm = await runtime.app.request(`${path}/${current.diagnosticReportId}/actions/acknowledge`, mutation(doctorCookie, {
+      expectedVersions: { [`DiagnosticReport/${current.diagnosticReportId}`]: '1' }, input: { expectedRequestVersion: current.requestVersion },
+    }))
+    expect(confirm.status, await confirm.clone().text()).toBe(200)
+    acknowledgeExaminationReportResponseSchema.parse(await confirm.json())
+    expect((await reviews()).filter(r => r.pendingReview)).toEqual([])
+    expect(check).not.toThrow()
+    expect(db.prepare('SELECT 1 FROM laboratory_report_acknowledgement WHERE diagnostic_report_id=?').get(original.diagnosticReportId)).toBeUndefined()
   }, 60_000)
 
   it('四类更正统一产出 corrected 报告、发射同事务钩子、支持连续更正与已阅，并拒绝被取代的旧报告', async () => {

@@ -140,6 +140,10 @@ export class ClinicalRequestKernel {
     }
   }
 
+  supersededReportId(context: ActorContext, reportId: string) {
+    return this.#repository.findReportRevision(context, reportId)?.revision_of_diagnostic_report_id
+  }
+
   isReportAcknowledged(context: ActorContext, reportId: string, version: number) {
     return this.#repository.findReportAcknowledgement(context, reportId, version) !== undefined
   }

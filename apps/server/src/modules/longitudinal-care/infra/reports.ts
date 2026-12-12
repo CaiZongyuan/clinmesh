@@ -11,7 +11,7 @@ const reportSchema = z.object({
   basedOn: z.array(z.object({ reference: z.string().regex(/^ServiceRequest\/[^/]+$/) })).nonempty(),
   status: z.string().min(1),
 })
-const association = z.object({ id: z.string(), patient: z.string(), encounter: z.string(), task: z.string() })
+const association = z.object({ id: z.string(), patient: z.string(), encounter: z.string(), task: z.string(), owner: z.string() })
 const linkSchema = z.object({
   request: z.string(), status: z.enum(['waiting', 'cancelled', 'reported']),
   reportId: z.string().nullable(), reportVersion: z.number().int().positive().nullable(), reportStatus: z.string().nullable(),
@@ -29,7 +29,7 @@ export function reportTracking(database: ClinMeshDatabase, fhir: FhirRepository,
   const db = database.driver
   function find(actor: ActorContext, request: string) {
     return association.optional().parse(db.prepare(`SELECT c.closure_id AS id,c.patient_id AS patient,
-      c.origin_encounter_id AS encounter,c.task_id AS task FROM diagnostic_closure c
+      c.origin_encounter_id AS encounter,c.task_id AS task,c.owner_role_id AS owner FROM diagnostic_closure c
       JOIN diagnostic_closure_report_link l USING(workspace_id,epoch,closure_id)
       WHERE c.workspace_id=? AND c.epoch=? AND l.service_request_id=? AND c.kind='in-flight-encounter'
       AND c.status NOT IN ('closed','cancelled') LIMIT 1`).get(actor.workspaceId, actor.epoch, request))
@@ -99,5 +99,5 @@ export function reportTracking(database: ClinMeshDatabase, fhir: FhirRepository,
       AND closure_id=? AND service_request_id=? AND status='waiting'`).run(actor.workspaceId, actor.epoch, closure.id, serviceRequestId)
     project(actor, closure)
   }
-  return { publish, cancel, links }
+  return { publish, cancel, links, find }
 }

@@ -115,6 +115,7 @@ function createStubDiagnosticsPort(): DiagnosticsPort {
   }
   return {
     assertDoctorCaseAccessible: unsupported,
+    supersededReportId: unsupported,
     isReportAcknowledged: unsupported,
     pendingServiceRequestIds: unsupported,
     openRequestStatuses: unsupported,
