@@ -230,7 +230,7 @@ describe('M3.6 Inpatient module (modules/inpatient)', () => {
     // 5. Legacy composition/ directory is retired completely (all 17 modules self-assemble via ModuleHost)
     expect(existsSync(resolve(SERVER_SRC_DIR, 'composition'))).toBe(false)
 
-    // 6. app.ts contains ZERO L1/L2/L3 clinical or simulation HIS routes (only kernel /api/his/v1/{command-receipts,inbound/*,operations,workspace/clock})
+    // 6. app.ts contains only kernel HIS routes, never clinical or simulation routes.
     const appSource = readFileSync(resolve(SERVER_SRC_DIR, 'app.ts'), 'utf8')
     const appHisRoutes = [...appSource.matchAll(/app\.(?:get|post|put|delete|all)\(\s*['"](\/api\/his\/v1\/[^'"]+)['"]/g)]
       .map(match => match[1]!)
@@ -248,6 +248,7 @@ describe('M3.6 Inpatient module (modules/inpatient)', () => {
       '/api/his/v1/inbound/sources/actions/backfill',
       '/api/his/v1/operations',
       '/api/his/v1/workspace/clock',
+      '/api/his/v1/workspace/events',
     ])
 
     // 7. CANONICAL_MODULE_CATALOG reflects inpatient implementedInModuleHost: true & consistent dependsOn

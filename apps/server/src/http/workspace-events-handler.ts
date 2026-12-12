@@ -6,6 +6,7 @@ import type { CreateAppOptions } from '../app.ts'
 import { CLINICAL_PROPOSAL_PORT } from '../modules/clinical-proposal/ports.ts'
 import { ACCESS_JUDGMENT_PORT } from '../modules/identity/ports.ts'
 import { OUTPATIENT_SCOPE_LOOKUP_PORT } from '../modules/outpatient/ports.ts'
+import { PHARMACY_SCOPE_LOOKUP_PORT } from '../modules/pharmacy/ports.ts'
 import type { ActorContext, BusinessClock } from '../kernel/index.ts'
 import { IdentityError } from '../modules/identity/index.ts'
 import type { IdentityPort } from '../modules/identity/ports.ts'
@@ -18,6 +19,7 @@ export function createWorkspaceEventsHandler(identity: IdentityPort, clock: Busi
   const ports = options.moduleHost?.ports
   const access = ports?.tryResolve(ACCESS_JUDGMENT_PORT)
   const outpatient = ports?.tryResolve(OUTPATIENT_SCOPE_LOOKUP_PORT)
+  const pharmacy = ports?.tryResolve(PHARMACY_SCOPE_LOOKUP_PORT)
   const proposals = ports?.tryResolve(CLINICAL_PROPOSAL_PORT)
   const key = randomBytes(32)
   const history: Array<Scope & { event: Invalidation }> = []
@@ -41,6 +43,9 @@ export function createWorkspaceEventsHandler(identity: IdentityPort, clock: Busi
         if (subject?.subjectKind === 'outpatient') cases.add(subject.subjectId)
       } else if (kind === 'Composition') {
         const caseId = outpatient?.findCaseIdByComposition(scope, id)
+        if (caseId) cases.add(caseId)
+      } else if (kind === 'Prescription' || kind === 'PrescriptionReview' || kind === 'MedicationRequest') {
+        const caseId = pharmacy?.findPrescriptionCaseId(scope, id, kind)
         if (caseId) cases.add(caseId)
       } else if (kind === 'Encounter' || kind === 'ServiceRequest') {
         const subject = kind === 'Encounter' ? outpatient?.findCaseScopeByEncounterId(scope, id)

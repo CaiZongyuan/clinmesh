@@ -264,11 +264,14 @@ export function ClinicalDocumentPage({
         : undefined
       const localValue = localEdits[field]?.value
       const baseline = workingDocument[field] ?? baseDocument[field] ?? ''
+      const triagePrefill = (field === 'chiefComplaint' || field === 'historyOfPresentIllness')
+        && latestSignedDocument === undefined && detail.clinicalDocument?.draft === undefined
+        && baseline === baseDocument[field]
       const fieldPath = clinicalDocumentFieldToChangesetPath(field)
       const resolution = resolveScalarFieldDraftState({
         group: noteGroup,
         fieldPath,
-        doctorHasWritten: serverValue !== undefined || localValue !== undefined || baseline.trim() !== '',
+        doctorHasWritten: serverValue !== undefined || localValue !== undefined || (!triagePrefill && baseline.trim() !== ''),
         previewGroup,
       })
       resolutions.set(field, resolution)
@@ -283,7 +286,7 @@ export function ClinicalDocumentPage({
       }
     }
     return { mergedDocument: next, resolutions }
-  }, [baseDocument, localEdits, noteGroup, previewGroup, workingDocument])
+  }, [baseDocument, detail.clinicalDocument?.draft, latestSignedDocument, localEdits, noteGroup, previewGroup, workingDocument])
 
   const latestMergedRef = useRef(mergedDocument)
   latestMergedRef.current = mergedDocument

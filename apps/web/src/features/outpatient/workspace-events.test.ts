@@ -3,6 +3,8 @@ import { QueryClient } from '@tanstack/react-query'
 import { expect, it, vi } from 'vitest'
 import { subscribeDoctorEvents } from './workspace-events.ts'
 
+const actor = { workspaceId: 'ws', epoch: 'epoch', actorId: 'doctor', practitionerRoleId: 'role', roleCode: 'outpatient-doctor', scenarioRunId: 'run' } as const
+
 it('resumes after the last complete frame, ignores late frames and scopes gap reads to the current doctor', async () => {
   const client = new QueryClient()
   const scope = ['ws', 'epoch', 'doctor', 'role'] as const
@@ -24,7 +26,7 @@ it('resumes after the last complete frame, ignores late frames and scopes gap re
     requests.push(options)
     return new Response(new ReadableStream({ start(controller) { feed = controller } }))
   })
-  const stop = subscribeDoctorEvents(client, scope, 'case')
+  const stop = subscribeDoctorEvents(client, 'user', actor, 'case')
   try {
     expect(new Headers(requests[0]?.headers).get(PRACTITIONER_ROLE_HEADER)).toBe('role')
     expect(fetches).toEqual(['/api/his/v1/workspace/events'])
@@ -53,19 +55,29 @@ it('refreshes only the selected completed detail on events and gaps', async () =
   const scope = ['ws', 'epoch', 'doctor', 'role'] as const
   const detail = ['doctor-completed-case', ...scope, 'case']
   const other = ['doctor-completed-case', ...scope, 'other']
+  const downstream = ['completed-downstream', 'user', actor, 'case']
+  const unrelated = [
+    ['completed-downstream', 'other', actor, 'case'],
+    ['completed-downstream', 'user', { ...actor, practitionerRoleId: 'another' }, 'case'],
+    ['completed-downstream', 'user', actor, 'other'],
+  ]
+  for (const key of unrelated) client.setQueryData(key, 'other')
   client.setQueryData(other, 'other')
   let feed!: ReadableStreamDefaultController<Uint8Array>
   vi.stubGlobal('fetch', () => new Response(new ReadableStream({ start(controller) { feed = controller } })))
-  const stop = subscribeDoctorEvents(client, scope, 'case')
+  const stop = subscribeDoctorEvents(client, 'user', actor, 'case')
   try {
     for (const frame of [
       { type: 'invalidate', cursor: '1.token', event: { family: 'outpatient', subjectId: 'case', revision: 1 } },
       { type: 'gap', cursor: '0.new' },
     ]) {
       client.setQueryData(detail, 'fresh')
+      client.setQueryData(downstream, 'fresh')
       feed.enqueue(new TextEncoder().encode(JSON.stringify(frame) + '\n'))
       await vi.waitFor(() => expect(client.getQueryState(detail)?.isInvalidated).toBe(true))
       expect(client.getQueryState(other)?.isInvalidated).toBe(false)
+      expect(client.getQueryState(downstream)?.isInvalidated).toBe(true)
+      for (const key of unrelated) expect(client.getQueryState(key)?.isInvalidated).toBe(false)
     }
   } finally {
     stop()

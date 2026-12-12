@@ -50,6 +50,7 @@ import {
 } from '../../shell/workspace-i18n.ts'
 import { WorkspaceSelect } from '../../shell/workspace-select.tsx'
 import { WorkspaceHeaderPatient } from '../../shell/workspace-card-layout.tsx'
+import { completedDownstreamKey } from './workspace-events.ts'
 
 interface DoctorCompletedCaseLibraryProps {
   onActiveCaseChange?: (caseId: string | undefined) => void
@@ -423,7 +424,7 @@ function CompletedCaseDetailView({ canCorrectReports, catalog, detail, locale, o
 }): React.JSX.Element {
   const messages = getWorkspaceMessages(locale)
   const proposalEnabled = useModuleEnabled('clinical-proposal', session)
-  const downstream = useQuery({ queryKey: ['completed-downstream', session.user.id, session.actor, detail.caseId], enabled: proposalEnabled,
+  const downstream = useQuery({ queryKey: completedDownstreamKey(session.user.id, session.actor, detail.caseId), enabled: proposalEnabled,
     queryFn: ({ signal }) => readClinicalChangeset('outpatient', detail.caseId, signal), retry: false })
   const imagingView = useImagingViewState(detail.caseId)
   const hasCorrectableClinicalDocument = detail.clinicalDocuments.some(
