@@ -216,6 +216,14 @@ it('W5-4b：长期入组 CLI 示例、封闭依据、医生本人边界及恢复
   expect(lines).toContain('clinmesh command receipt get --operation-id doctor.patient.disease-pack-binding.confirm --idempotency-key <confirm-key>')
   const subject = getHisOperation('doctor.patient.disease-pack-binding.subject.read')
   expect(inspectExample(program, lines.find(line => line.startsWith('clinmesh doctor patient disease-pack-binding subject get '))!).operation?.id).toBe(subject.id)
+  const legacyEvidence: unknown = JSON.parse(skill.match(/`legacy-subject`[^]*?```json\n([^]*?)\n```/)?.[1] ?? 'null')
+  const key = { patientId: 'synthetic-patient', subjectKind: 'outpatient', subjectId: 'synthetic-case' }
+  const legacy = { ...key, bindingKind: 'subject', bindingId: 'legacy-case', packId: 'coronary-cad', packVersion: '2026-12-11.r1',
+    status: 'disabled', sourceKind: 'legacy-subject', decisionChoices: {}, evidence: [legacyEvidence], revision: 1,
+    createdByActorId: 'doctor', updatedByActorId: 'doctor', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' }
+  expect(subject.output.safeParse({ ...key, items: [legacy] }).success).toBe(true)
+  expect(subject.output.safeParse({ ...key, items: [{ ...legacy, sourceKind: 'clinician-confirm' }] }).success).toBe(false)
+  expect(skill).toContain('不代表患者长期退出')
   const writes = [getHisOperation('doctor.patient.disease-pack-binding.adopt'), getHisOperation('doctor.patient.disease-pack-binding.disable')]
   const payload: unknown = JSON.parse(skill.match(/`subject-pack\.json`[^]*?```json\n([^]*?)\n```/)![1]!)
   for (const op of writes) {

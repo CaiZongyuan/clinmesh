@@ -1487,18 +1487,7 @@ export class ClinicalPromptCardService {
       const vocabulary: ConceptVocabulary =
         this.#diseasePacks.resolvePackVocabularyForContext?.(context, effective)
         ?? this.#diseasePacks.registry.resolvePackVocabulary(effective)
-      const exitMeta = this.#diseasePacks.readExitMetadata(context, subject.kind, subject.id, packId, asOf)
-      evaluatedPacks.push({
-        effective,
-        entry,
-        ...(exitMeta.exited
-          ? {
-              exitMatchedFactIds: exitMeta.matchedFactIds,
-              exitSummaryAlreadyEmitted: exitMeta.exitSummaryDelivered,
-            }
-          : {}),
-        vocabulary,
-      })
+      evaluatedPacks.push({ effective, entry, vocabulary })
 
       const snapshots = effective.pack.knowledgeSnapshots ?? []
       if (snapshots.some(s => isAtOrBeforeCutoff(s.effectiveFrom, asOf))) {
@@ -2183,14 +2172,6 @@ export class ClinicalPromptCardService {
         if (c.stale) skipIds.add(c.cardId)
       }
       this.#persistSnapshots(context, subject, workingCards, virtualNow, baselineAsOf, skipIds)
-    }
-
-    if (persistSnapshot && !systemBackgroundRefresh && query.asOf === undefined) {
-      for (const card of workingCards) {
-        if (card.category === 'exit-summary' && card.packId !== null) {
-          this.#diseasePacks.markExitSummaryDelivered(context, subject.kind, subject.id, card.packId)
-        }
-      }
     }
 
     // Apply clinician dismissals effective at the evaluated timestamp

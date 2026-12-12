@@ -70,7 +70,7 @@ describe('提示动作上下文存储升级', () => {
     expect(database.driver.prepare("SELECT name, sql FROM sqlite_schema WHERE type='index' AND name LIKE 'clinical_prompt_%' ORDER BY name").all()).toEqual(indexes)
     insert(database, 'action')
     assertIntegrity(database)
-    expect(applyMigrations(database).applied).toEqual(['0157_registration-authority-takeover.sql', '0158_drop-doctor-recommendations.sql', '0159_clinical-reported-facts.sql', '0160_disease-pack-version.sql', '0161_downstream-return.sql', '0162_disease-pack-enablement.sql', '0163_patient-pack-binding.sql'])
+    expect(applyMigrations(database).applied).toEqual(['0157_registration-authority-takeover.sql', '0158_drop-doctor-recommendations.sql', '0159_clinical-reported-facts.sql', '0160_disease-pack-version.sql', '0161_downstream-return.sql', '0162_disease-pack-enablement.sql', '0163_patient-pack-binding.sql', '0173_subject-stage-audit.sql'])
     const backupPath = join(directory, 'backup.sqlite')
     const backup = await backupDatabase(database, backupPath)
     const destinationPath = join(directory, 'restored.sqlite')

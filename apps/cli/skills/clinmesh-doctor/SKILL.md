@@ -95,6 +95,12 @@ clinmesh doctor patient disease-pack-binding confirm --input @patient-pack-confi
 clinmesh command receipt get --operation-id doctor.patient.disease-pack-binding.confirm --idempotency-key <confirm-key>
 ```
 
+`subject get` 返回的 `items[].sourceKind` 为 `legacy-subject` 时，表示从旧病例开关或退出记录转换。`disabled` 只表示该病例停用，不代表患者长期退出。`evidence[]` 中的备注、原因、审计编号和匹配事实编号仅供追溯，不能当作新的医生确认依据。合成输出片段：
+
+```json
+{"kind":"legacy-subject","note":null,"reason":"旧病例满足退出条件","auditId":"synthetic-audit","matchedFactIds":["synthetic-fact"]}
+```
+
 本次采用与停用独立于长期入组。`subject-pack.json` 仅供责任人类医生填写，按实际患者、主体、范围启用或锁定版本及理由提交：
 
 ```json

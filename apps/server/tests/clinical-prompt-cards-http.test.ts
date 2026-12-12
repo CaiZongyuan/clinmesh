@@ -1886,10 +1886,10 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
       UPDATE clinical_prompt_card_dismissal SET dismissed_at = 'not-a-timestamp'
       WHERE workspace_id = ? AND epoch = ? AND subject_id = ?
     `).run(workspaceId, epoch, visit.caseId)
-    fixture.runtime.database.driver.prepare(`
-      UPDATE disease_pack_activation_override SET updated_at = 'not-a-timestamp'
+    expect(() => fixture.runtime.database.driver.prepare(`
+      UPDATE patient_pack_binding SET updated_at = 'not-a-timestamp', revision = revision + 1
       WHERE workspace_id = ? AND epoch = ? AND subject_id = ?
-    `).run(workspaceId, epoch, visit.caseId)
+    `).run(workspaceId, epoch, visit.caseId)).toThrow(/CHECK/)
 
     // Historical asOf replay must fail-closed: malformed override and dismissal timestamps MUST be excluded (card remains active)
     const replayed = await fixture.read(

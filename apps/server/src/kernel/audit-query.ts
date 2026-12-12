@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import type { ClinMeshDatabase } from '../infrastructure/sqlite/database.ts'
 import type { RepositoryContext } from '../infrastructure/sqlite/fhir-repository.ts'
-import { computeAuditEntryHash } from './command-executor.ts'
+import { computeAuditEntryHash, hashJson } from './command-executor.ts'
 
 export interface AuditEventView {
   actorId: string
@@ -60,6 +60,36 @@ export class AuditQuery {
 
   constructor(database: ClinMeshDatabase) {
     this.#database = database
+  }
+
+  verifiedRead(context: RepositoryContext, auditId: string, operation: string, input: unknown) {
+    return z.object({ actorId: z.string().min(1), sequence: z.number().int() }).optional().parse(this.#database.driver.prepare(`
+      SELECT actor_id AS actorId, sequence FROM audit_log WHERE workspace_id=? AND epoch=? AND audit_id=? AND operation=?
+        AND outcome='success' AND request_hash=?
+    `).get(context.workspaceId, context.epoch, auditId, operation, hashJson(input)))
+  }
+
+  completedReceiptsForEffect(context: RepositoryContext, operation: string, reference: string) {
+    return this.#database.driver.prepare(`
+      SELECT receipt.actor_id, receipt.response_json, audit.audit_id, audit.sequence, trace.virtual_timestamp, trace.effect_json FROM command_receipt receipt
+      LEFT JOIN audit_log audit ON audit.workspace_id=receipt.workspace_id AND audit.epoch=receipt.epoch
+        AND audit.audit_id=receipt.audit_id AND audit.actor_id=receipt.actor_id AND audit.operation=receipt.operation
+        AND audit.request_hash=receipt.request_hash AND audit.outcome='success'
+      LEFT JOIN action_trace trace ON trace.workspace_id=receipt.workspace_id AND trace.epoch=receipt.epoch
+        AND trace.trace_id=receipt.trace_id AND trace.request_id=receipt.request_id AND trace.actor_id=receipt.actor_id
+        AND trace.operation=receipt.operation AND trace.outcome='success'
+      WHERE receipt.workspace_id=? AND receipt.epoch=? AND receipt.operation=? AND receipt.status='completed'
+        AND (EXISTS (SELECT 1 FROM json_each(receipt.response_json,'$.effects') effect WHERE json_extract(effect.value,'$.reference')=? )
+          OR EXISTS (SELECT 1 FROM json_each(trace.effect_json) effect WHERE json_extract(effect.value,'$.reference')=?))
+      ORDER BY audit.sequence
+    `).all(context.workspaceId, context.epoch, operation, reference, reference).map(raw => {
+      const row = z.object({ actor_id: z.string().min(1), response_json: z.string(), audit_id: z.string().min(1),
+        sequence: z.number().int(), virtual_timestamp: z.iso.datetime({ offset: true }), effect_json: z.string() }).parse(raw)
+      const response: unknown = JSON.parse(row.response_json)
+      const effects = z.object({ effects: z.array(z.unknown()) }).parse(response).effects
+      if (hashJson(effects) !== hashJson(JSON.parse(row.effect_json))) throw new Error('回执与操作轨迹不一致')
+      return { actorId: row.actor_id, auditId: row.audit_id, sequence: row.sequence, asOf: row.virtual_timestamp, response }
+    })
   }
 
   list(context: RepositoryContext): AuditEventView[] {
