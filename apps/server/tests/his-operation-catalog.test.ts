@@ -27,8 +27,9 @@ interface RegisteredRouteEntry {
 const KERNEL_WORLDS: readonly ModuleWorld[] = ['sandbox', 'live']
 
 const EXPECTED_CLINICAL_EVIDENCE_OPERATIONS = [
+  'admin.disease-packs.dev-reload',
   'admin.disease-packs.disable',
-      'admin.disease-packs.enable',
+  'admin.disease-packs.enable',
   'admin.disease-packs.exam.run',
   'admin.disease-packs.install',
   'admin.disease-packs.trusted-publishers.list',
@@ -43,6 +44,8 @@ const EXPECTED_CLINICAL_EVIDENCE_OPERATIONS = [
   'doctor.case.disease-pack-tools.authorize',
   'doctor.case.disease-packs.read',
   'doctor.case.disease-packs.toggle',
+  'doctor.patient.disease-pack-binding.confirm',
+  'doctor.patient.disease-pack-binding.read',
   'evidence.external-report.ingest',
   'evidence.external-report.list',
   'evidence.finding-link.list',
@@ -73,6 +76,7 @@ const EXPECTED_CDS_PROMPT_OPERATIONS = [
 const EXPECTED_SANDBOX_ONLY_OPERATIONS = [
   'admin.authored-case-pack.prepare',
   'admin.authored-case-pack.read',
+  'admin.disease-packs.dev-reload',
   'admin.pci-case.prepare',
   'encounter.consultation.ask',
   'encounter.consultation.reply.retry',
@@ -135,19 +139,22 @@ describe('HIS operation route coverage', () => {
     ))
     const excludedRoutes = excludedHisRoutes.map(route => routeKey(route.method, route.path))
 
-    expect(operations).toHaveLength(307)
+    expect(operations).toHaveLength(310)
     expect(canonicalRoutes).toEqual(expect.arrayContaining([
       'POST /api/his/v1/admin/disease-packs/:packId/enable',
       'POST /api/his/v1/admin/disease-packs/:packId/disable',
       'POST /api/his/v1/prescriptions/:prescriptionId/actions/return',
       'POST /api/his/v1/inpatient/admissions/:admissionId/orders/return',
       'POST /api/his/v1/inpatient/admissions/:admissionId/executions/return',
+      'POST /api/his/v1/admin/disease-packs/dev-reload',
       'POST /api/his/v1/admin/disease-packs/install',
       'GET /api/his/v1/admin/disease-packs/versions',
       'GET /api/his/v1/admin/disease-packs/trusted-publishers',
       'GET /api/his/v1/admin/duty-roster',
       'POST /api/his/v1/admin/duty-roster',
       'POST /api/his/v1/admin/duty-roster/:rosterEntryId/actions/revoke',
+      'GET /api/his/v1/patients/:patientId/disease-pack-bindings',
+      'POST /api/his/v1/patients/:patientId/disease-pack-bindings/confirm',
       'POST /api/his/v1/patients/:patientId/clinical-fact-verifications',
       'GET /api/his/v1/admin/model-usage/feature-quotas',
       'PUT /api/his/v1/admin/model-usage/feature-quotas/:feature',

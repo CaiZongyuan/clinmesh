@@ -91,7 +91,7 @@ ClinMesh 在 `apps/server` 内直接运行基于 `@earendil-works/pi-durable` �
 
 CLI 命令树、`operations list/schema`、服务端 Agent route matching、Grant 的 Catalog hash（`computeOperationCatalogHash()` 覆盖 `worlds` 与 `identities`）、内置临床助手工具投影、门诊本体 `Implementation Binding` 和 Skill 命令示例测试均读取同一 Catalog。HIS route coverage test 要求每条 `/api/his/v1` route 恰好属于 canonical operation 或带原因的 `excludedHisRoutes` 排除项，并对全部目录操作（含 `/fhir/R5/*` 与 `/api/sim/v1/*`）按路由注册文件所属模块对照 `CLINMESH_MODULE_CATALOG` 校验 `worlds` 一致性（全部操作 `worlds` 均须是所属模块 `worlds` 的子集，零过渡例外）；管理员仿真病例准备入口（含固定 PCI 准备 `admin.pci-case.prepare` 及多病例专病包 `admin.authored-case-pack.read`、`admin.authored-case-pack.prepare`）同样在 `hisOperationCatalog` 登记，并与管理员页面持久写意图共用 `command.receipt.get` 恢复。管理员 Laboratory Service 候选搜索、发布和 job 查询属于 `clinmesh-administrator`；医生病例级目录属于 `clinmesh-doctor`，只返回可开立 `Hospital Service`。FHIR 部分只投影 metadata、read、vread、instance history 和资源能力注册表允许的 search；包括 metadata 在内的每个 FHIR 入口都先解析受信身份，Agent 还必须在 Grant allowlist 中拥有对应 operation。
 
-管理员专病包正式安装 `admin.disease-packs.install` 是人类专属高危操作，列入 `HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS`，由人类直接通过 CLI/HTTP 执行并使用原幂等键恢复；版本查询保持管理员 `query/read`。安装只接收受限归档编码，详细合同与命令示例分别归[临床决策支持](clinical-decision-support.md#统一时点提示卡适应症黄牌表型识别与考卷启用门禁)与[管理员 CLI Skill](../../apps/cli/skills/clinmesh-administrator/SKILL.md)。
+管理员专病包正式安装 `admin.disease-packs.install` 与开发目录显式重载 `admin.disease-packs.dev-reload` 是人类专属高危操作，列入 `HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS`，由人类直接通过 CLI/HTTP 执行并使用原幂等键恢复；版本查询保持管理员 `query/read`。正式安装只接收受限归档编码，开发重载只接收服务端登记目录键且仅在 sandbox 开发进程提供，生产／live 运行发现面隐藏该操作。详细合同与命令示例分别归[临床决策支持](clinical-decision-support.md#统一时点提示卡适应症黄牌表型识别与考卷启用门禁)与[管理员 CLI Skill](../../apps/cli/skills/clinmesh-administrator/SKILL.md)。
 
 管理员专病包考卷查询沿用 `query/read` 和既有岗位边界，Catalog 投影精确版本、判断时点及诚实的检查执行状态；制品考卷和仓库回归的区别由[临床决策支持合同](clinical-decision-support.md#统一时点提示卡适应症黄牌表型识别与考卷启用门禁)拥有，CLI 与助手不能把未运行的仓库检查表述为通过。
 
@@ -112,6 +112,8 @@ CLI 没有通用 invoke、任意 URL、method/path/body、SQL、JSON Patch、FHI
 读写恢复按 Catalog 的 `risk` 判定；`risk=read` 的 query 即使用 POST 传递结构化输入，连接中断、响应无效或 5xx 仍按读取错误返回，不要求查询 Command receipt。每个 write 要求调用者提供同一业务意图稳定复用的 idempotency key；修改既有事实还要提供 Catalog 声明的 expected versions。CLI 不自动重发 write。write 连接在结果返回前中断或收到 5xx 时返回 `ambiguous_outcome`，调用者用公开 operation ID 和原 key 执行 `command receipt get`；服务端把公开 ID 映射到既有持久 Command receipt 名称，并保持 Actor、Acting Practitioner Role、Workspace 和 Epoch 隔离。receipt 示例只能指向实际产生 Command receipt 的 write operation。
 
 ### Human 与 Agent 身份
+
+患者长期专病入组查询允许有患者读取权限的医生及获授权智能体，确认限定人类医生本人和当前责任主体写权；内置助手与外部 Agent Grant 均不能代签。共享目录驱动 `doctor patient disease-pack-binding` CLI 分组与 `--yes` 高危确认，恢复使用原医生岗位和原幂等键，完整合同见[患者长期入组](clinical-decision-support.md#患者长期入组与主体绑定)。
 
 Human mode 使用 Better Auth profile。登录密码只从 stdin 读取，不进入 argv 或 profile；profile 只保存 Server origin 和 session cookie，配置目录使用 `0700`，文件通过同目录原子替换并保持 `0600`。human write 发送同源 `Origin`，高风险命令还要求本地显式 `--yes`；服务端仍重新执行岗位、状态与版本授权。
 

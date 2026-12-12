@@ -1,4 +1,4 @@
-import { readDiseasePackTrustStore, type DiseasePackTrustStore } from './modules/clinical-evidence/index.ts'
+import { readDiseasePackDevDirectories, type DiseasePackDevDirectories, readDiseasePackTrustStore, type DiseasePackTrustStore } from './modules/clinical-evidence/index.ts'
 import { existsSync, readFileSync } from 'node:fs'
 import { isIPv6 } from 'node:net'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
@@ -300,6 +300,7 @@ const serverEnvironmentSchema = z.object({
 })
 
 export interface ServerConfig {
+  diseasePackDevDirectories?: DiseasePackDevDirectories | undefined
   diseasePackTrustStore: DiseasePackTrustStore
   modelUsageControl?: ModelUsagePolicyConfig
   modelPricing?: ModelPricingConfig
@@ -616,6 +617,7 @@ export function readServerConfig(
     : undefined
 
   return {
+    diseasePackDevDirectories: readDiseasePackDevDirectories(environment, startDirectory),
     diseasePackTrustStore: readDiseasePackTrustStore(environment, startDirectory),
     ...(parsed.CLINMESH_MODEL_PRICING_PATH === undefined ? {} : {
       modelPricing: modelPricingConfigSchema.parse(JSON.parse(readFileSync(resolve(startDirectory, parsed.CLINMESH_MODEL_PRICING_PATH), 'utf8'))),

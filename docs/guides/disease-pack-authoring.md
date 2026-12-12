@@ -176,6 +176,32 @@ pnpm_config_verify_deps_before_run=error pnpm disease-pack:author exam --input /
 
 所有命令输出一份 JSON 结构化报告，成功退出 `0`，构建、签名、验签或考卷失败退出 `1`；错误含稳定 `error.code`，不输出底层密钥或文件错误原文。参数、文件 I/O 或私钥格式错误为 `PACK_AUTHOR_COMMAND_FAILED`；配置错误为 `PACK_TRUST_CONFIG_INVALID`。这些命令不登记版本或启用包，制品考卷通过也不代表安装成功。作者编译、签名与仓库源码审计不进入服务端生产运行时，生产仅携带只读验签和制品考卷组件。
 
+## sandbox 开发目录显式重载
+
+开发者先用离线作者命令构建并校验制品，再将归档解到已登记的独立 v2 目录；源码和私钥保存在该目录之外。部署方在启动开发服务前登记只读环境配置，例如：
+
+```sh
+CLINMESH_DISEASE_PACK_DEV_DIRECTORIES='{"root":"/author/reload","directories":{"candidate":"candidate"}}'
+```
+
+`root` 相对服务启动目录解析，各键映射到根内的规范相对目录。启动开发服务前先创建根目录；仅在库内与运行装配同为 `sandbox`、实际开发模式且已登记目录能力时，服务启动会固定根目录的真实路径，不读取包文件。每次取新快照前重新解析根，若上级链接等变化使真实路径与启动时不同，读取制品前返回 `422 PACK_ARCHIVE_REJECTED`。根本身及其下各级禁止链接。客户端仅提交 `directoryKey`，不能提交路径、URL、世界、模式、公钥或信任等级。生产构建即使自报开发标志或未设置 `NODE_ENV` 也拒绝，live/生产发现面隐藏重载操作，直接调用在读开发文件前返回 `403 PACK_DEV_RELOAD_NOT_ALLOWED`。
+
+完成一次构建后，将新归档展开到 `/author/reload/candidate`，由管理员本人显式重载，再根据版本查询中的当前范围修订号独立启用：
+
+```sh
+pnpm_config_verify_deps_before_run=error pnpm disease-pack:author build --input /author/source --output /author/release/candidate-v2.tar.gz
+tar -xzf /author/release/candidate-v2.tar.gz -C /author/reload/candidate
+clinmesh admin disease-packs dev-reload --input @pack-dev-reload.json --idempotency-key <reload-key> --yes
+clinmesh admin disease-packs versions list --pack-id <pack-id>
+clinmesh admin disease-packs enable --input @pack-enable.json --idempotency-key <enable-key> --yes
+clinmesh admin disease-packs versions list --pack-id <pack-id>
+clinmesh catalog disease-packs list
+```
+
+`pack-dev-reload.json` 为 `{"directoryKey":"candidate"}`。解包前准备一个干净的候选目录，刷新时移除旧构建残留；读取过程中修改文件会拒绝本次快照，不自动重试。读取先检查完整文件清单及元数据，通过无跟随链接的文件描述符限量读取，再复核目录集合、身份、大小与修改时间；独立 staging 归档复用正式安装的全部门禁。签名不受信或无效不能降级，无签名开发包明确标记 `dev-unsigned`。改变内容须升包版本，改变实现还须升算子版本；同版本异内容仍返回 `PACK_VERSION_CONTENT_CONFLICT`，算子实现未升版本返回 `PACK_OPERATOR_VERSION_CONFLICT`。失败保持上一版本及范围可用；成功只安装，启用仍需现有 `enable` 与期望修订号，无文件监视或自动生效。旧版本及在途引用保留。
+
+结果未知时先用 `clinmesh command receipt get --operation-id admin.disease-packs.dev-reload --idempotency-key <reload-key>` 查询原回执；同键重放不重新读取目录，按工作区、原操作者与原岗位跨 Epoch 恢复。目录映射中的绝对路径或 `..` 导致启动配置校验失败。请求未知键返回 `400 PACK_DIR_NOT_ALLOWED`，链接逃逸、超限或读取中变化返回 `422 PACK_ARCHIVE_REJECTED`；签名、兼容与考卷错误沿用正式安装。完整 CLI 输入与恢复语义见[管理员 Skill](../../apps/cli/skills/clinmesh-administrator/SKILL.md#sandbox-开发目录显式重载)。
+
 ## 医院内网启用（人工确认）
 
 新版本安装后不自动生效。管理员读取 `versions list` 中的范围状态与修订号，通过 `admin.disease-packs.enable` 选已安装精确版本，通过 `disable` 明确停用；全院与科室分别保存当前项，科室记录含停用优先于全院。创建带 `expectedRevision: 0`，修改带当前修订号；409 冲突时重新读取并核对。安装、启停及升级均不重启，在途计算用旧版本完成，历史版本仍可读。命令行输入、原键恢复与错误处理见 `apps/cli/skills/clinmesh-administrator/SKILL.md` 的“专病包范围启停与考卷”。

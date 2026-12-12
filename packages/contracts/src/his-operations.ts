@@ -1160,6 +1160,24 @@ const operationCliMetadataList = [
     version: 2,
   },
   {
+    cliPath: ['doctor', 'patient', 'disease-pack-binding', 'get'],
+    id: 'doctor.patient.disease-pack-binding.read',
+    mode: 'query', risk: 'read',
+    requirements: { expectedVersions: false, idempotency: 'none' },
+    roles: ['outpatient-doctor', 'inpatient-doctor'],
+    summary: '按患者责任读取长期专病入组、确切依据和修订；不读取主体选择，不改变生命周期',
+    version: 1,
+  },
+  {
+    cliPath: ['doctor', 'patient', 'disease-pack-binding', 'confirm'],
+    id: 'doctor.patient.disease-pack-binding.confirm',
+    identities: ['human'], mode: 'command', risk: 'high-risk-write',
+    requirements: { expectedVersions: false, idempotency: 'required' },
+    roles: ['outpatient-doctor', 'inpatient-doctor'],
+    summary: '仅当前责任人类医生确认患者长期入组；responsibility 必须解析为本患者且当前可写，患者责任须已建立；expectedRevision 创建为 0，变更携带已读修订，冲突 PACK_BINDING_REV_CONFLICT；封闭 evidence 仅接收医生判断或核验事实版本，factId 最长 512 字符，非法依据 PACK_BINDING_EVIDENCE_INVALID；不含包版本或主体选择，不支持退出，退出记录拒绝重新入组为 PACK_BINDING_REENROLLMENT_NOT_ALLOWED；原键先重放原回执再检查可变状态，原医生岗位可跨 Epoch 恢复回执',
+    version: 1,
+  },
+  {
     cliPath: ['doctor', 'case', 'disease-packs', 'list'],
     id: 'doctor.case.disease-packs.read',
     mode: 'query',
@@ -3090,6 +3108,18 @@ const operationCliMetadataList = [
     version: 1,
   },
   {
+    cliPath: ['admin', 'disease-packs', 'dev-reload'],
+    id: 'admin.disease-packs.dev-reload',
+    identities: ['human'],
+    mode: 'command',
+    requirements: { expectedVersions: false, idempotency: 'required' },
+    risk: 'high-risk-write',
+    roles: ['administrator'],
+    worlds: ['sandbox'],
+    summary: '仅管理员人类在库内 sandbox、实际开发模式且已登记目录能力时，以 directoryKey 显式重载稳定快照；live/生产/世界不符或未开启能力在读开发文件前返回 403 PACK_DEV_RELOAD_NOT_ALLOWED。目录映射中的绝对路径或 `..` 导致启动配置校验失败。请求未知键返回 400 PACK_DIR_NOT_ALLOWED，链接逃逸返回 422 PACK_ARCHIVE_REJECTED，读取中变化同样拒绝。共用正式安装验签、兼容、历史算子锁与制品考卷，只安装不启用；同包版本异内容 PACK_VERSION_CONTENT_CONFLICT，实现未升版本 PACK_OPERATOR_VERSION_CONFLICT；用既有 enable 独立启用，回执按工作区、原操作者及岗位跨 Epoch 恢复',
+    version: 1,
+  },
+  {
     cliPath: ['admin', 'disease-packs', 'install'],
     id: 'admin.disease-packs.install',
     identities: ['human'],
@@ -3811,6 +3841,8 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
   'doctor.case.guideline-topics.read': 'clinmesh-doctor',
   'doctor.case.order-set-drafts.read': 'clinmesh-doctor',
   'doctor.case.disease-packs.read': 'clinmesh-doctor',
+  'doctor.patient.disease-pack-binding.read': 'clinmesh-doctor',
+  'doctor.patient.disease-pack-binding.confirm': 'clinmesh-doctor',
   'doctor.case.disease-packs.toggle': 'clinmesh-doctor',
   'doctor.case.disease-pack-task-readiness.read': 'clinmesh-doctor',
   'doctor.case.disease-pack-task-facts.read': 'clinmesh-doctor',
@@ -3943,6 +3975,7 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
   'admin.authored-case-pack.prepare': 'clinmesh-administrator',
   'admin.disease-packs.enable': 'clinmesh-administrator',
   'admin.disease-packs.disable': 'clinmesh-administrator',
+  'admin.disease-packs.dev-reload': 'clinmesh-administrator',
   'admin.disease-packs.install': 'clinmesh-administrator',
   'admin.disease-packs.versions.list': 'clinmesh-administrator',
   'admin.disease-packs.trusted-publishers.list': 'clinmesh-administrator',
@@ -4008,7 +4041,7 @@ function handlerOwnerFor(
   if (operation.id.startsWith('identity-quarantine.') || operation.id.startsWith('local-ingestion.')) {
     return 'LocalSourceIngestionService'
   }
-  if (operation.id.startsWith('evidence.')) {
+  if (operation.id.startsWith('evidence.') || operation.id.startsWith('doctor.patient.disease-pack-binding.')) {
     return 'ClinicalEvidenceService'
   }
   if (operation.id.startsWith('clinical-changeset.')) {
@@ -4152,6 +4185,8 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   'doctor.case.clinical-fact-ledger.read': 'clinical-evidence',
   'doctor.case.clinical-fact-verification.record': 'clinical-evidence',
   'doctor.case.disease-packs.read': 'clinical-evidence',
+  'doctor.patient.disease-pack-binding.read': 'clinical-evidence',
+  'doctor.patient.disease-pack-binding.confirm': 'clinical-evidence',
   'doctor.case.disease-packs.toggle': 'clinical-evidence',
   'doctor.case.disease-pack-task-readiness.read': 'clinical-evidence',
   'doctor.case.disease-pack-task-facts.read': 'clinical-evidence',
@@ -4159,6 +4194,7 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   'doctor.case.disease-pack-knowledge.read': 'clinical-evidence',
   'admin.disease-packs.enable': 'clinical-evidence',
   'admin.disease-packs.disable': 'clinical-evidence',
+  'admin.disease-packs.dev-reload': 'clinical-evidence',
   'admin.disease-packs.install': 'clinical-evidence',
   'admin.disease-packs.versions.list': 'clinical-evidence',
   'admin.disease-packs.trusted-publishers.list': 'clinical-evidence',
@@ -4634,6 +4670,7 @@ const operationRoutes = hisOperationCatalog.map(operation => ({
 }))
 
 export const HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS: ReadonlySet<string> = new Set([
+  'admin.disease-packs.dev-reload',
   'admin.disease-packs.install',
   'admin.integration-assessment.confirm',
   'admin.model-usage.feature-quotas.read',
@@ -4650,6 +4687,7 @@ export const HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS: ReadonlySet<string> = new 
   'catalog.concept-mappings.reject',
   'catalog.concept-mappings.deprecate',
   'clinical-changeset.directive.acknowledge',
+  'doctor.patient.disease-pack-binding.confirm',
   'doctor.case.clinical-fact-verification.record',
   'evidence.patient.clinical-fact-verification.record',
   'inpatient.clinical-fact-verification.record',

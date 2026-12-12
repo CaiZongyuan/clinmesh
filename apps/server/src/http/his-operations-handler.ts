@@ -4,6 +4,7 @@ import {
 } from '@clinmesh/contracts/his-operations'
 import type { Context } from 'hono'
 import type { ModuleHost } from '../kernel/index.ts'
+import { DISEASE_PACK_DEV_RELOAD_PORT } from '../modules/clinical-evidence/index.ts'
 import { IdentityError } from '../modules/identity/index.ts'
 import type { IdentityPort } from '../modules/identity/ports.ts'
 import { apiErrorBody } from './http-helpers.ts'
@@ -18,15 +19,19 @@ export function createHisOperationsListHandler(
       const authHeader = headers.get('authorization')
       const isBearer = authHeader !== null && /^\s*bearer\s+/i.test(authHeader)
       let allowedGrantOps: Set<string> | undefined
+      let devReloadAllowed = false
       if (isBearer) {
         const agentCtx = await identity.resolveAgentCapabilityContext(headers)
         allowedGrantOps = new Set(agentCtx.grant.operationIds)
       } else {
-        await identity.resolveSessionContext(headers)
+        const session = await identity.resolveSessionContext(headers)
+        devReloadAllowed = session.actor.roleCode === 'administrator'
+          && moduleHost?.ports.tryResolve(DISEASE_PACK_DEV_RELOAD_PORT)?.isAllowed(session.actor.workspaceId) === true
       }
       const bootedModules = moduleHost !== undefined ? [...moduleHost.bootedModules] : []
       const worldMode = moduleHost?.worldMode ?? 'sandbox'
       const activeOps = listActiveHisOperations({ enabledModules: bootedModules, worldMode })
+        .filter(operation => operation.id !== 'admin.disease-packs.dev-reload' || devReloadAllowed)
       const filtered = allowedGrantOps === undefined
         ? activeOps
         : activeOps.filter(operation => allowedGrantOps.has(operation.id))

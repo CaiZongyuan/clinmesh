@@ -1,3 +1,4 @@
+import type { packBindingPlanInventorySchema, packBindingPlanSnapshotSchema } from '@clinmesh/contracts/patient-pack-binding'
 import type { ClinicalReportedFact, ClinicalReportedFactInput, ClinicalReportedFactReference, PatientClinicalFactVerificationInput } from '@clinmesh/contracts/clinical-reported-fact'
 import type { DiseasePackTriggerCandidate } from '@clinmesh/contracts/disease-pack-declarations'
 import type {
@@ -171,6 +172,19 @@ export interface ClinicalReportedFactsPort {
   registerInCurrentTransaction(context: ActorContext, input: ClinicalReportedFactInput): ClinicalReportedFact
   verifyInCurrentTransaction(context: ActorContext, subject: { kind: ClinicalFactSubjectKind; id: string; patientId: string }, references: readonly ClinicalReportedFactReference[]): void
 }
+
+export interface PackBindingPlanImpactPort {
+  listCompletePlans(
+    context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
+    query: { readonly patientId: string; readonly packId: string },
+  ): z.infer<typeof packBindingPlanInventorySchema>
+  assertPlanWrite(context: ActorContext, plan: z.infer<typeof packBindingPlanSnapshotSchema>): void
+}
+
+export const PACK_BINDING_PLAN_IMPACT_PORT = createPortToken<PackBindingPlanImpactPort>(
+  'clinical-evidence.pack-binding-plan-impact',
+  { owner: 'clinical-evidence', description: 'Complete unfiltered patient/pack plan inventory and owning-module responsibility check; absent port means unavailable, never verified empty' },
+)
 
 export interface LongitudinalEvidenceSubjectResolverPort {
   resolveSubject(context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>, kind: 'care-plan' | 'diagnostic-closure', id: string): { patientId: string } | undefined
@@ -811,6 +825,8 @@ export interface DiseasePackDeclarationReadPort {
     readonly asOf?: string
   }): readonly DiseasePackTriggerCandidate[]
 }
+
+export const DISEASE_PACK_DEV_RELOAD_PORT = createPortToken<{ isAllowed(workspaceId: string): boolean }>('clinical-evidence.pack-dev-reload')
 
 export const DISEASE_PACK_DECLARATION_READ_PORT = createPortToken<DiseasePackDeclarationReadPort>(
   'clinical-evidence.disease-pack-declaration-read',

@@ -1,3 +1,5 @@
+import type { PatientPackBindingService } from '../application/patient-pack-binding-service.ts'
+import { confirmPatientPackBindingBodySchema, readPatientPackBindingsInputSchema } from '@clinmesh/contracts/patient-pack-binding'
 import type { DiseasePackInstallService } from '../application/disease-pack-install-service.ts'
 import { patientClinicalFactVerificationInputSchema } from '@clinmesh/contracts/clinical-reported-fact'
 import {
@@ -62,6 +64,7 @@ import type { DiseasePackTrustStore } from '../infra/disease-pack-trust.ts'
 import type { ClinicalEvidenceRouterPort } from '../ports.ts'
 
 export interface ClinicalEvidenceRouterDeps {
+  readonly patientPackBindings?: PatientPackBindingService | undefined
   readonly packInstall?: DiseasePackInstallService | undefined
   readonly diseasePackTrustStore?: DiseasePackTrustStore | undefined
   readonly identity: IdentityPort
@@ -273,6 +276,28 @@ export function createClinicalEvidenceRouter(deps: ClinicalEvidenceRouterDeps): 
     context.req.raw.method,
     context.req.path,
   )
+
+  router.get('/api/his/v1/patients/:patientId/disease-pack-bindings', async (context) => {
+    try {
+      if (deps.patientPackBindings === undefined) throw new DiseasePackRuntimeError('MODULE_DISABLED', '患者入组能力未装配', 503)
+      const { patientId } = readPatientPackBindingsInputSchema.parse(context.req.param())
+      return context.json(deps.patientPackBindings.read(await resolveActor(context), patientId))
+    } catch (error) {
+      return clinicalEvidenceErrorResponse(context, error)
+    }
+  })
+
+  router.post('/api/his/v1/patients/:patientId/disease-pack-bindings/confirm', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const body = confirmPatientPackBindingBodySchema.parse(unwrapOfflineBody(await context.req.json()))
+      if (deps.patientPackBindings === undefined) throw new DiseasePackRuntimeError('MODULE_DISABLED', '患者入组能力未装配', 503)
+      const { patientId } = readPatientPackBindingsInputSchema.parse(context.req.param())
+      return context.json(deps.patientPackBindings.confirm(await resolveActor(context), patientId, body, requestIdempotencyKey(context)))
+    } catch (error) {
+      return clinicalEvidenceErrorResponse(context, error)
+    }
+  })
 
   // ── External Report Ingestion, Patient Fact Ledger & Finding Links ───────
 
@@ -561,6 +586,22 @@ export function createClinicalEvidenceRouter(deps: ClinicalEvidenceRouterDeps): 
       const parsed = adminDiseasePackDisableBodySchema.parse(unwrapOfflineBody(body))
       return context.json(deps.packInstall.changeEnablement(administrator, { ...parsed, packId: context.req.param('packId') }, 'disable', requestIdempotencyKey(context)))
     } catch (error) {
+      return clinicalEvidenceErrorResponse(context, error)
+    }
+  })
+
+  router.post('/api/his/v1/admin/disease-packs/dev-reload', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const administrator = await resolveActor(context)
+      if (deps.packInstall === undefined || !deps.packInstall.isDevReloadAllowed(administrator.workspaceId)) {
+        throw new DiseasePackRuntimeError('PACK_DEV_RELOAD_NOT_ALLOWED', '当前进程不具备 sandbox 开发目录重载能力', 403)
+      }
+      return context.json(await deps.packInstall.devReload(administrator, await context.req.json(), requestIdempotencyKey(context)))
+    } catch (error) {
+      if (error instanceof IdentityError && error.code === 'OPERATION_WORLD_NOT_ALLOWED') {
+        return clinicalEvidenceErrorResponse(context, new DiseasePackRuntimeError('PACK_DEV_RELOAD_NOT_ALLOWED', '当前运行世界不允许开发目录重载', 403))
+      }
       return clinicalEvidenceErrorResponse(context, error)
     }
   })

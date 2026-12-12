@@ -1,10 +1,14 @@
+export { readPackBindingPlanImpact } from './application/pack-binding-plan-impact.ts'
 export {
+  PACK_BINDING_PLAN_IMPACT_PORT,
+  type PackBindingPlanImpactPort,
   CLINICAL_EVIDENCE_CDS_READ_PORT,
   CLINICAL_EVIDENCE_DIAGNOSTICS_READ_PORT,
   CLINICAL_EVIDENCE_INPATIENT_HOST_PORT,
   CLINICAL_EVIDENCE_OUTPATIENT_CONTEXT_PORT,
   CLINICAL_EVIDENCE_PORT,
   CLINICAL_EVIDENCE_REPORT_INGESTED_HOOK,
+  DISEASE_PACK_DEV_RELOAD_PORT,
   DISEASE_PACK_DECLARATION_READ_PORT,
   DISEASE_PACK_EXAM_SCORER_PORT,
   EXTERNAL_EVIDENCE_SOURCE_PORT,
@@ -67,6 +71,7 @@ export {
   type PrivateClinicalOperatorsPort,
   type RequestGuidelineReadCache,
 } from './ports.ts'
+export { readDiseasePackDevDirectories, type DiseasePackDevDirectories } from './infra/disease-pack-dev-directory.ts'
 export { encodeDiseasePackArchive } from './infra/disease-pack-artifact-store.ts'
 export { DiseasePackInstallService } from './application/disease-pack-install-service.ts'
 export {

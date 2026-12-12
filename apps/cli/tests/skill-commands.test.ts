@@ -156,6 +156,67 @@ it('W5-3c：正式安装、版本查询、原回执恢复与管理员 Skill 示�
   for (const code of ['PACK_ARCHIVE_REJECTED', 'PACK_SIGNATURE_INVALID', 'PACK_PUBLISHER_UNTRUSTED', 'PACK_INCOMPATIBLE', 'PACK_EXAM_FAILED', 'PACK_VERSION_CONTENT_CONFLICT', 'PACK_OPERATOR_VERSION_CONFLICT']) expect(skill).toContain(code)
 })
 
+it('W5-3e：显式开发重载 Skill 示例保持窄输入、人类专属与独立启用', async () => {
+  const document = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-administrator/SKILL.md'), 'utf8')
+  const skill = document.split(/^## sandbox 开发目录显式重载$/m)[1]?.split(/^## /m)[0] ?? ''
+  expect(skill).not.toBe('')
+  const lines = commandLines(skill)
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const operation = getHisOperation('admin.disease-packs.dev-reload')
+  expect(operation).toMatchObject({ version: 1, identities: ['human'], mode: 'command', risk: 'high-risk-write', roles: ['administrator'], ownerModule: 'clinical-evidence', worlds: ['sandbox'], skill: 'clinmesh-administrator' })
+  const line = lines.find(line => line.startsWith('clinmesh admin disease-packs dev-reload '))!
+  expect(line).toBeDefined()
+  expect(inspectExample(program, line).operation?.id).toBe(operation.id)
+  expect(line).toContain('--yes')
+  expect(line).toContain('--idempotency-key')
+  const example: unknown = JSON.parse(skill.match(/`pack-dev-reload\.json`[^]*?```json\n([^]*?)\n```/)![1]!)
+  expect(operation.input.parse(example)).toEqual({ directoryKey: 'candidate' })
+  expect(operation.input.safeParse({ directoryKey: 'candidate', path: '/tmp/arbitrary' }).success).toBe(false)
+  expect(lines).toContain('clinmesh command receipt get --operation-id admin.disease-packs.dev-reload --idempotency-key <reload-key>')
+  expect(lines.some(line => line.startsWith('clinmesh admin disease-packs enable '))).toBe(true)
+  expect(lines.some(line => line.startsWith('clinmesh admin disease-packs versions list'))).toBe(true)
+  expect(lines.map(example => inspectExample(program, example).operation?.id)).toEqual([
+    operation.id,
+    'command.receipt.get',
+    'admin.disease-packs.versions.list',
+    'admin.disease-packs.enable',
+    'admin.disease-packs.versions.list',
+  ])
+  expect(skill).toContain('PACK_DEV_RELOAD_NOT_ALLOWED')
+  expect(skill).toContain('CLINMESH_DISEASE_PACK_DEV_DIRECTORIES')
+  for (const text of [skill, operation.summary]) {
+    expect(text).toContain('绝对路径或 `..` 导致启动配置校验失败')
+    expect(text).toContain('未知键返回 400 PACK_DIR_NOT_ALLOWED，链接逃逸返回 422 PACK_ARCHIVE_REJECTED')
+  }
+  expect(() => assertCliOperationPolicy({ authMode: 'agent', grantOperationIds: [operation.id], grantPurpose: 'evaluation', operation, worldMode: 'sandbox' })).toThrow(CliProblem)
+})
+
+it('W5-4b：长期入组 CLI 示例、封闭依据、医生本人边界及恢复合同同步', async () => {
+  const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const lines = commandLines(skill)
+  const read = getHisOperation('doctor.patient.disease-pack-binding.read')
+  const confirm = getHisOperation('doctor.patient.disease-pack-binding.confirm')
+  expect(read).toMatchObject({ mode: 'query', risk: 'read', roles: ['outpatient-doctor', 'inpatient-doctor'], identities: ['agent', 'human'], ownerModule: 'clinical-evidence', handlerOwner: 'ClinicalEvidenceService' })
+  expect(confirm).toMatchObject({ mode: 'command', risk: 'high-risk-write', identities: ['human'], roles: ['outpatient-doctor', 'inpatient-doctor'], ownerModule: 'clinical-evidence', skill: 'clinmesh-doctor' })
+  expect(inspectExample(program, lines.find(line => line.startsWith('clinmesh doctor patient disease-pack-binding get '))!).operation?.id).toBe(read.id)
+  expect(inspectExample(program, lines.find(line => line.startsWith('clinmesh doctor patient disease-pack-binding confirm '))!).operation?.id).toBe(confirm.id)
+  const example: unknown = JSON.parse(skill.match(/`patient-pack-confirm\.json`[^]*?```json\n([^]*?)\n```/)![1]!)
+  expect(confirm.input.safeParse(example).success).toBe(true)
+  for (const key of ['packVersion', 'subjectId', 'trustLevel', 'departmentCode', 'status']) expect(confirm.input.safeParse({ ...(typeof example === 'object' && example !== null ? example : {}), [key]: 'forbidden' }).success).toBe(false)
+  expect(() => assertCliOperationPolicy({ authMode: 'agent', grantOperationIds: [confirm.id], grantPurpose: 'evaluation', operation: confirm, worldMode: 'sandbox' })).toThrow(CliProblem)
+  for (const text of ['PACK_BINDING_REV_CONFLICT', 'PACK_BINDING_EVIDENCE_INVALID', 'PACK_BINDING_SUBJECT_MISMATCH', 'PACK_BINDING_REENROLLMENT_NOT_ALLOWED', '原医生岗位', '跨 Epoch', '患者可读不等于责任主体可写']) expect(skill).toContain(text)
+  expect(confirm.summary).toContain('factId 最长 512 字符')
+  expect(skill).toContain('factId 最长 512 字符')
+  const basis = { kind: 'clinical-fact', sourceReference: 'Condition/synthetic', sourceVersion: '1' }
+  const input = typeof example === 'object' && example !== null ? example : {}
+  expect(confirm.input.safeParse({ ...input, evidence: [{ ...basis, factId: 'a'.repeat(512) }] }).success).toBe(true)
+  expect(confirm.input.safeParse({ ...input, evidence: [{ ...basis, factId: 'a'.repeat(513) }] }).success).toBe(false)
+  expect(confirm.summary).toContain('PACK_BINDING_REENROLLMENT_NOT_ALLOWED')
+  expect(lines).toContain('clinmesh command receipt get --operation-id doctor.patient.disease-pack-binding.confirm --idempotency-key <confirm-key>')
+  expect(listHisOperations().filter(op => op.id.startsWith('doctor.patient.disease-pack-binding.')).map(op => op.id).sort()).toEqual([confirm.id, read.id])
+})
+
 const expectedSkills = [
   'clinmesh-administrator',
   'clinmesh-billing',

@@ -453,6 +453,21 @@ describe('Node.js server configuration', () => {
     }
   })
 
+  it('登记开发目录只读配置在启动时不读包，拒绝绝对路径、穿越与额外能力字段', () => {
+    const environment = { CLINMESH_AUTH_SECRET: 'synthetic-auth-secret-at-least-32-characters', CLINMESH_CURSOR_SECRET: 'synthetic-cursor-secret-at-least-32-characters', CLINMESH_DATABASE_PATH: '/synthetic/main.sqlite', CLINMESH_DEMO_PASSWORD: 'Synthetic-password-2026!' }
+    expect(readServerConfig(environment, '/synthetic/no-such-start-directory').diseasePackDevDirectories).toBeUndefined()
+    const config = (value: unknown) => readServerConfig({ ...environment, CLINMESH_DISEASE_PACK_DEV_DIRECTORIES: JSON.stringify(value) }, '/synthetic/no-such-start-directory')
+    expect(config({ root: 'author', directories: { candidate: 'candidate' } }).diseasePackDevDirectories).toEqual({ root: '/synthetic/no-such-start-directory/author', directories: { candidate: 'candidate' } })
+    for (const value of [
+      { root: '/author', directories: { candidate: '../outside' } },
+      { root: '/author', directories: { candidate: '/outside' } },
+      { root: '/author', directories: { candidate: 'data/../outside' } },
+      { root: '/author', directories: { candidate: 'C:\\outside' } },
+      { root: '/author', directories: {} },
+      { root: '/author', directories: { candidate: 'candidate' }, worldMode: 'sandbox' },
+    ]) expect(() => config(value)).toThrow()
+  })
+
   it('parses CLINMESH_REFERENCE_VERIFY_MODE with metadata default and rejects unsupported values', () => {
     const baseEnvironment = {
       CLINMESH_AUTH_SECRET: 'auth-secret-with-at-least-32-characters',
