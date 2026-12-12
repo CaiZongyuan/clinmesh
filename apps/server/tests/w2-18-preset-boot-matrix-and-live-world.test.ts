@@ -1132,9 +1132,28 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
       expect(await poll()).toMatchObject({ processedCount: 1 })
       await report('A', 'final', 1, 'same-no')
       expect(await receipts()).toContainEqual(expect.objectContaining({ fillerReportNo: 'same-no', serviceRequestId: request }))
+      await report(undefined, 'amended', 2, 'same-no')
       suite.serviceRequestFeed.emitEvent({ sourceSystem: 'his2', sourceId: 'A', payload: { ...order, sourceSystem: 'his2' } })
       expect(await runtime.inboundReliability.pollSource({ ...scope, portKey: 'service-request-feed', sourceSystem: 'his2' }))
         .toMatchObject({ processedCount: 1 })
+      await report('A', 'corrected', 4)
+      const revisions = await receipts()
+      const original = (await list()).find(c => c.closureId === rows[0]!.closureId)!
+      for (const [key, no, version, status] of [
+        ['same-no', null, 2, 'amended'],
+        ['L1', 'A', 4, 'corrected'],
+      ] as const) {
+        const receipt = revisions.find(r => r.fillerReportNo === key)!
+        expect.soft(receipt).toMatchObject({
+          placerOrderNo: no, diagnosticReportVersion: version, serviceRequestId: request, orphanQueued: false,
+        })
+        const reportId = z.string().parse(receipt.diagnosticReportId)
+        expect.soft(runtime.fhir.read(scope, 'DiagnosticReport', reportId).basedOn)
+          .toEqual([{ reference: 'ServiceRequest/' + request }])
+        expect.soft(original.reports.filter(r => r.reportId === reportId && r.pendingReview)).toMatchObject([
+          { reportVersion: version, reportStatus: status, serviceRequestIds: [request] },
+        ])
+      }
       await report('A', 'final', 1, 'ambiguous')
       expect(await receipts('?orphanOnly=true')).toContainEqual(expect.objectContaining({ fillerReportNo: 'ambiguous' }))
       suite.serviceRequestFeed.emitEvent({ sourceSystem: 'his2', sourceId: 'A',

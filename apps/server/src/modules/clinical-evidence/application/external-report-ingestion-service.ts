@@ -560,12 +560,15 @@ export class ExternalReportIngestionService {
       // 6. Write FHIR R5 Observation(s), optional DocumentReference, and DiagnosticReport (v1 or next version).
       const effects: CommandEffect[] = []
       const placerOrderNo = parsed.placerOrderNo ?? null
-      const matched = parsed.ingestionChannel === 'diagnostic-report-feed' && placerOrderNo
+      // An established claim belongs to the revision chain. Only a new claim needs a unique order match.
+      const existingClaim = head?.service_request_id
+      const isFeed = parsed.ingestionChannel === 'diagnostic-report-feed'
+      const matched = isFeed && !existingClaim && placerOrderNo
         ? this.#tracking?.resolve(input.context, resolvedPatientId, placerOrderNo) : undefined
-      const claimed = head?.service_request_id ?? resolvedServiceRequestId
-      const tracked = claimed && parsed.ingestionChannel === 'diagnostic-report-feed'
-        && this.#fhir.readSourceModule(input.context, 'ServiceRequest', claimed) === 'longitudinal-care'
-      const effectiveServiceRequestId = tracked && claimed !== matched ? null : claimed ?? matched ?? null
+      const candidate = existingClaim ?? resolvedServiceRequestId ?? matched ?? null
+      const tracked = isFeed && candidate !== null
+        && this.#fhir.readSourceModule(input.context, 'ServiceRequest', candidate) === 'longitudinal-care'
+      const effectiveServiceRequestId = tracked && !existingClaim && candidate !== matched ? null : candidate
       const categoryMeta = fhirCategoryForExternalReport(parsed.category)
 
       const observationIds: string[] = []
@@ -830,7 +833,7 @@ export class ExternalReportIngestionService {
         orphanQueued: isOrphanQueueEligible(parsed.ingestionChannel, effectiveServiceRequestId),
       })
 
-      if (matched && matched === effectiveServiceRequestId) this.#tracking?.publish(input.context, receipt)
+      if (tracked && effectiveServiceRequestId) this.#tracking?.publish(input.context, receipt)
       effects.push({
         kind: 'created',
         reference: `ExternalReportReceipt/${receiptId}`,
