@@ -41,6 +41,19 @@ describe('lint-ui-consistency core rules', () => {
     ]) expect(scanUiConsistencySource(path, source)).toEqual([])
   })
 
+  it.each([
+    '() => { void handleRejectOne(proposal.proposalId) }',
+    'onRejectActionProposal',
+    '() => controller.rejectActionProposalMutation.mutateAsync(id)',
+    '() => { void run(() => onResubmit(resubmissionEdit(group, groups))) }',
+    'onResubmit',
+  ])('拒绝提议与修改后重签回调必须声明人工责任：%s', handler => {
+    const path = 'apps/web/src/features/clinical-proposal/actions.tsx'
+    const source = `<Button onClick={${handler}}>继续</Button>`
+    expect(scanUiConsistencySource(path, source).map(v => v.rule)).toEqual(['missing-agent-responsibility'])
+    expect(scanUiConsistencySource(path, source.replace('<Button', '<Button agentResponsibility'))).toEqual([])
+  })
+
   it('回调式采纳、替换、追加、丢弃和撤销本轮必须声明人工责任，纯建议展开与查询重读保留', () => {
     const path = 'apps/web/src/features/clinical-proposal/inline-draft-controls.tsx'
     for (const handler of [
