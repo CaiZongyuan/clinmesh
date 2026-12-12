@@ -1487,18 +1487,7 @@ export class ClinicalPromptCardService {
       const vocabulary: ConceptVocabulary =
         this.#diseasePacks.resolvePackVocabularyForContext?.(context, effective)
         ?? this.#diseasePacks.registry.resolvePackVocabulary(effective)
-      const exitMeta = this.#diseasePacks.readExitMetadata(context, subject.kind, subject.id, packId, asOf)
-      evaluatedPacks.push({
-        effective,
-        entry,
-        ...(exitMeta.exited
-          ? {
-              exitMatchedFactIds: exitMeta.matchedFactIds,
-              exitSummaryAlreadyEmitted: exitMeta.exitSummaryDelivered,
-            }
-          : {}),
-        vocabulary,
-      })
+      evaluatedPacks.push({ effective, entry, vocabulary })
 
       const snapshots = effective.pack.knowledgeSnapshots ?? []
       if (snapshots.some(s => isAtOrBeforeCutoff(s.effectiveFrom, asOf))) {
@@ -2020,9 +2009,10 @@ export class ClinicalPromptCardService {
     const timing: ClinicalPromptTiming = query.timing ?? 'encounter-open'
     if (query.actionContext !== undefined) {
       const actionContext = query.actionContext
-      const declared = (this.#diseasePacks.registryForSubject?.(context, subject) ?? this.#diseasePacks.registry).listEffective().some(effective =>
-        effective.pack.actionContexts?.some(item => sameClinicalPromptActionContext(item, actionContext)),
-      )
+      const declared = this.#diseasePacks.declaresActionContext?.(context, subject, actionContext)
+        ?? (this.#diseasePacks.registryForSubject?.(context, subject) ?? this.#diseasePacks.registry).listEffective().some(effective =>
+          effective.pack.actionContexts?.some(item => sameClinicalPromptActionContext(item, actionContext)),
+        )
       if (
         CLINICAL_PROMPT_ACTIONS[actionContext.actionId].subjectKind !== subject.kind
         || (evaluationContext?.actionQualityCheck === undefined && !declared)
@@ -2183,14 +2173,6 @@ export class ClinicalPromptCardService {
         if (c.stale) skipIds.add(c.cardId)
       }
       this.#persistSnapshots(context, subject, workingCards, virtualNow, baselineAsOf, skipIds)
-    }
-
-    if (persistSnapshot && !systemBackgroundRefresh && query.asOf === undefined) {
-      for (const card of workingCards) {
-        if (card.category === 'exit-summary' && card.packId !== null) {
-          this.#diseasePacks.markExitSummaryDelivered(context, subject.kind, subject.id, card.packId)
-        }
-      }
     }
 
     // Apply clinician dismissals effective at the evaluated timestamp
