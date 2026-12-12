@@ -1,4 +1,8 @@
 import type { Server as HttpServer } from 'node:http'
+import { ambientSegmentReference } from '@clinmesh/contracts/clinical-proposal'
+import { CLINICAL_PROPOSAL_PORT, type ClinicalProposalPort } from '../clinical-proposal/ports.ts'
+import { CLINICAL_REPORTED_FACTS_PORT } from '../clinical-evidence/ports.ts'
+import { AmbientRepository } from './infra/ambient-repository.ts'
 import {
   assertLiveModuleCredentialsReady,
   type DeploymentPolicyGuard,
@@ -90,7 +94,37 @@ export function createVoiceModule(options: CreateVoiceModuleOptions = {}): Modul
       options.onAttach?.(boundVoice)
 
       let closed = false
+      let proposal: ClinicalProposalPort | undefined
       return {
+        link({ ports, unitOfWork }) {
+          proposal = ports.tryResolve(CLINICAL_PROPOSAL_PORT)
+          const facts = ports.tryResolve(CLINICAL_REPORTED_FACTS_PORT)
+          const cases = ports.tryResolve(OUTPATIENT_SCOPE_LOOKUP_PORT)
+          if (!unitOfWork || !facts || !cases) return
+          const repository = new AmbientRepository(unitOfWork.database.driver)
+          proposal?.attachAmbientSource?.({
+            resolve(actor, subject, locator) {
+              if (cases.findCaseScopeByCaseId(actor, subject.subjectId)?.patientId !== subject.patientId
+                || !cases.isActiveResponsibleCase(actor, subject.subjectId)) return undefined
+              return repository.resolve(actor, subject.subjectId, locator)
+            },
+            register(actor, subject, source) {
+              return repository.registerOnce(actor, source, () => {
+                const fact = facts.registerInCurrentTransaction(actor, {
+                  patientId: subject.patientId, subjectId: subject.subjectId, subjectKind: 'outpatient',
+                  sourceSystemId: 'clinmesh-ambient-scribe', sourceReference: ambientSegmentReference(source),
+                  sourceVersion: source.streamId, sourceItemKey: 'transcript', institutionScope: 'local',
+                  category: source.examLane ? 'examination' : 'bedside-questionnaire', presence: 'present',
+                  itemCode: { system: 'urn:clinmesh:ambient-scribe', code: source.examLane ? 'exam' : 'history',
+                    display: source.examLane ? '口述查体' : '听写陈述' },
+                  value: { rawText: source.text, normalizedValue: null },
+                  effectiveAt: new Date(unitOfWork.businessClock.tryNow(actor)!).toISOString(),
+                })
+                return { factId: fact.reportedFactId, sourceReference: fact.sourceReference, sourceVersion: fact.sourceVersion }
+              })
+            },
+          })
+        },
         start(startContext) {
           assertLiveModuleCredentialsReady({
             moduleId: 'voice',
@@ -117,6 +151,7 @@ export function createVoiceModule(options: CreateVoiceModuleOptions = {}): Modul
         close: () => {
           if (closed) return
           closed = true
+          proposal?.attachAmbientSource?.(undefined)
           options.onDetach?.()
         },
       }

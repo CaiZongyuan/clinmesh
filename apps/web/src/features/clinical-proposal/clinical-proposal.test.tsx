@@ -193,6 +193,44 @@ afterEach(() => {
 })
 
 describe('B1 原位草稿与 B5 体格检查前端合并守卫', () => {
+  it('普通听写只合并五个病史字段，不进入评估、处置或查体', () => {
+    const draft = makeDraft({ value: '咳嗽三天', sourceReferences: [],
+      ambientSource: { sessionId: 'session', seq: 1, streamId: 'stream', startMs: 0, endMs: 200,
+        text: '咳嗽三天', examLane: false, finalized: true },
+      reportedFactReferences: [{ factId: 'fact', sourceReference: 'AmbientScribeSegment/session:1', sourceVersion: 'stream' }] })
+    const allowed = (field: string) => isAllowedAgentDraftForMerge('clinical-note', { ...draft, fieldPath: `clinicalNote.${field}` })
+    for (const field of ['chiefComplaint', 'presentIllness', 'pastHistory', 'familyHistory', 'allergyHistory']) {
+      expect(allowed(field)).toBe(true)
+    }
+    for (const field of ['assessment', 'plan', 'physicalExamination']) expect(allowed(field)).toBe(false)
+  })
+
+  it('口述查体只展示逐字、同版本的专道定稿，原位对照原句后才能追加', () => {
+    const fieldPath = 'clinicalNote.physicalExamination'
+    const ambientSource = { sessionId: 'session', seq: 3, streamId: 'stream', startMs: 40, endMs: 650,
+      text: '双肺呼吸音清', examLane: true, finalized: true as const }
+    const reference = { factId: 'fact', sourceReference: 'AmbientScribeSegment/session:3', sourceVersion: 'stream' }
+    const draft = makeDraft({ fieldPath, value: ambientSource.text, kind: 'suggestion', sourceReferences: [],
+      ambientSource, reportedFactReferences: [reference] })
+    expect(isAllowedAgentDraftForMerge('clinical-note', draft)).toBe(true)
+    for (const patch of [{ value: '失配' }, { ambientSource: { ...ambientSource, examLane: false } },
+      { ambientSource: { ...ambientSource, endMs: 40 } }, { reportedFactReferences: [] },
+      { reportedFactReferences: [{ ...reference, sourceVersion: 'old' }] }]) {
+      expect(isAllowedAgentDraftForMerge('clinical-note', { ...draft, ...patch })).toBe(false)
+    }
+    const resolution = resolveScalarFieldDraftState({ group: makeGroup({ agentDrafts: [draft] }), fieldPath })
+    const append = vi.fn()
+    render(<InlineDraftFieldWrapper fieldPath={fieldPath} locale="zh-CN" resolution={resolution} currentDoctorValue="心律齐"
+      onAdoptFill={vi.fn()} onDismissDraft={vi.fn()} onReplaceWithSuggestion={vi.fn()} onAppendSuggestion={append}>
+      <Textarea aria-label="查体" value="心律齐" readOnly />
+    </InlineDraftFieldWrapper>)
+    fireEvent.click(screen.getByText(/口述查体 · 第 4 句 · 40–650 ms/))
+    expect(screen.getByText('双肺呼吸音清')).toBeTruthy()
+    expect(append).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: '有补充建议 · 查看' }))
+    fireEvent.click(screen.getByRole('button', { name: '追加' }))
+    expect(append).toHaveBeenCalledWith(draft, '心律齐\n双肺呼吸音清')
+  })
   it('空字段由助手起草时仅用淡色底与左侧细竖线区分，不贴逐字段文字标签，支持采纳与丢弃', () => {
     const onAdoptFill = vi.fn()
     const onDismissDraft = vi.fn()

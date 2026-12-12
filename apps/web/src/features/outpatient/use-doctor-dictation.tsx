@@ -9,6 +9,7 @@ import { apiGet, apiMutation } from '../../shell/api-client.ts'
 import { useVoiceCapture, useVoiceConfig, isWebSpeechSttSupported } from '../voice/index.ts'
 import { bindFocusedField } from './field-dictation.ts'
 import { pauseRecording } from './privacy-pause.ts'
+import { quoteAmbientSegment } from '../assistant/ambient-quote.ts'
 
 const path = '/api/his/v1/voice/ambient-scribe'
 const labels = { pending: '待知情', declined: '已拒绝', paused: '隐私暂停', ended: '已结束', recording: '记录中' }
@@ -23,6 +24,7 @@ export function useDoctorDictation(caseId: string, locale: 'zh-CN' | 'en-US', re
   const [hold, setHold] = useState(false)
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false)
+  const [quoteFailed, setQuoteFailed] = useState(false)
   const field = useRef<ReturnType<typeof bindFocusedField>>(undefined)
   const releaseField = useCallback(() => { field.current?.dispose(); field.current = undefined }, [])
   const generation = useRef(0)
@@ -40,7 +42,7 @@ export function useDoctorDictation(caseId: string, locale: 'zh-CN' | 'en-US', re
   const session = view.data?.session
   const status = session?.status ?? 'pending'
   useEffect(() => {
-    setHold(false); setBusy(false); setFailed(false)
+    setHold(false); setBusy(false); setFailed(false); setQuoteFailed(false)
     return () => { generation.current++; releaseField(); pending.current = undefined; active.current = undefined }
   }, [caseId, enabled, releaseField])
 
@@ -135,8 +137,13 @@ export function useDoctorDictation(caseId: string, locale: 'zh-CN' | 'en-US', re
         </>}
       </div> : null}
       {failed || view.isError || capture.error ? <p role="status">听写未就绪</p> : null}
+      {quoteFailed ? <p role="status">助手暂不可用，可继续手工编辑病历。</p> : null}
       {view.data?.segments.map(segment => <div className="mt-2 border-t pt-2" key={`${segment.sessionId}:${segment.seq}`}>
         <p>{segment.text}</p>
+        {segment.finalized && segment.timing.status === 'known' && segment.timing.endMs > segment.timing.startMs ?
+          <Button type="button" size="sm" variant="outline" onClick={event => {
+            if (event.isTrusted) setQuoteFailed(!quoteAmbientSegment(caseId, segment))
+          }}>引用到助手</Button> : null}
         <p className="text-xs text-muted-foreground">{segment.finalized ? '定稿' : '未定稿'} · {segment.timing.status === 'known' ? `${segment.timing.startMs}–${segment.timing.endMs} ms` : '时间未知'}{segment.examLane ? ' · 口述查体' : ''}</p>
         <div className="flex flex-wrap gap-1">{([null,'doctor','patient','other'] as const).map(speaker =>
           <Button type="button" size="sm" key={speaker ?? 'unknown'} aria-pressed={segment.speaker === speaker} variant={segment.speaker === speaker ? 'secondary' : 'ghost'}

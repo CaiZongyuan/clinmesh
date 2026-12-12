@@ -724,6 +724,26 @@ export const changesetAgentDraftKindSchema = z.enum([
 ])
 export type ChangesetAgentDraftKind = z.infer<typeof changesetAgentDraftKindSchema>
 
+export const ambientSourceLocatorSchema = z.strictObject({
+  sessionId: z.string().min(1).max(128), seq: z.int().nonnegative(), streamId: z.string().min(1).max(64),
+  startMs: z.int().nonnegative(), endMs: z.int().nonnegative(),
+})
+export type AmbientSourceLocator = z.infer<typeof ambientSourceLocatorSchema>
+export const ambientDraftSourceSchema = ambientSourceLocatorSchema.extend({
+  text: z.string().min(1), finalized: z.literal(true), examLane: z.boolean(),
+})
+export type AmbientDraftSource = z.infer<typeof ambientDraftSourceSchema>
+
+export function isAllowedAmbientField(source: AmbientDraftSource, fieldPath: string): boolean {
+  if (source.examLane) return fieldPath === 'clinicalNote.physicalExamination'
+  return ['clinicalNote.chiefComplaint', 'clinicalNote.presentIllness', 'clinicalNote.pastHistory',
+    'clinicalNote.familyHistory', 'clinicalNote.allergyHistory'].includes(fieldPath)
+}
+
+export function ambientSegmentReference(source: AmbientSourceLocator) {
+  return `AmbientScribeSegment/${source.sessionId}:${source.seq}`
+}
+
 export const changesetAgentDraftEntrySchema = z.object({
   draftId: z.string().min(1),
   turnId: z.string().min(1),
@@ -735,6 +755,7 @@ export const changesetAgentDraftEntrySchema = z.object({
   proposedByActorId: z.string().min(1),
   proposedByPractitionerRoleId: z.string().min(1).nullable(),
   proposedAt: z.iso.datetime({ offset: true }),
+  ambientSource: ambientDraftSourceSchema.optional(),
   sourceReferences: z.array(changesetSourceReferenceSchema),
   reportedFactReferences: z.array(clinicalReportedFactReferenceSchema).max(32).optional(),
   stale: z.boolean(),
@@ -915,6 +936,7 @@ export type ReadClinicalChangesetResponse = z.infer<typeof readClinicalChangeset
 // ── Operation 2: clinical-changeset.propose ──────────────────────────────────
 
 export const proposeDraftEntryInputSchema = z.object({
+  ambientSource: ambientSourceLocatorSchema.optional(),
   draftId: z.string().trim().min(1).max(128).optional(),
   fieldPath: z.string().trim().min(1).max(256),
   operation: z.enum(['set', 'list-add', 'list-remove']).default('set'),

@@ -514,7 +514,11 @@ clinmesh command receipt get --operation-id care-team.transfer --idempotency-key
 当部署启用 `clinical-proposal` 模块时，每个门诊病例（或住院主体）最多维护一份未关闭的待签批变更（`clinical_changeset`），按组类型组织医生内容层、锁定字段集合与智能体草稿层（门诊涵盖 `clinical-note`、`diagnosis-set`、`investigation-batch`、`prescription-sheet`、`medication-conclusion`，其中处方与无需用药共用同一槽位；未启用的纵向组类型 `longitudinal-action` 或未启用主体类别返回 `422 CHANGESET_GROUP_KIND_NOT_ENABLED`）。所有读取与写入均受照护团队访问裁决约束；写操作均须携带幂等键与最新修订号 `expectedRev`（不一致时返回 `409 CHANGESET_REV_CONFLICT`，执行中返回 `409 CHANGESET_EXECUTING`）。
 
 - `clinical-changeset.read`（`query · read`，`agent` / `human`，门诊医生与住院医生）：读取未关闭变更并实时标记引用资料已更新的过期草稿。
-- `clinical-changeset.propose`（`propose · write`，仅 `agent`，门诊医生或住院医生委托岗位）：仅写智能体草稿层，绝不改写医生内容；未锁定字段作为 `fill`、已锁定字段作为 `suggestion`、列表项作为 `list-add` / `list-remove`，同步执行只读静态预检（载荷 schema + 只读临床质控）并随草稿返回。**体格检查边界**：严禁起草体格检查检查发现字段（返回 `422 PHYSICAL_EXAM_SOURCE_NOT_ALLOWED`），仅允许携带已记录客观测量来源引用（如分诊生命体征 `Observation/<id>`）与原值的测量草稿。
+- `clinical-changeset.propose`（`propose · write`，仅 `agent`，门诊医生或住院医生委托岗位）：仅写智能体草稿层，绝不改写医生内容；未锁定字段作为 `fill`、已锁定字段作为 `suggestion`、列表项作为 `list-add` / `list-remove`，同步执行只读静态预检（载荷 schema + 只读临床质控）并随草稿返回。**体格检查边界**：仅允许携带已记录客观测量来源引用（如分诊生命体征 `Observation/<id>`）与原值的测量草稿，或逐字引用医生提供的同诊次口述查体专道定稿作为 `suggestion`。后者只由医生在中栏逐条核对采纳。普通听写仅限病史相关字段。`ambientSource` 不混用其他引用，缺失专道或失配返回 `422 PHYSICAL_EXAM_SOURCE_NOT_ALLOWED`；版本冲突须刷新供核对，禁止自动重试。合成示例：
+
+```sh
+clinmesh clinical-changeset propose --input '{"subjectKind":"outpatient","subjectId":"case-demo","expectedRev":0,"turnId":"turn-exam","proposals":[{"groupKind":"clinical-note","entries":[{"fieldPath":"clinicalNote.physicalExamination","operation":"set","value":"双肺呼吸音清","ambientSource":{"sessionId":"session-demo","seq":0,"streamId":"stream-demo","startMs":10,"endMs":200}}]}]}' --idempotency-key <key>
+```
 - `clinical-changeset.edit`（`draft · write`，仅 `human`，门诊医生与住院医生）：写入医生内容层并将对应字段路径加锁（清空字段、删除行与丢弃整组同样加锁）；直接修改智能体草稿视为采纳；首次编辑自动创建变更并导入旧路径未提交草稿；不触发签批预演。当待签批变更已持有对应门诊组内容时，直接调用对应的 12 个门诊旧草稿操作将返回 `409 CHANGESET_OWNS_DRAFT`。
 - `clinical-changeset.adopt`（`draft · write`，仅 `human`，门诊医生与住院医生）：逐条、逐字段、逐行或按区块采纳草稿移入医生内容并加锁，审计记录采纳条目、提出者与采纳人；当所引用资料更新或新报告入账导致草稿过期时，批量采纳自动跳过过期条目，单条采纳须显式传 `confirmStale: true`（否则返回 `409 CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED`）。
 - `clinical-changeset.dismiss`（`draft · write`，仅 `human`，门诊医生与住院医生）：按条目列表丢弃或按 `turnId` 一键撤销本轮全部未采纳草稿。

@@ -1,4 +1,6 @@
 import type {
+  AmbientSourceLocator,
+  AmbientDraftSource,
   ClinicalChangesetSubjectKind,
   AcknowledgeClinicalDirectiveInput,
   AcknowledgeClinicalDirectiveResponse,
@@ -94,7 +96,13 @@ export interface SessionChangesetReference {
   readonly groupIds: readonly string[]
 }
 
+export interface AmbientSourcePort {
+  resolve(context: ActorContext, subject: { subjectId: string; patientId: string }, locator: AmbientSourceLocator): AmbientDraftSource | undefined
+  register(context: ActorContext, subject: { subjectId: string; patientId: string }, source: AmbientDraftSource): import('@clinmesh/contracts/clinical-reported-fact').ClinicalReportedFactReference
+}
+
 export interface ClinicalProposalPort {
+  attachAmbientSource?(port: AmbientSourcePort | undefined): void
   readSessionReference?(scope: { workspaceId: string; epoch: string }, query:
     { changesetId: string } | { subjectKind: ClinicalChangesetSubjectKind; subjectId: string }
   ): SessionChangesetReference | undefined

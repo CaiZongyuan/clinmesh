@@ -578,7 +578,7 @@ aggregates:
     entities:
       - name: AmbientScribeSegment
         alias: 环境听写句段
-        description: 仅保留转写和来源状态，流内同句修订不重复。说话人默认待定，由医生标记；仅在已确认的专道采集区间内、已定稿且时间已知的完整句段可带查体标记。
+        description: 保留转写、来源状态与待核实事实引用，流内同句修订不重复。只有定稿且时间明确的句段可作为原位草稿出处，普通听写仅用于主诉、现病史、既往史、家族史和过敏史。说话人默认待定，由医生标记；仅在已确认的专道采集区间内、已定稿且时间已知的完整句段可带查体标记。查体事实仅在医生逐条采纳或指定草稿修改采纳时核验所引版本，不得单独或批量采信。
         localId: seq
         cardinality: ZERO_OR_MORE
         cascadeDelete: false

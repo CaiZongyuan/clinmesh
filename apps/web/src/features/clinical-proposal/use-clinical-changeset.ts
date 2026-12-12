@@ -224,7 +224,7 @@ export function useClinicalChangeset(options: UseClinicalChangesetOptions) {
           if (
             error instanceof ApiClientError
             && error.status === 409
-            && error.code === CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_REV_CONFLICT
+            && (error.code === CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_REV_CONFLICT || error.code === 'CLINICAL_FACT_VERSION_CONFLICT')
           ) {
             await refreshChangeset().catch(() => {})
           }
@@ -318,7 +318,7 @@ export function useClinicalChangeset(options: UseClinicalChangesetOptions) {
         if (
           error instanceof ApiClientError
           && error.status === 409
-          && error.code === CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_REV_CONFLICT
+          && (error.code === CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_REV_CONFLICT || error.code === 'CLINICAL_FACT_VERSION_CONFLICT')
         ) {
           await refreshChangeset()
         }

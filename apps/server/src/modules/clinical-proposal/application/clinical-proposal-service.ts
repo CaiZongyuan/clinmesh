@@ -4,6 +4,7 @@ import { examinationServiceSnapshotSchema, imagingServiceSnapshotSchema, patholo
 import type { ExternalEvidenceSourcePort } from '@clinmesh/contracts/narrow-ports'
 import type { ClinicalReportedFactReference } from '@clinmesh/contracts/clinical-reported-fact'
 import type { ClinicalReportedFactsPort } from '../../clinical-evidence/ports.ts'
+import { ambientSegmentReference, isAllowedAmbientField, type AmbientDraftSource, type AmbientSourceLocator } from '@clinmesh/contracts/clinical-proposal'
 import {
   CHANGESET_GROUP_ROOT_PREFIX,
   CHANGESET_GROUP_STEP_NO,
@@ -172,6 +173,7 @@ import {
 import type {
   ClinicalProposalPort,
   ClinicalProposalTestHooks,
+  AmbientSourcePort,
   ExecutingChangesetStartupRecoverySummary,
 } from '../ports.ts'
 import {
@@ -273,6 +275,19 @@ export class ClinicalProposalService implements ClinicalProposalPort {
   readonly #telemetry: ClinMeshTelemetry | undefined
   readonly #optional: OptionalDependencies = {}
   #testHooks: ClinicalProposalTestHooks | undefined
+  #ambientSource: AmbientSourcePort | undefined
+
+  attachAmbientSource(port: AmbientSourcePort | undefined) {
+    this.#ambientSource = port
+  }
+
+  #resolveAmbient(context: ActorContext, subject: ResolvedSubject, locator: AmbientSourceLocator, path: string, value: unknown) {
+    const source = subject.subjectKind === 'outpatient' ? this.#ambientSource?.resolve(context, subject, locator) : undefined
+    if (!source || source.text !== value || !isAllowedAmbientField(source, path)) {
+      throw new ClinicalProposalError('PHYSICAL_EXAM_SOURCE_NOT_ALLOWED', '听写原句、时间、专道或诊次不匹配', 422)
+    }
+    return source
+  }
 
   constructor(options: ClinicalProposalServiceOptions) {
     this.#accessJudgment = options.accessJudgment
@@ -950,6 +965,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
         readonly rationale?: string | undefined
         readonly sourceReferences: readonly ChangesetSourceReference[]
         readonly reportedFactReferences: readonly ClinicalReportedFactReference[]
+        readonly ambientSource?: AmbientDraftSource | undefined
       }>
     }
 
@@ -982,9 +998,16 @@ export class ClinicalProposalService implements ClinicalProposalPort {
         readonly rationale?: string | undefined
         readonly sourceReferences: readonly ChangesetSourceReference[]
         readonly reportedFactReferences: readonly ClinicalReportedFactReference[]
+        readonly ambientSource?: AmbientDraftSource | undefined
       }> = []
 
       for (const entry of proposal.entries) {
+        if (entry.reportedFactReferences?.some(ref => ref.sourceReference.startsWith('AmbientScribeSegment/'))
+          || (entry.ambientSource && (groupKind !== 'clinical-note' || entry.operation !== 'set'
+            || entry.sourceReferences.length || entry.reportedFactReferences?.length))) {
+          throw new ClinicalProposalError('PHYSICAL_EXAM_SOURCE_NOT_ALLOWED', '听写草稿仅允许单一原句来源', 422)
+        }
+        const ambientSource = entry.ambientSource && this.#resolveAmbient(input.context, subject, entry.ambientSource, entry.fieldPath, entry.value)
         // B5 体格检查起草边界：先拦截检查发现字段，再校验客观测量来源原值
         const verifiedVitalRefs = assertPhysicalExamProposalBoundary(
           groupKind,
@@ -994,6 +1017,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
           {
             patientId: subject.patientId,
             readObservation: (observationId) => this.#tryReadFhirResource(input.context, 'Observation', observationId),
+            examTranscript: ambientSource?.examLane ? ambientSource.text : undefined,
           },
         )
 
@@ -1059,6 +1083,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
           ...(entry.rationale === undefined ? {} : { rationale: entry.rationale }),
           sourceReferences: mergeSourceReferences(entry.sourceReferences, verifiedVitalRefs),
           reportedFactReferences: entry.reportedFactReferences ?? [],
+          ambientSource,
         })
       }
 
@@ -1138,10 +1163,11 @@ export class ClinicalProposalService implements ClinicalProposalPort {
             ? 'list-add' as const
             : entry.operation === 'list-remove'
               ? 'list-remove' as const
-              : isFieldPathLocked(effectiveLockedPaths, entry.fieldPath, prepared.groupKind)
+              : entry.ambientSource?.examLane || isFieldPathLocked(effectiveLockedPaths, entry.fieldPath, prepared.groupKind)
                 ? 'suggestion' as const
                 : 'fill' as const
 
+          const source = entry.ambientSource && this.#resolveAmbient(input.context, subject, entry.ambientSource, entry.fieldPath, entry.value)
           const newDraft: ChangesetAgentDraftEntry = {
             draftId: entry.draftId,
             turnId: parsed.turnId,
@@ -1154,7 +1180,8 @@ export class ClinicalProposalService implements ClinicalProposalPort {
             proposedByPractitionerRoleId: input.context.practitionerRoleId ?? null,
             proposedAt: now,
             sourceReferences: [...entry.sourceReferences],
-            reportedFactReferences: [...entry.reportedFactReferences],
+            ...(source && { ambientSource: source }),
+            reportedFactReferences: source ? [this.#ambientSource!.register(input.context, subject, source)] : [...entry.reportedFactReferences],
             stale: false,
             staleReason: null,
             staleDetectedAt: null,
@@ -1167,7 +1194,14 @@ export class ClinicalProposalService implements ClinicalProposalPort {
             && existing.fieldPath === newDraft.fieldPath
             && existing.kind === newDraft.kind
             && (existing.rowId ?? null) === (newDraft.rowId ?? null)
+            && existing.ambientSource?.sessionId === source?.sessionId
+            && existing.ambientSource?.seq === source?.seq
+            && existing.ambientSource?.streamId === source?.streamId
           ))
+          if (nextDrafts.some((existing, index) => existing.draftId === newDraft.draftId
+            && (existing.ambientSource || source) && index !== replaceIdx)) {
+            throw new ClinicalProposalError('CHANGESET_REV_CONFLICT', '听写草稿编号已绑定其他原句，请重新核对', 409)
+          }
           if (replaceIdx >= 0) {
             nextDrafts[replaceIdx] = newDraft
           } else {
@@ -1371,7 +1405,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
             })
             agentDrafts = matched.remaining
             for (const draft of matched.adopted) {
-              adoptedEntries.push(this.#toAdoptedAuditEntry(input.context, targetGroup.group_id, draft, 'direct-edit', draft.stale))
+              adoptedEntries.push(this.#toAdoptedAuditEntry(input.context, subject, targetGroup.group_id, draft, 'direct-edit', draft.stale))
             }
           } else if (op.kind === 'clear') {
             payload = applyFieldClear(payload, parsedPath)
@@ -1396,7 +1430,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
             })
             agentDrafts = matched.remaining
             for (const draft of matched.adopted) {
-              adoptedEntries.push(this.#toAdoptedAuditEntry(input.context, targetGroup.group_id, draft, 'direct-edit', draft.stale))
+              adoptedEntries.push(this.#toAdoptedAuditEntry(input.context, subject, targetGroup.group_id, draft, 'direct-edit', draft.stale))
             }
           } else if (op.kind === 'delete-row') {
             payload = applyRowDelete(payload, parsedPath, op.rowId)
@@ -1540,6 +1574,9 @@ export class ClinicalProposalService implements ClinicalProposalPort {
         groupPlans.push({ group, groupKind, evaluated, matchedIndices })
       }
 
+      if (parsed.scope === 'entry' && totalMatchedDrafts > 1) {
+        throw new ClinicalProposalError('CHANGESET_REV_CONFLICT', '草稿编号匹配多条建议，请核对目标组后重试', 409)
+      }
       const matchedAnyDraft = totalMatchedDrafts > 0
       const isSingleTargetScope = parsed.scope === 'entry'
         || ((parsed.scope === 'field' || parsed.scope === 'row') && totalMatchedDrafts === 1)
@@ -1610,7 +1647,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
           lockedPaths = addLockedFieldPaths(lockedPaths, applied.lockPaths)
           adoptedIndices.add(idx)
           adoptedEntries.push(
-            this.#toAdoptedAuditEntry(input.context, group.group_id, entry, 'explicit-adopt', entry.stale),
+            this.#toAdoptedAuditEntry(input.context, subject, group.group_id, entry, 'explicit-adopt', entry.stale),
           )
         }
 
@@ -2354,6 +2391,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     entry: ChangesetAgentDraftEntry,
   ): boolean {
     if (input.groupId !== undefined && input.groupId !== groupId) return false
+    if (entry.ambientSource?.examLane && input.scope !== 'entry') return false
     switch (input.scope) {
       case 'entry':
         return entry.draftId === input.draftId
@@ -2381,13 +2419,17 @@ export class ClinicalProposalService implements ClinicalProposalPort {
   } {
     const adopted: ChangesetAgentDraftEntry[] = []
     const remaining: ChangesetAgentDraftEntry[] = []
+    const selected = drafts.find(draft => draft.draftId === match.explicitDraftId)
+    if (match.explicitDraftId !== undefined && (!selected || (selected.ambientSource && selected.fieldPath !== match.canonicalPath))) {
+      throw new ClinicalProposalError('CHANGESET_REV_CONFLICT', '所选草稿已变化，请重新核对', 409)
+    }
     for (const draft of drafts) {
       const byExplicitId = match.explicitDraftId !== undefined && draft.draftId === match.explicitDraftId
       const byPath = draft.fieldPath === match.canonicalPath
       const byRow = match.rowId !== undefined
         && draft.kind === 'list-add'
         && (draft.rowId === match.rowId || draft.fieldPath === match.canonicalPath)
-      if (byExplicitId || byPath || byRow) {
+      if (selected?.ambientSource || draft.ambientSource ? byExplicitId && byPath : byExplicitId || byPath || byRow) {
         adopted.push(draft)
       } else {
         remaining.push(draft)
@@ -2398,11 +2440,20 @@ export class ClinicalProposalService implements ClinicalProposalPort {
 
   #toAdoptedAuditEntry(
     context: ActorContext,
+    subject: ResolvedSubject,
     groupId: string,
     draft: ChangesetAgentDraftEntry,
     mode: 'explicit-adopt' | 'direct-edit',
     staleConfirmed: boolean,
   ): AdoptedDraftAuditEntry {
+    if (draft.ambientSource) {
+      const source = this.#resolveAmbient(context, subject, draft.ambientSource, draft.fieldPath, draft.value)
+      const references = draft.reportedFactReferences
+      if (references?.length !== 1 || references[0]!.sourceReference !== ambientSegmentReference(source)
+        || references[0]!.sourceVersion !== source.streamId) {
+        throw new ClinicalProposalError('PHYSICAL_EXAM_SOURCE_NOT_ALLOWED', '听写原句引用与版本不匹配', 422)
+      }
+    }
     return {
       draftId: draft.draftId,
       groupId,

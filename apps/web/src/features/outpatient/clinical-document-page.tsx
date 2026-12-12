@@ -199,7 +199,7 @@ export function ClinicalDocumentPage({
     [noteGroup],
   )
   const unadoptedCount = countSafeUnadoptedDraftsInGroup(noteGroup)
-  const hasNonStaleDrafts = safeDrafts.some(draft => !draft.stale)
+  const hasNonStaleDrafts = safeDrafts.some(draft => !draft.stale && !draft.ambientSource?.examLane)
   const latestTurnId = latestTurnIdInGroup(noteGroup)
   const measurementDrafts = useMemo(() => extractPhysicalExamMeasurementDrafts(noteGroup), [noteGroup])
   const hasAdoptedNoteContent = noteGroup !== undefined && hasAdoptedGroupContent('clinical-note', noteGroup.payload)
