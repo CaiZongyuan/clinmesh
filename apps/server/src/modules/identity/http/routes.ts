@@ -207,27 +207,24 @@ export function createIdentityRouter(deps: {
       return context.json(channel().issue(actor, input, requestIdempotencyKey(context)))
     } catch (error) { return identityErrorResponse(context, error) }
   })
-  const source = (context: Context) => context.env ? getConnInfo(context).remote.address ?? 'unknown' : 'unknown'
-  router.post('/api/patient-channel/verify', async context => {
+  const patientWrite = <T>(schema: z.core.$ZodType<T>, handle: (context: Context, input: T, source: string) => Response) => async (context: Context) => {
+    context.header('Cache-Control', 'no-store')
     try {
       identity.assertTrustedMutation(new Headers({ origin: context.req.header('origin') ?? '' }))
-      const body = verifyBirthDateSchema.safeParse(await context.req.json())
+      const body = z.safeParse(schema, await context.req.json())
       if (!body.success) return invalidInputResponse(context)
-      context.header('Cache-Control', 'no-store')
-      return context.json(channel().verify(getCookie(context, 'cm_patient') ?? '', body.data.birthDate, source(context)))
+      const source = context.env ? getConnInfo(context).remote.address ?? 'unknown' : 'unknown'
+      return handle(context, body.data, source)
     } catch (error) { return identityErrorResponse(context, error) }
-  })
-  router.post('/api/patient-channel/exchange', async context => {
-    try {
-      identity.assertTrustedMutation(new Headers({ origin: context.req.header('origin') ?? '' }))
-      const body = exchangeEntrySchema.safeParse(await context.req.json())
-      if (!body.success) return invalidInputResponse(context)
-      const { cookie, secure, data } = channel().exchange(body.data.entryToken, source(context), body.data.birthDate)
-      setCookie(context, 'cm_patient', cookie, { path: '/api/patient-channel', httpOnly: true, sameSite: 'Strict', secure })
-      context.header('Cache-Control', 'no-store')
-      return context.json(data)
-    } catch (error) { return identityErrorResponse(context, error) }
-  })
+  }
+  router.post('/api/patient-channel/verify', patientWrite(verifyBirthDateSchema, (context, input, source) => {
+    return context.json(channel().verify(getCookie(context, 'cm_patient') ?? '', input.birthDate, source))
+  }))
+  router.post('/api/patient-channel/exchange', patientWrite(exchangeEntrySchema, (context, input, source) => {
+    const { cookie, secure, data } = channel().exchange(input.entryToken, source, input.birthDate)
+    setCookie(context, 'cm_patient', cookie, { path: '/api/patient-channel', httpOnly: true, sameSite: 'Strict', secure })
+    return context.json(data)
+  }))
 
   router.post('/api/auth/sign-up/email', context => context.json(apiErrorBody(
     context,

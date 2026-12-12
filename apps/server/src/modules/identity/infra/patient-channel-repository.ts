@@ -18,8 +18,9 @@ export class PatientChannelRepository {
     const key = [binding.workspaceId, binding.epoch, binding.patientId, binding.scopeKind, binding.scopeId]
     const previous = z.object({ failures: z.number(), locked_at: z.string().nullable() }).optional().parse(db.prepare(`
       SELECT failures, locked_at FROM patient_channel_session WHERE workspace_id=? AND epoch=? AND patient_id=?
-        AND scope_kind=? AND scope_id=? AND expires_at>? AND revoked_at IS NULL
-    `).get(...key, now))
+        AND scope_kind=? AND scope_id=?
+      ORDER BY issued_at DESC, rowid DESC LIMIT 1
+    `).get(...key))
     if (previous?.locked_at) return false
     db.prepare(`UPDATE patient_channel_session SET revoked_at=? WHERE workspace_id=? AND epoch=?
       AND patient_id=? AND scope_kind=? AND scope_id=? AND revoked_at IS NULL`).run(now, ...key)
