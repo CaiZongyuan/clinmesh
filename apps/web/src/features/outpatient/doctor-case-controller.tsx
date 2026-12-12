@@ -1,4 +1,5 @@
-import type { ClinicalChangesetSignPreviewResult } from '@clinmesh/contracts/clinical-proposal'
+import type { ClinicalChangesetSignPreviewResult, PersonalReturn } from '@clinmesh/contracts/clinical-proposal'
+import { PersonalItems } from './personal-items.tsx'
 import { cn } from '@clinmesh/ui/lib/utils'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { subscribeDoctorEvents } from './workspace-events.ts'
@@ -43,6 +44,7 @@ import { useActiveEncounterStore } from '../../shell/active-encounter-context.ts
 import { useModuleEnabled } from '../../shell/module-availability.ts'
 import {
   ClinicalSignBar,
+  clinicalProposalQueryKeys,
   listSignableDraftGroups,
   scrollAndFlashProposalElement,
   useClinicalChangeset,
@@ -105,7 +107,6 @@ function DoctorWorkspaceScope({
   // The business panes unmount independently; the shared tabs keep one indicator and DOM host.
   // Scoped slots/parking own host cleanup; React 18 replays effects without reattaching refs.
   const [navigationHost] = useState(() => document.createElement('div'))
-  const [navigationReady, setNavigationReady] = useState(false)
   const navigationParking = useRef<HTMLDivElement>(null)
   const mountNavigation = useCallback((element: HTMLDivElement | null) => {
     const target = element ?? navigationParking.current
@@ -113,9 +114,9 @@ function DoctorWorkspaceScope({
     // Park before the old pane is removed, then move into the new slot without resetting CSS or focus.
     if (target.isConnected && navigationHost.isConnected && 'moveBefore' in target && typeof target.moveBefore === 'function') target.moveBefore(navigationHost, null)
     else target.append(navigationHost)
-    if (element !== null) setNavigationReady(true)
   }, [navigationHost])
   const [activeTab, setActiveTab] = useState<DoctorQueueView | 'completed'>('active')
+  const [returnTarget, setReturnTarget] = useState<PersonalReturn['target']>()
   const [selectedCaseId, setSelectedCaseId] = useState<string | undefined>(() => launchCaseId)
   const lastAppliedLaunchCaseIdRef = useRef<string | undefined>(launchCaseId)
   const autoSwitchedLaunchTabRef = useRef<string | undefined>(undefined)
@@ -159,6 +160,7 @@ function DoctorWorkspaceScope({
     }
   }, [activeQueue.data, launchCaseId, selectedCaseId, waitingQueue.data])
   const handleSelectedCaseIdChange = useCallback((nextCaseId: string | undefined) => {
+    setReturnTarget(undefined)
     if (nextCaseId !== lastAppliedLaunchCaseIdRef.current) {
       clearConsumedLaunchCaseParams()
     }
@@ -170,11 +172,20 @@ function DoctorWorkspaceScope({
   )
   const queueLabelClassName = locale === 'en-US' ? 'min-w-0 max-w-full wrap-anywhere whitespace-normal' : undefined
   const navigation = (
+    <>
     <TabsList data-view-switch="" aria-label={messages.consultation} className="grid h-auto! w-full grid-cols-3">
       <TabsTrigger aria-describedby={(activeQueue.data?.total ?? 0) > 0 ? 'doctor-queue-count-active' : undefined} aria-label={messages.doctorActiveQueue} className={queueTabClassName} value="active"><span className={queueLabelClassName}>{messages.doctorActiveQueue}</span>{(activeQueue.data?.total ?? 0) > 0 ? <Badge aria-label={messages.doctorQueueCount.replace('{count}', String(activeQueue.data?.total ?? '—'))} id="doctor-queue-count-active" className="px-1 tabular-nums" variant="secondary">{activeQueue.data?.total ?? '—'}</Badge> : null}</TabsTrigger>
       <TabsTrigger aria-describedby={(waitingQueue.data?.total ?? 0) > 0 ? 'doctor-queue-count-waiting' : undefined} aria-label={messages.doctorWaitingQueue} className={queueTabClassName} value="waiting"><span className={queueLabelClassName}>{messages.doctorWaitingQueue}</span>{(waitingQueue.data?.total ?? 0) > 0 ? <Badge aria-label={messages.doctorQueueCount.replace('{count}', String(waitingQueue.data?.total ?? '—'))} id="doctor-queue-count-waiting" className="px-1 tabular-nums" variant="secondary">{waitingQueue.data?.total ?? '—'}</Badge> : null}</TabsTrigger>
       <TabsTrigger aria-describedby={(completedQueue.data?.total ?? 0) > 0 ? 'doctor-queue-count-completed' : undefined} aria-label={messages.doctorCompletedQueue} className={queueTabClassName} value="completed"><span className={queueLabelClassName}>{messages.doctorCompletedQueue}</span>{(completedQueue.data?.total ?? 0) > 0 ? <Badge aria-label={messages.doctorQueueCount.replace('{count}', String(completedQueue.data?.total ?? '—'))} id="doctor-queue-count-completed" className="px-1 tabular-nums" variant="secondary">{completedQueue.data?.total ?? '—'}</Badge> : null}</TabsTrigger>
     </TabsList>
+    <PersonalItems session={session} locale={locale} queueTab={activeTab} selectedCaseId={selectedCaseId} onOpen={target => {
+      void queryClient.invalidateQueries({ queryKey: clinicalProposalQueryKeys.changeset('outpatient', target.subjectId) })
+      handleSelectedCaseIdChange(target.subjectId)
+      setCorrectionNavigation(undefined)
+      setActiveTab('active')
+      setReturnTarget(target)
+    }} />
+    </>
   )
   const navigationSlot = <div className="min-w-0" ref={mountNavigation} />
   return (
@@ -182,13 +193,16 @@ function DoctorWorkspaceScope({
       if (value !== 'active' && value !== 'waiting' && value !== 'completed') return
       clearConsumedLaunchCaseParams()
       setActiveTab(value)
+      setReturnTarget(undefined)
       setSelectedCaseId(undefined)
       setCorrectionNavigation(undefined)
     }} value={activeTab}>
       <div aria-hidden="true" className="pointer-events-none fixed -left-10000 top-0" ref={navigationParking} />
-      {navigationReady ? createPortal(navigation, navigationHost) : null}
+      {createPortal(navigation, navigationHost)}
       {activeTab !== 'completed' ? (
         <DoctorCaseController
+          returnTarget={returnTarget}
+          onLocated={() => setReturnTarget(undefined)}
           onActiveCaseChange={setActiveCaseId}
           navigation={navigationSlot}
           queueView={activeTab}
@@ -220,10 +234,13 @@ function DoctorWorkspaceScope({
   )
 }
 
-function DoctorCaseController({ onActiveCaseChange, ...props }: DoctorCaseControllerProps & {
+function DoctorCaseController({ onActiveCaseChange, returnTarget, onLocated, ...props }: DoctorCaseControllerProps & {
+  returnTarget: PersonalReturn['target'] | undefined
+  onLocated: () => void
   onActiveCaseChange: (caseId: string | undefined) => void
 }): React.JSX.Element {
   const model = useDoctorCaseModel(props)
+  const queryClient = useQueryClient()
   useEffect(() => onActiveCaseChange(model.activeCaseId), [model.activeCaseId, onActiveCaseChange])
   const {
     navigation,
@@ -334,10 +351,27 @@ function DoctorCaseController({ onActiveCaseChange, ...props }: DoctorCaseContro
     subjectId: activeCaseId,
     enabled: consulting && clinicalProposalEnabled,
     onClinicalDataCommitted: async () => {
+      void queryClient.invalidateQueries({ queryKey: ['personal-items', session.actor.workspaceId, session.actor.epoch, session.actor.actorId, session.actor.practitionerRoleId] })
       if (activeCaseId !== undefined) {
         await refreshCaseById(activeCaseId)
       }
     },
+  })
+  useEffect(() => {
+    if (!returnTarget || activeCaseId !== returnTarget.subjectId) return
+    setActiveCaseSection(returnTarget.section)
+    if (returnTarget.investigationKind) selectInvestigation(returnTarget.investigationKind)
+  }, [activeCaseId, returnTarget, selectInvestigation, setActiveCaseSection])
+  useEffect(() => {
+    if (!returnTarget || activeCaseId !== returnTarget.subjectId || !consulting
+      || changesetController.changeset?.changesetId !== returnTarget.changesetId) return
+    const element = Array.from(caseDetailRoot.current?.querySelectorAll<HTMLElement>('[data-returned-group-id]') ?? []).find(node =>
+      node.dataset.returnedGroupId === returnTarget.groupId && node.dataset.returnedSeq === String(returnTarget.downstreamStatusSeq)
+      && !node.closest('details, [hidden]'))
+    if (element && scrollAndFlashProposalElement(element)) {
+      element.focus({ preventScroll: true })
+      onLocated()
+    }
   })
   const signableGroups = listSignableDraftGroups(changesetController.changeset)
   const pendingActionProposals = changesetController.pendingActionProposals

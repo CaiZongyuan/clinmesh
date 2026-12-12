@@ -1,4 +1,5 @@
 import type { FhirResource } from '@clinmesh/contracts/fhir'
+import { patientSummary } from './domain/outpatient-rules.ts'
 import { allocateRegistrationNumber } from '../../infrastructure/sqlite/registration-numbering.ts'
 import { WorkspaceRepository } from '../../infrastructure/sqlite/workspace-repository.ts'
 import {
@@ -815,6 +816,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
         OUTPATIENT_SCOPE_LOOKUP_PORT,
         {
           isActiveResponsibleCase: (actor, caseId) => cases.isActiveResponsibleCase(actor, caseId),
+          patientDisplayName: (actor, patientId) => patientSummary(fhir.read(actor, 'Patient', patientId), { omitAddress: true }).name,
           findCaseIdByComposition: (scope, id) => documents.findSignedDocumentRevisionSourceByComposition(scope, id)?.case_id,
           findCaseScopeByCaseId: (scope, caseId) => {
             const row = cases.findCaseById(scope, caseId)

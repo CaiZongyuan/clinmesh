@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto'
+import { listCareTeamAssignmentsResponseSchema } from '@clinmesh/contracts/care-team'
+import { createStaffAccountResponseSchema } from '@clinmesh/contracts/staff-accounts'
 import {
   editClinicalChangesetResponseSchema,
+  personalItemsResponseSchema,
   previewClinicalChangesetSignResponseSchema,
   readClinicalChangesetResponseSchema,
   recoverClinicalChangesetResponseSchema,
@@ -90,6 +93,38 @@ async function setup() {
   expect(prescriptionId).not.toBe('undefined')
   return { runtime, request, doctor, pharmacist, encounter, read, edit, sign, prescription, prescriptionId, rx }
 }
+
+it('诊中处方退回随主诊交班转移，原医生仍可读但不能凭旧事项键进入', async () => {
+  const { runtime, doctor, pharmacist, prescriptionId, prescription, encounter, request, read } = await setup()
+  const result = await request(pharmacist, `/api/his/v1/prescriptions/${prescriptionId}/actions/return`, { expectedPrescriptionVersion: 1, reason: '核对疗程' })
+  expect(result.status).toBe(200)
+  const get = (cookie: string, path: string) => runtime.app.request(path, { headers: { cookie } })
+  const path = '/api/his/v1/clinical-changesets/my-items'
+  const before = personalItemsResponseSchema.parse(await (await get(doctor, path)).json())
+  expect(before.items).toMatchObject([{ patientName: '下游退回合成患者', target: { groupId: prescription.groupId } }])
+  const admin = await signIn(runtime, 'admin@demo.clinmesh.local', PASSWORD)
+  const email = 'handoff-doctor@example.test'
+  const create = await runtime.app.request('/api/his/v1/identity/staff-accounts', { method: 'POST', headers: commandHeaders(admin),
+    body: JSON.stringify({ input: { email, displayName: '合成交班医生', roleAssignments: [{ roleCode: 'outpatient-doctor', departmentId: 'organization-clinmesh' }] } }) })
+  expect(create.status, await create.clone().text()).toBe(200)
+  const created = createStaffAccountResponseSchema.parse(await create.json()).data
+  const activation = await runtime.app.request('/api/auth/staff-activation/complete', { method: 'POST',
+    headers: { 'content-type': 'application/json', origin: 'http://localhost' }, body: JSON.stringify({ activationCode: created.activationCode, password: PASSWORD }) })
+  expect(activation.status).toBe(200)
+  const next = await signIn(runtime, email, PASSWORD)
+  expect(await (await get(next, path)).json()).toEqual({ items: [] })
+  const team = await get(doctor, `/api/his/v1/care-team/assignments?subjectKind=outpatient&subjectId=${encounter.caseId}`)
+  const assignment = listCareTeamAssignmentsResponseSchema.parse(await team.json()).assignments.find(row => row.teamRole === 'outpatient-attending')!
+  const transfer = await runtime.app.request('/api/his/v1/care-team/actions/transfer', { method: 'POST', headers: commandHeaders(doctor), body: JSON.stringify({ input: {
+    subjectKind: 'outpatient', subjectId: encounter.caseId, expectedAssignmentId: assignment.assignmentId,
+    targetPractitionerRoleId: created.roles[0]!.practitionerRoleId, reason: '合成交班',
+  } }) })
+  expect(transfer.status, await transfer.clone().text()).toBe(200)
+  expect((await read()).groups.find(group => group.groupId === prescription.groupId)?.downstreamStatus).toBe('returned')
+  expect(await (await get(doctor, path)).json()).toEqual({ items: [] })
+  for (const cookie of [doctor, next]) expect((await get(cookie, `${path}?key=${before.items[0]!.key}`)).status).toBe(404)
+  expect(await (await get(next, path)).json()).toMatchObject({ items: [{ target: { subjectId: encounter.caseId, groupId: prescription.groupId } }] })
+})
 
 async function pay(s: Awaited<ReturnType<typeof setup>>) {
   const completionResponse = await s.runtime.app.request(`/api/his/v1/encounters/${s.encounter.encounterId}/completion`, { headers: { cookie: s.doctor } })
@@ -191,6 +226,8 @@ it('已收款处方退回保留原款不隐式退款，重复原键返回原回�
   expect(await (await s.request(s.pharmacist, path, input, {}, key)).json()).toEqual(await response.json())
   expect(tables.map(table => s.runtime.database.driver.prepare(`SELECT * FROM ${table}`).all())).toEqual(before)
   expect((await s.read()).status).toBe('closed')
+  const reminders = await s.runtime.app.request('/api/his/v1/clinical-changesets/my-items', { headers: { cookie: s.doctor } })
+  expect(await reminders.json()).toEqual({ items: [] })
   const pharmacy = await s.runtime.app.request('/api/his/v1/pharmacy/queue?status=pending&pageSize=20', { headers: { cookie: s.pharmacist } })
   expect(pharmacyQueueSchema.parse(await pharmacy.json()).items).toEqual([])
 })

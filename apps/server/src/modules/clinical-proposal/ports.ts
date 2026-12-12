@@ -13,6 +13,8 @@ import type {
   ProposeClinicalChangesetInput,
   ProposeClinicalChangesetResponse,
   ReadClinicalChangesetQuery,
+  PersonalItemsResponse,
+  PersonalDomainItem,
   ReadClinicalChangesetResponse,
   RecoverClinicalChangesetInput,
   RecoverClinicalChangesetResponse,
@@ -94,7 +96,17 @@ export interface SessionChangesetReference {
   readonly groupIds: readonly string[]
 }
 
+export { collectPersonalItems } from './domain/personal-items.ts'
+
+type AssignedItem = Omit<PersonalDomainItem, 'key'> & { readonly practitionerRoleId: string }
+export interface PersonalItemSource {
+  list(actor: ActorContext): readonly AssignedItem[]
+  canAct(actor: ActorContext, item: AssignedItem): boolean
+}
+
 export interface ClinicalProposalPort {
+  registerPersonalItemSource(source: PersonalItemSource): () => void
+  personalItems(context: ActorContext, key?: string): PersonalItemsResponse
   readSessionReference?(scope: { workspaceId: string; epoch: string }, query:
     { changesetId: string } | { subjectKind: ClinicalChangesetSubjectKind; subjectId: string }
   ): SessionChangesetReference | undefined

@@ -87,6 +87,8 @@ ClinMesh 在 `apps/server` 内直接运行基于 `@earendil-works/pi-durable` �
 
 `clinmesh operations schema workspace.events` 展示的是 NDJSON 单帧合同，不是一次性 JSON 响应。`GET /api/his/v1/workspace/events` 仅供职工浏览器携带登录会话与 `X-ClinMesh-Practitioner-Role` 订阅；目录可发现不代表 Agent 可调用。失效帧只含查询族、主体编号和修订号，控制游标仅供 `Last-Event-ID` 续传；收到 `gap` 按当前授权重查。
 
+`personal-item.list` 是仅限职工身份的只读查询，不向 Agent Grant 开放。服务端按当前执业岗位和责任筛选本人事项，不接受指定患者或受理人。传入 `key` 时重新核对处理权限和来源状态；已处理、已转交或下游状态序号已变化的事项返回 404。事项键不授予患者访问权或签批权。
+
 [下游退回重签](orders-and-pharmacy.md#下游退回与新组重签)的替代关系只能由医生本人通过 `clinical-changeset.edit` 在创建新组时指定。助手不得代建关联、覆盖冲突草稿或代做外部对账；来源失效时由医生刷新核实。
 
 `clinmesh identity patient-channel entry issue` 只允许经授权的人类职工执行。`identity.patient-channel.entry.issue` 不可授予任何 Agent Grant（包括 sandbox evaluation），也不投影为助手工具。一次性令牌只在首次成功响应中返回，幂等重放与持久回执都不能恢复明文，详见[患者通道认证](security-and-reliability.md#患者通道认证)。

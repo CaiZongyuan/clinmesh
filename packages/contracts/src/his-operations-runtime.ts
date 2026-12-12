@@ -63,6 +63,8 @@ import {
   proposeClinicalChangesetInputSchema,
   proposeClinicalChangesetResponseSchema,
   readClinicalChangesetQuerySchema,
+  personalItemsQuerySchema,
+  personalItemsResponseSchema,
   readClinicalChangesetResponseSchema,
   recoverClinicalChangesetInputSchema,
   recoverClinicalChangesetResponseSchema,
@@ -1820,6 +1822,12 @@ const rawOperationRuntimeDefinitions = [
     id: 'longitudinal.closure.read',
     input: closureReadQuerySchema,
     output: closureReadResponseSchema,
+  },
+  {
+    http: { method: 'GET', path: '/api/his/v1/clinical-changesets/my-items' },
+    id: 'personal-item.list',
+    input: personalItemsQuerySchema,
+    output: personalItemsResponseSchema,
   },
   {
     http: {
