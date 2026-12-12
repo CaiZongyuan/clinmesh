@@ -1065,7 +1065,7 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     expect(readActionSnapshots()).toContainEqual(expect.objectContaining(expectedCard))
     await parsePciResponse(diseasePackToggleResponseSchema, await fixture.request(
       'inpatient-doctor', `${stay.path}/disease-packs/synthetic-test-syndrome/toggle`,
-      { overrideMode: 'disabled', note: '合成测试：停用包不再消费该包动作风险卡' },
+      { expectedVersion: 0, overrideMode: 'disabled', note: '合成测试：停用包不再消费该包动作风险卡' },
     ))
     fixture.runtime.database.driver.prepare(`
       DELETE FROM clinical_prompt_card_snapshot WHERE workspace_id = ? AND epoch = ? AND subject_id = ? AND timing = 'action'
@@ -1785,6 +1785,7 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
       `/api/his/v1/outpatient/cases/${visit.caseId}/disease-packs/coronary-cad/toggle`,
       {
         note: '当前时点手动关闭专病包',
+        expectedVersion: 0,
         overrideMode: 'disabled',
       },
     )
@@ -1843,7 +1844,7 @@ describe('DSAP Timing Hooks, Unified ClinicalPromptCard, Historical Replay & Saf
     expect((await fixture.request(
       'doctor',
       `/api/his/v1/outpatient/cases/${visit.caseId}/disease-packs/coronary-cad/toggle`,
-      { note: '测试坏时间戳开关', overrideMode: 'disabled' },
+      { expectedVersion: 0, note: '测试坏时间戳开关', overrideMode: 'disabled' },
     )).status).toBe(200)
 
     fixture.runtime.database.driver.prepare(`

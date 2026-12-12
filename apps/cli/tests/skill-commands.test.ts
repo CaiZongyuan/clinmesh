@@ -1672,6 +1672,10 @@ it('keeps concept vocabulary and disease-pack knowledge read-only Skill examples
   expect(doctorSkill).toContain('doctor case disease-packs toggle')
   expect(inpatientSkill).toContain('degradation')
   expect(inpatientSkill).toContain('inpatient disease-packs toggle')
+  for (const [skill, id] of [[doctorSkill, 'doctor.case.disease-packs.toggle'], [inpatientSkill, 'inpatient.disease-packs.toggle']] as const) {
+    expect(skill).toContain('toggle 新写入必须传 `expectedVersion`（创建为 0），缺失或过期均返回 `PACK_BINDING_REV_CONFLICT`')
+    expect(getHisOperation(id).summary).toContain('PACK_BINDING_REV_CONFLICT')
+  }
 
   for (const [skill, path, id] of [
     [doctorSkill, 'doctor case disease-packs list', 'doctor.case.disease-packs.read'],

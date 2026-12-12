@@ -569,6 +569,7 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
       { expectedVersion: 1, overrideMode: 'disabled' },
     )
     expect(staleRes.status).toBe(409)
+    expect(await staleRes.json()).toMatchObject({ error: { code: 'PACK_BINDING_REV_CONFLICT' } })
 
     await fixture.restart()
     const afterRestart = await fixture.read('inpatient-doctor', `${stay.path}/disease-packs`, diseasePackRuntimeBundleSchema)
@@ -892,7 +893,7 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
     await fixture.request(
       'doctor',
       `/api/his/v1/outpatient/cases/${visit.caseId}/disease-packs/coronary-cad/toggle`,
-      { overrideMode: 'disabled' },
+      { expectedVersion: 0, overrideMode: 'disabled' },
     )
     let unlistedErr: unknown
     try {
@@ -912,7 +913,7 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
     const toggleOff = await fixture.request(
       'doctor',
       `/api/his/v1/outpatient/cases/${visit.caseId}/disease-packs/synthetic-test-syndrome/toggle`,
-      { overrideMode: 'disabled' },
+      { expectedVersion: 0, overrideMode: 'disabled' },
     )
     expect(toggleOff.status).toBe(200)
     const inactiveAuth = await fixture.request(

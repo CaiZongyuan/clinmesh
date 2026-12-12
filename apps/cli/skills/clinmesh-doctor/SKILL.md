@@ -103,6 +103,8 @@ clinmesh command receipt get --operation-id doctor.patient.disease-pack-binding.
 
 创建传 0，变更先查询当前主体修订。`PACK_BINDING_REV_CONFLICT` 须重读；未知计划／闭环或患者不符返回 `PACK_BINDING_SUBJECT_MISMATCH`，锁定版本不可用返回 `DISEASE_PACK_NOT_FOUND`，不得猜测换版。同意图使用原键恢复。门诊和住院 toggle 也仅人类医生可写，`expectedVersion` 为已读修订；`auto` 解除手工选择并保留锁版，建议须确认才开放阶段。智能体不可代点或执行。
 
+toggle 新写入必须传 `expectedVersion`（创建为 0），缺失或过期均返回 `PACK_BINDING_REV_CONFLICT`。历史未传修订的请求只可用原键和原输入恢复回执。
+
 `patient-pack-confirm.json` 合成示例：
 
 ```json

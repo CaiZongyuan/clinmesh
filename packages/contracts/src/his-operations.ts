@@ -1213,7 +1213,7 @@ const operationCliMetadataList = [
     requirements: { expectedVersions: false, idempotency: 'required' },
     risk: 'high-risk-write',
     roles: ['outpatient-doctor'],
-    summary: '受审计地手动开启、关闭或恢复门诊病例专病包激活覆写状态，并记录阶段转换审计',
+    summary: '门诊病例专病包采用、停用或恢复自动，记录阶段转换审计；新写入必须传 expectedVersion（创建为 0），缺失或过期返回 PACK_BINDING_REV_CONFLICT，旧回执按原键恢复',
     version: 1,
   },
   {
@@ -3518,7 +3518,7 @@ const operationCliMetadataList = [
     requirements: { expectedVersions: false, idempotency: 'required' },
     risk: 'high-risk-write',
     roles: ['inpatient-doctor'],
-    summary: '受审计地手动开启、关闭或恢复住院患者专病包激活覆写状态，并记录阶段转换审计',
+    summary: '住院专病包采用、停用或恢复自动，记录阶段转换审计；新写入必须传 expectedVersion（创建为 0），缺失或过期返回 PACK_BINDING_REV_CONFLICT，旧回执按原键恢复',
     version: 1,
   },
   {

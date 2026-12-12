@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { diseasePackToggleResponseSchema } from '@clinmesh/contracts/disease-pack'
 import { doctorCompletedCaseDetailSchema, doctorCompletedCaseListSchema } from '@clinmesh/contracts/his'
 import { expect, openDsapScenario, readDsapPacksAndPrompts, selectDsapPatient, test } from './dsap.fixture.ts'
 
@@ -238,6 +239,49 @@ test('回看已完诊病例：只读，显示就诊当时的知识版本，可�
   for (const diff of changed) await expect(dialog.getByText(new RegExp(`(新增|退役|更新)：${diff.summary.slice(0, 8)}`))).toBeVisible()
   await dialog.getByRole('button', { name: '回到当时' }).click()
   await expect(dialog.getByText('就诊当时 2026.06.v1')).toBeVisible()
+})
+
+test('门诊停用回执晚到时不覆盖新患者的选择和焦点', async ({ page, dsapApp }) => {
+  const { epigastricDiabetesRuleOut: first, highRiskNstemi: second } = dsapApp.scenarios.cases
+  await openDsapScenario(page, dsapApp, first)
+  await selectDsapPatient(page, first)
+  const path = (id: string) => `/api/his/v1/outpatient/cases/${id}/disease-packs/coronary-cad/toggle`
+  let release!: () => void
+  const hold = new Promise<void>(resolve => { release = resolve })
+  let committed = false
+  await page.route(`**${path(first.caseId)}`, async route => {
+    const response = await route.fetch()
+    committed = true
+    await hold
+    await route.fulfill({ response })
+  })
+  const dialog = page.getByRole('dialog', { name: '专病包' })
+  const disable = async (visit: typeof first, note: string) => {
+    const { packs } = await readDsapPacksAndPrompts(page, dsapApp, visit)
+    const pack = packs.packs.find(row => row.packId === 'coronary-cad')!
+    await page.getByRole('button', { name: /^专病包 \d+$/ }).click()
+    const block = dialog.getByRole('region', { name: pack.titleZh })
+    await block.getByRole('button', { name: '本次停用' }).click()
+    await block.getByLabel('关闭说明（选填）').fill(note)
+    await block.getByRole('button', { name: '确认关闭' }).click()
+  }
+  const late = page.waitForResponse(response => response.url().endsWith(path(first.caseId)))
+  const restore = dialog.getByRole('button', { name: '恢复自动' })
+  try {
+    await disable(first, '第一位患者停用')
+    await expect.poll(() => committed).toBe(true)
+    await page.keyboard.press('Escape')
+    await selectDsapPatient(page, second)
+    const newer = page.waitForResponse(response => response.url().endsWith(path(second.caseId)))
+    await disable(second, '第二位患者停用')
+    expect(diseasePackToggleResponseSchema.parse(await (await newer).json()).data.manualOverrideNote).toBe('第二位患者停用')
+    await expect(dialog.getByText('第二位患者停用')).toBeVisible()
+    await restore.focus()
+  } finally { release() }
+  expect(diseasePackToggleResponseSchema.parse(await (await late).json()).data.manualOverrideNote).toBe('第一位患者停用')
+  await expect(restore).toBeFocused()
+  await expect(dialog.getByText('第一位患者停用')).toHaveCount(0)
+  await expect(dialog.getByText('第二位患者停用')).toBeVisible()
 })
 
 test('门诊切换页签时专病包重取，且不轮询', async ({ page, dsapApp }) => {

@@ -279,7 +279,6 @@ function SubjectPackPopover({ asOf, canWrite: writable, chipClassName, locale, r
     {!open ? null : <div aria-label={t('专病包', 'Disease packs')} ref={dialogRef} role="dialog"
       className="fixed z-50 flex flex-col gap-2 overflow-y-auto rounded-lg border bg-popover p-2.5 text-xs text-popover-foreground shadow-md"
       style={style}>
-      {canWrite ? <p className="text-muted-foreground">{t('仅影响本次就诊，不改变长期入组。', 'This visit only. Long-term enrollment stays unchanged.')}</p> : null}
       {shown.length === 0 ? <p className="text-muted-foreground">{t('当前没有命中的专病包。', 'No disease pack is active.')}</p> : null}
       {shown.map(([entry, phase]) => {
         const stage = entry.stages.find(item => item.id === entry.currentStageId)
@@ -325,6 +324,7 @@ function SubjectPackPopover({ asOf, canWrite: writable, chipClassName, locale, r
             <li className="list-none text-muted-foreground">{t(`其余 ${packDiffs.filter(diff => diff.diffStatus === 'unchanged').length} 条未变`, `${packDiffs.filter(diff => diff.diffStatus === 'unchanged').length} unchanged`)}</li>
           </ul> : null}
           {!canWrite ? null : closing === entry.packId ? <div className="flex flex-col gap-1.5">
+            <span className="text-muted-foreground">{t('本次停用不改变长期入组。', 'Disabling for this visit keeps long-term enrollment unchanged.')}</span>
             <Textarea aria-label={t('关闭说明（选填）', 'Closing note (optional)')} className="min-h-12 text-xs md:text-xs" maxLength={500} onChange={event => setCloseNote(event.currentTarget.value)}
               placeholder={t('关闭说明（选填，记入审计）', 'Closing note (optional, audited)')} value={closeNote} />
             <div className="flex justify-end gap-1.5">
