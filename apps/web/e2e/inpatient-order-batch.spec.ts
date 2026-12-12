@@ -9,7 +9,8 @@ for (const width of [1600, 390]) for (const degraded of [false, true]) test(`住
   const proposal = browserApp.runtime.moduleHost.ports.resolve(CLINICAL_PROPOSAL_PORT)
   const previews: ClinicalChangesetSignPreviewResult[] = []
   let clockMs = 0, incrementMs = 10
-  proposal.setTestHooks?.({ nowMs: () => clockMs, onPreviewGroupStart: () => { clockMs += incrementMs } })
+  // 仅模拟主库发布耗时，副本试跑不占用主库写锁。
+  proposal.setTestHooks?.({ nowMs: () => (clockMs += incrementMs) })
   await page.route('**/api/his/v1/clinical-changesets/actions/preview-sign', async route => {
     incrementMs = degraded && previews.length > 0 ? 100 : 10
     const response = await route.fetch()
