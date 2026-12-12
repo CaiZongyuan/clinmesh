@@ -205,7 +205,7 @@ query_reports:
     alias: 完诊七项门禁预览
     queryType: DETAIL_QUERY
     behaviorRef: BEH-QRY-COMPLETION-PREVIEW
-    description: 实时评估并返回主诊断已确认、病历已签署、必要报告已阅、用药结论已记录、无未处理草稿（含签后修订差异）、处置完整与随访完整七项检查结果。
+    description: 实时评估主诊断确认、病历签署、必要报告已阅、用药结论、无未处理草稿（含签后修订差异）、处置与随访完整性。启用纵向照护时，已出报告均已阅且在途申请可随完诊转交本人负责的闭环，即满足报告条件。
     primarySource:
       aggregateRef: AGG-ENCOUNTER
       alias: enc

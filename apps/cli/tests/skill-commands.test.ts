@@ -130,7 +130,16 @@ it('W3-15：三个退回操作的人类岗位、理由、版本与 Skill 示例�
   expect(doctor).toContain('return_resolution')
   expect(doctor).toContain('在替代组实际提交的同一事务内记录 `return_resolution=resubmitted` 与新组引用')
   expect(doctor).toContain('冻结、排队、失败和结果不明均不解除原退回，恢复确认提交后再关联')
-  expect(doctor).toContain('沿 `superseded_by_group_id` 保留重签来源')
+  expect(doctor).toContain('接手时复制 `returnSource`')
+  expect(doctor).toContain('returnHistory')
+  expect(getHisOperation('clinical-changeset.read').summary).toContain('returnHistory')
+  expect(getHisOperation('clinical-changeset.recover').summary).toContain('仅允许按原回执 confirmed-applied')
+  const edit = getHisOperation('clinical-changeset.edit')
+  expect(edit.summary).toContain('returnSource')
+  const replacement = doctor.match(/`changeset-return-edit\.json`[^]*?```json\n([^]*?)\n```/)
+  expect(replacement).not.toBeNull()
+  expect(edit.input.parse(JSON.parse(replacement![1]!))).toMatchObject({ edits: [
+    { returnSource: { changesetId: 'cs-1', groupId: 'lab-1', downstreamStatusSeq: 2 } }] })
   expect(getHisOperation('clinical-changeset.sign').summary).toContain('替代组实际提交的同一事务内')
   expect(getHisOperation('clinical-changeset.recover').summary).toContain('仅在最终承接组实际提交时解决原下游退回')
   const example = doctor.match(/`changeset-abandon-return\.json`[^]*?```json\n([^]*?)\n```/)
@@ -249,6 +258,20 @@ const expectedSkills = [
   'clinmesh-shared',
   'clinmesh-triage',
 ]
+
+it('挂号 Skill 的一次性入口仅人类可签发，不允许指定患者或自报核对结果', async () => {
+  const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-registration/SKILL.md'), 'utf8')
+  const operation = getHisOperation('identity.patient-channel.entry.issue')
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const line = commandLines(skill).find(item => item.startsWith(`clinmesh ${operation.cliPath.join(' ')} `))
+  expect(line).toContain('--yes')
+  expect(inspectExample(program, line!).operation?.id).toBe(operation.id)
+  const input = { scopeKind: 'previsit', scopeId: 'registration-id' }
+  expect(operation.input.parse(input)).toEqual(input)
+  expect(operation.input.safeParse({ ...input, patientId: 'other', verified: true }).success).toBe(false)
+  expect(() => assertCliOperationPolicy({ authMode: 'agent', grantOperationIds: [operation.id],
+    grantPurpose: 'evaluation', operation, worldMode: 'sandbox' })).toThrow(CliProblem)
+})
 
 it('管理员排班 Skill 示例绑定真实目录、窗口输入、撤销原因和人类专属策略', async () => {
   const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
@@ -2668,6 +2691,20 @@ it('documents admin.model-usage.feature-quotas.{read,update} in clinmesh-adminis
     'external_document_extraction',
   ]) {
     expect(adminSkill).toContain(term)
+  }
+})
+
+it('检查结果闭环示例绑定纵向模块只读操作与查询参数', async () => {
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
+  for (const [verb, flag] of [['list', 'patient-id'], ['read', 'closure-id']] as const) {
+    const op = getHisOperation(`longitudinal.closure.${verb}`)
+    expect(op.ownerModule).toBe('longitudinal-care')
+    expect(op.risk).toBe('read')
+    expect(op.cliPath).toEqual(['longitudinal', 'closure', verb])
+    const line = `clinmesh longitudinal closure ${verb} --${flag} <${flag}>`
+    expect(commandLines(skill)).toContain(line)
+    expect(inspectExample(program, line).operation?.id).toBe(op.id)
   }
 })
 

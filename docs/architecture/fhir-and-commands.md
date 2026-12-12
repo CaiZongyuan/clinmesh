@@ -94,7 +94,7 @@ FHIR API 基路径固定为部署 origin 下的 `/fhir/R5`。`CapabilityStatemen
 - `Patient` `name`（NFKC 归一化、小写化前缀匹配）与 `identifier`（归一化精确匹配）。
 - `patient` 精确引用匹配：AllergyIntolerance、Condition、Encounter、Task、Account、ChargeItem、Observation、ServiceRequest、Specimen、DiagnosticReport、DocumentReference、MedicationRequest、MedicationDispense、MedicationAdministration、Procedure、Composition 和 ImagingStudy。
 - `encounter` 精确引用匹配：Condition、ChargeItem、Observation、ServiceRequest、DiagnosticReport、DocumentReference（经 `context` 索引）、MedicationRequest、MedicationDispense、MedicationAdministration、Procedure、Composition 和 ImagingStudy。
-- `Task` `focus`：接受 Encounter、ServiceRequest 或 MedicationRequest 引用。
+- `Task` `focus`：接受 Encounter、ServiceRequest、MedicationRequest 或 DiagnosticReport 引用。检查结果闭环跟踪在途申请时指向 `ServiceRequest`，回报后指向 `DiagnosticReport`，`output` 保留版本引用。搜索、实例、历史与版本读取均按[闭环主体访问规则](security-and-reliability.md#认证授权与审计)裁决。
 - `MedicationDispense` `prescription`：只接受 MedicationRequest 引用。
 - `MedicationAdministration` `request`：只接受 MedicationRequest 引用（`patient` 与 `encounter` 分别索引 `subject`、`encounter`；R5 `5.0.0` 字段名为 `occurenceDateTime`，`medication` 与 `performer.actor` 使用 `CodeableReference`，`partOf` 引用本次 `MedicationDispense`）。
 - `Provenance` `target`：接受 Bundle、Composition、Condition、DiagnosticReport、DocumentReference、Encounter、MedicationRequest、Observation、ServiceRequest、Specimen 或 Task 引用。
@@ -106,6 +106,8 @@ reference 参数只索引本地相对引用，写入时按注册表校验引用�
 每个 FHIR 资源维护单调递增整数字符串 `meta.versionId`（非业务修订号）、真实提交时间 `meta.lastUpdated` 以及来自内核 `BusinessClock`（`sandbox` 为虚拟时钟、`live` 为墙钟）的业务时间字段；内容未变化时不创建新版本。`read` 与 `vread` 返回 `ETag: W/"{versionId}"`（不返回 `Last-Modified`）；对任意资源的 generic `PUT` 返回 `405 OperationOutcome` 并提示使用业务 Command，不提供 FHIR `POST`、`PATCH`、`DELETE`、`If-Match` 写语义、tombstone 或 expunge。
 
 ## 接口设计
+
+`identity.patient-channel.entry.issue` 的凭据只随首次成功响应返回，重放仅返回不含凭据的命令回执。患者接口独立于职工 Command：无效、已兑换或过期返回 `401 PATIENT_CHANNEL_ENTRY_INVALID`，核对失败或锁定返回 `401 PATIENT_CHANNEL_VERIFICATION_FAILED`，越域返回 `403 PATIENT_CHANNEL_SCOPE_DENIED`，超限返回 `429 PATIENT_CHANNEL_RATE_LIMITED`。见[患者通道认证](security-and-reliability.md#患者通道认证)。
 
 ### 路径规划与 FHIR 写入策略
 

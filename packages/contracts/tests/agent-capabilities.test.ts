@@ -231,6 +231,7 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
       'clinical-changeset.directive.acknowledge',
       'evidence.finding-link.record',
       'evidence.finding-link.revoke',
+      'identity.patient-channel.entry.issue',
       'identity.staff-account.create',
       'inbound.dead-letter.discard',
     ] as const

@@ -274,6 +274,7 @@ export const NON_AUTHORITATIVE_STATE_TABLES: ReadonlySet<string> = new Set([
   'inbound_processed_message',
   'inbound_status_watermark',
   'launch_ticket_jti',
+  'patient_channel_session',
   'runtime_metadata',
   'schema_migration',
 ])
@@ -451,7 +452,7 @@ export function applyMigrations(
         continue
       }
 
-      const rebuildReferences = ['0069_inpatient-admission.sql', '0071_inpatient-investigations-transfer.sql', '0082_practitioner-role-medical-insurance.sql', '0092_outpatient-investigation-billing.sql', '0093_synthetic-inpatient-case-materialization.sql', '0094_authored-exact-investigation.sql', '0109_reproductive-history.sql', '0112_medication-frequency.sql', '0113_functional-examination.sql', '0116_guideline-topic-advice.sql', '0119_medication-route.sql', '0122_surgery-ad-hoc-pci.sql', '0137_drop-scenario-epoch-state-definition-fk.sql', '0140_outpatient-intake-and-payment-policies.sql', '0146_practitioner-role-followup-nurse.sql', '0149_model-usage-feature-quotas.sql', '0154_bedside-questionnaire-subject-kinds.sql', '0159_clinical-reported-facts.sql', '0161_downstream-return.sql'].includes(migrationFile)
+      const rebuildReferences = ['0069_inpatient-admission.sql', '0071_inpatient-investigations-transfer.sql', '0082_practitioner-role-medical-insurance.sql', '0092_outpatient-investigation-billing.sql', '0093_synthetic-inpatient-case-materialization.sql', '0094_authored-exact-investigation.sql', '0109_reproductive-history.sql', '0112_medication-frequency.sql', '0113_functional-examination.sql', '0116_guideline-topic-advice.sql', '0119_medication-route.sql', '0122_surgery-ad-hoc-pci.sql', '0137_drop-scenario-epoch-state-definition-fk.sql', '0140_outpatient-intake-and-payment-policies.sql', '0146_practitioner-role-followup-nurse.sql', '0149_model-usage-feature-quotas.sql', '0154_bedside-questionnaire-subject-kinds.sql', '0159_clinical-reported-facts.sql', '0161_downstream-return.sql', '0166_diagnostic-closure.sql'].includes(migrationFile)
       const verifyForeignKeysBeforeCommit = rebuildReferences
         || ['0153_care-team-longitudinal-sources.sql'].includes(migrationFile)
       if (rebuildReferences && !atomic) database.driver.pragma('foreign_keys = OFF')
@@ -725,6 +726,8 @@ export async function restoreDatabase(
     authority = undefined
 
     candidate.driver.exec('BEGIN IMMEDIATE')
+    candidate.driver.prepare('UPDATE patient_channel_session SET revoked_at=? WHERE revoked_at IS NULL')
+      .run(new Date().toISOString())
     const merged = [...counters].map(([visitDate, highWater]) => ({ visitDate, highWater }))
     const protectedHash = registrationRestoreProtectedHash(candidate)
     const countersChanged = registrationCountersHash(merged) !== registrationCountersHash(backupState.counters)

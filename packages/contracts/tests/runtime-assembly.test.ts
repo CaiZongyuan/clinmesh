@@ -272,6 +272,7 @@ describe('runtime-assembly contracts', () => {
       'outpatient',
       'inpatient',
       'clinical-proposal',
+      'longitudinal-care',
       'case-simulation',
       'agent-runtime',
       'drg-cn',
@@ -294,6 +295,7 @@ describe('runtime-assembly contracts', () => {
       'cds',
       'outpatient',
       'clinical-proposal',
+      'longitudinal-care',
       'agent-runtime',
       'case-simulation',
     ])
@@ -323,6 +325,8 @@ describe('runtime-assembly contracts', () => {
       'data-governance',
       'clinical-evidence',
       'cds',
+      'clinical-proposal',
+      'longitudinal-care',
       'agent-runtime',
     ])
 

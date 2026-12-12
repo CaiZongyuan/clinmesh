@@ -56,7 +56,7 @@ it('退役推荐表后，新建库、含存量执行链的旧库升级与备份�
     expect(canonicalStateHash(legacy)).toBe(legacyHash)
     expect(legacy.diagnostics().foreignKeys).toBe(true)
     expect(legacy.driver.pragma('foreign_key_check')).toEqual([])
-    expect(applyMigrations(legacy)).toEqual({ applied: [migration, '0159_clinical-reported-facts.sql', '0160_disease-pack-version.sql', '0161_downstream-return.sql', '0162_disease-pack-enablement.sql', '0163_patient-pack-binding.sql', '0170_ambient-scribe.sql'], schemaVersion: expectedSchemaVersion() })
+    expect(applyMigrations(legacy)).toEqual({ applied: [migration, '0159_clinical-reported-facts.sql', '0160_disease-pack-version.sql', '0161_downstream-return.sql', '0162_disease-pack-enablement.sql', '0163_patient-pack-binding.sql', '0166_diagnostic-closure.sql', '0168_patient-channel-session.sql', '0170_ambient-scribe.sql', '0172_changeset-return-source.sql'], schemaVersion: expectedSchemaVersion() })
     expect(tables(legacy)).toEqual([])
     expect(legacy.driver.pragma('foreign_key_check')).toEqual([])
     expect(canonicalStateHash(legacy)).toBe(hash)

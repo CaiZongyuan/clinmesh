@@ -1,3 +1,4 @@
+import type { PatientChannelScope } from '@clinmesh/contracts/patient-channel'
 import type {
   DutyRosterCommandResponse, DutyRosterEntry, ListDutyRosterQuery, ListDutyRosterResponse,
   RevokeDutyRosterInput, SetDutyRosterInput,
@@ -321,6 +322,27 @@ export interface DutyRosterServicePort extends DutyRosterPort {
   set(actor: ActorContext, input: SetDutyRosterInput, idempotencyKey: string): DutyRosterCommandResponse
   revoke(actor: ActorContext, input: RevokeDutyRosterInput, idempotencyKey: string): DutyRosterCommandResponse
 }
+
+export type PatientChannelTarget = PatientChannelScope & { workspaceId: string; epoch: string }
+export type PatientChannelResolver = (target: PatientChannelTarget, issuer?: ActorContext) => {
+  patientId: string
+  canIssue: boolean
+  visitDate?: string
+  revisit?: boolean
+} | undefined
+
+export type PatientChannelBinding = PatientChannelTarget & { patientId: string }
+export type PatientChannelSession = PatientChannelBinding & { sessionId: string; verified: boolean; expiresAt: string }
+export interface PatientChannelPort {
+  authenticate(cookie: string, expected?: PatientChannelBinding, usage?: 'write' | 'upload'): PatientChannelSession
+  revokePatient(target: Pick<PatientChannelBinding, 'workspaceId' | 'epoch' | 'patientId'>): void
+
+  registerResolver(kind: PatientChannelScope['scopeKind'], resolve: PatientChannelResolver): void
+}
+
+export const PATIENT_CHANNEL_PORT = createPortToken<PatientChannelPort>('identity.patient-channel', {
+  owner: 'identity', description: '单人单事会话校验与领域对象解析',
+})
 
 export const DUTY_ROSTER_PORT = createPortToken<DutyRosterPort>('identity.duty-roster', {
   owner: 'identity',

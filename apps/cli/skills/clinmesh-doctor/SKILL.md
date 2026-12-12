@@ -64,9 +64,15 @@ clinmesh reference laboratory search --query 血红蛋白 --page 1 --page-size 2
 
 ## 下游退回处理
 
-`clinical-changeset.read` 返回原签批组的 `downstreamStatus`、`downstreamStatusSeq`、`downstreamSource`、`downstreamReason` 与 `returnResolution`。未处理的 `returned` 或 `cancelled` 使变更进入 `attention-required / downstream-returned`，阻止完诊；仍可编辑与签批。存在失败或冻结组时先恢复异常组。医院推送和按原幂等键查询的状态只按序号前进。
+`clinical-changeset.read` 返回原签批组的 `downstreamStatus`、`downstreamStatusSeq`、`downstreamSource`、`downstreamReason` 与 `returnResolution`。未处理的 `returned` 或 `cancelled` 使变更进入 `attention-required / downstream-returned`，阻止完诊；仍可编辑与签批。存在失败或冻结组时先恢复异常组。医院推送和按原幂等键查询的状态只按序号前进。较新状态覆盖前的已处理记录见原组 `returnHistory`，只供回看。重签在途来源失效且医院已受理时保留原键和回执并冻结，医生核实原回执后仅可登记 `confirmed-applied`，不能重发或解除新退回。
 
-医生在原位选择“修改后重签”，将内容复制到新组并用原编辑器核对后签批；原组保持 `committed`，在替代组实际提交的同一事务内记录 `return_resolution=resubmitted` 与新组引用。冻结、排队、失败和结果不明均不解除原退回，恢复确认提交后再关联。门诊同一位置的新组重签解决原退回；住院每条医嘱独立，新草稿的稳定 `groupId` 为 `return-<原组 createdSeq>`；复制稿已丢弃或编号被终态历史占用时追加递增后缀，沿用已存在的可编辑复制稿。失败复制组经同事接手时，沿 `superseded_by_group_id` 保留重签来源，最终承接组提交后原退回指向该承接组。刷新后继续该草稿，不覆盖已经修改的内容。签批生成新执行幂等键。
+医生在原位选择“修改后重签”，将内容复制到新组并用原编辑器核对后签批；原组保持 `committed`，在替代组实际提交的同一事务内记录 `return_resolution=resubmitted` 与新组引用。冻结、排队、失败和结果不明均不解除原退回，恢复确认提交后再关联。医生仅在新组的 patch 中传入从读取结果取得的 `returnSource`（变更编号、原组编号与下游状态序号），后续编辑不重复传。类型、检查类别与医嘱动作须相同；位置和组编号不代表关联。来源失效或已有草稿冲突返回 409 `CHANGESET_GROUP_MISMATCH`，刷新后先处理现有草稿。失败组接手时复制 `returnSource`，最终承接组提交后原退回指向该承接组。签批生成新执行幂等键。
+
+`changeset-return-edit.json`（仅医生经 `clinical-changeset.edit` 创建重签草稿）：
+
+```json
+{"subjectKind":"outpatient","subjectId":"case-1","expectedRev":4,"edits":[{"groupKind":"investigation-batch","investigationKind":"laboratory","returnSource":{"changesetId":"cs-1","groupId":"lab-1","downstreamStatusSeq":2},"operations":[{"kind":"upsert-row","fieldPath":"investigation.items","rowId":"line-1","value":{"catalogItemId":"lab-cbc","indicationCode":"fever"}}]}]}
+```
 
 放弃使用 `clinical-changeset.recover` 的 `discard`，`expectedGroupStatus=committed`，记录 `return_resolution=abandoned`，原签批和支付历史保留。未处理退回处方不满足 `medication-conclusion-recorded`，未处理退回检查阻断 `required-reports-acknowledged`，沿用 `ENCOUNTER_COMPLETION_BLOCKED`。仅放弃处方后，仍须另行形成有效用药结论。完诊／离院后的迟到退回只在已完诊视图显示。
 
@@ -518,6 +524,17 @@ clinmesh command receipt get --operation-id care-team.transfer --idempotency-key
 - `clinical-changeset.directive.acknowledge`（`command · high-risk-write`，仅 `human`，门诊医生）：记录门诊医生本人已将 `structured-directive` 生成的结构化临床指令录入医院系统的声明（写入 `copy_acknowledged_at` 与 `copy_acknowledged_by_actor_id`，要求幂等键与回执预期状态 `expectedStatus` 并发校验），全部结构化指令确认录入后方可解除 `structured-directives-acknowledged` 完诊阻断。
 
 草稿的 `reportedFactReferences` 为独立的自报事实引用数组，每项是 `{ factId, sourceReference, sourceVersion }`，不替代原 `sourceReferences` FHIR 引用。医生 `clinical-changeset.adopt` 或直接修改草稿的 `clinical-changeset.edit` 在同一事务核验本次实际采纳的引用，患者、主体或版本不符时整次回滚；`confirmStale` 不能越过事实版本门禁。提出、预览、丢弃和未采纳均不采信。草稿与采纳审计保留引用和医生身份，旧 JSON 仍可读；没有智能体采信工具。外院单据身份核对放行独立于事实采信，草稿采纳不放行隔离资料。
+
+## 在途检查结果闭环
+
+`longitudinal.closure.list`、`longitudinal.closure.read` 为人类与智能体的只读查询，受当前执业岗位和闭环责任约束。完诊条件提示本人跟进时，已出报告仍须全部已阅。完诊后用 `pendingRequestIds` 查看待回申请，按 `reports` 的报告编号、版本及 `pendingReview` 识别待复核结果。`criticalAlerts` 为既有危急值状态，空值不表示无危急值。无权读取时核对当前岗位，不跨患者重试。
+
+```bash
+clinmesh longitudinal closure list --patient-id <patient-id>
+clinmesh longitudinal closure read --closure-id <closure-id>
+```
+
+## 待签批变更命令
 
 ```bash
 clinmesh clinical-changeset read --subject-kind outpatient --subject-id <outpatient-case-id>
