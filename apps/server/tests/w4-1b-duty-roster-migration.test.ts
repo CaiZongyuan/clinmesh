@@ -1,3 +1,4 @@
+import { seedPatientChannelPrincipals } from './fixtures/patient-channel-migration.ts'
 import { copyFile, mkdir, mkdtemp, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -52,6 +53,7 @@ it('排班在新建、旧库升级和备份恢复路径保持权威状态哈希�
   const fresh = open('fresh.sqlite')
   expect(applyMigrations(fresh).applied).toContain(migration)
   seed(fresh)
+  seedPatientChannelPrincipals(fresh)
   const emptyHash = canonicalStateHash(fresh)
   insert(fresh)
   const hash = canonicalStateHash(fresh)

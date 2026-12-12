@@ -1,3 +1,4 @@
+import { seedPatientChannelPrincipals } from './fixtures/patient-channel-migration.ts'
 import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -33,6 +34,7 @@ it('退役推荐表后，新建库、含存量执行链的旧库升级与备份�
     const fresh = open('fresh.sqlite')
     expect(applyMigrations(fresh).applied).toContain(migration)
     seed(fresh)
+    seedPatientChannelPrincipals(fresh)
     expect(tables(fresh)).toEqual([])
     const hash = canonicalStateHash(fresh)
     const legacy = open('legacy.sqlite')

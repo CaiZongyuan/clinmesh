@@ -1,3 +1,4 @@
+import { seedPatientChannelPrincipals } from './fixtures/patient-channel-migration.ts'
 import { copyFile, mkdir, mkdtemp, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -1380,6 +1381,7 @@ describe('Preview W3-1 CommandExecutor kernel extensions', () => {
         )
       }
       seedLegacyFacts(freshDb)
+      seedPatientChannelPrincipals(freshDb)
       appendPostUpgradeDelegatedRow(freshDb)
       expect(new AuditQuery(freshDb).verifyChain(scope)).toMatchObject({ count: 2, ok: true })
       const freshHash = canonicalStateHash(freshDb)

@@ -1,3 +1,4 @@
+import { seedPatientChannelPrincipals } from './fixtures/patient-channel-migration.ts'
 import { copyFile, mkdir, mkdtemp, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -48,6 +49,7 @@ it('四表完整重建保留既有记录与执行外键；新建、升级、备�
   expect(applyMigrations(database)).toEqual({ applied: [migration, '0162_disease-pack-enablement.sql', '0163_patient-pack-binding.sql', '0166_diagnostic-closure.sql', '0168_patient-channel-session.sql', '0169_patient-channel-consent.sql', '0170_ambient-scribe.sql', '0172_changeset-return-source.sql', '0173_subject-stage-audit.sql'], schemaVersion: expectedSchemaVersion() })
   expect(tables.map(table => database.driver.prepare(`SELECT * FROM ${table}`).all())).toEqual(before)
   const { database: fresh } = await setup()
+  seedPatientChannelPrincipals(fresh)
   expect(canonicalStateHash(database)).toBe(canonicalStateHash(fresh))
   expect(database.driver.pragma('foreign_key_check')).toEqual([])
   for (const table of [...tables, 'inpatient_order_verification']) expect(database.driver.prepare('SELECT strict FROM pragma_table_list WHERE name = ?').get(table)).toEqual({ strict: 1 })

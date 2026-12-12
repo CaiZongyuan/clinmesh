@@ -1,3 +1,4 @@
+import { seedPatientChannelPrincipals } from './fixtures/patient-channel-migration.ts'
 import { randomUUID } from 'node:crypto'
 import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -329,6 +330,7 @@ describe('W4-1a care_team_assignment rebuild migration, legacy compatibility, pr
     ])
 
     seedPre0153CareTeamData(freshDb, { postRebuild: true })
+    seedPatientChannelPrincipals(freshDb)
     const freshRows = readAllCareTeamRows(freshDb)
     const freshHash = canonicalStateHash(freshDb)
     freshDb.close()

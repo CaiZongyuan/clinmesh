@@ -1,3 +1,4 @@
+import { seedPatientChannelPrincipals } from './fixtures/patient-channel-migration.ts'
 import { randomUUID } from 'node:crypto'
 import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -248,6 +249,7 @@ describe('W4-5 model usage feature quotas migration and STRICT table constraints
     expect(plan.some(row => row.detail.includes('model_usage_attempt_in_flight_feature'))).toBe(true)
 
     seedLegacyUsageData(freshDb, { postRebuild: true })
+    seedPatientChannelPrincipals(freshDb)
     expect(freshDb.driver.pragma('foreign_key_check')).toEqual([])
     const freshHash = canonicalStateHash(freshDb)
 

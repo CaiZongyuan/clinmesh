@@ -1,3 +1,4 @@
+import { seedPatientChannelPrincipals } from './fixtures/patient-channel-migration.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { copyFile, cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -510,6 +511,7 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
     expect(freshResult.applied).toContain(targetMigration)
     expect(freshResult.schemaVersion).toBe(expectedSchemaVersion())
     seedBaseAndW212Rows(freshDb)
+    seedPatientChannelPrincipals(freshDb)
     seedAuthoritativeW212Tables(freshDb)
     const freshHash = canonicalStateHash(freshDb)
 

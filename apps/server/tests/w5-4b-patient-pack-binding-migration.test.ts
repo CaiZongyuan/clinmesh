@@ -1,3 +1,4 @@
+import { seedPatientChannelPrincipals } from './fixtures/patient-channel-migration.ts'
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -83,6 +84,7 @@ it('0163 保真升级旧覆盖／退出／阶段数据，新库与恢复具有�
   insert(db)
   expect(canonicalStateHash(db)).not.toBe(before)
   seed(fresh)
+  seedPatientChannelPrincipals(fresh)
   new DiseasePackVersionRepository(fresh).register(scope.workspaceId, version, manifestJson)
   fresh.driver.exec(`INSERT INTO disease_pack_stage_audit VALUES ('w866','e866','legacy','outpatient','old-case','independent-exam',NULL,'initial','doctor','${time}')`)
   insert(fresh)

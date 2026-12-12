@@ -1,3 +1,4 @@
+import { seedPatientChannelPrincipals } from './fixtures/patient-channel-migration.ts'
 import { persona, StubSyntheaProvider, startConsultationCase, signIn } from './fixtures/consultation.ts'
 import { existsSync } from 'node:fs'
 import { copyFile, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
@@ -3422,6 +3423,7 @@ describe('SQLite lifecycle', () => {
       expect(freshMigration.schemaVersion).toBe(expectedSchemaVersion())
       expect(freshMigration.applied).toContain(migrationFile)
       seedBaseAndMappings(freshDb, true)
+      seedPatientChannelPrincipals(freshDb)
 
       // Self-review CHECK constraint rejected at SQLite level
       expect(() => freshDb.driver.prepare(`

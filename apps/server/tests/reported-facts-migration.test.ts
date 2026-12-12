@@ -1,3 +1,4 @@
+import { seedPatientChannelPrincipals } from './fixtures/patient-channel-migration.ts'
 import { copyFile, mkdir, mkdtemp, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -88,6 +89,7 @@ it('旧核验逐列与索引保留；升级、新建库与备份恢复保留相�
   expect(database.driver.prepare(indexSql).all()).toEqual(indexes)
   const { database: fresh } = await setup()
   fresh.driver.exec(legacyInsert)
+  seedPatientChannelPrincipals(fresh)
   expect(canonicalStateHash(fresh)).toBe(canonicalStateHash(database))
   for (const kind of ['patient', 'care-plan', 'diagnostic-closure']) {
     database.driver.prepare(`INSERT INTO clinical_fact_verification SELECT workspace_id, epoch, ?, ?, subject_id, patient_id, fact_id, item_code, source_reference, source_version, decision, note, actor_id, practitioner_id, practitioner_role_id, verified_at FROM clinical_fact_verification WHERE verification_id = 'verification-legacy'`).run(`v-${kind}`, kind)

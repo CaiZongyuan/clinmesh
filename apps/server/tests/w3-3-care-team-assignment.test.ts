@@ -1,3 +1,4 @@
+import { seedPatientChannelPrincipals } from './fixtures/patient-channel-migration.ts'
 import { randomUUID } from 'node:crypto'
 import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -569,6 +570,7 @@ describe('W3-3 care_team_assignment 迁移、约束与三路径确定性哈希',
 
     // 在全新建库上写入与旧库升级后完全一致的数据，记录 freshHash
     seedLegacyDataFor0147(freshDb, { includeBackfilledCareTeamRows: true })
+    seedPatientChannelPrincipals(freshDb)
     expect(freshDb.driver.pragma('foreign_key_check')).toEqual([])
     const freshHash = canonicalStateHash(freshDb)
     freshDb.close()

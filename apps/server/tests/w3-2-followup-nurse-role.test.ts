@@ -1,3 +1,4 @@
+import { seedPatientChannelPrincipals } from './fixtures/patient-channel-migration.ts'
 import { randomUUID } from 'node:crypto'
 import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -341,6 +342,7 @@ describe('W3-2 followup-nurse role migration, contract, fixture, and zero-UI bou
     ])
 
     seedBaselineWithAllReferencingTables(freshDb, { includeFollowupNurseRole: true })
+    seedPatientChannelPrincipals(freshDb)
     expect(freshDb.driver.prepare("SELECT status FROM prescription WHERE prescription_id = 'rx-0146'").get()).toEqual({ status: 'withdrawn' })
 
     // 拒绝非法岗位编码（含系统主体编码与未知编码）

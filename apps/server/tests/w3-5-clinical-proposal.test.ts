@@ -1,3 +1,4 @@
+import { seedPatientChannelPrincipals } from './fixtures/patient-channel-migration.ts'
 import { randomUUID } from 'node:crypto'
 import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -334,6 +335,7 @@ describe('0150_clinical-changeset migration, CHECK constraints, unique indexes, 
     expect(freshApplied.applied).toContain(TARGET_MIGRATION)
     expect(freshApplied.schemaVersion).toBe(expectedSchemaVersion())
     const freshSeed = seedMinimalMigrationFixtures(freshDb)
+    seedPatientChannelPrincipals(freshDb)
 
     // 2. 旧库升级路径（含失败回滚验证）
     const upgradePath = join(dir, 'upgrade.sqlite')

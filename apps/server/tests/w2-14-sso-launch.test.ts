@@ -1,3 +1,4 @@
+import { seedPatientChannelPrincipals } from './fixtures/patient-channel-migration.ts'
 import { randomUUID } from 'node:crypto'
 import { copyFile, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -266,6 +267,7 @@ describe('Preview W2-14: clinical room SSO launch context exchange', () => {
     expect(indexCols).toEqual([{ name: 'expires_at', seqno: 0 }])
 
     seedDeterministicState(freshDb)
+    seedPatientChannelPrincipals(freshDb)
     const freshHashBeforeJti = canonicalStateHash(freshDb)
 
     // Verify launch_ticket_jti is excluded from canonicalStateHash (NON_AUTHORITATIVE_STATE_TABLES)

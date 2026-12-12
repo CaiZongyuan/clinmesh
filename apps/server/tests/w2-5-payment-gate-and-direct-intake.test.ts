@@ -1,3 +1,4 @@
+import { seedPatientChannelPrincipals } from './fixtures/patient-channel-migration.ts'
 import { randomUUID } from 'node:crypto'
 import { copyFile, mkdir, mkdtemp, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -507,13 +508,7 @@ describe('Preview W2-5: 收费门禁策略、门诊直入接诊与 13 项硬锁�
     expect(freshResult.applied).toContain(TARGET_MIGRATION)
     expect(freshResult.schemaVersion).toBe(expectedSchemaVersion())
     seedPre0140State(freshDb)
-    // 新库在迁移之后才创建工作区，旧库则由 0169 回填。
-    for (const actorId of ['actor-previsit-intake-system', 'system:followup', 'system:patient-channel']) {
-      freshDb.driver.prepare(`
-        INSERT INTO workspace_actor (workspace_id, actor_id, kind, status, created_at)
-        VALUES ('ws-0140', ?, 'system', 'active', ?)
-      `).run(actorId, fixedTimestamp)
-    }
+    seedPatientChannelPrincipals(freshDb)
     const freshHash = canonicalStateHash(freshDb)
 
     // 验证 3 条外键完整保留
