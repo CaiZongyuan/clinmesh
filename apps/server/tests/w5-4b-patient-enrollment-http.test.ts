@@ -159,6 +159,15 @@ it('主体采用锁版、停用与长期入组独立，旧修订拒绝而原键�
   expect(await denied.json()).toMatchObject({ error: { code: 'WORKFLOW_CONFLICT' } })
   expect((await write('adopt', { ...body, expectedRevision: 3 })).status).toBe(200)
   expect((await draft()).status).toBe(200)
+  const admin = await w.login('admin@demo.clinmesh.local')
+  const disabled = await w.runtime.app.request('/api/his/v1/admin/disease-packs/coronary-cad/disable', {
+    method: 'POST', headers: { ...headers, cookie: admin.cookie, 'idempotency-key': randomUUID(), 'x-clinmesh-practitioner-role': admin.actor.practitionerRoleId! },
+    body: JSON.stringify({ scope: { kind: 'hospital' }, expectedRevision: 1 }),
+  })
+  expect(disabled.status).toBe(200)
+  expect(await load()).toMatchObject({ bindingStatus: 'adopted', version: body.packVersion })
+  expect((await w.confirm(patientId, confirmation(caseId, 1))).status).toBe(404)
+  expect(await (await w.read(patientId)).json()).toEqual(before)
 }, 60_000)
 
 function confirmation(caseId: string, expectedRevision = 0) {

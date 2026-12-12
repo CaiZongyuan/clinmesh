@@ -4,7 +4,7 @@ import { v7 as uuidv7 } from 'uuid'
 import { subjectPackBindingSchema, subjectPackReadResponseSchema, subjectPackWriteResponseSchema, type SubjectPackKey, type SubjectPackWriteInput, type SubjectPackBinding, confirmPatientPackBindingResponseSchema, patientPackEnrollmentSchema, readPatientPackBindingsResponseSchema, type ConfirmPatientPackBindingBody } from '@clinmesh/contracts/patient-pack-binding'
 import { resolveActorKind, type ActorContext, type CommandExecutor, type FhirRepository } from '../../../kernel/index.ts'
 import type { AccessJudgmentPort, CareTeamServicePort } from '../../identity/ports.ts'
-import type { ClinicalEvidenceFactLedgerPort, ClinicalEvidenceDiseasePackRuntimePort, InpatientSubjectResolverPort, OutpatientSubjectResolverPort } from '../ports.ts'
+import type { ClinicalEvidenceFactLedgerPort, InpatientSubjectResolverPort, OutpatientSubjectResolverPort } from '../ports.ts'
 import { DiseasePackRuntimeError } from '../domain/errors.ts'
 import { PatientPackBindingRepository } from '../infra/patient-pack-binding-repository.ts'
 
@@ -13,7 +13,9 @@ export interface PatientPackBindingServiceOptions {
   commands: CommandExecutor
   repository: PatientPackBindingRepository
   fhir: FhirRepository
-  diseasePacks: ClinicalEvidenceDiseasePackRuntimePort
+  diseasePacks: {
+    enabledForVisit(context: ActorContext, subject: { id: string; kind: 'outpatient' | 'inpatient' }, packId: string): string | undefined
+  }
   factLedger: ClinicalEvidenceFactLedgerPort
   now(context: ActorContext): string
   organizationPacks(context: ActorContext, organizationId: string): readonly { pack: { manifest: { id: string; version: string } } }[]
@@ -95,12 +97,6 @@ export class PatientPackBindingService {
     return declaration
   }
 
-  #requireVersion(input: Pick<SubjectPackWriteInput, 'packId' | 'packVersion'>) {
-    const registry = this.options.diseasePacks.registry
-    if (!registry.hasPack(input.packId, input.packVersion)) throw new DiseasePackRuntimeError('DISEASE_PACK_NOT_FOUND', '锁定版本不可用', 404)
-    return registry.getEffective(input.packId, input.packVersion)
-  }
-
   writeSubject(context: ActorContext, input: SubjectPackWriteInput, action: 'adopt' | 'disable', idempotencyKey: string) {
     return this.options.commands.execute({
       context, input, operation: `doctor.patient.disease-pack-binding.${action}`, idempotencyKey,
@@ -130,15 +126,13 @@ export class PatientPackBindingService {
     const { subjectKind, subjectId, patientId, packId, packVersion, expectedRevision } = input
     const rows = this.listLocked(context, input, patientId)
     const prior = rows.find(row => row.packId === packId)
-    if (prior && prior.patientId !== patientId) throw new DiseasePackRuntimeError('PACK_BINDING_SUBJECT_MISMATCH', '主体与患者不匹配', 422)
     if ((prior?.revision ?? 0) !== expectedRevision) throw new DiseasePackRuntimeError('PACK_BINDING_REV_CONFLICT', '采用修订已变化，请重新读取', 409)
     const version = prior?.packVersion ?? (plan
       ? this.options.declarations().listEnabledDeclarations(context, plan.scope).find(entry => entry.manifest.id === packId)?.manifest.version
       : subjectKind === 'outpatient' || subjectKind === 'inpatient'
-      ? this.options.diseasePacks.registryForSubject?.(context, { kind: subjectKind, id: subjectId }).getEffective(packId).pack.manifest.version
+        ? this.options.diseasePacks.enabledForVisit(context, { kind: subjectKind, id: subjectId }, packId)
       : organizationId && this.options.organizationPacks(context, organizationId).find(entry => entry.pack.manifest.id === packId)?.pack.manifest.version)
     if (version !== packVersion) throw new DiseasePackRuntimeError('DISEASE_PACK_NOT_FOUND', '不是当前启用或本主体锁定的版本', 404)
-    this.#requireVersion(input)
     const now = new Date(this.options.now(context)).toISOString()
     const row = subjectPackBindingSchema.parse({
       bindingKind: 'subject', bindingId: prior?.bindingId ?? uuidv7(), subjectId, subjectKind, patientId, packId, packVersion, status,
@@ -185,7 +179,7 @@ export class PatientPackBindingService {
       const subject = body.responsibility
       const enabled = subject.kind === 'patient'
         ? patientOrganizationId !== undefined && this.options.organizationPacks(context, patientOrganizationId).some(entry => entry.pack.manifest.id === body.packId)
-        : this.options.diseasePacks.registryForSubject?.(context, { kind: subject.kind, id: subject.id }).hasPack(body.packId) === true
+        : this.options.diseasePacks.enabledForVisit(context, { kind: subject.kind, id: subject.id }, body.packId) !== undefined
       if (!enabled) throw new DiseasePackRuntimeError('DISEASE_PACK_NOT_FOUND', '责任主体范围内未启用此专病包', 404)
       const now = new Date(this.options.now(context)).toISOString()
       const references = body.evidence.filter(entry => entry.kind === 'clinical-fact')

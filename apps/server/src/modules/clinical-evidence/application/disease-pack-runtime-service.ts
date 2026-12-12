@@ -1242,8 +1242,7 @@ export class DiseasePackRuntimeService {
       ?? this.registry.listEffective().filter(entry => resolveEffectivePackStatus(entry) === 'active')
   }
 
-  registryForSubject(context: DiseasePackDeclarationContext, subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient' }): ClinicalEvidenceDiseasePackRegistryPort {
-    if (this.#scopeOptions.listEnabledEffectivePacks === undefined) return this.registry
+  #visitScope(context: DiseasePackDeclarationContext, subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient' }) {
     const resolved = subject.kind === 'outpatient'
       ? this.#outpatientSubjectResolver?.resolveOutpatientSubject(context, subject.id)
       : this.#inpatientSubjectResolver?.resolveInpatientSubject(context, subject.id)
@@ -1251,8 +1250,19 @@ export class DiseasePackRuntimeService {
     const departmentCode = this.#scopeOptions.resolveDepartmentCode?.(context, resolved.departmentId,
       'wardId' in resolved && typeof resolved.wardId === 'string' ? resolved.wardId : undefined)
     if (departmentCode === undefined) throw new DiseasePackRuntimeError('PACK_SUBJECT_SCOPE_UNRESOLVED', '主体科室不在医院目录中', 409)
-    const locked = this.#bindings?.listLocked(context, { subjectKind: subject.kind, subjectId: subject.id }, resolved.patientId) ?? []
-    return this.#scopeRegistry(context, { kind: 'department', departmentCode }, locked)
+    return { patientId: resolved.patientId, scope: { kind: 'department', departmentCode } as const }
+  }
+
+  enabledForVisit(context: DiseasePackDeclarationContext, subject: { id: string; kind: 'outpatient' | 'inpatient' }, packId: string) {
+    return this.listEnabledEffectivePacks(context, this.#visitScope(context, subject).scope)
+      .find(entry => entry.pack.manifest.id === packId)?.pack.manifest.version
+  }
+
+  registryForSubject(context: DiseasePackDeclarationContext, subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient' }): ClinicalEvidenceDiseasePackRegistryPort {
+    if (this.#scopeOptions.listEnabledEffectivePacks === undefined) return this.registry
+    const { scope, patientId } = this.#visitScope(context, subject)
+    const locked = this.#bindings?.listLocked(context, { subjectKind: subject.kind, subjectId: subject.id }, patientId) ?? []
+    return this.#scopeRegistry(context, scope, locked)
   }
 
   registryForContext(context: DiseasePackDeclarationContext): ClinicalEvidenceDiseasePackRegistryPort {
