@@ -625,6 +625,7 @@ function localReferences(value: unknown): string[] {
 }
 
 const databasesWithSourceModuleColumn = new WeakSet<ClinMeshDatabase>()
+const writeSequences = new WeakMap<ClinMeshDatabase['driver'], Map<string, number>>()
 
 export class FhirRepository {
   readonly #cursorSecret: string | undefined
@@ -641,6 +642,15 @@ export class FhirRepository {
 
   get sourceModule(): OperationOwnerModule | undefined {
     return this.#sourceModule
+  }
+
+  writeSequence(resourceType: string): number {
+    let sequences = writeSequences.get(this.#database.driver)
+    if (!sequences) {
+      sequences = new Map()
+      writeSequences.set(this.#database.driver, sequences)
+    }
+    return sequences.get(resourceType) ?? 0
   }
 
   /** 返回绑定到指定写入模块作用域的视图，共享底层连接与时钟。已绑定模块作用域的视图禁止重绑至其他模块。 */
@@ -1189,6 +1199,19 @@ export class FhirRepository {
     resourceType: string,
     resourceIds: readonly string[],
   ): Map<string, FhirResource> {
+    return this.#readBatch(context, resourceType, resourceIds, false)
+  }
+
+  readSpecimensForLabels(context: RepositoryContext, ids: readonly string[]): Map<string, FhirResource> {
+    return this.#readBatch(context, 'Specimen', ids, true)
+  }
+
+  #readBatch(
+    context: RepositoryContext,
+    resourceType: string,
+    resourceIds: readonly string[],
+    skipInvalid: boolean,
+  ): Map<string, FhirResource> {
     const result = new Map<string, FhirResource>()
     const uniqueIds = [...new Set(resourceIds)]
     if (uniqueIds.length === 0) return result
@@ -1209,7 +1232,11 @@ export class FhirRepository {
         resource_id: string
       }>
       for (const row of rows) {
-        result.set(row.resource_id, parseStoredResource(row.content_json))
+        try {
+          result.set(row.resource_id, parseStoredResource(row.content_json))
+        } catch (error) {
+          if (!skipInvalid || !(error instanceof SyntaxError || error instanceof z.ZodError)) throw error
+        }
       }
     }
     return result
@@ -1827,6 +1854,8 @@ export class FhirRepository {
             content_hash = excluded.content_hash
         `).run(...parameters)
       }
+      const sequences = writeSequences.get(this.#database.driver)
+      sequences?.set(committed.resourceType, (sequences.get(committed.resourceType) ?? 0) + 1)
       this.#assertLocalReferences(context, committed)
       this.#replaceSearchIndexes(context, committed)
       if (ownsTransaction) this.#database.driver.exec('COMMIT')

@@ -578,6 +578,7 @@ interface PendingListenerNotification {
 const previewReadVersionSchema = z.object({ version: z.number().int().nonnegative() })
 
 interface CommandTransactionScopeFrame {
+  fhirProjections?: Map<string, { sequence: number; rows: Record<string, unknown>[] }>
   previewReads?: { readonly version: number; readonly values: Map<object, Map<string, unknown>> }
   readonly callbacks: Array<() => void>
   readonly listenerNotifications: PendingListenerNotification[]
@@ -670,6 +671,20 @@ export class CommandExecutor {
     return result
   }
 
+  memoizePreviewFhirHistory(context: RepositoryContext, patientId: string, resourceType: string,
+    read: () => Record<string, unknown>[]): Record<string, unknown>[] {
+    const frame = this.#scopeStack[0]
+    if (!frame?.silent || !this.#database.driver.inTransaction) return read()
+    const projections = frame.fhirProjections ??= new Map()
+    const key = JSON.stringify([context.workspaceId, context.epoch, patientId, resourceType])
+    const sequence = this.#fhir.writeSequence(resourceType)
+    const cached = projections.get(key)
+    if (cached?.sequence === sequence) return structuredClone(cached.rows)
+    const rows = read()
+    projections.set(key, { sequence, rows: structuredClone(rows) })
+    return rows
+  }
+
   /** 内核内部：为外层事务或嵌套保存点压入后置回调与事件暂存帧。 */
   beginTransactionScope(options: { readonly silent?: boolean } = {}): void {
     const parent = this.#scopeStack[this.#scopeStack.length - 1]
@@ -715,7 +730,10 @@ export class CommandExecutor {
   /** 内核内部：在事务或保存点回滚后弹栈并丢弃本帧暂存回调、监听通知与 Outbox 唤醒。 */
   rollbackTransactionScope(): readonly (() => void)[] {
     const root = this.#scopeStack[0]
-    if (root !== undefined) delete root.previewReads
+    if (root !== undefined) {
+      delete root.previewReads
+      delete root.fhirProjections
+    }
     const frame = this.#scopeStack.pop()
     if (frame === undefined) return []
     return frame.silent ? frame.silentCollectedCallbacks : []
