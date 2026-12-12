@@ -35,6 +35,7 @@ export function subscribeDoctorEvents(
     void client.invalidateQueries({ queryKey: completedDownstreamKey(userId, actor, caseId), exact: true })
     void client.invalidateQueries({ queryKey: ['doctor-completed-case', ...scope, caseId] })
     void client.invalidateQueries({ queryKey: ['doctor-case', ...scope, caseId] })
+    void client.invalidateQueries({ queryKey: ['encounter-completion', ...scope] })
     void client.invalidateQueries({ queryKey: clinicalProposalQueryKeys.changeset('outpatient', caseId) })
   }
 

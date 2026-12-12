@@ -50,6 +50,29 @@ it('resumes after the last complete frame, ignores late frames and scopes gap re
   expect(requests[1]?.signal?.aborted).toBe(true)
 })
 
+it.each([
+  { type: 'invalidate', cursor: '1.token', event: { family: 'outpatient', subjectId: 'case', revision: 1 } },
+  { type: 'gap', cursor: '0.new' },
+])('invalidates completion without an encounter version change on $type', async frame => {
+  const client = new QueryClient()
+  const detail = ['doctor-case', 'ws', 'epoch', 'doctor', 'role', 'case']
+  const completion = ['encounter-completion', 'ws', 'epoch', 'doctor', 'role', 'encounter', '7']
+  const foreign = ['encounter-completion', 'ws', 'epoch', 'doctor', 'other', 'encounter', '7']
+  client.setQueryData(detail, { encounter: { id: 'encounter', versionId: '7' } })
+  for (const key of [completion, foreign]) client.setQueryData(key, { eligible: true })
+  vi.stubGlobal('fetch', () => new Response(JSON.stringify(frame) + '\n'))
+  const stop = subscribeDoctorEvents(client, 'user', actor, () => 'case')
+  try {
+    await vi.waitFor(() => expect(client.getQueryState(detail)?.isInvalidated).toBe(true))
+    expect(client.getQueryState(completion)?.isInvalidated).toBe(true)
+    expect(client.getQueryState(foreign)?.isInvalidated).toBe(false)
+  } finally {
+    stop()
+    vi.unstubAllGlobals()
+    client.clear()
+  }
+})
+
 it('refreshes only the selected completed detail on events and gaps', async () => {
   const client = new QueryClient()
   const scope = ['ws', 'epoch', 'doctor', 'role'] as const
