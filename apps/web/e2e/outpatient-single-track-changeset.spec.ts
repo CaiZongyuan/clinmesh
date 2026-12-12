@@ -4,6 +4,7 @@ import { currentRoleHeader } from './request-role.ts'
 import { signInpatientChangeset } from './inpatient-changeset.fixture.ts'
 import { clinicalCatalogSchema, doctorCaseDetailSchema, encounterCompletionPreviewSchema, encounterCompletionResponseSchema, sessionContextSchema } from '@clinmesh/contracts/his'
 import { startBrowserServer } from '../../server/tests/browser-server.ts'
+import { createDefaultRuntimeAssemblyProfile } from '../../server/src/kernel/index.ts'
 import { persona, startConsultationCase, StubSyntheaProvider } from '../../server/tests/fixtures/consultation.ts'
 import { test as base, expect } from './fixtures.ts'
 import {
@@ -13,9 +14,8 @@ import {
 import { closeQueue, expectConsultationStarted, openQueue } from './queue-overlay.fixture.ts'
 import { collapseFloatingConsultation, openFloatingConsultation, openWorkspaceTab } from './workspace-tabs.fixture.ts'
 
-async function startSingleTrackServer(webRoot: string, enableClinicalProposal: boolean) {
+async function startSingleTrackServer(webRoot: string) {
   return startBrowserServer(webRoot, {
-    ...(enableClinicalProposal ? { extraEnabledModules: ['clinical-proposal'] as const } : {}),
     patientPersonaModel: 'synthetic-persona',
     syntheaProvider: new StubSyntheaProvider(),
     chatCompletionsProvider: {
@@ -94,7 +94,7 @@ const test = base.extend<{
   outpatientCase: Awaited<ReturnType<typeof startConsultationCase>>
 }>({
   singleTrackServer: async ({ webRoot }, use) => {
-    const server = await startSingleTrackServer(webRoot, true)
+    const server = await startSingleTrackServer(webRoot)
     try { await use(server) } finally { await server.close() }
   },
   outpatientCase: async ({ singleTrackServer }, use) => {
@@ -617,12 +617,30 @@ base('shows graceful notice without crashing when clinical-proposal module is no
   page,
   webRoot,
 }) => {
-  const server = await startSingleTrackServer(webRoot, false)
+  const server = await startSingleTrackServer(webRoot)
   try {
     await startConsultationCase(server.runtime, server.password, server.origin, {
       chiefComplaint: '常规复诊咨询',
       temperatureC: 36.8,
     })
+    // 全院预设锁定必选域；在允许切换业务域的专科预设通过管理员 API 关闭并重启。
+    server.runtime.dataGovernance.assemblyStore.write(createDefaultRuntimeAssemblyProfile({ preset: 'specialist-lite' }))
+    const lite = await server.restartFromProfile()
+    expect(lite.bootedModules).toContain('clinical-proposal')
+    const login = await lite.app.request('/api/auth/sign-in/email', {
+      method: 'POST', headers: { origin: server.origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ email: 'admin@demo.clinmesh.local', password: server.password }),
+    })
+    expect(login.status).toBe(200)
+    const disabled = await lite.app.request('/api/assembly/v1/profile', {
+      method: 'PUT', headers: {
+        cookie: login.headers.get('set-cookie')!.split(';')[0]!, origin: server.origin,
+        'content-type': 'application/json', 'x-clinmesh-practitioner-role': 'practitioner-role-administrator',
+      },
+      body: JSON.stringify({ enabledModules: lite.activeProfile.enabledModules.filter(id => id !== 'clinical-proposal') }),
+    })
+    expect(disabled.status, await disabled.clone().text()).toBe(200)
+    expect((await server.restartFromProfile()).bootedModules).not.toContain('clinical-proposal')
     const pageErrors: string[] = []
     page.on('pageerror', error => pageErrors.push(error.message))
 

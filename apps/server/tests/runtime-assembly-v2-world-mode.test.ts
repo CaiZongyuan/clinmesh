@@ -269,6 +269,7 @@ describe('Runtime Assembly Profile v2 schema, v1 read-upgrade, and capability ma
         'clinical-evidence',
         'cds',
         'outpatient',
+        'clinical-proposal',
         'agent-runtime',
       ],
     })

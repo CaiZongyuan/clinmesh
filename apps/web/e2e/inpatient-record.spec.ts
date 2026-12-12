@@ -118,6 +118,8 @@ test('真实首页提交丢回执恢复、编码退回修订与归档，Scenario
     await expect(page.getByRole('menuitem', { name: '退出登录', exact: true })).toBeDisabled()
     await page.keyboard.press('Escape')
   } finally { releaseReceipt() }
+  await expect(page.getByRole('button', { name: '恢复原住院操作', exact: true })).toHaveCount(0)
+  expect(submits).toBe(1)
   await page.unroute(receiptRoute)
   await page.unroute(`**${path}/record/submit`)
   await login('medical-records')

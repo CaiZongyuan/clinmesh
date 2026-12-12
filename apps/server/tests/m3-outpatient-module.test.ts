@@ -521,6 +521,7 @@ describe('M3.5 Outpatient module', () => {
       'case-simulation',
       'cds',
       'clinical-evidence',
+      'clinical-proposal',
       'data-governance',
       'diagnostics',
       'drg-cn',

@@ -638,6 +638,7 @@ describe('M3.4 L2 Pharmacy & Orders (modules/pharmacy) vertical module', () => {
       'case-simulation',
       'cds',
       'clinical-evidence',
+      'clinical-proposal',
       'data-governance',
       'diagnostics',
       'drg-cn',
