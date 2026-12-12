@@ -4,10 +4,11 @@ import userEvent from '@testing-library/user-event'
 import { legacyStopDraftKey, orderDraftKey } from '../pharmacy/index.ts'
 import { investigationDraftKey } from '../diagnostics/index.ts'
 import { postopDraftKey } from './inpatient-postop-drafts.ts'
-import { agentActionProposalSchema } from '@clinmesh/contracts/agent-actions'
+import { pendingInpatientAction } from './pending-action.fixture.ts'
 import { clinicalChangesetViewSchema, editClinicalChangesetRequestSchema } from '@clinmesh/contracts/clinical-proposal'
 import { afterEach, expect, it } from 'vitest'
 import { admission, cleanupSingleTrack, mountSingleTrack, session } from './inpatient-single-track.fixture.tsx'
+import { clinmeshUiAgentBridge } from '../../shell/ui-agent-bridge.ts'
 
 afterEach(cleanupSingleTrack)
 
@@ -21,8 +22,15 @@ it('被退回的住院组原位显示来源与理由，复制为可编辑新组�
     status: 'committed', downstreamStatus: 'returned', downstreamSource: 'internal-ward-nurse-verification', downstreamReason: '请核对护理数量', returnResolution: null }] })
   expect(await screen.findByText('请核对护理数量')).toBeTruthy()
   expect(screen.getByText('病区护士校对')).toBeTruthy()
+  const start = s.requests.length
+  const writes = () => s.requests.slice(start).filter(request => request.init?.method === 'POST').map(request => request.path)
+  expect((await clinmeshUiAgentBridge.act({ steps: [{ ref: '修改后重签', action: 'press' }] })).result.ok).toBe(false)
+  expect(writes()).toEqual([])
+  expect(s.readChangeset()?.groups.map(group => group.status)).toEqual(['committed'])
   await user.click(screen.getByRole('button', { name: '修改后重签' }))
   const quantity = await screen.findByRole('spinbutton', { name: '每次数量' })
+  expect(writes()).toEqual(['/api/his/v1/clinical-changesets/actions/edit'])
+  expect(s.readChangeset()?.groups.map(group => group.status)).toEqual(['committed', 'draft'])
   await user.clear(quantity); await user.type(quantity, '2'); await user.tab()
   await waitFor(() => expect(s.readChangeset()?.groups.find(group => group.status === 'draft')?.payload.doseQuantity).toBe(2))
   await user.click(screen.getByRole('button', { name: '修改后重签' }))
@@ -318,11 +326,18 @@ it('草稿写入失败后保留后续输入，只有显式重试才保存最新�
 })
 
 it('住院按患者读取待批准操作，无临床待签批内容时只显示待批准计数且不自动执行', async () => {
-  const proposal = agentActionProposalSchema.parse({ proposalId: '00000000-0000-4000-8000-000000000001', operationId: 'inpatient.drg.review.todo.act', commandOperation: 'inpatient.drg.review.todo.act', operationSummary: '复查术后待办', ownerModule: 'drg-cn', allowedRoles: ['inpatient-doctor', 'medical-records', 'cashier'], input: { admissionId: admission.id, todoId: 'todo-1', action: 'recheck' }, expectedVersions: {}, patientId: admission.patientId, subjectKind: 'inpatient', subjectId: admission.id, proposedByActorId: 'agent-1', delegatedPractitionerRoleId: session.actor.practitionerRoleId, agentGrantId: 'grant-1', delegatingActorId: null, delegatedSessionId: null, rationale: '核对最新资料', approvalMode: 'batch', status: 'pending', decidedByActorId: null, decidedByPractitionerRoleId: null, decidedAt: null, decisionNote: null, executionActorId: null, executionIdempotencyKey: 'action-original-key', receipt: null, error: null, createdAt: '2026-08-24T01:00:00Z', updatedAt: '2026-08-24T01:00:00Z' })
+  const proposal = pendingInpatientAction({
+    admissionId: admission.id, patientId: admission.patientId, proposalId: '00000000-0000-4000-8000-000000000001',
+    allowedRoles: ['inpatient-doctor', 'medical-records', 'cashier'],
+    executionIdempotencyKey: 'action-original-key',
+  })
   const s = mountSingleTrack('orders', { onRequest: path => path.includes('/agent-actions/proposals?') ? Response.json({ items: [proposal], total: 1, limit: 100, offset: 0 }) : undefined }), user = userEvent.setup()
   await user.click(await screen.findByRole('button', { name: '待批准 1' }))
   expect(screen.getByText('复查术后待办')).toBeDefined()
   expect(screen.getByRole('button', { name: '批准' })).toBeDefined()
+  const reject = screen.getByRole('button', { name: '拒绝' })
+  expect((await clinmeshUiAgentBridge.act({ steps: [{ ref: '拒绝', action: 'press' }] })).result.ok).toBe(false)
+  expect(reject.getAttribute('data-agent-highlight')).toBe('true')
   expect(screen.queryByRole('button', { name: /^签批 \(/ })).toBeNull()
   const request = s.requests.find(request => request.path.includes('/agent-actions/proposals?'))
   expect(new URL(request!.path, 'http://localhost').searchParams.get('patientId')).toBe(admission.patientId)
