@@ -41,15 +41,33 @@ export function DownstreamReturnPanel({ groups, changesetId, locale, readOnly = 
   const [pending, setPending] = useState(false), [error, setError] = useState('')
   const zh = locale === 'zh-CN'
   const [selectedId, setSelectedId] = useState<string>()
+  const corrections = new Map<string, React.ReactNode>()
   const returned = groups.flatMap(group => {
     const records = new Map<number | null | undefined, ClinicalChangesetGroupView>()
-    for (const record of group.returnHistory ?? []) records.set(record.downstreamStatusSeq, { ...group, ...record })
+    for (const record of group.returnHistory ?? []) {
+      if (record.returnResolution !== 'correction') {
+        records.set(record.downstreamStatusSeq, { ...group, ...record })
+        continue
+      }
+      const key = `${group.groupId}:${record.downstreamStatusSeq}`
+      const label = record.downstreamStatus === 'returned'
+        ? (zh ? '已完成 · 退回更正' : 'Completed · Return correction')
+        : (zh ? '已完成 · 取消更正' : 'Completed · Cancellation correction')
+      corrections.set(key, <section key={key} className="border-t py-2 text-sm">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-medium">{formatChangesetGroupLabel(group.groupKind, group.investigationKind, locale)}</span>
+          <Badge variant="outline">{label}</Badge>
+          <span className="text-xs text-muted-foreground">{[sourceLabels[record.downstreamSource][zh ? 0 : 1], record.returnedBy].filter(Boolean).join(' · ')}</span>
+        </div>
+        <p className="mt-2 whitespace-pre-wrap">{record.downstreamReason}</p>
+      </section>)
+    }
     if (group.downstreamStatus === 'returned' || group.downstreamStatus === 'cancelled') {
       records.set(group.downstreamStatusSeq, group)
     }
     return [...records.values()]
   })
-  if (returned.length === 0) return null
+  if (returned.length === 0 && corrections.size === 0) return null
   const run = async (action: () => Promise<unknown>) => {
     setPending(true); setError('')
     try { await action() } catch (error) { setError(error instanceof Error ? error.message : String(error)) }
@@ -95,6 +113,7 @@ export function DownstreamReturnPanel({ groups, changesetId, locale, readOnly = 
   }
   return <div className="flex flex-col gap-2" data-downstream-returns="">
     {unresolved.map(renderGroup)}
+    {[...corrections.values()]}
     {history.length ? <details key={history.length}>
       <summary className="cursor-pointer text-sm text-muted-foreground">{zh ? '退回历史' : 'Return history'} ({history.length})</summary>
       {history.map(renderGroup)}
