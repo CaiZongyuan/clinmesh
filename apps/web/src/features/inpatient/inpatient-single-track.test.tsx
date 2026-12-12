@@ -8,6 +8,7 @@ import { agentActionProposalSchema } from '@clinmesh/contracts/agent-actions'
 import { clinicalChangesetViewSchema, editClinicalChangesetRequestSchema } from '@clinmesh/contracts/clinical-proposal'
 import { afterEach, expect, it } from 'vitest'
 import { admission, cleanupSingleTrack, mountSingleTrack, session } from './inpatient-single-track.fixture.tsx'
+import { clinmeshUiAgentBridge } from '../../shell/ui-agent-bridge.ts'
 
 afterEach(cleanupSingleTrack)
 
@@ -21,8 +22,15 @@ it('被退回的住院组原位显示来源与理由，复制为可编辑新组�
     status: 'committed', downstreamStatus: 'returned', downstreamSource: 'internal-ward-nurse-verification', downstreamReason: '请核对护理数量', returnResolution: null }] })
   expect(await screen.findByText('请核对护理数量')).toBeTruthy()
   expect(screen.getByText('病区护士校对')).toBeTruthy()
+  const start = s.requests.length
+  const writes = () => s.requests.slice(start).filter(request => request.init?.method === 'POST').map(request => request.path)
+  expect((await clinmeshUiAgentBridge.act({ steps: [{ ref: '修改后重签', action: 'press' }] })).result.ok).toBe(false)
+  expect(writes()).toEqual([])
+  expect(s.readChangeset()?.groups.map(group => group.status)).toEqual(['committed'])
   await user.click(screen.getByRole('button', { name: '修改后重签' }))
   const quantity = await screen.findByRole('spinbutton', { name: '每次数量' })
+  expect(writes()).toEqual(['/api/his/v1/clinical-changesets/actions/edit'])
+  expect(s.readChangeset()?.groups.map(group => group.status)).toEqual(['committed', 'draft'])
   await user.clear(quantity); await user.type(quantity, '2'); await user.tab()
   await waitFor(() => expect(s.readChangeset()?.groups.find(group => group.status === 'draft')?.payload.doseQuantity).toBe(2))
   await user.click(screen.getByRole('button', { name: '修改后重签' }))
@@ -323,6 +331,9 @@ it('住院按患者读取待批准操作，无临床待签批内容时只显示�
   await user.click(await screen.findByRole('button', { name: '待批准 1' }))
   expect(screen.getByText('复查术后待办')).toBeDefined()
   expect(screen.getByRole('button', { name: '批准' })).toBeDefined()
+  const reject = screen.getByRole('button', { name: '拒绝' })
+  expect((await clinmeshUiAgentBridge.act({ steps: [{ ref: '拒绝', action: 'press' }] })).result.ok).toBe(false)
+  expect(reject.getAttribute('data-agent-highlight')).toBe('true')
   expect(screen.queryByRole('button', { name: /^签批 \(/ })).toBeNull()
   const request = s.requests.find(request => request.path.includes('/agent-actions/proposals?'))
   expect(new URL(request!.path, 'http://localhost').searchParams.get('patientId')).toBe(admission.patientId)

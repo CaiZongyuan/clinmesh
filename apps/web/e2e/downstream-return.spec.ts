@@ -7,6 +7,7 @@ import { ClinicalProposalRepository } from '../../server/src/modules/clinical-pr
 import { expect, test } from './fixtures.ts'
 import { signInpatientChangeset, signInpatientFixtureDraft } from './inpatient-changeset.fixture.ts'
 import { currentRoleHeader } from './request-role.ts'
+import { assertAssistantCannotActivate } from './ui-agent.fixture.ts'
 
 test('W3-15 护士退回与新组重签保留历史，离院后迟到退回可从患者入口只读回看', async ({ page, browserApp: server }) => {
   const login = async (name: string, first = false) => {
@@ -53,11 +54,46 @@ test('W3-15 护士退回与新组重签保留历史，离院后迟到退回可�
   await dialog.getByLabel('退回理由').fill('请核对护理数量')
   await dialog.getByRole('button', { name: '确认退回', exact: true }).click()
   await expect(dialog).toHaveCount(0)
+  const proposal = {
+    proposalId: randomUUID(), operationId: 'inpatient.drg.review.todo.act', commandOperation: 'inpatient.drg.review.todo.act',
+    operationSummary: '复查术后待办', ownerModule: 'drg-cn', approvalMode: 'batch', allowedRoles: ['inpatient-doctor'],
+    status: 'pending', subjectKind: 'inpatient', subjectId: admission.id, patientId: patient.id,
+    input: { admissionId: admission.id, todoId: 'todo-1', action: 'recheck' }, expectedVersions: {},
+    proposedByActorId: 'agent-1', delegatedPractitionerRoleId: 'role-doctor', agentGrantId: 'grant-1', delegatingActorId: null,
+    delegatedSessionId: null, rationale: '核对最新资料', decidedByActorId: null, decidedByPractitionerRoleId: null,
+    decidedAt: null, decisionNote: null, executionActorId: null, executionIdempotencyKey: randomUUID(), receipt: null,
+    error: null, createdAt: '2026-08-24T01:00:00Z', updatedAt: '2026-08-24T01:00:00Z',
+  }
+  let pending = [proposal]
+  const rejectPath = `/api/his/v1/agent-actions/proposals/${proposal.proposalId}/actions/reject`
+  await page.route('**/api/his/v1/agent-actions/proposals?*', route => route.fulfill({ json: { items: pending, total: pending.length, limit: 100, offset: 0 } }))
+  await page.route(`**${rejectPath}`, route => {
+    pending = []
+    return route.fulfill({ json: { requestId: 'reject', auditId: 'audit', effects: [], warnings: [], data: { proposal: { ...proposal, status: 'rejected' } } } })
+  })
   await login('inpatient-doctor')
   await page.getByRole('button', { name: /合成退回住院患者/ }).click()
   await expect(page.locator('[data-downstream-returns]')).toContainText('病区护士校对')
   await expect(page.locator('[data-downstream-returns]')).toContainText('请核对护理数量')
+  const writes: string[] = []
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname
+    if (request.method() === 'POST' && /^\/api\/his\/v1\/(agent-actions|clinical-changesets)\//.test(path)) writes.push(path)
+  })
+  const readGroups = async () => readClinicalChangesetResponseSchema.parse(await (await api.get(`/api/his/v1/clinical-changesets?subjectKind=inpatient&subjectId=${admission.id}`)).json()).changeset!.groups
+  await page.getByRole('button', { name: '待批准 1', exact: true }).click()
+  await expect(page.getByText(proposal.operationSummary, { exact: true })).toBeVisible()
+  await assertAssistantCannotActivate(page, '拒绝')
+  await assertAssistantCannotActivate(page, '修改后重签')
+  expect((await readGroups()).filter(group => group.status === 'draft')).toHaveLength(0)
+  expect(writes).toEqual([])
+  expect(pending).toEqual([proposal])
+  await page.getByRole('button', { name: '拒绝', exact: true }).click()
+  await expect(page.getByRole('button', { name: '待批准 1', exact: true })).toHaveCount(0)
+  expect(writes).toEqual([rejectPath])
   await page.getByRole('button', { name: '修改后重签', exact: true }).click()
+  await expect.poll(async () => (await readGroups()).filter(group => group.status === 'draft').length).toBe(1)
+  expect(writes).toEqual([rejectPath, '/api/his/v1/clinical-changesets/actions/edit'])
   await page.getByRole('spinbutton', { name: '每次数量', exact: true }).fill('2')
   await page.getByRole('spinbutton', { name: '每次数量', exact: true }).blur()
   await signInpatientChangeset(page, 1)

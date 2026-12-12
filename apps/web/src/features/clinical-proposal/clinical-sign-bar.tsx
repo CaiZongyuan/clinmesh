@@ -546,6 +546,7 @@ export function ClinicalSignBar({
                     type="button"
                     size="sm"
                     variant="outline"
+                    agentResponsibility
                     disabled={approvalPending}
                     onClick={() => { void handleRejectOne(proposal.proposalId) }}
                   >
