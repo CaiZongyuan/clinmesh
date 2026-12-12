@@ -281,6 +281,27 @@ describe('0150_clinical-changeset migration, CHECK constraints, unique indexes, 
     }
   })
 
+  it('隔离副本拒绝异步回调，延迟任务不能回落到主库，异常后恢复原连接', async () => {
+    const database = openClinMeshDatabase({ databasePath: ':memory:', busyTimeoutMs: 0 })
+    cleanups.push(() => database.close())
+    const main = database.driver
+    main.pragma('user_version = 7')
+    let delayed: Promise<boolean> | undefined
+    expect(() => database.withPreviewSnapshot((): unknown => {
+      delayed = Promise.resolve().then(() => database.driver.open)
+      return delayed
+    })).toThrow(/synchronous/)
+    expect(await delayed).toBe(false)
+    expect(() => database.withPreviewSnapshot(() => {
+      expect(database.driver.pragma('user_version', { simple: true })).toBe(7)
+      database.driver.pragma('user_version = 8')
+      throw new Error('撤销试跑')
+    })).toThrow('撤销试跑')
+    expect(database.driver).toBe(main)
+    expect(main.inTransaction).toBe(false)
+    expect(main.pragma('user_version', { simple: true })).toBe(7)
+  })
+
   it('registers all 3 authoritative tables under clinical-proposal and yields identical canonicalStateHash across fresh, pre-0148 upgrade, and backup/restore paths', async () => {
     const coverage = verifyTableOwnershipCoverage()
     expect(coverage.ok).toBe(true)
@@ -382,10 +403,20 @@ describe('0150_clinical-changeset migration, CHECK constraints, unique indexes, 
     insertSample(freshDb)
     const freshHash = canonicalStateHash(freshDb)
     expect(freshHash).not.toBe(beforeHash)
+    const verifyPreviewCopy = (database: ClinMeshDatabase) => {
+      database.withPreviewSnapshot(() => {
+        expect(canonicalStateHash(database)).toBe(freshHash)
+        database.driver.prepare('UPDATE clinical_changeset SET rev = rev + 1').run()
+        expect(canonicalStateHash(database)).not.toBe(freshHash)
+      })
+      expect(canonicalStateHash(database)).toBe(freshHash)
+    }
+    verifyPreviewCopy(freshDb)
 
     insertSample(upgradeDb)
     const upgradeHash = canonicalStateHash(upgradeDb)
     expect(upgradeHash).toBe(freshHash)
+    verifyPreviewCopy(upgradeDb)
 
     // 3. 备份恢复路径
     const backupFile = join(dir, 'backup.sqlite')
@@ -404,6 +435,7 @@ describe('0150_clinical-changeset migration, CHECK constraints, unique indexes, 
     expect(restoredDb.diagnostics().integrity).toBe('ok')
     expect(restoredDb.driver.pragma('foreign_key_check')).toEqual([])
     expect(canonicalStateHash(restoredDb)).toBe(freshHash)
+    verifyPreviewCopy(restoredDb)
   })
 
   it('enforces every CHECK constraint, unique index (including shared medication slot), deferrable self-FK, and all 7 triggers', () => {

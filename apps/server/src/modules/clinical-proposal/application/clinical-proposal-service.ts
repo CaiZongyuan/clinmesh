@@ -264,9 +264,11 @@ export class ClinicalProposalService implements ClinicalProposalPort {
   readonly #auditQuery: AuditQuery
   readonly #businessClock: BusinessClock
   readonly #commands: CommandExecutor
+  readonly #database: ClinMeshDatabase
   readonly #fhir: FhirRepository
   readonly #now: () => Date
   readonly #previewQueues = new Map<string, Promise<unknown>>()
+  #latestPreview: { changesetId: string; stamp: string } | undefined
   readonly #repository: ClinicalProposalRepository
   readonly #requestContexts: ClinicalRequestContextRepository
   readonly #telemetry: ClinMeshTelemetry | undefined
@@ -278,6 +280,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     this.#auditQuery = new AuditQuery(options.database)
     this.#businessClock = options.businessClock
     this.#commands = options.commands
+    this.#database = options.database
     this.#fhir = options.fhir
     this.#now = options.now ?? (() => new Date())
     this.#repository = new ClinicalProposalRepository(options.database)
@@ -2559,22 +2562,30 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     readonly context: ActorContext
     readonly body: PreviewClinicalChangesetSignInput
   }): Promise<PreviewClinicalChangesetSignResponse> {
+    return this.#runPreview(input, 'publish')
+  }
+
+  async #runPreview(input: {
+    readonly context: ActorContext
+    readonly body: PreviewClinicalChangesetSignInput
+  }, mode: 'publish' | 'replay' | 'replay-degraded'): Promise<PreviewClinicalChangesetSignResponse> {
     const parsed = previewClinicalChangesetSignInputSchema.parse(input.body)
     const subjectKind = assertEnabledSubjectKind(parsed.subjectKind)
     this.#assertSigningDoctorActor(input.context)
-    const subject = this.#resolveAndAuthorizeSubject(input.context, subjectKind, parsed.subjectId, 'write')
 
     return withChangesetTelemetryAsync(
       this.#telemetry,
       {
         stage: 'preview',
-        subjectKind: subject.subjectKind,
+        subjectKind,
         groupCount: parsed.selectedGroupIds.length,
         workspaceId: input.context.workspaceId,
         epoch: input.context.epoch,
       },
       async (recordMeta) => this.#serializeWorkspacePreview(input.context.workspaceId, async () => {
         await this.#testHooks?.onPreviewEnterWorkspaceLock?.(input.context.workspaceId)
+        let stamp = this.#database.mainWriteStamp()
+        const subject = this.#resolveAndAuthorizeSubject(input.context, subjectKind, parsed.subjectId, 'write')
 
         const loaded = this.#loadAndValidateSelectedGroupsForSign(
           input.context,
@@ -2611,7 +2622,6 @@ export class ClinicalProposalService implements ClinicalProposalPort {
             )
           }
         }
-        const payloadDigest = computePreviewPayloadDigest(loaded.changeset.rev, orderedPlans, initialExpectedVersions)
         const preparedByGroupId = await this.#prepareAsyncGroupContexts(
           input.context,
           subject,
@@ -2723,176 +2733,201 @@ export class ClinicalProposalService implements ClinicalProposalPort {
         }
         const internalPlans = orderedPlans.filter(plan => plan.executionBinding === 'internal-command')
 
-        const nowMs = this.#testHooks?.nowMs ?? (() => performance.now())
-        const startMs = nowMs()
-        const checkBudget = () => {
-          const elapsedMs = nowMs() - startMs
-          if (elapsedMs > CHANGESET_PREVIEW_BUDGET_MS) {
-            throw new PreviewBudgetExceededError(elapsedMs)
-          }
-        }
-
-        let degraded = false
         let groupResults: ChangesetSignPreviewGroupResult[]
-
         if (internalPlans.length === 0) {
           groupResults = orderedPlans.map(plan => nonInternalResults.get(plan.group.group_id)!)
         } else {
-          try {
-            const silentOutcome = this.#commands.runSilentPreview(() => {
-              const workingVersions: Record<string, string> = { ...initialExpectedVersions }
-              const internalResultsById = new Map<string, ChangesetSignPreviewGroupResult>()
+          const runGroups = () => {
+            const workingVersions: Record<string, string> = { ...initialExpectedVersions }
+            const internalResultsById = new Map<string, ChangesetSignPreviewGroupResult>()
 
-              for (let index = 0; index < internalPlans.length; index += 1) {
-                const plan = internalPlans[index]!
-                this.#testHooks?.onPreviewGroupStart?.({
-                  changesetId: loaded.changeset.changeset_id,
+            for (let index = 0; index < internalPlans.length; index += 1) {
+              const plan = internalPlans[index]!
+              this.#testHooks?.onPreviewGroupStart?.({
+                changesetId: loaded.changeset.changeset_id,
+                groupId: plan.group.group_id,
+                groupKind: plan.groupKind,
+                index,
+              })
+
+              const unadoptedCount = parseAgentDraftsJson(plan.group.agent_draft_json).length
+              if (!hasAdoptedGroupContent(plan.groupKind, plan.payload)) {
+                internalResultsById.set(plan.group.group_id, {
                   groupId: plan.group.group_id,
                   groupKind: plan.groupKind,
-                  index,
+                  investigationKind: plan.group.investigation_kind,
+                  orderAction: plan.group.order_action,
+                  stepNo: plan.stepNo,
+                  executionBinding: plan.executionBinding,
+                  catalogOperationId: plan.catalogOperationId,
+                  commandOperation: plan.commandOperation,
+                  payloadSha256: plan.payloadSha256,
+                  status: 'blocked',
+                  issues: [{
+                    severity: 'hard-block',
+                    code: CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_NO_ADOPTED_CONTENT,
+                    message: '该组尚无已采纳的医生内容，未采纳的智能体草稿不会参与签批',
+                    overridable: false,
+                    source: 'domain',
+                  }],
+                  unadoptedAgentDraftCount: unadoptedCount,
                 })
-                checkBudget()
-
-                const unadoptedCount = parseAgentDraftsJson(plan.group.agent_draft_json).length
-                if (!hasAdoptedGroupContent(plan.groupKind, plan.payload)) {
-                  internalResultsById.set(plan.group.group_id, {
-                    groupId: plan.group.group_id,
-                    groupKind: plan.groupKind,
-                    investigationKind: plan.group.investigation_kind,
-                    orderAction: plan.group.order_action,
-                    stepNo: plan.stepNo,
-                    executionBinding: plan.executionBinding,
-                    catalogOperationId: plan.catalogOperationId,
-                    commandOperation: plan.commandOperation,
-                    payloadSha256: plan.payloadSha256,
-                    status: 'blocked',
-                    issues: [{
-                      severity: 'hard-block',
-                      code: CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_NO_ADOPTED_CONTENT,
-                      message: '该组尚无已采纳的医生内容，未采纳的智能体草稿不会参与签批',
-                      overridable: false,
-                      source: 'domain',
-                    }],
-                    unadoptedAgentDraftCount: unadoptedCount,
-                  })
-                  continue
-                }
-
-                try {
-                  const execResult = this.#commands.runInTransaction(() => (
-                    this.#executeInternalGroup({
-                      context: input.context,
-                      subject,
-                      outpatientBaseline,
-                      inpatientBaseline,
-                      plan,
-                      expectedVersions: workingVersions,
-                      idempotencyKey: `preview:${loaded.changeset.changeset_id}:g${plan.group.group_id}:r${loaded.changeset.rev}`,
-                      prepared: preparedByGroupId.get(plan.group.group_id),
-                      draftingAgentActorIds: [],
-                      isPreview: true,
-                    })
-                  ))
-                  // 仅在前一组成功时将其产生/更新的资源版本传导给后续组，绝不盲读库中最新版本
-                  Object.assign(workingVersions, execResult.updatedVersions)
-                  const extraIssues: ChangesetSignPreviewIssue[] = []
-                  if (plan.groupKind === 'inpatient-discharge' && unsignedOrderDraftWarningIssue !== undefined) {
-                    extraIssues.push(unsignedOrderDraftWarningIssue)
-                  }
-                  internalResultsById.set(plan.group.group_id, {
-                    groupId: plan.group.group_id,
-                    groupKind: plan.groupKind,
-                    investigationKind: plan.group.investigation_kind,
-                    orderAction: plan.group.order_action,
-                    stepNo: plan.stepNo,
-                    executionBinding: plan.executionBinding,
-                    catalogOperationId: execResult.catalogOperationId,
-                    commandOperation: execResult.commandOperation,
-                    payloadSha256: plan.payloadSha256,
-                    status: extraIssues.length > 0 ? 'warning' : 'ready',
-                    issues: extraIssues,
-                    unadoptedAgentDraftCount: unadoptedCount,
-                  })
-                } catch (error) {
-                  const classified = classifyPreviewExecutionError(error)
-                  if (classified.rethrow) throw error
-                  const issues: ChangesetSignPreviewIssue[] = [...classified.issues]
-                  if (plan.groupKind === 'inpatient-discharge' && unsignedOrderDraftWarningIssue !== undefined) {
-                    issues.push(unsignedOrderDraftWarningIssue)
-                  }
-                  const hasHardBlock = issues.some(issue => issue.severity === 'hard-block')
-                  internalResultsById.set(plan.group.group_id, {
-                    groupId: plan.group.group_id,
-                    groupKind: plan.groupKind,
-                    investigationKind: plan.group.investigation_kind,
-                    orderAction: plan.group.order_action,
-                    stepNo: plan.stepNo,
-                    executionBinding: plan.executionBinding,
-                    catalogOperationId: plan.catalogOperationId,
-                    commandOperation: plan.commandOperation,
-                    payloadSha256: plan.payloadSha256,
-                    status: hasHardBlock ? 'blocked' : 'warning',
-                    issues,
-                    unadoptedAgentDraftCount: unadoptedCount,
-                  })
-                }
-
-                checkBudget()
+                continue
               }
-              return internalResultsById
-            })
-            groupResults = orderedPlans.map(plan => (
-              plan.executionBinding === 'internal-command'
-                ? silentOutcome.result.get(plan.group.group_id)!
-                : nonInternalResults.get(plan.group.group_id)!
-            ))
-          } catch (error) {
-            if (!(error instanceof PreviewBudgetExceededError)) {
-              throw error
+
+              try {
+                const execResult = this.#commands.runInTransaction(() => (
+                  this.#executeInternalGroup({
+                    context: input.context,
+                    subject,
+                    outpatientBaseline,
+                    inpatientBaseline,
+                    plan,
+                    expectedVersions: workingVersions,
+                    idempotencyKey: `preview:${loaded.changeset.changeset_id}:g${plan.group.group_id}:r${loaded.changeset.rev}`,
+                    prepared: preparedByGroupId.get(plan.group.group_id),
+                    draftingAgentActorIds: [],
+                    isPreview: true,
+                  })
+                ))
+                // 仅在前一组成功时将其产生/更新的资源版本传导给后续组，绝不盲读库中最新版本
+                Object.assign(workingVersions, execResult.updatedVersions)
+                const extraIssues: ChangesetSignPreviewIssue[] = []
+                if (plan.groupKind === 'inpatient-discharge' && unsignedOrderDraftWarningIssue !== undefined) {
+                  extraIssues.push(unsignedOrderDraftWarningIssue)
+                }
+                internalResultsById.set(plan.group.group_id, {
+                  groupId: plan.group.group_id,
+                  groupKind: plan.groupKind,
+                  investigationKind: plan.group.investigation_kind,
+                  orderAction: plan.group.order_action,
+                  stepNo: plan.stepNo,
+                  executionBinding: plan.executionBinding,
+                  catalogOperationId: execResult.catalogOperationId,
+                  commandOperation: execResult.commandOperation,
+                  payloadSha256: plan.payloadSha256,
+                  status: extraIssues.length > 0 ? 'warning' : 'ready',
+                  issues: extraIssues,
+                  unadoptedAgentDraftCount: unadoptedCount,
+                })
+              } catch (error) {
+                const classified = classifyPreviewExecutionError(error)
+                if (classified.rethrow) throw error
+                const issues: ChangesetSignPreviewIssue[] = [...classified.issues]
+                if (plan.groupKind === 'inpatient-discharge' && unsignedOrderDraftWarningIssue !== undefined) {
+                  issues.push(unsignedOrderDraftWarningIssue)
+                }
+                const hasHardBlock = issues.some(issue => issue.severity === 'hard-block')
+                internalResultsById.set(plan.group.group_id, {
+                  groupId: plan.group.group_id,
+                  groupKind: plan.groupKind,
+                  investigationKind: plan.group.investigation_kind,
+                  orderAction: plan.group.order_action,
+                  stepNo: plan.stepNo,
+                  executionBinding: plan.executionBinding,
+                  catalogOperationId: plan.catalogOperationId,
+                  commandOperation: plan.commandOperation,
+                  payloadSha256: plan.payloadSha256,
+                  status: hasHardBlock ? 'blocked' : 'warning',
+                  issues,
+                  unadoptedAgentDraftCount: unadoptedCount,
+                })
+              }
+
             }
-            // 单次预演超过 80ms 熔断：静默事务已无条件回滚，退回无写锁静态预检
-            degraded = true
-            groupResults = orderedPlans.map(plan => (
-              plan.executionBinding === 'internal-command'
-                ? buildStaticPreviewForPlan(plan, 'degraded')
-                : nonInternalResults.get(plan.group.group_id)!
-            ))
+            return internalResultsById
           }
+          const silentOutcome = this.#database.withPreviewSnapshot(() => this.#commands.runSilentPreview(runGroups))
+          groupResults = orderedPlans.map(plan => (
+            plan.executionBinding === 'internal-command'
+              ? silentOutcome.result.get(plan.group.group_id)!
+              : nonInternalResults.get(plan.group.group_id)!
+          ))
         }
 
-        const hasAnyHardBlock = groupResults.some(
-          group => group.issues.some(issue => issue.severity === 'hard-block'),
-        )
+        const buildResult = (degraded: boolean) => {
+          const hasAnyHardBlock = groupResults.some(
+            group => group.issues.some(issue => issue.severity === 'hard-block'),
+          )
+          const hasAnyIssue = groupResults.some(group => group.issues.length > 0)
+          const totalUnadoptedDrafts = loaded.allGroups
+            .filter(group => group.status === 'draft')
+            .reduce((sum, group) => sum + parseAgentDraftsJson(group.agent_draft_json).length, 0)
+
+          const result = {
+            changesetId: loaded.changeset.changeset_id,
+            subjectKind: subject.subjectKind,
+            subjectId: subject.subjectId,
+            rev: loaded.changeset.rev,
+            selectedGroupIds: orderedPlans.map(plan => plan.group.group_id),
+            expectedVersions: initialExpectedVersions,
+            canSign: !hasAnyHardBlock,
+            degraded,
+            degradedMessage: degraded ? CHANGESET_PREVIEW_DEGRADED_MESSAGE : null,
+            requiresSummaryConfirmation: orderedPlans.length > 1 || hasAnyIssue || degraded,
+            unadoptedAgentDraftCount: totalUnadoptedDrafts,
+            checkedAt,
+            groups: groupResults,
+          }
+          return previewClinicalChangesetSignResponseSchema.parse({
+            ...result,
+            payloadDigest: computePreviewPayloadDigest(result.rev, orderedPlans, result),
+          })
+        }
+
+        // 从申请主库写锁计至提交前；COMMIT 耗时只能纳入基准，不能事后回滚。
+        const changesetId = loaded.changeset.changeset_id
+        const nowMs = this.#testHooks?.nowMs ?? (() => performance.now())
+        const publish = (preview: PreviewClinicalChangesetSignResponse) => {
+          const previewJson = JSON.stringify(preview)
+          const started = nowMs()
+          this.#latestPreview = this.#commands.runInTransaction(() => {
+            this.#assertPreviewStamp(stamp)
+            if (!this.#repository.saveLastPreview(input.context, {
+              changesetId,
+              expectedRev: loaded.changeset.rev,
+              previewJson,
+              previewAt: checkedAt,
+            })) throw this.#stalePreview()
+            const saved = { changesetId, stamp: this.#database.mainWriteStamp() }
+            const lockMs = nowMs() - started
+            if (lockMs > CHANGESET_PREVIEW_BUDGET_MS && !preview.degraded) {
+              // ROLLBACK 不回退 total_changes()，回滚后仍比较这次写入后的序号。
+              stamp = saved.stamp
+              throw new PreviewBudgetExceededError(lockMs)
+            }
+            return saved
+          })
+        }
+        const buildDegradedResult = () => {
+          groupResults = orderedPlans.map((plan, index) => {
+            const complete = groupResults[index]!
+            if (plan.executionBinding !== 'internal-command') return complete
+            const fallback = buildStaticPreviewForPlan(plan, 'degraded')
+            const issues = [...fallback.issues, ...complete.issues.filter(issue =>
+              !fallback.issues.some(other => isDeepStrictEqual(other, issue)),
+            )]
+            return {
+              ...fallback,
+              issues,
+              status: issues.some(issue => issue.severity === 'hard-block') ? 'blocked' : 'degraded',
+            }
+          })
+          return buildResult(true)
+        }
+        let previewResult = mode === 'replay-degraded' ? buildDegradedResult() : buildResult(false)
+        if (mode === 'publish') {
+          try {
+            publish(previewResult)
+          } catch (error) {
+            if (!(error instanceof PreviewBudgetExceededError)) throw error
+            previewResult = buildDegradedResult()
+            publish(previewResult)
+          }
+        }
+        const { degraded } = previewResult
+        const hasAnyHardBlock = !previewResult.canSign
         const hasAnyIssue = groupResults.some(group => group.issues.length > 0)
-        const totalUnadoptedDrafts = loaded.allGroups
-          .filter(group => group.status === 'draft')
-          .reduce((sum, group) => sum + parseAgentDraftsJson(group.agent_draft_json).length, 0)
-
-        const previewResult = previewClinicalChangesetSignResponseSchema.parse({
-          changesetId: loaded.changeset.changeset_id,
-          subjectKind: subject.subjectKind,
-          subjectId: subject.subjectId,
-          rev: loaded.changeset.rev,
-          selectedGroupIds: orderedPlans.map(plan => plan.group.group_id),
-          payloadDigest,
-          expectedVersions: initialExpectedVersions,
-          canSign: !hasAnyHardBlock,
-          degraded,
-          degradedMessage: degraded ? CHANGESET_PREVIEW_DEGRADED_MESSAGE : null,
-          requiresSummaryConfirmation: orderedPlans.length > 1 || hasAnyIssue || degraded,
-          unadoptedAgentDraftCount: totalUnadoptedDrafts,
-          checkedAt,
-          groups: groupResults,
-        })
-
-        // 仅将最近一次预演结果保存在 clinical_changeset 上供刷新后显示（不新增回执、审计、轨迹或业务记录）
-        this.#repository.saveLastPreview(input.context, {
-          changesetId: loaded.changeset.changeset_id,
-          expectedRev: loaded.changeset.rev,
-          previewJson: JSON.stringify(previewResult),
-          previewAt: checkedAt,
-        })
-
         recordMeta({
           outcome: degraded ? 'degraded' : hasAnyHardBlock ? 'blocked' : hasAnyIssue ? 'warning' : 'ready',
           changesetId: loaded.changeset.changeset_id,
@@ -2903,6 +2938,18 @@ export class ClinicalProposalService implements ClinicalProposalPort {
         return previewResult
       }),
     )
+  }
+
+  #stalePreview(): ClinicalProposalError {
+    return new ClinicalProposalError(
+      CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_PREVIEW_STALE,
+      '预演快照已变化，请重新预演后再签批',
+      409,
+    )
+  }
+
+  #assertPreviewStamp(stamp: string): void {
+    if (stamp !== this.#database.mainWriteStamp()) throw this.#stalePreview()
   }
 
   // ── Operation 7: clinical-changeset.sign ──────────────────────────────
@@ -2927,6 +2974,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     })
     if (replayed !== null) return replayed
 
+    const freezeStamp = this.#database.mainWriteStamp()
     const subject = this.#resolveAndAuthorizeSubject(input.context, subjectKind, parsed.subjectId, 'write')
 
     const practitionerRoleId = input.context.practitionerRoleId!
@@ -2966,7 +3014,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
         : clinicalChangesetSignPreviewResultSchema.parse(JSON.parse(row.last_preview_json))
       const currentDigest = preview === undefined
         ? undefined
-        : computePreviewPayloadDigest(row.rev, orderedPlans, preview.expectedVersions)
+        : computePreviewPayloadDigest(row.rev, orderedPlans, preview)
       if (
         preview === undefined
         || row.rev !== parsed.expectedRev
@@ -3004,18 +3052,8 @@ export class ClinicalProposalService implements ClinicalProposalPort {
       }
     }
 
-    // 药事与生理安全硬性拦截不可通过临床理由放行（预演结果已有非可越权硬拦截时冻结前即拒绝；
-    // 即使内部组预演超时触发熔断降级，外部写端口与结构化指令组的静态预检硬拦截仍须强制执行）
-    const nonInternalGroupIds = new Set(
-      orderedPlans
-        .filter(plan => plan.executionBinding !== 'internal-command')
-        .map(plan => plan.group.group_id),
-    )
     const assertNoHardBlock = (preview: typeof persistedPreview) => {
       for (const previewGroup of preview.groups) {
-        if (preview.degraded && !nonInternalGroupIds.has(previewGroup.groupId)) {
-          continue
-        }
         const hardBlock = previewGroup.issues.find(
           issue => issue.severity === 'hard-block' && !issue.overridable,
         )
@@ -3031,6 +3069,27 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     assertNoHardBlock(persistedPreview)
 
     const initialExpectedVersions = persistedPreview.expectedVersions
+    // 其他就诊写入、重启等使连接级序号失效。只重跑一次，不能覆盖医生看到的预演。
+    const matchesPublishedStamp = (stamp: string) => this.#latestPreview?.changesetId === loaded.changeset.changeset_id
+      && this.#latestPreview.stamp === stamp
+    const equivalentPreview = (preview: typeof persistedPreview) =>
+      isDeepStrictEqual({ ...preview, checkedAt: persistedPreview.checkedAt }, persistedPreview)
+    if (!matchesPublishedStamp(freezeStamp)) {
+      this.#assertExpectedVersionsCurrent(input.context, subject, initialExpectedVersions)
+      const fresh = await this.#runPreview({
+        context: input.context,
+        body: {
+          subjectKind,
+          subjectId: subject.subjectId,
+          expectedRev: parsed.expectedRev,
+          selectedGroupIds: parsed.selectedGroupIds,
+        },
+      }, persistedPreview.degraded ? 'replay-degraded' : 'replay')
+      assertNoHardBlock(fresh)
+      if (!equivalentPreview(fresh)) {
+        throw this.#stalePreview()
+      }
+    }
     const preparedByGroupId = await this.#prepareAsyncGroupContexts(
       input.context,
       subject,
@@ -3113,8 +3172,16 @@ export class ClinicalProposalService implements ClinicalProposalPort {
               { groupId: blockingGroup.group_id, status: blockingGroup.status },
             )
           }
-          assertNoHardBlock(validatedPreview(currentChangeset))
+          const currentPreview = validatedPreview(currentChangeset)
+          assertNoHardBlock(currentPreview)
           this.#assertExpectedVersionsCurrent(input.context, subject, initialExpectedVersions)
+          const currentStamp = this.#database.mainWriteStamp()
+          if (!equivalentPreview(currentPreview)) throw this.#stalePreview()
+          if (currentStamp !== freezeStamp) {
+            if (preparedByGroupId.size > 0 || !matchesPublishedStamp(currentStamp)) throw this.#stalePreview()
+            const currentSubject = this.#resolveAndAuthorizeSubject(input.context, subjectKind, parsed.subjectId, 'write')
+            if (currentSubject.patientId !== subject.patientId) throw this.#stalePreview()
+          }
           const frozeChangeset = this.#repository.freezeChangesetForSign(input.context, {
             changesetId: currentChangeset.changeset_id,
             expectedRev: parsed.expectedRev,
