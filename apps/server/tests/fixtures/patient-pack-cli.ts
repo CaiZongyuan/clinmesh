@@ -1,10 +1,10 @@
 import { expect } from 'vitest'
 import { z } from 'zod'
-import { confirmPatientPackBindingResponseSchema, subjectPackReadResponseSchema } from '@clinmesh/contracts/patient-pack-binding'
+import { confirmPatientPackBindingResponseSchema, exitImpactResponseSchema, subjectPackReadResponseSchema } from '@clinmesh/contracts/patient-pack-binding'
 import { runCli } from '../../../cli/src/cli.ts'
 import { createRuntimeDependencies } from '../../../cli/src/runtime.ts'
 
-async function bindingCli(
+async function enrollmentCli(
   runtime: { app: { fetch(request: Request): Response | Promise<Response> } },
   doctor: { cookie: string; actor: { practitionerRoleId?: string | undefined } },
   input: unknown, args: string[],
@@ -15,18 +15,21 @@ async function bindingCli(
   })
   let output = ''
   let error = ''
-  const exit = await runCli(['doctor', 'patient', 'disease-pack-binding', ...args, '--input', '-'], { stdout: { write: text => { output += text } }, stderr: { write: text => { error += text } } }, { ...dependencies, readStdin: async () => JSON.stringify(input) })
+  const exit = await runCli(['doctor', 'patient', 'disease-pack-binding', ...args], { stdout: { write: text => { output += text } }, stderr: { write: text => { error += text } } }, { ...dependencies, readStdin: async () => JSON.stringify(input) })
   expect(exit, error).toBe(0)
   return JSON.parse(output) as unknown
 }
 
-type Runtime = Parameters<typeof bindingCli>[0]
-type Doctor = Parameters<typeof bindingCli>[1]
-
-export async function confirmEnrollmentCli(runtime: Runtime, doctor: Doctor, input: unknown, key: string) {
-  return z.object({ data: confirmPatientPackBindingResponseSchema }).parse(await bindingCli(runtime, doctor, input, ['confirm', '--idempotency-key', key, '--yes'])).data
+export async function writeEnrollmentCli(runtime: Parameters<typeof enrollmentCli>[0], doctor: Parameters<typeof enrollmentCli>[1], input: unknown, key: string, action: 'confirm' | 'exit') {
+  const output = await enrollmentCli(runtime, doctor, input, [action, '--input', '-', '--idempotency-key', key, '--yes'])
+  return z.object({ data: confirmPatientPackBindingResponseSchema }).parse(output).data
 }
 
-export async function readSubjectCli(runtime: Runtime, doctor: Doctor, input: unknown) {
-  return z.object({ data: subjectPackReadResponseSchema }).parse(await bindingCli(runtime, doctor, input, ['subject', 'get'])).data
+export async function previewExitCli(runtime: Parameters<typeof enrollmentCli>[0], doctor: Parameters<typeof enrollmentCli>[1], patientId: string, packId: string) {
+  const output = await enrollmentCli(runtime, doctor, {}, ['exit-impact', 'get', '--patient-id', patientId, '--pack-id', packId])
+  return z.object({ data: exitImpactResponseSchema }).parse(output).data
+}
+
+export async function readSubjectCli(runtime: Parameters<typeof enrollmentCli>[0], doctor: Parameters<typeof enrollmentCli>[1], input: unknown) {
+  return z.object({ data: subjectPackReadResponseSchema }).parse(await enrollmentCli(runtime, doctor, input, ['subject', 'get', '--input', '-'])).data
 }

@@ -4,7 +4,7 @@ import type { PackBindingPlanImpactPort } from '../src/modules/clinical-evidence
 
 const scope = { workspaceId: 'synthetic-workspace', epoch: 'synthetic-epoch' }
 const query = { patientId: 'synthetic-patient', packId: 'coronary-cad' }
-const plan = { planId: 'synthetic-plan', version: '1', packVersion: '1.0.0', responsibility: { subjectKind: 'care-plan' as const, subjectId: 'synthetic-plan', organizationId: 'synthetic-department' } }
+const plan = { planId: 'synthetic-plan', status: 'active' as const, version: '1', packVersion: '1.0.0', responsibility: { subjectKind: 'care-plan' as const, subjectId: 'synthetic-plan', organizationId: 'synthetic-department' } }
 it('计划端口缺失或查询不可用不等于无计划；显式未安装与完整空集合均带可核验且隔离范围的指纹', () => {
   expect(readPackBindingPlanImpact(undefined, scope, query)).toEqual({ status: 'unavailable', reason: '计划影响端口未接入' })
   const unavailable: PackBindingPlanImpactPort = { listCompletePlans: () => ({ status: 'unavailable', reason: '上游查询失败' }), assertPlanWrite: () => undefined }
