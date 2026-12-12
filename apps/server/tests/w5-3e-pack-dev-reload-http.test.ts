@@ -77,10 +77,16 @@ async function open(extra: Partial<CreateClinMeshRuntimeOptions> = {}, worldMode
   return { root, directory, runtime, cookie, actor, post, reload, list, declarations: runtime.moduleHost.ports.resolve(DISEASE_PACK_DECLARATION_READ_PORT) }
 }
 
-it('并发同键重载只发布胜出回执对应的版本与算子锁', async () => {
+it.each([
+  ['独立版本', () => candidate('2.0.0', { operatorId: 'next-double' })],
+  ['同版本内容变化', () => candidate('1.0.0', {}, { titleZh: '先读取但未提交的快照' })],
+  ['跨版本算子锁变化', () => candidate('2.0.0', {
+    source: 'function evaluate(){return JSON.stringify({kind:"quantity",unit:"mmol/L",value:5.2})}',
+  })],
+] as const)('并发同键重载只发布胜出回执对应的版本与算子锁：%s', async (_, pendingSnapshot) => {
   const w = await open()
   const winner = candidate()
-  save(w.directory, candidate('2.0.0', { operatorId: 'next-double' }))
+  save(w.directory, pendingSnapshot())
   let notifyExamDone!: () => void
   let releaseExam!: () => void
   const examDone = new Promise<void>(resolve => { notifyExamDone = resolve })
@@ -104,7 +110,7 @@ it('并发同键重载只发布胜出回执对应的版本与算子锁', async (
   const replay = await pending
   barrier.mockRestore()
   expect(committed.status).toBe(200)
-  expect(replay.status).toBe(200)
+  expect(replay.status, replay.ok ? undefined : await replay.clone().text()).toBe(200)
   const receipt = adminDiseasePackInstallResponseSchema.parse(await committed.json())
   expect(receipt.version.contentHash).toBe(winner.contentHash)
   expect(adminDiseasePackInstallResponseSchema.parse(await replay.json())).toEqual(receipt)

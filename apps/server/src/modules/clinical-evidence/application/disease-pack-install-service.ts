@@ -172,7 +172,8 @@ export class DiseasePackInstallService {
       })
       const version = await this.#prepareVersion({ workspaceId: context.workspaceId, actorId: context.actorId }, artifact, trustLevel)
       authorize()
-      this.options.registry.assertLoadedIdentityAndLocks(version)
+      // 同键重载可读到不同快照，先由 execute 重放胜出回执，只有新登记才复检注册表。
+      if (operation === 'admin.disease-packs.install') this.options.registry.assertLoadedIdentityAndLocks(version)
       this.#store.publish(bytes, artifact)
       return this.options.commands.execute({ ...invocation, authorize }, transaction => {
         this.options.registry.assertLoadedIdentityAndLocks(version)
