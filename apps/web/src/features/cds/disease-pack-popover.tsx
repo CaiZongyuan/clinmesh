@@ -347,7 +347,7 @@ function SubjectPackPopover({ asOf, canWrite: writable, chipClassName, locale, p
           </div>}
         </section>
       })}
-      {canWrite && target.kind === 'outpatient' && patientId ? <PatientPackManagement patientId={patientId} scope={scope} packs={packs.data?.packs ?? []} zh={zh} /> : null}
+      {canWrite && target.kind === 'outpatient' && patientId ? <PatientPackManagement caseId={target.caseId} patientId={patientId} scope={scope} packs={packs.data?.packs ?? []} zh={zh} /> : null}
       {asOf === undefined ? null : <div className="flex items-center justify-end">
         <Button onClick={() => setRelook(!relook)} size="sm" type="button" variant="ghost">{relook ? t('回到当时', 'Back to the visit') : t('用最新知识重看', 'Re-read with latest knowledge')}</Button>
       </div>}

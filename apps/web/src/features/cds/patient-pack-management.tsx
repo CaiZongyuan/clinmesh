@@ -5,10 +5,12 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { ApiClientError, exitPatientPack, getPackExitImpact, getPatientPacks, newIdempotencyKey } from '../../shell/api-client.ts'
 
-type Context = { patientId: string; scope: unknown; zh: boolean }
+import { invalidateDiseasePackQueries } from './disease-pack-queries.ts'
+
+type Context = { caseId: string; patientId: string; scope: unknown; zh: boolean }
 const enrollmentKey = (scope: unknown, patientId: string) => ['patient-pack-management', scope, patientId] as const
 
-export function PatientPackManagement({ patientId, scope, packs, zh }: Context & { packs: DiseasePackRuntimeEntry[] }) {
+export function PatientPackManagement({ caseId, patientId, scope, packs, zh }: Context & { packs: DiseasePackRuntimeEntry[] }) {
   const enrollments = useQuery({ queryKey: enrollmentKey(scope, patientId), queryFn: ({ signal }) => getPatientPacks(patientId, signal), retry: false })
   const [selected, select] = useState<string>()
   if (enrollments.isError) return <p role="alert">{zh ? '无法读取长期管理记录' : 'Could not load enrollments'}</p>
@@ -22,12 +24,12 @@ export function PatientPackManagement({ patientId, scope, packs, zh }: Context &
         {item.status === 'active' && !selected ? <Button type="button" size="sm" variant="link" onClick={() => select(item.packId)}>{zh ? '退出长期管理' : 'End enrollment'}</Button> : null}
       </div>
       {item.status === 'exited' ? <span className="text-muted-foreground">{item.exitReason}</span> : selected === item.packId ?
-        <ExitReview patientId={patientId} scope={scope} zh={zh} packId={item.packId} close={() => select(undefined)} /> : null}
+        <ExitReview caseId={caseId} patientId={patientId} scope={scope} zh={zh} packId={item.packId} close={() => select(undefined)} /> : null}
     </section>
   })
 }
 
-function ExitReview({ patientId, scope, zh, packId, close }: Context & { packId: string; close: () => void }) {
+function ExitReview({ caseId, patientId, scope, zh, packId, close }: Context & { packId: string; close: () => void }) {
   const client = useQueryClient()
   const [reason, setReason] = useState('')
   const [key] = useState(newIdempotencyKey)
@@ -45,7 +47,10 @@ function ExitReview({ patientId, scope, zh, packId, close }: Context & { packId:
     retry: false,
     onSuccess: async () => {
       close()
-      await client.invalidateQueries({ queryKey, exact: true })
+      await Promise.all([
+        invalidateDiseasePackQueries(client, scope, { kind: 'outpatient', caseId }),
+        client.invalidateQueries({ queryKey, exact: true }),
+      ])
     },
   })
   const rejected = exit.error instanceof ApiClientError && exit.error.status >= 400 && exit.error.status < 500

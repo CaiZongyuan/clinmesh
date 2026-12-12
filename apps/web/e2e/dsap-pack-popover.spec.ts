@@ -6,7 +6,9 @@ import { expect, openDsapScenario, readDsapPacksAndPrompts, selectDsapPatient, t
 
 test.describe.configure({ timeout: 180_000 })
 
-test('门诊退出长期管理：先看影响再本人确认，不改变本次采用', async ({ page, dsapApp }) => {
+for (const adopted of [true, false]) test(adopted
+  ? '门诊退出长期管理：先看影响再本人确认，不改变本次采用'
+  : '门诊退出长期管理：未明确采用时移除本次自动命中及提示', async ({ page, dsapApp }) => {
   const visit = dsapApp.scenarios.cases.epigastricDiabetesRuleOut
   const { runtime, origin } = dsapApp
   await openDsapScenario(page, dsapApp, visit)
@@ -24,11 +26,28 @@ test('门诊退出长期管理：先看影响再本人确认，不改变本次�
       reason: '医生确认入组', evidence: [{ kind: 'clinician-assessment', note: '核对合成病史' }] } },
   })
   expect(enrolled.status(), await enrolled.text()).toBe(200)
-  const choices = async () => (await readDsapPacksAndPrompts(page, dsapApp, visit)).packs.packs.map(pack => [pack.packId, pack.activationStatus, pack.manualOverride, pack.manualOverrideVersion])
-  const before = await choices()
+  const read = () => readDsapPacksAndPrompts(page, dsapApp, visit)
+  const choices = ({ packs }: Awaited<ReturnType<typeof read>>) => packs.packs.map(pack =>
+    [pack.packId, pack.activationStatus, pack.manualOverride, pack.manualOverrideVersion, pack.bindingStatus, pack.version])
+  const initial = await read()
+  const coronary = initial.packs.packs.find(pack => pack.packId === 'coronary-cad')!
+  expect(coronary).toMatchObject({ activationStatus: 'active', manualOverride: null, manualOverrideVersion: 0 })
+  expect(coronary.bindingStatus).toBeUndefined()
   await page.getByRole('button', { name: '专病包 2' }).click()
   const dialog = page.getByRole('dialog', { name: '专病包' })
   await expect(dialog.getByRole('button', { name: '本次停用' }).first()).toBeVisible()
+  const block = dialog.getByRole('region', { name: coronary.titleZh })
+  await expect(block.getByRole('button', { name: '本次停用' })).toBeVisible()
+  if (adopted) {
+    await block.getByRole('button', { name: '本次停用' }).click()
+    await block.getByRole('button', { name: '确认关闭' }).click()
+    await block.getByRole('button', { name: '恢复自动' }).click()
+    await block.getByRole('button', { name: '本次采用' }).click()
+    await expect(block.getByRole('button', { name: '恢复自动' })).toBeVisible()
+    await expect(page.getByRole('button', { name: '专病包 2' })).toBeVisible()
+  }
+  const before = choices(await read())
+  if (adopted) expect(before).toContainEqual(['coronary-cad', 'active', 'enabled', 3, 'adopted', coronary.version])
   await dialog.getByRole('button', { name: '退出长期管理' }).click()
   await expect(dialog.getByText('无受影响计划')).toBeVisible()
   const confirm = dialog.getByRole('button', { name: '本人确认退出' })
@@ -40,7 +59,17 @@ test('门诊退出长期管理：先看影响再本人确认，不改变本次�
   expect((await response).status()).toBe(200)
   await expect(dialog.getByText(/已退出长期管理/)).toBeVisible()
   await expect(dialog.getByText('合成转诊交接')).toBeVisible()
-  expect(await choices()).toEqual(before)
+  const after = await read()
+  if (adopted) {
+    expect(choices(after)).toEqual(before)
+    await expect(block.getByRole('button', { name: '本次停用' })).toBeVisible()
+    await expect(page.getByRole('button', { name: '专病包 2' })).toBeVisible()
+  } else {
+    expect(choices(after)).toEqual(before.filter(([id]) => id !== 'coronary-cad'))
+    expect(after.prompts.cards.filter(card => card.packId === 'coronary-cad')).toEqual([])
+    await expect(block).toHaveCount(0)
+    await expect(page.getByRole('button', { name: '专病包 1' })).toBeVisible()
+  }
 })
 
 for (const width of [1280, 390]) test(`血脂比较与来源展开：${width}px 真实弹层保留数值、时间和版本且不跨包重复`, async ({ page, dsapApp }) => {

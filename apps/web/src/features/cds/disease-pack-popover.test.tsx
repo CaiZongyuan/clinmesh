@@ -2,6 +2,7 @@
 import type { DiseasePackRuntimeEntry } from '@clinmesh/contracts/disease-pack'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { diseasePackKeys } from './disease-pack-queries.ts'
+import { doctorClinicalScoresKey } from './clinical-score-query-keys.ts'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -46,15 +47,26 @@ function setup(options: {
 }) {
   const calls: Call[] = []
   let packs = options.packs
+  let exited = false
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     const method = init?.method ?? 'GET'
     calls.push({ body: init?.body ? JSON.parse(String(init.body)) : undefined, headers: init?.headers as Record<string, string>, method, url })
-    if (options.enrollment && url.endsWith('/disease-pack-bindings')) return Response.json({ patientId: 'patient', items: [{
-      bindingId: 'binding', bindingKind: 'enrollment', patientId: 'patient', packId: 'pack-a', subjectKind: null, subjectId: null, packVersion: null,
-      status: 'active', sourceKind: 'clinician-confirm', decisionChoices: {}, revision: 1, activatedAt: asOf.replace('+08:00', 'Z'), activatedByActorId: 'doctor',
-      exitedAt: null, exitedByActorId: null, exitReason: null, createdByActorId: 'doctor', updatedByActorId: 'doctor', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
-      evidence: [{ kind: 'clinician-confirm', practitionerRoleId: 'role', responsibility: { kind: 'patient', id: 'patient' }, reason: '入组', basis: [{ kind: 'clinician-assessment', note: '判断' }] }],
-    }] })
+    if (options.enrollment && (url.endsWith('/disease-pack-bindings') || url.endsWith('/exit'))) {
+      if (method === 'POST') {
+        exited = true
+        packs = packs.filter(pack => pack.packId !== 'pack-a' || pack.bindingStatus === 'adopted')
+      }
+      const binding = {
+        bindingId: 'binding', bindingKind: 'enrollment', patientId: 'patient', packId: 'pack-a', subjectKind: null, subjectId: null, packVersion: null,
+        status: 'active', sourceKind: 'clinician-confirm', decisionChoices: {}, revision: 1, activatedAt: asOf.replace('+08:00', 'Z'), activatedByActorId: 'doctor',
+        exitedAt: null, exitedByActorId: null, exitReason: null, createdByActorId: 'doctor', updatedByActorId: 'doctor', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
+        evidence: [{ kind: 'clinician-confirm', practitionerRoleId: 'role', responsibility: { kind: 'patient', id: 'patient' }, reason: '入组', basis: [{ kind: 'clinician-assessment', note: '判断' }] }],
+        ...(exited ? { status: 'exited', revision: 2, exitedAt: '2026-11-28T02:00:00Z', exitedByActorId: 'doctor', exitReason: '患者转诊' } : {}),
+      }
+      return Response.json(method === 'POST'
+        ? { auditId: 'a', data: { binding }, effects: [], requestId: 'r', warnings: [] }
+        : { patientId: 'patient', items: [binding] })
+    }
     if (options.enrollment && url.endsWith('/exit-impact')) return Response.json({ patientId: 'patient', packId: 'pack-a', revision: 1, fingerprint: 'f'.repeat(64), status: 'complete',
       plans: ['甲', '乙'].map(planId => ({ planId, version: '2', status: 'active', packVersion: 'v1', responsibility: { subjectKind: 'care-plan', subjectId: planId, organizationId: '心内科' } })) })
     if (method === 'POST') {
@@ -106,6 +118,30 @@ function mount(props: Partial<React.ComponentProps<typeof DiseasePackPopover>> =
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 describe('DiseasePackPopover', () => {
+  it.each([false, true])('退出后刷新本次专病、提示和评分，保留明确采用（已采用 %s）', async adopted => {
+    const calls = setup({ enrollment: true, packs: [entry('pack-a', '冠心病', adopted ? { bindingStatus: 'adopted', manualOverride: 'enabled', manualOverrideVersion: 1 } : {})] })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    const scores = doctorClinicalScoresKey(scope, outpatient.caseId)
+    const other = doctorClinicalScoresKey(scope, 'case-2')
+    client.setQueryData(scores, [])
+    client.setQueryData(other, [])
+    render(<QueryClientProvider client={client}><DiseasePackPopover patientId="patient" canWrite locale="zh-CN" scope={scope} target={outpatient} /></QueryClientProvider>)
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: '专病包 1' }))
+    const block = () => screen.queryByRole('region', { name: '冠心病' })
+    expect(block()).toBeTruthy()
+    await user.click(await screen.findByRole('button', { name: '退出长期管理' }))
+    await user.type(await screen.findByLabelText('退出理由'), '患者转诊')
+    calls.length = 0
+    await user.click(screen.getByRole('button', { name: '本人确认退出' }))
+    await screen.findByText('患者转诊')
+    expect(calls.some(call => call.url.endsWith('/disease-packs'))).toBe(true)
+    expect(calls.some(call => call.url.includes('/clinical-prompts'))).toBe(true)
+    expect(client.getQueryState(scores)?.isInvalidated).toBe(true)
+    expect(client.getQueryState(other)?.isInvalidated).toBe(false)
+    await waitFor(() => expect(Boolean(block())).toBe(adopted))
+  })
+
   it('助手只能定位已可用的本人确认退出按钮，不能代点发送写请求', async () => {
     const calls = setup({ packs: [entry('pack-a', '冠心病')], enrollment: true })
     mount({ patientId: 'patient' })
