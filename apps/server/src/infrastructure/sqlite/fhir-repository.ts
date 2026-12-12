@@ -64,6 +64,7 @@ export const FHIR_RESOURCE_OWNER_MODULES: Readonly<Record<string, readonly Opera
   Provenance: ['outpatient', 'inpatient', 'diagnostics', 'cds', 'clinical-evidence', 'pharmacy', 'billing'],
   InventoryItem: ['pharmacy'],
   AuditEvent: ['kernel'],
+  Consent: ['identity'],
   ImagingStudy: ['diagnostics'],
 })
 
@@ -418,6 +419,10 @@ function buildFhirResourceAccessPredicate(
       encounterRefExpr,
       `json_extract(${json}, '$.subject.reference')`,
     )
+  }
+
+  if (resourceType === 'Consent') {
+    return buildPatientRefPredicate(`json_extract(${json}, '$.subject.reference')`)
   }
 
   if (resourceType === 'AllergyIntolerance') {

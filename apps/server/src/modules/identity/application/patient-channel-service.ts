@@ -1,14 +1,19 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { patientSessionSchema, type PatientChannelScope } from '@clinmesh/contracts/patient-channel'
+import { channelConsentSchema, patientSessionSchema, type PatientChannelScope } from '@clinmesh/contracts/patient-channel'
 import { PatientChannelRepository, type StoredSession } from '../infra/patient-channel-repository.ts'
 import { issueEntryDataSchema } from '@clinmesh/contracts/patient-channel-issue'
-import { resolveActorKind, type ActorContext, type UnitOfWork } from '../../../kernel/index.ts'
+import { resolveActorKind, type ActorContext, type SyncTransactionResult, type UnitOfWork } from '../../../kernel/index.ts'
+import { withChannelScope } from '../domain/system-principals.ts'
 import { IdentityError } from '../domain/accounts.ts'
-import type { PatientChannelBinding, PatientChannelPort, PatientChannelResolver, PatientChannelTarget } from '../ports.ts'
+import type { ChannelPatient, ChannelConsentChange, IdentityPort, PatientChannelBinding, PatientChannelPort, PatientChannelResolver, PatientChannelSession, PatientChannelTarget } from '../ports.ts'
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 const credential = () => randomBytes(32).toString('base64url')
+
+function isDeceased(patient: Record<string, unknown>) {
+  return patient.deceasedBoolean === true || Boolean(patient.deceasedDateTime)
+}
 
 function invalid(): never {
   throw new IdentityError('PATIENT_CHANNEL_ENTRY_INVALID', '患者入口无效或已过期')
@@ -29,7 +34,7 @@ export class PatientChannelService implements PatientChannelPort {
   readonly #rates = new Map<string, number>()
   #minute = 0
 
-  constructor(private readonly unit: UnitOfWork) {
+  constructor(private readonly unit: UnitOfWork, private readonly identity: IdentityPort) {
     this.#repository = new PatientChannelRepository(unit.database)
   }
 
@@ -64,8 +69,9 @@ export class PatientChannelService implements PatientChannelPort {
     const at = this.unit.businessClock.tryNow(context)
     const object = this.#resolvers.get(scopeKind)?.(target, issuer)
     if (!at || !object || (issuer && !object.canIssue)) return
+    if (this.#repository.consent({ workspaceId, epoch, patientId: object.patientId }).status === 'death-closed') return
     const patient = this.unit.fhir.forModule('identity').tryRead(context, 'Patient', object.patientId)
-    if (!patient || patient.active === false || patient.deceasedBoolean === true || patient.deceasedDateTime) return
+    if (!patient || patient.active === false || isDeceased(patient)) return
     const now = new Date(at).toISOString()
     if (scopeKind === 'previsit' && !object.visitDate) return
     const expiresAt = scopeKind === 'previsit'
@@ -124,6 +130,117 @@ export class PatientChannelService implements PatientChannelPort {
 
   revokePatient(target: Pick<PatientChannelBinding, 'workspaceId' | 'epoch' | 'patientId'>) {
     this.#repository.revoke(target, this.unit.businessClock.now(target))
+  }
+
+  withPrevisitIntake<T>(cookie: string, expected: PatientChannelSession, execute: (actor: ActorContext) => SyncTransactionResult<T>): T {
+    return this.unit.runInTransaction<T>(() => {
+      const session = this.authenticate(cookie, expected, 'write')
+      if (session.scopeKind !== 'previsit' || session.sessionId !== expected.sessionId) denied()
+      const { workspaceId, epoch, patientId, sessionId } = session
+      const scenarioRunId = this.unit.workspaces.getActiveScenarioRunId(workspaceId, epoch) ?? denied()
+      const context = { workspaceId, epoch, scenarioRunId }
+      const operation = 'outpatient.case.direct-intake'
+      return withChannelScope(context, operation, { patientId, requestId: sessionId }, systemScope =>
+        execute(this.identity.resolveSystemActor({
+          ...context, actorId: 'actor-previsit-intake-system', operation, resource: 'outpatient-case', systemScope,
+        })))
+    })
+  }
+
+  optOut(cookie: string) {
+    return this.unit.runInTransaction(() => {
+      const session = this.authenticate(cookie, undefined, 'write')
+      return this.#change(session, { status: 'opted-out', sessionId: session.sessionId })
+    })
+  }
+
+  changeConsent(patient: ChannelPatient, change: ChannelConsentChange) {
+    const expectedVersion = z.int().nonnegative()
+    const input = z.discriminatedUnion('status', [
+      z.strictObject({ status: z.literal('consented'), basis: z.string().trim().min(1).max(256), expectedVersion }),
+      z.strictObject({ status: z.literal('pending'), expectedVersion }),
+    ]).parse(change)
+    this.unit.runInTransaction(() => this.#change(patient, input))
+  }
+
+  closeForDeath(patient: ChannelPatient) {
+    this.unit.runInTransaction(() => this.#change(patient, { status: 'death-closed' }))
+  }
+
+  #patient({ workspaceId, epoch, patientId }: ChannelPatient) {
+    if (this.unit.workspaces.getWorkspaceState(workspaceId)?.activeEpoch !== epoch) denied()
+    return this.unit.fhir.forModule('identity').tryRead({ workspaceId, epoch }, 'Patient', patientId) ?? denied()
+  }
+
+  consentState(patient: ChannelPatient) {
+    this.#patient(patient)
+    const { status, version } = this.#repository.consent(patient)
+    return { status, version }
+  }
+
+  assertAutomaticOutbound(patient: ChannelPatient) {
+    const { status, basis } = this.#repository.consent(patient)
+    if (status === 'opted-out') throw new IdentityError('PATIENT_CHANNEL_OPTED_OUT', '患者已全渠道退订')
+    const resource = this.#patient(patient)
+    if (status === 'death-closed' || isDeceased(resource)) {
+      throw new IdentityError('PATIENT_CHANNEL_DEATH_CLOSED', '患者通道已关闭')
+    }
+    if (status !== 'consented' || !basis || resource.active === false) {
+      throw new IdentityError('PATIENT_CHANNEL_CONSENT_REQUIRED', '缺少有效通道授权')
+    }
+  }
+
+  #change(patient: ChannelPatient, change: ChannelConsentChange | { status: 'opted-out'; sessionId: string } | { status: 'death-closed' }) {
+    const { workspaceId, epoch, patientId } = patient
+    const resource = this.#patient(patient)
+    const current = this.#repository.consent(patient)
+    const { status } = change
+    if (status !== 'death-closed' && (current.status === 'death-closed' || isDeceased(resource))) {
+      throw new IdentityError('PATIENT_CHANNEL_DEATH_CLOSED', '患者通道已关闭')
+    }
+    if ('expectedVersion' in change && change.expectedVersion !== current.version) {
+      throw new IdentityError('PATIENT_CHANNEL_CONSENT_CONFLICT', '患者授权状态已变化')
+    }
+    const basis = status === 'consented' ? change.basis : current.basis
+    const data = channelConsentSchema.parse({ status })
+    if (current.status === status && current.basis === basis) return data
+    const operation = status === 'opted-out' ? 'identity.patient-channel.opt-out'
+      : status === 'death-closed' ? 'identity.patient-channel.close-for-death' : 'identity.patient-channel.change-consent'
+    const requestId = status === 'opted-out' ? change.sessionId : hash(JSON.stringify([patientId, current.version, operation]))
+    const scenarioRunId = this.unit.workspaces.getActiveScenarioRunId(workspaceId, epoch) ?? denied()
+    const context = { workspaceId, epoch, scenarioRunId }
+    return withChannelScope(context, operation, { patientId, requestId }, systemScope => {
+      const actor = this.identity.resolveSystemActor({
+        ...context, actorId: 'system:patient-channel', operation, resource: 'patient-channel-consent', systemScope,
+      })
+      return this.unit.commands.execute({
+        context: actor, operation, idempotencyKey: hash(JSON.stringify([requestId, current.version])),
+        input: { patientId, change }, expectedVersions: {}, dataSchema: z.strictObject(channelConsentSchema.shape),
+      }, () => {
+        const now = this.unit.businessClock.now(actor)
+        this.#repository.saveConsent(patient, status, basis, now)
+        const fhir = this.unit.fhir.forModule('identity')
+        const projection = {
+          resourceType: 'Consent' as const, id: patientId,
+          status: status === 'consented' ? 'active' : status === 'pending' ? 'draft' : 'inactive',
+          decision: status === 'consented' ? 'permit' : 'deny',
+          category: [{ text: '患者通道自动外发' }],
+          subject: { reference: `Patient/${patientId}` },
+          extension: [{ url: 'https://caizongyuan.github.io/clinmesh/fhir/StructureDefinition/channel-consent-status', valueCode: status }],
+          ...(basis && { sourceReference: [{ identifier: { value: basis } }] }),
+        }
+        if (current.version) fhir.updateProjection(actor, projection, String(current.version))
+        else fhir.createProjection(actor, projection)
+        if (status === 'death-closed') this.revokePatient(patient)
+        return { data, effects: [{ kind: current.version ? 'updated' : 'created',
+          reference: `Consent/${patientId}`, versionId: String(current.version + 1) }] }
+      }).data
+    })
+  }
+
+  consent(cookie: string) {
+    const { status } = this.#repository.consent(this.authenticate(cookie))
+    return channelConsentSchema.parse({ status })
   }
 
   verify(cookie: string, birthDate: string, source: string) {
