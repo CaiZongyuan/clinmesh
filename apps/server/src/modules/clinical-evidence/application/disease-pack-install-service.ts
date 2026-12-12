@@ -23,7 +23,7 @@ import { DiseasePackVersionRepository } from '../infra/disease-pack-version-repo
 import { DiseasePackRuntimeError } from '../domain/errors.ts'
 import type { DiseasePackExamService } from './disease-pack-exam-service.ts'
 import { isServerDevelopmentMode } from '../../../kernel/deployment-policy.ts'
-import { diseasePackDevDirectoriesSchema, readDiseasePackDevSnapshot, type DiseasePackDevDirectories } from '../infra/disease-pack-dev-directory.ts'
+import { pinDiseasePackDevDirectories, readDiseasePackDevSnapshot, type DiseasePackDevDirectories } from '../infra/disease-pack-dev-directory.ts'
 import type { DiseasePackRegistry } from './disease-pack-runtime-service.ts'
 
 type LegacyActivation = z.infer<typeof legacyActivationSchema>
@@ -45,7 +45,7 @@ export class DiseasePackInstallService {
   readonly #store: DiseasePackArtifactStore
   readonly #workspaces: WorkspaceRepository
   readonly #legacy: LegacyPackActivationRepository
-  readonly #devDirectories: DiseasePackDevDirectories | undefined
+  readonly #devDirectories: ReturnType<typeof pinDiseasePackDevDirectories> | undefined
   constructor(readonly options: {
     database: ClinMeshDatabase
     commands: CommandExecutor
@@ -60,12 +60,14 @@ export class DiseasePackInstallService {
     validateDepartment?: ((context: ActorContext, departmentCode: string) => boolean) | undefined
     now?: (() => Date) | undefined
   }) {
-    this.#devDirectories = options.devReload?.directories === undefined ? undefined : diseasePackDevDirectoriesSchema.parse(options.devReload.directories)
     this.#enablements = new DiseasePackEnablementRepository(options.database)
     this.#versions = new DiseasePackVersionRepository(options.database)
     this.#store = new DiseasePackArtifactStore(options.artifactRoot)
     this.#workspaces = new WorkspaceRepository(options.database)
     this.#legacy = new LegacyPackActivationRepository(options.database)
+    if (options.devReload?.directories !== undefined && this.#isDevelopmentSandbox()) {
+      this.#devDirectories = pinDiseasePackDevDirectories(options.devReload.directories)
+    }
   }
 
   list(context: ActorContext, rawQuery: unknown) {
@@ -124,11 +126,15 @@ export class DiseasePackInstallService {
     })
   }
 
-  isDevReloadAllowed(workspaceId: string): boolean {
+  #isDevelopmentSandbox(): boolean {
     return isServerDevelopmentMode() && this.options.devReload?.isDevelopmentMode === true
-      && this.options.devReload.worldMode === 'sandbox' && this.#devDirectories !== undefined
-      && this.#workspaces.getWorkspaceState(workspaceId)?.worldMode === 'sandbox'
+      && this.options.devReload.worldMode === 'sandbox'
       && this.#workspaces.listWorkspaceWorldModes().every(workspace => workspace.worldMode === 'sandbox')
+  }
+
+  isDevReloadAllowed(workspaceId: string): boolean {
+    return this.#devDirectories !== undefined && this.#isDevelopmentSandbox()
+      && this.#workspaces.getWorkspaceState(workspaceId)?.worldMode === 'sandbox'
   }
 
   async devReload(context: ActorContext, rawInput: unknown, idempotencyKey: string) {

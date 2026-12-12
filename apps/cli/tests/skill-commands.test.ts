@@ -157,7 +157,9 @@ it('W5-3c：正式安装、版本查询、原回执恢复与管理员 Skill 示�
 })
 
 it('W5-3e：显式开发重载 Skill 示例保持窄输入、人类专属与独立启用', async () => {
-  const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-administrator/SKILL.md'), 'utf8')
+  const document = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-administrator/SKILL.md'), 'utf8')
+  const skill = document.split(/^## sandbox 开发目录显式重载$/m)[1]?.split(/^## /m)[0] ?? ''
+  expect(skill).not.toBe('')
   const lines = commandLines(skill)
   const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
   const operation = getHisOperation('admin.disease-packs.dev-reload')
@@ -173,6 +175,13 @@ it('W5-3e：显式开发重载 Skill 示例保持窄输入、人类专属与独�
   expect(lines).toContain('clinmesh command receipt get --operation-id admin.disease-packs.dev-reload --idempotency-key <reload-key>')
   expect(lines.some(line => line.startsWith('clinmesh admin disease-packs enable '))).toBe(true)
   expect(lines.some(line => line.startsWith('clinmesh admin disease-packs versions list'))).toBe(true)
+  expect(lines.map(example => inspectExample(program, example).operation?.id)).toEqual([
+    operation.id,
+    'command.receipt.get',
+    'admin.disease-packs.versions.list',
+    'admin.disease-packs.enable',
+    'admin.disease-packs.versions.list',
+  ])
   expect(skill).toContain('PACK_DEV_RELOAD_NOT_ALLOWED')
   expect(skill).toContain('CLINMESH_DISEASE_PACK_DEV_DIRECTORIES')
   for (const text of [skill, operation.summary]) {

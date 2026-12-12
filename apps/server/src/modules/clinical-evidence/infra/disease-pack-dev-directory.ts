@@ -34,13 +34,20 @@ function sameMetadata(actual: BigIntStats, expected: BigIntStats): boolean {
   return (['dev', 'ino', 'mode', 'nlink', 'size', 'mtimeNs', 'ctimeNs'] as const).every(key => actual[key] === expected[key])
 }
 
-export function readDiseasePackDevSnapshot(config: DiseasePackDevDirectories, key: string) {
-  if (!Object.hasOwn(config.directories, key)) throw new DiseasePackRuntimeError('PACK_DIR_NOT_ALLOWED', '开发目录逻辑键未登记', 400)
+export function pinDiseasePackDevDirectories(input: DiseasePackDevDirectories) {
+  const config = diseasePackDevDirectoriesSchema.parse(input)
   const root = resolve(config.root)
+  if (!lstatSync(root).isDirectory()) rejected()
+  return { root, rootRealPath: realpathSync(root), directories: config.directories }
+}
+
+export function readDiseasePackDevSnapshot(config: ReturnType<typeof pinDiseasePackDevDirectories>, key: string) {
+  if (!Object.hasOwn(config.directories, key)) throw new DiseasePackRuntimeError('PACK_DIR_NOT_ALLOWED', '开发目录逻辑键未登记', 400)
+  const { root, rootRealPath } = config
   const directory = resolve(root, config.directories[key]!)
   if (!contained(root, directory) || directory === root) throw new DiseasePackRuntimeError('PACK_DIR_NOT_ALLOWED', '开发目录超出登记范围', 400)
   try {
-    const rootRealPath = realpathSync(root)
+    if (realpathSync(root) !== rootRealPath) rejected()
     const assertPath = (path: string) => {
       let current = root
       for (const part of ['', ...relative(root, path).split(sep).filter(Boolean)]) {

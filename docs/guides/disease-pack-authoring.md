@@ -184,7 +184,7 @@ pnpm_config_verify_deps_before_run=error pnpm disease-pack:author exam --input /
 CLINMESH_DISEASE_PACK_DEV_DIRECTORIES='{"root":"/author/reload","directories":{"candidate":"candidate"}}'
 ```
 
-`root` 相对服务启动目录解析，各键映射到根内的规范相对目录；配置不会在启动时读取开发包。客户端仅提交 `directoryKey`，不能提交路径、URL、世界、模式、公钥或信任等级。路径各级及内容禁止链接与范围逃逸。仅库内与运行装配同为 `sandbox`、实际开发模式且已登记目录能力时允许执行；生产构建即使自报开发标志或未设置 `NODE_ENV` 也拒绝，live/生产发现面隐藏重载操作，直接调用在读开发文件前返回 `403 PACK_DEV_RELOAD_NOT_ALLOWED`。
+`root` 相对服务启动目录解析，各键映射到根内的规范相对目录。启动开发服务前先创建根目录；仅在库内与运行装配同为 `sandbox`、实际开发模式且已登记目录能力时，服务启动会固定根目录的真实路径，不读取包文件。每次取新快照前重新解析根，若上级链接等变化使真实路径与启动时不同，读取制品前返回 `422 PACK_ARCHIVE_REJECTED`。根本身及其下各级禁止链接。客户端仅提交 `directoryKey`，不能提交路径、URL、世界、模式、公钥或信任等级。生产构建即使自报开发标志或未设置 `NODE_ENV` 也拒绝，live/生产发现面隐藏重载操作，直接调用在读开发文件前返回 `403 PACK_DEV_RELOAD_NOT_ALLOWED`。
 
 完成一次构建后，将新归档展开到 `/author/reload/candidate`，由管理员本人显式重载，再根据版本查询中的当前范围修订号独立启用：
 

@@ -43,6 +43,7 @@ function save(path: string, artifact: LoadedDiseasePackArtifact) {
 async function open(extra: Partial<CreateClinMeshRuntimeOptions> = {}, worldMode: 'sandbox' | 'live' = 'sandbox') {
   const root = mkdtempSync(join(tmpdir(), 'clinmesh-843-'))
   roots.push(root)
+  mkdirSync(join(root, 'author'))
   const directory = join(root, 'author', 'candidate')
   if (worldMode === 'live') await initializeLiveWorld({ databasePath: join(root, 'main.sqlite'), adminEmail: 'admin@synthetic.example', adminDisplayName: '合成管理员', adminPassword: 'Synthetic-Password-Aa1!' })
   const runtime = await createClinMeshRuntime({
@@ -59,7 +60,14 @@ async function open(extra: Partial<CreateClinMeshRuntimeOptions> = {}, worldMode
   expect(login.status).toBe(200)
   const cookie = login.headers.get('set-cookie')!.split(';')[0]!
   const actor = (await runtime.identity.resolveSessionContext(new Headers({ cookie }))).actor
-  const post = (path: string, body: unknown, key: string) => runtime.app.request(path, { method: 'POST', headers: { cookie, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': key, 'x-clinmesh-practitioner-role': actor.practitionerRoleId! }, body: JSON.stringify(body) })
+  const post = async (path: string, body: unknown, key: string) => {
+    const response = await runtime.app.request(path, { method: 'POST', headers: { cookie, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': key, 'x-clinmesh-practitioner-role': actor.practitionerRoleId! }, body: JSON.stringify(body) })
+    if (response.ok) {
+      const schema = path.endsWith('/dev-reload') ? adminDiseasePackInstallResponseSchema : adminDiseasePackEnablementResponseSchema
+      schema.parse(await response.clone().json())
+    }
+    return response
+  }
   const reload = (key: string, body: unknown = { directoryKey: 'candidate' }) => post('/api/his/v1/admin/disease-packs/dev-reload', body, key)
   const list = async () => {
     const response = await runtime.app.request('/api/his/v1/admin/disease-packs/versions?packId=independent-exam', { headers: { cookie } })
@@ -288,8 +296,33 @@ it('只允许管理员人类、受信 Origin、登记逻辑键与窄输入，不
   const actor = (await w.runtime.identity.resolveSessionContext(new Headers({ cookie }))).actor
   await denied(await w.runtime.app.request('/api/his/v1/admin/disease-packs/dev-reload', { method: 'POST', headers: { cookie, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': 'not-admin', 'x-clinmesh-practitioner-role': actor.practitionerRoleId! }, body: JSON.stringify({ directoryKey: 'candidate' }) }), 'ROLE_NOT_ALLOWED', 403)
   const untrustedOrigin = await w.runtime.app.request('/api/his/v1/admin/disease-packs/dev-reload', { method: 'POST', headers: { cookie: w.cookie, origin: 'https://untrusted.example', 'content-type': 'application/json', 'idempotency-key': 'untrusted-origin', 'x-clinmesh-practitioner-role': w.actor.practitionerRoleId! }, body: JSON.stringify({ directoryKey: 'candidate' }) })
-  expect(untrustedOrigin.status).toBe(403)
+  await denied(untrustedOrigin, 'CSRF_REJECTED', 403)
   expect(await w.list()).toEqual([])
+}, 60_000)
+
+it('启动后配置根上级被替换为链接，首次重载在读取制品前拒绝', async () => {
+  const base = mkdtempSync(join(tmpdir(), 'clinmesh-843-parent-'))
+  roots.push(base)
+  const parent = join(base, 'original')
+  const root = join(parent, 'author')
+  const redirected = join(base, 'redirected')
+  mkdirSync(root, { recursive: true })
+  const w = await open({ diseasePackDevDirectories: { root, directories: { candidate: 'candidate' } } })
+  save(join(redirected, 'author', 'candidate'), candidate())
+  fs.renameSync(parent, join(base, 'moved'))
+  symlinkSync(redirected, parent, 'dir')
+  const probes = (['readdirSync', 'openSync', 'readFileSync'] as const).map(name => vi.spyOn(fs, name))
+  syncBuiltinESMExports()
+  const response = await w.reload('redirected-parent')
+  expect(response.status).toBe(422)
+  await denied(response, 'PACK_ARCHIVE_REJECTED', 422)
+  for (const probe of probes) {
+    expect(probe.mock.calls.filter(args => String(args[0]).startsWith(base))).toEqual([])
+    probe.mockRestore()
+  }
+  syncBuiltinESMExports()
+  expect(await w.list()).toEqual([])
+  expect(w.runtime.database.driver.prepare("SELECT count(*) AS count FROM command_receipt WHERE operation='admin.disease-packs.dev-reload'").get()).toEqual({ count: 0 })
 }, 60_000)
 
 it.each(['root', 'parent', 'file'] as const)('拒绝 %s 符号链接逃逸，上一启用版本保持不变', async kind => {
