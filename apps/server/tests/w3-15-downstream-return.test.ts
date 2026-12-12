@@ -127,7 +127,7 @@ it.each(['previous-failed', 'after-freeze', 'startup', 'replacement-failed'] as 
   const current = await s.read(), note = current.groups.find(group => group.groupKind === 'clinical-note')!
   const draft = await s.edit(current.rev, [
     ...(failure === 'previous-failed' ? [{ groupKind: 'clinical-note', operations: Object.entries(note.payload).map(([key, value]) => ({ kind: 'set', fieldPath: `clinicalNote.${key}`, value })) }] : []),
-    { groupKind: 'prescription-sheet', operations: s.rx },
+    { groupKind: 'prescription-sheet', operations: s.rx, returnSource: { changesetId: current.changesetId, groupId: s.prescription.groupId, downstreamStatusSeq: 1 } },
   ])
   const replacement = draft.groups.find(group => group.groupKind === 'prescription-sheet' && group.status === 'draft')!
   const selectedGroupIds = draft.groups.filter(group => group.status === 'draft').map(group => group.groupId)
@@ -216,7 +216,7 @@ it('退回处方重新签批创建新有效处方和新幂等键，并在提交�
   })
   expect(returned.status, await returned.clone().text()).toBe(200)
   const current = await s.read()
-  const edited = await s.edit(current.rev, [{ groupKind: 'prescription-sheet', operations: s.rx }])
+  const edited = await s.edit(current.rev, [{ groupKind: 'prescription-sheet', operations: s.rx, returnSource: { changesetId: current.changesetId, groupId: s.prescription.groupId, downstreamStatusSeq: 1 } }])
   const replacement = edited.groups.find(group => group.status === 'draft')!
   const signed = await s.sign(edited.rev, [replacement.groupId])
   expect(signed.outcome).toBe('committed')

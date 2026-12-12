@@ -167,7 +167,7 @@ describe('W3-13 预设真实装配与临床签批冒烟', () => {
     const read = await runtime.app.request(`/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=${encounter.caseId}`, { headers: doctor.headers })
     const attention = readClinicalChangesetResponseSchema.parse(await read.json()).changeset!
     expect(attention).toMatchObject({ status: 'attention-required', attentionReason: 'downstream-returned' })
-    const edited = await presetSmokeEdit(doctor, encounter.caseId, attention.rev, presetSmokeEdits(medication).filter(edit => edit.groupKind === medication))
+    const edited = await presetSmokeEdit(doctor, encounter.caseId, attention.rev, presetSmokeEdits(medication).filter(edit => edit.groupKind === medication).map(edit => ({ ...edit, returnSource: { changesetId: attention.changesetId, groupId: original.groupId, downstreamStatusSeq: 2 } })))
     const resigned = await presetSmokeSign(doctor, edited)
     expect(resigned.outcome).toBe('committed')
     const replacement = resigned.groups[0]!
