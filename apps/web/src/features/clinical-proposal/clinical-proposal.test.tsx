@@ -22,6 +22,7 @@ import {
   ClinicalSignBar,
   InlineDraftFieldWrapper,
   InlineDraftListRow,
+  ListRowFieldDrafts,
   PhysicalExamMeasurementsDraftList,
   SectionDraftToolbar,
   StructuredDirectiveCard,
@@ -29,6 +30,7 @@ import {
   extractPhysicalExamMeasurementDrafts,
   extractProposalReceiptsFromBlocks,
   filterSafeAgentDrafts,
+  resolveListRowDisplayDrafts,
   isAllowedAgentDraftForMerge,
   resolveScalarFieldDraftState,
   useClinicalChangeset,
@@ -193,6 +195,49 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+it('已签诊断行采纳一个字段后，剩余备注按标量比较、替换和追加', () => {
+  const committedRow = { rowId: 'dx-1', catalogItemId: 'dx-a', role: 'secondary' } as const
+  const fieldPath = 'diagnosis.items[dx-1].note'
+  const draft = makeDraft({
+    kind: 'suggestion', fieldPath, rowId: 'dx-1', value: '建议复诊', stale: true, committedRow,
+  })
+  const group = makeGroup({
+    groupKind: 'diagnosis-set', agentDrafts: [draft], lockedFieldPaths: [fieldPath],
+    payload: { items: [{ ...committedRow, role: 'primary', note: '医生现有备注' }] },
+  })
+  const enqueueEdit = vi.fn()
+  function Probe() {
+    const controller = useClinicalChangeset({ subjectKind: 'outpatient', subjectId: 'case-1', enabled: false })
+    return <ListRowFieldDrafts group={group} rowId="dx-1" controller={{ ...controller, enqueueEdit }} locale="zh-CN" />
+  }
+  render(<QueryClientProvider client={new QueryClient()}><Probe /></QueryClientProvider>)
+  for (const [action, value] of [['替换', '建议复诊'], ['追加', '医生现有备注\n建议复诊']] as const) {
+    fireEvent.click(screen.getByRole('button', { name: '有补充建议 · 查看' }))
+    expect(screen.getByText('建议复诊')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: action }))
+    expect(enqueueEdit).toHaveBeenLastCalledWith([{
+      groupKind: 'diagnosis-set', groupId: group.groupId, action: 'patch',
+      operations: [{ kind: 'set', fieldPath, value, adoptedFromDraftId: draft.draftId }],
+    }])
+  }
+  expect(enqueueEdit).toHaveBeenCalledTimes(2)
+})
+
+it('后继处方已含目标行时仅保留行内数量建议，不再次展示新增行', () => {
+  const committedRow = { rowId: 'rx-1', catalogItemId: 'medication-oseltamivir', doseText: '75 mg', frequencyCode: 'BID', routeCode: 'PO', quantity: 10 } as const
+  const fieldPath = 'prescription.items[rx-1].quantity'
+  const draft = makeDraft({ kind: 'suggestion', fieldPath, rowId: 'rx-1', value: 6, stale: true, committedRow })
+  const group = makeGroup({
+    groupKind: 'prescription-sheet', agentDrafts: [draft],
+    payload: { items: [{ ...committedRow, doseText: '30 mg' }] },
+  })
+  expect(resolveListRowDisplayDrafts(group)).toEqual([])
+  expect(resolveScalarFieldDraftState({ group, fieldPath })).toMatchObject({
+    mode: 'suggestion', suggestionText: '6', draft: { value: 6 }, stale: true,
+  })
+  expect(group.payload.items).toEqual([{ ...committedRow, doseText: '30 mg' }])
+})
+
 it('已签行的移除建议仅可丢弃，处方字段建议展示核对后的完整新行', () => {
   const remove = makeDraft({
     draftId: 'remove', kind: 'list-remove', fieldPath: 'investigation.items', rowId: 'lab-1', stale: true,
@@ -213,7 +258,9 @@ it('已签行的移除建议仅可丢弃，处方字段建议展示核对后的�
   const dose = makeDraft({
     kind: 'suggestion', fieldPath: 'prescription.items[rx-1].doseText', rowId: 'rx-1', value: '30 mg', stale: true, committedRow: row,
   })
-  expect(filterSafeAgentDrafts('prescription-sheet', [dose])).toMatchObject([
+  const group = makeGroup({ groupKind: 'prescription-sheet', agentDrafts: [dose] })
+  expect(filterSafeAgentDrafts(group.groupKind, group.agentDrafts)).toEqual([dose])
+  expect(resolveListRowDisplayDrafts(group)).toMatchObject([
     { draftId: dose.draftId, kind: 'list-add', stale: true, value: { ...row, doseText: '30 mg' } },
   ])
   expect(dose.committedRow).toEqual(row)

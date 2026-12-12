@@ -3,6 +3,7 @@ import {
   CHANGESET_GROUP_ROOT_PREFIX,
   isPhysicalExamFindingFieldPath,
   isPhysicalExamMeasurementFieldPath,
+  parseChangesetFieldPath,
   physicalExamMeasurementItemSchema,
   proposeClinicalChangesetInputSchema,
   proposeClinicalChangesetRequestSchema,
@@ -107,12 +108,21 @@ export function filterSafeAgentDrafts(
   groupKind: ClinicalChangesetGroupKind,
   drafts: readonly ChangesetAgentDraftEntry[],
 ): ChangesetAgentDraftEntry[] {
-  return drafts.filter(entry => isAllowedAgentDraftForMerge(groupKind, entry)).map(entry => {
-    // 只在展示层合成供医生核对的新行。采纳仍按原 draftId 提交，服务端只应用该字段。
-    if (entry.committedRow === undefined || entry.kind === 'list-remove') return entry
-    const field = entry.fieldPath.split('].')[1]
-    if (!field) return entry
-    return { ...entry, kind: 'list-add', value: { ...entry.committedRow, [field]: entry.value } }
+  return drafts.filter(entry => isAllowedAgentDraftForMerge(groupKind, entry))
+}
+
+// 仅供列表行核对。采纳仍提交原 draftId，字段比较和编辑始终读取原始标量。
+export function resolveListRowDisplayDrafts(group: ClinicalChangesetGroupView | undefined): ChangesetAgentDraftEntry[] {
+  if (!group || group.groupKind === 'longitudinal-action') return []
+  const { groupKind, investigationKind, orderAction } = group
+  const items: unknown[] = Array.isArray(group.payload.items) ? group.payload.items : []
+  return filterSafeAgentDrafts(groupKind, group.agentDrafts).flatMap<ChangesetAgentDraftEntry>(entry => {
+    if (!entry.committedRow || entry.kind === 'list-remove') return entry
+    const path = parseChangesetFieldPath(groupKind, entry.fieldPath, { investigationKind, orderAction })
+    if (path?.kind !== 'list-row-field' || path.rowId !== entry.committedRow.rowId) return entry
+    // 已进入后继组的行由 ListRowFieldDrafts 展示剩余字段，避免再次呈现为新增行。
+    if (items.some(item => item !== null && typeof item === 'object' && 'rowId' in item && item.rowId === path.rowId)) return []
+    return { ...entry, kind: 'list-add', value: { ...entry.committedRow, [path.subField]: entry.value } }
   })
 }
 

@@ -64,6 +64,7 @@ import {
   countSafeUnadoptedDraftsInGroup,
   extractRowIssues,
   filterSafeAgentDrafts,
+  resolveListRowDisplayDrafts,
   findOpenDraftGroup,
   latestTurnIdInGroup,
   resolveScalarFieldDraftState,
@@ -223,7 +224,7 @@ export function PrescriptionPage({
 
   const adoptedItems = useMemo(() => parseAdoptedPrescriptionItems(rxGroup?.payload.items), [rxGroup?.payload.items])
   const safeRxDrafts = useMemo(
-    () => (rxGroup === undefined ? [] : filterSafeAgentDrafts('prescription-sheet', rxGroup.agentDrafts)),
+    () => resolveListRowDisplayDrafts(rxGroup),
     [rxGroup],
   )
   const safeNoMedDrafts = useMemo(

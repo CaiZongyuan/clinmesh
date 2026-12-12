@@ -69,7 +69,7 @@ import { InvestigationServiceDetails } from '../diagnostics/index.ts'
 import { PendingIndicationLine } from '../cds/index.ts'
 import {
   countSafeUnadoptedDraftsInGroup,
-  filterSafeAgentDrafts,
+  resolveListRowDisplayDrafts,
   findOpenDraftGroup,
 } from '../clinical-proposal/index.ts'
 import { buildSafeChangesetRowId, useOutpatientChangeset } from './outpatient-changeset-context.tsx'
@@ -472,7 +472,7 @@ function LaboratoryRequestEditor({
 
   const adoptedItems = useMemo(() => parseAdoptedLabItems(labGroup?.payload.items), [labGroup?.payload.items])
   const safeDrafts = useMemo(
-    () => (labGroup === undefined ? [] : filterSafeAgentDrafts('investigation-batch', labGroup.agentDrafts)),
+    () => resolveListRowDisplayDrafts(labGroup),
     [labGroup],
   )
   const unadoptedCount = countSafeUnadoptedDraftsInGroup(labGroup)

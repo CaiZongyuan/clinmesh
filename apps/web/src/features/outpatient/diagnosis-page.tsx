@@ -23,7 +23,7 @@ import {
   SectionDraftToolbar,
   countSafeUnadoptedDraftsInGroup,
   extractRowIssues,
-  filterSafeAgentDrafts,
+  resolveListRowDisplayDrafts,
   findOpenDraftGroup,
   latestTurnIdInGroup,
   type ClinicalChangesetController,
@@ -126,7 +126,7 @@ export function DiagnosisPage({
 
   const adoptedItems = useMemo(() => parseAdoptedDiagnosisItems(dxGroup?.payload.items), [dxGroup?.payload.items])
   const safeDrafts = useMemo(
-    () => (dxGroup === undefined ? [] : filterSafeAgentDrafts('diagnosis-set', dxGroup.agentDrafts)),
+    () => resolveListRowDisplayDrafts(dxGroup),
     [dxGroup],
   )
   const unadoptedCount = countSafeUnadoptedDraftsInGroup(dxGroup)

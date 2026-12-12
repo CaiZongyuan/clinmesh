@@ -52,6 +52,7 @@ export {
   extractProposalReceiptsFromBlocks,
   extractRowIssues,
   filterSafeAgentDrafts,
+  resolveListRowDisplayDrafts,
   findOpenDraftGroup,
   formatChangesetGroupLabel,
   hasAdoptedGroupContent,
