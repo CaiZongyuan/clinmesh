@@ -1,4 +1,5 @@
 import { installAndEnableFixturePack } from './fixtures/disease-pack-install.ts'
+import { enableLegacyPack } from './fixtures/legacy-pack-toggle.ts'
 import { randomUUID } from 'node:crypto'
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -283,22 +284,66 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
     return id
   }
 
-  it.each(['outpatient', 'inpatient'] as const)('%s 旧覆盖切换后拒绝另一页面同版本写入并重放首次回执', async kind => {
+  it('医院停用病例已锁定的首包后仍按字母序选择主包', async () => {
+    const { fixture } = await setupRuntimeWithSyntheticPack()
+    const { caseId, patientId } = await startOutpatientVisitForDoctor(fixture)
+    const { runtime } = fixture
+    const cookie = await fixture.login('doctor')
+    const { actor } = await runtime.identity.resolveSessionContext(new Headers({ cookie }))
+    for (const packId of ['coronary-cad', 'synthetic-test-syndrome']) {
+      await parsePciResponse(diseasePackToggleResponseSchema, await fixture.request('doctor', `/api/his/v1/outpatient/cases/${caseId}/disease-packs/${packId}/toggle`, { expectedVersion: 0, overrideMode: 'enabled' }, randomUUID()))
+    }
+    const summary = () => runtime.diseasePacks.activeRuntimeSummaryForSubject(actor, { id: caseId, kind: 'outpatient', patientId }, currentVirtualTime(fixture))
+    const before = summary()
+    expect(before.primaryPack?.packId).toBe('coronary-cad')
+    expect(before.sourcePacks.map(row => row.packId)).toContain('synthetic-test-syndrome')
+    const admin = await fixture.login('admin')
+    const session = await runtime.identity.resolveSessionContext(new Headers({ cookie: admin }))
+    const disabled = await runtime.app.request('/api/his/v1/admin/disease-packs/coronary-cad/disable', {
+      method: 'POST', headers: { cookie: admin, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': randomUUID(), 'x-clinmesh-practitioner-role': session.actor.practitionerRoleId! },
+      body: JSON.stringify({ scope: { kind: 'hospital' }, expectedRevision: 1 }),
+    })
+    expect(disabled.status, await disabled.text()).toBe(200)
+    expect(summary()).toMatchObject({ primaryPack: before.primaryPack, sourcePacks: before.sourcePacks })
+  })
+
+  it.each([['outpatient', false], ['inpatient', false], ['outpatient', true]] as const)('%s 旧覆盖切换后拒绝另一页面同版本写入并重放首次回执，已有新选择：%s', async (kind, newer) => {
     const { fixture } = await setupRuntimeWithSyntheticPack()
     const subject = kind === 'outpatient' ? await startOutpatientVisitForDoctor(fixture) : await fixture.preparePciAdmission([])
     const id = 'caseId' in subject ? subject.caseId : subject.admissionId
     const path = 'caseId' in subject ? `/api/his/v1/outpatient/cases/${id}` : subject.path
     const role = kind === 'outpatient' ? 'doctor' : 'inpatient-doctor'
-    fixture.runtime.database.driver.prepare(`
-      INSERT INTO disease_pack_activation_override (workspace_id,epoch,subject_kind,subject_id,pack_id,override_mode,updated_by_actor_id,updated_at)
-      VALUES ('workspace-demo',?,?,?,'coronary-cad','enabled',?,?)
-    `).run(currentEpoch(fixture), kind, id, role, currentVirtualTime(fixture))
+    const driver = fixture.runtime.database.driver
+    const originalKey = randomUUID()
+    const { actor } = await fixture.runtime.identity.resolveSessionContext(new Headers({ cookie: await fixture.login(role) }))
+    driver.exec("DELETE FROM runtime_metadata WHERE key='clinical-evidence.subject-conversion.v1'")
+    if (!driver.prepare("SELECT 1 FROM sqlite_schema WHERE name='disease_pack_exit_state'").get()) {
+      for (const file of ['0127_disease-pack-runtime.sql', '0130_pack-exit-state.sql']) {
+        driver.exec((await readFile(new URL(`../drizzle/${file}`, import.meta.url), 'utf8')).split('CREATE TABLE disease_pack_stage_audit')[0]!)
+      }
+    }
+    const original = enableLegacyPack(fixture.runtime.database, fixture.runtime.commands, actor, { kind, id, key: originalKey, expectedVersion: 0 })
+    const togglePath = `${path}/disease-packs/coronary-cad/toggle`
+    const enable = { expectedVersion: 0, overrideMode: 'enabled' }
+    if (newer) {
+      await parsePciResponse(diseasePackToggleResponseSchema, await fixture.request(role, togglePath, enable, randomUUID()))
+      const disabled = await parsePciResponse(diseasePackToggleResponseSchema, await fixture.request(role, togglePath, { expectedVersion: 1, overrideMode: 'disabled', note: '新选择' }))
+      expect(disabled.data.manualOverrideVersion).toBe(2)
+    }
+    await fixture.restart()
+    expect(await parsePciResponse(diseasePackToggleResponseSchema, await fixture.request(role, togglePath, enable, originalKey))).toEqual(original)
+    expect(fixture.runtime.database.driver.prepare("SELECT name FROM sqlite_schema WHERE name IN ('disease_pack_activation_override','disease_pack_exit_state')").all()).toEqual([])
     const readPack = async () => (await fixture.read(role, `${path}/disease-packs`, diseasePackRuntimeBundleSchema)).packs.find(pack => pack.packId === 'coronary-cad')!
     const first = await readPack()
     const second = await readPack()
-    expect(first.manualOverrideVersion).toBe(1)
+    if (newer) {
+      expect(first).toMatchObject({ manualOverrideVersion: 3, bindingStatus: 'disabled', manualOverrideNote: '新选择', version: original.data.version })
+      expect(second).toEqual(first)
+      expect(fixture.runtime.database.driver.prepare(`SELECT json_extract(legacy_provenance_json,'$.override.override_mode') AS mode FROM patient_pack_binding WHERE subject_id=?`).get(id)).toEqual({ mode: 'enabled' })
+      return
+    }
+    expect(first).toMatchObject({ manualOverrideVersion: 1, bindingStatus: 'adopted', version: original.data.version })
     expect(second.manualOverrideVersion).toBe(1)
-    const togglePath = `${path}/disease-packs/coronary-cad/toggle`
     const key = randomUUID()
     const disable = () => fixture.request(role, togglePath, { expectedVersion: first.manualOverrideVersion, overrideMode: 'disabled' }, key)
     const receipt = await parsePciResponse(diseasePackToggleResponseSchema, await disable())

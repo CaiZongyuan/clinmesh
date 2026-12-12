@@ -237,6 +237,9 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
       'inbound.dead-letter.discard',
     ] as const
     const humanOnlyBlacklistedWriteIds = [
+      'voice.ambient-scribe.start', 'voice.ambient-scribe.pause', 'voice.ambient-scribe.resume',
+      'voice.ambient-scribe.decline', 'voice.ambient-scribe.withdraw-decline', 'voice.ambient-scribe.end',
+      'voice.ambient-scribe.exam-lane.toggle', 'voice.ambient-scribe.speaker',
       'prescription.return',
       'inpatient.order.return',
       'inpatient.dispense.return',
@@ -248,6 +251,7 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
       'agent-action.reject',
     ] as const
     const humanOnlyBlacklistedReadIds = [
+      'voice.ambient-scribe.read',
       'admin.duty-roster.list',
       'admin.model-usage.feature-quotas.read',
       'agent-write-approval.read',

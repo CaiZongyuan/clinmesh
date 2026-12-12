@@ -2,8 +2,9 @@ import { apiErrorSchema } from '@clinmesh/contracts/his'
 import { orderSetDraftBundleSchema } from '@clinmesh/contracts/order-set-templates'
 import { adminDiseasePackEnablementResponseSchema } from '@clinmesh/contracts/disease-pack'
 import { diseasePackRuntimeBundleSchema, diseasePackToggleResponseSchema } from '@clinmesh/contracts/disease-pack'
+import { enableLegacyPack } from './fixtures/legacy-pack-toggle.ts'
 import { subjectPackReadResponseSchema, subjectPackWriteResponseSchema } from '@clinmesh/contracts/patient-pack-binding'
-import { commandRequestHash } from '../src/kernel/index.ts'
+import { CommandExecutor, FhirRepository, commandRequestHash } from '../src/kernel/index.ts'
 import { z } from 'zod'
 import { selectAdditionalDoctorRole } from './fixtures/outpatient-workflow-http-helpers.ts'
 import { HOSPITAL_CATALOG_PORT } from '../src/modules/hospital-catalog/index.ts'
@@ -13,7 +14,8 @@ import { clinicalReportedFactSchema } from '@clinmesh/contracts/clinical-reporte
 import { clinicalFactLedgerSchema, clinicalFactVerificationResponseSchema } from '@clinmesh/contracts/clinical-fact-ledger'
 import { confirmPatientPackBindingResponseSchema, exitImpactResponseSchema, readPatientPackBindingsResponseSchema } from '@clinmesh/contracts/patient-pack-binding'
 import { commandReceiptLookupSchema } from '@clinmesh/contracts/his-operations'
-import { previewExitCli, writeEnrollmentCli } from './fixtures/patient-pack-cli.ts'
+import { previewExitCli, readSubjectCli, writeEnrollmentCli } from './fixtures/patient-pack-cli.ts'
+import { applyMigrations, backupDatabase, canonicalStateHash, expectedSchemaVersion, openClinMeshDatabase, restoreDatabase } from '../src/infrastructure/sqlite/database.ts'
 import { directIntakeResponseSchema } from '@clinmesh/contracts/his'
 import { AuditQuery, WorkspaceRepository } from '../src/kernel/index.ts'
 import { ACCESS_JUDGMENT_PORT, CARE_TEAM_SERVICE_PORT, CARE_TEAM_WRITE_PORT } from '../src/modules/identity/ports.ts'
@@ -21,7 +23,7 @@ import { PatientPackBindingService } from '../src/modules/clinical-evidence/appl
 import { PatientPackBindingRepository } from '../src/modules/clinical-evidence/infra/patient-pack-binding-repository.ts'
 import { PACK_BINDING_PLAN_IMPACT_PORT } from '../src/modules/clinical-evidence/ports.ts'
 import { randomUUID } from 'node:crypto'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
@@ -89,6 +91,153 @@ async function startCase(w: Awaited<ReturnType<typeof open>>) {
   const queue = doctorQueueSchema.parse(await (await w.runtime.app.request('/api/his/v1/doctor/queue', { headers: { cookie: w.doctor.cookie } })).json())
   return { patientId: patient.id, caseId: queue.items.find(item => item.encounterId === registered.encounterId)!.caseId }
 }
+function openLegacyDatabase(capturedRoot: string, root: string) {
+  const migrations = join(root, 'migrations')
+  cpSync(new URL('../drizzle', import.meta.url), migrations, { recursive: true, filter: path => !path.endsWith('.sql') || path.split('/').at(-1)! < '0173_' })
+  cpSync(join(capturedRoot, 'disease-pack-artifacts'), join(root, 'disease-pack-artifacts'), { recursive: true })
+  const database = openClinMeshDatabase({ databasePath: join(root, 'main.sqlite'), busyTimeoutMs: 5000 })
+  const { driver } = database
+  try {
+    applyMigrations(database, migrations)
+    driver.exec('DROP TABLE disease_pack_registry_activation')
+    driver.pragma('foreign_keys = OFF')
+    driver.prepare('ATTACH DATABASE ? AS captured').run(join(capturedRoot, 'main.sqlite'))
+    const tables = z.array(z.object({ name: z.string().regex(/^\w+$/) })).parse(driver.prepare(`SELECT name FROM main.sqlite_schema
+      WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('schema_migration','clinical_prompt_card_snapshot')
+      AND name IN (SELECT name FROM captured.sqlite_schema WHERE type='table') ORDER BY rowid`).all())
+    driver.transaction(() => {
+      for (const { name } of tables) {
+        const filter = name === 'runtime_metadata' ? "WHERE key!='clinical-evidence.subject-conversion.v1'" : ''
+        driver.exec(`INSERT OR REPLACE INTO main."${name}" SELECT * FROM captured."${name}" ${filter}`)
+      }
+    })()
+    driver.exec('DETACH DATABASE captured')
+    driver.pragma('foreign_keys = ON')
+    expect(driver.pragma('foreign_key_check')).toEqual([])
+    return database
+  } catch (error) { database.close(); throw error }
+}
+
+it('旧病例转换失败保留来源，修复后按科室与医生独立锁版，重启和恢复均可重读', async () => {
+  const world = await open()
+  const { runtime, doctor } = world
+  const { patientId, caseId } = await startCase(world)
+  const cookie = await selectAdditionalDoctorRole(runtime, 'Synthetic-Password-Aa1!')
+  const other = (await runtime.identity.resolveSessionContext(new Headers({ cookie }))).actor
+  const { workspaceId, epoch } = doctor.actor
+  const { driver } = runtime.database
+  const catalog = registrationCatalogSchema.parse(await (await runtime.app.request('/api/his/v1/catalogs/registration', { headers: { cookie: (await world.login('registrar@demo.clinmesh.local')).cookie } })).json())
+  const departmentId = 'department-868'
+  runtime.fhir.create(doctor.actor, { resourceType: 'Organization', id: departmentId, active: true, name: '合成第二科室', partOf: { reference: `Organization/${doctor.actor.organizationId}` } })
+  driver.prepare(`INSERT INTO outpatient_catalog (workspace_id,epoch,item_id,kind,code,name_zh,name_en) VALUES (?,?,?,'department','other-868','合成第二科室','Synthetic')`).run(workspaceId, epoch, departmentId)
+  driver.prepare("UPDATE outpatient_case SET status='completed' WHERE case_id=?").run(caseId)
+  const second = directIntakeResponseSchema.parse(await world.post('doctor@demo.clinmesh.local', '/api/his/v1/outpatient/cases/actions/direct-intake', {
+    patientId, departmentId, locationId: catalog.locations[0]!.id, initialStatus: 'first-visit', intakeSource: 'direct-intake',
+  }, { [`Patient/${patientId}`]: '1' })).data
+  const time = '2026-01-01T00:00:00.000Z'
+  const packId = 'coronary-cad'
+  const packVersion = '2026-12-11.r1'
+  await runtime.close()
+  const root = mkdtempSync(join(tmpdir(), 'clinmesh-868-legacy-'))
+  roots.push(root)
+  const legacy = openLegacyDatabase(world.root, root)
+  const { databasePath } = legacy
+  const commands = new CommandExecutor(legacy, new FhirRepository(legacy))
+  const ids = [caseId, second.caseId]
+  for (const subjectId of ids) {
+    const actor = subjectId === caseId ? doctor.actor : other
+    commands.auditRead(actor, 'disease-pack.exit', { subjectKind: 'outpatient', subjectId, packId, exitCriterionId: 'rule-out', exitReasonZh: '合成排除' }, 'success')
+    const auditId = new AuditQuery(legacy).findLatestAuditIdByOperation(actor, 'disease-pack.exit')!
+    legacy.driver.prepare(`INSERT INTO disease_pack_exit_state VALUES (?,?,'outpatient',?,?,'exited','rule-out','合成排除','["fact-868"]',?,1,?,NULL,NULL)`).run(workspaceId, epoch, subjectId, packId, auditId, time)
+  }
+  const originalKey = randomUUID()
+  const receipt = enableLegacyPack(legacy, commands, other, { kind: 'outpatient', id: second.caseId, key: originalKey, expectedVersion: 3, note: '本次采用' })
+  const { contentHash } = z.object({ contentHash: z.string() }).parse(legacy.driver.prepare('SELECT content_hash AS contentHash FROM disease_pack_version WHERE pack_id=? AND pack_version=?').get(packId, packVersion))
+  legacy.close()
+  const archive = join(root, 'disease-pack-artifacts', 'disease-packs', `${contentHash}.tar.gz`)
+  const originalArchive = readFileSync(archive)
+  writeFileSync(archive, 'synthetic-corruption')
+  const repair = async (reason: RegExp, fix: (db: typeof driver) => void) => {
+    await expect(open(root).then(() => 'unexpected success')).rejects.toThrow(reason)
+    const db = openClinMeshDatabase({ databasePath, busyTimeoutMs: 5000 })
+    try {
+      expect(db.driver.prepare('SELECT * FROM disease_pack_exit_state').all()).toHaveLength(2)
+      expect(db.driver.prepare('SELECT * FROM disease_pack_activation_override').all()).toHaveLength(1)
+      expect(db.driver.prepare('SELECT * FROM patient_pack_binding').all()).toEqual([])
+      expect(new WorkspaceRepository(db).readRuntimeMetadata('clinical-evidence.subject-conversion.v1')).toBeUndefined()
+      fix(db.driver)
+    } finally { db.close() }
+  }
+  await repair(/归档/, () => writeFileSync(archive, originalArchive))
+  await repair(/唯一可证明/, db => {
+    const snapshot = db.prepare(`INSERT INTO clinical_prompt_card_snapshot VALUES (?,?,'outpatient',?,'encounter',?,'encounter-open',?,?,NULL,'display','[]','{}',?,?)`)
+    snapshot.run(workspaceId, epoch, caseId, 'snapshot', packId, packVersion, time, '2025-12-31T00:00:00.000Z')
+    snapshot.run(workspaceId, epoch, second.caseId, 'old', packId, 'older-version', time, time)
+  })
+  await repair(/唯一可证明/, db => {
+    db.prepare("UPDATE clinical_prompt_card_snapshot SET created_as_of=? WHERE card_id='snapshot'").run(time)
+    db.prepare(`INSERT INTO clinical_prompt_card_snapshot VALUES (?,?,'outpatient',?,'encounter','conflict','encounter-open',?,'another-version',NULL,'display','[]','{}',?,?)`).run(workspaceId, epoch, caseId, packId, time, time)
+  })
+  await repair(/唯一可证明/, db => db.exec("DELETE FROM clinical_prompt_card_snapshot WHERE card_id='conflict'; UPDATE disease_pack_activation_override SET updated_by_actor_id='missing'"))
+  await repair(/署名/, db => {
+    db.prepare('UPDATE disease_pack_activation_override SET updated_by_actor_id=?').run(other.actorId)
+    db.prepare("UPDATE disease_pack_exit_state SET re_enabled_by_actor_id=? WHERE status='re-enabled'").run(doctor.actor.actorId)
+  })
+  await repair(/重新启用/, db => {
+    db.prepare("UPDATE disease_pack_exit_state SET re_enabled_by_actor_id=? WHERE status='re-enabled'").run(other.actorId)
+    db.exec("UPDATE disease_pack_activation_override SET updated_at='2027-01-01T00:00:00.000Z'")
+  })
+  await repair(/开关/, db => {
+    db.exec("UPDATE disease_pack_activation_override SET updated_at=(SELECT re_enabled_at FROM disease_pack_exit_state WHERE status='re-enabled')")
+    db.prepare(`UPDATE action_trace SET effect_json=json_set(effect_json,'$[0].reference','DiseasePackActivation/outpatient:another:coronary-cad') WHERE request_id=?`).run(receipt.requestId)
+  })
+  await repair(/回执/, db => {
+    db.prepare('UPDATE action_trace SET effect_json=? WHERE request_id=?').run(JSON.stringify(receipt.effects), receipt.requestId)
+    db.exec(`CREATE TRIGGER reject_conversion BEFORE INSERT ON runtime_metadata WHEN NEW.key='clinical-evidence.subject-conversion.v1' BEGIN SELECT RAISE(ABORT,'synthetic interruption'); END`)
+  })
+  await repair(/synthetic interruption/, db => db.exec('DROP TRIGGER reject_conversion'))
+  const converted = await open(root)
+  const replay = await converted.runtime.app.request(`/api/his/v1/outpatient/cases/${second.caseId}/disease-packs/${packId}/toggle`, {
+    method: 'POST', headers: { cookie, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': originalKey, 'x-clinmesh-practitioner-role': other.practitionerRoleId! },
+    body: JSON.stringify({ input: { expectedVersion: 3, overrideMode: 'enabled', note: '本次采用' } }),
+  })
+  expect(await replay.json()).toEqual(receipt)
+  const database = converted.runtime.database
+  const check = async (current: typeof world) => {
+    const key = { patientId, subjectKind: 'outpatient' as const, subjectId: second.caseId }
+    const port = current.runtime.moduleHost.ports.resolve(DISEASE_PACK_DECLARATION_READ_PORT)
+    const changes = () => current.runtime.database.driver.prepare('SELECT total_changes() AS changes').get()
+    const before = changes()
+    for (const subjectId of ids) {
+      const result = port.readSubjectBindings!(current.doctor.actor, { ...key, subjectId })
+      expect(result.enrollments).toEqual([])
+      expect(result.items).toMatchObject([{ binding: { subjectId, packVersion, status: subjectId === caseId ? 'disabled' : 'adopted',
+        updatedByActorId: subjectId === caseId ? doctor.actor.actorId : other.actorId, evidence: [{ matchedFactIds: ['fact-868'] }] } }])
+    }
+    expect(changes()).toEqual(before)
+    expect(await readSubjectCli(current.runtime, current.doctor, key)).toMatchObject({ items: [{ packVersion, status: 'adopted', revision: 4 }] })
+    const response = await current.runtime.app.request(`/api/his/v1/outpatient/cases/${second.caseId}/disease-packs`, { headers: { cookie: current.doctor.cookie } })
+    expect(diseasePackRuntimeBundleSchema.parse(await response.json()).packs.find(row => row.packId === packId)).toMatchObject({ version: packVersion, manualOverrideNote: '本次采用', bindingStatus: 'adopted' })
+  }
+  await check(converted)
+  expect(database.driver.prepare(`SELECT json_extract(legacy_provenance_json,'$.exit.exit_summary_delivered') AS delivered, json_extract(legacy_provenance_json,'$.override.version') AS revision FROM patient_pack_binding WHERE subject_id=?`).get(second.caseId)).toEqual({ delivered: 1, revision: 4 })
+  const backupPath = join(root, 'backup.sqlite')
+  const backup = await backupDatabase(database, backupPath)
+  const restoredRoot = mkdtempSync(join(tmpdir(), 'clinmesh-868-restore-'))
+  roots.push(restoredRoot)
+  const destinationPath = join(restoredRoot, 'main.sqlite')
+  await restoreDatabase({ authorityDatabasePath: databasePath, backupPath, destinationPath, busyTimeoutMs: 5000, expectedSchemaVersion: expectedSchemaVersion() })
+  cpSync(join(root, 'disease-pack-artifacts'), join(restoredRoot, 'disease-pack-artifacts'), { recursive: true })
+  const restored = openClinMeshDatabase({ databasePath: destinationPath, busyTimeoutMs: 5000 })
+  try {
+    expect(canonicalStateHash(restored)).toBe(backup.canonicalStateHash)
+    expect(restored.driver.pragma('foreign_key_check')).toEqual([])
+  } finally { restored.close() }
+  await check(await open(restoredRoot))
+  await converted.runtime.close()
+  await check(await open(root))
+}, 60_000)
+
 it('入组路径拒绝超长患者编号和正文覆盖路径', async () => {
   const w = await open()
   const id = 'p'.repeat(129)
@@ -169,6 +318,9 @@ it('主体采用锁版、停用与长期入组独立，旧修订拒绝而原键�
   const packsPath = `/api/his/v1/outpatient/cases/${caseId}/disease-packs`
   const load = async () => diseasePackRuntimeBundleSchema.parse(await (await w.runtime.app.request(packsPath, { headers })).json()).packs.find(pack => pack.packId === body.packId)
   expect(await load()).toMatchObject({ manualOverride: 'disabled', manualOverrideVersion: 2, activationStatus: 'inactive', currentStageId: null })
+  for (const suffix of ['tasks/pci-preop-guideline-advice/readiness', 'tasks/pci-preop-guideline-advice/facts', 'knowledge']) {
+    await reject(await w.runtime.app.request(`${packsPath}/${body.packId}/${suffix}`, { headers }), 404, 'DISEASE_PACK_NOT_FOUND')
+  }
   const togglePack = (expectedVersion?: number, key: string = randomUUID()) => w.runtime.app.request(`${packsPath}/${body.packId}/toggle`, {
     method: 'POST', headers: { ...headers, 'idempotency-key': key }, body: JSON.stringify({ overrideMode: 'auto', expectedVersion }),
   })

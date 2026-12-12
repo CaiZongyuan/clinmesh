@@ -6,6 +6,37 @@ import { z } from 'zod'
 
 export { default as StaffVoiceSocket } from 'ws'
 
+export async function startControlledCloudDictation() {
+  const asr = new WebSocketServer({host:'127.0.0.1',port:0})
+  await once(asr,'listening')
+  const services = {
+    starts:0, audioFrames:0,
+    voice:{bailianToken:'synthetic-899', bailianWsUrl:`ws://127.0.0.1:${(asr.address() as AddressInfo).port}`},
+    async close() {
+      for (const socket of asr.clients) socket.terminate()
+      await new Promise<void>(resolve => asr.close(() => resolve()))
+    },
+  }
+  asr.on('connection', socket => {
+    let count = 0
+    socket.on('message',(data,binary) => {
+      if (!binary) {
+        const {header} = z.object({header:z.object({action:z.string()})}).parse(JSON.parse(String(data)))
+        if (header.action === 'run-task') services.starts++
+        socket.send(JSON.stringify({header:{event:header.action === 'run-task' ? 'task-started' : 'task-finished'}}))
+        return
+      }
+      services.audioFrames++
+      if (++count === 3) {
+        for (const sentence of [{text:'院内口述。',sentence_end:true,begin_time:0,end_time:200},{text:'未定稿尾句',sentence_end:false}]) {
+          socket.send(JSON.stringify({header:{event:'result-generated'},payload:{output:{sentence}}}))
+        }
+      }
+    })
+  })
+  return services
+}
+
 const controlSchema = z.object({ mode: z.literal('2pass').optional(), wav_name: z.string().optional(), is_speaking: z.boolean().optional() })
 
 export async function startOnPremVoiceProtocols(options: { tail?: boolean } = {}) {

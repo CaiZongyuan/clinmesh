@@ -890,6 +890,7 @@ export function extractSupplementaryIndicators(options: {
 export function buildSynchronousTopicBundle(options: {
   activeRuntime?: {
     readonly allowedPackTopicIds: readonly string[]
+    readonly blockedPackIds?: readonly string[]
     readonly hasStageScopeRestriction: boolean
     readonly primaryPack?: PackSourceSummary | undefined
     readonly sourcePacks: readonly PackSourceSummary[]
@@ -923,7 +924,9 @@ export function buildSynchronousTopicBundle(options: {
     patientId: options.patientId,
     referenceCutoffIso: options.referenceCutoffIso ?? options.populationReferenceIso,
   })
-  const entries = listRegisteredGuidelineTopicEntries(options.registry)
+  const entries = listRegisteredGuidelineTopicEntries(options.registry).filter(entry =>
+    !entry.ownerPack || !options.activeRuntime?.blockedPackIds?.includes(entry.ownerPack.packId))
+  if (options.topicId !== undefined && !entries.some(entry => entry.definition.id === options.topicId)) throw new UnknownGuidelineTopicError(options.topicId)
   const allowedPackTopics = options.activeRuntime?.hasStageScopeRestriction === true
     ? new Set(options.activeRuntime.allowedPackTopicIds)
     : undefined

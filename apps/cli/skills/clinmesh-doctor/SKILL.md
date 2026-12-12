@@ -58,6 +58,10 @@ clinmesh reference laboratory search --query 血红蛋白 --page 1 --page-size 2
 
 同患者出院后可从挂号入口建立独立门诊问诊。病例历史使用上面的 case-scoped 命令；先检索，再用返回的 entryId 读取详情。local-completed 包含当前医生经治的完诊门诊和当前患者的已出院住院摘要；record.kind 为 inpatient 时保留住院日期、正式诊断、已完成手术和报告，以及药物医嘱的剂量、给药途径（`routeCode`）、频次与状态，不当作本次处方。visible-source 只返回物化可见病史，缺失表示未记录；完诊病例库仍只含门诊。
 
+## 知情听写
+
+`voice ambient-scribe` 下的查看、知情与拒绝、隐私暂停、恢复、查体专道和说话人标记仅供当前接诊医生本人操作。助手不得调用、代点或通过 UI 模拟按键。`AMBIENT_SCRIBE_DECLINED` 表示本诊次已拒绝，禁止重试开启；撤回拒绝和重新同意是两个独立的人类操作。
+
 ## 下游退回处理
 
 `clinical-changeset.read` 返回原签批组的 `downstreamStatus`、`downstreamStatusSeq`、`downstreamSource`、`downstreamReason` 与 `returnResolution`。未处理的 `returned` 或 `cancelled` 使变更进入 `attention-required / downstream-returned`，阻止完诊；仍可编辑与签批。存在失败或冻结组时先恢复异常组。医院推送和按原幂等键查询的状态只按序号前进。较新状态覆盖前的已处理记录见原组 `returnHistory`，只供回看。重签在途来源失效且医院已受理时保留原键和回执并冻结，医生核实原回执后仅可登记 `confirmed-applied`，不能重发或解除新退回。
@@ -111,6 +115,12 @@ clinmesh command receipt get --operation-id doctor.patient.disease-pack-binding.
 ```
 
 `PACK_BINDING_IMPACT_UNAVAILABLE` 或责任不足时停止，不得把未知当空集。`PACK_BINDING_IMPACT_CHANGED` 或 `PACK_BINDING_REV_CONFLICT` 需重新预览并由本人决定；`PACK_BINDING_NOT_ACTIVE` 重读入组。响应丢失先按原键恢复。退出不改变任何就诊选择或有效计划，计划处置另走签批。
+
+`subject get` 返回的 `items[].sourceKind` 为 `legacy-subject` 时，表示从旧病例开关或退出记录转换。`disabled` 只表示该病例停用，不代表患者长期退出。`evidence[]` 中的备注、原因、审计编号和匹配事实编号仅供追溯，不能当作新的医生确认依据。合成输出片段：
+
+```json
+{"kind":"legacy-subject","note":null,"reason":"旧病例满足退出条件","auditId":"synthetic-audit","matchedFactIds":["synthetic-fact"]}
+```
 
 本次采用与停用独立于长期入组。`subject-pack.json` 仅供责任人类医生填写，按实际患者、主体、范围启用或锁定版本及理由提交：
 

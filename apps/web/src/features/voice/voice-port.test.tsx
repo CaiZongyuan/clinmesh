@@ -60,6 +60,103 @@ async function openCapture(mode: 'hold' | 'continuous' = 'continuous') {
 }
 
 describe('provider-neutral browser capture', () => {
+  it('hands the microphone to another continuous input without losing pending server results', async () => {
+    const first = await openCapture()
+    const onSecond = vi.fn()
+    const second = renderHook(() => useVoiceCapture({ sttProvider:'server', locale:'zh-CN', onFinal:onSecond }))
+    await act(async () => second.result.current.startContinuous())
+    expect(stopTrack).toHaveBeenCalledOnce()
+    expect(first.socket.sent.map(frame => JSON.parse(frame).type)).toEqual(['start', 'stop'])
+    expect(first.result.current.status).toBe('committing')
+    expect(ControlledSocket.latest).not.toBe(first.socket)
+    await act(async () => ControlledSocket.latest.onopen?.())
+    expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledTimes(2)
+    act(() => first.socket.emit({type:'final',text:known.text,segments:[known]}))
+    expect(first.onFinal).toHaveBeenCalledExactlyOnceWith(known.text,[known])
+    expect(onSecond).not.toHaveBeenCalled()
+    act(() => first.socket.emit({type:'empty'}))
+    expect(first.socket.closed).toBe(true)
+    expect(first.result.current.status).toBe('idle')
+    act(() => first.result.current.cancel())
+    expect(second.result.current.isListening).toBe(true)
+    expect(stopTrack).toHaveBeenCalledOnce()
+  })
+  it('bounds handoff drain and flushes an unconfirmed tail only to its original input', async () => {
+    vi.useFakeTimers()
+    const first = await openCapture()
+    act(() => first.socket.emit({ type: 'interim', text: unknownTail.text, segments: [unknownTail] }))
+    const second = await openCapture()
+    act(() => vi.advanceTimersByTime(5999))
+    expect(first.socket.closed).toBe(false)
+    expect(first.onFinal).not.toHaveBeenCalled()
+    act(() => vi.advanceTimersByTime(1))
+    expect(first.socket.closed).toBe(true)
+    expect(first.result.current.status).toBe('idle')
+    expect(first.onFinal).toHaveBeenCalledExactlyOnceWith(unknownTail.text, [unknownTail])
+    expect(second.onFinal).not.toHaveBeenCalled()
+    expect(second.socket.closed).toBe(false)
+    expect(second.result.current.status).toBe('listening')
+    expect(vi.getTimerCount()).toBe(0)
+  })
+  it('restarts capture after confirmation before marking an exam boundary', async () => {
+    const hook = renderHook(() => useVoiceCapture({ sttProvider:'server', locale:'zh-CN', onFinal:vi.fn() }))
+    await act(async () => hook.result.current.startContinuous({caseId:'c',sessionId:'s',revision:1}))
+    const socket = ControlledSocket.latest
+    await act(async () => { socket.onopen?.(); socket.emit({type:'ready',provider:'server',mode:'continuous',sampleRate:16000}) })
+    await act(async () => hook.result.current.examBoundary(2))
+    expect(stopTrack).toHaveBeenCalledOnce()
+    expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledTimes(2)
+    expect(JSON.parse(socket.sent.at(-1)!)).toEqual({type:'exam-boundary',revision:2})
+  })
+  it('coalesces browser revisions and sends the final immediately', async () => {
+    vi.useFakeTimers()
+    let result!: (event: unknown) => void
+    vi.stubGlobal('SpeechRecognition', class {
+      set onresult(fn: (event: unknown) => void) { result = fn }
+      start() {}
+      abort() {}
+    })
+    const hook = renderHook(() => useVoiceCapture({ sttProvider:'web-speech',browserFallbackAllowed:true,locale:'zh-CN',onFinal:vi.fn() }))
+    await act(async () => hook.result.current.startContinuous({caseId:'c',sessionId:'s',revision:1}))
+    const socket = ControlledSocket.latest
+    act(() => {
+      socket.onopen?.(); socket.emit({type:'ready',provider:'server',mode:'continuous',sampleRate:16000})
+      for (let i=0;i<=40;i++) result({results:[{0:{transcript:`修订${i}`},isFinal:i===40}]})
+    })
+    expect(JSON.parse(socket.sent.at(-1)!)).toMatchObject({type:'browser',text:'修订40',finalized:true})
+    act(() => vi.advanceTimersByTime(1000))
+    expect(socket.sent.length).toBeLessThanOrEqual(3)
+  })
+  it('does not race a cancelled media permission prompt with another microphone', async () => {
+    let grant!: (stream: MediaStream) => void
+    const permission = new Promise<MediaStream>(resolve => { grant = resolve })
+    vi.mocked(navigator.mediaDevices.getUserMedia).mockReturnValueOnce(permission)
+    const { result, socket } = await openCapture()
+    act(() => result.current.cancel())
+    const other = renderHook(() => useVoiceCapture({ sttProvider:'server', locale:'zh-CN', onFinal:vi.fn() }))
+    await act(async () => other.result.current.beginHold())
+    const opened = ControlledSocket.latest
+    await act(async () => grant({ getTracks: () => [{ stop: stopTrack }] } as unknown as MediaStream))
+    expect(stopTrack).toHaveBeenCalledOnce()
+    expect(opened).toBe(socket)
+  })
+  it('waits for ambient admission before opening the single page microphone and releases it synchronously', async () => {
+    const hook = renderHook(() => useVoiceCapture({ sttProvider:'server', locale:'zh-CN', onFinal:vi.fn() }))
+    await act(async () => { await hook.result.current.startContinuous({ caseId:'c',sessionId:'s',revision:1 }) })
+    const socket = ControlledSocket.latest
+    await act(async () => socket.onopen?.())
+    expect(navigator.mediaDevices.getUserMedia).not.toHaveBeenCalled()
+    await act(async () => socket.emit({ type:'ready', provider:'server', mode:'continuous', sampleRate:16000 }))
+    expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledOnce()
+    const other = renderHook(() => useVoiceCapture({ sttProvider:'server', locale:'zh-CN', onFinal:vi.fn() }))
+    await act(async () => other.result.current.beginHold())
+    expect(ControlledSocket.latest).toBe(socket)
+    act(() => hook.result.current.cancel())
+    expect(stopTrack).toHaveBeenCalledOnce()
+    expect(socket.closed).toBe(true)
+    await act(async () => other.result.current.beginHold())
+    expect(ControlledSocket.latest).not.toBe(socket)
+  })
   it.each([false, true])('revokes only active browser fallback while server capture remains available, fallback=%s', async fallback => {
     const browserAbort = vi.fn()
     vi.stubGlobal('SpeechRecognition', class {

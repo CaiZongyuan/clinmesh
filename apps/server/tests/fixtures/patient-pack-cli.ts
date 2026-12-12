@@ -1,6 +1,6 @@
 import { expect } from 'vitest'
 import { z } from 'zod'
-import { confirmPatientPackBindingResponseSchema, exitImpactResponseSchema } from '@clinmesh/contracts/patient-pack-binding'
+import { confirmPatientPackBindingResponseSchema, exitImpactResponseSchema, subjectPackReadResponseSchema } from '@clinmesh/contracts/patient-pack-binding'
 import { runCli } from '../../../cli/src/cli.ts'
 import { createRuntimeDependencies } from '../../../cli/src/runtime.ts'
 
@@ -28,4 +28,8 @@ export async function writeEnrollmentCli(runtime: Parameters<typeof enrollmentCl
 export async function previewExitCli(runtime: Parameters<typeof enrollmentCli>[0], doctor: Parameters<typeof enrollmentCli>[1], patientId: string, packId: string) {
   const output = await enrollmentCli(runtime, doctor, {}, ['exit-impact', 'get', '--patient-id', patientId, '--pack-id', packId])
   return z.object({ data: exitImpactResponseSchema }).parse(output).data
+}
+
+export async function readSubjectCli(runtime: Parameters<typeof enrollmentCli>[0], doctor: Parameters<typeof enrollmentCli>[1], input: unknown) {
+  return z.object({ data: subjectPackReadResponseSchema }).parse(await enrollmentCli(runtime, doctor, input, ['subject', 'get', '--input', '-'])).data
 }

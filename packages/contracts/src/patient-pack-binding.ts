@@ -90,10 +90,13 @@ export const subjectPackChoicesSchema = z.record(z.string().regex(/^[a-z][a-z0-9
 }))
 export const subjectPackBindingSchema = subjectPackKeySchema.extend({
   ...packIdentity.shape, bindingId: text, bindingKind: z.literal('subject'), status: z.enum(['suggested', 'adopted', 'disabled']),
-  sourceKind: z.literal('clinician-confirm'), decisionChoices: subjectPackChoicesSchema,
-  evidence: z.array(z.object({ kind: z.literal('clinician-confirm'), practitionerRoleId: text, note: z.string().max(500).nullable().optional(), reason: confirmPatientPackBindingBodySchema.shape.reason }).strict()).min(1),
+  sourceKind: z.enum(['clinician-confirm', 'legacy-subject']), decisionChoices: subjectPackChoicesSchema,
+  evidence: z.array(z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('clinician-confirm'), practitionerRoleId: text, note: z.string().max(500).nullable().optional(), reason: confirmPatientPackBindingBodySchema.shape.reason }).strict(),
+    z.strictObject({ kind: z.literal('legacy-subject'), note: z.string().max(500).nullable(), reason: z.string().min(1), auditId: text.nullable(), matchedFactIds: z.array(z.string().min(1)) }),
+  ])).min(1),
   revision: z.number().int().positive(), createdByActorId: text, updatedByActorId: text, createdAt: z.iso.datetime(), updatedAt: z.iso.datetime(),
-}).refine(row => (row.subjectKind !== 'patient' || row.patientId === row.subjectId) && Object.values(row.decisionChoices).every(choice =>
+}).refine(row => row.evidence.every(entry => entry.kind === row.sourceKind) && (row.subjectKind !== 'patient' || row.patientId === row.subjectId) && Object.values(row.decisionChoices).every(choice =>
   row.status === 'adopted' && choice.packId === row.packId && choice.packVersion === row.packVersion))
 export const subjectPackReadResponseSchema = subjectPackKeySchema.extend({ items: z.array(subjectPackBindingSchema) })
 export const subjectPackWriteResponseSchema = commandResponseSchema(z.object({ binding: subjectPackBindingSchema }).strict())

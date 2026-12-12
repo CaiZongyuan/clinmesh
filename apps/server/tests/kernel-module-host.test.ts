@@ -1600,7 +1600,7 @@ describe('CLINMESH_MODULE_CATALOG single source of truth', () => {
       '/api/his/v1/inpatient/admissions/:admissionId/drg/*',
     ])
     expect(byId.get('remote-distribution')?.disabledRoutePrefixes).toEqual(['/api/data/v1/remotes'])
-    expect(byId.get('voice')?.disabledRoutePrefixes).toEqual(['/api/voice/*'])
+    expect(byId.get('voice')?.disabledRoutePrefixes).toEqual(['/api/voice/*', '/api/his/v1/voice/*'])
     expect(byId.get('fhir-interop')?.disabledRoutePrefixes).toEqual(['/fhir/R5/*'])
     expect(byId.get('collaboration-canvas')?.disabledRoutePrefixes).toEqual(['/api/open-artifact'])
     expect(byId.get('imaging-viewer')?.disabledRoutePrefixes).toEqual([])
