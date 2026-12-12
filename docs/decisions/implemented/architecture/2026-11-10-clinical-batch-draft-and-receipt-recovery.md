@@ -10,15 +10,13 @@ Status: implemented
 
 住院医生开立、申请停嘱与检查开立的浏览器私稿提交方式已由[住院单轨草稿与签批决策](2026-12-11-inpatient-single-track-and-investigation-actions.md)部分替代；以下私稿机制继续约束其余集中办理窗口及旧原尝试恢复。
 
-本记录的门诊推荐批量确认路径由[门诊减法与推荐批量确认退役](../simplification/2026-12-10-outpatient-subtraction-and-recommendation-retirement.md)取代；原子性、开单门禁与未知结果恢复的理由继续适用，当前接口以架构合同为准。
+[统一待签批变更](2026-12-06-unified-clinical-changeset-and-surface-projection.md)部分取代门诊开立私稿：病历、诊断、处方、无需用药与同类检查按组签批，检查组任一项失败整组回滚，不逐项部分提交。检查取消与重试继续按单项回执恢复。门诊推荐批量确认已退役，详见[门诊减法与推荐批量确认退役](../simplification/2026-12-10-outpatient-subtraction-and-recommendation-retirement.md)。
 
-在既有共享 Command 与单条幂等回执之上，建立客户端作用域私稿、三类提交恢复模型与跨患者具名冻结续办机制，详细合同见[连续办理私稿与逐项原回执恢复](../../../architecture/clinical-workflows.md)、[存储与事务](../../../architecture/storage.md)、[FHIR 与共享 Command](../../../architecture/fhir-and-commands.md)及[前端架构](../../../architecture/frontend-architecture.md)：
+在既有共享 Command 与单条幂等回执之上，建立客户端作用域私稿、逐项提交恢复与跨患者具名冻结续办机制，详细合同见[连续办理私稿与逐项原回执恢复](../../../architecture/clinical-workflows.md)、[存储与事务](../../../architecture/storage.md)、[FHIR 与共享 Command](../../../architecture/fhir-and-commands.md)及[前端架构](../../../architecture/frontend-architecture.md)：
 
 1. **`sessionStorage` 严格作用域私稿与有界分页**：未提交选择、行编辑稿与勾选偏好按 `账号 + Workspace/Epoch + 完整 Actor/岗位 + 患者 + 就诊/住院 + 动作` 隔离保存在 `sessionStorage` 并经运行时 schema 校验（存储写失败阻断新发送，读取损坏保留原文并仅在核实无原完成回执后允许用户显式确认丢弃；放射影像与病理切片的真实阅片显示资格仅留存当前窗口内存，不落入 `sessionStorage`）。多页列表每页 10 项、“全选本页”仅限当前可见页，单次连续上限 20 项（门诊目录开具 8 项，手术完成核实 100 行）；退出登录延迟补清理与未决意图裁剪保留遵循[住院写入与私稿清理恢复](../bug-fix/2026-10-20-inpatient-command-intent-recovery.md)。
-2. **按业务原子性划分的三类提交与 `404` 原回执恢复**：
-   - **整单原子确认**（门诊诊断组、单源整张处方）：同窗连续编辑，存在未保存行改动时锁定确认，经单次 `doctor.recommendations.confirm` 全有或全无提交。
-   - **单回执逐项 savepoint**（门诊独立检查开立）：外层统一核验身份与建议指纹，内部逐项 SQLite savepoint 独立计价签发并按原下标返回逐项结果（见[待开具项目的防过期确认](2026-10-18-prepared-clinical-confirmation.md)）。
-   - **冻结队列逐项单 Command**（住院医嘱／校对／核停／发药／给药、送检、报告已阅、检查取消／重试、耗材预留与更正）：确认前将每项不可变载荷与原 `idempotencyKey` 与未发私稿分键落盘，队首顺序发送并在持久层先推进前序成功项触发的临床 revision、消费对应私稿行再清除意图（同批次发药版本递进与停嘱理由归属见[住院医嘱计划与批次发药](2026-10-21-inpatient-orders-and-administration.md)，门诊合并收款见[门诊合并原款](2026-11-10-outpatient-multi-charge-collection.md)）。
+2. **逐项提交与 `404` 原回执恢复**：
+   - **冻结队列逐项单 Command**（住院校对／核停／发药／给药、送检、报告已阅、检查取消／重试、耗材预留与更正）：确认前将每项不可变载荷与原 `idempotencyKey` 与未发私稿分键落盘，队首顺序发送并在持久层先推进前序成功项触发的临床 revision、消费对应私稿行再清除意图（同批次发药版本递进与停嘱理由归属见[住院医嘱计划与批次发药](2026-10-21-inpatient-orders-and-administration.md)，门诊合并收款见[门诊合并原款](2026-11-10-outpatient-multi-charge-collection.md)）。
    - **未知结果原回执恢复**：遇到超时、`503` 或响应不可解析时立即停发后续待办并锁定新提交，在同身份作用域查询原回执（即使病例已转为只读仍允许查清既有未知意图），仅在明确返回 `404 COMMAND_RECEIPT_NOT_FOUND` 时原样重放原载荷与原幂等键，恢复后余项必须经人工重新审阅确认。
 3. **跨患者具名冻结续办**：病案审核／归档、医保核定与患者库开始就诊（接入 `registration.synthetic-case.start` 并仅按本页有界详情核实可开始状态）在当前患者确认成功后展示具名“下一位”入口，冻结目标患者／病例／住院身份、原队列与页码；点击时重读核验该特定目标资格（若已被他人处理或状态变化则提示并刷新列表，绝不在一次点击内静默偷换目标），导航后仍须独立审阅确认，绝不自动跳转或自动提交。
 
