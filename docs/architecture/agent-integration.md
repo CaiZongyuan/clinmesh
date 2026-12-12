@@ -83,6 +83,8 @@ ClinMesh 在 `apps/server` 内直接运行基于 `@earendil-works/pi-durable` �
 
 [下游退回重签](orders-and-pharmacy.md#下游退回与新组重签)的替代关系只能由医生本人通过 `clinical-changeset.edit` 在创建新组时指定。助手不得代建关联、覆盖冲突草稿或代做外部对账；来源失效时由医生刷新核实。
 
+`clinmesh identity patient-channel entry issue` 只允许经授权的人类职工执行。`identity.patient-channel.entry.issue` 不可授予任何 Agent Grant（包括 sandbox evaluation），也不投影为助手工具。一次性令牌只在首次成功响应中返回，幂等重放与持久回执都不能恢复明文，详见[患者通道认证](security-and-reliability.md#患者通道认证)。
+
 `apps/cli` 发布可安装的 `clinmesh` 命令。它是现有 HTTP/FHIR/Data API adapter 的 schema 驱动消费者，除 `hisOperationCatalog` 业务命令与 5 个只读 FHIR 操作外，另提供管理员 `clinmesh data` 命令组（资产目录查询同步、`clinmesh.pack.v1` 校验导入导出、Local/S3/R2/HF/HTTPS 远端推送拉取），不直接访问 Repository、SQLite 或业务状态机。
 
 ### HIS Operation Catalog

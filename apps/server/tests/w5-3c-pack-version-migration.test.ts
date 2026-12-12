@@ -30,7 +30,7 @@ it('0160 新建、旧库升级和备份恢复保留旧激活数据，工作区�
   old.driver.exec("INSERT INTO workspace_actor (workspace_id,actor_id,kind,status,created_at) VALUES ('workspace-841','admin-841','human','active','2026-12-10T00:00:00.000Z')")
   old.driver.exec("INSERT INTO disease_pack_registry_activation VALUES ('workspace-841','epoch-841','legacy-pack','legacy-version','legacy-fingerprint',NULL,'admin-841','2026-12-10T00:00:00.000Z','原激活保留')")
   const legacy = old.driver.prepare('SELECT * FROM disease_pack_registry_activation').all()
-  expect(applyMigrations(old)).toEqual({ applied: ['0160_disease-pack-version.sql', '0161_downstream-return.sql', '0162_disease-pack-enablement.sql', '0163_patient-pack-binding.sql', '0172_changeset-return-source.sql'], schemaVersion: expectedSchemaVersion() })
+  expect(applyMigrations(old)).toEqual({ applied: ['0160_disease-pack-version.sql', '0161_downstream-return.sql', '0162_disease-pack-enablement.sql', '0163_patient-pack-binding.sql', '0168_patient-channel-session.sql', '0172_changeset-return-source.sql'], schemaVersion: expectedSchemaVersion() })
   expect(old.driver.prepare('SELECT * FROM disease_pack_registry_activation').all()).toEqual(legacy)
   const fresh = open('fresh.sqlite')
   applyMigrations(fresh)

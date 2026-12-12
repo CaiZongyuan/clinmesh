@@ -107,6 +107,8 @@ reference 参数只索引本地相对引用，写入时按注册表校验引用�
 
 ## 接口设计
 
+`identity.patient-channel.entry.issue` 的凭据只随首次成功响应返回，重放仅返回不含凭据的命令回执。患者接口独立于职工 Command：无效、已兑换或过期返回 `401 PATIENT_CHANNEL_ENTRY_INVALID`，核对失败或锁定返回 `401 PATIENT_CHANNEL_VERIFICATION_FAILED`，越域返回 `403 PATIENT_CHANNEL_SCOPE_DENIED`，超限返回 `429 PATIENT_CHANNEL_RATE_LIMITED`。见[患者通道认证](security-and-reliability.md#患者通道认证)。
+
 ### 路径规划与 FHIR 写入策略
 
 | 路径 | 职责与边界 |
