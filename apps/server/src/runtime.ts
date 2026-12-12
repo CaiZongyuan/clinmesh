@@ -1793,6 +1793,7 @@ async function bootClinMeshRuntime(
     }
 
     const app = createApp({
+      dispatcher,
       agentActionProposals,
       businessClock,
       commands,

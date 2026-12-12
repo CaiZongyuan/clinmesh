@@ -1,0 +1,67 @@
+import { PRACTITIONER_ROLE_HEADER, workspaceEventFrameSchema } from '@clinmesh/contracts/his'
+import type { QueryClient } from '@tanstack/react-query'
+import { clinicalProposalQueryKeys } from '../clinical-proposal/index.ts'
+
+export function subscribeDoctorEvents(
+  client: QueryClient,
+  scope: readonly [string, string, string, string | undefined],
+  caseId: string | undefined,
+) {
+  const role = scope[3]
+  if (!role) return () => {}
+  const controller = new AbortController()
+  const { signal } = controller
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let cursor: string | undefined
+  let delay = 500
+
+  function consume(line: string) {
+    const frame = workspaceEventFrameSchema.parse(JSON.parse(line))
+    if (frame.type !== 'gap' && cursor && Number(frame.cursor.split('.')[0]) <= Number(cursor.split('.')[0])) return
+    cursor = frame.cursor
+    delay = 500
+    if (frame.type === 'heartbeat') return
+    for (const family of ['doctor-queue', 'doctor-completed-cases']) {
+      void client.invalidateQueries({ queryKey: [family, ...scope] })
+    }
+    if (!caseId || (frame.type === 'invalidate' && frame.event.family !== 'clock' && frame.event.subjectId !== caseId)) return
+    void client.invalidateQueries({ queryKey: ['doctor-case', ...scope, caseId] })
+    void client.invalidateQueries({ queryKey: clinicalProposalQueryKeys.changeset('outpatient', caseId) })
+  }
+
+  async function connect() {
+    try {
+      const headers = new Headers({ [PRACTITIONER_ROLE_HEADER]: role! })
+      if (cursor) headers.set('last-event-id', cursor)
+      const response = await fetch('/api/his/v1/workspace/events', { headers, signal, credentials: 'same-origin' })
+      if ([400, 401, 403, 404].includes(response.status)) return
+      if (!response.ok || !response.body) throw new Error('Event stream unavailable')
+      const reader = response.body.getReader()
+      const decoder = new TextDecoder()
+      let buffered = ''
+      try {
+        while (!signal.aborted) {
+          const { value, done } = await reader.read()
+          if (done || signal.aborted) break
+          const lines = (buffered + decoder.decode(value, { stream: true })).split('\n')
+          buffered = lines.pop() ?? ''
+          for (const line of lines) consume(line)
+          if (buffered.length > 8192) throw new Error('Invalid event frame')
+        }
+      } finally {
+        await reader.cancel()
+      }
+    } catch {
+      // A partial or invalid frame never advances the resume point.
+    }
+    if (!signal.aborted) {
+      timer = setTimeout(() => { void connect() }, delay)
+      delay = Math.min(delay * 2, 10000)
+    }
+  }
+  void connect()
+  return () => {
+    clearTimeout(timer)
+    controller.abort()
+  }
+}

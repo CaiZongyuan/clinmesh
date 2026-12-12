@@ -254,7 +254,8 @@ export function ClinicalDocumentPage({
     [detail, latestSignedDocument],
   )
 
-  const mergedDocument = useMemo<ClinicalDocumentContent>(() => {
+  const { mergedDocument, resolutions } = useMemo(() => {
+    const resolutions = new Map<keyof ClinicalDocumentContent, ReturnType<typeof resolveScalarFieldDraftState>>()
     const next: ClinicalDocumentContent = { ...baseDocument }
     for (const field of ALL_DOCUMENT_FIELDS) {
       const payloadKey = CLINICAL_DOCUMENT_TO_NOTE_FIELD[field]
@@ -262,13 +263,15 @@ export function ClinicalDocumentPage({
         ? noteGroup.payload[payloadKey]
         : undefined
       const localValue = localEdits[field]?.value
+      const baseline = workingDocument[field] ?? baseDocument[field] ?? ''
       const fieldPath = clinicalDocumentFieldToChangesetPath(field)
       const resolution = resolveScalarFieldDraftState({
         group: noteGroup,
         fieldPath,
-        doctorHasWritten: serverValue !== undefined || localValue !== undefined,
+        doctorHasWritten: serverValue !== undefined || localValue !== undefined || baseline.trim() !== '',
         previewGroup,
       })
+      resolutions.set(field, resolution)
       if (localValue !== undefined) {
         next[field] = localValue
       } else if (serverValue !== undefined) {
@@ -276,10 +279,10 @@ export function ClinicalDocumentPage({
       } else if (resolution.mode === 'fill') {
         next[field] = resolution.draftValue
       } else {
-        next[field] = workingDocument[field] ?? baseDocument[field] ?? ''
+        next[field] = baseline
       }
     }
-    return next
+    return { mergedDocument: next, resolutions }
   }, [baseDocument, localEdits, noteGroup, previewGroup, workingDocument])
 
   const latestMergedRef = useRef(mergedDocument)
@@ -561,18 +564,16 @@ export function ClinicalDocumentPage({
         disabled={readOnly}
         historyRequirements={detail.clinicalHistory}
         idPrefix={`clinical-record-${detail.caseId}`}
-        localEdits={localEdits}
+        resolutions={resolutions}
         locale={locale}
         measurementDrafts={measurementDrafts}
         messages={messages}
-        noteGroup={noteGroup}
         onAdoptFill={handleAdoptFill}
         onApplySuggestion={handleApplySuggestion}
         onBlur={handleFieldBlur}
         onChange={handleFieldChange}
         onDismissDraft={handleDismissDraft}
         pending={mutationPending}
-        previewGroup={previewGroup}
         updates={updates}
       />
     </div>
@@ -935,18 +936,16 @@ function ClinicalRecordEditor({
   content,
   disabled,
   idPrefix,
-  localEdits,
+  resolutions,
   locale,
   measurementDrafts,
   messages,
-  noteGroup,
   onAdoptFill,
   onApplySuggestion,
   onBlur,
   onChange,
   onDismissDraft,
   pending,
-  previewGroup,
   updates,
   historyRequirements,
 }: {
@@ -954,18 +953,16 @@ function ClinicalRecordEditor({
   content: ClinicalDocumentContent
   disabled: boolean
   idPrefix: string
-  localEdits: Partial<Record<keyof ClinicalDocumentContent, LocalFieldEdit>>
+  resolutions: ReadonlyMap<keyof ClinicalDocumentContent, ReturnType<typeof resolveScalarFieldDraftState>>
   locale: WorkspaceLocale
   measurementDrafts: ReturnType<typeof extractPhysicalExamMeasurementDrafts>
   messages: ReturnType<typeof getWorkspaceMessages>
-  noteGroup: ClinicalChangesetGroupView | undefined
   onAdoptFill: (draft: ChangesetAgentDraftEntry, confirmStale: boolean) => void
   onApplySuggestion: (field: keyof ClinicalDocumentContent, draft: ChangesetAgentDraftEntry, nextValue: string) => void
   onBlur: () => void
   onChange: (field: keyof ClinicalDocumentContent, value: string, adoptedFromDraftId?: string) => void
   onDismissDraft: (draftId: string) => void
   pending: boolean
-  previewGroup: ChangesetSignPreviewGroupResult | undefined
   updates: ClinicalDocumentUpdates | undefined
 }): React.JSX.Element {
   const leadingFields: EditorFieldSpec[] = [
@@ -994,15 +991,7 @@ function ClinicalRecordEditor({
       || reproductiveHistory && !isReproductiveHistoryRequired(historyRequirements, field)
     const trailing = field === 'obstetricHistory' ? collapseAction : null
     const fieldPath = clinicalDocumentFieldToChangesetPath(field)
-    const payloadKey = CLINICAL_DOCUMENT_TO_NOTE_FIELD[field]
-    const doctorHasWritten = localEdits[field] !== undefined
-      || (noteGroup !== undefined && typeof noteGroup.payload[payloadKey] === 'string')
-    const resolution = resolveScalarFieldDraftState({
-      group: noteGroup,
-      fieldPath,
-      doctorHasWritten,
-      previewGroup,
-    })
+    const resolution = resolutions.get(field)!
     const activeFillDraftId = resolution.mode === 'fill' ? resolution.draft.draftId : undefined
 
     return (

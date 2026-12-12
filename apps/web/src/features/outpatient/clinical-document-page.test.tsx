@@ -375,6 +375,15 @@ it.each(['替换', '追加', '忽略', '撤销本轮', '丢弃'] as const)('真�
   }
 })
 
+it('keeps a nonempty working field when a fill arrives and offers it for comparison', () => {
+  const { props } = setup()
+  render(<ClinicalDocumentPage {...props} detail={{ ...inProgressDetail, clinicalDocument: { signed: [] } }}
+    workingDocument={{ ...blankDocument, historyOfPresentIllness: '保留现病史' }} />,
+  { initialChangeset: assistantNoteChangeset() })
+  expect((screen.getByLabelText('现病史') as HTMLTextAreaElement).value).toBe('保留现病史')
+  expect(screen.getByTestId('draft-suggestion-trigger-clinicalNote.presentIllness')).toBeTruthy()
+})
+
 it('writes in-progress single-track edits to clinical-note changeset, handles assistant fills/suggestions and blocks non-allowed physicalExamination writes (B5)', async () => {
   const user = userEvent.setup()
   const { props } = setup()

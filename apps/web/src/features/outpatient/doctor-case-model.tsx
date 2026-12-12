@@ -66,6 +66,7 @@ import {
 } from './clinical-document-page.tsx'
 import { useClinicalDocumentUpdates } from './clinical-document-updates.tsx'
 import { caseInvestigationRequests, isAwaitingResult, isLaboratoryRequestCatalogItemId, type DoctorAgentDraftHydrationRevisions, type DoctorAgentDraftKind, type DoctorCaseControllerProps, type InvestigationCategory, type InvestigationView, type ReferenceCatalogSearchParameters } from './doctor-case-support.tsx'
+import { subscribeDoctorEvents } from './workspace-events.ts'
 import { useImagingViewState } from './imaging-page.tsx'
 import {
   type LaboratoryReportCorrectionInput
@@ -157,6 +158,7 @@ export function useDoctorCaseModel({
     }))
   }, [])
   const activeCaseId = selectedCaseId ?? visibleQueue.data?.items[0]?.caseId
+  useEffect(() => subscribeDoctorEvents(queryClient, scope, activeCaseId), [activeCaseId, queryClient, scope])
   const activeCaseIdRef = useRef(activeCaseId)
   activeCaseIdRef.current = activeCaseId
   const [investigationSelection, setInvestigationSelection] = useState<InvestigationView>()
@@ -199,6 +201,7 @@ export function useDoctorCaseModel({
     enabled: activeCaseId !== undefined,
     queryFn: ({ signal }) => getDoctorCase(activeCaseId ?? '', signal),
     queryKey: detailKey,
+    placeholderData: previous => previous?.caseId === activeCaseId ? previous : undefined,
     // 检验、放射与病理申请在后台执行：有申请尚未出结果时持续刷新，报告到达后页面自行更新。
     refetchInterval: query => !isModuleDisabledError(query.state.error) && (selectedCase?.status === 'awaiting-report'
       || (

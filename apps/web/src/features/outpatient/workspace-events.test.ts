@@ -1,0 +1,49 @@
+import { PRACTITIONER_ROLE_HEADER } from '@clinmesh/contracts/his'
+import { QueryClient } from '@tanstack/react-query'
+import { expect, it, vi } from 'vitest'
+import { subscribeDoctorEvents } from './workspace-events.ts'
+
+it('resumes after the last complete frame, ignores late frames and scopes gap reads to the current doctor', async () => {
+  const client = new QueryClient()
+  const scope = ['ws', 'epoch', 'doctor', 'role'] as const
+  const queue = ['doctor-queue', ...scope, 'waiting', 1]
+  const detail = ['doctor-case', ...scope, 'case']
+  const draft = ['clinical-proposal', 'changeset', 'outpatient', 'case']
+  const foreign = ['doctor-queue', 'ws', 'epoch', 'doctor', 'other']
+  for (const key of [queue, detail, draft, foreign]) client.setQueryData(key, 'existing')
+  const invalid = (key: readonly unknown[]) => client.getQueryState(key)?.isInvalidated
+  const fetches: string[] = []
+  const event = (n: number) => JSON.stringify({ type: 'invalidate', cursor: `${n}.token`, event: {
+    family: 'outpatient', subjectId: 'case', revision: n,
+  } }) + '\n'
+  const requests: RequestInit[] = []
+  let feed!: ReadableStreamDefaultController<Uint8Array>
+  const send = (line: string) => feed.enqueue(new TextEncoder().encode(line))
+  vi.stubGlobal('fetch', (url: string, options: RequestInit) => {
+    fetches.push(url)
+    requests.push(options)
+    return new Response(new ReadableStream({ start(controller) { feed = controller } }))
+  })
+  const stop = subscribeDoctorEvents(client, scope, 'case')
+  try {
+    expect(new Headers(requests[0]?.headers).get(PRACTITIONER_ROLE_HEADER)).toBe('role')
+    expect(fetches).toEqual(['/api/his/v1/workspace/events'])
+    send(event(4).slice(0, 12))
+    send(event(4).slice(12))
+    await vi.waitFor(() => expect([queue, detail, draft, foreign].map(invalid)).toEqual([true, true, true, false]))
+    client.setQueryData(detail, 'fresh')
+    send(event(4) + event(2) + event(5).slice(0, 10))
+    feed.close()
+    await vi.waitFor(() => expect(requests).toHaveLength(2), { timeout: 3000 })
+    expect(new Headers(requests[1]?.headers).get('last-event-id')).toBe('4.token')
+    expect(invalid(detail)).toBe(false)
+    send('{"type":"gap","cursor":"0.new"}\n')
+    await vi.waitFor(() => expect(invalid(detail)).toBe(true))
+    expect(invalid(foreign)).toBe(false)
+  } finally {
+    stop()
+    vi.unstubAllGlobals()
+    client.clear()
+  }
+  expect(requests[1]?.signal?.aborted).toBe(true)
+})

@@ -27,6 +27,17 @@ export { worldModeSchema }
 
 export const businessClockModeSchema = z.enum(['virtual', 'wall'])
 
+export const workspaceEventFrameSchema = z.discriminatedUnion('type', [
+  z.strictObject({ type: z.enum(['ready', 'gap', 'heartbeat']), cursor: z.string().min(1) }),
+  z.strictObject({
+    type: z.literal('invalidate'), cursor: z.string().min(1),
+    event: z.strictObject({
+      family: z.enum(['clock', 'outpatient', 'queue']), subjectId: z.string().min(1), revision: z.int().nonnegative(),
+    }),
+  }),
+])
+export type WorkspaceEventFrame = z.infer<typeof workspaceEventFrameSchema>
+
 export const workspaceClockSchema = z.object({
   mode: businessClockModeSchema,
   now: z.iso.datetime({ offset: true }),

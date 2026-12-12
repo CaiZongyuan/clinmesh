@@ -378,6 +378,7 @@ import {
   returnPrescriptionResponseSchema,
   prescriptionReviewResponseSchema,
   withdrawPrescriptionResponseSchema,
+  workspaceEventFrameSchema,
   workspaceClockSchema,
 } from './his.ts'
 import {
@@ -2443,6 +2444,15 @@ const rawOperationRuntimeDefinitions = [
     id: 'prescription.dispense',
     input: prescriptionDispenseOperationInputSchema,
     output: dispenseResponseSchema,
+  },
+  {
+    http: {
+      method: 'GET',
+      path: '/api/his/v1/workspace/events',
+    },
+    id: 'workspace.events',
+    input: emptyInputSchema,
+    output: workspaceEventFrameSchema,
   },
   {
     http: {

@@ -14,6 +14,7 @@ import {
 } from './http/app-runtime-handlers.ts'
 import { createHisOperationsListHandler } from './http/his-operations-handler.ts'
 import { createInboundReliabilityHandlers } from './http/inbound-reliability-handler.ts'
+import { createWorkspaceEventsHandler } from './http/workspace-events-handler.ts'
 import { createWorkspaceClockHandler } from './http/workspace-clock-handler.ts'
 import type {
   AgentActionProposalService,
@@ -22,6 +23,7 @@ import type {
   CommandExecutor,
   InboundReliabilityPort,
   ModuleHost,
+  OutboxDispatcher,
 } from './kernel/index.ts'
 import { createIdentityRouter } from './modules/identity/index.ts'
 import type { IdentityPort } from './modules/identity/ports.ts'
@@ -29,6 +31,7 @@ import { loadOptionalPluginEntry } from './optional-plugin-loader.ts'
 import type { RuntimeFhirInteropRuntime, RuntimeVoiceHandle } from './optional-plugin-ports.ts'
 
 export interface CreateAppOptions {
+  readonly dispatcher?: OutboxDispatcher | undefined
   readonly agentActionProposals?: AgentActionProposalService | undefined
   readonly businessClock?: BusinessClock | undefined
   readonly commands?: CommandExecutor | undefined
@@ -82,6 +85,7 @@ export function createApp(options: CreateAppOptions = {}): Hono {
   }
 
   if (options.identity !== undefined && options.businessClock !== undefined) {
+    app.get('/api/his/v1/workspace/events', createWorkspaceEventsHandler(options.identity, options.businessClock, options))
     app.get('/api/his/v1/workspace/clock', createWorkspaceClockHandler(options.identity, options.businessClock))
   }
 

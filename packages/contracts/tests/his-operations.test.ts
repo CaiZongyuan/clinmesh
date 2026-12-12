@@ -888,7 +888,7 @@ describe('HIS operation catalog', () => {
       'clinmesh-inpatient': 130,
       'clinmesh-pharmacy': 4,
       'clinmesh-registration': 10,
-      'clinmesh-shared': 6,
+      'clinmesh-shared': 7,
       'clinmesh-triage': 2,
     })
   })
@@ -944,6 +944,7 @@ describe('HIS operation catalog', () => {
       'inbound.dead-letters.list',
     ])
     const humanOnlyQueryIds = new Set([
+      'workspace.events',
       'admin.duty-roster.list',
       'admin.model-usage.feature-quotas.read',
       'agent-write-approval.read',
@@ -1006,6 +1007,7 @@ describe('HIS operation catalog', () => {
       'admin.model-usage.feature-quotas.read',
       'agent-write-approval.read',
       'clinical-changeset.sign.preview',
+      'workspace.events',
     ])
     expect(getHisOperation('clinical-changeset.sign.preview').identities).toEqual(['human'])
 

@@ -234,6 +234,7 @@ test('single-track inline draft lifecycle: B4 single-track marker, unadopted-onl
   await page.setViewportSize({ width: 1280, height: 900 })
   const pageErrors: string[] = []
   page.on('pageerror', error => pageErrors.push(error.message))
+  const subscribed = page.waitForResponse(response => response.url().endsWith('/api/his/v1/workspace/events') && response.ok())
   await openStartedOutpatientCase(page, server.origin, server.password)
 
   // B4：单轨工作面带 data-agent-single-track="true"
@@ -323,8 +324,7 @@ test('single-track inline draft lifecycle: B4 single-track marker, unadopted-onl
   })
   expect(propose1.status(), await propose1.text()).toBe(200)
 
-  // 刷新或由可见轮询发现外部提出；这里刷新以立即观察状态
-  await page.reload()
+  expect((await subscribed).request().headers()['x-clinmesh-practitioner-role']).toBe('practitioner-role-outpatient-doctor')
   await openWorkspaceTab(page, '病历记录')
 
   // B1：仅有未采纳草稿时，底部签批栏仍不出现；页签仅对非零项显示数字（处方为 0 不带数字）
@@ -366,6 +366,13 @@ test('single-track inline draft lifecycle: B4 single-track marker, unadopted-onl
     `${server.origin}/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=${outpatientCase.outpatientCaseId}`,
   )
   const csRev = ((await readCs.json()) as { changeset: { rev: number } }).changeset.rev
+  await chiefInput.focus()
+  const scrollOffsets = () => chiefInput.evaluate(element => {
+    const offsets = []
+    for (let node = element.parentElement; node; node = node.parentElement) offsets.push(node.scrollTop)
+    return offsets
+  })
+  const beforeRefresh = await scrollOffsets()
   const propose2 = await page.request.post(`${server.origin}/api/his/v1/clinical-changesets/actions/propose`, {
     headers: {
       authorization: `Bearer ${agentToken}`,
@@ -397,10 +404,11 @@ test('single-track inline draft lifecycle: B4 single-track marker, unadopted-onl
   })
   expect(propose2.status(), await propose2.text()).toBe(200)
 
-  // 等待可见轮询（4s）自动发现新建议且不覆盖医生已填写内容
   const suggestionTrigger = page.getByTestId('draft-suggestion-trigger-clinicalNote.chiefComplaint')
   await expect(suggestionTrigger).toBeVisible({ timeout: 10_000 })
   await expect(suggestionTrigger).toHaveText('有补充建议 · 查看')
+  await expect(chiefInput).toBeFocused()
+  expect(await scrollOffsets()).toEqual(beforeRefresh)
   await expect(chiefInput).toHaveValue('阵发性咳嗽伴发热两天，夜间加重')
 
   // 展开对比视图，验证替换 / 追加 / 忽略，选择忽略后不留任何痕迹行
