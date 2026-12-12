@@ -1,5 +1,5 @@
 import type { PatientPackBindingService } from '../application/patient-pack-binding-service.ts'
-import { subjectPackKeySchema, subjectPackWriteBodySchema, confirmPatientPackBindingBodySchema, readPatientPackBindingsInputSchema } from '@clinmesh/contracts/patient-pack-binding'
+import { exitImpactInputSchema, exitPatientPackBindingBodySchema, subjectPackKeySchema, subjectPackWriteBodySchema, confirmPatientPackBindingBodySchema, readPatientPackBindingsInputSchema } from '@clinmesh/contracts/patient-pack-binding'
 import type { DiseasePackInstallService } from '../application/disease-pack-install-service.ts'
 import { patientClinicalFactVerificationInputSchema } from '@clinmesh/contracts/clinical-reported-fact'
 import {
@@ -309,6 +309,29 @@ export function createClinicalEvidenceRouter(deps: ClinicalEvidenceRouterDeps): 
   }
   router.post('/api/his/v1/patients/:patientId/disease-pack-bindings/adopt', context => writeSubject(context, 'adopt'))
   router.post('/api/his/v1/patients/:patientId/disease-pack-bindings/disable', context => writeSubject(context, 'disable'))
+
+  router.get('/api/his/v1/patients/:patientId/disease-pack-bindings/:packId/exit-impact', async (context) => {
+    try {
+      if (!deps.patientPackBindings) throw new DiseasePackRuntimeError('MODULE_DISABLED', '患者入组能力未装配', 503)
+      if (Object.keys(context.req.query()).length) throw new DiseasePackRuntimeError('INVALID_INPUT', '影响集合不允许筛选或分页', 400)
+      const { patientId, packId } = exitImpactInputSchema.parse(context.req.param())
+      return context.json(deps.patientPackBindings.exitImpact(await resolveActor(context), patientId, packId))
+    } catch (error) {
+      return clinicalEvidenceErrorResponse(context, error)
+    }
+  })
+
+  router.post('/api/his/v1/patients/:patientId/disease-pack-bindings/exit', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      if (!deps.patientPackBindings) throw new DiseasePackRuntimeError('MODULE_DISABLED', '患者入组能力未装配', 503)
+      const { patientId } = readPatientPackBindingsInputSchema.parse(context.req.param())
+      const body = exitPatientPackBindingBodySchema.parse(unwrapOfflineBody(await context.req.json()))
+      return context.json(deps.patientPackBindings.exit(await resolveActor(context), patientId, body, requestIdempotencyKey(context)))
+    } catch (error) {
+      return clinicalEvidenceErrorResponse(context, error)
+    }
+  })
 
   router.post('/api/his/v1/patients/:patientId/disease-pack-bindings/confirm', async (context) => {
     try {

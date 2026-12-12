@@ -1,6 +1,7 @@
 import { closureListQuerySchema, closureListResponseSchema, closureReadQuerySchema, closureReadResponseSchema } from './longitudinal-care.ts'
 import { issueEntryInputSchema, issueEntryResponseSchema } from './patient-channel-issue.ts'
 import { subjectPackKeySchema, subjectPackWriteInputSchema, subjectPackWriteResponseSchema, subjectPackReadResponseSchema, confirmPatientPackBindingInputSchema, confirmPatientPackBindingResponseSchema, readPatientPackBindingsInputSchema, readPatientPackBindingsResponseSchema } from './patient-pack-binding.ts'
+import { exitImpactInputSchema, exitImpactResponseSchema, exitPatientPackBindingInputSchema } from './patient-pack-binding.ts'
 import {
   dutyRosterCommandResponseSchema, listDutyRosterQuerySchema, listDutyRosterResponseSchema,
   revokeDutyRosterInputSchema, setDutyRosterInputSchema,
@@ -2048,6 +2049,22 @@ const rawOperationRuntimeDefinitions = [
     http: { method: 'GET', path: '/api/his/v1/patients/:patientId/disease-pack-bindings' },
     input: readPatientPackBindingsInputSchema,
     output: readPatientPackBindingsResponseSchema,
+  },
+  {
+    id: 'doctor.patient.disease-pack-binding.exit-impact.read',
+    http: { method: 'GET', path: '/api/his/v1/patients/:patientId/disease-pack-bindings/:packId/exit-impact' },
+    input: exitImpactInputSchema, output: exitImpactResponseSchema,
+  },
+  {
+    id: 'doctor.patient.disease-pack-binding.exit',
+    http: {
+      method: 'POST', path: '/api/his/v1/patients/:patientId/disease-pack-bindings/exit',
+      encodeBody: (raw: unknown) => {
+        const { patientId: _patientId, ...input } = exitPatientPackBindingInputSchema.parse(raw)
+        return { input }
+      },
+    },
+    input: exitPatientPackBindingInputSchema, output: confirmPatientPackBindingResponseSchema,
   },
   {
     id: 'doctor.patient.disease-pack-binding.confirm',

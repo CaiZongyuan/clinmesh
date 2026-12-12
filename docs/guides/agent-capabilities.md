@@ -53,7 +53,7 @@
 
 - **专病包正式安装与版本查询**：`admin.disease-packs.install` 和仅 sandbox 开发可用的 `admin.disease-packs.dev-reload` 为人类管理员专属高危写入，彻底排除出助手及全部外部 Agent Grant，经原幂等键恢复回执；均只安装，启用由管理员独立执行。生产／live 发现面隐藏开发重载，直接调用在读取开发文件前拒绝。`admin.disease-packs.versions.list` 按工作区只读查询永久保留的版本和证据。详细合同见[临床决策支持](../architecture/clinical-decision-support.md#统一时点提示卡适应症黄牌表型识别与考卷启用门禁)，命令示例归[管理员 CLI Skill](../../apps/cli/skills/clinmesh-administrator/SKILL.md)。
 
-- **患者长期专病入组**：医生本人经 CLI 明确确认，智能体可在获授权的患者范围查询。责任、依据、修订及原键恢复规则见[患者长期入组合同](../architecture/clinical-decision-support.md#患者长期入组与主体绑定)，操作示例归[医生 CLI Skill](../../apps/cli/skills/clinmesh-doctor/SKILL.md#患者长期专病入组)。
+- **患者长期专病入组**：确认及退出只由责任医生本人执行。智能体可获授权读取入组、核验完整退出影响和定位入口，不可代点。责任、依据、修订及原键恢复规则见[患者长期入组合同](../architecture/clinical-decision-support.md#患者长期入组与主体绑定)，操作示例归[医生 CLI Skill](../../apps/cli/skills/clinmesh-doctor/SKILL.md#患者长期专病入组)。
 - **本次就诊专病采用**：助手可按授权读取指定主体的锁版与状态。本次采用、停用和恢复自动均由责任医生本人操作，不改变患者长期入组。
 
 <a id="反馈时序"></a>

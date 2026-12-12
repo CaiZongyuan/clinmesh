@@ -86,6 +86,8 @@ import {
   CLINICAL_EVIDENCE_REPORT_INGESTED_HOOK,
   DISEASE_PACK_DEV_RELOAD_PORT,
   SUBJECT_PACK_TRANSACTION_PORT,
+  PACK_BINDING_PLAN_IMPACT_PORT,
+  type PackBindingPlanImpactPort,
   DISEASE_PACK_DECLARATION_READ_PORT,
   DISEASE_PACK_EXAM_SCORER_PORT,
   INPATIENT_SUBJECT_RESOLVER_PORT,
@@ -110,6 +112,7 @@ export interface CreateClinicalEvidenceInjectedModuleOptions {
 }
 
 export interface CreateClinicalEvidenceSelfAssembleModuleOptions {
+  readonly packBindingPlanImpact?: PackBindingPlanImpactPort | 'not-installed' | 'unavailable'
   readonly diseasePackDevDirectories?: DiseasePackDevDirectories | undefined
   readonly isDevelopmentMode?: boolean | undefined
   readonly worldMode?: 'sandbox' | 'live' | undefined
@@ -620,7 +623,15 @@ export function createClinicalEvidenceModule(
             ? {}
             : { registeredReviewers: options.registeredClinicianReviewers }),
         })
+        const provider = options.packBindingPlanImpact
+        if (provider && provider !== 'unavailable') {
+          context.ports.register(PACK_BINDING_PLAN_IMPACT_PORT, provider === 'not-installed' ? {
+            listCompletePlans: () => ({ status: 'not-installed', plans: [] }),
+            assertPlanWrite: () => { throw new DiseasePackRuntimeError('ROLE_NOT_ALLOWED', '计划模块未安装', 403) },
+          } : provider, { providerModuleId: 'clinical-evidence' })
+        }
         const bindings = new PatientPackBindingService({
+          planImpact: () => context.ports.tryResolve(PACK_BINDING_PLAN_IMPACT_PORT),
           declarations: () => clinicalEvidence.packDeclarations,
           commands, repository: new PatientPackBindingRepository(database), fhir, diseasePacks, factLedger: clinicalFactLedger,
           now: actor => businessClock.tryNow(actor) ?? now().toISOString(),

@@ -2359,6 +2359,7 @@ export function readHisCommandReceipt(
         'admin.disease-packs.enable',
         'admin.disease-packs.disable',
         'doctor.patient.disease-pack-binding.confirm',
+        'doctor.patient.disease-pack-binding.exit',
       ].includes(operation.id) ? 'workspace' : 'epoch')
     return { ...receipt, operationId }
   } catch (error) {

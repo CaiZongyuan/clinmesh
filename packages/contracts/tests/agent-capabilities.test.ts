@@ -215,6 +215,7 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
     const humanOnlyBlacklistedHighRiskIds = [
       'admin.disease-packs.dev-reload',
       'doctor.patient.disease-pack-binding.confirm',
+      'doctor.patient.disease-pack-binding.exit',
       'doctor.patient.disease-pack-binding.adopt',
       'doctor.patient.disease-pack-binding.disable',
       'doctor.case.disease-packs.toggle',

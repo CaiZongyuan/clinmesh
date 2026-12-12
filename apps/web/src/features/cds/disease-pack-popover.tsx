@@ -9,6 +9,7 @@ import { ChevronDownIcon, StethoscopeIcon } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { DiseasePackTarget } from '../../shell/api-client.ts'
 import { useClinicalPrompts, useDiseasePacks, useToggleDiseasePack } from './disease-pack-queries.ts'
+import { PatientPackManagement } from './patient-pack-management.tsx'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 
@@ -192,10 +193,11 @@ function useAnchoredPopover() {
  * 关闭人与时间不在本弹层显示（后端不暴露）。
  */
 export function DiseasePackPopover(props: React.ComponentProps<typeof SubjectPackPopover>) {
-  return <SubjectPackPopover key={JSON.stringify([props.scope, props.target, props.canWrite])} {...props} />
+  return <SubjectPackPopover key={JSON.stringify([props.scope, props.target, props.patientId, props.canWrite, props.asOf])} {...props} />
 }
 
-function SubjectPackPopover({ asOf, canWrite: writable, chipClassName, locale, revision, scope, target }: {
+function SubjectPackPopover({ asOf, canWrite: writable, chipClassName, locale, patientId, revision, scope, target }: {
+  patientId?: string | undefined
   /** 回看病例时的就诊时间：知识版本按它读取，并提供“用最新知识重看”。 */
   asOf?: string | undefined
   canWrite: boolean
@@ -345,6 +347,7 @@ function SubjectPackPopover({ asOf, canWrite: writable, chipClassName, locale, r
           </div>}
         </section>
       })}
+      {canWrite && target.kind === 'outpatient' && patientId ? <PatientPackManagement patientId={patientId} scope={scope} packs={packs.data?.packs ?? []} zh={zh} /> : null}
       {asOf === undefined ? null : <div className="flex items-center justify-end">
         <Button onClick={() => setRelook(!relook)} size="sm" type="button" variant="ghost">{relook ? t('回到当时', 'Back to the visit') : t('用最新知识重看', 'Re-read with latest knowledge')}</Button>
       </div>}

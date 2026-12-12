@@ -25,7 +25,7 @@ export function DoctorAssistantSummary({ detail, locale, messages, scope }: {
         {vitals.weightKg === undefined ? '' : ` · ${vitals.weightKg} kg`}
         {vitals.heightCm === undefined ? '' : ` · ${vitals.heightCm} cm`}
       </span>}
-      <DiseasePackPopover canWrite={detail.encounter.status === 'in-progress'} chipClassName={cn(chip, 'border-info/40 bg-background/80 text-info')} locale={locale}
+      <DiseasePackPopover patientId={detail.patient.id} canWrite={detail.encounter.status === 'in-progress'} chipClassName={cn(chip, 'border-info/40 bg-background/80 text-info')} locale={locale}
         revision={buildOutpatientClinicalScoreRevision(detail)} scope={scope} target={{ caseId: detail.caseId, kind: 'outpatient' }} />
     </div>
   )
