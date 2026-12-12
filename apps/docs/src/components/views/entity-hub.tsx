@@ -17,13 +17,14 @@ import BookOpenIcon from 'kubai-icons-react/line/icons/book-open'
 import CompassIcon from 'kubai-icons-react/line/icons/compass'
 import Link2Icon from 'kubai-icons-react/line/icons/link'
 import {
-  resolveHubEntityPortalLabel,
+  type CompactEntityHubProjection,
   type EntityHubProjection,
   type HubEntityKind,
   type HubEntityRecord,
   type HubRelationEdge,
   type HubRelationKind,
 } from '../../../scripts/extractors/extract-entities.ts'
+import { decodeEntityHub, resolveHubEntityPortalLabel } from '../../lib/entity-hub.ts'
 import { readClientQueryParam, writeClientQueryParam } from '../../lib/portal-routes.ts'
 import { PortalLink } from '../portal/portal-link.tsx'
 import { PortalShell } from '../portal/portal-shell.tsx'
@@ -60,11 +61,12 @@ const STARTER_HUBS = [
 ] as const
 
 export interface EntityHubViewProps {
-  readonly data: EntityHubProjection
+  readonly data: CompactEntityHubProjection
   readonly meta: PortalBuildMeta
 }
 
-export function EntityHubView({ data, meta }: EntityHubViewProps): React.JSX.Element {
+export function EntityHubView({ data: projection, meta }: EntityHubViewProps): React.JSX.Element {
+  const data = useMemo(() => decodeEntityHub(projection), [projection])
   const graph = useEntityHubGraph(data)
   const initialId = data.featuredHubIds[0] ?? data.entities[0]?.id ?? ''
   const [history, setHistory] = useState<readonly string[]>(() => (initialId !== '' ? [initialId] : []))

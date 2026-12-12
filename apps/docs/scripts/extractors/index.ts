@@ -5,7 +5,7 @@ import { extractBenchmarksProjection, type BenchmarkTracesProjection } from './e
 import { extractDecisionsProjection, type DecisionsProjection } from './extract-decisions.ts'
 import { extractDesignSystemProjection, type DesignSystemWorkbenchProjection } from './extract-design-system.ts'
 import { extractDocSources } from './extract-doc-sources.ts'
-import { extractEntityHubProjection, type EntityHubProjection } from './extract-entities.ts'
+import { extractEntityHubProjection, type CompactEntityHubProjection } from './extract-entities.ts'
 import { extractGlossariesProjection, type GlossaryProjection } from './extract-glossaries.ts'
 import { extractSystemMapHomeProjection, type SystemMapHomeProjection } from './extract-home.ts'
 import { extractLandingSummaryProjection, type LandingSummaryProjection } from './extract-landing-summary.ts'
@@ -25,7 +25,7 @@ export interface AllPortalProjections {
   readonly workflowBlueprint: WorkflowBlueprintProjection
   readonly roadmap: RoadmapTimelineProjection
   readonly homeMap: SystemMapHomeProjection
-  readonly entities: EntityHubProjection
+  readonly entities: CompactEntityHubProjection
   readonly landingSummary: LandingSummaryProjection
 }
 

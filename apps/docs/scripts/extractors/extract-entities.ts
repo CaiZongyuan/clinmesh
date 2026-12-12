@@ -4,6 +4,7 @@ import {
   isForbiddenPublicSource,
   routeToUrlPath,
 } from '../../public-manifest.ts'
+import { DEFAULT_PORTAL_LABEL_BY_KIND } from '../../src/lib/entity-hub.ts'
 import {
   PORTAL_ROUTES,
   toActionPlaygroundUrl,
@@ -92,21 +93,23 @@ export interface HubEntityRecord {
   readonly detail?: HubEntityDetail
 }
 
-export interface HubRelationEdge {
-  readonly source: string
-  readonly target: string
+export interface HubRelationEdge<Endpoint = string> {
+  readonly source: Endpoint
+  readonly target: Endpoint
   readonly kind: HubRelationKind
   readonly label?: string
 }
 
-export interface EntityHubProjection {
+export type CompactEntityHubProjection = EntityHubProjection<number>
+
+export interface EntityHubProjection<Endpoint = string> {
   readonly stats: {
     readonly totalEntities: number
     readonly totalRelations: number
     readonly countsByKind: Readonly<Record<HubEntityKind, number>>
   }
   readonly entities: readonly HubEntityRecord[]
-  readonly relations: readonly HubRelationEdge[]
+  readonly relations: readonly HubRelationEdge<Endpoint>[]
   readonly featuredHubIds: readonly string[]
 }
 
@@ -130,21 +133,6 @@ const KIND_ORDER: readonly HubEntityKind[] = [
 ]
 
 const KIND_RANK = new Map<HubEntityKind, number>(KIND_ORDER.map((kind, idx) => [kind, idx]))
-
-const DEFAULT_PORTAL_LABEL_BY_KIND: Readonly<Record<HubEntityKind, string>> = {
-  object: '在本体视图中查看',
-  term: '在词典中查看',
-  action: '在动作演练场中演练',
-  rule: '在 11 模型全景中查看',
-  operation: '在 Operation 目录中查看',
-  module: '在分层架构图中查看',
-  adr: '在决策时间线中查看',
-  doc: '打开公开文档页',
-}
-
-export function resolveHubEntityPortalLabel(entity: Pick<HubEntityRecord, 'kind' | 'portalLabel'>): string {
-  return entity.portalLabel ?? DEFAULT_PORTAL_LABEL_BY_KIND[entity.kind]
-}
 
 const ADR_CATEGORY_LABELS: Readonly<Record<DecisionCategory, string>> = {
   architecture: '架构',
@@ -274,7 +262,28 @@ function safeSourcePath(path: string | undefined): string | undefined {
  * - Merges the 6 curated public ADR pages onto their corresponding `adr:` entities to prevent duplication.
  * - Produces byte-identical, deterministically sorted output on repeated runs.
  */
-export function extractEntityHubProjection(input: ExtractEntityHubInput): EntityHubProjection {
+export function extractEntityHubProjection(input: ExtractEntityHubInput): CompactEntityHubProjection {
+  return compactEntityHub(buildEntityHubGraph(input))
+}
+
+export function compactEntityHub(graph: EntityHubProjection): CompactEntityHubProjection {
+  const indices = new Map(graph.entities.map((entity, index) => [entity.id, index]))
+  function indexOf(id: string): number {
+    const index = indices.get(id)
+    if (index === undefined) throw new Error(`Unknown entity hub endpoint: ${id}`)
+    return index
+  }
+  return {
+    ...graph,
+    relations: graph.relations.map(edge => ({
+      ...edge,
+      source: indexOf(edge.source),
+      target: indexOf(edge.target),
+    })),
+  }
+}
+
+export function buildEntityHubGraph(input: ExtractEntityHubInput): EntityHubProjection {
   const { glossaries, ontology, operations, architecture, decisions } = input
 
   const entityMap = new Map<string, HubEntityRecord>()
