@@ -56,6 +56,7 @@ import {
   type ClinicalDirectiveReceiptView,
   type DismissClinicalChangesetInput,
   type DismissClinicalChangesetResponse,
+  type ChangesetReturnSource,
   type EditClinicalChangesetInput,
   type EditClinicalChangesetResponse,
   type EnabledChangesetGroupKind,
@@ -1271,6 +1272,22 @@ export class ClinicalProposalService implements ClinicalProposalPort {
         const investigationKind = editItem.investigationKind ?? null
         const orderAction = editItem.orderAction ?? null
 
+        const source = editItem.returnSource
+        if (source) {
+          const original = this.#repository.requireReturnSource(input.context, changesetId, source)
+          if (editItem.action !== 'patch' || original.group_kind !== groupKind || original.investigation_kind !== investigationKind || original.order_action !== orderAction) {
+            throw new ClinicalProposalError('CHANGESET_GROUP_MISMATCH', '重签稿必须与退回组的类型和动作一致', 409)
+          }
+          const occupied = groupKind !== 'inpatient-order' && this.#repository.findOpenSlotGroup(input.context, changesetId, groupKind, investigationKind)
+          const conflict = this.#repository.listGroupsByChangeset(input.context, changesetId).some(group =>
+            group.group_id === editItem.groupId || (group.return_source?.groupId === source.groupId
+              && group.return_source.downstreamStatusSeq === source.downstreamStatusSeq
+              && group.status !== 'discarded' && group.status !== 'skipped'))
+          if (occupied || conflict) {
+            throw new ClinicalProposalError('CHANGESET_GROUP_MISMATCH', '已有草稿或重签记录，请先处理现有组', 409)
+          }
+        }
+
         if (editItem.action === 'discard-group') {
           const targetGroup = this.#resolveOrCreateGroupForEdit(input.context, {
             changesetId,
@@ -1316,7 +1333,8 @@ export class ClinicalProposalService implements ClinicalProposalPort {
           investigationKind,
           orderAction,
           now,
-          skipLegacyImport: false,
+          returnSource: source,
+          skipLegacyImport: source !== undefined,
         })
         if (resolved.importedLegacy) {
           importedLegacyGroupKinds.push(groupKind)
@@ -2075,6 +2093,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
       readonly investigationKind: ClinicalChangesetInvestigationKind | null
       readonly orderAction: 'issue' | 'request-stop' | 'investigation-issue' | null
       readonly now: string
+      readonly returnSource?: ChangesetReturnSource | undefined
       readonly skipLegacyImport: boolean
     },
   ): { readonly group: ClinicalChangesetGroupRow; readonly importedLegacy: boolean } {
@@ -2103,6 +2122,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
       const groupId = input.groupIdHint ?? uuidv7()
       const createdSeq = this.#repository.nextGroupCreatedSeq(context, input.changesetId)
       this.#repository.insertDraftGroup(context, {
+        returnSource: input.returnSource,
         changesetId: input.changesetId,
         groupId,
         groupKind: input.groupKind,
@@ -2183,6 +2203,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     const groupId = input.groupIdHint ?? uuidv7()
     const createdSeq = this.#repository.nextGroupCreatedSeq(context, input.changesetId)
     this.#repository.insertDraftGroup(context, {
+      returnSource: input.returnSource,
       changesetId: input.changesetId,
       groupId,
       groupKind: input.groupKind,
@@ -2521,6 +2542,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
         downstreamStatus: group.downstream_status,
         downstreamSource: group.downstream_source,
         downstreamReason: group.downstream_reason,
+        ...(group.return_source ? { returnSource: group.return_source } : {}),
         downstreamStatusSeq: group.downstream_status_seq,
         downstreamUpdatedAt: group.downstream_updated_at,
         returnResolvedByGroupId: group.return_resolved_by_group_id,
@@ -3274,6 +3296,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
                   leaseVersion,
                 })
                 const outcome = await this.#executeExternalWritePortAttempt({
+                  returnSource: plan.group.return_source,
                   context: input.context,
                   subject,
                   encounterId: outpatientBaseline?.encounterId ?? inpatientBaseline?.encounterId,
@@ -4273,6 +4296,9 @@ export class ClinicalProposalService implements ClinicalProposalPort {
           return response
         }
 
+        if (parsed.action === 'retry-original-key' && group.return_source) {
+          this.#repository.requireReturnSource(input.context, group.changeset_id, group.return_source)
+        }
         if (parsed.action === 'retry-original-key' && group.execution_binding === 'external-write-port') {
           if (
             parsed.expectedAttemptActorId !== undefined
@@ -4433,6 +4459,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
                 leaseVersion,
               })
               const outcome = await this.#executeExternalWritePortAttempt({
+                returnSource: lockedGroup.return_source,
                 context: input.context,
                 subject,
                 encounterId: outpatientBaseline?.encounterId ?? inpatientBaseline?.encounterId,
@@ -5607,6 +5634,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
           }
           const createdSeq = this.#repository.nextGroupCreatedSeq(input.context, currentChangeset.changeset_id)
           this.#repository.insertDraftGroup(input.context, {
+            returnSource: currentGroup.return_source,
             changesetId: currentChangeset.changeset_id,
             groupId: replacementGroupId,
             groupKind: currentGroup.group_kind,
@@ -6129,6 +6157,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
           { groupId, status: group.status },
         )
       }
+      if (group.return_source) this.#repository.requireReturnSource(context, changeset.changeset_id, group.return_source)
       selectedGroups.push(group)
     }
     return { changeset, allGroups, selectedGroups }
@@ -6745,6 +6774,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
   }
 
   async #executeExternalWritePortAttempt(input: {
+    readonly returnSource: ChangesetReturnSource | null
     readonly context: ActorContext
     readonly subject: ResolvedSubject
     readonly encounterId?: string | undefined
@@ -6778,6 +6808,15 @@ export class ClinicalProposalService implements ClinicalProposalPort {
         readonly error: ChangesetSignGroupError
       }
   > {
+    if (input.returnSource && !this.#repository.findPendingReturnSource(input.context, input.changesetId, input.returnSource)) {
+      return {
+        kind: 'failed',
+        error: {
+          code: 'CHANGESET_GROUP_MISMATCH', message: '重签来源已失效，未发送外部申请',
+          reason: 'stale-return-source', httpStatus: 409,
+        },
+      }
+    }
     const externalPort = this.#optional.resolveExternalClinicalWrite?.()
     const writeKind = mapGroupToExternalWriteKind(input.groupKind, input.orderAction)
     if (externalPort === undefined || externalPort.provider === 'unconnected' || writeKind === null) {

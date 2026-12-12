@@ -19,7 +19,7 @@ it('被退回的住院组原位显示来源与理由，复制为可编辑新组�
   await user.click(screen.getByRole('button', { name: '完成选择' }))
   const before = s.readChangeset()!, original = before.groups[0]!
   await s.updateChangeset({ ...before, rev: before.rev + 1, status: 'attention-required', attentionReason: 'downstream-returned', groups: [{ ...original,
-    status: 'committed', downstreamStatus: 'returned', downstreamSource: 'internal-ward-nurse-verification', downstreamReason: '请核对护理数量', returnResolution: null }] })
+    status: 'committed', downstreamStatusSeq: 1, downstreamStatus: 'returned', downstreamSource: 'internal-ward-nurse-verification', downstreamReason: '请核对护理数量', returnResolution: null }] })
   expect(await screen.findByText('请核对护理数量')).toBeTruthy()
   expect(screen.getByText('病区护士校对')).toBeTruthy()
   const start = s.requests.length
@@ -33,6 +33,7 @@ it('被退回的住院组原位显示来源与理由，复制为可编辑新组�
   expect(s.readChangeset()?.groups.map(group => group.status)).toEqual(['committed', 'draft'])
   await user.clear(quantity); await user.type(quantity, '2'); await user.tab()
   await waitFor(() => expect(s.readChangeset()?.groups.find(group => group.status === 'draft')?.payload.doseQuantity).toBe(2))
+  expect(s.readChangeset()?.groups.find(group => group.status === 'draft')?.returnSource).toEqual({ changesetId: before.changesetId, groupId: original.groupId, downstreamStatusSeq: 1 })
   await user.click(screen.getByRole('button', { name: '修改后重签' }))
   expect(quantity).toHaveProperty('value', '2')
   expect(s.readChangeset()?.groups.find(group => group.groupId === original.groupId)).toMatchObject({ status: 'committed', payload: original.payload })
@@ -47,7 +48,7 @@ it('离院后的真实诊疗组件读取关闭态历史并只读显示迟到退�
     createdAt: now, updatedAt: now, attentionReason: null, lastPreviewRev: null, lastPreviewAt: null,
     groups: [{ groupId: 'late-order', groupKind: 'inpatient-order', investigationKind: null, orderAction: 'issue', stepNo: 5, createdSeq: 1,
       status: 'committed', payload: { kind: 'service', duration: 'temporary', catalogItemId: 'service-2', catalogVersion: 1, doseQuantity: 1 },
-      lockedFieldPaths: [], agentDrafts: [], executionBinding: 'external-write-port', downstreamStatus: 'returned', downstreamSource: 'external-system',
+      lockedFieldPaths: [], agentDrafts: [], executionBinding: 'external-write-port', downstreamStatusSeq: 1, downstreamStatus: 'returned', downstreamSource: 'external-system',
       downstreamReason: '离院后医院系统退回', returnResolution: null, createdAt: now, updatedAt: '2026-08-24T02:00:00Z' }] })
   const s = mountSingleTrack('orders', { admission: { ...admission, status: 'departed', departedAt: now }, changeset })
   expect(await screen.findByText('离院后医院系统退回')).toBeTruthy()

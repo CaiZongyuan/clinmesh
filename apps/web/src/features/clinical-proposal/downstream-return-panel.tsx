@@ -13,16 +13,19 @@ const sourceLabels = {
   'external-system': ['医院系统', 'Hospital system'],
 } as const
 
-function resubmissionEdit(group: ClinicalChangesetGroupView, groups: readonly ClinicalChangesetGroupView[]): EditGroupInput {
+function resubmissionEdit(group: ClinicalChangesetGroupView, groups: readonly ClinicalChangesetGroupView[], changesetId: string | undefined): EditGroupInput {
+  if (!changesetId || group.downstreamStatusSeq == null) throw new Error('退回信息不完整，请刷新后重试')
   const root = group.groupKind === 'longitudinal-action' ? 'longitudinalAction' : CHANGESET_GROUP_ROOT_PREFIX[group.groupKind]
   return { groupId: downstreamReturnDraftGroupId(group, groups), groupKind: group.groupKind, action: 'patch',
+    returnSource: { changesetId, groupId: group.groupId, downstreamStatusSeq: group.downstreamStatusSeq },
     ...(group.investigationKind ? { investigationKind: group.investigationKind } : {}),
     ...(group.orderAction ? { orderAction: group.orderAction } : {}),
     operations: Object.entries(group.payload).map(([field, value]) => ({ kind: 'set', fieldPath: `${root}.${field}`, value })),
   }
 }
 
-export function DownstreamReturnPanel({ groups, locale, readOnly = false, disabled = false, onResubmit, onAbandon }: {
+export function DownstreamReturnPanel({ groups, changesetId, locale, readOnly = false, disabled = false, onResubmit, onAbandon }: {
+  readonly changesetId?: string | undefined
   readonly groups: readonly ClinicalChangesetGroupView[]
   readonly locale: WorkspaceLocale
   readonly readOnly?: boolean
@@ -32,6 +35,7 @@ export function DownstreamReturnPanel({ groups, locale, readOnly = false, disabl
 }) {
   const [pending, setPending] = useState(false), [error, setError] = useState('')
   const zh = locale === 'zh-CN'
+  const [selectedId, setSelectedId] = useState<string>()
   const returned = groups.filter(group => group.downstreamStatus === 'returned' || group.downstreamStatus === 'cancelled')
   if (returned.length === 0) return null
   const run = async (action: () => Promise<unknown>) => {
@@ -39,20 +43,50 @@ export function DownstreamReturnPanel({ groups, locale, readOnly = false, disabl
     try { await action() } catch (error) { setError(error instanceof Error ? error.message : String(error)) }
     finally { setPending(false) }
   }
-  return <div className="flex flex-col gap-2" data-downstream-returns="">
-    {returned.map(group => <section key={group.groupId} data-returned-group-id={group.groupId} className="rounded-md border border-warning/40 bg-warning/5 p-3 text-sm">
+  const unresolved = returned.filter(group => !group.returnResolution)
+  const history = returned.filter(group => group.returnResolution)
+  const existingDraft = (group: ClinicalChangesetGroupView) => groups.find(draft => draft.status === 'draft' && (
+    group.groupKind === 'inpatient-order'
+      ? draft.returnSource?.groupId === group.groupId && draft.returnSource.downstreamStatusSeq === group.downstreamStatusSeq
+      : changesetGroupSlotKey(draft.groupKind, draft.investigationKind) === changesetGroupSlotKey(group.groupKind, group.investigationKind)
+  ))
+  const showDraft = (draft: ClinicalChangesetGroupView) => {
+    const selector = draft.investigationKind ? `[data-changeset-investigation="${draft.investigationKind}"]` : '[data-changeset-section="prescription"]'
+    const target = document.querySelector<HTMLElement>(selector) ?? document.querySelector<HTMLElement>('[data-changeset-sign-bar]')
+    target?.scrollIntoView?.({ block: 'center' })
+    target?.focus()
+  }
+  const renderGroup = (group: ClinicalChangesetGroupView) => {
+    const draft = !readOnly && !group.returnResolution ? existingDraft(group) : undefined
+    const linked = draft?.returnSource?.groupId === group.groupId && draft.returnSource.downstreamStatusSeq === group.downstreamStatusSeq
+    return <section key={group.groupId} data-returned-group-id={group.groupId} className={group.returnResolution || readOnly ? 'border-t py-2 text-sm' : 'rounded-md border border-warning/40 bg-warning/5 p-3 text-sm'}>
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-medium">{formatChangesetGroupLabel(group.groupKind, group.investigationKind, locale)}</span>
-        <Badge variant="warning">{group.downstreamStatus === 'cancelled' ? (zh ? '下游已取消' : 'Cancelled downstream') : (zh ? '已退回' : 'Returned')}</Badge>
+        <Badge variant={group.returnResolution || readOnly ? 'outline' : 'warning'}>{group.downstreamStatus === 'cancelled' ? (zh ? '下游已取消' : 'Cancelled downstream') : (zh ? '已退回' : 'Returned')}</Badge>
         {group.downstreamSource ? <span className="text-xs text-muted-foreground">{sourceLabels[group.downstreamSource][zh ? 0 : 1]}</span> : null}
         {group.returnResolution ? <Badge variant="outline">{group.returnResolution === 'resubmitted' ? (zh ? '已重新签批' : 'Resubmitted') : (zh ? '已放弃' : 'Abandoned')}</Badge> : null}
       </div>
       <p className="mt-2 whitespace-pre-wrap">{group.downstreamReason}</p>
       {!readOnly && group.returnResolution === null ? <div className="mt-2 flex flex-wrap gap-2">
-        {onResubmit ? <Button size="sm" variant="outline" agentResponsibility disabled={disabled || pending} onClick={() => { void run(() => onResubmit(resubmissionEdit(group, groups))) }}>{zh ? '修改后重签' : 'Edit and resubmit'}</Button> : null}
+        {onResubmit ? <Button size="sm" variant="outline" agentResponsibility disabled={disabled || pending} onClick={() => {
+          setSelectedId(group.groupId)
+          if (!draft) void run(() => onResubmit(resubmissionEdit(group, groups, changesetId)))
+        }}>{zh ? '修改后重签' : 'Edit and resubmit'}</Button> : null}
         {onAbandon ? <Button size="sm" variant="outline" disabled={disabled || pending} data-agent-confirm={zh ? '放弃被退回或取消的组' : 'Abandon returned group'} onClick={() => { void run(() => onAbandon(group)) }}>{zh ? '放弃本组' : 'Abandon group'}</Button> : null}
       </div> : null}
-    </section>)}
+      {draft && linked ? <p className="mt-2 text-muted-foreground">{zh ? '已创建重签草稿，待签批' : 'Resubmission draft awaiting signature'}</p> : null}
+      {draft && !linked && selectedId === group.groupId ? <div role="alert" className="mt-2 flex flex-wrap items-center gap-2">
+        {zh ? '此处已有独立草稿，未覆盖或关联。请先签批或丢弃现有草稿。' : 'A separate draft exists. Sign or discard it first. No changes were made.'}
+        <Button size="sm" variant="outline" onClick={() => showDraft(draft)}>{zh ? '查看现有草稿' : 'View existing draft'}</Button>
+      </div> : null}
+    </section>
+  }
+  return <div className="flex flex-col gap-2" data-downstream-returns="">
+    {unresolved.map(renderGroup)}
+    {history.length ? <details key={history.length}>
+      <summary className="cursor-pointer text-sm text-muted-foreground">{zh ? '退回历史' : 'Return history'} ({history.length})</summary>
+      {history.map(renderGroup)}
+    </details> : null}
     {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
   </div>
 }
@@ -64,15 +98,8 @@ export function ClinicalDownstreamReturns({ controller, groups, locale, readOnly
   readonly readOnly?: boolean
   readonly disabled?: boolean
 }) {
-  return <DownstreamReturnPanel groups={groups ?? controller.changeset?.groups ?? []} locale={locale}
+  return <DownstreamReturnPanel changesetId={controller.changeset?.changesetId} groups={groups ?? controller.changeset?.groups ?? []} locale={locale}
     readOnly={readOnly || controller.changeset?.status === 'closed'} disabled={disabled || controller.changeset?.status === 'executing' || controller.editMutation.isPending || controller.recoverMutation.isPending || controller.signMutation.isPending}
-    onResubmit={async edit => {
-      const existing = controller.changeset?.groups.find(group => group.status === 'draft' && (
-        edit.groupKind === 'inpatient-order'
-          ? group.groupId === edit.groupId
-          : changesetGroupSlotKey(group.groupKind, group.investigationKind) === changesetGroupSlotKey(edit.groupKind, edit.investigationKind)
-      ))
-      if (!existing) await controller.enqueueEdit([edit])
-    }}
+    onResubmit={edit => controller.enqueueEdit([edit])}
     onAbandon={group => controller.recoverMutation.mutateAsync({ groupId: group.groupId, expectedGroupStatus: 'committed', action: 'discard' })} />
 }
