@@ -1,3 +1,6 @@
+import { patientSessionSchema } from '@clinmesh/contracts/patient-channel'
+import { issueEntryResponseSchema } from '@clinmesh/contracts/patient-channel-issue'
+import { PATIENT_CHANNEL_PORT } from '../src/modules/identity/ports.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -739,6 +742,33 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
         gender: 'female',
         birthDate: '1971-04-12',
       })
+
+      const issue = (scopeKind: string) => runtime.app.request('/api/his/v1/identity/patient-channel/entries', {
+        method: 'POST', headers: commandHeaders(doctor.doctorCookie),
+        body: JSON.stringify({ input: { scopeKind, scopeId: 'p01' } }),
+      })
+      const unavailable = await issue('result')
+      expect(unavailable.status).toBe(403)
+      expect(apiErrorSchema.parse(await unavailable.json()).error.code).toBe('PATIENT_CHANNEL_SCOPE_DENIED')
+      const channel = runtime.moduleHost.ports.resolve(PATIENT_CHANNEL_PORT)
+      channel.registerResolver('roleplay', () => ({ patientId, canIssue: true }))
+      const roleplay = await issue('roleplay')
+      expect(roleplay.status).toBe(403)
+      expect(apiErrorSchema.parse(await roleplay.json()).error.code).toBe('PATIENT_CHANNEL_SCOPE_DENIED')
+      channel.registerResolver('result', () => ({ patientId, canIssue: true }))
+      const issued = await issue('result')
+      expect(issued.status).toBe(200)
+      const { entryToken, data } = issueEntryResponseSchema.parse(await issued.json())
+      expect(entryToken).toBeTruthy()
+      const exchange = await runtime.app.request('/api/patient-channel/exchange', {
+        method: 'POST', headers: { origin: ORIGIN, 'content-type': 'application/json' },
+        body: JSON.stringify({ entryToken, birthDate: '1971-04-12' }),
+      })
+      expect(exchange.status).toBe(200)
+      expect(patientSessionSchema.parse(await exchange.json())).toEqual({
+        scopeKind: 'result', scopeId: 'p01', verified: true, expiresAt: data.expiresAt,
+      })
+      expect(exchange.headers.get('set-cookie')).toContain('Secure')
 
       const intakeRes = await runtime.app.request('/api/his/v1/outpatient/cases/actions/direct-intake', {
         method: 'POST',

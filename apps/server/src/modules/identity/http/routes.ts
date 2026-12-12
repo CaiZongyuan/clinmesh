@@ -1,3 +1,8 @@
+import { exchangeEntrySchema, verifyBirthDateSchema } from '@clinmesh/contracts/patient-channel'
+import { getConnInfo } from '@hono/node-server/conninfo'
+import { issueEntryRequestSchema } from '@clinmesh/contracts/patient-channel-issue'
+import { getCookie, setCookie } from 'hono/cookie'
+import type { PatientChannelService } from '../application/patient-channel-service.ts'
 import {
   listDutyRosterQuerySchema, setDutyRosterRequestSchema, revokeDutyRosterRequestSchema,
 } from '@clinmesh/contracts/duty-roster'
@@ -185,9 +190,41 @@ export function createIdentityRouter(deps: {
   readonly identity: IdentityPort
   readonly careTeam?: CareTeamServicePort
   readonly dutyRoster?: DutyRosterServicePort
+  readonly channel?: PatientChannelService
 }): Hono {
   const { identity, careTeam, dutyRoster } = deps
   const router = new Hono()
+  const channel = () => {
+    if (!deps.channel) throw new IdentityError('PATIENT_CHANNEL_SCOPE_DENIED', '患者通道不可用')
+    return deps.channel
+  }
+  router.post('/api/his/v1/identity/patient-channel/entries', async context => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const actor = await identity.resolveActorContext(context.req.raw.headers, 'identity.patient-channel.entry.issue')
+      const { input } = issueEntryRequestSchema.parse(await context.req.json())
+      context.header('Cache-Control', 'no-store')
+      return context.json(channel().issue(actor, input, requestIdempotencyKey(context)))
+    } catch (error) { return identityErrorResponse(context, error) }
+  })
+  const patientWrite = <T>(schema: z.core.$ZodType<T>, handle: (context: Context, input: T, source: string) => Response) => async (context: Context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      identity.assertTrustedMutation(new Headers({ origin: context.req.header('origin') ?? '' }))
+      const body = z.safeParse(schema, await context.req.json())
+      if (!body.success) return invalidInputResponse(context)
+      const source = context.env ? getConnInfo(context).remote.address ?? 'unknown' : 'unknown'
+      return handle(context, body.data, source)
+    } catch (error) { return identityErrorResponse(context, error) }
+  }
+  router.post('/api/patient-channel/verify', patientWrite(verifyBirthDateSchema, (context, input, source) => {
+    return context.json(channel().verify(getCookie(context, 'cm_patient') ?? '', input.birthDate, source))
+  }))
+  router.post('/api/patient-channel/exchange', patientWrite(exchangeEntrySchema, (context, input, source) => {
+    const { cookie, secure, data } = channel().exchange(input.entryToken, source, input.birthDate)
+    setCookie(context, 'cm_patient', cookie, { path: '/api/patient-channel', httpOnly: true, sameSite: 'Strict', secure })
+    return context.json(data)
+  }))
 
   router.post('/api/auth/sign-up/email', context => context.json(apiErrorBody(
     context,

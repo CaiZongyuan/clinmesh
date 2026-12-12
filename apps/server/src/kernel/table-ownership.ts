@@ -81,6 +81,7 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   care_team_assignment: { owner: 'identity' },
   duty_roster_entry: { owner: 'identity' },
   launch_ticket_jti: { owner: 'identity' },
+  patient_channel_session: { owner: 'identity' },
   membership_practitioner_role: { owner: 'identity' },
   practitioner_role_binding: { owner: 'identity' },
   session: { owner: 'identity' },

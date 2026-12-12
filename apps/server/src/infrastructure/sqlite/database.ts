@@ -274,6 +274,7 @@ export const NON_AUTHORITATIVE_STATE_TABLES: ReadonlySet<string> = new Set([
   'inbound_processed_message',
   'inbound_status_watermark',
   'launch_ticket_jti',
+  'patient_channel_session',
   'runtime_metadata',
   'schema_migration',
 ])
@@ -725,6 +726,8 @@ export async function restoreDatabase(
     authority = undefined
 
     candidate.driver.exec('BEGIN IMMEDIATE')
+    candidate.driver.prepare('UPDATE patient_channel_session SET revoked_at=? WHERE revoked_at IS NULL')
+      .run(new Date().toISOString())
     const merged = [...counters].map(([visitDate, highWater]) => ({ visitDate, highWater }))
     const protectedHash = registrationRestoreProtectedHash(candidate)
     const countersChanged = registrationCountersHash(merged) !== registrationCountersHash(backupState.counters)
