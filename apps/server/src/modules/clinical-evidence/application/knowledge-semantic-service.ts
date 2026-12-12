@@ -318,7 +318,7 @@ export class KnowledgeSemanticService {
     query: DiseasePackKnowledgeReadQuery
     virtualNow: string
   }): DiseasePackKnowledgeEvaluation {
-    const effective = this.#diseasePacks.registryForSubject(input.context, input.subject).getEffective(input.packId)
+    const effective = this.#diseasePacks.registryForSubject(input.context, input.subject, input.query.asOf).getEffective(input.packId)
     const patient = this.#fhir.read(input.context, 'Patient', input.subject.patientId)
     const birthDate = patient.resourceType === 'Patient' && typeof patient.birthDate === 'string'
       ? patient.birthDate

@@ -518,12 +518,14 @@ it('旧激活相互依赖的版本在同一完成边界核验，不由来源行�
   expect(adminDiseasePackVersionsResponseSchema.parse(await response.json())).toMatchObject({ items: [{ compatibility: { packDependencies: [{ packId: 'z-provider', version: '1.0.0', contentHash: provider.contentHash }] }, enablements: [{ enabledAt: '2026-12-01T00:00:00.000Z' }] }] })
 }, 60_000)
 
-it('成功启动后退役旧激活表，病例覆盖、退出和阶段审计保留', async () => {
+it('成功启动后退役旧激活、病例覆盖与退出表，保留阶段审计', async () => {
   const w = await open()
   const tables = w.runtime.database.driver.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'disease_pack_%'").all()
   expect(tables).not.toContainEqual({ name: 'disease_pack_registry_activation' })
+  expect(tables).not.toContainEqual({ name: 'disease_pack_activation_override' })
+  expect(tables).not.toContainEqual({ name: 'disease_pack_exit_state' })
   expect(tables).toEqual(expect.arrayContaining([
-    { name: 'disease_pack_activation_override' }, { name: 'disease_pack_exit_state' }, { name: 'disease_pack_stage_audit' },
+    { name: 'disease_pack_stage_audit' },
     { name: 'disease_pack_version' }, { name: 'disease_pack_enablement' },
   ]))
   expect((await w.runtime.app.request('/api/his/v1/admin/disease-packs/coronary-cad/activate', { method: 'POST' })).status).toBe(404)

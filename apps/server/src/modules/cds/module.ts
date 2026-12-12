@@ -366,6 +366,7 @@ export function createCdsModule(options: CreateCdsModuleOptions = {}): ModuleDef
         context.ports.register(
           CLINICAL_EVIDENCE_CDS_READ_PORT,
           {
+            listPromptPackVersions: (scope, kind, id, packId) => repo.listPromptPackVersions(scope, kind, id, packId),
             listClinicalRiskAssessmentsByCaseIds: (scope, caseIds) => (
               repo.listClinicalRiskAssessmentsByCaseIds(scope, caseIds)
             ),
