@@ -158,6 +158,9 @@ function createStubDiagnosticsPort(): DiagnosticsPort {
   }
   return {
     assertDoctorCaseAccessible: unsupported,
+    supersededReportId: unsupported,
+    isReportAcknowledged: unsupported,
+    pendingServiceRequestIds: unsupported,
     openRequestStatuses: unsupported,
     registerOutpatientRequestContext: unsupported,
     firstUnacknowledgedRequestKind: unsupported,
@@ -647,6 +650,7 @@ describe('M3.4 L2 Pharmacy & Orders (modules/pharmacy) vertical module', () => {
       'identity',
       'imaging-viewer',
       'inpatient',
+      'longitudinal-care',
       'outpatient',
       'pharmacy',
       'voice',

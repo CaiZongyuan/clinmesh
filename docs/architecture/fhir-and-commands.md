@@ -94,7 +94,7 @@ FHIR API 基路径固定为部署 origin 下的 `/fhir/R5`。`CapabilityStatemen
 - `Patient` `name`（NFKC 归一化、小写化前缀匹配）与 `identifier`（归一化精确匹配）。
 - `patient` 精确引用匹配：AllergyIntolerance、Condition、Encounter、Task、Account、ChargeItem、Observation、ServiceRequest、Specimen、DiagnosticReport、DocumentReference、MedicationRequest、MedicationDispense、MedicationAdministration、Procedure、Composition 和 ImagingStudy。
 - `encounter` 精确引用匹配：Condition、ChargeItem、Observation、ServiceRequest、DiagnosticReport、DocumentReference（经 `context` 索引）、MedicationRequest、MedicationDispense、MedicationAdministration、Procedure、Composition 和 ImagingStudy。
-- `Task` `focus`：接受 Encounter、ServiceRequest 或 MedicationRequest 引用。
+- `Task` `focus`：接受 Encounter、ServiceRequest、MedicationRequest 或 DiagnosticReport 引用。检查结果闭环跟踪在途申请时指向 `ServiceRequest`，回报后指向 `DiagnosticReport`，`output` 保留版本引用。搜索、实例、历史与版本读取均按[闭环主体访问规则](security-and-reliability.md#认证授权与审计)裁决。
 - `MedicationDispense` `prescription`：只接受 MedicationRequest 引用。
 - `MedicationAdministration` `request`：只接受 MedicationRequest 引用（`patient` 与 `encounter` 分别索引 `subject`、`encounter`；R5 `5.0.0` 字段名为 `occurenceDateTime`，`medication` 与 `performer.actor` 使用 `CodeableReference`，`partOf` 引用本次 `MedicationDispense`）。
 - `Provenance` `target`：接受 Bundle、Composition、Condition、DiagnosticReport、DocumentReference、Encounter、MedicationRequest、Observation、ServiceRequest、Specimen 或 Task 引用。

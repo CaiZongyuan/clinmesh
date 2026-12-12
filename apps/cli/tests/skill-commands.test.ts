@@ -2678,6 +2678,20 @@ it('documents admin.model-usage.feature-quotas.{read,update} in clinmesh-adminis
   }
 })
 
+it('检查结果闭环示例绑定纵向模块只读操作与查询参数', async () => {
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
+  for (const [verb, flag] of [['list', 'patient-id'], ['read', 'closure-id']] as const) {
+    const op = getHisOperation(`longitudinal.closure.${verb}`)
+    expect(op.ownerModule).toBe('longitudinal-care')
+    expect(op.risk).toBe('read')
+    expect(op.cliPath).toEqual(['longitudinal', 'closure', verb])
+    const line = `clinmesh longitudinal closure ${verb} --${flag} <${flag}>`
+    expect(commandLines(skill)).toContain(line)
+    expect(inspectExample(program, line).operation?.id).toBe(op.id)
+  }
+})
+
 it('documents clinical-changeset read/propose/edit/adopt/dismiss/sign.preview/sign/recover across clinmesh-doctor and clinmesh-inpatient with valid examples and error contracts', async () => {
   const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
   const [doctorSkill, inpatientSkill] = await Promise.all([

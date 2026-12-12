@@ -5,6 +5,16 @@ import { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
 import { DoctorCompletionActionBar } from './doctor-completion-action.tsx'
 
 afterEach(cleanup)
+it('已出均已阅时显示本人跟进在途责任并按服务端预检提交', () => {
+  const onSubmit = vi.fn()
+  const statusText = '已出报告已阅，3 项在途检查完诊后由本人跟进'
+  render(<DoctorCompletionActionBar action={{ error: null, onSubmit, pending: false }} basisCurrent locale="zh-CN" messages={getWorkspaceMessages('zh-CN')} onBack={vi.fn()} onNavigate={vi.fn()} preview={{ canComplete: true, encounterId: 'enc', encounterVersion: '1', items: [
+    { code: 'required-reports-acknowledged', status: 'complete', statusText, target: 'laboratory' },
+  ] }} />)
+  expect(screen.queryByText(statusText)).not.toBeNull()
+  screen.getByRole('button', { name: '确认完诊' }).click()
+  expect(onSubmit).toHaveBeenCalledOnce()
+})
 it('七项完诊清单只在底部核对入口呈现并可定位缺项，呈现不提交', () => {
   const onSubmit = vi.fn()
   render(<DoctorCompletionActionBar action={{ error: null, onSubmit, pending: false }} basisCurrent locale="zh-CN" messages={getWorkspaceMessages('zh-CN')} onBack={vi.fn()} onNavigate={vi.fn()} preview={{ canComplete: false, encounterId: 'enc', encounterVersion: '1', items: [

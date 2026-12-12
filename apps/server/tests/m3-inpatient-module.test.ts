@@ -468,6 +468,7 @@ describe('M3.6 Inpatient module (modules/inpatient)', () => {
       'identity',
       'imaging-viewer',
       'inpatient',
+      'longitudinal-care',
       'outpatient',
       'pharmacy',
       'voice',
@@ -911,6 +912,7 @@ describe('M3.6 Inpatient module (modules/inpatient)', () => {
       'hospital-catalog',
       'identity',
       'inpatient',
+      'longitudinal-care',
       'outpatient',
       'pharmacy',
     ])

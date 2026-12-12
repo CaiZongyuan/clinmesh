@@ -4,6 +4,10 @@
 
 <a id="业务会话"></a>
 
+## 检查结果闭环
+
+门诊医生、随访护士可用 `clinmesh longitudinal closure list` 查看当前岗位可读的闭环，附加 `--patient-id <patient-id>` 限定患者。用 `clinmesh longitudinal closure read --closure-id <closure-id>` 查看待回申请和逐版本待复核状态。只读命令不代替医生确认，见[操作边界](../architecture/agent-integration.md#检查结果闭环查询)。
+
 ## 业务会话与能力策略
 
 患者入口须由有权处理该事项的人类职工签发。`clinmesh identity patient-channel entry issue` 不接受任何 Agent Grant。令牌丢失时，查回执或重试原幂等键都无法找回明文；请由职工重新签发，旧入口随即失效，原核对锁定仍然有效。见[患者通道认证](../architecture/security-and-reliability.md#患者通道认证)。
