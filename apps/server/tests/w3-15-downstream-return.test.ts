@@ -7,6 +7,7 @@ import {
   signClinicalChangesetResponseSchema,
 } from '@clinmesh/contracts/clinical-proposal'
 import { apiErrorSchema, billingQueueSchema, encounterCompletionPreviewSchema, paymentPreviewResponseSchema, paymentResponseSchema, pharmacyQueueSchema, prescriptionReviewResponseSchema, dispenseResponseSchema, createPatientResponseSchema, directIntakeResponseSchema, registrationCatalogSchema } from '@clinmesh/contracts/his'
+import { workspaceEventFrameSchema } from '@clinmesh/contracts/his'
 import { afterEach, expect, it } from 'vitest'
 import { CLINICAL_PROPOSAL_PORT } from '../src/modules/clinical-proposal/index.ts'
 import { DEFAULT_ENABLED_MODULE_IDS } from '../src/kernel/index.ts'
@@ -126,7 +127,7 @@ it.each(['previous-failed', 'after-freeze', 'startup', 'replacement-failed'] as 
   const current = await s.read(), note = current.groups.find(group => group.groupKind === 'clinical-note')!
   const draft = await s.edit(current.rev, [
     ...(failure === 'previous-failed' ? [{ groupKind: 'clinical-note', operations: Object.entries(note.payload).map(([key, value]) => ({ kind: 'set', fieldPath: `clinicalNote.${key}`, value })) }] : []),
-    { groupKind: 'prescription-sheet', operations: s.rx },
+    { groupKind: 'prescription-sheet', operations: s.rx, returnSource: { changesetId: current.changesetId, groupId: s.prescription.groupId, downstreamStatusSeq: 1 } },
   ])
   const replacement = draft.groups.find(group => group.groupKind === 'prescription-sheet' && group.status === 'draft')!
   const selectedGroupIds = draft.groups.filter(group => group.status === 'draft').map(group => group.groupId)
@@ -154,6 +155,30 @@ it.each(['previous-failed', 'after-freeze', 'startup', 'replacement-failed'] as 
   expect(after).toMatchObject({ status: 'attention-required', attentionReason: failure === 'previous-failed' || failure === 'replacement-failed' ? 'group-failed' : 'downstream-returned' })
   const completion = encounterCompletionPreviewSchema.parse(await (await s.runtime.app.request(`/api/his/v1/encounters/${s.encounter.encounterId}/completion`, { headers: { cookie: s.doctor } })).json())
   expect(completion.items).toContainEqual(expect.objectContaining({ code: 'medication-conclusion-recorded', status: 'incomplete' }))
+})
+
+it.each(['review', 'return'] as const)('药师 %s 提交后只向医生发送一次所属完诊病例的失效通知', async action => {
+  const s = await setup(), item = await pay(s)
+  const headers = new Headers({ cookie: s.doctor, 'X-ClinMesh-Practitioner-Role': 'practitioner-role-outpatient-doctor' })
+  const path = '/api/his/v1/workspace/events'
+  const actor = await s.runtime.identity.resolveRequestActor(headers, 'GET', path)
+  const response = await s.runtime.app.request(path, { headers })
+  const reader = response.body!.getReader()
+  const next = async () => workspaceEventFrameSchema.parse(JSON.parse(new TextDecoder().decode((await reader.read()).value)))
+  try {
+    expect(await next()).toMatchObject({ type: 'ready' })
+    const versions = Object.fromEntries([[`Encounter/${item.encounterId}`, item.encounterVersion], ...item.medications.map(med => [`MedicationRequest/${med.medicationRequestId}`, med.medicationRequestVersion])])
+    const input = action === 'review' ? { note: '审核通过' } : { reason: '重新核对疗程' }
+    const result = await s.request(s.pharmacist, `/api/his/v1/prescriptions/${item.prescriptionId}/actions/${action}`,
+      { ...input, expectedPrescriptionVersion: item.prescriptionVersion }, action === 'review' ? versions : {})
+    expect(result.status, await result.clone().text()).toBe(200)
+    const clock = s.runtime.commands.businessClock
+    clock.advanceTo(actor, new Date(Date.parse(clock.now(actor)) + 1000).toISOString())
+    expect(await next()).toMatchObject({ type: 'invalidate', event: { family: 'outpatient', subjectId: s.encounter.caseId } })
+    expect(await next()).toMatchObject({ type: 'invalidate', event: { family: 'clock' } })
+  } finally {
+    await reader.cancel()
+  }
 })
 
 it('已收款处方退回保留原款不隐式退款，重复原键返回原回执', async () => {
@@ -191,7 +216,7 @@ it('退回处方重新签批创建新有效处方和新幂等键，并在提交�
   })
   expect(returned.status, await returned.clone().text()).toBe(200)
   const current = await s.read()
-  const edited = await s.edit(current.rev, [{ groupKind: 'prescription-sheet', operations: s.rx }])
+  const edited = await s.edit(current.rev, [{ groupKind: 'prescription-sheet', operations: s.rx, returnSource: { changesetId: current.changesetId, groupId: s.prescription.groupId, downstreamStatusSeq: 1 } }])
   const replacement = edited.groups.find(group => group.status === 'draft')!
   const signed = await s.sign(edited.rev, [replacement.groupId])
   expect(signed.outcome).toBe('committed')

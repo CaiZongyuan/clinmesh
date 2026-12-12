@@ -5,7 +5,8 @@ import { join } from 'node:path'
 import { editClinicalChangesetResponseSchema, previewClinicalChangesetSignResponseSchema, readClinicalChangesetResponseSchema, signClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
 import { apiErrorSchema, encounterCompletionPreviewSchema, createPatientResponseSchema, directIntakeResponseSchema, registrationCatalogSchema } from '@clinmesh/contracts/his'
 import { z } from 'zod'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
+import { CLINICAL_PROPOSAL_PORT } from '../src/modules/clinical-proposal/index.ts'
 import { createReferenceExternalClinicalWriteAdapter } from '../src/adapters/index.ts'
 import { EXTERNAL_CLINICAL_WRITE_PORT } from '../src/kernel/index.ts'
 import type { ClinMeshSliceRuntime } from '../src/runtime.ts'
@@ -100,6 +101,139 @@ it('医院推送经内核入站更新组，乱序不回退，坏报文进入死�
   expect(await s.ingest(broken)).toMatchObject({ outcome: 'dead-lettered' })
 })
 
+it.each(['并发放弃', '冻结后来源失效', '在途来源失效'])('重签拒绝跨就诊、重复创建及已处理的来源：%s', async race => {
+  const s = await setup()
+  await s.ingest(s.adapter.returnSubmission(s.group.executionIdempotencyKey!, { returnReason: '核对处方', returnedBy: '药房', stateSequence: 2 }).envelope)
+  const current = await s.read()
+  const subject = { subjectKind: 'outpatient', subjectId: s.encounter.caseId }
+  const source = { changesetId: current.changesetId, groupId: s.group.groupId, downstreamStatusSeq: 2 }
+  const edit = async (returnSource: typeof source) => s.post(s.doctor, '/api/his/v1/clinical-changesets/actions/edit', { input: {
+    ...subject, expectedRev: (await s.read()).rev, edits: [{ groupKind: 'prescription-sheet', returnSource,
+      operations: Object.entries(current.groups.find(g => g.groupId === source.groupId)!.payload).map(([field, value]) => ({ kind: 'set', fieldPath: `prescription.${field}`, value })) }],
+  } })
+  expect((await edit({ ...source, changesetId: randomUUID() })).status).toBe(409)
+  expect((await edit({ ...source, downstreamStatusSeq: 1 })).status).toBe(409)
+  const draft = editClinicalChangesetResponseSchema.parse(await (await edit(source)).json()).data.changeset
+  expect((await edit(source)).status).toBe(409)
+  const input = { ...subject, expectedRev: draft.rev, selectedGroupIds: draft.groups.filter(g => g.status === 'draft').map(g => g.groupId) }
+  const preview = previewClinicalChangesetSignResponseSchema.parse(await (await s.post(s.doctor, '/api/his/v1/clinical-changesets/actions/preview-sign', { input })).json())
+  if (race === '在途来源失效') {
+    const send = s.adapter.submitCommand.bind(s.adapter)
+    let receiptId = ''
+    const submit = vi.spyOn(s.adapter, 'submitCommand').mockImplementationOnce(async command => {
+      const result = await send(command)
+      if (result.status === 'submitted') receiptId = result.externalReceiptId
+      const newer = s.adapter.returnSubmission(s.group.executionIdempotencyKey!, { returnReason: '再次退回', returnedBy: '药房', stateSequence: 3 })
+      expect(await s.ingest(newer.envelope)).toMatchObject({ outcome: 'accepted' })
+      return result
+    })
+    const response = await s.post(s.doctor, '/api/his/v1/clinical-changesets/actions/sign', { input: { ...input, expectedRev: preview.rev, previewDigest: preview.payloadDigest } })
+    expect(receiptId).not.toBe('')
+    expect(response.status, await response.clone().text()).toBe(200)
+    const signed = signClinicalChangesetResponseSchema.parse(await response.json()).data
+    const key = submit.mock.calls[0]![0].idempotencyKey
+    expect(signed.groups[0]).toMatchObject({ status: 'ambiguous', reconciliationState: 'frozen', executionIdempotencyKey: key, receipt: { externalReceiptId: receiptId } })
+    const groupId = input.selectedGroupIds[0]!
+    const frozen = (await s.read()).groups.find(g => g.groupId === groupId)
+    expect(frozen).toMatchObject({ status: 'ambiguous', executionIdempotencyKey: key, error: { reason: 'stale-return-source' } })
+    const recover = (action: string, reconciliationVerdict?: string) => s.post(s.doctor, '/api/his/v1/clinical-changesets/actions/recover', { input: {
+      ...subject, groupId, expectedGroupStatus: 'ambiguous', action, reconciliationVerdict, reason: '核实医院回执',
+    } })
+    expect((await recover('retry-original-key')).status).toBe(409)
+    expect((await recover('reconcile-verdict', 'confirmed-not-applied')).status).toBe(409)
+    const applied = await recover('reconcile-verdict', 'confirmed-applied')
+    expect(applied.status, await applied.clone().text()).toBe(200)
+    expect(await applied.json()).toMatchObject({ data: { group: { status: 'committed', receipt: { externalReceiptId: receiptId, idempotencyKey: key } } } })
+    const after = await s.read()
+    expect(after.groups.find(g => g.groupId === source.groupId)).toMatchObject({ downstreamStatusSeq: 3, returnResolution: null, downstreamReason: '再次退回' })
+    expect(after.attentionReason).toBe('downstream-returned')
+    expect(submit).toHaveBeenCalledTimes(1)
+    return
+  }
+  if (race === '冻结后来源失效') {
+    const submit = vi.spyOn(s.adapter, 'submitCommand')
+    const proposal = s.runtime.moduleHost.ports.resolve(CLINICAL_PROPOSAL_PORT)
+    proposal.setTestHooks?.({ onBeforeExternalSubmit: async () => {
+      const accepted = s.adapter.transitionDownstreamStatus(s.group.executionIdempotencyKey!, { status: 'accepted', stateSequence: 3, updatedAt: '2026-08-24T03:00:00.000Z' })
+      expect(await s.ingest(accepted.envelope)).toMatchObject({ outcome: 'accepted' })
+    } })
+    const response = await s.post(s.doctor, '/api/his/v1/clinical-changesets/actions/sign', { input: { ...input, expectedRev: preview.rev, previewDigest: preview.payloadDigest } })
+    expect(submit).not.toHaveBeenCalled()
+    expect(signClinicalChangesetResponseSchema.parse(await response.json()).data.outcome).toBe('partial-attention-required')
+    expect((await s.read()).groups.find(g => g.groupId === source.groupId)).toMatchObject({ downstreamStatus: 'accepted', returnResolution: null })
+    return
+  }
+  const discarded = await s.post(s.doctor, '/api/his/v1/clinical-changesets/actions/recover', { input: { ...subject, groupId: source.groupId, expectedGroupStatus: 'committed', action: 'discard' } })
+  expect(discarded.status).toBe(200)
+  expect((await edit(source)).status).toBe(409)
+  const signed = await s.post(s.doctor, '/api/his/v1/clinical-changesets/actions/sign', { input: { ...input, expectedRev: preview.rev, previewDigest: preview.payloadDigest } })
+  expect(signed.status).toBe(409)
+  const after = await s.read()
+  expect(after.groups.find(g => g.groupId === source.groupId)?.returnResolution).toBe('abandoned')
+  expect(after.groups.filter(g => g.status === 'committed')).toHaveLength(current.groups.length)
+  const stale = await s.post(s.doctor, '/api/his/v1/clinical-changesets/actions/preview-sign', { input: { ...input, expectedRev: after.rev } })
+  expect(stale.status).toBe(409)
+  expect(apiErrorSchema.parse(await stale.json()).error.code).toBe('CHANGESET_GROUP_MISMATCH')
+})
+
+it('无需用药独立提交不解除同槽处方退回', async () => {
+  const s = await setup()
+  await s.ingest(s.adapter.returnSubmission(s.group.executionIdempotencyKey!, { returnReason: '核对处方', returnedBy: '药房', stateSequence: 2 }).envelope)
+  const subject = { subjectKind: 'outpatient', subjectId: s.encounter.caseId }
+  const edit = await s.post(s.doctor, '/api/his/v1/clinical-changesets/actions/edit', { input: { ...subject, expectedRev: (await s.read()).rev,
+    edits: [{ groupKind: 'medication-conclusion', operations: [
+      { kind: 'set', fieldPath: 'medicationConclusion.decision', value: 'no-medication' },
+      { kind: 'set', fieldPath: 'medicationConclusion.reason', value: '症状轻微，观察随访' },
+    ] }] } })
+  const draft = editClinicalChangesetResponseSchema.parse(await edit.json()).data.changeset
+  const input = { ...subject, expectedRev: draft.rev, selectedGroupIds: draft.groups.filter(g => g.status === 'draft').map(g => g.groupId) }
+  const preview = previewClinicalChangesetSignResponseSchema.parse(await (await s.post(s.doctor, '/api/his/v1/clinical-changesets/actions/preview-sign', { input })).json())
+  const signed = await s.post(s.doctor, '/api/his/v1/clinical-changesets/actions/sign', { input: { ...input, expectedRev: preview.rev, previewDigest: preview.payloadDigest } })
+  expect(signClinicalChangesetResponseSchema.parse(await signed.json()).data.outcome).toBe('committed')
+  expect((await s.read()).groups.find(g => g.groupId === s.group.groupId)?.returnResolution).toBeNull()
+})
+
+it('同槽独立检验不处理退回，明确重签只解除所选原组，另一组仍阻止完诊', async () => {
+  const s = await setup()
+  const subject = { subjectKind: 'outpatient', subjectId: s.encounter.caseId }
+  const submit = async (groupId: string, returnSource?: unknown) => {
+    const edit = await s.post(s.doctor, '/api/his/v1/clinical-changesets/actions/edit', { input: {
+      ...subject, expectedRev: (await s.read()).rev, edits: [{ groupId, groupKind: 'investigation-batch', investigationKind: 'laboratory', returnSource,
+        operations: [{ kind: 'upsert-row', fieldPath: 'investigation.items', rowId: 'lab-1', value: { catalogItemId: 'lab-cbc', indicationCode: 'fever' } }] }],
+    } })
+    expect(edit.status, await edit.clone().text()).toBe(200)
+    const draft = editClinicalChangesetResponseSchema.parse(await edit.json()).data.changeset
+    const input = { ...subject, expectedRev: draft.rev, selectedGroupIds: [groupId] }
+    const preview = previewClinicalChangesetSignResponseSchema.parse(await (await s.post(s.doctor, '/api/his/v1/clinical-changesets/actions/preview-sign', { input })).json())
+    if (returnSource) {
+      const current = await s.read()
+      expect(current.groups.find(g => g.groupId === groupId)).toMatchObject({ returnSource })
+      expect(current.groups.find(g => g.groupId === 'first')?.returnResolution).toBeNull()
+    }
+    const signed = await s.post(s.doctor, '/api/his/v1/clinical-changesets/actions/sign', { input: { ...input, expectedRev: preview.rev, previewDigest: preview.payloadDigest } })
+    expect(signed.status, await signed.clone().text()).toBe(200)
+    return signClinicalChangesetResponseSchema.parse(await signed.json()).data.groups[0]!
+  }
+  const first = await submit('first'), second = await submit('second')
+  for (const group of [first, second]) {
+    const returned = s.adapter.returnSubmission(group.executionIdempotencyKey!, { returnReason: '核对申请', returnedBy: '检验科', stateSequence: 2 })
+    expect(await s.ingest(returned.envelope)).toMatchObject({ outcome: 'accepted' })
+  }
+  await submit('third')
+  const pending = await s.read()
+  expect(pending.groups.filter(g => g.downstreamStatus === 'returned').map(g => g.returnResolution)).toEqual([null, null])
+  const replacement = await submit('replacement', { changesetId: pending.changesetId, groupId: first.groupId, downstreamStatusSeq: 2 })
+  expect(replacement.executionIdempotencyKey).not.toBe(first.executionIdempotencyKey)
+  const after = await s.read()
+  expect(after.groups.find(g => g.groupId === first.groupId)).toMatchObject({ returnResolution: 'resubmitted', returnResolvedByGroupId: replacement.groupId })
+  expect(after.groups.find(g => g.groupId === second.groupId)?.returnResolution).toBeNull()
+  const path = `/api/his/v1/encounters/${s.encounter.encounterId}`
+  const blocked = encounterCompletionPreviewSchema.parse(await (await s.runtime.app.request(`${path}/completion`, { headers: { cookie: s.doctor } })).json())
+  const complete = await s.post(s.doctor, `${path}/actions/complete`, { input: {}, expectedVersions: { [`Encounter/${s.encounter.encounterId}`]: blocked.encounterVersion } })
+  expect(complete.status).toBe(409)
+  expect(apiErrorSchema.parse(await complete.json()).error.code).toBe('ENCOUNTER_COMPLETION_BLOCKED')
+})
+
 it('医院取消未处理检查阻止完诊，医生放弃后解除检查门禁', async () => {
   const s = await setup()
   const current = await s.read()
@@ -137,7 +271,7 @@ it.each(['abandoned', 'resubmitted'] as const)('已处理退回仍接受较新�
   } else {
     const current = await s.read()
     const edit = await s.post(s.doctor, '/api/his/v1/clinical-changesets/actions/edit', { input: { subjectKind: 'outpatient', subjectId: s.encounter.caseId, expectedRev: current.rev,
-      edits: [{ groupKind: 'prescription-sheet', operations: Object.entries(current.groups.find(group => group.groupId === s.group.groupId)!.payload).map(([field, value]) => ({ kind: 'set', fieldPath: `prescription.${field}`, value })) }] } })
+      edits: [{ groupKind: 'prescription-sheet', returnSource: { changesetId: current.changesetId, groupId: s.group.groupId, downstreamStatusSeq: 2 }, operations: Object.entries(current.groups.find(group => group.groupId === s.group.groupId)!.payload).map(([field, value]) => ({ kind: 'set', fieldPath: `prescription.${field}`, value })) }] } })
     const draft = editClinicalChangesetResponseSchema.parse(await edit.json()).data.changeset
     const input = { subjectKind: 'outpatient', subjectId: s.encounter.caseId, expectedRev: draft.rev, selectedGroupIds: draft.groups.filter(group => group.status === 'draft').map(group => group.groupId) }
     const preview = previewClinicalChangesetSignResponseSchema.parse(await (await s.post(s.doctor, '/api/his/v1/clinical-changesets/actions/preview-sign', { input })).json())
@@ -155,6 +289,10 @@ it.each(['abandoned', 'resubmitted'] as const)('已处理退回仍接受较新�
   }
   expect(await s.ingest(accepted.envelope)).toMatchObject({ outcome: resolution === 'abandoned' ? 'ignored-stale' : 'accepted' })
   expect((await s.read()).groups.find(group => group.groupId === s.group.groupId)).toMatchObject({ downstreamStatus: 'accepted', downstreamStatusSeq: 3, returnResolution: null })
+  expect((await s.read()).groups.find(g => g.groupId === s.group.groupId)).toMatchObject({ returnHistory: [{
+    downstreamStatusSeq: 2, downstreamStatus: 'returned', downstreamReason: '医院审方退回', returnResolution: resolution,
+    returnResolvedByGroupId: resolved.returnResolvedByGroupId, returnResolvedAt: resolved.returnResolvedAt,
+  }] })
   const history = z.array(z.object({ snapshot: z.string() })).parse(s.runtime.database.driver.prepare(`
     SELECT json_extract(d.value, '$.valueString') AS snapshot FROM fhir_resource r
     JOIN json_each(r.content_json, '$.entity') e JOIN json_each(e.value, '$.detail') d

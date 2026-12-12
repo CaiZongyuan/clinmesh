@@ -816,7 +816,7 @@ const operationCliMetadataList = [
     },
     risk: 'read',
     roles: ['outpatient-doctor', 'inpatient-doctor'],
-    summary: '读取指定门诊或住院主体的未关闭待签批变更（含医生内容层、锁定字段集合与智能体草稿层）',
+    summary: '读取指定门诊或住院主体的未关闭待签批变更（含医生内容层、锁定字段集合、智能体草稿层和已归档退回记录 returnHistory）',
     version: 1,
   },
   {
@@ -844,7 +844,7 @@ const operationCliMetadataList = [
     },
     risk: 'write',
     roles: ['outpatient-doctor', 'inpatient-doctor'],
-    summary: '医生编辑内容并锁定字段；直接修改草稿时同事务采信该草稿引用的确切自报事实和版本，核验失败整次回滚；首次编辑导入旧草稿，不触发预演',
+    summary: '医生编辑内容并锁定字段；直接修改草稿时同事务采信该草稿引用的确切自报事实和版本，核验失败整次回滚；普通首次编辑导入旧草稿，不触发预演；医生重签仅在新组传 returnSource（changesetId、groupId、downstreamStatusSeq），来源失效或已有草稿冲突返回 409 CHANGESET_GROUP_MISMATCH',
     version: 1,
   },
   {
@@ -914,7 +914,7 @@ const operationCliMetadataList = [
     },
     risk: 'high-risk-write',
     roles: ['outpatient-doctor', 'inpatient-doctor'],
-    summary: '医生按组状态并发校验恢复待签批变更异常组：内部失败组支持原键重试、就地回到草稿、放弃与同事接手，接手保留重签来源且仅在最终承接组实际提交时解决原下游退回；外部对账冻结组禁止重试、放弃或接手（409 CHANGESET_GROUP_RECONCILIATION_FROZEN），仅可经人工核实登记对账结论（confirmed-applied 或 confirmed-not-applied）离开冻结；外部失败组仅允许递增租约版本的原键重试或放弃；已提交且被下游退回或取消的组可用 discard 放弃，记录 abandoned 而保持 committed 历史',
+    summary: '医生按组状态并发校验恢复待签批变更异常组：内部失败组支持原键重试、就地回到草稿、放弃与同事接手，接手保留重签来源且仅在最终承接组实际提交时解决原下游退回；外部对账冻结组禁止重试、放弃或接手（409 CHANGESET_GROUP_RECONCILIATION_FROZEN），仅可经人工核实登记对账结论（confirmed-applied 或 confirmed-not-applied）离开冻结；重签在途来源失效且医院已受理时仅允许按原回执 confirmed-applied，不解除新退回；外部失败组仅允许递增租约版本的原键重试或放弃；已提交且被下游退回或取消的组可用 discard 放弃，记录 abandoned 而保持 committed 历史',
     version: 2,
   },
   {
@@ -2219,6 +2219,17 @@ const operationCliMetadataList = [
     risk: 'high-risk-write',
     roles: ['pharmacist'],
     summary: 'Dispense a reviewed prescription from versioned inventory lots',
+    version: 1,
+  },
+  {
+    cliPath: ['workspace', 'events'],
+    id: 'workspace.events',
+    identities: ['human'],
+    mode: 'query',
+    requirements: { expectedVersions: false, idempotency: 'none' },
+    risk: 'read',
+    roles: roleCodeSchema.options,
+    summary: '职工按请求岗位订阅工作区查询失效流（NDJSON）',
     version: 1,
   },
   {
@@ -3894,6 +3905,7 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
   'catalog.services.search': 'clinmesh-doctor',
   [clinicalDocumentOperationIds.revise]: 'clinmesh-doctor',
   'command.receipt.get': 'clinmesh-shared',
+  'workspace.events': 'clinmesh-shared',
   'workspace.clock.read': 'clinmesh-shared',
   'doctor.case.get': 'clinmesh-doctor',
   'doctor.case.bedside-questionnaire.read': 'clinmesh-doctor',
@@ -4208,6 +4220,7 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   'inbound.backfill.trigger': 'kernel',
   'inbound.dead-letter.retry': 'kernel',
   'inbound.dead-letter.discard': 'kernel',
+  'workspace.events': 'kernel',
   'workspace.clock.read': 'kernel',
   // data-governance
   'admin.deployment-policy.read': 'data-governance',

@@ -1798,6 +1798,7 @@ async function bootClinMeshRuntime(
     }
 
     const app = createApp({
+      dispatcher,
       agentActionProposals,
       businessClock,
       commands,
@@ -2008,6 +2009,7 @@ async function bootClinMeshRuntime(
     const close = (): Promise<void> => {
       if (closePromise !== undefined) return closePromise
       closed = true
+      app.closeWorkspaceEvents()
       let hasKernelStopError = false
       let kernelStopError: unknown
       try {

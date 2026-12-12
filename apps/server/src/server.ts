@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import type { Server as HttpServer } from 'node:http'
 import { serve } from '@hono/node-server'
 import { Hono } from 'hono'
@@ -9,8 +10,10 @@ export const DEFAULT_METRICS_HOST = '127.0.0.1'
 export const DEFAULT_METRICS_PORT = 9464
 export const PROMETHEUS_CONTENT_TYPE = 'text/plain; version=0.0.4; charset=utf-8'
 
+const restartResponse = new AsyncLocalStorage<Promise<void>>()
+
 export interface StartServerOptions extends CreateAppOptions {
-  app?: Hono
+  app?: Hono & { closeWorkspaceEvents?: () => void }
   hostname: string
   port: number
 }
@@ -23,6 +26,7 @@ export interface StartMetricsServerOptions {
 }
 
 export interface SupervisedRestartServerHandle {
+  closeWorkspaceEvents?: () => void
   close(callback?: (error?: Error) => void): unknown
   closeIdleConnections?: () => void
   closeAllConnections?: () => void
@@ -70,6 +74,7 @@ function closeHttpServerGracefully(
       server.close(() => {
         finish()
       })
+      server.closeWorkspaceEvents?.()
       server.closeIdleConnections?.()
     } catch {
       finish()
@@ -125,9 +130,12 @@ export function createSupervisedRestartController(
     schedule() {
       if (restarting) return
       restarting = true
-      setTimeout(() => {
-        void executeGracefulRestart()
-      }, flushDelayMs)
+      const scheduleDrain = () => {
+        setTimeout(() => { void executeGracefulRestart() }, flushDelayMs)
+      }
+      const flushed = restartResponse.getStore()
+      if (flushed) void flushed.then(() => { setImmediate(scheduleDrain) })
+      else scheduleDrain()
     },
     isRestarting() {
       return restarting
@@ -139,7 +147,16 @@ export function startServer(options: StartServerOptions) {
   const app = options.app ?? createApp(options)
 
   const server = serve({
-    fetch: app.fetch,
+    fetch(request, env) {
+      if (request.method !== 'POST' || new URL(request.url).pathname !== '/api/assembly/v1/restart') {
+        return app.fetch(request, env)
+      }
+      const flushed = new Promise<void>(resolve => {
+        env.outgoing.once('finish', resolve)
+        env.outgoing.once('close', resolve)
+      })
+      return restartResponse.run(flushed, () => app.fetch(request, env))
+    },
     hostname: options.hostname,
     port: options.port,
   })
@@ -148,7 +165,7 @@ export function startServer(options: StartServerOptions) {
     options.voice.attachSttWebSocket?.(server as HttpServer, options.identity)
   }
 
-  return server
+  return Object.assign(server, { closeWorkspaceEvents: () => app.closeWorkspaceEvents?.() })
 }
 
 /**

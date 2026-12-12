@@ -144,8 +144,9 @@ describe('HIS operation route coverage', () => {
     ))
     const excludedRoutes = excludedHisRoutes.map(route => routeKey(route.method, route.path))
 
-    expect(operations).toHaveLength(318)
+    expect(operations).toHaveLength(319)
     expect(canonicalRoutes).toEqual(expect.arrayContaining([
+      'GET /api/his/v1/workspace/events',
       'GET /api/his/v1/longitudinal/closures',
       'GET /api/his/v1/longitudinal/closures/:closureId',
       'POST /api/his/v1/admin/disease-packs/:packId/enable',
@@ -163,9 +164,9 @@ describe('HIS operation route coverage', () => {
       'GET /api/his/v1/patients/:patientId/disease-pack-bindings',
       'GET /api/his/v1/patients/:patientId/disease-pack-bindings/:packId/exit-impact',
       'POST /api/his/v1/patients/:patientId/disease-pack-bindings/exit',
-      'POST /api/his/v1/patients/:patientId/disease-pack-bindings/confirm',
       'GET /api/his/v1/patients/:patientId/disease-pack-bindings/subjects/:subjectKind/:subjectId',
       'POST /api/his/v1/patients/:patientId/disease-pack-bindings/adopt',
+      'POST /api/his/v1/patients/:patientId/disease-pack-bindings/confirm',
       'POST /api/his/v1/patients/:patientId/disease-pack-bindings/disable',
       'POST /api/his/v1/patients/:patientId/clinical-fact-verifications',
       'GET /api/his/v1/admin/model-usage/feature-quotas',

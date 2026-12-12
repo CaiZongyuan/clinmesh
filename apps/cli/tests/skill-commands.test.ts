@@ -119,7 +119,16 @@ it('W3-15：三个退回操作的人类岗位、理由、版本与 Skill 示例�
   expect(doctor).toContain('return_resolution')
   expect(doctor).toContain('在替代组实际提交的同一事务内记录 `return_resolution=resubmitted` 与新组引用')
   expect(doctor).toContain('冻结、排队、失败和结果不明均不解除原退回，恢复确认提交后再关联')
-  expect(doctor).toContain('沿 `superseded_by_group_id` 保留重签来源')
+  expect(doctor).toContain('接手时复制 `returnSource`')
+  expect(doctor).toContain('returnHistory')
+  expect(getHisOperation('clinical-changeset.read').summary).toContain('returnHistory')
+  expect(getHisOperation('clinical-changeset.recover').summary).toContain('仅允许按原回执 confirmed-applied')
+  const edit = getHisOperation('clinical-changeset.edit')
+  expect(edit.summary).toContain('returnSource')
+  const replacement = doctor.match(/`changeset-return-edit\.json`[^]*?```json\n([^]*?)\n```/)
+  expect(replacement).not.toBeNull()
+  expect(edit.input.parse(JSON.parse(replacement![1]!))).toMatchObject({ edits: [
+    { returnSource: { changesetId: 'cs-1', groupId: 'lab-1', downstreamStatusSeq: 2 } }] })
   expect(getHisOperation('clinical-changeset.sign').summary).toContain('替代组实际提交的同一事务内')
   expect(getHisOperation('clinical-changeset.recover').summary).toContain('仅在最终承接组实际提交时解决原下游退回')
   const example = doctor.match(/`changeset-abandon-return\.json`[^]*?```json\n([^]*?)\n```/)
@@ -1965,6 +1974,7 @@ it('documents sandbox evaluation-only Agent direct-write boundaries across all 8
     'inbound.dead-letters.list',
   ])
   const humanOnlyQueryIds = new Set([
+    'workspace.events',
     'admin.duty-roster.list',
     'admin.model-usage.feature-quotas.read',
   ])
@@ -2082,6 +2092,10 @@ it('documents workspace.clock.read in clinmesh-shared and reference-data catalog
     readFile(resolve(import.meta.dirname, '../skills/clinmesh-administrator/SKILL.md'), 'utf8'),
   ])
 
+  expect(getHisOperation('workspace.events')).toMatchObject({
+    http: { method: 'GET', path: '/api/his/v1/workspace/events' }, identities: ['human'], skill: 'clinmesh-shared',
+  })
+  expect(sharedSkill).toContain('clinmesh operations schema workspace.events')
   const clockOp = getHisOperation('workspace.clock.read')
   expect(clockOp.http).toMatchObject({ method: 'GET', path: '/api/his/v1/workspace/clock' })
   expect(clockOp.skill).toBe('clinmesh-shared')

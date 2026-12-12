@@ -162,16 +162,34 @@ test('W3-15 门诊中栏退回原位重签与放弃，刷新保留新草稿及�
   }
   const detail = doctorCaseDetailSchema.parse(await (await page.request.get(`${server.origin}/api/his/v1/doctor/cases/${subjectId}`)).json())
   await returnPrescription(detail.medicationConclusion!.prescription!.id, detail.medicationConclusion!.prescription!.version)
+  const readCurrent = async () => readClinicalChangesetResponseSchema.parse(await (await page.request.get(`${server.origin}/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=${subjectId}`)).json()).changeset!
+  const independent = await post('/api/his/v1/clinical-changesets/actions/edit', { subjectKind: 'outpatient', subjectId, expectedRev: (await readCurrent()).rev,
+    edits: [{ groupKind: 'prescription-sheet', operations: [{ kind: 'upsert-row', fieldPath: 'prescription.items', rowId: 'new-rx', value: { catalogItemId: 'medication-oseltamivir', doseText: '75 mg', frequencyCode: 'BID', routeCode: 'PO', quantity: 6, courseDays: 3 } }] }] })
+  expect(independent.status()).toBe(200)
+  const beforeConflict = await readCurrent()
   await page.reload()
   await openWorkspaceTab(page, '处方')
   const returned = page.locator(`[data-returned-group-id="${original.groupId}"]`)
   await expect(returned).toContainText('药师请核对疗程与数量')
   await expect(returned).toContainText('药师审方')
   await returned.getByRole('button', { name: '修改后重签', exact: true }).click()
+  await expect(returned.getByRole('alert')).toContainText('已有独立草稿')
+  await returned.getByRole('button', { name: '查看现有草稿' }).click()
+  expect(await readCurrent()).toEqual(beforeConflict)
+  const discard = await post('/api/his/v1/clinical-changesets/actions/edit', { subjectKind: 'outpatient', subjectId, expectedRev: beforeConflict.rev,
+    edits: [{ groupKind: 'prescription-sheet', action: 'discard-group' }] })
+  expect(discard.status()).toBe(200)
+  await page.reload()
+  await openWorkspaceTab(page, '处方')
+  await returned.getByRole('button', { name: '修改后重签', exact: true }).click()
   await expect(page.getByRole('region', { name: '待签批处方清单', exact: true })).toBeVisible()
   await page.reload()
   await openWorkspaceTab(page, '处方')
   await signInpatientChangeset(page, 1)
+  const historyToggle = page.locator('[data-downstream-returns] summary')
+  await expect(historyToggle).toContainText('退回历史 (1)')
+  await expect(returned).toBeHidden()
+  await historyToggle.click()
   await expect(returned).toContainText('已重新签批')
   const after = readClinicalChangesetResponseSchema.parse(await (await page.request.get(`${server.origin}/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=${subjectId}`)).json()).changeset!
   expect(after.groups.find(group => group.groupId === original.groupId)).toMatchObject({ status: 'committed', returnResolution: 'resubmitted' })
@@ -179,7 +197,13 @@ test('W3-15 门诊中栏退回原位重签与放弃，刷新保留新草稿及�
   await returnPrescription(newDetail.medicationConclusion!.prescription!.id, newDetail.medicationConclusion!.prescription!.version)
   await page.reload()
   await openWorkspaceTab(page, '处方')
+  await expect(returned).toBeHidden()
+  await expect(historyToggle).toContainText('退回历史 (1)')
   await page.getByRole('button', { name: '放弃本组', exact: true }).click()
+  await expect(historyToggle).toContainText('退回历史 (2)')
+  await expect(page.locator('[data-downstream-returns] [data-variant="warning"]')).toHaveCount(0)
+  await historyToggle.click()
+  await expect(returned).toBeVisible()
   await expect(page.locator('[data-downstream-returns]')).toContainText('已放弃')
 })
 
@@ -234,6 +258,15 @@ test('single-track inline draft lifecycle: B4 single-track marker, unadopted-onl
   await page.setViewportSize({ width: 1280, height: 900 })
   const pageErrors: string[] = []
   page.on('pageerror', error => pageErrors.push(error.message))
+  await page.addInitScript(() => {
+    window.setInterval = new Proxy(window.setInterval, {
+      apply(target, receiver, args) {
+        if (args[1] === 4_000) args[1] = 2_147_483_647
+        return Reflect.apply(target, receiver, args)
+      },
+    })
+  })
+  const subscribed = page.waitForResponse(response => response.url().endsWith('/api/his/v1/workspace/events') && response.ok())
   await openStartedOutpatientCase(page, server.origin, server.password)
 
   // B4：单轨工作面带 data-agent-single-track="true"
@@ -251,6 +284,14 @@ test('single-track inline draft lifecycle: B4 single-track marker, unadopted-onl
   const labItem = catalog.laboratory[0]!
   const agentToken = await issueOutpatientAssistGrant(server)
 
+  expect((await subscribed).request().headers()['x-clinmesh-practitioner-role']).toBe('practitioner-role-outpatient-doctor')
+  const waitForDraftRead = (minimumRev: number) => page.waitForResponse(async response => {
+    const url = new URL(response.url())
+    if (url.pathname !== '/api/his/v1/clinical-changesets' || url.searchParams.get('subjectId') !== outpatientCase.outpatientCaseId || !response.ok()) return false
+    const result = readClinicalChangesetResponseSchema.safeParse(await response.json().catch(() => null))
+    return result.success && (result.data.changeset?.rev ?? 0) >= minimumRev
+  })
+  const initialRefresh = waitForDraftRead(1)
   // 第一轮智能体提出：填写空字段（主诉、现病史）+ 诊断行 + 检验行
   const propose1 = await page.request.post(`${server.origin}/api/his/v1/clinical-changesets/actions/propose`, {
     headers: {
@@ -323,8 +364,7 @@ test('single-track inline draft lifecycle: B4 single-track marker, unadopted-onl
   })
   expect(propose1.status(), await propose1.text()).toBe(200)
 
-  // 刷新或由可见轮询发现外部提出；这里刷新以立即观察状态
-  await page.reload()
+  await initialRefresh
   await openWorkspaceTab(page, '病历记录')
 
   // B1：仅有未采纳草稿时，底部签批栏仍不出现；页签仅对非零项显示数字（处方为 0 不带数字）
@@ -366,6 +406,27 @@ test('single-track inline draft lifecycle: B4 single-track marker, unadopted-onl
     `${server.origin}/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=${outpatientCase.outpatientCaseId}`,
   )
   const csRev = ((await readCs.json()) as { changeset: { rev: number } }).changeset.rev
+  const editPath = '**/api/his/v1/clinical-changesets/actions/edit'
+  let release!: () => void
+  const holdSave = new Promise<void>(resolve => { release = resolve })
+  let saves = 0
+  await page.route(editPath, async route => {
+    saves++
+    await holdSave
+    await route.continue()
+  })
+  const assessment = noteSection.locator('[data-clinical-document-field="assessment"] textarea')
+  const pendingText = '医生尚未提交的评估'
+  await assessment.fill(pendingText)
+  await expect.poll(() => saves).toBe(1)
+  const refreshed = waitForDraftRead(csRev + 1)
+  await chiefInput.focus()
+  const scrollOffsets = () => chiefInput.evaluate(element => {
+    const offsets = []
+    for (let node = element.parentElement; node; node = node.parentElement) offsets.push(node.scrollTop)
+    return offsets
+  })
+  const beforeRefresh = await scrollOffsets()
   const propose2 = await page.request.post(`${server.origin}/api/his/v1/clinical-changesets/actions/propose`, {
     headers: {
       authorization: `Bearer ${agentToken}`,
@@ -397,11 +458,26 @@ test('single-track inline draft lifecycle: B4 single-track marker, unadopted-onl
   })
   expect(propose2.status(), await propose2.text()).toBe(200)
 
-  // 等待可见轮询（4s）自动发现新建议且不覆盖医生已填写内容
+  await refreshed
   const suggestionTrigger = page.getByTestId('draft-suggestion-trigger-clinicalNote.chiefComplaint')
   await expect(suggestionTrigger).toBeVisible({ timeout: 10_000 })
   await expect(suggestionTrigger).toHaveText('有补充建议 · 查看')
+  await expect(chiefInput).toBeFocused()
+  expect(await scrollOffsets()).toEqual(beforeRefresh)
   await expect(chiefInput).toHaveValue('阵发性咳嗽伴发热两天，夜间加重')
+
+  await expect(assessment).toHaveValue(pendingText)
+  const conflict = page.waitForResponse(response => response.url().endsWith('/clinical-changesets/actions/edit'))
+  release()
+  expect((await conflict).status()).toBe(409)
+  const retry = page.getByRole('button', { name: '核对后重试保存', exact: true })
+  await expect(retry).toBeVisible()
+  await expect(assessment).toHaveValue(pendingText)
+  expect(saves).toBe(1)
+  const saved = page.waitForResponse(response => response.url().endsWith('/clinical-changesets/actions/edit'))
+  await retry.click()
+  expect((await saved).status()).toBe(200)
+  await page.unroute(editPath)
 
   // 展开对比视图，验证替换 / 追加 / 忽略，选择忽略后不留任何痕迹行
   await suggestionTrigger.click()
