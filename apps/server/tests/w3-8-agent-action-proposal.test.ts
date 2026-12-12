@@ -774,10 +774,10 @@ describe('Preview W3-8｜第 ② 档操作提议、授权清单 access_kind、�
         [PRACTITIONER_ROLE_HEADER]: 'practitioner-role-administrator',
       },
       body: JSON.stringify({
-        enabledModules: currentAssembly.desiredProfile.enabledModules.filter(id => id !== 'agent-mirage'),
+        enabledModules: [...currentAssembly.desiredProfile.enabledModules.filter(id => id !== 'agent-mirage'), 'clinical-proposal'],
       }),
     })
-    expect(profilePutRes.status).toBe(200)
+    expect(profilePutRes.status, await profilePutRes.clone().text()).toBe(200)
 
     const policyPutRes = await runtime.app.request('/api/his/v1/admin/deployment-policy', {
       method: 'PUT',

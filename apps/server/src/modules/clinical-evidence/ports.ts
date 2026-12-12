@@ -519,6 +519,7 @@ export interface DiseasePackGoldenBaselineProvider {
 // ── Structural Ports Consumed by L2 cds (one-way cds -> clinical-evidence) ──
 
 export interface ClinicalEvidenceFactLedgerPort {
+  canMemoizePreviewReads?(): boolean
   activeMedicationAllergyCodesAt(
     context: RepositoryContext,
     patientId: string,

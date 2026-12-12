@@ -57,6 +57,29 @@ export interface OrderIndicationEvaluationResult {
   status: OrderIndicationStatus
 }
 
+type IndicationRule = NonNullable<DiseasePack['indicationRules']>[number]
+const compiledRulePatterns = new WeakMap<IndicationRule, { source: string; pattern: RegExp }>()
+
+function rulePattern(rule: IndicationRule): RegExp {
+  const cached = compiledRulePatterns.get(rule)
+  if (cached?.source === rule.itemCodePattern) return cached.pattern
+  const pattern = new RegExp(rule.itemCodePattern)
+  compiledRulePatterns.set(rule, { source: rule.itemCodePattern, pattern })
+  return pattern
+}
+
+export function hasPotentialOrderIndicationRules(input: {
+  readonly candidateCodes?: readonly string[] | undefined
+  readonly itemCode: string
+  readonly orderKind: OrderIndicationOrderKind
+  readonly packs: readonly DiseasePack[]
+}): boolean {
+  const codes = [input.itemCode, ...(input.candidateCodes ?? [])].filter(Boolean)
+  return input.packs.some(pack => (pack.indicationRules ?? []).some(rule => (
+    rule.orderKind === input.orderKind && codes.some(code => rulePattern(rule).test(code))
+  )))
+}
+
 interface NormalizedPackInput {
   active: boolean
   pack: DiseasePack
@@ -230,7 +253,7 @@ export function evaluateOrderIndicationRules(
 
     for (const rule of rules) {
       if (rule.orderKind !== input.orderKind) continue
-      const pattern = new RegExp(rule.itemCodePattern)
+      const pattern = rulePattern(rule)
       if (!itemCodesToMatch.some(code => pattern.test(code))) continue
 
       matchedRuleIds.push(rule.id)
