@@ -2960,33 +2960,37 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     )
     this.#assertOutpatientSignPrerequisites(subject, orderedPlans, outpatientBaseline)
 
-    // 校验预演修订号与载荷摘要一致性（409 CHANGESET_PREVIEW_STALE）
-    const persistedPreview = loaded.changeset.last_preview_json === null
-      ? undefined
-      : clinicalChangesetSignPreviewResultSchema.parse(JSON.parse(loaded.changeset.last_preview_json))
-    const currentDigest = persistedPreview === undefined
-      ? undefined
-      : computePreviewPayloadDigest(loaded.changeset.rev, orderedPlans, persistedPreview.expectedVersions)
-    if (
-      persistedPreview === undefined
-      || loaded.changeset.last_preview_rev !== loaded.changeset.rev
-      || persistedPreview.rev !== parsed.expectedRev
-      || persistedPreview.payloadDigest !== parsed.previewDigest
-      || currentDigest !== parsed.previewDigest
-      || (parsed.expectedVersions !== undefined && !isDeepStrictEqual(parsed.expectedVersions, persistedPreview.expectedVersions))
-    ) {
-      throw new ClinicalProposalError(
-        CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_PREVIEW_STALE,
-        '待签批变更修订号、所选组内容或期望版本与最近一次签批预演不一致，请重新预演后再签批',
-        409,
-        {
-          currentDigest,
-          currentRev: loaded.changeset.rev,
-          lastPreviewRev: loaded.changeset.last_preview_rev,
-          providedDigest: parsed.previewDigest,
-        },
-      )
+    const validatedPreview = (row: ClinicalChangesetRow) => {
+      const preview = row.last_preview_json === null
+        ? undefined
+        : clinicalChangesetSignPreviewResultSchema.parse(JSON.parse(row.last_preview_json))
+      const currentDigest = preview === undefined
+        ? undefined
+        : computePreviewPayloadDigest(row.rev, orderedPlans, preview.expectedVersions)
+      if (
+        preview === undefined
+        || row.rev !== parsed.expectedRev
+        || row.last_preview_rev !== row.rev
+        || preview.rev !== row.rev
+        || preview.payloadDigest !== parsed.previewDigest
+        || currentDigest !== parsed.previewDigest
+        || (parsed.expectedVersions !== undefined && !isDeepStrictEqual(parsed.expectedVersions, preview.expectedVersions))
+      ) {
+        throw new ClinicalProposalError(
+          CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_PREVIEW_STALE,
+          '待签批变更修订号、所选组内容或期望版本与最近一次签批预演不一致，请重新预演后再签批',
+          409,
+          {
+            currentDigest,
+            currentRev: row.rev,
+            lastPreviewRev: row.last_preview_rev,
+            providedDigest: parsed.previewDigest,
+          },
+        )
+      }
+      return preview
     }
+    const persistedPreview = validatedPreview(loaded.changeset)
 
     // 检查是否存在空医生内容（仅未采纳草稿不参与签批）
     for (const plan of orderedPlans) {
@@ -3007,21 +3011,24 @@ export class ClinicalProposalService implements ClinicalProposalPort {
         .filter(plan => plan.executionBinding !== 'internal-command')
         .map(plan => plan.group.group_id),
     )
-    for (const previewGroup of persistedPreview.groups) {
-      if (persistedPreview.degraded && !nonInternalGroupIds.has(previewGroup.groupId)) {
-        continue
-      }
-      const hardBlock = previewGroup.issues.find(
-        issue => issue.severity === 'hard-block' && !issue.overridable,
-      )
-      if (hardBlock !== undefined) {
-        throw new ChangesetSignHardBlockError(
-          hardBlock.code,
-          hardBlock.message,
-          { groupId: previewGroup.groupId, overridable: false },
+    const assertNoHardBlock = (preview: typeof persistedPreview) => {
+      for (const previewGroup of preview.groups) {
+        if (preview.degraded && !nonInternalGroupIds.has(previewGroup.groupId)) {
+          continue
+        }
+        const hardBlock = previewGroup.issues.find(
+          issue => issue.severity === 'hard-block' && !issue.overridable,
         )
+        if (hardBlock !== undefined) {
+          throw new ChangesetSignHardBlockError(
+            hardBlock.code,
+            hardBlock.message,
+            { groupId: previewGroup.groupId, overridable: false },
+          )
+        }
       }
     }
+    assertNoHardBlock(persistedPreview)
 
     const initialExpectedVersions = persistedPreview.expectedVersions
     const preparedByGroupId = await this.#prepareAsyncGroupContexts(
@@ -3048,6 +3055,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
       )
     }
 
+    if (this.#testHooks?.onBeforeFreeze) await this.#testHooks.onBeforeFreeze()
     const runId = uuidv7()
     const frozenAt = this.#currentTime(input.context)
     const frozenActingContextJson = JSON.stringify({
@@ -3105,14 +3113,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
               { groupId: blockingGroup.group_id, status: blockingGroup.status },
             )
           }
-          if (currentChangeset.rev !== parsed.expectedRev
-            || currentChangeset.last_preview_json !== loaded.changeset.last_preview_json) {
-            throw new ClinicalProposalError(
-              CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_PREVIEW_STALE,
-              '待签批变更修订号或预演结果已变化，请重新预演后再签批',
-              409,
-            )
-          }
+          assertNoHardBlock(validatedPreview(currentChangeset))
           this.#assertExpectedVersionsCurrent(input.context, subject, initialExpectedVersions)
           const frozeChangeset = this.#repository.freezeChangesetForSign(input.context, {
             changesetId: currentChangeset.changeset_id,
@@ -3220,6 +3221,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
       }
 
       for (let index = 0; index < orderedPlans.length; index += 1) {
+        if (index > 0) this.#testHooks?.onBetweenGroups?.()
         const plan = orderedPlans[index]!
         const groupIdempotencyKey = `changeset:${loaded.changeset.changeset_id}:g${plan.group.group_id}:r${loaded.changeset.rev}`
         const effectiveOverride = overridesByGroupId.get(plan.group.group_id) ?? parsed.clinicalOverride

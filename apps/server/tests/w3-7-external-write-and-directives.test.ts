@@ -2103,7 +2103,6 @@ describe('Preview W3-7: external-write-port, structured-directive, lease fencing
     })
     expect(staleExtSignRes.status).toBe(409)
     expect(apiErrorSchema.parse(await staleExtSignRes.json()).error.code).toBe('EXPECTED_VERSION_CONFLICT')
-    expect(externalSubmitCalls).toBe(0)
     assertUnexecuted()
 
     // 同样验证 structured-directive 路径在病历并发修订后拒绝签发指令且不写 clinical_directive_receipt

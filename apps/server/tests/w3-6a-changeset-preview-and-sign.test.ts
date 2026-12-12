@@ -16,6 +16,7 @@ import {
 import { fhirResourceSchema } from '@clinmesh/contracts/fhir'
 import {
   apiErrorSchema,
+  clinicalDocumentRevisionResponseSchema,
   doctorCaseDetailSchema,
   encounterCompletionPreviewSchema,
   encounterCompletionResponseSchema,
@@ -1791,6 +1792,78 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
     ).get(started.caseId)).toEqual({ cnt: 1 })
   })
 
+  it.each(['equivalent preview', 'new baseline', 'between groups'])('guards sign interleaving: %s', async (race) => {
+    const runtime = await createChangesetEnabledRuntime(cleanups)
+    const { doctorCookie, started } = await startSyntheticPatientConsultation(runtime, TEST_PASSWORD)
+    const subject = { subjectKind: 'outpatient', subjectId: started.caseId }
+    const edit = await runtime.app.request('/api/his/v1/clinical-changesets/actions/edit', {
+      method: 'POST', headers: commandHeaders(doctorCookie),
+      body: JSON.stringify({ input: { ...subject, expectedRev: 0, edits: [
+        { groupKind: 'clinical-note', action: 'patch', operations: fullClinicalNoteEditOperations() },
+        { groupKind: 'diagnosis-set', action: 'patch', operations: [{
+          kind: 'upsert-row', fieldPath: 'diagnosis.items', rowId: 'dx-1',
+          value: { catalogItemId: 'diagnosis-influenza', role: 'primary' },
+        }] },
+      ] } }),
+    })
+    expect(edit.status).toBe(200)
+    const cs = editClinicalChangesetResponseSchema.parse(await edit.json()).data.changeset
+    const input = { ...subject, expectedRev: cs.rev, selectedGroupIds: cs.groups.map(group => group.groupId) }
+    const preview = async () => {
+      const response = await runtime.app.request('/api/his/v1/clinical-changesets/actions/preview-sign', {
+        method: 'POST', headers: previewHeaders(doctorCookie), body: JSON.stringify({ input }),
+      })
+      expect(response.status).toBe(200)
+      return previewClinicalChangesetSignResponseSchema.parse(await response.json())
+    }
+    const changeEncounter = () => {
+      const context = { workspaceId: 'workspace-demo', epoch: 'epoch-1' }
+      const encounter = runtime.fhir.read(context, 'Encounter', started.encounterId)
+      runtime.fhir.update(context, encounter, encounter.meta!.versionId!)
+    }
+    const service = runtime.moduleHost.ports.resolve(CLINICAL_PROPOSAL_PORT)
+    service.setTestHooks?.({ nowMs: () => 0 })
+    const first = await preview()
+    const before = snapshotDatabaseCounts(runtime)
+    service.setTestHooks?.(race === 'between groups' ? { onBetweenGroups: changeEncounter } : {
+      nowMs: () => 0,
+      onBeforeFreeze: async () => {
+        runtime.workflow.businessClock.advanceTo(
+          { workspaceId: 'workspace-demo', epoch: 'epoch-1' }, new Date(Date.parse(first.checkedAt) + 1000).toISOString(),
+        )
+        if (race === 'new baseline') changeEncounter()
+        const second = await preview()
+        if (race === 'new baseline') {
+          expect(second.payloadDigest).not.toBe(first.payloadDigest)
+        } else {
+          expect(second.checkedAt).not.toBe(first.checkedAt)
+          expect(second.payloadDigest).toBe(first.payloadDigest)
+        }
+      },
+    })
+    const signed = await runtime.app.request('/api/his/v1/clinical-changesets/actions/sign', {
+      method: 'POST', headers: commandHeaders(doctorCookie),
+      body: JSON.stringify({ input: { ...input, previewDigest: first.payloadDigest } }),
+    })
+    service.setTestHooks?.(undefined)
+    if (race === 'equivalent preview') {
+      expect(signed.status, await signed.clone().text()).toBe(200)
+      expect(signClinicalChangesetResponseSchema.parse(await signed.json()).data.groups.map(g => g.status))
+        .toEqual(['committed', 'committed'])
+      return
+    }
+    expect(signed.status).toBe(409)
+    const between = race === 'between groups'
+    expect(apiErrorSchema.parse(await signed.json()).error.code)
+      .toBe(between ? 'EXPECTED_VERSION_CONFLICT' : 'CHANGESET_PREVIEW_STALE')
+    expect(runtime.database.driver.prepare(
+      'SELECT status FROM clinical_changeset_group WHERE changeset_id = ? ORDER BY step_no',
+    ).all(cs.changesetId)).toEqual(between ? [{ status: 'committed' }, { status: 'failed' }] : [{ status: 'draft' }, { status: 'draft' }])
+    expect(tableRowCount(runtime, 'signed_clinical_document')).toBe(before.signed_clinical_document! + Number(between))
+    expect(tableRowCount(runtime, 'diagnosis_confirmation')).toBe(before.diagnosis_confirmation)
+    expect(tableRowCount(runtime, 'diagnosis_state')).toBe(before.diagnosis_state)
+  })
+
   it('refuses to bypass medication allergy hard safety blocks via clinicalOverride and blocks external concurrent Encounter edits during sign', async () => {
     const runtime = await createChangesetEnabledRuntime(cleanups)
     const { doctorCookie, started } = await startSyntheticPatientConsultation(runtime, TEST_PASSWORD)
@@ -1946,7 +2019,9 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
       error: { code: 'EXPECTED_VERSION_CONFLICT' },
     })
     expect(state()).toEqual(before)
-    expect((await signNote(notePrev.payloadDigest, latest)).status).toBe(409)
+    const substituted = await signNote(notePrev.payloadDigest, latest)
+    expect(substituted.status).toBe(409)
+    expect(apiErrorSchema.parse(await substituted.json()).error.code).toBe('CHANGESET_PREVIEW_STALE')
     expect(state()).toEqual(before)
 
     const refreshed = previewClinicalChangesetSignResponseSchema.parse(await (await runtime.app.request(
@@ -1956,7 +2031,9 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
     )).json())
     expect(refreshed.expectedVersions).toEqual(latest)
     expect(refreshed.payloadDigest).not.toBe(notePrev.payloadDigest)
-    expect((await signNote(notePrev.payloadDigest)).status).toBe(409)
+    const oldPage = await signNote(notePrev.payloadDigest)
+    expect(oldPage.status).toBe(409)
+    expect(apiErrorSchema.parse(await oldPage.json()).error.code).toBe('CHANGESET_PREVIEW_STALE')
     expect(state()).toEqual(before)
     const signed = await signNote(refreshed.payloadDigest, latest)
     expect(signed.status).toBe(200)
@@ -1991,6 +2068,7 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
           },
         )
         expect(revision.status, await revision.clone().text()).toBe(200)
+        clinicalDocumentRevisionResponseSchema.parse(await revision.json())
       },
     })
     const result = await runtime.app.request('/api/his/v1/clinical-changesets/actions/sign', {
