@@ -43,6 +43,17 @@ export const packBindingEvidenceSchema = z.discriminatedUnion('kind', [
   clinicianPackBindingEvidenceSchema,
   z.object({ kind: z.literal('trigger-suggestion'), candidate: enrollmentCandidateSchema }).strict(),
 ])
+export const packBindingPlanSnapshotSchema = z.object({
+  planId: text, version: text, packVersion: text, status: z.enum(['active', 'on-hold', 'draft', 'completed', 'revoked']),
+  responsibility: z.object({ subjectKind: z.literal('care-plan'), subjectId: text, organizationId: text }).strict(),
+}).strict()
+export const exitImpactInputSchema = readPatientPackBindingsInputSchema.extend({ packId: confirmPatientPackBindingBodySchema.shape.packId })
+const fingerprint = z.string().regex(/^[0-9a-f]{64}$/)
+export const exitPatientPackBindingBodySchema = confirmPatientPackBindingBodySchema.pick({ packId: true, reason: true }).extend({
+  expectedRevision: z.number().int().positive(), fingerprint,
+})
+export const exitPatientPackBindingInputSchema = exitPatientPackBindingBodySchema.extend({ patientId: text })
+export type ExitPatientPackBindingBody = z.infer<typeof exitPatientPackBindingBodySchema>
 export const patientPackEnrollmentSchema = z.object({
   bindingId: text,
   bindingKind: z.literal('enrollment'),
@@ -56,6 +67,7 @@ export const patientPackEnrollmentSchema = z.object({
   revision: z.number().int().positive(),
   activatedAt: z.iso.datetime().nullable(), activatedByActorId: text.nullable(),
   exitedAt: z.iso.datetime().nullable(), exitedByActorId: text.nullable(), exitReason: z.string().min(1).nullable(),
+  affectedPlans: z.array(packBindingPlanSnapshotSchema).optional(),
   createdByActorId: text, updatedByActorId: text,
   createdAt: z.iso.datetime(), updatedAt: z.iso.datetime(),
 }).strict()
@@ -78,10 +90,13 @@ export const subjectPackChoicesSchema = z.record(z.string().regex(/^[a-z][a-z0-9
 }))
 export const subjectPackBindingSchema = subjectPackKeySchema.extend({
   ...packIdentity.shape, bindingId: text, bindingKind: z.literal('subject'), status: z.enum(['suggested', 'adopted', 'disabled']),
-  sourceKind: z.literal('clinician-confirm'), decisionChoices: subjectPackChoicesSchema,
-  evidence: z.array(z.object({ kind: z.literal('clinician-confirm'), practitionerRoleId: text, note: z.string().max(500).nullable().optional(), reason: confirmPatientPackBindingBodySchema.shape.reason }).strict()).min(1),
+  sourceKind: z.enum(['clinician-confirm', 'legacy-subject']), decisionChoices: subjectPackChoicesSchema,
+  evidence: z.array(z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('clinician-confirm'), practitionerRoleId: text, note: z.string().max(500).nullable().optional(), reason: confirmPatientPackBindingBodySchema.shape.reason }).strict(),
+    z.strictObject({ kind: z.literal('legacy-subject'), note: z.string().max(500).nullable(), reason: z.string().min(1), auditId: text.nullable(), matchedFactIds: z.array(z.string().min(1)) }),
+  ])).min(1),
   revision: z.number().int().positive(), createdByActorId: text, updatedByActorId: text, createdAt: z.iso.datetime(), updatedAt: z.iso.datetime(),
-}).refine(row => (row.subjectKind !== 'patient' || row.patientId === row.subjectId) && Object.values(row.decisionChoices).every(choice =>
+}).refine(row => row.evidence.every(entry => entry.kind === row.sourceKind) && (row.subjectKind !== 'patient' || row.patientId === row.subjectId) && Object.values(row.decisionChoices).every(choice =>
   row.status === 'adopted' && choice.packId === row.packId && choice.packVersion === row.packVersion))
 export const subjectPackReadResponseSchema = subjectPackKeySchema.extend({ items: z.array(subjectPackBindingSchema) })
 export const subjectPackWriteResponseSchema = commandResponseSchema(z.object({ binding: subjectPackBindingSchema }).strict())
@@ -89,18 +104,18 @@ export type SubjectPackKey = z.infer<typeof subjectPackKeySchema>
 export type SubjectPackBinding = z.infer<typeof subjectPackBindingSchema>
 export type SubjectPackWriteInput = z.infer<typeof subjectPackWriteInputSchema>
 
-export const packBindingPlanSnapshotSchema = z.object({
-  planId: text, version: text, packVersion: text,
-  responsibility: z.object({ subjectKind: z.literal('care-plan'), subjectId: text, organizationId: text }).strict(),
-}).strict()
 export const packBindingPlanInventorySchema = z.discriminatedUnion('status', [
   z.object({ status: z.literal('complete'), plans: z.array(packBindingPlanSnapshotSchema) }).strict(),
   z.object({ status: z.literal('not-installed'), plans: z.tuple([]) }).strict(),
   z.object({ status: z.literal('unavailable'), reason: z.string().min(1).max(500) }).strict(),
 ])
 export const packBindingPlanImpactSchema = z.discriminatedUnion('status', [
-  z.object({ status: z.literal('complete'), plans: z.array(packBindingPlanSnapshotSchema), fingerprint: z.string().regex(/^[0-9a-f]{64}$/) }).strict(),
-  z.object({ status: z.literal('not-installed'), plans: z.tuple([]), fingerprint: z.string().regex(/^[0-9a-f]{64}$/) }).strict(),
+  z.object({ status: z.literal('complete'), plans: z.array(packBindingPlanSnapshotSchema), fingerprint }).strict(),
+  z.object({ status: z.literal('not-installed'), plans: z.tuple([]), fingerprint }).strict(),
   z.object({ status: z.literal('unavailable'), reason: z.string().min(1).max(500) }).strict(),
 ])
 export type PackBindingPlanImpact = z.infer<typeof packBindingPlanImpactSchema>
+export const exitImpactResponseSchema = z.discriminatedUnion('status', [
+  packBindingPlanImpactSchema.options[0].extend({ ...exitImpactInputSchema.shape, revision: z.number().int().positive() }),
+  packBindingPlanImpactSchema.options[1].extend({ ...exitImpactInputSchema.shape, revision: z.number().int().positive() }),
+])

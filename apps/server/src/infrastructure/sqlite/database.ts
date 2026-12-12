@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, randomUUID } from 'node:crypto'
 import {
   existsSync,
@@ -138,7 +139,8 @@ function readSchemaVersion(driver: Database.Database): number {
 }
 
 export class ClinMeshDatabase {
-  readonly driver: Database.Database
+  readonly #main: Database.Database
+  readonly #preview = new AsyncLocalStorage<Database.Database>()
   readonly databasePath: string
   readonly busyTimeoutMs: number
 
@@ -146,9 +148,48 @@ export class ClinMeshDatabase {
     driver: Database.Database,
     metadata: { databasePath?: string; busyTimeoutMs?: number } = {},
   ) {
-    this.driver = driver
+    this.#main = driver
     this.databasePath = metadata.databasePath ?? driver.name
     this.busyTimeoutMs = metadata.busyTimeoutMs ?? Number(driver.pragma('busy_timeout', { simple: true }))
+  }
+
+  get driver(): Database.Database {
+    return this.#preview.getStore() ?? this.#main
+  }
+
+  /** 仅在同一主库连接生命周期内比较。其他连接的提交与自身的写入分别计数。 */
+  mainWriteStamp(): string {
+    const row = this.#main.prepare(
+      "SELECT printf('%lld/%lld', data_version, total_changes()) AS stamp FROM pragma_data_version",
+    ).pluck().get()
+    if (typeof row !== 'string') throw new Error('SQLite write stamp unavailable')
+    return row
+  }
+
+  /** 同步切换仓储与命令内核共享的连接。只在静默事务内使用，不跨 await。 */
+  withPreviewSnapshot<T>(work: () => T extends PromiseLike<unknown> ? never : T): T {
+    if (this.#preview.getStore() || this.#main.inTransaction) {
+      throw new Error('Cannot create a preview snapshot inside another transaction')
+    }
+    // sqlite3_serialize 通过连接读出当前一致快照，包含 WAL 中尚未 checkpoint 的页。
+    // 内存库没有 WAL 文件，仅把副本的 SQLite 读写格式字节改为 rollback journal。
+    const image = this.#main.transaction(() => this.#main.serialize()).deferred()
+    if (image[18] === 2 && image[19] === 2) image[18] = image[19] = 1
+    const copy = new Database(image)
+    try {
+      copy.pragma('foreign_keys = ON')
+      copy.pragma('temp_store = MEMORY')
+      return this.#preview.run(copy, () => {
+        const result = work()
+        if (result !== null && (typeof result === 'object' || typeof result === 'function')
+          && 'then' in result && typeof result.then === 'function') {
+          throw new Error('Preview snapshot requires a synchronous callback')
+        }
+        return result
+      })
+    } finally {
+      copy.close()
+    }
   }
 
   close(): void {

@@ -56,6 +56,12 @@ const clinicalChangesetRowSchema = z.object({
 
 export type ClinicalChangesetRow = z.infer<typeof clinicalChangesetRowSchema>
 
+// 完成后仅在尾部保留一个序号标记。下一条更正替换标记，读模型只返回业务历史。
+const storedReturnHistorySchema = z.array(z.union([
+  changesetReturnHistorySchema.element,
+  z.object({ sequenceOnly: z.literal(true), downstreamStatusSeq: z.number().int().nonnegative() }).strict(),
+])).transform(entries => entries.filter((entry): entry is z.infer<typeof changesetReturnHistorySchema>[number] => !('sequenceOnly' in entry)))
+
 const clinicalChangesetGroupRowSchema = z.object({
   workspace_id: z.string().min(1),
   epoch: z.string().min(1),
@@ -98,7 +104,7 @@ const clinicalChangesetGroupRowSchema = z.object({
   return_resolved_at: z.string().nullable(),
   downstream_reason: z.string().nullable(),
   return_source: z.string().transform(raw => changesetReturnSourceSchema.parse(JSON.parse(raw))).nullable(),
-  return_history: z.string().transform(raw => changesetReturnHistorySchema.parse(JSON.parse(raw))),
+  return_history: z.string().transform(raw => storedReturnHistorySchema.parse(JSON.parse(raw))),
   return_resolution: clinicalChangesetReturnResolutionSchema.nullable(),
   created_at: z.string().min(1),
   updated_at: z.string().min(1),
@@ -294,6 +300,17 @@ export class ClinicalProposalRepository {
             WHERE json_extract(effect.value, '$.reference') IN ('Prescription/' || ?, 'MedicationRequest/' || ?, 'ServiceRequest/' || ?)))
     `).get(scope.workspaceId, scope.epoch, subjectKind, subjectId, resourceId, resourceId, resourceId, resourceId))
     return row === undefined ? undefined : this.findGroupById(scope, row.changeset_id, row.group_id)
+  }
+
+  advanceCompletedSequence(scope: ClinicalProposalScope, group: ClinicalChangesetGroupRow, seq: number, correction?: string): boolean {
+    const snapshot = correction ?? JSON.stringify({ sequenceOnly: true, downstreamStatusSeq: seq })
+    return this.#database.driver.prepare(`
+      UPDATE clinical_changeset_group SET return_history_json = json_set(return_history_json,
+        CASE WHEN json_extract(return_history_json, '$[#-1].sequenceOnly') THEN '$[#-1]' ELSE '$[#]' END, json(?))
+      WHERE workspace_id = ? AND epoch = ? AND changeset_id = ? AND group_id = ?
+        AND status = 'committed' AND downstream_status = 'completed' AND downstream_status_seq < ?
+        AND COALESCE(json_extract(return_history_json, '$[#-1].downstreamStatusSeq'), -1) < ?
+    `).run(snapshot, scope.workspaceId, scope.epoch, group.changeset_id, group.group_id, seq, seq).changes === 1
   }
 
   updateDownstreamStatus(scope: ClinicalProposalScope, group: ClinicalChangesetGroupRow, input: {

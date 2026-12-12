@@ -1,6 +1,7 @@
 import type { DiseasePackDevDirectories } from './infra/disease-pack-dev-directory.ts'
 import { PatientPackBindingService } from './application/patient-pack-binding-service.ts'
 import { PatientPackBindingRepository } from './infra/patient-pack-binding-repository.ts'
+import { convertLegacySubjects } from './infra/legacy-subject-conversion.ts'
 import { dirname, join } from 'node:path'
 import { DiseasePackEnablementRepository } from './infra/disease-pack-enablement-repository.ts'
 import { DiseasePackInstallService } from './application/disease-pack-install-service.ts'
@@ -85,6 +86,8 @@ import {
   CLINICAL_EVIDENCE_REPORT_INGESTED_HOOK,
   DISEASE_PACK_DEV_RELOAD_PORT,
   SUBJECT_PACK_TRANSACTION_PORT,
+  PACK_BINDING_PLAN_IMPACT_PORT,
+  type PackBindingPlanImpactPort,
   DISEASE_PACK_DECLARATION_READ_PORT,
   DISEASE_PACK_EXAM_SCORER_PORT,
   INPATIENT_SUBJECT_RESOLVER_PORT,
@@ -109,6 +112,7 @@ export interface CreateClinicalEvidenceInjectedModuleOptions {
 }
 
 export interface CreateClinicalEvidenceSelfAssembleModuleOptions {
+  readonly packBindingPlanImpact?: PackBindingPlanImpactPort | 'not-installed' | 'unavailable'
   readonly diseasePackDevDirectories?: DiseasePackDevDirectories | undefined
   readonly isDevelopmentMode?: boolean | undefined
   readonly worldMode?: 'sandbox' | 'live' | undefined
@@ -270,6 +274,7 @@ export function createClinicalEvidenceModule(
       let clinicalEvidence: ClinicalEvidencePort
       let selfAssembledService: ClinicalEvidenceService | undefined
       let packInstall: DiseasePackInstallService | undefined
+      let convertSubjects: (() => void) | undefined
       let patientPackBindings: PatientPackBindingService | undefined
       let accessRef: import('../identity/ports.ts').AccessJudgmentPort | undefined
       let careTeamRef: import('../identity/ports.ts').CareTeamServicePort | undefined
@@ -579,6 +584,13 @@ export function createClinicalEvidenceModule(
         })
         context.ports.register(DISEASE_PACK_DEV_RELOAD_PORT, { isAllowed: workspaceId => packInstall!.isDevReloadAllowed(workspaceId) }, { providerModuleId: 'clinical-evidence' })
         packInstall.restore()
+        convertSubjects = () => convertLegacySubjects(database, {
+          patient: (scope, kind, id) => kind === 'outpatient'
+            ? diseasePackRuntimeReadPort.findOutpatientCasePatientId(scope, id)
+            : diseasePackRuntimeReadPort.findInpatientAdmissionPatientId(scope, id),
+          snapshots: (scope, kind, id, packId) => cdsReadRef?.listPromptPackVersions?.(scope, kind, id, packId) ?? [],
+          artifactHash: (packId, version) => diseasePacks.registry.getArtifact(packId, version).contentHash,
+        })
         conceptMappings?.registerStandardDiagnosisConceptChecker?.((code, scope, subject) => {
           const registry = subject === undefined ? diseasePacks.registryForContext(scope) : diseasePacks.registryForSubject(scope, subject)
           return registry.listEffective().some(entry => (
@@ -611,7 +623,15 @@ export function createClinicalEvidenceModule(
             ? {}
             : { registeredReviewers: options.registeredClinicianReviewers }),
         })
+        const provider = options.packBindingPlanImpact
+        if (provider && provider !== 'unavailable') {
+          context.ports.register(PACK_BINDING_PLAN_IMPACT_PORT, provider === 'not-installed' ? {
+            listCompletePlans: () => ({ status: 'not-installed', plans: [] }),
+            assertPlanWrite: () => { throw new DiseasePackRuntimeError('ROLE_NOT_ALLOWED', '计划模块未安装', 403) },
+          } : provider, { providerModuleId: 'clinical-evidence' })
+        }
         const bindings = new PatientPackBindingService({
+          planImpact: () => context.ports.tryResolve(PACK_BINDING_PLAN_IMPACT_PORT),
           declarations: () => clinicalEvidence.packDeclarations,
           commands, repository: new PatientPackBindingRepository(database), fhir, diseasePacks, factLedger: clinicalFactLedger,
           now: actor => businessClock.tryNow(actor) ?? now().toISOString(),
@@ -633,7 +653,7 @@ export function createClinicalEvidenceModule(
         context.ports.register(SUBJECT_PACK_TRANSACTION_PORT, { adoptInTransaction: bindings.adoptInTransaction }, { providerModuleId: 'clinical-evidence' })
         selfAssembledService = new ClinicalEvidenceService({
           readSubjectBindings: (scope, key) => ({
-            enrollments: bindings.options.repository.list(scope, key.patientId),
+            enrollments: bindings.listEnrollments(scope, key.patientId),
             items: bindings.listLocked(scope, key, key.patientId).map(binding => ({ binding, declaration: bindings.declarationFor(binding) })),
           }),
           resolveAsOfForContext: scope => businessClock.tryNow(scope) ?? now().toISOString(),
@@ -734,6 +754,7 @@ export function createClinicalEvidenceModule(
           if (shouldVerify) {
             clinicalEvidence.verifyStartupActivePacks?.()
           }
+          convertSubjects?.()
         },
         shutdown() {
           conceptMappingsRef?.registerStandardDiagnosisConceptChecker?.(undefined)

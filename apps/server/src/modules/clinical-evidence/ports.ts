@@ -295,6 +295,7 @@ export interface ClinicalEvidenceDiagnosticsReadPort {
 }
 
 export interface ClinicalEvidenceCdsReadPort {
+  listPromptPackVersions?(context: RepositoryContext, kind: 'outpatient' | 'inpatient', id: string, packId: string): readonly { version: string; asOf: string }[]
   listClinicalRiskAssessmentsByCaseIds(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     caseIds: readonly string[],
@@ -593,6 +594,7 @@ export interface ClinicalEvidenceActiveRuntimeSummary {
 }
 
 export interface ClinicalEvidenceDiseasePackRuntimePort {
+  declaresActionContext?(context: ActorContext, subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient' }, action: import('@clinmesh/contracts/clinical-prompt-context').ClinicalPromptActionContext): boolean
   registryForSubject?(context: ActorContext, subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient' }): ClinicalEvidenceDiseasePackRegistryPort
   registryForContext?(context: ActorContext): ClinicalEvidenceDiseasePackRegistryPort
   readonly registry: ClinicalEvidenceDiseasePackRegistryPort
@@ -610,19 +612,6 @@ export interface ClinicalEvidenceDiseasePackRuntimePort {
     ledger: ClinicalFactLedger,
   ): Promise<ReadonlyMap<string, readonly DiseasePackComparisonResult[]>>
   executePackOperator(input: ExecuteDiseasePackOperatorInput): Promise<PlatformOperatorResult>
-  readExitMetadata(
-    context: Pick<ActorContext, 'workspaceId' | 'epoch'>,
-    subjectKind: ClinicalFactSubjectKind,
-    subjectId: string,
-    packId: string,
-    asOf?: string,
-  ): { exited: boolean; exitSummaryDelivered: boolean; matchedFactIds: string[] }
-  markExitSummaryDelivered(
-    context: Pick<ActorContext, 'workspaceId' | 'epoch'>,
-    subjectKind: ClinicalFactSubjectKind,
-    subjectId: string,
-    packId: string,
-  ): void
   resolvePatientEncounterMap(
     context: ActorContext,
     patientId: string,

@@ -837,7 +837,7 @@ export const clinicalDirectiveReceiptViewSchema = z.object({
 }).strict()
 export type ClinicalDirectiveReceiptView = z.infer<typeof clinicalDirectiveReceiptViewSchema>
 
-export const changesetReturnHistorySchema = z.array(z.object({
+const returnHistoryEntrySchema = z.object({
   downstreamStatus: z.enum(['returned', 'cancelled']),
   downstreamStatusSeq: z.number().int().nonnegative(),
   downstreamSource: clinicalChangesetDownstreamSourceSchema,
@@ -846,7 +846,21 @@ export const changesetReturnHistorySchema = z.array(z.object({
   returnResolution: clinicalChangesetReturnResolutionSchema,
   returnResolvedByGroupId: z.string().min(1).nullable(),
   returnResolvedAt: z.iso.datetime({ offset: true }),
-}).strict())
+}).strict()
+
+const correctionBaseSchema = returnHistoryEntrySchema.omit({
+  returnResolvedAt: true, returnResolvedByGroupId: true,
+}).extend({
+  downstreamSource: z.literal('external-system'),
+  returnResolution: z.literal('correction'),
+})
+
+export const downstreamCorrectionSchema = z.discriminatedUnion('downstreamStatus', [
+  correctionBaseSchema.extend({ downstreamStatus: z.literal('returned'), returnedBy: z.string().trim().min(1) }),
+  correctionBaseSchema.extend({ downstreamStatus: z.literal('cancelled'), returnedBy: z.never().optional() }),
+])
+
+export const changesetReturnHistorySchema = z.array(z.union([returnHistoryEntrySchema, downstreamCorrectionSchema]))
 
 export const clinicalChangesetGroupViewSchema = z.object({
   groupId: z.string().min(1),

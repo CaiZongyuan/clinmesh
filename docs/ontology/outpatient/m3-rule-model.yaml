@@ -208,7 +208,7 @@ rules:
     ruleType: VALIDATION
     scope: CROSS_OBJECT
     version: "3.2"
-    description: encounter.complete 在 BEGIN IMMEDIATE 事务内重算门诊完诊条件（含七项基础条件、clinical-proposal 注入的 no-unsigned-adopted-changeset 已采纳未签批变更门禁与 structured-directives-acknowledged 结构化指令录入确认门禁；关闭药房模块时经用药结论扩展端口采认已签批的外部处方或无需用药指令）；完诊通过时同事务自动丢弃未采纳智能体草稿并关闭变更（encounter-completed）。未处理的下游退回处方不满足 medication-conclusion-recorded，未处理的退回或取消检查不满足 required-reports-acknowledged，沿用 ENCOUNTER_COMPLETION_BLOCKED；仅有下游退回时医生仍可编辑并以新组重签或放弃原退回，失败与冻结组优先处理。
+    description: encounter.complete 在 BEGIN IMMEDIATE 事务内重算门诊完诊条件（含七项基础条件、clinical-proposal 注入的 no-unsigned-adopted-changeset 已采纳未签批变更门禁与 structured-directives-acknowledged 结构化指令录入确认门禁；关闭药房模块时经用药结论扩展端口采认已签批的外部处方或无需用药指令）；完诊通过时同事务自动丢弃未采纳智能体草稿并关闭变更（encounter-completed）。未处理的下游退回处方不满足 medication-conclusion-recorded，未处理的退回或取消检查不满足 required-reports-acknowledged，沿用 ENCOUNTER_COMPLETION_BLOCKED；仅有下游退回时医生仍可编辑并以新组重签或放弃原退回，失败与冻结组优先处理。外部已完成组后续有效退回或取消仅作只读更正，展示来源与理由，不可重签或放弃，不触发重复执行或阻断完诊。
     referencedObjects:
       - AGG-ENCOUNTER
       - AGG-CLINICAL-DOCUMENT

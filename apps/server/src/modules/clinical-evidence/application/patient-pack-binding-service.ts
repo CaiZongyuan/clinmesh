@@ -1,5 +1,7 @@
 import type { DiseasePackDeclarationReadPort, SubjectPackTransactionPort, PlanPackSignatureOwner } from '../ports.ts'
-import { subjectPackWriteInputSchema } from '@clinmesh/contracts/patient-pack-binding'
+import { exitImpactResponseSchema, subjectPackWriteInputSchema, type ExitPatientPackBindingBody, type PatientPackEnrollment } from '@clinmesh/contracts/patient-pack-binding'
+import type { PackBindingPlanImpactPort } from '../ports.ts'
+import { readPackBindingPlanImpact } from './pack-binding-plan-impact.ts'
 import { v7 as uuidv7 } from 'uuid'
 import { subjectPackBindingSchema, subjectPackReadResponseSchema, subjectPackWriteResponseSchema, type SubjectPackKey, type SubjectPackWriteInput, type SubjectPackBinding, confirmPatientPackBindingResponseSchema, patientPackEnrollmentSchema, readPatientPackBindingsResponseSchema, type ConfirmPatientPackBindingBody } from '@clinmesh/contracts/patient-pack-binding'
 import { resolveActorKind, type ActorContext, type CommandExecutor, type FhirRepository } from '../../../kernel/index.ts'
@@ -9,12 +11,12 @@ import { DiseasePackRuntimeError } from '../domain/errors.ts'
 import { PatientPackBindingRepository } from '../infra/patient-pack-binding-repository.ts'
 
 export interface PatientPackBindingServiceOptions {
+  planImpact(): PackBindingPlanImpactPort | undefined
   declarations(): DiseasePackDeclarationReadPort
   commands: CommandExecutor
   repository: PatientPackBindingRepository
   fhir: FhirRepository
   diseasePacks: {
-    legacyOverrideVersion(context: ActorContext, kind: 'outpatient' | 'inpatient', id: string, packId: string): number
     enabledForVisit(context: ActorContext, subject: { id: string; kind: 'outpatient' | 'inpatient' }, packId: string): string | undefined
   }
   factLedger: ClinicalEvidenceFactLedgerPort
@@ -62,6 +64,10 @@ export class PatientPackBindingService {
 
   assertHumanDoctor(context: ActorContext) {
     this.#assertDoctor(context, true)
+  }
+
+  listEnrollments(context: Pick<ActorContext, 'workspaceId' | 'epoch'>, patientId: string) {
+    return this.options.repository.list(context, patientId)
   }
 
   listLocked(context: Pick<ActorContext, 'workspaceId' | 'epoch'>, key: Pick<SubjectPackKey, 'subjectKind' | 'subjectId'>, patientId?: string) {
@@ -115,7 +121,7 @@ export class PatientPackBindingService {
   }
 
   applySubject(context: ActorContext, input: SubjectPackWriteInput, status: SubjectPackBinding['status'], options: {
-    toggle?: { rows: readonly SubjectPackBinding[]; currentVersion: number }
+    toggle?: { rows: readonly SubjectPackBinding[] }
     note?: string | null; owner?: PlanPackSignatureOwner; choices?: SubjectPackBinding['decisionChoices'] | undefined
   } = {}) {
     if (!this.options.repository.database.driver.inTransaction) throw new Error('主体采用必须在调用方事务内执行')
@@ -135,14 +141,10 @@ export class PatientPackBindingService {
         ? this.options.diseasePacks.enabledForVisit(context, { kind: subjectKind, id: subjectId }, packId)
       : organizationId && this.options.organizationPacks(context, organizationId).find(entry => entry.pack.manifest.id === packId)?.pack.manifest.version)
     if (version !== packVersion) throw new DiseasePackRuntimeError('DISEASE_PACK_NOT_FOUND', '不是当前启用或本主体锁定的版本', 404)
-    // 新行以 0 校验不存在，但修订须接续旧覆盖，避免切换前读到的版本再次有效。
-    const previousRevision = prior?.revision ?? options.toggle?.currentVersion ?? (
-      subjectKind === 'outpatient' || subjectKind === 'inpatient'
-        ? this.options.diseasePacks.legacyOverrideVersion(context, subjectKind, subjectId, packId) : 0)
     const now = new Date(this.options.now(context)).toISOString()
     const row = subjectPackBindingSchema.parse({
       bindingKind: 'subject', bindingId: prior?.bindingId ?? uuidv7(), subjectId, subjectKind, patientId, packId, packVersion, status,
-      revision: previousRevision + 1, decisionChoices: status === 'adopted' ? options.choices ?? prior?.decisionChoices ?? {} : {}, sourceKind: 'clinician-confirm',
+      revision: expectedRevision + 1, decisionChoices: status === 'adopted' ? options.choices ?? prior?.decisionChoices ?? {} : {}, sourceKind: 'clinician-confirm',
       evidence: [{ kind: 'clinician-confirm', practitionerRoleId: context.practitionerRoleId, reason: input.reason, note: options.note }],
       createdByActorId: prior?.createdByActorId ?? context.actorId, updatedByActorId: context.actorId, createdAt: prior?.createdAt ?? now, updatedAt: now,
     })
@@ -162,13 +164,93 @@ export class PatientPackBindingService {
       if (access === undefined) throw new DiseasePackRuntimeError('ROLE_NOT_ALLOWED', '责任核验未就绪', 403)
       access.assertPatientRead(context, patientId)
       if (!this.options.fhir.exists(context, 'Patient', patientId)) throw new DiseasePackRuntimeError('PATIENT_NOT_FOUND', '患者不存在', 404)
-      const result = readPatientPackBindingsResponseSchema.parse({ patientId, items: this.options.repository.list(context, patientId) })
+      const items = this.options.repository.list(context, patientId).map(binding => {
+        if (!binding.affectedPlans?.length) return binding
+        try {
+          this.#assertPatientResponsibility(context, patientId, 'read')
+          this.#assertPlans(context, binding.affectedPlans)
+          return binding
+        } catch {
+          const { affectedPlans: _hidden, ...visible } = binding
+          return visible
+        }
+      })
+      const result = readPatientPackBindingsResponseSchema.parse({ patientId, items })
       this.options.commands.auditRead(context, operation, { patientId }, 'success')
       return result
     } catch (error) {
       this.options.commands.auditRead(context, operation, { patientId }, 'failed')
       throw error
     }
+  }
+
+  #assertPatientResponsibility(context: ActorContext, patientId: string, mode: 'read' | 'write') {
+    return this.#assertResponsibility(context, patientId, { responsibility: { kind: 'patient', id: patientId } }, mode === 'write')
+  }
+
+  #assertPlans(context: ActorContext, plans: NonNullable<PatientPackEnrollment['affectedPlans']>) {
+    const provider = this.options.planImpact()
+    if (!provider) throw new DiseasePackRuntimeError('PACK_BINDING_IMPACT_UNAVAILABLE', '无法核验完整计划范围', 503)
+    try {
+      for (const plan of plans) provider.assertPlanWrite(context, plan)
+    } catch {
+      throw new DiseasePackRuntimeError('ROLE_NOT_ALLOWED', '未具备全部计划的管理责任', 403)
+    }
+  }
+
+  #impact(context: ActorContext, patientId: string, packId: string) {
+    const impact = readPackBindingPlanImpact(this.options.planImpact(), context, { patientId, packId })
+    if (impact.status === 'unavailable') throw new DiseasePackRuntimeError('PACK_BINDING_IMPACT_UNAVAILABLE', '无法核验完整计划范围', 503)
+    this.#assertPlans(context, impact.plans)
+    return impact
+  }
+
+  #active(context: ActorContext, patientId: string, packId: string, revision?: number) {
+    const binding = this.options.repository.list(context, patientId).find(row => row.packId === packId)
+    if (revision !== undefined && binding?.revision !== revision) throw new DiseasePackRuntimeError('PACK_BINDING_REV_CONFLICT', '入组修订已变化，请重新读取', 409)
+    if (binding?.status !== 'active') throw new DiseasePackRuntimeError('PACK_BINDING_NOT_ACTIVE', '患者未在长期管理中', 409)
+    return binding
+  }
+
+  exitImpact(context: ActorContext, patientId: string, packId: string) {
+    const operation = 'doctor.patient.disease-pack-binding.exit-impact.read'
+    try {
+      this.#assertPatientResponsibility(context, patientId, 'read')
+      const { revision } = this.#active(context, patientId, packId)
+      const result = exitImpactResponseSchema.parse({ patientId, packId, revision, ...this.#impact(context, patientId, packId) })
+      this.options.commands.auditRead(context, operation, { patientId, packId }, 'success')
+      return result
+    } catch (error) {
+      this.options.commands.auditRead(context, operation, { patientId, packId }, 'failed')
+      throw error
+    }
+  }
+
+  exit(context: ActorContext, patientId: string, body: ExitPatientPackBindingBody, idempotencyKey: string) {
+    const checkedImpact = () => {
+      const impact = this.#impact(context, patientId, body.packId)
+      if (impact.fingerprint !== body.fingerprint) throw new DiseasePackRuntimeError('PACK_BINDING_IMPACT_CHANGED', '计划影响已变化，请重新核对', 409)
+      return impact
+    }
+    return this.options.commands.execute({
+      context, input: { patientId, ...body }, operation: 'doctor.patient.disease-pack-binding.exit', idempotencyKey, idempotencyScope: 'workspace',
+      beforeReplay: () => this.#assertDoctor(context, true),
+      expectedVersions: {}, dataSchema: confirmPatientPackBindingResponseSchema.shape.data,
+      authorize: () => { this.#assertPatientResponsibility(context, patientId, 'write') },
+      beforeCommit: () => {
+        this.#assertPatientResponsibility(context, patientId, 'write')
+        checkedImpact()
+      },
+    }, () => {
+      const prior = this.#active(context, patientId, body.packId, body.expectedRevision)
+      const impact = checkedImpact()
+      const now = new Date(this.options.now(context)).toISOString()
+      const binding = patientPackEnrollmentSchema.parse({ ...prior, status: 'exited', revision: prior.revision + 1,
+        exitedByActorId: context.actorId, exitedAt: now, exitReason: body.reason, affectedPlans: impact.plans,
+        updatedAt: now, updatedByActorId: context.actorId })
+      this.options.repository.save(context, binding, prior.revision)
+      return { data: { binding }, effects: [{ kind: 'updated' as const, reference: `PatientPackBinding/${binding.bindingId}`, versionId: String(binding.revision) }] }
+    })
   }
 
   confirm(context: ActorContext, patientId: string, body: ConfirmPatientPackBindingBody, idempotencyKey: string) {
@@ -181,7 +263,6 @@ export class PatientPackBindingService {
     }, () => {
       const prior = this.options.repository.list(context, patientId).find(row => row.packId === body.packId)
       if ((prior?.revision ?? 0) !== body.expectedRevision) throw new DiseasePackRuntimeError('PACK_BINDING_REV_CONFLICT', '入组修订已变化，请重新读取', 409)
-      if (prior?.status === 'exited') throw new DiseasePackRuntimeError('PACK_BINDING_REENROLLMENT_NOT_ALLOWED', '本入口不支持重新入组', 409)
       const subject = body.responsibility
       const enabled = subject.kind === 'patient'
         ? patientOrganizationId !== undefined && this.options.organizationPacks(context, patientOrganizationId).some(entry => entry.pack.manifest.id === body.packId)
@@ -204,7 +285,7 @@ export class PatientPackBindingService {
         bindingId: prior?.bindingId ?? uuidv7(), bindingKind: 'enrollment', patientId, packId: body.packId,
         subjectKind: null, subjectId: null, packVersion: null, decisionChoices: {}, status: 'active', sourceKind: 'clinician-confirm',
         evidence: [...(prior?.evidence.filter(entry => entry.kind !== 'clinician-confirm') ?? []), { kind: 'clinician-confirm', responsibility: subject, practitionerRoleId: context.practitionerRoleId!, reason: body.reason, basis: body.evidence }],
-        revision: body.expectedRevision + 1, activatedAt: prior?.activatedAt ?? now, activatedByActorId: prior?.activatedByActorId ?? context.actorId,
+        revision: body.expectedRevision + 1, activatedAt: prior?.status === 'active' ? prior.activatedAt : now, activatedByActorId: prior?.status === 'active' ? prior.activatedByActorId : context.actorId,
         exitedAt: null, exitedByActorId: null, exitReason: null, createdByActorId: prior?.createdByActorId ?? context.actorId,
         updatedByActorId: context.actorId, createdAt: prior?.createdAt ?? now, updatedAt: now,
       })
@@ -213,8 +294,8 @@ export class PatientPackBindingService {
     })
   }
 
-  #assertResponsibility(context: ActorContext, patientId: string, body: Pick<ConfirmPatientPackBindingBody, 'responsibility'>): string | undefined {
-    this.#assertDoctor(context, true)
+  #assertResponsibility(context: ActorContext, patientId: string, body: Pick<ConfirmPatientPackBindingBody, 'responsibility'>, human = true): string | undefined {
+    this.#assertDoctor(context, human)
     const subject = body.responsibility
     const resolved = subject.kind === 'patient' ? subject.id
       : subject.kind === 'outpatient' ? this.options.outpatient()?.resolveOutpatientSubject(context, subject.id)?.patientId
