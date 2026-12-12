@@ -1,3 +1,4 @@
+import { DIAGNOSTICS_REQUEST_CANCELLED_HOOK } from '../ports.ts'
 import type { FhirResource } from '@clinmesh/contracts/fhir'
 import { signedDiagnosticReportStatusSchema, type SignedDiagnosticReportStatus } from '@clinmesh/contracts/his'
 import { v7 as uuidv7 } from 'uuid'
@@ -137,6 +138,18 @@ export class ClinicalRequestKernel {
         `Only the current signed ${policy.label} report can be acknowledged`,
       )
     }
+  }
+
+  supersededReportId(context: ActorContext, reportId: string) {
+    return this.#repository.findReportRevision(context, reportId)?.revision_of_diagnostic_report_id
+  }
+
+  isReportAcknowledged(context: ActorContext, reportId: string, version: number) {
+    return this.#repository.findReportAcknowledgement(context, reportId, version) !== undefined
+  }
+
+  pendingServiceRequestIds(context: ActorContext, caseId: string) {
+    return this.#repository.pendingServiceRequestIds(context, caseId)
   }
 
   /** 全部未取消申请的状态，与申请类型无关，供完诊门禁汇总。 */
@@ -288,6 +301,7 @@ export class ClinicalRequestKernel {
       cancelledAt: input.now,
     })
     if (!changed) throw this.#versionChanged(policy)
+    transaction.publishHook(DIAGNOSTICS_REQUEST_CANCELLED_HOOK, { context, serviceRequestId: request.service_request_id })
     return { serviceRequest: updatedServiceRequest, task: updatedTask, version, chargeEffects }
   }
 
@@ -544,7 +558,9 @@ export class ClinicalRequestKernel {
         `Only the current signed ${policy.label} report can be acknowledged`,
       )
     }
-    const existing = this.#repository.findReportAcknowledgement(context, input.diagnosticReportId)
+    const report = transaction.fhir.read(context, 'DiagnosticReport', input.diagnosticReportId)
+    const reportVersion = Number(report.meta!.versionId)
+    const existing = this.#repository.findReportAcknowledgement(context, input.diagnosticReportId, reportVersion)
     if (existing !== undefined) {
       if (existing.request_id !== request.request_id) {
         throw createDiagnosticsWorkflowError(
@@ -571,7 +587,6 @@ export class ClinicalRequestKernel {
       )
     }
     if (request.version !== input.expectedRequestVersion) throw this.#versionChanged(policy)
-    const report = transaction.fhir.read(context, 'DiagnosticReport', input.diagnosticReportId)
     if (!isSignedDiagnosticReportStatus(report.status)) {
       throw createDiagnosticsWorkflowError(
         this.#contextPort,
@@ -583,6 +598,7 @@ export class ClinicalRequestKernel {
     const acknowledgementId = uuidv7()
     const nextVersion = request.version + 1
     this.#repository.insertReportAcknowledgement(context, {
+      reportVersion,
       acknowledgementId,
       requestId: request.request_id,
       diagnosticReportId: input.diagnosticReportId,

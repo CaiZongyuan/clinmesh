@@ -141,6 +141,11 @@ export const clinicalRequestStatusSchema = z.enum([
 
 // ── In-Transaction Hooks ────────────────────────────────────────────────────
 
+export const DIAGNOSTICS_REQUEST_CANCELLED_HOOK = createInTransactionHookToken<{
+  context: ActorContext
+  serviceRequestId: string
+}>('diagnostics.request.cancelled', { publisherModuleId: 'diagnostics', description: '院内检查退单' })
+
 export interface DiagnosticsReportPublishedHookPayload {
   readonly kind: ClinicalRequestKind
   readonly context: ActorContext
@@ -536,6 +541,9 @@ export interface DiagnosticsPort {
   ensureBaselineServices?(): void
 
   // Shared clinical request kernel helpers
+  supersededReportId(context: ActorContext, reportId: string): string | undefined
+  isReportAcknowledged(context: ActorContext, reportId: string, version: number): boolean
+  pendingServiceRequestIds(context: ActorContext, caseId: string): string[]
   openRequestStatuses(context: ActorContext, caseId: string): ClinicalRequestStatus[]
   assertDoctorCaseAccessible(context: ActorContext, caseId: string): void
   registerOutpatientRequestContext(

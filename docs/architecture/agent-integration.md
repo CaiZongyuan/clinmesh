@@ -4,6 +4,10 @@
 
 <a id="7-agent-适配器与能力边界"></a>
 
+## 检查结果闭环查询
+
+`longitudinal-care` 启用时，门诊医生与随访护士可由人类或获授权智能体调用 `longitudinal.closure.list`（可选 `patientId`）和 `longitudinal.closure.read`（必填 `closureId`）。两者均为只读查询，受[当前岗位与闭环主体裁决](security-and-reliability.md#认证授权与审计)约束，未开放签批或放行权限。命令见[能力指南](../guides/agent-capabilities.md#检查结果闭环)。
+
 ## 内置临床助手运行时（`pi-durable`）
 
 ClinMesh 在 `apps/server` 内直接运行基于 `@earendil-works/pi-durable` 的持久化双智能体运行时（`clinician-assistant` 与 `patient-agent`），与 Web 医院工作台保持同源，不依赖外部宿主插件或 AG-UI Gateway。
