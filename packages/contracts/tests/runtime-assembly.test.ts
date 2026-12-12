@@ -271,6 +271,7 @@ describe('runtime-assembly contracts', () => {
       'billing',
       'outpatient',
       'inpatient',
+      'clinical-proposal',
       'case-simulation',
       'agent-runtime',
       'drg-cn',
@@ -292,6 +293,7 @@ describe('runtime-assembly contracts', () => {
       'clinical-evidence',
       'cds',
       'outpatient',
+      'clinical-proposal',
       'agent-runtime',
       'case-simulation',
     ])
@@ -307,6 +309,7 @@ describe('runtime-assembly contracts', () => {
       'clinical-evidence',
       'cds',
       'outpatient',
+      'clinical-proposal',
       'agent-runtime',
     ])
 

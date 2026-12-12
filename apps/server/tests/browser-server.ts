@@ -6,8 +6,8 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { serve } from '@hono/node-server'
 import { getPresetDefaultEnabledModuleIds, type ClinMeshModuleId } from '../src/kernel/index.ts'
-import { type CreateClinMeshRuntimeOptions } from '../src/runtime.ts'
-import { createTestClinMeshRuntime } from './fixtures/test-runtime.ts'
+import { createClinMeshServerRuntime, type ClinMeshServerRuntime, type CreateClinMeshRuntimeOptions } from '../src/runtime.ts'
+import { createTestClinMeshRuntime, FAST_TEST_PASSWORD_HASHER } from './fixtures/test-runtime.ts'
 
 export async function startBrowserServer(webRoot: string, options: Partial<Pick<CreateClinMeshRuntimeOptions,
   'activeReferenceReleaseId' | 'referenceDatabasePath' | 'guidelineDatabasePath' | 'guidelineLocalEvaluation' | 'syntheaProvider' | 'chatCompletionsProvider'
@@ -18,7 +18,7 @@ export async function startBrowserServer(webRoot: string, options: Partial<Pick<
   readonly extraEnabledModules?: readonly ClinMeshModuleId[] | undefined
 } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'clinmesh-e2e-server-'))
-  let runtime: Awaited<ReturnType<typeof createTestClinMeshRuntime>> | undefined
+  let runtime: Awaited<ReturnType<typeof createTestClinMeshRuntime>> | ClinMeshServerRuntime | undefined
   const server = serve({
     hostname: '127.0.0.1',
     port: 0,
@@ -79,7 +79,16 @@ export async function startBrowserServer(webRoot: string, options: Partial<Pick<
     runtime = await createTestClinMeshRuntime(runtimeOptions)
     if (runtime.identity) runtime.voice?.attachSttWebSocket?.(server as HttpServer, runtime.identity)
     return { origin, password, close,
-      get runtime() { if (runtime === undefined) throw new Error('Browser server is restarting'); return runtime },
+      get runtime() {
+        if (runtime === undefined || !('workflow' in runtime)) throw new Error('Full browser runtime is not active')
+        return runtime
+      },
+      async restartFromProfile() {
+        await runtime?.close()
+        runtime = undefined
+        runtime = await createClinMeshServerRuntime({ ...runtimeOptions, passwordHasher: FAST_TEST_PASSWORD_HASHER })
+        return runtime
+      },
       async restart(options: Pick<CreateClinMeshRuntimeOptions, 'drgRulesDirectory'>) {
         await runtime?.close()
         runtime = undefined

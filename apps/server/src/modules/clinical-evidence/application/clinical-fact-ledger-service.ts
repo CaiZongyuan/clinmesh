@@ -814,20 +814,38 @@ export class ClinicalFactLedgerService {
     }
   }
 
+  canMemoizePreviewReads(): boolean {
+    return this.#externalEvidenceSource.provider === 'internal'
+  }
+
   buildInternalLedger(
     context: ActorContext,
     subject: { kind: ClinicalFactSubjectKind; id: string; patientId: string },
     options?: ClinicalFactLedgerQueryOptions & { asOf: string },
   ): ClinicalFactLedger {
     const asOf = options?.asOf ?? new Date().toISOString()
+    if (!this.canMemoizePreviewReads()) {
+      return this.#buildInternalLedger(context, subject, { ...options, asOf })
+    }
+    return this.#commands.memoizePreviewRead(this, JSON.stringify(['ledger', context, subject, options, asOf]),
+      () => this.#buildInternalLedger(context, subject, { ...options, asOf }))
+  }
+
+  #buildInternalLedger(
+    context: ActorContext,
+    subject: { kind: ClinicalFactSubjectKind; id: string; patientId: string },
+    options: ClinicalFactLedgerQueryOptions & { asOf: string },
+  ): ClinicalFactLedger {
+    const asOf = options.asOf
     const patientResource = this.#safeReadPatient(context, subject.patientId)
     const rawGender = typeof patientResource?.['gender'] === 'string' ? patientResource['gender'] : undefined
     const parsedGender = patientSexSchema.safeParse(rawGender)
     const patientSex = parsedGender.success ? parsedGender.data : null
 
     const externalEvidence = this.#queryExternalEvidenceForSubject(context, subject, asOf)
-    const localCandidates = this.#loadLocalFhirCandidates(context, subject.patientId, asOf, externalEvidence)
-    const orderedCandidates = this.#loadOrderedWorkupAndProcedureCandidates(context, subject.patientId, asOf)
+    const serviceRequests = this.#searchAllFhirIdsForPatient(context, 'ServiceRequest', subject.patientId)
+    const localCandidates = this.#loadLocalFhirCandidates(context, subject.patientId, serviceRequests, asOf, externalEvidence)
+    const orderedCandidates = this.#loadOrderedWorkupAndProcedureCandidates(context, subject.patientId, asOf, serviceRequests)
     const encounterContextCandidates = this.#loadDischargeAndEncounterContextCandidates(context, subject, asOf)
     const visibleCandidates = this.#transcribeVisibleHistoryRecords(externalEvidence)
     const bedsideCandidates = this.#loadBedsideQuestionnaireCandidates(context, subject.patientId)
@@ -1063,6 +1081,17 @@ export class ClinicalFactLedgerService {
     resourceType: Parameters<FhirRepository['search']>[1],
     patientId: string,
   ): Record<string, unknown>[] {
+    const read = () => this.#readPatientHistory(context, resourceType, patientId)
+    return this.canMemoizePreviewReads() && this.#readPort !== undefined
+      ? this.#commands.memoizePreviewFhirHistory(context, patientId, resourceType, read)
+      : read()
+  }
+
+  #readPatientHistory(
+    context: RepositoryContext,
+    resourceType: Parameters<FhirRepository['search']>[1],
+    patientId: string,
+  ): Record<string, unknown>[] {
     const patientRef = `Patient/${patientId}`
     const historyRows = this.#readPort !== undefined
       ? this.#readPort.listActivePatientFhirHistoryRows(context, resourceType, patientId)
@@ -1099,6 +1128,7 @@ export class ClinicalFactLedgerService {
   #loadLocalFhirCandidates(
     context: RepositoryContext,
     patientId: string,
+    serviceRequests: readonly { id: string; resource: Record<string, unknown> }[],
     asOf?: string,
     prefetchedExternalEvidence?: ExternalEvidenceQueryResult,
   ): TranscribedClinicalFactCandidate[] {
@@ -1127,7 +1157,6 @@ export class ClinicalFactLedgerService {
     const medicationAdmins = this.#loadFhirHistoryForPatient(context, 'MedicationAdministration', patientId)
     const medicationDispenses = this.#loadFhirHistoryForPatient(context, 'MedicationDispense', patientId)
     const procedures = this.#loadFhirHistoryForPatient(context, 'Procedure', patientId) as unknown as FhirProcedureLike[]
-    const serviceRequests = this.#searchAllFhirIdsForPatient(context, 'ServiceRequest', patientId)
 
     const orderedAtByObservationId: Record<string, string> = {}
     const orderedAtByReportId: Record<string, string> = {}
@@ -1248,14 +1277,10 @@ export class ClinicalFactLedgerService {
         }
       }
     }
-    for (const specimenId of specimenIds) {
-      try {
-        const specimen = this.#fhir.read(context, 'Specimen', specimenId) as { type?: { text?: string; coding?: Array<{ display?: string }> } }
-        const label = specimen.type?.text ?? specimen.type?.coding?.[0]?.display
-        if (label) specimenLabelById[specimenId] = label
-      } catch {
-        /* ignore missing Specimen reference */
-      }
+    for (const [specimenId, resource] of this.#fhir.readSpecimensForLabels(context, [...specimenIds])) {
+      const specimen = resource as { type?: { text?: string; coding?: Array<{ display?: string }> } }
+      const label = specimen.type?.text ?? specimen.type?.coding?.[0]?.display
+      if (label) specimenLabelById[specimenId] = label
     }
 
     const ecgRows = diagnosticReports.length === 0 ? [] : this.#readPort?.listPatientEcgExaminationReports?.(context, patientId) ?? []
@@ -1299,13 +1324,25 @@ export class ClinicalFactLedgerService {
   /** R5 orders reference Medication/<catalogItemId>; record the catalog drug concept, else the Medication resource code. */
   #resolveMedicationConcepts(context: RepositoryContext, resources: readonly Record<string, unknown>[]): FhirMedicationLike[] {
     const medications = resources.map(resource => ledgerMedicationSchema.parse(resource))
-    let catalogConcepts: Map<string, FhirCodeableConceptLike> | undefined
+    const ids = new Set<string>()
+    for (const medication of medications) {
+      const reference = medication.medication?.reference?.reference
+      if (medication.medication?.concept === undefined && reference?.startsWith('Medication/')) {
+        ids.add(reference.slice('Medication/'.length))
+      }
+    }
+    if (ids.size === 0) return medications
+    const concepts = this.#medicationCatalogConcepts(context)
+    const missing = [...ids].filter(id => !concepts.has(id))
+    for (const [id, resource] of this.#fhir.readBatch(context, 'Medication', missing)) {
+      const code = medicationResourceCodeSchema.parse(resource).code
+      if (code !== undefined) concepts.set(id, code)
+    }
     return medications.map((medication) => {
       const reference = medication.medication?.reference?.reference
       if (medication.medication?.concept !== undefined || !reference?.startsWith('Medication/')) return medication
       const medicationId = reference.slice('Medication/'.length)
-      catalogConcepts ??= this.#medicationCatalogConcepts(context)
-      const concept = catalogConcepts.get(medicationId) ?? this.#medicationResourceCode(context, medicationId)
+      const concept = concepts.get(medicationId)
       return concept === undefined ? medication : { ...medication, medication: { ...medication.medication, concept } }
     })
   }
@@ -1322,11 +1359,6 @@ export class ClinicalFactLedgerService {
       })
     }
     return concepts
-  }
-
-  #medicationResourceCode(context: RepositoryContext, medicationId: string): FhirCodeableConceptLike | undefined {
-    if (!this.#fhir.exists(context, 'Medication', medicationId)) return undefined
-    return medicationResourceCodeSchema.parse(this.#fhir.read(context, 'Medication', medicationId)).code
   }
 
   #listAllIngestedObservationVersionKeys(context: RepositoryContext, patientId: string): Set<string> {
@@ -1509,10 +1541,10 @@ export class ClinicalFactLedgerService {
     context: RepositoryContext,
     patientId: string,
     asOf: string,
+    srList: readonly { id: string; resource: Record<string, unknown> }[],
   ): TranscribedClinicalFactCandidate[] {
     const candidates: TranscribedClinicalFactCandidate[] = []
     const emittedRequestKeys = new Set<string>()
-    const srList = this.#searchAllFhirIdsForPatient(context, 'ServiceRequest', patientId)
     const closedServiceRequestIds = new Set(
       this.#readPort?.listClosedLabServiceRequestIds(context, patientId, asOf) ?? [],
     )

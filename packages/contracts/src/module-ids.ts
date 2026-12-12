@@ -66,6 +66,7 @@ const FULL_HOSPITAL_PRESET_DEFAULT_MODULES: readonly ContractModuleId[] = Object
   'drg-cn',
   'outpatient',
   'inpatient',
+  'clinical-proposal',
   'case-simulation',
   'agent-runtime',
   'voice',
@@ -80,6 +81,7 @@ const SPECIALIST_LITE_PRESET_DEFAULT_MODULES: readonly ContractModuleId[] = Obje
   'clinical-evidence',
   'cds',
   'outpatient',
+  'clinical-proposal',
   'agent-runtime',
   'case-simulation',
 ])
@@ -91,6 +93,7 @@ const LIVE_PILOT_P01_DEFAULT_MODULES: readonly ContractModuleId[] = Object.freez
   'clinical-evidence',
   'cds',
   'outpatient',
+  'clinical-proposal',
   'agent-runtime',
 ])
 
