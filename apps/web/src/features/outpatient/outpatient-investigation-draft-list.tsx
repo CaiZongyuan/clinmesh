@@ -103,7 +103,7 @@ export function OutpatientInvestigationDraftList({
         <div className="flex flex-wrap items-center gap-2">
           {headerActions}
           {!readOnly && adoptedRows.length > 0 && onDiscardAllAdopted !== undefined ? (
-            <Button
+            <Button data-agent-responsibility=""
               disabled={pending}
               onClick={onDiscardAllAdopted}
               size="sm"

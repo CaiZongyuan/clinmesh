@@ -9,6 +9,7 @@ import {
   fauxAssistantMessage,
   fauxText,
   fauxThinking,
+  fauxToolCall,
   type AssistantMessage,
 } from '@earendil-works/pi-ai'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
@@ -155,6 +156,43 @@ function assertZeroSecretInDatabase(
 }
 
 describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent isolation', () => {
+  it.each([false, true])('W3-12 非临床偏好审批跨进程恢复后仍需人工决定（批准=%s）', async approved => {
+    let step = 0
+    const responder: CustomMockResponder = () => ++step === 1
+      ? fauxAssistantMessage([fauxToolCall('propose_clinician_preference', { preference: '使用 SOAP 格式整理' })], { stopReason: 'toolUse' })
+      : fauxAssistantMessage([fauxText('已处理偏好。')])
+    const first = await createTestRuntime({ mockResponder: responder, mockTokensPerSecond: 10000 })
+    const cookie = await signIn(first.runtime, 'doctor@demo.clinmesh.local')
+    const created = agentSessionDetailSchema.parse(await (await first.runtime.app.request('/api/agents/sessions', {
+      method: 'POST', headers: { cookie, origin, 'content-type': 'application/json' }, body: '{}',
+    })).json())
+    const sessionId = created.session.sessionId
+    await first.runtime.app.request(`/api/agents/sessions/${sessionId}/messages`, {
+      method: 'POST', headers: { cookie, origin, 'content-type': 'application/json', [LLM_RUNTIME_HEADERS.mode]: 'mock' }, body: JSON.stringify({ content: '记住工作偏好' }),
+    })
+    let approvalId: string | undefined
+    const deadline = Date.now() + 5000
+    while (Date.now() < deadline && approvalId === undefined) {
+      const detail = agentSessionDetailSchema.parse(await (await first.runtime.app.request(`/api/agents/sessions/${sessionId}`, { headers: { cookie } })).json())
+      approvalId = detail.pendingApprovals?.[0]?.approvalId
+      if (approvalId === undefined) await new Promise(resolve => setTimeout(resolve, 25))
+    }
+    expect(approvalId).toBeDefined()
+    runtimes.splice(runtimes.indexOf(first.runtime), 1)
+    await first.runtime.close()
+    const second = await createTestRuntime({ databasePath: first.dbPath, mockResponder: responder, mockTokensPerSecond: 10000 })
+    const restored = agentSessionDetailSchema.parse(await (await second.runtime.app.request(`/api/agents/sessions/${sessionId}`, { headers: { cookie } })).json())
+    expect(restored.pendingApprovals?.map(item => item.approvalId)).toEqual([approvalId])
+    const decision = await second.runtime.app.request(`/api/agents/sessions/${sessionId}/approvals/${approvalId}`, {
+      method: 'POST', headers: { cookie, origin, 'content-type': 'application/json', [LLM_RUNTIME_HEADERS.mode]: 'mock' }, body: JSON.stringify({ approved }),
+    })
+    expect(decision.status).toBe(200)
+    const settled = await waitForSessionIdle(second.runtime, cookie, sessionId)
+    expect(settled.pendingApprovals).toEqual([])
+    const memories = listClinicianMemoryResponseSchema.parse(await (await second.runtime.app.request('/api/agents/memory', { headers: { cookie } })).json())
+    expect(memories.items.map(item => item.status)).toEqual(approved ? ['approved'] : [])
+  })
+
   it('mounts pi_* tables cleanly inside the workspace SQLite database and enforces explicit unconfigured errors', async () => {
     const { runtime } = await createTestRuntime({ withPersonaProvider: true })
     const tables = (runtime.database.driver.prepare(
@@ -2161,7 +2199,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
     expect(registry.hasEphemeralBinding(sessionKey)).toBe(false)
     registry.close()
 
-    // 2. End-to-end session delete and service close clean up #hisAuthByConversation & provider bindings
+    // 2. End-to-end session delete and service close clean up #sessionScopeByConversation & provider bindings
     const { runtime } = await createTestRuntime()
     const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
     const mockHeaders = {
@@ -2187,17 +2225,17 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
     })
     expect(sendRes.status).toBe(202)
     await waitForSessionIdle(runtime, doctorCookie, sessionId)
-    expect(runtime.agentSessions!.activeHisAuthCount).toBe(1)
+    expect(runtime.agentSessions!.activeSessionScopeCount).toBe(1)
 
     const delRes = await runtime.app.request(`/api/agents/sessions/${sessionId}`, {
       method: 'DELETE',
       headers: { cookie: doctorCookie, origin },
     })
     expect(delRes.status).toBe(200)
-    expect(runtime.agentSessions!.activeHisAuthCount).toBe(0)
+    expect(runtime.agentSessions!.activeSessionScopeCount).toBe(0)
     expect(runtime.agentSessions!.providers.activeEphemeralBindingCount).toBe(0)
 
-    // 3. HIS auth TTL expiration cleans up stale #hisAuthByConversation entries automatically
+    // 3. HIS auth TTL expiration cleans up stale #sessionScopeByConversation entries automatically
     const ttlDir = await mkdtemp(join(tmpdir(), 'clinmesh-his-auth-ttl-'))
     directories.push(ttlDir)
     const ttlDb = openClinMeshDatabase({ databasePath: join(ttlDir, 'ttl.sqlite'), busyTimeoutMs: 5_000 })
@@ -2205,7 +2243,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
     const ttlSessions = await AgentSessionService.open({
       database: ttlDb,
       providers: ttlProviders,
-      hisAuthTtlMs: 150,
+      sessionScopeTtlMs: 150,
     })
     try {
       const actor = {
@@ -2224,9 +2262,9 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
         [LLM_RUNTIME_HEADERS.modelId]: 'mock-clinmesh-v1',
       })
       await ttlSessions.sendClinicianMessage(actor, createdTtl.session.sessionId, { content: '测试过期清理' }, headers)
-      expect(ttlSessions.activeHisAuthCount).toBe(1)
+      expect(ttlSessions.activeSessionScopeCount).toBe(1)
       await new Promise(resolve => setTimeout(resolve, 220))
-      expect(ttlSessions.activeHisAuthCount).toBe(0)
+      expect(ttlSessions.activeSessionScopeCount).toBe(0)
     } finally {
       await ttlSessions.close()
       ttlDb.close()
@@ -2520,7 +2558,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
     expect(registry.peekActiveTurnConfig(provSess)?.modelId).toBe('model-turn-2')
     registry.releaseTurn(provSess, tok2)
 
-    // 2. stopClinicianSession wipes activeHisAuthCount and ephemeral provider bindings immediately
+    // 2. stopClinicianSession wipes activeSessionScopeCount and ephemeral provider bindings immediately
     let releaseSlowTurn!: () => void
     const slowTurnGate = new Promise<void>(resolve => { releaseSlowTurn = resolve })
     const { runtime } = await createTestRuntime({
@@ -2561,7 +2599,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
         body: JSON.stringify({ content: '运行一个需要中止的回合' }),
       })
       expect(sendRes.status).toBe(202)
-      expect(runtime.agentSessions.activeHisAuthCount).toBe(1)
+      expect(runtime.agentSessions.activeSessionScopeCount).toBe(1)
       expect(runtime.agentSessions.activeActorRolesCount).toBe(1)
 
       const stopRes = await runtime.app.request(`/api/agents/sessions/${created.session.sessionId}/stop`, {
@@ -2569,7 +2607,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
         headers: { cookie: doctorCookie, origin },
       })
       expect(stopRes.status).toBe(200)
-      expect(runtime.agentSessions.activeHisAuthCount).toBe(0)
+      expect(runtime.agentSessions.activeSessionScopeCount).toBe(0)
       expect(runtime.agentSessions.activeActorRolesCount).toBe(0)
 
       // Verify the provider session has ZERO residual ephemeral bindings
@@ -2607,7 +2645,7 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
       expect(runtime.agentSessions.activeActorRolesCount).toBe(1)
       releaseSlowTurn()
       await runtime.agentSessions.close()
-      expect(runtime.agentSessions.activeHisAuthCount).toBe(0)
+      expect(runtime.agentSessions.activeSessionScopeCount).toBe(0)
       expect(runtime.agentSessions.activeActorRolesCount).toBe(0)
     } finally {
       releaseSlowTurn()
@@ -3166,16 +3204,17 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
         approvalId: 'appr-lazy-1',
         taskId: 77,
         callId: 'call-lazy-1',
-        operationId: 'doctor.prescription.create',
-        toolName: 'doctor_create_prescription',
-        title: '开立处方',
-        summary: '阿司匹林 100mg qd',
-        risk: 'high-risk-write',
+        operationId: 'assistant.preference.confirm',
+        toolName: 'propose_clinician_preference',
+        title: '确认工作偏好',
+        summary: '病历采用 SOAP 格式',
+        risk: 'write',
         details: [],
         argumentsPreview: '{}',
         createdAt: nowIso,
         expiresAt: expiresIso,
       }]
+      approvals.items.push({ ...approvals.items[0]!, approvalId: 'legacy-clinical-779', operationId: 'encounter.clinical-document.sign', toolName: 'encounter_clinical_document_sign' })
       const bridge = await tx.doc(ClinMeshUiBridgeDoc, convId)
       bridge.requests = [{
         requestId: 'uibridge-lazy-1',
@@ -3201,6 +3240,11 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
       expect(patchEvent.pendingUiRequests).toHaveLength(1)
       expect(patchEvent.pendingUiRequests?.[0]?.requestId).toBe('uibridge-lazy-1')
     }
+    const legacyDecision = await runtime.app.request(`/api/agents/sessions/${created.session.sessionId}/approvals/legacy-clinical-779`, {
+      method: 'POST', headers: { cookie: doctorCookie, origin, 'content-type': 'application/json' }, body: JSON.stringify({ approved: true }),
+    })
+    expect(legacyDecision.status).toBe(404)
+    expect(await legacyDecision.json()).toMatchObject({ error: { code: 'AGENT_APPROVAL_NOT_FOUND' } })
   })
 
   it('unmounts dev-reflection routes and tools completely in NODE_ENV=production while keeping session lifecycle healthy (#743)', async () => {

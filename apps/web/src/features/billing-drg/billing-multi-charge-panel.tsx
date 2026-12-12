@@ -183,7 +183,7 @@ function BillingMultiChargeDraftPanel({ bill, session, locale, blocked, onRefres
           </AlertDescription></Alert>}
         {state.failure !== null ? <Alert variant="destructive"><AlertTitle>{zh ? '草稿存储不可用' : 'Draft storage unavailable'}</AlertTitle><AlertDescription>
           <p>{state.failure === 'read' ? zh ? '草稿读取失败，原记录保留。请重试读取，或明确丢弃后重新填写。' : 'Draft reading failed. Retry reading the retained record or explicitly discard it before editing.' : zh ? '草稿保存失败，当前输入保留。请重试保存，或明确丢弃草稿。' : 'Draft saving failed. Retry saving the retained input or explicitly discard it.'}</p>
-          <Button disabled={draftLocked} onClick={retryDraft} variant="outline">{state.failure === 'read' ? zh ? '重试读取草稿' : 'Retry reading draft' : zh ? '重试保存草稿' : 'Retry saving draft'}</Button>
+          <Button data-agent-responsibility="" disabled={draftLocked} onClick={retryDraft} variant="outline">{state.failure === 'read' ? zh ? '重试读取草稿' : 'Retry reading draft' : zh ? '重试保存草稿' : 'Retry saving draft'}</Button>
         </AlertDescription></Alert> : null}
         <FieldGroup className="flex flex-col gap-3 sm:flex-row sm:items-end">
           <Field className="flex-1"><FieldLabel htmlFor={`${fieldsId}-filter`}>{zh ? '筛选费用' : 'Filter charges'}</FieldLabel>
@@ -241,7 +241,7 @@ function BillingMultiChargeDraftPanel({ bill, session, locale, blocked, onRefres
         {discarding ? <Alert><AlertTitle>{zh ? '丢弃完整私稿？' : 'Discard this draft?'}</AlertTitle><AlertDescription>
           <p>{zh ? '将移除本次选择、支付方式、处理结果和筛选，不影响原资金尝试。' : 'Remove this selection, tenders, simulator and filters.'}</p>
           <div className="flex flex-wrap gap-2"><Button variant="outline" onClick={() => setDiscarding(false)}>{messages.cancel}</Button>
-            <Button disabled={draftLocked} onClick={() => { if (draftLocked) return; revision.current += 1; setFrozen(undefined); preview.reset(); try { storage.discard(); setState({ draft: emptyMultiChargeDraft(), failure: null }); setDiscarding(false) } catch { setState(current => ({ ...current, failure: current.failure ?? 'save' })) } }}>{zh ? '确认丢弃草稿' : 'Confirm discard draft'}</Button></div>
+            <Button data-agent-responsibility="" disabled={draftLocked} onClick={() => { if (draftLocked) return; revision.current += 1; setFrozen(undefined); preview.reset(); try { storage.discard(); setState({ draft: emptyMultiChargeDraft(), failure: null }); setDiscarding(false) } catch { setState(current => ({ ...current, failure: current.failure ?? 'save' })) } }}>{zh ? '确认丢弃草稿' : 'Confirm discard draft'}</Button></div>
         </AlertDescription></Alert> : null}
       </div>
       <DialogFooter>

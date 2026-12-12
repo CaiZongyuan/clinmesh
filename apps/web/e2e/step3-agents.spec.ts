@@ -6,7 +6,7 @@ import { persona, startConsultationCase, StubSyntheaProvider } from '../../serve
 import { expect, test } from './fixtures.ts'
 import { openFloatingConsultation } from './workspace-tabs.fixture.ts'
 
-test('covers Models settings BYOK/Mock/Local CLI providers, inline Model & Thinking pickers, Claude-style Clinician Assistant, Context Inspector, Patient Agent on pi-durable, draft preservation, and responsive layout', async ({ page, webRoot }) => {
+test('covers Models settings BYOK/Mock/Local CLI providers, 临床右栏瘦身、只读辅助与人工提交边界、 Patient Agent on pi-durable, draft preservation, and responsive layout', async ({ page, webRoot }) => {
   const fakeHome = await mkdtemp(join(tmpdir(), 'clinmesh-e2e-cli-home-'))
   const localSentinel = 'sk-e2e-local-cli-secret-never-visible-44444'
   await mkdir(join(fakeHome, '.pi', 'agent'), { recursive: true })
@@ -137,22 +137,11 @@ test('covers Models settings BYOK/Mock/Local CLI providers, inline Model & Think
     await page.getByRole('button', { name: '展开临床助手', exact: true }).click()
     await expect(sidebar).toBeVisible()
 
-    // Inline Model Picker as authenticated doctor shows discovered host CLI providers alongside Mock & Thinking level controls
-    await sidebar.getByTestId('assistant-model-picker-trigger').click()
-    const modelPopover = page.getByTestId('assistant-model-picker-popover')
-    await expect(modelPopover).toBeVisible()
-    await expect(modelPopover.getByTestId('assistant-model-option-pi:e2e-pi-deepseek-r1')).toBeVisible()
-    await expect(modelPopover.getByTestId('assistant-model-option-codex:e2e-codex-gpt-5.4')).toBeVisible()
-    await modelPopover.getByTestId('assistant-model-option-mock').click()
-    await expect(sidebar.getByTestId('assistant-model-picker-trigger')).toContainText('Mock')
-
-    // Inline click-to-switch Thinking Effort
-    await sidebar.getByTestId('assistant-thinking-picker-trigger').click()
-    const thinkingPopover = page.getByTestId('assistant-thinking-picker-popover')
-    await expect(thinkingPopover).toBeVisible()
-    await thinkingPopover.getByTestId('assistant-thinking-level-high').click()
-    await page.keyboard.press('Escape')
-    await expect(sidebar.getByTestId('assistant-thinking-picker-trigger')).toContainText('高')
+    await expect(sidebar.getByTestId('assistant-model-picker-trigger')).toHaveCount(0)
+    await expect(sidebar.getByTestId('assistant-thinking-picker-trigger')).toHaveCount(0)
+    await expect(sidebar.getByTestId('context-occupancy-ring')).toHaveCount(0)
+    await expect(sidebar.getByTestId('assistant-capabilities-trigger')).toHaveCount(0)
+    await expect(sidebar.getByRole('button', { name: '更多助手操作' })).toBeVisible()
 
     await sidebar.getByLabel('向临床助手提问').fill('请帮我整理当前病例摘要')
     await sidebar.getByRole('button', { name: '发送临床助手消息', exact: true }).click()
@@ -166,32 +155,10 @@ test('covers Models settings BYOK/Mock/Local CLI providers, inline Model & Think
     await sidebar.getByTestId('assistant-tool-toggle').first().click()
     await expect(sidebar.locator('code').filter({ hasText: /患者：.*张琴/ }).first()).toBeVisible()
 
-    // Open Context Inspector via ContextOccupancyRing -> verify side-by-side overlay, breakdown, timeline, and browser
-    await sidebar.getByTestId('context-occupancy-ring').click()
-    const inspector = page.getByTestId('context-inspector-overlay')
-    await expect(inspector).toBeVisible()
-    await expect(sidebar).toBeVisible()
-    await expect(inspector.getByTestId('context-composition-bar')).toBeVisible()
-    await expect(inspector.getByTestId('context-call-timeline')).toBeVisible()
-    await expect(inspector.getByTestId('context-browser')).toBeVisible()
-    await expect(inspector.getByText('system-instructions')).toBeVisible({ timeout: 5_000 })
-    await expect(inspector.getByText('clinical-scope')).toBeVisible()
-    await expect(inspector.getByText('read_visible_case_summary').first()).toBeVisible()
-
-    // Toggle Delta timeline mode, verify Auto-Compact switch is ON by default, & dismiss via Escape
-    await expect(inspector.getByTestId('context-auto-compact-switch')).toHaveAttribute('aria-checked', 'true')
-    await inspector.getByTestId('context-timeline-mode-delta').click()
-    await expect(inspector.getByTestId('context-call-timeline')).toHaveAttribute('data-timeline-mode', 'delta')
-    await page.keyboard.press('Escape')
-    await expect(inspector).toHaveCount(0)
-
-    // Verify /context slash command opens Context Inspector without sending a chat message
-    await sidebar.getByLabel('向临床助手提问').fill('/context')
-    await expect(sidebar.getByTestId('assistant-slash-hint')).toBeVisible()
-    await sidebar.getByLabel('向临床助手提问').press('Enter')
-    await expect(inspector).toBeVisible()
-    await inspector.getByTestId('context-inspector-close').click()
-    await expect(inspector).toHaveCount(0)
+    await expect(page.getByTestId('context-inspector-overlay')).toHaveCount(0)
+    await expect(sidebar.getByTestId('assistant-turn-telemetry')).toHaveCount(0)
+    await expect(sidebar.getByTestId('assistant-dev-reflection-card')).toHaveCount(0)
+    await expect(sidebar.getByTestId('assistant-approval-card')).toHaveCount(0)
 
     // Verify P0/P1/P2 E2E workflows: @ clinical entity mention, Side Chat (/side), Preferences/Memory, /compact, History Search & Export
     await sidebar.getByTestId('assistant-mention-trigger').click()
@@ -201,52 +168,20 @@ test('covers Models settings BYOK/Mock/Local CLI providers, inline Model & Think
     await expect(sidebar.getByTestId('assistant-entity-chip-vitals')).toBeVisible()
     await sidebar.getByLabel('向临床助手提问').fill('请结合体征补充检验建议')
     await sidebar.getByRole('button', { name: '发送临床助手消息', exact: true }).click()
-    await expect(sidebar.getByTestId('assistant-turn-nav-trigger')).toBeVisible({ timeout: 10_000 })
+    await expect(sidebar.getByTestId('assistant-turn-nav-trigger')).toHaveCount(0)
 
-    // Open ephemeral Side Chat (/side), ask question, verify main thread stays clean, and insert into composer
-    const userTurnCountBeforeSide = await sidebar.getByTestId('assistant-user-turn').count()
-    await sidebar.getByLabel('向临床助手提问').fill('/side')
-    await sidebar.getByLabel('向临床助手提问').press('Enter')
-    const sidePanel = page.getByTestId('assistant-side-chat-panel')
-    await expect(sidePanel).toBeVisible()
-    await sidePanel.getByTestId('assistant-side-chat-input').fill('核对常规退热剂量')
-    await sidePanel.getByTestId('assistant-side-chat-send').click()
-    await expect(sidePanel.getByTestId('assistant-side-chat-insert')).toBeVisible({ timeout: 10_000 })
-    await expect(sidePanel.getByText('侧边追问解答（Mock 模式）')).toBeVisible()
-    await expect(sidebar.getByTestId('assistant-user-turn')).toHaveCount(userTurnCountBeforeSide)
-    await sidePanel.getByTestId('assistant-side-chat-insert').click()
-    await expect(sidePanel).toHaveCount(0)
-    await sidebar.getByLabel('向临床助手提问').fill('')
-
-    // Open Preferences popover: verify Auto-Compact default ON, apply SOAP instruction preset, and save clinician memory
-    await sidebar.getByTestId('assistant-preferences-trigger').click()
-    const prefPopover = page.getByTestId('assistant-preferences-popover')
-    await expect(prefPopover).toBeVisible()
-    await expect(prefPopover.getByTestId('assistant-pref-autocompact-switch')).toHaveAttribute('aria-checked', 'true')
-    await prefPopover.getByRole('button', { name: '应用模板：SOAP 病历格式' }).click()
-    await prefPopover.getByTestId('assistant-instructions-save').click()
-    await prefPopover.getByTestId('memory-add-input').fill('优先标出药物过敏禁忌')
-    await prefPopover.getByTestId('memory-add-submit').click()
-    await expect(prefPopover.getByTestId('memory-approved-item').filter({ hasText: '优先标出药物过敏禁忌' })).toBeVisible()
-    await page.keyboard.press('Escape')
-
-    // Trigger manual /compact and verify compacted context boundary divider appears
-    await sidebar.getByLabel('向临床助手提问').fill('/compact')
-    await sidebar.getByLabel('向临床助手提问').press('Enter')
-    await expect(sidebar.getByTestId('assistant-compaction-divider')).toBeVisible({ timeout: 10_000 })
+    await expect(sidebar.getByTestId('assistant-side-reply')).toHaveCount(0)
+    await expect(sidebar.getByTestId('assistant-preferences-trigger')).toHaveCount(0)
 
     // Verify Edit & Branch and New Conversation defer session creation until actual send (zero ghost sessions)
     await sidebar.getByTestId('assistant-history-trigger').click()
     const historyCountBeforeCancel = await page.getByTestId('assistant-history-item').count()
     await page.keyboard.press('Escape')
 
-    await sidebar.getByTestId('assistant-edit-branch-btn').first().click()
-    await expect(sidebar.getByTestId('assistant-inline-editor')).toBeVisible()
-    await sidebar.getByTestId('assistant-inline-editor-cancel').click()
-    await expect(sidebar.getByTestId('assistant-inline-editor')).toHaveCount(0)
+    await expect(sidebar.getByTestId('assistant-edit-branch-btn')).toHaveCount(0)
 
     await sidebar.getByRole('button', { name: '新建助手会话', exact: true }).click()
-    await expect(sidebar.getByText('临床助手已就绪')).toBeVisible()
+    await expect(sidebar.getByRole('heading', { name: '临床助手', exact: true })).toBeVisible()
     await sidebar.getByTestId('assistant-history-trigger').click()
     await expect(page.getByTestId('assistant-history-item')).toHaveCount(historyCountBeforeCancel)
     await page.getByTestId('assistant-history-item').first().getByRole('button', { name: /切换到会话/ }).click()
@@ -271,21 +206,12 @@ test('covers Models settings BYOK/Mock/Local CLI providers, inline Model & Think
     await expect(sidebar.getByRole('button', { name: '重试最新问题', exact: true })).toBeVisible({ timeout: 10_000 })
     await expect(sidebar.getByTestId('assistant-reply-turn').last()).toBeVisible({ timeout: 10_000 })
 
-    // Fork session and verify title + branch badge
-    await sidebar.getByRole('button', { name: '从当前会话创建分支', exact: true }).click()
-    await expect(sidebar.getByTestId('assistant-session-title')).toContainText('张琴门诊病例梳理 (分支)')
-
-    // Toggle wide reading mode and verify zero horizontal page overflow
-    await sidebar.getByRole('button', { name: '宽屏阅读模式', exact: true }).click()
-    await expect(sidebar).toHaveAttribute('data-wide', 'true')
-    const overflowWide = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
-    expect(overflowWide).toBeLessThanOrEqual(1)
-    await sidebar.getByRole('button', { name: '恢复标准宽度', exact: true }).click()
+    await expect(sidebar.getByRole('button', { name: '从当前会话创建分支', exact: true })).toHaveCount(0)
+    await expect(sidebar.getByRole('button', { name: '宽屏阅读模式', exact: true })).toHaveCount(0)
 
     // Reload browser page and verify pi-durable SQLite session history, Compaction divider & Context Ring restore seamlessly
     await page.reload({ waitUntil: 'domcontentloaded' })
     await page.getByRole('button', { name: '展开临床助手', exact: true }).click()
-    await expect(sidebar.getByTestId('assistant-compaction-divider')).toBeVisible({ timeout: 10_000 })
     await expect(sidebar.getByText('当前病例摘要（Mock 模式）').first()).toBeVisible({ timeout: 10_000 })
 
     // Verify administrator DOES see host local CLI providers in both /settings/models and inline /chat Model Picker (still zero secret leakage)

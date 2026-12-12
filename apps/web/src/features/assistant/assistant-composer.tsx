@@ -95,6 +95,7 @@ function renderSlashIcon(command: SlashCommandDef['command']) {
 }
 
 export interface AssistantComposerProps {
+  clinicalRail?: boolean
   voiceScopeKey: string
   value: string
   onChange: (value: string) => void
@@ -151,6 +152,7 @@ export interface AssistantComposerProps {
  * - Circular ContextOccupancyRing and IME-safe Enter submission
  */
 export function AssistantComposer({
+  clinicalRail = false,
   voiceScopeKey,
   value,
   onChange,
@@ -228,11 +230,12 @@ export function AssistantComposer({
   const trimmed = value.trim()
 
   const matchedSlashCommands = useMemo(() => {
+    if (clinicalRail) return []
     if (!trimmed.startsWith('/') || trimmed.includes('\n')) return []
     const firstToken = trimmed.split(/\s+/)[0]?.toLowerCase() ?? ''
     if (firstToken.length === 0) return []
     return SLASH_COMMANDS.filter(item => item.command.startsWith(firstToken))
-  }, [trimmed])
+  }, [trimmed, clinicalRail])
 
   const trailingMentionMatch = useMemo(() => {
     if (clinicalEntities.length === 0) return null
@@ -286,7 +289,7 @@ export function AssistantComposer({
   }
 
   const handleSubmitIntent = (explicitMode?: ComposerSendMode) => {
-    if (trimmed.startsWith('/') && !trimmed.includes('\n')) {
+    if (!clinicalRail && trimmed.startsWith('/') && !trimmed.includes('\n')) {
       const firstToken = trimmed.split(/\s+/)[0]?.toLowerCase() ?? ''
       const exact = SLASH_COMMANDS.find(item => item.command === firstToken)
       if (exact !== undefined) {
@@ -624,7 +627,7 @@ export function AssistantComposer({
 
         <div className="cm-composer-toolbar flex w-full min-w-0 flex-nowrap items-center justify-between gap-1 px-2 pt-1 pb-2">
           <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-0.5 overflow-hidden">
-            <AssistantModelPicker
+            {!clinicalRail ? <><AssistantModelPicker
               catalog={catalog}
               catalogFetching={catalogFetching}
               onRefreshCatalog={onRefreshCatalog}
@@ -634,7 +637,8 @@ export function AssistantComposer({
               catalog={catalog}
               zh={zh}
             />
-            {onTogglePresentation !== undefined && presentationEnabled !== undefined ? (
+            </> : null}
+            {!clinicalRail && onTogglePresentation !== undefined && presentationEnabled !== undefined ? (
               <Button
                 aria-label={zh
                   ? (presentationEnabled ? '关闭可视化与产物工具（切换为极速模式）' : '开启可视化与产物工具（GenUI & Artifacts）')
@@ -690,14 +694,14 @@ export function AssistantComposer({
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
-            <ContextOccupancyRing
+            {!clinicalRail ? <ContextOccupancyRing
               compactDisabled={isRunning || sendPending}
               latestCall={latestContextCall}
               onCompact={onCompact}
               onToggle={onOpenContextInspector}
               open={contextInspectorOpen}
               zh={zh}
-            />
+            /> : null}
 
             {isRunning ? (
               <>
@@ -717,7 +721,7 @@ export function AssistantComposer({
                       <SendHorizontalIcon aria-hidden="true" className="size-3" />
                       <span className="hidden @[22rem]:inline">{zh ? '引导' : 'Steer'}</span>
                     </Button>
-                    <Button
+                    <Button data-agent-responsibility=""
                       aria-label={zh ? '加入后续排队' : 'Queue follow-up message'}
                       className="h-7 gap-1 rounded-[7px] px-2 text-xs"
                       data-testid="assistant-queue-btn"

@@ -1423,7 +1423,7 @@ export function ChatSpace({
                         </p>
                       </div>
                       <div className="flex shrink-0 items-center gap-1.5">
-                        <Button
+                        <Button data-agent-responsibility=""
                           disabled={sendMutation.isPending || dismissWakeMutation.isPending}
                           onClick={() => {
                             const targetSessionId = selectedSessionId

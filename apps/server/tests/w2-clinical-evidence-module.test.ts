@@ -954,12 +954,20 @@ describe('W2-1 L2 clinical-evidence module extraction, cds prompt cards & zero t
     expect(ipDismissRes.status, await ipDismissRes.clone().text()).toBe(200)
     expect(clinicalPromptDismissResponseSchema.parse(await ipDismissRes.json()).data.status).toBe('dismissed')
 
-    // ── E. Admin Exam Runner + Activation Gate (proving real DISEASE_PACK_EXAM_SCORER_PORT usage) ─
+    // ── E. Admin Exam Runner + Scoped Enablement (proving real DISEASE_PACK_EXAM_SCORER_PORT usage) ─
     // 1) Detaching DISEASE_PACK_EXAM_SCORER_PORT must fail closed with 503 EXAM_SCORER_UNAVAILABLE (never silent bypass)
     clinicalEvidence.attachExamScorer(undefined)
+    const departmentCode = hospitalCatalog.getEpochBoundPack('workspace-demo', 'epoch-1')!.organization.departments[0]!.code
+    const enablementRows = () => database.driver.prepare(`
+      SELECT status, revision, enabled_by_actor_id FROM disease_pack_enablement
+      WHERE workspace_id = 'workspace-demo' AND pack_id = 'coronary-cad'
+        AND scope_kind = 'department' AND scope_key = ?
+    `).all(departmentCode)
+    expect(enablementRows()).toEqual([])
     const detachedExamRes = await postJson(adminCookie, '/api/his/v1/admin/disease-packs/exam/run', { packId: 'coronary-cad' }, false)
     expect(detachedExamRes.status).toBe(503)
     expect(apiErrorSchema.parse(await detachedExamRes.json()).error.code).toBe('EXAM_SCORER_UNAVAILABLE')
+    expect(enablementRows()).toEqual([])
 
     // 2) Re-attach tracked wrapper over cds's registered DISEASE_PACK_EXAM_SCORER_PORT and prove real invocation
     let createEphemeralScorerCalls = 0
@@ -993,12 +1001,17 @@ describe('W2-1 L2 clinical-evidence module extraction, cds prompt cards & zero t
     expect(createEphemeralScorerCalls).toBeGreaterThanOrEqual(1)
     expect(ephemeralOutpatientSnapshotCalls).toBeGreaterThanOrEqual(1)
 
-    const activateRes = await postJson(adminCookie, '/api/his/v1/admin/disease-packs/coronary-cad/enable', {
-      scope: { kind: 'hospital' }, packVersion: clinicalEvidence.diseasePacks.registry.getEffective('coronary-cad').pack.manifest.version,
-      expectedRevision: 1, note: '无仿真环境下验证已安装版本启用',
+    const enableRes = await postJson(adminCookie, '/api/his/v1/admin/disease-packs/coronary-cad/enable', {
+      scope: { kind: 'department', departmentCode }, packVersion: clinicalEvidence.diseasePacks.registry.getEffective('coronary-cad').pack.manifest.version,
+      expectedRevision: 0, note: '无仿真环境下验证已安装版本按科室启用并记录管理员署名',
     })
-    expect(activateRes.status, await activateRes.clone().text()).toBe(200)
-    expect(adminDiseasePackEnablementResponseSchema.parse(await activateRes.json()).enablement.status).toBe('enabled')
+    expect(enableRes.status, await enableRes.clone().text()).toBe(200)
+    const adminActor = (await identity.resolveSessionContext(new Headers({ cookie: adminCookie, ...practitionerRoleHeader(adminCookie) }))).actor
+    expect(adminDiseasePackEnablementResponseSchema.parse(await enableRes.json()).enablement).toMatchObject({
+      scope: { kind: 'department', departmentCode }, status: 'enabled', revision: 1, enabledByActorId: adminActor.actorId,
+    })
+    expect(enablementRows()).toEqual([{ status: 'enabled', revision: 1, enabled_by_actor_id: adminActor.actorId }])
+    expect(adminActor.actorId).not.toBe('actor-system-background')
 
     // ── F. ALL 5 Offline Knowledge Pipeline & Search routes ──────────────────
     const v1Doc = syntheticTestGuidelineDocSchema.parse(

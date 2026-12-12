@@ -358,7 +358,7 @@ export function AssistantPreferencesMenu({
                   >
                     <p className="leading-snug text-foreground">{item.content}</p>
                     <div className="flex items-center justify-end gap-1">
-                      <Button
+                      <Button data-agent-responsibility=""
                         aria-label={zh ? `批准记忆：${item.content}` : `Approve memory: ${item.content}`}
                         data-testid="memory-approve-btn"
                         disabled={updateMemMutation.isPending}
@@ -397,7 +397,7 @@ export function AssistantPreferencesMenu({
                     key={item.id}
                   >
                     <span className="leading-snug text-foreground">{item.content}</span>
-                    <Button
+                    <Button data-agent-responsibility=""
                       aria-label={zh ? `删除已批准记忆：${item.content}` : `Delete memory: ${item.content}`}
                       disabled={deleteMemMutation.isPending}
                       onClick={() => deleteMemMutation.mutate(item.id)}

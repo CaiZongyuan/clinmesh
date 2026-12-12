@@ -26,7 +26,7 @@ export function ContinuationDraftRecovery({ write, locale }: { write: ReturnType
     <p>{zh ? '原操作已成功，但原病例的填写内容或交接记录无法读取。可重试查询或明确丢弃不可读记录。' : 'The original operation succeeded, but its draft or handoff cannot be read. Retry recovery or discard the unreadable record.'}</p>
     {confirmKey !== pending.idempotencyKey ? <Button className="self-start" variant="outline" onClick={() => setConfirmKey(pending.idempotencyKey)}>{zh ? '丢弃原不可读记录' : 'Discard unreadable original record'}</Button>
       : <div className="flex flex-wrap gap-2"><Button variant="outline" onClick={() => setConfirmKey(undefined)}>{zh ? '保留原记录' : 'Keep original record'}</Button>
-        <Button disabled={write.storageFailure !== null} onClick={() => {
+        <Button data-agent-responsibility="" disabled={write.storageFailure !== null} onClick={() => {
           setConfirmKey(undefined)
           write.mutation.mutate({ ...pending.command, idempotencyKey: pending.idempotencyKey, recoverOriginal: true, discardUnreadContinuationDraft: true })
         }}>{zh ? '确认丢弃并恢复' : 'Confirm discard and recover'}</Button></div>}

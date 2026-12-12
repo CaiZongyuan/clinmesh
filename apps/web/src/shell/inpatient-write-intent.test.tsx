@@ -3,7 +3,7 @@ import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { SessionContext } from '@clinmesh/contracts/his'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { useInpatientWriteIntent } from './inpatient-write-intent.ts'
+import { useInpatientReceiptRecoveryPending, useInpatientWriteIntent } from './inpatient-write-intent.ts'
 import { multiChargeDraftStorage } from '../features/billing-drg/billing-multi-charge-draft.ts'
 
 const session: SessionContext = { actor: { actorId: 'actor-registrar', epoch: 'epoch-1', workspaceId: 'workspace-demo',
@@ -22,6 +22,46 @@ const createHook = (onSuccess: () => void = () => undefined) => renderHook(() =>
 })
 beforeEach(() => sessionStorage.clear())
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
+
+it.each([false, true])('原回执恢复在途可阻止本页身份切换，普通发送和恢复结束后不阻止（显式原键=%s）', async explicitKey => {
+  let posts = 0, reads = 0, releasePost: () => void = () => undefined, releaseReceipt: () => void = () => undefined, releaseProjection: () => void = () => undefined
+  const postGate = new Promise<void>(resolve => { releasePost = resolve }), receiptGate = new Promise<void>(resolve => { releaseReceipt = resolve }), projectionGate = new Promise<void>(resolve => { releaseProjection = resolve })
+  vi.stubGlobal('fetch', vi.fn(async (path: string) => {
+    if (path === '/api/auth/context') return Response.json(session)
+    if (path.startsWith('/api/his/v1/command-receipts?')) {
+      reads++; await receiptGate
+      return Response.json({ operationId: command.operation, idempotencyKey: new URL(path, 'http://localhost').searchParams.get('idempotencyKey'), status: 'completed', response })
+    }
+    posts++; await postGate
+    throw new TypeError('合成已提交但响应丢失')
+  }))
+  const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } })
+  const mounted = renderHook(() => ({ write: useInpatientWriteIntent(session, () => projectionGate), recovering: useInpatientReceiptRecoveryPending(session), foreignRecovery: useInpatientReceiptRecoveryPending({ ...session, user: { ...session.user, id: 'other-account' } }), foreignRoleRecovery: useInpatientReceiptRecoveryPending({ ...session, actor: { ...session.actor, practitionerRoleId: 'other-role' } }) }), {
+    wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+  })
+  let sending: Promise<unknown> = Promise.resolve()
+  await act(async () => { sending = mounted.result.current.write.mutation.mutateAsync(command).catch(error => error) })
+  await waitFor(() => expect(posts).toBe(1))
+  expect(mounted.result.current.recovering).toBe(false)
+  await act(async () => { releasePost(); await sending })
+  const original = mounted.result.current.write.pending!
+  let recovery: Promise<unknown> = Promise.resolve()
+  try {
+    await act(async () => { recovery = mounted.result.current.write.mutation.mutateAsync(explicitKey ? { ...command, recoverOriginal: true, idempotencyKey: original.idempotencyKey } : undefined) })
+    await waitFor(() => expect(reads).toBe(1))
+    expect(mounted.result.current.recovering).toBe(true)
+    expect(mounted.result.current.foreignRecovery).toBe(false)
+    expect(mounted.result.current.foreignRoleRecovery).toBe(false)
+    await act(async () => { releaseReceipt() })
+    await waitFor(() => expect(mounted.result.current.write.pending).toBeNull())
+    expect(mounted.result.current.write.mutation.isPending).toBe(true)
+    expect(mounted.result.current.recovering).toBe(false)
+  } finally { await act(async () => { releaseReceipt(); releaseProjection(); await recovery }) }
+  expect(mounted.result.current.recovering).toBe(false)
+  expect(mounted.result.current.write.pending).toBeNull()
+  expect(posts).toBe(1)
+  mounted.unmount(); client.clear()
+})
 
 it.each(['新项', '缺失回执', '已有回执'] as const)('发送门禁不影响原回执结算，并区分新项未发与原未知保留：%s', async mode => {
   const key = '3f48ba78-2a43-491d-8b82-ea59392ca025'

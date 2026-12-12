@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { rm } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
+import type { ClinMeshUiAgentBridge } from '../src/shell/ui-agent-bridge.ts'
 import type { Page } from '@playwright/test'
 import { fhirResourceSchema } from '@clinmesh/contracts/fhir'
 import { sessionContextSchema } from '@clinmesh/contracts/his'
@@ -14,6 +15,17 @@ import { issueDoctorLaboratoryRequest, openDoctorFirstVisit, readDoctorBillingCa
 import { selectInpatientStage } from './inpatient-ui.ts'
 import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
 import { repairImagingAssets } from '../../server/src/infrastructure/imaging-assets/imaging-asset-store.ts'
+
+async function assertAssistantCannotActivate(page: Page, label: string) {
+  const result = await page.evaluate(async target => {
+    const bridge = (window as Window & { __clinmeshAgent?: ClinMeshUiAgentBridge }).__clinmeshAgent
+    if (bridge === undefined) throw new Error('Expected mounted UI bridge')
+    bridge.setConfirmPolicy('allow')
+    return (await bridge.act({ steps: [{ ref: target, action: 'press' }] })).result
+  }, label)
+  expect(result.ok).toBe(false)
+  await expect(page.getByRole('button', { name: label, exact: true })).toHaveAttribute('data-agent-highlight', 'true')
+}
 
 export type InvestigationActionsApp = Awaited<ReturnType<typeof startInvestigationBillingServer>>
 
@@ -73,6 +85,8 @@ export async function runOutpatientInvestigationCancelJourney(page: Page, subjec
     else await route.fulfill({ response })
   })
   const trigger = list.getByRole('button', { name: '集中取消申请', exact: true })
+  await assertAssistantCannotActivate(page, '集中取消申请')
+  expect(attempts).toEqual([])
   await trigger.click()
   const dialog = page.getByRole('dialog', { name: '集中取消申请核对', exact: true })
   await expect(dialog.getByRole('article')).toHaveCount(subject.requestIds.length)
@@ -84,6 +98,8 @@ export async function runOutpatientInvestigationCancelJourney(page: Page, subjec
   expect(attempts).toEqual([])
   await trigger.click()
   await step('集中预览逐项申请与“不再需要”理由；取消申请不等于退款')
+  await assertAssistantCannotActivate(page, '确认取消申请')
+  expect(attempts).toEqual([])
   await dialog.getByRole('button', { name: '确认取消申请', exact: true }).click()
   const outcomes = list.getByRole('region', { name: '取消申请逐项结果', exact: true })
   if (loseSecondResponse) {

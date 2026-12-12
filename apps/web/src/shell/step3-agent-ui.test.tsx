@@ -32,9 +32,10 @@ import { resolveAgentApproval, submitAgentUiBridgeResult } from '../features/ass
 import { ClinicianAssistantSidebar } from '../features/assistant/clinician-assistant-sidebar.tsx'
 import { ModelsSettingsPage } from '../features/settings/models-settings-page.tsx'
 import { clinmeshUiAgentBridge } from './ui-agent-bridge.ts'
+import { PluginRegistryProvider } from './plugin-registry.tsx'
+import { useChatHandoffStore } from './spaces/chat-handoff.ts'
 import { WorkspaceTabs } from './workspace-card-layout.tsx'
 import {
-  buildLlmRequestHeaders,
   DEFAULT_LLM_SETTINGS,
   readLlmSettings,
   writeLlmSettings,
@@ -414,7 +415,7 @@ describe('Step 3 Models settings and Claude-style Clinician Assistant UI + Conte
     expect(readLlmSettings().assistant.modelId).toBe('claude-sonnet-4-6')
   })
 
-  it('renders unified WorkProcessBlock, History Popover, ContextOccupancyRing, ContextInspectorOverlay, /context command, and IME Enter guard', async () => {
+  it('临床右栏保留对话、历史与输入，移出模型、上下文与分支入口并保持 IME 保护', async () => {
     const user = userEvent.setup()
     const sentPayloads: string[] = []
     const clipboardSpy = vi.fn().mockResolvedValue(undefined)
@@ -575,27 +576,14 @@ describe('Step 3 Models settings and Claude-style Clinician Assistant UI + Conte
     await user.click(screen.getByTestId('assistant-copy-reply'))
     expect(clipboardSpy).toHaveBeenCalledWith('### 问诊建议\n\n- 核对体温与咳嗽持续时间')
 
-    // ContextOccupancyRing opens ContextInspectorOverlay and loads full snapshot details
-    await user.click(screen.getByTestId('context-occupancy-ring'))
-    expect(await screen.findByTestId('context-inspector-overlay')).toBeTruthy()
-    expect(await screen.findByText('当前上下文构成')).toBeTruthy()
-    expect(await screen.findByText('第 #1 次调用发送的内容')).toBeTruthy()
-    expect(await screen.findByText('system-instructions')).toBeTruthy()
-
-    // Escape closes ContextInspectorOverlay cleanly
-    fireEvent.keyDown(window, { key: 'Escape' })
-    await waitFor(() => expect(screen.queryByTestId('context-inspector-overlay')).toBeNull())
-
-    // Typing /context opens ContextInspectorOverlay directly without calling POST /messages
+    expect(screen.queryByTestId('context-occupancy-ring')).toBeNull()
+    expect(screen.queryByTestId('context-inspector-overlay')).toBeNull()
+    expect(screen.queryByTestId('assistant-model-picker-trigger')).toBeNull()
+    expect(screen.queryByTestId('assistant-thinking-picker-trigger')).toBeNull()
+    expect(screen.queryByTestId('assistant-turn-telemetry')).toBeNull()
+    expect(screen.queryByTestId('assistant-fork-turn')).toBeNull()
+    expect(screen.queryByTestId('assistant-side-reply')).toBeNull()
     const composer = screen.getByLabelText('向临床助手提问')
-    await user.type(composer, '/context')
-    expect(screen.getByTestId('assistant-slash-hint')).toBeTruthy()
-    fireEvent.keyDown(composer, { key: 'Enter', keyCode: 13, isComposing: false })
-    expect(await screen.findByTestId('context-inspector-overlay')).toBeTruthy()
-    expect(sentPayloads).toHaveLength(0)
-
-    await user.click(screen.getByTestId('context-inspector-close'))
-    await waitFor(() => expect(screen.queryByTestId('context-inspector-overlay')).toBeNull())
 
     // History Popover opens with inline rename and non-blocking delete confirmation
     await user.click(screen.getByTestId('assistant-history-trigger'))
@@ -615,32 +603,42 @@ describe('Step 3 Models settings and Claude-style Clinician Assistant UI + Conte
     await waitFor(() => expect(sentPayloads).toHaveLength(1))
     await screen.findByText('前往模型与服务商设置')
 
-    // Inline click-to-switch Model Picker discovers local pi/claude/codex models and switches immediately
-    await user.click(screen.getByTestId('assistant-model-picker-trigger'))
-    expect(await screen.findByTestId('assistant-model-picker-popover')).toBeTruthy()
-    await user.click(screen.getByTestId('assistant-model-option-claude:local-claude-sonnet-4-6'))
-    expect(readLlmSettings().assistant.localProviderId).toBe('claude:local')
-    expect(readLlmSettings().assistant.modelId).toBe('claude-sonnet-4-6')
+  })
 
-    // Inline click-to-switch Thinking Effort + Thinking Mode + Live Thinking toggle
-    await user.click(screen.getByTestId('assistant-thinking-picker-trigger'))
-    expect(await screen.findByTestId('assistant-thinking-picker-popover')).toBeTruthy()
-    await user.click(screen.getByTestId('assistant-thinking-level-high'))
-    await user.click(screen.getByTestId('assistant-thinking-mode-adaptive'))
-    await user.click(screen.getByTestId('assistant-show-live-thinking-switch'))
-
-    const updated = readLlmSettings()
-    expect(updated.assistant.reasoningEffort).toBe('high')
-    expect(updated.assistant.thinkingMode).toBe('adaptive')
-    expect(updated.showLiveThinking).toBe(true)
-
-    const headers = buildLlmRequestHeaders('assistant')
-    expect(headers[LLM_RUNTIME_HEADERS.mode]).toBe('local')
-    expect(headers[LLM_RUNTIME_HEADERS.localProvider]).toBe('claude:local')
-    expect(headers[LLM_RUNTIME_HEADERS.modelId]).toBe('claude-sonnet-4-6')
-    expect(headers[LLM_RUNTIME_HEADERS.reasoningEffort]).toBe('high')
-    expect(headers[LLM_RUNTIME_HEADERS.thinkingMode]).toBe('adaptive')
-    expect(headers[LLM_RUNTIME_HEADERS.apiKey]).toBeUndefined()
+  it.each(['artifact', 'open-artifact'] as const)('未打开的 %s 卡片跳转全屏聊天时保留所点目标', async kind => {
+    const now = new Date().toISOString()
+    const block = kind === 'artifact'
+      ? { type: 'artifact' as const, callId: 'call-artifact', artifactId: 'art_0123456789ab', versionId: 'artv_0123456789abcdef', title: '合成病情摘要', artifactType: 'markdown' as const, revision: 1, status: 'ready' as const }
+      : { type: 'open-artifact' as const, callId: 'call-canvas', artifactId: 'canvas-1', title: '合成交接画布', artifactType: 'docs', url: 'https://canvas.example.test/edit/1', viewUrl: 'https://canvas.example.test/view/1', status: 'ready' as const }
+    const detail: AgentSessionDetail = {
+      session: { sessionId: 'asess-handoff', conversationId: 1, kind: 'clinician-assistant', title: '产物会话', scope: { workspaceId: 'workspace-demo', epoch: 'epoch-1', roleCode: 'outpatient-doctor', encounterId: null, caseId: null, patientId: null }, forkedFromSessionId: null, status: 'idle', lastError: null, messageCount: 1, createdAt: now, updatedAt: now },
+      messages: [{ id: 'artifact-turn', entryId: 1, role: 'assistant', createdAt: now, blocks: [block], stopReason: 'stop', errorMessage: null, streaming: false }],
+      canRetryLatest: false, latestContextCall: null,
+    }
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname === '/api/agents/sessions') return Response.json({ sessions: [detail.session] })
+      if (url.pathname === '/api/agents/sessions/asess-handoff') return Response.json(detail)
+      if (url.pathname === '/api/assembly/v1/capabilities') return Response.json(buildAllowedCapabilities())
+      if (url.pathname === '/api/agents/providers/catalog') return Response.json(sampleCatalogResponse)
+      if (url.pathname === '/api/agents/memory') return Response.json({ items: [] })
+      throw new Error(`Unexpected handoff fetch: ${url.pathname}`)
+    }))
+    useChatHandoffStore.getState().consumeHandoff()
+    renderWithRouter(<PluginRegistryProvider enabledModules={['collaboration-canvas']}><ClinicianAssistantSidebar locale="zh-CN" onCollapse={vi.fn()} onExpand={vi.fn()} open session={doctorSession} /></PluginRegistryProvider>)
+    await screen.findByText(block.title)
+    expect(document.querySelector('[data-cm-artifact-panel]')).toBeNull()
+    await userEvent.setup().click(await screen.findByRole('button', { name: /在全屏聊天/ }))
+    const handoff = useChatHandoffStore.getState().consumeHandoff()
+    expect(handoff.sessionId).toBe('asess-handoff')
+    expect(handoff.presentationEnabled).toBe(true)
+    if (kind === 'artifact') {
+      expect(handoff.focusedArtifact).toEqual({ artifactId: block.artifactId, versionId: 'artv_0123456789abcdef', title: block.title })
+      expect(handoff.openArtifactTarget).toBeNull()
+    } else {
+      expect(handoff.openArtifactTarget).toEqual({ artifactId: block.artifactId, title: block.title, artifactType: 'docs', url: 'https://canvas.example.test/edit/1', viewUrl: 'https://canvas.example.test/view/1' })
+      expect(handoff.focusedArtifact).toBeNull()
+    }
   })
 
   it('supports P0/P1/P2 assistant workflows: auto-compact default ON, /compact, /side ephemeral chat, @ clinical entity mentions, quote chip, preferences & clinician memory approval, minimap, history search/export, retry banner, and queued steer/followUp', async () => {
@@ -839,11 +837,10 @@ describe('Step 3 Models settings and Claude-style Clinician Assistant UI + Conte
     await screen.findByText('体温 38.2°C，建议复查血常规。')
 
     // Telemetry micro-footer, queued bar, retry countdown banner, and Turn Nav all render cleanly
-    expect(screen.getByTestId('assistant-turn-telemetry').textContent).toContain('TTFT')
-    expect(screen.getByTestId('assistant-turn-telemetry').textContent).toContain('46.2 tok/s')
+    expect(screen.queryByTestId('assistant-turn-telemetry')).toBeNull()
     expect(screen.getByTestId('assistant-queued-bar')).toBeTruthy()
     expect(screen.getByTestId('assistant-retry-banner')).toBeTruthy()
-    expect(screen.getByTestId('assistant-turn-nav-trigger')).toBeTruthy()
+    expect(screen.queryByTestId('assistant-turn-nav-trigger')).toBeNull()
 
     // Strict-mode createAgent() check across ALL new controls
     const snapshot = agent.snapshot().filter(entry => !entry.offPage && entry.component !== 'more')
@@ -872,22 +869,8 @@ describe('Step 3 Models settings and Claude-style Clinician Assistant UI + Conte
     await user.click(screen.getByTestId('assistant-quote-reply'))
     expect(screen.getByTestId('assistant-quote-chip')).toBeTruthy()
 
-    // Side Chat (/side) -> ask -> insert into main composer
-    await user.click(screen.getByTestId('assistant-side-reply'))
-    expect(await screen.findByTestId('assistant-side-chat-panel')).toBeTruthy()
-    await user.type(screen.getByTestId('assistant-side-chat-input'), '核对剂量')
-    await user.click(screen.getByTestId('assistant-side-chat-send'))
-    await screen.findByText(/成人常规剂量/)
-    await user.click(screen.getByTestId('assistant-side-chat-insert'))
-    await waitFor(() => expect(composer.value).toContain('成人常规剂量'))
-
-    // Preferences & Clinician Memory Approval popover
-    await user.click(screen.getByTestId('assistant-preferences-trigger'))
-    expect(await screen.findByTestId('assistant-preferences-popover')).toBeTruthy()
-    expect(screen.getByTestId('assistant-pref-autocompact-switch').getAttribute('aria-checked')).toBe('true')
-    await user.click(await screen.findByTestId('memory-approve-btn'))
-    await waitFor(() => expect(sentRequests.some(r => r.url === '/api/agents/memory/mem-1' && r.method === 'PATCH')).toBe(true))
-    await user.click(screen.getByTestId('assistant-preferences-trigger'))
+    expect(screen.queryByTestId('assistant-side-reply')).toBeNull()
+    expect(screen.queryByTestId('assistant-preferences-trigger')).toBeNull()
 
     // History Popover: Cross-session search & Export Markdown
     await user.click(screen.getByTestId('assistant-history-trigger'))
@@ -994,22 +977,14 @@ describe('Step 3 Models settings and Claude-style Clinician Assistant UI + Conte
     await screen.findByText('原始第一轮回答。')
     const composer = screen.getByLabelText('向临床助手提问') as HTMLTextAreaElement
 
-    // 1. Clicking Edit & Branch enters inline local draft mode ONLY — zero server fork/create mutations
-    await user.click(screen.getByTestId('assistant-edit-branch-btn'))
-    expect(screen.getByTestId('assistant-inline-editor')).toBeTruthy()
-    expect((screen.getByTestId('assistant-inline-editor-input') as HTMLTextAreaElement).value).toBe('原始第一轮提问')
-    expect(composer.value).toBe('')
-    expect(mutations).toHaveLength(0)
-
-    // 2. Canceling Edit & Branch exits cleanly with zero ghost sessions
-    await user.click(screen.getByTestId('assistant-inline-editor-cancel'))
+    expect(screen.queryByTestId('assistant-edit-branch-btn')).toBeNull()
     expect(screen.queryByTestId('assistant-inline-editor')).toBeNull()
     expect(composer.value).toBe('')
     expect(mutations).toHaveLength(0)
 
     // 3. Clicking New Conversation enters local empty draft mode without creating a 0-message session
     await user.click(screen.getByRole('button', { name: '新建助手会话' }))
-    expect(await screen.findByText('临床助手已就绪')).toBeTruthy()
+    expect(await screen.findByRole('heading', { name: '临床助手' })).toBeTruthy()
     expect(mutations).toHaveLength(0)
   })
 
@@ -1072,11 +1047,11 @@ describe('Step 3 Models settings and Claude-style Clinician Assistant UI + Conte
           approvalId: 'appr-1',
           taskId: 1,
           callId: 'call-1',
-          operationId: 'encounter.clinical-document.sign',
-          toolName: 'encounter_clinical_document_sign',
-          title: '签署门诊病历文书',
-          summary: '将已预览的门诊病历文书正式签署并归档。',
-          risk: 'high-risk-write',
+          operationId: 'assistant.preference.confirm',
+          toolName: 'propose_clinician_preference',
+          title: '确认工作偏好',
+          summary: '采用 SOAP 格式整理。',
+          risk: 'write',
           details: [
             { label: '主诉', value: '反复头晕一周', badge: '病历' },
             { label: '初步评估', value: '高血压伴头晕待查' },
@@ -1181,7 +1156,7 @@ describe('Step 3 Models settings and Claude-style Clinician Assistant UI + Conte
 
       // 1. Inline approval card renders with title & human-readable clinical details checklist
       expect(await screen.findByTestId('assistant-approval-card')).toBeTruthy()
-      expect(screen.getByText('签署门诊病历文书')).toBeTruthy()
+      expect(screen.getByText('确认工作偏好')).toBeTruthy()
       expect(screen.getByTestId('assistant-approval-details').textContent).toContain('反复头晕一周')
 
       // 2. Parked UI-SDK bridge snapshot request executes automatically and posts back
@@ -1194,17 +1169,13 @@ describe('Step 3 Models settings and Claude-style Clinician Assistant UI + Conte
       await waitFor(() => expect(approvalCalls).toHaveLength(1))
       expect(approvalCalls[0]?.body).toEqual({ approved: true })
 
-      // 4. Dev Reflection card renders telemetry & saves to .dev-reflections/ on click
-      expect(await screen.findByTestId('assistant-dev-reflection-card')).toBeTruthy()
-      await user.click(screen.getByTestId('assistant-dev-reflection-save'))
-      expect((await screen.findByTestId('assistant-dev-reflection-saved-path')).textContent).toContain('.dev-reflections/')
+      expect(screen.queryByTestId('assistant-dev-reflection-card')).toBeNull()
     } finally {
       ;(window as unknown as { __clinmeshAgent?: unknown }).__clinmeshAgent = prevBridge
     }
   })
 
   it('allows default-allow tab navigation between consultation and record, drives Agent Presence visual effects, and renders capabilities manifest', async () => {
-    const user = userEvent.setup()
     useAgentPresenceStore.getState().clearPresence()
 
     function DemoWorkspaceWithPresence() {
@@ -1303,11 +1274,7 @@ describe('Step 3 Models settings and Claude-style Clinician Assistant UI + Conte
     expect(screen.getByTestId('agent-presence-border').getAttribute('data-active')).toBe('false')
     expect(useAgentPresenceStore.getState().active).toBe(false)
 
-    // 4. Capabilities & Blacklist popover renders live manifest from /api/agents/capabilities
-    await user.click(screen.getByTestId('assistant-capabilities-trigger'))
-    expect(await screen.findByTestId('assistant-capabilities-popover')).toBeTruthy()
-    expect(await screen.findByText('黑名单制 · 默认放行')).toBeTruthy()
-    expect(screen.getByText('切换工作区栏位与界面导航')).toBeTruthy()
+    expect(screen.queryByTestId('assistant-capabilities-trigger')).toBeNull()
   })
 
   it('forwards non-secret assistant LLM runtime headers (and never browser apiKey) on resolveAgentApproval and submitAgentUiBridgeResult wake endpoints', async () => {

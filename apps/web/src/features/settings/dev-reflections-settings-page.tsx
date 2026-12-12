@@ -21,6 +21,7 @@ import {
   SaveIcon,
   WrenchIcon,
 } from 'lucide-react'
+import { AgentContextTools } from './agent-context-tools.tsx'
 import { useEffect, useState } from 'react'
 import {
   agentQueryKeys,
@@ -255,6 +256,7 @@ export function DevReflectionsSettingsPage({
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5" data-testid="dev-reflections-settings-page">
+      <AgentContextTools zh={zh} />
       <div className="mx-auto flex w-full max-w-4xl flex-col gap-6 pb-8">
         <header className="flex flex-wrap items-start justify-between gap-3">
           <div className="space-y-1">

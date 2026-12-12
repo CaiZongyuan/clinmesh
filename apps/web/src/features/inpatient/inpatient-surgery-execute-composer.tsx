@@ -37,7 +37,7 @@ const draftSchema = z.object({ procedureId: z.string(), procedureVersion: z.numb
 }).strict()
 type Discard = { kind: 'clear' } | { kind: 'remove'; id: string; display: string }
 
-export function SurgeryExecuteComposer({ admission, session, request, catalog, reservations, planBasis, primaryLinkedNursingServiceId, dataReady, onRetry, locale, write, open, focused, onOpenChange, returnFocus }: {
+export function SurgeryExecuteComposer({ admission, session, request, catalog, reservations, planBasis, primaryLinkedNursingServiceId, dataReady, onRetry: onReloadSurgeryRecords, locale, write, open, focused, onOpenChange, returnFocus }: {
   admission: InpatientAdmission; session: SessionContext; request: Request; catalog: Catalog | undefined; reservations: InpatientMaterialReservation[];
   planBasis?: InpatientMaterialPlanBasis | undefined; primaryLinkedNursingServiceId?: string | undefined;
   locale: WorkspaceLocale; write: ReturnType<typeof useInpatientWriteIntent>; open: boolean; focused: boolean;
@@ -117,7 +117,7 @@ export function SurgeryExecuteComposer({ admission, session, request, catalog, r
       <form className="flex min-h-0 flex-1 flex-col" onSubmit={event => { event.preventDefault(); submit() }}>
         <div className="@container/surgery-execute flex min-h-0 flex-1 flex-col overflow-y-auto p-4">
           <FieldSet disabled={blocked} className="flex-none"><FieldGroup className="flex-none">
-            {draft.failed ? <Alert variant="destructive"><AlertDescription>{t('未提交输入未能安全保存，已阻止提交。请重试保存或确认清空输入。', 'Draft could not be saved safely. Retry saving or confirm discarding it.')}</AlertDescription><Button type="button" variant="outline" onClick={() => draft.save(value)}>{t('重试保存未提交输入', 'Retry saving draft')}</Button></Alert> : null}
+            {draft.failed ? <Alert variant="destructive"><AlertDescription>{t('未提交输入未能安全保存，已阻止提交。请重试保存或确认清空输入。', 'Draft could not be saved safely. Retry saving or confirm discarding it.')}</AlertDescription><Button data-agent-responsibility="" type="button" variant="outline" onClick={() => draft.save(value)}>{t('重试保存未提交输入', 'Retry saving draft')}</Button></Alert> : null}
             {write.mutation.error && attemptOwner === owner ? (
               extractClinicalQualityError(write.mutation.error)
                 ? <ClinicalQualityBanner error={write.mutation.error} locale={locale} />
@@ -129,7 +129,7 @@ export function SurgeryExecuteComposer({ admission, session, request, catalog, r
               <FieldDescription>{procedureValid ? isSamePlannedProcedure(actual, plannedProcedure) ? t('默认与计划术式相同', 'Defaults to the planned procedure') : t(`与计划不同（计划：${plannedProcedure.coding.display}）；DRG 预分组按实际术式重算`, `Differs from the planned procedure; DRG uses the performed procedure`) : t('实际术式目录未加载或已变化，请重新选择并核对', 'Procedure catalog is unavailable or changed; review and select again')}</FieldDescription>
               {actual && !procedureValid ? <Button type="button" variant="outline" onClick={() => draft.save({ ...value, procedureVersion: actual.version })}>{t('重新核对术式', 'Review procedure again')}</Button> : null}
             </Field>
-            {!dataReady ? <Alert><AlertDescription>{t('手术资料正在加载或读取失败，暂不能提交；已有输入保留。', 'Surgery data is loading or unavailable. Submission is blocked and input is retained.')}<Button type="button" variant="outline" size="sm" onClick={onRetry}>{t('重试手术资料', 'Retry surgery records')}</Button></AlertDescription></Alert> : null}
+            {!dataReady ? <Alert><AlertDescription>{t('手术资料正在加载或读取失败，暂不能提交；已有输入保留。', 'Surgery data is loading or unavailable. Submission is blocked and input is retained.')}<Button type="button" variant="outline" size="sm" onClick={onReloadSurgeryRecords}>{t('重试手术资料', 'Retry surgery records')}</Button></AlertDescription></Alert> : null}
             <div className="grid min-w-0 flex-none gap-4 @min-[38rem]/surgery-execute:grid-cols-2">
               <section aria-label={t('手术耗材目录', 'Surgical material catalog')} className="flex h-[22rem] min-h-0 min-w-0 flex-col gap-3 overflow-hidden">
                 <Field className="shrink-0"><FieldLabel htmlFor={`execute-search-${request.id}`}>{t('搜索手术耗材', 'Search surgical materials')}</FieldLabel><Input id={`execute-search-${request.id}`} value={search} onChange={event => { setSearch(event.currentTarget.value); setPage(0) }} /></Field>
@@ -201,7 +201,7 @@ export function SurgeryExecuteComposer({ admission, session, request, catalog, r
       <AlertDialog pending={false} open={discard !== null} onOpenChange={next => { if (!next) setDiscard(null) }}><AlertDialogContent>
         <AlertDialogHeader><AlertDialogTitle>{discard?.kind === 'remove' ? t('移除这项手术耗材？', 'Remove this surgical material?') : t('清空手术补录输入？', 'Discard this surgery draft?')}</AlertDialogTitle><AlertDialogDescription>{discard?.kind === 'remove' ? t(`将丢弃“${discard.display}”的实际用量和预留关联。`, `This discards the quantity and reservation for ${discard.display}.`) : t('将丢弃实际术式选择、全部耗材与补录依据，且不能恢复。', 'This discards the procedure selection, all materials and the record basis.')}</AlertDialogDescription></AlertDialogHeader>
         {draft.failed ? <Alert variant="destructive"><AlertDescription>{t('未提交输入存储失败，尚未完成丢弃。请重试或继续编辑。', 'Draft storage failed. Discarding did not finish; retry or keep editing.')}</AlertDescription></Alert> : null}
-        <AlertDialogFooter><AlertDialogCancel>{t('继续编辑', 'Keep editing')}</AlertDialogCancel><AlertDialogAction variant="destructive" disabled={blocked} onClick={() => {
+        <AlertDialogFooter><AlertDialogCancel>{t('继续编辑', 'Keep editing')}</AlertDialogCancel><AlertDialogAction data-agent-responsibility="" variant="destructive" disabled={blocked} onClick={() => {
           const saved = discard?.kind === 'remove' ? draft.save({ ...value, rows: value.rows.filter(row => row.materialId !== discard.id) }, { keepCurrentOnFailure: true }) : discard?.kind === 'clear' && draft.clear()
           if (saved) setDiscard(null)
         }}>{discard?.kind === 'remove' ? t('确认移除', 'Remove material') : t('确认清空', 'Discard draft')}</AlertDialogAction></AlertDialogFooter>

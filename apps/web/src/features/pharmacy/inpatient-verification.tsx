@@ -118,7 +118,7 @@ export function InpatientVerification({ admission, session, locale, orders, load
     </DialogContent></Dialog>
     <Dialog open={discard} onOpenChange={setDiscard}><DialogContent>
       <DialogHeader><DialogTitle>{t('丢弃待校对清单？', 'Discard verification drafts?')}</DialogTitle><DialogDescription>{t('将移除本次住院尚未提交的校对选择。已保存的医嘱及校对记录保留。', 'Remove unsubmitted verification selections for this admission. Saved orders and verifications remain.')}</DialogDescription></DialogHeader>
-      <DialogFooter><DialogClose render={<Button variant="outline" />}>{t('保留清单', 'Keep drafts')}</DialogClose><Button disabled={batch.busy || unknown} onClick={() => { if (batch.clear()) setDiscard(false) }}>{t('确认丢弃待校对清单', 'Discard drafts')}</Button></DialogFooter>
+      <DialogFooter><DialogClose render={<Button variant="outline" />}>{t('保留清单', 'Keep drafts')}</DialogClose><Button data-agent-responsibility="" disabled={batch.busy || unknown} onClick={() => { if (batch.clear()) setDiscard(false) }}>{t('确认丢弃待校对清单', 'Discard drafts')}</Button></DialogFooter>
     </DialogContent></Dialog>
   </section>
 }

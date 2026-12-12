@@ -46,6 +46,7 @@ import {
   signIn,
   signOut,
 } from './api-client.ts'
+import { useInpatientReceiptRecoveryPending } from './inpatient-write-intent.ts'
 import { useActiveEncounterStore } from './active-encounter-context.tsx'
 import { AppearanceProvider } from './appearance-context.tsx'
 import { resetFloatingConsultationSession } from '../features/outpatient/index.ts'
@@ -112,6 +113,7 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
     queryKey: sessionQueryKey,
     retry: false,
   })
+  const receiptRecoveryPending = useInpatientReceiptRecoveryPending(session.data)
   const bootedModulesQuery = useQuery({
     enabled: session.isSuccess,
     queryFn: ({ signal }) => getRuntimeBootedModules(signal),
@@ -219,10 +221,11 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
         locale={preferences.locale}
         onJumpToSettingsAnchor={handleJump}
         onLocaleChange={locale => setPreferences(current => ({ ...current, locale }))}
-        onRoleChange={practitionerRoleId => roleChange.mutate(practitionerRoleId)}
-        onSignOut={() => signOutRequest.mutate()}
+        onRoleChange={practitionerRoleId => { if (!receiptRecoveryPending) roleChange.mutate(practitionerRoleId) }}
+        onSignOut={() => { if (!receiptRecoveryPending) signOutRequest.mutate() }}
         onThemeChange={theme => setPreferences(current => ({ ...current, theme }))}
         roleChangePending={roleChange.isPending}
+        identityChangeBlocked={receiptRecoveryPending}
         session={session.data}
         signOutPending={signOutRequest.isPending}
         theme={preferences.theme}

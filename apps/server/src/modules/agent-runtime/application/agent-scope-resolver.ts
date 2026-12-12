@@ -11,7 +11,7 @@ import type { OutpatientScopeLookupPort } from '../../outpatient/ports.ts'
 import type { PharmacyScopeLookupPort } from '../../pharmacy/ports.ts'
 import type {
   AgentScopeResolverPort,
-  EphemeralHisAuthContext,
+  AssistantSessionScope,
   ResolvedPatientScope,
 } from '../ports.ts'
 
@@ -392,7 +392,7 @@ function resolveScopeWithPorts(
 
 function enrichBoundScope(
   ports: AgentScopeLookupPorts | undefined,
-  auth: EphemeralHisAuthContext,
+  auth: AssistantSessionScope,
 ): ResolvedPatientScope {
   const initial: ResolvedPatientScope = {
     patientId: trimOrNull(auth.patientId ?? null),
@@ -492,7 +492,7 @@ function lookupCollectionTransactionScope(
 
 function assertSubResourceOwnership(
   ports: AgentScopeLookupPorts | undefined,
-  auth: EphemeralHisAuthContext,
+  auth: AssistantSessionScope,
   bound: ResolvedPatientScope,
   operationId: string,
   input: Record<string, unknown>,
@@ -951,7 +951,7 @@ function assertSubResourceOwnership(
 
 function assertScopeWithPorts(
   ports: AgentScopeLookupPorts | undefined,
-  auth: EphemeralHisAuthContext,
+  auth: AssistantSessionScope,
   operationId: string | undefined,
   rawArgs: unknown,
 ): void {

@@ -16,6 +16,7 @@ import { buildSurgicalMedicationPackages } from '@clinmesh/core/inpatient-surger
 import { SurgeryExecuteComposer } from './inpatient-surgery-execute-composer.tsx'
 import { InpatientSurgeryMaterials } from './inpatient-surgery-materials.tsx'
 import { InpatientActionOutlet, InpatientActionProvider } from '../../shell/inpatient-workspace-actions.tsx'
+import { clinmeshUiAgentBridge } from '../../shell/ui-agent-bridge.ts'
 import { useInpatientWriteIntent } from '../../shell/inpatient-write-intent.ts'
 
 const clients: QueryClient[] = []
@@ -180,6 +181,26 @@ const readyRequest = inpatientSurgeryRequestSchema.parse({
   requestedAt: '2026-11-24T08:00:00+08:00',
   requestedBy: 'inpatient-doctor',
   organizationId: 'org-1',
+})
+
+it('助手可重读整台补录的手术资料，不触发正式提交', async () => {
+  const doctorSession = makeSession('inpatient-doctor'), reload = vi.fn(), posts: string[] = []
+  vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
+    if (init?.method === 'POST') posts.push(path)
+    if (path === '/api/auth/context') return Response.json(doctorSession)
+    throw new Error(`Unexpected fetch ${path}`)
+  }))
+  const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } }); clients.push(client)
+  function Harness() {
+    const write = useInpatientWriteIntent(doctorSession, () => undefined), trigger = useRef<HTMLButtonElement | null>(null)
+    return <SurgeryExecuteComposer admission={admission} session={doctorSession} request={readyRequest} catalog={catalog} reservations={[]} dataReady={false}
+      onRetry={reload} locale="zh-CN" write={write} open focused onOpenChange={() => undefined} returnFocus={trigger} />
+  }
+  render(<QueryClientProvider client={client}><Harness /></QueryClientProvider>)
+  expect((await clinmeshUiAgentBridge.act({ steps: [{ ref: '重试手术资料', action: 'press' }] })).result.ok).toBe(true)
+  expect(reload).toHaveBeenCalledTimes(1)
+  expect(posts).toEqual([])
+  expect(screen.getByRole('button', { name: '记录实际手术' })).toHaveProperty('disabled', true)
 })
 
 it('整台补录支持一键套用台内用药套餐、查看说明书、校验整数换算并免填常规备注提交', async () => {

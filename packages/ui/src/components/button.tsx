@@ -57,6 +57,9 @@ type ButtonProps = RelaxOptional<
   >
 > &
   RelaxOptional<VariantProps<typeof buttonVariants>> & {
+    agentResponsibility?: boolean | undefined
+    'data-agent-responsibility'?: string | undefined
+    'data-agent-confirm'?: string | boolean | undefined
     className?: string | undefined
     children?: ReactNode | undefined
     onClick?:
@@ -68,7 +71,7 @@ type ButtonProps = RelaxOptional<
   }
 
 const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button(
-  { className, variant = "default", size = "default", onClick, ...props },
+  { className, variant = "default", size = "default", onClick, agentResponsibility, ...props },
   ref
 ) {
   return (
@@ -83,6 +86,7 @@ const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button(
           }
         : {})}
       {...omitUndefined(props)}
+      data-agent-responsibility={agentResponsibility || props['data-agent-responsibility'] !== undefined || props.type === 'submit' || props['data-agent-confirm'] !== undefined || variant === 'destructive' ? '' : undefined}
     />
   )
 })

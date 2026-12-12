@@ -1,3 +1,5 @@
+import type { JsonValue } from '@earendil-works/chord/json'
+import { isNonClinicalApproval } from '@clinmesh/contracts/agent-capabilities'
 import { randomUUID } from 'node:crypto'
 import { collectsClinicalReferences, collectBoundContextReferences, collectRequestReferences, collectResponseReferences, initialReferenceEvidence, mergeReferences, readOriginalReferenceResponse, referenceEvidenceSchema, recoveryChecksSchema, sessionIndexEntryRecoverySchema, sessionMetaRecoverySchema, SessionRecoveryChecksDoc, type StoredSessionMeta } from './agent-session-references.ts'
 import { PRACTITIONER_ROLE_HEADER, roleCodeSchema } from '@clinmesh/contracts/his'
@@ -117,7 +119,7 @@ import {
   ClinicianApprovalSignal,
   UiBridgeResultSignal,
   createProductionHisToolsBundle,
-  type EphemeralHisAuthContext,
+  type AssistantSessionScope,
   type ProductionHisToolsBundle,
 } from './agent-his-tools.ts'
 import {
@@ -436,26 +438,19 @@ function clinicianAssistantSystemPrompt(
   const customInstructions = meta.customInstructions?.trim() ?? ''
   return [
     '你是 ClinMesh 中国公立医院仿真 HIS 的可执行临床助手（Clinician Assistant）。',
-    '你不仅能回答临床问题，还可以【直接帮医生完成实际业务操作】（起草病历、诊断草稿、处方草稿、检查检验申请草稿、预填界面表单、核查完诊门禁等），而所有正式签署/确诊/开方/完诊/出院/收退款等高危提交都会自动弹出【医生确认卡片】，由医生一键确认后才真正落库。',
-    '',
-    '## 权限原则：黑名单与确认红线之外，默认全部放行',
-    '- **硬黑名单（仅禁止）**：`auth.*` 身份切换、`agent.*` 密钥与会话管理、`[data-agent-hidden]` 隐藏病例真值、`[data-agent-secret]` 明文口令。',
-    codeExecutionEnabled
-      ? '- **医生一键确认红线（高危正式提交）**：正式签署病历（`encounter_clinical_document_sign`）、确认诊断（`encounter_diagnosis_confirm`）、开立处方（`encounter_prescription_issue`）、确认无需用药（`encounter_medication_conclusion_confirm_none`）、完诊（`encounter_complete`）、开立检查检验申请、分诊提交、住院医嘱/出院、收费退款等。此类操作已物理禁止在 `codemode` 中执行，请用 `tool_search` 加载后由模型直接调用，系统会自动弹出【医生确认卡片】待医生一键确认；医生点拒绝后严禁擅自重试。'
-      : '- **医生一键确认红线（高危正式提交）**：正式签署病历（`encounter_clinical_document_sign`）、确认诊断（`encounter_diagnosis_confirm`）、开立处方（`encounter_prescription_issue`）、确认无需用药（`encounter_medication_conclusion_confirm_none`）、完诊（`encounter_complete`）、开立检查检验申请、分诊提交、住院医嘱/出院、收费退款等。请用 `tool_search` 加载后由模型直接调用，系统会自动弹出【医生确认卡片】待医生一键确认；医生点拒绝后严禁擅自重试。',
-    '- **默认全部放行（自主执行）**：除上述黑名单与确认红线外，所有读取、检索、**切换界面栏位/页签**、展开/筛选面板、表单预填草稿、病历/诊断/处方/检验草稿保存、预签预览、安全质控审计均可直接自主执行！不确定当前可执行事件清单时可调 `list_agent_capabilities`。',
-    '',
-    '## 工具体系与高效工作准则（严禁低效盲猜与反复弹窗）',
+    '你以 actor-clinician-assistant 委托会话执行查询、只读预检与 propose，不直接执行任何业务命令或医生草稿写入。临床采纳与签批只由医生在中栏完成。',
+    '页面辅助操作允许导航、页签、展开、定位与搜索；责任控件（提交、签署、确认、作废、发送、取消与重试）只能高亮说明，不得激活。非临床审批也只能由人点击。',
+    '## 工具体系',
     '1. **结构化草稿与操作提议（委托会话）**：支持通过 `clinical_changeset_read` 读取当前病例的待签批变更、通过 `clinical_changeset_propose` 向待签批变更草稿层提出病历／诊断／检验检查／处方建议、通过 `agent_action_propose` 提出第 ② 档操作提议（含门诊问诊追问等）、通过 `agent_action_list` 查看本人提议状态，以及通过 `care_team_list` 读取照护团队。',
     '2. **体格检查起草红线**：严禁起草、臆造或通过表单代填填写体格检查发现（如心肺听诊、腹部触诊、神经系统查体等）；体格检查发现必须由医生亲自录入。仅允许基于系统已记录的客观测量值（如分诊生命体征）附来源引用经 `clinical_changeset_propose` 提出。',
     '3. **表单代填边界**：`ui_stage_form_draft` 仅适用于尚未切入待签批变更单轨的表单，仅暂存浏览器且绝不点击提交控件（支持 `ui_undo_agent_edits` 一键撤销）；已切入单轨的临床表单请统一使用 `clinical_changeset_propose`。',
-    '4. **主动向患者问诊**：既可通过 `agent_action_propose`（目标操作 `encounter.consultation.ask`）提出问诊追问，也可在过渡期调用 `macro_consultation_ask({ message })`；版本号直接从 `doctor_case_get` 读取，严禁循环试探版本号。',
-    '5. **多项检验/检查/签署/确诊一次确认**：过渡期需要打包旧确认卡片时，先用 `macro_search_clinical_catalog({ kind, queries })` 查齐有效目录 ID，再一次性调用 `batch_confirm_clinical_orders`；严禁逐项反复弹窗打扰医生。',
+    '4. **问诊追问**：通过 agent_action_propose（目标 encounter.consultation.ask）提出，按设置由人批准或受控执行；版本号从 doctor_case_get 读取。',
+    '5. **临床起草**：通过 clinical_changeset_propose 写待审草稿层，不修改医生内容或正式记录；右栏只汇报起草位置。',
     '6. **前端工作台导航与实时协同**：切换栏位（如「问诊记录/患者对话栏」↔「病历记录/病历栏」/「诊断」/「检验检查」/「处方」）直接调用 `ui_navigate_workspace({ target })`；读取页面未保存手改内容调 `ui_read_workspace`。',
     '7. **高频门诊快捷宏**：读病例全貌用 `macro_clinical_briefing`；安全质控预检用 `macro_safety_completion_audit`；写草稿前准备版本号用 `macro_outpatient_write_preflight`；不确定流程调 `read_clinical_playbook`。',
     codeExecutionEnabled
-      ? '8. **全量角色授权 HIS 操作（渐进按需）**：优先用 `tool_search` 加载并由模型直接调用工具；当前工作区已开启可选只读代码执行，仅允许在 `codemode` 中并行编排只读查询（`mode: "query"`），所有草稿（`draft`）、预检（`preview`）、提议（`propose`）、命令写入（`command`）、问诊宏与偏好记忆提议均仅允许模型直接调用。切记：**禁止在 `codemode` 中用 `for` 循环穷举试探版本号**——版本号直接从 `doctor_case_get` 读取。'
-      : '8. **全量角色授权 HIS 操作（渐进按需）**：使用 `tool_search` 按需加载当前角色授权的查询、草稿、预检、提议与写入工具并由模型直接调用；版本号直接从 `doctor_case_get` 读取，不要盲目试探。',
+      ? '8. **全量角色授权 HIS 操作（渐进按需）**：优先用 `tool_search` 加载并由模型直接调用工具；当前工作区已开启可选只读代码执行，仅允许在 `codemode` 中并行编排只读查询（`mode: "query"`），只读预检、propose 与偏好记忆提议只允许模型直接调用，命令与草稿直接写入已禁止。切记：**禁止在 `codemode` 中用 `for` 循环穷举试探版本号**——版本号直接从 `doctor_case_get` 读取。'
+      : '8. **全量角色授权 HIS 操作（渐进按需）**：使用 `tool_search` 按需加载当前角色授权的查询、只读预检与提议工具并由模型直接调用；版本号直接从 `doctor_case_get` 读取，不要盲目试探。',
     '9. **兼容快捷只读工具**：也可随时调用 `read_visible_case_summary`、`read_lab_results`、`read_imaging_reports`、`read_medication_orders`、`read_vital_trends` 与 `propose_clinician_preference`。',
     '10. **隐私与真值红线**：严禁臆造未报告的检验/检查结果；严格遵守 Reveal Policy，严禁假设或泄露任何未向医生公开的隐藏病例真值。',
     ...(!IS_PRODUCTION_BUILD && devReflectionEnabled ? [
@@ -1073,10 +1068,10 @@ function projectCompactionState(
   }
 }
 
-const DEFAULT_HIS_AUTH_TTL_MS = 30 * 60 * 1_000
+const DEFAULT_SESSION_SCOPE_TTL_MS = 30 * 60 * 1_000
 
-interface TimedEphemeralHisAuthContext {
-  readonly context: EphemeralHisAuthContext
+interface TimedAssistantSessionScope {
+  readonly context: AssistantSessionScope
   readonly boundAt: number
 }
 
@@ -1122,7 +1117,7 @@ export interface AgentSessionServiceOptions {
   scopeResolver?: AgentScopeResolverPort
   devReflection?: DevReflectionConfig
   codemodeRuntimeLoader?: CodemodeRuntimeLoader
-  hisAuthTtlMs?: number
+  sessionScopeTtlMs?: number
   verifyStoredAssistantBinding?: (binding: StoredAssistantIdentityBinding) => boolean
   verifyDelegatedSession?: (input: {
     readonly actorId: string
@@ -1221,9 +1216,9 @@ export class AgentSessionService {
   readonly #mirageBridgeRef: { current?: AgentMirageToolBridgePort | undefined }
   readonly #lakehouseBridgeRef: { current?: AgentLakehouseToolBridgePort | undefined }
   readonly #activeAssemblyFilterRef: { current?: AgentActiveAssemblyFilter | undefined }
-  readonly #hisAuthByConversation: Map<number, TimedEphemeralHisAuthContext>
+  readonly #sessionScopeByConversation: Map<number, TimedAssistantSessionScope>
   readonly #originByConversation: Map<number, string>
-  readonly #hisAuthTtlMs: number
+  readonly #sessionScopeTtlMs: number
   readonly #activeActorByConversation: Map<number, string>
   readonly #activeActorContextByConversation: Map<number, ActorContext>
   readonly #activeActorRolesByConversation: Map<number, readonly string[]>
@@ -1265,9 +1260,9 @@ export class AgentSessionService {
     mirageBridgeRef: { current?: AgentMirageToolBridgePort | undefined },
     lakehouseBridgeRef: { current?: AgentLakehouseToolBridgePort | undefined },
     activeAssemblyFilterRef: { current?: AgentActiveAssemblyFilter | undefined },
-    hisAuthByConversation: Map<number, TimedEphemeralHisAuthContext>,
+    sessionScopeByConversation: Map<number, TimedAssistantSessionScope>,
     originByConversation: Map<number, string>,
-    hisAuthTtlMs: number,
+    sessionScopeTtlMs: number,
     activeActorByConversation: Map<number, string>,
     activeActorContextByConversation: Map<number, ActorContext>,
     activeActorRolesByConversation: Map<number, readonly string[]>,
@@ -1302,9 +1297,9 @@ export class AgentSessionService {
     this.#mirageBridgeRef = mirageBridgeRef
     this.#lakehouseBridgeRef = lakehouseBridgeRef
     this.#activeAssemblyFilterRef = activeAssemblyFilterRef
-    this.#hisAuthByConversation = hisAuthByConversation
+    this.#sessionScopeByConversation = sessionScopeByConversation
     this.#originByConversation = originByConversation
-    this.#hisAuthTtlMs = hisAuthTtlMs
+    this.#sessionScopeTtlMs = sessionScopeTtlMs
     this.#activeActorByConversation = activeActorByConversation
     this.#activeActorContextByConversation = activeActorContextByConversation
     this.#activeActorRolesByConversation = activeActorRolesByConversation
@@ -1331,9 +1326,9 @@ export class AgentSessionService {
       const mirageBridgeRef: { current?: AgentMirageToolBridgePort | undefined } = {}
       const lakehouseBridgeRef: { current?: AgentLakehouseToolBridgePort | undefined } = {}
       const activeAssemblyFilterRef: { current?: AgentActiveAssemblyFilter | undefined } = {}
-      const hisAuthByConversation = new Map<number, TimedEphemeralHisAuthContext>()
+      const sessionScopeByConversation = new Map<number, TimedAssistantSessionScope>()
       const originByConversation = new Map<number, string>()
-      const hisAuthTtlMs = options.hisAuthTtlMs ?? DEFAULT_HIS_AUTH_TTL_MS
+      const sessionScopeTtlMs = options.sessionScopeTtlMs ?? DEFAULT_SESSION_SCOPE_TTL_MS
       const activeActorByConversation = new Map<number, string>()
       const activeActorContextByConversation = new Map<number, ActorContext>()
       const activeActorRolesByConversation = new Map<number, readonly string[]>()
@@ -1370,10 +1365,10 @@ export class AgentSessionService {
         resolveTrustedMirageBinding: (conversationId) => {
           const actor = activeActorContextByConversation.get(conversationId)
           if (actor === undefined) return undefined
-          const authEntry = hisAuthByConversation.get(conversationId)
+          const authEntry = sessionScopeByConversation.get(conversationId)
           if (authEntry === undefined) return undefined
-          if (Date.now() - authEntry.boundAt > hisAuthTtlMs) {
-            hisAuthByConversation.delete(conversationId)
+          if (Date.now() - authEntry.boundAt > sessionScopeTtlMs) {
+            sessionScopeByConversation.delete(conversationId)
             return undefined
           }
           return {
@@ -1412,11 +1407,11 @@ export class AgentSessionService {
         getDispatcher: () => httpDispatcherRef.current,
         getEnabledModules: () => activeAssemblyFilterRef.current?.enabledModules,
         getWorldMode: () => activeAssemblyFilterRef.current?.worldMode,
-        getAuthContext: (conversationId) => {
-          const entry = hisAuthByConversation.get(conversationId)
+        getSessionScope: (conversationId) => {
+          const entry = sessionScopeByConversation.get(conversationId)
           if (entry === undefined) return undefined
-          if (Date.now() - entry.boundAt > hisAuthTtlMs) {
-            hisAuthByConversation.delete(conversationId)
+          if (Date.now() - entry.boundAt > sessionScopeTtlMs) {
+            sessionScopeByConversation.delete(conversationId)
             return undefined
           }
           return entry.context
@@ -1642,22 +1637,35 @@ export class AgentSessionService {
       scope => options.visibleCaseReader?.readVitalTrends?.(scope) ?? '当前会话暂无生命体征与问诊记录。',
     )
 
-    const proposeClinicianPreferenceTool = defineTool({
+    const preferenceParameters = {
+      type: 'object', properties: { preference: { type: 'string', description: '通用工作偏好，不含患者信息。' } },
+      required: ['preference'], additionalProperties: false,
+    } as const
+    type PreferenceCheckpoint = { approvalId: string; memoryId: string; scope: string }
+    const proposeClinicianPreferenceTool = defineTool<typeof preferenceParameters, JsonValue, PreferenceCheckpoint>({
       name: 'propose_clinician_preference',
       description: '提议一条通用医生工作/输出格式偏好（如“病历整理优先采用 SOAP 结构”）。仅创建待审核提案，必须经医生手动批准后才生效，严禁包含任何患者个人信息。',
       callers: ['model'],
-      parameters: {
-        type: 'object',
-        properties: {
-          preference: {
-            type: 'string',
-            description: '简短、通用的输出风格或临床整理偏好（不含具体患者信息）。',
-          },
-        },
-        required: ['preference'],
-        additionalProperties: false,
-      } as const,
+      parameters: preferenceParameters,
       execute: async (args, api, context) => {
+        if (api.wake !== undefined && api.checkpoint !== undefined) {
+          const { approvalId, memoryId, scope } = api.checkpoint
+          const signal = await api.readSignal(ClinicianApprovalSignal, approvalId, context)
+          const accepted = signal !== undefined && signal.kind !== 'expired' && signal.value.approved
+          let approved = false
+          await api.commit(async tx => {
+            const memories = await tx.doc(ClinMeshClinicianMemoryDoc)
+            const item = memories.byScope[scope]?.find(item => item.id === memoryId)
+            if (item?.status === 'pending') {
+              item.status = accepted ? 'approved' : 'discarded'
+              item.updatedAt = new Date().toISOString()
+            }
+            approved = accepted && item?.status === 'approved'
+            const approvals = await tx.doc(ClinMeshPendingApprovalsDoc, api.conversationId)
+            approvals.items = approvals.items.filter(item => item.approvalId !== approvalId)
+          }, context)
+          return { isError: !approved, output: [{ type: 'text', text: approved ? '医生已批准工作偏好。' : '工作偏好未获批准，不生效。' }] }
+        }
         const meta = await api.snapshot(ClinMeshSessionMetaDoc, api.conversationId, context)
         if (meta === undefined || meta.kind !== 'clinician-assistant' || harnessRef === undefined) {
           return {
@@ -1684,24 +1692,32 @@ export class AgentSessionService {
         }
         const scope = memoryScopeKey(meta.workspaceId, meta.roleCode, actingActorId)
         const nowIso = new Date().toISOString()
-        await harnessRef.commit(async (tx) => {
+        const approvalId = `appr-preference-${randomUUID()}`
+        const memoryId = await harnessRef.commit(async tx => {
           const doc = await tx.doc(ClinMeshClinicianMemoryDoc)
           const existing = doc.byScope[scope] ?? []
-          if (!existing.some(item => item.content === content && item.status !== 'discarded')) {
-            existing.push({
-              id: `mem-${randomUUID()}`,
-              content,
-              status: 'pending',
-              source: 'assistant',
-              createdAt: nowIso,
-              updatedAt: nowIso,
-            })
-            doc.byScope[scope] = existing
-          }
+          if (existing.some(item => item.content === content && item.status === 'approved')) return undefined
+          const memoryId = `mem-${randomUUID()}`
+          existing.push({ id: memoryId, content, status: 'pending', source: 'assistant', createdAt: nowIso, updatedAt: nowIso })
+          doc.byScope[scope] = existing
+          const approvals = await tx.doc(ClinMeshPendingApprovalsDoc, api.conversationId)
+          approvals.items.push({ approvalId, taskId: api.taskId, callId: api.callId,
+            operationId: 'assistant.preference.confirm', toolName: 'propose_clinician_preference',
+            title: '确认工作偏好', summary: content, risk: 'write', details: [], argumentsPreview: '',
+            createdAt: nowIso, expiresAt: new Date(api.now() + 600_000).toISOString() })
+          return memoryId
         }, BACKGROUND_CONTEXT)
-        return {
-          output: [{ type: 'text', text: `已提交待医生审批的工作偏好提案：「${content}」（需医生手动点击批准后生效）。` }],
-        }
+        if (memoryId === undefined) return { output: [{ type: 'text', text: '该工作偏好已经批准并生效。' }] }
+        return { kind: 'sleep', signals: [ClinicianApprovalSignal.key(approvalId)], until: api.now() + 600_000,
+          checkpoint: { approvalId, memoryId, scope } }
+      },
+      cancel: async (_args, api, context) => {
+        const approvalId = api.checkpoint?.approvalId
+        if (approvalId === undefined) return
+        await api.commit(async tx => {
+          const approvals = await tx.doc(ClinMeshPendingApprovalsDoc, api.conversationId)
+          approvals.items = approvals.items.filter(item => item.approvalId !== approvalId)
+        }, context)
       },
     })
 
@@ -2067,9 +2083,9 @@ export class AgentSessionService {
         mirageBridgeRef,
         lakehouseBridgeRef,
         activeAssemblyFilterRef,
-        hisAuthByConversation,
+        sessionScopeByConversation,
         originByConversation,
-        hisAuthTtlMs,
+        sessionScopeTtlMs,
         activeActorByConversation,
         activeActorContextByConversation,
         activeActorRolesByConversation,
@@ -2339,24 +2355,22 @@ export class AgentSessionService {
     }
   }
 
-  #pruneExpiredHisAuth(now = Date.now()): void {
-    for (const [conversationId, entry] of this.#hisAuthByConversation) {
-      if (now - entry.boundAt > this.#hisAuthTtlMs) {
-        this.#hisAuthByConversation.delete(conversationId)
+  #pruneExpiredSessionScopes(now = Date.now()): void {
+    for (const [conversationId, entry] of this.#sessionScopeByConversation) {
+      if (now - entry.boundAt > this.#sessionScopeTtlMs) {
+        this.#sessionScopeByConversation.delete(conversationId)
       }
     }
   }
 
-  #bindEphemeralHisAuth(
+  #bindSessionScope(
     conversationId: number,
     meta: StoredSessionMeta,
     headers: Headers,
     actorPractitionerRoleId?: string,
   ): void {
     const now = Date.now()
-    this.#pruneExpiredHisAuth(now)
-    const cookie = headers.get('cookie')?.trim()
-    const authorization = headers.get('authorization')?.trim()
+    this.#pruneExpiredSessionScopes(now)
     // 严格优先使用会话创建时锁定的执业岗位，不受医生在其他页面切换岗位的影响
     const practitionerRoleId = meta.practitionerRoleId?.trim()
       || actorPractitionerRoleId?.trim()
@@ -2369,11 +2383,9 @@ export class AgentSessionService {
         ? `http://${hostHeader}`
         : 'http://localhost'
     this.#originByConversation.set(conversationId, origin)
-    this.#hisAuthByConversation.set(conversationId, {
+    this.#sessionScopeByConversation.set(conversationId, {
       boundAt: now,
       context: {
-        ...(cookie ? { cookie } : {}),
-        ...(authorization ? { authorization } : {}),
         ...(practitionerRoleId ? { practitionerRoleId } : {}),
         origin,
         roleCode: meta.roleCode,
@@ -2557,7 +2569,7 @@ export class AgentSessionService {
     } else {
       this.#activeActorRolesByConversation.delete(conversation.id)
     }
-    this.#bindEphemeralHisAuth(conversation.id, meta, headers, meta.practitionerRoleId ?? actor.practitionerRoleId)
+    this.#bindSessionScope(conversation.id, meta, headers, meta.practitionerRoleId ?? actor.practitionerRoleId)
     const wakeBinding = await this.#bindWakeProviderIfNeeded(conversation, meta, lockedActor, headers)
 
     try {
@@ -2616,7 +2628,7 @@ export class AgentSessionService {
   }
 
   #clearConversationRuntimeBindings(conversationId: ConversationId, providerSessionId: string | undefined): void {
-    this.#hisAuthByConversation.delete(conversationId)
+    this.#sessionScopeByConversation.delete(conversationId)
     this.#originByConversation.delete(conversationId)
     this.#activeActorByConversation.delete(conversationId)
     this.#activeActorContextByConversation.delete(conversationId)
@@ -2631,9 +2643,9 @@ export class AgentSessionService {
     }
   }
 
-  get activeHisAuthCount(): number {
-    this.#pruneExpiredHisAuth()
-    return this.#hisAuthByConversation.size
+  get activeSessionScopeCount(): number {
+    this.#pruneExpiredSessionScopes()
+    return this.#sessionScopeByConversation.size
   }
 
   get activeActorRolesCount(): number {
@@ -2658,7 +2670,7 @@ export class AgentSessionService {
       controller.abort()
     }
     this.#activeWatchers.clear()
-    this.#hisAuthByConversation.clear()
+    this.#sessionScopeByConversation.clear()
     this.#originByConversation.clear()
     this.#activeActorByConversation.clear()
     this.#activeActorContextByConversation.clear()
@@ -3111,7 +3123,7 @@ export class AgentSessionService {
         this.#activeActorRolesByConversation.delete(conversation.id)
       }
       this.#lastTurnModelBySession.set(meta.sessionId, toNonSecretTurnMetadata(resolved, headers))
-      this.#bindEphemeralHisAuth(conversation.id, metaWithActor, headers, metaWithActor.practitionerRoleId ?? actor.practitionerRoleId)
+      this.#bindSessionScope(conversation.id, metaWithActor, headers, metaWithActor.practitionerRoleId ?? actor.practitionerRoleId)
       if (!isBusy) {
         this.#devReflection?.startTurn(conversation.id)
       }
@@ -3887,11 +3899,11 @@ export class AgentSessionService {
     this.#assertRecoveryReady(conversation.id)
     const approvalsDoc = await this.#harness.snapshot(ClinMeshPendingApprovalsDoc, conversation.id, BACKGROUND_CONTEXT)
     const pending = approvalsDoc?.items.find(item => item.approvalId === approvalId)
-    if (pending === undefined) {
-      throw new AgentSessionError('AGENT_APPROVAL_NOT_FOUND', '未找到待确认的高危操作，可能已处理或已超时。', 404)
+    if (pending === undefined || !isNonClinicalApproval(pending)) {
+      throw new AgentSessionError('AGENT_APPROVAL_NOT_FOUND', '未找到可处理的非临床审批；临床事项请在中栏处理。', 404)
     }
 
-    // Refresh ephemeral clinician cookie/origin (and bounded LLM binding if needed) before waking
+    // Refresh request origin and bounded LLM binding before waking
     const delivery = await this.#deliverWakeSignal(
       conversation,
       meta,
@@ -3929,7 +3941,7 @@ export class AgentSessionService {
       return { delivered: false }
     }
 
-    // Refresh ephemeral clinician cookie/origin (and bounded LLM binding if needed) before waking
+    // Refresh request origin and bounded LLM binding before waking
     const delivery = await this.#deliverWakeSignal(
       conversation,
       meta,
@@ -4561,7 +4573,7 @@ export class AgentSessionService {
         this.#activeActorRolesByConversation.delete(conversation.id)
       }
       this.#lastTurnModelBySession.set(meta.sessionId, toNonSecretTurnMetadata(resolved, headers))
-      this.#bindEphemeralHisAuth(conversation.id, meta, headers, meta.practitionerRoleId ?? actor.practitionerRoleId)
+      this.#bindSessionScope(conversation.id, meta, headers, meta.practitionerRoleId ?? actor.practitionerRoleId)
       this.#devReflection?.startTurn(conversation.id)
       const openArtifactActive = this.#openArtifact?.isEnabledForSession({
         presentationEnabled: isPresentationEnabled(meta),
@@ -4751,7 +4763,7 @@ export class AgentSessionService {
         queuedInputs: projectQueuedInputs(inbox),
         retryState: projectRetryState(live, text => this.#providers.redact(text)),
         compactionState: projectCompactionState(live, text => this.#providers.redact(text)),
-        pendingApprovals: cachedApprovalsDoc?.items ?? [],
+        pendingApprovals: cachedApprovalsDoc?.items.filter(isNonClinicalApproval) ?? [],
         pendingUiRequests: cachedUiBridgeDoc?.requests ?? [],
         pendingOpenArtifactWakes: cachedPendingWakesDoc?.items ?? [],
         ...(reflectionsDocDef === undefined
@@ -4787,7 +4799,7 @@ export class AgentSessionService {
           : {}),
         ...(dirty.has('approvals')
           ? {
-              pendingApprovals: cachedApprovalsDoc?.items ?? [],
+              pendingApprovals: cachedApprovalsDoc?.items.filter(isNonClinicalApproval) ?? [],
               mutationVersion: cachedApprovalsDoc?.mutationVersion ?? 0,
             }
           : {}),
@@ -5522,7 +5534,7 @@ export class AgentSessionService {
       queuedInputs: projectQueuedInputs(inbox),
       retryState: projectRetryState(live, text => this.#providers.redact(text)),
       compactionState: projectCompactionState(live, text => this.#providers.redact(text)),
-      pendingApprovals: approvalsDoc?.items ?? [],
+      pendingApprovals: approvalsDoc?.items.filter(isNonClinicalApproval) ?? [],
       pendingUiRequests: uiBridgeDoc?.requests ?? [],
       pendingOpenArtifactWakes: pendingWakesDoc?.items ?? [],
       ...(reflectionsDocDef === undefined

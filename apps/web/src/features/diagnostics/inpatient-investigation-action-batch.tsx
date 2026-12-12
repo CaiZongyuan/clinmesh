@@ -91,8 +91,8 @@ function ActionList({ admission, session, locale, write, data, surgeries, refres
       <Button size="sm" data-agent-confirm disabled={disabled} onClick={() => { setReview(selected.map(row => row.snapshot)); setNotice('') }}>{t(`集中${label}`, `Review ${label}`)}</Button>
     </div> : null}
     {cancelBatch.failed || retryBatch.failed ? <Alert variant="destructive"><AlertDescription>{t('原选择无法可靠读取或保存，已阻止发送。', 'Original selections cannot be read or saved reliably.')}
-      {cancelBatch.failed ? <Button variant="outline" onClick={() => { setAction('cancel'); setDiscard(true) }}>{t('丢弃取消申请待办', 'Discard cancellation selections')}</Button> : null}
-      {retryBatch.failed ? <Button variant="outline" onClick={() => { setAction('retry'); setDiscard(true) }}>{t('丢弃失败重试待办', 'Discard retry selections')}</Button> : null}
+      {cancelBatch.failed ? <Button data-agent-responsibility="" variant="outline" onClick={() => { setAction('cancel'); setDiscard(true) }}>{t('丢弃取消申请待办', 'Discard cancellation selections')}</Button> : null}
+      {retryBatch.failed ? <Button data-agent-responsibility="" variant="outline" onClick={() => { setAction('retry'); setDiscard(true) }}>{t('丢弃失败重试待办', 'Discard retry selections')}</Button> : null}
     </AlertDescription></Alert> : null}
     {[{ batch: cancelBatch, action: 'cancel' as const }, { batch: retryBatch, action: 'retry' as const }].map(({ batch, action }) => <div key={action}>
       {batch.items.length > 0 ? <section aria-label={t(`${action === 'cancel' ? '取消申请' : '重新生成'}逐项结果`, 'Action outcomes')} className="text-sm">
@@ -107,6 +107,6 @@ function ActionList({ admission, session, locale, write, data, surgeries, refres
       <div className="flex flex-col gap-2 overflow-y-auto p-4">{notice ? <Alert variant="destructive"><AlertDescription>{notice}</AlertDescription></Alert> : null}{review?.map(snapshot => <article key={snapshot.request.id}><strong>{investigationActionName(snapshot)}</strong>{details(snapshot)}</article>)}<p className="text-sm">{cancel ? t('取消理由：不再需要。既有费用和记录保留，不自动退款。', 'No longer needed. Existing charges and records remain; no automatic refund.') : t('重新提交生成，等待报告签发。', 'Retry generation; wait for report issuance.')}</p></div>
       <DialogFooter><DialogClose render={<Button variant="outline" />}>{t('返回修改', 'Back')}</DialogClose><Button data-agent-confirm disabled={disabled} onClick={() => { void confirm() }}>{cancel ? t('确认取消申请', 'Confirm cancellation') : t('确认重新生成', 'Confirm retries')}</Button></DialogFooter>
     </DialogContent></Dialog>
-    <Dialog open={discard} onOpenChange={setDiscard}><DialogContent><DialogHeader><DialogTitle>{t('丢弃待处理清单', 'Discard list')}</DialogTitle><DialogDescription>{t('清除未发送的选择，保留已完成操作。', 'Clear unsent selections; completed operations remain.')}</DialogDescription></DialogHeader><DialogFooter><DialogClose render={<Button variant="outline" />}>{t('保留待处理清单', 'Keep list')}</DialogClose><Button disabled={batch.busy || unknown} onClick={() => { if (batch.clear()) setDiscard(false) }}>{t('确认丢弃', 'Confirm discard')}</Button></DialogFooter></DialogContent></Dialog>
+    <Dialog open={discard} onOpenChange={setDiscard}><DialogContent><DialogHeader><DialogTitle>{t('丢弃待处理清单', 'Discard list')}</DialogTitle><DialogDescription>{t('清除未发送的选择，保留已完成操作。', 'Clear unsent selections; completed operations remain.')}</DialogDescription></DialogHeader><DialogFooter><DialogClose render={<Button variant="outline" />}>{t('保留待处理清单', 'Keep list')}</DialogClose><Button data-agent-responsibility="" disabled={batch.busy || unknown} onClick={() => { if (batch.clear()) setDiscard(false) }}>{t('确认丢弃', 'Confirm discard')}</Button></DialogFooter></DialogContent></Dialog>
   </section>
 }

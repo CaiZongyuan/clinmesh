@@ -1,11 +1,15 @@
 // @vitest-environment jsdom
 
 import { Button } from '@clinmesh/ui/components/button'
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@clinmesh/ui/components/collapsible'
 import { Checkbox } from '@clinmesh/ui/components/checkbox'
 import { Field, FieldLabel } from '@clinmesh/ui/components/field'
 import { Input } from '@clinmesh/ui/components/input'
+import { Tabs, TabsList, TabsTrigger } from '@clinmesh/ui/components/tabs'
 import { Textarea } from '@clinmesh/ui/components/textarea'
+import { ToggleGroup, ToggleGroupItem } from '@clinmesh/ui/components/toggle-group'
 import { withSource } from '@clinmesh/ui/lib/ui-sdk-bridge'
+import userEvent from '@testing-library/user-event'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { AgentAction } from '@ui-sdk/react/agent'
 import { useState } from 'react'
@@ -13,7 +17,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { InpatientConfirmation } from './inpatient-confirmation.tsx'
 import { InpatientWriteRecovery } from './inpatient-write-recovery.tsx'
 
-type RegisterToolsAllow = (step: AgentAction, options: { signal: AbortSignal }) => boolean | Promise<boolean>
+type RegisterToolsAllow = (step: AgentAction, options: { signal: AbortSignal; targets: readonly HTMLElement[] }) => boolean | Promise<boolean>
 
 interface RegisteredWebMcpTool {
   name: string
@@ -74,6 +78,142 @@ afterAll(() => {
 })
 
 describe('ui-agent-bridge WebMCP confirmation gate', () => {
+  it.each(['direct-toggle', 'webmcp-toggle', 'direct-setPressed', 'webmcp-setPressed', 'navigate'] as const)('真实医嘱时效在 %s 路径拒绝代填且零编辑请求，人工仍可保存', async path => {
+    const { mountSingleTrack, cleanupSingleTrack } = await import('../features/inpatient/inpatient-single-track.fixture.tsx')
+    const state = mountSingleTrack('orders', { medicationCatalog: true, diagnosed: true }), user = userEvent.setup()
+    try {
+      await user.click(await screen.findByRole('button', { name: '开立医嘱' }))
+      await user.type(screen.getByRole('textbox', { name: '医嘱项目' }), '合成药品')
+      await user.click(await screen.findByRole('button', { name: '选择合成药品' }))
+      await user.click(screen.getByRole('button', { name: '完成选择' }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      const temporary = await screen.findByRole('button', { name: '临时' })
+      await waitFor(() => expect(temporary).toHaveProperty('disabled', false))
+      const group = bridge.snapshot().find(item => item.component === 'toggle' && item.label === '医嘱时效')!
+      expect(group).toBeDefined()
+      const writes = state.posts.length
+      bridge.setConfirmPolicy('allow')
+      const steps = [{ ref: path.endsWith('setPressed') ? '临时' : group.ref, action: path.endsWith('setPressed') ? 'setPressed' : 'toggle', args: path.endsWith('setPressed') ? [true] : ['temporary'] }]
+      const result = path === 'navigate' ? await bridge.navigate('临时') : path.startsWith('webmcp')
+        ? await captured.tools.get('act')!.execute({ steps }) as { ok: boolean }
+        : (await bridge.act({ steps })).result
+      expect(result.ok).toBe(false)
+      expect(state.posts).toHaveLength(writes)
+      expect(state.readChangeset()?.groups[0]?.payload.duration).toBe('long')
+      expect(temporary.getAttribute('aria-pressed')).toBe('false')
+      await user.click(temporary)
+      await waitFor(() => expect(state.readChangeset()?.groups[0]?.payload.duration).toBe('temporary'))
+      expect(state.posts).toHaveLength(writes + 1)
+    } finally { cleanupSingleTrack() }
+  })
+
+  it.each(['direct-toggle', 'webmcp-toggle', 'direct-setPressed', 'webmcp-setPressed', 'navigate'] as const)('单轨中未标记的临床 ToggleGroup 在 %s 路径也拒绝修改，保留辅助切换', async path => {
+    const changed = vi.fn(), filtered = vi.fn()
+    render(<main data-agent-single-track="true"><ToggleGroup aria-label="临床时效" defaultValue={['long']} onValueChange={changed}>
+      <ToggleGroupItem value="long">长期</ToggleGroupItem><ToggleGroupItem value="temporary">临时</ToggleGroupItem>
+    </ToggleGroup><section data-agent-search="true"><ToggleGroup aria-label="目录筛选" defaultValue={['all']} onValueChange={filtered}>
+      <ToggleGroupItem value="all">全部项目</ToggleGroupItem><ToggleGroupItem value="available">可用项目</ToggleGroupItem>
+    </ToggleGroup></section></main>)
+    const clinicalRef = bridge.snapshot().find(item => item.component === 'toggle' && item.label === '临床时效')!.ref
+    const pressed = path.endsWith('setPressed')
+    const input = { steps: [{ ref: pressed ? '临时' : clinicalRef, action: pressed ? 'setPressed' : 'toggle', args: pressed ? [true] : ['temporary'] }] }
+    const denied = path === 'navigate' ? await bridge.navigate('临时') : path.startsWith('webmcp')
+      ? await captured.tools.get('act')!.execute(input) as { ok: boolean } : (await bridge.act(input)).result
+    expect(denied.ok).toBe(false)
+    expect(changed).not.toHaveBeenCalled()
+    const safeRef = bridge.snapshot().find(item => item.component === 'toggle' && item.label === '目录筛选')!.ref
+    const safeInput = { steps: [{ ref: pressed ? '可用项目' : safeRef, action: pressed ? 'setPressed' : 'toggle', args: pressed ? [true] : ['available'] }] }
+    const allowed = path === 'navigate' ? await bridge.navigate('可用项目') : path.startsWith('webmcp')
+      ? await captured.tools.get('act')!.execute(safeInput) as { ok: boolean } : (await bridge.act(safeInput)).result
+    expect(allowed.ok).toBe(true)
+    expect(filtered).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['direct', 'webmcp'] as const)('父组件代理的等价标签在 %s 路径拒绝责任按钮，保留只读按钮', async path => {
+    const submit = vi.fn(), read = vi.fn()
+    render(<main><Collapsible defaultOpen><CollapsibleTrigger>操作面板</CollapsibleTrigger><CollapsiblePanel>
+      <Button agentResponsibility onClick={submit}><span>Confirm cancellation</span><span aria-hidden="true">!</span></Button>
+      <Button agentResponsibility onClick={submit}>Résumé Straße</Button>
+      <Button onClick={read}>View details</Button>
+    </CollapsiblePanel></Collapsible></main>)
+    const ref = bridge.snapshot().find(item => item.component === 'collapsible')!.ref
+    const execute = async (label: string) => {
+      const input = { steps: [{ ref, action: 'press', args: [label] }] }
+      return path === 'direct' ? (await bridge.act(input)).result : await captured.tools.get('act')!.execute(input) as { ok: boolean }
+    }
+    for (const label of ['Confirm cancellation', 'confirm cancellation', 'cancellation', 'Confirm the cancellation', 'resume strasse']) {
+      expect((await execute(label)).ok, label).toBe(false)
+      expect(submit).not.toHaveBeenCalled()
+    }
+    expect(screen.getByRole('button', { name: 'Résumé Straße' }).getAttribute('data-agent-highlight')).toBe('true')
+    expect((await execute('view details')).ok).toBe(true)
+    expect(read).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm cancellation' }))
+    expect(submit).toHaveBeenCalledTimes(1)
+  })
+
+  it('无法确定代理激活的真实目标时拒绝执行', async () => {
+    render(<Collapsible defaultOpen><CollapsibleTrigger>空面板</CollapsibleTrigger><CollapsiblePanel /></Collapsible>)
+    const ref = bridge.snapshot().find(item => item.component === 'collapsible')!.ref
+    expect(await captured.allow!({ component: 'collapsible', ref, action: 'press', args: ['unresolved'] }, { signal: new AbortController().signal, targets: [] })).toBe(false)
+  })
+
+  it('责任页签按 value 激活时检查真实页签标记，不被父 Tabs 代理绕过', async () => {
+    const changed = vi.fn()
+    render(<main><Tabs defaultValue="read" onValueChange={changed}><TabsList aria-label="操作页签">
+      <TabsTrigger value="read">查看资料</TabsTrigger><TabsTrigger value="commit" data-agent-responsibility="">执行责任</TabsTrigger>
+    </TabsList></Tabs></main>)
+    const tabsRef = bridge.snapshot().find(item => item.component === 'tabs')!.ref
+    const result = await captured.tools.get('act')!.execute({ steps: [{ ref: tabsRef, action: 'setValue', args: ['commit'] }] }) as { ok: boolean }
+    expect(result.ok).toBe(false)
+    expect(changed).not.toHaveBeenCalled()
+    expect(screen.getByRole('tab', { name: '执行责任' }).getAttribute('data-agent-highlight')).toBe('true')
+  })
+
+  it('责任字段的值修改与 stage 也拒绝并高亮，不被单轨预过滤或代填绕过', async () => {
+    const changed = vi.fn()
+    render(<main><section data-agent-responsibility=""><Input aria-label="责任字段" onChange={changed} /></section></main>)
+    const staged = await bridge.stage([{ ref: '责任字段', value: '不可保存' }])
+    expect(staged.applied).toEqual([])
+    expect(screen.getByRole('textbox')).toHaveProperty('value', '')
+    expect(changed).not.toHaveBeenCalled()
+    expect(document.querySelector('section')?.getAttribute('data-agent-highlight')).toBe('true')
+    document.querySelector('main')!.setAttribute('data-agent-single-track', 'true')
+    const result = await bridge.act({ steps: [{ ref: '责任字段', action: 'setValue', args: ['不可保存'] }] })
+    expect(result.result.ok).toBe(false)
+    expect(changed).not.toHaveBeenCalled()
+  })
+
+  it.each(['direct', 'webmcp', 'navigate'] as const)('真实目标祖先标记阻断 %s 激活与导航回退，只高亮且不提交', async path => {
+    const onSubmit = vi.fn()
+    render(<main><section data-agent-responsibility=""><Button onClick={onSubmit}><span>责任操作图标</span></Button></section></main>)
+    bridge.setConfirmPolicy('allow')
+    const result = path === 'navigate' ? await bridge.navigate('责任操作图标')
+      : path === 'webmcp' ? await captured.tools.get('act')!.execute({ steps: [{ ref: '责任操作图标', action: 'press' }] }) as { ok: boolean }
+      : (await bridge.act({ steps: [{ ref: '责任操作图标', action: 'press' }] })).result
+    expect(result.ok).toBe(false)
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(document.querySelector('section')?.getAttribute('data-agent-highlight')).toBe('true')
+    fireEvent.click(screen.getByRole('button'))
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+  })
+
+  it('单轨工作面的搜索仍可输入，键盘提交与表单 submit 等价动作被拒绝', async () => {
+    const submitted = vi.fn()
+    render(<main data-agent-single-track="true"><form onSubmit={event => { event.preventDefault(); submitted() }}>
+      <Input type="search" aria-label="搜索检查" /><Button type="submit">发送检查申请</Button>
+    </form></main>)
+    const search = await bridge.act({ steps: [{ ref: '搜索检查', action: 'setValue', args: ['胸片'] }] })
+    expect(search.result.ok).toBe(true)
+    expect(screen.getByRole('searchbox')).toHaveProperty('value', '胸片')
+    for (const action of ['submit', 'keyDown']) {
+      const allowed = await captured.allow!({ component: 'input', ref: '搜索检查', action, args: ['Enter'] }, { signal: new AbortController().signal, targets: [screen.getByRole('searchbox')] })
+      expect(allowed).toBe(false)
+    }
+    expect(submitted).not.toHaveBeenCalled()
+    expect(screen.getByRole('button').getAttribute('data-agent-highlight')).toBe('true')
+  })
+
   it('registers WebMCP tools with the shared confirmation gate instead of allow-all', async () => {
     expect(captured.allow).toBeTypeOf('function')
     expect(captured.tools.has('act')).toBe(true)
@@ -95,9 +235,10 @@ describe('ui-agent-bridge WebMCP confirmation gate', () => {
       label: '查看详情',
     }
 
+    render(<main><Button>查看详情</Button><Button agentResponsibility>确认提交</Button></main>)
     bridge.setConfirmPolicy('deny')
-    expect(await captured.allow!(confirmStep, { signal: controller.signal })).toBe(false)
-    expect(await captured.allow!(readStep, { signal: controller.signal })).toBe(true)
+    expect(await captured.allow!(confirmStep, { signal: controller.signal, targets: [screen.getByRole('button', { name: '确认提交' })] })).toBe(false)
+    expect(await captured.allow!(readStep, { signal: controller.signal, targets: [screen.getByRole('button', { name: '查看详情' })] })).toBe(true)
   })
 
   it('blocks high-risk data-agent-confirm actions via WebMCP act in deny mode while allowing non-confirm controls', async () => {
@@ -127,60 +268,19 @@ describe('ui-agent-bridge WebMCP confirmation gate', () => {
     expect(onHighRisk).not.toHaveBeenCalled()
   })
 
-  it('prompts once in interactive mode for WebMCP act without double-confirming or double-logging', async () => {
+  it.each(['interactive', 'allow'] as const)('责任控件在 %s 策略下仍拒绝，高亮后由人亲自激活', async (policy) => {
     const onHighRisk = vi.fn()
-    render(
-      <Button type="button" data-agent-confirm="确认住院高危操作" onClick={onHighRisk}>确认住院高危操作</Button>,
-    )
-
-    const actTool = captured.tools.get('act')!
-    bridge.setConfirmPolicy('interactive')
-
-    // First attempt: human denies
-    const logBeforeDeny = bridge.getConfirmLog().length
-    const deniedPromise = actTool.execute({
-      steps: [{ ref: '确认住院高危操作', action: 'press' }],
-    }) as Promise<{ ok: boolean }>
-    await waitFor(() => expect(bridge.getPendingConfirmations()).toHaveLength(1))
-    const denyId = bridge.getPendingConfirmations()[0]!.id
-    expect(bridge.resolveConfirmation(denyId, false)).toBe(true)
-    const deniedResult = await deniedPromise
-    expect(deniedResult.ok).toBe(false)
-    expect(onHighRisk).not.toHaveBeenCalled()
-    expect(bridge.getConfirmLog()).toHaveLength(logBeforeDeny + 1)
-
-    // Second attempt: human approves — must execute once and log once without queuing a duplicate prompt
-    const logBeforeApprove = bridge.getConfirmLog().length
-    const approvedPromise = actTool.execute({
-      steps: [{ ref: '确认住院高危操作', action: 'press' }],
-    }) as Promise<{ ok: boolean }>
-    await waitFor(() => expect(bridge.getPendingConfirmations()).toHaveLength(1))
-    const approveId = bridge.getPendingConfirmations()[0]!.id
-    expect(bridge.resolveConfirmation(approveId, true)).toBe(true)
-    const approvedResult = await approvedPromise
-    expect(approvedResult.ok).toBe(true)
-    expect(onHighRisk).toHaveBeenCalledTimes(1)
-    expect(bridge.getPendingConfirmations()).toHaveLength(0)
-    expect(bridge.getConfirmLog()).toHaveLength(logBeforeApprove + 1)
-  })
-
-  it('logs a single confirmation entry in allow mode via WebMCP act', async () => {
-    const onHighRisk = vi.fn()
-    render(
-      <Button type="button" data-agent-confirm="确认财务更正" onClick={onHighRisk}>确认财务更正</Button>,
-    )
-
-    const actTool = captured.tools.get('act')!
-    bridge.setConfirmPolicy('allow')
-    const logBefore = bridge.getConfirmLog().length
-
-    const result = await actTool.execute({
+    render(<main><Button type="button" data-agent-confirm="确认财务更正" onClick={onHighRisk}>确认财务更正</Button></main>)
+    bridge.setConfirmPolicy(policy)
+    const result = await captured.tools.get('act')!.execute({
       steps: [{ ref: '确认财务更正', action: 'press' }],
     }) as { ok: boolean }
-
-    expect(result.ok).toBe(true)
+    expect(result.ok).toBe(false)
+    expect(onHighRisk).not.toHaveBeenCalled()
+    expect(screen.getByRole('button').getAttribute('data-agent-highlight')).toBe('true')
+    expect(bridge.getPendingConfirmations()).toHaveLength(0)
+    fireEvent.click(screen.getByRole('button'))
     expect(onHighRisk).toHaveBeenCalledTimes(1)
-    expect(bridge.getConfirmLog()).toHaveLength(logBefore + 1)
   })
 
   it('gates InpatientConfirmation confirm button behind data-agent-confirm via WebMCP while allowing cancel', async () => {
@@ -220,14 +320,10 @@ describe('ui-agent-bridge WebMCP confirmation gate', () => {
     expect(onCancel).toHaveBeenCalledTimes(1)
 
     bridge.setConfirmPolicy('interactive')
-    const approvePromise = actTool.execute({
-      steps: [{ ref: '提交财务更正', action: 'press' }],
-    }) as Promise<{ ok: boolean }>
-    await waitFor(() => expect(bridge.getPendingConfirmations()).toHaveLength(1))
-    expect(bridge.getPendingConfirmations()[0]!.confirm).toBe('提交财务更正')
-    bridge.resolveConfirmation(bridge.getPendingConfirmations()[0]!.id, true)
-    const approved = await approvePromise
-    expect(approved.ok).toBe(true)
+    const stillDenied = await actTool.execute({ steps: [{ ref: '提交财务更正', action: 'press' }] }) as { ok: boolean }
+    expect(stillDenied.ok).toBe(false)
+    expect(bridge.getPendingConfirmations()).toHaveLength(0)
+    fireEvent.click(confirmButton)
     expect(onConfirm).toHaveBeenCalledTimes(1)
   })
 
@@ -279,70 +375,21 @@ describe('ui-agent-bridge WebMCP confirmation gate', () => {
     const result = await actTool.execute({
       steps: [{ ref: '确认新增所选预留', action: 'press' }],
     }) as { ok: boolean }
-    expect(result.ok).toBe(true)
+    expect(result.ok).toBe(false)
+    expect(onConfirm).not.toHaveBeenCalled()
+    fireEvent.click(confirmButton)
     expect(onConfirm).toHaveBeenCalledTimes(1)
   })
 
-  it('does not log denial or report needsClinicianConfirm when interactive confirmation aborts, and invalidates approval cache on policy switch or abort', async () => {
-    const onHighRisk = vi.fn()
-    render(
-      <Button type="button" data-agent-confirm="确认住院高危操作" onClick={onHighRisk}>确认住院高危操作</Button>,
-    )
-
-    // 1. Mid-flight abort in interactive mode must clean up pending state without writing confirmLog
-    bridge.setConfirmPolicy('interactive')
-    const logBeforeAbort = bridge.getConfirmLog().length
-    const abortController = new AbortController()
-    const step: AgentAction = {
-      component: 'button',
-      ref: '确认住院高危操作',
-      action: 'press',
-      args: [],
-      label: '确认住院高危操作',
-      confirm: '确认住院高危操作',
-    }
-    const pendingDecision = captured.allow!(step, { signal: abortController.signal })
-    expect(bridge.getPendingConfirmations()).toHaveLength(1)
-    abortController.abort()
-    expect(await pendingDecision).toBe(false)
-    expect(bridge.getPendingConfirmations()).toHaveLength(0)
-    expect(bridge.getConfirmLog()).toHaveLength(logBeforeAbort)
-
-    // 2. Mid-flight abort through bridge.act must not misreport needsClinicianConfirm
-    const actAbort = new AbortController()
-    const logBeforeActAbort = bridge.getConfirmLog().length
-    const actPromise = bridge.act(
-      { steps: [{ ref: '确认住院高危操作', action: 'press' }] },
-      { signal: actAbort.signal },
-    )
-    await waitFor(() => expect(bridge.getPendingConfirmations()).toHaveLength(1))
-    actAbort.abort()
-    const actOutcome = await actPromise.catch((error: unknown) => ({ error }))
-    expect(bridge.getPendingConfirmations()).toHaveLength(0)
-    expect(bridge.getConfirmLog()).toHaveLength(logBeforeActAbort)
-    expect(onHighRisk).not.toHaveBeenCalled()
-    if (!('error' in actOutcome)) {
-      expect(actOutcome.needsClinicianConfirm).toBeUndefined()
-    }
-
-    // 3. Cached approval must still respect an already-aborted signal and clear on setConfirmPolicy
-    const cachedStep: AgentAction = {
-      component: 'button',
-      ref: '确认高危提交',
-      action: 'press',
-      args: [],
-      label: '确认高危提交',
-      confirm: '确认高危提交',
-    }
-    bridge.setConfirmPolicy('allow')
-    expect(await captured.allow!(cachedStep, { signal: new AbortController().signal })).toBe(true)
-
-    const preAborted = new AbortController()
-    preAborted.abort()
-    expect(await captured.allow!(cachedStep, { signal: preAborted.signal })).toBe(false)
-
-    bridge.setConfirmPolicy('deny')
-    expect(await captured.allow!(cachedStep, { signal: new AbortController().signal })).toBe(false)
+  it('已中止的动作不激活控件，也不留下可批准的请求', async () => {
+    const onSubmit = vi.fn()
+    render(<Button agentResponsibility onClick={onSubmit}>提交</Button>)
+    const controller = new AbortController()
+    controller.abort()
+    const allowed = await captured.allow!({ component: 'button', ref: '提交', action: 'press', args: [] }, { signal: controller.signal, targets: [screen.getByRole('button', { name: '提交' })] })
+    expect(allowed).toBe(false)
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(bridge.getPendingConfirmations()).toEqual([])
   })
 
   it('enforces B4/B5 form autofill boundaries: blocks single-track surfaces, physical exam fields, and submit controls while keeping non-enrolled forms stageable and undoable', async () => {

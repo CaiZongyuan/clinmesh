@@ -430,7 +430,7 @@ export function DiagnosisPage({
             {messages.addDiagnosis}
           </Button>
           {adoptedItems.length > 0 ? (
-            <Button
+            <Button data-agent-responsibility=""
               disabled={mutationPending}
               onClick={() => { void runGroupEdit([], true) }}
               size="sm"
@@ -490,7 +490,7 @@ export function DiagnosisPage({
                   return (
                     <div className="flex min-w-0 items-start justify-between gap-2 text-sm" key={entry.rowId}>
                       <div className="min-w-0">
-                        <Button
+                        <Button data-agent-responsibility=""
                           aria-label={`${zh ? '编辑待签批诊断' : 'Edit pending diagnosis'} ${info.display}`}
                           className="h-auto whitespace-normal text-left"
                           disabled={mutationPending}
@@ -502,7 +502,7 @@ export function DiagnosisPage({
                         </Button>
                         {entry.note ? <p className="break-words text-xs text-muted-foreground">{entry.note}</p> : null}
                       </div>
-                      <Button
+                      <Button data-agent-responsibility=""
                         aria-label={`${zh ? '移除待签批诊断' : 'Remove pending diagnosis'} ${info.display}`}
                         disabled={mutationPending}
                         onClick={() => {
@@ -737,7 +737,7 @@ export function DiagnosisPage({
                   </span>
                 </p>
                 {readOnly ? null : (
-                  <Button
+                  <Button data-agent-responsibility=""
                     disabled={mutationPending || adoptedItems.length > 0}
                     onClick={editConfirmedEntries}
                     size="sm"

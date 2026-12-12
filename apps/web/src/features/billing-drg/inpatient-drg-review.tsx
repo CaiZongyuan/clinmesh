@@ -143,7 +143,7 @@ export function InpatientDrgReviewPanel({ admission, session, locale, write, act
       </div><DialogFooter><DialogClose render={<Button type="button" variant="outline" />}>{t('关闭', 'Close')}</DialogClose></DialogFooter>
     </DialogContent>
   </Dialog> : null
-  const confirmAllButton = canConfirmAll ? <Button type="button" variant={showPrimaryAction ? 'default' : 'outline'} size="sm" disabled={batching || write.blocked || ownTodos.some(todo => !noteFor(todo).trim())} onClick={() => { void confirmAll() }}>{batching ? t('正在逐项确认', 'Confirming each task') : t('一次全部确认', 'Confirm all')}</Button> : null
+  const confirmAllButton = canConfirmAll ? <Button data-agent-responsibility="" type="button" variant={showPrimaryAction ? 'default' : 'outline'} size="sm" disabled={batching || write.blocked || ownTodos.some(todo => !noteFor(todo).trim())} onClick={() => { void confirmAll() }}>{batching ? t('正在逐项确认', 'Confirming each task') : t('一次全部确认', 'Confirm all')}</Button> : null
   const pendingLabel = ownTodos.length > 0 ? t(`${ownTodos.length} 项待你确认`, `${ownTodos.length} to confirm`)
     : openTodos.length > 0 ? t(`${openTodos.length} 项待处理`, `${openTodos.length} pending`)
       : data?.missing.length ? t('核查不完整', 'Review incomplete') : data?.todos.length ? t('已全部确认', 'All confirmed') : t('无待核查差异', 'No review findings')
@@ -186,7 +186,7 @@ export function InpatientDrgReviewPanel({ admission, session, locale, write, act
           : compactClinical && confirmed ? t('已确认', 'Confirmed') : statusName(todo.status)
         const note = noteFor(todo)
         const entries = compactClinical && todo.materialId ? surgeries.data?.executions.find(execution => execution.id === todo.executionId)?.materialHistory.filter(use => use.item.id === todo.materialId) ?? [] : []
-        const recheck = actionable ? <Button type="button" variant="outline" size="sm" disabled={batching || write.blocked || !note.trim() || data.status === 'frozen'} onClick={() => { setSourceId(null); void act(todo.id, 'recheck') }}>{t('复查最新业务记录', 'Recheck business facts')}</Button> : null
+        const recheck = actionable ? <Button agentResponsibility type="button" variant="outline" size="sm" disabled={batching || write.blocked || !note.trim() || data.status === 'frozen'} onClick={() => { setSourceId(null); void act(todo.id, 'recheck') }}>{t('复查最新业务记录', 'Recheck business facts')}</Button> : null
         const source = compact ? <Dialog open={sourceId === todo.id} onOpenChange={open => setSourceId(open ? todo.id : null)}><DialogTrigger render={<Button type="button" variant="link" size="sm" className={compactClinical ? 'px-2 text-xs' : undefined} />}>{compactClinical ? t('看术中登记', 'View intraoperative entries') : t('查看来源与原记录', 'View sources and original records')}</DialogTrigger>
           <DialogContent className="sm:max-w-[720px]"><DialogHeader><DialogTitle>{todo.display}</DialogTitle><DialogDescription>{t('核查来源与恢复入口', 'Review sources and recovery actions')}</DialogDescription></DialogHeader><div className="flex min-h-0 flex-col gap-3 overflow-y-auto p-4"><InpatientDrgIssueDetails issue={todo} locale={locale} financial={financial} onOpenRecord={onOpenRecord ? target => { setSourceId(null); onOpenRecord(target) } : undefined} />
             {entries.length > 0 ? <section aria-label={t('本项术中登记', 'Intraoperative entries for this material')}><h5 className="mb-2 font-medium">{t('术中登记', 'Intraoperative entries')}</h5><ul className="flex flex-col divide-y">{entries.map(use => <li key={use.id} className="flex flex-col gap-1 py-2 text-sm"><p className="flex flex-wrap gap-x-3"><time dateTime={use.recordedAt}>{formatShanghaiMinute(use.recordedAt).slice(5)}</time><span>{use.quantity} {use.item.chargeDefinition.unit}</span><span className="text-muted-foreground">v{use.item.version}</span></p><p className="whitespace-pre-wrap break-words">{use.note}</p>{use.correction ? <p className="text-muted-foreground">{t('已更正：', 'Corrected: ')}{use.correction.note}</p> : null}</li>)}</ul></section> : null}
@@ -207,8 +207,8 @@ export function InpatientDrgReviewPanel({ admission, session, locale, write, act
             {compactClinical ? source : null}
             {compactClinical && actionable ? <Button type="button" size="sm" variant="ghost" className="px-2 text-xs" aria-label={`${t('修改处理说明', 'Edit disposition note')} ${todo.display}`} aria-expanded={editingTodo === todo.id} onClick={() => setEditingTodo(editingTodo === todo.id ? null : todo.id)}>{t('修改说明', 'Edit note')}</Button> : null}
             {actionable ? <>
-              <Button type="button" variant="ghost" size="sm" className={compactClinical ? 'px-2 text-xs' : undefined} disabled={batching || write.blocked || !note.trim()} onClick={() => { void act(todo.id, 'in-progress') }}>{doctor ? t('需要跟进', 'Follow up') : t('标记处理中', 'Start processing')}</Button>
-              <Button type="button" variant="outline" size="sm" className={compactClinical ? 'px-2 text-xs' : undefined} disabled={batching || write.blocked || !note.trim()} onClick={() => { void act(todo.id, 'dismiss') }}>{doctor ? t('按此说明确认', 'Confirm this note') : t('人工判断无需处理', 'Dismiss with reason')}</Button>
+              <Button agentResponsibility type="button" variant="ghost" size="sm" className={compactClinical ? 'px-2 text-xs' : undefined} disabled={batching || write.blocked || !note.trim()} onClick={() => { void act(todo.id, 'in-progress') }}>{doctor ? t('需要跟进', 'Follow up') : t('标记处理中', 'Start processing')}</Button>
+              <Button data-agent-responsibility="" type="button" variant="outline" size="sm" className={compactClinical ? 'px-2 text-xs' : undefined} disabled={batching || write.blocked || !note.trim()} onClick={() => { void act(todo.id, 'dismiss') }}>{doctor ? t('按此说明确认', 'Confirm this note') : t('人工判断无需处理', 'Dismiss with reason')}</Button>
               {!compact ? recheck : null}
             </> : null}
           </div> : null}
@@ -221,7 +221,7 @@ export function InpatientDrgReviewPanel({ admission, session, locale, write, act
       {data.handedOver ? <p>{t('本轮已交接：', 'Handoff completed: ')}{data.handedOver.note}</p> : !readonly && data.status === 'frozen' && ['inpatient-doctor', 'medical-records'].includes(session.actor.roleCode) ? <>
         <Field><FieldLabel htmlFor={`drg-handoff-${admission.id}`}>{t('本轮交接说明', 'Handoff note')}</FieldLabel><Input id={`drg-handoff-${admission.id}`} value={handoff} onChange={event => setHandoff(event.target.value)} maxLength={2000} /></Field>
         <p>{t('交接保留未解决待办的负责岗位，不自动解决问题，也不恢复临床分析。', 'Handoff retains responsibility for unresolved tasks and does not restart analysis.')}</p>
-        <Button disabled={write.blocked || !handoff.trim()} onClick={() => write.mutation.mutate({ operation: 'inpatient.drg.review.handoff', input: { admissionId: admission.id, expectedVersion: data.version, note: handoff.trim() } }, { onSuccess: () => { void review.refetch() } })}>{t('确认交接并保留未解决责任', 'Confirm handoff and unresolved responsibility')}</Button>
+        <Button data-agent-responsibility="" disabled={write.blocked || !handoff.trim()} onClick={() => write.mutation.mutate({ operation: 'inpatient.drg.review.handoff', input: { admissionId: admission.id, expectedVersion: data.version, note: handoff.trim() } }, { onSuccess: () => { void review.refetch() } })}>{t('确认交接并保留未解决责任', 'Confirm handoff and unresolved responsibility')}</Button>
       </> : null}
     </> : null}
   </section>
