@@ -151,6 +151,7 @@ import {
 import {
   CLINICAL_EVIDENCE_PORT,
   ClinicalEvidenceService,
+  type DiseasePackDevDirectories,
   type DiseasePackTrustStore,
   PRIVATE_CLINICAL_OPERATORS_PORT,
   createClinicalEvidenceModule,
@@ -308,6 +309,7 @@ export interface CreateClinMeshRuntimeOptions {
   enabledModules?: readonly ClinMeshModuleId[]
   /** Test-only optional-module loader overrides (e.g. to exercise Safe-Mode Rollback on optional boot failure). */
   optionalModuleLoaders?: Partial<Record<OptionalPluginModuleId, OptionalModuleLoaderFn>>
+  diseasePackDevDirectories?: DiseasePackDevDirectories | undefined
   diseasePackTrustStore?: DiseasePackTrustStore
   diseasePackDirs?: readonly string[]
   /** Root that admin exam run and activation `packDir` must resolve under; tests point it at their temp directory. */
@@ -1497,6 +1499,9 @@ async function bootClinMeshRuntime(
           ...clockOptions,
         }),
         createClinicalEvidenceModule({
+          diseasePackDevDirectories: options.diseasePackDevDirectories,
+          worldMode: configuredWorldMode,
+          isDevelopmentMode: runtimeDevelopmentMode,
           diseasePackArtifactRoot: join(resolvedRuntimeDataDir, 'disease-pack-artifacts'),
           ...(options.diseasePackTrustStore === undefined ? {} : { diseasePackTrustStore: options.diseasePackTrustStore }),
           artifactExam: { runArtifactExam: artifact => runDiseasePackArtifactExam(artifact, { trustStore: options.diseasePackTrustStore, registeredClinicianReviewers: options.registeredClinicianReviewers }) },

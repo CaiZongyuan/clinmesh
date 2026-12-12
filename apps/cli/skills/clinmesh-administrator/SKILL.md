@@ -119,6 +119,30 @@ clinmesh admin disease-packs versions list --pack-id <pack-id>
 
 超时或连接中断时，先以原幂等键恢复原回执，再决定是否重发同一输入；不要换键重复安装。`command receipt get` 对安装操作按工作区跨 Epoch 查询，即使当前 Epoch 已切换，也必须使用原操作者和原管理员岗位；其他命令仍沿用自身的 Epoch 回执边界。`PACK_ARCHIVE_REJECTED` 表示编码、大小或归档布局不合规；`PACK_SIGNATURE_INVALID` 表示校验和或签名无效；`PACK_PUBLISHER_UNTRUSTED` 表示当前发布者/密钥未受信或 live 收到未签名制品；`PACK_INCOMPATIBLE` 列出缺少的平台、包或资料依赖，交部署方核对实际发行版；`PACK_EXAM_FAILED` 表示考卷未通过。上述错误为 422，不登记版本。409 `PACK_VERSION_CONTENT_CONFLICT` 须保留既有包版本并为新内容升包版本；409 `PACK_OPERATOR_VERSION_CONFLICT` 须为改变的实现升算子版本，停用、重启或换工作区都不能解除历史锁。文件或提交故障先核对回执，再以原键和同一制品续跑，禁止手工覆盖内容寻址文件。备份必须包含数据库和 `disease-pack-artifacts/disease-packs/` 的全部历史字节，详见[部署指南](../../../../docs/guides/deployment.md#专病包制品安装与备份)。
 
+## sandbox 开发目录显式重载
+
+仅管理员本人可在已登记本地目录能力的 sandbox 开发进程使用 `dev-reload`，human CLI 须带 `--yes`；全部 Agent Grant 与内置助手均不能代理。部署方通过只读环境配置 `CLINMESH_DISEASE_PACK_DEV_DIRECTORIES` 登记目录逻辑键，配置和构建步骤见[制作手册](../../../../docs/guides/disease-pack-authoring.md#sandbox-开发目录显式重载)。刷新已构建的 v2 目录后，按“显式重载 → 独立启用 → 查询确认”操作：
+
+```bash
+clinmesh admin disease-packs dev-reload --input @pack-dev-reload.json --idempotency-key <reload-key> --yes
+clinmesh command receipt get --operation-id admin.disease-packs.dev-reload --idempotency-key <reload-key>
+clinmesh admin disease-packs versions list --pack-id <pack-id>
+clinmesh admin disease-packs enable --input @pack-enable.json --idempotency-key <enable-key> --yes
+clinmesh admin disease-packs versions list --pack-id <pack-id>
+```
+
+`pack-dev-reload.json` 仅含部署方登记的逻辑键：
+
+```json
+{
+  "directoryKey": "candidate"
+}
+```
+
+成功响应沿用安装的 `installed` 与 `version`，未签名包标记 `dev-unsigned`。重载复用正式验签、兼容性、算子锁和制品考卷，只有通过后才登记不可变版本；安装本身保留原范围及主体选择，文件变化不自动生效。新内容升包版本，实现变化升算子版本；同内容重载可返回既有版本，同键重放优先恢复原回执，目录已变化或删除也不重新读取。结果未知时用原 `operation-id`、原键、原操作者及岗位跨 Epoch 查询回执。
+
+`403 PACK_DEV_RELOAD_NOT_ALLOWED` 表示库内世界、运行装配、实际开发模式或本地目录能力不满足；live 和生产在读取开发文件前拒绝，运行发现面隐藏重载入口。目录映射中的绝对路径或 `..` 导致启动配置校验失败，由部署方修正。请求未知键返回 400 PACK_DIR_NOT_ALLOWED，链接逃逸返回 422 PACK_ARCHIVE_REJECTED；超限或读取中变化也返回后者，修复目录并完成构建后沿原键恢复。其余签名、兼容、考卷及版本冲突沿用正式安装错误；失败保留上一已安装与启用版本。
+
 ## 专病包范围启停与考卷
 
 管理员本人独立启用已安装版本；升级就是在同一范围启用新版本。全院范围为 `{"kind":"hospital"}`，科室范围为 `{"kind":"department","departmentCode":"<目录中的科室代码>"}`。先查版本列表中的 `enablements`，创建带 `expectedRevision: 0`，修改带所读 `revision`。科室记录优先于全院，明确停用也覆盖全院；只有没有科室记录才继承。全院停用保留明确科室启用。停用保留版本、署名与历史读取能力。

@@ -1,3 +1,4 @@
+import type { DiseasePackDevDirectories } from './infra/disease-pack-dev-directory.ts'
 import { PatientPackBindingService } from './application/patient-pack-binding-service.ts'
 import { PatientPackBindingRepository } from './infra/patient-pack-binding-repository.ts'
 import { dirname, join } from 'node:path'
@@ -82,6 +83,7 @@ import {
   CLINICAL_EVIDENCE_OUTPATIENT_CONTEXT_PORT,
   CLINICAL_EVIDENCE_PORT,
   CLINICAL_EVIDENCE_REPORT_INGESTED_HOOK,
+  DISEASE_PACK_DEV_RELOAD_PORT,
   DISEASE_PACK_DECLARATION_READ_PORT,
   DISEASE_PACK_EXAM_SCORER_PORT,
   INPATIENT_SUBJECT_RESOLVER_PORT,
@@ -106,6 +108,9 @@ export interface CreateClinicalEvidenceInjectedModuleOptions {
 }
 
 export interface CreateClinicalEvidenceSelfAssembleModuleOptions {
+  readonly diseasePackDevDirectories?: DiseasePackDevDirectories | undefined
+  readonly isDevelopmentMode?: boolean | undefined
+  readonly worldMode?: 'sandbox' | 'live' | undefined
   readonly diseasePackArtifactRoot?: string | undefined
   readonly diseasePackTrustStore?: DiseasePackTrustStore | undefined
   readonly baselineProvider?: DiseasePackGoldenBaselineProvider | undefined
@@ -255,7 +260,8 @@ export function createClinicalEvidenceModule(
     ...CLINICAL_EVIDENCE_MODULE_METADATA,
     providesPorts: isInjectedClinicalEvidenceOptions(options) && options.clinicalEvidence.reportedFacts === undefined
       ? CLINICAL_EVIDENCE_MODULE_METADATA.providesPorts
-      : [...CLINICAL_EVIDENCE_MODULE_METADATA.providesPorts, CLINICAL_REPORTED_FACTS_PORT],
+      : [...CLINICAL_EVIDENCE_MODULE_METADATA.providesPorts, CLINICAL_REPORTED_FACTS_PORT,
+          ...(isInjectedClinicalEvidenceOptions(options) ? [] : [DISEASE_PACK_DEV_RELOAD_PORT])],
     register(context) {
       const identity = context.ports.resolve(IDENTITY_PORT)
       const hospitalCatalog = context.ports.resolve(HOSPITAL_CATALOG_PORT)
@@ -561,6 +567,7 @@ export function createClinicalEvidenceModule(
         packInstall = new DiseasePackInstallService({
           database, commands, registry: diseasePacks.registry, exam: options.artifactExam ?? diseasePackExam,
           artifactRoot: options.diseasePackArtifactRoot ?? join(dirname(database.databasePath), 'disease-pack-artifacts'),
+          devReload: { directories: options.diseasePackDevDirectories, isDevelopmentMode: options.isDevelopmentMode === true, worldMode: options.worldMode ?? 'live' },
           referenceData, trustStore: options.diseasePackTrustStore, now, guidelines: options.guidelines,
           onEnablementChanged: () => diseasePacks.registry.notifyEnablementChanged(),
           validateDepartment: (scope, code) => {
@@ -569,6 +576,7 @@ export function createClinicalEvidenceModule(
               || organization?.departments.some(department => department.code === code) === true || organization?.wards.some(ward => ward.department === code) === true
           },
         })
+        context.ports.register(DISEASE_PACK_DEV_RELOAD_PORT, { isAllowed: workspaceId => packInstall!.isDevReloadAllowed(workspaceId) }, { providerModuleId: 'clinical-evidence' })
         packInstall.restore()
         conceptMappings?.registerStandardDiagnosisConceptChecker?.((code, scope, subject) => {
           const registry = subject === undefined ? diseasePacks.registryForContext(scope) : diseasePacks.registryForSubject(scope, subject)

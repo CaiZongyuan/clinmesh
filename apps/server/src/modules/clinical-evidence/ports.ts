@@ -825,6 +825,8 @@ export interface DiseasePackDeclarationReadPort {
   }): readonly DiseasePackTriggerCandidate[]
 }
 
+export const DISEASE_PACK_DEV_RELOAD_PORT = createPortToken<{ isAllowed(workspaceId: string): boolean }>('clinical-evidence.pack-dev-reload')
+
 export const DISEASE_PACK_DECLARATION_READ_PORT = createPortToken<DiseasePackDeclarationReadPort>(
   'clinical-evidence.disease-pack-declaration-read',
   {

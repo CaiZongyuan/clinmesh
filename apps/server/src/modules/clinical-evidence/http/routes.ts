@@ -590,6 +590,22 @@ export function createClinicalEvidenceRouter(deps: ClinicalEvidenceRouterDeps): 
     }
   })
 
+  router.post('/api/his/v1/admin/disease-packs/dev-reload', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const administrator = await resolveActor(context)
+      if (deps.packInstall === undefined || !deps.packInstall.isDevReloadAllowed(administrator.workspaceId)) {
+        throw new DiseasePackRuntimeError('PACK_DEV_RELOAD_NOT_ALLOWED', '当前进程不具备 sandbox 开发目录重载能力', 403)
+      }
+      return context.json(await deps.packInstall.devReload(administrator, await context.req.json(), requestIdempotencyKey(context)))
+    } catch (error) {
+      if (error instanceof IdentityError && error.code === 'OPERATION_WORLD_NOT_ALLOWED') {
+        return clinicalEvidenceErrorResponse(context, new DiseasePackRuntimeError('PACK_DEV_RELOAD_NOT_ALLOWED', '当前运行世界不允许开发目录重载', 403))
+      }
+      return clinicalEvidenceErrorResponse(context, error)
+    }
+  })
+
   router.post('/api/his/v1/admin/disease-packs/install', async (context) => {
     try {
       identity.assertTrustedMutation(context.req.raw.headers)

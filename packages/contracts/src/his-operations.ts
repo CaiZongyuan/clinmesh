@@ -3108,6 +3108,18 @@ const operationCliMetadataList = [
     version: 1,
   },
   {
+    cliPath: ['admin', 'disease-packs', 'dev-reload'],
+    id: 'admin.disease-packs.dev-reload',
+    identities: ['human'],
+    mode: 'command',
+    requirements: { expectedVersions: false, idempotency: 'required' },
+    risk: 'high-risk-write',
+    roles: ['administrator'],
+    worlds: ['sandbox'],
+    summary: '仅管理员人类在库内 sandbox、实际开发模式且已登记目录能力时，以 directoryKey 显式重载稳定快照；live/生产/世界不符或未开启能力在读开发文件前返回 403 PACK_DEV_RELOAD_NOT_ALLOWED。目录映射中的绝对路径或 `..` 导致启动配置校验失败。请求未知键返回 400 PACK_DIR_NOT_ALLOWED，链接逃逸返回 422 PACK_ARCHIVE_REJECTED，读取中变化同样拒绝。共用正式安装验签、兼容、历史算子锁与制品考卷，只安装不启用；同包版本异内容 PACK_VERSION_CONTENT_CONFLICT，实现未升版本 PACK_OPERATOR_VERSION_CONFLICT；用既有 enable 独立启用，回执按工作区、原操作者及岗位跨 Epoch 恢复',
+    version: 1,
+  },
+  {
     cliPath: ['admin', 'disease-packs', 'install'],
     id: 'admin.disease-packs.install',
     identities: ['human'],
@@ -3963,6 +3975,7 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
   'admin.authored-case-pack.prepare': 'clinmesh-administrator',
   'admin.disease-packs.enable': 'clinmesh-administrator',
   'admin.disease-packs.disable': 'clinmesh-administrator',
+  'admin.disease-packs.dev-reload': 'clinmesh-administrator',
   'admin.disease-packs.install': 'clinmesh-administrator',
   'admin.disease-packs.versions.list': 'clinmesh-administrator',
   'admin.disease-packs.trusted-publishers.list': 'clinmesh-administrator',
@@ -4181,6 +4194,7 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   'doctor.case.disease-pack-knowledge.read': 'clinical-evidence',
   'admin.disease-packs.enable': 'clinical-evidence',
   'admin.disease-packs.disable': 'clinical-evidence',
+  'admin.disease-packs.dev-reload': 'clinical-evidence',
   'admin.disease-packs.install': 'clinical-evidence',
   'admin.disease-packs.versions.list': 'clinical-evidence',
   'admin.disease-packs.trusted-publishers.list': 'clinical-evidence',
@@ -4656,6 +4670,7 @@ const operationRoutes = hisOperationCatalog.map(operation => ({
 }))
 
 export const HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS: ReadonlySet<string> = new Set([
+  'admin.disease-packs.dev-reload',
   'admin.disease-packs.install',
   'admin.integration-assessment.confirm',
   'admin.model-usage.feature-quotas.read',

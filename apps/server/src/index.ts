@@ -39,6 +39,7 @@ async function main(): Promise<void> {
       dataGovernance: dataGovernanceOptions,
     }),
     databasePath,
+    ...(config.diseasePackDevDirectories === undefined ? {} : { diseasePackDevDirectories: config.diseasePackDevDirectories }),
     diseasePackTrustStore: config.diseasePackTrustStore,
     ...(config.sessionDatabasePath === undefined ? {} : { sessionDatabasePath: resolve(config.sessionDatabasePath) }),
     guidelineDatabasePath: config.guidelineDatabasePath,
