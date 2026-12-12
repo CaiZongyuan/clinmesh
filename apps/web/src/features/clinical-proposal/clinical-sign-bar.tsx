@@ -160,7 +160,7 @@ export function ClinicalSignBar({
   pendingActionProposals,
   locale,
   previewPending = false,
-  signPending = false,
+  signPending: mutationPending = false,
   approvalPending = false,
   onPreviewSign,
   onSign,
@@ -193,6 +193,8 @@ export function ClinicalSignBar({
   // 预演与确认状态
   const [activePreview, setActivePreview] = useState<ClinicalChangesetSignPreviewResult | null>(null)
   const [confirmationMode, setConfirmationMode] = useState<'idle' | 'inline' | 'summary'>('idle')
+  const [submitting, setSubmitting] = useState(false)
+  const signPending = submitting || mutationPending
   const [prerequisiteNotice, setPrerequisiteNotice] = useState<PrerequisiteUnsignedNotice | null>(null)
   const [overrideReasonCode, setOverrideReasonCode] = useState<ClinicalOverrideReason>('clinical-judgement')
   const [overrideNote, setOverrideNote] = useState('')
@@ -340,7 +342,8 @@ export function ClinicalSignBar({
   const overrideReady = !requiresOverrideNote || trimmedOverrideNote.length >= 4
 
   const executeSign = async () => {
-    if (activePreview === null || !activePreview.canSign || !overrideReady) return
+    if (signPending || activePreview === null || !activePreview.canSign || !overrideReady) return
+    setSubmitting(true)
     setActionError(null)
     const groupOverrides: ChangesetGroupClinicalOverrideInput[] = overridableGroupsInPreview.map(
       ({ group, alertCodes }) => ({
@@ -365,6 +368,8 @@ export function ClinicalSignBar({
       resetConfirmation()
     } catch (error) {
       setActionError(formatSignBarError(error, locale))
+    } finally {
+      setSubmitting(false)
     }
   }
 
