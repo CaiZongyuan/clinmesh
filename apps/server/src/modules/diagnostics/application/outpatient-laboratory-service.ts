@@ -1848,6 +1848,7 @@ export class OutpatientLaboratoryService {
         resource: `DiagnosticReport/${input.diagnosticReportId}`,
       }),
       operation: 'laboratory-report.correct',
+      contextRequirement: 'current',
     }, (transaction) => {
       this.#outpatientHost.assertExpectedVersions(
         input.expectedVersions,

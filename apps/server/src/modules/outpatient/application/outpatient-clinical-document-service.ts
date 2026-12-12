@@ -188,6 +188,7 @@ export class OutpatientClinicalDocumentService {
       primaryDiagnosisConfirmed,
       signedDocumentContent: signedDocument?.content,
       requiredReportsAcknowledged: reportClosure.allClosed,
+      handoffCount: reportClosure.handoffCount,
       firstUnacknowledgedReportKind: reportClosure.firstUnclosedKind,
       medicationConclusionRecorded,
       hasPendingDocumentDraft,
@@ -303,6 +304,13 @@ export class OutpatientClinicalDocumentService {
           },
         }, encounter.meta.versionId),
       )
+      const handoffEffects = this.#context.reportClosureExtension?.handoff?.(input.context, {
+        caseId: outpatientCase.case_id,
+        encounterId: input.encounterId,
+        patientId: outpatientCase.patient_id,
+        organizationId: outpatientCase.department_id,
+        completedAt,
+      }) ?? []
       this.#context.careTeamWrite?.completeOutpatientAttending(input.context, {
         caseId: outpatientCase.case_id,
         endedAt: completedAt,
@@ -356,7 +364,7 @@ export class OutpatientClinicalDocumentService {
           kind: 'updated' as const,
           reference: `Encounter/${input.encounterId}`,
           versionId: completedEncounter.meta.versionId,
-        }, ...quality.effects],
+        }, ...handoffEffects, ...quality.effects],
         ...(quality.receipt === undefined ? {} : { clinicalQuality: quality.receipt }),
       }
     })

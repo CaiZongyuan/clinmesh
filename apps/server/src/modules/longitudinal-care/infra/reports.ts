@@ -1,0 +1,94 @@
+import { randomUUID } from 'node:crypto'
+import { z } from 'zod'
+import type { ActorContext, BusinessClock, ClinMeshDatabase, FhirRepository } from '../../../kernel/index.ts'
+import type { CareTeamWritePort } from '../../identity/ports.ts'
+import type { DiagnosticsReportPublishedHookPayload } from '../../diagnostics/ports.ts'
+
+const terminal = new Set(['final', 'corrected', 'amended'])
+const reportSchema = z.object({
+  subject: z.object({ reference: z.string() }), encounter: z.object({ reference: z.string() }),
+  basedOn: z.array(z.object({ reference: z.string().regex(/^ServiceRequest\/[^/]+$/) })).nonempty(),
+  status: z.string().min(1),
+})
+const association = z.object({ id: z.string(), patient: z.string(), encounter: z.string(), task: z.string() })
+const linkSchema = z.object({
+  request: z.string(), status: z.enum(['waiting', 'cancelled', 'reported']),
+  reportId: z.string().nullable(), reportVersion: z.number().int().positive().nullable(), reportStatus: z.string().nullable(),
+  events: z.string(),
+})
+const received = z.object({ kind: z.literal('received'), serviceRequestIds: z.array(z.string()).nonempty() }).strict()
+
+export function reportTracking(database: ClinMeshDatabase, fhir: FhirRepository, team: CareTeamWritePort, clock: BusinessClock) {
+  const db = database.driver
+  function find(actor: ActorContext, request: string) {
+    return association.optional().parse(db.prepare(`SELECT c.closure_id AS id,c.patient_id AS patient,
+      c.origin_encounter_id AS encounter,c.task_id AS task FROM diagnostic_closure c
+      JOIN diagnostic_closure_report_link l USING(workspace_id,epoch,closure_id)
+      WHERE c.workspace_id=? AND c.epoch=? AND l.service_request_id=? AND c.kind='in-flight-encounter'
+      AND c.status NOT IN ('closed','cancelled') LIMIT 1`).get(actor.workspaceId, actor.epoch, request))
+  }
+  function links(actor: ActorContext, id: string) {
+    const rows = z.array(linkSchema).parse(db.prepare(`SELECT service_request_id AS request,status,
+      report_id AS reportId,report_version AS reportVersion,report_status AS reportStatus,events_json AS events
+      FROM diagnostic_closure_report_link WHERE workspace_id=? AND epoch=? AND closure_id=?
+      ORDER BY service_request_id,report_id,report_version`).all(actor.workspaceId, actor.epoch, id))
+    const reports = rows.flatMap(row => {
+      if (row.status !== 'reported') return []
+      const [event] = z.tuple([received]).parse(JSON.parse(row.events))
+      return [{ reportId: row.reportId!, reportVersion: row.reportVersion!, reportStatus: row.reportStatus!, serviceRequestIds: event.serviceRequestIds }]
+    })
+    const fulfilled = new Set(reports.flatMap(r => terminal.has(r.reportStatus) ? r.serviceRequestIds : []))
+    return {
+      pendingRequestIds: rows.filter(r => r.status === 'waiting' && !fulfilled.has(r.request)).map(r => r.request),
+      cancelledRequestIds: rows.filter(r => r.status === 'cancelled').map(r => r.request),
+      reports,
+    }
+  }
+  function project(actor: ActorContext, closure: z.infer<typeof association>, reportId?: string) {
+    const { pendingRequestIds, reports } = links(actor, closure.id)
+    const status = pendingRequestIds.length
+      ? reports.length ? 'partial-reported' : 'awaiting-report'
+      : reports.length ? 'pending-review' : 'cancelled'
+    const now = clock.now(actor)
+    db.prepare(`UPDATE diagnostic_closure SET status=?,updated_at=?,revision=revision+1
+      WHERE workspace_id=? AND epoch=? AND closure_id=?`).run(status, now, actor.workspaceId, actor.epoch, closure.id)
+    if (status === 'cancelled') team.closeLongitudinalSubject(actor, { subjectKind: 'diagnostic-closure', subjectId: closure.id })
+    const task = fhir.read(actor, 'Task', closure.task)
+    const focus = reportId ?? reports.at(-1)?.reportId
+    fhir.update(actor, {
+      ...task, status: status === 'cancelled' ? 'cancelled' : 'in-progress', lastModified: now,
+      businessStatus: { text: status },
+      focus: focus ? { reference: `DiagnosticReport/${focus}` } : pendingRequestIds.length ? { reference: `ServiceRequest/${pendingRequestIds[0]}` } : task.focus,
+      output: reports.map(r => ({ type: { text: '检查报告' }, valueReference: { reference: `DiagnosticReport/${r.reportId}/_history/${r.reportVersion}` } })),
+    }, task.meta!.versionId!)
+  }
+  function publish({ context: actor, reportReference }: DiagnosticsReportPublishedHookPayload) {
+    const [, reportId, , version] = z.string().regex(/^DiagnosticReport\/[^/]+\/_history\/[1-9]\d*$/).parse(reportReference).split('/')
+    const report = reportSchema.parse(fhir.vread(actor, 'DiagnosticReport', reportId!, version!))
+    const requests = [...new Set(report.basedOn.map(r => r.reference.slice('ServiceRequest/'.length)))].sort()
+    const owners = requests.map(id => find(actor, id))
+    const closure = owners.find(owner => owner !== undefined)
+    if (!closure) return
+    const current = links(actor, closure.id)
+    if (owners.some(owner => owner?.id !== closure.id) || requests.some(id => current.cancelledRequestIds.includes(id))
+      || report.subject.reference !== `Patient/${closure.patient}` || report.encounter.reference !== `Encounter/${closure.encounter}`) {
+      throw new Error('检查报告与闭环患者、就诊或申请不匹配')
+    }
+    const previous = current.reports.filter(item => item.reportId === reportId)
+    if (previous.some(r => r.serviceRequestIds.join('/') !== requests.join('/'))) throw new Error('报告申请集合不一致')
+    if (previous.some(r => r.reportVersion === Number(version))) return
+    const event = received.parse({ kind: 'received', serviceRequestIds: requests })
+    db.prepare(`INSERT INTO diagnostic_closure_report_link(workspace_id,epoch,closure_id,link_id,service_request_id,
+      report_id,report_version,report_status,status,events_json) VALUES (?,?,?,?,?,?,?,?,'reported',?)`)
+      .run(actor.workspaceId, actor.epoch, closure.id, randomUUID(), requests[0], reportId, Number(version), report.status, JSON.stringify([event]))
+    project(actor, closure, reportId)
+  }
+  function cancel({ context: actor, serviceRequestId }: { context: ActorContext; serviceRequestId: string }) {
+    const closure = find(actor, serviceRequestId)
+    if (!closure || !links(actor, closure.id).pendingRequestIds.includes(serviceRequestId)) return
+    db.prepare(`UPDATE diagnostic_closure_report_link SET status='cancelled' WHERE workspace_id=? AND epoch=?
+      AND closure_id=? AND service_request_id=? AND status='waiting'`).run(actor.workspaceId, actor.epoch, closure.id, serviceRequestId)
+    project(actor, closure)
+  }
+  return { publish, cancel, links }
+}

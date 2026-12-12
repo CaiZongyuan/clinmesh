@@ -1237,9 +1237,9 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
 
     const p03BaseModules = getPresetDefaultEnabledModuleIds({ preset: 'p-03', includeOutpatient: false })
     const p03WithOutpatientModules = getPresetDefaultEnabledModuleIds({ preset: 'p-03', includeOutpatient: true })
-    expect(p03BaseModules).toEqual(['identity', 'hospital-catalog', 'data-governance', 'clinical-evidence', 'cds', 'agent-runtime'])
+    expect(p03BaseModules).toEqual(['identity', 'hospital-catalog', 'data-governance', 'clinical-evidence', 'cds', 'clinical-proposal', 'longitudinal-care', 'agent-runtime'])
     expect(p03WithOutpatientModules).toEqual([
-      'identity', 'hospital-catalog', 'data-governance', 'clinical-evidence', 'cds', 'outpatient', 'clinical-proposal', 'agent-runtime',
+      'identity', 'hospital-catalog', 'data-governance', 'clinical-evidence', 'cds', 'outpatient', 'clinical-proposal', 'longitudinal-care', 'agent-runtime',
     ])
 
     const repoCtx = { workspaceId: init.workspaceId, epoch: init.epoch }

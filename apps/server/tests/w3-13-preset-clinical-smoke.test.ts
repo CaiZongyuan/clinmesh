@@ -6,6 +6,9 @@ import { activeHisOperationsResponseSchema } from '@clinmesh/contracts/his-opera
 import { ASSEMBLY_PRESET_IDS } from '@clinmesh/contracts/runtime-assembly'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { ExternalClinicalWritePort } from '@clinmesh/contracts/narrow-ports'
+import { CommandTransaction } from '../src/kernel/index.ts'
+import { DIAGNOSTICS_REPORT_PUBLISHED_HOOK, DIAGNOSTICS_REQUEST_CANCELLED_HOOK } from '../src/modules/diagnostics/ports.ts'
+import { closureListResponseSchema, closureReadResponseSchema } from '@clinmesh/contracts/longitudinal-care'
 import { CLINICAL_PROPOSAL_PORT } from '../src/modules/clinical-proposal/ports.ts'
 import { IDENTITY_PORT } from '../src/modules/identity/ports.ts'
 import { createReferenceExternalClinicalWriteAdapter } from '../src/adapters/index.ts'
@@ -48,7 +51,8 @@ describe('W3-13 预设真实装配与临床签批冒烟', () => {
     cleanups.push(harness.close)
     const { runtime } = harness
     const admin = await presetSmokeLogin(runtime, harness.adminEmail)
-    const enabled = ['full-hospital', 'specialist-lite', 'p-01'].includes(preset) || includeOutpatient
+    expect(runtime.bootedModules.includes('longitudinal-care')).toBe(preset !== 'p-01')
+    const enabled = runtime.bootedModules.some(id => ['outpatient', 'inpatient', 'longitudinal-care'].includes(id))
     expect(runtime.bootedModules.includes('clinical-proposal')).toBe(enabled)
     expect(runtime.tryResolvePort(CLINICAL_PROPOSAL_PORT) !== undefined).toBe(enabled)
     const operations = await runtime.app.request('/api/his/v1/operations', { headers: admin.headers })
@@ -177,6 +181,115 @@ describe('W3-13 预设真实装配与临床签批冒烟', () => {
     })
     expect(complete.status, await complete.clone().text()).toBe(200)
     encounterCompletionResponseSchema.parse(await complete.json())
+  }, 45_000)
+
+  it('在途检查随完诊转交，预检只读，原岗位能读取三条待回', async () => {
+    const harness = await createPresetSmokeRuntime('full-hospital')
+    cleanups.push(harness.close)
+    const { runtime } = harness
+    const admin = await presetSmokeLogin(runtime, harness.adminEmail)
+    const doctor = await presetSmokeDoctor(runtime, admin)
+    const draft = await presetSmokeTypicalDraft(runtime, admin, doctor)
+    const signed = await presetSmokeSign(doctor, draft)
+    expect(signed.outcome, JSON.stringify(signed.groups)).toBe('committed')
+    const { encounterId } = z.object({ encounterId: z.string() }).parse(runtime.database.driver.prepare('SELECT encounter_id AS encounterId FROM outpatient_case WHERE case_id=?').get(draft.subjectId))
+    const ready = await completion(runtime, doctor, encounterId)
+    expect(ready.canComplete, JSON.stringify(ready.items)).toBe(true)
+    expect(ready.items.find(item => item.code === 'required-reports-acknowledged')?.statusText).toContain('3 项在途')
+    const list = async () => {
+      const response = await runtime.app.request('/api/his/v1/longitudinal/closures', { headers: doctor.headers })
+      expect(response.status, await response.clone().text()).toBe(200)
+      return response.json()
+    }
+    expect(await list()).toEqual({ closures: [] })
+    const actor = await runtime.resolvePort(IDENTITY_PORT).resolveRequestActor(new Headers(doctor.headers), 'GET', '/api/his/v1/longitudinal/closures')
+    const key = randomUUID()
+    const submit = () => runtime.app.request(`/api/his/v1/encounters/${encounterId}/actions/complete`, {
+      method: 'POST', headers: { ...doctor.headers, 'idempotency-key': key },
+      body: JSON.stringify({ input: {}, expectedVersions: { [`Encounter/${encounterId}`]: ready.encounterVersion } }),
+    })
+    const db = runtime.database.driver
+    db.exec(`CREATE TEMP TRIGGER fail_task BEFORE INSERT ON fhir_resource WHEN NEW.resource_type='Task'
+      BEGIN SELECT RAISE(ABORT,'synthetic task fault'); END`)
+    expect((await submit()).ok).toBe(false)
+    expect(runtime.fhir.read(actor, 'Encounter', encounterId).status).toBe('in-progress')
+    expect(await list()).toEqual({ closures: [] })
+    expect(db.prepare("SELECT * FROM care_team_assignment WHERE subject_kind='diagnostic-closure'").all()).toEqual([])
+    expect(db.prepare('SELECT * FROM diagnostic_closure_report_link').all()).toEqual([])
+    db.exec('DROP TRIGGER fail_task')
+    const response = await submit()
+    expect((await submit()).status).toBe(200)
+    expect(response.status, await response.clone().text()).toBe(200)
+    expect(encounterCompletionResponseSchema.parse(await response.json()).data.status).toBe('completed')
+    expect(await list()).toMatchObject({ closures: [{ originEncounterId: encounterId, status: 'awaiting-report', ownerRoleId: doctor.context.actor.practitionerRoleId, pendingRequestIds: [expect.any(String), expect.any(String), expect.any(String)] }] })
+    const closure = closureListResponseSchema.parse(await list()).closures[0]!
+    for (const [resolution, contact, owner] of [
+      ['', 'not-required', closure.ownerRoleId], ['normal-no-contact-needed', 'not-required', null],
+      ['patient-informed-confirmed', 'message-sent', closure.ownerRoleId], ['normal-no-contact-needed', 'patient-read', closure.ownerRoleId],
+      ['normal-no-contact-needed', 'patient-confirmed', closure.ownerRoleId],
+    ]) expect(() => db.prepare(`UPDATE diagnostic_closure SET status='closed',resolution=?,contact=?,resolved_by_role_id=?,resolved_at=created_at
+      WHERE closure_id=?`).run(resolution, contact, owner, closure.closureId)).toThrow(/CHECK/)
+    const other = await runtime.app.request('/api/his/v1/longitudinal/closures?patientId=another', { headers: doctor.headers })
+    expect(await other.json()).toEqual({ closures: [] })
+    const detail = async () => {
+      const res = await runtime.app.request(`/api/his/v1/longitudinal/closures/${closure.closureId}`, { headers: doctor.headers })
+      expect(res.status, await res.clone().text()).toBe(200)
+      return closureReadResponseSchema.parse(await res.json()).closure
+    }
+    const fhir = runtime.fhir.forModule('diagnostics')
+    const requestTask = (path: string) => runtime.app.request(`/fhir/R5/Task${path}`, { headers: doctor.headers })
+    expect((await requestTask(`/${closure.taskId}/_history/1`)).status).toBe(200)
+    db.exec('SAVEPOINT lose_access')
+    db.prepare("DELETE FROM care_team_assignment WHERE subject_kind='diagnostic-closure' AND subject_id=?").run(closure.closureId)
+    expect(await list()).toEqual({ closures: [] })
+    expect((await runtime.app.request(`/api/his/v1/longitudinal/closures/${closure.closureId}`, { headers: doctor.headers })).status).toBe(403)
+    for (const suffix of ['', '/_history', '/_history/1']) {
+      const denied = await requestTask(`/${closure.taskId}${suffix}`)
+      expect(await denied.text()).not.toContain(closure.patientId)
+    }
+    expect(await (await requestTask(`?focus=ServiceRequest/${closure.pendingRequestIds[0]}`)).text()).not.toContain(closure.taskId)
+    db.exec('ROLLBACK TO lose_access; RELEASE lose_access')
+    const tx = new CommandTransaction(runtime.database, fhir, actor, () => new Date(), undefined, runtime.commands.inTransactionHooks)
+    db.exec('SAVEPOINT preliminary')
+    const preliminary = fhir.create(actor, { resourceType: 'DiagnosticReport', id: randomUUID(), status: 'preliminary', code: { text: '合成检查' },
+      subject: { reference: `Patient/${closure.patientId}` }, encounter: { reference: `Encounter/${encounterId}` },
+      basedOn: closure.pendingRequestIds.slice(0, 2).map(id => ({ reference: `ServiceRequest/${id}` })) })
+    const publishVersion = (version: number) => tx.publishHook(DIAGNOSTICS_REPORT_PUBLISHED_HOOK, {
+      context: actor, caseId: draft.subjectId, kind: 'laboratory', reportReference: `DiagnosticReport/${preliminary.id}/_history/${version}`,
+    })
+    publishVersion(1)
+    expect((await detail()).pendingRequestIds).toEqual(closure.pendingRequestIds)
+    fhir.update(actor, { ...preliminary, status: 'final' }, '1')
+    publishVersion(2)
+    publishVersion(1)
+    const finalized = await detail()
+    expect(finalized.pendingRequestIds).toEqual(closure.pendingRequestIds.slice(2))
+    expect(finalized.reports.map(r => r.reportVersion)).toEqual([1, 2])
+    db.exec('ROLLBACK TO preliminary; RELEASE preliminary')
+    db.exec('SAVEPOINT cancel_all')
+    for (const [i, serviceRequestId] of closure.pendingRequestIds.entries()) {
+      tx.publishHook(DIAGNOSTICS_REQUEST_CANCELLED_HOOK, { context: actor, serviceRequestId })
+      expect((await detail()).status).toBe(i === 2 ? 'cancelled' : 'awaiting-report')
+    }
+    expect(fhir.read(actor, 'Task', closure.taskId).status).toBe('cancelled')
+    db.exec('ROLLBACK TO cancel_all; RELEASE cancel_all')
+    for (const [i, request] of closure.pendingRequestIds.entries()) {
+      const report = fhir.create(actor, { resourceType: 'DiagnosticReport', id: randomUUID(), status: 'final', code: { text: '合成检查' },
+        subject: { reference: `Patient/${closure.patientId}` }, encounter: { reference: `Encounter/${encounterId}` }, basedOn: [{ reference: `ServiceRequest/${request}` }] })
+      const publish = db.transaction(() => tx.publishHook(DIAGNOSTICS_REPORT_PUBLISHED_HOOK, {
+        context: actor, caseId: draft.subjectId, kind: 'laboratory', reportReference: `DiagnosticReport/${report.id}/_history/1`,
+      }))
+      publish()
+      publish()
+      const updated = await detail()
+      expect(updated.status).toBe(i === 2 ? 'pending-review' : 'partial-reported')
+      expect(updated.pendingRequestIds).toEqual(closure.pendingRequestIds.slice(i + 1))
+      expect(updated.reports).toHaveLength(i + 1)
+      expect(updated.reports).toContainEqual({ reportId: report.id, reportVersion: 1, reportStatus: 'final', serviceRequestIds: [request], pendingReview: true })
+      expect(updated.revision).toBe(i + 2)
+      const search = await runtime.app.request(`/fhir/R5/Task?focus=DiagnosticReport/${report.id}`, { headers: doctor.headers })
+      expect(await search.json()).toMatchObject({ entry: [{ resource: { id: closure.taskId } }] })
+    }
   }, 45_000)
 
   it('典型门诊四组预演覆盖三项检验与三行处方，正式记录和回执无残留', async () => {

@@ -42,7 +42,7 @@ export const FHIR_RESOURCE_OWNER_MODULES: Readonly<Record<string, readonly Opera
   AllergyIntolerance: ['outpatient', 'inpatient', 'clinical-evidence'],
   Condition: ['outpatient', 'inpatient', 'clinical-evidence', 'case-simulation'],
   Encounter: ['outpatient', 'inpatient'],
-  Task: ['outpatient', 'inpatient', 'diagnostics', 'pharmacy'],
+  Task: ['outpatient', 'inpatient', 'diagnostics', 'pharmacy', 'longitudinal-care'],
   Account: ['outpatient', 'inpatient', 'billing'],
   ChargeItem: ['billing'],
   Observation: ['outpatient', 'inpatient', 'diagnostics', 'cds', 'clinical-evidence'],
@@ -367,7 +367,17 @@ function buildFhirResourceAccessPredicate(
       json_extract(${json}, '$.for.reference'),
       json_extract(${json}, '$.subject.reference')
     )`
-    return buildEncounterRefOrPatientPredicate(encounterRefExpr, fallbackPatientRefExpr)
+    const other = buildEncounterRefOrPatientPredicate(encounterRefExpr, fallbackPatientRefExpr)
+    const closure = predicatePort.buildSubjectAccessPredicate(actor, {
+      workspaceIdExpr: ws, epochExpr: ep,
+      subjectIdExpr: `json_extract(${json}, '$.id')`,
+      patientIdExpr: `substr(json_extract(${json}, '$.for.reference'), 9)`,
+    }, { subjectKind: 'diagnostic-closure', mode: 'read' })
+    return {
+      sql: `(CASE WHEN json_extract(${json}, '$.code.coding[0].code') = 'diagnostic-closure'
+        THEN (${closure.sql}) ELSE (${other.sql}) END)`,
+      params: [...closure.params, ...other.params],
+    }
   }
 
   if (resourceType === 'Bundle') {

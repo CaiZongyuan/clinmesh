@@ -1,0 +1,48 @@
+import { randomUUID } from 'node:crypto'
+import { z } from 'zod'
+import { closureHeaderSchema } from '@clinmesh/contracts/longitudinal-care'
+import type { ActorContext, ClinMeshDatabase, FhirRepository } from '../../../kernel/index.ts'
+import type { AccessJudgmentPort } from '../../identity/ports.ts'
+
+export function closureStore(database: ClinMeshDatabase, fhir: FhirRepository, access: AccessJudgmentPort) {
+  const db = database.driver
+  return {
+    wasHandedOff(actor: ActorContext, encounterId: string) {
+      return db.prepare('SELECT 1 FROM diagnostic_closure WHERE workspace_id=? AND epoch=? AND origin_encounter_id=? LIMIT 1')
+        .get(actor.workspaceId, actor.epoch, encounterId) !== undefined
+    },
+    hasOpenWork(actor: ActorContext) {
+      return db.prepare(`SELECT 1 FROM diagnostic_closure WHERE workspace_id=? AND epoch=?
+        AND status NOT IN ('closed','cancelled') LIMIT 1`).get(actor.workspaceId, actor.epoch) !== undefined
+    },
+    open(actor: ActorContext, input: {
+      id: string; patientId: string; encounterId: string; organizationId: string; owner: string; completedAt: string; ids: string[]
+    }) {
+      const { id, patientId, encounterId, organizationId, owner, completedAt, ids } = input
+      const scope = [actor.workspaceId, actor.epoch, id]
+      db.prepare(`INSERT INTO diagnostic_closure(workspace_id,epoch,closure_id,task_id,patient_id,
+        origin_encounter_id,organization_id,owner_role_id,kind,status,created_at,updated_at)
+        VALUES (?,?,?,?,?,?,?,?,'in-flight-encounter','awaiting-report',?,?)`)
+        .run(...scope, id, patientId, encounterId, organizationId, owner, completedAt, completedAt)
+      const insert = db.prepare(`INSERT INTO diagnostic_closure_report_link
+        (workspace_id,epoch,closure_id,link_id,service_request_id,status) VALUES (?,?,?,?,?,'waiting')`)
+      for (const request of ids) {
+        z.object({ subject: z.object({ reference: z.literal(`Patient/${patientId}`) }),
+          encounter: z.object({ reference: z.literal(`Encounter/${encounterId}`) }),
+        }).parse(fhir.read(actor, 'ServiceRequest', request))
+        insert.run(...scope, randomUUID(), request)
+      }
+    },
+    list(actor: ActorContext, patientId?: string, closureId?: string) {
+      const predicate = access.buildSubjectAccessPredicate(actor, {
+        workspaceIdExpr: 'c.workspace_id', epochExpr: 'c.epoch', patientIdExpr: 'c.patient_id', subjectIdExpr: 'c.closure_id',
+      }, { subjectKind: 'diagnostic-closure', mode: 'read' })
+      return z.array(closureHeaderSchema).parse(db.prepare(`SELECT closure_id AS closureId,task_id AS taskId,
+        patient_id AS patientId,origin_encounter_id AS originEncounterId,organization_id AS organizationId,
+        owner_role_id AS ownerRoleId,status,contact,revision FROM diagnostic_closure c
+        WHERE c.workspace_id=? AND c.epoch=? AND (? IS NULL OR c.patient_id=?) AND (? IS NULL OR c.closure_id=?)
+        AND (${predicate.sql}) ORDER BY created_at,closure_id`).all(actor.workspaceId, actor.epoch,
+        patientId ?? null, patientId ?? null, closureId ?? null, closureId ?? null, ...predicate.params))
+    },
+  }
+}

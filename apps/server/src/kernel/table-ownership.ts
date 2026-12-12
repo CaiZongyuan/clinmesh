@@ -254,6 +254,8 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   clinical_changeset: { owner: 'clinical-proposal' },
   clinical_changeset_group: { owner: 'clinical-proposal' },
   clinical_directive_receipt: { owner: 'clinical-proposal' },
+  diagnostic_closure: { owner: 'longitudinal-care' },
+  diagnostic_closure_report_link: { owner: 'longitudinal-care' },
 
   // L3: case-simulation (scenarios, synthetic patients/cases, truth isolation, personas, simulator snapshots)
   imaging_case_binding: { owner: 'case-simulation' },

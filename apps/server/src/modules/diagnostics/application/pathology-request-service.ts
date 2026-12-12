@@ -1084,6 +1084,7 @@ export class PathologyRequestService {
           }
         : {}),
       operation: 'pathology-report.correct',
+      contextRequirement: 'current',
     }, (transaction) => {
       if ('error' in input.resolution) throw input.resolution.error
       const { result } = input.resolution

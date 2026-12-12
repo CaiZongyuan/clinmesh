@@ -269,6 +269,14 @@ export class DiagnosticsRepository {
 
   // ── Shared ClinicalRequestKernel queries ────────────────────────────────────
 
+  pendingServiceRequestIds(context: RepoScope, caseId: string) {
+    return z.array(z.object({ id: z.string().min(1) })).parse(this.#database.driver.prepare(`
+      SELECT service_request_id AS id FROM laboratory_request
+      WHERE workspace_id=? AND epoch=? AND case_id=?
+        AND status IN ('issued','accepted','in-progress','generation-failed') ORDER BY service_request_id
+    `).all(context.workspaceId, context.epoch, caseId)).map(row => row.id)
+  }
+
   listOpenRequestStatuses(context: RepoScope, caseId: string): ClinicalRequestStatus[] {
     const rows = z.array(z.object({ status: clinicalRequestStatusSchema })).parse(
       this.#database.driver.prepare(`

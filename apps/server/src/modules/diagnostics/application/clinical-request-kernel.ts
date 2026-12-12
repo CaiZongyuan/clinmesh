@@ -1,3 +1,4 @@
+import { DIAGNOSTICS_REQUEST_CANCELLED_HOOK } from '../ports.ts'
 import type { FhirResource } from '@clinmesh/contracts/fhir'
 import { signedDiagnosticReportStatusSchema, type SignedDiagnosticReportStatus } from '@clinmesh/contracts/his'
 import { v7 as uuidv7 } from 'uuid'
@@ -137,6 +138,14 @@ export class ClinicalRequestKernel {
         `Only the current signed ${policy.label} report can be acknowledged`,
       )
     }
+  }
+
+  isReportAcknowledged(context: ActorContext, reportId: string) {
+    return this.#repository.findReportAcknowledgement(context, reportId) !== undefined
+  }
+
+  pendingServiceRequestIds(context: ActorContext, caseId: string) {
+    return this.#repository.pendingServiceRequestIds(context, caseId)
   }
 
   /** 全部未取消申请的状态，与申请类型无关，供完诊门禁汇总。 */
@@ -288,6 +297,7 @@ export class ClinicalRequestKernel {
       cancelledAt: input.now,
     })
     if (!changed) throw this.#versionChanged(policy)
+    transaction.publishHook(DIAGNOSTICS_REQUEST_CANCELLED_HOOK, { context, serviceRequestId: request.service_request_id })
     return { serviceRequest: updatedServiceRequest, task: updatedTask, version, chargeEffects }
   }
 

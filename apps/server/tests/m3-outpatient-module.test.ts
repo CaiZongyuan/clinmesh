@@ -530,6 +530,7 @@ describe('M3.5 Outpatient module', () => {
       'identity',
       'imaging-viewer',
       'inpatient',
+      'longitudinal-care',
       'outpatient',
       'pharmacy',
       'voice',

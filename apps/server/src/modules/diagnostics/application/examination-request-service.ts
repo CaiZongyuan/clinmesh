@@ -1010,6 +1010,7 @@ export class ExaminationRequestService {
         idempotencyKey: input.idempotencyKey,
         input: commandInput,
         operation: 'examination-report.correct',
+        contextRequirement: 'current',
       },
       (transaction) => {
         this.#host.assertExpectedVersions(input.expectedVersions, [`DiagnosticReport/${input.diagnosticReportId}`])

@@ -1,3 +1,4 @@
+import { closureListQuerySchema, closureListResponseSchema, closureReadQuerySchema, closureReadResponseSchema } from './longitudinal-care.ts'
 import { confirmPatientPackBindingInputSchema, confirmPatientPackBindingResponseSchema, readPatientPackBindingsInputSchema, readPatientPackBindingsResponseSchema } from './patient-pack-binding.ts'
 import {
   dutyRosterCommandResponseSchema, listDutyRosterQuerySchema, listDutyRosterResponseSchema,
@@ -1791,6 +1792,18 @@ const rawOperationRuntimeDefinitions = [
     id: 'care-team.transfer',
     input: transferCareTeamInputSchema,
     output: transferCareTeamResponseSchema,
+  },
+  {
+    http: { method: 'GET', path: '/api/his/v1/longitudinal/closures' },
+    id: 'longitudinal.closure.list',
+    input: closureListQuerySchema,
+    output: closureListResponseSchema,
+  },
+  {
+    http: { method: 'GET', path: '/api/his/v1/longitudinal/closures/:closureId' },
+    id: 'longitudinal.closure.read',
+    input: closureReadQuerySchema,
+    output: closureReadResponseSchema,
   },
   {
     http: {

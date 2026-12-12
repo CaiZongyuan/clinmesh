@@ -502,6 +502,17 @@ clinmesh command receipt get --operation-id care-team.transfer --idempotency-key
 
 草稿的 `reportedFactReferences` 为独立的自报事实引用数组，每项是 `{ factId, sourceReference, sourceVersion }`，不替代原 `sourceReferences` FHIR 引用。医生 `clinical-changeset.adopt` 或直接修改草稿的 `clinical-changeset.edit` 在同一事务核验本次实际采纳的引用，患者、主体或版本不符时整次回滚；`confirmStale` 不能越过事实版本门禁。提出、预览、丢弃和未采纳均不采信。草稿与采纳审计保留引用和医生身份，旧 JSON 仍可读；没有智能体采信工具。外院单据身份核对放行独立于事实采信，草稿采纳不放行隔离资料。
 
+## 在途检查结果闭环
+
+`longitudinal.closure.list`、`longitudinal.closure.read` 为人类与智能体的只读查询，受当前执业岗位和闭环责任约束。完诊条件提示本人跟进时，已出报告仍须全部已阅。完诊后用 `pendingRequestIds` 查看待回申请，按 `reports` 的报告编号、版本及 `pendingReview` 识别待复核结果。`criticalAlerts` 为既有危急值状态，空值不表示无危急值。无权读取时核对当前岗位，不跨患者重试。
+
+```bash
+clinmesh longitudinal closure list --patient-id <patient-id>
+clinmesh longitudinal closure read --closure-id <closure-id>
+```
+
+## 待签批变更命令
+
 ```bash
 clinmesh clinical-changeset read --subject-kind outpatient --subject-id <outpatient-case-id>
 clinmesh clinical-changeset propose --input @changeset-propose.json --idempotency-key <key>

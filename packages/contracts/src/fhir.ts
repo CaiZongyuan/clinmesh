@@ -116,7 +116,7 @@ export const fhirCapabilityRegistry = {
         'focus',
         'http://hl7.org/fhir/SearchParameter/Task-focus',
         ['focus'],
-        ['Encounter', 'ServiceRequest', 'MedicationRequest'],
+        ['Encounter', 'ServiceRequest', 'MedicationRequest', 'DiagnosticReport'],
       ),
     ]),
     resource('Account', 'fhir-native', [patientSearch('subject')]),
