@@ -496,12 +496,7 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
     // 7. 单次预演超过 80ms 熔断退回静态预检并返回临床降级提示（零业务残留）
     let fakeClockMs = 1_000
     proposalService.setTestHooks?.({
-      nowMs: () => fakeClockMs,
-      onPreviewGroupStart: ({ index }) => {
-        if (index === 1) {
-          fakeClockMs += 95
-        }
-      },
+      nowMs: () => (fakeClockMs += 95),
     })
     const countsBeforeDegraded = snapshotDatabaseCounts(runtime)
     const degradedRes = await runtime.app.request('/api/his/v1/clinical-changesets/actions/preview-sign', {
@@ -1792,7 +1787,7 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
     ).get(started.caseId)).toEqual({ cnt: 1 })
   })
 
-  it.each(['equivalent preview', 'new baseline', 'between groups'])('guards sign interleaving: %s', async (race) => {
+  it.each(['equivalent preview', 'new baseline', 'between groups', 'degraded replay'])('guards sign interleaving: %s', async (race) => {
     const runtime = await createChangesetEnabledRuntime(cleanups)
     const { doctorCookie, started } = await startSyntheticPatientConsultation(runtime, TEST_PASSWORD)
     const subject = { subjectKind: 'outpatient', subjectId: started.caseId }
@@ -1822,10 +1817,19 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
       runtime.fhir.update(context, encounter, encounter.meta!.versionId!)
     }
     const service = runtime.moduleHost.ports.resolve(CLINICAL_PROPOSAL_PORT)
-    service.setTestHooks?.({ nowMs: () => 0 })
+    const acquisitionMs = race === 'degraded replay' ? 81 : 80
+    service.setTestHooks?.({ nowMs: () => runtime.database.driver.inTransaction ? acquisitionMs : 0 })
     const first = await preview()
+    expect(first.degraded).toBe(race === 'degraded replay')
+    let replayedGroups = 0
+    if (race === 'degraded replay') {
+      runtime.workflow.businessClock.advanceTo(
+        { workspaceId: 'workspace-demo', epoch: 'epoch-1' }, new Date(Date.parse(first.checkedAt) + 1000).toISOString(),
+      )
+    }
     const before = snapshotDatabaseCounts(runtime)
-    service.setTestHooks?.(race === 'between groups' ? { onBetweenGroups: changeEncounter } : {
+    service.setTestHooks?.(race === 'degraded replay' ? { onPreviewGroupStart: () => { replayedGroups++ } }
+      : race === 'between groups' ? { onBetweenGroups: changeEncounter } : {
       nowMs: () => 0,
       onBeforeFreeze: async () => {
         runtime.workflow.businessClock.advanceTo(
@@ -1846,7 +1850,8 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
       body: JSON.stringify({ input: { ...input, previewDigest: first.payloadDigest } }),
     })
     service.setTestHooks?.(undefined)
-    if (race === 'equivalent preview') {
+    if (race === 'equivalent preview' || race === 'degraded replay') {
+      if (race === 'degraded replay') expect(replayedGroups).toBe(2)
       expect(signed.status, await signed.clone().text()).toBe(200)
       expect(signClinicalChangesetResponseSchema.parse(await signed.json()).data.groups.map(g => g.status))
         .toEqual(['committed', 'committed'])
@@ -1864,13 +1869,13 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
     expect(tableRowCount(runtime, 'diagnosis_state')).toBe(before.diagnosis_state)
   })
 
-  it('refuses to bypass medication allergy hard safety blocks via clinicalOverride and blocks external concurrent Encounter edits during sign', async () => {
+  it.each([false, true])('refuses to bypass medication allergy hard safety blocks via clinicalOverride and blocks external concurrent Encounter edits during sign (degraded=%s)', async degraded => {
     const runtime = await createChangesetEnabledRuntime(cleanups)
     const { doctorCookie, started } = await startSyntheticPatientConsultation(runtime, TEST_PASSWORD)
 
     // 给患者登记奥司他韦过敏（硬性药事安全红线）
     const repoCtx = { workspaceId: 'workspace-demo', epoch: 'epoch-1' }
-    runtime.fhir.create(repoCtx, {
+    const registerAllergy = () => runtime.fhir.create(repoCtx, {
       resourceType: 'AllergyIntolerance',
       id: `allergy-${randomUUID()}`,
       clinicalStatus: {
@@ -1932,7 +1937,10 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
     const ids = cs.groups.map(g => g.groupId)
 
     // 1. 预演检出不可越权的过敏硬性拦截（canSign === false, overridable === false）
-    const prev = previewClinicalChangesetSignResponseSchema.parse(await (await runtime.app.request(
+    const proposal = runtime.moduleHost.ports.resolve(CLINICAL_PROPOSAL_PORT)
+    let clock = 0
+    proposal.setTestHooks?.({ nowMs: () => (clock += degraded ? 90 : 0) })
+    const previewWindow = async () => previewClinicalChangesetSignResponseSchema.parse(await (await runtime.app.request(
       '/api/his/v1/clinical-changesets/actions/preview-sign',
       {
         method: 'POST',
@@ -1947,10 +1955,27 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
         }),
       },
     )).json())
+    const firstWindow = await previewWindow()
+    expect(firstWindow.canSign).toBe(true)
+    registerAllergy()
+    const prev = await previewWindow()
+    proposal.setTestHooks?.(undefined)
+    expect(prev.degraded).toBe(degraded)
     expect(prev.canSign).toBe(false)
     const rxPrev = prev.groups.find(g => g.groupKind === 'prescription-sheet')!
     expect(rxPrev.status).toBe('blocked')
     expect(rxPrev.issues.some(issue => issue.severity === 'hard-block' && !issue.overridable)).toBe(true)
+    expect(prev.expectedVersions).toEqual(firstWindow.expectedVersions)
+    const oldWindow = await runtime.app.request('/api/his/v1/clinical-changesets/actions/sign', {
+      method: 'POST', headers: commandHeaders(doctorCookie),
+      body: JSON.stringify({ input: {
+        subjectKind: 'outpatient', subjectId: started.caseId, expectedRev: cs.rev,
+        selectedGroupIds: ids, previewDigest: firstWindow.payloadDigest,
+      } }),
+    })
+    expect(oldWindow.status).toBe(409)
+    expect(apiErrorSchema.parse(await oldWindow.json()).error.code).toBe('CHANGESET_PREVIEW_STALE')
+    expect(prev.payloadDigest).not.toBe(firstWindow.payloadDigest)
 
     // 2. 即使附带 clinicalOverride 理由也绝不可放行药事安全硬拦截（返回 409，零处方签发）
     const overrideSignRes = await runtime.app.request('/api/his/v1/clinical-changesets/actions/sign', {
@@ -1972,6 +1997,7 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
       }),
     })
     expect(overrideSignRes.status).toBe(409)
+    expect(tableRowCount(runtime, 'signed_clinical_document')).toBe(0)
     expect(runtime.database.driver.prepare(
       'SELECT COUNT(*) AS cnt FROM prescription WHERE case_id = ?',
     ).get(started.caseId)).toEqual({ cnt: 0 })
@@ -2606,7 +2632,7 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
       { headers: { cookie: doctorCookie } },
     )).json())
     const activeAssignment = careTeamBody.assignments.find(item => item.status === 'active')!
-    const transferRes = await runtime.app.request('/api/his/v1/care-team/actions/transfer', {
+    const transfer = () => runtime.app.request('/api/his/v1/care-team/actions/transfer', {
       method: 'POST',
       headers: commandHeaders(doctorCookie),
       body: JSON.stringify({
@@ -2619,7 +2645,18 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
         },
       }),
     })
-    expect(transferRes.status, await transferRes.clone().text()).toBe(200)
+    proposalService.setTestHooks?.({ onPreviewEnterWorkspaceLock: async () => {
+      const transferRes = await transfer()
+      expect(transferRes.status, await transferRes.clone().text()).toBe(200)
+    } })
+    const queued = await runtime.app.request('/api/his/v1/clinical-changesets/actions/preview-sign', {
+      method: 'POST', headers: previewHeaders(doctorCookie),
+      body: JSON.stringify({ input: {
+        subjectKind: 'outpatient', subjectId: started.caseId, expectedRev: cs.rev, selectedGroupIds: [dxId],
+      } }),
+    })
+    proposalService.setTestHooks?.(undefined)
+    expect(queued.status, await queued.clone().text()).toBe(403)
 
     // 3. 原医生使用已提交的 sign / recover 幂等键重试仍能取回既有回执，而非返回 403
     const signReplayRes = await runtime.app.request('/api/his/v1/clinical-changesets/actions/sign', {

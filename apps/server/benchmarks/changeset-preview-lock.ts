@@ -6,15 +6,15 @@ import { ClinicalQualityService } from '../src/modules/cds/index.ts'
 import { ClinicalFactLedgerService } from '../src/modules/clinical-evidence/index.ts'
 import { OutpatientLaboratoryService } from '../src/modules/diagnostics/index.ts'
 import type { SqlitePerformanceObserver } from '../src/infrastructure/sqlite/performance-observer.ts'
-import { samplePreviewLocks } from './changeset-preview-samples.ts'
+import { previewPercentiles, samplePreviewLocks } from './changeset-preview-samples.ts'
 import {
   createPresetSmokeRuntime, presetSmokeLogin, presetSmokeDoctor,
   presetSmokePreview, presetSmokeTypicalDraft,
 } from '../tests/fixtures/preset-smoke.ts'
 
 // 手动运行：pnpm_config_verify_deps_before_run=error pnpm exec tsx apps/server/benchmarks/changeset-preview-lock.ts
-// 单连接文件 SQLite / WAL / synchronous=NORMAL；仅计 BEGIN IMMEDIATE 至 ROLLBACK，
-// 包含锁获取与完整静默事务，排除建库、鉴权、计划准备和最近预演结果保存。CI 不运行真实时钟预算。
+// 主库 SQLite / WAL / synchronous=NORMAL；累计请求内主库 BEGIN IMMEDIATE 至
+// COMMIT 或 ROLLBACK 的全部区间，另记完整 HTTP 预演耗时。CI 不运行真实时钟预算。
 const WARMUP_COUNT = 10
 const SAMPLE_COUNT = 100
 const profiling = process.env.CLINMESH_PREVIEW_PROFILE === '1'
@@ -43,6 +43,7 @@ let activePhases: Record<string, number> | undefined
 let phaseStartedAt = 0
 let phaseName = 'lock-preamble'
 const samples: number[] = []
+const latencies: number[] = []
 let collecting = false
 let transactionStartedAt: number | undefined
 const observer: SqlitePerformanceObserver = {
@@ -51,17 +52,16 @@ const observer: SqlitePerformanceObserver = {
     const sql = measurement.sql.trim().toUpperCase()
     const observedAt = performance.now()
     if (sql === 'BEGIN IMMEDIATE') {
+      assert.equal(transactionStartedAt, undefined)
       transactionStartedAt = observedAt - measurement.durationMs
-      if (profiling) {
-        activePhases = { 'lock-acquire': measurement.durationMs, 'sql-inside-lock': 0 }
-        activeCalls = {}
-        formalSample = samples.length >= WARMUP_COUNT
-        currentCall = 'outside-method'
+      if (activePhases !== undefined) {
+        activePhases[phaseName] = transactionStartedAt - phaseStartedAt
+        activePhases['lock-acquire'] = measurement.durationMs
         phaseStartedAt = observedAt
-        phaseName = 'lock-preamble'
+        phaseName = 'publish'
       }
     } else if (activePhases !== undefined) {
-      activePhases['sql-inside-lock']! += measurement.durationMs
+      if (transactionStartedAt !== undefined) activePhases['sql-inside-lock']! += measurement.durationMs
       const call = activeCalls?.[currentCall]
       if (call !== undefined) call.statements += 1
       if (formalSample) {
@@ -72,12 +72,12 @@ const observer: SqlitePerformanceObserver = {
         sqlProfiles.set(key, entry)
       }
     }
-    if (sql === 'ROLLBACK' && transactionStartedAt !== undefined) {
+    if ((sql === 'ROLLBACK' || sql === 'COMMIT') && transactionStartedAt !== undefined) {
       samples.push(observedAt - transactionStartedAt)
       transactionStartedAt = undefined
       if (activePhases !== undefined) {
         activePhases[phaseName] = observedAt - measurement.durationMs - phaseStartedAt
-        activePhases.rollback = measurement.durationMs
+        activePhases[sql.toLowerCase()] = measurement.durationMs
         phases.push(activePhases)
         callProfiles.push(activeCalls!)
         activeCalls = undefined
@@ -131,6 +131,15 @@ try {
   }
   const sampling = await samplePreviewLocks(async () => {
     const countBefore = samples.length
+    const started = performance.now()
+    if (profiling) {
+      activePhases = { 'sql-inside-lock': 0 }
+      activeCalls = {}
+      formalSample = latencies.length >= WARMUP_COUNT
+      currentCall = 'outside-method'
+      phaseName = 'prepare-and-copy'
+      phaseStartedAt = started
+    }
     collecting = true
     let preview: Awaited<ReturnType<typeof presetSmokePreview>>
     try {
@@ -138,14 +147,17 @@ try {
     } finally {
       collecting = false
     }
-    assert.equal(samples.length, countBefore + 1, '每次预演必须恰好采集一个完整回滚写事务')
+    const latencyMs = performance.now() - started
+    latencies.push(latencyMs)
+    assert.equal(transactionStartedAt, undefined)
+    assert.equal(samples.length, countBefore + (preview.degraded ? 2 : 1), '每次预演计入主库发布事务，熔断还须计入降级发布')
     assert.equal(preview.groups.length, 4)
     assert.ok(preview.groups.every(group => group.executionBinding === 'internal-command'))
     if (!preview.degraded) {
       assert.equal(preview.canSign, true, JSON.stringify(preview.groups))
       assert.ok(preview.groups.every(group => group.status === 'ready'), JSON.stringify(preview.groups))
     }
-    return { lockMs: samples.at(-1)!, degraded: preview.degraded }
+    return { lockMs: samples.slice(countBefore).reduce((sum, ms) => sum + ms, 0), latencyMs, degraded: preview.degraded }
   }, { warmupCount: WARMUP_COUNT, sampleCount: SAMPLE_COUNT })
   let profileSummary: Record<string, unknown> | undefined
   if (cpu !== undefined) {
@@ -169,9 +181,9 @@ try {
     profileSummary = {
       phaseSampleCount: formalPhases.length,
       phaseMilliseconds: Object.fromEntries(names.map(name => {
-        const values = formalPhases.map(phase => phase[name] ?? 0).toSorted((a, b) => a - b)
+        const values = formalPhases.map(phase => phase[name] ?? 0)
         return [name, { reachedCount: formalPhases.filter(phase => name in phase).length,
-          p50: values[49], p95: values[94], p99: values[98], max: values.at(-1),
+          ...previewPercentiles(values),
           mean: values.reduce((sum, value) => sum + value, 0) / values.length }]
       })),
       cpuTopSelfMilliseconds: [...selfMs.entries()].toSorted((a, b) => b[1] - a[1]).slice(0, 20).map(([nodeId, milliseconds]) => {
@@ -186,11 +198,11 @@ try {
         }),
       callSummary: Object.fromEntries([...new Set(callProfiles.slice(WARMUP_COUNT).flatMap(calls => Object.keys(calls)))].map(name => {
         const entries = callProfiles.slice(WARMUP_COUNT).map(calls => calls[name]).filter(entry => entry !== undefined)
-        const times = entries.map(entry => entry.milliseconds).toSorted((a, b) => a - b)
+        const times = entries.map(entry => entry.milliseconds)
         return [name, { previews: entries.length, calls: entries.reduce((sum, entry) => sum + entry.calls, 0),
           statements: entries.reduce((sum, entry) => sum + entry.statements, 0),
           meanMilliseconds: times.reduce((sum, value) => sum + value, 0) / times.length,
-          p95Milliseconds: times[Math.ceil(times.length * 0.95) - 1] }]
+          p95Milliseconds: previewPercentiles(times).p95 }]
       })),
       topSqlByCount: [...sqlProfiles.entries()].toSorted((a, b) => b[1].calls - a[1].calls).slice(0, 40)
         .map(([sql, value]) => ({ sql, ...value })),
@@ -198,13 +210,15 @@ try {
       rawFormalPhases: formalPhases,
     }
   }
+  const formalLatency = latencies.slice(WARMUP_COUNT)
   console.log(JSON.stringify({
     ...sampling,
+    endToEndMilliseconds: previewPercentiles(formalLatency),
     ...(profileSummary === undefined ? {} : { profiling: profileSummary }),
     environment: { node: process.version, platform: platform(), release: release(), cpu: cpus()[0]?.model },
     workload: { preset: 'sandbox × full-hospital', groups: 4, laboratoryItems: 3, prescriptionRows: 3 },
-    sqlite: { storage: 'temporary file', journalMode: 'WAL', synchronous: 'NORMAL', connections: 1 },
-    measurement: 'BEGIN IMMEDIATE through ROLLBACK (includes lock acquisition); percentiles include all formal lock intervals, circuit-broken samples remain failures',
+    sqlite: { storage: 'temporary file', journalMode: 'WAL', synchronous: 'NORMAL', mainConnections: 1, preview: 'isolated memory snapshot' },
+    measurement: 'Sum of main BEGIN IMMEDIATE through COMMIT or ROLLBACK per request including acquisition. End-to-end includes HTTP preview, copy and publish. Circuit-broken samples remain failures.',
     budgetMs: 50,
     circuitBreakerMs: 80,
   }, null, 2))

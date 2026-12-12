@@ -8,6 +8,8 @@ Status: implemented
 
 ## Decision
 
+静默写事务的连接与主库冻结校验由[隔离副本预演决策](2026-12-12-isolated-changeset-preview.md)补充，静默回滚、按组执行和恢复语义不变。
+
 在 `clinical-proposal`、下层临床域、内核与 `agent-runtime` 之间完成签批执行、恢复与内置助手委托会话闭环：
 
 1. **签批前预演、原子冻结与门诊／住院内部执行器**：新增目录操作 `clinical-changeset.sign.preview` 与 `clinical-changeset.sign`；在 [clinical-proposal-service.ts](../../../../apps/server/src/modules/clinical-proposal/application/clinical-proposal-service.ts) 实现零写副作用的写事务回滚静默预演（按工作区串行队列执行并在单次持锁超过 80ms 时熔断降级至静态预检，返回基于当前修订号与载荷哈希的一致性摘要及逐组临床告警）与单事务原子冻结（校验修订号、预演摘要与主诊所有权）；门诊五类组与住院医嘱（开立／停嘱／住院检查）／出院组分别通过 L2 单向执行端口在独立事务内按步次逐组执行，并在 `Provenance` 中同时记录签批医生与起草智能体。

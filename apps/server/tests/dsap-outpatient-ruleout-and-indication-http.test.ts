@@ -134,7 +134,7 @@ async function orderAndCompleteLab(
 
 
 describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapplicable Boundary & Indication Yellow Cards', () => {
-  it('executes rule-out checklist, audited SQLite pack exit & re-enable, pregnancy inapplicable boundary, CTA yellow card, and inpatient CAG without LLM calls', async () => {
+  it('executes rule-out checklist, read-only exit evaluation & explicit adoption, pregnancy inapplicable boundary, CTA yellow card, and inpatient CAG without LLM calls', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'clinmesh-dsap-s9-'))
     const databasePath = join(directory, 'operational.sqlite')
     const referenceDatabasePath = await buildDsapReferenceDb(directory)
@@ -186,7 +186,6 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
     const prepared = authoredCasePackPrepareResponseSchema.parse(await preparedRes.json()).data
 
     // =========================================================================
-    // Part 1: Epigastric pain in 70yo T2DM -> rule-out checklist -> serial normal exit & silence -> restart persistence -> toggle re-enable
     // =========================================================================
     const epiVisit = await startGoldenOutpatientVisit(
       runtime,
@@ -293,7 +292,6 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
     expect(coronaryPack(packsAfter1Trop)?.activationStatus).toBe('active')
     expect(coronaryPack(packsAfter1Trop)?.exited).not.toBe(true)
 
-    // Complete 2nd normal troponin AND normal D-dimer -> triggers automatic audited pack exit!
     const trop2 = await orderAndCompleteLab(
       runtime,
       cookies.doctor,
@@ -313,6 +311,14 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
     )
     expect(ddimer.status).toBe('reported')
 
+    const lifecycle = () => ({
+      bindings: runtime.database.driver.prepare('SELECT * FROM patient_pack_binding ORDER BY binding_id').all(),
+      stages: runtime.database.driver.prepare('SELECT * FROM disease_pack_stage_audit ORDER BY audit_id').all(),
+      clinical: runtime.database.driver.prepare("SELECT resource_type,resource_id,content_json FROM fhir_resource WHERE resource_type <> 'AuditEvent' ORDER BY resource_type,resource_id").all(),
+    })
+    const queries = () => runtime.database.driver.prepare("SELECT audit_id FROM audit_log WHERE operation='doctor.case.disease-packs.read' AND outcome='success'").all().length
+    const before = lifecycle()
+    const beforeQueries = queries()
     const exitPromptRaw = await runtime.app.request(
       `/api/his/v1/doctor/cases/${epiVisit.outpatientCaseId}/clinical-prompts?timing=report-arrived`,
       { headers: { cookie: cookies.doctor } },
@@ -320,46 +326,33 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
     expect(exitPromptRaw.status, await exitPromptRaw.clone().text()).toBe(200)
     const exitPromptBundle = clinicalPromptBundleSchema.parse(await exitPromptRaw.json())
     const exitCards = exitPromptBundle.cards.filter(c => c.category === 'exit-summary')
-    expect(exitCards).toHaveLength(1)
-    expect(exitCards[0]?.detail).toContain('退出')
-    expect(exitCards[0]?.summary).toMatch(/已退出专病管理路径$/)
-    expect(exitCards[0]?.detail).toContain(exitCards[0]!.summary.replace(/已退出专病管理路径$/, ''))
-
-    // Verify SQLite exit state & FHIR AuditEvent + audit_log written
+    expect(exitCards).toEqual([])
     const packsAfterExit = diseasePackRuntimeBundleSchema.parse(await (await runtime.app.request(
       `/api/his/v1/outpatient/cases/${epiVisit.outpatientCaseId}/disease-packs`,
       { headers: { cookie: cookies.doctor } },
     )).json())
     const exitEntry = coronaryPack(packsAfterExit)!
-    expect(exitEntry.exited).toBe(true)
-    expect(exitEntry.activationReason).toBe('pack-exited')
-    expect(exitEntry.activationStatus).toBe('inactive')
-
-    const exitRows = runtime.database.driver.prepare(
-      'SELECT exit_reason_zh, exit_summary_delivered FROM disease_pack_exit_state WHERE subject_id = ?',
-    ).all(epiVisit.outpatientCaseId) as Array<{ exit_reason_zh: string; exit_summary_delivered: number }>
-    expect(exitRows).toHaveLength(1)
-    expect(exitRows[0]?.exit_summary_delivered).toBe(1)
+    expect(exitEntry.exited).not.toBe(true)
+    expect(exitEntry.activationStatus).toBe('active')
+    expect(queries()).toBe(beforeQueries + 1)
 
     const auditRows = runtime.database.driver.prepare(
       "SELECT operation FROM audit_log WHERE operation = 'disease-pack.exit'",
     ).all() as Array<{ operation: string }>
-    expect(auditRows.length).toBeGreaterThanOrEqual(1)
+    expect(auditRows).toEqual([])
     const auditEventRows = runtime.database.driver.prepare(
       "SELECT resource_id FROM fhir_resource WHERE resource_type = 'AuditEvent' AND json_extract(content_json, '$.code.coding[0].code') = 'disease-pack.exit'",
     ).all() as Array<{ resource_id: string }>
-    expect(auditEventRows.length).toBeGreaterThanOrEqual(1)
-
-    // Subsequent calls on ALL timings are completely silent!
+    expect(auditEventRows).toEqual([])
     for (const timing of ['encounter-open', 'order-draft-select', 'order-sign', 'report-arrived'] as const) {
       const silentBundle = clinicalPromptBundleSchema.parse(await (await runtime.app.request(
         `/api/his/v1/doctor/cases/${epiVisit.outpatientCaseId}/clinical-prompts?timing=${timing}`,
         { headers: { cookie: cookies.doctor } },
       )).json())
-      expect(silentBundle.cards.filter(c => c.packId === exitEntry.packId)).toEqual([])
+      expect(silentBundle.cards.some(card => card.category === 'exit-summary')).toBe(false)
     }
 
-    // Restart durability: close & reopen runtime on same SQLite DB -> still exited & silent!
+    expect(lifecycle()).toEqual(before)
     await runtime.close()
     runtime = await createClinMeshRuntime(runtimeOptions)
     cookies.admin = await signIn(runtime, 'admin@demo.clinmesh.local')
@@ -370,16 +363,13 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
       `/api/his/v1/outpatient/cases/${epiVisit.outpatientCaseId}/disease-packs`,
       { headers: { cookie: cookies.doctor } },
     )).json())
-    expect(coronaryPack(afterRestartPacks)?.exited).toBe(true)
-    expect(coronaryPack(afterRestartPacks)?.activationReason).toBe('pack-exited')
+    expect(coronaryPack(afterRestartPacks)).toEqual(exitEntry)
 
     const afterRestartPrompts = clinicalPromptBundleSchema.parse(await (await runtime.app.request(
       `/api/his/v1/doctor/cases/${epiVisit.outpatientCaseId}/clinical-prompts?timing=encounter-open`,
       { headers: { cookie: cookies.doctor } },
     )).json())
-    expect(afterRestartPrompts.cards.filter(c => c.packId === exitEntry.packId)).toEqual([])
-
-    // Explicit clinician toggle re-enables the exited pack
+    expect(afterRestartPrompts.cards.some(card => card.category === 'exit-summary')).toBe(false)
     const toggleRes = await postJson(
       runtime,
       `/api/his/v1/outpatient/cases/${epiVisit.outpatientCaseId}/disease-packs/${exitEntry.packId}/toggle`,

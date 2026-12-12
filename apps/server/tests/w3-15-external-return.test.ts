@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { editClinicalChangesetResponseSchema, previewClinicalChangesetSignResponseSchema, readClinicalChangesetResponseSchema, signClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
+import { changesetReturnHistorySchema, editClinicalChangesetResponseSchema, previewClinicalChangesetSignResponseSchema, readClinicalChangesetResponseSchema, recoverClinicalChangesetResponseSchema, signClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
 import { apiErrorSchema, encounterCompletionPreviewSchema, createPatientResponseSchema, directIntakeResponseSchema, registrationCatalogSchema } from '@clinmesh/contracts/his'
 import { z } from 'zod'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -76,6 +76,160 @@ async function setup() {
   const ingest = async (raw: unknown) => runtime.inboundReliability.ingestRawMessage({ ...scope, portKey: 'external-clinical-write', sourceSystem: 'reference-hospital-clinical-write', rawPayload: JSON.stringify(raw) })
   return { runtime: runtime as ClinMeshSliceRuntime, adapter, doctor, registrar, post, read, scope, ingest, encounter, group }
 }
+
+async function advanceMinute(s: Awaited<ReturnType<typeof setup>>) {
+  const clock = s.runtime.businessClock
+  clock.advanceTo(s.scope, new Date(Date.parse(clock.now(s.scope)) + 60_000).toISOString())
+  await clock.waitForDueWork(s.scope)
+}
+
+it.each(['推送', '在途查询'])('完成推送后收到更高序号退回只记一次更正，保留完诊资格并拒绝重签：%s', async channel => {
+  const s = await setup()
+  const key = s.group.executionIdempotencyKey!
+  const submit = vi.spyOn(s.adapter, 'submitCommand')
+  const completed = s.adapter.transitionDownstreamStatus(key, { status: 'completed', stateSequence: 3, updatedAt: '2026-08-24T03:00:00.000Z' })
+  const returned = s.adapter.returnSubmission(key, { returnReason: '核实已执行剂量', returnedBy: '医院药房', stateSequence: 5 })
+  const lookup = s.adapter.lookupReceipt.bind(s.adapter)
+  const queries = vi.spyOn(s.adapter, 'lookupReceipt')
+  if (channel === '在途查询') {
+    queries.mockImplementation(async input => {
+      const result = await lookup(input)
+      if (input.idempotencyKey === key) await s.ingest(completed.envelope)
+      return result
+    })
+    await advanceMinute(s)
+  } else {
+    expect(await s.ingest(completed.envelope)).toMatchObject({ outcome: 'accepted' })
+    expect(await s.ingest(returned.envelope)).toMatchObject({ outcome: 'accepted' })
+  }
+  const corrected = await s.read()
+  expect(corrected).toMatchObject({ status: 'open', attentionReason: null })
+  const group = corrected.groups.find(g => g.groupId === s.group.groupId)!
+  expect(group).toMatchObject({ status: 'committed', downstreamStatus: 'completed', downstreamStatusSeq: 3,
+    returnHistory: [{ downstreamStatusSeq: 5, returnResolution: 'correction', returnedBy: '医院药房', downstreamReason: '核实已执行剂量' }] })
+  expect(await s.ingest(returned.envelope)).toMatchObject({ outcome: channel === '推送' ? 'duplicate' : 'ignored-stale' })
+  const stale = s.adapter.returnSubmission(key, { returnReason: '旧理由', returnedBy: '医院药房', stateSequence: 4 })
+  expect(await s.ingest(stale.envelope)).toMatchObject({ outcome: 'ignored-stale' })
+  await advanceMinute(s)
+  expect(queries.mock.calls.filter(([input]) => input.idempotencyKey === key)).toHaveLength(channel === '推送' ? 0 : 1)
+  expect((await s.read()).groups.find(g => g.groupId === group.groupId)).toEqual(group)
+  const audit = s.runtime.database.driver.prepare(`
+    SELECT json_extract(d.value, '$.valueString') AS snapshot FROM fhir_resource r
+    JOIN json_each(r.content_json, '$.entity') e JOIN json_each(e.value, '$.detail') d
+    WHERE r.resource_type = 'AuditEvent' AND json_extract(d.value, '$.type.text') = 'downstream-correction'
+  `).all()
+  expect(audit).toEqual([{ snapshot: JSON.stringify(group.returnHistory![0]) }])
+  const completion = await s.runtime.app.request(`/api/his/v1/encounters/${s.encounter.encounterId}/completion`, { headers: { cookie: s.doctor } })
+  expect(encounterCompletionPreviewSchema.parse(await completion.json()).canComplete).toBe(true)
+  for (const downstreamStatusSeq of [3, 5]) {
+    const edit = await s.post(s.doctor, '/api/his/v1/clinical-changesets/actions/edit', { input: {
+      subjectKind: 'outpatient', subjectId: s.encounter.caseId, expectedRev: corrected.rev,
+      edits: [{ groupKind: 'prescription-sheet', returnSource: { changesetId: corrected.changesetId, groupId: group.groupId, downstreamStatusSeq },
+        operations: Object.entries(group.payload).map(([field, value]) => ({ kind: 'set', fieldPath: `prescription.${field}`, value })) }],
+    } })
+    expect(edit.status).toBe(409)
+    expect(apiErrorSchema.parse(await edit.json()).error.code).toBe('CHANGESET_GROUP_MISMATCH')
+  }
+  expect(submit).not.toHaveBeenCalled()
+})
+
+it('退回更正必须注明退回方，取消更正省略退回方', () => {
+  const correction = { downstreamStatus: 'returned', downstreamStatusSeq: 5, downstreamSource: 'external-system',
+    downstreamReason: '核对剂量', downstreamUpdatedAt: '2026-08-24T05:00:00.000Z', returnResolution: 'correction' }
+  expect(changesetReturnHistorySchema.safeParse([correction]).success).toBe(false)
+  expect(changesetReturnHistorySchema.safeParse([{ ...correction, returnedBy: '  ' }]).success).toBe(false)
+  expect(changesetReturnHistorySchema.safeParse([{ ...correction, downstreamStatus: 'cancelled', returnedBy: '药房' }]).success).toBe(false)
+})
+
+it('再次完成不覆盖既有更正，两次退回各保留一条历史与审计', async () => {
+  const s = await setup()
+  const key = s.group.executionIdempotencyKey!
+  for (const [completedSeq, returnedSeq] of [[3, 5], [6, 7]] as const) {
+    const completed = s.adapter.transitionDownstreamStatus(key, {
+      status: 'completed', stateSequence: completedSeq, updatedAt: `2026-08-24T0${completedSeq}:00:00.000Z`,
+    })
+    expect(await s.ingest(completed.envelope)).toMatchObject({ outcome: 'accepted' })
+    const returned = s.adapter.returnSubmission(key, { returnReason: `更正 ${returnedSeq}`, returnedBy: '医院药房', stateSequence: returnedSeq })
+    expect(await s.ingest(returned.envelope)).toMatchObject({ outcome: 'accepted' })
+    expect(await s.ingest(returned.envelope)).toMatchObject({ outcome: 'duplicate' })
+  }
+  const group = (await s.read()).groups.find(g => g.groupId === s.group.groupId)!
+  expect(group.downstreamStatusSeq).toBe(3)
+  expect(group.returnHistory?.map(item => item.downstreamStatusSeq)).toEqual([5, 7])
+  const snapshots = s.runtime.database.driver.prepare(`
+    SELECT json_extract(d.value, '$.valueString') FROM fhir_resource r
+    JOIN json_each(r.content_json, '$.entity') e JOIN json_each(e.value, '$.detail') d
+    WHERE r.resource_type = 'AuditEvent' AND json_extract(d.value, '$.type.text') = 'downstream-correction'
+  `).pluck().all()
+  expect(snapshots).toHaveLength(2)
+  expect(snapshots).toEqual(expect.arrayContaining(group.returnHistory!.map(item => JSON.stringify(item))))
+})
+
+it.each(['推送', '在途查询'])('重复完成推进序号后忽略旧退回：%s', async channel => {
+  const s = await setup()
+  const key = s.group.executionIdempotencyKey!
+  const first = s.adapter.transitionDownstreamStatus(key, { status: 'completed', stateSequence: 3, updatedAt: '2026-08-24T03:00:00.000Z' })
+  const staleReturn = () => s.adapter.returnSubmission(key, { returnReason: '过期退回', returnedBy: '医院药房', stateSequence: 5 })
+  const pushCompletions = async () => {
+    const latest = s.adapter.transitionDownstreamStatus(key, { status: 'completed', stateSequence: 6, updatedAt: '2026-08-24T06:00:00.000Z' })
+    expect(await s.ingest(first.envelope)).toMatchObject({ outcome: 'accepted' })
+    expect(await s.ingest(latest.envelope)).toMatchObject({ outcome: 'accepted' })
+  }
+  if (channel === '推送') {
+    await pushCompletions()
+    expect(await s.ingest(staleReturn().envelope)).toMatchObject({ outcome: 'ignored-stale' })
+  } else {
+    const lookup = s.adapter.lookupReceipt.bind(s.adapter)
+    const queries = vi.spyOn(s.adapter, 'lookupReceipt').mockImplementation(async input => {
+      const result = await lookup(input)
+      if (input.idempotencyKey !== key) return result
+      const delayed = { ...result, downstreamStatus: { status: 'returned' as const, stateSequence: 5,
+        updatedAt: '2026-08-24T05:00:00.000Z', returnedAt: '2026-08-24T05:00:00.000Z', returnReason: '过期退回', returnedBy: '医院药房' } }
+      await pushCompletions()
+      return delayed
+    })
+    await advanceMinute(s)
+    expect(queries.mock.calls.filter(([input]) => input.idempotencyKey === key)).toHaveLength(1)
+  }
+  const group = (await s.read()).groups.find(g => g.groupId === s.group.groupId)!
+  expect(group).toMatchObject({
+    downstreamStatus: 'completed', downstreamStatusSeq: 3, downstreamUpdatedAt: '2026-08-24T03:00:00.000Z',
+  })
+  expect(group.returnHistory).toBeUndefined()
+  const submit = vi.spyOn(s.adapter, 'submitCommand')
+  const cancel = s.adapter.transitionDownstreamStatus(key, { status: 'cancelled', stateSequence: 7,
+    updatedAt: '2026-08-24T07:00:00.000Z', reason: '执行后取消通知' })
+  expect(await s.ingest(cancel.envelope)).toMatchObject({ outcome: 'accepted' })
+  expect(await s.ingest(cancel.envelope)).toMatchObject({ outcome: 'duplicate' })
+  const corrected = await s.read()
+  expect(corrected).toMatchObject({ status: 'open', attentionReason: null })
+  expect(corrected.groups.find(g => g.groupId === group.groupId)).toEqual({ ...group, returnHistory: [{
+    downstreamStatus: 'cancelled', downstreamStatusSeq: 7, downstreamUpdatedAt: '2026-08-24T07:00:00.000Z',
+    downstreamReason: '执行后取消通知', downstreamSource: 'external-system', returnResolution: 'correction',
+  }] })
+  expect(submit).not.toHaveBeenCalled()
+})
+
+it('执行前查询退回仍可放弃，后续查询确认完成即停止轮询', async () => {
+  const s = await setup()
+  const key = s.group.executionIdempotencyKey!
+  const lookup = vi.spyOn(s.adapter, 'lookupReceipt')
+  s.adapter.returnSubmission(key, { returnReason: '核实疗程', returnedBy: '医院药房', stateSequence: 2 })
+  await advanceMinute(s)
+  expect(await s.read()).toMatchObject({ status: 'attention-required', attentionReason: 'downstream-returned' })
+  const response = await s.post(s.doctor, '/api/his/v1/clinical-changesets/actions/recover', { input: {
+    subjectKind: 'outpatient', subjectId: s.encounter.caseId, groupId: s.group.groupId, expectedGroupStatus: 'committed', action: 'discard',
+  } })
+  expect(response.status).toBe(200)
+  expect(recoverClinicalChangesetResponseSchema.parse(await response.json()).data).toMatchObject({ action: 'discard', groupId: s.group.groupId })
+  s.adapter.transitionDownstreamStatus(key, { status: 'completed', stateSequence: 3, updatedAt: '2026-08-24T04:00:00.000Z' })
+  await advanceMinute(s)
+  expect((await s.read()).groups.find(g => g.groupId === s.group.groupId)).toMatchObject({
+    downstreamStatus: 'completed', returnHistory: [{ returnResolution: 'abandoned', downstreamReason: '核实疗程' }],
+  })
+  await advanceMinute(s)
+  expect(lookup.mock.calls.filter(([input]) => input.idempotencyKey === key)).toHaveLength(2)
+})
 
 it('医院推送经内核入站更新组，乱序不回退，坏报文进入死信', async () => {
   const s = await setup()
@@ -165,6 +319,7 @@ it.each(['并发放弃', '冻结后来源失效', '在途来源失效'])('重签
   }
   const discarded = await s.post(s.doctor, '/api/his/v1/clinical-changesets/actions/recover', { input: { ...subject, groupId: source.groupId, expectedGroupStatus: 'committed', action: 'discard' } })
   expect(discarded.status).toBe(200)
+  expect(recoverClinicalChangesetResponseSchema.parse(await discarded.json()).data).toMatchObject({ action: 'discard', groupId: source.groupId })
   expect((await edit(source)).status).toBe(409)
   const signed = await s.post(s.doctor, '/api/his/v1/clinical-changesets/actions/sign', { input: { ...input, expectedRev: preview.rev, previewDigest: preview.payloadDigest } })
   expect(signed.status).toBe(409)
@@ -257,6 +412,7 @@ it('医院取消未处理检查阻止完诊，医生放弃后解除检查门禁'
   expect(encounterCompletionPreviewSchema.parse(await completion.json())).toMatchObject({ canComplete: false, items: expect.arrayContaining([expect.objectContaining({ code: 'required-reports-acknowledged', status: 'incomplete' })]) })
   const abandoned = await s.post(s.doctor, '/api/his/v1/clinical-changesets/actions/recover', { input: { subjectKind: 'outpatient', subjectId: s.encounter.caseId, groupId: group.groupId, expectedGroupStatus: 'committed', action: 'discard' } })
   expect(abandoned.status, await abandoned.clone().text()).toBe(200)
+  expect(recoverClinicalChangesetResponseSchema.parse(await abandoned.json()).data).toMatchObject({ action: 'discard', groupId: group.groupId })
   const after = await s.runtime.app.request(`/api/his/v1/encounters/${s.encounter.encounterId}/completion`, { headers: { cookie: s.doctor } })
   expect(encounterCompletionPreviewSchema.parse(await after.json())).toMatchObject({ canComplete: true })
 })
@@ -277,6 +433,7 @@ it.each(['abandoned', 'resubmitted'] as const)('已处理退回仍接受较新�
   if (resolution === 'abandoned') {
     const response = await s.post(s.doctor, '/api/his/v1/clinical-changesets/actions/recover', { input: { subjectKind: 'outpatient', subjectId: s.encounter.caseId, groupId: s.group.groupId, expectedGroupStatus: 'committed', action: 'discard' } })
     expect(response.status).toBe(200)
+    expect(recoverClinicalChangesetResponseSchema.parse(await response.json()).data).toMatchObject({ action: 'discard', groupId: s.group.groupId })
   } else {
     const current = await s.read()
     const edit = await s.post(s.doctor, '/api/his/v1/clinical-changesets/actions/edit', { input: { subjectKind: 'outpatient', subjectId: s.encounter.caseId, expectedRev: current.rev,
@@ -321,8 +478,16 @@ it.each(['abandoned', 'resubmitted'] as const)('已处理退回仍接受较新�
   expect((await s.read()).groups.find(group => group.groupId === s.group.groupId)?.downstreamStatusSeq).toBe(4)
   const again = s.adapter.returnSubmission(s.group.executionIdempotencyKey!, { returnReason: '再次核对新问题', returnedBy: '医院药房', stateSequence: 5 })
   expect(await s.ingest(again.envelope)).toMatchObject({ outcome: 'accepted' })
-  expect(await s.read()).toMatchObject({ status: 'attention-required', attentionReason: 'downstream-returned' })
-  expect((await s.read()).groups.find(group => group.groupId === s.group.groupId)).toMatchObject({ downstreamStatus: 'returned', downstreamStatusSeq: 5, returnResolution: null })
+  const corrected = await s.read()
+  expect(corrected).toMatchObject({ status: 'open', attentionReason: null })
+  expect(corrected.groups.find(group => group.groupId === s.group.groupId)).toMatchObject({
+    downstreamStatus: 'completed', downstreamStatusSeq: 4, returnResolution: null,
+    returnHistory: [
+      { downstreamStatusSeq: 2, returnResolution: resolution },
+      { downstreamStatusSeq: 5, downstreamSource: 'external-system', downstreamStatus: 'returned',
+        downstreamReason: '再次核对新问题', returnResolution: 'correction' },
+    ],
+  })
 })
 
 it('业务时钟驱动按原幂等键查询回执，迟到退回保留关闭态且仍可读取', async () => {
