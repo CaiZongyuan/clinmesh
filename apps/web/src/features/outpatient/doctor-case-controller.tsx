@@ -127,8 +127,7 @@ function DoctorWorkspaceScope({
   const { workspaceId, epoch, actorId, practitionerRoleId } = session.actor
   const scope = useMemo(() => [workspaceId, epoch, actorId, practitionerRoleId] as const,
     [workspaceId, epoch, actorId, practitionerRoleId])
-  const eventCaseId = activeTab === 'completed' ? selectedCaseId : activeCaseId
-  useEffect(() => subscribeDoctorEvents(queryClient, scope, eventCaseId), [eventCaseId, queryClient, scope])
+  useEffect(() => subscribeDoctorEvents(queryClient, scope, activeCaseId), [activeCaseId, queryClient, scope])
   const activeQueue = useQuery({ queryKey: ['doctor-queue', ...scope, 'active', 1], queryFn: ({ signal }) => getDoctorQueue(signal, 1, 'active') })
   const waitingQueue = useQuery({ queryKey: ['doctor-queue', ...scope, 'waiting', 1], queryFn: ({ signal }) => getDoctorQueue(signal, 1, 'waiting') })
   const completedQueue = useQuery({ queryKey: ['doctor-completed-cases', ...scope, {}, 1], queryFn: ({ signal }) => getDoctorCompletedCases({}, signal) })
@@ -204,8 +203,7 @@ function DoctorWorkspaceScope({
         />
       ) : (
         <DoctorCompletedCaseLibrary
-          selectedCaseId={selectedCaseId}
-          setSelectedCaseId={setSelectedCaseId}
+          onActiveCaseChange={setActiveCaseId}
           navigation={navigationSlot}
           locale={locale}
           onOpenCorrection={(caseId, target) => {

@@ -383,19 +383,18 @@ test('single-track inline draft lifecycle: B4 single-track marker, unadopted-onl
   )
   const csRev = ((await readCs.json()) as { changeset: { rev: number } }).changeset.rev
   const editPath = '**/api/his/v1/clinical-changesets/actions/edit'
-  const held = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
+  let release!: () => void
+  const holdSave = new Promise<void>(resolve => { release = resolve })
   let saves = 0
   await page.route(editPath, async route => {
     saves++
-    held.resolve()
-    await release.promise
+    await holdSave
     await route.continue()
   })
   const assessment = noteSection.locator('[data-clinical-document-field="assessment"] textarea')
   const pendingText = '医生尚未提交的评估'
   await assessment.fill(pendingText)
-  await held.promise
+  await expect.poll(() => saves).toBe(1)
   const refreshed = waitForDraftRead(csRev + 1)
   await chiefInput.focus()
   const scrollOffsets = () => chiefInput.evaluate(element => {
@@ -445,7 +444,7 @@ test('single-track inline draft lifecycle: B4 single-track marker, unadopted-onl
 
   await expect(assessment).toHaveValue(pendingText)
   const conflict = page.waitForResponse(response => response.url().endsWith('/clinical-changesets/actions/edit'))
-  release.resolve()
+  release()
   expect((await conflict).status()).toBe(409)
   const retry = page.getByRole('button', { name: '核对后重试保存', exact: true })
   await expect(retry).toBeVisible()
