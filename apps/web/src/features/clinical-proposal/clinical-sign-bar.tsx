@@ -175,6 +175,7 @@ export function ClinicalSignBar({
   className,
 }: ClinicalSignBarProps): React.JSX.Element | null {
   const zh = locale === 'zh-CN'
+  const rejectLabel = zh ? '拒绝' : 'Reject'
   const labelForGroup = (group: Pick<ClinicalChangesetGroupView, 'groupId' | 'groupKind' | 'investigationKind'>) => {
     const full = changeset?.groups.find(item => item.groupId === group.groupId)
     return full && getGroupLabel ? getGroupLabel(full) : formatChangesetGroupLabel(group.groupKind, group.investigationKind, locale)
@@ -546,11 +547,14 @@ export function ClinicalSignBar({
                     type="button"
                     size="sm"
                     variant="outline"
+                    agentResponsibility
+                    aria-label={rejectLabel}
                     disabled={approvalPending}
                     onClick={() => { void handleRejectOne(proposal.proposalId) }}
                   >
                     <XIcon className="mr-1 size-3.5" aria-hidden="true" />
-                    {zh ? '拒绝' : 'Reject'}
+                    {/* SDK 将同一行的文本用于寻址，避免“批准”也匹配“拒绝”。 */}
+                    <span data-agent-hidden="">{rejectLabel}</span>
                   </Button>
                 </div>
               </li>
