@@ -14,6 +14,23 @@ const returned: ClinicalChangesetGroupView = {
   downstreamReason: '请核对疗程', returnResolution: null, createdAt: '2026-08-24T01:00:00.000Z', updatedAt: '2026-08-24T01:01:00.000Z',
 }
 
+it('已完成的外部组只展开一次更正来源和理由，不提供重签或放弃', () => {
+  const correction = {
+    downstreamStatus: 'returned', downstreamStatusSeq: 5, downstreamSource: 'external-system',
+    downstreamReason: '请核实已执行剂量', downstreamUpdatedAt: returned.updatedAt,
+    returnedBy: '医院药房', returnResolution: 'correction',
+  } as const
+  const group: ClinicalChangesetGroupView = { ...returned, executionBinding: 'external-write-port',
+    downstreamStatus: 'completed', downstreamStatusSeq: 4, downstreamSource: 'external-system',
+    downstreamReason: null, returnHistory: [correction, correction] }
+  render(<DownstreamReturnPanel changesetId="cs" groups={[group]} locale="zh-CN" onResubmit={vi.fn()} onAbandon={vi.fn()} />)
+  expect(screen.getByText('已完成 · 退回更正')).toBeTruthy()
+  expect(screen.getByText('医院系统 · 医院药房')).toBeTruthy()
+  expect(screen.getByText('请核实已执行剂量').closest('details')).toBeNull()
+  expect(screen.queryByRole('button')).toBeNull()
+  expect(screen.queryByText('已放弃')).toBeNull()
+})
+
 it('原位显示来源理由，修改创建新草稿，放弃处理原提交组', async () => {
   const resubmit = vi.fn().mockResolvedValue(undefined), abandon = vi.fn().mockResolvedValue(undefined)
   render(<DownstreamReturnPanel changesetId="cs" groups={[returned]} locale="zh-CN" onResubmit={resubmit} onAbandon={abandon} />)

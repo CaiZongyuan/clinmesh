@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { samplePreviewLocks, type PreviewLockMeasurement } from '../benchmarks/changeset-preview-samples.ts'
+import { previewPercentiles, samplePreviewLocks, type PreviewLockMeasurement } from '../benchmarks/changeset-preview-samples.ts'
 
 async function sample(measurements: PreviewLockMeasurement[], warmupCount: number) {
   let cursor = 0
@@ -13,6 +13,11 @@ async function sample(measurements: PreviewLockMeasurement[], warmupCount: numbe
 }
 
 describe('预演持锁基准的预热与正式采样合同（受控耗时）', () => {
+  it('非百项耗时序列按实际长度取最近秩', () => {
+    expect(previewPercentiles(Array.from({ length: 20 }, (_, index) => 20 - index)))
+      .toEqual({ p50: 10, p95: 19, p99: 20, max: 20 })
+  })
+
   it('记录预热熔断并继续正式采样，预热耗时不进入正式分位数或失败计数', async () => {
     const result = await sample([
       { lockMs: 103, degraded: true },

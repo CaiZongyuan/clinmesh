@@ -351,11 +351,15 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     expect(screen.queryByRole('complementary', { name: '病例上下文' })).toBeNull()
   })
 
-  it('keeps each patient clinical record while aligning the consultation workbench', async () => {
-    const questionText = '什么时候开始不舒服？'
+  function stubConsultationPatients() {
+    let releaseDefaultDetail!: () => void
+    const defaultReady = new Promise<void>(resolve => { releaseDefaultDetail = resolve })
+    const defaultRequested = vi.fn()
     let releaseFirstPatientAnswer: (() => void) | undefined
-    let releaseSecondDetail: (() => void) | undefined
-    let holdSecondDetail = true
+    let releaseSecondDetail!: () => void
+    const secondReady = new Promise<void>(resolve => { releaseSecondDetail = resolve })
+    let releaseQueue!: () => void
+    const queueReady = new Promise<void>(resolve => { releaseQueue = resolve })
     const visitNumbers = ['CM-OP-20261020-000123', 'CM-OP-20261020-1000000', 'CM-OP-20261020-1000001']
     const patients = [{
       birthDate: '1981-06-12',
@@ -391,6 +395,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
         })
       }
       if (url.pathname === '/api/his/v1/doctor/queue') {
+        await queueReady
         return Response.json({
           items: patients.map((patient, index) => ({
             registrationNumber: visitNumbers[index],
@@ -415,10 +420,12 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
         const index = Number(caseMatch[1]) - 1
         const patient = patients[index]
         if (patient === undefined) throw new Error('Patient fixture was not found')
+        if (index === 0) {
+          defaultRequested()
+          await defaultReady
+        }
         if (index === 2) return Response.json({ error: { code: 'WORKFLOW_CONFLICT', message: 'Case read failed' } }, { status: 503 })
-        if (index === 1 && holdSecondDetail) await new Promise<void>(resolve => {
-          releaseSecondDetail = () => { holdSecondDetail = false; resolve() }
-        })
+        if (index === 1) await secondReady
         return Response.json({
           registrationNumber: visitNumbers[index],
           allergies: [],
@@ -465,9 +472,50 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
       }
       throw new Error(`Unexpected request: ${url.pathname}`)
     }))
+    return {
+      changesets, visitNumbers, releaseQueue, defaultRequested, releaseDefaultDetail,
+      releaseFirstPatientAnswer: () => releaseFirstPatientAnswer?.(),
+      releaseSecondDetail,
+    }
+  }
+
+  it.each(['fast', 'slow'])('keeps the selected patient when the default detail arrives late with a %s queue', async speed => {
+    const { releaseQueue, defaultRequested, releaseDefaultDetail, releaseSecondDetail, visitNumbers } = stubConsultationPatients()
+    const user = userEvent.setup()
+    if (speed === 'fast') releaseQueue()
+    releaseSecondDetail()
+    render(<WebApp />)
+    await screen.findByRole('button', { name: '用户菜单' })
+    if (speed === 'slow') {
+      const toggle = await screen.findByRole('button', { name: '收起队列' })
+      expect(toggle.getAttribute('aria-expanded')).toBe('true')
+      expect(screen.queryByRole('button', { name: '选择病例 李静' })).toBeNull()
+      releaseQueue()
+    }
+    await waitFor(() => expect(defaultRequested).toHaveBeenCalled())
+    await user.click(await screen.findByRole('button', { name: '选择病例 李静' }))
+    await screen.findByRole('heading', { name: '李静' })
+    await act(async () => { releaseDefaultDetail() })
+    const banner = within(screen.getByRole('region', { name: '当前患者' }))
+    expect(banner.getByRole('heading', { name: '李静' })).toBeTruthy()
+    expect(banner.getByText(visitNumbers[1]!)).toBeTruthy()
+    expect(banner.queryByText('王晓明')).toBeNull()
+  })
+
+  it('keeps each patient clinical record while aligning the consultation workbench', async () => {
+    const questionText = '什么时候开始不舒服？'
+    const { changesets, visitNumbers, releaseQueue, releaseDefaultDetail, releaseFirstPatientAnswer, releaseSecondDetail } = stubConsultationPatients()
+    releaseDefaultDetail()
     const user = userEvent.setup()
     const writeClipboard = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined)
     render(<WebApp />)
+    await screen.findByRole('button', { name: '用户菜单' })
+    // 用户菜单已就绪时，展开的队列仍可能在加载，不能根据病例按钮缺失推断队列收起。
+    const toggle = await screen.findByRole('button', { name: '收起队列' })
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(screen.queryByRole('button', { name: '选择病例 李静' })).toBeNull()
+    releaseQueue()
+    expect(await screen.findByRole('button', { name: '选择病例 李静' })).toBeTruthy()
 
     expect(await screen.findByRole('tab', { name: '病历记录' })).toBeTruthy()
     const queueRegion = await screen.findByRole('complementary', { name: '候诊队列' })
@@ -504,14 +552,14 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     expect(within(flow).queryByText(/已完成/)).toBeNull()
     expect(firstHeaderCopy.isConnected).toBe(false)
     expect(screen.queryByText('门诊号已复制')).toBeNull()
-    await act(async () => { releaseSecondDetail?.() })
+    await act(async () => { releaseSecondDetail() })
     expect(await screen.findByRole('heading', { name: '李静' })).toBeTruthy()
     expect(flow.querySelector('[aria-current="step"]')?.textContent).toBe('接诊')
     await user.click(within(screen.getByRole('region', { name: '当前患者' })).getByRole('button', { name: `复制门诊号 ${visitNumbers[1]}` }))
     expect(writeClipboard).toHaveBeenLastCalledWith(visitNumbers[1])
     expect(screen.queryByRole('button', { name: '正在等待患者回答' })).toBeNull()
     await act(async () => {
-      releaseFirstPatientAnswer?.()
+      releaseFirstPatientAnswer()
       await Promise.resolve()
     })
     expect(screen.getByRole('heading', { name: '李静' })).toBeTruthy()

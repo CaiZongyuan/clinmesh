@@ -168,7 +168,7 @@ _Avoid_: Clinical Request, Request Orchestration, automatic order execution
 _Avoid_: MedicationRequest, Request Orchestration
 
 **Downstream Return**:
-药师审方、病区护士校对、住院药师发药或医院系统在执行前退回临床请求的业务事实，须明确来源和理由。医生可在原位置继续已有草稿，或复制原内容修改后以新组重新签批，也可明确放弃；原签批事实不被覆盖。未处理退回阻止门诊完诊，完诊或离院后的迟到退回仅供历史回看。业务边界见[下游退回与新组重签](../../architecture/orders-and-pharmacy.md#下游退回与新组重签)。
+药师审方、病区护士校对、住院药师发药或医院系统在执行前退回临床请求的业务事实，须明确来源和理由。医生可在原位置继续已有草稿，或复制原内容修改后以新组重新签批，也可明确放弃；原签批事实不被覆盖。未处理退回阻止门诊完诊，完诊或离院后的迟到退回仅供历史回看。外部已完成组后续有效退回或取消仅作只读更正，医生可查看来源与理由，不能重签或放弃，不阻断完诊。业务边界见[下游退回与新组重签](../../architecture/orders-and-pharmacy.md#下游退回与新组重签)。
 _Avoid_: Execution failure, prescription withdrawal, refund
 
 **Execution Plan**:

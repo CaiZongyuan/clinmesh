@@ -407,7 +407,7 @@ function canonicalize(value: unknown): unknown {
   )
 }
 
-function hashJson(value: unknown): string {
+export function hashJson(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(canonicalize(value))).digest('hex')
 }
 
@@ -2359,6 +2359,7 @@ export function readHisCommandReceipt(
         'admin.disease-packs.enable',
         'admin.disease-packs.disable',
         'doctor.patient.disease-pack-binding.confirm',
+        'doctor.patient.disease-pack-binding.exit',
       ].includes(operation.id) ? 'workspace' : 'epoch')
     return { ...receipt, operationId }
   } catch (error) {
