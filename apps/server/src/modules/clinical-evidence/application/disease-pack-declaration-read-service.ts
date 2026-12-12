@@ -73,6 +73,7 @@ function evidenceLedger(ledger: ClinicalFactLedger, asOf: string): ClinicalFactL
 }
 
 export interface DiseasePackDeclarationReadServiceOptions {
+  readonly readSubjectBindings?: DiseasePackDeclarationReadPort['readSubjectBindings']
   readonly registry: ClinicalEvidenceDiseasePackRegistryPort
   readonly resolveAsOfForContext?: (context: DiseasePackDeclarationContext) => string
   readonly listEnabledEffectivePacks?: (
@@ -127,6 +128,11 @@ export class DiseasePackDeclarationReadService implements DiseasePackDeclaration
     }
     this.#indexes.set(key, { identity, index })
     return index
+  }
+
+  readSubjectBindings(...args: Parameters<NonNullable<DiseasePackDeclarationReadPort['readSubjectBindings']>>) {
+    if (!this.#options.readSubjectBindings) throw new Error('主体绑定读取未装配')
+    return this.#options.readSubjectBindings(...args)
   }
 
   getDeclaration(packId: string, version: string): DiseasePackDeclaration | undefined {

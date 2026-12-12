@@ -93,10 +93,23 @@ clinmesh clinical-changeset recover --input @changeset-abandon-return.json --ide
 先查询患者入组与当前责任主体。`doctor.patient.disease-pack-binding.read` 允许有患者读取权限的人类医生及获授权智能体；`confirm` 为 `high-risk-write`、仅人类医生本人确认，智能体包括 sandbox evaluation 均不可代签。患者可读不等于责任主体可写：`responsibility` 使用实际可写门诊／住院主体；无当前就诊时使用已建立的 `patient` 责任，不能凭其他历史就诊、交班只读、护士或管理员任务创建长期管理权。科室与范围启用由服务端核验。
 
 ```bash
+clinmesh doctor patient disease-pack-binding subject get --patient-id <patient-id> --subject-kind outpatient --subject-id <case-id>
+clinmesh doctor patient disease-pack-binding adopt --input @subject-pack.json --idempotency-key <adopt-key> --yes
+clinmesh doctor patient disease-pack-binding disable --input @subject-pack.json --idempotency-key <disable-key> --yes
 clinmesh doctor patient disease-pack-binding get --patient-id <patient-id>
 clinmesh doctor patient disease-pack-binding confirm --input @patient-pack-confirm.json --idempotency-key <confirm-key> --yes
 clinmesh command receipt get --operation-id doctor.patient.disease-pack-binding.confirm --idempotency-key <confirm-key>
 ```
+
+本次采用与停用独立于长期入组。`subject-pack.json` 仅供责任人类医生填写，按实际患者、主体、范围启用或锁定版本及理由提交：
+
+```json
+{"patientId":"synthetic-patient","subjectKind":"outpatient","subjectId":"synthetic-case","packId":"coronary-cad","packVersion":"2026-12-11.r1","expectedRevision":0,"reason":"本次专科评估"}
+```
+
+创建传 0，变更先查询当前主体修订。`PACK_BINDING_REV_CONFLICT` 须重读；未知计划／闭环或患者不符返回 `PACK_BINDING_SUBJECT_MISMATCH`，锁定版本不可用返回 `DISEASE_PACK_NOT_FOUND`，不得猜测换版。同意图使用原键恢复。门诊和住院 toggle 也仅人类医生可写，`expectedVersion` 为已读修订；`auto` 解除手工选择并保留锁版，建议须确认才开放阶段。智能体不可代点或执行。
+
+toggle 新写入必须传 `expectedVersion`（创建为 0），缺失或过期均返回 `PACK_BINDING_REV_CONFLICT`。历史未传修订的请求只可用原键和原输入恢复回执。
 
 `patient-pack-confirm.json` 合成示例：
 

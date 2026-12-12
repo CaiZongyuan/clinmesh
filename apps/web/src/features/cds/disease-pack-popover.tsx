@@ -12,13 +12,14 @@ import { useClinicalPrompts, useDiseasePacks, useToggleDiseasePack } from './dis
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 
-type Phase = 'active' | 'disabled' | 'exited' | 'inactive' | 'inapplicable' | 'recognition'
+type Phase = 'active' | 'disabled' | 'exited' | 'inactive' | 'inapplicable' | 'recognition' | 'suggested'
 type PopoverPlacement = { left: number; maxHeight: number; top: number; width: number }
 
 function packPhase(entry: DiseasePackRuntimeEntry): Phase {
   if (entry.exited === true || entry.activationReason === 'pack-exited') return 'exited'
   if (entry.manualOverride === 'disabled') return 'disabled'
   if (entry.activationStatus === 'inapplicable') return 'inapplicable'
+  if (entry.bindingStatus === 'suggested' && entry.matchedTriggerIds.length > 0) return 'suggested'
   if (entry.activationStatus === 'active') return entry.packType === 'recognition' ? 'recognition' : 'active'
   return 'inactive'
 }
@@ -190,7 +191,11 @@ function useAnchoredPopover() {
  * 弹层与“完诊清单”同类：外点与 Esc 关闭，不用 portal（ShadowRoot 内也成立）。
  * 关闭人与时间不在本弹层显示（后端不暴露）。
  */
-export function DiseasePackPopover({ asOf, canWrite, chipClassName, locale, revision, scope, target }: {
+export function DiseasePackPopover(props: React.ComponentProps<typeof SubjectPackPopover>) {
+  return <SubjectPackPopover key={JSON.stringify([props.scope, props.target, props.canWrite])} {...props} />
+}
+
+function SubjectPackPopover({ asOf, canWrite: writable, chipClassName, locale, revision, scope, target }: {
   /** 回看病例时的就诊时间：知识版本按它读取，并提供“用最新知识重看”。 */
   asOf?: string | undefined
   canWrite: boolean
@@ -200,6 +205,7 @@ export function DiseasePackPopover({ asOf, canWrite, chipClassName, locale, revi
   scope: unknown
   target: DiseasePackTarget
 }): React.JSX.Element | null {
+  const canWrite = writable && asOf === undefined
   const zh = locale === 'zh-CN'
   const t = (cn: string, en: string) => zh ? cn : en
   const { buttonRef, dialogRef, open, rootRef, style, syncPosition, toggle: toggleOpen } = useAnchoredPopover()
@@ -290,15 +296,15 @@ export function DiseasePackPopover({ asOf, canWrite, chipClassName, locale, revi
             <div className="flex shrink-0 items-center gap-1">
               {entry.manualOverride === 'enabled' ? <Badge variant="secondary">{t('手动', 'Manual')}</Badge> : null}
               <Badge variant={phase === 'inapplicable' ? 'warning' : phase === 'active' ? 'success' : 'outline'}>
-                {{ active: t('已启用', 'Enabled'), disabled: t('已关闭', 'Closed'), exited: t('已退出', 'Exited'), inactive: '', inapplicable: t('超出范围', 'Out of scope'), recognition: t('只提示', 'Prompt only') }[phase]}
+                {{ suggested: t('建议采用', 'Suggested'), active: t('已启用', 'Enabled'), disabled: t('已关闭', 'Closed'), exited: t('已退出', 'Exited'), inactive: '', inapplicable: t('超出范围', 'Out of scope'), recognition: t('只提示', 'Prompt only') }[phase]}
               </Badge>
             </div>
           </div>
           {phase === 'exited' ? <p>{entry.exitReasonZh ?? t('排查已完成。', 'Screening completed.')}</p> : null}
           {phase === 'disabled' ? <p className="text-muted-foreground">{t('已关闭，本次就诊不再提示。', 'Closed; no more prompts for this visit.')}</p> : null}
           {(phase === 'disabled' || (live && entry.manualOverride === 'enabled')) && overrideNote !== undefined ? <p className="break-words text-muted-foreground">{overrideNote}</p> : null}
-          {live && entry.matchedTriggers.length > 0 ? <>
-            <span className="text-muted-foreground">{t('为什么启用', 'Why enabled')}</span>
+          {(live || phase === 'suggested') && entry.matchedTriggers.length > 0 ? <>
+            <span className="text-muted-foreground">{phase === 'suggested' ? t('建议依据', 'Basis') : t('为什么启用', 'Why enabled')}</span>
             <ul className="list-disc pl-4">{entry.matchedTriggers.map(trigger => <li key={trigger.id}>{conditionText(trigger)}</li>)}</ul>
           </> : null}
           {phase === 'inapplicable' ? <p className="text-warning">
@@ -318,6 +324,7 @@ export function DiseasePackPopover({ asOf, canWrite, chipClassName, locale, revi
             <li className="list-none text-muted-foreground">{t(`其余 ${packDiffs.filter(diff => diff.diffStatus === 'unchanged').length} 条未变`, `${packDiffs.filter(diff => diff.diffStatus === 'unchanged').length} unchanged`)}</li>
           </ul> : null}
           {!canWrite ? null : closing === entry.packId ? <div className="flex flex-col gap-1.5">
+            <span className="text-muted-foreground">{t('本次停用不改变长期入组。', 'Disabling for this visit keeps long-term enrollment unchanged.')}</span>
             <Textarea aria-label={t('关闭说明（选填）', 'Closing note (optional)')} className="min-h-12 text-xs md:text-xs" maxLength={500} onChange={event => setCloseNote(event.currentTarget.value)}
               placeholder={t('关闭说明（选填，记入审计）', 'Closing note (optional, audited)')} value={closeNote} />
             <div className="flex justify-end gap-1.5">
@@ -330,10 +337,11 @@ export function DiseasePackPopover({ asOf, canWrite, chipClassName, locale, revi
             <Button data-agent-confirm={t(`重新启用专病包：${entry.titleZh}`, `Re-enable disease pack: ${entry.titleZh}`)} disabled={pending} onClick={() => send(entry.packId, entry.manualOverrideVersion, 'enabled', '', () => undefined)} size="sm" type="button">{t('重新启用', 'Re-enable')}</Button>
           </div> : entry.manualOverride === 'enabled' ? <div className="flex items-center justify-end gap-1.5">
             <Button data-agent-confirm={t(`恢复专病包自动评估：${entry.titleZh}`, `Restore auto evaluation: ${entry.titleZh}`)} disabled={pending} onClick={() => send(entry.packId, entry.manualOverrideVersion, 'auto', '', () => undefined)} size="sm" type="button" variant="outline">{t('恢复自动', 'Restore auto')}</Button>
-            {entry.matchedTriggers.length > 0 ? <Button disabled={pending} onClick={() => { setClosing(entry.packId); setCloseNote('') }} size="sm" type="button" variant="ghost">{t('关闭', 'Close')}</Button> : null}
+            <Button agentResponsibility disabled={pending} onClick={() => { setClosing(entry.packId); setCloseNote('') }} size="sm" type="button" variant="ghost">{target.kind === 'outpatient' ? t('本次停用', 'Disable for visit') : t('关闭', 'Close')}</Button>
           </div> : <div className="flex items-center justify-between gap-2">
-            <span className="text-muted-foreground">{t('关闭后本次就诊不再提示', 'Closing stops prompts for this visit')}</span>
-            <Button disabled={pending} onClick={() => { setClosing(entry.packId); setCloseNote('') }} size="sm" type="button" variant="ghost">{t('关闭', 'Close')}</Button>
+            {phase === 'suggested' ? <Button data-agent-confirm={t(`本次采用：${entry.titleZh}`, `Adopt: ${entry.titleZh}`)} disabled={pending} onClick={() => send(entry.packId, entry.manualOverrideVersion, 'enabled', '', () => undefined)} size="sm" type="button">{t('本次采用', 'Adopt for visit')}</Button>
+              : <span className="text-muted-foreground">{entry.version}</span>}
+            <Button agentResponsibility disabled={pending} onClick={() => { setClosing(entry.packId); setCloseNote('') }} size="sm" type="button" variant="ghost">{target.kind === 'outpatient' ? t('本次停用', 'Disable for visit') : t('关闭', 'Close')}</Button>
           </div>}
         </section>
       })}

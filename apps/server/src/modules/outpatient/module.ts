@@ -148,6 +148,8 @@ function createOutpatientSubjectResolver(
       if (row === undefined) return undefined
       return {
         caseId: row.case_id,
+        visitTypeId: row.visit_type_id ?? undefined,
+        writable: !['completed', 'cancelled', 'awaiting-triage', 'awaiting-doctor'].includes(row.status),
         departmentId: row.department_id,
         encounterId: row.encounter_id,
         patientId: row.patient_id,
