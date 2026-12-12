@@ -1,7 +1,14 @@
+import { apiErrorSchema } from '@clinmesh/contracts/his'
+import { orderSetDraftBundleSchema } from '@clinmesh/contracts/order-set-templates'
+import { adminDiseasePackEnablementResponseSchema } from '@clinmesh/contracts/disease-pack'
+import { diseasePackRuntimeBundleSchema, diseasePackToggleResponseSchema } from '@clinmesh/contracts/disease-pack'
+import { subjectPackReadResponseSchema, subjectPackWriteResponseSchema } from '@clinmesh/contracts/patient-pack-binding'
+import { commandRequestHash } from '../src/kernel/index.ts'
 import { z } from 'zod'
 import { selectAdditionalDoctorRole } from './fixtures/outpatient-workflow-http-helpers.ts'
 import { HOSPITAL_CATALOG_PORT } from '../src/modules/hospital-catalog/index.ts'
 import { CLINICAL_REPORTED_FACTS_PORT, DISEASE_PACK_DECLARATION_READ_PORT } from '../src/modules/clinical-evidence/ports.ts'
+import { SUBJECT_PACK_TRANSACTION_PORT } from '../src/modules/clinical-evidence/ports.ts'
 import { clinicalReportedFactSchema } from '@clinmesh/contracts/clinical-reported-fact'
 import { clinicalFactLedgerSchema, clinicalFactVerificationResponseSchema } from '@clinmesh/contracts/clinical-fact-ledger'
 import { confirmPatientPackBindingResponseSchema, readPatientPackBindingsResponseSchema } from '@clinmesh/contracts/patient-pack-binding'
@@ -96,6 +103,114 @@ it('拒绝空依据及触发器与依据不对应的建议读取和确认', asyn
     }
     expect(w.runtime.database.driver.prepare("DELETE FROM patient_pack_binding WHERE binding_id='bad' AND revision=1 AND status='suggested'").run().changes).toBe(1)
   }
+}, 60_000)
+
+it('计划 owning 事务回滚不留下采用，选择必须引用同主体已采用声明', async () => {
+  const w = await open()
+  const { patientId } = await startCase(w)
+  const port = w.runtime.moduleHost.ports.resolve(SUBJECT_PACK_TRANSACTION_PORT)
+  const declarations = w.runtime.moduleHost.ports.resolve(DISEASE_PACK_DECLARATION_READ_PORT)
+  const actor = w.doctor.actor
+  const key = { patientId, subjectKind: 'care-plan' as const, subjectId: 'test-plan' }
+  const identity = { packId: 'coronary-cad', packVersion: '2026-12-11.r1' }
+  const owner = { resolveForSignature: () => ({ patientId, scope: { kind: 'hospital' as const } }) }
+  const apply = (declarationId: string) => port.adoptInTransaction(actor, { ...key, ...identity, expectedRevision: 0, reason: '合成签批' }, owner, {
+    'follow-up.lipids': { ...identity, section: 'followUpProtocols', declarationId },
+  })
+  const read = (subjectId = key.subjectId) => declarations.readSubjectBindings!(actor, { ...key, subjectId })
+  const id = 'cad-secondary-prevention-followup'
+  expect(() => apply(id)).toThrow()
+  expect(() => w.runtime.commands.runInTransaction(() => apply('nonexistent'))).toThrow()
+  expect(() => w.runtime.commands.runInTransaction(() => { apply(id); throw new Error('签批失败') })).toThrow('签批失败')
+  expect(read().items).toEqual([])
+  w.runtime.commands.runInTransaction(() => apply(id))
+  expect(read()).toMatchObject({ enrollments: [], items: [{ binding: { ...identity, decisionChoices: { 'follow-up.lipids': { declarationId: id } } } }] })
+  expect(read('another-plan').items).toEqual([])
+}, 60_000)
+
+it('主体采用锁版、停用与长期入组独立，旧修订拒绝而原键恢复', async () => {
+  const w = await open()
+  const { patientId, caseId } = await startCase(w)
+  const base = `/api/his/v1/patients/${patientId}/disease-pack-bindings`
+  const headers = { cookie: w.doctor.cookie, origin: 'http://localhost', 'content-type': 'application/json', 'x-clinmesh-practitioner-role': w.doctor.actor.practitionerRoleId! }
+  const body = { subjectKind: 'outpatient', subjectId: caseId, packId: 'coronary-cad', packVersion: '2026-12-11.r1', expectedRevision: 0, reason: '本次评估' }
+  const write = (action: string, input = body, key: string = randomUUID()) => w.runtime.app.request(`${base}/${action}`, { method: 'POST', headers: { ...headers, 'idempotency-key': key }, body: JSON.stringify({ input }) })
+  const reject = async (response: Response, status: number, code: string) => {
+    expect(response.status).toBe(status)
+    expect(apiErrorSchema.parse(await response.json()).error.code).toBe(code)
+  }
+  const confirmed = await w.confirm(patientId, confirmation(caseId))
+  expect(confirmed.status).toBe(200)
+  const enrollment = confirmPatientPackBindingResponseSchema.parse(await confirmed.json()).data.binding
+  const before = readPatientPackBindingsResponseSchema.parse(await (await w.read(patientId)).json())
+  expect(before.items).toEqual([enrollment])
+  const adopted = await write('adopt', body, 'original-867')
+  expect(adopted.status, await adopted.clone().text()).toBe(200)
+  const receipt = subjectPackWriteResponseSchema.parse(await adopted.json())
+  expect(receipt).toMatchObject({ data: { binding: { status: 'adopted', revision: 1, packVersion: body.packVersion } } })
+  await reject(await write('disable'), 409, 'PACK_BINDING_REV_CONFLICT')
+  const disabledPack = await write('disable', { ...body, expectedRevision: 1 })
+  expect(disabledPack.status).toBe(200)
+  expect(subjectPackWriteResponseSchema.parse(await disabledPack.json()).data.binding.status).toBe('disabled')
+  expect(subjectPackWriteResponseSchema.parse(await (await write('adopt', body, 'original-867')).json())).toEqual(receipt)
+  const read = await w.runtime.app.request(`${base}/subjects/outpatient/${caseId}`, { headers })
+  expect(subjectPackReadResponseSchema.parse(await read.json())).toMatchObject({ patientId, items: [{ subjectId: caseId, status: 'disabled', revision: 2, packVersion: body.packVersion }] })
+  const packsPath = `/api/his/v1/outpatient/cases/${caseId}/disease-packs`
+  const load = async () => diseasePackRuntimeBundleSchema.parse(await (await w.runtime.app.request(packsPath, { headers })).json()).packs.find(pack => pack.packId === body.packId)
+  expect(await load()).toMatchObject({ manualOverride: 'disabled', manualOverrideVersion: 2, activationStatus: 'inactive', currentStageId: null })
+  const togglePack = (expectedVersion?: number, key: string = randomUUID()) => w.runtime.app.request(`${packsPath}/${body.packId}/toggle`, {
+    method: 'POST', headers: { ...headers, 'idempotency-key': key }, body: JSON.stringify({ overrideMode: 'auto', expectedVersion }),
+  })
+  for (const expectedVersion of [undefined, 1]) {
+    await reject(await togglePack(expectedVersion), 409, 'PACK_BINDING_REV_CONFLICT')
+  }
+  const toggleKey = randomUUID()
+  const toggle = await togglePack(2, toggleKey)
+  expect(toggle.status, await toggle.clone().text()).toBe(200)
+  const original = diseasePackToggleResponseSchema.parse(await toggle.json())
+  expect(original.data).toMatchObject({ manualOverrideVersion: 3, bindingStatus: 'suggested' })
+  expect(await load()).toMatchObject({ manualOverride: null, manualOverrideVersion: 3, activationStatus: 'inactive', currentStageId: null, stages: [], readinessTasks: [] })
+  expect(readPatientPackBindingsResponseSchema.parse(await (await w.read(patientId)).json())).toEqual(before)
+  for (const extra of [{ subjectKind: 'care-plan' }, { subjectKind: 'diagnostic-closure' }, { subjectKind: 'patient' }]) {
+    await reject(await write('adopt', { ...body, ...extra }), 422, 'PACK_BINDING_SUBJECT_MISMATCH')
+  }
+  const forged = { ...body, departmentCode: 'forged' }
+  await reject(await write('adopt', forged), 400, 'INVALID_INPUT')
+  const draft = () => w.runtime.app.request(`/api/his/v1/doctor/cases/${caseId}/order-set-drafts?templateId=chest-pain-stat-workup`, { headers })
+  await reject(await draft(), 409, 'WORKFLOW_CONFLICT')
+  const readopt = await write('adopt', { ...body, expectedRevision: 3 })
+  expect(readopt.status).toBe(200)
+  expect(subjectPackWriteResponseSchema.parse(await readopt.json()).data.binding.revision).toBe(4)
+  const currentReplay = await togglePack(2, toggleKey)
+  expect(currentReplay.status).toBe(200)
+  expect(diseasePackToggleResponseSchema.parse(await currentReplay.json())).toEqual(original)
+  const legacyHash = commandRequestHash({ context: w.doctor.actor, expectedVersions: {}, operation: 'doctor.case.disease-packs.toggle',
+    input: { caseId, packId: body.packId, overrideMode: 'auto' } })
+  const { bindingStatus: _status, ...legacyData } = original.data
+  const legacy = {
+    ...original, data: { ...legacyData, manualOverrideVersion: 0 },
+    effects: [{ kind: 'updated', reference: `DiseasePackActivation/outpatient:${caseId}:${body.packId}`, versionId: '0' }],
+  }
+  expect(w.runtime.database.driver.prepare('UPDATE command_receipt SET request_hash=?, response_json=? WHERE idempotency_key=?')
+    .run(legacyHash, JSON.stringify(legacy), toggleKey).changes).toBe(1)
+  const replay = await togglePack(undefined, toggleKey)
+  expect(replay.status).toBe(200)
+  expect(diseasePackToggleResponseSchema.parse(await replay.json())).toEqual(legacy)
+  expect(await load()).toMatchObject({ manualOverrideVersion: 4, bindingStatus: 'adopted' })
+  const generated = await draft()
+  expect(generated.status).toBe(200)
+  const bundle = orderSetDraftBundleSchema.parse(await generated.json())
+  expect(bundle.drafts.map(row => row.template.id)).toEqual(['chest-pain-stat-workup'])
+  const admin = await w.login('admin@demo.clinmesh.local')
+  const disabled = await w.runtime.app.request('/api/his/v1/admin/disease-packs/coronary-cad/disable', {
+    method: 'POST', headers: { ...headers, cookie: admin.cookie, 'idempotency-key': randomUUID(), 'x-clinmesh-practitioner-role': admin.actor.practitionerRoleId! },
+    body: JSON.stringify({ scope: { kind: 'hospital' }, expectedRevision: 1 }),
+  })
+  expect(disabled.status).toBe(200)
+  adminDiseasePackEnablementResponseSchema.parse(await disabled.json())
+  expect(await load()).toMatchObject({ bindingStatus: 'adopted', version: body.packVersion })
+  await reject(await w.confirm(patientId, confirmation(caseId, 1)), 404, 'DISEASE_PACK_NOT_FOUND')
+  expect(readPatientPackBindingsResponseSchema.parse(await (await w.read(patientId)).json())).toEqual(before)
 }, 60_000)
 
 function confirmation(caseId: string, expectedRevision = 0) {
@@ -350,9 +465,10 @@ it('不同主体病例开关不覆盖入组；建议可确认，退出记录不�
     const toggle = await w.runtime.app.request(`/api/his/v1/outpatient/cases/${caseId}/disease-packs/coronary-cad/toggle`, {
       method: 'POST', headers: { cookie: w.doctor.cookie, origin: 'http://localhost', 'content-type': 'application/json',
         'idempotency-key': randomUUID(), 'x-clinmesh-practitioner-role': w.doctor.actor.practitionerRoleId! },
-      body: JSON.stringify({ input: { overrideMode: 'disabled', note } }),
+      body: JSON.stringify({ input: { overrideMode: 'disabled', expectedVersion: 0, note } }),
     })
     expect(toggle.status, await toggle.clone().text()).toBe(200)
+    expect(diseasePackToggleResponseSchema.parse(await toggle.json()).data.bindingStatus).toBe('disabled')
   }
   await disableCasePack(subject.caseId, '仅停用本次就诊')
   expect(await (await w.read(subject.patientId)).json()).toEqual(original)
@@ -372,7 +488,7 @@ it('不同主体病例开关不覆盖入组；建议可确认，退出记录不�
   const candidate = w.runtime.moduleHost.ports.resolve(DISEASE_PACK_DECLARATION_READ_PORT).findTriggerCandidates({ context: w.doctor.actor, scope: { kind: 'hospital' }, chiefComplaintText: '胸痛' }).find(row => row.packId === 'coronary-cad')!
   expect(candidate).toBeDefined()
   const sourceEvidence = { kind: 'trigger-suggestion', candidate }
-  w.runtime.database.driver.prepare("UPDATE patient_pack_binding SET status='suggested',source_kind='trigger-suggestion',evidence_json=?,activated_at=NULL,activated_by_actor_id=NULL,revision=revision+1 WHERE workspace_id=? AND epoch=? AND patient_id=?").run(JSON.stringify([sourceEvidence]), w.doctor.actor.workspaceId, w.doctor.actor.epoch, subject.patientId)
+  w.runtime.database.driver.prepare("UPDATE patient_pack_binding SET status='suggested',source_kind='trigger-suggestion',evidence_json=?,activated_at=NULL,activated_by_actor_id=NULL,revision=revision+1 WHERE workspace_id=? AND epoch=? AND patient_id=? AND binding_kind='enrollment'").run(JSON.stringify([sourceEvidence]), w.doctor.actor.workspaceId, w.doctor.actor.epoch, subject.patientId)
   const suggestion = readPatientPackBindingsResponseSchema.parse(await (await w.read(subject.patientId)).json()).items[0]!
   expect(suggestion).toMatchObject({ status: 'suggested', revision: 2 })
   const accepted = await w.confirm(subject.patientId, confirmation(second.caseId, 2))

@@ -84,6 +84,7 @@ import {
   CLINICAL_EVIDENCE_PORT,
   CLINICAL_EVIDENCE_REPORT_INGESTED_HOOK,
   DISEASE_PACK_DEV_RELOAD_PORT,
+  SUBJECT_PACK_TRANSACTION_PORT,
   DISEASE_PACK_DECLARATION_READ_PORT,
   DISEASE_PACK_EXAM_SCORER_PORT,
   INPATIENT_SUBJECT_RESOLVER_PORT,
@@ -610,23 +611,31 @@ export function createClinicalEvidenceModule(
             ? {}
             : { registeredReviewers: options.registeredClinicianReviewers }),
         })
-        patientPackBindings = new PatientPackBindingService({
+        const bindings = new PatientPackBindingService({
+          declarations: () => clinicalEvidence.packDeclarations,
           commands, repository: new PatientPackBindingRepository(database), fhir, diseasePacks, factLedger: clinicalFactLedger,
           now: actor => businessClock.tryNow(actor) ?? now().toISOString(),
-          patientScopeHasPack: (scope, organizationId, packId) => {
+          organizationPacks: (scope, organizationId) => {
             const organization = fhir.tryRead(scope, 'Organization', organizationId)
             if (organization !== undefined && organization.active !== false && organization.partOf === undefined) {
-              return diseasePacks.listEnabledEffectivePacks(scope, { kind: 'hospital' }).some(entry => entry.pack.manifest.id === packId)
+              return diseasePacks.listEnabledEffectivePacks(scope, { kind: 'hospital' })
             }
             const departmentCode = catalogRepo?.findOutpatientDepartmentCode(scope.workspaceId, scope.epoch, organizationId)
               ?? hospitalCatalog.getEpochBoundPack(scope.workspaceId, scope.epoch)?.organization.departments.find(department => department.id === organizationId)?.code
             if (departmentCode === undefined) throw new DiseasePackRuntimeError('PACK_SUBJECT_SCOPE_UNRESOLVED', '患者责任科室不在医院目录中', 409)
-            return diseasePacks.listEnabledEffectivePacks(scope, { kind: 'department', departmentCode }).some(entry => entry.pack.manifest.id === packId)
+            return diseasePacks.listEnabledEffectivePacks(scope, { kind: 'department', departmentCode })
           },
           access: () => accessRef, careTeam: () => careTeamRef,
           outpatient: () => outpatientResolverRef, inpatient: () => inpatientResolverRef,
         })
+        patientPackBindings = bindings
+        diseasePacks.attachSubjectBindings(bindings)
+        context.ports.register(SUBJECT_PACK_TRANSACTION_PORT, { adoptInTransaction: bindings.adoptInTransaction }, { providerModuleId: 'clinical-evidence' })
         selfAssembledService = new ClinicalEvidenceService({
+          readSubjectBindings: (scope, key) => ({
+            enrollments: bindings.options.repository.list(scope, key.patientId),
+            items: bindings.listLocked(scope, key, key.patientId).map(binding => ({ binding, declaration: bindings.declarationFor(binding) })),
+          }),
           resolveAsOfForContext: scope => businessClock.tryNow(scope) ?? now().toISOString(),
           diseasePackExam,
           diseasePacks,

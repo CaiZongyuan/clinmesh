@@ -117,6 +117,8 @@ CLI 没有通用 invoke、任意 URL、method/path/body、SQL、JSON Patch、FHI
 
 患者长期专病入组查询允许有患者读取权限的医生及获授权智能体，确认限定人类医生本人和当前责任主体写权；内置助手与外部 Agent Grant 均不能代签。共享目录驱动 `doctor patient disease-pack-binding` CLI 分组与 `--yes` 高危确认，恢复使用原医生岗位和原幂等键，完整合同见[患者长期入组](clinical-decision-support.md#患者长期入组与主体绑定)。
 
+指定主体的专病采用查询按主体读取权裁决。采用、停用及两类病例 toggle 均限制为人类医生，助手不能通过工具或界面代点责任控件。
+
 Human mode 使用 Better Auth profile。登录密码只从 stdin 读取，不进入 argv 或 profile；profile 只保存 Server origin 和 session cookie，配置目录使用 `0700`，文件通过同目录原子替换并保持 `0600`。human write 发送同源 `Origin`，高风险命令还要求本地显式 `--yes`；服务端仍重新执行岗位、状态与版本授权。
 
 Operation Catalog 将住院首次及后续收退款的确认、原尝试恢复、结算后费用更正与首次封账声明为 `high-risk-write`，由 CLI 统一执行人工确认。首次封账包含默认现金结清兼容路径，同样要求 `--yes`；结算后收款、退款与替代医保预览（`inpatient.financial.{payment,refund,insurance}.preview`）归属 `mode: 'preview'`，与读取及常规预览一同沿用原风险分级。

@@ -44,8 +44,11 @@ const EXPECTED_CLINICAL_EVIDENCE_OPERATIONS = [
   'doctor.case.disease-pack-tools.authorize',
   'doctor.case.disease-packs.read',
   'doctor.case.disease-packs.toggle',
+  'doctor.patient.disease-pack-binding.adopt',
   'doctor.patient.disease-pack-binding.confirm',
+  'doctor.patient.disease-pack-binding.disable',
   'doctor.patient.disease-pack-binding.read',
+  'doctor.patient.disease-pack-binding.subject.read',
   'evidence.external-report.ingest',
   'evidence.external-report.list',
   'evidence.finding-link.list',
@@ -139,7 +142,7 @@ describe('HIS operation route coverage', () => {
     ))
     const excludedRoutes = excludedHisRoutes.map(route => routeKey(route.method, route.path))
 
-    expect(operations).toHaveLength(310)
+    expect(operations).toHaveLength(314)
     expect(canonicalRoutes).toEqual(expect.arrayContaining([
       'POST /api/his/v1/admin/disease-packs/:packId/enable',
       'POST /api/his/v1/admin/disease-packs/:packId/disable',
@@ -155,6 +158,9 @@ describe('HIS operation route coverage', () => {
       'POST /api/his/v1/admin/duty-roster/:rosterEntryId/actions/revoke',
       'GET /api/his/v1/patients/:patientId/disease-pack-bindings',
       'POST /api/his/v1/patients/:patientId/disease-pack-bindings/confirm',
+      'GET /api/his/v1/patients/:patientId/disease-pack-bindings/subjects/:subjectKind/:subjectId',
+      'POST /api/his/v1/patients/:patientId/disease-pack-bindings/adopt',
+      'POST /api/his/v1/patients/:patientId/disease-pack-bindings/disable',
       'POST /api/his/v1/patients/:patientId/clinical-fact-verifications',
       'GET /api/his/v1/admin/model-usage/feature-quotas',
       'PUT /api/his/v1/admin/model-usage/feature-quotas/:feature',
@@ -166,6 +172,7 @@ describe('HIS operation route coverage', () => {
       'PUT /api/his/v1/admin/agent-write-approval',
       'GET /api/his/v1/identity/staff-accounts',
       'POST /api/his/v1/identity/staff-accounts',
+      'POST /api/his/v1/identity/patient-channel/entries',
       'GET /api/his/v1/care-team/assignments',
       'POST /api/his/v1/care-team/actions/transfer',
       'GET /api/his/v1/clinical-changesets',
@@ -344,6 +351,10 @@ describe('HIS operation route coverage', () => {
     // All 26 W0 transition exceptions are cleared: every catalog operation's worlds is a subset of its owning module's worlds.
     expect(exceedingOperations).toEqual([])
 
+    expect([...ownerByOperationId.entries()]
+      .filter(([, owner]) => owner === 'clinical-evidence')
+      .map(([id]) => id)
+      .toSorted()).toEqual(EXPECTED_CLINICAL_EVIDENCE_OPERATIONS)
     for (const id of EXPECTED_CLINICAL_EVIDENCE_OPERATIONS) {
       expect(ownerByOperationId.get(id), id).toBe('clinical-evidence')
     }

@@ -1,5 +1,5 @@
 import { issueEntryInputSchema, issueEntryResponseSchema } from './patient-channel-issue.ts'
-import { confirmPatientPackBindingInputSchema, confirmPatientPackBindingResponseSchema, readPatientPackBindingsInputSchema, readPatientPackBindingsResponseSchema } from './patient-pack-binding.ts'
+import { subjectPackKeySchema, subjectPackWriteInputSchema, subjectPackWriteResponseSchema, subjectPackReadResponseSchema, confirmPatientPackBindingInputSchema, confirmPatientPackBindingResponseSchema, readPatientPackBindingsInputSchema, readPatientPackBindingsResponseSchema } from './patient-pack-binding.ts'
 import {
   dutyRosterCommandResponseSchema, listDutyRosterQuerySchema, listDutyRosterResponseSchema,
   revokeDutyRosterInputSchema, setDutyRosterInputSchema,
@@ -2039,6 +2039,22 @@ const rawOperationRuntimeDefinitions = [
     input: confirmPatientPackBindingInputSchema,
     output: confirmPatientPackBindingResponseSchema,
   },
+  {
+    id: 'doctor.patient.disease-pack-binding.subject.read',
+    http: { method: 'GET', path: '/api/his/v1/patients/:patientId/disease-pack-bindings/subjects/:subjectKind/:subjectId' },
+    input: subjectPackKeySchema, output: subjectPackReadResponseSchema,
+  },
+  ...(['adopt', 'disable'] as const).map(action => ({
+    id: `doctor.patient.disease-pack-binding.${action}` as const,
+    http: {
+      method: 'POST' as const, path: `/api/his/v1/patients/:patientId/disease-pack-bindings/${action}` as const,
+      encodeBody: (raw: unknown) => {
+        const { patientId: _patientId, ...input } = subjectPackWriteInputSchema.parse(raw)
+        return { input }
+      },
+    },
+    input: subjectPackWriteInputSchema, output: subjectPackWriteResponseSchema,
+  })),
   {
     http: { method: 'GET', path: '/api/his/v1/outpatient/cases/:caseId/disease-packs' },
     id: 'doctor.case.disease-packs.read',

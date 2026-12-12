@@ -803,6 +803,7 @@ describe('W2-1 L2 clinical-evidence module extraction, cds prompt cards & zero t
     expect(diseasePackRuntimeBundleSchema.parse(await packsRes.json()).packs.some(p => p.packId === 'coronary-cad')).toBe(true)
 
     const toggleRes = await postJson(doctorCookie, `/api/his/v1/outpatient/cases/${caseId}/disease-packs/coronary-cad/toggle`, {
+      expectedVersion: 0,
       overrideMode: 'enabled',
       note: '无仿真环境手动确认启用冠心病专病包',
     })
@@ -897,7 +898,7 @@ describe('W2-1 L2 clinical-evidence module extraction, cds prompt cards & zero t
     const ipToggleRes = await postJson(
       inpatientDoctorCookie,
       `/api/his/v1/inpatient/admissions/${admissionId}/disease-packs/coronary-cad/toggle`,
-      { overrideMode: 'enabled', note: '住院无仿真模式手动确认启用冠心病专病包' },
+      { expectedVersion: 0, overrideMode: 'enabled', note: '住院无仿真模式手动确认启用冠心病专病包' },
     )
     expect(ipToggleRes.status, await ipToggleRes.clone().text()).toBe(200)
 

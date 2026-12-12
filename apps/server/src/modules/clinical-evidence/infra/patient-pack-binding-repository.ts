@@ -1,4 +1,4 @@
-import { patientPackEnrollmentSchema, type PatientPackEnrollment } from '@clinmesh/contracts/patient-pack-binding'
+import { subjectPackBindingSchema, type SubjectPackBinding, type SubjectPackKey, patientPackEnrollmentSchema, type PatientPackEnrollment } from '@clinmesh/contracts/patient-pack-binding'
 import { z } from 'zod'
 import type { ClinMeshDatabase, RepositoryContext } from '../../../kernel/index.ts'
 import { DiseasePackRuntimeError } from '../domain/errors.ts'
@@ -8,6 +8,37 @@ type Scope = Pick<RepositoryContext, 'workspaceId' | 'epoch'>
 
 export class PatientPackBindingRepository {
   constructor(readonly database: ClinMeshDatabase) {}
+
+  listSubject(scope: Scope, key: Pick<SubjectPackKey, 'subjectKind' | 'subjectId'>): SubjectPackBinding[] {
+    return this.database.driver.prepare(`
+      SELECT binding_id AS bindingId, binding_kind AS bindingKind, patient_id AS patientId, pack_id AS packId,
+        subject_kind AS subjectKind, subject_id AS subjectId, pack_version AS packVersion, status,
+        source_kind AS sourceKind, evidence_json AS evidenceJson, decision_choices_json AS decisionChoicesJson, revision,
+        created_by_actor_id AS createdByActorId, updated_by_actor_id AS updatedByActorId,
+        created_at AS createdAt, updated_at AS updatedAt
+      FROM patient_pack_binding WHERE workspace_id=? AND epoch=? AND binding_kind='subject' AND subject_kind=? AND subject_id=?
+      ORDER BY pack_id
+    `).all(scope.workspaceId, scope.epoch, key.subjectKind, key.subjectId).map(raw => {
+      const { evidenceJson, decisionChoicesJson, ...row } = z.looseObject({ evidenceJson: z.string(), decisionChoicesJson: z.string() }).parse(raw)
+      return subjectPackBindingSchema.parse({ ...row, evidence: JSON.parse(evidenceJson) as unknown, decisionChoices: JSON.parse(decisionChoicesJson) as unknown })
+    })
+  }
+
+  saveSubject(scope: Scope, row: SubjectPackBinding): void {
+    const result = this.database.driver.prepare(`
+      INSERT INTO patient_pack_binding (workspace_id, epoch, binding_id, binding_kind, patient_id, subject_kind, subject_id,
+        pack_id, pack_version, status, source_kind, evidence_json, decision_choices_json, revision,
+        created_by_actor_id, updated_by_actor_id, created_at, updated_at)
+      VALUES (?, ?, ?, 'subject', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(workspace_id, epoch, binding_id) DO UPDATE SET status=excluded.status, source_kind=excluded.source_kind,
+        evidence_json=excluded.evidence_json, decision_choices_json=excluded.decision_choices_json, revision=excluded.revision,
+        updated_by_actor_id=excluded.updated_by_actor_id, updated_at=excluded.updated_at
+      WHERE binding_kind='subject' AND revision=excluded.revision-1 AND pack_version=excluded.pack_version
+    `).run(scope.workspaceId, scope.epoch, row.bindingId, row.patientId, row.subjectKind, row.subjectId,
+      row.packId, row.packVersion, row.status, row.sourceKind, JSON.stringify(row.evidence), JSON.stringify(row.decisionChoices), row.revision,
+      row.createdByActorId, row.updatedByActorId, row.createdAt, row.updatedAt)
+    if (result.changes !== 1) throw new DiseasePackRuntimeError('PACK_BINDING_REV_CONFLICT', '采用修订已变化，请重新读取', 409)
+  }
 
   list(scope: Scope, patientId: string): PatientPackEnrollment[] {
     return this.database.driver.prepare(`
