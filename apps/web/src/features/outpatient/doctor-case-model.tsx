@@ -199,6 +199,7 @@ export function useDoctorCaseModel({
     enabled: activeCaseId !== undefined,
     queryFn: ({ signal }) => getDoctorCase(activeCaseId ?? '', signal),
     queryKey: detailKey,
+    placeholderData: previous => previous?.caseId === activeCaseId ? previous : undefined,
     // 检验、放射与病理申请在后台执行：有申请尚未出结果时持续刷新，报告到达后页面自行更新。
     refetchInterval: query => !isModuleDisabledError(query.state.error) && (selectedCase?.status === 'awaiting-report'
       || (

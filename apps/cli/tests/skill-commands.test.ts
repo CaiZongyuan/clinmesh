@@ -1980,6 +1980,7 @@ it('documents sandbox evaluation-only Agent direct-write boundaries across all 8
   ])
   const humanOnlyQueryIds = new Set([
     'voice.ambient-scribe.read',
+    'workspace.events',
     'admin.duty-roster.list',
     'admin.model-usage.feature-quotas.read',
   ])
@@ -2097,6 +2098,10 @@ it('documents workspace.clock.read in clinmesh-shared and reference-data catalog
     readFile(resolve(import.meta.dirname, '../skills/clinmesh-administrator/SKILL.md'), 'utf8'),
   ])
 
+  expect(getHisOperation('workspace.events')).toMatchObject({
+    http: { method: 'GET', path: '/api/his/v1/workspace/events' }, identities: ['human'], skill: 'clinmesh-shared',
+  })
+  expect(sharedSkill).toContain('clinmesh operations schema workspace.events')
   const clockOp = getHisOperation('workspace.clock.read')
   expect(clockOp.http).toMatchObject({ method: 'GET', path: '/api/his/v1/workspace/clock' })
   expect(clockOp.skill).toBe('clinmesh-shared')

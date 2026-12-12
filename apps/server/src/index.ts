@@ -134,6 +134,7 @@ async function main(): Promise<void> {
     metricsServer?.close()
     if (server.listening) {
       server.close()
+      server.closeWorkspaceEvents()
     } else {
       server.close(() => {
         void closeRuntimeOnce().catch(() => {

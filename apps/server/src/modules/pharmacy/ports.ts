@@ -836,7 +836,8 @@ export interface PharmacyDrgOrderReviewPort {
 export interface PharmacyScopeLookupPort {
   findPrescriptionCaseId(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
-    prescriptionId: string,
+    resourceId: string,
+    resourceKind?: 'Prescription' | 'PrescriptionReview' | 'MedicationRequest',
   ): string | undefined
 }
 

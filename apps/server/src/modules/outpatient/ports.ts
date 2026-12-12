@@ -1027,6 +1027,7 @@ export interface OutpatientInpatientPeerPort {
 
 export interface OutpatientScopeLookupPort {
   isActiveResponsibleCase(actor: ActorContext, caseId: string): boolean
+  findCaseIdByComposition(context: RepositoryContext, compositionId: string): string | undefined
   findCaseScopeByCaseId(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     caseId: string,

@@ -2221,6 +2221,17 @@ const operationCliMetadataList = [
     version: 1,
   },
   {
+    cliPath: ['workspace', 'events'],
+    id: 'workspace.events',
+    identities: ['human'],
+    mode: 'query',
+    requirements: { expectedVersions: false, idempotency: 'none' },
+    risk: 'read',
+    roles: roleCodeSchema.options,
+    summary: '职工按请求岗位订阅工作区查询失效流（NDJSON）',
+    version: 1,
+  },
+  {
     cliPath: ['workspace', 'clock', 'get'],
     id: 'workspace.clock.read',
     mode: 'query',
@@ -3894,6 +3905,7 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
   'catalog.services.search': 'clinmesh-doctor',
   [clinicalDocumentOperationIds.revise]: 'clinmesh-doctor',
   'command.receipt.get': 'clinmesh-shared',
+  'workspace.events': 'clinmesh-shared',
   'workspace.clock.read': 'clinmesh-shared',
   'doctor.case.get': 'clinmesh-doctor',
   'doctor.case.bedside-questionnaire.read': 'clinmesh-doctor',
@@ -4208,6 +4220,7 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   'inbound.backfill.trigger': 'kernel',
   'inbound.dead-letter.retry': 'kernel',
   'inbound.dead-letter.discard': 'kernel',
+  'workspace.events': 'kernel',
   'workspace.clock.read': 'kernel',
   // data-governance
   'admin.deployment-policy.read': 'data-governance',
