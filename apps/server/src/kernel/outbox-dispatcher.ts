@@ -310,6 +310,13 @@ export interface OutboxDispatcherOptions {
 }
 
 export class OutboxDispatcher {
+  readonly #completed = new Set<(event: OutboxEventView) => void>()
+
+  onCompleted(listener: (event: OutboxEventView) => void): () => void {
+    this.#completed.add(listener)
+    return () => { this.#completed.delete(listener) }
+  }
+
   readonly #handlers: Record<string, OutboxHandler>
   readonly #leaseDurationMs: number
   readonly #leaseOwner: string
@@ -459,7 +466,7 @@ export class OutboxDispatcher {
         completion = { status: 'completed' as const }
       }
     }
-    return this.#outbox.complete(claim, completion.status, {
+    const result = this.#outbox.complete(claim, completion.status, {
       maxRetryDelayMs: this.#maxRetryDelayMs,
       maxAttempts: this.#maxAttempts,
       now: this.#now(),
@@ -470,5 +477,11 @@ export class OutboxDispatcher {
         : undefined,
       retryDelayMs: this.#retryDelayMs,
     })
+    if (result.status === 'completed') {
+      for (const notify of this.#completed) {
+        try { notify(result) } catch { /* A committed acknowledgement cannot be retried. */ }
+      }
+    }
+    return result
   }
 }

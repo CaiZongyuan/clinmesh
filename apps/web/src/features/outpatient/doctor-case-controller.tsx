@@ -1,6 +1,7 @@
 import type { ClinicalChangesetSignPreviewResult } from '@clinmesh/contracts/clinical-proposal'
 import { cn } from '@clinmesh/ui/lib/utils'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { subscribeDoctorEvents } from './workspace-events.ts'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { getDoctorQueue, getDoctorCompletedCases } from '../../shell/api-client.ts'
 import {
@@ -12,7 +13,7 @@ import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from '@clinmesh/ui/compone
 import { Skeleton } from '@clinmesh/ui/components/skeleton'
 import { Tabs, TabsList, TabsTrigger } from '@clinmesh/ui/components/tabs'
 import { CheckCircleIcon, CheckIcon, ClipboardCheckIcon, ClipboardPenIcon, StethoscopeIcon } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
   DoctorCompletedCaseLibrary
@@ -121,7 +122,14 @@ function DoctorWorkspaceScope({
   const [correctionNavigation, setCorrectionNavigation] = useState<
     CompletedCaseCorrectionNavigation
   >()
-  const scope = [session.actor.workspaceId, session.actor.epoch, session.actor.actorId, session.actor.practitionerRoleId]
+  const queryClient = useQueryClient()
+  const activeCaseId = useRef<string | undefined>(undefined)
+  const setActiveCaseId = useCallback((caseId: string | undefined) => { activeCaseId.current = caseId }, [])
+  const { workspaceId, epoch, actorId, practitionerRoleId } = session.actor
+  const scope = useMemo(() => [workspaceId, epoch, actorId, practitionerRoleId] as const,
+    [workspaceId, epoch, actorId, practitionerRoleId])
+  useEffect(() => subscribeDoctorEvents(queryClient, session.user.id, session.actor, () => activeCaseId.current),
+    [queryClient, session.user.id, session.actor])
   const activeQueue = useQuery({ queryKey: ['doctor-queue', ...scope, 'active', 1], queryFn: ({ signal }) => getDoctorQueue(signal, 1, 'active') })
   const waitingQueue = useQuery({ queryKey: ['doctor-queue', ...scope, 'waiting', 1], queryFn: ({ signal }) => getDoctorQueue(signal, 1, 'waiting') })
   const completedQueue = useQuery({ queryKey: ['doctor-completed-cases', ...scope, {}, 1], queryFn: ({ signal }) => getDoctorCompletedCases({}, signal) })
@@ -181,6 +189,7 @@ function DoctorWorkspaceScope({
       {navigationReady ? createPortal(navigation, navigationHost) : null}
       {activeTab !== 'completed' ? (
         <DoctorCaseController
+          onActiveCaseChange={setActiveCaseId}
           navigation={navigationSlot}
           queueView={activeTab}
           onQueueViewChange={setActiveTab}
@@ -196,6 +205,7 @@ function DoctorWorkspaceScope({
         />
       ) : (
         <DoctorCompletedCaseLibrary
+          onActiveCaseChange={setActiveCaseId}
           navigation={navigationSlot}
           locale={locale}
           onOpenCorrection={(caseId, target) => {
@@ -210,8 +220,11 @@ function DoctorWorkspaceScope({
   )
 }
 
-function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Element {
+function DoctorCaseController({ onActiveCaseChange, ...props }: DoctorCaseControllerProps & {
+  onActiveCaseChange: (caseId: string | undefined) => void
+}): React.JSX.Element {
   const model = useDoctorCaseModel(props)
+  useEffect(() => onActiveCaseChange(model.activeCaseId), [model.activeCaseId, onActiveCaseChange])
   const {
     navigation,
     queueView,

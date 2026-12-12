@@ -19,6 +19,8 @@ clinmesh context show
 clinmesh workspace clock get
 ```
 
+`workspace.events` is a staff-only browser NDJSON subscription, not an Agent query. Inspect its frame schema with `clinmesh operations schema workspace.events`. The browser supplies `X-ClinMesh-Practitioner-Role`, reconnects with `Last-Event-ID` and re-queries on a gap. Never use a transport cursor as an expected version or a receipt.
+
 Use local discovery before an unfamiliar call. `operations schema` owns flags, nested input, expected versions, risk and output; Skills do not cache those fields.
 
 ```bash
