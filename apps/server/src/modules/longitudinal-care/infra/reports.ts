@@ -71,7 +71,7 @@ export function reportTracking(database: ClinMeshDatabase, fhir: FhirRepository,
       output: reports.map(r => ({ type: { text: '检查报告' }, valueReference: { reference: `DiagnosticReport/${r.reportId}/_history/${r.reportVersion}` } })),
     }, task.meta!.versionId!)
   }
-  function publish({ context: actor, reportReference }: DiagnosticsReportPublishedHookPayload) {
+  function publish({ context: actor, reportReference }: DiagnosticsReportPublishedHookPayload, encounterId: string) {
     const [, reportId, , version] = z.string().regex(/^DiagnosticReport\/[^/]+\/_history\/[1-9]\d*$/).parse(reportReference).split('/')
     const report = reportSchema.parse(fhir.vread(actor, 'DiagnosticReport', reportId!, version!))
     const requests = [...new Set(report.basedOn.map(r => r.reference.slice('ServiceRequest/'.length)))].sort()
@@ -79,7 +79,7 @@ export function reportTracking(database: ClinMeshDatabase, fhir: FhirRepository,
     const closure = owners.find(owner => owner !== undefined)
     if (!closure) return
     const current = links(actor, closure.id)
-    if (owners.some(owner => owner?.id !== closure.id) || requests.some(id => current.cancelledRequestIds.includes(id))
+    if (closure.encounter !== encounterId || owners.some(owner => owner?.id !== closure.id) || requests.some(id => current.cancelledRequestIds.includes(id))
       || report.subject.reference !== `Patient/${closure.patient}` || report.encounter.reference !== `Encounter/${closure.encounter}`) {
       throw new Error('检查报告与闭环患者、就诊或申请不匹配')
     }

@@ -8,7 +8,7 @@ import { ACCESS_JUDGMENT_PORT, CARE_TEAM_WRITE_PORT, IDENTITY_PORT } from '../id
 import { DIAGNOSTICS_PORT, DIAGNOSTICS_REPORT_PUBLISHED_HOOK, DIAGNOSTICS_REQUEST_CANCELLED_HOOK, type DiagnosticsPort } from '../diagnostics/ports.ts'
 import { reportTracking } from './infra/reports.ts'
 import { closureStore } from './infra/closure-store.ts'
-import { OUTPATIENT_REPORT_CLOSURE_EXTENSION_PORT } from '../outpatient/ports.ts'
+import { OUTPATIENT_REPORT_CLOSURE_EXTENSION_PORT, OUTPATIENT_SCOPE_LOOKUP_PORT } from '../outpatient/ports.ts'
 
 export const longitudinalCareModule: ModuleDefinition = {
   id: 'longitudinal-care',
@@ -104,7 +104,14 @@ export const longitudinalCareModule: ModuleDefinition = {
         diagnostics = link.ports.tryResolve(DIAGNOSTICS_PORT)
         const hooks = link.kernel.inTransactionHooks
         if (diagnostics && hooks) {
-          unsubscribe.push(hooks.register(DIAGNOSTICS_REPORT_PUBLISHED_HOOK, { subscriberModuleId: 'longitudinal-care', handler: tracking.publish }))
+          const outpatient = link.ports.tryResolve(OUTPATIENT_SCOPE_LOOKUP_PORT)
+          unsubscribe.push(hooks.register(DIAGNOSTICS_REPORT_PUBLISHED_HOOK, {
+            subscriberModuleId: 'longitudinal-care',
+            handler(payload) {
+              const scope = outpatient?.findCaseScopeByCaseId(payload.context, payload.caseId)
+              if (scope && store.wasHandedOff(payload.context, scope.encounterId)) tracking.publish(payload, scope.encounterId)
+            },
+          }))
           unsubscribe.push(hooks.register(DIAGNOSTICS_REQUEST_CANCELLED_HOOK, { subscriberModuleId: 'longitudinal-care', handler: tracking.cancel }))
         }
       },

@@ -330,6 +330,8 @@ describe('W3-2 followup-nurse role migration, contract, fixture, and zero-UI bou
       'clinical_changeset_group',
       'clinical_directive_receipt',
       'clinical_finding_link',
+      'diagnostic_closure',
+      'diagnostic_closure_report_link',
       'duty_roster_entry',
       'membership_practitioner_role',
       'no_medication_conclusion',
@@ -399,8 +401,11 @@ describe('W3-2 followup-nurse role migration, contract, fixture, and zero-UI bou
     expect(legacyDb.driver.pragma('foreign_key_check')).toEqual([])
 
     // 确认升级前预置的引用表（含 0148 自动回填的 care_team_assignment）数据完整无损，
-    // 0149 新增表在旧库升级后保持空表，且删除被引用的岗位行仍受外键保护
-    const post0148EmptyTables = new Set(['clinical_changeset_group', 'clinical_directive_receipt', 'duty_roster_entry'])
+    // 后续新增表在旧库升级后保持空表，且删除被引用的岗位行仍受外键保护
+    const post0148EmptyTables = new Set([
+      'clinical_changeset_group', 'clinical_directive_receipt', 'duty_roster_entry',
+      'diagnostic_closure', 'diagnostic_closure_report_link',
+    ])
     for (const table of referencingTables) {
       const count = countRowSchema.parse(
         legacyDb.driver.prepare(`SELECT COUNT(*) AS total FROM "${table}"`).get(),
