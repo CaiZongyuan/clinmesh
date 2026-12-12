@@ -89,6 +89,15 @@ describe('ui-agent-bridge WebMCP confirmation gate', () => {
     const attempts = {
       press: async () => (await bridge.act({ steps: [{ ref: label, action: 'press' }] })).result.ok,
       webmcp: async () => (await captured.tools.get('act')!.execute({ steps: [{ ref, action: 'press' }] }) as { ok: boolean }).ok,
+      webmcpLabel: async () => {
+        const before = bridge.getConfirmLog().length
+        const result = await captured.tools.get('act')!.execute({ steps: [{ ref: label, action: 'press' }] })
+        expect(result).toMatchObject({ ok: false, error: { message: `The app refused press on ${ref}.` } })
+        expect(bridge.getConfirmLog().slice(before)).toEqual([expect.objectContaining({
+          ref, approved: false, confirm: '请由本人核对并操作该控件，助手只能定位与说明。',
+        })])
+        return (result as { ok: boolean }).ok
+      },
       click: async () => (await bridge.act({ steps: [{ ref, action: 'click' }] })).result.ok,
       navigate: async () => (await bridge.navigate(label)).ok,
       child: () => gate(child, 'click', []),
@@ -102,6 +111,15 @@ describe('ui-agent-bridge WebMCP confirmation gate', () => {
     }
     return button
   }
+
+  it('WebMCP 对同名拒绝按钮要求精确引用，不猜测高亮目标', async () => {
+    const reject = vi.fn()
+    render(<main><Button agentResponsibility onClick={reject}>拒绝</Button><Button agentResponsibility onClick={reject}>拒绝</Button></main>)
+    const result = await captured.tools.get('act')!.execute({ steps: [{ ref: '拒绝', action: 'press' }] })
+    expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining('Use a ref') } })
+    expect(document.querySelector('[data-agent-highlight]')).toBeNull()
+    expect(reject).not.toHaveBeenCalled()
+  })
 
   it('助手可以展开待批准详情，但拒绝提议只能由医生操作', async () => {
     const { ClinicalSignBar } = await import('../features/clinical-proposal/clinical-sign-bar.tsx')

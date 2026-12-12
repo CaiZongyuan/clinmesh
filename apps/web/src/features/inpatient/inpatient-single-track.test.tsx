@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { legacyStopDraftKey, orderDraftKey } from '../pharmacy/index.ts'
 import { investigationDraftKey } from '../diagnostics/index.ts'
 import { postopDraftKey } from './inpatient-postop-drafts.ts'
-import { agentActionProposalSchema } from '@clinmesh/contracts/agent-actions'
+import { pendingInpatientAction } from './pending-action.fixture.ts'
 import { clinicalChangesetViewSchema, editClinicalChangesetRequestSchema } from '@clinmesh/contracts/clinical-proposal'
 import { afterEach, expect, it } from 'vitest'
 import { admission, cleanupSingleTrack, mountSingleTrack, session } from './inpatient-single-track.fixture.tsx'
@@ -326,7 +326,11 @@ it('草稿写入失败后保留后续输入，只有显式重试才保存最新�
 })
 
 it('住院按患者读取待批准操作，无临床待签批内容时只显示待批准计数且不自动执行', async () => {
-  const proposal = agentActionProposalSchema.parse({ proposalId: '00000000-0000-4000-8000-000000000001', operationId: 'inpatient.drg.review.todo.act', commandOperation: 'inpatient.drg.review.todo.act', operationSummary: '复查术后待办', ownerModule: 'drg-cn', allowedRoles: ['inpatient-doctor', 'medical-records', 'cashier'], input: { admissionId: admission.id, todoId: 'todo-1', action: 'recheck' }, expectedVersions: {}, patientId: admission.patientId, subjectKind: 'inpatient', subjectId: admission.id, proposedByActorId: 'agent-1', delegatedPractitionerRoleId: session.actor.practitionerRoleId, agentGrantId: 'grant-1', delegatingActorId: null, delegatedSessionId: null, rationale: '核对最新资料', approvalMode: 'batch', status: 'pending', decidedByActorId: null, decidedByPractitionerRoleId: null, decidedAt: null, decisionNote: null, executionActorId: null, executionIdempotencyKey: 'action-original-key', receipt: null, error: null, createdAt: '2026-08-24T01:00:00Z', updatedAt: '2026-08-24T01:00:00Z' })
+  const proposal = pendingInpatientAction({
+    admissionId: admission.id, patientId: admission.patientId, proposalId: '00000000-0000-4000-8000-000000000001',
+    allowedRoles: ['inpatient-doctor', 'medical-records', 'cashier'],
+    executionIdempotencyKey: 'action-original-key',
+  })
   const s = mountSingleTrack('orders', { onRequest: path => path.includes('/agent-actions/proposals?') ? Response.json({ items: [proposal], total: 1, limit: 100, offset: 0 }) : undefined }), user = userEvent.setup()
   await user.click(await screen.findByRole('button', { name: '待批准 1' }))
   expect(screen.getByText('复查术后待办')).toBeDefined()

@@ -8,6 +8,7 @@ import { expect, test } from './fixtures.ts'
 import { signInpatientChangeset, signInpatientFixtureDraft } from './inpatient-changeset.fixture.ts'
 import { currentRoleHeader } from './request-role.ts'
 import { assertAssistantCannotActivate } from './ui-agent.fixture.ts'
+import { pendingInpatientAction } from '../src/features/inpatient/pending-action.fixture.ts'
 
 test('W3-15 护士退回与新组重签保留历史，离院后迟到退回可从患者入口只读回看', async ({ page, browserApp: server }) => {
   const login = async (name: string, first = false) => {
@@ -54,16 +55,10 @@ test('W3-15 护士退回与新组重签保留历史，离院后迟到退回可�
   await dialog.getByLabel('退回理由').fill('请核对护理数量')
   await dialog.getByRole('button', { name: '确认退回', exact: true }).click()
   await expect(dialog).toHaveCount(0)
-  const proposal = {
-    proposalId: randomUUID(), operationId: 'inpatient.drg.review.todo.act', commandOperation: 'inpatient.drg.review.todo.act',
-    operationSummary: '复查术后待办', ownerModule: 'drg-cn', approvalMode: 'batch', allowedRoles: ['inpatient-doctor'],
-    status: 'pending', subjectKind: 'inpatient', subjectId: admission.id, patientId: patient.id,
-    input: { admissionId: admission.id, todoId: 'todo-1', action: 'recheck' }, expectedVersions: {},
-    proposedByActorId: 'agent-1', delegatedPractitionerRoleId: 'role-doctor', agentGrantId: 'grant-1', delegatingActorId: null,
-    delegatedSessionId: null, rationale: '核对最新资料', decidedByActorId: null, decidedByPractitionerRoleId: null,
-    decidedAt: null, decisionNote: null, executionActorId: null, executionIdempotencyKey: randomUUID(), receipt: null,
-    error: null, createdAt: '2026-08-24T01:00:00Z', updatedAt: '2026-08-24T01:00:00Z',
-  }
+  const proposal = pendingInpatientAction({
+    admissionId: admission.id, patientId: patient.id, proposalId: randomUUID(), allowedRoles: ['inpatient-doctor'],
+    executionIdempotencyKey: randomUUID(),
+  })
   let pending = [proposal]
   const rejectPath = `/api/his/v1/agent-actions/proposals/${proposal.proposalId}/actions/reject`
   await page.route('**/api/his/v1/agent-actions/proposals?*', route => route.fulfill({ json: { items: pending, total: pending.length, limit: 100, offset: 0 } }))
