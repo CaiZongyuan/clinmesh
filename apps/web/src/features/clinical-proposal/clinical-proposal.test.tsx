@@ -517,6 +517,10 @@ describe('底部签批栏与原位／汇总确认流', () => {
     const confirmBtn = screen.getByRole('button', { name: '确认签批' })
     expect(confirmBtn.hasAttribute('data-agent-confirm')).toBe(true)
     fireEvent.click(confirmBtn)
+    expect(confirmBtn).toHaveProperty('disabled', true)
+    expect(confirmBtn.textContent).toBe('签批中…')
+    fireEvent.click(confirmBtn)
+    expect(onSign).toHaveBeenCalledTimes(1)
 
     await waitFor(() => expect(onSign).toHaveBeenCalledWith({
       expectedRev: 1,

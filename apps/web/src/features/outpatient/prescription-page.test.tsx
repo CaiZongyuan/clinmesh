@@ -355,7 +355,7 @@ describe('PrescriptionPage（门诊单轨待签批变更）', () => {
 
   it('先通过添加药品建立并修改普通草稿，再点重签保留医生的新内容', async () => {
     const original = { ...makePrescriptionGroup([{ rowId: 'old-rx', catalogItemId: medication.id, doseText: '500 mg', frequencyCode: 'PRN', routeCode: 'PO', quantity: 10, courseDays: 3 }]),
-      groupId: 'original-rx', status: 'committed' as const, downstreamStatus: 'returned' as const, downstreamSource: 'internal-pharmacist-review' as const, downstreamReason: '请核对数量' }
+      groupId: 'original-rx', status: 'committed' as const, downstreamStatusSeq: 1, downstreamStatus: 'returned' as const, downstreamSource: 'internal-pharmacist-review' as const, downstreamReason: '请核对数量' }
     const mounted = renderPage({ catalog: [{ ...medication, allowedQuantities: [6, 10, 20] }], detail: { ...detail, medicationConclusion: { draftVersion: 1, prescription: { ...issuedPrescription!, status: 'returned' } } } }, { initialChangeset: makeChangesetWithGroups([original]), includeReturns: true })
     const user = userEvent.setup(), dialog = await openComposer(user)
     await user.click(dialog.getByRole('button', { name: /选择 合成对乙酰氨基酚/ }))
@@ -366,6 +366,9 @@ describe('PrescriptionPage（门诊单轨待签批变更）', () => {
     await user.click(dialog.getByRole('button', { name: '完成选择' }))
     const before = mounted.recorder.current!.getChangeset()!, edits = mounted.recorder.current!.edits.length
     await user.click(screen.getByRole('button', { name: '修改后重签' }))
+    expect(screen.getByRole('alert').textContent).toContain('已有独立草稿')
+    await user.click(screen.getByRole('button', { name: '查看现有草稿' }))
+    expect(document.activeElement).toBe(document.querySelector('[data-changeset-section="prescription"]'))
     expect(mounted.recorder.current!.edits).toHaveLength(edits)
     expect(mounted.recorder.current!.getChangeset()).toEqual(before)
     expect(screen.getByRole('region', { name: '待签批处方清单' }).textContent).toContain('20')
