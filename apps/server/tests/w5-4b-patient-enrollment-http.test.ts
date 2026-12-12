@@ -233,9 +233,9 @@ it('具备患者责任的非人类医生也不能首次执行退出命令', asyn
   const { patientId, caseId } = await startCase(work)
   expect((await work.confirm(patientId, confirmation(caseId))).status).toBe(200)
   work.assign(patientId)
-  const { commands, database, fhir, diseasePacks, clinicalFactLedger, moduleHost } = work.runtime
+  const { commands, database, fhir, diseasePacks, clinicalEvidence, moduleHost } = work.runtime
   const service = new PatientPackBindingService({
-    commands, repository: new PatientPackBindingRepository(database), fhir, diseasePacks, factLedger: clinicalFactLedger,
+    commands, repository: new PatientPackBindingRepository(database), fhir, diseasePacks, factLedger: clinicalEvidence.factLedger,
     planImpact: () => moduleHost.ports.resolve(PACK_BINDING_PLAN_IMPACT_PORT),
     access: () => moduleHost.ports.resolve(ACCESS_JUDGMENT_PORT),
     careTeam: () => moduleHost.ports.resolve(CARE_TEAM_SERVICE_PORT),
