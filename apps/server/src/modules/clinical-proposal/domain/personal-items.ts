@@ -1,7 +1,12 @@
 import { createHash } from 'node:crypto'
 import type { PersonalDomainItem } from '@clinmesh/contracts/clinical-proposal'
 import type { ActorContext } from '../../../kernel/index.ts'
-import type { PersonalItemSource } from '../ports.ts'
+
+type AssignedItem = Omit<PersonalDomainItem, 'key'> & { readonly practitionerRoleId: string }
+export interface PersonalItemSource {
+  list(actor: ActorContext): readonly AssignedItem[]
+  canAct(actor: ActorContext, item: AssignedItem): boolean
+}
 
 export function collectPersonalItems(actor: ActorContext, sources: Iterable<PersonalItemSource>) {
   const items = new Map<string, PersonalDomainItem>()

@@ -14,7 +14,6 @@ import type {
   ProposeClinicalChangesetResponse,
   ReadClinicalChangesetQuery,
   PersonalItemsResponse,
-  PersonalDomainItem,
   ReadClinicalChangesetResponse,
   RecoverClinicalChangesetInput,
   RecoverClinicalChangesetResponse,
@@ -23,6 +22,7 @@ import type {
 } from '@clinmesh/contracts/clinical-proposal'
 import { createPortToken, type ActorContext } from '../../kernel/index.ts'
 import { ClinicalProposalError, type ClinicalProposalErrorCode, type ClinicalProposalErrorStatus } from './domain/errors.ts'
+import type { PersonalItemSource } from './domain/personal-items.ts'
 
 export {
   ClinicalProposalError,
@@ -96,13 +96,7 @@ export interface SessionChangesetReference {
   readonly groupIds: readonly string[]
 }
 
-export { collectPersonalItems } from './domain/personal-items.ts'
-
-type AssignedItem = Omit<PersonalDomainItem, 'key'> & { readonly practitionerRoleId: string }
-export interface PersonalItemSource {
-  list(actor: ActorContext): readonly AssignedItem[]
-  canAct(actor: ActorContext, item: AssignedItem): boolean
-}
+export { collectPersonalItems, type PersonalItemSource } from './domain/personal-items.ts'
 
 export interface ClinicalProposalPort {
   registerPersonalItemSource(source: PersonalItemSource): () => void
