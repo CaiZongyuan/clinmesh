@@ -56,6 +56,7 @@ export interface ClinicalEvidenceServiceOptions {
   readonly findingLinks: ClinicalFindingLinkService
   readonly diseasePacks: DiseasePackRuntimeService
   readonly diseasePackExam: DiseasePackExamService
+  readonly readSubjectBindings?: DiseasePackDeclarationReadPort['readSubjectBindings']
   readonly packDeclarations?: DiseasePackDeclarationReadPort | undefined
   readonly resolveAsOfForContext?: (context: DiseasePackDeclarationContext) => string
   readonly knowledgePipeline: KnowledgePipelineService
@@ -92,6 +93,7 @@ export class ClinicalEvidenceService implements ClinicalEvidencePort {
     this.diseasePacks = options.diseasePacks
     this.diseasePackExam = options.diseasePackExam
     this.packDeclarations = options.packDeclarations ?? createDiseasePackDeclarationReadPort({
+      readSubjectBindings: options.readSubjectBindings,
       registry: options.diseasePacks.registry,
       listEnabledEffectivePacks: (context, scope) => options.diseasePacks.listEnabledEffectivePacks(context, scope),
       ...(options.resolveAsOfForContext === undefined ? {} : { resolveAsOfForContext: options.resolveAsOfForContext }),

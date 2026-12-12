@@ -1418,6 +1418,7 @@ export const diseasePackRuntimeEntrySchema = z.object({
   localizations: hospitalOverlayLocalizationsSchema,
   manualOverride: z.enum(['enabled', 'disabled']).nullable(),
   manualOverrideNote: z.string().trim().min(1).max(500).nullable().optional(),
+  bindingStatus: z.enum(['suggested', 'adopted', 'disabled']).optional(),
   manualOverrideVersion: z.number().int().nonnegative(),
   matchedInapplicableIds: z.array(diseasePackSlugSchema),
   /** 命中的不适用人群条件及其依据事实，与 `matchedInapplicableIds` 一一对应。 */

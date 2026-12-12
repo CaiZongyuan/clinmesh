@@ -807,6 +807,15 @@ export class ClinicalEvidenceRepository {
     `).get(context.workspaceId, context.epoch, subjectKind, subjectId) !== undefined
   }
 
+  listPackOverrides(context: Scope, subjectKind: 'outpatient' | 'inpatient', subjectId: string) {
+    const rows = this.#database.driver.prepare(`
+      SELECT pack_id, override_mode, note, updated_at, version
+      FROM disease_pack_activation_override
+      WHERE workspace_id = ? AND epoch = ? AND subject_kind = ? AND subject_id = ?
+    `).all(context.workspaceId, context.epoch, subjectKind, subjectId)
+    return new Map(z.array(diseasePackOverrideRowSchema).parse(rows).map(row => [row.pack_id, row]))
+  }
+
   findPackOverride(
     context: Scope,
     subjectKind: 'outpatient' | 'inpatient',

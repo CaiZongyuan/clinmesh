@@ -285,6 +285,9 @@ _Avoid_: Mutable shadow database, free-text case summary, Case Truth
 **Patient Disease Pack Enrollment**:
 患者接受某一专病长期管理的责任事实，独立于某次就诊或计划采用的包版本和选择，保留建议、生效或退出状态及来源、依据、责任人与业务时间。医生确认须有当前责任主体写权，患者可读及就诊内停用均不等同于长期管理的变更。实现合同见[患者长期入组与主体绑定](../../architecture/clinical-decision-support.md#患者长期入组与主体绑定)。
 
+**Subject Disease Pack Adoption**:
+医生对特定就诊、患者或计划采用专病包的决定。锁定版本和明确选择仅属于该主体，停用不代表退出长期管理。
+
 **Disease Pack**:
 不含可执行代码的纯数据专病配置包，按固定结构声明激活条件、诊疗阶段、任务级就绪字段要求、公认平台公式引用、工具白名单及禁止动作，在公共层与医院本地适配层叠加后以只收紧不放宽的规则驱动临床运行时。
 _Avoid_: Hardcoded TypeScript specialty module, executable plugin script, hospital-only local catalog

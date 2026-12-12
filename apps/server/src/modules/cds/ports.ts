@@ -497,6 +497,7 @@ export interface CdsDiseasePackRegistryPort {
 }
 
 export interface CdsActiveRuntimeSummary {
+  readonly registry: CdsDiseasePackRegistryPort
   readonly activePacks: readonly EffectiveDiseasePack[]
   readonly activeQuestionnaireItems: readonly DeduplicatedQuestionnaireItem[]
   readonly allowedPackOrderSetIds: readonly string[]
@@ -516,7 +517,6 @@ export interface CdsDiseasePackRuntimePort {
     subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient'; readonly patientId: string },
     asOf: string,
     precomputedLedger?: ClinicalFactLedger,
-    precomputedPacks?: readonly EffectiveDiseasePack[],
   ): CdsActiveRuntimeSummary
   resolvePatientEncounterMap(
     context: ActorContext,
