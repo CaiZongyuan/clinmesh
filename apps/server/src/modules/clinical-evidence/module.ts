@@ -1,4 +1,6 @@
 import type { DiseasePackDevDirectories } from './infra/disease-pack-dev-directory.ts'
+import { PatientPackBindingService } from './application/patient-pack-binding-service.ts'
+import { PatientPackBindingRepository } from './infra/patient-pack-binding-repository.ts'
 import { dirname, join } from 'node:path'
 import { DiseasePackEnablementRepository } from './infra/disease-pack-enablement-repository.ts'
 import { DiseasePackInstallService } from './application/disease-pack-install-service.ts'
@@ -31,7 +33,7 @@ import {
   type HospitalCatalogRepository,
   type ReferenceDataService,
 } from '../hospital-catalog/index.ts'
-import { ACCESS_JUDGMENT_PORT, IDENTITY_PORT } from '../identity/ports.ts'
+import { ACCESS_JUDGMENT_PORT, CARE_TEAM_SERVICE_PORT, IDENTITY_PORT } from '../identity/ports.ts'
 import { ClinicalEvidenceService } from './application/clinical-evidence-service.ts'
 import {
   ClinicalFactLedgerService,
@@ -63,6 +65,7 @@ import {
 } from './application/local-source-ingestion-service.ts'
 import {
   ClinicalFactLedgerError,
+  DiseasePackRuntimeError,
   ExternalReportIdempotencyConflictError,
   ExternalReportIngestionError,
   ExternalReportPatientUnmatchedError,
@@ -266,6 +269,9 @@ export function createClinicalEvidenceModule(
       let clinicalEvidence: ClinicalEvidencePort
       let selfAssembledService: ClinicalEvidenceService | undefined
       let packInstall: DiseasePackInstallService | undefined
+      let patientPackBindings: PatientPackBindingService | undefined
+      let accessRef: import('../identity/ports.ts').AccessJudgmentPort | undefined
+      let careTeamRef: import('../identity/ports.ts').CareTeamServicePort | undefined
       let conceptMappingsRef: ConceptMappingPort | undefined
       let outpatientResolverRef: OutpatientSubjectResolverPort | undefined
       let inpatientResolverRef: InpatientSubjectResolverPort | undefined
@@ -604,6 +610,22 @@ export function createClinicalEvidenceModule(
             ? {}
             : { registeredReviewers: options.registeredClinicianReviewers }),
         })
+        patientPackBindings = new PatientPackBindingService({
+          commands, repository: new PatientPackBindingRepository(database), fhir, diseasePacks, factLedger: clinicalFactLedger,
+          now: actor => businessClock.tryNow(actor) ?? now().toISOString(),
+          patientScopeHasPack: (scope, organizationId, packId) => {
+            const organization = fhir.tryRead(scope, 'Organization', organizationId)
+            if (organization !== undefined && organization.active !== false && organization.partOf === undefined) {
+              return diseasePacks.listEnabledEffectivePacks(scope, { kind: 'hospital' }).some(entry => entry.pack.manifest.id === packId)
+            }
+            const departmentCode = catalogRepo?.findOutpatientDepartmentCode(scope.workspaceId, scope.epoch, organizationId)
+              ?? hospitalCatalog.getEpochBoundPack(scope.workspaceId, scope.epoch)?.organization.departments.find(department => department.id === organizationId)?.code
+            if (departmentCode === undefined) throw new DiseasePackRuntimeError('PACK_SUBJECT_SCOPE_UNRESOLVED', '患者责任科室不在医院目录中', 409)
+            return diseasePacks.listEnabledEffectivePacks(scope, { kind: 'department', departmentCode }).some(entry => entry.pack.manifest.id === packId)
+          },
+          access: () => accessRef, careTeam: () => careTeamRef,
+          outpatient: () => outpatientResolverRef, inpatient: () => inpatientResolverRef,
+        })
         selfAssembledService = new ClinicalEvidenceService({
           resolveAsOfForContext: scope => businessClock.tryNow(scope) ?? now().toISOString(),
           diseasePackExam,
@@ -637,6 +659,7 @@ export function createClinicalEvidenceModule(
         clinicalEvidence,
         diseasePackTrustStore: options.diseasePackTrustStore,
         packInstall,
+        patientPackBindings,
       }))
 
       let accessJudgmentAttached = false
@@ -673,6 +696,8 @@ export function createClinicalEvidenceModule(
             linkContext.ports.tryResolve(DISEASE_PACK_EXAM_SCORER_PORT),
           )
           const accessJudgment = linkContext.ports.tryResolve(ACCESS_JUDGMENT_PORT)
+          accessRef = accessJudgment
+          careTeamRef = linkContext.ports.tryResolve(CARE_TEAM_SERVICE_PORT)
           if (accessJudgment !== undefined) {
             clinicalEvidence.attachAccessJudgment?.(accessJudgment)
             accessJudgmentAttached = true
@@ -704,6 +729,8 @@ export function createClinicalEvidenceModule(
         shutdown() {
           conceptMappingsRef?.registerStandardDiagnosisConceptChecker?.(undefined)
           conceptMappingsRef = undefined
+          accessRef = undefined
+          careTeamRef = undefined
           outpatientResolverRef = undefined
           inpatientResolverRef = undefined
           diagnosticsReadRef = undefined

@@ -279,6 +279,9 @@ _Avoid_: Lot number, product code
 只读、按需从本院 FHIR R5 正式记录、**Visible Source History**、**Clinical Risk Assessment** 与 **Clinical Reported Fact** 誊写生成的标准化患者临床事实视图。每条事实保留来源系统、时点、标本、方法、确定性质量标记及医生正式核实状态，并区分明确有、明确否、尚未询问与已问但不详四种存在态；后两态核实后仍属缺项（见[四态床旁答案合同](../../architecture/clinical-decision-support.md#四态床旁答案与确定性缺项)），供下游评分、质控与专病运行时读取，不覆盖原始正本，也不暴露 **Case Truth**。
 _Avoid_: Mutable shadow database, free-text case summary, Case Truth
 
+**Patient Disease Pack Enrollment**:
+患者接受某一专病长期管理的责任事实，独立于某次就诊或计划采用的包版本和选择，保留建议、生效或退出状态及来源、依据、责任人与业务时间。医生确认须有当前责任主体写权，患者可读及就诊内停用均不等同于长期管理的变更。实现合同见[患者长期入组与主体绑定](../../architecture/clinical-decision-support.md#患者长期入组与主体绑定)。
+
 **Disease Pack**:
 不含可执行代码的纯数据专病配置包，按固定结构声明激活条件、诊疗阶段、任务级就绪字段要求、公认平台公式引用、工具白名单及禁止动作，在公共层与医院本地适配层叠加后以只收紧不放宽的规则驱动临床运行时。
 _Avoid_: Hardcoded TypeScript specialty module, executable plugin script, hospital-only local catalog
