@@ -407,7 +407,7 @@ function canonicalize(value: unknown): unknown {
   )
 }
 
-function hashJson(value: unknown): string {
+export function hashJson(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(canonicalize(value))).digest('hex')
 }
 

@@ -358,6 +358,16 @@ export class CdsRepository {
     return row.count
   }
 
+  listPromptPackVersions(context: RepositoryContext, kind: 'outpatient' | 'inpatient', id: string, packId: string) {
+    return this.#database.driver.prepare(`
+      SELECT DISTINCT pack_version, created_as_of FROM clinical_prompt_card_snapshot WHERE workspace_id=? AND epoch=?
+        AND subject_kind=? AND subject_id=? AND pack_id=? AND pack_version IS NOT NULL ORDER BY pack_version
+    `).all(context.workspaceId, context.epoch, kind, id, packId).map(raw => {
+      const row = z.object({ pack_version: z.string().min(1), created_as_of: z.iso.datetime({ offset: true }) }).parse(raw)
+      return { version: row.pack_version, asOf: row.created_as_of }
+    })
+  }
+
   listClinicalRiskAssessmentsByCaseIds(
     context: RepositoryContext,
     caseIds: readonly string[],

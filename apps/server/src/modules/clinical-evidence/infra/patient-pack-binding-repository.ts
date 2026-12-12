@@ -24,19 +24,19 @@ export class PatientPackBindingRepository {
     })
   }
 
-  saveSubject(scope: Scope, row: SubjectPackBinding): void {
+  saveSubject(scope: Scope, row: SubjectPackBinding, provenance: string | null = null): void {
     const result = this.database.driver.prepare(`
       INSERT INTO patient_pack_binding (workspace_id, epoch, binding_id, binding_kind, patient_id, subject_kind, subject_id,
         pack_id, pack_version, status, source_kind, evidence_json, decision_choices_json, revision,
-        created_by_actor_id, updated_by_actor_id, created_at, updated_at)
-      VALUES (?, ?, ?, 'subject', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        created_by_actor_id, updated_by_actor_id, created_at, updated_at, legacy_provenance_json)
+      VALUES (?, ?, ?, 'subject', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(workspace_id, epoch, binding_id) DO UPDATE SET status=excluded.status, source_kind=excluded.source_kind,
         evidence_json=excluded.evidence_json, decision_choices_json=excluded.decision_choices_json, revision=excluded.revision,
         updated_by_actor_id=excluded.updated_by_actor_id, updated_at=excluded.updated_at
       WHERE binding_kind='subject' AND revision=excluded.revision-1 AND pack_version=excluded.pack_version
     `).run(scope.workspaceId, scope.epoch, row.bindingId, row.patientId, row.subjectKind, row.subjectId,
       row.packId, row.packVersion, row.status, row.sourceKind, JSON.stringify(row.evidence), JSON.stringify(row.decisionChoices), row.revision,
-      row.createdByActorId, row.updatedByActorId, row.createdAt, row.updatedAt)
+      row.createdByActorId, row.updatedByActorId, row.createdAt, row.updatedAt, provenance)
     if (result.changes !== 1) throw new DiseasePackRuntimeError('PACK_BINDING_REV_CONFLICT', '采用修订已变化，请重新读取', 409)
   }
 
