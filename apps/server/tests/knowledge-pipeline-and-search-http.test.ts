@@ -24,6 +24,8 @@ import { countOnlineKnowledgeAndVocabularyWriteTools } from '@clinmesh/core/know
 import type { GuidelineDocument } from '../src/modules/cds/index.ts'
 import { GuidelineCorpus } from '../src/infrastructure/sqlite/guideline-corpus.ts'
 import { createPciPaymentDrgFixture, preparePciPaymentDrgFixture } from './fixtures/pci-payment-drg.ts'
+import { fixtureDiseasePackArtifact, installAndEnableFixturePack, writeFixtureDiseasePack } from './fixtures/disease-pack-install.ts'
+import { readDiseasePackDirectory } from '../src/modules/clinical-evidence/index.ts'
 
 const SYNTHETIC_PACK_DIR = resolve(import.meta.dirname, 'fixtures/disease-packs/synthetic-test-syndrome-pack')
 const SYNTHETIC_GUIDELINES_DIR = resolve(import.meta.dirname, 'fixtures/synthetic-guidelines')
@@ -63,7 +65,8 @@ describe('Offline Knowledge Pipeline, Diff/Impact Reports & Synonym Search', () 
       writer.importDocuments(options.extraDocs)
     }
     prepared.options.guidelineDatabasePath = guidelineDbPath
-    prepared.options.diseasePackDirs = [SYNTHETIC_PACK_DIR]
+    prepared.options.diseasePackDirs = [SYNTHETIC_PACK_DIR,
+      ...await Promise.all((options.extraPacks ?? []).map(pack => writeFixtureDiseasePack(prepared.directory, pack)))]
     prepared.options.registeredClinicianReviewers = [
       {
         licenseVerified: true,
@@ -73,12 +76,10 @@ describe('Offline Knowledge Pipeline, Diff/Impact Reports & Synonym Search', () 
       },
       ...(options.registeredClinicianReviewers ?? []),
     ]
-    if (options.extraPacks !== undefined) {
-      prepared.options.diseasePacks = options.extraPacks
-    }
-
     const fixture = await createPciPaymentDrgFixture(prepared)
     cleanups.push(() => fixture.runtime.close())
+    const admin = await fixture.login('admin')
+    for (const directory of prepared.options.diseasePackDirs) await installAndEnableFixturePack(fixture.runtime, admin, directory)
     return { fixture, guidelineDbPath, writer }
   }
 
@@ -90,6 +91,56 @@ describe('Offline Knowledge Pipeline, Diff/Impact Reports & Synonym Search', () 
     `).get() as { epoch: string } | undefined
     return row?.epoch ?? 'epoch-1'
   }
+
+  it.each(['synthetic-test-syndrome', 'coronary-cad'] as const)('新安装启用的 %s 精确版本同时用于离线制卡、指南差异和映射影响分析', async packId => {
+    const prepared = await preparePciPaymentDrgFixture()
+    cleanups.push(() => rm(prepared.directory, { recursive: true, force: true }))
+    prepared.options.registeredClinicianReviewers = [{ licenseVerified: true, nameZh: '合成测试审核人', reviewerId: 'reviewer-syn-cardio-01', specialty: 'cardiology' }]
+    const fixture = await createPciPaymentDrgFixture(prepared)
+    cleanups.push(() => fixture.runtime.close())
+    const registry = fixture.runtime.workflow.diseasePacks.registry
+    const originalVersion = registry.hasPack(packId) ? registry.getEffective(packId).pack.manifest.version : undefined
+    const source = readDiseasePackDirectory(SYNTHETIC_PACK_DIR).pack
+    const vocabulary = source.conceptVocabulary!
+    const artifact = fixtureDiseasePackArtifact({
+      ...source, confusablePacks: [],
+      manifest: { ...source.manifest, id: packId, version: '2099.0.0' },
+      conceptVocabulary: { ...vocabulary, version: '2099.0.0', nodes: vocabulary.nodes.map(node => ({ ...node, packId })) },
+      knowledgeSnapshots: source.knowledgeSnapshots!.map(snapshot => ({ ...snapshot,
+        claims: snapshot.claims.map(claim => ({ ...claim, packId })), topics: snapshot.topics.map(topic => ({ ...topic, packId })),
+      })),
+      triggers: source.triggers.map(trigger => ({ ...trigger, id: `selected-${trigger.id}` })),
+    })
+    await installAndEnableFixturePack(fixture.runtime, await fixture.login('admin'), artifact, originalVersion === undefined ? 0 : 1)
+    if (originalVersion === undefined) expect(registry.hasPack(packId)).toBe(false)
+    else expect(registry.getEffective(packId).pack.manifest.version).toBe(originalVersion)
+    const v1Document = syntheticTestGuidelineDocSchema.parse(JSON.parse(readFileSync(join(SYNTHETIC_GUIDELINES_DIR, 'synthetic-syndrome-guideline-v1.json'), 'utf8')))
+    const v2Document = syntheticTestGuidelineDocSchema.parse(JSON.parse(readFileSync(join(SYNTHETIC_GUIDELINES_DIR, 'synthetic-syndrome-guideline-v2.json'), 'utf8')))
+    const condition = { category: 'diagnosis', itemCodes: ['I25.103', 'SYN-DX-01'], kind: 'fact', presence: 'present', requireEligible: true }
+    const candidate = { anchor: { locator: 'PDF 物理第 35 页', page: 35, quoteFragment: 'In patients undergoing PCI, DES should be used in preference to BMS',
+      sha256: v1Document.sha256, sourceId: v1Document.sourceId, title: v1Document.title, version: v1Document.version },
+      applicabilityCondition: condition, associatedConceptCodes: ['syn-syndrome-dx'], candidateId: 'selected-version-claim', packId,
+      statementZh: '合成 PCI 患者优先选择 DES。', topicId: 'syn-pci-guidance-card' }
+    const selectedVocabulary = artifact.pack.conceptVocabulary!
+    const responses = await Promise.all([
+      fixture.request('admin', '/api/his/v1/offline/knowledge-claims/draft-pipeline', { candidates: [candidate], effectiveFrom: '2026-06-01T00:00:00Z', packId,
+        snapshotVersion: '2099.0.0', sourceDocument: v1Document, topicId: 'syn-pci-guidance-card', version: '2099.0.0' }),
+      fixture.request('admin', '/api/his/v1/offline/guidelines/diff-report', { packId, snapshot: artifact.pack.knowledgeSnapshots![0], v1Document, v2Document }),
+      fixture.request('admin', '/api/his/v1/offline/concept-mappings/impact-report', { packId, asOfDate: '2026-08-24', afterVocabulary: {
+        ...selectedVocabulary, version: '2099.0.1', mappings: selectedVocabulary.mappings.map(mapping => mapping.id === 'syn-map-hs-ctni-exact' ? { ...mapping, relation: 'close', version: '2099.0.1' } : mapping),
+      } }),
+    ])
+    expect(responses.map(response => response.status), (await Promise.all(responses.map(response => response.clone().text()))).join('\n')).toEqual([200, 200, 200])
+    const draft = offlineKnowledgePipelineResultSchema.parse(await responses[0]!.json())
+    const diff = guidelineSourceDiffReportSchema.parse(await responses[1]!.json())
+    const impact = conceptMappingImpactReportSchema.parse(await responses[2]!.json())
+    expect(draft.acceptedClaims).toHaveLength(1)
+    expect(draft.acceptedClaims[0]!.associatedConceptCodes).toContain('syn-syndrome-dx')
+    expect(diff.affectedRuleIds).toContain('trigger:selected-synthetic-dx-trigger')
+    expect(impact.beforeVocabularyVersion).toBe(mergeThreeLayerConceptVocabulary({ packLayer: selectedVocabulary }).version)
+    expect(impact.downgradedMappingIds).toContain('syn-map-hs-ctni-exact')
+    expect(prepared.modelCalls).toBe(0)
+  }, 60_000)
 
   it('guarantees 0 online write-knowledge/vocabulary tools and enforces controlled deterministic offline pipeline', async () => {
     // Verify online catalogs contain ZERO knowledge/vocabulary write operations or agent tools
@@ -124,6 +175,7 @@ describe('Offline Knowledge Pipeline, Diff/Impact Reports & Synonym Search', () 
       }]
       const fx = await createPciPaymentDrgFixture(prepared)
       cleanups.push(() => fx.runtime.close())
+      await installAndEnableFixturePack(fx.runtime, await fx.login('admin'), SYNTHETIC_PACK_DIR)
       return { fixture: fx, preparedModelCalls: () => prepared.modelCalls }
     })()
 
@@ -574,7 +626,7 @@ describe('Offline Knowledge Pipeline, Diff/Impact Reports & Synonym Search', () 
         id: 'hs-troponin-pack',
         operators: [],
         packType: 'recognition',
-        platformVersionRange: '>=0.1.0 <2.0.0',
+        platformVersionRange: '>=0.0.0 <2.0.0',
         publisher: 'clinmesh-synthetic-test',
         referenceDataDependencies: [],
         signingKeyId: null,

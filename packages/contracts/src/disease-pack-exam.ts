@@ -217,35 +217,3 @@ export const dsapExamRunResponseSchema = z.object({
   report: dsapStandardizedReportSchema,
 }).strict()
 export type DsapExamRunResponse = z.infer<typeof dsapExamRunResponseSchema>
-
-export const adminDiseasePackActivateBodySchema = z.object({
-  note: z.string().trim().min(1).max(500).optional(),
-  packDir: z.string().trim().min(1).max(500).optional(),
-}).strict()
-export type AdminDiseasePackActivateBody = z.infer<typeof adminDiseasePackActivateBodySchema>
-
-export const adminDiseasePackActivateInputSchema = adminDiseasePackActivateBodySchema.extend({
-  packId: diseasePackSlugSchema,
-}).strict()
-export type AdminDiseasePackActivateInput = z.infer<typeof adminDiseasePackActivateInputSchema>
-
-export const diseasePackRegressionCheckSchema = z.object({
-  packId: diseasePackSlugSchema,
-  passRate: z.number().min(0).max(1),
-  passed: z.boolean(),
-}).strict()
-export type DiseasePackRegressionCheck = z.infer<typeof diseasePackRegressionCheckSchema>
-
-export const diseasePackActivationGateResponseSchema = z.object({
-  activated: z.boolean(),
-  blocksActivation: z.boolean(),
-  gateDecision: z.enum(['approved', 'blocked']),
-  llmInvocationCount: z.literal(0),
-  packId: diseasePackSlugSchema,
-  packRun: packExamRunResultSchema,
-  previousStatus: z.enum(['draft', 'active', 'retired']),
-  publicTrapRun: publicTrapSuiteResultSchema,
-  regressionChecks: z.array(diseasePackRegressionCheckSchema),
-  status: z.enum(['draft', 'active', 'retired']),
-}).strict()
-export type DiseasePackActivationGateResponse = z.infer<typeof diseasePackActivationGateResponseSchema>

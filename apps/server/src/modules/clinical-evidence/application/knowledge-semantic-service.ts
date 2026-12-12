@@ -169,8 +169,8 @@ export class KnowledgeSemanticService {
       auditInput.asOfDate = asOfDate
 
       const selectedEntries = query.packId === undefined
-        ? this.#diseasePacks.registry.listEffective()
-        : [this.#diseasePacks.registry.getEffective(query.packId)]
+        ? this.#diseasePacks.registryForContext(context).listEffective()
+        : [this.#diseasePacks.registryForContext(context).getEffective(query.packId)]
 
       const packLayers = selectedEntries
         .filter(entry => entry.pack.conceptVocabulary !== undefined)
@@ -318,7 +318,7 @@ export class KnowledgeSemanticService {
     query: DiseasePackKnowledgeReadQuery
     virtualNow: string
   }): DiseasePackKnowledgeEvaluation {
-    const effective = this.#diseasePacks.registry.getEffective(input.packId)
+    const effective = this.#diseasePacks.registryForSubject(input.context, input.subject).getEffective(input.packId)
     const patient = this.#fhir.read(input.context, 'Patient', input.subject.patientId)
     const birthDate = patient.resourceType === 'Patient' && typeof patient.birthDate === 'string'
       ? patient.birthDate

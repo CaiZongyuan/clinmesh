@@ -12,12 +12,14 @@ import {
   revokeClinicalFindingLinkBodySchema,
 } from '@clinmesh/contracts/external-reports'
 import {
+  diseasePackCatalogQuerySchema,
+  adminDiseasePackEnableBodySchema,
+  adminDiseasePackDisableBodySchema,
   diseasePackSlugSchema,
   diseasePackToggleBodySchema,
   diseasePackToolAuthorizeBodySchema,
 } from '@clinmesh/contracts/disease-pack'
 import {
-  adminDiseasePackActivateBodySchema,
   adminDiseasePackExamRunInputSchema,
 } from '@clinmesh/contracts/disease-pack-exam'
 import {
@@ -48,7 +50,6 @@ import { buildFactQueryFromHttp } from '../application/clinical-fact-ledger-serv
 import {
   ClinicalFactLedgerError,
   ClinicalFindingLinkError,
-  DiseasePackExamGateError,
   DiseasePackRuntimeError,
   ExternalReportIdempotencyConflictError,
   ExternalReportIngestionError,
@@ -209,8 +210,7 @@ function clinicalEvidenceErrorResponse(
     return context.json(apiErrorBody(context, error.code, error.message), status)
   }
   if (
-    error instanceof DiseasePackExamGateError
-    || error instanceof ExternalReportIdempotencyConflictError
+    error instanceof ExternalReportIdempotencyConflictError
     || error instanceof ExternalReportPatientUnmatchedError
   ) {
     return context.json(
@@ -533,7 +533,33 @@ export function createClinicalEvidenceRouter(deps: ClinicalEvidenceRouterDeps): 
 
   router.get('/api/his/v1/catalogs/disease-packs', async (context) => {
     try {
-      return context.json(clinicalEvidence.listDiseasePackCatalog(await resolveActor(context)))
+      return context.json(clinicalEvidence.listDiseasePackCatalog(await resolveActor(context), diseasePackCatalogQuerySchema.parse(context.req.query())))
+    } catch (error) {
+      return clinicalEvidenceErrorResponse(context, error)
+    }
+  })
+
+  router.post('/api/his/v1/admin/disease-packs/:packId/enable', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const administrator = await identity.resolveAdministratorActor(context.req.raw.headers, context.req.raw.method, context.req.path)
+      if (deps.packInstall === undefined) throw new DiseasePackRuntimeError('PACK_INSTALL_UNAVAILABLE', '未装配正式制品能力', 503)
+      const body = await context.req.json() as unknown
+      const parsed = adminDiseasePackEnableBodySchema.parse(unwrapOfflineBody(body))
+      return context.json(deps.packInstall.changeEnablement(administrator, { ...parsed, packId: context.req.param('packId') }, 'enable', requestIdempotencyKey(context)))
+    } catch (error) {
+      return clinicalEvidenceErrorResponse(context, error)
+    }
+  })
+
+  router.post('/api/his/v1/admin/disease-packs/:packId/disable', async (context) => {
+    try {
+      identity.assertTrustedMutation(context.req.raw.headers)
+      const administrator = await identity.resolveAdministratorActor(context.req.raw.headers, context.req.raw.method, context.req.path)
+      if (deps.packInstall === undefined) throw new DiseasePackRuntimeError('PACK_INSTALL_UNAVAILABLE', '未装配正式制品能力', 503)
+      const body = await context.req.json() as unknown
+      const parsed = adminDiseasePackDisableBodySchema.parse(unwrapOfflineBody(body))
+      return context.json(deps.packInstall.changeEnablement(administrator, { ...parsed, packId: context.req.param('packId') }, 'disable', requestIdempotencyKey(context)))
     } catch (error) {
       return clinicalEvidenceErrorResponse(context, error)
     }
@@ -581,28 +607,6 @@ export function createClinicalEvidenceRouter(deps: ClinicalEvidenceRouterDeps): 
       const rawBody: unknown = rawText.trim().length === 0 ? {} : JSON.parse(rawText)
       const parsed = adminDiseasePackExamRunInputSchema.parse(unwrapOfflineBody(rawBody))
       return context.json(await clinicalEvidence.runDiseasePackExamSuite(administrator, parsed))
-    } catch (error) {
-      return clinicalEvidenceErrorResponse(context, error)
-    }
-  })
-
-  router.post('/api/his/v1/admin/disease-packs/:packId/activate', async (context) => {
-    try {
-      identity.assertTrustedMutation(context.req.raw.headers)
-      const administrator = await identity.resolveAdministratorActor(
-        context.req.raw.headers,
-        context.req.raw.method,
-        context.req.path,
-      )
-      const packId = diseasePackSlugSchema.parse(context.req.param('packId'))
-      const rawText = await context.req.text()
-      const rawBody: unknown = rawText.trim().length === 0 ? {} : JSON.parse(rawText)
-      const body = adminDiseasePackActivateBodySchema.parse(unwrapOfflineBody(rawBody))
-      return context.json(clinicalEvidence.activateDiseasePackWithGate(
-        administrator,
-        { ...body, packId },
-        requestIdempotencyKey(context),
-      ))
     } catch (error) {
       return clinicalEvidenceErrorResponse(context, error)
     }

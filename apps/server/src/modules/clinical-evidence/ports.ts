@@ -30,11 +30,11 @@ import type {
   EffectiveDiseasePack,
   OperatorParamValue,
   PlatformOperatorResult,
+  diseasePackCatalogQuerySchema,
   diseasePackToggleBodySchema,
   diseasePackToolAuthorizeBodySchema,
 } from '@clinmesh/contracts/disease-pack'
 import type {
-  adminDiseasePackActivateBodySchema,
   adminDiseasePackExamRunInputSchema,
 } from '@clinmesh/contracts/disease-pack-exam'
 import type { PackSourceSummary } from '@clinmesh/contracts/guideline-topics'
@@ -74,7 +74,6 @@ import {
 import {
   ClinicalFactLedgerError,
   ClinicalFindingLinkError,
-  DiseasePackExamGateError,
   DiseasePackRuntimeError,
   ExternalReportIdempotencyConflictError,
   ExternalReportIngestionError,
@@ -95,7 +94,6 @@ export type { GuidelineAnchorFingerprintIndex } from './application/guideline-an
 export {
   ClinicalFactLedgerError,
   ClinicalFindingLinkError,
-  DiseasePackExamGateError,
   DiseasePackRuntimeError,
   ExternalReportIdempotencyConflictError,
   ExternalReportIngestionError,
@@ -186,6 +184,7 @@ export const CLINICAL_REPORTED_FACTS_PORT = createPortToken<ClinicalReportedFact
 )
 
 export interface OutpatientSubjectResolution {
+  readonly departmentId?: string | undefined
   readonly caseId: string
   readonly encounterId: string
   readonly patientId: string
@@ -205,6 +204,8 @@ export interface OutpatientSubjectResolverPort {
 }
 
 export interface InpatientSubjectResolution {
+  readonly wardId?: string | undefined
+  readonly departmentId?: string | undefined
   readonly admissionId: string
   readonly patientId: string
   readonly sourceCaseId?: string | undefined
@@ -572,12 +573,15 @@ export interface ClinicalEvidenceActiveRuntimeSummary {
 }
 
 export interface ClinicalEvidenceDiseasePackRuntimePort {
+  registryForSubject?(context: ActorContext, subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient' }): ClinicalEvidenceDiseasePackRegistryPort
+  registryForContext?(context: ActorContext): ClinicalEvidenceDiseasePackRegistryPort
   readonly registry: ClinicalEvidenceDiseasePackRegistryPort
   activeRuntimeSummaryForSubject(
     context: ActorContext,
     subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient'; readonly patientId: string },
     asOf: string,
     precomputedLedger?: ClinicalFactLedger,
+    precomputedPacks?: readonly EffectiveDiseasePack[],
   ): ClinicalEvidenceActiveRuntimeSummary
   evaluateComparisonResults(
     context: ActorContext,
@@ -700,16 +704,11 @@ export interface ClinicalEvidenceRouterPort {
     body: z.infer<typeof confirmIdentityQuarantineMergeBodySchema>
     idempotencyKey: string
   }): unknown
-  listDiseasePackCatalog(context: ActorContext): unknown
+  listDiseasePackCatalog(context: ActorContext, query?: z.infer<typeof diseasePackCatalogQuerySchema>): unknown
   runDiseasePackExamSuite(
     administrator: ActorContext,
     input: z.infer<typeof adminDiseasePackExamRunInputSchema>,
   ): Promise<unknown>
-  activateDiseasePackWithGate(
-    administrator: ActorContext,
-    input: z.infer<typeof adminDiseasePackActivateBodySchema> & { packId: string },
-    idempotencyKey: string,
-  ): unknown
   readOutpatientDiseasePacks(context: ActorContext, caseId: string): unknown
   toggleOutpatientDiseasePack(
     context: ActorContext,

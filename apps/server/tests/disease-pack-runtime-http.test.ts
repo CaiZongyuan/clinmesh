@@ -1,3 +1,4 @@
+import { installAndEnableFixturePack } from './fixtures/disease-pack-install.ts'
 import { randomUUID } from 'node:crypto'
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -175,6 +176,7 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
 
     const fixture = await createPciPaymentDrgFixture(prepared)
     cleanups.push(() => fixture.runtime.close())
+    if (!options.skipSyntheticPack) await installAndEnableFixturePack(fixture.runtime, await fixture.login('admin'), SYNTHETIC_PACK_DIR)
     return { fixture, modelCalls, prepared }
   }
 
@@ -921,7 +923,7 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
     expect(apiErrorSchema.parse(await inactiveAuth.json()).error.code).toBe('DSAP_PACK_INACTIVE')
   })
 
-  it('auto-activates disk coronary-cad pack to block readiness with 0 LLM calls, and toggles explicit draft pack manually', async () => {
+  it('auto-activates builtin coronary-cad with 0 LLM calls and rejects a clinical toggle for an uninstalled draft', async () => {
     const unsignedDraft = {
       examSuite: {
         cases: [{ caseId: 'draft-case-1', expectedActive: true, expectedBlockedTaskIds: [], expectedStageId: 'draft-stage', titleZh: '合成草案验证' }],
@@ -1003,7 +1005,7 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
       activationStatus: 'active',
     })
 
-    // Also verify explicit status: 'draft' pack does NOT auto-activate and requires manual toggle
+    // 未安装的草稿不会进入范围列表，也不能由病例 toggle 绕过管理员启用。
     const draftPrep = await preparePciPaymentDrgFixture()
     cleanups.push(() => rm(draftPrep.directory, { recursive: true, force: true }))
     draftPrep.options.diseasePacks = [draftPack]
@@ -1011,19 +1013,14 @@ describe('Disease Pack Runtime, 3-Layer Overlay, Readiness & Agent Gateway', () 
     cleanups.push(() => draftFixture.runtime.close())
     const draftStay = await draftFixture.admitSyntheticCase(['I25.103'], 'bed-general-1')
     const beforeDraftToggle = await draftFixture.read('inpatient-doctor', `${draftStay.path}/disease-packs`, diseasePackRuntimeBundleSchema)
-    expect(beforeDraftToggle.packs.find(p => p.packId === 'synthetic-draft-pack')).toMatchObject({
-      activationReason: 'pack-draft',
-      activationStatus: 'inactive',
-    })
+    expect(beforeDraftToggle.packs.find(p => p.packId === 'synthetic-draft-pack')).toBeUndefined()
     const enableDraftRes = await draftFixture.request(
       'inpatient-doctor',
       `${draftStay.path}/disease-packs/synthetic-draft-pack/toggle`,
       { expectedVersion: 0, note: '手动启用草案测试专病包', overrideMode: 'enabled' },
     )
-    expect(enableDraftRes.status).toBe(200)
-    const enabledDraft = diseasePackToggleResponseSchema.parse(await enableDraftRes.json()).data
-    expect(enabledDraft.activationStatus).toBe('active')
-    expect(enabledDraft.activationReason).toBe('manual-enabled')
+    expect(enableDraftRes.status).toBe(404)
+    expect(apiErrorSchema.parse(await enableDraftRes.json()).error.code).toBe('DISEASE_PACK_NOT_FOUND')
   })
 
   it('enforces default publicLayer examPassThreshold, registered reviewer publication gate, and outpatient 3-tier prescription readiness gate', async () => {

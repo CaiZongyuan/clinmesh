@@ -1,5 +1,6 @@
 import type { ClinicalFactLedger } from '@clinmesh/contracts/clinical-fact-ledger'
 import type { ConceptVocabulary } from '@clinmesh/contracts/concept-vocabulary'
+import type { EffectiveDiseasePack } from '@clinmesh/contracts/disease-pack'
 import { clinicalReviewerRecordSchema, type ClinicalReviewerRecord } from '@clinmesh/contracts/knowledge-claims'
 import {
   adjudicateConflictRequestSchema,
@@ -141,14 +142,13 @@ export class KnowledgePipelineService {
     this.#workspaces.assertCurrent(context, context.scenarioRunId)
   }
 
-  #resolveVocabulary(packId: string | undefined, override?: ConceptVocabulary): ConceptVocabulary {
+  #resolveVocabulary(effective: EffectiveDiseasePack | undefined, override?: ConceptVocabulary): ConceptVocabulary {
     if (override !== undefined) {
       return validateAndNormalizeVocabularyOverride(override)
     }
-    if (packId === undefined) {
+    if (effective === undefined) {
       return resolveEffectiveConceptVocabulary()
     }
-    const effective = this.#diseasePacks.registry.getEffective(packId)
     return resolveEffectiveConceptVocabulary({
       ...(effective.hospitalOverlay?.conceptVocabulary === undefined
         ? {}
@@ -201,7 +201,8 @@ export class KnowledgePipelineService {
       auditInput.topicId = input.topicId
       auditInput.snapshotVersion = input.snapshotVersion
 
-      const vocabulary = this.#resolveVocabulary(input.packId, input.vocabulary)
+      const vocabulary = this.#resolveVocabulary(input.vocabulary === undefined
+        ? this.#diseasePacks.registryForContext(context).getEffective(input.packId) : undefined, input.vocabulary)
       const controlledDraftStream = input.candidates !== undefined
         ? createDeterministicClaimDraftStream(input.candidates)
         : createPassageBackedDeterministicDraftStream()
@@ -245,7 +246,7 @@ export class KnowledgePipelineService {
       auditInput.v1Version = input.v1Document.version
       auditInput.v2Version = input.v2Document.version
 
-      const effectivePack = this.#diseasePacks.registry.getEffective(input.packId)
+      const effectivePack = this.#diseasePacks.registryForContext(context).getEffective(input.packId)
       let snapshot = input.snapshot
       if (snapshot === undefined) {
         const snapshots = effectivePack.pack.knowledgeSnapshots ?? []
@@ -323,9 +324,14 @@ export class KnowledgePipelineService {
       const input = conceptMappingImpactRequestSchema.parse(rawBody)
       auditInput.packId = input.packId
 
-      const effectivePack = this.#diseasePacks.registry.getEffective(input.packId)
-      const beforeVocabulary = this.#resolveVocabulary(input.packId, input.beforeVocabulary)
-      const afterVocabulary = this.#resolveVocabulary(input.packId, input.afterVocabulary)
+      const registry = input.caseId !== undefined
+        ? this.#diseasePacks.registryForSubject(context, { id: input.caseId, kind: 'outpatient' })
+        : input.admissionId !== undefined
+          ? this.#diseasePacks.registryForSubject(context, { id: input.admissionId, kind: 'inpatient' })
+          : this.#diseasePacks.registryForContext(context)
+      const effectivePack = registry.getEffective(input.packId)
+      const beforeVocabulary = this.#resolveVocabulary(effectivePack, input.beforeVocabulary)
+      const afterVocabulary = this.#resolveVocabulary(effectivePack, input.afterVocabulary)
       const virtualNow = this.#outpatient.virtualTime(context)
       const asOfDate = input.asOfDate ?? shanghaiBusinessDate(virtualNow)
 
@@ -392,7 +398,8 @@ export class KnowledgePipelineService {
         throw new KnowledgePipelineError('GUIDELINE_CORPUS_UNAVAILABLE', '指南全文检索库未初始化', 404)
       }
 
-      const vocabulary = this.#resolveVocabulary(input.packId, input.vocabulary)
+      const vocabulary = this.#resolveVocabulary(input.vocabulary === undefined && input.packId !== undefined
+        ? this.#diseasePacks.registryForContext(context).getEffective(input.packId) : undefined, input.vocabulary)
       const asOfDate = input.asOfDate ?? shanghaiBusinessDate(this.#outpatient.virtualTime(context))
 
       const result = this.#guidelines.search(input.query, {

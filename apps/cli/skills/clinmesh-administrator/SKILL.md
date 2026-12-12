@@ -119,24 +119,33 @@ clinmesh admin disease-packs versions list --pack-id <pack-id>
 
 超时或连接中断时，先以原幂等键恢复原回执，再决定是否重发同一输入；不要换键重复安装。`command receipt get` 对安装操作按工作区跨 Epoch 查询，即使当前 Epoch 已切换，也必须使用原操作者和原管理员岗位；其他命令仍沿用自身的 Epoch 回执边界。`PACK_ARCHIVE_REJECTED` 表示编码、大小或归档布局不合规；`PACK_SIGNATURE_INVALID` 表示校验和或签名无效；`PACK_PUBLISHER_UNTRUSTED` 表示当前发布者/密钥未受信或 live 收到未签名制品；`PACK_INCOMPATIBLE` 列出缺少的平台、包或资料依赖，交部署方核对实际发行版；`PACK_EXAM_FAILED` 表示考卷未通过。上述错误为 422，不登记版本。409 `PACK_VERSION_CONTENT_CONFLICT` 须保留既有包版本并为新内容升包版本；409 `PACK_OPERATOR_VERSION_CONFLICT` 须为改变的实现升算子版本，停用、重启或换工作区都不能解除历史锁。文件或提交故障先核对回执，再以原键和同一制品续跑，禁止手工覆盖内容寻址文件。备份必须包含数据库和 `disease-pack-artifacts/disease-packs/` 的全部历史字节，详见[部署指南](../../../../docs/guides/deployment.md#专病包制品安装与备份)。
 
-## 专病包回归考卷与上线激活门禁
+## 专病包范围启停与考卷
 
-管理员可使用纯机器制品考卷与全部公共陷阱验证候选专病包（零模型调用、零 `Case Truth` 泄漏）；考卷查询不安装或启用。上线激活为独立操作（主观草稿评分 `agent-output-scorer` 不参与上线门禁决策）：
+管理员本人独立启用已安装版本；升级就是在同一范围启用新版本。全院范围为 `{"kind":"hospital"}`，科室范围为 `{"kind":"department","departmentCode":"<目录中的科室代码>"}`。先查版本列表中的 `enablements`，创建带 `expectedRevision: 0`，修改带所读 `revision`。科室记录优先于全院，明确停用也覆盖全院；只有没有科室记录才继承。全院停用保留明确科室启用。停用保留版本、署名与历史读取能力。
+
+```bash
+clinmesh admin disease-packs enable --input @pack-enable.json --idempotency-key <enable-key> --yes
+clinmesh admin disease-packs disable --input @pack-disable.json --idempotency-key <disable-key> --yes
+clinmesh command receipt get --operation-id admin.disease-packs.enable --idempotency-key <enable-key>
+clinmesh command receipt get --operation-id admin.disease-packs.disable --idempotency-key <disable-key>
+```
+
+`pack-enable.json` 为 `{"packId":"<pack-id>","packVersion":"<version>","scope":{"kind":"hospital"},"expectedRevision":0,"note":"启用依据"}`；`pack-disable.json` 为 `{"packId":"<pack-id>","scope":{"kind":"hospital"},"expectedRevision":1,"note":"停用依据"}`。两个操作均为 `risk: 'high-risk-write'`、`identities: ['human']`，只接受管理员人类；智能体不能直接写入。409 `PACK_ENABLEMENT_REV_CONFLICT` 时重新读取当前记录并让管理员核对；409 `PACK_VERSION_NOT_INSTALLED` 时先安装目标版本；404 `PACK_DEPARTMENT_NOT_FOUND` 时核对当前医院目录。原键回执恢复按工作区、原操作者与原岗位跨 Epoch 读取，重复回执不重做。启停不重启，在途计算继续使用已取到的旧版本；当前范围变更不改写病例覆盖、退出或阶段记录。
+
+管理员可使用纯机器制品考卷与全部公共陷阱验证候选专病包（零模型调用、零 `Case Truth` 泄漏）；考卷查询不安装或启用：
 
 ```bash
 clinmesh admin disease-packs trusted-publishers list
 clinmesh admin disease-packs exam-run
 clinmesh admin disease-packs exam-run --pack-id coronary-cad --pack-version <version> --as-of 2026-12-10T08:00:00Z
 clinmesh admin disease-packs exam-run --pack-dir <shipped-pack-dir> --pack-id <pack-id> --pack-version <version>
-clinmesh admin disease-packs activate --pack-id <pack-id> --idempotency-key <key>
-clinmesh command receipt get --operation-id admin.disease-packs.activate --idempotency-key <key>
 ```
 
 `admin.disease-packs.trusted-publishers.list` 沿用管理员查询身份规则，只返回部署方配置的 `publisher`、`keyId`、`algorithm` 与 `publicKeyFingerprint`（Ed25519 SPKI DER 的 SHA-256），同一发布者可有多把轮换密钥。配置原文、公钥原文、文件位置及私钥不在响应中；运行时只提供查询，配置变更由部署方离线完成后重启生效。`PACK_TRUST_CONFIG_INVALID` 表示部署配置重复、冲突、算法或公钥无效，需由部署方核对；不要通过业务命令上传密钥。离线作者构建、签名、验签与考卷步骤见[专病包制作手册](../../../../docs/guides/disease-pack-authoring.md#离线作者构建签名与校验)。
 
 本查询也接受已安装但尚未启用的精确版本，不要求先激活，当前临床生效项保持不变。`admin.disease-packs.exam.run` 按精确 `packVersion` 与 `asOf` 在独立合成考场验证 v2 制品，始终运行全部公共陷阱；报告用 `artifacts` 绑定包版本和 `contentHash`，用 `gateVersion` 标明门禁版本，`checks` 区分 `executed`、`not-run` 与 `not-applicable`。包内 `operatorChecks` 实际经宿主过滤事实并执行 QuickJS，错误输出或超时不能通过；每次冷编译、实例装载与执行共用 50 ms 本线程 CPU 预算，超限原因是 `cpu-budget-exceeded`；独立 1000 ms 墙钟看门狗只在中断回调检查，原因仍为 `wall-clock-timeout`。两者诊断保留在失败病例的 `observed.operatorChecks[].failure`，按 CPU／墙钟测量、中断次数和原始异常核查，不能把调度等待解释为结果不符，也不能用重试替代失败考卷。缺少算子预期返回 `422 PACK_EXAM_FAILED`，缺少必要考场/评分能力返回 `EXAM_HARNESS_UNAVAILABLE` / `EXAM_SCORER_UNAVAILABLE`。报告保留五层归因 `failureSummaryByLayer` 与 `activationGateSummary`；`sourceAudit`、`officialOperatorLocks`、`frozenBaseline` 为 `not-run`，`migrationDiffCount` 与 `activePacksRegressionPassed` 为 `null`，`packAdditionAudit.measurementBasis` 为 `unmeasured`。仓库源码审计、官方锁与十例冻结比较通过 `pnpm disease-pack:check <pack-id>` 实际执行；不要把制品报告解释为仓库回归通过。
 
-`admin.disease-packs.activate` 为 `risk: 'high-risk-write'` 且 `identities: ['human']`（human mode CLI 须显式传 `--yes`；Agent mode CLI 仅限 `sandbox` 下的 `evaluation` 授权直接写入且不传 `--yes`——CLI 在发业务 HTTP 请求前先按固定顺序本地预检 `worldMode`、授权清单与 `purpose`，不符时直接以退出码 `3` 拒绝并不发业务请求，与服务端网关口径一致：世界不开放返回 `OPERATION_WORLD_NOT_ALLOWED`，清单外返回 `OPERATION_NOT_ALLOWED`，`assist` 授权签发或清单内写操作返回 `OPERATION_IDENTITY_NOT_ALLOWED`，`evaluation` 令牌在 `live` 失效返回 `401 AGENT_TOKEN_INVALID`；内置临床助手会自动 Park 挂起等待操作员确认，且可选代码执行默认关闭、开启后仅允许编排只读查询（`mode: 'query'`），草稿、预检与写入操作均只允许模型直接调用），仅在目标专病包通过机器回归阈值、7 类公共陷阱全部通过且既有已激活专病包零回归时放行激活；任意一项未达标时返回 `409 DSAP_EXAM_GATE_FAILED` 并附五层失败归因详情。随版本发布的新专病包为 `draft`，考卷通过后经本命令启用；`packDir` 只接受随版本发布的包目录，其他路径返回 `400 PACK_DIR_NOT_ALLOWED`。若目标包违反 v2 制品安全与目录布局规则（如符号链接、路径穿越、未列入 `checksums.json` 的散落文件、越界脚本、包内医院叠覆或超限体积），考卷与启用均返回 `422 PACK_ARCHIVE_REJECTED`；若 `checksums.json` 或声明算子文件缺失、SHA-256 校验和不符或签名格式无效，则返回 `422 PACK_SIGNATURE_INVALID`。恢复方式：先核查包目录是否符合 v2 布局并移除清单外/越界文件，再用 `pnpm disease-pack:check <pack-id>` 重新校验并同步 `checksums.json` 后重跑考卷与启用。
+升级时先备份主库与全部历史制品，启动会核验各 Epoch 原激活对应的制品、批准指纹与署名，只有当前 Epoch 的明确批准形成全院当前项。`PACK_LEGACY_CONVERSION_FAILED` 或 `PACK_LEGACY_CONVERSION_CONFLICT` 时保留原来源与诊断，停止启动，由部署方补回原件或核对冲突后重试。成功转换后旧激活操作及恢复入口退役，按 `enable` / `disable` 办理。新建或升级均不因目录里存在 draft/retired 文件而自动启用。
 
 ## 部署策略治理（8 项外发与凭据边界）
 

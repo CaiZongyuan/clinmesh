@@ -144,16 +144,15 @@ function createOutpatientSubjectResolver(
   return {
     resolveOutpatientSubject(scope, caseId) {
       if (cases === undefined) return undefined
-      const row = cases.findCaseById(scope, caseId)
+      const row = cases.findSubjectBinding(scope, caseId)
       if (row === undefined) return undefined
-      const arrivedAt = cases.findCaseArrivedAt(scope, caseId)
-      const revisitSourceCaseId = cases.findOutpatientCaseSourceId(scope, caseId)
       return {
         caseId: row.case_id,
+        departmentId: row.department_id,
         encounterId: row.encounter_id,
         patientId: row.patient_id,
-        ...(arrivedAt === undefined ? {} : { arrivedAt }),
-        ...(revisitSourceCaseId === undefined ? {} : { revisitSourceCaseId }),
+        arrivedAt: row.arrived_at,
+        ...(row.source_case_id === null ? {} : { revisitSourceCaseId: row.source_case_id }),
       }
     },
     listPatientOutpatientEncounters(scope, patientId) {

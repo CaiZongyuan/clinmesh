@@ -9,6 +9,7 @@ import {
   diseasePackCatalogListSchema,
   diseasePackRuntimeBundleSchema,
   diseasePackToggleResponseSchema,
+  type DiseasePackExamCase,
   type DiseasePackOperatorDeclaration,
 } from '@clinmesh/contracts/disease-pack'
 import { calculateCkdEpi2021Egfr } from '@clinmesh/core/clinical-scores'
@@ -32,6 +33,7 @@ import {
   selectScorableFactsForOperator,
 } from '../src/modules/clinical-evidence/index.ts'
 import { createClinMeshRuntime } from '../src/runtime.ts'
+import { installAndEnableFixturePack } from './fixtures/disease-pack-install.ts'
 import { practitionerRoleHeader, rememberCookiePractitionerRole } from './fixtures/request-role.ts'
 
 const tempDirs: string[] = []
@@ -64,6 +66,8 @@ interface FixtureOperatorSpec {
 async function createFixtureV2PackDir(options: {
   readonly id: string
   readonly operators: readonly FixtureOperatorSpec[]
+  readonly operatorChecks?: DiseasePackExamCase['operatorChecks']
+  readonly platformVersionRange?: string
   readonly version: string
 }): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), `clinmesh-w5-2a1-pack-${options.id}-`))
@@ -87,6 +91,7 @@ async function createFixtureV2PackDir(options: {
             caseId: `${options.id}-pos-1`,
             expectedActive: true,
             facts: [{ category: 'diagnosis', code: 'I25.1', display: '冠心病' }],
+            ...(options.operatorChecks === undefined ? {} : { operatorChecks: options.operatorChecks }),
             titleZh: '正例',
           },
         ],
@@ -154,7 +159,7 @@ async function createFixtureV2PackDir(options: {
     id: options.id,
     operators: operatorDeclarations,
     packType: 'recognition',
-    platformVersionRange: '>=0.1.0 <2.0.0',
+    platformVersionRange: options.platformVersionRange ?? '>=0.1.0 <2.0.0',
     publisher: 'clinmesh-test',
     referenceDataDependencies: [],
     signingKeyId: null,
@@ -889,13 +894,19 @@ describe('disease-pack operator host runtime integration (W5-2a1)', () => {
   it('immediately degrades a pack version on deterministic operator failure, exposes degradation read-only in runtime & catalog queries without persisting or altering contentHash, and isolates healthy sibling operators', async () => {
     const packDir = await createFixtureV2PackDir({
       id: 'fixture-fault-pack',
+      platformVersionRange: '>=0.0.0 <2.0.0',
+      operatorChecks: [
+        { operatorId: 'bad-loop-op', operatorVersion: 1, expected: { kind: 'quantity', unit: 'mmol/L', value: 1 } },
+        { operatorId: 'healthy-sibling-op', operatorVersion: 1, expected: { kind: 'quantity', unit: 'mmol/L', value: 2.2 } },
+      ],
       operators: [
         {
           id: 'bad-loop-op',
           inputCategories: ['laboratory'],
           maxInputFacts: 10,
           outputKind: 'quantity',
-          source: `function evaluate() { while (true) {} }`,
+          params: [{ key: 'mode', valueType: 'string', role: 'localization', defaultValue: 'normal' }],
+          source: `function evaluate(json) { if (JSON.parse(json).params.mode === 'spin') while (true) {}; return JSON.stringify({ kind: 'quantity', unit: 'mmol/L', value: 1 }); }`,
           version: 1,
         },
         {
@@ -1037,11 +1048,15 @@ describe('disease-pack operator host runtime integration (W5-2a1)', () => {
     expect(queueRes.status).toBe(200)
     const caseId = doctorQueueSchema.parse(await queueRes.json()).items.find(row => row.encounterId === registered.encounterId)!.caseId
 
+    const installed = await installAndEnableFixturePack(runtime, await signInAs('admin@demo.clinmesh.local'), packDir)
+    expect(installed.installed.version.examResult.passed).toBe(true)
+
     // Trigger deterministic failure on bad-loop-op
     const failed = await runtime.clinicalEvidence.executePackOperator({
       asOf: '2026-12-09T10:00:00+08:00',
       context: actor,
       operatorId: 'bad-loop-op',
+      params: { mode: 'spin' },
       packId: 'fixture-fault-pack',
       packVersion: '1.0.0',
       patientId,

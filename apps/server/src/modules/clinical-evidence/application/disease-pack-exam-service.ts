@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, realpathSync } from 'node:fs'
+import { realpathSync } from 'node:fs'
 import { resolve, sep } from 'node:path'
 import { clinicalPromptCardSchema } from '@clinmesh/contracts/clinical-prompt-cards'
 import type { ClinicalFactLedger } from '@clinmesh/contracts/clinical-fact-ledger'
@@ -14,12 +14,8 @@ import type {
 } from '@clinmesh/contracts/disease-pack'
 import {
   EXAM_PUBLIC_TRAP_KINDS,
-  adminDiseasePackActivateInputSchema,
   adminDiseasePackExamRunInputSchema,
-  diseasePackActivationGateResponseSchema,
   dsapExamRunResponseSchema,
-  type AdminDiseasePackActivateInput,
-  type DiseasePackActivationGateResponse,
   type DsapExamRunResponse,
   type ExamCaseResult,
   type ExamCategory,
@@ -44,7 +40,6 @@ import {
 } from '@clinmesh/core/disease-pack'
 import {
   buildDsapStandardizedReport,
-  evaluateActivationGate,
   evaluatePackExamCase,
   evaluatePublicTrapCase,
   summarizeExamCaseResults,
@@ -53,19 +48,13 @@ import { evaluateOrderIndicationRules, type OrderIndicationOrderKind } from '@cl
 import { evaluateKnowledgeSnapshotForPatient } from '@clinmesh/core/knowledge-claims'
 import {
   canonicalJsonHash,
-  WorkspaceRepository,
   type ActorContext,
   type ClinMeshDatabase,
   type CommandExecutor,
   type FhirRepository,
 } from '../../../kernel/index.ts'
 import type { ReferenceDataService } from '../../hospital-catalog/index.ts'
-import { DiseasePackExamGateError } from '../domain/errors.ts'
 import { assembleDiseasePackArtifact, type LoadedDiseasePackArtifact } from '../infra/disease-pack-artifact-reader.ts'
-import {
-  ClinicalEvidenceRepository,
-  type PersistedPackActivationRow,
-} from '../infra/clinical-evidence-repository.ts'
 import type {
   DiseasePackExamScorerPort,
   DiseasePackGoldenBaselineProvider,
@@ -76,14 +65,11 @@ import type { ClinicalFactLedgerService } from './clinical-fact-ledger-service.t
 import {
   DiseasePackRegistry,
   DiseasePackRuntimeError,
-  computeLegacyV1DiseasePackFingerprint,
   resolveServerPackageAsset,
   type DiseasePackOperatorExecutionFailure,
   type DiseasePackRuntimeService,
 } from './disease-pack-runtime-service.ts'
 import type { LocalSourceIngestionService } from './local-source-ingestion-service.ts'
-
-export { DiseasePackExamGateError }
 
 interface MaterializedExamCase {
   readonly examCase: DiseasePackExamCase
@@ -182,10 +168,6 @@ export interface EphemeralExamHarness {
 
 export type EphemeralExamHarnessFactory = (options: EphemeralExamHarnessOptions) => EphemeralExamHarness
 
-export interface DiseasePackExamReadPort {
-  listActivePersistedPackActivations(): ReadonlyArray<PersistedPackActivationRow>
-}
-
 export interface DiseasePackExamServiceOptions {
   baselineProvider?: DiseasePackGoldenBaselineProvider
   commands: CommandExecutor
@@ -196,7 +178,6 @@ export interface DiseasePackExamServiceOptions {
   now?: () => Date
   /** Only pack directories under this root may be named by exam run or activation; defaults to the shipped `disease-packs`. */
   packDirRoot?: string
-  readPort?: DiseasePackExamReadPort
   referenceData?: ReferenceDataService
   tokenSecret: string
 }
@@ -217,20 +198,6 @@ function pickCandidatePackView(effectivePack: EffectiveDiseasePack): EffectiveDi
     ...(effectivePack.hospitalOverlay === undefined ? {} : { hospitalOverlay: effectivePack.hospitalOverlay }),
     trustLevel: effectivePack.trustLevel,
   })
-}
-
-function matchesApprovedSourceFingerprint(
-  effective: EffectiveDiseasePack,
-  row: Pick<PersistedPackActivationRow, 'pack_version' | 'source_fingerprint'>,
-): boolean {
-  if (effective.contentHash === row.source_fingerprint) {
-    return true
-  }
-  if (effective.pack.manifest.version !== row.pack_version) {
-    return false
-  }
-  const legacyV1Hash = computeLegacyV1DiseasePackFingerprint(effective.pack)
-  return legacyV1Hash !== null && legacyV1Hash === row.source_fingerprint
 }
 
 function materializeCueIntoFhir(
@@ -387,28 +354,22 @@ export class DiseasePackExamService {
   readonly #commands: CommandExecutor
   readonly #createExamHarness: EphemeralExamHarnessFactory | undefined
   readonly #diseasePacks: Pick<DiseasePackRuntimeService, 'registry'>
-  readonly #evidence: ClinicalEvidenceRepository | undefined
   #examScorer: DiseasePackExamScorerPort | undefined
   readonly #now: () => Date
   readonly #packDirRoot: string
-  readonly #readPort: DiseasePackExamReadPort | undefined
   readonly #referenceData: ReferenceDataService | undefined
   readonly #tokenSecret: string
-  readonly #workspaces: WorkspaceRepository | undefined
 
   constructor(options: DiseasePackExamServiceOptions) {
     this.#baselineProvider = options.baselineProvider
     this.#commands = options.commands
     this.#createExamHarness = options.createExamHarness
     this.#diseasePacks = options.diseasePacks
-    this.#evidence = options.database === undefined ? undefined : new ClinicalEvidenceRepository(options.database)
     this.#examScorer = options.examScorer
     this.#now = options.now ?? (() => new Date())
     this.#packDirRoot = options.packDirRoot ?? resolveServerPackageAsset('disease-packs')
-    this.#readPort = options.readPort
     this.#referenceData = options.referenceData
     this.#tokenSecret = options.tokenSecret
-    this.#workspaces = options.database === undefined ? undefined : new WorkspaceRepository(options.database)
   }
 
   attachExamScorer(scorer: DiseasePackExamScorerPort | undefined): void {
@@ -450,92 +411,6 @@ export class DiseasePackExamService {
     })
   }
 
-  #fallbackActivePersistedPackActivations(): PersistedPackActivationRow[] {
-    if (this.#evidence === undefined || this.#workspaces === undefined) return []
-    const rows: PersistedPackActivationRow[] = []
-    const seenScopes = new Set<string>()
-    for (const workspace of this.#workspaces.listActiveWorkspaces()) {
-      const status = this.#workspaces.getScenarioRunStatus(
-        workspace.workspaceId,
-        workspace.epoch,
-        workspace.scenarioRunId,
-      )
-      if (status !== 'active') continue
-      const scopeKey = `${workspace.workspaceId}\0${workspace.epoch}`
-      if (seenScopes.has(scopeKey)) continue
-      seenScopes.add(scopeKey)
-      rows.push(...this.#evidence.listDiseasePackRegistryActivationsByScope(workspace))
-    }
-    rows.sort((a, b) => a.pack_id.localeCompare(b.pack_id))
-    return rows
-  }
-
-  /**
-   * Restores previously approved gated draft-pack activations from SQLite on server startup
-   * only when the on-disk pack still matches the exact approved source fingerprint.
-   */
-  restorePersistedActivations(scope?: { workspaceId: string; epoch: string }): { restoredPackIds: string[]; skippedPackIds: string[] } {
-    if (this.#evidence === undefined) {
-      return { restoredPackIds: [], skippedPackIds: [] }
-    }
-    if (!this.#evidence.hasDiseasePackRegistryActivationTable()) {
-      return { restoredPackIds: [], skippedPackIds: [] }
-    }
-    const rows: readonly PersistedPackActivationRow[] = scope !== undefined
-      ? this.#evidence.listDiseasePackRegistryActivationsByScope(scope)
-      : this.#readPort !== undefined
-        ? this.#readPort.listActivePersistedPackActivations()
-        : this.#fallbackActivePersistedPackActivations()
-    const restoredPackIds: string[] = []
-    const skippedPackIds: string[] = []
-    for (const row of rows) {
-      if (this.#diseasePacks.registry.hasPack(row.pack_id, row.pack_version)) {
-        const approved = this.#diseasePacks.registry.getEffective(row.pack_id, row.pack_version)
-        if (!matchesApprovedSourceFingerprint(approved, row) || resolveEffectivePackStatus(approved) === 'retired') {
-          skippedPackIds.push(row.pack_id)
-          continue
-        }
-        const current = this.#diseasePacks.registry.hasPack(row.pack_id) ? this.#diseasePacks.registry.getEffective(row.pack_id) : undefined
-        if (current === undefined || current.contentHash !== approved.contentHash || resolveEffectivePackStatus(current) !== 'active') {
-          this.#diseasePacks.registry.activatePack(row.pack_id, { packVersion: row.pack_version })
-          restoredPackIds.push(row.pack_id)
-        }
-        continue
-      }
-      if (this.#diseasePacks.registry.hasPack(row.pack_id)) {
-        const current = this.#diseasePacks.registry.getEffective(row.pack_id)
-        const currentStatus = resolveEffectivePackStatus(current)
-        if (currentStatus === 'active') continue
-        if (currentStatus === 'draft' && matchesApprovedSourceFingerprint(current, row)) {
-          this.#diseasePacks.registry.activatePack(row.pack_id)
-          restoredPackIds.push(row.pack_id)
-        } else {
-          skippedPackIds.push(row.pack_id)
-        }
-        continue
-      }
-      if (row.pack_dir !== null && existsSync(row.pack_dir)) {
-        try {
-          const probe = this.#diseasePacks.registry.cloneForEvaluation()
-          const loaded = probe.loadDirectory(row.pack_dir)
-          if (
-            loaded.pack.manifest.id === row.pack_id
-            && resolveEffectivePackStatus(loaded) === 'draft'
-            && matchesApprovedSourceFingerprint(loaded, row)
-          ) {
-            this.#diseasePacks.registry.activatePack(row.pack_id, { packDir: row.pack_dir })
-            restoredPackIds.push(row.pack_id)
-            continue
-          }
-        } catch {
-          // On-disk pack was tampered, invalid, or unverified; fail closed and keep inactive.
-        }
-      }
-      skippedPackIds.push(row.pack_id)
-    }
-    return { restoredPackIds, skippedPackIds }
-  }
-
   /**
    * Startup gate: verify every pre-marked `status === 'active'` pack against its exam suite
    * and the 7 public traps (cached per packId + canonical content hash so repeated bootups stay fast).
@@ -544,7 +419,8 @@ export class DiseasePackExamService {
   verifyStartupActivePacks(): { demotedPackIds: string[]; verifiedPackIds: string[] } {
     const activeEntries = this.#diseasePacks.registry
       .listEffective()
-      .filter(entry => resolveEffectivePackStatus(entry) === 'active')
+      .filter(entry => resolveEffectivePackStatus(entry) === 'active'
+        || this.#diseasePacks.registry.startupDemotionReasons(entry.pack.manifest.id, entry.pack.manifest.version) !== undefined)
     if (activeEntries.length === 0) {
       return { demotedPackIds: [], verifiedPackIds: [] }
     }
@@ -558,9 +434,10 @@ export class DiseasePackExamService {
       const cached = startupPackExamCache.get(cacheKey)
       if (cached !== undefined) {
         if (cached.passed) {
+          this.#diseasePacks.registry.markStartupPackVerified(effective.pack.manifest.id, effective.pack.manifest.version)
           verifiedPackIds.push(effective.pack.manifest.id)
         } else {
-          this.#diseasePacks.registry.demotePackToDraft(effective.pack.manifest.id, cached.reasonsZh)
+          this.#diseasePacks.registry.demotePackToDraft(effective.pack.manifest.id, cached.reasonsZh, effective.pack.manifest.version)
           demotedPackIds.push(effective.pack.manifest.id)
         }
       } else {
@@ -594,7 +471,9 @@ export class DiseasePackExamService {
         }))
         const allActiveInRegistry = registry
           .listEffective()
-          .filter(entry => resolveEffectivePackStatus(entry) === 'active')
+          .filter(entry => resolveEffectivePackStatus(entry) === 'active'
+            || registry.startupDemotionReasons(entry.pack.manifest.id, entry.pack.manifest.version) !== undefined)
+          .map(pickCandidatePackView)
         publicTrapRun = this.#runPublicTraps(harness, allActiveInRegistry, nowIso)
       } finally {
         harness.close()
@@ -614,9 +493,10 @@ export class DiseasePackExamService {
         const passed = run.passed && publicTrapRun.passed
         startupPackExamCache.set(cacheKey, { passed, reasonsZh })
         if (passed) {
+          this.#diseasePacks.registry.markStartupPackVerified(packId, effective.pack.manifest.version)
           verifiedPackIds.push(packId)
         } else {
-          this.#diseasePacks.registry.demotePackToDraft(packId, reasonsZh)
+          this.#diseasePacks.registry.demotePackToDraft(packId, reasonsZh, effective.pack.manifest.version)
           demotedPackIds.push(packId)
         }
       }
@@ -737,148 +617,6 @@ export class DiseasePackExamService {
     } finally {
       harness.close()
     }
-  }
-
-  activatePackWithGate(
-    context: ActorContext,
-    rawInput: unknown,
-    idempotencyKey: string,
-  ): DiseasePackActivationGateResponse {
-    const parsedInput: AdminDiseasePackActivateInput = adminDiseasePackActivateInputSchema.parse(rawInput)
-    const input = { ...parsedInput, packDir: this.#allowedPackDir(parsedInput.packDir) }
-    if (context.roleCode !== 'administrator') {
-      throw new DiseasePackRuntimeError('ROLE_NOT_ALLOWED', '仅管理员可执行专病包上线激活门禁', 403)
-    }
-
-    const replayed = this.#commands.replayIfExists({
-      context,
-      dataSchema: diseasePackActivationGateResponseSchema,
-      expectedVersions: {},
-      idempotencyKey,
-      input,
-      operation: 'admin.disease-packs.activate',
-    })
-    if (replayed !== null) {
-      return replayed.data
-    }
-
-    const registry = this.#evaluationRegistry({
-      packDir: input.packDir,
-      packId: input.packId,
-    })
-
-    const allPacks = registry.listEffective()
-    const targetEffective = registry.getEffective(input.packId)
-    const nowIso = this.#now().toISOString()
-
-    const harness = this.#openExamHarness(nowIso)
-
-    let targetRun: PackExamRunResult
-    let existingActiveRuns: PackExamRunResult[]
-    let publicTrapRun: PublicTrapSuiteResult
-    try {
-      targetRun = this.#evaluateSinglePackExamSuite(harness, registry, targetEffective, {
-        injectFault: 'none',
-        nowIso,
-      }).run
-
-      existingActiveRuns = allPacks
-        .filter(item => item.pack.manifest.id !== input.packId && resolveEffectivePackStatus(item) === 'active')
-        .map(item => this.#evaluateSinglePackExamSuite(harness, registry, item, { injectFault: 'none', nowIso }).run)
-
-      publicTrapRun = this.#runPublicTraps(harness, allPacks, nowIso)
-    } finally {
-      harness.close()
-    }
-    const targetRunWithTraps: PackExamRunResult = {
-      ...targetRun,
-      publicTrapsPassed: publicTrapRun.passed,
-    }
-
-    const gate = evaluateActivationGate({
-      existingActivePackRuns: existingActiveRuns,
-      publicTrapRun,
-      targetPackRun: targetRunWithTraps,
-    })
-
-    if (!gate.approved) {
-      const failedCases = [
-        ...targetRunWithTraps.caseResults.filter(c => !c.passed),
-        ...publicTrapRun.caseResults.filter(c => !c.passed),
-        ...existingActiveRuns.flatMap(r => r.caseResults.filter(c => !c.passed)),
-      ]
-      this.#commands.auditRead(context, 'admin.disease-packs.activate', {
-        blocked: true,
-        packId: input.packId,
-        reasonsZh: gate.reasonsZh,
-      }, 'failed')
-      throw new DiseasePackExamGateError(
-        `专病包 ${input.packId} 未通过上线激活门禁：${gate.reasonsZh.join('；')}`,
-        {
-          blocksActivation: true,
-          failedCases,
-          layerFailures: gate.failedLayerCounts,
-          packId: input.packId,
-          reasonsZh: gate.reasonsZh,
-          regressionChecks: gate.regressionChecks,
-        },
-      )
-    }
-
-    const commandResult = this.#commands.execute({
-      authorize: () => {
-        if (context.roleCode !== 'administrator') {
-          throw new DiseasePackRuntimeError('ROLE_NOT_ALLOWED', '仅管理员可执行专病包激活', 403)
-        }
-      },
-      context,
-      dataSchema: diseasePackActivationGateResponseSchema,
-      expectedVersions: {},
-      idempotencyKey,
-      input,
-      operation: 'admin.disease-packs.activate',
-    }, () => {
-      const sourceFingerprint = targetEffective.contentHash
-      if (this.#evidence !== undefined) {
-        this.#evidence.upsertDiseasePackRegistryActivation(context, {
-          activatedAt: nowIso,
-          activatedByActorId: context.actorId,
-          note: input.note ?? null,
-          packDir: input.packDir ?? null,
-          packId: targetEffective.pack.manifest.id,
-          packVersion: targetEffective.pack.manifest.version,
-          sourceFingerprint,
-        })
-      }
-      const { effective, previousStatus } = this.#diseasePacks.registry.activatePack(
-        input.packId,
-        input.packDir === undefined ? undefined : { packDir: input.packDir },
-      )
-      const payload = diseasePackActivationGateResponseSchema.parse({
-        activated: true,
-        blocksActivation: false,
-        gateDecision: 'approved',
-        llmInvocationCount: 0,
-        packId: effective.pack.manifest.id,
-        packRun: targetRunWithTraps,
-        previousStatus,
-        publicTrapRun,
-        regressionChecks: gate.regressionChecks,
-        status: resolveEffectivePackStatus(effective),
-      })
-      return {
-        data: payload,
-        effects: [
-          {
-            kind: 'updated',
-            reference: `DiseasePack/${effective.pack.manifest.id}`,
-            versionId: '1',
-          },
-        ],
-      }
-    })
-
-    return commandResult.data
   }
 
   #allowedPackDir(packDir: string | undefined): string | undefined {

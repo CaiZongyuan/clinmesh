@@ -45,6 +45,7 @@ import {
   type PciPaymentDrgFixture,
 } from './fixtures/pci-payment-drg.ts'
 import { insertSyntheticEcgReport } from './fixtures/synthetic-ecg-report.ts'
+import { installAndEnableFixturePack } from './fixtures/disease-pack-install.ts'
 
 const SYNTHETIC_PACK_DIR = resolve(import.meta.dirname, 'fixtures/disease-packs/synthetic-test-syndrome-pack')
 
@@ -71,6 +72,7 @@ describe('Coronary Migration: Data Pack, Hospital Separation, Bedside Questionna
     }
     const fixture = await createPciPaymentDrgFixture(prepared)
     cleanups.push(() => fixture.runtime.close())
+    if (options.withSyntheticPack) await installAndEnableFixturePack(fixture.runtime, await fixture.login('admin'), SYNTHETIC_PACK_DIR)
     return { fixture, prepared }
   }
 

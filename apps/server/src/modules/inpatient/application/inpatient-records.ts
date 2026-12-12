@@ -364,6 +364,7 @@ export class InpatientRecordsService {
         asOfDate,
         sourceCode: coding.code,
         sourceSystem: coding.system,
+        subject: { kind: 'inpatient', id: snapshot.stay.admissionId },
       }) ?? false
       if (matchedApprovedExactMapping) {
         continue
