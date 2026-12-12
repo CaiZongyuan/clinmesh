@@ -16,7 +16,7 @@ const association = z.object({ id: z.string(), patient: z.string(), encounter: z
 const linkSchema = z.object({
   request: z.string(), status: z.enum(['waiting', 'cancelled', 'reported']),
   reportId: z.string().nullable(), reportVersion: z.number().int().positive().nullable(), reportStatus: z.string().nullable(),
-  events: z.string(),
+  receiptId: z.string().min(1).nullable(), events: z.string(),
 })
 const received = z.object({ kind: z.literal('received'), serviceRequestIds: z.array(z.string()).nonempty() }).strict()
 
@@ -37,18 +37,18 @@ export function reportTracking(database: ClinMeshDatabase, fhir: FhirRepository,
   }
   function links(actor: ActorContext, id: string) {
     const rows = z.array(linkSchema).parse(db.prepare(`SELECT service_request_id AS request,status,
-      report_id AS reportId,report_version AS reportVersion,report_status AS reportStatus,events_json AS events
+      report_id AS reportId,report_version AS reportVersion,report_status AS reportStatus,receipt_id AS receiptId,events_json AS events
       FROM diagnostic_closure_report_link WHERE workspace_id=? AND epoch=? AND closure_id=?
       ORDER BY service_request_id,report_id,report_version`).all(actor.workspaceId, actor.epoch, id))
     const reports = rows.flatMap(row => {
       if (row.status !== 'reported') return []
       const [event, ...history] = events.parse(JSON.parse(row.events))
       return [{ reportId: row.reportId!, reportVersion: row.reportVersion!, reportStatus: row.reportStatus!,
-        serviceRequestIds: event.serviceRequestIds, disposition: history.at(-1) }]
+        external: row.receiptId !== null, serviceRequestIds: event.serviceRequestIds, disposition: history.at(-1) }]
     })
     const fulfilled = new Set(reports.flatMap(r => terminal.has(r.reportStatus) ? r.serviceRequestIds : []))
     return {
-      allCancelled: !reports.length && rows.some(r => r.status === 'cancelled') && !rows.some(r => r.status === 'waiting'),
+      allCancelled: !reports.some(r => r.external) && rows.some(r => r.status === 'cancelled') && !rows.some(r => r.status === 'waiting'),
       pendingRequestIds: rows.filter(r => r.status === 'waiting' && !fulfilled.has(r.request)).map(r => r.request),
       cancelledRequestIds: rows.filter(r => r.status === 'cancelled').map(r => r.request),
       reports,

@@ -72,21 +72,24 @@ export const longitudinalCareModule: ModuleDefinition = {
     function reviewState(actor: ActorContext, closureId: string) {
       const links = tracking.links(actor, closureId)
       const superseded = new Set<string>()
+      const latestExternal = new Map<string, number>()
       for (const report of links.reports) {
+        if (report.external) {
+          latestExternal.set(report.reportId, Math.max(latestExternal.get(report.reportId) ?? 0, report.reportVersion))
+          continue
+        }
         if (report.reportStatus !== 'corrected') continue
         const previous = diagnostics?.supersededReportId(actor, report.reportId)
         if (previous) superseded.add(previous)
       }
-      const current = new Map<string, number>()
-      for (const report of links.reports) {
-        current.set(report.reportId, Math.max(current.get(report.reportId) ?? 0, report.reportVersion))
-      }
-      const isOld = (id: string, version: number) => superseded.has(id) || current.get(id) !== version
-      const reports = links.reports.map(report => ({
-        ...report,
-        superseded: isOld(report.reportId, report.reportVersion),
-        pendingReview: !isOld(report.reportId, report.reportVersion) && !diagnostics?.isReportAcknowledged(actor, report.reportId, report.reportVersion),
-      }))
+      const reports = links.reports.map(({ external, ...report }) => {
+        const { reportId, reportVersion } = report
+        const isOld = external ? latestExternal.get(reportId) !== reportVersion : superseded.has(reportId)
+        return {
+          ...report, superseded: isOld,
+          pendingReview: !isOld && (external || !diagnostics?.isReportAcknowledged(actor, reportId, reportVersion)),
+        }
+      })
       return { ...links, reports }
     }
 
