@@ -8,7 +8,8 @@ import { buildVoiceSttWebSocketUrl } from './voice-api.ts'
 import { readVoiceSettings } from './voice-settings-storage.ts'
 import { getPagePractitionerRole } from '../../shell/page-practitioner-role.ts'
 
-let microphone: symbol | null = null
+type MicrophoneLease = { owner: symbol; yieldInput?: () => void }
+let microphone: MicrophoneLease | null = null
 let openingMicrophone = false
 
 export const HOLD_MIN_DURATION_MS = 600
@@ -122,7 +123,7 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
     restartMic.current = null
     flushBrowser.current?.()
     flushBrowser.current = null
-    if (microphone === owner.current) microphone = null
+    if (microphone?.owner === owner.current) microphone = null
     opening.current?.abort()
     opening.current = null
     generation.current += 1
@@ -298,6 +299,16 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
         openingMicrophone = false
         if (token !== generation.current || stopping.current || latest.current.policyDisabled) { handle.stop(); return }
         pcmRef.current = handle
+        if (!ambient && mode === 'continuous' && microphone?.owner === owner.current) {
+          // Only the microphone moves. Already-sent speech still belongs to the original socket.
+          microphone.yieldInput = () => {
+            controller.abort()
+            handle.stop()
+            pcmRef.current = null
+            setLevel(0)
+            setStatus('committing')
+          }
+        }
         if (ambient) restartMic.current = revision => {
           if (ws.readyState !== WebSocket.OPEN || !pcmRef.current || token !== generation.current) return
           controller.abort()
@@ -341,9 +352,9 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
         else if (mode === 'hold') { teardown(); setNotice(zh ? '未识别到有效语音内容。' : 'No speech detected.') }
       }
       if (message.type === 'error') {
-        if (!ambient && !stopping.current && message.code === 'VOICE_PROVIDER_UNCONFIGURED' && browserAllowed() && !pending.current.length) {
+        if (!ambient && microphone?.owner === owner.current && !stopping.current && message.code === 'VOICE_PROVIDER_UNCONFIGURED' && browserAllowed() && !pending.current.length) {
           teardown()
-          microphone = owner.current
+          microphone = { owner: owner.current }
           startBrowser(mode)
           return
         }
@@ -362,7 +373,7 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
   }, [finishLocally, startBrowser, submit, teardown, updatePending, zh])
 
   const start = useCallback(async (mode: VoiceCaptureMode, binding?: AmbientBinding) => {
-    if (openingMicrophone || (microphone !== null && microphone !== owner.current)) return
+    if (openingMicrophone) return
     if (latest.current.disabled) return
     if (latest.current.policyDisabled) {
       teardown()
@@ -371,8 +382,12 @@ export function useVoiceCapture(options: UseVoiceCaptureOptions): UseVoiceCaptur
       return
     }
     if (latest.current.sttProvider === 'unavailable') return
+    if (microphone && microphone.owner !== owner.current) {
+      if (mode !== 'continuous' || binding || !microphone.yieldInput) return
+      microphone.yieldInput()
+    }
     teardown()
-    microphone = owner.current
+    microphone = { owner: owner.current }
     startedAt.current = Date.now()
     setError(null); setNeedsVoiceConfig(false); setNotice(null); setSegments([])
     if (binding) startServer(mode, { ...binding, browser: latest.current.sttProvider === 'web-speech' })

@@ -60,6 +60,20 @@ async function openCapture(mode: 'hold' | 'continuous' = 'continuous') {
 }
 
 describe('provider-neutral browser capture', () => {
+  it('hands the microphone to another continuous input without losing pending server results', async () => {
+    const first = await openCapture()
+    const second = renderHook(() => useVoiceCapture({ sttProvider:'server', locale:'zh-CN', onFinal:vi.fn() }))
+    await act(async () => second.result.current.startContinuous())
+    expect(stopTrack).toHaveBeenCalledOnce()
+    expect(ControlledSocket.latest).not.toBe(first.socket)
+    await act(async () => ControlledSocket.latest.onopen?.())
+    expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledTimes(2)
+    act(() => first.socket.emit({type:'final',text:known.text,segments:[known]}))
+    expect(first.onFinal).toHaveBeenCalledExactlyOnceWith(known.text,[known])
+    act(() => first.result.current.cancel())
+    expect(second.result.current.isListening).toBe(true)
+    expect(stopTrack).toHaveBeenCalledOnce()
+  })
   it('restarts capture after confirmation before marking an exam boundary', async () => {
     const hook = renderHook(() => useVoiceCapture({ sttProvider:'server', locale:'zh-CN', onFinal:vi.fn() }))
     await act(async () => hook.result.current.startContinuous({caseId:'c',sessionId:'s',revision:1}))
