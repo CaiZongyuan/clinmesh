@@ -162,6 +162,8 @@ FHIR 端点错误返回 `OperationOutcome`，HIS 端点返回带稳定错误码�
 
 ### Idempotency
 
+患者长期入组使用医生本人高危确认及按责任范围的查询，线协议归 `@clinmesh/contracts/patient-pack-binding`。确认采用工作区级原键恢复，以便 Epoch 关闭后使用原操作者及原医生岗位恢复首次回执；新请求仍须通过当前责任、患者归属、范围启用和修订检查。状态、错误与计划影响合同见[患者长期入组与主体绑定](clinical-decision-support.md#患者长期入组与主体绑定)。
+
 无就诊事实采信操作 `evidence.patient.clinical-fact-verification.record` 使用 `POST /api/his/v1/patients/:patientId/clinical-fact-verifications`、医生本人高危写策略与必需的来源期望版本。主体归属错误返回 `422 CLINICAL_FACT_SUBJECT_MISMATCH`，版本漂移返回 `409 CLINICAL_FACT_VERSION_CONFLICT`；登记端口不暴露 HTTP。原位草稿的独立事实引用和同事务采信见[临床证据合同](clinical-decision-support.md#患者自报事实与草稿采纳)。
 
 CommandExecutor 以 `(workspace_id, epoch, actor_id, operation, idempotency_key)` 唯一识别业务请求，在同一个 `BEGIN IMMEDIATE` 事务内插入 `executing` 回执、执行业务写并在提交前转为 `completed`。规范化请求 hash 同时绑定 `expectedVersions`、业务输入以及服务端解析的 Practitioner、Practitioner Role、role code、Organization 和 Location；相同 Actor 切换岗位后重用同一 key 返回稳定冲突，公开 receipt 查询也要求当前岗位与原 Command 一致。相同 key 且相同 hash 默认无写返回首次完整响应；需持续裁决的命令可通过事务内 `beforeReplay` 在返回回执前校验当前授权和业务状态：报告已阅重放须仍获访问写权限或复核授权，且目标仍为当前报告，否则分别返回 `403 ROLE_NOT_ALLOWED` 或 `409 WORKFLOW_CONFLICT`，详见[报告已阅与修订](examinations-and-reports.md#连续报告阅读集中已阅与不可变报告修订)。相同 key 但 hash 不同返回冲突；事务失败时业务事实、FHIR、receipt、审计、Action Trace 和 outbox 一起回滚，另写不含请求正文的失败审计。

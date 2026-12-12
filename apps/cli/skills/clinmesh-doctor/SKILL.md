@@ -82,6 +82,35 @@ clinmesh clinical-changeset recover --input @changeset-abandon-return.json --ide
 }
 ```
 
+## 患者长期专病入组
+
+先查询患者入组与当前责任主体。`doctor.patient.disease-pack-binding.read` 允许有患者读取权限的人类医生及获授权智能体；`confirm` 为 `high-risk-write`、仅人类医生本人确认，智能体包括 sandbox evaluation 均不可代签。患者可读不等于责任主体可写：`responsibility` 使用实际可写门诊／住院主体；无当前就诊时使用已建立的 `patient` 责任，不能凭其他历史就诊、交班只读、护士或管理员任务创建长期管理权。科室与范围启用由服务端核验。
+
+```bash
+clinmesh doctor patient disease-pack-binding get --patient-id <patient-id>
+clinmesh doctor patient disease-pack-binding confirm --input @patient-pack-confirm.json --idempotency-key <confirm-key> --yes
+clinmesh command receipt get --operation-id doctor.patient.disease-pack-binding.confirm --idempotency-key <confirm-key>
+```
+
+`patient-pack-confirm.json` 合成示例：
+
+```json
+{
+  "patientId": "synthetic-patient",
+  "packId": "coronary-cad",
+  "responsibility": { "kind": "outpatient", "id": "synthetic-case" },
+  "expectedRevision": 0,
+  "reason": "医生评估需要长期冠心病管理",
+  "evidence": [{ "kind": "clinician-assessment", "note": "已核对病史和本次诊疗资料" }]
+}
+```
+
+核验后原样传递事实编号，factId 最长 512 字符，不可截短。触发建议只能作为附加出处，不能单独证明入组生效。
+
+创建带 `expectedRevision: 0`，已有入组带查询返回的修订号，`PACK_BINDING_REV_CONFLICT` 时重新读取再由医生决定新意图。`clinical-fact` 依据须携带总账的 `factId`、`sourceReference`（`provenance.recordType/recordId`）及 `sourceVersion`，当前未核验、非 present、来源或版本变化返回 `PACK_BINDING_EVIDENCE_INVALID`；主体患者不匹配返回 `PACK_BINDING_SUBJECT_MISMATCH`。输入为封闭 schema，模型不能自报确诊、科室、信任或已确认状态。结果只保存长期入组，不含包版本、就诊／计划选择；病例开关独立，本入口不提供退出；对已退出记录重新确认返回 `409 PACK_BINDING_REENROLLMENT_NOT_ALLOWED`。
+
+结果未知时保留原输入和原键，使用原操作者及原医生岗位恢复回执；包停用、责任变化或关闭 Epoch 后仍先恢复首次回执，支持跨 Epoch 查询／原键重放，不能把旧回执当作新 Epoch 的入组记录。新意图使用新键并重新核验当前责任。
+
 ## Clinical conclusions
 
 Diagnosis and medication conclusions are independent. Save a controlled diagnosis draft and confirm it only when exactly one entry is primary. When a diagnosis is already confirmed, saving and confirming a new draft creates a new revision; re-read the case before downstream medication or completion decisions. In modern Consultation visits, both `encounter.prescription.issue` and `encounter.medication-conclusion.confirm-none` require an already signed initial structured clinical document (`CLINICAL_DOCUMENT_UNSIGNED`) and a confirmed primary diagnosis (`DIAGNOSIS_UNCONFIRMED`); once satisfied, later diagnosis or clinical document revision drafts do not revoke ordering eligibility. Then either issue a valid prescription or explicitly confirm no medication. Keep every outpatient prescription single-source: choose outpatient hospital pharmacy items from `catalog clinical get` (billed and dispensed in-hospital, exposing `defaultRouteCode`, `allowedRouteCodes`, and optional read-only synthetic `packageInsert` summaries with `disclaimer: "合成教学参考，非真实上市产品法定说明书"` that never enter issued snapshots) or national reference products from `reference medications search` (external electronic prescription with derived `defaultRouteCode` and `allowedRouteCodes`: satisfies Encounter completion and supports withdrawal without creating hospital charges or pharmacy tasks); mixing both sources returns `CATALOG_CONFLICT` with `reason: PRESCRIPTION_MIXED_CATALOG_SOURCES`. Every prescription draft and issued item requires a controlled `routeCode` (`PO | IVGTT | IV | IM | IH | SL | TOP | INH`) within the item's `allowedRouteCodes` and accepts optional `instructions` (e.g. PRN nitroglycerin sublingual repeat limits from `order-set-drafts` `instructionsZh`). Inspect error `code` (`CLINICAL_DOCUMENT_UNSIGNED`, `DIAGNOSIS_UNCONFIRMED`) or `reason` on prescription rejection and recover at the blocking step (`PRESCRIPTION_DIAGNOSIS_UNCONFIRMED`, `PRESCRIPTION_COMBINATION_NOT_ALLOWED`, `PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED`, `PRESCRIPTION_ALLERGY_CONFLICT`, `PRESCRIPTION_DOSAGE_NOT_ALLOWED`, `PRESCRIPTION_ROUTE_NOT_ALLOWED`, `PRESCRIPTION_ALREADY_ISSUED`, `PRESCRIPTION_NO_MEDICATION_RECORDED`, `PRESCRIPTION_DRAFT_STALE`, `PRESCRIPTION_ENCOUNTER_NOT_ACTIVE`); see [medication workflow reference](references/clinical-workflows.md#medication). A signed, undispensed prescription may be withdrawn through its own command. Active insurance allocations block withdrawal with `WORKFLOW_CONFLICT`, including zero fund and personal-account benefits that still affect annual deductible accrual. Have the cashier cancel the original insurance settlement through `clinmesh insurance cancel` in the billing skill, then reread current prescription and MedicationRequest versions before withdrawal.

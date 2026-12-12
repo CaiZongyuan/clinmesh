@@ -1,4 +1,7 @@
+export { readPackBindingPlanImpact } from './application/pack-binding-plan-impact.ts'
 export {
+  PACK_BINDING_PLAN_IMPACT_PORT,
+  type PackBindingPlanImpactPort,
   CLINICAL_EVIDENCE_CDS_READ_PORT,
   CLINICAL_EVIDENCE_DIAGNOSTICS_READ_PORT,
   CLINICAL_EVIDENCE_INPATIENT_HOST_PORT,
