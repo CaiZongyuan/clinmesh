@@ -5,7 +5,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   directIntakeResponseSchema,
+  registrationCatalogSchema,
+  startVisitResponseSchema,
+  triageResponseSchema,
   sessionContextSchema,
+  type RoleCode,
 } from '@clinmesh/contracts/his'
 import {
   editClinicalChangesetResponseSchema,
@@ -18,6 +22,9 @@ import { createStaffAccountResponseSchema, staffActivationCompleteResponseSchema
 import { getAssemblyPresetDefinition, type AssemblyPresetId } from '@clinmesh/contracts/runtime-assembly'
 import { getPresetDefaultEnabledModuleIds } from '../../src/kernel/index.ts'
 import { HOSPITAL_CATALOG_REPOSITORY_PORT } from '../../src/modules/hospital-catalog/index.ts'
+import { CASE_SIMULATION_PORT } from '../../src/modules/case-simulation/ports.ts'
+import { IDENTITY_PORT } from '../../src/modules/identity/ports.ts'
+import { pciDataPackage } from '../../src/modules/inpatient/index.ts'
 import { initializeLiveWorld } from '../../src/live-init.ts'
 import { createClinMeshRuntime, type ExternalAdapterBinding } from '../../src/runtime.ts'
 import type { SqlitePerformanceObserver } from '../../src/infrastructure/sqlite/performance-observer.ts'
@@ -88,7 +95,7 @@ export async function createPresetSmokeRuntime(preset: AssemblyPresetId, options
 
 export type PresetSmokeRuntime = Awaited<ReturnType<typeof createPresetSmokeRuntime>>['runtime']
 
-export async function presetSmokeLogin(runtime: PresetSmokeRuntime, email: string) {
+export async function presetSmokeLogin(runtime: PresetSmokeRuntime, email: string, roleCode?: RoleCode) {
   const response = await runtime.app.request('/api/auth/sign-in/email', {
     method: 'POST',
     headers: { 'content-type': 'application/json', origin: PRESET_SMOKE_ORIGIN },
@@ -98,7 +105,17 @@ export async function presetSmokeLogin(runtime: PresetSmokeRuntime, email: strin
   const cookie = response.headers.get('set-cookie')!.split(';', 1)[0]!
   const contextResponse = await runtime.app.request('/api/auth/context', { headers: { cookie } })
   assert.equal(contextResponse.status, 200)
-  const context = sessionContextSchema.parse(await contextResponse.json())
+  let context = sessionContextSchema.parse(await contextResponse.json())
+  if (roleCode !== undefined) {
+    const role = context.availableRoles.find(candidate => candidate.code === roleCode)
+    assert.ok(role, `合成账号缺少 ${roleCode} 岗位`)
+    const selected = await runtime.app.request('/api/auth/context', {
+      headers: { cookie, 'x-clinmesh-practitioner-role': role.id },
+    })
+    assert.equal(selected.status, 200, await selected.clone().text())
+    context = sessionContextSchema.parse(await selected.json())
+    assert.equal(context.actor.roleCode, roleCode)
+  }
   const headers = {
     cookie,
     origin: PRESET_SMOKE_ORIGIN,
@@ -120,7 +137,7 @@ export async function presetSmokeLogin(runtime: PresetSmokeRuntime, email: strin
 export type PresetSmokeLogin = Awaited<ReturnType<typeof presetSmokeLogin>>
 
 export async function presetSmokeDoctor(runtime: PresetSmokeRuntime, admin: PresetSmokeLogin, withAdministratorRole = false) {
-  if (runtime.worldMode === 'sandbox') return presetSmokeLogin(runtime, 'doctor@demo.clinmesh.local')
+  if (runtime.worldMode === 'sandbox') return presetSmokeLogin(runtime, 'doctor@demo.clinmesh.local', 'outpatient-doctor')
   const email = `doctor-${randomUUID()}@w313.example`
   const response = await admin.post('/api/his/v1/identity/staff-accounts', { input: {
     email,
@@ -139,7 +156,7 @@ export async function presetSmokeDoctor(runtime: PresetSmokeRuntime, admin: Pres
   })
   assert.equal(activation.status, 200, await activation.clone().text())
   staffActivationCompleteResponseSchema.parse(await activation.json())
-  const doctor = await presetSmokeLogin(runtime, email)
+  const doctor = await presetSmokeLogin(runtime, email, 'outpatient-doctor')
   const { workspaceId, epoch } = doctor.context.actor
   runtime.resolvePort(HOSPITAL_CATALOG_REPOSITORY_PORT).seedEpochDiagnosisCatalog(workspaceId, epoch, [
     ['diagnosis-influenza', 'http://hl7.org/fhir/sid/icd-10', 'J10.1', '流感伴呼吸道表现', 'Influenza'],
@@ -205,16 +222,16 @@ export function presetSmokeEdits(medication: 'prescription-sheet' | 'medication-
   ]
 }
 
-export function presetSmokeTypicalLoadEdits(): EditGroupInput[] {
+function presetSmokeTypicalLoadEdits(): EditGroupInput[] {
   return presetSmokeEdits('prescription-sheet').map(edit => {
     if (edit.groupKind === 'diagnosis-set') return {
       ...edit, operations: [{ kind: 'upsert-row', fieldPath: 'diagnosis.items', rowId: 'dx-1',
         value: { catalogItemId: 'diagnosis-coronary-heart-disease', role: 'primary' } }],
     }
     if (edit.groupKind === 'investigation-batch') return {
-      ...edit, operations: ['lab-cbc', 'lab-crp', 'lab-creatinine'].map((catalogItemId, index) => ({
+      ...edit, operations: ['hospital-lab-pci-wbc', 'hospital-lab-pci-hemoglobin', 'hospital-lab-pci-creatinine'].map((catalogItemId, index) => ({
         kind: 'upsert-row', fieldPath: 'investigation.items', rowId: `lab-${index + 1}`,
-        value: { catalogItemId, indicationCode: catalogItemId === 'lab-creatinine' ? 'clinical-assessment' : 'fever' },
+        value: { catalogItemId, indicationCode: 'clinical-assessment' },
       })),
     }
     if (edit.groupKind === 'prescription-sheet') return {
@@ -227,6 +244,51 @@ export function presetSmokeTypicalLoadEdits(): EditGroupInput[] {
     }
     return edit
   })
+}
+
+export async function presetSmokeTypicalDraft(runtime: PresetSmokeRuntime, admin: PresetSmokeLogin, doctor: PresetSmokeLogin) {
+  const simulation = runtime.resolvePort(CASE_SIMULATION_PORT)
+  const identity = runtime.resolvePort(IDENTITY_PORT)
+  const adminContext = (await identity.resolveSessionContext(new Headers(admin.headers))).actor
+  const source = simulation.preparePciCaseSource(adminContext, { expectedEpoch: adminContext.epoch }, randomUUID()).data.case
+  const registrar = await presetSmokeLogin(runtime, 'registrar@demo.clinmesh.local')
+  const registrarContext = (await identity.resolveSessionContext(new Headers(registrar.headers))).actor
+  const catalogResponse = await runtime.app.request('/api/his/v1/catalogs/registration', { headers: registrar.headers })
+  assert.equal(catalogResponse.status, 200, await catalogResponse.clone().text())
+  const catalog = registrationCatalogSchema.parse(await catalogResponse.json())
+  const started = simulation.startOutpatientVisit({
+    caseId: source.caseId, context: registrarContext, idempotencyKey: randomUUID(),
+    request: { activeBriefRevision: source.activeBriefRevision!, expectedCaseRevision: source.revision,
+      departmentId: catalog.departments[0]!.id, locationId: catalog.locations[0]!.id,
+      visitDate: catalog.virtualDate, visitTypeId: catalog.visitTypes[0]!.id },
+  }).data
+  const nurse = await presetSmokeLogin(runtime, 'triage@demo.clinmesh.local')
+  const triage = await nurse.post(`/api/his/v1/encounters/${started.encounterId}/actions/record-triage`, {
+    expectedVersions: { [`Encounter/${started.encounterId}`]: '1', [`Task/${started.queueTaskId}`]: '1' },
+    input: { acuityCode: 'level-3', bloodPressure: { diastolicMmHg: 82, systolicMmHg: 138 },
+      chiefComplaint: '活动后胸闷三个月', oxygenSaturationPct: 98, pulseBpm: 84, respirationBpm: 18, temperatureC: 36.6 },
+  })
+  assert.equal(triage.status, 200, await triage.clone().text())
+  const triaged = triageResponseSchema.parse(await triage.json()).data
+  const claim = await doctor.post(`/api/his/v1/encounters/${started.encounterId}/actions/start-first-visit`, {
+    expectedVersions: { [`Encounter/${started.encounterId}`]: triaged.encounterVersion, [`Task/${triaged.doctorTaskId}`]: '1' }, input: {},
+  })
+  assert.equal(claim.status, 200, await claim.clone().text())
+  startVisitResponseSchema.parse(await claim.json())
+  const { workspaceId, epoch } = doctor.context.actor
+  const laboratoryIds = new Set(['hospital-lab-pci-wbc', 'hospital-lab-pci-hemoglobin', 'hospital-lab-pci-creatinine'])
+  runtime.resolvePort(HOSPITAL_CATALOG_REPOSITORY_PORT).seedEpochOutpatientCatalog(workspaceId, epoch,
+    pciDataPackage.laboratories.filter(service => laboratoryIds.has(service.id)).map(service => [
+      service.id, 'laboratory', service.referenceConcept.code, service.nameZh, service.nameZh, service.priceFen,
+      JSON.stringify({ allowedIndicationCodes: service.allowedIndicationCodes, contraindicatedAllergyCodes: [],
+        referenceConcept: { ...service.referenceConcept, laboratory: {
+          category: 'chemistry', resultType: 'quantity', specimen: 'blood',
+          unit: service.reportDefinition.results[0]!.unit,
+          referenceRange: service.reportDefinition.results[0]!.referenceRange,
+        } }, insuranceCoverage: { included: true, priorSelfPayBps: 1000 } }),
+    ] as const),
+  )
+  return presetSmokeEdit(doctor, started.outpatientCaseId, 0, presetSmokeTypicalLoadEdits())
 }
 
 export async function presetSmokeEdit(doctor: PresetSmokeLogin, subjectId: string, expectedRev: number, edits: EditGroupInput[]) {

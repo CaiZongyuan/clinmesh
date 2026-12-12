@@ -14,7 +14,7 @@ import { OUTPATIENT_MEDICATION_CONCLUSION_EXTENSION_PORT } from '../src/modules/
 import { structuredClinicalDocument } from './fixtures/outpatient-workflow-http-helpers.ts'
 import {
   createPresetSmokeRuntime, presetSmokeLogin, presetSmokeDoctor, presetSmokeCase,
-  presetSmokeEdits, presetSmokeEdit, presetSmokeSign, presetSmokePreview, presetSmokeTypicalLoadEdits,
+  presetSmokeEdits, presetSmokeEdit, presetSmokeSign, presetSmokePreview, presetSmokeTypicalDraft,
   type PresetSmokeRuntime, type PresetSmokeLogin,
 } from './fixtures/preset-smoke.ts'
 
@@ -185,12 +185,16 @@ describe('W3-13 预设真实装配与临床签批冒烟', () => {
     const { runtime } = harness
     const admin = await presetSmokeLogin(runtime, harness.adminEmail)
     const doctor = await presetSmokeDoctor(runtime, admin)
-    const encounter = await presetSmokeCase(runtime, doctor)
-    const draft = await presetSmokeEdit(doctor, encounter.caseId, 0, presetSmokeTypicalLoadEdits())
+    const draft = await presetSmokeTypicalDraft(runtime, admin, doctor)
     const tables = ['signed_clinical_document', 'diagnosis_confirmation', 'laboratory_request', 'prescription', 'command_receipt', 'audit_log', 'action_trace', 'outbox_event']
     const counts = () => tables.map(table => z.object({ count: z.number() }).parse(runtime.database.driver.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get()).count)
     const before = counts()
+    const proposal = runtime.resolvePort(CLINICAL_PROPOSAL_PORT)
+    proposal.setTestHooks!({ nowMs: () => 0 })
     const preview = await presetSmokePreview(doctor, draft)
+    proposal.setTestHooks!(undefined)
+    expect(preview.degraded).toBe(false)
+    expect(preview.groups.map(group => group.status), JSON.stringify(preview.groups)).toEqual(['ready', 'ready', 'ready', 'ready'])
     expect(preview.groups).toHaveLength(4)
     expect(preview.groups.map(group => group.executionBinding)).toEqual(Array(4).fill('internal-command'))
     expect(preview.canSign, JSON.stringify(preview.groups)).toBe(true)
