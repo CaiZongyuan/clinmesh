@@ -44,8 +44,9 @@ export interface CreateAppOptions {
   readonly webRoot?: string | undefined
 }
 
-export function createApp(options: CreateAppOptions = {}): Hono {
+export function createApp(options: CreateAppOptions = {}) {
   const app = new Hono()
+  const workspaceEvents = new AbortController()
   const handleAppError = createAppErrorHandler(options.telemetry)
 
   app.use('*', createRequestContextMiddleware(options.telemetry))
@@ -85,7 +86,7 @@ export function createApp(options: CreateAppOptions = {}): Hono {
   }
 
   if (options.identity !== undefined && options.businessClock !== undefined) {
-    app.get('/api/his/v1/workspace/events', createWorkspaceEventsHandler(options.identity, options.businessClock, options))
+    app.get('/api/his/v1/workspace/events', createWorkspaceEventsHandler(options.identity, options.businessClock, options, workspaceEvents.signal))
     app.get('/api/his/v1/workspace/clock', createWorkspaceClockHandler(options.identity, options.businessClock))
   }
 
@@ -125,5 +126,5 @@ export function createApp(options: CreateAppOptions = {}): Hono {
     mountStaticWebAssets(app, options.webRoot, options.identity?.getLaunchFrameAncestors?.())
   }
 
-  return app
+  return Object.assign(app, { closeWorkspaceEvents: () => workspaceEvents.abort() })
 }

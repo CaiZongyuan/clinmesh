@@ -15,7 +15,16 @@ import { apiErrorBody } from './http-helpers.ts'
 type Invalidation = Extract<WorkspaceEventFrame, { type: 'invalidate' }>['event']
 type Scope = Pick<ActorContext, 'workspaceId' | 'epoch'>
 
-export function createWorkspaceEventsHandler(identity: IdentityPort, clock: BusinessClock, options: CreateAppOptions) {
+export function createWorkspaceEventsHandler(identity: IdentityPort, clock: BusinessClock, options: CreateAppOptions, shutdown: AbortSignal) {
+  let handler: ReturnType<typeof subscribeToWorkspaceEvents> | undefined
+  return (context: Context) => {
+    if (shutdown.aborted) return context.body(null, 503)
+    handler ??= subscribeToWorkspaceEvents(identity, clock, options, shutdown)
+    return handler(context)
+  }
+}
+
+function subscribeToWorkspaceEvents(identity: IdentityPort, clock: BusinessClock, options: CreateAppOptions, shutdown: AbortSignal) {
   const ports = options.moduleHost?.ports
   const access = ports?.tryResolve(ACCESS_JUDGMENT_PORT)
   const outpatient = ports?.tryResolve(OUTPATIENT_SCOPE_LOOKUP_PORT)
@@ -24,6 +33,7 @@ export function createWorkspaceEventsHandler(identity: IdentityPort, clock: Busi
   const key = randomBytes(32)
   const history: Array<Scope & { event: Invalidation }> = []
   const waiting = new Set<() => void>()
+  const streams = new Set<() => void>()
   let latest = 0
   function publish({ workspaceId, epoch }: Scope, event: Invalidation) {
     history.push({ workspaceId, epoch, event })
@@ -31,9 +41,9 @@ export function createWorkspaceEventsHandler(identity: IdentityPort, clock: Busi
     if (history.length > 256) history.shift()
     for (const wake of waiting) wake()
   }
-  clock.onTick(({ context, revision }) => publish(context, { family: 'clock', subjectId: context.workspaceId, revision }))
+  const stopClock = clock.onTick(({ context, revision }) => publish(context, { family: 'clock', subjectId: context.workspaceId, revision }))
   let revision = 0
-  options.commands?.subscribe((scope, effects) => {
+  const stopCommands = options.commands?.subscribe((scope, effects) => {
     const cases = new Set<string>()
     for (const { reference } of effects) {
       const [kind, id] = reference.split('/')
@@ -56,12 +66,20 @@ export function createWorkspaceEventsHandler(identity: IdentityPort, clock: Busi
     for (const subjectId of cases) publish(scope, { family: 'outpatient', subjectId, revision: ++revision })
   })
   const payloadSchema = z.object({ caseId: z.string().min(1) })
-  options.dispatcher?.onCompleted(event => {
+  const stopOutbox = options.dispatcher?.onCompleted(event => {
     const payload = payloadSchema.safeParse(event.payload)
     if (!payload.success) return
     const subject = outpatient?.findCaseScopeByCaseId(event, payload.data.caseId)
     if (subject) publish(event, { family: 'queue', subjectId: subject.caseId, revision: ++revision })
   })
+
+  shutdown.addEventListener('abort', () => {
+    stopClock()
+    stopCommands?.()
+    stopOutbox?.()
+    for (const close of streams) close()
+    history.length = 0
+  }, { once: true })
 
   return async (context: Context) => {
     const { headers, signal } = context.req.raw
@@ -88,6 +106,7 @@ export function createWorkspaceEventsHandler(identity: IdentityPort, clock: Busi
     const cancel = () => {
       closed = true
       wake?.()
+      streams.delete(abort)
       signal.removeEventListener('abort', abort)
     }
     const stream = new ReadableStream<Uint8Array>({
@@ -96,8 +115,11 @@ export function createWorkspaceEventsHandler(identity: IdentityPort, clock: Busi
           cancel()
           controller.close()
         }
-        if (signal.aborted) abort()
-        else signal.addEventListener('abort', abort, { once: true })
+        if (signal.aborted || shutdown.aborted) abort()
+        else {
+          streams.add(abort)
+          signal.addEventListener('abort', abort, { once: true })
+        }
       },
       cancel,
       async pull(controller) {

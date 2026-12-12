@@ -94,6 +94,11 @@ it('streams committed ticks, resumes only within the same staff session and clos
     await runtime.app.request('/api/auth/sign-out', { method: 'POST', headers: { cookie, origin } })
     tick()
     expect((await live.reader.read()).done).toBe(true)
+    const remaining = await open({ cookie: await login() })
+    expect((await remaining.next()).type).toBe('ready')
+    const pendingRead = remaining.reader.read()
+    await runtime.close()
+    expect((await pendingRead).done).toBe(true)
   } finally {
     await runtime.close()
     await rm(dir, { recursive: true, force: true })

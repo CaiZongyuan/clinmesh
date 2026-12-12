@@ -2006,6 +2006,7 @@ async function bootClinMeshRuntime(
     const close = (): Promise<void> => {
       if (closePromise !== undefined) return closePromise
       closed = true
+      app.closeWorkspaceEvents()
       let hasKernelStopError = false
       let kernelStopError: unknown
       try {
