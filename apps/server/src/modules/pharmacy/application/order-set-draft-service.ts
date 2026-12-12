@@ -1,3 +1,4 @@
+import type { PharmacyActiveRuntimeSummary } from '../ports.ts'
 import type { ClinicalScoreBundle } from '@clinmesh/contracts/clinical-scores'
 import type { PackSourceSummary } from '@clinmesh/contracts/guideline-topics'
 import { laboratoryServiceSnapshotSchema } from '@clinmesh/contracts/his'
@@ -408,7 +409,7 @@ export class OrderSetDraftService {
   #inpatientTemplates(
     templateId: OrderSetTemplateId | undefined,
     surgeryContext: { readonly procedureCode: string; readonly procedureDisplay: string } | undefined,
-    activeRuntime?: { readonly allowedPackOrderSetIds: readonly string[]; readonly hasStageScopeRestriction: boolean },
+    activeRuntime?: PharmacyActiveRuntimeSummary,
     registry = this.#diseasePacks?.registry,
   ): RegisteredOrderSetTemplateEntry[] {
     if (templateId === undefined) {
@@ -417,6 +418,7 @@ export class OrderSetDraftService {
         : undefined
       return listRegisteredOrderSetEntries(registry).filter(entry =>
         entry.template.scopes.includes('inpatient')
+        && (!entry.ownerPack || !activeRuntime?.blockedPackIds?.includes(entry.ownerPack.packId))
         && (entry.ownerPack === undefined || allowedPackIds === undefined || allowedPackIds.has(entry.template.id))
         && (surgeryContext === undefined
           ? entry.template.applicableProcedureCodes === undefined
@@ -454,7 +456,7 @@ export class OrderSetDraftService {
     scope: OrderSetScope,
     templateId: OrderSetTemplateId | undefined,
     conflict: (reason: string) => Error,
-    activeRuntime?: { readonly allowedPackOrderSetIds: readonly string[]; readonly hasStageScopeRestriction: boolean },
+    activeRuntime?: PharmacyActiveRuntimeSummary,
     registry = this.#diseasePacks?.registry,
   ): RegisteredOrderSetTemplateEntry[] {
     if (templateId === undefined) {
@@ -463,10 +465,14 @@ export class OrderSetDraftService {
         : undefined
       return listRegisteredOrderSetEntries(registry).filter(entry => (
         entry.template.scopes.includes(scope)
+        && (!entry.ownerPack || !activeRuntime?.blockedPackIds?.includes(entry.ownerPack.packId))
         && (entry.ownerPack === undefined || allowedPackIds === undefined || allowedPackIds.has(entry.template.id))
       ))
     }
     const entry = getOrderSetTemplateEntry(templateId, registry)
+    if (entry.ownerPack && activeRuntime?.blockedPackIds?.includes(entry.ownerPack.packId)) {
+      throw conflict('本次就诊未采用对应专病包，无法生成组套')
+    }
     if (!entry.template.scopes.includes(scope)) {
       throw conflict(`组套 ${entry.template.titleZh} 不适用于${scope === 'outpatient' ? '门诊' : '住院'}`)
     }

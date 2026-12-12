@@ -225,7 +225,17 @@ it('W5-4b：长期入组 CLI 示例、封闭依据、医生本人边界及恢复
   expect(confirm.input.safeParse({ ...input, evidence: [{ ...basis, factId: 'a'.repeat(513) }] }).success).toBe(false)
   expect(confirm.summary).toContain('PACK_BINDING_REENROLLMENT_NOT_ALLOWED')
   expect(lines).toContain('clinmesh command receipt get --operation-id doctor.patient.disease-pack-binding.confirm --idempotency-key <confirm-key>')
-  expect(listHisOperations().filter(op => op.id.startsWith('doctor.patient.disease-pack-binding.')).map(op => op.id).sort()).toEqual([confirm.id, read.id])
+  const subject = getHisOperation('doctor.patient.disease-pack-binding.subject.read')
+  expect(inspectExample(program, lines.find(line => line.startsWith('clinmesh doctor patient disease-pack-binding subject get '))!).operation?.id).toBe(subject.id)
+  const writes = [getHisOperation('doctor.patient.disease-pack-binding.adopt'), getHisOperation('doctor.patient.disease-pack-binding.disable')]
+  const payload: unknown = JSON.parse(skill.match(/`subject-pack\.json`[^]*?```json\n([^]*?)\n```/)![1]!)
+  for (const op of writes) {
+    expect(inspectExample(program, lines.find(line => line.startsWith(`clinmesh ${op.cliPath.join(' ')} `))!).operation?.id).toBe(op.id)
+    expect(op.input.safeParse(payload).success).toBe(true)
+    expect(op).toMatchObject({ identities: ['human'], risk: 'high-risk-write', ownerModule: 'clinical-evidence' })
+    expect(() => assertCliOperationPolicy({ authMode: 'agent', grantOperationIds: [op.id], grantPurpose: 'evaluation', operation: op, worldMode: 'sandbox' })).toThrow(CliProblem)
+  }
+  expect(listHisOperations().filter(op => op.id.startsWith('doctor.patient.disease-pack-binding.')).map(op => op.id).sort()).toEqual([confirm, read, subject, ...writes].map(op => op.id).sort())
 })
 
 const expectedSkills = [
@@ -1673,6 +1683,10 @@ it('keeps concept vocabulary and disease-pack knowledge read-only Skill examples
   expect(doctorSkill).toContain('doctor case disease-packs toggle')
   expect(inpatientSkill).toContain('degradation')
   expect(inpatientSkill).toContain('inpatient disease-packs toggle')
+  for (const [skill, id] of [[doctorSkill, 'doctor.case.disease-packs.toggle'], [inpatientSkill, 'inpatient.disease-packs.toggle']] as const) {
+    expect(skill).toContain('toggle 新写入必须传 `expectedVersion`（创建为 0），缺失或过期均返回 `PACK_BINDING_REV_CONFLICT`')
+    expect(getHisOperation(id).summary).toContain('PACK_BINDING_REV_CONFLICT')
+  }
 
   for (const [skill, path, id] of [
     [doctorSkill, 'doctor case disease-packs list', 'doctor.case.disease-packs.read'],

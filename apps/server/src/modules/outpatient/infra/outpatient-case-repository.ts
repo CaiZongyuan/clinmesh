@@ -109,10 +109,12 @@ export class OutpatientCaseRepository {
   findSubjectBinding(context: RepositoryContext, caseId: string) {
     return z.object({
       case_id: z.string(), patient_id: z.string(), encounter_id: z.string(), department_id: z.string(),
+      visit_type_id: z.string().nullable(), status: z.string(),
       arrived_at: z.string(), source_case_id: z.string().min(1).nullable(),
     }).strict().optional().parse(this.#database.driver.prepare(`
-      SELECT visit.case_id, visit.patient_id, visit.encounter_id, visit.department_id, visit.arrived_at, source.source_case_id
+      SELECT visit.case_id, visit.patient_id, visit.encounter_id, visit.department_id, visit.arrived_at, source.source_case_id, visit.status, reg.visit_type_id
       FROM outpatient_case AS visit
+      LEFT JOIN registration AS reg ON reg.workspace_id=visit.workspace_id AND reg.epoch=visit.epoch AND reg.registration_id=visit.registration_id
       LEFT JOIN outpatient_case_source AS source
         ON source.workspace_id = visit.workspace_id AND source.epoch = visit.epoch AND source.outpatient_case_id = visit.case_id
       WHERE visit.workspace_id = ? AND visit.epoch = ? AND visit.case_id = ?
