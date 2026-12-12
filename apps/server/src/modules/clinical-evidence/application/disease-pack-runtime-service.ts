@@ -1230,7 +1230,7 @@ export class DiseasePackRuntimeService {
       ?? this.registry.listEffective().filter(entry => resolveEffectivePackStatus(entry) === 'active')
   }
 
-  registryForSubject(context: ActorContext, subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient' }): ClinicalEvidenceDiseasePackRegistryPort {
+  registryForSubject(context: DiseasePackDeclarationContext, subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient' }): ClinicalEvidenceDiseasePackRegistryPort {
     if (this.#scopeOptions.listEnabledEffectivePacks === undefined) return this.registry
     const resolved = subject.kind === 'outpatient'
       ? this.#outpatientSubjectResolver?.resolveOutpatientSubject(context, subject.id)
@@ -1242,7 +1242,7 @@ export class DiseasePackRuntimeService {
     return this.#scopeRegistry(context, { kind: 'department', departmentCode })
   }
 
-  registryForContext(context: ActorContext): ClinicalEvidenceDiseasePackRegistryPort {
+  registryForContext(context: DiseasePackDeclarationContext): ClinicalEvidenceDiseasePackRegistryPort {
     return this.#scopeOptions.listEnabledEffectivePacks === undefined ? this.registry : this.#scopeRegistry(context, { kind: 'hospital' })
   }
 

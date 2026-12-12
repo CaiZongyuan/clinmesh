@@ -1,6 +1,6 @@
 import { addSecondaryInpatientWard } from './fixtures/inpatient-secondary-ward.ts'
 import { insurancePreviewResponseSchema, insuranceResponseSchema } from '@clinmesh/contracts/insurance'
-import { inpatientChargesSchema, inpatientFullClinicalSchema, inpatientPharmacyListSchema } from '@clinmesh/contracts/inpatient-clinical'
+import { inpatientChargesSchema, inpatientFullCatalogSchema, inpatientFullClinicalResponseSchema, inpatientFullClinicalSchema, inpatientPharmacyListSchema } from '@clinmesh/contracts/inpatient-clinical'
 import { apiErrorSchema } from '@clinmesh/contracts/his'
 import { inpatientRecordSchema, inpatientRecordResponseSchema } from '@clinmesh/contracts/inpatient-record'
 import { referenceDataReleaseListSchema, referenceDiagnosisCatalogSearchSchema } from '@clinmesh/contracts/reference-data'
@@ -9,7 +9,11 @@ import { inpatientReferralListSchema } from '@clinmesh/contracts/inpatient'
 import { FhirRepository } from '../src/infrastructure/sqlite/fhir-repository.ts'
 import { canonicalStateHash } from '../src/infrastructure/sqlite/database.ts'
 import { runReferenceDatabaseCli } from '../src/reference-database-cli.ts'
-import { syntheticNhsaMedicationProductSnapshot } from '../src/modules/hospital-catalog/index.ts'
+import { syntheticNhsaMedicationProductSnapshot, CONCEPT_MAPPING_PORT } from '../src/modules/hospital-catalog/index.ts'
+import { readDiseasePackDirectory } from '../src/modules/clinical-evidence/index.ts'
+import { adminDiseasePackEnablementResponseSchema, adminDiseasePackInstallResponseSchema } from '@clinmesh/contracts/disease-pack'
+import { approveHospitalConceptMappingsResponseSchema, proposeHospitalConceptMappingsResponseSchema } from '@clinmesh/contracts/concept-vocabulary'
+import { fixtureDiseasePackArtifact, packInstallInput } from './fixtures/disease-pack-install.ts'
 import { syntheticNhcMedicalServiceSnapshot, syntheticWstValueSetSnapshot } from '../src/modules/hospital-catalog/index.ts'
 import { inpatientDischargeResponseSchema, inpatientSettlementResponseSchema, inpatientSettlementPreviewSchema, inpatientDischargeEventsSchema } from '@clinmesh/contracts/inpatient-discharge'
 import { createHash, randomUUID } from 'node:crypto'
@@ -78,6 +82,74 @@ async function setup(depositFen = 100000, withReference = false, isDevelopmentMo
   return { runtime, options, reopen, request, login, patient, admission, doctor, nurse, cashier, registrar, path: `/api/his/v1/inpatient/admissions/${admission.id}` }
 }
 describe('住院病案首页公共 HTTP', () => {
+  it.each(['record-diagnosis-pack', 'coronary-cad'] as const)('启用 %s 的精确版本诊断概念支持病案审核，停用后不再授权编码', async packId => {
+    const s = await setup()
+    const admin = await s.login('admin'), coder = await s.login('medical-records')
+    await finish(s)
+    const catalogResponse = await s.request(s.doctor, '/api/his/v1/inpatient/clinical-catalog')
+    expect(catalogResponse.status).toBe(200)
+    const catalog = inpatientFullCatalogSchema.parse(await catalogResponse.json())
+    const clinical = inpatientFullClinicalSchema.parse(await (await s.request(s.doctor, `${s.path}/clinical`)).json())
+    const confirmed = await s.request(s.doctor, `${s.path}/diagnoses/confirm`, { encounterVersion: clinical.encounterVersion,
+      expectedRevision: clinical.diagnosis.revision, entries: [{ catalogItemId: catalog.diagnoses[0]!.id, role: 'primary', admissionCondition: '1' }] })
+    expect(confirmed.status, await confirmed.clone().text()).toBe(200)
+    inpatientFullClinicalResponseSchema.parse(await confirmed.json())
+    const draft = inpatientRecordSchema.parse(await (await s.request(s.doctor, `${s.path}/record`)).json())
+    const coding = draft.snapshot.clinical.diagnosis.entries[0]!.coding
+    const manifest = readDiseasePackDirectory(new URL('../disease-packs/familial-hypercholesterolemia', import.meta.url).pathname).manifest
+    const artifact = fixtureDiseasePackArtifact({
+      manifest: { ...manifest, id: packId, version: '2099.0.0', operators: [], platformVersionRange: '>=0.0.0',
+        terminologyDependencies: [], referenceDataDependencies: [], status: 'draft', titleZh: '合成诊断校验包', titleEn: 'Synthetic Diagnosis Validation' },
+      conceptVocabulary: { version: '2099.0.0', mappings: [], nodes: [{ code: 'record-pack-diagnosis', displayZh: '合成病案诊断概念',
+        domain: 'diagnosis', layer: 'disease-pack', packId, parentCode: 'coronary-artery-disease', synonyms: [] }] },
+      triggers: [{ id: 'record-diagnosis-trigger', condition: { kind: 'fact', category: 'diagnosis', itemCodes: [coding.code], presence: 'present', requireEligible: true } }],
+      examSuite: { passThreshold: 1, cases: [{ caseId: 'record-diagnosis-case', titleZh: '合成编码触发', expectedActive: true,
+        facts: [{ category: 'diagnosis', code: coding.code, display: '合成病案诊断' }] }] },
+      recognitionCard: { id: 'record-diagnosis-card', titleZh: '合成诊断', summaryZh: '合成诊断识别', escalationGuidanceZh: '合成诊断校验' },
+      toolPolicy: { allowedTools: [], forbiddenActions: [] },
+    })
+    const actor = (await s.runtime.identity.resolveSessionContext(new Headers({ cookie: coder }))).actor
+    const headers = { cookie: admin, origin: 'http://localhost', 'content-type': 'application/json', 'x-clinmesh-practitioner-role': 'practitioner-role-administrator' }
+    const installed = await s.runtime.app.request('/api/his/v1/admin/disease-packs/install', { method: 'POST',
+      headers: { ...headers, 'idempotency-key': randomUUID() }, body: JSON.stringify(await packInstallInput(artifact)) })
+    expect(installed.status, await installed.clone().text()).toBe(200)
+    expect(adminDiseasePackInstallResponseSchema.parse(await installed.json()).version.examResult.passed).toBe(true)
+    const scope = packId === 'coronary-cad' ? { kind: 'department', departmentCode: 'medicine' } : { kind: 'hospital' }
+    const enabled = await s.runtime.app.request(`/api/his/v1/admin/disease-packs/${packId}/enable`, { method: 'POST',
+      headers: { ...headers, 'idempotency-key': randomUUID() }, body: JSON.stringify({ scope, packVersion: '2099.0.0', expectedRevision: 0 }) })
+    expect(enabled.status, await enabled.clone().text()).toBe(200)
+    expect(adminDiseasePackEnablementResponseSchema.parse(await enabled.json()).enablement.packVersion).toBe('2099.0.0')
+    const proposed = await s.request(s.doctor, '/api/his/v1/catalogs/concept-mappings/proposals', { items: [{ domain: 'diagnosis',
+      sourceCode: coding.code, sourceSystem: coding.system, sourceDisplay: coding.display, targetConceptCode: 'record-pack-diagnosis',
+      relation: 'exact', mappingVersion: '1.0.0', effectiveDate: '2026-08-24' }] })
+    expect(proposed.status, await proposed.clone().text()).toBe(200)
+    const mapping = proposeHospitalConceptMappingsResponseSchema.parse(await proposed.json()).data.items[0]!
+    const approved = await s.request(admin, '/api/his/v1/catalogs/concept-mappings/actions/approve', { mappingIds: [mapping.mappingId] })
+    expect(approved.status, await approved.clone().text()).toBe(200)
+    approveHospitalConceptMappingsResponseSchema.parse(await approved.json())
+    const mappings = s.runtime.moduleHost.ports.resolve(CONCEPT_MAPPING_PORT)
+    const lookup = { asOfDate: '2026-08-24', sourceCode: coding.code, sourceSystem: coding.system,
+      subject: { kind: 'inpatient' as const, id: s.admission.id } }
+    const selectedMapping = mappings.hasApprovedExactDiagnosisMapping(actor, lookup)
+    const submitted = await s.request(s.doctor, `${s.path}/record/submit`, { expectedRevision: 0, expectedSourcesHash: draft.sourcesHash, mainProcedureExecutionId: null })
+    expect(submitted.status, await submitted.clone().text()).toBe(200)
+    inpatientRecordResponseSchema.parse(await submitted.json())
+    const reviewInput = { expectedRevision: 1, expectedSourcesHash: draft.sourcesHash }
+    const reviewed = await s.request(coder, `${s.path}/record/review`, { ...reviewInput, outcome: 'approved' })
+    expect(reviewed.status, await reviewed.clone().text()).toBe(200)
+    expect(inpatientRecordResponseSchema.parse(await reviewed.json()).data.reviews[0]!.outcome).toBe('approved')
+    expect(selectedMapping).toBe(true)
+    expect(mappings.hasApprovedExactDiagnosisMapping(actor, { asOfDate: lookup.asOfDate, sourceCode: coding.code, sourceSystem: coding.system })).toBe(packId !== 'coronary-cad')
+    const disabled = await s.runtime.app.request(`/api/his/v1/admin/disease-packs/${packId}/disable`, { method: 'POST',
+      headers: { ...headers, 'idempotency-key': randomUUID() }, body: JSON.stringify({ scope, expectedRevision: 1 }) })
+    expect(disabled.status).toBe(200)
+    adminDiseasePackEnablementResponseSchema.parse(await disabled.json())
+    expect(mappings.hasApprovedExactDiagnosisMapping(actor, lookup)).toBe(false)
+    const archived = await s.request(coder, `${s.path}/record/archive`, reviewInput)
+    expect(archived.status).toBe(409)
+    expect(apiErrorSchema.parse(await archived.json()).error.code).toBe('INPATIENT_RECORD_CODING_UNSUPPORTED')
+  }, 60_000)
+
   it('开发沙箱种子诊断在挂载完整目录重启后仍可审核归档，且新诊断只能选择完整目录', async () => {
     const s = await setup(100000, false, true)
     await finish(s)

@@ -564,12 +564,13 @@ export function createClinicalEvidenceModule(
           },
         })
         packInstall.restore()
-        conceptMappings?.registerStandardDiagnosisConceptChecker?.(code => (
-          diseasePacks.registry.listEffective().some(entry => (
+        conceptMappings?.registerStandardDiagnosisConceptChecker?.((code, scope, subject) => {
+          const registry = subject === undefined ? diseasePacks.registryForContext(scope) : diseasePacks.registryForSubject(scope, subject)
+          return registry.listEffective().some(entry => (
             (entry.pack.conceptVocabulary?.nodes.some(node => node.domain === 'diagnosis' && node.code === code) ?? false)
             || (entry.hospitalOverlay?.conceptVocabulary?.nodes.some(node => node.domain === 'diagnosis' && node.code === code) ?? false)
           ))
-        ))
+        })
         const knowledgeSemantics = new KnowledgeSemanticService({
           commands,
           ...(conceptMappings === undefined ? {} : { conceptMappings }),

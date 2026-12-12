@@ -287,7 +287,7 @@ export function extractEntityHubProjection(input: ExtractEntityHubInput): Entity
     const detailTokens = entity.detail !== undefined
       ? Object.values(entity.detail).flatMap(val => (Array.isArray(val) ? val : typeof val === 'string' ? [val] : []))
       : []
-    const haystack = `${entity.id} ${entity.title} ${entity.subtitle ?? ''} ${compactSummary} ${entity.badges.join(' ')} ${detailTokens.join(' ')}`.toLowerCase()
+    const haystack = `${entity.id} ${entity.title} ${entity.subtitle ?? ''} ${compactSummary} ${entity.badges.join(' ')} ${entity.domain ?? ''} ${detailTokens.join(' ')}`.toLowerCase()
     const prunedKeywords = (entity.keywords ?? []).filter(kw => !haystack.includes(kw.toLowerCase()))
     const {
       keywords: _rawKeywords,

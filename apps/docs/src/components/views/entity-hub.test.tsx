@@ -16,6 +16,7 @@ import { extractDecisionsProjection } from '../../../scripts/extractors/extract-
 import {
   extractEntityHubProjection,
   type HubEntityKind,
+  type HubEntityRecord,
 } from '../../../scripts/extractors/extract-entities.ts'
 import { extractGlossariesProjection } from '../../../scripts/extractors/extract-glossaries.ts'
 import { extractOperationsProjection } from '../../../scripts/extractors/extract-operations.ts'
@@ -122,6 +123,12 @@ afterEach(() => {
 })
 
 describe('extractEntityHubProjection', () => {
+  it('omits keywords already represented by the entity domain', () => {
+    for (const entity of entityHubProjection.entities) {
+      if (entity.domain !== undefined) expect(entity.keywords ?? [], entity.id).not.toContain(entity.domain)
+    }
+  })
+
   it('deterministically aggregates >= 500 entities across all 8 kinds with compact payload and zero leaks', () => {
     const first = extractEntityHubProjection(entityHubInput)
     const second = extractEntityHubProjection(entityHubInput)
@@ -216,6 +223,17 @@ describe('extractEntityHubProjection', () => {
 })
 
 describe('EntityHubView', () => {
+  it('finds domain metadata after redundant domain keywords are omitted', async () => {
+    const user = userEvent.setup()
+    const entity: HubEntityRecord = { id: 'adr:domain-probe', kind: 'adr', title: '独立域索引', summary: '按实体域检索', badges: [],
+      domain: 'architecture', portalRoute: '/architecture/decisions/' }
+    render(<MemoryRouter><EntityHubView meta={TEST_META} data={{ entities: [entity], relations: [], featuredHubIds: [entity.id],
+      stats: { totalEntities: 1, totalRelations: 0, countsByKind: { object: 0, term: 0, action: 0, rule: 0, operation: 0, module: 0, adr: 1, doc: 0 } },
+    }} /></MemoryRouter>)
+    await user.type(screen.getByLabelText('筛选索引树实体'), 'architecture')
+    expect(within(screen.getByRole('tree', { name: '按层级组织的统一实体目录树' })).getByText(entity.title)).toBeTruthy()
+  })
+
   it('renders PortalShell, default core entity, outlink/backlink navigation with Breadcrumb history, and sidebar filtering', async () => {
     const user = userEvent.setup()
     render(
