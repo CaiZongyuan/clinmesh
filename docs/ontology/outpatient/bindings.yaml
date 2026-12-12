@@ -100,6 +100,23 @@ objects:
     testRefs:
       - apps/server/tests/outpatient-workflow-registration-triage-pharmacy-http.test.ts
 
+  - ontologyId: AGG-AMBIENT-SCRIBE
+    context: clinical-business
+    fhirOwnership: domain-native
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/outpatient-workflows.md
+      anchor: 门诊知情听写与医生口述
+      label: 门诊听写知情与句段出处
+    sourceRefs:
+      - path: apps/server/src/modules/voice/application/ambient-scribe.ts
+        label: 知情控制与采集授权
+      - path: apps/server/src/modules/voice/infra/ambient-repository.ts
+        label: 会话与句段仓储
+    testRefs:
+      - apps/server/tests/ambient-scribe.test.ts
+
   - ontologyId: AGG-CONSULTATION
     context: clinical-business
     fhirOwnership: domain-native

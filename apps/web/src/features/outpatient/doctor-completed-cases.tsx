@@ -26,7 +26,7 @@ import {
   RotateCcwIcon,
   SearchIcon,
 } from 'lucide-react'
-import { useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { DownstreamReturnPanel, readClinicalChangeset } from '../clinical-proposal/index.ts'
 import { useModuleEnabled } from '../../shell/module-availability.ts'
 import { DiseasePackPopover } from '../cds/index.ts'
@@ -50,8 +50,10 @@ import {
 } from '../../shell/workspace-i18n.ts'
 import { WorkspaceSelect } from '../../shell/workspace-select.tsx'
 import { WorkspaceHeaderPatient } from '../../shell/workspace-card-layout.tsx'
+import { completedDownstreamKey } from './workspace-events.ts'
 
 interface DoctorCompletedCaseLibraryProps {
+  onActiveCaseChange?: (caseId: string | undefined) => void
   navigation: ReactNode
   locale: WorkspaceLocale
   onOpenCorrection: (caseId: string, target: CompletedCaseCorrectionTarget) => void
@@ -158,6 +160,7 @@ function formatDateTime(value: string, locale: WorkspaceLocale): string {
 }
 
 export function DoctorCompletedCaseLibrary({
+  onActiveCaseChange,
   navigation,
   locale,
   onOpenCorrection,
@@ -169,6 +172,7 @@ export function DoctorCompletedCaseLibrary({
   const [filters, setFilters] = useState<DoctorCompletedCaseFilters>({})
   const [page, setPage] = useState(1)
   const [selectedCaseId, setSelectedCaseId] = useState<string>()
+  useEffect(() => onActiveCaseChange?.(selectedCaseId), [onActiveCaseChange, selectedCaseId])
   const catalog = useQuery({
     queryFn: ({ signal }) => getClinicalCatalog(signal),
     queryKey: ['clinical-catalog', ...scope],
@@ -420,7 +424,7 @@ function CompletedCaseDetailView({ canCorrectReports, catalog, detail, locale, o
 }): React.JSX.Element {
   const messages = getWorkspaceMessages(locale)
   const proposalEnabled = useModuleEnabled('clinical-proposal', session)
-  const downstream = useQuery({ queryKey: ['completed-downstream', session.user.id, session.actor, detail.caseId], enabled: proposalEnabled,
+  const downstream = useQuery({ queryKey: completedDownstreamKey(session.user.id, session.actor, detail.caseId), enabled: proposalEnabled,
     queryFn: ({ signal }) => readClinicalChangeset('outpatient', detail.caseId, signal), retry: false })
   const imagingView = useImagingViewState(detail.caseId)
   const hasCorrectableClinicalDocument = detail.clinicalDocuments.some(

@@ -42,6 +42,7 @@ export const hisOperationHandlerOwnerSchema = z.enum([
   'SyntheticCaseVisitService',
   'ScenarioDataService',
   'WorkflowService',
+  'AmbientScribeService',
   'InsuranceService',
   'InpatientService',
   'IdentityService',
@@ -115,7 +116,17 @@ interface HisOperationCliMetadata {
   worlds?: ReadonlyArray<z.infer<typeof hisOperationWorldSchema>>
 }
 
+import { ambientActions } from './voice.ts'
+
+const ambientMetadata = (['read', ...ambientActions] as const).map((action): HisOperationCliMetadata => ({
+  id: `voice.ambient-scribe.${action}`, cliPath: ['voice', 'ambient-scribe', action],
+  identities: ['human'], roles: ['outpatient-doctor'], version: 1,
+  summary: `门诊医生本人操作：环境听写 ${action}`,
+  mode: action === 'read' ? 'query' : 'command', risk: action === 'read' ? 'read' : 'write',
+  requirements: { expectedVersions: false, idempotency: action === 'read' ? 'none' : 'required' },
+}))
 const operationCliMetadataList = [
+  ...ambientMetadata,
   {
     cliPath: ['payment', 'confirm-multi-charge'],
     id: 'payment.multi-charge.confirm',
@@ -2210,6 +2221,17 @@ const operationCliMetadataList = [
     version: 1,
   },
   {
+    cliPath: ['workspace', 'events'],
+    id: 'workspace.events',
+    identities: ['human'],
+    mode: 'query',
+    requirements: { expectedVersions: false, idempotency: 'none' },
+    risk: 'read',
+    roles: roleCodeSchema.options,
+    summary: '职工按请求岗位订阅工作区查询失效流（NDJSON）',
+    version: 1,
+  },
+  {
     cliPath: ['workspace', 'clock', 'get'],
     id: 'workspace.clock.read',
     mode: 'query',
@@ -3864,6 +3886,7 @@ const commandOperationAliases: Readonly<Record<string, string>> = {
 }
 
 const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillSchema>>> = {
+  ...Object.fromEntries(ambientMetadata.map(({ id }) => [id, 'clinmesh-doctor' as const])),
   'admin.laboratory-services.candidates.search': 'clinmesh-administrator',
   'admin.laboratory-services.job.get': 'clinmesh-administrator',
   'admin.laboratory-services.publish': 'clinmesh-administrator',
@@ -3882,6 +3905,7 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
   'catalog.services.search': 'clinmesh-doctor',
   [clinicalDocumentOperationIds.revise]: 'clinmesh-doctor',
   'command.receipt.get': 'clinmesh-shared',
+  'workspace.events': 'clinmesh-shared',
   'workspace.clock.read': 'clinmesh-shared',
   'doctor.case.get': 'clinmesh-doctor',
   'doctor.case.bedside-questionnaire.read': 'clinmesh-doctor',
@@ -4065,6 +4089,7 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
 function handlerOwnerFor(
   operation: HisOperationRuntimeDefinition,
 ): z.infer<typeof hisOperationHandlerOwnerSchema> {
+  if (operation.id.startsWith('voice.')) return 'AmbientScribeService'
   if (operation.id.startsWith('agent-action.')) return 'AgentActionProposalService'
   if (
     operation.id.startsWith('admin.deployment-policy.')
@@ -4183,6 +4208,7 @@ export function assertHisOperationPreviewableInvariants(
 }
 
 const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule>> = {
+  ...Object.fromEntries(ambientMetadata.map(({ id }) => [id, 'voice' as const])),
   // kernel
   'agent-action.propose': 'kernel',
   'agent-action.list': 'kernel',
@@ -4194,6 +4220,7 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   'inbound.backfill.trigger': 'kernel',
   'inbound.dead-letter.retry': 'kernel',
   'inbound.dead-letter.discard': 'kernel',
+  'workspace.events': 'kernel',
   'workspace.clock.read': 'kernel',
   // data-governance
   'admin.deployment-policy.read': 'data-governance',
@@ -4733,6 +4760,7 @@ const operationRoutes = hisOperationCatalog.map(operation => ({
 }))
 
 export const HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS: ReadonlySet<string> = new Set([
+  ...ambientMetadata.map(({ id }) => id),
   'admin.disease-packs.dev-reload',
   'admin.disease-packs.install',
   'admin.integration-assessment.confirm',

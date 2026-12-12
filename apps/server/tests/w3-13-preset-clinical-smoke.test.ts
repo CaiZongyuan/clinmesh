@@ -1,12 +1,14 @@
 import { fhirBundleSchema, fhirResourceSchema, operationOutcomeSchema } from '@clinmesh/contracts/fhir'
 import { scenarioCommandResponseSchema } from '@clinmesh/contracts/his'
 import { randomUUID } from 'node:crypto'
+import Database from 'better-sqlite3'
 import { z } from 'zod'
-import { acknowledgeClinicalDirectiveResponseSchema, readClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
+import { acknowledgeClinicalDirectiveResponseSchema, readClinicalChangesetResponseSchema, signClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
 import { apiErrorSchema, clinicalDocumentDraftResponseSchema, encounterCompletionPreviewSchema, encounterCompletionResponseSchema } from '@clinmesh/contracts/his'
 import { activeHisOperationsResponseSchema } from '@clinmesh/contracts/his-operations'
 import { ASSEMBLY_PRESET_IDS } from '@clinmesh/contracts/runtime-assembly'
 import { afterEach, describe, expect, it } from 'vitest'
+import { withLockedPreview } from './fixtures/locked-preview.ts'
 import type { ExternalClinicalWritePort } from '@clinmesh/contracts/narrow-ports'
 import { CLOSURE_RESOLUTION_PORT } from '../src/modules/longitudinal-care/ports.ts'
 import { CommandTransaction } from '../src/kernel/index.ts'
@@ -381,9 +383,20 @@ describe('W3-13 预设真实装配与临床签批冒烟', () => {
     const counts = () => tables.map(table => z.object({ count: z.number() }).parse(runtime.database.driver.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get()).count)
     const before = counts()
     const proposal = runtime.resolvePort(CLINICAL_PROPOSAL_PORT)
-    proposal.setTestHooks!({ nowMs: () => 0 })
+    const writer = new Database(runtime.database.databasePath, { timeout: 0, fileMustExist: true })
+    cleanups.push(async () => { writer.close() })
+    let acquisitions = 0
+    proposal.setTestHooks!({
+      nowMs: () => 0,
+      onPreviewGroupStart() {
+        writer.exec('BEGIN IMMEDIATE')
+        acquisitions++
+        writer.exec('ROLLBACK')
+      },
+    })
     const preview = await presetSmokePreview(doctor, draft)
     proposal.setTestHooks!(undefined)
+    expect(acquisitions).toBe(4)
     expect(preview.degraded).toBe(false)
     expect(preview.groups.map(group => group.status), JSON.stringify(preview.groups)).toEqual(['ready', 'ready', 'ready', 'ready'])
     expect(preview.groups).toHaveLength(4)
@@ -393,6 +406,69 @@ describe('W3-13 预设真实装配与临床签批冒烟', () => {
     expect(draft.groups.find(group => group.groupKind === 'investigation-batch')?.payload.items).toHaveLength(3)
     expect(draft.groups.find(group => group.groupKind === 'prescription-sheet')?.payload.items).toHaveLength(3)
     expect(counts()).toEqual(before)
+    const compareLocked = async (preview: Awaited<ReturnType<typeof presetSmokePreview>>) => {
+      const locked = await withLockedPreview(runtime.database, () => presetSmokePreview(doctor, draft))
+      expect({ ...locked, checkedAt: preview.checkedAt }).toEqual(preview)
+      expect(counts()).toEqual(before)
+    }
+    proposal.setTestHooks!({ nowMs: () => 0 })
+    await compareLocked(preview)
+    writer.exec(`
+      CREATE TRIGGER fail_second_lab BEFORE INSERT ON laboratory_request
+      WHEN EXISTS (SELECT 1 FROM laboratory_request WHERE case_id = NEW.case_id)
+      BEGIN SELECT RAISE(ABORT, 'second lab refused'); END;
+      CREATE TRIGGER reject_leaked_lab BEFORE INSERT ON prescription
+      WHEN EXISTS (SELECT 1 FROM laboratory_request WHERE case_id = NEW.case_id)
+      BEGIN SELECT RAISE(ABORT, 'lab escaped savepoint'); END;
+    `)
+    const failed = await presetSmokePreview(doctor, draft)
+    expect(failed.groups.map(group => group.status)).toEqual(['ready', 'ready', 'blocked', 'ready'])
+    expect(failed.groups[2]!.issues).toContainEqual(expect.objectContaining({ severity: 'hard-block', message: 'second lab refused' }))
+    expect(failed.canSign).toBe(false)
+    await compareLocked(failed)
+    proposal.setTestHooks!(undefined)
+  }, 45_000)
+
+  it('跨连接写入使运行中的快照失效，冻结时再次复核快照', async () => {
+    const harness = await createPresetSmokeRuntime('full-hospital')
+    cleanups.push(harness.close)
+    const { runtime } = harness
+    const admin = await presetSmokeLogin(runtime, harness.adminEmail)
+    const doctor = await presetSmokeDoctor(runtime, admin)
+    const draft = await presetSmokeTypicalDraft(runtime, admin, doctor)
+    const writer = new Database(runtime.database.databasePath, { timeout: 0, fileMustExist: true })
+    cleanups.push(async () => { writer.close() })
+    const proposal = runtime.resolvePort(CLINICAL_PROPOSAL_PORT)
+    const input = {
+      subjectKind: 'outpatient', subjectId: draft.subjectId, expectedRev: draft.rev,
+      selectedGroupIds: draft.groups.map(group => group.groupId),
+    }
+    const expectStale = async (response: Response) => {
+      expect(response.status).toBe(409)
+      expect(apiErrorSchema.parse(await response.json()).error.code).toBe('CHANGESET_PREVIEW_STALE')
+    }
+    proposal.setTestHooks!({
+      nowMs: () => 0,
+      onPreviewGroupStart({ index }) {
+        if (index === 1) writer.pragma('user_version = 1')
+      },
+    })
+    await expectStale(await doctor.post('/api/his/v1/clinical-changesets/actions/preview-sign', { input }))
+    proposal.setTestHooks!({ nowMs: () => 0 })
+    const preview = await presetSmokePreview(doctor, draft)
+    proposal.setTestHooks!({ onBeforeFreeze: async () => { writer.pragma('user_version = 2') } })
+    await expectStale(await doctor.post('/api/his/v1/clinical-changesets/actions/sign', {
+      input: { ...input, previewDigest: preview.payloadDigest },
+    }))
+    const replayedGroups: string[] = []
+    proposal.setTestHooks!({ onPreviewGroupStart: ({ groupId }) => { replayedGroups.push(groupId) } })
+    const signed = await doctor.post('/api/his/v1/clinical-changesets/actions/sign', {
+      input: { ...input, previewDigest: preview.payloadDigest },
+    })
+    proposal.setTestHooks!(undefined)
+    expect(signed.status, await signed.clone().text()).toBe(200)
+    expect(replayedGroups).toEqual(preview.selectedGroupIds)
+    expect(signClinicalChangesetResponseSchema.parse(await signed.json()).data.outcome).toBe('committed')
   }, 45_000)
 
   it('关闭 clinical-proposal 后低层旧草稿与完诊扩展退化为空操作', async () => {

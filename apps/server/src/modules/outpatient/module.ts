@@ -814,6 +814,8 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
       context.ports.register(
         OUTPATIENT_SCOPE_LOOKUP_PORT,
         {
+          isActiveResponsibleCase: (actor, caseId) => cases.isActiveResponsibleCase(actor, caseId),
+          findCaseIdByComposition: (scope, id) => documents.findSignedDocumentRevisionSourceByComposition(scope, id)?.case_id,
           findCaseScopeByCaseId: (scope, caseId) => {
             const row = cases.findCaseById(scope, caseId)
             if (row === undefined) return undefined

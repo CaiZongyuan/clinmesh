@@ -556,6 +556,42 @@ aggregates:
         violationMessage: 分诊血压记录中收缩压必须严格大于舒张压。
         enforcedAt: ALWAYS
 
+  - id: AGG-AMBIENT-SCRIBE
+    name: AmbientScribeSession
+    alias: 环境听写会话
+    aggregateType: AGGREGATE_ROOT
+    description: 同诊次同业务日仅一个未结束会话。接诊医生明确记录患者同意才能采集；隐私暂停停发并计次，恢复需本人操作。拒绝立即停麦并跨日锁定，记录撤回拒绝仅回到待知情，重新同意后才能开启。医生主动按住口述独立于此授权。
+    lifecycle: [pending, recording, paused, declined, ended]
+    tags: [clinical-business, domain-native, outpatient-core]
+    attributes:
+      - { name: caseId, label: 门诊病例, type: String, required: true }
+      - { name: businessDate, label: 业务日期, type: Date, required: true }
+      - name: status
+        label: 知情状态
+        type: Enum
+        required: true
+        defaultValue: pending
+        enumValues: [pending, recording, paused, declined, ended]
+      - { name: pauseCount, label: 隐私暂停次数, type: Integer, required: true }
+      - { name: declinedAt, label: 拒绝时间, type: DateTime, required: false }
+      - { name: examActive, label: 口述查体专道开启, type: Boolean, required: true }
+    entities:
+      - name: AmbientScribeSegment
+        alias: 环境听写句段
+        description: 仅保留转写和来源状态，流内同句修订不重复。说话人默认待定，由医生标记；仅在已确认的专道采集区间内、已定稿且时间已知的完整句段可带查体标记。
+        localId: seq
+        cardinality: ZERO_OR_MORE
+        cascadeDelete: false
+        attributes:
+          - { name: seq, label: 会话句序, type: Integer, required: true }
+          - { name: streamId, label: 采集流标识, type: String, required: true }
+          - { name: segmentId, label: 流内句段标识, type: String, required: true }
+          - { name: transcript, label: 转写, type: String, required: true }
+          - { name: finalized, label: 上游定稿, type: Boolean, required: true }
+          - { name: timing, label: 声学时间状态, type: Enum, enumValues: [known, unknown], required: true }
+          - { name: speakerHint, label: 说话人, type: String, required: false }
+          - { name: examLane, label: 口述查体, type: Boolean, required: true }
+
   - id: AGG-CONSULTATION
     name: Consultation
     alias: 受控自由问诊

@@ -26,7 +26,7 @@ import {
   expectedSchemaVersion,
   openClinMeshDatabase,
   restoreDatabase,
-  type ClinMeshDatabase,
+  ClinMeshDatabase,
 } from '../src/infrastructure/sqlite/database.ts'
 import { inpatientCommandResponseSchema } from '@clinmesh/contracts/inpatient'
 import {
@@ -388,7 +388,7 @@ describe('W4-1a care_team_assignment rebuild migration, legacy compatibility, pr
     // 2c. 正式升级：外键全程开启，提交前全量 FK 检查通过，6 条常规存量行逐列不变，3 条旧边界行按规则转换且零丢行
     const upgradeResult = applyMigrations(legacyDbReopened)
     expect(upgradeResult).toEqual({
-      applied: [TARGET_MIGRATION, '0154_bedside-questionnaire-subject-kinds.sql', '0155_duty-roster-entry.sql', '0156_clinical-prompt-action-context.sql', '0157_registration-authority-takeover.sql', '0158_drop-doctor-recommendations.sql', '0159_clinical-reported-facts.sql', '0160_disease-pack-version.sql', '0161_downstream-return.sql', '0162_disease-pack-enablement.sql', '0163_patient-pack-binding.sql', '0166_diagnostic-closure.sql', '0168_patient-channel-session.sql', '0172_changeset-return-source.sql', '0173_subject-stage-audit.sql'],
+      applied: [TARGET_MIGRATION, '0154_bedside-questionnaire-subject-kinds.sql', '0155_duty-roster-entry.sql', '0156_clinical-prompt-action-context.sql', '0157_registration-authority-takeover.sql', '0158_drop-doctor-recommendations.sql', '0159_clinical-reported-facts.sql', '0160_disease-pack-version.sql', '0161_downstream-return.sql', '0162_disease-pack-enablement.sql', '0163_patient-pack-binding.sql', '0166_diagnostic-closure.sql', '0168_patient-channel-session.sql', '0170_ambient-scribe.sql', '0172_changeset-return-source.sql', '0173_subject-stage-audit.sql'],
       schemaVersion: expectedSchemaVersion(),
     })
     expect(legacyDbReopened.diagnostics().integrity).toBe('ok')
@@ -1817,15 +1817,13 @@ describe('W4-1a SQL pushdown parity vs per-item judgment and strict EXPLAIN QUER
     const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local', password)
     const actor = (await runtime.identity.resolveSessionContext(new Headers({ cookie: doctorCookie }))).actor
     const queries: string[] = []
-    const database: ClinMeshDatabase = {
-      ...runtime.database,
-      close: () => runtime.database.close(),
-      diagnostics: () => runtime.database.diagnostics(),
-      driver: instrumentSqliteDriver(runtime.database.driver, {
+    const database = new ClinMeshDatabase(
+      instrumentSqliteDriver(runtime.database.driver, {
         observeStatement: measurement => { if (measurement.kind === 'query') queries.push(measurement.sql) },
         observeTransaction: () => {},
       }),
-    }
+      runtime.database,
+    )
     const access = new AccessJudgmentService({ database, fhir: new FhirRepository(database) })
     expect(access.evaluatePatientAccess(actor, 'patient-without-assignments')).toEqual({
       canRead: false, canWrite: false, source: 'denied',

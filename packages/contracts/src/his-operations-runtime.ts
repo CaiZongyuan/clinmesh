@@ -380,6 +380,7 @@ import {
   returnPrescriptionResponseSchema,
   prescriptionReviewResponseSchema,
   withdrawPrescriptionResponseSchema,
+  workspaceEventFrameSchema,
   workspaceClockSchema,
 } from './his.ts'
 import {
@@ -1329,7 +1330,15 @@ export interface HisOperationRuntimeDefinition {
   output: z.ZodType
 }
 
+import { ambientActions, ambientControls, ambientQuerySchema, ambientSessionSchema, ambientViewSchema } from './voice.ts'
+
 const rawOperationRuntimeDefinitions = [
+  { id: 'voice.ambient-scribe.read', http: { method: 'GET', path: '/api/his/v1/voice/ambient-scribe' }, input: ambientQuerySchema, output: ambientViewSchema },
+  ...ambientActions.map(action => ({
+    id: `voice.ambient-scribe.${action}`,
+    http: { method: 'POST' as const, path: `/api/his/v1/voice/ambient-scribe/${action}`, encodeBody: (raw: unknown) => ({ input: ambientControls[action].parse(raw) }) },
+    input: ambientControls[action], output: commandResponseSchema(ambientSessionSchema),
+  })),
   {
     id: 'payment.multi-charge.confirm',
     http: { method: 'POST', path: '/api/his/v1/payments/:previewId/actions/confirm-multi-charge' },
@@ -2479,6 +2488,15 @@ const rawOperationRuntimeDefinitions = [
     id: 'prescription.dispense',
     input: prescriptionDispenseOperationInputSchema,
     output: dispenseResponseSchema,
+  },
+  {
+    http: {
+      method: 'GET',
+      path: '/api/his/v1/workspace/events',
+    },
+    id: 'workspace.events',
+    input: emptyInputSchema,
+    output: workspaceEventFrameSchema,
   },
   {
     http: {
