@@ -4,6 +4,10 @@
 
 <a id="业务会话"></a>
 
+## 检查结果闭环
+
+门诊医生、随访护士可用 `clinmesh longitudinal closure list` 查看当前岗位可读的闭环，附加 `--patient-id <patient-id>` 限定患者。用 `clinmesh longitudinal closure read --closure-id <closure-id>` 查看待回申请和逐版本待复核状态。只读命令不代替医生确认，见[操作边界](../architecture/agent-integration.md#检查结果闭环查询)。
+
 ## 业务会话与能力策略
 
 助手对话绑定登录账号、工作空间、Epoch、当前患者及创建时的执业岗位。它以 `actor-clinician-assistant` 委托会话行动，不转发或缓存医生的 Cookie／token。其他页面切岗不影响已有对话；登出、会话过期或委托岗位停用后，下一次调用被拒绝，已有草稿与提议保留。

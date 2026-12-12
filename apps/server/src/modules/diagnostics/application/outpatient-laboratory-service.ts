@@ -2853,7 +2853,7 @@ export class OutpatientLaboratoryService {
       )
     }
     const specimenId = specimenReference.slice('Specimen/'.length)
-    const acknowledgement = this.#repository.findReportAcknowledgement(context, diagnosticReportId)
+    const acknowledgement = this.#repository.findReportAcknowledgement(context, diagnosticReportId, Number(reportResource.meta!.versionId))
     if (acknowledgement !== undefined && acknowledgement.request_id !== requestId) {
       throw createDiagnosticsWorkflowError(
         this.#contextPort,

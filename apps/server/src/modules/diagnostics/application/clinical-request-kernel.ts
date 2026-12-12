@@ -140,8 +140,8 @@ export class ClinicalRequestKernel {
     }
   }
 
-  isReportAcknowledged(context: ActorContext, reportId: string) {
-    return this.#repository.findReportAcknowledgement(context, reportId) !== undefined
+  isReportAcknowledged(context: ActorContext, reportId: string, version: number) {
+    return this.#repository.findReportAcknowledgement(context, reportId, version) !== undefined
   }
 
   pendingServiceRequestIds(context: ActorContext, caseId: string) {
@@ -554,7 +554,9 @@ export class ClinicalRequestKernel {
         `Only the current signed ${policy.label} report can be acknowledged`,
       )
     }
-    const existing = this.#repository.findReportAcknowledgement(context, input.diagnosticReportId)
+    const report = transaction.fhir.read(context, 'DiagnosticReport', input.diagnosticReportId)
+    const reportVersion = Number(report.meta!.versionId)
+    const existing = this.#repository.findReportAcknowledgement(context, input.diagnosticReportId, reportVersion)
     if (existing !== undefined) {
       if (existing.request_id !== request.request_id) {
         throw createDiagnosticsWorkflowError(
@@ -581,7 +583,6 @@ export class ClinicalRequestKernel {
       )
     }
     if (request.version !== input.expectedRequestVersion) throw this.#versionChanged(policy)
-    const report = transaction.fhir.read(context, 'DiagnosticReport', input.diagnosticReportId)
     if (!isSignedDiagnosticReportStatus(report.status)) {
       throw createDiagnosticsWorkflowError(
         this.#contextPort,
@@ -593,6 +594,7 @@ export class ClinicalRequestKernel {
     const acknowledgementId = uuidv7()
     const nextVersion = request.version + 1
     this.#repository.insertReportAcknowledgement(context, {
+      reportVersion,
       acknowledgementId,
       requestId: request.request_id,
       diagnosticReportId: input.diagnosticReportId,

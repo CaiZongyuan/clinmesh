@@ -1,3 +1,4 @@
+import type { ClosureQuery } from '../ports.ts'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { closureHeaderSchema } from '@clinmesh/contracts/longitudinal-care'
@@ -33,7 +34,7 @@ export function closureStore(database: ClinMeshDatabase, fhir: FhirRepository, a
         insert.run(...scope, randomUUID(), request)
       }
     },
-    list(actor: ActorContext, patientId?: string, closureId?: string) {
+    list(actor: ActorContext, { patientId, closureId }: ClosureQuery) {
       const predicate = access.buildSubjectAccessPredicate(actor, {
         workspaceIdExpr: 'c.workspace_id', epochExpr: 'c.epoch', patientIdExpr: 'c.patient_id', subjectIdExpr: 'c.closure_id',
       }, { subjectKind: 'diagnostic-closure', mode: 'read' })

@@ -1,4 +1,7 @@
 import { backupDatabase, canonicalStateHash, expectedSchemaVersion, openClinMeshDatabase, restoreDatabase } from '../src/infrastructure/sqlite/database.ts'
+import { WorkspaceRepository } from '../src/kernel/index.ts'
+import { IDENTITY_PORT } from '../src/modules/identity/ports.ts'
+import { scenarioCommandResponseSchema } from '@clinmesh/contracts/his'
 import { closureListResponseSchema } from '@clinmesh/contracts/longitudinal-care'
 import { randomUUID } from 'node:crypto'
 import { rm } from 'node:fs/promises'
@@ -832,6 +835,47 @@ describe('Preview W4-2｜四类医技更正、同事务钩子与功能检查更�
       const facts = examLedger.facts.filter(f => f.itemCode.code === code && f.recordStatus === 'corrected')
       expect(facts.length, code).toBeGreaterThan(0)
     }
+  })
+
+  it('终态运行仅允许当前 Epoch 迟到更正，普通写入和旧 Epoch 补救不留副作用', async () => {
+    const { adminCookie, doctorCookie, examCaseId, readCase, runtime } = await setupFourDiagnosticsVisit()
+    const request = (await readCase(examCaseId)).examinationRequests!.requests[0]!
+    const diagnosticReportId = request.report!.diagnosticReportId
+    const path = `/api/his/v1/examination-requests/${request.id}/reports/${diagnosticReportId}/actions/`
+    const identity = runtime.moduleHost.ports.resolve(IDENTITY_PORT)
+    const admin = await identity.resolveRequestActor(new Headers(mutation(adminCookie, {}).headers), 'POST', `${path}correct`)
+    const doctor = await identity.resolveRequestActor(new Headers(mutation(doctorCookie, {}).headers), 'POST', `${path}acknowledge`)
+    const diagnostics = runtime.moduleHost.ports.resolve(DIAGNOSTICS_PORT)
+    const workspace = new WorkspaceRepository(runtime.database)
+    expect(workspace.markScenarioRunCompleted(admin, new Date().toISOString())).toBe(true)
+    const status = () => runtime.database.driver.prepare('SELECT status FROM scenario_run WHERE epoch=? AND scenario_run_id=?').get(admin.epoch, admin.scenarioRunId)
+    expect(status()).toEqual({ status: 'completed' })
+    const target = { diagnosticReportId, requestId: request.id, expectedRequestVersion: request.version,
+      expectedVersions: { [`DiagnosticReport/${diagnosticReportId}`]: request.report!.diagnosticReportVersion } }
+    const businessState = () => ['laboratory_request', 'laboratory_report_acknowledgement', 'laboratory_report_revision',
+      'diagnostic_closure', 'diagnostic_closure_report_link', 'care_team_assignment', 'outbox_event', 'command_receipt',
+      'fhir_resource', 'fhir_history'].map(table => runtime.database.driver.prepare(`SELECT * FROM ${table}${table.startsWith('fhir_') ? " WHERE resource_type <> 'AuditEvent'" : ''}`).all())
+    const failedAudit = () => runtime.database.driver.prepare(`SELECT operation FROM audit_log WHERE workspace_id=? AND epoch=?
+      AND outcome='failed' ORDER BY sequence DESC LIMIT 1`).get(admin.workspaceId, admin.epoch)
+    const before = businessState()
+    const inactive = expect.objectContaining({ code: 'CONTEXT_INACTIVE' })
+    expect(() => diagnostics.acknowledgeExaminationReport({ ...target, context: doctor, idempotencyKey: randomUUID() })).toThrow(inactive)
+    expect(businessState()).toEqual(before)
+    expect(failedAudit()).toEqual({ operation: 'examination-report.acknowledge' })
+    const correct = () => diagnostics.correctExaminationReport({ ...target, context: admin, idempotencyKey: randomUUID(),
+      conclusion: '复核后更正心率', reason: '核对原始记录', results: [{ code: 'ventricular-rate', display: '心室率',
+        interpretation: 'normal', referenceRange: { low: 60, high: 100, text: '60-100 bpm' },
+        unit: { code: '/min', display: '次/分', system: 'http://unitsofmeasure.org' }, value: 80 }] })
+    const corrected = correctExaminationReportResponseSchema.parse(correct()).data
+    expect(runtime.fhir.read(admin, 'DiagnosticReport', corrected.diagnosticReportId).status).toBe('corrected')
+    expect(status()).toEqual({ status: 'completed' })
+    const reset = await runtime.app.request(`/api/sim/v1/scenario-runs/${admin.scenarioRunId}/actions/reset`, mutation(adminCookie, {}))
+    expect(reset.status, await reset.clone().text()).toBe(200)
+    expect(scenarioCommandResponseSchema.parse(await reset.json()).data.epoch).not.toBe(admin.epoch)
+    const after = businessState()
+    expect(correct).toThrow(inactive)
+    expect(businessState()).toEqual(after)
+    expect(failedAudit()).toEqual({ operation: 'examination-report.correct' })
   })
 
   it('examination-report.correct 仅允许人类管理员按报告编号调用，拒绝其他岗位、智能体与不匹配报告编号', async () => {

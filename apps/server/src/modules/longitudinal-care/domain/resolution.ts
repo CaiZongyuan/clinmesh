@@ -13,7 +13,7 @@ const resolved = z.object({
   openResponsibilities: z.array(id).length(0),
   reports: z.array(z.object({
     reportId: id, reportVersion: z.number().int().positive(), reviewed: z.literal(true),
-    contact, responsibility: z.enum(['resolved', 'transferred']),
+    contact: contact.exclude(['unreachable-escalated']), responsibility: z.enum(['resolved', 'transferred']),
   })).nonempty(),
 }).and(z.discriminatedUnion('resolution', [
   z.object({ resolution: z.literal('normal-no-contact-needed'), contact: z.literal('not-required') }),
@@ -24,5 +24,11 @@ const resolved = z.object({
 ]))
 
 export function assertClosureResolution(input: unknown): void {
-  if (!resolved.safeParse(input).success) throw new ClosureResolutionError('尚有未结责任，或结束人与原因、告知依据不完整')
+  const result = resolved.safeParse(input)
+  if (!result.success) throw new ClosureResolutionError('尚有未结责任，或结束人与原因、告知依据不完整')
+  const { contact, reports } = result.data
+  if ((contact === 'not-required' && reports.some(r => r.contact !== contact))
+    || (contact !== 'not-required' && !reports.some(r => r.contact === contact))) {
+    throw new ClosureResolutionError('结束原因与逐版本告知依据不一致')
+  }
 }

@@ -1,4 +1,27 @@
 -- 0166 W4-6a
+ALTER TABLE laboratory_report_acknowledgement RENAME TO acknowledgement_before_0166;
+CREATE TABLE laboratory_report_acknowledgement (
+  workspace_id TEXT NOT NULL,
+  epoch TEXT NOT NULL,
+  acknowledgement_id TEXT NOT NULL,
+  request_id TEXT NOT NULL,
+  diagnostic_report_id TEXT NOT NULL,
+  acknowledged_by TEXT NOT NULL,
+  acknowledged_by_practitioner_role_id TEXT NOT NULL,
+  acknowledged_at TEXT NOT NULL,
+  request_version INTEGER NOT NULL CHECK (request_version > 0),
+  diagnostic_report_version INTEGER NOT NULL CHECK (diagnostic_report_version > 0),
+  PRIMARY KEY (workspace_id, epoch, acknowledgement_id),
+  UNIQUE (workspace_id, epoch, diagnostic_report_id, diagnostic_report_version),
+  FOREIGN KEY (workspace_id, epoch, request_id)
+    REFERENCES laboratory_request (workspace_id, epoch, request_id) ON DELETE RESTRICT
+) STRICT;
+-- 院内旧报告更正创建新 ID，每个 ID 仅有版本 1。
+INSERT INTO laboratory_report_acknowledgement SELECT *, 1 FROM acknowledgement_before_0166;
+DROP TABLE acknowledgement_before_0166;
+CREATE INDEX laboratory_report_acknowledgement_request_idx ON laboratory_report_acknowledgement
+  (workspace_id, epoch, request_id, acknowledged_at);
+
 CREATE TABLE diagnostic_closure (
  workspace_id TEXT NOT NULL, epoch TEXT NOT NULL, closure_id TEXT NOT NULL,
  task_id TEXT NOT NULL, patient_id TEXT NOT NULL, origin_encounter_id TEXT,

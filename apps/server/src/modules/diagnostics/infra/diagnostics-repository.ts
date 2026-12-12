@@ -472,14 +472,14 @@ export class DiagnosticsRepository {
     return result.changes === 1
   }
 
-  findReportAcknowledgement(context: RepoScope, diagnosticReportId: string) {
+  findReportAcknowledgement(context: RepoScope, diagnosticReportId: string, reportVersion: number) {
     return reportAcknowledgementRowSchema.optional().parse(
       this.#database.driver.prepare(`
         SELECT acknowledgement_id, acknowledged_at, acknowledged_by,
           diagnostic_report_id, request_id, request_version
         FROM laboratory_report_acknowledgement
-        WHERE workspace_id = ? AND epoch = ? AND diagnostic_report_id = ?
-      `).get(context.workspaceId, context.epoch, diagnosticReportId),
+        WHERE workspace_id = ? AND epoch = ? AND diagnostic_report_id = ? AND diagnostic_report_version = ?
+      `).get(context.workspaceId, context.epoch, diagnosticReportId, reportVersion),
     )
   }
 
@@ -487,6 +487,7 @@ export class DiagnosticsRepository {
     context: RepoScope,
     input: {
       acknowledgementId: string
+      reportVersion: number
       requestId: string
       diagnosticReportId: string
       acknowledgedBy: string
@@ -499,8 +500,8 @@ export class DiagnosticsRepository {
       INSERT INTO laboratory_report_acknowledgement (
         workspace_id, epoch, acknowledgement_id, request_id, diagnostic_report_id,
         acknowledged_by, acknowledged_by_practitioner_role_id, acknowledged_at,
-        request_version
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        request_version, diagnostic_report_version
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       context.workspaceId,
       context.epoch,
@@ -511,6 +512,7 @@ export class DiagnosticsRepository {
       input.acknowledgedByPractitionerRoleId,
       input.acknowledgedAt,
       input.requestVersion,
+      input.reportVersion,
     )
   }
 

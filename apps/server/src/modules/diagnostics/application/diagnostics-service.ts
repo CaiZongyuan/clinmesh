@@ -115,8 +115,8 @@ export class DiagnosticsService implements DiagnosticsPort {
 
   // ── Shared ClinicalRequestKernel helpers ────────────────────────────────────
 
-  isReportAcknowledged(context: ActorContext, reportId: string) {
-    return this.#requests.isReportAcknowledged(context, reportId)
+  isReportAcknowledged(context: ActorContext, reportId: string, version: number) {
+    return this.#requests.isReportAcknowledged(context, reportId, version)
   }
 
   pendingServiceRequestIds(context: ActorContext, caseId: string) {

@@ -541,7 +541,7 @@ export interface DiagnosticsPort {
   ensureBaselineServices?(): void
 
   // Shared clinical request kernel helpers
-  isReportAcknowledged(context: ActorContext, reportId: string): boolean
+  isReportAcknowledged(context: ActorContext, reportId: string, version: number): boolean
   pendingServiceRequestIds(context: ActorContext, caseId: string): string[]
   openRequestStatuses(context: ActorContext, caseId: string): ClinicalRequestStatus[]
   assertDoctorCaseAccessible(context: ActorContext, caseId: string): void

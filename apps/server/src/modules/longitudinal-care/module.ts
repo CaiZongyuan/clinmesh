@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { assertClosureResolution, ClosureResolutionError } from './domain/resolution.ts'
+import { CLOSURE_RESOLUTION_PORT, type ClosureQuery } from './ports.ts'
 import { closureRoutes } from './http/routes.ts'
 import { z } from 'zod'
 import { CRITICAL_ALERT_STATUS_PORT, getTablesByOwner, type ActorContext, type ModuleDefinition } from '../../kernel/index.ts'
@@ -17,7 +19,7 @@ export const longitudinalCareModule: ModuleDefinition = {
   optionalConsumes: ['outpatient', 'inpatient', 'diagnostics', 'clinical-evidence'],
   ownedTables: getTablesByOwner('longitudinal-care'),
   subscribesHooks: [DIAGNOSTICS_REPORT_PUBLISHED_HOOK, DIAGNOSTICS_REQUEST_CANCELLED_HOOK],
-  providesPorts: [OUTPATIENT_REPORT_CLOSURE_EXTENSION_PORT],
+  providesPorts: [OUTPATIENT_REPORT_CLOSURE_EXTENSION_PORT, CLOSURE_RESOLUTION_PORT],
   consumesPorts: [IDENTITY_PORT, ACCESS_JUDGMENT_PORT, CARE_TEAM_WRITE_PORT],
   register(context) {
     if (!context.unitOfWork) throw new Error('纵向照护需要事务支持')
@@ -59,13 +61,33 @@ export const longitudinalCareModule: ModuleDefinition = {
       },
     }, { providerModuleId: 'longitudinal-care' })
 
-    function query(actor: ActorContext, patientId?: string, closureId?: string) {
+    context.ports.register(CLOSURE_RESOLUTION_PORT, {
+      assertResolvable(actor, { closureId, resolution, resolutionNote }) {
+        workspaces.assertCurrent(actor, actor.scenarioRunId)
+        const [closure] = store.list(actor, { closureId })
+        if (!closure || closure.status === 'closed' || closure.status === 'cancelled') {
+          throw new ClosureResolutionError('没有可结束的检查结果闭环')
+        }
+        const links = tracking.links(actor, closureId)
+        const reports = links.reports.map(({ reportId, reportVersion, disposition }) => ({
+          reportId, reportVersion, reviewed: diagnostics?.isReportAcknowledged(actor, reportId, reportVersion),
+          contact: disposition?.contact, responsibility: disposition?.responsibility,
+        }))
+        assertClosureResolution({
+          resolvedByRoleId: actor.practitionerRoleId, resolution, resolutionNote, contact: closure.contact,
+          pendingRequestIds: links.pendingRequestIds, reports,
+          openResponsibilities: reports.filter(r => !r.responsibility || r.responsibility === 'open').map(r => r.reportId),
+        })
+      },
+    }, { providerModuleId: 'longitudinal-care' })
+
+    function query(actor: ActorContext, filter: ClosureQuery) {
       workspaces.assertCurrent(actor, actor.scenarioRunId)
-      const rows = store.list(actor, patientId, closureId)
+      const rows = store.list(actor, filter)
       return Promise.all(rows.map(async row => {
         const links = tracking.links(actor, row.closureId)
         const reports = links.reports.map(report => ({ ...report,
-          pendingReview: !diagnostics?.isReportAcknowledged(actor, report.reportId),
+          pendingReview: !diagnostics?.isReportAcknowledged(actor, report.reportId, report.reportVersion),
         }))
         const alerts = reports.length ? await context.ports.tryResolve(CRITICAL_ALERT_STATUS_PORT)?.queryCurrentStatus({
           workspaceId: actor.workspaceId, epoch: actor.epoch, patientId: row.patientId,

@@ -11,6 +11,7 @@ it('整环结束逐版本检查复核、告知与后续责任', () => {
     { resolution: '' }, { resolvedByRoleId: '' }, { contact: 'message-sent' }, { contact: 'patient-read' },
     { pendingRequestIds: ['q'] }, { openResponsibilities: ['recall'] }, { reports: [] },
     { reports: [{ ...reviewed, reviewed: false }] }, { reports: [{ ...reviewed, contact: 'patient-read' }] },
+    { reports: [{ ...reviewed, contact: 'unreachable-escalated' }] },
     { reports: [{ ...reviewed, responsibility: 'open' }] }, { resolution: 'normal-no-contact-needed' },
     { resolution: 'phone-verified-informed', contact: 'phone-verified', resolutionNote: ' ' },
   ]) expect(() => assertClosureResolution({ ...ready, ...change })).toThrow(expect.objectContaining({ code: 'CLOSURE_RESOLUTION_INVALID', status: 422 }))

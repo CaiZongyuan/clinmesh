@@ -1,3 +1,5 @@
+import { fhirBundleSchema, fhirResourceSchema, operationOutcomeSchema } from '@clinmesh/contracts/fhir'
+import { scenarioCommandResponseSchema } from '@clinmesh/contracts/his'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { acknowledgeClinicalDirectiveResponseSchema, readClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
@@ -6,6 +8,7 @@ import { activeHisOperationsResponseSchema } from '@clinmesh/contracts/his-opera
 import { ASSEMBLY_PRESET_IDS } from '@clinmesh/contracts/runtime-assembly'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { ExternalClinicalWritePort } from '@clinmesh/contracts/narrow-ports'
+import { CLOSURE_RESOLUTION_PORT } from '../src/modules/longitudinal-care/ports.ts'
 import { CommandTransaction } from '../src/kernel/index.ts'
 import { DIAGNOSTICS_REPORT_PUBLISHED_HOOK, DIAGNOSTICS_REQUEST_CANCELLED_HOOK } from '../src/modules/diagnostics/ports.ts'
 import { closureListResponseSchema, closureReadResponseSchema } from '@clinmesh/contracts/longitudinal-care'
@@ -223,6 +226,10 @@ describe('W3-13 预设真实装配与临床签批冒烟', () => {
     expect(encounterCompletionResponseSchema.parse(await response.json()).data.status).toBe('completed')
     expect(await list()).toMatchObject({ closures: [{ originEncounterId: encounterId, status: 'awaiting-report', ownerRoleId: doctor.context.actor.practitionerRoleId, pendingRequestIds: [expect.any(String), expect.any(String), expect.any(String)] }] })
     const closure = closureListResponseSchema.parse(await list()).closures[0]!
+    const resolution = runtime.resolvePort(CLOSURE_RESOLUTION_PORT)
+    const check = () => resolution.assertResolvable(actor, { closureId: closure.closureId, resolution: 'patient-informed-confirmed' })
+    const invalid = expect.objectContaining({ status: 422, code: 'CLOSURE_RESOLUTION_INVALID' })
+    expect(check).toThrow(invalid)
     for (const [resolution, contact, owner] of [
       ['', 'not-required', closure.ownerRoleId], ['normal-no-contact-needed', 'not-required', null],
       ['patient-informed-confirmed', 'message-sent', closure.ownerRoleId], ['normal-no-contact-needed', 'patient-read', closure.ownerRoleId],
@@ -238,16 +245,42 @@ describe('W3-13 预设真实装配与临床签批冒烟', () => {
     }
     const fhir = runtime.fhir.forModule('diagnostics')
     const requestTask = (path: string) => runtime.app.request(`/fhir/R5/Task${path}`, { headers: doctor.headers })
-    expect((await requestTask(`/${closure.taskId}/_history/1`)).status).toBe(200)
+    const searchTask = async (focus: string) => {
+      const result = await requestTask(`?focus=${focus}`)
+      expect(result.status, await result.clone().text()).toBe(200)
+      const bundle = fhirBundleSchema.parse(await result.json())
+      expect(bundle.type).toBe('searchset')
+      return bundle.entry?.map(e => e.resource.id) ?? []
+    }
+    const verifyAccess = async (focus: string, allowed: boolean) => {
+      const matches = await searchTask(focus)
+      expect(matches.includes(closure.taskId)).toBe(allowed)
+      const response = await runtime.app.request(`/api/his/v1/longitudinal/closures/${closure.closureId}`, { headers: doctor.headers })
+      if (allowed) {
+        expect(response.status).toBe(200)
+        expect(closureReadResponseSchema.parse(await response.json()).closure.taskId).toBe(closure.taskId)
+        expect(closureListResponseSchema.parse(await list()).closures.map(c => c.closureId)).toContain(closure.closureId)
+      } else {
+        expect(response.status).toBe(403)
+        expect(apiErrorSchema.parse(await response.json()).error.code).toBe('ROLE_NOT_ALLOWED')
+        expect(await list()).toEqual({ closures: [] })
+      }
+      for (const suffix of ['', '/_history', '/_history/1']) {
+        const result = await requestTask(`/${closure.taskId}${suffix}`)
+        expect(result.status, `${suffix}: ${await result.clone().text()}`).toBe(allowed ? 200 : 404)
+        if (!allowed) {
+          expect(await result.clone().text()).not.toContain(closure.patientId)
+          expect(operationOutcomeSchema.parse(await result.json()).issue[0]?.code).toBe('not-found')
+        } else if (suffix === '/_history') {
+          expect(fhirBundleSchema.parse(await result.json()).entry?.[0]?.resource.id).toBe(closure.taskId)
+        } else expect(fhirResourceSchema.parse(await result.json()).id).toBe(closure.taskId)
+      }
+    }
+    const requestFocus = `ServiceRequest/${closure.pendingRequestIds[0]}`
+    await verifyAccess(requestFocus, true)
     db.exec('SAVEPOINT lose_access')
     db.prepare("DELETE FROM care_team_assignment WHERE subject_kind='diagnostic-closure' AND subject_id=?").run(closure.closureId)
-    expect(await list()).toEqual({ closures: [] })
-    expect((await runtime.app.request(`/api/his/v1/longitudinal/closures/${closure.closureId}`, { headers: doctor.headers })).status).toBe(403)
-    for (const suffix of ['', '/_history', '/_history/1']) {
-      const denied = await requestTask(`/${closure.taskId}${suffix}`)
-      expect(await denied.text()).not.toContain(closure.patientId)
-    }
-    expect(await (await requestTask(`?focus=ServiceRequest/${closure.pendingRequestIds[0]}`)).text()).not.toContain(closure.taskId)
+    await verifyAccess(requestFocus, false)
     db.exec('ROLLBACK TO lose_access; RELEASE lose_access')
     const tx = new CommandTransaction(runtime.database, fhir, actor, () => new Date(), undefined, runtime.commands.inTransactionHooks)
     db.exec('SAVEPOINT preliminary')
@@ -259,12 +292,26 @@ describe('W3-13 预设真实装配与临床签批冒烟', () => {
     })
     publishVersion(1)
     expect((await detail()).pendingRequestIds).toEqual(closure.pendingRequestIds)
+    db.exec('SAVEPOINT cancel_preliminary')
+    for (const serviceRequestId of closure.pendingRequestIds) tx.publishHook(DIAGNOSTICS_REQUEST_CANCELLED_HOOK, { context: actor, serviceRequestId })
+    expect.soft((await detail()).status).toBe('cancelled')
+    expect.soft(fhir.read(actor, 'Task', closure.taskId).status).toBe('cancelled')
+    expect((await detail()).reports).toHaveLength(1)
+    db.exec('ROLLBACK TO cancel_preliminary; RELEASE cancel_preliminary')
     fhir.update(actor, { ...preliminary, status: 'final' }, '1')
     publishVersion(2)
     publishVersion(1)
     const finalized = await detail()
     expect(finalized.pendingRequestIds).toEqual(closure.pendingRequestIds.slice(2))
     expect(finalized.reports.map(r => r.reportVersion)).toEqual([1, 2])
+    tx.publishHook(DIAGNOSTICS_REQUEST_CANCELLED_HOOK, { context: actor, serviceRequestId: closure.pendingRequestIds[2]! })
+    expect((await detail()).status).toBe('pending-review')
+    expect(fhir.read(actor, 'Task', closure.taskId).status).toBe('in-progress')
+    db.prepare(`INSERT INTO laboratory_report_acknowledgement(workspace_id,epoch,acknowledgement_id,request_id,
+      diagnostic_report_id,diagnostic_report_version,acknowledged_by,acknowledged_by_practitioner_role_id,acknowledged_at,request_version)
+      SELECT workspace_id,epoch,?,request_id,?,2,?,?,?,version FROM laboratory_request WHERE service_request_id=?`)
+      .run(randomUUID(), preliminary.id, actor.practitionerId, actor.practitionerRoleId, new Date().toISOString(), closure.pendingRequestIds[0])
+    expect((await detail()).reports.map(r => r.pendingReview)).toEqual([true, false])
     db.exec('ROLLBACK TO preliminary; RELEASE preliminary')
     db.exec('SAVEPOINT cancel_all')
     for (const [i, serviceRequestId] of closure.pendingRequestIds.entries()) {
@@ -288,8 +335,39 @@ describe('W3-13 预设真实装配与临床签批冒烟', () => {
       expect(updated.reports).toContainEqual({ reportId: report.id, reportVersion: 1, reportStatus: 'final', serviceRequestIds: [request], pendingReview: true })
       expect(updated.revision).toBe(i + 2)
       const search = await runtime.app.request(`/fhir/R5/Task?focus=DiagnosticReport/${report.id}`, { headers: doctor.headers })
-      expect(await search.json()).toMatchObject({ entry: [{ resource: { id: closure.taskId } }] })
+      expect(search.status).toBe(200)
+      expect(fhirBundleSchema.parse(await search.json())).toMatchObject({ entry: [{ resource: { id: closure.taskId } }] })
     }
+    const lastFocus = z.object({ focus: z.object({ reference: z.string() }) }).parse(fhir.read(actor, 'Task', closure.taskId)).focus.reference
+    await verifyAccess(lastFocus, true)
+    db.exec('SAVEPOINT resolve')
+    db.prepare("UPDATE diagnostic_closure SET contact='patient-confirmed' WHERE closure_id=?").run(closure.closureId)
+    const reports = (await detail()).reports
+    const record = (i: number, contact: string, responsibility: string) => db.prepare(`UPDATE diagnostic_closure_report_link
+      SET events_json=json_insert(events_json,'$[#]',json(?)) WHERE closure_id=? AND report_id=? AND report_version=?`)
+      .run(JSON.stringify({ kind: 'disposition', contact, responsibility }), closure.closureId, reports[i]!.reportId, reports[i]!.reportVersion)
+    record(0, 'patient-confirmed', 'resolved')
+    record(1, 'patient-confirmed', 'resolved')
+    expect(check).toThrow(invalid)
+    db.prepare(`INSERT INTO laboratory_report_acknowledgement(workspace_id,epoch,acknowledgement_id,request_id,
+      diagnostic_report_id,diagnostic_report_version,acknowledged_by,acknowledged_by_practitioner_role_id,acknowledged_at,request_version)
+      SELECT l.workspace_id,l.epoch,l.link_id,r.request_id,l.report_id,l.report_version,?,?,?,r.version
+      FROM diagnostic_closure_report_link l JOIN laboratory_request r USING(workspace_id,epoch,service_request_id)
+      WHERE l.closure_id=? AND l.status='reported'`).run(actor.practitionerId, actor.practitionerRoleId, new Date().toISOString(), closure.closureId)
+    expect(check).toThrow(invalid)
+    record(2, 'unreachable-escalated', 'resolved')
+    expect(check).toThrow(invalid)
+    record(2, 'patient-confirmed', 'open')
+    expect(check).toThrow(invalid)
+    record(2, 'patient-confirmed', 'resolved')
+    expect(check).not.toThrow()
+    db.exec('ROLLBACK TO resolve; RELEASE resolve')
+    const reset = await admin.post(`/api/sim/v1/scenario-runs/${actor.scenarioRunId}/actions/reset`, {})
+    expect(reset.status, await reset.clone().text()).toBe(200)
+    expect(scenarioCommandResponseSchema.parse(await reset.json()).data.epoch).not.toBe(actor.epoch)
+    expect(fhir.read(actor, 'Task', closure.taskId).id).toBe(closure.taskId)
+    expect(db.prepare('SELECT status FROM diagnostic_closure WHERE epoch=? AND closure_id=?').get(actor.epoch, closure.closureId)).toEqual({ status: 'pending-review' })
+    await verifyAccess(lastFocus, false)
   }, 45_000)
 
   it('典型门诊四组预演覆盖三项检验与三行处方，正式记录和回执无残留', async () => {

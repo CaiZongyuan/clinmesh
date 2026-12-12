@@ -1,3 +1,4 @@
+import { closureHeaderSchema } from '@clinmesh/contracts/longitudinal-care'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import type { ActorContext, BusinessClock, ClinMeshDatabase, FhirRepository } from '../../../kernel/index.ts'
@@ -18,6 +19,12 @@ const linkSchema = z.object({
 })
 const received = z.object({ kind: z.literal('received'), serviceRequestIds: z.array(z.string()).nonempty() }).strict()
 
+const disposition = z.object({
+  kind: z.literal('disposition'), contact: closureHeaderSchema.shape.contact,
+  responsibility: z.enum(['open', 'resolved', 'transferred']),
+}).strict()
+const events = z.tuple([received], disposition)
+
 export function reportTracking(database: ClinMeshDatabase, fhir: FhirRepository, team: CareTeamWritePort, clock: BusinessClock) {
   const db = database.driver
   function find(actor: ActorContext, request: string) {
@@ -34,21 +41,23 @@ export function reportTracking(database: ClinMeshDatabase, fhir: FhirRepository,
       ORDER BY service_request_id,report_id,report_version`).all(actor.workspaceId, actor.epoch, id))
     const reports = rows.flatMap(row => {
       if (row.status !== 'reported') return []
-      const [event] = z.tuple([received]).parse(JSON.parse(row.events))
-      return [{ reportId: row.reportId!, reportVersion: row.reportVersion!, reportStatus: row.reportStatus!, serviceRequestIds: event.serviceRequestIds }]
+      const [event, ...history] = events.parse(JSON.parse(row.events))
+      return [{ reportId: row.reportId!, reportVersion: row.reportVersion!, reportStatus: row.reportStatus!,
+        serviceRequestIds: event.serviceRequestIds, disposition: history.at(-1) }]
     })
     const fulfilled = new Set(reports.flatMap(r => terminal.has(r.reportStatus) ? r.serviceRequestIds : []))
     return {
+      allCancelled: rows.some(r => r.status === 'cancelled') && !rows.some(r => r.status === 'waiting'),
       pendingRequestIds: rows.filter(r => r.status === 'waiting' && !fulfilled.has(r.request)).map(r => r.request),
       cancelledRequestIds: rows.filter(r => r.status === 'cancelled').map(r => r.request),
       reports,
     }
   }
   function project(actor: ActorContext, closure: z.infer<typeof association>, reportId?: string) {
-    const { pendingRequestIds, reports } = links(actor, closure.id)
-    const status = pendingRequestIds.length
+    const { pendingRequestIds, reports, allCancelled } = links(actor, closure.id)
+    const status = allCancelled ? 'cancelled' : pendingRequestIds.length
       ? reports.length ? 'partial-reported' : 'awaiting-report'
-      : reports.length ? 'pending-review' : 'cancelled'
+      : 'pending-review'
     const now = clock.now(actor)
     db.prepare(`UPDATE diagnostic_closure SET status=?,updated_at=?,revision=revision+1
       WHERE workspace_id=? AND epoch=? AND closure_id=?`).run(status, now, actor.workspaceId, actor.epoch, closure.id)

@@ -1375,7 +1375,7 @@ export class ExaminationRequestService {
       }
       const content = investigationResultContentSchema.parse(JSON.parse(row.content_json))
       const report = this.#fhir.read(context, 'DiagnosticReport', entry.diagnosticReportId)
-      const acknowledgement = this.#repository.findReportAcknowledgement(context, entry.diagnosticReportId)
+      const acknowledgement = this.#repository.findReportAcknowledgement(context, entry.diagnosticReportId, Number(report.meta!.versionId))
       return examinationReportSchema.parse({
         diagnosticReportId: entry.diagnosticReportId,
         diagnosticReportVersion: report.meta!.versionId,
