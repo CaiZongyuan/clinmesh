@@ -1384,10 +1384,9 @@ export class DiseasePackRuntimeService {
       beforeReplay: () => this.#bindings?.assertHumanDoctor(context),
       operation: 'doctor.case.disease-packs.toggle',
     }, () => {
-      const effective = this.registryForSubject(context, { id: caseId, kind: 'outpatient' }).getEffective(packId)
       const caseRow = this.#readOutpatientCaseRow(context, caseId)
       const now = this.#outpatient.virtualTime(context)
-      return this.#applyOverrideAndAuditStage(context, { id: caseId, kind: 'outpatient', patientId: caseRow.patient_id }, effective, body, now)
+      return this.#applyOverrideAndAuditStage(context, { id: caseId, kind: 'outpatient', patientId: caseRow.patient_id }, packId, body, now)
     })
   }
 
@@ -1414,10 +1413,9 @@ export class DiseasePackRuntimeService {
       beforeReplay: () => this.#bindings?.assertHumanDoctor(context),
       operation: 'inpatient.disease-packs.toggle',
     }, () => {
-      const effective = this.registryForSubject(context, { id: admissionId, kind: 'inpatient' }).getEffective(packId)
       const binding = inpatient.admissionBinding(context, admissionId)
       const now = inpatient.virtualTime(context)
-      return this.#applyOverrideAndAuditStage(context, { id: admissionId, kind: 'inpatient', patientId: binding.patientId }, effective, body, now)
+      return this.#applyOverrideAndAuditStage(context, { id: admissionId, kind: 'inpatient', patientId: binding.patientId }, packId, body, now)
     })
   }
 
@@ -1983,17 +1981,21 @@ export class DiseasePackRuntimeService {
     }
   }
 
+  legacyOverrideVersion(context: ActorContext, kind: 'outpatient' | 'inpatient', id: string, packId: string) {
+    return this.#evidence.findPackOverride(context, kind, id, packId)?.version ?? 0
+  }
+
   #applyOverrideAndAuditStage(
     context: ActorContext,
     subject: { id: string; kind: 'outpatient' | 'inpatient'; patientId: string },
-    effective: EffectiveDiseasePack,
+    packId: string,
     body: DiseasePackToggleBody,
     now: string,
   ) {
-    const packId = effective.pack.manifest.id
-    const prior = this.#bindings?.listLocked(context, { subjectKind: subject.kind, subjectId: subject.id }, subject.patientId).find(row => row.packId === packId)
-    const existing = this.#loadOverride(context, subject.kind, subject.id, packId, prior)
-    const currentVersion = existing?.version ?? 0
+    const { registry, bindings } = this.#subjectSnapshot(context, subject)
+    const effective = registry.getEffective(packId)
+    const prior = bindings.get(packId)
+    const currentVersion = prior?.revision ?? this.legacyOverrideVersion(context, subject.kind, subject.id, packId)
     if (body.expectedVersion !== currentVersion) {
       throw new DiseasePackRuntimeError(
         'PACK_BINDING_REV_CONFLICT',
@@ -2005,9 +2007,11 @@ export class DiseasePackRuntimeService {
     if (!this.#bindings) throw new DiseasePackRuntimeError('MODULE_DISABLED', '主体采用能力未装配', 503)
     const binding = this.#bindings.applySubject(context, {
       patientId: subject.patientId, subjectKind: subject.kind, subjectId: subject.id, packId, packVersion: effective.pack.manifest.version,
-      expectedRevision: existing && !('bindingStatus' in existing) ? 0 : body.expectedVersion,
+      expectedRevision: prior?.revision ?? 0,
       reason: body.note ?? `医生切换：${body.overrideMode}`,
-    }, body.overrideMode === 'enabled' ? 'adopted' : body.overrideMode === 'disabled' ? 'disabled' : 'suggested', { note: body.note ?? null })
+    }, body.overrideMode === 'enabled' ? 'adopted' : body.overrideMode === 'disabled' ? 'disabled' : 'suggested', {
+      note: body.note ?? null, toggle: { rows: [...bindings.values()], currentVersion },
+    })
 
     const ledger = this.#factLedger.buildInternalLedger(context, subject, { asOf: now, includeSuperseded: false })
     const encounterMap = this.#resolveEncounterMap(context, subject.patientId)
@@ -2016,7 +2020,7 @@ export class DiseasePackRuntimeService {
 
     const effects: Array<{ kind: 'created' | 'updated'; reference: string; versionId: string }> = [
       {
-        kind: binding.revision === 1 ? 'created' : 'updated',
+        kind: prior === undefined ? 'created' : 'updated',
         reference: `PatientPackBinding/${binding.bindingId}`,
         versionId: String(entry.manualOverrideVersion),
       },

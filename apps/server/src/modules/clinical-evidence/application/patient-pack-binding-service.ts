@@ -14,6 +14,7 @@ export interface PatientPackBindingServiceOptions {
   repository: PatientPackBindingRepository
   fhir: FhirRepository
   diseasePacks: {
+    legacyOverrideVersion(context: ActorContext, kind: 'outpatient' | 'inpatient', id: string, packId: string): number
     enabledForVisit(context: ActorContext, subject: { id: string; kind: 'outpatient' | 'inpatient' }, packId: string): string | undefined
   }
   factLedger: ClinicalEvidenceFactLedgerPort
@@ -104,7 +105,7 @@ export class PatientPackBindingService {
       expectedVersions: {}, dataSchema: subjectPackWriteResponseSchema.shape.data,
     }, () => {
       const binding = this.applySubject(context, input, action === 'adopt' ? 'adopted' : 'disabled')
-      return { data: { binding }, effects: [{ kind: binding.revision === 1 ? 'created' as const : 'updated' as const, reference: `PatientPackBinding/${binding.bindingId}`, versionId: String(binding.revision) }] }
+      return { data: { binding }, effects: [{ kind: input.expectedRevision === 0 ? 'created' as const : 'updated' as const, reference: `PatientPackBinding/${binding.bindingId}`, versionId: String(binding.revision) }] }
     })
   }
 
@@ -114,6 +115,7 @@ export class PatientPackBindingService {
   }
 
   applySubject(context: ActorContext, input: SubjectPackWriteInput, status: SubjectPackBinding['status'], options: {
+    toggle?: { rows: readonly SubjectPackBinding[]; currentVersion: number }
     note?: string | null; owner?: PlanPackSignatureOwner; choices?: SubjectPackBinding['decisionChoices'] | undefined
   } = {}) {
     if (!this.options.repository.database.driver.inTransaction) throw new Error('主体采用必须在调用方事务内执行')
@@ -124,7 +126,7 @@ export class PatientPackBindingService {
     }
     const organizationId = plan ? undefined : this.#resolve(context, input, true)
     const { subjectKind, subjectId, patientId, packId, packVersion, expectedRevision } = input
-    const rows = this.listLocked(context, input, patientId)
+    const rows = options.toggle?.rows ?? this.listLocked(context, input, patientId)
     const prior = rows.find(row => row.packId === packId)
     if ((prior?.revision ?? 0) !== expectedRevision) throw new DiseasePackRuntimeError('PACK_BINDING_REV_CONFLICT', '采用修订已变化，请重新读取', 409)
     const version = prior?.packVersion ?? (plan
@@ -133,10 +135,14 @@ export class PatientPackBindingService {
         ? this.options.diseasePacks.enabledForVisit(context, { kind: subjectKind, id: subjectId }, packId)
       : organizationId && this.options.organizationPacks(context, organizationId).find(entry => entry.pack.manifest.id === packId)?.pack.manifest.version)
     if (version !== packVersion) throw new DiseasePackRuntimeError('DISEASE_PACK_NOT_FOUND', '不是当前启用或本主体锁定的版本', 404)
+    // 新行以 0 校验不存在，但修订须接续旧覆盖，避免切换前读到的版本再次有效。
+    const previousRevision = prior?.revision ?? options.toggle?.currentVersion ?? (
+      subjectKind === 'outpatient' || subjectKind === 'inpatient'
+        ? this.options.diseasePacks.legacyOverrideVersion(context, subjectKind, subjectId, packId) : 0)
     const now = new Date(this.options.now(context)).toISOString()
     const row = subjectPackBindingSchema.parse({
       bindingKind: 'subject', bindingId: prior?.bindingId ?? uuidv7(), subjectId, subjectKind, patientId, packId, packVersion, status,
-      revision: expectedRevision + 1, decisionChoices: status === 'adopted' ? options.choices ?? prior?.decisionChoices ?? {} : {}, sourceKind: 'clinician-confirm',
+      revision: previousRevision + 1, decisionChoices: status === 'adopted' ? options.choices ?? prior?.decisionChoices ?? {} : {}, sourceKind: 'clinician-confirm',
       evidence: [{ kind: 'clinician-confirm', practitionerRoleId: context.practitionerRoleId, reason: input.reason, note: options.note }],
       createdByActorId: prior?.createdByActorId ?? context.actorId, updatedByActorId: context.actorId, createdAt: prior?.createdAt ?? now, updatedAt: now,
     })
