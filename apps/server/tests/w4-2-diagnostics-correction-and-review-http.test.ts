@@ -1,3 +1,9 @@
+import { backupDatabase, canonicalStateHash, expectedSchemaVersion, openClinMeshDatabase, restoreDatabase } from '../src/infrastructure/sqlite/database.ts'
+import { WorkspaceRepository } from '../src/kernel/index.ts'
+import { IDENTITY_PORT } from '../src/modules/identity/ports.ts'
+import { scenarioCommandResponseSchema } from '@clinmesh/contracts/his'
+import { CLOSURE_RESOLUTION_PORT } from '../src/modules/longitudinal-care/ports.ts'
+import { closureListResponseSchema } from '@clinmesh/contracts/longitudinal-care'
 import { randomUUID } from 'node:crypto'
 import { rm } from 'node:fs/promises'
 import { agentClientSchema } from '@clinmesh/contracts/agent'
@@ -90,7 +96,7 @@ function mutationWithKey(
   }
 }
 
-async function setupFourDiagnosticsVisit() {
+async function setupFourDiagnosticsVisit(deferReports = false) {
   const source = breastCaseBundle({ name: '四类医技更正合成患者' })
   const examBundle = caseBundle({
     gender: 'male',
@@ -307,7 +313,7 @@ async function setupFourDiagnosticsVisit() {
       chargeItemId: request.billing!.chargeItemId,
     })
   }
-  while ((await runtime.dispatcher.dispatchOnce()) !== undefined) {}
+  if (!deferReports) while ((await runtime.dispatcher.dispatchOnce()) !== undefined) {}
 
   const readCase = async (caseId = visit.outpatientCaseId, cookie = visit.doctor) => {
     const res = await runtime.app.request(`/api/his/v1/doctor/cases/${caseId}`, {
@@ -321,6 +327,8 @@ async function setupFourDiagnosticsVisit() {
     adminCookie,
     doctorCookie: visit.doctor,
     encounterId: visit.encounterId,
+    gate,
+    examGate,
     examCaseId: examVisit.outpatientCaseId,
     examCompositionId: examGate.compositionId,
     examCompositionVersion: examGate.compositionVersion,
@@ -332,6 +340,107 @@ async function setupFourDiagnosticsVisit() {
 }
 
 describe('Preview W4-2｜四类医技更正、同事务钩子与功能检查更正', () => {
+  it('四类医技在完诊后真实分批回报，不丢失主诊责任', async () => {
+    const { runtime, adminCookie, doctorCookie, gate, examGate, encounterId, examEncounterId, readCase, outpatientCaseId, examCaseId } = await setupFourDiagnosticsVisit(true)
+    for (const [id, caseId, basis] of [[encounterId, outpatientCaseId, gate], [examEncounterId, examCaseId, examGate]] as const) {
+      const before = await readCase(caseId)
+      const versions = async () => ({ [`Encounter/${id}`]: (await readCase(caseId)).encounter.versionId })
+      const path = `/api/his/v1/encounters/${id}`
+      const draft = await runtime.app.request(`${path}/diagnosis/draft`, mutation(doctorCookie, {
+        expectedVersions: await versions(), input: { expectedDraftVersion: before.diagnosis?.draftVersion ?? 0, entries: [{ catalogItemId: 'diagnosis-influenza', role: 'primary' }] },
+      }, 'PUT'))
+      const { data } = diagnosisDraftResponseSchema.parse(await draft.json())
+      for (const [action, version] of [['diagnosis/actions/confirm', data.draftVersion], ['medication-conclusion/actions/confirm-no-medication', 0]] as const) {
+        const response = await runtime.app.request(`${path}/${action}`, mutation(doctorCookie, { expectedVersions: await versions(), input: { expectedDraftVersion: version } }))
+        expect(response.status, await response.clone().text()).toBe(200)
+      }
+      const revision = await runtime.app.request(`/api/his/v1/clinical-documents/${basis.compositionId}/actions/revise`, mutation(doctorCookie, {
+        expectedVersions: { ...(await versions()), [`Composition/${basis.compositionId}`]: basis.compositionVersion },
+        input: { document: { ...defaultOutpatientGateDocument, assessment: '流感随诊，检查待回。' }, reason: '完诊前更新病历。' },
+      }))
+      expect(revision.status, await revision.clone().text()).toBe(200)
+      const completed = await runtime.app.request(`${path}/actions/complete`, mutation(doctorCookie, { expectedVersions: await versions(), input: {} }))
+      expect(completed.status, await completed.clone().text()).toBe(200)
+    }
+    const list = async () => closureListResponseSchema.parse(await (await runtime.app.request('/api/his/v1/longitudinal/closures', { headers: { cookie: doctorCookie } })).json()).closures
+    expect((await list()).map(c => c.pendingRequestIds.length).sort()).toEqual([1, 3])
+    let partial = false
+    while ((await runtime.dispatcher.dispatchOnce()) !== undefined) {
+      if ((await list()).some(c => c.status === 'partial-reported' && c.reports.some(r => r.pendingReview))) partial = true
+    }
+    expect(partial).toBe(true)
+    const closures = await list()
+    expect(closures.map(c => c.status)).toEqual(['pending-review', 'pending-review'])
+    expect(closures.map(c => c.reports.length).sort()).toEqual([1, 3])
+    const other = await createActivatedStaffDoctor({
+      runtime, adminCookie, displayName: '非责任医生', email: `other-${randomUUID()}@demo.clinmesh.local`,
+      roleAssignment: { roleCode: 'outpatient-doctor', departmentId: 'organization-clinmesh' },
+    })
+    const lab = (await readCase(outpatientCaseId)).laboratoryRequests!.requests[0]!
+    const labReport = lab.report!
+    const acknowledgeLab = (cookie: string) => runtime.app.request(
+      `/api/his/v1/laboratory-requests/${lab.id}/reports/${labReport.diagnosticReportId}/actions/acknowledge`,
+      mutation(cookie, { expectedVersions: { [`DiagnosticReport/${labReport.diagnosticReportId}`]: labReport.diagnosticReportVersion },
+        input: { expectedRequestVersion: lab.version } }),
+    )
+    const denied = await acknowledgeLab(other.cookie)
+    expect(denied.status).toBe(403)
+    expect(apiErrorSchema.parse(await denied.json()).error.code).toBe('ROLE_NOT_ALLOWED')
+    const acknowledged = await acknowledgeLab(doctorCookie)
+    expect(acknowledged.status, await acknowledged.clone().text()).toBe(200)
+    acknowledgeLaboratoryReportResponseSchema.parse(await acknowledged.json())
+    const labClosure = (await list()).find(c => c.originEncounterId === encounterId)!
+    expect(labClosure.reports.filter(r => !r.pendingReview).map(r => r.reportId)).toEqual([labReport.diagnosticReportId])
+    expect(labClosure.reports.filter(r => r.pendingReview)).toHaveLength(2)
+    const authorityDatabasePath = runtime.database.databasePath
+    const backupPath = `${authorityDatabasePath}.backup`
+    const destinationPath = `${authorityDatabasePath}.restored`
+    const backup = await backupDatabase(runtime.database, backupPath)
+    expect(await restoreDatabase({ authorityDatabasePath, backupPath, destinationPath, busyTimeoutMs: 5000, expectedSchemaVersion: expectedSchemaVersion() })).toEqual(backup)
+    const restored = openClinMeshDatabase({ databasePath: destinationPath, busyTimeoutMs: 5000 })
+    try {
+      expect(canonicalStateHash(restored)).toBe(backup.canonicalStateHash)
+      expect(restored.driver.prepare('SELECT count(*) AS n FROM diagnostic_closure').get()).toEqual({ n: 2 })
+      expect(restored.driver.prepare("SELECT count(*) AS n FROM diagnostic_closure_report_link WHERE status='reported'").get()).toEqual({ n: 4 })
+      expect(restored.driver.pragma('foreign_key_check')).toEqual([])
+    } finally { restored.close() }
+
+    const examClosure = closures.find(c => c.originEncounterId === examEncounterId)!
+    const exam = (await readCase(examCaseId)).examinationRequests!.requests[0]!
+    const original = exam.report!
+    const path = `/api/his/v1/examination-requests/${exam.id}/reports`
+    const correction = await runtime.app.request(`${path}/${original.diagnosticReportId}/actions/correct`, mutation(adminCookie, {
+      expectedVersions: { [`DiagnosticReport/${original.diagnosticReportId}`]: original.diagnosticReportVersion },
+      input: { expectedRequestVersion: exam.version, conclusion: '复核后更正心率', reason: '核对原始记录',
+        results: [{ code: 'ventricular-rate', display: '心室率', interpretation: 'normal',
+          referenceRange: { low: 60, high: 100, text: '60-100 bpm' },
+          unit: { code: '/min', display: '次/分', system: 'http://unitsofmeasure.org' }, value: 80 }] },
+    }))
+    expect(correction.status, await correction.clone().text()).toBe(200)
+    const current = correctExaminationReportResponseSchema.parse(await correction.json()).data
+    const reviews = async () => (await list()).find(c => c.closureId === examClosure.closureId)!.reports
+    expect((await reviews()).map(r => r.reportId).sort()).toEqual([original.diagnosticReportId, current.diagnosticReportId].sort())
+    expect((await reviews()).filter(r => r.pendingReview).map(r => r.reportId)).toEqual([current.diagnosticReportId])
+    const actor = await runtime.moduleHost.ports.resolve(IDENTITY_PORT).resolveRequestActor(new Headers({ cookie: doctorCookie }), 'GET', '/api/his/v1/longitudinal/closures')
+    const check = () => runtime.moduleHost.ports.resolve(CLOSURE_RESOLUTION_PORT).assertResolvable(actor, {
+      closureId: examClosure.closureId, resolution: 'normal-no-contact-needed',
+    })
+    const db = runtime.database.driver
+    db.prepare(`UPDATE diagnostic_closure_report_link SET events_json=json_insert(events_json,'$[#]',json(?))
+      WHERE closure_id=? AND report_id=? AND report_version=1`).run(
+      JSON.stringify({ kind: 'disposition', contact: 'not-required', responsibility: 'resolved' }), examClosure.closureId, current.diagnosticReportId,
+    )
+    expect(check).toThrow(expect.objectContaining({ status: 422, code: 'CLOSURE_RESOLUTION_INVALID' }))
+    const confirm = await runtime.app.request(`${path}/${current.diagnosticReportId}/actions/acknowledge`, mutation(doctorCookie, {
+      expectedVersions: { [`DiagnosticReport/${current.diagnosticReportId}`]: '1' }, input: { expectedRequestVersion: current.requestVersion },
+    }))
+    expect(confirm.status, await confirm.clone().text()).toBe(200)
+    acknowledgeExaminationReportResponseSchema.parse(await confirm.json())
+    expect((await reviews()).filter(r => r.pendingReview)).toEqual([])
+    expect(check).not.toThrow()
+    expect(db.prepare('SELECT 1 FROM laboratory_report_acknowledgement WHERE diagnostic_report_id=?').get(original.diagnosticReportId)).toBeUndefined()
+  }, 60_000)
+
   it('四类更正统一产出 corrected 报告、发射同事务钩子、支持连续更正与已阅，并拒绝被取代的旧报告', async () => {
     const { adminCookie, doctorCookie, examCaseId, outpatientCaseId, readCase, runtime } = await setupFourDiagnosticsVisit()
     const publishedHooks: DiagnosticsReportPublishedHookPayload[] = []
@@ -782,6 +891,47 @@ describe('Preview W4-2｜四类医技更正、同事务钩子与功能检查更�
       const facts = examLedger.facts.filter(f => f.itemCode.code === code && f.recordStatus === 'corrected')
       expect(facts.length, code).toBeGreaterThan(0)
     }
+  })
+
+  it('终态运行仅允许当前 Epoch 迟到更正，普通写入和旧 Epoch 补救不留副作用', async () => {
+    const { adminCookie, doctorCookie, examCaseId, readCase, runtime } = await setupFourDiagnosticsVisit()
+    const request = (await readCase(examCaseId)).examinationRequests!.requests[0]!
+    const diagnosticReportId = request.report!.diagnosticReportId
+    const path = `/api/his/v1/examination-requests/${request.id}/reports/${diagnosticReportId}/actions/`
+    const identity = runtime.moduleHost.ports.resolve(IDENTITY_PORT)
+    const admin = await identity.resolveRequestActor(new Headers(mutation(adminCookie, {}).headers), 'POST', `${path}correct`)
+    const doctor = await identity.resolveRequestActor(new Headers(mutation(doctorCookie, {}).headers), 'POST', `${path}acknowledge`)
+    const diagnostics = runtime.moduleHost.ports.resolve(DIAGNOSTICS_PORT)
+    const workspace = new WorkspaceRepository(runtime.database)
+    expect(workspace.markScenarioRunCompleted(admin, new Date().toISOString())).toBe(true)
+    const status = () => runtime.database.driver.prepare('SELECT status FROM scenario_run WHERE epoch=? AND scenario_run_id=?').get(admin.epoch, admin.scenarioRunId)
+    expect(status()).toEqual({ status: 'completed' })
+    const target = { diagnosticReportId, requestId: request.id, expectedRequestVersion: request.version,
+      expectedVersions: { [`DiagnosticReport/${diagnosticReportId}`]: request.report!.diagnosticReportVersion } }
+    const businessState = () => ['laboratory_request', 'laboratory_report_acknowledgement', 'laboratory_report_revision',
+      'diagnostic_closure', 'diagnostic_closure_report_link', 'care_team_assignment', 'outbox_event', 'command_receipt',
+      'fhir_resource', 'fhir_history'].map(table => runtime.database.driver.prepare(`SELECT * FROM ${table}${table.startsWith('fhir_') ? " WHERE resource_type <> 'AuditEvent'" : ''}`).all())
+    const failedAudit = () => runtime.database.driver.prepare(`SELECT operation FROM audit_log WHERE workspace_id=? AND epoch=?
+      AND outcome='failed' ORDER BY sequence DESC LIMIT 1`).get(admin.workspaceId, admin.epoch)
+    const before = businessState()
+    const inactive = expect.objectContaining({ code: 'CONTEXT_INACTIVE' })
+    expect(() => diagnostics.acknowledgeExaminationReport({ ...target, context: doctor, idempotencyKey: randomUUID() })).toThrow(inactive)
+    expect(businessState()).toEqual(before)
+    expect(failedAudit()).toEqual({ operation: 'examination-report.acknowledge' })
+    const correct = () => diagnostics.correctExaminationReport({ ...target, context: admin, idempotencyKey: randomUUID(),
+      conclusion: '复核后更正心率', reason: '核对原始记录', results: [{ code: 'ventricular-rate', display: '心室率',
+        interpretation: 'normal', referenceRange: { low: 60, high: 100, text: '60-100 bpm' },
+        unit: { code: '/min', display: '次/分', system: 'http://unitsofmeasure.org' }, value: 80 }] })
+    const corrected = correctExaminationReportResponseSchema.parse(correct()).data
+    expect(runtime.fhir.read(admin, 'DiagnosticReport', corrected.diagnosticReportId).status).toBe('corrected')
+    expect(status()).toEqual({ status: 'completed' })
+    const reset = await runtime.app.request(`/api/sim/v1/scenario-runs/${admin.scenarioRunId}/actions/reset`, mutation(adminCookie, {}))
+    expect(reset.status, await reset.clone().text()).toBe(200)
+    expect(scenarioCommandResponseSchema.parse(await reset.json()).data.epoch).not.toBe(admin.epoch)
+    const after = businessState()
+    expect(correct).toThrow(inactive)
+    expect(businessState()).toEqual(after)
+    expect(failedAudit()).toEqual({ operation: 'examination-report.correct' })
   })
 
   it('examination-report.correct 仅允许人类管理员按报告编号调用，拒绝其他岗位、智能体与不匹配报告编号', async () => {

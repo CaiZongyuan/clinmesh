@@ -84,6 +84,9 @@ _Avoid_: Hard safety red-line block, document quality issue, DRG payment warning
 负责医生针对特定 **Clinical Quality Alert** 选择受控临床原因并填写医学依据后，随原业务意图一并留存的正式越权决策记录。它与被确认的警示条目一同留痕，但不能绕过药事与生理安全红线。
 _Avoid_: Silent bypass, unreasoned force flag, red-line exemption
 
+**Diagnostic Closure**:
+检查结果闭环。门诊完诊后仍由责任岗位追踪的申请及报告版本集合。分批回报可逐批待复核，未回项目继续保留责任，已发送或已读不等于告知完成。
+
 **Report Acknowledgement**:
 当前有权执业医生确认已查看一份当前已签发诊断报告的业务事实，权限来自病例或住院记录写权限，或另行授予的报告复核授权。每份报告版本仅保留一条确认事实，不改变报告内容或签发状态；详细裁决与重复确认语义见[报告已阅与修订](../../architecture/examinations-and-reports.md#连续报告阅读集中已阅与不可变报告修订)。
 _Avoid_: Report status, report approval, read receipt

@@ -1010,6 +1010,7 @@ export class ExaminationRequestService {
         idempotencyKey: input.idempotencyKey,
         input: commandInput,
         operation: 'examination-report.correct',
+        contextRequirement: 'current',
       },
       (transaction) => {
         this.#host.assertExpectedVersions(input.expectedVersions, [`DiagnosticReport/${input.diagnosticReportId}`])
@@ -1374,7 +1375,7 @@ export class ExaminationRequestService {
       }
       const content = investigationResultContentSchema.parse(JSON.parse(row.content_json))
       const report = this.#fhir.read(context, 'DiagnosticReport', entry.diagnosticReportId)
-      const acknowledgement = this.#repository.findReportAcknowledgement(context, entry.diagnosticReportId)
+      const acknowledgement = this.#repository.findReportAcknowledgement(context, entry.diagnosticReportId, Number(report.meta!.versionId))
       return examinationReportSchema.parse({
         diagnosticReportId: entry.diagnosticReportId,
         diagnosticReportVersion: report.meta!.versionId,

@@ -88,6 +88,9 @@ export function EncounterCompletionChecklist({ completion, locale, messages, onN
           })}
         </ul>
       )}
+      {completed.filter(item => item.code === 'required-reports-acknowledged').map(item => (
+        <p className="text-sm font-medium" key={item.code}>{item.statusText}</p>
+      ))}
       {completed.length === 0 ? null : (
         <p className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
           <CheckCircleIcon aria-hidden="true" className="size-3.5 shrink-0" />

@@ -1,3 +1,4 @@
+import { PatientChannelService } from './application/patient-channel-service.ts'
 import type { ContractModuleId } from '@clinmesh/contracts/runtime-assembly'
 import {
   FHIR_ACCESS_PREDICATE_PORT,
@@ -24,6 +25,7 @@ import {
   CARE_TEAM_WRITE_PORT,
   DUTY_ROSTER_PORT,
   IDENTITY_PORT,
+  PATIENT_CHANNEL_PORT,
   OUTPATIENT_CARE_TEAM_RESPONSIBILITY_PORT,
   OUTPATIENT_LAUNCH_DIRECT_INTAKE_PORT,
   type AccessJudgmentPort,
@@ -69,6 +71,7 @@ const IDENTITY_MODULE_METADATA = {
   ownedTables: getTablesByOwner('identity'),
   providesPorts: [
     IDENTITY_PORT,
+    PATIENT_CHANNEL_PORT,
     ACCESS_JUDGMENT_PORT,
     CARE_TEAM_SERVICE_PORT,
     CARE_TEAM_WRITE_PORT,
@@ -193,7 +196,10 @@ export function createIdentityModule(options: CreateIdentityModuleOptions): Modu
         context.ports.register(CARE_TEAM_SERVICE_PORT, careTeam, { providerModuleId: 'identity' })
       }
       const dutyRoster = registerDutyRoster(context)
+      const channel = context.unitOfWork && new PatientChannelService(context.unitOfWork)
+      if (channel) context.ports.register(PATIENT_CHANNEL_PORT, channel, { providerModuleId: 'identity' })
       context.mountRoutes('/', createIdentityRouter({
+        ...(channel && { channel }),
         identity,
         ...(dutyRoster === undefined ? {} : { dutyRoster }),
         ...(careTeam === undefined ? {} : { careTeam }),

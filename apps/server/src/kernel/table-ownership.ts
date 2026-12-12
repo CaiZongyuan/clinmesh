@@ -81,6 +81,7 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   care_team_assignment: { owner: 'identity' },
   duty_roster_entry: { owner: 'identity' },
   launch_ticket_jti: { owner: 'identity' },
+  patient_channel_session: { owner: 'identity' },
   membership_practitioner_role: { owner: 'identity' },
   practitioner_role_binding: { owner: 'identity' },
   session: { owner: 'identity' },
@@ -254,6 +255,8 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   clinical_changeset: { owner: 'clinical-proposal' },
   clinical_changeset_group: { owner: 'clinical-proposal' },
   clinical_directive_receipt: { owner: 'clinical-proposal' },
+  diagnostic_closure: { owner: 'longitudinal-care' },
+  diagnostic_closure_report_link: { owner: 'longitudinal-care' },
 
   // L3: case-simulation (scenarios, synthetic patients/cases, truth isolation, personas, simulator snapshots)
   imaging_case_binding: { owner: 'case-simulation' },

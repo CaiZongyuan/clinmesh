@@ -79,6 +79,9 @@
     "./staff-accounts": "./src/staff-accounts.ts",
     "./care-team": "./src/care-team.ts",
     "./duty-roster": "./src/duty-roster.ts",
+    "./longitudinal-care": "./src/longitudinal-care.ts",
+    "./patient-channel": "./src/patient-channel.ts",
+    "./patient-channel-issue": "./src/patient-channel-issue.ts",
     "./clinical-proposal": "./src/clinical-proposal.ts"
   },
   "scripts": {

@@ -4,6 +4,8 @@
 
 ## 认证、授权与审计
 
+检查结果闭环与其 FHIR `Task` 共用编号。列表、详情、FHIR 搜索、实例、历史与指定版本读取均限制在当前工作区与 Epoch，并按当前岗位对 `diagnostic-closure` 主体的权限过滤。原就诊或患者可读不能替代闭环授权。失权后搜索不返回该项，实例与历史返回 404 `OperationOutcome`。其他 Task 仍以原就诊或患者规则裁决。
+
 <a id="111-认证"></a>
 
 ### 认证
@@ -15,6 +17,12 @@
 可选岗位和显式岗位切换要求当前 Workspace/Epoch 存在未删除的 FHIR PractitionerRole，并同时满足原 Membership 授权与有效岗位绑定。旧 Epoch 的岗位资源、Workspace 级绑定和原回执继续保留；reset 或重新安装场景不使尚未安装于新 Epoch 的旧岗位重新成为可选职责。显式选择缺少当前有效资源的岗位返回 `ROLE_NOT_ALLOWED`，不保存该选择；新 Agent Grant 只能绑定管理员当前可选的岗位。Location 名称仅是可选显示元数据，按当前 Workspace/Epoch LEFT JOIN 读取，位置不存在或已删除不会移除仍有效的岗位或改变 Actor 权限。
 
 当前不发布 OAuth/OIDC Provider、JWKS、SMART configuration 或 backend services。Web 工作台内置的临床助手（`/api/agents/*`）与语音接口（`/api/voice/*`）复用当前人类 Better Auth 会话与 `assertTrustedMutation` Origin 校验；任务 Agent 使用 ClinMesh 私有的短期 Capability Grant token，不将其声明为 OAuth、SMART 或可跨系统互操作的凭据。浏览器会话与 Grant 使用不同协议表面，但都解析为同一种 Actor context。
+
+#### 患者通道认证
+
+仅人类职工能签发一次性入口。身份模块通过所属领域解析工作区和当前 Epoch 内的对象及签发权限；诊前绑定待分诊或候诊挂号，其他作用域缺少解析器即拒绝，真人扮演仅限 sandbox。每次使用重查对象与患者。诊前按北京时间到就诊日次日零点失效，其他入口按业务时间七天失效。入口及独立 Cookie 仅存 SHA-256，恢复库时统一吊销。患者 Cookie 限 `/api/patient-channel`、HttpOnly、SameSite=Strict，live 强制 Secure；不授予职工或回调身份。患者写入必须来自受信 Origin。
+
+结果和随访必须通过出生日期核对，复诊可选，初诊和未核对会话不能解锁既往。同一工作区、Epoch、患者和事项沿用最近一次签发记录的核对状态：锁定前核对成功清零连续失败计数，连续五次失败后锁定该事项，不自动解锁。凭据过期、吊销、换领或恢复已锁定的备份均不解除锁定。兑换和核对按自然分钟限制每来源 60 次、每凭据 6 次；单会话写入每分钟 30 次、累计 300 次，上传每分钟 4 次、累计 20 次。分钟计数在服务进程内，失败、锁定和累计额度持久化。签发、展示、核对、换领与兑换均不登记通知交付或启动回复计时。
 
 #### 诊间单点拉起上下文兑换（`/api/his/v1/launch/context-exchange`）
 
