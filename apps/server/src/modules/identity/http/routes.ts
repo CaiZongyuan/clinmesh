@@ -217,6 +217,15 @@ export function createIdentityRouter(deps: {
       return handle(context, body.data, source)
     } catch (error) { return identityErrorResponse(context, error) }
   }
+  router.post('/api/patient-channel/consent/opt-out', patientWrite(z.strictObject({}), context => {
+    return context.json(channel().optOut(getCookie(context, 'cm_patient') ?? ''))
+  }))
+  router.get('/api/patient-channel/consent', context => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      return context.json(channel().consent(getCookie(context, 'cm_patient') ?? ''))
+    } catch (error) { return identityErrorResponse(context, error) }
+  })
   router.post('/api/patient-channel/verify', patientWrite(verifyBirthDateSchema, (context, input, source) => {
     return context.json(channel().verify(getCookie(context, 'cm_patient') ?? '', input.birthDate, source))
   }))

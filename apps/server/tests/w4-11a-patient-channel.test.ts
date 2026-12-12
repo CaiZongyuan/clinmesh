@@ -3,22 +3,30 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createClinMeshRuntime } from '../src/runtime.ts'
-import { apiErrorSchema } from '@clinmesh/contracts/his'
-import { patientSessionSchema } from '@clinmesh/contracts/patient-channel'
+import { fhirBundleSchema, fhirResourceSchema } from '@clinmesh/contracts/fhir'
+import { apiErrorSchema, createPatientResponseSchema, registrationCatalogSchema, registrationResponseSchema } from '@clinmesh/contracts/his'
+import { channelConsentSchema, patientSessionSchema } from '@clinmesh/contracts/patient-channel'
+import { createStaffAccountResponseSchema } from '@clinmesh/contracts/staff-accounts'
+import { initializeLiveWorld } from '../src/live-init.ts'
+import { runDatabaseCli } from '../src/database-cli.ts'
+import { getPresetDefaultEnabledModuleIds } from '../src/kernel/module-catalog.ts'
+import { FAST_TEST_PASSWORD_HASHER } from './fixtures/test-runtime.ts'
 import { issueEntryResponseSchema } from '@clinmesh/contracts/patient-channel-issue'
 import { getTableOwner } from '../src/kernel/index.ts'
 import { PATIENT_CHANNEL_PORT } from '../src/modules/identity/ports.ts'
+import { OUTPATIENT_PORT } from '../src/modules/outpatient/index.ts'
 import { afterEach, expect, it, vi } from 'vitest'
-import { commandHeaders, createRegisteredCase, signIn } from './fixtures/outpatient-workflow-http-helpers.ts'
+import { commandHeaders, createRegisteredCase, createTriagedCase, signIn } from './fixtures/outpatient-workflow-http-helpers.ts'
 
 const roots: string[] = []
-const runtimes: Awaited<ReturnType<typeof createClinMeshRuntime>>[] = []
+const runtimes: Array<Pick<Awaited<ReturnType<typeof createClinMeshRuntime>>, 'close'>> = []
 const issuePath = '/api/his/v1/identity/patient-channel/entries'
 const prefix = '/api/patient-channel'
 const origin = 'http://localhost'
 const password = 'Test-patient-channel-897-Aa1!'
 
 afterEach(async () => {
+  vi.useRealTimers()
   vi.restoreAllMocks()
   for (const runtime of runtimes.splice(0)) await runtime.close()
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
@@ -37,10 +45,16 @@ async function boot(path?: string) {
 }
 
 async function issued(response: Response) {
+  if (!response.ok) throw new Error(apiErrorSchema.parse(await response.json()).error.code)
   expect(response.status).toBe(200)
   const receipt = issueEntryResponseSchema.parse(await response.json())
   expect(receipt.entryToken?.length).toBeGreaterThanOrEqual(40)
   return { ...receipt, entryToken: receipt.entryToken! }
+}
+
+async function consentData(response: Response) {
+  expect(response.status).toBe(200)
+  return channelConsentSchema.parse(await response.json())
 }
 
 async function sessionData(response: Response) {
@@ -94,8 +108,312 @@ async function setup() {
   const post = (path: string, input: unknown, cookie = '', source = origin) => runtime.app.request(`${prefix}/${path}`, {
     method: 'POST', headers: { cookie, origin: source, 'content-type': 'application/json' }, body: JSON.stringify(input),
   })
-  return { runtime, channel, patient, registration, issue, token, post }
+  return { runtime, channel, patient, registration, issue, token, post, registrarCookie }
 }
+
+async function liveSetup() {
+  // 选择 UTC 与东八区同一业务日，诊前入口在东八区午夜失效。
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date('2026-12-13T04:00:00Z'))
+  const root = mkdtempSync(join(tmpdir(), 'clinmesh-channel-live-'))
+  roots.push(root)
+  const databasePath = join(root, 'main.sqlite')
+  const adminEmail = 'admin898@example.test'
+  const passwordHasher = FAST_TEST_PASSWORD_HASHER
+  const initialized = await initializeLiveWorld({ databasePath, adminEmail, adminPassword: password, adminDisplayName: '合成管理员', passwordHasher })
+  async function open(path: string) {
+    const runtime = await createClinMeshRuntime({
+      databasePath: path, migrationMode: 'verify', passwordHasher,
+      assembly: { preset: 'p-01', enabledModules: getPresetDefaultEnabledModuleIds({ preset: 'p-01' }) },
+      authBaseUrl: origin, trustedOrigins: [origin], authSecret: 'synthetic-auth-secret-898-at-least-32',
+      cursorSecret: 'synthetic-cursor-secret-898-at-least-32', dataGovernance: { runtimeDataDir: root, syncOnBoot: false },
+    })
+    runtimes.push(runtime)
+    return runtime
+  }
+  const runtime = await open(databasePath)
+  const departmentId = initialized.hospitalOrganizationId
+  runtime.fhir.forModule('hospital-catalog').create(initialized, {
+    resourceType: 'Location', id: 'clinic-898', status: 'active', name: '合成诊室',
+    managingOrganization: { reference: 'Organization/' + departmentId },
+    type: [{ coding: [{ code: 'outpatient-registration', system: 'https://caizongyuan.github.io/clinmesh/fhir/CodeSystem/location-purpose' }] }],
+  })
+  runtime.fhir.forModule('identity').create(initialized, { resourceType: 'PractitionerRole', id: 'practitioner-role-triage-nurse', active: true })
+  async function submit(path: string, body: unknown, headers: Record<string, string> = {}) {
+    const response = await runtime.app.request(path, { method: 'POST', body: JSON.stringify(body),
+      headers: { origin, 'content-type': 'application/json', 'idempotency-key': crypto.randomUUID(), ...headers } })
+    expect(response.status, path).toBe(200)
+    return response
+  }
+  async function login(email: string, role: string) {
+    const response = await submit('/api/auth/sign-in/email', { email, password })
+    return { cookie: response.headers.getSetCookie().map(value => value.split(';')[0]).join('; '), 'X-ClinMesh-Practitioner-Role': role }
+  }
+  const admin = await login(adminEmail, initialized.admin.practitionerRoleId)
+  const email = 'registrar898@example.test'
+  const account = await submit('/api/his/v1/identity/staff-accounts', { input: {
+    email, displayName: '合成挂号员', roleAssignments: [{ roleCode: 'registrar', departmentId }],
+  } }, admin)
+  const staff = createStaffAccountResponseSchema.parse(await account.json()).data
+  await submit('/api/auth/staff-activation/complete', { activationCode: staff.activationCode, password }, admin)
+  const headers = await login(email, staff.roles[0]!.practitionerRoleId)
+  const catalog = registrationCatalogSchema.parse(await (await runtime.app.request('/api/his/v1/catalogs/registration', { headers })).json())
+  async function register() {
+    const created = await submit('/api/his/v1/patients', { expectedVersions: {}, input: {
+      name: '合成患者', birthDate: '1990-01-01', gender: 'female', identifier: 'SYN-' + crypto.randomUUID(),
+    } }, headers)
+    const patient = createPatientResponseSchema.parse(await created.json()).data.patient
+    const registration = await submit('/api/his/v1/registrations/actions/register', {
+      expectedVersions: { [`Patient/${patient.id}`]: patient.versionId }, input: {
+        patientId: patient.id, departmentId, locationId: catalog.locations[0]!.id,
+        visitTypeId: catalog.visitTypes[0]!.id, visitDate: catalog.virtualDate,
+      },
+    }, headers)
+    return registrationResponseSchema.parse(await registration.json()).data.registrationId
+  }
+  return { runtime, open, register, headers }
+}
+
+async function sandboxSetup() {
+  const runtime = await boot()
+  const headers = commandHeaders(await signIn(runtime, 'registrar@demo.clinmesh.local', password))
+  const register = async () => (await createRegisteredCase(runtime, password)).registration.registrationId
+  return { runtime, open: boot, register, headers }
+}
+
+it.each(['live', 'sandbox'] as const)('%s 双患者隔离，退订与外发复核交错，恢复后保留授权', async world => {
+  const { runtime, register, headers, open } = world === 'live' ? await liveSetup() : await sandboxSetup()
+  const channel = runtime.moduleHost.ports.resolve(PATIENT_CHANNEL_PORT)
+  const post = (path: string, input: unknown, cookie = '') => runtime.app.request(prefix + path, {
+    method: 'POST', headers: { cookie, origin, 'content-type': 'application/json' }, body: JSON.stringify(input),
+  })
+  async function exchange() {
+    const scopeId = await register()
+    const { entryToken } = await issued(await runtime.app.request(issuePath, {
+      method: 'POST', headers: { ...headers, origin, 'content-type': 'application/json', 'idempotency-key': crypto.randomUUID() },
+      body: JSON.stringify({ input: { scopeKind: 'previsit', scopeId } }),
+    }))
+    const response = await post('/exchange', { entryToken })
+    expect((await sessionData(response)).scopeId).toBe(scopeId)
+    const cookie = response.headers.get('set-cookie')!.split(';')[0]!
+    const secret = cookie.split('=')[1]!
+    const session = channel.authenticate(secret)
+    const read = async () => consentData(await runtime.app.request(prefix + '/consent', { headers: { cookie } }))
+    return { session, read, cookie, secret }
+  }
+  const a = await exchange()
+  const b = await exchange()
+  expect(a.session.patientId).not.toBe(b.session.patientId)
+  expect(() => channel.authenticate(a.secret, b.session)).toThrowError(expect.objectContaining({ status: 403 }))
+  const { workspaceId, epoch } = a.session
+  const scenarioRunId = channel.withPrevisitIntake(a.secret, a.session, actor => actor.scenarioRunId)
+  for (const actorId of ['system:followup', 'actor-system-background', 'actor-previsit-intake-system']) {
+    expect(() => runtime.identity.resolveSystemActor({
+      workspaceId, epoch, scenarioRunId, actorId, operation: 'identity.patient-channel.opt-out', resource: 'patient-channel-consent',
+    })).toThrowError(expect.objectContaining({ code: 'OPERATION_NOT_ALLOWED' }))
+  }
+  if (world === 'live') {
+    await rejected(await runtime.app.request('/fhir/R5/metadata', { headers }), 503, 'MODULE_DISABLED')
+  }
+  channel.changeConsent(a.session, { status: 'consented', basis: 'signed-a', expectedVersion: 0 })
+  expect(await b.read()).toEqual({ status: 'pending' })
+  channel.changeConsent(b.session, { status: 'consented', basis: 'signed-b', expectedVersion: 0 })
+  const db = runtime.database.driver
+  const history = () => db.prepare("SELECT content_json FROM fhir_history WHERE resource_type='Consent' AND resource_id=?").all(b.session.patientId)
+  const before = history()
+  expect(before).toHaveLength(1)
+  await rejected(await post('/consent/opt-out', { patientId: b.session.patientId }, a.cookie), 400)
+  const optedOut = expect.objectContaining({ status: 409, code: 'PATIENT_CHANNEL_OPTED_OUT' })
+  const outbound = async (committed: Promise<Response> | Response) => {
+    channel.assertAutomaticOutbound(a.session)
+    expect(await consentData(await committed)).toEqual({ status: 'opted-out' })
+    expect(db.transaction(() => channel.assertAutomaticOutbound(a.session)).immediate).toThrowError(optedOut)
+  }
+  await outbound(post('/consent/opt-out', {}, a.cookie))
+  expect(await a.read()).toEqual({ status: 'opted-out' })
+  expect(await b.read()).toEqual({ status: 'consented' })
+  expect(history()).toEqual(before)
+  expect(() => channel.assertAutomaticOutbound(b.session)).not.toThrow()
+  const authorityDatabasePath = runtime.database.databasePath
+  const backupPath = authorityDatabasePath + '.backup'
+  const destinationPath = authorityDatabasePath + '.restored'
+  if (world === 'live') {
+    await runtime.close()
+    runtimes.splice(runtimes.indexOf(runtime), 1)
+    await runDatabaseCli(['backup', '--database', authorityDatabasePath, '--output', backupPath], {})
+    expect(await runDatabaseCli(['restore', '--authority-database', authorityDatabasePath, '--backup', backupPath,
+      '--destination', destinationPath], {})).toMatchObject({ integrity: 'ok' })
+  } else {
+    const snapshot = await backupDatabase(runtime.database, backupPath)
+    expect(await restoreDatabase({ authorityDatabasePath, backupPath, destinationPath, busyTimeoutMs: 5000,
+      expectedSchemaVersion: expectedSchemaVersion() })).toEqual(snapshot)
+  }
+  const restored = (await open(destinationPath)).moduleHost.ports.resolve(PATIENT_CHANNEL_PORT)
+  expect(() => restored.authenticate(a.secret)).toThrow()
+  expect(() => restored.assertAutomaticOutbound(a.session)).toThrowError(optedOut)
+  expect(restored.consentState(b.session)).toEqual({ status: 'consented', version: 1 })
+})
+
+async function consentSetup() {
+  const fixture = await setup()
+  const { runtime, registration, token, post, channel } = fixture
+  const exchanged = await post('exchange', { entryToken: await token('previsit', registration.registrationId) })
+  await sessionData(exchanged)
+  const cookie = exchanged.headers.get('set-cookie')!.split(';')[0]!
+  const session = channel.authenticate(cookie.split('=')[1]!)
+  const read = () => runtime.app.request(prefix + '/consent', { headers: { cookie } })
+  return { ...fixture, cookie, session, read }
+}
+
+it('诊前直入仅在本人单次会话授权内有效，保留已有就诊冲突检查', async () => {
+  const { runtime, channel, session, cookie, token, post } = await consentSetup()
+  const other = await createRegisteredCase(runtime, password)
+  const exchanged = await post('exchange', { entryToken: await token('previsit', other.registration.registrationId) })
+  await sessionData(exchanged)
+  const second = channel.authenticate(exchanged.headers.get('set-cookie')!.split(';')[0]!.split('=')[1]!)
+  const secret = cookie.split('=')[1]!
+  const denied = expect.objectContaining({ code: 'PATIENT_CHANNEL_SCOPE_DENIED' })
+  expect(() => channel.withPrevisitIntake(secret, second, () => true)).toThrowError(denied)
+  expect(() => channel.withPrevisitIntake(secret, { ...session, sessionId: second.sessionId }, () => true)).toThrowError(denied)
+  const outpatient = runtime.moduleHost.ports.resolve(OUTPATIENT_PORT)
+  const replay = channel.withPrevisitIntake(secret, session, context => {
+    expect(context.systemScope).toEqual({ patientId: session.patientId, requestId: session.sessionId })
+    const intake = (patientId: string, idempotencyKey = session.sessionId) => outpatient.directIntake({
+      context, idempotencyKey, expectedVersions: { [`Patient/${patientId}`]: '1' },
+      intake: { patientId, initialStatus: 'awaiting-doctor', departmentId: 'department-general-medicine', locationId: 'location-outpatient',
+        visitTypeId: 'visit-general', visitDate: '2026-08-24', intakeSource: 'external-sync' },
+    })
+    expect(() => intake(session.patientId, second.sessionId)).toThrowError(expect.objectContaining({ code: 'ROLE_NOT_ALLOWED' }))
+    expect(() => intake(second.patientId)).toThrowError(expect.objectContaining({ code: 'ROLE_NOT_ALLOWED' }))
+    expect(() => intake(session.patientId)).toThrowError(expect.objectContaining({ code: 'WORKFLOW_CONFLICT' }))
+    return () => intake(session.patientId)
+  })
+  expect(replay).toThrowError(denied)
+  channel.revokePatient(session)
+  expect(() => channel.withPrevisitIntake(secret, session, () => true)).toThrowError(expect.objectContaining({ status: 401 }))
+})
+
+it('Consent 按患者裁决读、搜与历史，退订保留授权依据', async () => {
+  const { channel, runtime, post, token, registrarCookie } = await setup()
+  const { patient, doctorCookie, registration, triage } = await createTriagedCase(runtime, password)
+  channel.registerResolver('result', () => ({ patientId: patient.id, canIssue: true }))
+  const exchanged = await post('exchange', { entryToken: await token('result', 'result-1'), birthDate: '1990-05-10' })
+  await sessionData(exchanged)
+  const cookie = exchanged.headers.get('set-cookie')!.split(';')[0]!
+  const session = channel.authenticate(cookie.split('=')[1]!)
+  expect((await runtime.app.request(`/api/his/v1/encounters/${registration.encounterId}/actions/start-first-visit`, {
+    method: 'POST', headers: commandHeaders(doctorCookie), body: JSON.stringify({
+      expectedVersions: { [`Encounter/${registration.encounterId}`]: '2', [`Task/${triage.doctorTaskId}`]: '1' }, input: {},
+    }),
+  })).status).toBe(200)
+  const admin = await signIn(runtime, 'admin@demo.clinmesh.local', password)
+  const path = '/' + session.patientId
+  const search = '?patient=Patient/' + session.patientId
+  const get = (suffix: string, credential = doctorCookie) => runtime.app.request('/fhir/R5/Consent' + suffix, { headers: { cookie: credential } })
+  channel.changeConsent(session, { status: 'consented', basis: 'signed-001', expectedVersion: 0 })
+  expect((await post('consent/opt-out', {}, cookie)).status).toBe(200)
+  const response = await get(path)
+  expect(response.status).toBe(200)
+  const current = fhirResourceSchema.parse(await response.json())
+  expect(current).toMatchObject({ status: 'inactive', decision: 'deny', subject: { reference: 'Patient/' + session.patientId },
+    sourceReference: [{ identifier: { value: 'signed-001' } }] })
+  expect(fhirBundleSchema.parse(await (await get(search)).json()).entry?.map(e => e.resource)).toEqual([current])
+  const history = fhirBundleSchema.parse(await (await get(path + '/_history')).json())
+  expect(history.entry?.map(e => e.resource.status)).toEqual(['inactive', 'active'])
+  expect((await get(path, cookie)).status).toBe(401)
+  expect((await get(path, admin)).status).toBe(404)
+  for (const suffix of [path, path + '/_history/1', path + '/_history']) expect((await get(suffix, registrarCookie)).status).toBe(404)
+  expect(fhirBundleSchema.parse(await (await get(search, registrarCookie)).json()).entry ?? []).toEqual([])
+})
+
+it('通道退订审计失败回滚状态、历史及回执，恢复后重试成功', async () => {
+  const { runtime, channel, session, cookie, post, read } = await consentSetup()
+  const db = runtime.database.driver
+  channel.changeConsent(session, { status: 'consented', basis: 'signed-001', expectedVersion: 0 })
+  const before = canonicalStateHash(runtime.database)
+  db.exec(`CREATE TEMP TRIGGER fail_consent BEFORE INSERT ON audit_log
+    WHEN NEW.operation='identity.patient-channel.opt-out' BEGIN SELECT RAISE(ABORT,'test rollback'); END`)
+  expect((await post('consent/opt-out', {}, cookie)).status).toBe(500)
+  expect(await consentData(await read())).toEqual({ status: 'consented' })
+  expect(canonicalStateHash(runtime.database)).toEqual(before)
+  db.exec('DROP TRIGGER fail_consent')
+  expect((await post('consent/opt-out', {}, cookie)).status).toBe(200)
+  expect(canonicalStateHash(runtime.database)).not.toEqual(before)
+  expect(db.prepare("SELECT count(*) AS n FROM fhir_history WHERE resource_type='Consent'").get()).toEqual({ n: 2 })
+  expect(getTableOwner('patient_channel_consent')).toBe('identity')
+  const authorityDatabasePath = runtime.database.databasePath
+  const backupPath = authorityDatabasePath + '.backup'
+  const destinationPath = authorityDatabasePath + '.restored'
+  const snapshot = await backupDatabase(runtime.database, backupPath)
+  expect(await restoreDatabase({ authorityDatabasePath, backupPath, destinationPath, busyTimeoutMs: 5000,
+    expectedSchemaVersion: expectedSchemaVersion() })).toEqual(snapshot)
+  const restored = await boot(destinationPath)
+  const port = restored.moduleHost.ports.resolve(PATIENT_CHANNEL_PORT)
+  expect(port.consentState(session)).toEqual({ status: 'opted-out', version: 2 })
+  expect(() => port.authenticate(cookie.split('=')[1]!)).toThrow()
+  expect(() => port.assertAutomaticOutbound(session)).toThrowError(expect.objectContaining({ code: 'PATIENT_CHANNEL_OPTED_OUT' }))
+})
+
+it('外发复核要求合法依据，退订使旧授权失效，死亡关闭不可逆', async () => {
+  const { channel, session, cookie, post, read } = await consentSetup()
+  const check = () => channel.assertAutomaticOutbound(session)
+  const grant = (version: number, basis = 'signed-001') => channel.changeConsent(session, { status: 'consented', basis, expectedVersion: version })
+  expect(check).toThrowError(expect.objectContaining({ status: 409 }))
+  expect(() => grant(0, ' ')).toThrow()
+  grant(0)
+  expect(check).not.toThrow()
+  expect(await consentData(await read())).toEqual({ status: 'consented' })
+  expect((await post('consent/opt-out', {}, cookie)).status).toBe(200)
+  expect(check).toThrowError(expect.objectContaining({ code: 'PATIENT_CHANNEL_OPTED_OUT', status: 409 }))
+  expect(() => grant(1)).toThrow()
+  grant(2, 'signed-002')
+  channel.closeForDeath(session)
+  expect(() => grant(3)).toThrow()
+  expect(() => grant(4)).toThrow()
+  expect(check).toThrowError(expect.objectContaining({ code: 'PATIENT_CHANNEL_DEATH_CLOSED' }))
+  await rejected(await read(), 401)
+})
+
+it('退订主体限有效会话与本人，不允许后台、诊前、随访、伪造对象代办', async () => {
+  const { runtime, session, channel, registrarCookie } = await consentSetup()
+  const { workspaceId, epoch, patientId, sessionId } = session
+  const { scenarioRunId } = (await runtime.identity.resolveSessionContext(new Headers({ cookie: registrarCookie }))).actor
+  const input = { workspaceId, epoch, scenarioRunId, actorId: 'system:patient-channel',
+    operation: 'identity.patient-channel.opt-out', resource: 'patient-channel-consent',
+    systemScope: { patientId, requestId: sessionId } }
+  for (const actorId of ['actor-system-background', 'actor-previsit-intake-system', 'system:followup']) {
+    expect(() => runtime.identity.resolveSystemActor({ ...input, actorId })).toThrow()
+  }
+  expect(() => runtime.identity.resolveSystemActor({ ...input, resource: 'outpatient-case' })).toThrow()
+  expect(() => runtime.identity.resolveSystemActor({ ...input, operation: 'outpatient.case.direct-intake' })).toThrow()
+  expect(() => runtime.identity.resolveSystemActor({ ...input, systemScope: undefined })).toThrow()
+  expect(() => runtime.identity.resolveSystemActor({ ...input, systemScope: { patientId: 'other', requestId: sessionId } })).toThrow()
+  channel.revokePatient(session)
+  expect(() => runtime.identity.resolveSystemActor(input)).toThrow()
+})
+
+it('全渠道退订在有效会话内幂等，只记一次系统主体审计', async () => {
+  const { runtime, read, post, cookie, channel, session } = await consentSetup()
+  const optOut = () => post('consent/opt-out', {}, cookie)
+  await rejected(await post('consent/opt-out', { patientId: 'other', actorId: 'system:patient-channel' }, cookie), 400)
+  await rejected(await post('consent/opt-out', {}, cookie, 'https://wrong.invalid'), 403)
+  const responses = await Promise.all([optOut(), optOut()])
+  for (const response of [...responses, await read()]) {
+    expect(await consentData(response)).toEqual({ status: 'opted-out' })
+  }
+  expect(runtime.database.driver.prepare(`SELECT actor_id FROM audit_log
+    WHERE operation='identity.patient-channel.opt-out'`).all()).toEqual([{ actor_id: 'system:patient-channel' }])
+  channel.revokePatient(session)
+  await rejected(await optOut(), 401)
+})
+
+it('通道同意不从兑换推定，患者只能读本人状态', async () => {
+  const { read, runtime } = await consentSetup()
+  await rejected(await runtime.app.request(prefix + '/consent'), 401)
+  const response = await read()
+  expect(response.headers.get('cache-control')).toBe('no-store')
+  expect(await consentData(response)).toEqual({ status: 'pending' })
+})
 
 it('未接入拒绝签发；结果及随访从患者资源核对出生日期，失败跨请求，锁定不可换领绕过', async () => {
   const { channel, patient, issue, token, post } = await setup()
