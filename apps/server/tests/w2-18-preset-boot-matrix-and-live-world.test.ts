@@ -1,3 +1,4 @@
+import { PATIENT_CHANNEL_PORT } from '../src/modules/identity/ports.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -739,6 +740,22 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
         gender: 'female',
         birthDate: '1971-04-12',
       })
+
+      const issue = (scopeKind: string) => runtime.app.request('/api/his/v1/identity/patient-channel/entries', {
+        method: 'POST', headers: commandHeaders(doctor.doctorCookie),
+        body: JSON.stringify({ input: { scopeKind, scopeId: 'p01' } }),
+      })
+      expect((await issue('result')).status).toBe(403)
+      const channel = runtime.moduleHost.ports.resolve(PATIENT_CHANNEL_PORT)
+      channel.registerResolver('roleplay', () => ({ patientId, canIssue: true }))
+      expect((await issue('roleplay')).status).toBe(403)
+      channel.registerResolver('result', () => ({ patientId, canIssue: true }))
+      const { entryToken } = z.object({ entryToken: z.string() }).parse(await (await issue('result')).json())
+      const exchange = await runtime.app.request('/api/patient-channel/exchange', {
+        method: 'POST', headers: { origin: ORIGIN, 'content-type': 'application/json' },
+        body: JSON.stringify({ entryToken, birthDate: '1971-04-12' }),
+      })
+      expect(exchange.headers.get('set-cookie')).toContain('Secure')
 
       const intakeRes = await runtime.app.request('/api/his/v1/outpatient/cases/actions/direct-intake', {
         method: 'POST',

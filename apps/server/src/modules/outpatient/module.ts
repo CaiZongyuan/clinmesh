@@ -51,6 +51,7 @@ import {
   CARE_TEAM_WRITE_PORT,
   IDENTITY_PORT,
   OUTPATIENT_CARE_TEAM_RESPONSIBILITY_PORT,
+  PATIENT_CHANNEL_PORT,
   OUTPATIENT_LAUNCH_DIRECT_INTAKE_PORT,
 } from '../identity/ports.ts'
 import {
@@ -261,6 +262,14 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
       const requestContexts = new ClinicalRequestContextRepository(database)
 
       const cases = new OutpatientCaseRepository(database)
+      context.ports.tryResolve(PATIENT_CHANNEL_PORT)?.registerResolver('previsit', (target, issuer) => {
+        const visit = cases.previsitRegistration(target)
+        if (!visit) return undefined
+        const canIssue = issuer?.roleCode === 'registrar'
+          || ((issuer?.roleCode === 'triage-nurse' || issuer?.roleCode === 'outpatient-doctor')
+            && issuer.organizationId === visit.departmentId)
+        return { ...visit, canIssue }
+      })
       const consultations = new OutpatientConsultationRepository(database)
       const diagnoses = new OutpatientDiagnosisRepository(database)
       const documents = new OutpatientDocumentRepository(database)

@@ -229,6 +229,20 @@ const expectedSkills = [
   'clinmesh-triage',
 ]
 
+it('挂号 Skill 的一次性入口仅人类可签发，不允许指定患者或自报核对结果', async () => {
+  const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-registration/SKILL.md'), 'utf8')
+  const operation = getHisOperation('identity.patient-channel.entry.issue')
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const line = commandLines(skill).find(item => item.startsWith(`clinmesh ${operation.cliPath.join(' ')} `))
+  expect(line).toContain('--yes')
+  expect(inspectExample(program, line!).operation?.id).toBe(operation.id)
+  const input = { scopeKind: 'previsit', scopeId: 'registration-id' }
+  expect(operation.input.parse(input)).toEqual(input)
+  expect(operation.input.safeParse({ ...input, patientId: 'other', verified: true }).success).toBe(false)
+  expect(() => assertCliOperationPolicy({ authMode: 'agent', grantOperationIds: [operation.id],
+    grantPurpose: 'evaluation', operation, worldMode: 'sandbox' })).toThrow(CliProblem)
+})
+
 it('管理员排班 Skill 示例绑定真实目录、窗口输入、撤销原因和人类专属策略', async () => {
   const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
   const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-administrator/SKILL.md'), 'utf8')

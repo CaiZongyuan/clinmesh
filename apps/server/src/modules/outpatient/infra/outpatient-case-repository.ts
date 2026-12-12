@@ -82,6 +82,20 @@ const responsibleCaseRowSchema = z.object({
 export class OutpatientCaseRepository {
   readonly #database: ClinMeshDatabase
 
+  previsitRegistration(target: { workspaceId: string; epoch: string; scopeId: string }) {
+    const row = z.object({ patientId: z.string(), departmentId: z.string(), visitDate: z.iso.date(),
+      prior: z.number() }).optional().parse(this.#database.driver.prepare(`
+      SELECT r.patient_id AS patientId, c.department_id AS departmentId, r.visit_date AS visitDate,
+        EXISTS(SELECT 1 FROM registration p WHERE p.workspace_id=r.workspace_id AND p.epoch=r.epoch
+          AND p.patient_id=r.patient_id AND p.status='completed' AND p.registration_id<>r.registration_id) AS prior
+      FROM registration r JOIN outpatient_case c ON c.workspace_id=r.workspace_id AND c.epoch=r.epoch
+        AND c.registration_id=r.registration_id AND c.patient_id=r.patient_id AND c.case_id=r.case_id
+      WHERE r.workspace_id=? AND r.epoch=? AND r.registration_id=? AND r.status IN ('registered','triaged')
+        AND c.status IN ('awaiting-triage','awaiting-doctor')
+    `).get(target.workspaceId, target.epoch, target.scopeId))
+    return row && { ...row, revisit: row.prior === 1 }
+  }
+
   constructor(database: ClinMeshDatabase) {
     this.#database = database
   }

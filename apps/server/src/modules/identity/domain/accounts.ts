@@ -104,6 +104,10 @@ export const STAFF_ACTIVATION_TTL_MS = 24 * 60 * 60 * 1_000
 export const STAFF_ACTIVATION_IDENTIFIER_PREFIX = 'staff-activation:'
 
 export type IdentityErrorCode =
+  | 'PATIENT_CHANNEL_ENTRY_INVALID'
+  | 'PATIENT_CHANNEL_RATE_LIMITED'
+  | 'PATIENT_CHANNEL_SCOPE_DENIED'
+  | 'PATIENT_CHANNEL_VERIFICATION_FAILED'
   | 'ACTIVATION_CODE_EXPIRED'
   | 'ACTIVATION_CODE_INVALID'
   | 'AGENT_CLIENT_NOT_FOUND'
@@ -155,6 +159,8 @@ export type IdentityErrorCode =
   | 'SYSTEM_ACTOR_OPERATION_NOT_ALLOWED'
 
 const UNAUTHORIZED_IDENTITY_ERROR_CODES = new Set<IdentityErrorCode>([
+  'PATIENT_CHANNEL_ENTRY_INVALID',
+  'PATIENT_CHANNEL_VERIFICATION_FAILED',
   'AGENT_TOKEN_INVALID',
   'AUTHENTICATION_REQUIRED',
   'LAUNCH_SIGNATURE_ALGORITHM_NOT_ALLOWED',
@@ -201,7 +207,7 @@ const SERVICE_UNAVAILABLE_IDENTITY_ERROR_CODES = new Set<IdentityErrorCode>([
 
 export class IdentityError extends Error {
   readonly code: IdentityErrorCode
-  readonly status: 400 | 401 | 403 | 404 | 409 | 410 | 422 | 503
+  readonly status: 400 | 401 | 403 | 404 | 409 | 410 | 422 | 429 | 503
 
   constructor(code: IdentityErrorCode, message: string) {
     super(message)
@@ -209,6 +215,8 @@ export class IdentityError extends Error {
     this.code = code
     if (UNAUTHORIZED_IDENTITY_ERROR_CODES.has(code)) {
       this.status = 401
+    } else if (code === 'PATIENT_CHANNEL_RATE_LIMITED') {
+      this.status = 429
     } else if (NOT_FOUND_IDENTITY_ERROR_CODES.has(code)) {
       this.status = 404
     } else if (CONFLICT_IDENTITY_ERROR_CODES.has(code)) {
