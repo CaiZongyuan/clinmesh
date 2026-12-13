@@ -214,10 +214,11 @@ it('已签诊断行采纳一个字段后，剩余备注按标量比较、替换�
   for (const [action, value] of [['替换', '建议复诊'], ['追加', '医生现有备注\n建议复诊']] as const) {
     fireEvent.click(screen.getByRole('button', { name: '有补充建议 · 查看' }))
     expect(screen.getByText('建议复诊')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: action }))
+    expect(screen.queryByRole('button', { name: action })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: `核对并${action}` }))
     expect(enqueueEdit).toHaveBeenLastCalledWith([{
       groupKind: 'diagnosis-set', groupId: group.groupId, action: 'patch',
-      operations: [{ kind: 'set', fieldPath, value, adoptedFromDraftId: draft.draftId }],
+      operations: [{ kind: 'set', fieldPath, value, adoptedFromDraftId: draft.draftId, confirmStale: true }],
     }])
   }
   expect(enqueueEdit).toHaveBeenCalledTimes(2)

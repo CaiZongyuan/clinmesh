@@ -49,12 +49,19 @@ export interface ClinicalEditOptions {
 }
 
 interface SubjectEditQueue {
-  readonly ownRevisions: Map<number, number>
+  readonly ownRevisions: Map<number, { rev: number; adopted: string[] }>
   readonly rev: { current: number }
   readonly chain: { current: Promise<ClinicalChangesetView | null> }
   readonly failure: { current: { version: number; error: unknown } }
   readonly flushCallbacks: { current: Set<() => Promise<void> | void> }
   readonly failedEdits: Map<string, { edit: EditGroupInput; error: unknown }>
+}
+
+export function rejectedStaleDraftId(error: unknown): string | undefined {
+  if (!(error instanceof ApiClientError) || error.status !== 409
+    || error.code !== CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED) return undefined
+  const id = error.details?.draftId
+  return typeof id === 'string' && id.length > 0 ? id : undefined
 }
 
 function editGroupKey(edit: EditGroupInput): string {
@@ -212,18 +219,35 @@ export function useClinicalChangeset(options: UseClinicalChangesetOptions) {
       let expectedRev = editOptions.expectedRev ?? latestRevRef.current
       const runEdit = async (): Promise<ClinicalChangesetView> => {
         if (editFailureRef.current.version !== failureVersion || (editOptions.automatic && editFailureRef.current.error !== null)) throw editFailureRef.current.error
-        while (ownRevisions.has(expectedRev)) expectedRev = ownRevisions.get(expectedRev)!
+        // 只沿当前就诊自己的成功修订消除在途连续输入中的重复采纳。失败或其他人的写入不会消费来源。
+        const consumed = new Set<string>()
+        for (let prior = ownRevisions.get(expectedRev); prior; prior = ownRevisions.get(expectedRev)) {
+          for (const key of prior.adopted) consumed.add(key)
+          expectedRev = prior.rev
+        }
+        const adopted: string[] = []
+        const queuedEdits = edits.map(edit => {
+          if (!edit.operations) return edit
+          const operations = edit.operations.map(operation => {
+            if (operation.kind !== 'set' || operation.adoptedFromDraftId === undefined) return operation
+            const key = JSON.stringify([editGroupKey(edit), operation.fieldPath, operation.adoptedFromDraftId])
+            if (consumed.has(key)) return { kind: operation.kind, fieldPath: operation.fieldPath, value: operation.value }
+            adopted.push(key)
+            return operation
+          })
+          return { ...edit, operations }
+        })
         const executeOnce = async () => {
           const response = await editClinicalChangeset(
             {
               subjectKind,
               subjectId: safeSubjectId,
               expectedRev,
-              edits: [...edits],
+              edits: queuedEdits,
             },
             newIdempotencyKey(),
           )
-          ownRevisions.set(expectedRev, response.data.changeset.rev)
+          ownRevisions.set(expectedRev, { rev: response.data.changeset.rev, adopted })
           syncChangesetCache(response.data.changeset)
           editFailureRef.current = { version: failureVersion, error: null }
           return response.data.changeset
@@ -235,7 +259,7 @@ export function useClinicalChangeset(options: UseClinicalChangesetOptions) {
           if (
             error instanceof ApiClientError
             && error.status === 409
-            && (error.code === CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_REV_CONFLICT || error.code === 'CLINICAL_FACT_VERSION_CONFLICT')
+            && (error.code === CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_REV_CONFLICT || error.code === CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED || error.code === 'CLINICAL_FACT_VERSION_CONFLICT')
           ) {
             await refreshChangeset().catch(() => {})
           }
@@ -294,15 +318,27 @@ export function useClinicalChangeset(options: UseClinicalChangesetOptions) {
     return cached ?? settled
   }, [queryClient, safeSubjectId, subjectKind, editChainRef, editFailureRef, flushCallbacksRef, failedEdits, retainFailedEdits])
 
+  const staleRetry = Array.from(failedEdits.values()).find(({ edit, error }) => {
+    const operation = edit.operations?.[0]
+    return operation?.kind === 'set' && operation.adoptedFromDraftId !== undefined
+      && operation.adoptedFromDraftId === rejectedStaleDraftId(error)
+  })
   const retryFailedEdits = useCallback(async () => {
+    // 只确认医生刚看到的那一条，输入变动或刷新失败队列后需重新核对。
+    if (staleRetry && !Array.from(failedEdits.values()).includes(staleRetry)) return
     const grouped = new Map<string, EditGroupInput>()
-    for (const { edit } of failedEdits.values()) {
+    for (const failure of failedEdits.values()) {
+      const { edit } = failure
+      const operation = edit.operations?.[0]
+      const operations = failure === staleRetry && operation?.kind === 'set'
+        ? [{ ...operation, confirmStale: true }]
+        : edit.operations
       const key = editGroupKey(edit), prior = grouped.get(key)
-      grouped.set(key, { ...edit, ...(edit.operations ? { operations: [...prior?.operations ?? [], ...edit.operations] } : {}) })
+      grouped.set(key, { ...edit, ...(operations ? { operations: [...prior?.operations ?? [], ...operations] } : {}) })
     }
     const edits = [...grouped.values()]
     for (let index = 0; index < edits.length; index += 16) await enqueueEdit(edits.slice(index, index + 16), { expectedRev: latestRevRef.current })
-  }, [enqueueEdit, failedEdits, latestRevRef])
+  }, [enqueueEdit, failedEdits, latestRevRef, staleRetry])
 
   const adoptMutation = useMutation({
     mutationFn: async (
@@ -525,6 +561,7 @@ export function useClinicalChangeset(options: UseClinicalChangesetOptions) {
     refreshChangeset,
     registerBeforeSignFlush,
     readCachedChangeset,
+    staleRetry: staleRetry?.edit.operations?.[0],
     retryFailedEdits,
     hasPendingEditFailure: retainFailedEdits && failedEdits.size > 0,
     pendingEditError: retainFailedEdits ? failedEdits.values().next().value?.error : null,
@@ -533,6 +570,7 @@ export function useClinicalChangeset(options: UseClinicalChangesetOptions) {
     editMutation,
     adoptMutation,
     dismissMutation,
+    dismissDraft: (groupId: string, draftId: string) => dismissMutation.mutate({ mode: 'entries', groupId, draftIds: [draftId] }),
     previewSignMutation,
     signMutation,
     recoverMutation,

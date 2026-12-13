@@ -2725,6 +2725,39 @@ it('documents admin.model-usage.feature-quotas.{read,update} in clinmesh-adminis
   }
 })
 
+it('W4-7b 闭环写命令只供门诊医生本人使用，示例绑定操作与幂等键', async () => {
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
+  const follow = getHisOperation('longitudinal.closure.abnormal-followup')
+  const example = skill.match(/未建环申请示例 `([^`]+)`/)
+  expect(example).not.toBeNull()
+  const input = JSON.parse(example![1]!)
+  expect(follow.input.parse(input)).toEqual({ patientId: 'synthetic-patient', serviceRequestId: 'synthetic-order', reportId: 'synthetic-report', reportVersion: 1, priority: 'high' })
+  expect(follow.input.safeParse({ ...input, closureId: 'other' }).success).toBe(false)
+  expect(follow.summary).toContain('serviceRequestId')
+  expect(getHisOperation('longitudinal.closure.issue-external').summary).toContain('原输入和原键恢复回执')
+  expect(skill).toContain('原输入和原键恢复已签发的外送回执')
+  for (const verb of ['claim-orphan', 'abnormal-followup', 'issue-external', 'return-visit'] as const) {
+    const operation = getHisOperation(`longitudinal.closure.${verb}`)
+    const line = `clinmesh longitudinal closure ${verb} --input @${verb}.json --idempotency-key <key>${verb === 'issue-external' ? ' --yes' : ''}`
+    expect(commandLines(skill)).toContain(line)
+    expect(inspectExample(program, line).operation?.id).toBe(operation.id)
+    expect(operation).toMatchObject({ ownerModule: 'longitudinal-care', identities: ['human'], roles: ['outpatient-doctor'],
+      requirements: { idempotency: 'required' }, risk: verb === 'issue-external' ? 'high-risk-write' : 'write' })
+  }
+})
+
+it('闭环逐版复核示例仅绑定人类医生高风险命令', async () => {
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
+  const line = 'clinmesh longitudinal closure review --input @closure-review.json --idempotency-key <key>'
+  expect(commandLines(skill)).toContain(line)
+  expect(inspectExample(program, line).operation).toMatchObject({
+    id: 'longitudinal.closure.review', risk: 'high-risk-write', identities: ['human'], roles: ['outpatient-doctor'],
+    requirements: { expectedVersions: true, idempotency: 'required' },
+  })
+})
+
 it('检查结果闭环示例绑定纵向模块只读操作与查询参数', async () => {
   const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
   const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
@@ -2807,6 +2840,35 @@ it('documents clinical-changeset read/propose/edit/adopt/dismiss/sign.preview/si
     expect(match, `JSON example for ${fileLabel}`).not.toBeNull()
     const parsedInput = JSON.parse(match![1]!)
     expect(getHisOperation(opId).input.safeParse(parsedInput).success, fileLabel).toBe(true)
+    if (opId === 'clinical-changeset.propose') {
+      for (const text of [doctorSkill, inpatientSkill, getHisOperation(opId).summary]) {
+        expect(text).toMatch(/新提议.{0,30}409 CHANGESET_REV_CONFLICT.{0,30}更换 `?draftId`?.{0,20}新幂等键/)
+        expect(text).toMatch(/rowId.{0,30}400 CHANGESET_INVALID_FIELD_PATH/)
+      }
+    }
+    if (opId === 'clinical-changeset.edit' || opId === 'clinical-changeset.adopt' || opId === 'clinical-changeset.dismiss') {
+      if (opId === 'clinical-changeset.edit') {
+        expect(parsedInput.edits).toMatchObject([{ groupId: '<clinical-note-group-id>', operations: [
+          { kind: 'set', fieldPath: 'clinicalNote.chiefComplaint', adoptedFromDraftId: '<draft-id>' },
+        ] }])
+      } else expect(parsedInput.groupId).toBe('<clinical-note-group-id>')
+      if (opId === 'clinical-changeset.dismiss') expect(parsedInput).toMatchObject({ mode: 'entries', draftIds: ['<draft-id>'] })
+      for (const text of [doctorSkill, inpatientSkill, getHisOperation(opId).summary]) {
+        expect(text).toMatch(/CHANGESET_REV_CONFLICT.{0,60}groupId/)
+        expect(text).toContain('新编号')
+        if (opId !== 'clinical-changeset.dismiss') expect(text).toMatch(/旧草稿.{0,20}行号.{0,30}逐条丢弃.{0,10}重新提议/)
+        if (opId === 'clinical-changeset.edit') expect(text).toMatch(/未指定 adoptedFromDraftId.{0,10}不采纳/)
+      }
+    }
+    if (opId === 'clinical-changeset.edit') {
+      expect(parsedInput.edits[0].operations[0]).toMatchObject({ adoptedFromDraftId: '<draft-id>', confirmStale: true })
+      for (const text of [doctorSkill, inpatientSkill, getHisOperation(opId).summary]) {
+        expect(text).toContain('独立手写')
+        expect(text).toContain('adoptedFromDraftId')
+        expect(text).toContain('confirmStale')
+        expect(text).toContain('CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED')
+      }
+    }
     if (opId === 'clinical-changeset.sign') {
       expect(parsedInput).not.toHaveProperty('expectedVersions')
       expect(parsedInput.previewDigest).toMatch(/^[a-f0-9]{64}$/)

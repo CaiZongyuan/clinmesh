@@ -547,7 +547,7 @@ export function DiagnosisPage({
           {expiredRemovals.map(draft => (
             <CommittedRowRemoval
               key={draft.draftId} draft={draft} locale={locale} disabled={readOnly}
-              pending={mutationPending} onDismiss={draftId => controller?.dismissMutation.mutate({ mode: 'entries', draftIds: [draftId] })}
+              pending={mutationPending} onDismiss={draftId => dxGroup && controller?.dismissDraft(dxGroup.groupId, draftId)}
             />
           ))}
           {adoptedItems.map((entry) => {
@@ -608,7 +608,7 @@ export function DiagnosisPage({
                 onDismiss={
                   removeDraft === undefined
                     ? undefined
-                    : () => controller?.dismissMutation.mutate({ mode: 'entries', draftIds: [removeDraft.draftId] })
+                    : () => dxGroup && controller?.dismissDraft(dxGroup.groupId, removeDraft.draftId)
                 }
                 pending={mutationPending}
                 stale={removeDraft?.stale ?? false}
@@ -653,7 +653,7 @@ export function DiagnosisPage({
                   })
                 }}
                 onDismiss={() => {
-                  controller?.dismissMutation.mutate({ mode: 'entries', draftIds: [draft.draftId] })
+                  if (dxGroup) controller?.dismissDraft(dxGroup.groupId, draft.draftId)
                 }}
                 pending={mutationPending}
                 stale={draft.stale}

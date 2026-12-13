@@ -1015,6 +1015,7 @@ export interface BillingPort extends BillingInvestigationPort, BillingPharmacyPo
 export const BILLING_PORT = createPortToken<BillingPort>('billing.port', { owner: 'billing' })
 
 export interface BillingOutpatientPeerPort {
+  isReturnRegistration(context: RepositoryContext, patientId: string, caseId: string, encounterId: string): boolean
   readCaseBinding(context: RepositoryContext, caseId: string): BillingOutpatientCaseBinding | undefined
   readCaseBindingsByIds(context: RepositoryContext, caseIds: readonly string[]): Map<string, BillingOutpatientCaseBinding>
   listCaseIdsForScenarioRun(context: ActorContext): string[]

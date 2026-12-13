@@ -13,7 +13,7 @@ import {
   RotateCcwIcon,
   XIcon,
 } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import type { InlineFieldIssue, ScalarFieldDraftResolution } from './merge-layer.ts'
 
@@ -151,12 +151,13 @@ export function InlineDraftFieldWrapper({
   readonly pending?: boolean | undefined
   readonly onAdoptFill: (draft: ChangesetAgentDraftEntry, confirmStale: boolean) => void
   readonly onDismissDraft: (draftId: string) => void
-  readonly onReplaceWithSuggestion: (draft: ChangesetAgentDraftEntry, nextValue: string) => void
+  readonly onReplaceWithSuggestion: (draft: ChangesetAgentDraftEntry, nextValue: string, confirmStale?: true) => void
   readonly allowAppend?: boolean | undefined
-  readonly onAppendSuggestion: (draft: ChangesetAgentDraftEntry, nextValue: string) => void
+  readonly onAppendSuggestion: (draft: ChangesetAgentDraftEntry, nextValue: string, confirmStale?: true) => void
   readonly children: ReactNode
 }): React.JSX.Element {
   const [comparisonOpen, setComparisonOpen] = useState(false)
+  const lastAppend = useRef<{ draftId: string; value: string } | null>(null)
   const zh = locale === 'zh-CN'
 
   // 保持外层 <div> 与 {children} 在索引 0 处结构稳定，避免在 fill / suggestion / clean 切换时重挂输入控件导致失焦（B1）
@@ -269,25 +270,32 @@ export function InlineDraftFieldWrapper({
                   disabled={pending}
                   onClick={() => {
                     setComparisonOpen(false)
-                    onReplaceWithSuggestion(resolution.draft, resolution.suggestionText)
+                    lastAppend.current = null
+                    if (resolution.stale) onReplaceWithSuggestion(resolution.draft, resolution.suggestionText, true)
+                    else onReplaceWithSuggestion(resolution.draft, resolution.suggestionText)
                   }}
                   size="xs"
                   type="button"
                   variant="default"
                 >
-                  {zh ? '替换' : 'Replace'}
+                  {resolution.stale ? (zh ? '核对并替换' : 'Verify and replace') : (zh ? '替换' : 'Replace')}
                 </Button>
                 {allowAppend ? <Button agentResponsibility
                   disabled={pending}
                   onClick={() => {
                     setComparisonOpen(false)
-                    onAppendSuggestion(resolution.draft, appendedText)
+                    const draftId = resolution.draft.draftId
+                    const retry = lastAppend.current?.draftId === draftId && lastAppend.current.value === currentDoctorValue
+                    const value = retry ? currentDoctorValue : appendedText
+                    lastAppend.current = { draftId, value }
+                    if (resolution.stale) onAppendSuggestion(resolution.draft, value, true)
+                    else onAppendSuggestion(resolution.draft, value)
                   }}
                   size="xs"
                   type="button"
                   variant="outline"
                 >
-                  {zh ? '追加' : 'Append'}
+                  {resolution.stale ? (zh ? '核对并追加' : 'Verify and append') : (zh ? '追加' : 'Append')}
                 </Button> : null}
                 <Button agentResponsibility
                   disabled={pending}

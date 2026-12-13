@@ -560,12 +560,6 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
                   operation: 'set',
                   value: '发热伴咽痛2天（智能体起草）',
                 },
-                {
-                  draftId: 'draft-note-unadopted',
-                  fieldPath: 'clinicalNote.auxiliaryExamination',
-                  operation: 'set',
-                  value: '未采纳智能体草稿内容绝不可落盘',
-                },
               ],
             },
             {
@@ -614,7 +608,18 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
     const proposed = proposeClinicalChangesetResponseSchema.parse(await proposeRes.json()).data.changeset
 
     // 2. 医生逐条采纳草稿（故意留下 draft-note-unadopted 未采纳），再补全病历必填字段
-    let currentRev = proposed.rev
+    const unselected = await issueDoctorAssistGrant(runtime, adminCookie, doctorSession.actor.practitionerRoleId!, ['clinical-changeset.propose'])
+    const separate = await runtime.app.request('/api/his/v1/clinical-changesets/actions/propose', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${unselected.token}`, 'content-type': 'application/json', 'idempotency-key': randomUUID(), origin: ORIGIN },
+      body: JSON.stringify({ input: {
+        subjectKind: 'outpatient', subjectId: started.caseId, expectedRev: proposed.rev, turnId: randomUUID(),
+        proposals: [{ groupKind: 'clinical-note', entries: [{
+          draftId: 'draft-note-unadopted', fieldPath: 'clinicalNote.auxiliaryExamination', operation: 'set', value: '未采纳智能体草稿内容绝不可落盘',
+        }] }],
+      } }),
+    })
+    let currentRev = proposeClinicalChangesetResponseSchema.parse(await separate.json()).data.changeset.rev
     for (const draftId of ['draft-note-cc', 'draft-dx-1', 'draft-lab-1', 'draft-rx-1']) {
       const adoptRes = await runtime.app.request('/api/his/v1/clinical-changesets/actions/adopt', {
         method: 'POST',
@@ -833,6 +838,7 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
         readonly who?: { readonly reference?: string; readonly identifier?: { readonly value?: string } }
       }>
       expect(agents.some(a => a.who?.reference?.startsWith('Practitioner/'))).toBe(true)
+      expect(agents.some(agent => agent.who?.identifier?.value === unselected.agentActorId)).toBe(false)
       expect(agents.some(a => (
         a.who?.identifier?.value === grant.agentActorId
         && a.role?.some(r => r.text === 'Drafting agent')

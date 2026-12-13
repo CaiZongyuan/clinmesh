@@ -1,4 +1,8 @@
+import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
+import { ingestExternalReportResponseSchema } from '@clinmesh/contracts/external-reports'
+import { closureListResponseSchema } from '@clinmesh/contracts/longitudinal-care'
+import { practitionerRoleHeader } from '../../server/tests/fixtures/request-role.ts'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -49,6 +53,69 @@ const test = base.extend<{ consultationCase: Awaited<ReturnType<typeof startCons
   consultationCase: async ({ browserApp }, use) => {
     await use(await startConsultationCase(browserApp.runtime, browserApp.password, browserApp.origin))
   },
+})
+
+test('W4-7b 合成门诊认领孤儿报告丢失响应后恢复原回执，判定异常并签发外送', async ({ page, browserApp, consultationCase }) => {
+  const { patientId, adminCookie } = consultationCase
+  const response = await browserApp.runtime.app.request('/api/his/v1/evidence/external-reports/ingest', {
+    method: 'POST', headers: { 'content-type': 'application/json', cookie: adminCookie, origin: browserApp.origin,
+      'idempotency-key': randomUUID(), ...practitionerRoleHeader(adminCookie) },
+    body: JSON.stringify({ patientId, ingestionChannel: 'diagnostic-report-feed', sourceSystem: 'synthetic-lis',
+      fillerReportNo: 'SYN-930', category: 'laboratory', reportStatus: 'final', observations: [], conclusionText: '合成检验' }),
+  })
+  expect(response.status).toBe(200)
+  const receipt = ingestExternalReportResponseSchema.parse(await response.json()).data.receipt!
+  expect(receipt.orphanQueued).toBe(true)
+  await page.goto(`${browserApp.origin}/consultation`)
+  await page.getByLabel('账户邮箱').fill('doctor@demo.clinmesh.local')
+  await page.getByLabel('账户密码').fill(browserApp.password)
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+  await openQueue(page)
+  await page.getByRole('tab', { name: '待诊', exact: true }).click()
+  await page.getByRole('button', { name: /^选择病例 / }).click()
+  await page.getByRole('button', { name: '开始首诊', exact: true }).click()
+  await expectConsultationStarted(page)
+  await closeQueue(page)
+  const patient = page.getByRole('region', { name: '当前患者', exact: true })
+  await expect(patient.getByText('首诊中', { exact: true })).toBeVisible()
+  const open = patient.getByRole('button', { name: '检查结果闭环', exact: true })
+  await expect(open).toBeHidden()
+  await patient.locator('summary').filter({ hasText: /^更多$/ }).click()
+  await expect(open).toBeVisible()
+  await open.click()
+  const dialog = page.getByRole('dialog', { name: '检查结果闭环' })
+  const keys: string[] = []
+  await page.route('**/longitudinal/closures/claim-orphan', async route => {
+    keys.push(route.request().headers()['idempotency-key']!)
+    const committed = await route.fetch()
+    expect(committed.status()).toBe(200)
+    await route.abort('failed')
+  })
+  const claim = dialog.getByRole('button', { name: /认领报告 SYN-930/ })
+  await claim.click()
+  const recover = dialog.getByRole('button', { name: '恢复原闭环操作' })
+  await expect(recover).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+  await open.click()
+  const lookup = page.waitForResponse(res => res.url().includes('/command-receipts?') && res.status() === 200)
+  await recover.click()
+  const query = new URL((await lookup).url()).searchParams
+  expect(query.get('operationId')).toBe('longitudinal.closure.claim-orphan')
+  expect(keys).toEqual([query.get('idempotencyKey')])
+  await expect(dialog.getByText('已登记追踪。')).toBeVisible()
+  await expect(claim).toHaveCount(0)
+  await dialog.getByRole('button', { name: '异常随访' }).click()
+  await expect(dialog.getByText(`${receipt.diagnosticReportId} · v1`, { exact: false })).toHaveCount(2)
+  await dialog.getByLabel('外送申请单号').fill('SYN-930-EXT')
+  await dialog.getByLabel('院外执行机构').fill('合成外院')
+  await dialog.getByLabel('检查或操作').fill('合成检验')
+  await dialog.getByRole('button', { name: '签发外送申请' }).click()
+  await expect(dialog.getByText(/待回申请 1/)).toBeVisible()
+  const list = await page.request.get(`${browserApp.origin}/api/his/v1/longitudinal/closures?patientId=${patientId}`)
+  const rows = closureListResponseSchema.parse(await list.json()).closures
+  expect(rows.map(row => row.kind).sort()).toEqual(['abnormal-followup', 'external-procedure-tracking', 'orphan-unmatched'])
+  expect(rows.filter(row => row.reports[0]?.receiptId === receipt.receiptId)).toHaveLength(2)
 })
 
 test('前置门诊首版结构化病历正式电子签名与主诊断确认作为开单门禁，并校验签后修订草稿阻断完诊', async ({

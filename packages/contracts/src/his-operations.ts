@@ -795,6 +795,26 @@ const operationCliMetadataList = [
     version: 1,
   },
   {
+    cliPath: ['longitudinal', 'closure', 'abnormal-followup'], id: 'longitudinal.closure.abnormal-followup',
+    identities: ['human'], roles: ['outpatient-doctor'], version: 1, mode: 'command', risk: 'write',
+    requirements: { expectedVersions: false, idempotency: 'required' }, summary: '责任医生按 closureId 或原申请 serviceRequestId 为指定报告版本建立异常随访',
+  },
+  {
+    cliPath: ['longitudinal', 'closure', 'issue-external'], id: 'longitudinal.closure.issue-external',
+    identities: ['human'], roles: ['outpatient-doctor'], version: 1, mode: 'command', risk: 'high-risk-write',
+    requirements: { expectedVersions: false, idempotency: 'required' }, summary: '门诊责任医生在诊时签发并追踪院外检查或操作，完诊后仅可用原输入和原键恢复回执',
+  },
+  {
+    cliPath: ['longitudinal', 'closure', 'return-visit'], id: 'longitudinal.closure.return-visit',
+    identities: ['human'], roles: ['outpatient-doctor'], version: 1, mode: 'command', risk: 'write',
+    requirements: { expectedVersions: false, idempotency: 'required' }, summary: '责任医生在完诊后 72 小时内发起免收回诊',
+  },
+  {
+    cliPath: ['longitudinal', 'closure', 'claim-orphan'], id: 'longitudinal.closure.claim-orphan',
+    identities: ['human'], roles: ['outpatient-doctor'], version: 1, mode: 'command', risk: 'write',
+    requirements: { expectedVersions: false, idempotency: 'required' }, summary: '认领患者未关联的外部报告回执',
+  },
+  {
     cliPath: ['longitudinal', 'closure', 'list'],
     id: 'longitudinal.closure.list',
     identities: ['agent', 'human'],
@@ -814,6 +834,17 @@ const operationCliMetadataList = [
     risk: 'read',
     roles: ['outpatient-doctor', 'followup-nurse'],
     summary: '读取检查结果闭环的待回申请与报告复核状态',
+    version: 1,
+  },
+  {
+    cliPath: ['longitudinal', 'closure', 'review'],
+    id: 'longitudinal.closure.review',
+    identities: ['human'],
+    mode: 'command',
+    requirements: { expectedVersions: true, idempotency: 'required' },
+    risk: 'high-risk-write',
+    roles: ['outpatient-doctor'],
+    summary: '责任医生本人核对指定版本的闭环报告',
     version: 1,
   },
   {
@@ -852,7 +883,7 @@ const operationCliMetadataList = [
     },
     risk: 'write',
     roles: ['outpatient-doctor', 'inpatient-doctor'],
-    summary: '智能体向待签批变更的草稿层提出结构化填写、建议或列表增删；可附独立 reportedFactReferences 绑定自报事实及版本，仅提出不采信。门诊听写用 ambientSource 逐字引用定稿，查体发现仅限同诊次专道，失配返回 PHYSICAL_EXAM_SOURCE_NOT_ALLOWED',
+    summary: '智能体向待签批变更的草稿层提出结构化填写、建议或列表增删。可附独立 reportedFactReferences 绑定自报事实及版本，仅提出不采信。门诊听写用 ambientSource 逐字引用定稿，查体发现仅限同诊次专道，失配返回 PHYSICAL_EXAM_SOURCE_NOT_ALLOWED。新提议与同组其他建议撞号时返回 409 CHANGESET_REV_CONFLICT，重读后更换 draftId，使用最新修订号和新幂等键重试。rowId 与字段路径或行内容不一致时返回 400 CHANGESET_INVALID_FIELD_PATH',
     version: 1,
   },
   {
@@ -866,7 +897,7 @@ const operationCliMetadataList = [
     },
     risk: 'write',
     roles: ['outpatient-doctor', 'inpatient-doctor'],
-    summary: '医生编辑内容并锁定字段；直接修改草稿时同事务采信该草稿引用的确切自报事实和版本，核验失败整次回滚；普通首次编辑导入旧草稿，不触发预演；医生重签仅在新组传 returnSource（changesetId、groupId、downstreamStatusSeq），来源失效或已有草稿冲突返回 409 CHANGESET_GROUP_MISMATCH',
+    summary: '医生编辑内容并锁定字段。set / upsert-row 独立手写未指定 adoptedFromDraftId 时不采纳建议。直接修改草稿时同事务采信该草稿引用的确切自报事实和版本，核验失败整次回滚。指定 adoptedFromDraftId 时核对组、字段或行，过期返回 409 CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED，医生核对后仅该操作传 confirmStale: true。编号，歧义返回 CHANGESET_REV_CONFLICT，重读后按 groupId 分组编辑，同组重号使用重读返回的新编号。旧草稿行号冲突时逐条丢弃后重新提议。普通首次编辑导入旧草稿，不触发预演。医生重签仅在新组传 returnSource（changesetId、groupId、downstreamStatusSeq），来源失效或已有草稿冲突返回 409 CHANGESET_GROUP_MISMATCH',
     version: 1,
   },
   {
@@ -880,7 +911,7 @@ const operationCliMetadataList = [
     },
     risk: 'write',
     roles: ['outpatient-doctor', 'inpatient-doctor'],
-    summary: '医生采纳草稿并加锁，同事务采信实际采纳条目的确切自报事实引用；版本漂移或归属失败整次回滚，批量仍跳过既有过期草稿，单条过期须确认',
+    summary: '医生采纳草稿并加锁，同事务采信实际采纳条目的确切自报事实引用。版本漂移或归属失败整次回滚，批量仍跳过既有过期草稿，单条过期须确认。draftId 歧义返回 CHANGESET_REV_CONFLICT，重读后按 groupId 分组采纳，同组重号使用重读返回的新编号。旧草稿行号冲突时逐条丢弃后重新提议',
     version: 1,
   },
   {
@@ -894,7 +925,7 @@ const operationCliMetadataList = [
     },
     risk: 'write',
     roles: ['outpatient-doctor', 'inpatient-doctor'],
-    summary: '医生逐条丢弃未采纳智能体草稿或一键撤销指定轮次的全部未采纳草稿',
+    summary: '医生按 groupId 和 draftIds 逐条丢弃未采纳智能体草稿或一键撤销指定轮次的全部未采纳草稿。编号歧义返回 CHANGESET_REV_CONFLICT，重读后按 groupId 分组丢弃，同组重号使用重读返回的新编号。条目缺失返回 CHANGESET_DRAFT_NOT_FOUND',
     version: 1,
   },
   {
@@ -4057,7 +4088,12 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
   'care-team.list': 'clinmesh-doctor',
   'care-team.transfer': 'clinmesh-doctor',
   'longitudinal.closure.list': 'clinmesh-doctor',
+  'longitudinal.closure.abnormal-followup': 'clinmesh-doctor',
+  'longitudinal.closure.issue-external': 'clinmesh-doctor',
+  'longitudinal.closure.return-visit': 'clinmesh-doctor',
+  'longitudinal.closure.claim-orphan': 'clinmesh-doctor',
   'longitudinal.closure.read': 'clinmesh-doctor',
+  'longitudinal.closure.review': 'clinmesh-doctor',
   'clinical-changeset.read': 'clinmesh-doctor',
   'personal-item.list': 'clinmesh-doctor',
   'clinical-changeset.propose': 'clinmesh-doctor',
@@ -4562,7 +4598,12 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   'admin.model-usage.feature-quotas.update': 'agent-runtime',
   // clinical-proposal
   'longitudinal.closure.list': 'longitudinal-care',
+  'longitudinal.closure.abnormal-followup': 'longitudinal-care',
+  'longitudinal.closure.issue-external': 'longitudinal-care',
+  'longitudinal.closure.return-visit': 'longitudinal-care',
+  'longitudinal.closure.claim-orphan': 'longitudinal-care',
   'longitudinal.closure.read': 'longitudinal-care',
+  'longitudinal.closure.review': 'longitudinal-care',
   'clinical-changeset.read': 'clinical-proposal',
   'personal-item.list': 'clinical-proposal',
   'clinical-changeset.propose': 'clinical-proposal',
@@ -4789,6 +4830,7 @@ const operationRoutes = hisOperationCatalog.map(operation => ({
 }))
 
 export const HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS: ReadonlySet<string> = new Set([
+  'longitudinal.closure.review',
   ...ambientMetadata.map(({ id }) => id),
   'admin.disease-packs.dev-reload',
   'admin.disease-packs.install',
@@ -4803,6 +4845,10 @@ export const HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS: ReadonlySet<string> = new 
   'admin.duty-roster.set',
   'admin.duty-roster.revoke',
   'care-team.transfer',
+  'longitudinal.closure.claim-orphan',
+  'longitudinal.closure.return-visit',
+  'longitudinal.closure.issue-external',
+  'longitudinal.closure.abnormal-followup',
   'catalog.concept-mappings.approve',
   'catalog.concept-mappings.reject',
   'catalog.concept-mappings.deprecate',
