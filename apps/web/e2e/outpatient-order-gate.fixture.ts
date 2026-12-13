@@ -279,6 +279,7 @@ export async function signChangesetInWorkspace(
   options: {
     readonly expectedGroups?: number | undefined
     readonly onlyGroupLabels?: readonly string[] | undefined
+    readonly expectedMedication?: string | RegExp
     readonly overrideReasonLabel?: string | undefined
     readonly overrideNote?: string | undefined
     readonly expectSuccess?: boolean | undefined
@@ -316,6 +317,10 @@ export async function signChangesetInWorkspace(
   const summaryDialog = page.getByRole('alertdialog', { name: /^签批确认（/ })
   const inlineConfirm = bar.getByRole('button', { name: '确认签批', exact: true })
   await expect(summaryDialog.or(inlineConfirm)).toBeVisible()
+  if (options.expectedMedication) {
+    const review = await summaryDialog.isVisible() ? summaryDialog : bar
+    await expect(review.getByText(options.expectedMedication)).toBeVisible()
+  }
 
   const signResponsePromise = page.waitForResponse(
     response => response.request().method() === 'POST'

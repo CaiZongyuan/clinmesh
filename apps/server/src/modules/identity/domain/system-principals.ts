@@ -137,6 +137,7 @@ export const WORKSPACE_SYSTEM_PRINCIPALS = [
       'longitudinal.result.confirm': ['diagnostic-closure'],
       'consultation.roleplay.answer': ['consultation'],
       'longitudinal.result.read': ['diagnostic-closure'],
+      'clinical.document.upload': ['external-document'],
       'identity.patient-channel.change-consent': ['patient-channel-consent'],
       'identity.patient-channel.close-for-death': ['patient-channel-consent'],
     },

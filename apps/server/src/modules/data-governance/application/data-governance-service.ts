@@ -1536,6 +1536,7 @@ export class DataGovernanceService implements DataGovernancePort {
             byokModelKeys: input.byokModelKeys ?? previousPolicy.byokModelKeys,
             localCliCredentials: input.localCliCredentials ?? previousPolicy.localCliCredentials,
             externalAgentGrants: input.externalAgentGrants ?? previousPolicy.externalAgentGrants,
+            patientDocuments: input.patientDocuments ?? previousPolicy.patientDocuments,
           },
           this.#activeBootProfile.worldMode,
           { isDevelopmentMode: this.#deploymentPolicy.isDevelopmentMode },

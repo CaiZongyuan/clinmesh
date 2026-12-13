@@ -227,7 +227,7 @@ export function createIdentityRouter(deps: {
     } catch (error) { return identityErrorResponse(context, error) }
   })
   router.post('/api/patient-channel/verify', patientWrite(verifyBirthDateSchema, (context, input, source) => {
-    return context.json(channel().verify(getCookie(context, 'cm_patient') ?? '', input.birthDate, source))
+    return context.json(channel().verify(getCookie(context, 'cm_patient') ?? '', input.birthDate, source, context.req.header('x-patient-page')))
   }))
   router.post('/api/patient-channel/exchange', patientWrite(exchangeEntrySchema, (context, input, source) => {
     const { cookie, pageId, secure, data } = channel().exchange(input.entryToken, source, input.birthDate)

@@ -215,7 +215,7 @@ const PACK_KIND_META: readonly {
 
 const DEPLOYMENT_POLICY_ITEMS_META: readonly {
   readonly key: DeploymentPolicyKey
-  readonly field: keyof Omit<DeploymentPolicy, 'localFileExportAllowedRoles'>
+  readonly field: keyof Omit<DeploymentPolicy, 'localFileExportAllowedRoles' | 'patientDocuments'>
   readonly titleZh: string
   readonly titleEn: string
   readonly descriptionZh: string

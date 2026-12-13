@@ -2,10 +2,22 @@ import { startRoleplay } from './roleplay.tsx'
 import { render } from 'preact'
 import { signal } from '@preact/signals'
 import * as z from 'zod/mini'
-import { resultConfirmationSchema, confirmResultSchema, patientSessionSchema, patientResultsSchema, type PatientResults } from '@clinmesh/contracts/patient-channel'
-import type { IntakeInput, IntakeView } from '@clinmesh/contracts/patient-channel'
+import {
+  confirmResultSchema,
+  patientDocumentsSchema,
+  patientResultsSchema,
+  patientSessionSchema,
+  resultConfirmationSchema,
+  type IntakeInput,
+  type IntakeView,
+  type PatientDocuments,
+  type PatientResults,
+} from '@clinmesh/contracts/patient-channel'
 import { Previsit, previsitRequest } from './previsit.tsx'
+import { Upload, type UploadDraft } from './upload.tsx'
 import './style.css'
+
+let draft: UploadDraft = {}
 
 let entryToken = ''
 let page = ''
@@ -15,19 +27,25 @@ const busy = signal(false)
 const confirming = signal('')
 const message = signal('')
 const results = signal<PatientResults>()
+const documents = signal<PatientDocuments>()
 const intake = signal<IntakeView>()
 const previsit = location.pathname === '/p/previsit'
+const mode = signal<'intake' | 'documents'>('intake')
 let request: AbortController | undefined
 let timer: number | undefined
 
-const restoreKey = 'patient-result-page'
-const bindingSchema = z.strictObject({ page: z.uuid(), nonce: z.string().check(z.minLength(1)) })
+const restoreKey = previsit ? 'patient-previsit-page' : 'patient-result-page'
+const bindingSchema = z.strictObject({
+  page: z.uuid(),
+  nonce: z.string().check(z.minLength(1)),
+  mode: z.optional(z.enum(['intake', 'documents'])),
+})
 
-function restoredPage() {
+function restoredState() {
   const binding = bindingSchema.safeParse(history.state)
   try {
-    return binding.success && sessionStorage.getItem(restoreKey) === binding.data.nonce ? binding.data.page : ''
-  } catch { return '' }
+    return binding.success && sessionStorage.getItem(restoreKey) === binding.data.nonce ? binding.data : undefined
+  } catch { return undefined }
 }
 
 function bindPage() {
@@ -36,7 +54,7 @@ function bindPage() {
     history.replaceState(null, '', location.pathname)
     return
   }
-  history.replaceState({ page, nonce }, '', location.pathname)
+  history.replaceState({ page, nonce, ...(previsit && { mode: mode.value }) }, '', location.pathname)
 }
 
 function clear() {
@@ -47,12 +65,33 @@ function clear() {
   const input = main.querySelector('input')
   if (input) input.value = ''
   results.value = undefined
+  documents.value = undefined
   intake.value = undefined
   if (previsit) {
     if (!exchangeRequest) busy.value = false
     render(null, main)
   }
   main.hidden = true
+}
+
+function switchPrevisit(next: 'intake' | 'documents') {
+  if (mode.value === next) return
+  mode.value = next
+  document.title = next === 'documents' ? '诊前资料' : '诊前补充病史'
+  message.value = ''
+  if (!page) return
+  bindPage()
+  clearTimeout(timer)
+  request?.abort()
+  request = undefined
+  busy.value = false
+  if (next === 'documents') {
+    intake.value = undefined
+    void refresh()
+  } else {
+    documents.value = undefined
+    void loadIntake()
+  }
 }
 
 async function loadIntake(input?: IntakeInput) {
@@ -67,6 +106,7 @@ async function loadIntake(input?: IntakeInput) {
     if (controller !== request) return
     if (!data) {
       page = ''
+      draft = {}
       history.replaceState(null, '', location.pathname)
     }
     intake.value = data
@@ -87,21 +127,33 @@ async function loadIntake(input?: IntakeInput) {
 
 async function refresh(focusRelease?: string, failed = false) {
   if (document.hidden || !page) return
+  clearTimeout(timer)
+  request?.abort()
   const controller = new AbortController()
   request = controller
   const deadline = setTimeout(() => controller.abort(), 4000)
   try {
-    const response = await fetch('/api/patient-channel/results', {
+    const response = await fetch(previsit ? '/api/patient-channel/documents' : '/api/patient-channel/results', {
       cache: 'no-store', headers: { 'X-Patient-Page': page }, signal: controller.signal,
     })
     if (response.status === 401 || response.status === 403) {
       if (controller === request) {
         page = ''
+        draft = {}
         history.replaceState(null, '', location.pathname)
       }
       throw new Error()
     }
     if (!response.ok) throw new Error()
+    if (previsit) {
+      const data = patientDocumentsSchema.parse(await response.json())
+      if (controller !== request) return
+      if (!data.verified && draft.target) draft = {}
+      documents.value = data
+      message.value = ''
+      timer = window.setTimeout(refresh, 15_000)
+      return
+    }
     const data = patientResultsSchema.parse(await response.json())
     if (controller !== request) return
     results.value = data
@@ -114,6 +166,7 @@ async function refresh(focusRelease?: string, failed = false) {
   } catch {
     if (controller !== request) return
     results.value = undefined
+    documents.value = undefined
     message.value = page ? '暂时无法更新，请检查网络后重试。' : '请联系医院重新获取链接。'
   } finally {
     clearTimeout(deadline)
@@ -156,7 +209,8 @@ async function exchange(birthDate: string) {
     if (previsit) {
       exchangeRequest = undefined
       busy.value = false
-      await loadIntake()
+      if (mode.value === 'documents') await refresh()
+      else await loadIntake()
     } else await refresh()
   } catch {
     if (controller !== exchangeRequest) return
@@ -229,11 +283,17 @@ function Cards({ data }: { data: PatientResults }) {
 
 function App() {
   if (previsit) return <div class="intake">
-    <h1>诊前补充病史</h1>
-    {intake.value && <Previsit view={intake.value} busy={busy.value} send={loadIntake} />}
-    <p role="status">{message.value || (busy.value ? '正在更新…' : !page && !entryToken ? '请联系医院重新获取链接。' : '')}</p>
+    <h1>{mode.value === 'documents' ? '诊前资料' : '诊前补充病史'}</h1>
+    {(page || (entryToken && !message.value)) && <button type="button" class="secondary"
+      onClick={() => switchPrevisit(mode.value === 'documents' ? 'intake' : 'documents')}>
+      {mode.value === 'documents' ? '返回诊前补充病史' : '进入诊前上传'}
+    </button>}
+    {mode.value === 'documents'
+      ? (documents.value && <Upload key={`${page}:${documents.value.verified}`} page={page} data={documents.value} draft={draft} refresh={refresh} />)
+      : (intake.value && <Previsit view={intake.value} busy={busy.value} send={loadIntake} />)}
+    <p role="status">{message.value || (busy.value || (page && !documents.value && !intake.value) ? '正在更新…' : !page && !entryToken ? '请联系医院重新获取链接。' : '')}</p>
     {message.value && (page
-      ? <button disabled={busy.value} onClick={() => void loadIntake()}>重新加载</button>
+      ? <button disabled={busy.value} onClick={() => void (mode.value === 'documents' ? refresh() : loadIntake())}>重新加载</button>
       : entryToken && <button disabled={busy.value} onClick={() => void exchange('')}>重试兑换</button>)}
   </div>
   return <>
@@ -255,8 +315,18 @@ function App() {
 }
 
 function restore() {
+  if (previsit && mode.value === 'documents' && page && documents.value && (!history.state || restoredState()?.page === page)) {
+    main.hidden = true
+    clearTimeout(timer)
+    request?.abort()
+    request = undefined
+    const birth = main.querySelector<HTMLInputElement>('input[type="date"]')
+    if (birth) birth.value = ''
+    if (!document.hidden) void refresh()
+    return
+  }
   if (document.hidden) return clear()
-  if (page && history.state && restoredPage() !== page) return navigate()
+  if (page && history.state && restoredState()?.page !== page) return navigate()
   if (!page) {
     if (previsit) {
       render(<App />, main)
@@ -268,12 +338,13 @@ function restore() {
   clear()
   if (previsit) {
     render(<App />, main)
-    void loadIntake()
+    if (mode.value === 'documents') void refresh()
+    else void loadIntake()
   } else void refresh()
 }
 
 function navigate() {
-  if (previsit) document.title = '诊前补充病史'
+  draft = {}
   clear()
   exchangeRequest?.abort()
   exchangeRequest = undefined
@@ -284,7 +355,10 @@ function navigate() {
   if (entryToken) {
     try { sessionStorage.removeItem(restoreKey) } catch { /* Restoration is disabled without tab storage. */ }
   }
-  page = entryToken ? '' : restoredPage()
+  const restored = entryToken ? undefined : restoredState()
+  page = restored?.page ?? ''
+  mode.value = previsit && restored?.mode === 'documents' ? 'documents' : 'intake'
+  if (previsit) document.title = mode.value === 'documents' ? '诊前资料' : '诊前补充病史'
   if (!page) history.replaceState(null, '', location.pathname)
   render(<App />, main)
   restore()

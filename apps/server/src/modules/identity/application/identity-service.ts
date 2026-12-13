@@ -856,9 +856,10 @@ export class IdentityService implements IdentityPort {
 
   async resolveActorContext(
     headers: Headers,
-    operationId: string,
+    requestedOperation: string,
     options?: Pick<ResolveSessionContextOptions, 'requirePractitionerRoleHeader'>,
   ): Promise<ActorContext> {
+    const operationId = requestedOperation === 'evidence.document.original' ? 'evidence.document.list' : requestedOperation
     const dispatch = getInProcessProposalDispatchContext(headers)
     if (dispatch !== undefined) {
       return this.#resolveInProcessProposalActor(dispatch, operationId)
@@ -880,6 +881,7 @@ export class IdentityService implements IdentityPort {
       })
       this.#assertHumanOperationAllowed(session.actor, operationId, {
         auditDeniedRead: true,
+        auditOperation: requestedOperation,
         currentWorld: session.worldMode,
       })
       return session.actor
@@ -2988,7 +2990,7 @@ export class IdentityService implements IdentityPort {
   #assertHumanOperationAllowed(
     actor: ActorContext,
     operationId: string,
-    options: { readonly auditDeniedRead: boolean; readonly currentWorld: HisOperationWorld },
+    options: { readonly auditDeniedRead: boolean; readonly currentWorld: HisOperationWorld; readonly auditOperation?: string },
   ): void {
     const operation = this.#requireOperation(operationId)
     assertOperationGatewayPolicy({
@@ -2997,7 +2999,7 @@ export class IdentityService implements IdentityPort {
       onRoleDenied: () => {
         if (options.auditDeniedRead && operation.risk === 'read') {
           try {
-            this.#commands.auditRead(actor, operation.id, { roleCode: actor.roleCode }, 'failed')
+            this.#commands.auditRead(actor, options.auditOperation ?? operation.id, { roleCode: actor.roleCode }, 'failed')
           } catch {
             // Preserve the original ROLE_NOT_ALLOWED rejection if audit storage is unavailable.
           }

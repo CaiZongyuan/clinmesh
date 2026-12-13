@@ -122,6 +122,7 @@ export function mountSingleTrack(page: 'orders' | 'discharge' | 'investigations'
   }
   const element = () => <QueryClientProvider client={client}><Subject /></QueryClientProvider>
   const result = render(element())
-  return { ...result, refreshSurgeries: (surgeries: NonNullable<typeof options.surgeries>) => { currentSurgeries = surgeries; result.rerender(element()) }, posts, recoveries, requests, readChangeset: () => changeset, updateChangeset: async (value: ClinicalChangesetView) => { changeset = value; await client.invalidateQueries({ queryKey: ['clinical-proposal'] }) } }
+  const refreshCatalog = () => client.invalidateQueries({ predicate: query => query.queryKey.includes('clinical-catalog') })
+  return { ...result, refreshCatalog, refreshSurgeries: (surgeries: NonNullable<typeof options.surgeries>) => { currentSurgeries = surgeries; result.rerender(element()) }, posts, recoveries, requests, readChangeset: () => changeset, updateChangeset: async (value: ClinicalChangesetView) => { changeset = value; await client.invalidateQueries({ queryKey: ['clinical-proposal'] }) } }
 }
 

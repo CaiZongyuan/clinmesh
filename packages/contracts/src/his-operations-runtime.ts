@@ -521,6 +521,8 @@ const triageRecordInputSchema = z.object({
   weightKg: z.number().finite().min(1).max(400).optional(),
 }).strict()
 
+import { archiveDocumentInputSchema, archiveDocumentResponseSchema, externalDocumentsSchema } from './external-documents.ts'
+
 const caseIdInputSchema = z.object({
   caseId: z.string().regex(/^[A-Za-z0-9.-]{1,64}$/),
 }).strict()
@@ -1773,6 +1775,19 @@ const rawOperationRuntimeDefinitions = [
     id: 'identity.staff-account.create',
     input: createStaffAccountInputSchema,
     output: createStaffAccountResponseSchema,
+  },
+  {
+    id: 'evidence.document.list',
+    http: { method: 'GET', path: '/api/his/v1/doctor/cases/:caseId/external-documents' },
+    input: caseIdInputSchema, output: externalDocumentsSchema,
+  },
+  {
+    id: 'evidence.document.archive',
+    http: { method: 'POST', path: '/api/his/v1/doctor/cases/:caseId/external-documents/archive', encodeBody: raw => {
+      const { documentId, version } = archiveDocumentInputSchema.parse(raw)
+      return { input: { documentId, version } }
+    } },
+    input: archiveDocumentInputSchema, output: archiveDocumentResponseSchema,
   },
   {
     id: 'admin.consultation-mode.set',

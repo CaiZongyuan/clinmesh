@@ -87,6 +87,7 @@
     "./care-work-item": "./src/care-work-item.ts",
     "./previsit-summary": "./src/previsit-summary.ts",
     "./patient-channel": "./src/patient-channel.ts",
+    "./external-documents": "./src/external-documents.ts",
     "./patient-channel-issue": "./src/patient-channel-issue.ts",
     "./clinical-proposal": "./src/clinical-proposal.ts"
   },

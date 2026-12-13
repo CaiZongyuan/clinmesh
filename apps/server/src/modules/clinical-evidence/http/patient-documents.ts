@@ -1,0 +1,75 @@
+import { Hono, type Context } from 'hono'
+import { getCookie } from 'hono/cookie'
+import { z } from 'zod'
+import { patientDocumentsSchema } from '@clinmesh/contracts/patient-channel'
+import { supplementTargetSchema } from '@clinmesh/contracts/external-documents'
+import { maxPatientDocumentBytes, type patientDocumentPolicySchema } from '@clinmesh/contracts/runtime-assembly'
+import { CommandConflictError, type UnitOfWork } from '../../../kernel/index.ts'
+import { apiErrorBody } from '../../../http/http-helpers.ts'
+import { IdentityError, type IdentityPort, type PatientChannelPort } from '../../identity/ports.ts'
+import { mediaTypeSchema, type PatientDocumentStore } from '../infra/patient-document-store.ts'
+import { denied, InvalidDocument, TooLarge, uploadDocument } from '../application/upload-document.ts'
+
+async function limitedBody(request: Request, limit: number) {
+  if (Number(request.headers.get('content-length')) > limit) throw new TooLarge()
+  const reader = request.body?.getReader()
+  const chunks: Uint8Array[] = []
+  let size = 0
+  while (reader) {
+    const chunk = await reader.read()
+    if (chunk.done) break
+    size += chunk.value.byteLength
+    if (size > limit) {
+      await reader.cancel()
+      throw new TooLarge()
+    }
+    chunks.push(chunk.value)
+  }
+  return Buffer.concat(chunks, size)
+}
+
+export function patientDocumentRoutes(unit: UnitOfWork, identity: IdentityPort, channel: PatientChannelPort,
+  store: PatientDocumentStore, policy: () => z.infer<typeof patientDocumentPolicySchema>) {
+  const router = new Hono()
+  const resolve = (context: Context) => {
+    context.header('Cache-Control', 'no-store')
+    const origin = context.req.header('origin')
+    if (context.req.method === 'POST' || origin) identity.assertTrustedMutation(new Headers({ origin: origin ?? '' }))
+    const cookie = getCookie(context, 'cm_patient') ?? ''
+    const session = channel.authenticate(cookie)
+    if (session.scopeKind !== 'previsit' || session.sessionId !== context.req.header('x-patient-page')
+      || new URL(context.req.url).search) denied()
+    return { cookie, session }
+  }
+  router.onError((error, context) => {
+    if (error instanceof InvalidDocument) return context.json(apiErrorBody(context, 'DOCUMENT_TYPE_INVALID', '请上传有效图片或 PDF'), 415)
+    if (error instanceof TooLarge) return context.json(apiErrorBody(context, 'DOCUMENT_TOO_LARGE', '超过文件或会话大小限制'), 413)
+    if (error instanceof IdentityError) return context.json(apiErrorBody(context, error.code, error.message), error.status)
+    if (error instanceof CommandConflictError) return context.json(apiErrorBody(context, 'DOCUMENT_CONFLICT', '请重新核对资料版本'), 409)
+    if (error instanceof z.ZodError) return context.json(apiErrorBody(context, 'INVALID_INPUT', '上传参数无效'), 400)
+    return context.json(apiErrorBody(context, 'DOCUMENT_UNAVAILABLE', '资料暂时不可用'), 503)
+  })
+  router.get('/api/patient-channel/documents', context => {
+    const { session } = resolve(context)
+    const documents = session.verified ? store.list(session).map(row => ({
+      documentId: row.document_id, version: row.version, uploadedAt: row.uploaded_at, supplements: row.supplements,
+      status: row.version > 1 ? 'archived' : row.expires_at <= Date.now() ? 'expired' : 'pending',
+    })) : []
+    return context.json(patientDocumentsSchema.parse({ verified: session.verified, fileBytes: policy().fileBytes, documents }))
+  })
+  router.post('/api/patient-channel/documents', async context => {
+    const { cookie, session } = resolve(context)
+    const key = z.uuid().parse(context.req.header('idempotency-key'))
+    const parent = context.req.header('x-supplements')
+    const revision = context.req.header('x-document-version')
+    if ((parent !== undefined || revision !== undefined) && !session.verified) denied()
+    const target = parent === undefined && revision === undefined ? null : supplementTargetSchema.parse({ id: parent, version: revision })
+    const mediaType = mediaTypeSchema.safeParse(context.req.header('content-type')).data
+    const bytes = await limitedBody(context.req.raw, maxPatientDocumentBytes)
+    if (!mediaType) throw new InvalidDocument()
+    return context.json(await uploadDocument(unit, channel, store, policy, {
+      cookie, page: session.sessionId, key, bytes, mediaType, target,
+    }))
+  })
+  return router
+}

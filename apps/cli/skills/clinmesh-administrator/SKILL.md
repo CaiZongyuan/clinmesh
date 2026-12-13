@@ -181,6 +181,8 @@ clinmesh admin deployment-policy update --input @deployment-policy.json --idempo
 clinmesh command receipt get --operation-id admin.deployment-policy.update --idempotency-key <key>
 ```
 
+诊前原件策略由 `patientDocuments` 整组更新。`fileBytes` 是单件上限，`sessionBytes` 是会话累计上限且不能小于单件上限，`retentionDays` 是新上传原件保留天数。省略该组沿用原策略。示例 `{"patientDocuments":{"fileBytes":8388608,"sessionBytes":33554432,"retentionDays":30}}`。
+
 修改立即持久化到运行时 `.data/runtime-assembly.json` 的 `deploymentPolicy` 字段并写入 `AuditEvent`，`PUT /api/assembly/v1/profile` 保存模块装配时会保留已生效的 `deploymentPolicy`。当某项策略处于关闭态时，服务端对应外发或凭据入口返回确定性错误 `403 DEPLOYMENT_POLICY_DISABLED`。
 
 ## 统一数据目录、数据包与远程仓治理（`clinmesh data`）
