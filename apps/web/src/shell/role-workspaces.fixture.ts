@@ -463,19 +463,21 @@ export function createMockChangesetGroup(input: {
 }
 
 export function createMockChangesetRouter(options: {
+  readonly patientIdBySubject?: Readonly<Record<string, string>>
   readonly initialBySubject?: Readonly<Record<string, ClinicalChangesetGroupView[]>>
   readonly onEdit?: (input: EditClinicalChangesetInput, next: ClinicalChangesetView) => Promise<Response | undefined> | Response | undefined
   readonly onPreviewSign?: (input: PreviewClinicalChangesetSignInput, current: ClinicalChangesetView) => Promise<Response | undefined> | Response | undefined
   readonly onSign?: (input: SignClinicalChangesetInput, selectedGroups: readonly ClinicalChangesetGroupView[], current: ClinicalChangesetView) => Promise<Response | undefined> | Response | undefined
 } = {}) {
   const bySubject = new Map<string, ClinicalChangesetView>()
+  const patientIdFor = (subjectId: string) => options.patientIdBySubject?.[subjectId] ?? `patient-${subjectId}`
   const editHistory: EditClinicalChangesetInput[] = []
   const signHistory: SignClinicalChangesetInput[] = []
 
   for (const [subjectId, groups] of Object.entries(options.initialBySubject ?? {})) {
     bySubject.set(subjectId, {
       changesetId: `cs-${subjectId}`,
-      patientId: `patient-${subjectId}`,
+      patientId: patientIdFor(subjectId),
       subjectKind: 'outpatient',
       subjectId,
       rev: 1,
@@ -497,7 +499,7 @@ export function createMockChangesetRouter(options: {
     if (existing !== undefined) return existing
     return {
       changesetId: `cs-${subjectId}`,
-      patientId: `patient-${subjectId}`,
+      patientId: patientIdFor(subjectId),
       subjectKind: 'outpatient',
       subjectId,
       rev: 0,
