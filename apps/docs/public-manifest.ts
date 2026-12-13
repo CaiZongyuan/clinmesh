@@ -120,6 +120,22 @@ export const PUBLIC_DOC_PAGES: readonly PublicDocPage[] = [
     order: 14,
   },
   {
+    source: 'docs/guides/feature-map.md',
+    route: 'docs/feature-map.md',
+    title: 'Preview 功能地图（Feature Map）',
+    nav: 'docs',
+    group: '运行与操作手册',
+    order: 18,
+  },
+  {
+    source: 'docs/guides/role-playbooks.md',
+    route: 'docs/role-playbooks.md',
+    title: '十个职工岗位与患者操作手册',
+    nav: 'docs',
+    group: '运行与操作手册',
+    order: 19,
+  },
+  {
     source: 'docs/guides/deployment.md',
     route: 'docs/deployment.md',
     title: '部署与运行指南',
