@@ -1,4 +1,5 @@
-import { CLOSURE_ITEMS_PORT } from '../longitudinal-care/ports.ts'
+import { CLOSURE_ACTION_PORT, CLOSURE_ITEMS_PORT } from '../longitudinal-care/ports.ts'
+import { closureChangesets } from './infra/closure-changesets.ts'
 import { z } from 'zod'
 import { externalClinicalWriteStatusEventPayloadSchema } from '@clinmesh/contracts/narrow-ports'
 import { HOSPITAL_CATALOG_PORT, HOSPITAL_CATALOG_REPOSITORY_PORT, REFERENCE_DATA_PORT } from '../hospital-catalog/index.ts'
@@ -125,6 +126,12 @@ export function createClinicalProposalModule(
 
       return {
         link(linkContext) {
+          const actions = linkContext.ports.tryResolve(CLOSURE_ACTION_PORT)
+          if (actions) {
+            const groups = closureChangesets(database, businessClock)
+            service.closureProposals = { actions, groups }
+            unregisterHooks.push(actions.connect(groups))
+          }
           const reviews = linkContext.ports.tryResolve(CLOSURE_ITEMS_PORT)
           if (reviews) unregisterHooks.push(service.registerPersonalItemSource(reviews))
           const careTeam = linkContext.ports.tryResolve(CARE_TEAM_SERVICE_PORT)

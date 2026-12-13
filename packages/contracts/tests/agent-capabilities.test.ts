@@ -214,6 +214,7 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
     // and completely excluded from built-in assistant manifests and external Grants (including sandbox evaluation).
     const humanOnlyBlacklistedHighRiskIds = [
       'longitudinal.closure.review',
+      'longitudinal.action.edit', 'longitudinal.action.preview', 'longitudinal.action.apply',
       'admin.disease-packs.dev-reload',
       'doctor.patient.disease-pack-binding.confirm',
       'doctor.patient.disease-pack-binding.exit',

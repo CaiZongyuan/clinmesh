@@ -345,6 +345,7 @@ export type ChannelConsentChange = { expectedVersion: number } & (
   | { status: 'pending' }
 )
 export interface PatientChannelPort {
+  withClosureResult<T>(cookie: string, operation: 'longitudinal.result.read' | 'longitudinal.result.confirm', execute: (actor: ActorContext, session: PatientChannelSession) => SyncTransactionResult<T>): T
   withPrevisitIntake<T>(cookie: string, expected: PatientChannelSession, execute: (actor: ActorContext) => SyncTransactionResult<T>): T
   consentState(patient: ChannelPatient): ChannelConsent & { version: number }
   changeConsent(patient: ChannelPatient, change: ChannelConsentChange): void
@@ -353,7 +354,7 @@ export interface PatientChannelPort {
   authenticate(cookie: string, expected?: PatientChannelBinding, usage?: 'write' | 'upload'): PatientChannelSession
   revokePatient(target: Pick<PatientChannelBinding, 'workspaceId' | 'epoch' | 'patientId'>): void
 
-  registerResolver(kind: PatientChannelScope['scopeKind'], resolve: PatientChannelResolver): void
+  registerResolver(kind: PatientChannelScope['scopeKind'] | 'closure-result', resolve: PatientChannelResolver): void
 }
 
 export const PATIENT_CHANNEL_PORT = createPortToken<PatientChannelPort>('identity.patient-channel', {

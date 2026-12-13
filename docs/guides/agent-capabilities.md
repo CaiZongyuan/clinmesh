@@ -8,6 +8,8 @@
 
 门诊医生、随访护士可用 `clinmesh longitudinal closure list` 查看当前岗位可读的闭环，附加 `--patient-id <patient-id>` 限定患者。用 `clinmesh longitudinal closure read --closure-id <closure-id>` 查看待回申请和逐版本待复核状态。本人负责的医生核对详情后，可用 `clinmesh longitudinal closure review --input @closure-review.json --idempotency-key <key>` 提交闭环编号、患者编号、报告编号和版本，字段见 [医生 Skill](../../apps/cli/skills/clinmesh-doctor/SKILL.md)。只读命令不代替医生确认，见[操作边界](../architecture/agent-integration.md#检查结果闭环查询)。
 
+核对后从工作列表或顶栏打开「闭环签批」，核对报告版本和待回申请，保存说明与下一步。预演后由医生本人签批。CLI 对应 `clinmesh longitudinal action edit`、`preview` 和 `apply`。版本变化时重新读取并核对，禁止将旧说明自动套用到新版。参见[逐版放行与更正追回](../architecture/examinations-and-reports.md#闭环逐版放行与更正追回)。
+
 ## 业务会话与能力策略
 
 患者入口须由有权处理该事项的人类职工签发。`clinmesh identity patient-channel entry issue` 不接受任何 Agent Grant。令牌丢失时，查回执或重试原幂等键都无法找回明文；请由职工重新签发，旧入口随即失效，原核对锁定仍然有效。见[患者通道认证](../architecture/security-and-reliability.md#患者通道认证)。

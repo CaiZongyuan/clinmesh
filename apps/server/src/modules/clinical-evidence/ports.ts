@@ -867,7 +867,7 @@ export const DISEASE_PACK_DECLARATION_READ_PORT = createPortToken<DiseasePackDec
 
 export interface ExternalOrderTracking {
   resolve(actor: ActorContext, patient: string, no: string): string | undefined
-  publish(actor: ActorContext, receipt: ExternalReportReceipt): void
+  publish(actor: ActorContext, receipt: ExternalReportReceipt): readonly CommandEffect[]
 }
 
 export interface ClinicalEvidencePort extends ClinicalEvidenceRouterPort {
@@ -895,7 +895,7 @@ export interface ClinicalEvidencePort extends ClinicalEvidenceRouterPort {
 
 export interface OrphanClaims {
   reportIds(actor: ActorContext, patientId?: string): string[]
-  publish(actor: ActorContext, receipt: ExternalReportReceipt): void
+  publish: ExternalOrderTracking['publish']
 }
 
 export const CLINICAL_EVIDENCE_PORT = createPortToken<ClinicalEvidencePort>('clinical-evidence.service', {

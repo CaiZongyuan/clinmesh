@@ -1,5 +1,7 @@
 import { DiagnosticsError } from '../../diagnostics/ports.ts'
-import { ReviewError, type ClosureQuery } from '../ports.ts'
+import { ClosureResolutionError } from '../domain/resolution.ts'
+import { closureCommandSchema, closureCommandResponseSchema } from '@clinmesh/contracts/longitudinal-care'
+import { ReviewError, type ClosureActionPort, type ClosureQuery } from '../ports.ts'
 import { Hono, type Context } from 'hono'
 import {
   reviewOperationSchema, reviewRequestSchema, reviewResponseSchema,
@@ -22,9 +24,9 @@ export function closureRoutes(identity: IdentityPort, query: (
   returnVisit: Action<z.infer<typeof returnVisitSchema>>, issueExternal: Action<z.infer<typeof issueExternalSchema>>,
   followup: Action<z.infer<typeof abnormalFollowupSchema>>, review: (
   actor: ActorContext, input: z.infer<typeof reviewOperationSchema>, key: string,
-) => Promise<z.infer<typeof reviewResponseSchema>>) {
+) => Promise<z.infer<typeof reviewResponseSchema>>, action: ClosureActionPort['execute']) {
   const router = new Hono()
-  async function write<Input>(context: Context, schema: z.ZodType<Input>, action: Action<Input>) {
+  async function writeClosure<Input>(context: Context, schema: z.ZodType<Input>, action: Action<Input>) {
     context.header('Cache-Control', 'no-store')
     try {
       identity.assertTrustedMutation(context.req.raw.headers)
@@ -39,10 +41,10 @@ export function closureRoutes(identity: IdentityPort, query: (
       throw error
     }
   }
-  router.post('/api/his/v1/longitudinal/closures/claim-orphan', context => write(context, claimOrphanSchema, claim))
-  router.post('/api/his/v1/longitudinal/closures/return-visit', context => write(context, returnVisitSchema, returnVisit))
-  router.post('/api/his/v1/longitudinal/closures/issue-external', context => write(context, issueExternalSchema, issueExternal))
-  router.post('/api/his/v1/longitudinal/closures/abnormal-followup', context => write(context, abnormalFollowupSchema, followup))
+  router.post('/api/his/v1/longitudinal/closures/claim-orphan', context => writeClosure(context, claimOrphanSchema, claim))
+  router.post('/api/his/v1/longitudinal/closures/return-visit', context => writeClosure(context, returnVisitSchema, returnVisit))
+  router.post('/api/his/v1/longitudinal/closures/issue-external', context => writeClosure(context, issueExternalSchema, issueExternal))
+  router.post('/api/his/v1/longitudinal/closures/abnormal-followup', context => writeClosure(context, abnormalFollowupSchema, followup))
   async function read(c: Context, detail: boolean) {
     c.header('Cache-Control', 'no-store')
     try {
@@ -62,21 +64,31 @@ export function closureRoutes(identity: IdentityPort, query: (
   }
   router.get('/api/his/v1/longitudinal/closures', c => read(c, false))
   router.get('/api/his/v1/longitudinal/closures/:closureId', c => read(c, true))
-  router.post('/api/his/v1/longitudinal/closures/:closureId/actions/review', async c => {
+  async function write(c: Context, operation: 'review' | 'edit' | 'preview' | 'apply') {
     c.header('Cache-Control', 'no-store')
     try {
       identity.assertTrustedMutation(c.req.raw.headers)
       const actor = await identity.resolveRequestActor(c.req.raw.headers, c.req.raw.method, c.req.path)
+      if (operation !== 'review') {
+        const body = z.record(z.string(), z.unknown()).parse(await c.req.json())
+        if ('stage' in body) return invalidInputResponse(c)
+        return c.json(closureCommandResponseSchema.parse(action(actor, closureReadQuerySchema.parse(c.req.param()).closureId,
+          closureCommandSchema.parse({ ...body, stage: operation === 'apply' ? 'sign' : operation }), requestIdempotencyKey(c))))
+      }
       const { input } = reviewRequestSchema.parse(await c.req.json())
-      const target = reviewOperationSchema.parse({ ...input, ...c.req.param() })
+      const target = reviewOperationSchema.parse({ ...input, closureId: c.req.param('closureId') })
       return c.json(reviewResponseSchema.parse(await review(actor, target, requestIdempotencyKey(c))))
     } catch (error) {
-      if (error instanceof DiagnosticsError || error instanceof ReviewError || error instanceof IdentityError) return c.json(apiErrorBody(c, error.code, error.message), error.status)
+      if (error instanceof ClosureResolutionError || error instanceof DiagnosticsError || error instanceof ReviewError || error instanceof IdentityError) return c.json(apiErrorBody(c, error.code, error.message), error.status)
       if (error instanceof CommandConflictError || error instanceof ExpectedVersionConflictError
         || error instanceof FhirRepositoryError || error instanceof WorkspaceContextError) return c.json(apiErrorBody(c, error.code, error.message), 409)
       if (error instanceof z.ZodError || error instanceof SyntaxError) return invalidInputResponse(c)
       throw error
     }
-  })
+  }
+  router.post('/api/his/v1/longitudinal/closures/:closureId/actions/review', c => write(c, 'review'))
+  router.post('/api/his/v1/longitudinal/closures/:closureId/actions/edit', c => write(c, 'edit'))
+  router.post('/api/his/v1/longitudinal/closures/:closureId/actions/preview', c => write(c, 'preview'))
+  router.post('/api/his/v1/longitudinal/closures/:closureId/actions/apply', c => write(c, 'apply'))
   return router
 }

@@ -1,4 +1,20 @@
-import { createPortToken, type ActorContext } from '../../kernel/index.ts'
+import { createPortToken, type ActorContext, type CommandResponse } from '../../kernel/index.ts'
+import type { closureChangesetSchema, closureCommandSchema, closureDraftSchema, closureResultSchema } from '@clinmesh/contracts/longitudinal-care'
+import type { z } from 'zod'
+
+export interface ClosureChangesets {
+  open(actor: ActorContext, id: string, patient: string): void
+  read(actor: ActorContext, id: string): z.infer<typeof closureChangesetSchema> | undefined
+  stage(actor: ActorContext, id: string, input: z.infer<typeof closureCommandSchema>, key: string): z.infer<typeof closureChangesetSchema>
+  close(actor: ActorContext, id: string, cancelled: boolean): void
+  attachReceipt(actor: ActorContext, changesetId: string, key: string, receipt: { auditId: string; requestId: string }): void
+}
+export interface ClosureActionPort {
+  execute(actor: ActorContext, closureId: string, input: z.infer<typeof closureCommandSchema>, idempotencyKey: string): CommandResponse<z.infer<typeof closureResultSchema>>
+  connect(store: ClosureChangesets): () => void
+  canPropose(actor: ActorContext, id: string, draft: z.infer<typeof closureDraftSchema>): boolean
+}
+export const CLOSURE_ACTION_PORT = createPortToken<ClosureActionPort>('longitudinal-care.actions', { owner: 'longitudinal-care', description: '同事务闭环待签批变更参与者' })
 
 export type ClosureQuery = { patientId?: string | undefined; closureId?: never } | { closureId: string; patientId?: never }
 

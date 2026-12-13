@@ -129,6 +129,8 @@ export const WORKSPACE_SYSTEM_PRINCIPALS = [
     organizationId: 'organization-clinmesh',
     allowedOperationResources: {
       'identity.patient-channel.opt-out': ['patient-channel-consent'],
+      'longitudinal.result.confirm': ['diagnostic-closure'],
+      'longitudinal.result.read': ['diagnostic-closure'],
       'identity.patient-channel.change-consent': ['patient-channel-consent'],
       'identity.patient-channel.close-for-death': ['patient-channel-consent'],
     },
