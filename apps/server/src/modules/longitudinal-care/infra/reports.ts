@@ -135,7 +135,8 @@ export function reportTracking(database: ClinMeshDatabase, fhir: FhirRepository,
     const heads = new Map(reports.map(report => [report.reportId, report]))
     const fulfilled = new Set([...heads.values()].flatMap(report => isTerminalReport(report) ? report.serviceRequestIds : []))
     return {
-      allCancelled: !reports.some(r => r.external) && rows.some(r => r.status === 'cancelled') && !rows.some(r => r.status === 'waiting'),
+      allCancelled: rows.some(row => row.status === 'cancelled') && !rows.some(row => row.status === 'waiting')
+        && [...heads.values()].every(report => report.reportStatus === 'entered-in-error'),
       pendingRequestIds: rows.filter(r => r.status === 'waiting' && !fulfilled.has(r.request!)).map(r => r.request!),
       cancelledRequestIds: rows.filter(r => r.status === 'cancelled').map(r => r.request!),
       reports,
@@ -240,7 +241,7 @@ export function reportTracking(database: ClinMeshDatabase, fhir: FhirRepository,
     db.prepare(`UPDATE diagnostic_closure_report_link SET status='cancelled' WHERE workspace_id=? AND epoch=?
       AND closure_id=? AND service_request_id=? AND status='waiting'`).run(actor.workspaceId, actor.epoch, closure.id, serviceRequestId)
     const remaining = links(actor, closure.id)
-    if (!remaining.allCancelled && !remaining.pendingRequestIds.length && remaining.reports.length) return closure.id
+    if (!remaining.pendingRequestIds.length && remaining.reports.length) return closure.id
     project(actor, closure)
   }
   const external = {

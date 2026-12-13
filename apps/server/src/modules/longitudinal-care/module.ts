@@ -476,7 +476,7 @@ export const longitudinalCareModule: ModuleDefinition = {
         },
         beforeReplay() {
           const [row] = store.list(actor, { closureId })
-          if (input.stage === 'sign' && row?.status === 'closed' && row.patientId === input.patientId
+          if (input.stage === 'sign' && (row?.status === 'closed' || row?.status === 'cancelled') && row.patientId === input.patientId
             && actor.roleCode === 'outpatient-doctor' && (actor.actorKind ?? 'human') === 'human'
             && row.ownerRoleId === actor.practitionerRoleId && tracking.history(actor, closureId).some(event =>
               'signedBy' in event && event.actorId === actor.actorId && event.signedBy === actor.practitionerRoleId)) return
@@ -532,12 +532,13 @@ export const longitudinalCareModule: ModuleDefinition = {
         if (resolution) assertClosureResolution({ resolution, resolutionNote, resolvedByRoleId: resolvedBy, contact,
           pendingRequestIds: links.pendingRequestIds, reports, openResponsibilities })
         if (preview) return []
-        const status = resolution ? 'closed' : links.pendingRequestIds.length ? 'partial-reported'
+        const cancelled = links.allCancelled && !releases.length && !openResponsibilities.length
+        const status = cancelled ? 'cancelled' : resolution ? 'closed' : links.pendingRequestIds.length ? 'partial-reported'
           : reports.some(report => !report.responsibility) ? 'pending-review' : unfinished ? 'communicating-patient' : 'action-scheduled'
         tracking.commit(actor, closureId, { additions: events, status, now, contact, resolution, resolutionNote, resolvedBy })
-        if (resolution) {
+        if (resolution || cancelled) {
           if (!changesets) throw new ReviewError(409)
-          changesets.close(actor, closureId, false)
+          changesets.close(actor, closureId, cancelled)
           team.closeLongitudinalSubject(actor, { subjectKind: 'diagnostic-closure', subjectId: closureId })
         }
         return updateTask(actor, row, events, status)
@@ -547,7 +548,7 @@ export const longitudinalCareModule: ModuleDefinition = {
         const task = fhir.read(actor, 'Task', row.taskId)
         const note = z.array(z.record(z.string(), z.unknown())).default([]).parse(task.note)
         const updated = fhir.update(actor, { ...task, lastModified: now,
-          ...(status ? { businessStatus: { text: status }, status: status === 'closed' ? 'completed' : 'in-progress' } : {}),
+          ...(status ? { businessStatus: { text: status }, status: status === 'closed' ? 'completed' : status === 'cancelled' ? 'cancelled' : 'in-progress' } : {}),
           note: [...note, ...events.map(item => ({ time: now, authorReference: { reference: 'signedBy' in item ? `PractitionerRole/${item.signedBy}` : `Patient/${row.patientId}` }, text: JSON.stringify(item) }))] }, task.meta!.versionId!)
         return [{ kind: 'updated' as const, reference: `Task/${row.taskId}`, versionId: updated.meta!.versionId! }]
     }
@@ -564,7 +565,12 @@ export const longitudinalCareModule: ModuleDefinition = {
         const id = target.scopeId.slice('closure/'.length)
         const row = tracking.subject(target, id)
         if (!row) return undefined
-        return { patientId: row.patientId, canIssue: !!issuer && canReview(issuer, row) }
+        const canIssue = !!issuer && (row.status === 'closed'
+          ? (issuer.actorKind ?? 'human') === 'human' && issuer.roleCode === 'outpatient-doctor' && !!issuer.practitionerRoleId
+            && access.evaluateSubjectAccess(issuer, { subjectKind: 'diagnostic-closure', subjectId: id, patientId: row.patientId }).canRead
+            && tracking.releases(target, id).length > 0
+          : canReview(issuer, row))
+        return { patientId: row.patientId, canIssue }
       })
       context.mountRoutes('/', resultRoutes(identity, channel, (actor, session) => {
         const id = session.scopeId.slice('closure/'.length)

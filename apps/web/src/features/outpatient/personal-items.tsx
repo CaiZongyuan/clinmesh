@@ -45,7 +45,7 @@ export function PersonalItems({ session, locale, queueTab, selectedCaseId, onOpe
   const longitudinal = useModuleEnabled('longitudinal-care', session)
   const zh = locale === 'zh-CN'
   const approvals = enabled && longitudinal && practitionerRoleId && session.actor.roleCode === 'outpatient-doctor'
-    ? <ClosureApprovals key={JSON.stringify(queryKey)} scope={queryKey} role={practitionerRoleId} zh={zh} /> : null
+    ? <ClosureApprovals key={JSON.stringify([session.user.id, session.actor])} session={session} scope={queryKey} role={practitionerRoleId} zh={zh} /> : null
   if (!enabled || query.isError || !items.length) return approvals
   const label = zh ? '本人事项' : 'My tasks'
   async function select(key: string) {

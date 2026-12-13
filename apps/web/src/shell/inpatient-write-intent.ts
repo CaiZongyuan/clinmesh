@@ -1,4 +1,4 @@
-import { abnormalFollowupSchema, claimOrphanSchema, issueExternalSchema, returnVisitSchema } from '@clinmesh/contracts/longitudinal-care'
+import { abnormalFollowupSchema, actionOperations, claimOrphanSchema, issueExternalSchema, returnVisitSchema } from '@clinmesh/contracts/longitudinal-care'
 import { inpatientRiskAssessmentInputSchema, inpatientVitalSignsInputSchema } from '@clinmesh/contracts/clinical-scores'
 import { inpatientDrgExplainInputSchema } from '@clinmesh/contracts/inpatient-drg-explanation'
 import { inpatientMaterialEstimateRequestInputSchema, inpatientMaterialEstimateSaveInputSchema, inpatientMaterialEstimateConfirmInputSchema } from '@clinmesh/contracts/inpatient-material-estimate'
@@ -48,6 +48,9 @@ export function isHighRiskWriteOperation(operation: string): boolean {
 
 const cmd = <O extends string, I extends z.ZodTypeAny>(operation: O, input: I) => z.object({ operation: z.literal(operation), input }).strict()
 const commandSchema = z.discriminatedUnion('operation', [
+  cmd('longitudinal.action.edit', actionOperations.edit),
+  cmd('longitudinal.action.preview', actionOperations.preview),
+  cmd('longitudinal.action.apply', actionOperations.apply),
   cmd('longitudinal.closure.claim-orphan', claimOrphanSchema),
   cmd('longitudinal.closure.issue-external', issueExternalSchema),
   cmd('longitudinal.closure.abnormal-followup', abnormalFollowupSchema),
@@ -147,13 +150,21 @@ const commandSchema = z.discriminatedUnion('operation', [
   cmd('inpatient.transfer.cancel', inpatientTransferActionInputSchema),
   cmd('scenario.advance-time', advanceVirtualTimeInputSchema),
 ])
-const closureScopeSchema = z.object({ patientId: z.string().min(1), encounterId: z.string().min(1) }).strict()
+const closureScopeSchema = z.union([
+  z.object({ patientId: z.string().min(1), encounterId: z.string().min(1) }).strict(),
+  z.object({ patientId: z.string().min(1), closureId: z.string().min(1) }).strict(),
+])
 const intentSchema = z.object({ version: z.literal(1), binding: bindingSchema, closureScope: closureScopeSchema.optional(),
   idempotencyKey: z.uuid(), command: commandSchema }).strict().refine(intent =>
   !('expectedEpoch' in intent.command.input) || intent.command.input.expectedEpoch === intent.binding.actor.epoch)
-  .refine(({ command, closureScope }) => closureScope === undefined ? !command.operation.startsWith('longitudinal.closure.')
-    : command.operation.startsWith('longitudinal.closure.') && 'patientId' in command.input && command.input.patientId === closureScope.patientId
-      && (!('encounterId' in command.input) || command.input.encounterId === closureScope.encounterId))
+  .refine(({ command, closureScope }) => {
+    if (!closureScope) return !command.operation.startsWith('longitudinal.')
+    if (!('patientId' in command.input) || command.input.patientId !== closureScope.patientId) return false
+    if ('closureId' in closureScope) return command.operation.startsWith('longitudinal.action.')
+      && 'closureId' in command.input && command.input.closureId === closureScope.closureId
+    return command.operation.startsWith('longitudinal.closure.')
+      && (!('encounterId' in command.input) || command.input.encounterId === closureScope.encounterId)
+  })
 type InpatientWriteCommand = z.infer<typeof commandSchema>
 // 身份未变化也可能已切走视图；发送前守卫不进入可恢复意图。
 type InpatientWriteAttempt = InpatientWriteCommand & { isCurrent?: () => boolean; canSend?: () => boolean; idempotencyKey?: string; recoverOriginal?: true; discardUnreadMultiChargeDraft?: true; discardUnreadContinuationDraft?: true }
@@ -191,6 +202,11 @@ function storageError() { return new ApiClientError(0, 'INPATIENT_INTENT_STORAGE
 
 function intentKey(binding: z.infer<typeof bindingSchema>, closureScope?: z.infer<typeof closureScopeSchema>) {
   return inpatientIntentKey(binding) + (closureScope ? `:closure:${encodeURIComponent(JSON.stringify(closureScopeSchema.parse(closureScope)))}` : '')
+}
+
+export function hasPendingClosureAction(session: SessionContext, patientId: string, closureId: string) {
+  const owner = binding(session)
+  return load(intentKey(owner, { patientId, closureId }), owner).intent !== null
 }
 
 function load(key: string, expectedBinding: z.infer<typeof bindingSchema>) {
@@ -387,6 +403,7 @@ export function useInpatientWriteIntent(session: SessionContext, onSuccess: (com
           let path = 'admissionId' in input ? definition.http.path.replace(':admissionId', encodeURIComponent(input.admissionId)) : 'kind' in input && 'id' in input ? definition.http.path.replace(':kind', input.kind).replace(':id', encodeURIComponent(input.id)) : definition.http.path
           if ('prescriptionId' in input) path = path.replace(':prescriptionId', encodeURIComponent(input.prescriptionId))
           if ('caseId' in input) path = path.replace(':caseId', encodeURIComponent(input.caseId))
+          if ('closureId' in input) path = path.replace(':closureId', encodeURIComponent(input.closureId))
           if ('previewId' in input) path = path.replace(':previewId', encodeURIComponent(input.previewId))
           if ('refundId' in input) path = path.replace(':refundId', encodeURIComponent(input.refundId))
           if ('paymentId' in input) path = path.replace(':paymentId', encodeURIComponent(input.paymentId))

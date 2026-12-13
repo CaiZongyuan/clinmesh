@@ -1356,6 +1356,26 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
       await report('partial-review', 'entered-in-error', 4, 'partial-lab')
       expect(await patientView()).toEqual({ releases: [] })
       expect(await partialState()).toMatchObject({ status: 'reopened-by-amendment', pendingRequestIds: open.pendingRequestIds, reviewTasks: [] })
+      send('partial-review', 'revoked')
+      await poll()
+      expect(await partialState()).toMatchObject({ pendingRequestIds: [], cancelledRequestIds: open.pendingRequestIds,
+        recalls: [{ releaseId: latestId }, { releaseId: readOnlyId }], changeset: { changesetId: expect.any(String) } })
+      for (const recalled of [latestId, readOnlyId]) {
+        expect((await prepare([{ kind: 'recall', releaseId: recalled, note: '已追回错误报告' }])).status).toBe(200)
+        expect((await stage('apply', await target())).status).toBe(200)
+      }
+      expect(await partialState()).toMatchObject({ status: 'cancelled', recalls: [], releases: [] })
+      expect((await partialState()).changeset).toBeUndefined()
+      expect(runtime.fhir.read(scope, 'Task', open.taskId)).toMatchObject({ status: 'cancelled', businessStatus: { text: 'cancelled' } })
+      send('invalid-only')
+      await poll()
+      await report('invalid-only', 'partial', 1, 'invalid-lab')
+      selectedClosureId = (await list()).find(row => row.status === 'partial-reported')!.closureId
+      await report('invalid-only', 'entered-in-error', 2, 'invalid-lab')
+      send('invalid-only', 'revoked')
+      await poll()
+      expect(await partialState()).toMatchObject({ status: 'cancelled', reports: [{ superseded: true }, { reportStatus: 'entered-in-error' }] })
+      expect((await partialState()).changeset).toBeUndefined()
       send('append-review')
       await poll()
       await report('append-review', 'partial', 1, 'append-lab')
@@ -1391,6 +1411,20 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
       expect(await partialState()).toMatchObject({ status: 'closed', resolution: 'normal-no-contact-needed', resolvedByRoleId: practitionerRoleId })
       expect((await partialState()).changeset).toBeUndefined()
       expect(runtime.fhir.read(scope, 'Task', (await partialState()).taskId).status).toBe('completed')
+      const issueClosed = () => runtime.app.request('/api/his/v1/identity/patient-channel/entries', {
+        method: 'POST', headers: commandHeaders(doctor.doctorCookie),
+        body: JSON.stringify({ input: { scopeKind: 'result', scopeId: `closure/${selectedClosureId}` } }),
+      })
+      const initialEntry = await issueClosed()
+      expect(initialEntry.status, await initialEntry.clone().text()).toBe(200)
+      const renewed = issueEntryResponseSchema.parse(await (await issueClosed()).json())
+      expect(renewed.entryToken).not.toBe(issueEntryResponseSchema.parse(await initialEntry.json()).entryToken)
+      const renewedSession = await runtime.app.request('/api/patient-channel/exchange', { method: 'POST',
+        headers: { origin: ORIGIN, 'content-type': 'application/json' }, body: JSON.stringify({ entryToken: renewed.entryToken, birthDate: '2000-01-01' }) })
+      expect(renewedSession.status).toBe(200)
+      const closedResults = await runtime.app.request(resultPath, { headers: { cookie: renewedSession.headers.get('set-cookie')!.split(';')[0]! } })
+      expect(await closedResults.json()).toMatchObject({ releases: [{ explanation: '首批合成说明' }] })
+      expect((await partialState()).changeset).toBeUndefined()
       selectedClosureId = result.data.closureId
       const orphanVersion = { reportId: orphan.diagnosticReportId, reportVersion: 2 }
       const linkedFollowup = await runtime.app.request('/api/his/v1/longitudinal/closures/abnormal-followup', {
