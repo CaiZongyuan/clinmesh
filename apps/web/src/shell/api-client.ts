@@ -45,7 +45,7 @@ import {
   type PathologyRequest,
   acknowledgeLaboratoryReportResponseSchema,
   retryConsultationReplyResponseSchema,
-  sendConsultationMessageResponseSchema,
+  consultationQuestionResponseSchema,
   caseLaboratoryCatalogSearchSchema,
   laboratoryRequestActionResponseSchema,
   clinicalDocumentDraftResponseSchema,
@@ -861,7 +861,7 @@ export function sendConsultationMessage(input: {
 }, idempotencyKey: string) {
   return apiMutation(
     `/api/his/v1/encounters/${encodeURIComponent(input.encounterId)}/actions/ask-consultation-question`,
-    sendConsultationMessageResponseSchema,
+    consultationQuestionResponseSchema,
     {
       expectedVersions: {
         [`Encounter/${input.encounterId}`]: input.encounterVersion,

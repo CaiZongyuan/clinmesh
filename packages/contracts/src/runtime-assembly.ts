@@ -60,7 +60,16 @@ export const DEPLOYMENT_POLICY_KEYS = [
 export const deploymentPolicyKeySchema = z.enum(DEPLOYMENT_POLICY_KEYS)
 export type DeploymentPolicyKey = z.infer<typeof deploymentPolicyKeySchema>
 
+export const maxPatientDocumentBytes = 20 * 1024 * 1024
+export const patientDocumentPolicySchema = z.strictObject({
+  fileBytes: z.int().min(1).max(maxPatientDocumentBytes),
+  sessionBytes: z.int().min(1).max(400 * 1024 * 1024),
+  retentionDays: z.int().min(1).max(3650),
+}).refine(policy => policy.sessionBytes >= policy.fileBytes)
+export const defaultPatientDocumentPolicy = { fileBytes: 8 * 1024 * 1024, sessionBytes: 32 * 1024 * 1024, retentionDays: 30 }
+
 export const deploymentPolicySchema = z.object({
+  patientDocuments: patientDocumentPolicySchema.optional(),
   externalLlm: z.boolean(),
   cloudAndBrowserVoice: z.boolean(),
   remoteDistribution: z.boolean(),
@@ -75,6 +84,7 @@ export const deploymentPolicySchema = z.object({
 export type DeploymentPolicy = z.infer<typeof deploymentPolicySchema>
 
 export const updateDeploymentPolicyRequestSchema = z.object({
+  patientDocuments: patientDocumentPolicySchema.optional(),
   externalLlm: z.boolean().optional(),
   cloudAndBrowserVoice: z.boolean().optional(),
   remoteDistribution: z.boolean().optional(),

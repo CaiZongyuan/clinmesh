@@ -157,6 +157,7 @@ export interface ClinicalEvidenceInpatientHost {
 }
 
 export interface ClinicalEvidenceOutpatientContext {
+  isActiveResponsibleCase?(context: ActorContext, caseId: string): boolean
   assertRole(context: ActorContext, roles: readonly string[]): void
   requireDoctorCase(context: ActorContext, caseId: string): void
   assertCaseResponsibility(context: ActorContext, caseId: string): void
@@ -892,6 +893,7 @@ export interface ClinicalEvidencePort extends ClinicalEvidenceRouterPort {
   setInpatientHost?(host: ClinicalEvidenceInpatientHost | undefined): void
   readonly privateOperators?: readonly PrivateClinicalOperator[] | undefined
   verifyStartupActivePacks?(): { readonly demotedPackIds: readonly string[]; readonly verifiedPackIds: readonly string[] }
+  readonly collectPatientDocuments?: (() => void) | undefined
 }
 
 export interface OrphanClaims {

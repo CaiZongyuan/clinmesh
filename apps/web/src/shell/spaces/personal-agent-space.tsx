@@ -855,6 +855,7 @@ export function PersonalAgentSpace({
                             <Switch
                               aria-label={zh ? `启用记忆：${item.content.slice(0, 20)}` : 'Toggle memory'}
                               checked={approved}
+                              data-agent-responsibility=""
                               onCheckedChange={checked =>
                                 updateMemoryMutation.mutate({
                                   id: item.id,
@@ -862,6 +863,7 @@ export function PersonalAgentSpace({
                                 })}
                             />
                             <Button
+                              agentResponsibility
                               aria-label={zh ? `删除记忆：${item.content.slice(0, 20)}` : 'Delete memory'}
                               onClick={() => deleteMemoryMutation.mutate(item.id)}
                               size="icon-xs"

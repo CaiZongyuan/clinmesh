@@ -779,6 +779,7 @@ export function ArtifactRemotesSettingsPage({
 
                       <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                         <Button
+                          agentResponsibility
                           aria-label={zh ? `测试连接 ${remote.id}` : `Test connection ${remote.id}`}
                           data-testid={`test-remote-${remote.id}`}
                           disabled={isTestingThis}
@@ -1191,6 +1192,7 @@ export function ArtifactRemotesSettingsPage({
                         </div>
 
                         <Button
+                          agentResponsibility
                           aria-label={zh ? `拉取并校验 ${item.packId}@${item.version}` : `Pull and verify ${item.packId}@${item.version}`}
                           data-testid={`pull-pack-${item.packId}-${item.version}`}
                           disabled={!remoteDistributionAllowed || pullMutation.isPending}

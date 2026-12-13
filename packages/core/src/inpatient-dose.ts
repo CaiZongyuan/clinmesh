@@ -1,3 +1,12 @@
+import type { InpatientOrderIssueGroupPayload } from '@clinmesh/contracts/clinical-proposal'
+
+export function resolveInpatientOrderTiming({ duration, frequencyCode }: InpatientOrderIssueGroupPayload) {
+  return {
+    duration: duration === 'prn' ? 'temporary' : duration,
+    frequencyCode: frequencyCode ?? (duration === 'prn' ? 'PRN' : undefined),
+  } as const
+}
+
 export interface InpatientDoseConfiguration {
   unit: string
   doseBasis?: { amount: number; unit: string }

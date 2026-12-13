@@ -194,7 +194,7 @@ export function InsurancePanel({
                   <div key={e}><dt>{t(c, e)}</dt><dd>{f(v)}</dd></div>
                 ))}
               </dl>
-              <Button className="w-fit self-start" disabled={busy} onClick={() => preview.mutate()} variant="outline">
+              <Button agentResponsibility className="w-fit self-start" disabled={busy} onClick={() => preview.mutate()} variant="outline">
                 {t('预览医保待遇', 'Preview benefits')}
               </Button>
               {data.activeSettlements.map((settlement, index) => (

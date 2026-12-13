@@ -4,6 +4,29 @@ version: "5.0"
 domain: clinmesh-outpatient-walkin
 
 query_reports:
+  - id: RPT-EXTERNAL-DOCUMENTS
+    name: 本次挂号的待核对外院资料
+    alias: 外院资料列表
+    queryType: LIST_QUERY
+    behaviorRef: BEH-QRY-EXTERNAL-DOCUMENTS
+    description: 接诊责任校验后按病例解析患者和挂号，仅返回未归档资料的元数据。
+    primarySource: { aggregateRef: AGG-EXTERNAL-DOCUMENT, alias: doc }
+    parameters:
+      - { name: caseId, label: 接诊病例, type: String, required: true }
+      - { name: workspaceId, label: 服务端绑定工作区, type: String, required: true }
+      - { name: epoch, label: 服务端绑定纪元, type: String, required: true }
+    resultColumns:
+      - { name: documentId, label: 资料标识, sourceExpr: doc.documentId, dataType: String }
+      - { name: version, label: 确切版本, sourceExpr: doc.version, dataType: Integer }
+      - { name: source, label: 来源, sourceExpr: doc.source, dataType: String }
+    referenceSql:
+      dialect: SQLite
+      sql: >-
+        SELECT doc.document_id AS documentId, doc.version, 'patient-upload' AS source FROM patient_document doc
+        JOIN registration reg USING (workspace_id, epoch, patient_id, registration_id)
+        WHERE reg.case_id = :caseId AND doc.workspace_id = :workspaceId AND doc.epoch = :epoch AND doc.version = 1
+      parameterMappings: [caseId, workspaceId, epoch]
+      resultMappings: [documentId, version, source]
   - id: RPT-READY-SYNTHETIC-CASES
     name: 待挂号合成病例列表视图
     alias: 待挂号病例列表

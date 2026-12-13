@@ -28,6 +28,7 @@ import {
   Outlet,
   RouterProvider,
   type RouterHistory,
+  useMatches,
   useNavigate,
 } from '@tanstack/react-router'
 import { CircleAlertIcon, KeyRoundIcon, LogInIcon } from 'lucide-react'
@@ -97,6 +98,16 @@ function getSessionScopeKey(data: SessionContext | undefined): string | null {
     data.user.id,
     data.actor.workspaceId,
     data.actor.epoch,
+    data.actor.actorId,
+    data.actor.practitionerRoleId ?? data.actor.roleCode,
+  ].join('::')
+}
+
+// 壳层只随身份重挂；开启新 Epoch 由 resetWorkspaceSessionScope 清理会话级状态，不卸载设置页以保留操作回执。
+function getWorkspaceShellKey(data: SessionContext): string {
+  return [
+    data.user.id,
+    data.actor.workspaceId,
     data.actor.actorId,
     data.actor.practitionerRoleId ?? data.actor.roleCode,
   ].join('::')
@@ -180,6 +191,15 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
     document.documentElement.lang = preferences.locale
   }, [preferences.locale])
 
+  const previousSectionRef = useRef(activeSection)
+  useEffect(() => {
+    if (previousSectionRef.current === activeSection) return
+    previousSectionRef.current = activeSection
+    if (activeSection !== 'settingsGeneral') setHighlightAnchor(null)
+    if (roleChange.isError) roleChange.reset()
+    if (signOutRequest.isError) signOutRequest.reset()
+  }, [activeSection, roleChange, signOutRequest])
+
   const handleJump = useCallback((path: string, anchor?: string) => {
     setHighlightAnchor(anchor ?? null)
     void navigate({ to: path })
@@ -225,6 +245,7 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
   return (
     <PluginRegistryProvider enabledModules={pluginEnabledModules}>
       <WorkspaceShell
+        key={getWorkspaceShellKey(session.data)}
         activeSection={effectiveSection}
         locale={preferences.locale}
         onJumpToSettingsAnchor={handleJump}
@@ -412,32 +433,50 @@ function SignInScreen({ locale }: { locale: 'en-US' | 'zh-CN' }): React.JSX.Elem
   )
 }
 
+const workspaceSectionByPath = new Map<string, AppSection>([
+  ...workspaceRoutes.map(({ key, path }) => [path, key] as const),
+  ...platformSpaceRoutes.map(({ key, path }) => [path, key] as const),
+  ...settingsRoutes.map(({ key, path }) => [path, key] as const),
+  ['/settings/developer/open-artifact', 'openArtifactStudio'],
+])
+
+function WorkspaceLayout(): React.JSX.Element {
+  const matches = useMatches()
+  const activeSection = matches.reduce<AppSection>(
+    (current, match) => workspaceSectionByPath.get(match.fullPath) ?? current,
+    'overview',
+  )
+  return <WorkspacePage activeSection={activeSection} />
+}
+
 const rootRoute = createRootRoute({
   component: Outlet,
   notFoundComponent: () => <WorkspacePage activeSection="overview" />,
 })
 
-const routes = workspaceRoutes.map(({ key, path }) => createRoute({
-  component: () => <WorkspacePage activeSection={key} />,
+const workspaceLayoutRoute = createRoute({
+  component: WorkspaceLayout,
   getParentRoute: () => rootRoute,
+  id: '_workspace',
+})
+
+const routes = workspaceRoutes.map(({ path }) => createRoute({
+  getParentRoute: () => workspaceLayoutRoute,
   path,
 }))
 
-const platformSpaceRouteTree = platformSpaceRoutes.map(({ key, path }) => createRoute({
-  component: () => <WorkspacePage activeSection={key} />,
-  getParentRoute: () => rootRoute,
+const platformSpaceRouteTree = platformSpaceRoutes.map(({ path }) => createRoute({
+  getParentRoute: () => workspaceLayoutRoute,
   path,
 }))
 
-const settingsRouteTree = settingsRoutes.map(({ key, path }) => createRoute({
-  component: () => <WorkspacePage activeSection={key} />,
-  getParentRoute: () => rootRoute,
+const settingsRouteTree = settingsRoutes.map(({ path }) => createRoute({
+  getParentRoute: () => workspaceLayoutRoute,
   path,
 }))
 
 const legacyCanvasSettingsRoute = createRoute({
-  component: () => <WorkspacePage activeSection="openArtifactStudio" />,
-  getParentRoute: () => rootRoute,
+  getParentRoute: () => workspaceLayoutRoute,
   path: '/settings/developer/open-artifact',
 })
 
@@ -471,10 +510,12 @@ const devOnlyRoutes = import.meta.env.DEV
   : []
 
 const routeTree = rootRoute.addChildren([
-  ...routes,
-  ...platformSpaceRouteTree,
-  ...settingsRouteTree,
-  legacyCanvasSettingsRoute,
+  workspaceLayoutRoute.addChildren([
+    ...routes,
+    ...platformSpaceRouteTree,
+    ...settingsRouteTree,
+    legacyCanvasSettingsRoute,
+  ]),
   staffActivationRoute,
   ...devOnlyRoutes,
 ])

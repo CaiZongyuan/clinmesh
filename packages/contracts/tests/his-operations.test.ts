@@ -920,9 +920,9 @@ describe('HIS operation catalog', () => {
       })
     }
     expect(counts).toEqual({
-      'clinmesh-administrator': 43,
+      'clinmesh-administrator': 44,
       'clinmesh-billing': 18,
-      'clinmesh-doctor': 128,
+      'clinmesh-doctor': 130,
       'clinmesh-fhir': 5,
       'clinmesh-followup': 7,
       'clinmesh-inpatient': 130,
@@ -984,6 +984,7 @@ describe('HIS operation catalog', () => {
       'inbound.dead-letters.list',
     ])
     const humanOnlyQueryIds = new Set([
+      'evidence.document.list',
       'personal-item.list',
       'voice.ambient-scribe.read',
       'workspace.events',
@@ -1049,6 +1050,7 @@ describe('HIS operation catalog', () => {
       'admin.model-usage.feature-quotas.read',
       'agent-write-approval.read',
       'clinical-changeset.sign.preview',
+      'evidence.document.list',
       'personal-item.list',
       'voice.ambient-scribe.read',
       'workspace.events',
@@ -1058,6 +1060,7 @@ describe('HIS operation catalog', () => {
     const expectedSandboxOnlyIds = [
       'admin.authored-case-pack.prepare',
       'admin.authored-case-pack.read',
+      'admin.consultation-mode.set',
       'admin.disease-packs.dev-reload',
       'admin.pci-case.prepare',
       'encounter.consultation.ask',

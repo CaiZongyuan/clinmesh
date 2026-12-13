@@ -44,6 +44,7 @@ import {
   openRoleConsultationWindow,
   openRoleWorkspaceTab,
   registerRoleWorkspaceDomHooks,
+  waitForRoleWorkspace,
 } from './role-workspaces.fixture.ts'
 
 describe('role workspaces: clinical records, prescriptions, completed cases, and pharmacy', { timeout: 15_000 }, () => {
@@ -290,8 +291,9 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
       await user.click(within(panel).getByRole('button', { name: '收起问诊悬浮窗' }))
     }
     render(<WebApp />)
+    await waitForRoleWorkspace()
 
-    expect(await screen.findByRole('region', { name: '当前患者' }, { timeout: 5_000 })).toBeTruthy()
+    expect(await screen.findByRole('region', { name: '当前患者' })).toBeTruthy()
     expect(screen.queryByRole('tab', { name: '问诊记录', hidden: true })).toBeNull()
     const consultationDraft = '是否伴有夜间咳嗽？'
     const consultation = await expandConsultation()
@@ -1388,7 +1390,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
 
     await openRoleWorkspaceTab(user, '处方')
     await user.click(await screen.findByRole('button', { name: '签批 (1)' }))
-    expect(await screen.findByText('磷酸奥司他韦胶囊 · 75 mg')).toBeTruthy()
+    expect(await screen.findByText('磷酸奥司他韦胶囊 · 75 mg · 频次 BID · 途径 PO · 数量 10 · 疗程 5 天')).toBeTruthy()
     await user.click(await screen.findByRole('button', { name: '确认签批' }))
     expect(await screen.findByRole('alert')).toBeTruthy()
     // 签批被拒后待签批条目仍在，剂量详情在「编辑」弹窗内展示。
@@ -3385,6 +3387,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     }))
     const user = userEvent.setup()
     render(<WebApp />)
+    await waitForRoleWorkspace()
 
     expect((await screen.findAllByText('CM-RX-20260824-0001')).length).toBeGreaterThan(0)
     expect(screen.getByText('磷酸奥司他韦胶囊')).toBeTruthy()

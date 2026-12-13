@@ -278,6 +278,7 @@ export interface IdentityPort {
     readonly workspaceId: string
   }): boolean
   setBootedModules?(modules: readonly ContractModuleId[]): void
+  responsibleDoctor(scope: Pick<ActorContext, 'workspaceId' | 'epoch' | 'scenarioRunId'>, roleId: string, previousActor: string | null): ActorContext | undefined
   activeStaffRoles(workspaceId: string, actorId: string): readonly {
     practitionerId: string; practitionerRoleId: string; roleCode: string; organizationId: string
   }[]
@@ -353,6 +354,9 @@ export type FollowupChannelOperation =
   | 'longitudinal.followup.withdraw-plan'
 
 export interface PatientChannelPort {
+  withDocumentUpload<T>(cookie: string, page: string, execute: (actor: ActorContext, session: PatientChannelSession) => SyncTransactionResult<T>): T
+  revokeRoleplay(target: PatientChannelTarget): void
+  withRoleplayAnswer<T>(cookie: string, page: string, execute: (actor: ActorContext, session: PatientChannelSession, consume: () => void) => SyncTransactionResult<T>): T
   withClosureResult<T>(cookie: string, operation: 'longitudinal.result.read' | 'longitudinal.result.confirm', execute: (actor: ActorContext, session: PatientChannelSession) => SyncTransactionResult<T>): T
   withFollowup<T>(cookie: string, operation: FollowupChannelOperation, execute: (actor: ActorContext, session: PatientChannelSession) => SyncTransactionResult<T>): T
   withPrevisitAnswer<T>(cookie: string, page: string, execute: (raw: ActorContext, recorder: ActorContext, session: PatientChannelSession) => SyncTransactionResult<T>): T

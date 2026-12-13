@@ -2,9 +2,64 @@ import { writeFileSync } from 'node:fs'
 import { chromium } from '@playwright/test'
 import { expect } from 'vitest'
 import { observeStaffScripts } from './staff-entry-scripts.ts'
+import { syntheticGuidelinePdf } from '../../apps/server/tests/fixtures/synthetic-guideline-pdf.ts'
+
+const launchOptions = process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : undefined
+
+export async function checkPrevisitPage(origin: string, issue: () => Promise<string>, expire: () => void) {
+  const browser = await chromium.launch(launchOptions)
+  const paths = new Set<string>()
+  try {
+    for (const width of [360, 768]) {
+      const page = await browser.newPage({ viewport: { width, height: 800 }, isMobile: true, hasTouch: true,
+        userAgent: 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Mobile MicroMessenger/8.0' })
+      const scripts = observeStaffScripts(origin)
+      page.on('request', scripts.observe)
+      const path = await issue()
+      try { await page.goto(origin + path) } catch { throw new Error('诊前导航失败') }
+      await page.getByRole('button', { name: '进入诊前上传' }).click()
+      const picker = page.getByLabel('选择图片或 PDF')
+      await picker.waitFor()
+      expect(page.url() === origin + '/p/previsit').toBe(true)
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+      await picker.evaluate(async element => {
+        const canvas = document.createElement('canvas')
+        canvas.width = canvas.height = 8
+        const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve))
+        if (!blob || !(element instanceof HTMLInputElement)) throw new Error('合成文件生成失败')
+        const files = new DataTransfer()
+        files.items.add(new File([blob], 'synthetic.png', { type: 'image/png' }))
+        element.files = files.files
+        element.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+      await page.getByRole('button', { name: '上传资料' }).click()
+      await page.getByText('已上传，等待医生核对。').waitFor()
+      await page.reload()
+      await picker.waitFor()
+      expect(await page.getByText('已上传，等待医生核对。').count()).toBe(0)
+      if (width === 768) {
+        expect(await page.getByText('补交完整报告').count()).toBe(0)
+        await page.getByText('复诊核对与补件（可选）').click()
+        await page.getByLabel('出生日期').fill('1990-05-10')
+        await page.getByRole('button', { name: '核对本人信息' }).click()
+        await page.getByRole('button', { name: '补交完整报告' }).first().click()
+        await picker.setInputFiles({ name: 'synthetic.pdf', mimeType: 'application/pdf', buffer: Buffer.from(syntheticGuidelinePdf([['Synthetic']])) })
+        await page.getByRole('button', { name: '提交补件' }).click()
+        await page.getByText(/补件 1 · 第 1 版/).waitFor()
+        expire()
+        await page.reload()
+        await page.getByText('请联系医院重新获取链接。').waitFor()
+        expect(await picker.count()).toBe(0)
+      }
+      for (const url of await scripts.settled()) paths.add(new URL(url).pathname)
+      await page.close()
+    }
+    writeFileSync(process.env.CLINMESH_TEST_PATIENT_SCRIPTS!, JSON.stringify([...paths]))
+  } finally { await browser.close() }
+}
 
 export async function checkPatientPage(origin: string, issue: (otherPatient?: boolean) => Promise<string>, correct: (otherPatient?: boolean) => Promise<void>) {
-  const browser = await chromium.launch(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : undefined)
+  const browser = await chromium.launch(launchOptions)
   try {
     const context = await browser.newContext({ viewport: { width: 360, height: 740 }, hasTouch: true,
       isMobile: true, userAgent: 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Mobile MicroMessenger/8.0' })

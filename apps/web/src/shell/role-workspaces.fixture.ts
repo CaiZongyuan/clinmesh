@@ -418,6 +418,48 @@ export function documentQualityFetch(implementation: typeof fetch) {
       ) {
         return Response.json({ items: [], total: 0 })
       }
+      if (
+        (init?.method === undefined || init.method === 'GET')
+        && error instanceof Error
+        && error.message.startsWith('Unexpected request:')
+      ) {
+        if (url.pathname === '/api/his/v1/longitudinal/closures') {
+          return Response.json({ closures: [] })
+        }
+        if (url.pathname === '/api/his/v1/clinical-changesets/my-items') {
+          return Response.json({ items: [] })
+        }
+        if (url.pathname === '/api/his/v1/workspace/events') {
+          return new Response(null, { status: 404 })
+        }
+        if (url.pathname === '/api/his/v1/doctor/completed-cases') {
+          return Response.json({ items: [], ...pagination(0) })
+        }
+        const diseasePackMatch = /^\/api\/his\/v1\/outpatient\/cases\/([^/]+)\/disease-packs$/.exec(url.pathname)
+        if (diseasePackMatch?.[1] !== undefined) {
+          return Response.json({
+            evaluatedAt: '2026-08-24T09:00:00+08:00',
+            packs: [],
+            subjectId: decodeURIComponent(diseasePackMatch[1]),
+            subjectKind: 'outpatient',
+          })
+        }
+        if (url.pathname === '/api/voice/config') {
+          return Response.json({
+            sttProvider: 'web-speech',
+            ttsProvider: 'web-speech',
+            sttAvailable: false,
+            ttsAvailable: false,
+            browserFallbackAllowed: true,
+            ttsOptions: [],
+            serverTokenConfigured: false,
+            policyDisabled: false,
+            defaultVoice: null,
+            sampleRate: 16_000,
+            voices: [],
+          })
+        }
+      }
       throw error
     }
   })
@@ -1409,6 +1451,12 @@ export function stubDoctorDocumentWorkspace() {
     if (path === '/api/his/v1/encounters/encounter-doc/completion') return Response.json(completionPreview('encounter-doc'))
     throw new Error(`Unexpected request: ${path}`)
   }))
+}
+
+export async function waitForRoleWorkspace() {
+  // The shell mounts before the selected role's lazy workspace can render its content.
+  await screen.findByRole('navigation', { name: /^(应用顶层空间导航|Primary space navigation)$/ })
+  await act(async () => { await vi.dynamicImportSettled() })
 }
 
 export async function openRoleWorkspaceTab(user: ReturnType<typeof userEvent.setup>, name: string) {

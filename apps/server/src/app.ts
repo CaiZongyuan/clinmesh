@@ -124,7 +124,7 @@ export function createApp(options: CreateAppOptions = {}) {
     )
   }
 
-  mountPatientAssets(app, options.patientRoot)
+  mountPatientAssets(app, options.patientRoot, options.moduleHost?.worldMode === 'sandbox')
   if (options.webRoot !== undefined) {
     mountStaticWebAssets(app, options.webRoot, options.identity?.getLaunchFrameAncestors?.())
   }

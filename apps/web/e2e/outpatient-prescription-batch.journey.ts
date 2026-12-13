@@ -105,10 +105,12 @@ export async function runOutpatientPrescriptionBatchJourney({ page, browserApp, 
   await signBar.getByRole('button', { name: '签批 (1)', exact: true }).click()
   const summaryDialog = page.getByRole('alertdialog', { name: /^签批确认（/ })
   await expect(summaryDialog).toBeVisible()
-  await expect(summaryDialog).toContainText(`${medications[0]!.nameZh} · ${changedDose}`)
-  await expect(summaryDialog).toContainText(`${medications[1]!.nameZh} · ${medications[1]!.defaultDoseText}`)
+  const medicationFact = (medication: (typeof medications)[number], doseText: string) =>
+    `${medication.nameZh} · ${doseText} · 频次 ${medication.defaultFrequencyCode} · 途径 ${medication.defaultRouteCode} · 数量 ${medication.defaultQuantity} · 疗程 ${medication.defaultCourseDays} 天`
+  await expect(summaryDialog).toContainText(medicationFact(medications[0]!, changedDose))
+  await expect(summaryDialog).toContainText(medicationFact(medications[1]!, medications[1]!.defaultDoseText))
   const blockedRow = summaryDialog.getByRole('listitem').filter({
-    has: page.getByText(`${medications[1]!.nameZh} · ${medications[1]!.defaultDoseText}`, { exact: true }),
+    has: page.getByText(medicationFact(medications[1]!, medications[1]!.defaultDoseText), { exact: true }),
   }).last()
   await expect(blockedRow.getByRole('listitem')).toHaveCount(1)
   await expect(summaryDialog.getByText('拦截', { exact: true })).toBeVisible()
@@ -151,9 +153,9 @@ export async function runOutpatientPrescriptionBatchJourney({ page, browserApp, 
   const inlineConfirm = signBar.getByRole('button', { name: '确认签批', exact: true })
   await expect(inlineConfirm.or(summaryDialog)).toBeVisible()
   const confirmation = await summaryDialog.isVisible() ? summaryDialog : signBar
-  await expect(confirmation).toContainText(`${medications[0]!.nameZh} · ${revisedDose}`)
-  await expect(confirmation).not.toContainText(`${medications[0]!.nameZh} · ${changedDose}`)
-  await expect(confirmation).toContainText(`${medications[1]!.nameZh} · ${medications[1]!.defaultDoseText}`)
+  await expect(confirmation).toContainText(medicationFact(medications[0]!, revisedDose))
+  await expect(confirmation).not.toContainText(medicationFact(medications[0]!, changedDose))
+  await expect(confirmation).toContainText(medicationFact(medications[1]!, medications[1]!.defaultDoseText))
   const confirm = await summaryDialog.isVisible()
     ? summaryDialog.getByRole('button', { name: '确认签批', exact: true })
     : inlineConfirm

@@ -263,13 +263,13 @@ test('W4-13a 患者端中文 H5 /p/followup 移动微信与平板视口全链路
     await expect(mobilePage.getByText('本期随访回复已记录')).toBeVisible()
     expect(await mobilePage.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 
-    // 核验服务端落盘外发原始问答与常规分档（不得误升 same-day-manual）
+    // 核验服务端落盘外发原始问答与常规分档（不得误升 same-day-manual；因最后一项必答选“记不清”，保持 awaiting-patient 等待补答）
     const cadT7Read = workItemReadOutput.parse(await (await runtime.app.request(
       `/api/his/v1/longitudinal/work-items/${cadT7.workItemId}`, { headers: nurseHeaders },
     )).json()).workItem
     expect(cadT7Read.triageResult?.severity).toBe('routine')
     expect(cadT7Read.tier).toBe('routine')
-    expect(cadT7Read.status).toBe('in-progress')
+    expect(cadT7Read.status).toBe('awaiting-patient')
 
     const t7Outreach = workItemOutreachListOutput.parse(await (await runtime.app.request(
       `/api/his/v1/longitudinal/work-items/${cadT7.workItemId}/outreach-attempts`, { headers: nurseHeaders },

@@ -321,6 +321,7 @@ export function OpenArtifactSettingsPage({
 
                 <div className="flex flex-wrap items-center justify-end gap-2 border-t px-4 py-3">
                   <Button
+                    agentResponsibility
                     disabled={resetConfigMutation.isPending}
                     onClick={() => resetConfigMutation.mutate()}
                     size="sm"
@@ -331,6 +332,7 @@ export function OpenArtifactSettingsPage({
                     <span>{zh ? '恢复默认' : 'Reset defaults'}</span>
                   </Button>
                   <Button
+                    agentResponsibility
                     data-testid="oa-save-config"
                     disabled={!isDirty || saveConfigMutation.isPending || (draft.enabled && !pluginWriteAllowed)}
                     onClick={() => saveConfigMutation.mutate(draft)}
@@ -364,6 +366,7 @@ export function OpenArtifactSettingsPage({
                   <div className="flex flex-wrap items-center gap-2">
                     {stateMeta ? <Badge variant={stateMeta.variant}>{stateMeta.label}</Badge> : null}
                     <Button
+                      agentResponsibility
                       data-testid="oa-start-daemon"
                       disabled={serviceBusy || !status.runtimeAvailable || !pluginWriteAllowed}
                       onClick={() => startDaemonMutation.mutate()}
@@ -378,6 +381,7 @@ export function OpenArtifactSettingsPage({
                       <span>{zh ? '启动服务' : 'Start'}</span>
                     </Button>
                     <Button
+                      agentResponsibility
                       disabled={serviceBusy || status.daemonState !== 'connected' || !pluginWriteAllowed}
                       onClick={() => restartDaemonMutation.mutate()}
                       size="xs"
@@ -391,6 +395,7 @@ export function OpenArtifactSettingsPage({
                       <span>{zh ? '重启' : 'Restart'}</span>
                     </Button>
                     <Button
+                      agentResponsibility
                       disabled={serviceBusy || status.daemonState === 'disabled' || status.daemonState === 'stopped'}
                       onClick={() => stopDaemonMutation.mutate()}
                       size="xs"
