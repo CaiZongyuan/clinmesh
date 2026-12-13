@@ -1,4 +1,5 @@
-import { closureCommandSchema, closureItemTargetSchema, closureResultSchema, patientReleaseSchema,
+import { patientResults } from './infra/patient-results.ts'
+import { closureCommandSchema, closureItemTargetSchema, closureResultSchema,
   releaseSchema, reviewEvidenceSchema, reviewOperationSchema } from '@clinmesh/contracts/longitudinal-care'
 import { reviewDetail } from './infra/review-detail.ts'
 import { resultRoutes } from './http/results.ts'
@@ -584,8 +585,7 @@ export const longitudinalCareModule: ModuleDefinition = {
           tracking.appendEvents(actor, id, events)
           return { data: { releaseIds: unread }, effects: updateTask(actor, row, events) }
         })
-        return releases.map(({ releaseId, reports, pendingRequestIds, explanation, nextStep, contact }) =>
-          patientReleaseSchema.parse({ releaseId, reports, pendingRequestIds, explanation, nextStep, confirmed: contact === 'patient-confirmed' }))
+        return patientResults(fhir, actor, tracking.links(actor, id), releases)
       }, (actor, session, releaseId) => {
         const closureId = session.scopeId.slice('closure/'.length)
         const row = tracking.subject(actor, closureId)

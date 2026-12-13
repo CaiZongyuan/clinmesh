@@ -2337,11 +2337,32 @@ function verifyModuleWorldsConsistency(
 }
 
 
+function checkPatientSources(root: string, errors: string[]) {
+  const dir = resolve(root, 'apps/patient-h5/src')
+  if (!existsSync(dir)) return
+  const files = globSync('**/*.{ts,tsx,js,jsx,mjs,mts}', { cwd: dir }).map(file => resolve(dir, file))
+  const contract = resolve(root, 'packages/contracts/src/patient-channel.ts')
+  if (existsSync(contract)) files.push(contract)
+  const permitted = new Set(['preact', 'preact/hooks', '@preact/signals', 'zod/mini', '@clinmesh/contracts/patient-channel'])
+  for (const file of files) {
+    const source = extractSourceSignals(file, readFileSync(file, 'utf8'))
+    const local = file.replaceAll(sep, '/')
+    if (source.nonLiteralDynamicImportLines.length) errors.push(local + ': dynamic import must be literal')
+    for (const { specifier } of source.imports) {
+      if (file === contract && specifier === 'zod/mini') continue
+      if (file !== contract && (permitted.has(specifier) ||
+        (specifier.startsWith('.') && resolve(file, '..', specifier).startsWith(dir + sep)))) continue
+      errors.push(local + ': forbidden patient dependency ' + specifier)
+    }
+  }
+}
+
 export function verifyPackageBoundaries(
   rootDir: string,
   options: VerifyPackageBoundariesOptions = {},
 ): BoundaryVerificationResult {
   const errors: string[] = []
+  checkPatientSources(rootDir, errors)
   const isDefaultRepoRoot = resolve(rootDir) === DEFAULT_REPO_ROOT
   const crossModuleForeignKeyAllowlist = options.crossModuleForeignKeyAllowlist
     ?? (isDefaultRepoRoot ? LEGACY_CROSS_MODULE_FOREIGN_KEY_ALLOWLIST : [])

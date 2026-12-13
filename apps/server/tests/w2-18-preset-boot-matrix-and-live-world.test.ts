@@ -747,11 +747,12 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
         birthDate: '1971-04-12',
       })
 
-      const issue = (scopeKind: string) => runtime.app.request('/api/his/v1/identity/patient-channel/entries', {
+      const issue = (scopeKind: string, scopeId = 'p01') => runtime.app.request('/api/his/v1/identity/patient-channel/entries', {
         method: 'POST', headers: commandHeaders(doctor.doctorCookie),
-        body: JSON.stringify({ input: { scopeKind, scopeId: 'p01' } }),
+        body: JSON.stringify({ input: { scopeKind, scopeId } }),
       })
       const unavailable = await issue('result')
+      expect((await issue('result', 'closure/' + randomUUID())).status).toBe(403)
       expect(unavailable.status).toBe(403)
       expect(apiErrorSchema.parse(await unavailable.json()).error.code).toBe('PATIENT_CHANNEL_SCOPE_DENIED')
       const channel = runtime.moduleHost.ports.resolve(PATIENT_CHANNEL_PORT)
@@ -1005,6 +1006,8 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
   }, 45_000)
 
   it.each(['p-02','p-03'] as const)('W4-6b %s 订阅医院申请，责任医生按组织追踪无原就诊闭环', async preset => {
+    const root = process.env.CLINMESH_TEST_PATIENT_ROOT
+    const browser = root ? await (await import('./patient-browser.ts')).patientBrowser() : undefined
     const dir = await makeTempDir('clinmesh-inbound-')
     const databasePath = join(dir, 'live.sqlite')
     const adminEmail = 'admin@clinic.example'
@@ -1020,7 +1023,7 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
         enabledModules: getPresetDefaultEnabledModuleIds({ preset }), externalPorts: suite.bindings },
       authBaseUrl: ORIGIN, authSecret: AUTH_SECRET, cursorSecret: CURSOR_SECRET, databasePath,
       dataGovernance: { runtimeDataDir: dir, syncOnBoot: false }, migrationMode: 'verify',
-      passwordHasher: FAST_TEST_PASSWORD_HASHER, skipStartupExamVerification: true, trustedOrigins: [ORIGIN],
+      passwordHasher: FAST_TEST_PASSWORD_HASHER, skipStartupExamVerification: true, trustedOrigins: browser ? [ORIGIN, browser.origin] : [ORIGIN], ...(root && { patientRoot: root }),
     })
     try {
       const admin = await signIn(runtime.app, adminEmail, LIVE_ADMIN_PASSWORD)
@@ -1272,20 +1275,34 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
       const applied = await stage('apply', await target())
       expect(applied.status, await applied.clone().text()).toBe(200)
       const releaseId = (await partialState()).releases![0]!.releaseId
-      const issue = await runtime.app.request('/api/his/v1/identity/patient-channel/entries', {
+      const issueResult = () => runtime.app.request('/api/his/v1/identity/patient-channel/entries', {
         method: 'POST', headers: commandHeaders(doctor.doctorCookie),
         body: JSON.stringify({ input: { scopeKind: 'result', scopeId: `closure/${open.closureId}` } }),
       })
-      expect(issue.status, await issue.clone().text()).toBe(200)
+      if (browser) {
+        await browser.check(runtime.app.fetch, async () => {
+          const issued = await issueResult()
+          expect(issued.status).toBe(200)
+          const path = issueEntryResponseSchema.safeParse(await issued.json())
+          if (!path.success || !path.data.entryPath) throw new Error('未取得患者入口')
+          return path.data.entryPath
+        }, () => report('partial-review', 'corrected', 2, 'partial-lab'))
+        return
+      }
+      const issue = await issueResult()
+      expect(issue.status).toBe(200)
       const { entryToken } = issueEntryResponseSchema.parse(await issue.json())
       const exchange = await runtime.app.request('/api/patient-channel/exchange', { method: 'POST', headers: { origin: ORIGIN, 'content-type': 'application/json' },
         body: JSON.stringify({ entryToken, birthDate: '2000-01-01' }) })
       expect(exchange.status).toBe(200)
       const cookie = exchange.headers.get('set-cookie')!.split(';')[0]!
       const resultPath = '/api/patient-channel/results'
-      const patientView = async () => (await runtime.app.request(resultPath, { headers: { cookie } })).json()
-      expect(await patientView()).toEqual({ releases: [{ releaseId, explanation: '首批合成说明', nextStep: '等待余项',
-        reports: release.reports, pendingRequestIds: open.pendingRequestIds, confirmed: false }] })
+      const pageId = exchange.headers.get('x-patient-page')!
+      const view = (id: string) => runtime.app.request(resultPath, { headers: { cookie, 'x-patient-page': id } })
+      expect((await view(randomUUID())).status).toBe(403)
+      const patientView = async () => (await view(pageId)).json()
+      expect(await patientView()).toEqual({ progress: [{ title: '血常规', state: 'pending' }], releases: [{ releaseId, explanation: '首批合成说明', nextStep: '等待余项',
+        reports: [{ ...release.reports[0], title: '血常规' }], doctor: '合成医生', pending: ['血常规'], confirmed: false }] })
       const readTask = runtime.fhir.read(scope, 'Task', open.taskId)
       expect((await partialState()).releases).toMatchObject([{ releaseId, readAt: expect.any(String), contact: 'pending' }])
       expect(await patientView()).toMatchObject({ releases: [{ releaseId, confirmed: false }] })
@@ -1296,8 +1313,8 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
       expect(await partialState()).toMatchObject({ status: 'partial-reported', releases: [{ contact: 'patient-confirmed' }] })
       expect((await prepare([{ kind: 'finish', resolution: 'patient-informed-confirmed' }])).status).toBe(422)
       await report('partial-review', 'final', 1, 'later-lab')
-      expect(await patientView()).toEqual({ releases: [{ releaseId, explanation: '首批合成说明', nextStep: '等待余项',
-        reports: release.reports, pendingRequestIds: open.pendingRequestIds, confirmed: true }] })
+      expect(await patientView()).toEqual({ progress: [{ title: '血常规', state: 'received' }], releases: [{ releaseId, explanation: '首批合成说明', nextStep: '等待余项',
+        reports: [{ ...release.reports[0], title: '血常规' }], doctor: '合成医生', pending: ['血常规'], confirmed: true }] })
       expect((await list()).find(c => c.closureId === open.closureId)).toMatchObject({
         status: 'pending-review', pendingRequestIds: [], reviewTasks: [{ reportStatus: 'final' }],
       })
@@ -1315,7 +1332,7 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
       const stale = await target()
       await report('partial-review', 'corrected', 2, 'partial-lab')
       expect((await stage('apply', stale)).status).toBe(409)
-      expect(await patientView()).toEqual({ releases: [] })
+      expect(await patientView()).toEqual({ progress: [{ title: '血常规', state: 'received' }], releases: [] })
       expect((await confirm()).status).toBe(409)
       expect(await partialState()).toMatchObject({ status: 'reopened-by-amendment', contact: 'not-required',
         recalls: [{ releaseId, reportId: early.reportId, reportVersion: 1, replacementVersion: 2 }] })
@@ -1354,7 +1371,7 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
       await report('partial-review', 'entered-in-error', 2, 'later-lab')
       expect((await partialState()).recalls).toContainEqual(expect.objectContaining({ releaseId: readOnlyId }))
       await report('partial-review', 'entered-in-error', 4, 'partial-lab')
-      expect(await patientView()).toEqual({ releases: [] })
+      expect(await patientView()).toEqual({ progress: [{ title: '血常规', state: 'pending' }], releases: [] })
       expect(await partialState()).toMatchObject({ status: 'reopened-by-amendment', pendingRequestIds: open.pendingRequestIds, reviewTasks: [] })
       send('partial-review', 'revoked')
       await poll()
@@ -1422,10 +1439,20 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
       const renewedSession = await runtime.app.request('/api/patient-channel/exchange', { method: 'POST',
         headers: { origin: ORIGIN, 'content-type': 'application/json' }, body: JSON.stringify({ entryToken: renewed.entryToken, birthDate: '2000-01-01' }) })
       expect(renewedSession.status).toBe(200)
-      const closedResults = await runtime.app.request(resultPath, { headers: { cookie: renewedSession.headers.get('set-cookie')!.split(';')[0]! } })
+      const closedResults = await runtime.app.request(resultPath, { headers: { 'x-patient-page': renewedSession.headers.get('x-patient-page')!, cookie: renewedSession.headers.get('set-cookie')!.split(';')[0]! } })
       expect(await closedResults.json()).toMatchObject({ releases: [{ explanation: '首批合成说明' }] })
       expect((await partialState()).changeset).toBeUndefined()
       selectedClosureId = result.data.closureId
+      const orphanEntry = issueEntryResponseSchema.parse(await (await issueClosed()).json())
+      const orphanSession = await runtime.app.request('/api/patient-channel/exchange', { method: 'POST',
+        headers: { origin: ORIGIN, 'content-type': 'application/json' },
+        body: JSON.stringify({ entryToken: orphanEntry.entryToken, birthDate: '2000-01-01' }) })
+      expect(orphanSession.status).toBe(200)
+      const orphanView = async () => (await runtime.app.request(resultPath, { headers: {
+        'x-patient-page': orphanSession.headers.get('x-patient-page')!, cookie: orphanSession.headers.get('set-cookie')!.split(';')[0]!,
+      } })).json()
+      const orphanProgress = [{ title: '检查报告', state: 'received' }]
+      expect(await orphanView()).toEqual({ progress: orphanProgress, releases: [] })
       const orphanVersion = { reportId: orphan.diagnosticReportId, reportVersion: 2 }
       const linkedFollowup = await runtime.app.request('/api/his/v1/longitudinal/closures/abnormal-followup', {
         method: 'POST', headers: commandHeaders(doctor.doctorCookie),
@@ -1434,6 +1461,7 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
       expect(linkedFollowup.status).toBe(200)
       const followupId = z.object({ data: z.object({ closureId: z.string() }) }).parse(await linkedFollowup.json()).data.closureId
       await signCurrent(false)
+      expect(await orphanView()).toMatchObject({ progress: orphanProgress, releases: [{ reports: [orphanVersion] }] })
       const closedOrphan = await partialState()
       expect(closedOrphan).toMatchObject({ status: 'closed', releases: [{ reports: [{ reportVersion: 2 }] }] })
       selectedClosureId = followupId
@@ -1441,6 +1469,7 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
       expect((await stage('apply', await target())).status).toBe(200)
       expect(await partialState()).toMatchObject({ status: 'closed', releases: [{ reports: [orphanVersion] }] })
       await report(undefined, 'corrected', 3, 'missing')
+      expect(await orphanView()).toEqual({ progress: orphanProgress, releases: [] })
       expect(await partialState()).toMatchObject({ status: 'reopened-by-amendment', releases: [], reviewTasks: [],
         reports: [{ ...orphanVersion, superseded: true }, { reportVersion: 3, pendingReview: true }] })
       expect(runtime.fhir.read(scope, 'Task', followupId)).toMatchObject({ status: 'in-progress' })
