@@ -39,6 +39,7 @@ export async function createPresetSmokeRuntime(preset: AssemblyPresetId, options
   readonly disableClinicalProposal?: boolean
   readonly externalPorts?: readonly ExternalAdapterBinding[]
   readonly performanceObserver?: SqlitePerformanceObserver
+  readonly now?: () => Date
 } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'clinmesh-w3-13-'))
   const databasePath = join(directory, 'his.sqlite')
@@ -69,6 +70,7 @@ export async function createPresetSmokeRuntime(preset: AssemblyPresetId, options
       passwordHasher: FAST_TEST_PASSWORD_HASHER,
       skipStartupExamVerification: true,
       trustedOrigins: [PRESET_SMOKE_ORIGIN],
+      ...(options.now === undefined ? {} : { now: options.now }),
       ...(options.performanceObserver === undefined ? {} : { performanceObserver: options.performanceObserver }),
       assembly: {
         preset,

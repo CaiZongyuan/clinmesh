@@ -105,6 +105,7 @@ roles:
       - PERM-DOCTOR-CLOSURE
       - PERM-DOCTOR-EXTERNAL-DOCUMENT
       - PERM-CARE-PLAN-READ
+      - PERM-WORK-ITEM-READ
       - PERM-DOCTOR-PRESCRIPTION
       - PERM-DOCTOR-CARE-TEAM-LIST
       - PERM-DOCTOR-CARE-TEAM-TRANSFER
@@ -326,6 +327,15 @@ permissions:
     targetAggregate: AGG-CARE-PLAN
     allowedBehaviors: [BEH-QRY-CARE-PLAN-LIST, BEH-QRY-CARE-PLAN-READ]
     abacCondition: workspace_epoch_match && care_plan_subject_read
+  - id: PERM-WORK-ITEM-READ
+    name: 按照护团队责任读取随访工作项
+    code: longitudinal.work-item.read
+    targetType: BEHAVIOR
+    targetRef: BEH-QRY-WORK-ITEM-READ
+    dataScope: SELF
+    targetAggregate: AGG-CARE-WORK-ITEM
+    allowedBehaviors: [BEH-QRY-WORK-ITEM-LIST, BEH-QRY-WORK-ITEM-READ]
+    abacCondition: workspace_epoch_match && care_work_item_subject_read
   - id: PERM-DOCTOR-CLOSURE
     name: 责任医生本人编辑预演与签批闭环动作组
     code: longitudinal.action.apply
