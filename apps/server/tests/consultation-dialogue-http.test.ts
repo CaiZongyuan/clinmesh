@@ -1,3 +1,7 @@
+import { listCareTeamAssignmentsResponseSchema } from '@clinmesh/contracts/care-team'
+import { createStaffAccountResponseSchema } from '@clinmesh/contracts/staff-accounts'
+import { issueEntryResponseSchema } from '@clinmesh/contracts/patient-channel-issue'
+import { roleplaySnapshotSchema } from '@clinmesh/contracts/patient-channel'
 import { persona, StubSyntheaProvider, signIn, startConsultationCase, useSyntheticLaboratoryCatalog } from './fixtures/consultation.ts'
 import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import { LLM_RUNTIME_HEADERS } from '@clinmesh/contracts/agent-sessions'
@@ -601,6 +605,17 @@ describe('Consultation free dialogue HTTP contract', () => {
     expect(retryConsultationReplyResponseSchema.parse(await answered.json()).data.patientTurn.messageText).toBe('站起来时最晕。')
     const recoveredAsk = await runtime.app.request(askPath, askRequest)
     expect(recoveredAsk.status).toBe(200)
+    const admin = await signIn(runtime, 'admin@demo.clinmesh.local')
+    const switched = await runtime.app.request('/api/his/v1/admin/consultation-mode', {
+      method: 'POST', headers: { ...headers, cookie: admin, 'idempotency-key': randomUUID() },
+      body: JSON.stringify({ input: { mode: 'human-roleplay', expectedConsultationVersion: 4, caseId: started.outpatientCaseId } }),
+    })
+    expect(switched.status).toBe(200)
+    const replay = await runtime.app.request(retryPath, { ...retryRequest,
+      headers: { ...headers, 'idempotency-key': 'new-explicit-retry' },
+    })
+    expect(replay.status).toBe(200)
+    expect(retryConsultationReplyResponseSchema.parse(await replay.json()).data.patientTurn.messageText).toBe('站起来时最晕。')
     expect(provider.requests.filter(request => request.schemaName === 'patient_dialogue_reply')).toHaveLength(3)
   })
 
@@ -1229,4 +1244,391 @@ describe('Consultation free dialogue HTTP contract', () => {
     expect(ask.status).toBe(409)
     expect(await ask.json()).toMatchObject({ error: { code: 'CONSULTATION_PERSONA_OUTDATED' } })
   })
+})
+
+it('真人对讲只绑定一次性事项，医生等待期间不调用模型，回答幂等且可断线重读', async () => {
+  const provider = new ScriptedDialogueProvider([persona, { reply: '今天更重。' }])
+  const runtime = await createRuntimeWithProvider(provider)
+  const visit = await startConsultationCase(runtime)
+  const admin = await signIn(runtime, 'admin@demo.clinmesh.local')
+  const doctor = await signIn(runtime, 'doctor@demo.clinmesh.local')
+  const post = (path: string, cookie: string, body: unknown, page = '', key = randomUUID()) =>
+    runtime.app.request(path, { method: 'POST', body: JSON.stringify(body),
+      headers: { cookie, origin, 'x-patient-page': page, 'content-type': 'application/json', 'idempotency-key': key } })
+  const caseId = visit.outpatientCaseId
+  const switchPath = '/api/his/v1/admin/consultation-mode'
+  const input = { caseId, mode: 'human-roleplay', expectedConsultationVersion: 2 }
+  expect((await post(switchPath, doctor, { input })).status).toBe(403)
+  expect((await post(switchPath, admin, { input })).status).toBe(200)
+  const issue = (cookie: string) => post('/api/his/v1/identity/patient-channel/entries', cookie,
+    { input: { scopeKind: 'roleplay', scopeId: caseId } })
+  expect((await issue(doctor)).status).toBe(403)
+  const { entryToken, entryPath } = issueEntryResponseSchema.parse(await (await issue(admin)).json())
+  expect(entryPath).toBe('/p/roleplay#' + entryToken)
+  const exchange = () => post('/api/patient-channel/exchange', '', { entryToken })
+  const exchanged = await exchange()
+  expect(exchanged.status).toBe(200)
+  expect((await exchange()).ok).toBe(false)
+  const cookie = exchanged.headers.get('set-cookie')!.split(';')[0]!
+  const page = exchanged.headers.get('x-patient-page')!
+  const path = '/api/patient-channel/roleplay'
+  const read = () => runtime.app.request(path, { headers: { cookie, 'x-patient-page': page } })
+  expect.soft((await runtime.app.request('/api/patient-channel/consent', { headers: { cookie } })).status).toBe(403)
+  expect.soft((await post('/api/patient-channel/consent/opt-out', cookie, {})).status).toBe(403)
+  const askPath = '/api/his/v1/encounters/' + visit.encounterId + '/actions/'
+  let expectedVersions = { ['Encounter/' + visit.encounterId]: visit.encounterVersion, ['Task/' + visit.doctorTaskId]: '1' }
+  const ask = (version: number, key = randomUUID()) => post(askPath + 'ask-consultation-question', doctor, {
+    input: { expectedConsultationVersion: version, message: '头晕多久了？' },
+    expectedVersions,
+  }, '', key)
+  const key = randomUUID()
+  const calls = provider.requests.length
+  expect(await (await ask(3, key)).json()).toMatchObject({ data: { pending: true, consultationVersion: 4 } })
+  const snapshot = roleplaySnapshotSchema.parse(await (await read()).json())
+  expect(snapshot.question?.message).toBe('头晕多久了？')
+  expect((await post(askPath + 'retry-consultation-reply', doctor,
+    { input: { expectedConsultationVersion: 4 }, expectedVersions: {} })).ok).toBe(false)
+  const answer = { doctorTurnId: snapshot.question!.id, expectedConsultationVersion: 4, message: '已经三天了。' }
+  expect((await post(path, cookie, answer, 'different')).ok).toBe(false)
+  expect((await post(path, cookie, { ...answer, expectedConsultationVersion: 3 }, page)).ok).toBe(false)
+  for (const response of await Promise.all([post(path, cookie, answer, page), post(path, cookie, answer, page)])) {
+    expect(response.status).toBe(200)
+  }
+  expect.soft(runtime.database.driver.prepare('SELECT writes FROM patient_channel_session WHERE session_id=?').get(page)).toEqual({ writes: 1 })
+  runtime.database.driver.prepare('UPDATE patient_channel_session SET writes=300 WHERE session_id=?').run(page)
+  expect.soft((await post(path, cookie, answer, page)).status).toBe(200)
+  expect(await (await read()).json()).toEqual({ version: 5, question: null })
+  expect(await (await ask(3, key)).json()).toMatchObject({ data: { pending: true, consultationVersion: 4 } })
+  expect(provider.requests).toHaveLength(calls)
+  const detail = async () => doctorCaseDetailSchema.parse(await (await runtime.app.request(
+    '/api/his/v1/doctor/cases/' + caseId, { headers: { cookie: doctor } })).json())
+  expect((await detail()).consultation?.turns.at(-1)).toMatchObject({ source: 'patient-channel', messageText: answer.message })
+  const current = await detail()
+  expectedVersions = { ['Encounter/' + visit.encounterId]: current.encounter.versionId, ['Task/' + current.taskId]: current.taskVersion }
+  expect((await ask(5)).status).toBe(200)
+  const next = roleplaySnapshotSchema.parse(await (await read()).json())
+  expect((await post(path, cookie, { ...answer, expectedConsultationVersion: 6, doctorTurnId: next.question!.id }, page)).status).toBe(429)
+  const assignmentList = await runtime.app.request('/api/his/v1/care-team/assignments?subjectKind=outpatient&subjectId=' + caseId, { headers: { cookie: doctor } })
+  const attending = listCareTeamAssignmentsResponseSchema.parse(await assignmentList.json()).assignments.find(row => row.teamRole === 'outpatient-attending')!
+  const email = 'handoff@demo.clinmesh.local'
+  const create = await post('/api/his/v1/identity/staff-accounts', admin, { input: {
+    displayName: '合成接班医生', email,
+    roleAssignments: [{ roleCode: 'outpatient-doctor', departmentId: 'organization-clinmesh' }],
+  } })
+  expect(create.status).toBe(200)
+  const staff = createStaffAccountResponseSchema.parse(await create.json()).data
+  const password = 'Synthetic-Second-Doctor-2026!'
+  expect((await post('/api/auth/staff-activation/complete', '', { activationCode: staff.activationCode, password })).status).toBe(200)
+  const second = await signIn(runtime, email, password)
+  const transfer = await post('/api/his/v1/care-team/actions/transfer', doctor, { input: {
+    subjectKind: 'outpatient', subjectId: caseId, expectedAssignmentId: attending.assignmentId,
+    targetPractitionerRoleId: staff.roles[0]!.practitionerRoleId, reason: '门诊接班问诊',
+  } })
+  expect(transfer.status).toBe(200)
+  const resume = () => post(switchPath, admin, { input: { ...input, mode: 'simulated-agent', expectedConsultationVersion: 6 } })
+  expect((await resume()).status).toBe(200)
+  expect((await read()).ok).toBe(false)
+  expect((await post(path, cookie, answer, page)).ok).toBe(false)
+  await vi.waitFor(async () => {
+    const response = await runtime.app.request('/api/his/v1/doctor/cases/' + caseId, { headers: { cookie: second } })
+    const last = doctorCaseDetailSchema.parse(await response.json()).consultation?.turns.at(-1)
+    expect(last?.messageText).toBe('今天更重。')
+    expect(last?.actorId).toBe(staff.actorId)
+  })
+  expect(provider.requests).toHaveLength(calls + 1)
+})
+
+it.each(['human', 'simulation'])('迟到模型不能抢答，切换后只接纳当前来源 %s', async winner => {
+  let entered!: () => void
+  let finish!: () => void
+  const started = new Promise<void>(resolve => { entered = resolve })
+  const release = new Promise<void>(resolve => { finish = resolve })
+  let calls = 0
+  const runtime = await createRuntimeWithProvider({ completeJson: async request => {
+    if (request.schemaName === 'patient_persona') return { content: JSON.stringify(persona), model: request.model }
+    const count = ++calls
+    if (count === 1) {
+      entered()
+      await release
+    }
+    return { content: JSON.stringify({ reply: count === 1 ? '旧回答。' : '重新回答。' }), model: request.model }
+  } })
+  const visit = await startConsultationCase(runtime)
+  const caseId = visit.outpatientCaseId
+  const admin = await signIn(runtime, 'admin@demo.clinmesh.local')
+  const doctor = await signIn(runtime, 'doctor@demo.clinmesh.local')
+  const post = (path: string, cookie: string, body: unknown, page = '', key = randomUUID()) =>
+    runtime.app.request(path, { method: 'POST', body: JSON.stringify(body),
+      headers: { cookie, origin, 'x-patient-page': page, 'content-type': 'application/json', 'idempotency-key': key } })
+  const askId = randomUUID()
+  const askOriginal = () => post('/api/his/v1/encounters/' + visit.encounterId + '/actions/ask-consultation-question', doctor, {
+    input: { expectedConsultationVersion: 2, message: '头晕多久了？' },
+    expectedVersions: { ['Encounter/' + visit.encounterId]: visit.encounterVersion, ['Task/' + visit.doctorTaskId]: '1' },
+  }, '', askId)
+  const question = askOriginal()
+  await started
+  const switchMode = (mode: string, expectedConsultationVersion: number, key = randomUUID()) =>
+    post('/api/his/v1/admin/consultation-mode', admin, { input: { caseId, mode, expectedConsultationVersion } }, '', key)
+  expect((await switchMode('human-roleplay', 3)).status).toBe(200)
+  expect.soft((await askOriginal()).ok).toBe(false)
+  const issue = await post('/api/his/v1/identity/patient-channel/entries', admin, { input: { scopeKind: 'roleplay', scopeId: caseId } })
+  const { entryToken } = issueEntryResponseSchema.parse(await issue.json())
+  const session = await post('/api/patient-channel/exchange', '', { entryToken })
+  const cookie = session.headers.get('set-cookie')!.split(';')[0]!
+  const page = session.headers.get('x-patient-page')!
+  const path = '/api/patient-channel/roleplay'
+  const read = () => runtime.app.request(path, { headers: { cookie, 'x-patient-page': page } })
+  const { question: pending } = roleplaySnapshotSchema.parse(await (await read()).json())
+  const reply = () => post(path, cookie, { expectedConsultationVersion: 4, doctorTurnId: pending!.id, message: '真人回答。' }, page)
+  const key = randomUUID()
+  if (winner === 'human') expect((await reply()).status).toBe(200)
+  const version = winner === 'human' ? 5 : 4
+  for (let i = 0; i < 2; i++) expect((await switchMode('simulated-agent', version, key)).status).toBe(200)
+  expect((await reply()).status).toBe(401)
+  finish()
+  await question
+  await vi.waitFor(async () => {
+    const detail = doctorCaseDetailSchema.parse(await (await runtime.app.request(
+      '/api/his/v1/doctor/cases/' + caseId, { headers: { cookie: doctor } })).json())
+    expect(detail.consultation?.turns.map(turn => turn.messageText)).toEqual([
+      persona.openingStatement, '头晕多久了？', winner === 'human' ? '真人回答。' : '重新回答。',
+    ])
+  })
+  expect(calls).toBe(winner === 'human' ? 1 : 2)
+  if (winner === 'human') {
+    const replayInterrupted = await askOriginal()
+    expect(replayInterrupted.status).toBe(503)
+    expect(await replayInterrupted.json()).toMatchObject({ error: { code: 'CONSULTATION_REPLY_UNAVAILABLE' } })
+  }
+  expect((await switchMode('human-roleplay', 6)).status).toBe(200)
+  expect((await read()).status).toBe(401)
+})
+
+it('真人问题跨无模型重启保留，跨 Epoch 拒绝患者端读取和回答', async () => {
+  const initial = await createRuntime()
+  const visit = await startConsultationCase(initial)
+  const caseId = visit.outpatientCaseId
+  const databasePath = initial.database.databasePath
+  await initial.close()
+  runtimes.splice(runtimes.indexOf(initial), 1)
+  const open = async () => {
+    const app = await createClinMeshRuntime({
+      databasePath, migrationMode: 'verify', authBaseUrl: origin, trustedOrigins: [origin],
+      authSecret: 'test-auth-secret-with-at-least-32-characters',
+      cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
+      demoPassword: 'Synthetic-Demo-Password-2026!',
+      syntheaProvider: new StubSyntheaProvider(),
+    })
+    runtimes.push(app)
+    return app
+  }
+  let runtime = await open()
+  const post = (path: string, cookie: string, body: unknown, page = '') =>
+    runtime.app.request(path, { method: 'POST', body: JSON.stringify(body),
+      headers: { cookie, origin, 'x-patient-page': page, 'content-type': 'application/json', 'idempotency-key': randomUUID() } })
+  const admin = await signIn(runtime, 'admin@demo.clinmesh.local')
+  const doctor = await signIn(runtime, 'doctor@demo.clinmesh.local')
+  expect((await post('/api/his/v1/admin/consultation-mode', admin,
+    { input: { caseId, mode: 'human-roleplay', expectedConsultationVersion: 2 } })).status).toBe(200)
+  const issue = await post('/api/his/v1/identity/patient-channel/entries', admin, { input: { scopeKind: 'roleplay', scopeId: caseId } })
+  const { entryToken } = issueEntryResponseSchema.parse(await issue.json())
+  const session = await post('/api/patient-channel/exchange', '', { entryToken })
+  const cookie = session.headers.get('set-cookie')!.split(';')[0]!
+  const page = session.headers.get('x-patient-page')!
+  const path = '/api/patient-channel/roleplay'
+  const read = () => runtime.app.request(path, { headers: { cookie, 'x-patient-page': page } })
+  expect((await post('/api/his/v1/encounters/' + visit.encounterId + '/actions/ask-consultation-question', doctor, {
+    input: { expectedConsultationVersion: 3, message: '头晕多久了？' },
+    expectedVersions: { ['Encounter/' + visit.encounterId]: visit.encounterVersion, ['Task/' + visit.doctorTaskId]: '1' },
+  })).status).toBe(200)
+  await runtime.close()
+  runtimes.splice(runtimes.indexOf(runtime), 1)
+  runtime = await open()
+  const snapshot = roleplaySnapshotSchema.parse(await (await read()).json())
+  expect(snapshot.question?.message).toBe('头晕多久了？')
+  expect(runtime.database.driver.prepare('SELECT attempt_id FROM consultation_reply_attempt').all()).toEqual([])
+  runtime.database.driver.exec('UPDATE workspace SET active_epoch=NULL')
+  expect((await read()).status).toBe(401)
+  expect((await post(path, cookie,
+    { expectedConsultationVersion: 4, doctorTurnId: snapshot.question!.id, message: '已经两天。' }, page)).status).toBe(401)
+})
+
+it('仿真提问或补答失败及未知后经真人答复再切回仿真，同键重放仍按原尝试终态返回且保留真实成功回执', async () => {
+  const provider = new ScriptedDialogueProvider([
+    persona,
+    { reply: '第一次仿真成功回答。' },
+    new ChatCompletionsError('AI_AUTH_FAILED', 'synthetic ask auth error'),
+    new ChatCompletionsError('AI_RESPONSE_INVALID', 'synthetic retry invalid output'),
+    new ChatCompletionsError('AI_TIMEOUT', 'synthetic retry timeout'),
+    { reply: '后续新问题的仿真回答。' },
+    new ChatCompletionsError('AI_TIMEOUT', 'synthetic ask timeout'),
+  ])
+  const runtime = await createRuntimeWithProvider(provider)
+  const visit = await startConsultationCase(runtime)
+  const caseId = visit.outpatientCaseId
+  const admin = await signIn(runtime, 'admin@demo.clinmesh.local')
+  const doctor = await signIn(runtime, 'doctor@demo.clinmesh.local')
+  const post = (path: string, cookie: string, body: unknown, page = '', key: string = randomUUID()) =>
+    runtime.app.request(path, {
+      method: 'POST',
+      body: JSON.stringify(body),
+      headers: { cookie, origin, 'x-patient-page': page, 'content-type': 'application/json', 'idempotency-key': key },
+    })
+  const detail = async () => doctorCaseDetailSchema.parse(await (await runtime.app.request(
+    `/api/his/v1/doctor/cases/${caseId}`, { headers: { cookie: doctor } },
+  )).json())
+  const switchMode = (mode: 'human-roleplay' | 'simulated-agent', expectedConsultationVersion: number) =>
+    post('/api/his/v1/admin/consultation-mode', admin, { input: { caseId, mode, expectedConsultationVersion } })
+  const answerAsHuman = async (expectedConsultationVersion: number, message: string) => {
+    const issued = await post('/api/his/v1/identity/patient-channel/entries', admin, {
+      input: { scopeKind: 'roleplay', scopeId: caseId },
+    })
+    expect(issued.status).toBe(200)
+    const { entryToken } = issueEntryResponseSchema.parse(await issued.json())
+    const exchanged = await post('/api/patient-channel/exchange', '', { entryToken })
+    expect(exchanged.status).toBe(200)
+    const cookie = exchanged.headers.get('set-cookie')!.split(';')[0]!
+    const page = exchanged.headers.get('x-patient-page')!
+    const snapshot = roleplaySnapshotSchema.parse(await (await runtime.app.request('/api/patient-channel/roleplay', {
+      headers: { cookie, 'x-patient-page': page },
+    })).json())
+    expect(snapshot.question).not.toBeNull()
+    const answered = await post('/api/patient-channel/roleplay', cookie, {
+      doctorTurnId: snapshot.question!.id,
+      expectedConsultationVersion,
+      message,
+    }, page)
+    expect(answered.status).toBe(200)
+  }
+
+  const askPath = `/api/his/v1/encounters/${visit.encounterId}/actions/ask-consultation-question`
+  const retryPath = `/api/his/v1/encounters/${visit.encounterId}/actions/retry-consultation-reply`
+
+  // 1. 一次真实成功的仿真提问（后续切往返后同键重放仍应返回原成功回执）
+  const okAskKey = 'roundtrip-ok-ask'
+  const okAskBody = {
+    expectedVersions: { [`Encounter/${visit.encounterId}`]: visit.encounterVersion, [`Task/${visit.doctorTaskId}`]: '1' },
+    input: { expectedConsultationVersion: 2, message: '之前有没有晕倒过？' },
+  }
+  const okAskResponse = await post(askPath, doctor, okAskBody, '', okAskKey)
+  expect(okAskResponse.status).toBe(200)
+  const okAskReceipt = sendConsultationMessageResponseSchema.parse(await okAskResponse.json())
+  expect(okAskReceipt.data.patientTurn.messageText).toBe('第一次仿真成功回答。')
+
+  // 2. 仿真提问失败 + 补答失败 + 补答超时未知
+  const afterFirst = await detail()
+  const v2ExpectedVersions = {
+    [`Encounter/${visit.encounterId}`]: afterFirst.encounter.versionId,
+    [`Task/${afterFirst.taskId}`]: afterFirst.taskVersion,
+  }
+  const failedAskKey = 'roundtrip-failed-ask'
+  const failedAskBody = {
+    expectedVersions: v2ExpectedVersions,
+    input: { expectedConsultationVersion: 4, message: '最近血压测过吗？' },
+  }
+  const failedAsk = await post(askPath, doctor, failedAskBody, '', failedAskKey)
+  expect(failedAsk.status).toBe(503)
+  expect(await failedAsk.json()).toMatchObject({ error: { code: 'AI_AUTH_FAILED' } })
+
+  const failedRetryKey = 'roundtrip-failed-retry'
+  const failedRetryBody = { expectedVersions: {}, input: { expectedConsultationVersion: 5 } }
+  const failedRetry = await post(retryPath, doctor, failedRetryBody, '', failedRetryKey)
+  expect(failedRetry.status).toBe(503)
+  expect(await failedRetry.json()).toMatchObject({ error: { code: 'AI_RESPONSE_INVALID' } })
+
+  const unknownRetryKey = 'roundtrip-unknown-retry'
+  const unknownRetryBody = { expectedVersions: {}, input: { expectedConsultationVersion: 5 } }
+  const unknownRetry = await post(retryPath, doctor, unknownRetryBody, '', unknownRetryKey)
+  expect(unknownRetry.status).toBe(503)
+  expect(await unknownRetry.json()).toMatchObject({ error: { code: 'AI_TIMEOUT' } })
+
+  // 3. 切到真人对讲 → 真人答复 → 切回仿真
+  expect((await switchMode('human-roleplay', 5)).status).toBe(200)
+  await answerAsHuman(6, '真人通过手机答复：昨天测了 150/95。')
+  expect((await switchMode('simulated-agent', 7)).status).toBe(200)
+
+  const callsBeforeReplays = provider.requests.filter(request => request.schemaName === 'patient_dialogue_reply').length
+
+  // 4. 切回仿真后同键重放：原失败/未知尝试必须返回自身终态，不得认领真人答复；原成功回执保持不变
+  const replayFailedAsk = await post(askPath, doctor, failedAskBody, '', failedAskKey)
+  expect(replayFailedAsk.status).toBe(503)
+  expect(await replayFailedAsk.json()).toMatchObject({ error: { code: 'AI_AUTH_FAILED' } })
+
+  const replayFailedRetry = await post(retryPath, doctor, failedRetryBody, '', failedRetryKey)
+  expect(replayFailedRetry.status).toBe(503)
+  expect(await replayFailedRetry.json()).toMatchObject({ error: { code: 'AI_RESPONSE_INVALID' } })
+
+  const replayUnknownRetry = await post(retryPath, doctor, unknownRetryBody, '', unknownRetryKey)
+  expect(replayUnknownRetry.status).toBe(503)
+  expect(await replayUnknownRetry.json()).toMatchObject({ error: { code: 'AI_TIMEOUT' } })
+
+  const replayOkAsk = await post(askPath, doctor, okAskBody, '', okAskKey)
+  expect(replayOkAsk.status).toBe(200)
+  expect(await replayOkAsk.json()).toEqual(okAskReceipt)
+
+  expect(provider.requests.filter(request => request.schemaName === 'patient_dialogue_reply')).toHaveLength(callsBeforeReplays)
+
+  // 5. 后续在仿真模式再提新问题并获得仿真答复，再重放上述旧失败键仍不得跨轮次误取后续仿真答复
+  const afterSwitchBack = await detail()
+  const followUpVersions = {
+    [`Encounter/${visit.encounterId}`]: afterSwitchBack.encounter.versionId,
+    [`Task/${afterSwitchBack.taskId}`]: afterSwitchBack.taskVersion,
+  }
+  const nextOkAsk = await post(askPath, doctor, {
+    expectedVersions: followUpVersions,
+    input: { expectedConsultationVersion: 8, message: '平时有吃降压药吗？' },
+  }, '', 'roundtrip-after-ok-ask')
+  expect(nextOkAsk.status).toBe(200)
+  expect(sendConsultationMessageResponseSchema.parse(await nextOkAsk.json()).data.patientTurn.messageText).toBe('后续新问题的仿真回答。')
+
+  const replayFailedAskAfterLaterSim = await post(askPath, doctor, failedAskBody, '', failedAskKey)
+  expect(replayFailedAskAfterLaterSim.status).toBe(503)
+  expect(await replayFailedAskAfterLaterSim.json()).toMatchObject({ error: { code: 'AI_AUTH_FAILED' } })
+
+  const replayFailedRetryAfterLaterSim = await post(retryPath, doctor, failedRetryBody, '', failedRetryKey)
+  expect(replayFailedRetryAfterLaterSim.status).toBe(503)
+  expect(await replayFailedRetryAfterLaterSim.json()).toMatchObject({ error: { code: 'AI_RESPONSE_INVALID' } })
+
+  // 6. 仿真提问超时未知 → 切真人并答复 → 切回仿真 → 同键重放仍返回 AI_TIMEOUT；真人待答回执切回仿真后重放仍返回原 pending 回执
+  const beforeTimeoutAsk = await detail()
+  const timeoutAskVersions = {
+    [`Encounter/${visit.encounterId}`]: beforeTimeoutAsk.encounter.versionId,
+    [`Task/${beforeTimeoutAsk.taskId}`]: beforeTimeoutAsk.taskVersion,
+  }
+  const timeoutAskKey = 'roundtrip-timeout-ask'
+  const timeoutAskBody = {
+    expectedVersions: timeoutAskVersions,
+    input: { expectedConsultationVersion: 10, message: '有胸闷气短吗？' },
+  }
+  const timeoutAsk = await post(askPath, doctor, timeoutAskBody, '', timeoutAskKey)
+  expect(timeoutAsk.status).toBe(503)
+  expect(await timeoutAsk.json()).toMatchObject({ error: { code: 'AI_TIMEOUT' } })
+
+  expect((await switchMode('human-roleplay', 11)).status).toBe(200)
+  await answerAsHuman(12, '真人答复：没有胸闷。')
+
+  const beforeHumanPending = await detail()
+  const humanPendingKey = 'roundtrip-human-pending-ask'
+  const humanPendingBody = {
+    expectedVersions: {
+      [`Encounter/${visit.encounterId}`]: beforeHumanPending.encounter.versionId,
+      [`Task/${beforeHumanPending.taskId}`]: beforeHumanPending.taskVersion,
+    },
+    input: { expectedConsultationVersion: 13, message: '家里有人有高血压吗？' },
+  }
+  const humanPending = await post(askPath, doctor, humanPendingBody, '', humanPendingKey)
+  expect(humanPending.status).toBe(200)
+  const humanPendingReceipt = await humanPending.json()
+  expect(humanPendingReceipt).toMatchObject({ data: { pending: true, consultationVersion: 14 } })
+  await answerAsHuman(14, '真人答复：我父亲有高血压。')
+
+  expect((await switchMode('simulated-agent', 15)).status).toBe(200)
+
+  const replayTimeoutAsk = await post(askPath, doctor, timeoutAskBody, '', timeoutAskKey)
+  expect(replayTimeoutAsk.status).toBe(503)
+  expect(await replayTimeoutAsk.json()).toMatchObject({ error: { code: 'AI_TIMEOUT' } })
+
+  const replayHumanPending = await post(askPath, doctor, humanPendingBody, '', humanPendingKey)
+  expect(replayHumanPending.status).toBe(200)
+  expect(await replayHumanPending.json()).toEqual(humanPendingReceipt)
 })

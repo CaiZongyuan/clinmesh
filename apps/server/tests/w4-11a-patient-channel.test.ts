@@ -1,5 +1,5 @@
 import { backupDatabase, canonicalStateHash, expectedSchemaVersion, openClinMeshDatabase, restoreDatabase } from '../src/infrastructure/sqlite/database.ts'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createClinMeshRuntime } from '../src/runtime.ts'
@@ -118,12 +118,13 @@ async function liveSetup() {
   const root = mkdtempSync(join(tmpdir(), 'clinmesh-channel-live-'))
   roots.push(root)
   const databasePath = join(root, 'main.sqlite')
+  writeFileSync(join(root, 'index.html'), '<main>合成患者入口</main>')
   const adminEmail = 'admin898@example.test'
   const passwordHasher = FAST_TEST_PASSWORD_HASHER
   const initialized = await initializeLiveWorld({ databasePath, adminEmail, adminPassword: password, adminDisplayName: '合成管理员', passwordHasher })
   async function open(path: string) {
     const runtime = await createClinMeshRuntime({
-      databasePath: path, migrationMode: 'verify', passwordHasher,
+      databasePath: path, migrationMode: 'verify', passwordHasher, patientRoot: root,
       assembly: { preset: 'p-01', enabledModules: getPresetDefaultEnabledModuleIds({ preset: 'p-01' }) },
       authBaseUrl: origin, trustedOrigins: [origin], authSecret: 'synthetic-auth-secret-898-at-least-32',
       cursorSecret: 'synthetic-cursor-secret-898-at-least-32', dataGovernance: { runtimeDataDir: root, syncOnBoot: false },
@@ -466,8 +467,8 @@ it('患者 Cookie 不作职工认证，会话绑定患者、事项与当前轮�
   }
   now.mockReturnValue(start + 600_000)
   expect(() => channel.authenticate(secret, session, 'write')).toThrowError(limit)
-  channel.registerResolver('roleplay', () => ({ patientId: patient.id, canIssue: true }))
-  const other = await post('exchange', { entryToken: await token('roleplay', 'second') })
+  channel.registerResolver('followup', () => ({ patientId: patient.id, canIssue: true }))
+  const other = await post('exchange', { entryToken: await token('followup', 'second'), birthDate: '1990-05-10' })
   await sessionData(other)
   const second = other.headers.get('set-cookie')!.split(';')[0]!.split('=')[1]!
   for (const usage of ['write', 'upload'] as const) expect(channel.authenticate(second, undefined, usage).scopeId).toBe('second')
@@ -490,8 +491,8 @@ it('入口与来源分别限流，伪造转发头不能切换来源', async () =
 it('0168 非权威哈希隔离，备份无可复用明文，恢复不复活入口及会话', async () => {
   const { runtime, registration, token, post, patient, channel } = await setup()
   expect(getTableOwner('patient_channel_session')).toBe('identity')
-  channel.registerResolver('roleplay', () => ({ patientId: patient.id, canIssue: true }))
-  const pending = await token('roleplay', 'sandbox')
+  channel.registerResolver('followup', () => ({ patientId: patient.id, canIssue: true }))
+  const pending = await token('followup', 'sandbox')
   const entryToken = await token('previsit', registration.registrationId)
   const before = canonicalStateHash(runtime.database)
   const response = await post('exchange', { entryToken })
@@ -580,4 +581,17 @@ it('业务时间到就诊日结束和七天边界立即失效，切代后旧入�
   const pending = await token('result', 'next')
   runtime.database.driver.prepare('UPDATE workspace SET active_epoch=NULL WHERE workspace_id=?').run(session.workspaceId)
   await rejected(await post('exchange', { entryToken: pending, birthDate: '1990-05-10' }), 401, 'PATIENT_CHANNEL_ENTRY_INVALID')
+})
+
+it('live 不提供对讲网页、受限会话读写或切换操作', async () => {
+  const { runtime } = await liveSetup()
+  const regular = await runtime.app.request('/p/results')
+  expect(regular.status).toBe(200)
+  expect(await regular.text()).toContain('合成患者入口')
+  for (const [method, path] of [
+    ['GET', '/p/roleplay'], ['GET', '/api/patient-channel/roleplay'],
+    ['POST', '/api/patient-channel/roleplay'], ['POST', '/api/his/v1/admin/consultation-mode'],
+  ] as const) {
+    expect((await runtime.app.request(path, { method })).status).toBe(404)
+  }
 })

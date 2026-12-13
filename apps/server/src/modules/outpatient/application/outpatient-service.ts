@@ -276,8 +276,16 @@ export class OutpatientService implements OutpatientPort {
     return this.consultation.startRevisit(input)
   }
 
-  authorizeConsultation(context: ActorContext, encounterId: string, doctorSequence?: number) {
-    return this.consultation.authorizeConsultation(context, encounterId, doctorSequence)
+  priorConsultationAttempt(context: ActorContext, operation: 'ask' | 'retry', key: string) {
+    return this.context.consultations.findReplyAttemptByIntent(context, context.actorId, operation, key)
+  }
+
+  humanRoleplay(context: ActorContext, caseId: string) {
+    return this.consultation.humanRoleplay(context, caseId)
+  }
+
+  authorizeConsultation(context: ActorContext, encounterId: string, doctorSequence?: number, attemptId?: string) {
+    return this.consultation.authorizeConsultation(context, encounterId, doctorSequence, attemptId)
   }
 
   casePersonaBinding(context: ActorContext, caseId: string) {

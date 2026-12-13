@@ -1,3 +1,7 @@
+import { createHash } from 'node:crypto'
+import { consultationModeInputSchema, consultationModeResponseSchema } from '@clinmesh/contracts/patient-channel-issue'
+import { type RoleplayAnswer } from '@clinmesh/contracts/patient-channel'
+import type { PatientChannelPort, PatientChannelSession, PatientChannelTarget } from '../../identity/ports.ts'
 import {
   doctorCaseHistorySchema,
   doctorCompletedHistoryDetailSchema,
@@ -1026,6 +1030,88 @@ export class OutpatientConsultationService {
     })
   }
 
+  roleplaySubject(target: PatientChannelTarget, issuer?: ActorContext) {
+    const visit = this.#context.cases.findCaseById(target, target.scopeId)
+    if (!visit?.doctor_task_id || visit.status === 'completed'
+      || this.#context.consultations.findConsultationState(target, target.scopeId)?.mode !== 'human-roleplay') return
+    return { patientId: visit.patient_id, canIssue: issuer?.roleCode === 'administrator' }
+  }
+
+  roleplayQuestion(session: PatientChannelSession) {
+    const state = this.#context.consultations.findConsultationState(session, session.scopeId)
+    if (state?.mode !== 'human-roleplay') throw new WorkflowError('WORKFLOW_CONFLICT', '对讲已结束')
+    const last = this.#context.consultations.findLastTextTurn(session, session.scopeId)
+    return { version: state.version, question: last?.speaker === 'doctor'
+      ? { id: last.turn_id, message: last.message_text } : null }
+  }
+
+  answerRoleplay(context: ActorContext, session: PatientChannelSession, input: RoleplayAnswer, consume: () => void) {
+    const caseId = session.scopeId
+    const idempotencyKey = createHash('sha256').update(JSON.stringify([session.sessionId, caseId, input.doctorTurnId])).digest('hex')
+    return this.#context.commands.execute({
+      context, operation: 'consultation.roleplay.answer', idempotencyKey, expectedVersions: {},
+      input: { caseId, ...input }, dataSchema: z.strictObject({ version: z.int().positive() }),
+    }, () => {
+      consume()
+      const visit = this.#context.cases.findCaseById(context, caseId)
+      const current = this.roleplayQuestion(session)
+      if (!visit || visit.patient_id !== session.patientId || visit.status === 'completed'
+        || this.#context.fhir.read(context, 'Encounter', visit.encounter_id).status !== 'in-progress'
+        || current.question?.id !== input.doctorTurnId || current.version !== input.expectedConsultationVersion) {
+        throw new WorkflowError('WORKFLOW_CONFLICT', '问题已变化，请刷新')
+      }
+      const { turn, consultationVersion } = this.#insertConsultationTurn(context, caseId, {
+        expectedVersion: current.version, kind: 'text', message: input.message, source: 'patient-channel', speaker: 'patient',
+      })
+      return { data: { version: consultationVersion }, effects: [
+        { kind: 'created', reference: 'ConsultationTurn/' + turn.id, versionId: '1' },
+        { kind: 'updated', reference: 'Consultation/' + caseId, versionId: String(consultationVersion) },
+      ] }
+    }).data
+  }
+
+  switchMode(context: ActorContext, input: z.infer<typeof consultationModeInputSchema>, idempotencyKey: string,
+    channel: PatientChannelPort, doctorForRole: (roleId: string, previousActor: string | null) => ActorContext | undefined, resume: (actor: ActorContext, encounterId: string, version: number) => void) {
+    const { caseId, mode, expectedConsultationVersion } = input
+    let pending: { actor: ActorContext; encounterId: string } | undefined
+    const result = this.#context.commands.execute({
+      context, operation: 'admin.consultation-mode.set', input, idempotencyKey, expectedVersions: {},
+      dataSchema: consultationModeResponseSchema.shape.data,
+      authorize: () => this.#context.assertRole(context, ['administrator']),
+    }, () => {
+      const visit = this.#context.cases.findCaseById(context, caseId)
+      const state = this.#context.consultationState(context, caseId)
+      if (!visit?.doctor_task_id || visit.status === 'completed' || state?.version !== expectedConsultationVersion
+        || this.#context.fhir.read(context, 'Encounter', visit.encounter_id).status !== 'in-progress') {
+        throw new WorkflowError('WORKFLOW_CONFLICT', '问诊已变化，请刷新')
+      }
+      if (state.mode === mode) return { data: { caseId, mode, version: state.version }, effects: [] }
+      const repo = this.#context.consultations
+      if (!repo.switchMode(context, caseId, state.version, mode)) throw new WorkflowError('WORKFLOW_CONFLICT', '问诊已变化')
+      channel.revokeRoleplay({ ...context, scopeId: caseId, scopeKind: 'roleplay' })
+      const last = repo.findLastTextTurn(context, caseId)
+      if (last?.speaker === 'doctor') {
+        const executing = repo.findExecutingReplyAttemptForTurn(context, last.turn_id)
+        if (executing) repo.finishReplyAttempt(context, executing.attempt_id, 'failed', 'CONSULTATION_REPLY_UNAVAILABLE')
+        const role = this.#context.cases.findCaseResponsibility(context, caseId)
+        if (mode === 'simulated-agent') {
+          const actor = role && doctorForRole(role.practitioner_role_id, last.actor_id)
+          if (!actor) throw new WorkflowError('WORKFLOW_CONFLICT', '无法确认当前责任医生，请核对交接和岗位授权')
+          pending = { encounterId: visit.encounter_id, actor }
+        }
+      }
+      const version = state.version + 1
+      return { data: { caseId, mode, version },
+        effects: [{ kind: 'updated', reference: 'Consultation/' + caseId, versionId: String(version) }] }
+    })
+    if (pending) resume(pending.actor, pending.encounterId, result.data.version)
+    return result
+  }
+
+  humanRoleplay(context: ActorContext, caseId: string) {
+    return this.#context.consultationState(context, caseId)?.mode === 'human-roleplay'
+  }
+
   appendDoctorConsultationTurn(input: {
     context: ActorContext
     encounterId: string
@@ -1120,6 +1206,7 @@ export class OutpatientConsultationService {
     idempotencyKey: string
     message: string
     personaRevision: number
+    attemptId: string
   }): CommandResponse<{ caseId: string; consultationVersion: number; turn: ConsultationTurnDto }> {
     return this.#context.commands.execute({
       authorize: () => {
@@ -1156,7 +1243,8 @@ export class OutpatientConsultationService {
         throw new WorkflowError('WORKFLOW_CONFLICT', 'The Encounter is not available for consultation')
       }
       const pending = this.lastUnansweredDoctorTurn(input.context, input.encounterId)
-      if (pending?.turn.sequence !== input.doctorSequence) {
+      if (this.humanRoleplay(input.context, outpatientCase.case_id) || pending?.turn.sequence !== input.doctorSequence
+        || this.#context.consultations.findExecutingReplyAttemptForTurn(input.context, pending.turn.id)?.attempt_id !== input.attemptId) {
         throw new WorkflowError('WORKFLOW_CONFLICT', 'The doctor message is no longer awaiting a reply')
       }
       const turn = this.#insertConsultationTurn(input.context, outpatientCase.case_id, {
@@ -1200,7 +1288,7 @@ export class OutpatientConsultationService {
       outpatientCase.case_id,
       doctorSequence,
     )
-    if (row === undefined || row.speaker !== 'patient') return undefined
+    if (row === undefined || row.speaker !== 'patient' || row.source !== 'patient-agent') return undefined
     return {
       consultationVersion: state.version,
       turn: consultationTurnDto(row),
@@ -1266,7 +1354,7 @@ export class OutpatientConsultationService {
     return this.#context.caseByEncounter(context, encounterId).case_id
   }
 
-  authorizeConsultation(context: ActorContext, encounterId: string, doctorSequence?: number): string {
+  authorizeConsultation(context: ActorContext, encounterId: string, doctorSequence?: number, attemptId?: string): string {
     this.#context.assertRole(context, ['outpatient-doctor'])
     this.#context.externalContext.assertActiveWorkspaceContext(context)
     const outpatientCase = this.#context.caseByEncounter(context, encounterId)
@@ -1275,14 +1363,14 @@ export class OutpatientConsultationService {
     } else {
       this.#context.assertCaseResponsibility(context, outpatientCase.case_id)
     }
-    if (
-      doctorSequence !== undefined
-      && (
-        this.#context.fhir.read(context, 'Encounter', encounterId).status !== 'in-progress'
-        || this.lastUnansweredDoctorTurn(context, encounterId)?.turn.sequence !== doctorSequence
-      )
-    ) {
-      throw new WorkflowError('WORKFLOW_CONFLICT', 'The doctor message is no longer awaiting a reply')
+    if (doctorSequence !== undefined) {
+      const pending = this.lastUnansweredDoctorTurn(context, encounterId)
+      if (this.humanRoleplay(context, outpatientCase.case_id)
+        || this.#context.fhir.read(context, 'Encounter', encounterId).status !== 'in-progress'
+        || pending?.turn.sequence !== doctorSequence
+        || (attemptId && this.#context.consultations.findExecutingReplyAttemptForTurn(context, pending.turn.id)?.attempt_id !== attemptId)) {
+        throw new WorkflowError('WORKFLOW_CONFLICT', 'The doctor message is no longer awaiting a reply')
+      }
     }
     return outpatientCase.case_id
   }

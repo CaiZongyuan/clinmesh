@@ -40,3 +40,15 @@ export const confirmResultSchema = z.strictObject({
 })
 export type ConfirmResult = z.infer<typeof confirmResultSchema>
 export const resultConfirmationSchema = z.strictObject({ releaseId: z.uuid(), confirmed: z.literal(true) })
+
+export const roleplaySnapshotSchema = z.strictObject({
+  version: z.int().check(z.positive()),
+  question: z.nullable(z.strictObject({ id: label, message: label })),
+})
+export const roleplayAnswerSchema = z.strictObject({
+  doctorTurnId: label,
+  expectedConsultationVersion: z.int().check(z.positive()),
+  message: z.string().check(z.trim(), z.minLength(1), z.maxLength(2000)),
+})
+export const roleplayReceiptSchema = z.strictObject({ version: z.int().check(z.positive()) })
+export type RoleplayAnswer = z.infer<typeof roleplayAnswerSchema>

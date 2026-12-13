@@ -659,7 +659,7 @@ export class OutpatientWorkflowContext {
     return row
   }
 
-  consultationState(context: ActorContext, caseId: string): { version: number } | undefined {
+  consultationState(context: ActorContext, caseId: string) {
     return this.consultations.findConsultationState(context, caseId)
   }
 
@@ -672,12 +672,14 @@ export class OutpatientWorkflowContext {
     if (consultation === undefined) return undefined
     const turns = this.consultations.listConsultationTurns(context, caseId).map(consultationTurnDto)
     const lastDoctorTurn = turns.findLast(turn => turn.kind === 'text' && turn.speaker === 'doctor')
-    const replyAttempt = lastDoctorTurn === undefined
+    const human = consultation.mode === 'human-roleplay'
+    const replyAttempt = human || lastDoctorTurn === undefined
       ? undefined
       : consultationReplyProjectionFromRepo(this.consultations, context, lastDoctorTurn.id)
     return {
       turns,
       version: consultation.version,
+      ...(human ? { awaitingHuman: true as const } : {}),
       ...(replyAttempt === undefined ? {} : { replyAttempt }),
     }
   }

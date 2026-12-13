@@ -278,6 +278,7 @@ export interface IdentityPort {
     readonly workspaceId: string
   }): boolean
   setBootedModules?(modules: readonly ContractModuleId[]): void
+  responsibleDoctor(scope: Pick<ActorContext, 'workspaceId' | 'epoch' | 'scenarioRunId'>, roleId: string, previousActor: string | null): ActorContext | undefined
   activeStaffRoles(workspaceId: string, actorId: string): readonly {
     practitionerId: string; practitionerRoleId: string; roleCode: string; organizationId: string
   }[]
@@ -345,6 +346,8 @@ export type ChannelConsentChange = { expectedVersion: number } & (
   | { status: 'pending' }
 )
 export interface PatientChannelPort {
+  revokeRoleplay(target: PatientChannelTarget): void
+  withRoleplayAnswer<T>(cookie: string, page: string, execute: (actor: ActorContext, session: PatientChannelSession, consume: () => void) => SyncTransactionResult<T>): T
   withClosureResult<T>(cookie: string, operation: 'longitudinal.result.read' | 'longitudinal.result.confirm', execute: (actor: ActorContext, session: PatientChannelSession) => SyncTransactionResult<T>): T
   withPrevisitIntake<T>(cookie: string, expected: PatientChannelSession, execute: (actor: ActorContext) => SyncTransactionResult<T>): T
   consentState(patient: ChannelPatient): ChannelConsent & { version: number }

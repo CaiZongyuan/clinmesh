@@ -649,7 +649,9 @@ export interface OutpatientPort {
     expectedVersions: Record<string, string>
     idempotencyKey: string
   }): CommandResponse<{ encounterVersion: string; status: 'revisit-draft'; taskVersion: string }>
-  authorizeConsultation(context: ActorContext, encounterId: string, doctorSequence?: number): string
+  priorConsultationAttempt(context: ActorContext, operation: 'ask' | 'retry', key: string): ConsultationReplyAttempt | undefined
+  humanRoleplay(context: ActorContext, caseId: string): boolean
+  authorizeConsultation(context: ActorContext, encounterId: string, doctorSequence?: number, attemptId?: string): string
   casePersonaBinding(
     context: ActorContext,
     caseId: string,
@@ -672,6 +674,7 @@ export interface OutpatientPort {
     turn: ConsultationTurnDto
   }>
   appendPatientConsultationTurn(input: {
+    attemptId: string
     context: ActorContext
     encounterId: string
     doctorSequence: number

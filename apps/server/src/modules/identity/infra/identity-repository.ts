@@ -1428,6 +1428,19 @@ export class IdentityRepository {
     return z.object({ found: z.literal(1) }).optional().parse(row) !== undefined
   }
 
+  activeDoctorForRole(workspaceId: string, roleId: string) {
+    const actors = z.array(z.object({ actor_id: z.string() })).parse(this.#database.driver.prepare(`
+      SELECT DISTINCT m.actor_id FROM workspace_membership m
+      JOIN membership_practitioner_role g ON g.membership_id=m.membership_id AND g.workspace_id=m.workspace_id
+      JOIN workspace_actor a ON a.workspace_id=m.workspace_id AND a.actor_id=m.actor_id
+      WHERE m.workspace_id=? AND g.practitioner_role_id=? AND m.status='active'
+        AND a.status='active' AND a.kind='human' LIMIT 2
+    `).all(workspaceId, roleId))
+    if (actors.length !== 1) return
+    return this.listActiveMembershipRolesForActor(workspaceId, actors[0]!.actor_id)
+      .find(role => role.practitioner_role_id === roleId && role.role_code === 'outpatient-doctor')
+  }
+
   listActiveMembershipRolesForActor(
     workspaceId: string,
     actorId: string,

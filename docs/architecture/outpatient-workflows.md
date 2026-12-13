@@ -108,3 +108,9 @@ ClinMesh 实现现场普通门诊闭环，同一个 `Encounter` 贯穿挂号、�
 ### 已完诊病例库、业务时间线与受控纠错回跳
 
 `GET /api/his/v1/doctor/completed-cases` 分页检索当前 `Practitioner Role` 负责的已完诊病例（支持按患者、完诊日期闭区间与主次诊断筛选，按 `actualPeriod.end` 降序、病例 ID 升序排列）。详情接口仅组装各 owner 正式事实（问诊、不可变签署文书链、医技申请与报告修订及已阅、诊断确认链、处方／撤回或无需用药结论），并按虚拟时间升序生成确定性业务时间线（纳入成功删除医技／处方草稿的 `ActionTrace`，将检查取消与处方撤回作为独立逆向事件输出，前端只读按序渲染）。详情标注 `correctionSupported` 与 `withdrawalSupported`：病历修订与未调剂处方撤回须显式回跳至活动病例对应区域，经对象预览、显式确认、最新 expected version 与新幂等键调用原 owner Command（报告更正由具 `administrator` 能力的会话发起），成功后同步失效活动病例与病例库查询。
+
+## 沙盘真人问诊
+
+管理员本人通过 `admin.consultation-mode.set` 按个案 ID 和问诊版本切换模式。切换会递增版本、终止旧仿真尝试并撤销该问诊的旧入口。真人模式下通过 `identity.patient-channel.entry.issue` 签发 roleplay 事项，scopeId 为门诊个案 ID。首次签发返回带一次性片段的 `/p/roleplay` 链接。正式工作区不提供对讲页、操作或事项解析。
+
+医生提问返回含 `pending: true` 的回执。手机持独立 Cookie 和页面绑定轮询当前问题，提交时按事项、问题和版本复核，以受限患者通道身份写入 `patient-channel` 轮次。医生端从原问诊窗刷新查看。切回仿真仅对末条未答医生提问发起一次重答。详见[问诊应答互斥决策](../decisions/implemented/feature/2026-12-13-consultation-roleplay.md)。

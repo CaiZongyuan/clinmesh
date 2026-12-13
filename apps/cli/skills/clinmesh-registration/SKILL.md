@@ -64,3 +64,5 @@ clinmesh command receipt get --operation-id identity-quarantine.confirm-merge --
 ```json
 {"candidateId":"cand-1","decision":"confirm-merge","targetPatientId":"patient-1","auditNote":"核对居民身份证号与出生日期一致，确认并档"}
 ```
+
+仅在 sandbox 中，管理员本人可用 `{"scopeKind":"roleplay","scopeId":"<caseId>"}` 为真人问诊签发一次性入口。只在首次成功响应中读取 entryPath。入口已失效时，先确认仍为真人问诊，再换新幂等键签发。不要在日志中记录链接。

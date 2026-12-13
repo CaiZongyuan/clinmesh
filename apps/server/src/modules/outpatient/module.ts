@@ -1,3 +1,4 @@
+import { roleplayRoutes } from './http/roleplay.ts'
 import type { FhirResource } from '@clinmesh/contracts/fhir'
 import { PACK_SELECTION_PORT } from '../clinical-evidence/ports.ts'
 import { hasReturnOrigin, patientSummary } from './domain/outpatient-rules.ts'
@@ -1031,6 +1032,11 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
         )
       }
 
+      const channel = context.ports.tryResolve(PATIENT_CHANNEL_PORT)
+      if (context.worldMode === 'sandbox' && channel) {
+        channel.registerResolver('roleplay', (target, issuer) => consultation.roleplaySubject(target, issuer))
+        context.mountRoutes('/', roleplayRoutes(identity, channel, outpatient))
+      }
       context.mountRoutes('/', createOutpatientRouter({
         identity,
         outpatient,

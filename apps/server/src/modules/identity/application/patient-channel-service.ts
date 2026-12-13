@@ -103,6 +103,7 @@ export class PatientChannelService implements PatientChannelPort {
     })
     if (!entryToken) return receipt
     const result = input.scopeKind === 'result' && input.scopeId.startsWith('closure/')
+    if (input.scopeKind === 'roleplay') return { ...receipt, entryToken, entryPath: '/p/roleplay#' + entryToken }
     return { ...receipt, entryToken, ...(result && { entryPath: '/p/results#' + entryToken }) }
   }
 
@@ -152,6 +153,24 @@ export class PatientChannelService implements PatientChannelPort {
     })
   }
 
+  revokeRoleplay(target: PatientChannelTarget) {
+    this.#repository.revokeRoleplay(target.workspaceId, target.epoch, target.scopeId, this.unit.businessClock.now(target))
+  }
+
+  withRoleplayAnswer<T>(cookie: string, page: string, execute: (actor: ActorContext, session: PatientChannelSession, consume: () => void) => SyncTransactionResult<T>): T {
+    return this.unit.runInTransaction<T>(() => {
+      const session = this.authenticate(cookie)
+      if (session.scopeKind !== 'roleplay' || session.sessionId !== page) denied()
+      const { workspaceId, epoch, patientId, sessionId } = session
+      const scenarioRunId = this.unit.workspaces.getActiveScenarioRunId(workspaceId, epoch) ?? denied()
+      const context = { workspaceId, epoch, scenarioRunId }
+      const operation = 'consultation.roleplay.answer'
+      return withChannelScope(context, operation, { patientId, requestId: sessionId }, systemScope =>
+        execute(this.identity.resolveSystemActor({ ...context, actorId: 'system:patient-channel',
+          operation, resource: 'consultation', systemScope }), session, () => { this.authenticate(cookie, session, 'write') }))
+    })
+  }
+
   withClosureResult<T>(cookie: string, operation: 'longitudinal.result.read' | 'longitudinal.result.confirm', execute: (actor: ActorContext, session: PatientChannelSession) => SyncTransactionResult<T>): T {
     return this.unit.runInTransaction<T>(() => {
       const session = this.authenticate(cookie, undefined, operation === 'longitudinal.result.confirm' ? 'write' : undefined)
@@ -168,6 +187,7 @@ export class PatientChannelService implements PatientChannelPort {
   optOut(cookie: string) {
     return this.unit.runInTransaction(() => {
       const session = this.authenticate(cookie, undefined, 'write')
+      if (session.scopeKind === 'roleplay') denied()
       return this.#change(session, { status: 'opted-out', sessionId: session.sessionId })
     })
   }
@@ -257,7 +277,9 @@ export class PatientChannelService implements PatientChannelPort {
   }
 
   consent(cookie: string) {
-    const { status } = this.#repository.consent(this.authenticate(cookie))
+    const session = this.authenticate(cookie)
+    if (session.scopeKind === 'roleplay') denied()
+    const { status } = this.#repository.consent(session)
     return channelConsentSchema.parse({ status })
   }
 

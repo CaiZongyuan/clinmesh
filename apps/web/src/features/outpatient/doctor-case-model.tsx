@@ -207,6 +207,7 @@ export function useDoctorCaseModel({
       || query.state.data?.examinationRequests?.requests.some(isAwaitingResult) === true
       || query.state.data?.imagingRequests?.requests.some(isAwaitingResult) === true
       || query.state.data?.pathologyRequests?.requests.some(isAwaitingResult) === true
+      || query.state.data?.consultation?.awaitingHuman === true
       || query.state.data?.consultation?.replyAttempt?.status === 'executing'
       || query.state.data?.consultation?.replyAttempt?.status === 'blocked')
       ? 1_500

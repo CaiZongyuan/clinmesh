@@ -1,0 +1,46 @@
+import { consultationModeInputSchema } from '@clinmesh/contracts/patient-channel-issue'
+import { roleplayAnswerSchema, roleplayReceiptSchema, roleplaySnapshotSchema } from '@clinmesh/contracts/patient-channel'
+import { Hono } from 'hono'
+import { getCookie } from 'hono/cookie'
+import { z } from 'zod'
+import { invalidInputResponse, requestIdempotencyKey } from '../../../http/http-helpers.ts'
+import { IdentityError, type IdentityPort, type PatientChannelPort } from '../../identity/ports.ts'
+import type { OutpatientService } from '../application/outpatient-service.ts'
+import { outpatientErrorResponse } from './routes.ts'
+
+export function roleplayRoutes(identity: IdentityPort, channel: PatientChannelPort, outpatient: OutpatientService) {
+  const router = new Hono()
+  const service = outpatient.consultation
+  router.onError((error, context) => outpatientErrorResponse(context, error))
+  router.post('/api/his/v1/admin/consultation-mode', async context => {
+    identity.assertTrustedMutation(context.req.raw.headers)
+    const actor = await identity.resolveAdministratorActor(context.req.raw.headers, context.req.method, context.req.path)
+    const { input } = z.strictObject({ input: consultationModeInputSchema }).parse(await context.req.json())
+    return context.json(service.switchMode(actor, input, requestIdempotencyKey(context), channel,
+      (roleId, previousActor) => identity.responsibleDoctor(actor, roleId, previousActor),
+      (doctor, encounterId, version) => {
+        void outpatient.retryConsultationReply({
+          context: doctor, encounterId, expectedConsultationVersion: version,
+          idempotencyKey: 'roleplay-resume:' + input.caseId + ':' + version, llmHeaders: new Headers(),
+        }).catch(() => undefined)
+      }))
+  })
+  router.get('/api/patient-channel/roleplay', context => {
+    context.header('Cache-Control', 'no-store')
+    const session = channel.authenticate(getCookie(context, 'cm_patient') ?? '')
+    if (session.scopeKind !== 'roleplay' || session.sessionId !== context.req.header('x-patient-page')) {
+      throw new IdentityError('PATIENT_CHANNEL_SCOPE_DENIED', '对讲入口失效')
+    }
+    return context.json(roleplaySnapshotSchema.parse(service.roleplayQuestion(session)))
+  })
+  router.post('/api/patient-channel/roleplay', async context => {
+    context.header('Cache-Control', 'no-store')
+    identity.assertTrustedMutation(new Headers({ origin: context.req.header('origin') ?? '' }))
+    const input = roleplayAnswerSchema.safeParse(await context.req.json())
+    if (!input.success) return invalidInputResponse(context)
+    return context.json(channel.withRoleplayAnswer(getCookie(context, 'cm_patient') ?? '',
+      context.req.header('x-patient-page') ?? '', (actor, session, consume) =>
+        roleplayReceiptSchema.parse(service.answerRoleplay(actor, session, input.data, consume))))
+  })
+  return router
+}

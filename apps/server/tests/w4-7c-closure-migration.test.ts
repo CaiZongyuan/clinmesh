@@ -29,7 +29,7 @@ it('0176 仅补齐未关闭闭环，保护放行历史，新建、升级和恢�
       `)
       seedPatientChannelPrincipals(database)
     }
-    expect(applyMigrations(legacy).applied).toEqual(['0176_closure-actions.sql'])
+    expect(applyMigrations(legacy).applied).toEqual(['0176_closure-actions.sql', '0180_consultation-roleplay.sql'])
     expect(applyMigrations(legacy).applied).toEqual([])
     expect(legacy.driver.prepare('SELECT subject_id,status FROM clinical_changeset').all()).toEqual([{ subject_id: 'loop', status: 'open' }])
     fresh.driver.exec(`INSERT INTO clinical_changeset(workspace_id,epoch,changeset_id,patient_id,subject_kind,subject_id,status,opened_by_actor_id,created_at,updated_at)
