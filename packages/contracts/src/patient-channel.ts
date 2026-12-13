@@ -126,6 +126,7 @@ export const patientFollowupSchema = z.strictObject({
   goals: z.array(followupText).check(z.maxLength(32)),
   card: z.nullable(patientFollowupCardSchema),
   canSubmitReply: z.boolean(),
+  pendingCollectionItemIds: z.array(followupId),
   canRequestHandoff: z.boolean(),
   canWithdrawPlan: z.boolean(),
   canOptOutAll: z.boolean(),

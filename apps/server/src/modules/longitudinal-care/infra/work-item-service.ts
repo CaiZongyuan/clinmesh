@@ -207,6 +207,70 @@ export function createWorkItemService(context: ModuleRegistrationContext) {
     return derivedValues
   }
 
+  function evaluateReplyCompleteness(
+    actor: ActorContext,
+    item: CareWorkItem,
+  ): {
+    readonly complete: boolean
+    readonly pendingCollectionItemIds: readonly string[]
+  } {
+    if (item.replyPayload === null) {
+      const requiredIds = item.followupCard.collectionItems
+        .filter(cardItem => cardItem.required)
+        .map(cardItem => cardItem.id)
+      return {
+        complete: requiredIds.length === 0,
+        pendingCollectionItemIds: requiredIds,
+      }
+    }
+    const plan = item.carePlanId !== null && item.carePlanVersion !== null
+      ? store.readPlanRevisionSnapshot(actor, item.carePlanId, item.carePlanVersion)
+      : undefined
+    if (!plan) {
+      return { complete: true, pendingCollectionItemIds: [] }
+    }
+    const now = new Date(Date.parse(businessClock.now(actor))).toISOString()
+    const cardItemById = new Map(item.followupCard.collectionItems.map(cardItem => [cardItem.id, cardItem]))
+    const derivedValues = computeDerivedInputValues(
+      actor,
+      item.patientId,
+      item.workItemId,
+      plan.protocol,
+      cardItemById,
+      item.replyPayload.items.map(entry => ({
+        ...entry,
+        conceptCode: entry.conceptCode ?? cardItemById.get(entry.collectionItemId)?.conceptCode ?? '',
+      })),
+      now,
+    )
+    const completeness = evaluateFollowUpReplyCompleteness(
+      item.followupCard,
+      plan.protocol,
+      item.replyPayload.items,
+      derivedValues,
+    )
+    const pendingSet = new Set(completeness.missingItemIds)
+    if (completeness.missingDerivedInputIds.length > 0) {
+      const missingDerivedSet = new Set(completeness.missingDerivedInputIds)
+      const missingSourceCodes = new Set(
+        plan.protocol.derivedInputs
+          .filter(derived => missingDerivedSet.has(derived.id))
+          .flatMap(derived => derived.sourceCollectionConceptCodes),
+      )
+      for (const cardItem of item.followupCard.collectionItems) {
+        if (cardItem.required && missingSourceCodes.has(cardItem.conceptCode)) {
+          pendingSet.add(cardItem.id)
+        }
+      }
+    }
+    return {
+      complete: completeness.complete,
+      pendingCollectionItemIds: item.followupCard.collectionItems
+        .filter(cardItem => pendingSet.has(cardItem.id))
+        .map(cardItem => cardItem.id),
+    }
+  }
+
   function list(actor: ActorContext, rawInput: WorkItemListInput) {
     const input = workItemListInput.parse(rawInput)
     try {
@@ -1116,6 +1180,7 @@ export function createWorkItemService(context: ModuleRegistrationContext) {
     assertAutomaticOutreachEligible,
     recordPatientReplyInTransaction,
     recordPatientReply,
+    evaluateReplyCompleteness,
   }
 }
 

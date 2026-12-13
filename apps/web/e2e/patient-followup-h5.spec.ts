@@ -3,10 +3,11 @@ import { once } from 'node:events'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { getRequestListener } from '@hono/node-server'
 import { expect, test } from '@playwright/test'
+import { build } from 'vite'
 import {
   editClinicalChangesetResponseSchema,
   previewClinicalChangesetSignResponseSchema,
@@ -24,9 +25,15 @@ import { PRESET_SMOKE_PASSWORD } from '../../server/tests/fixtures/preset-smoke.
 
 test.describe.configure({ timeout: 180_000 })
 
-test('W4-13a 患者端中文 H5 /p/followup 移动微信与平板视口全链路：出生日期核对、AI 同意、常规与红旗回复、转人工与两级退订', async ({ browser }) => {
+test('W4-13a 患者端中文 H5 /p/followup 移动微信与平板视口全链路：出生日期核对、AI 同意、常规与红旗回复、转人工与两级退订', async ({ browser }, testInfo) => {
   const dir = mkdtempSync(join(tmpdir(), 'clinmesh-e2e-followup-h5-'))
-  const patientRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../patient-h5/dist')
+  const patientRoot = testInfo.outputPath('patient')
+  await build({
+    root: fileURLToPath(new URL('../../patient-h5/', import.meta.url)),
+    envDir: false,
+    logLevel: 'silent',
+    build: { outDir: patientRoot, emptyOutDir: true },
+  })
   const server = createServer()
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
@@ -275,6 +282,22 @@ test('W4-13a 患者端中文 H5 /p/followup 移动微信与平板视口全链路
       `/api/his/v1/longitudinal/work-items/${cadT7.workItemId}/outreach-attempts`, { headers: nurseHeaders },
     )).json())
     expect(t7Outreach.attempts.some(a => a.triggerSource === 'patient-channel-reply')).toBe(true)
+
+    // 补充回复：因必答项曾选“记不清”，H5 继续展示待补充表单（仅 1 项），补充后流转为 in-progress 并收起表单
+    await expect(mobilePage.getByRole('button', { name: '提交补充回复' })).toBeVisible()
+    const supplementalGroups = mobilePage.locator('fieldset.question')
+    expect(await supplementalGroups.count()).toBe(1)
+    await supplementalGroups.first().getByRole('button', { name: '按医嘱规律服药', exact: true }).click()
+    await mobilePage.getByRole('button', { name: '提交补充回复' }).click()
+    await expect(mobilePage.getByRole('button', { name: '提交补充回复' })).toHaveCount(0)
+    const cadT7AfterSupplement = workItemReadOutput.parse(await (await runtime.app.request(
+      `/api/his/v1/longitudinal/work-items/${cadT7.workItemId}`, { headers: nurseHeaders },
+    )).json()).workItem
+    expect(cadT7AfterSupplement.status).toBe('in-progress')
+    const t7OutreachAfterSupplement = workItemOutreachListOutput.parse(await (await runtime.app.request(
+      `/api/his/v1/longitudinal/work-items/${cadT7.workItemId}/outreach-attempts`, { headers: nurseHeaders },
+    )).json())
+    expect(t7OutreachAfterSupplement.attempts.filter(a => a.triggerSource === 'patient-channel-reply')).toHaveLength(2)
 
     // 3. 同一移动端走红旗场景（在 t2dmT7 上触发红旗症状并验证立即展示线下急诊就医指引）
     const t2dmPath = await issueEntryPath(t2dmT7.workItemId)

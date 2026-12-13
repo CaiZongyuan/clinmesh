@@ -238,15 +238,32 @@ export function createFollowupController(main: HTMLElement) {
     return result
   }
 
+  function isSupplementalReply(data: PatientFollowup): boolean {
+    return data.canSubmitReply && data.replySummary !== null
+  }
+
+  function editableCollectionItems(data: PatientFollowup): PatientFollowupCollectionItem[] {
+    if (!data.card) return []
+    if (!isSupplementalReply(data) || data.pendingCollectionItemIds.length === 0) {
+      return data.card.collectionItems
+    }
+    const pendingSet = new Set(data.pendingCollectionItemIds)
+    const filtered = data.card.collectionItems.filter(item => pendingSet.has(item.id))
+    return filtered.length > 0 ? filtered : data.card.collectionItems
+  }
+
   async function submitReply() {
     const data = followup.value
     if (!page || submitting.value || !data?.card) return
-    const itemsOrError = buildPayloadItems(data.card.collectionItems)
+    const supplemental = isSupplementalReply(data)
+    const itemsOrError = buildPayloadItems(editableCollectionItems(data))
     if (typeof itemsOrError === 'string') {
       message.value = itemsOrError
       return
     }
     if (!pendingReplyKey) pendingReplyKey = crypto.randomUUID()
+    const previousReplyCount = data.history.filter(item => item.kind === 'reply').length
+    const previousRepliedAt = data.replySummary?.repliedAt ?? null
     submitting.value = true
     message.value = ''
     actionBanner.value = ''
@@ -279,16 +296,28 @@ export function createFollowupController(main: HTMLElement) {
       }
       const reply = patientFollowupReplyResponseSchema.parse(await response.json())
       pendingReplyKey = ''
+      answers.value = {}
       actionBanner.value = reply.triageSeverity === 'urgent-red-flag'
         ? '已提交随访回复并触发紧急警示，请按上方提示立即就医。'
-        : '已收到您的随访回复，医护团队将及时复核。'
+        : supplemental
+          ? '已收到您的补充回复，医护团队将及时复核。'
+          : '已收到您的随访回复，医护团队将及时复核。'
       await refresh()
     } catch {
       // 响应丢失时回读最新状态，不丢失幂等键
       await refresh()
-      if (followup.value?.replySummary) {
+      const refreshed = followup.value
+      const replyRecorded = Boolean(
+        refreshed?.replySummary
+        && (
+          refreshed.replySummary.repliedAt !== previousRepliedAt
+          || refreshed.history.filter(item => item.kind === 'reply').length > previousReplyCount
+        ),
+      )
+      if (replyRecorded) {
         pendingReplyKey = ''
-        actionBanner.value = '已收到您的随访回复。'
+        answers.value = {}
+        actionBanner.value = supplemental ? '已收到您的补充回复。' : '已收到您的随访回复。'
       } else {
         message.value = '提交时网络中断，请点击重试。'
       }
@@ -562,21 +591,26 @@ export function createFollowupController(main: HTMLElement) {
             </section>
           )}
 
-          {data.card && data.canSubmitReply && (
-            <form onSubmit={event => {
+          {data.card && data.canSubmitReply && (() => {
+            const supplemental = isSupplementalReply(data)
+            const editableItems = editableCollectionItems(data)
+            return <form onSubmit={event => {
               event.preventDefault()
               void submitReply()
             }}>
-              <h2>{data.card.protocolTitle} · {data.card.timepointLabel}</h2>
-              {data.card.educationNodes.map(node => (
+              <h2>{supplemental ? `补充待完成随访项 · ${data.card.timepointLabel}` : `${data.card.protocolTitle} · ${data.card.timepointLabel}`}</h2>
+              {supplemental && (
+                <p>您此前有必答项选择了“记不清”或“没查过”，拿到结果后可在此补充提交。</p>
+              )}
+              {!supplemental && data.card.educationNodes.map(node => (
                 <aside key={node.title}><strong>{node.title}</strong><br />{node.summary}</aside>
               ))}
-              {data.card.collectionItems.map(item => <QuestionField key={item.id} item={item} />)}
+              {editableItems.map(item => <QuestionField key={item.id} item={item} />)}
               <button type="submit" disabled={submitting.value}>
-                {submitting.value ? '正在提交…' : '提交随访回复'}
+                {submitting.value ? '正在提交…' : supplemental ? '提交补充回复' : '提交随访回复'}
               </button>
             </form>
-          )}
+          })()}
 
           {data.replySummary && (
             <section>
