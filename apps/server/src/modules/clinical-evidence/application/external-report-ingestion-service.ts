@@ -195,6 +195,7 @@ function mapReceiptRow(row: ExternalReportReceiptDbRow): ExternalReportReceipt {
     reportStatus: row.report_status,
     diagnosticReportId: row.diagnostic_report_id,
     diagnosticReportVersion: row.diagnostic_report_version,
+    placerOrderNo: row.placer_order_no,
     serviceRequestId: row.service_request_id,
     supersedesReceiptId: row.supersedes_receipt_id,
     contentSha256: row.content_sha256,
@@ -241,6 +242,20 @@ export interface ExternalReportIngestionServiceOptions {
  * - Routes unlinked reports to the orphan queue strictly for `diagnostic-report-feed`
  */
 export class ExternalReportIngestionService {
+  #tracking: import('../ports.ts').ExternalOrderTracking | undefined
+
+  reconcileOrder(actor: ActorContext, patient: string, no: string) {
+    const request = this.#tracking?.resolve(actor, patient, no)
+    if (!request) return
+    for (const row of this.#evidence.attachUnclaimedReports(actor, patient, no, request)) {
+      this.#tracking?.publish(actor, mapReceiptRow(row))
+    }
+  }
+
+  registerOrderTracking(tracking: import('../ports.ts').ExternalOrderTracking) {
+    this.#tracking = tracking
+    return () => { this.#tracking = undefined }
+  }
   #accessJudgment: AccessJudgmentPort | undefined
   readonly #commands: CommandExecutor
   readonly #evidence: ClinicalEvidenceRepository
@@ -544,7 +559,16 @@ export class ExternalReportIngestionService {
 
       // 6. Write FHIR R5 Observation(s), optional DocumentReference, and DiagnosticReport (v1 or next version).
       const effects: CommandEffect[] = []
-      const effectiveServiceRequestId = resolvedServiceRequestId ?? head?.service_request_id ?? null
+      const placerOrderNo = parsed.placerOrderNo ?? null
+      // An established claim belongs to the revision chain. Only a new claim needs a unique order match.
+      const existingClaim = head?.service_request_id
+      const isFeed = parsed.ingestionChannel === 'diagnostic-report-feed'
+      const matched = isFeed && !existingClaim && placerOrderNo
+        ? this.#tracking?.resolve(input.context, resolvedPatientId, placerOrderNo) : undefined
+      const candidate = existingClaim ?? resolvedServiceRequestId ?? matched ?? null
+      const tracked = isFeed && candidate !== null
+        && this.#fhir.readSourceModule(input.context, 'ServiceRequest', candidate) === 'longitudinal-care'
+      const effectiveServiceRequestId = tracked && !existingClaim && candidate !== matched ? null : candidate
       const categoryMeta = fhirCategoryForExternalReport(parsed.category)
 
       const observationIds: string[] = []
@@ -773,6 +797,7 @@ export class ExternalReportIngestionService {
 
       const receiptId = uuidv7()
       this.#evidence.insertExternalReportReceipt(input.context, {
+        placerOrderNo,
         contentSha256,
         diagnosticReportId: committedReport.id,
         diagnosticReportVersion,
@@ -790,6 +815,7 @@ export class ExternalReportIngestionService {
       })
 
       const receipt = externalReportReceiptSchema.parse({
+        placerOrderNo,
         receiptId,
         patientId: resolvedPatientId,
         ingestionChannel: parsed.ingestionChannel,
@@ -807,6 +833,7 @@ export class ExternalReportIngestionService {
         orphanQueued: isOrphanQueueEligible(parsed.ingestionChannel, effectiveServiceRequestId),
       })
 
+      if (tracked && effectiveServiceRequestId) this.#tracking?.publish(input.context, receipt)
       effects.push({
         kind: 'created',
         reference: `ExternalReportReceipt/${receiptId}`,
@@ -1307,6 +1334,11 @@ export class ExternalReportIngestionService {
    *    - 或 `Patient.identifier` 登记了本来源专属命名空间 `urn:clinmesh:source-patient:<sourceSystem>`（或 URI 形式的 `sourceSystem`）。
    * 任何多命中或绑定与标识冲突一律返回 `ambiguous`，安全闭合隔离。
    */
+  matchFeedPatient(context: RepositoryContext, sourceSystem: string, externalId: string) {
+    const result = this.#resolveLocalPatientByExternalId(context, sourceSystem, externalId)
+    return result.status === 'matched' ? result.patientId : undefined
+  }
+
   #resolveLocalPatientByExternalId(
     context: RepositoryContext,
     sourceSystem: string,
