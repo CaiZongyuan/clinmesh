@@ -22,7 +22,7 @@ export class PackReview {
 
   constructor(readonly selection: PackSelection, readonly workspaces: WorkspaceRepository,
     readonly verificationPatient: (scope: Scope, id: string) => string | undefined,
-    readonly actor: (scope: Scope, scenarioRunId: string) => ActorContext,
+    readonly actor: (scope: Scope, scenarioRunId: string) => ActorContext | undefined,
     readonly beforeCommit?: (taskKey: string) => Promise<void>) {}
 
   private visits(scope: Scope, patientId?: string) {
@@ -92,6 +92,8 @@ export class PackReview {
     const run = this.workspaces.getActiveScenarioRunId(scope.workspaceId, scope.epoch)
     if (!run || !this.visits(scope, visit.patientId).some(row => row.id === visit.id && row.kind === visit.kind)) return
     const context = this.actor(scope, run)
+    // Keep durable inputs for the next fact change or startup scan in this workspace.
+    if (!context) return
     const { bindings, packs } = this.selection
     const resolved = packs.selectionScope(context, visit)
     if (resolved.patientId !== visit.patientId) return

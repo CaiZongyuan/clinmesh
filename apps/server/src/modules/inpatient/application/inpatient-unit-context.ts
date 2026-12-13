@@ -315,7 +315,7 @@ export class InpatientUnitContext {
         readonly ordinal: number
       }>
     },
-  ): void {
+  ) {
     this.admissionRepo.insertDiagnosisConfirmation(context, {
       admissionId: input.admissionId,
       revision: input.revision,
@@ -323,7 +323,7 @@ export class InpatientUnitContext {
       actorId: context.actorId,
       entries: input.entries,
     })
-    this.reviewFacts(context, input.admissionId)
+    return this.reviewFacts(context, input.admissionId)
   }
 
   detailUnchecked(

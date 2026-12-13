@@ -659,7 +659,7 @@ export function createClinicalEvidenceModule(
         diseasePacks.attachSubjectBindings(bindings)
         selection = new PackSelection(bindings, diseasePacks, externalReports.resolveFeedPatient.bind(externalReports),
           (scope, id) => catalogRepo?.findActiveOutpatientCatalogItem(scope.workspaceId, scope.epoch, id, 'visit-type'))
-        review = new PackReview(selection, workspaces, evidenceRepo.verificationPatient.bind(evidenceRepo), (scope, scenarioRunId) => identity.resolveSystemActor({
+        review = new PackReview(selection, workspaces, evidenceRepo.verificationPatient.bind(evidenceRepo), (scope, scenarioRunId) => identity.tryResolveSystemActor({
           workspaceId: scope.workspaceId, epoch: scope.epoch, scenarioRunId, actorId: 'actor-system-background',
           operation: 'clinical-evidence.pack-review', resource: 'patient-pack-binding',
         }), options.beforePackReviewCommit)

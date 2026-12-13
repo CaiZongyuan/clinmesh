@@ -346,7 +346,7 @@ it('W5-4e 长期入组在新就诊仅建议当前版本，历史采用保持原�
     evidence: [{ sourceReference: `PatientPackBinding/${first.enrollments[0]!.bindingId}`, sourceVersion: '1' }] } }])
 })
 
-it('W5-4e 待出院时更正诊断保留自动采用并标记依据失效', async () => {
+it('W5-4e 住院确诊回执可重放入组和采用影响，待出院时更正诊断保留自动采用并标记依据失效', async () => {
   const fixture = await createPciPaymentDrgFixture(await preparePciPaymentDrgFixture())
   try {
     const base = artifactExamFixture()
@@ -354,7 +354,23 @@ it('W5-4e 待出院时更正诊断保留自动采用并标记依据失效', asyn
     files.set('manifest.json', Buffer.from(JSON.stringify({ ...base.manifest, platformVersionRange: '>=0.0.0', terminologyDependencies: [], referenceDataDependencies: [],
       applicability: { departmentCodes: ['medicine'], autoActivateOn: { confirmedDiagnosisCodePrefixes: ['I10'] } } })))
     await installAndEnableFixturePack(fixture.runtime, await fixture.login('admin'), assembleDiseasePackArtifact(files))
+    const changes = bindingEffects(fixture.runtime.commands)
     const stay = await fixture.admitSyntheticCase(['I10.x09'], 'bed-general-1')
+    const actor = (await fixture.runtime.identity.resolveSessionContext(new Headers({ cookie: await fixture.login('admin') }))).actor
+    const port = fixture.runtime.moduleHost.ports.resolve(DISEASE_PACK_DECLARATION_READ_PORT)
+    const bindings = port.readSubjectBindings!(actor, { subjectKind: 'inpatient', subjectId: stay.admissionId, patientId: stay.patientId })
+    const expected = [bindings.enrollments[0]!, bindings.items.find(item => item.binding.packId === 'independent-exam')!.binding].map(row => ({
+      kind: 'created', reference: `PatientPackBinding/${row.bindingId}`, versionId: '1',
+    }))
+    expect(stay.diagnosis.effects.filter(effect => effect.reference.startsWith('PatientPackBinding/'))).toEqual(expected)
+    expect(changes).toEqual(expected)
+    expect(await stay.replayDiagnosis()).toEqual(stay.diagnosis)
+    expect(changes).toEqual(expected)
+    const audits = new AuditQuery(fixture.runtime.database)
+    for (const effect of expected) {
+      expect(audits.completedReceiptsForEffect(actor, 'inpatient.diagnosis.confirm', effect.reference))
+        .toMatchObject([{ auditId: stay.diagnosis.auditId, response: { effects: stay.diagnosis.effects } }])
+    }
     const read = async () => (await fixture.read('inpatient-doctor', `${stay.path}/disease-packs`, diseasePackRuntimeBundleSchema))
       .packs.find(pack => pack.packId === 'independent-exam')
     expect(await read()).toMatchObject({ bindingStatus: 'adopted', bindingSource: 'confirmed-diagnosis' })

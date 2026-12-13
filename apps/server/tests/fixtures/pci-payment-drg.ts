@@ -212,13 +212,15 @@ export async function createPciPaymentDrgFixture(prepared: Awaited<ReturnType<ty
     const path = `/api/his/v1/inpatient/admissions/${registered.id}`
     const admission = (await parsePciResponse(inpatientCommandResponseSchema, await request('ward-nurse', `${path}/receive`, {
       encounterVersion: registered.versionId, bedId }))).data.admission
-    const diagnosis = await parsePciResponse(inpatientFullClinicalResponseSchema, await request('inpatient-doctor', `${path}/diagnoses/confirm`, {
+    const diagnosisKey = randomUUID()
+    const confirmDiagnosis = async () => parsePciResponse(inpatientFullClinicalResponseSchema, await request('inpatient-doctor', `${path}/diagnoses/confirm`, {
       encounterVersion: admission.versionId, expectedRevision: 0, entries: codes.map((code, index) => ({
         catalogItemId: clinicalConcepts.find(concept => concept.code === code)!.id,
         role: index === 0 ? 'primary' : 'secondary', admissionCondition: '1',
         note: code === 'I10.x09' ? '合并高血压，演示既有药品计量；不作为PCI抗栓方案' : '合成固定成人诊断',
-      })) }))
-    return { admissionId: registered.id, patientId: patient.id, path, encounterVersion: diagnosis.data.encounterVersion }
+      })) }, diagnosisKey))
+    const diagnosis = await confirmDiagnosis()
+    return { admissionId: registered.id, patientId: patient.id, path, encounterVersion: diagnosis.data.encounterVersion, diagnosis, replayDiagnosis: confirmDiagnosis }
   }
   async function preparePciAdmission(
     materialIds = ['hospital-material-pci-stent', 'hospital-material-pci-balloon', 'hospital-material-pci-guidewire', 'hospital-material-pci-guiding-catheter'],
