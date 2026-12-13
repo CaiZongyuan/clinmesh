@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import assert from 'node:assert/strict'
+import { diseasePackRuntimeBundleSchema, diseasePackToggleResponseSchema } from '@clinmesh/contracts/disease-pack'
 import { copyFileSync, mkdirSync, readdirSync } from 'node:fs'
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -221,7 +222,7 @@ export async function createPciPaymentDrgFixture(prepared: Awaited<ReturnType<ty
   }
   async function preparePciAdmission(
     materialIds = ['hospital-material-pci-stent', 'hospital-material-pci-balloon', 'hospital-material-pci-guidewire', 'hospital-material-pci-guiding-catheter'],
-    prepareOptions?: { baselineCreatinineUmolL?: number },
+    prepareOptions?: { baselineCreatinineUmolL?: number; adoptPackId?: string },
   ) {
     const { epoch } = await read('admin', '/api/sim/v1/scenario-runs/current', scenarioStateSchema)
     await parsePciResponse(inpatientPciDataResponseSchema, await request('admin', '/api/his/v1/inpatient/pci-data/prepare', { expectedEpoch: epoch }))
@@ -257,6 +258,15 @@ export async function createPciPaymentDrgFixture(prepared: Awaited<ReturnType<ty
       })
     }
     const path = stay.path
+    if (prepareOptions?.adoptPackId) {
+      const bundle = await read('inpatient-doctor', `${path}/disease-packs`, diseasePackRuntimeBundleSchema)
+      const candidate = bundle.packs.find(pack => pack.packId === prepareOptions.adoptPackId)
+      assert.equal(candidate?.bindingStatus, 'suggested')
+      const adopted = await parsePciResponse(diseasePackToggleResponseSchema, await request('inpatient-doctor', `${path}/disease-packs/${candidate.packId}/toggle`, {
+        overrideMode: 'enabled', expectedVersion: candidate.manualOverrideVersion, note: '合成医生确认术前专病核查',
+      }))
+      assert.equal(adopted.data.bindingStatus, 'adopted')
+    }
     const catalog = await read('inpatient-doctor', '/api/his/v1/inpatient/surgery-catalog', inpatientSurgeryCatalogSchema)
     const procedure = catalog.procedures.find(item => item.coding.code === '36.0700')!
     assert.equal(procedure.coding.code, '36.0700')
@@ -444,3 +454,16 @@ export async function createPciPaymentDrgFixture(prepared: Awaited<ReturnType<ty
 }
 
 export type PciPaymentDrgFixture = Awaited<ReturnType<typeof createPciPaymentDrgFixture>>
+
+export async function adoptVisitPack(fixture: PciPaymentDrgFixture, path: string, packId: string) {
+  const role = path.includes('/inpatient/') ? 'inpatient-doctor' : 'doctor'
+  const packs = await fixture.read(role, `${path}/disease-packs`, diseasePackRuntimeBundleSchema)
+  const candidate = packs.packs.find(entry => entry.packId === packId)
+  assert.ok(candidate)
+  assert.notEqual(candidate.activationStatus, 'inapplicable')
+  const adopted = await parsePciResponse(diseasePackToggleResponseSchema, await fixture.request(role, `${path}/disease-packs/${packId}/toggle`, {
+    expectedVersion: candidate.manualOverrideVersion, overrideMode: 'enabled', note: '合成医生确认本次评估',
+  }))
+  assert.equal(adopted.data.bindingStatus, 'adopted')
+  assert.equal(adopted.data.version, candidate.version)
+}

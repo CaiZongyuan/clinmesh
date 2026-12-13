@@ -1350,6 +1350,7 @@ export const diseasePackActivationReasonSchema = z.enum([
   'trigger-matched',
   'not-triggered',
   'manual-enabled',
+  'automatic-adoption',
   'manual-disabled',
   'inapplicable-population',
   'pack-exited',
@@ -1419,6 +1420,8 @@ export const diseasePackRuntimeEntrySchema = z.object({
   manualOverride: z.enum(['enabled', 'disabled']).nullable(),
   manualOverrideNote: z.string().trim().min(1).max(500).nullable().optional(),
   bindingStatus: z.enum(['suggested', 'adopted', 'disabled']).optional(),
+  bindingSource: z.enum(['trigger-suggestion', 'clinician-confirm', 'legacy-subject', 'specialist-visit', 'hospital-enrollment', 'confirmed-diagnosis', 'performed-procedure']).optional(),
+  reviewReason: z.enum(['hospital-revoked', 'hospital-expired', 'inapplicable', 'source-invalid', 'exit-condition']).optional(),
   manualOverrideVersion: z.number().int().nonnegative(),
   matchedInapplicableIds: z.array(diseasePackSlugSchema),
   /** 命中的不适用人群条件及其依据事实，与 `matchedInapplicableIds` 一一对应。 */

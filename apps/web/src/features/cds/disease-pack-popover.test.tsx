@@ -96,6 +96,20 @@ function mount(props: Partial<React.ComponentProps<typeof DiseasePackPopover>> =
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 describe('DiseasePackPopover', () => {
+  it('仅召回的建议也能确认，自动采用和撤销复查不冒充手动选择', async () => {
+    setup({ packs: [
+      entry('pack-a', '甲包', { activationStatus: 'inactive', activationReason: 'not-triggered', matchedTriggerIds: [], matchedTriggers: [], bindingStatus: 'suggested', bindingSource: 'trigger-suggestion', currentStageId: null, stages: [] }),
+      entry('pack-b', '乙包', { bindingStatus: 'adopted', bindingSource: 'hospital-enrollment', reviewReason: 'hospital-revoked' }),
+    ] })
+    mount()
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: '专病包 1' }))
+    expect(screen.getByText('自动采用')).toBeTruthy()
+    expect(screen.getByText('医院已撤销入组来源，请复查。')).toBeTruthy()
+    expect(screen.queryByText('手动')).toBeNull()
+    await user.click(screen.getByRole('button', { name: '本次采用' }))
+    expect(await screen.findByText('手动')).toBeTruthy()
+  })
   it.each(['patient', 'role', 'revision'])('延迟写回执不覆盖另一上下文或抢焦点：%s', async change => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     const other = change === 'patient' ? { kind: 'outpatient' as const, caseId: 'case-2' } : outpatient

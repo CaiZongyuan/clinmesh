@@ -1,4 +1,5 @@
 import type { FhirResource } from '@clinmesh/contracts/fhir'
+import { PACK_SELECTION_PORT } from '../clinical-evidence/ports.ts'
 import { allocateRegistrationNumber } from '../../infrastructure/sqlite/registration-numbering.ts'
 import { WorkspaceRepository } from '../../infrastructure/sqlite/workspace-repository.ts'
 import {
@@ -143,6 +144,7 @@ function createOutpatientSubjectResolver(
   cases: OutpatientCaseRepository | undefined,
 ): OutpatientSubjectResolverPort {
   return {
+    listOpenVisits: (scope, patientId) => cases?.listOpenPackVisits(scope, patientId).map(row => ({ ...row, kind: 'outpatient' as const })) ?? [],
     resolveOutpatientSubject(scope, caseId) {
       if (cases === undefined) return undefined
       const row = cases.findSubjectBinding(scope, caseId)
@@ -150,6 +152,8 @@ function createOutpatientSubjectResolver(
       return {
         caseId: row.case_id,
         visitTypeId: row.visit_type_id ?? undefined,
+        registrationId: row.registration_id ?? undefined,
+        triage: row.triage_id && row.triage_version && row.chief_complaint ? { id: row.triage_id, version: row.triage_version, chiefComplaint: row.chief_complaint } : undefined,
         writable: !['completed', 'cancelled', 'awaiting-triage', 'awaiting-doctor'].includes(row.status),
         departmentId: row.department_id,
         encounterId: row.encounter_id,
@@ -844,6 +848,15 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
                 return undefined
               }
               const scope = { workspaceId: input.workspaceId, epoch: input.epoch }
+              const launched = (caseId: string, encounterId: string, patientId: string) => {
+                const intent = input.intent?.trim()
+                if (intent && intent.length <= 128 && cases.listOpenPackVisits(scope, patientId).some(row => row.id === caseId)) {
+                  workflowContext.packSelection?.suggest(input.actor, { kind: 'outpatient', id: caseId, patientId }, {
+                    kind: 'launch-intent', sourceId: input.idempotencyKey, version: '1', conceptCodes: [intent],
+                  })
+                }
+                return { caseId, encounterId, patientId }
+              }
 
               const resolveLocalPatient = (rawId: string | undefined): FhirResource | undefined => {
                 const trimmed = rawId?.trim()
@@ -920,11 +933,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
                       'Launch encounter does not belong to the requested patient',
                     )
                   }
-                  return {
-                    caseId: byEncounter.case_id,
-                    encounterId: byEncounter.encounter_id,
-                    patientId: byEncounter.patient_id,
-                  }
+                  return launched(byEncounter.case_id, byEncounter.encounter_id, byEncounter.patient_id)
                 }
               }
 
@@ -935,32 +944,13 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
 
               const existingActive = workflowContext.activeCaseByPatient(input.actor, patient.id)
               if (existingActive !== undefined) {
-                return {
-                  caseId: existingActive.case_id,
-                  encounterId: existingActive.encounter_id,
-                  patientId: patient.id,
-                }
+                return launched(existingActive.case_id, existingActive.encounter_id, patient.id)
               }
 
-              const candidateDeptIds = [
-                input.departmentId,
-                input.encounterSnapshot?.departmentCode,
-                input.actor.organizationId,
-              ].filter((value): value is string => value !== undefined && value.trim().length > 0)
-
-              let resolvedDepartmentId: string | undefined
-              for (const candidateDeptId of candidateDeptIds) {
-                if (catalogPort.findActiveOutpatientItem(scope, candidateDeptId, 'department') !== undefined) {
-                  resolvedDepartmentId = candidateDeptId
-                  break
-                }
-              }
-              if (resolvedDepartmentId === undefined) {
-                resolvedDepartmentId = catalogPort
-                  .listActiveRegistrationItems(scope)
-                  .find(item => item.kind === 'department')
-                  ?.item_id
-              }
+              const departments = catalogPort.listActiveRegistrationItems(scope).filter(item => item.kind === 'department')
+              const claims = [input.departmentId, input.encounterSnapshot?.departmentCode].filter((value): value is string => !!value)
+              const matched = departments.filter(item => claims.every(code => item.item_id === code || catalogPort.findOutpatientDepartmentCode(scope, item.item_id) === code))
+              const resolvedDepartmentId = matched.length === 1 ? matched[0]?.item_id : undefined
               if (resolvedDepartmentId === undefined) {
                 return undefined
               }
@@ -995,21 +985,13 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
                 if (error instanceof WorkflowError && error.code === 'WORKFLOW_CONFLICT') {
                   const concurrentActive = workflowContext.activeCaseByPatient(input.actor, patient.id)
                   if (concurrentActive !== undefined) {
-                    return {
-                      caseId: concurrentActive.case_id,
-                      encounterId: concurrentActive.encounter_id,
-                      patientId: patient.id,
-                    }
+                    return launched(concurrentActive.case_id, concurrentActive.encounter_id, patient.id)
                   }
                 }
                 throw error
               }
 
-              return {
-                caseId: result.data.caseId,
-                encounterId: result.data.encounterId,
-                patientId: result.data.patientId,
-              }
+              return launched(result.data.caseId, result.data.encounterId, result.data.patientId)
             },
           },
           { providerModuleId: 'outpatient' },
@@ -1051,6 +1033,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
             createOutpatientAccessContributor(database),
           )
           workflowContext.attachPorts({
+            packSelection: linkContext.ports.tryResolve(PACK_SELECTION_PORT),
             accessJudgment,
             agentActionProposalLifecycle: linkContext.ports.tryResolve(AGENT_ACTION_PROPOSAL_SUBJECT_LIFECYCLE_PORT),
             billing: linkContext.optionalPort(BILLING_PORT),

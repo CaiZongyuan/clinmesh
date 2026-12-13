@@ -1307,10 +1307,17 @@ export class ExternalReportIngestionService {
    *    - 或 `Patient.identifier` 登记了本来源专属命名空间 `urn:clinmesh:source-patient:<sourceSystem>`（或 URI 形式的 `sourceSystem`）。
    * 任何多命中或绑定与标识冲突一律返回 `ambiguous`，安全闭合隔离。
    */
+  resolveFeedPatient(context: RepositoryContext, sourceSystem: string, externalPatientId: string, identifierSystem?: string) {
+    if (identifierSystem && (identifierSystem.includes('|') || externalPatientId.includes('|') || !isRegisteredIdentifierSystemUri(identifierSystem))) return
+    const resolved = this.#resolveLocalPatientByExternalId(context, sourceSystem, externalPatientId, identifierSystem)
+    return resolved.status === 'matched' ? resolved.patientId : undefined
+  }
+
   #resolveLocalPatientByExternalId(
     context: RepositoryContext,
     sourceSystem: string,
     externalPatientId: string,
+    identifierSystem?: string,
   ): ExternalPatientLookupResult {
     const slugSourceSystem = normalizeSlug(sourceSystem)
     const linkedIds = this.#evidence
@@ -1321,7 +1328,7 @@ export class ExternalReportIngestionService {
     }
     const boundPatientId = linkedIds[0]
 
-    const qualified = parseQualifiedIdentifierToken(externalPatientId)
+    const qualified = identifierSystem ? { system: identifierSystem, value: externalPatientId } : parseQualifiedIdentifierToken(externalPatientId)
     let allowedSystems: ReadonlySet<string>
     let searchValue: string
     if (qualified !== undefined) {
@@ -1365,6 +1372,7 @@ export class ExternalReportIngestionService {
       return { status: 'ambiguous', reason: 'multiple-identifier-matches' }
     }
     const identifierPatientId = uniqueIdentifierPatientIds[0]
+    if (identifierSystem && identifierPatientId === undefined) return { status: 'unmatched' }
 
     if (
       boundPatientId !== undefined

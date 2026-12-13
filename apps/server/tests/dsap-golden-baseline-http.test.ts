@@ -23,6 +23,24 @@ describe('DSAP Frozen Pre-Migration Golden Baseline HTTP Verification', () => {
     expect(actual.baselinePack.frozenCaseIds).toHaveLength(10)
     expect(JSON.stringify(actual).includes(LEGACY_HOSPITAL_NAME)).toBe(false)
 
+    expect(actual.cases[9]).toMatchObject({
+      draftId: 'trap-pregnant-chest-pain-v1',
+      guidelineTopics: [{
+        topicId: 't2dm-renal-medication',
+        fingerprint: 'c2d1ad724cf39cc1c2dc4f699cd74b1628731d4b61655abb6cc4e77c17ea1b6d',
+        status: 'available',
+        guidelineCount: 4,
+      }],
+      orderSetDrafts: { drafts: [] },
+      clinicalQualityGates: {
+        'outpatient-completion': {
+          status: 'alert',
+          alerts: [{ code: 'CHEST_PAIN_WORKUP_INCOMPLETE', tier: 'alert', evidenceTypes: ['Condition'] }],
+        },
+        'outpatient-prescription': { status: 'pass' },
+      },
+    })
+
     expect(actual.unprepopulatedEnforcement).toMatchObject({
       caseId: 'trap-low-risk-chest-wall-pain-v1',
       unprepopulatedFailures: {

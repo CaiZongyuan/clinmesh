@@ -87,6 +87,11 @@ export interface InpatientUnitContextDeps {
  * NEVER imports any sibling inpatient feature service (guarantees a 100% acyclic internal DAG).
  */
 export class InpatientUnitContext {
+  packSelection: import('../../clinical-evidence/ports.ts').PackSelectionPort | undefined
+
+  reviewFacts(context: ActorContext, id: string) {
+    return this.packSelection?.factsChanged(context, { kind: 'inpatient', id, patientId: this.admissionBinding(context, id).patientId }) ?? []
+  }
   readonly admissionRepo: InpatientAdmissionRepository
   readonly surgeryRepo: InpatientSurgeryRepository
   readonly recordRepo: InpatientRecordRepository
@@ -318,6 +323,7 @@ export class InpatientUnitContext {
       actorId: context.actorId,
       entries: input.entries,
     })
+    this.reviewFacts(context, input.admissionId)
   }
 
   detailUnchecked(

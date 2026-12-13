@@ -2298,7 +2298,7 @@ describe('Preview W2-14: clinical room SSO launch context exchange', () => {
       sourceId: 'ext-enc-belongs-to-a-mrn',
       sourceSystem: TRUSTED_ISSUER,
       payload: {
-        departmentCode: 'organization-clinmesh',
+        departmentCode: 'GM',
         departmentName: '全科门诊',
         encounterClass: 'outpatient',
         encounterStatus: 'in-progress',

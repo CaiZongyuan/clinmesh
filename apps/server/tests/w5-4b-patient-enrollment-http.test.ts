@@ -1,4 +1,5 @@
 import { apiErrorSchema } from '@clinmesh/contracts/his'
+import { clinicalPromptBundleSchema } from '@clinmesh/contracts/clinical-prompt-cards'
 import { orderSetDraftBundleSchema } from '@clinmesh/contracts/order-set-templates'
 import { adminDiseasePackEnablementResponseSchema } from '@clinmesh/contracts/disease-pack'
 import { diseasePackRuntimeBundleSchema, diseasePackToggleResponseSchema } from '@clinmesh/contracts/disease-pack'
@@ -9,17 +10,17 @@ import { z } from 'zod'
 import { selectAdditionalDoctorRole } from './fixtures/outpatient-workflow-http-helpers.ts'
 import { HOSPITAL_CATALOG_PORT } from '../src/modules/hospital-catalog/index.ts'
 import { CLINICAL_REPORTED_FACTS_PORT, DISEASE_PACK_DECLARATION_READ_PORT } from '../src/modules/clinical-evidence/ports.ts'
-import { SUBJECT_PACK_TRANSACTION_PORT } from '../src/modules/clinical-evidence/ports.ts'
+import { PACK_SELECTION_PORT, SUBJECT_PACK_TRANSACTION_PORT } from '../src/modules/clinical-evidence/ports.ts'
 import { clinicalReportedFactSchema } from '@clinmesh/contracts/clinical-reported-fact'
 import { clinicalFactLedgerSchema, clinicalFactVerificationResponseSchema } from '@clinmesh/contracts/clinical-fact-ledger'
 import { confirmPatientPackBindingResponseSchema, readPatientPackBindingsResponseSchema } from '@clinmesh/contracts/patient-pack-binding'
 import { commandReceiptLookupSchema } from '@clinmesh/contracts/his-operations'
 import { confirmEnrollmentCli, readSubjectCli } from './fixtures/patient-pack-cli.ts'
 import { applyMigrations, backupDatabase, canonicalStateHash, expectedSchemaVersion, openClinMeshDatabase, restoreDatabase } from '../src/infrastructure/sqlite/database.ts'
-import { directIntakeResponseSchema } from '@clinmesh/contracts/his'
+import { confirmDiagnosisResponseSchema, diagnosisDraftResponseSchema, directIntakeResponseSchema } from '@clinmesh/contracts/his'
 import { AuditQuery, WorkspaceRepository } from '../src/kernel/index.ts'
 import { CARE_TEAM_WRITE_PORT } from '../src/modules/identity/ports.ts'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -27,6 +28,10 @@ import { afterEach, expect, it } from 'vitest'
 import { createPatientResponseSchema, doctorQueueSchema, registrationCatalogSchema, registrationResponseSchema, triageResponseSchema, startVisitResponseSchema } from '@clinmesh/contracts/his'
 import { createClinMeshRuntime } from '../src/runtime.ts'
 import { FAST_TEST_PASSWORD_HASHER } from './fixtures/test-runtime.ts'
+import { createPciPaymentDrgFixture, preparePciPaymentDrgFixture } from './fixtures/pci-payment-drg.ts'
+import { artifactExamFixture } from './fixtures/artifact-exam.ts'
+import { installAndEnableFixturePack } from './fixtures/disease-pack-install.ts'
+import { assembleDiseasePackArtifact } from '../src/modules/clinical-evidence/index.ts'
 
 const roots: string[] = []
 const runtimes: Awaited<ReturnType<typeof createClinMeshRuntime>>[] = []
@@ -34,7 +39,7 @@ afterEach(async () => {
   for (const runtime of runtimes.splice(0)) await runtime.close()
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
-async function open(existingRoot?: string) {
+async function open(existingRoot?: string, beforePackReviewCommit?: (taskKey: string) => Promise<void>) {
   const root = existingRoot ?? mkdtempSync(join(tmpdir(), 'clinmesh-866-'))
   if (!roots.includes(root)) roots.push(root)
   const runtime = await createClinMeshRuntime({
@@ -42,6 +47,7 @@ async function open(existingRoot?: string) {
     cursorSecret: 'synthetic-cursor-secret-866-at-least-32', demoPassword: 'Synthetic-Password-Aa1!', migrationMode: 'apply',
     trustedOrigins: ['http://localhost'], skipStartupExamVerification: true, passwordHasher: FAST_TEST_PASSWORD_HASHER,
     chatCompletionsProvider: { completeJson: async () => { throw new Error('禁止模型调用') } },
+    ...(beforePackReviewCommit && { beforePackReviewCommit }),
   })
   runtimes.push(runtime)
   const login = async (email = 'doctor@demo.clinmesh.local') => {
@@ -63,7 +69,7 @@ async function open(existingRoot?: string) {
   })
   return { root, runtime, login, post, doctor, read, confirm }
 }
-async function startCase(w: Awaited<ReturnType<typeof open>>) {
+async function startCase(w: Awaited<ReturnType<typeof open>>, chiefComplaint = '合成常规复诊') {
   const registrar = 'registrar@demo.clinmesh.local'
   const patient = createPatientResponseSchema.parse(await w.post(registrar, '/api/his/v1/patients', { birthDate: '1964-06-15', gender: 'male', identifier: `SYN-866-${randomUUID()}`, name: '合成入组患者' })).data.patient
   const session = await w.login(registrar)
@@ -73,13 +79,405 @@ async function startCase(w: Awaited<ReturnType<typeof open>>) {
     visitDate: catalog.virtualDate, visitTypeId: catalog.visitTypes[0]!.id,
   }, { [`Patient/${patient.id}`]: patient.versionId })).data
   const triaged = triageResponseSchema.parse(await w.post('triage@demo.clinmesh.local', `/api/his/v1/encounters/${registered.encounterId}/actions/record-triage`, {
-    acuityCode: 'level-2', chiefComplaint: '胸痛', pulseBpm: 72, temperatureC: 36.5, respirationBpm: 18,
+    acuityCode: 'level-2', chiefComplaint, pulseBpm: 72, temperatureC: 36.5, respirationBpm: 18,
     bloodPressure: { systolicMmHg: 120, diastolicMmHg: 80 }, oxygenSaturationPct: 98,
   }, { [`Encounter/${registered.encounterId}`]: '1', [`Task/${registered.queueTaskId}`]: '1' })).data
-  startVisitResponseSchema.parse(await w.post('doctor@demo.clinmesh.local', `/api/his/v1/encounters/${registered.encounterId}/actions/start-first-visit`, {}, { [`Encounter/${registered.encounterId}`]: triaged.encounterVersion, [`Task/${triaged.doctorTaskId}`]: '1' }))
+  const started = startVisitResponseSchema.parse(await w.post('doctor@demo.clinmesh.local', `/api/his/v1/encounters/${registered.encounterId}/actions/start-first-visit`, {}, { [`Encounter/${registered.encounterId}`]: triaged.encounterVersion, [`Task/${triaged.doctorTaskId}`]: '1' }))
   const queue = doctorQueueSchema.parse(await (await w.runtime.app.request('/api/his/v1/doctor/queue', { headers: { cookie: w.doctor.cookie } })).json())
-  return { patientId: patient.id, caseId: queue.items.find(item => item.encounterId === registered.encounterId)!.caseId }
+  return { patientId: patient.id, caseId: queue.items.find(item => item.encounterId === registered.encounterId)!.caseId, encounterId: registered.encounterId, encounterVersion: started.data.encounterVersion, identifier: patient.identifier }
 }
+
+it('W5-4e 受信预加载仅召回本次建议，不允许跨患者或自报自动依据', async () => {
+  const world = await open()
+  const { patientId, caseId } = await startCase(world)
+  const context = world.doctor.actor
+  const visit = { kind: 'outpatient' as const, id: caseId, patientId }
+  const port = world.runtime.moduleHost.ports.resolve(PACK_SELECTION_PORT)
+  const declarations = world.runtime.moduleHost.ports.resolve(DISEASE_PACK_DECLARATION_READ_PORT)
+  const read = () => declarations.readSubjectBindings!(context, { subjectKind: 'outpatient', subjectId: caseId, patientId })
+  const cue = { kind: 'candidate-preload' as const, sourceId: 'synthetic-cue', version: '2', conceptCodes: ['I25.1'] }
+  expect(() => port.suggest(context, { ...visit, patientId: 'different' }, cue)).toThrow()
+  const forged = { ...cue, sourceKind: 'confirmed-diagnosis' }
+  expect(() => port.suggest(context, visit, forged)).toThrow()
+  expect(read().items).toEqual([])
+  port.suggest(context, visit, cue)
+  port.suggest(context, visit, cue)
+  port.suggest(context, visit, { ...cue, version: '1' })
+  expect(read().items.find(item => item.binding.packId === 'coronary-cad')?.binding).toMatchObject({ status: 'suggested', revision: 1, evidence: [{ sourceReference: 'candidate-preload/synthetic-cue', sourceVersion: '2' }] })
+  expect(read().enrollments).toEqual([])
+  const response = await world.runtime.app.request(`/api/his/v1/outpatient/cases/${caseId}/disease-packs/coronary-cad/toggle`, {
+    method: 'POST', headers: { cookie: world.doctor.cookie, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': randomUUID(), 'x-clinmesh-practitioner-role': world.doctor.actor.practitionerRoleId! },
+    body: JSON.stringify({ input: { expectedVersion: 1, overrideMode: 'enabled', note: '确认本次建议' } }),
+  })
+  expect(response.status, await response.clone().text()).toBe(200)
+  expect(diseasePackToggleResponseSchema.parse(await response.json()).data.bindingStatus).toBe('adopted')
+  expect(read().items.find(item => item.binding.packId === 'coronary-cad')?.binding).toMatchObject({
+    status: 'adopted', sourceKind: 'clinician-confirm', revision: 2,
+    evidence: [{ kind: 'clinician-confirm', suggestions: [{ sourceReference: 'candidate-preload/synthetic-cue', sourceVersion: '2' }] }],
+  })
+  expect(read().enrollments).toEqual([])
+})
+
+function barrier() {
+  let release!: () => void
+  const promise = new Promise<void>(resolve => { release = resolve })
+  return { promise, resolve: release }
+}
+
+it.each([true, false])('W5-4e 两次候选并发，旧事件先提交=%s 时只保留最新依据', async olderFirst => {
+  const gates = [barrier(), barrier()]
+  const tasks: string[] = []
+  const world = await open(undefined, key => gates[tasks.push(key) - 1]!.promise)
+  const { patientId, caseId } = await startCase(world)
+  const context = world.doctor.actor
+  const visit = { kind: 'outpatient' as const, id: caseId, patientId }
+  const port = world.runtime.moduleHost.ports.resolve(PACK_SELECTION_PORT)
+  for (const version of ['9', '10']) port.suggest(context, visit, { kind: 'phenotype', sourceId: 'synthetic', version, conceptCodes: ['I25.1'] })
+  expect(new Set(tasks).size).toBe(2)
+  for (const gate of olderFirst ? gates : gates.reverse()) {
+    gate.resolve()
+    await gate.promise
+  }
+  const result = world.runtime.moduleHost.ports.resolve(DISEASE_PACK_DECLARATION_READ_PORT).readSubjectBindings!(context, { subjectKind: visit.kind, subjectId: caseId, patientId })
+  expect(result.items.find(item => item.binding.packId === 'coronary-cad')?.binding).toMatchObject({ status: 'suggested', evidence: [{ sourceVersion: '10' }] })
+})
+
+it.each([true, false])('W5-4e 新线索不命中，旧任务先释放=%s，重启仍拒绝旧版', async olderFirst => {
+  const gates: ReturnType<typeof barrier>[] = []
+  const world = await open(undefined, () => {
+    const gate = barrier()
+    gates.push(gate)
+    return gate.promise
+  })
+  const { patientId, caseId } = await startCase(world)
+  const visit = { kind: 'outpatient' as const, id: caseId, patientId }
+  const send = (current: typeof world, version: string, code: string) => current.runtime.moduleHost.ports.resolve(PACK_SELECTION_PORT)
+    .suggest(current.doctor.actor, visit, { kind: 'phenotype', sourceId: 'changing', version, conceptCodes: [code] })
+  const read = (current: typeof world) => current.runtime.moduleHost.ports.resolve(DISEASE_PACK_DECLARATION_READ_PORT)
+    .readSubjectBindings!(current.doctor.actor, { subjectKind: visit.kind, subjectId: caseId, patientId }).items
+  send(world, '8', 'I25.1')
+  const initial = gates.shift()!
+  initial.resolve()
+  await initial.promise
+  expect(read(world).map(item => item.binding.packId)).toEqual(['coronary-cad', 'familial-hypercholesterolemia'])
+  send(world, '9', 'I25.1')
+  send(world, '10', 'NO-MATCH')
+  for (const gate of olderFirst ? gates : gates.reverse()) {
+    gate.resolve()
+    await gate.promise
+  }
+  expect(read(world)).toEqual([])
+  await runtimes.pop()!.close()
+  const recovered = await open(world.root)
+  send(recovered, '9', 'I25.1')
+  expect(read(recovered)).toEqual([])
+})
+
+it('W5-4e 改命中其他包后在提交前中断，补扫保留独立来源并拒绝旧版', async () => {
+  const gate = barrier()
+  const world = await open(undefined, () => gate.promise)
+  const { patientId, caseId } = await startCase(world)
+  const visit = { kind: 'outpatient' as const, id: caseId, patientId }
+  const send = (active: typeof world, sourceId: string, version: string, code: string) => active.runtime.moduleHost.ports.resolve(PACK_SELECTION_PORT)
+    .suggest(active.doctor.actor, visit, { kind: 'candidate-preload', sourceId, version, conceptCodes: [code] })
+  send(world, 'first', '9', 'I25.1')
+  send(world, 'independent', '1', 'I25.1')
+  send(world, 'first', '10', 'E11')
+  await runtimes.pop()!.close()
+  gate.resolve()
+  const recovered = await open(world.root)
+  send(recovered, 'first', '9', 'I25.1')
+  const read = () => recovered.runtime.moduleHost.ports.resolve(DISEASE_PACK_DECLARATION_READ_PORT)
+    .readSubjectBindings!(recovered.doctor.actor, { subjectKind: visit.kind, subjectId: caseId, patientId }).items.map(item => item.binding)
+  expect(read()).toMatchObject([
+    { packId: 'coronary-cad', revision: 1, evidence: [
+      { sourceReference: 'candidate-preload/independent', sourceVersion: '1' },
+      { sourceReference: 'candidate-preload/first', sourceVersion: '10' },
+    ] },
+    { packId: 'familial-hypercholesterolemia', revision: 1, evidence: [{ sourceReference: 'candidate-preload/independent', sourceVersion: '1' }] },
+    { packId: 't2dm-renal-care', revision: 1, evidence: [{ sourceReference: 'candidate-preload/first', sourceVersion: '10' }] },
+  ])
+  send(recovered, 'independent', '2', 'NO-MATCH')
+  expect(read()).toMatchObject([
+    { packId: 'coronary-cad', revision: 2, evidence: [{ sourceReference: 'candidate-preload/first', sourceVersion: '10' }] },
+    { packId: 't2dm-renal-care', revision: 1 },
+  ])
+})
+
+it.each(['disable', 'adopt', 'restart', 'reset'] as const)('W5-4e 在建议提交前发生 %s 时不丢失医生决定或持久事实', async action => {
+  const gate = barrier()
+  const tasks = new Set<string>()
+  const world = await open(undefined, key => { tasks.add(key); return gate.promise })
+  const { patientId, caseId } = await startCase(world, '胸痛')
+  const key = { subjectKind: 'outpatient' as const, subjectId: caseId, patientId }
+  const read = (current: typeof world) => current.runtime.moduleHost.ports.resolve(DISEASE_PACK_DECLARATION_READ_PORT).readSubjectBindings!(current.doctor.actor, key).items
+  expect(tasks.size).toBeGreaterThan(0)
+  expect(read(world)).toEqual([])
+  const pending = diseasePackRuntimeBundleSchema.parse(await (await world.runtime.app.request(`/api/his/v1/outpatient/cases/${caseId}/disease-packs`, { headers: { cookie: world.doctor.cookie } })).json())
+  expect(pending.packs.find(pack => pack.packId === 'coronary-cad')).toMatchObject({ currentStageId: null, allowedTools: [], activationStatus: 'inactive' })
+  expect(read(world)).toEqual([])
+  if (action === 'reset') {
+    const admin = await world.login('admin@demo.clinmesh.local')
+    const reset = await world.runtime.app.request(`/api/sim/v1/scenario-runs/${admin.actor.scenarioRunId}/actions/reset`, {
+      method: 'POST', headers: { cookie: admin.cookie, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': randomUUID(), 'x-clinmesh-practitioner-role': admin.actor.practitionerRoleId! }, body: '{}',
+    })
+    expect(reset.status, await reset.clone().text()).toBe(200)
+    gate.resolve()
+    await gate.promise
+    expect(read(world)).toEqual([])
+    return
+  }
+  if (action === 'restart') {
+    await runtimes.pop()!.close()
+    gate.resolve()
+    const recovered = await open(world.root)
+    expect(read(recovered)).toContainEqual(expect.objectContaining({ binding: expect.objectContaining({ status: 'suggested', revision: 1 }) }))
+    return
+  }
+  const result = await world.runtime.app.request(`/api/his/v1/patients/${patientId}/disease-pack-bindings/${action}`, {
+    method: 'POST', headers: { cookie: world.doctor.cookie, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': randomUUID(), 'x-clinmesh-practitioner-role': world.doctor.actor.practitionerRoleId! },
+    body: JSON.stringify({ input: { subjectKind: 'outpatient', subjectId: caseId, packId: 'coronary-cad', packVersion: '2026-12-11.r1', expectedRevision: 0, reason: '责任医生决定' } }),
+  })
+  expect(result.status, await result.clone().text()).toBe(200)
+  gate.resolve()
+  await gate.promise
+  expect(read(world).find(item => item.binding.packId === 'coronary-cad')?.binding).toMatchObject({ sourceKind: 'clinician-confirm', revision: 1, status: action === 'disable' ? 'disabled' : 'adopted' })
+})
+
+it('W5-4e 分诊主诉只产生本次建议，读取与重启不重复写入', async () => {
+  const world = await open()
+  const { patientId, caseId } = await startCase(world, '胸痛')
+  const key = { subjectKind: 'outpatient' as const, subjectId: caseId, patientId }
+  const read = (current: typeof world) => current.runtime.moduleHost.ports.resolve(DISEASE_PACK_DECLARATION_READ_PORT).readSubjectBindings!(current.doctor.actor, key)
+  const snapshot = read(world)
+  expect(snapshot.enrollments).toEqual([])
+  expect(snapshot.items.find(item => item.binding.packId === 'coronary-cad')?.binding).toMatchObject({ status: 'suggested', revision: 1, sourceKind: 'trigger-suggestion', evidence: [{ candidate: { basis: expect.arrayContaining([expect.objectContaining({ kind: 'chief-complaint' })]) } }] })
+  const response = await world.runtime.app.request(`/api/his/v1/outpatient/cases/${caseId}/disease-packs`, { headers: { cookie: world.doctor.cookie } })
+  const bundle = diseasePackRuntimeBundleSchema.parse(await response.json())
+  expect(bundle.packs.find(item => item.packId === 'coronary-cad')).toMatchObject({ bindingStatus: 'suggested', currentStageId: null, activationStatus: 'inactive', allowedTools: [] })
+  expect(read(world)).toEqual(snapshot)
+  const prompts = clinicalPromptBundleSchema.parse(await (await world.runtime.app.request(`/api/his/v1/doctor/cases/${caseId}/clinical-prompts?timing=encounter-open`, { headers: { cookie: world.doctor.cookie } })).json())
+  expect(prompts.llmInvocationCount).toBe(0)
+  expect(prompts.cards).toContainEqual(expect.objectContaining({ packId: 'coronary-cad', category: 'recognition', blockingTier: 'none' }))
+  await runtimes.pop()!.close()
+  expect(read(await open(world.root))).toEqual(snapshot)
+})
+
+function bindingEffects(commands: CommandExecutor) {
+  const changes: unknown[] = []
+  commands.subscribe((_, effects) => changes.push(...effects.filter(effect => effect.reference.startsWith('PatientPackBinding/'))))
+  return changes
+}
+
+it('W5-4e 登记号别按目录编码和版本自动采用', async () => {
+  const world = await open()
+  const changes = bindingEffects(world.runtime.commands)
+  world.runtime.database.driver.prepare("UPDATE outpatient_catalog SET code='CLINIC-CARD-CAD',version=7 WHERE item_id='visit-general'").run()
+  const { patientId, caseId } = await startCase(world)
+  const port = world.runtime.moduleHost.ports.resolve(DISEASE_PACK_DECLARATION_READ_PORT)
+  const result = port.readSubjectBindings!(world.doctor.actor, { subjectKind: 'outpatient', subjectId: caseId, patientId })
+  expect(result.enrollments).toMatchObject([{ status: 'active', sourceKind: 'specialist-visit', revision: 1 }])
+  expect(changes).toEqual([result.enrollments[0]!, result.items.find(item => item.binding.packId === 'coronary-cad')!.binding].map(row => ({
+    kind: 'created', reference: `PatientPackBinding/${row.bindingId}`, versionId: '1',
+  })))
+  expect(result.items.find(item => item.binding.packId === 'coronary-cad')?.binding).toMatchObject({ status: 'adopted', evidence: [{ code: 'CLINIC-CARD-CAD', sourceVersion: '7' }] })
+  const response = await world.runtime.app.request(`/api/his/v1/outpatient/cases/${caseId}/disease-packs`, { headers: { cookie: world.doctor.cookie } })
+  const entry = diseasePackRuntimeBundleSchema.parse(await response.json()).packs.find(pack => pack.packId === 'coronary-cad')
+  expect(entry).toMatchObject({ bindingSource: 'specialist-visit', activationReason: 'automatic-adoption', manualOverride: null })
+  expect(entry?.manualOverrideNote).toBeUndefined()
+})
+
+it('W5-4e 长期入组在新就诊仅建议当前版本，历史采用保持原版', async () => {
+  const world = await open()
+  const admin = await world.login('admin@demo.clinmesh.local')
+  const install = async (version: string, revision: number) => {
+    const base = artifactExamFixture({ version })
+    const files = new Map(base.files)
+    files.set('manifest.json', Buffer.from(JSON.stringify({ ...base.manifest, platformVersionRange: '>=0.0.0', terminologyDependencies: [], referenceDataDependencies: [],
+      applicability: { departmentCodes: ['GM'], specialtyClinicCodes: ['CLINIC-SYNTHETIC'] } })))
+    await installAndEnableFixturePack(world.runtime, admin.cookie, assembleDiseasePackArtifact(files), revision)
+  }
+  await install('1.2.3', 0)
+  world.runtime.database.driver.prepare("UPDATE outpatient_catalog SET code='CLINIC-SYNTHETIC',version=7 WHERE item_id='visit-general'").run()
+  const { patientId, caseId } = await startCase(world)
+  const declarations = world.runtime.moduleHost.ports.resolve(DISEASE_PACK_DECLARATION_READ_PORT)
+  const read = (subjectId: string) => declarations.readSubjectBindings!(world.doctor.actor, { subjectKind: 'outpatient', subjectId, patientId })
+  const first = read(caseId)
+  expect(first.items).toMatchObject([{ binding: { status: 'adopted', packVersion: '1.2.3' } }])
+  await install('1.2.4', 1)
+  world.runtime.database.driver.prepare("UPDATE outpatient_case SET status='completed' WHERE case_id=?").run(caseId)
+  const registrar = await world.login('registrar@demo.clinmesh.local')
+  const catalog = registrationCatalogSchema.parse(await (await world.runtime.app.request('/api/his/v1/catalogs/registration', { headers: { cookie: registrar.cookie } })).json())
+  const second = directIntakeResponseSchema.parse(await world.post('doctor@demo.clinmesh.local', '/api/his/v1/outpatient/cases/actions/direct-intake', {
+    patientId, departmentId: catalog.departments[0]!.id, locationId: catalog.locations[0]!.id, initialStatus: 'first-visit', intakeSource: 'direct-intake',
+  }, { [`Patient/${patientId}`]: '1' })).data
+  expect(read(caseId)).toEqual(first)
+  expect(read(second.caseId).enrollments).toEqual(first.enrollments)
+  expect(read(second.caseId).items).toMatchObject([{ binding: { status: 'suggested', packVersion: '1.2.4',
+    evidence: [{ sourceReference: `PatientPackBinding/${first.enrollments[0]!.bindingId}`, sourceVersion: '1' }] } }])
+})
+
+it('W5-4e 已安装的住院包仅在实际完成 PCI 后采用', async () => {
+  const fixture = await createPciPaymentDrgFixture(await preparePciPaymentDrgFixture())
+  try {
+    const base = artifactExamFixture()
+    const files = new Map(base.files)
+    files.set('manifest.json', Buffer.from(JSON.stringify({ ...base.manifest, platformVersionRange: '>=0.0.0', terminologyDependencies: [], referenceDataDependencies: [],
+      applicability: { departmentCodes: ['medicine'], autoActivateOn: { completedProcedureCodePrefixes: ['36.07'] } } })))
+    const cookie = await fixture.login('admin')
+    await installAndEnableFixturePack(fixture.runtime, cookie, assembleDiseasePackArtifact(files))
+    const stay = await fixture.preparePciAdmission()
+    const actor = (await fixture.runtime.identity.resolveSessionContext(new Headers({ cookie }))).actor
+    const port = fixture.runtime.moduleHost.ports.resolve(DISEASE_PACK_DECLARATION_READ_PORT)
+    const read = () => port.readSubjectBindings!(actor, { subjectKind: 'inpatient', subjectId: stay.admissionId, patientId: stay.patientId })
+    expect(read().enrollments).toEqual([])
+    const changes = bindingEffects(fixture.runtime.commands)
+    const execution = await fixture.executePci(stay)
+    expect(changes).toEqual([read().enrollments[0]!, read().items.find(item => item.binding.packId === 'independent-exam')!.binding].map(row => ({
+      kind: 'created', reference: `PatientPackBinding/${row.bindingId}`, versionId: '1',
+    })))
+    expect(read().enrollments).toMatchObject([{ status: 'active', sourceKind: 'performed-procedure' }])
+    expect(read().items.find(item => item.binding.packId === 'independent-exam')?.binding).toMatchObject({ status: 'adopted', evidence: [{ code: '36.0700', sourceReference: `Procedure/${execution.id}` }] })
+  } finally { await fixture.close() }
+})
+
+it('W5-4e 医院入组在原事务保存退出提示，补扫不增加修订', async () => {
+  const gate = barrier()
+  const world = await open(undefined, () => gate.promise)
+  const admin = await world.login('admin@demo.clinmesh.local')
+  const base = artifactExamFixture({ exitCondition: { kind: 'not', node: { kind: 'fact', category: 'laboratory', itemCodes: ['13457-7'], presence: 'present', requireEligible: true } } })
+  const files = new Map(base.files)
+  files.set('manifest.json', Buffer.from(JSON.stringify({ ...base.manifest, platformVersionRange: '>=0.0.0', terminologyDependencies: [], referenceDataDependencies: [],
+    applicability: { departmentCodes: ['GM'], autoActivateOn: { hospitalEnrollmentTags: ['synthetic-exit'] } } })))
+  await installAndEnableFixturePack(world.runtime, admin.cookie, assembleDiseasePackArtifact(files))
+  const { patientId, encounterId, caseId, identifier } = await startCase(world)
+  const { workspaceId, epoch } = world.doctor.actor
+  const result = await world.runtime.inboundReliability.ingestRawMessage({
+    workspaceId, epoch, portKey: 'patient-encounter-feed', sourceSystem: 'synthetic-empi', sourceMessageId: randomUUID(),
+    rawPayload: JSON.stringify({ sourceSystem: 'synthetic-empi', eventType: 'encounter-updated', externalPatientId: identifier, externalEncounterId: encounterId,
+      patientIdentifierSystem: 'https://caizongyuan.github.io/clinmesh/fhir/synthetic-patient-id',
+      hospitalEnrollment: { tag: 'synthetic-exit', sourceRecordId: 'exit', sourceVersion: 1, status: 'active', effectiveAt: '2020-01-01T00:00:00.000Z' } }),
+  })
+  expect(result.outcome).toBe('accepted')
+  const read = (current: typeof world) => current.runtime.moduleHost.ports.resolve(DISEASE_PACK_DECLARATION_READ_PORT)
+    .readSubjectBindings!(current.doctor.actor, { subjectKind: 'outpatient', subjectId: caseId, patientId }).items
+  const initial = read(world)
+  expect(initial).toMatchObject([{ binding: { status: 'adopted', revision: 1, review: { reason: 'exit-condition', sourceReference: `Ledger/${caseId}`, sourceVersion: expect.stringMatching(/^[a-f0-9]{64}$/) } } }])
+  gate.resolve()
+  await gate.promise
+  await runtimes.pop()!.close()
+  expect(read(await open(world.root))).toEqual(initial)
+})
+
+it('W5-4e 医院入组只接受匹配的就诊，撤销后保留长期决定并拒绝乱序来源', async () => {
+  const world = await open()
+  const { patientId, encounterId, caseId, identifier } = await startCase(world)
+  const changes = bindingEffects(world.runtime.commands)
+  const { workspaceId, epoch } = world.doctor.actor
+  const send = (sourceVersion?: number, status = 'active', externalPatientId = identifier, sourceRecordId = 'synthetic-record', eventType = 'encounter-updated') => world.runtime.inboundReliability.ingestRawMessage({
+    workspaceId, epoch, portKey: 'patient-encounter-feed', sourceSystem: 'synthetic-empi', sourceMessageId: randomUUID(),
+    rawPayload: JSON.stringify({ sourceSystem: 'synthetic-empi', eventType, externalPatientId, externalEncounterId: encounterId,
+      patientIdentifierSystem: externalPatientId === patientId ? undefined : 'https://caizongyuan.github.io/clinmesh/fhir/synthetic-patient-id',
+      hospitalEnrollment: sourceVersion === undefined ? undefined : { tag: 'cad-chronic-management', sourceRecordId, sourceVersion, status, effectiveAt: '2020-01-01T00:00:00.000Z' } }),
+  })
+  const read = async () => readPatientPackBindingsResponseSchema.parse(await (await world.read(patientId)).json()).items
+  expect((await send()).outcome).toBe('accepted')
+  expect((await send(1, 'active', 'other-patient')).outcome).toBe('dead-lettered')
+  expect((await send(1, 'active', patientId)).outcome).toBe('dead-lettered')
+  expect((await send(10, 'expired', identifier, 'expired-first')).outcome).toBe('accepted')
+  expect((await send(9, 'active', identifier, 'expired-first')).outcome).toBe('ignored-stale')
+  expect((await send(1, 'active', identifier, 'cancelled', 'encounter-cancelled')).outcome).toBe('dead-lettered')
+  expect(await read()).toEqual([])
+  expect((await send(2)).outcome).toBe('accepted')
+  expect(await read()).toMatchObject([{ sourceKind: 'hospital-enrollment', status: 'active', activatedByActorId: 'actor-system-background' }])
+  expect((await send(2)).outcome).toBe('duplicate')
+  expect((await send(2, 'revoked')).outcome).toBe('dead-lettered')
+  expect((await send(4, 'revoked')).outcome).toBe('accepted')
+  expect((await send(3)).outcome).toBe('ignored-stale')
+  expect(await read()).toMatchObject([{ status: 'active', revision: 1 }])
+  const declarations = world.runtime.moduleHost.ports.resolve(DISEASE_PACK_DECLARATION_READ_PORT)
+  const subject = declarations.readSubjectBindings!(world.doctor.actor, { subjectKind: 'outpatient', subjectId: caseId, patientId }).items.find(item => item.binding.packId === 'coronary-cad')!.binding
+  expect(changes).toEqual([
+    { kind: 'created', reference: `PatientPackBinding/${(await read())[0]!.bindingId}`, versionId: '1' },
+    { kind: 'created', reference: `PatientPackBinding/${subject.bindingId}`, versionId: '1' },
+    { kind: 'updated', reference: `PatientPackBinding/${subject.bindingId}`, versionId: '2' },
+  ])
+  expect(declarations.readSubjectBindings!(world.doctor.actor, { subjectKind: 'outpatient', subjectId: caseId, patientId }).items).toContainEqual(expect.objectContaining({ binding: expect.objectContaining({ status: 'adopted', review: expect.objectContaining({ reason: 'hospital-revoked' }) }) }))
+})
+
+it('W5-4e 门诊诊断草稿不入组，确诊后锁版，更正诊断时旧复查晚到也只标记复查', async () => {
+  const gates: ReturnType<typeof barrier>[] = []
+  const world = await open(undefined, () => {
+    const gate = barrier()
+    gates.push(gate)
+    return gate.promise
+  })
+  const { patientId, caseId, encounterId, encounterVersion } = await startCase(world, '胸痛')
+  const path = `/api/his/v1/encounters/${encounterId}/diagnosis`
+  const expectedVersions = { [`Encounter/${encounterId}`]: encounterVersion }
+  const draft = await world.runtime.app.request(`${path}/draft`, {
+    method: 'PUT', headers: { cookie: world.doctor.cookie, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': randomUUID(), 'x-clinmesh-practitioner-role': world.doctor.actor.practitionerRoleId! },
+    body: JSON.stringify({ expectedVersions, input: { expectedDraftVersion: 0, entries: [{ catalogItemId: 'diagnosis-coronary-heart-disease', role: 'primary' }] } }),
+  })
+  expect(draft.status, await draft.clone().text()).toBe(200)
+  const read = async () => readPatientPackBindingsResponseSchema.parse(await (await world.read(patientId)).json()).items
+  expect(await read()).toEqual([])
+  const changes = bindingEffects(world.runtime.commands)
+  const confirmed = confirmDiagnosisResponseSchema.parse(await world.post('doctor@demo.clinmesh.local', `${path}/actions/confirm`, { expectedDraftVersion: diagnosisDraftResponseSchema.parse(await draft.json()).data.draftVersion }, expectedVersions)).data
+  expect(await read()).toMatchObject([{ sourceKind: 'confirmed-diagnosis', status: 'active', packVersion: null, revision: 1 }])
+  const ledger = clinicalFactLedgerSchema.parse(await (await world.runtime.app.request(`/api/his/v1/outpatient/cases/${caseId}/clinical-fact-ledger`, {
+    headers: { cookie: world.doctor.cookie, 'x-clinmesh-practitioner-role': world.doctor.actor.practitionerRoleId! },
+  })).json())
+  const factVersions = ledger.facts.map(({ factId, provenance, presence, eligibleForScoringAndRedLine, relation }) => [
+    factId, provenance.recordType, provenance.recordId, provenance.recordVersion, presence, eligibleForScoringAndRedLine, relation.supersededByFactId,
+  ])
+  const factVersion = createHash('sha256').update(JSON.stringify(factVersions.sort())).digest('hex')
+  const stages = (active: typeof world) => active.runtime.database.driver.prepare(`
+    SELECT audit_id, from_stage_id, to_stage_id FROM disease_pack_stage_audit
+    WHERE workspace_id=? AND epoch=? AND subject_kind='outpatient' AND subject_id=? AND pack_id='coronary-cad'
+  `).all(active.doctor.actor.workspaceId, active.doctor.actor.epoch, caseId)
+  const initialStages = stages(world)
+  expect(initialStages).toEqual([{ audit_id: expect.stringMatching(new RegExp(`^stage:[a-f0-9]{64}:${factVersion}$`)), from_stage_id: null, to_stage_id: 'initial-visit' }])
+  const declarations = world.runtime.moduleHost.ports.resolve(DISEASE_PACK_DECLARATION_READ_PORT)
+  expect(declarations.readSubjectBindings!(world.doctor.actor, { subjectKind: 'outpatient', subjectId: caseId, patientId }).items).toContainEqual(expect.objectContaining({ binding: expect.objectContaining({ status: 'adopted', sourceKind: 'confirmed-diagnosis', packVersion: expect.any(String) }) }))
+  const revisedVersions = { [`Encounter/${encounterId}`]: confirmed.encounterVersion }
+  const revised = await world.runtime.app.request(`${path}/draft`, {
+    method: 'PUT', headers: { cookie: world.doctor.cookie, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': randomUUID(), 'x-clinmesh-practitioner-role': world.doctor.actor.practitionerRoleId! },
+    body: JSON.stringify({ expectedVersions: revisedVersions, input: { expectedDraftVersion: confirmed.diagnosisVersion, entries: [{ catalogItemId: 'diagnosis-fever', role: 'primary' }] } }),
+  })
+  expect(revised.status, await revised.clone().text()).toBe(200)
+  const corrected = confirmDiagnosisResponseSchema.parse(await world.post('doctor@demo.clinmesh.local', `${path}/actions/confirm`, { expectedDraftVersion: diagnosisDraftResponseSchema.parse(await revised.json()).data.draftVersion }, revisedVersions)).data
+  expect(gates.length).toBeGreaterThan(1)
+  for (const gate of gates.reverse()) {
+    gate.resolve()
+    await gate.promise
+  }
+  const result = declarations.readSubjectBindings!(world.doctor.actor, { subjectKind: 'outpatient', subjectId: caseId, patientId })
+  expect(result.enrollments).toMatchObject([{ status: 'active', revision: 1 }])
+  expect(result.items.find(item => item.binding.packId === 'coronary-cad')?.binding).toMatchObject({ status: 'adopted', revision: 2, review: { reason: 'source-invalid' } })
+  const previous = result.items.find(item => item.binding.packId === 'coronary-cad')!.binding
+  expect(changes).toEqual([result.enrollments[0]!, previous].map(row => ({ kind: 'created', reference: `PatientPackBinding/${row.bindingId}`, versionId: '1' })))
+  const latestVersions = { [`Encounter/${encounterId}`]: corrected.encounterVersion }
+  const latestDraft = await world.runtime.app.request(`${path}/draft`, {
+    method: 'PUT', headers: { cookie: world.doctor.cookie, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': randomUUID(), 'x-clinmesh-practitioner-role': world.doctor.actor.practitionerRoleId! },
+    body: JSON.stringify({ expectedVersions: latestVersions, input: { expectedDraftVersion: corrected.diagnosisVersion, entries: [{ catalogItemId: 'diagnosis-hypertension', role: 'primary' }] } }),
+  })
+  expect(latestDraft.status, await latestDraft.clone().text()).toBe(200)
+  await world.post('doctor@demo.clinmesh.local', `${path}/actions/confirm`, { expectedDraftVersion: diagnosisDraftResponseSchema.parse(await latestDraft.json()).data.draftVersion }, latestVersions)
+  for (const gate of gates.reverse()) {
+    gate.resolve()
+    await gate.promise
+  }
+  const current = (active: typeof world) => active.runtime.moduleHost.ports.resolve(DISEASE_PACK_DECLARATION_READ_PORT)
+    .readSubjectBindings!(active.doctor.actor, { subjectKind: 'outpatient', subjectId: caseId, patientId }).items.find(item => item.binding.packId === 'coronary-cad')!.binding
+  const updated = current(world)
+  expect(updated).toMatchObject({ bindingId: previous.bindingId, status: 'adopted', revision: 3, review: { reason: 'source-invalid', sourceReference: `Ledger/${caseId}`, sourceVersion: expect.stringMatching(/^[a-f0-9]{64}$/) } })
+  expect(updated.review!.sourceVersion).not.toBe(previous.review!.sourceVersion)
+  await runtimes.pop()!.close()
+  const restarted = await open(world.root)
+  expect(current(restarted)).toEqual(updated)
+  expect(stages(restarted)).toEqual(initialStages)
+})
 function openLegacyDatabase(capturedRoot: string, root: string) {
   const migrations = join(root, 'migrations')
   cpSync(new URL('../drizzle', import.meta.url), migrations, { recursive: true, filter: path => !path.endsWith('.sql') || path.split('/').at(-1)! < '0173_' })
@@ -483,11 +881,15 @@ it('医生采信长编号外院事实后可精确确认并重读入组依据', a
   const ledger = clinicalFactLedgerSchema.parse(await (await w.runtime.app.request(`${path}/clinical-fact-ledger`, { headers })).json())
   const fact = ledger.facts.find(row => row.provenance.recordId === sourceReference)!
   expect(fact.factId.length).toBeGreaterThan(128)
+  const bindings = () => w.runtime.moduleHost.ports.resolve(DISEASE_PACK_DECLARATION_READ_PORT).readSubjectBindings!(w.doctor.actor, { subjectKind: 'outpatient', subjectId: caseId, patientId })
+  expect(bindings().items).toEqual([])
   const verified = await w.runtime.app.request(`${path}/clinical-fact-verifications`, {
     method: 'POST', headers: { ...headers, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': randomUUID() },
     body: JSON.stringify({ input: { factId: fact.factId, expectedSourceVersion: fact.provenance.recordVersion } }),
   })
   expect(verified.status, await verified.clone().text()).toBe(200)
+  expect(bindings().items.find(item => item.binding.packId === 'coronary-cad')?.binding).toMatchObject({ status: 'suggested', sourceKind: 'trigger-suggestion' })
+  expect(bindings().enrollments).toEqual([])
   const evidence = [{ kind: 'clinical-fact', factId: fact.factId, sourceReference: `Condition/${sourceReference}`, sourceVersion: fact.provenance.recordVersion }]
   const response = await w.confirm(patientId, { ...confirmation(caseId), evidence })
   expect(response.status, await response.clone().text()).toBe(200)
