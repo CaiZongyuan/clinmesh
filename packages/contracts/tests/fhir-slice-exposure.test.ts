@@ -11,7 +11,11 @@ import {
 import { getAssemblyPresetDefinition } from '../src/runtime-assembly.ts'
 
 describe('FHIR slice exposure and CapabilityStatement pruning contracts', () => {
-  it('preserves all 27 registered resources and full searchParam targets for full-hospital', () => {
+  it('keeps CarePlan read-only and owned by the longitudinal domain', () => {
+    expect(fhirCapabilityRegistry.resources.find(entry => entry.type === 'CarePlan')?.ownerKind).toBe('domain-projection')
+  })
+
+  it('preserves all 28 registered resources and full searchParam targets for full-hospital', () => {
     const allTypes = fhirCapabilityRegistry.resources.map(entry => entry.type)
     expect(resolveExposedFhirResourceTypes()).toEqual(allTypes)
     expect(resolveExposedFhirResourceTypes({

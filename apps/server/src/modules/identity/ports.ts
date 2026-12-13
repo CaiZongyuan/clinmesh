@@ -588,6 +588,7 @@ export type CareTeamTransferBlocker = (
 ) => CareTeamTransferBlockReason | void
 
 export interface CareTeamServicePort extends CareTeamWritePort {
+  assertPlanRole(actor: ActorContext, roleId: string, code: 'outpatient-doctor' | 'followup-nurse', organizationId: string): void
   activeClosureBackup(actor: ActorContext, closureId: string): string | undefined
   findOutpatientCaseId(scope: Pick<ActorContext, 'workspaceId' | 'epoch'>, assignmentId: string): string | undefined
   listAssignments(

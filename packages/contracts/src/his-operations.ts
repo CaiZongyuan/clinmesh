@@ -822,6 +822,16 @@ const operationCliMetadataList = [
     requirements: { expectedVersions: false, idempotency: 'required' }, summary: '认领患者未关联的外部报告回执',
   },
   {
+    cliPath: ['longitudinal', 'care-plan', 'list'], id: 'longitudinal.care-plan.list',
+    identities: ['agent', 'human'], mode: 'query', requirements: { expectedVersions: false, idempotency: 'none' },
+    risk: 'read', roles: ['outpatient-doctor', 'followup-nurse'], summary: '列出当前岗位有权访问的患者照护计划', version: 1,
+  },
+  {
+    cliPath: ['longitudinal', 'care-plan', 'read'], id: 'longitudinal.care-plan.read',
+    identities: ['agent', 'human'], mode: 'query', requirements: { expectedVersions: false, idempotency: 'none' },
+    risk: 'read', roles: ['outpatient-doctor', 'followup-nurse'], summary: '读取照护计划及签批锁定的随访方案', version: 1,
+  },
+  {
     cliPath: ['longitudinal', 'closure', 'list'],
     id: 'longitudinal.closure.list',
     identities: ['agent', 'human'],
@@ -4101,6 +4111,8 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
   'care-team.list': 'clinmesh-doctor',
   'care-team.transfer': 'clinmesh-doctor',
   'longitudinal.closure.list': 'clinmesh-doctor',
+  'longitudinal.care-plan.list': 'clinmesh-doctor',
+  'longitudinal.care-plan.read': 'clinmesh-doctor',
   'longitudinal.closure.abnormal-followup': 'clinmesh-doctor',
   'longitudinal.closure.issue-external': 'clinmesh-doctor',
   'longitudinal.closure.return-visit': 'clinmesh-doctor',
@@ -4613,6 +4625,8 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   'admin.model-usage.feature-quotas.update': 'agent-runtime',
   // clinical-proposal
   'longitudinal.closure.list': 'longitudinal-care',
+  'longitudinal.care-plan.list': 'longitudinal-care',
+  'longitudinal.care-plan.read': 'longitudinal-care',
   'longitudinal.closure.abnormal-followup': 'longitudinal-care',
   'longitudinal.closure.issue-external': 'longitudinal-care',
   'longitudinal.closure.return-visit': 'longitudinal-care',

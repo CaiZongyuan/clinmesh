@@ -10,6 +10,12 @@
 
 核对后从工作列表或顶栏打开「闭环签批」，核对报告版本和待回申请，保存说明与下一步。预演后由医生本人签批。CLI 对应 `clinmesh longitudinal action edit`、`preview` 和 `apply`。版本变化时重新读取并核对，禁止将旧说明自动套用到新版。参见[逐版放行与更正追回](../architecture/examinations-and-reports.md#闭环逐版放行与更正追回)。
 
+## 照护计划
+
+门诊医生、随访护士及其获授权助手可用 `clinmesh longitudinal care-plan list --patient-id <patient-id>` 查询当前岗位有权读取的计划，用 `clinmesh longitudinal care-plan read --plan-id <plan-id>` 核对签批目标和方案。
+
+门诊医生查询候选时附加 `--subject-kind outpatient --subject-id <case-id>`。无当前就诊时可用 `--subject-kind patient --subject-id <patient-id>`。助手从已采用的候选中起草[计划建议](../architecture/agent-integration.md#照护计划查询与提议)，医生核对个体目标、日程、异常升级和责任分配后采纳或编辑。采纳后仍需责任医生本人单独预演并签批计划组。预演结果变化时重新核对摘要，助手和护士均不可代签。
+
 ## 业务会话与能力策略
 
 患者入口须由有权处理该事项的人类职工签发。`clinmesh identity patient-channel entry issue` 不接受任何 Agent Grant。令牌丢失时，查回执或重试原幂等键都无法找回明文；请由职工重新签发，旧入口随即失效，原核对锁定仍然有效。见[患者通道认证](../architecture/security-and-reliability.md#患者通道认证)。

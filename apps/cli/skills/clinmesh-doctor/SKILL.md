@@ -562,6 +562,17 @@ clinmesh clinical-changeset propose --input '{"subjectKind":"outpatient","subjec
 
 草稿的 `reportedFactReferences` 为独立的自报事实引用数组，每项是 `{ factId, sourceReference, sourceVersion }`，不替代原 `sourceReferences` FHIR 引用。医生 `clinical-changeset.adopt` 或直接修改草稿的 `clinical-changeset.edit` 在同一事务核验本次实际采纳的引用，患者、主体或版本不符时整次回滚；`confirmStale` 不能越过事实版本门禁。提出、预览、丢弃和未采纳均不采信。草稿与采纳审计保留引用和医生身份，旧 JSON 仍可读；没有智能体采信工具。外院单据身份核对放行独立于事实采信，草稿采纳不放行隔离资料。
 
+## 照护计划
+
+`longitudinal.care-plan.list` 和 `longitudinal.care-plan.read` 允许有计划读取责任的人类或智能体查询。门诊医生列出患者计划时可同时传 `--subject-kind outpatient --subject-id <case-id>`，无就诊时用 `--subject-kind patient --subject-id <patient-id>`。只从 `candidates` 中选择 `adopted` 为真的确切方案。候选给出 `decisionId` 时必须原样使用，同一决定仅选一项。没有明确替代关系时，按独立目的保留选择，不按类别推断互斥。
+
+助手通过 `clinical-changeset.propose` 提议一个 `longitudinal-action` 组，字段 `longitudinal.actions` 使用 `set`。值包含 `patientId` 和非空 `actions`。每项填 `kind=activate`、`packId`、`packVersion`、`bindingRevision`、稳定的 `decisionId`、完整 `protocol`、`goals` 和 `reason`。可指定 `attendingRoleId`、`nurseRoleId` 或 `unitPool`。由责任医生本人编辑、预演并按摘要签批。失权或采用版本变化时停止，重新读取。结果未知时用原键恢复，禁止助手代签。
+
+```bash
+clinmesh longitudinal care-plan list --patient-id <patient-id>
+clinmesh longitudinal care-plan read --plan-id <plan-id>
+```
+
 ## 在途检查结果闭环
 
 `longitudinal.closure.list`、`longitudinal.closure.read` 为人类与智能体的只读查询，受当前执业岗位和闭环责任约束。完诊条件提示本人跟进时，已出报告仍须全部已阅。完诊后用 `pendingRequestIds` 查看待回申请，按 `reports` 的报告编号、版本及 `pendingReview` 识别待复核结果。`criticalAlerts` 为既有危急值状态，空值不表示无危急值。无权读取时核对当前岗位，不跨患者重试。

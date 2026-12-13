@@ -835,6 +835,7 @@ export const SUBJECT_PACK_TRANSACTION_PORT = createPortToken<SubjectPackTransact
 export interface DiseasePackDeclarationReadPort {
   readSubjectBindings?(context: DiseasePackDeclarationContext, key: SubjectPackKey): {
     enrollments: PatientPackEnrollment[]
+    followUpDecisions?: readonly { decisionId: string; packId: string; packVersion: string; protocolId: string; protocolVersion: string }[]
     items: Array<{ binding: SubjectPackBinding; declaration: DiseasePackDeclaration }>
   }
   /** 按包 ID 与版本读取完整声明；版本不存在返回 undefined */

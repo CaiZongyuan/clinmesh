@@ -127,6 +127,8 @@ const reasonCode = z.enum([
   'weight-missing',
   'already-active-order',
   'mutually-exclusive-active-order',
+  'duplicate-pack-item',
+  'conflicting-pack-item',
   'in-flight-investigation',
   'catalog-unavailable',
   'catalog-rule-mismatch',
