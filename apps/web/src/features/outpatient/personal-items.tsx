@@ -43,7 +43,7 @@ export function PersonalItems({ session, locale, queueTab, selectedCaseId, onOpe
     setOpen(false)
     return () => request.current?.abort()
   }, [enabled, actorId, workspaceId, epoch, practitionerRoleId, scenarioRunId, session.user.id, queueTab, selectedCaseId])
-  const items = query.data?.items.filter(item => item.kind === 'downstream-return' || item.kind === 'closure-review') ?? []
+  const items = query.data?.items.filter(item => item.kind === 'downstream-return' || item.kind === 'closure-review' || item.kind === 'previsit-red-flag') ?? []
   const longitudinal = useModuleEnabled('longitudinal-care', session)
   const zh = locale === 'zh-CN'
   const approvals = enabled && longitudinal && practitionerRoleId && session.actor.roleCode === 'outpatient-doctor'
@@ -70,7 +70,7 @@ export function PersonalItems({ session, locale, queueTab, selectedCaseId, onOpe
   }
   const rows = items.map(item => <Button key={item.key} type="button" size="sm" variant="ghost" disabled={pending}
     className="h-auto w-full flex-wrap justify-start gap-y-0 whitespace-normal text-left" onClick={() => { void select(item.key) }}>
-    {item.kind === 'closure-review' ? <>
+    {item.kind === 'previsit-red-flag' ? <span className="wrap-anywhere text-destructive">{zh ? '诊前红旗，请尽快核对挂号' : 'Urgent previsit flag'} · {item.target.reference}</span> : item.kind === 'closure-review' ? <>
       <span>{zh ? '报告复核' : 'Review report'} · v{item.target.revision}</span>
       <span className="basis-full text-xs wrap-anywhere text-muted-foreground">{closureItemTargetSchema.safeParse(item.target).data?.reportId}</span>
     </> : item.kind === 'downstream-return' && <>

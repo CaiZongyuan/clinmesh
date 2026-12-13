@@ -154,7 +154,7 @@ describe('M3.5 Outpatient module', () => {
     }
   })
 
-  it('keeps modules/outpatient/domain pure, enforces 22-table SQL ownership in infra/ only, forbids reverse/legacy imports, and decomposes workflow-service.ts', () => {
+  it('keeps modules/outpatient/domain pure, enforces 23-table SQL ownership in infra/ only, forbids reverse/legacy imports, and decomposes workflow-service.ts', () => {
     const outpatientDir = resolve(SERVER_SRC_DIR, 'modules/outpatient')
     const files = globSync('**/*.ts', { cwd: outpatientDir })
       .map(item => item.replaceAll('\\', '/'))
@@ -191,9 +191,34 @@ describe('M3.5 Outpatient module', () => {
     // Legacy composition/ directory is retired completely (zero composition/workflow-service.ts god class)
     expect(existsSync(resolve(SERVER_SRC_DIR, 'composition'))).toBe(false)
 
-    // 旧问诊记录表与推荐执行表均已退役。
+    // 旧问诊记录表与推荐执行表均已退役，诊前补充病史新增 previsit_intake_session。
     const ownedTables = getTablesByOwner('outpatient')
-    expect(ownedTables).toHaveLength(22)
+    expect(ownedTables).toEqual([
+      'clinical_document_draft',
+      'clinical_document_quality',
+      'clinical_document_quality_review',
+      'clinical_document_sign_preview',
+      'clinical_draft',
+      'clinical_sign_preview',
+      'consultation',
+      'consultation_reply_attempt',
+      'consultation_reply_intent',
+      'consultation_turn',
+      'diagnosis_confirmation',
+      'diagnosis_entry',
+      'diagnosis_state',
+      'doctor_consideration_disposition',
+      'outpatient_case',
+      'outpatient_case_responsibility',
+      'outpatient_case_source',
+      'previsit_intake_session',
+      'registration',
+      'registration_number_authority',
+      'registration_number_counter',
+      'signed_clinical_document',
+      'triage_record',
+    ])
+    expect(ownedTables).toHaveLength(23)
     const ownedTableSet = new Set(ownedTables)
 
     const sqlTableRegex = /(?<!\bDO\s)\b(?:FROM|JOIN|INTO|UPDATE)\s+([a-z][a-z0-9_]*)\b/gi
@@ -488,7 +513,7 @@ describe('M3.5 Outpatient module', () => {
     expect(health.checks['outpatient']).toMatchObject({
       ok: true,
       details: {
-        ownedTableCount: 22,
+        ownedTableCount: 23,
       },
     })
 
