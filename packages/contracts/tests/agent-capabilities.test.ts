@@ -213,6 +213,7 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
     // Human-only / no-agent-grant operations MUST be hard-blacklisted ('deny')
     // and completely excluded from built-in assistant manifests and external Grants (including sandbox evaluation).
     const humanOnlyBlacklistedHighRiskIds = [
+      'longitudinal.closure.review',
       'admin.disease-packs.dev-reload',
       'doctor.patient.disease-pack-binding.confirm',
       'doctor.patient.disease-pack-binding.exit',
@@ -225,6 +226,7 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
       'doctor.case.clinical-fact-verification.record',
       'inpatient.clinical-fact-verification.record',
       'agent-write-approval.update',
+      'longitudinal.closure.issue-external',
       'care-team.transfer',
       'catalog.concept-mappings.approve',
       'catalog.concept-mappings.reject',
@@ -240,6 +242,9 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
       'voice.ambient-scribe.start', 'voice.ambient-scribe.pause', 'voice.ambient-scribe.resume',
       'voice.ambient-scribe.decline', 'voice.ambient-scribe.withdraw-decline', 'voice.ambient-scribe.end',
       'voice.ambient-scribe.exam-lane.toggle', 'voice.ambient-scribe.speaker',
+      'longitudinal.closure.claim-orphan',
+      'longitudinal.closure.return-visit',
+      'longitudinal.closure.abnormal-followup',
       'prescription.return',
       'inpatient.order.return',
       'inpatient.dispense.return',

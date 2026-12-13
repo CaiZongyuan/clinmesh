@@ -472,6 +472,15 @@ export class DiagnosticsRepository {
     return result.changes === 1
   }
 
+  currentReportRequest(context: RepoScope, reportId: string) {
+    return z.object({
+      requestId: z.string(), serviceRequestId: z.string(), version: z.number().int().positive(),
+      kind: z.enum(['laboratory', 'imaging', 'pathology', 'examination']),
+    }).optional().parse(this.#database.driver.prepare(`SELECT request_id AS requestId,service_request_id AS serviceRequestId,version,request_kind AS kind
+      FROM laboratory_request WHERE workspace_id=? AND epoch=? AND diagnostic_report_id=?`)
+      .get(context.workspaceId, context.epoch, reportId))
+  }
+
   findReportAcknowledgement(context: RepoScope, diagnosticReportId: string, reportVersion: number) {
     return reportAcknowledgementRowSchema.optional().parse(
       this.#database.driver.prepare(`
@@ -1231,19 +1240,21 @@ export class DiagnosticsRepository {
     context: RepoScope,
     studyId: string,
   ): {
+    request_id: string
     asset_id: string
     asset_output_json: string
     case_id: string
     exam_code: 'chest-ct-plain' | 'chest-radiograph'
   } | undefined {
     return z.object({
+      request_id: z.string().min(1),
       asset_id: z.string().min(1),
       asset_output_json: z.string().min(1),
       case_id: z.string().min(1),
       exam_code: z.enum(['chest-ct-plain', 'chest-radiograph']),
     }).strict().optional().parse(
       this.#database.driver.prepare(`
-        SELECT study.asset_id, study.asset_output_json, study.case_id, study.exam_code
+        SELECT study.request_id, study.asset_id, study.asset_output_json, study.case_id, study.exam_code
         FROM imaging_study AS study
         JOIN laboratory_request AS request
           ON request.workspace_id = study.workspace_id
@@ -1492,19 +1503,21 @@ export class DiagnosticsRepository {
     context: RepoScope,
     studyId: string,
   ): {
+    request_id: string
     asset_id: string
     asset_output_json: string
     case_id: string
     exam_code: 'breast-slide-consultation'
   } | undefined {
     return z.object({
+      request_id: z.string().min(1),
       asset_id: z.string().min(1),
       asset_output_json: z.string().min(1),
       case_id: z.string().min(1),
       exam_code: z.enum(['breast-slide-consultation']),
     }).strict().optional().parse(
       this.#database.driver.prepare(`
-        SELECT study.asset_id, study.asset_output_json, study.case_id, study.exam_code
+        SELECT study.request_id, study.asset_id, study.asset_output_json, study.case_id, study.exam_code
         FROM pathology_study AS study
         JOIN laboratory_request AS request
           ON request.workspace_id = study.workspace_id
@@ -2377,15 +2390,14 @@ export class DiagnosticsRepository {
   findRequestScopeByServiceRequestId(
     context: RepoScope,
     serviceRequestId: string,
-  ): { readonly caseId: string } | undefined {
-    const row = z.object({ case_id: z.string() }).strict().optional().parse(
+  ) {
+    return z.object({ caseId: z.string(), diagnosticReportId: z.string().nullable() }).strict().optional().parse(
       this.#database.driver.prepare(`
-        SELECT case_id FROM laboratory_request
+        SELECT case_id AS caseId, diagnostic_report_id AS diagnosticReportId FROM laboratory_request
         WHERE workspace_id = ? AND epoch = ? AND service_request_id = ?
         LIMIT 1
       `).get(context.workspaceId, context.epoch, serviceRequestId),
     )
-    return row === undefined ? undefined : { caseId: row.case_id }
   }
 
   findRequestScopeByRequestId(

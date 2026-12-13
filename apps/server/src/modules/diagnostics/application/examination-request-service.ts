@@ -888,6 +888,29 @@ export class ExaminationRequestService {
     )
   }
 
+  applyAcknowledgement(transaction: CommandTransaction, input: {
+    context: ActorContext; requestId: string; diagnosticReportId: string
+    expectedRequestVersion: number; expectedVersions: Record<string, string>
+  }) {
+    this.#assertRole(input.context, ['outpatient-doctor'])
+    this.#host.assertExpectedVersions(input.expectedVersions, [`DiagnosticReport/${input.diagnosticReportId}`])
+    const request = this.#requiredRequest(input.context, input.requestId)
+    return this.#requests.acknowledge(
+      examinationRequestPolicy,
+      transaction,
+      input.context,
+      request,
+      {
+        assertReportContent: () => {
+          this.#reportContent(input.context, input.diagnosticReportId)
+        },
+        diagnosticReportId: input.diagnosticReportId,
+        expectedRequestVersion: input.expectedRequestVersion,
+        now: this.#host.virtualTime(input.context),
+      },
+    )
+  }
+
   acknowledge(input: {
     context: ActorContext
     diagnosticReportId: string
@@ -932,23 +955,7 @@ export class ExaminationRequestService {
         operation: 'examination-report.acknowledge',
       },
       (transaction) => {
-        this.#assertRole(input.context, ['outpatient-doctor'])
-        this.#host.assertExpectedVersions(input.expectedVersions, [`DiagnosticReport/${input.diagnosticReportId}`])
-        const request = this.#requiredRequest(input.context, input.requestId)
-        const acknowledgement = this.#requests.acknowledge(
-          examinationRequestPolicy,
-          transaction,
-          input.context,
-          request,
-          {
-            assertReportContent: () => {
-              this.#reportContent(input.context, input.diagnosticReportId)
-            },
-            diagnosticReportId: input.diagnosticReportId,
-            expectedRequestVersion: input.expectedRequestVersion,
-            now: this.#host.virtualTime(input.context),
-          },
-        )
+        const acknowledgement = this.applyAcknowledgement(transaction, input)
         return {
           data: {
             acknowledgementId: acknowledgement.acknowledgementId,
@@ -1341,6 +1348,10 @@ export class ExaminationRequestService {
       taskVersion: task.meta?.versionId ?? '1',
       version: request.version,
     })
+  }
+
+  readReviewReport(context: ActorContext, requestId: string, reportId: string) {
+    return this.#reportVersions(context, requestId, reportId).at(-1)
   }
 
   #reportVersions(context: ActorContext, requestId: string, diagnosticReportId: string) {

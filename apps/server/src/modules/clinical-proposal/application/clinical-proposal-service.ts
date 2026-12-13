@@ -45,7 +45,6 @@ import {
   type AdoptClinicalChangesetResponse,
   type AdoptedDraftAuditEntry,
   type ChangesetAgentDraftEntry,
-  type ParsedChangesetFieldPath,
   type ChangesetSignGroupError,
   type ChangesetSignGroupOutcome,
   type ChangesetSignPreviewGroupResult,
@@ -1471,13 +1470,6 @@ export class ClinicalProposalService implements ClinicalProposalPort {
           if (op.kind === 'set') {
             payload = applyFieldSet(payload, parsedPath, op.value)
             lockedPaths = addLockedFieldPaths(lockedPaths, [parsedPath.canonicalPath])
-
-            // 直接修改智能体草稿视为采纳
-            const matched = this.#extractDirectlyEditedDrafts(agentDrafts, op.adoptedFromDraftId, parsedPath)
-            agentDrafts = matched.remaining
-            for (const draft of matched.adopted) {
-              adoptedEntries.push(this.#toAdoptedAuditEntry(input.context, subject, targetGroup.group_id, draft, 'direct-edit', draft.stale))
-            }
           } else if (op.kind === 'clear') {
             payload = applyFieldClear(payload, parsedPath)
             lockedPaths = addLockedFieldPaths(lockedPaths, [parsedPath.canonicalPath])
@@ -1491,14 +1483,6 @@ export class ClinicalProposalService implements ClinicalProposalPort {
               .filter(key => key !== 'rowId')
               .map(key => `${rowCanonical}.${key}`)
             lockedPaths = addLockedFieldPaths(lockedPaths, [rowCanonical, ...subFieldLocks])
-
-            const matched = this.#extractDirectlyEditedDrafts(agentDrafts, op.adoptedFromDraftId, {
-              kind: 'list-row', root: parsedPath.root, listField, rowId: op.rowId, canonicalPath: rowCanonical,
-            })
-            agentDrafts = matched.remaining
-            for (const draft of matched.adopted) {
-              adoptedEntries.push(this.#toAdoptedAuditEntry(input.context, subject, targetGroup.group_id, draft, 'direct-edit', draft.stale))
-            }
           } else if (op.kind === 'delete-row') {
             payload = applyRowDelete(payload, parsedPath, op.rowId)
             const listField = parsedPath.kind === 'list' || parsedPath.kind === 'list-row'
@@ -1507,6 +1491,26 @@ export class ClinicalProposalService implements ClinicalProposalPort {
             const rowCanonical = `${parsedPath.root}.${listField}[${op.rowId}]`
             lockedPaths = addLockedFieldPaths(lockedPaths, [rowCanonical])
             agentDrafts = agentDrafts.filter(draft => draft.rowId !== op.rowId)
+          }
+
+          if ((op.kind === 'set' || op.kind === 'upsert-row') && op.adoptedFromDraftId !== undefined) {
+            const matches = agentDrafts.filter(draft => draft.draftId === op.adoptedFromDraftId)
+            const selected = matches[0]
+            const targetMatches = selected && (op.kind === 'set'
+              ? (selected.kind === 'fill' || selected.kind === 'suggestion') && selected.fieldPath === parsedPath.canonicalPath
+                && resolveDraftRowId(parsedPath, selected) === (parsedPath.kind === 'list-row-field' || parsedPath.kind === 'list-row' ? parsedPath.rowId : undefined)
+              : selected.kind === 'list-add' && resolveDraftRowId(parsedPath, selected) === op.rowId
+                && (parsedPath.kind === 'list' || parsedPath.kind === 'list-row')
+                && (selected.fieldPath === `${parsedPath.root}.${parsedPath.listField}`
+                  || selected.fieldPath === `${parsedPath.root}.${parsedPath.listField}[${op.rowId}]`))
+            if (!targetMatches || matches.length !== 1) {
+              throw new ClinicalProposalError('CHANGESET_REV_CONFLICT', '所选草稿已变化，请重新核对', 409)
+            }
+            const draft = this.#evaluateDraftsStale(input.context, matches, now).drafts[0]!
+            const confirmed = op.confirmStale === true
+            this.#assertStaleConfirmation(draft, confirmed)
+            adoptedEntries.push(this.#toAdoptedAuditEntry(input.context, subject, targetGroup.group_id, draft, 'direct-edit', draft.stale && confirmed))
+            agentDrafts = agentDrafts.filter(entry => entry.draftId !== draft.draftId)
           }
         }
 
@@ -1662,21 +1666,11 @@ export class ClinicalProposalService implements ClinicalProposalPort {
 
         for (const idx of matchedIndices) {
           const entry = drafts[idx]!
-          if (entry.stale) {
-            if (isSingleTargetScope) {
-              if (parsed.confirmStale !== true) {
-                throw new ClinicalProposalError(
-                  CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED,
-                  '所引用资料已更新，单条采纳过期草稿须医生显式确认（confirmStale: true）',
-                  409,
-                  { draftId: entry.draftId, staleReason: entry.staleReason },
-                )
-              }
-            } else {
-              skippedStaleDraftIds.push(entry.draftId)
-              continue
-            }
+          if (entry.stale && !isSingleTargetScope) {
+            skippedStaleDraftIds.push(entry.draftId)
+            continue
           }
+          this.#assertStaleConfirmation(entry, parsed.confirmStale)
 
           if (!checkedLegacyImport) {
             checkedLegacyImport = true
@@ -1707,7 +1701,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
           lockedPaths = addLockedFieldPaths(lockedPaths, applied.lockPaths)
           adoptedIndices.add(idx)
           adoptedEntries.push(
-            this.#toAdoptedAuditEntry(input.context, subject, group.group_id, entry, 'explicit-adopt', entry.stale),
+            this.#toAdoptedAuditEntry(input.context, subject, group.group_id, entry, 'explicit-adopt', entry.stale && parsed.confirmStale === true),
           )
         }
 
@@ -2478,25 +2472,15 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     return true
   }
 
-  #extractDirectlyEditedDrafts(
-    drafts: readonly ChangesetAgentDraftEntry[],
-    explicitDraftId: string | undefined,
-    target: ParsedChangesetFieldPath,
-  ): {
-    readonly adopted: ChangesetAgentDraftEntry[]
-    readonly remaining: ChangesetAgentDraftEntry[]
-  } {
-    if (explicitDraftId === undefined) return { adopted: [], remaining: [...drafts] }
-    const adopted = drafts.filter(draft => draft.draftId === explicitDraftId)
-    const selected = adopted[0]
-    const addingRow = selected?.kind === 'list-add' && target.kind === 'list-row'
-      && selected.rowId === target.rowId && selected.fieldPath === `${target.root}.${target.listField}`
-    const targetRowId = target.kind === 'list-row' || target.kind === 'list-row-field' ? target.rowId : undefined
-    if (adopted.length !== 1 || !selected || (selected.fieldPath !== target.canonicalPath && !addingRow)
-      || resolveDraftRowId(target, selected) !== targetRowId) {
-      throw new ClinicalProposalError('CHANGESET_REV_CONFLICT', '请重新读取目标组，核对字段或行并指定唯一草稿编号', 409)
+  #assertStaleConfirmation(entry: ChangesetAgentDraftEntry, confirmStale: boolean | undefined): void {
+    if (entry.stale && confirmStale !== true) {
+      throw new ClinicalProposalError(
+        CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED,
+        '所引用资料已更新，单条采纳过期草稿须医生显式确认（confirmStale: true）',
+        409,
+        { draftId: entry.draftId, staleReason: entry.staleReason },
+      )
     }
-    return { adopted, remaining: drafts.filter(draft => draft !== selected) }
   }
 
   #toAdoptedAuditEntry(

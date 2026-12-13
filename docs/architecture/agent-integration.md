@@ -6,7 +6,7 @@
 
 ## 检查结果闭环查询
 
-`longitudinal-care` 启用时，门诊医生与随访护士可由人类或获授权智能体调用 `longitudinal.closure.list`（可选 `patientId`）和 `longitudinal.closure.read`（必填 `closureId`）。两者均为只读查询，受[当前岗位与闭环主体裁决](security-and-reliability.md#认证授权与审计)约束，未开放签批或放行权限。命令见[能力指南](../guides/agent-capabilities.md#检查结果闭环)。
+`longitudinal-care` 启用时，门诊医生与随访护士可由人类或获授权智能体调用 `longitudinal.closure.list`（可选 `patientId`）和 `longitudinal.closure.read`（必填 `closureId`）。两者均为只读查询，受[当前岗位与闭环主体裁决](security-and-reliability.md#认证授权与审计)约束，未开放签批或放行权限。`longitudinal.closure.review` 仅允许承担当前闭环责任的人类门诊医生执行，禁止授予 Agent。命令见[能力指南](../guides/agent-capabilities.md#检查结果闭环)。
 
 ## 内置临床助手运行时（`pi-durable`）
 
@@ -46,6 +46,8 @@ ClinMesh 在 `apps/server` 内直接运行基于 `@earendil-works/pi-durable` �
 `agent-capabilities.ts` 与操作目录共同裁定内置助手的可见工具。`policyMode` 保留既有 wire 值；实际工具投影仅允许非黑名单、允许 `agent` 身份的查询、只读预检与 `propose`。命令、医生草稿直接写入及会写预览记录的预检不投影，执行入口也按同一规则拒绝。只读工作流宏、资料与目录检索、页面辅助、偏好建议及可选展示能力保留；旧问诊追问宏与临床批量确认执行器已拆除。
 
 内置助手以 `actor-clinician-assistant` 委托会话执行业务调用，岗位在对话创建时锁定。每次经网关核验医生会话是否仍有效及委托岗位是否启用；其他页面切岗不改变已有对话。业务请求不带医生 Cookie 或 Authorization，也不在内存中保留这些凭据。纯人类治理、隐藏内容、私密字段与部署策略仍独立生效。命令与审计记录的主体、委托人和会话留痕由共享内核负责。
+
+仅医生本人可用 `clinical-changeset.edit` 修改采纳。独立手写省略 `adoptedFromDraftId`。替换、追加或直接修改预填时，在对应的 `set` 或 `upsert-row` 内指定该标识。收到 `CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED` 后重新读取，医生核对更新资料后才可用新幂等键在该操作传 `confirmStale: true`。助手不得代为确认。详见[待签批变更与工作面](clinical-workflows.md#待签批变更与工作面)。
 
 临床建议通过 `clinical-changeset.propose` 进入智能体草稿层，不改医生内容或正式记录；临床采纳与签批仅在中栏处理。第 ② 档操作经操作提议入口按配置审批，右栏不重复审批。工作区可选 `codemode` 仍默认关闭，仅管理员开启后编排只读查询；提议、预检、偏好建议与页面操作不能在代码执行中绕过边界。
 

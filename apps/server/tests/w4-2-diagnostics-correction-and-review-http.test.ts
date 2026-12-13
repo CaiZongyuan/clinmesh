@@ -1,11 +1,14 @@
+import { personalItemsResponseSchema } from '@clinmesh/contracts/clinical-proposal'
 import { backupDatabase, canonicalStateHash, expectedSchemaVersion, openClinMeshDatabase, restoreDatabase } from '../src/infrastructure/sqlite/database.ts'
-import { WorkspaceRepository } from '../src/kernel/index.ts'
+import { PAYMENT_GATE_POLICY_PORT, WorkspaceRepository } from '../src/kernel/index.ts'
 import { IDENTITY_PORT } from '../src/modules/identity/ports.ts'
-import { scenarioCommandResponseSchema } from '@clinmesh/contracts/his'
-import { CLOSURE_RESOLUTION_PORT } from '../src/modules/longitudinal-care/ports.ts'
-import { closureListResponseSchema } from '@clinmesh/contracts/longitudinal-care'
+import { CLINICAL_EVIDENCE_PORT } from '../src/modules/clinical-evidence/ports.ts'
+import { clinicalDocumentRevisionResponseSchema, scenarioCommandResponseSchema } from '@clinmesh/contracts/his'
+import { CARE_TEAM_WRITE_PORT } from '../src/modules/identity/ports.ts'
+import { CLOSURE_REVIEW_PORT, CLOSURE_RESOLUTION_PORT } from '../src/modules/longitudinal-care/ports.ts'
+import { closureListResponseSchema, reviewResponseSchema } from '@clinmesh/contracts/longitudinal-care'
 import { randomUUID } from 'node:crypto'
-import { rm } from 'node:fs/promises'
+import { rename, rm } from 'node:fs/promises'
 import { agentClientSchema } from '@clinmesh/contracts/agent'
 import {
   listCareTeamAssignmentsResponseSchema,
@@ -96,7 +99,7 @@ function mutationWithKey(
   }
 }
 
-async function setupFourDiagnosticsVisit(deferReports = false) {
+async function setupFourDiagnosticsVisit(deferReports = false, whiteCellCount = 7.2) {
   const source = breastCaseBundle({ name: '四类医技更正合成患者' })
   const examBundle = caseBundle({
     gender: 'male',
@@ -129,7 +132,7 @@ async function setupFourDiagnosticsVisit(deferReports = false) {
           subject: { reference: 'urn:uuid:patient' },
           encounter: { reference: 'urn:uuid:index-encounter' },
           effectiveDateTime: '2026-06-01T10:10:00+08:00',
-          valueQuantity: { value: 7.2, unit: '10^9/L', system: 'http://unitsofmeasure.org', code: '10*9/L' },
+          valueQuantity: { value: whiteCellCount, unit: '10^9/L', system: 'http://unitsofmeasure.org', code: '10*9/L' },
         },
       },
       {
@@ -324,8 +327,10 @@ async function setupFourDiagnosticsVisit(deferReports = false) {
   }
 
   return {
+    assetDirectories: [created.assetDirectory, created.pathologyAssetDirectory],
     adminCookie,
     doctorCookie: visit.doctor,
+    patientId: visit.patientId,
     encounterId: visit.encounterId,
     gate,
     examGate,
@@ -340,8 +345,13 @@ async function setupFourDiagnosticsVisit(deferReports = false) {
 }
 
 describe('Preview W4-2｜四类医技更正、同事务钩子与功能检查更正', () => {
-  it('四类医技在完诊后真实分批回报，不丢失主诊责任', async () => {
-    const { runtime, adminCookie, doctorCookie, gate, examGate, encounterId, examEncounterId, readCase, outpatientCaseId, examCaseId } = await setupFourDiagnosticsVisit(true)
+  async function completedVisits(whiteCellCount?: number) {
+    return completeVisits(await setupFourDiagnosticsVisit(true, whiteCellCount))
+  }
+
+  async function completeVisits(visits: Awaited<ReturnType<typeof setupFourDiagnosticsVisit>>) {
+    const documents = new Map<string, { compositionId: string; compositionVersion: string }>()
+    const { runtime, doctorCookie, gate, examGate, encounterId, examEncounterId, readCase, outpatientCaseId, examCaseId } = visits
     for (const [id, caseId, basis] of [[encounterId, outpatientCaseId, gate], [examEncounterId, examCaseId, examGate]] as const) {
       const before = await readCase(caseId)
       const versions = async () => ({ [`Encounter/${id}`]: (await readCase(caseId)).encounter.versionId })
@@ -359,10 +369,285 @@ describe('Preview W4-2｜四类医技更正、同事务钩子与功能检查更�
         input: { document: { ...defaultOutpatientGateDocument, assessment: '流感随诊，检查待回。' }, reason: '完诊前更新病历。' },
       }))
       expect(revision.status, await revision.clone().text()).toBe(200)
+      documents.set(id, clinicalDocumentRevisionResponseSchema.parse(await revision.json()).data)
       const completed = await runtime.app.request(`${path}/actions/complete`, mutation(doctorCookie, { expectedVersions: await versions(), input: {} }))
       expect(completed.status, await completed.clone().text()).toBe(200)
     }
     const list = async () => closureListResponseSchema.parse(await (await runtime.app.request('/api/his/v1/longitudinal/closures', { headers: { cookie: doctorCookie } })).json()).closures
+    return { ...visits, list, documents }
+  }
+
+  it('W4-7b 孤儿认领后可恢复回执，新键重复入站不再标记为孤儿', async () => {
+    const { runtime, adminCookie, doctorCookie, encounterId, list } = await completedVisits()
+    const { patientId } = (await list()).find(row => row.originEncounterId === encounterId)!
+    const admin = await runtime.moduleHost.ports.resolve(IDENTITY_PORT).resolveRequestActor(new Headers(mutation(adminCookie, {}).headers), 'POST', '/api/his/v1/evidence/external-reports/ingest')
+    const ingest = () => runtime.moduleHost.ports.resolve(CLINICAL_EVIDENCE_PORT).ingestExternalReport({
+      context: admin, idempotencyKey: randomUUID(), body: { ingestionChannel: 'diagnostic-report-feed', sourceSystem: 'synthetic-lis',
+        fillerReportNo: 'SYN-ORPHAN', patientId, category: 'laboratory', reportStatus: 'final', observations: [], conclusionText: '合成回报' },
+    }).data
+    const receipt = ingest().receipt!
+    expect(receipt.orphanQueued).toBe(true)
+    const key = randomUUID()
+    const claim = () => runtime.app.request('/api/his/v1/longitudinal/closures/claim-orphan',
+      mutationWithKey(doctorCookie, { input: { patientId, receiptId: receipt.receiptId } }, key))
+    const response = await claim()
+    expect(response.status, await response.clone().text()).toBe(200)
+    const original = await response.json()
+    expect(await (await claim()).json()).toEqual(original)
+    const lookup = await runtime.app.request(`/api/his/v1/command-receipts?operationId=longitudinal.closure.claim-orphan&idempotencyKey=${key}`, { headers: { cookie: doctorCookie } })
+    expect(await lookup.json()).toMatchObject({ status: 'completed', response: original })
+    expect(ingest()).toMatchObject({ outcome: 'duplicate', orphanQueued: false,
+      receipt: { receiptId: receipt.receiptId, orphanQueued: false }, headReceipt: { orphanQueued: false } })
+    const revision = (reportStatus: 'final' | 'entered-in-error') => runtime.moduleHost.ports.resolve(CLINICAL_EVIDENCE_PORT).ingestExternalReport({
+      context: admin, idempotencyKey: randomUUID(), body: { ingestionChannel: 'diagnostic-report-feed', sourceSystem: 'synthetic-lis',
+        fillerReportNo: 'SYN-RETRACT', patientId, category: 'laboratory', reportStatus, sourceRevision: reportStatus === 'final' ? '1' : '2',
+        observations: [], conclusionText: '撤回合成回报' },
+    }).data
+    const superseded = revision('final').receipt!
+    expect(revision('entered-in-error')).toMatchObject({ orphanQueued: false, headReceipt: { orphanQueued: false } })
+    expect(revision('final')).toMatchObject({ outcome: 'duplicate', orphanQueued: false, headReceipt: { orphanQueued: false } })
+    const historical = await runtime.app.request(`/api/his/v1/evidence/external-reports?patientId=${patientId}&includeSuperseded=true`, { headers: { cookie: doctorCookie } })
+    expect(await historical.json()).toMatchObject({ orphanCount: 0, items: expect.arrayContaining([
+      expect.objectContaining({ receiptId: superseded.receiptId, orphanQueued: false }),
+    ]) })
+    const rejected = await runtime.app.request('/api/his/v1/longitudinal/closures/claim-orphan', mutation(doctorCookie, {
+      input: { patientId, receiptId: superseded.receiptId },
+    }))
+    expect(rejected.status).toBe(409)
+  }, 60_000)
+
+  it('W4-7b 完诊后外送危急回报保留外送追踪并只建一次两小时随访', async () => {
+    const visits = await setupFourDiagnosticsVisit(true)
+    const { runtime, doctorCookie, patientId, encounterId, adminCookie } = visits
+    const key = randomUUID()
+    const input = { patientId, encounterId, placerOrderNo: 'SYN-HH', service: '合成检查', performer: '合成外院', priority: 'routine' }
+    const issue = (token = key, order = input, cookie = doctorCookie) =>
+      runtime.app.request('/api/his/v1/longitudinal/closures/issue-external', mutationWithKey(cookie, { input: order }, token))
+    const issued = await issue()
+    expect(issued.status).toBe(200)
+    const original = await issued.json()
+    const { data } = z.object({ data: z.object({ serviceRequestId: z.string(), closureId: z.string() }) }).parse(original)
+    const { list } = await completeVisits(visits)
+    const replay = await issue()
+    expect(replay.status, await replay.clone().text()).toBe(200)
+    expect(await replay.json()).toEqual(original)
+    expect((await issue(key, { ...input, service: '另一检查' })).status).toBe(409)
+    expect((await issue(key, { ...input, patientId: randomUUID() })).status).toBe(409)
+    expect((await issue(key, { ...input, encounterId: visits.examEncounterId })).status).toBe(409)
+    expect((await issue(randomUUID(), { ...input, placerOrderNo: 'SYN-NEW' })).status).toBe(403)
+    expect((await issue(key, input, adminCookie)).status).toBe(403)
+    const admin = await runtime.moduleHost.ports.resolve(IDENTITY_PORT).resolveRequestActor(new Headers(mutation(adminCookie, {}).headers), 'POST', '/api/his/v1/evidence/external-reports/ingest')
+    const ingest = () => runtime.moduleHost.ports.resolve(CLINICAL_EVIDENCE_PORT).ingestExternalReport({
+      context: admin, idempotencyKey: randomUUID(), body: { ingestionChannel: 'diagnostic-report-feed', sourceSystem: 'synthetic-lis',
+        fillerReportNo: 'SYN-R-HH', placerOrderNo: 'SYN-HH', patientId, category: 'laboratory', reportStatus: 'final',
+        observations: [{ code: 'SYN', display: '合成指标', status: 'final', interpretation: 'HH', valueString: '合成结果' }] },
+    }).data
+    const due = new Date(Date.parse(runtime.commands.businessClock.now(admin)) + 7200000).toISOString()
+    const receipt = ingest().receipt!
+    expect(ingest().outcome).toBe('duplicate')
+    const rows = await list()
+    expect(rows.find(row => row.closureId === data.closureId)).toMatchObject({ status: 'pending-review', escalationDeadlineAt: null })
+    const abnormal = rows.filter(row => row.kind === 'abnormal-followup')
+    expect(abnormal).toMatchObject([{ escalationDeadlineAt: due, originEncounterId: encounterId,
+      reports: [{ receiptId: receipt.receiptId, reportId: receipt.diagnosticReportId, reportVersion: 1, serviceRequestIds: [data.serviceRequestId] }] }])
+    expect(runtime.fhir.read(admin, 'Task', abnormal[0]!.taskId)).toMatchObject({ priority: 'urgent', requestedPeriod: { end: due } })
+    const reportId = receipt.diagnosticReportId
+    const reviewed = await runtime.app.request(`/api/his/v1/longitudinal/closures/${abnormal[0]!.closureId}/actions/review`,
+      mutation(doctorCookie, { expectedVersions: { [`DiagnosticReport/${reportId}`]: '1' }, input: { patientId, reportId, reportVersion: 1 } }))
+    expect(reviewed.status).toBe(200)
+    expect(reviewResponseSchema.parse(await reviewed.json()).data.reportId).toBe(reportId)
+    const linked = (await list()).filter(row => row.reports.some(report => report.reportId === reportId))
+    expect(linked).toHaveLength(2)
+    for (const row of linked) {
+      expect(row).toMatchObject({ reviewTasks: [], reports: [{ reportId, pendingReview: false }] })
+    }
+  }, 60_000)
+
+  it('W4-7b 未建环的在诊报告由责任医生按原申请和当前版本判定异常', async () => {
+    const { runtime, readCase, patientId, doctorCookie, adminCookie, encounterId } = await setupFourDiagnosticsVisit()
+    const detail = await readCase()
+    const lab = detail.laboratoryRequests!.requests[0]!
+    const report = lab.report!
+    const input = { patientId, serviceRequestId: lab.serviceRequestId, reportId: report.diagnosticReportId,
+      reportVersion: Number(report.diagnosticReportVersion), priority: 'high' }
+    const follow = (changes = {}, cookie = doctorCookie) => runtime.app.request('/api/his/v1/longitudinal/closures/abnormal-followup',
+      mutation(cookie, { input: { ...input, ...changes } }))
+    const other = await createActivatedStaffDoctor({ runtime, adminCookie, displayName: '合成医生', email: `other-${randomUUID()}@demo.clinmesh.local`,
+      roleAssignment: { roleCode: 'outpatient-doctor', departmentId: 'organization-clinmesh' } })
+    expect((await follow({}, other.cookie)).status).toBe(403)
+    expect((await follow({ patientId: 'other' })).status).toBe(403)
+    expect((await follow({ reportVersion: input.reportVersion + 1 })).status).toBe(409)
+    expect((await follow({ serviceRequestId: detail.imagingRequests!.requests[0]!.serviceRequestId })).status).toBe(409)
+    const created = await follow()
+    expect(created.status, await created.clone().text()).toBe(200)
+    const result = z.object({ data: z.object({ closureId: z.string() }) }).parse(await created.json())
+    expect(await (await follow()).json()).toMatchObject(result)
+    const rows = await runtime.app.request('/api/his/v1/longitudinal/closures', { headers: { cookie: doctorCookie } })
+    expect(closureListResponseSchema.parse(await rows.json()).closures).toMatchObject([{
+      kind: 'abnormal-followup', closureId: result.data.closureId, patientId, originEncounterId: encounterId,
+      reports: [{ reportId: input.reportId, reportVersion: input.reportVersion, serviceRequestIds: [lab.serviceRequestId] }],
+    }])
+  }, 60_000)
+
+  it('同一医生一次核对完诊后异常报告，两条责任分别保留放行门禁', async () => {
+    const { runtime, doctorCookie, encounterId, patientId } = await completedVisits(11.2)
+    for (const kind of ['laboratory.accept-request', 'laboratory.start-request', 'laboratory.report-request']) {
+      expect((await runtime.dispatcher.dispatchOnce({ kinds: [kind] }))?.status).toBe('completed')
+    }
+    const base = '/api/his/v1'
+    const headers = { cookie: doctorCookie }
+    const closures = async () => closureListResponseSchema.parse(
+      await (await runtime.app.request(base + '/longitudinal/closures', { headers })).json(),
+    ).closures.filter(row => row.originEncounterId === encounterId)
+    const items = async () => personalItemsResponseSchema.parse(
+      await (await runtime.app.request(base + '/clinical-changesets/my-items', { headers })).json(),
+    ).items
+    const rows = await closures()
+    expect(rows.map(row => row.kind).sort()).toEqual(['abnormal-followup', 'in-flight-encounter'])
+    const { reportId, reportVersion } = rows[0]!.reports[0]!
+    const target = { reportId, reportVersion }
+    expect(reportVersion).toBe(1)
+    expect(rows.flatMap(row => row.reviewTasks)).toMatchObject([target])
+    const pending = await items()
+    expect(pending).toHaveLength(1)
+    const source = rows.find(row => row.kind === 'in-flight-encounter')!
+    expect(pending).toMatchObject([{
+      kind: 'closure-review', target: { reference: source.closureId + '/' + reportId, revision: 1 },
+    }])
+    const response = await runtime.app.request(base + '/longitudinal/closures/' + source.closureId + '/actions/review',
+      mutation(doctorCookie, { expectedVersions: { [`DiagnosticReport/${reportId}`]: '1' }, input: { patientId, ...target } }))
+    expect(response.status).toBe(200)
+    const { data } = reviewResponseSchema.parse(await response.json())
+    expect(await items()).toEqual([])
+    const actor = await runtime.moduleHost.ports.resolve(IDENTITY_PORT).resolveRequestActor(
+      new Headers(headers), 'GET', '/api/his/v1/longitudinal/closures')
+    const after = await closures()
+    expect(after.map(row => row.closureId)).toEqual(rows.map(row => row.closureId))
+    for (const { closureId, contact, status } of rows) {
+      expect(after.find(row => row.closureId === closureId)).toMatchObject({
+        contact, status, reviewTasks: [], reports: [{ ...target, pendingReview: false }],
+      })
+      expect(() => runtime.moduleHost.ports.resolve(CLOSURE_RESOLUTION_PORT).assertResolvable(actor, {
+        closureId, resolution: 'patient-informed-confirmed',
+      })).toThrow(expect.objectContaining({ status: 422 }))
+      expect(runtime.moduleHost.ports.resolve(CLOSURE_REVIEW_PORT).requireReviewed(actor, {
+        closureId, patientId, reports: [target],
+      }).reviews).toEqual([{ ...target, reviewedByRoleId: actor.practitionerRoleId, reviewedAt: data.reviewedAt }])
+    }
+  }, 60_000)
+
+  it('W4-7b 完诊后异常标记自动建立高优先级随访并保留在途责任', async () => {
+    const { runtime, encounterId, list } = await completedVisits(14)
+    await runtime.dispatchPending()
+    const rows = (await list()).filter(row => row.originEncounterId === encounterId)
+    const abnormal = rows.filter(row => row.kind === 'abnormal-followup')
+    expect(abnormal).toHaveLength(1)
+    expect(abnormal[0]!.escalationDeadlineAt).toMatch(/T15:59:59.999Z$/)
+    expect(rows.find(row => row.kind === 'in-flight-encounter')!.reports).toContainEqual(abnormal[0]!.reports[0])
+  }, 60_000)
+
+  it('W4-7b 责任医生直入回诊并签发外送申请，重复命令不重复建档', async () => {
+    const { runtime, adminCookie, doctorCookie, encounterId, outpatientCaseId, list, documents } = await completedVisits()
+    const labClosure = (await list()).find(row => row.originEncounterId === encounterId)!
+    const other = await createActivatedStaffDoctor({
+      runtime, adminCookie, displayName: '非责任医生', email: `other-${randomUUID()}@demo.clinmesh.local`,
+      roleAssignment: { roleCode: 'outpatient-doctor', departmentId: 'organization-clinmesh' },
+    })
+    const returnActor = await runtime.moduleHost.ports.resolve(IDENTITY_PORT).resolveRequestActor(new Headers({ cookie: doctorCookie }), 'GET', '/api/his/v1/longitudinal/closures')
+    const returnVisit = (cookie: string, key = randomUUID()) => runtime.app.request('/api/his/v1/longitudinal/closures/return-visit',
+      mutationWithKey(cookie, { input: { closureId: labClosure.closureId, patientId: labClosure.patientId } }, key))
+    const key = randomUUID()
+    expect((await returnVisit(other.cookie)).status).toBe(403)
+    const workspace = new WorkspaceRepository(runtime.database)
+    const clock = runtime.commands.businessClock
+    const deadline = Date.parse(clock.now(returnActor)) + 72 * 3600000
+    clock.advanceTo(returnActor, new Date(deadline).toISOString())
+    expect(workspace.markScenarioRunCompleted(returnActor, clock.now(returnActor))).toBe(true)
+    const runStatus = () => workspace.getScenarioRunStatus(returnActor.workspaceId, returnActor.epoch, returnActor.scenarioRunId)
+    runtime.database.driver.exec(`CREATE TEMP TRIGGER fail_return BEFORE INSERT ON registration
+      BEGIN SELECT RAISE(ABORT,'synthetic registration fault'); END`)
+    expect((await returnVisit(doctorCookie, key)).status).toBe(500)
+    expect(runStatus()).toBe('completed')
+    runtime.database.driver.exec('DROP TRIGGER fail_return')
+    const returned = await returnVisit(doctorCookie, key)
+    expect(returned.status, await returned.clone().text()).toBe(200)
+    expect(runStatus()).toBe('active')
+    const visit = z.object({ data: z.object({ caseId: z.string(), encounterId: z.string(), intakeSource: z.literal('return-window'),
+      originEncounterId: z.literal(encounterId), paymentPolicy: z.literal('waived'), status: z.literal('first-visit') }) }).parse(await returned.json())
+    expect(visit.data.caseId).not.toBe(outpatientCaseId)
+    const gate = runtime.moduleHost.ports.resolve(PAYMENT_GATE_POLICY_PORT)
+    const payment = { workspaceId: returnActor.workspaceId, epoch: returnActor.epoch, patientId: labClosure.patientId,
+      encounterId: visit.data.encounterId, caseId: visit.data.caseId, requestKind: 'registration' as const }
+    expect(await gate.evaluatePaymentGate(payment)).toMatchObject({ data: { policy: 'waived', gateDecision: 'pass', paymentStatus: 'exempted' } })
+    expect(await gate.evaluatePaymentGate({ ...payment, requestKind: 'laboratory' })).toMatchObject({ data: { policy: 'required', gateDecision: 'block' } })
+    expect(await gate.evaluatePaymentGate({ ...payment, patientId: 'other' })).toMatchObject({ data: { gateDecision: 'block' } })
+    const document = documents.get(encounterId)!
+    const edit = await runtime.app.request(`/api/his/v1/clinical-documents/${document.compositionId}/actions/revise`, mutation(doctorCookie, {
+      expectedVersions: { [`Encounter/${encounterId}`]: runtime.fhir.read(returnActor, 'Encounter', encounterId).meta!.versionId,
+        [`Composition/${document.compositionId}`]: document.compositionVersion },
+      input: { document: { ...defaultOutpatientGateDocument, assessment: '回诊后修改旧记录。' }, reason: '验证原就诊写锁。' },
+    }))
+    expect(edit.status).toBe(409)
+    expect(apiErrorSchema.parse(await edit.json()).error.message).toContain('回诊')
+    expect(await (await returnVisit(doctorCookie, key)).json()).toMatchObject(visit)
+    expect((await returnVisit(doctorCookie)).status).toBe(409)
+    clock.advanceTo(returnActor, new Date(deadline + 1).toISOString())
+    const expired = await returnVisit(doctorCookie)
+    expect(expired.status).toBe(409)
+    expect(apiErrorSchema.parse(await expired.json()).error.message).toContain('72')
+    expect(await (await returnVisit(doctorCookie, key)).json()).toMatchObject(visit)
+    const history = await runtime.app.request(`/api/his/v1/doctor/cases/${visit.data.caseId}/history?source=local-completed&page=1&pageSize=10`, { headers: { cookie: doctorCookie } })
+    expect(await history.json()).toMatchObject({ items: expect.arrayContaining([expect.objectContaining({ entryId: outpatientCaseId })]) })
+    expect(runtime.fhir.read(returnActor, 'Encounter', encounterId).status).toBe('completed')
+    expect(runtime.fhir.read(returnActor, 'Encounter', visit.data.encounterId)).toMatchObject({ status: 'in-progress', subject: { reference: `Patient/${labClosure.patientId}` } })
+    const issue = () => runtime.app.request('/api/his/v1/longitudinal/closures/issue-external', mutation(doctorCookie, {
+      input: { patientId: labClosure.patientId, encounterId: visit.data.encounterId, placerOrderNo: 'SYN-EXT-1',
+        service: '合成外送检查', performer: '合成外院', priority: 'urgent' },
+    }))
+    const issued = await issue()
+    expect(issued.status, await issued.clone().text()).toBe(200)
+    const external = z.object({ data: z.object({ closureId: z.string(), serviceRequestId: z.string() }) }).parse(await issued.json())
+    expect(await (await issue()).json()).toMatchObject(external)
+    const due = new Date(Date.parse(runtime.commands.businessClock.now(returnActor)) + 7200000).toISOString()
+    expect((await list()).filter(row => row.originEncounterId === visit.data.encounterId)).toMatchObject([{
+      kind: 'external-procedure-tracking', escalationDeadlineAt: due, pendingRequestIds: [external.data.serviceRequestId],
+    }])
+    expect(runtime.fhir.read(returnActor, 'Task', external.data.closureId)).toMatchObject({
+      focus: { reference: `ServiceRequest/${external.data.serviceRequestId}` }, requestedPeriod: { end: due },
+    })
+    const admin = await runtime.moduleHost.ports.resolve(IDENTITY_PORT).resolveRequestActor(new Headers(mutation(adminCookie, {}).headers), 'POST', '/api/his/v1/evidence/external-reports/ingest')
+    const ingest = () => runtime.moduleHost.ports.resolve(CLINICAL_EVIDENCE_PORT).ingestExternalReport({
+      context: admin, idempotencyKey: randomUUID(), body: { ingestionChannel: 'diagnostic-report-feed', sourceSystem: 'synthetic-lis',
+        fillerReportNo: 'SYN-R1', placerOrderNo: 'SYN-EXT-1', patientId: labClosure.patientId, category: 'laboratory',
+        reportStatus: 'final', observations: [], conclusionText: '合成外送结果' },
+    })
+    const received = ingest().data
+    expect(received.receipt?.serviceRequestId).toBe(external.data.serviceRequestId)
+    expect(ingest().data.diagnosticReportId).toBe(received.diagnosticReportId)
+    expect((await list()).find(row => row.closureId === external.data.closureId)).toMatchObject({
+      status: 'pending-review', pendingRequestIds: [], reports: [{ reportId: received.diagnosticReportId, reportVersion: 1 }],
+    })
+    await runtime.dispatchPending()
+    const original = (await list()).find(row => row.closureId === labClosure.closureId)!.reports[0]!
+    const follow = (reportVersion: number) => runtime.app.request('/api/his/v1/longitudinal/closures/abnormal-followup', mutation(doctorCookie, {
+      input: { patientId: labClosure.patientId, closureId: labClosure.closureId, reportId: original.reportId, reportVersion, priority: 'high' },
+    }))
+    expect((await follow(original.reportVersion + 1)).status).toBe(409)
+    const created = await follow(original.reportVersion)
+    expect(created.status, await created.clone().text()).toBe(200)
+    const abnormal = z.object({ data: z.object({ closureId: z.string() }) }).parse(await created.json())
+    expect(await (await follow(original.reportVersion)).json()).toMatchObject(abnormal)
+    expect(runtime.fhir.read(returnActor, 'Task', abnormal.data.closureId)).toMatchObject({
+      focus: { reference: `DiagnosticReport/${original.reportId}` }, basedOn: original.serviceRequestIds.map(id => ({ reference: `ServiceRequest/${id}` })),
+      output: [{ valueReference: { reference: `DiagnosticReport/${original.reportId}/_history/${original.reportVersion}` } }],
+    })
+    const reset = await runtime.app.request(`/api/sim/v1/scenario-runs/${returnActor.scenarioRunId}/actions/reset`, mutation(adminCookie, {}))
+    expect(scenarioCommandResponseSchema.parse(await reset.json()).data.epoch).not.toBe(returnActor.epoch)
+    expect((await returnVisit(doctorCookie, key)).ok).toBe(false)
+  }, 60_000)
+
+  it('四类医技在完诊后真实分批回报，不丢失主诊责任', async () => {
+    const { assetDirectories, runtime, adminCookie, doctorCookie, encounterId, examEncounterId, readCase, outpatientCaseId, examCaseId, list } = await completedVisits()
     expect((await list()).map(c => c.pendingRequestIds.length).sort()).toEqual([1, 3])
     let partial = false
     while ((await runtime.dispatcher.dispatchOnce()) !== undefined) {
@@ -392,6 +677,37 @@ describe('Preview W4-2｜四类医技更正、同事务钩子与功能检查更�
     const labClosure = (await list()).find(c => c.originEncounterId === encounterId)!
     expect(labClosure.reports.filter(r => !r.pendingReview).map(r => r.reportId)).toEqual([labReport.diagnosticReportId])
     expect(labClosure.reports.filter(r => r.pendingReview)).toHaveLength(2)
+    const review = (closure: typeof labClosure, reportId: string, cookie = doctorCookie) => runtime.app.request(
+      `/api/his/v1/longitudinal/closures/${closure.closureId}/actions/review`,
+      mutation(cookie, { expectedVersions: { [`DiagnosticReport/${reportId}`]: '1' },
+        input: { patientId: closure.patientId, reportId, reportVersion: 1 } }))
+    expect((await review(labClosure, labReport.diagnosticReportId, other.cookie)).status).toBe(403)
+    expect(runtime.database.driver.prepare("SELECT outcome FROM audit_log WHERE operation='longitudinal.closure.review' ORDER BY sequence DESC LIMIT 1").get()).toEqual({ outcome: 'failed' })
+    const unreviewed = labClosure.reports.find(r => r.pendingReview)!
+    const detailPath = '/api/his/v1/longitudinal/closures/' + labClosure.closureId
+    const detail = await runtime.app.request(detailPath, { headers: { cookie: doctorCookie } })
+    expect(detail.status, await detail.clone().text()).toBe(200)
+    const full = await readCase(outpatientCaseId)
+    expect(await detail.json()).toMatchObject({ closure: { reviewTasks: expect.arrayContaining([
+      expect.objectContaining({ reportId: labReport.diagnosticReportId, reportVersion: 1, findings: expect.any(Array),
+        localReport: full.laboratoryRequests!.requests[0]!.report }),
+      expect.objectContaining({ localReport: full.imagingRequests!.requests[0]!.report }),
+      expect.objectContaining({ localReport: full.pathologyRequests!.requests[0]!.report }),
+    ]) } })
+    runtime.database.driver.exec(`CREATE TEMP TRIGGER reject_review BEFORE UPDATE ON diagnostic_closure
+      BEGIN SELECT RAISE(ABORT, 'synthetic rollback'); END`)
+    try {
+      expect((await review(labClosure, unreviewed.reportId)).status).toBe(500)
+    } finally {
+      runtime.database.driver.exec('DROP TRIGGER reject_review')
+    }
+    const afterRollback = (await list()).find(c => c.closureId === labClosure.closureId)!
+    expect(afterRollback).toEqual(labClosure)
+    for (const { reportId } of labClosure.reports) {
+      const response = await review(labClosure, reportId)
+      expect(response.status, await response.clone().text()).toBe(200)
+    }
+    expect((await list()).find(c => c.closureId === labClosure.closureId)!.reports.every(r => !r.pendingReview)).toBe(true)
     const authorityDatabasePath = runtime.database.databasePath
     const backupPath = `${authorityDatabasePath}.backup`
     const destinationPath = `${authorityDatabasePath}.restored`
@@ -438,6 +754,72 @@ describe('Preview W4-2｜四类医技更正、同事务钩子与功能检查更�
     acknowledgeExaminationReportResponseSchema.parse(await confirm.json())
     expect((await reviews()).filter(r => r.pendingReview)).toEqual([])
     expect(check).not.toThrow()
+    expect((await review(examClosure, original.diagnosticReportId)).status).toBe(409)
+    const evidence = runtime.moduleHost.ports.resolve(CLOSURE_REVIEW_PORT)
+    const target = { closureId: examClosure.closureId, patientId: examClosure.patientId,
+      reports: [{ reportId: current.diagnosticReportId, reportVersion: 1 }] }
+    const proof = (context: typeof actor) => evidence.requireReviewed(context, target)
+    expect(() => proof(actor)).toThrow(expect.objectContaining({ status: 409 }))
+    expect((await review(examClosure, current.diagnosticReportId)).status).toBe(200)
+    expect(proof(actor)).toMatchObject({ pendingRequestIds: [], reviews: [{ reviewedByRoleId: actor.practitionerRoleId }] })
+    expect(() => proof({ ...actor, epoch: 'stale' })).toThrow()
+    const backupActor = await runtime.moduleHost.ports.resolve(IDENTITY_PORT).resolveRequestActor(
+      new Headers({ cookie: other.cookie }), 'GET', '/api/his/v1/longitudinal/closures')
+    const team = runtime.moduleHost.ports.resolve(CARE_TEAM_WRITE_PORT)
+    const reminders = async (cookie: string) => {
+      const response = await runtime.app.request('/api/his/v1/clinical-changesets/my-items', { headers: { cookie } })
+      return personalItemsResponseSchema.parse(await response.json()).items.flatMap(item =>
+        item.kind === 'closure-review' ? [item.target.reference] : [])
+    }
+    const updatedLab = (await readCase(outpatientCaseId)).laboratoryRequests!.requests[0]!
+    const amended = await runtime.app.request(
+      `/api/his/v1/laboratory-requests/${lab.id}/reports/${labReport.diagnosticReportId}/actions/correct`,
+      mutation(adminCookie, {
+        expectedVersions: { [`DiagnosticReport/${labReport.diagnosticReportId}`]: labReport.diagnosticReportVersion },
+        input: { expectedRequestVersion: updatedLab.version, reason: '合成复查', conclusion: '复查白细胞',
+          results: [{ code: '6690-2', value: 8.1 }, { code: '718-7', value: 132 }] },
+      }))
+    expect(amended.status, await amended.clone().text()).toBe(200)
+    const correctedLab = correctLaboratoryReportResponseSchema.parse(await amended.json()).data.diagnosticReportId
+    const reference = labClosure.closureId + '/' + correctedLab
+    expect(await reminders(doctorCookie)).toEqual([reference])
+    expect(await reminders(other.cookie)).toEqual([])
+    team.recordBackupDoctorTakeover(backupActor, {
+      subjectKind: 'diagnostic-closure', subjectId: labClosure.closureId, patientId: labClosure.patientId,
+      organizationId: labClosure.organizationId, practitionerRoleId: backupActor.practitionerRoleId!,
+    })
+    expect(await reminders(doctorCookie)).toEqual([])
+    expect((await reminders(other.cookie)).sort()).toEqual(labClosure.reports.map(r =>
+      labClosure.closureId + '/' + (r.reportId === labReport.diagnosticReportId ? correctedLab : r.reportId)).sort())
+    expect((await review(labClosure, correctedLab)).status).toBe(403)
+    const initial = await readCase(outpatientCaseId)
+    const studies = [initial.imagingRequests!.requests[0]!, initial.pathologyRequests!.requests[0]!]
+    for (const [index, request] of studies.entries()) {
+      const study = await runtime.app.request('/api/his/v1/imaging-studies/' + request.report!.studyId, { headers: { cookie: other.cookie } })
+      expect(study.status).toBe(200)
+      const directory = assetDirectories[index]!
+      await rename(directory, directory + '.offline')
+      try {
+        const denied = await review(labClosure, request.report!.diagnosticReportId, other.cookie)
+        expect(denied.status).toBe(409)
+        expect(apiErrorSchema.parse(await denied.json()).error.code).toBe('IMAGING_STUDY_UNAVAILABLE')
+      } finally {
+        await rename(directory + '.offline', directory)
+      }
+      expect((await review(labClosure, request.report!.diagnosticReportId, other.cookie)).status).toBe(200)
+    }
+    const subject = { subjectKind: 'diagnostic-closure', subjectId: examClosure.closureId } as const
+    team.recordBackupDoctorTakeover(backupActor, { ...subject, patientId: target.patientId,
+      organizationId: examClosure.organizationId, practitionerRoleId: backupActor.practitionerRoleId! })
+    expect((await review(examClosure, current.diagnosticReportId)).status).toBe(403)
+    expect(() => proof(actor)).toThrow(expect.objectContaining({ status: 403 }))
+    expect(() => proof(backupActor)).toThrow(expect.objectContaining({ status: 409 }))
+    expect(await reminders(doctorCookie)).toEqual([])
+    expect(await reminders(other.cookie)).toContain(examClosure.closureId + '/' + current.diagnosticReportId)
+    const takeover = await review(examClosure, current.diagnosticReportId, other.cookie)
+    expect(takeover.status, await takeover.clone().text()).toBe(200)
+    expect(await reminders(other.cookie)).toEqual([reference])
+    expect(proof(backupActor)).toMatchObject({ reviews: [{ reviewedByRoleId: backupActor.practitionerRoleId }] })
     expect(db.prepare('SELECT 1 FROM laboratory_report_acknowledgement WHERE diagnostic_report_id=?').get(original.diagnosticReportId)).toBeUndefined()
   }, 60_000)
 

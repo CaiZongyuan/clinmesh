@@ -880,10 +880,16 @@ describe('HIS operation catalog', () => {
       counts[skill] = (counts[skill] ?? 0) + 1
     }
 
+    for (const command of ['claim-orphan', 'return-visit', 'issue-external', 'abnormal-followup']) {
+      expect(getHisOperation(`longitudinal.closure.${command}`)).toMatchObject({
+        skill: 'clinmesh-doctor', roles: ['outpatient-doctor'], identities: ['human'],
+        cliPath: ['longitudinal', 'closure', command], mode: 'command',
+      })
+    }
     expect(counts).toEqual({
       'clinmesh-administrator': 43,
       'clinmesh-billing': 18,
-      'clinmesh-doctor': 117,
+      'clinmesh-doctor': 122,
       'clinmesh-fhir': 5,
       'clinmesh-inpatient': 130,
       'clinmesh-pharmacy': 4,

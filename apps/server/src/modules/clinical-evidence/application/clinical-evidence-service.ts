@@ -192,6 +192,14 @@ export class ClinicalEvidenceService implements ClinicalEvidencePort {
     this.externalReports.reconcileOrder(...args)
   }
 
+  orphanReceipt(...args: Parameters<ExternalReportIngestionService['orphanReceipt']>) {
+    return this.externalReports.orphanReceipt(...args)
+  }
+
+  registerOrphanClaims(...args: Parameters<ExternalReportIngestionService['registerOrphanClaims']>) {
+    return this.externalReports.registerOrphanClaims(...args)
+  }
+
   registerOrderTracking(...args: Parameters<ExternalReportIngestionService['registerOrderTracking']>) {
     return this.externalReports.registerOrderTracking(...args)
   }

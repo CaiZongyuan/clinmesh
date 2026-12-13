@@ -25,6 +25,7 @@ const releasePayloadSchema = z.object({
 }).passthrough()
 
 export interface InternalPaymentGatePolicyProviderOptions {
+  readonly isReturnRegistration?: (scope: RepositoryContext, patientId: string, caseId: string, encounterId: string) => boolean
   readonly defaultPolicy?: PaymentGatePolicy | undefined
   readonly billingRepository?: BillingRepository | undefined
   readonly readInvestigationRequestState?: (
@@ -55,6 +56,15 @@ export function createInternalPaymentGatePolicyProvider(
     ): Promise<PaymentGatePolicyQueryResult> {
       const input = paymentGatePolicyQueryInputSchema.parse(rawInput)
       const retrievedAt = now().toISOString()
+
+      if (input.requestKind === 'registration' && !input.requestId && input.caseId && input.encounterId
+        && options.isReturnRegistration?.(input, input.patientId, input.caseId, input.encounterId)) {
+        return paymentGatePolicyQueryResultSchema.parse({
+          status: 'ready', provider: 'internal', retrievedAt, sourceSystem: 'clinmesh-outpatient',
+          data: { policy: 'waived', gateDecision: 'pass', paymentStatus: 'exempted', requiresLocalPayment: false,
+            reasonZh: '闭环回诊免收本次挂号费' },
+        })
+      }
 
       if (defaultPolicy === 'external') {
         return paymentGatePolicyQueryResultSchema.parse({

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render as renderComponent, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render as renderComponent, screen, waitFor, within } from '@testing-library/react'
 import { clinmeshUiAgentBridge } from '../../shell/ui-agent-bridge.ts'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { useState, type ReactElement } from 'react'
@@ -343,6 +343,64 @@ function assistantNoteChangeset(): ClinicalChangesetView {
     }],
   }
 }
+
+it('病历预填修改过期被拒后可核对并追加', async () => {
+  const { props } = setup(), recorder = { current: null as OutpatientChangesetTestRecorder | null }
+  const initialChangeset = assistantNoteChangeset()
+  initialChangeset.groups[0]!.agentDrafts.find(entry => entry.draftId === 'd-fill-hpi')!.stale = true
+  render(<ClinicalDocumentPage {...props} detail={{ ...inProgressDetail, clinicalDocument: { signed: [] } }} workingDocument={blankDocument} />,
+    { initialChangeset, recorder })
+  recorder.current!.failNextEdit(Response.json({ error: {
+    code: 'CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED', message: '须核对',
+  } }, { status: 409 }))
+  fireEvent.change(screen.getByLabelText('现病史'), { target: { value: '医生修改' } })
+  await screen.findByRole('button', { name: '核对后重试保存' })
+  expect(recorder.current!.edits[0]?.[0]?.operations).toEqual([{
+    kind: 'set', fieldPath: 'clinicalNote.presentIllness', value: '医生修改', adoptedFromDraftId: 'd-fill-hpi',
+  }])
+  await userEvent.click(screen.getByTestId('draft-suggestion-trigger-clinicalNote.presentIllness'))
+  await userEvent.click(screen.getByRole('button', { name: '核对并追加' }))
+  await waitFor(() => expect(recorder.current!.edits[1]?.[0]?.operations).toEqual([{
+    kind: 'set', fieldPath: 'clinicalNote.presentIllness', value: '医生修改\n助手起草现病史。',
+    adoptedFromDraftId: 'd-fill-hpi', confirmStale: true,
+  }]))
+})
+
+it('病历首次追加被拒后核对并追加仅拼接一次', async () => {
+  const { props } = setup(), recorder = { current: null as OutpatientChangesetTestRecorder | null }
+  render(<ClinicalDocumentPage {...props} detail={{ ...inProgressDetail, clinicalDocument: { signed: [] } }} workingDocument={blankDocument} />,
+    { initialChangeset: assistantNoteChangeset(), recorder })
+  const trigger = () => screen.getByTestId('draft-suggestion-trigger-clinicalNote.chiefComplaint')
+  await userEvent.click(trigger())
+  recorder.current!.getChangeset()!.groups[0]!.agentDrafts.find(entry => entry.draftId === 'd-suggest-cc')!.stale = true
+  recorder.current!.failNextEdit(Response.json({ error: {
+    code: 'CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED', message: '须核对',
+  } }, { status: 409 }))
+  await userEvent.click(screen.getByRole('button', { name: '追加' }))
+  await screen.findByRole('button', { name: '核对后重试保存' })
+  const operation = { kind: 'set', fieldPath: 'clinicalNote.chiefComplaint', value: '医生已写主诉。\n补充主诉建议：发热伴咳嗽 2 天。', adoptedFromDraftId: 'd-suggest-cc' }
+  expect(recorder.current!.edits[0]?.[0]?.operations).toEqual([operation])
+  await userEvent.click(trigger())
+  await userEvent.click(screen.getByRole('button', { name: '核对并追加' }))
+  expect(recorder.current!.edits[1]?.[0]?.operations).toEqual([{ ...operation, confirmStale: true }])
+})
+
+it('过期补充建议须本人核对并追加，写入单条确认', async () => {
+  const { props } = setup(), recorder = { current: null as OutpatientChangesetTestRecorder | null }
+  const initialChangeset = assistantNoteChangeset()
+  initialChangeset.groups[0]!.agentDrafts.find(entry => entry.draftId === 'd-suggest-cc')!.stale = true
+  render(<ClinicalDocumentPage {...props} detail={{ ...inProgressDetail, clinicalDocument: { signed: [] } }} workingDocument={blankDocument} />,
+    { initialChangeset, recorder })
+  await userEvent.click(screen.getByRole('button', { name: '有补充建议 · 查看' }))
+  const action = '核对并追加'
+  expect((await clinmeshUiAgentBridge.act({ steps: [{ ref: action, action: 'press' }] })).result.ok).toBe(false)
+  expect(recorder.current!.edits).toEqual([])
+  await userEvent.click(screen.getByRole('button', { name: action }))
+  expect(recorder.current!.edits[0]?.[0]?.operations).toEqual([{
+    kind: 'set', fieldPath: 'clinicalNote.chiefComplaint', value: '医生已写主诉。\n补充主诉建议：发热伴咳嗽 2 天。',
+    adoptedFromDraftId: 'd-suggest-cc', confirmStale: true,
+  }])
+})
 
 it.each(['替换', '追加', '忽略', '撤销本轮', '丢弃'] as const)('真实病历草稿的%s由本人操作，助手展开建议后仍不能写入或丢弃', async action => {
   const { props } = setup(), recorder = { current: null as OutpatientChangesetTestRecorder | null }
