@@ -9,7 +9,7 @@ import { apiGet, apiMutation } from '../../shell/api-client.ts'
 import { useVoiceCapture, useVoiceConfig, isWebSpeechSttSupported } from '../voice/index.ts'
 import { bindFocusedField } from './field-dictation.ts'
 import { pauseRecording } from './privacy-pause.ts'
-import { quoteAmbientSegment } from '../assistant/ambient-quote.ts'
+import { quoteAmbientSegment } from '../assistant/index.ts'
 
 const path = '/api/his/v1/voice/ambient-scribe'
 const labels = { pending: '待知情', declined: '已拒绝', paused: '隐私暂停', ended: '已结束', recording: '记录中' }
