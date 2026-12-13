@@ -601,9 +601,9 @@ export const longitudinalCareModule: ModuleDefinition = {
         const subject = workItems.store.subjectFor(item)
         const decision = access.evaluateSubjectAccess(issuer, subject)
         const canIssue = issuer.roleCode === 'followup-nurse'
-          ? (decision.canWrite || decision.canClaim || decision.canRead)
+          ? (!decision.handoffReadonly && (decision.canWrite || decision.canClaim))
           : issuer.roleCode === 'outpatient-doctor'
-            ? (decision.canWrite && decision.source === 'personal-responsibility')
+            ? (!decision.handoffReadonly && decision.canWrite && decision.source === 'personal-responsibility')
             : false
         return { patientId: item.patientId, canIssue }
       })

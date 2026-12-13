@@ -18,6 +18,7 @@ import {
   WorkspaceContextError,
 } from '../../../kernel/index.ts'
 import { apiErrorBody, invalidInputResponse } from '../../../http/http-helpers.ts'
+import { ClinicalFactLedgerError } from '../../clinical-evidence/ports.ts'
 import { IdentityError, type IdentityPort, type PatientChannelPort } from '../../identity/ports.ts'
 import { WorkItemError } from '../domain/work-item-rules.ts'
 import type { PatientFollowupService } from '../infra/patient-followup.ts'
@@ -36,7 +37,7 @@ export function followupRoutes(
   const router = new Hono()
 
   router.onError((error, context) => {
-    if (error instanceof IdentityError || error instanceof WorkItemError) {
+    if (error instanceof IdentityError || error instanceof WorkItemError || error instanceof ClinicalFactLedgerError) {
       return context.json(apiErrorBody(context, error.code, error.message), error.status)
     }
     if (

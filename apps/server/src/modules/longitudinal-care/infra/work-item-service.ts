@@ -378,7 +378,7 @@ export function createWorkItemService(context: ModuleRegistrationContext) {
         scopeKind: 'followup',
         scopeId: workItemId,
       })
-      if (body.entryDelivered && current.deliveredAt === null && getChannel() && !activeSessionId) {
+      if (body.entryDelivered && getChannel() && !activeSessionId) {
         throw new WorkItemError('WORKFLOW_CONFLICT', 409, '尚未签发有效随访入口或入口已过期/锁定，请先签发或换领随访入口后再登记交付')
       }
       const now = new Date(Date.parse(businessClock.now(actor))).toISOString()
@@ -638,6 +638,9 @@ export function createWorkItemService(context: ModuleRegistrationContext) {
     if (isTerminalWorkItemStatus(current.status)) {
       throw new WorkItemError('WORKFLOW_CONFLICT', 409, '终态工作项不可记录患者回复')
     }
+    if (current.repliedAt !== null) {
+      throw new WorkItemError('WORKFLOW_CONFLICT', 409, '本期随访回复已提交')
+    }
     if (store.isPatientDeceasedOrClosed(actor, current.patientId)) {
       throw new WorkItemError('CARE_PLAN_PATIENT_DECEASED', 409, '患者已死亡或通道已关闭，拒绝写入随访回复')
     }
@@ -722,7 +725,7 @@ export function createWorkItemService(context: ModuleRegistrationContext) {
       escalationReason = triageResult.rationalesZh.join('；') || '命中方案紧急红旗规则'
       escalationDeadlineAt = new Date(Date.parse(now) + 2 * 3600_000).toISOString()
     } else if (triageResult.severity === 'same-day-manual') {
-      if (nextTier !== 'urgent-red-flag' && nextTier !== 'conflict-and-recall') {
+      if (nextTier === 'routine' || nextTier === 'scheduled') {
         nextTier = 'same-day-manual'
       }
       nextStatus = 'pending-escalation'
@@ -730,7 +733,7 @@ export function createWorkItemService(context: ModuleRegistrationContext) {
       escalatedToRoleId = escalatedToRoleId ?? plan.attendingRoleId
       escalationReason = triageResult.rationalesZh.join('；') || '命中当日人工复核规则'
       escalationDeadlineAt = escalationDeadlineAt ?? endOfHospitalDayIso(now)
-    } else {
+    } else if (current.status !== 'pending-escalation') {
       nextStatus = 'in-progress'
     }
 

@@ -181,21 +181,26 @@ export function outreachStore(database: ClinMeshDatabase) {
       return this.get(scope, input.attemptId)!
     },
 
-    markDeliveredRead(scope: { workspaceId: string; epoch: string }, workItemId: string, now: string): string[] {
+    listUnreadDeliveredIds(scope: { workspaceId: string; epoch: string }, workItemId: string): string[] {
       const pendingRows = db.prepare(`
         SELECT attempt_id FROM care_outreach_attempt
         WHERE workspace_id = ? AND epoch = ? AND work_item_id = ?
           AND status = 'delivered' AND read_at IS NULL
         ORDER BY created_at ASC, attempt_id ASC
       `).all(scope.workspaceId, scope.epoch, workItemId) as Array<{ attempt_id: string }>
-      if (pendingRows.length === 0) return []
+      return pendingRows.map(row => row.attempt_id)
+    },
+
+    markDeliveredRead(scope: { workspaceId: string; epoch: string }, workItemId: string, now: string): string[] {
+      const attemptIds = this.listUnreadDeliveredIds(scope, workItemId)
+      if (attemptIds.length === 0) return []
       db.prepare(`
         UPDATE care_outreach_attempt
         SET status = 'read', read_at = ?, updated_at = ?
         WHERE workspace_id = ? AND epoch = ? AND work_item_id = ?
           AND status = 'delivered' AND read_at IS NULL
       `).run(now, now, scope.workspaceId, scope.epoch, workItemId)
-      return pendingRows.map(row => row.attempt_id)
+      return attemptIds
     },
 
     cancelPendingForWorkItems(

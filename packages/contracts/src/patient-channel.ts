@@ -41,12 +41,15 @@ export const confirmResultSchema = z.strictObject({
 export type ConfirmResult = z.infer<typeof confirmResultSchema>
 export const resultConfirmationSchema = z.strictObject({ releaseId: z.uuid(), confirmed: z.literal(true) })
 
-const followupId = z.string().check(z.minLength(1), z.maxLength(128))
-const followupText = z.string().check(z.minLength(1), z.maxLength(1000))
+const followupId = z.string().check(z.minLength(1), z.maxLength(128), z.refine(value => value.trim().length > 0))
+const followupText = z.string().check(z.minLength(1), z.maxLength(1000), z.refine(value => value.trim().length > 0))
+const followupAnswerText = z.string().check(z.minLength(1), z.maxLength(2000), z.refine(value => value.trim().length > 0))
+const followupReason = z.string().check(z.minLength(1), z.maxLength(500), z.refine(value => value.trim().length > 0))
 
 export const patientFollowupCollectionItemSchema = z.strictObject({
   id: followupId,
   kind: z.enum(['symptom-question', 'measurement', 'medication-adherence', 'recheck-reminder']),
+  choiceMode: z.optional(z.enum(['medication-adherence', 'discontinuation-intent'])),
   label: label,
   required: z.boolean(),
   unit: z.optional(z.string().check(z.minLength(1), z.maxLength(64))),
@@ -72,7 +75,7 @@ export const patientFollowupReplySummarySchema = z.strictObject({
   items: z.array(z.strictObject({
     collectionItemId: followupId,
     label: label,
-    answerText: z.string().check(z.minLength(1), z.maxLength(2000)),
+    answerText: followupAnswerText,
   })),
 })
 export type PatientFollowupReplySummary = z.infer<typeof patientFollowupReplySummarySchema>
@@ -81,10 +84,10 @@ export const patientFollowupHistoryItemSchema = z.strictObject({
   attemptId: followupId,
   recordedAt: z.iso.datetime(),
   kind: z.enum(['reply', 'handoff', 'manual-contact']),
-  summary: z.string().check(z.minLength(1), z.maxLength(2000)),
+  summary: followupAnswerText,
   items: z.optional(z.array(z.strictObject({
     label: label,
-    answerText: z.string().check(z.minLength(1), z.maxLength(2000)),
+    answerText: followupAnswerText,
   }))),
 })
 export type PatientFollowupHistoryItem = z.infer<typeof patientFollowupHistoryItemSchema>
@@ -147,13 +150,17 @@ export const patientFollowupReplyAnswerSchema = z.strictObject({
   booleanValue: z.optional(z.boolean()),
   adherenceStatus: z.optional(z.enum(['adherent', 'non-adherent', 'discontinuation-inquiry'])),
   unknownReason: z.optional(z.enum(['cant-remember', 'not-checked'])),
-  rawAnswerText: z.string().check(z.minLength(1), z.maxLength(2000)),
+  rawAnswerText: followupAnswerText,
 })
 export type PatientFollowupReplyAnswer = z.infer<typeof patientFollowupReplyAnswerSchema>
 
 export const patientFollowupReplyRequestSchema = z.strictObject({
   idempotencyKey: followupId,
-  items: z.array(patientFollowupReplyAnswerSchema).check(z.minLength(1), z.maxLength(64)),
+  items: z.array(patientFollowupReplyAnswerSchema).check(
+    z.minLength(1),
+    z.maxLength(64),
+    z.refine(items => new Set(items.map(item => item.collectionItemId)).size === items.length),
+  ),
 })
 export type PatientFollowupReplyRequest = z.infer<typeof patientFollowupReplyRequestSchema>
 
@@ -169,7 +176,7 @@ export type PatientFollowupReplyResponse = z.infer<typeof patientFollowupReplyRe
 
 export const patientFollowupHandoffRequestSchema = z.strictObject({
   idempotencyKey: followupId,
-  reason: z.optional(z.string().check(z.minLength(1), z.maxLength(500))),
+  reason: z.optional(followupReason),
 })
 export type PatientFollowupHandoffRequest = z.infer<typeof patientFollowupHandoffRequestSchema>
 
@@ -185,7 +192,7 @@ export type PatientFollowupHandoffResponse = z.infer<typeof patientFollowupHando
 export const patientFollowupWithdrawPlanRequestSchema = z.strictObject({
   confirmed: z.literal(true),
   idempotencyKey: followupId,
-  reason: z.optional(z.string().check(z.minLength(1), z.maxLength(500))),
+  reason: z.optional(followupReason),
 })
 export type PatientFollowupWithdrawPlanRequest = z.infer<typeof patientFollowupWithdrawPlanRequestSchema>
 

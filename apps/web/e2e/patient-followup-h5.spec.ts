@@ -206,9 +206,28 @@ test('W4-13a 患者端中文 H5 /p/followup 移动微信与平板视口全链路
     const storageDump = await mobilePage.evaluate(() => JSON.stringify([history.state, localStorage, sessionStorage]))
     expect(storageDump).not.toContain(tokenValue)
 
+    // 核对出生日期遇到临时 503 故障时提示“无法完成核对”而非“核对未通过”
+    let followupExchangeAttempt = 0
+    await mobilePage.route('**/api/patient-channel/exchange', async route => {
+      followupExchangeAttempt += 1
+      if (followupExchangeAttempt === 1) {
+        return route.fulfill({
+          status: 503,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: { code: 'TEMPORARY_UNAVAILABLE', message: '服务暂不可用' } }),
+        })
+      }
+      return route.fallback()
+    })
     await mobilePage.getByLabel('出生日期').fill(birthDate)
     const verifyBtn = mobilePage.getByRole('button', { name: '核对并查看' })
     expect((await verifyBtn.boundingBox())!.height).toBeGreaterThanOrEqual(44)
+    await verifyBtn.click()
+    await expect(mobilePage.getByRole('status')).toContainText('无法完成核对')
+    await expect(mobilePage.getByRole('status')).not.toContainText('核对未通过')
+    await mobilePage.unrouteAll({ behavior: 'wait' })
+
+    await mobilePage.getByLabel('出生日期').fill(birthDate)
     await verifyBtn.click()
 
     // 未同意前明确展示 AI 随访助手身份与同意按钮，不展开随访问答提交按钮
@@ -221,25 +240,37 @@ test('W4-13a 患者端中文 H5 /p/followup 移动微信与平板视口全链路
     await expect(mobilePage.getByText('LDL-C < 1.8 mmol/L')).toBeVisible()
     await expect(mobilePage.getByRole('button', { name: '提交随访回复' })).toBeVisible()
 
-    // 填写常规回复（全部无异常，最后一项选“记不清”）
+    // 填写常规回复（全部无异常，停药意图选“没有停药或减量想法”，最后一项选“记不清”）
     const groups = mobilePage.locator('fieldset.question')
     const count = await groups.count()
     expect(count).toBe(6)
+    let sawDiscontinuationNoOption = false
     for (let index = 0; index < count; index += 1) {
       const group = groups.nth(index)
       if (index === count - 1) {
         await group.getByRole('button', { name: '记不清', exact: true }).click()
+      } else if (await group.getByRole('button', { name: '没有停药或减量想法', exact: true }).count() > 0) {
+        sawDiscontinuationNoOption = true
+        await group.getByRole('button', { name: '没有停药或减量想法', exact: true }).click()
       } else if (await group.getByRole('button', { name: '没有', exact: true }).count() > 0) {
         await group.getByRole('button', { name: '没有', exact: true }).click()
       } else {
         await group.getByRole('button', { name: '按医嘱规律服药', exact: true }).click()
       }
     }
+    expect(sawDiscontinuationNoOption).toBe(true)
     await mobilePage.getByRole('button', { name: '提交随访回复' }).click()
     await expect(mobilePage.getByText('本期随访回复已记录')).toBeVisible()
     expect(await mobilePage.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 
-    // 核验服务端落盘外发原始问答
+    // 核验服务端落盘外发原始问答与常规分档（不得误升 same-day-manual）
+    const cadT7Read = workItemReadOutput.parse(await (await runtime.app.request(
+      `/api/his/v1/longitudinal/work-items/${cadT7.workItemId}`, { headers: nurseHeaders },
+    )).json()).workItem
+    expect(cadT7Read.triageResult?.severity).toBe('routine')
+    expect(cadT7Read.tier).toBe('routine')
+    expect(cadT7Read.status).toBe('in-progress')
+
     const t7Outreach = workItemOutreachListOutput.parse(await (await runtime.app.request(
       `/api/his/v1/longitudinal/work-items/${cadT7.workItemId}/outreach-attempts`, { headers: nurseHeaders },
     )).json())

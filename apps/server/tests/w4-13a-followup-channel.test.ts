@@ -349,13 +349,78 @@ it('W4-13a 护士/医生签发与换领 7 天随访入口、record-contact 校�
     await expect(tools.executeHisOperation(1, 'longitudinal.work-item.outreach.list', { workItemId: workItem.workItemId }))
       .rejects.toThrow('AGENT_SCOPE_CONFLICT')
 
+    // 4.5 已交接只读随访护士（可读但不可写/不可签发）不可签发/作废患者入口（403）；二次交付时入口已过期必须拒绝（409）
+    const nurse2 = await createFollowupNurseAccountFixture(runtime, {
+      adminCookie: admin.cookie,
+      adminPractitionerRoleId: admin.context.actor.practitionerRoleId,
+      departmentId: 'dept-w313',
+      email: `followup-nurse-2-${randomUUID().slice(0, 8)}@demo.clinmesh.local`,
+    })
+    const nurse2Headers = {
+      ...doctor.headers,
+      cookie: nurse2.cookie,
+      'x-clinmesh-practitioner-role': nurse2.practitionerRoleId,
+    }
+    runtime.commands.runInTransaction(() => {
+      runtime.resolvePort(CARE_TEAM_WRITE_PORT).recordFollowupNurse(actor, {
+        subjectKind: 'care-plan',
+        subjectId: workItem.carePlanId!,
+        patientId,
+        organizationId: 'dept-w313',
+        practitionerRoleId: nurse2.practitionerRoleId,
+        sourceKind: 'followup-claim',
+        sourceReference: `CareWorkItem/${workItem.workItemId}`,
+      })
+      runtime.database.driver.prepare(`
+        UPDATE care_team_assignment
+        SET status = 'handed-off-readonly', ended_at = ?, readonly_until = ?
+        WHERE workspace_id = ? AND epoch = ? AND subject_kind = 'care-plan' AND subject_id = ?
+          AND team_role = 'followup-nurse' AND practitioner_role_id = ? AND status = 'active'
+      `).run(
+        new Date(wallMs).toISOString(),
+        new Date(wallMs + 3 * 86_400_000).toISOString(),
+        actor.workspaceId,
+        actor.epoch,
+        workItem.carePlanId!,
+        nurse.practitionerRoleId,
+      )
+    })
+    // 确认原随访护士处于交接只读态：可读工作项（200），但签发/作废随访入口被拒绝（403）
+    const handedOffNurseRead = await runtime.app.request(
+      `/api/his/v1/longitudinal/work-items/${workItem.workItemId}`, { headers: nurseHeaders },
+    )
+    expect(handedOffNurseRead.status).toBe(200)
+    const handedOffNurseIssue = await postAs(nurseHeaders, '/api/his/v1/identity/patient-channel/entries', {
+      input: { scopeKind: 'followup', scopeId: workItem.workItemId },
+    })
+    expect(handedOffNurseIssue.status).toBe(403)
+    const activeNurse2Issue = await postAs(nurse2Headers, '/api/his/v1/identity/patient-channel/entries', {
+      input: { scopeKind: 'followup', scopeId: workItem.workItemId },
+    })
+    expect(activeNurse2Issue.status).toBe(200)
+
+    // 快进 8 天令当前入口过期后，未换领入口再次登记 entryDelivered=true 必须被 409 拒绝
+    await advanceTo(new Date(wallMs + 8 * 86_400_000).toISOString())
+    const redeliverExpired = await postAs(nurse2Headers, `/api/his/v1/longitudinal/work-items/${workItem.workItemId}/record-contact`, {
+      input: {
+        expectedRevision: delivered.revision,
+        connected: true,
+        notified: true,
+        entryDelivered: true,
+        deliveryChannel: 'manual-phone',
+        deliveryBasis: '入口过期后未换领再次交付',
+        outcome: 'entry-delivered',
+      },
+    })
+    expect(redeliverExpired.status).toBe(409)
+
     // 5. 患者死亡关闭后拒绝签发新随访入口
     runtime.resolvePort(PATIENT_CHANNEL_PORT).closeForDeath({
       workspaceId: actor.workspaceId,
       epoch: actor.epoch,
       patientId,
     })
-    const deceasedIssue = await postAs(nurseHeaders, '/api/his/v1/identity/patient-channel/entries', {
+    const deceasedIssue = await postAs(nurse2Headers, '/api/his/v1/identity/patient-channel/entries', {
       input: { scopeKind: 'followup', scopeId: workItem.workItemId },
     })
     expect(deceasedIssue.status).toBe(403)
@@ -501,6 +566,70 @@ it('W4-13a 患者端随访全链路：出生日期锁定/兑换、越域 403、A
     expect(afterConsent.goals).toEqual(['LDL-C < 1.8 mmol/L'])
     expect(afterConsent.card).not.toBeNull()
     expect(afterConsent.canSubmitReply).toBe(true)
+    expect(afterConsent.card?.collectionItems.find(c => c.id === 't7-dapt-discontinuation-intent')?.choiceMode).toBe('discontinuation-intent')
+    expect(afterConsent.card?.collectionItems.find(c => c.id === 't7-dapt-adherence')?.choiceMode).toBe('medication-adherence')
+
+    // 已读回执走 commands.execute 写入 care_outreach_attempt(read) 与审计日志，重复读取不重复生成回执
+    const readAuditCount1 = (runtime.database.driver.prepare(
+      "SELECT COUNT(*) AS total FROM audit_log WHERE workspace_id=? AND epoch=? AND actor_id='system:patient-channel' AND operation='longitudinal.followup.read'",
+    ).get(actor.workspaceId, actor.epoch) as { total: number }).total
+    const readReceiptCount1 = (runtime.database.driver.prepare(
+      "SELECT COUNT(*) AS total FROM command_receipt WHERE workspace_id=? AND epoch=? AND operation='longitudinal.followup.read'",
+    ).get(actor.workspaceId, actor.epoch) as { total: number }).total
+    expect(readAuditCount1).toBe(1)
+    expect(readReceiptCount1).toBe(1)
+    const outreachAfterRead = workItemOutreachListOutput.parse(await (await runtime.app.request(
+      `/api/his/v1/longitudinal/work-items/${cadT7.workItemId}/outreach-attempts`, { headers: nurseHeaders },
+    )).json())
+    expect(outreachAfterRead.attempts.some(a => a.status === 'read' && a.readAt !== null)).toBe(true)
+    expect((await runtime.app.request('/api/patient-channel/followup', { headers: sessionT7.headers })).status).toBe(200)
+    const readReceiptCount2 = (runtime.database.driver.prepare(
+      "SELECT COUNT(*) AS total FROM command_receipt WHERE workspace_id=? AND epoch=? AND operation='longitudinal.followup.read'",
+    ).get(actor.workspaceId, actor.epoch) as { total: number }).total
+    expect(readReceiptCount2).toBe(1)
+
+    // 边界校验：空白字符串与重复 collectionItemId 在入口 Schema 层被 400 拦截（绝不触发未捕获 500）
+    const blankHandoffReason = await runtime.app.request('/api/patient-channel/followup/handoff', {
+      method: 'POST',
+      headers: { ...sessionT7.headers, origin: ORIGIN, 'content-type': 'application/json' },
+      body: JSON.stringify({ idempotencyKey: randomUUID(), reason: '   ' }),
+    })
+    expect(blankHandoffReason.status).toBe(400)
+
+    const blankWithdrawReason = await runtime.app.request('/api/patient-channel/followup/withdraw-plan', {
+      method: 'POST',
+      headers: { ...sessionT7.headers, origin: ORIGIN, 'content-type': 'application/json' },
+      body: JSON.stringify({ confirmed: true, idempotencyKey: randomUUID(), reason: '   ' }),
+    })
+    expect(blankWithdrawReason.status).toBe(400)
+
+    const blankRawAnswer = await runtime.app.request('/api/patient-channel/followup/reply', {
+      method: 'POST',
+      headers: { ...sessionT7.headers, origin: ORIGIN, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        idempotencyKey: randomUUID(),
+        items: [{ collectionItemId: 't7-chest-pain', answerKind: 'option', presence: 'absent', rawAnswerText: '   ' }],
+      }),
+    })
+    expect(blankRawAnswer.status).toBe(400)
+
+    const duplicateItemReply = await runtime.app.request('/api/patient-channel/followup/reply', {
+      method: 'POST',
+      headers: { ...sessionT7.headers, origin: ORIGIN, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        idempotencyKey: randomUUID(),
+        items: [
+          { collectionItemId: 't7-chest-pain', answerKind: 'option', presence: 'present', rawAnswerText: '有胸痛' },
+          { collectionItemId: 't7-chest-pain', answerKind: 'option', presence: 'absent', rawAnswerText: '没有胸痛' },
+          { collectionItemId: 't7-major-bleeding', answerKind: 'option', presence: 'absent', rawAnswerText: '没有' },
+          { collectionItemId: 't7-minor-bleeding', answerKind: 'option', presence: 'absent', rawAnswerText: '没有' },
+          { collectionItemId: 't7-dapt-adherence', answerKind: 'option', presence: 'present', adherenceStatus: 'adherent', rawAnswerText: '按医嘱规律服药' },
+          { collectionItemId: 't7-dapt-discontinuation-intent', answerKind: 'option', presence: 'absent', rawAnswerText: '没有停药想法' },
+          { collectionItemId: 't7-statin-adherence', answerKind: 'option', presence: 'present', adherenceStatus: 'adherent', rawAnswerText: '按医嘱规律服药' },
+        ],
+      }),
+    })
+    expect(duplicateItemReply.status).toBe(400)
 
     // 5. 提交失败回滚：全量必填项 + 非法 collectionItemId -> 返回 409 并完整回滚事实、工作项与外发记录
     const allRequiredItems = [
@@ -558,6 +687,26 @@ it('W4-13a 患者端随访全链路：出生日期锁定/兑换、越域 403、A
     expect(replyRes2.status).toBe(200)
     expect(patientFollowupReplyResponseSchema.parse(await replyRes2.json())).toEqual(replyData1)
 
+    // 换新幂等键重复提交常规回复 -> 必须 409 WORKFLOW_CONFLICT 拒绝，不得覆写红旗分档或降级 pending-escalation
+    const duplicateKeyReply = await runtime.app.request('/api/patient-channel/followup/reply', {
+      method: 'POST',
+      headers: { ...sessionT7.headers, origin: ORIGIN, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        idempotencyKey: randomUUID(),
+        items: allRequiredItems.map(item => item.collectionItemId === 't7-chest-pain'
+          ? { ...item, presence: 'absent', rawAnswerText: '没有胸痛' }
+          : item),
+      }),
+    })
+    expect(duplicateKeyReply.status).toBe(409)
+    expect(await duplicateKeyReply.json()).toMatchObject({ error: { code: 'WORKFLOW_CONFLICT' } })
+    const cadT7AfterDuplicate = workItemReadOutput.parse(await (await runtime.app.request(
+      `/api/his/v1/longitudinal/work-items/${cadT7.workItemId}`, { headers: nurseHeaders },
+    )).json()).workItem
+    expect(cadT7AfterDuplicate.tier).toBe('urgent-red-flag')
+    expect(cadT7AfterDuplicate.status).toBe('pending-escalation')
+    expect(cadT7AfterDuplicate.triageResult?.severity).toBe('urgent-red-flag')
+
     // 核验待采信事实（clinmesh-followup-reply，含 unknown 不入评分与红线）及 care_outreach_attempt 原始问答
     const ledger = clinicalFactLedgerSchema.parse(await (await runtime.app.request(
       `/api/his/v1/patients/${patientId}/clinical-fact-ledger?subjectKind=care-plan&subjectId=${planId}`, { headers: doctor.headers },
@@ -593,10 +742,38 @@ it('W4-13a 患者端随访全链路：出生日期锁定/兑换、越域 403、A
     expect(t14AfterHandoff.status).toBe('pending-escalation')
     expect(t14AfterHandoff.tier).toBe('same-day-manual')
 
+    // 先转人工再提交常规随访回复 -> 必须保持 pending-escalation 与 same-day-manual，不得降级为 in-progress
+    const t14RoutineReplyRes = await runtime.app.request('/api/patient-channel/followup/reply', {
+      method: 'POST',
+      headers: { ...sessionT14.headers, origin: ORIGIN, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        idempotencyKey: randomUUID(),
+        items: [
+          { collectionItemId: 't14-chest-pain', answerKind: 'option', presence: 'absent', rawAnswerText: '没有' },
+          { collectionItemId: 't14-major-bleeding', answerKind: 'option', presence: 'absent', rawAnswerText: '没有' },
+          { collectionItemId: 't14-minor-bleeding', answerKind: 'option', presence: 'absent', rawAnswerText: '没有' },
+          { collectionItemId: 't14-systolic-bp', answerKind: 'measurement', presence: 'present', numericValue: 122, rawAnswerText: '122 mmHg' },
+          { collectionItemId: 't14-diastolic-bp', answerKind: 'measurement', presence: 'present', numericValue: 76, rawAnswerText: '76 mmHg' },
+          { collectionItemId: 't14-dapt-adherence', answerKind: 'option', presence: 'present', adherenceStatus: 'adherent', rawAnswerText: '按医嘱规律服药' },
+          { collectionItemId: 't14-dapt-discontinuation-intent', answerKind: 'option', presence: 'absent', rawAnswerText: '没有停药或减量想法' },
+        ],
+      }),
+    })
+    expect(t14RoutineReplyRes.status, await t14RoutineReplyRes.clone().text()).toBe(200)
+    expect(patientFollowupReplyResponseSchema.parse(await t14RoutineReplyRes.json())).toMatchObject({
+      triageSeverity: 'routine',
+      escalated: true,
+    })
+    const t14AfterReply = workItemReadOutput.parse(await (await runtime.app.request(
+      `/api/his/v1/longitudinal/work-items/${cadT14.workItemId}`, { headers: nurseHeaders },
+    )).json()).workItem
+    expect(t14AfterReply.status).toBe('pending-escalation')
+    expect(t14AfterReply.tier).toBe('same-day-manual')
+
     // 提前向 cadT14 写入一条 sent 态（未交付）外发记录，验证退出本计划时待投递外发被取消
     expect((await postAs(nurseHeaders, `/api/his/v1/longitudinal/work-items/${cadT14.workItemId}/record-contact`, {
       input: {
-        expectedRevision: t14AfterHandoff.revision,
+        expectedRevision: t14AfterReply.revision,
         connected: true,
         notified: true,
         entryDelivered: false,
@@ -670,6 +847,7 @@ it('W4-13a 患者端随访全链路：出生日期锁定/兑换、越域 403、A
     ).all(actor.workspaceId, actor.epoch) as Array<{ operation: string }>).map(r => r.operation)
     expect(auditOps).toEqual(expect.arrayContaining([
       'identity.patient-channel.change-consent',
+      'longitudinal.followup.read',
       'longitudinal.followup.reply',
       'longitudinal.followup.handoff',
       'longitudinal.followup.withdraw-plan',

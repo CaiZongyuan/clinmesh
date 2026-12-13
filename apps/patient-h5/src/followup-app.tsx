@@ -111,11 +111,12 @@ export function createFollowupController(main: HTMLElement) {
   }
 
   async function exchange(birthDate: string) {
-    if (busy.value || !z.iso.date().safeParse(birthDate).success) return
+    if (!entryToken || busy.value || !z.iso.date().safeParse(birthDate).success) return
     const controller = new AbortController()
     exchangeRequest = controller
     busy.value = true
     message.value = ''
+    const deadline = setTimeout(() => controller.abort(), 8000)
     try {
       const response = await fetch('/api/patient-channel/exchange', {
         signal: controller.signal,
@@ -126,7 +127,10 @@ export function createFollowupController(main: HTMLElement) {
       })
       if (controller !== exchangeRequest) return
       if (!response.ok) {
-        message.value = '核对未通过，请检查出生日期。若链接过期或已锁定，请联系医院。'
+        const temporary = response.status >= 500 || response.status === 429
+        message.value = temporary
+          ? '无法完成核对，请检查网络或联系医院。'
+          : '核对未通过，请检查出生日期。若链接过期或已锁定，请联系医院。'
         return
       }
       const session = patientSessionSchema.parse(await response.json())
@@ -141,7 +145,11 @@ export function createFollowupController(main: HTMLElement) {
       if (controller !== exchangeRequest) return
       message.value = '无法完成核对，请检查网络或联系医院。'
     } finally {
-      if (controller === exchangeRequest) busy.value = false
+      clearTimeout(deadline)
+      if (controller === exchangeRequest) {
+        exchangeRequest = undefined
+        busy.value = false
+      }
     }
   }
 
@@ -194,8 +202,9 @@ export function createFollowupController(main: HTMLElement) {
         continue
       }
       if (item.kind === 'measurement') {
-        const parsed = Number(draft.numericText)
-        if (!draft.numericText || !Number.isFinite(parsed)) {
+        const trimmed = draft.numericText?.trim() ?? ''
+        const parsed = Number(trimmed)
+        if (!trimmed || !Number.isFinite(parsed)) {
           return `请填写有效数值，或选择“记不清”／“没查过”：${item.label}`
         }
         result.push({
@@ -399,11 +408,16 @@ export function createFollowupController(main: HTMLElement) {
     }
 
     const choices: Array<{ key: string; label: string; draft: DraftAnswer }> = item.kind === 'medication-adherence'
-      ? [
-          { key: 'adherent', label: '按医嘱规律服药', draft: { answerKind: 'option', presence: 'present', adherenceStatus: 'adherent', rawLabel: '按医嘱规律服药' } },
-          { key: 'non-adherent', label: '存在漏服或未按医嘱', draft: { answerKind: 'option', presence: 'present', adherenceStatus: 'non-adherent', rawLabel: '存在漏服或未按医嘱' } },
-          { key: 'discontinuation', label: '想咨询能否停药或减量', draft: { answerKind: 'option', presence: 'present', adherenceStatus: 'discontinuation-inquiry', rawLabel: '想咨询能否停药或减量' } },
-        ]
+      ? item.choiceMode === 'discontinuation-intent'
+        ? [
+            { key: 'no-discontinuation', label: '没有停药或减量想法', draft: { answerKind: 'option', presence: 'absent', rawLabel: '没有停药或减量想法' } },
+            { key: 'discontinuation', label: '想咨询能否停药或减量', draft: { answerKind: 'option', presence: 'present', adherenceStatus: 'discontinuation-inquiry', rawLabel: '想咨询能否停药或减量' } },
+          ]
+        : [
+            { key: 'adherent', label: '按医嘱规律服药', draft: { answerKind: 'option', presence: 'present', adherenceStatus: 'adherent', rawLabel: '按医嘱规律服药' } },
+            { key: 'non-adherent', label: '存在漏服或未按医嘱', draft: { answerKind: 'option', presence: 'present', adherenceStatus: 'non-adherent', rawLabel: '存在漏服或未按医嘱' } },
+            { key: 'discontinuation', label: '想咨询能否停药或减量', draft: { answerKind: 'option', presence: 'present', adherenceStatus: 'discontinuation-inquiry', rawLabel: '想咨询能否停药或减量' } },
+          ]
       : item.kind === 'recheck-reminder'
         ? [
             { key: 'done', label: '已完成复查', draft: { answerKind: 'option', presence: 'present', rawLabel: '已完成复查' } },

@@ -81,10 +81,12 @@ export function createResultsController(main: HTMLElement) {
   }
 
   async function exchange(birthDate: string) {
-    if (busy.value || !z.iso.date().safeParse(birthDate).success) return
+    if (!entryToken || busy.value || !z.iso.date().safeParse(birthDate).success) return
     const controller = new AbortController()
     exchangeRequest = controller
     busy.value = true
+    message.value = ''
+    const deadline = setTimeout(() => controller.abort(), 8000)
     try {
       const response = await fetch('/api/patient-channel/exchange', {
         signal: controller.signal, method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -92,7 +94,10 @@ export function createResultsController(main: HTMLElement) {
       })
       if (controller !== exchangeRequest) return
       if (!response.ok) {
-        message.value = '核对未通过，请检查出生日期。若链接过期或已锁定，请联系医院。'
+        const temporary = response.status >= 500 || response.status === 429
+        message.value = temporary
+          ? '无法完成核对，请检查网络或联系医院。'
+          : '核对未通过，请检查出生日期。若链接过期或已锁定，请联系医院。'
         return
       }
       const session = patientSessionSchema.parse(await response.json())
@@ -107,7 +112,11 @@ export function createResultsController(main: HTMLElement) {
       if (controller !== exchangeRequest) return
       message.value = '无法完成核对，请检查网络或联系医院。'
     } finally {
-      if (controller === exchangeRequest) busy.value = false
+      clearTimeout(deadline)
+      if (controller === exchangeRequest) {
+        exchangeRequest = undefined
+        busy.value = false
+      }
     }
   }
 

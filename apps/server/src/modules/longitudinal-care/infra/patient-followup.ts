@@ -22,6 +22,11 @@ const AI_DISCLOSURE = {
   summary: '本次院后随访由 AI 随访助手协助收集您的恢复情况与自测信息，不替代医生面诊或诊断；您的回复将提交医护团队复核。您可随时点击“转人工”或通过右上角菜单退出本专病随访／关闭全部自动随访通知。',
 } as const
 
+const readCommandDataSchema = z.strictObject({
+  workItemId: z.string(),
+  attemptIds: z.array(z.string()),
+})
+
 const replyCommandDataSchema = z.strictObject({
   attemptId: z.string(),
   workItemId: z.string(),
@@ -94,10 +99,30 @@ export function createPatientFollowupService(
     const planStatus: PatientFollowup['planStatus'] = planState?.status === 'draft'
       ? 'active'
       : (planState?.status ?? 'active')
-    const now = new Date(Date.parse(businessClock.now(actor))).toISOString()
-
     if (consent.status === 'consented') {
-      workItems.outreach.markDeliveredRead(actor, item.workItemId, now)
+      const unreadAttemptIds = workItems.outreach.listUnreadDeliveredIds(actor, item.workItemId)
+      if (unreadAttemptIds.length > 0) {
+        commands.execute({
+          context: actor,
+          contextRequirement: 'current',
+          operation: 'longitudinal.followup.read',
+          input: { workItemId: item.workItemId, attemptIds: unreadAttemptIds },
+          expectedVersions: {},
+          idempotencyKey: `followup-read:${item.workItemId}:${unreadAttemptIds.join(',')}`,
+          dataSchema: readCommandDataSchema,
+        }, () => {
+          const readAt = new Date(Date.parse(businessClock.now(actor))).toISOString()
+          const markedIds = workItems.outreach.markDeliveredRead(actor, item.workItemId, readAt)
+          return {
+            data: { workItemId: item.workItemId, attemptIds: markedIds },
+            effects: markedIds.map(attemptId => ({
+              kind: 'updated' as const,
+              reference: `CareOutreachAttempt/${attemptId}`,
+              versionId: '2',
+            })),
+          }
+        })
+      }
     }
 
     const attempts = workItems.outreach.listByWorkItem(actor, item.workItemId)
@@ -149,6 +174,13 @@ export function createPatientFollowupService(
 
     const handoffRequested = attempts.some(a => a.triggerSource === 'patient-handoff')
     const showCard = isConsented && isPlanActive && !isTerminal
+    const discontinuationItemIds = new Set(
+      (planState?.snapshot.protocol.abnormalityRules ?? []).flatMap(rule =>
+        rule.operator === 'discontinuation-inquiry' && rule.inputSource.kind === 'collection-items'
+          ? rule.inputSource.collectionItemIds
+          : [],
+      ),
+    )
 
     return {
       workItemId: item.workItemId,
@@ -168,6 +200,13 @@ export function createPatientFollowupService(
             collectionItems: item.followupCard.collectionItems.map(c => ({
               id: c.id,
               kind: c.kind,
+              ...(c.kind === 'medication-adherence'
+                ? {
+                    choiceMode: (discontinuationItemIds.has(c.id) || c.conceptCode.includes('discontinuation-intent'))
+                      ? 'discontinuation-intent' as const
+                      : 'medication-adherence' as const,
+                  }
+                : {}),
               label: c.labelZh,
               required: c.required,
               ...(c.unit ? { unit: c.unit } : {}),
@@ -243,6 +282,9 @@ export function createPatientFollowupService(
       }
       if (isTerminalWorkItemStatus(current.status)) {
         throw new WorkItemError('WORKFLOW_CONFLICT', 409, '该随访任务已结束，无法继续提交')
+      }
+      if (current.repliedAt !== null) {
+        throw new WorkItemError('WORKFLOW_CONFLICT', 409, '本期随访回复已提交')
       }
       if (current.carePlanId !== null) {
         const planState = workItems.store.readPlanState(actor, current.carePlanId)
@@ -380,7 +422,7 @@ export function createPatientFollowupService(
         ?? (nextTier === 'urgent-red-flag'
           ? new Date(Date.parse(now) + 2 * 3600_000).toISOString()
           : endOfHospitalDayIso(now))
-      const reason = input.reason ?? '患者在随访页面主动请求转人工'
+      const reason = input.reason?.trim() || '患者在随访页面主动请求转人工'
 
       const updated = workItems.store.updateEscalate(actor, {
         workItemId: current.workItemId,
@@ -465,7 +507,7 @@ export function createPatientFollowupService(
         throw new WorkItemError('WORKFLOW_CONFLICT', 409, '该专病随访计划已退出或未生效')
       }
       const now = new Date(Date.parse(businessClock.now(actor))).toISOString()
-      const reason = input.reason ?? '患者确认仅退出本专病随访计划'
+      const reason = input.reason?.trim() || '患者确认仅退出本专病随访计划'
 
       // 1. 撤销当前 care_plan 并记录退出原因
       if (!workItems.store.revokePlan(actor, planId, reason)) {

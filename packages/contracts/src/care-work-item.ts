@@ -303,7 +303,13 @@ export const workItemPatientReplyInputSchema = z.strictObject({
   replyId: id,
   sourceReference: z.string().trim().min(1).max(512),
   sourceVersion: z.string().trim().min(1).max(64),
-  items: z.array(workItemReplyItemSchema).min(1).max(64),
+  items: z.array(workItemReplyItemSchema)
+    .min(1)
+    .max(64)
+    .refine(
+      items => new Set(items.map(item => item.collectionItemId)).size === items.length,
+      '同一随访回复中禁止重复提交相同采集项',
+    ),
 })
 export type WorkItemPatientReplyInput = z.infer<typeof workItemPatientReplyInputSchema>
 
