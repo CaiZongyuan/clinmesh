@@ -237,8 +237,7 @@ export const longitudinalCareModule: ModuleDefinition = {
         })
         const { releases, recalls } = releaseHistory(tracking.history(actor, row.closureId))
         return { ...row, ...links, criticalAlerts, reviewTasks, releases, recalls,
-          reports: reports.map(({ reviewedByMe, superseded, ...report }) => ({ ...report,
-            ...(reviewedByMe ? { reviewedByMe } : {}), ...(superseded ? { superseded } : {}) })),
+          reports: reports.map(({ reviewedByMe, ...report }) => ({ ...report, ...(reviewedByMe ? { reviewedByMe } : {}) })),
           changeset: canReview(actor, row) ? changesets?.read(actor, row.closureId) : undefined }
       }))
     }

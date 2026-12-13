@@ -136,7 +136,7 @@ export function reportTracking(database: ClinMeshDatabase, fhir: FhirRepository,
     const fulfilled = new Set([...heads.values()].flatMap(report => isTerminalReport(report) ? report.serviceRequestIds : []))
     return {
       allCancelled: rows.some(row => row.status === 'cancelled') && !rows.some(row => row.status === 'waiting')
-        && [...heads.values()].every(report => report.reportStatus === 'entered-in-error'),
+        && [...heads.values()].every(report => report.reportStatus === 'registered' || report.reportStatus === 'entered-in-error'),
       pendingRequestIds: rows.filter(r => r.status === 'waiting' && !fulfilled.has(r.request!)).map(r => r.request!),
       cancelledRequestIds: rows.filter(r => r.status === 'cancelled').map(r => r.request!),
       reports,
