@@ -40,6 +40,7 @@ import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspac
 import {
   CLINICAL_DOCUMENT_TO_NOTE_FIELD,
   InlineDraftFieldWrapper,
+  rejectedStaleDraftId,
   PhysicalExamMeasurementsDraftList,
   SectionDraftToolbar,
   clinicalDocumentFieldToChangesetPath,
@@ -145,7 +146,11 @@ interface LocalFieldEdit extends PendingFieldEdit {
   readonly savedRevision?: number
 }
 
-export function ClinicalDocumentPage({
+export function ClinicalDocumentPage(props: Parameters<typeof ClinicalDocumentPageContent>[0]) {
+  return <ClinicalDocumentPageContent key={props.detail.caseId} {...props} />
+}
+
+function ClinicalDocumentPageContent({
   actions,
   allowRevision,
   changesetController: propChangesetController,
@@ -213,20 +218,6 @@ export function ClinicalDocumentPage({
   const saveErrorRef = useRef<Error | null>(null)
   const conflictErrorRef = useRef<ApiClientError | null>(null)
   const debounceTimerRef = useRef<number | undefined>(undefined)
-
-  // 切病例时清空本地防抖缓存
-  useEffect(() => {
-    setLocalEdits({})
-    setEditError(null)
-    conflictErrorRef.current = null
-    saveErrorRef.current = null
-    latestEditsRef.current.clear()
-    pendingEditsRef.current.clear()
-    if (debounceTimerRef.current !== undefined) {
-      window.clearTimeout(debounceTimerRef.current)
-      debounceTimerRef.current = undefined
-    }
-  }, [detail.caseId])
 
   useEffect(() => {
     const observedRevision = controller?.changeset?.rev
@@ -587,6 +578,20 @@ export function ClinicalDocumentPage({
     </div>
   )
 
+  const staleId = rejectedStaleDraftId(editError)
+  const review = staleId === undefined ? undefined : [...pendingEditsRef.current].find(([, entry]) =>
+    entry.adoptedFromDraftId === staleId && entry.value.trim() !== '')
+  const retrySave = () => {
+    if (review) {
+      const [field, entry] = review
+      if (pendingEditsRef.current.get(field) !== entry) return
+      const confirmed = { ...entry, revision: controller?.changeset?.rev ?? entry.revision, confirmStale: true as const }
+      pendingEditsRef.current.set(field, confirmed)
+      latestEditsRef.current.set(field, confirmed)
+    }
+    void flushEdits(!review, true).catch(() => {})
+  }
+
   return (
     <section
       aria-labelledby="structured-clinical-document-heading"
@@ -615,14 +620,15 @@ export function ClinicalDocumentPage({
       {editError === null ? null : (
         <div className="flex flex-col gap-2">
           <ErrorAlert
-            message={conflictErrorRef.current !== null ? (locale === 'zh-CN' ? '其他医生已更新病历，本地输入已保留。请核对已保存内容后重试。' : 'Another clinician updated this record. Review the saved content before retrying your preserved input.') : getWorkspaceErrorMessage(editError, messages)}
+            message={review ? (locale === 'zh-CN' ? '引用资料已更新，请核对后确认采纳以下修改。' : 'Source data changed. Review and confirm this edit.') : conflictErrorRef.current !== null ? (locale === 'zh-CN' ? '其他医生已更新病历，本地输入已保留。请核对已保存内容后重试。' : 'Another clinician updated this record. Review the saved content before retrying your preserved input.') : getWorkspaceErrorMessage(editError, messages)}
             title={getWorkspaceErrorTitle(editError, messages, messages.operationFailed)}
           />
           {conflictErrorRef.current === null ? null : <details className="text-xs"><summary>{locale === 'zh-CN' ? '查看已保存内容' : 'Review saved content'}</summary><dl className="grid gap-1">{ALL_DOCUMENT_FIELDS.flatMap(field => {
             const value = noteGroup?.payload[CLINICAL_DOCUMENT_TO_NOTE_FIELD[field]]
             return typeof value !== 'string' ? [] : [<div key={field}><dt className="font-medium">{messages[field]}</dt><dd className="whitespace-pre-wrap">{value}</dd></div>]
           })}</dl></details>}
-          <Button data-agent-responsibility="" type="button" size="sm" variant="outline" disabled={controller?.editMutation.isPending} onClick={() => { void flushEdits(true, true).catch(() => {}) }}>{locale === 'zh-CN' ? (conflictErrorRef.current === null ? '重试保存' : '核对后重试保存') : 'Retry save'}</Button>
+          {review && <p className="whitespace-pre-wrap">{messages[review[0]]} · {review[1].value}</p>}
+          <Button data-agent-responsibility="" type="button" size="sm" variant="outline" disabled={readOnly || mutationPending || controller?.editMutation.isPending} onClick={retrySave}>{locale === 'zh-CN' ? (conflictErrorRef.current === null ? '重试保存' : '核对后重试保存') : 'Retry save'}</Button>
         </div>
       )}
 

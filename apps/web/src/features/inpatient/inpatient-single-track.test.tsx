@@ -289,6 +289,29 @@ it('住院首次追加被拒后核对并追加仅拼接一次', async () => {
   expect(note).toHaveProperty('value', operation.value)
 })
 
+it('住院核对后重试仅采纳医生改写内容一次', async () => {
+  let reject = false
+  const s = mountSingleTrack('discharge', { onRequest: path => {
+    if (!reject || !path.endsWith('/actions/edit')) return undefined
+    reject = false
+    return Response.json({ error: {
+      code: 'CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED', message: '须核对', details: { draftId: 'ip-932' },
+    } }, { status: 409 })
+  } })
+  const { note, edits } = await prepareDischargeDraft(s, true)
+  reject = true
+  fireEvent.change(note, { target: { value: '医生修改' } })
+  fireEvent.blur(note)
+  await userEvent.click(await screen.findByRole('button', { name: '核对后重试保存' }))
+  await waitFor(() => expect(edits()[2]).toEqual([{
+    kind: 'set', fieldPath: 'inpatientDischarge.reason', value: '医生修改', adoptedFromDraftId: 'ip-932', confirmStale: true,
+  }]))
+  await waitFor(() => expect(s.readChangeset()?.groups[0]?.payload.reason).toBe('医生修改'))
+  fireEvent.change(note, { target: { value: '医生再次修改' } })
+  fireEvent.blur(note)
+  await waitFor(() => expect(edits()[3]).toEqual([{ kind: 'set', fieldPath: 'inpatientDischarge.reason', value: '医生再次修改' }]))
+})
+
 it('住院修改预填被拒后核对并追加保留医生输入', async () => {
   let reject = false
   const s = mountSingleTrack('discharge', { onRequest: path => {
