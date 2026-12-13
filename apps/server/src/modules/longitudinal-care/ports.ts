@@ -1,8 +1,21 @@
 import { createPortToken, type ActorContext, type CommandResponse } from '../../kernel/index.ts'
 import type { closureChangesetSchema, closureCommandSchema, closureDraftSchema, closureResultSchema } from '@clinmesh/contracts/longitudinal-care'
 import type { z } from 'zod'
+import type { PlanCandidate, PlanDraft, PlanSource } from '@clinmesh/contracts/care-plan'
+import type { CommandEffect } from '../../kernel/index.ts'
+
+export interface PlanActions {
+  candidates(actor: ActorContext, source: PlanSource, patientId: string): PlanCandidate[]
+  authorize(actor: ActorContext, source: PlanSource, patientId: string): void
+  validate(actor: ActorContext, source: PlanSource, draft: PlanDraft): Record<string, string>
+  apply(actor: ActorContext, source: PlanSource, draft: PlanDraft): { planIds: string[]; effects: CommandEffect[] }
+}
+export const PLAN_ACTION_PORT = createPortToken<PlanActions>('longitudinal-care.plan-actions', {
+  owner: 'longitudinal-care', description: '在签批事务中逐项重验来源、锁版并生效计划',
+})
 
 export interface ClosureChangesets {
+  hasPlanDraft(actor: ActorContext): boolean
   open(actor: ActorContext, id: string, patient: string): void
   read(actor: ActorContext, id: string): z.infer<typeof closureChangesetSchema> | undefined
   stage(actor: ActorContext, id: string, input: z.infer<typeof closureCommandSchema>, key: string): z.infer<typeof closureChangesetSchema>

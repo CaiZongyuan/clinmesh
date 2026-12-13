@@ -6,7 +6,11 @@ import { releaseHistory, type ClosureEvent } from './domain/release-history.ts'
 import { CLOSURE_ACTION_PORT, CLOSURE_ITEMS_PORT, CLOSURE_RESOLUTION_PORT, CLOSURE_REVIEW_PORT,
   ReviewError, type ClosureChangesets, type ClosureQuery } from './ports.ts'
 import { registerOrders, registerPatientFeed } from './inbound.ts'
-import { CLINICAL_EVIDENCE_PORT, PACK_SELECTION_PORT } from '../clinical-evidence/ports.ts'
+import { CLINICAL_EVIDENCE_PORT, PACK_SELECTION_PORT, LONGITUDINAL_EVIDENCE_SUBJECT_RESOLVER_PORT, PACK_BINDING_PLAN_IMPACT_PORT } from '../clinical-evidence/ports.ts'
+import { registerPlanInventory } from './infra/plan-inventory.ts'
+import { planActions } from './infra/plan-actions.ts'
+import { mountPlanQueries } from './http/care-plans.ts'
+import { PLAN_ACTION_PORT } from './ports.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import {
   abnormalFollowupSchema, claimOrphanSchema, closureCreatedSchema, closurePrioritySchema,
@@ -31,7 +35,8 @@ export const longitudinalCareModule: ModuleDefinition = {
   optionalConsumes: ['outpatient', 'inpatient', 'diagnostics', 'clinical-evidence'],
   ownedTables: getTablesByOwner('longitudinal-care'),
   subscribesHooks: [DIAGNOSTICS_REPORT_PUBLISHED_HOOK, DIAGNOSTICS_REPORT_CORRECTED_HOOK, DIAGNOSTICS_REQUEST_CANCELLED_HOOK],
-  providesPorts: [CLOSURE_ACTION_PORT, CLOSURE_REVIEW_PORT, CLOSURE_ITEMS_PORT, OUTPATIENT_REPORT_CLOSURE_EXTENSION_PORT, CLOSURE_RESOLUTION_PORT],
+  providesPorts: [CLOSURE_ACTION_PORT, CLOSURE_REVIEW_PORT, CLOSURE_ITEMS_PORT, OUTPATIENT_REPORT_CLOSURE_EXTENSION_PORT, CLOSURE_RESOLUTION_PORT,
+    LONGITUDINAL_EVIDENCE_SUBJECT_RESOLVER_PORT, PACK_BINDING_PLAN_IMPACT_PORT, PLAN_ACTION_PORT],
   consumesPorts: [IDENTITY_PORT, ACCESS_JUDGMENT_PORT, CARE_TEAM_SERVICE_PORT],
   register(context) {
     if (!context.unitOfWork) throw new Error('纵向照护需要事务支持')
@@ -42,6 +47,9 @@ export const longitudinalCareModule: ModuleDefinition = {
     const team = context.ports.resolve(CARE_TEAM_SERVICE_PORT)
     let diagnostics: DiagnosticsPort | undefined
     const store = closureStore(database, fhir, access)
+    registerPlanInventory(context, database, access)
+    mountPlanQueries(context)
+    context.ports.register(PLAN_ACTION_PORT, planActions(context), { providerModuleId: 'longitudinal-care' })
     let changesets: ClosureChangesets | undefined
     context.ports.register(CLOSURE_ACTION_PORT, {
       execute: action,
@@ -96,7 +104,7 @@ export const longitudinalCareModule: ModuleDefinition = {
         return { handoffCount: ids.length, inFlightClosureSatisfied: ids.length > 0 && !!actor.practitionerRoleId }
       },
       wasHandedOff: store.wasHandedOff,
-      hasOpenWork: store.hasOpenWork,
+      hasOpenWork: actor => store.hasOpenWork(actor) || changesets?.hasPlanDraft(actor) === true,
       handoff(actor, { caseId, encounterId, organizationId, patientId, completedAt }) {
         const ids = diagnostics?.pendingServiceRequestIds(actor, caseId) ?? []
         if (!ids.length) return []

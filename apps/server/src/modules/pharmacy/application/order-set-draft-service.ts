@@ -1,4 +1,5 @@
 import type { PharmacyActiveRuntimeSummary } from '../ports.ts'
+import { combinePackItems } from '../domain/order-set-template-registry.ts'
 import type { ClinicalScoreBundle } from '@clinmesh/contracts/clinical-scores'
 import type { PackSourceSummary } from '@clinmesh/contracts/guideline-topics'
 import { laboratoryServiceSnapshotSchema } from '@clinmesh/contracts/his'
@@ -221,7 +222,7 @@ export class OrderSetDraftService {
         undefined,
         undefined,
         activeRuntime,
-        templateId !== undefined,
+        templateId,
       )
       this.#commands.auditRead(context, 'doctor.case.order-set-drafts.read', auditInput, 'success')
       return bundle
@@ -317,7 +318,7 @@ export class OrderSetDraftService {
         this.#hydrationCautions(inpatient, context, admissionId, scores),
         deduplication,
         activeRuntime,
-        templateId !== undefined,
+        templateId,
       )
       inpatient.commands.auditRead(context, 'inpatient.order-set-drafts.read', auditInput, 'success')
       return bundle
@@ -454,7 +455,8 @@ export class OrderSetDraftService {
         )
       }
     }
-    return [entry!]
+    const applicable = this.#inpatientTemplates(undefined, surgeryContext, activeRuntime, registry)
+    return applicable.some(item => item.template.id === templateId) ? applicable : [...applicable, entry!]
   }
 
   #templates(
@@ -481,7 +483,9 @@ export class OrderSetDraftService {
     if (!entry.template.scopes.includes(scope)) {
       throw conflict(`组套 ${entry.template.titleZh} 不适用于${scope === 'outpatient' ? '门诊' : '住院'}`)
     }
-    return [entry]
+    if (scope === 'inpatient') return [entry]
+    const applicable = this.#templates(scope, undefined, conflict, activeRuntime, registry)
+    return applicable.some(item => item.template.id === templateId) ? applicable : [...applicable, entry]
   }
 
   #facts(
@@ -601,7 +605,7 @@ export class OrderSetDraftService {
       readonly primaryPack?: PackSourceSummary | undefined
       readonly sourcePacks: readonly PackSourceSummary[]
     },
-    explicitTemplateRequested = false,
+    templateId?: OrderSetTemplateId,
   ): OrderSetDraftBundle {
     const vitals = facts.vitalSigns.status === 'present' ? facts.vitalSigns : undefined
     const screening: OrderSetScreeningFacts = {
@@ -614,7 +618,7 @@ export class OrderSetDraftService {
         ? { reference: facts.weight.reference, value: facts.weight.weightKg }
         : null,
     }
-    const drafts = entries.map((entry): OrderSetDraft => {
+    const screened = entries.map(entry => {
       const template = entry.template
       const applyDedupe = deduplication !== undefined
         && (deduplication.alwaysApply || template.applicableProcedureCodes !== undefined)
@@ -628,6 +632,12 @@ export class OrderSetDraftService {
           item.key === 'isotonic-saline-hydration' || item.key === 'postop-saline-hydration' ? hydrationCautions : [],
           applyDedupe ? deduplication : undefined,
         ))
+      return { packId: entry.ownerPack?.packId, items }
+    })
+    const combined = combinePackItems(screened)
+    const drafts = entries.map((entry, index): OrderSetDraft => {
+      const template = entry.template
+      const items = combined[index]!
       const count = (disposition: OrderSetDraftItem['disposition']) =>
         items.filter(item => item.disposition === disposition).length
       const { items: _templateItems, ...templateSummary } = template
@@ -659,9 +669,9 @@ export class OrderSetDraftService {
     for (const sp of activeRuntime?.sourcePacks ?? []) {
       derivedSourcePacks.set(sp.packId, sp)
     }
-    if (derivedSourcePacks.size === 0 && explicitTemplateRequested) {
+    if (derivedSourcePacks.size === 0 && templateId !== undefined) {
       for (const entry of entries) {
-        if (entry.ownerPack !== undefined) {
+        if (entry.template.id === templateId && entry.ownerPack !== undefined) {
           derivedSourcePacks.set(entry.ownerPack.packId, entry.ownerPack)
         }
       }
@@ -669,7 +679,7 @@ export class OrderSetDraftService {
     const sourcePacks = [...derivedSourcePacks.values()]
     const primaryPack = activeRuntime?.primaryPack ?? sourcePacks[0]
     return {
-      drafts,
+      drafts: templateId === undefined ? drafts : drafts.filter(draft => draft.template.id === templateId),
       evaluatedAt,
       ...(primaryPack === undefined
         ? {}

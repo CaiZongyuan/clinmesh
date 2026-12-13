@@ -1,5 +1,8 @@
 import { isDeepStrictEqual } from 'node:util'
 import { randomUUID } from 'node:crypto'
+import { planSourceSchema } from '@clinmesh/contracts/care-plan'
+import { parsePlanDraft, planChangesets } from '../infra/plan-changesets.ts'
+import type { PlanActions } from '../../longitudinal-care/ports.ts'
 import { closureDraftSchema } from '@clinmesh/contracts/longitudinal-care'
 import type { ClosureActionPort } from '../../longitudinal-care/ports.ts'
 import type { closureChangesets } from '../infra/closure-changesets.ts'
@@ -887,6 +890,12 @@ export class ClinicalProposalService implements ClinicalProposalPort {
 
   readonly #itemSources = new Set<PersonalItemSource>()
   closureProposals?: { actions: ClosureActionPort; groups: ReturnType<typeof closureChangesets> }
+  planActions: PlanActions | undefined
+
+  #plans(context: ActorContext) {
+    if (!this.planActions) throw new ClinicalProposalError('CHANGESET_GROUP_KIND_NOT_ENABLED', '计划模块未开启', 422)
+    return planChangesets(this.#database, this.#repository, this.planActions, context, () => this.#currentTime(context))
+  }
 
   registerPersonalItemSource(source: PersonalItemSource) {
     this.#itemSources.add(source)
@@ -919,6 +928,17 @@ export class ClinicalProposalService implements ClinicalProposalPort {
   ): ReadClinicalChangesetResponse {
     try {
       const query = readClinicalChangesetQuerySchema.parse(rawQuery)
+      if (this.planActions && (query.subjectKind === 'patient' || query.subjectKind === 'care-plan')) {
+        const row = this.#repository.findOpenChangesetBySubject(context, query.subjectKind, query.subjectId)
+        if (query.subjectKind === 'patient') this.planActions.authorize(context, planSourceSchema.parse(query), query.subjectId)
+        else {
+          if (!row) throw new ClinicalProposalError('ROLE_NOT_ALLOWED', '无计划访问权限', 403)
+          this.#accessJudgment.assertSubjectRead(context, { ...query, patientId: row.patient_id })
+        }
+        const changeset = row ? this.#loadChangesetViewOrThrow(context, query.subjectKind, query.subjectId) : null
+        this.#commands.auditRead(context, 'clinical-changeset.read', query, 'success')
+        return { ...query, changeset }
+      }
       const subjectKind = assertEnabledSubjectKind(query.subjectKind)
       const subject = this.#resolveAndAuthorizeSubject(context, subjectKind, query.subjectId, 'read')
 
@@ -978,6 +998,30 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     readonly idempotencyKey: string
   }): ProposeClinicalChangesetResponse {
     const parsed = proposeClinicalChangesetInputSchema.parse(input.body)
+    if (this.planActions && parsed.subjectKind !== 'diagnostic-closure' && parsed.proposals.some(item => item.groupKind === 'longitudinal-action')) {
+      const { context, idempotencyKey } = input
+      const { subjectKind, subjectId, turnId, proposals, expectedRev } = parsed
+      const source = planSourceSchema.parse({ subjectKind, subjectId })
+      const proposal = proposals[0]!
+      const entry = proposal.entries[0]!
+      if (proposals.length !== 1 || proposal.entries.length !== 1 || proposal.groupId || proposal.investigationKind || proposal.orderAction
+        || entry.operation !== 'set' || entry.fieldPath !== 'longitudinal.actions' || entry.rowId || entry.ambientSource
+        || entry.sourceReferences.length || entry.reportedFactReferences?.length) throw new ClinicalProposalError('CHANGESET_GROUP_KIND_NOT_ENABLED', '仅允许单个计划草案', 422)
+      const draft = parsePlanDraft(entry.value)
+      const plans = this.#plans(context)
+      const authorize = () => { this.#assertProposeActor(context); plans.authorize(source, draft.patientId) }
+      return this.#commands.execute({ context, idempotencyKey, input: parsed, operation: 'clinical-changeset.propose', contextRequirement: 'current',
+        expectedVersions: {}, dataSchema: proposeClinicalChangesetDataSchema, authorize, beforeReplay: authorize }, () => {
+        const now = this.#currentTime(context)
+        const draftId = entry.draftId ?? randomUUID()
+        const precheck = { checkedAt: now, status: 'passed' as const, cdsEvaluated: false, issues: [] }
+        const groupId = plans.edit(source, expectedRev, draft, undefined, { draftId, turnId, fieldPath: entry.fieldPath, value: draft,
+          rationale: entry.rationale, proposedAt: now, proposedByActorId: context.actorId, proposedByPractitionerRoleId: context.practitionerRoleId ?? null,
+          precheck, sourceReferences: [], stale: false, staleDetectedAt: null, staleReason: null })
+        return { data: { changeset: this.#loadChangesetViewOrThrow(context, subjectKind, subjectId), appliedDraftIds: [draftId],
+          precheckByGroup: { [groupId]: precheck } }, effects: [] }
+      })
+    }
     if (parsed.subjectKind === 'diagnostic-closure' && this.closureProposals) {
       const { actions, groups } = this.closureProposals
       const { context, idempotencyKey } = input
@@ -1355,6 +1399,38 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     readonly idempotencyKey: string
   }): EditClinicalChangesetResponse {
     const parsed = editClinicalChangesetInputSchema.parse(input.body)
+    if (this.planActions && parsed.edits.some(item => item.groupKind === 'longitudinal-action')) {
+      const { context, idempotencyKey } = input
+      const { subjectKind, subjectId, expectedRev, edits } = parsed
+      const source = planSourceSchema.parse({ subjectKind, subjectId })
+      const edit = edits[0]!
+      const operation = edit.operations?.[0]
+      const discard = edit.action === 'discard-group'
+      if (edits.length !== 1 || edit.orderAction || edit.investigationKind || edit.returnSource
+        || (discard ? !edit.groupId || operation : edit.operations?.length !== 1 || operation?.kind !== 'set' || operation.fieldPath !== 'longitudinal.actions')) {
+        throw new ClinicalProposalError('CHANGESET_GROUP_KIND_NOT_ENABLED', '计划须单组编辑', 422)
+      }
+      const draft = operation?.kind === 'set' ? parsePlanDraft(operation.value) : undefined
+      const plans = this.#plans(context)
+      const authorize = () => {
+        if (!draft) return plans.authorizeSource(source)
+        plans.human()
+        plans.authorize(source, draft.patientId)
+      }
+      return this.#commands.execute({ context, idempotencyKey, input: parsed, operation: 'clinical-changeset.edit', contextRequirement: 'current',
+        expectedVersions: {}, dataSchema: editClinicalChangesetDataSchema, authorize, beforeReplay: authorize }, () => {
+        const previous = this.#planSuggestion(context, subjectKind, subjectId)
+        const adoptedEntries: AdoptedDraftAuditEntry[] = []
+        if (draft) {
+          plans.edit(source, expectedRev, draft, edit.groupId)
+          const requested = operation?.kind === 'set' && operation.adoptedFromDraftId
+          if (requested && requested !== previous?.entry.draftId) throw this.#stalePreview()
+          if (previous) adoptedEntries.push(this.#recordPlanAdoption(context, previous, 'direct-edit'))
+        }
+        else plans.discard(source, expectedRev, edit.groupId!)
+        return { data: { changeset: this.#loadChangesetViewOrThrow(context, subjectKind, subjectId), importedLegacyGroupKinds: [], adoptedEntries }, effects: [] }
+      })
+    }
     const subjectKind = assertEnabledSubjectKind(parsed.subjectKind)
 
     for (const editItem of parsed.edits) {
@@ -1600,12 +1676,48 @@ export class ClinicalProposalService implements ClinicalProposalPort {
 
   // ── Operation 4: clinical-changeset.adopt ──────────────────────────────────
 
+  #planSuggestion(context: ActorContext, kind: AdoptClinicalChangesetInput['subjectKind'], id: string) {
+    if (kind !== 'outpatient' && kind !== 'patient') return
+    const row = this.#repository.findOpenChangesetBySubject(context, kind, id)
+    if (!row) return
+    const group = this.#repository.listGroupsByChangeset(context, row.changeset_id)
+      .find(item => item.group_kind === 'longitudinal-action' && item.status === 'draft')
+    if (!group) return
+    const [entry] = parseAgentDraftsJson(group.agent_draft_json)
+    if (entry) return { groupId: group.group_id, changesetId: row.changeset_id, entry }
+  }
+
+  #recordPlanAdoption(context: ActorContext, suggestion: { groupId: string; changesetId: string; entry: ChangesetAgentDraftEntry },
+    mode: AdoptedDraftAuditEntry['mode']) {
+    const { entry, groupId, changesetId } = suggestion
+    const audit = { groupId, mode, draftId: entry.draftId, fieldPath: entry.fieldPath, kind: entry.kind,
+      proposedByActorId: entry.proposedByActorId, proposedByPractitionerRoleId: entry.proposedByPractitionerRoleId,
+      adoptedByActorId: context.actorId, adoptedByPractitionerRoleId: context.practitionerRoleId ?? null, staleConfirmed: false }
+    this.#recordAdoptionAudit(context, changesetId, [audit])
+    return audit
+  }
+
   adopt(input: {
     readonly context: ActorContext
     readonly body: AdoptClinicalChangesetInput
     readonly idempotencyKey: string
   }): AdoptClinicalChangesetResponse {
     const parsed = adoptClinicalChangesetInputSchema.parse(input.body)
+    const { subjectKind: kind, subjectId } = parsed
+    if (this.planActions && kind === 'patient') {
+      const source = planSourceSchema.parse({ subjectKind: kind, subjectId })
+      const plans = this.#plans(input.context)
+      const authorize = () => plans.authorizeSource(source)
+      return this.#commands.execute({ context: input.context, idempotencyKey: input.idempotencyKey, input: parsed,
+        operation: 'clinical-changeset.adopt', contextRequirement: 'current', dataSchema: adoptClinicalChangesetDataSchema,
+        expectedVersions: {}, authorize, beforeReplay: authorize }, () => {
+        const suggestion = this.#planSuggestion(input.context, kind, subjectId)
+        if (!suggestion || !this.#draftMatchesAdoptScope(parsed, suggestion.groupId, suggestion.entry) || suggestion.entry.stale) throw this.#stalePreview()
+        plans.edit(source, parsed.expectedRev, parsePlanDraft(suggestion.entry.value), suggestion.groupId)
+        const adoptedEntries = [this.#recordPlanAdoption(input.context, suggestion, 'explicit-adopt')]
+        return { data: { changeset: this.#loadChangesetViewOrThrow(input.context, kind, subjectId), adoptedEntries, skippedStaleDraftIds: [] }, effects: [] }
+      })
+    }
     const subjectKind = assertEnabledSubjectKind(parsed.subjectKind)
 
     return this.#commands.execute({
@@ -1636,7 +1748,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
 
       const groupPlans: Array<{
         readonly group: ClinicalChangesetGroupRow
-        readonly groupKind: EnabledChangesetGroupKind
+        readonly groupKind: EnabledChangesetGroupKind | 'longitudinal-action'
         readonly evaluated: { readonly drafts: ChangesetAgentDraftEntry[]; readonly changed: boolean }
         readonly matchedIndices: number[]
       }> = []
@@ -1644,7 +1756,8 @@ export class ClinicalProposalService implements ClinicalProposalPort {
 
       for (const group of targetGroups) {
         if (group.status !== 'draft') continue
-        const groupKind = assertEnabledGroupKind(group.group_kind, subjectKind, {
+        const groupKind = this.planActions && subjectKind === 'outpatient' && group.group_kind === 'longitudinal-action'
+          ? group.group_kind : assertEnabledGroupKind(group.group_kind, subjectKind, {
           investigationKind: group.investigation_kind,
           orderAction: group.order_action,
         })
@@ -1683,6 +1796,21 @@ export class ClinicalProposalService implements ClinicalProposalPort {
               updatedAt: now,
             })
           }
+          continue
+        }
+
+        if (groupKind === 'longitudinal-action') {
+          const entry = drafts[matchedIndices[0]!]!
+          if (!this.planActions || drafts.length !== 1 || entry.stale || entry.fieldPath !== 'longitudinal.actions') throw this.#stalePreview()
+          const draft = parsePlanDraft(entry.value)
+          if (draft.patientId !== changeset.patient_id) throw this.#stalePreview()
+          this.#plans(input.context).human()
+          this.planActions.validate(input.context, { subjectKind: 'outpatient', subjectId }, draft)
+          if (!this.#repository.updateDraftGroup(input.context, { changesetId: changeset.changeset_id, groupId: group.group_id,
+            payloadJson: JSON.stringify(draft), lockedFieldPathsJson: JSON.stringify([entry.fieldPath]), agentDraftJson: '[]', updatedAt: now })) throw this.#stalePreview()
+          adoptedEntries.push(this.#toAdoptedAuditEntry(input.context, subject, group.group_id, entry, 'explicit-adopt', false))
+          effects.push({ kind: 'updated', reference: `ClinicalChangesetGroup/${group.group_id}`, versionId: String(changeset.rev + 1) })
+          mutatedAnyGroup = true
           continue
         }
 
@@ -2724,6 +2852,35 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     readonly context: ActorContext
     readonly body: PreviewClinicalChangesetSignInput
   }): Promise<PreviewClinicalChangesetSignResponse> {
+    if (this.planActions && this.#plans(input.context).selected(input.body)) {
+      let stamp = this.#database.mainWriteStamp()
+      const { result } = this.#database.withPreviewSnapshot(() => this.#commands.runSilentPreview(() => {
+        const plans = this.#plans(input.context)
+        const { preview } = plans.preview(input.body)
+        plans.sign({ ...input.body, previewDigest: preview.payloadDigest }, randomUUID())
+        return preview
+      }))
+      const nowMs = this.#testHooks?.nowMs ?? (() => performance.now())
+      const publish = (preview: PreviewClinicalChangesetSignResponse) => {
+        const previewJson = JSON.stringify(preview)
+        const started = nowMs()
+        return this.#commands.runInTransaction(() => {
+          this.#assertPreviewStamp(stamp)
+          if (!this.#repository.saveLastPreview(input.context, { changesetId: preview.changesetId,
+            expectedRev: preview.rev, previewJson, previewAt: preview.checkedAt })) throw this.#stalePreview()
+          const elapsed = nowMs() - started
+          if (elapsed > CHANGESET_PREVIEW_BUDGET_MS && !preview.degraded) {
+            stamp = this.#database.mainWriteStamp()
+            throw new PreviewBudgetExceededError(elapsed)
+          }
+          return preview
+        })
+      }
+      try { return publish(result) } catch (error) {
+        if (!(error instanceof PreviewBudgetExceededError)) throw error
+        return publish(this.#plans(input.context).bindPreview(result, true))
+      }
+    }
     return this.#runPreview(input, 'publish')
   }
 
@@ -3122,6 +3279,18 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     readonly idempotencyKey: string
   }): Promise<SignClinicalChangesetResponse> {
     const parsed = signClinicalChangesetInputSchema.parse(input.body)
+    if (this.planActions && this.#plans(input.context).selected(parsed)) {
+      const { context, idempotencyKey } = input
+      const plans = this.#plans(context)
+      return this.#commands.execute({ context, idempotencyKey, input: parsed, operation: 'clinical-changeset.sign', contextRequirement: 'current',
+        expectedVersions: {}, dataSchema: signClinicalChangesetDataSchema, authorize: plans.human, beforeReplay: plans.human }, () => {
+        const { group, effects, runId } = plans.sign(parsed, idempotencyKey)
+        this.#commands.recordAuditEventInCurrentTransaction(context, 'longitudinal.action.apply',
+          { runId, payloadDigest: parsed.previewDigest, effects }, 'success', { entityReference: `ClinicalChangesetGroup/${group.group_id}` })
+        return { data: { runId, outcome: 'committed' as const, groups: [this.#toSignGroupOutcome(group)],
+          changeset: this.#loadChangesetViewOrThrow(context, parsed.subjectKind, parsed.subjectId) }, effects }
+      })
+    }
     const subjectKind = assertEnabledSubjectKind(parsed.subjectKind)
     this.#assertSigningDoctorActor(input.context)
 

@@ -2,6 +2,7 @@ import { useSignItemName } from './use-sign-item-name.ts'
 import type { ClinicalChangesetSignPreviewResult, PersonalReturn } from '@clinmesh/contracts/clinical-proposal'
 import { PersonalItems } from './personal-items.tsx'
 import { ClosureActions } from './closure-actions.tsx'
+import { CarePlanActions } from './care-plan-actions.tsx'
 import { cn } from '@clinmesh/ui/lib/utils'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { subscribeDoctorEvents } from './workspace-events.ts'
@@ -93,6 +94,7 @@ export function DoctorWorkspace(props: DoctorWorkspaceProps): React.JSX.Element 
   const outpatient = useModuleEnabled('outpatient', props.session)
   const longitudinal = useModuleEnabled('longitudinal-care', props.session)
   if (!outpatient && longitudinal) return <section className="p-4">
+    <CarePlanActions session={props.session} locale={props.locale} />
     <h2>{props.locale === 'zh-CN' ? '检查结果闭环' : 'Diagnostic follow-up'}</h2>
     <PersonalItems session={props.session} locale={props.locale} queueTab="reports" selectedCaseId={undefined} onOpen={() => {}} />
   </section>
@@ -556,6 +558,7 @@ function DoctorCaseController({ onActiveCaseChange, returnTarget, onLocated, ...
               patientActions={!canWrite ? null : <><ClosureActions session={session} locale={locale} patientId={detail.data.patient.id} encounterId={detail.data.encounter.id}
                 requests={[...detail.data.laboratoryRequests?.requests ?? [], ...detail.data.examinationRequests?.requests ?? [],
                   ...detail.data.imagingRequests?.requests ?? [], ...detail.data.pathologyRequests?.requests ?? []]} />
+                <CarePlanActions session={session} locale={locale} patientId={detail.data.patient.id} caseId={detail.data.caseId} controller={changesetController} />
                 <InpatientReferral key={detail.data.encounter.id} encounterId={detail.data.encounter.id} encounterVersion={detail.data.encounter.versionId} locale={locale} session={session}
                   patient={detail.data.patient} registrationNumber={detail.data.registrationNumber} diagnosisConfirmation={detail.data.diagnosis?.confirmation} /></>}
               clinicalDocumentUpdates={clinicalDocumentUpdates}

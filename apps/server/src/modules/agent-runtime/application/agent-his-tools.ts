@@ -859,6 +859,9 @@ function assertBoundPatientScope(
     scopeResolver.assertBoundPatientScopeForOperation(auth, operationId, rawArgs)
     return
   }
+  if (operationId === 'longitudinal.care-plan.read' && (auth.patientId || auth.caseId || auth.encounterId)) {
+    throw new Error('AGENT_SCOPE_CONFLICT: 无法核验计划归属。')
+  }
   assertBoundPatientScopeInMemoryFallback(auth, rawArgs)
 }
 
