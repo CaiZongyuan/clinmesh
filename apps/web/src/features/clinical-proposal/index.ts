@@ -79,6 +79,7 @@ export {
   StructuredDirectivesList,
 } from './structured-directive-card.tsx'
 export {
+  rejectedStaleDraftId,
   useClinicalChangeset,
   type ClinicalEditOptions,
   type ClinicalChangesetController,

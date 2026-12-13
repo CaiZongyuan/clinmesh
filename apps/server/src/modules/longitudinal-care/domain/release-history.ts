@@ -3,6 +3,10 @@ import type { z } from 'zod'
 import { ReviewError } from '../ports.ts'
 
 export type ClosureEvent = z.infer<typeof closureEventSchema>
+export function canConfirmResult(item: z.infer<typeof effectiveReleaseSchema>) {
+  return item.notify && !['phone-verified', 'patient-confirmed'].includes(item.contact)
+}
+
 export function releaseHistory(log: ClosureEvent[]) {
   const active = new Map<string, z.infer<typeof effectiveReleaseSchema>>()
   const recalls = new Map<string, z.infer<typeof withdrawalSchema>>()
@@ -22,10 +26,10 @@ export function releaseHistory(log: ClosureEvent[]) {
       } else if (event.kind === 'read') {
         item.readAt ??= event.at
       } else if (event.kind === 'confirmation') {
-        if (!item.notify || ['phone-verified', 'patient-confirmed'].includes(item.contact)) throw new ReviewError(409)
+        if (!canConfirmResult(item)) throw new ReviewError(409)
         item.contact = 'patient-confirmed'
       } else if (event.kind === 'contact') {
-        if (!item.notify || ['phone-verified', 'patient-confirmed'].includes(item.contact)
+        if (!canConfirmResult(item)
           || (item.contact === 'patient-read' && event.contact === 'message-sent')) throw new ReviewError(409)
         item.contact = event.contact
         item.contactNote = event.note

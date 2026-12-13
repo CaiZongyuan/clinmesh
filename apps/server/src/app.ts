@@ -11,6 +11,7 @@ import {
   createCommandReceiptsHandler,
   createRequestContextMiddleware,
   mountStaticWebAssets,
+  mountPatientAssets,
 } from './http/app-runtime-handlers.ts'
 import { createHisOperationsListHandler } from './http/his-operations-handler.ts'
 import { createInboundReliabilityHandlers } from './http/inbound-reliability-handler.ts'
@@ -41,6 +42,7 @@ export interface CreateAppOptions {
   readonly moduleHost?: ModuleHost | undefined
   readonly telemetry?: ClinMeshTelemetry | undefined
   readonly voice?: RuntimeVoiceHandle | undefined
+  readonly patientRoot?: string | undefined
   readonly webRoot?: string | undefined
 }
 
@@ -122,6 +124,7 @@ export function createApp(options: CreateAppOptions = {}) {
     )
   }
 
+  mountPatientAssets(app, options.patientRoot)
   if (options.webRoot !== undefined) {
     mountStaticWebAssets(app, options.webRoot, options.identity?.getLaunchFrameAncestors?.())
   }

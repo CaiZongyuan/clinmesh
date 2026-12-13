@@ -544,13 +544,18 @@ clinmesh command receipt get --operation-id care-team.transfer --idempotency-key
 ```sh
 clinmesh clinical-changeset propose --input '{"subjectKind":"outpatient","subjectId":"case-demo","expectedRev":0,"turnId":"turn-exam","proposals":[{"groupKind":"clinical-note","entries":[{"fieldPath":"clinicalNote.physicalExamination","operation":"set","value":"双肺呼吸音清","ambientSource":{"sessionId":"session-demo","seq":0,"streamId":"stream-demo","startMs":10,"endMs":200}}]}]}' --idempotency-key <key>
 ```
-- `clinical-changeset.edit`（`draft · write`，仅 `human`，门诊医生与住院医生）：写入医生内容层并将对应字段路径加锁（清空字段、删除行与丢弃整组同样加锁）；直接修改智能体草稿视为采纳；首次编辑自动创建变更并导入旧路径未提交草稿；不触发签批预演。当待签批变更已持有对应门诊组内容时，直接调用对应的 12 个门诊旧草稿操作将返回 `409 CHANGESET_OWNS_DRAFT`。
+- `clinical-changeset.edit`（`draft · write`，仅 `human`，门诊医生与住院医生）：写入医生内容层并将对应字段路径加锁（清空字段、删除行与丢弃整组同样加锁）；直接修改预填草稿时指定草稿标识以采纳；首次编辑自动创建变更并导入旧路径未提交草稿；不触发签批预演。当待签批变更已持有对应门诊组内容时，直接调用对应的 12 个门诊旧草稿操作将返回 `409 CHANGESET_OWNS_DRAFT`。
 - `clinical-changeset.adopt`（`draft · write`，仅 `human`，门诊医生与住院医生）：逐条、逐字段、逐行或按区块采纳草稿移入医生内容并加锁，审计记录采纳条目、提出者与采纳人；当所引用资料更新或新报告入账导致草稿过期时，批量采纳自动跳过过期条目，单条采纳须显式传 `confirmStale: true`（否则返回 `409 CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED`）。
 - `clinical-changeset.dismiss`（`draft · write`，仅 `human`，门诊医生与住院医生）：按条目列表丢弃或按 `turnId` 一键撤销本轮全部未采纳草稿。
+- 新提议与同组其他建议撞号时返回 `409 CHANGESET_REV_CONFLICT`，重读后更换 `draftId`，使用最新修订号和新幂等键重试。`rowId` 与字段路径或行内容不一致时返回 `400 CHANGESET_INVALID_FIELD_PATH`，核对后重新提交。
+- 采纳或编辑旧草稿时若行号冲突，医生核对后逐条丢弃，由助手重新提议。
+- 逐条采纳传 `groupId` 和 `draftId`，逐条丢弃传 `groupId` 和 `draftIds`。直接编辑在组内按字段或行传 `adoptedFromDraftId`，未指定 adoptedFromDraftId 时不采纳任何建议。同号冲突 `CHANGESET_REV_CONFLICT` 时重读，按 `groupId` 分组核对，同组重号使用重读返回的新编号。修改请求后使用最新修订号和新幂等键。响应丢失时用原键查回执。找不到条目时按 `CHANGESET_DRAFT_NOT_FOUND` 刷新。
 - `clinical-changeset.sign.preview`（`preview · read`，仅 `human`，门诊医生与住院医生）：签批前按运行时装配与内核级 `external-clinical-write` 窄端口能力声明判定每组执行绑定（`internal-command`、`external-write-port` 或 `structured-directive`；病历与诊断仅限 `internal-command`，结构化指令仅覆盖门诊处方、无需用药与门诊检查），在单一写事务内按步次（同 `stepNo` 下内部命令先于外部写入）以嵌套保存点静默预演内部命令组并无条件回滚（零回执、零审计、零轨迹与零业务残留），外部写端口与结构化指令组不进入写事务真实预演，仅执行静态预检与前序门禁检查；单工作区串行且超 80ms 熔断降级至静态预检；门诊仅选检查或处方而病历或主诊断未签且未一并选择时返回 `409 CHANGESET_PREREQUISITE_UNSIGNED`；预演结果连同修订号与所选组载荷摘要持久化供刷新后显示。
 - `clinical-changeset.sign`（`command · high-risk-write`，仅 `human`，门诊医生与住院医生）：校验修订号与预演载荷摘要（不一致返回 `409 CHANGESET_PREVIEW_STALE`，存在 `failed` 或对账冻结组时返回 `409 CHANGESET_ATTENTION_REQUIRED`，仅因 `downstream-returned` 而待处理时不拒绝），药事与生理安全硬性拦截不可通过临床理由放行；短事务冻结步骤快照、每组不可更改的执行绑定与流程定义版本并建立语义锁（执行期间并发编辑／提出／采纳／丢弃／再签／恢复与 `care-team.transfer` 均返回 `409 CHANGESET_EXECUTING`）；按步次（不违反 `stepNo` 前提下内部命令优先于外部写入）逐组执行：内部命令组原子提交并在提交前校验栅栏（失败抛出 `409 CHANGESET_FENCING_LOST` 并整组回滚）；`external-write-port` 组携带冻结业务确定性幂等键与递增 `lease_version` 租约栅栏调用外部写端口，超时或结果不明先按原键查对端回执，仍不明则进入 `ambiguous` 对账冻结且变更转 `attention-required`（绝不自动回滚已提交组）；`structured-directive` 组生成结构化指令回执（`clinical_directive_receipt`）并即刻记为 `committed`；完诊时存在已采纳未签批内容（`no-unsigned-adopted-changeset`）或未确认录入的结构化指令（`structured-directives-acknowledged`）均返回 `409 ENCOUNTER_COMPLETION_BLOCKED`，关闭药房模块时已签批的外部处方或无需用药指令经用药结论扩展端口满足完诊用药条件；完诊通过后自动丢弃未采纳智能体草稿并关闭变更；住院开立出院医嘱时提示未签批的住院医嘱草稿，患者离院时丢弃未签批草稿并关闭变更（`discharged`）。
 - `clinical-changeset.recover`（`command · high-risk-write`，仅 `human`，门诊医生与住院医生）：处理失败组或对账冻结的外部写入组。处于 `executing` 或对账冻结态的外部组不可重试、放弃、退回草稿或同事接手（返回 `409 CHANGESET_GROUP_RECONCILIATION_FROZEN`，同槽位新建草稿返回 `409 CHANGESET_ATTENTION_REQUIRED`），仅支持医生人工核实后通过 `reconcile-verdict` 登记对账结论（`confirmed-applied` → `committed` 或 `confirmed-not-applied` → `failed`）离开冻结。内部失败组支持 `retry-original-key`（仅原执行医生本人，先查原键回执，命中补记 `committed`，否则原键原载荷重放）、`return-to-draft`（仅原执行医生本人）、`discard` 与 `colleague-takeover`（若原回执已存在则自动作废接手并补记 `committed`，否则同事务 `skipped` + 新承接草稿组）；外部失败组仅支持 `retry-original-key`（严禁换键，递增 `lease_version` 租约版本栅栏，旧尝试晚到结果不匹配则忽略）或 `discard`（重开须新建一组）。全部未处理退回、失败与冻结组处理完毕后变更回到 `open`；进程异常中断残留的 `executing` 组在服务端重启恢复时，内部组转为 `failed`，外部写端口组转为 `ambiguous` + 对账冻结，变更进入 `attention-required`。
 - `clinical-changeset.directive.acknowledge`（`command · high-risk-write`，仅 `human`，门诊医生）：记录门诊医生本人已将 `structured-directive` 生成的结构化临床指令录入医院系统的声明（写入 `copy_acknowledged_at` 与 `copy_acknowledged_by_actor_id`，要求幂等键与回执预期状态 `expectedStatus` 并发校验），全部结构化指令确认录入后方可解除 `structured-directives-acknowledged` 完诊阻断。
+
+`clinical-changeset.edit` 的 `set` 和 `upsert-row` 在操作内用 `adoptedFromDraftId` 标明替换、追加或修改采纳的建议。收到 `409 CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED` 后重新读取，医生本人核对更新资料后才可用新幂等键在该操作传 `confirmStale: true`。禁止从 `stale` 自动生成确认。独立手写不传这两个字段，同字段或同行的建议均保留，引用事实仍待核验。
 
 草稿的 `reportedFactReferences` 为独立的自报事实引用数组，每项是 `{ factId, sourceReference, sourceVersion }`，不替代原 `sourceReferences` FHIR 引用。医生 `clinical-changeset.adopt` 或直接修改草稿的 `clinical-changeset.edit` 在同一事务核验本次实际采纳的引用，患者、主体或版本不符时整次回滚；`confirmStale` 不能越过事实版本门禁。提出、预览、丢弃和未采纳均不采信。草稿与采纳审计保留引用和医生身份，旧 JSON 仍可读；没有智能体采信工具。外院单据身份核对放行独立于事实采信，草稿采纳不放行隔离资料。
 
@@ -649,7 +654,7 @@ clinmesh command receipt get --operation-id clinical-changeset.directive.acknowl
 }
 ```
 
-`changeset-edit.json` 合成示例（仅限人类医生调用）：
+`changeset-edit.json` 合成示例（仅限医生本人核对过期建议后调用）：
 
 ```json
 {
@@ -659,12 +664,15 @@ clinmesh command receipt get --operation-id clinical-changeset.directive.acknowl
   "edits": [
     {
       "groupKind": "clinical-note",
+      "groupId": "<clinical-note-group-id>",
       "action": "patch",
       "operations": [
         {
           "kind": "set",
           "fieldPath": "clinicalNote.chiefComplaint",
-          "value": "咳嗽3天"
+          "value": "咳嗽3天",
+          "adoptedFromDraftId": "<draft-id>",
+          "confirmStale": true
         }
       ]
     }
@@ -680,6 +688,7 @@ clinmesh command receipt get --operation-id clinical-changeset.directive.acknowl
   "subjectId": "<outpatient-case-id>",
   "expectedRev": 2,
   "scope": "entry",
+  "groupId": "<clinical-note-group-id>",
   "draftId": "<draft-id>",
   "confirmStale": false
 }
@@ -692,8 +701,9 @@ clinmesh command receipt get --operation-id clinical-changeset.directive.acknowl
   "subjectKind": "outpatient",
   "subjectId": "<outpatient-case-id>",
   "expectedRev": 2,
-  "mode": "turn",
-  "turnId": "turn-synthetic-001"
+  "mode": "entries",
+  "groupId": "<clinical-note-group-id>",
+  "draftIds": ["<draft-id>"]
 }
 ```
 

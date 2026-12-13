@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, renderHook, screen, waitFor, within } from '@testing-library/react'
+import { useInpatientReceiptRecoveryPending } from '../../shell/inpatient-write-intent.ts'
 import userEvent from '@testing-library/user-event'
 import { legacyStopDraftKey, orderDraftKey } from '../pharmacy/index.ts'
 import { investigationDraftKey } from '../diagnostics/index.ts'
@@ -157,7 +158,36 @@ it.each([501, 2001])('出院字段超出 schema 上限（%i 字）时关联具�
   await waitFor(() => expect(note.getAttribute('aria-invalid')).not.toBe('true'))
 })
 
-it.each([false, true])('追加建议保留医生本地输入，首个保存请求在途=%s', async inFlight => {
+it.each([false, true])('住院直接修改预填保留来源，清空后独立手写不采纳，先清空=%s', async clearFirst => {
+  const workspace = mountSingleTrack('discharge')
+  const note = await screen.findByRole('textbox', { name: '出院处理说明' })
+  await waitFor(() => expect(note).toHaveProperty('disabled', false))
+  const plan = screen.getByRole('textbox', { name: '随访计划' })
+  fireEvent.change(plan, { target: { value: '合成随访计划' } })
+  fireEvent.blur(plan)
+  await waitFor(() => expect(workspace.readChangeset()?.groups[0]?.payload.followUpPlan).toBe('合成随访计划'))
+  const prior = workspace.readChangeset()!, group = prior.groups[0]!, now = '2026-08-24T01:00:00Z'
+  await workspace.updateChangeset({ ...prior, rev: prior.rev + 1, groups: [{ ...group, agentDrafts: [{
+    draftId: 'prefill', turnId: 'turn-1', fieldPath: 'inpatientDischarge.reason', kind: 'fill', value: '合成预填',
+    proposedByActorId: 'actor-clinician-assistant', proposedByPractitionerRoleId: session.actor.practitionerRoleId ?? null,
+    proposedAt: now, sourceReferences: [], stale: false, staleReason: null, staleDetectedAt: null,
+    precheck: { status: 'passed', cdsEvaluated: false, checkedAt: now, issues: [] },
+  }] }] })
+  await waitFor(() => expect(note).toHaveProperty('value', '合成预填'))
+  if (clearFirst) fireEvent.change(note, { target: { value: '' } })
+  const value = clearFirst ? '医生独立手写' : '合成预填经核对'
+  fireEvent.change(note, { target: { value } })
+  fireEvent.blur(note)
+  await waitFor(() => expect(workspace.readChangeset()?.groups[0]?.payload.reason).toBe(value))
+  const request = workspace.requests.filter(request => request.path.endsWith('/actions/edit')).at(-1)!
+  const edits = editClinicalChangesetRequestSchema.parse(JSON.parse(String(request.init?.body))).input.edits
+  expect(edits[0]?.groupId).toBe(group.groupId)
+  expect(edits[0]?.operations).toEqual([{ kind: 'set', fieldPath: 'inpatientDischarge.reason', value,
+    ...(clearFirst ? {} : { adoptedFromDraftId: 'prefill' }) }])
+  expect(workspace.readChangeset()?.groups[0]?.agentDrafts.map(draft => draft.draftId)).toEqual(clearFirst ? ['prefill'] : [])
+})
+
+it.each([[false, false], [true, false], [true, true]])('追加建议保留医生本地输入，首个保存请求在途=%s，过期=%s', async (inFlight, stale) => {
   let releaseSave: (() => void) | undefined
   const held = new Promise<void>(resolve => { releaseSave = resolve })
   let holdNext = false
@@ -170,7 +200,7 @@ it.each([false, true])('追加建议保留医生本地输入，首个保存请�
   fireEvent.change(note, { target: { value: '已保存的原说明' } }); fireEvent.blur(note)
   await waitFor(() => expect(s.readChangeset()?.groups[0]?.payload.reason).toBe('已保存的原说明'))
   const prior = s.readChangeset()!, group = prior.groups[0]!, now = '2026-08-24T01:00:00Z'
-  await s.updateChangeset({ ...prior, rev: prior.rev + 1, groups: [{ ...group, agentDrafts: [{ draftId: 'supplement-reason', turnId: 'turn-1', fieldPath: 'inpatientDischarge.reason', kind: 'suggestion', value: '助手补充', proposedByActorId: 'actor-clinician-assistant', proposedByPractitionerRoleId: session.actor.practitionerRoleId ?? null, proposedAt: now, sourceReferences: [], stale: false, staleReason: null, staleDetectedAt: null, precheck: { status: 'passed', cdsEvaluated: false, checkedAt: now, issues: [] } }] }] })
+  await s.updateChangeset({ ...prior, rev: prior.rev + 1, groups: [{ ...group, agentDrafts: [{ draftId: 'supplement-reason', turnId: 'turn-1', fieldPath: 'inpatientDischarge.reason', kind: 'suggestion', value: '助手补充', proposedByActorId: 'actor-clinician-assistant', proposedByPractitionerRoleId: session.actor.practitionerRoleId ?? null, proposedAt: now, sourceReferences: [], stale, staleReason: null, staleDetectedAt: null, precheck: { status: 'passed', cdsEvaluated: false, checkedAt: now, issues: [] } }] }] })
   await user.click(await screen.findByRole('button', { name: '有补充建议 · 查看' }))
   holdNext = inFlight
   fireEvent.change(note, { target: { value: '医生刚新增的重要说明' } })
@@ -179,13 +209,130 @@ it.each([false, true])('追加建议保留医生本地输入，首个保存请�
     fireEvent.blur(note)
     await waitFor(() => expect(s.requests.filter(request => request.path.endsWith('/actions/edit'))).toHaveLength(2))
   }
-  fireEvent.click(screen.getByRole('button', { name: '追加' }))
+  fireEvent.click(screen.getByRole('button', { name: stale ? '核对并追加' : '追加' }))
   releaseSave?.()
   await waitFor(() => expect(s.readChangeset()?.groups[0]?.payload.reason).toBe('医生刚新增的重要说明\n助手补充'))
   expect(note).toHaveProperty('value', '医生刚新增的重要说明\n助手补充')
   const edits = s.requests.filter(request => request.path.endsWith('/actions/edit')).map(request => editClinicalChangesetRequestSchema.parse(JSON.parse(String(request.init?.body))).input)
   expect(edits.slice(1).map(input => input.expectedRev)).toEqual([2, 3])
-  expect(edits.at(-1)?.edits[0]?.operations).toContainEqual({ kind: 'set', fieldPath: 'inpatientDischarge.reason', value: '医生刚新增的重要说明\n助手补充' })
+  expect(edits.at(-1)?.edits[0]?.groupId).toBe(group.groupId)
+  expect(edits.at(-1)?.edits[0]?.operations).toContainEqual({ kind: 'set', fieldPath: 'inpatientDischarge.reason', value: '医生刚新增的重要说明\n助手补充', adoptedFromDraftId: 'supplement-reason', ...(stale ? { confirmStale: true } : {}) })
+})
+
+async function prepareDischargeDraft(s: ReturnType<typeof mountSingleTrack>, stale: boolean, suggestion = false) {
+  const note = await screen.findByRole('textbox', { name: '出院处理说明' })
+  await waitFor(() => expect(note).toHaveProperty('disabled', false))
+  fireEvent.change(note, { target: { value: '初稿' } })
+  fireEvent.blur(note)
+  await waitFor(() => expect(s.readChangeset()?.groups[0]?.payload.reason).toBe('初稿'))
+  const prior = s.readChangeset()!, now = '2026-08-24T01:00:00Z'
+  await s.updateChangeset({ ...prior, rev: prior.rev + 1, groups: [{
+    ...prior.groups[0]!, payload: suggestion ? { reason: '初稿' } : {}, lockedFieldPaths: suggestion ? ['inpatientDischarge.reason'] : [], agentDrafts: [{
+      draftId: 'ip-932', turnId: 'turn-932', fieldPath: 'inpatientDischarge.reason', kind: suggestion ? 'suggestion' : 'fill', value: '助手补充',
+      proposedByActorId: 'actor-clinician-assistant', proposedByPractitionerRoleId: null, proposedAt: now,
+      sourceReferences: [], stale, staleReason: stale ? 'report' : null, staleDetectedAt: stale ? now : null,
+      precheck: { status: 'passed', cdsEvaluated: false, checkedAt: now, issues: [] },
+    }],
+  }] })
+  if (suggestion) await screen.findByRole('button', { name: '有补充建议 · 查看' })
+  else await waitFor(() => expect(note).toHaveProperty('value', '助手补充'))
+  const edits = () => s.requests.filter(request => request.path.endsWith('/actions/edit')).map(request =>
+    editClinicalChangesetRequestSchema.parse(JSON.parse(String(request.init?.body))).input.edits[0]?.operations)
+  return { note, edits }
+}
+
+it('住院新鲜预填保存尚在途时连续编辑只采纳一次', async () => {
+  let release!: () => void
+  const held = new Promise<void>(resolve => { release = resolve })
+  let hold = false
+  const s = mountSingleTrack('discharge', { onRequest: async path => {
+    if (hold && path.endsWith('/actions/edit')) await held
+    return undefined
+  } })
+  const { note, edits } = await prepareDischargeDraft(s, false)
+  hold = true
+  fireEvent.change(note, { target: { value: '医生修改' } })
+  fireEvent.blur(note)
+  await waitFor(() => expect(edits()[1]).toContainEqual({
+    kind: 'set', fieldPath: 'inpatientDischarge.reason', value: '医生修改', adoptedFromDraftId: 'ip-932',
+  }))
+  fireEvent.change(note, { target: { value: '医生继续修改' } })
+  fireEvent.blur(note)
+  release()
+  await waitFor(() => expect(s.readChangeset()?.groups[0]?.payload.reason).toBe('医生继续修改'))
+  expect(edits()[2]).toEqual([{ kind: 'set', fieldPath: 'inpatientDischarge.reason', value: '医生继续修改' }])
+})
+
+it('住院首次追加被拒后核对并追加仅拼接一次', async () => {
+  let reject = false
+  const s = mountSingleTrack('discharge', { onRequest: path => {
+    if (reject && path.endsWith('/actions/edit')) {
+      reject = false
+      return Response.json({ error: { code: 'CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED', message: '须核对' } }, { status: 409 })
+    }
+    return undefined
+  } })
+  const { note, edits } = await prepareDischargeDraft(s, false, true)
+  const trigger = () => screen.getByTestId('draft-suggestion-trigger-inpatientDischarge.reason')
+  await userEvent.click(trigger())
+  reject = true
+  await userEvent.click(screen.getByRole('button', { name: '追加' }))
+  await screen.findByRole('button', { name: '核对后重试保存' })
+  const operation = { kind: 'set', fieldPath: 'inpatientDischarge.reason', value: '初稿\n助手补充', adoptedFromDraftId: 'ip-932' }
+  expect(edits()[1]).toEqual([operation])
+  const current = s.readChangeset()!
+  await s.updateChangeset({ ...current, groups: current.groups.map(group => ({
+    ...group, agentDrafts: group.agentDrafts.map(draft => ({ ...draft, stale: true })),
+  })) })
+  await userEvent.click(trigger())
+  await userEvent.click(await screen.findByRole('button', { name: '核对并追加' }))
+  await waitFor(() => expect(edits()[2]).toEqual([{ ...operation, confirmStale: true }]))
+  expect(note).toHaveProperty('value', operation.value)
+})
+
+it('住院核对后重试仅采纳医生改写内容一次', async () => {
+  let reject = false
+  const s = mountSingleTrack('discharge', { onRequest: path => {
+    if (!reject || !path.endsWith('/actions/edit')) return undefined
+    reject = false
+    return Response.json({ error: {
+      code: 'CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED', message: '须核对', details: { draftId: 'ip-932' },
+    } }, { status: 409 })
+  } })
+  const { note, edits } = await prepareDischargeDraft(s, true)
+  reject = true
+  fireEvent.change(note, { target: { value: '医生修改' } })
+  fireEvent.blur(note)
+  await userEvent.click(await screen.findByRole('button', { name: '核对后重试保存' }))
+  await waitFor(() => expect(edits()[2]).toEqual([{
+    kind: 'set', fieldPath: 'inpatientDischarge.reason', value: '医生修改', adoptedFromDraftId: 'ip-932', confirmStale: true,
+  }]))
+  await waitFor(() => expect(s.readChangeset()?.groups[0]?.payload.reason).toBe('医生修改'))
+  fireEvent.change(note, { target: { value: '医生再次修改' } })
+  fireEvent.blur(note)
+  await waitFor(() => expect(edits()[3]).toEqual([{ kind: 'set', fieldPath: 'inpatientDischarge.reason', value: '医生再次修改' }]))
+})
+
+it('住院修改预填被拒后核对并追加保留医生输入', async () => {
+  let reject = false
+  const s = mountSingleTrack('discharge', { onRequest: path => {
+    if (reject && path.endsWith('/actions/edit')) {
+      reject = false
+      return Response.json({ error: { code: 'CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED', message: '须核对' } }, { status: 409 })
+    }
+    return undefined
+  } })
+  const { note, edits } = await prepareDischargeDraft(s, true)
+  reject = true
+  fireEvent.change(note, { target: { value: '医生修改' } })
+  fireEvent.blur(note)
+  await screen.findByRole('button', { name: '核对后重试保存' })
+  const operation = { kind: 'set', fieldPath: 'inpatientDischarge.reason', value: '医生修改', adoptedFromDraftId: 'ip-932' }
+  expect(edits()[1]).toContainEqual(operation)
+  await userEvent.click(screen.getByRole('button', { name: '有补充建议 · 查看' }))
+  await userEvent.click(screen.getByRole('button', { name: '核对并追加' }))
+  await waitFor(() => expect(edits()[2]).toContainEqual({ ...operation, value: '医生修改\n助手补充', confirmStale: true }))
+  await waitFor(() => expect(s.readChangeset()?.groups[0]?.payload.reason).toBe('医生修改\n助手补充'))
 })
 
 it('出院草稿丢弃后清空输入，同一工作区再次起草保存到新组并保留原终态', async () => {
@@ -227,7 +374,10 @@ it.each([{ field: 'doseQuantity', value: 3, label: '3' }, { field: 'duration', v
   await user.click(within(compare).getByRole('button', { name: '替换' }))
   await waitFor(() => expect(s.readChangeset()?.groups[0]?.payload[field]).toBe(value))
   const edit = s.requests.filter(request => request.path.endsWith('/actions/edit')).at(-1)!
-  expect(JSON.parse(String(edit.init?.body)).input.edits[0].operations).toContainEqual({ kind: 'set', fieldPath: `inpatientOrder.${field}`, value })
+  const selected = editClinicalChangesetRequestSchema.parse(JSON.parse(String(edit.init?.body))).input.edits[0]!
+  expect(selected.groupId).toBe(group.groupId)
+  expect(selected.operations).toContainEqual({ kind: 'set', fieldPath: `inpatientOrder.${field}`, value, adoptedFromDraftId: 'supplement-1' })
+  expect(s.readChangeset()?.groups[0]?.agentDrafts).toEqual([])
 })
 
 it('出院签批补充记录从服务端已提交组只读呈现，重新挂载后仍可读取', async () => {
@@ -390,6 +540,306 @@ it('住院检查选择只保存检查医嘱组，签批前不会直接开立申�
   expect(await screen.findByRole('region', { name: '待签批住院检查' })).toBeDefined()
   expect(readChangeset()?.groups[0]).toMatchObject({ groupKind: 'inpatient-order', orderAction: 'investigation-issue', payload: { investigationKind: 'laboratory', catalogItemId: 'lab-1', catalogVersion: 2, indicationCode: 'fever' } })
   expect(posts).toEqual(['/api/his/v1/clinical-changesets/actions/edit'])
+})
+
+it('住院签批异常 4xx 保留原键，重查失败后仍禁止重复签批', async () => {
+  const user = userEvent.setup()
+  const state = mountSingleTrack('orders', { onRequest(path) {
+    if (path.endsWith('/actions/sign')) return Response.json({ invalid: true }, { status: 409 })
+    if (path.includes('/command-receipts?')) return Response.json({ error: { code: 'NOT_FOUND', message: '路径不存在' } }, { status: 404 })
+    return undefined
+  } })
+  await user.click(await screen.findByRole('button', { name: '开立医嘱' }))
+  await user.click(await screen.findByRole('button', { name: '选择饮食指导' }))
+  await user.click(screen.getByRole('button', { name: '完成选择' }))
+  await user.click(screen.getByRole('button', { name: '签批 (1)' }))
+  await user.click(await screen.findByRole('button', { name: '确认签批' }))
+  const retry = await screen.findByRole('button', { name: '重查签批回执' })
+  await user.click(retry)
+  await waitFor(() => expect(retry).toHaveProperty('disabled', false))
+  const signs = state.requests.filter(request => request.path.endsWith('/actions/sign'))
+  expect(signs).toHaveLength(1)
+  const key = new Headers(signs[0]?.init?.headers).get('idempotency-key')
+  expect(state.requests.filter(request => request.path.includes('/command-receipts?')).map(request => request.path)).toEqual([`/api/his/v1/command-receipts?operationId=clinical-changeset.sign&idempotencyKey=${key}`])
+  expect(screen.queryByRole('button', { name: '签批 (1)' })).toBeNull()
+})
+
+it.each(['failed', 'ambiguous'] as const)('住院签批中断后刷新，明确查无回执且执行结束才可人工处置 %s 原组', async status => {
+  const user = userEvent.setup()
+  const signs: (string | null)[] = [], reads: string[] = []
+  function onRequest(path: string, init?: RequestInit) {
+    if (path.endsWith('/actions/sign')) {
+      signs.push(new Headers(init?.headers).get('idempotency-key'))
+      throw new TypeError('签批期间服务中断')
+    }
+    if (path.includes('/command-receipts?')) {
+      reads.push(path)
+      if (reads.length === 1) throw new TypeError('服务尚未恢复')
+      return Response.json({ error: { code: 'COMMAND_RECEIPT_NOT_FOUND', message: '未找到回执' } }, { status: 404 })
+    }
+    return undefined
+  }
+  const first = mountSingleTrack('investigations', { onRequest })
+  await user.click(await screen.findByRole('button', { name: '开立住院检查' }))
+  await user.click(await screen.findByRole('button', { name: '选择血常规' }))
+  await user.click(screen.getByRole('button', { name: '完成选择' }))
+  await user.click(screen.getByRole('button', { name: '签批 (1)' }))
+  await user.click(await screen.findByRole('button', { name: '确认签批' }))
+  await screen.findByRole('button', { name: '重查签批回执' })
+  const draft = first.readChangeset()!, group = draft.groups[0]!
+  const external = status === 'ambiguous'
+  const interrupted = clinicalChangesetViewSchema.parse({ ...draft, status: 'attention-required',
+    attentionReason: external ? 'outcome-ambiguous' : 'group-failed', groups: [{ ...group, status,
+      executionBinding: external ? 'external-write-port' : 'internal-command', attemptActorId: session.actor.actorId,
+      executionIdempotencyKey: 'original-execution-key', ...(external ? { reconciliationState: 'frozen' } : {}),
+      error: { code: 'CHANGESET_PROCESS_INTERRUPTED', message: '执行中断' } }] })
+  const name = external ? '确认医院系统未生效' : '原键重试'
+  await first.updateChangeset(interrupted)
+  expect(await screen.findByRole('button', { name })).toHaveProperty('disabled', true)
+  first.unmount()
+  const restored = mountSingleTrack('investigations', { onRequest, changeset: { ...interrupted, status: 'executing' } })
+  await screen.findByText(/未查到签批回执/)
+  expect(await screen.findByRole('button', { name })).toHaveProperty('disabled', true)
+  await restored.updateChangeset(interrupted)
+  const action = screen.getByRole('button', { name })
+  await waitFor(() => expect(action).toHaveProperty('disabled', false))
+  expect(action.hasAttribute('data-agent-confirm')).toBe(true)
+  if (external) expect(screen.queryByRole('button', { name: '原键重试' })).toBeNull()
+  expect(restored.recoveries).toEqual([])
+  await user.click(action)
+  await within(screen.getByRole('region', { name: '待处理签批异常' })).findByText('恢复操作未完成')
+  expect(restored.recoveries).toEqual([{ subjectKind: 'inpatient', subjectId: admission.id, groupId: group.groupId,
+    expectedGroupStatus: status, expectedAttemptActorId: session.actor.actorId,
+    ...(external ? { action: 'reconcile-verdict', reconciliationVerdict: 'confirmed-not-applied' } : { action: 'retry-original-key' }) }])
+  restored.unmount()
+  mountSingleTrack('investigations', { onRequest, changeset: interrupted })
+  await screen.findByText(/未查到签批回执/)
+  expect(signs).toHaveLength(1)
+  expect(signs[0]).toBeTruthy()
+  expect(reads).toEqual(Array(3).fill(`/api/his/v1/command-receipts?operationId=clinical-changeset.sign&idempotencyKey=${signs[0]}`))
+})
+
+it('住院签批明确查无回执且丢弃最后草稿后可处理退回组，刷新仍查原键', async () => {
+  const user = userEvent.setup()
+  const reads: string[] = [], signs: (string | null)[] = []
+  function onRequest(path: string, init?: RequestInit) {
+    if (path.endsWith('/actions/sign')) {
+      signs.push(new Headers(init?.headers).get('idempotency-key'))
+      throw new TypeError('请求未送达')
+    }
+    if (path.includes('/command-receipts?')) {
+      reads.push(path)
+      return Response.json({ error: { code: 'COMMAND_RECEIPT_NOT_FOUND', message: '未找到回执' } }, { status: 404 })
+    }
+    return undefined
+  }
+  const state = mountSingleTrack('orders', { onRequest })
+  await user.click(await screen.findByRole('button', { name: '开立医嘱' }))
+  await user.click(await screen.findByRole('button', { name: '选择饮食指导' }))
+  await user.click(screen.getByRole('button', { name: '完成选择' }))
+  const current = state.readChangeset()!
+  await state.updateChangeset({ ...current, groups: [...current.groups, { ...current.groups[0]!, groupId: 'returned', createdSeq: 2,
+    status: 'committed', downstreamStatusSeq: 1, downstreamStatus: 'returned', downstreamSource: 'internal-ward-nurse-verification', downstreamReason: '核对数量', returnResolution: null }] })
+  await screen.findByRole('button', { name: '放弃本组' })
+  await user.click(screen.getByRole('button', { name: '签批 (1)' }))
+  await user.click(await screen.findByRole('button', { name: '确认签批' }))
+  await screen.findByText(/未查到签批回执/)
+  const checkActions = (disabled: boolean) => {
+    for (const name of ['放弃本组', '修改后重签']) expect(screen.getByRole('button', { name })).toHaveProperty('disabled', disabled)
+  }
+  checkActions(true)
+  await user.click(screen.getByRole('button', { name: '丢弃草稿' }))
+  await waitFor(() => expect(state.readChangeset()?.groups.map(group => group.status)).toEqual(['committed', 'discarded']))
+  await waitFor(() => checkActions(false))
+  state.unmount()
+  const refreshed = mountSingleTrack('orders', { onRequest, changeset: state.readChangeset()! })
+  await screen.findByText(/未查到签批回执/)
+  await waitFor(() => checkActions(false))
+  await user.click(screen.getByRole('button', { name: '修改后重签' }))
+  await waitFor(() => expect(refreshed.readChangeset()?.groups.find(group => group.status === 'draft')?.returnSource?.groupId).toBe('returned'))
+  expect(signs).toHaveLength(1)
+  expect(signs[0]).toBeTruthy()
+  expect(reads).toEqual(Array(2).fill(`/api/his/v1/command-receipts?operationId=clinical-changeset.sign&idempotencyKey=${signs[0]}`))
+})
+
+it('住院签批未决与重查中均禁止退回组放弃和修改后重签', async () => {
+  const user = userEvent.setup()
+  let finish!: (response: Response) => void
+  const gate = new Promise<Response>(resolve => { finish = resolve })
+  let checking = false
+  const state = mountSingleTrack('orders', { onRequest(path) {
+    if (path.endsWith('/actions/sign')) throw new TypeError('响应丢失')
+    if (path.includes('/command-receipts?')) return checking ? gate : Response.error()
+    return undefined
+  } })
+  await user.click(await screen.findByRole('button', { name: '开立医嘱' }))
+  await user.click(await screen.findByRole('button', { name: '选择饮食指导' }))
+  await user.click(screen.getByRole('button', { name: '完成选择' }))
+  const current = state.readChangeset()!
+  await state.updateChangeset({ ...current, groups: [...current.groups, { ...current.groups[0]!, groupId: 'returned', createdSeq: 2,
+    status: 'committed', downstreamStatusSeq: 1, downstreamStatus: 'returned', downstreamSource: 'internal-ward-nurse-verification', downstreamReason: '核对数量', returnResolution: null }] })
+  await screen.findByRole('button', { name: '放弃本组' })
+  await user.click(screen.getByRole('button', { name: '签批 (1)' }))
+  await user.click(await screen.findByRole('button', { name: '确认签批' }))
+  const retry = await screen.findByRole('button', { name: '重查签批回执' })
+  const checkDisabled = () => {
+    for (const name of ['放弃本组', '修改后重签']) expect(screen.getByRole('button', { name })).toHaveProperty('disabled', true)
+  }
+  checkDisabled()
+  checking = true
+  await user.click(retry)
+  await waitFor(() => expect(state.requests.filter(request => request.path.includes('/command-receipts?'))).toHaveLength(2))
+  checkDisabled()
+  finish(Response.error())
+  await waitFor(() => expect(retry).toHaveProperty('disabled', false))
+  checkDisabled()
+  expect(state.recoveries).toEqual([])
+})
+
+it.each(['同一命令沿用原键', '修订变化使用新键', '迟到回执阻止再次发送', '连续未送达须再次预演'] as const)('住院签批请求未送达，刷新明确查无回执后由本人重新预演确认，%s', async scenario => {
+  const user = userEvent.setup()
+  const signs: { key: string | null; body: BodyInit | null | undefined }[] = []
+  const reads: string[] = []
+  function onRequest(path: string, init?: RequestInit) {
+    if (path.endsWith('/actions/sign')) {
+      signs.push({ key: new Headers(init?.headers).get('idempotency-key'), body: init?.body })
+      if (signs.length === 1 || (scenario === '连续未送达须再次预演' && signs.length === 2)) throw new TypeError('请求未送达')
+      return Response.json(singleTrackSignResult(first.readChangeset()!))
+    }
+    if (path.includes('/command-receipts?')) {
+      reads.push(path)
+      if (scenario === '迟到回执阻止再次发送' && reads.length === 3) {
+        const query = Object.fromEntries(new URL(path, 'http://localhost').searchParams)
+        return Response.json({ ...query, status: 'completed', response: singleTrackSignResult(first.readChangeset()!) })
+      }
+      return Response.json({ error: { code: 'COMMAND_RECEIPT_NOT_FOUND', message: '未找到回执' } }, { status: 404 })
+    }
+    return undefined
+  }
+  const first = mountSingleTrack('investigations', { onRequest })
+  await user.click(await screen.findByRole('button', { name: '开立住院检查' }))
+  await user.click(await screen.findByRole('button', { name: '选择血常规' }))
+  await user.click(screen.getByRole('button', { name: '完成选择' }))
+  await user.click(screen.getByRole('button', { name: '签批 (1)' }))
+  await user.click(await screen.findByRole('button', { name: '确认签批' }))
+  await waitFor(() => expect(reads).toHaveLength(1))
+  expect(signs[0]?.key).toBeTruthy()
+  first.unmount()
+  const changeset = first.readChangeset()!
+  const second = mountSingleTrack('investigations', { onRequest, changeset: scenario === '修订变化使用新键' ? { ...changeset, rev: changeset.rev + 1 } : changeset })
+  await user.click(await screen.findByRole('button', { name: '签批 (1)' }))
+  const confirm = await screen.findByRole('button', { name: '确认签批' })
+  expect(second.requests.filter(request => request.path.endsWith('/preview-sign'))).toHaveLength(1)
+  expect(signs).toHaveLength(1)
+  await user.click(confirm)
+  if (scenario === '连续未送达须再次预演') {
+    await waitFor(() => expect(reads).toHaveLength(4))
+    await waitFor(() => expect(screen.queryByRole('button', { name: '确认签批' })).toBeNull())
+    await user.click(screen.getByRole('button', { name: '签批 (1)' }))
+    const nextConfirm = await screen.findByRole('button', { name: '确认签批' })
+    expect(second.requests.filter(request => request.path.endsWith('/preview-sign'))).toHaveLength(2)
+    expect(signs).toEqual([signs[0], signs[0]])
+    await user.click(nextConfirm)
+    await waitFor(() => expect(screen.queryByRole('button', { name: '重查签批回执' })).toBeNull())
+    expect(signs).toEqual([signs[0], signs[0], signs[0]])
+    expect(reads).toEqual(Array(5).fill(`/api/his/v1/command-receipts?operationId=clinical-changeset.sign&idempotencyKey=${signs[0]?.key}`))
+    return
+  }
+  await waitFor(() => expect(screen.queryByRole('button', { name: '重查签批回执' })).toBeNull())
+  if (scenario === '迟到回执阻止再次发送') expect(signs).toHaveLength(1)
+  else if (scenario === '修订变化使用新键') {
+    expect(signs).toHaveLength(2)
+    expect(signs[1]?.key).toBeTruthy()
+    expect(signs[1]?.key).not.toBe(signs[0]?.key)
+    expect(signs[1]?.body).not.toEqual(signs[0]?.body)
+  } else expect(signs).toEqual([signs[0], signs[0]])
+  expect(reads).toEqual(Array(3).fill(`/api/his/v1/command-receipts?operationId=clinical-changeset.sign&idempotencyKey=${signs[0]?.key}`))
+})
+
+it('住院检验签批回执仍在执行时刷新，只有原医生在原住院可按原键恢复一次', async () => {
+  const user = userEvent.setup()
+  const signs: (string | null)[] = [], reads: Record<string, string>[] = []
+  let completed = false
+  function onRequest(path: string, init?: RequestInit) {
+    if (path.endsWith('/actions/sign')) {
+      signs.push(new Headers(init?.headers).get('idempotency-key'))
+      throw new TypeError('签批响应丢失')
+    }
+    if (path.includes('/command-receipts?')) {
+      const query = Object.fromEntries(new URL(path, 'http://localhost').searchParams)
+      reads.push(query)
+      return Response.json(completed ? { ...query, status: 'completed', response: singleTrackSignResult(first.readChangeset()!) } : { ...query, status: 'executing' })
+    }
+    return undefined
+  }
+  const first = mountSingleTrack('investigations', { onRequest })
+  await user.click(await screen.findByRole('button', { name: '开立住院检查' }))
+  await user.click(await screen.findByRole('button', { name: '选择血常规' }))
+  await user.click(screen.getByRole('button', { name: '完成选择' }))
+  await user.click(screen.getByRole('button', { name: '签批 (1)' }))
+  await user.click(await screen.findByRole('button', { name: '确认签批' }))
+  await screen.findByRole('button', { name: '重查签批回执' })
+  expect(screen.queryByRole('button', { name: '签批 (1)' })).toBeNull()
+  expect(signs[0]).toBeTruthy()
+  const lookup = { operationId: 'clinical-changeset.sign', idempotencyKey: signs[0] }
+  expect(reads).toEqual([lookup])
+  first.unmount()
+  completed = true
+  for (const other of [
+    { session: { ...session, user: { ...session.user, id: 'other' } } },
+    { session: { ...session, actor: { ...session.actor, epoch: 'other' } } },
+    { admission: { ...admission, id: 'other' } },
+    { admission: { ...admission, careTeamAccess: { canWrite: false, handoffReadonly: true } } },
+  ]) {
+    const view = mountSingleTrack('investigations', { ...other, onRequest })
+    await screen.findByText('暂无检查检验申请')
+    expect(reads).toEqual([lookup])
+    view.unmount()
+  }
+  const restored = mountSingleTrack('investigations', { onRequest })
+  await waitFor(() => expect(reads).toEqual([lookup, lookup]))
+  await waitFor(() => expect(screen.queryByRole('button', { name: '重查签批回执' })).toBeNull())
+  restored.unmount()
+  mountSingleTrack('investigations', { onRequest })
+  await screen.findByRole('button', { name: '开立住院检查' })
+  expect(reads).toEqual([lookup, lookup])
+  expect(signs).toHaveLength(1)
+})
+
+it('住院签批查询期间切换会话时保留原键，身份不符时重查不读回执，切回后只查不签', async () => {
+  const user = userEvent.setup()
+  const guard = renderHook(() => useInpatientReceiptRecoveryPending(session))
+  const guarded: boolean[] = []
+  let switched = false
+  const state = mountSingleTrack('investigations', { onRequest(path) {
+    if (path.endsWith('/actions/sign')) throw new TypeError('签批响应丢失')
+    if (path === '/api/auth/context' && switched) return Response.json({ ...session, user: { ...session.user, id: 'other' } })
+    if (path.includes('/command-receipts?')) {
+      guarded.push(guard.result.current)
+      const query = Object.fromEntries(new URL(path, 'http://localhost').searchParams)
+      switched = reads().length === 1
+      return Response.json({ ...query, status: 'completed', response: singleTrackSignResult(state.readChangeset()!) })
+    }
+    return undefined
+  } })
+  const reads = () => state.requests.filter(request => request.path.includes('/command-receipts?')).map(request => request.path)
+  await user.click(await screen.findByRole('button', { name: '开立住院检查' }))
+  await user.click(await screen.findByRole('button', { name: '选择血常规' }))
+  await user.click(screen.getByRole('button', { name: '完成选择' }))
+  await user.click(screen.getByRole('button', { name: '签批 (1)' }))
+  await user.click(await screen.findByRole('button', { name: '确认签批' }))
+  const retry = await screen.findByRole('button', { name: '重查签批回执' })
+  const [original] = reads()
+  await user.click(retry)
+  await waitFor(() => expect(retry.hasAttribute('disabled')).toBe(false))
+  expect(reads()).toEqual([original])
+  switched = false
+  await user.click(retry)
+  await waitFor(() => expect(screen.queryByRole('button', { name: '重查签批回执' })).toBeNull())
+  expect(reads()).toEqual([original, original])
+  expect(guarded).toEqual([true, true])
+  expect(guard.result.current).toBe(false)
+  expect(state.requests.filter(request => request.path.endsWith('/actions/sign'))).toHaveLength(1)
 })
 
 it('住院检验签批响应丢失且变更读取失败时，按原键恢复已提交回执，不重复签批', async () => {

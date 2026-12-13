@@ -1,4 +1,5 @@
-import { closureCommandSchema, closureItemTargetSchema, closureResultSchema, patientReleaseSchema,
+import { patientResults } from './infra/patient-results.ts'
+import { closureCommandSchema, closureItemTargetSchema, closureResultSchema,
   releaseSchema, reviewEvidenceSchema, reviewOperationSchema } from '@clinmesh/contracts/longitudinal-care'
 import { reviewDetail } from './infra/review-detail.ts'
 import { resultRoutes } from './http/results.ts'
@@ -592,13 +593,15 @@ export const longitudinalCareModule: ModuleDefinition = {
           tracking.appendEvents(actor, id, events)
           return { data: { releaseIds: unread }, effects: updateTask(actor, row, events) }
         })
-        return releases.map(({ releaseId, reports, pendingRequestIds, explanation, nextStep, contact }) =>
-          patientReleaseSchema.parse({ releaseId, reports, pendingRequestIds, explanation, nextStep, confirmed: contact === 'patient-confirmed' }))
-      }, (actor, session, releaseId) => {
+        return patientResults(fhir, actor, tracking.links(actor, id), releases)
+      }, (actor, session, { releaseId, expectedReports }) => {
         const closureId = session.scopeId.slice('closure/'.length)
         const row = tracking.subject(actor, closureId)
         const item = tracking.releases(actor, closureId).find(entry => entry.releaseId === releaseId)
-        if (!row || row.patientId !== session.patientId || !item) throw new ReviewError(409)
+        // An append may advance the FHIR resource without withdrawing a previously signed version.
+        if (!row || row.patientId !== session.patientId || !item || item.reports.length !== expectedReports.length
+          || item.reports.some(({ reportId, reportVersion }, index) => reportId !== expectedReports[index]?.reportId
+            || reportVersion !== expectedReports[index]?.reportVersion)) throw new ReviewError(409)
         return commands.execute({ context: actor, contextRequirement: 'current', operation: 'longitudinal.result.confirm',
           input: { closureId, releaseId }, expectedVersions: {}, idempotencyKey: `result-${releaseId}`,
           dataSchema: z.object({ releaseId: z.string() }),

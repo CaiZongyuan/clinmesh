@@ -63,6 +63,7 @@ import {
 } from '../src/modules/outpatient/index.ts'
 import { canTransitionOutpatientCase } from '../src/modules/outpatient/domain/outpatient-rules.ts'
 import type {
+  ClinMeshSliceAssemblyOptions,
   ClinMeshSliceRuntime,
   ExternalAdapterBinding,
 } from '../src/runtime.ts'
@@ -123,6 +124,27 @@ function baseRuntimeOptions(databasePath: string, dataRoot: string) {
     passwordHasher: FAST_TEST_PASSWORD_HASHER,
     skipStartupExamVerification: true,
     trustedOrigins: [ORIGIN],
+  }
+}
+
+async function withPaymentRuntime(
+  assembly: ClinMeshSliceAssemblyOptions,
+  run: (runtime: ClinMeshSliceRuntime) => Promise<void>,
+): Promise<void> {
+  const dir = await mkdtemp(join(tmpdir(), 'clinmesh-w2-5-payment-'))
+  try {
+    const runtime = await createClinMeshRuntime({
+      ...baseRuntimeOptions(join(dir, 'payment.sqlite'), join(dir, 'data')),
+      assembly,
+    })
+    try {
+      await run(runtime)
+    } finally {
+      await runtime.close()
+      expect(runtime.database.driver.open).toBe(false)
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
   }
 }
 
@@ -828,37 +850,29 @@ describe('Preview W2-5: 收费门禁策略、门诊直入接诊与 13 项硬锁�
     expect(startVisitResponseSchema.parse(await ownerStartRes.json()).data.status).toBe('first-visit')
   })
 
-  it('在 required（全院）、external（关收费模块 / 开收费模块）与 waived 三种收费门禁策略下跑通直入接诊 → 开单 → 报告 → 完诊闭环', async () => {
-    // ── 场景 A：full-hospital + billing 开启 + required（保持既有全院预付费流程） ──
-    {
-      const dir = await makeTempDir('clinmesh-w2-5-policy-required-')
-      const runtime = await createClinMeshRuntime({
-        ...baseRuntimeOptions(join(dir, 'required.sqlite'), join(dir, 'data')),
-        assembly: {
-          capabilityScope: 'full-hospital',
-          paymentGatePolicy: 'required',
-          enabledModules: [
-            'identity',
-            'hospital-catalog',
-            'data-governance',
-            'outpatient',
-            'diagnostics',
-            'pharmacy',
-            'billing',
-            'clinical-evidence',
-            'cds',
-          ],
-          externalPorts: [
-            {
-              token: BILLING_SIMULATOR_PORT,
-              implementation: { readPaymentSimulatorRule: () => 'success' as const },
-              providerModuleId: 'external-payment-channel-stub',
-            },
-          ],
+  it('全院 required 收费后放行，直入接诊 → 开单 → 报告 → 完诊', async () => {
+    await withPaymentRuntime({
+      capabilityScope: 'full-hospital',
+      paymentGatePolicy: 'required',
+      enabledModules: [
+        'identity',
+        'hospital-catalog',
+        'data-governance',
+        'outpatient',
+        'diagnostics',
+        'pharmacy',
+        'billing',
+        'clinical-evidence',
+        'cds',
+      ],
+      externalPorts: [
+        {
+          token: BILLING_SIMULATOR_PORT,
+          implementation: { readPaymentSimulatorRule: () => 'success' as const },
+          providerModuleId: 'external-payment-channel-stub',
         },
-      })
-      closeFns.push(() => runtime.close())
-
+      ],
+    }, async runtime => {
       const registrarCookie = await signIn(runtime, 'registrar@demo.clinmesh.local')
       const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
       const cashierCookie = await signIn(runtime, 'cashier@demo.clinmesh.local')
@@ -1022,29 +1036,23 @@ describe('Preview W2-5: 收费门禁策略、门诊直入接诊与 13 项硬锁�
       })
       expect(completeRes.status, await completeRes.clone().text()).toBe(200)
       expect(encounterCompletionResponseSchema.parse(await completeRes.json()).data.status).toBe('completed')
-    }
+    })
+  })
 
-    // ── 场景 B：specialist-lite + billing 关闭 + external（零收费表写入、无内置缴费状态、关闭药房仍可完诊） ──
-    for (const policy of ['external', 'waived'] as const) {
-      const dir = await makeTempDir(`clinmesh-w2-5-nobilling-${policy}-`)
-      const runtime = await createClinMeshRuntime({
-        ...baseRuntimeOptions(join(dir, `${policy}.sqlite`), join(dir, 'data')),
-        assembly: {
-          capabilityScope: 'specialist-lite',
-          paymentGatePolicy: policy,
-          enabledModules: [
-            'identity',
-            'hospital-catalog',
-            'data-governance',
-            'outpatient',
-            'diagnostics',
-            'clinical-evidence',
-          'cds',
-          ],
-        },
-      })
-      closeFns.push(() => runtime.close())
-
+  it.each(['external', 'waived'] as const)('专科 %s 关闭收费和药房，直入接诊 → 开单 → 报告 → 完诊且零收费写入', async policy => {
+    await withPaymentRuntime({
+      capabilityScope: 'specialist-lite',
+      paymentGatePolicy: policy,
+      enabledModules: [
+        'identity',
+        'hospital-catalog',
+        'data-governance',
+        'outpatient',
+        'diagnostics',
+        'clinical-evidence',
+        'cds',
+      ],
+    }, async runtime => {
       const registrarCookie = await signIn(runtime, 'registrar@demo.clinmesh.local')
       const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
       const defaults = await readRegistrationCatalogDefaults(runtime, registrarCookie)
@@ -1139,33 +1147,27 @@ describe('Preview W2-5: 收费门禁策略、门诊直入接诊与 13 项硬锁�
       expect(countRows(runtime, `SELECT COUNT(*) AS count FROM charge_record WHERE workspace_id = ? AND epoch = ?`, WORKSPACE_ID, EPOCH)).toBe(0)
       expect(countRows(runtime, `SELECT COUNT(*) AS count FROM outpatient_investigation_billing WHERE workspace_id = ? AND epoch = ?`, WORKSPACE_ID, EPOCH)).toBe(0)
       expect(countFhirChargeItems(runtime)).toBe(0)
-    }
+    })
+  })
 
-    // ── 场景 C：billing 启用 + external / waived（由 billing 写无收费项放行记录，零 ChargeItem，无内置缴费状态） ──
-    for (const [policy, expectedDbPolicy] of [
-      ['external', 'external-v1'],
-      ['waived', 'waived-v1'],
-    ] as const) {
-      const dir = await makeTempDir(`clinmesh-w2-5-withbilling-${policy}-`)
-      const runtime = await createClinMeshRuntime({
-        ...baseRuntimeOptions(join(dir, `${policy}-billed.sqlite`), join(dir, 'data')),
-        assembly: {
-          capabilityScope: 'full-hospital',
-          paymentGatePolicy: policy,
-          enabledModules: [
-            'identity',
-            'hospital-catalog',
-            'data-governance',
-            'outpatient',
-            'diagnostics',
-            'billing',
-            'clinical-evidence',
-          'cds',
-          ],
-        },
-      })
-      closeFns.push(() => runtime.close())
-
+  it.each([
+    ['external', 'external-v1'],
+    ['waived', 'waived-v1'],
+  ] as const)('全院 %s 开启收费模块，直入接诊 → 开单 → 报告 → 完诊且只写放行记录', async (policy, expectedDbPolicy) => {
+    await withPaymentRuntime({
+      capabilityScope: 'full-hospital',
+      paymentGatePolicy: policy,
+      enabledModules: [
+        'identity',
+        'hospital-catalog',
+        'data-governance',
+        'outpatient',
+        'diagnostics',
+        'billing',
+        'clinical-evidence',
+        'cds',
+      ],
+    }, async runtime => {
       const registrarCookie = await signIn(runtime, 'registrar@demo.clinmesh.local')
       const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local')
       const defaults = await readRegistrationCatalogDefaults(runtime, registrarCookie)
@@ -1248,7 +1250,8 @@ describe('Preview W2-5: 收费门禁策略、门诊直入接诊与 13 项硬锁�
         }),
       })
       expect(completeRes.status, await completeRes.clone().text()).toBe(200)
-    }
+      expect(encounterCompletionResponseSchema.parse(await completeRes.json()).data.status).toBe('completed')
+    })
   })
 
   it('收费模块关闭时通过外部 payment-gate-policy 窄端口按默认拒绝/外部放行控制医技执行，且支持无收费下药房直发已签处方', async () => {
@@ -1692,14 +1695,13 @@ describe('Preview W2-5: 收费门禁策略、门诊直入接诊与 13 项硬锁�
     expect(exposedOpIds.has('outpatient.case.direct-intake')).toBe(false)
   })
 
-  it('specialist-lite 与 waived 短路绝不调用外部 PAYMENT_GATE_POLICY_PORT，同步状态机迁移表，无本地收费时不创建医院服务 ChargeItem，且医技幂等重放跳过外部异步门禁', async () => {
-    // 1. 状态机同步校验：允许非预付费直通路径
+  it('非预付费直通允许初诊转待检查或待发药、复诊草稿转待发药', () => {
     expect(canTransitionOutpatientCase('first-visit', 'awaiting-lis')).toBe(true)
     expect(canTransitionOutpatientCase('first-visit', 'awaiting-dispense')).toBe(true)
     expect(canTransitionOutpatientCase('revisit-draft', 'awaiting-dispense')).toBe(true)
+  })
 
-    // 2. specialist-lite + 外部 PAYMENT_GATE_POLICY_PORT spy -> 调用次数严格为 0，且 orderHospitalService 不创建 ChargeItem
-    const liteDir = await makeTempDir('clinmesh-w2-5-lite-shortcircuit-')
+  it('specialist-lite 跳过外部收费门禁，医院服务开立与完成均不创建 ChargeItem', async () => {
     const liteGateSpy = vi.fn(async () => ({
       status: 'ready' as const,
       provider: 'external-adapter' as const,
@@ -1716,84 +1718,80 @@ describe('Preview W2-5: 收费门禁策略、门诊直入接诊与 13 项硬锁�
       provider: 'external-adapter',
       evaluatePaymentGate: liteGateSpy,
     }
-    const liteRuntime = await createClinMeshRuntime({
-      ...baseRuntimeOptions(join(liteDir, 'lite.sqlite'), join(liteDir, 'data')),
-      assembly: {
-        capabilityScope: 'specialist-lite',
-        paymentGatePolicy: 'external',
-        enabledModules: [
-          'identity',
-          'hospital-catalog',
-          'data-governance',
-          'outpatient',
-          'diagnostics',
-          'clinical-evidence',
-          'cds',
-          'case-simulation',
-        ],
-        externalPorts: [{
-          token: PAYMENT_GATE_POLICY_PORT,
-          implementation: liteExternalGate,
-          providerModuleId: 'external',
-        }],
-      },
+    await withPaymentRuntime({
+      capabilityScope: 'specialist-lite',
+      paymentGatePolicy: 'external',
+      enabledModules: [
+        'identity',
+        'hospital-catalog',
+        'data-governance',
+        'outpatient',
+        'diagnostics',
+        'clinical-evidence',
+        'cds',
+        'case-simulation',
+      ],
+      externalPorts: [{
+        token: PAYMENT_GATE_POLICY_PORT,
+        implementation: liteExternalGate,
+        providerModuleId: 'external',
+      }],
+    }, async liteRuntime => {
+      const liteRegistrarCookie = await signIn(liteRuntime, 'registrar@demo.clinmesh.local')
+      const liteDoctorCookie = await signIn(liteRuntime, 'doctor@demo.clinmesh.local')
+      const liteDefaults = await readRegistrationCatalogDefaults(liteRuntime, liteRegistrarCookie)
+      const litePatient = await createSyntheticPatient(liteRuntime, liteRegistrarCookie, 'LITE-SC-1')
+      const liteIntake = directIntakeResponseSchema.parse(await (await directIntakeViaHttp(liteRuntime, liteDoctorCookie, {
+        ...liteDefaults,
+        initialStatus: 'first-visit',
+        intakeSource: 'direct-intake',
+        patientId: litePatient.id,
+      })).json()).data
+      const litePrereq = await satisfyOutpatientOrderPrerequisites(liteRuntime, liteDoctorCookie, liteIntake.caseId)
+      await draftAndIssueEcg(liteRuntime, liteDoctorCookie, liteIntake.encounterId, litePrereq.encounterVersion)
+      expect(liteGateSpy).toHaveBeenCalledTimes(0)
+
+      // orderHospitalService & completeHospitalService 在 !requiresLocalPayment 下不创建 ChargeItem
+      const svcOrderRes = await liteRuntime.app.request(
+        `/api/his/v1/encounters/${liteIntake.encounterId}/services/hospital-service-diabetes-education/actions/order`,
+        {
+          method: 'POST',
+          headers: mutationHeaders(liteDoctorCookie),
+          body: JSON.stringify({
+            expectedVersions: { [`Encounter/${liteIntake.encounterId}`]: litePrereq.encounterVersion },
+            input: {},
+          }),
+        },
+      )
+      expect(svcOrderRes.status, await svcOrderRes.clone().text()).toBe(200)
+      const svcOrdered = orderHospitalServiceResponseSchema.parse(await svcOrderRes.json()).data
+      expect(svcOrdered.chargeItemId).toBeUndefined()
+      expect(svcOrdered.totalFen).toBe(0)
+      expect(countFhirChargeItems(liteRuntime)).toBe(0)
+
+      const svcCompleteRes = await liteRuntime.app.request(
+        `/api/his/v1/service-requests/${svcOrdered.serviceRequestId}/actions/complete`,
+        {
+          method: 'POST',
+          headers: mutationHeaders(liteDoctorCookie),
+          body: JSON.stringify({
+            expectedVersions: {
+              [`ServiceRequest/${svcOrdered.serviceRequestId}`]: svcOrdered.serviceRequestVersion,
+              [`Task/${svcOrdered.taskId}`]: svcOrdered.taskVersion,
+            },
+            input: {},
+          }),
+        },
+      )
+      expect(svcCompleteRes.status, await svcCompleteRes.clone().text()).toBe(200)
+      const svcCompleted = completeHospitalServiceResponseSchema.parse(await svcCompleteRes.json()).data
+      expect(svcCompleted.chargeItemId).toBeUndefined()
+      expect(svcCompleted.status).toBe('completed')
+      expect(countFhirChargeItems(liteRuntime)).toBe(0)
     })
-    closeFns.push(() => liteRuntime.close())
+  })
 
-    const liteRegistrarCookie = await signIn(liteRuntime, 'registrar@demo.clinmesh.local')
-    const liteDoctorCookie = await signIn(liteRuntime, 'doctor@demo.clinmesh.local')
-    const liteDefaults = await readRegistrationCatalogDefaults(liteRuntime, liteRegistrarCookie)
-    const litePatient = await createSyntheticPatient(liteRuntime, liteRegistrarCookie, 'LITE-SC-1')
-    const liteIntake = directIntakeResponseSchema.parse(await (await directIntakeViaHttp(liteRuntime, liteDoctorCookie, {
-      ...liteDefaults,
-      initialStatus: 'first-visit',
-      intakeSource: 'direct-intake',
-      patientId: litePatient.id,
-    })).json()).data
-    const litePrereq = await satisfyOutpatientOrderPrerequisites(liteRuntime, liteDoctorCookie, liteIntake.caseId)
-    await draftAndIssueEcg(liteRuntime, liteDoctorCookie, liteIntake.encounterId, litePrereq.encounterVersion)
-    expect(liteGateSpy).toHaveBeenCalledTimes(0)
-
-    // orderHospitalService & completeHospitalService 在 !requiresLocalPayment 下不创建 ChargeItem
-    const svcOrderRes = await liteRuntime.app.request(
-      `/api/his/v1/encounters/${liteIntake.encounterId}/services/hospital-service-diabetes-education/actions/order`,
-      {
-        method: 'POST',
-        headers: mutationHeaders(liteDoctorCookie),
-        body: JSON.stringify({
-          expectedVersions: { [`Encounter/${liteIntake.encounterId}`]: litePrereq.encounterVersion },
-          input: {},
-        }),
-      },
-    )
-    expect(svcOrderRes.status, await svcOrderRes.clone().text()).toBe(200)
-    const svcOrdered = orderHospitalServiceResponseSchema.parse(await svcOrderRes.json()).data
-    expect(svcOrdered.chargeItemId).toBeUndefined()
-    expect(svcOrdered.totalFen).toBe(0)
-    expect(countFhirChargeItems(liteRuntime)).toBe(0)
-
-    const svcCompleteRes = await liteRuntime.app.request(
-      `/api/his/v1/service-requests/${svcOrdered.serviceRequestId}/actions/complete`,
-      {
-        method: 'POST',
-        headers: mutationHeaders(liteDoctorCookie),
-        body: JSON.stringify({
-          expectedVersions: {
-            [`ServiceRequest/${svcOrdered.serviceRequestId}`]: svcOrdered.serviceRequestVersion,
-            [`Task/${svcOrdered.taskId}`]: svcOrdered.taskVersion,
-          },
-          input: {},
-        }),
-      },
-    )
-    expect(svcCompleteRes.status, await svcCompleteRes.clone().text()).toBe(200)
-    const svcCompleted = completeHospitalServiceResponseSchema.parse(await svcCompleteRes.json()).data
-    expect(svcCompleted.chargeItemId).toBeUndefined()
-    expect(svcCompleted.status).toBe('completed')
-    expect(countFhirChargeItems(liteRuntime)).toBe(0)
-
-    // 3. full-hospital + waived（billing 关闭）+ 外部 PAYMENT_GATE_POLICY_PORT spy -> 调用次数严格为 0
-    const waivedDir = await makeTempDir('clinmesh-w2-5-waived-shortcircuit-')
+  it('全院 waived 关闭收费模块时跳过外部收费门禁', async () => {
     const waivedGateSpy = vi.fn(async () => ({
       status: 'ready' as const,
       provider: 'external-adapter' as const,
@@ -1805,49 +1803,45 @@ describe('Preview W2-5: 收费门禁策略、门诊直入接诊与 13 项硬锁�
         reasonZh: 'waived 下不应被调用',
       },
     }))
-    const waivedRuntime = await createClinMeshRuntime({
-      ...baseRuntimeOptions(join(waivedDir, 'waived.sqlite'), join(waivedDir, 'data')),
-      assembly: {
-        capabilityScope: 'full-hospital',
-        paymentGatePolicy: 'waived',
-        enabledModules: [
-          'identity',
-          'hospital-catalog',
-          'data-governance',
-          'outpatient',
-          'diagnostics',
-          'clinical-evidence',
-          'cds',
-        ],
-        externalPorts: [{
-          token: PAYMENT_GATE_POLICY_PORT,
-          implementation: {
-            portKey: 'payment-gate-policy',
-            provider: 'external-adapter',
-            evaluatePaymentGate: waivedGateSpy,
-          } satisfies PaymentGatePolicyPort,
-          providerModuleId: 'external',
-        }],
-      },
+    await withPaymentRuntime({
+      capabilityScope: 'full-hospital',
+      paymentGatePolicy: 'waived',
+      enabledModules: [
+        'identity',
+        'hospital-catalog',
+        'data-governance',
+        'outpatient',
+        'diagnostics',
+        'clinical-evidence',
+        'cds',
+      ],
+      externalPorts: [{
+        token: PAYMENT_GATE_POLICY_PORT,
+        implementation: {
+          portKey: 'payment-gate-policy',
+          provider: 'external-adapter',
+          evaluatePaymentGate: waivedGateSpy,
+        } satisfies PaymentGatePolicyPort,
+        providerModuleId: 'external',
+      }],
+    }, async waivedRuntime => {
+      const waivedRegistrar = await signIn(waivedRuntime, 'registrar@demo.clinmesh.local')
+      const waivedDoctor = await signIn(waivedRuntime, 'doctor@demo.clinmesh.local')
+      const waivedDefaults = await readRegistrationCatalogDefaults(waivedRuntime, waivedRegistrar)
+      const waivedPatient = await createSyntheticPatient(waivedRuntime, waivedRegistrar, 'WAIVED-SC-1')
+      const waivedIntake = directIntakeResponseSchema.parse(await (await directIntakeViaHttp(waivedRuntime, waivedDoctor, {
+        ...waivedDefaults,
+        initialStatus: 'first-visit',
+        intakeSource: 'direct-intake',
+        patientId: waivedPatient.id,
+      })).json()).data
+      const waivedPrereq = await satisfyOutpatientOrderPrerequisites(waivedRuntime, waivedDoctor, waivedIntake.caseId)
+      await draftAndIssueEcg(waivedRuntime, waivedDoctor, waivedIntake.encounterId, waivedPrereq.encounterVersion)
+      expect(waivedGateSpy).toHaveBeenCalledTimes(0)
     })
-    closeFns.push(() => waivedRuntime.close())
+  })
 
-    const waivedRegistrar = await signIn(waivedRuntime, 'registrar@demo.clinmesh.local')
-    const waivedDoctor = await signIn(waivedRuntime, 'doctor@demo.clinmesh.local')
-    const waivedDefaults = await readRegistrationCatalogDefaults(waivedRuntime, waivedRegistrar)
-    const waivedPatient = await createSyntheticPatient(waivedRuntime, waivedRegistrar, 'WAIVED-SC-1')
-    const waivedIntake = directIntakeResponseSchema.parse(await (await directIntakeViaHttp(waivedRuntime, waivedDoctor, {
-      ...waivedDefaults,
-      initialStatus: 'first-visit',
-      intakeSource: 'direct-intake',
-      patientId: waivedPatient.id,
-    })).json()).data
-    const waivedPrereq = await satisfyOutpatientOrderPrerequisites(waivedRuntime, waivedDoctor, waivedIntake.caseId)
-    await draftAndIssueEcg(waivedRuntime, waivedDoctor, waivedIntake.encounterId, waivedPrereq.encounterVersion)
-    expect(waivedGateSpy).toHaveBeenCalledTimes(0)
-
-    // 4. full-hospital + external（billing 关闭）：已提交幂等回执重放时跳过外部异步 evaluatePaymentGate，未提交新请求仍受门禁拦截
-    const replayDir = await makeTempDir('clinmesh-w2-5-gate-replay-')
+  it('全院 external 关闭收费模块时医技开单幂等重放跳过外部异步门禁并返回原回执', async () => {
     let gateShouldPass = true
     const replayGateSpy = vi.fn(async () => ({
       status: 'ready' as const,
@@ -1868,83 +1862,79 @@ describe('Preview W2-5: 收费门禁策略、门诊直入接诊与 13 项硬锁�
             reasonZh: '后续外部收费拦截',
           },
     }))
-    const replayRuntime = await createClinMeshRuntime({
-      ...baseRuntimeOptions(join(replayDir, 'replay.sqlite'), join(replayDir, 'data')),
-      assembly: {
-        capabilityScope: 'full-hospital',
-        paymentGatePolicy: 'external',
-        enabledModules: [
-          'identity',
-          'hospital-catalog',
-          'data-governance',
-          'outpatient',
-          'diagnostics',
-          'clinical-evidence',
-          'cds',
-        ],
-        externalPorts: [{
-          token: PAYMENT_GATE_POLICY_PORT,
-          implementation: {
-            portKey: 'payment-gate-policy',
-            provider: 'external-adapter',
-            evaluatePaymentGate: replayGateSpy,
-          } satisfies PaymentGatePolicyPort,
-          providerModuleId: 'external',
-        }],
-      },
-    })
-    closeFns.push(() => replayRuntime.close())
+    await withPaymentRuntime({
+      capabilityScope: 'full-hospital',
+      paymentGatePolicy: 'external',
+      enabledModules: [
+        'identity',
+        'hospital-catalog',
+        'data-governance',
+        'outpatient',
+        'diagnostics',
+        'clinical-evidence',
+        'cds',
+      ],
+      externalPorts: [{
+        token: PAYMENT_GATE_POLICY_PORT,
+        implementation: {
+          portKey: 'payment-gate-policy',
+          provider: 'external-adapter',
+          evaluatePaymentGate: replayGateSpy,
+        } satisfies PaymentGatePolicyPort,
+        providerModuleId: 'external',
+      }],
+    }, async replayRuntime => {
+      const replayRegistrar = await signIn(replayRuntime, 'registrar@demo.clinmesh.local')
+      const replayDoctor = await signIn(replayRuntime, 'doctor@demo.clinmesh.local')
+      const replayDefaults = await readRegistrationCatalogDefaults(replayRuntime, replayRegistrar)
+      const replayPatient = await createSyntheticPatient(replayRuntime, replayRegistrar, 'GATE-REPLAY-1')
+      const replayIntake = directIntakeResponseSchema.parse(await (await directIntakeViaHttp(replayRuntime, replayDoctor, {
+        ...replayDefaults,
+        initialStatus: 'first-visit',
+        intakeSource: 'direct-intake',
+        patientId: replayPatient.id,
+      })).json()).data
+      const replayPrereq = await satisfyOutpatientOrderPrerequisites(replayRuntime, replayDoctor, replayIntake.caseId)
+      const expectedVersions = { [`Encounter/${replayIntake.encounterId}`]: replayPrereq.encounterVersion }
+      const draftRes = await replayRuntime.app.request(`/api/his/v1/encounters/${replayIntake.encounterId}/examination-request/draft`, {
+        method: 'PUT',
+        headers: mutationHeaders(replayDoctor),
+        body: JSON.stringify({
+          expectedVersions,
+          input: {
+            expectedDraftVersion: 0,
+            indication: '幂等重放跳过外部门禁验证',
+            serviceId: 'examination-ecg-12-lead',
+          },
+        }),
+      })
+      expect(draftRes.status).toBe(200)
+      const draft = examinationRequestDraftResponseSchema.parse(await draftRes.json()).data
 
-    const replayRegistrar = await signIn(replayRuntime, 'registrar@demo.clinmesh.local')
-    const replayDoctor = await signIn(replayRuntime, 'doctor@demo.clinmesh.local')
-    const replayDefaults = await readRegistrationCatalogDefaults(replayRuntime, replayRegistrar)
-    const replayPatient = await createSyntheticPatient(replayRuntime, replayRegistrar, 'GATE-REPLAY-1')
-    const replayIntake = directIntakeResponseSchema.parse(await (await directIntakeViaHttp(replayRuntime, replayDoctor, {
-      ...replayDefaults,
-      initialStatus: 'first-visit',
-      intakeSource: 'direct-intake',
-      patientId: replayPatient.id,
-    })).json()).data
-    const replayPrereq = await satisfyOutpatientOrderPrerequisites(replayRuntime, replayDoctor, replayIntake.caseId)
-    const expectedVersions = { [`Encounter/${replayIntake.encounterId}`]: replayPrereq.encounterVersion }
-    const draftRes = await replayRuntime.app.request(`/api/his/v1/encounters/${replayIntake.encounterId}/examination-request/draft`, {
-      method: 'PUT',
-      headers: mutationHeaders(replayDoctor),
-      body: JSON.stringify({
+      const issueIdempotencyKey = randomUUID()
+      const issueBody = JSON.stringify({
         expectedVersions,
-        input: {
-          expectedDraftVersion: 0,
-          indication: '幂等重放跳过外部门禁验证',
-          serviceId: 'examination-ecg-12-lead',
-        },
-      }),
-    })
-    expect(draftRes.status).toBe(200)
-    const draft = examinationRequestDraftResponseSchema.parse(await draftRes.json()).data
+        input: { expectedDraftVersion: draft.draftVersion },
+      })
+      const firstIssueRes = await replayRuntime.app.request(`/api/his/v1/encounters/${replayIntake.encounterId}/examination-request/actions/issue`, {
+        method: 'POST',
+        headers: mutationHeaders(replayDoctor, issueIdempotencyKey),
+        body: issueBody,
+      })
+      expect(firstIssueRes.status).toBe(200)
+      const firstIssuePayload = issueExaminationRequestResponseSchema.parse(await firstIssueRes.json())
+      expect(replayGateSpy).toHaveBeenCalledTimes(1)
 
-    const issueIdempotencyKey = randomUUID()
-    const issueBody = JSON.stringify({
-      expectedVersions,
-      input: { expectedDraftVersion: draft.draftVersion },
+      // 切换外部收费门禁为拦截，用相同幂等键重放 -> 跳过 evaluatePaymentGate（spy 计数仍为 1）且原样返回既有回执
+      gateShouldPass = false
+      const replayedIssueRes = await replayRuntime.app.request(`/api/his/v1/encounters/${replayIntake.encounterId}/examination-request/actions/issue`, {
+        method: 'POST',
+        headers: mutationHeaders(replayDoctor, issueIdempotencyKey),
+        body: issueBody,
+      })
+      expect(replayedIssueRes.status).toBe(200)
+      expect(await replayedIssueRes.json()).toEqual(firstIssuePayload)
+      expect(replayGateSpy).toHaveBeenCalledTimes(1)
     })
-    const firstIssueRes = await replayRuntime.app.request(`/api/his/v1/encounters/${replayIntake.encounterId}/examination-request/actions/issue`, {
-      method: 'POST',
-      headers: mutationHeaders(replayDoctor, issueIdempotencyKey),
-      body: issueBody,
-    })
-    expect(firstIssueRes.status).toBe(200)
-    const firstIssuePayload = issueExaminationRequestResponseSchema.parse(await firstIssueRes.json())
-    expect(replayGateSpy).toHaveBeenCalledTimes(1)
-
-    // 切换外部收费门禁为拦截，用相同幂等键重放 -> 跳过 evaluatePaymentGate（spy 计数仍为 1）且原样返回既有回执
-    gateShouldPass = false
-    const replayedIssueRes = await replayRuntime.app.request(`/api/his/v1/encounters/${replayIntake.encounterId}/examination-request/actions/issue`, {
-      method: 'POST',
-      headers: mutationHeaders(replayDoctor, issueIdempotencyKey),
-      body: issueBody,
-    })
-    expect(replayedIssueRes.status).toBe(200)
-    expect(await replayedIssueRes.json()).toEqual(firstIssuePayload)
-    expect(replayGateSpy).toHaveBeenCalledTimes(1)
   })
 })

@@ -381,6 +381,7 @@ export interface CreateClinMeshRuntimeOptions {
   voiceSttProvider?: SttProviderPort
   voiceTtsProvider?: TtsProviderPort
   webRoot?: string
+  patientRoot?: string
 }
 
 export interface CreateClinMeshSliceRuntimeOptions extends Omit<CreateClinMeshRuntimeOptions, 'enabledModules'> {
@@ -1811,6 +1812,7 @@ async function bootClinMeshRuntime(
       telemetry,
       voice: resolveVoice(),
       ...(options.webRoot === undefined ? {} : { webRoot: options.webRoot }),
+      ...(options.patientRoot === undefined ? {} : { patientRoot: options.patientRoot }),
     })
 
     agentActionProposals.attachRequestDispatcher(request => Promise.resolve(app.fetch(request)))

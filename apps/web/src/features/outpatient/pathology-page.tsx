@@ -718,7 +718,7 @@ export function PathologyPage({ actions, active = true, actionContext, caseId, e
       }}
       onDiscardAllAdopted={() => { void discardAllPathology() }}
       onDismissDraft={(draftId) => {
-        controller?.dismissMutation.mutate({ mode: 'entries', draftIds: [draftId] })
+        if (pathologyGroup) controller?.dismissDraft(pathologyGroup.groupId, draftId)
       }}
       onRemoveAdoptedRow={(rowId) => { void removePathologyRow(rowId) }}
       onUndoTurn={(turnId) => {
