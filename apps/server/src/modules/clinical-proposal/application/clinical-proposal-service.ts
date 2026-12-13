@@ -963,6 +963,13 @@ export class ClinicalProposalService implements ClinicalProposalPort {
           this.#accessJudgment.assertSubjectRead(context, { ...query, patientId: row.patient_id })
         }
         const changeset = row ? this.#loadChangesetViewOrThrow(context, query.subjectKind, query.subjectId) : null
+        if (changeset && !this.#canRestorePreview(context, {
+          subjectKind: query.subjectKind,
+          subjectId: query.subjectId,
+          patientId: changeset.patientId,
+        }, changeset)) {
+          changeset.lastPreview = null
+        }
         this.#commands.auditRead(context, 'clinical-changeset.read', query, 'success')
         return { ...query, changeset }
       }
@@ -2768,7 +2775,38 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     })
   }
 
-  #canRestorePreview(context: ActorContext, subject: ResolvedSubject, view: ClinicalChangesetView): boolean {
+  #canRestorePlanPreview(
+    context: ActorContext,
+    preview: NonNullable<ClinicalChangesetView['lastPreview']>,
+  ): boolean {
+    if (!this.planActions || (preview.subjectKind !== 'outpatient' && preview.subjectKind !== 'patient')) return false
+    try {
+      this.#plans(context).preview({
+        subjectKind: preview.subjectKind,
+        subjectId: preview.subjectId,
+        expectedRev: preview.rev,
+        selectedGroupIds: preview.selectedGroupIds,
+        expectedVersions: preview.expectedVersions,
+      }, false)
+      return true
+    } catch (error) {
+      if (
+        error instanceof ClinicalProposalError
+        || error instanceof ExpectedVersionConflictError
+        || (typeof error === 'object' && error !== null && 'status' in error
+          && typeof error.status === 'number' && error.status >= 400 && error.status < 500)
+      ) {
+        return false
+      }
+      throw error
+    }
+  }
+
+  #canRestorePreview(
+    context: ActorContext,
+    subject: { readonly subjectKind: ClinicalChangesetSubjectKind; readonly subjectId: string; readonly patientId: string },
+    view: ClinicalChangesetView,
+  ): boolean {
     const preview = view.lastPreview
     if (!preview || view.status === 'closed' || view.patientId !== subject.patientId
       || preview.subjectKind !== subject.subjectKind || preview.subjectId !== subject.subjectId
@@ -2784,9 +2822,17 @@ export class ClinicalProposalService implements ClinicalProposalPort {
         || group.investigationKind !== result.investigationKind
         || computeGroupPayloadSha256(group.payload) !== result.payloadSha256) return false
     }
+    if (preview.groups.some(group => group.groupKind === 'longitudinal-action')) {
+      return this.#canRestorePlanPreview(context, preview)
+    }
+    if (subject.subjectKind !== 'outpatient' && subject.subjectKind !== 'inpatient') return false
     if (computePreviewPayloadDigest(view.rev, preview.groups, preview) !== preview.payloadDigest) return false
     try {
-      this.#assertExpectedVersionsCurrent(context, subject, preview.expectedVersions)
+      this.#assertExpectedVersionsCurrent(context, {
+        subjectKind: subject.subjectKind,
+        subjectId: subject.subjectId,
+        patientId: subject.patientId,
+      }, preview.expectedVersions)
       return true
     } catch (error) {
       if (error instanceof ExpectedVersionConflictError) return false

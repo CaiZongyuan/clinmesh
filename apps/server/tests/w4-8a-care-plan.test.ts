@@ -108,12 +108,17 @@ it('P-03 无就诊患者由助手提议、医生编辑并指定另一名主诊�
     const preview = await doctor.post(`${endpoint}preview-sign`, { input: selection })
     expect(preview.status, await preview.clone().text()).toBe(200)
     const { payloadDigest, expectedVersions } = previewClinicalChangesetSignResponseSchema.parse(await preview.json())
+    const readPatientChangeset = async () => (await (await runtime.app.request(
+      `/api/his/v1/clinical-changesets?subjectKind=patient&subjectId=${patientId}`, { headers: doctor.headers },
+    )).json()) as { changeset: { lastPreview: { payloadDigest: string; degraded: boolean } | null } | null }
+    expect((await readPatientChangeset()).changeset?.lastPreview).toMatchObject({ payloadDigest, degraded: false })
     let elapsed = 0
     const timer = vi.spyOn(performance, 'now').mockImplementation(() => elapsed += 10000)
     const refreshed = await Promise.resolve(doctor.post(`${endpoint}preview-sign`, { input: selection })).finally(() => timer.mockRestore())
     const degraded = previewClinicalChangesetSignResponseSchema.parse(await refreshed.json())
     expect(degraded).toMatchObject({ degraded: true, requiresSummaryConfirmation: true, groups: [{ status: 'degraded' }] })
     expect(degraded.payloadDigest).not.toBe(payloadDigest)
+    expect((await readPatientChangeset()).changeset?.lastPreview).toMatchObject({ payloadDigest: degraded.payloadDigest, degraded: true })
     expect((await doctor.post(`${endpoint}sign`, { input: { ...selection, previewDigest: payloadDigest, expectedVersions } })).status).toBe(409)
     const input = { ...selection, previewDigest: degraded.payloadDigest, expectedVersions }
     expect((await delegated('sign', input)).status).toBe(403)
@@ -132,9 +137,11 @@ it('P-03 无就诊患者由助手提议、医生编辑并指定另一名主诊�
       ...source, patientId, organizationId: actor.organizationId!, practitionerRoleId: actor.practitionerRoleId!,
     }))
     const unavailable = vi.spyOn(runtime.resolvePort(DISEASE_PACK_DECLARATION_READ_PORT), 'getDeclaration').mockReturnValue(undefined)
+    expect((await readPatientChangeset()).changeset?.lastPreview).toBeNull()
     const missing = await doctor.post(`${endpoint}sign`, { input })
     expect(missing.status, await missing.clone().text()).toBe(404)
     unavailable.mockRestore()
+    expect((await readPatientChangeset()).changeset?.lastPreview).toMatchObject({ payloadDigest: degraded.payloadDigest, degraded: true })
     expect(db.prepare('SELECT plan_id FROM care_plan').all()).toEqual([])
     const signed = await doctor.post(`${endpoint}sign`, { input })
     expect(signed.status, await signed.clone().text()).toBe(200)

@@ -1060,6 +1060,9 @@ it('W4-8a 门诊双计划一次签批，原键恢复，退出旧指纹失效', a
   const preview = await command('preview-sign', selection)
   expect(preview.status, await preview.clone().text()).toBe(200)
   const { payloadDigest } = z.object({ canSign: z.literal(true), payloadDigest: z.string() }).parse(await preview.json())
+  const restoredPreview = await world.runtime.app.request(`/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=${caseId}`, { headers })
+  expect(restoredPreview.status, await restoredPreview.clone().text()).toBe(200)
+  expect(await restoredPreview.json()).toMatchObject({ changeset: { lastPreview: { canSign: true, payloadDigest } } })
   const sign = () => command('sign', { ...selection, previewDigest: payloadDigest }, 'plan-signature')
   const db = world.runtime.database.driver
   db.exec(`CREATE TEMP TRIGGER reject_second_plan BEFORE INSERT ON fhir_resource WHEN NEW.resource_type='CarePlan'
