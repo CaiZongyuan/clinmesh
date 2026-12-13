@@ -240,8 +240,9 @@ describe('W3-13 预设真实装配与临床签批冒烟', () => {
       WHERE closure_id=?`).run(resolution, contact, owner, closure.closureId)).toThrow(/CHECK/)
     const other = await runtime.app.request('/api/his/v1/longitudinal/closures?patientId=another', { headers: doctor.headers })
     expect(await other.json()).toEqual({ closures: [] })
+    const readClosure = () => runtime.app.request(`/api/his/v1/longitudinal/closures/${closure.closureId}`, { headers: doctor.headers })
     const detail = async () => {
-      const res = await runtime.app.request(`/api/his/v1/longitudinal/closures/${closure.closureId}`, { headers: doctor.headers })
+      const res = await readClosure()
       expect(res.status, await res.clone().text()).toBe(200)
       return closureReadResponseSchema.parse(await res.json()).closure
     }
@@ -285,25 +286,59 @@ describe('W3-13 预设真实装配与临床签批冒烟', () => {
     await verifyAccess(requestFocus, false)
     db.exec('ROLLBACK TO lose_access; RELEASE lose_access')
     const tx = new CommandTransaction(runtime.database, fhir, actor, () => new Date(), undefined, runtime.commands.inTransactionHooks)
-    db.exec('SAVEPOINT preliminary')
-    const preliminary = fhir.create(actor, { resourceType: 'DiagnosticReport', id: randomUUID(), status: 'preliminary', code: { text: '合成检查' },
-      subject: { reference: `Patient/${closure.patientId}` }, encounter: { reference: `Encounter/${encounterId}` },
-      basedOn: closure.pendingRequestIds.slice(0, 2).map(id => ({ reference: `ServiceRequest/${id}` })) })
+    const subject = { reference: `Patient/${closure.patientId}` }
+    const encounter = { reference: `Encounter/${encounterId}` }
+    const signedLab = (requests: string[]) => {
+      const basedOn = requests.map(id => ({ reference: `ServiceRequest/${id}` }))
+      const sample = fhir.create(actor, { resourceType: 'Specimen', id: randomUUID(), subject, request: basedOn })
+      const specimen = { reference: `Specimen/${sample.id}` }
+      const observation = fhir.create(actor, {
+        resourceType: 'Observation', id: randomUUID(), status: 'final', subject, encounter, basedOn, specimen,
+        code: { coding: [{ code: 'synthetic-screen', display: '合成筛查' }] }, valueString: '阴性',
+        interpretation: [{ coding: [{ code: 'N' }] }], referenceRange: [{ text: '阴性' }],
+      })
+      return {
+        status: 'final', subject, encounter, basedOn, code: { text: '合成检查' }, issued: new Date().toISOString(),
+        conclusion: '合成筛查阴性', specimen: [specimen], result: [{ reference: `Observation/${observation.id}` }],
+      }
+    }
+    // 合并报告以首项申请为医技主记录，闭环按 basedOn 跟踪全部申请。
+    const linkReport = (request: string, reportId: string) => {
+      const result = db.prepare(`UPDATE laboratory_request SET status='reported', version=version+1,
+        reported_at=?, diagnostic_report_id=? WHERE workspace_id=? AND epoch=? AND service_request_id=? AND request_kind='laboratory'`)
+        .run(new Date().toISOString(), reportId, actor.workspaceId, actor.epoch, request)
+      expect(result.changes).toBe(1)
+    }
+    db.exec('SAVEPOINT registration')
+    // 尚未签发时只登记申请，签发后才有可供本人复核的院内检验正文。
+    const grouped = closure.pendingRequestIds.slice(0, 2)
+    const registered = fhir.create(actor, { resourceType: 'DiagnosticReport', id: randomUUID(), status: 'registered',
+      code: { text: '合成检查' }, subject, encounter, basedOn: grouped.map(id => ({ reference: `ServiceRequest/${id}` })) })
     const publishVersion = (version: number) => tx.publishHook(DIAGNOSTICS_REPORT_PUBLISHED_HOOK, {
-      context: actor, caseId: draft.subjectId, kind: 'laboratory', reportReference: `DiagnosticReport/${preliminary.id}/_history/${version}`,
+      context: actor, caseId: draft.subjectId, kind: 'laboratory', reportReference: `DiagnosticReport/${registered.id}/_history/${version}`,
     })
     publishVersion(1)
+    db.exec('SAVEPOINT unsigned')
+    fhir.update(actor, { ...registered, status: 'preliminary' }, '1')
+    publishVersion(2)
+    const unsigned = await readClosure()
+    expect(unsigned.status).toBe(409)
+    expect(apiErrorSchema.parse(await unsigned.json()).error.code).toBe('WORKFLOW_CONFLICT')
+    db.exec('ROLLBACK TO unsigned; RELEASE unsigned')
     expect((await detail()).pendingRequestIds).toEqual(closure.pendingRequestIds)
-    db.exec('SAVEPOINT cancel_preliminary')
+    db.exec('SAVEPOINT cancel_registration')
     for (const serviceRequestId of closure.pendingRequestIds) tx.publishHook(DIAGNOSTICS_REQUEST_CANCELLED_HOOK, { context: actor, serviceRequestId })
     expect.soft((await detail()).status).toBe('cancelled')
     expect.soft(fhir.read(actor, 'Task', closure.taskId).status).toBe('cancelled')
     expect((await detail()).reports).toHaveLength(1)
-    db.exec('ROLLBACK TO cancel_preliminary; RELEASE cancel_preliminary')
-    fhir.update(actor, { ...preliminary, status: 'final' }, '1')
+    db.exec('ROLLBACK TO cancel_registration; RELEASE cancel_registration')
+    fhir.update(actor, { ...registered, ...signedLab(grouped) }, '1')
+    linkReport(grouped[0]!, registered.id)
     publishVersion(2)
     publishVersion(1)
     const finalized = await detail()
+    expect(finalized.reviewTasks).toMatchObject([{ reportId: registered.id, reportVersion: 2,
+      localReport: { diagnosticReportId: registered.id, diagnosticReportVersion: '2', results: [{ value: '阴性' }] } }])
     expect(finalized.pendingRequestIds).toEqual(closure.pendingRequestIds.slice(2))
     expect(finalized.reports.map(r => r.reportVersion)).toEqual([1, 2])
     tx.publishHook(DIAGNOSTICS_REQUEST_CANCELLED_HOOK, { context: actor, serviceRequestId: closure.pendingRequestIds[2]! })
@@ -312,9 +347,9 @@ describe('W3-13 预设真实装配与临床签批冒烟', () => {
     db.prepare(`INSERT INTO laboratory_report_acknowledgement(workspace_id,epoch,acknowledgement_id,request_id,
       diagnostic_report_id,diagnostic_report_version,acknowledged_by,acknowledged_by_practitioner_role_id,acknowledged_at,request_version)
       SELECT workspace_id,epoch,?,request_id,?,2,?,?,?,version FROM laboratory_request WHERE service_request_id=?`)
-      .run(randomUUID(), preliminary.id, actor.practitionerId, actor.practitionerRoleId, new Date().toISOString(), closure.pendingRequestIds[0])
+      .run(randomUUID(), registered.id, actor.practitionerId, actor.practitionerRoleId, new Date().toISOString(), closure.pendingRequestIds[0])
     expect((await detail()).reports.map(r => r.pendingReview)).toEqual([true, false])
-    db.exec('ROLLBACK TO preliminary; RELEASE preliminary')
+    db.exec('ROLLBACK TO registration; RELEASE registration')
     db.exec('SAVEPOINT cancel_all')
     for (const [i, serviceRequestId] of closure.pendingRequestIds.entries()) {
       tx.publishHook(DIAGNOSTICS_REQUEST_CANCELLED_HOOK, { context: actor, serviceRequestId })
@@ -323,8 +358,8 @@ describe('W3-13 预设真实装配与临床签批冒烟', () => {
     expect(fhir.read(actor, 'Task', closure.taskId).status).toBe('cancelled')
     db.exec('ROLLBACK TO cancel_all; RELEASE cancel_all')
     for (const [i, request] of closure.pendingRequestIds.entries()) {
-      const report = fhir.create(actor, { resourceType: 'DiagnosticReport', id: randomUUID(), status: 'final', code: { text: '合成检查' },
-        subject: { reference: `Patient/${closure.patientId}` }, encounter: { reference: `Encounter/${encounterId}` }, basedOn: [{ reference: `ServiceRequest/${request}` }] })
+      const report = fhir.create(actor, { resourceType: 'DiagnosticReport', id: randomUUID(), ...signedLab([request]) })
+      linkReport(request, report.id)
       const publish = db.transaction(() => tx.publishHook(DIAGNOSTICS_REPORT_PUBLISHED_HOOK, {
         context: actor, caseId: draft.subjectId, kind: 'laboratory', reportReference: `DiagnosticReport/${report.id}/_history/1`,
       }))
@@ -334,7 +369,14 @@ describe('W3-13 预设真实装配与临床签批冒烟', () => {
       expect(updated.status).toBe(i === 2 ? 'pending-review' : 'partial-reported')
       expect(updated.pendingRequestIds).toEqual(closure.pendingRequestIds.slice(i + 1))
       expect(updated.reports).toHaveLength(i + 1)
-      expect(updated.reports).toContainEqual({ reportId: report.id, reportVersion: 1, reportStatus: 'final', serviceRequestIds: [request], pendingReview: true })
+      expect(updated.reports).toContainEqual({
+        reportId: report.id, reportVersion: 1, reportStatus: 'final', serviceRequestIds: [request],
+        pendingReview: true, receiptId: null, superseded: false,
+      })
+      expect(updated.reviewTasks).toHaveLength(i + 1)
+      expect(updated.reviewTasks.find(task => task.reportId === report.id)).toMatchObject({
+        reportVersion: 1, localReport: { diagnosticReportId: report.id, diagnosticReportVersion: '1', results: [{ value: '阴性' }] },
+      })
       expect(updated.revision).toBe(i + 2)
       const search = await runtime.app.request(`/fhir/R5/Task?focus=DiagnosticReport/${report.id}`, { headers: doctor.headers })
       expect(search.status).toBe(200)

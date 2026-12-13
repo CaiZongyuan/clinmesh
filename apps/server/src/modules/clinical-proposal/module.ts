@@ -1,3 +1,4 @@
+import { CLOSURE_ITEMS_PORT } from '../longitudinal-care/ports.ts'
 import { z } from 'zod'
 import { externalClinicalWriteStatusEventPayloadSchema } from '@clinmesh/contracts/narrow-ports'
 import { HOSPITAL_CATALOG_PORT, HOSPITAL_CATALOG_REPOSITORY_PORT, REFERENCE_DATA_PORT } from '../hospital-catalog/index.ts'
@@ -124,6 +125,8 @@ export function createClinicalProposalModule(
 
       return {
         link(linkContext) {
+          const reviews = linkContext.ports.tryResolve(CLOSURE_ITEMS_PORT)
+          if (reviews) unregisterHooks.push(service.registerPersonalItemSource(reviews))
           const careTeam = linkContext.ports.tryResolve(CARE_TEAM_SERVICE_PORT)
           const cds = linkContext.ports.tryResolve(CDS_PORT)
           const outpatient = linkContext.ports.tryResolve(OUTPATIENT_PORT)

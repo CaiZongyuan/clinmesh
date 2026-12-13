@@ -1,3 +1,5 @@
+import { closureItemTargetSchema, type ClosureItemTarget } from '@clinmesh/contracts/longitudinal-care'
+import { ClosureReviewDialog } from './closure-review-dialog.tsx'
 import { personalItemsResponseSchema, type PersonalReturn } from '@clinmesh/contracts/clinical-proposal'
 import type { SessionContext } from '@clinmesh/contracts/his'
 import { Button } from '@clinmesh/ui/components/button'
@@ -22,8 +24,10 @@ export function PersonalItems({ session, locale, queueTab, selectedCaseId, onOpe
   const { workspaceId, epoch, actorId, practitionerRoleId, scenarioRunId } = session.actor
   const enabled = useModuleEnabled('clinical-proposal', session) && !!practitionerRoleId
   const options = { practitionerRoleId }
+  const queryKey = ['personal-items', workspaceId, epoch, actorId, practitionerRoleId, scenarioRunId, session.user.id]
+  const [review, setReview] = useState<ClosureItemTarget>()
   const query = useQuery({
-    queryKey: ['personal-items', workspaceId, epoch, actorId, practitionerRoleId, scenarioRunId, session.user.id],
+    queryKey,
     queryFn: ({ signal }) => apiGet(path, personalItemsResponseSchema, signal, options),
     enabled, retry: false, refetchInterval: 30000,
   })
@@ -31,11 +35,12 @@ export function PersonalItems({ session, locale, queueTab, selectedCaseId, onOpe
   const [pending, setPending] = useState(false)
   const request = useRef<AbortController | undefined>(undefined)
   useLayoutEffect(() => {
+    setReview(undefined)
     setPending(false)
     setOpen(false)
     return () => request.current?.abort()
-  }, [enabled, practitionerRoleId, scenarioRunId, session.user.id, queueTab, selectedCaseId])
-  const items = query.data?.items.filter(item => item.kind === 'downstream-return') ?? []
+  }, [enabled, actorId, workspaceId, epoch, practitionerRoleId, scenarioRunId, session.user.id, queueTab, selectedCaseId])
+  const items = query.data?.items.filter(item => item.kind === 'downstream-return' || item.kind === 'closure-review') ?? []
   if (!enabled || query.isError || !items.length) return null
   const zh = locale === 'zh-CN'
   const label = zh ? '本人事项' : 'My tasks'
@@ -49,6 +54,7 @@ export function PersonalItems({ session, locale, queueTab, selectedCaseId, onOpe
       if (controller.signal.aborted) return
       const item = result.items[0]
       if (item?.key === key && item.kind === 'downstream-return') onOpen(item.target)
+      else if (item?.key === key && item.kind === 'closure-review') setReview(closureItemTargetSchema.parse(item.target))
       else void query.refetch()
     } catch {
       if (!controller.signal.aborted) void query.refetch()
@@ -58,12 +64,18 @@ export function PersonalItems({ session, locale, queueTab, selectedCaseId, onOpe
   }
   const rows = items.map(item => <Button key={item.key} type="button" size="sm" variant="ghost" disabled={pending}
     className="h-auto w-full flex-wrap justify-start gap-y-0 whitespace-normal text-left" onClick={() => { void select(item.key) }}>
+    {item.kind === 'closure-review' ? <>
+      <span>{zh ? '报告复核' : 'Review report'} · v{item.target.revision}</span>
+      <span className="basis-full text-xs wrap-anywhere text-muted-foreground">{closureItemTargetSchema.safeParse(item.target).data?.reportId}</span>
+    </> : item.kind === 'downstream-return' && <>
     <span className="min-w-0 wrap-anywhere">{item.patientName}</span>
     <span className="text-warning-foreground">{item.target.section === 'prescription'
       ? (zh ? '处方退回' : 'Returned prescription') : (zh ? '检查退回' : 'Returned investigation')}</span>
     <span className="basis-full text-xs wrap-anywhere text-muted-foreground">{zh ? '组号：' : 'Group: '}{item.target.groupId}</span>
-  </Button>)
+  </>}</Button>)
   return <>
+    {review && practitionerRoleId && <ClosureReviewDialog key={JSON.stringify(review)} scope={queryKey} role={practitionerRoleId} target={review} zh={zh}
+      close={() => { setReview(undefined); void query.refetch() }} />}
     <WorkspaceHeaderActions>
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger render={<Button size="sm" variant="ghost" title={label} aria-label={`${label} ${items.length}`} />}>
