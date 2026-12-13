@@ -77,6 +77,15 @@ it('streams committed ticks, resumes only within the same staff session and clos
       } })
     }
     expect(await live.next()).toMatchObject({ event: { family: 'clock' } })
+    const assignment = z.object({ assignment_id: z.string() }).parse(runtime.database.driver.prepare(
+      'SELECT assignment_id FROM care_team_assignment WHERE subject_id = ? AND subject_kind = ?'
+    ).get(triaged.caseId, 'outpatient'))
+    runtime.commands.execute({ context: actor, operation: 'care-team.transfer', input: {}, expectedVersions: {},
+      dataSchema: z.object({}), idempotencyKey: 'assignment-change',
+    }, () => ({ data: {}, effects: [{ kind: 'updated', reference: `CareTeamAssignment/${assignment.assignment_id}`, versionId: '2' }] }))
+    tick()
+    expect(await live.next()).toMatchObject({ event: { family: 'outpatient', subjectId: triaged.caseId } })
+    expect(await live.next()).toMatchObject({ event: { family: 'clock' } })
     runtime.database.driver.prepare('DELETE FROM care_team_assignment WHERE subject_id = ?').run(triaged.caseId)
     expect(await slow.next()).toMatchObject({ event: { family: 'clock' } })
     await slow.reader.cancel()

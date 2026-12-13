@@ -6,6 +6,7 @@ import {
   previewClinicalChangesetSignRequestSchema,
   proposeClinicalChangesetRequestSchema,
   readClinicalChangesetQuerySchema,
+  personalItemsQuerySchema,
   recoverClinicalChangesetRequestSchema,
   signClinicalChangesetRequestSchema,
 } from '@clinmesh/contracts/clinical-proposal'
@@ -124,6 +125,17 @@ export function createClinicalProposalRouter(deps: ClinicalProposalRouterDeps): 
     context.req.raw.method,
     context.req.path,
   )
+
+  router.get('/api/his/v1/clinical-changesets/my-items', async (context) => {
+    context.header('Cache-Control', 'no-store')
+    try {
+      const current = await actor(context)
+      const query = personalItemsQuerySchema.parse(context.req.query())
+      return context.json(deps.clinicalProposal.personalItems(current, query.key))
+    } catch (error) {
+      return clinicalProposalErrorResponse(context, error, '本人事项查询参数无效')
+    }
+  })
 
   router.get('/api/his/v1/clinical-changesets', async (c) => {
     c.header('Cache-Control', 'no-store')

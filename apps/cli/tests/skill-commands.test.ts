@@ -2004,6 +2004,7 @@ it('documents sandbox evaluation-only Agent direct-write boundaries across all 8
     'inbound.dead-letters.list',
   ])
   const humanOnlyQueryIds = new Set([
+    'personal-item.list',
     'voice.ambient-scribe.read',
     'workspace.events',
     'admin.duty-roster.list',
@@ -3000,4 +3001,12 @@ it('documents Tier-2 agent-action.* and agent-write-approval.* operations and --
     operation: proposeOp,
     worldMode: 'sandbox',
   })).toThrow(CliProblem)
+})
+it('本人事项只允许职工按当前岗位查询，示例与受限参数同步', async () => {
+  const operation = getHisOperation('personal-item.list')
+  expect(operation).toMatchObject({ identities: ['human'], skill: 'clinmesh-doctor', cliPath: ['personal-item', 'list'], risk: 'read' })
+  expect(operation.input.safeParse({ patientId: 'foreign' }).success).toBe(false)
+  const skill = await readTextFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
+  expect(skill).toContain('clinmesh operations schema personal-item.list')
+  expect(skill).toContain('clinmesh personal-item list --key <item-key>')
 })

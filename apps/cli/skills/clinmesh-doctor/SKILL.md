@@ -68,6 +68,14 @@ clinmesh reference laboratory search --query 血红蛋白 --page 1 --page-size 2
 
 医生在原位选择“修改后重签”，将内容复制到新组并用原编辑器核对后签批；原组保持 `committed`，在替代组实际提交的同一事务内记录 `return_resolution=resubmitted` 与新组引用。冻结、排队、失败和结果不明均不解除原退回，恢复确认提交后再关联。医生仅在新组的 patch 中传入从读取结果取得的 `returnSource`（变更编号、原组编号与下游状态序号），后续编辑不重复传。类型、检查类别与医嘱动作须相同；位置和组编号不代表关联。来源失效或已有草稿冲突返回 409 `CHANGESET_GROUP_MISMATCH`，刷新后先处理现有草稿。失败组接手时复制 `returnSource`，最终承接组提交后原退回指向该承接组。签批生成新执行幂等键。
 
+`personal-item.list` 仅供职工使用。只查询当前执业岗位有权处理的本人事项，不接受患者或受理人参数。指定事项键会重新鉴权，已处理、已转交或被新序号替代时返回 404，应刷新列表。提醒不授权签批，也不授予患者访问权。
+
+```sh
+clinmesh operations schema personal-item.list
+clinmesh personal-item list
+clinmesh personal-item list --key <item-key>
+```
+
 `changeset-return-edit.json`（仅医生经 `clinical-changeset.edit` 创建重签草稿）：
 
 ```json

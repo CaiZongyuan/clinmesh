@@ -57,6 +57,9 @@ it.each([
   const client = new QueryClient()
   const detail = ['doctor-case', 'ws', 'epoch', 'doctor', 'role', 'case']
   const completion = ['encounter-completion', 'ws', 'epoch', 'doctor', 'role', 'encounter', '7']
+  const personal = ['personal-items', 'ws', 'epoch', 'doctor', 'role']
+  const otherRole = ['personal-items', 'ws', 'epoch', 'doctor', 'other']
+  for (const key of [personal, otherRole]) client.setQueryData(key, { items: [] })
   const foreign = ['encounter-completion', 'ws', 'epoch', 'doctor', 'other', 'encounter', '7']
   client.setQueryData(detail, { encounter: { id: 'encounter', versionId: '7' } })
   for (const key of [completion, foreign]) client.setQueryData(key, { eligible: true })
@@ -65,6 +68,8 @@ it.each([
   try {
     await vi.waitFor(() => expect(client.getQueryState(detail)?.isInvalidated).toBe(true))
     expect(client.getQueryState(completion)?.isInvalidated).toBe(true)
+    expect(client.getQueryState(personal)?.isInvalidated).toBe(true)
+    expect(client.getQueryState(otherRole)?.isInvalidated).toBe(false)
     expect(client.getQueryState(foreign)?.isInvalidated).toBe(false)
   } finally {
     stop()
