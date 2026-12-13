@@ -4,7 +4,7 @@ import {
 } from '../../kernel/index.ts'
 import { AGENT_RUNTIME_PORT, type AgentRuntimePort } from '../agent-runtime/ports.ts'
 import { DATA_GOVERNANCE_PORT, REMOTE_DISTRIBUTION_PORT } from '../data-governance/ports.ts'
-import { IDENTITY_PORT } from '../identity/ports.ts'
+import { ACCESS_JUDGMENT_PORT, IDENTITY_PORT, type AccessJudgmentPort } from '../identity/ports.ts'
 import { LakehouseService } from './application/lakehouse-service.ts'
 import { createLakehouseRouter } from './http/routes.ts'
 import { LAKEHOUSE_PORT, type LakehousePort } from './ports.ts'
@@ -38,6 +38,7 @@ export function createLakehouseModule(options: CreateLakehouseModuleOptions = {}
       const commands = context.commands ?? context.unitOfWork?.commands
       const fhir = context.fhir ?? context.unitOfWork?.fhir
       const businessClock = context.businessClock ?? context.unitOfWork?.businessClock
+      let accessJudgmentRef: AccessJudgmentPort | undefined = context.ports.tryResolve(ACCESS_JUDGMENT_PORT)
 
       const lakehouse = options.lakehouse ?? new LakehouseService({ dataGovernance })
 
@@ -49,6 +50,7 @@ export function createLakehouseModule(options: CreateLakehouseModuleOptions = {}
         ...(commands === undefined ? {} : { commands }),
         ...(fhir === undefined ? {} : { fhir }),
         ...(businessClock === undefined ? {} : { businessClock }),
+        getAccessJudgment: () => accessJudgmentRef,
       }))
       options.onAttach?.(lakehouse)
 
@@ -56,6 +58,7 @@ export function createLakehouseModule(options: CreateLakehouseModuleOptions = {}
 
       return {
         link(linkContext) {
+          accessJudgmentRef = linkContext.ports.tryResolve(ACCESS_JUDGMENT_PORT)
           if (lakehouse instanceof LakehouseService) {
             lakehouse.attachRemoteDistribution(linkContext.ports.tryResolve(REMOTE_DISTRIBUTION_PORT))
           }
@@ -80,6 +83,7 @@ export function createLakehouseModule(options: CreateLakehouseModuleOptions = {}
         },
         shutdown: () => {
           try {
+            accessJudgmentRef = undefined
             linkedAgentRuntime?.attachLakehouseBridge?.(undefined)
             linkedAgentRuntime = undefined
             lakehouse.close()

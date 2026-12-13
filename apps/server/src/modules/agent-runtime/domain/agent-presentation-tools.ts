@@ -36,6 +36,11 @@ export interface PresentationSessionContext {
   readonly roleCode: string
   readonly accessibleRoleCodes?: readonly string[] | undefined
   readonly actorId: string
+  readonly practitionerId?: string | undefined
+  readonly practitionerRoleId?: string | undefined
+  readonly organizationId?: string | undefined
+  readonly locationId?: string | undefined
+  readonly scenarioRunId?: string | undefined
   readonly encounterId: string | null
   readonly caseId: string | null
   readonly patientId: string | null
@@ -369,6 +374,11 @@ export function createPresentationToolsBundle(options: {
             epoch: ctx.epoch,
             roleCode: ctx.roleCode,
             actorId: ctx.actorId,
+            ...(ctx.practitionerId === undefined ? {} : { practitionerId: ctx.practitionerId }),
+            ...(ctx.practitionerRoleId === undefined ? {} : { practitionerRoleId: ctx.practitionerRoleId }),
+            ...(ctx.organizationId === undefined ? {} : { organizationId: ctx.organizationId }),
+            ...(ctx.locationId === undefined ? {} : { locationId: ctx.locationId }),
+            ...(ctx.scenarioRunId === undefined ? {} : { scenarioRunId: ctx.scenarioRunId }),
           },
           scope,
           originatingSessionId: ctx.sessionId,
@@ -438,6 +448,11 @@ export function createPresentationToolsBundle(options: {
           roleCode: ctx.roleCode,
           accessibleRoleCodes: ctx.accessibleRoleCodes,
           actorId: ctx.actorId,
+          ...(ctx.practitionerId === undefined ? {} : { practitionerId: ctx.practitionerId }),
+          ...(ctx.practitionerRoleId === undefined ? {} : { practitionerRoleId: ctx.practitionerRoleId }),
+          ...(ctx.organizationId === undefined ? {} : { organizationId: ctx.organizationId }),
+          ...(ctx.locationId === undefined ? {} : { locationId: ctx.locationId }),
+          ...(ctx.scenarioRunId === undefined ? {} : { scenarioRunId: ctx.scenarioRunId }),
         }
         const sessionScope: ArtifactSessionScope = {
           encounterId: ctx.encounterId,
@@ -530,6 +545,11 @@ export function createPresentationToolsBundle(options: {
             roleCode: ctx.roleCode,
             accessibleRoleCodes: ctx.accessibleRoleCodes,
             actorId: ctx.actorId,
+            ...(ctx.practitionerId === undefined ? {} : { practitionerId: ctx.practitionerId }),
+            ...(ctx.practitionerRoleId === undefined ? {} : { practitionerRoleId: ctx.practitionerRoleId }),
+            ...(ctx.organizationId === undefined ? {} : { organizationId: ctx.organizationId }),
+            ...(ctx.locationId === undefined ? {} : { locationId: ctx.locationId }),
+            ...(ctx.scenarioRunId === undefined ? {} : { scenarioRunId: ctx.scenarioRunId }),
           },
           sessionScope: {
             encounterId: ctx.encounterId,

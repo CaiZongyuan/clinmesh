@@ -11,10 +11,11 @@ import {
 } from '@clinmesh/contracts/agent-sessions'
 import {
   createPatientResponseSchema,
+  prescriptionDraftResponseSchema,
   retryConsultationReplyResponseSchema,
   sendConsultationMessageResponseSchema,
 } from '@clinmesh/contracts/his'
-import { inpatientCommandResponseSchema } from '@clinmesh/contracts/inpatient'
+import { inpatientCatalogSchema, inpatientCommandResponseSchema } from '@clinmesh/contracts/inpatient'
 import {
   modelUsageControlSchema,
   modelUsageListSchema,
@@ -40,6 +41,7 @@ import { ModelUsageService } from '../src/modules/agent-runtime/index.ts'
 import type { ModelUsageMeterPort } from '../src/modules/agent-runtime/ports.ts'
 import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import { persona, signIn, startConsultationCase, StubSyntheaProvider } from './fixtures/consultation.ts'
+import { satisfyOutpatientOrderPrerequisites } from './fixtures/outpatient-order-gate.ts'
 
 const origin = 'http://localhost'
 const demoPassword = 'Synthetic-Demo-Password-2026!'
@@ -803,6 +805,54 @@ describe('W2-9 (#743): dev-only tools isolation & unified ModelUsageService ledg
     )
     expect(startVisitRes.status).toBe(200)
 
+    // Issue an outpatient prescription so pharmacist has legitimate task-linked read access under AccessJudgmentPort
+    const orderPrereq = await satisfyOutpatientOrderPrerequisites(runtime, doctorCookie, outpatientCase.outpatientCaseId)
+    const rxDraftRes = await runtime.app.request(
+      `/api/his/v1/encounters/${outpatientCase.encounterId}/prescription/draft`,
+      {
+        method: 'PUT',
+        headers: {
+          cookie: doctorCookie,
+          origin,
+          'content-type': 'application/json',
+          'idempotency-key': randomUUID(),
+        },
+        body: JSON.stringify({
+          expectedVersions: { [`Encounter/${outpatientCase.encounterId}`]: orderPrereq.encounterVersion },
+          input: {
+            expectedDraftVersion: 0,
+            items: [{
+              catalogItemId: 'medication-oseltamivir',
+              courseDays: 5,
+              doseText: '75 mg',
+              frequencyCode: 'BID',
+              quantity: 10,
+              routeCode: 'PO',
+            }],
+          },
+        }),
+      },
+    )
+    expect(rxDraftRes.status, await rxDraftRes.clone().text()).toBe(200)
+    const rxDraft = prescriptionDraftResponseSchema.parse(await rxDraftRes.json()).data
+    const rxIssueRes = await runtime.app.request(
+      `/api/his/v1/encounters/${outpatientCase.encounterId}/prescription/actions/issue`,
+      {
+        method: 'POST',
+        headers: {
+          cookie: doctorCookie,
+          origin,
+          'content-type': 'application/json',
+          'idempotency-key': randomUUID(),
+        },
+        body: JSON.stringify({
+          expectedVersions: { [`Encounter/${outpatientCase.encounterId}`]: orderPrereq.encounterVersion },
+          input: { expectedDraftVersion: rxDraft.draftVersion },
+        }),
+      },
+    )
+    expect(rxIssueRes.status, await rxIssueRes.clone().text()).toBe(200)
+
     const doctorSession = agentSessionDetailSchema.parse(await (await runtime.app.request('/api/agents/sessions', {
       method: 'POST',
       headers: { cookie: doctorCookie, origin, 'content-type': 'application/json' },
@@ -895,6 +945,31 @@ describe('W2-9 (#743): dev-only tools isolation & unified ModelUsageService ledg
     })
     expect(registerAdmRes.status).toBe(200)
     const admission = inpatientCommandResponseSchema.parse(await registerAdmRes.json()).data.admission
+
+    // Ward nurse receives patient into a bed so status becomes 'admitted' and medical-records gains task-linked access
+    const catalogRes = await runtime.app.request('/api/his/v1/inpatient/catalog', {
+      headers: { cookie: wardNurseCookie },
+    })
+    expect(catalogRes.status).toBe(200)
+    const freeBed = inpatientCatalogSchema.parse(await catalogRes.json()).beds.find(
+      bed => bed.wardId === 'ward-general' && bed.admissionId === undefined,
+    )!
+    const receiveRes = await runtime.app.request(`/api/his/v1/inpatient/admissions/${admission.id}/receive`, {
+      method: 'POST',
+      headers: {
+        cookie: wardNurseCookie,
+        origin,
+        'content-type': 'application/json',
+        'idempotency-key': randomUUID(),
+      },
+      body: JSON.stringify({
+        input: {
+          bedId: freeBed.id,
+          encounterVersion: admission.versionId,
+        },
+      }),
+    })
+    expect(receiveRes.status, await receiveRes.clone().text()).toBe(200)
 
     for (const [cookie, question] of [
       [inpatientDoctorCookie, '住院医生查看住院方案'],
@@ -1224,8 +1299,8 @@ describe('W2-9 (#743): dev-only tools isolation & unified ModelUsageService ledg
         question: '伪造病例 ID 不应写入账本',
       }),
     })
-    expect(missingCaseRes.status).toBe(400)
-    expect(((await missingCaseRes.json()) as { error: { code: string } }).error.code).toBe('AGENT_SESSION_INVALID')
+    expect(missingCaseRes.status).toBe(403)
+    expect(((await missingCaseRes.json()) as { error: { code: string } }).error.code).toBe('ROLE_NOT_ALLOWED')
 
     const overlongCaseRes = await runtime.app.request('/api/agents/side-question', {
       method: 'POST',
@@ -1238,10 +1313,11 @@ describe('W2-9 (#743): dev-only tools isolation & unified ModelUsageService ledg
       body: JSON.stringify({
         caseId: 'c'.repeat(300),
         encounterId: 'e'.repeat(300),
-        question: '超长 ID 必须返回 400 而非 409',
+        question: '超长 ID 必须提前拦截而非返回 409',
       }),
     })
-    expect(overlongCaseRes.status).toBe(400)
+    expect(overlongCaseRes.status).toBe(403)
+    expect(((await overlongCaseRes.json()) as { error: { code: string } }).error.code).toBe('ROLE_NOT_ALLOWED')
 
     const list = modelUsageListSchema.parse(await (await runtime.app.request('/api/model-usage/requests?limit=10', {
       headers: { cookie: adminCookie },

@@ -14,6 +14,7 @@ import {
 } from '@clinmesh/contracts/scenario'
 import { z } from 'zod'
 import type { ActorContext, CommandExecutor } from '../../../kernel/index.ts'
+import type { AccessJudgmentPort } from '../../identity/ports.ts'
 import { canonicalJsonHash } from '../domain/canonical-json.ts'
 import {
   ScenarioGenerationProviderError,
@@ -86,8 +87,10 @@ export class ScenarioDataService {
   readonly #provider: ScenarioGenerationProvider | undefined
   readonly #resolveInstalledPack: InstalledCasePackResolver | undefined
   readonly #targets: ScenarioGenerationTargets | undefined
+  #accessJudgment: AccessJudgmentPort | undefined
 
   constructor(input: {
+    accessJudgment?: AccessJudgmentPort | undefined
     cases: SyntheticCaseRepository
     commands: CommandExecutor
     jobs: ScenarioGenerationJobRepository
@@ -102,6 +105,7 @@ export class ScenarioDataService {
     resolveInstalledPack?: InstalledCasePackResolver | undefined
     targets?: ScenarioGenerationTargets | undefined
   }) {
+    this.#accessJudgment = input.accessJudgment
     this.#cases = input.cases
     this.#commands = input.commands
     this.#jobs = input.jobs
@@ -110,6 +114,10 @@ export class ScenarioDataService {
     this.#provider = input.provider
     this.#resolveInstalledPack = input.resolveInstalledPack
     this.#targets = input.targets
+  }
+
+  attachAccessJudgment(accessJudgment: AccessJudgmentPort | undefined): void {
+    this.#accessJudgment = accessJudgment
   }
 
   preparePciCaseSource(...args: Parameters<PciCaseSource['prepare']>) {
@@ -475,11 +483,31 @@ export class ScenarioDataService {
 
   getSyntheticCase(context: ActorContext, caseId: string) {
     this.#assertCaseReader(context)
-    if (
-      context.roleCode !== 'administrator'
-      && !this.#cases.hasMaterialization(context.workspaceId, context.epoch, caseId)
-    ) {
-      throw new ScenarioDataError('CASE_NOT_FOUND', 'The Synthetic Case was not found')
+    if (context.roleCode !== 'administrator') {
+      const materialization = this.#cases.findMaterializationAccessTarget(
+        context.workspaceId,
+        context.epoch,
+        caseId,
+      )
+      if (materialization === undefined) {
+        throw new ScenarioDataError('CASE_NOT_FOUND', 'The Synthetic Case was not found')
+      }
+      if (this.#accessJudgment === undefined) {
+        throw new ScenarioDataError('ROLE_NOT_ALLOWED', 'Access judgment is unavailable for Synthetic Case history')
+      }
+      if (materialization.visitKind === 'outpatient' && materialization.outpatientCaseId !== null) {
+        this.#accessJudgment.assertSubjectRead(context, {
+          subjectKind: 'outpatient',
+          subjectId: materialization.outpatientCaseId,
+          patientId: materialization.patientId,
+        })
+      } else {
+        this.#accessJudgment.assertSubjectRead(context, {
+          subjectKind: 'inpatient',
+          subjectId: materialization.encounterId,
+          patientId: materialization.patientId,
+        })
+      }
     }
     const syntheticCase = this.#cases.get(context.workspaceId, caseId)
     if (syntheticCase === undefined) {
@@ -652,7 +680,7 @@ export class ScenarioDataService {
   }
 
   #assertCaseReader(context: ActorContext): void {
-    if (!['administrator', 'outpatient-doctor', 'registrar', 'triage-nurse'].includes(context.roleCode)) {
+    if (!['administrator', 'outpatient-doctor', 'triage-nurse'].includes(context.roleCode)) {
       throw new ScenarioDataError('ROLE_NOT_ALLOWED', 'This role cannot read Synthetic Case history')
     }
   }

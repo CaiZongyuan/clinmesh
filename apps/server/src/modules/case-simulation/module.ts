@@ -35,7 +35,7 @@ import {
   type LaboratoryServicePublisher,
   type ReferenceDataService,
 } from '../hospital-catalog/index.ts'
-import { IdentityError, IDENTITY_PORT } from '../identity/ports.ts'
+import { ACCESS_JUDGMENT_PORT, IdentityError, IDENTITY_PORT } from '../identity/ports.ts'
 import {
   INPATIENT_PORT,
   INPATIENT_SIMULATION_MATERIALIZATION_PORT,
@@ -520,6 +520,7 @@ export function createCaseSimulationModule(
       })
 
       const scenarioData = new ScenarioDataService({
+        accessJudgment: context.ports.tryResolve(ACCESS_JUDGMENT_PORT),
         personas: patientPersonas,
         cases: syntheticCases,
         commands,
@@ -753,6 +754,7 @@ export function createCaseSimulationModule(
           diagnosticsRef = linkContext.isModuleEnabled('diagnostics')
             ? linkContext.ports.tryResolve(DIAGNOSTICS_PORT)
             : undefined
+          scenarioData.attachAccessJudgment(linkContext.ports.tryResolve(ACCESS_JUDGMENT_PORT))
         },
         start(startContext) {
           if (startContext.worldMode !== 'sandbox') return
@@ -791,6 +793,7 @@ export function createCaseSimulationModule(
           attachableAi.detach()
           pharmacyRef = undefined
           diagnosticsRef = undefined
+          scenarioData.attachAccessJudgment(undefined)
         },
       }
     },
