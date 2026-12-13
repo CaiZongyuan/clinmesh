@@ -158,6 +158,7 @@ import {
   computePreviewPayloadDigest,
   extractLockedFieldPathsFromPayload,
   hasAdoptedGroupContent,
+  isEmptyDraftGroup,
   isFieldPathLocked,
   legacyClinicalDocumentToNotePayload,
   legacyDiagnosisToGroupPayload,
@@ -864,14 +865,23 @@ export class ClinicalProposalService implements ClinicalProposalPort {
 
             const updatedGroups = this.#repository.listGroupsByChangeset(scope, changeset.changeset_id)
             const nextAttentionReason = resolveChangesetAttentionReason(updatedGroups)
-            const transitioned = changeset.execution_run_id !== null
-              && this.#repository.completeExecutionRun(scope, {
-                changesetId: changeset.changeset_id,
-                runId: changeset.execution_run_id,
-                nextStatus: nextAttentionReason === null ? 'open' : 'attention-required',
-                attentionReason: nextAttentionReason,
-                updatedAt: recoveredAt,
-              })
+            const recoveredAnyGroup = localInternal + localExternal + revertedQueued > 0
+            const transitioned = changeset.status === 'executing' && changeset.execution_run_id !== null
+              ? this.#repository.completeExecutionRun(scope, {
+                  changesetId: changeset.changeset_id,
+                  runId: changeset.execution_run_id,
+                  nextStatus: nextAttentionReason === null ? 'open' : 'attention-required',
+                  attentionReason: nextAttentionReason,
+                  updatedAt: recoveredAt,
+                })
+              : recoveredAnyGroup && (changeset.status === 'open' || changeset.status === 'attention-required')
+                ? this.#repository.updateChangesetAttentionState(scope, {
+                    changesetId: changeset.changeset_id,
+                    nextStatus: nextAttentionReason === null ? 'open' : 'attention-required',
+                    attentionReason: nextAttentionReason,
+                    updatedAt: recoveredAt,
+                  })
+                : false
 
             return {
               localInternal,
@@ -1507,13 +1517,38 @@ export class ClinicalProposalService implements ClinicalProposalPort {
           if (editItem.action !== 'patch' || original.group_kind !== groupKind || original.investigation_kind !== investigationKind || original.order_action !== orderAction) {
             throw new ClinicalProposalError('CHANGESET_GROUP_MISMATCH', '重签稿必须与退回组的类型和动作一致', 409)
           }
-          const occupied = groupKind !== 'inpatient-order' && this.#repository.findOpenSlotGroup(input.context, changesetId, groupKind, investigationKind)
+          const occupied = groupKind !== 'inpatient-order'
+            ? this.#repository.findOpenSlotGroup(input.context, changesetId, groupKind, investigationKind)
+            : undefined
+          const occupiedIsEmptyDraft = occupied !== undefined
+            && occupied.status === 'draft'
+            && isEmptyDraftGroup(
+              occupied.group_kind,
+              parseGroupPayloadJson(occupied.payload_json),
+              parseAgentDraftsJson(occupied.agent_draft_json).length,
+            )
           const conflict = this.#repository.listGroupsByChangeset(input.context, changesetId).some(group =>
-            group.group_id === editItem.groupId || (group.return_source?.groupId === source.groupId
+            group.group_id === editItem.groupId || (
+              !(occupiedIsEmptyDraft && group.group_id === occupied.group_id)
+              && group.return_source?.groupId === source.groupId
               && group.return_source.downstreamStatusSeq === source.downstreamStatusSeq
-              && group.status !== 'discarded' && group.status !== 'skipped'))
-          if (occupied || conflict) {
+              && group.status !== 'discarded' && group.status !== 'skipped'
+            ))
+          if ((occupied !== undefined && !occupiedIsEmptyDraft) || conflict) {
             throw new ClinicalProposalError('CHANGESET_GROUP_MISMATCH', '已有草稿或重签记录，请先处理现有组', 409)
+          }
+          if (occupiedIsEmptyDraft) {
+            this.#repository.discardDraftGroup(input.context, {
+              changesetId,
+              groupId: occupied.group_id,
+              lockedFieldPathsJson: occupied.locked_field_paths_json,
+              updatedAt: now,
+            })
+            effects.push({
+              kind: 'updated',
+              reference: `ClinicalChangesetGroup/${occupied.group_id}`,
+              versionId: String(createdNew ? 1 : expectedRevForBump + 1),
+            })
           }
         }
 
@@ -2013,12 +2048,22 @@ export class ClinicalProposalService implements ClinicalProposalPort {
           }
         }
         if (removedInGroup) {
-          this.#repository.updateDraftGroupAgentDraftsOnly(input.context, {
-            changesetId: changeset.changeset_id,
-            groupId: group.group_id,
-            agentDraftJson: JSON.stringify(remaining),
-            updatedAt: now,
-          })
+          const groupPayload = parseGroupPayloadJson(group.payload_json)
+          if (isEmptyDraftGroup(group.group_kind, groupPayload, remaining.length)) {
+            this.#repository.discardDraftGroup(input.context, {
+              changesetId: changeset.changeset_id,
+              groupId: group.group_id,
+              lockedFieldPathsJson: group.locked_field_paths_json,
+              updatedAt: now,
+            })
+          } else {
+            this.#repository.updateDraftGroupAgentDraftsOnly(input.context, {
+              changesetId: changeset.changeset_id,
+              groupId: group.group_id,
+              agentDraftJson: JSON.stringify(remaining),
+              updatedAt: now,
+            })
+          }
           effects.push({
             kind: 'updated',
             reference: `ClinicalChangesetGroup/${group.group_id}`,
@@ -3628,10 +3673,54 @@ export class ClinicalProposalService implements ClinicalProposalPort {
       },
     )
 
-    const abortStuckSignRun = (): void => {
+    const abortStuckSignRun = (cause?: unknown): void => {
       try {
         this.#commands.runInTransaction(() => {
           const now = this.#currentTime(input.context)
+          const currentChangeset = this.#repository.findChangesetById(input.context, loaded.changeset.changeset_id)
+          if (
+            currentChangeset === undefined
+            || currentChangeset.status !== 'executing'
+            || currentChangeset.execution_run_id !== runId
+          ) {
+            return
+          }
+          const causeSummary = cause === undefined ? undefined : summarizeSignGroupError(cause)
+          const groupsBefore = this.#repository.listGroupsByChangeset(input.context, loaded.changeset.changeset_id)
+          for (const group of groupsBefore) {
+            if (group.status !== 'executing' || group.run_id !== runId) continue
+            if (group.execution_binding === 'external-write-port') {
+              this.#repository.markExecutingGroupInterruptedExternal(input.context, {
+                changesetId: loaded.changeset.changeset_id,
+                groupId: group.group_id,
+                runId,
+                errorJson: JSON.stringify({
+                  code: 'CHANGESET_PROCESS_INTERRUPTED',
+                  message: causeSummary?.message
+                    ? `外部写入执行期间发生非预期异常（${causeSummary.message}），写入结果不明，已进入对账冻结`
+                    : '外部写入执行期间发生非预期异常，写入结果不明，已进入对账冻结',
+                  reason: 'unexpected-sign-error',
+                  httpStatus: 409,
+                }),
+                updatedAt: now,
+              })
+            } else {
+              this.#repository.markExecutingGroupInterruptedInternal(input.context, {
+                changesetId: loaded.changeset.changeset_id,
+                groupId: group.group_id,
+                runId,
+                errorJson: JSON.stringify({
+                  code: causeSummary?.code ?? 'CHANGESET_PROCESS_INTERRUPTED',
+                  message: causeSummary?.message
+                    ? `签批执行期间发生非预期异常（${causeSummary.message}），本组已中止并转入待处理`
+                    : '签批执行期间发生非预期异常，本组已中止并转入待处理',
+                  reason: 'unexpected-sign-error',
+                  httpStatus: causeSummary?.httpStatus ?? 409,
+                }),
+                updatedAt: now,
+              })
+            }
+          }
           this.#repository.revertRunQueuedGroupsToDraft(input.context, {
             changesetId: loaded.changeset.changeset_id,
             runId,
@@ -4425,7 +4514,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
         }
       })
     } catch (error) {
-      abortStuckSignRun()
+      abortStuckSignRun(error)
       throw error
     }
   }

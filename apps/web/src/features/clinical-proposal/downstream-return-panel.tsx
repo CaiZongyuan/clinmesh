@@ -3,7 +3,7 @@ import { Badge } from '@clinmesh/ui/components/badge'
 import { Button } from '@clinmesh/ui/components/button'
 import { useState } from 'react'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
-import { formatChangesetGroupLabel } from './merge-layer.ts'
+import { formatChangesetGroupLabel, hasAdoptedGroupContent } from './merge-layer.ts'
 import type { ClinicalChangesetController } from './use-clinical-changeset.ts'
 
 const sourceLabels = {
@@ -76,6 +76,8 @@ export function DownstreamReturnPanel({ groups, changesetId, locale, readOnly = 
   const unresolved = returned.filter(group => !group.returnResolution)
   const history = returned.filter(group => group.returnResolution)
   const existingDraft = (group: ClinicalChangesetGroupView) => groups.find(draft => draft.status === 'draft' && (
+    hasAdoptedGroupContent(draft.groupKind, draft.payload) || draft.agentDrafts.length > 0
+  ) && (
     group.groupKind === 'inpatient-order'
       ? isLinkedDraft(draft, group)
       : changesetGroupSlotKey(draft.groupKind, draft.investigationKind) === changesetGroupSlotKey(group.groupKind, group.investigationKind)

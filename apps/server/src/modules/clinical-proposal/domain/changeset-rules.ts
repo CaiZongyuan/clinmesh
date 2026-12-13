@@ -763,6 +763,14 @@ export function hasAdoptedGroupContent(
   })
 }
 
+export function isEmptyDraftGroup(
+  groupKind: ClinicalChangesetGroupKind,
+  payload: Record<string, unknown>,
+  agentDraftCount: number,
+): boolean {
+  return agentDraftCount === 0 && !hasAdoptedGroupContent(groupKind, payload)
+}
+
 export function computeGroupPayloadSha256(payload: Record<string, unknown>): string {
   return createHash('sha256').update(canonicalJsonStringify(payload)).digest('hex')
 }

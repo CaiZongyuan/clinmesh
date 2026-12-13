@@ -126,3 +126,78 @@ it('已完成外部组收到取消更正直接展开且不提供按钮，早期�
   expect(screen.getByText('早期已处理退回理由').closest('details')?.open).toBe(false)
   expect(screen.queryByRole('button')).toBeNull()
 })
+
+it('忽略同槽空草稿组直接发起修改后重签，但保留对含未采纳建议或已采纳内容草稿的拦截', async () => {
+  const resubmit = vi.fn().mockResolvedValue(undefined)
+  const emptyDraft: ClinicalChangesetGroupView = {
+    ...returned,
+    groupId: 'empty-carried-draft',
+    createdSeq: 5,
+    status: 'draft',
+    executionBinding: null,
+    payload: {},
+    agentDrafts: [],
+    downstreamStatus: null,
+    downstreamStatusSeq: null,
+    downstreamSource: null,
+    downstreamReason: null,
+    returnResolution: null,
+  }
+  const { rerender } = render(
+    <DownstreamReturnPanel changesetId="cs" groups={[returned, emptyDraft]} locale="zh-CN" onResubmit={resubmit} />,
+  )
+  fireEvent.click(screen.getByRole('button', { name: '修改后重签' }))
+  await waitFor(() => expect(resubmit).toHaveBeenCalledWith(expect.objectContaining({
+    groupId: 'return-4',
+    groupKind: 'prescription-sheet',
+    returnSource: { changesetId: 'cs', groupId: returned.groupId, downstreamStatusSeq: 2 },
+  })))
+  expect(screen.queryByRole('alert')).toBeNull()
+
+  // 删空列表行后 payload={items:[]}、agentDrafts=[] 同样视为可忽略的空草稿
+  resubmit.mockClear()
+  rerender(
+    <DownstreamReturnPanel
+      changesetId="cs"
+      groups={[returned, { ...emptyDraft, groupId: 'empty-items-draft', payload: { items: [] } }]}
+      locale="zh-CN"
+      onResubmit={resubmit}
+    />,
+  )
+  fireEvent.click(screen.getByRole('button', { name: '修改后重签' }))
+  await waitFor(() => expect(resubmit).toHaveBeenCalledTimes(1))
+  expect(screen.queryByRole('alert')).toBeNull()
+
+  // 同槽仍有未采纳智能体建议时不得覆盖，必须显示提示并不触发重签
+  resubmit.mockClear()
+  rerender(
+    <DownstreamReturnPanel
+      changesetId="cs"
+      groups={[returned, {
+        ...emptyDraft,
+        groupId: 'unadopted-carried-draft',
+        agentDrafts: [{
+          draftId: 'draft-rx-2',
+          turnId: 'turn-1',
+          fieldPath: 'prescription.items',
+          rowId: 'rx-2',
+          kind: 'list-add',
+          value: { catalogItemId: 'medication-acetaminophen', doseText: '500 mg', frequencyCode: 'PRN', routeCode: 'PO', quantity: 6 },
+          proposedByActorId: 'actor-clinician-assistant',
+          proposedByPractitionerRoleId: null,
+          proposedAt: '2026-08-24T01:00:00.000Z',
+          sourceReferences: [],
+          stale: false,
+          staleReason: null,
+          staleDetectedAt: null,
+          precheck: { status: 'passed', cdsEvaluated: true, checkedAt: '2026-08-24T01:00:00.000Z', issues: [] },
+        }],
+      }]}
+      locale="zh-CN"
+      onResubmit={resubmit}
+    />,
+  )
+  fireEvent.click(screen.getByRole('button', { name: '修改后重签' }))
+  expect(screen.getByRole('alert').textContent).toContain('已有独立草稿')
+  expect(resubmit).not.toHaveBeenCalled()
+})
