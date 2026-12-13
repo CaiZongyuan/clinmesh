@@ -196,7 +196,7 @@ export function createIdentityModule(options: CreateIdentityModuleOptions): Modu
         context.ports.register(CARE_TEAM_SERVICE_PORT, careTeam, { providerModuleId: 'identity' })
       }
       const dutyRoster = registerDutyRoster(context)
-      const channel = context.unitOfWork && new PatientChannelService(context.unitOfWork)
+      const channel = context.unitOfWork && new PatientChannelService(context.unitOfWork, identity)
       if (channel) context.ports.register(PATIENT_CHANNEL_PORT, channel, { providerModuleId: 'identity' })
       context.mountRoutes('/', createIdentityRouter({
         ...(channel && { channel }),

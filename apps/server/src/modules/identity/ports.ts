@@ -1,4 +1,4 @@
-import type { PatientChannelScope } from '@clinmesh/contracts/patient-channel'
+import type { ChannelConsent, PatientChannelScope } from '@clinmesh/contracts/patient-channel'
 import type {
   DutyRosterCommandResponse, DutyRosterEntry, ListDutyRosterQuery, ListDutyRosterResponse,
   RevokeDutyRosterInput, SetDutyRosterInput,
@@ -43,6 +43,7 @@ import type { z } from 'zod'
 import {
   createPortToken,
   type ActorContext,
+  type SyncTransactionResult,
   type AutoProposalVerifierPort,
   type DelegatedSessionVerifierPort,
   type FhirAccessPredicatePort,
@@ -333,7 +334,17 @@ export type PatientChannelResolver = (target: PatientChannelTarget, issuer?: Act
 
 export type PatientChannelBinding = PatientChannelTarget & { patientId: string }
 export type PatientChannelSession = PatientChannelBinding & { sessionId: string; verified: boolean; expiresAt: string }
+export type ChannelPatient = Pick<PatientChannelBinding, 'workspaceId' | 'epoch' | 'patientId'>
+export type ChannelConsentChange = { expectedVersion: number } & (
+  | { status: 'consented'; basis: string }
+  | { status: 'pending' }
+)
 export interface PatientChannelPort {
+  withPrevisitIntake<T>(cookie: string, expected: PatientChannelSession, execute: (actor: ActorContext) => SyncTransactionResult<T>): T
+  consentState(patient: ChannelPatient): ChannelConsent & { version: number }
+  changeConsent(patient: ChannelPatient, change: ChannelConsentChange): void
+  closeForDeath(patient: ChannelPatient): void
+  assertAutomaticOutbound(patient: ChannelPatient): void
   authenticate(cookie: string, expected?: PatientChannelBinding, usage?: 'write' | 'upload'): PatientChannelSession
   revokePatient(target: Pick<PatientChannelBinding, 'workspaceId' | 'epoch' | 'patientId'>): void
 

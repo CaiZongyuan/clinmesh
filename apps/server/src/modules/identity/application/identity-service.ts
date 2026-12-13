@@ -84,7 +84,7 @@ import {
   parseBearerAgentToken,
   syntheticAccounts,
 } from '../domain/accounts.ts'
-import { assertSystemPrincipalOperationAllowed } from '../domain/system-principals.ts'
+import { assertChannelScope, assertSystemPrincipalOperationAllowed } from '../domain/system-principals.ts'
 import {
   extractRequestPractitionerRoleId,
   requiresPractitionerRoleHeader,
@@ -1086,6 +1086,7 @@ export class IdentityService implements IdentityPort {
       operation: input.operation,
       resource: input.resource,
     })
+    assertChannelScope(input, input.operation)
     const organizationId = this.#resolveSystemActorOrganizationId(
       { workspaceId: input.workspaceId, epoch: input.epoch },
       definition.organizationId,

@@ -281,6 +281,11 @@ export class OutpatientRegistrationService {
     idempotencyKey: string
     intake: DirectIntakeInput
   }) {
+    if (input.context.roleCode === 'previsit-intake-system'
+      && (input.context.systemScope?.patientId !== input.intake.patientId
+        || input.context.systemScope?.requestId !== input.idempotencyKey)) {
+      throw new WorkflowError('ROLE_NOT_ALLOWED', '诊前直入仅限当前会话及绑定患者')
+    }
     const intake = {
       ...input.intake,
       initialStatus: input.intake.initialStatus ?? 'awaiting-doctor' as const,
