@@ -1,3 +1,6 @@
+import { registerOrders, registerPatientFeed } from './inbound.ts'
+import { CLINICAL_EVIDENCE_PORT } from '../clinical-evidence/ports.ts'
+import { STAFF_IDENTITY_PORT } from '../../kernel/index.ts'
 import { randomUUID } from 'node:crypto'
 import { assertClosureResolution, ClosureResolutionError } from './domain/resolution.ts'
 import { CLOSURE_RESOLUTION_PORT, type ClosureQuery } from './ports.ts'
@@ -33,6 +36,24 @@ export const longitudinalCareModule: ModuleDefinition = {
     const tracking = reportTracking(database, fhir, team, context.unitOfWork.businessClock)
     const unsubscribe: Array<() => void> = []
 
+    function open(actor: ActorContext, patientId: string, encounterId: string | null, organizationId: string,
+      owner: string, completedAt: string, ids: string[]) {
+      const id = randomUUID()
+      store.open(actor, { id, patientId, encounterId, organizationId, owner, completedAt, ids })
+      team.recordLongitudinalAttending(actor, {
+        subjectKind: 'diagnostic-closure', subjectId: id, patientId, organizationId,
+        practitionerRoleId: owner, sourceKind: 'diagnostic-closure-open', sourceReference: encounterId ? `Encounter/${encounterId}` : `ServiceRequest/${ids[0]}`,
+      })
+      const task = fhir.create(actor, {
+        resourceType: 'Task', id, status: 'in-progress', intent: 'order', authoredOn: completedAt,
+        code: { coding: [{ code: 'diagnostic-closure' }] }, businessStatus: { text: 'awaiting-report' },
+        for: { reference: `Patient/${patientId}` }, owner: { reference: `PractitionerRole/${owner}` },
+        focus: { reference: `ServiceRequest/${ids[0]}` },
+        basedOn: ids.map(key => ({ reference: `ServiceRequest/${key}` })),
+      })
+      return [{ kind: 'created' as const, reference: `Task/${id}`, versionId: task.meta!.versionId! }]
+    }
+
     context.ports.register(OUTPATIENT_REPORT_CLOSURE_EXTENSION_PORT, {
       evaluate(actor, caseId) {
         const ids = diagnostics?.pendingServiceRequestIds(actor, caseId) ?? []
@@ -44,36 +65,31 @@ export const longitudinalCareModule: ModuleDefinition = {
         const ids = diagnostics?.pendingServiceRequestIds(actor, caseId) ?? []
         if (!ids.length) return []
         const owner = z.string().min(1).parse(actor.practitionerRoleId)
-        const id = randomUUID()
-        store.open(actor, { id, patientId, encounterId, organizationId, owner, completedAt, ids })
-        team.recordLongitudinalAttending(actor, {
-          subjectKind: 'diagnostic-closure', subjectId: id, patientId, organizationId,
-          practitionerRoleId: owner, sourceKind: 'diagnostic-closure-open', sourceReference: `Encounter/${encounterId}`,
-        })
-        const task = fhir.create(actor, {
-          resourceType: 'Task', id, status: 'in-progress', intent: 'order', authoredOn: completedAt,
-          code: { coding: [{ code: 'diagnostic-closure' }] }, businessStatus: { text: 'awaiting-report' },
-          for: { reference: `Patient/${patientId}` }, owner: { reference: `PractitionerRole/${owner}` },
-          focus: { reference: `ServiceRequest/${ids[0]}` },
-          basedOn: ids.map(key => ({ reference: `ServiceRequest/${key}` })),
-        })
-        return [{ kind: 'created', reference: `Task/${id}`, versionId: task.meta!.versionId! }]
+        return open(actor, patientId, encounterId, organizationId, owner, completedAt, ids)
       },
     }, { providerModuleId: 'longitudinal-care' })
 
     function reviewState(actor: ActorContext, closureId: string) {
       const links = tracking.links(actor, closureId)
       const superseded = new Set<string>()
+      const latestExternal = new Map<string, number>()
       for (const report of links.reports) {
+        if (report.external) {
+          latestExternal.set(report.reportId, Math.max(latestExternal.get(report.reportId) ?? 0, report.reportVersion))
+          continue
+        }
         if (report.reportStatus !== 'corrected') continue
         const previous = diagnostics?.supersededReportId(actor, report.reportId)
         if (previous) superseded.add(previous)
       }
-      const reports = links.reports.map(report => ({
-        ...report,
-        superseded: superseded.has(report.reportId),
-        pendingReview: !superseded.has(report.reportId) && !diagnostics?.isReportAcknowledged(actor, report.reportId, report.reportVersion),
-      }))
+      const reports = links.reports.map(({ external, ...report }) => {
+        const { reportId, reportVersion } = report
+        const isOld = external ? latestExternal.get(reportId) !== reportVersion : superseded.has(reportId)
+        return {
+          ...report, superseded: isOld,
+          pendingReview: !isOld && (external || !diagnostics?.isReportAcknowledged(actor, reportId, reportVersion)),
+        }
+      })
       return { ...links, reports }
     }
 
@@ -116,6 +132,14 @@ export const longitudinalCareModule: ModuleDefinition = {
     return {
       link(link) {
         diagnostics = link.ports.tryResolve(DIAGNOSTICS_PORT)
+        const evidence = link.ports.tryResolve(CLINICAL_EVIDENCE_PORT)
+        const inbound = link.kernel.inboundReliability
+        if (!diagnostics && evidence && inbound) {
+          if (!link.ports.tryResolve(OUTPATIENT_SCOPE_LOOKUP_PORT)) unsubscribe.push(registerPatientFeed(inbound, evidence))
+          unsubscribe.push(evidence.registerOrderTracking(tracking.external))
+          unsubscribe.push(registerOrders(inbound, evidence, identity, link.ports.resolve(STAFF_IDENTITY_PORT), fhir, open,
+            (actor, serviceRequestId) => tracking.cancel({ context: actor, serviceRequestId }, 'external-order-tracking')))
+        }
         const outpatient = link.ports.tryResolve(OUTPATIENT_SCOPE_LOOKUP_PORT)
         const unregister = diagnostics?.registerReportReviewAuthorizer?.(({ context: actor, serviceRequestId, diagnosticReportId, caseId }) => {
           if (actor.roleCode !== 'outpatient-doctor' || !outpatient) return false
@@ -139,7 +163,7 @@ export const longitudinalCareModule: ModuleDefinition = {
               if (scope && store.wasHandedOff(payload.context, scope.encounterId)) tracking.publish(payload, scope.encounterId)
             },
           }))
-          unsubscribe.push(hooks.register(DIAGNOSTICS_REQUEST_CANCELLED_HOOK, { subscriberModuleId: 'longitudinal-care', handler: tracking.cancel }))
+          unsubscribe.push(hooks.register(DIAGNOSTICS_REQUEST_CANCELLED_HOOK, { subscriberModuleId: 'longitudinal-care', handler: payload => tracking.cancel(payload) }))
         }
       },
       shutdown() { for (const remove of unsubscribe) remove() },

@@ -14,6 +14,7 @@ import type {
   IngestExternalReportResponse,
   ListClinicalFindingLinksQuery,
   ListClinicalFindingLinksResponse,
+  ExternalReportReceipt,
   ListExternalReportReceiptsQuery,
   ListExternalReportReceiptsResponse,
   RecordClinicalFindingLinkBody,
@@ -846,7 +847,15 @@ export const DISEASE_PACK_DECLARATION_READ_PORT = createPortToken<DiseasePackDec
   },
 )
 
+export interface ExternalOrderTracking {
+  resolve(actor: ActorContext, patient: string, no: string): string | undefined
+  publish(actor: ActorContext, receipt: ExternalReportReceipt): void
+}
+
 export interface ClinicalEvidencePort extends ClinicalEvidenceRouterPort {
+  reconcileOrder(actor: ActorContext, patient: string, no: string): void
+  registerOrderTracking(tracking: ExternalOrderTracking): () => void
+  matchFeedPatient(context: RepositoryContext, sourceSystem: string, externalId: string): string | undefined
   readonly factLedger: ClinicalEvidenceFactLedgerPort
   readonly diseasePacks: ClinicalEvidenceDiseasePackRuntimePort
   readonly packDeclarations: DiseasePackDeclarationReadPort

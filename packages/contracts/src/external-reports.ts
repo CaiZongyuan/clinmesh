@@ -143,6 +143,7 @@ export const externalReportReceiptSchema = z.object({
   reportStatus: externalReportReceiptStatusSchema,
   diagnosticReportId: boundedId,
   diagnosticReportVersion: z.number().int().positive(),
+  placerOrderNo: boundedId.nullable().optional(),
   serviceRequestId: boundedId.nullable(),
   supersedesReceiptId: boundedId.nullable(),
   contentSha256: sha256HexSchema,

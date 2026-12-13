@@ -276,6 +276,9 @@ export interface IdentityPort {
     readonly workspaceId: string
   }): boolean
   setBootedModules?(modules: readonly ContractModuleId[]): void
+  activeStaffRoles(workspaceId: string, actorId: string): readonly {
+    practitionerId: string; practitionerRoleId: string; roleCode: string; organizationId: string
+  }[]
   listStaffAccounts(headers: Headers): Promise<StaffAccountListResponse>
   createStaffAccount(
     headers: Headers,
