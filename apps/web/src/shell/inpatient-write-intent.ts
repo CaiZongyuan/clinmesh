@@ -172,6 +172,18 @@ export function useInpatientReceiptRecoveryPending(session?: SessionContext): bo
   return useSyncExternalStore(subscribeReceiptRecoveries, () => scope !== undefined && [...receiptRecoveries.values()].includes(scope), () => false)
 }
 
+export function beginInpatientReceiptRecovery(scope: string) {
+  const recovery = Symbol()
+  receiptRecoveries.set(recovery, scope)
+  publishReceiptRecoveries()
+  return () => { receiptRecoveries.delete(recovery); publishReceiptRecoveries() }
+}
+
+export function isInpatientCommandRejection(error: unknown): error is ApiClientError {
+  return error instanceof ApiClientError && [400, 403, 404, 409, 422].includes(error.status)
+    && !['UNEXPECTED_RESPONSE', 'IDEMPOTENCY_KEY_REUSED', 'INPATIENT_INTENT_PENDING', 'INPATIENT_INTENT_CONTEXT_CHANGED'].includes(error.code)
+}
+
 /** 只表示实际 Command 请求的确定拒绝；回执读取失败仍须恢复原尝试。 */
 export class InpatientCommandRejection extends ApiClientError {
   readonly commandRejected = true
@@ -232,9 +244,8 @@ export function useInpatientWriteIntent(session: SessionContext, onSuccess: (com
   const mutation = useMutation({ mutationFn: async (raw?: InpatientWriteAttempt) => {
     if (inFlight.current) throw new ApiClientError(409, 'INPATIENT_INTENT_PENDING', 'The original command is pending')
     inFlight.current = true
-    const recovery = raw === undefined || raw.recoverOriginal ? Symbol() : undefined
+    const finishRecovery = raw === undefined || raw.recoverOriginal ? beginInpatientReceiptRecovery(scope) : undefined
     try {
-      if (recovery !== undefined) { receiptRecoveries.set(recovery, scope); publishReceiptRecoveries() }
       const logoutRevision = inpatientLogoutRevision()
       const current = load(key, expectedBinding)
       if (current.error !== null) throw current.error
@@ -399,8 +410,7 @@ export function useInpatientWriteIntent(session: SessionContext, onSuccess: (com
         }
         return complete(response)
       } catch (error) {
-        if (sent && error instanceof ApiClientError && [400, 403, 404, 409, 422].includes(error.status)
-          && !['UNEXPECTED_RESPONSE', 'IDEMPOTENCY_KEY_REUSED', 'INPATIENT_INTENT_PENDING', 'INPATIENT_INTENT_CONTEXT_CHANGED'].includes(error.code)) {
+        if (sent && isInpatientCommandRejection(error)) {
           if (!sameLogin() && !stillOwnsIntent()) throw new InpatientCommandRejection(error)
           runWriteIntentRejectSettlers({
             command: intent.command,
@@ -428,7 +438,7 @@ export function useInpatientWriteIntent(session: SessionContext, onSuccess: (com
       }
     } finally {
       inFlight.current = false
-      if (recovery !== undefined) { receiptRecoveries.delete(recovery); publishReceiptRecoveries() }
+      finishRecovery?.()
     }
   }, onMutate: raw => raw ?? load(key, expectedBinding).intent?.command,
   onSuccess: result => { if (mounted.current && result.scope === currentScope.current && result.logoutRevision === inpatientLogoutRevision()) return onSuccess(result.command, result.response) } })
