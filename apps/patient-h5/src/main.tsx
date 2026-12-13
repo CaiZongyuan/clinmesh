@@ -1,3 +1,4 @@
+import { startRoleplay } from './roleplay.tsx'
 import { render } from 'preact'
 import { signal } from '@preact/signals'
 import * as z from 'zod/mini'
@@ -363,6 +364,9 @@ function navigate() {
   restore()
 }
 
+if (location.pathname === '/p/roleplay') {
+  startRoleplay(main)
+} else {
 window.addEventListener('popstate', navigate)
 // A fragment navigation may have already been consumed by popstate.
 window.addEventListener('hashchange', () => { if (location.hash) navigate() })
@@ -370,3 +374,4 @@ window.addEventListener('pagehide', clear)
 window.addEventListener('pageshow', event => { if (event.persisted) restore() })
 document.addEventListener('visibilitychange', restore)
 navigate()
+}

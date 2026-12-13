@@ -1509,6 +1509,20 @@ export class IdentityService implements IdentityPort {
     return this.#repository.hasActiveAdministrator(workspaceId)
   }
 
+  responsibleDoctor(scope: Pick<ActorContext, 'workspaceId' | 'epoch' | 'scenarioRunId'>, roleId: string, previousActor: string | null) {
+    const prior = previousActor ? this.#repository.listActiveMembershipRolesForActor(scope.workspaceId, previousActor)
+      .find(row => row.practitioner_role_id === roleId && row.role_code === 'outpatient-doctor') : undefined
+    const row = prior ?? this.#repository.activeDoctorForRole(scope.workspaceId, roleId)
+    if (!row) return
+    const actor: ActorContext = {
+      workspaceId: scope.workspaceId, epoch: scope.epoch, scenarioRunId: scope.scenarioRunId,
+      actorId: row.actor_id, actorKind: 'human', roleCode: row.role_code,
+      practitionerId: row.practitioner_id, practitionerRoleId: roleId,
+      organizationId: row.organization_id, locationId: row.location_id,
+    }
+    return this.doctorTaskContextStatus(actor) === 'active' ? actor : undefined
+  }
+
   activeStaffRoles(workspaceId: string, actorId: string) {
     return this.#repository.listActiveMembershipRolesForActor(workspaceId, actorId).map(row => ({
       practitionerId: row.practitioner_id, practitionerRoleId: row.practitioner_role_id,

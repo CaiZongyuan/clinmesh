@@ -83,6 +83,7 @@ const EXPECTED_CDS_PROMPT_OPERATIONS = [
 const EXPECTED_SANDBOX_ONLY_OPERATIONS = [
   'admin.authored-case-pack.prepare',
   'admin.authored-case-pack.read',
+  'admin.consultation-mode.set',
   'admin.disease-packs.dev-reload',
   'admin.pci-case.prepare',
   'encounter.consultation.ask',
@@ -146,10 +147,11 @@ describe('HIS operation route coverage', () => {
     ))
     const excludedRoutes = excludedHisRoutes.map(route => routeKey(route.method, route.path))
 
-    expect(operations).toHaveLength(342)
+    expect(operations).toHaveLength(343)
     expect(canonicalRoutes).toEqual(expect.arrayContaining([
       'GET /api/his/v1/doctor/cases/:caseId/external-documents',
       'POST /api/his/v1/doctor/cases/:caseId/external-documents/archive',
+      'POST /api/his/v1/admin/consultation-mode',
       'GET /api/his/v1/doctor/cases/:caseId/previsit',
       'GET /api/his/v1/workspace/events',
       'POST /api/his/v1/longitudinal/closures/:closureId/actions/review',

@@ -906,7 +906,7 @@ describe('HIS operation catalog', () => {
       })
     }
     expect(counts).toEqual({
-      'clinmesh-administrator': 43,
+      'clinmesh-administrator': 44,
       'clinmesh-billing': 18,
       'clinmesh-doctor': 130,
       'clinmesh-fhir': 5,
@@ -1045,6 +1045,7 @@ describe('HIS operation catalog', () => {
     const expectedSandboxOnlyIds = [
       'admin.authored-case-pack.prepare',
       'admin.authored-case-pack.read',
+      'admin.consultation-mode.set',
       'admin.disease-packs.dev-reload',
       'admin.pci-case.prepare',
       'encounter.consultation.ask',

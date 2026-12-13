@@ -51,6 +51,18 @@ export const patientDocumentsSchema = z.strictObject({
 })
 export type PatientDocuments = z.infer<typeof patientDocumentsSchema>
 
+export const roleplaySnapshotSchema = z.strictObject({
+  version: z.int().check(z.positive()),
+  question: z.nullable(z.strictObject({ id: label, message: label })),
+})
+export const roleplayAnswerSchema = z.strictObject({
+  doctorTurnId: label,
+  expectedConsultationVersion: z.int().check(z.positive()),
+  message: z.string().check(z.trim(), z.minLength(1), z.maxLength(2000)),
+})
+export const roleplayReceiptSchema = z.strictObject({ version: z.int().check(z.positive()) })
+export type RoleplayAnswer = z.infer<typeof roleplayAnswerSchema>
+
 const key = z.string().check(z.regex(/^[a-z][a-z0-9-]{0,63}$/))
 const hasControlCharacter = (value: string) => {
   for (let index = 0; index < value.length; index += 1) {

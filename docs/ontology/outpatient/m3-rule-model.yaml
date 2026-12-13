@@ -295,7 +295,7 @@ rules:
     ruleType: RISK_CONTROL
     scope: CROSS_OBJECT
     version: "1.0"
-    description: 患者回答模型输入严格隔离仿真私有真值，仅消费固定档案与可见病史；出口检查拦截尚未获知的隐藏诊断术语并重试或降级为安全患者应答；同一时刻仅允许一条待答医生轮次。
+    description: 患者回答模型输入严格隔离仿真私有真值，仅消费固定档案与可见病史；出口检查拦截尚未获知的隐藏诊断术语并重试或降级为安全患者应答；同一时刻仅允许一条待答医生轮次。沙盘真人对讲期间仅绑定本问诊的患者通道可按当前版本和待答轮次回复，切换时撤销旧入口并排除迟到应答。
     referencedObjects:
       - AGG-CONSULTATION
       - AGG-ENCOUNTER

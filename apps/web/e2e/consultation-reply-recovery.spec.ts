@@ -1,3 +1,6 @@
+import { fileURLToPath } from 'node:url'
+import { build } from 'vite'
+import { issueEntryResponseSchema } from '@clinmesh/contracts/patient-channel-issue'
 import { openFloatingConsultation } from './workspace-tabs.fixture.ts'
 import { doctorCaseDetailSchema, sendConsultationMessageResponseSchema } from '@clinmesh/contracts/his'
 import type { Page } from '@playwright/test'
@@ -185,4 +188,49 @@ test('shows failed and unknown replies after reload and sends a new retry only o
     expect(retryKeys).toHaveLength(2)
     expect(new Set(retryKeys).size).toBe(2)
   } finally { await server.close() }
+})
+
+test('沙盘真人对讲在移动端恢复提问并回显至责任医生', async ({ page, webRoot, browser }, testInfo) => {
+  const patientRoot = testInfo.outputPath('patient')
+  await build({ root: fileURLToPath(new URL('../../patient-h5/', import.meta.url)), envDir: false, logLevel: 'silent',
+    build: { outDir: patientRoot, emptyOutDir: true } })
+  const server = await startBrowserServer(webRoot, { patientRoot, extraEnabledModules: ['clinical-proposal'],
+    syntheaProvider: new StubSyntheaProvider(),
+    chatCompletionsProvider: new OpenAIChatCompletionsClient({ apiKey: 'synthetic-only', baseUrl: 'https://synthetic.invalid',
+      fetch: async () => Response.json({ choices: [{ message: { content: JSON.stringify(persona) } }] }),
+    }),
+  })
+  const mobile = await browser.newPage({ viewport: { width: 360, height: 740 } })
+  try {
+    const { outpatientCaseId: caseId } = await startConsultationCase(server.runtime, server.password, server.origin)
+    const cookie = await signIn(server.runtime, 'admin@demo.clinmesh.local', server.password, server.origin)
+    const post = (path: string, input: unknown) => server.runtime.app.request('/api/his/v1/' + path,
+      { method: 'POST', headers: { cookie, origin: server.origin, 'idempotency-key': randomUUID(), 'content-type': 'application/json' },
+        body: JSON.stringify({ input }) })
+    const panel = await openConsultation(page, server)
+    const refreshed = page.waitForResponse(response => response.url().endsWith('/doctor/cases/' + caseId)
+      && response.request().method() === 'GET' && response.status() === 200)
+    expect((await post('admin/consultation-mode', { caseId, mode: 'human-roleplay', expectedConsultationVersion: 2 })).status).toBe(200)
+    await expect.poll(async () => doctorCaseDetailSchema.parse(await (await refreshed).json()).consultation?.awaitingHuman).toBe(true)
+    const { entryPath } = issueEntryResponseSchema.parse(await (await post('identity/patient-channel/entries',
+      { scopeKind: 'roleplay', scopeId: caseId })).json())
+    if (!entryPath) throw new Error('缺少对讲链接')
+    await mobile.goto(server.origin + entryPath)
+    await expect(mobile.getByText('正在等待医生提问')).toBeVisible()
+    await panel.getByRole('textbox', { name: '向患者提问', exact: true }).fill('头晕多久了？')
+    await panel.getByRole('button', { name: '向患者提问', exact: true }).click()
+    await expect(mobile.getByText('头晕多久了？')).toBeVisible()
+    await mobile.reload()
+    await mobile.getByLabel('您的回答').fill('差不多有三天了。')
+    await mobile.context().setOffline(true)
+    await mobile.getByRole('button', { name: '发送回答' }).click()
+    await expect(mobile.getByRole('status')).toContainText('网络')
+    await mobile.context().setOffline(false)
+    await mobile.getByRole('button', { name: '发送回答' }).click()
+    await expect(panel.getByText('差不多有三天了。')).toBeVisible()
+    await expect(mobile.getByText('正在等待医生提问')).toBeVisible()
+  } finally {
+    await mobile.close()
+    await server.close()
+  }
 })

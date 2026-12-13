@@ -132,6 +132,7 @@ export const WORKSPACE_SYSTEM_PRINCIPALS = [
       'outpatient.previsit.answer': ['previsit-intake'],
       'identity.patient-channel.opt-out': ['patient-channel-consent'],
       'longitudinal.result.confirm': ['diagnostic-closure'],
+      'consultation.roleplay.answer': ['consultation'],
       'longitudinal.result.read': ['diagnostic-closure'],
       'clinical.document.upload': ['external-document'],
       'identity.patient-channel.change-consent': ['patient-channel-consent'],

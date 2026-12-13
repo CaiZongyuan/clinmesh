@@ -364,3 +364,13 @@ clinmesh command receipt get --operation-id agent-write-approval.update --idempo
   }
 }
 ```
+
+## 沙盘问诊对讲
+
+仅管理员本人可在 sandbox 切换。将当前门诊个案 ID、模式和问诊版本写入 mode.json，例如 `{"caseId":"case-1","mode":"human-roleplay","expectedConsultationVersion":2}`。版本冲突时先重读当前问诊。切回 `simulated-agent` 会撤销该问诊的对讲入口，末条提问未答时触发补答。
+
+```bash
+clinmesh admin consultation-mode set --input @mode.json --idempotency-key <key> --yes
+```
+
+真人模式切换成功后，按 [一次性患者入口](../clinmesh-registration/SKILL.md) 签发。禁止将对讲授权委派给智能体。
