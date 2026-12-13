@@ -12,6 +12,7 @@ import type { PharmacyScopeLookupPort } from '../../pharmacy/ports.ts'
 import type {
   AgentScopeResolverPort,
   AssistantSessionScope,
+  ResolvedClinicalSubject,
   ResolvedPatientScope,
 } from '../ports.ts'
 
@@ -1085,9 +1086,60 @@ function assertScopeWithPorts(
   }
 }
 
+function resolveClinicalSubjectWithPorts(
+  ports: AgentScopeLookupPorts,
+  input: {
+    workspaceId: string
+    epoch: string
+    patientId: string | null
+    encounterId: string | null
+    caseId: string | null
+  },
+): ResolvedClinicalSubject | null {
+  const ws: WorkspaceScope = { workspaceId: input.workspaceId, epoch: input.epoch }
+  const reqPatientId = trimOrNull(input.patientId)
+  const reqEncounterId = trimOrNull(input.encounterId)
+  const reqCaseId = trimOrNull(input.caseId)
+
+  if (reqCaseId !== null) {
+    const outCase = lookupOutpatientCaseByCaseId(ports, ws, reqCaseId)
+    if (outCase !== null) {
+      return { subjectKind: 'outpatient', subjectId: outCase.caseId, patientId: outCase.patientId }
+    }
+    const admission = lookupInpatientAdmission(ports, ws, reqCaseId)
+    if (admission !== null) {
+      return { subjectKind: 'inpatient', subjectId: admission.caseId, patientId: admission.patientId }
+    }
+    return null
+  }
+
+  if (reqEncounterId !== null) {
+    const outCase = lookupOutpatientCaseByEncounterId(ports, ws, reqEncounterId)
+    if (outCase !== null) {
+      return { subjectKind: 'outpatient', subjectId: outCase.caseId, patientId: outCase.patientId }
+    }
+    const admission = lookupInpatientAdmission(ports, ws, reqEncounterId)
+    if (admission !== null) {
+      return { subjectKind: 'inpatient', subjectId: admission.caseId, patientId: admission.patientId }
+    }
+    const fhirEnc = lookupFhirResourceOwnership(ports, ws, 'Encounter', reqEncounterId)
+    if (fhirEnc !== null && fhirEnc.patientId !== null) {
+      return { subjectKind: 'patient', subjectId: fhirEnc.patientId, patientId: fhirEnc.patientId }
+    }
+    return null
+  }
+
+  if (reqPatientId !== null && patientExists(ports, ws, reqPatientId)) {
+    return { subjectKind: 'patient', subjectId: reqPatientId, patientId: reqPatientId }
+  }
+
+  return null
+}
+
 export function createAgentScopeResolverFromPorts(ports: AgentScopeLookupPorts): AgentScopeResolverPort {
   return {
     resolveAuthoritativeSessionScope: input => resolveScopeWithPorts(ports, input),
+    resolveClinicalSubject: input => resolveClinicalSubjectWithPorts(ports, input),
     assertBoundPatientScopeForOperation: (auth, operationId, rawArgs) => (
       assertScopeWithPorts(ports, auth, operationId, rawArgs)
     ),

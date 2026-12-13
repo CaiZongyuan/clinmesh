@@ -13,7 +13,7 @@ import {
   type DeploymentPolicyGuard,
   type FhirRepository,
 } from '../../../kernel/index.ts'
-import { IdentityError, type IdentityPort } from '../../identity/ports.ts'
+import { IdentityError, type AccessJudgmentPort, type IdentityPort } from '../../identity/ports.ts'
 import {
   LakehouseModuleError,
   formatResearchCohortCsv,
@@ -122,11 +122,12 @@ export interface LakehouseRouterDeps {
   readonly commands?: CommandExecutor | undefined
   readonly fhir?: FhirRepository | undefined
   readonly businessClock?: BusinessClock | undefined
+  readonly getAccessJudgment?: (() => AccessJudgmentPort | undefined) | undefined
 }
 
 export function createLakehouseRouter(deps: LakehouseRouterDeps): Hono {
   const router = new Hono()
-  const { identity, lakehouse, deploymentPolicy, commands, fhir, businessClock } = deps
+  const { identity, lakehouse, deploymentPolicy, commands, fhir, businessClock, getAccessJudgment } = deps
 
   router.get('/api/data/v1/lakehouse/status', async (context) => {
     try {
@@ -260,11 +261,17 @@ export function createLakehouseRouter(deps: LakehouseRouterDeps): Hono {
       if (body.rows !== undefined) {
         exportRows = [...body.rows]
       } else if (fhir !== undefined) {
+        const accessJudgment = getAccessJudgment?.()
+        if (accessJudgment === undefined) {
+          throw new IdentityError('ROLE_NOT_ALLOWED', '访问裁决未就绪，拒绝导出患者科研队列')
+        }
         const scope = { workspaceId: actor.workspaceId, epoch: actor.epoch }
         const referenceNowIso = businessClock?.now(scope) ?? new Date().toISOString()
         const selectedIdSet = body.selectedIds === undefined ? undefined : new Set(body.selectedIds)
         const normalizedQuery = body.query?.trim().toLowerCase()
-        const patients = fhir.searchAll(scope, 'Patient', new URLSearchParams())
+        const patients = fhir
+          .searchAll(scope, 'Patient', new URLSearchParams())
+          .filter(patient => accessJudgment.evaluatePatientAccess(actor, patient.id).canRead)
         exportRows = patients
           .map((patient): LakehouseResearchCohortRow => {
             const raw = patient as Record<string, unknown>

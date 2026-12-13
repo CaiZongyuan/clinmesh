@@ -1226,13 +1226,19 @@ describe('Synthetic Case generation HTTP contract', () => {
       encounter_id: startedCommand.data.encounterId,
       patient_id: startedCommand.data.patientId,
     })
-    const materializedHistory = await runtime.app.request(
+    // Registrar cannot read synthetic clinical history even after materialization (W3-29 / #999)
+    const registrarMaterializedHistory = await runtime.app.request(
       `/api/sim/v1/synthetic-cases/${encodeURIComponent(caseId)}/history?page=1&pageSize=20`,
       { headers: { cookie: registrarCookie } },
     )
-    expect(materializedHistory.status).toBe(200)
+    expect(registrarMaterializedHistory.status).toBe(403)
 
     const triageCookie = await signIn(runtime, 'triage@demo.clinmesh.local')
+    const triageMaterializedHistory = await runtime.app.request(
+      `/api/sim/v1/synthetic-cases/${encodeURIComponent(caseId)}/history?page=1&pageSize=20`,
+      { headers: { cookie: triageCookie } },
+    )
+    expect(triageMaterializedHistory.status).toBe(200)
     const triageResponse = await runtime.app.request(
       `/api/his/v1/encounters/${startedCommand.data.encounterId}/actions/record-triage`,
       {

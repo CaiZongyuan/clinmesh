@@ -451,7 +451,7 @@ clinmesh command receipt get --operation-id encounter.risk-assessment.record --i
 
 ## 患者级临床事实总账与跨期病灶定锚
 
-临床事实总账支持五类主体（`outpatient`、`inpatient`、`patient`、`care-plan`、`diagnostic-closure`）；跨就诊或无单次就诊上下文时可通过 `evidence.patient.clinical-fact-ledger.read`（`GET /api/his/v1/patients/:patientId/clinical-fact-ledger`）按患者读取含 `DiagnosticReport` 修订覆盖链与 `entered-in-error` 立即撤销语义的事实总账（支持 `--subject-kind patient|care-plan|diagnostic-closure` 与 `--as-of`）。
+临床事实总账支持五类主体（`outpatient`、`inpatient`、`patient`、`care-plan`、`diagnostic-closure`）；跨就诊或无单次就诊上下文时可通过 `evidence.patient.clinical-fact-ledger.read`（`GET /api/his/v1/patients/:patientId/clinical-fact-ledger`）按患者读取含 `DiagnosticReport` 修订覆盖链与 `entered-in-error` 立即撤销语义的事实总账（支持 `--subject-kind patient|care-plan|diagnostic-closure` 与 `--as-of`；传入非患者主体或非本人 `subjectId` 时服务端强制校验主体归属与照护团队读权限，不匹配返 `422 CLINICAL_FACT_SUBJECT_MISMATCH`，无权返 `403 ROLE_NOT_ALLOWED`）。
 
 无当前就诊时，`evidence.patient.clinical-fact-verification.record` 供医生本人单独采信未引用事实，属于 `command · high-risk-write`，仅 `human`、`outpatient-doctor` / `inpatient-doctor`，要求请求级岗位、主体写权与 `expectedSourceVersion`。`patient` 主体编号等于患者编号；`care-plan` / `diagnostic-closure` 由 owning 模块解析归属，无法解析返回 `422 CLINICAL_FACT_SUBJECT_MISMATCH`，版本变化返回 `409 CLINICAL_FACT_VERSION_CONFLICT`。患者可读不代表主体可写。患者级、门诊与住院三个事实采信操作均列入 `HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS`，由医生本人执行；内置助手及全部外部 Agent Grant（包括 `sandbox` `evaluation`）均禁止调用，不能通过审批卡片代为采信。四类自报来源保持真实本院／外院标签，均待采信；未知、未问、无效单位与被取代版本采信后仍不能计算。
 

@@ -1293,6 +1293,28 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
     expect(kT1[0]!.institutionScope).toBe('external')
     expect(kT1[0]!.provenance.sourceSystemId).toBe('outside-hospital-b')
 
+    // Bind longitudinal subjects cp-001 & dc-001 to patientId and grant doctor care-team access (W3-29 / #999)
+    runtime.clinicalEvidence.factLedger.attachLongitudinalSubjectResolver?.({
+      resolveSubject: (_scope, kind, id) => (
+        (kind === 'care-plan' && id === 'cp-001') || (kind === 'diagnostic-closure' && id === 'dc-001')
+          ? { patientId }
+          : undefined
+      ),
+    })
+    const ledgerActorRow = runtime.database.driver.prepare(`
+      SELECT actor_id FROM workspace_actor WHERE workspace_id = 'workspace-demo' LIMIT 1
+    `).get() as { actor_id: string }
+    runtime.database.driver.prepare(`
+      INSERT INTO care_team_assignment (
+        workspace_id, epoch, assignment_id, patient_id, subject_kind, subject_id,
+        team_role, organization_id, location_id, practitioner_role_id, status,
+        readonly_until, source_kind, source_reference, transferred_from_practitioner_role_id,
+        assigned_by_actor_id, assigned_at, ended_at
+      ) VALUES
+        ('workspace-demo', 'epoch-1', 'cta-w2-12-cp-001', ?, 'care-plan', 'cp-001', 'outpatient-attending', 'organization-clinmesh', NULL, 'practitioner-role-outpatient-doctor', 'active', NULL, 'care-plan-activation', 'CarePlan/cp-001', NULL, ?, '2026-08-24T02:00:00.000Z', NULL),
+        ('workspace-demo', 'epoch-1', 'cta-w2-12-dc-001', ?, 'diagnostic-closure', 'dc-001', 'outpatient-attending', 'organization-clinmesh', NULL, 'practitioner-role-outpatient-doctor', 'active', NULL, 'diagnostic-closure-open', 'Task/dc-001', NULL, ?, '2026-08-24T02:00:00.000Z', NULL)
+    `).run(patientId, ledgerActorRow.actor_id, patientId, ledgerActorRow.actor_id)
+
     // Check asOf = 10:45 with subjectKind = care-plan & subjectId = cp-001 -> v2 active (5.3 mmol/L)
     const ledgerT2Res = await runtime.app.request(
       `/api/his/v1/patients/${patientId}/clinical-fact-ledger?subjectKind=care-plan&subjectId=cp-001&asOf=${encodeURIComponent('2026-08-24T10:45:00+08:00')}`,

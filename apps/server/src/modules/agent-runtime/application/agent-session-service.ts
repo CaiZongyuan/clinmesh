@@ -171,7 +171,12 @@ import {
   type ContextItemInput,
   type StoredContextSnapshotsDoc,
 } from '../domain/agent-context-snapshots.ts'
-import { BUILTIN_CLINICIAN_ASSISTANT_ACTOR_ID, type StoredAssistantIdentityBinding } from '../../identity/ports.ts'
+import {
+  BUILTIN_CLINICIAN_ASSISTANT_ACTOR_ID,
+  IdentityError,
+  type AccessJudgmentPort,
+  type StoredAssistantIdentityBinding,
+} from '../../identity/ports.ts'
 import {
   AgentSessionError,
   ArtifactServiceError,
@@ -1127,6 +1132,7 @@ export interface AgentSessionServiceOptions {
     readonly practitionerRoleId: string
     readonly workspaceId: string
   }) => boolean
+  accessJudgment?: AccessJudgmentPort | undefined
   telemetry?: ClinMeshTelemetry
   onReport?: (message: string, error: unknown) => void
 }
@@ -1182,6 +1188,7 @@ function toNonSecretTurnMetadata(
 
 export class AgentSessionService {
   readonly #scopeResolver: AgentScopeResolverPort | undefined
+  #accessJudgment: AccessJudgmentPort | undefined
   readonly #registry: ReturnType<typeof createRegistry>
   #harness: Harness
   readonly #adapter: BetterSqliteAdapter
@@ -1385,7 +1392,13 @@ export class AgentSessionService {
           if (meta === undefined || meta.deleted) return undefined
           const actingActorId = activeActorByConversation.get(conversationId) ?? meta.actorId
           if (!actingActorId) return undefined
+          const activeActor = activeActorContextByConversation.get(conversationId)
           const accessibleRoleCodes = activeActorRolesByConversation.get(conversationId)
+          const practitionerId = meta.practitionerId ?? activeActor?.practitionerId ?? undefined
+          const practitionerRoleId = meta.practitionerRoleId ?? activeActor?.practitionerRoleId ?? undefined
+          const organizationId = meta.organizationId ?? activeActor?.organizationId ?? undefined
+          const locationId = meta.locationId ?? activeActor?.locationId ?? undefined
+          const scenarioRunId = meta.scenarioRunId ?? activeActor?.scenarioRunId ?? undefined
           return {
             sessionId: meta.sessionId,
             kind: meta.kind,
@@ -1395,6 +1408,11 @@ export class AgentSessionService {
             roleCode: meta.roleCode,
             ...(accessibleRoleCodes === undefined ? {} : { accessibleRoleCodes }),
             actorId: actingActorId,
+            ...(practitionerId === undefined ? {} : { practitionerId }),
+            ...(practitionerRoleId === undefined ? {} : { practitionerRoleId }),
+            ...(organizationId === undefined ? {} : { organizationId }),
+            ...(locationId === undefined ? {} : { locationId }),
+            ...(scenarioRunId === undefined ? {} : { scenarioRunId }),
             encounterId: meta.encounterId,
             caseId: meta.caseId,
             patientId: meta.patientId,
@@ -1550,6 +1568,21 @@ export class AgentSessionService {
         const delegatedSessionId = meta.delegatedSessionId?.trim() || null
         const delegatingActorId = meta.actorId?.trim() || activeActor?.actorId || null
         const lockedPractitionerRoleId = meta.practitionerRoleId ?? activeActor?.practitionerRoleId ?? null
+        if (options.verifyDelegatedSession !== undefined && delegatedSessionId === null) {
+          return {
+            isError: true,
+            output: [{
+              type: 'text',
+              text: JSON.stringify({
+                status: 401,
+                error: {
+                  code: 'AGENT_AUTH_CONTEXT_EXPIRED',
+                  message: '当前临床助手会话缺少有效的委托会话标识，已拒绝本次临床读取；请重新登录后新建对话。',
+                },
+              }),
+            }],
+          }
+        }
         if (delegatedSessionId !== null) {
           const delegatedInvalid = delegatingActorId === null
             || lockedPractitionerRoleId === null
@@ -2093,6 +2126,7 @@ export class AgentSessionService {
         options.telemetry,
       )
       serviceRef = service
+      service.attachAccessJudgment(options.accessJudgment)
       service.#recoveryPending = recoveryGuard?.pending ?? new Set()
       if (recoveryGuard !== undefined) {
         service.#finishStartupRecovery = async () => {
@@ -2731,6 +2765,41 @@ export class AgentSessionService {
     return summaries.toSorted((left, right) => right.updatedAt.localeCompare(left.updatedAt))
   }
 
+  attachAccessJudgment(accessJudgment: AccessJudgmentPort | undefined): void {
+    this.#accessJudgment = accessJudgment
+  }
+
+  #assertCanReadBoundClinicalScope(
+    actor: ActorContext,
+    scope: { readonly patientId: string | null; readonly encounterId: string | null; readonly caseId: string | null },
+  ): void {
+    if (scope.patientId === null && scope.encounterId === null && scope.caseId === null) {
+      return
+    }
+    if (this.#accessJudgment === undefined) {
+      throw new IdentityError('ROLE_NOT_ALLOWED', '访问裁决未就绪，无法校验绑定临床主体的访问权限。')
+    }
+    const resolved = this.#scopeResolver?.resolveClinicalSubject?.({
+      workspaceId: actor.workspaceId,
+      epoch: actor.epoch,
+      patientId: scope.patientId,
+      encounterId: scope.encounterId,
+      caseId: scope.caseId,
+    }) ?? (
+      scope.caseId === null && scope.encounterId === null && scope.patientId !== null
+        ? { subjectKind: 'patient' as const, subjectId: scope.patientId, patientId: scope.patientId }
+        : null
+    )
+    if (resolved === null) {
+      throw new IdentityError('ROLE_NOT_ALLOWED', '无法确认当前执业岗位对所绑定临床主体的访问权限。')
+    }
+    if (resolved.subjectKind === 'patient') {
+      this.#accessJudgment.assertPatientRead(actor, resolved.patientId)
+      return
+    }
+    this.#accessJudgment.assertSubjectRead(actor, resolved)
+  }
+
   async createClinicianSession(
     actor: AgentSessionActor,
     input: CreateAgentSessionRequest,
@@ -2772,6 +2841,7 @@ export class AgentSessionService {
         400,
       )
     }
+    this.#assertCanReadBoundClinicalScope(actor, resolvedIds)
     const scope: AgentSessionScope = {
       workspaceId: actor.workspaceId,
       epoch: actor.epoch,
@@ -3527,24 +3597,26 @@ export class AgentSessionService {
     }
     if (requestedEncounterId !== null || requestedCaseId !== null) {
       if (this.#scopeResolver !== undefined) {
+        let verified: { patientId: string | null; encounterId: string | null; caseId: string | null }
         try {
-          const verified = this.#scopeResolver.resolveAuthoritativeSessionScope({
+          verified = this.#scopeResolver.resolveAuthoritativeSessionScope({
             workspaceId: actor.workspaceId,
             epoch: actor.epoch,
             patientId: null,
             encounterId: requestedEncounterId,
             caseId: requestedCaseId,
           })
-          resolvedScope = {
-            encounterId: verified.encounterId,
-            caseId: verified.caseId,
-          }
         } catch (error) {
           throw new AgentSessionError(
             'AGENT_SESSION_INVALID',
             error instanceof Error ? error.message : '侧边追问绑定的患者或就诊作用域无效。',
             400,
           )
+        }
+        this.#assertCanReadBoundClinicalScope(actor, verified)
+        resolvedScope = {
+          encounterId: verified.encounterId,
+          caseId: verified.caseId,
         }
       }
       // Without an authoritative scope resolver, never copy unverified client IDs into ModelUsageContext.

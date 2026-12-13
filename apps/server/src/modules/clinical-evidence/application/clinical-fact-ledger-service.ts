@@ -610,6 +610,10 @@ export class ClinicalFactLedgerService {
       if (!this.#fhir.exists(context, 'Patient', patientId)) {
         throw new ClinicalFactLedgerError('PATIENT_NOT_FOUND', `Patient/${patientId} was not found`, 404)
       }
+      if (subjectKind !== 'patient' || subjectId !== patientId) {
+        this.#assertSubjectBinding(context, subjectKind, subjectId, patientId)
+        this.#accessJudgment.assertSubjectRead(context, { subjectKind, subjectId, patientId })
+      }
       const asOf = options?.asOf ?? this.#outpatient.virtualTime(context)
       const ledger = this.buildInternalLedger(
         context,
