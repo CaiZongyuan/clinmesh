@@ -6814,7 +6814,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
       if (
         subject.subjectKind === 'outpatient'
         && plan.groupKind === 'investigation-batch'
-        && plan.group.investigation_kind !== null
+        && (plan.group.investigation_kind === 'imaging' || plan.group.investigation_kind === 'pathology')
       ) {
         const ctx = await diagnosticsExecutor.prepareOutpatientInvestigationBatch(context, {
           caseId: subject.subjectId,
@@ -6827,15 +6827,13 @@ export class ClinicalProposalService implements ClinicalProposalPort {
         && plan.group.order_action === 'investigation-issue'
       ) {
         const rawPayload = parseGroupPayloadJson(plan.group.payload_json)
-        const rawInvKind = rawPayload.investigationKind
-        const investigationKind = rawInvKind === 'laboratory' || rawInvKind === 'examination' || rawInvKind === 'imaging'
-          ? rawInvKind
-          : null
-        const ctx = await diagnosticsExecutor.prepareInpatientInvestigation(context, {
-          admissionId: subject.subjectId,
-          investigationKind,
-        })
-        prepared.set(plan.group.group_id, ctx)
+        if (rawPayload.investigationKind === 'imaging') {
+          const ctx = await diagnosticsExecutor.prepareInpatientInvestigation(context, {
+            admissionId: subject.subjectId,
+            investigationKind: 'imaging',
+          })
+          prepared.set(plan.group.group_id, ctx)
+        }
       }
     }
     return prepared

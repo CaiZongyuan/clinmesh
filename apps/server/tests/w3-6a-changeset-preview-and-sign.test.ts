@@ -3015,4 +3015,83 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
     expect(recoverReplay.auditId).toBe(recoverJson1.auditId)
     expect(recoverReplay.data.outcome).toBe('returned-to-draft')
   })
+
+  it('read-only auditRead traffic between preview and freeze does not advance mainWriteStamp or cause spurious CHANGESET_PREVIEW_STALE', async () => {
+    const runtime = await createChangesetEnabledRuntime(cleanups)
+    const { doctorCookie, started } = await startSyntheticPatientConsultation(runtime, TEST_PASSWORD)
+    const editRes = await runtime.app.request('/api/his/v1/clinical-changesets/actions/edit', {
+      method: 'POST',
+      headers: commandHeaders(doctorCookie),
+      body: JSON.stringify({
+        input: {
+          subjectKind: 'outpatient',
+          subjectId: started.caseId,
+          expectedRev: 0,
+          edits: [{ groupKind: 'clinical-note', action: 'patch', operations: fullClinicalNoteEditOperations() }],
+        },
+      }),
+    })
+    expect(editRes.status, await editRes.clone().text()).toBe(200)
+    const cs = editClinicalChangesetResponseSchema.parse(await editRes.json()).data.changeset
+    const noteGroupId = cs.groups[0]!.groupId
+
+    const previewRes = await runtime.app.request('/api/his/v1/clinical-changesets/actions/preview-sign', {
+      method: 'POST',
+      headers: previewHeaders(doctorCookie),
+      body: JSON.stringify({
+        input: {
+          subjectKind: 'outpatient',
+          subjectId: started.caseId,
+          expectedRev: cs.rev,
+          selectedGroupIds: [noteGroupId],
+        },
+      }),
+    })
+    expect(previewRes.status, await previewRes.clone().text()).toBe(200)
+    const preview = previewClinicalChangesetSignResponseSchema.parse(await previewRes.json())
+    const stampAfterPreview = runtime.database.mainWriteStamp()
+    const auditBeforeReads = tableRowCount(runtime, 'audit_log')
+
+    const triggerAuditedReads = async () => {
+      const readChangesetRes = await runtime.app.request(
+        `/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=${started.caseId}`,
+        { headers: { cookie: doctorCookie } },
+      )
+      expect(readChangesetRes.status, await readChangesetRes.clone().text()).toBe(200)
+      const listProposalsRes = await runtime.app.request(
+        `/api/his/v1/agent-actions/proposals?patientId=${started.patientId}&status=pending`,
+        { headers: { cookie: doctorCookie } },
+      )
+      expect(listProposalsRes.status, await listProposalsRes.clone().text()).toBe(200)
+    }
+
+    await triggerAuditedReads()
+    expect(tableRowCount(runtime, 'audit_log')).toBeGreaterThan(auditBeforeReads)
+    expect(runtime.database.mainWriteStamp()).toBe(stampAfterPreview)
+
+    const proposalService = runtime.moduleHost.ports.resolve(CLINICAL_PROPOSAL_PORT)
+    let replayedGroups = 0
+    proposalService.setTestHooks?.({
+      onPreviewGroupStart: () => { replayedGroups += 1 },
+      onBeforeFreeze: async () => { await triggerAuditedReads() },
+    })
+    const signRes = await runtime.app.request('/api/his/v1/clinical-changesets/actions/sign', {
+      method: 'POST',
+      headers: commandHeaders(doctorCookie),
+      body: JSON.stringify({
+        input: {
+          subjectKind: 'outpatient',
+          subjectId: started.caseId,
+          expectedRev: cs.rev,
+          selectedGroupIds: [noteGroupId],
+          previewDigest: preview.payloadDigest,
+          expectedVersions: preview.expectedVersions,
+        },
+      }),
+    })
+    proposalService.setTestHooks?.(undefined)
+    expect(signRes.status, await signRes.clone().text()).toBe(200)
+    expect(replayedGroups).toBe(0)
+    expect(signClinicalChangesetResponseSchema.parse(await signRes.json()).data.groups.map(group => group.status)).toEqual(['committed'])
+  })
 })
