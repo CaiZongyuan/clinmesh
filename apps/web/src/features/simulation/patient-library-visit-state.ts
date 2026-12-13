@@ -3,8 +3,11 @@ import { startSyntheticCaseResultSchema } from '@clinmesh/contracts/scenario'
 import { useEffect, useState } from 'react'
 import { z } from 'zod'
 import { ApiClientError } from '../../shell/api-client.ts'
-import { createDraftDiscard } from '../../shell/draft-discard.ts'
-import { registerSignOutCleanup } from '../../shell/sign-out-cleanup.ts'
+import {
+  patientLibraryDraftChanged as changedEvent,
+  patientLibraryDraftDiscard as discard,
+  patientLibraryDraftPrefix as prefix,
+} from '../../shell/sign-out-cleanup.ts'
 import {
   OriginalContinuationUnreadable,
   outpatientStartCommandSchema,
@@ -26,9 +29,6 @@ type VisitState = VisitContent & { key: string; failure: 'read' | 'save' | null;
 const bindingSchema = ownerSchema.extend({ profileId: z.string().min(1), caseId: z.string().min(1) }).strict()
 const storedSchema = z.object({ version: z.literal(1), binding: bindingSchema, draft: draftSchema, completion: completionSchema.nullable() }).strict().refine(value => value.completion === null
   || (value.completion.continuation.current.profileId === value.binding.profileId && value.completion.continuation.current.caseId === value.binding.caseId && value.completion.result.syntheticCaseId === value.binding.caseId))
-const prefix = 'clinmesh.patient-library-visit:v1:'
-const changedEvent = 'clinmesh.patient-library-visit.changed'
-const discard = createDraftDiscard(prefix, () => window.dispatchEvent(new CustomEvent(changedEvent)))
 const emptyDraft = () => ({ departmentId: '', locationId: '', visitTypeId: '' })
 export function patientLibraryOwner(session: SessionContext): Owner { return ownerSchema.parse({ accountId: session.user.id, actor: session.actor }) }
 export function patientLibraryScope(session: SessionContext) { return JSON.stringify(patientLibraryOwner(session)) }
@@ -126,7 +126,6 @@ export function usePatientLibraryVisitState(session: SessionContext, target: Tar
   }
 }
 
-registerSignOutCleanup(clearPatientLibraryVisitDrafts)
 registerWriteIntentSettler({
   id: 'patient-library-visit-state',
   phase: 'after-review',

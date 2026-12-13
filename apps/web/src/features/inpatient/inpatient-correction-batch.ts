@@ -1,4 +1,4 @@
-import { registerSignOutCleanup } from '../../shell/sign-out-cleanup.ts'
+import { registerSignOutCleanup, workspaceDraftPrefixes } from '../../shell/sign-out-cleanup.ts'
 import { registerWriteIntentSettler, writeIntentStorageError } from '../../shell/write-intent-settlement.ts'
 import { sessionContextSchema, type SessionContext } from '@clinmesh/contracts/his'
 import { inpatientMaterialReservationSchema } from '@clinmesh/contracts/inpatient-drg-simulation'
@@ -8,7 +8,7 @@ import { z } from 'zod'
 import type { useInpatientWriteIntent } from '../../shell/inpatient-write-intent.ts'
 import { createDraftDiscard } from '../../shell/draft-discard.ts'
 
-const prefix = 'clinmesh.correction-batch:v1:'
+const prefix = workspaceDraftPrefixes.correction
 const changedEvent = 'clinmesh.correction-batch.changed'
 const discard = createDraftDiscard(prefix, () => notify('*'))
 const bindingSchema = z.object({ admissionId: z.string().min(1), requestId: z.string().min(1), executionId: z.string().min(1) }).strict()

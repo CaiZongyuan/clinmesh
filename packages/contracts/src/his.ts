@@ -9,7 +9,7 @@ const optCoverage = catalogInsuranceCoverageSchema.optional()
 import { fhirResourceSchema } from './fhir.ts'
 import { imagingExamCodeSchema, pathologyExamCodeSchema } from './imaging.ts'
 import { pathologySourceProcedureSchema } from './pathology.ts'
-import { investigationCodeableValueSchema, investigationResultContentSchema } from './scenario.ts'
+import { investigationCodeableValueSchema, investigationResultContentSchema } from './investigation-result.ts'
 import {
   laboratoryAlternateCodingSchema,
   referenceConceptSchema,
@@ -242,6 +242,16 @@ const commandEffectSchema = z.object({
   reference: z.string().min(1),
   versionId: z.string().min(1),
 })
+
+export const commandReceiptLookupSchema = z.object({
+  agentGrantId: z.uuid().optional(),
+  delegatedSessionId: z.string().min(1).optional(),
+  delegatingActorId: z.string().min(1).optional(),
+  idempotencyKey: z.string().min(8).max(128),
+  operationId: z.string().min(1).max(128),
+  response: z.unknown().optional(),
+  status: z.enum(['completed', 'executing']),
+}).strict()
 
 export function commandResponseSchema<Schema extends z.ZodType>(data: Schema) {
   return z.object({

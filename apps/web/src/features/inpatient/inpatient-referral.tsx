@@ -16,13 +16,14 @@ import { InpatientWriteRecovery } from '../../shell/inpatient-write-recovery.tsx
 import { OrderComposerFooter } from '../../shell/order-composer-layout.tsx'
 import { patientAge } from '../../shell/workspace-format.ts'
 
-export function InpatientReferral({ diagnosisConfirmation, encounterId, encounterVersion, locale, patient, registrationNumber, session }: {
+export function InpatientReferral({ diagnosisConfirmation, encounterId, encounterVersion, initialOpen = false, locale, patient, registrationNumber, session }: {
+  initialOpen?: boolean
   diagnosisConfirmation?: DiagnosisConfirmation | undefined
   encounterId: string; encounterVersion: string; locale: WorkspaceLocale; session: SessionContext
   patient: DoctorCaseDetail['patient']; registrationNumber: DoctorCaseDetail['registrationNumber']
 }): React.JSX.Element {
   const zh = locale === 'zh-CN'
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(initialOpen)
   const [wardId, setWardId] = useState<string | null>(null)
   const [reason, setReason] = useState('')
   const catalog = useQuery({ queryKey: ['inpatient', 'referral-catalog', encounterId], enabled: open,

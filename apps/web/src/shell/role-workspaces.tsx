@@ -1,15 +1,22 @@
-import { InpatientPharmacy } from '../features/pharmacy/index.ts'
-import { InpatientWorkspace } from '../features/inpatient/index.ts'
+import { loadInpatientPharmacy, loadPharmacyWorkspace } from '../features/pharmacy/index.ts'
+import { loadInpatientWorkspace } from '../features/inpatient/index.ts'
 import type { SessionContext } from '@clinmesh/contracts/his'
 import type { WorkspaceSection } from './workspace-shell.tsx'
 import type { WorkspaceLocale } from './workspace-i18n.ts'
-import { RegistrarWorkspace } from '../features/outpatient/index.ts'
-import { TriageWorkspace } from '../features/outpatient/index.ts'
-import { DoctorWorkspace } from '../features/outpatient/index.ts'
-import { BillingWorkspace } from '../features/billing-drg/index.ts'
-import { PharmacyWorkspace } from '../features/pharmacy/index.ts'
-import { ScenarioDataWorkspace } from '../features/simulation/index.ts'
+import { loadDoctorWorkspace, loadRegistrarWorkspace, loadTriageWorkspace } from '../features/outpatient/index.ts'
+import { loadBillingWorkspace } from '../features/billing-drg/index.ts'
+import { loadScenarioDataWorkspace } from '../features/simulation/index.ts'
+import { lazyWorkspace } from './lazy-workspace.tsx'
 import { WorkspaceModeProvider, workspaceModeScope } from './workspace-mode.tsx'
+
+const DoctorWorkspace = lazyWorkspace(loadDoctorWorkspace)
+const RegistrarWorkspace = lazyWorkspace(loadRegistrarWorkspace)
+const TriageWorkspace = lazyWorkspace(loadTriageWorkspace)
+const InpatientWorkspace = lazyWorkspace(loadInpatientWorkspace)
+const BillingWorkspace = lazyWorkspace(loadBillingWorkspace)
+const PharmacyWorkspace = lazyWorkspace(loadPharmacyWorkspace)
+const InpatientPharmacy = lazyWorkspace(loadInpatientPharmacy)
+const ScenarioDataWorkspace = lazyWorkspace(loadScenarioDataWorkspace)
 
 interface RoleWorkspaceProps {
   activeSection: WorkspaceSection
