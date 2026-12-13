@@ -10,7 +10,7 @@ import { createClinMeshServerRuntime, type ClinMeshServerRuntime, type CreateCli
 import { createTestClinMeshRuntime, FAST_TEST_PASSWORD_HASHER } from './fixtures/test-runtime.ts'
 
 export async function startBrowserServer(webRoot: string, options: Partial<Pick<CreateClinMeshRuntimeOptions,
-  'activeReferenceReleaseId' | 'referenceDatabasePath' | 'guidelineDatabasePath' | 'guidelineLocalEvaluation' | 'syntheaProvider' | 'chatCompletionsProvider'
+  'patientRoot' | 'activeReferenceReleaseId' | 'referenceDatabasePath' | 'guidelineDatabasePath' | 'guidelineLocalEvaluation' | 'syntheaProvider' | 'chatCompletionsProvider'
   | 'consultationModel' | 'patientPersonaModel' | 'trustedOrigins' | 'autoDispatchIntervalMs' | 'modelPricing' | 'drgRulesDirectory'
   | 'imagingAssetDirectory' | 'imagingCatalogDirectory' | 'pathologyAssetDirectory' | 'pathologyCatalogDirectory' | 'localProviders'
   | 'mockResponder' | 'mockTokensPerSecond' | 'enabledModules' | 'deploymentPolicy' | 'voice' | 'onPremSpeechEndpoints'

@@ -26,8 +26,17 @@ export const patientResultsSchema = z.strictObject({
     reports: z.array(z.strictObject({
       reportId: label, reportVersion: z.int().check(z.positive()), title: label,
     })).check(z.minLength(1)),
-    doctor: label, pending: z.array(label), explanation: label, nextStep: label, confirmed: z.boolean(),
+    doctor: label, pending: z.array(label), explanation: label, nextStep: label, confirmed: z.boolean(), canConfirm: z.boolean(),
   })),
   progress: z.array(z.strictObject({ title: label, state: z.enum(['pending', 'received', 'cancelled']) })),
 })
 export type PatientResults = z.infer<typeof patientResultsSchema>
+
+export const confirmResultSchema = z.strictObject({
+  releaseId: z.uuid(),
+  expectedReports: z.array(z.strictObject({
+    reportId: label, reportVersion: z.int().check(z.positive()),
+  })).check(z.minLength(1)),
+})
+export type ConfirmResult = z.infer<typeof confirmResultSchema>
+export const resultConfirmationSchema = z.strictObject({ releaseId: z.uuid(), confirmed: z.literal(true) })

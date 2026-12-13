@@ -15,3 +15,4 @@ input, button { display: block; width: 100%; min-width: 0; min-height: 52px; pad
 input { margin: .5rem 0 1.5rem; color: inherit; background: white; border: 1px solid #789491; }
 button { border: none; color: white; background: #05675f; font-weight: bold; }
 :focus-visible { outline: 3px solid #005bc4; outline-offset: 4px; }
+article button { margin-top: 1rem; }

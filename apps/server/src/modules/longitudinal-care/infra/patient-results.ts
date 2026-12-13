@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import type { PatientResults } from '@clinmesh/contracts/patient-channel'
 import type { ActorContext, FhirRepository } from '../../../kernel/index.ts'
+import { canConfirmResult } from '../domain/release-history.ts'
 import { isTerminalReport, type reportTracking } from './reports.ts'
 
 const concept = z.object({
@@ -33,11 +34,12 @@ export function patientResults(fhir: FhirRepository, actor: ActorContext, links:
   }
   return {
     progress,
-    releases: releases.map(({ releaseId, reports, pendingRequestIds, explanation, nextStep, contact, signedBy }) => {
+    releases: releases.map(item => {
+      const { releaseId, reports, pendingRequestIds, explanation, nextStep, contact, signedBy } = item
       const ref = role.parse(fhir.read(actor, 'PractitionerRole', signedBy)).practitioner.reference
       const doctor = practitioner.parse(fhir.read(actor, 'Practitioner', ref.slice('Practitioner/'.length))).name[0]!.text
       return {
-        releaseId, explanation, nextStep, doctor, confirmed: contact === 'patient-confirmed',
+        releaseId, explanation, nextStep, doctor, confirmed: contact === 'patient-confirmed', canConfirm: canConfirmResult(item),
         pending: pendingRequestIds.map(title),
         reports: reports.map(({ reportId, reportVersion }) => {
           const link = links.reports.find(r => r.reportId === reportId && r.reportVersion === reportVersion)

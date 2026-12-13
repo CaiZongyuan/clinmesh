@@ -14,7 +14,7 @@ export async function patientBrowser() {
   const origin = 'http://127.0.0.1:' + address.port
   return {
     origin,
-    async check(fetch: Parameters<typeof getRequestListener>[0], issue: () => Promise<string>, correct: () => Promise<void>) {
+    async check(fetch: Parameters<typeof getRequestListener>[0], issue: (otherPatient?: boolean) => Promise<string>, correct: (otherPatient?: boolean) => Promise<void>) {
       server.on('request', getRequestListener(fetch))
       await checkPatientPage(origin, issue, correct)
     },

@@ -1,7 +1,7 @@
 import { render } from 'preact'
 import { signal } from '@preact/signals'
 import * as z from 'zod/mini'
-import { patientSessionSchema, patientResultsSchema, type PatientResults } from '@clinmesh/contracts/patient-channel'
+import { resultConfirmationSchema, confirmResultSchema, patientSessionSchema, patientResultsSchema, type PatientResults } from '@clinmesh/contracts/patient-channel'
 import './style.css'
 
 let entryToken = ''
@@ -9,22 +9,43 @@ let page = ''
 let exchangeRequest: AbortController | undefined
 const main = document.querySelector('main')!
 const busy = signal(false)
+const confirming = signal('')
 const message = signal('')
 const results = signal<PatientResults>()
 let request: AbortController | undefined
 let timer: number | undefined
 
+const restoreKey = 'patient-result-page'
+const bindingSchema = z.strictObject({ page: z.uuid(), nonce: z.string().check(z.minLength(1)) })
+
+function restoredPage() {
+  const binding = bindingSchema.safeParse(history.state)
+  try {
+    return binding.success && sessionStorage.getItem(restoreKey) === binding.data.nonce ? binding.data.page : ''
+  } catch { return '' }
+}
+
+function bindPage() {
+  const nonce = crypto.getRandomValues(new Uint32Array(4)).join('-')
+  try { sessionStorage.setItem(restoreKey, nonce) } catch {
+    history.replaceState(null, '', location.pathname)
+    return
+  }
+  history.replaceState({ page, nonce }, '', location.pathname)
+}
+
 function clear() {
   clearTimeout(timer)
   request?.abort()
   request = undefined
+  confirming.value = ''
   const input = main.querySelector('input')
   if (input) input.value = ''
   results.value = undefined
   main.hidden = true
 }
 
-async function refresh() {
+async function refresh(focusRelease?: string, failed = false) {
   if (document.hidden || !page) return
   const controller = new AbortController()
   request = controller
@@ -44,7 +65,11 @@ async function refresh() {
     const data = patientResultsSchema.parse(await response.json())
     if (controller !== request) return
     results.value = data
-    message.value = ''
+    message.value = failed && data.releases.some(item => item.releaseId === focusRelease && item.canConfirm)
+      ? '未能确认，请稍后重试。' : ''
+    if (focusRelease) queueMicrotask(() => {
+      if (controller === request) document.getElementById(focusRelease)?.focus()
+    })
     timer = window.setTimeout(refresh, 2000)
   } catch {
     if (controller !== request) return
@@ -76,7 +101,7 @@ async function exchange(birthDate: string) {
     entryToken = ''
     if (!session.verified || session.scopeKind !== 'result' || !session.scopeId.startsWith('closure/')) throw new Error()
     page = z.uuid().parse(response.headers.get('x-patient-page'))
-    history.replaceState(page, '', location.pathname)
+    bindPage()
     message.value = ''
     await refresh()
   } catch {
@@ -87,15 +112,52 @@ async function exchange(birthDate: string) {
   }
 }
 
+async function confirmResult(item: PatientResults['releases'][number]) {
+  if (!page || confirming.value || !item.canConfirm || !results.value?.releases.includes(item)) return
+  clearTimeout(timer)
+  request?.abort()
+  const controller = new AbortController()
+  request = controller
+  confirming.value = item.releaseId
+  message.value = ''
+  const deadline = setTimeout(() => controller.abort(), 4000)
+  let received = false
+  try {
+    const response = await fetch('/api/patient-channel/results/confirm', {
+      method: 'POST', cache: 'no-store', signal: controller.signal,
+      headers: { 'X-Patient-Page': page, 'Content-Type': 'application/json' },
+      body: JSON.stringify(confirmResultSchema.parse({
+        releaseId: item.releaseId, expectedReports: item.reports.map(({ reportId, reportVersion }) => ({ reportId, reportVersion })),
+      })),
+    })
+    received = response.ok && resultConfirmationSchema.parse(await response.json()).releaseId === item.releaseId
+  } catch {
+    // A lost response can follow a committed write. Only read back the current cards.
+  } finally {
+    clearTimeout(deadline)
+    if (request === controller) {
+      confirming.value = ''
+      results.value = undefined
+      await refresh(item.releaseId, !received)
+    }
+  }
+}
+
 function Cards({ data }: { data: PatientResults }) {
   return <>
     {data.releases.length === 0 && <section>暂无已放行的说明</section>}
-    {data.releases.map(item => <article key={item.releaseId}>
+    {data.releases.map((item, index) => <article key={item.releaseId}>
       {item.reports.map(report => <h2>{report.title} · 第 {report.reportVersion} 版</h2>)}
       <small>放行医生　{item.doctor}</small>
       <p>{item.explanation}</p>
       <aside><strong>下一步</strong><br />{item.nextStep}</aside>
       {item.pending.length > 0 && <small>放行时待回　{item.pending.join('、')}</small>}
+      {item.confirmed ? <p id={item.releaseId} role="status" tabIndex={-1}><strong>已确认知晓本次说明</strong></p> : item.canConfirm &&
+        <button id={item.releaseId} aria-label={confirming.value === item.releaseId ? '正在确认…' :
+          `确认已知晓本次说明 · 第 ${index + 1} 份 · ${item.reports.map(report => report.title + ' · 第 ' + report.reportVersion + ' 版').join('、')}`}
+          disabled={!!confirming.value} onClick={() => void confirmResult(item)}>
+          {confirming.value === item.releaseId ? '正在确认…' : '确认已知晓本次说明'}
+        </button>}
     </article>)}
     <section><h2>当前进度</h2>
       {data.progress.map(item => <p class="row">{item.title}<strong>
@@ -120,12 +182,13 @@ function App() {
         <button disabled={busy.value}>{busy.value ? '核对中…' : '核对并查看'}</button>
       </form> : page && !message.value && <p>正在更新…</p>}
     <p role="status">{message.value || (!page && !entryToken ? '请联系医院重新获取链接。' : '')}</p>
-    {message.value && page && <button onClick={() => { message.value = ''; void refresh() }}>重新加载</button>}
+    {message.value && page && !results.value && <button onClick={() => { message.value = ''; void refresh() }}>重新加载</button>}
   </>
 }
 
 function restore() {
   if (document.hidden) return clear()
+  if (page && history.state && restoredPage() !== page) return navigate()
   if (!page) {
     main.hidden = false
     return
@@ -142,9 +205,11 @@ function navigate() {
   busy.value = false
   message.value = ''
   entryToken = location.hash.slice(1)
-  const binding = z.uuid().safeParse(history.state)
-  page = !entryToken && binding.success ? binding.data : ''
-  history.replaceState(page || null, '', location.pathname)
+  if (entryToken) {
+    try { sessionStorage.removeItem(restoreKey) } catch { /* Restoration is disabled without tab storage. */ }
+  }
+  page = entryToken ? '' : restoredPage()
+  if (!page) history.replaceState(null, '', location.pathname)
   render(<App />, main)
   restore()
 }

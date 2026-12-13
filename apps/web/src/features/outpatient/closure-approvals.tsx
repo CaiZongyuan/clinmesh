@@ -37,20 +37,28 @@ export function ClosureApprovals({ scope, role, zh, session }: { scope: readonly
     : <Button data-agent-hidden="" size="sm" variant="ghost" onClick={() => recover(true)}>
       {zh ? '待恢复闭环回执' : 'Pending closure receipts'} {missing.length}
     </Button>
-  if (!rows.length) return recovery
+  const closed = (query.isError ? [] : query.data?.closures ?? []).filter(row => row.status === 'closed'
+    && row.releases?.length)
+  if (!rows.length && !closed.length) return recovery
   const title = zh ? '闭环签批' : 'Closure approval'
-  const current = rows.find(row => row.closureId === selected)
+  const current = rows.find(row => row.closureId === selected) ?? closed.find(row => row.closureId === selected)
+  const history = zh ? '已结束闭环告知记录' : 'Closed notifications'
   const buttons = rows.map(row => <Button variant="ghost" size="sm" key={row.closureId} onClick={() => select(row.closureId)}
     aria-label={`${title} · ${row.patientId} · ${row.closureId}`}>
     {title} · {row.patientId} · {row.kind} · {row.recalls?.length ? (zh ? '待追回' : 'Recall') : row.status} · {row.closureId}
   </Button>)
   return <>
     {recovery}
-    <WorkspaceHeaderActions><Button variant="ghost" size="sm" onClick={() => select(rows.length === 1 ? rows[0]!.closureId : '')}>{title} {rows.length}</Button></WorkspaceHeaderActions>
-    <section data-agent-hidden="" aria-label={zh ? '待签批闭环' : 'Pending closures'} className="flex max-h-32 flex-col overflow-auto">{buttons}</section>
+    {closed.length > 0 && <details data-agent-hidden=""><summary>{history} {closed.length}</summary>
+      {closed.map(row => <Button variant="ghost" size="sm" key={row.closureId} onClick={() => select(row.closureId)}>
+        {row.patientId} · {row.closureId}
+      </Button>)}
+    </details>}
+    {rows.length > 0 && <><WorkspaceHeaderActions><Button variant="ghost" size="sm" onClick={() => select(rows.length === 1 ? rows[0]!.closureId : '')}>{title} {rows.length}</Button></WorkspaceHeaderActions>
+    <section data-agent-hidden="" aria-label={zh ? '待签批闭环' : 'Pending closures'} className="flex max-h-32 flex-col overflow-auto">{buttons}</section></>}
     {selected !== undefined && <Dialog open onOpenChange={open => { if (!open) select(undefined) }}>
       <DialogContent data-agent-hidden="" className="max-h-[80vh] overflow-auto wrap-anywhere">
-        <DialogHeader><DialogTitle>{title}</DialogTitle><DialogDescription>{current ? `${current.patientId} · ${current.kind} · ${current.closureId}` : title}</DialogDescription></DialogHeader>
+        <DialogHeader><DialogTitle>{current?.status === 'closed' ? history : title}</DialogTitle><DialogDescription>{current ? `${current.patientId} · ${current.kind} · ${current.closureId}` : title}</DialogDescription></DialogHeader>
         {current ? <Editor key={current.closureId} row={current} reports={available(current)} zh={zh} session={session} unavailable={query.isError}
           refresh={async () => { await query.refetch() }} /> : buttons}
       </DialogContent>
