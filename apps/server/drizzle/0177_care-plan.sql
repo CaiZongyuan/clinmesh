@@ -11,16 +11,19 @@ CREATE TABLE care_plan (
   PRIMARY KEY(workspace_id,epoch,plan_id), UNIQUE(workspace_id,epoch,fhir_id),
   CHECK(plan_id=fhir_id AND length(trim(plan_id))>0 AND length(trim(organization_id))>0),
   CHECK(length(trim(protocol_id))>0 AND length(trim(protocol_version))>0),
+  CHECK(length(trim(pack_id))>0 AND length(trim(pack_version))>0),
   CHECK(effective_at IS NULL OR julianday(effective_at) IS NOT NULL),
   CHECK((status='draft')=(effective_at IS NULL)),
   CHECK(CASE WHEN status IN ('completed','revoked') THEN length(trim(coalesce(termination_reason,'')))>0 ELSE termination_reason IS NULL END),
   FOREIGN KEY(workspace_id,epoch,patient_type,patient_id) REFERENCES fhir_resource(workspace_id,epoch,resource_type,resource_id),
   FOREIGN KEY(workspace_id,epoch,encounter_type,origin_encounter_id) REFERENCES fhir_resource(workspace_id,epoch,resource_type,resource_id),
   FOREIGN KEY(workspace_id,author_role_id) REFERENCES practitioner_role_binding(workspace_id,practitioner_role_id),
-  FOREIGN KEY(workspace_id,pack_id,pack_version) REFERENCES disease_pack_version(workspace_id,pack_id,pack_version),
   FOREIGN KEY(workspace_id,epoch,plan_id,current_version) REFERENCES care_plan_revision(workspace_id,epoch,plan_id,version) DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
 CREATE INDEX care_plan_patient ON care_plan(workspace_id,epoch,patient_id,pack_id,plan_id);
+CREATE TRIGGER care_plan_locked_pack BEFORE UPDATE OF pack_id,pack_version ON care_plan
+WHEN NEW.pack_id IS NOT OLD.pack_id OR NEW.pack_version IS NOT OLD.pack_version
+BEGIN SELECT RAISE(ABORT,'Care plan pack constraint violated'); END;
 CREATE TABLE care_plan_revision (
   workspace_id TEXT NOT NULL, epoch TEXT NOT NULL, plan_id TEXT NOT NULL, version INTEGER NOT NULL CHECK(version>0),
   snapshot_json TEXT NOT NULL CHECK(json_valid(snapshot_json) AND json_type(snapshot_json)='object'),

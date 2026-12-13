@@ -3,7 +3,7 @@ import { Button } from '@clinmesh/ui/components/button'
 import { lazyWorkspace } from '../../shell/lazy-workspace.tsx'
 import { useModuleEnabled } from '../../shell/module-availability.ts'
 import type { ClosureActionProps } from './closure-actions.tsx'
-import type { ClinicalChangesetController } from '../clinical-proposal/use-clinical-changeset.ts'
+import type { ClinicalChangesetController } from '../clinical-proposal/index.ts'
 
 export type PlanProps = Pick<ClosureActionProps, 'session' | 'locale'> & { patientId?: string; caseId?: string; controller?: ClinicalChangesetController }
 const CarePlanPanel = lazyWorkspace(() => import('./care-plan-panel.tsx'))

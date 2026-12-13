@@ -7,8 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Input } from '@clinmesh/ui/components/input'
 import { Textarea } from '@clinmesh/ui/components/textarea'
 import { apiGet, apiMutation, newIdempotencyKey } from '../../shell/api-client.ts'
-import { clinicalProposalQueryKeys, previewClinicalChangesetSign, signClinicalChangeset } from '../clinical-proposal/api.ts'
-import { useClinicalChangeset } from '../clinical-proposal/use-clinical-changeset.ts'
+import { clinicalProposalQueryKeys, previewClinicalChangesetSign, signClinicalChangeset, useClinicalChangeset } from '../clinical-proposal/index.ts'
 import type { PlanProps } from './care-plan-actions.tsx'
 import { ProtocolFields } from './protocol-fields.tsx'
 
@@ -131,8 +130,8 @@ function PatientPlans({ session, patientId, caseId, controller }: PlanProps & { 
           <Button variant="ghost" onClick={() => setEdited(actions.filter((_, position) => position !== index))}>移除此项</Button>
         </section>
       })}
-      {actions.length > 0 && <Button disabled={!planDraftSchema.safeParse({ patientId, actions }).success} onClick={() => submit.mutate('preview')}>{suggestion ? '采纳并保存预演' : '保存并预演'}</Button>}
-      {group && !actions.length && <Button variant="outline" onClick={() => submit.mutate('discard')}>丢弃已保存的计划草稿</Button>}
+      {actions.length > 0 && <Button agentResponsibility disabled={!planDraftSchema.safeParse({ patientId, actions }).success} onClick={() => submit.mutate('preview')}>{suggestion ? '采纳并保存预演' : '保存并预演'}</Button>}
+      {group && !actions.length && <Button agentResponsibility variant="outline" onClick={() => submit.mutate('discard')}>丢弃已保存的计划草稿</Button>}
       {!edited && group && row?.lastPreview?.canSign && row.lastPreview.selectedGroupIds[0] === group.groupId && <>
         <p>预演通过 · {actions.length} 份计划将同时生效</p>
         {row.lastPreview.degraded && <p role="alert">{row.lastPreview.degradedMessage}</p>}

@@ -753,6 +753,8 @@ behaviors:
     alias: 照护计划列表
     ownerEntity: AGG-CARE-PLAN
     behaviorType: QUERY
+    queryReportRef: RPT-CARE-PLAN-LIST
+    uiEventRefs: [EV-DOC-CARE-PLAN-LIST]
     description: 按患者列出当前岗位有权访问的计划。责任医生指定来源主体时可同时读取有效随访方案。
     requiredPermissions: [PERM-CARE-PLAN-READ]
 
@@ -761,6 +763,8 @@ behaviors:
     alias: 照护计划详情
     ownerEntity: AGG-CARE-PLAN
     behaviorType: QUERY
+    queryReportRef: RPT-CARE-PLAN-READ
+    uiEventRefs: [EV-DOC-CARE-PLAN-READ]
     description: 以计划主体核验当前岗位责任，读取签批方案、个体目标及责任分配。
     requiredPermissions: [PERM-CARE-PLAN-READ]
 

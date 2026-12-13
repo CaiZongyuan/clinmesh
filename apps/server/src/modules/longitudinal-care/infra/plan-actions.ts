@@ -17,7 +17,7 @@ type Protocol = PlanDraft['actions'][number]['protocol']
 
 function conditionReference(condition: Protocol['exitConditions'][number]['condition'], protocol: Protocol) {
   if (condition?.kind !== 'fact') return condition
-  const { minValue, maxValue, minCount, ...reference } = condition
+  const { minValue, maxValue, minCount: _minCount, ...reference } = condition
   if (minValue !== undefined && maxValue !== undefined && minValue > maxValue) throw new PlanConflict('条件阈值范围不正确')
   const item = protocol.candidateTimepoints.flatMap(point => point.collectionItems)
     .find(item => item.conceptCode === condition.itemCodes?.[0] && item.unit === condition.unit)

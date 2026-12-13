@@ -6,7 +6,7 @@ import { diseasePackRuntimeBundleSchema, diseasePackToggleResponseSchema } from 
 import { enableLegacyPack } from './fixtures/legacy-pack-toggle.ts'
 import { subjectPackReadResponseSchema, subjectPackWriteResponseSchema } from '@clinmesh/contracts/patient-pack-binding'
 import { bindInProcessDelegatedSessionRequest, CommandExecutor, FhirRepository, commandRequestHash } from '../src/kernel/index.ts'
-import { adoptClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
+import { adoptClinicalChangesetResponseSchema, editClinicalChangesetResponseSchema, previewClinicalChangesetSignResponseSchema, signClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
 import { z } from 'zod'
 import { selectAdditionalDoctorRole } from './fixtures/outpatient-workflow-http-helpers.ts'
 import { HOSPITAL_CATALOG_PORT } from '../src/modules/hospital-catalog/index.ts'
@@ -993,6 +993,28 @@ it.each(['propose', 'edit'])('W4-8a 门诊全部采纳病历和计划，保留�
   expect(result.changeset.rev).toBe(3)
   expect(result.changeset.groups.every(group => !group.agentDrafts.length)).toBe(true)
   expect(result.changeset.groups.find(group => group.groupKind === 'longitudinal-action')).toMatchObject({ payload: value, lockedFieldPaths: [fieldPath] })
+  const completed = editClinicalChangesetResponseSchema.parse(await send(endpoint + 'edit', {
+    expectedRev: result.changeset.rev, edits: [{ groupKind: 'clinical-note', operations: Object.entries({
+      chiefComplaint: '合成主诉', physicalExamination: '合成查体', assessment: '合成评估', disposition: '门诊随诊', followUp: '一周复诊',
+    }).map(([field, value]) => ({ kind: 'set', fieldPath: `clinicalNote.${field}`, value })) }],
+  })).data.changeset
+  const note = completed.groups.find(group => group.groupKind === 'clinical-note')!
+  const plan = completed.groups.find(group => group.groupKind === 'longitudinal-action')!
+  const order = mode === 'edit' ? [note, plan] : [plan, note]
+  let expectedRev = completed.rev
+  for (const group of order) {
+    const selection = { expectedRev, selectedGroupIds: [group.groupId] }
+    const preview = previewClinicalChangesetSignResponseSchema.parse(await send(endpoint + 'preview-sign', selection))
+    expect(preview.groups.map(item => item.groupId)).toEqual([group.groupId])
+    expect(preview.canSign, JSON.stringify(preview.groups)).toBe(true)
+    const signed = signClinicalChangesetResponseSchema.parse(await send(endpoint + 'sign', {
+      ...selection, previewDigest: preview.payloadDigest, expectedVersions: preview.expectedVersions,
+    })).data
+    expect(signed.groups).toMatchObject([{ groupId: group.groupId, status: 'committed' }])
+    if (group === order[0]) expect(signed.changeset.groups.find(item => item.groupId === order[1]!.groupId))
+      .toMatchObject({ status: 'draft', payload: order[1]!.payload })
+    expectedRev = signed.changeset.rev
+  }
 })
 
 it('W4-8a 门诊双计划一次签批，原键恢复，退出旧指纹失效', async () => {

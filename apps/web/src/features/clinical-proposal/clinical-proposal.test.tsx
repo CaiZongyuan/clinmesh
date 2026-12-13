@@ -577,6 +577,25 @@ describe('B1 原位草稿与 B5 体格检查前端合并守卫', () => {
 })
 
 describe('底部签批栏与原位／汇总确认流', () => {
+  it('病历与照护计划并存时仅预演和签批病历，剩余计划由计划面板签批', async () => {
+    const note = makeGroup({ payload: { chiefComplaint: '合成主诉' } })
+    const plan = makeGroup({ groupId: 'grp-plan', groupKind: 'longitudinal-action', payload: { actions: [{ decisionId: 'followup' }] } })
+    const onPreviewSign = vi.fn(async () => makePreview())
+    const onSign = vi.fn()
+    const view = (groups: ClinicalChangesetGroupView[]) => (
+      <ClinicalSignBar changeset={makeChangeset(groups)} locale="zh-CN" pendingActionProposals={[]}
+        onPreviewSign={onPreviewSign} onSign={onSign}
+        onApproveActionProposals={vi.fn()} onRejectActionProposal={vi.fn()} />
+    )
+    const { rerender } = render(view([plan, note]))
+    fireEvent.click(screen.getByRole('button', { name: '签批 (1)' }))
+    expect(onPreviewSign).toHaveBeenCalledWith(['grp-note-1'])
+    fireEvent.click(await screen.findByRole('button', { name: '确认签批' }))
+    expect(onSign).toHaveBeenCalledWith(expect.objectContaining({ selectedGroupIds: ['grp-note-1'] }))
+    rerender(view([plan]))
+    expect(screen.queryByRole('button', { name: /签批 \(/ })).toBeNull()
+  })
+
   it('无已采纳待签批内容且无待批准操作时不出现（仅有待采纳草稿时同样不出现）', () => {
     const csOnlyUnadopted = makeChangeset([
       makeGroup({

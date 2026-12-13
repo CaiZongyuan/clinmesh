@@ -5,6 +5,7 @@ import type { ModuleRegistrationContext } from '../../../kernel/index.ts'
 import { apiErrorBody, invalidInputResponse } from '../../../http/http-helpers.ts'
 import { ACCESS_JUDGMENT_PORT, IDENTITY_PORT, IdentityError } from '../../identity/ports.ts'
 import { PLAN_ACTION_PORT } from '../ports.ts'
+import { readCurrentPlanRows } from '../infra/plan-inventory.ts'
 
 export function mountPlanQueries(context: ModuleRegistrationContext) {
   const { database, workspaces, commands } = context.unitOfWork!
@@ -20,11 +21,7 @@ export function mountPlanQueries(context: ModuleRegistrationContext) {
       try {
         workspaces.assertCurrent(actor, actor.scenarioRunId)
         if (!['outpatient-doctor', 'followup-nurse'].includes(actor.roleCode)) throw new IdentityError('ROLE_NOT_ALLOWED', '无计划访问权限')
-        const rows = database.driver.prepare(`SELECT p.plan_id,p.patient_id,r.snapshot_json FROM care_plan p JOIN care_plan_revision r
-          ON p.workspace_id=r.workspace_id AND p.epoch=r.epoch AND p.plan_id=r.plan_id AND p.current_version=r.version
-          WHERE p.workspace_id=? AND p.epoch=? AND ${detail ? 'p.plan_id' : 'p.patient_id'}=? ORDER BY p.plan_id`)
-          .all(actor.workspaceId, actor.epoch, 'planId' in input ? input.planId : input.patientId)
-        const plans = z.array(z.object({ plan_id: z.string(), patient_id: z.string(), snapshot_json: z.string() })).parse(rows)
+        const plans = readCurrentPlanRows(database, actor, input)
           .filter(row => access.evaluateSubjectAccess(actor, { subjectKind: 'care-plan', subjectId: row.plan_id, patientId: row.patient_id }).canRead)
           .map(row => {
             const plan = carePlanSchema.parse(JSON.parse(row.snapshot_json))
