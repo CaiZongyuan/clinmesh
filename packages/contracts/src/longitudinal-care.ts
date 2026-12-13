@@ -65,8 +65,6 @@ export const closureEventSchema = z.discriminatedUnion('kind', [releaseSchema, w
   disposition.extend(signature), recall.extend(signature), finish.extend(signature),
   z.object({ kind: z.literal('read'), at: id, actorId: id, releaseId: id }).strict(),
   z.object({ kind: z.literal('confirmation'), at: id, actorId: id, releaseId: id }).strict()])
-export const patientReleaseSchema = release.pick({ explanation: true, nextStep: true, reports: true, pendingRequestIds: true })
-  .extend({ releaseId: id, confirmed: z.boolean() })
 export const effectiveReleaseSchema = releaseSchema.extend({ readAt: id.optional(), contact: closureHeaderSchema.shape.contact.or(z.literal('pending')),
   responsibility: z.enum(['open', 'resolved', 'transferred']), contactNote: id.optional(), acceptedBy: id.optional() })
 const closureSchema = closureHeaderSchema.extend({

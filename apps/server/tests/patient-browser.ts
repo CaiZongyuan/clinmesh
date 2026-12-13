@@ -1,0 +1,22 @@
+import { createServer } from 'node:http'
+import { once } from 'node:events'
+import { getRequestListener } from '@hono/node-server'
+import { onTestFinished } from 'vitest'
+import { checkPatientPage } from '../../../scripts/verify/patient-browser.ts'
+
+export async function patientBrowser() {
+  const server = createServer()
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  onTestFinished(() => { server.close() })
+  const address = server.address()
+  if (!address || typeof address === 'string') throw new Error('缺少测试地址')
+  const origin = 'http://127.0.0.1:' + address.port
+  return {
+    origin,
+    async check(fetch: Parameters<typeof getRequestListener>[0], issue: () => Promise<string>, correct: () => Promise<void>) {
+      server.on('request', getRequestListener(fetch))
+      await checkPatientPage(origin, issue, correct)
+    },
+  }
+}

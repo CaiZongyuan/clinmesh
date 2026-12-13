@@ -2295,3 +2295,11 @@ export async function loadAllowlistedPlugin(url: string) {
     expect(result.errors.some(e => e.includes('optional-plugin-loader.ts'))).toBe(false)
   })
 })
+
+it.each(['react', 'zod', '@ui-sdk/react', '../../web/src/app.tsx', '@clinmesh/contracts'])('blocks indirect patient dependency %s', dep => {
+  const root = createFixture({
+    'apps/patient-h5/src/main.tsx': "import './helper.ts'",
+    'apps/patient-h5/src/helper.ts': 'void import(' + JSON.stringify(dep) + ')',
+  })
+  expect(verifyPackageBoundaries(root).errors.join('\n')).toContain('patient-h5/src/helper.ts')
+})
