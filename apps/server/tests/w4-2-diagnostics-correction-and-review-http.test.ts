@@ -660,6 +660,54 @@ describe('Preview W4-2｜四类医技更正、同事务钩子与功能检查更�
     expect((await returnVisit(doctorCookie, key)).ok).toBe(false)
   }, 60_000)
 
+  it('备班医生签批结束闭环后仅可重读本人的原键回执', async () => {
+    const { runtime, adminCookie, doctorCookie, examEncounterId, list } = await completedVisits()
+    await runtime.dispatchPending()
+    const exam = async () => (await list()).find(row => row.originEncounterId === examEncounterId)!
+    const { closureId, patientId, reports } = await exam()
+    const { reportId, reportVersion } = reports[0]!
+    const backup = await createActivatedStaffDoctor({
+      runtime, adminCookie, displayName: '备班医生', email: `backup-${randomUUID()}@demo.clinmesh.local`,
+      roleAssignment: { roleCode: 'outpatient-doctor', departmentId: 'organization-clinmesh' },
+    })
+    const actor = await runtime.moduleHost.ports.resolve(IDENTITY_PORT).resolveRequestActor(
+      new Headers({ cookie: backup.cookie }), 'GET', '/api/his/v1/longitudinal/closures')
+    runtime.moduleHost.ports.resolve(CARE_TEAM_WRITE_PORT).recordBackupDoctorTakeover(actor, {
+      subjectKind: 'diagnostic-closure', subjectId: closureId, patientId, organizationId: actor.organizationId!,
+      practitionerRoleId: backup.practitionerRoleId, sourceReference: `Task/${closureId}`,
+    })
+    const path = `/api/his/v1/longitudinal/closures/${closureId}`
+    const reviewed = await runtime.app.request(path + '/actions/review', mutation(backup.cookie, {
+      expectedVersions: { [`DiagnosticReport/${reportId}`]: String(reportVersion) }, input: { patientId, reportId, reportVersion },
+    }))
+    expect(reviewed.status, await reviewed.clone().text()).toBe(200)
+    const rows = await runtime.app.request('/api/his/v1/longitudinal/closures', { headers: { cookie: backup.cookie } })
+    const { revision, changeset } = closureListResponseSchema.parse(await rows.json()).closures.find(row => row.closureId === closureId)!
+    const target = { patientId, revision, changesetId: changeset!.changesetId, rev: changeset!.rev }
+    const edit = await runtime.app.request(path + '/actions/edit', mutation(backup.cookie, { ...target, actions: [
+      { kind: 'release', explanation: '无需告知', nextStep: '复诊', reports: [{ reportId, reportVersion }],
+        pendingRequestIds: [], needsFollowup: false, notify: false },
+    ] }))
+    expect(edit.status, await edit.clone().text()).toBe(200)
+    const draft = { ...target, rev: target.rev + 1 }
+    expect((await runtime.app.request(path + '/actions/preview', mutation(backup.cookie, draft))).status).toBe(200)
+    const key = randomUUID()
+    const sign = (cookie = backup.cookie, idempotencyKey = key, body = draft) =>
+      runtime.app.request(path + '/actions/apply', mutationWithKey(cookie, body, idempotencyKey))
+    const signed = await sign()
+    expect(signed.status, await signed.clone().text()).toBe(200)
+    const receipt = closureCommandResponseSchema.parse(await signed.json())
+    const closed = await exam()
+    expect(closed.status).toBe('closed')
+    const replay = await sign()
+    expect(replay.status).toBe(200)
+    expect(closureCommandResponseSchema.parse(await replay.json())).toEqual(receipt)
+    expect((await sign(backup.cookie, randomUUID())).status).toBe(403)
+    expect((await sign(doctorCookie)).status).toBe(403)
+    expect((await sign(backup.cookie, key, { ...draft, patientId: randomUUID() })).status).toBe(409)
+    expect(await exam()).toEqual(closed)
+  }, 60_000)
+
   it.each([false, true])('四类医技在完诊后真实分批回报，不丢失主诊责任，先结束功能检查 %s', async closeBeforeCorrection => {
     const { assetDirectories, runtime, adminCookie, doctorCookie, encounterId, examEncounterId, readCase, outpatientCaseId, examCaseId, list } = await completedVisits()
     expect((await list()).map(c => c.pendingRequestIds.length).sort()).toEqual([1, 3])

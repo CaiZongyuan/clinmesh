@@ -475,11 +475,10 @@ export const longitudinalCareModule: ModuleDefinition = {
           if (input.stage === 'sign') changesets!.attachReceipt(actor, input.changesetId, idempotencyKey, response)
         },
         beforeReplay() {
-          const [row] = store.list(actor, { closureId })
-          if (input.stage === 'sign' && (row?.status === 'closed' || row?.status === 'cancelled') && row.patientId === input.patientId
-            && actor.roleCode === 'outpatient-doctor' && (actor.actorKind ?? 'human') === 'human'
-            && row.ownerRoleId === actor.practitionerRoleId && tracking.history(actor, closureId).some(event =>
-              'signedBy' in event && event.actorId === actor.actorId && event.signedBy === actor.practitionerRoleId)) return
+          // The receipt already binds the actor, acting role and request. A backup signer can differ from the owner.
+          workspaces.assertCurrent(actor, actor.scenarioRunId)
+          if (input.stage === 'sign' && actor.roleCode === 'outpatient-doctor' && (actor.actorKind ?? 'human') === 'human'
+            && store.signedTerminalClosure(actor, closureId, input.patientId)) return
           authorize()
         },
       }, () => {

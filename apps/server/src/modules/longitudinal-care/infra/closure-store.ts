@@ -37,6 +37,15 @@ export function closureStore(database: ClinMeshDatabase, fhir: FhirRepository, a
         insert.run(...scope, randomUUID(), request)
       }
     },
+    signedTerminalClosure(actor: ActorContext, closureId: string, patientId: string) {
+      // Closing the subject ends backup assignments, so the signer may no longer have list access.
+      return db.prepare(`SELECT 1 FROM diagnostic_closure c
+        WHERE c.workspace_id=? AND c.epoch=? AND c.closure_id=? AND c.patient_id=?
+        AND c.status IN ('closed','cancelled') AND EXISTS (
+          SELECT 1 FROM json_each(c.release_events_json) e
+          WHERE json_extract(e.value,'$.actorId')=? AND json_extract(e.value,'$.signedBy')=?
+        )`).get(actor.workspaceId, actor.epoch, closureId, patientId, actor.actorId, actor.practitionerRoleId ?? null) !== undefined
+    },
     list(actor: ActorContext, { patientId, closureId }: ClosureQuery) {
       const predicate = access.buildSubjectAccessPredicate(actor, {
         workspaceIdExpr: 'c.workspace_id', epochExpr: 'c.epoch', patientIdExpr: 'c.patient_id', subjectIdExpr: 'c.closure_id',
