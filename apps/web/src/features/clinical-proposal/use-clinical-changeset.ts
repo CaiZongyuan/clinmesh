@@ -48,7 +48,7 @@ export interface ClinicalEditOptions {
 }
 
 interface SubjectEditQueue {
-  readonly ownRevisions: Map<number, number>
+  readonly ownRevisions: Map<number, { rev: number; adopted: string[] }>
   readonly rev: { current: number }
   readonly chain: { current: Promise<ClinicalChangesetView | null> }
   readonly failure: { current: { version: number; error: unknown } }
@@ -212,18 +212,35 @@ export function useClinicalChangeset(options: UseClinicalChangesetOptions) {
       let expectedRev = editOptions.expectedRev ?? latestRevRef.current
       const runEdit = async (): Promise<ClinicalChangesetView> => {
         if (editFailureRef.current.version !== failureVersion || (editOptions.automatic && editFailureRef.current.error !== null)) throw editFailureRef.current.error
-        while (ownRevisions.has(expectedRev)) expectedRev = ownRevisions.get(expectedRev)!
+        // 只沿当前就诊自己的成功修订消除在途连续输入中的重复采纳。失败或其他人的写入不会消费来源。
+        const consumed = new Set<string>()
+        for (let prior = ownRevisions.get(expectedRev); prior; prior = ownRevisions.get(expectedRev)) {
+          for (const key of prior.adopted) consumed.add(key)
+          expectedRev = prior.rev
+        }
+        const adopted: string[] = []
+        const queuedEdits = edits.map(edit => {
+          if (!edit.operations) return edit
+          const operations = edit.operations.map(operation => {
+            if (operation.kind !== 'set' || operation.adoptedFromDraftId === undefined) return operation
+            const key = JSON.stringify([editGroupKey(edit), operation.fieldPath, operation.adoptedFromDraftId])
+            if (consumed.has(key)) return { kind: operation.kind, fieldPath: operation.fieldPath, value: operation.value }
+            adopted.push(key)
+            return operation
+          })
+          return { ...edit, operations }
+        })
         const executeOnce = async () => {
           const response = await editClinicalChangeset(
             {
               subjectKind,
               subjectId: safeSubjectId,
               expectedRev,
-              edits: [...edits],
+              edits: queuedEdits,
             },
             newIdempotencyKey(),
           )
-          ownRevisions.set(expectedRev, response.data.changeset.rev)
+          ownRevisions.set(expectedRev, { rev: response.data.changeset.rev, adopted })
           syncChangesetCache(response.data.changeset)
           editFailureRef.current = { version: failureVersion, error: null }
           return response.data.changeset
@@ -235,7 +252,7 @@ export function useClinicalChangeset(options: UseClinicalChangesetOptions) {
           if (
             error instanceof ApiClientError
             && error.status === 409
-            && (error.code === CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_REV_CONFLICT || error.code === 'CLINICAL_FACT_VERSION_CONFLICT')
+            && (error.code === CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_REV_CONFLICT || error.code === CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED || error.code === 'CLINICAL_FACT_VERSION_CONFLICT')
           ) {
             await refreshChangeset().catch(() => {})
           }

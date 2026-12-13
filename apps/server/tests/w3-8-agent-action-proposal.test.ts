@@ -60,6 +60,7 @@ import {
   AuditQuery,
   TABLE_OWNERSHIP_MANIFEST,
   createDefaultRuntimeAssemblyProfile,
+  runWithInProcessProposalDispatch,
   type ActorContext,
   type AgentActionProposalFaultHooks,
   type DelegatedSessionVerifierPort,
@@ -844,6 +845,41 @@ describe('Preview W3-8｜第 ② 档操作提议、授权清单 access_kind、�
     expect(restartedCapByOp.get('inbound.backfill.trigger')).toBe('batch')
     expect(restartedCapByOp.get('encounter.consultation.ask')).toBe('auto')
   }, 30_000)
+
+  it('纵向闭环写入仅限医生本人，拒绝提议授权、沙箱评估直调和历史提议分发', async () => {
+    const { runtime } = await createManagedRuntime()
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', DEMO_PASSWORD)
+    const practitionerRoleId = 'practitioner-role-outpatient-doctor'
+    const headers = new Headers({
+      cookie: await signIn(runtime, 'doctor@demo.clinmesh.local', DEMO_PASSWORD),
+      [PRACTITIONER_ROLE_HEADER]: practitionerRoleId,
+    })
+    for (const operationId of [
+      'longitudinal.closure.claim-orphan',
+      'longitudinal.closure.return-visit',
+      'longitudinal.closure.abnormal-followup',
+      'longitudinal.closure.issue-external',
+    ]) {
+      const actor = await runtime.identity.resolveActorContext(headers, operationId)
+      const { grantRes: evaluation } = await mintExternalGrant(runtime, adminCookie, {
+        name: `Evaluation ${operationId}`, practitionerRoleId, operationIds: [operationId], purpose: 'evaluation',
+      })
+      expect(evaluation.status, operationId).toBe(403)
+      expect(apiErrorSchema.parse(await evaluation.json()).error.code).toBe('OPERATION_IDENTITY_NOT_ALLOWED')
+      const { grantRes: proposal } = await mintExternalGrant(runtime, adminCookie, {
+        name: `Proposal ${operationId}`, practitionerRoleId, operationIds: ['agent-action.propose'], proposeOperationIds: [operationId],
+      })
+      expect(proposal.status, operationId).toBe(403)
+      expect(apiErrorSchema.parse(await proposal.json()).error.code).toBe('OPERATION_NOT_PROPOSABLE')
+
+      const dispatchHeaders = new Headers()
+      await expect(runWithInProcessProposalDispatch(dispatchHeaders, {
+        kind: 'approved-proposal', actor, epoch: actor.epoch, workspaceId: actor.workspaceId,
+        operationId, proposalId: randomUUID(),
+      }, () => runtime.identity.resolveActorContext(dispatchHeaders, operationId)))
+        .rejects.toMatchObject({ code: 'OPERATION_NOT_PROPOSABLE' })
+    }
+  })
 
   it('外部 Grant 区分 invoke 与 propose：允许 propose 仅限人类第 ② 档操作但网关禁止直调，拒绝不可提议操作与外部伪造上下文', async () => {
     const { runtime } = await createManagedRuntime()

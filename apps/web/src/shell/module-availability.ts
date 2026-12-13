@@ -70,6 +70,7 @@ export function isModuleDisabledError(error: unknown): boolean {
 function inferModuleIdFromPath(rawPath: string | undefined): ContractModuleId | undefined {
   if (rawPath === undefined || rawPath.length === 0) return undefined
   const pathname = rawPath.split('?', 1)[0] ?? rawPath
+  if (pathname.startsWith('/api/his/v1/longitudinal/')) return 'longitudinal-care'
   if (pathname === '/api/voice' || pathname.startsWith('/api/voice/')) return 'voice'
   if (pathname === '/api/his/v1/clinical-changesets' || pathname.startsWith('/api/his/v1/clinical-changesets/')) return 'clinical-proposal'
   if (pathname === '/fhir/R5' || pathname.startsWith('/fhir/R5/')) return 'fhir-interop'
@@ -268,8 +269,10 @@ export function isRoleEnabled(
     case 'registrar':
       return isModuleEnabled(enabledModules, 'outpatient', runtimeDisabled)
         || isModuleEnabled(enabledModules, 'inpatient', runtimeDisabled)
-    case 'triage-nurse':
     case 'outpatient-doctor':
+      return isModuleEnabled(enabledModules, 'outpatient', runtimeDisabled)
+        || isModuleEnabled(enabledModules, 'longitudinal-care', runtimeDisabled)
+    case 'triage-nurse':
       return isModuleEnabled(enabledModules, 'outpatient', runtimeDisabled)
     case 'cashier':
       return isModuleEnabled(enabledModules, 'billing', runtimeDisabled)

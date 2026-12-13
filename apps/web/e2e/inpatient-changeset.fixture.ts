@@ -1,7 +1,59 @@
+import { sessionContextSchema } from '@clinmesh/contracts/his'
+import type { startBrowserServer } from '../../server/tests/browser-server.ts'
 import { randomUUID } from 'node:crypto'
 import type { APIResponse, Page } from '@playwright/test'
 import { editClinicalChangesetResponseSchema, previewClinicalChangesetSignResponseSchema, readClinicalChangesetResponseSchema, signClinicalChangesetResponseSchema, type EditGroupInput } from '@clinmesh/contracts/clinical-proposal'
 import { expect } from './fixtures.ts'
+
+export async function issueClinicalAssistGrant(
+  server: Awaited<ReturnType<typeof startBrowserServer>>,
+  account: 'doctor' | 'inpatient-doctor' = 'doctor',
+): Promise<string> {
+  const adminSignIn = await server.runtime.app.request('/api/auth/sign-in/email', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: server.origin },
+    body: JSON.stringify({ email: 'admin@demo.clinmesh.local', password: server.password }),
+  })
+  expect(adminSignIn.status).toBe(200)
+  const adminCookie = adminSignIn.headers.get('set-cookie')?.split(';')[0] ?? ''
+  expect(adminCookie).not.toBe('')
+
+  const doctorSignIn = await server.runtime.app.request('/api/auth/sign-in/email', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: server.origin },
+    body: JSON.stringify({ email: `${account}@demo.clinmesh.local`, password: server.password }),
+  })
+  expect(doctorSignIn.status).toBe(200)
+  const doctorCookie = doctorSignIn.headers.get('set-cookie')?.split(';')[0] ?? ''
+  const doctorContextRes = await server.runtime.app.request('/api/auth/context', {
+    headers: { cookie: doctorCookie },
+  })
+  expect(doctorContextRes.status).toBe(200)
+  const { practitionerRoleId } = sessionContextSchema.parse(await doctorContextRes.json()).actor
+  expect(practitionerRoleId).toBeTruthy()
+  const adminHeaders = new Headers({
+    cookie: adminCookie,
+    origin: server.origin,
+    'x-clinmesh-practitioner-role': 'practitioner-role-administrator',
+  })
+  const client = await server.runtime.identity.createAgentClient(
+    adminHeaders,
+    { name: `e2e-clinical-agent-${randomUUID().slice(0, 8)}` },
+    randomUUID(),
+  )
+  const grant = await server.runtime.identity.createAgentGrant(
+    adminHeaders,
+    {
+      agentClientId: client.agentClientId,
+      operationIds: ['clinical-changeset.propose', 'clinical-changeset.read'],
+      practitionerRoleId: practitionerRoleId!,
+      purpose: 'assist',
+      ttlSeconds: 3_600,
+    },
+    randomUUID(),
+  )
+  return grant.token
+}
 
 export async function reviewInpatientChangeset(page: Page, expectedGroups?: number) {
   const bar = page.locator('[data-changeset-sign-bar="true"]')

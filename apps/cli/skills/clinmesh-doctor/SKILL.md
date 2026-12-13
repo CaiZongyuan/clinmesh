@@ -544,7 +544,7 @@ clinmesh command receipt get --operation-id care-team.transfer --idempotency-key
 ```sh
 clinmesh clinical-changeset propose --input '{"subjectKind":"outpatient","subjectId":"case-demo","expectedRev":0,"turnId":"turn-exam","proposals":[{"groupKind":"clinical-note","entries":[{"fieldPath":"clinicalNote.physicalExamination","operation":"set","value":"双肺呼吸音清","ambientSource":{"sessionId":"session-demo","seq":0,"streamId":"stream-demo","startMs":10,"endMs":200}}]}]}' --idempotency-key <key>
 ```
-- `clinical-changeset.edit`（`draft · write`，仅 `human`，门诊医生与住院医生）：写入医生内容层并将对应字段路径加锁（清空字段、删除行与丢弃整组同样加锁）；直接修改智能体草稿视为采纳；首次编辑自动创建变更并导入旧路径未提交草稿；不触发签批预演。当待签批变更已持有对应门诊组内容时，直接调用对应的 12 个门诊旧草稿操作将返回 `409 CHANGESET_OWNS_DRAFT`。
+- `clinical-changeset.edit`（`draft · write`，仅 `human`，门诊医生与住院医生）：写入医生内容层并将对应字段路径加锁（清空字段、删除行与丢弃整组同样加锁）；直接修改预填草稿时指定草稿标识以采纳；首次编辑自动创建变更并导入旧路径未提交草稿；不触发签批预演。当待签批变更已持有对应门诊组内容时，直接调用对应的 12 个门诊旧草稿操作将返回 `409 CHANGESET_OWNS_DRAFT`。
 - `clinical-changeset.adopt`（`draft · write`，仅 `human`，门诊医生与住院医生）：逐条、逐字段、逐行或按区块采纳草稿移入医生内容并加锁，审计记录采纳条目、提出者与采纳人；当所引用资料更新或新报告入账导致草稿过期时，批量采纳自动跳过过期条目，单条采纳须显式传 `confirmStale: true`（否则返回 `409 CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED`）。
 - `clinical-changeset.dismiss`（`draft · write`，仅 `human`，门诊医生与住院医生）：按条目列表丢弃或按 `turnId` 一键撤销本轮全部未采纳草稿。
 - 新提议与同组其他建议撞号时返回 `409 CHANGESET_REV_CONFLICT`，重读后更换 `draftId`，使用最新修订号和新幂等键重试。`rowId` 与字段路径或行内容不一致时返回 `400 CHANGESET_INVALID_FIELD_PATH`，核对后重新提交。
@@ -555,6 +555,8 @@ clinmesh clinical-changeset propose --input '{"subjectKind":"outpatient","subjec
 - `clinical-changeset.recover`（`command · high-risk-write`，仅 `human`，门诊医生与住院医生）：处理失败组或对账冻结的外部写入组。处于 `executing` 或对账冻结态的外部组不可重试、放弃、退回草稿或同事接手（返回 `409 CHANGESET_GROUP_RECONCILIATION_FROZEN`，同槽位新建草稿返回 `409 CHANGESET_ATTENTION_REQUIRED`），仅支持医生人工核实后通过 `reconcile-verdict` 登记对账结论（`confirmed-applied` → `committed` 或 `confirmed-not-applied` → `failed`）离开冻结。内部失败组支持 `retry-original-key`（仅原执行医生本人，先查原键回执，命中补记 `committed`，否则原键原载荷重放）、`return-to-draft`（仅原执行医生本人）、`discard` 与 `colleague-takeover`（若原回执已存在则自动作废接手并补记 `committed`，否则同事务 `skipped` + 新承接草稿组）；外部失败组仅支持 `retry-original-key`（严禁换键，递增 `lease_version` 租约版本栅栏，旧尝试晚到结果不匹配则忽略）或 `discard`（重开须新建一组）。全部未处理退回、失败与冻结组处理完毕后变更回到 `open`；进程异常中断残留的 `executing` 组在服务端重启恢复时，内部组转为 `failed`，外部写端口组转为 `ambiguous` + 对账冻结，变更进入 `attention-required`。
 - `clinical-changeset.directive.acknowledge`（`command · high-risk-write`，仅 `human`，门诊医生）：记录门诊医生本人已将 `structured-directive` 生成的结构化临床指令录入医院系统的声明（写入 `copy_acknowledged_at` 与 `copy_acknowledged_by_actor_id`，要求幂等键与回执预期状态 `expectedStatus` 并发校验），全部结构化指令确认录入后方可解除 `structured-directives-acknowledged` 完诊阻断。
 
+`clinical-changeset.edit` 的 `set` 和 `upsert-row` 在操作内用 `adoptedFromDraftId` 标明替换、追加或修改采纳的建议。收到 `409 CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED` 后重新读取，医生本人核对更新资料后才可用新幂等键在该操作传 `confirmStale: true`。禁止从 `stale` 自动生成确认。独立手写不传这两个字段，同字段或同行的建议均保留，引用事实仍待核验。
+
 草稿的 `reportedFactReferences` 为独立的自报事实引用数组，每项是 `{ factId, sourceReference, sourceVersion }`，不替代原 `sourceReferences` FHIR 引用。医生 `clinical-changeset.adopt` 或直接修改草稿的 `clinical-changeset.edit` 在同一事务核验本次实际采纳的引用，患者、主体或版本不符时整次回滚；`confirmStale` 不能越过事实版本门禁。提出、预览、丢弃和未采纳均不采信。草稿与采纳审计保留引用和医生身份，旧 JSON 仍可读；没有智能体采信工具。外院单据身份核对放行独立于事实采信，草稿采纳不放行隔离资料。
 
 ## 在途检查结果闭环
@@ -564,6 +566,22 @@ clinmesh clinical-changeset propose --input '{"subjectKind":"outpatient","subjec
 ```bash
 clinmesh longitudinal closure list --patient-id <patient-id>
 clinmesh longitudinal closure read --closure-id <closure-id>
+clinmesh longitudinal closure claim-orphan --input @claim-orphan.json --idempotency-key <key>
+clinmesh longitudinal closure abnormal-followup --input @abnormal-followup.json --idempotency-key <key>
+clinmesh longitudinal closure issue-external --input @issue-external.json --idempotency-key <key> --yes
+clinmesh longitudinal closure return-visit --input @return-visit.json --idempotency-key <key>
+```
+
+上述四个写命令仅供人类门诊医生本人操作。输入文件直接填写业务字段，均含 `patientId`。认领另填 `receiptId`，只接受本人可访问患者的未关联当前回执。异常随访另填 `reportId`、整数 `reportVersion` 与 `priority`，已有闭环填 `closureId`，未建环的本院报告填原申请 `serviceRequestId`，二者互斥。外送签发另填在诊 `encounterId`、`placerOrderNo`、`service`、`performer` 与 `priority`，核对后确认。急件 `urgent` 两小时，高优先级 `high` 当日，常规 `routine` 无截止。回诊另填 `closureId`，须为责任医生且原门诊完诊未超过 72 业务小时。成功后使用新 `caseId`，原就诊保持锁定。
+
+未建环申请示例 `{"patientId":"synthetic-patient","serviceRequestId":"synthetic-order","reportId":"synthetic-report","reportVersion":1,"priority":"high"}`。
+
+传输中断先用原操作编号和原键查询命令回执，确认不存在时再用原输入和原键重放。完诊后，原责任医生仍可用原输入和原键恢复已签发的外送回执，不能补开新单。`ROLE_NOT_ALLOWED` 核对岗位和责任，`WORKFLOW_CONFLICT` 刷新闭环与回执，核对报告版本、申请单号和时限。`CONTEXT_INACTIVE` 停止旧 Epoch 操作。禁止用新键绕过拒绝。
+
+仅当前负责的门诊医生本人可执行高风险操作 `longitudinal.closure.review`。核对详情的 `reviewTasks` 中对应版本的结论、结果及待回项目后，在 `closure-review.json` 填入 `closureId`、`patientId`、`reportId` 和整数 `reportVersion`。同一请求重用原幂等键。403 时停止并核对岗位，409 时重新读取并人工核对。医技已阅和他人复核均不能替代本人核对，此命令不放行报告。
+
+```bash
+clinmesh longitudinal closure review --input @closure-review.json --idempotency-key <key>
 ```
 
 ## 待签批变更命令
@@ -617,7 +635,7 @@ clinmesh command receipt get --operation-id clinical-changeset.directive.acknowl
 }
 ```
 
-`changeset-edit.json` 合成示例（仅限人类医生调用）：
+`changeset-edit.json` 合成示例（仅限医生本人核对过期建议后调用）：
 
 ```json
 {
@@ -633,8 +651,9 @@ clinmesh command receipt get --operation-id clinical-changeset.directive.acknowl
         {
           "kind": "set",
           "fieldPath": "clinicalNote.chiefComplaint",
+          "value": "咳嗽3天",
           "adoptedFromDraftId": "<draft-id>",
-          "value": "咳嗽3天"
+          "confirmStale": true
         }
       ]
     }

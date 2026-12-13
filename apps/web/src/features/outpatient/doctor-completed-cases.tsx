@@ -51,6 +51,7 @@ import {
 import { WorkspaceSelect } from '../../shell/workspace-select.tsx'
 import { WorkspaceHeaderPatient } from '../../shell/workspace-card-layout.tsx'
 import { completedDownstreamKey } from './workspace-events.ts'
+import { ClosureActions } from './closure-actions.tsx'
 
 interface DoctorCompletedCaseLibraryProps {
   onActiveCaseChange?: (caseId: string | undefined) => void
@@ -447,7 +448,9 @@ function CompletedCaseDetailView({ canCorrectReports, catalog, detail, locale, o
         <Fact label={messages.status} value={messages.encounterCompleted} />
       </dl>
 
-      <div className="flex">
+      <div className="flex flex-wrap items-center gap-2">
+        <ClosureActions completedCaseId={detail.caseId} session={session} locale={locale} patientId={detail.patient.id} encounterId={detail.encounter.id}
+          requests={[...detail.laboratoryRequests, ...detail.examinationRequests, ...detail.imagingRequests, ...detail.pathologyRequests]} />
         <DiseasePackPopover asOf={detail.completedAt} canWrite={false} chipClassName="h-6 gap-1 rounded-md px-2 text-xs font-normal"
           locale={locale} scope={scope} target={{ caseId: detail.caseId, kind: 'outpatient' }} />
       </div>

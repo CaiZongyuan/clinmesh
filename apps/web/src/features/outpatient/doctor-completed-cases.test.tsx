@@ -7,7 +7,7 @@ import {
   type SessionContext,
 } from '@clinmesh/contracts/his'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen, within } from '@testing-library/react'
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DoctorCompletedCaseLibrary } from './doctor-completed-cases.tsx'
@@ -48,6 +48,72 @@ const doctorSession: SessionContext = {
 }
 
 describe('DoctorCompletedCaseLibrary prescription check elements', () => {
+  it('W4-7b 完诊病例按患者读取闭环，仅从当前就诊发起回诊', async () => {
+    const patient = { id: 'pat', identifier: 'SYN-RETURN', name: '合成回诊患者', synthetic: true, versionId: '1' }
+    const detail = { caseId: 'case', patient, completedAt: '2026-08-24T01:00:00Z', encounter: { id: 'enc', status: 'completed', versionId: '6' }, clinicalDocuments: [], laboratoryRequests: [], examinationRequests: [examinationFixture()], timeline: [] }
+    const followups: unknown[] = []
+    const requests: unknown[] = []
+    let key = ''
+    let detailReads = 0
+    const lookups: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname === '/api/auth/context') return Response.json(doctorSession)
+      if (url.pathname === '/api/his/v1/doctor/completed-cases') return Response.json({ items: [{ caseId: detail.caseId, patient, completedAt: detail.completedAt, encounterId: 'enc', encounterVersion: '6' }], page: 1, pageSize: 20, total: 1 })
+      if (url.pathname.endsWith('/completed-cases/case')) { detailReads++; return Response.json(detail) }
+      if (url.pathname.endsWith('/catalogs/clinical')) return Response.json({ diagnoses: [], laboratory: [], medications: [], prescriptionConclusionSupported: true })
+      if (url.pathname.endsWith('/longitudinal/closures') && url.search === '?patientId=pat') return Response.json({ closures: ['other', 'enc'].map(originEncounterId => ({
+        closureId: `closure-${originEncounterId}`, kind: 'in-flight-encounter', patientId: 'pat', originEncounterId, taskId: 'task',
+        ownerRoleId: doctorSession.actor.practitionerRoleId, organizationId: 'org', status: 'awaiting-report', revision: 1, contact: 'not-required',
+        pendingRequestIds: ['req'], cancelledRequestIds: [], reports: [], criticalAlerts: null, dueAt: null, escalationDeadlineAt: null,
+      })) })
+      if (url.pathname.endsWith('/closures/abnormal-followup')) {
+        followups.push(JSON.parse(String(init?.body)))
+        return Response.json({ auditId: 'audit', requestId: 'request', effects: [], warnings: [], data: { closureId: 'abnormal' } })
+      }
+      if (url.pathname.endsWith('/closures/return-visit')) {
+        requests.push(JSON.parse(String(init?.body)))
+        key = new Headers(init?.headers).get('Idempotency-Key')!
+        throw new TypeError('合成响应丢失')
+      }
+      if (url.pathname.endsWith('/command-receipts')) {
+        lookups.push(url.search)
+        return Response.json({ operationId: 'longitudinal.closure.return-visit', idempotencyKey: key, status: 'completed',
+          response: { auditId: 'audit', requestId: 'request', effects: [], warnings: [], data: {
+            accountId: 'account', caseId: 'new', consultationVersion: 1, doctorTaskId: 'task', doctorTaskVersion: '1',
+            encounterId: 'new-enc', encounterVersion: '1', initialTaskId: 'task', intakeSource: 'return-window', patientId: 'pat',
+            registrationId: 'reg', registrationNumber: 'SYN-1', responsiblePractitionerRoleId: doctorSession.actor.practitionerRoleId,
+            status: 'first-visit', originEncounterId: 'enc', paymentPolicy: 'waived',
+          } } })
+      }
+      return Response.json({}, { status: 409 })
+    }))
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } }); clients.push(client)
+    render(<QueryClientProvider client={client}><DoctorCompletedCaseLibrary locale="zh-CN" navigation={null} onOpenCorrection={() => {}} session={{ ...doctorSession, enabledModules: ['outpatient', 'longitudinal-care'] }} /></QueryClientProvider>)
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: `查看病例 ${patient.name}` }))
+    await user.click(await screen.findByRole('button', { name: '检查结果闭环' }))
+    const followup = await screen.findByRole('button', { name: '异常随访' })
+    expect(followup.closest('[data-agent-hidden]')).not.toBeNull()
+    await user.click(followup)
+    await screen.findByText('已登记追踪。')
+    expect(followups).toEqual([{ input: { patientId: 'pat', serviceRequestId: 'service-ecg', reportId: 'report-ecg', reportVersion: 1, priority: 'routine' } }])
+    const returnVisit = await screen.findByRole('button', { name: '72 小时免收回诊' })
+    expect(returnVisit.closest('[data-agent-hidden]')).not.toBeNull()
+    await user.click(returnVisit)
+    expect(requests).toEqual([{ input: { patientId: 'pat', closureId: 'closure-enc' } }])
+    expect(key).toBeTruthy()
+    await user.keyboard('{Escape}')
+    await user.click(await screen.findByRole('button', { name: '检查结果闭环' }))
+    const recover = await screen.findByRole('button', { name: '恢复原闭环操作' })
+    expect(recover.closest('[data-agent-hidden]')).not.toBeNull()
+    await user.click(recover)
+    await screen.findByText('已建回诊病例，请在接诊队列查看。')
+    expect(lookups).toEqual([`?operationId=longitudinal.closure.return-visit&idempotencyKey=${key}`])
+    expect(requests).toHaveLength(1)
+    await waitFor(() => expect(detailReads).toBe(2))
+  })
   it.each([
     ['issued', '待执行', 'Pending'],
     ['accepted', '待执行', 'Pending'],
