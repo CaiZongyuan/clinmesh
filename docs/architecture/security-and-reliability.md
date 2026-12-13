@@ -74,7 +74,7 @@ AND workflow state and target references
 
 岗位权限与患者责任范围必须同时满足。`identity` 在业务生命周期事务内维护 `care_team_assignment`；门诊显式转交同步更新主诊责任，交接只读窗口为 72 小时，不转让原签名。随访护士（`followup-nurse`）不因团队成员身份获得医生签署权。
 
-`ACCESS_JUDGMENT_PORT` 分层核对系统主体范围、管理员隔离、个人责任、科室或病区单元池与业务模块贡献的关联任务，分别裁决读、写和认领。管理员不因管理权限获得全院临床读写权。列表先用 SQL 限定范围再排序、分页与统计；FHIR 读取、检索、历史和关联展开遵守同一范围，越界单资源读取返回 404。
+`ACCESS_JUDGMENT_PORT` 分层核对系统主体范围、管理员隔离、个人责任、科室或病区单元池与业务模块贡献的关联任务，分别裁决读、写和认领。管理员不因管理权限获得全院临床读写权。列表先用 SQL 限定范围再排序、分页与统计；FHIR 读取、检索、历史和关联展开遵守同一范围，越界单资源读取返回 404。外围临床数据面同样强制接入 `ACCESS_JUDGMENT_PORT`：绑定病例／患者的 `/api/artifacts*`（列表按可读过滤并修正总数与分页，详情／导出／版本要求读权限，新建／更新／恢复要求写权限）、非管理员访问 `/api/sim/v1/synthetic-cases/:caseId*`（移除 `registrar`，仅放行当前有权读取对应物化主体的临床岗位）、`POST /api/agents/sessions` 与 `POST /api/agents/side-question` 临床主体绑定、`GET /api/his/v1/patients/:patientId/clinical-fact-ledger` 的非患者主体参数（同步校验归属 422 与主体读权限 403）以及 `POST /api/data/v1/lakehouse/research/export.csv` 的服务端患者检索均按同一照护团队边界裁决，无权返回 403 `ROLE_NOT_ALLOWED` 或仅导出当前可读患者。
 
 ### 科室值班与备班
 

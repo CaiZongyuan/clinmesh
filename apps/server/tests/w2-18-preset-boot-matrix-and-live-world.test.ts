@@ -1729,12 +1729,25 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
         SELECT actor_id FROM workspace_actor WHERE workspace_id = ? LIMIT 1
       `).get(repoCtx.workspaceId) as { actor_id: string }
       runtime.database.driver.prepare(`
+        INSERT INTO diagnostic_closure (
+          workspace_id, epoch, closure_id, task_id, patient_id, origin_encounter_id,
+          organization_id, owner_role_id, kind, status, contact, release_events_json,
+          revision, created_at, updated_at
+        ) VALUES (
+          ?, ?, 'dc-p02-1', 'task-dc-p02-1', ?, NULL,
+          'dept-pulmonary', ?, 'external-order-tracking', 'pending-review', 'not-required', '[]',
+          1, '2026-12-09T02:00:00.000Z', '2026-12-09T02:00:00.000Z'
+        )
+      `).run(repoCtx.workspaceId, repoCtx.epoch, patientId, doctor.practitionerRoleId)
+      runtime.database.driver.prepare(`
         INSERT INTO care_team_assignment (
           workspace_id, epoch, assignment_id, patient_id, subject_kind, subject_id,
           team_role, organization_id, location_id, practitioner_role_id, status,
           readonly_until, source_kind, source_reference, transferred_from_practitioner_role_id,
           assigned_by_actor_id, assigned_at, ended_at
-        ) VALUES (?, ?, ?, ?, 'patient', ?, 'outpatient-attending', 'dept-pulmonary', NULL, ?, 'active', NULL, 'external-sync', ?, NULL, ?, ?, NULL)
+        ) VALUES
+          (?, ?, ?, ?, 'patient', ?, 'outpatient-attending', 'dept-pulmonary', NULL, ?, 'active', NULL, 'external-sync', ?, NULL, ?, ?, NULL),
+          (?, ?, ?, ?, 'diagnostic-closure', 'dc-p02-1', 'outpatient-attending', 'dept-pulmonary', NULL, ?, 'active', NULL, 'diagnostic-closure-open', 'Task/task-dc-p02-1', NULL, ?, ?, NULL)
       `).run(
         repoCtx.workspaceId,
         repoCtx.epoch,
@@ -1743,6 +1756,13 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
         patientId,
         doctor.practitionerRoleId,
         `Patient/${patientId}`,
+        p02Actor.actor_id,
+        '2026-12-09T02:00:00.000Z',
+        repoCtx.workspaceId,
+        repoCtx.epoch,
+        `cta-p02-dc-${patientId}`,
+        patientId,
+        doctor.practitionerRoleId,
         p02Actor.actor_id,
         '2026-12-09T02:00:00.000Z',
       )
@@ -1955,6 +1975,66 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
       const p03Actor = baseRuntime.database.driver.prepare(`
         SELECT actor_id FROM workspace_actor WHERE workspace_id = ? LIMIT 1
       `).get(repoCtx.workspaceId) as { actor_id: string }
+      const p03Goals = ['糖化血红蛋白达标']
+      baseRuntime.database.driver.transaction(() => {
+        baseRuntime.database.driver.prepare(`
+          INSERT INTO care_plan (
+            workspace_id, epoch, plan_id, fhir_id, patient_id, origin_encounter_id,
+            author_role_id, organization_id, status, current_version, effective_at,
+            pack_id, pack_version, protocol_id, protocol_version, goals_json
+          ) VALUES (
+            ?, ?, 'cp-p03-1', 'cp-p03-1', ?, NULL,
+            ?, 'dept-endocrinology', 'active', 1, '2026-12-09T02:00:00.000Z',
+            'pack-endocrinology', '1.0.0', 'proto-dm', '1.0.0', ?
+          )
+        `).run(repoCtx.workspaceId, repoCtx.epoch, patientId, doctor.practitionerRoleId, JSON.stringify(p03Goals))
+        baseRuntime.database.driver.prepare(`
+          INSERT INTO care_plan_revision (
+            workspace_id, epoch, plan_id, version, snapshot_json, author_role_id, revision_reason, created_at
+          ) VALUES (
+            ?, ?, 'cp-p03-1', 1, ?, ?, '初始激活糖尿病随访计划', '2026-12-09T02:00:00.000Z'
+          )
+        `).run(
+          repoCtx.workspaceId,
+          repoCtx.epoch,
+          JSON.stringify({
+            planId: 'cp-p03-1',
+            version: 1,
+            kind: 'activate',
+            status: 'active',
+            effectiveAt: '2026-12-09T02:00:00.000Z',
+            reason: '初始激活糖尿病随访计划',
+            patientId,
+            originEncounterId: null,
+            subjectKind: 'patient',
+            subjectId: patientId,
+            organizationId: 'dept-endocrinology',
+            authorRoleId: doctor.practitionerRoleId,
+            attendingRoleId: doctor.practitionerRoleId,
+            decisionId: 'dec-p03-1',
+            bindingRevision: 1,
+            packId: 'pack-endocrinology',
+            packVersion: '1.0.0',
+            goals: p03Goals,
+            contentHash: 'b'.repeat(64),
+            protocol: {
+              id: 'proto-dm',
+              version: '1.0.0',
+              titleZh: '糖尿病随访方案',
+              applicableStageIds: ['stage-1'],
+              candidateTimepoints: [{ id: 'tp-1' }],
+              abnormalityRules: [{ id: 'abn-1' }],
+              escalationThresholds: [{ id: 'esc-1' }],
+              exitConditions: [{ id: 'exit-1' }],
+              referralConditions: [{ id: 'ref-1' }],
+              derivedInputs: [],
+              educationNodes: [],
+              mandatoryInPersonTimepointIds: [],
+            },
+          }),
+          doctor.practitionerRoleId,
+        )
+      })()
       baseRuntime.database.driver.prepare(`
         INSERT INTO care_team_assignment (
           workspace_id, epoch, assignment_id, patient_id, subject_kind, subject_id,
