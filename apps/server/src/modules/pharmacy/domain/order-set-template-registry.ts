@@ -8,7 +8,10 @@ import {
 import { canonicalJsonHash, dedupeOrderSetReasons } from './pharmacy-helpers.ts'
 import { orderSetDisposition } from '@clinmesh/core/order-set-screening'
 
-export function combinePackItems(groups: readonly { packId?: string | undefined; items: OrderSetDraftItem[] }[]) {
+export function combinePackItems(
+  groups: readonly { packId?: string | undefined; items: OrderSetDraftItem[] }[],
+  returnedTemplates: 'all' | 'single' = 'all',
+) {
   const matches = new Map<string, Array<{ packId: string; item: OrderSetDraftItem }>>()
   const key = (item: OrderSetDraftItem) => JSON.stringify([item.key, item.kind, item.matchedCatalogId])
   for (const { packId, items } of groups) {
@@ -28,7 +31,7 @@ export function combinePackItems(groups: readonly { packId?: string | undefined;
     if (variants.size > 1) {
       reasons.push({ code: 'conflicting-pack-item', severity: 'exclude', messageZh: '不同专病包对同一条目的参数不一致，须核对后另行选择。',
         sourceReference: null, threshold: null, observedValue: null })
-    } else if (peers[0]!.item !== item && !reasons.some(reason => reason.severity === 'exclude')) {
+    } else if (returnedTemplates === 'all' && peers[0]!.item !== item && !reasons.some(reason => reason.severity === 'exclude')) {
       reasons.push({ code: 'duplicate-pack-item', severity: 'skip', messageZh: '相同目的与目录条目已在另一专病包中列出。',
         sourceReference: null, threshold: null, observedValue: null })
     }

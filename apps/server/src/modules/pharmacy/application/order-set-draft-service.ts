@@ -634,7 +634,7 @@ export class OrderSetDraftService {
         ))
       return { packId: entry.ownerPack?.packId, items }
     })
-    const combined = combinePackItems(screened)
+    const combined = combinePackItems(screened, templateId === undefined ? 'all' : 'single')
     const drafts = entries.map((entry, index): OrderSetDraft => {
       const template = entry.template
       const items = combined[index]!

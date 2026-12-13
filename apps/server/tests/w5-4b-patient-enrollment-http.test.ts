@@ -867,7 +867,7 @@ it('具备患者责任的非人类医生也不能首次执行退出命令', asyn
   expect(service.read(work.doctor.actor, patientId).items).toMatchObject([{ status: 'active', revision }])
 })
 
-it('W4-8a 指定单份套餐和查询全部套餐同样拦截跨包参数冲突', async () => {
+it.each(['相同', '冲突'])('W4-8a 指定单份套餐和查询全部套餐按返回范围去重并筛查跨包参数%s', async scenario => {
   const world = await open()
   const { caseId, patientId } = await startCase(world)
   const { cookie, actor } = world.doctor
@@ -881,7 +881,7 @@ it('W4-8a 指定单份套餐和查询全部套餐同样拦截跨包参数冲突'
   alternative.id = 'synthetic-workup'
   const option = alternative.items[0]!.options![0]!
   if (option.kind !== 'examination') throw new Error('合成检查夹具已变化')
-  option.indication = '合成冲突参数'
+  if (scenario === '冲突') option.indication = '合成冲突参数'
   const effective = [coronary, { ...renal, pack: { ...renal.pack, orderSets: [alternative] } }]
   const registry = { ...summary.registry, listEffective: () => effective }
   const mock = vi.spyOn(packs, 'activeRuntimeSummaryForSubject').mockReturnValue({ ...summary, registry,
@@ -892,8 +892,18 @@ it('W4-8a 指定单份套餐和查询全部套餐同样拦截跨包参数冲突'
       expect(result.status, await result.clone().text()).toBe(200)
       const { drafts } = orderSetDraftBundleSchema.parse(await result.json())
       expect(drafts).toHaveLength(suffix ? 1 : 2)
-      for (const draft of drafts) expect(draft.items[0]).toMatchObject({ candidate: null, disposition: 'excluded',
-        reasons: expect.arrayContaining([expect.objectContaining({ code: 'conflicting-pack-item' })]) })
+      if (suffix) expect(drafts[0]!.template.id).toBe(new URLSearchParams(suffix).get('templateId'))
+      for (const [index, draft] of drafts.entries()) {
+        if (scenario === '冲突') {
+          expect(draft.items[0]).toMatchObject({ candidate: null, disposition: 'excluded',
+            reasons: expect.arrayContaining([expect.objectContaining({ code: 'conflicting-pack-item' })]) })
+        } else if (index === 0) {
+          expect(draft.items[0]).toMatchObject({ candidate: { kind: 'examination' }, disposition: 'ready' })
+        } else {
+          expect(draft.items[0]).toMatchObject({ candidate: null, disposition: 'skipped',
+            reasons: expect.arrayContaining([expect.objectContaining({ code: 'duplicate-pack-item' })]) })
+        }
+      }
     }
   } finally { mock.mockRestore() }
 })
