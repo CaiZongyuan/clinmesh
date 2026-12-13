@@ -64,6 +64,7 @@ export interface ClinicalEvidenceServiceOptions {
   readonly externalEvidenceSource: ExternalEvidenceSourcePort
   readonly inpatientHost?: ClinicalEvidenceInpatientHost | undefined
   readonly privateOperators?: readonly PrivateClinicalOperator[] | undefined
+  readonly collectPatientDocuments?: (() => void) | undefined
 }
 
 /**
@@ -82,6 +83,7 @@ export class ClinicalEvidenceService implements ClinicalEvidencePort {
   readonly knowledgePipeline: KnowledgePipelineService
   readonly knowledgeSemantics: KnowledgeSemanticService
   readonly privateOperators: readonly PrivateClinicalOperator[]
+  readonly collectPatientDocuments?: (() => void) | undefined
   #externalEvidenceSource: ExternalEvidenceSourcePort
   #inpatientHost: ClinicalEvidenceInpatientHost | undefined
 
@@ -105,6 +107,7 @@ export class ClinicalEvidenceService implements ClinicalEvidencePort {
     this.knowledgeSemantics = options.knowledgeSemantics
     this.#externalEvidenceSource = options.externalEvidenceSource
     this.privateOperators = Object.freeze([...(options.privateOperators ?? [])])
+    this.collectPatientDocuments = options.collectPatientDocuments
     this.#inpatientHost = options.inpatientHost
   }
 

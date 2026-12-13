@@ -700,6 +700,7 @@ export function createClinicalEvidenceModule(
           knowledgePipeline,
           knowledgeSemantics,
           localIngestion,
+          ...(documentStore === undefined ? {} : { collectPatientDocuments: documentStore.collect.bind(documentStore) }),
           ...(mergedPrivateOps?.operators === undefined ? {} : { privateOperators: mergedPrivateOps.operators }),
         })
         clinicalEvidence = selfAssembledService
@@ -793,7 +794,6 @@ export function createClinicalEvidenceModule(
           review?.start()
         },
         shutdown() {
-          clearInterval(documentStore?.timer)
           unregisterFeed?.()
           review?.close()
           conceptMappingsRef?.registerStandardDiagnosisConceptChecker?.(undefined)

@@ -27,19 +27,17 @@ export function doctorDocuments(unit: UnitOfWork, store: PatientDocumentStore,
     return { row, resource }
   }
   function archive(actor: ActorContext, caseId: string, input: z.infer<typeof documentTargetSchema>, idempotencyKey: string) {
-    let scope: ReturnType<typeof subject>
-    try { scope = subject(actor, caseId) } catch (error) {
-      unit.commands.recordAuditEvent(actor, 'evidence.document.archive', { caseId, ...input }, 'failed')
-      throw error
-    }
     const { documentId, version } = input
     const reference = `DocumentReference/${documentId}`
+    let scope: ReturnType<typeof subject> | undefined
     return unit.commands.execute({ context: actor, operation: 'evidence.document.archive',
       idempotencyKey, expectedVersions: { [reference]: String(version) },
       input: { ...input, caseId }, dataSchema: documentTargetSchema,
+      authorize: () => { scope = subject(actor, caseId) },
     }, () => {
-      const { row, resource } = exact(scope, documentId, version)
-      store.archive(scope, row)
+      const current = scope ?? subject(actor, caseId)
+      const { row, resource } = exact(current, documentId, version)
+      store.archive(current, row)
       fhir.update(actor, { ...resource, status: 'superseded' }, String(version))
       return { data: { documentId, version: version + 1 }, effects: [{ kind: 'updated', reference, versionId: String(version + 1) }] }
     })

@@ -892,6 +892,7 @@ export interface ClinicalEvidencePort extends ClinicalEvidenceRouterPort {
   setInpatientHost?(host: ClinicalEvidenceInpatientHost | undefined): void
   readonly privateOperators?: readonly PrivateClinicalOperator[] | undefined
   verifyStartupActivePacks?(): { readonly demotedPackIds: readonly string[]; readonly verifiedPackIds: readonly string[] }
+  readonly collectPatientDocuments?: (() => void) | undefined
 }
 
 export interface OrphanClaims {

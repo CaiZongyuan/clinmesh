@@ -17,15 +17,11 @@ type Subject = { workspaceId: string; epoch: string; patientId: string }
 
 export class PatientDocumentStore {
   readonly root: string
-  readonly timer: NodeJS.Timeout
 
   constructor(private readonly database: UnitOfWork['database']) {
     const path = resolve(database.databasePath)
     this.root = path.startsWith(resolve(tmpdir()) + sep) ? join(dirname(path), 'patient-originals', digest(path))
       : join(homedir(), '.clinmesh', 'patient-originals', digest(path))
-    this.timer = setInterval(() => this.collect(), 60_000)
-    this.timer.unref()
-    this.collect()
   }
 
   collect() {

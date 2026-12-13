@@ -1,6 +1,7 @@
 import { existsSync, globSync, readdirSync, readFileSync } from 'node:fs'
 import { builtinModules } from 'node:module'
 import { basename, join, relative, resolve, sep } from 'node:path'
+import ts from 'typescript'
 import { fhirCapabilityRegistry } from '@clinmesh/contracts/fhir'
 import { hisOperationCatalog } from '@clinmesh/contracts/his-operations'
 
@@ -108,6 +109,45 @@ const NODE_BUILTIN_IMPORT_RE = new RegExp(
 )
 const PLATFORM_OR_ENV_RE = new RegExp(`(?:${PLATFORM_IMPORT_RE.source}|${ENV_ACCESS_RE.source})`)
 const CORE_NODE_BUILTIN_EXEMPTIONS = new Set(['packages/ontology/src/node.ts'])
+const DOM_GLOBAL_IDENTIFIERS = new Set(['window', 'document', 'localStorage'])
+
+function hasForbiddenDomOrEnvReference(text: string): boolean {
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.JSX, text)
+  const tokens: Array<{ kind: ts.SyntaxKind; text: string }> = []
+  for (let kind = scanner.scan(); kind !== ts.SyntaxKind.EndOfFileToken; kind = scanner.scan()) {
+    tokens.push({ kind, text: kind === ts.SyntaxKind.Identifier ? scanner.getTokenText() : '' })
+  }
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i]!
+    if (token.kind !== ts.SyntaxKind.Identifier) continue
+    const prev = i > 0 ? tokens[i - 1] : undefined
+    const prevPrev = i > 1 ? tokens[i - 2] : undefined
+    const next = i + 1 < tokens.length ? tokens[i + 1] : undefined
+    const nextNext = i + 2 < tokens.length ? tokens[i + 2] : undefined
+    const isMemberAccess = prev?.kind === ts.SyntaxKind.DotToken || prev?.kind === ts.SyntaxKind.QuestionDotToken
+    const isGlobalThisQualified = isMemberAccess && prevPrev?.kind === ts.SyntaxKind.Identifier && prevPrev.text === 'globalThis'
+    if (DOM_GLOBAL_IDENTIFIERS.has(token.text) && (!isMemberAccess || isGlobalThisQualified)) {
+      if (
+        next?.kind === ts.SyntaxKind.DotToken
+        || next?.kind === ts.SyntaxKind.QuestionDotToken
+        || next?.kind === ts.SyntaxKind.OpenBracketToken
+        || next?.kind === ts.SyntaxKind.OpenParenToken
+      ) {
+        return true
+      }
+    }
+    if (
+      token.text === 'process'
+      && (!isMemberAccess || isGlobalThisQualified)
+      && (next?.kind === ts.SyntaxKind.DotToken || next?.kind === ts.SyntaxKind.QuestionDotToken)
+      && nextNext?.kind === ts.SyntaxKind.Identifier
+      && nextNext.text === 'env'
+    ) {
+      return true
+    }
+  }
+  return false
+}
 
 const toPosix = (p: string): string => p.split(sep).join('/')
 const isCodeFile = (name: string): boolean => /\.(ts|tsx|mts|css|sql)$/.test(name) && !name.endsWith('.d.ts')
@@ -182,7 +222,7 @@ function computeBoundaryRules(
 
   const scanScope = (spec: {
     id: string; title: string; shortRule: string; scopeLabel: string; description: string
-    governedModules: readonly string[]; forbidden: RegExp; glob?: string; ruleSource?: string
+    governedModules: readonly string[]; forbidden: RegExp; checkDomAndEnv?: boolean; glob?: string; ruleSource?: string
     sourcePaths?: readonly string[]; pkgDep?: { pkgId: string; allowed: readonly string[] }
     extraChecks?: readonly { readonly glob: string; readonly forbidden: RegExp; readonly exclude?: (rel: string) => boolean }[]
   }): ArchitectureBoundaryRule => {
@@ -190,7 +230,10 @@ function computeBoundaryRules(
       globSync(spec.glob ?? spec.scopeLabel, { cwd: rootDir }).map(toPosix).filter(p => !p.includes('/node_modules/') && !p.includes('/dist/')),
     )
     const violationSet = new Set(
-      matched.filter(rel => spec.forbidden.test(readFileSync(resolve(rootDir, rel), 'utf8'))),
+      matched.filter(rel => {
+        const text = readFileSync(resolve(rootDir, rel), 'utf8')
+        return spec.forbidden.test(text) || (spec.checkDomAndEnv === true && hasForbiddenDomOrEnvReference(text))
+      }),
     )
     for (const extra of spec.extraChecks ?? []) {
       const extraMatched = sortStr(
@@ -245,14 +288,16 @@ function computeBoundaryRules(
     scanScope({
       id: 'rule-contracts-pure', title: 'contracts 零平台与零上游包依赖',
       shortRule: 'contracts → ∅（无 React / DOM / env / 上游包）', scopeLabel: 'packages/contracts/**/*.{ts,tsx}',
-      forbidden: /(?:from\s+['"](?:react|react-dom|react-native|electron)|\b(?:window|document|localStorage)\s*(?:\.|\[|\()|\bprocess\.env\b)/,
+      forbidden: /from\s+['"](?:react|react-dom|react-native|electron)/,
+      checkDomAndEnv: true,
       pkgDep: { pkgId: 'packages/contracts', allowed: [] }, governedModules: ['packages/contracts'],
       description: '跨 wire/runtime 的 Zod schema 与 Operation Catalog 是全仓最底层稳定内核，禁止依赖任何工作区包、React 或平台全局对象。',
     }),
     scanScope({
       id: 'rule-core-direction', title: 'core 仅单向依赖 contracts',
       shortRule: 'core → contracts（禁止 DOM / localStorage / env）', scopeLabel: 'packages/core/**/*.{ts,tsx}',
-      forbidden: /(?:from\s+['"](?:react-dom|react-native|electron)|\b(?:window|document|localStorage)\s*(?:\.|\[|\()|\bprocess\.env\b)/,
+      forbidden: /from\s+['"](?:react-dom|react-native|electron)/,
+      checkDomAndEnv: true,
       pkgDep: { pkgId: 'packages/core', allowed: ['packages/contracts'] }, governedModules: ['packages/core', 'packages/contracts'],
       description: '无平台领域纯函数只允许依赖 contracts 与无平台工具库，保障临床评分、质控与药事规则前后端同构执行。',
     }),

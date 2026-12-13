@@ -20,7 +20,8 @@ import { getTableOwner } from '../src/kernel/index.ts'
 import { PATIENT_CHANNEL_PORT } from '../src/modules/identity/ports.ts'
 import { OUTPATIENT_PORT } from '../src/modules/outpatient/index.ts'
 import { afterEach, expect, it, vi } from 'vitest'
-import { commandHeaders, createRegisteredCase, createTriagedCase, signIn } from './fixtures/outpatient-workflow-http-helpers.ts'
+import { QueuePersonaProvider, commandHeaders, createRegisteredCase, createTriagedCase, signIn, structuredClinicalDocument } from './fixtures/outpatient-workflow-http-helpers.ts'
+import { StubSyntheaProvider, startConsultationCase } from './fixtures/consultation.ts'
 
 const roots: string[] = []
 const runtimes: Array<Pick<Awaited<ReturnType<typeof createClinMeshRuntime>>, 'close'>> = []
@@ -256,7 +257,9 @@ it('责任医生按版本检视外院原件，忽略归档产生历史并立即�
   expect(await (await list()).json()).toMatchObject({ documents: [{ available: false }] })
   db.exec('ROLLBACK TO unavailable; RELEASE unavailable')
   expect(audits('evidence.document.original', 'failed')).toEqual({ total: 3 })
-  db.exec('SAVEPOINT revoked')
+  const savedResponsibility = db.prepare(
+    'SELECT workspace_id, epoch, case_id, practitioner_role_id, assigned_at FROM outpatient_case_responsibility WHERE case_id=?',
+  ).get(caseId) as { workspace_id: string; epoch: string; case_id: string; practitioner_role_id: string; assigned_at: string }
   db.prepare('DELETE FROM outpatient_case_responsibility WHERE case_id=?').run(caseId)
   await rejected(await read(), 403)
   await rejected(await list(), 403)
@@ -265,7 +268,9 @@ it('责任医生按版本检视外院原件，忽略归档产生历史并立即�
   await rejected(await runtime.app.request(`${path}/archive`, { method: 'POST', headers: commandHeaders(doctorCookie),
     body: JSON.stringify({ input: { documentId, version: 1 } }) }), 403)
   expect(audits('evidence.document.archive', 'failed')).toEqual({ total: 1 })
-  db.exec('ROLLBACK TO revoked; RELEASE revoked')
+  db.prepare(
+    'INSERT INTO outpatient_case_responsibility(workspace_id, epoch, case_id, practitioner_role_id, assigned_at) VALUES (?,?,?,?,?)',
+  ).run(savedResponsibility.workspace_id, savedResponsibility.epoch, savedResponsibility.case_id, savedResponsibility.practitioner_role_id, savedResponsibility.assigned_at)
   const headers = commandHeaders(doctorCookie)
   const beforeArchive = hospitalProjections(runtime)
   const archive = () => runtime.app.request(`${path}/archive`, { method: 'POST', headers, body: JSON.stringify({ input: { documentId, version: 1 } }) })
@@ -277,6 +282,140 @@ it('责任医生按版本检视外院原件，忽略归档产生历史并立即�
   expect(history.map(item => item.status).sort()).toEqual(['current', 'superseded'])
   expect(hospitalProjections(runtime)).toEqual(beforeArchive)
   expect(audits('evidence.document.archive', 'success')).toEqual({ total: 1 })
+})
+
+it('外院资料归档成功后完诊，同键重放优先返回原回执，新意图仍拒绝；补件成功后原件过期同样可重放', async () => {
+  roots.push(mkdtempSync(join(tmpdir(), 'clinmesh-patient-channel-')))
+  const runtime = await createClinMeshRuntime({
+    databasePath: join(roots.at(-1)!, 'main.sqlite'), migrationMode: 'apply',
+    authBaseUrl: origin, trustedOrigins: [origin], demoPassword: password,
+    authSecret: 'test-auth-secret-with-at-least-32-characters',
+    cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
+    chatCompletionsProvider: new QueuePersonaProvider(),
+    consultationModel: 'fake-dialogue-model',
+    investigationModel: 'fake-investigation-model',
+    patientPersonaModel: 'fake-persona-model',
+    syntheaProvider: new StubSyntheaProvider(),
+  })
+  runtimes.push(runtime)
+  const started = await startConsultationCase(runtime, password)
+  const registrarCookie = await signIn(runtime, 'registrar@demo.clinmesh.local', password)
+  const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local', password)
+  const { entryToken } = await issued(await runtime.app.request(issuePath, {
+    method: 'POST', headers: commandHeaders(registrarCookie),
+    body: JSON.stringify({ input: { scopeKind: 'previsit', scopeId: started.registrationId } }),
+  }))
+  const exchange = await runtime.app.request(`${prefix}/exchange`, {
+    method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ entryToken }),
+  })
+  expect(exchange.status).toBe(200)
+  const sessionCookie = exchange.headers.get('set-cookie')!.split(';')[0]!
+  const pageId = exchange.headers.get('x-patient-page')!
+  const image = jpeg.encode({ data: Buffer.alloc(16), width: 2, height: 2 }).data
+  const uploadDoc = (extra: Record<string, string> = {}) => runtime.app.request(`${prefix}/documents`, {
+    method: 'POST',
+    headers: { origin, cookie: sessionCookie, 'x-patient-page': pageId, 'content-type': 'image/jpeg', 'idempotency-key': crypto.randomUUID(), ...extra },
+    body: new Uint8Array(image),
+  })
+  const first = documentReceiptSchema.parse(await (await uploadDoc()).json())
+  const second = documentReceiptSchema.parse(await (await uploadDoc()).json())
+
+  // 复诊核对后提交补件，原件过期后同键重放补件仍返回原回执
+  runtime.database.driver.prepare(`INSERT INTO registration
+    (workspace_id,epoch,registration_id,case_id,registration_number,patient_id,encounter_id,visit_type_id,visit_date,status,created_at)
+    SELECT workspace_id,epoch,'prior-replay',case_id,'prior-replay',patient_id,encounter_id,visit_type_id,'2026-08-23','completed',created_at
+    FROM registration WHERE registration_id=?`).run(started.registrationId)
+  expect((await runtime.app.request(`${prefix}/verify`, {
+    method: 'POST',
+    headers: { origin, cookie: sessionCookie, 'x-patient-page': pageId, 'content-type': 'application/json' },
+    body: JSON.stringify({ birthDate: '1970-01-01' }),
+  })).status).toBe(200)
+  const supplementHeaders = { 'x-supplements': first.documentId, 'x-document-version': '1', 'idempotency-key': crypto.randomUUID() }
+  const supplementRes = await uploadDoc(supplementHeaders)
+  expect(supplementRes.status).toBe(200)
+  const supplementReceipt = documentReceiptSchema.parse(await supplementRes.json())
+
+  // 诊前原件过期后，同键重放补件仍返回原回执，新补件意图仍返回 409
+  const savedExpiresAt = (runtime.database.driver.prepare('SELECT expires_at FROM patient_document WHERE document_id=?').get(first.documentId) as { expires_at: number }).expires_at
+  runtime.database.driver.prepare('UPDATE patient_document SET expires_at=0 WHERE document_id=?').run(first.documentId)
+  const replaySupplement = await uploadDoc(supplementHeaders)
+  expect(replaySupplement.status).toBe(200)
+  expect(await replaySupplement.json()).toEqual(supplementReceipt)
+  await rejected(await uploadDoc({ ...supplementHeaders, 'idempotency-key': crypto.randomUUID() }), 409, 'DOCUMENT_CONFLICT')
+  runtime.database.driver.prepare('UPDATE patient_document SET expires_at=? WHERE document_id=?').run(savedExpiresAt, first.documentId)
+
+  // 医生开始接诊并归档 first
+  const startRes = await runtime.app.request(`/api/his/v1/encounters/${started.encounterId}/actions/start-first-visit`, {
+    method: 'POST',
+    headers: commandHeaders(doctorCookie),
+    body: JSON.stringify({ expectedVersions: { [`Encounter/${started.encounterId}`]: started.encounterVersion, [`Task/${started.doctorTaskId}`]: '1' }, input: {} }),
+  })
+  expect(startRes.status).toBe(200)
+  const archivePath = `/api/his/v1/doctor/cases/${started.outpatientCaseId}/external-documents/archive`
+  const archiveHeaders = commandHeaders(doctorCookie)
+  const archiveRes = await runtime.app.request(archivePath, {
+    method: 'POST', headers: archiveHeaders, body: JSON.stringify({ input: { documentId: first.documentId, version: 1 } }),
+  })
+  expect(archiveRes.status).toBe(200)
+  const originalArchiveReceipt = await archiveRes.json()
+
+  // 签病历、确诊断、确认无需用药并正常完诊
+  const encounterRef = `Encounter/${started.encounterId}`
+  let encounterVersion = '3'
+  const draftRes = await runtime.app.request(`/api/his/v1/encounters/${started.encounterId}/clinical-document/draft`, {
+    method: 'PUT', headers: commandHeaders(doctorCookie),
+    body: JSON.stringify({ expectedVersions: { [encounterRef]: encounterVersion }, input: { document: structuredClinicalDocument, expectedDraftVersion: 0 } }),
+  })
+  expect(draftRes.status).toBe(200)
+  const previewRes = await runtime.app.request(`/api/his/v1/encounters/${started.encounterId}/clinical-document/actions/preview-sign`, {
+    method: 'POST', headers: commandHeaders(doctorCookie),
+    body: JSON.stringify({ expectedVersions: { [encounterRef]: encounterVersion }, input: { expectedDraftVersion: 1 } }),
+  })
+  expect(previewRes.status).toBe(200)
+  const previewData = (await previewRes.json() as { data: { commitToken: string; previewId: string } }).data
+  const signRes = await runtime.app.request(`/api/his/v1/encounters/${started.encounterId}/clinical-document/actions/sign`, {
+    method: 'POST', headers: commandHeaders(doctorCookie),
+    body: JSON.stringify({ expectedVersions: { [encounterRef]: encounterVersion }, input: { commitToken: previewData.commitToken, previewId: previewData.previewId } }),
+  })
+  expect(signRes.status).toBe(200)
+  const diagDraftRes = await runtime.app.request(`/api/his/v1/encounters/${started.encounterId}/diagnosis/draft`, {
+    method: 'PUT', headers: commandHeaders(doctorCookie),
+    body: JSON.stringify({ expectedVersions: { [encounterRef]: encounterVersion }, input: { entries: [{ catalogItemId: 'diagnosis-influenza', role: 'primary' }], expectedDraftVersion: 0 } }),
+  })
+  expect(diagDraftRes.status).toBe(200)
+  const diagConfirmRes = await runtime.app.request(`/api/his/v1/encounters/${started.encounterId}/diagnosis/actions/confirm`, {
+    method: 'POST', headers: commandHeaders(doctorCookie),
+    body: JSON.stringify({ expectedVersions: { [encounterRef]: encounterVersion }, input: { expectedDraftVersion: 1 } }),
+  })
+  expect(diagConfirmRes.status).toBe(200)
+  encounterVersion = (await diagConfirmRes.json() as { data: { encounterVersion: string } }).data.encounterVersion
+  const noMedRes = await runtime.app.request(`/api/his/v1/encounters/${started.encounterId}/medication-conclusion/actions/confirm-no-medication`, {
+    method: 'POST', headers: commandHeaders(doctorCookie),
+    body: JSON.stringify({ expectedVersions: { [encounterRef]: encounterVersion }, input: { expectedDraftVersion: 0 } }),
+  })
+  expect(noMedRes.status).toBe(200)
+  const caseDetail = await (await runtime.app.request(`/api/his/v1/doctor/cases/${started.outpatientCaseId}`, { headers: { cookie: doctorCookie } })).json() as { encounter?: { versionId?: string } }
+  const latestEncounterVersion = caseDetail.encounter?.versionId ?? encounterVersion
+  const completeRes = await runtime.app.request(`/api/his/v1/encounters/${started.encounterId}/actions/complete`, {
+    method: 'POST', headers: commandHeaders(doctorCookie),
+    body: JSON.stringify({ expectedVersions: { [encounterRef]: latestEncounterVersion }, input: {} }),
+  })
+  expect(completeRes.status, JSON.stringify(await completeRes.clone().json())).toBe(200)
+
+  // 完诊后，用原幂等键重放已成功的归档意图必须原样返回原回执
+  const replayArchive = await runtime.app.request(archivePath, {
+    method: 'POST', headers: archiveHeaders, body: JSON.stringify({ input: { documentId: first.documentId, version: 1 } }),
+  })
+  expect(replayArchive.status).toBe(200)
+  expect(await replayArchive.json()).toEqual(originalArchiveReceipt)
+
+  // 完诊后，新归档意图（无论是未归档的 second 还是换新键的 first）仍被 403 拒绝
+  await rejected(await runtime.app.request(archivePath, {
+    method: 'POST', headers: commandHeaders(doctorCookie), body: JSON.stringify({ input: { documentId: second.documentId, version: 1 } }),
+  }), 403, 'ROLE_NOT_ALLOWED')
+  await rejected(await runtime.app.request(archivePath, {
+    method: 'POST', headers: commandHeaders(doctorCookie), body: JSON.stringify({ input: { documentId: first.documentId, version: 1 } }),
+  }), 403, 'ROLE_NOT_ALLOWED')
 })
 
 it('补件校验本人核对状态与目标版本，登记失败后同键重试不丢失原件', async () => {
@@ -323,7 +462,6 @@ it('补件校验本人核对状态与目标版本，登记失败后同键重试�
 it('首个过期对象无法删除时继续回收其他对象，只报告失败数量', async () => {
   const runtime = await boot()
   const store = new PatientDocumentStore(runtime.database)
-  clearInterval(store.timer)
   mkdirSync(store.root, { recursive: true })
   for (let index = 0; index < 3; index++) mkdirSync(join(store.root, crypto.randomUUID()))
   const entries = readdirSync(store.root)

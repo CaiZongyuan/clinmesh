@@ -28,13 +28,17 @@ export async function uploadDocument(unit: UnitOfWork, channel: PatientChannelPo
   try {
     return channel.withDocumentUpload(cookie, page, (actor, current) => {
       const { sessionId, scopeId, patientId } = current
-      const parent = target && current.verified ? store.list(current).find(row => row.document_id === target.id) : undefined
-      if (target && !parent) denied()
+      let parent: ReturnType<PatientDocumentStore['list']>[number] | undefined
       return unit.commands.execute({ context: actor, operation: 'clinical.document.upload',
         input: { sessionId, scopeId, patientId, hash, mediaType, target },
         expectedVersions: target ? { [`DocumentReference/${target.id}`]: target.version } : {},
         mapExpectedVersionConflict: () => new CommandConflictError('Document changed'), idempotencyKey: `${sessionId}:${key}`,
         dataSchema: z.strictObject({ documentId: z.uuid(), version: z.literal(1) }),
+        authorize: () => {
+          if (!target) return
+          parent = current.verified ? store.list(current).find(row => row.document_id === target.id) : undefined
+          if (!parent) denied()
+        },
       }, () => {
         const limits = policy()
         if (target && (target.version !== '1' || parent?.version !== 1 || parent.expires_at <= Date.now())) {

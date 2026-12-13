@@ -168,8 +168,8 @@ describe('extractEntityHubProjection', () => {
     for (const kind of allKinds) {
       expect(first.stats.countsByKind[kind], `kind ${kind} should be populated`).toBeGreaterThan(0)
     }
-    expect(first.stats.countsByKind.object).toBe(16)
-    expect(first.stats.countsByKind.action).toBe(40)
+    expect(first.stats.countsByKind.object).toBe(17)
+    expect(first.stats.countsByKind.action).toBe(43)
     expect(first.stats.countsByKind.rule).toBe(15)
     expect(first.stats.countsByKind.term).toBeGreaterThanOrEqual(120)
     expect(first.stats.countsByKind.operation).toBeGreaterThanOrEqual(220)

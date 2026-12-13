@@ -1986,6 +1986,22 @@ async function bootClinMeshRuntime(
         }
       },
     })
+    const collectPatientDocuments = moduleHost.ports.tryResolve(CLINICAL_EVIDENCE_PORT)?.collectPatientDocuments
+    if (collectPatientDocuments !== undefined) {
+      kernelTasks.push({
+        name: 'patient-document-retention-timer',
+        start: () => {
+          collectPatientDocuments()
+          const timer = setInterval(() => {
+            collectPatientDocuments()
+          }, 60_000)
+          timer.unref()
+          return () => {
+            clearInterval(timer)
+          }
+        },
+      })
+    }
     let agentActionProposalBootRecovery: AgentActionProposalRecoverySummary = {
       scanned: 0,
       recoveredExecuted: 0,
