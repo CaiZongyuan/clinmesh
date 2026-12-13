@@ -42,7 +42,7 @@ it('StrictMode 重放后导航可用，切换病例库保留滑块，切换身�
   const indicator = list.querySelector('[data-slot="tabs-indicator"]')
   const user = userEvent.setup()
   await user.click(screen.getByRole('tab', { name: '完诊' }))
-  expect(await screen.findByRole('tablist', { name: '门诊诊疗' })).toBe(list)
+  expect(screen.getByRole('tablist', { name: '门诊诊疗' })).toBe(list)
   expect(list.querySelector('[data-slot="tabs-indicator"]')).toBe(indicator)
   await user.click(screen.getByRole('tab', { name: '待诊' }))
   expect(screen.getByRole('tablist', { name: '门诊诊疗' })).toBe(list)

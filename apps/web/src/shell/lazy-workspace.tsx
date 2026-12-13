@@ -1,13 +1,15 @@
 import { Skeleton } from '@clinmesh/ui/components/skeleton'
-import { lazy, Suspense, useState, type ComponentType } from 'react'
+import { lazy, Suspense, useState, type ComponentType, type ReactNode } from 'react'
 import { SectionErrorBoundary } from './runtime-error-boundary.tsx'
 
-export function lazyWorkspace<Props extends object>(load: () => Promise<{ default: ComponentType<Props> }>, boundary: 'local' | 'parent' = 'local') {
+export function lazyWorkspace<Props extends object>(load: () => Promise<{ default: ComponentType<Props> }>, boundary: 'local' | 'parent' | ((props: Props) => ReactNode) = 'local') {
   function Content(props: Props) {
     // React.lazy caches failures. A boundary retry remounts Content with a fresh loader.
     const [Workspace] = useState(() => lazy(load))
+    const fallback = typeof boundary === 'function' ? boundary(props)
+      : boundary === 'parent' ? null : <Skeleton className="h-24 w-full" />
     return (
-      <Suspense fallback={boundary === 'parent' ? null : <Skeleton className="h-24 w-full" />}>
+      <Suspense fallback={fallback}>
         <Workspace {...props} />
       </Suspense>
     )

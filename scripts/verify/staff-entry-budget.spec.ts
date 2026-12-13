@@ -100,6 +100,7 @@ it('rejects a static dependency on the simulation workspace even under budget', 
 })
 
 it.each([
+  'src/features/outpatient/closure-panel.tsx',
   'src/features/outpatient/prescription-page.tsx',
   'src/features/outpatient/diagnosis-page.tsx',
   'src/features/outpatient/catalog-picker-dialogs.tsx',

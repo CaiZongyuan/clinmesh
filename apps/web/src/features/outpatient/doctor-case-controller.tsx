@@ -51,7 +51,7 @@ import {
 import { OutpatientChangesetProvider } from './outpatient-changeset-context.tsx'
 
 const loadCompletedCases = () => import('./doctor-completed-cases.tsx').then(mod => ({ default: mod.DoctorCompletedCaseLibrary }))
-const DoctorCompletedCaseLibrary = lazyWorkspace(loadCompletedCases)
+const DoctorCompletedCaseLibrary = lazyWorkspace(loadCompletedCases, props => props.navigation)
 
 function hasUnsafeLaunchCaseIdChar(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
