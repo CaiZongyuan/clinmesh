@@ -514,6 +514,13 @@ function assertSubResourceOwnership(
     return
   }
 
+  if (operationId === 'longitudinal.care-plan.read' || input.subjectKind === 'care-plan') {
+    const id = trimOrNull(operationId === 'longitudinal.care-plan.read' ? input.planId : input.subjectId)
+    const plan = id && lookupFhirResourceOwnership(requirePorts(), ws, 'CarePlan', id)
+    if (!plan || !bound.patientId || plan.patientId !== bound.patientId) scopeConflict('照护计划不属于当前会话患者。')
+    return
+  }
+
   if (operationId === 'care-team.list') {
     const subjectKind = trimOrNull(input.subjectKind)
     const subjectId = trimOrNull(input.subjectId)

@@ -1504,7 +1504,8 @@ async function bootClinMeshRuntime(
           ...clockOptions,
         }),
         createClinicalEvidenceModule({
-          packBindingPlanImpact: options.packBindingPlanImpact ?? 'not-installed',
+          ...(options.packBindingPlanImpact && options.packBindingPlanImpact !== 'not-installed' ? { packBindingPlanImpact: options.packBindingPlanImpact }
+            : desiredEnabledModules.includes('longitudinal-care') ? {} : { packBindingPlanImpact: 'not-installed' as const }),
           diseasePackDevDirectories: options.diseasePackDevDirectories,
           worldMode: configuredWorldMode,
           isDevelopmentMode: runtimeDevelopmentMode,
