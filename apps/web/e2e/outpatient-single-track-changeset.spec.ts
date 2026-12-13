@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { editClinicalChangesetResponseSchema, previewClinicalChangesetSignResponseSchema, readClinicalChangesetResponseSchema, signClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
+import { editClinicalChangesetResponseSchema, previewClinicalChangesetSignResponseSchema, proposeClinicalChangesetResponseSchema, readClinicalChangesetResponseSchema, signClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
 import { currentRoleHeader } from './request-role.ts'
-import { signInpatientChangeset } from './inpatient-changeset.fixture.ts'
+import { reviewInpatientChangeset, signInpatientChangeset } from './inpatient-changeset.fixture.ts'
 import { clinicalCatalogSchema, doctorCaseDetailSchema, encounterCompletionPreviewSchema, encounterCompletionResponseSchema, sessionContextSchema } from '@clinmesh/contracts/his'
 import { startBrowserServer } from '../../server/tests/browser-server.ts'
 import { createDefaultRuntimeAssemblyProfile } from '../../server/src/kernel/index.ts'
@@ -603,6 +603,92 @@ test('unsigned prerequisite notice offers bundle-signing clinical note, primary 
   expect(detail.clinicalDocument?.signed.length).toBeGreaterThanOrEqual(1)
   expect(detail.diagnosis?.confirmation?.entries.some(entry => entry.role === 'primary')).toBe(true)
   expect(detail.examinationRequests?.requests).toHaveLength(1)
+})
+
+test('W3-20 同组只采纳评估，签批刷新后家族史只计一次且可继续采纳修订', async ({ page, singleTrackServer: server, outpatientCase }) => {
+  await openStartedOutpatientCase(page, server.origin, server.password)
+  const subjectId = outpatientCase.outpatientCaseId
+  const baseUrl = `${server.origin}/api/his/v1`
+  const document = defaultE2eOutpatientGateDocument
+  const note = {
+    chiefComplaint: document.chiefComplaint,
+    presentIllness: document.historyOfPresentIllness,
+    physicalExamination: document.physicalExamination,
+    disposition: document.disposition,
+    followUp: document.followUp,
+  }
+  const edit = await page.request.post(`${baseUrl}/clinical-changesets/actions/edit`, {
+    headers: { origin: server.origin, 'idempotency-key': randomUUID(), ...(await currentRoleHeader(page, server.origin)) },
+    data: { input: {
+      subjectKind: 'outpatient', subjectId, expectedRev: 0,
+      edits: [{ groupKind: 'clinical-note', operations: Object.entries(note).map(([key, value]) => ({
+        kind: 'set', fieldPath: `clinicalNote.${key}`, value,
+      })) }],
+    } },
+  })
+  expect(edit.status(), await edit.text()).toBe(200)
+  const edited = editClinicalChangesetResponseSchema.parse(await edit.json()).data.changeset
+  const token = await issueOutpatientAssistGrant(server)
+  const proposal = await page.request.post(`${baseUrl}/clinical-changesets/actions/propose`, {
+    headers: { origin: server.origin, 'idempotency-key': randomUUID(), authorization: `Bearer ${token}` },
+    data: { input: {
+      subjectKind: 'outpatient', subjectId, expectedRev: edited.rev, turnId: 'partial-note',
+      proposals: [{ groupKind: 'clinical-note', entries: [
+        { draftId: 'assessment', fieldPath: 'clinicalNote.assessment', operation: 'set', value: document.assessment },
+        { draftId: 'family', fieldPath: 'clinicalNote.familyHistory', operation: 'set', value: document.familyHistory },
+      ] }],
+    } },
+  })
+  expect(proposal.status(), await proposal.text()).toBe(200)
+  const proposed = proposeClinicalChangesetResponseSchema.parse(await proposal.json()).data.changeset
+  expect(proposed.groups.flatMap(group => group.agentDrafts.map(draft => draft.draftId))).toEqual(['assessment', 'family'])
+  const tab = page.getByRole('tab', { name: '病历记录', exact: true })
+  const expectRecordCount = async (count: number) => {
+    const badge = tab.locator('[data-slot="badge"]')
+    await expect(badge).toBeVisible()
+    await expect(badge).toHaveText(String(count))
+    await expect(tab).toHaveAccessibleDescription(`正在办理，待办 ${count} 项`)
+  }
+  const adopt = async (field: string) => {
+    const container = page.locator(`[data-changeset-field="clinicalNote.${field}"]`)
+    await container.hover()
+    await container.getByRole('button', { name: '采纳', exact: true }).click()
+    await expect(container).not.toHaveAttribute('data-changeset-draft-mode', 'fill')
+  }
+  const sign = async (remaining: number) => {
+    const { confirm } = await reviewInpatientChangeset(page, 1)
+    if (remaining) await expect(page.getByText('另有 1 条未处理草稿', { exact: false })).toBeVisible()
+    const response = page.waitForResponse(result => result.url() === `${baseUrl}/clinical-changesets/actions/sign` && result.request().method() === 'POST')
+    await confirm.click()
+    const signed = signClinicalChangesetResponseSchema.parse(await (await response).json()).data
+    expect(signed.outcome).toBe('committed')
+    expect(signed.changeset.groups.flatMap(group => group.agentDrafts)).toHaveLength(remaining)
+    const detail = doctorCaseDetailSchema.parse(await (await page.request.get(`${baseUrl}/doctor/cases/${subjectId}`)).json())
+    return detail.clinicalDocument!.signed
+  }
+
+  await page.reload()
+  await openWorkspaceTab(page, '病历记录')
+  // 页签合计已采纳的待签组和逐条未处理建议。
+  await expectRecordCount(3)
+  await adopt('assessment')
+  await expectRecordCount(2)
+  const first = await sign(1)
+  expect(first).toHaveLength(1)
+  expect(first[0]!.content.assessment).toBe(document.assessment)
+  expect(first[0]!.content.familyHistory).toBeUndefined()
+
+  await page.reload()
+  await openWorkspaceTab(page, '病历记录')
+  await expectRecordCount(1)
+  await expect(page.locator('[data-changeset-sign-bar="true"]')).toHaveCount(0)
+  await expect(page.locator('[data-changeset-field="clinicalNote.familyHistory"] textarea')).toHaveValue(document.familyHistory!)
+  await adopt('familyHistory')
+  await expectRecordCount(1)
+  const second = await sign(0)
+  expect(second).toHaveLength(2)
+  expect(second[0]).toEqual(first[0])
+  expect(second[1]!.content.familyHistory).toBe(document.familyHistory)
 })
 
 test('first-note prefilled baseline survives leaving the record tab and signs with the displayed fields', async ({ page, singleTrackServer: server, outpatientCase }) => {

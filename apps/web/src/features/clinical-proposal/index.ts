@@ -27,6 +27,7 @@ export {
 export {
   ClinicalFieldIssueList,
   InlineDraftFieldWrapper,
+  CommittedRowRemoval,
   InlineDraftListRow,
   PhysicalExamMeasurementsDraftList,
   SectionDraftToolbar,
@@ -51,6 +52,7 @@ export {
   extractProposalReceiptsFromBlocks,
   extractRowIssues,
   filterSafeAgentDrafts,
+  resolveListRowDisplayDrafts,
   findOpenDraftGroup,
   formatChangesetGroupLabel,
   hasAdoptedGroupContent,

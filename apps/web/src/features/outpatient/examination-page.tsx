@@ -31,7 +31,7 @@ import { InvestigationBilling, InvestigationPrice } from '../billing-drg/index.t
 import { PendingIndicationLine } from '../cds/index.ts'
 import {
   countSafeUnadoptedDraftsInGroup,
-  filterSafeAgentDrafts,
+  resolveListRowDisplayDrafts,
   findOpenDraftGroup,
   type ClinicalChangesetController,
 } from '../clinical-proposal/index.ts'
@@ -111,7 +111,7 @@ export function ExaminationPage({
 
   const adoptedItems = useMemo(() => parseAdoptedExamItems(examGroup?.payload.items), [examGroup?.payload.items])
   const safeDrafts = useMemo(
-    () => (examGroup === undefined ? [] : filterSafeAgentDrafts('investigation-batch', examGroup.agentDrafts)),
+    () => resolveListRowDisplayDrafts(examGroup),
     [examGroup],
   )
   const unadoptedCount = countSafeUnadoptedDraftsInGroup(examGroup)

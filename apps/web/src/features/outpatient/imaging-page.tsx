@@ -48,7 +48,7 @@ import { OutpatientOrderGateGuidance, type OutpatientOrderPrerequisiteGate } fro
 import { PendingIndicationLine } from '../cds/index.ts'
 import {
   countSafeUnadoptedDraftsInGroup,
-  filterSafeAgentDrafts,
+  resolveListRowDisplayDrafts,
   findOpenDraftGroup,
 } from '../clinical-proposal/index.ts'
 import { buildSafeChangesetRowId, useOutpatientChangeset } from './outpatient-changeset-context.tsx'
@@ -468,7 +468,7 @@ export function ImagingPage({
   }, [imagingGroup?.payload.items])
 
   const safeDrafts = useMemo(
-    () => (imagingGroup === undefined ? [] : filterSafeAgentDrafts('investigation-batch', imagingGroup.agentDrafts)),
+    () => resolveListRowDisplayDrafts(imagingGroup),
     [imagingGroup],
   )
   const unadoptedCount = countSafeUnadoptedDraftsInGroup(imagingGroup)
