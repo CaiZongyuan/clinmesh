@@ -30,7 +30,7 @@ ClinMesh 以“岗位”组织功能。每个岗位登录后进入多空间 Web 
 | 收费与医保 | 收费员 | 费用预览、成功／拒绝／结果未知三种支付结果、合并收款与逐分配原路退款、品规级甲乙丙混合处方医保待遇与结算后关联更正，见[收费、结算与医保](architecture/billing-and-insurance.md) |
 | 临床决策与 DRG | 门诊医生、住院医生、病案人员、医保办 | 六项确定性临床风险算子、专病及术后医嘱组套预筛、离线指南专题核验与四关口双层事中质控见[临床决策支持与质控](architecture/clinical-decision-support.md)；按[运行时 DRG 规则启用](guides/deployment.md#运行时-drg-规则启用)配置后支持 CHS-DRG 3.0 预分组、归档冻结与医保办模拟核定，见[住院与手术流程](architecture/inpatient-workflows.md) |
 
-跨流程路由与批量私稿／回执恢复见[临床业务流程](architecture/clinical-workflows.md)；固定 PCI 病例的完整跨岗位演示见 [PCI 黄金病例演示](guides/pci-demo.md)；业务全景与门诊本体切片导航见[医院业务全景](BUSINESS.md)。
+跨流程路由与批量私稿／回执恢复见[临床业务流程](architecture/clinical-workflows.md)；按模块与装配切片速查全院能力及当前能力边界见 [Preview 功能地图](guides/feature-map.md)，十个职工岗位与患者端逐步操作见[十个职工岗位与患者操作手册](guides/role-playbooks.md)；固定 PCI 病例的完整跨岗位演示见 [PCI 黄金病例演示](guides/pci-demo.md)；业务全景与门诊本体切片导航见[医院业务全景](BUSINESS.md)。
 
 ## 使用入口与协作形态
 
@@ -209,6 +209,7 @@ ClinMesh 默认由主 Agent 与开发者协作推进开发：先把需求说清�
 
 | 你要做的事 | 先读 |
 | --- | --- |
+| 按模块／切片查入口与十岗位及患者操作 | [Preview 功能地图](guides/feature-map.md)、[十个职工岗位与患者操作手册](guides/role-playbooks.md)、[部署与运行指南](guides/deployment.md) |
 | 任何业务或接口修改 | [系统架构导航](ARCHITECTURE.md)、[医院业务全景](BUSINESS.md)、[词汇表索引](../GLOSSARY-MAP.md) |
 | 后端业务流程 | [临床业务流程](architecture/clinical-workflows.md)、[门诊业务流程](architecture/outpatient-workflows.md)、[住院与手术流程](architecture/inpatient-workflows.md)、[处方、医嘱与药事](architecture/orders-and-pharmacy.md)、[检验、检查与报告](architecture/examinations-and-reports.md)、[收费、结算与医保](architecture/billing-and-insurance.md)、[临床决策支持与质控](architecture/clinical-decision-support.md)、[FHIR 与 Command 合同](architecture/fhir-and-commands.md)、[存储与事务](architecture/storage.md) |
 | 前端界面与主题 | [前端架构](architecture/frontend-architecture.md)、[临床 UI 设计合同](DESIGN.md) |

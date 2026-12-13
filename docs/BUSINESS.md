@@ -48,4 +48,5 @@ ClinMesh 通过根级 [Glossary Map](../GLOSSARY-MAP.md) 将统一领域语言�
 
 - 数据来源、合成数据原则、离线参考库与影像／病理素材边界见[数据架构与素材边界](DATA.md)。
 - 系统拓扑、FHIR R5 互操作与 Agent 集成边界见[系统架构](ARCHITECTURE.md)。
+- 全院能力与装配边界地图见 [Preview 功能地图](guides/feature-map.md)，十个职工岗位与患者端分步操作见[十个职工岗位与患者操作手册](guides/role-playbooks.md)。
 - 固定冠脉病例跨岗位实操见 [PCI 黄金病例演示](guides/pci-demo.md)。
