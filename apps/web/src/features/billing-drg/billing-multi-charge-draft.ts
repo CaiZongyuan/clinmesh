@@ -1,14 +1,14 @@
 import { multiChargePaymentResponseSchema, paymentSimulatorRuleSchema, sessionContextSchema, type SessionContext } from '@clinmesh/contracts/his'
 import { z } from 'zod'
 import { createDraftDiscard } from '../../shell/draft-discard.ts'
-import { registerSignOutCleanup } from '../../shell/sign-out-cleanup.ts'
+import { registerSignOutCleanup, workspaceDraftPrefixes } from '../../shell/sign-out-cleanup.ts'
 import {
   CollectedMultiChargeDraftUnreadable,
   registerWriteIntentSettler,
   writeIntentStorageError,
 } from '../../shell/write-intent-settlement.ts'
 
-export const multiChargeDraftPrefix = 'clinmesh.multi-charge-draft:v1:'
+export const multiChargeDraftPrefix = workspaceDraftPrefixes.multiCharge
 const discard = createDraftDiscard(multiChargeDraftPrefix)
 export const multiChargeDraftSchema = z.object({
   selectedChargeIds: z.array(z.string().min(1)).max(20).refine(ids => new Set(ids).size === ids.length),

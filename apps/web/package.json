@@ -14,7 +14,7 @@
     "./outpatient-completion-checklist": "./src/features/outpatient/completion-checklist.tsx",
     "./outpatient-order-gate": "./src/features/outpatient/outpatient-order-gate.tsx",
     "./outpatient-patient-summary": "./src/features/outpatient/patient-summary.tsx",
-    "./workspace-i18n": "./src/shell/workspace-i18n.ts"
+    "./workspace-i18n": "./src/shell/workspace-catalogs.ts"
   },
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 51888 --strictPort",

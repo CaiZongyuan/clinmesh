@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { clinicalOverrideInputSchema } from './clinical-quality.ts'
 import { commandResponseSchema } from './his.ts'
 import { inpatientMaterialReservationSchema } from './inpatient-drg-simulation.ts'
+import { preopOrderPolicySchema } from './preop-order-policy.ts'
 import {
   medicationPackageInsertSchema,
   medicationRouteSchema,
@@ -21,9 +22,7 @@ export const anesthesiaMethods = ['local-infiltration', 'local-sedation', 'gener
 export const anesthesiaMethodSchema = z.enum(anesthesiaMethods)
 export type AnesthesiaMethod = z.infer<typeof anesthesiaMethodSchema>
 
-export const preopOrderPolicies = ['continue-active', 'stop-on-completion'] as const
-export const preopOrderPolicySchema = z.enum(preopOrderPolicies)
-export type PreopOrderPolicy = z.infer<typeof preopOrderPolicySchema>
+export { preopOrderPolicies, preopOrderPolicySchema, type PreopOrderPolicy } from './preop-order-policy.ts'
 
 export const surgeryLocationIds = [
   'location-catheterization-lab',

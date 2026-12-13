@@ -1,4 +1,4 @@
-import { type DoctorCaseSection } from '@clinmesh/contracts/agent'
+import type { DoctorCaseSection } from '@clinmesh/contracts/doctor-history'
 import { type ClinicalOverrideInput } from '@clinmesh/contracts/clinical-quality'
 import { medicationRouteSchema } from '@clinmesh/contracts/medication-safety'
 import {
@@ -20,9 +20,7 @@ import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/ale
 import { CircleAlertIcon } from 'lucide-react'
 import { type ReactNode } from 'react'
 import { z } from 'zod'
-import {
-  type CompletedCaseCorrectionTarget
-} from './doctor-completed-cases.tsx'
+import type { CompletedCaseCorrectionTarget } from './doctor-completed-cases.tsx'
 import { type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 
 export interface DoctorWorkspaceProps {

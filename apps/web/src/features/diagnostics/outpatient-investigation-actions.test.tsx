@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import '../../shell/workspace-catalogs.ts'
 import { clinmeshUiAgentBridge as bridge } from '../../shell/ui-agent-bridge.ts'
 import { doctorCaseDetailSchema, imagingRequestSchema, pathologyRequestSchema, type SessionContext } from '@clinmesh/contracts/his'
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'

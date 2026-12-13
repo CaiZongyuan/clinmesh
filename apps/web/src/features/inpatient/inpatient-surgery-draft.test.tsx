@@ -25,6 +25,19 @@ it('手术未提交输入在重挂载后恢复，并按完整岗位和患者隔�
   expect(restored.result.current.value.note).toBe('合成补录依据')
 })
 
+it('未载入手术模块便退出且存储已满时，仍删除旧手术输入', async () => {
+  const open = () => renderHook(() => useSurgeryDraft({ scope, schema, initial: { note: '' } }))
+  const original = open()
+  act(() => { expect(original.result.current.save({ note: '合成手术输入' })).toBe(true) })
+  original.unmount()
+  vi.resetModules()
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({})))
+  const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('quota exceeded') })
+  await (await import('../../shell/api-client.ts')).signOut()
+  full.mockRestore()
+  expect(open().result.current.value.note).toBe('')
+})
+
 it('切换患者后旧私稿句柄不可写入、清空或准备原患者提交', () => {
   const nextScope = { ...scope, patientId: 'patient-2', admissionId: 'admission-2', requestId: 'request-2' }
   const draft = renderHook(({ owner }) => useSurgeryDraft({ scope: owner, schema, initial: { note: '' } }), { initialProps: { owner: scope } })

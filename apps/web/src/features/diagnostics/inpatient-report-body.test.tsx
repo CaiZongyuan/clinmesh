@@ -4,7 +4,7 @@ import { afterEach, expect, it } from 'vitest'
 import { laboratoryReportSchema } from '@clinmesh/contracts/his'
 import { LaboratoryReportVersion } from '../outpatient/laboratory-page.tsx'
 import { InpatientLabReportTable } from './inpatient-report-body.tsx'
-import { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
+import { getWorkspaceMessages } from '../../shell/workspace-catalogs.ts'
 
 afterEach(cleanup)
 
