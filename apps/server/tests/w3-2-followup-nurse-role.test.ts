@@ -327,6 +327,7 @@ describe('W3-2 followup-nurse role migration, contract, fixture, and zero-UI bou
     const referencingTables = findReferencingTables(freshDb, 'practitioner_role_binding')
     expect(referencingTables).toEqual([
       'agent_capability_grant',
+      'care_outreach_attempt',
       'care_plan',
       'care_plan_revision',
       'care_team_assignment',
@@ -410,7 +411,7 @@ describe('W3-2 followup-nurse role migration, contract, fixture, and zero-UI bou
     const post0148EmptyTables = new Set([
       'clinical_changeset_group', 'clinical_directive_receipt', 'duty_roster_entry',
       'diagnostic_closure', 'diagnostic_closure_report_link',
-      'care_plan', 'care_plan_revision', 'care_work_item',
+      'care_plan', 'care_plan_revision', 'care_work_item', 'care_outreach_attempt',
     ])
     for (const table of referencingTables) {
       const count = countRowSchema.parse(

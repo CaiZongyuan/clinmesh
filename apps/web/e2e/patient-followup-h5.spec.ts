@@ -304,34 +304,6 @@ test('W4-13a 患者端中文 H5 /p/followup 移动微信与平板视口全链路
         await group.getByRole('button', { name: '没查过', exact: true }).click()
       }
     }
-    // 验证患者端提交测量项时携带随访卡单位；遇 422 WORK_ITEM_INVALID_UNIT 给出明确提示且允许修正重提
-    let replyAttempt = 0
-    let observedMeasurementUnit: string | undefined
-    await mobilePage.route('**/api/patient-channel/followup/reply', async route => {
-      replyAttempt += 1
-      const payload = route.request().postDataJSON() as {
-        items?: Array<{ answerKind?: string; unit?: string }>
-      }
-      observedMeasurementUnit = payload.items?.find(item => item.answerKind === 'measurement')?.unit
-      if (replyAttempt === 1) {
-        return route.fulfill({
-          status: 422,
-          contentType: 'application/json',
-          body: JSON.stringify({
-            error: {
-              code: 'WORK_ITEM_INVALID_UNIT',
-              message: '回复条目单位 kg 与随访卡声明单位 mmol/L 不兼容，无法换算',
-            },
-          }),
-        })
-      }
-      return route.fallback()
-    })
-    await mobilePage.getByRole('button', { name: '提交随访回复' }).click()
-    await expect(mobilePage.getByRole('status')).toContainText('不兼容，无法换算')
-    expect(observedMeasurementUnit).toBeTruthy()
-    await mobilePage.unrouteAll({ behavior: 'wait' })
-
     await mobilePage.getByRole('button', { name: '提交随访回复' }).click()
     await expect(mobilePage.getByRole('alert')).toContainText('急诊')
     const t2dmRead = workItemReadOutput.parse(await (await runtime.app.request(
@@ -341,7 +313,10 @@ test('W4-13a 患者端中文 H5 /p/followup 移动微信与平板视口全链路
     expect(t2dmRead.status).toBe('pending-escalation')
     await mobileContext.close()
 
-    // 4. 平板视口（820×740）：转人工 + 两级退订确认（① 仅退出本专病随访，② 关闭本院全部自动随访通知）
+    // 4. 平板视口（820×740）：测量项单位校验与提示 + 转人工（含认领权流转）+ 两级退订确认（① 仅退出本专病随访，② 关闭本院全部自动随访通知）
+    expect((await post(nurseHeaders, `/api/his/v1/longitudinal/work-items/${cadT14.workItemId}/claim`, {
+      input: { expectedRevision: cadT14.revision },
+    })).status).toBe(200)
     const tabletContext = await browser.newContext({ viewport: { width: 820, height: 740 } })
     const tabletPage = await tabletContext.newPage()
     const cadT14Path = await issueEntryPath(cadT14.workItemId)
@@ -350,9 +325,53 @@ test('W4-13a 患者端中文 H5 /p/followup 移动微信与平板视口全链路
     await tabletPage.getByRole('button', { name: '核对并查看' }).click()
     await expect(tabletPage.getByText('LDL-C < 1.8 mmol/L')).toBeVisible()
 
-    // 点击“转人工”
+    // 填写 cadT14（含血压测量项 mmHg）：首次篡改为不兼容单位 kg 发往真实服务端验证 422 WORK_ITEM_INVALID_UNIT 明确提示，随后正常提交带 mmHg 成功
+    const cadT14Groups = tabletPage.locator('fieldset.question')
+    const cadT14Count = await cadT14Groups.count()
+    for (let index = 0; index < cadT14Count; index += 1) {
+      const group = cadT14Groups.nth(index)
+      if (await group.locator('input[type="number"]').count() > 0) {
+        await group.locator('input[type="number"]').fill('120')
+      } else if (await group.getByRole('button', { name: '没有停药或减量想法', exact: true }).count() > 0) {
+        await group.getByRole('button', { name: '没有停药或减量想法', exact: true }).click()
+      } else if (await group.getByRole('button', { name: '没有', exact: true }).count() > 0) {
+        await group.getByRole('button', { name: '没有', exact: true }).click()
+      } else if (await group.getByRole('button', { name: '按医嘱规律服药', exact: true }).count() > 0) {
+        await group.getByRole('button', { name: '按医嘱规律服药', exact: true }).click()
+      } else {
+        await group.getByRole('button', { name: '没查过', exact: true }).click()
+      }
+    }
+    let observedMeasurementUnit: string | undefined
+    await tabletPage.route('**/api/patient-channel/followup/reply', async route => {
+      const payload = route.request().postDataJSON() as {
+        idempotencyKey: string
+        items: Array<{ answerKind?: string; unit?: string }>
+      }
+      observedMeasurementUnit = payload.items.find(item => item.answerKind === 'measurement')?.unit
+      const tampered = {
+        ...payload,
+        items: payload.items.map(item => item.answerKind === 'measurement' ? { ...item, unit: 'kg' } : item),
+      }
+      await route.continue({ postData: JSON.stringify(tampered) })
+    })
+    await tabletPage.getByRole('button', { name: '提交随访回复' }).click()
+    await expect(tabletPage.getByRole('status')).toContainText('不兼容，无法换算')
+    expect(observedMeasurementUnit).toBe('mmHg')
+    await tabletPage.unrouteAll({ behavior: 'wait' })
+
+    await tabletPage.getByRole('button', { name: '提交随访回复' }).click()
+    await expect(tabletPage.getByText('本期随访回复已记录')).toBeVisible()
+
+    // 点击“转人工” -> 验证护士认领权释放并流转给责任医生
     await tabletPage.getByRole('button', { name: '转人工' }).click()
     await expect(tabletPage.getByText(/已为您转接人工随访|已申请转人工随访/).first()).toBeVisible()
+    const cadT14AfterHandoff = workItemReadOutput.parse(await (await runtime.app.request(
+      `/api/his/v1/longitudinal/work-items/${cadT14.workItemId}`, { headers: nurseHeaders },
+    )).json()).workItem
+    expect(cadT14AfterHandoff.status).toBe('pending-escalation')
+    expect(cadT14AfterHandoff.assignedRoleId).toBe(doctor.actor.practitionerRoleId)
+    expect(cadT14AfterHandoff.claimedByRoleId).toBeNull()
 
     // 展开右上角退订菜单 -> ① 仅退出本专病随访（需本人二次确认）
     await tabletPage.getByRole('button', { name: '退订设置' }).click()
