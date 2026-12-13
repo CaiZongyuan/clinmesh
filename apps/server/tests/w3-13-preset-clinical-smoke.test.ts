@@ -334,7 +334,10 @@ describe('W3-13 预设真实装配与临床签批冒烟', () => {
       expect(updated.status).toBe(i === 2 ? 'pending-review' : 'partial-reported')
       expect(updated.pendingRequestIds).toEqual(closure.pendingRequestIds.slice(i + 1))
       expect(updated.reports).toHaveLength(i + 1)
-      expect(updated.reports).toContainEqual({ reportId: report.id, reportVersion: 1, reportStatus: 'final', serviceRequestIds: [request], pendingReview: true })
+      expect(updated.reports).toContainEqual({
+        reportId: report.id, reportVersion: 1, reportStatus: 'final', serviceRequestIds: [request],
+        pendingReview: true, receiptId: null, superseded: false,
+      })
       expect(updated.revision).toBe(i + 2)
       const search = await runtime.app.request(`/fhir/R5/Task?focus=DiagnosticReport/${report.id}`, { headers: doctor.headers })
       expect(search.status).toBe(200)

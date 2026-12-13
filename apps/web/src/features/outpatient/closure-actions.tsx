@@ -69,7 +69,7 @@ function ClosurePanel({ patientId, encounterId, locale, session, completedCaseId
     && row.ownerRoleId === actor.practitionerRoleId && row.status !== 'cancelled' && row.status !== 'closed') ?? []
   const origin = closures.find(row => row.originEncounterId === encounterId)
   const linked = new Set(rows.data?.closures.flatMap(row => row.reports.map(report => `${report.reportId}/${report.reportVersion}`)))
-  return <div className="grid gap-3 text-sm">
+  return <div data-agent-hidden="" className="grid gap-3 text-sm">
     {error && <p role="alert">{getWorkspaceErrorMessage(error, getWorkspaceMessages(locale))}</p>}
     {pending && !action.isPending && <Button type="button" data-agent-confirm={isHighRiskWriteOperation(pending.command.operation) ? (zh ? '恢复外送签发' : 'Recover external order') : undefined}
       onClick={() => action.mutate(undefined)}>{zh ? '恢复原闭环操作' : 'Recover original action'}</Button>}
