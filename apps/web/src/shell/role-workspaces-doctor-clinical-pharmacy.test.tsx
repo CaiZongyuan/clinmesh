@@ -291,7 +291,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     expect(screen.queryByLabelText('诊断编码')).toBeNull()
     await openRoleWorkspaceTab(user, '诊断')
     // 同窗连续加入完整诊断组，最后显式完成选择。
-    await user.click(screen.getByRole('button', { name: '添加诊断' }))
+    await user.click(await screen.findByRole('button', { name: '添加诊断' }))
     const primaryComposer = within(await screen.findByRole('dialog'))
     await user.type(await primaryComposer.findByRole('textbox', { name: '搜索疾病目录' }), '流感')
     await user.click(primaryComposer.getByRole('button', { name: '执行疾病目录搜索' }))
@@ -747,7 +747,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     expect(screen.queryByRole('button', { name: '撤回处方' })).toBeNull()
     expect(screen.queryByRole('button', { name: '确认完诊' })).toBeNull()
     await openRoleWorkspaceTab(user, '处方')
-    expect(screen.getByText('已确认无需用药')).toBeTruthy()
+    expect(await screen.findByText('已确认无需用药')).toBeTruthy()
     await openRoleWorkspaceTab(user, '病历记录')
     expect(screen.queryByRole('heading', { name: '签署历史' })).toBeNull()
     expect(screen.getByText(structuredClinicalDocument.historyOfPresentIllness)).toBeTruthy()
@@ -1117,7 +1117,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     await openRoleWorkspaceTab(user, '处方')
     expect(screen.queryByLabelText('剂量')).toBeNull()
     // 弹窗合同：药品目录检索、包装选择与剂量填写在同一次「添加药品」弹窗内完成；默认展示「本院药房」，检索国家参考目录需显式切换。
-    await user.click(screen.getByRole('button', { name: '添加药品' }))
+    await user.click(await screen.findByRole('button', { name: '添加药品' }))
     const medicationComposer = within(await screen.findByRole('dialog'))
     expect(medicationComposer.getByRole('tab', { name: '本院药房' }).getAttribute('aria-selected')).toBe('true')
     await user.click(medicationComposer.getByRole('tab', { name: '国家参考目录' }))
@@ -3043,7 +3043,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     })
 
     await openRoleWorkspaceTab(user, '处方')
-    await user.click(screen.getByRole('button', { name: '清空待签批处方' }))
+    await user.click(await screen.findByRole('button', { name: '清空待签批处方' }))
     await waitFor(() => expect(prescriptionDraftDeletionRequest).toBeDefined())
 
     // 弹窗合同：清空待签批处方后从「添加药品」弹窗重选替代药品并走底部签批栏统一签批。

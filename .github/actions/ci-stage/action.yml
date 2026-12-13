@@ -26,8 +26,13 @@ runs:
         path: ${{ runner.temp }}/ci-success
         key: ${{ steps.fingerprint.outputs.key }}
     - id: playwright-cache
-      if: steps.ci-success.outputs.cache-hit != 'true' && (inputs.stage == 'browser' || inputs.stage == 'e2e')
+      if: steps.ci-success.outputs.cache-hit != 'true' && (inputs.stage == 'browser' || inputs.stage == 'e2e' || (inputs.stage == 'checks' && contains(fromJSON('["full","frontend","backend-packages"]'), fromJSON(env.CI_PLAN).mode)))
       uses: ./.github/actions/playwright-cache
+    - if: inputs.stage == 'checks' && steps.playwright-cache.outcome == 'success'
+      run: node scripts/ci/ci.ts install-playwright
+      shell: bash
+      env:
+        CI_PLAYWRIGHT_CACHE_HIT: ${{ steps.playwright-cache.outputs.cache-hit }}
     - id: run
       run: node scripts/ci/ci.ts run "$CI_STAGE" "$CI_SHARD"
       shell: bash

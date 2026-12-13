@@ -9,7 +9,7 @@ const optCoverage = catalogInsuranceCoverageSchema.optional()
 import { fhirResourceSchema } from './fhir.ts'
 import { imagingExamCodeSchema, pathologyExamCodeSchema } from './imaging.ts'
 import { pathologySourceProcedureSchema } from './pathology.ts'
-import { investigationCodeableValueSchema, investigationResultContentSchema } from './scenario.ts'
+import { investigationCodeableValueSchema, investigationResultContentSchema } from './investigation-result.ts'
 import {
   laboratoryAlternateCodingSchema,
   referenceConceptSchema,

@@ -36,7 +36,7 @@ import {
   getDoctorCompletedCases,
   type DoctorCompletedCaseFilters,
 } from '../../shell/api-client.ts'
-import { resolveMedicationDisplayMeta } from './catalog-picker-dialogs.tsx'
+import { resolveMedicationDisplayMeta } from './medication-display.ts'
 import { ExaminationReportText, investigationStatusLabels } from '../diagnostics/index.ts'
 import { ImagingRequestList, useImagingViewState } from './imaging-page.tsx'
 import { PathologyRequestList } from './pathology-page.tsx'

@@ -1,7 +1,55 @@
+import { createDraftDiscard, markDraftDiscard } from './draft-discard.ts'
+
 type SignOutCleanupFn = () => void
 
 const beforeCleanups = new Set<SignOutCleanupFn>()
 const draftCleanups = new Set<SignOutCleanupFn>()
+
+export const workspaceDraftPrefixes = {
+  multiCharge: 'clinmesh.multi-charge-draft:v1:',
+  surgery: 'clinmesh.surgery-draft:v1:',
+  postop: 'clinmesh.inpatient-postop-drafts:v1:',
+  correction: 'clinmesh.correction-batch:v1:',
+  reservation: 'clinmesh.reservation-batch:v1:',
+  dispense: 'clinmesh.dispense-drafts:v1:',
+  execution: 'clinmesh.execution-batch:v1:',
+  verification: 'clinmesh.verification-batch:v1:',
+  order: 'clinmesh.inpatient-order-drafts:v1:',
+  outpatientInvestigation: 'clinmesh.outpatient-investigation.',
+  review: 'clinmesh.inpatient-review-draft:v1:',
+  reviewQueue: 'clinmesh.inpatient-review-queue:v1:',
+}
+
+export const diagnosticDraftPrefixes = {
+  investigation: 'clinmesh.inpatient-investigation-drafts:v1:',
+  send: 'clinmesh.investigation-send:v1:',
+  inpatientAction: 'clinmesh.inpatient-investigation-actions:v1:',
+  inpatientReport: 'clinmesh.inpatient-report-reader:v1:',
+  outpatientAction: 'clinmesh.outpatient-investigation-actions:v1:',
+  outpatientReport: 'clinmesh.outpatient-report-reader:v1:',
+}
+registerSignOutCleanup(() => {
+  for (const prefix of Object.values(workspaceDraftPrefixes)) markDraftDiscard(prefix)
+  for (const prefix of Object.values(diagnosticDraftPrefixes)) markDraftDiscard(prefix)
+}, { priority: 'before' })
+
+for (const prefix of [
+  workspaceDraftPrefixes.multiCharge,
+  workspaceDraftPrefixes.surgery,
+  workspaceDraftPrefixes.postop,
+  workspaceDraftPrefixes.correction,
+  workspaceDraftPrefixes.reservation,
+  workspaceDraftPrefixes.order,
+  workspaceDraftPrefixes.review,
+  diagnosticDraftPrefixes.investigation,
+]) registerSignOutCleanup(createDraftDiscard(prefix).ensureCleared)
+
+export const patientLibraryDraftPrefix = 'clinmesh.patient-library-visit:v1:'
+export const patientLibraryDraftChanged = 'clinmesh.patient-library-visit.changed'
+export const patientLibraryDraftDiscard = createDraftDiscard(patientLibraryDraftPrefix, () => {
+  window.dispatchEvent(new CustomEvent(patientLibraryDraftChanged))
+})
+registerSignOutCleanup(patientLibraryDraftDiscard.clear)
 
 /**
  * Registers a client-side draft or state cleanup handler invoked on `signOut()`.

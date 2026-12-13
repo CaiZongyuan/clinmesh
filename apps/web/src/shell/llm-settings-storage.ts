@@ -3,11 +3,11 @@ import {
   llmProviderKindSchema,
   llmReasoningEffortSchema,
   llmThinkingModeSchema,
-  type LlmAgentRole,
   type LlmProviderKind,
   type LlmReasoningEffort,
   type LlmThinkingMode,
-} from '@clinmesh/contracts/agent-sessions'
+} from '@clinmesh/contracts/llm-runtime'
+import type { LlmAgentRole } from '@clinmesh/contracts/agent-sessions'
 import { useSyncExternalStore } from 'react'
 import { z } from 'zod'
 

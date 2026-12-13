@@ -122,7 +122,7 @@ beforeEach(() => {
 })
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
-it('药房退出后保留同批库存推进证明并恢复原发药，未发送余项不重新出现', async () => {
+it.each([false, true])('药房退出后保留同批库存推进证明并恢复原发药，未发送余项不重新出现（退出前刷新=%s）', async refresh => {
   const api = server(sameLotFacts()), user = userEvent.setup(), original = mount()
   api.loseResponse('execution-2')
   await openPatient(user)
@@ -130,8 +130,15 @@ it('药房退出后保留同批库存推进证明并恢复原发药，未发送�
   await user.click(screen.getByRole('button', { name: '集中发药' }))
   await user.click(within(screen.getByRole('dialog', { name: '集中发药核对' })).getByRole('button', { name: '确认发药' }))
   await waitFor(() => expect(screen.getByRole('button', { name: '恢复原发药' })).toHaveProperty('disabled', false))
-  await act(async () => { await signOut() })
-  original.unmount(); mount(); await openPatient(user)
+  if (refresh) {
+    original.unmount()
+    vi.resetModules()
+    await (await import('../../shell/api-client.ts')).signOut()
+  } else {
+    await act(async () => { await signOut() })
+    original.unmount()
+  }
+  mount(); await openPatient(user)
   await user.click(await screen.findByRole('button', { name: '恢复原发药' }))
   await waitFor(() => expect(screen.queryByRole('button', { name: '恢复原发药' })).toBeNull())
   expect(api.receiptKeys).toEqual([api.posts[1]!.key])

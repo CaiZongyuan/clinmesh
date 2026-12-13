@@ -2,6 +2,9 @@ import { z } from 'zod'
 import { doctorCompletedCaseDetailSchema } from './his.ts'
 import { medicationRouteSchema } from './medication-safety.ts'
 
+export const doctorCaseSectionSchema = z.enum(['consultation', 'record', 'diagnosis', 'laboratory', 'prescription'])
+export type DoctorCaseSection = z.infer<typeof doctorCaseSectionSchema>
+
 export const doctorHistorySourceSchema = z.enum(['local-completed', 'visible-source'])
 export const doctorCaseHistoryInputSchema = z.object({
   page: z.number().int().positive().default(1),

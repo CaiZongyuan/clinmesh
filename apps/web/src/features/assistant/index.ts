@@ -20,7 +20,7 @@ export const loadDevReflectionsApi = import.meta.env.DEV
   ? () => import('./dev-reflections-api.ts')
   : null
 export { type AssistantMessageEnter, type AssistantOngoingIndicator, type AssistantReasoningDisplay, type AssistantSoundCueMode, setReasoningDisplayPreference, setShowLiveThinkingPreference, updateAssistantUxPreferences, useAssistantUxPreferences, useEffectiveReasoningDisplay } from './assistant-ux-storage.ts'
-export { ClinicianAssistantSidebar } from './clinician-assistant-sidebar.tsx'
+export const loadClinicianAssistantSidebar = () => import('./clinician-assistant-sidebar.tsx').then(mod => ({ default: mod.ClinicianAssistantSidebar }))
 export { ContextInspectorOverlay } from './context-inspector-overlay.tsx'
 export { GenerativeWidgetCard } from './generative-widget.tsx'
 export { composeOutgoingAgentMessage, useClinicianChatController, type ClinicianChatController, type ClinicianChatNewSessionScope, type FocusedArtifactContext, type PendingBranchEdit, type ReadyArtifactBlock, type UseClinicianChatControllerOptions } from './use-clinician-chat-controller.ts'

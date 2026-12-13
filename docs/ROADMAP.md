@@ -7,6 +7,7 @@
 
 | 方向 | 状态 | 核心目标与边界 | 关联追踪 |
 | --- | --- | --- | --- |
+| 患者端首屏 JS | `planned` | gzip 后 ≤ 1 MB（十进制，1,000,000 B，含等号）。患者端门禁尚未实现，未验证 | W4-12 |
 | 交互式文档门户二期演进（双语、接口试玩与轨迹视图） | `planned` | 在一期多上下文词汇表、门诊纵向本体切片与 Rspress 交互门户基线之上，按需演进中英双语（i18n）、OpenAPI/Scalar 契约探索与 Agent Trace 可视化 | 延续 [Issue #618](https://github.com/CaiZongyuan/clinmesh/issues/618)（一期基线已落地见[架构决策 Note](decisions/implemented/architecture/2026-11-29-interactive-docs-ontology-portal.md)） |
 | 全院业务本体横向扩展 | `planned` | 在门诊本体切片稳定后，按相同 `ontology-plus` 模型与独立绑定模式扩展住院与手术、处方医嘱与药事、医技检查、收费医保与 CHS-DRG 全院业务切片 | 依托 [Issue #618](https://github.com/CaiZongyuan/clinmesh/issues/618) 建立的本体规范 |
 | 跨语言操作面投影与 2026 无状态渐进式 MCP | `planned` | 在已落地的双层模块化单体与 `hisOperationCatalog` 基线之上，将后端操作面进一步投影为跨语言 `OperationClient`、Agent-First CLI 省 Token 旗标与 3 元工具无状态渐进式 MCP（`2026-07-28`） | 延续[模块化单体与双轨包加载决策](decisions/implemented/architecture/2026-12-01-modular-monolith-boundaries-and-package-loading.md)与[Agent 接入与能力边界](architecture/agent-integration.md) |

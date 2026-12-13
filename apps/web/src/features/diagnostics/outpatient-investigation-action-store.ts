@@ -1,4 +1,4 @@
-import { registerSignOutCleanup } from '../../shell/sign-out-cleanup.ts'
+import { diagnosticDraftPrefixes, registerSignOutCleanup } from '../../shell/sign-out-cleanup.ts'
 import { laboratoryRequestStatusSchema, sessionContextSchema, type ExaminationRequest, type ImagingRequest, type LaboratoryRequest, type PathologyRequest, type SessionContext } from '@clinmesh/contracts/his'
 import { getHisOperation } from '@clinmesh/contracts/his-operations-runtime'
 import { z } from 'zod'
@@ -54,7 +54,7 @@ export type ActionDraft = z.infer<typeof draftSchema>
 export type ActionRow = z.infer<typeof rowSchema>
 export type ActionScope = z.infer<typeof scopeSchema>
 export const investigationActionChanged = 'clinmesh.outpatient-investigation-actions.changed'
-const prefix = 'clinmesh.outpatient-investigation-actions:v1:'
+const prefix = diagnosticDraftPrefixes.outpatientAction
 const discard = createDraftDiscard(prefix, () => window.dispatchEvent(new CustomEvent(investigationActionChanged)), (key, raw) => {
   const draft = draftSchema.parse(JSON.parse(raw))
   if (actionKey(draft.scope) !== key) throw new Error('Action context mismatch')

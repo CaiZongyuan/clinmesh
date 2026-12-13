@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { ApiClientError } from './api-client.ts'
 import { getWorkspaceErrorMessage } from './workspace-error.ts'
-import { getWorkspaceMessages } from './workspace-i18n.ts'
+import { getWorkspaceMessages } from './workspace-catalogs.ts'
 
 function signedConflict(owner: 'clinical-document' | 'prescription') {
   return new ApiClientError(409, 'WORKFLOW_CONFLICT', 'The resource is signed', {

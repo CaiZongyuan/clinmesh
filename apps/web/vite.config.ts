@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { dirname, resolve } from 'node:path'
+import { dirname, relative, resolve } from 'node:path'
 import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import { defineConfig, type Plugin } from 'vite'
@@ -141,10 +141,48 @@ function widgetRuntimeDevCorsPlugin(): Plugin {
   }
 }
 
+function staffModuleManifest(): Plugin {
+  return {
+    name: 'clinmesh-staff-module-manifest',
+    apply: 'build',
+    generateBundle(_, bundle) {
+      const modules: Record<string, string[]> = {}
+      for (const chunk of Object.values(bundle)) {
+        if (chunk.type !== 'chunk') continue
+        modules[chunk.fileName] = Object.entries(chunk.modules)
+          .filter(([, info]) => info.renderedLength > 0)
+          .map(([id]) => id.startsWith('\0') ? id.slice(1) : relative(import.meta.dirname, id).replaceAll('\\', '/'))
+          .filter(id => id.startsWith('src/') || id.startsWith('../../packages/') || id.startsWith('virtual:clinmesh-') || /node_modules\/(chart\.js|openseadragon|dompurify)\//.test(id))
+      }
+      this.emitFile({ type: 'asset', fileName: '.vite/staff-modules.json', source: JSON.stringify(modules) })
+    },
+  }
+}
+
+const contractsRoot = `${resolve(import.meta.dirname, '../../packages/contracts/src').replaceAll('\\', '/')}/`
+const declarationOnlyModules = new Set([
+  '../../packages/ui/src/components/message-scroller.tsx',
+  'src/features/pharmacy/index.ts',
+  'src/features/assistant/agent-sessions-api.ts',
+  'src/features/assistant/artifact-export.ts',
+  'src/features/assistant/tool-display-labels.ts',
+  'src/features/assistant/work-process-block.tsx',
+  'src/features/clinical-proposal/inpatient-changeset.tsx',
+  'src/features/billing-drg/inpatient-surgery-completion-draft.ts',
+  'src/features/data-governance/schemas.ts',
+  'src/features/data-governance/topology.ts',
+  'src/features/data-governance/modules-and-packs-settings-page.tsx',
+  'src/shell/inpatient-write-intent.ts',
+].map(path => resolve(import.meta.dirname, path).replaceAll('\\', '/')))
+
 export default defineConfig({
-  plugins: [react(), tailwindcss(), chartUmdRawPlugin(), uiSdkWebBundleRawPlugin(), widgetRuntimeDevCorsPlugin()],
+  plugins: [react(), tailwindcss(), chartUmdRawPlugin(), uiSdkWebBundleRawPlugin(), widgetRuntimeDevCorsPlugin(), staffModuleManifest()],
   build: {
+    manifest: true,
     rollupOptions: {
+      treeshake: {
+        moduleSideEffects: id => !declarationOnlyModules.has(id) && !id.startsWith(contractsRoot),
+      },
       input: {
         main: resolve(import.meta.dirname, 'index.html'),
         widgetRuntime: resolve(import.meta.dirname, 'widget-runtime/index.html'),
