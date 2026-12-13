@@ -35,7 +35,8 @@
     "./phenotype-matcher": "./src/phenotype-matcher.ts",
     "./agent-output-scorer": "./src/agent-output-scorer.ts",
     "./insurance": "./src/insurance.ts",
-    "./laboratory-specimen-container": "./src/laboratory-specimen-container.ts"
+    "./laboratory-specimen-container": "./src/laboratory-specimen-container.ts",
+    "./unit-conversion": "./src/unit-conversion.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

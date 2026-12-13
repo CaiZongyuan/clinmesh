@@ -53,6 +53,7 @@ import {
   type PatientPersonaResponderPort,
 } from '../outpatient/ports.ts'
 import { PHARMACY_SCOPE_LOOKUP_PORT, type PharmacyScopeLookupPort } from '../pharmacy/ports.ts'
+import { LONGITUDINAL_SCOPE_LOOKUP_PORT, type LongitudinalScopeLookupPort } from '../longitudinal-care/ports.ts'
 import { createVisibleCaseReader } from './application/agent-clinical-reader.ts'
 import type { DevReflectionConfig } from './application/agent-dev-reflection.ts'
 import { AgentOutputScorerService } from './application/agent-output-scorer-service.ts'
@@ -139,6 +140,7 @@ const AGENT_RUNTIME_MODULE_METADATA = {
     'billing',
     'outpatient',
     'inpatient',
+    'longitudinal-care',
     'lakehouse',
   ],
   ownedTables: AGENT_RUNTIME_OWNED_TABLES,
@@ -232,6 +234,7 @@ export function createAgentRuntimeModule(
       let diagnosticsScopeRef: DiagnosticsScopeLookupPort | undefined
       let pharmacyScopeRef: PharmacyScopeLookupPort | undefined
       let billingScopeRef: BillingScopeLookupPort | undefined
+      let longitudinalScopeRef: LongitudinalScopeLookupPort | undefined
       let personaResponderRef: PatientPersonaResponderPort | undefined
       let telemetryRef: AgentOutputTelemetryPort | undefined
 
@@ -376,6 +379,7 @@ export function createAgentRuntimeModule(
         getDiagnostics: () => diagnosticsScopeRef,
         getPharmacy: () => pharmacyScopeRef,
         getBilling: () => billingScopeRef,
+        getLongitudinal: () => longitudinalScopeRef,
       })
 
       const artifacts = new ArtifactService(new ArtifactRepository(database), {
@@ -627,6 +631,7 @@ export function createAgentRuntimeModule(
           diagnosticsScopeRef = linkContext.ports.tryResolve(DIAGNOSTICS_SCOPE_LOOKUP_PORT)
           pharmacyScopeRef = linkContext.ports.tryResolve(PHARMACY_SCOPE_LOOKUP_PORT)
           billingScopeRef = linkContext.ports.tryResolve(BILLING_SCOPE_LOOKUP_PORT)
+          longitudinalScopeRef = linkContext.ports.tryResolve(LONGITUDINAL_SCOPE_LOOKUP_PORT)
           personaResponderRef = linkContext.ports.tryResolve(PATIENT_PERSONA_RESPONDER_PORT)
           telemetryRef = linkContext.ports.tryResolve(AGENT_OUTPUT_TELEMETRY_PORT)
           const accessJudgment = linkContext.ports.tryResolve(ACCESS_JUDGMENT_PORT)
@@ -674,6 +679,7 @@ export function createAgentRuntimeModule(
             diagnosticsScopeRef = undefined
             pharmacyScopeRef = undefined
             billingScopeRef = undefined
+            longitudinalScopeRef = undefined
             personaResponderRef = undefined
             telemetryRef = undefined
             agentOutputScorer.attachAccessJudgment(undefined)

@@ -859,8 +859,9 @@ function assertBoundPatientScope(
     scopeResolver.assertBoundPatientScopeForOperation(auth, operationId, rawArgs)
     return
   }
-  if (operationId === 'longitudinal.care-plan.read' && (auth.patientId || auth.caseId || auth.encounterId)) {
-    throw new Error('AGENT_SCOPE_CONFLICT: 无法核验计划归属。')
+  if ((operationId === 'longitudinal.care-plan.read' || operationId === 'longitudinal.work-item.read' || operationId === 'longitudinal.work-item.list')
+    && (auth.patientId || auth.caseId || auth.encounterId)) {
+    throw new Error('AGENT_SCOPE_CONFLICT: 无法核验计划或随访工作项归属。')
   }
   assertBoundPatientScopeInMemoryFallback(auth, rawArgs)
 }

@@ -263,6 +263,7 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   diagnostic_closure: { owner: 'longitudinal-care' },
   care_plan: { owner: 'longitudinal-care' },
   care_plan_revision: { owner: 'longitudinal-care' },
+  care_work_item: { owner: 'longitudinal-care' },
   diagnostic_closure_report_link: { owner: 'longitudinal-care' },
 
   // L3: case-simulation (scenarios, synthetic patients/cases, truth isolation, personas, simulator snapshots)
