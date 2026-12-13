@@ -203,8 +203,11 @@ describe('System principals, background auto-reporting, and administrator report
     expect(provisionedSystemActors).toEqual([
       { actor_id: 'actor-lis-system', kind: 'system', status: 'active' },
       { actor_id: 'actor-pathology-system', kind: 'system', status: 'active' },
+      { actor_id: 'actor-previsit-intake-system', kind: 'system', status: 'active' },
       { actor_id: 'actor-ris-system', kind: 'system', status: 'active' },
       { actor_id: 'actor-system-background', kind: 'system', status: 'active' },
+      { actor_id: 'system:followup', kind: 'system', status: 'active' },
+      { actor_id: 'system:patient-channel', kind: 'system', status: 'active' },
     ])
 
     // Confirm system principals have NO practitioner_role_binding entries
@@ -1355,6 +1358,9 @@ describe('System principals, background auto-reporting, and administrator report
       { created_at: fixedNow },
       { created_at: fixedNow },
       { created_at: fixedNow },
+      { created_at: fixedNow },
+      { created_at: fixedNow },
+      { created_at: fixedNow },
     ])
 
     // Outer atomic transaction wrapping install + provisionWorkspaceDiagnosticSystemActors
@@ -1382,8 +1388,11 @@ describe('System principals, background auto-reporting, and administrator report
     `).all())).toEqual([
       { actor_id: 'actor-lis-system', created_at: atomicCreatedAt },
       { actor_id: 'actor-pathology-system', created_at: atomicCreatedAt },
+      { actor_id: 'actor-previsit-intake-system', created_at: atomicCreatedAt },
       { actor_id: 'actor-ris-system', created_at: atomicCreatedAt },
       { actor_id: 'actor-system-background', created_at: atomicCreatedAt },
+      { actor_id: 'system:followup', created_at: atomicCreatedAt },
+      { actor_id: 'system:patient-channel', created_at: atomicCreatedAt },
     ])
 
     // 2. Mid-flight disable TOCTOU check for laboratory.report-request + ambiguous outcome preservation

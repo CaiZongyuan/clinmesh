@@ -1,3 +1,4 @@
+import { seedPatientChannelPrincipals } from './fixtures/patient-channel-migration.ts'
 import { copyFile, mkdir, mkdtemp, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -1380,6 +1381,7 @@ describe('Preview W3-1 CommandExecutor kernel extensions', () => {
         )
       }
       seedLegacyFacts(freshDb)
+      seedPatientChannelPrincipals(freshDb)
       appendPostUpgradeDelegatedRow(freshDb)
       expect(new AuditQuery(freshDb).verifyChain(scope)).toMatchObject({ count: 2, ok: true })
       const freshHash = canonicalStateHash(freshDb)
@@ -1391,7 +1393,7 @@ describe('Preview W3-1 CommandExecutor kernel extensions', () => {
       expect(applyMigrations(legacyDb, preMigrationDirectory).schemaVersion).toBe(preMigrations.length)
       seedLegacyFacts(legacyDb)
       expect(applyMigrations(legacyDb)).toEqual({
-        applied: [migrationFile, '0146_practitioner-role-followup-nurse.sql', '0147_thyroid-neck-examination.sql', '0148_care-team-assignment.sql', '0149_model-usage-feature-quotas.sql', '0150_clinical-changeset.sql', '0151_agent-action-proposal.sql', '0152_clinician-assistant-actor.sql', '0153_care-team-longitudinal-sources.sql', '0154_bedside-questionnaire-subject-kinds.sql', '0155_duty-roster-entry.sql', '0156_clinical-prompt-action-context.sql', '0157_registration-authority-takeover.sql', '0158_drop-doctor-recommendations.sql', '0159_clinical-reported-facts.sql', '0160_disease-pack-version.sql', '0161_downstream-return.sql', '0162_disease-pack-enablement.sql', '0163_patient-pack-binding.sql', '0166_diagnostic-closure.sql', '0168_patient-channel-session.sql', '0170_ambient-scribe.sql', '0172_changeset-return-source.sql', '0173_subject-stage-audit.sql'],
+        applied: [migrationFile, '0146_practitioner-role-followup-nurse.sql', '0147_thyroid-neck-examination.sql', '0148_care-team-assignment.sql', '0149_model-usage-feature-quotas.sql', '0150_clinical-changeset.sql', '0151_agent-action-proposal.sql', '0152_clinician-assistant-actor.sql', '0153_care-team-longitudinal-sources.sql', '0154_bedside-questionnaire-subject-kinds.sql', '0155_duty-roster-entry.sql', '0156_clinical-prompt-action-context.sql', '0157_registration-authority-takeover.sql', '0158_drop-doctor-recommendations.sql', '0159_clinical-reported-facts.sql', '0160_disease-pack-version.sql', '0161_downstream-return.sql', '0162_disease-pack-enablement.sql', '0163_patient-pack-binding.sql', '0166_diagnostic-closure.sql', '0167_external-report-placer.sql', '0168_patient-channel-session.sql', '0169_patient-channel-consent.sql', '0170_ambient-scribe.sql', '0172_changeset-return-source.sql', '0173_subject-stage-audit.sql'],
         schemaVersion: expectedSchemaVersion(),
       })
       // 升级后历史记录两列为 NULL 且旧哈希链校验通过

@@ -65,7 +65,7 @@ ClinMesh 在 `apps/server` 内直接运行基于 `@earendil-works/pi-durable` �
 
 页面责任控件使用设计系统的 `agentResponsibility`／`data-agent-responsibility`；提交按钮、已有 `data-agent-confirm` 及破坏性按钮自动带责任标记，业务控件可显式声明。桥接层检查真实目标及祖先，覆盖点击、press、键盘提交、导航回退与 WebMCP。责任动作始终拒绝，只高亮说明，确认策略或右栏审批均不能放行。检查单条取消／重试与多选后的批量核对和执行同样由人操作；进入“更多”、多选、搜索与页面定位仍属辅助动作。标记表达页面人工责任，操作目录的 `risk` 仍是唯一业务风险分级。直接调用与 WebMCP 共用 SDK `allow` 回调提供的真实目标集合，按 SDK 已完成的子按钮、页签及等价标签解析结果检查；目标集合为空时拒绝执行。只读原因展开与目录重读不标为责任动作，删除服务端草稿及复查、跟进等业务处置仍须由人执行。
 
-未接入单轨工作面的表单代填仅在浏览器内暂存并支持撤销，不保存业务；已接入单轨的临床表单只能通过提议起草。桥接按真实字段的编辑语义拒绝值修改及等价激活，不依赖 `setValue` 等动作名称的白名单；医嘱时效等临床选择字段显式声明责任边界，页签、搜索及标有 `data-agent-search` 的辅助筛选继续可用。体格检查仍遵循客观出处与医生亲自录入边界。源码门禁覆盖右栏文案与常见责任控件漏标，包括共享草稿组件的采纳、替换、追加、丢弃和撤销回调；建议展开与查询重读保持可用。真实组件测试覆盖动态文案和等价激活路径。取舍见[助手提议与页面责任决策](../decisions/implemented/architecture/2026-12-10-assistant-proposals-and-human-page-responsibility.md)。
+未接入单轨工作面的表单代填仅在浏览器内暂存并支持撤销，不保存业务；已接入单轨的临床表单只能通过提议起草。桥接按真实字段的编辑语义拒绝值修改及等价激活，不依赖 `setValue` 等动作名称的白名单；医嘱时效等临床选择字段显式声明责任边界，页签、搜索及标有 `data-agent-search` 的辅助筛选继续可用。除附出处引用已记录的客观测量原值外，助手只能通过 `clinical-changeset.propose` 携带 `ambientSource` 逐字引用[同诊次口述查体专道定稿](outpatient-workflows.md#门诊知情听写与医生口述)提出查体建议，不得通过表单代填或从普通听写推断查体发现。源码门禁覆盖右栏文案与常见责任控件漏标，包括共享草稿组件的采纳、替换、追加、丢弃和撤销回调；建议展开与查询重读保持可用。真实组件测试覆盖动态文案和等价激活路径。取舍见[助手提议与页面责任决策](../decisions/implemented/architecture/2026-12-10-assistant-proposals-and-human-page-responsibility.md)。
 
 ### 内容与能力边界
 
@@ -86,6 +86,8 @@ ClinMesh 在 `apps/server` 内直接运行基于 `@earendil-works/pi-durable` �
 ## Agent CLI 与 Operation Catalog
 
 `clinmesh operations schema workspace.events` 展示的是 NDJSON 单帧合同，不是一次性 JSON 响应。`GET /api/his/v1/workspace/events` 仅供职工浏览器携带登录会话与 `X-ClinMesh-Practitioner-Role` 订阅；目录可发现不代表 Agent 可调用。失效帧只含查询族、主体编号和修订号，控制游标仅供 `Last-Event-ID` 续传；收到 `gap` 按当前授权重查。
+
+`personal-item.list` 是仅限职工身份的只读查询，不向 Agent Grant 开放。服务端按当前执业岗位和责任筛选本人事项，不接受指定患者或受理人。传入 `key` 时重新核对处理权限和来源状态；已处理、已转交或下游状态序号已变化的事项返回 404。事项键不授予患者访问权或签批权。
 
 [下游退回重签](orders-and-pharmacy.md#下游退回与新组重签)的替代关系只能由医生本人通过 `clinical-changeset.edit` 在创建新组时指定。助手不得代建关联、覆盖冲突草稿或代做外部对账；来源失效时由医生刷新核实。
 
@@ -123,7 +125,7 @@ CLI 没有通用 invoke、任意 URL、method/path/body、SQL、JSON Patch、FHI
 
 ### Human 与 Agent 身份
 
-患者长期专病入组查询允许有患者读取权限的医生及获授权智能体，确认限定人类医生本人和当前责任主体写权；内置助手与外部 Agent Grant 均不能代签。共享目录驱动 `doctor patient disease-pack-binding` CLI 分组与 `--yes` 高危确认，恢复使用原医生岗位和原幂等键，完整合同见[患者长期入组](clinical-decision-support.md#患者长期入组与主体绑定)。
+患者长期专病入组查询允许有患者读取权限的医生及获授权智能体，退出影响查询另核验患者与全部计划责任；确认、重新入组及退出仅限人类责任医生本人，内置助手与外部 Agent Grant 均不能代签或代点。共享目录驱动 `doctor patient disease-pack-binding` CLI 分组与 `--yes` 高危确认，恢复使用原医生岗位和原幂等键，完整合同见[患者长期入组](clinical-decision-support.md#患者长期入组与主体绑定)。
 
 指定主体的专病采用查询按主体读取权裁决。采用、停用及两类病例 toggle 均限制为人类医生，助手不能通过工具或界面代点责任控件。
 

@@ -10,6 +10,7 @@ import { CircleAlertIcon, Trash2Icon } from 'lucide-react'
 import type { ReactNode } from 'react'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import {
+  CommittedRowRemoval,
   InlineDraftListRow,
   SectionDraftToolbar,
   countSafeUnadoptedDraftsInGroup,
@@ -86,9 +87,10 @@ export function OutpatientInvestigationDraftList({
   const hasNonStaleDrafts = safeDrafts.some(draft => !draft.stale)
   const latestTurnId = latestTurnIdInGroup(group)
 
+  const expiredRemovals = safeDrafts.filter(draft => draft.kind === 'list-remove' && draft.committedRow)
   const removeDraftByRowId = new Map<string, ChangesetAgentDraftEntry>()
   for (const draft of safeDrafts) {
-    if (draft.kind === 'list-remove' && draft.rowId !== undefined) {
+    if (draft.kind === 'list-remove' && !draft.committedRow && draft.rowId !== undefined) {
       removeDraftByRowId.set(draft.rowId, draft)
     }
   }
@@ -137,10 +139,16 @@ export function OutpatientInvestigationDraftList({
         </Alert>
       ) : null}
 
-      {adoptedRows.length === 0 && agentAddRows.length === 0 ? (
+      {expiredRemovals.length === 0 && adoptedRows.length === 0 && agentAddRows.length === 0 ? (
         <p className="text-xs text-muted-foreground">{emptyText}</p>
       ) : (
         <div className="flex flex-col gap-2">
+          {expiredRemovals.map(draft => (
+            <CommittedRowRemoval
+              key={draft.draftId} draft={draft} locale={locale} disabled={readOnly}
+              pending={pending} onDismiss={onDismissDraft}
+            />
+          ))}
           {adoptedRows.map((row) => {
             const removeDraft = removeDraftByRowId.get(row.rowId)
             const issues = extractRowIssues({

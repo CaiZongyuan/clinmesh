@@ -84,7 +84,7 @@ import {
   parseBearerAgentToken,
   syntheticAccounts,
 } from '../domain/accounts.ts'
-import { assertSystemPrincipalOperationAllowed } from '../domain/system-principals.ts'
+import { assertChannelScope, assertSystemPrincipalOperationAllowed } from '../domain/system-principals.ts'
 import {
   extractRequestPractitionerRoleId,
   requiresPractitionerRoleHeader,
@@ -1086,6 +1086,7 @@ export class IdentityService implements IdentityPort {
       operation: input.operation,
       resource: input.resource,
     })
+    assertChannelScope(input, input.operation)
     const organizationId = this.#resolveSystemActorOrganizationId(
       { workspaceId: input.workspaceId, epoch: input.epoch },
       definition.organizationId,
@@ -1498,6 +1499,13 @@ export class IdentityService implements IdentityPort {
 
   hasActiveAdministrator(workspaceId: string): boolean {
     return this.#repository.hasActiveAdministrator(workspaceId)
+  }
+
+  activeStaffRoles(workspaceId: string, actorId: string) {
+    return this.#repository.listActiveMembershipRolesForActor(workspaceId, actorId).map(row => ({
+      practitionerId: row.practitioner_id, practitionerRoleId: row.practitioner_role_id,
+      organizationId: row.organization_id, roleCode: row.role_code,
+    }))
   }
 
   async listStaffAccounts(headers: Headers): Promise<StaffAccountListResponse> {

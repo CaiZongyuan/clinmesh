@@ -4,7 +4,7 @@ import type { Context } from 'hono'
 import { z } from 'zod'
 import type { CreateAppOptions } from '../app.ts'
 import { CLINICAL_PROPOSAL_PORT } from '../modules/clinical-proposal/ports.ts'
-import { ACCESS_JUDGMENT_PORT } from '../modules/identity/ports.ts'
+import { ACCESS_JUDGMENT_PORT, CARE_TEAM_SERVICE_PORT } from '../modules/identity/ports.ts'
 import { OUTPATIENT_SCOPE_LOOKUP_PORT } from '../modules/outpatient/ports.ts'
 import { PHARMACY_SCOPE_LOOKUP_PORT } from '../modules/pharmacy/ports.ts'
 import type { ActorContext, BusinessClock } from '../kernel/index.ts'
@@ -27,6 +27,7 @@ export function createWorkspaceEventsHandler(identity: IdentityPort, clock: Busi
 function subscribeToWorkspaceEvents(identity: IdentityPort, clock: BusinessClock, options: CreateAppOptions, shutdown: AbortSignal) {
   const ports = options.moduleHost?.ports
   const access = ports?.tryResolve(ACCESS_JUDGMENT_PORT)
+  const careTeam = ports?.tryResolve(CARE_TEAM_SERVICE_PORT)
   const outpatient = ports?.tryResolve(OUTPATIENT_SCOPE_LOOKUP_PORT)
   const pharmacy = ports?.tryResolve(PHARMACY_SCOPE_LOOKUP_PORT)
   const proposals = ports?.tryResolve(CLINICAL_PROPOSAL_PORT)
@@ -48,7 +49,10 @@ function subscribeToWorkspaceEvents(identity: IdentityPort, clock: BusinessClock
     for (const { reference } of effects) {
       const [kind, id] = reference.split('/')
       if (!id) continue
-      if (kind === 'ClinicalChangeset') {
+      if (kind === 'CareTeamAssignment') {
+        const caseId = careTeam?.findOutpatientCaseId(scope, id)
+        if (caseId) cases.add(caseId)
+      } else if (kind === 'ClinicalChangeset') {
         const subject = proposals?.readSessionReference?.(scope, { changesetId: id })
         if (subject?.subjectKind === 'outpatient') cases.add(subject.subjectId)
       } else if (kind === 'Composition') {

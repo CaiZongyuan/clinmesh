@@ -223,6 +223,26 @@ export const changesetReturnSourceSchema = z.object({
 }).strict()
 export type ChangesetReturnSource = z.infer<typeof changesetReturnSourceSchema>
 
+const personalItemKey = z.string().regex(/^[a-f0-9]{64}$/)
+export const personalItemsQuerySchema = z.object({ key: personalItemKey.optional() }).strict()
+export const personalReturnSchema = z.object({
+  key: personalItemKey,
+  kind: z.literal('downstream-return'),
+  patientName: z.string().min(1),
+  target: changesetReturnSourceSchema.extend({ subjectId: z.string().min(1),
+    section: z.enum(['prescription', 'laboratory']), investigationKind: clinicalChangesetInvestigationKindSchema.nullable(),
+  }),
+}).strict()
+export const personalDomainItemSchema = z.object({
+  key: personalItemKey,
+  kind: z.enum(['closure-review', 'followup-escalation', 'post-visit-return', 'previsit-red-flag']),
+  target: z.object({ reference: z.string().min(1).max(128), revision: z.number().int().nonnegative() }).strict(),
+}).strict()
+export type PersonalDomainItem = z.infer<typeof personalDomainItemSchema>
+export const personalItemsResponseSchema = z.object({ items: z.array(z.union([personalReturnSchema, personalDomainItemSchema])) }).strict()
+export type PersonalReturn = z.infer<typeof personalReturnSchema>
+export type PersonalItemsResponse = z.infer<typeof personalItemsResponseSchema>
+
 export function downstreamReturnDraftGroupId(
   group: { readonly groupId: string; readonly createdSeq: number },
   groups: readonly { readonly groupId: string; readonly status: ClinicalChangesetGroupStatus }[] = [],
@@ -724,7 +744,30 @@ export const changesetAgentDraftKindSchema = z.enum([
 ])
 export type ChangesetAgentDraftKind = z.infer<typeof changesetAgentDraftKindSchema>
 
+export const ambientSourceLocatorSchema = z.strictObject({
+  sessionId: z.string().min(1).max(128), seq: z.int().nonnegative(), streamId: z.string().min(1).max(64),
+  startMs: z.int().nonnegative(), endMs: z.int().nonnegative(),
+})
+export type AmbientSourceLocator = z.infer<typeof ambientSourceLocatorSchema>
+export const ambientDraftSourceSchema = ambientSourceLocatorSchema.extend({
+  text: z.string().min(1), finalized: z.literal(true), examLane: z.boolean(),
+})
+export type AmbientDraftSource = z.infer<typeof ambientDraftSourceSchema>
+
+export function isAllowedAmbientField(source: AmbientDraftSource, fieldPath: string): boolean {
+  if (source.examLane) return fieldPath === 'clinicalNote.physicalExamination'
+  return ['clinicalNote.chiefComplaint', 'clinicalNote.presentIllness', 'clinicalNote.pastHistory',
+    'clinicalNote.familyHistory', 'clinicalNote.allergyHistory'].includes(fieldPath)
+}
+
+export function ambientSegmentReference(source: AmbientSourceLocator) {
+  return `AmbientScribeSegment/${source.sessionId}:${source.seq}`
+}
+
+export const committedDraftRowSchema = z.union([diagnosisGroupItemSchema, investigationBatchItemSchema, prescriptionGroupItemSchema])
+
 export const changesetAgentDraftEntrySchema = z.object({
+  committedRow: committedDraftRowSchema.optional(),
   draftId: z.string().min(1),
   turnId: z.string().min(1),
   fieldPath: z.string().min(1),
@@ -735,6 +778,7 @@ export const changesetAgentDraftEntrySchema = z.object({
   proposedByActorId: z.string().min(1),
   proposedByPractitionerRoleId: z.string().min(1).nullable(),
   proposedAt: z.iso.datetime({ offset: true }),
+  ambientSource: ambientDraftSourceSchema.optional(),
   sourceReferences: z.array(changesetSourceReferenceSchema),
   reportedFactReferences: z.array(clinicalReportedFactReferenceSchema).max(32).optional(),
   stale: z.boolean(),
@@ -816,7 +860,7 @@ export const clinicalDirectiveReceiptViewSchema = z.object({
 }).strict()
 export type ClinicalDirectiveReceiptView = z.infer<typeof clinicalDirectiveReceiptViewSchema>
 
-export const changesetReturnHistorySchema = z.array(z.object({
+const returnHistoryEntrySchema = z.object({
   downstreamStatus: z.enum(['returned', 'cancelled']),
   downstreamStatusSeq: z.number().int().nonnegative(),
   downstreamSource: clinicalChangesetDownstreamSourceSchema,
@@ -825,7 +869,21 @@ export const changesetReturnHistorySchema = z.array(z.object({
   returnResolution: clinicalChangesetReturnResolutionSchema,
   returnResolvedByGroupId: z.string().min(1).nullable(),
   returnResolvedAt: z.iso.datetime({ offset: true }),
-}).strict())
+}).strict()
+
+const correctionBaseSchema = returnHistoryEntrySchema.omit({
+  returnResolvedAt: true, returnResolvedByGroupId: true,
+}).extend({
+  downstreamSource: z.literal('external-system'),
+  returnResolution: z.literal('correction'),
+})
+
+export const downstreamCorrectionSchema = z.discriminatedUnion('downstreamStatus', [
+  correctionBaseSchema.extend({ downstreamStatus: z.literal('returned'), returnedBy: z.string().trim().min(1) }),
+  correctionBaseSchema.extend({ downstreamStatus: z.literal('cancelled'), returnedBy: z.never().optional() }),
+])
+
+export const changesetReturnHistorySchema = z.array(z.union([returnHistoryEntrySchema, downstreamCorrectionSchema]))
 
 export const clinicalChangesetGroupViewSchema = z.object({
   groupId: z.string().min(1),
@@ -915,6 +973,7 @@ export type ReadClinicalChangesetResponse = z.infer<typeof readClinicalChangeset
 // ── Operation 2: clinical-changeset.propose ──────────────────────────────────
 
 export const proposeDraftEntryInputSchema = z.object({
+  ambientSource: ambientSourceLocatorSchema.optional(),
   draftId: z.string().trim().min(1).max(128).optional(),
   fieldPath: z.string().trim().min(1).max(256),
   operation: z.enum(['set', 'list-add', 'list-remove']).default('set'),

@@ -162,6 +162,7 @@ export function InlineDraftFieldWrapper({
   // 保持外层 <div> 与 {children} 在索引 0 处结构稳定，避免在 fill / suggestion / clean 切换时重挂输入控件导致失焦（B1）
   const isFill = resolution.mode === 'fill'
   const isSuggestion = resolution.mode === 'suggestion'
+  const source = resolution.mode === 'none' ? undefined : resolution.draft.ambientSource
   const wrapperClassName = isFill
     ? 'group/draft relative flex min-w-0 flex-col rounded-r-md border-l-2 border-l-info bg-info/8 py-1.5 pl-2.5 pr-1.5 transition-colors'
     : isSuggestion
@@ -181,6 +182,12 @@ export function InlineDraftFieldWrapper({
       data-changeset-field={fieldPath}
     >
       {children}
+
+      {source ? <details data-agent-hidden="" className="text-xs text-muted-foreground">
+        <summary className="cursor-pointer">{source.examLane ? (zh ? '口述查体' : 'Dictated exam') : (zh ? '听写原句' : 'Transcript')} · {zh ? `第 ${source.seq + 1} 句` : `Segment ${source.seq + 1}`} · {source.startMs}–{source.endMs} ms</summary>
+        <blockquote className="whitespace-pre-wrap break-words text-foreground">{source.text}</blockquote>
+        <p className="break-all">{zh ? '会话' : 'Session'} {source.sessionId} · {zh ? '版本' : 'Version'} {source.streamId}</p>
+      </details> : null}
 
       {isFill && !disabled ? (
         <div
@@ -308,6 +315,30 @@ export function InlineDraftFieldWrapper({
         <ClinicalFieldIssueList issues={resolution.issues} locale={locale} stale={false} />
       )}
     </div>
+  )
+}
+
+export function CommittedRowRemoval({
+  draft, locale, disabled, pending, onDismiss,
+}: {
+  readonly draft: ChangesetAgentDraftEntry
+  readonly locale: WorkspaceLocale
+  readonly disabled: boolean
+  readonly pending: boolean
+  readonly onDismiss: (draftId: string) => void
+}) {
+  const row = draft.committedRow
+  if (!row) return null
+  const code = 'catalogItemId' in row ? row.catalogItemId : row.serviceId
+  return (
+    <InlineDraftListRow
+      mode="agent-remove" fieldPath={draft.fieldPath} locale={locale} disabled={disabled}
+      pending={pending} onDismiss={() => onDismiss(draft.draftId)}
+    >
+      {locale === 'zh-CN'
+        ? `${code}（${row.rowId}）已签批，移除建议已失效`
+        : `${code} (${row.rowId}) was signed. Removal no longer applies.`}
+    </InlineDraftListRow>
   )
 }
 

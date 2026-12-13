@@ -1,3 +1,4 @@
+import { useLaboratoryReferences } from './outpatient-reference-queries.ts'
 import { investigationStatusLabels } from '../diagnostics/index.ts'
 import { OutpatientReportAcknowledgement } from '../diagnostics/index.ts'
 import { OrderComposerLayout, OrderComposerFooter } from '../../shell/order-composer-layout.tsx'
@@ -41,9 +42,7 @@ import {
   FlaskConicalIcon,
   RefreshCwIcon,
 } from 'lucide-react'
-import { useQuery } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
-import { searchReferenceLaboratory } from '../../shell/api-client.ts'
 import { indicationLabel, outpatientInvestigationErrorMessage } from '../diagnostics/index.ts'
 
 export { indicationLabel }
@@ -69,7 +68,7 @@ import { InvestigationServiceDetails } from '../diagnostics/index.ts'
 import { PendingIndicationLine } from '../cds/index.ts'
 import {
   countSafeUnadoptedDraftsInGroup,
-  filterSafeAgentDrafts,
+  resolveListRowDisplayDrafts,
   findOpenDraftGroup,
 } from '../clinical-proposal/index.ts'
 import { buildSafeChangesetRowId, useOutpatientChangeset } from './outpatient-changeset-context.tsx'
@@ -472,7 +471,7 @@ function LaboratoryRequestEditor({
 
   const adoptedItems = useMemo(() => parseAdoptedLabItems(labGroup?.payload.items), [labGroup?.payload.items])
   const safeDrafts = useMemo(
-    () => (labGroup === undefined ? [] : filterSafeAgentDrafts('investigation-batch', labGroup.agentDrafts)),
+    () => resolveListRowDisplayDrafts(labGroup),
     [labGroup],
   )
   const unadoptedCount = countSafeUnadoptedDraftsInGroup(labGroup)
@@ -489,24 +488,7 @@ function LaboratoryRequestEditor({
     return [...new Set(ids)].filter(id => !catalogById.has(id) && !displayCacheRef.current.has(id) && !knownInSearch.has(id)).sort()
   }, [adoptedItems, catalogById, referenceSearch.data?.items, safeDrafts])
 
-  const hydratedLabCatalog = useQuery({
-    enabled: active && unresolvedLabIds.length > 0,
-    queryKey: ['doctor-case-lab-catalog-hydrate', caseId, unresolvedLabIds],
-    queryFn: async ({ signal }) => {
-      const first = await searchReferenceLaboratory(caseId, '', 1, signal)
-      const items = [...first.items]
-      const missing = new Set(unresolvedLabIds)
-      first.items.forEach(item => missing.delete(item.id))
-      for (let page = 2; missing.size > 0 && (page - 1) * first.pageSize < first.total; page += 1) {
-        const next = await searchReferenceLaboratory(caseId, '', page, signal)
-        items.push(...next.items)
-        next.items.forEach(item => missing.delete(item.id))
-      }
-      return { ...first, items }
-    },
-    retry: false,
-    staleTime: 60_000,
-  })
+  const hydratedLabCatalog = useLaboratoryReferences(caseId, unresolvedLabIds, active)
 
   const resolveLabDisplay = (catalogItemId: string): { display: string; outpatientBilling?: ClinicalCatalog['laboratory'][number]['outpatientBilling'] } => {
     const local = catalogById.get(catalogItemId)

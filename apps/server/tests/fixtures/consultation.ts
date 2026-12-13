@@ -1,7 +1,7 @@
 import type { PatientPersonaContent, ScenarioProviderCapabilities } from '@clinmesh/contracts/scenario'
 import { randomUUID } from 'node:crypto'
 import assert from 'node:assert/strict'
-import { registrationCatalogSchema } from '@clinmesh/contracts/his'
+import { registrationCatalogSchema, triageResponseSchema } from '@clinmesh/contracts/his'
 import { practitionerRoleHeader, rememberCookiePractitionerRole } from './request-role.ts'
 import type { createClinMeshRuntime } from '../../src/runtime.ts'
 import { sourceArtifactHash } from '../../src/modules/case-simulation/index.ts'
@@ -216,8 +216,9 @@ export async function startConsultationCase(runtime: Awaited<ReturnType<typeof c
     method: 'POST',
   })
   assert.equal(triaged.status, 200)
-  const triageData = await triaged.json() as { data: { encounterVersion: string; doctorTaskId: string } }
+  const triageData = triageResponseSchema.parse(await triaged.json())
   return {
+    triageObservationId: triageData.data.observationId,
     adminCookie: admin,
     caseId,
     doctorTaskId: triageData.data.doctorTaskId,

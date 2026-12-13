@@ -184,6 +184,9 @@ describe('W2-17: live world initialization, boot guards, W2-2 leftover closure, 
       'actor-ris-system',
       'actor-pathology-system',
       'actor-system-background',
+      'actor-previsit-intake-system',
+      'system:followup',
+      'system:patient-channel',
     ])
     expect(JSON.stringify(result)).not.toContain(simpleTwelveCharPassword)
 
@@ -202,8 +205,11 @@ describe('W2-17: live world initialization, boot guards, W2-2 leftover closure, 
       expect(systemActors).toEqual([
         { actor_id: 'actor-lis-system', kind: 'system', status: 'active' },
         { actor_id: 'actor-pathology-system', kind: 'system', status: 'active' },
+        { actor_id: 'actor-previsit-intake-system', kind: 'system', status: 'active' },
         { actor_id: 'actor-ris-system', kind: 'system', status: 'active' },
         { actor_id: 'actor-system-background', kind: 'system', status: 'active' },
+        { actor_id: 'system:followup', kind: 'system', status: 'active' },
+        { actor_id: 'system:patient-channel', kind: 'system', status: 'active' },
       ])
       const userCount = z.object({ count: z.number() }).parse(
         db.driver.prepare('SELECT COUNT(*) AS count FROM user').get(),

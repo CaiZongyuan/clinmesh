@@ -90,16 +90,6 @@ export const DIAGNOSTIC_SYSTEM_PRINCIPALS = [
   },
 ] as const satisfies readonly SystemPrincipalDefinition[]
 
-/**
- * All active workspace system principals provisioned for every workspace
- * (diagnostic report principals + `system-background`). Reused by sandbox
- * workspace installation and live-world initialization.
- */
-export const WORKSPACE_SYSTEM_PRINCIPALS = [
-  ...DIAGNOSTIC_SYSTEM_PRINCIPALS,
-  BACKGROUND_SYSTEM_PRINCIPAL,
-] as const satisfies readonly SystemPrincipalDefinition[]
-
 export type DiagnosticSystemActorId = (typeof DIAGNOSTIC_SYSTEM_PRINCIPALS)[number]['actorId']
 export type WorkspaceSystemActorId = (typeof WORKSPACE_SYSTEM_PRINCIPALS)[number]['actorId']
 
@@ -124,11 +114,29 @@ export const OUTPATIENT_INTAKE_SYSTEM_PRINCIPALS = [
 
 export type OutpatientIntakeSystemActorId = (typeof OUTPATIENT_INTAKE_SYSTEM_PRINCIPALS)[number]['actorId']
 
+export const WORKSPACE_SYSTEM_PRINCIPALS = [
+  ...DIAGNOSTIC_SYSTEM_PRINCIPALS,
+  ...OUTPATIENT_INTAKE_SYSTEM_PRINCIPALS,
+  {
+    actorId: 'system:followup',
+    roleCode: 'followup-care-system',
+    organizationId: 'organization-clinmesh',
+    allowedOperationResources: {},
+  },
+  {
+    actorId: 'system:patient-channel',
+    roleCode: 'patient-channel-system',
+    organizationId: 'organization-clinmesh',
+    allowedOperationResources: {
+      'identity.patient-channel.opt-out': ['patient-channel-consent'],
+      'identity.patient-channel.change-consent': ['patient-channel-consent'],
+      'identity.patient-channel.close-for-death': ['patient-channel-consent'],
+    },
+  },
+] as const satisfies readonly SystemPrincipalDefinition[]
+
 const SYSTEM_PRINCIPALS_BY_ACTOR_ID: ReadonlyMap<string, SystemPrincipalDefinition> = new Map(
-  [
-    ...WORKSPACE_SYSTEM_PRINCIPALS,
-    ...OUTPATIENT_INTAKE_SYSTEM_PRINCIPALS.filter(principal => principal.actorId !== SYSTEM_BACKGROUND_ACTOR_ID),
-  ].map(principal => [principal.actorId, principal]),
+  WORKSPACE_SYSTEM_PRINCIPALS.map(principal => [principal.actorId, principal]),
 )
 
 export function getSystemPrincipalDefinition(actorId: string): SystemPrincipalDefinition | undefined {
@@ -161,6 +169,35 @@ export function assertSystemPrincipalOperationAllowed(input: {
   return definition
 }
 
+type ChannelScope = { patientId: string; requestId: string }
+type ChannelContext = { workspaceId: string; epoch: string; scenarioRunId: string }
+const channelScopes = new WeakMap<object, ChannelContext & { operation: string }>()
+
+/** Only the synchronous identity command may use this binding. Copies and persisted contexts fail closed. */
+export function withChannelScope<T>(context: ChannelContext, operation: string, scope: ChannelScope, execute: (scope: ChannelScope) => T): T {
+  channelScopes.set(Object.freeze(scope), { ...context, operation })
+  try {
+    return execute(scope)
+  } finally {
+    channelScopes.delete(scope)
+  }
+}
+
+export function assertChannelScope(actor: {
+  actorId: string
+  systemScope?: object | undefined
+  workspaceId?: string
+  epoch?: string
+  scenarioRunId?: string
+}, operation: string) {
+  if (actor.actorId !== 'system:patient-channel' && actor.actorId !== 'actor-previsit-intake-system') return
+  const binding = actor.systemScope && channelScopes.get(actor.systemScope)
+  if (!binding || binding.operation !== operation || binding.workspaceId !== actor.workspaceId
+    || binding.epoch !== actor.epoch || binding.scenarioRunId !== actor.scenarioRunId) {
+    throw new IdentityError('PATIENT_CHANNEL_SCOPE_DENIED', '缺少有效的患者通道授权范围')
+  }
+}
+
 export function assertSystemActorOperationAllowed(
   actor: {
     readonly actorId: string
@@ -177,6 +214,7 @@ export function assertSystemActorOperationAllowed(
     )
   }
   const definition = policyRegistry.get(actor.actorId)
+  assertChannelScope(actor, operation)
   if (definition === undefined || definition.roleCode !== actor.roleCode) {
     throw new IdentityError(
       'SYSTEM_ACTOR_OPERATION_NOT_ALLOWED',

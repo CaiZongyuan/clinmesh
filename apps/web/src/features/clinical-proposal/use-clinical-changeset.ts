@@ -117,14 +117,18 @@ export function useClinicalChangeset(options: UseClinicalChangesetOptions) {
   const actionProposalsQuery = useQuery({
     enabled: active,
     queryKey: actionProposalsQueryKey,
-    queryFn: ({ signal }) => listSubjectAgentActionProposals(
-      {
-        status: 'pending',
-        ...(patientId ? { patientId } : { subjectKind: subjectKind as AgentActionProposalSubjectKind, subjectId: safeSubjectId }),
-        limit: 100,
-      },
-      signal,
-    ),
+    queryFn: async ({ signal }) => {
+      const scope = patientId ? { patientId } : { subjectKind, subjectId: safeSubjectId }
+      const proposals = new Map<string, AgentActionProposal>()
+      let offset = 0
+      while (true) {
+        const page = await listSubjectAgentActionProposals({ ...scope, status: 'pending', limit: 100, offset }, signal)
+        for (const item of page.items) proposals.set(item.proposalId, item)
+        offset += page.items.length
+        if (offset >= page.total || page.items.length === 0) break
+      }
+      return [...proposals.values()]
+    },
     refetchOnWindowFocus: true,
     refetchInterval: (query) => {
       const status = changesetQuery.data?.changeset?.status
@@ -135,7 +139,14 @@ export function useClinicalChangeset(options: UseClinicalChangesetOptions) {
   })
 
   const changeset = changesetQuery.data?.changeset ?? null
-  const pendingActionProposals: readonly AgentActionProposal[] = actionProposalsQuery.data?.items ?? []
+  const pendingActionProposals: readonly AgentActionProposal[] = actionProposalsQuery.data?.filter(item => {
+    if (!active || item.status !== 'pending' || (patientId && item.patientId !== patientId)) return false
+    if (item.subjectKind === subjectKind) return item.subjectId === safeSubjectId
+    return !!patientId && (
+      (item.subjectKind === 'patient' && item.subjectId === patientId)
+      || (item.subjectKind === null && item.subjectId === null)
+    )
+  }) ?? []
 
   const subjectQueuesRef = useRef(new Map<string, SubjectEditQueue>())
   const currentSubjectKey = `${subjectKind}:${safeSubjectId}`
@@ -224,7 +235,7 @@ export function useClinicalChangeset(options: UseClinicalChangesetOptions) {
           if (
             error instanceof ApiClientError
             && error.status === 409
-            && error.code === CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_REV_CONFLICT
+            && (error.code === CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_REV_CONFLICT || error.code === 'CLINICAL_FACT_VERSION_CONFLICT')
           ) {
             await refreshChangeset().catch(() => {})
           }
@@ -318,7 +329,7 @@ export function useClinicalChangeset(options: UseClinicalChangesetOptions) {
         if (
           error instanceof ApiClientError
           && error.status === 409
-          && error.code === CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_REV_CONFLICT
+          && (error.code === CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_REV_CONFLICT || error.code === 'CLINICAL_FACT_VERSION_CONFLICT')
         ) {
           await refreshChangeset()
         }
@@ -487,6 +498,7 @@ export function useClinicalChangeset(options: UseClinicalChangesetOptions) {
   return {
     changeset,
     changesetQuery,
+    approvalScope: JSON.stringify([patientId, subjectKind, subjectId]),
     pendingActionProposals,
     actionProposalsQuery,
     refreshChangeset,

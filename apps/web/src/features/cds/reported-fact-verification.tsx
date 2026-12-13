@@ -40,7 +40,9 @@ function ReportedFactVerification({ enabled, locale, scope, target }: {
     },
     onSuccess: () => invalidateReportedFactQueries(client, scope, target),
   })
-  const facts = ledger.data?.facts.filter(fact => fact.qualityFlags.includes('reported-unverified')) ?? []
+  const facts = ledger.data?.facts.filter(fact => fact.qualityFlags.includes('reported-unverified')
+    && !(fact.provenance.sourceSystemId === 'clinmesh-ambient-scribe' && fact.itemCode.system === 'urn:clinmesh:ambient-scribe'
+      && fact.itemCode.code === 'exam')) ?? []
   if (!enabled || facts.length === 0) return null
   return <section aria-label={zh ? '患者自报事实采信' : 'Patient reported fact verification'} className="flex flex-col gap-2 p-3 text-xs">
     {facts.map(fact => <div className="flex flex-wrap items-center gap-2" key={fact.factId}>

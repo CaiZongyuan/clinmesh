@@ -68,6 +68,14 @@ clinmesh reference laboratory search --query 血红蛋白 --page 1 --page-size 2
 
 医生在原位选择“修改后重签”，将内容复制到新组并用原编辑器核对后签批；原组保持 `committed`，在替代组实际提交的同一事务内记录 `return_resolution=resubmitted` 与新组引用。冻结、排队、失败和结果不明均不解除原退回，恢复确认提交后再关联。医生仅在新组的 patch 中传入从读取结果取得的 `returnSource`（变更编号、原组编号与下游状态序号），后续编辑不重复传。类型、检查类别与医嘱动作须相同；位置和组编号不代表关联。来源失效或已有草稿冲突返回 409 `CHANGESET_GROUP_MISMATCH`，刷新后先处理现有草稿。失败组接手时复制 `returnSource`，最终承接组提交后原退回指向该承接组。签批生成新执行幂等键。
 
+`personal-item.list` 仅供职工使用。只查询当前执业岗位有权处理的本人事项，不接受患者或受理人参数。指定事项键会重新鉴权，已处理、已转交或被新序号替代时返回 404，应刷新列表。提醒不授权签批，也不授予患者访问权。
+
+```sh
+clinmesh operations schema personal-item.list
+clinmesh personal-item list
+clinmesh personal-item list --key <item-key>
+```
+
 `changeset-return-edit.json`（仅医生经 `clinical-changeset.edit` 创建重签草稿）：
 
 ```json
@@ -103,7 +111,18 @@ clinmesh doctor patient disease-pack-binding disable --input @subject-pack.json 
 clinmesh doctor patient disease-pack-binding get --patient-id <patient-id>
 clinmesh doctor patient disease-pack-binding confirm --input @patient-pack-confirm.json --idempotency-key <confirm-key> --yes
 clinmesh command receipt get --operation-id doctor.patient.disease-pack-binding.confirm --idempotency-key <confirm-key>
+clinmesh doctor patient disease-pack-binding exit-impact get --patient-id <patient-id> --pack-id <pack-id>
+clinmesh doctor patient disease-pack-binding exit --input @patient-pack-exit.json --idempotency-key <exit-key> --yes
+clinmesh command receipt get --operation-id doctor.patient.disease-pack-binding.exit --idempotency-key <exit-key>
 ```
+
+退出长期管理必须先看完整影响，核对患者、包、入组修订及每份计划状态、版本和责任范围。仅具患者长期责任及全部计划写权的人类医生可本人确认；智能体只可获授权读取或定位，不可代点。`patient-pack-exit.json` 合成示例（以实际预览的 revision 和 fingerprint 替换）：
+
+```json
+{"patientId":"synthetic-patient","packId":"coronary-cad","expectedRevision":1,"fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","reason":"已完成转诊交接"}
+```
+
+`PACK_BINDING_IMPACT_UNAVAILABLE` 或责任不足时停止，不得把未知当空集。`PACK_BINDING_IMPACT_CHANGED` 或 `PACK_BINDING_REV_CONFLICT` 需重新预览并由本人决定；`PACK_BINDING_NOT_ACTIVE` 重读入组。响应丢失先按原键恢复。退出不改变任何就诊选择或有效计划，计划处置另走签批。
 
 `subject get` 返回的 `items[].sourceKind` 为 `legacy-subject` 时，表示从旧病例开关或退出记录转换。`disabled` 只表示该病例停用，不代表患者长期退出。`evidence[]` 中的备注、原因、审计编号和匹配事实编号仅供追溯，不能当作新的医生确认依据。合成输出片段：
 
@@ -136,7 +155,7 @@ toggle 新写入必须传 `expectedVersion`（创建为 0），缺失或过期�
 
 核验后原样传递事实编号，factId 最长 512 字符，不可截短。触发建议只能作为附加出处，不能单独证明入组生效。
 
-创建带 `expectedRevision: 0`，已有入组带查询返回的修订号，`PACK_BINDING_REV_CONFLICT` 时重新读取再由医生决定新意图。`clinical-fact` 依据须携带总账的 `factId`、`sourceReference`（`provenance.recordType/recordId`）及 `sourceVersion`，当前未核验、非 present、来源或版本变化返回 `PACK_BINDING_EVIDENCE_INVALID`；主体患者不匹配返回 `PACK_BINDING_SUBJECT_MISMATCH`。输入为封闭 schema，模型不能自报确诊、科室、信任或已确认状态。结果只保存长期入组，不含包版本、就诊／计划选择；病例开关独立，本入口不提供退出；对已退出记录重新确认返回 `409 PACK_BINDING_REENROLLMENT_NOT_ALLOWED`。
+创建带 `expectedRevision: 0`，已有入组带查询返回的修订号，`PACK_BINDING_REV_CONFLICT` 时重新读取再由医生决定新意图。`clinical-fact` 依据须携带总账的 `factId`、`sourceReference`（`provenance.recordType/recordId`）及 `sourceVersion`，当前未核验、非 present、来源或版本变化返回 `PACK_BINDING_EVIDENCE_INVALID`；主体患者不匹配返回 `PACK_BINDING_SUBJECT_MISMATCH`。输入为封闭 schema，模型不能自报确诊、科室、信任或已确认状态。病例开关独立。退出后重新入组须医生本人使用新键明确 `confirm`，重新核验当前责任、范围和依据，不能由后台复查恢复。
 
 结果未知时保留原输入和原键，使用原操作者及原医生岗位恢复回执；包停用、责任变化或关闭 Epoch 后仍先恢复首次回执，支持跨 Epoch 查询／原键重放，不能把旧回执当作新 Epoch 的入组记录。新意图使用新键并重新核验当前责任。
 
@@ -520,7 +539,11 @@ clinmesh command receipt get --operation-id care-team.transfer --idempotency-key
 当部署启用 `clinical-proposal` 模块时，每个门诊病例（或住院主体）最多维护一份未关闭的待签批变更（`clinical_changeset`），按组类型组织医生内容层、锁定字段集合与智能体草稿层（门诊涵盖 `clinical-note`、`diagnosis-set`、`investigation-batch`、`prescription-sheet`、`medication-conclusion`，其中处方与无需用药共用同一槽位；未启用的纵向组类型 `longitudinal-action` 或未启用主体类别返回 `422 CHANGESET_GROUP_KIND_NOT_ENABLED`）。所有读取与写入均受照护团队访问裁决约束；写操作均须携带幂等键与最新修订号 `expectedRev`（不一致时返回 `409 CHANGESET_REV_CONFLICT`，执行中返回 `409 CHANGESET_EXECUTING`）。
 
 - `clinical-changeset.read`（`query · read`，`agent` / `human`，门诊医生与住院医生）：读取未关闭变更并实时标记引用资料已更新的过期草稿。
-- `clinical-changeset.propose`（`propose · write`，仅 `agent`，门诊医生或住院医生委托岗位）：仅写智能体草稿层，绝不改写医生内容；未锁定字段作为 `fill`、已锁定字段作为 `suggestion`、列表项作为 `list-add` / `list-remove`，同步执行只读静态预检（载荷 schema + 只读临床质控）并随草稿返回。**体格检查边界**：严禁起草体格检查检查发现字段（返回 `422 PHYSICAL_EXAM_SOURCE_NOT_ALLOWED`），仅允许携带已记录客观测量来源引用（如分诊生命体征 `Observation/<id>`）与原值的测量草稿。
+- `clinical-changeset.propose`（`propose · write`，仅 `agent`，门诊医生或住院医生委托岗位）：仅写智能体草稿层，绝不改写医生内容；未锁定字段作为 `fill`、已锁定字段作为 `suggestion`、列表项作为 `list-add` / `list-remove`，同步执行只读静态预检（载荷 schema + 只读临床质控）并随草稿返回。**体格检查边界**：仅允许携带已记录客观测量来源引用（如分诊生命体征 `Observation/<id>`）与原值的测量草稿，或逐字引用医生提供的同诊次口述查体专道定稿作为 `suggestion`。后者只由医生在中栏逐条核对采纳。普通听写仅限病史相关字段。`ambientSource` 不混用其他引用，缺失专道或失配返回 `422 PHYSICAL_EXAM_SOURCE_NOT_ALLOWED`；版本冲突须刷新供核对，禁止自动重试。合成示例：
+
+```sh
+clinmesh clinical-changeset propose --input '{"subjectKind":"outpatient","subjectId":"case-demo","expectedRev":0,"turnId":"turn-exam","proposals":[{"groupKind":"clinical-note","entries":[{"fieldPath":"clinicalNote.physicalExamination","operation":"set","value":"双肺呼吸音清","ambientSource":{"sessionId":"session-demo","seq":0,"streamId":"stream-demo","startMs":10,"endMs":200}}]}]}' --idempotency-key <key>
+```
 - `clinical-changeset.edit`（`draft · write`，仅 `human`，门诊医生与住院医生）：写入医生内容层并将对应字段路径加锁（清空字段、删除行与丢弃整组同样加锁）；直接修改智能体草稿视为采纳；首次编辑自动创建变更并导入旧路径未提交草稿；不触发签批预演。当待签批变更已持有对应门诊组内容时，直接调用对应的 12 个门诊旧草稿操作将返回 `409 CHANGESET_OWNS_DRAFT`。
 - `clinical-changeset.adopt`（`draft · write`，仅 `human`，门诊医生与住院医生）：逐条、逐字段、逐行或按区块采纳草稿移入医生内容并加锁，审计记录采纳条目、提出者与采纳人；当所引用资料更新或新报告入账导致草稿过期时，批量采纳自动跳过过期条目，单条采纳须显式传 `confirmStale: true`（否则返回 `409 CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED`）。
 - `clinical-changeset.dismiss`（`draft · write`，仅 `human`，门诊医生与住院医生）：按条目列表丢弃或按 `turnId` 一键撤销本轮全部未采纳草稿。

@@ -3,6 +3,7 @@ import {
   CHANGESET_GROUP_ROOT_PREFIX,
   CLINICAL_PROPOSAL_ERROR_CODES,
   canonicalJsonStringify,
+  committedDraftRowSchema,
   changesetSignGroupErrorSchema,
   isEnabledChangesetGroupKind,
   isEnabledChangesetSubjectKind,
@@ -344,10 +345,30 @@ export function applyRowDelete(
   return next
 }
 
+export function carryForwardDrafts(
+  drafts: ChangesetAgentDraftEntry[],
+  payload: Record<string, unknown>,
+  now: string,
+): ChangesetAgentDraftEntry[] {
+  const rows = readItemsArray(payload, 'items')
+  return drafts.map(entry => {
+    if (entry.rowId === undefined || entry.kind === 'list-add') return entry
+    const row = rows.find(item => item.rowId === entry.rowId)
+    if (row === undefined) return entry
+    return {
+      ...entry,
+      committedRow: committedDraftRowSchema.parse(row),
+      stale: true,
+      staleReason: entry.staleReason ?? 'target-row-committed',
+      staleDetectedAt: entry.staleDetectedAt ?? now,
+    }
+  })
+}
+
 export function applyAgentDraftEntryToPayload(
   payload: Record<string, unknown>,
   groupKind: EnabledChangesetGroupKind,
-  entry: Pick<ChangesetAgentDraftEntry, 'fieldPath' | 'kind' | 'rowId' | 'value'>,
+  entry: Pick<ChangesetAgentDraftEntry, 'fieldPath' | 'kind' | 'rowId' | 'value' | 'committedRow'>,
   options?: {
     readonly investigationKind?: ClinicalChangesetInvestigationKind | null | undefined
     readonly orderAction?: ClinicalChangesetOrderAction | null | undefined
@@ -363,6 +384,22 @@ export function applyAgentDraftEntryToPayload(
       `无法识别的字段路径 "${entry.fieldPath}"`,
       400,
     )
+  }
+  if (entry.committedRow !== undefined) {
+    if (entry.kind === 'list-remove') {
+      throw new ClinicalProposalError(
+        CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_GROUP_MISMATCH,
+        '原行已签批，不能通过草稿移除，请丢弃该建议',
+        409,
+      )
+    }
+    // 单条确认后才补回目标行。后续字段采纳以医生当前编辑为准。
+    if (parsedPath.kind === 'list-row-field' && parsedPath.rowId === entry.committedRow.rowId) {
+      const rows = readItemsArray(payload, parsedPath.listField)
+      if (!rows.some(row => row.rowId === parsedPath.rowId)) {
+        payload = { ...payload, [parsedPath.listField]: [...rows, entry.committedRow] }
+      }
+    }
   }
   if (entry.kind === 'list-add') {
     if (typeof entry.value !== 'object' || entry.value === null || Array.isArray(entry.value)) {
@@ -476,13 +513,16 @@ export function assertPhysicalExamProposalBoundary(
   context: {
     readonly patientId: string
     readonly readObservation: (observationId: string) => FhirObservationResourceLike | undefined
+    readonly examTranscript?: string | undefined
   },
 ): ReadonlyArray<{ readonly reference: string; readonly versionId: string }> {
   if (groupKind !== 'clinical-note') return []
   if (isPhysicalExamFindingFieldPath(rawFieldPath)) {
+    if (rawFieldPath === 'clinicalNote.physicalExamination' && operation === 'set'
+      && context.examTranscript !== undefined && value === context.examTranscript) return []
     throw new ClinicalProposalError(
       CLINICAL_PROPOSAL_ERROR_CODES.PHYSICAL_EXAM_SOURCE_NOT_ALLOWED,
-      '智能体不得起草体格检查中的检查发现，仅允许引用已记录的客观测量值作为草稿',
+      '体格检查发现只能逐字引用同诊次口述查体专道的有效定稿',
       422,
     )
   }

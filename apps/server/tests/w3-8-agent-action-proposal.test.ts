@@ -1,3 +1,4 @@
+import { seedPatientChannelPrincipals } from './fixtures/patient-channel-migration.ts'
 import { randomUUID } from 'node:crypto'
 import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -577,6 +578,7 @@ describe('Preview W3-8｜第 ② 档操作提议、授权清单 access_kind、�
     cleanups.push(async () => dbFresh.close())
     applyMigrations(dbFresh, DRIZZLE_DIR)
     seedBaseWorkspaceForMigrationTest(dbFresh)
+    seedPatientChannelPrincipals(dbFresh)
     dbFresh.driver.prepare(`
       INSERT INTO agent_grant_operation (workspace_id, epoch, grant_id, operation_id, access_kind)
       VALUES

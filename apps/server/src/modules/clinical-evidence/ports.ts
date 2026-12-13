@@ -14,6 +14,7 @@ import type {
   IngestExternalReportResponse,
   ListClinicalFindingLinksQuery,
   ListClinicalFindingLinksResponse,
+  ExternalReportReceipt,
   ListExternalReportReceiptsQuery,
   ListExternalReportReceiptsResponse,
   RecordClinicalFindingLinkBody,
@@ -64,6 +65,7 @@ import {
   createPortToken,
   type ActorContext,
   type CommandEffect,
+  type InboundMessageHandler,
   type ClinMeshDatabase,
   type CommandExecutor,
   type FhirRepository,
@@ -812,6 +814,7 @@ export interface PlanPackSignatureOwner {
 export type PackVisit = { kind: 'outpatient' | 'inpatient'; id: string; patientId: string }
 export type PackRecallCue = { kind: 'candidate-preload' | 'launch-intent' | 'phenotype'; sourceId: string; version: string; conceptCodes: string[] }
 export interface PackSelectionPort {
+  registerOrdinaryPatientFeed(handler: InboundMessageHandler): () => void
   suggest(context: ActorContext, visit: PackVisit, cue: PackRecallCue): void
   visitCreated(context: ActorContext, visit: PackVisit): CommandEffect[]
   factsChanged(context: ActorContext, visit: PackVisit): CommandEffect[]
@@ -862,7 +865,15 @@ export const DISEASE_PACK_DECLARATION_READ_PORT = createPortToken<DiseasePackDec
   },
 )
 
+export interface ExternalOrderTracking {
+  resolve(actor: ActorContext, patient: string, no: string): string | undefined
+  publish(actor: ActorContext, receipt: ExternalReportReceipt): void
+}
+
 export interface ClinicalEvidencePort extends ClinicalEvidenceRouterPort {
+  reconcileOrder(actor: ActorContext, patient: string, no: string): void
+  registerOrderTracking(tracking: ExternalOrderTracking): () => void
+  matchFeedPatient(context: RepositoryContext, sourceSystem: string, externalId: string): string | undefined
   readonly factLedger: ClinicalEvidenceFactLedgerPort
   readonly diseasePacks: ClinicalEvidenceDiseasePackRuntimePort
   readonly packDeclarations: DiseasePackDeclarationReadPort

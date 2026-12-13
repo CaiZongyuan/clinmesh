@@ -21,17 +21,16 @@ import {
   SelectValue,
 } from '@clinmesh/ui/components/select'
 import { Textarea } from '@clinmesh/ui/components/textarea'
-import { useQuery } from '@tanstack/react-query'
 import { PlusIcon } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { getCaseExaminationServices } from '../../shell/api-client.ts'
+import { useExaminationServices } from './outpatient-reference-queries.ts'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { InvestigationBilling, InvestigationPrice } from '../billing-drg/index.ts'
 import { PendingIndicationLine } from '../cds/index.ts'
 import {
   countSafeUnadoptedDraftsInGroup,
-  filterSafeAgentDrafts,
+  resolveListRowDisplayDrafts,
   findOpenDraftGroup,
   type ClinicalChangesetController,
 } from '../clinical-proposal/index.ts'
@@ -111,7 +110,7 @@ export function ExaminationPage({
 
   const adoptedItems = useMemo(() => parseAdoptedExamItems(examGroup?.payload.items), [examGroup?.payload.items])
   const safeDrafts = useMemo(
-    () => (examGroup === undefined ? [] : filterSafeAgentDrafts('investigation-batch', examGroup.agentDrafts)),
+    () => resolveListRowDisplayDrafts(examGroup),
     [examGroup],
   )
   const unadoptedCount = countSafeUnadoptedDraftsInGroup(examGroup)
@@ -129,11 +128,7 @@ export function ExaminationPage({
     }
   }, [detail.caseId])
 
-  const catalog = useQuery({
-    queryKey: ['examination-services', detail.caseId],
-    enabled: active,
-    queryFn: ({ signal }) => getCaseExaminationServices(detail.caseId, signal),
-  })
+  const catalog = useExaminationServices(detail.caseId, active)
 
   const serviceById = useMemo(
     () => new Map((catalog.data?.items ?? []).map(item => [item.service.id, item.service])),

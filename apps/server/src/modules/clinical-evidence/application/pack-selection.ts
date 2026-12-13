@@ -69,10 +69,19 @@ export class PackSelection {
     })
   }
 
+  #ordinaryPatientFeed: InboundMessageHandler | undefined
+
+  readonly registerOrdinaryPatientFeed = (handler: InboundMessageHandler) => {
+    this.#ordinaryPatientFeed = handler
+    return () => {
+      if (this.#ordinaryPatientFeed === handler) this.#ordinaryPatientFeed = undefined
+    }
+  }
+
   readonly ingest: InboundMessageHandler = handler => {
     const payload = patientEncounterFeedPayloadSchema.parse(handler.payload)
     const declaration = payload.hospitalEnrollment
-    if (!declaration) return { outcome: 'use-default' }
+    if (!declaration) return this.#ordinaryPatientFeed?.(handler) ?? { outcome: 'use-default' }
     const context = handler.systemActor
     const { fhir, outpatient, inpatient, commands, now, repository } = this.bindings.options
     const { externalPatientId, externalEncounterId, patientIdentifierSystem } = payload

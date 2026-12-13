@@ -470,7 +470,7 @@ export class ClinicalFactLedgerService {
           && isAtOrBeforeCutoff(row.registeredAt, now) && isAtOrBeforeCutoff(row.effectiveAt, now))) {
         throw new ClinicalFactLedgerError('CLINICAL_FACT_VERSION_CONFLICT', '草稿引用的事实出处版本已变化', 409)
       }
-      const result = this.#persistVerification(context, subject, { factId: fact.reportedFactId, expectedSourceVersion: reference.sourceVersion }, now)
+      const result = this.#persistVerification(context, subject, { factId: fact.reportedFactId, expectedSourceVersion: reference.sourceVersion }, now, 'draft')
       this.#commands.recordAuditEventInCurrentTransaction(context, 'clinical-fact.draft-verified', {
         subjectKind: subject.kind, subjectId: subject.id, reference, verification: result.data.verification,
       }, 'success')
@@ -714,6 +714,7 @@ export class ClinicalFactLedgerService {
     subject: { kind: ClinicalFactSubjectKind; id: string; patientId: string },
     body: RecordClinicalFactVerificationBody,
     now: string,
+    origin: 'draft' | 'standalone' = 'standalone',
   ) {
     const preLedger = this.buildInternalLedger(context, subject, {
       asOf: now,
@@ -731,6 +732,10 @@ export class ClinicalFactLedgerService {
       const reported = this.#reported.findById(context, targetFact.factId)
       if (reported === undefined || reported.patientId !== subject.patientId) {
         throw new ClinicalFactLedgerError('CLINICAL_FACT_SUBJECT_MISMATCH', '事实不属于本患者', 422)
+      }
+      if (origin === 'standalone' && reported.sourceSystemId === 'clinmesh-ambient-scribe'
+        && reported.itemCode.system === 'urn:clinmesh:ambient-scribe' && reported.itemCode.code === 'exam') {
+        throw new ClinicalFactLedgerError('PHYSICAL_EXAM_SOURCE_NOT_ALLOWED', '请在病历查体字段核对原句后采纳', 422)
       }
       this.#assertSubjectBinding(context, reported.subjectKind, reported.subjectId, reported.patientId)
       if (this.#accessJudgment === undefined) throw new ClinicalFactLedgerError('ROLE_NOT_ALLOWED', '访问裁决未就绪', 403)

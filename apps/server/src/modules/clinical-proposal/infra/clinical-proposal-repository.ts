@@ -26,8 +26,10 @@ import {
   type ClinicalChangesetSubjectKind,
   type ClinicalDirectiveKind,
 } from '@clinmesh/contracts/clinical-proposal'
+import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
 import type { ClinMeshDatabase, RepositoryContext } from '../../../kernel/index.ts'
+import { carryForwardDrafts } from '../domain/changeset-rules.ts'
 import { ClinicalProposalError } from '../domain/errors.ts'
 
 export type ClinicalProposalScope = Pick<RepositoryContext, 'workspaceId' | 'epoch'>
@@ -55,6 +57,12 @@ const clinicalChangesetRowSchema = z.object({
 }).strict()
 
 export type ClinicalChangesetRow = z.infer<typeof clinicalChangesetRowSchema>
+
+// 完成后仅在尾部保留一个序号标记。下一条更正替换标记，读模型只返回业务历史。
+const storedReturnHistorySchema = z.array(z.union([
+  changesetReturnHistorySchema.element,
+  z.object({ sequenceOnly: z.literal(true), downstreamStatusSeq: z.number().int().nonnegative() }).strict(),
+])).transform(entries => entries.filter((entry): entry is z.infer<typeof changesetReturnHistorySchema>[number] => !('sequenceOnly' in entry)))
 
 const clinicalChangesetGroupRowSchema = z.object({
   workspace_id: z.string().min(1),
@@ -98,7 +106,7 @@ const clinicalChangesetGroupRowSchema = z.object({
   return_resolved_at: z.string().nullable(),
   downstream_reason: z.string().nullable(),
   return_source: z.string().transform(raw => changesetReturnSourceSchema.parse(JSON.parse(raw))).nullable(),
-  return_history: z.string().transform(raw => changesetReturnHistorySchema.parse(JSON.parse(raw))),
+  return_history: z.string().transform(raw => storedReturnHistorySchema.parse(JSON.parse(raw))),
   return_resolution: clinicalChangesetReturnResolutionSchema.nullable(),
   created_at: z.string().min(1),
   updated_at: z.string().min(1),
@@ -232,6 +240,22 @@ export class ClinicalProposalRepository {
       groupIds: groups.map(group => group.group_id) }
   }
 
+  pendingOutpatientReturns(scope: ClinicalProposalScope, caseIds: readonly string[]) {
+    return z.array(z.object({
+      subjectId: z.string(), patientId: z.string(), changesetId: z.string(), groupId: z.string(),
+      downstreamStatusSeq: z.number().int(), investigationKind: clinicalChangesetInvestigationKindSchema.nullable(),
+    })).parse(this.#database.driver.prepare(`
+      SELECT c.subject_id AS subjectId, c.patient_id AS patientId, c.changeset_id AS changesetId,
+        g.group_id AS groupId, g.downstream_status_seq AS downstreamStatusSeq, g.investigation_kind AS investigationKind
+      FROM clinical_changeset c JOIN clinical_changeset_group g USING (workspace_id, epoch, changeset_id)
+      WHERE c.workspace_id = ? AND c.epoch = ? AND c.subject_kind = 'outpatient'
+        AND c.subject_id IN (SELECT value FROM json_each(?)) AND c.status IN ('open', 'attention-required')
+        AND g.status = 'committed' AND g.return_resolution IS NULL AND g.downstream_status IN ('returned', 'cancelled')
+        AND g.group_kind IN ('prescription-sheet', 'investigation-batch')
+      ORDER BY g.downstream_updated_at DESC, c.changeset_id, g.group_id
+    `).all(scope.workspaceId, scope.epoch, JSON.stringify(caseIds)))
+  }
+
   findOpenChangesetBySubject(
     scope: ClinicalProposalScope,
     subjectKind: ClinicalChangesetSubjectKind,
@@ -296,6 +320,17 @@ export class ClinicalProposalRepository {
     return row === undefined ? undefined : this.findGroupById(scope, row.changeset_id, row.group_id)
   }
 
+  advanceCompletedSequence(scope: ClinicalProposalScope, group: ClinicalChangesetGroupRow, seq: number, correction?: string): boolean {
+    const snapshot = correction ?? JSON.stringify({ sequenceOnly: true, downstreamStatusSeq: seq })
+    return this.#database.driver.prepare(`
+      UPDATE clinical_changeset_group SET return_history_json = json_set(return_history_json,
+        CASE WHEN json_extract(return_history_json, '$[#-1].sequenceOnly') THEN '$[#-1]' ELSE '$[#]' END, json(?))
+      WHERE workspace_id = ? AND epoch = ? AND changeset_id = ? AND group_id = ?
+        AND status = 'committed' AND downstream_status = 'completed' AND downstream_status_seq < ?
+        AND COALESCE(json_extract(return_history_json, '$[#-1].downstreamStatusSeq'), -1) < ?
+    `).run(snapshot, scope.workspaceId, scope.epoch, group.changeset_id, group.group_id, seq, seq).changes === 1
+  }
+
   updateDownstreamStatus(scope: ClinicalProposalScope, group: ClinicalChangesetGroupRow, input: {
     readonly status: 'accepted' | 'returned' | 'cancelled' | 'completed'
     readonly seq: number
@@ -341,8 +376,29 @@ export class ClinicalProposalRepository {
     return original
   }
 
-  #resolveReturnsForCommittedReplacement(scope: ClinicalProposalScope, changesetId: string, groupId: string, now: string): void {
+  #finalizeCommittedGroup(scope: ClinicalProposalScope, changesetId: string, groupId: string, now: string): void {
     const replacement = this.findGroupById(scope, changesetId, groupId)!
+    // 组提交已释放槽位。只移动未处理建议，避免后继组再次执行已签内容。
+    const remaining = parseAgentDraftsJson(replacement.agent_draft_json)
+    if (remaining.length > 0) {
+      this.insertDraftGroup(scope, {
+        changesetId,
+        groupId: uuidv7(),
+        groupKind: replacement.group_kind,
+        investigationKind: replacement.investigation_kind,
+        orderAction: replacement.order_action,
+        stepNo: replacement.step_no,
+        createdSeq: this.nextGroupCreatedSeq(scope, changesetId),
+        payloadJson: '{}',
+        lockedFieldPathsJson: replacement.locked_field_paths_json,
+        agentDraftJson: JSON.stringify(carryForwardDrafts(remaining, parseGroupPayloadJson(replacement.payload_json), now)),
+        now,
+      })
+      this.#database.driver.prepare(`
+        UPDATE clinical_changeset_group SET agent_draft_json = '[]'
+        WHERE workspace_id = ? AND epoch = ? AND changeset_id = ? AND group_id = ? AND status = 'committed'
+      `).run(scope.workspaceId, scope.epoch, changesetId, groupId)
+    }
     if (!replacement.return_source) return
     const original = this.findPendingReturnSource(scope, changesetId, replacement.return_source)
     if (!original) {
@@ -684,7 +740,7 @@ export class ClinicalProposalRepository {
         WHERE c.workspace_id = ? AND c.epoch = ?
           AND c.patient_id = ?
           AND c.status != 'closed'
-          AND g.status = 'draft'
+          AND g.status IN ('draft', 'queued', 'executing', 'ambiguous', 'failed')
           AND g.agent_draft_json != '[]'
       `).all(scope.workspaceId, scope.epoch, patientId),
     )
@@ -708,7 +764,7 @@ export class ClinicalProposalRepository {
         WHERE c.workspace_id = ? AND c.epoch = ?
           AND c.subject_id = ?
           AND c.status != 'closed'
-          AND g.status = 'draft'
+          AND g.status IN ('draft', 'queued', 'executing', 'ambiguous', 'failed')
           AND g.agent_draft_json != '[]'
       `).all(scope.workspaceId, scope.epoch, subjectId),
     )
@@ -741,12 +797,13 @@ export class ClinicalProposalRepository {
         }
       })
       if (changed) {
-        this.updateDraftGroupAgentDraftsOnly(scope, {
-          changesetId: row.changeset_id,
-          groupId: row.group_id,
-          agentDraftJson: JSON.stringify(nextDrafts),
-          updatedAt: detectedAt,
-        })
+        // 资料更新只标记未处理建议，不触碰冻结的执行载荷、租约或恢复时间。
+        this.#database.driver.prepare(`
+          UPDATE clinical_changeset_group
+          SET agent_draft_json = ?, updated_at = CASE WHEN status = 'draft' THEN ? ELSE updated_at END
+          WHERE workspace_id = ? AND epoch = ? AND changeset_id = ? AND group_id = ?
+            AND status IN ('draft', 'queued', 'executing', 'ambiguous', 'failed')
+        `).run(JSON.stringify(nextDrafts), detectedAt, scope.workspaceId, scope.epoch, row.changeset_id, row.group_id)
       }
     }
     return updatedEntries
@@ -1015,7 +1072,7 @@ export class ClinicalProposalRepository {
       input.groupId,
       input.leaseVersion,
     )
-    if (result.changes === 1) this.#resolveReturnsForCommittedReplacement(scope, input.changesetId, input.groupId, input.updatedAt)
+    if (result.changes === 1) this.#finalizeCommittedGroup(scope, input.changesetId, input.groupId, input.updatedAt)
     return result.changes === 1
   }
 
@@ -1190,7 +1247,7 @@ export class ClinicalProposalRepository {
       input.attemptActorId,
       input.attemptPractitionerRoleId,
     )
-    if (result.changes === 1) this.#resolveReturnsForCommittedReplacement(scope, input.changesetId, input.groupId, input.updatedAt)
+    if (result.changes === 1) this.#finalizeCommittedGroup(scope, input.changesetId, input.groupId, input.updatedAt)
     return result.changes === 1
   }
 
@@ -1458,7 +1515,7 @@ export class ClinicalProposalRepository {
       input.groupId,
       input.attemptActorId,
     )
-    if (result.changes === 1) this.#resolveReturnsForCommittedReplacement(scope, input.changesetId, input.groupId, input.updatedAt)
+    if (result.changes === 1) this.#finalizeCommittedGroup(scope, input.changesetId, input.groupId, input.updatedAt)
     return result.changes === 1
   }
 
@@ -1816,7 +1873,7 @@ export class ClinicalProposalRepository {
         input.changesetId,
         input.groupId,
       )
-      if (result.changes === 1) this.#resolveReturnsForCommittedReplacement(scope, input.changesetId, input.groupId, input.updatedAt)
+      if (result.changes === 1) this.#finalizeCommittedGroup(scope, input.changesetId, input.groupId, input.updatedAt)
       return result.changes === 1
     }
     const result = this.#database.driver.prepare(`

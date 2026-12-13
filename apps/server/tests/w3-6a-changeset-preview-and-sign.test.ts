@@ -7,12 +7,15 @@ import {
   CHANGESET_PREVIEW_DEGRADED_MESSAGE,
   CHANGESET_SAGA_DEFINITION_VERSION,
   adoptClinicalChangesetResponseSchema,
+  dismissClinicalChangesetResponseSchema,
   editClinicalChangesetResponseSchema,
   previewClinicalChangesetSignResponseSchema,
   proposeClinicalChangesetResponseSchema,
   readClinicalChangesetResponseSchema,
+  recoverClinicalChangesetResponseSchema,
   signClinicalChangesetResponseSchema,
 } from '@clinmesh/contracts/clinical-proposal'
+import { ingestExternalReportResponseSchema } from '@clinmesh/contracts/external-reports'
 import { fhirResourceSchema } from '@clinmesh/contracts/fhir'
 import {
   apiErrorSchema,
@@ -736,6 +739,7 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
     expect(preview.groups.flatMap(g => g.issues)).toEqual([])
     expect(preview.canSign).toBe(true)
 
+    expect(preview.unadoptedAgentDraftCount).toBe(1)
     const staleDigestSign = await runtime.app.request('/api/his/v1/clinical-changesets/actions/sign', {
       method: 'POST',
       headers: commandHeaders(doctorCookie),
@@ -790,6 +794,21 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
     expect(replaySignRes.status).toBe(200)
     expect(signClinicalChangesetResponseSchema.parse(await replaySignRes.json()).data.runId).toBe(signed.runId)
 
+    const reread = readClinicalChangesetResponseSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=${started.caseId}`,
+      { headers: { cookie: doctorCookie } },
+    )).json()).changeset!
+    const successors = reread.groups.filter(g => g.groupKind === 'clinical-note' && g.status === 'draft')
+    expect(successors).toHaveLength(1)
+    expect(successors[0]).toMatchObject({
+      groupId: signed.changeset.groups.find(g => g.status === 'draft')!.groupId,
+      lockedFieldPaths: noteGroup.lockedFieldPaths,
+      agentDrafts: noteGroup.agentDrafts,
+    })
+    expect(successors[0]!.payload).toEqual({})
+    expect(reread.groups.flatMap(g => g.agentDrafts)).toEqual(noteGroup.agentDrafts)
+    expect(noteGroup.agentDrafts.map(d => d.draftId)).toEqual(['draft-note-unadopted'])
+
     // 7. 验证未采纳智能体草稿未写入已签病历，且四组生成的 FHIR Provenance 均登记了起草智能体参与者
     const caseDetail = doctorCaseDetailSchema.parse(await (await runtime.app.request(
       `/api/his/v1/doctor/cases/${started.caseId}`,
@@ -842,6 +861,18 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
     `).run(noteGroup.groupId)).toThrow(/IMMUTABLE_CHANGESET_GROUP/)
 
     // 9. 已有根病历时新建 clinical-note 组走修订（clinical-document.revise）
+    const adoptRemaining = await runtime.app.request('/api/his/v1/clinical-changesets/actions/adopt', {
+      method: 'POST',
+      headers: commandHeaders(doctorCookie),
+      body: JSON.stringify({
+        input: {
+          subjectKind: 'outpatient', subjectId: started.caseId, expectedRev: reread.rev,
+          scope: 'entry', groupId: successors[0]!.groupId, draftId: 'draft-note-unadopted',
+        },
+      }),
+    })
+    expect(adoptRemaining.status).toBe(200)
+    const adopted = adoptClinicalChangesetResponseSchema.parse(await adoptRemaining.json()).data.changeset
     const reviseEditRes = await runtime.app.request('/api/his/v1/clinical-changesets/actions/edit', {
       method: 'POST',
       headers: commandHeaders(doctorCookie),
@@ -849,7 +880,7 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
         input: {
           subjectKind: 'outpatient',
           subjectId: started.caseId,
-          expectedRev: signed.changeset.rev,
+          expectedRev: adopted.rev,
           edits: [{
             groupKind: 'clinical-note',
             action: 'patch',
@@ -907,6 +938,10 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
     )).json())
     expect(detailAfterRevise.clinicalDocument?.signed).toHaveLength(2)
     expect(detailAfterRevise.clinicalDocument?.signed[1]?.content.assessment).toBe('流行性感冒（修订补充评估意见）')
+    expect(detailAfterRevise.clinicalDocument?.signed[0]).toEqual(caseDetail.clinicalDocument?.signed[0])
+    expect(detailAfterRevise.clinicalDocument?.signed[1]?.content.auxiliaryExamination).toBe('未采纳智能体草稿内容绝不可落盘')
+    expect(revisedSigned.groups.map(g => g.groupId)).toEqual([successors[0]!.groupId])
+    expect(revisedSigned.changeset.groups.filter(g => g.status === 'draft')).toEqual([])
   })
 
   it('executes medication-conclusion, examination, imaging, and pathology groups via changeset sign', async () => {
@@ -1566,6 +1601,42 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
     expect(afterFencing.groups.find(g => g.groupId === dxId)?.status).toBe('failed')
   })
 
+  it('第二项检验目录无效时，预演将拦截定位到失败行并保留同批第一项', async () => {
+    const runtime = await createChangesetEnabledRuntime(cleanups)
+    const { doctorCookie, started } = await startSyntheticPatientConsultation(runtime, TEST_PASSWORD)
+    const subject = { subjectKind: 'outpatient', subjectId: started.caseId }
+    const edit = await runtime.app.request('/api/his/v1/clinical-changesets/actions/edit', {
+      method: 'POST',
+      headers: commandHeaders(doctorCookie),
+      body: JSON.stringify({ input: {
+        ...subject, expectedRev: 0, edits: [
+          { groupKind: 'clinical-note', action: 'patch', operations: fullClinicalNoteEditOperations() },
+          { groupKind: 'diagnosis-set', action: 'patch', operations: [{
+            kind: 'upsert-row', fieldPath: 'diagnosis.items', rowId: 'dx',
+            value: { catalogItemId: 'diagnosis-influenza', role: 'primary' },
+          }] },
+          { groupKind: 'investigation-batch', investigationKind: 'laboratory', action: 'patch',
+            operations: ['lab-cbc', 'lab-missing'].map((catalogItemId, index) => ({
+              kind: 'upsert-row', fieldPath: 'investigation.items', rowId: `lab-${index + 1}`,
+              value: { catalogItemId, indicationCode: 'fever' },
+            })),
+          },
+        ],
+      } }),
+    })
+    const cs = editClinicalChangesetResponseSchema.parse(await edit.json()).data.changeset
+    const response = await runtime.app.request('/api/his/v1/clinical-changesets/actions/preview-sign', {
+      method: 'POST',
+      headers: previewHeaders(doctorCookie),
+      body: JSON.stringify({ input: { ...subject, expectedRev: cs.rev, selectedGroupIds: cs.groups.map(group => group.groupId) } }),
+    })
+    const preview = previewClinicalChangesetSignResponseSchema.parse(await response.json())
+    expect(preview.canSign).toBe(false)
+    expect(preview.groups.find(group => group.groupKind === 'investigation-batch')?.issues).toMatchObject([
+      { severity: 'hard-block', overridable: false, fieldPath: 'investigation.items[lab-2]' },
+    ])
+  })
+
   it('stops on group failure, rolls back multi-item investigation-batch atomically, reverts queued groups to draft, and avoids duplicate orders upon re-signing', async () => {
     const runtime = await createChangesetEnabledRuntime(cleanups)
     const { doctorCookie, started } = await startSyntheticPatientConsultation(runtime, TEST_PASSWORD)
@@ -1918,6 +1989,17 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
               operations: [{
                 kind: 'upsert-row',
                 fieldPath: 'prescription.items',
+                rowId: 'rx-safe',
+                value: {
+                  catalogItemId: 'medication-acetaminophen',
+                  doseText: '0.5 g',
+                  frequencyCode: 'PRN',
+                  routeCode: 'PO',
+                  quantity: 3,
+                },
+              }, {
+                kind: 'upsert-row',
+                fieldPath: 'prescription.items',
                 rowId: 'rx-1',
                 value: {
                   catalogItemId: 'medication-oseltamivir',
@@ -1965,6 +2047,8 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
     const rxPrev = prev.groups.find(g => g.groupKind === 'prescription-sheet')!
     expect(rxPrev.status).toBe('blocked')
     expect(rxPrev.issues.some(issue => issue.severity === 'hard-block' && !issue.overridable)).toBe(true)
+    expect(rxPrev.issues.filter(issue => issue.severity === 'hard-block').map(issue => issue.fieldPath))
+      .toEqual(degraded ? ['prescription.items[rx-1]', 'prescription.items[rx-1]'] : ['prescription.items[rx-1]'])
     expect(prev.expectedVersions).toEqual(firstWindow.expectedVersions)
     const oldWindow = await runtime.app.request('/api/his/v1/clinical-changesets/actions/sign', {
       method: 'POST', headers: commandHeaders(doctorCookie),
@@ -2105,6 +2189,199 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
     expect(result.status).toBe(409)
     expect(apiErrorSchema.parse(await result.json()).error.code).toBe('EXPECTED_VERSION_CONFLICT')
     expect(tableRowCount(runtime, 'diagnosis_confirmation')).toBe(before.counts.diagnosis_confirmation)
+  })
+
+  async function preparePartialSubject(medication: boolean) {
+    const runtime = await createChangesetEnabledRuntime(cleanups)
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', TEST_PASSWORD)
+    const { doctorCookie, started, encounterVersion } = await createCompletionReadyConsultation(runtime, TEST_PASSWORD, { medication, diagnosisCatalogItemId: 'diagnosis-influenza' })
+    const session = await fetchSessionContext(runtime, doctorCookie)
+    const grant = await issueDoctorAssistGrant(runtime, adminCookie, session.actor.practitionerRoleId!, [
+      'clinical-changeset.read', 'clinical-changeset.propose',
+    ])
+    const subject = { subjectKind: 'outpatient', subjectId: started.caseId }
+    const post = async (name: string, input: Record<string, unknown>, headers: Record<string, string> = commandHeaders(doctorCookie)) =>
+      runtime.app.request(`/api/his/v1/clinical-changesets/actions/${name}`, {
+        method: 'POST', headers, body: JSON.stringify({ input: { ...subject, ...input } }),
+      })
+    const read = async () => readClinicalChangesetResponseSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=${started.caseId}`,
+      { headers: { cookie: doctorCookie } },
+    )).json()).changeset!
+    const propose = (expectedRev: number, proposals: unknown[]) => post('propose', {
+      expectedRev, turnId: 'turn-follow-up', proposals,
+    }, { authorization: `Bearer ${grant.token}`, 'content-type': 'application/json', 'idempotency-key': randomUUID(), origin: ORIGIN })
+    return { runtime, started, doctorCookie, adminCookie, encounterVersion, post, read, propose }
+  }
+
+  it('部分签批后处方行字段须核对再采纳，已签检验移除建议可逐条拒绝且不重发原行', async () => {
+    const { post, read, propose, runtime, started, doctorCookie } = await preparePartialSubject(false)
+    const rx = { groupKind: 'prescription-sheet' }
+    const lab = { groupKind: 'investigation-batch', investigationKind: 'laboratory' }
+    const medication = {
+      catalogItemId: 'medication-oseltamivir', doseText: '75 mg', frequencyCode: 'BID', routeCode: 'PO', quantity: 10, courseDays: 5,
+    }
+    const edit = await post('edit', {
+      expectedRev: 0,
+      edits: [
+        { ...rx, operations: [{ kind: 'upsert-row', fieldPath: 'prescription.items', rowId: 'rx-1', value: medication }] },
+        { ...lab, operations: [{ kind: 'upsert-row', fieldPath: 'investigation.items', rowId: 'lab-1', value: { catalogItemId: 'lab-cbc', indicationCode: 'fever' } }] },
+      ],
+    })
+    const edited = editClinicalChangesetResponseSchema.parse(await edit.json()).data.changeset
+    const proposal = await propose(edited.rev, [
+      { ...rx, entries: [{ draftId: 'dose', fieldPath: 'prescription.items[rx-1].doseText', operation: 'set', value: '30 mg' }] },
+      { ...lab, entries: [{ draftId: 'remove', fieldPath: 'investigation.items', operation: 'list-remove', rowId: 'lab-1' }] },
+    ])
+    expect(proposal.status, await proposal.clone().text()).toBe(200)
+    const proposed = proposeClinicalChangesetResponseSchema.parse(await proposal.json()).data.changeset
+    const selection = { expectedRev: proposed.rev, selectedGroupIds: proposed.groups.map(g => g.groupId) }
+    const preview = previewClinicalChangesetSignResponseSchema.parse(await (
+      await post('preview-sign', selection, previewHeaders(doctorCookie))
+    ).json())
+    expect(preview.canSign, JSON.stringify(preview.groups)).toBe(true)
+    const sign = await post('sign', { ...selection, previewDigest: preview.payloadDigest })
+    expect(sign.status, await sign.clone().text()).toBe(200)
+    expect(signClinicalChangesetResponseSchema.parse(await sign.json()).data.outcome).toBe('committed')
+    const after = await read()
+    const successors = after.groups.filter(g => g.status === 'draft')
+    expect(successors.map(g => g.payload)).toEqual([{}, {}])
+    expect(successors.flatMap(g => g.agentDrafts.map(d => d.stale))).toEqual([true, true])
+    const adopt = (draftId: string, confirmStale: boolean) => post('adopt', { expectedRev: after.rev, scope: 'entry', draftId, confirmStale })
+    const blocked = await adopt('dose', false)
+    expect(blocked.status).toBe(409)
+    expect(apiErrorSchema.parse(await blocked.json()).error.code).toBe('CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED')
+    const remove = await adopt('remove', true)
+    expect(remove.status).toBe(409)
+    expect(apiErrorSchema.parse(await remove.json()).error.code).toBe('CHANGESET_GROUP_MISMATCH')
+    const dose = await adopt('dose', true)
+    expect(dose.status, await dose.clone().text()).toBe(200)
+    const adopted = adoptClinicalChangesetResponseSchema.parse(await dose.json()).data.changeset
+    expect(adopted.groups.find(g => g.status === 'draft' && g.groupKind === rx.groupKind)?.payload)
+      .toEqual({ items: [{ ...medication, rowId: 'rx-1', doseText: '30 mg' }] })
+    const dismiss = await post('dismiss', { expectedRev: adopted.rev, mode: 'entries', draftIds: ['remove'] })
+    expect(dismissClinicalChangesetResponseSchema.parse(await dismiss.json()).data.dismissedDraftIds).toEqual(['remove'])
+    expect((await read()).groups.filter(g => g.status === 'committed')).toEqual(after.groups.filter(g => g.status === 'committed'))
+    const detail = doctorCaseDetailSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/doctor/cases/${started.caseId}`, { headers: { cookie: doctorCookie } },
+    )).json())
+    expect(detail.medicationConclusion?.prescription?.items).toMatchObject([{ doseText: '75 mg' }])
+    expect(detail.laboratoryRequests?.requests).toHaveLength(1)
+  })
+
+  async function preparePartialNote() {
+    const { runtime, started, doctorCookie, adminCookie, encounterVersion, post, read, propose } = await preparePartialSubject(true)
+    const fieldPath = 'clinicalNote.followUp'
+    const edit = await post('edit', {
+      expectedRev: 0,
+      edits: [{ groupKind: 'clinical-note', action: 'patch', operations: [{ kind: 'set', fieldPath, value: '一周后复诊' }] }],
+    })
+    const edited = editClinicalChangesetResponseSchema.parse(await edit.json()).data.changeset
+    const draftId = 'draft-locked-follow-up'
+    const proposal = await propose(edited.rev, [
+      { groupKind: 'clinical-note', entries: [{ draftId, fieldPath, operation: 'set', value: '明日复诊' }] },
+    ])
+    const proposed = proposeClinicalChangesetResponseSchema.parse(await proposal.json()).data.changeset
+    const ingestReport = async () => {
+      const report = await runtime.app.request('/api/his/v1/evidence/external-reports/ingest', {
+        method: 'POST', headers: commandHeaders(adminCookie),
+        body: JSON.stringify({
+          ingestionChannel: 'external-evidence-source', sourceSystem: 'ext-lis-partner', fillerReportNo: 'EXT-892',
+          category: 'laboratory', reportStatus: 'final', issuedAt: '2026-08-24T10:00:00+08:00',
+          patientId: started.patientId, conclusionText: 'CRP 升高',
+          observations: [{ code: '1988-5', display: 'C-reactive protein', status: 'final', valueQuantity: { value: 42.5, unit: 'mg/L' } }],
+        }),
+      })
+      expect(report.status).toBe(200)
+      expect(ingestExternalReportResponseSchema.parse(await report.json()).data.outcome).toBe('created')
+    }
+    const groupId = proposed.groups[0]!.groupId
+    const signNote = async () => {
+      const before = await read()
+      const selection = { expectedRev: before.rev, selectedGroupIds: [groupId] }
+      const preview = previewClinicalChangesetSignResponseSchema.parse(await (
+        await post('preview-sign', selection, previewHeaders(doctorCookie))
+      ).json())
+      expect(preview.unadoptedAgentDraftCount).toBe(1)
+      const sign = await post('sign', { ...selection, previewDigest: preview.payloadDigest })
+      const signed = signClinicalChangesetResponseSchema.parse(await sign.json()).data
+      return { before, signed, after: await read() }
+    }
+    const signAndCheckSuccessor = async () => {
+      const { before, signed, after } = await signNote()
+      expect(signed.outcome).toBe('committed')
+      const successor = after.groups.find(g => g.status === 'draft')!
+      expect(successor.lockedFieldPaths).toContain(fieldPath)
+      expect(successor.agentDrafts).toEqual(before.groups[0]!.agentDrafts)
+      return { after, successor }
+    }
+    const checkHistory = async (after: typeof proposed) => {
+      const final = await read()
+      expect(final.groups.flatMap(g => g.agentDrafts)).toEqual([])
+      expect(final.groups.find(g => g.groupId === groupId)).toEqual(after.groups.find(g => g.groupId === groupId))
+    }
+    const checkStale = async (expectedRev: number) => {
+      const stale = await post('adopt', { expectedRev, scope: 'entry', draftId })
+      expect(stale.status).toBe(409)
+      expect(apiErrorSchema.parse(await stale.json()).error.code).toBe('CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED')
+    }
+    return { runtime, started, encounterVersion, doctorCookie, read, post, draftId, groupId, signNote, signAndCheckSuccessor, ingestReport, checkHistory, checkStale }
+  }
+
+  it('部分签批后继组插入失败回滚，失败期间报告更新后原键重试仍须确认过期建议', async () => {
+    const { runtime, started, doctorCookie, post, draftId, groupId, signNote, ingestReport, checkStale } = await preparePartialNote()
+    runtime.database.driver.exec(`
+      CREATE TEMP TRIGGER fail_successor AFTER INSERT ON clinical_changeset_group
+      WHEN NEW.status = 'draft' BEGIN SELECT RAISE(ABORT, 'injected successor failure'); END
+    `)
+    const { before, signed, after } = await signNote()
+    expect(signed.outcome).toBe('partial-attention-required')
+    expect(after.groups).toMatchObject([{ groupId, status: 'failed', agentDrafts: before.groups[0]!.agentDrafts }])
+    const detail = doctorCaseDetailSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/doctor/cases/${started.caseId}`, { headers: { cookie: doctorCookie } },
+    )).json())
+    expect(detail.clinicalDocument?.signed).toHaveLength(1)
+    runtime.database.driver.exec('DROP TRIGGER fail_successor')
+    await ingestReport()
+    const retry = await post('recover', { action: 'retry-original-key', groupId, expectedGroupStatus: 'failed' })
+    expect(retry.status, await retry.clone().text()).toBe(200)
+    const recovered = recoverClinicalChangesetResponseSchema.parse(await retry.json()).data
+    expect(recovered.group.status).toBe('committed')
+    expect(recovered.changeset.groups.flatMap(g => g.agentDrafts)).toMatchObject([{ draftId, stale: true }])
+    await checkStale(recovered.changeset.rev)
+  })
+
+  it('部分签批后保留锁定建议并支持拒绝', async () => {
+    const { post, draftId, ingestReport, signAndCheckSuccessor, checkStale, checkHistory } = await preparePartialNote()
+    await ingestReport()
+    const { after, successor } = await signAndCheckSuccessor()
+    expect(successor.agentDrafts).toMatchObject([{ draftId, kind: 'suggestion', stale: true }])
+    await checkStale(after.rev)
+    const dismiss = await post('dismiss', { expectedRev: after.rev, mode: 'entries', draftIds: [draftId] })
+    expect(dismissClinicalChangesetResponseSchema.parse(await dismiss.json()).data.dismissedDraftIds).toEqual([draftId])
+    await checkHistory(after)
+  })
+
+  it('部分签批后保留锁定建议并支持完诊', async () => {
+    const { runtime, started, doctorCookie, encounterVersion, read, draftId, signAndCheckSuccessor, checkHistory } = await preparePartialNote()
+    const { after, successor } = await signAndCheckSuccessor()
+    expect(successor.agentDrafts).toMatchObject([{ draftId, kind: 'suggestion', stale: false }])
+    const complete = await runtime.app.request(`/api/his/v1/encounters/${started.encounterId}/actions/complete`, {
+      method: 'POST', headers: commandHeaders(doctorCookie),
+      body: JSON.stringify({ expectedVersions: { [`Encounter/${started.encounterId}`]: encounterVersion }, input: {} }),
+    })
+    expect(complete.status, await complete.clone().text()).toBe(200)
+    encounterCompletionResponseSchema.parse(await complete.json())
+    const scope = { workspaceId: 'workspace-demo', epoch: 'epoch-1' }
+    const ids = new AuditQuery(runtime.database).listAuditIdsByOperation(scope, 'clinical-changeset.draft-auto-discarded')
+    expect(ids).toHaveLength(1)
+    expect(fhirResourceSchema.parse(runtime.fhir.read(scope, 'AuditEvent', ids[0]!))).toMatchObject({
+      entity: expect.arrayContaining([expect.objectContaining({
+        detail: expect.arrayContaining([{ type: { text: 'discardedDraftIds' }, valueString: draftId }]),
+      })]),
+    })
+    expect((await read()).groups.find(g => g.groupId === successor.groupId)?.status).toBe('discarded')
+    await checkHistory(after)
   })
 
   it('blocks encounter completion when adopted unsigned changeset content exists and auto-discards unadopted drafts while closing changeset on completion', async () => {

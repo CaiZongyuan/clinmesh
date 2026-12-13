@@ -2,10 +2,12 @@
 import type { DiseasePackRuntimeEntry } from '@clinmesh/contracts/disease-pack'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { diseasePackKeys } from './disease-pack-queries.ts'
+import { doctorClinicalScoresKey } from './clinical-score-query-keys.ts'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { conditionText, DiseasePackPopover } from './disease-pack-popover.tsx'
+import { clinmeshUiAgentBridge } from '../../shell/ui-agent-bridge.ts'
 
 const at = '2026-11-28T10:00:00+08:00'
 const asOf = '2026-08-23T10:00:00+08:00'
@@ -38,15 +40,35 @@ function prompts(extra: Record<string, unknown> = {}) {
 
 type Call = { body?: unknown; headers?: Record<string, string>; method: string; url: string }
 function setup(options: {
+  enrollment?: boolean
   failPost?: boolean
   onPrompts?: (url: string) => unknown | Promise<unknown>
   packs: DiseasePackRuntimeEntry[]
 }) {
   const calls: Call[] = []
   let packs = options.packs
+  let exited = false
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     const method = init?.method ?? 'GET'
     calls.push({ body: init?.body ? JSON.parse(String(init.body)) : undefined, headers: init?.headers as Record<string, string>, method, url })
+    if (options.enrollment && (url.endsWith('/disease-pack-bindings') || url.endsWith('/exit'))) {
+      if (method === 'POST') {
+        exited = true
+        packs = packs.filter(pack => pack.packId !== 'pack-a' || pack.bindingStatus === 'adopted')
+      }
+      const binding = {
+        bindingId: 'binding', bindingKind: 'enrollment', patientId: 'patient', packId: 'pack-a', subjectKind: null, subjectId: null, packVersion: null,
+        status: 'active', sourceKind: 'clinician-confirm', decisionChoices: {}, revision: 1, activatedAt: asOf.replace('+08:00', 'Z'), activatedByActorId: 'doctor',
+        exitedAt: null, exitedByActorId: null, exitReason: null, createdByActorId: 'doctor', updatedByActorId: 'doctor', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
+        evidence: [{ kind: 'clinician-confirm', practitionerRoleId: 'role', responsibility: { kind: 'patient', id: 'patient' }, reason: '入组', basis: [{ kind: 'clinician-assessment', note: '判断' }] }],
+        ...(exited ? { status: 'exited', revision: 2, exitedAt: '2026-11-28T02:00:00Z', exitedByActorId: 'doctor', exitReason: '患者转诊' } : {}),
+      }
+      return Response.json(method === 'POST'
+        ? { auditId: 'a', data: { binding }, effects: [], requestId: 'r', warnings: [] }
+        : { patientId: 'patient', items: [binding] })
+    }
+    if (options.enrollment && url.endsWith('/exit-impact')) return Response.json({ patientId: 'patient', packId: 'pack-a', revision: 1, fingerprint: 'f'.repeat(64), status: 'complete',
+      plans: ['甲', '乙'].map(planId => ({ planId, version: '2', status: 'active', packVersion: 'v1', responsibility: { subjectKind: 'care-plan', subjectId: planId, organizationId: '心内科' } })) })
     if (method === 'POST') {
       if (options.failPost) {
         return Response.json({ error: { code: 'PACK_BINDING_REV_CONFLICT', message: '版本冲突' } }, { status: 409 })
@@ -109,6 +131,75 @@ describe('DiseasePackPopover', () => {
     expect(screen.queryByText('手动')).toBeNull()
     await user.click(screen.getByRole('button', { name: '本次采用' }))
     expect(await screen.findByText('手动')).toBeTruthy()
+  })
+
+  it.each([false, true])('退出后刷新本次专病、提示和评分，保留明确采用（已采用 %s）', async adopted => {
+    const calls = setup({ enrollment: true, packs: [entry('pack-a', '冠心病', adopted ? { bindingStatus: 'adopted', manualOverride: 'enabled', manualOverrideVersion: 1 } : {})] })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    const scores = doctorClinicalScoresKey(scope, outpatient.caseId)
+    const other = doctorClinicalScoresKey(scope, 'case-2')
+    client.setQueryData(scores, [])
+    client.setQueryData(other, [])
+    render(<QueryClientProvider client={client}><DiseasePackPopover patientId="patient" canWrite locale="zh-CN" scope={scope} target={outpatient} /></QueryClientProvider>)
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: '专病包 1' }))
+    const block = () => screen.queryByRole('region', { name: '冠心病' })
+    expect(block()).toBeTruthy()
+    await user.click(await screen.findByRole('button', { name: '退出长期管理' }))
+    await user.type(await screen.findByLabelText('退出理由'), '患者转诊')
+    calls.length = 0
+    await user.click(screen.getByRole('button', { name: '本人确认退出' }))
+    await screen.findByText('患者转诊')
+    expect(calls.some(call => call.url.endsWith('/disease-packs'))).toBe(true)
+    expect(calls.some(call => call.url.includes('/clinical-prompts'))).toBe(true)
+    expect(client.getQueryState(scores)?.isInvalidated).toBe(true)
+    expect(client.getQueryState(other)?.isInvalidated).toBe(false)
+    await waitFor(() => expect(Boolean(block())).toBe(adopted))
+  })
+
+  it('助手只能定位已可用的本人确认退出按钮，不能代点发送写请求', async () => {
+    const calls = setup({ packs: [entry('pack-a', '冠心病')], enrollment: true })
+    mount({ patientId: 'patient' })
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: '专病包 1' }))
+    await user.click(await screen.findByRole('button', { name: '退出长期管理' }))
+    await user.type(await screen.findByLabelText('退出理由'), '患者转诊')
+    const confirm = screen.getByRole('button', { name: '本人确认退出' })
+    expect(confirm).toHaveProperty('disabled', false)
+    clinmeshUiAgentBridge.setConfirmPolicy('allow')
+    try {
+      const { result } = await clinmeshUiAgentBridge.act({ steps: [{ ref: '本人确认退出', action: 'press' }] })
+      expect(result.ok).toBe(false)
+      expect(confirm.getAttribute('data-agent-highlight')).toBe('true')
+      expect(calls.filter(call => call.method === 'POST')).toEqual([])
+    } finally {
+      clinmeshUiAgentBridge.setConfirmPolicy('deny')
+    }
+  })
+
+  it('退出长期管理先展示完整计划和责任范围，切岗清空理由，无权时没有确认按钮', async () => {
+    const options = { packs: [entry('pack-a', '冠心病')], enrollment: true }
+    setup(options)
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const view = (role: string) => <QueryClientProvider client={client}><DiseasePackPopover patientId="patient" canWrite locale="zh-CN" scope={role} target={outpatient} /></QueryClientProvider>
+    const mounted = render(view('role'))
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: '专病包 1' }))
+    await user.click(await screen.findByRole('button', { name: '退出长期管理' }))
+    const confirm = await screen.findByRole('button', { name: '本人确认退出' }) as HTMLButtonElement
+    expect(confirm.disabled).toBe(true)
+    expect(confirm.hasAttribute('data-agent-responsibility')).toBe(true)
+    expect(screen.getAllByText(/心内科/)).toHaveLength(2)
+    await user.type(screen.getByLabelText('退出理由'), '原岗位理由')
+    expect(confirm.disabled).toBe(false)
+    mounted.rerender(view('other'))
+    await user.click(await screen.findByRole('button', { name: '专病包 1' }))
+    const previous = globalThis.fetch
+    vi.stubGlobal('fetch', (url: string, init: RequestInit) => url.endsWith('/exit-impact') ? Response.json({ error: { code: 'ROLE_NOT_ALLOWED', message: '责任不足' } }, { status: 403 }) : previous(url, init))
+    await user.click(await screen.findByRole('button', { name: '退出长期管理' }))
+    await screen.findByRole('alert')
+    expect(screen.queryByRole('button', { name: '本人确认退出' })).toBeNull()
+    expect(screen.queryByDisplayValue('原岗位理由')).toBeNull()
   })
   it.each(['patient', 'role', 'revision'])('延迟写回执不覆盖另一上下文或抢焦点：%s', async change => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })

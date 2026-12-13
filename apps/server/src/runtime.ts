@@ -153,6 +153,7 @@ import {
   CLINICAL_EVIDENCE_PORT,
   ClinicalEvidenceService,
   type DiseasePackDevDirectories,
+  type PackBindingPlanImpactPort,
   type DiseasePackTrustStore,
   PRIVATE_CLINICAL_OPERATORS_PORT,
   createClinicalEvidenceModule,
@@ -248,6 +249,7 @@ export interface ClinMeshSliceAssemblyOptions {
 }
 
 export interface CreateClinMeshRuntimeOptions {
+  readonly packBindingPlanImpact?: PackBindingPlanImpactPort | 'not-installed' | 'unavailable'
   modelUsageControl?: ModelUsagePolicyConfig
   modelPricing?: ModelPricingConfig
   devReflection?: DevReflectionConfig
@@ -1501,6 +1503,7 @@ async function bootClinMeshRuntime(
           ...clockOptions,
         }),
         createClinicalEvidenceModule({
+          packBindingPlanImpact: options.packBindingPlanImpact ?? 'not-installed',
           diseasePackDevDirectories: options.diseasePackDevDirectories,
           worldMode: configuredWorldMode,
           isDevelopmentMode: runtimeDevelopmentMode,

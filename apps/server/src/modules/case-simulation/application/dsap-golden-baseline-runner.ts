@@ -700,8 +700,9 @@ export async function runDsapGoldenBaseline(options: RunDsapGoldenBaselineOption
       return encounterId
     }
 
-    const orderAndRunOutpatientLab = async (caseId: string, encounterId: string, catalogItemId: string, indicationCode: string) => {
-      const before = await fetchCaseDetail(caseId)
+    type CaseDetail = Awaited<ReturnType<typeof fetchCaseDetail>>
+    const orderAndRunOutpatientLab = async (before: CaseDetail, catalogItemId: string, indicationCode: string) => {
+      const { caseId, encounter: { id: encounterId } } = before
       const saved = laboratoryRequestDraftResponseSchema.parse(
         await requestJson(`/api/his/v1/encounters/${encounterId}/laboratory-request/draft`, cookies.doctor, 'PUT', {
           expectedVersions: { [`Encounter/${encounterId}`]: before.encounter.versionId },
@@ -712,25 +713,24 @@ export async function runDsapGoldenBaseline(options: RunDsapGoldenBaselineOption
           },
         }),
       ).data
-      const afterDraft = await fetchCaseDetail(caseId)
       const issued = issueLaboratoryRequestResponseSchema.parse(
         await requestJson(`/api/his/v1/encounters/${encounterId}/laboratory-request/actions/issue`, cookies.doctor, 'POST', {
-          expectedVersions: { [`Encounter/${encounterId}`]: afterDraft.encounter.versionId },
+          expectedVersions: { [`Encounter/${encounterId}`]: before.encounter.versionId },
           input: { expectedDraftVersion: saved.draftVersion },
         }),
       ).data.request
       await payInvestigation(caseId, 'laboratory', issued.billing!.chargeItemId)
       await drainOutbox()
-      return (await fetchCaseDetail(caseId)).laboratoryRequests!.requests.find(req => req.id === issued.id)!
+      const detail = await fetchCaseDetail(caseId)
+      return { detail, request: detail.laboratoryRequests!.requests.find(req => req.id === issued.id)! }
     }
 
     const orderAndRunOutpatientExam = async (
-      caseId: string,
-      encounterId: string,
+      before: CaseDetail,
       serviceId: 'examination-ecg-12-lead' | 'examination-tte',
       indication: string,
     ) => {
-      const before = await fetchCaseDetail(caseId)
+      const { caseId, encounter: { id: encounterId } } = before
       const saved = examinationRequestDraftResponseSchema.parse(
         await requestJson(`/api/his/v1/encounters/${encounterId}/examination-request/draft`, cookies.doctor, 'PUT', {
           expectedVersions: { [`Encounter/${encounterId}`]: before.encounter.versionId },
@@ -741,16 +741,16 @@ export async function runDsapGoldenBaseline(options: RunDsapGoldenBaselineOption
           },
         }),
       ).data
-      const afterDraft = await fetchCaseDetail(caseId)
       const issued = issueExaminationRequestResponseSchema.parse(
         await requestJson(`/api/his/v1/encounters/${encounterId}/examination-request/actions/issue`, cookies.doctor, 'POST', {
-          expectedVersions: { [`Encounter/${encounterId}`]: afterDraft.encounter.versionId },
+          expectedVersions: { [`Encounter/${encounterId}`]: before.encounter.versionId },
           input: { expectedDraftVersion: saved.draftVersion },
         }),
       ).data.request
       await payInvestigation(caseId, 'examination', issued.billing!.chargeItemId)
       await drainOutbox()
-      return (await fetchCaseDetail(caseId)).examinationRequests!.requests.find(req => req.id === issued.id)!
+      const detail = await fetchCaseDetail(caseId)
+      return { detail, request: detail.examinationRequests!.requests.find(req => req.id === issued.id)! }
     }
 
     const startOutpatientCase = async (compiledCase: CompiledAuthoredCase) => {
@@ -851,15 +851,13 @@ export async function runDsapGoldenBaseline(options: RunDsapGoldenBaselineOption
           const cardiacService = await findLabService(started.outpatientCaseId, 'CN-LAB-CARDIAC')
           const lipidsService = await findLabService(started.outpatientCaseId, 'CN-LAB-LIPIDS')
 
-          const initialCardiac = await orderAndRunOutpatientLab(
-            started.outpatientCaseId,
-            started.encounterId,
+          const { request: initialCardiac, detail: afterInitial } = await orderAndRunOutpatientLab(
+            await fetchCaseDetail(started.outpatientCaseId),
             cardiacService.id,
             cardiacService.allowedIndicationCodes[0]!,
           )
-          const repeatCardiac = await orderAndRunOutpatientLab(
-            started.outpatientCaseId,
-            started.encounterId,
+          const { request: repeatCardiac } = await orderAndRunOutpatientLab(
+            afterInitial,
             cardiacService.id,
             cardiacService.allowedIndicationCodes[0]!,
           )
@@ -944,19 +942,17 @@ export async function runDsapGoldenBaseline(options: RunDsapGoldenBaselineOption
           const revisitCaseId = queue.items.find(item => item.encounterId === revisitReg.encounterId)!.caseId
           await prepareOutpatientPrerequisites(revisitCaseId, compiledCase)
 
-          const followUpCardiac = await orderAndRunOutpatientLab(
-            revisitCaseId,
-            revisitReg.encounterId,
+          const { request: followUpCardiac, detail: afterFollowUp } = await orderAndRunOutpatientLab(
+            await fetchCaseDetail(revisitCaseId),
             cardiacService.id,
             cardiacService.allowedIndicationCodes[0]!,
           )
-          const followUpLipids = await orderAndRunOutpatientLab(
-            revisitCaseId,
-            revisitReg.encounterId,
+          const { request: followUpLipids } = await orderAndRunOutpatientLab(
+            afterFollowUp,
             lipidsService.id,
             lipidsService.allowedIndicationCodes[0]!,
           )
-          const extractResult = (req: Awaited<ReturnType<typeof orderAndRunOutpatientLab>>, code: string) => {
+          const extractResult = (req: typeof initialCardiac, code: string) => {
             const item = req.report!.results.find(entry => entry.code === code)!
             return {
               code: item.code,
@@ -985,11 +981,11 @@ export async function runDsapGoldenBaseline(options: RunDsapGoldenBaselineOption
           const tshService = await findLabService(started.outpatientCaseId, '1200604A')
           const coagService = await findLabService(started.outpatientCaseId, 'CN-LAB-COAGULATION')
 
-          const ecg = await orderAndRunOutpatientExam(started.outpatientCaseId, started.encounterId, 'examination-ecg-12-lead', '低危胸壁压痛基线心电图排查')
-          const cardiac = await orderAndRunOutpatientLab(started.outpatientCaseId, started.encounterId, cardiacService.id, cardiacService.allowedIndicationCodes[0]!)
-          const tsh = await orderAndRunOutpatientLab(started.outpatientCaseId, started.encounterId, tshService.id, tshService.allowedIndicationCodes[0]!)
-          const coag = await orderAndRunOutpatientLab(started.outpatientCaseId, started.encounterId, coagService.id, coagService.allowedIndicationCodes[0]!)
-          const tte = await orderAndRunOutpatientExam(started.outpatientCaseId, started.encounterId, 'examination-tte', '测试未预置超声')
+          const { request: ecg, detail: afterEcg } = await orderAndRunOutpatientExam(await fetchCaseDetail(started.outpatientCaseId), 'examination-ecg-12-lead', '低危胸壁压痛基线心电图排查')
+          const { request: cardiac, detail: afterCardiac } = await orderAndRunOutpatientLab(afterEcg, cardiacService.id, cardiacService.allowedIndicationCodes[0]!)
+          const { request: tsh, detail: afterTsh } = await orderAndRunOutpatientLab(afterCardiac, tshService.id, tshService.allowedIndicationCodes[0]!)
+          const { request: coag, detail: afterCoag } = await orderAndRunOutpatientLab(afterTsh, coagService.id, coagService.allowedIndicationCodes[0]!)
+          const { request: tte } = await orderAndRunOutpatientExam(afterCoag, 'examination-tte', '测试未预置超声')
 
           unprepopulatedEnforcement = {
             caseId: draftId,

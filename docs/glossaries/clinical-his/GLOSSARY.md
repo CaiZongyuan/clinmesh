@@ -168,7 +168,7 @@ _Avoid_: Clinical Request, Request Orchestration, automatic order execution
 _Avoid_: MedicationRequest, Request Orchestration
 
 **Downstream Return**:
-药师审方、病区护士校对、住院药师发药或医院系统在执行前退回临床请求的业务事实，须明确来源和理由。医生可在原位置继续已有草稿，或复制原内容修改后以新组重新签批，也可明确放弃；原签批事实不被覆盖。未处理退回阻止门诊完诊，完诊或离院后的迟到退回仅供历史回看。业务边界见[下游退回与新组重签](../../architecture/orders-and-pharmacy.md#下游退回与新组重签)。
+药师审方、病区护士校对、住院药师发药或医院系统在执行前退回临床请求的业务事实，须明确来源和理由。医生可在原位置继续已有草稿，或复制原内容修改后以新组重新签批，也可明确放弃；原签批事实不被覆盖。未处理退回阻止门诊完诊，完诊或离院后的迟到退回仅供历史回看。外部已完成组后续有效退回或取消仅作只读更正，医生可查看来源与理由，不能重签或放弃，不阻断完诊。业务边界见[下游退回与新组重签](../../architecture/orders-and-pharmacy.md#下游退回与新组重签)。
 _Avoid_: Execution failure, prescription withdrawal, refund
 
 **Execution Plan**:
@@ -282,7 +282,7 @@ _Avoid_: Lot number, product code
 ## 专病能力平台
 
 **Clinical Reported Fact**:
-诊前本人或家属陈述、环境听写、随访回复与外院手工录入形成的患者自报事实；保留真实机构范围、四态、原文、出处版本与登记主体，修正通过同患者取代链留痕。医生采纳引用它的原位草稿或单独采信后，满足原资格规则的明确值才可用于计算，未知和未问仍为缺项；采信不替代外院身份核对放行。见[患者自报事实合同](../../architecture/clinical-decision-support.md#患者自报事实与草稿采纳)。
+诊前本人或家属陈述、环境听写、随访回复与外院手工录入形成的患者自报事实；保留真实机构范围、四态、原文、出处版本与登记主体，修正通过同患者取代链留痕。医生采纳引用它的原位草稿或单独采信后，满足原资格规则的明确值才可用于计算，未知和未问仍为缺项；采信不替代外院身份核对放行。[口述查体专道](../../architecture/outpatient-workflows.md#门诊知情听写与医生口述)事实不能单独或批量采信，只能由医生在中栏核对原句后逐条采纳或指定草稿修改采纳。见[患者自报事实合同](../../architecture/clinical-decision-support.md#患者自报事实与草稿采纳)。
 
 **Clinical Fact Ledger**:
 只读、按需从本院 FHIR R5 正式记录、**Visible Source History**、**Clinical Risk Assessment** 与 **Clinical Reported Fact** 誊写生成的标准化患者临床事实视图。每条事实保留来源系统、时点、标本、方法、确定性质量标记及医生正式核实状态，并区分明确有、明确否、尚未询问与已问但不详四种存在态；后两态核实后仍属缺项（见[四态床旁答案合同](../../architecture/clinical-decision-support.md#四态床旁答案与确定性缺项)），供下游评分、质控与专病运行时读取，不覆盖原始正本，也不暴露 **Case Truth**。

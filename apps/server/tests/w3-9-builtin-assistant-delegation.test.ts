@@ -22,6 +22,9 @@ import {
 } from '@clinmesh/contracts/agent-sessions'
 import { listCareTeamAssignmentsResponseSchema } from '@clinmesh/contracts/care-team'
 import { readClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
+import { clinicalFactLedgerSchema } from '@clinmesh/contracts/clinical-fact-ledger'
+import { ambientSessionSchema } from '@clinmesh/contracts/voice'
+import { AmbientRepository } from '../src/modules/voice/infra/ambient-repository.ts'
 import {
   PRACTITIONER_ROLE_HEADER,
   apiErrorSchema,
@@ -378,7 +381,7 @@ describe('Preview W3-9 (#775): 内置助手主体回填、委托会话与访问�
     expect(readAssistantActors(legacyDb)).toEqual([])
 
     expect(applyMigrations(legacyDb)).toEqual({
-      applied: [TARGET_MIGRATION, '0153_care-team-longitudinal-sources.sql', '0154_bedside-questionnaire-subject-kinds.sql', '0155_duty-roster-entry.sql', '0156_clinical-prompt-action-context.sql', '0157_registration-authority-takeover.sql', '0158_drop-doctor-recommendations.sql', '0159_clinical-reported-facts.sql', '0160_disease-pack-version.sql', '0161_downstream-return.sql', '0162_disease-pack-enablement.sql', '0163_patient-pack-binding.sql', '0166_diagnostic-closure.sql', '0168_patient-channel-session.sql', '0170_ambient-scribe.sql', '0172_changeset-return-source.sql', '0173_subject-stage-audit.sql'],
+      applied: [TARGET_MIGRATION, '0153_care-team-longitudinal-sources.sql', '0154_bedside-questionnaire-subject-kinds.sql', '0155_duty-roster-entry.sql', '0156_clinical-prompt-action-context.sql', '0157_registration-authority-takeover.sql', '0158_drop-doctor-recommendations.sql', '0159_clinical-reported-facts.sql', '0160_disease-pack-version.sql', '0161_downstream-return.sql', '0162_disease-pack-enablement.sql', '0163_patient-pack-binding.sql', '0166_diagnostic-closure.sql', '0167_external-report-placer.sql', '0168_patient-channel-session.sql', '0169_patient-channel-consent.sql', '0170_ambient-scribe.sql', '0172_changeset-return-source.sql', '0173_subject-stage-audit.sql'],
       schemaVersion: expectedSchemaVersion(),
     })
     expect(applyMigrations(legacyDb)).toEqual({
@@ -466,6 +469,50 @@ describe('Preview W3-9 (#775): 内置助手主体回填、委托会话与访问�
       kind: 'agent',
       status: 'active',
     })
+  })
+
+  it('受控助手引用专道定稿，原位采纳前后总账分别待核实和已核实', async () => {
+    const value = '双肺呼吸音清'
+    const ambientSource = { sessionId: '', seq: 0, streamId: randomUUID(), startMs: 10, endMs: 200 }
+    let caseId = ''
+    let proposed = false
+    const { runtime } = await createManagedRuntime({ mockResponder: () => {
+      if (proposed) return fauxAssistantMessage([fauxText('请在病历核对。')])
+      proposed = true
+      return fauxAssistantMessage([fauxToolCall('clinical_changeset_propose', {
+        subjectKind: 'outpatient', subjectId: caseId, expectedRev: 0, turnId: 'exam',
+        proposals: [{ groupKind: 'clinical-note', entries: [{ fieldPath: 'clinicalNote.physicalExamination', operation: 'set', value, ambientSource }] }],
+      })], { stopReason: 'toolUse' })
+    } })
+    const started = await startConsultationCase(runtime, DEMO_PASSWORD)
+    caseId = started.outpatientCaseId
+    const cookie = await signIn(runtime, 'doctor@demo.clinmesh.local', DEMO_PASSWORD)
+    const practitionerRoleId = 'practitioner-role-outpatient-doctor'
+    await claimTriagedOutpatientCase(runtime, { cookie, doctorTaskId: started.doctorTaskId, encounterId: started.encounterId,
+      encounterVersion: started.encounterVersion, practitionerRoleId })
+    const headers = { ...commandHeaders(cookie), [PRACTITIONER_ROLE_HEADER]: practitionerRoleId }
+    const post = (url: string, body: unknown) => runtime.app.request(url, { method: 'POST',
+      headers: { ...headers, 'idempotency-key': randomUUID(), [LLM_RUNTIME_HEADERS.mode]: 'mock' }, body: JSON.stringify(body) })
+    const session = await post('/api/his/v1/voice/ambient-scribe/start', { input: { caseId, revision: 0 } })
+    ambientSource.sessionId = z.object({ data: ambientSessionSchema }).parse(await session.json()).data.sessionId
+    const actor = await runtime.identity.resolveRequestActor(new Headers(headers), 'POST', '/api/his/v1/voice/ambient-scribe/start')
+    new AmbientRepository(runtime.database.driver).saveSegment([actor.workspaceId, actor.epoch, ambientSource.sessionId], ambientSource.streamId,
+      { id: 'exam', text: value, finalized: true, timing: { status: 'known', startMs: 10, endMs: 200 } }, true)
+    const created = agentSessionDetailSchema.parse(await (await post('/api/agents/sessions', { caseId, encounterId: started.encounterId })).json())
+    const sessionId = created.session.sessionId
+    expect((await post(`/api/agents/sessions/${sessionId}/messages`, { content: `请从口述查体起草：${value}` })).status).toBe(202)
+    await waitForSessionIdle(runtime, sessionId, cookie, practitionerRoleId)
+    const read = await runtime.app.request(`/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=${caseId}`, { headers })
+    const changeset = readClinicalChangesetResponseSchema.parse(await read.json()).changeset
+    const draft = changeset?.groups[0]?.agentDrafts[0]
+    expect(draft).toMatchObject({ value, ambientSource: { ...ambientSource, text: value, examLane: true, finalized: true } })
+    const facts = async () => clinicalFactLedgerSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/outpatient/cases/${caseId}/clinical-fact-ledger`, { headers })).json()).facts
+      .filter(fact => fact.provenance.sourceSystemId === 'clinmesh-ambient-scribe')
+    expect(await facts()).toMatchObject([{ factId: draft!.reportedFactReferences![0]!.factId, eligibleForScoringAndRedLine: false }])
+    expect((await post('/api/his/v1/clinical-changesets/actions/adopt', { input: { subjectKind: 'outpatient', subjectId: caseId,
+      expectedRev: changeset!.rev, scope: 'entry', draftId: draft!.draftId } })).status).toBe(200)
+    expect(await facts()).toMatchObject([{ eligibleForScoringAndRedLine: true, clinicianVerification: { verified: true } }])
   })
 
   it('2. 受控模型流经委托会话执行 clinical-changeset.read/propose、agent-action.propose（含问诊追问）与 care-team.list：请求零医生 Cookie 且回执与审计记录委托两列', async () => {
