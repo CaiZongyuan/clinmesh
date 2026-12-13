@@ -2,6 +2,11 @@ import { z } from 'zod'
 import type { ClinMeshDatabase, RepositoryContext, SqlPredicate } from '../../../kernel/index.ts'
 import { caseEncounterRowSchema, triageRecordContentSchema, type OutpatientCaseRow } from '../domain/outpatient-rules.ts'
 
+const priority = `EXISTS(SELECT 1 FROM previsit_intake_session intake
+  WHERE intake.workspace_id=outpatient_case.workspace_id AND intake.epoch=outpatient_case.epoch
+  AND intake.visit_kind='registration' AND intake.visit_id=outpatient_case.registration_id
+  AND intake.patient_id=outpatient_case.patient_id AND intake.status='submitted' AND json_array_length(intake.flags_json)>0) DESC`
+
 const activeOutpatientCaseRowSchema = z.object({
   case_id: z.string().min(1),
   doctor_task_id: z.string().min(1).nullable(),
@@ -84,8 +89,9 @@ export class OutpatientCaseRepository {
 
   previsitRegistration(target: { workspaceId: string; epoch: string; scopeId: string }) {
     const row = z.object({ patientId: z.string(), departmentId: z.string(), visitDate: z.iso.date(),
-      prior: z.number() }).optional().parse(this.#database.driver.prepare(`
-      SELECT r.patient_id AS patientId, c.department_id AS departmentId, r.visit_date AS visitDate,
+      caseId: z.string(), slot: z.string(), prior: z.number() }).optional().parse(this.#database.driver.prepare(`
+      SELECT r.case_id AS caseId, r.visit_type_id AS slot, r.patient_id AS patientId,
+        c.department_id AS departmentId, r.visit_date AS visitDate,
         EXISTS(SELECT 1 FROM registration p WHERE p.workspace_id=r.workspace_id AND p.epoch=r.epoch
           AND p.patient_id=r.patient_id AND p.status='completed' AND p.registration_id<>r.registration_id) AS prior
       FROM registration r JOIN outpatient_case c ON c.workspace_id=r.workspace_id AND c.epoch=r.epoch
@@ -94,6 +100,30 @@ export class OutpatientCaseRepository {
         AND c.status IN ('awaiting-triage','awaiting-doctor')
     `).get(target.workspaceId, target.epoch, target.scopeId))
     return row && { ...row, revisit: row.prior === 1 }
+  }
+
+  bindPrevisit(context: RepositoryContext, caseId: string, now: string) {
+    const scopePredicate = `workspace_id=? AND epoch=? AND visit_kind='registration' AND EXISTS (
+        SELECT 1 FROM outpatient_case c JOIN registration r USING(workspace_id,epoch,registration_id,patient_id,case_id)
+        WHERE c.workspace_id=intake.workspace_id AND c.epoch=intake.epoch AND c.case_id=?
+          AND c.registration_id=intake.visit_id AND c.patient_id=intake.patient_id AND c.department_id=intake.department_id
+          AND r.visit_date=intake.visit_date AND r.visit_type_id=intake.slot_kind)`
+    const active = this.#database.driver.prepare(
+      `SELECT intake.* FROM previsit_intake_session AS intake WHERE ${scopePredicate} AND status='active' ORDER BY intake.session_id`,
+    ).all(context.workspaceId, context.epoch, caseId)
+    const updated = this.#database.driver.prepare(`UPDATE previsit_intake_session AS intake SET status='bound',case_id=?,
+      pending_card_json=NULL,revision=revision+1,updated_at=? WHERE ${scopePredicate} AND status IN ('active','submitted')`)
+      .run(caseId, now, context.workspaceId, context.epoch, caseId).changes
+    return updated > 0 ? active : []
+  }
+
+  boundPrevisit(context: RepositoryContext, caseId: string, patientId: string) {
+    return this.#database.driver.prepare(`SELECT intake.* FROM previsit_intake_session intake
+      JOIN registration r ON r.workspace_id=intake.workspace_id AND r.epoch=intake.epoch AND r.patient_id=intake.patient_id
+        AND r.registration_id=intake.visit_id AND r.case_id=intake.case_id AND r.visit_date=intake.visit_date AND r.visit_type_id=intake.slot_kind
+      JOIN outpatient_case c ON c.workspace_id=r.workspace_id AND c.epoch=r.epoch AND c.case_id=r.case_id AND c.department_id=intake.department_id
+      WHERE intake.workspace_id=? AND intake.epoch=? AND intake.case_id=? AND intake.patient_id=? AND intake.status='bound'
+      ORDER BY intake.updated_at, intake.session_id`).all(context.workspaceId, context.epoch, caseId, patientId)
   }
 
   constructor(database: ClinMeshDatabase) {
@@ -763,7 +793,7 @@ export class OutpatientCaseRepository {
          AND triage.epoch = outpatient_case.epoch
          AND triage.case_id = outpatient_case.case_id
         WHERE outpatient_case.workspace_id = ? AND outpatient_case.epoch = ? AND ${filterSql}
-        ORDER BY outpatient_case.arrived_at, outpatient_case.case_id
+        ORDER BY ${priority}, outpatient_case.arrived_at, outpatient_case.case_id
         LIMIT ? OFFSET ?
       `).all(context.workspaceId, context.epoch, ...filterParams, pageSize, (page - 1) * pageSize),
     )
@@ -827,7 +857,7 @@ export class OutpatientCaseRepository {
          AND triage.epoch = outpatient_case.epoch
          AND triage.case_id = outpatient_case.case_id
         ${whereSql}
-        ORDER BY outpatient_case.arrived_at, outpatient_case.case_id
+        ORDER BY ${priority}, outpatient_case.arrived_at, outpatient_case.case_id
         LIMIT ? OFFSET ?
       `).all(...params, input.pageSize, (input.page - 1) * input.pageSize),
     )

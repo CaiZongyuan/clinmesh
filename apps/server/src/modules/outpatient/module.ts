@@ -1,6 +1,8 @@
+import { IntakeService } from './application/previsit.ts'
+import { previsitRoutes } from './http/previsit.ts'
 import { roleplayRoutes } from './http/roleplay.ts'
 import type { FhirResource } from '@clinmesh/contracts/fhir'
-import { PACK_SELECTION_PORT } from '../clinical-evidence/ports.ts'
+import { CLINICAL_REPORTED_FACTS_PORT, PACK_SELECTION_PORT } from '../clinical-evidence/ports.ts'
 import { hasReturnOrigin, patientSummary } from './domain/outpatient-rules.ts'
 import { allocateRegistrationNumber } from '../../infrastructure/sqlite/registration-numbering.ts'
 import { WorkspaceRepository } from '../../infrastructure/sqlite/workspace-repository.ts'
@@ -52,6 +54,7 @@ import {
 import {
   ACCESS_JUDGMENT_PORT,
   CARE_TEAM_WRITE_PORT,
+  DUTY_ROSTER_PORT,
   IDENTITY_PORT,
   OUTPATIENT_CARE_TEAM_RESPONSIBILITY_PORT,
   PATIENT_CHANNEL_PORT,
@@ -272,7 +275,12 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
       const requestContexts = new ClinicalRequestContextRepository(database)
 
       const cases = new OutpatientCaseRepository(database)
-      context.ports.tryResolve(PATIENT_CHANNEL_PORT)?.registerResolver('previsit', (target, issuer) => {
+      const patientChannel = context.ports.tryResolve(PATIENT_CHANNEL_PORT)
+      const facts = context.ports.tryResolve(CLINICAL_REPORTED_FACTS_PORT)
+      const intake = facts && new IntakeService(context.unitOfWork, cases, facts, context.ports.tryResolve(DUTY_ROSTER_PORT),
+        (scope, departmentId) => hospitalCatalog.findOutpatientDepartmentCode(scope.workspaceId, scope.epoch, departmentId))
+      if (patientChannel && intake) context.mountRoutes('/', previsitRoutes(identity, patientChannel, intake))
+      patientChannel?.registerResolver('previsit', (target, issuer) => {
         const visit = cases.previsitRegistration(target)
         if (!visit) return undefined
         const canIssue = issuer?.roleCode === 'registrar'
@@ -504,6 +512,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
       const workflowContext = new OutpatientWorkflowContext({
         agentActionProposalLifecycle: context.ports.tryResolve(AGENT_ACTION_PROPOSAL_SUBJECT_LIFECYCLE_PORT),
         billing: createUnlinkedPortPlaceholder<BillingPort>(BILLING_PORT),
+        bindPrevisit: intake ? (actor, caseId, now) => intake.bindForCase(actor, caseId, now) : undefined,
         careTeamWrite: context.ports.tryResolve(CARE_TEAM_WRITE_PORT),
         catalog: catalogPort,
         cases,
@@ -558,6 +567,7 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
         replyAttempts,
       })
 
+      if (intake) outpatient.previsitItems = intake.items
       context.ports.register(OUTPATIENT_PORT, outpatient, { providerModuleId: 'outpatient' })
       context.ports.register(OUTPATIENT_RETURN_VISIT_PORT, {
         start: (actor, patientId, encounterId) => registration.returnVisit(actor, patientId, encounterId),

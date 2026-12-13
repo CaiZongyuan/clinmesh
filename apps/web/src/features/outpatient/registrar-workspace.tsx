@@ -1,3 +1,4 @@
+import { PrevisitEntry } from './previsit-entry.tsx'
 import type { PatientSummary, SessionContext } from '@clinmesh/contracts/his'
 import type { SyntheticCaseRegistrationSummary } from '@clinmesh/contracts/scenario'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
@@ -474,6 +475,8 @@ export function RegistrarWorkspace({ locale, session }: RegistrarWorkspaceProps)
             <dd className="font-semibold">{messages.awaitingTriage}（{completedReceipt.visitTypeName}）</dd>
           </div>
         </dl>
+        {session.actor.practitionerRoleId && <PrevisitEntry key={completedReceipt.registrationId}
+          registrationId={completedReceipt.registrationId} role={session.actor.practitionerRoleId} zh={locale === 'zh-CN'} />}
       </div> : selection === undefined ? <Empty><EmptyHeader><EmptyTitle>{messages.selectPatientFirst}</EmptyTitle>
         <EmptyDescription>{text('从左侧待挂号或检索中选择患者；新患者请先建档。', 'Choose a patient from the queue or search. Create a record for a new patient.')}</EmptyDescription>
       </EmptyHeader></Empty> : <FieldGroup className="grid grid-cols-1 gap-4 sm:grid-cols-2">

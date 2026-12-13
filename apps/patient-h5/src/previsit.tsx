@@ -1,0 +1,58 @@
+import { useState } from 'preact/hooks'
+import { intakeInputSchema, intakeViewSchema, type Card, type IntakeInput, type IntakeView } from '@clinmesh/contracts/patient-channel'
+
+export async function previsitRequest(page: string, signal: AbortSignal, input?: IntakeInput) {
+  const response = await fetch('/api/patient-channel/previsit', {
+    cache: 'no-store', signal, headers: { 'X-Patient-Page': page, 'Content-Type': 'application/json' },
+    ...(input && { method: 'POST', body: JSON.stringify(intakeInputSchema.parse(input)) }),
+  })
+  if (response.status === 401 || response.status === 403) return undefined
+  if (!response.ok) throw new Error()
+  return intakeViewSchema.parse(await response.json())
+}
+
+type Send = (input: IntakeInput) => void
+function Question({ card, revision, send, busy }: { card: Card; revision: number; send: Send; busy: boolean }) {
+  const [answers, setAnswers] = useState<Record<string, string[]>>({})
+  const history = card.kind === 'history'
+  const groups = history ? card.groups : card.kind === 'multiple' ? [{ id: card.id, label: '可多选', options: card.options }] : []
+  const exclusive = (id: string) => ['none', 'unsure', 'unchecked'].includes(id)
+  function choose(group: string, id: string) {
+    const values = answers[group] ?? []
+    const next = values.includes(id) ? values.filter(value => value !== id)
+      : exclusive(id) ? [id] : [...values.filter(value => !exclusive(value)), id]
+    setAnswers({ ...answers, [group]: next })
+  }
+  function answer(value: string | number | string[] | Record<string, string[]>) {
+    send({ action: 'answer', revision, cardId: card.id, version: card.version, value })
+  }
+  return <form autoComplete="off" onSubmit={event => {
+    event.preventDefault()
+    if (groups.length) return answer(history ? answers : answers[card.id]!)
+    const field = event.currentTarget.querySelector('input')
+    if (field) answer(card.kind === 'number' ? field.valueAsNumber : field.value)
+  }}>
+    <h2>{card.question}</h2>
+    {groups.map(group => <fieldset key={group.id} disabled={busy}>
+      <legend>{group.label}</legend>
+      {group.options.map(option => <label key={option.id}><input type="checkbox" checked={answers[group.id]?.includes(option.id) ?? false}
+        onChange={() => choose(group.id, option.id)} />{option.label}</label>)}
+    </fieldset>)}
+    {!groups.length && card.kind !== 'single' && <label>{card.unit ? `程度（${card.unit}）` : card.kind === 'time' ? '起病时间' : '请用自己的话描述'}
+      <input required disabled={busy} autoComplete="off" type={card.kind === 'time' ? 'datetime-local' : card.kind === 'number' ? 'number' : 'text'}
+        {...(card.kind === 'number' ? { min: 0, max: 10, step: 'any' } : { maxLength: 500 })} /></label>}
+    {card.kind !== 'single' && <button disabled={busy || groups.some(group => !answers[group.id]?.length)}>{history ? '提交' : '下一题'}</button>}
+    {!groups.length && card.options.map(option => <button key={option.id} type="button" disabled={busy}
+      class={exclusive(option.id) ? 'secondary' : ''} onClick={() => answer(option.id)}>{option.label}</button>)}
+    <button type="button" class="secondary" disabled={busy} onClick={() => send({ action: 'submit', revision })}>先提交，进诊室当面说</button>
+  </form>
+}
+
+export function Previsit({ view, send, busy }: { view: IntakeView; send: Send; busy: boolean }) {
+  if (view.status === 'submitted') return <article>{view.urgent && <p role="alert">请尽快线下就医，不要等待线上回复。</p>}<h2>已收到</h2></article>
+  if (view.status === 'identity') return <article><h2>谁来填写这次就诊信息？</h2>
+    <button disabled={busy} onClick={() => send({ action: 'start', revision: 0, respondent: 'self' })}>本人填写</button>
+    <button disabled={busy} onClick={() => send({ action: 'start', revision: 0, respondent: 'family' })}>家属代填</button>
+  </article>
+  return <Question key={view.revision} card={view.card} revision={view.revision} busy={busy} send={send} />
+}

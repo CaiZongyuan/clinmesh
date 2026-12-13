@@ -381,7 +381,7 @@ describe('Preview W3-9 (#775): 内置助手主体回填、委托会话与访问�
     expect(readAssistantActors(legacyDb)).toEqual([])
 
     expect(applyMigrations(legacyDb)).toEqual({
-      applied: [TARGET_MIGRATION, '0153_care-team-longitudinal-sources.sql', '0154_bedside-questionnaire-subject-kinds.sql', '0155_duty-roster-entry.sql', '0156_clinical-prompt-action-context.sql', '0157_registration-authority-takeover.sql', '0158_drop-doctor-recommendations.sql', '0159_clinical-reported-facts.sql', '0160_disease-pack-version.sql', '0161_downstream-return.sql', '0162_disease-pack-enablement.sql', '0163_patient-pack-binding.sql', '0166_diagnostic-closure.sql', '0167_external-report-placer.sql', '0168_patient-channel-session.sql', '0169_patient-channel-consent.sql', '0170_ambient-scribe.sql', '0172_changeset-return-source.sql', '0173_subject-stage-audit.sql', '0176_closure-actions.sql', '0177_care-plan.sql', '0180_consultation-roleplay.sql'],
+      applied: [TARGET_MIGRATION, '0153_care-team-longitudinal-sources.sql', '0154_bedside-questionnaire-subject-kinds.sql', '0155_duty-roster-entry.sql', '0156_clinical-prompt-action-context.sql', '0157_registration-authority-takeover.sql', '0158_drop-doctor-recommendations.sql', '0159_clinical-reported-facts.sql', '0160_disease-pack-version.sql', '0161_downstream-return.sql', '0162_disease-pack-enablement.sql', '0163_patient-pack-binding.sql', '0166_diagnostic-closure.sql', '0167_external-report-placer.sql', '0168_patient-channel-session.sql', '0169_patient-channel-consent.sql', '0170_ambient-scribe.sql', '0172_changeset-return-source.sql', '0173_subject-stage-audit.sql', '0176_closure-actions.sql', '0177_care-plan.sql', '0179_previsit-intake.sql', '0180_consultation-roleplay.sql'],
       schemaVersion: expectedSchemaVersion(),
     })
     expect(applyMigrations(legacyDb)).toEqual({
@@ -890,6 +890,8 @@ describe('Preview W3-9 (#775): 内置助手主体回填、委托会话与访问�
               }),
             ], { stopReason: 'toolUse' })
           }
+          if (step === 4) return fauxAssistantMessage([fauxToolCall('tool_search', { query: 'outpatient_previsit_read' })], { stopReason: 'toolUse' })
+          if (step === 5) return fauxAssistantMessage([fauxToolCall('outpatient_previsit_read', { caseId: ownCaseId })], { stopReason: 'toolUse' })
           return fauxAssistantMessage([fauxText('已按锁定门诊医生岗位读取本人病例。')])
         }
         // turnMode === 'read-other': 尝试读取另一位医生已认领的病例（应被 ACCESS_JUDGMENT_PORT 拒绝）
@@ -906,6 +908,7 @@ describe('Preview W3-9 (#775): 内置助手主体回填、委托会话与访问�
             }),
           ], { stopReason: 'toolUse' })
         }
+        if (step === 3) return fauxAssistantMessage([fauxToolCall('outpatient_previsit_read', { caseId: otherDoctorCaseId })], { stopReason: 'toolUse' })
         return fauxAssistantMessage([fauxText('越权病例读取已被拒绝。')])
       },
     })
@@ -1046,7 +1049,8 @@ describe('Preview W3-9 (#775): 内置助手主体回填、委托会话与访问�
     await waitForSessionIdle(runtime, created.session.sessionId, adminCookie)
 
     const ownOutputs = toolOutputs.splice(0).filter(o => o.tool !== 'tool_search')
-    expect(ownOutputs).toHaveLength(2)
+    expect(ownOutputs).toHaveLength(3)
+    expect(ownOutputs.at(-1)?.tool).toBe('outpatient_previsit_read')
     expect(ownOutputs.filter(o => o.isError)).toEqual([])
 
     // 审计记录确认使用的是锁定的 adminOutpatientRoleId（而非切换后的 administrator）
@@ -1089,7 +1093,8 @@ describe('Preview W3-9 (#775): 内置助手主体回填、委托会话与访问�
     await waitForSessionIdle(runtime, created.session.sessionId, adminCookie)
 
     const otherOutputs = toolOutputs.splice(0)
-    expect(otherOutputs).toHaveLength(2)
+    expect(otherOutputs).toHaveLength(3)
+    expect(otherOutputs.at(-1)?.tool).toBe('outpatient_previsit_read')
     for (const out of otherOutputs) {
       expect(out.isError).toBe(true)
       expect(out.text).toContain('ROLE_NOT_ALLOWED')
@@ -1721,6 +1726,7 @@ describe('Preview W3-9 (#775): 内置助手主体回填、委托会话与访问�
       'agent_action_list',
       'care_team_list',
       'doctor_case_get',
+      'outpatient_previsit_read',
       'encounter_completion_preview',
     ]))
     expect(doctorDelegatedTools).not.toContain('encounter_clinical_document_sign_preview')

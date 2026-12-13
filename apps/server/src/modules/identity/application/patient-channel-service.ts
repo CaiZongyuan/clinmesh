@@ -104,6 +104,7 @@ export class PatientChannelService implements PatientChannelPort {
     if (!entryToken) return receipt
     const result = input.scopeKind === 'result' && input.scopeId.startsWith('closure/')
     if (input.scopeKind === 'roleplay') return { ...receipt, entryToken, entryPath: '/p/roleplay#' + entryToken }
+    if (input.scopeKind === 'previsit') return { ...receipt, entryToken, entryPath: '/p/previsit#' + entryToken }
     return { ...receipt, entryToken, ...(result && { entryPath: '/p/results#' + entryToken }) }
   }
 
@@ -138,6 +139,24 @@ export class PatientChannelService implements PatientChannelPort {
     this.#repository.revoke(target, this.unit.businessClock.now(target))
   }
 
+  withPrevisitAnswer<T>(cookie: string, page: string, execute: (raw: ActorContext, recorder: ActorContext, session: PatientChannelSession) => SyncTransactionResult<T>): T {
+    return this.unit.runInTransaction<T>(() => {
+      const session = this.authenticate(cookie, undefined, 'write')
+      const { workspaceId, epoch, patientId, sessionId } = session
+      if (session.scopeKind !== 'previsit' || page !== sessionId) denied()
+      const scenarioRunId = this.unit.workspaces.getActiveScenarioRunId(workspaceId, epoch) ?? denied()
+      const context = { workspaceId, epoch, scenarioRunId }
+      const answer = 'outpatient.previsit.answer'
+      const record = 'outpatient.previsit.record'
+      return withChannelScope(context, answer, { patientId, requestId: sessionId }, rawScope =>
+        withChannelScope(context, record, { patientId, requestId: sessionId }, systemScope =>
+          execute(this.identity.resolveSystemActor({ ...context, actorId: 'system:patient-channel',
+            operation: answer, resource: 'previsit-intake', systemScope: rawScope }),
+          this.identity.resolveSystemActor({ ...context, actorId: 'actor-previsit-intake-system',
+            operation: record, resource: 'previsit-intake', systemScope }), session)))
+    }, { auditFailedCommand: true })
+  }
+
   withPrevisitIntake<T>(cookie: string, expected: PatientChannelSession, execute: (actor: ActorContext) => SyncTransactionResult<T>): T {
     return this.unit.runInTransaction<T>(() => {
       const session = this.authenticate(cookie, expected, 'write')
@@ -150,7 +169,7 @@ export class PatientChannelService implements PatientChannelPort {
         execute(this.identity.resolveSystemActor({
           ...context, actorId: 'actor-previsit-intake-system', operation, resource: 'outpatient-case', systemScope,
         })))
-    })
+    }, { auditFailedCommand: true })
   }
 
   revokeRoleplay(target: PatientChannelTarget) {
@@ -181,7 +200,7 @@ export class PatientChannelService implements PatientChannelPort {
       return withChannelScope(context, operation, { patientId, requestId: sessionId }, systemScope =>
         execute(this.identity.resolveSystemActor({ ...context, actorId: 'system:patient-channel',
           operation, resource: 'diagnostic-closure', systemScope }), session))
-    })
+    }, { auditFailedCommand: true })
   }
 
   optOut(cookie: string) {
@@ -189,7 +208,7 @@ export class PatientChannelService implements PatientChannelPort {
       const session = this.authenticate(cookie, undefined, 'write')
       if (session.scopeKind === 'roleplay') denied()
       return this.#change(session, { status: 'opted-out', sessionId: session.sessionId })
-    })
+    }, { auditFailedCommand: true })
   }
 
   changeConsent(patient: ChannelPatient, change: ChannelConsentChange) {
@@ -198,11 +217,11 @@ export class PatientChannelService implements PatientChannelPort {
       z.strictObject({ status: z.literal('consented'), basis: z.string().trim().min(1).max(256), expectedVersion }),
       z.strictObject({ status: z.literal('pending'), expectedVersion }),
     ]).parse(change)
-    this.unit.runInTransaction(() => this.#change(patient, input))
+    this.unit.runInTransaction(() => this.#change(patient, input), { auditFailedCommand: true })
   }
 
   closeForDeath(patient: ChannelPatient) {
-    this.unit.runInTransaction(() => this.#change(patient, { status: 'death-closed' }))
+    this.unit.runInTransaction(() => this.#change(patient, { status: 'death-closed' }), { auditFailedCommand: true })
   }
 
   #patient({ workspaceId, epoch, patientId }: ChannelPatient) {

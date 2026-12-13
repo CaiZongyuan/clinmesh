@@ -53,6 +53,7 @@ import type {
   serviceCatalogSearchSchema,
   triageResponseSchema,
 } from '@clinmesh/contracts/his'
+import type { IntakeInput, IntakeView } from '@clinmesh/contracts/patient-channel'
 import type { ReferenceConcept, ReferenceMedicationCatalogItem } from '@clinmesh/contracts/reference-data'
 import type {
   PatientPersonaRevision,
@@ -70,6 +71,7 @@ import {
   type InTransactionHookTransactionView,
   type RepositoryContext,
 } from '../../kernel/index.ts'
+import type { PatientChannelSession } from '../identity/ports.ts'
 import type { DoctorRecommendationMedicationCatalogItem } from '../pharmacy/ports.ts'
 import { WorkflowError, type WorkflowErrorCode } from './domain/workflow-error.ts'
 import type { ConsultationTurnDto } from './domain/outpatient-rules.ts'
@@ -448,7 +450,18 @@ export interface OutpatientChangesetExecutorPort {
 
 // ── Public OutpatientPort ───────────────────────────────────────────────────
 
+export interface PrevisitItems {
+  list(actor: ActorContext): { practitionerRoleId: string; kind: 'previsit-red-flag'; target: { reference: string; revision: number } }[]
+  canAct(actor: ActorContext, item: { practitionerRoleId: string }): boolean
+}
+
+export interface PrevisitIntakePort {
+  read(session: PatientChannelSession): IntakeView
+  write(raw: ActorContext, recorder: ActorContext, session: PatientChannelSession, input: IntakeInput): IntakeView
+}
+
 export interface OutpatientPort {
+  previsitItems?: PrevisitItems | undefined
   attachConsultationDialogue(dialogue: OutpatientConsultationDialoguePort): void
   setLegacyDraftOwnershipGuard?(guard: OutpatientLegacyDraftOwnershipGuard | undefined): void
   setEncounterCompletionExtension?(extension: OutpatientEncounterCompletionExtension | undefined): void
@@ -615,6 +628,7 @@ export interface OutpatientPort {
 
   // Doctor Workbench, Queue, History & Consultation
   doctorQueue(context: ActorContext, pageSize: number, page?: number, view?: DoctorQueueView): unknown
+  previsitSummary(context: ActorContext, caseId: string): import('@clinmesh/contracts/previsit-summary').PrevisitSummary
   doctorCaseDetail(context: ActorContext, caseId: string): z.infer<typeof doctorCaseDetailSchema>
   doctorRecommendationMedications(context: ActorContext): DoctorRecommendationMedicationCatalogItem[]
   doctorCompletedCases(context: ActorContext, filters: {

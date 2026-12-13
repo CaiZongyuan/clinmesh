@@ -18,6 +18,7 @@ import { getTriageQueue, newIdempotencyKey, recordTriage } from '../../shell/api
 import { PaginationControls } from '../../shell/pagination-controls.tsx'
 import { patientAge } from './patient-summary.tsx'
 import { RegistrationNumber } from '../../shell/registration-number.tsx'
+import { PersonalItems } from './personal-items.tsx'
 import { QueuePatientRow } from '../../shell/queue-patient-row.tsx'
 import { getWorkspaceErrorMessage, getWorkspaceErrorTitle } from '../../shell/workspace-error.ts'
 import { formatShanghaiMinute } from '../../shell/workspace-format.ts'
@@ -257,6 +258,7 @@ export function TriageWorkspace({ locale, session }: TriageWorkspaceProps): Reac
     <WorkspaceCardLayout id="triage" locale={locale} flow={outpatientFlow(locale, flowState)}
       patient={patientCard ?? undefined} action={actionBar} queue={
       <section aria-labelledby="triage-queue-heading" className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <PersonalItems session={session} locale={locale} queueTab={status} selectedCaseId={selectedCaseId} onOpen={() => undefined} />
         <WorkspaceQueueCard className="flex-1">
         <div className="flex flex-col gap-4">
         <div className="flex items-center justify-between gap-2">

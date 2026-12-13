@@ -1,0 +1,154 @@
+import { z } from 'zod'
+import { answerSchema, cardSchema, type Card, type IntakeInput } from '@clinmesh/contracts/patient-channel'
+
+export class InvalidAnswer extends Error {}
+export class IntakeConflict extends Error { readonly code = 'EXPECTED_VERSION_CONFLICT' }
+const warnings: [string, RegExp][] = [
+  ['持续胸痛', /(?:持续|一直|不停).{0,8}胸.{0,3}[疼痛]|胸.{0,3}[疼痛].{0,10}(?:持续|一直|不缓解|不停|没停|小时|分钟)/],
+  ['晕厥', /晕厥|昏厥|晕倒|失去意识/],
+  ['呕血或黑便', /呕血|吐血|黑便|柏油样便/],
+  ['进行性呼吸困难', /(?:越来越|加重|进行性).{0,5}(?:气短|喘|呼吸)|(?:气短|喘|呼吸).{0,6}(?:越来越|加重|恶化)/],
+  ['进行性吞咽困难', /(?:越来越|加重|进行性).{0,5}(?:吞咽|咽不下)|吞咽.{0,6}(?:越来越|加重|恶化)/],
+]
+
+const negationPrefix = /^(?:(?:患者|本人|我|目前|现在|暂时?|一直|至今|从未|均|都|也|并|尚)*)(?:否认|没有|无(?!力|法|意识|缓解|好转|休止)(?:明显)?|未(?:出现|见|发生|有)?|不伴|并无|绝无)/
+const affirmationPrefix = /^(?:有|出现|存在|发生)/
+const chestSite = /胸|心前区|胸骨/
+const chestPain = /[疼痛]|压迫|压榨|针刺|闷痛|绞痛|刺痛|紧缩/
+const persistentDuration = /持续|一直|不停|不缓解|没停/
+
+function affirmedSegments(text: string): string[] {
+  const affirmed: string[] = []
+  for (const clause of text.replace(/\s/g, '').split(/[，。；,;！!？?]|但是?|不过|然而|却|而是?|伴有|伴随|同时|而且|并且|还有/)) {
+    let negated = false
+    for (const item of clause.split(/、|以及|或者|[和与及或]/)) {
+      if (!item) continue
+      if (negationPrefix.test(item)) {
+        negated = true
+      } else if (affirmationPrefix.test(item)) {
+        negated = false
+        affirmed.push(item)
+      } else if (!negated) {
+        affirmed.push(item)
+      }
+    }
+  }
+  return affirmed
+}
+
+function answerText(card: Card, value: Extract<IntakeInput, { action: 'answer' }>['value']): string {
+  if (Array.isArray(value)) {
+    return card.options.filter(item => !exclusive(item.id) && value.includes(item.id)).map(item => item.label).join('、')
+  }
+  if (typeof value !== 'string' || exclusive(value)) return ''
+  const selected = card.options.find(item => item.id === value)
+  if (card.kind === 'single') return selected?.label ?? ''
+  return selected?.label ?? value
+}
+
+export function screen(answer: Extract<IntakeInput, { action: 'answer' }>, card: Card, turns: readonly Turn[] = []) {
+  const current = answerText(card, answer.value)
+  const parts = affirmedSegments(current)
+  const matched = new Set(warnings.filter(([, pattern]) => parts.some(part => pattern.test(part))).map(([label]) => label))
+  if (!matched.has('持续胸痛') && ['complaint', 'site', 'quality', 'duration'].includes(card.id)) {
+    const context = new Map<string, string[]>()
+    for (const turn of turns) {
+      if (!['complaint', 'site', 'quality', 'duration'].includes(turn.card.id)) continue
+      const presentQuotes = turn.extracted.filter(item => item.presence === 'present').map(item => item.quote)
+      if (presentQuotes.length) context.set(turn.card.id, presentQuotes.flatMap(affirmedSegments))
+    }
+    if (parts.length) context.set(card.id, parts)
+    const locationParts = [...(context.get('complaint') ?? []), ...(context.get('site') ?? [])]
+    const painParts = [...locationParts, ...(context.get('quality') ?? [])]
+    const durationParts = [...locationParts, ...(context.get('duration') ?? [])]
+    const hasChest = locationParts.some(part => chestSite.test(part))
+    const hasPain = painParts.some(part => chestPain.test(part))
+    const hasPersistent = (card.id === 'duration' && answer.value === 'continuous')
+      || turns.some(turn => turn.card.id === 'duration' && turn.answer.value === 'continuous')
+      || durationParts.some(part => persistentDuration.test(part))
+    if (hasChest && hasPain && hasPersistent) matched.add('持续胸痛')
+  }
+  return [...matched]
+}
+const option = (id: string, label: string) => ({ id, label })
+const unknown = [option('unsure', '记不清'), option('unchecked', '没查过')]
+const none = option('none', '以上都没有')
+const group = (id: string, label: string, ...choices: Card['options']) => ({ id, label, options: [...choices, none, ...unknown] })
+
+export function cards(respondent: 'self' | 'family', complaint: string, packs: string[]): Card[] {
+  const who = respondent === 'family' ? '患者' : '您'
+  function card(item: string, kind: Card['kind'], question: string, options: Card['options'] = []): Card {
+    return { id: item, version: 1, item, kind, question: who + question, options: [...options, ...unknown], groups: [] }
+  }
+  const history = card('history', 'history', '有哪些情况需要告诉医生？')
+  history.groups = [
+    group('past', '既往史', option('surgery', '做过手术'), option('hospitalized', '住过院')),
+    group('medication', '近期用药', option('regular', '长期用药'), option('recent', '临时用药')),
+    group('allergy', '过敏史', option('drug', '药物过敏'), option('food', '食物过敏')),
+    group('family', '家族史', option('similar', '亲属有类似症状'), option('inherited', '家族有遗传病史')),
+    group('personal', '个人史', option('smoking', '吸烟'), option('alcohol', '饮酒')),
+  ]
+  if (packs.includes('reproductive')) history.groups.push(
+    group('menstrual', '月经史', option('irregular', '月经不规律'), option('stopped', '已停经')),
+    group('obstetric', '婚育史', option('married', '已婚'), option('pregnancy', '怀孕过'), option('birth', '生育过')))
+  const detailed = /痛|疼|闷|胀/.test(complaint) || packs.includes('detailed')
+  return [
+    card('complaint', 'text', '这次主要哪里不舒服？'),
+    card('onset', 'time', '大约什么时候开始不舒服的？'),
+    ...(detailed ? [card('site', 'text', '具体哪个部位最不舒服？'),
+      card('quality', 'single', '感觉更像哪一种？', [option('sharp', '针刺感'), option('pressure', '压迫感'), option('other', '其他感觉')])] : []),
+    card('duration', 'single', '的不适每次会持续多久？', [option('brief', '几分钟以内'), option('hours', '几个小时'), option('continuous', '一直持续')]),
+    { ...card('severity', 'number', '现在有多难受（0 分没感觉，10 分最严重）？'), unit: '分' },
+    card('associated', 'multiple', '还有哪些伴随症状或诱因、缓解因素？', [option('cough', '咳嗽'), option('nausea', '恶心'),
+      option('exercise', '活动时加重'), option('rest', '休息后缓解'), option('syncope', '晕厥'), option('bleeding', '呕血或黑便'),
+      option('breath', '呼吸越来越困难'), option('swallow', '吞咽越来越困难'), none]), history,
+  ]
+}
+
+export const extractionSchema = z.strictObject({ code: z.string().min(1), label: z.string().min(1),
+  presence: z.enum(['present', 'absent', 'unknown', 'not-asked']), quote: z.string() })
+export type Extraction = z.infer<typeof extractionSchema>
+export const turnSchema = z.strictObject({
+  card: z.transform(value => cardSchema.parse(value)), answer: z.transform(value => answerSchema.parse(value)),
+  answerId: z.string().min(1), extracted: z.array(extractionSchema), at: z.iso.datetime({ offset: true }),
+})
+export type Turn = z.output<typeof turnSchema>
+
+function choices(id: string, options: Card['options'], values: string[]): Extraction[] {
+  const selected = options.filter(item => values.includes(item.id))
+  if (!values.length || selected.length !== values.length || (values.length > 1 && values.some(exclusive))) throw new InvalidAnswer()
+  const uncertain = values.some(value => unknown.some(item => item.id === value))
+  return options.filter(item => !exclusive(item.id)).map(item => ({
+    code: `${id}-${item.id}`, label: item.label, quote: uncertain || values.includes('none') ? selected[0]!.label : values.includes(item.id) ? item.label : '',
+    presence: uncertain ? 'unknown' : values.includes('none') ? 'absent' : values.includes(item.id) ? 'present' : 'not-asked',
+  }))
+}
+
+const exclusive = (id: string) => ['none', 'unsure', 'unchecked'].includes(id)
+
+export function extract(card: Card, answer: Extract<IntakeInput, { action: 'answer' }>): Extraction[] {
+  const { value } = answer
+  if (answer.cardId !== card.id || answer.version !== card.version) throw new InvalidAnswer()
+  if (card.kind === 'history') {
+    if (typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length !== card.groups.length) throw new InvalidAnswer()
+    return card.groups.flatMap(item => choices(item.id, item.options, value[item.id] ?? []))
+  }
+  if (card.kind === 'multiple') {
+    if (!Array.isArray(value)) throw new InvalidAnswer()
+    return choices(card.id, card.options, value)
+  }
+  const uncertain = unknown.find(item => item.id === value || item.label === value) || (typeof value === 'string' && /^(?:不清楚|不知道|不详)$/.test(value))
+  const selected = card.options.find(item => item.id === value)
+  if (!uncertain && ((card.kind === 'number' && typeof value !== 'number') || (card.kind === 'single' && !selected)
+    || (card.kind === 'text' && typeof value !== 'string') || (card.kind === 'time' && !z.iso.datetime({ local: true, precision: -1 }).safeParse(value).success))) throw new InvalidAnswer()
+  const quote = selected?.label ?? `${value}${card.unit ?? ''}`
+  const denied = card.kind === 'text' && /^(?:否认|没有|无)(?:不适|症状)?$/.test(quote)
+  return [{ code: card.item, label: card.question, presence: uncertain ? 'unknown' : denied ? 'absent' : 'present', quote }]
+}
+
+export function unasked(card: Card): Extraction[] {
+  const groups = card.kind === 'history' ? card.groups : card.kind === 'multiple' ? [card] : []
+  const covered = groups.length ? groups.flatMap(item => item.options.filter(choice => !exclusive(choice.id))
+    .map(choice => ({ code: `${item.id}-${choice.id}`, label: choice.label }))) : [{ code: card.id, label: card.question }]
+  return covered.map(item => ({ ...item, presence: 'not-asked', quote: '' }))
+}

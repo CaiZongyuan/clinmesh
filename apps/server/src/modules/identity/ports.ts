@@ -320,6 +320,7 @@ export interface DutyRosterLookupInput {
 }
 
 export interface DutyRosterPort {
+  triageRoles(input: DutyRosterLookupInput): readonly string[]
   findBackup(input: DutyRosterLookupInput): DutyRosterEntry | undefined
   listOnDuty(input: DutyRosterLookupInput): readonly DutyRosterEntry[]
 }
@@ -349,6 +350,7 @@ export interface PatientChannelPort {
   revokeRoleplay(target: PatientChannelTarget): void
   withRoleplayAnswer<T>(cookie: string, page: string, execute: (actor: ActorContext, session: PatientChannelSession, consume: () => void) => SyncTransactionResult<T>): T
   withClosureResult<T>(cookie: string, operation: 'longitudinal.result.read' | 'longitudinal.result.confirm', execute: (actor: ActorContext, session: PatientChannelSession) => SyncTransactionResult<T>): T
+  withPrevisitAnswer<T>(cookie: string, page: string, execute: (raw: ActorContext, recorder: ActorContext, session: PatientChannelSession) => SyncTransactionResult<T>): T
   withPrevisitIntake<T>(cookie: string, expected: PatientChannelSession, execute: (actor: ActorContext) => SyncTransactionResult<T>): T
   consentState(patient: ChannelPatient): ChannelConsent & { version: number }
   changeConsent(patient: ChannelPatient, change: ChannelConsentChange): void
