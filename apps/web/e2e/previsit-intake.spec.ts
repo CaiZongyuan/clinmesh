@@ -104,3 +104,55 @@ test('诊前扫码与链接在手机、微信和候诊平板逐轮填写，换�
     }
   } finally { await server.close() }
 })
+
+test('诊前入口首次兑换遇网络或服务暂故障可原位重试，失效令牌不提供重试且不落盘', async ({ browser, webRoot }, info) => {
+  const patientRoot = info.outputPath('patient-retry')
+  await build({ root: fileURLToPath(new URL('../../patient-h5/', import.meta.url)), envDir: false, logLevel: 'silent',
+    build: { outDir: patientRoot, emptyOutDir: true } })
+  const server = await startBrowserServer(webRoot, { patientRoot, trustedOrigins: ['http://localhost'] })
+  try {
+    const { registrarCookie, registration } = await createRegisteredCase(server.runtime, server.password)
+    const issued = await server.runtime.app.request('/api/his/v1/identity/patient-channel/entries', {
+      method: 'POST', headers: commandHeaders(registrarCookie),
+      body: JSON.stringify({ input: { scopeKind: 'previsit', scopeId: registration.registrationId } }),
+    })
+    const url = server.origin + issueEntryResponseSchema.parse(await issued.json()).entryPath
+    const token = url.split('#')[1]!
+    const context = await browser.newContext({ viewport: { width: 390, height: 840 }, hasTouch: true })
+    const page = await context.newPage()
+    try {
+      let attempt = 0
+      await page.route('**/api/patient-channel/exchange', async route => {
+        attempt++
+        if (attempt === 1) return route.abort()
+        if (attempt === 2) return route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: { code: 'TEMPORARY_UNAVAILABLE', message: '服务暂不可用' } }) })
+        return route.fallback()
+      })
+      try { await page.goto(url) } catch { throw new Error('诊前入口导航失败') }
+      expect(new URL(page.url()).hash).toBe('')
+      const retry = page.getByRole('button', { name: '重试兑换', exact: true })
+      await expect(retry).toBeVisible()
+      await expect(page.getByRole('status')).not.toContainText('链接已失效')
+      expect(await page.evaluate(value => JSON.stringify([history.state, sessionStorage, localStorage]).includes(value), token)).toBe(false)
+
+      await retry.click()
+      await expect(retry).toBeVisible()
+      await expect(page.getByRole('status')).not.toContainText('链接已失效')
+      expect(await page.evaluate(value => JSON.stringify([history.state, sessionStorage, localStorage]).includes(value), token)).toBe(false)
+
+      await retry.click()
+      await expect(page.getByRole('button', { name: '本人填写', exact: true })).toBeVisible()
+      await expect(retry).toHaveCount(0)
+      expect(attempt).toBe(3)
+      expect(await page.evaluate(value => JSON.stringify([history.state, sessionStorage, localStorage]).includes(value), token)).toBe(false)
+
+      await page.reload()
+      await expect(page.getByRole('button', { name: '本人填写', exact: true })).toBeVisible()
+
+      await page.unrouteAll({ behavior: 'wait' })
+      try { await page.goto(server.origin + '/p/previsit#invalid-previsit-token') } catch { throw new Error('失效诊前入口导航失败') }
+      await expect(page.getByRole('status')).toContainText('链接已失效')
+      await expect(retry).toHaveCount(0)
+    } finally { await context.close() }
+  } finally { await server.close() }
+})

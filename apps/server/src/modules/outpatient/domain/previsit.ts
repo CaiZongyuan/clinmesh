@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { answerSchema, cardSchema, type Card, type IntakeInput } from '@clinmesh/contracts/patient-channel'
 
 export class InvalidAnswer extends Error {}
+export class IntakeConflict extends Error { readonly code = 'EXPECTED_VERSION_CONFLICT' }
 const warnings: [string, RegExp][] = [
   ['持续胸痛', /(?:持续|一直|不停).{0,8}胸.{0,3}[疼痛]|胸.{0,3}[疼痛].{0,10}(?:持续|一直|不缓解|不停|没停|小时|分钟)/],
   ['晕厥', /晕厥|昏厥|晕倒|失去意识/],

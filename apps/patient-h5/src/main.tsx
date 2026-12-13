@@ -48,7 +48,7 @@ function clear() {
   results.value = undefined
   intake.value = undefined
   if (previsit) {
-    busy.value = false
+    if (!exchangeRequest) busy.value = false
     render(null, main)
   }
   main.hidden = true
@@ -59,6 +59,7 @@ async function loadIntake(input?: IntakeInput) {
   const controller = new AbortController()
   request = controller
   busy.value = true
+  message.value = ''
   const deadline = setTimeout(() => controller.abort(), 8000)
   try {
     const data = await previsitRequest(page, controller.signal, input)
@@ -120,10 +121,12 @@ async function refresh(focusRelease?: string, failed = false) {
 }
 
 async function exchange(birthDate: string) {
-  if (busy.value || (!previsit && !z.iso.date().safeParse(birthDate).success)) return
+  if (!entryToken || busy.value || (!previsit && !z.iso.date().safeParse(birthDate).success)) return
   const controller = new AbortController()
   exchangeRequest = controller
   busy.value = true
+  message.value = ''
+  const deadline = setTimeout(() => controller.abort(), 8000)
   try {
     const response = await fetch('/api/patient-channel/exchange', {
       signal: controller.signal, method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -131,7 +134,15 @@ async function exchange(birthDate: string) {
     })
     if (controller !== exchangeRequest) return
     if (!response.ok) {
-      message.value = previsit ? '链接已失效，请联系医院重新获取。' : '核对未通过，请检查出生日期。若链接过期或已锁定，请联系医院。'
+      const temporary = response.status >= 500 || response.status === 429
+      if (previsit) {
+        if (!temporary) entryToken = ''
+        message.value = temporary ? '暂时无法完成兑换，请检查网络后重试。' : '链接已失效，请联系医院重新获取。'
+      } else {
+        message.value = temporary
+          ? '无法完成核对，请检查网络或联系医院。'
+          : '核对未通过，请检查出生日期。若链接过期或已锁定，请联系医院。'
+      }
       return
     }
     const session = patientSessionSchema.parse(await response.json())
@@ -142,14 +153,21 @@ async function exchange(birthDate: string) {
     bindPage()
     message.value = ''
     if (previsit) {
+      exchangeRequest = undefined
       busy.value = false
       await loadIntake()
     } else await refresh()
   } catch {
     if (controller !== exchangeRequest) return
-    message.value = '无法完成核对，请检查网络或联系医院。'
+    message.value = previsit
+      ? (entryToken ? '暂时无法完成兑换，请检查网络后重试。' : '链接已失效，请联系医院重新获取。')
+      : '无法完成核对，请检查网络或联系医院。'
   } finally {
-    if (controller === exchangeRequest) busy.value = false
+    clearTimeout(deadline)
+    if (controller === exchangeRequest) {
+      exchangeRequest = undefined
+      busy.value = false
+    }
   }
 }
 
@@ -213,7 +231,9 @@ function App() {
     <h1>诊前补充病史</h1>
     {intake.value && <Previsit view={intake.value} busy={busy.value} send={loadIntake} />}
     <p role="status">{message.value || (busy.value ? '正在更新…' : !page && !entryToken ? '请联系医院重新获取链接。' : '')}</p>
-    {message.value && page && <button onClick={() => void loadIntake()}>重新加载</button>}
+    {message.value && (page
+      ? <button disabled={busy.value} onClick={() => void loadIntake()}>重新加载</button>
+      : entryToken && <button disabled={busy.value} onClick={() => void exchange('')}>重试兑换</button>)}
   </div>
   return <>
     <h1>检查结果</h1>
@@ -239,7 +259,7 @@ function restore() {
   if (!page) {
     if (previsit) {
       render(<App />, main)
-      if (entryToken && !busy.value) void exchange('')
+      if (entryToken && !busy.value && !message.value) void exchange('')
     }
     main.hidden = false
     return

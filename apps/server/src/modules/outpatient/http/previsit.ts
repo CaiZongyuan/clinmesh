@@ -1,11 +1,11 @@
-import { InvalidAnswer } from '../domain/previsit.ts'
+import { IntakeConflict, InvalidAnswer } from '../domain/previsit.ts'
 import { Hono } from 'hono'
 import { getCookie } from 'hono/cookie'
 import { intakeInputSchema } from '@clinmesh/contracts/patient-channel'
 import { apiErrorBody, invalidInputResponse } from '../../../http/http-helpers.ts'
 import { CommandConflictError } from '../../../kernel/index.ts'
 import { IdentityError, type IdentityPort, type PatientChannelPort } from '../../identity/ports.ts'
-import { IntakeConflict, type IntakeService } from '../application/previsit.ts'
+import type { PrevisitIntakePort } from '../ports.ts'
 
 function rejectScopeOverrides(value: unknown) {
   if (value && typeof value === 'object' && ['workspaceId', 'epoch', 'patientId', 'scopeKind', 'scopeId', 'visitId', 'visitKind',
@@ -14,7 +14,7 @@ function rejectScopeOverrides(value: unknown) {
   }
 }
 
-export function previsitRoutes(identity: IdentityPort, channel: PatientChannelPort, intake: IntakeService) {
+export function previsitRoutes(identity: IdentityPort, channel: PatientChannelPort, intake: PrevisitIntakePort) {
   const router = new Hono()
   router.onError((error, context) => {
     if (error instanceof IdentityError) return context.json(apiErrorBody(context, error.code, error.message), error.status)

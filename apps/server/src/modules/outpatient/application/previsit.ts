@@ -1,17 +1,17 @@
 import { shanghaiBusinessDate } from '@clinmesh/contracts/scenario'
-import type { PrevisitItems } from '../ports.ts'
+import type { PrevisitIntakePort, PrevisitItems } from '../ports.ts'
 import { IntakeRepository } from '../infra/previsit.ts'
 import type { DutyRosterPort } from '../../identity/ports.ts'
 import { z } from 'zod'
 import { resolveClinicalHistoryRequirements } from '@clinmesh/core/clinical-document'
 import type { ClinicalReportedFactsPort } from '../../clinical-evidence/ports.ts'
-import { cards, extract, screen, turnSchema, unasked, type Extraction, type Turn } from '../domain/previsit.ts'
+import { IntakeConflict, cards, extract, screen, turnSchema, unasked, type Extraction, type Turn } from '../domain/previsit.ts'
 import { cardSchema, intakeViewSchema, type IntakeInput, type IntakeView } from '@clinmesh/contracts/patient-channel'
 import type { ActorContext, UnitOfWork } from '../../../kernel/index.ts'
 import { IdentityError, type PatientChannelSession } from '../../identity/ports.ts'
 import type { OutpatientCaseRepository } from '../infra/outpatient-case-repository.ts'
 
-export class IntakeConflict extends Error { readonly code = 'EXPECTED_VERSION_CONFLICT' }
+export { IntakeConflict }
 
 const json = <Value>(schema: z.ZodType<Value>) => z.string().transform(value => schema.parse(JSON.parse(value)))
 const strings = json(z.array(z.string().min(1)))
@@ -29,7 +29,7 @@ export const rowSchema = z.strictObject({
     && turn.card.id === turn.answer.cardId && turn.card.version === turn.answer.version))
 const viewSchema = z.pipe(z.unknown(), z.transform(value => intakeViewSchema.parse(value)))
 
-export class IntakeService {
+export class IntakeService implements PrevisitIntakePort {
   private readonly repository: IntakeRepository
   constructor(private readonly unit: UnitOfWork, private readonly cases: OutpatientCaseRepository,
     private readonly facts: ClinicalReportedFactsPort, private readonly duty: DutyRosterPort | undefined,

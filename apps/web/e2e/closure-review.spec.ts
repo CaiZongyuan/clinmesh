@@ -116,7 +116,24 @@ test('W4-7a 完诊后合成检验回报，工作列表与顶栏打开同一版�
     expect(await page.evaluate(url => JSON.stringify([localStorage, sessionStorage]).includes(url.split('#')[1]!), entry)).toBe(false)
     const patient = await browser.newPage({ viewport: { width: 360, height: 740 } })
     try {
+      const entryToken = entry.split('#')[1]!
+      let exchangeAttempt = 0
+      await patient.route('**/api/patient-channel/exchange', async route => {
+        exchangeAttempt++
+        if (exchangeAttempt === 1) return route.abort()
+        if (exchangeAttempt === 2) return route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: { code: 'TEMPORARY_UNAVAILABLE', message: '服务暂不可用' } }) })
+        return route.fallback()
+      })
       try { await patient.goto(entry) } catch { throw new Error('患者入口导航失败') }
+      await patient.getByLabel('出生日期').fill('1970-01-01')
+      await patient.getByRole('button', { name: '核对并查看' }).click()
+      await expect(patient.getByRole('status')).toContainText('无法完成核对')
+      expect(await patient.evaluate(token => JSON.stringify([window.history.state, sessionStorage, localStorage]).includes(token), entryToken)).toBe(false)
+      await patient.getByLabel('出生日期').fill('1970-01-01')
+      await patient.getByRole('button', { name: '核对并查看' }).click()
+      await expect(patient.getByRole('status')).toContainText('无法完成核对')
+      await expect(patient.getByRole('status')).not.toContainText('核对未通过')
+      await patient.unrouteAll({ behavior: 'wait' })
       await patient.getByLabel('出生日期').fill('1970-01-01')
       await patient.getByRole('button', { name: '核对并查看' }).click()
       const card = patient.getByRole('article').filter({ hasText: '合成检验结果说明' })
