@@ -787,6 +787,11 @@ describe('Preview W3-6b: inpatient executors, recover & colleague takeover, star
       })
       return previewClinicalChangesetSignResponseSchema.parse(await response.json())
     })
+    const refreshed = await runtime.app.request(
+      `/api/his/v1/clinical-changesets?subjectKind=inpatient&subjectId=${admission.id}`,
+      { headers: { cookie: doctorCookie } },
+    )
+    expect(readClinicalChangesetResponseSchema.parse(await refreshed.json()).changeset?.lastPreview).toEqual(locked)
     const { preview: dischargePreview, signRes: dischargeSignRes } = await previewAndSign({
       runtime, cookie: doctorCookie, ...dischargeInput,
     })
