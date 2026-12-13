@@ -4,8 +4,10 @@ import { expect } from 'vitest'
 import { observeStaffScripts } from './staff-entry-scripts.ts'
 import { syntheticGuidelinePdf } from '../../apps/server/tests/fixtures/synthetic-guideline-pdf.ts'
 
+const launchOptions = process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : undefined
+
 export async function checkPrevisitPage(origin: string, issue: () => Promise<string>, expire: () => void) {
-  const browser = await chromium.launch()
+  const browser = await chromium.launch(launchOptions)
   const paths = new Set<string>()
   try {
     for (const width of [360, 768]) {
@@ -57,7 +59,7 @@ export async function checkPrevisitPage(origin: string, issue: () => Promise<str
 }
 
 export async function checkPatientPage(origin: string, issue: (otherPatient?: boolean) => Promise<string>, correct: (otherPatient?: boolean) => Promise<void>) {
-  const browser = await chromium.launch()
+  const browser = await chromium.launch(launchOptions)
   try {
     const context = await browser.newContext({ viewport: { width: 360, height: 740 }, hasTouch: true,
       isMobile: true, userAgent: 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Mobile MicroMessenger/8.0' })
