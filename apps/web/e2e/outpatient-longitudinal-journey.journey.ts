@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'vite'
 import { expect, type Browser, type Page } from '@playwright/test'
 import { planReadOutput } from '@clinmesh/contracts/care-plan'
+import { workItemListOutput, workItemMutationOutput } from '@clinmesh/contracts/care-work-item'
 import { clinicalFactLedgerSchema } from '@clinmesh/contracts/clinical-fact-ledger'
 import { signClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
 import { fhirResourceSchema } from '@clinmesh/contracts/fhir'
@@ -99,6 +100,26 @@ export interface Step5CarePlanResult {
   readonly planId: string
   readonly packId: string
   readonly nurseRoleId: string
+  readonly goals: readonly string[]
+}
+
+export interface Step6DueWorkResult {
+  readonly workItemId: string
+  readonly advancedVirtualTime: string
+  readonly revision: number
+}
+
+export interface Step7FollowupDeliveryAndPatientReplyResult {
+  readonly workItemId: string
+  readonly entryToken: string
+  readonly deliveredAt: string
+  readonly replyDeadlineAt: string
+}
+
+export interface Step8NurseReviewAndResolveResult {
+  readonly workItemId: string
+  readonly reportedFactCount: number
+  readonly resolvedAt: string
 }
 
 export async function buildPatientH5Bundle(outDir: string): Promise<string> {
@@ -956,11 +977,386 @@ export async function step5ReturnVisitAndCarePlanSign(
     subject: { reference: `Patient/${step1.patientId}` },
   })
 
+  await doctorPage.keyboard.press('Escape')
+  await expect(planDialog).toHaveCount(0)
+
   return {
     returnCaseId: returnVisit.caseId,
     returnEncounterId: returnVisit.encounterId,
     planId,
     packId: 'coronary-cad',
     nurseRoleId: server.followupNurse.practitionerRoleId,
+    goals,
+  }
+}
+
+function formatShanghaiDate(isoOrMs: string | number): string {
+  return new Intl.DateTimeFormat('sv-SE', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date(isoOrMs))
+}
+
+/**
+ * 第 6 段：随访到期生成工作项
+ * 管理员登录 `/scenario-data` 经真实 UI（`scenario.advance-time`）快进 Business Clock 跨过首个随访时点 T+7（落于 08:00–20:30 窗口内）->
+ * 断言 `DueWorkScheduler` 生成 `pending-contact` 随访工作项且未交付入口前无回复截止 ->
+ * 再次快进 30 分钟触发重复扫描，断言幂等不重复生成工作项。
+ */
+export async function step6AdvanceClockAndGenerateDueWorkItem(
+  browser: Browser,
+  server: LongitudinalJourneyServer,
+  step1: Step1PrevisitResult,
+  step5: Step5CarePlanResult,
+): Promise<Step6DueWorkResult> {
+  const adminContext = await browser.newContext({ viewport: { width: 1280, height: 900 } })
+  const adminErrors: string[] = []
+  try {
+    const adminPage = await adminContext.newPage()
+    adminPage.on('pageerror', error => adminErrors.push(error.message))
+    await loginStaffPage(adminPage, server.origin, '/scenario-data', 'admin@demo.clinmesh.local', server.password)
+    const clockForm = adminPage.getByRole('form', { name: '场景虚拟时间', exact: true })
+    await expect(clockForm).toBeVisible()
+
+    const authContextResponse = await adminPage.request.get(`${server.origin}/api/auth/context`)
+    expect(authContextResponse.status(), await authContextResponse.text()).toBe(200)
+    const adminActor = sessionContextSchema.parse(await authContextResponse.json()).actor
+
+    const currentScenarioResponse = await adminPage.request.get(`${server.origin}/api/sim/v1/scenario-runs/current`)
+    expect(currentScenarioResponse.status(), await currentScenarioResponse.text()).toBe(200)
+    const currentScenario = scenarioStateSchema.parse(await currentScenarioResponse.json())
+
+    const clockScope = {
+      workspaceId: adminActor.workspaceId,
+      epoch: adminActor.epoch,
+      scenarioRunId: currentScenario.scenarioRunId,
+    }
+
+    // 推进至 8 天后 10:00（北京时间），跨越冠心病方案首个随访时点 t-plus-7（offsetDays: 7），且严格落在 08:00–20:30 窗口内、未越过 t-plus-14
+    const targetDate = formatShanghaiDate(Date.parse(currentScenario.virtualTime) + 8 * 86_400_000)
+    const targetInputValue = `${targetDate} 10:00`
+    const targetVirtualTime = `${targetDate}T10:00:00+08:00`
+
+    await clockForm.getByLabel('推进到（北京时间）', { exact: true }).fill(targetInputValue)
+    const firstAdvancePromise = adminPage.waitForResponse(
+      response => response.request().method() === 'POST'
+        && response.url().endsWith(`/scenario-runs/${currentScenario.scenarioRunId}/actions/advance-time`),
+    )
+    await clockForm.getByRole('button', { name: '推进虚拟时间', exact: true }).click()
+    const firstAdvanceResponse = await firstAdvancePromise
+    expect(firstAdvanceResponse.status(), await firstAdvanceResponse.text()).toBe(200)
+    await expect(clockForm.getByRole('status')).toContainText('已推进')
+
+    await server.runtime.workflow.businessClock.waitForDueWork(clockScope)
+
+    const nurseHeaders = {
+      cookie: server.followupNurse.cookie,
+      'x-clinmesh-practitioner-role': server.followupNurse.practitionerRoleId,
+    }
+    const listAfterFirst = await server.runtime.app.request(
+      `/api/his/v1/longitudinal/work-items?patientId=${encodeURIComponent(step1.patientId)}`,
+      { headers: nurseHeaders },
+    )
+    expect(listAfterFirst.status, await listAfterFirst.clone().text()).toBe(200)
+    const firstWorkItems = workItemListOutput.parse(await listAfterFirst.json()).workItems
+    expect(firstWorkItems).toHaveLength(1)
+    const dueItem = firstWorkItems[0]!
+    expect(dueItem).toMatchObject({
+      patientId: step1.patientId,
+      carePlanId: step5.planId,
+      timepointId: 't-plus-7',
+      status: 'pending-contact',
+      tier: 'routine',
+      deliveredAt: null,
+      replyDeadlineAt: null,
+    })
+    expect(dueItem.followupCard.generationMode).toBe('deterministic-structured-card')
+    expect(dueItem.followupCard.collectionItems.length).toBeGreaterThan(0)
+
+    // 重复推进 30 分钟（10:30，仍位于 08:00–20:30 窗口且未跨越 t-plus-14）验证 DueWorkScheduler 幂等不重复生成
+    await clockForm.getByRole('button', { name: '+30 分钟', exact: true }).click()
+    const secondAdvancePromise = adminPage.waitForResponse(
+      response => response.request().method() === 'POST'
+        && response.url().endsWith(`/scenario-runs/${currentScenario.scenarioRunId}/actions/advance-time`),
+    )
+    await clockForm.getByRole('button', { name: '推进虚拟时间', exact: true }).click()
+    const secondAdvanceResponse = await secondAdvancePromise
+    expect(secondAdvanceResponse.status(), await secondAdvanceResponse.text()).toBe(200)
+
+    await server.runtime.workflow.businessClock.waitForDueWork(clockScope)
+
+    const listAfterSecond = await server.runtime.app.request(
+      `/api/his/v1/longitudinal/work-items?patientId=${encodeURIComponent(step1.patientId)}`,
+      { headers: nurseHeaders },
+    )
+    expect(listAfterSecond.status, await listAfterSecond.clone().text()).toBe(200)
+    const secondWorkItems = workItemListOutput.parse(await listAfterSecond.json()).workItems
+    expect(secondWorkItems).toHaveLength(1)
+    expect(secondWorkItems[0]).toMatchObject({
+      workItemId: dueItem.workItemId,
+      status: 'pending-contact',
+      deliveredAt: null,
+      replyDeadlineAt: null,
+    })
+    expect(adminErrors).toEqual([])
+
+    return {
+      workItemId: dueItem.workItemId,
+      advancedVirtualTime: targetVirtualTime,
+      revision: dueItem.revision,
+    }
+  } finally {
+    await adminContext.close()
+  }
+}
+
+/**
+ * 第 7 段：护士交付随访入口与患者 H5 回复
+ * 随访护士以合成账号登录 `/care-operations`，在 `待联系` 队列认领工作项、签发 `/p/followup#<token>`、
+ * 登记人工通知与入口交付（启动回复窗）-> 患者移动端上下文（360×740）核对出生日期、确认 AI 身份并同意、
+ * 提交结构化随访卡回复；断言令牌立即从地址栏擦除且不落本地存储。
+ */
+export async function step7NurseDeliverEntryAndPatientReply(
+  browser: Browser,
+  nursePage: Page,
+  server: LongitudinalJourneyServer,
+  step1: Step1PrevisitResult,
+  step5: Step5CarePlanResult,
+  step6: Step6DueWorkResult,
+): Promise<Step7FollowupDeliveryAndPatientReplyResult> {
+  await loginStaffPage(
+    nursePage,
+    server.origin,
+    '/care-operations',
+    server.followupNurse.email,
+    server.followupNurse.password,
+  )
+  await expect(nursePage).toHaveURL(`${server.origin}/care-operations`)
+  await expect(nursePage.getByRole('heading', { level: 1, name: '随访运营台' })).toBeVisible()
+
+  const queue = nursePage.getByRole('region', { name: '随访队列', exact: true })
+  await expect(queue.getByText('待联系（未交付入口）', { exact: true })).toBeVisible()
+  const patientQueueButton = queue.getByRole('button', { name: new RegExp(step1.patientName) })
+  await expect(patientQueueButton).toBeVisible()
+  await patientQueueButton.click()
+
+  const detail = nursePage.getByRole('region', { name: '工作项详情与处置', exact: true })
+  await expect(detail.getByText(step5.goals[0]!)).toBeVisible()
+  await expect(detail.getByText('待联系', { exact: true })).toBeVisible()
+  await expect(detail.getByText('入口交付时间', { exact: true })).toHaveCount(0)
+  await expect(nursePage.getByRole('status', { name: '当日已处理量', exact: true })).toHaveCount(0)
+
+  // 1) 随访护士本人认领工作项
+  const claimButton = detail.getByRole('button', { name: '认领工作项', exact: true })
+  await expect(claimButton).toHaveAttribute('data-agent-confirm', '')
+  const claimResponsePromise = nursePage.waitForResponse(
+    response => response.request().method() === 'POST'
+      && response.url().endsWith(`/longitudinal/work-items/${step6.workItemId}/claim`),
+  )
+  await claimButton.click()
+  const claimResponse = await claimResponsePromise
+  expect(claimResponse.status(), await claimResponse.text()).toBe(200)
+  const claimed = workItemMutationOutput.parse(await claimResponse.json()).data.workItem
+  expect(claimed).toMatchObject({
+    workItemId: step6.workItemId,
+    claimedByRoleId: server.followupNurse.practitionerRoleId,
+    status: 'pending-contact',
+    deliveredAt: null,
+    replyDeadlineAt: null,
+  })
+
+  // 2) 签发一次性随访入口 /p/followup#<token>（仅内存展示，绝不写入地址栏或本地存储）
+  const entrySlot = detail.locator('[data-slot="care-operations-patient-entry"]')
+  const issueButton = entrySlot.getByRole('button', { name: '签发患者随访入口', exact: true })
+  await expect(issueButton).toHaveAttribute('data-agent-confirm', '')
+  const issueResponsePromise = nursePage.waitForResponse(
+    response => response.request().method() === 'POST'
+      && response.url().endsWith('/api/his/v1/identity/patient-channel/entries'),
+  )
+  await issueButton.click()
+  const issueResponse = await issueResponsePromise
+  expect(issueResponse.status(), await issueResponse.text()).toBe(200)
+
+  const linkInput = entrySlot.getByLabel('一次性随访链接', { exact: true })
+  await expect(linkInput).toBeVisible()
+  await expect(entrySlot.getByRole('img', { name: '患者随访入口二维码' })).toBeVisible()
+  const followupLink = await linkInput.inputValue()
+  const escapedOrigin = server.origin.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  expect(followupLink).toMatch(new RegExp(`^${escapedOrigin}/p/followup#[A-Za-z0-9_-]{43}$`))
+  const entryToken = followupLink.slice(followupLink.indexOf('#') + 1)
+  expect(nursePage.url()).not.toContain(entryToken)
+  await assertTokenNotPersisted(nursePage, entryToken)
+
+  // 3) 登记人工通知与入口交付 -> 启动回复窗（写入 deliveredAt 与 replyDeadlineAt）
+  const deliveryBasis = '电话核实患者本人并人工告知第 7 天随访入口'
+  await detail.getByRole('combobox', { name: '联系结果' }).click()
+  await nursePage.getByRole('option', { name: '已交付随访入口', exact: true }).click()
+  await detail.getByLabel('交付依据', { exact: true }).fill(deliveryBasis)
+  const recordContactButton = detail.getByRole('button', { name: '登记联系记录', exact: true })
+  await expect(recordContactButton).toHaveAttribute('data-agent-confirm', '')
+  const deliverResponsePromise = nursePage.waitForResponse(
+    response => response.request().method() === 'POST'
+      && response.url().endsWith(`/longitudinal/work-items/${step6.workItemId}/record-contact`),
+  )
+  await recordContactButton.click()
+  const deliverResponse = await deliverResponsePromise
+  expect(deliverResponse.status(), await deliverResponse.text()).toBe(200)
+  const delivered = workItemMutationOutput.parse(await deliverResponse.json()).data.workItem
+  expect(delivered.status).toBe('awaiting-patient')
+  expect(delivered.deliveredAt).toMatch(/\S/)
+  expect(delivered.replyDeadlineAt).toMatch(/\S/)
+  expect(Date.parse(delivered.replyDeadlineAt!)).toBeGreaterThan(Date.parse(delivered.deliveredAt!))
+
+  const timeline = nursePage.getByRole('complementary', { name: '回复与流转记录', exact: true })
+  await expect(timeline.getByText(deliveryBasis).first()).toBeVisible()
+  await expect(timeline.getByText('已交付', { exact: true })).toBeVisible()
+  await expect(detail.getByText('等待患者回复', { exact: true })).toBeVisible()
+
+  // 4) 患者移动端上下文（360×740）核对出生日期 -> 确认 AI 身份并同意 -> 提交结构化随访卡回复
+  const patientContext = await browser.newContext({
+    viewport: { width: 360, height: 740 },
+    hasTouch: true,
+    isMobile: true,
+  })
+  const patientErrors: string[] = []
+  try {
+    const patientPage = await patientContext.newPage()
+    patientPage.on('pageerror', error => patientErrors.push(error.message))
+    await patientPage.goto(followupLink)
+    await expect(patientPage.getByLabel('出生日期', { exact: true })).toBeVisible()
+
+    // 令牌立即从地址栏擦除且不落本地存储
+    expect(patientPage.url()).toBe(`${server.origin}/p/followup`)
+    expect(new URL(patientPage.url()).hash).toBe('')
+    await assertTokenNotPersisted(patientPage, entryToken)
+    expect(await patientPage.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+
+    await patientPage.getByLabel('出生日期', { exact: true }).fill(step1.birthDate)
+    await patientPage.getByRole('button', { name: '核对并查看', exact: true }).click()
+
+    // 未同意前展示 AI 随访助手身份，不展示随访提交按钮
+    await expect(patientPage.getByRole('heading', { name: 'ClinMesh AI 随访助手' })).toBeVisible()
+    await expect(patientPage.getByRole('button', { name: '提交随访回复', exact: true })).toHaveCount(0)
+
+    await patientPage.getByRole('button', { name: '同意并开始随访', exact: true }).click()
+    await expect(patientPage.getByText(step5.goals[0]!)).toBeVisible()
+    await expect(patientPage.getByRole('button', { name: '提交随访回复', exact: true })).toBeVisible()
+
+    const questionGroups = patientPage.locator('fieldset.question')
+    const questionCount = await questionGroups.count()
+    expect(questionCount).toBeGreaterThan(0)
+    for (let index = 0; index < questionCount; index += 1) {
+      const group = questionGroups.nth(index)
+      if (index === questionCount - 1) {
+        await group.getByRole('button', { name: '记不清', exact: true }).click()
+      } else if ((await group.getByRole('button', { name: '没有停药或减量想法', exact: true }).count()) > 0) {
+        await group.getByRole('button', { name: '没有停药或减量想法', exact: true }).click()
+      } else if ((await group.getByRole('button', { name: '没有', exact: true }).count()) > 0) {
+        await group.getByRole('button', { name: '没有', exact: true }).click()
+      } else {
+        await group.getByRole('button', { name: '按医嘱规律服药', exact: true }).click()
+      }
+    }
+
+    const replyResponsePromise = patientPage.waitForResponse(
+      response => response.request().method() === 'POST'
+        && response.url().endsWith('/api/patient-channel/followup/reply'),
+    )
+    await patientPage.getByRole('button', { name: '提交随访回复', exact: true }).click()
+    const replyResponse = await replyResponsePromise
+    expect(replyResponse.status(), await replyResponse.text()).toBe(200)
+    await expect(patientPage.getByText('本期随访回复已记录')).toBeVisible()
+    expect(await patientPage.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+    await assertTokenNotPersisted(patientPage, entryToken)
+    expect(patientErrors).toEqual([])
+  } finally {
+    await patientContext.close()
+  }
+
+  return {
+    workItemId: step6.workItemId,
+    entryToken,
+    deliveredAt: delivered.deliveredAt!,
+    replyDeadlineAt: delivered.replyDeadlineAt!,
+  }
+}
+
+/**
+ * 第 8 段：护士运营台查看原始回复、核验待采信事实与本人处置结案
+ * 随访护士在 `/care-operations` 查看患者原始回复，验证对应待采信事实已登记且未采信前不参与评分，
+ * 由本人点击 `处置结案`，验证当日已处理量 +1 且内存一次性入口自动清空。
+ */
+export async function step8NurseInspectReplyVerifyFactsAndResolve(
+  nursePage: Page,
+  doctorPage: Page,
+  server: LongitudinalJourneyServer,
+  step1: Step1PrevisitResult,
+  step5: Step5CarePlanResult,
+  step7: Step7FollowupDeliveryAndPatientReplyResult,
+): Promise<Step8NurseReviewAndResolveResult> {
+  const detail = nursePage.getByRole('region', { name: '工作项详情与处置', exact: true })
+  const timeline = nursePage.getByRole('complementary', { name: '回复与流转记录', exact: true })
+  const repliesSlot = timeline.locator('[data-slot="care-operations-patient-replies"]')
+  const outreachSlot = timeline.locator('[data-slot="care-operations-outreach-records"]')
+
+  await expect(repliesSlot.getByText('患者随访回复', { exact: true })).toBeVisible({ timeout: 15_000 })
+  await expect(repliesSlot.getByText('记不清').first()).toBeVisible()
+  await expect(outreachSlot.getByText('患者已读', { exact: true })).toBeVisible()
+  await expect(outreachSlot.getByText('患者随访回复', { exact: true })).toBeVisible()
+  await expect(timeline).not.toContainText(step7.entryToken)
+
+  // 验证临床事实总账：患者随访回复已登记为 clinmesh-followup-reply 待采信事实，未采信前不参与评分与红线
+  const doctorRole = await currentRoleHeader(doctorPage, server.origin)
+  const carePlanLedgerResponse = await doctorPage.request.get(
+    `${server.origin}/api/his/v1/patients/${encodeURIComponent(step1.patientId)}/clinical-fact-ledger?subjectKind=care-plan&subjectId=${encodeURIComponent(step5.planId)}`,
+    { headers: doctorRole },
+  )
+  expect(carePlanLedgerResponse.status(), await carePlanLedgerResponse.text()).toBe(200)
+  const followupFacts = clinicalFactLedgerSchema
+    .parse(await carePlanLedgerResponse.json())
+    .facts.filter(fact => fact.provenance.sourceSystemId === 'clinmesh-followup-reply')
+  expect(followupFacts.length).toBeGreaterThan(0)
+  expect(
+    followupFacts.every(
+      fact => fact.verificationStatus === 'provisional'
+        && fact.qualityFlags.includes('reported-unverified')
+        && fact.eligibleForScoringAndRedLine === false,
+    ),
+  ).toBe(true)
+  expect(followupFacts.some(fact => fact.presence === 'unknown')).toBe(true)
+
+  // 随访护士本人点击处置结案，核验当日已处理量更新为 1 且清空内存一次性入口
+  const resolutionNote = '已核对患者第 7 天随访原始回复并交代门诊复诊计划'
+  await detail.getByLabel('结案说明', { exact: true }).fill(resolutionNote)
+  const resolveButton = detail.getByRole('button', { name: '处置结案', exact: true })
+  await expect(resolveButton).toHaveAttribute('data-agent-confirm', '')
+  const resolveResponsePromise = nursePage.waitForResponse(
+    response => response.request().method() === 'POST'
+      && response.url().endsWith(`/longitudinal/work-items/${step7.workItemId}/resolve`),
+  )
+  await resolveButton.click()
+  const resolveResponse = await resolveResponsePromise
+  expect(resolveResponse.status(), await resolveResponse.text()).toBe(200)
+  const resolved = workItemMutationOutput.parse(await resolveResponse.json()).data.workItem
+  expect(resolved).toMatchObject({
+    workItemId: step7.workItemId,
+    status: 'resolved',
+    resolutionKind: 'manual-resolved',
+    resolvedByRoleId: server.followupNurse.practitionerRoleId,
+  })
+  expect(resolved.resolvedAt).toMatch(/\S/)
+
+  const dailyStatus = nursePage.getByRole('status', { name: '当日已处理量', exact: true })
+  await expect(dailyStatus).toBeVisible()
+  await expect(dailyStatus).toContainText('1')
+  const entrySlot = detail.locator('[data-slot="care-operations-patient-entry"]')
+  await expect(entrySlot.getByLabel('一次性随访链接', { exact: true })).toHaveCount(0)
+
+  return {
+    workItemId: step7.workItemId,
+    reportedFactCount: followupFacts.length,
+    resolvedAt: resolved.resolvedAt!,
   }
 }
