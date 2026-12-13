@@ -568,10 +568,13 @@ function openLegacyDatabase(capturedRoot: string, root: string) {
     const tables = z.array(z.object({ name: z.string().regex(/^\w+$/) })).parse(driver.prepare(`SELECT name FROM main.sqlite_schema
       WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('schema_migration','clinical_prompt_card_snapshot')
       AND name IN (SELECT name FROM captured.sqlite_schema WHERE type='table') ORDER BY rowid`).all())
+    const columnsSchema = z.array(z.object({ name: z.string().regex(/^\w+$/) }))
     driver.transaction(() => {
       for (const { name } of tables) {
+        const columns = columnsSchema.parse(driver.prepare(`PRAGMA main.table_info("${name}")`).all())
+          .map(column => `"${column.name}"`).join(',')
         const filter = name === 'runtime_metadata' ? "WHERE key!='clinical-evidence.subject-conversion.v1'" : ''
-        driver.exec(`INSERT OR REPLACE INTO main."${name}" SELECT * FROM captured."${name}" ${filter}`)
+        driver.exec(`INSERT OR REPLACE INTO main."${name}" (${columns}) SELECT ${columns} FROM captured."${name}" ${filter}`)
       }
     })()
     driver.exec('DETACH DATABASE captured')

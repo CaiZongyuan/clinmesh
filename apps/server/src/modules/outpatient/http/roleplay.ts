@@ -1,14 +1,40 @@
-import { consultationModeInputSchema } from '@clinmesh/contracts/patient-channel-issue'
-import { roleplayAnswerSchema, roleplayReceiptSchema, roleplaySnapshotSchema } from '@clinmesh/contracts/patient-channel'
+import { consultationModeInputSchema, type consultationModeResponseSchema } from '@clinmesh/contracts/patient-channel-issue'
+import {
+  roleplayAnswerSchema,
+  roleplayReceiptSchema,
+  roleplaySnapshotSchema,
+  type RoleplayAnswer,
+} from '@clinmesh/contracts/patient-channel'
 import { Hono } from 'hono'
 import { getCookie } from 'hono/cookie'
 import { z } from 'zod'
 import { invalidInputResponse, requestIdempotencyKey } from '../../../http/http-helpers.ts'
-import { IdentityError, type IdentityPort, type PatientChannelPort } from '../../identity/ports.ts'
-import type { OutpatientService } from '../application/outpatient-service.ts'
+import type { ActorContext, CommandResponse } from '../../../kernel/index.ts'
+import { IdentityError, type IdentityPort, type PatientChannelPort, type PatientChannelSession } from '../../identity/ports.ts'
+import type { OutpatientPort } from '../ports.ts'
 import { outpatientErrorResponse } from './routes.ts'
 
-export function roleplayRoutes(identity: IdentityPort, channel: PatientChannelPort, outpatient: OutpatientService) {
+export interface OutpatientRoleplayService extends Pick<OutpatientPort, 'retryConsultationReply'> {
+  readonly consultation: {
+    roleplayQuestion(session: PatientChannelSession): z.infer<typeof roleplaySnapshotSchema>
+    answerRoleplay(
+      context: ActorContext,
+      session: PatientChannelSession,
+      input: RoleplayAnswer,
+      consume: () => void,
+    ): z.infer<typeof roleplayReceiptSchema>
+    switchMode(
+      context: ActorContext,
+      input: z.infer<typeof consultationModeInputSchema>,
+      idempotencyKey: string,
+      channel: PatientChannelPort,
+      doctorForRole: (roleId: string, previousActor: string | null) => ActorContext | undefined,
+      resume: (actor: ActorContext, encounterId: string, version: number) => void,
+    ): CommandResponse<z.infer<typeof consultationModeResponseSchema>['data']>
+  }
+}
+
+export function roleplayRoutes(identity: IdentityPort, channel: PatientChannelPort, outpatient: OutpatientRoleplayService) {
   const router = new Hono()
   const service = outpatient.consultation
   router.onError((error, context) => outpatientErrorResponse(context, error))
