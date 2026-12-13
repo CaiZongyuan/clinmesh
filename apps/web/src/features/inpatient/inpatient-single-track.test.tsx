@@ -158,6 +158,35 @@ it.each([501, 2001])('出院字段超出 schema 上限（%i 字）时关联具�
   await waitFor(() => expect(note.getAttribute('aria-invalid')).not.toBe('true'))
 })
 
+it.each([false, true])('住院直接修改预填保留来源，清空后独立手写不采纳，先清空=%s', async clearFirst => {
+  const workspace = mountSingleTrack('discharge')
+  const note = await screen.findByRole('textbox', { name: '出院处理说明' })
+  await waitFor(() => expect(note).toHaveProperty('disabled', false))
+  const plan = screen.getByRole('textbox', { name: '随访计划' })
+  fireEvent.change(plan, { target: { value: '合成随访计划' } })
+  fireEvent.blur(plan)
+  await waitFor(() => expect(workspace.readChangeset()?.groups[0]?.payload.followUpPlan).toBe('合成随访计划'))
+  const prior = workspace.readChangeset()!, group = prior.groups[0]!, now = '2026-08-24T01:00:00Z'
+  await workspace.updateChangeset({ ...prior, rev: prior.rev + 1, groups: [{ ...group, agentDrafts: [{
+    draftId: 'prefill', turnId: 'turn-1', fieldPath: 'inpatientDischarge.reason', kind: 'fill', value: '合成预填',
+    proposedByActorId: 'actor-clinician-assistant', proposedByPractitionerRoleId: session.actor.practitionerRoleId ?? null,
+    proposedAt: now, sourceReferences: [], stale: false, staleReason: null, staleDetectedAt: null,
+    precheck: { status: 'passed', cdsEvaluated: false, checkedAt: now, issues: [] },
+  }] }] })
+  await waitFor(() => expect(note).toHaveProperty('value', '合成预填'))
+  if (clearFirst) fireEvent.change(note, { target: { value: '' } })
+  const value = clearFirst ? '医生独立手写' : '合成预填经核对'
+  fireEvent.change(note, { target: { value } })
+  fireEvent.blur(note)
+  await waitFor(() => expect(workspace.readChangeset()?.groups[0]?.payload.reason).toBe(value))
+  const request = workspace.requests.filter(request => request.path.endsWith('/actions/edit')).at(-1)!
+  const edits = editClinicalChangesetRequestSchema.parse(JSON.parse(String(request.init?.body))).input.edits
+  expect(edits[0]?.groupId).toBe(group.groupId)
+  expect(edits[0]?.operations).toEqual([{ kind: 'set', fieldPath: 'inpatientDischarge.reason', value,
+    ...(clearFirst ? {} : { adoptedFromDraftId: 'prefill' }) }])
+  expect(workspace.readChangeset()?.groups[0]?.agentDrafts.map(draft => draft.draftId)).toEqual(clearFirst ? ['prefill'] : [])
+})
+
 it.each([[false, false], [true, false], [true, true]])('追加建议保留医生本地输入，首个保存请求在途=%s，过期=%s', async (inFlight, stale) => {
   let releaseSave: (() => void) | undefined
   const held = new Promise<void>(resolve => { releaseSave = resolve })
@@ -186,6 +215,7 @@ it.each([[false, false], [true, false], [true, true]])('追加建议保留医生
   expect(note).toHaveProperty('value', '医生刚新增的重要说明\n助手补充')
   const edits = s.requests.filter(request => request.path.endsWith('/actions/edit')).map(request => editClinicalChangesetRequestSchema.parse(JSON.parse(String(request.init?.body))).input)
   expect(edits.slice(1).map(input => input.expectedRev)).toEqual([2, 3])
+  expect(edits.at(-1)?.edits[0]?.groupId).toBe(group.groupId)
   expect(edits.at(-1)?.edits[0]?.operations).toContainEqual({ kind: 'set', fieldPath: 'inpatientDischarge.reason', value: '医生刚新增的重要说明\n助手补充', adoptedFromDraftId: 'supplement-reason', ...(stale ? { confirmStale: true } : {}) })
 })
 
@@ -344,7 +374,10 @@ it.each([{ field: 'doseQuantity', value: 3, label: '3' }, { field: 'duration', v
   await user.click(within(compare).getByRole('button', { name: '替换' }))
   await waitFor(() => expect(s.readChangeset()?.groups[0]?.payload[field]).toBe(value))
   const edit = s.requests.filter(request => request.path.endsWith('/actions/edit')).at(-1)!
-  expect(JSON.parse(String(edit.init?.body)).input.edits[0].operations).toContainEqual({ kind: 'set', fieldPath: `inpatientOrder.${field}`, value, adoptedFromDraftId: 'supplement-1' })
+  const selected = editClinicalChangesetRequestSchema.parse(JSON.parse(String(edit.init?.body))).input.edits[0]!
+  expect(selected.groupId).toBe(group.groupId)
+  expect(selected.operations).toContainEqual({ kind: 'set', fieldPath: `inpatientOrder.${field}`, value, adoptedFromDraftId: 'supplement-1' })
+  expect(s.readChangeset()?.groups[0]?.agentDrafts).toEqual([])
 })
 
 it('出院签批补充记录从服务端已提交组只读呈现，重新挂载后仍可读取', async () => {

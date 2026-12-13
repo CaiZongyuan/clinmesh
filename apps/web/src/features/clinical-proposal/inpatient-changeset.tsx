@@ -158,7 +158,9 @@ function InpatientDraftField({ id, field, group, target, preview, locale, disabl
     const revision = controller?.changeset?.rev ?? 0
     if (edit.savedRevision !== undefined && revision >= edit.savedRevision || revision > edit.revision && value === edit.value) { local.current = null; setBuffer(null) }
   }, [controller?.changeset?.rev, controller?.editMutation.isPending, controller?.hasPendingEditFailure, value])
-  const change = (next: string, immediate: boolean, adoption: FieldAdoption | undefined = resolution.mode === 'fill' ? { fieldPath: path, adoptedFromDraftId: resolution.draft.draftId } : local.current?.adoption && { fieldPath: path, adoptedFromDraftId: local.current.adoption.adoptedFromDraftId }, revision = local.current?.revision ?? latest.current.revision) => {
+  const change = (next: string, immediate: boolean, selected?: FieldAdoption, revision = local.current?.revision ?? latest.current.revision) => {
+    const source = local.current === null && resolution.mode === 'fill' ? resolution.draft.draftId : local.current?.adoption?.adoptedFromDraftId
+    const adoption = next.trim() === '' ? undefined : selected ?? (source ? { fieldPath: path, adoptedFromDraftId: source } : undefined)
     const entry = { adoption, value: next, revision, sequence: ++sequence.current }
     local.current = entry; pending.current = entry; setBuffer(next)
     clearTimeout(timer.current)
@@ -197,7 +199,7 @@ function InpatientDraftField({ id, field, group, target, preview, locale, disabl
     <InlineDraftFieldWrapper fieldPath={path} resolution={resolution} currentDoctorValue={displayValue(buffer ?? doctorValue)} locale={locale} disabled={disabled}
       allowAppend={field.multiline === true || ['reason', 'indication', 'instructions'].includes(field.key)}
       onAdoptFill={(draft, confirmStale) => controller.adoptMutation.mutate({ scope: 'entry', groupId: target.groupId, draftId: draft.draftId, confirmStale })}
-      onDismissDraft={draftId => controller.dismissMutation.mutate({ mode: 'entries', draftIds: [draftId] })}
+      onDismissDraft={draftId => controller.dismissDraft(target.groupId, draftId)}
       onReplaceWithSuggestion={(draft, value, confirmStale) => change(String(field.type === 'number' || field.options ? draft.value : value), true, { fieldPath: path, adoptedFromDraftId: draft.draftId, confirmStale })}
       onAppendSuggestion={(draft, nextValue, confirmStale) => { void append(displayValue(draft.value), nextValue, { fieldPath: path, adoptedFromDraftId: draft.draftId, confirmStale }).catch(() => {}) }}>
       {input}

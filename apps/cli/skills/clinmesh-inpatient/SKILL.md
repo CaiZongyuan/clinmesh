@@ -1031,6 +1031,9 @@ clinmesh command receipt get --operation-id inpatient.drg.review.handoff --idemp
 - 读取住院变更：`clinmesh clinical-changeset read --subject-kind inpatient --subject-id <admission-id>`（`clinical-changeset.read`）。
 - 住院智能体提案：`clinmesh clinical-changeset propose --input @inpatient-changeset-propose.json --idempotency-key <key>`（`clinical-changeset.propose`，仅 `agent`）。
 - 住院医生编辑、采纳与丢弃：`clinmesh clinical-changeset edit --input @inpatient-changeset-edit.json --idempotency-key <key>`、`clinmesh clinical-changeset adopt --input @inpatient-changeset-adopt.json --idempotency-key <key>`、`clinmesh clinical-changeset dismiss --input @inpatient-changeset-dismiss.json --idempotency-key <key>`（仅 `human`，支持 `inpatient-order` 与 `inpatient-discharge`）。
+- 新提议与同组其他建议撞号时返回 `409 CHANGESET_REV_CONFLICT`，重读后更换 `draftId`，使用最新修订号和新幂等键重试。`rowId` 与字段路径或行内容不一致时返回 `400 CHANGESET_INVALID_FIELD_PATH`，核对后重新提交。
+- 采纳或编辑旧草稿时若行号冲突，医生核对后逐条丢弃，由助手重新提议。
+- 逐条采纳传 `groupId` 和 `draftId`，逐条丢弃传 `groupId` 和 `draftIds`，编辑建议在对应组和字段传 `adoptedFromDraftId`，未指定 adoptedFromDraftId 时不采纳任何建议。同号冲突 `CHANGESET_REV_CONFLICT` 时重读，按 `groupId` 分组核对，同组重号使用重读返回的新编号。修改请求后使用最新修订号和新幂等键。响应丢失时用原键查回执。`CHANGESET_DRAFT_NOT_FOUND` 时刷新条目。
 - 住院医生签批前预演、签批与失败组恢复／同事接手：`clinmesh clinical-changeset sign preview --input @inpatient-changeset-sign-preview.json`（`clinical-changeset.sign.preview`，`preview · read`，仅 `human`）、`clinmesh clinical-changeset sign commit --input @inpatient-changeset-sign.json --idempotency-key <key> --yes`（`clinical-changeset.sign`，`command · high-risk-write`，仅 `human`）、`clinmesh clinical-changeset recover --input @inpatient-changeset-recover.json --idempotency-key <key> --yes`（`clinical-changeset.recover`，`command · high-risk-write`，仅 `human`）。
 
 ## 第 ② 档住院操作提议与审批（`agent-action.*`）

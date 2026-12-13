@@ -550,6 +550,7 @@ export function useClinicalChangeset(options: UseClinicalChangesetOptions) {
     editMutation,
     adoptMutation,
     dismissMutation,
+    dismissDraft: (groupId: string, draftId: string) => dismissMutation.mutate({ mode: 'entries', groupId, draftIds: [draftId] }),
     previewSignMutation,
     signMutation,
     recoverMutation,

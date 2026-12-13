@@ -2852,6 +2852,26 @@ it('documents clinical-changeset read/propose/edit/adopt/dismiss/sign.preview/si
     expect(match, `JSON example for ${fileLabel}`).not.toBeNull()
     const parsedInput = JSON.parse(match![1]!)
     expect(getHisOperation(opId).input.safeParse(parsedInput).success, fileLabel).toBe(true)
+    if (opId === 'clinical-changeset.propose') {
+      for (const text of [doctorSkill, inpatientSkill, getHisOperation(opId).summary]) {
+        expect(text).toMatch(/新提议.{0,30}409 CHANGESET_REV_CONFLICT.{0,30}更换 `?draftId`?.{0,20}新幂等键/)
+        expect(text).toMatch(/rowId.{0,30}400 CHANGESET_INVALID_FIELD_PATH/)
+      }
+    }
+    if (opId === 'clinical-changeset.edit' || opId === 'clinical-changeset.adopt' || opId === 'clinical-changeset.dismiss') {
+      if (opId === 'clinical-changeset.edit') {
+        expect(parsedInput.edits).toMatchObject([{ groupId: '<clinical-note-group-id>', operations: [
+          { kind: 'set', fieldPath: 'clinicalNote.chiefComplaint', adoptedFromDraftId: '<draft-id>' },
+        ] }])
+      } else expect(parsedInput.groupId).toBe('<clinical-note-group-id>')
+      if (opId === 'clinical-changeset.dismiss') expect(parsedInput).toMatchObject({ mode: 'entries', draftIds: ['<draft-id>'] })
+      for (const text of [doctorSkill, inpatientSkill, getHisOperation(opId).summary]) {
+        expect(text).toMatch(/CHANGESET_REV_CONFLICT.{0,60}groupId/)
+        expect(text).toContain('新编号')
+        if (opId !== 'clinical-changeset.dismiss') expect(text).toMatch(/旧草稿.{0,20}行号.{0,30}逐条丢弃.{0,10}重新提议/)
+        if (opId === 'clinical-changeset.edit') expect(text).toMatch(/未指定 adoptedFromDraftId.{0,10}不采纳/)
+      }
+    }
     if (opId === 'clinical-changeset.edit') {
       expect(parsedInput.edits[0].operations[0]).toMatchObject({ adoptedFromDraftId: '<draft-id>', confirmStale: true })
       for (const text of [doctorSkill, inpatientSkill, getHisOperation(opId).summary]) {

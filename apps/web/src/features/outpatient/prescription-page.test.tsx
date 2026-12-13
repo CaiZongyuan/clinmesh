@@ -326,7 +326,7 @@ describe('PrescriptionPage（门诊单轨待签批变更）', () => {
     expect(recorder.current!.getChangeset()?.groups[0]?.agentDrafts).toHaveLength(1)
     expect(button.getAttribute('data-agent-highlight')).toBe('true')
     await userEvent.click(button)
-    await waitFor(() => expect(recorder.current!.dismissals).toEqual([{ mode: 'entries', draftIds: ['agent-list'] }]))
+    await waitFor(() => expect(recorder.current!.dismissals).toEqual([{ mode: 'entries', groupId: group.groupId, draftIds: ['agent-list'] }]))
     expect(recorder.current!.getChangeset()?.groups[0]?.agentDrafts).toEqual([])
   })
 
