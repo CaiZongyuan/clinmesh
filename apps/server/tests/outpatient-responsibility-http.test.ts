@@ -1018,15 +1018,23 @@ describe('outpatient responsibility HTTP authorization (#694)', () => {
     expect(ownerToolOutputs).toContain(patientName)
     expect(ownerToolOutputs).toContain(chiefComplaint)
 
-    const otherSession = await createAssistantSession(otherDoctorCookie)
-    expect(otherSession.session.patientName).toBeNull()
-    const otherIdle = await sendMockSummaryPrompt(otherDoctorCookie, otherSession.session.sessionId)
-    const otherToolOutputs = otherIdle.messages
-      .flatMap(message => message.blocks)
-      .flatMap(block => (block.type === 'tool-call' && block.name === 'read_visible_case_summary' ? [block.output ?? ''] : []))
-      .join('\n')
-    expect(otherToolOutputs).toContain('无法读取当前病例的医生可见摘要')
-    expect(otherToolOutputs).not.toContain(patientName)
-    expect(otherToolOutputs).not.toContain(chiefComplaint)
+    // Unrelated doctor B is rejected at session creation (403 ROLE_NOT_ALLOWED) without leaking patient/encounter IDs
+    const otherCreateRes = await runtime.app.request('/api/agents/sessions', {
+      method: 'POST',
+      headers: {
+        cookie: otherDoctorCookie,
+        origin: 'http://localhost',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        caseId: triaged.caseId,
+        encounterId: triaged.registration.encounterId,
+      }),
+    })
+    const otherCreateText = await otherCreateRes.clone().text()
+    expect(otherCreateRes.status).toBe(403)
+    expect(apiErrorSchema.parse(await otherCreateRes.json()).error.code).toBe('ROLE_NOT_ALLOWED')
+    expect(otherCreateText).not.toContain(patientName)
+    expect(otherCreateText).not.toContain(chiefComplaint)
   })
 })

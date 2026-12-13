@@ -401,6 +401,38 @@ export class SyntheticCaseRepository {
     `).get(workspaceId, epoch, caseIdValue) !== undefined
   }
 
+  findMaterializationAccessTarget(
+    workspaceId: string,
+    epoch: string,
+    caseIdValue: string,
+  ): {
+    readonly visitKind: 'outpatient' | 'inpatient'
+    readonly patientId: string
+    readonly outpatientCaseId: string | null
+    readonly encounterId: string
+  } | undefined {
+    const row = z.object({
+      visit_kind: z.enum(['outpatient', 'inpatient']),
+      patient_id: z.string().min(1),
+      outpatient_case_id: z.string().min(1).nullable(),
+      encounter_id: z.string().min(1),
+    }).strict().optional().parse(
+      this.#database.driver.prepare(`
+        SELECT visit_kind, patient_id, outpatient_case_id, encounter_id
+        FROM synthetic_case_materialization
+        WHERE workspace_id = ? AND epoch = ? AND case_id = ?
+        LIMIT 1
+      `).get(workspaceId, epoch, caseIdValue),
+    )
+    if (row === undefined) return undefined
+    return {
+      visitKind: row.visit_kind,
+      patientId: row.patient_id,
+      outpatientCaseId: row.outpatient_case_id,
+      encounterId: row.encounter_id,
+    }
+  }
+
   findMaterializationForOutpatientCase(
     workspaceId: string,
     epoch: string,

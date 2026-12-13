@@ -60,6 +60,7 @@ import {
   IdentityService,
   createIdentityModule,
 } from '../src/modules/identity/index.ts'
+import { longitudinalCareModule } from '../src/modules/longitudinal-care/index.ts'
 import {
   createClinMeshRuntimeWithTestRoleClient as createClinMeshRuntime,
   withTestPractitionerRoleClient,
@@ -105,6 +106,7 @@ async function bootMinimalRuntime(
   cleanups: Array<() => Promise<void> | void>,
   initialIso = '2026-08-24T09:00:00+08:00',
   diseasePackDirs?: readonly string[],
+  options?: { readonly includeLongitudinalCare?: boolean },
 ): Promise<RuntimeHarness> {
   const dir = await mkdtemp(join(tmpdir(), 'clinmesh-w2-12-runtime-'))
   cleanups.push(() => rm(dir, { recursive: true, force: true }))
@@ -249,6 +251,7 @@ async function bootMinimalRuntime(
         skipStartupExamVerification: true,
         tokenSecret: TEST_SECRET,
       }),
+      ...(options?.includeLongitudinalCare === true ? [longitudinalCareModule] : []),
       createFhirInteropModule(),
     ],
     unitOfWork,
@@ -1197,7 +1200,9 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
   })
 
   it('supports patient-level Clinical Fact Ledger subjects (patient/care-plan/diagnostic-closure), immediate entered-in-error retraction, and FHIR R5 DocumentReference without premature resources', async () => {
-    const runtime = await bootMinimalRuntime(cleanups, '2026-08-24T10:00:00+08:00')
+    const runtime = await bootMinimalRuntime(cleanups, '2026-08-24T10:00:00+08:00', undefined, {
+      includeLongitudinalCare: true,
+    })
     const adminCookie = await runtime.signIn('admin@demo.clinmesh.local')
     const doctorCookie = await runtime.signIn('doctor@demo.clinmesh.local')
     const patientId = runtime.createPatient({
@@ -1292,6 +1297,90 @@ describe('W2-12 (#756): external report receipts, revision chain, patient fact l
     expect(kT1[0]!.value.normalizedValue).toEqual({ value: 4.2, unit: 'mmol/L' })
     expect(kT1[0]!.institutionScope).toBe('external')
     expect(kT1[0]!.provenance.sourceSystemId).toBe('outside-hospital-b')
+
+    // Seed real longitudinal subjects (care_plan cp-001 & diagnostic_closure dc-001) resolved via longitudinal-care port
+    // and grant doctor care-team access (W3-29 / #999)
+    runtime.database.driver.prepare(`
+      INSERT INTO diagnostic_closure (
+        workspace_id, epoch, closure_id, task_id, patient_id, origin_encounter_id,
+        organization_id, owner_role_id, kind, status, contact, release_events_json,
+        revision, created_at, updated_at
+      ) VALUES (
+        'workspace-demo', 'epoch-1', 'dc-001', 'task-dc-001', ?, NULL,
+        'organization-clinmesh', 'practitioner-role-outpatient-doctor',
+        'external-order-tracking', 'pending-review', 'not-required', '[]',
+        1, '2026-08-24T02:00:00.000Z', '2026-08-24T02:00:00.000Z'
+      )
+    `).run(patientId)
+    const carePlanGoals = ['控制电解质稳定']
+    runtime.database.driver.transaction(() => {
+      runtime.database.driver.prepare(`
+        INSERT INTO care_plan (
+          workspace_id, epoch, plan_id, fhir_id, patient_id, origin_encounter_id,
+          author_role_id, organization_id, status, current_version, effective_at,
+          pack_id, pack_version, protocol_id, protocol_version, goals_json
+        ) VALUES (
+          'workspace-demo', 'epoch-1', 'cp-001', 'cp-001', ?, NULL,
+          'practitioner-role-outpatient-doctor', 'organization-clinmesh', 'active', 1, '2026-08-24T02:00:00.000Z',
+          'pack-cardiology', '1.0.0', 'proto-electrolyte', '1.0.0', ?
+        )
+      `).run(patientId, JSON.stringify(carePlanGoals))
+      runtime.database.driver.prepare(`
+        INSERT INTO care_plan_revision (
+          workspace_id, epoch, plan_id, version, snapshot_json, author_role_id, revision_reason, created_at
+        ) VALUES (
+          'workspace-demo', 'epoch-1', 'cp-001', 1, ?, 'practitioner-role-outpatient-doctor',
+          '初始激活随访计划', '2026-08-24T02:00:00.000Z'
+        )
+      `).run(JSON.stringify({
+        planId: 'cp-001',
+        version: 1,
+        kind: 'activate',
+        status: 'active',
+        effectiveAt: '2026-08-24T02:00:00.000Z',
+        reason: '初始激活随访计划',
+        patientId,
+        originEncounterId: null,
+        subjectKind: 'patient',
+        subjectId: patientId,
+        organizationId: 'organization-clinmesh',
+        authorRoleId: 'practitioner-role-outpatient-doctor',
+        attendingRoleId: 'practitioner-role-outpatient-doctor',
+        decisionId: 'dec-w2-12-cp-001',
+        bindingRevision: 1,
+        packId: 'pack-cardiology',
+        packVersion: '1.0.0',
+        goals: carePlanGoals,
+        contentHash: 'b'.repeat(64),
+        protocol: {
+          id: 'proto-electrolyte',
+          version: '1.0.0',
+          titleZh: '电解质复测随访方案',
+          applicableStageIds: ['stage-1'],
+          candidateTimepoints: [{ id: 'tp-1' }],
+          abnormalityRules: [{ id: 'abn-1' }],
+          escalationThresholds: [{ id: 'esc-1' }],
+          exitConditions: [{ id: 'exit-1' }],
+          referralConditions: [{ id: 'ref-1' }],
+          derivedInputs: [],
+          educationNodes: [],
+          mandatoryInPersonTimepointIds: [],
+        },
+      }))
+    })()
+    const ledgerActorRow = runtime.database.driver.prepare(`
+      SELECT actor_id FROM workspace_actor WHERE workspace_id = 'workspace-demo' LIMIT 1
+    `).get() as { actor_id: string }
+    runtime.database.driver.prepare(`
+      INSERT INTO care_team_assignment (
+        workspace_id, epoch, assignment_id, patient_id, subject_kind, subject_id,
+        team_role, organization_id, location_id, practitioner_role_id, status,
+        readonly_until, source_kind, source_reference, transferred_from_practitioner_role_id,
+        assigned_by_actor_id, assigned_at, ended_at
+      ) VALUES
+        ('workspace-demo', 'epoch-1', 'cta-w2-12-cp-001', ?, 'care-plan', 'cp-001', 'outpatient-attending', 'organization-clinmesh', NULL, 'practitioner-role-outpatient-doctor', 'active', NULL, 'care-plan-activation', 'CarePlan/cp-001', NULL, ?, '2026-08-24T02:00:00.000Z', NULL),
+        ('workspace-demo', 'epoch-1', 'cta-w2-12-dc-001', ?, 'diagnostic-closure', 'dc-001', 'outpatient-attending', 'organization-clinmesh', NULL, 'practitioner-role-outpatient-doctor', 'active', NULL, 'diagnostic-closure-open', 'Task/dc-001', NULL, ?, '2026-08-24T02:00:00.000Z', NULL)
+    `).run(patientId, ledgerActorRow.actor_id, patientId, ledgerActorRow.actor_id)
 
     // Check asOf = 10:45 with subjectKind = care-plan & subjectId = cp-001 -> v2 active (5.3 mmol/L)
     const ledgerT2Res = await runtime.app.request(

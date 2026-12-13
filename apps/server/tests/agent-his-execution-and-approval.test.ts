@@ -978,11 +978,22 @@ describe('Clinician Assistant executable HIS tools, HITL approval park gate, Qui
     expect(byEncOnly.session.scope.encounterId).toBe(visitA.encounterId)
     expect(byEncOnly.session.scope.patientId).toBe(patientA)
 
-    // 2. Non-existent or mutually conflicting (patientId, encounterId, caseId) fail closed with 400
-    for (const badBody of [
+    // 2. Non-existent targets fail closed with 403 ROLE_NOT_ALLOWED (indistinguishable from unauthorized targets);
+    // mutually conflicting (patientId, encounterId, caseId) on an authorized subject fail closed with 400
+    for (const missingBody of [
       { caseId: 'case-does-not-exist' },
       { encounterId: 'enc-does-not-exist' },
       { patientId: 'pat-does-not-exist' },
+    ]) {
+      const missingRes = await runtime.app.request('/api/agents/sessions', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: visitA.doctorCookie, origin },
+        body: JSON.stringify(missingBody),
+      })
+      expect(missingRes.status, `Expected 403 for ${JSON.stringify(missingBody)}`).toBe(403)
+      expect(((await missingRes.json()) as { error: { code: string } }).error.code).toBe('ROLE_NOT_ALLOWED')
+    }
+    for (const badBody of [
       { caseId: visitA.outpatientCaseId, patientId: patientB },
       { caseId: visitA.outpatientCaseId, encounterId: visitB.encounterId },
       { encounterId: visitA.encounterId, patientId: patientB },

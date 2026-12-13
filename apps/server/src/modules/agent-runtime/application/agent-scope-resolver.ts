@@ -13,6 +13,7 @@ import type { PharmacyScopeLookupPort } from '../../pharmacy/ports.ts'
 import type {
   AgentScopeResolverPort,
   AssistantSessionScope,
+  ResolvedClinicalSubject,
   ResolvedPatientScope,
 } from '../ports.ts'
 
@@ -297,6 +298,8 @@ function lookupFhirResourceOwnership(
   return extractFhirResourceScopeFromJson(ports, ws, resourceType, resourceId, rawJson, depth)
 }
 
+const SESSION_SCOPE_CONFLICT_MESSAGE = '会话作用域冲突：传入的病例、就诊与患者标识不一致。'
+
 function resolveScopeWithPorts(
   ports: AgentScopeLookupPorts,
   input: {
@@ -320,10 +323,10 @@ function resolveScopeWithPorts(
     const outCase = lookupOutpatientCaseByCaseId(ports, ws, reqCaseId)
     if (outCase !== null) {
       if (reqEncounterId !== null && reqEncounterId !== outCase.encounterId) {
-        throw new Error(`会话作用域冲突：caseId=${reqCaseId} 对应的 encounterId 为 ${outCase.encounterId}，与传入的 ${reqEncounterId} 不一致。`)
+        throw new Error(SESSION_SCOPE_CONFLICT_MESSAGE)
       }
       if (reqPatientId !== null && reqPatientId !== outCase.patientId) {
-        throw new Error(`会话作用域冲突：caseId=${reqCaseId} 对应的 patientId 为 ${outCase.patientId}，与传入的 ${reqPatientId} 不一致。`)
+        throw new Error(SESSION_SCOPE_CONFLICT_MESSAGE)
       }
       return outCase
     }
@@ -331,10 +334,10 @@ function resolveScopeWithPorts(
     const admission = lookupInpatientAdmission(ports, ws, reqCaseId)
     if (admission !== null) {
       if (reqEncounterId !== null && reqEncounterId !== admission.encounterId) {
-        throw new Error(`会话作用域冲突：住院单 ${reqCaseId} 对应的 encounterId 为 ${admission.encounterId}，与传入的 ${reqEncounterId} 不一致。`)
+        throw new Error(SESSION_SCOPE_CONFLICT_MESSAGE)
       }
       if (reqPatientId !== null && reqPatientId !== admission.patientId) {
-        throw new Error(`会话作用域冲突：住院单 ${reqCaseId} 对应的 patientId 为 ${admission.patientId}，与传入的 ${reqPatientId} 不一致。`)
+        throw new Error(SESSION_SCOPE_CONFLICT_MESSAGE)
       }
       return {
         patientId: admission.patientId,
@@ -350,7 +353,7 @@ function resolveScopeWithPorts(
     const outCase = lookupOutpatientCaseByEncounterId(ports, ws, reqEncounterId)
     if (outCase !== null) {
       if (reqPatientId !== null && reqPatientId !== outCase.patientId) {
-        throw new Error(`会话作用域冲突：encounterId=${reqEncounterId} 对应的 patientId 为 ${outCase.patientId}，与传入的 ${reqPatientId} 不一致。`)
+        throw new Error(SESSION_SCOPE_CONFLICT_MESSAGE)
       }
       return outCase
     }
@@ -358,7 +361,7 @@ function resolveScopeWithPorts(
     const admission = lookupInpatientAdmission(ports, ws, reqEncounterId)
     if (admission !== null) {
       if (reqPatientId !== null && reqPatientId !== admission.patientId) {
-        throw new Error(`会话作用域冲突：住院单 ${reqEncounterId} 对应的 patientId 为 ${admission.patientId}，与传入的 ${reqPatientId} 不一致。`)
+        throw new Error(SESSION_SCOPE_CONFLICT_MESSAGE)
       }
       return {
         patientId: admission.patientId,
@@ -370,7 +373,7 @@ function resolveScopeWithPorts(
     const fhirEnc = lookupFhirResourceOwnership(ports, ws, 'Encounter', reqEncounterId)
     if (fhirEnc !== null && fhirEnc.patientId !== null) {
       if (reqPatientId !== null && reqPatientId !== fhirEnc.patientId) {
-        throw new Error(`会话作用域冲突：encounterId=${reqEncounterId} 对应的 patientId 为 ${fhirEnc.patientId}，与传入的 ${reqPatientId} 不一致。`)
+        throw new Error(SESSION_SCOPE_CONFLICT_MESSAGE)
       }
       return {
         patientId: fhirEnc.patientId,
@@ -1096,9 +1099,60 @@ function assertScopeWithPorts(
   }
 }
 
+function resolveClinicalSubjectWithPorts(
+  ports: AgentScopeLookupPorts,
+  input: {
+    workspaceId: string
+    epoch: string
+    patientId: string | null
+    encounterId: string | null
+    caseId: string | null
+  },
+): ResolvedClinicalSubject | null {
+  const ws: WorkspaceScope = { workspaceId: input.workspaceId, epoch: input.epoch }
+  const reqPatientId = trimOrNull(input.patientId)
+  const reqEncounterId = trimOrNull(input.encounterId)
+  const reqCaseId = trimOrNull(input.caseId)
+
+  if (reqCaseId !== null) {
+    const outCase = lookupOutpatientCaseByCaseId(ports, ws, reqCaseId)
+    if (outCase !== null) {
+      return { subjectKind: 'outpatient', subjectId: outCase.caseId, patientId: outCase.patientId }
+    }
+    const admission = lookupInpatientAdmission(ports, ws, reqCaseId)
+    if (admission !== null) {
+      return { subjectKind: 'inpatient', subjectId: admission.caseId, patientId: admission.patientId }
+    }
+    return null
+  }
+
+  if (reqEncounterId !== null) {
+    const outCase = lookupOutpatientCaseByEncounterId(ports, ws, reqEncounterId)
+    if (outCase !== null) {
+      return { subjectKind: 'outpatient', subjectId: outCase.caseId, patientId: outCase.patientId }
+    }
+    const admission = lookupInpatientAdmission(ports, ws, reqEncounterId)
+    if (admission !== null) {
+      return { subjectKind: 'inpatient', subjectId: admission.caseId, patientId: admission.patientId }
+    }
+    const fhirEnc = lookupFhirResourceOwnership(ports, ws, 'Encounter', reqEncounterId)
+    if (fhirEnc !== null && fhirEnc.patientId !== null) {
+      return { subjectKind: 'patient', subjectId: fhirEnc.patientId, patientId: fhirEnc.patientId }
+    }
+    return null
+  }
+
+  if (reqPatientId !== null && patientExists(ports, ws, reqPatientId)) {
+    return { subjectKind: 'patient', subjectId: reqPatientId, patientId: reqPatientId }
+  }
+
+  return null
+}
+
 export function createAgentScopeResolverFromPorts(ports: AgentScopeLookupPorts): AgentScopeResolverPort {
   return {
     resolveAuthoritativeSessionScope: input => resolveScopeWithPorts(ports, input),
+    resolveClinicalSubject: input => resolveClinicalSubjectWithPorts(ports, input),
     assertBoundPatientScopeForOperation: (auth, operationId, rawArgs) => (
       assertScopeWithPorts(ports, auth, operationId, rawArgs)
     ),

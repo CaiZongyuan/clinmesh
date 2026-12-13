@@ -371,7 +371,21 @@ export function createAgentRuntimeModule(
         ...(telemetry === undefined ? {} : { telemetry }),
       })
 
-      const artifacts = new ArtifactService(new ArtifactRepository(database))
+      const scopeResolver = createAgentScopeResolverFromPorts({
+        fhir,
+        commands,
+        getOutpatient: () => outpatientScopeRef,
+        getInpatient: () => inpatientScopeRef,
+        getDiagnostics: () => diagnosticsScopeRef,
+        getPharmacy: () => pharmacyScopeRef,
+        getBilling: () => billingScopeRef,
+        getLongitudinal: () => longitudinalScopeRef,
+      })
+
+      const artifacts = new ArtifactService(new ArtifactRepository(database), {
+        accessJudgment: context.ports.tryResolve(ACCESS_JUDGMENT_PORT),
+        scopeResolver,
+      })
 
       const attachableOutpatient = createAttachablePort<OutpatientPort>(
         createDisabledPortPlaceholder<OutpatientPort>(OUTPATIENT_PORT.id, 'outpatient'),
@@ -408,18 +422,8 @@ export function createAgentRuntimeModule(
         (workspaceId, epoch) => workspaces.getActiveScenarioRunId(workspaceId, epoch),
       )
 
-      const scopeResolver = createAgentScopeResolverFromPorts({
-        fhir,
-        commands,
-        getOutpatient: () => outpatientScopeRef,
-        getInpatient: () => inpatientScopeRef,
-        getDiagnostics: () => diagnosticsScopeRef,
-        getPharmacy: () => pharmacyScopeRef,
-        getBilling: () => billingScopeRef,
-        getLongitudinal: () => longitudinalScopeRef,
-      })
-
       const agentSessions = await AgentSessionService.open({
+        accessJudgment: context.ports.tryResolve(ACCESS_JUDGMENT_PORT),
         database,
         ...(options.sessionDatabasePath === undefined ? {} : { sessionDatabasePath: options.sessionDatabasePath }),
         providers: providerRegistry,
@@ -630,7 +634,10 @@ export function createAgentRuntimeModule(
           longitudinalScopeRef = linkContext.ports.tryResolve(LONGITUDINAL_SCOPE_LOOKUP_PORT)
           personaResponderRef = linkContext.ports.tryResolve(PATIENT_PERSONA_RESPONDER_PORT)
           telemetryRef = linkContext.ports.tryResolve(AGENT_OUTPUT_TELEMETRY_PORT)
-          agentOutputScorer.attachAccessJudgment(linkContext.ports.tryResolve(ACCESS_JUDGMENT_PORT))
+          const accessJudgment = linkContext.ports.tryResolve(ACCESS_JUDGMENT_PORT)
+          agentOutputScorer.attachAccessJudgment(accessJudgment)
+          artifacts.attachAccessJudgment(accessJudgment)
+          agentSessions.attachAccessJudgment(accessJudgment)
         },
         start(startContext) {
           assertLiveModuleCredentialsReady({
@@ -676,6 +683,8 @@ export function createAgentRuntimeModule(
             personaResponderRef = undefined
             telemetryRef = undefined
             agentOutputScorer.attachAccessJudgment(undefined)
+            artifacts.attachAccessJudgment(undefined)
+            agentSessions.attachAccessJudgment(undefined)
           }
         },
       }
