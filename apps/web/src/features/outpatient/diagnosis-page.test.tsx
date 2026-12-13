@@ -6,7 +6,7 @@ import { act, cleanup, render as testingRender, screen, waitFor, within } from '
 import userEvent from '@testing-library/user-event'
 import type { ComponentProps } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
+import { getWorkspaceMessages } from '../../shell/workspace-catalogs.ts'
 import { DiagnosisPage } from './diagnosis-page.tsx'
 import { OutpatientTestChangesetProvider, type OutpatientChangesetTestRecorder } from './outpatient-changeset.test-support.tsx'
 

@@ -1,4 +1,4 @@
-export { BillingWorkspace } from './billing-workspace.tsx'
+export const loadBillingWorkspace = () => import('./billing-workspace.tsx').then(mod => ({ default: mod.BillingWorkspace }))
 export { InpatientChargeList, InpatientCharges } from './inpatient-charges.tsx'
 export { InpatientDrgHeader } from './inpatient-drg-progress.tsx'
 export { useInpatientDrgQuery } from './inpatient-drg-query.ts'

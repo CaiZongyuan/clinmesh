@@ -18,7 +18,8 @@ import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as R
 import { createPortal } from 'react-dom'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { useVoiceCapture, useVoiceConfig, useVoiceSettings } from '../voice/index.ts'
-import { ConsultationPage, type ConsultationPageAction } from './consultation-page.tsx'
+import type { ConsultationPageAction } from './consultation-page.tsx'
+import { lazyWorkspace } from '../../shell/lazy-workspace.tsx'
 import { useConsultationSpeech } from './use-consultation-speech.ts'
 import { useDoctorDictation } from './use-doctor-dictation.tsx'
 import {
@@ -30,6 +31,9 @@ import {
   type FloatingConsultationSnap,
   type ViewportSize,
 } from './floating-consultation-store.ts'
+
+const loadConsultation = () => import('./consultation-page.tsx').then(mod => ({ default: mod.ConsultationPage }))
+const ConsultationPage = lazyWorkspace(loadConsultation)
 
 export interface FloatingConsultationWidgetProps {
   action: ConsultationPageAction

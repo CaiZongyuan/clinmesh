@@ -1,5 +1,5 @@
 import { IssueDraftUnreadable } from '../../shell/inpatient-issue-draft-settlement.ts'
-import { registerSignOutCleanup } from '../../shell/sign-out-cleanup.ts'
+import { diagnosticDraftPrefixes, registerSignOutCleanup } from '../../shell/sign-out-cleanup.ts'
 import { OriginalContinuationUnreadable, registerWriteIntentSettler, writeIntentStorageError } from '../../shell/write-intent-settlement.ts'
 import { z } from 'zod'
 import type { SessionContext } from '@clinmesh/contracts/his'
@@ -9,7 +9,7 @@ import type { OrderSetDraft } from '@clinmesh/contracts/order-set-templates'
 import { createDraftDiscard } from '../../shell/draft-discard.ts'
 import { issueDraftFailureSchema, issueDraftKeys, notifyIssueDraftSettled, readIssueDraftForSettlement, type IssueDraftOutcome } from '../../shell/inpatient-issue-draft-settlement.ts'
 
-export const investigationDraftPrefix = 'clinmesh.inpatient-investigation-drafts:v1:'
+export const investigationDraftPrefix = diagnosticDraftPrefixes.investigation
 const discard = createDraftDiscard(investigationDraftPrefix)
 export const investigationBatchLimit = 20
 export const investigationAttemptSchema = z.object({ idempotencyKey: z.uuid(), input: inpatientInvestigationIssueInputSchema }).strict()

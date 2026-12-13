@@ -4,11 +4,11 @@ import { z } from 'zod'
 import { ApiClientError } from './api-client.ts'
 import { completeInpatientReviewQueue, InpatientReviewStorageUnreadable, readReviewCompletion } from './inpatient-review-queue.ts'
 import { createDraftDiscard } from './draft-discard.ts'
-import { registerSignOutCleanup } from './sign-out-cleanup.ts'
+import { registerSignOutCleanup, workspaceDraftPrefixes } from './sign-out-cleanup.ts'
 
 type Binding = { accountId: string; actor: SessionContext['actor'] }
 type ReviewCommand = { operation: string; input: object }
-const prefix = 'clinmesh.inpatient-review-draft:v1:'
+const prefix = workspaceDraftPrefixes.review
 const changed = 'clinmesh.inpatient-review-draft.changed'
 const mainSchema = z.object({ main: z.string().min(1).nullable(), revision: z.number().int().nonnegative(), hash: z.string().min(1) }).strict()
 const valueSchema = z.object({

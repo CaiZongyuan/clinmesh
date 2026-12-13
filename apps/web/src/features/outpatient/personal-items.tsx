@@ -1,5 +1,4 @@
 import { closureItemTargetSchema, type ClosureItemTarget } from '@clinmesh/contracts/longitudinal-care'
-import { ClosureReviewDialog } from './closure-review-dialog.tsx'
 import { ClosureApprovals } from './closure-approvals.tsx'
 import { personalItemsResponseSchema, type PersonalReturn } from '@clinmesh/contracts/clinical-proposal'
 import type { SessionContext } from '@clinmesh/contracts/his'
@@ -9,10 +8,13 @@ import { useQuery } from '@tanstack/react-query'
 import { BellIcon } from 'lucide-react'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { apiGet } from '../../shell/api-client.ts'
+import { lazyWorkspace } from '../../shell/lazy-workspace.tsx'
 import { useModuleEnabled } from '../../shell/module-availability.ts'
 import { WorkspaceHeaderActions } from '../../shell/workspace-card-layout.tsx'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 
+const loadClosureReview = () => import('./closure-review-dialog.tsx').then(mod => ({ default: mod.ClosureReviewDialog }))
+const ClosureReviewDialog = lazyWorkspace(loadClosureReview)
 const path = '/api/his/v1/clinical-changesets/my-items'
 
 export function PersonalItems({ session, locale, queueTab, selectedCaseId, onOpen }: {

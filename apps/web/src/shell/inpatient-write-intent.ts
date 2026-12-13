@@ -1,4 +1,4 @@
-import { abnormalFollowupSchema, actionOperations, claimOrphanSchema, issueExternalSchema, returnVisitSchema } from '@clinmesh/contracts/longitudinal-care'
+import { abnormalFollowupSchema, claimOrphanSchema, issueExternalSchema, returnVisitSchema } from '@clinmesh/contracts/longitudinal-care'
 import { inpatientRiskAssessmentInputSchema, inpatientVitalSignsInputSchema } from '@clinmesh/contracts/clinical-scores'
 import { inpatientDrgExplainInputSchema } from '@clinmesh/contracts/inpatient-drg-explanation'
 import { inpatientMaterialEstimateRequestInputSchema, inpatientMaterialEstimateSaveInputSchema, inpatientMaterialEstimateConfirmInputSchema } from '@clinmesh/contracts/inpatient-material-estimate'
@@ -26,9 +26,12 @@ import { commandReceiptLookupSchema, getHisOperation, multiChargePaymentPreviewO
 import { advanceVirtualTimeInputSchema, advanceVirtualTimeResponseSchema, inpatientBedInputSchema,
   inpatientRegistrationInputSchema, inpatientSwapInputSchema, inpatientReferralInputSchema, inpatientDetailSchema } from '@clinmesh/contracts/inpatient'
 import { useMutation } from '@tanstack/react-query'
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { trackReceiptRecovery } from './receipt-recovery.ts'
+export { useInpatientReceiptRecoveryPending } from './receipt-recovery.ts'
 import { ApiClientError, apiGet, apiMutation, getSession, newIdempotencyKey } from './api-client.ts'
-import { inpatientIntentBindingSchema as bindingSchema, inpatientIntentKey, inpatientLogoutRevision } from './inpatient-intent-storage.ts'
+import { inpatientIntentBinding as binding, inpatientIntentBindingSchema as bindingSchema, inpatientLogoutRevision } from './inpatient-intent-storage.ts'
+import { closureActionCommandSchema, closureScopeSchema, intentKey } from './closure-intent-storage.ts'
 import { completeInpatientReviewDraft } from './inpatient-review-draft.ts'
 import { completeInpatientReviewQueue, InpatientReviewStorageUnreadable } from './inpatient-review-queue.ts'
 import {
@@ -48,9 +51,7 @@ export function isHighRiskWriteOperation(operation: string): boolean {
 
 const cmd = <O extends string, I extends z.ZodTypeAny>(operation: O, input: I) => z.object({ operation: z.literal(operation), input }).strict()
 const commandSchema = z.discriminatedUnion('operation', [
-  cmd('longitudinal.action.edit', actionOperations.edit),
-  cmd('longitudinal.action.preview', actionOperations.preview),
-  cmd('longitudinal.action.apply', actionOperations.apply),
+  ...closureActionCommandSchema.options,
   cmd('longitudinal.closure.claim-orphan', claimOrphanSchema),
   cmd('longitudinal.closure.issue-external', issueExternalSchema),
   cmd('longitudinal.closure.abnormal-followup', abnormalFollowupSchema),
@@ -150,10 +151,6 @@ const commandSchema = z.discriminatedUnion('operation', [
   cmd('inpatient.transfer.cancel', inpatientTransferActionInputSchema),
   cmd('scenario.advance-time', advanceVirtualTimeInputSchema),
 ])
-const closureScopeSchema = z.union([
-  z.object({ patientId: z.string().min(1), encounterId: z.string().min(1) }).strict(),
-  z.object({ patientId: z.string().min(1), closureId: z.string().min(1) }).strict(),
-])
 const intentSchema = z.object({ version: z.literal(1), binding: bindingSchema, closureScope: closureScopeSchema.optional(),
   idempotencyKey: z.uuid(), command: commandSchema }).strict().refine(intent =>
   !('expectedEpoch' in intent.command.input) || intent.command.input.expectedEpoch === intent.binding.actor.epoch)
@@ -170,18 +167,6 @@ type InpatientWriteCommand = z.infer<typeof commandSchema>
 type InpatientWriteAttempt = InpatientWriteCommand & { isCurrent?: () => boolean; canSend?: () => boolean; idempotencyKey?: string; recoverOriginal?: true; discardUnreadMultiChargeDraft?: true; discardUnreadContinuationDraft?: true }
 type InpatientWriteIntent = z.infer<typeof intentSchema>
 const intentChangedEvent = 'clinmesh.inpatient-intent.changed'
-const receiptRecoveries = new Map<symbol, string>()
-const receiptRecoveryListeners = new Set<() => void>()
-const publishReceiptRecoveries = () => { for (const listener of receiptRecoveryListeners) listener() }
-const subscribeReceiptRecoveries = (listener: () => void) => {
-  receiptRecoveryListeners.add(listener)
-  return () => { receiptRecoveryListeners.delete(listener) }
-}
-
-export function useInpatientReceiptRecoveryPending(session?: SessionContext): boolean {
-  const scope = session === undefined ? undefined : JSON.stringify(binding(session))
-  return useSyncExternalStore(subscribeReceiptRecoveries, () => scope !== undefined && [...receiptRecoveries.values()].includes(scope), () => false)
-}
 
 /** 只表示实际 Command 请求的确定拒绝；回执读取失败仍须恢复原尝试。 */
 export class InpatientCommandRejection extends ApiClientError {
@@ -197,17 +182,7 @@ export function isInpatientDraftSave(command: Pick<InpatientWriteCommand, 'opera
   return command?.operation === 'inpatient.material-estimate.save' || command?.operation === 'inpatient.pci-selection.save'
 }
 
-function binding(session: SessionContext) { return bindingSchema.parse({ accountId: session.user.id, actor: session.actor }) }
 function storageError() { return new ApiClientError(0, 'INPATIENT_INTENT_STORAGE_UNAVAILABLE', 'Inpatient intent storage unavailable') }
-
-function intentKey(binding: z.infer<typeof bindingSchema>, closureScope?: z.infer<typeof closureScopeSchema>) {
-  return inpatientIntentKey(binding) + (closureScope ? `:closure:${encodeURIComponent(JSON.stringify(closureScopeSchema.parse(closureScope)))}` : '')
-}
-
-export function hasPendingClosureAction(session: SessionContext, patientId: string, closureId: string) {
-  const owner = binding(session)
-  return load(intentKey(owner, { patientId, closureId }), owner).intent !== null
-}
 
 function load(key: string, expectedBinding: z.infer<typeof bindingSchema>) {
   try {
@@ -250,7 +225,7 @@ export function useInpatientWriteIntent(session: SessionContext, onSuccess: (com
     inFlight.current = true
     const recovery = raw === undefined || raw.recoverOriginal ? Symbol() : undefined
     try {
-      if (recovery !== undefined) { receiptRecoveries.set(recovery, scope); publishReceiptRecoveries() }
+      if (recovery !== undefined) trackReceiptRecovery(recovery, scope)
       const logoutRevision = inpatientLogoutRevision()
       const current = load(key, expectedBinding)
       if (current.error !== null) throw current.error
@@ -445,7 +420,7 @@ export function useInpatientWriteIntent(session: SessionContext, onSuccess: (com
       }
     } finally {
       inFlight.current = false
-      if (recovery !== undefined) { receiptRecoveries.delete(recovery); publishReceiptRecoveries() }
+      if (recovery !== undefined) trackReceiptRecovery(recovery, undefined)
     }
   }, onMutate: raw => raw ?? load(key, expectedBinding).intent?.command,
   onSuccess: result => { if (mounted.current && result.scope === currentScope.current && result.logoutRevision === inpatientLogoutRevision()) return onSuccess(result.command, result.response) } })

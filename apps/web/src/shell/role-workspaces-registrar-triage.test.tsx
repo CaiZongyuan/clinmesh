@@ -30,6 +30,13 @@ import {
   registerRoleWorkspaceDomHooks,
 } from './role-workspaces.fixture.ts'
 
+async function renderScenarioWorkspace() {
+  render(<WebApp />)
+  // The shell mounts before the selected role's lazy workspace can render its tabs.
+  await screen.findByRole('navigation', { name: /^(应用顶层空间导航|Primary space navigation)$/ })
+  await act(async () => { await vi.dynamicImportSettled() })
+}
+
 describe('role workspaces: patient library, registrar, and triage', { timeout: 15_000 }, () => {
   registerRoleWorkspaceDomHooks()
 
@@ -37,7 +44,7 @@ describe('role workspaces: patient library, registrar, and triage', { timeout: 1
     const resets: boolean[] = []
     stubScenarioDataWorkspace({ profileAvailable: true, onReset: clear => resets.push(clear) })
     const user = userEvent.setup()
-    render(<WebApp />)
+    await renderScenarioWorkspace()
     await openRoleWorkspaceTab(user, '演示准备')
     expect(await screen.findByRole('heading', { name: '演示准备' })).toBeTruthy()
     expect(screen.queryByRole('link', { name: '工作台总览' })).toBeNull()
@@ -81,7 +88,7 @@ describe('role workspaces: patient library, registrar, and triage', { timeout: 1
     window.history.replaceState(null, '', '/scenario-data')
     stubScenarioDataWorkspace({ profileAvailable: true, translationWarning: true })
     const user = userEvent.setup()
-    render(<WebApp />)
+    await renderScenarioWorkspace()
     await openRoleWorkspaceTab(user, '患者库')
 
     expect(await screen.findByText('翻译待确认 1')).toBeTruthy()
@@ -97,7 +104,7 @@ describe('role workspaces: patient library, registrar, and triage', { timeout: 1
     stubScenarioDataWorkspace({ profileAvailable: true })
     const user = userEvent.setup()
 
-    render(<WebApp />)
+    await renderScenarioWorkspace()
     await openRoleWorkspaceTab(userEvent.setup(), '患者库')
 
     expect(await screen.findByText('CMSYN000001')).toBeTruthy()
@@ -121,7 +128,7 @@ describe('role workspaces: patient library, registrar, and triage', { timeout: 1
     let reads = 0
     stubScenarioDataWorkspace({ profileAvailable: true, secondProfileAvailable: true, onTruthRead: () => { reads += 1 } })
     const user = userEvent.setup()
-    render(<WebApp />)
+    await renderScenarioWorkspace()
     await openRoleWorkspaceTab(userEvent.setup(), '患者库')
 
     const toggle = await screen.findByText('本次病例真值')
@@ -155,7 +162,7 @@ describe('role workspaces: patient library, registrar, and triage', { timeout: 1
     window.history.replaceState(null, '', '/scenario-data')
     stubScenarioDataWorkspace({ profileAvailable: true })
     const user = userEvent.setup()
-    render(<WebApp />)
+    await renderScenarioWorkspace()
     await openRoleWorkspaceTab(userEvent.setup(), '患者库')
 
     expect(await screen.findByText('尚未生成患者档案')).toBeTruthy()
@@ -176,7 +183,7 @@ describe('role workspaces: patient library, registrar, and triage', { timeout: 1
     stubScenarioDataWorkspace({ profileAvailable: true })
     const user = userEvent.setup()
 
-    render(<WebApp />)
+    await renderScenarioWorkspace()
     await openRoleWorkspaceTab(userEvent.setup(), '患者库')
 
     const dateColumn = await screen.findByRole('button', { name: /2026-07-01.*2 条记录/ })
@@ -201,7 +208,7 @@ describe('role workspaces: patient library, registrar, and triage', { timeout: 1
     stubScenarioDataWorkspace({ profileAvailable: true })
     const user = userEvent.setup()
 
-    render(<WebApp />)
+    await renderScenarioWorkspace()
     await openRoleWorkspaceTab(userEvent.setup(), '患者库')
 
     await user.click(await screen.findByRole('button', { name: /2026-07-01.*2 条记录/ }))
@@ -225,7 +232,7 @@ describe('role workspaces: patient library, registrar, and triage', { timeout: 1
     stubScenarioDataWorkspace({ profileAvailable: true, secondProfileAvailable: true })
     const user = userEvent.setup()
 
-    render(<WebApp />)
+    await renderScenarioWorkspace()
     await openRoleWorkspaceTab(userEvent.setup(), '患者库')
 
     const firstDateColumn = await screen.findByRole('button', { name: /2026-07-01.*2 条记录/ })
@@ -243,7 +250,7 @@ describe('role workspaces: patient library, registrar, and triage', { timeout: 1
     stubScenarioDataWorkspace({ profileAvailable: true, profileUpdateConflict: true })
     const user = userEvent.setup()
 
-    render(<WebApp />)
+    await renderScenarioWorkspace()
     await openRoleWorkspaceTab(userEvent.setup(), '患者库')
 
     await user.click(await screen.findByRole('button', { name: '编辑档案' }))
@@ -259,7 +266,7 @@ describe('role workspaces: patient library, registrar, and triage', { timeout: 1
     stubScenarioDataWorkspace({ profileAvailable: true })
     const user = userEvent.setup()
 
-    render(<WebApp />)
+    await renderScenarioWorkspace()
     await openRoleWorkspaceTab(userEvent.setup(), '患者库')
 
     await user.click(await screen.findByRole('button', { name: /2026-07-01.*2 条记录/ }))

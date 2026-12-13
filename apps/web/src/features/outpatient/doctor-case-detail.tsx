@@ -1,7 +1,7 @@
 import { LegacyDraftMigrationBanner } from './legacy-draft-migration-banner.tsx'
-import { ExaminationPage } from './examination-page.tsx'
+import { lazyWorkspace } from '../../shell/lazy-workspace.tsx'
 import { resolveOutpatientOrderPrerequisiteGate } from './outpatient-order-gate.tsx'
-import { doctorCaseSectionSchema, type DoctorCaseSection } from '@clinmesh/contracts/agent'
+import { doctorCaseSectionSchema, type DoctorCaseSection } from '@clinmesh/contracts/doctor-history'
 import type { MedicationRoute } from '@clinmesh/contracts/medication-safety'
 import type { OutpatientInvestigationActionContext } from '../diagnostics/index.ts'
 import {
@@ -26,9 +26,7 @@ import {
   getClinicalCatalog,
   previewClinicalSign
 } from '../../shell/api-client.ts'
-import {
-  type CompletedCaseCorrectionTarget
-} from './doctor-completed-cases.tsx'
+import type { CompletedCaseCorrectionTarget } from './doctor-completed-cases.tsx'
 import { useWorkspaceCardView, WorkspaceTabs } from '../../shell/workspace-card-layout.tsx'
 import {
   getWorkspaceErrorMessage,
@@ -45,7 +43,7 @@ import { type ClinicalDocumentUpdates } from './clinical-document-updates.tsx'
 import { useRefetchDiseasePacksOnChange } from '../cds/index.ts'
 import { DoctorAssistantSummary } from './doctor-assistant-summary.tsx'
 import { type ConsultationPageAction } from './consultation-page.tsx'
-import { DiagnosisPage, type DiagnosisPageActions } from './diagnosis-page.tsx'
+import type { DiagnosisPageActions } from './diagnosis-page.tsx'
 import { FloatingConsultationWidget } from './floating-consultation-widget.tsx'
 import { useFloatingConsultationStore } from './floating-consultation-store.ts'
 import { doctorCaseStatusLabel } from './doctor-case-status.ts'
@@ -53,7 +51,7 @@ import { caseDetailSectionByCompletionTarget, caseInvestigationRequests, encount
 import { DoctorDraftScope, DoctorDraftField as Field } from './doctor-draft-fields.tsx'
 import { useDoctorPreparation } from './doctor-preparation-state.tsx'
 import { RevisitEditor } from './doctor-revisit-editor.tsx'
-import { ImagingPage, type ImagingPageActions } from './imaging-page.tsx'
+import type { ImagingPageActions } from './imaging-page.tsx'
 import {
   ClinicalDownstreamReturns,
   ChangesetRecoveryPanel,
@@ -68,18 +66,30 @@ import {
   type ChangesetRecoverRequest,
 } from '../clinical-proposal/index.ts'
 import { useOutpatientChangeset } from './outpatient-changeset-context.tsx'
-import {
-  LaboratoryPage,
-  type LaboratoryPageActions
-} from './laboratory-page.tsx'
-import { PathologyPage, type PathologyPageActions } from './pathology-page.tsx'
-import { OutpatientReportReader } from './outpatient-report-reader.tsx'
+import type { LaboratoryPageActions } from './laboratory-page.tsx'
+import type { PathologyPageActions } from './pathology-page.tsx'
 import { PatientBanner } from './patient-summary.tsx'
 import { SectionErrorBoundary } from '../../shell/runtime-error-boundary.tsx'
-import { buildOutpatientClinicalScoreRevision, OutpatientClinicalScoresDisclosure } from '../cds/index.ts'
+import { buildOutpatientClinicalScoreRevision, loadOutpatientScores } from '../cds/index.ts'
 import { DoctorHistoryPanel } from './doctor-history-panel.tsx'
-import { PrescriptionPage, type PrescriptionPageActions } from './prescription-page.tsx'
+import type { PrescriptionPageActions } from './prescription-page.tsx'
 import { DoctorCaseLayout, DoctorCasePanel } from './responsive-layout.tsx'
+
+const OutpatientClinicalScoresDisclosure = lazyWorkspace(loadOutpatientScores, 'parent')
+const loadDiagnosis = () => import('./diagnosis-page.tsx').then(mod => ({ default: mod.DiagnosisPage }))
+const loadPrescription = () => import('./prescription-page.tsx').then(mod => ({ default: mod.PrescriptionPage }))
+const DiagnosisPage = lazyWorkspace(loadDiagnosis)
+const PrescriptionPage = lazyWorkspace(loadPrescription)
+const loadLaboratory = () => import('./laboratory-page.tsx').then(mod => ({ default: mod.LaboratoryPage }))
+const loadExamination = () => import('./examination-page.tsx').then(mod => ({ default: mod.ExaminationPage }))
+const loadPathology = () => import('./pathology-page.tsx').then(mod => ({ default: mod.PathologyPage }))
+const loadReportReader = () => import('./outpatient-report-reader.tsx').then(mod => ({ default: mod.OutpatientReportReader }))
+const loadImaging = () => import('./imaging-page.tsx').then(mod => ({ default: mod.ImagingPage }))
+const ImagingPage = lazyWorkspace(loadImaging)
+const LaboratoryPage = lazyWorkspace(loadLaboratory)
+const ExaminationPage = lazyWorkspace(loadExamination)
+const PathologyPage = lazyWorkspace(loadPathology)
+const OutpatientReportReader = lazyWorkspace(loadReportReader)
 
 export function CaseDetail({
   investigationActionContext,
@@ -235,6 +245,12 @@ export function CaseDetail({
   const sectionView = useWorkspaceCardView('doctor-case-section')
   const parsedSection = doctorCaseSectionSchema.safeParse(sectionView.tab)
   const activeSection = parsedSection.success && parsedSection.data !== 'consultation' ? parsedSection.data : 'record'
+  const [visited, setVisited] = useState({ diagnosis: false, prescription: false })
+  useEffect(() => {
+    if ((activeSection === 'diagnosis' || activeSection === 'prescription') && !visited[activeSection]) {
+      setVisited(current => ({ ...current, [activeSection]: true }))
+    }
+  }, [activeSection, visited])
   const floatingConsultationExpanded = useFloatingConsultationStore(state => state.expanded)
   const showFloatingConsultationPill = detail.consultation !== undefined && !floatingConsultationExpanded && pillContainer === undefined
   useRefetchDiseasePacksOnChange({ caseId: detail.caseId, kind: 'outpatient' }, recommendationScope, activeSection)
@@ -291,14 +307,22 @@ export function CaseDetail({
 
   useEffect(() => {
     if (pendingNavigation === undefined) return
-    const target = detailRoot.current?.querySelector<HTMLElement>(
-      `#${encounterCompletionTargetElementIds[pendingNavigation.target]}`,
-    )
-    if (target === null || target === undefined) return
-    target.focus()
-    target.scrollIntoView?.({ block: 'start' })
-    if (pendingNavigation.source === 'correction') onCorrectionNavigationHandled()
-    setPendingNavigation(undefined)
+    const root = detailRoot.current
+    if (!root || activeSection !== caseDetailSectionByCompletionTarget[pendingNavigation.target]) return
+    const observer = new MutationObserver(focusTarget)
+    function focusTarget() {
+      if (!pendingNavigation) return
+      const target = root?.querySelector<HTMLElement>(`#${encounterCompletionTargetElementIds[pendingNavigation.target]}`)
+      if (!target) return
+      observer.disconnect()
+      target.focus()
+      target.scrollIntoView?.({ block: 'start' })
+      if (pendingNavigation.source === 'correction') onCorrectionNavigationHandled()
+      setPendingNavigation(undefined)
+    }
+    observer.observe(root, { childList: true, subtree: true })
+    focusTarget()
+    return () => observer.disconnect()
   }, [activeSection, investigationView.category, onCorrectionNavigationHandled, pendingNavigation])
 
   const navigateToCompletionTarget = useCallback((target: EncounterCompletionTarget): void => {
@@ -523,7 +547,8 @@ export function CaseDetail({
     if (target.investigationKind !== undefined && investigationView.category !== target.investigationKind) {
       onSelectInvestigation(target.investigationKind)
     }
-    const rafId = window.requestAnimationFrame(() => {
+    const observer = new MutationObserver(locate)
+    function locate() {
       const rootEl = detailRoot.current
       let targetEl: HTMLElement | null = null
       if (rootEl !== null && target.fieldPath !== undefined) {
@@ -538,10 +563,19 @@ export function CaseDetail({
       if (targetEl === null && rootEl !== null && target.section !== undefined) {
         targetEl = rootEl.querySelector<HTMLElement>(`[data-changeset-section="${target.section}"]`)
       }
+      if (!targetEl && rootEl && (target.section === 'diagnosis' || target.section === 'prescription')) {
+        observer.observe(rootEl, { childList: true, subtree: true })
+        return
+      }
+      observer.disconnect()
       scrollAndFlashProposalElement(targetEl)
       clearLocateRequest(nonce)
-    })
-    return () => window.cancelAnimationFrame(rafId)
+    }
+    const rafId = window.requestAnimationFrame(locate)
+    return () => {
+      observer.disconnect()
+      window.cancelAnimationFrame(rafId)
+    }
   }, [activeSection, clearLocateRequest, investigationView.category, locateRequest, onSelectInvestigation, setActiveSection])
 
   const attentionGroups = listAttentionGroups(changeset)
@@ -725,7 +759,7 @@ export function CaseDetail({
             </div>
           </DoctorDraftScope></DoctorCasePanel>
 
-          <DoctorCasePanel keepMounted={detail.consultation !== undefined} value="diagnosis"><DoctorDraftScope caseId={detail.caseId} kind="diagnosis" revision={clinicalReadOnly ? 0 : agentDraftHydrationRevisions['diagnosis'] ?? 0} locale={locale}>
+          <DoctorCasePanel keepMounted={detail.consultation !== undefined && visited.diagnosis} value="diagnosis"><DoctorDraftScope caseId={detail.caseId} kind="diagnosis" revision={clinicalReadOnly ? 0 : agentDraftHydrationRevisions['diagnosis'] ?? 0} locale={locale}>
             <fieldset className="min-w-0 border-0 p-0" disabled={preparation?.submitting('diagnosis') === true}>
               {detail.consultation === undefined ? revisitWorkflow : catalog.isPending ? (
                 <Skeleton className="h-72 w-full" />
@@ -903,7 +937,7 @@ export function CaseDetail({
             </Tabs>
           </DoctorCasePanel>
 
-          <DoctorCasePanel keepMounted={detail.consultation !== undefined} value="prescription"><DoctorDraftScope caseId={detail.caseId} kind="prescription" revision={clinicalReadOnly ? 0 : agentDraftHydrationRevisions['prescription'] ?? 0} locale={locale}>
+          <DoctorCasePanel keepMounted={detail.consultation !== undefined && visited.prescription} value="prescription"><DoctorDraftScope caseId={detail.caseId} kind="prescription" revision={clinicalReadOnly ? 0 : agentDraftHydrationRevisions['prescription'] ?? 0} locale={locale}>
             {changesetController ? <ClinicalDownstreamReturns controller={changesetController} locale={locale} readOnly={clinicalReadOnly}
               groups={changeset?.groups.filter(group => group.groupKind === 'prescription-sheet' || group.groupKind === 'medication-conclusion')} /> : null}
             {detail.consultation === undefined || catalog.isPending ? (

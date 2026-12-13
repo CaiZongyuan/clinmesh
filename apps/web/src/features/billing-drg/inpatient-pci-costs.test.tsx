@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import '../../shell/workspace-catalogs.ts'
 import { cleanup, render, screen, within } from '@testing-library/react'
 import { inpatientCostsSchema } from '@clinmesh/contracts/inpatient-drg-simulation'
 import { afterEach, expect, it } from 'vitest'

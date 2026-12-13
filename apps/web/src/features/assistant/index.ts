@@ -1,5 +1,5 @@
 import './assistant-panel.css'
-export { quoteAmbientSegment } from './ambient-quote.ts'
+export { deferAmbientQuotes, quoteAmbientSegment } from './ambient-quote.ts'
 export { SessionRecoveryNotice } from './session-recovery-notice.tsx'
 export { agentQueryKeys, isAgentSessionQueryKey, patchSessionSummaryInDetailCache, patchSessionSummaryInLists, removeSessionFromCaches, writeSessionDetailCache, type AgentActorScope } from './agent-query-keys.ts'
 export { compactAgentSession, createAgentSession, createClinicianMemory, deleteAgentSession, deleteClinicianMemory, exportAgentSession, forkAgentSession, getAgentCapabilities, getAgentExecutionPolicy, getAgentSession, getLlmProviderCatalog, getLlmProviderStatus, listAgentSessions, listClinicalEntities, listClinicianMemories, mergeNewerSessionDetail, recallQueuedAgentInput, renameAgentSession, resetAgentSession, resolveAgentApproval, retryLatestAgentMessage, searchAgentSessions, sendAgentMessage, stopAgentSession, subscribeAgentSessionEvents, testLlmProvider, updateAgentExecutionPolicy, updateAgentSession, updateClinicianMemory } from './agent-sessions-api.ts'
@@ -21,7 +21,7 @@ export const loadDevReflectionsApi = import.meta.env.DEV
   ? () => import('./dev-reflections-api.ts')
   : null
 export { type AssistantMessageEnter, type AssistantOngoingIndicator, type AssistantReasoningDisplay, type AssistantSoundCueMode, setReasoningDisplayPreference, setShowLiveThinkingPreference, updateAssistantUxPreferences, useAssistantUxPreferences, useEffectiveReasoningDisplay } from './assistant-ux-storage.ts'
-export { ClinicianAssistantSidebar } from './clinician-assistant-sidebar.tsx'
+export const loadClinicianAssistantSidebar = () => import('./clinician-assistant-sidebar.tsx').then(mod => ({ default: mod.ClinicianAssistantSidebar }))
 export { ContextInspectorOverlay } from './context-inspector-overlay.tsx'
 export { GenerativeWidgetCard } from './generative-widget.tsx'
 export { composeOutgoingAgentMessage, useClinicianChatController, type ClinicianChatController, type ClinicianChatNewSessionScope, type FocusedArtifactContext, type PendingBranchEdit, type ReadyArtifactBlock, type UseClinicianChatControllerOptions } from './use-clinician-chat-controller.ts'
