@@ -1,6 +1,8 @@
 import type { AgentContentBlock } from '@clinmesh/contracts/agent-sessions'
 import {
   CHANGESET_GROUP_ROOT_PREFIX,
+  hasDraftClinicianContent,
+  isEmptyDraftGroup,
   isPhysicalExamFindingFieldPath,
   ambientSegmentReference,
   isAllowedAmbientField,
@@ -176,6 +178,8 @@ export function isFieldPathLocked(
   }
   return false
 }
+
+export { hasDraftClinicianContent, isEmptyDraftGroup }
 
 export function hasAdoptedGroupContent(
   groupKind: ClinicalChangesetGroupKind,
