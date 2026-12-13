@@ -168,8 +168,8 @@ describe('extractEntityHubProjection', () => {
     for (const kind of allKinds) {
       expect(first.stats.countsByKind[kind], `kind ${kind} should be populated`).toBeGreaterThan(0)
     }
-    expect(first.stats.countsByKind.object).toBe(17)
-    expect(first.stats.countsByKind.action).toBe(43)
+    expect(first.stats.countsByKind.object).toBe(18)
+    expect(first.stats.countsByKind.action).toBe(45)
     expect(first.stats.countsByKind.rule).toBe(15)
     expect(first.stats.countsByKind.term).toBeGreaterThanOrEqual(120)
     expect(first.stats.countsByKind.operation).toBeGreaterThanOrEqual(220)
@@ -197,6 +197,7 @@ describe('extractEntityHubProjection', () => {
     const byId = new Map(first.entities.map(e => [e.id, e]))
     expect(byId.get('term:command')?.portalRoute).toBe('/docs/glossary?term=command')
     expect(byId.get('obj:AGG-ENCOUNTER')?.portalRoute).toBe('/ontology/?object=AGG-ENCOUNTER')
+    expect(byId.get('obj:AGG-CARE-PLAN')?.portalRoute).toBe('/ontology/?object=AGG-CARE-PLAN')
     expect(byId.get('op:encounter.complete')?.portalRoute).toBe('/agent/operations?op=encounter.complete')
     expect(byId.get('mod:apps/server')?.portalRoute).toBe('/architecture/?module=apps%2Fserver')
     expect(byId.get('rule:RULE-COMPLETION-SEVEN-GATES')?.portalRoute).toBe('/ontology/models')

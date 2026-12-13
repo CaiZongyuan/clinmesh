@@ -1,4 +1,5 @@
 import { expect } from 'vitest'
+import { planReadOutput } from '@clinmesh/contracts/care-plan'
 import { z } from 'zod'
 import { confirmPatientPackBindingResponseSchema, exitImpactResponseSchema, subjectPackReadResponseSchema } from '@clinmesh/contracts/patient-pack-binding'
 import { runCli } from '../../../cli/src/cli.ts'
@@ -7,7 +8,7 @@ import { createRuntimeDependencies } from '../../../cli/src/runtime.ts'
 async function enrollmentCli(
   runtime: { app: { fetch(request: Request): Response | Promise<Response> } },
   doctor: { cookie: string; actor: { practitionerRoleId?: string | undefined } },
-  input: unknown, args: string[],
+  input: unknown, args: string[], prefix = ['doctor', 'patient', 'disease-pack-binding'],
 ) {
   const dependencies = createRuntimeDependencies({ env: { CLINMESH_PROFILE: 'doctor' },
     fetch: async (input, init) => runtime.app.fetch(input instanceof Request && init === undefined ? input : new Request(input, init)),
@@ -15,9 +16,13 @@ async function enrollmentCli(
   })
   let output = ''
   let error = ''
-  const exit = await runCli(['doctor', 'patient', 'disease-pack-binding', ...args], { stdout: { write: text => { output += text } }, stderr: { write: text => { error += text } } }, { ...dependencies, readStdin: async () => JSON.stringify(input) })
+  const exit = await runCli([...prefix, ...args], { stdout: { write: text => { output += text } }, stderr: { write: text => { error += text } } }, { ...dependencies, readStdin: async () => JSON.stringify(input) })
   expect(exit, error).toBe(0)
   return JSON.parse(output) as unknown
+}
+
+export async function readCarePlanCli(runtime: Parameters<typeof enrollmentCli>[0], doctor: Parameters<typeof enrollmentCli>[1], planId: string) {
+  return z.object({ data: planReadOutput }).parse(await enrollmentCli(runtime, doctor, {}, ['read', '--plan-id', planId], ['longitudinal', 'care-plan'])).data
 }
 
 export async function writeEnrollmentCli(runtime: Parameters<typeof enrollmentCli>[0], doctor: Parameters<typeof enrollmentCli>[1], input: unknown, key: string, action: 'confirm' | 'exit') {

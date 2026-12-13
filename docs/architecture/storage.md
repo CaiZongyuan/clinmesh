@@ -62,7 +62,7 @@ fhir_sp_string(workspace_id, epoch, resource_type, resource_id, param, normalize
 
 ### FHIR 投影
 
-当前 `domain-projection` 包含 `AuditEvent`、`InventoryItem`、`ImagingStudy` 和 `Procedure` 四类资源，以稳定 logical id 直接关联审计、库存、影像检查或手术实施事实（不另建 `domain_resource_link` 表），与领域写入、Search 索引、历史版本在同一 SQLite 事务原子提交；投影失败则整笔 Command 回滚，HTTP FHIR generic 写请求一律拒绝。
+`domain-projection` 包含 `AuditEvent`、`InventoryItem`、`ImagingStudy`、`Procedure` 和 `CarePlan` 等资源。`CarePlan` 以计划编号关联 `longitudinal-care` 的 `care_plan` 与不可变的 `care_plan_revision`。投影使用稳定 logical id 关联领域事实，与领域写入、Search 索引、历史版本在同一 SQLite 事务原子提交。投影失败则整笔 Command 回滚，HTTP FHIR generic 写请求一律拒绝。
 
 <a id="94-标识符"></a>
 

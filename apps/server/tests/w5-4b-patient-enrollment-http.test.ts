@@ -5,7 +5,8 @@ import { adminDiseasePackEnablementResponseSchema } from '@clinmesh/contracts/di
 import { diseasePackRuntimeBundleSchema, diseasePackToggleResponseSchema } from '@clinmesh/contracts/disease-pack'
 import { enableLegacyPack } from './fixtures/legacy-pack-toggle.ts'
 import { subjectPackReadResponseSchema, subjectPackWriteResponseSchema } from '@clinmesh/contracts/patient-pack-binding'
-import { CommandExecutor, FhirRepository, commandRequestHash } from '../src/kernel/index.ts'
+import { bindInProcessDelegatedSessionRequest, CommandExecutor, FhirRepository, commandRequestHash } from '../src/kernel/index.ts'
+import { adoptClinicalChangesetResponseSchema, editClinicalChangesetResponseSchema, previewClinicalChangesetSignResponseSchema, signClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
 import { z } from 'zod'
 import { selectAdditionalDoctorRole } from './fixtures/outpatient-workflow-http-helpers.ts'
 import { HOSPITAL_CATALOG_PORT } from '../src/modules/hospital-catalog/index.ts'
@@ -15,7 +16,7 @@ import { clinicalReportedFactSchema } from '@clinmesh/contracts/clinical-reporte
 import { clinicalFactLedgerSchema, clinicalFactVerificationResponseSchema } from '@clinmesh/contracts/clinical-fact-ledger'
 import { confirmPatientPackBindingResponseSchema, exitImpactResponseSchema, readPatientPackBindingsResponseSchema } from '@clinmesh/contracts/patient-pack-binding'
 import { commandReceiptLookupSchema } from '@clinmesh/contracts/his-operations'
-import { previewExitCli, readSubjectCli, writeEnrollmentCli } from './fixtures/patient-pack-cli.ts'
+import { previewExitCli, readSubjectCli, writeEnrollmentCli, readCarePlanCli } from './fixtures/patient-pack-cli.ts'
 import { applyMigrations, backupDatabase, canonicalStateHash, expectedSchemaVersion, openClinMeshDatabase, restoreDatabase } from '../src/infrastructure/sqlite/database.ts'
 import { confirmDiagnosisResponseSchema, diagnosisDraftResponseSchema, directIntakeResponseSchema } from '@clinmesh/contracts/his'
 import { AuditQuery, WorkspaceRepository } from '../src/kernel/index.ts'
@@ -27,7 +28,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { createPatientResponseSchema, doctorQueueSchema, registrationCatalogSchema, registrationResponseSchema, triageResponseSchema, startVisitResponseSchema } from '@clinmesh/contracts/his'
 import { createClinMeshRuntime } from '../src/runtime.ts'
 import { FAST_TEST_PASSWORD_HASHER } from './fixtures/test-runtime.ts'
@@ -866,6 +867,322 @@ it('具备患者责任的非人类医生也不能首次执行退出命令', asyn
   expect(service.read(work.doctor.actor, patientId).items).toMatchObject([{ status: 'active', revision }])
 })
 
+it.each(['相同', '冲突'])('W4-8a 指定单份套餐和查询全部套餐按返回范围去重并筛查跨包参数%s', async scenario => {
+  const world = await open()
+  const { caseId, patientId } = await startCase(world)
+  const { cookie, actor } = world.doctor
+  const headers = { cookie, 'x-clinmesh-practitioner-role': actor.practitionerRoleId! }
+  const packs = world.runtime.diseasePacks
+  const summary = packs.activeRuntimeSummaryForSubject(actor, { id: caseId, kind: 'outpatient', patientId }, '2026-12-12T00:00:00Z')
+  const coronary = summary.registry.getEffective('coronary-cad')
+  const renal = summary.registry.getEffective('t2dm-renal-care')
+  const original = coronary.pack.orderSets!.find(template => template.id === 'chest-pain-stat-workup')!
+  const alternative = structuredClone(original)
+  alternative.id = 'synthetic-workup'
+  const option = alternative.items[0]!.options![0]!
+  if (option.kind !== 'examination') throw new Error('合成检查夹具已变化')
+  if (scenario === '冲突') option.indication = '合成冲突参数'
+  const effective = [coronary, { ...renal, pack: { ...renal.pack, orderSets: [alternative] } }]
+  const registry = { ...summary.registry, listEffective: () => effective }
+  const mock = vi.spyOn(packs, 'activeRuntimeSummaryForSubject').mockReturnValue({ ...summary, registry,
+    blockedPackIds: [], hasStageScopeRestriction: true, allowedPackOrderSetIds: [original.id, alternative.id] })
+  try {
+    for (const suffix of ['', `?templateId=${original.id}`, `?templateId=${alternative.id}`]) {
+      const result = await world.runtime.app.request(`/api/his/v1/doctor/cases/${caseId}/order-set-drafts${suffix}`, { headers })
+      expect(result.status, await result.clone().text()).toBe(200)
+      const { drafts } = orderSetDraftBundleSchema.parse(await result.json())
+      expect(drafts).toHaveLength(suffix ? 1 : 2)
+      if (suffix) expect(drafts[0]!.template.id).toBe(new URLSearchParams(suffix).get('templateId'))
+      for (const [index, draft] of drafts.entries()) {
+        if (scenario === '冲突') {
+          expect(draft.items[0]).toMatchObject({ candidate: null, disposition: 'excluded',
+            reasons: expect.arrayContaining([expect.objectContaining({ code: 'conflicting-pack-item' })]) })
+        } else if (index === 0) {
+          expect(draft.items[0]).toMatchObject({ candidate: { kind: 'examination' }, disposition: 'ready' })
+        } else {
+          expect(draft.items[0]).toMatchObject({ candidate: null, disposition: 'skipped',
+            reasons: expect.arrayContaining([expect.objectContaining({ code: 'duplicate-pack-item' })]) })
+        }
+      }
+    }
+  } finally { mock.mockRestore() }
+})
+
+it('W4-8a 患者双包按决定签批，不覆盖同一患者本次门诊采用', async () => {
+  const world = await open()
+  const { patientId, caseId } = await startCase(world)
+  const { cookie, actor } = world.doctor
+  world.assign(patientId)
+  const headers = { cookie, origin: 'http://localhost', 'content-type': 'application/json', 'x-clinmesh-practitioner-role': actor.practitionerRoleId! }
+  const post = (path: string, input: unknown) => world.runtime.app.request(`/api/his/v1/${path}`, {
+    method: 'POST', headers: { ...headers, 'idempotency-key': randomUUID() }, body: JSON.stringify({ input }),
+  })
+  const source = { subjectKind: 'patient' as const, subjectId: patientId }
+  const outpatient = { subjectKind: 'outpatient' as const, subjectId: caseId }
+  const declarations = world.runtime.moduleHost.ports.resolve(DISEASE_PACK_DECLARATION_READ_PORT)
+  const bindings = () => declarations.readSubjectBindings!(actor, { patientId, ...outpatient }).items
+  const packVersion = '2026-12-11.r1'
+  const actions = ['coronary-cad', 't2dm-renal-care'].map(packId => ({ packId, packVersion, kind: 'activate', bindingRevision: 1,
+    decisionId: `followup.${packId}`, protocol: declarations.getDeclaration(packId, packVersion)!.followUpProtocols[0]!, goals: [packId], reason: '合成随访' }))
+  for (const { packId } of actions) {
+    for (const subject of [source, outpatient]) {
+      const adoption = await post(`patients/${patientId}/disease-pack-bindings/adopt`, { ...subject, packId, packVersion,
+        expectedRevision: subject === outpatient ? bindings().find(entry => entry.binding.packId === packId)?.binding.revision ?? 0 : 0, reason: '合成采用' })
+      expect(adoption.status, await adoption.clone().text()).toBe(200)
+    }
+  }
+  const before = bindings()
+  const read = declarations.readSubjectBindings!.bind(declarations)
+  const decisions = actions.map(action => ({ decisionId: 'followup.main', packId: action.packId, packVersion,
+    protocolId: action.protocol.id, protocolVersion: action.protocol.version }))
+  const explicit = vi.spyOn(declarations, 'readSubjectBindings').mockImplementation((scope, key) => ({ ...read(scope, key),
+    followUpDecisions: decisions }))
+  const edit = (draft: unknown) => post('clinical-changesets/actions/edit', { ...source, expectedRev: 0,
+    edits: [{ groupKind: 'longitudinal-action', operations: [{ kind: 'set', fieldPath: 'longitudinal.actions', value: draft }] }] })
+  expect((await edit({ patientId, actions: actions.map(action => ({ ...action, decisionId: 'followup.main' })) })).status).toBe(422)
+  expect((await edit({ patientId, actions })).status).toBe(409)
+  for (const [index, entry] of decisions.entries()) entry.decisionId = actions[index]!.decisionId
+  const choices = await world.runtime.app.request(`/api/his/v1/longitudinal/care-plans?patientId=${patientId}&subjectKind=patient&subjectId=${patientId}`, { headers })
+  expect(await choices.json()).toMatchObject({ candidates: actions.map(({ packId, decisionId }) => ({ packId, decisionId })) })
+  expect((await edit({ patientId: randomUUID(), actions })).status).toBe(403)
+  expect((await edit({ patientId, actions: actions.map(action => ({ ...action, bindingRevision: 2 })) })).status).toBe(409)
+  expect((await edit({ patientId, actions: actions.map(action => ({ ...action, protocol: { ...action.protocol,
+    referralConditions: action.protocol.referralConditions.map(rule => ({ ...rule, id: 'forged-id' })) } })) })).status).toBe(409)
+  const edited = await edit({ patientId, actions })
+  expect(edited.status, await edited.clone().text()).toBe(200)
+  const { data: { changeset } } = z.object({ data: z.object({ changeset: z.object({ rev: z.number(), groups: z.array(z.object({ groupId: z.string() })).length(1) }) }) }).parse(await edited.json())
+  const selection = { ...source, expectedRev: changeset.rev, selectedGroupIds: [changeset.groups[0]!.groupId] }
+  const preview = await post('clinical-changesets/actions/preview-sign', selection)
+  const { payloadDigest } = z.object({ canSign: z.literal(true), payloadDigest: z.string() }).parse(await preview.json())
+  const signed = await post('clinical-changesets/actions/sign', { ...selection, previewDigest: payloadDigest })
+  expect(signed.status, await signed.clone().text()).toBe(200)
+  explicit.mockRestore()
+  expect(bindings()).toEqual(before)
+  const plans = world.runtime.database.driver.prepare('SELECT plan_id,pack_id FROM care_plan ORDER BY pack_id').all()
+  expect(plans).toHaveLength(2)
+  for (const [index, action] of actions.entries()) {
+    const { plan_id } = z.object({ plan_id: z.string(), pack_id: z.literal(action.packId) }).parse(plans[index])
+    expect(declarations.readSubjectBindings!(actor, { patientId, subjectKind: 'care-plan', subjectId: plan_id }).items)
+      .toMatchObject([{ binding: { packId: action.packId, decisionChoices: { [action.decisionId]: { declarationId: action.protocol.id } } } }])
+  }
+})
+
+it.each(['propose', 'edit'])('W4-8a 门诊全部采纳病历和计划，保留医生编辑 %s', async mode => {
+  const world = await open()
+  const { patientId, caseId } = await startCase(world)
+  const { actor, cookie } = world.doctor
+  const source = { subjectKind: 'outpatient', subjectId: caseId }
+  const pack = { packId: 'coronary-cad', packVersion: '2026-12-11.r1' }
+  const headers = { cookie, origin: 'http://localhost', 'content-type': 'application/json', 'x-clinmesh-practitioner-role': actor.practitionerRoleId! }
+  const binding = await world.runtime.identity.resolveDelegatedSessionBinding!(new Headers(headers))
+  const send = async (path: string, input: object) => {
+    const delegated = path.endsWith('/propose')
+    const request = new Request(`http://localhost/api/his/v1/${path}`, { method: 'POST',
+      headers: { ...(delegated ? { origin: headers.origin, 'content-type': 'application/json' } : headers), 'idempotency-key': randomUUID() },
+      body: JSON.stringify({ input: { ...source, ...input } }) })
+    if (delegated) bindInProcessDelegatedSessionRequest(request.headers, { ...actor, roleCode: z.literal('outpatient-doctor').parse(actor.roleCode),
+      actorId: 'actor-clinician-assistant', delegatingActorId: actor.actorId,
+      delegatedSessionId: binding.authSessionId, practitionerId: actor.practitionerId!, practitionerRoleId: actor.practitionerRoleId!,
+      organizationId: actor.organizationId!, locationId: actor.locationId! })
+    const response = await world.runtime.app.fetch(request)
+    expect(response.status, await response.clone().text()).toBe(200)
+    return response.json()
+  }
+  await world.confirm(patientId, confirmation(caseId))
+  await send(`patients/${patientId}/disease-pack-bindings/adopt`, { ...pack, expectedRevision: 1, reason: '随访' })
+  const protocol = world.runtime.moduleHost.ports.resolve(DISEASE_PACK_DECLARATION_READ_PORT).getDeclaration(pack.packId, pack.packVersion)!.followUpProtocols[0]
+  const value = { patientId, actions: [{ kind: 'activate', ...pack, bindingRevision: 2, decisionId: 'followup.main', protocol, goals: ['个体目标'], reason: '随访' }] }
+  const endpoint = 'clinical-changesets/actions/'
+  await send(endpoint + 'propose', { expectedRev: 0, turnId: randomUUID(), proposals: [{ groupKind: 'clinical-note',
+    entries: [{ operation: 'set', fieldPath: 'clinicalNote.presentIllness', value: '合成现病史' }] }] })
+  const fieldPath = 'longitudinal.actions'
+  await send(endpoint + mode, mode === 'edit' ? { expectedRev: 1, edits: [{ groupKind: 'longitudinal-action', operations: [{ kind: 'set', fieldPath, value }] }] }
+    : { expectedRev: 1, turnId: randomUUID(), proposals: [{ groupKind: 'longitudinal-action', entries: [{ operation: 'set', fieldPath, value }] }] })
+  const result = adoptClinicalChangesetResponseSchema.parse(await send(endpoint + 'adopt', { expectedRev: 2, scope: 'all' })).data
+  expect(result.adoptedEntries.map(entry => entry.fieldPath).sort()).toEqual(mode === 'edit' ? ['clinicalNote.presentIllness'] : ['clinicalNote.presentIllness', fieldPath])
+  expect(result.changeset.rev).toBe(3)
+  expect(result.changeset.groups.every(group => !group.agentDrafts.length)).toBe(true)
+  expect(result.changeset.groups.find(group => group.groupKind === 'longitudinal-action')).toMatchObject({ payload: value, lockedFieldPaths: [fieldPath] })
+  const completed = editClinicalChangesetResponseSchema.parse(await send(endpoint + 'edit', {
+    expectedRev: result.changeset.rev, edits: [{ groupKind: 'clinical-note', operations: Object.entries({
+      chiefComplaint: '合成主诉', physicalExamination: '合成查体', assessment: '合成评估', disposition: '门诊随诊', followUp: '一周复诊',
+    }).map(([field, value]) => ({ kind: 'set', fieldPath: `clinicalNote.${field}`, value })) }],
+  })).data.changeset
+  const note = completed.groups.find(group => group.groupKind === 'clinical-note')!
+  const plan = completed.groups.find(group => group.groupKind === 'longitudinal-action')!
+  const order = mode === 'edit' ? [note, plan] : [plan, note]
+  let expectedRev = completed.rev
+  for (const group of order) {
+    const selection = { expectedRev, selectedGroupIds: [group.groupId] }
+    const preview = previewClinicalChangesetSignResponseSchema.parse(await send(endpoint + 'preview-sign', selection))
+    expect(preview.groups.map(item => item.groupId)).toEqual([group.groupId])
+    expect(preview.canSign, JSON.stringify(preview.groups)).toBe(true)
+    const signed = signClinicalChangesetResponseSchema.parse(await send(endpoint + 'sign', {
+      ...selection, previewDigest: preview.payloadDigest, expectedVersions: preview.expectedVersions,
+    })).data
+    expect(signed.groups).toMatchObject([{ groupId: group.groupId, status: 'committed' }])
+    if (group === order[0]) expect(signed.changeset.groups.find(item => item.groupId === order[1]!.groupId))
+      .toMatchObject({ status: 'draft', payload: order[1]!.payload })
+    expectedRev = signed.changeset.rev
+  }
+})
+
+it('W4-8a 门诊双计划一次签批，原键恢复，退出旧指纹失效', async () => {
+  const world = await open()
+  const { patientId, caseId } = await startCase(world)
+  const { cookie, actor } = world.doctor
+  const headers = { cookie, origin: 'http://localhost', 'content-type': 'application/json', 'x-clinmesh-practitioner-role': actor.practitionerRoleId! }
+  const post = (path: string, input: unknown, key: string = randomUUID()) => world.runtime.app.request(`/api/his/v1/${path}`, {
+    method: 'POST', headers: { ...headers, 'idempotency-key': key }, body: JSON.stringify({ input }),
+  })
+  const subject = { subjectKind: 'outpatient', subjectId: caseId }
+  const pack = { packId: 'coronary-cad', packVersion: '2026-12-11.r1' }
+  expect((await world.confirm(patientId, confirmation(caseId))).status).toBe(200)
+  world.assign(patientId)
+  const before = exitImpactResponseSchema.parse(await (await world.preview(patientId)).json())
+  expect((await post(`patients/${patientId}/disease-pack-bindings/adopt`, { ...subject, ...pack, expectedRevision: 1, reason: '随访' })).status).toBe(200)
+  const declaration = world.runtime.moduleHost.ports.resolve(DISEASE_PACK_DECLARATION_READ_PORT).getDeclaration(pack.packId, pack.packVersion)!
+  const actions = ['合成目标甲', '合成目标乙'].map((goal, index) => ({ kind: 'activate', ...pack, bindingRevision: 2,
+    decisionId: `followup.plan-${index}`, protocol: declaration.followUpProtocols[0], goals: [goal], reason: '随访' }))
+  const command = (action: string, input: object, key?: string) => post(`clinical-changesets/actions/${action}`, { ...subject, ...input }, key)
+  const edit = await command('edit', { expectedRev: 0, edits: [{ groupKind: 'longitudinal-action', operations: [
+    { kind: 'set', fieldPath: 'longitudinal.actions', value: { patientId, actions } },
+  ] }] })
+  expect(edit.status, await edit.clone().text()).toBe(200)
+  const { data: { changeset } } = z.object({ data: z.object({ changeset: z.object({ rev: z.number(), groups: z.array(z.object({ groupId: z.string() })).length(1) }) }) }).parse(await edit.json())
+  const selection = { expectedRev: changeset.rev, selectedGroupIds: [changeset.groups[0]!.groupId] }
+  const driver = world.runtime.database.driver
+  driver.exec(`CREATE TRIGGER reject_preview_team BEFORE INSERT ON care_team_assignment
+    WHEN NEW.subject_kind='care-plan' BEGIN SELECT RAISE(ABORT,'PREVIEW_TEAM_FAILURE'); END`)
+  const blocked = await command('preview-sign', selection)
+  expect(blocked.status).toBe(500)
+  driver.exec('DROP TRIGGER reject_preview_team')
+  const preview = await command('preview-sign', selection)
+  expect(preview.status, await preview.clone().text()).toBe(200)
+  const { payloadDigest } = z.object({ canSign: z.literal(true), payloadDigest: z.string() }).parse(await preview.json())
+  const restoredPreview = await world.runtime.app.request(`/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=${caseId}`, { headers })
+  expect(restoredPreview.status, await restoredPreview.clone().text()).toBe(200)
+  expect(await restoredPreview.json()).toMatchObject({ changeset: { lastPreview: { canSign: true, payloadDigest } } })
+  const sign = () => command('sign', { ...selection, previewDigest: payloadDigest }, 'plan-signature')
+  const db = world.runtime.database.driver
+  db.exec(`CREATE TEMP TRIGGER reject_second_plan BEFORE INSERT ON fhir_resource WHEN NEW.resource_type='CarePlan'
+    AND EXISTS (SELECT 1 FROM fhir_resource WHERE resource_type='CarePlan') BEGIN SELECT RAISE(ABORT,'PLAN_TEST_FAILURE'); END`)
+  const failed = await command('sign', { ...selection, previewDigest: payloadDigest })
+  expect(failed.status).toBe(500)
+  db.exec('DROP TRIGGER reject_second_plan')
+  for (const table of ['care_plan', 'care_plan_revision']) expect(db.prepare(`SELECT * FROM ${table}`).all()).toEqual([])
+  for (const table of ['patient_pack_binding', 'care_team_assignment', 'clinical_changeset']) {
+    expect(db.prepare(`SELECT * FROM ${table} WHERE subject_kind='care-plan'`).all()).toEqual([])
+  }
+  expect(db.prepare("SELECT * FROM fhir_resource WHERE resource_type='CarePlan'").all()).toEqual([])
+  const result = await sign()
+  expect(result.status, await result.clone().text()).toBe(200)
+  const receipt = await result.json()
+  expect(receipt).toMatchObject({ data: { outcome: 'committed', groups: [{ commandOperation: 'longitudinal.action.apply' }] } })
+  expect(await (await sign()).json()).toEqual(receipt)
+  expect(new AuditQuery(world.runtime.database).list(actor).filter(event => event.operation === 'longitudinal.action.apply' && event.outcome === 'success')).toHaveLength(1)
+  expect((await command('sign', { ...selection, previewDigest: 'a'.repeat(64) }, 'plan-signature')).status).toBe(409)
+  const impact = exitImpactResponseSchema.parse(await (await world.preview(patientId)).json())
+  expect(impact.plans).toHaveLength(2)
+  const planId = impact.plans[0]!.planId
+  const get = (path: string) => world.runtime.app.request(path, { headers })
+  const endpoint = '/api/his/v1/longitudinal/care-plans'
+  const list = await get(`${endpoint}?patientId=${patientId}`)
+  expect(list.status).toBe(200)
+  expect(await list.json()).toMatchObject({ plans: [{ version: 1 }, { version: 1 }] })
+  const detail = await (await get(`${endpoint}/${planId}`)).json()
+  expect(await readCarePlanCli(world.runtime, world.doctor, planId)).toEqual(detail)
+  expect(db.prepare("SELECT status FROM clinical_changeset WHERE subject_kind='care-plan'").all()).toEqual([{ status: 'open' }, { status: 'open' }])
+  const choices = await get(`${endpoint}?patientId=${patientId}&subjectKind=outpatient&subjectId=${caseId}`)
+  expect(await choices.json()).toMatchObject({ candidates: [
+    { ...pack, adopted: true, bindingRevision: 2, protocol: { id: 'cad-secondary-prevention-followup' } },
+    { packId: 't2dm-renal-care', packVersion: '2026-12-11.r1', adopted: false, bindingRevision: 0, protocol: { id: 't2dm-renal-medication-followup' } },
+  ] })
+  expect(detail).toMatchObject({ plan: { ...pack, patientId, planId, status: 'active', authorRoleId: actor.practitionerRoleId } })
+  expect(await (await get(`/fhir/R5/CarePlan/${planId}`)).json()).toMatchObject({ resourceType: 'CarePlan', id: planId, subject: { reference: `Patient/${patientId}` } })
+  expect(await (await get(`/fhir/R5/CarePlan/${planId}/_history`)).json()).toMatchObject({ entry: [{ resource: { id: planId } }] })
+  expect(await (await get(`/fhir/R5/CarePlan/${planId}/_history/1`)).json()).toMatchObject({ resourceType: 'CarePlan', id: planId })
+  expect(db.prepare("SELECT owner_kind FROM fhir_resource WHERE resource_type='CarePlan'").all()).toEqual([
+    { owner_kind: 'domain-projection' }, { owner_kind: 'domain-projection' },
+  ])
+  expect(await (await get(`/fhir/R5/CarePlan?patient=Patient/${patientId}&_total=accurate`)).json()).toMatchObject({ total: 2,
+    entry: [{ resource: { resourceType: 'CarePlan' } }, { resource: { resourceType: 'CarePlan' } }] })
+  expect(await (await world.exit(patientId, { packId: pack.packId, expectedRevision: 1, fingerprint: before.fingerprint, reason: '合成退出' })).json())
+    .toMatchObject({ error: { code: 'PACK_BINDING_IMPACT_CHANGED' } })
+  expect((await world.exit(patientId, { packId: pack.packId, expectedRevision: 1, fingerprint: impact.fingerprint, reason: '合成退出' })).status).toBe(200)
+  expect(await (await get(`${endpoint}/${planId}`)).json()).toEqual(detail)
+  expect(world.runtime.moduleHost.ports.resolve(DISEASE_PACK_DECLARATION_READ_PORT).readSubjectBindings!(actor,
+    { patientId, subjectKind: 'care-plan', subjectId: planId }).items).toMatchObject([{ binding: { ...pack, status: 'adopted' } }])
+  for (const invalid of ["status='invalid'", "status='revoked'", "termination_reason='禁止'", "goals_json='[]'", "pack_version='missing'"]) {
+    expect(() => db.exec(`UPDATE care_plan SET ${invalid}`)).toThrow(/constraint/i)
+  }
+  expect(() => db.exec(`INSERT INTO care_plan_revision SELECT * FROM care_plan_revision`)).toThrow(/UNIQUE/)
+  const insertCopy = db.transaction((expression: string) => {
+    db.prepare(`INSERT INTO care_plan SELECT workspace_id,epoch,'copy','copy',patient_id,origin_encounter_id,author_role_id,
+      organization_id,status,current_version,effective_at,pack_id,pack_version,protocol_id,protocol_version,goals_json,termination_reason
+      FROM care_plan WHERE plan_id=?`).run(planId)
+    db.prepare(`INSERT INTO care_plan_revision SELECT workspace_id,epoch,'copy',1,json_set(${expression},'$.planId','copy'),
+      author_role_id,revision_reason,created_at FROM care_plan_revision WHERE plan_id=?`).run(planId)
+    throw new Error('accepted invalid plan')
+  })
+  for (const field of ['subjectKind', 'subjectId', 'decisionId', 'patientId', 'originEncounterId', 'attendingRoleId', 'protocol',
+    'protocol.candidateTimepoints', 'goals', 'contentHash', 'bindingRevision', 'effectiveAt', 'reason', 'packVersion']) {
+    expect(() => insertCopy(`json_remove(snapshot_json,'$.${field}')`), field).toThrow(/INVALID_CARE_PLAN|CHECK/)
+  }
+  for (const invalid of ["'$.subjectId','other'", "'$.decisionId',123", "'$.decisionId',' '", "'$.subjectKind','patient'",
+    "'$.patientId','other'", "'$.protocol.id','other'", "'$.goals',json('[null]')"]) {
+    expect(() => insertCopy(`json_set(snapshot_json,${invalid})`), invalid).toThrow(/INVALID_CARE_PLAN|CHECK/)
+  }
+  expect(() => insertCopy('snapshot_json')).toThrow(/UNIQUE.*care_plan_source_decision/)
+  expect(() => db.exec(`INSERT INTO care_plan_revision SELECT workspace_id,'other',plan_id,version,snapshot_json,author_role_id,revision_reason,created_at FROM care_plan_revision`)).toThrow(/FOREIGN KEY/)
+  expect(() => db.exec(`UPDATE care_plan_revision SET snapshot_json='{}'`)).toThrow(/IMMUTABLE/)
+  expect(() => db.exec('DELETE FROM care_plan_revision')).toThrow(/IMMUTABLE/)
+  const backupPath = join(world.root, 'plan-backup.sqlite')
+  const backup = await backupDatabase(world.runtime.database, backupPath)
+  const freshHash = canonicalStateHash(world.runtime.database)
+  expect(backup.canonicalStateHash).toBe(freshHash)
+  const migrations = join(world.root, 'before-plan')
+  cpSync(new URL('../drizzle', import.meta.url), migrations, { recursive: true,
+    filter: path => !path.endsWith('.sql') || path.split('/').at(-1)! < '0177_' })
+  const upgraded = openClinMeshDatabase({ databasePath: join(world.root, 'upgraded.sqlite'), busyTimeoutMs: 5000 })
+  try {
+    applyMigrations(upgraded, migrations)
+    const target = upgraded.driver
+    target.exec('DROP TABLE disease_pack_activation_override; DROP TABLE disease_pack_exit_state; DROP TABLE disease_pack_registry_activation')
+    target.prepare('ATTACH DATABASE ? AS fixture').run(backupPath)
+    const tables = z.array(z.object({ name: z.string().regex(/^\w+$/) })).parse(target.prepare(`SELECT name FROM main.sqlite_schema
+      WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name!='schema_migration'
+        AND name IN (SELECT name FROM fixture.sqlite_schema WHERE type='table') ORDER BY rowid`).all())
+    target.transaction(() => {
+      target.pragma('defer_foreign_keys = ON')
+      for (const { name } of tables) {
+        const columns = z.array(z.object({ name: z.string().regex(/^\w+$/) })).parse(target.pragma(`table_info("${name}")`))
+          .map(column => `"${column.name}"`).join(',')
+        target.exec(`INSERT OR REPLACE INTO main."${name}" (${columns}) SELECT ${columns} FROM fixture."${name}"`)
+      }
+    })()
+    expect(applyMigrations(upgraded).applied).toEqual(['0177_care-plan.sql', '0178_patient-document.sql'])
+    target.transaction(() => {
+      const fields = 'workspace_id,epoch,plan_id,fhir_id,patient_id,origin_encounter_id,author_role_id,organization_id,status,current_version,effective_at,pack_id,pack_version,protocol_id,protocol_version,goals_json,termination_reason'
+      expect(target.prepare(`INSERT INTO care_plan (${fields}) SELECT ${fields} FROM fixture.care_plan`).run().changes).toBe(2)
+      expect(target.prepare('INSERT INTO care_plan_revision SELECT * FROM fixture.care_plan_revision').run().changes).toBe(2)
+    })()
+    target.exec('DETACH DATABASE fixture')
+    expect(target.pragma('foreign_key_check')).toEqual([])
+    expect(canonicalStateHash(upgraded)).toBe(freshHash)
+  } finally { upgraded.close() }
+  const restored = await restoreDatabase({ authorityDatabasePath: world.runtime.database.databasePath, backupPath,
+    destinationPath: join(world.root, 'restored.sqlite'), busyTimeoutMs: 5000, expectedSchemaVersion: expectedSchemaVersion() })
+  expect(restored.canonicalStateHash).toBe(backup.canonicalStateHash)
+  await world.runtime.close()
+  runtimes.splice(runtimes.indexOf(world.runtime), 1)
+  const restarted = await open(world.root)
+  const replay = await restarted.runtime.app.request('/api/his/v1/clinical-changesets/actions/sign', { method: 'POST',
+    headers: { ...headers, cookie: restarted.doctor.cookie, 'idempotency-key': 'plan-signature' },
+    body: JSON.stringify({ input: { ...subject, ...selection, previewDigest: payloadDigest } }) })
+  expect(await replay.json()).toEqual(receipt)
+})
+
 it('退出长期管理须患者责任，重启保留无计划快照，重新确认后仍可恢复退出原回执', async () => {
   const work = await open()
   const { patientId, caseId } = await startCase(work)
@@ -875,7 +1192,7 @@ it('退出长期管理须患者责任，重启保留无计划快照，重新确�
   const preview = await work.preview(patientId)
   expect(preview.status).toBe(200)
   const impact = z.object({ fingerprint: z.string() }).passthrough().parse(await preview.json())
-  expect(impact).toMatchObject({ patientId, packId: 'coronary-cad', revision: 1, status: 'not-installed', plans: [] })
+  expect(impact).toMatchObject({ patientId, packId: 'coronary-cad', revision: 1, status: 'complete', plans: [] })
   const body = { packId: 'coronary-cad', expectedRevision: 1, fingerprint: impact.fingerprint, reason: '患者转诊' }
   const other = await startCase(work)
   expect((await work.confirm(other.patientId, confirmation(other.caseId))).status).toBe(200)

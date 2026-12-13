@@ -14,6 +14,12 @@
 
 受委托的助手可经 `clinical-changeset.propose` 为 `diagnostic-closure` 提交一个 `longitudinal-action` 组。唯一字段为 `longitudinal.actions`，值含闭环 `revision` 和 `actions`，只接受逐版放行建议。已有草稿时拒绝覆盖。`longitudinal.action.edit`、`longitudinal.action.preview`、`longitudinal.action.apply` 仅供当前负有责任的门诊医生本人使用，所有 Agent Grant 均排除。见[闭环逐版放行与更正追回](examinations-and-reports.md#闭环逐版放行与更正追回)。
 
+## 照护计划查询与提议
+
+启用 `longitudinal-care` 后，门诊医生、随访护士及其获授权智能体可调用 `longitudinal.care-plan.list`（`patientId`）和 `longitudinal.care-plan.read`（`planId`）。查询按计划责任和当前值班窗口裁决。医生列出候选时须同时传入 `subjectKind` 和 `subjectId`，使用 `outpatient` 与病例编号或 `patient` 与患者编号。
+
+受委托助手经 `clinical-changeset.propose` 提议一个 `longitudinal-action` 组，用一次 `set` 设置 `longitudinal.actions`。值含 `patientId` 与非空 `actions`，每项包含 `kind=activate`、`packId`、`packVersion`、`bindingRevision`、`decisionId`、完整 `protocol`、`goals` 和 `reason`，可指定 `attendingRoleId`、`nurseRoleId` 或 `unitPool`。只能选已采用的确切方案，每个决定限选一次。门诊全部采纳可同时处理病历和计划建议。责任医生本人单独预演和签批计划组，助手不能执行 `longitudinal.action.apply`。
+
 ## 内置临床助手运行时（`pi-durable`）
 
 ClinMesh 在 `apps/server` 内直接运行基于 `@earendil-works/pi-durable` 的持久化双智能体运行时（`clinician-assistant` 与 `patient-agent`），与 Web 医院工作台保持同源，不依赖外部宿主插件或 AG-UI Gateway。

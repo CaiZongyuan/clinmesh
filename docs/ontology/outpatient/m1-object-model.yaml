@@ -935,6 +935,24 @@ aggregates:
       - { name: supplements, label: 被补充的原件, type: AggregateRootRef, targetAggregate: AGG-EXTERNAL-DOCUMENT, required: false }
       - { name: source, label: 患者上传来源, type: String, required: true }
 
+  - id: AGG-CARE-PLAN
+    name: CarePlan
+    alias: 照护计划
+    aggregateType: AGGREGATE_ROOT
+    description: 责任医生按患者或本次门诊采用的专病包锁定方案和个体目标。计划拥有独立照护团队和不可变版本。
+    lifecycle: [draft, active, on-hold, completed, revoked]
+    tags: [clinical-business, domain-native]
+    attributes:
+      - name: patientId
+        label: 所属患者
+        type: AggregateRootRef
+        targetAggregate: AGG-PATIENT
+        required: true
+      - name: version
+        label: 计划版本
+        type: Integer
+        required: true
+
   - id: AGG-DIAGNOSTIC-CLOSURE
     name: DiagnosticClosure
     alias: 检查结果闭环

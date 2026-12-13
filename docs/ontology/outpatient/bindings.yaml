@@ -203,6 +203,20 @@ objects:
       - path: apps/patient-h5/src/upload.tsx
     testRefs: [apps/server/tests/w4-11a-patient-channel.test.ts]
 
+  - ontologyId: AGG-CARE-PLAN
+    context: clinical-business
+    fhirResourceType: CarePlan
+    fhirOwnership: domain-projection
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/examinations-and-reports.md
+      anchor: "照护计划首次签批"
+    sourceRefs:
+      - path: apps/server/src/modules/longitudinal-care/infra/plan-actions.ts
+    testRefs:
+      - apps/server/tests/w4-8a-care-plan.test.ts
+
   - ontologyId: AGG-DIAGNOSTIC-CLOSURE
     context: clinical-business
     fhirResourceType: Task
@@ -564,6 +578,30 @@ operations:
     sourceRefs:
       - path: apps/server/src/modules/clinical-evidence/application/doctor-documents.ts
     testRefs: [apps/server/tests/w4-11a-patient-channel.test.ts]
+
+  - ontologyId: BEH-QRY-CARE-PLAN-LIST
+    operationId: longitudinal.care-plan.list
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/examinations-and-reports.md
+      anchor: "照护计划首次签批"
+    sourceRefs:
+      - path: apps/server/src/modules/longitudinal-care/http/care-plans.ts
+    testRefs:
+      - apps/server/tests/w5-4b-patient-enrollment-http.test.ts
+
+  - ontologyId: BEH-QRY-CARE-PLAN-READ
+    operationId: longitudinal.care-plan.read
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/examinations-and-reports.md
+      anchor: "照护计划首次签批"
+    sourceRefs:
+      - path: apps/server/src/modules/longitudinal-care/http/care-plans.ts
+    testRefs:
+      - apps/server/tests/w4-8a-care-plan.test.ts
 
   - ontologyId: BEH-CLOSURE-EDIT
     operationId: longitudinal.action.edit

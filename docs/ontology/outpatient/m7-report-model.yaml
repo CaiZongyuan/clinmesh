@@ -515,3 +515,87 @@ query_reports:
         - status
     uiScreenRefs:
       - SCR-DOCTOR-CASE-WORKBENCH
+
+  - id: RPT-CARE-PLAN-LIST
+    name: 照护计划列表视图
+    alias: 照护计划列表
+    queryType: LIST_QUERY
+    behaviorRef: BEH-QRY-CARE-PLAN-LIST
+    description: 按工作区和当前 Epoch 逐份核验计划读取权限。来源主体类型与标识成对提供时，另行查询可采用方案。
+    primarySource:
+      aggregateRef: AGG-CARE-PLAN
+      alias: cp
+    parameters:
+      - name: patientId
+        label: 患者标识
+        type: String
+        required: true
+      - name: subjectKind
+        label: 来源主体类型
+        type: String
+        required: false
+      - name: subjectId
+        label: 来源主体标识
+        type: String
+        required: false
+    conditions:
+      - field: cp.patientId
+        operator: "="
+        parameterRef: patientId
+    resultColumns:
+      - name: planId
+        label: 计划标识
+        sourceExpr: cp.planId
+        dataType: String
+      - name: version
+        label: 当前版本
+        sourceExpr: cp.version
+        dataType: Integer
+      - name: status
+        label: 计划状态
+        sourceExpr: cp.status
+        dataType: String
+    referenceSql:
+      dialect: SQLite
+      sql: "SELECT plan_id AS planId, current_version AS version, status FROM care_plan WHERE patient_id = :patientId ORDER BY plan_id"
+      parameterMappings: [patientId]
+      resultMappings: [planId, version, status]
+    uiScreenRefs: [SCR-DOCTOR-CASE-WORKBENCH]
+
+  - id: RPT-CARE-PLAN-READ
+    name: 照护计划详情视图
+    alias: 照护计划详情
+    queryType: DETAIL_QUERY
+    behaviorRef: BEH-QRY-CARE-PLAN-READ
+    description: 按工作区、当前 Epoch 和计划主体权限读取当前签批版本。工作台直接展开已获授权的列表快照。
+    primarySource:
+      aggregateRef: AGG-CARE-PLAN
+      alias: cp
+    parameters:
+      - name: planId
+        label: 计划标识
+        type: String
+        required: true
+    conditions:
+      - field: cp.planId
+        operator: "="
+        parameterRef: planId
+    resultColumns:
+      - name: planId
+        label: 计划标识
+        sourceExpr: cp.planId
+        dataType: String
+      - name: version
+        label: 当前版本
+        sourceExpr: cp.version
+        dataType: Integer
+      - name: status
+        label: 计划状态
+        sourceExpr: cp.status
+        dataType: String
+    referenceSql:
+      dialect: SQLite
+      sql: "SELECT plan_id AS planId, current_version AS version, status FROM care_plan WHERE plan_id = :planId"
+      parameterMappings: [planId]
+      resultMappings: [planId, version, status]
+    uiScreenRefs: [SCR-DOCTOR-CASE-WORKBENCH]

@@ -655,7 +655,8 @@ export function createClinicalEvidenceModule(
           } : provider, { providerModuleId: 'clinical-evidence' })
         }
         const bindings = new PatientPackBindingService({
-          planImpact: () => context.ports.tryResolve(PACK_BINDING_PLAN_IMPACT_PORT),
+          planPatient: (actor, id) => context.ports.tryResolve(LONGITUDINAL_EVIDENCE_SUBJECT_RESOLVER_PORT)?.resolveSubject(actor, 'care-plan', id)?.patientId,
+          planImpact: () => provider === 'unavailable' ? undefined : context.ports.tryResolve(PACK_BINDING_PLAN_IMPACT_PORT),
           declarations: () => clinicalEvidence.packDeclarations,
           commands, repository: new PatientPackBindingRepository(database), fhir, diseasePacks, factLedger: clinicalFactLedger,
           now: actor => businessClock.tryNow(actor) ?? now().toISOString(),
