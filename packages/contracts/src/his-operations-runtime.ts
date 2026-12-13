@@ -4,8 +4,8 @@ import {
   abnormalFollowupSchema, claimOrphanSchema, closureCreatedSchema, closureListQuerySchema, closureListResponseSchema,
   closureReadQuerySchema, closureReadResponseSchema, externalIssuedSchema, issueExternalSchema, returnVisitSchema, returnVisitDataSchema,
 } from './longitudinal-care.ts'
+import { consultationModeInputSchema, consultationModeResponseSchema, issueEntryInputSchema, issueEntryResponseSchema } from './patient-channel-issue.ts'
 import { previsitSummarySchema } from './previsit-summary.ts'
-import { issueEntryInputSchema, issueEntryResponseSchema } from './patient-channel-issue.ts'
 import { subjectPackKeySchema, subjectPackWriteInputSchema, subjectPackWriteResponseSchema, subjectPackReadResponseSchema, confirmPatientPackBindingInputSchema, confirmPatientPackBindingResponseSchema, readPatientPackBindingsInputSchema, readPatientPackBindingsResponseSchema } from './patient-pack-binding.ts'
 import { exitImpactInputSchema, exitImpactResponseSchema, exitPatientPackBindingInputSchema } from './patient-pack-binding.ts'
 import {
@@ -313,7 +313,7 @@ import {
   acknowledgeLaboratoryReportRequestSchema,
   acknowledgeLaboratoryReportResponseSchema,
   retryConsultationReplyResponseSchema,
-  sendConsultationMessageResponseSchema,
+  consultationQuestionResponseSchema,
   billingQueueSchema,
   billingCaseSchema,
   cancelLaboratoryRequestRequestSchema,
@@ -1770,6 +1770,12 @@ const rawOperationRuntimeDefinitions = [
     output: createStaffAccountResponseSchema,
   },
   {
+    id: 'admin.consultation-mode.set',
+    http: { method: 'POST', path: '/api/his/v1/admin/consultation-mode', encodeBody: raw => ({ input: consultationModeInputSchema.parse(raw) }) },
+    input: consultationModeInputSchema,
+    output: consultationModeResponseSchema,
+  },
+  {
     id: 'identity.patient-channel.entry.issue',
     http: { method: 'POST', path: '/api/his/v1/identity/patient-channel/entries', encodeBody: raw => ({ input: issueEntryInputSchema.parse(raw) }) },
     input: issueEntryInputSchema,
@@ -2239,7 +2245,7 @@ const rawOperationRuntimeDefinitions = [
     },
     id: 'encounter.consultation.ask',
     input: consultationMessageInputSchema,
-    output: sendConsultationMessageResponseSchema,
+    output: consultationQuestionResponseSchema,
   },
   {
     http: {

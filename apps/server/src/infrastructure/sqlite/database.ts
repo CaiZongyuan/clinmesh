@@ -141,6 +141,7 @@ function readSchemaVersion(driver: Database.Database): number {
 export class ClinMeshDatabase {
   readonly #main: Database.Database
   readonly #preview = new AsyncLocalStorage<Database.Database>()
+  #readAuditChanges = 0
   readonly databasePath: string
   readonly busyTimeoutMs: number
 
@@ -157,13 +158,30 @@ export class ClinMeshDatabase {
     return this.#preview.getStore() ?? this.#main
   }
 
-  /** 仅在同一主库连接生命周期内比较。其他连接的提交与自身的写入分别计数。 */
+  /** 仅在同一主库连接生命周期内比较。其他连接的提交与自身的业务写入分别计数，排除独立只读审计写入。 */
   mainWriteStamp(): string {
     const row = this.#main.prepare(
-      "SELECT printf('%lld/%lld', data_version, total_changes()) AS stamp FROM pragma_data_version",
-    ).pluck().get()
-    if (typeof row !== 'string') throw new Error('SQLite write stamp unavailable')
-    return row
+      'SELECT data_version AS dataVersion, total_changes() AS totalChanges FROM pragma_data_version',
+    ).get() as { dataVersion: number; totalChanges: number } | undefined
+    if (row === undefined) throw new Error('SQLite write stamp unavailable')
+    return `${row.dataVersion}/${row.totalChanges - this.#readAuditChanges}`
+  }
+
+  /** 在主库外层无活跃事务时执行只读审计写入，不让只读审计行推进 mainWriteStamp。 */
+  runReadAuditTransaction<T>(work: () => T): T {
+    const preview = this.#preview.getStore()
+    // 预演连接不参与主库写戳，按原方式提交即可。
+    if (preview !== undefined) return preview.transaction(work).immediate()
+    if (this.#main.inTransaction) {
+      throw new Error('Read audit transaction must run on the main database outside any active transaction')
+    }
+    const readTotalChanges = this.#main.prepare('SELECT total_changes()').pluck()
+    const before = readTotalChanges.get() as number
+    try {
+      return this.#main.transaction(work).immediate()
+    } finally {
+      this.#readAuditChanges += (readTotalChanges.get() as number) - before
+    }
   }
 
   /** 同步切换仓储与命令内核共享的连接。只在静默事务内使用，不跨 await。 */
@@ -493,7 +511,7 @@ export function applyMigrations(
         continue
       }
 
-      const rebuildReferences = ['0069_inpatient-admission.sql', '0071_inpatient-investigations-transfer.sql', '0082_practitioner-role-medical-insurance.sql', '0092_outpatient-investigation-billing.sql', '0093_synthetic-inpatient-case-materialization.sql', '0094_authored-exact-investigation.sql', '0109_reproductive-history.sql', '0112_medication-frequency.sql', '0113_functional-examination.sql', '0116_guideline-topic-advice.sql', '0119_medication-route.sql', '0122_surgery-ad-hoc-pci.sql', '0137_drop-scenario-epoch-state-definition-fk.sql', '0140_outpatient-intake-and-payment-policies.sql', '0146_practitioner-role-followup-nurse.sql', '0149_model-usage-feature-quotas.sql', '0154_bedside-questionnaire-subject-kinds.sql', '0159_clinical-reported-facts.sql', '0161_downstream-return.sql', '0166_diagnostic-closure.sql'].includes(migrationFile)
+      const rebuildReferences = ['0069_inpatient-admission.sql', '0071_inpatient-investigations-transfer.sql', '0082_practitioner-role-medical-insurance.sql', '0092_outpatient-investigation-billing.sql', '0093_synthetic-inpatient-case-materialization.sql', '0094_authored-exact-investigation.sql', '0109_reproductive-history.sql', '0112_medication-frequency.sql', '0113_functional-examination.sql', '0116_guideline-topic-advice.sql', '0119_medication-route.sql', '0122_surgery-ad-hoc-pci.sql', '0137_drop-scenario-epoch-state-definition-fk.sql', '0140_outpatient-intake-and-payment-policies.sql', '0146_practitioner-role-followup-nurse.sql', '0149_model-usage-feature-quotas.sql', '0154_bedside-questionnaire-subject-kinds.sql', '0159_clinical-reported-facts.sql', '0161_downstream-return.sql', '0166_diagnostic-closure.sql', '0180_consultation-roleplay.sql'].includes(migrationFile)
       const verifyForeignKeysBeforeCommit = rebuildReferences
         || ['0153_care-team-longitudinal-sources.sql'].includes(migrationFile)
       if (rebuildReferences && !atomic) database.driver.pragma('foreign_keys = OFF')

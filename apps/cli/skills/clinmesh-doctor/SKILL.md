@@ -783,3 +783,7 @@ clinmesh command receipt get --operation-id clinical-changeset.directive.acknowl
 
 - 门诊医生可通过主归属 `clinmesh-shared` 的 `agent-action.list`（例如 `clinmesh agent-action list --subject-kind outpatient --subject-id <case-id> --status pending`）查看本人访问范围内（照护团队有效授权）的待批准提议，并经 `clinmesh agent-action approve --input @action-approve.json --idempotency-key <key>` 与 `clinmesh agent-action reject --proposal-id <proposal-id> --idempotency-key <key>` 完成单条或批量确认；非本病例访问范围的医生无法查看或批准（`403 ROLE_NOT_ALLOWED`），自批返回 `403 PROPOSAL_SELF_APPROVAL_FORBIDDEN`。
 - 门诊完诊（`encounter.complete`）时，服务端在同一闭环中自动将该病例尚未处理的 `pending` 提议置为 `expired`，后续批准或拒绝均返回 `409 PROPOSAL_NOT_PENDING`；在 `auto` 模式下执行 `encounter.consultation.ask` 等受理后异步操作时，事务提交与受理回执原子绑定，重启恢复按原受理回执回填且绝不重复向患者发问。
+
+## Waiting for the patient
+
+When the ask receipt contains `pending: true`, the question is saved and there is no patientTurn yet. Re-read the case for the current answer. While `consultation.awaitingHuman` is true, do not resend the question or run retry-reply with a new key. Original keys recover their original outcome. After a mode change, read the current consultation version and replyAttempt before deciding whether to retry.

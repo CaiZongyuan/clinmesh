@@ -49,7 +49,10 @@ function subscribeToWorkspaceEvents(identity: IdentityPort, clock: BusinessClock
     for (const { reference } of effects) {
       const [kind, id] = reference.split('/')
       if (!id) continue
-      if (kind === 'CareTeamAssignment') {
+      if (kind === 'Consultation') {
+        const subject = outpatient?.findCaseScopeByCaseId(scope, id)
+        if (subject) cases.add(subject.caseId)
+      } else if (kind === 'CareTeamAssignment') {
         const caseId = careTeam?.findOutpatientCaseId(scope, id)
         if (caseId) cases.add(caseId)
       } else if (kind === 'ClinicalChangeset') {

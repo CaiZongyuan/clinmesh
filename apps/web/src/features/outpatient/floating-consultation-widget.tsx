@@ -95,7 +95,7 @@ function ConsultationCollapsedPill({
   const unanswered = lastTextTurn?.speaker === 'doctor'
   const replyStatus = consultation.replyAttempt?.doctorTurnId === lastTextTurn?.id
     ? consultation.replyAttempt?.status : undefined
-  const replyExecuting = unanswered && replyStatus === 'executing'
+  const replyExecuting = unanswered && (consultation.awaitingHuman || replyStatus === 'executing')
   const lastPatientTurn = consultation.turns.findLast(turn => turn.speaker === 'patient' && turn.kind === 'text')
 
   const capture = useVoiceCapture({
@@ -385,7 +385,7 @@ export function FloatingConsultationWidget({
   const unanswered = lastTextTurn?.speaker === 'doctor'
   const replyStatus = consultation.replyAttempt?.doctorTurnId === lastTextTurn?.id
     ? consultation.replyAttempt?.status : undefined
-  const replyExecuting = unanswered && replyStatus === 'executing'
+  const replyExecuting = unanswered && (consultation.awaitingHuman || replyStatus === 'executing')
 
   const portalTarget = resolvePortalContainer(portalContainer)
     ?? anchorRef.current?.ownerDocument.body
