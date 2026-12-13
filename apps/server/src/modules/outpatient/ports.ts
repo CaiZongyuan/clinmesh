@@ -877,6 +877,12 @@ export interface OutpatientPort {
   ): string | undefined
 }
 
+export const OUTPATIENT_RETURN_VISIT_PORT = createPortToken<{
+  start(actor: ActorContext, patientId: string, originEncounterId: string): {
+    data: z.infer<typeof directIntakeResponseSchema.shape.data>; effects: CommandEffect[]
+  }
+}>('outpatient.return-visit', { owner: 'outpatient', description: '在闭环命令事务中从已完诊病例直入免收回诊' })
+
 export const OUTPATIENT_PORT = createPortToken<OutpatientPort>('outpatient.service', {
   owner: 'outpatient',
   description: 'Outpatient registration, triage, doctor workbench, consultation turns, structured clinical documents, diagnoses, 7-point encounter completion gate, and doctor recommendations',

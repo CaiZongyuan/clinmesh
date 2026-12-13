@@ -472,6 +472,7 @@ export function createBillingModule(options: CreateBillingModuleOptions): Module
             linkContext.ports.register(
               PAYMENT_GATE_POLICY_PORT,
               createInternalPaymentGatePolicyProvider({
+                isReturnRegistration: (...args) => outpatientPeerRef?.isReturnRegistration(...args) ?? false,
                 defaultPolicy: effectivePolicy,
                 billingRepository,
                 readInvestigationRequestState: (scope, requestId) => (

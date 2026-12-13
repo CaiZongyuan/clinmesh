@@ -184,7 +184,7 @@ function extractPatientDemographics(rawContent: unknown): {
   return { fullName, birthDate, nationalId, phone }
 }
 
-function mapReceiptRow(row: ExternalReportReceiptDbRow): ExternalReportReceipt {
+function mapReceiptRow(row: ExternalReportReceiptDbRow, claimed: readonly string[] = [], current = !row.superseded): ExternalReportReceipt {
   return externalReportReceiptSchema.parse({
     receiptId: row.receipt_id,
     patientId: row.patient_id,
@@ -201,7 +201,8 @@ function mapReceiptRow(row: ExternalReportReceiptDbRow): ExternalReportReceipt {
     contentSha256: row.content_sha256,
     sourceIssuedAt: row.source_issued_at,
     receivedAt: row.received_at,
-    orphanQueued: isOrphanQueueEligible(row.ingestion_channel, row.service_request_id),
+    orphanQueued: current && row.report_status !== 'entered-in-error' && !claimed.includes(row.diagnostic_report_id)
+      && isOrphanQueueEligible(row.ingestion_channel, row.service_request_id),
   })
 }
 
@@ -243,11 +244,24 @@ export interface ExternalReportIngestionServiceOptions {
  */
 export class ExternalReportIngestionService {
   #tracking: import('../ports.ts').ExternalOrderTracking | undefined
+  #claims: import('../ports.ts').OrphanClaims | undefined
+
+  registerOrphanClaims(reader: import('../ports.ts').OrphanClaims) {
+    this.#claims = reader
+    return () => { this.#claims = undefined }
+  }
+
+  orphanReceipt(actor: ActorContext, patientId: string, receiptId: string) {
+    const [row] = this.#evidence.listExternalReportReceipts(actor, {
+      patientId, receiptId, orphanOnly: true, claimed: this.#claims?.reportIds(actor, patientId) ?? [],
+    })
+    return row && mapReceiptRow(row)
+  }
 
   reconcileOrder(actor: ActorContext, patient: string, no: string) {
     const request = this.#tracking?.resolve(actor, patient, no)
     if (!request) return
-    for (const row of this.#evidence.attachUnclaimedReports(actor, patient, no, request)) {
+    for (const row of this.#evidence.attachUnclaimedReports(actor, patient, no, request, this.#claims?.reportIds(actor, patient) ?? [])) {
       this.#tracking?.publish(actor, mapReceiptRow(row))
     }
   }
@@ -384,8 +398,9 @@ export class ExternalReportIngestionService {
           },
         )
         const latestHead = chainReceipts.at(-1) ?? existingByIdemKey
-        const mappedExisting = mapReceiptRow(existingByIdemKey)
-        const mappedHead = mapReceiptRow(latestHead)
+        const claims = this.#claims?.reportIds(input.context, latestHead.patient_id)
+        const mappedExisting = mapReceiptRow(existingByIdemKey, claims, existingByIdemKey.receipt_id === latestHead.receipt_id)
+        const mappedHead = mapReceiptRow(latestHead, claims)
         return {
           data: {
             outcome: 'duplicate',
@@ -528,7 +543,7 @@ export class ExternalReportIngestionService {
               entityRole: 'stale-revision-ignored',
             },
           )
-          const mappedHead = mapReceiptRow(head)
+          const mappedHead = mapReceiptRow(head, this.#claims?.reportIds(input.context, head.patient_id))
           return {
             data: {
               outcome: 'stale-ignored',
@@ -565,7 +580,8 @@ export class ExternalReportIngestionService {
       const isFeed = parsed.ingestionChannel === 'diagnostic-report-feed'
       const matched = isFeed && !existingClaim && placerOrderNo
         ? this.#tracking?.resolve(input.context, resolvedPatientId, placerOrderNo) : undefined
-      const candidate = existingClaim ?? resolvedServiceRequestId ?? matched ?? null
+      const claimed = head && this.#claims?.reportIds(input.context, resolvedPatientId).includes(head.diagnostic_report_id)
+      const candidate = claimed ? null : existingClaim ?? resolvedServiceRequestId ?? matched ?? null
       const tracked = isFeed && candidate !== null
         && this.#fhir.readSourceModule(input.context, 'ServiceRequest', candidate) === 'longitudinal-care'
       const effectiveServiceRequestId = tracked && !existingClaim && candidate !== matched ? null : candidate
@@ -830,10 +846,11 @@ export class ExternalReportIngestionService {
         contentSha256,
         sourceIssuedAt: parsed.issuedAt ?? null,
         receivedAt: now,
-        orphanQueued: isOrphanQueueEligible(parsed.ingestionChannel, effectiveServiceRequestId),
+        orphanQueued: !claimed && receiptStatus !== 'entered-in-error' && isOrphanQueueEligible(parsed.ingestionChannel, effectiveServiceRequestId),
       })
 
       if (tracked && effectiveServiceRequestId) this.#tracking?.publish(input.context, receipt)
+      if (claimed) this.#claims?.publish(input.context, receipt)
       effects.push({
         kind: 'created',
         reference: `ExternalReportReceipt/${receiptId}`,
@@ -858,7 +875,7 @@ export class ExternalReportIngestionService {
           ingested: true,
           acknowledged: true,
           receipt,
-          headReceipt: head === undefined ? null : mapReceiptRow(head),
+          headReceipt: head === undefined ? null : mapReceiptRow(head, [], false),
           diagnosticReportId: committedReport.id,
           diagnosticReportVersion,
           documentReferenceId,
@@ -1001,13 +1018,13 @@ export class ExternalReportIngestionService {
       }
       const limit = query.limit ?? DEFAULT_EXTERNAL_REPORT_LIST_LIMIT
       const offset = query.offset ?? 0
-      const rows = this.#evidence.listExternalReportReceipts(context, { ...query, limit, offset })
-      const totalCount = this.#evidence.countExternalReportReceipts(context, query)
-      const orphanCount = isAdministrator
-        ? this.#evidence.countActiveOrphanExternalReportReceipts(context)
-        : this.#evidence.countActiveOrphanExternalReportReceipts(context, query.patientId)
+      const patientId = isAdministrator ? undefined : query.patientId
+      const claimed = this.#claims?.reportIds(context, patientId) ?? []
+      const rows = this.#evidence.listExternalReportReceipts(context, { ...query, claimed, limit, offset })
+      const totalCount = this.#evidence.countExternalReportReceipts(context, { ...query, claimed })
+      const orphanCount = this.#evidence.countExternalReportReceipts(context, { orphanOnly: true, patientId, claimed })
       const response = listExternalReportReceiptsResponseSchema.parse({
-        items: rows.map(mapReceiptRow),
+        items: rows.map(row => mapReceiptRow(row, claimed)),
         orphanCount,
         totalCount,
       })

@@ -27,6 +27,7 @@ import {
 } from '../../../kernel/index.ts'
 import {
   isRegistrationLocation,
+  returnOriginExtension,
   patientSummary,
 } from '../domain/outpatient-rules.ts'
 import { WorkflowError } from '../domain/workflow-error.ts'
@@ -327,6 +328,24 @@ export class OutpatientRegistrationService {
       operation: 'outpatient.case.direct-intake',
     }, transaction => {
       this.#context.assertExpectedVersions(input.expectedVersions, [`Patient/${intake.patientId}`])
+      return this.#createDirectCase(transaction, input, intake)
+    })
+  }
+
+  returnVisit(context: ActorContext, patientId: string, originEncounterId: string) {
+    const origin = this.#context.cases.findCaseByEncounter(context, originEncounterId)
+    if (!origin || origin.patient_id !== patientId || !this.#context.cases.findCaseInScenarioRun(context, origin.case_id)) {
+      throw new WorkflowError('WORKFLOW_CONFLICT', '原就诊与当前患者或场景不符')
+    }
+    const encounter = this.#context.fhir.read(context, 'Encounter', originEncounterId)
+    const location = z.array(z.object({ location: z.object({ reference: z.string().regex(/^Location\/[^/]+$/) }) })).nonempty().parse(encounter.location)
+    return this.#createDirectCase({ fhir: this.#context.fhir }, { context }, {
+      patientId, departmentId: origin.department_id, locationId: location[0]!.location.reference.slice('Location/'.length),
+      intakeSource: 'return-window', initialStatus: 'first-visit',
+    }, originEncounterId)
+  }
+
+  #createDirectCase(transaction: Pick<CommandTransaction, 'fhir'>, input: { context: ActorContext }, intake: DirectIntakeInput, originEncounterId?: string) {
       const patient = transaction.fhir.read(input.context, 'Patient', intake.patientId)
       const department = this.#context.catalogItem(input.context, intake.departmentId, 'department')
       const location = transaction.fhir.read(input.context, 'Location', intake.locationId)
@@ -381,7 +400,12 @@ export class OutpatientRegistrationService {
               extension: [{
                 url: 'https://caizongyuan.github.io/clinmesh/fhir/StructureDefinition/workflow-phase',
                 valueCode: 'first-visit',
-              }],
+              }, ...(originEncounterId ? [{
+                url: returnOriginExtension,
+                valueReference: { reference: `Encounter/${originEncounterId}` },
+              }, {
+                url: 'https://caizongyuan.github.io/clinmesh/fhir/StructureDefinition/payment-gate-policy', valueCode: 'waived',
+              }] : [])],
             }
           : {}),
       })
@@ -508,7 +532,6 @@ export class OutpatientRegistrationService {
           versionId: resource.meta?.versionId ?? '1',
         })), ...packEffects],
       }
-    })
   }
 
   #defaultVisitType(context: ActorContext) {
@@ -522,7 +545,7 @@ export class OutpatientRegistrationService {
   }
 
   #resolveDirectIntakeResponsibleRoleId(
-    transaction: CommandTransaction,
+    transaction: Pick<CommandTransaction, 'fhir'>,
     context: ActorContext,
     targetPractitionerRoleId?: string,
   ): string {
