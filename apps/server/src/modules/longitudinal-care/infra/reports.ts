@@ -7,6 +7,10 @@ import type { CareTeamWritePort } from '../../identity/ports.ts'
 import type { DiagnosticsReportPublishedHookPayload } from '../../diagnostics/ports.ts'
 
 const terminal = new Set(['final', 'corrected', 'amended'])
+export function isTerminalReport(report: { external: boolean; reportStatus: string }) {
+  return terminal.has(report.reportStatus) || (report.external && report.reportStatus === 'appended')
+}
+
 const reportSchema = z.object({
   subject: z.object({ reference: z.string() }), encounter: z.object({ reference: z.string() }),
   basedOn: z.array(z.object({ reference: z.string().regex(/^ServiceRequest\/[^/]+$/) })).nonempty(),
@@ -51,7 +55,7 @@ export function reportTracking(database: ClinMeshDatabase, fhir: FhirRepository,
         external: row.receiptId !== null, serviceRequestIds: event.serviceRequestIds, reviews: history.filter(e => e.kind === 'review'),
         disposition: history.filter(e => e.kind === 'disposition').at(-1) }]
     })
-    const fulfilled = new Set(reports.flatMap(r => terminal.has(r.reportStatus) ? r.serviceRequestIds : []))
+    const fulfilled = new Set(reports.flatMap(r => isTerminalReport(r) ? r.serviceRequestIds : []))
     return {
       allCancelled: !reports.some(r => r.external) && rows.some(r => r.status === 'cancelled') && !rows.some(r => r.status === 'waiting'),
       pendingRequestIds: rows.filter(r => r.status === 'waiting' && !fulfilled.has(r.request)).map(r => r.request),

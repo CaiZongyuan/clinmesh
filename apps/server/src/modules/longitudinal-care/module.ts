@@ -12,7 +12,7 @@ import { z } from 'zod'
 import { CRITICAL_ALERT_STATUS_PORT, getTablesByOwner, type ActorContext, type ModuleDefinition } from '../../kernel/index.ts'
 import { ACCESS_JUDGMENT_PORT, CARE_TEAM_SERVICE_PORT, IDENTITY_PORT } from '../identity/ports.ts'
 import { DIAGNOSTICS_PORT, DIAGNOSTICS_REPORT_PUBLISHED_HOOK, DIAGNOSTICS_REQUEST_CANCELLED_HOOK, type DiagnosticsPort } from '../diagnostics/ports.ts'
-import { reportTracking } from './infra/reports.ts'
+import { isTerminalReport, reportTracking } from './infra/reports.ts'
 import { closureStore } from './infra/closure-store.ts'
 import { OUTPATIENT_REPORT_CLOSURE_EXTENSION_PORT, OUTPATIENT_SCOPE_LOOKUP_PORT } from '../outpatient/ports.ts'
 
@@ -129,7 +129,7 @@ export const longitudinalCareModule: ModuleDefinition = {
     }
 
     function current(report: ReturnType<typeof reviewState>['reports'][number]) {
-      return !report.superseded && ['partial', 'preliminary', 'final', 'amended', 'corrected'].includes(report.reportStatus)
+      return !report.superseded && (isTerminalReport(report) || ['partial', 'preliminary'].includes(report.reportStatus))
     }
 
     function tasksFor(actor: ActorContext, row: ReturnType<typeof store.list>[number], state: ReturnType<typeof reviewState>) {

@@ -1052,13 +1052,13 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
       expect(runtime.fhir.read(scope, 'Task', rows[0]!.taskId)).toMatchObject({
         meta: { versionId: '1' }, owner: { reference: 'PractitionerRole/' + practitionerRoleId },
       })
-      async function report(no: string | undefined, status: 'partial' | 'final' | 'amended' | 'corrected', revision: number, key = 'L1', serviceRequestId?: string) {
+      async function report(no: string | undefined, status: 'partial' | 'final' | 'amended' | 'corrected' | 'appended', revision: number, key = 'L1', serviceRequestId?: string) {
         suite.diagnosticReportFeed.emitReportRevision({
-          action: status === 'amended' ? 'amend' : status === 'corrected' ? 'correct' : 'create',
+          action: status === 'appended' ? 'append' : status === 'amended' ? 'amend' : status === 'corrected' ? 'correct' : 'create',
           sourceRevision: String(revision), payload: { sourceSystem: 'lis', fillerReportNo: key,
             ...(no ? { placerOrderNo: no } : {}), ...(serviceRequestId ? { serviceRequestId } : {}),
             externalPatientId: order.externalPatientId,
-            category: 'laboratory', reportStatus: status, conclusionText: '合成结果', observations: [] },
+            category: 'laboratory', reportStatus: status, conclusionText: status === 'appended' ? '追加结果' : '合成结果', observations: [] },
         })
         const result = await runtime.inboundReliability.pollSource({ ...scope, portKey: 'diagnostic-report-feed', sourceSystem: 'lis' })
         expect(result, JSON.stringify(runtime.inboundReliability.listDeadLetters(scope))).toMatchObject({ processedCount: 1 })
@@ -1072,11 +1072,11 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
       expect(await list()).toMatchObject([{ status: 'pending-review', pendingRequestIds: [],
         reports: [{ reportVersion: 1, pendingReview: true }] }])
       const first = (await list())[0]!.reports[0]!
-      const review = (key = randomUUID(), patientId = 'pat') => runtime.app.request(
+      const review = (key = randomUUID(), patientId = 'pat', reportVersion = 1) => runtime.app.request(
         `/api/his/v1/longitudinal/closures/${rows[0]!.closureId}/actions/review`, {
           method: 'POST', headers: commandHeaders(doctor.doctorCookie, key),
-          body: JSON.stringify({ expectedVersions: { [`DiagnosticReport/${first.reportId}`]: '1' },
-            input: { patientId, reportId: first.reportId, reportVersion: 1 } }),
+          body: JSON.stringify({ expectedVersions: { [`DiagnosticReport/${first.reportId}`]: String(reportVersion) },
+            input: { patientId, reportId: first.reportId, reportVersion } }),
         })
       expect((await review(randomUUID(), 'another')).status).toBe(403)
       const itemPath = '/api/his/v1/clinical-changesets/my-items'
@@ -1108,6 +1108,20 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
         { reportStatus: 'amended', pendingReview: false },
         { reportStatus: 'corrected', reportVersion: 3, pendingReview: true },
       ])
+      await report('A', 'appended', 4)
+      expect((await review(randomUUID(), 'pat', 3)).status).toBe(409)
+      expect(await items()).toMatchObject([{ kind: 'closure-review', target: {
+        reference: rows[0]!.closureId + '/' + first.reportId, revision: 4,
+      } }])
+      const appended = { reportId: first.reportId, reportVersion: 4, reportStatus: 'appended' }
+      expect((await list())[0]!.reviewTasks).toMatchObject([appended])
+      const latest = await runtime.app.request('/api/his/v1/longitudinal/closures/' + rows[0]!.closureId,
+        { headers: commandHeaders(doctor.doctorCookie) })
+      expect(await latest.json()).toMatchObject({ closure: { reviewTasks: [{ ...appended, conclusion: '追加结果' }] } })
+      const approval = await review(randomUUID(), 'pat', 4)
+      expect(approval.status, await approval.clone().text()).toBe(200)
+      expect(await approval.json()).toMatchObject({ data: { reportVersion: 4, reviewedByRoleId: practitionerRoleId } })
+      expect(await items()).toEqual([])
       // Live 不允许切换 Epoch，仅在临时库构造历史同人同号申请。
       const historical = { workspaceId, epoch: 'historical' }
       runtime.database.driver.prepare(`INSERT INTO workspace_epoch
@@ -1167,12 +1181,12 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
       suite.serviceRequestFeed.emitEvent({ sourceSystem: 'his2', sourceId: 'A', payload: { ...order, sourceSystem: 'his2' } })
       expect(await runtime.inboundReliability.pollSource({ ...scope, portKey: 'service-request-feed', sourceSystem: 'his2' }))
         .toMatchObject({ processedCount: 1 })
-      await report('A', 'corrected', 4)
+      await report('A', 'corrected', 5)
       const revisions = await receipts()
       const original = (await list()).find(c => c.closureId === rows[0]!.closureId)!
       for (const [key, no, version, status] of [
         ['same-no', null, 2, 'amended'],
-        ['L1', 'A', 4, 'corrected'],
+        ['L1', 'A', 5, 'corrected'],
       ] as const) {
         const receipt = revisions.find(r => r.fillerReportNo === key)!
         expect.soft(receipt).toMatchObject({
@@ -1214,6 +1228,15 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
       await report('partial-review', 'final', 1, 'later-lab')
       expect((await list()).find(c => c.closureId === open.closureId)).toMatchObject({
         status: 'pending-review', pendingRequestIds: [], reviewTasks: [{ reportStatus: 'final' }],
+      })
+      send('append-review')
+      await poll()
+      await report('append-review', 'partial', 1, 'append-lab')
+      const pending = (await list()).find(c => c.status === 'partial-reported')!
+      await report('append-review', 'appended', 2, 'append-lab')
+      expect((await list()).find(c => c.closureId === pending.closureId)).toMatchObject({
+        status: 'pending-review', pendingRequestIds: [],
+        reviewTasks: [{ reportId: pending.reports[0]!.reportId, reportVersion: 2, reportStatus: 'appended' }],
       })
       const beforeRetry = await list()
       const role = { practitionerRoleId, active: true, roleCode: 'outpatient-doctor', departmentId: 'clinic' }
