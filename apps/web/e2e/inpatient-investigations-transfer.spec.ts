@@ -120,26 +120,40 @@ test('住院检验丢回执恢复、护士送检和转科三方交接通过真�
   const committed = new Promise<number>(resolve => { submitted = resolve })
   await page.route(`**${signPath}`, async route => {
     const response = await route.fetch()
-    const navigation = page.waitForEvent('framenavigated', frame => frame === page.mainFrame())
     submitted(response.status())
-    await navigation
     await route.abort('failed')
   }, { times: 1 })
+  let initialReceiptAborted = false
+  let initialLookupBlocked!: () => void
+  const firstLookupFailed = new Promise<void>(resolve => { initialLookupBlocked = resolve })
+  await page.route('**/api/his/v1/command-receipts?*', async route => {
+    const url = new URL(route.request().url())
+    if (!initialReceiptAborted && url.searchParams.get('operationId') === 'clinical-changeset.sign') {
+      initialReceiptAborted = true
+      initialLookupBlocked()
+      await route.abort('failed')
+      return
+    }
+    await route.fallback()
+  })
   await composer.getByRole('button', { name: '完成选择', exact: true }).click()
   await expect(composer).toHaveCount(0)
   const { confirm, summary, bar } = await reviewInpatientChangeset(page, 1)
   await expect(confirm).toBeEnabled()
   await confirm.click()
   expect(await committed).toBe(200)
+  await firstLookupFailed
+  await expect(page.getByRole('button', { name: '重查签批回执', exact: true })).toBeVisible()
+  await page.unrouteAll({ behavior: 'wait' })
   const [signKey] = posts
   expect(signKey).toBeTruthy()
   expect(receipts).toEqual([])
+  await page.reload()
+  await openQueue(page)
   const recovered = page.waitForResponse(response => {
     const url = new URL(response.url())
     return url.pathname === '/api/his/v1/command-receipts' && url.searchParams.get('operationId') === 'clinical-changeset.sign'
   })
-  await page.reload()
-  await openQueue(page)
   await page.getByRole('button',{name:new RegExp(admission.patientName)}).click()
   await selectInpatientStage(page, "检查检验")
   await expect(page.getByRole('region',{name:'住院检查检验',exact:true})).toContainText('待执行')
@@ -149,7 +163,6 @@ test('住院检验丢回执恢复、护士送检和转科三方交接通过真�
   await expect(bar.getByRole('button', { name: '签批中…', exact: true })).toHaveCount(0)
   expect(posts).toEqual([signKey])
   expect(receipts).toEqual([{ key: signKey, status: 200 }])
-  await page.unroute('**/api/his/v1/clinical-changesets/actions/sign')
   await login('ward-nurse')
   await openQueue(page)
   await page.getByRole('button',{name:new RegExp(admission.patientName)}).click()
