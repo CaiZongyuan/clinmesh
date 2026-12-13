@@ -20,6 +20,23 @@ describe('Web static application', () => {
     await rm(webRoot, { recursive: true })
   })
 
+  it('isolates patient deep links and missing resources from staff routes', async () => {
+    const patientRoot = await mkdtemp(join(tmpdir(), 'clinmesh-patient-'))
+    try {
+      await writeFile(join(patientRoot, 'index.html'), '患者检查结果')
+      const app = createApp({ webRoot, patientRoot })
+      const response = await app.request('/p/results')
+      expect(await response.text()).toBe('患者检查结果')
+      expect(response.headers.get('referrer-policy')).toBe('no-referrer')
+      expect(response.headers.get('cache-control')).toBe('no-store')
+      expect((await app.request('/p/assets/missing')).status).toBe(404)
+      expect((await app.request('/p/missing.js')).status).toBe(404)
+      expect((await createApp({ webRoot }).request('/p/results')).status).toBe(404)
+    } finally {
+      await rm(patientRoot, { recursive: true })
+    }
+  })
+
   it('returns the SPA entry point when a browser route is refreshed', async () => {
     const response = await createApp({ webRoot }).request('/registration')
 

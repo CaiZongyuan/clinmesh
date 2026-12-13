@@ -101,7 +101,9 @@ export class PatientChannelService implements PatientChannelPort {
       return { data: { sessionId, expiresAt: subject.expiresAt },
         effects: [{ kind: 'created', reference: `PatientChannelSession/${sessionId}`, versionId: '1' }] }
     })
-    return entryToken ? { ...receipt, entryToken } : receipt
+    if (!entryToken) return receipt
+    const result = input.scopeKind === 'result' && input.scopeId.startsWith('closure/')
+    return { ...receipt, entryToken, ...(result && { entryPath: '/p/results#' + entryToken }) }
   }
 
   #lookup(secret: string, kind: 'entry' | 'cookie') {
@@ -286,7 +288,7 @@ export class PatientChannelService implements PatientChannelPort {
       const cookie = credential()
       const { scopeKind, scopeId, expiresAt } = session
       if (!this.#repository.exchange(hash(entryToken), hash(cookie), subject.now, verified)) invalid()
-      return { cookie, secure: subject.secure, data: patientSessionSchema.parse({ scopeKind, scopeId, expiresAt, verified }) }
+      return { cookie, pageId: session.sessionId, secure: subject.secure, data: patientSessionSchema.parse({ scopeKind, scopeId, expiresAt, verified }) }
     })
     return response ?? failed()
   }

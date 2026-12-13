@@ -279,6 +279,10 @@ pnpm --filter @clinmesh/server db:restore --authority-database ./.data/clinmesh.
 
 ### 患者通道公网边界
 
+`pnpm build` 包含独立的 `apps/patient-h5/dist`，单独构建用 `pnpm --filter @clinmesh/patient-h5 build`。服务端默认从该目录挂载 `/p/`，可用 `CLINMESH_PATIENT_ROOT` 指定独立绝对路径。缺包或资源缺失时返回 404。职工签发检查结果取得的 `entryPath` 需拼接受信患者站点的 HTTPS 源，完整链接只交给本次患者，不写入日志。重放签发回执无法恢复链接。
+
+在安装 Chromium 的构建环境运行 `pnpm verify:patient-entry`，用临时库及合成外部回报验证手机、平板触控视口和微信 UA 模拟。该验收不代表微信真机覆盖。通过代理部署后，在公网侧对 `/p/results` 发起无令牌 GET 检查中文入口、`no-referrer` 和 `no-store`。检查 `/p/assets/missing.js` 为 404、无 Cookie 的 `/api/patient-channel/results` 拒绝访问，并确认 `/`、`/api/auth/context`、`/api/his/v1/identity/patient-channel/entries` 与 `/fhir/R5/metadata` 均由代理直接拒绝。保留患者 API 的 `X-Patient-Page` 请求和响应头。
+
 `live` 的公网反向代理只允许患者页面 `/p/*` 和患者接口 `/api/patient-channel/*`，未部署的路径保持关闭。使用 HTTPS，保留并配置受信 Origin；禁止公开职工端、认证、签发、FHIR、管理和渠道回调入口，禁止记录请求体、响应体与 Cookie。通道限流使用直连地址，不信任客户端转发头；共用代理时还需在代理侧按真实来源地址限流，并评估共享出口配额。详见[患者通道认证](../architecture/security-and-reliability.md#患者通道认证)。
 
 ### 真实世界空库初始化与首次启动

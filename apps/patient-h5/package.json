@@ -1,0 +1,19 @@
+{
+  "name": "@clinmesh/patient-h5",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@clinmesh/contracts": "workspace:*",
+    "@preact/signals": "catalog:",
+    "preact": "catalog:",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "typescript": "catalog:",
+    "vite": "catalog:"
+  }
+}
