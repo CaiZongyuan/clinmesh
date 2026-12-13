@@ -347,6 +347,7 @@ export type ChannelConsentChange = { expectedVersion: number } & (
   | { status: 'pending' }
 )
 export interface PatientChannelPort {
+  withDocumentUpload<T>(cookie: string, page: string, execute: (actor: ActorContext, session: PatientChannelSession) => SyncTransactionResult<T>): T
   revokeRoleplay(target: PatientChannelTarget): void
   withRoleplayAnswer<T>(cookie: string, page: string, execute: (actor: ActorContext, session: PatientChannelSession, consume: () => void) => SyncTransactionResult<T>): T
   withClosureResult<T>(cookie: string, operation: 'longitudinal.result.read' | 'longitudinal.result.confirm', execute: (actor: ActorContext, session: PatientChannelSession) => SyncTransactionResult<T>): T

@@ -4,6 +4,10 @@
 
 <a id="业务会话"></a>
 
+## 外院资料
+
+责任医生本人可在接诊右栏打开原件。使用 CLI 时，按[医生 Skill](../../apps/cli/skills/clinmesh-doctor/SKILL.md)查询本次挂号的资料列表，确认无关后按确切版本忽略归档。助手不能代办这两项操作，详见[外院资料权限](../architecture/agent-integration.md#外院资料权限)。
+
 ## 检查结果闭环
 
 门诊医生、随访护士可用 `clinmesh longitudinal closure list` 查看当前岗位可读的闭环，附加 `--patient-id <patient-id>` 限定患者。用 `clinmesh longitudinal closure read --closure-id <closure-id>` 查看待回申请和逐版本待复核状态。本人负责的医生核对详情后，可用 `clinmesh longitudinal closure review --input @closure-review.json --idempotency-key <key>` 提交闭环编号、患者编号、报告编号和版本，字段见 [医生 Skill](../../apps/cli/skills/clinmesh-doctor/SKILL.md)。只读命令不代替医生确认，见[操作边界](../architecture/agent-integration.md#检查结果闭环查询)。

@@ -1,0 +1,157 @@
+import { useEffect, useRef, useState } from 'preact/hooks'
+import { documentReceiptSchema, patientSessionSchema, type PatientDocuments } from '@clinmesh/contracts/patient-channel'
+
+async function prepare(file: File): Promise<Blob> {
+  if (file.type === 'application/pdf' || (!file.type && /\.pdf$/i.test(file.name))) return file.slice(0, file.size, 'application/pdf')
+  if (!/^image\/(jpeg|png|webp|heic|heif)$/i.test(file.type)) throw new Error()
+  const image = new Image()
+  const url = URL.createObjectURL(file)
+  try {
+    await new Promise<void>((resolve, reject) => {
+      image.onload = () => resolve()
+      image.onerror = reject
+      image.src = url
+    })
+    const scale = Math.min(1, 2400 / Math.max(image.naturalWidth, image.naturalHeight))
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale))
+    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale))
+    const context = canvas.getContext('2d')!
+    context.fillStyle = 'white'
+    context.fillRect(0, 0, canvas.width, canvas.height)
+    context.drawImage(image, 0, 0, canvas.width, canvas.height)
+    return await new Promise<Blob>((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject(), 'image/jpeg', 0.87))
+  } finally { URL.revokeObjectURL(url) }
+}
+
+type Target = PatientDocuments['documents'][number]
+function targetLabel(item: Target, index: number) {
+  return `${item.supplements ? '补件' : '资料'} ${index + 1} · 第 ${item.version} 版 · ${item.documentId.slice(0, 8)}`
+}
+
+export type UploadDraft = {
+  target?: Target | undefined
+  pending?: Map<string, { scope: string; content: string | Blob }>
+}
+
+async function sameContent(left: Blob, right: Blob) {
+  if (left.size !== right.size || left.type !== right.type) return false
+  const first = new Uint8Array(await left.arrayBuffer())
+  const second = new Uint8Array(await right.arrayBuffer())
+  return first.every((byte, index) => byte === second[index])
+}
+
+function uploadKey() {
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  bytes[6] = (bytes[6]! & 15) | 64
+  bytes[8] = (bytes[8]! & 63) | 128
+  return Array.from(bytes, (byte, index) => ([4, 6, 8, 10].includes(index) ? '-' : '') + byte.toString(16).padStart(2, '0')).join('')
+}
+
+export function Upload({ page, data, draft, refresh }: { page: string; data: PatientDocuments; draft: UploadDraft; refresh: () => Promise<void> }) {
+  const [notice, setNotice] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [target, setTarget] = useState(draft.target)
+  const request = useRef<AbortController>()
+  const picker = useRef<HTMLInputElement>(null)
+  const targetIndex = data.documents.findIndex(item => item.documentId === target?.documentId && item.version === target.version && item.status === 'pending')
+  function changeTarget(next?: Target) {
+    if (next && next.documentId === target?.documentId && next.version === target.version) return
+    if (picker.current) picker.current.value = ''
+    draft.target = next
+    setTarget(next)
+    setNotice('')
+  }
+  useEffect(() => () => request.current?.abort(), [])
+
+  async function submit(file?: File, birthDate?: string) {
+    if (busy || (!file && !birthDate)) return
+    if (target && targetIndex < 0) return
+    setBusy(true)
+    setNotice('')
+    const controller = new AbortController()
+    request.current = controller
+    try {
+      const headers = new Headers({ 'X-Patient-Page': page })
+      let body: Blob | string
+      let key: string | undefined
+      if (file) {
+        body = await prepare(file)
+        const scope = `${page}:${target?.documentId}:${target?.version}:${body.type}`
+        const pending = draft.pending ??= new Map()
+        const content = crypto.subtle
+          ? new Uint8Array(await crypto.subtle.digest('SHA-256', await body.arrayBuffer())).join('-') : body
+        for (const [candidate, intent] of pending) {
+          if (intent.scope !== scope) continue
+          if (typeof intent.content === 'string' ? intent.content === content : await sameContent(intent.content, body)) {
+            key = candidate
+            break
+          }
+        }
+        if (controller.signal.aborted) return
+        if (!body.size || (!key && body.size > data.fileBytes)) return setNotice('文件为空或过大，请重新选择。')
+        key ??= uploadKey()
+        pending.set(key, { scope, content })
+        headers.set('Content-Type', body.type)
+        headers.set('Idempotency-Key', key)
+        if (target) {
+          headers.set('X-Supplements', target.documentId)
+          headers.set('X-Document-Version', String(target.version))
+        }
+      } else {
+        headers.set('Content-Type', 'application/json')
+        body = JSON.stringify({ birthDate })
+      }
+      const response = await fetch('/api/patient-channel/' + (file ? 'documents' : 'verify'), {
+        headers, method: 'POST', body, cache: 'no-store', signal: controller.signal,
+      })
+      if (controller.signal.aborted) return
+      if (response.status === 403 || response.status === 409 || (file && response.status === 401)) {
+        changeTarget()
+        setNotice('入口或资料状态已变化，请重新核对。')
+        return await refresh()
+      }
+      if (!response.ok) return setNotice(response.status === 429 ? '已达到上传限制，请稍后再试或联系医院。'
+        : response.status === 413 ? '已超过文件或累计大小限制。' : response.status === 415 ? '文件无法识别，请换用图片或有效 PDF。'
+        : file ? '未能确认上传，请重试。' : '核对未通过，请检查出生日期或联系医院。')
+      if (file) {
+        documentReceiptSchema.parse(await response.json())
+        if (key) draft.pending?.delete(key)
+        if (controller.signal.aborted) return
+        changeTarget()
+        setNotice('已上传，等待医生核对。')
+      } else patientSessionSchema.parse(await response.json())
+      if (!controller.signal.aborted) await refresh()
+    } catch { setNotice('无法处理，请检查网络和文件格式后重试。') }
+    finally { setBusy(false) }
+  }
+  return <>
+    <form onSubmit={event => { event.preventDefault(); void submit(picker.current?.files?.[0]) }}>
+      <h2>{target ? '补交完整报告' : '上传外院资料'}</h2>
+      {target && <p>{targetIndex < 0 ? '目标资料已变化，请取消后重新选择。' : targetLabel(target, targetIndex)}</p>}
+      <small>请确保文字清晰、内容完整。图片将在本机压缩并移除拍摄信息。单份上限 {Math.round(data.fileBytes / 1024)} KB。</small>
+      <label>选择图片或 PDF<input ref={picker} required disabled={busy} type="file" accept="image/*,application/pdf,.pdf"
+        onChange={() => setNotice('')} /></label>
+      <button disabled={busy || (!!target && targetIndex < 0)}>{busy ? '处理中…' : target ? '提交补件' : '上传资料'}</button>
+      {target && <button type="button" disabled={busy} onClick={() => changeTarget()}>取消补件</button>}
+      <p role="status">{notice}</p>
+    </form>
+    {!data.verified ? <details><summary>复诊核对与补件（可选）</summary>
+      <form autoComplete="off" onSubmit={event => {
+        event.preventDefault()
+        const input = event.currentTarget.querySelector('input')!
+        void submit(undefined, input.value)
+        input.value = ''
+      }}><label>出生日期<input type="date" required /></label><button disabled={busy}>核对本人信息</button></form>
+    </details> : <section><h2>资料核对状态</h2>
+      {data.documents.map((item, index) => <article key={item.documentId}>
+        <strong>{targetLabel(item, index)}</strong>
+        <small>{new Date(item.uploadedAt).toLocaleString()} · {{ pending: '待核对', archived: '已归档', expired: '原件已过期' }[item.status]}</small>
+        {item.status === 'pending' && <button disabled={busy} onClick={() => {
+          changeTarget(item)
+          picker.current?.focus()
+        }}>补交完整报告</button>}
+      </article>)}
+    </section>}
+  </>
+}
