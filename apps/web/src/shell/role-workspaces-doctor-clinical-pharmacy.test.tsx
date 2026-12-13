@@ -131,6 +131,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     let encounterVersion = '6'
     let signCount = 0
     const changesets = createMockChangesetRouter({
+      patientIdBySubject: { 'case-independent-diagnosis': patient.id },
       onSign: (_input, selectedGroups) => {
         signCount += 1
         const diagGroup = selectedGroups.find(g => g.groupKind === 'diagnosis-set')
@@ -396,7 +397,9 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     }, {
       id: 'patient-failed', identifier: 'SYN-PATIENT-FAILED', name: '读取失败合成患者', synthetic: true, versionId: '1',
     }]
-    const changesets = createMockChangesetRouter()
+    const changesets = createMockChangesetRouter({
+      patientIdBySubject: Object.fromEntries(patients.map((patient, index) => [`case-${index + 1}`, patient.id])),
+    })
     vi.stubGlobal('fetch', documentQualityFetch(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input), 'http://localhost')
       const csRes = await changesets.handle(url, init)
@@ -829,6 +832,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
       versionId: '1',
     }
     const changesets = createMockChangesetRouter({
+      patientIdBySubject: { 'case-diagnosis-validation': patient.id },
       initialBySubject: {
         'case-diagnosis-validation': [
           createMockChangesetGroup({
@@ -996,6 +1000,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     let draftDeletionRequests = 0
     let medicationConclusion: DoctorCaseDetail['medicationConclusion']
     const changesets = createMockChangesetRouter({
+      patientIdBySubject: { 'case-prescription-conclusion': patient.id },
       onEdit: (input) => {
         if (input.edits.some(edit => edit.groupKind === 'prescription-sheet' && edit.action === 'discard-group')) {
           draftDeletionRequests += 1
@@ -1289,6 +1294,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
       routeCode: 'PO' as const,
     }
     const changesets = createMockChangesetRouter({
+      patientIdBySubject: { 'case-prescription-conflict': patient.id },
       initialBySubject: {
         'case-prescription-conflict': [
           createMockChangesetGroup({
@@ -1621,6 +1627,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
       },
     })
     const changesets = createMockChangesetRouter({
+      patientIdBySubject: { 'case-1': patient.id },
       initialBySubject: { 'case-1': [initialNoteGroup] },
       onEdit: () => {
         saveAttempt += 1
@@ -1791,6 +1798,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
       signedAt: '2026-08-24T09:10:00+08:00',
     }]
     const changesets = createMockChangesetRouter({
+      patientIdBySubject: { 'case-1': patient.id },
       onSign: (_input, selectedGroups) => {
         const noteGrp = selectedGroups.find(g => g.groupKind === 'clinical-note')
         clinicalRevisionRequest = noteGrp?.payload
@@ -2709,6 +2717,7 @@ describe('role workspaces: clinical records, prescriptions, completed cases, and
     }
     const laboratoryCorrectionSequence: Array<{ path: string; practitionerRoleId: string | null }> = []
     const changesets = createMockChangesetRouter({
+      patientIdBySubject: { [completedDetail.caseId]: patient.id },
       initialBySubject: {
         [completedDetail.caseId]: [
           createMockChangesetGroup({

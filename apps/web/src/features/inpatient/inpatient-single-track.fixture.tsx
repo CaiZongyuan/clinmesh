@@ -29,8 +29,10 @@ export const medication = { id: 'medication-example', display: '合成药品', v
 const defaultAdmission = admission, defaultSession = session
 export function singleTrackPreview(changeset: ClinicalChangesetView, issues: readonly ChangesetSignPreviewIssue[] = [], selectedGroupIds = changeset.groups.filter(group => group.status === 'draft').map(group => group.groupId)) {
   const groups = changeset.groups.filter(group => selectedGroupIds.includes(group.groupId))
+    .sort((left, right) => left.stepNo - right.stepNo || left.createdSeq - right.createdSeq)
+  expect(groups).toHaveLength(selectedGroupIds.length)
   const blocked = issues.some(issue => issue.severity === 'hard-block')
-  return previewClinicalChangesetSignResponseSchema.parse({ changesetId: changeset.changesetId, subjectKind: 'inpatient', subjectId: changeset.subjectId, rev: changeset.rev, selectedGroupIds, payloadDigest: 'a'.repeat(64), expectedVersions: { [`Encounter/${changeset.subjectId}`]: '2' }, canSign: !blocked, degraded: false, degradedMessage: null, requiresSummaryConfirmation: groups.length > 1 || issues.length > 0, unadoptedAgentDraftCount: 0, checkedAt: '2026-08-24T01:00:00Z', groups: groups.map(group => ({ groupId: group.groupId, groupKind: group.groupKind, orderAction: group.orderAction, investigationKind: null, stepNo: group.stepNo, executionBinding: 'internal-command', catalogOperationId: group.groupKind === 'inpatient-discharge' ? 'inpatient.discharge.issue' : 'inpatient.order.issue', commandOperation: group.groupKind === 'inpatient-discharge' ? 'inpatient.discharge.issue' : 'inpatient.order.issue', payloadSha256: 'b'.repeat(64), status: blocked ? 'blocked' : issues.length ? 'warning' : 'ready', issues, unadoptedAgentDraftCount: 0 })) })
+  return previewClinicalChangesetSignResponseSchema.parse({ changesetId: changeset.changesetId, subjectKind: 'inpatient', subjectId: changeset.subjectId, rev: changeset.rev, selectedGroupIds: groups.map(group => group.groupId), payloadDigest: 'a'.repeat(64), expectedVersions: { [`Encounter/${changeset.subjectId}`]: '2' }, canSign: !blocked, degraded: false, degradedMessage: null, requiresSummaryConfirmation: groups.length > 1 || issues.length > 0, unadoptedAgentDraftCount: 0, checkedAt: '2026-08-24T01:00:00Z', groups: groups.map(group => ({ groupId: group.groupId, groupKind: group.groupKind, orderAction: group.orderAction, investigationKind: null, stepNo: group.stepNo, executionBinding: 'internal-command', catalogOperationId: group.groupKind === 'inpatient-discharge' ? 'inpatient.discharge.issue' : 'inpatient.order.issue', commandOperation: group.groupKind === 'inpatient-discharge' ? 'inpatient.discharge.issue' : 'inpatient.order.issue', payloadSha256: 'b'.repeat(64), status: blocked ? 'blocked' : issues.length ? 'warning' : 'ready', issues, unadoptedAgentDraftCount: 0 })) })
 }
 export function singleTrackSignResult(changeset: ClinicalChangesetView) {
   const groups = changeset.groups.filter(group => group.status === 'draft')
@@ -54,7 +56,7 @@ export function mountSingleTrack(page: 'orders' | 'discharge' | 'investigations'
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
     requests.push({ path, init })
     const intercepted = await options.onRequest?.(path, init)
-    if (intercepted) return intercepted
+    if (intercepted && !path.endsWith('/clinical-changesets/actions/preview-sign')) return intercepted
     if (path === '/api/auth/context') return Response.json(session)
     if (path === '/api/auth/sign-out') return Response.json({})
     if (path.includes('/clinical-changesets?')) return Response.json({ subjectKind: 'inpatient', subjectId: admission.id, changeset })
@@ -67,7 +69,11 @@ export function mountSingleTrack(page: 'orders' | 'discharge' | 'investigations'
     if (path.endsWith('/clinical-changesets/actions/preview-sign')) {
       const { input } = previewClinicalChangesetSignRequestSchema.parse(JSON.parse(String(init?.body)))
       if (!changeset) throw new Error('Missing changeset')
-      return Response.json(singleTrackPreview(changeset, [], input.selectedGroupIds))
+      if (intercepted && !intercepted.ok) return intercepted
+      const preview = intercepted ? previewClinicalChangesetSignResponseSchema.parse(await intercepted.json())
+        : singleTrackPreview(changeset, [], input.selectedGroupIds)
+      changeset = { ...changeset, lastPreview: preview, lastPreviewRev: preview.rev, lastPreviewAt: preview.checkedAt }
+      return Response.json(preview)
     }
     if (path.endsWith('/clinical-changesets/actions/sign')) {
       const { input } = signClinicalChangesetRequestSchema.parse(JSON.parse(String(init?.body)))

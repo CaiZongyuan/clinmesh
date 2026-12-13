@@ -535,6 +535,21 @@ it('真实 propose 不采信，医生 adopt 同事务采信确切引用并保留
   })
 })
 
+it('独立手写不采纳同字段建议，错配标识不采信事实', async () => {
+  const { register, ledger, propose, post, visit } = await setup()
+  const fact = register('clinmesh-followup-reply')
+  const cs = await propose([{ factId: fact.reportedFactId, sourceReference: fact.sourceReference, sourceVersion: '1' }])
+  const edit = (fieldPath: string, adoptedFromDraftId?: string) => post('edit', {
+    subjectKind: 'outpatient', subjectId: visit.caseId, expectedRev: cs.rev,
+    edits: [{ groupKind: 'clinical-note', operations: [{ kind: 'set', fieldPath, value: '医生独立书写', adoptedFromDraftId }] }],
+  })
+  expect((await edit('clinicalNote.chiefComplaint', 'hpi')).status).toBe(409)
+  const manual = editClinicalChangesetResponseSchema.parse(await (await edit('clinicalNote.presentIllness')).json()).data
+  expect(manual.adoptedEntries).toEqual([])
+  expect(manual.changeset.groups[0]?.agentDrafts).toMatchObject([{ draftId: 'hpi' }])
+  expect((await ledger()).facts.find(row => row.factId === fact.reportedFactId)?.clinicianVerification.verified).toBe(false)
+})
+
 it('直接修改草稿同步采信，丢弃不采信；漂移引用即使确认过期仍整体回滚', async () => {
   const { register, ledger, propose, post, visit, runtime, headers } = await setup()
   const fact = register('clinmesh-ambient-scribe')

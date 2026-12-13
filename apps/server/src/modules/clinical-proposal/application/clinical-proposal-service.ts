@@ -970,6 +970,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
       const view = this.#buildChangesetView(row, groups, directives, (drafts) => (
         this.#evaluateDraftsStale(context, drafts, now).drafts
       ))
+      if (!this.#canRestorePreview(context, subject, view)) view.lastPreview = null
       const response = readClinicalChangesetResponseSchema.parse({
         subjectKind: subject.subjectKind,
         subjectId: subject.subjectId,
@@ -2638,6 +2639,32 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     })
   }
 
+  #canRestorePreview(context: ActorContext, subject: ResolvedSubject, view: ClinicalChangesetView): boolean {
+    const preview = view.lastPreview
+    if (!preview || view.status === 'closed' || view.patientId !== subject.patientId
+      || preview.subjectKind !== subject.subjectKind || preview.subjectId !== subject.subjectId
+      || preview.changesetId !== view.changesetId || preview.rev !== view.rev
+      || view.lastPreviewRev !== view.rev || view.lastPreviewAt !== preview.checkedAt
+      || preview.groups.length !== preview.selectedGroupIds.length) return false
+
+    const groups = new Map(view.groups.map(group => [group.groupId, group]))
+    for (const [index, result] of preview.groups.entries()) {
+      const group = groups.get(result.groupId)
+      if (!group || group.status !== 'draft' || result.groupId !== preview.selectedGroupIds[index]
+        || group.groupKind !== result.groupKind || group.orderAction !== result.orderAction
+        || group.investigationKind !== result.investigationKind
+        || computeGroupPayloadSha256(group.payload) !== result.payloadSha256) return false
+    }
+    if (computePreviewPayloadDigest(view.rev, preview.groups, preview) !== preview.payloadDigest) return false
+    try {
+      this.#assertExpectedVersionsCurrent(context, subject, preview.expectedVersions)
+      return true
+    } catch (error) {
+      if (error instanceof ExpectedVersionConflictError) return false
+      throw error
+    }
+  }
+
   #buildChangesetView(
     row: ClinicalChangesetRow,
     groupRows: readonly ClinicalChangesetGroupRow[],
@@ -3241,8 +3268,10 @@ export class ClinicalProposalService implements ClinicalProposalPort {
           selectedGroupIds: parsed.selectedGroupIds,
         },
       }, persistedPreview.degraded ? 'replay-degraded' : 'replay')
-      assertNoHardBlock(fresh)
       if (!equivalentPreview(fresh)) {
+        if (this.#testHooks?.onBeforeClearMatchingPreview) await this.#testHooks.onBeforeClearMatchingPreview()
+        this.#repository.clearMatchingPreview(input.context, loaded.changeset)
+        assertNoHardBlock(fresh)
         throw this.#stalePreview()
       }
     }
