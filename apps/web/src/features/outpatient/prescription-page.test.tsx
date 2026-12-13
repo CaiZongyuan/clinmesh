@@ -13,7 +13,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { clinmeshUiAgentBridge } from '../../shell/ui-agent-bridge.ts'
 import { ApiClientError } from '../../shell/api-client.ts'
-import { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
+import { getWorkspaceMessages } from '../../shell/workspace-catalogs.ts'
 import { getPrescriptionIssueErrorMessage, getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import type { ReferenceCatalogSearches } from './catalog-picker-dialogs.tsx'
 import {

@@ -1,5 +1,5 @@
 import { IssueDraftUnreadable } from '../../shell/inpatient-issue-draft-settlement.ts'
-import { registerSignOutCleanup } from '../../shell/sign-out-cleanup.ts'
+import { registerSignOutCleanup, workspaceDraftPrefixes } from '../../shell/sign-out-cleanup.ts'
 import { OriginalContinuationUnreadable, registerWriteIntentSettler, writeIntentStorageError } from '../../shell/write-intent-settlement.ts'
 import { medicationDailyFrequency, medicationRouteAllowed } from '@clinmesh/core/medication-safety'
 import { medicationRouteSchema, type MedicationRoute } from '@clinmesh/contracts/medication-safety'
@@ -11,7 +11,7 @@ import { resolveInpatientDose } from '@clinmesh/core/inpatient-dose'
 import { createDraftDiscard } from '../../shell/draft-discard.ts'
 import { issueDraftFailureSchema, issueDraftKeys, notifyIssueDraftSettled, readIssueDraftForSettlement, type IssueDraftOutcome } from '../../shell/inpatient-issue-draft-settlement.ts'
 
-export const orderDraftPrefix = 'clinmesh.inpatient-order-drafts:v1:'
+export const orderDraftPrefix = workspaceDraftPrefixes.order
 const discard = createDraftDiscard(orderDraftPrefix)
 export const orderBatchLimit = 20
 export const orderPickSchema = z.discriminatedUnion('kind', [

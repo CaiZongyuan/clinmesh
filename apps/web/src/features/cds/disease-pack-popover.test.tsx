@@ -406,7 +406,7 @@ describe('DiseasePackPopover', () => {
     const user = userEvent.setup()
     await user.click(await screen.findByRole('button', { name: /专病包 1/ }))
     await user.click(screen.getByRole('button', { name: /手动启用其他专病包/ }))
-    await user.click(screen.getByRole('radio', { name: '丙包' }))
+    await user.click(await screen.findByRole('radio', { name: '丙包' }))
     await user.type(screen.getByLabelText(/启用说明/), '合并胸闷需关注')
     await user.click(screen.getByRole('button', { name: '启用' }))
 
@@ -423,7 +423,7 @@ describe('DiseasePackPopover', () => {
 
     // Enable 丁包 without a note -> shows 手动 badge only, no extra note line
     await user.click(screen.getByRole('button', { name: /手动启用其他专病包/ }))
-    await user.click(screen.getByRole('radio', { name: '丁包' }))
+    await user.click(await screen.findByRole('radio', { name: '丁包' }))
     await user.click(screen.getByRole('button', { name: '启用' }))
     await waitFor(() => expect(screen.getByRole('button', { name: /专病包 3/ })).toBeTruthy())
     const blockD = screen.getByRole('region', { name: '丁包' })
@@ -473,7 +473,7 @@ describe('DiseasePackPopover', () => {
     await waitFor(() => expect(screen.getByRole('dialog', { name: '专病包' }).style.top).toBe('164px'))
 
     // Trigger a toggle error inside the open popover
-    await user.click(screen.getByRole('radio', { name: '丙包' }))
+    await user.click(await screen.findByRole('radio', { name: '丙包' }))
     await user.click(screen.getByRole('button', { name: '启用' }))
     await screen.findByRole('alert')
 
@@ -540,7 +540,7 @@ describe('DiseasePackPopover', () => {
 
     // Start in-flight manual enable -> close dialog -> reject POST while closed -> reopen must NOT show stale error
     await user.click(within(dialog).getByRole('button', { name: /手动启用其他专病包/ }))
-    await user.click(within(dialog).getByRole('radio', { name: '丙包' }))
+    await user.click(await within(dialog).findByRole('radio', { name: '丙包' }))
     const enableSubmit = within(dialog).getByRole('button', { name: '启用' })
     expect(enableSubmit.hasAttribute('data-agent-confirm')).toBe(true)
     await user.click(enableSubmit)
