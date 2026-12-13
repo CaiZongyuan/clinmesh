@@ -129,7 +129,7 @@ Web 工作台、内置临床助手和 `clinmesh` CLI 最终调用相同的 Query
 | `fhir-native` | Patient、AllergyIntolerance、Organization、Location、Practitioner、PractitionerRole、Encounter、Task、Account、ChargeItem、Observation、ServiceRequest、Specimen、DiagnosticReport、DocumentReference、Condition、Medication、MedicationRequest、MedicationDispense、MedicationAdministration | 只由 Case 物化或业务 Command 经模块作用域 `FhirRepository.forModule()` 创建和更新（跨模块覆写拒绝）；FHIR API 只读 |
 | `fhir-native-immutable` | 已签署的 Composition、document Bundle、Provenance | 业务 Command 只创建新资源；更正创建显式修订关系，不覆盖已签实例 |
 | `domain-native` | Workspace Actor、Agent Client/Grant、`pi-durable` 会话与临床记忆、Synthetic Patient Profile/Case/Persona、Investigation Result Snapshot、Consultation、Registration、[住院事实](inpatient-workflows.md)、Diagnosis Draft/Confirmation、Prescription、收退款与医保待遇账、库存账、临床草稿、模型执行与用量账本、Scenario Run、Action Trace、audit_log | 只通过 `/api/agents/*`、`/api/agent/v1`、`/api/his/v1`、`/api/sim/v1` 或内部 Command 写入 |
-| `domain-projection` | AuditEvent、InventoryItem、ImagingStudy、Procedure | 从领域事实同事务生成；FHIR API 只读 |
+| `domain-projection` | AuditEvent、InventoryItem、ImagingStudy、Procedure、CarePlan | 从领域事实同事务生成，FHIR API 只读 |
 | `simulation-private` | Index Encounter、Case Truth、隐藏来源资源和生成模型输入 | 仿真解析器内部可读；管理员仅在受控核对边界只读 Case Truth，生成模型输入不公开；普通 HIS、FHIR、来源历史和所有岗位智能体不可读取 |
 
 Account、ChargeItem、Invoice 表达标准账务交换事实并保存在 FHIR Resource Store；实际收款、退款、患者医保待遇分配和医院侧 DRG 核定保存在领域表，通过显式引用关联。
@@ -195,7 +195,7 @@ operational SQLite 启用 `foreign_keys = ON`、`journal_mode = WAL` 和 `busy_t
 
 - Node.js Hono 主业务进程默认监听 `51868`，Web 开发热更新使用 `51888`，独立 Prometheus `/metrics` 监听器默认绑定本机回环 `127.0.0.1:9464`（主端口请求 `/metrics*` 返回 `404`），以单实例进程及本地 SQLite 文件运行。
 - Better Auth 禁止公开注册：`sandbox` 模式启动时凭 `CLINMESH_DEMO_PASSWORD` 幂等 seed 十个合成演示账户；`live` 模式禁止 `CLINMESH_DEMO_PASSWORD` 与任何演示种子，须先经 `pnpm --filter @clinmesh/server live:init` 原子建库并创建首位管理员，再由管理员创建职工账号下发 24 小时一次性激活码或通过非对称签名的诊间拉起（`POST /api/his/v1/launch/context-exchange`）接入；人类请求实时重验 Membership、Practitioner Role 与活动 Workspace/Epoch，Agent CLI 请求实时重验短期单岗位 Capability Grant（原始 token 不落库）。
-- 启用 `fhir-interop` 时 `/fhir/R5/metadata` 仅声明当前装配切片实际开放的 R5 `5.0.0` 资源（`full-hospital` 27 类、P-01 10 类、P-02 6 类、P-03 不含门诊 6 类／含门诊 12 类，`Composition` 仅暴露已签署版本，`specialist-lite` 隐藏内部 `Task`/`Account`）、`read`/`vread`/`history-instance` 和白名单 `search-type`；关闭 `fhir-interop` 时统一返回 `503 MODULE_DISABLED`；详见 [FHIR 与 Command 合同](fhir-and-commands.md#52-只声明真实能力)。
+- 启用 `fhir-interop` 时 `/fhir/R5/metadata` 仅声明当前装配切片实际开放的 R5 `5.0.0` 资源（`full-hospital` 28 类、P-01 10 类、P-02 7 类、P-03 不含门诊 7 类／含门诊 13 类，`Composition` 仅暴露已签署版本，`specialist-lite` 隐藏内部 `Task`/`Account`）、`read`/`vread`/`history-instance` 和白名单 `search-type`；关闭 `fhir-interop` 时统一返回 `503 MODULE_DISABLED`；详见 [FHIR 与 Command 合同](fhir-and-commands.md#52-只声明真实能力)。
 - `clinmesh` CLI 从 `hisOperationCatalog` 生成全部业务命令（覆盖 `query` / `draft` / `preview` / `propose` / `command`）和五个只读 FHIR 操作，按当前世界与启用模块同步收缩操作面，支持离线目录发现、schema 检视、human profile、Agent Grant、本地三步预检和 Command receipt 恢复；`apps/cli/skills/` 下的九个 `clinmesh-*` 运行时 Skills 与真实 Catalog 保持漂移受测。
 
 ### 业务与前端覆盖

@@ -2725,6 +2725,17 @@ it('documents admin.model-usage.feature-quotas.{read,update} in clinmesh-adminis
   }
 })
 
+it('W4-8a 计划示例仅供有权的人类和智能体查询', async () => {
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
+  for (const [action, field] of [['read', 'plan'], ['list', 'patient']]) {
+    const line = `clinmesh longitudinal care-plan ${action} --${field}-id <${field}-id>`
+    expect(commandLines(skill)).toContain(line)
+    expect(inspectExample(program, line).operation).toMatchObject({ id: `longitudinal.care-plan.${action}`,
+      identities: ['agent', 'human'], roles: ['outpatient-doctor', 'followup-nurse'], risk: 'read' })
+  }
+})
+
 it('闭环动作组编辑预演签批示例绑定人类医生命令', async () => {
   const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
   const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')

@@ -898,10 +898,16 @@ describe('HIS operation catalog', () => {
         cliPath: ['longitudinal', 'closure', command], mode: 'command',
       })
     }
+    for (const query of ['list', 'read']) {
+      expect(getHisOperation(`longitudinal.care-plan.${query}`)).toMatchObject({
+        skill: 'clinmesh-doctor', roles: ['outpatient-doctor', 'followup-nurse'], identities: ['agent', 'human'],
+        cliPath: ['longitudinal', 'care-plan', query], mode: 'query', risk: 'read',
+      })
+    }
     expect(counts).toEqual({
       'clinmesh-administrator': 44,
       'clinmesh-billing': 18,
-      'clinmesh-doctor': 125,
+      'clinmesh-doctor': 127,
       'clinmesh-fhir': 5,
       'clinmesh-inpatient': 130,
       'clinmesh-pharmacy': 4,

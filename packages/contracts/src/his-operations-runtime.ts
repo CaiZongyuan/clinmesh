@@ -1,3 +1,4 @@
+import { planListInput, planListOutput, planReadInput, planReadOutput } from './care-plan.ts'
 import {
   actionOperations, closureCommandResponseSchema, reviewOperationSchema, reviewResponseSchema,
   abnormalFollowupSchema, claimOrphanSchema, closureCreatedSchema, closureListQuerySchema, closureListResponseSchema,
@@ -1843,6 +1844,14 @@ const rawOperationRuntimeDefinitions = [
   {
     http: { method: 'POST', path: '/api/his/v1/longitudinal/closures/claim-orphan', encodeBody: input => ({ input }) },
     id: 'longitudinal.closure.claim-orphan', input: claimOrphanSchema, output: commandResponseSchema(closureCreatedSchema),
+  },
+  {
+    http: { method: 'GET', path: '/api/his/v1/longitudinal/care-plans' },
+    id: 'longitudinal.care-plan.list', input: planListInput, output: planListOutput,
+  },
+  {
+    http: { method: 'GET', path: '/api/his/v1/longitudinal/care-plans/:planId' },
+    id: 'longitudinal.care-plan.read', input: planReadInput, output: planReadOutput,
   },
   {
     http: { method: 'GET', path: '/api/his/v1/longitudinal/closures' },
