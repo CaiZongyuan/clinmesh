@@ -1635,6 +1635,24 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
     expect(preview.groups.find(group => group.groupKind === 'investigation-batch')?.issues).toMatchObject([
       { severity: 'hard-block', overridable: false, fieldPath: 'investigation.items[lab-2]' },
     ])
+    const reload = async () => readClinicalChangesetResponseSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=${started.caseId}`,
+      { headers: { cookie: doctorCookie } },
+    )).json()).changeset!
+    expect((await reload()).lastPreview).toEqual(preview)
+    const doctor = (await runtime.identity.resolveSessionContext(new Headers({ cookie: doctorCookie }))).actor
+    const proposal = runtime.moduleHost.ports.resolve(CLINICAL_PROPOSAL_PORT)
+    expect(() => proposal.readChangeset({ ...doctor, epoch: 'epoch-2' }, {
+      subjectKind: 'outpatient', subjectId: started.caseId,
+    })).toThrow(/未找到指定门诊病例/u)
+    const replacePreview = runtime.database.driver.prepare('UPDATE clinical_changeset SET last_preview_json = ? WHERE changeset_id = ?')
+    replacePreview.run(JSON.stringify({ ...preview, subjectId: 'another-case' }), cs.changesetId)
+    expect((await reload()).lastPreview).toBeNull()
+    replacePreview.run(JSON.stringify(preview), cs.changesetId)
+    const lab = cs.groups.find(group => group.groupKind === 'investigation-batch')!
+    runtime.database.driver.prepare('UPDATE clinical_changeset_group SET payload_json = ? WHERE group_id = ?')
+      .run(JSON.stringify(lab.payload).replace('lab-missing', 'lab-cbc'), lab.groupId)
+    expect(await reload()).toMatchObject({ rev: cs.rev, lastPreview: null })
   })
 
   it('stops on group failure, rolls back multi-item investigation-batch atomically, reverts queued groups to draft, and avoids duplicate orders upon re-signing', async () => {
@@ -1940,7 +1958,7 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
     expect(tableRowCount(runtime, 'diagnosis_state')).toBe(before.diagnosis_state)
   })
 
-  it.each([false, true])('refuses to bypass medication allergy hard safety blocks via clinicalOverride and blocks external concurrent Encounter edits during sign (degraded=%s)', async degraded => {
+  it.each([[false, false], [true, false], [false, true]] as const)('refuses to bypass medication allergy hard safety blocks via clinicalOverride and blocks external concurrent Encounter edits during sign (degraded=%s, concurrent=%s)', async (degraded, concurrent) => {
     const runtime = await createChangesetEnabledRuntime(cleanups)
     const { doctorCookie, started } = await startSyntheticPatientConsultation(runtime, TEST_PASSWORD)
 
@@ -2039,13 +2057,45 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
     )).json())
     const firstWindow = await previewWindow()
     expect(firstWindow.canSign).toBe(true)
+    const readLatest = async () => readClinicalChangesetResponseSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/clinical-changesets?subjectKind=outpatient&subjectId=${started.caseId}`,
+      { headers: { cookie: doctorCookie } },
+    )).json()).changeset!.lastPreview
     registerAllergy()
+    const publications: (typeof firstWindow)[] = []
+    if (concurrent) {
+      proposal.setTestHooks?.({
+        onBeforeClearMatchingPreview: async () => { publications.push(await previewWindow()) },
+      })
+    }
+    const changed = await runtime.app.request('/api/his/v1/clinical-changesets/actions/sign', {
+      method: 'POST', headers: commandHeaders(doctorCookie),
+      body: JSON.stringify({ input: {
+        subjectKind: 'outpatient', subjectId: started.caseId, expectedRev: cs.rev,
+        selectedGroupIds: ids, previewDigest: firstWindow.payloadDigest,
+      } }),
+    })
+    expect(changed.status).toBe(409)
+    expect(apiErrorSchema.parse(await changed.json()).error).toMatchObject({
+      code: degraded ? 'MEDICATION_ALLERGY_CONFLICT' : 'PRESCRIPTION_ALLERGY_CONFLICT',
+      details: { groupId: cs.groups.find(group => group.groupKind === 'prescription-sheet')!.groupId, overridable: false },
+    })
+    if (concurrent) {
+      expect(publications).toHaveLength(1)
+      expect(publications[0]!.rev).toBe(firstWindow.rev)
+      expect(publications[0]!.payloadDigest).not.toBe(firstWindow.payloadDigest)
+      expect(await readLatest()).toEqual(publications[0])
+      return
+    }
+    expect(await readLatest()).toBeNull()
     const prev = await previewWindow()
     proposal.setTestHooks?.(undefined)
     expect(prev.degraded).toBe(degraded)
     expect(prev.canSign).toBe(false)
     const rxPrev = prev.groups.find(g => g.groupKind === 'prescription-sheet')!
     expect(rxPrev.status).toBe('blocked')
+    expect(rxPrev.issues.filter(issue => issue.severity === 'hard-block').map(issue => issue.message))
+      .toEqual(Array(degraded ? 2 : 1).fill('磷酸奥司他韦胶囊与已确认的有效药物过敏冲突。'))
     expect(rxPrev.issues.some(issue => issue.severity === 'hard-block' && !issue.overridable)).toBe(true)
     expect(rxPrev.issues.filter(issue => issue.severity === 'hard-block').map(issue => issue.fieldPath))
       .toEqual(degraded ? ['prescription.items[rx-1]', 'prescription.items[rx-1]'] : ['prescription.items[rx-1]'])
@@ -2059,6 +2109,7 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
     })
     expect(oldWindow.status).toBe(409)
     expect(apiErrorSchema.parse(await oldWindow.json()).error.code).toBe('CHANGESET_PREVIEW_STALE')
+    expect(await readLatest()).toEqual(prev)
     expect(prev.payloadDigest).not.toBe(firstWindow.payloadDigest)
 
     // 2. 即使附带 clinicalOverride 理由也绝不可放行药事安全硬拦截（返回 409，零处方签发）
@@ -2108,6 +2159,7 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
     // 外部直接更新 Encounter 递增其 versionId
     const enc = runtime.fhir.read(repoCtx, 'Encounter', started.encounterId)
     const updated = runtime.fhir.update(repoCtx, { ...enc }, enc.meta!.versionId!)
+    expect(await readLatest()).toBeNull()
     const selection = {
       subjectKind: 'outpatient', subjectId: started.caseId, expectedRev: cs.rev, selectedGroupIds: [noteId],
     }
@@ -2145,6 +2197,7 @@ describe('Preview W3-6a: clinical-changeset.sign.preview & clinical-changeset.si
     expect(oldPage.status).toBe(409)
     expect(apiErrorSchema.parse(await oldPage.json()).error.code).toBe('CHANGESET_PREVIEW_STALE')
     expect(state()).toEqual(before)
+    expect(await readLatest()).toEqual(refreshed)
     const signed = await signNote(refreshed.payloadDigest, latest)
     expect(signed.status).toBe(200)
     const afterNote = signClinicalChangesetResponseSchema.parse(await signed.json()).data.changeset

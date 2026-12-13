@@ -938,6 +938,7 @@ export class ClinicalProposalService implements ClinicalProposalPort {
       const view = this.#buildChangesetView(row, groups, directives, (drafts) => (
         this.#evaluateDraftsStale(context, drafts, now).drafts
       ))
+      if (!this.#canRestorePreview(context, subject, view)) view.lastPreview = null
       const response = readClinicalChangesetResponseSchema.parse({
         subjectKind: subject.subjectKind,
         subjectId: subject.subjectId,
@@ -2469,25 +2470,17 @@ export class ClinicalProposalService implements ClinicalProposalPort {
     readonly adopted: ChangesetAgentDraftEntry[]
     readonly remaining: ChangesetAgentDraftEntry[]
   } {
-    const adopted: ChangesetAgentDraftEntry[] = []
-    const remaining: ChangesetAgentDraftEntry[] = []
-    const selected = drafts.find(draft => draft.draftId === match.explicitDraftId)
-    if (match.explicitDraftId !== undefined && (!selected || (selected.ambientSource && selected.fieldPath !== match.canonicalPath))) {
+    if (match.explicitDraftId === undefined) return { adopted: [], remaining: [...drafts] }
+    const matches = drafts.filter(draft => draft.draftId === match.explicitDraftId)
+    const selected = matches[0]
+    if (matches.length !== 1 || !selected || selected.kind === 'list-remove'
+      || (selected.kind === 'list-add'
+        ? !match.rowId || selected.rowId !== match.rowId
+          || (selected.fieldPath !== match.canonicalPath && `${selected.fieldPath}[${match.rowId}]` !== match.canonicalPath)
+        : selected.fieldPath !== match.canonicalPath)) {
       throw new ClinicalProposalError('CHANGESET_REV_CONFLICT', '所选草稿已变化，请重新核对', 409)
     }
-    for (const draft of drafts) {
-      const byExplicitId = match.explicitDraftId !== undefined && draft.draftId === match.explicitDraftId
-      const byPath = draft.fieldPath === match.canonicalPath
-      const byRow = match.rowId !== undefined
-        && draft.kind === 'list-add'
-        && (draft.rowId === match.rowId || draft.fieldPath === match.canonicalPath)
-      if (selected?.ambientSource || draft.ambientSource ? byExplicitId && byPath : byExplicitId || byPath || byRow) {
-        adopted.push(draft)
-      } else {
-        remaining.push(draft)
-      }
-    }
-    return { adopted, remaining }
+    return { adopted: [selected], remaining: drafts.filter(draft => draft !== selected) }
   }
 
   #toAdoptedAuditEntry(
@@ -2603,6 +2596,32 @@ export class ClinicalProposalService implements ClinicalProposalPort {
       copyAcknowledgedByActorId: row.copy_acknowledged_by_actor_id,
       createdAt: row.created_at,
     })
+  }
+
+  #canRestorePreview(context: ActorContext, subject: ResolvedSubject, view: ClinicalChangesetView): boolean {
+    const preview = view.lastPreview
+    if (!preview || view.status === 'closed' || view.patientId !== subject.patientId
+      || preview.subjectKind !== subject.subjectKind || preview.subjectId !== subject.subjectId
+      || preview.changesetId !== view.changesetId || preview.rev !== view.rev
+      || view.lastPreviewRev !== view.rev || view.lastPreviewAt !== preview.checkedAt
+      || preview.groups.length !== preview.selectedGroupIds.length) return false
+
+    const groups = new Map(view.groups.map(group => [group.groupId, group]))
+    for (const [index, result] of preview.groups.entries()) {
+      const group = groups.get(result.groupId)
+      if (!group || group.status !== 'draft' || result.groupId !== preview.selectedGroupIds[index]
+        || group.groupKind !== result.groupKind || group.orderAction !== result.orderAction
+        || group.investigationKind !== result.investigationKind
+        || computeGroupPayloadSha256(group.payload) !== result.payloadSha256) return false
+    }
+    if (computePreviewPayloadDigest(view.rev, preview.groups, preview) !== preview.payloadDigest) return false
+    try {
+      this.#assertExpectedVersionsCurrent(context, subject, preview.expectedVersions)
+      return true
+    } catch (error) {
+      if (error instanceof ExpectedVersionConflictError) return false
+      throw error
+    }
   }
 
   #buildChangesetView(
@@ -3208,8 +3227,10 @@ export class ClinicalProposalService implements ClinicalProposalPort {
           selectedGroupIds: parsed.selectedGroupIds,
         },
       }, persistedPreview.degraded ? 'replay-degraded' : 'replay')
-      assertNoHardBlock(fresh)
       if (!equivalentPreview(fresh)) {
+        if (this.#testHooks?.onBeforeClearMatchingPreview) await this.#testHooks.onBeforeClearMatchingPreview()
+        this.#repository.clearMatchingPreview(input.context, loaded.changeset)
+        assertNoHardBlock(fresh)
         throw this.#stalePreview()
       }
     }

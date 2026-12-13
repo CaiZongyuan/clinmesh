@@ -1,3 +1,4 @@
+import { currentPreview, invalidatesPreview, matchesPreviewScope } from './current-preview.ts'
 import type { AgentActionProposal, AgentActionProposalSubjectKind } from '@clinmesh/contracts/agent-actions'
 import {
   CLINICAL_PROPOSAL_ERROR_CODES,
@@ -138,7 +139,9 @@ export function useClinicalChangeset(options: UseClinicalChangesetOptions) {
     retry: false,
   })
 
-  const changeset = changesetQuery.data?.changeset ?? null
+  const loaded = changesetQuery.data?.changeset
+  const changeset = loaded && loaded.subjectKind === subjectKind && loaded.subjectId === safeSubjectId
+    && (!patientId || loaded.patientId === patientId) ? loaded : null
   const pendingActionProposals: readonly AgentActionProposal[] = actionProposalsQuery.data?.filter(item => {
     if (!active || item.status !== 'pending' || (patientId && item.patientId !== patientId)) return false
     if (item.subjectKind === subjectKind) return item.subjectId === safeSubjectId
@@ -179,16 +182,13 @@ export function useClinicalChangeset(options: UseClinicalChangesetOptions) {
 
   const refreshChangeset = useCallback(async () => {
     if (!active) return null
-    const fresh = await readClinicalChangeset(subjectKind, safeSubjectId)
-    if (fresh.changeset !== null) {
-      latestRevRef.current = fresh.changeset.rev
-    } else {
-      latestRevRef.current = 0
-    }
-    queryClient.setQueryData<ReadClinicalChangesetResponse>(
-      clinicalProposalQueryKeys.changeset(subjectKind, safeSubjectId),
-      fresh,
-    )
+    const queryKey = clinicalProposalQueryKeys.changeset(subjectKind, safeSubjectId)
+    await queryClient.cancelQueries({ queryKey, exact: true })
+    const fresh = await queryClient.fetchQuery({
+      queryKey, staleTime: 0, retry: false,
+      queryFn: ({ signal }) => readClinicalChangeset(subjectKind, safeSubjectId, signal),
+    })
+    latestRevRef.current = fresh.changeset?.rev ?? 0
     return fresh.changeset
   }, [active, queryClient, safeSubjectId, subjectKind, latestRevRef])
 
@@ -388,13 +388,20 @@ export function useClinicalChangeset(options: UseClinicalChangesetOptions) {
       if (rev <= 0) {
         throw new Error('当前没有已保存的待签批变更')
       }
-      return previewClinicalChangesetSign({
+      const preview = await previewClinicalChangesetSign({
         subjectKind,
         subjectId: safeSubjectId,
         expectedRev: rev,
         selectedGroupIds: input.selectedGroupIds,
         ...(input.expectedVersions === undefined ? {} : { expectedVersions: input.expectedVersions }),
       })
+      const view = await refreshChangeset()
+      const published = currentPreview(view)
+      if (!view || !matchesPreviewScope(view, preview) || view.patientId !== latest?.patientId
+        || published?.payloadDigest !== preview.payloadDigest || published.checkedAt !== preview.checkedAt) {
+        throw new ApiClientError(409, 'CHANGESET_PREVIEW_STALE', '预演快照已变化，请重新预演后再签批')
+      }
+      return preview
     },
   })
 
@@ -403,6 +410,7 @@ export function useClinicalChangeset(options: UseClinicalChangesetOptions) {
       input: Omit<SignClinicalChangesetInput, 'subjectKind' | 'subjectId'>,
     ) => {
       if (!active) throw new Error('当前病例不可签批')
+      const submitted = currentPreview(readCachedChangeset())
       await flushPendingEdits()
       const response = await signClinicalChangeset(
         {
@@ -411,7 +419,19 @@ export function useClinicalChangeset(options: UseClinicalChangesetOptions) {
           subjectId: safeSubjectId,
         },
         newIdempotencyKey(),
-      )
+      ).catch(async (error: unknown) => {
+        if (invalidatesPreview(error) && submitted?.payloadDigest === input.previewDigest
+          && submitted.rev === input.expectedRev && currentPreview(readCachedChangeset()) === submitted) {
+          // 阻止签批前发出的读取重新填回旧问题。等待取消时也可能收到另一窗口的新快照。
+          await queryClient.cancelQueries({ queryKey: changesetQueryKey, exact: true })
+          queryClient.setQueryData<ReadClinicalChangesetResponse>(changesetQueryKey, cached => {
+            const view = cached?.changeset
+            if (!cached || !view || view.lastPreview !== submitted) return undefined
+            return { ...cached, changeset: { ...view, lastPreview: null, lastPreviewRev: null, lastPreviewAt: null } }
+          })
+        }
+        throw error
+      })
       syncChangesetCache(response.data.changeset)
       return response.data
     },
@@ -497,6 +517,7 @@ export function useClinicalChangeset(options: UseClinicalChangesetOptions) {
 
   return {
     changeset,
+    previewResult: currentPreview(changeset),
     changesetQuery,
     approvalScope: JSON.stringify([patientId, subjectKind, subjectId]),
     pendingActionProposals,

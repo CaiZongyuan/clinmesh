@@ -1,3 +1,4 @@
+import { currentPreview, invalidatesPreview, matchesPreviewScope } from './current-preview.ts'
 import type { AgentActionApproveResponseData, AgentActionProposal, AgentActionRejectResponseData } from '@clinmesh/contracts/agent-actions'
 import {
   previewClinicalChangesetSignInputSchema,
@@ -40,7 +41,7 @@ import {
   ShieldAlertIcon,
   XIcon,
 } from 'lucide-react'
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { locateSignIssues, outpatientSignFacts, type SignItemName } from './outpatient-sign-facts.ts'
 import { ApiClientError } from '../../shell/api-client.ts'
 import { WorkspaceActionBar } from '../../shell/workspace-card-layout.tsx'
@@ -52,6 +53,10 @@ function formatSignBarError(error: unknown, locale: WorkspaceLocale): string {
     return error.message
   }
   const messages = getWorkspaceMessages(locale)
+  if (error instanceof ApiClientError
+    && (error.code === 'PRESCRIPTION_ALLERGY_CONFLICT' || error.code === 'MEDICATION_ALLERGY_CONFLICT')) {
+    return messages.prescriptionIssueReason_allergyConflict
+  }
   return error instanceof Error
     ? getWorkspaceErrorMessage(error, messages)
     : messages.serviceErrorDescription
@@ -193,7 +198,6 @@ export interface ClinicalSignBarProps {
   readonly onRejectActionProposal: (proposalId: string) => Promise<AgentActionRejectResponseData>
   readonly onNavigateToSection?: ((section: OutpatientChangesetSection) => void) | undefined
   readonly onFocusRecovery?: (() => void) | undefined
-  readonly onPreviewResultChange?: ((preview: ClinicalChangesetSignPreviewResult | null) => void) | undefined
   readonly ariaLabel?: string | undefined
   readonly fallback?: ReactNode
   readonly center?: ReactNode
@@ -222,7 +226,6 @@ export function ClinicalSignBar({
   onRejectActionProposal,
   onNavigateToSection,
   onFocusRecovery,
-  onPreviewResultChange,
   fallback,
   center,
   ariaLabel,
@@ -247,7 +250,19 @@ export function ClinicalSignBar({
   const [approvalsExpanded, setApprovalsExpanded] = useState(false)
 
   // 预演与确认状态
-  const [activePreview, setActivePreview] = useState<ClinicalChangesetSignPreviewResult | null>(null)
+  const [confirmation, setConfirmation] = useState<{
+    preview: ClinicalChangesetSignPreviewResult
+    source: ClinicalChangesetView | null
+  } | null>(null)
+  const latest = currentPreview(changeset)
+  // 预演响应可先于查询缓存的渲染到达。只在原视图上接纳响应，重取后以服务端发布为准。
+  const source = confirmation?.source
+  const unchangedView = source === changeset || (source?.lastPreview === undefined && changeset?.lastPreview === undefined
+    && source?.groups.every(group => changeset?.groups.includes(group)))
+  const activePreview = confirmation && changeset && source?.patientId === changeset.patientId
+    && matchesPreviewScope(changeset, confirmation.preview)
+    && (unchangedView || (latest?.payloadDigest === confirmation.preview.payloadDigest && latest.checkedAt === confirmation.preview.checkedAt))
+    ? confirmation.preview : null
   const [confirmationMode, setConfirmationMode] = useState<'idle' | 'inline' | 'summary'>('idle')
   const [submitting, setSubmitting] = useState(false)
   const signPending = submitting || mutationPending
@@ -267,17 +282,17 @@ export function ClinicalSignBar({
     })
   }, [signableIdsKey, signableGroups])
 
-  // 变更或修订切换时清除旧确认，避免用旧摘要签出新内容。
+  const resetConfirmation = useCallback(() => {
+    setConfirmation(null)
+    setConfirmationMode('idle')
+    setOverrideNote('')
+    setOverrideReasonCode('clinical-judgement')
+    setActionError(null)
+  }, [])
+
   useEffect(() => {
-    if (activePreview !== null && (
-      activePreview.rev !== changeset?.rev
-      || (activePreview.subjectKind === 'outpatient' && activePreview.changesetId !== changeset.changesetId)
-    )) {
-      setActivePreview(null)
-      setConfirmationMode('idle')
-      onPreviewResultChange?.(null)
-    }
-  }, [activePreview, changeset, onPreviewResultChange])
+    if (confirmation && !activePreview) resetConfirmation()
+  }, [activePreview, confirmation, resetConfirmation])
 
   const [results, setResults] = useState<ApprovalFeedback[]>([])
   const [completed, setCompleted] = useState<ReadonlySet<string>>(() => new Set())
@@ -345,14 +360,6 @@ export function ClinicalSignBar({
     setActionError(null)
   }
 
-  const resetConfirmation = () => {
-    setActivePreview(null)
-    setConfirmationMode('idle')
-    setOverrideNote('')
-    setActionError(null)
-    onPreviewResultChange?.(null)
-  }
-
   const runPreviewForGroups = async (
     groupIds: readonly string[],
     options?: { readonly forceSummaryModal?: boolean },
@@ -362,8 +369,7 @@ export function ClinicalSignBar({
     setPrerequisiteNotice(null)
     try {
       const preview = await onPreviewSign(groupIds)
-      setActivePreview(preview)
-      onPreviewResultChange?.(preview)
+      setConfirmation({ preview, source: changeset })
       const shouldOpenSummary = options?.forceSummaryModal === true
         || preview.requiresSummaryConfirmation
         || preview.degraded
@@ -383,9 +389,7 @@ export function ClinicalSignBar({
           primaryDiagnosisConfirmed: parsed.primaryDiagnosisConfirmed,
           originalSelectedGroupIds: [...groupIds],
         })
-        setActivePreview(null)
-        setConfirmationMode('idle')
-        onPreviewResultChange?.(null)
+        resetConfirmation()
         return
       }
       setActionError(formatSignBarError(error, locale))
@@ -466,6 +470,7 @@ export function ClinicalSignBar({
       setGroupSelectorOpen(false)
       resetConfirmation()
     } catch (error) {
+      if (invalidatesPreview(error)) resetConfirmation()
       setActionError(formatSignBarError(error, locale))
     } finally {
       setSubmitting(false)
@@ -518,6 +523,10 @@ export function ClinicalSignBar({
     ? signableGroups.find(group => group.groupId === activePreview.selectedGroupIds[0])
     : undefined
 
+  const restoredIssues = confirmationMode === 'idle'
+    ? latest?.groups.filter(group => group.issues.length > 0) ?? []
+    : []
+
   return (
     <div
       data-changeset-sign-bar="true"
@@ -526,6 +535,24 @@ export function ClinicalSignBar({
         className,
       )}
     >
+      {restoredIssues.length > 0 ? (
+        <ul aria-label={zh ? '最近预演问题' : 'Latest preview issues'} className="max-h-32 space-y-1 overflow-auto text-xs">
+          {restoredIssues.map(group => {
+            const draft = signableGroups.find(item => item.groupId === group.groupId)
+            const facts = draft && changeset?.subjectKind === 'outpatient' ? outpatientSignFacts(draft, zh, getItemName) : []
+            const { rows, groupIssues } = locateSignIssues(facts, group.issues)
+            return (
+              <li key={group.groupId} data-preview-group-id={group.groupId}>
+                <span className="font-medium">{labelForGroup(group)}</span>
+                <ul>{rows.filter(row => row.issues.length > 0).map(row => (
+                  <li key={row.rowId}><span>{row.text}</span><SignIssues issues={row.issues} /></li>
+                ))}</ul>
+                <SignIssues issues={groupIssues} />
+              </li>
+            )
+          })}
+        </ul>
+      ) : null}
       {actionError !== null ? (
         <Alert variant="destructive" className="py-2">
           <AlertDescription className="text-xs">{actionError}</AlertDescription>

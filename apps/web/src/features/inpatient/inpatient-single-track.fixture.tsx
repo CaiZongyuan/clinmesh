@@ -52,7 +52,7 @@ export function mountSingleTrack(page: 'orders' | 'discharge' | 'investigations'
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
     requests.push({ path, init })
     const intercepted = await options.onRequest?.(path, init)
-    if (intercepted) return intercepted
+    if (intercepted && !path.endsWith('/clinical-changesets/actions/preview-sign')) return intercepted
     if (path === '/api/auth/context') return Response.json(session)
     if (path === '/api/auth/sign-out') return Response.json({})
     if (path.includes('/clinical-changesets?')) return Response.json({ subjectKind: 'inpatient', subjectId: admission.id, changeset })
@@ -65,7 +65,11 @@ export function mountSingleTrack(page: 'orders' | 'discharge' | 'investigations'
     if (path.endsWith('/clinical-changesets/actions/preview-sign')) {
       const { input } = previewClinicalChangesetSignRequestSchema.parse(JSON.parse(String(init?.body)))
       if (!changeset) throw new Error('Missing changeset')
-      return Response.json(singleTrackPreview(changeset, [], input.selectedGroupIds))
+      if (intercepted && !intercepted.ok) return intercepted
+      const preview = intercepted ? previewClinicalChangesetSignResponseSchema.parse(await intercepted.json())
+        : singleTrackPreview(changeset, [], input.selectedGroupIds)
+      changeset = { ...changeset, lastPreview: preview, lastPreviewRev: preview.rev, lastPreviewAt: preview.checkedAt }
+      return Response.json(preview)
     }
     if (path.endsWith('/clinical-changesets/actions/sign')) {
       const { input } = signClinicalChangesetRequestSchema.parse(JSON.parse(String(init?.body)))

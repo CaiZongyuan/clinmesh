@@ -684,9 +684,14 @@ describe('底部签批栏与原位／汇总确认流', () => {
       { ...base, groupId: 'exam', groupKind: 'investigation-batch', investigationKind: 'examination' },
     ] })
     const onPreviewSign = vi.fn().mockResolvedValue(preview)
-    render(<ClinicalSignBar changeset={makeChangeset([lab, exam, note])} locale="zh-CN" pendingActionProposals={[]}
+    const restored = { ...makeChangeset([lab, exam, note]), lastPreview: preview, lastPreviewRev: 1, lastPreviewAt: NOW }
+    render(<ClinicalSignBar changeset={restored} locale="zh-CN" pendingActionProposals={[]}
       getItemName={(_, id) => '合成' + id} onPreviewSign={onPreviewSign} onSign={vi.fn()}
       onApproveActionProposals={vi.fn()} onRejectActionProposal={vi.fn()} />)
+    expect(screen.getByText('第二行提示').closest('li')?.parentElement?.closest('li')?.textContent).toBe('合成肝功能第二行提示')
+    expect(screen.getByText('整组提示').closest('[data-preview-group-id]')?.getAttribute('data-preview-group-id')).toBe('lab')
+    expect(screen.queryByRole('button', { name: '确认签批' })).toBeNull()
+    expect(onPreviewSign).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: '选择签批项' }))
     fireEvent.click(screen.getByRole('checkbox', { name: '门诊病历' }))
     fireEvent.click(screen.getByRole('button', { name: '签批 (2)' }))
@@ -800,6 +805,74 @@ describe('底部签批栏与原位／汇总确认流', () => {
       expectedVersions: { 'Encounter/enc-1': '1' },
     }))
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+  })
+
+  it('同修订重取发现预演失效时撤销原位确认，换患者后不恢复', async () => {
+    const source = { ...makeChangeset([makeGroup({ payload: { chiefComplaint: '胸闷' } })]), lastPreview: null }
+    const preview = makePreview()
+    const published = { ...source, lastPreview: preview, lastPreviewRev: 1, lastPreviewAt: NOW }
+    const view = (changeset: ClinicalChangesetView) => <ClinicalSignBar changeset={changeset}
+      locale="zh-CN" pendingActionProposals={[]} onPreviewSign={async () => preview}
+      onSign={vi.fn()} onApproveActionProposals={vi.fn()} onRejectActionProposal={vi.fn()} />
+    const { rerender } = render(view(source))
+    fireEvent.click(screen.getByRole('button', { name: '签批 (1)' }))
+    expect(await screen.findByRole('button', { name: '确认签批' })).toBeTruthy()
+    rerender(view(published))
+    expect(screen.getByRole('button', { name: '确认签批' })).toBeTruthy()
+    rerender(view({ ...published, lastPreview: null }))
+    expect(screen.queryByRole('button', { name: '确认签批' })).toBeNull()
+    rerender(view({ ...published, patientId: 'pat-2', subjectId: 'case-2' }))
+    rerender(view(published))
+    expect(screen.queryByRole('button', { name: '确认签批' })).toBeNull()
+  })
+
+  it('有效确认已填写理由时切换患者，切回只恢复问题', async () => {
+    const preview = makePreview()
+    preview.groups[0]!.issues.push({
+      severity: 'warning', code: 'RENAL_CREATININE_MISSING', message: '需评估', overridable: true, source: 'cds',
+    })
+    const source = { ...makeChangeset([makeGroup({ payload: { chiefComplaint: '胸闷' } })]),
+      lastPreview: preview, lastPreviewRev: preview.rev, lastPreviewAt: preview.checkedAt }
+    const view = (changeset: ClinicalChangesetView) => <ClinicalSignBar changeset={changeset}
+      locale="zh-CN" pendingActionProposals={[]} onPreviewSign={async () => preview}
+      onSign={vi.fn()} onApproveActionProposals={vi.fn()} onRejectActionProposal={vi.fn()} />
+    const { rerender } = render(view(source))
+    fireEvent.click(screen.getByRole('button', { name: '签批 (1)' }))
+    fireEvent.change(await screen.findByLabelText('临床放行说明'), { target: { value: '原患者人工评估' } })
+    expect(screen.getByRole('button', { name: '确认签批' })).toHaveProperty('disabled', false)
+    rerender(view({ ...source, patientId: 'pat-2', subjectId: 'case-2' }))
+    expect(screen.queryByText('需评估')).toBeNull()
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    rerender(view(source))
+    expect(screen.getByText('需评估')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '确认签批' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '签批 (1)' }))
+    expect(await screen.findByLabelText('临床放行说明')).toHaveProperty('value', '')
+  })
+
+  it.each([
+    new ApiClientError(409, 'CHANGESET_PREVIEW_STALE', '请重新预演'),
+    ...['PRESCRIPTION_ALLERGY_CONFLICT', 'MEDICATION_ALLERGY_CONFLICT'].map(code => new ApiClientError(409, code, '药物过敏', undefined, undefined, {
+      details: { groupId: 'grp-note-1', overridable: false },
+    })),
+  ])('同修订预演失效后关闭确认并要求重新填写理由 $code', async error => {
+    const preview = makePreview()
+    preview.groups[0]!.issues.push({
+      severity: 'warning', code: 'RENAL_CREATININE_MISSING', message: '需评估', overridable: true, source: 'cds',
+    })
+    const onSign = vi.fn().mockRejectedValue(error)
+    render(<ClinicalSignBar changeset={makeChangeset([makeGroup({ payload: { chiefComplaint: '胸闷' } })])}
+      locale="zh-CN" pendingActionProposals={[]} onPreviewSign={async () => preview}
+      onSign={onSign} onApproveActionProposals={vi.fn()} onRejectActionProposal={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: '签批 (1)' }))
+    fireEvent.change(await screen.findByLabelText('临床放行说明'), { target: { value: '上一次人工评估理由' } })
+    fireEvent.click(screen.getByRole('button', { name: '确认签批' }))
+    await waitFor(() => expect(screen.queryByRole('alertdialog') === null).toBe(true))
+    expect(screen.getByText(error.code === 'CHANGESET_PREVIEW_STALE'
+      ? '请重新预演' : '处方中的药品与患者活动过敏冲突，不能开具。请移除冲突药品或核实过敏记录。')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '签批 (1)' }))
+    expect(await screen.findByLabelText('临床放行说明')).toHaveProperty('value', '')
+    expect(screen.getByRole('button', { name: '确认签批' })).toHaveProperty('disabled', true)
   })
 
   it('多组、有需填理由提示、预演降级或有未处理草稿时弹出汇总确认并仅展示临床降级话术', async () => {
@@ -1360,11 +1433,11 @@ describe('刷新保焦点、保实例与保滚动位置', () => {
         return new Response(JSON.stringify({
           subjectKind: 'outpatient',
           subjectId: 'case-focus',
-          changeset: makeChangeset([
+          changeset: { ...makeChangeset([
             makeGroup({
               agentDrafts: rev === 1 ? [] : [makeDraft({ draftId: `d-${rev}` })],
             }),
-          ], rev),
+          ], rev), subjectId: 'case-focus' },
         }), { status: 200, headers: { 'Content-Type': 'application/json' } })
       }
       return new Response(JSON.stringify({ items: [], total: 0 }), {

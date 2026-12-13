@@ -7,10 +7,30 @@ import { postopDraftKey } from './inpatient-postop-drafts.ts'
 import { pendingInpatientAction } from './pending-action.fixture.ts'
 import { clinicalChangesetViewSchema, editClinicalChangesetRequestSchema } from '@clinmesh/contracts/clinical-proposal'
 import { afterEach, expect, it } from 'vitest'
-import { admission, cleanupSingleTrack, mountSingleTrack, session, singleTrackSignResult } from './inpatient-single-track.fixture.tsx'
+import { admission, cleanupSingleTrack, mountSingleTrack, session, singleTrackPreview, singleTrackSignResult } from './inpatient-single-track.fixture.tsx'
 import { clinmeshUiAgentBridge } from '../../shell/ui-agent-bridge.ts'
 
 afterEach(cleanupSingleTrack)
+
+it('住院重取仅恢复当前组问题，另一窗口同修订替换预演即撤销确认', async () => {
+  const s = mountSingleTrack(), user = userEvent.setup()
+  await user.click(await screen.findByRole('button', { name: '开立医嘱' }))
+  await user.click(await screen.findByRole('button', { name: '选择饮食指导' }))
+  await user.click(screen.getByRole('button', { name: '完成选择' }))
+  const cs = s.readChangeset()!
+  await user.click(await screen.findByRole('button', { name: '签批 (1)' }))
+  expect(await screen.findByRole('button', { name: '确认签批' })).toBeTruthy()
+  const preview = singleTrackPreview(cs, [{
+    severity: 'hard-block', code: 'BLOCK', source: 'domain', message: '请核对饮食指导', overridable: false,
+  }])
+  const restored = { ...cs, lastPreview: { ...preview, payloadDigest: 'c'.repeat(64) }, lastPreviewRev: cs.rev, lastPreviewAt: preview.checkedAt }
+  await s.updateChangeset(restored)
+  expect(await screen.findByText('请核对饮食指导')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: '确认签批' })).toBeNull()
+  await s.updateChangeset({ ...restored, lastPreview: { ...preview, subjectId: 'other-stay' } })
+  await waitFor(() => expect(screen.queryByText('请核对饮食指导')).toBeNull())
+  expect(s.requests.some(request => request.path.endsWith('/actions/sign'))).toBe(false)
+})
 
 it('被退回的住院组原位显示来源与理由，复制为可编辑新组且再次打开保留已改内容', async () => {
   const s = mountSingleTrack(), user = userEvent.setup()
@@ -184,8 +204,9 @@ it.each([false, true])('追加建议保留医生本地输入，首个保存请�
   await waitFor(() => expect(s.readChangeset()?.groups[0]?.payload.reason).toBe('医生刚新增的重要说明\n助手补充'))
   expect(note).toHaveProperty('value', '医生刚新增的重要说明\n助手补充')
   const edits = s.requests.filter(request => request.path.endsWith('/actions/edit')).map(request => editClinicalChangesetRequestSchema.parse(JSON.parse(String(request.init?.body))).input)
+  expect(edits[1]?.edits[0]?.operations).toEqual([{ kind: 'set', fieldPath: 'inpatientDischarge.reason', value: '医生刚新增的重要说明' }])
   expect(edits.slice(1).map(input => input.expectedRev)).toEqual([2, 3])
-  expect(edits.at(-1)?.edits[0]?.operations).toContainEqual({ kind: 'set', fieldPath: 'inpatientDischarge.reason', value: '医生刚新增的重要说明\n助手补充' })
+  expect(edits.at(-1)?.edits[0]?.operations).toContainEqual({ kind: 'set', fieldPath: 'inpatientDischarge.reason', value: '医生刚新增的重要说明\n助手补充', adoptedFromDraftId: 'supplement-reason' })
 })
 
 it('出院草稿丢弃后清空输入，同一工作区再次起草保存到新组并保留原终态', async () => {
@@ -227,7 +248,7 @@ it.each([{ field: 'doseQuantity', value: 3, label: '3' }, { field: 'duration', v
   await user.click(within(compare).getByRole('button', { name: '替换' }))
   await waitFor(() => expect(s.readChangeset()?.groups[0]?.payload[field]).toBe(value))
   const edit = s.requests.filter(request => request.path.endsWith('/actions/edit')).at(-1)!
-  expect(JSON.parse(String(edit.init?.body)).input.edits[0].operations).toContainEqual({ kind: 'set', fieldPath: `inpatientOrder.${field}`, value })
+  expect(JSON.parse(String(edit.init?.body)).input.edits[0].operations).toContainEqual({ kind: 'set', fieldPath: `inpatientOrder.${field}`, value, adoptedFromDraftId: 'supplement-1' })
 })
 
 it('出院签批补充记录从服务端已提交组只读呈现，重新挂载后仍可读取', async () => {
