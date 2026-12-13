@@ -11,7 +11,7 @@
 | 按岗位完成一次业务操作或跨岗位交接 | [十个职工岗位与患者操作手册](role-playbooks.md) | 覆盖十个可登录职工岗位、患者端及跨岗位平台能力 |
 | 走完固定冠脉介入住院与 DRG 账本闭环 | [PCI 黄金病例从零岗位演示](pci-demo.md) | 零外部模型依赖，独立验证住院、手术、结算与归档冻结 |
 | 了解临床助手、提案审批与 CLI 边界 | [临床助手能力与协作指南](agent-capabilities.md) | 智能体只提案，正式临床与财务写入由责任人原位签批 |
-| 核对预问诊、随访、黄金案例 v2 与三臂评测现状 | [专题能力现状与建设中边界](#专题能力现状与建设中边界) | 明确区分当前已交付能力与在途建设项，不把规划写成可执行步骤 |
+| 核对当前病例集合、评测基线与能力边界 | [当前病例集合、评测基线与能力边界](#当前病例集合评测基线与能力边界) | 只列当前已交付能力与未提供入口的边界，规划方向见[演进路线图](../ROADMAP.md) |
 
 门诊与住院医技申请从开单到完诊后医患闭环的共享主线如下（文字操作步骤见[岗位操作手册](role-playbooks.md#从申请到告知的四次独立确认)）：
 
@@ -56,7 +56,7 @@ ClinMesh 在保留原有中国公立医院全院门诊、住院、手术 PCI、�
 | `specialist-lite` | 专科轻切面 | `sandbox` | `specialist-lite` | `external`（不走本地收费） | `identity`、`hospital-catalog`、`data-governance`、`clinical-evidence`、`cds`、`outpatient`、`clinical-proposal`、`longitudinal-care`、`agent-runtime`、`case-simulation`；全部 8 个可选插件默认关闭 | 模拟专科轻量进院形态（缺内置药房／医技时走外部可写端口或结构化指令） |
 | `p-01` | P-01 诊前与诊中协作 | `live` | `specialist-lite` | `external` | 核心 3 模块 + `clinical-evidence`、`cds`、`outpatient`、`clinical-proposal`、`agent-runtime`；无 `case-simulation` 与 `longitudinal-care`，8 插件默认关闭 | 真实世界诊中协作部署演练与接口联调 |
 | `p-02` | P-02 检查结果闭环 | `live` | `specialist-lite` | `external` | 核心 3 模块 + `clinical-evidence`、`cds`、`clinical-proposal`、`longitudinal-care`、`agent-runtime`；无 `outpatient` 与 `case-simulation`，8 插件默认关闭 | 真实世界外部申请／报告入站与检查结果闭环联调 |
-| `p-03` | P-03 智能随访 | `live` | `specialist-lite` | `external` | 与 `p-02` 相同，支持可选叠加 `outpatient`；无 `case-simulation`，8 插件默认关闭 | 真实世界纵向随访切片部署演练（完整随访计划与运营台见建设中边界） |
+| `p-03` | P-03 智能随访 | `live` | `specialist-lite` | `external` | 与 `p-02` 相同，支持可选叠加 `outpatient`；无 `case-simulation`，8 插件默认关闭 | 真实世界纵向随访切片部署演练（当前未提供长期照护计划与随访运营台入口，见[演进路线图](../ROADMAP.md#规划方向总览)与 [Issue #783](https://github.com/CaiZongyuan/clinmesh/issues/783)） |
 
 > [!IMPORTANT]
 > `live`（真实诊疗世界）当前仅用于单机部署演练与院内接口联调，默认关闭全部 8 项外发部署策略且严禁写入未脱敏真实患者信息（PHI）或用于真实患者临床试点；空库初始化、8 项部署策略、服务端端点登记与凭据主密钥配置详见[部署指南](deployment.md#8-真实诊疗世界live初始化部署策略诊间拉起与可观测性)。
@@ -82,19 +82,19 @@ ClinMesh 在保留原有中国公立医院全院门诊、住院、手术 PCI、�
 
 ## 角色、登录岗位与系统主体区分
 
-ClinMesh 严格区分「可登录的人类职工岗位」「患者通道」「授权角色（规划／扩展态）」「受控系统执行者」与「智能体身份」，任何岗位权限与患者范围均由服务端重验，不在前端凭菜单放行：
+ClinMesh 严格区分「可登录的人类职工岗位」「患者通道」「无独立工作台的已定义角色」「受控系统执行者」与「智能体身份」，任何岗位权限与患者范围均由服务端重验，不在前端凭菜单放行：
 
 | 身份类别 | 岗位或主体 | 路由／入口 | 当前状态与说明 |
 | --- | --- | --- | --- |
 | 可登录职工（10 个基础岗位） | 管理员、挂号员、分诊护士、门诊医生、收费员、药师、住院医生、病区护士、病案人员、医保办 | `/scenario-data`、`/registration`、`/triage`、`/consultation`、`/billing`、`/pharmacy`、`/inpatient`（`live` 管理员默认落 `/settings/staff`） | 全部已实现；`sandbox` 合成演示账号邮箱由 [`accounts.ts`](../../apps/server/src/modules/identity/domain/accounts.ts) 与[部署指南](deployment.md#5-启动并验证)公开维护（口令按部署环境配置，不在文档中明文保存）；`live` 经一次性激活码 `/activate#code=...` 自设口令 |
-| 患者端（第 11 类读者） | 患者本人（或受权查看结果说明者） | `/p/results`（须使用职工签发的完整一次性链接） | 检查结果说明查看与逐次确认已实现；诊前预问诊与随访回复见下方建设中边界 |
-| 已定义角色（尚无独立工作台） | 随访护士（`followup-nurse`） | 当前路由回落 `/`（无独立随访运营台页面） | 角色枚举、照护团队权限与 CLI 闭环查询已接入；独立随访运营台与长期计划队列**建设中**（见下方） |
-| 受控系统执行者（不可登录） | `actor-system-background`、`actor-lis-system`、`actor-ris-system`、`actor-pathology-system` | 仅进程内白名单由持久 Outbox 与调度器驱动 | 无登录口令，无「检验科手工执行」界面；另有预留系统角色枚举 `previsit-intake-system`、`followup-care-system` 供后续切片启用 |
+| 患者端（第 11 类读者） | 患者本人（或受权查看结果说明者） | `/p/results`（须使用职工签发的完整一次性链接） | 当前提供检查结果说明查看与逐次确认；当前未提供预问诊（见 [Issue #978](https://github.com/CaiZongyuan/clinmesh/issues/978)）或患者随访回复入口（见[演进路线图](../ROADMAP.md#规划方向总览)与 [Issue #783](https://github.com/CaiZongyuan/clinmesh/issues/783)） |
+| 已定义角色（无独立工作台） | 随访护士（`followup-nurse`） | 当前路由回落 `/` | 已接入角色枚举、照护团队权限与 CLI 闭环查询；当前未提供独立随访运营台入口，规划见[演进路线图](../ROADMAP.md#规划方向总览)与 [Issue #783](https://github.com/CaiZongyuan/clinmesh/issues/783) |
+| 受控系统执行者（不可登录） | `actor-system-background`、`actor-lis-system`、`actor-ris-system`、`actor-pathology-system` | 仅进程内白名单由持久 Outbox 与调度器驱动 | 无登录口令，无「检验科手工执行」界面 |
 | 智能体身份 | 内置助手 `actor-clinician-assistant`；外部任务 Agent（`Agent Capability Grant`） | 右栏／`/chat`／`/agents`；`clinmesh` CLI | 只能读取授权范围与起草提议；外部评测专用 Grant（`purpose = 'evaluation'`）仅限 `sandbox` 签发且全链路留痕 |
 
 ## 全院功能地图
 
-下表按业务模块汇总当前仓库的全部能力与入口。状态标记含义：**已实现**（标准 `sandbox × full-hospital` 可直接执行）、**需特定条件**（依赖可选插件、特定装配策略、模型／语音／素材配置、CLI 或多岗位权限）、**建设中**（设计或部分底层原语在途，当前不提供完整可执行操作步骤）。
+下表按业务模块汇总当前仓库已交付的能力与入口。状态标记含义：**已实现**（标准 `sandbox × full-hospital` 可直接执行）、**需特定条件**（依赖可选插件、特定装配策略、模型／语音／素材配置、CLI 或多岗位权限）。尚未交付的规划方向不列入功能表，统一见[演进路线图](../ROADMAP.md)与对应 Issue。
 
 ### 1. 仿真环境、病例准备与数据治理
 
@@ -130,8 +130,6 @@ ClinMesh 严格区分「可登录的人类职工岗位」「患者通道」「�
 | 报告更正后撤回旧说明、待追回处理与重签入口 | 管理员／门诊医生 | 报告详情（多岗位含管理员）／管理员 CLI + 医生「闭环签批」 | 报告更正限 `administrator`；功能检查更正限人类管理员 CLI/API | 需特定条件 | [A07](role-playbooks.md#role-a) · [L07](role-playbooks.md#role-l) · [不可变报告修订](../architecture/examinations-and-reports.md#受控不可变报告修订) |
 | 外送申请签发、孤儿外部报告认领、异常随访登记与 72 小时免收回诊 | 门诊医生 | `/consultation` 在诊／已完诊 → 检查结果闭环 | 启用 `longitudinal-care`（认领另需 `clinical-evidence`） | 需特定条件 | [L08](role-playbooks.md#role-l) · [认领、随访与外送](../architecture/examinations-and-reports.md#医生认领异常随访与外送追踪) · [闭环回诊](../architecture/outpatient-workflows.md#闭环回诊) |
 | 患者端检查结果核验、说明阅读、安全进度与逐次确认 | 患者 | `/p/results`（一次性链接） | 已构建 `apps/patient-h5/dist` 且医生已签发有效入口 | 已实现 | [P01–P06](role-playbooks.md#role-p) · [患者通道边界](deployment.md#患者通道公网边界) |
-| 诊前信息采集（预问诊：本人／家属代填、红旗提醒、医生采信） | 患者／分诊护士／门诊医生 | `/p/*` 诊前入口（规划中） | 依赖 W4-15 交付 | **建设中** | [专题说明](#预问诊诊前信息采集) · [Issue #978](https://github.com/CaiZongyuan/clinmesh/issues/978) |
-| 长期照护计划（`Care Plan`）、患者随访回复／退订与随访护士运营台 | 随访护士／门诊医生／患者 | 随访运营台与 `/p/*` 随访页（规划中） | 依赖 W4-8/W4-9/W4-13 交付 | **建设中** | [专题说明](#院后随访计划与随访运营台) · [Issue #783](https://github.com/CaiZongyuan/clinmesh/issues/783) |
 
 ### 4. 处方、住院、手术 PCI、收费医保与 DRG
 
@@ -156,45 +154,34 @@ ClinMesh 严格区分「可登录的人类职工岗位」「患者通道」「�
 | 内置临床助手右栏、`/chat` 全屏聊天、`/agents` 与 `/settings/model-usage` | 获权职工 | 右栏、`/chat`、`/agents`、`/settings/model-usage` | `agent-runtime` 启用；推理需配置模型或 `mock` | 需特定条件 | [S02–S03、S06](role-playbooks.md#role-s) · [临床助手指南](agent-capabilities.md) |
 | 职工账号发放与 24h 激活、模块装配、部署策略与第 ② 档审批配置 | 管理员 | `/settings/staff`、`/settings/modules`、`/settings/agent-write-approval` | 人类管理员专属；值班／备班排班经 CLI `admin.duty-roster.*` | 需特定条件 | [A04–A05](role-playbooks.md#role-a) · [部署指南](deployment.md#8-项部署策略与能力矩阵) |
 | 只读 FHIR R5、诊间单点拉起、入站死信与 `clinmesh` CLI | 运维／集成方／任务 Agent | `/fhir/R5/*`、`POST /api/his/v1/launch/context-exchange`、`clinmesh` CLI | FHIR 需 `fhir-interop`；外部 Agent Grant 受 `external-agent-grants` 策略控制 | 需特定条件 | [S08](role-playbooks.md#role-s) · [FHIR 与 Command 合同](../architecture/fhir-and-commands.md) · [接入评估清单](integration-assessment.md) |
-| 离线十例专病回归与 `agent-harness` 单轨评测基线 | 评测人员／研发 | `GET/POST /api/sim/v1/synthetic-cases/golden-pack`、离线测试工具 | 仅 `sandbox`；专用评测 Grant 不适用于 `live` | 需特定条件 | [专题说明](#黄金案例与病例集合) · [测试策略](../TESTING.md) |
-| 黄金案例 v2（`GC-CAD-001` / `GC-T2DM-002` / `GC-THY-003`）与三臂对照评测 | 评测人员 | 独立评测套件（规划中） | 依赖 W5-11c / W5-12 交付 | **建设中** | [专题说明](#三臂对照评测) · [Issue #784](https://github.com/CaiZongyuan/clinmesh/issues/784) |
-| 真人扮演仿真患者与导演台 | 演示者／评测人员 | 仅 `sandbox`（规划中） | 依赖 W4-16 交付 | **建设中** | [演进路线图](../ROADMAP.md) · [Issue #783](https://github.com/CaiZongyuan/clinmesh/issues/783) |
+| 离线十例专病回归与 `agent-harness` 单轨评测基线 | 评测人员／研发 | `GET/POST /api/sim/v1/synthetic-cases/golden-pack`、离线测试工具 | 仅 `sandbox`；专用评测 Grant 不适用于 `live` | 需特定条件 | [病例集合与评测基线](#当前已交付病例集合与评测基线) · [测试策略](../TESTING.md) |
 
-## 专题能力现状与建设中边界
+## 当前病例集合、评测基线与能力边界
 
-以下四类专题常在演示或评审中被直接提及，但当前分支代码处于不同交付阶段。本节严格按现行代码说明真实边界，未交付项不写成可执行操作步骤。
+### 当前已交付病例集合与评测基线
 
-### 预问诊（诊前信息采集）
-
-- **当前状态**：**建设中**（追踪 [Issue #978](https://github.com/CaiZongyuan/clinmesh/issues/978) 与 [Issue #783](https://github.com/CaiZongyuan/clinmesh/issues/783) W4-15）。
-- **代码现状核对**：当前轻量患者端 `apps/patient-h5` 仅实现 `/p/results` 检查结果说明查看与逐次确认，服务端尚无面向患者的诊前问答接口、红旗预筛流程、本人／家属代填界面或医生接诊采信诊前小结页面；`packages/contracts` 已预留 `previsit-intake-system` 系统角色枚举及待核实自报事实基础设施。
-- **当前可用替代边界**：若需采集患者主诉与体征，请按现行门诊路径由分诊护士在 `/triage` 录入，或由门诊医生在 `/consultation` 通过自由问诊、环境听写／按住口述与手工病历录入完成。完整诊前采集（含模型不可用时的固定题回退路径）待 W4-15 合入后补充操作步骤。
-
-### 院后随访计划与随访运营台
-
-- **当前状态**：检查结果闭环内的随访标记与异常随访登记**已实现**；独立的长期照护计划与随访运营台**建设中**（追踪 [Issue #783](https://github.com/CaiZongyuan/clinmesh/issues/783) W4-8、W4-9、W4-13）。
-- **已可用范围**：门诊医生可在「检查结果闭环」对单份报告登记 `abnormal-followup`（按常规／高／急设置优先级与截止），并在「闭环签批」勾选「需要随访」、记录处置／承接及提请结束；管理员可通过 CLI `admin.duty-roster.*` 维护值班与备班排班。
-- **未交付范围**：独立的 `Care Plan` 长期随访计划版本管理、跨日定时随访任务派发、患者端 `/p/*` 随访问卷回复与渠道退订、超时自动升级以及随访护士（`followup-nurse`）独立运营台界面尚未合入当前分支（`followup-nurse` 路由暂回落 `/`）。
-
-### 黄金案例与病例集合
-
-日常演示、专病回归与纵向对照评测分别对应不同的病例资产，不可按病名混用：
+日常演示与专病回归分别对应以下已交付病例资产，不可按病名混用：
 
 | 病例集合 | 涵盖内容 | 当前状态 | 进入与消费方式 |
 | --- | --- | --- | --- |
 | 固定 PCI 黄金病例 | 单例冠心病择期介入全住院与 DRG 账本病例 | **已实现** | 管理员 `/scenario-data` → 「准备 PCI 目录」「准备固定 PCI 病例」，步骤见[PCI 演示](pci-demo.md) |
 | 五例心肾专病 `Authored Case Pack` | 病例①高危 NSTEMI（推荐门诊转住院）、②择期 LAD PCI（住院）、③临界病变 FFR 阴性药物优化（住院）、④冠心病合并 CKD 3b 围术期 PCI（住院）、⑤2 型糖尿病合并高血压与 CKD 4 期慢病调控（推荐门诊） | **已实现** | 管理员 `/scenario-data` → 「准备专病病例包（5 例）」或 `clinmesh admin authored-case-pack prepare`；零外部模型依赖 |
 | 专病平台冻结十例回归集 | 在上述五例基础上增加⑥低危胸壁压痛、⑦早发冠心病伴家族性高胆固醇血症线索、⑧高龄 2 型糖尿病上腹痛非典型胸痛、⑨外院未核实肌酐升高伴胸痛、⑩妊娠期胸痛 | **已实现** | 经 `/api/sim/v1/synthetic-cases/golden-pack` 与离线回归工具消费；管理员页面 5 例演示按钮不展示后五例 |
-| 黄金案例 v2（`GC-CAD-001`、`GC-T2DM-002`、`GC-THY-003` 及 `V01–V14` 变体） | 面向跨日连续责任与 14 类边界异常的纵向对照病例矩阵 | **建设中** | 追踪 [Issue #784](https://github.com/CaiZongyuan/clinmesh/issues/784)（W5-11c）；当前分支代码尚未入库，不能把现有病例⑤直接等同于 `GC-T2DM-002` |
 
 > [!NOTE]
 > 对全部 `clinmesh-authored` 病例，一旦开立其 `Case Truth` 未预置的检验或功能检查项目，系统会明确返回 `INVESTIGATION_UNSUPPORTED`（展示为“本病例未预置该检查”），绝不回退为正常参考基线或调用模型虚构结果。
 
-### 三臂对照评测
+在评测能力方面，当前仓库仅在 `sandbox` 环境提供专属评测授权（`AgentCapabilityGrantPurpose = 'evaluation'`，严禁用于 `live`）与离线单轨 `agent-harness` 轨迹基线（经脱敏投影至文档门户的 Agent 轨迹视图）；运行任何真实模型评测或压测前仍须按[工程规则](../../AGENTS.md)获取当次运行的明确授权。
 
-- **当前状态**：**建设中**（追踪 [Issue #784](https://github.com/CaiZongyuan/clinmesh/issues/784) W5-12 与[演进路线图](../ROADMAP.md)）。
-- **设计定位区分**：W5-12 规划在可比场景与统一评分口径下对比三类对照臂——**A 传统 HIS**（纯表单与报告操作）、**B 通用大模型**（基于同一患者人设问答输出结构化结论）、**C 智能体原生**（结合规则引擎、临床证据与待签批变更原位协作）。
-- **当前代码现状**：仓库已具备 `sandbox` 专属评测授权（`AgentCapabilityGrantPurpose = 'evaluation'`，严禁用于 `live`）及离线单轨 `agent-harness` 轨迹基线（经脱敏投影至文档门户的 Agent 轨迹视图）；但三臂对照 Runner、统一自动评分与成本汇总界面尚未交付，当前分支不提供一键运行三臂对照评测的入口。运行任何真实模型评测或压测前仍须按[工程规则](../../AGENTS.md)获取当次运行的明确授权。
+### 当前能力边界
+
+以下方向均未在当前版本提供对应入口，仅说明现行可用能力与边界；具体规划见[演进路线图](../ROADMAP.md)或对应 Issue：
+
+- **预问诊**：当前主诉与体征由分诊护士在 `/triage` 或门诊医生在 `/consultation` 录入，患者端仅开放 `/p/results` 检查结果查看与确认；当前未提供预问诊入口，详见 [Issue #978](https://github.com/CaiZongyuan/clinmesh/issues/978) 与 [Issue #783](https://github.com/CaiZongyuan/clinmesh/issues/783)。
+- **长期照护计划与随访运营台**：当前已支持在「检查结果闭环」登记异常随访（`abnormal-followup`）、在「闭环签批」记录随访处置及经管理员 CLI `admin.duty-roster.*` 维护排班；当前未提供长期照护计划、患者随访回复或随访护士独立运营台入口，详见[演进路线图](../ROADMAP.md#规划方向总览)与 [Issue #783](https://github.com/CaiZongyuan/clinmesh/issues/783)。
+- **黄金案例 v2**：当前已交付病例集合仅限上表所列的固定 PCI 病例、五例心肾专病包与十例专病回归集；当前未提供黄金案例 v2 入口，详见[演进路线图](../ROADMAP.md#规划方向总览)与 [Issue #784](https://github.com/CaiZongyuan/clinmesh/issues/784)。
+- **三臂对照评测**：当前仅提供 `sandbox` 评测授权与离线单轨 `agent-harness` 轨迹基线；当前未提供三臂对照评测入口，详见[演进路线图](../ROADMAP.md#规划方向总览)与 [Issue #784](https://github.com/CaiZongyuan/clinmesh/issues/784)。
+- **真人扮演与导演台**：当前 `sandbox` 仿真患者由 `Patient Persona` 与模型对话或固定病例流程驱动；当前未提供真人扮演仿真患者与导演台入口，详见 [Issue #783](https://github.com/CaiZongyuan/clinmesh/issues/783)。
 
 ## 关联专题手册与合同 Owner
 

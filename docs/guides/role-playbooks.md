@@ -1,6 +1,6 @@
 # 十个职工岗位与患者操作手册
 
-本手册面向 ClinMesh 十个可登录职工岗位与患者端共十一类读者，并附跨岗位平台能力与异常恢复操作。所有页面路径均相对于当前已部署服务的根地址；仅限合成数据演练，具体启动方式、端口及口令读取规则见[部署与运行指南](deployment.md)，模块装配差异与建设中功能边界见 [Preview 功能地图](feature-map.md)。
+本手册面向 ClinMesh 十个可登录职工岗位与患者端共十一类读者，并附跨岗位平台能力与异常恢复操作。所有页面路径均相对于当前已部署服务的根地址；仅限合成数据演练，具体启动方式、端口及口令读取规则见[部署与运行指南](deployment.md)，模块装配差异与当前能力边界见 [Preview 功能地图](feature-map.md)。
 
 ## 十一类读者与入口总览
 
@@ -13,7 +13,7 @@
 | [分诊护士](#role-t) | T01–T05 | `/triage` | `triage@demo.clinmesh.local` | 主诉核实、生命体征录入与交接医生 |
 | [门诊医生 · 在诊](#role-d) | D01–D08 | `/consultation` | `doctor@demo.clinmesh.local` | 问诊听写、病历诊断、检查处方与完诊 |
 | [门诊医生 · 完诊后闭环](#role-l) | L01–L08 | `/consultation`（本人事项／闭环签批） | `doctor@demo.clinmesh.local` | 逐版复核、动作组放行、患者入口签发与追回 |
-| [患者](#role-p) | P01–P06 | `/p/results` | 职工签发的完整一次性链接 | 仅含检查结果说明查看与逐次确认（预问诊建设中） |
+| [患者](#role-p) | P01–P06 | `/p/results` | 职工签发的完整一次性链接 | 当前仅提供检查结果说明查看与逐次确认（边界见[功能地图](feature-map.md#当前能力边界)） |
 | [收费员](#role-b) | B01–B06 | `/billing` | `cashier@demo.clinmesh.local` | 仅 `full-hospital` 内置收费生效 |
 | [药师](#role-f) | F01–F05 | `/pharmacy` | `pharmacist@demo.clinmesh.local` | 门诊审方发药、住院批量发药与退药冲正 |
 | [住院医生](#role-i) | I01–I07 | `/inpatient` | `inpatient-doctor@demo.clinmesh.local` | 入院诊断、医嘱单轨、住院检查、手术与病案首页 |
@@ -23,7 +23,7 @@
 | [跨岗位平台能力](#role-s) | S01–S08 | 按岗位权限与模块开关 | 依当前已登录岗位 | 多空间切换、临床助手、语音、草稿与断线恢复 |
 
 > [!NOTE]
-> 系统内另有受控系统执行者（`actor-system-background`、`actor-lis-system`、`actor-ris-system`、`actor-pathology-system`），仅由后台 Outbox 与调度器驱动，不提供人工登录入口；已定义角色 `followup-nurse` 暂无独立随访运营台页面（路由暂回落 `/`），详见 [Feature Map 角色区分](feature-map.md#角色登录岗位与系统主体区分)。
+> 系统内另有受控系统执行者（`actor-system-background`、`actor-lis-system`、`actor-ris-system`、`actor-pathology-system`），仅由后台 Outbox 与调度器驱动，不提供人工登录入口；已定义角色 `followup-nurse` 当前未提供独立随访运营台入口（路由回落 `/`，见[演进路线图](../ROADMAP.md#规划方向总览)与 [Issue #783](https://github.com/CaiZongyuan/clinmesh/issues/783)），详见 [Feature Map 角色区分](feature-map.md#角色登录岗位与系统主体区分)。
 
 ## 典型跨岗位业务路线
 
@@ -161,7 +161,7 @@
 页面入口：`/p/results`（须使用医生签发的完整一次性链接，在独立无痕窗口或患者独立设备打开）
 
 > [!NOTE]
-> 当前患者端仅开放检查结果说明查看与逐次确认（`/p/results`）。诊前预问诊、自主资料上传与长期随访计划回复／退订仍在建设中，详见 [Feature Map 专题现状](feature-map.md#专题能力现状与建设中边界)。
+> 当前患者端仅开放检查结果说明查看与逐次确认（`/p/results`），当前未提供预问诊（见 [Issue #978](https://github.com/CaiZongyuan/clinmesh/issues/978)）或患者随访回复入口（见[演进路线图](../ROADMAP.md#规划方向总览)与 [Issue #783](https://github.com/CaiZongyuan/clinmesh/issues/783)），详见 [Feature Map 当前能力边界](feature-map.md#当前能力边界)。
 
 | 编号与任务 | 适用切片与入口 | 前置状态 | 操作步骤 | 可观察结果与交接 | 常见阻塞与恢复 |
 | --- | --- | --- | --- | --- | --- |
