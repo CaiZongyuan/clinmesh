@@ -94,6 +94,7 @@ async function renderWebApp(options: {
 async function openSettings(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole('button', { name: '用户菜单' }))
   await user.click(await screen.findByRole('menuitem', { name: '设置' }))
+  await screen.findByRole('group', { name: '语言' })
 }
 
 function installTrackedTimers(): () => void {
@@ -248,6 +249,27 @@ describe('Web application shell', () => {
     expect(screen.getByRole('menuitem', { name: '设置' })).toBeTruthy()
   })
 
+  it('isolates a failed assistant in the dismissible private sidebar and stays silent when collapsed', async () => {
+    vi.doMock('../features/assistant/clinician-assistant-sidebar.tsx', () => ({
+      ClinicianAssistantSidebar() { throw new Error('assistant unavailable') },
+    }))
+    try {
+      const user = userEvent.setup()
+      await renderWebApp()
+      await screen.findByText('暂无挂号记录')
+      await user.click(screen.getByRole('button', { name: '展开临床助手' }))
+      const panel = await screen.findByTestId('assistant-sidebar-error-boundary')
+      expect(panel.hasAttribute('data-agent-hidden')).toBe(true)
+      await user.click(within(panel).getByRole('button', { name: '关闭' }))
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(screen.getByText('暂无挂号记录')).toBeTruthy()
+      await user.click(screen.getByRole('button', { name: '展开临床助手' }))
+      expect(await screen.findByText('临床助手侧栏发生渲染异常')).toBeTruthy()
+    } finally {
+      vi.doUnmock('../features/assistant/clinician-assistant-sidebar.tsx')
+    }
+  })
+
   it('opens model usage from Settings', async () => {
     const initialFetch = vi.mocked(fetch).getMockImplementation()!
     vi.mocked(fetch).mockImplementation(async input => {
@@ -260,7 +282,7 @@ describe('Web application shell', () => {
     await renderWebApp({ history: createMemoryHistory({ initialEntries: ['/settings'] }) })
     await user.click(screen.getByRole('link', { name: '模型用量' }))
     await screen.findByRole('heading', { name: '模型用量', level: 1 })
-    expect(screen.getByRole('tab', { name: '用量总览' }).getAttribute('aria-selected')).toBe('true')
+    expect((await screen.findByRole('tab', { name: '用量总览' })).getAttribute('aria-selected')).toBe('true')
   })
 
   it('refreshes routes after a role change and clears unsubmitted drafts after sign-out', async () => {
@@ -557,7 +579,7 @@ describe('Web application shell', () => {
     const applicationRoot = document.querySelector<HTMLElement>('[data-clinmesh-app="web"]')
 
     expect(applicationRoot?.dataset.fontSize).toBe('standard')
-    expect(screen.getByRole('group', { name: '字号' })).toBeTruthy()
+    expect(await screen.findByRole('group', { name: '字号' })).toBeTruthy()
     expect(screen.getByRole('button', { name: '标准' }).getAttribute('aria-pressed')).toBe('true')
 
     await user.click(screen.getByRole('button', { name: '较大' }))
@@ -573,7 +595,7 @@ describe('Web application shell', () => {
     await renderWebApp()
     expect(document.querySelector<HTMLElement>('[data-clinmesh-app="web"]')?.dataset.fontSize)
       .toBe('larger')
-    expect(screen.getByRole('button', { name: '较大' }).getAttribute('aria-pressed')).toBe('true')
+    expect((await screen.findByRole('button', { name: '较大' })).getAttribute('aria-pressed')).toBe('true')
   })
 
   it('localizes the mobile settings navigation dialog', async () => {
@@ -634,7 +656,7 @@ describe('Web application shell', () => {
     expect(document.documentElement.dataset.colorMode).toBe('light')
 
     await openSettings(user)
-    const appearance = screen.getByRole('region', { name: '外观' })
+    const appearance = await screen.findByRole('region', { name: '外观' })
     await user.click(within(appearance).getByRole('button', { name: '暗色' }))
     expect(document.documentElement.dataset.colorMode).toBe('dark')
 

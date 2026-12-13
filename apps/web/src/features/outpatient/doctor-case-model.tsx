@@ -1,4 +1,4 @@
-import { doctorCaseSectionSchema, type DoctorCaseSection } from '@clinmesh/contracts/agent'
+import { doctorCaseSectionSchema, type DoctorCaseSection } from '@clinmesh/contracts/doctor-history'
 import type { ClinicalOverrideInput } from '@clinmesh/contracts/clinical-quality'
 import type { MedicationRoute } from '@clinmesh/contracts/medication-safety'
 import {
@@ -66,10 +66,8 @@ import {
 } from './clinical-document-page.tsx'
 import { useClinicalDocumentUpdates } from './clinical-document-updates.tsx'
 import { caseInvestigationRequests, isAwaitingResult, isLaboratoryRequestCatalogItemId, type DoctorAgentDraftHydrationRevisions, type DoctorAgentDraftKind, type DoctorCaseControllerProps, type InvestigationCategory, type InvestigationView, type ReferenceCatalogSearchParameters } from './doctor-case-support.tsx'
-import { useImagingViewState } from './imaging-page.tsx'
-import {
-  type LaboratoryReportCorrectionInput
-} from './laboratory-page.tsx'
+import { useImagingViewState } from './imaging-view-state.ts'
+import type { LaboratoryReportCorrectionInput } from './laboratory-page.tsx'
 
 export function useDoctorCaseModel({
   navigation,

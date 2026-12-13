@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { markModuleDisabled, resetRuntimeDisabledModules } from '../../shell/module-availability.ts'
-import { documentQualityFetch } from '../../shell/role-workspaces.fixture.ts'
+import { documentQualityFetch, openRoleConsultationWindow } from '../../shell/role-workspaces.fixture.ts'
 import { runSignOutCleanups } from '../../shell/sign-out-cleanup.ts'
 import { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
 import { DEFAULT_VOICE_SETTINGS, writeVoiceSettings } from '../voice/voice-settings-storage.ts'
@@ -165,7 +165,7 @@ describe('FloatingConsultationWidget C1 收起态与 C2 悬浮展开态', () => 
     const { client, rerender } = renderWidget(<FloatingConsultationWidget {...props} caseId="case-a" />)
     if (view === 'expanded') fireEvent.click(screen.getByRole('button', { name: '展开问诊记录' }))
     await waitFor(() => expect(client.getQueryState(['voice-config', '', true])?.status).toBe('success'))
-    fireEvent.click(view === 'expanded' ? screen.getByTestId('voice-continuous-btn') : screen.getByRole('button', { name: '开始诊室语音听写' }))
+    fireEvent.click(view === 'expanded' ? await screen.findByTestId('voice-continuous-btn') : screen.getByRole('button', { name: '开始诊室语音听写' }))
     const recognition = MockSpeechRecognition.latest!
     expect(recognition).toBeTruthy()
     act(() => recognition.onresult?.({ resultIndex: 0, results: [{ isFinal: false, 0: { transcript: '甲患者未定稿' } }] }))
@@ -203,7 +203,7 @@ describe('FloatingConsultationWidget C1 收起态与 C2 悬浮展开态', () => 
     expect(spokenUtterances).toHaveLength(0)
 
     if (initialView === 'expanded') {
-      await user.click(screen.getByRole('button', { name: '展开问诊记录' }))
+      await openRoleConsultationWindow(user)
       await user.type(screen.getByRole('textbox', { name: '向患者提问' }), '医生追问 3')
       await user.click(screen.getByRole('button', { name: '向患者提问' }))
     } else {
@@ -223,17 +223,17 @@ describe('FloatingConsultationWidget C1 收起态与 C2 悬浮展开态', () => 
     expect(spokenUtterances.map(utterance => utterance.text)).toEqual(['患者回复内容 4'])
 
     const cancellations = cancelSpeech.mock.calls.length
-    await user.click(screen.getByRole('button', { name: '展开问诊记录' }))
+    await openRoleConsultationWindow(user)
     expect(screen.getByRole('button', { name: '停止朗读第 4 条患者回复' })).toBeTruthy()
     await user.click(screen.getByRole('button', { name: '收起问诊悬浮窗' }))
-    await user.click(screen.getByRole('button', { name: '展开问诊记录' }))
+    await openRoleConsultationWindow(user)
     expect(cancelSpeech).toHaveBeenCalledTimes(cancellations)
     expect(spokenUtterances).toHaveLength(1)
 
     act(() => spokenUtterances[0]?.onend?.())
     await waitFor(() => expect(screen.getByRole('button', { name: '朗读第 4 条患者回复' })).toBeTruthy())
     await user.click(screen.getByRole('button', { name: '收起问诊悬浮窗' }))
-    await user.click(screen.getByRole('button', { name: '展开问诊记录' }))
+    await openRoleConsultationWindow(user)
     expect(spokenUtterances).toHaveLength(1)
     updateConsultation(6)
     expect(spokenUtterances.map(utterance => utterance.text)).toEqual(['患者回复内容 4', '患者回复内容 6'])
@@ -271,10 +271,10 @@ describe('FloatingConsultationWidget C1 收起态与 C2 悬浮展开态', () => 
       </QueryClientProvider>,
     )
     updateConsultation(4)
-    await user.click(screen.getByRole('button', { name: '展开问诊记录' }))
+    await openRoleConsultationWindow(user)
     updateConsultation(6)
     await user.click(screen.getByRole('button', { name: '收起问诊悬浮窗' }))
-    await user.click(screen.getByRole('button', { name: '展开问诊记录' }))
+    await openRoleConsultationWindow(user)
     expect(spokenUtterances).toHaveLength(0)
     if (disabledBy === 'auto-play') {
       act(() => writeVoiceSettings(DEFAULT_VOICE_SETTINGS))
@@ -352,7 +352,7 @@ describe('FloatingConsultationWidget C1 收起态与 C2 悬浮展开态', () => 
     }
     await waitFor(() => expect(cancelSpeech).toHaveBeenCalledTimes(beforeDisable + 1))
     updateConsultation(6)
-    await user.click(screen.getByRole('button', { name: '展开问诊记录' }))
+    await openRoleConsultationWindow(user)
     expect(screen.queryByRole('button', { name: '停止朗读第 4 条患者回复' })).toBeNull()
     updateConsultation(8)
     expect(spokenUtterances).toHaveLength(1)
@@ -384,7 +384,7 @@ describe('FloatingConsultationWidget C1 收起态与 C2 悬浮展开态', () => 
     const beforeCapture = cancelSpeech.mock.calls.length
     await user.click(screen.getByRole('button', { name: '开始诊室语音听写' }))
     expect(cancelSpeech.mock.calls.length).toBeGreaterThan(beforeCapture)
-    await user.click(screen.getByRole('button', { name: '展开问诊记录' }))
+    await openRoleConsultationWindow(user)
     expect(screen.queryByRole('button', { name: '停止朗读第 4 条患者回复' })).toBeNull()
     expect(spokenUtterances).toHaveLength(1)
   })
@@ -418,7 +418,7 @@ describe('FloatingConsultationWidget C1 收起态与 C2 悬浮展开态', () => 
       expect(voiceButton).toHaveProperty('disabled', true)
       await user.click(voiceButton)
     }
-    await user.click(screen.getByRole('button', { name: '展开问诊记录' }))
+    await openRoleConsultationWindow(user)
     if (disabledBy === 'module') expect(screen.queryByTestId('voice-continuous-btn')).toBeNull()
     else expect(screen.getByTestId('voice-continuous-btn')).toHaveProperty('disabled', true)
     await user.type(screen.getByRole('textbox', { name: '向患者提问' }), '头晕多久了？')
@@ -454,7 +454,7 @@ describe('FloatingConsultationWidget C1 收起态与 C2 悬浮展开态', () => 
     expect(onOpenRecord).toHaveBeenCalledTimes(1)
 
     // Expand to C2 floating window
-    await user.click(screen.getByRole('button', { name: '展开问诊记录' }))
+    await openRoleConsultationWindow(user)
     expect(screen.queryByRole('region', { name: '诊室问诊收起胶囊条' })).toBeNull()
     const pip = screen.getByRole('complementary', { name: '诊室问诊悬浮窗' })
     expect(pip.textContent).toContain('诊室问诊 · 陈志远')
@@ -483,7 +483,7 @@ describe('FloatingConsultationWidget C1 收起态与 C2 悬浮展开态', () => 
       />,
     )
 
-    await user.click(screen.getByRole('button', { name: '展开问诊记录' }))
+    await openRoleConsultationWindow(user)
     const pip = screen.getByRole('complementary', { name: '诊室问诊悬浮窗' })
 
     // 贴边切换
@@ -540,14 +540,14 @@ describe('FloatingConsultationWidget C1 收起态与 C2 悬浮展开态', () => 
       <FloatingConsultationWidget {...props} caseId="case-a" patientName="陈志远" />,
     )
 
-    await user.click(screen.getByRole('button', { name: '展开问诊记录' }))
+    await openRoleConsultationWindow(user)
     const inputA = screen.getByRole('textbox', { name: '向患者提问' }) as HTMLTextAreaElement
     await user.type(inputA, '请问是否向左肩放射？')
     expect(inputA.value).toBe('请问是否向左肩放射？')
 
     // 收起再展开保留同一病例草稿
     await user.click(screen.getByRole('button', { name: '收起问诊悬浮窗' }))
-    await user.click(screen.getByRole('button', { name: '展开问诊记录' }))
+    await openRoleConsultationWindow(user)
     expect((screen.getByRole('textbox', { name: '向患者提问' }) as HTMLTextAreaElement).value).toBe('请问是否向左肩放射？')
 
     // 切换患者 B 不串用草稿，切回患者 A 仍保留
@@ -556,14 +556,14 @@ describe('FloatingConsultationWidget C1 收起态与 C2 悬浮展开态', () => 
         <FloatingConsultationWidget {...props} caseId="case-b" patientName="周明远" />
       </QueryClientProvider>,
     )
-    expect((screen.getByRole('textbox', { name: '向患者提问' }) as HTMLTextAreaElement).value).toBe('')
+    expect(await screen.findByRole('textbox', { name: '向患者提问' })).toHaveProperty('value', '')
 
     rerender(
       <QueryClientProvider client={clients.at(-1)!}>
         <FloatingConsultationWidget {...props} caseId="case-a" patientName="陈志远" />
       </QueryClientProvider>,
     )
-    expect((screen.getByRole('textbox', { name: '向患者提问' }) as HTMLTextAreaElement).value).toBe('请问是否向左肩放射？')
+    expect(await screen.findByRole('textbox', { name: '向患者提问' })).toHaveProperty('value', '请问是否向左肩放射？')
   })
 
   it('登出清理后同一病例不恢复前一身份的草稿，外观偏好保留', async () => {
@@ -582,11 +582,11 @@ describe('FloatingConsultationWidget C1 收起态与 C2 悬浮展开态', () => 
         readOnly={false}
       />,
     )
-    await user.click(screen.getByRole('button', { name: '展开问诊记录' }))
+    await openRoleConsultationWindow(user)
     await user.type(screen.getByRole('textbox', { name: '向患者提问' }), '上一身份未发送的问题')
     act(() => runSignOutCleanups())
     expect(screen.queryByRole('textbox', { name: '向患者提问' })).toBeNull()
-    await user.click(screen.getByRole('button', { name: '展开问诊记录' }))
+    await openRoleConsultationWindow(user)
     expect(screen.getByRole('textbox', { name: '向患者提问' })).toHaveProperty('value', '')
     expect(readConsultationPipPreferences().peekOpacityPct).toBe(42)
   })
@@ -705,7 +705,7 @@ describe('FloatingConsultationWidget C1 收起态与 C2 悬浮展开态', () => 
       />,
     )
 
-    await user.click(screen.getByRole('button', { name: '展开问诊记录' }))
+    await openRoleConsultationWindow(user)
     const pip = screen.getByRole('complementary', { name: '诊室问诊悬浮窗' })
     expect(pip.getAttribute('data-consultation-pip-snap')).toBe('right-bottom')
     expect(pip.getAttribute('data-consultation-pip-peek-opacity')).toBe('35')

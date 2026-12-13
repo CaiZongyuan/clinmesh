@@ -36,7 +36,7 @@ import {
   type SignClinicalChangesetInput,
   type SignClinicalChangesetResponse,
 } from '@clinmesh/contracts/clinical-proposal'
-import { commandReceiptLookupSchema } from '@clinmesh/contracts/his-operations'
+import { commandReceiptLookupSchema } from '@clinmesh/contracts/his'
 import { ApiClientError, apiGet, apiMutation } from '../../shell/api-client.ts'
 
 export const clinicalProposalQueryKeys = {

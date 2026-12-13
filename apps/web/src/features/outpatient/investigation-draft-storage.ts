@@ -1,4 +1,4 @@
-import { registerSignOutCleanup } from '../../shell/sign-out-cleanup.ts'
+import { registerSignOutCleanup, workspaceDraftPrefixes } from '../../shell/sign-out-cleanup.ts'
 import { useEffect, useRef, useState } from 'react'
 import { replaceEqualDeep } from '@tanstack/react-query'
 import { z } from 'zod'
@@ -12,7 +12,7 @@ import type { PreparationDraft, DraftPreferences } from './doctor-preparation-st
 type ManualPreparedItem = { label: string; value: PreparationDraft }
 import { createDraftDiscard } from '../../shell/draft-discard.ts'
 
-export const investigationDraftPrefix = 'clinmesh.outpatient-investigation.'
+export const investigationDraftPrefix = workspaceDraftPrefixes.outpatientInvestigation
 const confirmationIntentPrefix = `${investigationDraftPrefix}confirmation:`
 const storageChanged = 'clinmesh-investigation-draft-changed'
 const discard = createDraftDiscard(investigationDraftPrefix, () => window.dispatchEvent(new Event(storageChanged)),

@@ -1,4 +1,4 @@
-import { registerSignOutCleanup } from '../../shell/sign-out-cleanup.ts'
+import { diagnosticDraftPrefixes, registerSignOutCleanup } from '../../shell/sign-out-cleanup.ts'
 import { apiConflictSchema, apiErrorSchema, sessionContextSchema, type DoctorCaseDetail } from '@clinmesh/contracts/his'
 import { getHisOperation } from '@clinmesh/contracts/his-operations-runtime'
 import { z } from 'zod'
@@ -38,7 +38,7 @@ export type ReportRow = z.infer<typeof rowSchema>
 export type ReportDraft = z.infer<typeof draftSchema>
 export type ReportFailure = z.infer<typeof failureSchema>
 export const reportReaderChanged = 'clinmesh.outpatient-report-reader.changed'
-const prefix = 'clinmesh.outpatient-report-reader:v1:'
+const prefix = diagnosticDraftPrefixes.outpatientReport
 const discard = createDraftDiscard(prefix, () => window.dispatchEvent(new CustomEvent(reportReaderChanged)), (key, raw) => {
   const draft = draftSchema.parse(JSON.parse(raw))
   if (reportDraftKey(draft.scope) !== key) throw new Error('Report scope mismatch')

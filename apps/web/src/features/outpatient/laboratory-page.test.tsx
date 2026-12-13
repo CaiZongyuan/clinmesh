@@ -19,7 +19,7 @@ import type { ComponentProps } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMockChangesetGroup, createMockChangesetRouter } from '../../shell/role-workspaces.fixture.ts'
 import { getDoctorCase } from '../../shell/api-client.ts'
-import { getWorkspaceMessages } from '../../shell/workspace-i18n.ts'
+import { getWorkspaceMessages } from '../../shell/workspace-catalogs.ts'
 import { LaboratoryPage } from './laboratory-page.tsx'
 import { OutpatientTestChangesetProvider, type OutpatientChangesetTestRecorder } from './outpatient-changeset.test-support.tsx'
 

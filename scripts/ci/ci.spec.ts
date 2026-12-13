@@ -604,6 +604,7 @@ describe('Playwright cache resolution and workflow wiring', () => {
 
     const stageYml = readFileSync('.github/actions/ci-stage/action.yml', 'utf8')
     expect(stageYml).toContain('uses: ./.github/actions/playwright-cache')
+    expect(stageYml).toMatch(/inputs.stage == 'checks'[\s\S]*run: node scripts\/ci\/ci.ts install-playwright[\s\S]*run: node scripts\/ci\/ci.ts run/)
     const cacheYml = readFileSync('.github/actions/playwright-cache/action.yml', 'utf8')
     expect(cacheYml).toContain('path: ~/.cache/ms-playwright')
     expect(cacheYml).toContain('node scripts/ci/ci.ts playwright-version')

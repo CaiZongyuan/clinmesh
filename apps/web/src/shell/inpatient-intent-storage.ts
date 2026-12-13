@@ -1,9 +1,13 @@
-import { sessionContextSchema } from '@clinmesh/contracts/his'
+import { sessionContextSchema, type SessionContext } from '@clinmesh/contracts/his'
 import { z } from 'zod'
 import { registerSignOutCleanup } from './sign-out-cleanup.ts'
 
 export const inpatientIntentBindingSchema = z.object({ accountId: z.string().min(1), actor: sessionContextSchema.shape.actor.strict() }).strict()
 type Binding = z.infer<typeof inpatientIntentBindingSchema>
+export function inpatientIntentBinding(session: SessionContext): Binding {
+  return inpatientIntentBindingSchema.parse({ accountId: session.user.id, actor: session.actor })
+}
+
 let logoutRevision = 0
 export function markInpatientLogout() { logoutRevision += 1 }
 export function inpatientLogoutRevision() { return logoutRevision }
