@@ -10,10 +10,13 @@ function subscribe(listener: () => void) {
   return () => { listeners.delete(listener) }
 }
 
-export function trackReceiptRecovery(recovery: symbol, scope: string | undefined) {
-  if (scope === undefined) recoveries.delete(recovery)
-  else recoveries.set(recovery, scope)
+export function trackReceiptRecovery(scope: string) {
+  const recovery = Symbol()
+  recoveries.set(recovery, scope)
   for (const listener of listeners) listener()
+  return () => {
+    if (recoveries.delete(recovery)) for (const listener of listeners) listener()
+  }
 }
 
 export function useInpatientReceiptRecoveryPending(session?: SessionContext): boolean {
