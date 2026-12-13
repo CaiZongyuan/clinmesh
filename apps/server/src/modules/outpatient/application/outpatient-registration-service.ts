@@ -9,6 +9,7 @@ import {
 import type { FhirResource } from '@clinmesh/contracts/fhir'
 import {
   patientPersonaRevisionContentSchema,
+  shanghaiBusinessDate,
   syntheticPatientProfileSchema,
   type PatientPersonaRevision,
   type PatientPersonaRevisionContent,
@@ -114,7 +115,7 @@ export class OutpatientRegistrationService {
         nameZh: String(location.name ?? ''),
         version: Number(location.meta?.versionId ?? '1'),
       })),
-      virtualDate: virtualTime.slice(0, 10),
+      virtualDate: shanghaiBusinessDate(virtualTime),
       visitTypes: rows.filter(row => row.kind === 'visit-type').map(row => ({
         id: row.item_id,
         nameEn: row.name_en,
@@ -328,7 +329,7 @@ export class OutpatientRegistrationService {
         throw new WorkflowError('CATALOG_CONFLICT', '所选门诊接诊地点不可用')
       }
       const now = this.#context.virtualTime(input.context)
-      const activeDate = now.slice(0, 10)
+      const activeDate = shanghaiBusinessDate(now)
       const visitDate = intake.visitDate ?? activeDate
       if (visitDate !== activeDate) {
         throw new WorkflowError('CATALOG_CONFLICT', '就诊日期超出当前有效业务日期')
@@ -557,7 +558,7 @@ export class OutpatientRegistrationService {
           revision: row.profile_revision,
         },
         transaction: input.transaction,
-        visitDate: this.#context.virtualTime(input.toContext).slice(0, 10),
+        visitDate: shanghaiBusinessDate(this.#context.virtualTime(input.toContext)),
         visitTypeId: row.visit_type_id,
       })
     }
@@ -777,7 +778,8 @@ export class OutpatientRegistrationService {
       throw new WorkflowError('CATALOG_CONFLICT', 'The selected registration location is unavailable')
     }
     const visitType = this.#context.catalogItem(context, registration.visitTypeId, 'visit-type')
-    if (registration.visitDate !== this.#context.virtualTime(context).slice(0, 10)) {
+    const now = this.#context.virtualTime(context)
+    if (registration.visitDate !== shanghaiBusinessDate(now)) {
       throw new WorkflowError('CATALOG_CONFLICT', 'The visit date is outside the active virtual date')
     }
     if (this.#context.activeCaseByPatient(context, patient.id) !== undefined) {
@@ -793,7 +795,6 @@ export class OutpatientRegistrationService {
     const accountId = uuidv7()
     const chargeItemId = uuidv7()
     const chargeId = uuidv7()
-    const now = this.#context.virtualTime(context)
     const registrationNumber = this.#context.externalContext.allocateRegistrationNumber(registration.visitDate)
     const serviceProviderRef = this.#context.resolveHospitalOrganizationReference(transaction.fhir, context)
     const encounter = transaction.fhir.create(context, {
