@@ -169,7 +169,10 @@ export class ClinMeshDatabase {
 
   /** 在主库外层无活跃事务时执行只读审计写入，不让只读审计行推进 mainWriteStamp。 */
   runReadAuditTransaction<T>(work: () => T): T {
-    if (this.#preview.getStore() || this.#main.inTransaction) {
+    const preview = this.#preview.getStore()
+    // 预演连接不参与主库写戳，按原方式提交即可。
+    if (preview !== undefined) return preview.transaction(work).immediate()
+    if (this.#main.inTransaction) {
       throw new Error('Read audit transaction must run on the main database outside any active transaction')
     }
     const readTotalChanges = this.#main.prepare('SELECT total_changes()').pluck()
