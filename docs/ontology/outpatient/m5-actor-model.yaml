@@ -97,6 +97,7 @@ roles:
       - PERM-DOCTOR-CLINICAL-DOC
       - PERM-DOCTOR-DIAGNOSIS
       - PERM-DOCTOR-INVESTIGATION
+      - PERM-DOCTOR-CLOSURE
       - PERM-DOCTOR-PRESCRIPTION
       - PERM-DOCTOR-CARE-TEAM-LIST
       - PERM-DOCTOR-CARE-TEAM-TRANSFER
@@ -285,6 +286,16 @@ permissions:
       - btnIssueLabRequest
       - btnCancelLabRequest
       - btnAckLabReport
+  - id: PERM-DOCTOR-CLOSURE
+    name: 责任医生本人编辑预演与签批闭环动作组
+    code: longitudinal.action.apply
+    targetType: BEHAVIOR
+    targetRef: BEH-CLOSURE-APPLY
+    dataScope: SELF
+    targetAggregate: AGG-DIAGNOSTIC-CLOSURE
+    allowedBehaviors: [BEH-CLOSURE-EDIT, BEH-CLOSURE-PREVIEW, BEH-CLOSURE-APPLY]
+    abacCondition: workspace_epoch_match && human_actor && active_closure_responsibility
+    uiControlledElements: [btnEditClosure, btnPreviewClosure, btnApplyClosure]
   - id: PERM-DOCTOR-PRESCRIPTION
     name: 开立撤回处方与确认无需用药
     code: outpatient.prescription.manage

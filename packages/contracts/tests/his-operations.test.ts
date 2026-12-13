@@ -10,6 +10,7 @@ import {
   isHisOperationPreviewable,
   isPreviewableForbiddenOperation,
   listHisOperations,
+  listActiveHisOperations,
   matchHisOperation,
 } from '@clinmesh/contracts/his-operations'
 import { createAgentCapabilityGrantInputSchema } from '@clinmesh/contracts/agent'
@@ -26,6 +27,17 @@ const clinicalDocumentOperationIds = {
 } as const
 
 describe('HIS operation catalog', () => {
+  it('闭环动作组需要两个模块同时启用，签批不可注入动作或伪造患者确认', () => {
+    const actions = (enabledModules: string[]) => listActiveHisOperations({ enabledModules }).map(item => item.id).filter(id => id.startsWith('longitudinal.action.')).sort()
+    expect(actions(['longitudinal-care'])).toEqual([])
+    expect(actions(['clinical-proposal'])).toEqual([])
+    expect(actions(['clinical-proposal', 'longitudinal-care'])).toEqual(['longitudinal.action.apply', 'longitudinal.action.edit', 'longitudinal.action.preview'])
+    const target = { closureId: 'closure', changesetId: 'set', patientId: 'patient', revision: 2, rev: 4 }
+    const input = { ...target, actions: [{ kind: 'contact', releaseId: 'release', contact: 'patient-confirmed', note: '合成' }] }
+    expect(getHisOperation('longitudinal.action.edit').input.safeParse(input).success).toBe(false)
+    expect(getHisOperation('longitudinal.action.apply').input.safeParse(input).success).toBe(false)
+    expect(getHisOperation('longitudinal.action.apply').http.encodeBody?.(target)).toEqual({ changesetId: 'set', patientId: 'patient', revision: 2, rev: 4 })
+  })
   it('手工释放保留旧调用兼容，编码审阅版本并限制为正整数', () => {
     const operation = getHisOperation('inpatient.drg.reservation.release')
     const original = { admissionId: 'synthetic-admission', encounterVersion: '2',
@@ -883,7 +895,7 @@ describe('HIS operation catalog', () => {
     expect(counts).toEqual({
       'clinmesh-administrator': 43,
       'clinmesh-billing': 18,
-      'clinmesh-doctor': 118,
+      'clinmesh-doctor': 121,
       'clinmesh-fhir': 5,
       'clinmesh-inpatient': 130,
       'clinmesh-pharmacy': 4,

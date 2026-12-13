@@ -1,17 +1,21 @@
-import { closureItemTargetSchema, reviewEvidenceSchema, reviewOperationSchema } from '@clinmesh/contracts/longitudinal-care'
+import { closureCommandSchema, closureItemTargetSchema, closureResultSchema, patientReleaseSchema,
+  releaseSchema, reviewEvidenceSchema, reviewOperationSchema } from '@clinmesh/contracts/longitudinal-care'
 import { reviewDetail } from './infra/review-detail.ts'
-import { CLOSURE_REVIEW_PORT, CLOSURE_ITEMS_PORT, ReviewError } from './ports.ts'
+import { resultRoutes } from './http/results.ts'
+import { releaseHistory, type ClosureEvent } from './domain/release-history.ts'
+import { CLOSURE_ACTION_PORT, CLOSURE_ITEMS_PORT, CLOSURE_RESOLUTION_PORT, CLOSURE_REVIEW_PORT,
+  ReviewError, type ClosureChangesets, type ClosureQuery } from './ports.ts'
 import { registerOrders, registerPatientFeed } from './inbound.ts'
 import { CLINICAL_EVIDENCE_PORT } from '../clinical-evidence/ports.ts'
 import { STAFF_IDENTITY_PORT } from '../../kernel/index.ts'
 import { randomUUID } from 'node:crypto'
 import { assertClosureResolution, ClosureResolutionError } from './domain/resolution.ts'
-import { CLOSURE_RESOLUTION_PORT, type ClosureQuery } from './ports.ts'
 import { closureRoutes } from './http/routes.ts'
 import { z } from 'zod'
 import { CRITICAL_ALERT_STATUS_PORT, getTablesByOwner, type ActorContext, type ModuleDefinition } from '../../kernel/index.ts'
-import { ACCESS_JUDGMENT_PORT, CARE_TEAM_SERVICE_PORT, IDENTITY_PORT } from '../identity/ports.ts'
-import { DIAGNOSTICS_PORT, DIAGNOSTICS_REPORT_PUBLISHED_HOOK, DIAGNOSTICS_REQUEST_CANCELLED_HOOK, type DiagnosticsPort } from '../diagnostics/ports.ts'
+import { ACCESS_JUDGMENT_PORT, CARE_TEAM_SERVICE_PORT, IDENTITY_PORT, PATIENT_CHANNEL_PORT } from '../identity/ports.ts'
+import { DIAGNOSTICS_PORT, DIAGNOSTICS_REPORT_CORRECTED_HOOK, DIAGNOSTICS_REPORT_PUBLISHED_HOOK,
+  DIAGNOSTICS_REQUEST_CANCELLED_HOOK, type DiagnosticsPort } from '../diagnostics/ports.ts'
 import { isTerminalReport, reportTracking } from './infra/reports.ts'
 import { closureStore } from './infra/closure-store.ts'
 import { OUTPATIENT_REPORT_CLOSURE_EXTENSION_PORT, OUTPATIENT_SCOPE_LOOKUP_PORT } from '../outpatient/ports.ts'
@@ -24,8 +28,8 @@ export const longitudinalCareModule: ModuleDefinition = {
   requires: ['identity'],
   optionalConsumes: ['outpatient', 'inpatient', 'diagnostics', 'clinical-evidence'],
   ownedTables: getTablesByOwner('longitudinal-care'),
-  subscribesHooks: [DIAGNOSTICS_REPORT_PUBLISHED_HOOK, DIAGNOSTICS_REQUEST_CANCELLED_HOOK],
-  providesPorts: [CLOSURE_REVIEW_PORT, CLOSURE_ITEMS_PORT, OUTPATIENT_REPORT_CLOSURE_EXTENSION_PORT, CLOSURE_RESOLUTION_PORT],
+  subscribesHooks: [DIAGNOSTICS_REPORT_PUBLISHED_HOOK, DIAGNOSTICS_REPORT_CORRECTED_HOOK, DIAGNOSTICS_REQUEST_CANCELLED_HOOK],
+  providesPorts: [CLOSURE_ACTION_PORT, CLOSURE_REVIEW_PORT, CLOSURE_ITEMS_PORT, OUTPATIENT_REPORT_CLOSURE_EXTENSION_PORT, CLOSURE_RESOLUTION_PORT],
   consumesPorts: [IDENTITY_PORT, ACCESS_JUDGMENT_PORT, CARE_TEAM_SERVICE_PORT],
   register(context) {
     if (!context.unitOfWork) throw new Error('纵向照护需要事务支持')
@@ -36,13 +40,31 @@ export const longitudinalCareModule: ModuleDefinition = {
     const team = context.ports.resolve(CARE_TEAM_SERVICE_PORT)
     let diagnostics: DiagnosticsPort | undefined
     const store = closureStore(database, fhir, access)
-    const tracking = reportTracking(database, fhir, team, context.unitOfWork.businessClock)
+    let changesets: ClosureChangesets | undefined
+    context.ports.register(CLOSURE_ACTION_PORT, {
+      execute: action,
+      canPropose(actor, id, draft) {
+        const [row] = store.list(actor, { closureId: id })
+        if (!row || !hasResponsibility(actor, row) || row.revision !== draft.revision) return false
+        const state = reviewState(actor, id)
+        return draft.actions.every(item => item.kind === 'release' && JSON.stringify(item.pendingRequestIds) === JSON.stringify(state.pendingRequestIds)
+          && item.reports.every(ref => state.reports.some(report => current(report) && report.reportId === ref.reportId && report.reportVersion === ref.reportVersion)))
+      },
+      connect(participant) {
+        if (changesets) throw new Error('闭环签批参与者已注册')
+        changesets = participant
+        return () => { changesets = undefined }
+      },
+    }, { providerModuleId: 'longitudinal-care' })
+    const clock = context.unitOfWork.businessClock
+    const tracking = reportTracking(database, fhir, team, clock, () => changesets)
     const unsubscribe: Array<() => void> = []
 
     function open(actor: ActorContext, patientId: string, encounterId: string | null, organizationId: string,
       owner: string, completedAt: string, ids: string[]) {
       const id = randomUUID()
       store.open(actor, { id, patientId, encounterId, organizationId, owner, completedAt, ids })
+      changesets?.open(actor, id, patientId)
       team.recordLongitudinalAttending(actor, {
         subjectKind: 'diagnostic-closure', subjectId: id, patientId, organizationId,
         practitionerRoleId: owner, sourceKind: 'diagnostic-closure-open', sourceReference: encounterId ? `Encounter/${encounterId}` : `ServiceRequest/${ids[0]}`,
@@ -90,6 +112,7 @@ export const longitudinalCareModule: ModuleDefinition = {
         const isOld = external ? latestExternal.get(reportId) !== reportVersion : superseded.has(reportId)
         return {
           ...report, external, superseded: isOld,
+          reviewedByMe: report.reviews.some(review => review.actorId === actor.actorId && review.reviewedByRoleId === actor.practitionerRoleId),
           mine: report.reviews.find(r => r.actorId === actor.actorId && r.reviewedByRoleId === actor.practitionerRoleId),
           pendingReview: !isOld && (external ? !report.reviews.length : !diagnostics?.isReportAcknowledged(actor, reportId, reportVersion)),
         }
@@ -112,13 +135,18 @@ export const longitudinalCareModule: ModuleDefinition = {
         assertClosureResolution({
           resolvedByRoleId: actor.practitionerRoleId, resolution, resolutionNote, contact: closure.contact,
           pendingRequestIds: links.pendingRequestIds, reports,
-          openResponsibilities: links.reports.filter(r => r.disposition?.responsibility === 'open').map(r => r.reportId),
+          openResponsibilities: [...links.reports.filter(r => !r.superseded && r.disposition?.responsibility === 'open').map(r => r.reportId),
+            ...releaseHistory(tracking.history(actor, closureId)).openResponsibilities],
         })
       },
     }, { providerModuleId: 'longitudinal-care' })
 
     function canReview(actor: ActorContext, row: ReturnType<typeof store.list>[number]) {
-      if (!actor.practitionerRoleId || actor.roleCode !== 'outpatient-doctor' || (actor.actorKind ?? 'human') !== 'human'
+      return (actor.actorKind ?? 'human') === 'human' && hasResponsibility(actor, row)
+    }
+
+    function hasResponsibility(actor: ActorContext, row: ReturnType<typeof store.list>[number]) {
+      if (!actor.practitionerRoleId || actor.roleCode !== 'outpatient-doctor'
         || row.status === 'closed' || row.status === 'cancelled') return false
       const decision = access.evaluateSubjectAccess(actor, {
         subjectKind: 'diagnostic-closure', subjectId: row.closureId, patientId: row.patientId,
@@ -178,7 +206,11 @@ export const longitudinalCareModule: ModuleDefinition = {
           if (!localReport) throw new ReviewError(409)
           return { ...task, ...detail, localReport }
         })
-        return { ...row, ...links, criticalAlerts, reviewTasks }
+        const { releases, recalls } = releaseHistory(tracking.history(actor, row.closureId))
+        return { ...row, ...links, criticalAlerts, reviewTasks, releases, recalls,
+          reports: reports.map(({ reviewedByMe, superseded, ...report }) => ({ ...report,
+            ...(reviewedByMe ? { reviewedByMe } : {}), ...(superseded ? { superseded } : {}) })),
+          changeset: canReview(actor, row) ? changesets?.read(actor, row.closureId) : undefined }
       }))
     }
 
@@ -228,7 +260,142 @@ export const longitudinalCareModule: ModuleDefinition = {
         }
       })
     }
-    context.mountRoutes('/', closureRoutes(identity, query, review))
+    function action(actor: ActorContext, closureId: string, input: z.infer<typeof closureCommandSchema>, idempotencyKey: string) {
+      const authorize = () => {
+        workspaces.assertCurrent(actor, actor.scenarioRunId)
+        const [row] = store.list(actor, { closureId })
+        if (!row || row.patientId !== input.patientId || !canReview(actor, row)) throw new ReviewError(403)
+        return row
+      }
+      return commands.execute({ context: actor, contextRequirement: 'current', input: { closureId, ...input },
+        operation: input.stage === 'sign' ? 'longitudinal.action.apply' : `longitudinal.action.${input.stage}`,
+        expectedVersions: {}, idempotencyKey, dataSchema: closureResultSchema, authorize,
+        beforeCommit({ response }) {
+          if (input.stage === 'sign') changesets!.attachReceipt(actor, input.changesetId, idempotencyKey, response)
+        },
+        beforeReplay() {
+          const [row] = store.list(actor, { closureId })
+          if (input.stage === 'sign' && row?.status === 'closed' && row.patientId === input.patientId
+            && actor.roleCode === 'outpatient-doctor' && (actor.actorKind ?? 'human') === 'human'
+            && row.ownerRoleId === actor.practitionerRoleId && tracking.history(actor, closureId).some(event =>
+              'signedBy' in event && event.actorId === actor.actorId && event.signedBy === actor.practitionerRoleId)) return
+          authorize()
+        },
+      }, () => {
+        const row = authorize()
+        if (!changesets || row.revision !== input.revision) throw new ReviewError(409)
+        const group = changesets.stage(actor, closureId, input, idempotencyKey)
+        const actions = group.draft!.actions
+        const data = { closureId, revision: row.revision, rev: group.rev, actions }
+        if (input.stage === 'edit') return { data, effects: [] }
+        const existing = tracking.releases(actor, closureId)
+        const seen = new Set(existing.flatMap(item => item.reports.map(report => `${report.reportId}/${report.reportVersion}`)))
+        const now = clock.now(actor)
+        const signature = { at: now, signedBy: actor.practitionerRoleId!, actorId: actor.actorId }
+        const events = actions.map((item, index): ClosureEvent => {
+          if (item.kind === 'finish' && index !== actions.length - 1) throw new ReviewError(409)
+          if (item.kind !== 'release') return { ...item, ...signature }
+          const evidence = context.ports.resolve(CLOSURE_REVIEW_PORT).requireReviewed(actor, { closureId, patientId: row.patientId, reports: item.reports })
+          if (JSON.stringify(item.pendingRequestIds) !== JSON.stringify(evidence.pendingRequestIds)) throw new ReviewError(409)
+          for (const report of item.reports) {
+            const key = `${report.reportId}/${report.reportVersion}`
+            if (seen.has(key)) throw new ReviewError(409)
+            seen.add(key)
+          }
+          return releaseSchema.parse({ ...item, ...evidence, releaseId: randomUUID(), ...signature })
+        })
+        const effects = applyEvents(actor, row, events, input.stage === 'preview')
+        return { data: { ...data, revision: row.revision + Number(input.stage === 'sign') }, effects }
+      })
+    }
+    function applyEvents(actor: ActorContext, row: ReturnType<typeof store.list>[number], events: ClosureEvent[], preview: boolean) {
+        const { closureId } = row
+        const now = clock.now(actor)
+        const log = [...tracking.history(actor, closureId), ...events]
+        const { releases, openResponsibilities, contact, unfinished, informed } = releaseHistory(log)
+        const links = reviewState(actor, closureId)
+        const reports = links.reports.filter(report => current(report) || releases.some(entry => entry.reports.some(ref =>
+          ref.reportId === report.reportId && ref.reportVersion === report.reportVersion))).map(report => {
+          const item = releases.find(entry => entry.reports.some(ref => ref.reportId === report.reportId && ref.reportVersion === report.reportVersion))
+          return { reportId: report.reportId, reportVersion: report.reportVersion, reviewed: !report.pendingReview,
+            contact: item?.contact, responsibility: item?.responsibility }
+        })
+        const finish = events.find(item => item.kind === 'finish')
+        const ready = !links.pendingRequestIds.length && !openResponsibilities.length && reports.length > 0
+          && reports.every(report => report.reviewed && report.responsibility && report.responsibility !== 'open')
+        const automatic = ready && releases.every(item => !item.needsFollowup)
+        const resolution = finish?.resolution ?? (automatic ? contact === 'phone-verified' ? 'phone-verified-informed'
+          : contact === 'patient-confirmed' ? 'patient-informed-confirmed' : 'normal-no-contact-needed' : null)
+        const resolutionNote = finish ? finish.resolutionNote : informed?.contactNote
+        const resolvedBy = finish ? finish.signedBy : releases.at(-1)?.signedBy
+        if (resolution) assertClosureResolution({ resolution, resolutionNote, resolvedByRoleId: resolvedBy, contact,
+          pendingRequestIds: links.pendingRequestIds, reports, openResponsibilities })
+        if (preview) return []
+        const status = resolution ? 'closed' : links.pendingRequestIds.length ? 'partial-reported'
+          : reports.some(report => !report.responsibility) ? 'pending-review' : unfinished ? 'communicating-patient' : 'action-scheduled'
+        tracking.commit(actor, closureId, { additions: events, status, now, contact, resolution, resolutionNote, resolvedBy })
+        if (resolution) {
+          if (!changesets) throw new ReviewError(409)
+          changesets.close(actor, closureId, false)
+          team.closeLongitudinalSubject(actor, { subjectKind: 'diagnostic-closure', subjectId: closureId })
+        }
+        return updateTask(actor, row, events, status)
+    }
+    function updateTask(actor: ActorContext, row: ReturnType<typeof store.list>[number], events: ClosureEvent[], status?: string) {
+        const now = clock.now(actor)
+        const task = fhir.read(actor, 'Task', row.taskId)
+        const note = z.array(z.record(z.string(), z.unknown())).default([]).parse(task.note)
+        const updated = fhir.update(actor, { ...task, lastModified: now,
+          ...(status ? { businessStatus: { text: status }, status: status === 'closed' ? 'completed' : 'in-progress' } : {}),
+          note: [...note, ...events.map(item => ({ time: now, authorReference: { reference: 'signedBy' in item ? `PractitionerRole/${item.signedBy}` : `Patient/${row.patientId}` }, text: JSON.stringify(item) }))] }, task.meta!.versionId!)
+        return [{ kind: 'updated' as const, reference: `Task/${row.taskId}`, versionId: updated.meta!.versionId! }]
+    }
+    function cancelRequest(actor: ActorContext, serviceRequestId: string, kind?: string) {
+      const id = tracking.cancel({ context: actor, serviceRequestId }, kind)
+      if (!id) return
+      const row = tracking.subject(actor, id)
+      if (!row) throw new ReviewError(409)
+      applyEvents(actor, row, [], false)
+    }
+    const channel = context.ports.tryResolve(PATIENT_CHANNEL_PORT)
+    if (channel) {
+      channel.registerResolver('closure-result', (target, issuer) => {
+        const id = target.scopeId.slice('closure/'.length)
+        const row = tracking.subject(target, id)
+        if (!row) return undefined
+        return { patientId: row.patientId, canIssue: !!issuer && canReview(issuer, row) }
+      })
+      context.mountRoutes('/', resultRoutes(identity, channel, (actor, session) => {
+        const id = session.scopeId.slice('closure/'.length)
+        const row = tracking.subject(actor, id)
+        if (!row || row.patientId !== session.patientId) throw new ReviewError(403)
+        const releases = tracking.releases(session, id)
+        const unread = releases.filter(item => !item.readAt).map(item => item.releaseId)
+        if (unread.length) commands.execute({ context: actor, contextRequirement: 'current', operation: 'longitudinal.result.read',
+          input: { closureId: id, releaseIds: unread }, expectedVersions: {}, idempotencyKey: `read-${unread[0]}`,
+          dataSchema: z.object({ releaseIds: z.array(z.uuid()) }),
+        }, () => {
+          const events = unread.map(releaseId => ({ kind: 'read' as const, releaseId, at: clock.now(actor), actorId: actor.actorId }))
+          tracking.appendEvents(actor, id, events)
+          return { data: { releaseIds: unread }, effects: updateTask(actor, row, events) }
+        })
+        return releases.map(({ releaseId, reports, pendingRequestIds, explanation, nextStep, contact }) =>
+          patientReleaseSchema.parse({ releaseId, reports, pendingRequestIds, explanation, nextStep, confirmed: contact === 'patient-confirmed' }))
+      }, (actor, session, releaseId) => {
+        const closureId = session.scopeId.slice('closure/'.length)
+        const row = tracking.subject(actor, closureId)
+        const item = tracking.releases(actor, closureId).find(entry => entry.releaseId === releaseId)
+        if (!row || row.patientId !== session.patientId || !item) throw new ReviewError(409)
+        return commands.execute({ context: actor, contextRequirement: 'current', operation: 'longitudinal.result.confirm',
+          input: { closureId, releaseId }, expectedVersions: {}, idempotencyKey: `result-${releaseId}`,
+          dataSchema: z.object({ releaseId: z.string() }),
+        }, () => {
+          if (row.status === 'closed') throw new ReviewError(409)
+          return { data: { releaseId }, effects: applyEvents(actor, row, [{ kind: 'confirmation', releaseId, at: clock.now(actor), actorId: actor.actorId }], false) }
+        }).data
+      }))
+    }
+    context.mountRoutes('/', closureRoutes(identity, query, review, context.ports.resolve(CLOSURE_ACTION_PORT).execute))
     return {
       link(link) {
         diagnostics = link.ports.tryResolve(DIAGNOSTICS_PORT)
@@ -238,7 +405,7 @@ export const longitudinalCareModule: ModuleDefinition = {
           if (!link.ports.tryResolve(OUTPATIENT_SCOPE_LOOKUP_PORT)) unsubscribe.push(registerPatientFeed(inbound, evidence))
           unsubscribe.push(evidence.registerOrderTracking(tracking.external))
           unsubscribe.push(registerOrders(inbound, evidence, identity, link.ports.resolve(STAFF_IDENTITY_PORT), fhir, open,
-            (actor, serviceRequestId) => tracking.cancel({ context: actor, serviceRequestId }, 'external-order-tracking')))
+            (actor, serviceRequestId) => cancelRequest(actor, serviceRequestId, 'external-order-tracking')))
         }
         const outpatient = link.ports.tryResolve(OUTPATIENT_SCOPE_LOOKUP_PORT)
         const unregister = diagnostics?.registerReportReviewAuthorizer?.(({ context: actor, serviceRequestId, diagnosticReportId, caseId }) => {
@@ -256,6 +423,15 @@ export const longitudinalCareModule: ModuleDefinition = {
         if (unregister) unsubscribe.push(unregister)
         const hooks = link.kernel.inTransactionHooks
         if (diagnostics && hooks) {
+          unsubscribe.push(hooks.register(DIAGNOSTICS_REPORT_CORRECTED_HOOK, {
+            subscriberModuleId: 'longitudinal-care',
+            handler(payload) {
+              const scope = outpatient?.findCaseScopeByCaseId(payload.context, payload.caseId)
+              if (!scope || !store.wasHandedOff(payload.context, scope.encounterId)) return
+              const effect = tracking.publish(payload, scope.encounterId, payload.previousReportReference)
+              if (effect) payload.recordClosureEffect?.(effect)
+            },
+          }))
           unsubscribe.push(hooks.register(DIAGNOSTICS_REPORT_PUBLISHED_HOOK, {
             subscriberModuleId: 'longitudinal-care',
             handler(payload) {
@@ -263,7 +439,7 @@ export const longitudinalCareModule: ModuleDefinition = {
               if (scope && store.wasHandedOff(payload.context, scope.encounterId)) tracking.publish(payload, scope.encounterId)
             },
           }))
-          unsubscribe.push(hooks.register(DIAGNOSTICS_REQUEST_CANCELLED_HOOK, { subscriberModuleId: 'longitudinal-care', handler: payload => tracking.cancel(payload) }))
+          unsubscribe.push(hooks.register(DIAGNOSTICS_REQUEST_CANCELLED_HOOK, { subscriberModuleId: 'longitudinal-care', handler: payload => cancelRequest(payload.context, payload.serviceRequestId) }))
         }
       },
       shutdown() { for (const remove of unsubscribe) remove() },

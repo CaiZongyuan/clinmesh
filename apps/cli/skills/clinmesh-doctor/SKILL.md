@@ -569,6 +569,14 @@ clinmesh longitudinal closure read --closure-id <closure-id>
 clinmesh longitudinal closure review --input @closure-review.json --idempotency-key <key>
 ```
 
+医生本人读取闭环详情，将 `closureId`、`patientId`、`revision` 和 `changeset` 中的 `changesetId`、`rev` 填入动作文件。编辑时增加非空 `actions` 数组。`release` 动作填写 `kind`、逐版 `reports`（`reportId`、`reportVersion`）、原样的 `pendingRequestIds`、`explanation`、`nextStep`、`notify` 和 `needsFollowup`。`contact`、`disposition`、`recall` 按 `releaseId` 记录告知、处置或追回及 `note`，转交须有 `acceptedBy`。`finish` 须排最后，填写 `resolution` 和所需的 `resolutionNote`。编辑后重新读取版本，预演与签批文件只含上述五个定位和版本字段。核对预演结果后由医生本人签批。每步独立幂等键，重放原请求复用原键。403 停止，409 重新读取并核对，422 先处理未结责任。
+
+```bash
+clinmesh longitudinal action edit --input @closure-edit.json --idempotency-key <key>
+clinmesh longitudinal action preview --input @closure-preview.json --idempotency-key <key>
+clinmesh longitudinal action apply --input @closure-apply.json --idempotency-key <key>
+```
+
 ## 待签批变更命令
 
 ```bash

@@ -833,7 +833,10 @@ export class ExternalReportIngestionService {
         orphanQueued: isOrphanQueueEligible(parsed.ingestionChannel, effectiveServiceRequestId),
       })
 
-      if (tracked && effectiveServiceRequestId) this.#tracking?.publish(input.context, receipt)
+      if (tracked && effectiveServiceRequestId) {
+        const effect = this.#tracking?.publish(input.context, receipt)
+        if (effect) effects.push(effect)
+      }
       effects.push({
         kind: 'created',
         reference: `ExternalReportReceipt/${receiptId}`,

@@ -849,7 +849,7 @@ export const DISEASE_PACK_DECLARATION_READ_PORT = createPortToken<DiseasePackDec
 
 export interface ExternalOrderTracking {
   resolve(actor: ActorContext, patient: string, no: string): string | undefined
-  publish(actor: ActorContext, receipt: ExternalReportReceipt): void
+  publish(actor: ActorContext, receipt: ExternalReportReceipt): { kind: 'updated'; reference: string; versionId: string } | void
 }
 
 export interface ClinicalEvidencePort extends ClinicalEvidenceRouterPort {

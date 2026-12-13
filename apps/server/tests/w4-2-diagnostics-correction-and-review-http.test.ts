@@ -1,11 +1,12 @@
 import { personalItemsResponseSchema } from '@clinmesh/contracts/clinical-proposal'
+import { issueEntryResponseSchema } from '@clinmesh/contracts/patient-channel-issue'
 import { backupDatabase, canonicalStateHash, expectedSchemaVersion, openClinMeshDatabase, restoreDatabase } from '../src/infrastructure/sqlite/database.ts'
 import { WorkspaceRepository } from '../src/kernel/index.ts'
 import { IDENTITY_PORT } from '../src/modules/identity/ports.ts'
 import { scenarioCommandResponseSchema } from '@clinmesh/contracts/his'
 import { CARE_TEAM_WRITE_PORT } from '../src/modules/identity/ports.ts'
 import { CLOSURE_REVIEW_PORT, CLOSURE_RESOLUTION_PORT } from '../src/modules/longitudinal-care/ports.ts'
-import { closureListResponseSchema } from '@clinmesh/contracts/longitudinal-care'
+import { closureCommandResponseSchema, closureListResponseSchema } from '@clinmesh/contracts/longitudinal-care'
 import { randomUUID } from 'node:crypto'
 import { rename, rm } from 'node:fs/promises'
 import { agentClientSchema } from '@clinmesh/contracts/agent'
@@ -343,7 +344,7 @@ async function setupFourDiagnosticsVisit(deferReports = false) {
 }
 
 describe('Preview W4-2｜四类医技更正、同事务钩子与功能检查更正', () => {
-  it('四类医技在完诊后真实分批回报，不丢失主诊责任', async () => {
+  it.each([false, true])('四类医技在完诊后真实分批回报，不丢失主诊责任，先结束功能检查 %s', async closeBeforeCorrection => {
     const { assetDirectories, runtime, adminCookie, doctorCookie, gate, examGate, encounterId, examEncounterId, readCase, outpatientCaseId, examCaseId } = await setupFourDiagnosticsVisit(true)
     for (const [id, caseId, basis] of [[encounterId, outpatientCaseId, gate], [examEncounterId, examCaseId, examGate]] as const) {
       const before = await readCase(caseId)
@@ -426,6 +427,72 @@ describe('Preview W4-2｜四类医技更正、同事务钩子与功能检查更�
       expect(response.status, await response.clone().text()).toBe(200)
     }
     expect((await list()).find(c => c.closureId === labClosure.closureId)!.reports.every(r => !r.pendingReview)).toBe(true)
+    const signedClosure = async () => (await list()).find(row => row.closureId === labClosure.closureId)!
+    const batch = async (actions: unknown[], closureId = labClosure.closureId) => {
+      const { revision, patientId, changeset } = (await list()).find(row => row.closureId === closureId)!
+      const target = { patientId, revision, changesetId: changeset!.changesetId, rev: changeset!.rev }
+      const post = ({ stage, ...input }: { stage: string } & Record<string, unknown>, key = randomUUID(), cookie = doctorCookie) => runtime.app.request(
+        `/api/his/v1/longitudinal/closures/${closureId}/actions/${stage === 'sign' ? 'apply' : stage}`, mutationWithKey(cookie, input, key))
+      const edit = await post({ ...target, stage: 'edit', actions })
+      expect(edit.status, await edit.clone().text()).toBe(200)
+      const draft = { ...target, rev: target.rev + 1 }
+      expect((await post({ ...draft, stage: 'sign' })).status).toBe(409)
+      const preview = await post({ ...draft, stage: 'preview' })
+      expect(preview.status, await preview.clone().text()).toBe(200)
+      const key = randomUUID()
+      const sign = { ...draft, stage: 'sign' }
+      expect((await post(sign, key, other.cookie)).status).toBe(403)
+      const before = await list()
+      runtime.database.driver.exec(`CREATE TEMP TRIGGER reject_apply BEFORE UPDATE OF release_events_json ON diagnostic_closure
+        BEGIN SELECT RAISE(ABORT, 'synthetic rollback'); END`)
+      try {
+        expect((await post(sign, key)).status).toBe(500)
+      } finally { runtime.database.driver.exec('DROP TRIGGER reject_apply') }
+      expect(await list()).toEqual(before)
+      const signed = await post(sign, key)
+      expect(signed.status, await signed.clone().text()).toBe(200)
+      const receipt = closureCommandResponseSchema.parse(await signed.json())
+      const replay = await post(sign, key)
+      expect(replay.status).toBe(200)
+      expect(closureCommandResponseSchema.parse(await replay.json())).toEqual(receipt)
+      expect(runtime.database.driver.prepare(`SELECT operation, outcome, sequence FROM audit_log WHERE audit_id=?`).get(receipt.auditId))
+        .toEqual({ operation: 'longitudinal.action.apply', outcome: 'success', sequence: expect.any(Number) })
+      expect(runtime.database.driver.prepare(`SELECT status,command_operation,created_seq,json_extract(receipt_json,'$.auditId') AS auditId
+        FROM clinical_changeset_group WHERE changeset_id=? AND execution_idempotency_key=?`).get(target.changesetId, key))
+        .toEqual({ status: 'committed', command_operation: 'longitudinal.action.apply', created_seq: expect.any(Number), auditId: receipt.auditId })
+      return () => post(sign, key)
+    }
+    const release = (reportId: string, explanation: string) => ({ kind: 'release', explanation, nextStep: '复诊',
+      reports: [{ reportId, reportVersion: 1 }], pendingRequestIds: [], needsFollowup: true, notify: true })
+    const clientRes = await runtime.app.request('/api/agent/v1/clients', mutation(adminCookie, { name: '合成放行草稿' }))
+    const { agentClientId } = agentClientSchema.parse(await clientRes.json())
+    const grant = (operationIds: string[]) => runtime.app.request('/api/agent/v1/grants', mutation(adminCookie, {
+      agentClientId, operationIds, practitionerRoleId: labClosure.ownerRoleId, purpose: 'assist', ttlSeconds: 300,
+    }))
+    expect((await grant(['longitudinal.action.apply'])).status).toBe(403)
+    const agent = await grant(['clinical-changeset.propose'])
+    expect(agent.status).toBe(200)
+    const { token } = await agent.json() as { token: string }
+    const propose = async () => {
+      const row = await signedClosure()
+      return runtime.app.request('/api/his/v1/clinical-changesets/actions/propose', {
+        method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'idempotency-key': randomUUID() },
+        body: JSON.stringify({ input: { subjectKind: 'diagnostic-closure', subjectId: row.closureId, expectedRev: row.changeset!.rev,
+          turnId: randomUUID(), proposals: [{ groupKind: 'longitudinal-action', entries: [{ fieldPath: 'longitudinal.actions',
+            value: { revision: row.revision, actions: [release(labReport.diagnosticReportId, '助手建议')] } }] }] } }),
+      })
+    }
+    const suggestion = await propose()
+    expect(suggestion.status, await suggestion.clone().text()).toBe(200)
+    expect((await signedClosure()).changeset?.draft?.actions).toEqual([release(labReport.diagnosticReportId, '助手建议')])
+    expect((await signedClosure()).releases).toEqual([])
+    expect((await propose()).status).toBe(409)
+    const replayFirst = await batch([release(labReport.diagnosticReportId, '首批说明')])
+    await batch([release(unreviewed.reportId, '第二批说明')])
+    expect((await signedClosure()).releases?.map(item => item.explanation)).toEqual(['首批说明', '第二批说明'])
+    const firstRelease = (await signedClosure()).releases![0]!.releaseId
+    await batch([{ kind: 'contact', releaseId: firstRelease, contact: 'phone-verified', note: '合成电话记录' }])
+    expect((await signedClosure()).releases?.map(item => item.contact)).toEqual(['phone-verified', 'pending'])
     const authorityDatabasePath = runtime.database.databasePath
     const backupPath = `${authorityDatabasePath}.backup`
     const destinationPath = `${authorityDatabasePath}.restored`
@@ -440,6 +507,14 @@ describe('Preview W4-2｜四类医技更正、同事务钩子与功能检查更�
     } finally { restored.close() }
 
     const examClosure = closures.find(c => c.originEncounterId === examEncounterId)!
+    const originalId = examClosure.reports[0]!.reportId
+    const examState = async () => (await list()).find(row => row.closureId === examClosure.closureId)!
+    if (closeBeforeCorrection) {
+      expect((await review(examClosure, originalId)).status).toBe(200)
+      await batch([{ ...release(originalId, '无需告知'), needsFollowup: false, notify: false }], examClosure.closureId)
+      expect((await examState()).status).toBe('closed')
+      expect((await examState()).changeset).toBeUndefined()
+    }
     const exam = (await readCase(examCaseId)).examinationRequests!.requests[0]!
     const original = exam.report!
     const path = `/api/his/v1/examination-requests/${exam.id}/reports`
@@ -452,6 +527,10 @@ describe('Preview W4-2｜四类医技更正、同事务钩子与功能检查更�
     }))
     expect(correction.status, await correction.clone().text()).toBe(200)
     const current = correctExaminationReportResponseSchema.parse(await correction.json()).data
+    expect((await examState()).changeset?.changesetId).toEqual(expect.any(String))
+    if (closeBeforeCorrection) expect((await examState()).changeset?.changesetId).not.toBe(examClosure.changeset?.changesetId)
+    else expect((await examState()).changeset?.changesetId).toBe(examClosure.changeset?.changesetId)
+    expect((await examState()).releases).toEqual([])
     const reviews = async () => (await list()).find(c => c.closureId === examClosure.closureId)!.reports
     expect((await reviews()).map(r => r.reportId).sort()).toEqual([original.diagnosticReportId, current.diagnosticReportId].sort())
     expect((await reviews()).filter(r => r.pendingReview).map(r => r.reportId)).toEqual([current.diagnosticReportId])
@@ -498,7 +577,16 @@ describe('Preview W4-2｜四类医技更正、同事务钩子与功能检查更�
           results: [{ code: '6690-2', value: 8.1 }, { code: '718-7', value: 132 }] },
       }))
     expect(amended.status, await amended.clone().text()).toBe(200)
-    const correctedLab = correctLaboratoryReportResponseSchema.parse(await amended.json()).data.diagnosticReportId
+    const amendment = correctLaboratoryReportResponseSchema.parse(await amended.json())
+    const correctedLab = amendment.data.diagnosticReportId
+    const correctionEffect = amendment.effects.find(effect => effect.reference === `Task/${labClosure.taskId}`)
+    expect(correctionEffect).toMatchObject({ kind: 'updated', versionId: expect.any(String) })
+    const amendedTask = runtime.fhir.vread(actor, 'Task', labClosure.taskId, correctionEffect!.versionId!)
+    expect(amendedTask.businessStatus).toEqual({ text: 'reopened-by-amendment' })
+    expect(JSON.stringify(amendedTask.note)).toContain(`"releaseId":"${firstRelease}"`.replaceAll('"', '\\"'))
+    expect((await signedClosure()).releases?.map(item => item.explanation)).toEqual(['第二批说明'])
+    expect((await signedClosure()).status).toBe('reopened-by-amendment')
+    expect((await signedClosure()).recalls).toMatchObject([{ releaseId: firstRelease, reportId: labReport.diagnosticReportId }])
     const reference = labClosure.closureId + '/' + correctedLab
     expect(await reminders(doctorCookie)).toEqual([reference])
     expect(await reminders(other.cookie)).toEqual([])
@@ -506,6 +594,7 @@ describe('Preview W4-2｜四类医技更正、同事务钩子与功能检查更�
       subjectKind: 'diagnostic-closure', subjectId: labClosure.closureId, patientId: labClosure.patientId,
       organizationId: labClosure.organizationId, practitionerRoleId: backupActor.practitionerRoleId!,
     })
+    expect((await replayFirst()).status).toBe(403)
     expect(await reminders(doctorCookie)).toEqual([])
     expect((await reminders(other.cookie)).sort()).toEqual(labClosure.reports.map(r =>
       labClosure.closureId + '/' + (r.reportId === labReport.diagnosticReportId ? correctedLab : r.reportId)).sort())
@@ -538,7 +627,25 @@ describe('Preview W4-2｜四类医技更正、同事务钩子与功能检查更�
     expect(takeover.status, await takeover.clone().text()).toBe(200)
     expect(await reminders(other.cookie)).toEqual([reference])
     expect(proof(backupActor)).toMatchObject({ reviews: [{ reviewedByRoleId: backupActor.practitionerRoleId }] })
-    expect(db.prepare('SELECT 1 FROM laboratory_report_acknowledgement WHERE diagnostic_report_id=?').get(original.diagnosticReportId)).toBeUndefined()
+    const originalAcknowledgement = db.prepare('SELECT 1 FROM laboratory_report_acknowledgement WHERE diagnostic_report_id=?').get(original.diagnosticReportId)
+    if (closeBeforeCorrection) expect(originalAcknowledgement).toEqual({ '1': 1 })
+    else expect(originalAcknowledgement).toBeUndefined()
+    const remaining = (await signedClosure()).releases![0]!
+    expect(new WorkspaceRepository(runtime.database).markScenarioRunCompleted(actor, new Date().toISOString())).toBe(true)
+    const issue = await runtime.app.request('/api/his/v1/identity/patient-channel/entries', mutation(other.cookie, {
+      input: { scopeKind: 'result', scopeId: `closure/${labClosure.closureId}` },
+    }))
+    expect(issue.status, await issue.clone().text()).toBe(200)
+    const { entryToken } = issueEntryResponseSchema.parse(await issue.json())
+    const birthDate = runtime.fhir.read(actor, 'Patient', labClosure.patientId).birthDate
+    const exchange = await runtime.app.request('/api/patient-channel/exchange', mutation('', { entryToken, birthDate }))
+    expect(exchange.status, await exchange.clone().text()).toBe(200)
+    const cookie = exchange.headers.get('set-cookie')!.split(';')[0]!
+    const results = await runtime.app.request('/api/patient-channel/results', { headers: { cookie } })
+    expect(await results.json()).toMatchObject({ releases: [{ releaseId: remaining.releaseId, confirmed: false }] })
+    const confirmation = await runtime.app.request('/api/patient-channel/results/confirm', mutation(cookie, { releaseId: remaining.releaseId }))
+    expect(confirmation.status, await confirmation.clone().text()).toBe(200)
+    expect((await signedClosure()).releases).toMatchObject([{ contact: 'patient-confirmed' }])
   }, 60_000)
 
   it('四类更正统一产出 corrected 报告、发射同事务钩子、支持连续更正与已阅，并拒绝被取代的旧报告', async () => {

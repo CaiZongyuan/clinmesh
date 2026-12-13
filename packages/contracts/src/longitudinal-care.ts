@@ -8,11 +8,49 @@ export const closureReadQuerySchema = z.object({ closureId: id }).strict()
 export const closureHeaderSchema = z.object({
   closureId: id, taskId: id, patientId: id, originEncounterId: id.nullable(),
   organizationId: id, ownerRoleId: id, revision: z.number().int().positive(),
+  resolvedByRoleId: id.nullish(), resolvedAt: id.nullish(), resolution: id.nullish(), resolutionNote: id.nullish(),
   status: z.enum(['awaiting-report', 'partial-reported', 'pending-review', 'communicating-patient',
     'action-scheduled', 'closed', 'reopened-by-amendment', 'cancelled']),
   contact: z.enum(['not-required', 'message-sent', 'patient-read', 'patient-confirmed', 'phone-verified', 'unreachable-escalated']),
 })
+const version = z.number().int().positive()
+const reportKey = z.object({ reportId: id, reportVersion: version }).strict()
+const release = z.object({ kind: z.literal('release'), reports: z.array(reportKey).nonempty(),
+  pendingRequestIds: z.array(id), explanation: id, nextStep: id, notify: z.boolean(), needsFollowup: z.boolean() }).strict()
+const contact = z.object({ kind: z.literal('contact'), releaseId: id, contact: z.enum(['message-sent', 'patient-read', 'phone-verified', 'unreachable-escalated']), note: id }).strict()
+const disposition = z.object({ kind: z.literal('disposition'), releaseId: id, responsibility: z.enum(['resolved', 'transferred']), note: id, acceptedBy: id.optional() }).strict()
+const recall = z.object({ kind: z.literal('recall'), releaseId: id, note: id }).strict()
+const finish = z.object({ kind: z.literal('finish'), resolution: z.enum(['normal-no-contact-needed', 'patient-informed-confirmed', 'phone-verified-informed',
+  'followup-encounter-completed', 'transferred-to-specialist-or-inpatient', 'patient-declined-documented', 'deceased']), resolutionNote: id.optional() }).strict()
+export const closureActionsSchema = z.array(z.discriminatedUnion('kind', [release, contact, disposition, recall, finish])).nonempty()
+export const closureDraftSchema = z.object({ revision: version, actions: closureActionsSchema }).strict()
+export const closureChangesetSchema = z.object({ changesetId: id, rev: version, draft: closureDraftSchema.optional(), previewed: z.boolean() })
+const target = z.object({ patientId: id, revision: version, changesetId: id, rev: version }).strict()
+export const closureCommandSchema = z.discriminatedUnion('stage', [
+  target.extend({ stage: z.literal('edit'), actions: closureActionsSchema }),
+  target.extend({ stage: z.literal('preview') }), target.extend({ stage: z.literal('sign') }),
+])
+export const closureResultSchema = z.object({ closureId: id, revision: version, rev: version, actions: closureActionsSchema })
+export const actionOperations = {
+  edit: closureCommandSchema.options[0].omit({ stage: true }).extend({ closureId: id }),
+  preview: target.extend({ closureId: id }),
+  apply: target.extend({ closureId: id }),
+}
+export const closureCommandResponseSchema = commandResponseSchema(closureResultSchema)
+const signature = { signedBy: id, actorId: id, at: id }
+export const releaseSchema = release.extend({ releaseId: id, ...signature,
+  reviews: z.array(reportKey.extend({ reviewedAt: id, reviewedByRoleId: id })).nonempty() })
+export const withdrawalSchema = reportKey.extend({ kind: z.literal('withdraw'), releaseId: id, at: id, replacement: id, replacementVersion: version, recall: z.boolean() })
+export const closureEventSchema = z.discriminatedUnion('kind', [releaseSchema, withdrawalSchema, contact.extend(signature),
+  disposition.extend(signature), recall.extend(signature), finish.extend(signature),
+  z.object({ kind: z.literal('read'), at: id, actorId: id, releaseId: id }).strict(),
+  z.object({ kind: z.literal('confirmation'), at: id, actorId: id, releaseId: id }).strict()])
+export const patientReleaseSchema = release.pick({ explanation: true, nextStep: true, reports: true, pendingRequestIds: true })
+  .extend({ releaseId: id, confirmed: z.boolean() })
+export const effectiveReleaseSchema = releaseSchema.extend({ readAt: id.optional(), contact: closureHeaderSchema.shape.contact.or(z.literal('pending')),
+  responsibility: z.enum(['open', 'resolved', 'transferred']), contactNote: id.optional(), acceptedBy: id.optional() })
 const closureSchema = closureHeaderSchema.extend({
+  changeset: closureChangesetSchema.optional(), releases: z.array(effectiveReleaseSchema).optional(), recalls: z.array(withdrawalSchema).optional(),
   reviewTasks: z.array(z.object({
     reportId: id, reportVersion: z.number().int().positive(), reportStatus: id,
     localReport: z.union([laboratoryReportSchema, imagingReportSchema, pathologyReportSchema, examinationReportSchema]).optional(),
@@ -23,6 +61,7 @@ const closureSchema = closureHeaderSchema.extend({
   reports: z.array(z.object({
     reportId: id, reportVersion: z.number().int().positive(), reportStatus: id,
     serviceRequestIds: z.array(id), pendingReview: z.boolean(),
+    reviewedByMe: z.boolean().optional(), superseded: z.boolean().optional(),
   })),
   criticalAlerts: z.array(criticalAlertStatusPayloadSchema).nullable(),
 })

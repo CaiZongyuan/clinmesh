@@ -1127,7 +1127,9 @@ export class ExaminationRequestService {
             revisionOfDiagnosticReportId: input.diagnosticReportId,
           },
         )
+        const closureEffects: CommandEffect[] = []
         transaction.publishHook(DIAGNOSTICS_REPORT_CORRECTED_HOOK, {
+          recordClosureEffect: effect => { closureEffects.push(effect) },
           kind: 'examination',
           requestId: request.request_id,
           caseId: request.case_id,
@@ -1145,7 +1147,7 @@ export class ExaminationRequestService {
             requestVersion: request.version + 1,
             status: 'reported' as const,
           },
-          effects: [...observations, report, provenance].map(resourceEffect),
+          effects: [...[...observations, report, provenance].map(resourceEffect), ...closureEffects],
         }
       },
     )

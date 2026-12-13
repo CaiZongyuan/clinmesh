@@ -1,4 +1,4 @@
-import { reviewOperationSchema, reviewResponseSchema, closureListQuerySchema, closureListResponseSchema, closureReadQuerySchema, closureReadResponseSchema } from './longitudinal-care.ts'
+import { actionOperations, closureCommandResponseSchema, reviewOperationSchema, reviewResponseSchema, closureListQuerySchema, closureListResponseSchema, closureReadQuerySchema, closureReadResponseSchema } from './longitudinal-care.ts'
 import { issueEntryInputSchema, issueEntryResponseSchema } from './patient-channel-issue.ts'
 import { subjectPackKeySchema, subjectPackWriteInputSchema, subjectPackWriteResponseSchema, subjectPackReadResponseSchema, confirmPatientPackBindingInputSchema, confirmPatientPackBindingResponseSchema, readPatientPackBindingsInputSchema, readPatientPackBindingsResponseSchema } from './patient-pack-binding.ts'
 import { exitImpactInputSchema, exitImpactResponseSchema, exitPatientPackBindingInputSchema } from './patient-pack-binding.ts'
@@ -1817,6 +1817,14 @@ const rawOperationRuntimeDefinitions = [
     output: transferCareTeamResponseSchema,
   },
   hisOp('longitudinal.closure.review', 'POST', '/api/his/v1/longitudinal/closures/:closureId/actions/review', reviewOperationSchema, reviewResponseSchema),
+  ...(['edit', 'preview', 'apply'] as const).map(action => ({
+    id: `longitudinal.action.${action}`, input: actionOperations[action], output: closureCommandResponseSchema,
+    http: { method: 'POST' as const, path: `/api/his/v1/longitudinal/closures/:closureId/actions/${action}`,
+      encodeBody(raw: unknown) {
+        const { closureId: _closureId, ...input } = actionOperations[action].parse(raw)
+        return input
+      } },
+  })),
   {
     http: { method: 'GET', path: '/api/his/v1/longitudinal/closures' },
     id: 'longitudinal.closure.list',

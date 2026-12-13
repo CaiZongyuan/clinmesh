@@ -2725,6 +2725,18 @@ it('documents admin.model-usage.feature-quotas.{read,update} in clinmesh-adminis
   }
 })
 
+it('闭环动作组编辑预演签批示例绑定人类医生命令', async () => {
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
+  for (const stage of ['edit', 'preview', 'apply']) {
+    const line = `clinmesh longitudinal action ${stage} --input @closure-${stage}.json --idempotency-key <key>`
+    expect(commandLines(skill)).toContain(line)
+    expect(inspectExample(program, line).operation).toMatchObject({ id: `longitudinal.action.${stage}`,
+      identities: ['human'], roles: ['outpatient-doctor'], risk: 'high-risk-write',
+      requirements: { expectedVersions: true, idempotency: 'required' } })
+  }
+})
+
 it('闭环逐版复核示例仅绑定人类医生高风险命令', async () => {
   const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
   const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')

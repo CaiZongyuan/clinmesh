@@ -481,6 +481,13 @@ it('闭环报告从本人列表与顶栏打开同一患者和版本，核对成�
   vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), 'http://localhost')
     if (url.pathname.endsWith('/my-items')) return Response.json({ items: done ? [] : [item] })
+    if (url.pathname.endsWith('/closures')) return Response.json({ closures: done ? [{
+      closureId: 'loop', taskId: 'loop', patientId: 'patient-A', originEncounterId: null, organizationId: 'org',
+      ownerRoleId: 'role', status: 'partial-reported', contact: 'not-required', revision: 6,
+      pendingRequestIds: ['other'], cancelledRequestIds: [], criticalAlerts: null, reviewTasks: [],
+      reports: [{ reportId: 'report', reportVersion: 2, reportStatus: 'final', serviceRequestIds: ['order'],
+        pendingReview: false, reviewedByMe: true, superseded: false }], changeset: { changesetId: 'set', rev: 1, previewed: false },
+    }] : [] })
     if (url.pathname.endsWith('/closures/loop')) return Response.json({ closure: {
       closureId: 'loop', taskId: 'loop', patientId: 'patient-A', originEncounterId: null, organizationId: 'org',
       ownerRoleId: 'role', status: 'partial-reported', contact: 'not-required', revision: 5,
@@ -507,8 +514,111 @@ it('闭环报告从本人列表与顶栏打开同一患者和版本，核对成�
   await screen.findByText('合成结论')
   await user.click(screen.getByRole('button', { name: '确认本人已核对' }))
   await waitFor(() => expect(bell.isConnected).toBe(false))
+  expect(await screen.findByRole('region', { name: '待签批闭环' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: '闭环签批 1' })).toBeTruthy()
   expect(writes).toEqual([{ expectedVersions: { 'DiagnosticReport/report': '2' },
     input: { patientId: 'patient-A', reportId: 'report', reportVersion: 2 } }])
+})
+
+it('核对事项清零后，医生仍可从工作列表和顶栏预演并签批同一版闭环', async () => {
+  let rev = 1
+  let previewed = false
+  const actions = [{ kind: 'release', reports: [{ reportId: 'report', reportVersion: 2 }], pendingRequestIds: ['pending'],
+    explanation: '合成说明', nextStep: '复诊', notify: true, needsFollowup: false }]
+  const posts: string[] = []
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), 'http://localhost')
+    if (url.pathname.endsWith('/my-items')) return Response.json({ items: [] })
+    if (url.pathname.endsWith('/closures')) return Response.json({ closures: [{ closureId: 'loop', taskId: 'loop', patientId: 'patient-A',
+      originEncounterId: null, organizationId: 'org', ownerRoleId: 'role', status: 'partial-reported', contact: 'not-required', revision: 5,
+      pendingRequestIds: ['pending'], cancelledRequestIds: [], criticalAlerts: null, reports: [{ reportId: 'report', reportVersion: 2,
+        reportStatus: 'final', serviceRequestIds: ['order'], pendingReview: false, reviewedByMe: true, superseded: false }],
+      changeset: { changesetId: 'set', rev, previewed, draft: rev === 2 ? { revision: 5, actions } : undefined } }] })
+    if (url.pathname.includes('/closures/loop/actions/')) {
+      const operation = url.pathname.split('/').at(-1)!
+      posts.push(operation)
+      expect(JSON.parse(String(init?.body))).toEqual({ patientId: 'patient-A', revision: 5, changesetId: 'set', rev,
+        ...(operation === 'edit' ? { actions } : {}) })
+      if (operation === 'preview') previewed = true
+      else rev++
+      return Response.json({ auditId: 'audit', requestId: 'request', warnings: [], effects: [], data: { closureId: 'loop', revision: 5, rev, actions } })
+    }
+    return Response.json({ items: [], page: 1, pageSize: 20, total: 0 })
+  })
+  const user = renderPersonalWorkspace()
+  await user.click(within(await screen.findByRole('region', { name: '待签批闭环' })).getByRole('button'))
+  await user.type(screen.getByLabelText('结果说明'), '合成说明')
+  await user.type(screen.getByLabelText('下一步'), '复诊')
+  await user.click(screen.getByRole('button', { name: '保存动作组' }))
+  await screen.findByRole('button', { name: '预演动作组' })
+  await user.keyboard('{Escape}')
+  await user.click(screen.getByRole('button', { name: '闭环签批 1' }))
+  await user.click(screen.getByRole('button', { name: '预演动作组' }))
+  const sign = await screen.findByRole('button', { name: '本人签批' })
+  await user.type(screen.getByLabelText('结果说明'), '未保存')
+  expect(sign.hasAttribute('disabled')).toBe(true)
+  await user.keyboard('{Escape}')
+  await user.click(screen.getByRole('button', { name: '闭环签批 1' }))
+  await user.click(await screen.findByRole('button', { name: '本人签批' }))
+  await waitFor(() => expect(posts).toEqual(['edit', 'preview', 'apply']))
+})
+
+it('多条放行按报告原位编辑，保存冲突后保留输入并阻断旧版签批', async () => {
+  const actions = ['first', 'second'].map(reportId => ({ kind: 'release', reports: [{ reportId, reportVersion: 1 }],
+    explanation: reportId, nextStep: '复诊', notify: true, needsFollowup: false, pendingRequestIds: [] }))
+  const writes: unknown[] = []
+  let revision = 5
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), 'http://localhost')
+    if (url.pathname.endsWith('/my-items')) return Response.json({ items: [] })
+    if (url.pathname.endsWith('/closures')) return Response.json({ closures: [{ closureId: 'loop', taskId: 'loop', patientId: 'patient-A',
+      originEncounterId: null, organizationId: 'org', ownerRoleId: 'role', status: 'pending-review', contact: 'not-required', revision,
+      pendingRequestIds: [], cancelledRequestIds: [], criticalAlerts: null, reports: actions.map(item => ({ ...item.reports[0],
+        reportStatus: 'final', serviceRequestIds: ['order'], pendingReview: false, reviewedByMe: true, superseded: false })),
+      changeset: { changesetId: 'set', rev: revision, previewed: true, draft: { revision, actions } } }] })
+    if (url.pathname.endsWith('/actions/edit')) {
+      writes.push(JSON.parse(String(init?.body)))
+      revision++
+      return Response.json({ error: { code: 'WORKFLOW_CONFLICT', message: '冲突' } }, { status: 409 })
+    }
+    return Response.json({ items: [], page: 1, pageSize: 20, total: 0 })
+  })
+  const user = renderPersonalWorkspace()
+  await user.click(await screen.findByRole('button', { name: '闭环签批 1' }))
+  await user.click(screen.getByRole('button', { name: /编辑.*second/ }))
+  await user.type(screen.getByLabelText('结果说明'), '修订')
+  await user.click(screen.getByRole('button', { name: '保存动作组' }))
+  await screen.findByText(/版本已变/)
+  expect(writes).toEqual([{ patientId: 'patient-A', revision: 5, changesetId: 'set', rev: 5,
+    actions: [actions[0], { ...actions[1], explanation: 'second修订' }] }])
+  expect(screen.getByDisplayValue('second修订')).toBeTruthy()
+  expect(screen.getByRole('button', { name: '保存动作组' }).hasAttribute('disabled')).toBe(true)
+  expect(screen.getByRole('button', { name: '本人签批' }).hasAttribute('disabled')).toBe(true)
+})
+
+it('更正回报暂时移除全部可放行版本时保留医生输入，不能向新版提交旧版说明', async () => {
+  let corrected = false
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://localhost')
+    if (url.pathname.endsWith('/my-items')) return Response.json({ items: [] })
+    if (url.pathname.endsWith('/closures')) return Response.json({ closures: [{ closureId: 'loop', taskId: 'loop', patientId: 'patient-A',
+      originEncounterId: null, organizationId: 'org', ownerRoleId: 'role', status: corrected ? 'reopened-by-amendment' : 'pending-review',
+      contact: 'not-required', revision: corrected ? 6 : 5, pendingRequestIds: [], cancelledRequestIds: [], criticalAlerts: null,
+      reports: [{ reportId: 'report', reportVersion: corrected ? 2 : 1, reportStatus: corrected ? 'corrected' : 'final',
+        serviceRequestIds: ['order'], pendingReview: corrected, reviewedByMe: !corrected, superseded: false }],
+      changeset: { changesetId: 'set', rev: 1, previewed: false } }] })
+    return Response.json({ items: [], page: 1, pageSize: 20, total: 0 })
+  })
+  const user = renderPersonalWorkspace()
+  await user.click(await screen.findByRole('button', { name: '闭环签批 1' }))
+  await user.type(screen.getByLabelText('结果说明'), '原版说明')
+  await user.type(screen.getByLabelText('下一步'), '原版计划')
+  corrected = true
+  await act(async () => { await clients.at(-1)!.invalidateQueries() })
+  await screen.findByText(/版本已变/)
+  expect(screen.getByDisplayValue('原版说明')).toBeTruthy()
+  expect(screen.getByDisplayValue('原版计划')).toBeTruthy()
+  expect(screen.getByRole('button', { name: '保存动作组' }).hasAttribute('disabled')).toBe(true)
 })
 
 it('闭环影像报告展示所见，当前阅片器未显示时禁止本人核对', async () => {
