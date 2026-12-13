@@ -1,8 +1,15 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Worker } from 'node:worker_threads'
+import { planListOutput } from '@clinmesh/contracts/care-plan'
+import { workItemListOutput, workItemReadOutput } from '@clinmesh/contracts/care-work-item'
+import {
+  editClinicalChangesetResponseSchema,
+  previewClinicalChangesetSignResponseSchema,
+  signClinicalChangesetResponseSchema,
+} from '@clinmesh/contracts/clinical-proposal'
 import { PRACTITIONER_ROLE_HEADER, doctorCaseDetailSchema, doctorQueueSchema, patientSearchSchema, serviceCatalogSearchSchema } from '@clinmesh/contracts/his'
 import { InMemorySpanExporter } from '@opentelemetry/sdk-trace'
 import {
@@ -892,6 +899,137 @@ async function runPatientCaseDetailOpenHotPath(directory: string): Promise<Perfo
       throw new Error('Performance hot-path triaged outpatient case not found in doctor queue')
     }
     const encodedCaseId = encodeURIComponent(matchedCase.caseId)
+    const encodedPatientId = encodeURIComponent(patient.id)
+    const doctorCommandHeaders = {
+      cookie: doctorCookie,
+      origin: performanceOrigin,
+      'content-type': 'application/json',
+      ...(doctorContext.practitionerRoleId ? { [PRACTITIONER_ROLE_HEADER]: doctorContext.practitionerRoleId } : {}),
+    }
+    const candidatePlansResponse = await runtime.app.request(
+      `/api/his/v1/longitudinal/care-plans?patientId=${encodedPatientId}&subjectKind=outpatient&subjectId=${encodedCaseId}`,
+      { headers: { cookie: doctorCookie } },
+    )
+    if (!candidatePlansResponse.ok) {
+      throw new Error(`Performance hot-path care-plan candidates fetch failed: ${candidatePlansResponse.status}`)
+    }
+    const candidatePlans = planListOutput.parse(await candidatePlansResponse.json())
+    const candidate = candidatePlans.candidates?.[0]
+    if (!candidate) {
+      throw new Error('Performance hot-path requires at least one follow-up plan candidate')
+    }
+    const adoptResponse = await runtime.app.request(
+      `/api/his/v1/patients/${encodedPatientId}/disease-pack-bindings/adopt`,
+      {
+        method: 'POST',
+        headers: { ...doctorCommandHeaders, 'idempotency-key': randomUUID() },
+        body: JSON.stringify({
+          input: {
+            subjectKind: 'outpatient',
+            subjectId: matchedCase.caseId,
+            packId: candidate.packId,
+            packVersion: candidate.packVersion,
+            expectedRevision: candidate.bindingRevision,
+            reason: '性能热路径随访工作项预置',
+          },
+        }),
+      },
+    )
+    if (!adoptResponse.ok) {
+      throw new Error(`Performance hot-path disease-pack adopt failed: ${adoptResponse.status} ${await adoptResponse.text()}`)
+    }
+    const planDraftValue = {
+      patientId: patient.id,
+      actions: [{
+        kind: 'activate' as const,
+        packId: candidate.packId,
+        packVersion: candidate.packVersion,
+        bindingRevision: candidate.bindingRevision + 1,
+        decisionId: candidate.decisionId ?? `followup.${candidate.packId}.${candidate.protocol.id}`,
+        protocol: candidate.protocol,
+        goals: ['性能热路径随访目标'],
+        reason: '性能热路径随访工作项预置',
+      }],
+    }
+    const editPlanResponse = await runtime.app.request('/api/his/v1/clinical-changesets/actions/edit', {
+      method: 'POST',
+      headers: { ...doctorCommandHeaders, 'idempotency-key': randomUUID() },
+      body: JSON.stringify({
+        input: {
+          subjectKind: 'outpatient',
+          subjectId: matchedCase.caseId,
+          expectedRev: 0,
+          edits: [{ groupKind: 'longitudinal-action', operations: [{ kind: 'set', fieldPath: 'longitudinal.actions', value: planDraftValue }] }],
+        },
+      }),
+    })
+    if (!editPlanResponse.ok) {
+      throw new Error(`Performance hot-path care-plan edit failed: ${editPlanResponse.status} ${await editPlanResponse.text()}`)
+    }
+    const editedPlan = editClinicalChangesetResponseSchema.parse(await editPlanResponse.json()).data.changeset
+    const planGroupId = editedPlan.groups.find(group => group.groupKind === 'longitudinal-action' && group.status === 'draft')?.groupId
+    if (!planGroupId) {
+      throw new Error('Performance hot-path care-plan draft group missing')
+    }
+    const previewPlanResponse = await runtime.app.request('/api/his/v1/clinical-changesets/actions/preview-sign', {
+      method: 'POST',
+      headers: { ...doctorCommandHeaders, 'idempotency-key': randomUUID() },
+      body: JSON.stringify({
+        input: {
+          subjectKind: 'outpatient',
+          subjectId: matchedCase.caseId,
+          expectedRev: editedPlan.rev,
+          selectedGroupIds: [planGroupId],
+        },
+      }),
+    })
+    if (!previewPlanResponse.ok) {
+      throw new Error(`Performance hot-path care-plan preview failed: ${previewPlanResponse.status} ${await previewPlanResponse.text()}`)
+    }
+    const previewPlan = previewClinicalChangesetSignResponseSchema.parse(await previewPlanResponse.json())
+    const signPlanResponse = await runtime.app.request('/api/his/v1/clinical-changesets/actions/sign', {
+      method: 'POST',
+      headers: { ...doctorCommandHeaders, 'idempotency-key': randomUUID() },
+      body: JSON.stringify({
+        input: {
+          subjectKind: 'outpatient',
+          subjectId: matchedCase.caseId,
+          expectedRev: editedPlan.rev,
+          selectedGroupIds: [planGroupId],
+          previewDigest: previewPlan.payloadDigest,
+          expectedVersions: previewPlan.expectedVersions,
+        },
+      }),
+    })
+    if (!signPlanResponse.ok) {
+      throw new Error(`Performance hot-path care-plan sign failed: ${signPlanResponse.status} ${await signPlanResponse.text()}`)
+    }
+    signClinicalChangesetResponseSchema.parse(await signPlanResponse.json())
+    const clockCtx = {
+      workspaceId: doctorContext.workspaceId,
+      epoch: doctorContext.epoch,
+      scenarioRunId: doctorContext.scenarioRunId,
+    }
+    const minOffsetDays = Math.min(...candidate.protocol.candidateTimepoints.map(tp => tp.offsetDays))
+    const advanceToIso = new Date(
+      Date.parse(runtime.workflow.businessClock.now(clockCtx)) + (minOffsetDays + 1) * 86_400_000,
+    ).toISOString()
+    runtime.workflow.businessClock.advanceTo(clockCtx, advanceToIso)
+    await runtime.workflow.businessClock.waitForDueWork(clockCtx)
+    const seededWorkItemsResponse = await runtime.app.request(
+      `/api/his/v1/longitudinal/work-items?patientId=${encodedPatientId}`,
+      { headers: { cookie: doctorCookie } },
+    )
+    if (!seededWorkItemsResponse.ok) {
+      throw new Error(`Performance hot-path seeded work-items fetch failed: ${seededWorkItemsResponse.status}`)
+    }
+    const seededWorkItems = workItemListOutput.parse(await seededWorkItemsResponse.json()).workItems
+    const seededWorkItemId = seededWorkItems[0]?.workItemId
+    if (!seededWorkItemId) {
+      throw new Error('Performance hot-path requires at least one generated follow-up work item')
+    }
+    const encodedWorkItemId = encodeURIComponent(seededWorkItemId)
+
     const hotPathEndpoints = [
       `/api/his/v1/doctor/cases/${encodedCaseId}`,
       `/api/his/v1/outpatient/cases/${encodedCaseId}/clinical-fact-ledger`,
@@ -900,6 +1038,8 @@ async function runPatientCaseDetailOpenHotPath(directory: string): Promise<Perfo
       `/api/his/v1/doctor/cases/${encodedCaseId}/guideline-topics`,
       `/api/his/v1/outpatient/cases/${encodedCaseId}/disease-packs`,
       `/api/his/v1/doctor/cases/${encodedCaseId}/history?source=local-completed`,
+      `/api/his/v1/longitudinal/work-items?patientId=${encodedPatientId}`,
+      `/api/his/v1/longitudinal/work-items/${encodedWorkItemId}`,
     ] as const
 
     const beforeTrace = readActionTraceMetrics(runtime.database)
@@ -926,6 +1066,11 @@ async function runPatientCaseDetailOpenHotPath(directory: string): Promise<Perfo
         const payload: unknown = await response.json()
         if (endpointIndex === 0) {
           doctorCaseDetailSchema.parse(payload)
+        } else if (endpointIndex === 7) {
+          const list = workItemListOutput.parse(payload)
+          if (list.workItems.length === 0) errorCount += 1
+        } else if (endpointIndex === 8) {
+          workItemReadOutput.parse(payload)
         }
       }
       latenciesMs.push(performance.now() - sampleStartedAt)

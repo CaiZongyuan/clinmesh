@@ -599,3 +599,99 @@ query_reports:
       parameterMappings: [planId]
       resultMappings: [planId, version, status]
     uiScreenRefs: [SCR-DOCTOR-CASE-WORKBENCH]
+
+  - id: RPT-WORK-ITEM-LIST
+    name: 随访工作项摘要列表视图
+    alias: 随访工作项列表
+    queryType: LIST_QUERY
+    behaviorRef: BEH-QRY-WORK-ITEM-LIST
+    description: 按当前工作区与 Epoch 及照护团队访问裁决返回患者或岗位有权访问的随访工作项摘要。
+    primarySource:
+      aggregateRef: AGG-CARE-WORK-ITEM
+      alias: wi
+    parameters:
+      - name: patientId
+        label: 患者标识
+        type: String
+        required: false
+      - name: carePlanId
+        label: 照护计划标识
+        type: String
+        required: false
+      - name: status
+        label: 工作项状态
+        type: String
+        required: false
+      - name: tier
+        label: 分档
+        type: String
+        required: false
+    conditions:
+      - field: wi.patientId
+        operator: "="
+        parameterRef: patientId
+    resultColumns:
+      - name: workItemId
+        label: 工作项标识
+        sourceExpr: wi.workItemId
+        dataType: String
+      - name: tier
+        label: 分档
+        sourceExpr: wi.tier
+        dataType: String
+      - name: status
+        label: 状态
+        sourceExpr: wi.status
+        dataType: String
+      - name: dueAt
+        label: 到期时间
+        sourceExpr: wi.dueAt
+        dataType: DateTime
+    referenceSql:
+      dialect: SQLite
+      sql: "SELECT work_item_id AS workItemId, tier, status, due_at AS dueAt FROM care_work_item WHERE patient_id = :patientId ORDER BY due_at, work_item_id"
+      parameterMappings: [patientId]
+      resultMappings: [workItemId, tier, status, dueAt]
+    uiScreenRefs: [SCR-DOCTOR-CASE-WORKBENCH]
+
+  - id: RPT-WORK-ITEM-READ
+    name: 随访工作项详情视图
+    alias: 随访工作项详情
+    queryType: DETAIL_QUERY
+    behaviorRef: BEH-QRY-WORK-ITEM-READ
+    description: 按工作项主体访问裁决读取随访卡、交付计时、联系记录与回复分档。
+    primarySource:
+      aggregateRef: AGG-CARE-WORK-ITEM
+      alias: wi
+    parameters:
+      - name: workItemId
+        label: 工作项标识
+        type: String
+        required: true
+    conditions:
+      - field: wi.workItemId
+        operator: "="
+        parameterRef: workItemId
+    resultColumns:
+      - name: workItemId
+        label: 工作项标识
+        sourceExpr: wi.workItemId
+        dataType: String
+      - name: tier
+        label: 分档
+        sourceExpr: wi.tier
+        dataType: String
+      - name: status
+        label: 状态
+        sourceExpr: wi.status
+        dataType: String
+      - name: revision
+        label: 修订版本
+        sourceExpr: wi.revision
+        dataType: Integer
+    referenceSql:
+      dialect: SQLite
+      sql: "SELECT work_item_id AS workItemId, tier, status, revision FROM care_work_item WHERE work_item_id = :workItemId"
+      parameterMappings: [workItemId]
+      resultMappings: [workItemId, tier, status, revision]
+    uiScreenRefs: [SCR-DOCTOR-CASE-WORKBENCH]

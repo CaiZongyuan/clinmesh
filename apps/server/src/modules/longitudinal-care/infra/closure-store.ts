@@ -15,7 +15,9 @@ export function closureStore(database: ClinMeshDatabase, fhir: FhirRepository, a
     hasOpenWork(actor: ActorContext) {
       return db.prepare(`SELECT 1 FROM diagnostic_closure WHERE workspace_id=? AND epoch=?
         AND status NOT IN ('closed','cancelled') UNION ALL SELECT 1 FROM care_plan WHERE workspace_id=? AND epoch=?
-        AND status IN ('draft','active','on-hold') LIMIT 1`).get(actor.workspaceId, actor.epoch, actor.workspaceId, actor.epoch) !== undefined
+        AND status IN ('draft','active','on-hold') UNION ALL SELECT 1 FROM care_work_item WHERE workspace_id=? AND epoch=?
+        AND status NOT IN ('auto-completed','resolved','cancelled-opt-out','superseded-by-revision','cancelled')
+        LIMIT 1`).get(actor.workspaceId, actor.epoch, actor.workspaceId, actor.epoch, actor.workspaceId, actor.epoch) !== undefined
     },
     open(actor: ActorContext, input: {
       id: string; patientId: string; encounterId: string | null; organizationId: string; owner: string; completedAt: string; ids: string[]

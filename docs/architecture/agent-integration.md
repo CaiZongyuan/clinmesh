@@ -20,6 +20,10 @@
 
 受委托助手经 `clinical-changeset.propose` 提议一个 `longitudinal-action` 组，用一次 `set` 设置 `longitudinal.actions`。值含 `patientId` 与非空 `actions`，每项包含 `kind=activate`、`packId`、`packVersion`、`bindingRevision`、`decisionId`、完整 `protocol`、`goals` 和 `reason`，可指定 `attendingRoleId`、`nurseRoleId` 或 `unitPool`。只能选已采用的确切方案，每个决定限选一次。门诊全部采纳可同时处理病历和计划建议。责任医生本人单独预演和签批计划组，助手不能执行 `longitudinal.action.apply`。
 
+## 随访工作项查询与人工处置边界
+
+启用 `longitudinal-care` 后，门诊医生、随访护士及其获授权智能体可调用 `longitudinal.work-item.list` 与 `longitudinal.work-item.read` 只读查询有权访问的随访工作项，助手会话经 `LONGITUDINAL_SCOPE_LOOKUP_PORT` 绑定当前患者作用域，跨患者访问返回 `AGENT_SCOPE_CONFLICT`。`longitudinal.work-item.claim`、`longitudinal.work-item.record-contact`、`longitudinal.work-item.escalate` 与 `longitudinal.work-item.resolve` 均限定人类本人执行（`identities: ['human']`），禁止助手代调或随访护士越权签批临床医嘱。命令示例归 `apps/cli/skills/clinmesh-followup/SKILL.md`，详见[随访工作项与交付计时](examinations-and-reports.md#随访工作项与交付计时)。
+
 ## 内置临床助手运行时（`pi-durable`）
 
 ClinMesh 在 `apps/server` 内直接运行基于 `@earendil-works/pi-durable` 的持久化双智能体运行时（`clinician-assistant` 与 `patient-agent`），与 Web 医院工作台保持同源，不依赖外部宿主插件或 AG-UI Gateway。

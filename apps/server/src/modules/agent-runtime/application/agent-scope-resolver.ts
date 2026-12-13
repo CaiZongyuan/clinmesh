@@ -7,6 +7,7 @@ import {
 import type { BillingScopeLookupPort } from '../../billing/ports.ts'
 import type { DiagnosticsScopeLookupPort } from '../../diagnostics/ports.ts'
 import type { InpatientScopeLookupPort } from '../../inpatient/ports.ts'
+import type { LongitudinalScopeLookupPort } from '../../longitudinal-care/ports.ts'
 import type { OutpatientScopeLookupPort } from '../../outpatient/ports.ts'
 import type { PharmacyScopeLookupPort } from '../../pharmacy/ports.ts'
 import type {
@@ -30,6 +31,7 @@ export interface AgentScopeLookupPorts {
   readonly getDiagnostics?: () => DiagnosticsScopeLookupPort | undefined
   readonly getPharmacy?: () => PharmacyScopeLookupPort | undefined
   readonly getBilling?: () => BillingScopeLookupPort | undefined
+  readonly getLongitudinal?: () => LongitudinalScopeLookupPort | undefined
 }
 
 const GLOBAL_FHIR_RESOURCE_TYPES = new Set([
@@ -506,10 +508,19 @@ function assertSubResourceOwnership(
     return ports
   }
 
-  if (operationId === 'doctor.completed-cases.list' || operationId === 'evidence.external-report.list') {
+  if (operationId === 'doctor.completed-cases.list' || operationId === 'evidence.external-report.list' || operationId === 'longitudinal.work-item.list') {
     const requestedPatientId = trimOrNull(input.patientId)
     if (requestedPatientId === null || bound.patientId === null || requestedPatientId !== bound.patientId) {
       scopeConflict(`当前会话已绑定患者作用域（patientId=${bound.patientId ?? 'unknown'}），${operationId} 必须显式限定当前患者 patientId。`)
+    }
+    return
+  }
+
+  if (operationId === 'longitudinal.work-item.read') {
+    const id = trimOrNull(input.workItemId)
+    const ownerPatientId = id ? requirePorts().getLongitudinal?.()?.findWorkItemPatientId(ws, id) : undefined
+    if (!ownerPatientId || !bound.patientId || ownerPatientId !== bound.patientId) {
+      scopeConflict('随访工作项不属于当前会话患者。')
     }
     return
   }

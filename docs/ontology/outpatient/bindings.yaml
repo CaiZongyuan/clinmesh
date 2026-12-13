@@ -220,6 +220,21 @@ objects:
     testRefs:
       - apps/server/tests/w4-8a-care-plan.test.ts
 
+  - ontologyId: AGG-CARE-WORK-ITEM
+    context: clinical-business
+    fhirOwnership: domain-native
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/examinations-and-reports.md
+      anchor: "随访工作项与交付计时"
+    sourceRefs:
+      - path: apps/server/src/modules/longitudinal-care/infra/work-item-service.ts
+      - path: apps/server/src/modules/longitudinal-care/domain/work-item-rules.ts
+    testRefs:
+      - apps/server/tests/w4-9a-followup-work-items.test.ts
+      - apps/server/tests/w4-9a-work-item-migration.test.ts
+
   - ontologyId: AGG-DIAGNOSTIC-CLOSURE
     context: clinical-business
     fhirResourceType: Task
@@ -605,6 +620,30 @@ operations:
       - path: apps/server/src/modules/longitudinal-care/http/care-plans.ts
     testRefs:
       - apps/server/tests/w4-8a-care-plan.test.ts
+
+  - ontologyId: BEH-QRY-WORK-ITEM-LIST
+    operationId: longitudinal.work-item.list
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/examinations-and-reports.md
+      anchor: "随访工作项与交付计时"
+    sourceRefs:
+      - path: apps/server/src/modules/longitudinal-care/http/work-items.ts
+    testRefs:
+      - apps/server/tests/w4-9a-followup-work-items.test.ts
+
+  - ontologyId: BEH-QRY-WORK-ITEM-READ
+    operationId: longitudinal.work-item.read
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/examinations-and-reports.md
+      anchor: "随访工作项与交付计时"
+    sourceRefs:
+      - path: apps/server/src/modules/longitudinal-care/http/work-items.ts
+    testRefs:
+      - apps/server/tests/w4-9a-followup-work-items.test.ts
 
   - ontologyId: BEH-CLOSURE-EDIT
     operationId: longitudinal.action.edit
