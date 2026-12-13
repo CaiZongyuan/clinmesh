@@ -401,6 +401,16 @@ export function applyMigrations(
         if (!atomic) database.driver.exec('BEGIN IMMEDIATE')
         prepareIncrementalRecordingContextMigration(database.driver, migrationFile)
         prepareMedicationRouteMigration(database.driver, migrationFile)
+        if (migrationFile === '0133_diagnosis-verification-status.sql') {
+          const existingDiagnosisCount = (database.driver.prepare(
+            'SELECT COUNT(*) AS count FROM diagnosis_entry',
+          ).get() as { count: number }).count
+          if (existingDiagnosisCount > 0) {
+            throw new Error(
+              'DIAGNOSIS_VERIFICATION_STATUS_MIGRATION_REQUIRES_RESET: 0133_diagnosis-verification-status.sql 不对已有旧诊断记录做隐式确诊回填；请先删除或重置本地开发 SQLite 数据库后重新初始化。',
+            )
+          }
+        }
         if (migrationFile === paymentCutoverMigration) {
           if (atomic) cutover = discardLegacyPaymentRuntime(database)
           else assertPaymentUpgradeAllowed(database)

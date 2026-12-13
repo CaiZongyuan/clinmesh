@@ -465,9 +465,11 @@ export class OutpatientConsultationService {
         )
         if (!hasConfirmed) {
           const legacyDiagnosis = this.#diagnoses.completedCaseDiagnosis(context, row.case_id)
-          const matchesLegacy = legacyDiagnosis?.entries.some(
-            entry => entry.catalogItemId === filters.diagnosisCatalogItemId,
-          ) === true
+          const matchesLegacy = legacyDiagnosis !== undefined
+            && legacyDiagnosis.id.startsWith('legacy-')
+            && legacyDiagnosis.entries.some(
+              entry => entry.catalogItemId === filters.diagnosisCatalogItemId && entry.verificationStatus === 'confirmed',
+            )
           if (!matchesLegacy) return []
         }
       }
@@ -708,6 +710,8 @@ export class OutpatientConsultationService {
       priorFacts.push(...page.resources.flatMap(resource => {
         const condition = priorConditionSchema.parse(resource)
         if (condition.encounter?.reference === `Encounter/${encounter.id}`) return []
+        const verificationCodes = condition.verificationStatus?.coding?.map(coding => coding.code) ?? []
+        if (verificationCodes.includes('refuted') || verificationCodes.includes('entered-in-error')) return []
         const coding = condition.code?.coding?.[0]
         return [{
           clinicalStatus: condition.clinicalStatus?.coding?.[0]?.code ?? '',

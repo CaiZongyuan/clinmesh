@@ -854,6 +854,9 @@ export const priorConditionSchema = z.object({
   }).loose().optional(),
   encounter: z.object({ reference: z.string().optional() }).loose().optional(),
   recordedDate: z.string().optional(),
+  verificationStatus: z.object({
+    coding: z.array(z.object({ code: z.string().optional() }).loose()).optional(),
+  }).loose().optional(),
 }).loose()
 
 export const completedEncounterResourceSchema = encounterCompletionResourceSchema.extend({
