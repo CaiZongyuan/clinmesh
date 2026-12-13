@@ -507,6 +507,7 @@ export function AssistantTurnView({
                   {zh ? '取消' : 'Cancel'}
                 </Button>
                 <Button
+                  agentResponsibility
                   data-testid="assistant-inline-editor-save"
                   disabled={inlineDraft.trim().length === 0 || isRunning || forkPending}
                   onClick={submitInline}
@@ -764,6 +765,7 @@ export function AssistantTurnView({
 
             {!clinicalRail && !readOnly && message.entryId !== null ? (
               <Button
+                agentResponsibility
                 aria-label={zh ? '从此条回复创建新分支' : 'Fork conversation from this reply'}
                 className="h-6 gap-1 px-1.5 text-[0.6875rem] text-muted-foreground hover:text-foreground"
                 data-testid="assistant-fork-turn"

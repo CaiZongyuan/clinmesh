@@ -312,7 +312,7 @@ export function LaboratoryPage({
               </Field>
               <div className="flex justify-end">
                 <Button
-                  agentResponsibility
+                  data-agent-confirm={messages.issueLaboratoryOrder}
                   disabled={firstVisitDraft === undefined || issueLegacyOrderPending}
                   onClick={onIssueLegacyOrder}
                   type="button"

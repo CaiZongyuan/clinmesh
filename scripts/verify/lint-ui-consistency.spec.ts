@@ -110,6 +110,119 @@ describe('lint-ui-consistency core rules', () => {
     ]) expect(scanUiConsistencySource(path, source), source).toEqual([])
   })
 
+  it('检出写型 Switch/Checkbox、prop 写回调与 messages.save，放行纯本地表单控件', () => {
+    const path = 'apps/web/src/features/assistant/assistant-preferences-menu.tsx'
+    for (const source of [
+      '<Switch onCheckedChange={checked => updateMemoryMutation.mutate({ id, status: checked })} />',
+      '<Switch agentResponsibility onCheckedChange={checked => updateMemoryMutation.mutate({ id, status: checked })} />',
+      '<Checkbox onCheckedChange={checked => updateFlag.mutate(checked)} />',
+      '<Switch onCheckedChange={checked => onSaveSessionSettings({ autoCompact: checked })} />',
+      '<Switch onCheckedChange={onToggleAutoCompact} />',
+      '<Button onClick={() => onSave(identity)}>{messages.save}</Button>',
+      '<Button onClick={handleLocal}>{messages.save}</Button>',
+      '<Button onClick={() => onSaveSessionSettings({ customInstructions: null })}>清除</Button>',
+      '<Button onClick={() => onForkAtEntry(entryId)}>分支</Button>',
+      '<Button onClick={onCompact}>压缩</Button>',
+      '<Button onClick={onReset}>重置</Button>',
+      '<Button onClick={() => onAction(id, "save")}>记录到反思队列</Button>',
+      '<Button onClick={() => onAction(id, "dismiss")}>忽略</Button>',
+      '<Button onClick={() => onRecallQueuedInput(id)}>撤回</Button>',
+      'function View({ onSubmitInlineEdit }: { onSubmitInlineEdit: (v: string) => void }) { const submitInline = () => onSubmitInlineEdit("x"); return <Button onClick={submitInline}>保存并分支</Button> }',
+    ]) expect(scanUiConsistencySource(path, source).map(v => v.rule), source).toContain('missing-agent-responsibility')
+
+    for (const source of [
+      '<Switch data-agent-responsibility="" onCheckedChange={checked => updateMemoryMutation.mutate({ id, status: checked })} />',
+      '<Checkbox data-agent-responsibility="" onCheckedChange={checked => updateFlag.mutate(checked)} />',
+      '<Switch data-agent-responsibility="" onCheckedChange={onToggleAutoCompact} />',
+      '<Switch onCheckedChange={checked => setDraft(checked)} />',
+      '<Checkbox onCheckedChange={checked => select(row, checked)} />',
+      '<Button agentResponsibility onClick={() => onSave(identity)}>{messages.save}</Button>',
+      '<Button agentResponsibility onClick={() => onForkAtEntry(entryId)}>分支</Button>',
+      '<Button agentResponsibility onClick={onCompact}>压缩</Button>',
+      '<Button agentResponsibility onClick={onReset}>重置</Button>',
+      '<Button agentResponsibility onClick={() => onAction(id, "save")}>记录到反思队列</Button>',
+    ]) expect(scanUiConsistencySource(path, source), source).toEqual([])
+  })
+
+  it('局部写助手按组件作用域解析并识别 React.useCallback，跨组件同名不覆盖；条件标记仅认恒真字面量', () => {
+    const path = 'apps/web/src/features/outpatient/doctor-case-detail.tsx'
+
+    const writerThenReader = [
+      'function Writer() {',
+      '  const save = () => mutation.mutate()',
+      '  return <Button onClick={save}>继续</Button>',
+      '}',
+      'function Reader() {',
+      '  const save = () => setOpen(true)',
+      '  return <Button onClick={save}>继续</Button>',
+      '}',
+    ].join('\n')
+    expect(scanUiConsistencySource(path, writerThenReader).map(v => ({ line: v.line, rule: v.rule }))).toEqual([
+      { line: 3, rule: 'missing-agent-responsibility' },
+    ])
+
+    const readerThenWriter = [
+      'function Reader() {',
+      '  const save = () => setOpen(true)',
+      '  return <Button onClick={save}>继续</Button>',
+      '}',
+      'function Writer() {',
+      '  const save = () => mutation.mutate()',
+      '  return <Button onClick={save}>继续</Button>',
+      '}',
+    ].join('\n')
+    expect(scanUiConsistencySource(path, readerThenWriter).map(v => ({ line: v.line, rule: v.rule }))).toEqual([
+      { line: 7, rule: 'missing-agent-responsibility' },
+    ])
+
+    const writerMarkedThenReader = [
+      'function Writer() {',
+      '  const save = () => mutation.mutate()',
+      '  return <Button agentResponsibility onClick={save}>继续</Button>',
+      '}',
+      'function Reader() {',
+      '  const save = () => setOpen(true)',
+      '  return <Button onClick={save}>继续</Button>',
+      '}',
+    ].join('\n')
+    expect(scanUiConsistencySource(path, writerMarkedThenReader)).toEqual([])
+
+    const reactUseCallbackSource = [
+      'function View() {',
+      '  const save = React.useCallback(() => { mutation.mutate() }, [mutation])',
+      '  return <Button onClick={save}>继续</Button>',
+      '}',
+    ].join('\n')
+    expect(scanUiConsistencySource(path, reactUseCallbackSource).map(v => v.rule)).toEqual(['missing-agent-responsibility'])
+
+    for (const source of [
+      '<Button agentResponsibility={cond && true} onClick={() => mutation.mutate()}>继续</Button>',
+      '<Button data-agent-responsibility={cond && ""} onClick={() => mutation.mutate()}>继续</Button>',
+      '<Button data-agent-confirm={cond && "确认"} onClick={() => mutation.mutate()}>继续</Button>',
+      '<Button agentResponsibility={flag} onClick={() => mutation.mutate()}>继续</Button>',
+      '<Button data-agent-responsibility={flag} onClick={() => mutation.mutate()}>继续</Button>',
+      '<Button data-agent-confirm={flag} onClick={() => mutation.mutate()}>继续</Button>',
+      '<Button agentResponsibility={a ? (b ? true : false) : true} onClick={() => mutation.mutate()}>继续</Button>',
+      '<Button data-agent-responsibility={a ? (b ? "" : undefined) : ""} onClick={() => mutation.mutate()}>继续</Button>',
+      '<Button data-agent-confirm={a ? (b ? "确认" : undefined) : "确认"} onClick={() => mutation.mutate()}>继续</Button>',
+      'function View({ agentResponsibility }: { agentResponsibility?: boolean }) { return <Button agentResponsibility={agentResponsibility} onClick={() => mutation.mutate()}>继续</Button> }',
+    ]) expect(scanUiConsistencySource(path, source).map(v => v.rule), source).toContain('missing-agent-responsibility')
+
+    for (const source of [
+      '<Button agentResponsibility={true} onClick={() => mutation.mutate()}>继续</Button>',
+      '<Button agentResponsibility={a ? (b ? true : true) : true} onClick={() => mutation.mutate()}>继续</Button>',
+      '<Button data-agent-responsibility={a ? "" : "true"} onClick={() => mutation.mutate()}>继续</Button>',
+      '<Button data-agent-confirm={a ? (b ? "确认A" : "确认B") : messages.confirmClinicalSign} onClick={() => mutation.mutate()}>继续</Button>',
+    ]) expect(scanUiConsistencySource(path, source), source).toEqual([])
+
+    expect(
+      scanUiConsistencySource(
+        'apps/web/src/shell/order-composer-layout.tsx',
+        'export function OrderCatalogCandidate({ agentResponsibility, onSelect }: { agentResponsibility?: boolean; onSelect(): void }) { return <Button agentResponsibility={agentResponsibility} onClick={onSelect}>候选</Button> }',
+      ),
+    ).toEqual([])
+  })
+
   it('住院医生医嘱与出院源码禁止免责、仿真与内部编号文案，不扩大到护士工作面', () => {
     for (const path of ['apps/web/src/features/inpatient/inpatient-clinical.tsx', 'apps/web/src/features/inpatient/inpatient-discharge.tsx', 'apps/web/src/features/pharmacy/inpatient-order-composer.tsx']) {
       const violations = scanUiConsistencySource(path, '<p>仿真环境 · 合成价目 · 内部编号</p>')

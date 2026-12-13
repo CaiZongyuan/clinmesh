@@ -1012,6 +1012,7 @@ export function ModelsSettingsPage({
                       aria-label={zh ? '代码执行' : 'Code execution'}
                       checked={executionPolicyQuery.data?.policy.codeExecutionEnabled === true}
                       data-agent-hidden=""
+                      data-agent-responsibility=""
                       disabled={executionPolicyQuery.isLoading || executionPolicyQuery.isError || updateExecutionPolicyMutation.isPending}
                       id="agent-code-execution-switch"
                       onCheckedChange={(checked) => {

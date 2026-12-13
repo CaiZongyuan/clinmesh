@@ -855,6 +855,7 @@ export function PersonalAgentSpace({
                             <Switch
                               aria-label={zh ? `启用记忆：${item.content.slice(0, 20)}` : 'Toggle memory'}
                               checked={approved}
+                              data-agent-responsibility=""
                               onCheckedChange={checked =>
                                 updateMemoryMutation.mutate({
                                   id: item.id,
