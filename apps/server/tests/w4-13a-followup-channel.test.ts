@@ -434,7 +434,7 @@ it('W4-13a 患者端随访全链路：出生日期锁定/兑换、越域 403、A
   const harness = await createPresetSmokeRuntime('p-03', { now: () => new Date(wallMs) })
   try {
     const { runtime } = harness
-    const { doctor, nurseHeaders, actor, patientId, birthDate, planId, secondPlanId } = await setupFollowupPlan(harness, { secondPlan: true })
+    const { doctor, nurse, nurseHeaders, actor, patientId, birthDate, planId, secondPlanId } = await setupFollowupPlan(harness, { secondPlan: true })
     expect(secondPlanId).toBeTruthy()
     const clockCtx = { workspaceId: actor.workspaceId, epoch: actor.epoch, scenarioRunId: actor.scenarioRunId }
     const advanceTo = async (iso: string) => {
@@ -724,7 +724,14 @@ it('W4-13a 患者端随访全链路：出生日期锁定/兑换、越域 403、A
     expect(replyAttempts).toHaveLength(1)
     expect(replyAttempts[0]!.qaPayload?.items).toHaveLength(6)
 
-    // 7. 常规回复 + 转人工（在 cadT14 上演示）
+    // 7. 常规回复（含单位换算校验 422 WORK_ITEM_INVALID_UNIT 与 UCUM 别名归一化）+ 护士先认领后患者转人工的认领权流转（在 cadT14 上演示）
+    const nurseClaimT14Res = await postAs(nurseHeaders, `/api/his/v1/longitudinal/work-items/${cadT14.workItemId}/claim`, {
+      input: { expectedRevision: cadT14.revision },
+    })
+    expect(nurseClaimT14Res.status, await nurseClaimT14Res.clone().text()).toBe(200)
+    const cadT14Claimed = workItemMutationOutput.parse(await nurseClaimT14Res.json()).data.workItem
+    expect(cadT14Claimed.claimedByRoleId).toBe(nurse.practitionerRoleId)
+
     const sessionT14 = await issueAndExchange(cadT14.workItemId)
     const handoffKey = randomUUID()
     const handoffRes = await runtime.app.request('/api/patient-channel/followup/handoff', {
@@ -741,8 +748,46 @@ it('W4-13a 患者端随访全链路：出生日期锁定/兑换、越域 403、A
     )).json()).workItem
     expect(t14AfterHandoff.status).toBe('pending-escalation')
     expect(t14AfterHandoff.tier).toBe('same-day-manual')
+    expect(t14AfterHandoff.assignedRoleId).toBe(actor.practitionerRoleId)
+    expect(t14AfterHandoff.escalatedToRoleId).toBe(actor.practitionerRoleId)
+    expect(t14AfterHandoff.claimedByRoleId).toBeNull()
+    expect(t14AfterHandoff.claimedAt).toBeNull()
 
-    // 先转人工再提交常规随访回复 -> 必须保持 pending-escalation 与 same-day-manual，不得降级为 in-progress
+    const handoffAudit = runtime.database.driver.prepare(
+      "SELECT COUNT(*) AS total FROM audit_log WHERE workspace_id=? AND epoch=? AND operation='longitudinal.work-item.claim-handoff'",
+    ).get(actor.workspaceId, actor.epoch) as { total: number }
+    expect(handoffAudit.total).toBeGreaterThanOrEqual(1)
+
+    // 不兼容单位（血压卡片声明 mmHg，提交 kg）必须返回 422 WORK_ITEM_INVALID_UNIT 且不落盘回复或事实
+    const invalidUnitReplyRes = await runtime.app.request('/api/patient-channel/followup/reply', {
+      method: 'POST',
+      headers: { ...sessionT14.headers, origin: ORIGIN, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        idempotencyKey: randomUUID(),
+        items: [
+          { collectionItemId: 't14-chest-pain', answerKind: 'option', presence: 'absent', rawAnswerText: '没有' },
+          { collectionItemId: 't14-major-bleeding', answerKind: 'option', presence: 'absent', rawAnswerText: '没有' },
+          { collectionItemId: 't14-minor-bleeding', answerKind: 'option', presence: 'absent', rawAnswerText: '没有' },
+          { collectionItemId: 't14-systolic-bp', answerKind: 'measurement', presence: 'present', numericValue: 122, unit: 'kg', rawAnswerText: '122 kg' },
+          { collectionItemId: 't14-diastolic-bp', answerKind: 'measurement', presence: 'present', numericValue: 76, unit: 'mmHg', rawAnswerText: '76 mmHg' },
+          { collectionItemId: 't14-dapt-adherence', answerKind: 'option', presence: 'present', adherenceStatus: 'adherent', rawAnswerText: '按医嘱规律服药' },
+          { collectionItemId: 't14-dapt-discontinuation-intent', answerKind: 'option', presence: 'absent', rawAnswerText: '没有停药或减量想法' },
+        ],
+      }),
+    })
+    expect(invalidUnitReplyRes.status).toBe(422)
+    expect(await invalidUnitReplyRes.json()).toMatchObject({
+      error: {
+        code: 'WORK_ITEM_INVALID_UNIT',
+        message: expect.stringContaining('不兼容'),
+      },
+    })
+    const t14AfterInvalidUnit = workItemReadOutput.parse(await (await runtime.app.request(
+      `/api/his/v1/longitudinal/work-items/${cadT14.workItemId}`, { headers: nurseHeaders },
+    )).json()).workItem
+    expect(t14AfterInvalidUnit.repliedAt).toBeNull()
+
+    // 先转人工再提交可换算/兼容单位（mm[Hg] -> mmHg）的常规随访回复 -> 必须保持 pending-escalation 与 same-day-manual，不得降级为 in-progress
     const t14RoutineReplyRes = await runtime.app.request('/api/patient-channel/followup/reply', {
       method: 'POST',
       headers: { ...sessionT14.headers, origin: ORIGIN, 'content-type': 'application/json' },
@@ -752,8 +797,8 @@ it('W4-13a 患者端随访全链路：出生日期锁定/兑换、越域 403、A
           { collectionItemId: 't14-chest-pain', answerKind: 'option', presence: 'absent', rawAnswerText: '没有' },
           { collectionItemId: 't14-major-bleeding', answerKind: 'option', presence: 'absent', rawAnswerText: '没有' },
           { collectionItemId: 't14-minor-bleeding', answerKind: 'option', presence: 'absent', rawAnswerText: '没有' },
-          { collectionItemId: 't14-systolic-bp', answerKind: 'measurement', presence: 'present', numericValue: 122, rawAnswerText: '122 mmHg' },
-          { collectionItemId: 't14-diastolic-bp', answerKind: 'measurement', presence: 'present', numericValue: 76, rawAnswerText: '76 mmHg' },
+          { collectionItemId: 't14-systolic-bp', answerKind: 'measurement', presence: 'present', numericValue: 122, unit: 'mm[Hg]', rawAnswerText: '122 mm[Hg]' },
+          { collectionItemId: 't14-diastolic-bp', answerKind: 'measurement', presence: 'present', numericValue: 76, unit: 'mmHg', rawAnswerText: '76 mmHg' },
           { collectionItemId: 't14-dapt-adherence', answerKind: 'option', presence: 'present', adherenceStatus: 'adherent', rawAnswerText: '按医嘱规律服药' },
           { collectionItemId: 't14-dapt-discontinuation-intent', answerKind: 'option', presence: 'absent', rawAnswerText: '没有停药或减量想法' },
         ],
@@ -769,11 +814,36 @@ it('W4-13a 患者端随访全链路：出生日期锁定/兑换、越域 403、A
     )).json()).workItem
     expect(t14AfterReply.status).toBe('pending-escalation')
     expect(t14AfterReply.tier).toBe('same-day-manual')
+    expect(t14AfterReply.replyPayload?.items.find(i => i.collectionItemId === 't14-systolic-bp')).toMatchObject({
+      numericValue: 122,
+      unit: 'mmHg',
+      originalNumericValue: 122,
+      originalUnit: 'mm[Hg]',
+    })
+    const t14OutreachAfterReply = workItemOutreachListOutput.parse(await (await runtime.app.request(
+      `/api/his/v1/longitudinal/work-items/${cadT14.workItemId}/outreach-attempts`, { headers: nurseHeaders },
+    )).json())
+    const t14ReplyAttempt = t14OutreachAfterReply.attempts.find(a => a.triggerSource === 'patient-channel-reply')
+    expect(t14ReplyAttempt?.qaPayload?.items.find(i => i.collectionItemId === 't14-systolic-bp')).toMatchObject({
+      numericValue: 122,
+      unit: 'mmHg',
+      originalNumericValue: 122,
+      originalUnit: 'mm[Hg]',
+    })
+
+    // 升级目标责任医生接管认领转人工工作项 -> 状态转为 in-progress 且归属责任医生
+    const doctorClaimT14Res = await postAs(doctor.headers, `/api/his/v1/longitudinal/work-items/${cadT14.workItemId}/claim`, {
+      input: { expectedRevision: t14AfterReply.revision },
+    })
+    expect(doctorClaimT14Res.status, await doctorClaimT14Res.clone().text()).toBe(200)
+    const t14ClaimedByDoctor = workItemMutationOutput.parse(await doctorClaimT14Res.json()).data.workItem
+    expect(t14ClaimedByDoctor.status).toBe('in-progress')
+    expect(t14ClaimedByDoctor.claimedByRoleId).toBe(actor.practitionerRoleId)
 
     // 提前向 cadT14 写入一条 sent 态（未交付）外发记录，验证退出本计划时待投递外发被取消
     expect((await postAs(nurseHeaders, `/api/his/v1/longitudinal/work-items/${cadT14.workItemId}/record-contact`, {
       input: {
-        expectedRevision: t14AfterReply.revision,
+        expectedRevision: t14ClaimedByDoctor.revision,
         connected: true,
         notified: true,
         entryDelivered: false,

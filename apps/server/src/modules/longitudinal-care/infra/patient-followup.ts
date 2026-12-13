@@ -313,6 +313,7 @@ export function createPatientFollowupService(
           collectionItemId: item.collectionItemId,
           presence: item.presence,
           ...(item.numericValue !== undefined ? { numericValue: item.numericValue } : {}),
+          ...(item.unit !== undefined ? { unit: item.unit } : {}),
           ...(item.textValue !== undefined ? { textValue: item.textValue } : {}),
           ...(item.booleanValue !== undefined ? { booleanValue: item.booleanValue } : {}),
           ...(item.adherenceStatus !== undefined ? { adherenceStatus: item.adherenceStatus } : {}),
@@ -333,6 +334,8 @@ export function createPatientFollowupService(
           ...(entry.booleanValue !== undefined ? { booleanValue: entry.booleanValue } : {}),
           ...(entry.adherenceStatus !== undefined ? { adherenceStatus: entry.adherenceStatus } : {}),
           ...(entry.unit ? { unit: entry.unit } : {}),
+          ...(entry.originalNumericValue !== undefined ? { originalNumericValue: entry.originalNumericValue } : {}),
+          ...(entry.originalUnit ? { originalUnit: entry.originalUnit } : {}),
           rawAnswerText: entry.rawAnswerText,
           ...(entry.reportedFactId ? { reportedFactId: entry.reportedFactId } : {}),
         })),
@@ -424,17 +427,46 @@ export function createPatientFollowupService(
           : endOfHospitalDayIso(now))
       const reason = input.reason?.trim() || '患者在随访页面主动请求转人工'
 
+      const keepClaim = current.claimedByRoleId === targetRoleId
+      const nextClaimedByRoleId = keepClaim ? current.claimedByRoleId : null
+      const nextClaimedAt = keepClaim ? current.claimedAt : null
+
       const updated = workItems.store.updateEscalate(actor, {
         workItemId: current.workItemId,
         expectedRevision: current.revision,
         tier: nextTier,
         status: 'pending-escalation',
+        assignedRoleId: targetRoleId,
+        claimedByRoleId: nextClaimedByRoleId,
+        claimedAt: nextClaimedAt,
         escalatedToRoleId: targetRoleId,
         escalationReason: reason,
         escalationDeadlineAt: deadline,
         now,
       })
       if (!updated) throw new WorkItemError('WORKFLOW_CONFLICT', 409, '工作项版本冲突')
+      commands.recordAuditEventInCurrentTransaction(actor, 'longitudinal.work-item.claim-handoff', {
+        workItemId: current.workItemId,
+        trigger: 'patient-handoff',
+        fromStatus: current.status,
+        toStatus: 'pending-escalation',
+        previousClaimedByRoleId: current.claimedByRoleId,
+        nextClaimedByRoleId,
+        previousAssignedRoleId: current.assignedRoleId,
+        nextAssignedRoleId: targetRoleId,
+        escalatedToRoleId: targetRoleId,
+        reason,
+      }, 'success', {
+        entityReference: `CareWorkItem/${current.workItemId}`,
+        entityRole: 'work-item',
+        details: [
+          { type: 'trigger', value: 'patient-handoff' },
+          { type: 'fromStatus', value: current.status },
+          { type: 'toStatus', value: 'pending-escalation' },
+          ...(current.claimedByRoleId ? [{ type: 'previousClaimedByRoleId', value: current.claimedByRoleId }] : []),
+          { type: 'escalatedToRoleId', value: targetRoleId },
+        ],
+      })
 
       const attemptId = randomUUID()
       workItems.outreach.insert(actor, {

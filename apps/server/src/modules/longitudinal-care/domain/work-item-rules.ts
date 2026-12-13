@@ -2,6 +2,7 @@ import type { CarePlan } from '@clinmesh/contracts/care-plan'
 import type {
   CareWorkItemKind,
   CareWorkItemStatus,
+  CareWorkItemTier,
   FollowupCard,
   WorkItemReplyItem,
   WorkItemTriageResult,
@@ -11,7 +12,9 @@ import type {
   FollowUpAbnormalityRule,
   FollowUpAbnormalitySeverity,
   FollowUpCandidateTimepoint,
+  FollowUpCollectionItem,
 } from '@clinmesh/contracts/disease-pack-declarations'
+import { convertNumericUnit, normalizeUnitToken } from '@clinmesh/core/unit-conversion'
 
 export const WORK_ITEM_TERMINAL_STATUSES: ReadonlySet<CareWorkItemStatus> = new Set([
   'auto-completed',
@@ -27,6 +30,7 @@ export type WorkItemErrorCode =
   | 'PATIENT_CHANNEL_OPTED_OUT'
   | 'WORK_ITEM_QUIET_HOURS'
   | 'WORK_ITEM_IN_PERSON_REQUIRED'
+  | 'WORK_ITEM_INVALID_UNIT'
   | 'WORK_ITEM_NOT_FOUND'
   | 'WORKFLOW_CONFLICT'
 
@@ -115,6 +119,123 @@ const SEVERITY_RANK: Readonly<Record<FollowUpAbnormalitySeverity, number>> = {
   'urgent-red-flag': 2,
 }
 
+const TIER_RANK: Readonly<Record<CareWorkItemTier, number>> = {
+  scheduled: 0,
+  routine: 1,
+  'same-day-manual': 2,
+  'unreachable-overdue': 3,
+  'conflict-and-recall': 4,
+  'urgent-red-flag': 5,
+}
+
+export function maxWorkItemTier(left: CareWorkItemTier, right: CareWorkItemTier): CareWorkItemTier {
+  return TIER_RANK[right] > TIER_RANK[left] ? right : left
+}
+
+export function mergeMonotonicTriageResult(
+  previous: WorkItemTriageResult | null,
+  current: WorkItemTriageResult,
+): WorkItemTriageResult {
+  if (!previous) return current
+  const severity: FollowUpAbnormalitySeverity = SEVERITY_RANK[current.severity] >= SEVERITY_RANK[previous.severity]
+    ? current.severity
+    : previous.severity
+  const matchedRuleIds = [...new Set([...previous.matchedRuleIds, ...current.matchedRuleIds])]
+  const rationalesZh = [...new Set([...previous.rationalesZh, ...current.rationalesZh])]
+  let medicalGuidanceZh: string | undefined
+  if (previous.medicalGuidanceZh && current.medicalGuidanceZh) {
+    medicalGuidanceZh = previous.medicalGuidanceZh === current.medicalGuidanceZh
+      ? current.medicalGuidanceZh
+      : SEVERITY_RANK[current.severity] > SEVERITY_RANK[previous.severity]
+        ? `${current.medicalGuidanceZh} ${previous.medicalGuidanceZh}`
+        : `${previous.medicalGuidanceZh} ${current.medicalGuidanceZh}`
+  } else {
+    medicalGuidanceZh = current.medicalGuidanceZh ?? previous.medicalGuidanceZh
+  }
+  return {
+    severity,
+    matchedRuleIds,
+    rationalesZh,
+    ...(medicalGuidanceZh ? { medicalGuidanceZh } : {}),
+    urgentBypassQuietHours: previous.urgentBypassQuietHours || current.urgentBypassQuietHours,
+    evaluatedAt: current.evaluatedAt,
+  }
+}
+
+function matchesDerivedNumericRule(rule: FollowUpAbnormalityRule, value: number): boolean {
+  if (!Number.isFinite(value) || typeof rule.thresholdValue !== 'number') return false
+  switch (rule.operator) {
+    case 'lt':
+      return value < rule.thresholdValue
+    case 'lte':
+      return value <= rule.thresholdValue
+    case 'gt':
+      return value > rule.thresholdValue
+    case 'gte':
+      return value >= rule.thresholdValue
+    case 'eq':
+      return value === rule.thresholdValue
+    default:
+      return false
+  }
+}
+
+export interface NormalizedFollowUpReplyUnitResult {
+  readonly normalizedNumericValue: number | undefined
+  readonly cardUnit: string | undefined
+  readonly reportedUnit: string | undefined
+  readonly convertedOrAliased: boolean
+}
+
+export function normalizeFollowUpReplyItemUnit(
+  cardItem: Pick<FollowUpCollectionItem, 'id' | 'conceptCode' | 'unit'>,
+  replyItem: Pick<WorkItemReplyItem, 'collectionItemId' | 'numericValue' | 'unit'>,
+): NormalizedFollowUpReplyUnitResult {
+  const cardUnit = cardItem.unit
+  const replyUnit = replyItem.unit
+  if (replyUnit === undefined) {
+    return {
+      normalizedNumericValue: replyItem.numericValue,
+      cardUnit,
+      reportedUnit: cardUnit,
+      convertedOrAliased: false,
+    }
+  }
+  if (cardUnit === undefined) {
+    throw new WorkItemError(
+      'WORK_ITEM_INVALID_UNIT',
+      422,
+      `回复条目 ${replyItem.collectionItemId} 携带单位 ${replyUnit}，但随访卡未声明计量单位`,
+    )
+  }
+  const probeValue = typeof replyItem.numericValue === 'number' ? replyItem.numericValue : 1
+  const converted = convertNumericUnit(probeValue, replyUnit, cardUnit, cardItem.conceptCode)
+  if (converted === null || !Number.isFinite(converted)) {
+    throw new WorkItemError(
+      'WORK_ITEM_INVALID_UNIT',
+      422,
+      `回复条目 ${replyItem.collectionItemId} 单位 ${replyUnit} 与随访卡声明单位 ${cardUnit} 不兼容，无法换算`,
+    )
+  }
+  const sameNormalizedUnit = normalizeUnitToken(replyUnit) === normalizeUnitToken(cardUnit)
+  const normalizedNumericValue = typeof replyItem.numericValue === 'number'
+    ? (sameNormalizedUnit ? replyItem.numericValue : Number(converted.toFixed(6)))
+    : undefined
+  return {
+    normalizedNumericValue,
+    cardUnit,
+    reportedUnit: replyUnit,
+    convertedOrAliased: replyUnit !== cardUnit,
+  }
+}
+
+function resolveNumericForRule(rule: FollowUpAbnormalityRule, item: WorkItemReplyItem): number | undefined {
+  if (typeof item.numericValue !== 'number' || !Number.isFinite(item.numericValue)) return undefined
+  if (rule.unit === undefined || item.unit === undefined) return item.numericValue
+  const converted = convertNumericUnit(item.numericValue, item.unit, rule.unit, [item.conceptCode ?? rule.conceptCode, rule.conceptCode])
+  return converted !== null && Number.isFinite(converted) ? Number(converted.toFixed(6)) : undefined
+}
+
 function matchesAbnormalityRule(rule: FollowUpAbnormalityRule, item: WorkItemReplyItem): boolean {
   if (item.presence === 'unknown' || item.presence === 'not-asked') return false
   switch (rule.operator) {
@@ -127,20 +248,24 @@ function matchesAbnormalityRule(rule: FollowUpAbnormalityRule, item: WorkItemRep
     case 'discontinuation-inquiry':
       return item.adherenceStatus === 'discontinuation-inquiry'
         || (item.presence === 'present' && item.conceptCode === rule.conceptCode)
-    case 'lt':
-      return typeof item.numericValue === 'number' && typeof rule.thresholdValue === 'number'
-        && item.numericValue < rule.thresholdValue
-    case 'lte':
-      return typeof item.numericValue === 'number' && typeof rule.thresholdValue === 'number'
-        && item.numericValue <= rule.thresholdValue
-    case 'gt':
-      return typeof item.numericValue === 'number' && typeof rule.thresholdValue === 'number'
-        && item.numericValue > rule.thresholdValue
-    case 'gte':
-      return typeof item.numericValue === 'number' && typeof rule.thresholdValue === 'number'
-        && item.numericValue >= rule.thresholdValue
+    case 'lt': {
+      const value = resolveNumericForRule(rule, item)
+      return value !== undefined && typeof rule.thresholdValue === 'number' && value < rule.thresholdValue
+    }
+    case 'lte': {
+      const value = resolveNumericForRule(rule, item)
+      return value !== undefined && typeof rule.thresholdValue === 'number' && value <= rule.thresholdValue
+    }
+    case 'gt': {
+      const value = resolveNumericForRule(rule, item)
+      return value !== undefined && typeof rule.thresholdValue === 'number' && value > rule.thresholdValue
+    }
+    case 'gte': {
+      const value = resolveNumericForRule(rule, item)
+      return value !== undefined && typeof rule.thresholdValue === 'number' && value >= rule.thresholdValue
+    }
     case 'eq': {
-      const actual = item.numericValue ?? item.booleanValue ?? item.adherenceStatus ?? item.textValue
+      const actual = resolveNumericForRule(rule, item) ?? item.booleanValue ?? item.adherenceStatus ?? item.textValue
       return actual !== undefined && actual === rule.thresholdValue
     }
   }
@@ -150,6 +275,7 @@ export function evaluateFollowUpAbnormalityRules(
   protocol: DiseasePackFollowUpProtocol,
   replyItems: readonly WorkItemReplyItem[],
   evaluatedAtIso: string,
+  derivedValues?: ReadonlyMap<string, number>,
 ): WorkItemTriageResult {
   const itemById = new Map(replyItems.map(item => [item.collectionItemId, item]))
   let highest: FollowUpAbnormalitySeverity = 'routine'
@@ -157,11 +283,16 @@ export function evaluateFollowUpAbnormalityRules(
   const rationalesZh: string[] = []
 
   for (const rule of protocol.abnormalityRules) {
-    if (rule.inputSource.kind !== 'collection-items') continue
-    const matched = rule.inputSource.collectionItemIds.some((collectionItemId) => {
-      const replyItem = itemById.get(collectionItemId)
-      return replyItem !== undefined && matchesAbnormalityRule(rule, replyItem)
-    })
+    let matched = false
+    if (rule.inputSource.kind === 'collection-items') {
+      matched = rule.inputSource.collectionItemIds.some((collectionItemId) => {
+        const replyItem = itemById.get(collectionItemId)
+        return replyItem !== undefined && matchesAbnormalityRule(rule, replyItem)
+      })
+    } else if (rule.inputSource.kind === 'derived-input') {
+      const derivedValue = derivedValues?.get(rule.inputSource.derivedInputId)
+      matched = derivedValue !== undefined && matchesDerivedNumericRule(rule, derivedValue)
+    }
     if (!matched) continue
     matchedRuleIds.push(rule.id)
     rationalesZh.push(rule.rationaleZh)
@@ -172,6 +303,7 @@ export function evaluateFollowUpAbnormalityRules(
 
   if (highest === 'urgent-red-flag') {
     const emergencyReferral = protocol.referralConditions.find(ref => ref.urgency === 'emergency')?.descriptionZh
+      ?? protocol.referralConditions.find(ref => ref.urgency === 'urgent')?.descriptionZh
     const details = [
       '检测到紧急警示症状，请立即前往急诊科就诊或拨打 120，切勿等待常规随访回复。',
       ...rationalesZh,

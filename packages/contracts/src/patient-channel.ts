@@ -146,6 +146,7 @@ export const patientFollowupReplyAnswerSchema = z.strictObject({
   answerKind: z.enum(['option', 'measurement', 'text', 'unknown']),
   presence: z.enum(['present', 'absent', 'unknown']),
   numericValue: z.optional(z.number()),
+  unit: z.optional(z.string().check(z.minLength(1), z.maxLength(64), z.refine(value => value.trim().length > 0))),
   textValue: z.optional(followupText),
   booleanValue: z.optional(z.boolean()),
   adherenceStatus: z.optional(z.enum(['adherent', 'non-adherent', 'discontinuation-inquiry'])),

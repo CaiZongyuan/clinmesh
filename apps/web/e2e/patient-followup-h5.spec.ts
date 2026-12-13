@@ -304,6 +304,34 @@ test('W4-13a 患者端中文 H5 /p/followup 移动微信与平板视口全链路
         await group.getByRole('button', { name: '没查过', exact: true }).click()
       }
     }
+    // 验证患者端提交测量项时携带随访卡单位；遇 422 WORK_ITEM_INVALID_UNIT 给出明确提示且允许修正重提
+    let replyAttempt = 0
+    let observedMeasurementUnit: string | undefined
+    await mobilePage.route('**/api/patient-channel/followup/reply', async route => {
+      replyAttempt += 1
+      const payload = route.request().postDataJSON() as {
+        items?: Array<{ answerKind?: string; unit?: string }>
+      }
+      observedMeasurementUnit = payload.items?.find(item => item.answerKind === 'measurement')?.unit
+      if (replyAttempt === 1) {
+        return route.fulfill({
+          status: 422,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            error: {
+              code: 'WORK_ITEM_INVALID_UNIT',
+              message: '回复条目单位 kg 与随访卡声明单位 mmol/L 不兼容，无法换算',
+            },
+          }),
+        })
+      }
+      return route.fallback()
+    })
+    await mobilePage.getByRole('button', { name: '提交随访回复' }).click()
+    await expect(mobilePage.getByRole('status')).toContainText('不兼容，无法换算')
+    expect(observedMeasurementUnit).toBeTruthy()
+    await mobilePage.unrouteAll({ behavior: 'wait' })
+
     await mobilePage.getByRole('button', { name: '提交随访回复' }).click()
     await expect(mobilePage.getByRole('alert')).toContainText('急诊')
     const t2dmRead = workItemReadOutput.parse(await (await runtime.app.request(

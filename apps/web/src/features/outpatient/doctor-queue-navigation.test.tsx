@@ -149,6 +149,82 @@ it('W4-8a 后台刷新不能升级旧表单修订，保留输入直到医生核�
   expect(await screen.findByDisplayValue('新窗口目标')).toBeTruthy()
 })
 
+it('W4-9a CarePlanPanel 随访工作项到期时间按 Asia/Shanghai 显示', async () => {
+  const { default: CarePlanPanel } = await import('./care-plan-panel.tsx')
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  const protocol = JSON.parse(readFileSync('../server/disease-packs/coronary-cad/data/follow-up-protocols.json', 'utf8')).followUpProtocols[0]
+  const workItem = {
+    workItemId: 'wi-shanghai-1',
+    patientId: 'patient-case',
+    organizationId: 'dept-cardiology',
+    carePlanId: 'plan-1',
+    carePlanVersion: 1,
+    mergedPlanIds: [],
+    closureId: null,
+    timepointId: 't-plus-7',
+    targetDecisionKey: null,
+    stableKey: 'plan:plan-1:v1:tp:t-plus-7',
+    kind: 'symptom-check',
+    tier: 'routine',
+    status: 'pending-contact',
+    qaAuditStatus: null,
+    assignedRoleId: 'practitioner-role-outpatient-doctor',
+    claimedByRoleId: null,
+    claimedAt: null,
+    dueAt: '2026-06-08T02:00:00.000Z',
+    deliveredAt: null,
+    deliveryChannel: null,
+    deliveryBasis: null,
+    deliveryRecordedByRoleId: null,
+    replyDeadlineAt: null,
+    repliedAt: null,
+    escalationDeadlineAt: null,
+    escalatedAt: null,
+    escalatedToRoleId: null,
+    escalationReason: null,
+    followupCard: {
+      protocolId: protocol.id,
+      protocolVersion: protocol.version,
+      protocolTitleZh: protocol.titleZh,
+      timepointId: 't-plus-7',
+      timepointLabelZh: '计划生效后第 7 天（T+7）',
+      offsetDays: 7,
+      windowBeforeDays: 1,
+      windowAfterDays: 2,
+      mandatoryInPerson: false,
+      goals: ['控制血脂'],
+      generationMode: 'deterministic-structured-card',
+      collectionItems: protocol.candidateTimepoints[0].collectionItems,
+      educationNodes: [],
+    },
+    contactRecords: [],
+    replyPayload: null,
+    triageResult: null,
+    resolutionKind: null,
+    resolutionNote: null,
+    resolvedByRoleId: null,
+    resolvedAt: null,
+    revision: 1,
+    createdAt: '2026-06-08T02:00:00.000Z',
+    updatedAt: '2026-06-08T02:00:00.000Z',
+  }
+  const router = createMockChangesetRouter({ initialBySubject: { case: [] } })
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), 'http://localhost')
+    if (url.pathname.endsWith('/work-items')) return Response.json({ workItems: [workItem] })
+    if (url.pathname.endsWith('/care-plans')) return Response.json({ plans: [], candidates: [] })
+    return await router.handle(url, init) ?? Response.json({ items: [] })
+  })
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  clients.push(client)
+  render(<QueryClientProvider client={client}><CarePlanPanel session={doctorSession} locale="zh-CN" caseId="case" patientId="patient-case" close={() => {}} /></QueryClientProvider>)
+  const summary = await screen.findByRole('region', { name: '随访工作项摘要' })
+  const timeEl = summary.querySelector('time')
+  expect(timeEl).not.toBeNull()
+  expect(timeEl?.getAttribute('dateTime')).toBe('2026-06-08T02:00:00.000Z')
+  expect(timeEl?.textContent).toBe('2026-06-08 10:00')
+})
+
 it('本人事项顶栏与工作列表共享授权查询，过期后不打开病例且两处清零', async () => {
   const key = 'a'.repeat(64)
   const item = { kind: 'downstream-return', key, patientName: '合成甲', target: { subjectId: 'other', groupId: 'group', changesetId: 'set',

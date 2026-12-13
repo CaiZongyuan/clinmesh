@@ -46,6 +46,12 @@ export function createFollowupController(main: HTMLElement) {
 
   const restoreKey = 'patient-followup-page'
   const bindingSchema = z.strictObject({ page: z.uuid(), nonce: z.string().check(z.minLength(1)) })
+  const apiErrorSchema = z.object({
+    error: z.object({
+      code: z.string(),
+      message: z.string(),
+    }),
+  })
 
   function restoredPage() {
     const binding = bindingSchema.safeParse(history.state)
@@ -212,6 +218,7 @@ export function createFollowupController(main: HTMLElement) {
           answerKind: 'measurement',
           presence: 'present',
           numericValue: parsed,
+          ...(item.unit ? { unit: item.unit } : {}),
           rawAnswerText: item.unit ? `${parsed} ${item.unit}` : String(parsed),
         })
         continue
@@ -251,7 +258,23 @@ export function createFollowupController(main: HTMLElement) {
         body: JSON.stringify({ idempotencyKey: pendingReplyKey, items: itemsOrError }),
       })
       if (!response.ok) {
-        message.value = '未能提交随访回复，请稍后重试。'
+        if (response.status >= 400 && response.status < 500) {
+          pendingReplyKey = ''
+        }
+        let serverError: { code: string; message: string } | undefined
+        try {
+          const parsed = apiErrorSchema.safeParse(await response.json())
+          if (parsed.success) serverError = parsed.data.error
+        } catch {
+          // 非 JSON 错误体按通用提示兜底
+        }
+        if (serverError?.code === 'WORK_ITEM_INVALID_UNIT') {
+          message.value = serverError.message || '填写的计量单位与随访卡要求不兼容，请核对随访卡单位后重新提交。'
+        } else if (response.status === 422 && serverError?.message) {
+          message.value = serverError.message
+        } else {
+          message.value = '未能提交随访回复，请稍后重试。'
+        }
         return
       }
       const reply = patientFollowupReplyResponseSchema.parse(await response.json())
