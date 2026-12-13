@@ -207,6 +207,7 @@ pnpm dev
 | 病区护士 | `ward-nurse@demo.clinmesh.local` |
 | 病案人员 | `medical-records@demo.clinmesh.local` |
 | 医保办 | `medical-insurance@demo.clinmesh.local` |
+| 随访护士 | `followup@demo.clinmesh.local` |
 | 管理员 | `admin@demo.clinmesh.local` |
 
 全新数据库初始不包含待诊患者，推荐首次体验按以下顺序上手：先以 `admin@demo.clinmesh.local` 登录并进入“模拟数据”一键准备固定 PCI 病例或心肾专病病例包（无需外部 AI 模型即可走通完整闭环）；再切换门诊医生等岗位（可搜索 ICD-10 目录即表示参考库生效）；如需体验内置临床助手或语音问诊，在页面“设置 → 模型与服务商”选择 `mock` 或配置 BYOK 密钥与语音交互。住院跨科室交接与药耗目录准备分别见[住院与手术流程](../architecture/inpatient-workflows.md)、[处方、医嘱与药事](../architecture/orders-and-pharmacy.md)及[住院 CLI Skill](../../apps/cli/skills/clinmesh-inpatient/SKILL.md)。

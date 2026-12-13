@@ -1,14 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import { doctorCaseDetailSchema, sessionContextSchema } from '@clinmesh/contracts/his'
 import type { Page } from '@playwright/test'
-import { consultationEntry, verifyStaffEntryBudget } from '../../../scripts/verify/staff-entry-budget.ts'
+import { careOperationsEntry, consultationEntry, verifyStaffEntryBudget } from '../../../scripts/verify/staff-entry-budget.ts'
 import { observeStaffScripts } from '../../../scripts/verify/staff-entry-scripts.ts'
 import { expect, test } from './outpatient-diagnosis-batch.fixture.ts'
 import { currentRoleHeader } from './request-role.ts'
 
 const registrarChunk = /\/assets\/registrar-workspace-[^/]+\.js(?:\?.*)?$/
 
-async function login(page: Page, app: { origin: string; password: string }, role: 'admin' | 'registrar' | 'doctor') {
+async function login(page: Page, app: { origin: string; password: string }, role: 'admin' | 'registrar' | 'doctor' | 'followup') {
   const response = await page.request.post(`${app.origin}/api/auth/sign-in/email`, {
     headers: { origin: app.origin }, data: { email: `${role}@demo.clinmesh.local`, password: app.password },
   })
@@ -41,6 +41,20 @@ test('门诊病例深链冷启动只下载当前岗位资源 @staff-entry-budget
   await expect(page.getByRole('tab', { name: '诊断', exact: true })).toBeVisible()
   await expect(page.getByRole('region', { name: '当前操作', exact: true })).toBeVisible()
   const report = verifyStaffEntryBudget(webRoot, await scripts.settled(), consultationEntry)
+  console.log(JSON.stringify(report))
+})
+
+test('随访运营台冷启动只下载当前岗位资源 @staff-entry-budget', async ({ page, browserApp, webRoot }) => {
+  const { origin } = browserApp
+  await login(page, browserApp, 'followup')
+  const scripts = observeStaffScripts(origin)
+  page.on('request', scripts.observe)
+  const listLoaded = page.waitForResponse(response => new URL(response.url()).pathname === '/api/his/v1/longitudinal/work-items' && response.ok())
+  await page.goto(`${origin}${careOperationsEntry.route}`)
+  await listLoaded
+  await expect(page.getByRole('heading', { level: 1, name: '随访运营台' })).toBeVisible()
+  await expect(page.getByRole('region', { name: '随访队列' })).toBeVisible()
+  const report = verifyStaffEntryBudget(webRoot, await scripts.settled(), careOperationsEntry)
   console.log(JSON.stringify(report))
 })
 

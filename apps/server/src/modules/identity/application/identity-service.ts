@@ -2039,10 +2039,12 @@ export class IdentityService implements IdentityPort {
     }
 
     const candidates = this.#resolveAuthorizedLaunchCandidates(workspace.workspaceId, staff)
+    const longitudinalCareEnabled = this.#bootedModules === undefined || this.#bootedModules.includes('longitudinal-care')
     const matchResult = matchLaunchPractitionerRoles({
       candidates,
       ...(normalized.departmentId === undefined ? {} : { departmentId: normalized.departmentId }),
       ...(normalized.intent === undefined ? {} : { intent: normalized.intent }),
+      longitudinalCareEnabled,
       ...(input.request.selectedPractitionerRoleId === undefined
         ? {}
         : { selectedPractitionerRoleId: input.request.selectedPractitionerRoleId }),
@@ -2199,8 +2201,10 @@ export class IdentityService implements IdentityPort {
     const narrowedCandidates = activeCandidates.filter(
       candidate => allowedSet.has(candidate.practitionerRoleId),
     )
+    const longitudinalCareEnabled = this.#bootedModules === undefined || this.#bootedModules.includes('longitudinal-care')
     const matchResult = matchLaunchPractitionerRoles({
       candidates: narrowedCandidates,
+      longitudinalCareEnabled,
       selectedPractitionerRoleId: input.request.selectedPractitionerRoleId,
     })
     if (matchResult.kind !== 'selected') {

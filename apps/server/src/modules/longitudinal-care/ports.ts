@@ -7,6 +7,11 @@ import type { CommandEffect } from '../../kernel/index.ts'
 
 export interface LongitudinalScopeLookupPort {
   findWorkItemPatientId(scope: { workspaceId: string; epoch: string }, workItemId: string): string | undefined
+  findWorkItemSubject(scope: { workspaceId: string; epoch: string }, workItemId: string): {
+    readonly subjectKind: 'care-plan' | 'diagnostic-closure' | 'patient'
+    readonly subjectId: string
+    readonly patientId: string
+  } | undefined
 }
 
 export const LONGITUDINAL_SCOPE_LOOKUP_PORT = createPortToken<LongitudinalScopeLookupPort>('longitudinal-care.scope-lookup', {

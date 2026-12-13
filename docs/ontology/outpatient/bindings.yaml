@@ -611,6 +611,62 @@ operations:
     testRefs:
       - apps/server/tests/w4-9a-followup-work-items.test.ts
 
+  - ontologyId: BEH-WORK-ITEM-CLAIM
+    operationId: longitudinal.work-item.claim
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/examinations-and-reports.md
+      anchor: "随访工作项与交付计时"
+    sourceRefs:
+      - path: apps/server/src/modules/longitudinal-care/http/work-items.ts
+      - path: apps/web/src/features/longitudinal-care/care-operations-workspace.tsx
+    testRefs:
+      - apps/server/tests/w4-24a-care-operations-http.test.ts
+      - apps/web/src/features/longitudinal-care/care-operations-workspace.test.tsx
+
+  - ontologyId: BEH-WORK-ITEM-RECORD-CONTACT
+    operationId: longitudinal.work-item.record-contact
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/examinations-and-reports.md
+      anchor: "随访工作项与交付计时"
+    sourceRefs:
+      - path: apps/server/src/modules/longitudinal-care/http/work-items.ts
+      - path: apps/web/src/features/longitudinal-care/care-operations-workspace.tsx
+    testRefs:
+      - apps/server/tests/w4-24a-care-operations-http.test.ts
+      - apps/web/src/features/longitudinal-care/care-operations-workspace.test.tsx
+
+  - ontologyId: BEH-WORK-ITEM-ESCALATE
+    operationId: longitudinal.work-item.escalate
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/examinations-and-reports.md
+      anchor: "随访工作项与交付计时"
+    sourceRefs:
+      - path: apps/server/src/modules/longitudinal-care/http/work-items.ts
+      - path: apps/web/src/features/longitudinal-care/care-operations-workspace.tsx
+    testRefs:
+      - apps/server/tests/w4-24a-care-operations-http.test.ts
+      - apps/web/src/features/longitudinal-care/care-operations-workspace.test.tsx
+
+  - ontologyId: BEH-WORK-ITEM-RESOLVE
+    operationId: longitudinal.work-item.resolve
+    status: implemented
+    visibility: public
+    docRef:
+      path: docs/architecture/examinations-and-reports.md
+      anchor: "随访工作项与交付计时"
+    sourceRefs:
+      - path: apps/server/src/modules/longitudinal-care/http/work-items.ts
+      - path: apps/web/src/features/longitudinal-care/care-operations-workspace.tsx
+    testRefs:
+      - apps/server/tests/w4-24a-care-operations-http.test.ts
+      - apps/web/src/features/longitudinal-care/care-operations-workspace.test.tsx
+
   - ontologyId: BEH-CLOSURE-EDIT
     operationId: longitudinal.action.edit
     status: implemented

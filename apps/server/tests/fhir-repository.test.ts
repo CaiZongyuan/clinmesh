@@ -527,4 +527,88 @@ describe('FHIR Resource Store', () => {
 
     database.close()
   })
+
+  it('creates FHIR resources atomically via createBatch with reference validation and conflict checks', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-fhir-batch-'))
+    temporaryDirectories.push(directory)
+    const database = openClinMeshDatabase({ databasePath: join(directory, 'clinmesh.sqlite'), busyTimeoutMs: 5_000 })
+    applyMigrations(database)
+    const workspaces = new WorkspaceRepository(database)
+    const context = { epoch: 'epoch-batch', workspaceId: 'workspace-batch' }
+    workspaces.install({
+      ...context,
+      scenarioId: 'batch-contract',
+      scenarioRunId: 'run-batch',
+      workspaceName: '合成批量工作区',
+    })
+    const repository = new FhirRepository(database, {
+      now: () => new Date('2026-08-24T01:00:00.000Z'),
+    })
+
+    const created = repository.createBatch(context, [
+      {
+        resourceType: 'Organization',
+        id: 'org-1',
+        active: true,
+        name: '合成医院',
+      },
+      {
+        resourceType: 'Location',
+        id: 'loc-1',
+        status: 'active',
+        name: '随访工作区',
+        managingOrganization: { reference: 'Organization/org-1' },
+      },
+      {
+        resourceType: 'Practitioner',
+        id: 'prac-1',
+        active: true,
+        name: [{ text: '合成随访护士' }],
+      },
+      {
+        resourceType: 'PractitionerRole',
+        id: 'role-1',
+        active: true,
+        practitioner: { reference: 'Practitioner/prac-1' },
+        organization: { reference: 'Organization/org-1' },
+        location: [{ reference: 'Location/loc-1' }],
+      },
+      {
+        resourceType: 'Patient',
+        id: 'patient-batch-1',
+        active: true,
+        name: [{ text: '合成批量患者' }],
+      },
+    ])
+    expect(created.map(item => `${item.resourceType}/${item.id}`)).toEqual([
+      'Organization/org-1',
+      'Location/loc-1',
+      'Practitioner/prac-1',
+      'PractitionerRole/role-1',
+      'Patient/patient-batch-1',
+    ])
+    expect(repository.read(context, 'PractitionerRole', 'role-1')?.meta?.versionId).toBe('1')
+    expect(repository.search(context, 'Patient', new URLSearchParams('name=合成批量患者')).resources.map(item => item.id)).toEqual([
+      'patient-batch-1',
+    ])
+
+    // Duplicate ID inside existing DB fails with CONFLICT
+    expect(() => repository.createBatch(context, [
+      { resourceType: 'Organization', id: 'org-1', active: true, name: '重复医院' },
+    ])).toThrow(/already exists/i)
+
+    // Broken local reference rolls back the entire batch atomically
+    expect(() => repository.createBatch(context, [
+      { resourceType: 'Practitioner', id: 'prac-rollback', active: true, name: [{ text: '回滚测试' }] },
+      {
+        resourceType: 'PractitionerRole',
+        id: 'role-broken',
+        active: true,
+        practitioner: { reference: 'Practitioner/missing-prac' },
+      },
+    ])).toThrow(/reference target was not found/i)
+    expect(() => repository.read(context, 'Practitioner', 'prac-rollback')).toThrow(/was not found/i)
+
+    database.close()
+  })
 })

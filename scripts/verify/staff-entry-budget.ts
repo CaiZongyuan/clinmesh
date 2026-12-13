@@ -7,6 +7,10 @@ export const consultationEntry = {
   route: '/consultation',
   controller: 'src/features/outpatient/doctor-case-controller.tsx',
 }
+export const careOperationsEntry = {
+  route: '/care-operations',
+  controller: 'src/features/longitudinal-care/care-operations-workspace.tsx',
+}
 const otherWorkspace = /^src\/(?:features\/(?:(?!outpatient\/).*?-workspace\.tsx|outpatient\/(?:registrar|triage)-workspace\.tsx|simulation\/(?!index\.ts$)|pharmacy\/inpatient-)|shell\/spaces\/)/
 const heavyModule = /^(?:src\/plugins\/imaging-viewer\/|virtual:clinmesh-chart-umd-raw)|(?:^|\/)node_modules\/(?:chart\.js|openseadragon|dompurify)\//
 const moduleSchema = z.record(z.string(), z.array(z.string()))

@@ -1,0 +1,483 @@
+// @vitest-environment jsdom
+import type { CareWorkItem } from '@clinmesh/contracts/care-work-item'
+import type { SessionContext } from '@clinmesh/contracts/his'
+import { CONTRACT_MODULE_IDS } from '@clinmesh/contracts/runtime-assembly'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { CareOperationsWorkspace } from './care-operations-workspace.tsx'
+
+const clients: QueryClient[] = []
+
+function makeQueryClient(): QueryClient {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  })
+  clients.push(client)
+  return client
+}
+
+function makeSession(roleCode: 'followup-nurse' | 'outpatient-doctor'): SessionContext {
+  return {
+    actor: {
+      actorId: `actor-${roleCode}`,
+      epoch: 'epoch-1',
+      locationId: `location-${roleCode}`,
+      organizationId: 'organization-clinmesh',
+      practitionerId: `practitioner-${roleCode}`,
+      practitionerRoleId: `practitioner-role-${roleCode}`,
+      roleCode,
+      scenarioRunId: 'run-1',
+      workspaceId: 'workspace-demo',
+    },
+    availableRoles: [
+      {
+        code: roleCode,
+        id: `practitioner-role-${roleCode}`,
+        locationId: `location-${roleCode}`,
+        organizationId: 'organization-clinmesh',
+        practitionerId: `practitioner-${roleCode}`,
+        practitionerName: roleCode === 'followup-nurse' ? '合成随访护士' : '合成门诊医生',
+      },
+    ],
+    enabledModules: [...CONTRACT_MODULE_IDS],
+    user: {
+      email: roleCode === 'followup-nurse' ? 'followup@demo.clinmesh.local' : 'doctor@demo.clinmesh.local',
+      id: `user-${roleCode}`,
+      name: roleCode === 'followup-nurse' ? '合成随访护士' : '合成门诊医生',
+    },
+    worldMode: 'sandbox',
+  }
+}
+
+function makeWorkItem(overrides: Partial<CareWorkItem> = {}): CareWorkItem {
+  return {
+    workItemId: 'wi-001',
+    patientId: 'pat-internal-uuid-001',
+    patientName: '合成林素梅',
+    organizationId: 'organization-clinmesh',
+    carePlanId: 'plan-internal-uuid-001',
+    carePlanVersion: 1,
+    mergedPlanIds: [],
+    closureId: null,
+    timepointId: 't-plus-7',
+    targetDecisionKey: null,
+    stableKey: 'care-plan:plan-1:v1:t-plus-7',
+    kind: 'symptom-check',
+    tier: 'routine',
+    status: 'pending-contact',
+    qaAuditStatus: null,
+    assignedRoleId: 'practitioner-role-outpatient-doctor',
+    claimedByRoleId: null,
+    claimedAt: null,
+    dueAt: '2026-06-08T02:00:00.000Z',
+    deliveredAt: null,
+    deliveryChannel: null,
+    deliveryBasis: null,
+    deliveryRecordedByRoleId: null,
+    replyDeadlineAt: null,
+    repliedAt: null,
+    escalationDeadlineAt: null,
+    escalatedAt: null,
+    escalatedToRoleId: null,
+    escalationReason: null,
+    followupCard: {
+      protocolId: 'coronary-cad-followup',
+      protocolVersion: '1.0.0',
+      protocolTitleZh: '冠心病出院与门诊二级预防随访方案',
+      timepointId: 't-plus-7',
+      timepointLabelZh: '计划生效后第 7 天',
+      offsetDays: 7,
+      windowBeforeDays: 1,
+      windowAfterDays: 3,
+      mandatoryInPerson: false,
+      goals: ['LDL-C < 1.8 mmol/L', '规律服药无出血事件'],
+      generationMode: 'deterministic-structured-card',
+      collectionItems: [
+        {
+          id: 'chest-pain',
+          kind: 'symptom-question',
+          conceptCode: '29857009',
+          labelZh: '近期是否有胸痛或胸闷加重',
+          required: true,
+        },
+      ],
+      educationNodes: [],
+    },
+    contactRecords: [],
+    replyPayload: null,
+    triageResult: null,
+    resolutionKind: null,
+    resolutionNote: null,
+    resolvedByRoleId: null,
+    resolvedAt: null,
+    revision: 1,
+    createdAt: '2026-06-08T02:00:00.000Z',
+    updatedAt: '2026-06-08T02:00:00.000Z',
+    ...overrides,
+  }
+}
+
+function makeCommandReceipt(auditId: string, workItem: CareWorkItem) {
+  return {
+    auditId,
+    data: { workItem },
+    effects: [{ kind: 'updated', reference: `CareWorkItem/${workItem.workItemId}`, versionId: String(workItem.revision) }],
+    requestId: `req-${auditId}`,
+    warnings: [],
+  }
+}
+
+describe('CareOperationsWorkspace', () => {
+  afterEach(async () => {
+    cleanup()
+    vi.restoreAllMocks()
+    while (clients.length > 0) {
+      clients.pop()?.clear()
+    }
+    await act(async () => {
+      await Promise.resolve()
+    })
+  })
+
+  it('groups queue into four tiers, strips synthetic labels & internal IDs, omits zero counts, and executes claim -> record-contact -> escalate -> resolve updating daily resolved count', async () => {
+    let items: CareWorkItem[] = [
+      makeWorkItem({
+        workItemId: 'wi-urgent',
+        patientId: 'pat-uuid-urgent',
+        patientName: '合成陈建国',
+        tier: 'urgent-red-flag',
+        status: 'pending-escalation',
+        claimedByRoleId: 'practitioner-role-followup-nurse',
+        claimedAt: '2026-06-10T01:00:00.000Z',
+        deliveredAt: '2026-06-09T02:00:00.000Z',
+        repliedAt: '2026-06-10T00:30:00.000Z',
+        replyPayload: {
+          replyId: 'reply-1',
+          repliedAt: '2026-06-10T00:30:00.000Z',
+          sourceReference: 'PatientReply/reply-1',
+          sourceVersion: '1',
+          items: [
+            {
+              collectionItemId: 'chest-pain',
+              conceptCode: '29857009',
+              presence: 'present',
+              rawAnswerText: '昨晚胸闷持续 20 分钟伴出汗',
+            },
+          ],
+        },
+        triageResult: {
+          severity: 'urgent-red-flag',
+          matchedRuleIds: ['rule-chest-pain'],
+          rationalesZh: ['持续性胸闷伴大汗'],
+          medicalGuidanceZh: '检测到紧急警示症状，请立即前往急诊科就诊或拨打 120。',
+          urgentBypassQuietHours: true,
+          evaluatedAt: '2026-06-10T00:30:00.000Z',
+        },
+      }),
+      makeWorkItem({
+        workItemId: 'wi-pending',
+        patientId: 'pat-uuid-pending',
+        patientName: '合成林素梅',
+        tier: 'routine',
+        status: 'pending-contact',
+      }),
+    ]
+
+    const calls: Array<{ url: string; method: string; body?: unknown; idempotencyKey?: string | null }> = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const method = init?.method ?? 'GET'
+      const headers = new Headers(init?.headers)
+      if (url.includes('/api/his/v1/workspace/events')) {
+        return new Response(null, { status: 404 })
+      }
+      if (url.includes('/api/his/v1/workspace/clock')) {
+        return new Response(JSON.stringify({ mode: 'virtual', now: '2026-06-10T02:00:00.000Z', revision: 1 }), {
+          headers: { 'content-type': 'application/json' },
+          status: 200,
+        })
+      }
+      if (url.includes('/api/his/v1/longitudinal/work-items') && method === 'GET') {
+        return new Response(JSON.stringify({ workItems: items }), {
+          headers: { 'content-type': 'application/json' },
+          status: 200,
+        })
+      }
+      const parsedBody = typeof init?.body === 'string' ? JSON.parse(init.body) as { input: Record<string, unknown> } : undefined
+      calls.push({ url, method, body: parsedBody, idempotencyKey: headers.get('idempotency-key') })
+
+      if (url.endsWith('/wi-pending/claim')) {
+        const updated = {
+          ...items[1]!,
+          claimedByRoleId: 'practitioner-role-followup-nurse',
+          claimedAt: '2026-06-10T02:05:00.000Z',
+          revision: 2,
+          updatedAt: '2026-06-10T02:05:00.000Z',
+        }
+        items = [items[0]!, updated]
+        return new Response(JSON.stringify(makeCommandReceipt('audit-claim', updated)), {
+          headers: { 'content-type': 'application/json' },
+          status: 200,
+        })
+      }
+      if (url.endsWith('/wi-pending/record-contact')) {
+        const updated: CareWorkItem = {
+          ...items[1]!,
+          status: 'awaiting-patient',
+          deliveredAt: '2026-06-10T02:10:00.000Z',
+          deliveryChannel: 'manual-phone',
+          deliveryBasis: '已电话核实并告知随访说明',
+          deliveryRecordedByRoleId: 'practitioner-role-followup-nurse',
+          replyDeadlineAt: '2026-06-13T02:10:00.000Z',
+          contactRecords: [
+            {
+              contactId: 'contact-1',
+              recordedAt: '2026-06-10T02:10:00.000Z',
+              recordedByRoleId: 'practitioner-role-followup-nurse',
+              recordedByActorId: 'actor-followup-nurse',
+              connected: true,
+              notified: true,
+              entryDelivered: true,
+              deliveryChannel: 'manual-phone',
+              deliveryBasis: '已电话核实并告知随访说明',
+              outcome: 'entry-delivered',
+            },
+          ],
+          revision: 3,
+          updatedAt: '2026-06-10T02:10:00.000Z',
+        }
+        items = [items[0]!, updated]
+        return new Response(JSON.stringify(makeCommandReceipt('audit-contact', updated)), {
+          headers: { 'content-type': 'application/json' },
+          status: 200,
+        })
+      }
+      if (url.endsWith('/wi-pending/escalate')) {
+        const updated: CareWorkItem = {
+          ...items[1]!,
+          tier: 'same-day-manual',
+          status: 'pending-escalation',
+          escalatedAt: '2026-06-10T02:15:00.000Z',
+          escalatedToRoleId: 'practitioner-role-outpatient-doctor',
+          escalationReason: '血压波动需责任医生评估',
+          revision: 4,
+          updatedAt: '2026-06-10T02:15:00.000Z',
+        }
+        items = [items[0]!, updated]
+        return new Response(JSON.stringify(makeCommandReceipt('audit-escalate', updated)), {
+          headers: { 'content-type': 'application/json' },
+          status: 200,
+        })
+      }
+      if (url.endsWith('/wi-pending/resolve')) {
+        const updated: CareWorkItem = {
+          ...items[1]!,
+          status: 'resolved',
+          resolutionKind: 'manual-resolved',
+          resolutionNote: '已完成人工处置并交代复诊计划',
+          resolvedByRoleId: 'practitioner-role-followup-nurse',
+          resolvedAt: '2026-06-10T02:20:00.000Z',
+          revision: 5,
+          updatedAt: '2026-06-10T02:20:00.000Z',
+        }
+        items = [items[0]!, updated]
+        return new Response(JSON.stringify(makeCommandReceipt('audit-resolve', updated)), {
+          headers: { 'content-type': 'application/json' },
+          status: 200,
+        })
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`)
+    })
+
+    const user = userEvent.setup()
+    const { container } = render(
+      <QueryClientProvider client={makeQueryClient()}>
+        <CareOperationsWorkspace locale="zh-CN" session={makeSession('followup-nurse')} />
+      </QueryClientProvider>,
+    )
+
+    // 左栏队列分档 & 界面减法核验（无“合成”、无内部编号、无“建设中”、零计数不显示）
+    const queue = await screen.findByRole('region', { name: '随访队列' })
+    expect(await within(queue).findByText('紧急红旗')).toBeTruthy()
+    expect(within(queue).getByText('待联系（未交付入口）')).toBeTruthy()
+    expect(within(queue).getByText('常规待处置')).toBeTruthy()
+    expect(within(queue).getByText('已排期')).toBeTruthy()
+    expect(within(queue).getByText('陈建国')).toBeTruthy()
+    expect(within(queue).getByText('林素梅')).toBeTruthy()
+    expect(container.textContent).not.toMatch(/合成|建设中|pat-uuid-|wi-urgent|wi-pending|plan-internal-uuid/)
+    // 常规待处置与已排期为 0 项，不显示 0 计数徽章
+    expect(within(queue).queryByText(/^0$/)).toBeNull()
+    // 预留患者入口签发槽位存在但为空（无假数据/无占位文案）
+    const entrySlot = container.querySelector('[data-slot="care-operations-patient-entry"]')
+    expect(entrySlot).not.toBeNull()
+    expect(entrySlot?.textContent?.trim()).toBe('')
+
+    // 默认选中紧急红旗项，右栏展示真实患者原始回复与紧急提示
+    expect(await screen.findByText('昨晚胸闷持续 20 分钟伴出汗')).toBeTruthy()
+    expect(screen.getByText(/检测到紧急警示症状/)).toBeTruthy()
+
+    // 切换到待联系工作项（林素梅）
+    await user.click(within(queue).getByRole('button', { name: /林素梅/ }))
+    expect(await screen.findByText('LDL-C < 1.8 mmol/L')).toBeTruthy()
+
+    // 1. 认领工作项（标 data-agent-confirm）
+    const claimBtn = await screen.findByRole('button', { name: '认领工作项' })
+    expect(claimBtn.hasAttribute('data-agent-confirm')).toBe(true)
+    await user.click(claimBtn)
+    await waitFor(() => {
+      expect(calls.some(c => c.url.endsWith('/wi-pending/claim') && Boolean(c.idempotencyKey))).toBe(true)
+    })
+
+    // 2. 登记人工联系与入口交付
+    await user.click(await screen.findByRole('combobox', { name: '联系结果' }))
+    await user.click(await screen.findByRole('option', { name: '已交付随访入口' }))
+    await user.type(await screen.findByLabelText('交付依据'), '已电话核实并告知随访说明')
+    const recordBtn = screen.getByRole('button', { name: '登记联系记录' })
+    expect(recordBtn.hasAttribute('data-agent-confirm')).toBe(true)
+    await user.click(recordBtn)
+    await waitFor(() => {
+      expect(calls.some(c => c.url.endsWith('/wi-pending/record-contact'))).toBe(true)
+    })
+    expect((await screen.findAllByText('已电话核实并告知随访说明')).length).toBeGreaterThanOrEqual(1)
+
+    // 3. 升级给责任医生
+    await user.type(screen.getByLabelText('升级原因'), '血压波动需责任医生评估')
+    const escalateBtn = screen.getByRole('button', { name: '升级给责任医生' })
+    expect(escalateBtn.hasAttribute('data-agent-confirm')).toBe(true)
+    await user.click(escalateBtn)
+    await waitFor(() => {
+      expect(calls.some(c => c.url.endsWith('/wi-pending/escalate'))).toBe(true)
+    })
+
+    // 4. 处置结案并校验当日已处理量更新为 1
+    await user.type(screen.getByLabelText('结案说明'), '已完成人工处置并交代复诊计划')
+    const resolveBtn = screen.getByRole('button', { name: '处置结案' })
+    expect(resolveBtn.hasAttribute('data-agent-confirm')).toBe(true)
+    await user.click(resolveBtn)
+    await waitFor(() => {
+      expect(calls.some(c => c.url.endsWith('/wi-pending/resolve'))).toBe(true)
+    })
+    const dailyMetric = await screen.findByRole('status', { name: '当日已处理量' })
+    expect(within(dailyMetric).getByText('1')).toBeTruthy()
+  })
+
+  it('renders read-only view with Return to Consultation action for outpatient-doctor without any disposition controls', async () => {
+    const onReturn = vi.fn()
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.includes('/api/his/v1/workspace/events')) return new Response(null, { status: 404 })
+      if (url.includes('/api/his/v1/workspace/clock')) {
+        return new Response(JSON.stringify({ mode: 'virtual', now: '2026-06-10T02:00:00.000Z', revision: 1 }), {
+          headers: { 'content-type': 'application/json' },
+          status: 200,
+        })
+      }
+      return new Response(JSON.stringify({ workItems: [makeWorkItem()] }), {
+        headers: { 'content-type': 'application/json' },
+        status: 200,
+      })
+    })
+
+    const user = userEvent.setup()
+    render(
+      <QueryClientProvider client={makeQueryClient()}>
+        <CareOperationsWorkspace
+          locale="zh-CN"
+          onReturnToConsultation={onReturn}
+          session={makeSession('outpatient-doctor')}
+        />
+      </QueryClientProvider>,
+    )
+
+    expect(await screen.findByText('只读查看')).toBeTruthy()
+    const detail = screen.getByRole('region', { name: '工作项详情与处置' })
+    expect(await within(detail).findByText('林素梅')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '认领工作项' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '登记联系记录' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '升级给责任医生' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '处置结案' })).toBeNull()
+
+    await user.click(screen.getByRole('button', { name: '返回接诊台' }))
+    expect(onReturn).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows in-person guard, supports 409 conflict safe refresh, and refreshes queue on longitudinal SSE invalidation events', async () => {
+    let listReads = 0
+    let eventController: ReadableStreamDefaultController<Uint8Array> | undefined
+    let currentItems: CareWorkItem[] = [
+      makeWorkItem({
+        workItemId: 'wi-in-person',
+        patientName: '合成周大明',
+        kind: 'in-person-followup',
+        status: 'pending-contact',
+        followupCard: {
+          ...makeWorkItem().followupCard,
+          mandatoryInPerson: true,
+        },
+      }),
+    ]
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const method = init?.method ?? 'GET'
+      if (url.includes('/api/his/v1/workspace/events')) {
+        return new Response(new ReadableStream({
+          start(controller) {
+            eventController = controller
+            controller.enqueue(new TextEncoder().encode('{"type":"ready","cursor":"1.tok"}\n'))
+          },
+        }))
+      }
+      if (url.includes('/api/his/v1/workspace/clock')) {
+        return new Response(JSON.stringify({ mode: 'virtual', now: '2026-06-10T02:00:00.000Z', revision: 1 }), {
+          headers: { 'content-type': 'application/json' },
+          status: 200,
+        })
+      }
+      if (url.includes('/api/his/v1/longitudinal/work-items') && method === 'GET') {
+        listReads += 1
+        return new Response(JSON.stringify({ workItems: currentItems }), {
+          headers: { 'content-type': 'application/json' },
+          status: 200,
+        })
+      }
+      if (url.endsWith('/wi-in-person/claim')) {
+        return new Response(JSON.stringify({
+          error: { code: 'WORKFLOW_CONFLICT', message: '工作项版本已变化，请刷新后重试' },
+        }), { headers: { 'content-type': 'application/json' }, status: 409 })
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`)
+    })
+
+    const user = userEvent.setup()
+    render(
+      <QueryClientProvider client={makeQueryClient()}>
+        <CareOperationsWorkspace locale="zh-CN" session={makeSession('followup-nurse')} />
+      </QueryClientProvider>,
+    )
+
+    expect(await screen.findByText('面对面随访禁自动完成')).toBeTruthy()
+    await user.click(await screen.findByRole('button', { name: '认领工作项' }))
+    const refreshBtn = await screen.findByRole('button', { name: '刷新工作项' })
+    const readsBeforeRefresh = listReads
+    await user.click(refreshBtn)
+    await waitFor(() => {
+      expect(listReads).toBeGreaterThan(readsBeforeRefresh)
+    })
+
+    // 收到 longitudinal 失效事件后自动安全刷新队列
+    const readsBeforeEvent = listReads
+    currentItems = [
+      { ...currentItems[0]!, patientName: '合成周大明复诊' },
+    ]
+    eventController?.enqueue(new TextEncoder().encode(
+      `${JSON.stringify({ type: 'invalidate', cursor: '2.tok', event: { family: 'longitudinal', subjectId: 'wi-in-person', revision: 2 } })}\n`,
+    ))
+    await waitFor(() => {
+      expect(listReads).toBeGreaterThan(readsBeforeEvent)
+    })
+    eventController?.close()
+  })
+})

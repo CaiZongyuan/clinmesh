@@ -37,6 +37,7 @@ const zhCN = {
   registration: '门诊挂号',
   triage: '分诊护理',
   consultation: '门诊诊疗',
+  careOperations: '随访运营台',
   billing: '门诊收费',
   pharmacy: '门诊药房',
   workspaceEntries: '工作台入口',

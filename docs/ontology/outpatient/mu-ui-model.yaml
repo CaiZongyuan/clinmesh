@@ -987,6 +987,109 @@ screens:
             stepType: SCENARIO_CALL
             refId: AUTO-ENCOUNTER-POST-DISPENSE-CONVERGENCE
 
+  - screenId: SCR-CARE-OPERATIONS
+    name: 随访运营台
+    screenType: MASTER_DETAIL_FORM
+    route: /care-operations
+    description: 随访护士默认工作区（按路由懒加载，门诊医生可跨工作区只读查看并返回接诊台）：左栏四档队列（紧急红旗、待联系（未交付入口）、常规待处置、已排期）与只读当日已处理量，中栏工作项详情与人类本人认领、人工联系与交付登记、升级责任医生与处置结案，右栏患者回复、联系记录与责任流转时间线。
+    roleRefs:
+      - ROLE-FOLLOWUP-NURSE
+      - ROLE-OUTPATIENT-DOCTOR
+    layout: |
+      +-----------------------------------------------------------------------+
+      | 随访运营台                                                            |
+      | @tblCareOperationsQueue                                               |
+      | [btnClaimWorkItem] [btnRecordWorkItemContact] [btnEscalateWorkItem] [btnResolveWorkItem] |
+      +-----------------------------------------------------------------------+
+    elements:
+      - elementId: tblCareOperationsQueue
+        name: 随访分档队列
+        label: 紧急红旗、待联系（未交付入口）、常规待处置与已排期队列
+        elementType: TABLE
+        io: OUT
+        required: false
+        dataBinding: CareWorkItem.status
+        dataSource: RPT-WORK-ITEM-LIST
+        permissionRef: PERM-WORK-ITEM-READ
+      - elementId: btnClaimWorkItem
+        name: 认领随访工作项按钮
+        label: 认领工作项
+        elementType: BUTTON
+        io: ACTION
+        actionType: SUBMIT
+        required: false
+        permissionRef: PERM-WORK-ITEM-DISPOSE
+      - elementId: btnRecordWorkItemContact
+        name: 登记人工联系与入口交付按钮
+        label: 登记联系记录
+        elementType: BUTTON
+        io: ACTION
+        actionType: SUBMIT
+        required: false
+        permissionRef: PERM-WORK-ITEM-DISPOSE
+      - elementId: btnEscalateWorkItem
+        name: 升级给责任医生按钮
+        label: 升级给责任医生
+        elementType: BUTTON
+        io: ACTION
+        actionType: SUBMIT
+        required: false
+        permissionRef: PERM-WORK-ITEM-DISPOSE
+      - elementId: btnResolveWorkItem
+        name: 人工处置结案按钮
+        label: 处置结案
+        elementType: BUTTON
+        io: ACTION
+        actionType: SUBMIT
+        required: false
+        permissionRef: PERM-WORK-ITEM-DISPOSE
+    events:
+      - eventId: EV-CARE-OPS-LOAD-QUEUE
+        name: 加载随访运营台分档队列
+        triggerElementId: SCR-CARE-OPERATIONS
+        triggerAction: LOAD
+        permissions: [PERM-WORK-ITEM-READ]
+        callChain:
+          - stepOrder: 1
+            stepType: REPORT_CALL
+            refId: RPT-WORK-ITEM-LIST
+      - eventId: EV-CARE-OPS-CLAIM
+        name: 随访护士认领工作项
+        triggerElementId: btnClaimWorkItem
+        triggerAction: CLICK
+        permissions: [PERM-WORK-ITEM-DISPOSE]
+        callChain:
+          - stepOrder: 1
+            stepType: BEHAVIOR_CALL
+            refId: BEH-WORK-ITEM-CLAIM
+      - eventId: EV-CARE-OPS-RECORD-CONTACT
+        name: 随访护士登记人工联系与入口交付
+        triggerElementId: btnRecordWorkItemContact
+        triggerAction: CLICK
+        permissions: [PERM-WORK-ITEM-DISPOSE]
+        callChain:
+          - stepOrder: 1
+            stepType: BEHAVIOR_CALL
+            refId: BEH-WORK-ITEM-RECORD-CONTACT
+      - eventId: EV-CARE-OPS-ESCALATE
+        name: 随访护士将工作项升级给责任医生
+        triggerElementId: btnEscalateWorkItem
+        triggerAction: CLICK
+        permissions: [PERM-WORK-ITEM-DISPOSE]
+        callChain:
+          - stepOrder: 1
+            stepType: BEHAVIOR_CALL
+            refId: BEH-WORK-ITEM-ESCALATE
+      - eventId: EV-CARE-OPS-RESOLVE
+        name: 随访护士人工结案工作项
+        triggerElementId: btnResolveWorkItem
+        triggerAction: CLICK
+        permissions: [PERM-WORK-ITEM-DISPOSE]
+        callChain:
+          - stepOrder: 1
+            stepType: BEHAVIOR_CALL
+            refId: BEH-WORK-ITEM-RESOLVE
+
 navigation_edges:
   - id: NAV-REG-TO-TRIAGE
     fromScreen: SCR-REGISTRAR-WORKBENCH
