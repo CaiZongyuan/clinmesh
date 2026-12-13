@@ -1,3 +1,4 @@
+import { canonicalStateHash } from '../src/infrastructure/sqlite/database.ts'
 import { closureListResponseSchema } from '@clinmesh/contracts/longitudinal-care'
 import { createReferenceNarrowPortAdapterSuite } from '../src/adapters/index.ts'
 import { patientSessionSchema } from '@clinmesh/contracts/patient-channel'
@@ -1055,12 +1056,12 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
       expect(runtime.fhir.read(scope, 'Task', rows[0]!.taskId)).toMatchObject({
         meta: { versionId: '1' }, owner: { reference: 'PractitionerRole/' + practitionerRoleId },
       })
-      async function report(no: string | undefined, status: 'partial' | 'final' | 'amended' | 'corrected' | 'appended' | 'entered-in-error', revision: number, key = 'L1', serviceRequestId?: string) {
+      async function report(no: string | undefined, status: 'partial' | 'final' | 'amended' | 'corrected' | 'appended' | 'entered-in-error', revision: number, key = 'L1', serviceRequestId?: string, externalPatientId = String(order.externalPatientId)) {
         suite.diagnosticReportFeed.emitReportRevision({
           action: status === 'entered-in-error' ? 'retract' : status === 'appended' ? 'append' : status === 'amended' ? 'amend' : status === 'corrected' ? 'correct' : 'create',
           sourceRevision: String(revision), payload: { sourceSystem: 'lis', fillerReportNo: key,
             ...(no ? { placerOrderNo: no } : {}), ...(serviceRequestId ? { serviceRequestId } : {}),
-            externalPatientId: order.externalPatientId,
+            externalPatientId,
             category: 'laboratory', reportStatus: status, conclusionText: status === 'appended' ? '追加结果' : '合成结果', observations: [] },
         })
         const result = await runtime.inboundReliability.pollSource({ ...scope, portKey: 'diagnostic-report-feed', sourceSystem: 'lis' })
@@ -1277,16 +1278,42 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
       const releaseId = (await partialState()).releases![0]!.releaseId
       const issueResult = () => runtime.app.request('/api/his/v1/identity/patient-channel/entries', {
         method: 'POST', headers: commandHeaders(doctor.doctorCookie),
-        body: JSON.stringify({ input: { scopeKind: 'result', scopeId: `closure/${open.closureId}` } }),
+        body: JSON.stringify({ input: { scopeKind: 'result', scopeId: `closure/${selectedClosureId}` } }),
       })
       if (browser) {
-        await browser.check(runtime.app.fetch, async () => {
+        runtime.fhir.forModule('clinical-evidence').create(scope, {
+          resourceType: 'Patient', id: 'second', active: true, birthDate: '2001-01-01', identifier: [{ system: 'urn:mrn', value: '789' }],
+        })
+        const externalPatientId = 'urn:mrn|789'
+        suite.serviceRequestFeed.emitEvent({ sourceSystem, sourceId: 'entry-second', payload: { ...order, placerOrderNo: 'entry-second', externalPatientId } })
+        await poll()
+        const other = (await list()).find(row => row.patientId === 'second')!
+        selectedClosureId = other.closureId
+        for (const [status, key, explanation] of [
+          ['partial', 'other-lab', '另一份合成说明'], ['final', 'final-lab', '第二份合成说明'],
+        ] as const) {
+          await report('entry-second', status, 1, key, undefined, externalPatientId)
+          const state = await partialState()
+          const second = state.reviewTasks[0]!
+          expect((await stage('review', { expectedVersions: { [`DiagnosticReport/${second.reportId}`]: '1' },
+            input: { reportId: second.reportId, reportVersion: 1, patientId: other.patientId } })).status).toBe(200)
+          expect((await prepare([{ ...release, explanation, pendingRequestIds: state.pendingRequestIds,
+            reports: [{ reportId: second.reportId, reportVersion: 1 }] }])).status).toBe(200)
+          expect((await stage('apply', await target())).status).toBe(200)
+        }
+        const pair = (await partialState()).releases!
+        await browser.check(runtime.app.fetch, async otherPatient => {
+          selectedClosureId = otherPatient ? other.closureId : open.closureId
           const issued = await issueResult()
           expect(issued.status).toBe(200)
           const path = issueEntryResponseSchema.safeParse(await issued.json())
           if (!path.success || !path.data.entryPath) throw new Error('未取得患者入口')
           return path.data.entryPath
-        }, () => report('partial-review', 'corrected', 2, 'partial-lab'))
+        }, otherPatient => otherPatient ? report('entry-second', 'corrected', 2, 'other-lab', undefined, externalPatientId)
+          : report('partial-review', 'corrected', 2, 'partial-lab'))
+        const notes = z.array(z.object({ text: z.string() })).parse(runtime.fhir.read(scope, 'Task', other.taskId).note)
+        const confirmations = notes.filter(note => note.text.includes('"kind":"confirmation"'))
+        expect(confirmations).toEqual([{ text: expect.stringContaining(pair[1]!.releaseId) }])
         return
       }
       const issue = await issueResult()
@@ -1302,19 +1329,47 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
       expect((await view(randomUUID())).status).toBe(403)
       const patientView = async () => (await view(pageId)).json()
       expect(await patientView()).toEqual({ progress: [{ title: '血常规', state: 'pending' }], releases: [{ releaseId, explanation: '首批合成说明', nextStep: '等待余项',
-        reports: [{ ...release.reports[0], title: '血常规' }], doctor: '合成医生', pending: ['血常规'], confirmed: false }] })
+        reports: [{ ...release.reports[0], title: '血常规' }], doctor: '合成医生', pending: ['血常规'], canConfirm: true, confirmed: false }] })
       const readTask = runtime.fhir.read(scope, 'Task', open.taskId)
       expect((await partialState()).releases).toMatchObject([{ releaseId, readAt: expect.any(String), contact: 'pending' }])
       expect(await patientView()).toMatchObject({ releases: [{ releaseId, confirmed: false }] })
       expect(runtime.fhir.read(scope, 'Task', open.taskId)).toEqual(readTask)
-      const confirm = () => runtime.app.request(resultPath + '/confirm', { method: 'POST', headers: { cookie, origin: ORIGIN, 'content-type': 'application/json' }, body: JSON.stringify({ releaseId }) })
-      expect((await confirm()).status).toBe(200)
-      expect((await confirm()).status).toBe(200)
+      const confirmation = { releaseId, expectedReports: release.reports }
+      const confirm = (body: unknown = confirmation, page = pageId, origin = ORIGIN) => runtime.app.request(resultPath + '/confirm', {
+        method: 'POST', headers: { cookie, origin, 'x-patient-page': page, 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+      expect((await confirm(confirmation, randomUUID())).status).toBe(403)
+      expect((await confirm(confirmation, pageId, 'https://invalid.example')).status).toBe(403)
+      expect((await confirm({ ...confirmation, patientId: open.patientId })).status).toBe(400)
+      expect((await confirm({ releaseId })).status).toBe(400)
+      expect((await confirm({ releaseId, expectedReports: [{ reportId: early.reportId, reportVersion: 2 }] })).status).toBe(409)
+      expect(runtime.fhir.read(scope, 'Task', open.taskId)).toEqual(readTask)
+      const db = runtime.database.driver
+      const beforeFailure = canonicalStateHash(runtime.database)
+      db.exec(`CREATE TEMP TRIGGER fail_confirmation BEFORE INSERT ON audit_log
+        WHEN NEW.operation='longitudinal.result.confirm' BEGIN SELECT RAISE(ABORT,'test rollback'); END`)
+      try {
+        expect((await confirm()).status).toBe(500)
+        expect(canonicalStateHash(runtime.database)).toBe(beforeFailure)
+      } finally { db.exec('DROP TRIGGER fail_confirmation') }
+      const receipt = await confirm()
+      expect(receipt.status).toBe(200)
+      expect(await receipt.json()).toEqual({ releaseId, confirmed: true })
+      const confirmedTask = runtime.fhir.read(scope, 'Task', open.taskId)
+      expect(await (await confirm()).json()).toEqual({ releaseId, confirmed: true })
+      expect(runtime.fhir.read(scope, 'Task', open.taskId)).toEqual(confirmedTask)
+      expect(confirmedTask.note).toContainEqual(expect.objectContaining({ authorReference: { reference: 'Patient/pat' },
+        text: expect.stringContaining('"releaseId":"' + releaseId + '"') }))
+      expect(db.prepare(`SELECT a.actor_id, e.reference FROM audit_log a JOIN command_receipt c USING (workspace_id,epoch,audit_id)
+        JOIN command_effect e USING (workspace_id,epoch,actor_id,operation,idempotency_key)
+        WHERE a.operation='longitudinal.result.confirm' AND c.idempotency_key=?`).all('result-' + releaseId))
+        .toEqual([{ actor_id: 'system:patient-channel', reference: 'Task/' + open.taskId }])
       expect(await partialState()).toMatchObject({ status: 'partial-reported', releases: [{ contact: 'patient-confirmed' }] })
       expect((await prepare([{ kind: 'finish', resolution: 'patient-informed-confirmed' }])).status).toBe(422)
       await report('partial-review', 'final', 1, 'later-lab')
       expect(await patientView()).toEqual({ progress: [{ title: '血常规', state: 'received' }], releases: [{ releaseId, explanation: '首批合成说明', nextStep: '等待余项',
-        reports: [{ ...release.reports[0], title: '血常规' }], doctor: '合成医生', pending: ['血常规'], confirmed: true }] })
+        reports: [{ ...release.reports[0], title: '血常规' }], doctor: '合成医生', pending: ['血常规'], canConfirm: false, confirmed: true }] })
       expect((await list()).find(c => c.closureId === open.closureId)).toMatchObject({
         status: 'pending-review', pendingRequestIds: [], reviewTasks: [{ reportStatus: 'final' }],
       })
@@ -1351,6 +1406,11 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
         reports: [{ reportId: corrected.reportId, reportVersion: 2 }] }])).status).toBe(200)
       expect((await stage('apply', await target())).status).toBe(200)
       const latestId = (await partialState()).releases!.at(-1)!.releaseId
+      const updated = await partialState()
+      expect(await patientView()).toMatchObject({ releases: [
+        { canConfirm: false, confirmed: false }, { canConfirm: true, confirmed: false },
+      ] })
+      expect((await confirm({ releaseId: updated.releases![0]!.releaseId, expectedReports: nextRelease.reports })).status).toBe(409)
       const contact = { kind: 'contact', releaseId: latestId, contact: 'phone-verified', note: '已电话核对更正内容' }
       const disposition = { kind: 'disposition', releaseId: latestId, responsibility: 'transferred', note: '专科接诊', acceptedBy: '合成专科医生' }
       const finish = { kind: 'finish', resolution: 'transferred-to-specialist-or-inpatient', resolutionNote: '专科承接' }
@@ -1398,23 +1458,43 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
       await report('append-review', 'partial', 1, 'append-lab')
       const pending = (await list()).find(c => c.status === 'partial-reported')!
       selectedClosureId = pending.closureId
-      const signCurrent = async (needsFollowup: boolean) => {
+      const signCurrent = async (needsFollowup: boolean, notify = false) => {
         const { reviewTasks, patientId, pendingRequestIds } = await partialState()
         const { reportId, reportVersion } = reviewTasks[0]!
         expect((await stage('review', { expectedVersions: { [`DiagnosticReport/${reportId}`]: String(reportVersion) },
           input: { reportId, reportVersion, patientId } })).status).toBe(200)
         expect((await prepare([{ ...release, reports: [{ reportId, reportVersion }], pendingRequestIds,
-          needsFollowup, notify: false }])).status).toBe(200)
+          needsFollowup, notify }])).status).toBe(200)
         expect((await stage('apply', await target())).status).toBe(200)
       }
-      await signCurrent(true)
+      await signCurrent(true, true)
       const previousRelease = (await partialState()).releases![0]!.releaseId
       await report('append-review', 'appended', 2, 'append-lab')
       expect((await list()).find(c => c.closureId === pending.closureId)).toMatchObject({
         status: 'pending-review', pendingRequestIds: [],
         reviewTasks: [{ reportId: pending.reports[0]!.reportId, reportVersion: 2, reportStatus: 'appended' }],
       })
-      await signCurrent(false)
+      await signCurrent(false, true)
+      const appendEntry = issueEntryResponseSchema.parse(await (await issueResult()).json())
+      const appendSession = await runtime.app.request('/api/patient-channel/exchange', { method: 'POST',
+        headers: { origin: ORIGIN, 'content-type': 'application/json' }, body: JSON.stringify({ entryToken: appendEntry.entryToken, birthDate: '2000-01-01' }) })
+      expect(appendSession.status).toBe(200)
+      const appendHeaders = { cookie: appendSession.headers.get('set-cookie')!.split(';')[0]!, 'x-patient-page': appendSession.headers.get('x-patient-page')! }
+      const appendedView = async () => (await runtime.app.request(resultPath, { headers: appendHeaders })).json()
+      expect(await appendedView()).toMatchObject({ releases: [
+        { canConfirm: true, reports: [{ reportVersion: 1 }] }, { canConfirm: true, reports: [{ reportVersion: 2 }] },
+      ] })
+      const pair = (await partialState()).releases!
+      const confirmOne = (item: typeof pair[number]) => runtime.app.request(resultPath + '/confirm', {
+        method: 'POST', headers: { ...appendHeaders, origin: ORIGIN, 'content-type': 'application/json' },
+        body: JSON.stringify({ releaseId: item.releaseId, expectedReports: item.reports }),
+      })
+      expect((await confirmOne(pair[0]!)).status).toBe(200)
+      expect(await appendedView()).toMatchObject({ releases: [{ confirmed: true }, { canConfirm: true, confirmed: false }] })
+      expect((await confirmOne(pair[1]!)).status).toBe(200)
+      expect(await partialState()).toMatchObject({ status: 'action-scheduled', releases: [
+        { responsibility: 'open', contact: 'patient-confirmed' }, { responsibility: 'resolved', contact: 'patient-confirmed' },
+      ] })
       expect((await prepare([finish])).status).toBe(422)
       expect((await prepare([{ ...disposition, releaseId: previousRelease }, finish])).status).toBe(200)
       expect((await stage('apply', await target())).status).toBe(200)
@@ -1428,13 +1508,9 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
       expect(await partialState()).toMatchObject({ status: 'closed', resolution: 'normal-no-contact-needed', resolvedByRoleId: practitionerRoleId })
       expect((await partialState()).changeset).toBeUndefined()
       expect(runtime.fhir.read(scope, 'Task', (await partialState()).taskId).status).toBe('completed')
-      const issueClosed = () => runtime.app.request('/api/his/v1/identity/patient-channel/entries', {
-        method: 'POST', headers: commandHeaders(doctor.doctorCookie),
-        body: JSON.stringify({ input: { scopeKind: 'result', scopeId: `closure/${selectedClosureId}` } }),
-      })
-      const initialEntry = await issueClosed()
+      const initialEntry = await issueResult()
       expect(initialEntry.status, await initialEntry.clone().text()).toBe(200)
-      const renewed = issueEntryResponseSchema.parse(await (await issueClosed()).json())
+      const renewed = issueEntryResponseSchema.parse(await (await issueResult()).json())
       expect(renewed.entryToken).not.toBe(issueEntryResponseSchema.parse(await initialEntry.json()).entryToken)
       const renewedSession = await runtime.app.request('/api/patient-channel/exchange', { method: 'POST',
         headers: { origin: ORIGIN, 'content-type': 'application/json' }, body: JSON.stringify({ entryToken: renewed.entryToken, birthDate: '2000-01-01' }) })
@@ -1443,7 +1519,7 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
       expect(await closedResults.json()).toMatchObject({ releases: [{ explanation: '首批合成说明' }] })
       expect((await partialState()).changeset).toBeUndefined()
       selectedClosureId = result.data.closureId
-      const orphanEntry = issueEntryResponseSchema.parse(await (await issueClosed()).json())
+      const orphanEntry = issueEntryResponseSchema.parse(await (await issueResult()).json())
       const orphanSession = await runtime.app.request('/api/patient-channel/exchange', { method: 'POST',
         headers: { origin: ORIGIN, 'content-type': 'application/json' },
         body: JSON.stringify({ entryToken: orphanEntry.entryToken, birthDate: '2000-01-01' }) })
@@ -1478,6 +1554,28 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
         reviewTasks: [{ reportId: orphan.diagnosticReportId, reportVersion: 3 }], changeset: { changesetId: expect.any(String) } })
       expect(runtime.fhir.read(scope, 'Task', closedOrphan.taskId)).toMatchObject({ status: 'in-progress',
         focus: { reference: `DiagnosticReport/${orphan.diagnosticReportId}` } })
+      await signCurrent(false, true)
+      const latestRelease = (await partialState()).releases![0]!
+      const payload = { releaseId: latestRelease.releaseId, expectedReports: latestRelease.reports }
+      const acknowledge = (response: Response, page = response.headers.get('x-patient-page')!) =>
+        runtime.app.request(resultPath + '/confirm', { method: 'POST', headers: { 'x-patient-page': page,
+          cookie: response.headers.get('set-cookie')!.split(';')[0]!, origin: ORIGIN, 'content-type': 'application/json' },
+        body: JSON.stringify(payload) })
+      expect((await acknowledge(renewedSession)).status).toBe(409)
+      const replacement = issueEntryResponseSchema.parse(await (await issueResult()).json())
+      const currentSession = await runtime.app.request('/api/patient-channel/exchange', { method: 'POST',
+        headers: { origin: ORIGIN, 'content-type': 'application/json' }, body: JSON.stringify({ entryToken: replacement.entryToken, birthDate: '2000-01-01' }) })
+      expect(currentSession.status).toBe(200)
+      expect((await acknowledge(orphanSession)).status).toBe(401)
+      expect((await acknowledge(currentSession, orphanSession.headers.get('x-patient-page')!)).status).toBe(403)
+      expect((await acknowledge(currentSession)).status).toBe(200)
+      expect(await partialState()).toMatchObject({ status: 'action-scheduled', resolution: null,
+        releases: [{ contact: 'patient-confirmed' }], recalls: [{ releaseId: closedOrphan.releases![0]!.releaseId }] })
+      expect((await prepare([{ kind: 'recall', releaseId: closedOrphan.releases![0]!.releaseId, note: '已追回原说明' }])).status).toBe(200)
+      expect((await stage('apply', await target())).status).toBe(200)
+      expect(await partialState()).toMatchObject({ status: 'closed', resolution: 'patient-informed-confirmed', resolvedByRoleId: practitionerRoleId })
+      expect(runtime.fhir.read(scope, 'Task', closedOrphan.taskId).status).toBe('completed')
+      expect((await acknowledge(currentSession)).status).toBe(200)
       const beforeRetry = await list()
       const role = { practitionerRoleId, active: true, roleCode: 'outpatient-doctor', departmentId: 'clinic' }
       const staff = { actorId, practitionerId, active: true, displayName: '合成医生', externalStaffId: 'D2' }

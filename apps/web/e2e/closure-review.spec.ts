@@ -1,3 +1,5 @@
+import { fileURLToPath } from 'node:url'
+import { build } from 'vite'
 import { randomUUID } from 'node:crypto'
 import { encounterCompletionResponseSchema } from '@clinmesh/contracts/his'
 import { reviewResponseSchema } from '@clinmesh/contracts/longitudinal-care'
@@ -9,8 +11,11 @@ import { currentRoleHeader } from './request-role.ts'
 import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
 import { openQueue, closeQueue } from './queue-overlay.fixture.ts'
 
-test('W4-7a 完诊后合成检验回报，工作列表与顶栏打开同一版本，核对后同步消项', async ({ page, webRoot }) => {
-  const app = await startInvestigationBillingServer(webRoot, false, { codedWhiteBloodCellCount: true })
+test('W4-7a 完诊后合成检验回报，工作列表与顶栏打开同一版本，核对后同步消项', async ({ page, webRoot, browser }, testInfo) => {
+  const patientRoot = testInfo.outputPath('patient')
+  await build({ root: fileURLToPath(new URL('../../patient-h5/', import.meta.url)), envDir: false, logLevel: 'silent',
+    build: { outDir: patientRoot, emptyOutDir: true } })
+  const app = await startInvestigationBillingServer(webRoot, false, { codedWhiteBloodCellCount: true, patientRoot })
   try {
     await openDoctorFirstVisit(page, app)
     const name = '合成白细胞计数'
@@ -102,5 +107,61 @@ test('W4-7a 完诊后合成检验回报，工作列表与顶栏打开同一版�
     expect(signed.status()).toBe(200)
     expect(new URL(signed.url()).pathname).toBe(`/api/his/v1/longitudinal/closures/${reviewed.closureId}/actions/apply`)
     await expect(actions).toContainText('等待告知')
+    const issue = actions.getByRole('button', { name: '签发患者结果入口' })
+    await expect(issue).toHaveAttribute('data-agent-confirm', /.+/)
+    await issue.click()
+    const link = actions.getByLabel('一次性患者链接')
+    const entry = await link.inputValue()
+    if (!entry.startsWith(app.origin + '/p/results#')) throw new Error('缺少检查结果入口')
+    expect(await page.evaluate(url => JSON.stringify([localStorage, sessionStorage]).includes(url.split('#')[1]!), entry)).toBe(false)
+    const patient = await browser.newPage({ viewport: { width: 360, height: 740 } })
+    try {
+      try { await patient.goto(entry) } catch { throw new Error('患者入口导航失败') }
+      await patient.getByLabel('出生日期').fill('1970-01-01')
+      await patient.getByRole('button', { name: '核对并查看' }).click()
+      const card = patient.getByRole('article').filter({ hasText: '合成检验结果说明' })
+      await expect(card).toContainText('第 1 版')
+      await card.getByRole('button', { name: '确认已知晓本次说明' }).click()
+      await expect(card).toContainText('已确认知晓本次说明')
+      await page.reload()
+      await openQueue(page)
+      await page.getByText('已结束闭环告知记录 1').click()
+      await page.getByRole('button', { name: reviewed.patientId + ' · ' + reviewed.closureId, exact: true }).click()
+      const history = page.getByRole('dialog', { name: '已结束闭环告知记录' })
+      await expect(history).toContainText('患者已确认知晓')
+      await expect(history).toContainText(report.diagnosticReportId + ' v1')
+      await expect(history).toContainText('合成检验结果说明')
+      await expect(history).not.toContainText('等待告知')
+      const renew = history.getByRole('button', { name: '签发患者结果入口' })
+      await renew.click()
+      await expect(history.getByLabel('一次性患者链接')).toBeVisible()
+      await expect(patient.getByText('请联系医院重新获取链接。')).toBeVisible()
+      const renewed = await history.getByLabel('一次性患者链接').inputValue()
+      try { await patient.goto(renewed) } catch { throw new Error('重新签发入口导航失败') }
+      await patient.getByLabel('出生日期').fill('1970-01-01')
+      await patient.getByRole('button', { name: '核对并查看' }).click()
+      await expect(card).toContainText('已确认知晓本次说明')
+      const admin = await browser.newPage()
+      try {
+        const login = await admin.request.post(app.origin + '/api/auth/sign-in/email', {
+          headers: { origin: app.origin }, data: { email: 'admin@demo.clinmesh.local', password: app.password },
+        })
+        expect(login.status()).toBe(200)
+        const lab = (await read()).laboratoryRequests!.requests.find(item => item.id === requestId)!
+        const corrected = await admin.request.post(app.origin + '/api/his/v1/laboratory-requests/' + lab.id +
+          '/reports/' + report.diagnosticReportId + '/actions/correct', {
+          headers: { origin: app.origin, 'idempotency-key': randomUUID(), ...await currentRoleHeader(admin, app.origin) },
+          data: { expectedVersions: { ['DiagnosticReport/' + report.diagnosticReportId]: report.diagnosticReportVersion },
+            input: { expectedRequestVersion: lab.version, reason: '合成复查', conclusion: '复查白细胞',
+              results: report.results.map(({ code }) => ({ code, value: 8.1 })) } },
+        })
+        expect(corrected.status()).toBe(200)
+      } finally { await admin.close() }
+      await expect(patient.getByText('暂无已放行的说明')).toBeVisible()
+      await expect(card).toHaveCount(0)
+      await page.reload()
+      await openQueue(page)
+      await expect(approvals.getByRole('button', target)).toContainText('待追回')
+    } finally { await patient.close() }
   } finally { await app.close() }
 })
