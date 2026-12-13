@@ -256,6 +256,24 @@ export class ClinicalProposalRepository {
     `).all(scope.workspaceId, scope.epoch, JSON.stringify(caseIds)))
   }
 
+  findChangesetById(
+    scope: ClinicalProposalScope,
+    changesetId: string,
+  ): ClinicalChangesetRow | undefined {
+    return clinicalChangesetRowSchema.optional().parse(
+      this.#database.driver.prepare(`
+        SELECT
+          workspace_id, epoch, changeset_id, patient_id, subject_kind, subject_id,
+          rev, status, execution_run_id, execution_started_at, attention_reason,
+          last_preview_rev, last_preview_json, last_preview_at,
+          opened_by_actor_id, closed_reason, created_at, updated_at, closed_at
+        FROM clinical_changeset
+        WHERE workspace_id = ? AND epoch = ? AND changeset_id = ?
+        LIMIT 1
+      `).get(scope.workspaceId, scope.epoch, changesetId),
+    )
+  }
+
   findOpenChangesetBySubject(
     scope: ClinicalProposalScope,
     subjectKind: ClinicalChangesetSubjectKind,
@@ -1682,13 +1700,21 @@ export class ClinicalProposalRepository {
     return z.array(clinicalChangesetRowSchema).parse(
       this.#database.driver.prepare(`
         SELECT
-          workspace_id, epoch, changeset_id, patient_id, subject_kind, subject_id,
-          rev, status, execution_run_id, execution_started_at, attention_reason,
-          last_preview_rev, last_preview_json, last_preview_at,
-          opened_by_actor_id, closed_reason, created_at, updated_at, closed_at
-        FROM clinical_changeset
-        WHERE status = 'executing'
-        ORDER BY execution_started_at ASC, changeset_id ASC
+          c.workspace_id, c.epoch, c.changeset_id, c.patient_id, c.subject_kind, c.subject_id,
+          c.rev, c.status, c.execution_run_id, c.execution_started_at, c.attention_reason,
+          c.last_preview_rev, c.last_preview_json, c.last_preview_at,
+          c.opened_by_actor_id, c.closed_reason, c.created_at, c.updated_at, c.closed_at
+        FROM clinical_changeset c
+        WHERE c.status = 'executing'
+           OR EXISTS (
+             SELECT 1
+             FROM clinical_changeset_group g
+             WHERE g.workspace_id = c.workspace_id
+               AND g.epoch = c.epoch
+               AND g.changeset_id = c.changeset_id
+               AND g.status IN ('executing', 'queued')
+           )
+        ORDER BY coalesce(c.execution_started_at, c.updated_at) ASC, c.changeset_id ASC
       `).all(),
     )
   }
@@ -1698,24 +1724,42 @@ export class ClinicalProposalRepository {
     input: {
       readonly changesetId: string
       readonly groupId: string
+      readonly runId?: string | undefined
       readonly errorJson: string
       readonly updatedAt: string
     },
   ): boolean {
-    const result = this.#database.driver.prepare(`
-      UPDATE clinical_changeset_group
-      SET status = 'failed', error_json = ?, updated_at = ?
-      WHERE workspace_id = ? AND epoch = ? AND changeset_id = ? AND group_id = ?
-        AND status = 'executing'
-        AND execution_binding != 'external-write-port'
-    `).run(
-      input.errorJson,
-      input.updatedAt,
-      scope.workspaceId,
-      scope.epoch,
-      input.changesetId,
-      input.groupId,
-    )
+    const result = input.runId === undefined
+      ? this.#database.driver.prepare(`
+          UPDATE clinical_changeset_group
+          SET status = 'failed', error_json = ?, updated_at = ?
+          WHERE workspace_id = ? AND epoch = ? AND changeset_id = ? AND group_id = ?
+            AND status = 'executing'
+            AND execution_binding != 'external-write-port'
+        `).run(
+          input.errorJson,
+          input.updatedAt,
+          scope.workspaceId,
+          scope.epoch,
+          input.changesetId,
+          input.groupId,
+        )
+      : this.#database.driver.prepare(`
+          UPDATE clinical_changeset_group
+          SET status = 'failed', error_json = ?, updated_at = ?
+          WHERE workspace_id = ? AND epoch = ? AND changeset_id = ? AND group_id = ?
+            AND run_id = ?
+            AND status = 'executing'
+            AND execution_binding != 'external-write-port'
+        `).run(
+          input.errorJson,
+          input.updatedAt,
+          scope.workspaceId,
+          scope.epoch,
+          input.changesetId,
+          input.groupId,
+          input.runId,
+        )
     return result.changes === 1
   }
 
@@ -1724,27 +1768,48 @@ export class ClinicalProposalRepository {
     input: {
       readonly changesetId: string
       readonly groupId: string
+      readonly runId?: string | undefined
       readonly errorJson: string
       readonly updatedAt: string
     },
   ): boolean {
-    const result = this.#database.driver.prepare(`
-      UPDATE clinical_changeset_group
-      SET status = 'ambiguous',
-          reconciliation_state = 'frozen',
-          error_json = ?,
-          updated_at = ?
-      WHERE workspace_id = ? AND epoch = ? AND changeset_id = ? AND group_id = ?
-        AND status = 'executing'
-        AND execution_binding = 'external-write-port'
-    `).run(
-      input.errorJson,
-      input.updatedAt,
-      scope.workspaceId,
-      scope.epoch,
-      input.changesetId,
-      input.groupId,
-    )
+    const result = input.runId === undefined
+      ? this.#database.driver.prepare(`
+          UPDATE clinical_changeset_group
+          SET status = 'ambiguous',
+              reconciliation_state = 'frozen',
+              error_json = ?,
+              updated_at = ?
+          WHERE workspace_id = ? AND epoch = ? AND changeset_id = ? AND group_id = ?
+            AND status = 'executing'
+            AND execution_binding = 'external-write-port'
+        `).run(
+          input.errorJson,
+          input.updatedAt,
+          scope.workspaceId,
+          scope.epoch,
+          input.changesetId,
+          input.groupId,
+        )
+      : this.#database.driver.prepare(`
+          UPDATE clinical_changeset_group
+          SET status = 'ambiguous',
+              reconciliation_state = 'frozen',
+              error_json = ?,
+              updated_at = ?
+          WHERE workspace_id = ? AND epoch = ? AND changeset_id = ? AND group_id = ?
+            AND run_id = ?
+            AND status = 'executing'
+            AND execution_binding = 'external-write-port'
+        `).run(
+          input.errorJson,
+          input.updatedAt,
+          scope.workspaceId,
+          scope.epoch,
+          input.changesetId,
+          input.groupId,
+          input.runId,
+        )
     return result.changes === 1
   }
 

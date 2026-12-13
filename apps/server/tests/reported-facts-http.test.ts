@@ -639,10 +639,12 @@ it('直接修改草稿同步采信，丢弃不采信；漂移引用即使确认�
     edits: [{ groupKind: 'clinical-note', operations: [{ kind: 'set', fieldPath: 'clinicalNote.presentIllness', value: '医生独立手写' }] }],
   })).json()).data
   expect(manual.adoptedEntries).toEqual([])
-  expect(manual.changeset.groups[0]!.agentDrafts).toMatchObject([{ draftId: 'hpi' }])
+  expect(manual.changeset.groups.map(group => group.status)).toEqual(['discarded', 'draft'])
+  const activeGroup = manual.changeset.groups[1]!
+  expect(activeGroup.agentDrafts).toMatchObject([{ draftId: 'hpi' }])
   expect((await ledger()).facts.find(row => row.factId === other.reportedFactId)?.clinicianVerification.verified).toBe(false)
   const edited = await post('edit', { subjectKind: 'outpatient', subjectId: visit.caseId, expectedRev: manual.changeset.rev,
-    edits: [{ groupKind: 'clinical-note', groupId: manual.changeset.groups[0]!.groupId, operations: [{ kind: 'set', fieldPath: 'clinicalNote.presentIllness', value: '医生核对后的病史', adoptedFromDraftId: 'hpi' }] }] })
+    edits: [{ groupKind: 'clinical-note', groupId: activeGroup.groupId, operations: [{ kind: 'set', fieldPath: 'clinicalNote.presentIllness', value: '医生核对后的病史', adoptedFromDraftId: 'hpi' }] }] })
   expect(edited.status).toBe(200)
   expect(editClinicalChangesetResponseSchema.parse(await edited.json()).data.adoptedEntries[0]?.mode).toBe('direct-edit')
   expect((await ledger()).facts.find(row => row.factId === other.reportedFactId)?.clinicianVerification.verified).toBe(true)
