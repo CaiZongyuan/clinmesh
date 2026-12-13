@@ -42,8 +42,14 @@ export type ConfirmResult = z.infer<typeof confirmResultSchema>
 export const resultConfirmationSchema = z.strictObject({ releaseId: z.uuid(), confirmed: z.literal(true) })
 
 const key = z.string().check(z.regex(/^[a-z][a-z0-9-]{0,63}$/))
-const text = z.string().check(z.minLength(1), z.maxLength(500), z.regex(/^[^<>`{}\u0000-\u001f]+$/u),
-  z.refine(value => !!value.trim() && !/(?:javascript\s*:|data\s*:\s*text\/html|\b(?:eval|alert|fetch)\s*\(|\bon\w+\s*=)/i.test(value)))
+const hasControlCharacter = (value: string) => {
+  for (let index = 0; index < value.length; index += 1) {
+    if (value.charCodeAt(index) <= 0x1f) return true
+  }
+  return false
+}
+const text = z.string().check(z.minLength(1), z.maxLength(500), z.regex(/^[^<>`{}]+$/u),
+  z.refine(value => !hasControlCharacter(value) && !!value.trim() && !/(?:javascript\s*:|data\s*:\s*text\/html|\b(?:eval|alert|fetch)\s*\(|\bon\w+\s*=)/i.test(value)))
 const version = z.int().check(z.positive())
 const option = z.strictObject({ id: key, label: text })
 const group = z.strictObject({ id: key, label: text, options: z.array(option) })

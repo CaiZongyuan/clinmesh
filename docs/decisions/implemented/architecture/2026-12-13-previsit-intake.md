@@ -8,7 +8,7 @@ Status: implemented
 
 ## Decision
 
-[门诊采集服务](../../../../apps/server/src/modules/outpatient/application/previsit.ts)在患者通道的同步事务中分别审计原答和登记。按会话及版本处理重放，每轮保存题卡与原答，按概念登记本院自报事实。接诊事务关闭待答卡并绑定当前挂号。跨日提醒记录接收岗位，再经本人事项查询复核当下排班。详见[门诊合同](../../architecture/outpatient-workflows.md#诊前补充病史)。
+[门诊采集服务](../../../../apps/server/src/modules/outpatient/application/previsit.ts)在患者通道的同步事务中分别审计原答和登记。按会话及版本处理重放，每轮保存题卡与原答，按概念登记本院自报事实。接诊事务关闭待答卡并绑定当前挂号。跨日提醒记录接收岗位，再经本人事项查询复核当下排班。详见[门诊合同](../../../architecture/outpatient-workflows.md#诊前补充病史)。
 
 ## Alternatives considered
 
