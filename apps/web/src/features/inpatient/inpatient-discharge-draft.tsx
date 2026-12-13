@@ -9,7 +9,7 @@ export function InpatientDischargeDraft({ admission: _admission, locale, disable
   const group = controller?.changeset?.groups.find(group => group.groupKind === 'inpatient-discharge' && group.status === 'draft')
   const t = (cn: string, en: string) => locale === 'zh-CN' ? cn : en
   const unsigned = controller?.changeset?.groups.filter(group => group.groupKind === 'inpatient-order' && group.status === 'draft').length ?? 0
-  return <section aria-label={t('待签批出院医嘱', 'Pending discharge order')} data-agent-single-track="inpatient-discharge">
+  return <section aria-label={t('待签批出院医嘱', 'Pending discharge order')} data-agent-single-track="true">
     {unsigned > 0 ? <p role="status" className="text-sm text-warning">{t(`还有 ${unsigned} 条住院医嘱草稿未签批`, `${unsigned} inpatient order drafts remain unsigned`)}</p> : null}
     <InpatientDraftFields key={group?.groupId ?? groupId} group={group} newGroup={{ groupId, groupKind: 'inpatient-discharge', orderAction: null }} locale={locale} disabled={disabled}
       fields={[{ key: 'reason', label: t('出院处理说明', 'Discharge note'), multiline: true }, { key: 'followUpPlan', label: t('随访计划', 'Follow-up plan'), multiline: true }, { key: 'dischargeSummary', label: t('出院小结', 'Discharge summary'), multiline: true }, { key: 'medicationsNote', label: t('出院用药说明', 'Discharge medication note'), multiline: true }]} />

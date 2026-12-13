@@ -444,6 +444,7 @@ export function CaseDetail({
           <section aria-labelledby="clinical-sign-heading" className="flex flex-col gap-3 border-t pt-5">
             <div className="flex justify-end">
               <Button
+                agentResponsibility
                 disabled={signPreviewPending}
                 onClick={onPreviewSign}
                 type="button"
@@ -504,7 +505,7 @@ export function CaseDetail({
                   </TableBody>
                 </Table>
                 <div className="flex justify-end">
-                  <Button disabled={signPending} onClick={onSign} type="button">
+                  <Button data-agent-confirm={messages.confirmClinicalSign} disabled={signPending} onClick={onSign} type="button">
                     <CheckCircleIcon data-icon="inline-start" />
                     {messages.confirmClinicalSign}
                   </Button>

@@ -577,6 +577,7 @@ export function DiagnosisPage({
                         {zh ? '编辑' : 'Edit'}
                       </Button>
                       <Button
+                        agentResponsibility
                         aria-label={`${zh ? '移除' : 'Remove'} ${info.display}`}
                         disabled={mutationPending}
                         onClick={() => removeEntry(entry.rowId)}

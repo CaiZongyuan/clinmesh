@@ -151,7 +151,7 @@ export function InpatientFunding({ admission, locale, write, statement, collect 
         </Field>
         <Field><FieldLabel htmlFor={`${id}-inpatient-refund-amount`}>{t('退款金额（元）','Refund amount (CNY)')}</FieldLabel><Input id={`${id}-inpatient-refund-amount`} inputMode="decimal" className="tabular-nums" placeholder={statement.remainingFen < 0 ? (Math.abs(statement.remainingFen) / 100).toFixed(2) : '0.00'} value={refundAmount} onChange={event => setRefundAmount(event.currentTarget.value)} /></Field>
       </div>
-      <div><Button disabled={blocked || !effectiveSourceId || refundFen === undefined || refundFen <= 0} onClick={() => { if (effectiveSourceId && refundFen) { confirmation.captureTrigger(); write.mutation.mutate({operation:'inpatient.refund.preview',input:{admissionId:admission.id,sourceId:effectiveSourceId,amountFen:refundFen,simulatorRule:rule}}) } }}>{t('预览退款','Preview refund')}</Button></div>
+      <div><Button agentResponsibility disabled={blocked || !effectiveSourceId || refundFen === undefined || refundFen <= 0} onClick={() => { if (effectiveSourceId && refundFen) { confirmation.captureTrigger(); write.mutation.mutate({operation:'inpatient.refund.preview',input:{admissionId:admission.id,sourceId:effectiveSourceId,amountFen:refundFen,simulatorRule:rule}}) } }}>{t('预览退款','Preview refund')}</Button></div>
     </FieldGroup></FieldSet> : null}
     {refundPreview ? <Alert><AlertDescription>
       <p>{t('已固定退款预览：','Fixed refund preview: ')}<span className="font-semibold tabular-nums">{formatFen(refundPreview.amountFen,locale)}</span> · {t('原入金','Original collection')} <span className="tabular-nums">{statement.sources.find(source => source.id === refundPreview.sourceId) ? shortTime(statement.sources.find(source => source.id === refundPreview.sourceId)!.createdAt) : t('已核对原款', 'Original collection verified')}</span> · {outcome(refundPreview.expectedOutcome)}</p>
@@ -182,7 +182,7 @@ export function InpatientFunding({ admission, locale, write, statement, collect 
               if (payPreview) write.mutation.mutate({ operation: 'inpatient.payment.confirm', input: { admissionId: admission.id, previewId: payPreview.previewId, commitToken: payPreview.commitToken } })
               else if (refundPreview) write.mutation.mutate({ operation: 'inpatient.refund.confirm', input: { admissionId: admission.id, previewId: refundPreview.previewId, commitToken: refundPreview.commitToken } })
             }}>{payPreview ? t('确认收款', 'Confirm collection') : t('确认退款', 'Confirm refund')}</Button></>
-            : <Button ref={confirmation.triggerRef} disabled={blocked || invalidAmount} onClick={() => { confirmation.captureTrigger(); write.mutation.mutate({ operation: 'inpatient.payment.preview', input: { admissionId: admission.id, kind, amountFen, tenders, simulatorRule: rule } }) }}>{t('预览收款', 'Preview collection')}</Button>} />
+            : <Button agentResponsibility ref={confirmation.triggerRef} disabled={blocked || invalidAmount} onClick={() => { confirmation.captureTrigger(); write.mutation.mutate({ operation: 'inpatient.payment.preview', input: { admissionId: admission.id, kind, amountFen, tenders, simulatorRule: rule } }) }}>{t('预览收款', 'Preview collection')}</Button>} />
     </InpatientPrimaryAction> : null}
   </section>
 }

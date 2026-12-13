@@ -69,7 +69,7 @@ export function VirtualTimeControl({ locale, session }: { locale: WorkspaceLocal
         {zh ? <p className="text-xs text-muted-foreground">{parsedTargetPreview ? `已选定 ${parsedTargetPreview}，可立即推进` : '还差：选择或输入目标日期与时间'}</p> : null}
       </Field>
       <div className="flex gap-2 self-end">
-        <Button variant="outline" type="button" disabled={write.blocked || scenario.data === undefined} onClick={() => {
+        <Button agentResponsibility variant="outline" type="button" disabled={write.blocked || scenario.data === undefined} onClick={() => {
           if (scenario.data === undefined) return
           write.mutation.mutate({ operation: 'scenario.advance-time', input: {
             expectedVirtualTime: scenario.data.virtualTime,

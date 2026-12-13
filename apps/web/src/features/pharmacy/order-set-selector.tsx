@@ -122,7 +122,7 @@ export function OrderSetSelectorBar({
             value={active}
           />
         </div>
-        <Button disabled={disabled || busy} onClick={() => { if (!disabled && !busy) run.mutate({ id: active, key }) }} size="sm" type="button" variant="outline">
+        <Button agentResponsibility disabled={disabled || busy} onClick={() => { if (!disabled && !busy) run.mutate({ id: active, key }) }} size="sm" type="button" variant="outline">
           {busy ? t('正在预筛…', 'Screening…') : t('套用专病组套', 'Apply order set')}
         </Button>
       </div>
