@@ -362,4 +362,67 @@ describe('Tier-2 approval settings page & pending approval lists', () => {
     expect(resultsBanner.textContent).toContain('失败 1 条')
     expect(resultsBanner.textContent).toContain('WORKFLOW_CONFLICT')
   })
+
+  it('clears previous approval results and selection when switching actor role or epoch', async () => {
+    let currentProposals: AgentActionProposal[] = [PROPOSAL_BATCH_1, PROPOSAL_BATCH_2]
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname === '/api/his/v1/agent-actions/proposals' && (!init?.method || init.method === 'GET')) {
+        return Response.json({
+          items: currentProposals,
+          total: currentProposals.length,
+          limit: 100,
+          offset: 0,
+        })
+      }
+      if (url.pathname === '/api/his/v1/agent-actions/proposals/actions/approve' && init?.method === 'POST') {
+        currentProposals = []
+        return Response.json({
+          auditId: 'audit-batch-switch',
+          data: {
+            results: [
+              { proposalId: PROPOSAL_BATCH_1.proposalId, ok: true, proposal: { ...PROPOSAL_BATCH_1, status: 'executed' }, error: null },
+            ],
+          },
+          effects: [],
+          requestId: 'req-batch-switch',
+          warnings: [],
+        })
+      }
+      throw new Error(`Unexpected request: ${init?.method ?? 'GET'} ${url.pathname}`)
+    }))
+
+    const user = userEvent.setup()
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const adminSession = makeSession('administrator')
+    const doctorSession = makeSession('inpatient-doctor')
+
+    const { rerender } = render(
+      <QueryClientProvider client={queryClient}>
+        <AgentActionPendingApprovalsPanel
+          locale="zh-CN"
+          scope="role-summary"
+          session={adminSession}
+        />
+      </QueryClientProvider>,
+    )
+
+    expect(await screen.findByTestId(`proposal-row-${PROPOSAL_BATCH_1.proposalId}`)).toBeTruthy()
+    await user.click(screen.getByTestId(`proposal-select-${PROPOSAL_BATCH_1.proposalId}`))
+    await user.click(screen.getByTestId('role-summary-batch-approve-btn'))
+    expect(await screen.findByTestId('role-summary-approval-results')).toBeTruthy()
+
+    rerender(
+      <QueryClientProvider client={queryClient}>
+        <AgentActionPendingApprovalsPanel
+          locale="zh-CN"
+          scope="role-summary"
+          session={doctorSession}
+        />
+      </QueryClientProvider>,
+    )
+
+    expect(await screen.findByTestId('role-summary-empty-proposals')).toBeTruthy()
+    expect(screen.queryByTestId('role-summary-approval-results')).toBeNull()
+  })
 })

@@ -186,3 +186,56 @@ it.each(['inpatient', 'outpatient'] as const)('%s 单独切换患者时清空审
   expect(screen.getByText(/todo-3/)).toBeTruthy()
   expect(screen.queryByText(/todo-[12]/)).toBeNull()
 })
+
+it('住院同患者切换不同住院时清空审批结果反馈并过滤同患者门诊提议', async () => {
+  const first = proposal(1, { subjectKind: 'inpatient', subjectId: 'visit-A' })
+  const second = proposal(2, { subjectKind: 'inpatient', subjectId: 'visit-B' })
+  const outpatient = proposal(3, { subjectKind: 'outpatient', subjectId: 'case-1' })
+  const { switchVisit } = mount('inpatient', [first, second, outpatient], () => receipt({
+    results: [{
+      proposalId: first.proposalId,
+      proposal: { ...first, status: 'failed' },
+      ok: false,
+      error: { code: 'INPATIENT_DRG_REVIEW_STALE', message: '内部待办版本详情', httpStatus: 409 },
+    }],
+  }))
+  fireEvent.click(await screen.findByRole('button', { name: '待批准 1' }))
+  fireEvent.click(screen.getByRole('button', { name: '批准' }))
+  expect(await screen.findByText(/执行失败.*待办版本已变化/)).toBeTruthy()
+  expect(screen.queryByText(/内部/)).toBeNull()
+  expect(screen.queryByText(/case-1/)).toBeNull()
+  switchVisit()
+  expect(screen.queryByText('审批结果')).toBeNull()
+  expect(screen.queryByRole('button', { name: '批准' })).toBeNull()
+  fireEvent.click(await screen.findByRole('button', { name: '待批准 1' }))
+  expect(screen.getByText(/当前就诊.*visit-B/)).toBeTruthy()
+  expect(screen.queryByText(/visit-A/)).toBeNull()
+  expect(screen.queryByText(/case-1/)).toBeNull()
+})
+
+it('精准映射 ROLE_NOT_ALLOWED 与 EXPECTED_VERSION_CONFLICT 而不落入泛化兜底', async () => {
+  const first = proposal(1, { operationId: 'inpatient.material-estimate.request', commandOperation: 'inpatient.material-estimate.request' })
+  const second = proposal(2, { operationId: 'inpatient.material-estimate.request', commandOperation: 'inpatient.material-estimate.request' })
+  mount('inpatient', [first, second], () => receipt({
+    results: [
+      {
+        proposalId: first.proposalId,
+        proposal: { ...first, status: 'failed' },
+        ok: false,
+        error: { code: 'EXPECTED_VERSION_CONFLICT', message: '内部版本详情', httpStatus: 409 },
+      },
+      {
+        proposalId: second.proposalId,
+        proposal: { ...second, status: 'pending' },
+        ok: false,
+        error: { code: 'ROLE_NOT_ALLOWED', message: '内部权限详情', httpStatus: 403 },
+      },
+    ],
+  }))
+  fireEvent.click(await screen.findByRole('button', { name: '待批准 2' }))
+  fireEvent.click(screen.getByRole('button', { name: '全部批准（2）' }))
+  expect(await screen.findByText(/执行失败.*记录版本变化，请重新核对/)).toBeTruthy()
+  expect(await screen.findByText(/执行失败.*当前角色无审批权限/)).toBeTruthy()
+  expect(screen.queryByText(/内部/)).toBeNull()
+  expect(screen.queryByText(/审批未完成/)).toBeNull()
+})

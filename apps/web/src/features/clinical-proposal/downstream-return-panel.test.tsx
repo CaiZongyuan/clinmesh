@@ -89,3 +89,40 @@ it('已完诊仍显示迟到退回，已处理或只读时不提供写入口', (
   expect(screen.getByText('已重新签批')).toBeTruthy()
   expect(screen.queryByRole('button')).toBeNull()
 })
+
+it('已完成外部组收到取消更正直接展开且不提供按钮，早期已解决退回保持折叠', () => {
+  const earlierResolved = {
+    downstreamStatus: 'returned' as const,
+    downstreamStatusSeq: 2,
+    downstreamSource: 'external-system' as const,
+    downstreamReason: '早期已处理退回理由',
+    downstreamUpdatedAt: returned.updatedAt,
+    returnedBy: '医院药房',
+    returnResolution: 'resubmitted' as const,
+    returnResolvedByGroupId: 'replacement-1',
+    returnResolvedAt: returned.updatedAt,
+  }
+  const cancelledCorrection = {
+    downstreamStatus: 'cancelled' as const,
+    downstreamStatusSeq: 6,
+    downstreamSource: 'external-system' as const,
+    downstreamReason: '院内系统已完成发药后撤销单据更正',
+    downstreamUpdatedAt: returned.updatedAt,
+    returnResolution: 'correction' as const,
+  }
+  const group: ClinicalChangesetGroupView = {
+    ...returned,
+    executionBinding: 'external-write-port',
+    downstreamStatus: 'completed',
+    downstreamStatusSeq: 4,
+    downstreamSource: 'external-system',
+    downstreamReason: null,
+    returnHistory: [earlierResolved, cancelledCorrection],
+  }
+  render(<DownstreamReturnPanel changesetId="cs" groups={[group]} locale="zh-CN" onResubmit={vi.fn()} onAbandon={vi.fn()} />)
+  const correctionSection = screen.getByText('已完成 · 取消更正').closest('section')!
+  expect(correctionSection.textContent).toContain('医院系统')
+  expect(screen.getByText('院内系统已完成发药后撤销单据更正').closest('details')).toBeNull()
+  expect(screen.getByText('早期已处理退回理由').closest('details')?.open).toBe(false)
+  expect(screen.queryByRole('button')).toBeNull()
+})
