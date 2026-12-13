@@ -111,7 +111,7 @@ export function InpatientMaterialEstimates({ admission, session, locale, write, 
     })}
     {query.data?.unprepared.map(plan => <article key={`${plan.requestId}:${plan.surgeryStage ?? 'primary'}`} className="flex flex-col gap-2 rounded-md border p-3">
       <p>{requests?.find(request => request.id === plan.requestId)?.plannedProcedure.coding.display ?? plan.requestId} · {t('历史计划尚未准备预计', 'Historical plan has no estimate')}</p>
-      {editable ? <Button variant="outline" disabled={write.blocked || query.isFetching || query.error !== null} onClick={() => write.mutation.mutate({ operation: 'inpatient.material-estimate.request', input: {
+      {editable ? <Button agentResponsibility variant="outline" disabled={write.blocked || query.isFetching || query.error !== null} onClick={() => write.mutation.mutate({ operation: 'inpatient.material-estimate.request', input: {
         admissionId: admission.id, requestId: plan.requestId, expectedRequestVersion: plan.requestVersion, expectedVersion: 0, expectedBasisFingerprint: plan.basisFingerprint,
       }, isCurrent })}>{t('为此计划准备一次预计', 'Prepare one estimate for this plan')}</Button> : null}
     </article>)}
@@ -280,7 +280,7 @@ function EstimateEditor({ estimate, admission, title, reservations, encounterVer
       {!pciCurrent ? <Alert><AlertDescription>{t('选型参数或绑定报告已更新，当前输入仍保留。请核对最新参数后再继续。', 'The selection draft or linked report changed. Your input is retained; review the latest parameters before continuing.')}
         <Button variant="outline" disabled={blocked || !current} onClick={() => { setReviewed(null); setPciEditing(value => value && { ...pciDraft, parameters: value.parameters }) }}>{t('保留输入并核对最新选型', 'Keep edits after reviewing the latest selection parameters')}</Button>
       </AlertDescription></Alert> : null}
-      {editable && preoperative ? <Button variant="outline" disabled={blocked || !current || !pciEditing || !pciCurrent || pciParameters?.success !== true}
+      {editable && preoperative ? <Button agentResponsibility variant="outline" disabled={blocked || !current || !pciEditing || !pciCurrent || pciParameters?.success !== true}
         onClick={() => { void savePci() }}>{t('保存选型参数', 'Save selection parameters')}</Button> : null}
     </> : null}
     {estimate.missing.length > 0 ? <Alert><AlertDescription><ul>{estimate.missing.map(reason => <li key={reason}>{reason}</li>)}</ul></AlertDescription></Alert> : null}
@@ -301,8 +301,8 @@ function EstimateEditor({ estimate, admission, title, reservations, encounterVer
       {estimate.analysis.sources.materialEvidence.map(evidence => <div key={evidence.id}><p>{evidence.id} · {evidence.version} · {evidence.specification}</p><p>{evidence.scope}</p><p>{evidence.applicability}</p><p>{evidence.compatibility}</p><p>{evidence.quantityBasis}</p><p>{evidence.sourceLocator}</p></div>)}
     </details> : null}
     {editable ? <div className="flex flex-wrap gap-2">
-      <Button variant="outline" disabled={blocked || !current || !preoperative || ['queued', 'running', 'unknown'].includes(estimate.status) || editing !== null && (!fingerprintCurrent || !draftCurrent || !saveInput.success)} onClick={() => { void reestimate() }}>{t('重新预计，保留耗材清单', 'Re-estimate and retain material list')}</Button>
-      {['queued', 'running'].includes(estimate.status) ? <Button variant="outline" disabled={blocked || !current} onClick={() => write.mutation.mutate({ operation: 'inpatient.material-estimate.cancel', input: common, isCurrent })}>{t('取消本次预计', 'Cancel this estimate')}</Button> : null}
+      <Button agentResponsibility variant="outline" disabled={blocked || !current || !preoperative || ['queued', 'running', 'unknown'].includes(estimate.status) || editing !== null && (!fingerprintCurrent || !draftCurrent || !saveInput.success)} onClick={() => { void reestimate() }}>{t('重新预计，保留耗材清单', 'Re-estimate and retain material list')}</Button>
+      {['queued', 'running'].includes(estimate.status) ? <Button agentResponsibility variant="outline" disabled={blocked || !current} onClick={() => write.mutation.mutate({ operation: 'inpatient.material-estimate.cancel', input: common, isCurrent })}>{t('取消本次预计', 'Cancel this estimate')}</Button> : null}
       <Button variant="outline" disabled={blocked || !current || eligible.length === 0 || estimate.status === 'unknown'} onClick={() => adopt(eligible.map(candidate => ({ materialId: candidate.materialId,
         catalogVersion: candidate.catalogVersion, quantity: candidate.expectedQuantity!, reason: candidate.quantityBasis })), null)}>{t('从有效院内方案带入', 'Use verified hospital plan')}</Button>
     </div> : null}
@@ -355,7 +355,7 @@ function EstimateEditor({ estimate, admission, title, reservations, encounterVer
           <Button variant="outline" disabled={blocked || !current || !supported} onClick={() => update({ basisFingerprint: estimate.basisFingerprint, analysisId: null })}>{t('按当前依据核对耗材清单', 'Review material list against current sources')}</Button>
         </AlertDescription></Alert> : null}
         {!supported && value.items.length > 0 ? <Alert><AlertDescription>{t('具体产品或数量尚未通过当前依据核对。可保存耗材清单，核对通过前不能确认为预留。', 'The product or quantity is not verified against current evidence. You may save the material list; reservation confirmation requires verification.')}</AlertDescription></Alert> : null}
-        <Button variant="outline" disabled={blocked || !current || !fingerprintCurrent || !draftCurrent || !saveInput.success || editing === null} onClick={() => { void save().catch(() => undefined) }}>{t('保存耗材清单', 'Save material list')}</Button>
+        <Button agentResponsibility variant="outline" disabled={blocked || !current || !fingerprintCurrent || !draftCurrent || !saveInput.success || editing === null} onClick={() => { void save().catch(() => undefined) }}>{t('保存耗材清单', 'Save material list')}</Button>
       </> : <p>{value.note}</p>}
     </FieldGroup></FieldSet></AgentDraftField>
     {saving ? <p role="status">{t('正在保存耗材清单', 'Saving material list')}</p> : null}

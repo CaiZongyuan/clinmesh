@@ -75,11 +75,11 @@ export function StartCaseVisitSheet({ locale, onOpenChange, open, profileId, syn
             <Button data-agent-responsibility="" disabled={write.blocked} onClick={() => { if (!write.blocked) { discardUnread(); setConfirmDiscard(false) } }}>{zh ? '确认丢弃草稿' : 'Confirm draft discard'}</Button>
           </div> : null}
         </Alert>}
-        {pending === undefined ? null : <Alert><AlertTitle>{zh ? '原门诊开始结果待确认' : 'Original outpatient start needs recovery'}</AlertTitle><AlertDescription>{pending.continuation.current.name}</AlertDescription>{ownPending ? <Button disabled={write.mutation.isPending || write.storageFailure !== null} onClick={() => write.mutation.mutate(undefined)} variant="outline">{zh ? '查询原门诊开始结果' : 'Recover original outpatient start'}</Button> : null}</Alert>}
+        {pending === undefined ? null : <Alert><AlertTitle>{zh ? '原门诊开始结果待确认' : 'Original outpatient start needs recovery'}</AlertTitle><AlertDescription>{pending.continuation.current.name}</AlertDescription>{ownPending ? <Button agentResponsibility disabled={write.mutation.isPending || write.storageFailure !== null} onClick={() => write.mutation.mutate(undefined)} variant="outline">{zh ? '查询原门诊开始结果' : 'Recover original outpatient start'}</Button> : null}</Alert>}
         {ownPending ? <ContinuationDraftRecovery write={write} locale={locale} /> : null}
         {error === null ? null : <Alert variant="destructive"><AlertTitle>{zh ? '门诊就诊启动失败' : 'Could not start the outpatient visit'}</AlertTitle><AlertDescription>{getWorkspaceErrorMessage(error, messages)}</AlertDescription></Alert>}
       </div>
-      <SheetFooter><Button disabled={!valid || catalog.isFetching || state.error !== null || write.blocked} onClick={start}><UserPlusIcon aria-hidden="true" data-icon="inline-start" />{title}</Button></SheetFooter>
+      <SheetFooter><Button agentResponsibility disabled={!valid || catalog.isFetching || state.error !== null || write.blocked} onClick={start}><UserPlusIcon aria-hidden="true" data-icon="inline-start" />{title}</Button></SheetFooter>
     </SheetContent>
   </Sheet>
 }

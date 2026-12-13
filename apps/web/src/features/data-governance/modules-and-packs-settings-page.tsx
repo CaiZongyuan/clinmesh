@@ -1080,6 +1080,7 @@ export function ModulesAndPacksSettingsPage({
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-2">
             <Button
+              agentResponsibility
               disabled={syncCatalogMutation.isPending}
               onClick={() => syncCatalogMutation.mutate()}
               size="sm"
@@ -1358,6 +1359,7 @@ export function ModulesAndPacksSettingsPage({
                 </Button>
               ) : null}
               <Button
+                agentResponsibility
                 data-testid="save-assembly-profile-btn"
                 disabled={!isDirty || selectionViolations.length > 0 || saveProfileMutation.isPending || isRestartBusy}
                 onClick={() => {
@@ -2155,6 +2157,7 @@ export function ModulesAndPacksSettingsPage({
                                 zh={zh}
                               >
                                 <Button
+                                  agentResponsibility
                                   aria-label={zh ? `校验 ${entry.packId}@${entry.version}` : `Verify ${entry.packId}@${entry.version}`}
                                   disabled={!entry.canVerify || isVerifyingThis}
                                   onClick={() => verifyPackMutation.mutate(entry)}

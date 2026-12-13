@@ -1161,7 +1161,7 @@ function PciStepTwoCard({ admission, plan, estimateQueryKey, selDone, done, sele
         <span className="inline-grid size-5 place-items-center rounded-full border border-info text-[11px] font-semibold text-info">2</span>
         <h4 className="text-sm font-semibold">{t('手术耗材', 'Surgical materials')}</h4>
       </div>
-      {canWrite && loading && estimate ? <Button type="button" variant="outline" size="sm" className="h-6 px-2 text-xs" disabled={blocked} onClick={() => write.mutation.mutate({ operation: 'inpatient.material-estimate.cancel', input: { admissionId: admission.id, requestId: plan.id, expectedRequestVersion: estimate.requestVersion, expectedVersion: estimate.version, expectedBasisFingerprint: estimate.basisFingerprint } })}>{t('取消本次预计', 'Cancel estimate')}</Button> : null}
+      {canWrite && loading && estimate ? <Button agentResponsibility type="button" variant="outline" size="sm" className="h-6 px-2 text-xs" disabled={blocked} onClick={() => write.mutation.mutate({ operation: 'inpatient.material-estimate.cancel', input: { admissionId: admission.id, requestId: plan.id, expectedRequestVersion: estimate.requestVersion, expectedVersion: estimate.version, expectedBasisFingerprint: estimate.basisFingerprint } })}>{t('取消本次预计', 'Cancel estimate')}</Button> : null}
     </div>
     {estimateList.isError || estimateList.failureCount > 0 ? <Alert variant="destructive"><AlertDescription>
       {t('完整清单读取失败，已保留最近保存的选择。', 'The full list could not be read. The latest saved selection is retained.')}

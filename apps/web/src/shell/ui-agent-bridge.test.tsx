@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Button } from '@clinmesh/ui/components/button'
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@clinmesh/ui/components/collapsible'
 import { Checkbox } from '@clinmesh/ui/components/checkbox'
@@ -45,6 +46,7 @@ vi.mock('@ui-sdk/react/agent', async (importOriginal) => {
 
 let bridge: (typeof import('./ui-agent-bridge.ts'))['clinmeshUiAgentBridge']
 let clinmeshUiAgentBridge: typeof bridge
+let isElementOnSingleTrackSurface: (typeof import('./ui-agent-bridge.ts'))['isElementOnSingleTrackSurface']
 let useActiveEncounterStore: (typeof import('./active-encounter-context.tsx'))['useActiveEncounterStore']
 let previousModelContextDescriptor: PropertyDescriptor | undefined
 
@@ -61,6 +63,7 @@ beforeAll(async () => {
   const mod = await import('./ui-agent-bridge.ts')
   bridge = mod.clinmeshUiAgentBridge
   clinmeshUiAgentBridge = bridge
+  isElementOnSingleTrackSurface = mod.isElementOnSingleTrackSurface
   useActiveEncounterStore = (await import('./active-encounter-context.tsx')).useActiveEncounterStore
 })
 
@@ -91,8 +94,10 @@ describe('ui-agent-bridge WebMCP confirmation gate', () => {
       webmcp: async () => (await captured.tools.get('act')!.execute({ steps: [{ ref, action: 'press' }] }) as { ok: boolean }).ok,
       webmcpLabel: async () => {
         const before = bridge.getConfirmLog().length
+        const confirmAttr = button.getAttribute('data-agent-confirm')
+        const expectedMessage = confirmAttr ? `The person said no to "${confirmAttr}".` : `The app refused press on ${ref}.`
         const result = await captured.tools.get('act')!.execute({ steps: [{ ref: label, action: 'press' }] })
-        expect(result).toMatchObject({ ok: false, error: { message: `The app refused press on ${ref}.` } })
+        expect(result).toMatchObject({ ok: false, error: { message: expectedMessage } })
         expect(bridge.getConfirmLog().slice(before)).toEqual([expect.objectContaining({
           ref, approved: false, confirm: '请由本人核对并操作该控件，助手只能定位与说明。',
         })])
@@ -144,6 +149,375 @@ describe('ui-agent-bridge WebMCP confirmation gate', () => {
     expect(approve).not.toHaveBeenCalled()
     fireEvent.click(button)
     expect(reject).toHaveBeenCalledExactlyOnceWith('00000000-0000-4000-8000-000000000001')
+  })
+
+  it('旧私稿横幅「迁入/丢弃」拒绝助手代点并高亮，人工点击才触发迁入或清除', async () => {
+    const { LegacyDraftMigrationBanner } = await import('../features/outpatient/legacy-draft-migration-banner.tsx')
+    const key = `clinmesh.outpatient-investigation.prescription:v1:${JSON.stringify(['actor', 'case-legacy-gate', 'enc-legacy-gate', 'prescription'])}`
+    sessionStorage.setItem(key, JSON.stringify({ version: 1, dirty: true, mode: 'no-medication', items: [] }))
+    const onMigrate = vi.fn().mockResolvedValue({})
+    try {
+      render(
+        <main>
+          <LegacyDraftMigrationBanner
+            caseId="case-legacy-gate"
+            encounterId="enc-legacy-gate"
+            changeset={null}
+            locale="zh-CN"
+            onMigrate={onMigrate}
+          />
+        </main>,
+      )
+      bridge.setConfirmPolicy('allow')
+      const migrateBtn = await expectDoctorOnly('迁入')
+      const discardBtn = await expectDoctorOnly('丢弃')
+      expect(onMigrate).not.toHaveBeenCalled()
+      expect(sessionStorage.getItem(key)).not.toBeNull()
+      fireEvent.click(migrateBtn)
+      await waitFor(() => expect(onMigrate).toHaveBeenCalledTimes(1))
+      await waitFor(() => expect(sessionStorage.getItem(key)).toBeNull())
+      expect(discardBtn).toBeTruthy()
+    } finally {
+      sessionStorage.removeItem(key)
+    }
+  })
+
+  it('门诊已采纳检查行「移除」与专病组套「套用专病组套」拒绝助手代点并高亮', async () => {
+    const { OutpatientInvestigationDraftList } = await import('../features/outpatient/outpatient-investigation-draft-list.tsx')
+    const { OrderSetSelectorBar } = await import('../features/pharmacy/order-set-selector.tsx')
+    const onRemove = vi.fn()
+    const onApply = vi.fn().mockResolvedValue({ addedCount: 0, reviewCount: 0 })
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+    try {
+      render(
+        <QueryClientProvider client={queryClient}>
+          <main>
+            <OutpatientInvestigationDraftList
+              adoptedRows={[{ rowId: 'row-cbc', title: '血常规' }]}
+              agentAddRows={[]}
+              emptyText="暂无"
+              group={undefined}
+              investigationKind="laboratory"
+              locale="zh-CN"
+              onAdoptAll={vi.fn()}
+              onAdoptDraft={vi.fn()}
+              onDismissDraft={vi.fn()}
+              onRemoveAdoptedRow={onRemove}
+              onUndoTurn={vi.fn()}
+              readOnly={false}
+              regionLabel="待签批检验"
+            />
+            <OrderSetSelectorBar
+              draftDestination="changeset"
+              itemKinds={['laboratory', 'examination']}
+              locale="zh-CN"
+              onApply={onApply}
+              target={{ scope: 'outpatient', caseId: 'case-order-set-gate' }}
+            />
+          </main>
+        </QueryClientProvider>,
+      )
+      bridge.setConfirmPolicy('allow')
+      const removeBtn = await expectDoctorOnly('移除 血常规')
+      expect(onRemove).not.toHaveBeenCalled()
+      fireEvent.click(removeBtn)
+      expect(onRemove).toHaveBeenCalledExactlyOnceWith('row-cbc')
+
+      const details = document.querySelector('details')
+      if (details !== null) details.open = true
+      await expectDoctorOnly('套用专病组套')
+      expect(onApply).not.toHaveBeenCalled()
+    } finally {
+      queryClient.clear()
+    }
+  })
+
+  it('住院医嘱目录候选拒绝助手代点并高亮，零 changeset.edit 写入，人工仍可加入', async () => {
+    const { mountSingleTrack, cleanupSingleTrack } = await import('../features/inpatient/inpatient-single-track.fixture.tsx')
+    const state = mountSingleTrack('orders', { medicationCatalog: true, diagnosed: true })
+    const user = userEvent.setup()
+    try {
+      await user.click(await screen.findByRole('button', { name: '开立医嘱' }))
+      await user.type(screen.getByRole('textbox', { name: '医嘱项目' }), '合成药品')
+      const candidate = await screen.findByRole('button', { name: '选择合成药品' })
+      await waitFor(() => expect(candidate).toHaveProperty('disabled', false))
+      const writesBefore = state.posts.length
+      bridge.setConfirmPolicy('allow')
+      await expectDoctorOnly('选择合成药品')
+      expect(state.posts).toHaveLength(writesBefore)
+      expect(state.readChangeset()).toBeNull()
+      await user.click(candidate)
+      await waitFor(() => expect(state.readChangeset()?.groups).toHaveLength(1))
+      expect(state.posts).toHaveLength(writesBefore + 1)
+    } finally {
+      cleanupSingleTrack()
+    }
+  })
+
+  it('住院出院草稿单轨属性与桥接选择器一致，阻断容器内字段代填', async () => {
+    const { InpatientDischargeDraft } = await import('../features/inpatient/inpatient-discharge-draft.tsx')
+    const { inpatientAdmissionSchema } = await import('@clinmesh/contracts/inpatient')
+    const admission = inpatientAdmissionSchema.parse({
+      id: 'adm-discharge-gate',
+      patientId: 'pat-1',
+      patientName: '合成患者',
+      inpatientNumber: 'ZY-998',
+      admissionRoute: 'direct',
+      wardId: 'ward-1',
+      organizationId: 'org-1',
+      status: 'admitted',
+      financialStatus: 'open',
+      recordStatus: 'open',
+      registeredAt: '2026-11-03T00:00:00Z',
+      depositFen: 0,
+      chargesFen: 0,
+      versionId: '1',
+    })
+    render(
+      <main>
+        <InpatientDischargeDraft admission={admission} disabled={false} locale="zh-CN" />
+      </main>,
+    )
+    const section = screen.getByRole('region', { name: '待签批出院医嘱' })
+    expect(section.getAttribute('data-agent-single-track')).toBe('true')
+    expect(isElementOnSingleTrackSurface(section)).toBe(true)
+
+    const extraInput = document.createElement('input')
+    extraInput.setAttribute('aria-label', '出院外层附加说明')
+    section.appendChild(extraInput)
+    const staged = await bridge.stage([{ ref: '出院外层附加说明', value: '助手尝试代填出院说明' }])
+    expect(staged.applied).toEqual([])
+    expect(staged.blockedBoundary).toEqual([
+      expect.objectContaining({
+        ref: '出院外层附加说明',
+        code: 'FORM_AUTOFILL_DISABLED_FOR_SINGLE_TRACK_SURFACE',
+      }),
+    ])
+    expect(extraInput.value).toBe('')
+  })
+
+  it('门诊复诊「开始复诊」与「确认签署并完诊」拒绝助手代点并高亮，零写请求，人工点击后才推进与签署', async () => {
+    const { DoctorWorkspace } = await import('../features/outpatient/doctor-case-controller.tsx')
+    const {
+      commandResponse,
+      createMediaQueryList,
+      doctorPresentation,
+      doctorSession,
+      doctorTriage,
+      openRoleWorkspaceTab,
+      pagination,
+    } = await import('./role-workspaces.fixture.ts')
+
+    let status: 'awaiting-revisit' | 'revisit-draft' | 'awaiting-medication-payment' = 'awaiting-revisit'
+    const startRevisitCalls: string[] = []
+    const signCalls: string[] = []
+    const patient = {
+      birthDate: '1990-05-10',
+      gender: 'male' as const,
+      id: 'patient-revisit-gate',
+      identifier: 'CM-SYN-998',
+      name: '合成复诊患者',
+      synthetic: true,
+      versionId: '1',
+    }
+    const drafts = {
+      document: {
+        assessment: '甲型流感，生命体征稳定。',
+        composition: { id: 'composition-draft-1', resourceType: 'Composition' as const },
+        medicationRequestIds: ['medication-request-1'],
+        plan: '口服抗病毒药物，对症处理，必要时复诊。',
+        version: 1,
+      },
+      prescription: {
+        id: 'prescription-1',
+        items: [{
+          doseText: '75 mg',
+          frequencyCode: 'BID',
+          medicationId: 'medication-oseltamivir',
+          medicationRequestId: 'medication-request-1',
+          quantity: 10,
+          routeCode: 'PO',
+          versionId: '1',
+        }],
+        number: 'CM-RX-20260824-0998',
+        status: 'draft' as const,
+        version: 1,
+      },
+      revisit: {
+        conditionId: 'condition-1',
+        conditionVersion: '1',
+        diagnosis: { code: 'J10.1', display: '甲型流感' },
+        version: 1,
+      },
+    }
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+    vi.stubGlobal('matchMedia', vi.fn((query: string) => createMediaQueryList(query)))
+    vi.stubGlobal('ResizeObserver', class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    })
+    vi.stubGlobal('scrollTo', vi.fn())
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname === '/api/his/v1/catalogs/clinical') {
+        return Response.json({
+          laboratory: [],
+          medications: [{
+            allowedCombinationIds: [],
+            allowedCourseDays: [5],
+            allowedDoseTexts: ['75 mg'],
+            allowedFrequencyCodes: ['BID'],
+            allowedQuantities: [10],
+            allowedRouteCodes: ['PO'],
+            defaultCourseDays: 5,
+            defaultDoseText: '75 mg',
+            defaultFrequencyCode: 'BID',
+            defaultQuantity: 10,
+            defaultRouteCode: 'PO',
+            id: 'medication-oseltamivir',
+            nameEn: 'Oseltamivir capsules',
+            nameZh: '磷酸奥司他韦胶囊',
+            priceFen: 7600,
+            version: 1,
+          }],
+          prescriptionConclusionSupported: true,
+        })
+      }
+      if (url.pathname === '/api/his/v1/doctor/queue') {
+        const view = url.searchParams.get('view')
+        const inWaiting = status === 'awaiting-revisit'
+        const inActive = status === 'revisit-draft'
+        const show = (view === 'waiting' && inWaiting) || (view !== 'waiting' && inActive)
+        return Response.json({
+          items: show ? [{
+            registrationNumber: null,
+            caseId: 'case-revisit-gate',
+            diagnosticReportId: 'diagnostic-report-1',
+            encounterId: 'encounter-revisit-gate',
+            encounterVersion: status === 'awaiting-revisit' ? '5' : '6',
+            patient,
+            presentation: doctorPresentation,
+            status,
+            taskId: 'task-revisit-gate',
+            taskVersion: status === 'awaiting-revisit' ? '1' : '2',
+            triage: doctorTriage,
+          }] : [],
+          ...pagination(show ? 1 : 0),
+        })
+      }
+      if (url.pathname === '/api/his/v1/doctor/cases/case-revisit-gate') {
+        return Response.json({
+          registrationNumber: null,
+          allergies: [],
+          caseId: 'case-revisit-gate',
+          ...(status !== 'awaiting-revisit' ? { drafts } : {}),
+          encounter: {
+            id: 'encounter-revisit-gate',
+            status: status === 'awaiting-medication-payment' ? 'completed' : 'in-progress',
+            versionId: status === 'awaiting-revisit' ? '5' : status === 'revisit-draft' ? '6' : '7',
+          },
+          patient,
+          presentation: doctorPresentation,
+          priorFacts: [],
+          report: {
+            id: 'diagnostic-report-1',
+            results: [{ code: '80382-5', interpretation: 'POS', value: true }],
+            status: 'final',
+          },
+          status,
+          taskId: 'task-revisit-gate',
+          taskVersion: status === 'awaiting-revisit' ? '1' : status === 'revisit-draft' ? '2' : '3',
+          triage: doctorTriage,
+        })
+      }
+      if (url.pathname === '/api/his/v1/encounters/encounter-revisit-gate/actions/start-revisit') {
+        startRevisitCalls.push(url.pathname)
+        status = 'revisit-draft'
+        return Response.json(commandResponse({ encounterVersion: '6', status, taskVersion: '2' }))
+      }
+      if (url.pathname === '/api/his/v1/encounters/encounter-revisit-gate/actions/preview-sign') {
+        return Response.json(commandResponse({
+          commitToken: 'clinical-sign-token-998',
+          expiresAt: '2026-08-24T08:05:00.000Z',
+          medicationTotalFen: 7600,
+          previewId: 'clinical-sign-preview-998',
+          summary: {
+            diagnosis: { code: 'J10.1', display: '甲型流感' },
+            document: {
+              assessment: '甲型流感，生命体征稳定。',
+              plan: '口服抗病毒药物，对症处理，必要时复诊。',
+            },
+            medications: [{
+              medicationId: 'medication-oseltamivir',
+              medicationRequestId: 'medication-request-1',
+              nameEn: 'Oseltamivir capsules',
+              nameZh: '磷酸奥司他韦胶囊',
+              quantity: 10,
+              subtotalFen: 7600,
+              unitPriceFen: 760,
+            }],
+          },
+        }))
+      }
+      if (url.pathname === '/api/his/v1/encounters/encounter-revisit-gate/actions/sign-and-complete') {
+        signCalls.push(url.pathname)
+        status = 'awaiting-medication-payment'
+        return Response.json(commandResponse({
+          bundleId: 'bundle-998',
+          chargeItemId: 'charge-medication-998',
+          compositionId: 'composition-998',
+          encounterId: 'encounter-revisit-gate',
+          encounterVersion: '7',
+          provenanceId: 'provenance-998',
+          status,
+        }))
+      }
+      if (url.pathname.startsWith('/api/his/v1/')) {
+        return Response.json({ items: [] })
+      }
+      throw new Error(`Unexpected request: ${url.pathname}`)
+    }))
+
+    const user = userEvent.setup()
+    try {
+      render(
+        <QueryClientProvider client={queryClient}>
+          <main>
+            <DoctorWorkspace locale="zh-CN" session={doctorSession} />
+          </main>
+        </QueryClientProvider>,
+      )
+
+      await user.click(await screen.findByRole('tab', { name: '待诊' }))
+      const startRevisitBtn = await screen.findByRole('button', { name: '开始复诊' })
+      expect(startRevisitBtn).toBeTruthy()
+
+      bridge.setConfirmPolicy('allow')
+      await expectDoctorOnly('开始复诊')
+      expect(startRevisitCalls).toEqual([])
+
+      fireEvent.click(startRevisitBtn)
+      await waitFor(() => expect(startRevisitCalls).toHaveLength(1))
+      await waitFor(() => expect(screen.getByRole('tab', { name: '在诊' }).getAttribute('aria-selected')).toBe('true'))
+
+      await openRoleWorkspaceTab(user, '诊断')
+      const previewSignBtn = await screen.findByRole('button', { name: '预览签署' })
+      await expectDoctorOnly('预览签署')
+      fireEvent.click(previewSignBtn)
+
+      const confirmSignBtn = await screen.findByRole('button', { name: '确认签署并完诊' })
+      expect(confirmSignBtn.getAttribute('data-agent-confirm')).toBe('确认签署并完诊')
+      await expectDoctorOnly('确认签署并完诊')
+      expect(signCalls).toEqual([])
+
+      fireEvent.click(confirmSignBtn)
+      await waitFor(() => expect(signCalls).toHaveLength(1))
+    } finally {
+      queryClient.clear()
+      vi.unstubAllGlobals()
+    }
   })
 
   it('无同槽草稿时助手不能修改后重签，医生点击只创建一份新稿', async () => {

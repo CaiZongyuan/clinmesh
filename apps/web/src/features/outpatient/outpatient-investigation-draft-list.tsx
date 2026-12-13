@@ -161,6 +161,7 @@ export function OutpatientInvestigationDraftList({
                 actions={
                   !readOnly && removeDraft === undefined ? (
                     <Button
+                      agentResponsibility
                       aria-label={`${zh ? '移除' : 'Remove'} ${row.title}`}
                       disabled={pending}
                       onClick={() => onRemoveAdoptedRow(row.rowId)}
