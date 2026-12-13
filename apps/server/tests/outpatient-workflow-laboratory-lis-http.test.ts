@@ -6,6 +6,7 @@ import { fhirBundleSchema, fhirResourceSchema } from '@clinmesh/contracts/fhir'
 import {
   acknowledgeLaboratoryReportResponseSchema,
   apiErrorSchema,
+  billingCaseSchema,
   cancelLaboratoryRequestRequestSchema,
   completeHospitalServiceResponseSchema,
   correctLaboratoryReportResponseSchema,
@@ -17,6 +18,7 @@ import {
   orderHospitalServiceResponseSchema,
   laboratoryRequestActionResponseSchema,
   laboratoryRequestDraftResponseSchema,
+  laboratoryServiceSnapshotSchema,
   scenarioCommandResponseSchema,
   serviceCatalogSearchSchema,
   sessionContextSchema,
@@ -32,6 +34,11 @@ import { z } from 'zod'
 import { AuditQuery } from '../src/kernel/index.ts'
 import { WorkspaceContextError } from '../src/infrastructure/sqlite/workspace-repository.ts'
 import { satisfyOutpatientOrderPrerequisites } from './fixtures/outpatient-order-gate.ts'
+import {
+  persona as consultationPersona,
+  startConsultationCase,
+  StubSyntheaProvider as ConsultationStubSyntheaProvider,
+} from './fixtures/consultation.ts'
 import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import {
   signIn,
@@ -2465,6 +2472,227 @@ describe('outpatient workflow HTTP contract: laboratory requests, reports, and L
       if (queueItem === undefined) await new Promise(resolve => setTimeout(resolve, 20))
     }
     expect(queueItem).toMatchObject({ caseId: testCase.caseId, status: 'awaiting-revisit' })
+  })
+
+  it('auto-dispatches and reports hemoglobin from consultation fixture truth without duplicate charges (#983)', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'clinmesh-hemoglobin-fixture-http-'))
+    temporaryDirectories.push(directory)
+    const password = `Test-${randomUUID()}-Aa1!`
+    const runtime = await createClinMeshRuntime({
+      authBaseUrl: 'http://localhost',
+      authSecret: 'test-auth-secret-with-at-least-32-characters',
+      autoDispatchIntervalMs: 10,
+      cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
+      databasePath: join(directory, 'clinmesh.sqlite'),
+      demoPassword: password,
+      migrationMode: 'apply',
+      trustedOrigins: ['http://localhost'],
+      chatCompletionsProvider: {
+        completeJson: async input => ({
+          content: JSON.stringify(consultationPersona),
+          model: input.model,
+        }),
+      },
+      patientPersonaModel: 'fake-persona-model',
+      syntheaProvider: new ConsultationStubSyntheaProvider(),
+    })
+    runtimes.push(runtime)
+
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', password)
+    const actor = sessionContextSchema.parse(await (await runtime.app.request(
+      '/api/auth/context',
+      { headers: { cookie: adminCookie } },
+    )).json()).actor
+    const hemoglobinConcept = {
+      code: '0100401A',
+      display: '血红蛋白测定',
+      id: 'wst-886:2026:0100401A',
+      sourceLocator: 'synthetic:test:0100401A',
+      system: 'https://caizongyuan.github.io/clinmesh/fhir/CodeSystem/wst-886-2026',
+      version: '2026',
+    }
+    const hemoglobinService = laboratoryServiceSnapshotSchema.parse({
+      allowedIndicationCodes: ['clinical-assessment'],
+      componentServiceIds: [],
+      doctorOrderable: true,
+      executingDepartmentId: 'department-laboratory',
+      id: 'synthetic-outpatient-hemoglobin',
+      localCode: '0100401A',
+      nameZh: '血红蛋白测定',
+      outpatientBilling: {
+        currency: 'CNY',
+        effectiveOn: '2026-08-24',
+        id: 'synthetic-outpatient-hemoglobin-price',
+        priceFen: 800,
+        source: 'synthetic-hemoglobin-fixture',
+        unit: '项目',
+        version: 1,
+      },
+      priceFen: 800,
+      referenceConcept: hemoglobinConcept,
+      referenceReleaseId: 'synthetic-hemoglobin-release',
+      reportDefinition: {
+        conclusionTemplate: '血红蛋白测定结果已完成。',
+        results: [{
+          alternateCodings: [{ code: '718-7', system: 'http://loinc.org', version: '2.83' }],
+          referenceConcept: hemoglobinConcept,
+          referenceRange: { high: 150, low: 115, text: '115-150 g/L' },
+          unit: { code: 'g/L', display: 'g/L', system: 'http://unitsofmeasure.org' },
+          valueType: 'quantity',
+        }],
+      },
+      serviceKind: 'laboratory',
+      specimen: { code: 'whole-blood', display: '全血' },
+      tatMinutes: 20,
+      version: 1,
+    })
+    runtime.database.driver.prepare(`
+      INSERT INTO hospital_service_catalog
+        (workspace_id, epoch, service_id, code, name_zh, name_en, version, active, config_json)
+      VALUES (?, ?, ?, ?, ?, ?, 1, 1, ?)
+    `).run(
+      actor.workspaceId,
+      actor.epoch,
+      hemoglobinService.id,
+      hemoglobinService.localCode,
+      hemoglobinService.nameZh,
+      hemoglobinService.nameZh,
+      JSON.stringify({ availableScopes: ['outpatient'], laboratoryService: hemoglobinService }),
+    )
+
+    const visit = await startConsultationCase(runtime, password)
+    const doctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local', password)
+    const gate = await satisfyOutpatientOrderPrerequisites(runtime, doctorCookie, visit.outpatientCaseId)
+    const expectedVersions = { [`Encounter/${visit.encounterId}`]: gate.encounterVersion }
+
+    const draftResponse = await runtime.app.request(
+      `/api/his/v1/encounters/${visit.encounterId}/laboratory-request/draft`,
+      {
+        body: JSON.stringify({
+          expectedVersions,
+          input: {
+            catalogItemId: hemoglobinService.id,
+            expectedDraftVersion: 0,
+            indicationCode: 'clinical-assessment',
+          },
+        }),
+        headers: commandHeaders(doctorCookie),
+        method: 'PUT',
+      },
+    )
+    expect(draftResponse.status, await draftResponse.clone().text()).toBe(200)
+    const draft = laboratoryRequestDraftResponseSchema.parse(await draftResponse.json()).data
+
+    const issueResponse = await runtime.app.request(
+      `/api/his/v1/encounters/${visit.encounterId}/laboratory-request/actions/issue`,
+      {
+        body: JSON.stringify({
+          expectedVersions,
+          input: { expectedDraftVersion: draft.draftVersion },
+        }),
+        headers: commandHeaders(doctorCookie),
+        method: 'POST',
+      },
+    )
+    expect(issueResponse.status, await issueResponse.clone().text()).toBe(200)
+    const issued = issueLaboratoryRequestResponseSchema.parse(await issueResponse.json()).data
+
+    const payment = await payIndependentLaboratoryRequest(
+      runtime,
+      password,
+      visit.outpatientCaseId,
+      issued.request,
+    )
+    expect(payment.outcome).toBe('success')
+
+    const deadline = Date.now() + 5_000
+    let request:
+      | NonNullable<z.infer<typeof doctorCaseDetailSchema>['laboratoryRequests']>['requests'][number]
+      | undefined
+    while (Date.now() < deadline) {
+      const detailResponse = await runtime.app.request(
+        `/api/his/v1/doctor/cases/${visit.outpatientCaseId}`,
+        { headers: { cookie: doctorCookie } },
+      )
+      expect(detailResponse.status).toBe(200)
+      request = doctorCaseDetailSchema.parse(await detailResponse.json())
+        .laboratoryRequests?.requests.find(item => item.id === issued.request.id)
+      if (request?.status === 'reported' || request?.status === 'generation-failed') break
+      await new Promise(resolve => setTimeout(resolve, 25))
+    }
+
+    expect(request?.status, request?.generationError?.code).toBe('reported')
+    expect(request?.generationError).toBeUndefined()
+    expect(request?.report?.results).toEqual([expect.objectContaining({
+      code: '0100401A',
+      interpretation: 'normal',
+      unit: { code: 'g/L', display: 'g/L', system: 'http://unitsofmeasure.org' },
+      value: 135,
+    })])
+
+    const observationId = request?.report?.results[0]?.observationId
+    expect(observationId).toBeTruthy()
+    const observationResponse = await runtime.app.request(
+      `/fhir/R5/Observation/${observationId}`,
+      { headers: { cookie: doctorCookie } },
+    )
+    expect(observationResponse.status).toBe(200)
+    expect(fhirResourceSchema.parse(await observationResponse.json())).toMatchObject({
+      status: 'final',
+      valueQuantity: {
+        code: 'g/L',
+        system: 'http://unitsofmeasure.org',
+        unit: 'g/L',
+        value: 135,
+      },
+    })
+
+    const cashierCookie = await signIn(runtime, 'cashier@demo.clinmesh.local', password)
+    const billingResponse = await runtime.app.request(
+      `/api/his/v1/billing/cases/${visit.outpatientCaseId}`,
+      { headers: { cookie: cashierCookie } },
+    )
+    expect(billingResponse.status).toBe(200)
+    const billing = billingCaseSchema.parse(await billingResponse.json())
+    const matchingCharges = billing.charges.filter(charge => charge.requestId === issued.request.id)
+    expect(matchingCharges).toHaveLength(1)
+    expect(matchingCharges[0]).toMatchObject({
+      amountFen: 800,
+      paidFen: 800,
+      remainingFen: 0,
+      status: 'paid',
+    })
+
+    const chargeItemBundle = fhirBundleSchema.parse(await (await runtime.app.request(
+      `/fhir/R5/ChargeItem?encounter=Encounter/${visit.encounterId}&_total=accurate`,
+      { headers: { cookie: cashierCookie } },
+    )).json())
+    expect(chargeItemBundle.total).toBe(billing.charges.length)
+    const labChargeItems = (chargeItemBundle.entry ?? []).filter(entry => (
+      entry.resource?.id === matchingCharges[0]?.chargeItemId
+    ))
+    expect(labChargeItems).toHaveLength(1)
+
+    const paymentTransactions = billing.payments.filter(item => item.chargeItemId === matchingCharges[0]?.chargeItemId)
+    expect(paymentTransactions).toHaveLength(1)
+    expect(paymentTransactions[0]).toMatchObject({
+      amountFen: 800,
+      outcome: 'success',
+    })
+
+    const outboxRows = runtime.database.driver.prepare(`
+      SELECT kind, status, attempt
+      FROM outbox_event
+      WHERE workspace_id = ? AND epoch = ?
+        AND kind IN ('laboratory.accept-request', 'laboratory.start-request', 'laboratory.report-request')
+        AND json_extract(payload_json, '$.requestId') = ?
+      ORDER BY kind
+    `).all(actor.workspaceId, actor.epoch, issued.request.id)
+    expect(outboxRows).toEqual([
+      { attempt: 1, kind: 'laboratory.accept-request', status: 'completed' },
+      { attempt: 1, kind: 'laboratory.report-request', status: 'completed' },
+      { attempt: 1, kind: 'laboratory.start-request', status: 'completed' },
+    ])
   })
 
 })
