@@ -569,10 +569,13 @@ function openLegacyDatabase(capturedRoot: string, root: string) {
     const tables = z.array(z.object({ name: z.string().regex(/^\w+$/) })).parse(driver.prepare(`SELECT name FROM main.sqlite_schema
       WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('schema_migration','clinical_prompt_card_snapshot')
       AND name IN (SELECT name FROM captured.sqlite_schema WHERE type='table') ORDER BY rowid`).all())
+    const columnsSchema = z.array(z.object({ name: z.string().regex(/^\w+$/) }))
     driver.transaction(() => {
       for (const { name } of tables) {
+        const columns = columnsSchema.parse(driver.prepare(`PRAGMA main.table_info("${name}")`).all())
+          .map(column => `"${column.name}"`).join(',')
         const filter = name === 'runtime_metadata' ? "WHERE key!='clinical-evidence.subject-conversion.v1'" : ''
-        driver.exec(`INSERT OR REPLACE INTO main."${name}" SELECT * FROM captured."${name}" ${filter}`)
+        driver.exec(`INSERT OR REPLACE INTO main."${name}" (${columns}) SELECT ${columns} FROM captured."${name}" ${filter}`)
       }
     })()
     driver.exec('DETACH DATABASE captured')
@@ -1161,7 +1164,7 @@ it('W4-8a 门诊双计划一次签批，原键恢复，退出旧指纹失效', a
         target.exec(`INSERT OR REPLACE INTO main."${name}" (${columns}) SELECT ${columns} FROM fixture."${name}"`)
       }
     })()
-    expect(applyMigrations(upgraded).applied).toEqual(['0177_care-plan.sql', '0179_previsit-intake.sql'])
+    expect(applyMigrations(upgraded).applied).toEqual(['0177_care-plan.sql', '0179_previsit-intake.sql', '0180_consultation-roleplay.sql'])
     target.transaction(() => {
       const fields = 'workspace_id,epoch,plan_id,fhir_id,patient_id,origin_encounter_id,author_role_id,organization_id,status,current_version,effective_at,pack_id,pack_version,protocol_id,protocol_version,goals_json,termination_reason'
       expect(target.prepare(`INSERT INTO care_plan (${fields}) SELECT ${fields} FROM fixture.care_plan`).run().changes).toBe(2)

@@ -27,7 +27,7 @@ function queueDatabase() {
     CREATE TABLE consultation_reply_attempt (workspace_id TEXT, epoch TEXT, attempt_id TEXT, doctor_turn_id TEXT,
       encounter_id TEXT, status TEXT, started_at TEXT, deadline_at TEXT, error_code TEXT);
     CREATE TABLE consultation_turn (workspace_id TEXT, epoch TEXT, turn_id TEXT, case_id TEXT,
-      sequence INTEGER, speaker TEXT, kind TEXT);
+      sequence INTEGER, speaker TEXT, kind TEXT, source TEXT);
   `)
   return database
 }

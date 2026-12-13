@@ -72,6 +72,12 @@ export class PatientChannelRepository {
       .run(session.workspaceId, session.epoch, session.sessionId).changes === 1
   }
 
+  revokeRoleplay(workspaceId: string, epoch: string, caseId: string, now: string) {
+    this.database.driver.prepare(`UPDATE patient_channel_session SET revoked_at=?
+      WHERE workspace_id=? AND epoch=? AND scope_kind='roleplay' AND scope_id=? AND revoked_at IS NULL`)
+      .run(now, workspaceId, epoch, caseId)
+  }
+
   revoke(target: Pick<PatientChannelBinding, 'workspaceId' | 'epoch' | 'patientId'>, now: string) {
     this.database.driver.prepare(`UPDATE patient_channel_session SET revoked_at=?
       WHERE workspace_id=? AND epoch=? AND patient_id=? AND revoked_at IS NULL`)

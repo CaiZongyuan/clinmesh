@@ -86,6 +86,13 @@ it('streams committed ticks, resumes only within the same staff session and clos
     tick()
     expect(await live.next()).toMatchObject({ event: { family: 'outpatient', subjectId: triaged.caseId } })
     expect(await live.next()).toMatchObject({ event: { family: 'clock' } })
+    runtime.commands.execute({
+      context: actor, operation: 'consultation.roleplay.answer', input: {}, expectedVersions: {},
+      dataSchema: z.object({}), idempotencyKey: 'consultation-change',
+    }, () => ({ data: {}, effects: [{ kind: 'updated', reference: `Consultation/${triaged.caseId}`, versionId: '3' }] }))
+    tick()
+    expect(await live.next()).toMatchObject({ event: { family: 'outpatient', subjectId: triaged.caseId } })
+    expect(await live.next()).toMatchObject({ event: { family: 'clock' } })
     runtime.database.driver.prepare('DELETE FROM care_team_assignment WHERE subject_id = ?').run(triaged.caseId)
     expect(await slow.next()).toMatchObject({ event: { family: 'clock' } })
     await slow.reader.cancel()
