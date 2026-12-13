@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { patientChannelScopeSchema } from '@clinmesh/contracts/patient-channel'
+import { channelConsentSchema, patientChannelScopeSchema } from '@clinmesh/contracts/patient-channel'
 import type { ClinMeshDatabase } from '../../../kernel/index.ts'
 import type { PatientChannelBinding } from '../ports.ts'
 
@@ -12,6 +12,24 @@ export type StoredSession = z.infer<typeof sessionSchema>
 
 export class PatientChannelRepository {
   constructor(private readonly database: ClinMeshDatabase) {}
+
+  consent({ workspaceId, epoch, patientId }: Pick<PatientChannelBinding, 'workspaceId' | 'epoch' | 'patientId'>) {
+    return z.object({
+      ...channelConsentSchema.shape, version: z.int().positive(), basis: z.string().trim().min(1).nullable(),
+    }).optional().parse(this.database.driver.prepare(`
+      SELECT status, version, basis FROM patient_channel_consent WHERE workspace_id=? AND epoch=? AND patient_id=?
+    `).get(workspaceId, epoch, patientId)) ?? { status: 'pending' as const, version: 0, basis: null }
+  }
+
+  saveConsent({ workspaceId, epoch, patientId }: Pick<PatientChannelBinding, 'workspaceId' | 'epoch' | 'patientId'>,
+    status: z.infer<typeof channelConsentSchema>['status'], basis: string | null, now: string) {
+    this.database.driver.prepare(`
+      INSERT INTO patient_channel_consent(workspace_id,epoch,patient_id,status,basis,version,updated_at)
+      VALUES (?,?,?,?,?,1,?)
+      ON CONFLICT(workspace_id,epoch,patient_id) DO UPDATE SET
+        status=excluded.status,basis=excluded.basis,version=version+1,updated_at=excluded.updated_at
+    `).run(workspaceId, epoch, patientId, status, basis, now)
+  }
 
   replace(binding: PatientChannelBinding, sessionId: string, entryHash: string, now: string, expiresAt: string) {
     const db = this.database.driver

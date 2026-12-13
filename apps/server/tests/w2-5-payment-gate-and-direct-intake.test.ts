@@ -1,3 +1,4 @@
+import { seedPatientChannelPrincipals } from './fixtures/patient-channel-migration.ts'
 import { randomUUID } from 'node:crypto'
 import { copyFile, mkdir, mkdtemp, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -507,6 +508,7 @@ describe('Preview W2-5: 收费门禁策略、门诊直入接诊与 13 项硬锁�
     expect(freshResult.applied).toContain(TARGET_MIGRATION)
     expect(freshResult.schemaVersion).toBe(expectedSchemaVersion())
     seedPre0140State(freshDb)
+    seedPatientChannelPrincipals(freshDb)
     const freshHash = canonicalStateHash(freshDb)
 
     // 验证 3 条外键完整保留
@@ -612,7 +614,7 @@ describe('Preview W2-5: 收费门禁策略、门诊直入接诊与 13 项硬锁�
         '0144_inbound-processed-message.sql',
         '0145_command-delegation-columns.sql',
         '0146_practitioner-role-followup-nurse.sql',
-        '0147_thyroid-neck-examination.sql', '0148_care-team-assignment.sql', '0149_model-usage-feature-quotas.sql', '0150_clinical-changeset.sql', '0151_agent-action-proposal.sql', '0152_clinician-assistant-actor.sql', '0153_care-team-longitudinal-sources.sql', '0154_bedside-questionnaire-subject-kinds.sql', '0155_duty-roster-entry.sql', '0156_clinical-prompt-action-context.sql', '0157_registration-authority-takeover.sql', '0158_drop-doctor-recommendations.sql', '0159_clinical-reported-facts.sql', '0160_disease-pack-version.sql', '0161_downstream-return.sql', '0162_disease-pack-enablement.sql', '0163_patient-pack-binding.sql', '0166_diagnostic-closure.sql', '0168_patient-channel-session.sql', '0170_ambient-scribe.sql', '0172_changeset-return-source.sql', '0173_subject-stage-audit.sql',
+        '0147_thyroid-neck-examination.sql', '0148_care-team-assignment.sql', '0149_model-usage-feature-quotas.sql', '0150_clinical-changeset.sql', '0151_agent-action-proposal.sql', '0152_clinician-assistant-actor.sql', '0153_care-team-longitudinal-sources.sql', '0154_bedside-questionnaire-subject-kinds.sql', '0155_duty-roster-entry.sql', '0156_clinical-prompt-action-context.sql', '0157_registration-authority-takeover.sql', '0158_drop-doctor-recommendations.sql', '0159_clinical-reported-facts.sql', '0160_disease-pack-version.sql', '0161_downstream-return.sql', '0162_disease-pack-enablement.sql', '0163_patient-pack-binding.sql', '0166_diagnostic-closure.sql', '0168_patient-channel-session.sql', '0169_patient-channel-consent.sql', '0170_ambient-scribe.sql', '0172_changeset-return-source.sql', '0173_subject-stage-audit.sql',
       ],
       schemaVersion: expectedSchemaVersion(),
     })
@@ -745,24 +747,24 @@ describe('Preview W2-5: 收费门禁策略、门诊直入接诊与 13 项硬锁�
       workspaceId: WORKSPACE_ID,
     })).toThrow()
 
-    // 登记入站数据流系统主体 actor-previsit-intake-system 与第二名门诊医生角色
+    // 使用工作区预置的诊前主体，登记第二名门诊医生角色
     const scenarioRunId = await readScenarioRunId(runtime, doctorCookie)
-    runtime.database.driver.prepare(`
-      INSERT INTO workspace_actor (
-        workspace_id, actor_id, kind, status, created_at
-      ) VALUES (?, 'actor-previsit-intake-system', 'system', 'active', '2026-12-09T09:00:00.000Z')
-    `).run(WORKSPACE_ID)
     const secondDoctor = await provisionSecondDoctor(runtime)
     const patientB = await createSyntheticPatient(runtime, registrarCookie, 'SYS-B')
 
-    const systemContext = identity.resolveSystemActor({
+    const previsit = {
       actorId: 'actor-previsit-intake-system',
       epoch: EPOCH,
       operation: 'outpatient.case.direct-intake',
       resource: 'outpatient-case',
       scenarioRunId,
       workspaceId: WORKSPACE_ID,
-    })
+    } as const
+    expect(() => identity.resolveSystemActor(previsit)).toThrowError(expect.objectContaining({ code: 'PATIENT_CHANNEL_SCOPE_DENIED' }))
+    expect(() => identity.resolveSystemActor({
+      ...previsit, systemScope: { patientId: patientB.id, requestId: randomUUID() },
+    })).toThrowError(expect.objectContaining({ code: 'PATIENT_CHANNEL_SCOPE_DENIED' }))
+    const systemContext = identity.resolveSystemActor({ ...previsit, actorId: 'actor-system-background' })
     const outpatient = runtime.resolvePort(OUTPATIENT_PORT)
     const systemIntake = outpatient.directIntake({
       context: systemContext,
