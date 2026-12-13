@@ -3,6 +3,7 @@ import { closureCommandResponseSchema, type closureListResponseSchema, type clos
 import { Button } from '@clinmesh/ui/components/button'
 import { Checkbox } from '@clinmesh/ui/components/checkbox'
 import { Input } from '@clinmesh/ui/components/input'
+import { ResultEntry } from './result-entry.tsx'
 import { useRef, useState } from 'react'
 import type { z } from 'zod'
 import { useInpatientWriteIntent } from '../../shell/inpatient-write-intent.ts'
@@ -62,7 +63,21 @@ export default function ClosureApprovalEditor({ row, reports, session, zh, refre
     {pending && <Button data-agent-confirm="" disabled={mutation.isPending} onClick={() => mutation.mutate(undefined, { onError: refresh })}>
       {zh ? '恢复原回执' : 'Recover original receipt'}</Button>}
   </>
-  if (!row.changeset) return recovery
+  const disabled = blocked || stale || unavailable
+  const releases = <>
+    {!!row.releases?.length && !unavailable && session.actor.practitionerRoleId &&
+      <ResultEntry key={revision} role={session.actor.practitionerRoleId} closureId={closureId} zh={zh} />}
+    {row.releases?.map(item => <section key={item.releaseId} className="grid gap-1 border-t pt-2">
+      <strong>{item.reports.map(reportKey).join('、')}</strong>
+      <p>{item.explanation} · {item.nextStep}</p>
+      <p>{item.contact === 'patient-confirmed' ? (zh ? '患者已确认知晓' : 'Patient acknowledged')
+        : item.contact === 'phone-verified' ? (zh ? '已电话核实' : 'Verified by phone')
+        : item.notify ? (zh ? '等待告知' : 'Awaiting notification') : (zh ? '无需告知' : 'No contact required')}</p>
+      {row.changeset && item.notify && !['patient-confirmed', 'phone-verified'].includes(item.contact) && record('contact', item.releaseId)}
+      {row.changeset && item.responsibility === 'open' && record('disposition', item.releaseId)}
+    </section>)}
+  </>
+  if (!row.changeset) return <>{releases}{recovery}</>
   const target = { closureId, patientId, revision, changesetId: row.changeset.changesetId, rev: row.changeset.rev }
   function save(actions: Actions, field?: string) {
     submitted.current = field
@@ -77,7 +92,6 @@ export default function ClosureApprovalEditor({ row, reports, session, zh, refre
     const field = action.kind === 'release' ? formKey : action.kind === 'finish' ? 'finish' : `${action.kind}/${action.releaseId}`
     save(group, field)
   }
-  const disabled = blocked || stale || unavailable
   function record(kind: 'contact' | 'disposition' | 'recall' | 'finish', releaseId = '') {
     const field = kind === 'finish' ? kind : `${kind}/${releaseId}`
     const values = records[field] ?? { note: '', acceptedBy: '' }
@@ -150,12 +164,7 @@ export default function ClosureApprovalEditor({ row, reports, session, zh, refre
         explanation, nextStep, pendingRequestIds, reports: release?.reports ?? [{ reportId: selected.reportId, reportVersion: selected.reportVersion }], notify, needsFollowup })}>{zh ? '保存动作组' : 'Save group'}</Button>
     </>}
     {row.recalls?.map(item => <div key={item.releaseId}>{reportKey(item)}{record('recall', item.releaseId)}</div>)}
-    {row.releases?.map(item => <div key={item.releaseId}>{item.explanation} · {item.nextStep}
-      {item.notify && !['patient-confirmed', 'phone-verified'].includes(item.contact) && <>
-        <p>{zh ? '等待告知' : 'Awaiting notification'}</p>
-        {record('contact', item.releaseId)}</>}
-      {item.responsibility === 'open' && record('disposition', item.releaseId)}
-    </div>)}
+    {releases}
     {row.status === 'action-scheduled' && record('finish')}
     {recovery}
   </>

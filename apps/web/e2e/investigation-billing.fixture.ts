@@ -22,7 +22,7 @@ import {
 } from './outpatient-order-gate.fixture.ts'
 
 /** 只准备待诊病例，所有正式申请和应收均由浏览器中的医生工作流创建。 */
-export async function startInvestigationBillingServer(webRoot: string, allKinds = false, options: InvestigationReferenceOptions & { codedWhiteBloodCellCount?: boolean; includeCt?: boolean; pathologyBatch?: boolean; normalCardiovascularBaseline?: boolean } = {}) {
+export async function startInvestigationBillingServer(webRoot: string, allKinds = false, options: InvestigationReferenceOptions & { patientRoot?: string; codedWhiteBloodCellCount?: boolean; includeCt?: boolean; pathologyBatch?: boolean; normalCardiovascularBaseline?: boolean } = {}) {
   const pathologyBatch = options.pathologyBatch === true
   const additionalLaboratoryItems = options.additionalLaboratoryItems ?? []
   const directory = await mkdtemp(join(tmpdir(), 'clinmesh-investigation-billing-'))
@@ -43,6 +43,7 @@ export async function startInvestigationBillingServer(webRoot: string, allKinds 
     }
     app = await startBrowserServer(webRoot, {
       ...assets,
+      ...(options.patientRoot && { patientRoot: options.patientRoot }),
       extraEnabledModules: ['clinical-proposal'],
       activeReferenceReleaseId: 'investigation-e2e-v1', referenceDatabasePath,
       patientPersonaModel: 'synthetic-persona', syntheaProvider: new class extends StubSyntheaProvider {

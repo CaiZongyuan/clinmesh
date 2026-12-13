@@ -150,6 +150,7 @@ const serverEnvironmentSchema = z.object({
   CLINMESH_REFERENCE_VERIFY_MODE: referenceVerifyModeSchema,
   CLINMESH_TRUSTED_ORIGINS: z.string().trim().min(1).optional(),
   CLINMESH_WEB_ROOT: z.string().trim().min(1).optional(),
+  CLINMESH_PATIENT_ROOT: z.string().trim().min(1).optional(),
   CLINMESH_VOICE_ENV_FILE: z.string().trim().min(1).optional(),
   CLINMESH_VOICE_STT_MAX_CONCURRENT_PER_USER: boundedPositiveIntEnv(
     DEFAULT_VOICE_RATE_LIMIT_CONFIG.sttMaxConcurrentPerUser,
@@ -365,6 +366,7 @@ export interface ServerConfig {
   voice?: ServerVoiceConfig
   voiceLimits: VoiceRateLimitConfig
   webRoot?: string
+  patientRoot?: string
 }
 
 /** 影像素材的默认位置：清单随仓库提交于 `data/imaging/`，像素安装在不进入版本库的 `.data` 下。 */
@@ -433,6 +435,7 @@ export function readServerEnvironment(
     'CLINMESH_RUNTIME_ASSEMBLY_PATH',
     'CLINMESH_VOICE_ENV_FILE',
     'CLINMESH_WEB_ROOT',
+    'CLINMESH_PATIENT_ROOT',
   ] as const) {
     const value = fromFile[name]?.trim()
     if (value && !isAbsolute(value) && (name !== 'CLINMESH_DATABASE_PATH' || !isInMemorySqlitePath(value))) {
@@ -731,5 +734,6 @@ export function readServerConfig(
       ttsMaxRequestsPerMinGlobal: parsed.CLINMESH_VOICE_TTS_MAX_REQUESTS_PER_MIN_GLOBAL,
     },
     ...(parsed.CLINMESH_WEB_ROOT === undefined ? {} : { webRoot: parsed.CLINMESH_WEB_ROOT }),
+    ...(parsed.CLINMESH_PATIENT_ROOT === undefined ? {} : { patientRoot: parsed.CLINMESH_PATIENT_ROOT }),
   }
 }

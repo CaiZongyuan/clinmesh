@@ -83,11 +83,18 @@ packages/agent-mirage    ──> packages/contracts
 - **临床助手会话流** 由服务端 `pi-durable` 持久保存并通过 SSE 推送权威快照，前端仅持有当前选中会话与输入框草稿，不建立第二份会话真源。
 - 首诊与复诊提交时固定目标病例，导航仅在原工作台仍挂载且仍选中该病例时执行；会导航、支付、发药、退费或确认的流程一律等待服务端成功后再清理本地状态。
 
+## 患者检查结果页
+
+`apps/patient-h5` 独立挂载在 `/p/`。Preact 与 Signals 只渲染通过 `@clinmesh/contracts/patient-channel` 的 Zod Mini 校验的固定卡片。同一标签切换入口时清空内容，取消旧请求和轮询，移除令牌片段并重新核验。前进和后退均按各自历史项的页面标识重查，后台或离页清空未提交的出生日期。会话与更正见[患者通道认证](security-and-reliability.md#患者通道认证)。
+
+生产验收通过 `pnpm verify:patient-entry` 合并入口静态依赖和实际加载到结果可读的脚本，按资源去重并逐份 gzip 后求和，最多 1,000,000 字节。禁止引入 React、完整 Zod、职工代码和生成式界面运行时。
+
 ## 构建和发布
 
 | 目标 | 构建入口 | 发布方式 |
 | --- | --- | --- |
 | Web + Server + CLI + 共享包 | `pnpm build` | 单实例 Node.js 构建与本地直跑 |
+| 患者 H5 | `pnpm --filter @clinmesh/patient-h5 build`，包含在 `pnpm build` | [患者通道公网边界](../guides/deployment.md#患者通道公网边界) |
 | 交互式文档门户 | `pnpm docs:build` | GitHub Actions 自动部署至 GitHub Pages |
 
 ## 禁止的共享方式

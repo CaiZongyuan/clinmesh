@@ -984,9 +984,12 @@ describe('Preview W4-2｜四类医技更正、同事务钩子与功能检查更�
     const exchange = await runtime.app.request('/api/patient-channel/exchange', mutation('', { entryToken, birthDate }))
     expect(exchange.status, await exchange.clone().text()).toBe(200)
     const cookie = exchange.headers.get('set-cookie')!.split(';')[0]!
-    const results = await runtime.app.request('/api/patient-channel/results', { headers: { cookie } })
+    const results = await runtime.app.request('/api/patient-channel/results', { headers: { cookie, 'x-patient-page': exchange.headers.get('x-patient-page')! } })
     expect(await results.json()).toMatchObject({ releases: [{ releaseId: remaining.releaseId, confirmed: false }] })
-    const confirmation = await runtime.app.request('/api/patient-channel/results/confirm', mutation(cookie, { releaseId: remaining.releaseId }))
+    const request = mutation(cookie, { releaseId: remaining.releaseId, expectedReports: remaining.reports })
+    const confirmation = await runtime.app.request('/api/patient-channel/results/confirm', {
+      ...request, headers: { ...request.headers, 'x-patient-page': exchange.headers.get('x-patient-page')! },
+    })
     expect(confirmation.status, await confirmation.clone().text()).toBe(200)
     expect((await signedClosure()).releases).toMatchObject([{ contact: 'patient-confirmed' }])
   }, 60_000)
