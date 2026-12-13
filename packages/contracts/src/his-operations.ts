@@ -855,12 +855,12 @@ const operationCliMetadataList = [
   {
     cliPath: ['longitudinal', 'work-item', 'escalate'], id: 'longitudinal.work-item.escalate',
     identities: ['human'], mode: 'command', requirements: { expectedVersions: true, idempotency: 'required' },
-    risk: 'write', roles: ['followup-nurse', 'outpatient-doctor'], summary: '人类本人将随访工作项升级给责任医生处置', version: 1,
+    risk: 'write', roles: ['followup-nurse', 'outpatient-doctor'], summary: '人类本人将随访工作项升级给具备该主体写权的责任医生处置（目标无主体写权返回 403 WORK_ITEM_ESCALATION_TARGET_UNAUTHORIZED）', version: 1,
   },
   {
     cliPath: ['longitudinal', 'work-item', 'resolve'], id: 'longitudinal.work-item.resolve',
     identities: ['human'], mode: 'command', requirements: { expectedVersions: true, idempotency: 'required' },
-    risk: 'write', roles: ['followup-nurse', 'outpatient-doctor'], summary: '人类本人结案随访工作项（面对面工作项禁止自动完成并返回 422 WORK_ITEM_IN_PERSON_REQUIRED）', version: 1,
+    risk: 'write', roles: ['followup-nurse', 'outpatient-doctor'], summary: '人类本人结案随访工作项（面对面工作项禁止自动完成并返回 422 WORK_ITEM_IN_PERSON_REQUIRED；必答条目未补齐或含不可用答案时自动完成返回 409 WORK_ITEM_INCOMPLETE_REPLY）', version: 1,
   },
   {
     cliPath: ['longitudinal', 'closure', 'list'],

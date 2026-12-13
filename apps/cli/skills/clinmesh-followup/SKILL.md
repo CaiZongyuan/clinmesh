@@ -24,8 +24,8 @@ clinmesh longitudinal work-item read --work-item-id <work-item-id>
 
 - `claim`：随访护士可认领本岗位有权读取或处于单元池中的工作项，并同步写入 `followup-claim` 照护团队记录；门诊医生须已具备该照护计划的个人写权方可认领（仅具单元池读权的非责任医生被拒绝）。
 - `record-contact`：登记人工联系是否接通、是否已通知、是否已实际交付入口及交付依据与电话核实摘要。未接通或未交付时保持 `pending-contact` 且 `replyDeadlineAt` 为空；仅首次实际交付写入 `deliveredAt` 与 `replyDeadlineAt`，同幂等键重放或后续联系绝不续期。
-- `escalate`：将工作项升级给责任医生，提升至人工升级队列。
-- `resolve`：人工结案须填写 `resolutionKind` 与 `resolutionNote`；面对面随访工作项（`in-person-followup`）尝试自动完成返回 `422 WORK_ITEM_IN_PERSON_REQUIRED`。患者已死亡或通道死亡关闭阻断继续交付与自动外发（`409 CARE_PLAN_PATIENT_DECEASED`），全渠道退订阻断自动外发（`409 PATIENT_CHANNEL_OPTED_OUT`）。
+- `escalate`：将工作项升级给具备该随访主体写权的责任医生，提升至人工升级队列；目标医生无该主体写权（含同机构非照护团队或仅具单元池读权）时返回 `403 WORK_ITEM_ESCALATION_TARGET_UNAUTHORIZED`，绝不静默扩大照护团队访问范围。
+- `resolve`：人工结案须填写 `resolutionKind` 与 `resolutionNote`；面对面随访工作项（`in-person-followup`）尝试自动完成返回 `422 WORK_ITEM_IN_PERSON_REQUIRED`；常规工作项自动完成前须核验随访卡全部必答条目均已有可用答案（部分回复及“记不清/未查”等不可用答案返回 `409 WORK_ITEM_INCOMPLETE_REPLY` 并保持待补答，部分回复中的红旗仍立即升级）。患者已死亡或通道死亡关闭阻断继续交付与自动外发（`409 CARE_PLAN_PATIENT_DECEASED`），全渠道退订阻断自动外发（`409 PATIENT_CHANNEL_OPTED_OUT`）。
 
 ```bash
 clinmesh longitudinal work-item claim --work-item-id <work-item-id> --input '{"expectedRevision":1}' --idempotency-key <key>

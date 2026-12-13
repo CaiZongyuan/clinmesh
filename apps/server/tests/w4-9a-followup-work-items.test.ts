@@ -26,16 +26,18 @@ async function activatePlanInP03(
     pack?: { packId: string; packVersion: string }
     gender?: 'male' | 'female'
     birthDate?: string
+    seedCatalog?: boolean
   },
 ) {
   const { runtime } = harness
   const admin = await presetSmokeLogin(runtime, harness.adminEmail)
-  const doctor = await presetSmokeDoctor(runtime, admin, true)
+  const doctor = await presetSmokeDoctor(runtime, admin, true, options?.seedCatalog ?? true)
   const otherDoctor = await presetSmokeDoctor(runtime, admin, false, false)
   const nurse = await createFollowupNurseAccountFixture(runtime, {
     adminCookie: admin.cookie,
     adminPractitionerRoleId: admin.context.actor.practitionerRoleId,
     departmentId: 'dept-w313',
+    suffix: randomUUID().slice(0, 8),
   })
   const nurseHeaders = { ...doctor.headers, cookie: nurse.cookie, 'x-clinmesh-practitioner-role': nurse.practitionerRoleId }
   const actor = (await runtime.resolvePort(IDENTITY_PORT).resolveSessionContext(new Headers(doctor.headers))).actor
@@ -1147,6 +1149,389 @@ it('W4-9a P2 升级认领权流转：护士认领后手动或红旗升级，被�
     ).all(actor.workspaceId, actor.epoch) as Array<{ operation: string }>).map(row => row.operation)
     expect(auditOps.filter(op => op === 'longitudinal.work-item.claim-handoff')).toHaveLength(2)
     expect(auditOps.filter(op => op === 'longitudinal.work-item.escalation-claimed')).toHaveLength(2)
+  } finally {
+    await harness.close()
+  }
+})
+
+it('W4-9a 临床安全：部分回复与记不清/未查禁止自动完成，补齐必答后方可自动完成且部分回复红旗仍立即升级', async () => {
+  let wallMs = Date.parse('2026-06-01T02:00:00.000Z')
+  const harness = await createPresetSmokeRuntime('p-03', { now: () => new Date(wallMs) })
+  try {
+    const { runtime } = harness
+    const { doctor, nurseHeaders, actor, patientId } = await activatePlanInP03(harness, {
+      unitPool: false,
+      assignNurse: true,
+    })
+    const clockCtx = { workspaceId: actor.workspaceId, epoch: actor.epoch, scenarioRunId: actor.scenarioRunId }
+    const startMs = Date.parse(runtime.businessClock.now(clockCtx))
+    wallMs = startMs + 15 * 86_400_000
+    if (runtime.businessClock instanceof WallBusinessClock) {
+      runtime.businessClock.triggerTick(clockCtx)
+    } else {
+      runtime.businessClock.advanceTo(clockCtx, new Date(wallMs).toISOString())
+    }
+    await runtime.businessClock.waitForDueWork(clockCtx)
+
+    const items = workItemListOutput.parse(await (await runtime.app.request(
+      `/api/his/v1/longitudinal/work-items?patientId=${patientId}`, { headers: doctor.headers },
+    )).json()).workItems
+    const t7 = items.find(item => item.timepointId === 't-plus-7')!
+    const t14 = items.find(item => item.timepointId === 't-plus-14')!
+    expect(t7).toBeDefined()
+    expect(t14).toBeDefined()
+
+    const postNurse = (path: string, body: unknown) => runtime.app.request(path, {
+      method: 'POST',
+      headers: { ...nurseHeaders, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': randomUUID() },
+      body: JSON.stringify(body),
+    })
+
+    // 护士认领并交付 T+7 入口
+    const t7Claim = workItemMutationOutput.parse(await (await postNurse(
+      `/api/his/v1/longitudinal/work-items/${t7.workItemId}/claim`,
+      { input: { expectedRevision: t7.revision } },
+    )).json()).data.workItem
+    const t7Delivered = workItemMutationOutput.parse(await (await postNurse(
+      `/api/his/v1/longitudinal/work-items/${t7.workItemId}/record-contact`,
+      {
+        input: {
+          expectedRevision: t7Claim.revision,
+          connected: true,
+          notified: true,
+          entryDelivered: true,
+          deliveryChannel: 'manual-phone',
+          deliveryBasis: '电话核实并发送随访入口',
+          outcome: 'entry-delivered',
+        },
+      },
+    )).json()).data.workItem
+    expect(t7Delivered.status).toBe('awaiting-patient')
+
+    const workItemPort = runtime.resolvePort(CARE_WORK_ITEM_PORT)
+
+    // 1. 仅回答他汀依从性（未答胸痛、大出血等必答条目）-> 常规分档但保持未完成等待补答，禁止自动完成
+    const partialStatin = workItemPort.recordPatientReply(clockCtx, {
+      workItemId: t7.workItemId,
+      replyId: randomUUID(),
+      sourceReference: `FollowUpReply/${t7.workItemId}/r-partial-statin`,
+      sourceVersion: '1',
+      items: [
+        { collectionItemId: 't7-statin-adherence', presence: 'present', adherenceStatus: 'adherent', rawAnswerText: '他汀每天按时服用' },
+      ],
+    }, randomUUID())
+    expect(partialStatin.triageResult.severity).toBe('routine')
+    expect(partialStatin.workItem).toMatchObject({ tier: 'routine', status: 'awaiting-patient' })
+
+    const rejectPartialAuto = await postNurse(`/api/his/v1/longitudinal/work-items/${t7.workItemId}/resolve`, {
+      input: { expectedRevision: partialStatin.workItem.revision, mode: 'auto-complete' },
+    })
+    expect(rejectPartialAuto.status, await rejectPartialAuto.clone().text()).toBe(409)
+    expect(await rejectPartialAuto.json()).toMatchObject({ error: { code: 'WORK_ITEM_INCOMPLETE_REPLY' } })
+
+    // 2. 补答其余条目但必答安全项（胸痛）填“记不清”(unknown) -> 仍不得自动完成，且保留第一轮他汀答案
+    const unknownChestPain = workItemPort.recordPatientReply(clockCtx, {
+      workItemId: t7.workItemId,
+      replyId: randomUUID(),
+      sourceReference: `FollowUpReply/${t7.workItemId}/r-unknown-chest-pain`,
+      sourceVersion: '2',
+      items: [
+        { collectionItemId: 't7-chest-pain', presence: 'unknown', rawAnswerText: '记不清近几天有没有胸痛' },
+        { collectionItemId: 't7-major-bleeding', presence: 'absent', rawAnswerText: '没有黑便或呕血' },
+        { collectionItemId: 't7-minor-bleeding', presence: 'absent', rawAnswerText: '没有牙龈出血或瘀青' },
+        { collectionItemId: 't7-dapt-adherence', presence: 'present', adherenceStatus: 'adherent', rawAnswerText: '双抗按时服药未漏服' },
+        { collectionItemId: 't7-dapt-discontinuation-intent', presence: 'absent', rawAnswerText: '没有停药打算' },
+      ],
+    }, randomUUID())
+    expect(unknownChestPain.triageResult.severity).toBe('routine')
+    expect(unknownChestPain.workItem).toMatchObject({ tier: 'routine', status: 'awaiting-patient' })
+    expect(unknownChestPain.workItem.replyPayload?.items.map(item => item.collectionItemId)).toEqual(
+      expect.arrayContaining([
+        't7-statin-adherence',
+        't7-chest-pain',
+        't7-major-bleeding',
+        't7-minor-bleeding',
+        't7-dapt-adherence',
+        't7-dapt-discontinuation-intent',
+      ]),
+    )
+
+    const rejectUnknownAuto = await postNurse(`/api/his/v1/longitudinal/work-items/${t7.workItemId}/resolve`, {
+      input: { expectedRevision: unknownChestPain.workItem.revision, mode: 'auto-complete' },
+    })
+    expect(rejectUnknownAuto.status, await rejectUnknownAuto.clone().text()).toBe(409)
+    expect(await rejectUnknownAuto.json()).toMatchObject({ error: { code: 'WORK_ITEM_INCOMPLETE_REPLY' } })
+
+    // 3. 补齐胸痛为明确阴性（absent）后全部必答条目均有可用答案 -> 允许自动完成，之后拒收后续回复
+    const completedReply = workItemPort.recordPatientReply(clockCtx, {
+      workItemId: t7.workItemId,
+      replyId: randomUUID(),
+      sourceReference: `FollowUpReply/${t7.workItemId}/r-complete`,
+      sourceVersion: '3',
+      items: [
+        { collectionItemId: 't7-chest-pain', presence: 'absent', rawAnswerText: '确认无持续胸痛或静息胸闷' },
+      ],
+    }, randomUUID())
+    expect(completedReply.triageResult.severity).toBe('routine')
+    expect(completedReply.workItem).toMatchObject({ tier: 'routine', status: 'in-progress' })
+
+    const autoCompletedRes = await postNurse(`/api/his/v1/longitudinal/work-items/${t7.workItemId}/resolve`, {
+      input: { expectedRevision: completedReply.workItem.revision, mode: 'auto-complete' },
+    })
+    expect(autoCompletedRes.status, await autoCompletedRes.clone().text()).toBe(200)
+    expect(workItemMutationOutput.parse(await autoCompletedRes.json()).data.workItem).toMatchObject({
+      status: 'auto-completed',
+      tier: 'routine',
+    })
+
+    expect(() => workItemPort.recordPatientReply(clockCtx, {
+      workItemId: t7.workItemId,
+      replyId: randomUUID(),
+      sourceReference: `FollowUpReply/${t7.workItemId}/r-after-terminal`,
+      sourceVersion: '4',
+      items: [
+        { collectionItemId: 't7-chest-pain', presence: 'absent', rawAnswerText: '重复补答' },
+      ],
+    }, randomUUID())).toThrowError(expect.objectContaining({ status: 409, code: 'WORKFLOW_CONFLICT' }))
+
+    // 4. T+14 先部分回复血压（不自动完成），后续部分回复中仅上报大出血红旗 -> 立即升级为 urgent-red-flag
+    const t14Claim = workItemMutationOutput.parse(await (await postNurse(
+      `/api/his/v1/longitudinal/work-items/${t14.workItemId}/claim`,
+      { input: { expectedRevision: t14.revision } },
+    )).json()).data.workItem
+    const t14PartialBp = workItemPort.recordPatientReply(clockCtx, {
+      workItemId: t14.workItemId,
+      replyId: randomUUID(),
+      sourceReference: `FollowUpReply/${t14.workItemId}/r-bp-only`,
+      sourceVersion: '1',
+      items: [
+        { collectionItemId: 't14-systolic-bp', presence: 'present', numericValue: 122, unit: 'mmHg', rawAnswerText: '居家收缩压 122 mmHg' },
+      ],
+    }, randomUUID())
+    expect(t14PartialBp.triageResult.severity).toBe('routine')
+    expect(t14PartialBp.workItem).toMatchObject({ tier: 'routine', status: 'awaiting-patient' })
+    expect(t14Claim.claimedByRoleId).toBeTruthy()
+
+    const rejectT14Auto = await postNurse(`/api/his/v1/longitudinal/work-items/${t14.workItemId}/resolve`, {
+      input: { expectedRevision: t14PartialBp.workItem.revision, mode: 'auto-complete' },
+    })
+    expect(rejectT14Auto.status, await rejectT14Auto.clone().text()).toBe(409)
+    expect(await rejectT14Auto.json()).toMatchObject({ error: { code: 'WORK_ITEM_INCOMPLETE_REPLY' } })
+
+    const t14PartialRedFlag = workItemPort.recordPatientReply(clockCtx, {
+      workItemId: t14.workItemId,
+      replyId: randomUUID(),
+      sourceReference: `FollowUpReply/${t14.workItemId}/r-redflag`,
+      sourceVersion: '2',
+      items: [
+        { collectionItemId: 't14-major-bleeding', presence: 'present', rawAnswerText: '今日出现黑便两次' },
+      ],
+    }, randomUUID())
+    expect(t14PartialRedFlag.triageResult.severity).toBe('urgent-red-flag')
+    expect(t14PartialRedFlag.triageResult.urgentBypassQuietHours).toBe(true)
+    expect(t14PartialRedFlag.triageResult.medicalGuidanceZh).toContain('急诊')
+    expect(t14PartialRedFlag.workItem).toMatchObject({
+      tier: 'urgent-red-flag',
+      status: 'pending-escalation',
+      escalatedToRoleId: actor.practitionerRoleId,
+    })
+
+    // 5. 糖尿病肾病包 T+14 必查肌酐填“未查”(unknown) 阻断自动完成；补齐正常肌酐并成功派生 eGFR 后可自动完成
+    const t2dm = await activatePlanInP03(harness, {
+      unitPool: false,
+      assignNurse: true,
+      pack: { packId: 't2dm-renal-care', packVersion: '2026-12-11.r1' },
+      gender: 'male',
+      birthDate: '1965-05-12',
+      seedCatalog: false,
+    })
+    wallMs = wallMs + 15 * 86_400_000
+    if (runtime.businessClock instanceof WallBusinessClock) {
+      runtime.businessClock.triggerTick(clockCtx)
+    } else {
+      runtime.businessClock.advanceTo(clockCtx, new Date(wallMs).toISOString())
+    }
+    await runtime.businessClock.waitForDueWork(clockCtx)
+    const t2dmItems = workItemListOutput.parse(await (await runtime.app.request(
+      `/api/his/v1/longitudinal/work-items?patientId=${t2dm.patientId}`, { headers: t2dm.doctor.headers },
+    )).json()).workItems
+    const t2dmT14 = t2dmItems.find(item => item.timepointId === 't-plus-14')!
+    expect(t2dmT14).toBeDefined()
+
+    const t2dmPostNurse = (path: string, body: unknown) => runtime.app.request(path, {
+      method: 'POST',
+      headers: { ...t2dm.nurseHeaders, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': randomUUID() },
+      body: JSON.stringify(body),
+    })
+
+    const t2dmUncheckedScr = workItemPort.recordPatientReply(clockCtx, {
+      workItemId: t2dmT14.workItemId,
+      replyId: randomUUID(),
+      sourceReference: `FollowUpReply/${t2dmT14.workItemId}/r-unchecked-scr`,
+      sourceVersion: '1',
+      items: [
+        { collectionItemId: 't14-hypoglycemia-check', presence: 'absent', rawAnswerText: '无低血糖发作' },
+        { collectionItemId: 't14-serum-creatinine', presence: 'unknown', rawAnswerText: '尚未抽血未查' },
+        { collectionItemId: 't14-systolic-bp', presence: 'present', numericValue: 126, unit: 'mmHg', rawAnswerText: '收缩压 126 mmHg' },
+        { collectionItemId: 't14-antidiabetic-adherence', presence: 'present', adherenceStatus: 'adherent', rawAnswerText: '按时服用降糖药' },
+      ],
+    }, randomUUID())
+    expect(t2dmUncheckedScr.workItem).toMatchObject({ tier: 'routine', status: 'awaiting-patient' })
+    const rejectUncheckedAuto = await t2dmPostNurse(`/api/his/v1/longitudinal/work-items/${t2dmT14.workItemId}/resolve`, {
+      input: { expectedRevision: t2dmUncheckedScr.workItem.revision, mode: 'auto-complete' },
+    })
+    expect(rejectUncheckedAuto.status, await rejectUncheckedAuto.clone().text()).toBe(409)
+    expect(await rejectUncheckedAuto.json()).toMatchObject({ error: { code: 'WORK_ITEM_INCOMPLETE_REPLY' } })
+
+    const t2dmCompleteScr = workItemPort.recordPatientReply(clockCtx, {
+      workItemId: t2dmT14.workItemId,
+      replyId: randomUUID(),
+      sourceReference: `FollowUpReply/${t2dmT14.workItemId}/r-normal-scr`,
+      sourceVersion: '2',
+      items: [
+        { collectionItemId: 't14-serum-creatinine', presence: 'present', numericValue: 80, unit: 'umol/L', rawAnswerText: '血肌酐 80 umol/L' },
+      ],
+    }, randomUUID())
+    expect(t2dmCompleteScr.triageResult.severity).toBe('routine')
+    expect(t2dmCompleteScr.workItem).toMatchObject({ tier: 'routine', status: 'in-progress' })
+
+    const t2dmAutoOk = await t2dmPostNurse(`/api/his/v1/longitudinal/work-items/${t2dmT14.workItemId}/resolve`, {
+      input: { expectedRevision: t2dmCompleteScr.workItem.revision, mode: 'auto-complete' },
+    })
+    expect(t2dmAutoOk.status, await t2dmAutoOk.clone().text()).toBe(200)
+    expect(workItemMutationOutput.parse(await t2dmAutoOk.json()).data.workItem.status).toBe('auto-completed')
+  } finally {
+    await harness.close()
+  }
+})
+
+it('W4-9a 临床安全：显式升级目标医生须具备该计划主体写权，否则拒绝且不静默扩大照护团队', async () => {
+  let wallMs = Date.parse('2026-06-01T02:00:00.000Z')
+  const harness = await createPresetSmokeRuntime('p-03', { now: () => new Date(wallMs) })
+  try {
+    const { runtime } = harness
+    // 场景 A：非单元池计划，同机构在岗医生 otherDoctor 不在照护团队
+    const planNoPool = await activatePlanInP03(harness, {
+      unitPool: false,
+      assignNurse: true,
+    })
+    // 场景 B：开启单元池计划，同机构在岗医生 otherDoctor 仅有单元池读权、无主体写权
+    const planWithPool = await activatePlanInP03(harness, {
+      unitPool: true,
+      assignNurse: true,
+      seedCatalog: false,
+    })
+
+    const clockCtx = {
+      workspaceId: planNoPool.actor.workspaceId,
+      epoch: planNoPool.actor.epoch,
+      scenarioRunId: planNoPool.actor.scenarioRunId,
+    }
+    const startMs = Date.parse(runtime.businessClock.now(clockCtx))
+    wallMs = startMs + 8 * 86_400_000
+    if (runtime.businessClock instanceof WallBusinessClock) {
+      runtime.businessClock.triggerTick(clockCtx)
+    } else {
+      runtime.businessClock.advanceTo(clockCtx, new Date(wallMs).toISOString())
+    }
+    await runtime.businessClock.waitForDueWork(clockCtx)
+
+    const postAs = (headers: Record<string, string>, path: string, body: unknown) => runtime.app.request(path, {
+      method: 'POST',
+      headers: { ...headers, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': randomUUID() },
+      body: JSON.stringify(body),
+    })
+
+    const noPoolItems = workItemListOutput.parse(await (await runtime.app.request(
+      `/api/his/v1/longitudinal/work-items?patientId=${planNoPool.patientId}`, { headers: planNoPool.doctor.headers },
+    )).json()).workItems
+    const t7NoPool = noPoolItems.find(item => item.timepointId === 't-plus-7')!
+    expect(t7NoPool).toBeDefined()
+
+    const otherDoctorRoleId = planNoPool.otherDoctor.context.actor.practitionerRoleId!
+    expect(otherDoctorRoleId).toBeTruthy()
+    expect(otherDoctorRoleId).not.toBe(planNoPool.actor.practitionerRoleId)
+
+    // 1. 非单元池：显式升级给同机构非照护团队医生 -> 403 WORK_ITEM_ESCALATION_TARGET_UNAUTHORIZED
+    const rejectNoPool = await postAs(
+      planNoPool.nurseHeaders,
+      `/api/his/v1/longitudinal/work-items/${t7NoPool.workItemId}/escalate`,
+      { input: { expectedRevision: t7NoPool.revision, reason: '尝试升级给非照护团队医生', targetRoleId: otherDoctorRoleId } },
+    )
+    expect(rejectNoPool.status, await rejectNoPool.clone().text()).toBe(403)
+    expect(await rejectNoPool.json()).toMatchObject({ error: { code: 'WORK_ITEM_ESCALATION_TARGET_UNAUTHORIZED' } })
+
+    const t7NoPoolAfter = workItemReadOutput.parse(await (await runtime.app.request(
+      `/api/his/v1/longitudinal/work-items/${t7NoPool.workItemId}`, { headers: planNoPool.doctor.headers },
+    )).json()).workItem
+    expect(t7NoPoolAfter).toMatchObject({
+      revision: t7NoPool.revision,
+      status: 'pending-contact',
+      escalatedToRoleId: null,
+    })
+
+    // 确认未静默向 care_team_assignment 写入 otherDoctor
+    const unauthorizedTeamRows = runtime.database.driver.prepare(
+      `SELECT COUNT(*) AS total FROM care_team_assignment
+       WHERE workspace_id = ? AND epoch = ? AND subject_kind = 'care-plan' AND subject_id = ? AND practitioner_role_id = ?`,
+    ).get(planNoPool.actor.workspaceId, planNoPool.actor.epoch, planNoPool.planId, otherDoctorRoleId) as { total: number }
+    expect(unauthorizedTeamRows.total).toBe(0)
+
+    // 2. 开启单元池：otherDoctor 仅有单元池读权而无主体写权 -> 同样拒绝 403 WORK_ITEM_ESCALATION_TARGET_UNAUTHORIZED
+    const poolItems = workItemListOutput.parse(await (await runtime.app.request(
+      `/api/his/v1/longitudinal/work-items?patientId=${planWithPool.patientId}`, { headers: planWithPool.doctor.headers },
+    )).json()).workItems
+    const t7Pool = poolItems.find(item => item.timepointId === 't-plus-7')!
+    expect(t7Pool).toBeDefined()
+
+    const poolOtherDoctorRoleId = planWithPool.otherDoctor.context.actor.practitionerRoleId!
+    const rejectPool = await postAs(
+      planWithPool.nurseHeaders,
+      `/api/his/v1/longitudinal/work-items/${t7Pool.workItemId}/escalate`,
+      { input: { expectedRevision: t7Pool.revision, reason: '尝试升级给仅具单元池读权的医生', targetRoleId: poolOtherDoctorRoleId } },
+    )
+    expect(rejectPool.status, await rejectPool.clone().text()).toBe(403)
+    expect(await rejectPool.json()).toMatchObject({ error: { code: 'WORK_ITEM_ESCALATION_TARGET_UNAUTHORIZED' } })
+
+    const poolTeamRows = runtime.database.driver.prepare(
+      `SELECT COUNT(*) AS total FROM care_team_assignment
+       WHERE workspace_id = ? AND epoch = ? AND subject_kind = 'care-plan' AND subject_id = ? AND practitioner_role_id = ?`,
+    ).get(planWithPool.actor.workspaceId, planWithPool.actor.epoch, planWithPool.planId, poolOtherDoctorRoleId) as { total: number }
+    expect(poolTeamRows.total).toBe(0)
+
+    // 3. 合法授予 otherDoctor 该照护计划的写权（backup-doctor）后，显式升级成功且对方可正常认领并结案
+    runtime.commands.runInTransaction(() => runtime.resolvePort(CARE_TEAM_WRITE_PORT).recordBackupDoctorTakeover(planNoPool.actor, {
+      subjectKind: 'care-plan',
+      subjectId: planNoPool.planId,
+      patientId: planNoPool.patientId,
+      organizationId: planNoPool.actor.organizationId!,
+      practitionerRoleId: otherDoctorRoleId,
+      sourceReference: `CarePlan/${planNoPool.planId}`,
+    }))
+    const escalateOk = await postAs(
+      planNoPool.nurseHeaders,
+      `/api/his/v1/longitudinal/work-items/${t7NoPool.workItemId}/escalate`,
+      { input: { expectedRevision: t7NoPool.revision, reason: '升级给已有该计划写权的备班医生', targetRoleId: otherDoctorRoleId } },
+    )
+    expect(escalateOk.status, await escalateOk.clone().text()).toBe(200)
+    const escalated = workItemMutationOutput.parse(await escalateOk.json()).data.workItem
+    expect(escalated).toMatchObject({
+      status: 'pending-escalation',
+      escalatedToRoleId: otherDoctorRoleId,
+      assignedRoleId: otherDoctorRoleId,
+    })
+
+    const backupClaim = await postAs(
+      planNoPool.otherDoctor.headers,
+      `/api/his/v1/longitudinal/work-items/${t7NoPool.workItemId}/claim`,
+      { input: { expectedRevision: escalated.revision } },
+    )
+    expect(backupClaim.status, await backupClaim.clone().text()).toBe(200)
+    const claimedByBackup = workItemMutationOutput.parse(await backupClaim.json()).data.workItem
+    expect(claimedByBackup).toMatchObject({
+      status: 'in-progress',
+      claimedByRoleId: otherDoctorRoleId,
+    })
   } finally {
     await harness.close()
   }

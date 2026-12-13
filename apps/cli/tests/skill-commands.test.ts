@@ -2782,7 +2782,14 @@ it('W4-9a 随访工作项 Skill 示例与操作目录及人类本人约束保持
     const parsedInput = { workItemId: 'work-item-synthetic-1', ...JSON.parse(inputMatch![1]!) }
     expect(inspected.operation!.input.safeParse(parsedInput).success).toBe(true)
   }
-  for (const term of ['WORK_ITEM_IN_PERSON_REQUIRED', 'CARE_PLAN_PATIENT_DECEASED', 'PATIENT_CHANNEL_OPTED_OUT', 'followup-claim']) {
+  for (const term of [
+    'WORK_ITEM_IN_PERSON_REQUIRED',
+    'WORK_ITEM_INCOMPLETE_REPLY',
+    'WORK_ITEM_ESCALATION_TARGET_UNAUTHORIZED',
+    'CARE_PLAN_PATIENT_DECEASED',
+    'PATIENT_CHANNEL_OPTED_OUT',
+    'followup-claim',
+  ]) {
     expect(skill).toContain(term)
   }
 })
