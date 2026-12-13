@@ -134,7 +134,7 @@ export function PatientImagingPreparation({ caseId, locale }: { caseId: string; 
                   <AlertDescription>{getWorkspaceErrorMessage(prepare.error, getWorkspaceMessages(locale))}</AlertDescription>
                 </Alert>
               ) : null}
-              <Button className="mt-3" disabled={prepare.isPending} onClick={() => prepare.mutate()} size="sm" variant="outline">
+              <Button agentResponsibility className="mt-3" disabled={prepare.isPending} onClick={() => prepare.mutate()} size="sm" variant="outline">
                 {zh ? '按当前清单重新准备' : 'Prepare with the current catalog'}
               </Button>
             </div>
@@ -299,7 +299,7 @@ export function ImagingCoveragePanel({ locale }: { locale: WorkspaceLocale }) {
               </section>
               <div className="flex flex-wrap items-center gap-3 border-t pt-3">
                 <span className="text-sm">{zh ? `已准备 ${coverage.data.cases.prepared} / ${coverage.data.cases.total} 例` : `Prepared ${coverage.data.cases.prepared} / ${coverage.data.cases.total} cases`}</span>
-                <Button disabled={prepare.isPending} onClick={() => prepare.mutate()} size="sm" variant="outline">
+                <Button agentResponsibility disabled={prepare.isPending} onClick={() => prepare.mutate()} size="sm" variant="outline">
                   {zh ? '准备下一批病例' : 'Prepare the next batch'}
                 </Button>
                 {prepare.data === undefined ? null : (

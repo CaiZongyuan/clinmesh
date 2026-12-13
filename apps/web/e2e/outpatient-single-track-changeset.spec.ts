@@ -13,6 +13,7 @@ import {
   stubOutpatientQualityChatPayload,
 } from './outpatient-order-gate.fixture.ts'
 import { closeQueue, expectConsultationStarted, openQueue } from './queue-overlay.fixture.ts'
+import { assertAssistantCannotActivate } from './ui-agent.fixture.ts'
 import { collapseFloatingConsultation, openFloatingConsultation, openWorkspaceTab } from './workspace-tabs.fixture.ts'
 
 async function startSingleTrackServer(webRoot: string) {
@@ -63,6 +64,7 @@ async function openStartedOutpatientCase(
   page: import('@playwright/test').Page,
   origin: string,
   password: string,
+  options?: { readonly assertStartGate?: boolean },
 ) {
   await page.goto(`${origin}/consultation`)
   await page.getByLabel('账户邮箱').fill('doctor@demo.clinmesh.local')
@@ -71,7 +73,10 @@ async function openStartedOutpatientCase(
   await openQueue(page)
   await page.getByRole('tab', { name: '待诊', exact: true }).click()
   await page.getByRole('button', { name: /^选择病例 / }).click()
-  await page.getByRole('button', { name: '开始首诊', exact: true }).click()
+  const startButton = page.getByRole('button', { name: '开始首诊', exact: true })
+  await expect(startButton).toBeVisible()
+  if (options?.assertStartGate) await assertAssistantCannotActivate(page, '开始首诊')
+  await startButton.click()
   await expectConsultationStarted(page)
   await closeQueue(page)
 }
@@ -686,7 +691,7 @@ test('unsigned prerequisite notice offers bundle-signing clinical note, primary 
   outpatientCase,
 }) => {
   await page.setViewportSize({ width: 1280, height: 900 })
-  await openStartedOutpatientCase(page, server.origin, server.password)
+  await openStartedOutpatientCase(page, server.origin, server.password, { assertStartGate: true })
 
   const catalog = clinicalCatalogSchema.parse(
     await (await page.request.get(`${server.origin}/api/his/v1/catalogs/clinical`)).json(),
@@ -926,7 +931,7 @@ test('B6 legacy sessionStorage migration banner migrates old drafts into changes
   outpatientCase,
 }) => {
   await page.setViewportSize({ width: 1280, height: 900 })
-  await openStartedOutpatientCase(page, server.origin, server.password)
+  await openStartedOutpatientCase(page, server.origin, server.password, { assertStartGate: true })
 
   const detail = doctorCaseDetailSchema.parse(
     await (await page.request.get(`${server.origin}/api/his/v1/doctor/cases/${outpatientCase.outpatientCaseId}`)).json(),
@@ -960,6 +965,8 @@ test('B6 legacy sessionStorage migration banner migrates old drafts into changes
   await expect(banner).toBeVisible()
   await expect(banner).toContainText('发现未提交的本地草稿（2 项）')
 
+  await assertAssistantCannotActivate(page, '迁入')
+  await assertAssistantCannotActivate(page, '丢弃')
   await banner.getByRole('button', { name: '迁入', exact: true }).click()
   await expect(banner).toHaveCount(0)
 
@@ -972,6 +979,7 @@ test('B6 legacy sessionStorage migration banner migrates old drafts into changes
 
   await openWorkspaceTab(page, '诊断')
   await expect(page.getByRole('region', { name: '待签批诊断清单', exact: true })).toContainText(fever.nameZh)
+  await assertAssistantCannotActivate(page, `移除 ${fever.nameZh}`)
   await openWorkspaceTab(page, '检验检查')
   await page.getByRole('tab', { name: /^功能检查 1$/ }).click()
   await expect(page.getByRole('region', { name: '待签批功能检查', exact: true })).toContainText('旧私稿迁入心电图指征')

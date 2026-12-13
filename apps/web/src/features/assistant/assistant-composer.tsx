@@ -379,6 +379,7 @@ export function AssistantComposer({
                 <span className="truncate text-foreground">{item.content}</span>
               </div>
               <Button
+                agentResponsibility
                 aria-label={zh ? `撤回并编辑排队消息：${item.content.slice(0, 24)}` : 'Recall and edit queued message'}
                 className="h-5 shrink-0 gap-1 px-1.5 text-[0.6875rem]"
                 data-testid="assistant-queued-recall"
@@ -404,6 +405,7 @@ export function AssistantComposer({
         >
           {matchedSlashCommands.map(item => (
             <Button
+              agentResponsibility
               aria-label={zh ? `执行 ${item.command}：${item.zhDesc}` : `Run ${item.command}: ${item.enDesc}`}
               className="h-7 w-full justify-start gap-2 px-2 text-xs"
               data-testid={`assistant-slash-${item.command.slice(1)}`}
@@ -708,6 +710,7 @@ export function AssistantComposer({
                 {canSend ? (
                   <>
                     <Button
+                      agentResponsibility
                       aria-label={zh ? '立即引导当前生成' : 'Steer current run'}
                       className="h-7 gap-1 rounded-[7px] px-2 text-xs"
                       data-testid="assistant-steer-btn"

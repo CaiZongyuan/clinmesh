@@ -466,6 +466,7 @@ export function ArtifactPanel({
               {zh ? '返回最新版' : 'Back to latest'}
             </Button>
             <Button
+              agentResponsibility
               disabled={restoreMutation.isPending}
               onClick={() => restoreMutation.mutate(activeVersion.versionId)}
               size="xs"

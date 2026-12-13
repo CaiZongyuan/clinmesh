@@ -180,35 +180,44 @@ function extractTabItems(entry: AgentComponent): Array<{ value: string; label: s
   return parsed
 }
 
+const INTERACTIVE_CONTROL_SELECTOR =
+  'input, textarea, select, [role="combobox"], [role="switch"], [role="checkbox"], button, a, [role="button"]'
+
+function findScoredVisibleElementInMain(
+  targetText: string,
+  selector: string,
+): { readonly el: HTMLElement; readonly score: number } | null {
+  if (typeof document === 'undefined') return null
+  const root: ParentNode = document.querySelector('main') ?? document.body
+  const aliases = expandTargetAliases(targetText)
+  let bestEl: HTMLElement | null = null
+  let bestScore = 0
+  for (const node of root.querySelectorAll<HTMLElement>(selector)) {
+    if (isHiddenFromAgent(node)) continue
+    if (node.closest('[hidden]')) continue
+    const aria = node.getAttribute('aria-label') ?? ''
+    const id = node.id ?? ''
+    const text = (node.textContent ?? '').trim().slice(0, 60)
+    const score = Math.max(
+      scoreTargetMatch(id, aria, aliases),
+      scoreTargetMatch('', text, aliases),
+    )
+    if (score > bestScore) {
+      bestScore = score
+      bestEl = node
+    }
+  }
+  return bestScore >= 60 && bestEl !== null ? { el: bestEl, score: bestScore } : null
+}
+
 function findVisibleElementInMain(targetText: string, preferRole?: 'tab' | 'field'): HTMLElement | null {
   if (typeof document === 'undefined') return null
   const root: ParentNode = document.querySelector('main') ?? document.body
   const aliases = expandTargetAliases(targetText)
 
-  const checkCandidates = (selector: string): HTMLElement | null => {
-    let bestEl: HTMLElement | null = null
-    let bestScore = 0
-    for (const node of root.querySelectorAll<HTMLElement>(selector)) {
-      if (isHiddenFromAgent(node)) continue
-      if (node.closest('[hidden]')) continue
-      const aria = node.getAttribute('aria-label') ?? ''
-      const id = node.id ?? ''
-      const text = (node.textContent ?? '').trim().slice(0, 60)
-      const score = Math.max(
-        scoreTargetMatch(id, aria, aliases),
-        scoreTargetMatch('', text, aliases),
-      )
-      if (score > bestScore) {
-        bestScore = score
-        bestEl = node
-      }
-    }
-    return bestScore >= 60 ? bestEl : null
-  }
-
   if (preferRole === 'tab') {
-    const tab = checkCandidates('[role="tab"]')
-    if (tab) return tab
+    const tab = findScoredVisibleElementInMain(targetText, '[role="tab"]')
+    if (tab !== null) return tab.el
   }
 
   if (preferRole === 'field') {
@@ -224,15 +233,14 @@ function findVisibleElementInMain(targetText: string, preferRole?: 'tab' | 'fiel
         if (nested && !isHiddenFromAgent(nested)) return nested
       }
     }
-    const ctrl = checkCandidates('input, textarea, select, [role="combobox"]')
-    if (ctrl) return ctrl
+    const ctrl = findScoredVisibleElementInMain(targetText, 'input, textarea, select, [role="combobox"]')
+    if (ctrl !== null) return ctrl.el
   }
 
-  return (
-    checkCandidates('[role="tab"]')
-    ?? checkCandidates('input, textarea, select, [role="combobox"], [role="switch"], [role="checkbox"]')
-    ?? checkCandidates('button, a, [role="button"]')
-  )
+  const tab = findScoredVisibleElementInMain(targetText, '[role="tab"]')
+  const ctrl = findScoredVisibleElementInMain(targetText, INTERACTIVE_CONTROL_SELECTOR)
+  if (ctrl !== null && (tab === null || ctrl.score > tab.score)) return ctrl.el
+  return tab?.el ?? null
 }
 
 function findMatchingTabStep(
@@ -502,6 +510,17 @@ export const clinmeshUiAgentBridge: ClinMeshUiAgentBridge = {
     const snap = agent.snapshot().filter(entry => !entry.offPage && entry.component !== 'more')
     const matched = findMatchingTabStep(target, snap, container)
 
+    if (container === undefined) {
+      const directControl = findScoredVisibleElementInMain(target, INTERACTIVE_CONTROL_SELECTOR)
+      if (
+        directControl !== null
+        && (matched === null || directControl.score > matched.score)
+        && blockResponsibility(directControl.el)
+      ) {
+        return { ok: false, error: '请由本人核对并操作该控件。', targetElement: directControl.el }
+      }
+    }
+
     if (matched !== null) {
       const previousValue = 'value' in matched.tabs ? matched.tabs.value : undefined
       const targetElement = findVisibleElementInMain(matched.label, 'tab')
@@ -560,7 +579,7 @@ export const clinmeshUiAgentBridge: ClinMeshUiAgentBridge = {
     }
 
     // Fallback: locate a safe non-confirm button/tab in <main>
-    const el = findVisibleElementInMain(target, 'tab')
+    const el = findVisibleElementInMain(target)
     if (el && !blockResponsibility(el) && !isHiddenFromAgent(el)) {
       highlightAgentTarget(el)
       el.click()
