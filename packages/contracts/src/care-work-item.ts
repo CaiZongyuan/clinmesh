@@ -126,6 +126,8 @@ export const workItemReplyItemSchema = z.strictObject({
   booleanValue: z.boolean().optional(),
   adherenceStatus: z.enum(['adherent', 'non-adherent', 'discontinuation-inquiry']).optional(),
   unit: z.string().trim().min(1).max(64).optional(),
+  originalNumericValue: z.number().finite().optional(),
+  originalUnit: z.string().trim().min(1).max(64).optional(),
   rawAnswerText: z.string().trim().min(1).max(2000),
   reportedFactId: id.optional(),
 })

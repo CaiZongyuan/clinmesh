@@ -473,6 +473,9 @@ export function workItemStore(
       expectedRevision: number
       tier: CareWorkItemTier
       status: CareWorkItemStatus
+      assignedRoleId: string | null
+      claimedByRoleId: string | null
+      claimedAt: string | null
       escalatedToRoleId: string
       escalationReason: string
       escalationDeadlineAt: string | null
@@ -480,13 +483,17 @@ export function workItemStore(
     }): CareWorkItem | undefined {
       const result = db.prepare(`
         UPDATE care_work_item
-        SET tier = ?, status = ?, escalated_at = ?, escalated_to_role_id = ?,
+        SET tier = ?, status = ?, assigned_role_id = ?, claimed_by_role_id = ?, claimed_at = ?,
+            escalated_at = ?, escalated_to_role_id = ?,
             escalation_reason = ?, escalation_deadline_at = ?,
             revision = revision + 1, updated_at = ?
         WHERE workspace_id = ? AND epoch = ? AND work_item_id = ? AND revision = ?
       `).run(
         input.tier,
         input.status,
+        input.assignedRoleId,
+        input.claimedByRoleId,
+        input.claimedAt,
         input.now,
         input.escalatedToRoleId,
         input.escalationReason,
@@ -538,6 +545,9 @@ export function workItemStore(
       expectedRevision: number
       tier: CareWorkItemTier
       status: CareWorkItemStatus
+      assignedRoleId: string | null
+      claimedByRoleId: string | null
+      claimedAt: string | null
       repliedAt: string
       replyPayloadJson: string
       triageResultJson: string
@@ -549,13 +559,17 @@ export function workItemStore(
     }): CareWorkItem | undefined {
       const result = db.prepare(`
         UPDATE care_work_item
-        SET tier = ?, status = ?, replied_at = ?, reply_payload_json = ?, triage_result_json = ?,
+        SET tier = ?, status = ?, assigned_role_id = ?, claimed_by_role_id = ?, claimed_at = ?,
+            replied_at = ?, reply_payload_json = ?, triage_result_json = ?,
             escalated_at = ?, escalated_to_role_id = ?, escalation_reason = ?, escalation_deadline_at = ?,
             revision = revision + 1, updated_at = ?
         WHERE workspace_id = ? AND epoch = ? AND work_item_id = ? AND revision = ?
       `).run(
         input.tier,
         input.status,
+        input.assignedRoleId,
+        input.claimedByRoleId,
+        input.claimedAt,
         input.repliedAt,
         input.replyPayloadJson,
         input.triageResultJson,

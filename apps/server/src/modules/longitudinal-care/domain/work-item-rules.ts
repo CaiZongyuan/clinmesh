@@ -12,7 +12,9 @@ import type {
   FollowUpAbnormalityRule,
   FollowUpAbnormalitySeverity,
   FollowUpCandidateTimepoint,
+  FollowUpCollectionItem,
 } from '@clinmesh/contracts/disease-pack-declarations'
+import { convertNumericUnit, normalizeUnitToken } from '@clinmesh/core/unit-conversion'
 
 export const WORK_ITEM_TERMINAL_STATUSES: ReadonlySet<CareWorkItemStatus> = new Set([
   'auto-completed',
@@ -28,6 +30,7 @@ export type WorkItemErrorCode =
   | 'PATIENT_CHANNEL_OPTED_OUT'
   | 'WORK_ITEM_QUIET_HOURS'
   | 'WORK_ITEM_IN_PERSON_REQUIRED'
+  | 'WORK_ITEM_INVALID_UNIT'
   | 'WORK_ITEM_NOT_FOUND'
   | 'WORKFLOW_CONFLICT'
 
@@ -177,6 +180,62 @@ function matchesDerivedNumericRule(rule: FollowUpAbnormalityRule, value: number)
   }
 }
 
+export interface NormalizedFollowUpReplyUnitResult {
+  readonly normalizedNumericValue: number | undefined
+  readonly cardUnit: string | undefined
+  readonly reportedUnit: string | undefined
+  readonly convertedOrAliased: boolean
+}
+
+export function normalizeFollowUpReplyItemUnit(
+  cardItem: Pick<FollowUpCollectionItem, 'id' | 'conceptCode' | 'unit'>,
+  replyItem: Pick<WorkItemReplyItem, 'collectionItemId' | 'numericValue' | 'unit'>,
+): NormalizedFollowUpReplyUnitResult {
+  const cardUnit = cardItem.unit
+  const replyUnit = replyItem.unit
+  if (replyUnit === undefined) {
+    return {
+      normalizedNumericValue: replyItem.numericValue,
+      cardUnit,
+      reportedUnit: cardUnit,
+      convertedOrAliased: false,
+    }
+  }
+  if (cardUnit === undefined) {
+    throw new WorkItemError(
+      'WORK_ITEM_INVALID_UNIT',
+      422,
+      `回复条目 ${replyItem.collectionItemId} 携带单位 ${replyUnit}，但随访卡未声明计量单位`,
+    )
+  }
+  const probeValue = typeof replyItem.numericValue === 'number' ? replyItem.numericValue : 1
+  const converted = convertNumericUnit(probeValue, replyUnit, cardUnit, cardItem.conceptCode)
+  if (converted === null || !Number.isFinite(converted)) {
+    throw new WorkItemError(
+      'WORK_ITEM_INVALID_UNIT',
+      422,
+      `回复条目 ${replyItem.collectionItemId} 单位 ${replyUnit} 与随访卡声明单位 ${cardUnit} 不兼容，无法换算`,
+    )
+  }
+  const sameNormalizedUnit = normalizeUnitToken(replyUnit) === normalizeUnitToken(cardUnit)
+  const normalizedNumericValue = typeof replyItem.numericValue === 'number'
+    ? (sameNormalizedUnit ? replyItem.numericValue : Number(converted.toFixed(6)))
+    : undefined
+  return {
+    normalizedNumericValue,
+    cardUnit,
+    reportedUnit: replyUnit,
+    convertedOrAliased: replyUnit !== cardUnit,
+  }
+}
+
+function resolveNumericForRule(rule: FollowUpAbnormalityRule, item: WorkItemReplyItem): number | undefined {
+  if (typeof item.numericValue !== 'number' || !Number.isFinite(item.numericValue)) return undefined
+  if (rule.unit === undefined || item.unit === undefined) return item.numericValue
+  const converted = convertNumericUnit(item.numericValue, item.unit, rule.unit, [item.conceptCode ?? rule.conceptCode, rule.conceptCode])
+  return converted !== null && Number.isFinite(converted) ? Number(converted.toFixed(6)) : undefined
+}
+
 function matchesAbnormalityRule(rule: FollowUpAbnormalityRule, item: WorkItemReplyItem): boolean {
   if (item.presence === 'unknown' || item.presence === 'not-asked') return false
   switch (rule.operator) {
@@ -189,20 +248,24 @@ function matchesAbnormalityRule(rule: FollowUpAbnormalityRule, item: WorkItemRep
     case 'discontinuation-inquiry':
       return item.adherenceStatus === 'discontinuation-inquiry'
         || (item.presence === 'present' && item.conceptCode === rule.conceptCode)
-    case 'lt':
-      return typeof item.numericValue === 'number' && typeof rule.thresholdValue === 'number'
-        && item.numericValue < rule.thresholdValue
-    case 'lte':
-      return typeof item.numericValue === 'number' && typeof rule.thresholdValue === 'number'
-        && item.numericValue <= rule.thresholdValue
-    case 'gt':
-      return typeof item.numericValue === 'number' && typeof rule.thresholdValue === 'number'
-        && item.numericValue > rule.thresholdValue
-    case 'gte':
-      return typeof item.numericValue === 'number' && typeof rule.thresholdValue === 'number'
-        && item.numericValue >= rule.thresholdValue
+    case 'lt': {
+      const value = resolveNumericForRule(rule, item)
+      return value !== undefined && typeof rule.thresholdValue === 'number' && value < rule.thresholdValue
+    }
+    case 'lte': {
+      const value = resolveNumericForRule(rule, item)
+      return value !== undefined && typeof rule.thresholdValue === 'number' && value <= rule.thresholdValue
+    }
+    case 'gt': {
+      const value = resolveNumericForRule(rule, item)
+      return value !== undefined && typeof rule.thresholdValue === 'number' && value > rule.thresholdValue
+    }
+    case 'gte': {
+      const value = resolveNumericForRule(rule, item)
+      return value !== undefined && typeof rule.thresholdValue === 'number' && value >= rule.thresholdValue
+    }
     case 'eq': {
-      const actual = item.numericValue ?? item.booleanValue ?? item.adherenceStatus ?? item.textValue
+      const actual = resolveNumericForRule(rule, item) ?? item.booleanValue ?? item.adherenceStatus ?? item.textValue
       return actual !== undefined && actual === rule.thresholdValue
     }
   }
