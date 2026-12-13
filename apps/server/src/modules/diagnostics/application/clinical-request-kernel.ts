@@ -54,6 +54,26 @@ export class ClinicalRequestKernel {
     }
   }
 
+  assertStudyReadable(context: ActorContext, policy: ClinicalRequestPolicy, assertCaseRead: () => void,
+    loadRequest: () => ClinicalRequestRow) {
+    try {
+      assertCaseRead()
+    } catch (error) {
+      if (!(error instanceof Error) || !('code' in error) || error.code !== 'ROLE_NOT_ALLOWED') throw error
+      const request = loadRequest()
+      if (!this.#hasReviewAuthorization(context, policy, request, request.diagnostic_report_id)) throw error
+    }
+  }
+
+  #hasReviewAuthorization(context: ActorContext, policy: ClinicalRequestPolicy, request: ClinicalRequestRow,
+    diagnosticReportId: string | null) {
+    if (!context.practitionerId || !diagnosticReportId) return false
+    return [...this.#reviewAuthorizers].some(authorizer => authorizer({
+      context, requestKind: policy.kind, requestId: request.request_id, caseId: request.case_id,
+      diagnosticReportId, serviceRequestId: request.service_request_id,
+    }))
+  }
+
   /**
    * 裁决当前执业岗位是否允许对目标申请的报告执行已阅复核：
    * 1. 调用统一访问裁决端口判断对申请所属门诊病例或住院记录是否具备写权限（住院限 inpatient-doctor 角色）；
@@ -96,21 +116,7 @@ export class ClinicalRequestKernel {
     } else {
       authorized = request.authored_by === (context.practitionerId ?? context.actorId)
     }
-    if (!authorized) {
-      for (const authorizer of this.#reviewAuthorizers) {
-        if (authorizer({
-          context,
-          requestKind: policy.kind,
-          requestId: request.request_id,
-          caseId: request.case_id,
-          diagnosticReportId,
-          serviceRequestId: request.service_request_id,
-        })) {
-          authorized = true
-          break
-        }
-      }
-    }
+    if (!authorized) authorized = this.#hasReviewAuthorization(context, policy, request, diagnosticReportId)
     if (!authorized) {
       throw createDiagnosticsWorkflowError(
         this.#contextPort,
@@ -142,6 +148,10 @@ export class ClinicalRequestKernel {
 
   supersededReportId(context: ActorContext, reportId: string) {
     return this.#repository.findReportRevision(context, reportId)?.revision_of_diagnostic_report_id
+  }
+
+  currentReportRequest(context: ActorContext, reportId: string) {
+    return this.#repository.currentReportRequest(context, reportId)
   }
 
   isReportAcknowledged(context: ActorContext, reportId: string, version: number) {
@@ -542,6 +552,7 @@ export class ClinicalRequestKernel {
     context: ActorContext,
     request: ClinicalRequestRow,
     input: {
+      validateExisting?: boolean
       assertReportContent: (report: FhirResource) => void
       diagnosticReportId: string
       expectedRequestVersion: number
@@ -569,6 +580,7 @@ export class ClinicalRequestKernel {
           `The ${policy.label} report acknowledgement is invalid`,
         )
       }
+      if (input.validateExisting) input.assertReportContent(report)
       return {
         acknowledgedAt: existing.acknowledged_at,
         acknowledgedBy: existing.acknowledged_by,

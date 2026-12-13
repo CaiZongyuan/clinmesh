@@ -563,6 +563,12 @@ clinmesh longitudinal closure list --patient-id <patient-id>
 clinmesh longitudinal closure read --closure-id <closure-id>
 ```
 
+仅当前负责的门诊医生本人可执行高风险操作 `longitudinal.closure.review`。核对详情的 `reviewTasks` 中对应版本的结论、结果及待回项目后，在 `closure-review.json` 填入 `closureId`、`patientId`、`reportId` 和整数 `reportVersion`。同一请求重用原幂等键。403 时停止并核对岗位，409 时重新读取并人工核对。医技已阅和他人复核均不能替代本人核对，此命令不放行报告。
+
+```bash
+clinmesh longitudinal closure review --input @closure-review.json --idempotency-key <key>
+```
+
 ## 待签批变更命令
 
 ```bash

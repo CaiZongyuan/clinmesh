@@ -1,4 +1,4 @@
-import { closureListQuerySchema, closureListResponseSchema, closureReadQuerySchema, closureReadResponseSchema } from './longitudinal-care.ts'
+import { reviewOperationSchema, reviewResponseSchema, closureListQuerySchema, closureListResponseSchema, closureReadQuerySchema, closureReadResponseSchema } from './longitudinal-care.ts'
 import { issueEntryInputSchema, issueEntryResponseSchema } from './patient-channel-issue.ts'
 import { subjectPackKeySchema, subjectPackWriteInputSchema, subjectPackWriteResponseSchema, subjectPackReadResponseSchema, confirmPatientPackBindingInputSchema, confirmPatientPackBindingResponseSchema, readPatientPackBindingsInputSchema, readPatientPackBindingsResponseSchema } from './patient-pack-binding.ts'
 import { exitImpactInputSchema, exitImpactResponseSchema, exitPatientPackBindingInputSchema } from './patient-pack-binding.ts'
@@ -1107,6 +1107,10 @@ const bodyEncoders = {
       = retryLaboratoryResultGenerationOperationInputSchema.parse(rawInput)
     return commandBody({ [`Task/${taskId}`]: taskVersion }, input)
   },
+  'longitudinal.closure.review': (rawInput: unknown) => {
+    const { closureId: _closureId, ...input } = reviewOperationSchema.parse(rawInput)
+    return commandBody({ [`DiagnosticReport/${input.reportId}`]: String(input.reportVersion) }, input)
+  },
   'laboratory-report.acknowledge': (rawInput: unknown) => {
     const {
       diagnosticReportId: _diagnosticReportId,
@@ -1812,6 +1816,7 @@ const rawOperationRuntimeDefinitions = [
     input: transferCareTeamInputSchema,
     output: transferCareTeamResponseSchema,
   },
+  hisOp('longitudinal.closure.review', 'POST', '/api/his/v1/longitudinal/closures/:closureId/actions/review', reviewOperationSchema, reviewResponseSchema),
   {
     http: { method: 'GET', path: '/api/his/v1/longitudinal/closures' },
     id: 'longitudinal.closure.list',

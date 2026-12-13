@@ -88,6 +88,12 @@ function clearConsumedLaunchCaseParams(): void {
 
 export function DoctorWorkspace(props: DoctorWorkspaceProps): React.JSX.Element {
   const actor = props.session.actor
+  const outpatient = useModuleEnabled('outpatient', props.session)
+  const longitudinal = useModuleEnabled('longitudinal-care', props.session)
+  if (!outpatient && longitudinal) return <section className="p-4">
+    <h2>{props.locale === 'zh-CN' ? '检查结果闭环' : 'Diagnostic follow-up'}</h2>
+    <PersonalItems session={props.session} locale={props.locale} queueTab="reports" selectedCaseId={undefined} onOpen={() => {}} />
+  </section>
   const launchCaseId = readLaunchCaseIdFromUrl(actor.practitionerRoleId)
   return (
     <DoctorWorkspaceScope

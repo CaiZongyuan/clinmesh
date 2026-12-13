@@ -5,6 +5,7 @@ import { act, cleanup, render, screen, waitFor, within } from '@testing-library/
 import userEvent from '@testing-library/user-event'
 import { StrictMode } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
+import { PluginRegistryProvider } from '../../shell/plugin-registry.tsx'
 import { DoctorWorkspace } from './doctor-case-controller.tsx'
 import { WorkspaceHeaderActionsSlot, WorkspaceHeaderProvider } from '../../shell/workspace-card-layout.tsx'
 import { examinationFixture } from './examination.test-support.ts'
@@ -56,7 +57,7 @@ it('StrictMode 重放后导航可用，切换病例库保留滑块，切换身�
   expect(nextHost.isConnected).toBe(false)
 })
 
-function renderPersonalWorkspace() {
+function renderPersonalWorkspace(viewer = false) {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   clients.push(client)
@@ -64,8 +65,9 @@ function renderPersonalWorkspace() {
     actor: { actorId: 'doc', epoch: 'one', practitionerRoleId: 'role', roleCode: 'outpatient-doctor', scenarioRunId: 'run', workspaceId: 'demo' },
     availableRoles: [], user: { id: 'doc', email: 'doctor@example.test', name: '合成医生' },
   }
-  render(<QueryClientProvider client={client}><WorkspaceHeaderProvider><WorkspaceHeaderActionsSlot />
-    <DoctorWorkspace locale="zh-CN" session={session} /></WorkspaceHeaderProvider></QueryClientProvider>)
+  render(<QueryClientProvider client={client}><PluginRegistryProvider enabledModules={viewer ? ['imaging-viewer'] : []}>
+    <WorkspaceHeaderProvider><WorkspaceHeaderActionsSlot />
+    <DoctorWorkspace locale="zh-CN" session={session} /></WorkspaceHeaderProvider></PluginRegistryProvider></QueryClientProvider>)
   return userEvent.setup()
 }
 
@@ -469,4 +471,67 @@ it('待首诊单元池病例（canWrite=false, canClaim=true, handoffReadonly=fa
   expect(screen.getAllByText('待首诊').length).toBeGreaterThan(0)
   expect(screen.queryByText('已完诊 · 病例只读')).toBeNull()
   expect(screen.queryByText('交班只读')).toBeNull()
+})
+
+it('闭环报告从本人列表与顶栏打开同一患者和版本，核对成功后撤回两处提醒', async () => {
+  const key = 'b'.repeat(64)
+  const item = { kind: 'closure-review', key, target: { reference: 'loop/report', revision: 2 } }
+  let done = false
+  const writes: unknown[] = []
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), 'http://localhost')
+    if (url.pathname.endsWith('/my-items')) return Response.json({ items: done ? [] : [item] })
+    if (url.pathname.endsWith('/closures/loop')) return Response.json({ closure: {
+      closureId: 'loop', taskId: 'loop', patientId: 'patient-A', originEncounterId: null, organizationId: 'org',
+      ownerRoleId: 'role', status: 'partial-reported', contact: 'not-required', revision: 5,
+      pendingRequestIds: ['other'], cancelledRequestIds: [], criticalAlerts: null, reports: [],
+      reviewTasks: [{ title: '血常规', reportId: 'report', reportVersion: 2, reportStatus: 'final', conclusion: '合成结论', findings: [] }],
+    } })
+    if (url.pathname.endsWith('/closures/loop/actions/review')) {
+      writes.push(JSON.parse(String(init?.body)))
+      done = true
+      return Response.json({ auditId: 'audit', requestId: 'request', warnings: [], effects: [], data: {
+        closureId: 'loop', patientId: 'patient-A', reportId: 'report', reportVersion: 2,
+        reviewedByRoleId: 'role', reviewedAt: '2026-12-12T00:00:00Z',
+      } })
+    }
+    return Response.json({ items: [], page: 1, pageSize: 20, total: 0 })
+  })
+  const user = renderPersonalWorkspace()
+  const bell = await screen.findByRole('button', { name: '本人事项 1' })
+  await user.click(await screen.findByRole('button', { name: /报告复核/ }))
+  await screen.findByText('合成结论')
+  await user.keyboard('{Escape}')
+  await user.click(bell)
+  await user.click(within(await screen.findByRole('dialog', { name: '本人事项' })).getByRole('button', { name: /报告复核/ }))
+  await screen.findByText('合成结论')
+  await user.click(screen.getByRole('button', { name: '确认本人已核对' }))
+  await waitFor(() => expect(bell.isConnected).toBe(false))
+  expect(writes).toEqual([{ expectedVersions: { 'DiagnosticReport/report': '2' },
+    input: { patientId: 'patient-A', reportId: 'report', reportVersion: 2 } }])
+})
+
+it('闭环影像报告展示所见，当前阅片器未显示时禁止本人核对', async () => {
+  const item = { kind: 'closure-review', key: 'a'.repeat(64), target: { reference: 'loop/report', revision: 1 } }
+  const issuedAt = '2026-12-12T00:00:00Z'
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://localhost')
+    if (url.pathname.endsWith('/my-items')) return Response.json({ items: [item] })
+    if (url.pathname.endsWith('/closures/loop')) return Response.json({ closure: {
+      closureId: 'loop', taskId: 'loop', patientId: 'patient-A', originEncounterId: 'visit', organizationId: 'org',
+      ownerRoleId: 'role', status: 'pending-review', contact: 'not-required', revision: 5,
+      pendingRequestIds: [], cancelledRequestIds: [], criticalAlerts: null, reports: [],
+      reviewTasks: [{ title: '合成检查', reportId: 'report', reportVersion: 1, reportStatus: 'final', localReport: {
+        diagnosticReportId: 'report', diagnosticReportVersion: '1', examinedAt: issuedAt, issuedAt,
+        findings: '合成放射所见', impression: '合成印象', technique: '合成技术', studyId: 'study', revisionNumber: 1, status: 'final',
+      } }],
+    } })
+    if (url.pathname.endsWith('/imaging-studies/study')) return new Response(null, { status: 409 })
+    return Response.json({ items: [], page: 1, pageSize: 20, total: 0 })
+  })
+  const user = renderPersonalWorkspace(true)
+  await user.click(await screen.findByRole('button', { name: /报告复核/ }))
+  expect((await screen.findByRole<HTMLButtonElement>('button', { name: '确认本人已核对' })).disabled).toBe(true)
+  await screen.findByText('合成放射所见')
+  await screen.findByText('影像或切片暂不可读')
 })
