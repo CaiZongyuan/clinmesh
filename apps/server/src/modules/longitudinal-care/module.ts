@@ -152,12 +152,31 @@ export const longitudinalCareModule: ModuleDefinition = {
       }))
     }
 
+    function reviewRows(actor: ActorContext, filter: ClosureQuery) {
+      const states = store.list(actor, filter).map(row => {
+        const links = reviewState(actor, row.closureId)
+        return { row, links, tasks: tasksFor(actor, row, links) }
+      })
+      // 同一医生和岗位仅在有权办理的责任中选择入口，优先保留原申请的入口。
+      const seen = new Set<string>()
+      for (const state of states.toSorted((a, b) =>
+        Number(a.row.kind === 'abnormal-followup') - Number(b.row.kind === 'abnormal-followup'))) {
+        state.tasks = state.tasks.filter(task => {
+          const key = JSON.stringify([state.row.patientId, task.reportId, task.reportVersion])
+          if (seen.has(key)) return false
+          seen.add(key)
+          return true
+        })
+      }
+      return states
+    }
+
     context.ports.register(CLOSURE_ITEMS_PORT, {
       list(actor) {
         workspaces.assertCurrent(actor, actor.scenarioRunId)
         if (!actor.practitionerRoleId || actor.roleCode !== 'outpatient-doctor') return []
         const practitionerRoleId = actor.practitionerRoleId
-        return store.list(actor, {}).flatMap(row => tasksFor(actor, row, reviewState(actor, row.closureId)).map(task => ({
+        return reviewRows(actor, {}).flatMap(({ row, tasks }) => tasks.map(task => ({
           practitionerRoleId, kind: 'closure-review' as const,
           target: { reference: row.closureId + '/' + task.reportId, revision: task.reportVersion },
         })))
@@ -174,16 +193,15 @@ export const longitudinalCareModule: ModuleDefinition = {
 
     function query(actor: ActorContext, filter: ClosureQuery) {
       workspaces.assertCurrent(actor, actor.scenarioRunId)
-      const rows = store.list(actor, filter)
-      return Promise.all(rows.map(async row => {
-        const links = reviewState(actor, row.closureId)
+      const rows = reviewRows(actor, filter)
+      return Promise.all(rows.map(async ({ row, links, tasks }) => {
         const { reports } = links
         const alerts = reports.length ? await context.ports.tryResolve(CRITICAL_ALERT_STATUS_PORT)?.queryCurrentStatus({
           workspaceId: actor.workspaceId, epoch: actor.epoch, patientId: row.patientId,
         }) : undefined
         const criticalAlerts = alerts?.status === 'ready' ? alerts.data.alerts.filter(alert => alert.patientId === row.patientId
           && reports.some(r => r.reportId === alert.diagnosticReportId)) : null
-        const reviewTasks = tasksFor(actor, row, links).map(task => {
+        const reviewTasks = tasks.map(task => {
           if (!filter.closureId) return task
           const detail = reviewDetail(fhir, actor, row.patientId, task.reportId, task.reportVersion)
           if (task.external) return { ...task, ...detail }

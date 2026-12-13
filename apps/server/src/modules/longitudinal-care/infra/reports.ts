@@ -40,7 +40,7 @@ const association = z.object({ id: z.string(), patient: z.string(), encounter: z
 const linkSchema = z.object({
   request: z.string().nullable(), status: z.enum(['waiting', 'cancelled', 'reported']),
   reportId: z.string().nullable(), reportVersion: z.number().int().positive().nullable(), reportStatus: z.string().nullable(),
-  receiptId: z.string().min(1).nullable(), events: z.string(),
+  receiptId: z.string().min(1).nullable(), events: z.string(), relatedEvents: z.string(),
 })
 const received = z.object({ kind: z.literal('received'), serviceRequestIds: z.array(z.string()) }).strict()
 
@@ -64,16 +64,28 @@ export function reportTracking(database: ClinMeshDatabase, fhir: FhirRepository,
       AND c.status NOT IN ('closed','cancelled') LIMIT 1`).get(actor.workspaceId, actor.epoch, request, kind))
   }
   function links(actor: ActorContext, id: string) {
-    const rows = z.array(linkSchema).parse(db.prepare(`SELECT service_request_id AS request,status,
-      report_id AS reportId,report_version AS reportVersion,report_status AS reportStatus,receipt_id AS receiptId,events_json AS events
-      FROM diagnostic_closure_report_link WHERE workspace_id=? AND epoch=? AND closure_id=?
+    // 同患者同版报告共享核对事件，告知和处置仅从当前关联读取。
+    const rows = z.array(linkSchema).parse(db.prepare(`SELECT service_request_id AS request,l.status,
+      report_id AS reportId,report_version AS reportVersion,report_status AS reportStatus,receipt_id AS receiptId,events_json AS events,
+      (SELECT json_group_array(other.events_json) FROM diagnostic_closure_report_link other
+        JOIN diagnostic_closure c USING(workspace_id,epoch,closure_id)
+        WHERE other.workspace_id=l.workspace_id AND other.epoch=l.epoch AND other.report_id=l.report_id
+        AND other.report_version=l.report_version AND other.closure_id!=l.closure_id
+        AND other.reviewed_at IS NOT NULL AND c.patient_id=target.patient_id) AS relatedEvents
+      FROM diagnostic_closure_report_link l JOIN diagnostic_closure target USING(workspace_id,epoch,closure_id)
+      WHERE l.workspace_id=? AND l.epoch=? AND l.closure_id=?
       ORDER BY service_request_id,report_id,report_version`).all(actor.workspaceId, actor.epoch, id))
     const reports = rows.flatMap(row => {
       if (row.status !== 'reported') return []
       const [event, ...history] = events.parse(JSON.parse(row.events))
+      const related = z.array(z.string()).parse(JSON.parse(row.relatedEvents))
+      const reviews = history.concat(related.flatMap(raw => {
+        const [, ...otherHistory] = events.parse(JSON.parse(raw))
+        return otherHistory
+      })).filter(e => e.kind === 'review')
       if (!event.serviceRequestIds.length && !row.receiptId) throw new Error('报告缺少申请与回执')
       return [{ reportId: row.reportId!, reportVersion: row.reportVersion!, reportStatus: row.reportStatus!,
-        receiptId: row.receiptId, external: row.receiptId !== null, serviceRequestIds: event.serviceRequestIds, reviews: history.filter(e => e.kind === 'review'),
+        receiptId: row.receiptId, external: row.receiptId !== null, serviceRequestIds: event.serviceRequestIds, reviews,
         disposition: history.filter(e => e.kind === 'disposition').at(-1) }]
     })
     const fulfilled = new Set(reports.flatMap(r => isTerminalReport(r) ? r.serviceRequestIds : []))

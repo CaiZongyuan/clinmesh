@@ -6,7 +6,7 @@ import { CLINICAL_EVIDENCE_PORT } from '../src/modules/clinical-evidence/ports.t
 import { clinicalDocumentRevisionResponseSchema, scenarioCommandResponseSchema } from '@clinmesh/contracts/his'
 import { CARE_TEAM_WRITE_PORT } from '../src/modules/identity/ports.ts'
 import { CLOSURE_REVIEW_PORT, CLOSURE_RESOLUTION_PORT } from '../src/modules/longitudinal-care/ports.ts'
-import { closureListResponseSchema } from '@clinmesh/contracts/longitudinal-care'
+import { closureListResponseSchema, reviewResponseSchema } from '@clinmesh/contracts/longitudinal-care'
 import { randomUUID } from 'node:crypto'
 import { rename, rm } from 'node:fs/promises'
 import { agentClientSchema } from '@clinmesh/contracts/agent'
@@ -451,6 +451,16 @@ describe('Preview W4-2｜四类医技更正、同事务钩子与功能检查更�
     expect(abnormal).toMatchObject([{ escalationDeadlineAt: due, originEncounterId: encounterId,
       reports: [{ receiptId: receipt.receiptId, reportId: receipt.diagnosticReportId, reportVersion: 1, serviceRequestIds: [data.serviceRequestId] }] }])
     expect(runtime.fhir.read(admin, 'Task', abnormal[0]!.taskId)).toMatchObject({ priority: 'urgent', requestedPeriod: { end: due } })
+    const reportId = receipt.diagnosticReportId
+    const reviewed = await runtime.app.request(`/api/his/v1/longitudinal/closures/${abnormal[0]!.closureId}/actions/review`,
+      mutation(doctorCookie, { expectedVersions: { [`DiagnosticReport/${reportId}`]: '1' }, input: { patientId, reportId, reportVersion: 1 } }))
+    expect(reviewed.status).toBe(200)
+    expect(reviewResponseSchema.parse(await reviewed.json()).data.reportId).toBe(reportId)
+    const linked = (await list()).filter(row => row.reports.some(report => report.reportId === reportId))
+    expect(linked).toHaveLength(2)
+    for (const row of linked) {
+      expect(row).toMatchObject({ reviewTasks: [], reports: [{ reportId, pendingReview: false }] })
+    }
   }, 60_000)
 
   it('W4-7b 未建环的在诊报告由责任医生按原申请和当前版本判定异常', async () => {
@@ -477,6 +487,53 @@ describe('Preview W4-2｜四类医技更正、同事务钩子与功能检查更�
       kind: 'abnormal-followup', closureId: result.data.closureId, patientId, originEncounterId: encounterId,
       reports: [{ reportId: input.reportId, reportVersion: input.reportVersion, serviceRequestIds: [lab.serviceRequestId] }],
     }])
+  }, 60_000)
+
+  it('同一医生一次核对完诊后异常报告，两条责任分别保留放行门禁', async () => {
+    const { runtime, doctorCookie, encounterId, patientId } = await completedVisits(11.2)
+    for (const kind of ['laboratory.accept-request', 'laboratory.start-request', 'laboratory.report-request']) {
+      expect((await runtime.dispatcher.dispatchOnce({ kinds: [kind] }))?.status).toBe('completed')
+    }
+    const base = '/api/his/v1'
+    const headers = { cookie: doctorCookie }
+    const closures = async () => closureListResponseSchema.parse(
+      await (await runtime.app.request(base + '/longitudinal/closures', { headers })).json(),
+    ).closures.filter(row => row.originEncounterId === encounterId)
+    const items = async () => personalItemsResponseSchema.parse(
+      await (await runtime.app.request(base + '/clinical-changesets/my-items', { headers })).json(),
+    ).items
+    const rows = await closures()
+    expect(rows.map(row => row.kind).sort()).toEqual(['abnormal-followup', 'in-flight-encounter'])
+    const { reportId, reportVersion } = rows[0]!.reports[0]!
+    const target = { reportId, reportVersion }
+    expect(reportVersion).toBe(1)
+    expect(rows.flatMap(row => row.reviewTasks)).toMatchObject([target])
+    const pending = await items()
+    expect(pending).toHaveLength(1)
+    const source = rows.find(row => row.kind === 'in-flight-encounter')!
+    expect(pending).toMatchObject([{
+      kind: 'closure-review', target: { reference: source.closureId + '/' + reportId, revision: 1 },
+    }])
+    const response = await runtime.app.request(base + '/longitudinal/closures/' + source.closureId + '/actions/review',
+      mutation(doctorCookie, { expectedVersions: { [`DiagnosticReport/${reportId}`]: '1' }, input: { patientId, ...target } }))
+    expect(response.status).toBe(200)
+    const { data } = reviewResponseSchema.parse(await response.json())
+    expect(await items()).toEqual([])
+    const actor = await runtime.moduleHost.ports.resolve(IDENTITY_PORT).resolveRequestActor(
+      new Headers(headers), 'GET', '/api/his/v1/longitudinal/closures')
+    const after = await closures()
+    expect(after.map(row => row.closureId)).toEqual(rows.map(row => row.closureId))
+    for (const { closureId, contact, status } of rows) {
+      expect(after.find(row => row.closureId === closureId)).toMatchObject({
+        contact, status, reviewTasks: [], reports: [{ ...target, pendingReview: false }],
+      })
+      expect(() => runtime.moduleHost.ports.resolve(CLOSURE_RESOLUTION_PORT).assertResolvable(actor, {
+        closureId, resolution: 'patient-informed-confirmed',
+      })).toThrow(expect.objectContaining({ status: 422 }))
+      expect(runtime.moduleHost.ports.resolve(CLOSURE_REVIEW_PORT).requireReviewed(actor, {
+        closureId, patientId, reports: [target],
+      }).reviews).toEqual([{ ...target, reviewedByRoleId: actor.practitionerRoleId, reviewedAt: data.reviewedAt }])
+    }
   }, 60_000)
 
   it('W4-7b 完诊后异常标记自动建立高优先级随访并保留在途责任', async () => {
