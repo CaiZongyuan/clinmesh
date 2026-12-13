@@ -2261,10 +2261,20 @@ describe('pi-durable agent runtime, BYOK security, Mock Mode, and Patient Agent 
         [LLM_RUNTIME_HEADERS.provider]: 'mock',
         [LLM_RUNTIME_HEADERS.modelId]: 'mock-clinmesh-v1',
       })
-      await ttlSessions.sendClinicianMessage(actor, createdTtl.session.sessionId, { content: '测试过期清理' }, headers)
-      expect(ttlSessions.activeSessionScopeCount).toBe(1)
-      await new Promise(resolve => setTimeout(resolve, 220))
-      expect(ttlSessions.activeSessionScopeCount).toBe(0)
+      const start = Date.now()
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(start)
+      try {
+        await ttlSessions.sendClinicianMessage(actor, createdTtl.session.sessionId, { content: '测试过期清理' }, headers)
+        expect(ttlSessions.activeSessionScopeCount).toBe(1)
+        clock.mockReturnValue(start + 149)
+        expect(ttlSessions.activeSessionScopeCount).toBe(1)
+        clock.mockReturnValue(start + 150)
+        expect(ttlSessions.activeSessionScopeCount).toBe(1)
+        clock.mockReturnValue(start + 151)
+        expect(ttlSessions.activeSessionScopeCount).toBe(0)
+      } finally {
+        clock.mockRestore()
+      }
     } finally {
       await ttlSessions.close()
       ttlDb.close()

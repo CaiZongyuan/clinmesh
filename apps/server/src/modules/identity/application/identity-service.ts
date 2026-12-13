@@ -1074,13 +1074,19 @@ export class IdentityService implements IdentityPort {
   }
 
   resolveSystemActor(input: ResolveSystemActorInput): ActorContext {
-    const actorRow = this.#repository.findWorkspaceActor(input.workspaceId, input.actorId)
-    if (actorRow === undefined || actorRow.kind !== 'system' || actorRow.status !== 'active') {
+    const actor = this.tryResolveSystemActor(input)
+    if (!actor) {
       throw new IdentityError(
         'SYSTEM_ACTOR_NOT_ACTIVE',
         `System actor ${input.actorId} is not active in workspace ${input.workspaceId}`,
       )
     }
+    return actor
+  }
+
+  tryResolveSystemActor(input: ResolveSystemActorInput): ActorContext | undefined {
+    const actorRow = this.#repository.findWorkspaceActor(input.workspaceId, input.actorId)
+    if (actorRow === undefined || actorRow.kind !== 'system' || actorRow.status !== 'active') return undefined
     const definition = assertSystemPrincipalOperationAllowed({
       actorId: input.actorId,
       operation: input.operation,

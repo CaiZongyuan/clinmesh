@@ -322,6 +322,7 @@ export interface CreateClinMeshRuntimeOptions {
   includeBuiltinDraftDiseasePacks?: boolean
   registeredClinicianReviewers?: readonly ClinicalReviewerRecord[]
   skipStartupExamVerification?: boolean
+  beforePackReviewCommit?: (taskKey: string) => Promise<void>
   /** DRG 规则数据包目录（含 manifest.json）；缺省时住院 DRG 预分组返回未配置错误。 */
   drgRulesDirectory?: string
   /** 部署启用审核；正常服务入口必须提供。省略仅供受控规则注入测试使用。 */
@@ -1523,6 +1524,7 @@ async function bootClinMeshRuntime(
             ? {}
             : { registeredClinicianReviewers: options.registeredClinicianReviewers }),
           skipStartupExamVerification: options.skipStartupExamVerification === true,
+          beforePackReviewCommit: options.beforePackReviewCommit,
           tokenSecret: options.cursorSecret,
           verifyStartupActivePacks: !options.skipStartupExamVerification,
           ...clockOptions,

@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { diseasePackRuntimeBundleSchema, type DiseasePackRuntimeBundle } from '@clinmesh/contracts/disease-pack'
+import { diseasePackRuntimeBundleSchema, diseasePackToggleResponseSchema, type DiseasePackRuntimeBundle } from '@clinmesh/contracts/disease-pack'
 import { clinicalQualityCheckSchema, type ClinicalQualityCheck } from '@clinmesh/contracts/clinical-quality'
 import { clinicalScoreBundleSchema, type ClinicalScoreBundle } from '@clinmesh/contracts/clinical-scores'
 import { guidelineTopicBundleSchema, type GuidelineTopicBundle } from '@clinmesh/contracts/guideline-topics'
@@ -554,6 +554,20 @@ export async function runDsapGoldenBaseline(options: RunDsapGoldenBaselineOption
       return response.json() as Promise<unknown>
     }
 
+    const confirmSuggestedPacks = async (path: string, cookie: string) => {
+      const bundle = diseasePackRuntimeBundleSchema.parse(await requestJson(path, cookie))
+      for (const pack of bundle.packs) {
+        if (pack.bindingStatus !== 'suggested') continue
+        if (pack.currentStageId !== null || pack.allowedTools.length > 0) throw new Error('建议未确认时不得开放阶段或工具')
+        if (pack.activationStatus === 'inapplicable') continue
+        const { data } = diseasePackToggleResponseSchema.parse(await requestJson(`${path}/${pack.packId}/toggle`, cookie, 'POST', {
+          input: { expectedVersion: pack.manualOverrideVersion, overrideMode: 'enabled', note: '合成医生确认本次基准评估' },
+        }))
+        if (data.bindingStatus !== 'adopted' || data.packId !== pack.packId || data.version !== pack.version
+          || data.manualOverrideVersion !== pack.manualOverrideVersion + 1) throw new Error('本次建议确认结果与锁定版本不符')
+      }
+    }
+
     const cookies = {
       admin: await signIn('admin@demo.clinmesh.local'),
       cashier: await signIn('cashier@demo.clinmesh.local'),
@@ -799,6 +813,7 @@ export async function runDsapGoldenBaseline(options: RunDsapGoldenBaselineOption
       const draftId = compiledCase.definition.id
       if (compiledCase.definition.recommendedEntry === 'outpatient') {
         const started = await startOutpatientCase(compiledCase)
+        await confirmSuggestedPacks(`/api/his/v1/outpatient/cases/${started.outpatientCaseId}/disease-packs`, cookies.doctor)
         const guidelineTopics = normalizeGuidelineTopics(guidelineTopicBundleSchema.parse(
           await requestJson(`/api/his/v1/doctor/cases/${started.outpatientCaseId}/guideline-topics`, cookies.doctor),
         ))
@@ -1036,6 +1051,7 @@ export async function runDsapGoldenBaseline(options: RunDsapGoldenBaselineOption
           }),
         )
 
+        await confirmSuggestedPacks(`${admissionPath}/disease-packs`, cookies.inpatientDoctor)
         const guidelineTopics = normalizeGuidelineTopics(guidelineTopicBundleSchema.parse(
           await requestJson(`${admissionPath}/guideline-topics`, cookies.inpatientDoctor),
         ))

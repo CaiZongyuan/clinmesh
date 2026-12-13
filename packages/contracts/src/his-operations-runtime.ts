@@ -1,5 +1,5 @@
 import {
-  reviewOperationSchema, reviewResponseSchema,
+  actionOperations, closureCommandResponseSchema, reviewOperationSchema, reviewResponseSchema,
   abnormalFollowupSchema, claimOrphanSchema, closureCreatedSchema, closureListQuerySchema, closureListResponseSchema,
   closureReadQuerySchema, closureReadResponseSchema, externalIssuedSchema, issueExternalSchema, returnVisitSchema, returnVisitDataSchema,
 } from './longitudinal-care.ts'
@@ -1814,6 +1814,14 @@ const rawOperationRuntimeDefinitions = [
     output: transferCareTeamResponseSchema,
   },
   hisOp('longitudinal.closure.review', 'POST', '/api/his/v1/longitudinal/closures/:closureId/actions/review', reviewOperationSchema, reviewResponseSchema),
+  ...(['edit', 'preview', 'apply'] as const).map(action => ({
+    id: `longitudinal.action.${action}`, input: actionOperations[action], output: closureCommandResponseSchema,
+    http: { method: 'POST' as const, path: `/api/his/v1/longitudinal/closures/:closureId/actions/${action}`,
+      encodeBody(raw: unknown) {
+        const { closureId: _closureId, ...input } = actionOperations[action].parse(raw)
+        return input
+      } },
+  })),
   {
     http: { method: 'POST', path: '/api/his/v1/longitudinal/closures/abnormal-followup', encodeBody: input => ({ input }) },
     id: 'longitudinal.closure.abnormal-followup', input: abnormalFollowupSchema, output: commandResponseSchema(closureCreatedSchema),

@@ -283,7 +283,10 @@ export class OutpatientWorkflowContext {
     })
   }
 
+  packSelection: import('../../clinical-evidence/ports.ts').PackSelectionPort | undefined
+
   attachPorts(ports: {
+    readonly packSelection?: import('../../clinical-evidence/ports.ts').PackSelectionPort | undefined
     readonly accessJudgment?: AccessJudgmentPort | undefined
     readonly agentActionProposalLifecycle?: AgentActionProposalSubjectLifecyclePort | undefined
     readonly billing?: BillingPort
@@ -298,6 +301,7 @@ export class OutpatientWorkflowContext {
     readonly pharmacy?: PharmacyPort
     readonly reportClosureExtension?: OutpatientReportClosureExtensionPort | undefined
   }): void {
+    if ('packSelection' in ports) this.packSelection = ports.packSelection
     if ('accessJudgment' in ports) {
       this.#accessJudgment = ports.accessJudgment
     }

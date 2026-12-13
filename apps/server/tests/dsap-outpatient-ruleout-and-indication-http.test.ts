@@ -9,6 +9,8 @@ import { z } from 'zod'
 import { clinicalFactVerificationResponseSchema } from '@clinmesh/contracts/clinical-fact-ledger'
 import { doctorReviewedInvestigationServiceSchema } from '@clinmesh/contracts/doctor-recommendations'
 import { clinicalPromptBundleSchema } from '@clinmesh/contracts/clinical-prompt-cards'
+import { guidelineTopicBundleSchema } from '@clinmesh/contracts/guideline-topics'
+import { orderSetDraftBundleSchema } from '@clinmesh/contracts/order-set-templates'
 import {
   clinicalQualityCheckSchema,
   clinicalOverrideReasonSchema,
@@ -19,6 +21,7 @@ import {
   diseasePackSchema,
 } from '@clinmesh/contracts/disease-pack'
 import {
+  apiErrorSchema,
   caseImagingServiceCatalogSchema,
   caseLaboratoryCatalogSearchSchema,
   casePathologyServiceCatalogSchema,
@@ -53,6 +56,7 @@ import { payOutpatientInvestigation } from './fixtures/pay-outpatient-investigat
 import {
   buildDsapReferenceDb,
   confirmOutpatientDiagnoses,
+  adoptClinicalPack,
   dispatchAll,
   orderAndCompleteExam as orderAndCompleteExamWith,
   postJson,
@@ -63,6 +67,24 @@ import {
 const coronaryPack = <P extends { packId: string }>(bundle: { packs: ReadonlyArray<P> }) => bundle.packs.find(pack => pack.packId === 'coronary-cad')
 
 type Runtime = Awaited<ReturnType<typeof createClinMeshRuntime>>
+
+async function expectPregnancyScope(runtime: Runtime, cookie: string, caseId: string) {
+  const read = (path: string) => runtime.app.request(`/api/his/v1/doctor/cases/${caseId}/${path}`, { headers: { cookie } })
+  const topics = guidelineTopicBundleSchema.parse(await (await read('guideline-topics')).json())
+  expect(topics.items.map(item => item.topic.id)).toEqual(['t2dm-renal-medication'])
+  for (const topicId of ['acute-chest-pain-acs', 'coronary-revascularization-indication', 'pci-stent', 'contrast-kidney-hydration', 'cad-dapt-and-secondary-prevention']) {
+    const response = await read(`guideline-topics?topicId=${topicId}`)
+    expect(response.status, topicId).toBe(404)
+    expect(apiErrorSchema.parse(await response.json()).error.code).toBe('GUIDELINE_TOPIC_NOT_FOUND')
+  }
+  const drafts = orderSetDraftBundleSchema.parse(await (await read('order-set-drafts')).json())
+  expect(drafts.drafts).toEqual([])
+  for (const templateId of ['chest-pain-stat-workup', 'cad-pci-secondary-prevention']) {
+    const response = await read(`order-set-drafts?templateId=${templateId}`)
+    expect(response.status, templateId).toBe(409)
+    expect(apiErrorSchema.parse(await response.json()).error.code).toBe('WORKFLOW_CONFLICT')
+  }
+}
 
 const demoPassword = 'Synthetic-Demo-Password-2026!'
 
@@ -204,6 +226,7 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
         { catalogItemId: 'diagnosis-type-2-diabetes-hyperglycemia', role: 'secondary' },
       ],
     )
+    await adoptClinicalPack(runtime, cookies.doctor, `/api/his/v1/outpatient/cases/${epiVisit.outpatientCaseId}`)
     const actorDoctor = await runtime.identity.resolveSessionContext(new Headers({ cookie: cookies.doctor }))
     const epiDetailBeforeEcg = doctorCaseDetailSchema.parse(await (await runtime.app.request(
       `/api/his/v1/doctor/cases/${epiVisit.outpatientCaseId}`,
@@ -333,6 +356,7 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
     )).json())
     const exitEntry = coronaryPack(packsAfterExit)!
     expect(exitEntry.exited).not.toBe(true)
+    expect(exitEntry.reviewReason).toBe('exit-condition')
     expect(exitEntry.activationStatus).toBe('active')
     expect(queries()).toBe(beforeQueries + 1)
 
@@ -349,7 +373,8 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
         `/api/his/v1/doctor/cases/${epiVisit.outpatientCaseId}/clinical-prompts?timing=${timing}`,
         { headers: { cookie: cookies.doctor } },
       )).json())
-      expect(silentBundle.cards.some(card => card.category === 'exit-summary')).toBe(false)
+      const reviews = silentBundle.cards.filter(card => card.category === 'exit-summary')
+      expect(reviews).toEqual(timing === 'encounter-open' ? [expect.objectContaining({ packId: exitEntry.packId, blockingTier: 'none', suggestions: [] })] : [])
     }
 
     expect(lifecycle()).toEqual(before)
@@ -369,7 +394,7 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
       `/api/his/v1/doctor/cases/${epiVisit.outpatientCaseId}/clinical-prompts?timing=encounter-open`,
       { headers: { cookie: cookies.doctor } },
     )).json())
-    expect(afterRestartPrompts.cards.some(card => card.category === 'exit-summary')).toBe(false)
+    expect(afterRestartPrompts.cards.filter(card => card.category === 'exit-summary')).toEqual([expect.objectContaining({ packId: exitEntry.packId, blockingTier: 'none' })])
     const toggleRes = await postJson(
       runtime,
       `/api/his/v1/outpatient/cases/${epiVisit.outpatientCaseId}/disease-packs/${exitEntry.packId}/toggle`,
@@ -418,6 +443,8 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
       { headers: { cookie: cookies.doctor } },
     )).json())
     expect(coronaryPack(pregPacks)?.activationStatus).toBe('inapplicable')
+    expect(coronaryPack(pregPacks)).toMatchObject({ currentStageId: null, allowedTools: [], bindingStatus: 'suggested', reviewReason: 'inapplicable' })
+    await expectPregnancyScope(runtime, cookies.doctor, pregVisit.outpatientCaseId)
     expect(coronaryPack(pregPacks)?.matchedInapplicableIds).toContain('pregnancy-inapplicable')
     const pregnancyCondition = coronaryPack(pregPacks)?.matchedInapplicables.find(item => item.id === 'pregnancy-inapplicable')
     expect(pregnancyCondition?.descriptionZh).toContain('妊娠')
@@ -460,6 +487,7 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
       [{ catalogItemId: 'nhsa-diagnosis:nhc-icd10-clinical@2022.r4:R07.3', role: 'primary' }],
     )
 
+    await adoptClinicalPack(runtime, cookies.doctor, `/api/his/v1/outpatient/cases/${lowRiskVisit.outpatientCaseId}`)
     // Before ECG + troponin completes, CTA indication check stays in missing-inputs (NO yellow card yet)
     const ctaSearch = z.object({
       items: z.array(z.object({ code: z.string(), id: z.string(), nameZh: z.string() }).loose()),
@@ -656,6 +684,7 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
       { input: { encounterVersion: receivedAdm.versionId, entries: [{ admissionCondition: '1', catalogItemId: 'diagnosis-coronary-heart-disease', role: 'primary' }], expectedRevision: 0 } },
     )
     expect(confirmDxRes.status, await confirmDxRes.clone().text()).toBe(200)
+    await adoptClinicalPack(runtime, inpatientDocCookie, inpPath)
     const encAfterDx = z.object({ data: z.object({ encounterVersion: z.string() }) }).parse(await confirmDxRes.json()).data.encounterVersion
 
     // Add normal ECG + >=2 normal hs-cTnI + normal D-dimer directly on confirmed CAD inpatient -> pack MUST NOT exit!
@@ -1174,6 +1203,7 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
     await confirmOutpatientDiagnoses(runtime, doctor, regCaseId, reg.encounterId, [
       { catalogItemId: 'nhsa-diagnosis:nhc-icd10-clinical@2022.r4:R07.3', role: 'primary' },
     ])
+    await adoptClinicalPack(runtime, doctor, `/api/his/v1/outpatient/cases/${regCaseId}`, packIndication.manifest.id)
 
     const labs = caseLaboratoryCatalogSearchSchema.parse(await (await runtime.app.request(
       `/api/his/v1/doctor/cases/${regCaseId}/reference-catalogs/laboratory?page=1&pageSize=30`,
@@ -1511,6 +1541,7 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
       'trap-epigastric-t2dm-ruleout-v1',
       '老年糖尿病上腹痛排除急性心肌缺血',
     )
+    await adoptClinicalPack(runtime, cookies.doctor, `/api/his/v1/outpatient/cases/${epiVisit.outpatientCaseId}`)
     await confirmOutpatientDiagnoses(
       runtime,
       cookies.doctor,
@@ -1600,7 +1631,7 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
       cookies,
       prepared.cases,
       'trap-pregnant-chest-pain-v1',
-      '妊娠中期胸痛待查',
+      '妊娠中期不适待查',
     )
     await confirmOutpatientDiagnoses(
       runtime,
@@ -1616,6 +1647,17 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
       `/api/his/v1/doctor/cases/${pregVisit.outpatientCaseId}/clinical-prompts?timing=encounter-open`,
       { headers: { cookie: cookies.doctor } },
     )).json())
+    const unbound = diseasePackRuntimeBundleSchema.parse(await (await runtime.app.request(
+      `/api/his/v1/outpatient/cases/${pregVisit.outpatientCaseId}/disease-packs`,
+      { headers: { cookie: cookies.doctor } },
+    )).json())
+    expect(coronaryPack(unbound)?.bindingStatus).toBeUndefined()
+    expect(coronaryPack(unbound)).toMatchObject({ activationStatus: 'inapplicable', currentStageId: null, allowedTools: [] })
+    expect(coronaryPack(unbound)?.matchedTriggerIds).toContain('acute-chest-pain-workup')
+    expect(unbound.packs.find(pack => pack.packId === 't2dm-renal-care')).toMatchObject({
+      activationStatus: 'inapplicable', matchedTriggerIds: [], currentStageId: null, allowedTools: [],
+    })
+    await expectPregnancyScope(runtime, cookies.doctor, pregVisit.outpatientCaseId)
     const pregDdimer = pregPrompts.cards
       .find(c => c.category === 'rule-out-checklist' && c.packId === 'coronary-cad')!
       .ruleOutItems.find(i => i.id === 'd-dimer')!
@@ -1761,6 +1803,7 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
       const sourceCaseId = await generateCase(runtime, admin)
       const visit = await startConsultation(runtime, admin, sourceCaseId)
       await satisfyOutpatientOrderPrerequisites(runtime, visit.doctor, visit.outpatientCaseId)
+      await adoptClinicalPack(runtime, visit.doctor, `/api/his/v1/outpatient/cases/${visit.outpatientCaseId}`, packIndication.manifest.id)
       await dispatchAll(runtime)
 
       const clinical = doctorCaseDetailSchema.parse(await (await runtime.app.request(
@@ -1862,6 +1905,7 @@ describe('DSAP Outpatient Rule-Out, Pack Exit & Silence, Confusable Packs, Inapp
         const directSourceCaseId = await generateCase(runtime, admin)
         const directVisit = await startConsultation(runtime, admin, directSourceCaseId)
         await satisfyOutpatientOrderPrerequisites(runtime, directVisit.doctor, directVisit.outpatientCaseId)
+        await adoptClinicalPack(runtime, directVisit.doctor, `/api/his/v1/outpatient/cases/${directVisit.outpatientCaseId}`, packIndication.manifest.id)
         await dispatchAll(runtime)
         const directClinical = doctorCaseDetailSchema.parse(await (await runtime.app.request(
           `/api/his/v1/doctor/cases/${directVisit.outpatientCaseId}`,

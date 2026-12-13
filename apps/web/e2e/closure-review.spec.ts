@@ -71,10 +71,36 @@ test('W4-7a 完诊后合成检验回报，工作列表与顶栏打开同一版�
     await verify()
     const receipt = page.waitForResponse(response => response.url().endsWith('/actions/review'))
     await dialog.getByRole('button', { name: '确认本人已核对' }).click()
-    expect(reviewResponseSchema.parse(await (await receipt).json()).data).toMatchObject({
+    const reviewed = reviewResponseSchema.parse(await (await receipt).json()).data
+    expect(reviewed).toMatchObject({
       reportId: report.diagnosticReportId, reportVersion: Number(report.diagnosticReportVersion),
     })
     await expect(bell).toHaveCount(0)
     await expect(list).toHaveCount(0)
+    const actions = page.getByRole('dialog', { name: '闭环签批' })
+    await openQueue(page)
+    const approvals = page.getByRole('region', { name: '待签批闭环' })
+    const target = { name: `闭环签批 · ${reviewed.patientId} · ${reviewed.closureId}`, exact: true }
+    await expect(approvals.getByRole('button')).toHaveCount(2)
+    await approvals.getByRole('button', target).click()
+    await expect(actions).toContainText(reviewed.closureId)
+    await expect(actions).toContainText(report.diagnosticReportId)
+    await actions.getByLabel('结果说明').fill('合成检验结果说明')
+    await actions.getByLabel('下一步').fill('电话联系')
+    await actions.getByRole('button', { name: '保存动作组' }).click()
+    await expect(actions.getByRole('button', { name: '预演动作组' })).toBeEnabled()
+    await page.keyboard.press('Escape')
+    await closeQueue(page)
+    await page.getByRole('button', { name: '闭环签批 2', exact: true }).click()
+    await actions.getByRole('button', target).click()
+    await expect(actions).toContainText(reviewed.closureId)
+    await expect(actions).toContainText('合成检验结果说明')
+    await actions.getByRole('button', { name: '预演动作组' }).click()
+    const applied = page.waitForResponse(response => response.url().endsWith('/actions/apply'))
+    await actions.getByRole('button', { name: '本人签批' }).click()
+    const signed = await applied
+    expect(signed.status()).toBe(200)
+    expect(new URL(signed.url()).pathname).toBe(`/api/his/v1/longitudinal/closures/${reviewed.closureId}/actions/apply`)
+    await expect(actions).toContainText('等待告知')
   } finally { await app.close() }
 })

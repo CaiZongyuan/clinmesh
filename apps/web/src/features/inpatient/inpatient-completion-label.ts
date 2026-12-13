@@ -7,6 +7,9 @@ type CompletedCommand = NonNullable<ReturnType<typeof useInpatientWriteIntent>['
 export function inpatientCompletionLabel(command: CompletedCommand, locale: WorkspaceLocale, options?: { inStayRecordSave?: boolean }): string {
   const t = (cn: string, en: string) => locale === 'zh-CN' ? cn : en
   switch (command.operation) {
+    case 'longitudinal.action.edit': return t('已保存闭环动作组', 'Closure actions saved')
+    case 'longitudinal.action.preview': return t('已预演闭环动作组', 'Closure actions previewed')
+    case 'longitudinal.action.apply': return t('已签批闭环动作组', 'Closure actions signed')
     case 'longitudinal.closure.claim-orphan': return t('已认领报告', 'Report claimed')
     case 'longitudinal.closure.issue-external': return t('已签发外送申请', 'External order issued')
     case 'longitudinal.closure.abnormal-followup': return t('已登记异常随访', 'Follow-up recorded')

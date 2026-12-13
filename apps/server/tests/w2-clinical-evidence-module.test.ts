@@ -18,6 +18,7 @@ import {
   adminDiseasePackEnablementResponseSchema,
   diseasePackCatalogListSchema,
   diseasePackRuntimeBundleSchema,
+  diseasePackToggleResponseSchema,
   diseasePackTaskFactsResponseSchema,
   diseasePackTaskReadinessResultSchema,
   diseasePackToolAuthorizeResponseSchema,
@@ -800,10 +801,11 @@ describe('W2-1 L2 clinical-evidence module extraction, cds prompt cards & zero t
       headers: { cookie: doctorCookie },
     })
     expect(packsRes.status, await packsRes.clone().text()).toBe(200)
-    expect(diseasePackRuntimeBundleSchema.parse(await packsRes.json()).packs.some(p => p.packId === 'coronary-cad')).toBe(true)
+    const opCad = diseasePackRuntimeBundleSchema.parse(await packsRes.json()).packs.find(p => p.packId === 'coronary-cad')!
+    expect(opCad).toBeDefined()
 
     const toggleRes = await postJson(doctorCookie, `/api/his/v1/outpatient/cases/${caseId}/disease-packs/coronary-cad/toggle`, {
-      expectedVersion: 0,
+      expectedVersion: opCad.manualOverrideVersion,
       overrideMode: 'enabled',
       note: '无仿真环境手动确认启用冠心病专病包',
     })
@@ -893,12 +895,13 @@ describe('W2-1 L2 clinical-evidence module extraction, cds prompt cards & zero t
       headers: { cookie: inpatientDoctorCookie },
     })
     expect(ipPacksRes.status, await ipPacksRes.clone().text()).toBe(200)
-    expect(diseasePackRuntimeBundleSchema.parse(await ipPacksRes.json()).packs.some(p => p.packId === 'coronary-cad')).toBe(true)
+    const ipCad = diseasePackRuntimeBundleSchema.parse(await ipPacksRes.json()).packs.find(p => p.packId === 'coronary-cad')!
+    expect(ipCad).toBeDefined()
 
     const ipToggleRes = await postJson(
       inpatientDoctorCookie,
       `/api/his/v1/inpatient/admissions/${admissionId}/disease-packs/coronary-cad/toggle`,
-      { expectedVersion: 0, overrideMode: 'enabled', note: '住院无仿真模式手动确认启用冠心病专病包' },
+      { expectedVersion: ipCad.manualOverrideVersion, overrideMode: 'enabled', note: '住院无仿真模式手动确认启用冠心病专病包' },
     )
     expect(ipToggleRes.status, await ipToggleRes.clone().text()).toBe(200)
 
@@ -1084,6 +1087,16 @@ describe('W2-1 L2 clinical-evidence module extraction, cds prompt cards & zero t
     }, false)
     expect(adjudicateRes.status, await adjudicateRes.clone().text()).toBe(200)
     expect(adjudicateConflictResultSchema.parse(await adjudicateRes.json()).resolvedConflict.status).toBe('adopted-new')
+
+    const ipPath = `/api/his/v1/inpatient/admissions/${admissionId}/disease-packs`
+    const ipPacks = await app.request(ipPath, { headers: { cookie: inpatientDoctorCookie } })
+    const syndrome = diseasePackRuntimeBundleSchema.parse(await ipPacks.json()).packs.find(p => p.packId === 'synthetic-test-syndrome')!
+    expect(syndrome).toMatchObject({ bindingStatus: 'suggested', activationStatus: 'inactive' })
+    const confirmed = await postJson(inpatientDoctorCookie, `${ipPath}/synthetic-test-syndrome/toggle`, {
+      expectedVersion: syndrome.manualOverrideVersion, overrideMode: 'enabled', note: '住院医生确认合成专病评估',
+    })
+    expect(confirmed.status, await confirmed.clone().text()).toBe(200)
+    expect(diseasePackToggleResponseSchema.parse(await confirmed.json()).data.bindingStatus).toBe('adopted')
 
     const impactRes = await postJson(adminCookie, '/api/his/v1/offline/concept-mappings/impact-report', {
       admissionId,

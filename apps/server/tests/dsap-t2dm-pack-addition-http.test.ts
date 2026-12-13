@@ -30,6 +30,7 @@ import {
   createPciPaymentDrgFixture,
   parsePciResponse,
   preparePciPaymentDrgFixture,
+  adoptVisitPack,
   type PciPaymentDrgFixture,
 } from './fixtures/pci-payment-drg.ts'
 
@@ -363,6 +364,7 @@ describe('DSAP Standalone Pure-JSON T2DM Renal Care Pack Addition', () => {
     // 2. Stable CAD without chest pain activates ONLY coronary-cad; orthopedic control activates 0 packs yet keeps hospital general lab panels & templates
     const stableCadPatient = await createOutpatientPatient(fixture, '无胸痛稳定冠心病')
     const stableCadVisit = await startOutpatientVisitForPatient(fixture, stableCadPatient, '择期拟行 PCI，目前无胸痛')
+    await adoptVisitPack(fixture, `/api/his/v1/outpatient/cases/${stableCadVisit.caseId}`, 'coronary-cad')
     insertCondition(fixture, { code: 'I25.103', display: '冠状动脉粥样硬化性心脏病', encounterId: stableCadVisit.encounterId, patientId: stableCadPatient.id })
     const stableCadBundle = await fixture.read(
       'doctor',

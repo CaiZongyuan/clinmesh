@@ -21,7 +21,7 @@ function packPhase(entry: DiseasePackRuntimeEntry): Phase {
   if (entry.exited === true || entry.activationReason === 'pack-exited') return 'exited'
   if (entry.manualOverride === 'disabled') return 'disabled'
   if (entry.activationStatus === 'inapplicable') return 'inapplicable'
-  if (entry.bindingStatus === 'suggested' && entry.matchedTriggerIds.length > 0) return 'suggested'
+  if (entry.bindingStatus === 'suggested' && (entry.bindingSource === 'trigger-suggestion' || entry.matchedTriggerIds.length > 0)) return 'suggested'
   if (entry.activationStatus === 'active') return entry.packType === 'recognition' ? 'recognition' : 'active'
   return 'inactive'
 }
@@ -298,6 +298,7 @@ function SubjectPackPopover({ asOf, canWrite: writable, chipClassName, locale, p
             <strong className="text-sm">{entry.titleZh}</strong>
             <div className="flex shrink-0 items-center gap-1">
               {entry.manualOverride === 'enabled' ? <Badge variant="secondary">{t('手动', 'Manual')}</Badge> : null}
+              {entry.bindingStatus === 'adopted' && entry.manualOverride === null ? <Badge variant="secondary">{t('自动采用', 'Automatic')}</Badge> : null}
               <Badge variant={phase === 'inapplicable' ? 'warning' : phase === 'active' ? 'success' : 'outline'}>
                 {{ suggested: t('建议采用', 'Suggested'), active: t('已启用', 'Enabled'), disabled: t('已关闭', 'Closed'), exited: t('已退出', 'Exited'), inactive: '', inapplicable: t('超出范围', 'Out of scope'), recognition: t('只提示', 'Prompt only') }[phase]}
               </Badge>
@@ -305,7 +306,8 @@ function SubjectPackPopover({ asOf, canWrite: writable, chipClassName, locale, p
           </div>
           {phase === 'exited' ? <p>{entry.exitReasonZh ?? t('排查已完成。', 'Screening completed.')}</p> : null}
           {phase === 'disabled' ? <p className="text-muted-foreground">{t('已关闭，本次就诊不再提示。', 'Closed; no more prompts for this visit.')}</p> : null}
-          {(phase === 'disabled' || (live && entry.manualOverride === 'enabled')) && overrideNote !== undefined ? <p className="break-words text-muted-foreground">{overrideNote}</p> : null}
+          {entry.reviewReason ? <p role="status">{entry.reviewReason === 'hospital-revoked' ? t('医院已撤销入组来源，请复查。', 'Hospital enrollment was revoked. Review required.') : t('专病管理依据已变化，请复查。', 'The basis for care has changed. Review required.')}</p> : null}
+          {(phase === 'disabled' || live) && overrideNote !== undefined ? <p className="break-words text-muted-foreground">{overrideNote}</p> : null}
           {(live || phase === 'suggested') && entry.matchedTriggers.length > 0 ? <>
             <span className="text-muted-foreground">{phase === 'suggested' ? t('建议依据', 'Basis') : t('为什么启用', 'Why enabled')}</span>
             <ul className="list-disc pl-4">{entry.matchedTriggers.map(trigger => <li key={trigger.id}>{conditionText(trigger)}</li>)}</ul>

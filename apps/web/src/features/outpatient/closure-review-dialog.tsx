@@ -2,7 +2,7 @@ import { ReportPreview } from './outpatient-report-reader.tsx'
 import { type ClosureItemTarget, closureReadResponseSchema, reviewResponseSchema } from '@clinmesh/contracts/longitudinal-care'
 import { Button } from '@clinmesh/ui/components/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@clinmesh/ui/components/dialog'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { apiGet, apiMutation } from '../../shell/api-client.ts'
 
@@ -14,6 +14,7 @@ export function ClosureReviewDialog({ target, role, scope, zh, close }: {
   close: () => void
 }) {
   const { closureId, reportId, reportVersion } = target
+  const client = useQueryClient()
   const [ready, setReady] = useState(false)
   const path = '/api/his/v1/longitudinal/closures/' + encodeURIComponent(closureId)
   const [key] = useState(() => crypto.randomUUID())
@@ -28,7 +29,12 @@ export function ClosureReviewDialog({ target, role, scope, zh, close }: {
       expectedVersions: { [`DiagnosticReport/${reportId}`]: String(reportVersion) },
       input: { patientId, reportId, reportVersion: reportVersion },
     }, { idempotencyKey: key, practitionerRoleId: role }),
-    onSuccess: close,
+    onSuccess: async () => {
+      const queryKey = [...scope, 'approvals']
+      await client.cancelQueries({ queryKey })
+      await client.invalidateQueries({ queryKey })
+      close()
+    },
     onError: () => { void query.refetch() },
   })
   return <Dialog open onOpenChange={open => { if (!open) close() }}>

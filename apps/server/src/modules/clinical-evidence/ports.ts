@@ -64,6 +64,8 @@ import {
   createInTransactionHookToken,
   createPortToken,
   type ActorContext,
+  type CommandEffect,
+  type InboundMessageHandler,
   type ClinMeshDatabase,
   type CommandExecutor,
   type FhirRepository,
@@ -200,6 +202,8 @@ export const CLINICAL_REPORTED_FACTS_PORT = createPortToken<ClinicalReportedFact
 )
 
 export interface OutpatientSubjectResolution {
+  readonly triage?: { id: string; version: number; chiefComplaint: string } | undefined
+  readonly registrationId?: string | undefined
   readonly visitTypeId?: string | undefined
   readonly writable?: boolean
   readonly departmentId?: string | undefined
@@ -211,6 +215,7 @@ export interface OutpatientSubjectResolution {
 }
 
 export interface OutpatientSubjectResolverPort {
+  listOpenVisits?(scope: DiseasePackDeclarationContext, patientId?: string): PackVisit[]
   resolveOutpatientSubject(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     caseId: string,
@@ -231,6 +236,7 @@ export interface InpatientSubjectResolution {
 }
 
 export interface InpatientSubjectResolverPort {
+  listOpenVisits?(scope: DiseasePackDeclarationContext, patientId?: string): PackVisit[]
   resolveInpatientSubject(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     admissionId: string,
@@ -805,6 +811,18 @@ export interface PlanPackSignatureOwner {
   resolveForSignature(context: ActorContext, planId: string): { patientId: string; scope: DiseasePackDeclarationScope } | undefined
 }
 
+export type PackVisit = { kind: 'outpatient' | 'inpatient'; id: string; patientId: string }
+export type PackRecallCue = { kind: 'candidate-preload' | 'launch-intent' | 'phenotype'; sourceId: string; version: string; conceptCodes: string[] }
+export interface PackSelectionPort {
+  registerOrdinaryPatientFeed(handler: InboundMessageHandler): () => void
+  suggest(context: ActorContext, visit: PackVisit, cue: PackRecallCue): void
+  visitCreated(context: ActorContext, visit: PackVisit): CommandEffect[]
+  factsChanged(context: ActorContext, visit: PackVisit): CommandEffect[]
+}
+export const PACK_SELECTION_PORT = createPortToken<PackSelectionPort>(
+  'clinical-evidence.pack-selection', { owner: 'clinical-evidence', description: '就诊和事实所属模块在写事务内触发受信选包' },
+)
+
 export interface SubjectPackTransactionPort {
   adoptInTransaction(context: ActorContext, input: SubjectPackWriteInput & { subjectKind: 'care-plan' }, owner: PlanPackSignatureOwner,
     choices?: SubjectPackBinding['decisionChoices']): SubjectPackBinding
@@ -849,7 +867,7 @@ export const DISEASE_PACK_DECLARATION_READ_PORT = createPortToken<DiseasePackDec
 
 export interface ExternalOrderTracking {
   resolve(actor: ActorContext, patient: string, no: string): string | undefined
-  publish(actor: ActorContext, receipt: ExternalReportReceipt): void
+  publish(actor: ActorContext, receipt: ExternalReportReceipt): readonly CommandEffect[]
 }
 
 export interface ClinicalEvidencePort extends ClinicalEvidenceRouterPort {
@@ -877,7 +895,7 @@ export interface ClinicalEvidencePort extends ClinicalEvidenceRouterPort {
 
 export interface OrphanClaims {
   reportIds(actor: ActorContext, patientId?: string): string[]
-  publish(actor: ActorContext, receipt: ExternalReportReceipt): void
+  publish: ExternalOrderTracking['publish']
 }
 
 export const CLINICAL_EVIDENCE_PORT = createPortToken<ClinicalEvidencePort>('clinical-evidence.service', {

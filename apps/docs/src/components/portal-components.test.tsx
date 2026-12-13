@@ -144,7 +144,7 @@ afterEach(() => {
 })
 
 describe('ObjectExplorer', () => {
-  it('renders all 15 outpatient business objects, filters by keyword, and switches to Encounter with full details', async () => {
+  it('renders all 16 outpatient business objects, filters by keyword, and switches to Encounter with full details', async () => {
     const user = userEvent.setup()
     render(
       <MemoryRouter initialEntries={['/ontology/']}>
@@ -152,13 +152,14 @@ describe('ObjectExplorer', () => {
       </MemoryRouter>,
     )
 
-    expect(outpatientProjection.businessObjects).toHaveLength(15)
-    expect(screen.getByText(/命中 15 \/ 15/)).toBeTruthy()
+    expect(outpatientProjection.businessObjects).toHaveLength(16)
+    expect(outpatientProjection.businessObjects.map(obj => obj.id)).toContain('AGG-DIAGNOSTIC-CLOSURE')
+    expect(screen.getByText(/命中 16 \/ 16/)).toBeTruthy()
 
     // Search filter narrows the directory cleanly
     const searchInput = screen.getByLabelText('搜索业务对象')
     await user.type(searchInput, 'AGG-ENCOUNTER')
-    expect(screen.getByText(/命中 1 \/ 15/)).toBeTruthy()
+    expect(screen.getByText(/命中 1 \/ 16/)).toBeTruthy()
 
     // Switch to Encounter from the accessible directory
     const encounterBtn = screen.getByRole('button', { name: /Encounter.*AGG-ENCOUNTER/ })
@@ -176,9 +177,9 @@ describe('ObjectExplorer', () => {
     const sourceLink = within(detailRegion).getByRole('link', { name: /单一门诊 Encounter 与七项完诊门禁/ })
     expect(sourceLink.getAttribute('href')).toContain(TEST_META.repositoryRef)
 
-    // Toggle full 15-object graph view
-    await user.click(screen.getByRole('button', { name: '全部 15 对象全景图' }))
-    expect(screen.getByTestId('mock-react-flow').getAttribute('data-node-count')).toBe('15')
+    // Toggle full 16-object graph view
+    await user.click(screen.getByRole('button', { name: '全部 16 对象全景图' }))
+    expect(screen.getByTestId('mock-react-flow').getAttribute('data-node-count')).toBe('16')
   })
 
   it('honors ?object=Encounter URL deep link inside MemoryRouter', () => {

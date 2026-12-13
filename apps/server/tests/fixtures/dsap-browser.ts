@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { diseasePackRuntimeBundleSchema, diseasePackToggleResponseSchema } from '@clinmesh/contracts/disease-pack'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -204,6 +205,20 @@ export async function postJson(runtime: Runtime, path: string, cookie: string, b
     },
     method,
   })
+}
+
+export async function adoptClinicalPack(runtime: Runtime, cookie: string, subjectPath: string, packId = 'coronary-cad') {
+  const path = `${subjectPath}/disease-packs`
+  const bundle = diseasePackRuntimeBundleSchema.parse(await (await runtime.app.request(path, { headers: { cookie } })).json())
+  const entry = bundle.packs.find(item => item.packId === packId)
+  assert.ok(entry)
+  assert.notEqual(entry.activationStatus, 'inapplicable')
+  const result = await postJson(runtime, `${path}/${packId}/toggle`, cookie, {
+    input: { expectedVersion: entry.manualOverrideVersion, overrideMode: 'enabled', note: '合成医生确认本次评估' },
+  })
+  const adopted = diseasePackToggleResponseSchema.parse(await result.json()).data
+  assert.equal(adopted.bindingStatus, 'adopted')
+  assert.equal(adopted.version, entry.version)
 }
 
 export async function dispatchAll(runtime: Runtime) {
