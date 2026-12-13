@@ -1,5 +1,5 @@
 import { useSignItemName } from './use-sign-item-name.ts'
-import type { ClinicalChangesetSignPreviewResult, PersonalReturn } from '@clinmesh/contracts/clinical-proposal'
+import type { PersonalReturn } from '@clinmesh/contracts/clinical-proposal'
 import { PersonalItems } from './personal-items.tsx'
 import { ClosureActions } from './closure-actions.tsx'
 import { cn } from '@clinmesh/ui/lib/utils'
@@ -319,10 +319,6 @@ function DoctorCaseController({ onActiveCaseChange, returnTarget, onLocated, ...
     canCorrectReports,
   } = model
   const clinicalProposalEnabled = useModuleEnabled('clinical-proposal', session)
-  const [activeSignPreview, setActiveSignPreview] = useState<ClinicalChangesetSignPreviewResult | null>(null)
-  useEffect(() => {
-    setActiveSignPreview(null)
-  }, [activeCaseId])
   const [completionReview, setCompletionReview] = useState<{ caseId: string; signature: string }>()
   useEffect(() => { setCompletionReview(undefined) }, [pageScope])
   const [consultationPillHost, setConsultationPillHost] = useState<HTMLDivElement | null>(null)
@@ -367,7 +363,7 @@ function DoctorCaseController({ onActiveCaseChange, returnTarget, onLocated, ...
       }
     },
   })
-  const getItemName = useSignItemName(changesetController.changeset, activeSignPreview, catalog.data, locale === 'zh-CN')
+  const getItemName = useSignItemName(changesetController.changeset, changesetController.previewResult, catalog.data, locale === 'zh-CN')
   useEffect(() => {
     if (!returnTarget || activeCaseId !== returnTarget.subjectId) return
     setActiveCaseSection(returnTarget.section)
@@ -415,7 +411,7 @@ function DoctorCaseController({ onActiveCaseChange, returnTarget, onLocated, ...
   return (
     <OutpatientChangesetProvider value={{
       controller: changesetController,
-      previewResult: activeSignPreview,
+      previewResult: changesetController.previewResult,
       clinicalProposalEnabled,
       currentActorId: session.actor.actorId,
     }}><DoctorDraftMarksProvider><DoctorPreparationProvider session={session} detail={detailUnavailable ? undefined : detail.data} scope={pageScope}
@@ -450,7 +446,6 @@ function DoctorCaseController({ onActiveCaseChange, returnTarget, onLocated, ...
               scrollAndFlashProposalElement(recoveryEl ?? null)
             }}
             onNavigateToSection={section => setActiveCaseSection(section)}
-            onPreviewResultChange={setActiveSignPreview}
             onPreviewSign={selectedGroupIds => changesetController.previewSignMutation.mutateAsync({
               selectedGroupIds: [...selectedGroupIds],
             })}
