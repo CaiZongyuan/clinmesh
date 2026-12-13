@@ -18,4 +18,4 @@ Status: implemented
 
 ## Consequences
 
-随访护士与门诊医生分别在各自责任与读写边界内共享 `/care-operations` 视图，不新增数据库迁移；患者随访一次性入口签发与外发记录在 `#959` 合入后直接接入运营台预留槽位，无需再调整壳层路由与权限边界。
+随访护士与门诊医生分别在各自责任与读写边界内共享 `/care-operations` 视图，不新增数据库迁移；运营台已接入 `identity.patient-channel.entry.issue`（`scopeKind: 'followup'`，仅人类本人、一次性链接与二维码仅在内存中展示一次）与 `longitudinal.work-item.outreach.list` 受权外发／原始问答查询，并随 `longitudinal` 失效流自动刷新，无需调整壳层路由与权限边界。

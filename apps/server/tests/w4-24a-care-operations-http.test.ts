@@ -2,7 +2,8 @@ import { createHmac, randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { workItemListOutput, workItemMutationOutput } from '@clinmesh/contracts/care-work-item'
+import { workItemListOutput, workItemMutationOutput, workItemOutreachListOutput } from '@clinmesh/contracts/care-work-item'
+import { issueEntryResponseSchema } from '@clinmesh/contracts/patient-channel-issue'
 import { editClinicalChangesetResponseSchema, previewClinicalChangesetSignResponseSchema, signClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
 import { apiErrorSchema, PRACTITIONER_ROLE_HEADER, workspaceEventFrameSchema } from '@clinmesh/contracts/his'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -213,6 +214,14 @@ describe('W4-24a care operations HTTP contract, launch routing, and invalidation
       event: { family: 'longitudinal', subjectId: item!.workItemId },
     })
 
+    // 4a. 签发一次性患者随访入口（#959 前置要求：登记入口交付前须已签发有效随访入口）
+    const issueRes = await postNurse('/api/his/v1/identity/patient-channel/entries', {
+      input: { scopeKind: 'followup', scopeId: item!.workItemId },
+    })
+    expect(issueRes.status, await issueRes.clone().text()).toBe(200)
+    const issued = issueEntryResponseSchema.parse(await issueRes.json())
+    expect(issued.entryPath).toMatch(/^\/p\/followup#[A-Za-z0-9_-]{43}$/)
+
     const contactRes = await postNurse(`/api/his/v1/longitudinal/work-items/${item!.workItemId}/record-contact`, {
       input: {
         expectedRevision: claimed.revision,
@@ -229,6 +238,16 @@ describe('W4-24a care operations HTTP contract, launch routing, and invalidation
     expect(delivered.status).toBe('awaiting-patient')
     expect(delivered.deliveredAt).not.toBeNull()
     expect(delivered.replyDeadlineAt).not.toBeNull()
+
+    // 受权查询外发记录：返回人工交付记录且绝不返回明文令牌
+    const outreachRes = await runtime.app.request(`/api/his/v1/longitudinal/work-items/${item!.workItemId}/outreach-attempts`, {
+      headers: nurseHeaders,
+    })
+    expect(outreachRes.status, await outreachRes.clone().text()).toBe(200)
+    const outreachText = await outreachRes.clone().text()
+    expect(outreachText).not.toContain(issued.entryToken!)
+    const outreach = workItemOutreachListOutput.parse(await outreachRes.json())
+    expect(outreach.attempts.some(attempt => attempt.triggerSource === 'manual-contact' && attempt.status === 'delivered')).toBe(true)
 
     const escalateRes = await postNurse(`/api/his/v1/longitudinal/work-items/${item!.workItemId}/escalate`, {
       input: { expectedRevision: delivered.revision, reason: '患者诉胸闷不适需医生评估' },

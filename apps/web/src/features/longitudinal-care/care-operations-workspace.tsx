@@ -1,6 +1,11 @@
 import {
   workItemListOutput,
   workItemMutationOutput,
+  workItemOutreachListOutput,
+  type CareOutreachAttempt,
+  type CareOutreachChannel,
+  type CareOutreachStatus,
+  type CareOutreachTriggerSource,
   type CareWorkItem,
   type CareWorkItemContactOutcome,
   type CareWorkItemKind,
@@ -9,6 +14,7 @@ import {
   type CareWorkItemStatus,
   type CareWorkItemTier,
 } from '@clinmesh/contracts/care-work-item'
+import { issueEntryResponseSchema } from '@clinmesh/contracts/patient-channel-issue'
 import { workspaceClockSchema, type SessionContext } from '@clinmesh/contracts/his'
 import { Alert, AlertDescription, AlertTitle } from '@clinmesh/ui/components/alert'
 import { Badge } from '@clinmesh/ui/components/badge'
@@ -28,18 +34,22 @@ import {
   ClipboardCheckIcon,
   ClockIcon,
   PhoneCallIcon,
+  QrCodeIcon,
   RefreshCwIcon,
   ShieldAlertIcon,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { ApiClientError, apiGet, apiMutation, newIdempotencyKey } from '../../shell/api-client.ts'
 import { formatClinicalDateTime } from '../../shell/clinical-date-time.ts'
+import { patientEntryQr } from '../../shell/patient-entry-qr.ts'
 import { getWorkspaceErrorMessage } from '../../shell/workspace-error.ts'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { WorkspaceSelect, type WorkspaceSelectItem } from '../../shell/workspace-select.tsx'
 import {
   careOperationsClockQueryKey,
   careOperationsListQueryKey,
+  careOperationsOutreachQueryKey,
+  careOperationsOutreachQueryPrefix,
   subscribeCareOperationsEvents,
 } from './care-operations-events.ts'
 
@@ -117,6 +127,67 @@ const RESOLUTION_LABELS: Readonly<Record<CareWorkItemResolutionKind, { readonly 
   deceased: { zh: '人工核对终结', en: 'Deceased review closed' },
 }
 
+const OUTREACH_TRIGGER_LABELS: Readonly<Record<CareOutreachTriggerSource, { readonly zh: string; readonly en: string }>> = {
+  'manual-contact': { zh: '人工联系交付', en: 'Manual contact & delivery' },
+  'patient-channel-reply': { zh: '患者随访回复', en: 'Patient follow-up reply' },
+  'patient-handoff': { zh: '患者申请转人工', en: 'Patient requested handoff' },
+  'patient-plan-withdraw': { zh: '患者退出本专病随访', en: 'Patient withdrew plan' },
+  scheduler: { zh: '定时随访外发', en: 'Scheduled outreach' },
+  'external-port': { zh: '外部通道外发', en: 'External channel outreach' },
+}
+
+const OUTREACH_CHANNEL_LABELS: Readonly<Record<CareOutreachChannel, { readonly zh: string; readonly en: string }>> = {
+  'patient-inbox': { zh: '患者端随访入口', en: 'Patient follow-up entry' },
+  'manual-phone': { zh: '电话联系', en: 'Phone' },
+  'manual-in-person': { zh: '面对面交付', en: 'In-person' },
+  'manual-other': { zh: '其他批准渠道', en: 'Other approved channel' },
+  'external-port': { zh: '外部通道', en: 'External channel' },
+}
+
+const OUTREACH_STATUS_LABELS: Readonly<Record<CareOutreachStatus, { readonly zh: string; readonly en: string }>> = {
+  generated: { zh: '已生成', en: 'Generated' },
+  queued: { zh: '排队中', en: 'Queued' },
+  sent: { zh: '已发送', en: 'Sent' },
+  delivered: { zh: '已交付', en: 'Delivered' },
+  read: { zh: '患者已读', en: 'Read by patient' },
+  replied: { zh: '患者已回复', en: 'Replied' },
+  unreachable: { zh: '未接通', en: 'Unreachable' },
+  failed: { zh: '外发失败', en: 'Failed' },
+  cancelled: { zh: '已取消', en: 'Cancelled' },
+}
+
+interface IssuedFollowupEntry {
+  readonly workItemId: string
+  readonly link: string
+  readonly expiresAt: string
+  readonly reissued: boolean
+}
+
+function FollowupEntryQr({ link, zh }: { readonly link: string; readonly zh: boolean }) {
+  const cells = patientEntryQr(link)
+  if (cells.length === 0) return null
+  const path = cells.flatMap((row, top) => row.map((dark, left) => (dark ? `M${left} ${top}h1v1h-1z` : ''))).join('')
+  return (
+    <svg
+      aria-label={zh ? '患者随访入口二维码' : 'Patient follow-up QR code'}
+      className="rounded-md border"
+      data-agent-secret=""
+      height="160"
+      role="img"
+      shapeRendering="crispEdges"
+      viewBox="-4 -4 45 45"
+      width="160"
+    >
+      <rect fill="white" height="45" width="45" x="-4" y="-4" />
+      <path d={path} fill="black" />
+    </svg>
+  )
+}
+
+function outreachAttemptTimestamp(attempt: CareOutreachAttempt): string {
+  return attempt.repliedAt ?? attempt.readAt ?? attempt.deliveredAt ?? attempt.sentAt ?? attempt.cancelledAt ?? attempt.generatedAt
+}
+
 function cleanClinicalName(raw: string | undefined, fallback: string): string {
   if (!raw) return fallback
   const cleaned = raw.replace(/^合成/, '').replace(/^Synthetic\s+/i, '').trim()
@@ -161,6 +232,7 @@ export function CareOperationsWorkspace({
   const isReadOnly = session.actor.roleCode !== 'followup-nurse'
   const listKey = careOperationsListQueryKey(session.actor)
   const clockKey = careOperationsClockQueryKey(session.actor)
+  const outreachPrefix = careOperationsOutreachQueryPrefix(session.actor)
 
   useEffect(() => subscribeCareOperationsEvents(queryClient, session.actor), [queryClient, session.actor])
 
@@ -217,6 +289,23 @@ export function CareOperationsWorkspace({
     [effectiveSelectedId, workItems],
   )
 
+  const outreachQuery = useQuery({
+    queryKey: selectedItem
+      ? careOperationsOutreachQueryKey(session.actor, selectedItem.workItemId)
+      : [...outreachPrefix, '__none__'],
+    enabled: selectedItem !== null,
+    retry: false,
+    queryFn: ({ signal }) => apiGet(
+      `/api/his/v1/longitudinal/work-items/${encodeURIComponent(selectedItem!.workItemId)}/outreach-attempts`,
+      workItemOutreachListOutput,
+      signal,
+    ),
+  })
+  const outreachAttempts = outreachQuery.data?.attempts ?? []
+
+  // 一次性随访入口与二维码仅保存在当前组件内存中，切换工作项或卸载即清空，绝不写入本地存储或地址栏
+  const [issuedEntry, setIssuedEntry] = useState<IssuedFollowupEntry | null>(null)
+
   const [contactOutcome, setContactOutcome] = useState<CareWorkItemContactOutcome>('unreachable')
   const [deliveryChannel, setDeliveryChannel] = useState<CareWorkItemManualDeliveryChannel>('manual-phone')
   const [deliveryBasis, setDeliveryBasis] = useState('')
@@ -236,9 +325,36 @@ export function CareOperationsWorkspace({
     setValidationError(null)
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: listKey }),
+      queryClient.invalidateQueries({ queryKey: outreachPrefix }),
       queryClient.invalidateQueries({ queryKey: clockKey }),
     ])
-  }, [clockKey, listKey, queryClient])
+  }, [clockKey, listKey, outreachPrefix, queryClient])
+
+  const issueEntryMutation = useMutation({
+    gcTime: 0,
+    retry: false,
+    mutationFn: async (input: { readonly item: CareWorkItem; readonly isReissue: boolean }) => {
+      const receipt = await apiMutation(
+        '/api/his/v1/identity/patient-channel/entries',
+        issueEntryResponseSchema,
+        { input: { scopeKind: 'followup', scopeId: input.item.workItemId } },
+        { method: 'POST', idempotencyKey: newIdempotencyKey() },
+      )
+      if (!receipt.entryPath?.startsWith('/p/followup#')) {
+        throw new ApiClientError(502, 'UNEXPECTED_RESPONSE', 'Missing patient follow-up entry path')
+      }
+      return {
+        workItemId: input.item.workItemId,
+        link: `${window.location.origin}${receipt.entryPath}`,
+        expiresAt: receipt.data.expiresAt,
+        reissued: input.isReissue,
+      } satisfies IssuedFollowupEntry
+    },
+    onSuccess: (entry) => {
+      setValidationError(null)
+      setIssuedEntry(entry)
+    },
+  })
 
   const claimMutation = useMutation({
     retry: false,
@@ -327,20 +443,23 @@ export function CareOperationsWorkspace({
     },
   })
 
+  const { reset: resetIssueEntry } = issueEntryMutation
   const { reset: resetClaim } = claimMutation
   const { reset: resetRecordContact } = recordContactMutation
   const { reset: resetEscalate } = escalateMutation
   const { reset: resetResolve } = resolveMutation
 
   const resetMutationStates = useCallback(() => {
+    resetIssueEntry()
     resetClaim()
     resetRecordContact()
     resetEscalate()
     resetResolve()
-  }, [resetClaim, resetRecordContact, resetEscalate, resetResolve])
+  }, [resetIssueEntry, resetClaim, resetRecordContact, resetEscalate, resetResolve])
 
-  // 切换选中工作项时重置全部处置表单状态与 4 个变更状态，防止跨患者串写
+  // 切换选中工作项时重置全部处置表单状态、内存一次性入口与 5 个变更状态，防止跨患者串写或残留令牌
   useEffect(() => {
+    setIssuedEntry(null)
     setContactOutcome('unreachable')
     setDeliveryChannel('manual-phone')
     setDeliveryBasis('')
@@ -368,7 +487,7 @@ export function CareOperationsWorkspace({
     await invalidateQueue()
   }
 
-  const activeError = claimMutation.error ?? recordContactMutation.error ?? escalateMutation.error ?? resolveMutation.error
+  const activeError = issueEntryMutation.error ?? claimMutation.error ?? recordContactMutation.error ?? escalateMutation.error ?? resolveMutation.error
   const isConflictError = activeError instanceof ApiClientError && activeError.status === 409
 
   const bucketDefinitions: ReadonlyArray<{
@@ -413,6 +532,22 @@ export function CareOperationsWorkspace({
   const canSubmitPostClaimDisposition = canOperate && (
     claimedBySelf || selectedItem.assignedRoleId === session.actor.practitionerRoleId
   )
+  const activeIssuedEntry = issuedEntry !== null && selectedItem !== null && !isTerminal && issuedEntry.workItemId === selectedItem.workItemId
+    ? issuedEntry
+    : null
+  const hasExistingEntry = activeIssuedEntry !== null
+    || (selectedItem !== null && selectedItem.deliveredAt !== null)
+    || outreachAttempts.some(attempt => attempt.patientChannelSessionId !== null)
+  const outreachReplyAttempts = useMemo(
+    () => outreachAttempts.filter(attempt => attempt.qaPayload !== null),
+    [outreachAttempts],
+  )
+  const triageGuidanceZh = selectedItem?.triageResult?.medicalGuidanceZh
+    ?? outreachReplyAttempts.at(-1)?.qaPayload?.triageResult?.medicalGuidanceZh
+
+  useEffect(() => {
+    if (isTerminal) setIssuedEntry(null)
+  }, [isTerminal])
 
   const handleRecordContactSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -701,8 +836,84 @@ export function CareOperationsWorkspace({
                 </CardContent>
               </Card>
 
-              {/* 预留槽位：患者随访一次性入口签发（待 #959 合入后接线） */}
-              <div data-slot="care-operations-patient-entry" />
+              {/* 患者随访一次性入口签发/换领（仅人类本人，一次性链接与二维码仅在内存中展示一次） */}
+              <div data-slot="care-operations-patient-entry">
+                {canOperate ? (
+                  <Card data-agent-hidden="">
+                    <CardHeader className="pb-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <CardTitle className="flex items-center gap-1.5 text-sm">
+                          <QrCodeIcon aria-hidden="true" className="size-4" />
+                          {zh ? '患者随访入口' : 'Patient follow-up entry'}
+                        </CardTitle>
+                        <Button
+                          data-agent-confirm=""
+                          disabled={issueEntryMutation.isPending}
+                          onClick={() => {
+                            resetMutationStates()
+                            issueEntryMutation.mutate({ item: selectedItem, isReissue: hasExistingEntry })
+                          }}
+                          size="sm"
+                          type="button"
+                          variant={hasExistingEntry ? 'outline' : 'default'}
+                        >
+                          {hasExistingEntry
+                            ? (zh ? '换领患者随访入口' : 'Reissue patient follow-up entry')
+                            : (zh ? '签发患者随访入口' : 'Issue patient follow-up entry')}
+                        </Button>
+                      </div>
+                    </CardHeader>
+                    <CardContent className="flex flex-col gap-3 text-xs">
+                      <p className="text-muted-foreground">
+                        {zh
+                          ? '仅限本人签发并交给患者本人；换领后旧随访入口与原会话立即作废。'
+                          : 'Issue in person and share only with the patient; reissuing immediately revokes the previous entry and session.'}
+                      </p>
+                      {activeIssuedEntry ? (
+                        <div className="flex flex-col gap-3 border-t pt-3">
+                          {activeIssuedEntry.reissued ? (
+                            <Alert>
+                              <AlertDescription>
+                                {zh
+                                  ? '已换领新随访入口，旧入口与原会话已作废。'
+                                  : 'New follow-up entry issued; previous entry and session are revoked.'}
+                              </AlertDescription>
+                            </Alert>
+                          ) : null}
+                          <div className="flex flex-wrap items-start gap-4">
+                            <FollowupEntryQr link={activeIssuedEntry.link} zh={zh} />
+                            <div className="flex min-w-0 flex-1 flex-col gap-2">
+                              <Field>
+                                <FieldLabel htmlFor="care-ops-patient-entry-link">
+                                  {zh ? '一次性随访链接' : 'Single-use follow-up link'}
+                                </FieldLabel>
+                                <Input
+                                  autoComplete="off"
+                                  data-agent-secret=""
+                                  id="care-ops-patient-entry-link"
+                                  onFocus={event => event.currentTarget.select()}
+                                  readOnly
+                                  type="text"
+                                  value={activeIssuedEntry.link}
+                                />
+                              </Field>
+                              <p className="text-muted-foreground">
+                                {zh ? '有效期至 ' : 'Valid until '}
+                                <time dateTime={activeIssuedEntry.expiresAt}>
+                                  {formatClinicalDateTime(activeIssuedEntry.expiresAt, locale)}
+                                </time>
+                                {zh
+                                  ? ' · 仅在当前页面内存中展示一次，不写入本地存储或地址栏。'
+                                  : ' · Displayed once in memory only; never saved to storage or URL.'}
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+                      ) : null}
+                    </CardContent>
+                  </Card>
+                ) : null}
+              </div>
 
               {validationError ? (
                 <Alert variant="destructive">
@@ -927,14 +1138,46 @@ export function CareOperationsWorkspace({
           {selectedItem === null ? null : (
             <>
               <div className="flex flex-col gap-2" data-slot="care-operations-patient-replies">
-                {selectedItem.triageResult?.medicalGuidanceZh ? (
+                {triageGuidanceZh ? (
                   <Alert variant="destructive">
                     <AlertTriangleIcon aria-hidden="true" />
                     <AlertTitle>{zh ? '异常分流提醒' : 'Triage alert'}</AlertTitle>
-                    <AlertDescription>{selectedItem.triageResult.medicalGuidanceZh}</AlertDescription>
+                    <AlertDescription>{triageGuidanceZh}</AlertDescription>
                   </Alert>
                 ) : null}
-                {selectedItem.replyPayload ? (
+                {outreachQuery.isError ? (
+                  <Alert variant="destructive">
+                    <AlertTriangleIcon aria-hidden="true" />
+                    <AlertTitle>{zh ? '无法读取外发与问答记录' : 'Unable to load outreach records'}</AlertTitle>
+                    <AlertDescription>{getWorkspaceErrorMessage(outreachQuery.error, messages)}</AlertDescription>
+                  </Alert>
+                ) : null}
+                {outreachReplyAttempts.length > 0 ? (
+                  <Card>
+                    <CardHeader className="pb-2">
+                      <CardTitle className="text-sm">{zh ? '患者随访回复' : 'Patient reply'}</CardTitle>
+                    </CardHeader>
+                    <CardContent className="flex flex-col gap-3 text-xs">
+                      {outreachReplyAttempts.map(attempt => {
+                        const qa = attempt.qaPayload!
+                        const repliedTime = attempt.repliedAt ?? attempt.createdAt
+                        return (
+                          <div className="flex flex-col gap-2" key={attempt.attemptId}>
+                            <time className="text-muted-foreground" dateTime={repliedTime}>
+                              {formatClinicalDateTime(repliedTime, locale)}
+                            </time>
+                            {qa.items.map(replyItem => (
+                              <div className="rounded-md border bg-background p-2" key={replyItem.collectionItemId}>
+                                <div className="font-medium text-foreground">{replyItem.labelZh}</div>
+                                <div className="mt-0.5 text-muted-foreground">{replyItem.rawAnswerText}</div>
+                              </div>
+                            ))}
+                          </div>
+                        )
+                      })}
+                    </CardContent>
+                  </Card>
+                ) : selectedItem.replyPayload ? (
                   <Card>
                     <CardHeader className="pb-2">
                       <CardTitle className="text-sm">{zh ? '患者随访回复' : 'Patient reply'}</CardTitle>
@@ -960,12 +1203,45 @@ export function CareOperationsWorkspace({
               <div className="flex flex-col gap-2" data-slot="care-operations-outreach-records">
                 <Card>
                   <CardHeader className="pb-2">
-                    <CardTitle className="text-sm">{zh ? '人工联系记录' : 'Manual contact records'}</CardTitle>
+                    <CardTitle className="text-sm">{zh ? '外发与联系记录' : 'Outreach & contact records'}</CardTitle>
                   </CardHeader>
                   <CardContent className="flex flex-col gap-2 text-xs">
-                    {selectedItem.contactRecords.length === 0 ? (
-                      <p className="text-muted-foreground">{zh ? '暂无联系记录' : 'No contact records'}</p>
-                    ) : (
+                    {outreachQuery.isPending ? (
+                      <Skeleton className="h-12 w-full" />
+                    ) : outreachAttempts.length > 0 ? (
+                      outreachAttempts.map(attempt => {
+                        const recordedTime = outreachAttemptTimestamp(attempt)
+                        return (
+                          <div className="rounded-md border bg-background p-2" key={attempt.attemptId}>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-medium text-foreground">
+                                {zh
+                                  ? OUTREACH_TRIGGER_LABELS[attempt.triggerSource].zh
+                                  : OUTREACH_TRIGGER_LABELS[attempt.triggerSource].en}
+                              </span>
+                              <Badge variant={attempt.status === 'unreachable' || attempt.status === 'failed' ? 'warning' : 'outline'}>
+                                {zh ? OUTREACH_STATUS_LABELS[attempt.status].zh : OUTREACH_STATUS_LABELS[attempt.status].en}
+                              </Badge>
+                            </div>
+                            <div className="mt-0.5 flex items-center justify-between gap-2 text-muted-foreground">
+                              <span>
+                                {zh ? OUTREACH_CHANNEL_LABELS[attempt.channel].zh : OUTREACH_CHANNEL_LABELS[attempt.channel].en}
+                              </span>
+                              <time dateTime={recordedTime}>{formatClinicalDateTime(recordedTime, locale)}</time>
+                            </div>
+                            {attempt.deliveryBasis ? (
+                              <div className="mt-0.5 text-foreground">{attempt.deliveryBasis}</div>
+                            ) : null}
+                            {attempt.callSummary ? (
+                              <div className="mt-0.5 text-foreground">{attempt.callSummary}</div>
+                            ) : null}
+                            {attempt.cancellationReason ? (
+                              <div className="mt-0.5 text-muted-foreground">{attempt.cancellationReason}</div>
+                            ) : null}
+                          </div>
+                        )
+                      })
+                    ) : selectedItem.contactRecords.length > 0 ? (
                       selectedItem.contactRecords.map(record => (
                         <div className="rounded-md border bg-background p-2" key={record.contactId}>
                           <div className="flex items-center justify-between gap-2">
@@ -989,6 +1265,8 @@ export function CareOperationsWorkspace({
                           ) : null}
                         </div>
                       ))
+                    ) : (
+                      <p className="text-muted-foreground">{zh ? '暂无外发与联系记录' : 'No outreach or contact records'}</p>
                     )}
                   </CardContent>
                 </Card>

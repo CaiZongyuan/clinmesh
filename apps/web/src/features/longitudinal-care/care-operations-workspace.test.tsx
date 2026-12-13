@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { CareWorkItem } from '@clinmesh/contracts/care-work-item'
+import type { CareOutreachAttempt, CareWorkItem } from '@clinmesh/contracts/care-work-item'
 import type { SessionContext } from '@clinmesh/contracts/his'
 import { CONTRACT_MODULE_IDS } from '@clinmesh/contracts/runtime-assembly'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -200,7 +200,14 @@ describe('CareOperationsWorkspace', () => {
           status: 200,
         })
       }
-      if (url.includes('/api/his/v1/longitudinal/work-items') && method === 'GET') {
+      if (url.endsWith('/outreach-attempts') && method === 'GET') {
+        const workItemId = url.split('/').at(-2) ?? ''
+        return new Response(JSON.stringify({ workItemId, attempts: [] }), {
+          headers: { 'content-type': 'application/json' },
+          status: 200,
+        })
+      }
+      if (url.endsWith('/api/his/v1/longitudinal/work-items') && method === 'GET') {
         return new Response(JSON.stringify({ workItems: items }), {
           headers: { 'content-type': 'application/json' },
           status: 200,
@@ -310,10 +317,10 @@ describe('CareOperationsWorkspace', () => {
     expect(container.textContent).not.toMatch(/合成|建设中|pat-uuid-|wi-urgent|wi-pending|plan-internal-uuid/)
     // 常规待处置与已排期为 0 项，不显示 0 计数徽章
     expect(within(queue).queryByText(/^0$/)).toBeNull()
-    // 预留患者入口签发槽位存在但为空（无假数据/无占位文案）
+    // 患者随访入口签发槽位存在且渲染“签发患者随访入口”控件（标 data-agent-confirm）
     const entrySlot = container.querySelector('[data-slot="care-operations-patient-entry"]')
     expect(entrySlot).not.toBeNull()
-    expect(entrySlot?.textContent?.trim()).toBe('')
+    expect(within(entrySlot as HTMLElement).getByRole('button', { name: /签发患者随访入口|换领患者随访入口/ }).hasAttribute('data-agent-confirm')).toBe(true)
 
     // 默认选中紧急红旗项，右栏展示真实患者原始回复与紧急提示
     expect(await screen.findByText('昨晚胸闷持续 20 分钟伴出汗')).toBeTruthy()
@@ -375,6 +382,13 @@ describe('CareOperationsWorkspace', () => {
           status: 200,
         })
       }
+      if (url.endsWith('/outreach-attempts')) {
+        const workItemId = url.split('/').at(-2) ?? ''
+        return new Response(JSON.stringify({ workItemId, attempts: [] }), {
+          headers: { 'content-type': 'application/json' },
+          status: 200,
+        })
+      }
       return new Response(JSON.stringify({ workItems: [makeWorkItem()] }), {
         headers: { 'content-type': 'application/json' },
         status: 200,
@@ -396,6 +410,7 @@ describe('CareOperationsWorkspace', () => {
     const detail = screen.getByRole('region', { name: '工作项详情与处置' })
     expect(await within(detail).findByText('林素梅')).toBeTruthy()
     expect(screen.queryByRole('button', { name: '认领工作项' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /签发患者随访入口|换领患者随访入口/ })).toBeNull()
     expect(screen.queryByRole('button', { name: '登记联系记录' })).toBeNull()
     expect(screen.queryByRole('button', { name: '升级给责任医生' })).toBeNull()
     expect(screen.queryByRole('button', { name: '处置结案' })).toBeNull()
@@ -437,7 +452,14 @@ describe('CareOperationsWorkspace', () => {
           status: 200,
         })
       }
-      if (url.includes('/api/his/v1/longitudinal/work-items') && method === 'GET') {
+      if (url.endsWith('/outreach-attempts') && method === 'GET') {
+        const workItemId = url.split('/').at(-2) ?? ''
+        return new Response(JSON.stringify({ workItemId, attempts: [] }), {
+          headers: { 'content-type': 'application/json' },
+          status: 200,
+        })
+      }
+      if (url.endsWith('/api/his/v1/longitudinal/work-items') && method === 'GET') {
         listReads += 1
         return new Response(JSON.stringify({ workItems: currentItems }), {
           headers: { 'content-type': 'application/json' },
@@ -514,7 +536,14 @@ describe('CareOperationsWorkspace', () => {
           status: 200,
         })
       }
-      if (url.includes('/api/his/v1/longitudinal/work-items') && method === 'GET') {
+      if (url.endsWith('/outreach-attempts') && method === 'GET') {
+        const workItemId = url.split('/').at(-2) ?? ''
+        return new Response(JSON.stringify({ workItemId, attempts: [] }), {
+          headers: { 'content-type': 'application/json' },
+          status: 200,
+        })
+      }
+      if (url.endsWith('/api/his/v1/longitudinal/work-items') && method === 'GET') {
         return new Response(JSON.stringify({ workItems: items }), {
           headers: { 'content-type': 'application/json' },
           status: 200,
@@ -601,7 +630,14 @@ describe('CareOperationsWorkspace', () => {
           status: 200,
         })
       }
-      if (url.includes('/api/his/v1/longitudinal/work-items') && method === 'GET') {
+      if (url.endsWith('/outreach-attempts') && method === 'GET') {
+        const workItemId = url.split('/').at(-2) ?? ''
+        return new Response(JSON.stringify({ workItemId, attempts: [] }), {
+          headers: { 'content-type': 'application/json' },
+          status: 200,
+        })
+      }
+      if (url.endsWith('/api/his/v1/longitudinal/work-items') && method === 'GET') {
         return new Response(JSON.stringify({ workItems: items }), {
           headers: { 'content-type': 'application/json' },
           status: 200,
@@ -645,5 +681,284 @@ describe('CareOperationsWorkspace', () => {
     expect(await screen.findByText('处置未完成')).toBeTruthy()
     expect(screen.queryByText(/RAW_LOW_LEVEL_FETCH_FAILURE/)).toBeNull()
     expect(screen.getByText(zhMessages.networkErrorDescription)).toBeTruthy()
+  })
+
+  it('issues and reissues single-use followup patient entry in memory only (with QR, data-agent-confirm, and revocation notice) without writing to storage or URL', async () => {
+    const items: CareWorkItem[] = [
+      makeWorkItem({
+        workItemId: 'wi-entry-1',
+        patientId: 'pat-entry-1',
+        patientName: '合成周建国',
+        claimedByRoleId: 'practitioner-role-followup-nurse',
+        claimedAt: '2026-06-10T01:00:00.000Z',
+      }),
+      makeWorkItem({
+        workItemId: 'wi-entry-2',
+        patientId: 'pat-entry-2',
+        patientName: '合成吴芳',
+        claimedByRoleId: 'practitioner-role-followup-nurse',
+        claimedAt: '2026-06-10T01:05:00.000Z',
+      }),
+    ]
+    const token1 = 'A'.repeat(43)
+    const token2 = 'B'.repeat(43)
+    const issueCalls: Array<{ body: unknown; idempotencyKey: string | null }> = []
+
+    localStorage.clear()
+    sessionStorage.clear()
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const method = init?.method ?? 'GET'
+      const headers = new Headers(init?.headers)
+      if (url.includes('/api/his/v1/workspace/events')) return new Response(null, { status: 404 })
+      if (url.includes('/api/his/v1/workspace/clock')) {
+        return new Response(JSON.stringify({ mode: 'virtual', now: '2026-06-10T02:00:00.000Z', revision: 1 }), {
+          headers: { 'content-type': 'application/json' },
+          status: 200,
+        })
+      }
+      if (url.endsWith('/outreach-attempts') && method === 'GET') {
+        const workItemId = url.split('/').at(-2) ?? ''
+        return new Response(JSON.stringify({ workItemId, attempts: [] }), {
+          headers: { 'content-type': 'application/json' },
+          status: 200,
+        })
+      }
+      if (url.endsWith('/api/his/v1/longitudinal/work-items') && method === 'GET') {
+        return new Response(JSON.stringify({ workItems: items }), {
+          headers: { 'content-type': 'application/json' },
+          status: 200,
+        })
+      }
+      if (url.endsWith('/api/his/v1/identity/patient-channel/entries') && method === 'POST') {
+        const parsedBody = typeof init?.body === 'string' ? JSON.parse(init.body) as unknown : undefined
+        issueCalls.push({ body: parsedBody, idempotencyKey: headers.get('idempotency-key') })
+        const isFirst = issueCalls.length === 1
+        const token = isFirst ? token1 : token2
+        return new Response(JSON.stringify({
+          auditId: isFirst ? 'audit-entry-1' : 'audit-entry-2',
+          data: {
+            sessionId: isFirst ? '11111111-1111-4111-8111-111111111111' : '22222222-2222-4222-8222-222222222222',
+            expiresAt: '2026-06-17T02:00:00.000Z',
+          },
+          effects: [{ kind: 'created', reference: 'PatientChannelSession/1', versionId: '1' }],
+          requestId: isFirst ? 'req-entry-1' : 'req-entry-2',
+          warnings: [],
+          entryToken: token,
+          entryPath: `/p/followup#${token}`,
+        }), { headers: { 'content-type': 'application/json' }, status: 200 })
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`)
+    })
+
+    const user = userEvent.setup()
+    const { container } = render(
+      <QueryClientProvider client={makeQueryClient()}>
+        <CareOperationsWorkspace locale="zh-CN" session={makeSession('followup-nurse')} />
+      </QueryClientProvider>,
+    )
+
+    await within(screen.getByRole('region', { name: '工作项详情与处置' })).findByText('周建国')
+    const entrySlot = container.querySelector('[data-slot="care-operations-patient-entry"]') as HTMLElement
+    expect(entrySlot).not.toBeNull()
+    const issueBtn = await within(entrySlot).findByRole('button', { name: '签发患者随访入口' })
+    expect(issueBtn.hasAttribute('data-agent-confirm')).toBe(true)
+    expect(entrySlot.textContent).toContain('换领后旧随访入口')
+
+    // 首次签发
+    await user.click(issueBtn)
+    const linkInput1 = await within(entrySlot).findByLabelText('一次性随访链接') as HTMLInputElement
+    expect(linkInput1.value).toBe(`${window.location.origin}/p/followup#${token1}`)
+    expect(linkInput1.hasAttribute('data-agent-secret')).toBe(true)
+    const qrSvg = within(entrySlot).getByRole('img', { name: '患者随访入口二维码' })
+    expect(qrSvg.hasAttribute('data-agent-secret')).toBe(true)
+    expect(issueCalls).toHaveLength(1)
+    expect(issueCalls[0]?.body).toEqual({ input: { scopeKind: 'followup', scopeId: 'wi-entry-1' } })
+    expect(Boolean(issueCalls[0]?.idempotencyKey)).toBe(true)
+
+    // 令牌绝不写入 localStorage / sessionStorage / URL / history.state
+    const persisted1 = JSON.stringify([localStorage, sessionStorage, window.location.href, window.history.state])
+    expect(persisted1).not.toContain(token1)
+
+    // 换领新入口：新幂等键、替换一次性链接、提示旧入口作废
+    const reissueBtn = within(entrySlot).getByRole('button', { name: '换领患者随访入口' })
+    expect(reissueBtn.hasAttribute('data-agent-confirm')).toBe(true)
+    await user.click(reissueBtn)
+    await waitFor(() => {
+      expect((within(entrySlot).getByLabelText('一次性随访链接') as HTMLInputElement).value).toBe(
+        `${window.location.origin}/p/followup#${token2}`,
+      )
+    })
+    expect(issueCalls).toHaveLength(2)
+    expect(issueCalls[1]?.idempotencyKey).not.toBe(issueCalls[0]?.idempotencyKey)
+    expect(within(entrySlot).getByText(/已换领新随访入口，旧入口/)).toBeTruthy()
+    expect(entrySlot.textContent).not.toContain(token1)
+    const persisted2 = JSON.stringify([localStorage, sessionStorage, window.location.href, window.history.state])
+    expect(persisted2).not.toContain(token2)
+
+    // 切换工作项后再切回：一次性链接只在内存中展示一次，切换即清空且不恢复
+    const queue = screen.getByRole('region', { name: '随访队列' })
+    await user.click(within(queue).getByRole('button', { name: /吴芳/ }))
+    expect(within(entrySlot).queryByLabelText('一次性随访链接')).toBeNull()
+    await user.click(within(queue).getByRole('button', { name: /周建国/ }))
+    expect(within(entrySlot).queryByLabelText('一次性随访链接')).toBeNull()
+  })
+
+  it('loads authorized care_outreach_attempt records and original patient Q&A replies in right column without exposing internal IDs or tokens, and refreshes on longitudinal SSE', async () => {
+    let eventController: ReadableStreamDefaultController<Uint8Array> | undefined
+    const items: CareWorkItem[] = [
+      makeWorkItem({
+        workItemId: 'wi-outreach-1',
+        patientId: 'pat-outreach-1',
+        patientName: '合成郑秀兰',
+        status: 'in-progress',
+        claimedByRoleId: 'practitioner-role-followup-nurse',
+        claimedAt: '2026-06-10T01:00:00.000Z',
+        deliveredAt: '2026-06-10T01:10:00.000Z',
+        repliedAt: '2026-06-10T02:00:00.000Z',
+        replyPayload: null,
+      }),
+    ]
+    let attempts: CareOutreachAttempt[] = [
+      {
+        attemptId: 'attempt-internal-uuid-1',
+        patientId: 'pat-outreach-1',
+        workItemId: 'wi-outreach-1',
+        closureId: null,
+        outreachKind: 'phone-call',
+        channel: 'manual-phone',
+        triggerSource: 'manual-contact',
+        status: 'read',
+        generatedAt: '2026-06-10T01:10:00.000Z',
+        sentAt: '2026-06-10T01:10:00.000Z',
+        deliveredAt: '2026-06-10T01:10:00.000Z',
+        readAt: '2026-06-10T01:30:00.000Z',
+        repliedAt: null,
+        cancelledAt: null,
+        deliveryBasis: '电话核实并交付患者随访链接',
+        deliveryReceiptRef: 'ContactRecord/contact-internal-1',
+        deliveredByRoleId: 'practitioner-role-followup-nurse',
+        recordedByRoleId: 'practitioner-role-followup-nurse',
+        recordedByActorId: 'actor-followup-nurse',
+        patientChannelSessionId: 'session-secret-internal-uuid',
+        callConnected: true,
+        callSummary: null,
+        qaPayload: null,
+        cancellationReason: null,
+        createdAt: '2026-06-10T01:10:00.000Z',
+        updatedAt: '2026-06-10T01:30:00.000Z',
+      },
+    ]
+
+    let outreachReads = 0
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const method = init?.method ?? 'GET'
+      if (url.includes('/api/his/v1/workspace/events')) {
+        return new Response(new ReadableStream({
+          start(controller) {
+            eventController = controller
+            controller.enqueue(new TextEncoder().encode('{"type":"ready","cursor":"1.tok"}\n'))
+          },
+        }))
+      }
+      if (url.includes('/api/his/v1/workspace/clock')) {
+        return new Response(JSON.stringify({ mode: 'virtual', now: '2026-06-10T02:05:00.000Z', revision: 1 }), {
+          headers: { 'content-type': 'application/json' },
+          status: 200,
+        })
+      }
+      if (url.endsWith('/wi-outreach-1/outreach-attempts') && method === 'GET') {
+        outreachReads += 1
+        return new Response(JSON.stringify({ workItemId: 'wi-outreach-1', attempts }), {
+          headers: { 'content-type': 'application/json' },
+          status: 200,
+        })
+      }
+      if (url.endsWith('/api/his/v1/longitudinal/work-items') && method === 'GET') {
+        return new Response(JSON.stringify({ workItems: items }), {
+          headers: { 'content-type': 'application/json' },
+          status: 200,
+        })
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`)
+    })
+
+    const { container } = render(
+      <QueryClientProvider client={makeQueryClient()}>
+        <CareOperationsWorkspace locale="zh-CN" session={makeSession('followup-nurse')} />
+      </QueryClientProvider>,
+    )
+
+    await within(screen.getByRole('region', { name: '工作项详情与处置' })).findByText('郑秀兰')
+    const outreachSlot = container.querySelector('[data-slot="care-operations-outreach-records"]') as HTMLElement
+    const repliesSlot = container.querySelector('[data-slot="care-operations-patient-replies"]') as HTMLElement
+    expect(outreachSlot).not.toBeNull()
+    expect(repliesSlot).not.toBeNull()
+
+    // 初始展示人工联系交付记录与“患者已读”状态，不泄露内部 ID
+    expect(await within(outreachSlot).findByText('电话核实并交付患者随访链接')).toBeTruthy()
+    expect(within(outreachSlot).getByText('患者已读')).toBeTruthy()
+    expect(container.textContent).not.toMatch(/attempt-internal-uuid-1|session-secret-internal-uuid|ContactRecord\/contact-internal-1/)
+
+    // 患者在 H5 提交随访回复后，SSE longitudinal 失效触发外发与原始问答刷新
+    const readsBefore = outreachReads
+    attempts = [
+      ...attempts,
+      {
+        attemptId: 'attempt-internal-uuid-2',
+        patientId: 'pat-outreach-1',
+        workItemId: 'wi-outreach-1',
+        closureId: null,
+        outreachKind: 'message',
+        channel: 'patient-inbox',
+        triggerSource: 'patient-channel-reply',
+        status: 'replied',
+        generatedAt: '2026-06-10T02:00:00.000Z',
+        sentAt: '2026-06-10T02:00:00.000Z',
+        deliveredAt: null,
+        readAt: '2026-06-10T02:00:00.000Z',
+        repliedAt: '2026-06-10T02:00:00.000Z',
+        cancelledAt: null,
+        deliveryBasis: null,
+        deliveryReceiptRef: null,
+        deliveredByRoleId: null,
+        recordedByRoleId: null,
+        recordedByActorId: 'system:patient-channel',
+        patientChannelSessionId: 'session-secret-internal-uuid',
+        callConnected: null,
+        callSummary: null,
+        qaPayload: {
+          protocolTitleZh: '冠心病出院与门诊二级预防随访方案',
+          timepointLabelZh: '计划生效后第 7 天',
+          items: [
+            {
+              collectionItemId: 'chest-pain',
+              labelZh: '近期是否有胸痛或胸闷加重',
+              conceptCode: '29857009',
+              presence: 'absent',
+              rawAnswerText: '没有胸痛，服药规律',
+            },
+          ],
+        },
+        cancellationReason: null,
+        createdAt: '2026-06-10T02:00:00.000Z',
+        updatedAt: '2026-06-10T02:00:00.000Z',
+      },
+    ]
+    eventController?.enqueue(new TextEncoder().encode(
+      `${JSON.stringify({ type: 'invalidate', cursor: '2.tok', event: { family: 'longitudinal', subjectId: 'wi-outreach-1', revision: 2 } })}\n`,
+    ))
+
+    await waitFor(() => {
+      expect(outreachReads).toBeGreaterThan(readsBefore)
+    })
+    expect(await within(repliesSlot).findByText('没有胸痛，服药规律')).toBeTruthy()
+    expect(within(repliesSlot).getByText('近期是否有胸痛或胸闷加重')).toBeTruthy()
+    expect(await within(outreachSlot).findByText('患者随访回复')).toBeTruthy()
+    const replyStatusBadges = [...outreachSlot.querySelectorAll('[data-slot="badge"]')].map(node => node.textContent)
+    expect(replyStatusBadges).toContain('患者已回复')
+    expect(container.textContent).not.toMatch(/attempt-internal-uuid-2|session-secret-internal-uuid/)
+    eventController?.close()
   })
 })

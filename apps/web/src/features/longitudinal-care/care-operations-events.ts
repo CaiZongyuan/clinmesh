@@ -9,6 +9,14 @@ export function careOperationsClockQueryKey(actor: SessionContext['actor']) {
   return ['care-operations-clock', actor.workspaceId, actor.epoch, actor.actorId, actor.practitionerRoleId] as const
 }
 
+export function careOperationsOutreachQueryPrefix(actor: SessionContext['actor']) {
+  return ['care-operations-outreach', actor.workspaceId, actor.epoch, actor.actorId, actor.practitionerRoleId] as const
+}
+
+export function careOperationsOutreachQueryKey(actor: SessionContext['actor'], workItemId: string) {
+  return [...careOperationsOutreachQueryPrefix(actor), workItemId] as const
+}
+
 export function subscribeCareOperationsEvents(
   client: QueryClient,
   actor: SessionContext['actor'],
@@ -31,11 +39,15 @@ export function subscribeCareOperationsEvents(
     if (frame.type === 'heartbeat' || frame.type === 'ready') return
     if (frame.type === 'gap') {
       void client.invalidateQueries({ queryKey: careOperationsListQueryKey(actor) })
+      void client.invalidateQueries({ queryKey: careOperationsOutreachQueryPrefix(actor) })
       void client.invalidateQueries({ queryKey: careOperationsClockQueryKey(actor) })
       return
     }
     if (frame.type === 'invalidate' && (frame.event.family === 'longitudinal' || frame.event.family === 'clock')) {
       void client.invalidateQueries({ queryKey: careOperationsListQueryKey(actor) })
+      if (frame.event.family === 'longitudinal') {
+        void client.invalidateQueries({ queryKey: careOperationsOutreachQueryPrefix(actor) })
+      }
       if (frame.event.family === 'clock') {
         void client.invalidateQueries({ queryKey: careOperationsClockQueryKey(actor) })
       }
