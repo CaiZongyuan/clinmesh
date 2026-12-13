@@ -2,6 +2,8 @@ import type { AgentContentBlock } from '@clinmesh/contracts/agent-sessions'
 import {
   CHANGESET_GROUP_ROOT_PREFIX,
   isPhysicalExamFindingFieldPath,
+  ambientSegmentReference,
+  isAllowedAmbientField,
   isPhysicalExamMeasurementFieldPath,
   parseChangesetFieldPath,
   physicalExamMeasurementItemSchema,
@@ -82,13 +84,21 @@ export function clinicalDocumentFieldToChangesetPath(field: keyof ClinicalDocume
 
 /**
  * 校验单条智能体草稿是否允许进入前端合并展示层：
- * - 拦截所有指向体格检查发现字段（`clinicalNote.physicalExamination*` / `physicalExam*`）的助手草稿；
+ * - 体格检查发现只显示逐字绑定口述查体专道的建议；
  * - 指向客观测量字段（`clinicalNote.physicalExamMeasurements*`）时，仅放行携带合法 `Observation/<id>` 来源引用的客观测量值。
  */
 export function isAllowedAgentDraftForMerge(
   groupKind: ClinicalChangesetGroupKind,
-  entry: Pick<ChangesetAgentDraftEntry, 'fieldPath' | 'kind' | 'value'>,
+  entry: Pick<ChangesetAgentDraftEntry, 'fieldPath' | 'kind' | 'value' | 'ambientSource' | 'reportedFactReferences'>,
 ): boolean {
+  const source = entry.ambientSource
+  if (source) {
+    const refs = entry.reportedFactReferences
+    return groupKind === 'clinical-note' && source.finalized && source.endMs > source.startMs
+      && source.text === entry.value && refs?.length === 1 && refs[0]!.sourceReference === ambientSegmentReference(source)
+      && refs[0]!.sourceVersion === source.streamId && isAllowedAmbientField(source, entry.fieldPath)
+      && (!source.examLane || entry.kind === 'suggestion')
+  }
   if (groupKind !== 'clinical-note') return true
   if (isPhysicalExamFindingFieldPath(entry.fieldPath)) {
     return false

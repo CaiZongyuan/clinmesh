@@ -1,8 +1,41 @@
+import { clinicalFactLedgerSchema } from '@clinmesh/contracts/clinical-fact-ledger'
+import { readClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
+import { ambientViewSchema } from '@clinmesh/contracts/voice'
+import type { Page } from '@playwright/test'
 import { startBrowserServer } from '../../server/tests/browser-server.ts'
+import { ambientProposalResponder } from '../../server/tests/fixtures/ambient-proposal.ts'
 import { persona, startConsultationCase, StubSyntheaProvider } from '../../server/tests/fixtures/consultation.ts'
 import { startControlledCloudDictation, startOnPremVoiceProtocols } from '../../server/tests/fixtures/on-prem-voice.ts'
 import { expect, test } from './fixtures.ts'
+import { pageRoleHeader } from './request-role.ts'
 import { openWorkspaceTab } from './workspace-tabs.fixture.ts'
+
+async function openDictation(page: Page, server: Awaited<ReturnType<typeof startBrowserServer>>) {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator.mediaDevices, 'getUserMedia', { value: async () => {
+      const context = new AudioContext()
+      const target = context.createMediaStreamDestination()
+      const oscillator = context.createOscillator()
+      oscillator.connect(target)
+      oscillator.start()
+      const track = target.stream.getAudioTracks()[0]!
+      const stop = track.stop.bind(track)
+      track.stop = () => { stop(); oscillator.stop(); void context.close() }
+      return target.stream
+    } })
+  })
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  await page.goto(`${server.origin}/consultation`)
+  await page.getByLabel('账户邮箱').fill('doctor@demo.clinmesh.local')
+  await page.getByLabel('账户密码').fill(server.password)
+  await button('登录').click()
+  await page.getByRole('tab', { name: '待诊', exact: true }).click()
+  await page.getByText('张琴', { exact: true }).first().click()
+  await button('开始首诊').click()
+  await openWorkspaceTab(page, '病历记录')
+  await button('听写与口述').click()
+  return button
+}
 
 for (const provider of ['院内','受控云']) test(`${provider}：医生本人同意后听写，隐私暂停零帧，拒绝后仍可口述查体`, async ({ page, webRoot }) => {
   const voice = provider === '院内' ? await startOnPremVoiceProtocols() : await startControlledCloudDictation()
@@ -13,28 +46,7 @@ for (const provider of ['院内','受控云']) test(`${provider}：医生本人�
   })
   try {
     await startConsultationCase(server.runtime, server.password, server.origin)
-    await page.addInitScript(() => {
-      Object.defineProperty(navigator.mediaDevices,'getUserMedia',{value:async () => {
-        const context = new AudioContext()
-        const target = context.createMediaStreamDestination()
-        const oscillator = context.createOscillator()
-        oscillator.connect(target); oscillator.start()
-        const track = target.stream.getAudioTracks()[0]!
-        const stop = track.stop.bind(track)
-        track.stop = () => { stop(); oscillator.stop(); void context.close() }
-        return target.stream
-      }})
-    })
-    const button = (name: string) => page.getByRole('button',{name,exact:true})
-    await page.goto(`${server.origin}/consultation`)
-    await page.getByLabel('账户邮箱').fill('doctor@demo.clinmesh.local')
-    await page.getByLabel('账户密码').fill(server.password)
-    await button('登录').click()
-    await page.getByRole('tab',{name:'待诊',exact:true}).click()
-    await page.getByText('张琴',{exact:true}).first().click()
-    await button('开始首诊').click()
-    await openWorkspaceTab(page,'病历记录')
-    await button('听写与口述').click()
+    const button = await openDictation(page, server)
     await button('患者同意开启').evaluate(element => (element as HTMLElement).click())
     expect(voice.starts).toBe(0)
     await button('患者同意开启').click()
@@ -79,5 +91,114 @@ for (const provider of ['院内','受控云']) test(`${provider}：医生本人�
     await page.waitForTimeout(700)
     await expect(field).toHaveValue('院内口述。未定稿尾句')
     await expect(other).toHaveValue(prior)
+  } finally { await server.close(); await voice.close() }
+})
+
+for (const exam of [false, true]) test(exam
+  ? '#900 口述查体专道原句经中栏对照、追加后才采信'
+  : '#900 普通听写原句经中栏采纳，分诊体温独立按原值引用', async ({ page, webRoot }) => {
+  const text = exam ? '双肺呼吸音清。' : '一周前开始头晕。'
+  let startMs: number | undefined = exam ? undefined : 0
+  page.on('websocket', socket => {
+    let bytes = 0
+    socket.on('framesent', ({ payload }) => {
+      if (typeof payload !== 'string') bytes += payload.byteLength
+      else if (payload.includes('"exam-boundary"')) startMs = Math.ceil(bytes / 32)
+    })
+  })
+  const voice = await startOnPremVoiceProtocols({ sentence: { text, startMs: () => startMs } })
+  const visit = { outpatientCaseId: '', triageObservationId: '' }
+  const server = await startBrowserServer(webRoot, {
+    extraEnabledModules: ['clinical-proposal', 'voice'], syntheaProvider: new StubSyntheaProvider(),
+    chatCompletionsProvider: { async completeJson() { return { content: JSON.stringify(persona), model: 'synthetic' } } },
+    onPremSpeechEndpoints: voice.endpoints, voice: { sttProvider: 'funasr', sttEndpointId: 'asr' },
+    mockResponder: ambientProposalResponder(visit), mockTokensPerSecond: 10_000,
+  })
+  try {
+    const { outpatientCaseId: caseId, triageObservationId } = await startConsultationCase(server.runtime, server.password, server.origin)
+    visit.outpatientCaseId = caseId
+    visit.triageObservationId = triageObservationId
+    await page.addInitScript(() => localStorage.setItem('clinmesh.llm-settings:v1', JSON.stringify({
+      mockMode: true, provider: 'openai-compatible', baseUrl: '', showLiveThinking: true,
+      assistant: { modelId: 'clinmesh-mock', reasoningEffort: 'low', thinkingMode: 'auto', localProviderId: null },
+      patient: { modelId: 'clinmesh-mock', reasoningEffort: 'off', thinkingMode: 'auto', localProviderId: null },
+    })))
+    const button = await openDictation(page, server)
+    await button('患者同意开启').click()
+    if (exam) await button('开启口述查体').click()
+    await expect(page.getByText(text, { exact: true })).toBeVisible()
+    await expect(page.getByText('未定稿尾句', { exact: true })).toBeVisible()
+    await expect(button('引用到助手')).toHaveCount(1)
+    const read = async (path: string) => {
+      const response = await page.request.get(`${server.origin}/api/his/v1/${path}`, {
+        headers: await pageRoleHeader(page, server.origin),
+      })
+      expect(response.status()).toBe(200)
+      return response.json()
+    }
+    const view = ambientViewSchema.parse(await read(`voice/ambient-scribe?caseId=${caseId}`))
+    const { sessionId, streamId, seq } = view.segments[0]!
+    const endMs = startMs! + 600
+    expect(view.segments[0]).toMatchObject({ text, seq: 0, finalized: true, examLane: exam, timing: { status: 'known', startMs, endMs } })
+    await button('引用到助手').click()
+    await page.keyboard.press('Escape')
+    await button('隐私暂停').click()
+    const composer = page.locator('#clinician-assistant-composer')
+    await expect(composer).toHaveValue(exam ? /口述查体 clinicalNote.physicalExamination/ : /病史相关字段，不得起草查体/)
+    const ambientSource = { sessionId, seq, streamId, startMs, endMs }
+    expect(await composer.inputValue()).toContain(JSON.stringify({ value: text, ambientSource }))
+    await composer.press('Enter')
+
+    const fieldPath = exam ? 'clinicalNote.physicalExamination' : 'clinicalNote.presentIllness'
+    const field = page.locator(`[data-changeset-section="record"] [data-changeset-field="${fieldPath}"]`)
+    const physical = page.locator('textarea[data-dictation-case][id$="physicalExamination"]')
+    const vitals = 'T 36.5 °C，P 82 次/分，R 18 次/分，BP 162/96 mmHg，SpO₂ 98%。'
+    await expect(field).toHaveAttribute('data-changeset-draft-mode', exam ? 'suggestion' : 'fill')
+    const source = field.locator('details').filter({ hasText: streamId })
+    await expect(source.locator('summary')).toHaveText(`${exam ? '口述查体' : '听写原句'} · 第 1 句 · ${startMs}–${endMs} ms`)
+    await source.locator('summary').click()
+    await expect(source.locator('blockquote')).toHaveText(text)
+    await expect(source.getByText(`会话 ${sessionId} · 版本 ${streamId}`, { exact: true })).toBeVisible()
+    await expect(physical).toHaveValue(vitals)
+    const note = async () => readClinicalChangesetResponseSchema.parse(await read(
+      `clinical-changesets?subjectKind=outpatient&subjectId=${caseId}`)).changeset!.groups.find(group => group.groupKind === 'clinical-note')!
+    const facts = async () => clinicalFactLedgerSchema.parse(await read(`outpatient/cases/${caseId}/clinical-fact-ledger`))
+      .facts.filter(fact => fact.provenance.sourceSystemId === 'clinmesh-ambient-scribe')
+    const proposed = await note()
+    const draft = proposed.agentDrafts.find(entry => entry.fieldPath === fieldPath)!
+    expect(draft).toMatchObject({ value: text, ambientSource: { ...ambientSource, text, examLane: exam, finalized: true },
+      reportedFactReferences: [{ sourceReference: `AmbientScribeSegment/${sessionId}:${seq}`, sourceVersion: streamId }] })
+    const factId = draft.reportedFactReferences![0]!.factId
+    if (exam) {
+      await page.getByTestId(`draft-suggestion-trigger-${fieldPath}`).click()
+      await expect(page.getByTestId(`draft-suggestion-compare-${fieldPath}`)).toContainText(text)
+    } else {
+      expect(proposed.agentDrafts.map(entry => entry.fieldPath)).not.toContain('clinicalNote.physicalExamination')
+      await expect(page.getByLabel('现病史', { exact: true })).toHaveValue(text)
+    }
+    await expect(page.locator('[data-changeset-sign-bar="true"]')).toHaveCount(0)
+    expect(await facts()).toMatchObject([{ factId, eligibleForScoringAndRedLine: false, clinicianVerification: { verified: false } }])
+    const confirm = exam ? page.getByTestId(`draft-suggestion-compare-${fieldPath}`) : page.getByTestId(`draft-field-actions-${fieldPath}`)
+    await confirm.getByRole('button', { name: exam ? '追加' : '采纳', exact: true }).click()
+    await expect(field).not.toHaveAttribute('data-changeset-draft-mode', /fill|suggestion/)
+    await expect(page.locator('[data-changeset-sign-bar="true"]')).toBeVisible()
+    expect(await facts()).toMatchObject([{ factId, eligibleForScoringAndRedLine: true, clinicianVerification: { verified: true } }])
+    if (exam) {
+      await expect(physical).toHaveValue(`${vitals}\n${text}`)
+      expect((await note()).payload.physicalExamination).toBe(`${vitals}\n${text}`)
+    } else {
+      const measurements = page.getByTestId('physical-exam-measurement-drafts')
+      await expect(measurements).toContainText('体温 36.5 °C')
+      await expect(measurements).toContainText('来自已记录生命体征')
+      const before = await note()
+      expect(before.payload.presentIllness).toBe(text)
+      expect(before.payload.physicalExamMeasurements).toBeUndefined()
+      await measurements.getByRole('button', { name: '采纳', exact: true }).click()
+      await expect(measurements).toHaveCount(0)
+      expect((await note()).payload.physicalExamMeasurements).toEqual([{
+        rowId: 'vital-temp', code: 'temperature', label: '体温', value: 36.5, unit: '°C', sourceReference: `Observation/${triageObservationId}`,
+      }])
+      await expect(physical).toHaveValue(vitals)
+    }
   } finally { await server.close(); await voice.close() }
 })

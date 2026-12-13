@@ -8,6 +8,9 @@ import { adoptClinicalChangesetResponseSchema, editClinicalChangesetResponseSche
 import { clinicalScoreBundleSchema } from '@clinmesh/contracts/clinical-scores'
 import { sessionContextSchema, scenarioStateSchema, startVisitResponseSchema, registrationResponseSchema, triageResponseSchema, doctorQueueSchema } from '@clinmesh/contracts/his'
 import { DEFAULT_ENABLED_MODULE_IDS } from '../src/kernel/index.ts'
+import { ambientSessionSchema } from '@clinmesh/contracts/voice'
+import { AmbientRepository } from '../src/modules/voice/infra/ambient-repository.ts'
+import { CLINICAL_PROPOSAL_PORT } from '../src/modules/clinical-proposal/ports.ts'
 import { ACCESS_JUDGMENT_PORT, CARE_TEAM_WRITE_PORT, IdentityError } from '../src/modules/identity/ports.ts'
 import { ClinicalFactLedgerService } from '../src/modules/clinical-evidence/application/clinical-fact-ledger-service.ts'
 import { CLINICAL_REPORTED_FACTS_PORT } from '../src/modules/clinical-evidence/ports.ts'
@@ -66,7 +69,7 @@ async function setup(performanceObserver?: SqlitePerformanceProbe) {
     method: 'POST', headers: { ...Object.fromEntries(new Headers(requestHeaders)), 'idempotency-key': randomUUID() }, body: JSON.stringify({ input }),
   })
   let proposalToken: string | undefined
-  const propose = async (references: unknown[], expectedRev = 0) => {
+  const proposeEntries = async (entries: unknown[], expectedRev = 0) => {
     if (proposalToken === undefined) {
       const admin = await signIn(runtime, 'admin@demo.clinmesh.local', password)
       const adminHeaders = new Headers(commandHeaders(admin))
@@ -75,15 +78,164 @@ async function setup(performanceObserver?: SqlitePerformanceProbe) {
         operationIds: ['clinical-changeset.propose'], practitionerRoleId: context.practitionerRoleId!, purpose: 'assist', ttlSeconds: 3600 }, randomUUID())
       proposalToken = grant.token
     }
-    const response = await post('propose', { subjectKind: 'outpatient', subjectId: visit.caseId, expectedRev,
-      turnId: randomUUID(), proposals: [{ groupKind: 'clinical-note', entries: [{ draftId: 'hpi',
-        fieldPath: 'clinicalNote.presentIllness', operation: 'set', value: '患者自述近期肌酐升高', reportedFactReferences: references }] }] },
+    return post('propose', { subjectKind: 'outpatient', subjectId: visit.caseId, expectedRev,
+      turnId: randomUUID(), proposals: [{ groupKind: 'clinical-note', entries }] },
     { authorization: `Bearer ${proposalToken}`, 'content-type': 'application/json' })
+  }
+  const propose = async (references: unknown[], expectedRev = 0) => {
+    const response = await proposeEntries([{ draftId: 'hpi', fieldPath: 'clinicalNote.presentIllness', operation: 'set',
+      value: '患者自述近期肌酐升高', reportedFactReferences: references }], expectedRev)
     expect(response.status).toBe(200)
     return proposeClinicalChangesetResponseSchema.parse(await response.json()).data.changeset
   }
-  return { runtime, visit, context, publisher, register, ledger, headers, post, propose, agentToken: () => proposalToken }
+  return { runtime, visit, context, publisher, register, ledger, headers, post, propose, proposeEntries, agentToken: () => proposalToken }
 }
+
+async function ambientFixture() {
+  const world = await setup()
+  const { runtime, context, headers, visit } = world
+  const subject = { subjectKind: 'outpatient', subjectId: visit.caseId }
+  const response = await runtime.app.request('/api/his/v1/voice/ambient-scribe/start', { method: 'POST', headers,
+    body: JSON.stringify({ input: { caseId: visit.caseId, revision: 0 } }) })
+  const { sessionId } = z.object({ data: ambientSessionSchema }).parse(await response.json()).data
+  const streamId = randomUUID()
+  const repository = new AmbientRepository(runtime.database.driver)
+  const value = '双肺呼吸音清'
+  for (const seq of [0, 1, 2, 3]) {
+    repository.saveSegment([context.workspaceId, context.epoch, sessionId], streamId, {
+      id: String(seq), finalized: seq !== 2, text: value,
+      timing: seq === 3 ? { status: 'unknown' } : { status: 'known', startMs: 0, endMs: 100 },
+    }, seq === 0)
+  }
+  const ambientSource = { sessionId, streamId, seq: 0, startMs: 0, endMs: 100 }
+  const exam = { draftId: 'exam', fieldPath: 'clinicalNote.physicalExamination', operation: 'set', value, ambientSource }
+  const history = { ...exam, draftId: 'history', fieldPath: 'clinicalNote.presentIllness', ambientSource: { ...ambientSource, seq: 1 } }
+  const facts = async () => (await world.ledger()).facts.filter(fact => fact.provenance.sourceSystemId === 'clinmesh-ambient-scribe')
+  return { ...world, subject, exam, history, facts }
+}
+
+it('同一助手连续提议不同查体原句，逐条采纳只核验选中的句段', async () => {
+  const { runtime, context, subject, exam, facts, proposeEntries, post } = await ambientFixture()
+  const next = { ...exam, draftId: 'exam-next', value: '腹软', ambientSource: { ...exam.ambientSource, seq: 4, startMs: 200, endMs: 300 } }
+  new AmbientRepository(runtime.database.driver).saveSegment(
+    [context.workspaceId, context.epoch, next.ambientSource.sessionId], next.ambientSource.streamId,
+    { id: '4', finalized: true, text: next.value, timing: { status: 'known', startMs: 200, endMs: 300 } }, true)
+  const first = proposeClinicalChangesetResponseSchema.parse(await (await proposeEntries([exam])).json()).data.changeset
+  const second = proposeClinicalChangesetResponseSchema.parse(await (await proposeEntries([next], first.rev)).json()).data.changeset
+  expect(second.groups[0]!.agentDrafts.map(entry => entry.ambientSource?.text)).toEqual([exam.value, next.value])
+  const adopt = async (expectedRev: number, draftId: string) => adoptClinicalChangesetResponseSchema.parse(
+    await (await post('adopt', { ...subject, expectedRev, scope: 'entry', draftId })).json()).data
+  const adopted = await adopt(second.rev, next.draftId)
+  expect(adopted.changeset.groups[0]!.agentDrafts).toMatchObject([{ draftId: exam.draftId }])
+  expect((await facts()).filter(fact => fact.eligibleForScoringAndRedLine).map(fact => fact.provenance.recordId))
+    .toEqual([`AmbientScribeSegment/${next.ambientSource.sessionId}:4`])
+  expect((await adopt(adopted.changeset.rev, exam.draftId)).adoptedEntries).toMatchObject([{ draftId: exam.draftId }])
+  expect((await facts()).filter(fact => fact.eligibleForScoringAndRedLine)).toHaveLength(2)
+})
+
+it('跨组同号草稿拒绝歧义采纳，指定诊断组不采信查体', async () => {
+  const { subject, exam, facts, proposeEntries, post, agentToken } = await ambientFixture()
+  const first = proposeClinicalChangesetResponseSchema.parse(await (await proposeEntries([exam])).json()).data.changeset
+  const response = await post('propose', { ...subject, expectedRev: first.rev, turnId: randomUUID(), proposals: [{
+    groupKind: 'diagnosis-set', entries: [{ draftId: exam.draftId, fieldPath: 'diagnosis.items', operation: 'list-add',
+      value: { rowId: 'dx-1', catalogItemId: 'diagnosis-fever', role: 'primary' } }],
+  }] }, { authorization: `Bearer ${agentToken()}`, 'content-type': 'application/json' })
+  const proposal = proposeClinicalChangesetResponseSchema.parse(await response.json()).data.changeset
+  const adopt = { ...subject, expectedRev: proposal.rev, scope: 'entry', draftId: exam.draftId }
+  expect((await post('adopt', adopt)).status).toBe(409)
+  const groupId = proposal.groups.find(group => group.groupKind === 'diagnosis-set')!.groupId
+  const result = adoptClinicalChangesetResponseSchema.parse(await (await post('adopt', { ...adopt, groupId })).json()).data
+  expect(result.adoptedEntries).toMatchObject([{ groupId, draftId: exam.draftId }])
+  expect(await facts()).toMatchObject([{ eligibleForScoringAndRedLine: false }])
+})
+
+it('听写专道逐条确认，手填不采信，重复回调复用原句事实，直接修改只采信指定版本', async () => {
+  const { subject, exam, history, facts, proposeEntries, post } = await ambientFixture()
+  const first = proposeClinicalChangesetResponseSchema.parse(await (await proposeEntries([exam, history])).json()).data.changeset
+  const second = proposeClinicalChangesetResponseSchema.parse(await (await proposeEntries([exam, history], first.rev)).json()).data.changeset
+  expect(await facts()).toHaveLength(2)
+  const edit = (expectedRev: number, adoptedFromDraftId?: string) => post('edit', { ...subject, expectedRev,
+    edits: [{ groupKind: 'clinical-note', operations: [{ kind: 'set', fieldPath: exam.fieldPath, value: '医生核对后修改', adoptedFromDraftId }] }] })
+  const manual = editClinicalChangesetResponseSchema.parse(await (await edit(second.rev)).json()).data
+  expect(manual.adoptedEntries).toEqual([])
+  expect((await facts()).every(fact => !fact.eligibleForScoringAndRedLine)).toBe(true)
+  const bulk = adoptClinicalChangesetResponseSchema.parse(await (await post('adopt', { ...subject, scope: 'all', expectedRev: manual.changeset.rev })).json()).data
+  expect(bulk.adoptedEntries.map(entry => entry.draftId)).toEqual(['history'])
+  expect(bulk.changeset.groups[0]!.payload).toMatchObject({ physicalExamination: '医生核对后修改' })
+  const direct = editClinicalChangesetResponseSchema.parse(await (await edit(bulk.changeset.rev, 'exam')).json()).data
+  expect(direct.adoptedEntries).toMatchObject([{ draftId: 'exam', mode: 'direct-edit' }])
+  expect((await facts()).every(fact => fact.eligibleForScoringAndRedLine)).toBe(true)
+})
+
+it('听写拒绝幽灵、跨诊次、非专道、非定稿、时间或内容失配，禁止普通引用绕过专道', async () => {
+  const { exam, history, facts, proposeEntries, runtime, context, visit } = await ambientFixture()
+  const foreign = randomUUID()
+  const repository = new AmbientRepository(runtime.database.driver)
+  repository.save(context, { sessionId: foreign, caseId: `${visit.caseId}-other`, status: 'ended', businessDate: '2026-08-24',
+    examActive: false, pauseCount: 0, declinedAt: null, revision: 1 }, '2026-08-24T00:00:00.000Z')
+  repository.saveSegment([context.workspaceId, context.epoch, foreign], exam.ambientSource.streamId,
+    { id: 'foreign', finalized: true, text: exam.value, timing: { status: 'known', startMs: 0, endMs: 100 } }, true)
+  const reject = async (entry: unknown, rev = 0) => {
+    const response = await proposeEntries([entry], rev)
+    expect(response.status).toBe(422)
+    expect(await response.json()).toMatchObject({ error: { code: 'PHYSICAL_EXAM_SOURCE_NOT_ALLOWED' } })
+  }
+  for (const locator of [{ seq: 1 }, { seq: 2 }, { seq: 3 }, { seq: 999 }, { startMs: 1 }, { endMs: 99 },
+    { streamId: randomUUID() }, { sessionId: foreign }]) {
+    await reject({ ...exam, ambientSource: { ...exam.ambientSource, ...locator } })
+  }
+  for (const seq of [2, 3]) await reject({ ...history, ambientSource: { ...history.ambientSource, seq } })
+  await reject({ ...exam, value: '未查见异常' })
+  await reject({ ...exam, reportedFactReferences: [{ factId: 'ghost', sourceReference: 'source', sourceVersion: '1' }] })
+  expect(await facts()).toEqual([])
+  const proposed = proposeClinicalChangesetResponseSchema.parse(await (await proposeEntries([exam])).json()).data.changeset
+  await reject({ ...history, ambientSource: undefined, reportedFactReferences: proposed.groups[0]!.agentDrafts[0]!.reportedFactReferences }, proposed.rev)
+  runtime.moduleHost.ports.resolve(CLINICAL_PROPOSAL_PORT).attachAmbientSource!(undefined)
+  await reject(exam, proposed.rev)
+})
+
+it('听写核验端口断开时采纳整体回滚，丢弃不采信', async () => {
+  const { runtime, subject, exam, facts, proposeEntries, post } = await ambientFixture()
+  const { rev } = proposeClinicalChangesetResponseSchema.parse(await (await proposeEntries([exam])).json()).data.changeset
+  runtime.moduleHost.ports.resolve(CLINICAL_PROPOSAL_PORT).attachAmbientSource!(undefined)
+  const failed = await post('adopt', { ...subject, expectedRev: rev, scope: 'entry', draftId: 'exam' })
+  expect(failed.status).toBe(422)
+  expect(await failed.json()).toMatchObject({ error: { code: 'PHYSICAL_EXAM_SOURCE_NOT_ALLOWED' } })
+  expect((await post('dismiss', { ...subject, expectedRev: rev, mode: 'entries', draftIds: ['exam'] })).status).toBe(200)
+  expect(await facts()).toMatchObject([{ eligibleForScoringAndRedLine: false }])
+})
+
+it('听写不允许复用同一草稿编号偷换句段，失效的直接修改引用不能落成手填', async () => {
+  const { subject, exam, history, facts, proposeEntries, post } = await ambientFixture()
+  const { rev } = proposeClinicalChangesetResponseSchema.parse(await (await proposeEntries([exam])).json()).data.changeset
+  const replaced = await proposeEntries([{ ...history, draftId: exam.draftId }], rev)
+  expect(replaced.status).toBe(409)
+  expect(await facts()).toHaveLength(1)
+  const edited = await post('edit', { ...subject, expectedRev: rev, edits: [{ groupKind: 'clinical-note', operations: [
+    { kind: 'set', fieldPath: exam.fieldPath, value: '修改', adoptedFromDraftId: 'missing' },
+  ] }] })
+  expect(edited.status).toBe(409)
+  expect(await facts()).toMatchObject([{ eligibleForScoringAndRedLine: false }])
+})
+
+it('听写查体禁止独立采信，旧版直接修改失败时同批病史和病历整体回滚', async () => {
+  const { runtime, headers, exam, history, subject, proposeEntries, post, register, ledger } = await ambientFixture()
+  const proposal = proposeClinicalChangesetResponseSchema.parse(await (await proposeEntries([history, exam])).json()).data.changeset
+  const ref = proposal.groups[0]!.agentDrafts.find(draft => draft.draftId === 'exam')!.reportedFactReferences![0]!
+  const standalone = await runtime.app.request(`/api/his/v1/outpatient/cases/${subject.subjectId}/clinical-fact-verifications`, {
+    method: 'POST', headers: { ...Object.fromEntries(headers), 'idempotency-key': randomUUID() },
+    body: JSON.stringify({ input: { factId: ref.factId, expectedSourceVersion: ref.sourceVersion } }),
+  })
+  expect(standalone.status).toBe(422)
+  register('clinmesh-ambient-scribe', { supersedesReportedFactId: ref.factId, sourceVersion: 'next' })
+  const failed = await post('edit', { ...subject, expectedRev: proposal.rev, edits: [{ groupKind: 'clinical-note',
+    operations: [history, exam].map(entry => ({ kind: 'set', fieldPath: entry.fieldPath, value: '医生修改', adoptedFromDraftId: entry.draftId })) }] })
+  expect(failed.status).toBe(409)
+  expect(await failed.json()).toMatchObject({ error: { code: 'CLINICAL_FACT_VERSION_CONFLICT' } })
+  expect((await ledger('?includeSuperseded=true')).facts.filter(row => row.provenance.sourceSystemId === 'clinmesh-ambient-scribe')
+    .every(row => !row.clinicianVerification.verified)).toBe(true)
+  expect((await post('dismiss', { ...subject, expectedRev: proposal.rev, mode: 'entries', draftIds: ['exam', 'history'] })).status).toBe(200)
+})
 
 it('读取总账时批量加载患者全部自报事实与核验，查询数不随事实和主体增加', async () => {
   const probe = new SqlitePerformanceProbe()

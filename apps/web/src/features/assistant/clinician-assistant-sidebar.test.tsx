@@ -11,6 +11,7 @@ import { commandResponse, completionPreview, doctorPresentation, doctorSession, 
 import { useDoctorCaseModel } from '../outpatient/doctor-case-model.tsx'
 import { agentQueryKeys } from './agent-query-keys.ts'
 import { ClinicianAssistantSidebar } from './clinician-assistant-sidebar.tsx'
+import { quoteAmbientSegment } from './ambient-quote.ts'
 
 const clients: QueryClient[] = []
 afterEach(() => {
@@ -91,6 +92,21 @@ it.each([false, true])('auto 问诊提议完成后刷新普通就诊的 doctor-c
   render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>)
   await screen.findByText('准备追问。')
   await waitFor(() => expect(caseReads).toBe(1))
+  const composer = screen.getByRole<HTMLTextAreaElement>('textbox', { name: '向临床助手提问' })
+  fireEvent.change(composer, { target: { value: '保留本地输入' } })
+  const segment = { sessionId: 'session', streamId: 'stream', seq: 2, id: 'seg', finalized: true, speaker: null,
+    examLane: true, text: '心律齐', timing: { status: 'known' as const, startMs: 100, endMs: 350 } }
+  act(() => {
+    expect(quoteAmbientSegment('other', segment)).toBe(false)
+    expect(quoteAmbientSegment(caseId, { ...segment, finalized: false })).toBe(false)
+    expect(quoteAmbientSegment(caseId, { ...segment, timing: { status: 'unknown' } })).toBe(false)
+    expect(quoteAmbientSegment(caseId, segment)).toBe(true)
+  })
+  expect(composer.value).toContain('保留本地输入')
+  expect(composer.value).toContain('心律齐')
+  expect(composer.value).toContain('"startMs":100')
+  expect(composer.value).toContain('ambientSource')
+  expect(submitted).toBe(0)
   fireEvent.change(screen.getByRole('textbox', { name: '向临床助手提问' }), { target: { value: '请追问患者病程' } })
   fireEvent.click(screen.getByRole('button', { name: '发送临床助手消息' }))
   await screen.findByText(isError ? '追问失败。' : '已自动追问。')

@@ -513,13 +513,16 @@ export function assertPhysicalExamProposalBoundary(
   context: {
     readonly patientId: string
     readonly readObservation: (observationId: string) => FhirObservationResourceLike | undefined
+    readonly examTranscript?: string | undefined
   },
 ): ReadonlyArray<{ readonly reference: string; readonly versionId: string }> {
   if (groupKind !== 'clinical-note') return []
   if (isPhysicalExamFindingFieldPath(rawFieldPath)) {
+    if (rawFieldPath === 'clinicalNote.physicalExamination' && operation === 'set'
+      && context.examTranscript !== undefined && value === context.examTranscript) return []
     throw new ClinicalProposalError(
       CLINICAL_PROPOSAL_ERROR_CODES.PHYSICAL_EXAM_SOURCE_NOT_ALLOWED,
-      '智能体不得起草体格检查中的检查发现，仅允许引用已记录的客观测量值作为草稿',
+      '体格检查发现只能逐字引用同诊次口述查体专道的有效定稿',
       422,
     )
   }

@@ -23,6 +23,17 @@ it('keeps ambient dictation out of the assistant and bound to the treating docto
   }
 })
 
+it('checks ambientSource in the doctor proposal example and catalog', async () => {
+  const skill = await readTextFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
+  const example = skill.match(/clinmesh clinical-changeset propose --input '(\{[^\n]*"ambientSource"[^\n]*\})'/)
+  expect(example).not.toBeNull()
+  const propose = getHisOperation('clinical-changeset.propose')
+  expect(propose.summary).toContain('ambientSource')
+  expect(propose.input.parse(JSON.parse(example![1]!))).toMatchObject({ proposals: [{ entries: [{
+    fieldPath: 'clinicalNote.physicalExamination', ambientSource: { seq: 0, startMs: 10, endMs: 200 },
+  }] }] })
+})
+
 async function readFile(path: string, encoding: 'utf8') {
   return (await readTextFile(path, encoding)).replaceAll('\r\n', '\n')
 }
