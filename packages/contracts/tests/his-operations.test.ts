@@ -513,7 +513,8 @@ describe('HIS operation catalog', () => {
         risk: 'high-risk-write',
       },
     ])
-    expect(listHisOperations().some(operation => operation.id.includes('revisit'))).toBe(false)
+    expect(listHisOperations().filter(operation => operation.id.includes('revisit')).map(operation => operation.id))
+      .toEqual(['outpatient.previsit.read'])
   })
 
   it('publishes the independent prescription and medication conclusion lifecycle', () => {
@@ -907,7 +908,7 @@ describe('HIS operation catalog', () => {
     expect(counts).toEqual({
       'clinmesh-administrator': 43,
       'clinmesh-billing': 18,
-      'clinmesh-doctor': 129,
+      'clinmesh-doctor': 130,
       'clinmesh-fhir': 5,
       'clinmesh-inpatient': 130,
       'clinmesh-pharmacy': 4,

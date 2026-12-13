@@ -85,7 +85,7 @@ it('人类挂号员签发诊前入口，回执不重发令牌，并发兑换只�
   const issue = () => runtime.app.request(issuePath, { method: 'POST', headers, body: JSON.stringify({ input }) })
   const response = await issue()
   const { entryToken, entryPath, ...receipt } = await issued(response)
-  expect(entryPath === `/p/previsit#${entryToken}`).toBe(true)
+  expect(entryPath).toBe(`/p/previsit#${entryToken}`)
   const { data } = receipt
   expect(data.expiresAt).toBe('2026-08-24T16:00:00.000Z')
   const replay = await issue()
