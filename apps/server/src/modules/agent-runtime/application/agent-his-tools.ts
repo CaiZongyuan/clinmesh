@@ -143,7 +143,7 @@ const DOMAIN_PLAYBOOKS: Record<string, string> = {
     '1. **切换工作区栏位/页签**：直接调用 `ui_navigate_workspace({ target: "病历记录" })`（支持“问诊记录/患者对话”、“病历记录/病历栏”、“诊断”、“检验检查”、“处方”等模糊或精确名称），系统轻高亮目标位置，默认放行无拦截。',
     '2. **读取当前画面控件**：调用 `ui_read_workspace({})` 获取当前工作区全部可见控件（含 `ref`、`label`、`actions`、`items`、`value`）与 `humanEditedLabels`（医生手改未保存字段清单）。',
     '3. **表单代填边界（仅限未切入单轨的工作面）**：未接入待签批变更单轨的表单仍可调用 `ui_stage_form_draft({ changes })` 在浏览器内预填（自动跳过医生手改字段、绝不点击任何提交控件，支持 `ui_undo_agent_edits` 撤销）；已切入待签批变更单轨的门诊／住院核心临床表单禁止使用表单代填，须改用 `clinical_changeset_propose`。',
-    '4. **体格检查起草红线**：严禁通过 `ui_stage_form_draft` 或 `clinical_changeset_propose` 臆造或代填体格检查发现（如心肺听诊、腹部触诊等）；体格检查发现必须由医生亲自录入，仅允许基于系统已记录的客观测量（如分诊生命体征）附来源引用提出。',
+    '4. **体格检查起草红线**：严禁臆造或表单代填。仅可通过 clinical_changeset_propose 逐字引用同诊次口述查体专道定稿（保留医生提供的 ambientSource 和 value），或附已记录的客观测量来源与原值；普通听写不得生成查体发现。',
     '5. **通用界面交互**：调用 `ui_act_workspace({ steps })` 可执行任意非黑名单控件的合法动作（`setValue`、`press`、`setOpen`、`open`、`close`、`toggle`、`setChecked` 等）；提交、签署、确认、作废、发送与取消／重试等责任控件一律拒绝，助手只可高亮说明。',
   ].join('\n'),
 }

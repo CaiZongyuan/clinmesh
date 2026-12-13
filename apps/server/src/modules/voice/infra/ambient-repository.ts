@@ -1,4 +1,6 @@
 import { z } from 'zod'
+import { ambientDraftSourceSchema, type AmbientSourceLocator } from '@clinmesh/contracts/clinical-proposal'
+import { clinicalReportedFactReferenceSchema, type ClinicalReportedFactReference } from '@clinmesh/contracts/clinical-reported-fact'
 import { ambientSessionSchema, ambientViewSchema, type AmbientInput, type AmbientSession, type VoiceSegment } from '@clinmesh/contracts/voice'
 import type { ActorContext, UnitOfWork } from '../../../kernel/index.ts'
 
@@ -11,6 +13,30 @@ const storedSegments = z.array(z.looseObject({
 
 export class AmbientRepository {
   constructor(private readonly sql: UnitOfWork['database']['driver']) {}
+
+  resolve(actor: ActorContext, caseId: string, locator: AmbientSourceLocator) {
+    const row = this.sql.prepare(`SELECT transcript text, exam_lane examLane FROM ambient_scribe_segment
+      JOIN ambient_scribe_session USING(workspace_id,epoch,session_id)
+      WHERE workspace_id=? AND epoch=? AND case_id=? AND session_id=? AND seq=? AND stream_id=?
+        AND finalized=1 AND timing='known' AND start_ms=? AND end_ms=? AND end_ms>start_ms`)
+      .get(actor.workspaceId, actor.epoch, caseId, locator.sessionId, locator.seq, locator.streamId, locator.startMs, locator.endMs)
+    if (!row) return undefined
+    const { sessionId, seq, streamId, startMs, endMs } = locator
+    return ambientDraftSourceSchema.parse({ sessionId, seq, streamId, startMs, endMs, finalized: true,
+      ...z.object({ text: z.string(), examLane: flag }).parse(row) })
+  }
+
+  registerOnce(actor: ActorContext, locator: AmbientSourceLocator, register: () => ClinicalReportedFactReference) {
+    const key = [actor.workspaceId, actor.epoch, locator.sessionId, locator.seq, locator.streamId]
+    const where = 'workspace_id=? AND epoch=? AND session_id=? AND seq=? AND stream_id=?'
+    const row = this.sql.prepare(`SELECT facts_json FROM ambient_scribe_segment WHERE ${where}`).get(...key)
+    const stored = z.object({ facts_json: z.string() }).parse(row)
+    const [existing] = z.array(clinicalReportedFactReferenceSchema).max(1).parse(JSON.parse(stored.facts_json))
+    if (existing) return existing
+    const reference = register()
+    this.sql.prepare(`UPDATE ambient_scribe_segment SET facts_json=? WHERE ${where}`).run(JSON.stringify([reference]), ...key)
+    return reference
+  }
 
   latest(actor: ActorContext, caseId: string) {
     const row = this.sql.prepare(`SELECT session_id sessionId, case_id caseId, business_date businessDate,

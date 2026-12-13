@@ -181,9 +181,7 @@ export class DiagnosticsChangesetExecutor implements DiagnosticsChangesetExecuto
       const issuedRequests: Record<string, unknown>[] = []
       const serviceRequestRefs: string[] = []
 
-      for (let index = 0; index < items.length; index += 1) {
-        const item = items[index]!
-        input.onBeforeItemIssue?.(index, item)
+      const issueItem = (item: typeof items[number], index: number) => {
         const itemDraftKey = `${input.idempotencyKey}:item-${index}:draft`
         const itemIssueKey = `${input.idempotencyKey}:item-${index}:issue`
 
@@ -333,6 +331,18 @@ export class DiagnosticsChangesetExecutor implements DiagnosticsChangesetExecuto
             }
           }
           issuedRequests.push(issueRes.data.request as Record<string, unknown>)
+        }
+      }
+
+      for (const [index, item] of items.entries()) {
+        input.onBeforeItemIssue?.(index, item)
+        try {
+          issueItem(item, index)
+        } catch (error) {
+          if (error instanceof Error && Object.isExtensible(error)) {
+            Object.defineProperty(error, 'investigationRowId', { value: item.rowId })
+          }
+          throw error
         }
       }
 

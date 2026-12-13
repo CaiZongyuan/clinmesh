@@ -863,7 +863,7 @@ const operationCliMetadataList = [
     },
     risk: 'write',
     roles: ['outpatient-doctor', 'inpatient-doctor'],
-    summary: '智能体向待签批变更的草稿层提出结构化填写、建议或列表增删；可附独立 reportedFactReferences 绑定自报事实及版本，仅提出不采信，继续拦截体格检查检查发现',
+    summary: '智能体向待签批变更的草稿层提出结构化填写、建议或列表增删；可附独立 reportedFactReferences 绑定自报事实及版本，仅提出不采信。门诊听写用 ambientSource 逐字引用定稿，查体发现仅限同诊次专道，失配返回 PHYSICAL_EXAM_SOURCE_NOT_ALLOWED',
     version: 1,
   },
   {

@@ -1,3 +1,4 @@
+import { usePathologyServices } from './outpatient-reference-queries.ts'
 import { investigationStatusLabels as statusLabels } from '../diagnostics/index.ts'
 import { OrderComposerLayout, OrderComposerFooter, OrderComposerSearch, OrderCatalogCandidate } from '../../shell/order-composer-layout.tsx'
 import { ListRowFieldDrafts } from '../clinical-proposal/index.ts'
@@ -24,7 +25,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ApiClientError,
   correctPathologyReport,
-  getCasePathologyServices,
   getImagingStudy,
   getImagingStudyBlock,
   newIdempotencyKey,
@@ -519,11 +519,7 @@ export function PathologyPage({ actions, active = true, actionContext, caseId, e
   }
   const selectedRequest = state?.requests.find(request => request.id === (selectedRequestId ?? localSelectedRequestId)) ?? state?.requests[0]
   const recordRef = useRef<HTMLDivElement>(null)
-  const services = useQuery({
-    enabled: !effectiveReadOnly,
-    queryFn: ({ signal }) => getCasePathologyServices(caseId, signal),
-    queryKey: ['doctor-case-pathology-services', caseId],
-  })
+  const services = usePathologyServices(caseId, !effectiveReadOnly)
   const serviceItemById = useMemo(
     () => new Map((services.data?.items ?? []).map(item => [item.service.id, item])),
     [services.data?.items],

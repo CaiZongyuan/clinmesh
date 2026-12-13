@@ -39,7 +39,10 @@ export async function startControlledCloudDictation() {
 
 const controlSchema = z.object({ mode: z.literal('2pass').optional(), wav_name: z.string().optional(), is_speaking: z.boolean().optional() })
 
-export async function startOnPremVoiceProtocols(options: { tail?: boolean } = {}) {
+export async function startOnPremVoiceProtocols(options: {
+  tail?: boolean
+  sentence?: { text: string; startMs: () => number | undefined }
+} = {}) {
   const requests: Array<{ text: string | null; speaker: string | null }> = []
   const services = { endpoints: [] as string[], starts: 0, audioFrames: 0, synthesis: 0, failSynthesis: false, requests }
   const asr = new WebSocketServer({ host: '127.0.0.1', port: 0, handleProtocols: () => false })
@@ -52,11 +55,13 @@ export async function startOnPremVoiceProtocols(options: { tail?: boolean } = {}
       if (binary) {
         services.audioFrames += 1
         audioBytes += Array.isArray(data) ? data.reduce((sum, buffer) => sum + buffer.byteLength, 0) : data.byteLength
-        if (!emitted && audioBytes >= 19_200) {
+        const startMs = options.sentence ? options.sentence.startMs() : 0
+        if (!emitted && startMs !== undefined && audioBytes >= (startMs + 600) * 32) {
           emitted = true
+          const text = options.sentence?.text ?? '院内口述。'
           for (const event of [
-            { mode: '2pass-online', index: 0, text: '院内口述' },
-            { mode: '2pass-offline', index: 0, text: '院内口述。', timestamp: '[[0,600]]' },
+            { mode: '2pass-online', index: 0, text: text.replace(/。$/, '') },
+            { mode: '2pass-offline', index: 0, text, timestamp: JSON.stringify([[startMs, startMs + 600]]) },
             ...(options.tail === false ? [] : [{ mode: '2pass-online', index: 1, text: '未定稿尾句' }]),
           ]) socket.send(JSON.stringify({ ...event, wav_name: name, is_final: false }))
         }
