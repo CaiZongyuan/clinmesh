@@ -146,6 +146,7 @@ export function ContextInspectorOverlay({
                 <Switch
                   aria-label={zh ? '自动压缩上下文' : 'Automatic context compaction'}
                   checked={autoCompact}
+                  data-agent-responsibility=""
                   data-testid="context-auto-compact-switch"
                   onCheckedChange={onToggleAutoCompact}
                 />
@@ -153,6 +154,7 @@ export function ContextInspectorOverlay({
             ) : null}
             {sessionId !== null && onCompact !== undefined ? (
               <Button
+                agentResponsibility
                 aria-label={zh ? '立即压缩上下文' : 'Compact context now'}
                 data-testid="context-compact-now-btn"
                 disabled={compactPending}
@@ -167,6 +169,7 @@ export function ContextInspectorOverlay({
             ) : null}
             {sessionId !== null && onReset !== undefined ? (
               <Button
+                agentResponsibility
                 aria-label={zh ? '重置上下文窗口' : 'Reset context window'}
                 data-testid="context-reset-btn"
                 disabled={resetPending}

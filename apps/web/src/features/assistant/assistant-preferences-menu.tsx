@@ -198,6 +198,7 @@ export function AssistantPreferencesMenu({
             <Switch
               aria-label={zh ? '切换当前会话自动压缩' : 'Toggle session auto compaction'}
               checked={autoCompact}
+              data-agent-responsibility=""
               data-testid="assistant-pref-autocompact-switch"
               disabled={savePending}
               onCheckedChange={checked => onSaveSessionSettings({ autoCompact: checked })}
@@ -217,6 +218,7 @@ export function AssistantPreferencesMenu({
               <Switch
                 aria-label={zh ? '切换当前会话可视化与产物能力' : 'Toggle session GenUI & Artifacts'}
                 checked={presentationEnabled}
+                data-agent-responsibility=""
                 data-testid="assistant-pref-presentation-switch"
                 disabled={savePending}
                 onCheckedChange={checked => onSaveSessionSettings({ presentationEnabled: checked })}
@@ -307,6 +309,7 @@ export function AssistantPreferencesMenu({
             <div className="flex items-center justify-end gap-1.5">
               {instructionsDraft.trim().length > 0 ? (
                 <Button
+                  agentResponsibility
                   aria-label={zh ? '清除会话临床指令' : 'Clear session instructions'}
                   disabled={savePending}
                   onClick={() => {
@@ -321,6 +324,7 @@ export function AssistantPreferencesMenu({
                 </Button>
               ) : null}
               <Button
+                agentResponsibility
                 aria-label={zh ? '保存会话临床指令' : 'Save session instructions'}
                 data-testid="assistant-instructions-save"
                 disabled={savePending}
@@ -371,6 +375,7 @@ export function AssistantPreferencesMenu({
                         {zh ? '批准' : 'Approve'}
                       </Button>
                       <Button
+                        agentResponsibility
                         aria-label={zh ? `忽略记忆：${item.content}` : `Discard memory: ${item.content}`}
                         data-testid="memory-discard-btn"
                         disabled={updateMemMutation.isPending}

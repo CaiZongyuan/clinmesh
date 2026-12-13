@@ -43,15 +43,15 @@ export default function ClosurePanel({ patientId, encounterId, locale, session, 
   const linked = new Set(rows.data?.closures.flatMap(row => row.reports.map(report => `${report.reportId}/${report.reportVersion}`)))
   return <div data-agent-hidden="" className="grid gap-3 text-sm">
     {error && <p role="alert">{getWorkspaceErrorMessage(error, getWorkspaceMessages(locale))}</p>}
-    {pending && !action.isPending && <Button type="button" data-agent-confirm={isHighRiskWriteOperation(pending.command.operation) ? (zh ? '恢复外送签发' : 'Recover external order') : undefined}
+    {pending && !action.isPending && <Button agentResponsibility type="button" data-agent-confirm={isHighRiskWriteOperation(pending.command.operation) ? (zh ? '恢复外送签发' : 'Recover external order') : undefined}
       onClick={() => action.mutate(undefined)}>{zh ? '恢复原闭环操作' : 'Recover original action'}</Button>}
     {action.isSuccess && <p role="status">{returned
       ? zh ? '已建回诊病例，请在接诊队列查看。' : 'Return visit created in your active queue.'
       : zh ? '已登记追踪。' : 'Tracking recorded.'}</p>}
-    {completedCaseId && origin && <Button type="button" disabled={blocked || returned}
+    {completedCaseId && origin && <Button agentResponsibility type="button" disabled={blocked || returned}
       onClick={() => action.mutate({ operation: 'longitudinal.closure.return-visit', input: { patientId, closureId: origin.closureId } })}>
       {zh ? '72 小时免收回诊' : 'Fee-waived return within 72 hours'}</Button>}
-    {orphans.data?.items.map(receipt => <Button variant="outline" key={receipt.receiptId} disabled={blocked}
+    {orphans.data?.items.map(receipt => <Button agentResponsibility variant="outline" key={receipt.receiptId} disabled={blocked}
       onClick={() => action.mutate({ operation: 'longitudinal.closure.claim-orphan', input: { patientId, receiptId: receipt.receiptId } })}>
       {zh ? '认领报告' : 'Claim report'} {receipt.fillerReportNo} · v{receipt.diagnosticReportVersion}</Button>)}
     <WorkspaceSelect id="closure-priority" ariaLabel={zh ? '处置优先级' : 'Priority'} value={priority} onValueChange={value => value && setPriority(closurePrioritySchema.parse(value))}
@@ -61,7 +61,7 @@ export default function ClosurePanel({ patientId, encounterId, locale, session, 
       const reportId = report.diagnosticReportId
       const reportVersion = Number(report.diagnosticReportVersion)
       return <div key={serviceRequestId} className="break-all">{reportId} · v{reportVersion}{' '}
-        <Button size="sm" variant="outline" disabled={blocked} onClick={() => action.mutate({ operation: 'longitudinal.closure.abnormal-followup',
+        <Button agentResponsibility size="sm" variant="outline" disabled={blocked} onClick={() => action.mutate({ operation: 'longitudinal.closure.abnormal-followup',
           input: { patientId, serviceRequestId, reportId, reportVersion, priority } })}>{zh ? '异常随访' : 'Follow up'}</Button>
       </div>
     })}
@@ -70,7 +70,7 @@ export default function ClosurePanel({ patientId, encounterId, locale, session, 
       {row.dueAt && <p>{zh ? '截止' : 'Due'} {new Date(row.dueAt).toLocaleString(locale, { timeZone: 'Asia/Shanghai' })}</p>}
       {row.reports.map(report => <div key={`${report.reportId}-${report.reportVersion}`} className="break-all">
         {report.reportId} · v{report.reportVersion}{' '}
-        {row.kind !== 'abnormal-followup' && !report.superseded && ['final', 'amended', 'corrected'].includes(report.reportStatus) && <Button size="sm" variant="outline" disabled={blocked}
+        {row.kind !== 'abnormal-followup' && !report.superseded && ['final', 'amended', 'corrected'].includes(report.reportStatus) && <Button agentResponsibility size="sm" variant="outline" disabled={blocked}
           onClick={() => action.mutate({ operation: 'longitudinal.closure.abnormal-followup', input: { patientId, closureId: row.closureId, reportId: report.reportId, reportVersion: report.reportVersion, priority } })}>
           {zh ? '异常随访' : 'Follow up'}</Button>}
       </div>)}

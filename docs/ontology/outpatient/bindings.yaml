@@ -194,6 +194,18 @@ objects:
       - apps/server/tests/outpatient-investigation-lifecycle-http.test.ts
       - apps/server/tests/w2-5-payment-gate-and-direct-intake.test.ts
 
+  - ontologyId: AGG-EXTERNAL-DOCUMENT
+    context: clinical-business
+    fhirResourceType: DocumentReference
+    fhirOwnership: fhir-native
+    status: implemented
+    visibility: public
+    docRef: { path: docs/architecture/examinations-and-reports.md, anchor: 外院资料原件 }
+    sourceRefs:
+      - path: apps/server/src/modules/clinical-evidence/application/upload-document.ts
+      - path: apps/patient-h5/src/upload.tsx
+    testRefs: [apps/server/tests/w4-11a-patient-channel.test.ts]
+
   - ontologyId: AGG-CARE-PLAN
     context: clinical-business
     fhirResourceType: CarePlan
@@ -569,6 +581,25 @@ operations:
       - path: apps/server/src/modules/diagnostics/application/outpatient-laboratory-service.ts
     testRefs:
       - apps/server/tests/outpatient-report-acknowledgement-http.test.ts
+
+  - ontologyId: BEH-QRY-EXTERNAL-DOCUMENTS
+    operationId: evidence.document.list
+    status: implemented
+    visibility: public
+    docRef: { path: docs/architecture/examinations-and-reports.md, anchor: 外院资料原件 }
+    sourceRefs:
+      - path: apps/server/src/modules/clinical-evidence/http/doctor-documents.ts
+      - path: apps/web/src/features/outpatient/external-documents.tsx
+    testRefs: [apps/server/tests/w4-11a-patient-channel.test.ts]
+
+  - ontologyId: BEH-ARCHIVE-EXTERNAL-DOCUMENT
+    operationId: evidence.document.archive
+    status: implemented
+    visibility: public
+    docRef: { path: docs/architecture/examinations-and-reports.md, anchor: 外院资料原件 }
+    sourceRefs:
+      - path: apps/server/src/modules/clinical-evidence/application/doctor-documents.ts
+    testRefs: [apps/server/tests/w4-11a-patient-channel.test.ts]
 
   - ontologyId: BEH-QRY-CARE-PLAN-LIST
     operationId: longitudinal.care-plan.list

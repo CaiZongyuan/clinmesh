@@ -44,24 +44,28 @@ function InpatientChangesetProvider({ admission, session, children }: { admissio
 
 export function useInpatientChangeset() { return useContext(InpatientChangesetContext) }
 
-function useInpatientGroupLabel(session: SessionContext, locale: WorkspaceLocale, controller: ClinicalChangesetController | null, enabled: boolean) {
+function useInpatientGroupLabels(session: SessionContext, locale: WorkspaceLocale, controller: ClinicalChangesetController | null, enabled: boolean) {
   const groups = controller?.changeset?.groups.filter(group => ['draft', 'queued', 'executing', 'failed', 'ambiguous'].includes(group.status)) ?? [], admissionId = controller?.changeset?.subjectId ?? ''
   const scope = ['inpatient', session.actor.workspaceId, session.actor.epoch, session.actor.practitionerRoleId]
   const catalog = useQuery({ queryKey: [...scope, 'clinical-catalog'], enabled: enabled && groups.some(group => group.orderAction === 'issue'), queryFn: ({ signal }) => apiGet('/api/his/v1/inpatient/clinical-catalog', inpatientFullCatalogSchema, signal) })
   const clinical = useQuery({ queryKey: [...scope, admissionId, 'clinical'], enabled: enabled && groups.some(group => group.orderAction === 'request-stop'), queryFn: ({ signal }) => apiGet(`/api/his/v1/inpatient/admissions/${admissionId}/clinical`, inpatientFullClinicalSchema, signal) })
   const investigations = useQuery({ queryKey: ['inpatient', session.user.id, session.actor, 'investigation-catalog'], enabled: enabled && groups.some(group => group.orderAction === 'investigation-issue'), queryFn: ({ signal }) => apiGet('/api/his/v1/inpatient/investigation-catalog', inpatientInvestigationCatalogSchema, signal) })
   const t = (cn: string, en: string) => locale === 'zh-CN' ? cn : en
-  return (group: ClinicalChangesetGroupView) => {
+  const medicationName = (group: ClinicalChangesetGroupView) => catalog.isError ? null : catalog.data?.medications.find(item => item.id === group.payload.catalogItemId)?.display
+    ?? (catalog.isPending ? undefined : null)
+  const groupLabel = (group: ClinicalChangesetGroupView) => {
     if (group.groupKind === 'inpatient-discharge') return t('出院医嘱', 'Discharge order')
     if (group.orderAction === 'request-stop') return `${t('停嘱', 'Stop order')} · ${clinical.data?.orders.find(order => order.id === group.payload.orderId)?.display ?? t('医嘱', 'Order')}`
     if (group.orderAction === 'investigation-issue') return investigations.data?.items.find(item => item.id === (group.payload.catalogItemId ?? group.payload.serviceId))?.display ?? t('住院检查', 'Inpatient investigation')
-    return [...catalog.data?.medications ?? [], ...catalog.data?.services ?? []].find(item => item.id === group.payload.catalogItemId)?.display ?? t('住院医嘱', 'Inpatient order')
+    if (group.payload.kind === 'medication') return medicationName(group) ?? t('住院医嘱', 'Inpatient order')
+    return catalog.data?.services.find(item => item.id === group.payload.catalogItemId)?.display ?? t('住院医嘱', 'Inpatient order')
   }
+  return { groupLabel, medicationName }
 }
 
 export function InpatientChangesetSigning({ session, locale, disabled = false }: { session: SessionContext; locale: WorkspaceLocale; disabled?: boolean }) {
   const controller = useInpatientChangeset()
-  const groupLabel = useInpatientGroupLabel(session, locale, controller, !disabled)
+  const { groupLabel, medicationName } = useInpatientGroupLabels(session, locale, controller, !disabled)
   if (!controller || disabled) return null
   const t = (cn: string, en: string) => locale === 'zh-CN' ? cn : en
   if (controller.receipt.status === 'checking' || controller.receipt.status === 'pending') return <Alert><AlertDescription>
@@ -74,7 +78,7 @@ export function InpatientChangesetSigning({ session, locale, disabled = false }:
       : t('未查到签批回执，请重新核对并确认签批。', 'No receipt found. Review and confirm signing again.')}
     <Button agentResponsibility variant="outline" disabled={controller.signMutation.isPending} onClick={controller.receipt.retry}>{t('重查签批回执', 'Check signing receipt again')}</Button>
   </AlertDescription></Alert> : null}
-  <ClinicalSignBar key={`${controller.approvalScope}:${controller.receipt.status}:${controller.receipt.confirmationRevision}`} ariaLabel={t('签批与待批准操作', 'Signing and action approvals')} getGroupLabel={groupLabel} changeset={controller.changeset} pendingActionProposals={controller.pendingActionProposals} locale={locale}
+  <ClinicalSignBar key={`${controller.approvalScope}:${controller.receipt.status}:${controller.receipt.confirmationRevision}`} ariaLabel={t('签批与待批准操作', 'Signing and action approvals')} getGroupLabel={groupLabel} getItemName={medicationName} changeset={controller.changeset} pendingActionProposals={controller.pendingActionProposals} locale={locale}
     previewPending={controller.previewSignMutation.isPending} signPending={controller.signMutation.isPending}
     approvalPending={controller.approveActionProposalsMutation.isPending || controller.rejectActionProposalMutation.isPending}
     onPreviewSign={selectedGroupIds => controller.previewSignMutation.mutateAsync({ selectedGroupIds: [...selectedGroupIds] })}
@@ -95,7 +99,7 @@ export function InpatientDownstreamReturns({ locale, kind, readOnly = false }: {
 
 export function InpatientChangesetRecovery({ session, locale, disabled = false }: { session: SessionContext; locale: WorkspaceLocale; disabled?: boolean }) {
   const controller = useInpatientChangeset()
-  const groupLabel = useInpatientGroupLabel(session, locale, controller, !disabled)
+  const { groupLabel } = useInpatientGroupLabels(session, locale, controller, !disabled)
   if (!controller || disabled) return null
   const conflict = controller.pendingEditError instanceof ApiClientError && controller.pendingEditError.status === 409
   const canRecover = controller.receipt.status === 'idle' || controller.receipt.status === 'missing'

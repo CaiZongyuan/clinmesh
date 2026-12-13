@@ -213,6 +213,11 @@ export function getWorkspaceErrorMessage(
   }
   if (error.code === 'INSURANCE_SOURCE_STALE') return messages.insuranceSourceStaleDescription
   if (error.code === 'INSURANCE_BALANCE_CONFLICT') return messages.insuranceBalanceConflictDescription
+  if (error.code === 'INVESTIGATION_REVIEW_CHANGED') {
+    return messages === getWorkspaceMessages('zh-CN')
+      ? '申请内容或状态已变化，请重新核对；该项未发送。'
+      : 'Request content or status changed. Review again; this item was not sent.'
+  }
   const inpatientMessages: Record<string, string> = {
     INPATIENT_INVESTIGATION_NOT_FOUND: messages.inpatientInvestigationConflictDescription,
     INPATIENT_INVESTIGATION_VERSION_CONFLICT: messages.inpatientInvestigationConflictDescription,

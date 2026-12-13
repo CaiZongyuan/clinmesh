@@ -107,7 +107,7 @@ export function ConsultationPage({
   const unanswered = lastTextTurn?.speaker === 'doctor'
   const replyStatus = consultation.replyAttempt?.doctorTurnId === lastTextTurn?.id
     ? consultation.replyAttempt?.status : undefined
-  const replyExecuting = unanswered && replyStatus === 'executing'
+  const replyExecuting = unanswered && (consultation.awaitingHuman || replyStatus === 'executing')
   const optimisticMessage = action.pending && action.pendingMessage !== undefined
     && !(unanswered && lastTextTurn.messageText === action.pendingMessage)
     ? action.pendingMessage : undefined
@@ -271,7 +271,7 @@ export function ConsultationPage({
                     {unanswered && !action.pending ? (
                       <InputGroupButton
                         className="ml-auto"
-                        disabled={replyStatus === 'blocked'}
+                        disabled={consultation.awaitingHuman || replyStatus === 'blocked'}
                         onClick={() => {
                           setFollowBottomNonce(current => current + 1)
                           action.onRetry()

@@ -10,7 +10,7 @@ import type {
   PatientFollowupWithdrawPlanRequest,
   PatientFollowupWithdrawPlanResponse,
 } from '@clinmesh/contracts/patient-channel'
-import type { CareWorkItemTier } from '@clinmesh/contracts/care-work-item'
+import type { CareWorkItem, CareWorkItemTier } from '@clinmesh/contracts/care-work-item'
 import type { ActorContext, ModuleRegistrationContext } from '../../../kernel/index.ts'
 import { CARE_TEAM_SERVICE_PORT, IdentityError, type PatientChannelPort, type PatientChannelSession } from '../../identity/ports.ts'
 import { WorkItemError, endOfHospitalDayIso, isTerminalWorkItemStatus } from '../domain/work-item-rules.ts'
@@ -86,6 +86,37 @@ export function createPatientFollowupService(
       throw new IdentityError('PATIENT_CHANNEL_SCOPE_DENIED', '随访工作项不属于当前患者会话')
     }
     return item
+  }
+
+  function evaluateReplyEligibility(
+    actor: ActorContext,
+    item: CareWorkItem,
+  ): {
+    readonly canReply: boolean
+    readonly pendingCollectionItemIds: readonly string[]
+  } {
+    if (isTerminalWorkItemStatus(item.status)) {
+      return { canReply: false, pendingCollectionItemIds: [] }
+    }
+    if (item.repliedAt === null) {
+      return {
+        canReply: true,
+        pendingCollectionItemIds: item.followupCard.collectionItems
+          .filter(cardItem => cardItem.required)
+          .map(cardItem => cardItem.id),
+      }
+    }
+    if (item.status !== 'awaiting-patient') {
+      return { canReply: false, pendingCollectionItemIds: [] }
+    }
+    const completeness = workItems.evaluateReplyCompleteness(actor, item)
+    if (completeness.complete) {
+      return { canReply: false, pendingCollectionItemIds: [] }
+    }
+    return {
+      canReply: true,
+      pendingCollectionItemIds: completeness.pendingCollectionItemIds,
+    }
   }
 
   function readFollowup(actor: ActorContext, session: PatientChannelSession): PatientFollowup {
@@ -174,6 +205,9 @@ export function createPatientFollowupService(
 
     const handoffRequested = attempts.some(a => a.triggerSource === 'patient-handoff')
     const showCard = isConsented && isPlanActive && !isTerminal
+    const replyEligibility = showCard
+      ? evaluateReplyEligibility(actor, item)
+      : { canReply: false, pendingCollectionItemIds: [] as readonly string[] }
     const discontinuationItemIds = new Set(
       (planState?.snapshot.protocol.abnormalityRules ?? []).flatMap(rule =>
         rule.operator === 'discontinuation-inquiry' && rule.inputSource.kind === 'collection-items'
@@ -217,7 +251,8 @@ export function createPatientFollowupService(
             })),
           }
         : null,
-      canSubmitReply: showCard && item.repliedAt === null,
+      canSubmitReply: showCard && replyEligibility.canReply,
+      pendingCollectionItemIds: showCard && replyEligibility.canReply ? [...replyEligibility.pendingCollectionItemIds] : [],
       canRequestHandoff: isPlanActive && !isTerminal,
       canWithdrawPlan: item.carePlanId !== null && isPlanActive,
       canOptOutAll: consent.status !== 'opted-out' && consent.status !== 'death-closed',
@@ -283,7 +318,8 @@ export function createPatientFollowupService(
       if (isTerminalWorkItemStatus(current.status)) {
         throw new WorkItemError('WORKFLOW_CONFLICT', 409, '该随访任务已结束，无法继续提交')
       }
-      if (current.repliedAt !== null) {
+      const replyEligibility = evaluateReplyEligibility(actor, current)
+      if (!replyEligibility.canReply) {
         throw new WorkItemError('WORKFLOW_CONFLICT', 409, '本期随访回复已提交')
       }
       if (current.carePlanId !== null) {
@@ -293,7 +329,10 @@ export function createPatientFollowupService(
         }
       }
 
-      const answeredIds = new Set(input.items.map(item => item.collectionItemId))
+      const answeredIds = new Set([
+        ...(current.replyPayload?.items.map(item => item.collectionItemId) ?? []),
+        ...input.items.map(item => item.collectionItemId),
+      ])
       for (const cardItem of current.followupCard.collectionItems) {
         if (cardItem.required && !answeredIds.has(cardItem.id)) {
           throw new WorkItemError('WORKFLOW_CONFLICT', 422, `请先完成必填随访项：${cardItem.labelZh}`)

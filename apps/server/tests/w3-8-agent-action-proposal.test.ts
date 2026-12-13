@@ -2885,4 +2885,277 @@ describe('Preview W3-8｜第 ② 档操作提议、授权清单 access_kind、�
     expect(autoFailReplayTerminal.data.proposal.status).toBe('failed')
     expect(autoFailReplayTerminal.data.proposal.error).toMatchObject({ code: 'VERSION_CONFLICT', httpStatus: 409 })
   })
+
+  it('W3-27 住院同患者多次就诊审批隔离、单项拒绝审计、批量混合结果幂等重放与离院互不影响', async () => {
+    const { runtime } = await createManagedRuntime()
+    const adminCookie = await signIn(runtime, 'admin@demo.clinmesh.local', DEMO_PASSWORD)
+    const registrarCookie = await signIn(runtime, 'registrar@demo.clinmesh.local', DEMO_PASSWORD)
+    const inpatientDoctorCookie = await signIn(runtime, 'inpatient-doctor@demo.clinmesh.local', DEMO_PASSWORD)
+    const wardNurseCookie = await signIn(runtime, 'ward-nurse@demo.clinmesh.local', DEMO_PASSWORD)
+    const outpatientDoctorCookie = await signIn(runtime, 'doctor@demo.clinmesh.local', DEMO_PASSWORD)
+
+    // 配置 inpatient.drg.reservation.create 为 batch，inpatient.drg.review.todo.act 保持 per-item
+    await setApprovalModes(runtime, adminCookie, {
+      'inpatient.drg.reservation.create': 'batch',
+      'inpatient.drg.review.todo.act': 'per-item',
+    })
+
+    const createPatientRes = await runtime.app.request('/api/his/v1/patients', {
+      method: 'POST',
+      headers: commandHeaders(registrarCookie),
+      body: JSON.stringify({
+        expectedVersions: {},
+        input: {
+          birthDate: '1972-08-10',
+          gender: 'male',
+          identifier: `CM-SYN-W327-IP-${randomUUID()}`,
+          name: '同患多住院审批患者',
+        },
+      }),
+    })
+    expect(createPatientRes.status).toBe(200)
+    const patient = createPatientResponseSchema.parse(await createPatientRes.json()).data.patient
+
+    async function admitAndReceive(bedId: string) {
+      const patientFhir = fhirResourceSchema.parse(
+        await (await runtime.app.request(`/fhir/R5/Patient/${patient.id}`, {
+          headers: { cookie: registrarCookie },
+        })).json(),
+      )
+      const admitRes = await runtime.app.request('/api/his/v1/inpatient/admissions', {
+        method: 'POST',
+        headers: commandHeaders(registrarCookie),
+        body: JSON.stringify({
+          input: {
+            expectedEpoch: 'epoch-1',
+            patientId: patientFhir.id,
+            patientVersion: patientFhir.meta!.versionId,
+            admissionRoute: 'direct',
+            wardId: 'ward-general',
+            depositFen: 100000,
+          },
+        }),
+      })
+      expect(admitRes.status, await admitRes.clone().text()).toBe(200)
+      const registered = inpatientCommandResponseSchema.parse(await admitRes.json()).data.admission
+      const receiveRes = await runtime.app.request(`/api/his/v1/inpatient/admissions/${registered.id}/receive`, {
+        method: 'POST',
+        headers: commandHeaders(wardNurseCookie),
+        body: JSON.stringify({
+          input: {
+            encounterVersion: registered.versionId,
+            bedId,
+          },
+        }),
+      })
+      expect(receiveRes.status, await receiveRes.clone().text()).toBe(200)
+      return inpatientCommandResponseSchema.parse(await receiveRes.json()).data.admission
+    }
+
+    const admissionA = await admitAndReceive('bed-general-1')
+    const admissionB = await admitAndReceive('bed-general-2')
+    expect(admissionA.id).not.toBe(admissionB.id)
+    expect(admissionA.patientId).toBe(admissionB.patientId)
+
+    const { grantRes } = await mintExternalGrant(runtime, adminCookie, {
+      name: 'Inpatient W3-27 Agent',
+      practitionerRoleId: 'practitioner-role-inpatient-doctor',
+      operationIds: ['agent-action.propose', 'agent-action.list'],
+      proposeOperationIds: ['inpatient.drg.reservation.create', 'inpatient.drg.review.todo.act'],
+    })
+    expect(grantRes.status).toBe(200)
+    const ipGrant = agentCapabilityGrantSchema.parse(await grantRes.json())
+
+    async function propose(
+      operationId: 'inpatient.drg.reservation.create' | 'inpatient.drg.review.todo.act',
+      input: Record<string, unknown>,
+      rationale: string,
+      expectedVersions: Record<string, string> = {},
+    ) {
+      const res = await runtime.app.request('/api/his/v1/agent-actions/proposals', {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${ipGrant.token}`,
+          'content-type': 'application/json',
+          'idempotency-key': randomUUID(),
+        },
+        body: JSON.stringify({
+          input: { operationId, input, expectedVersions, rationale },
+        }),
+      })
+      expect(res.status, await res.clone().text()).toBe(200)
+      return agentActionProposeResponseSchema.parse(await res.json()).data.proposal
+    }
+
+    // 住院 A：2 条 batch（第 1 条成功执行，第 2 条因携带陈旧 encounterVersion 触发真实版本冲突）+ 1 条 per-item
+    const aBatch1 = await propose(
+      'inpatient.drg.reservation.create',
+      {
+        admissionId: admissionA.id,
+        encounterVersion: admissionA.versionId,
+        materialId: 'hospital-material-balloon',
+        catalogVersion: 1,
+        quantity: 1,
+        reason: '住院A首次耗材预留',
+      },
+      '住院A批量项1',
+    )
+    const aBatch2 = await propose(
+      'inpatient.drg.reservation.create',
+      {
+        admissionId: admissionA.id,
+        encounterVersion: '999',
+        materialId: 'hospital-material-catheter',
+        catalogVersion: 1,
+        quantity: 1,
+        reason: '住院A次条旧版本耗材预留',
+      },
+      '住院A批量项2',
+    )
+    const aPerItem = await propose(
+      'inpatient.drg.review.todo.act',
+      {
+        admissionId: admissionA.id,
+        todoId: 'todo-a-1',
+        expectedTodoVersion: 1,
+        expectedFingerprint: 'a'.repeat(64),
+        action: 'recheck',
+        note: '住院A待办复查说明',
+      },
+      '住院A逐条项拒绝测试',
+    )
+    // 住院 B：1 条 batch 提议
+    const bBatch = await propose(
+      'inpatient.drg.reservation.create',
+      {
+        admissionId: admissionB.id,
+        encounterVersion: admissionB.versionId,
+        materialId: 'hospital-material-balloon',
+        catalogVersion: 1,
+        quantity: 1,
+        reason: '住院B独立耗材预留',
+      },
+      '住院B独立提议',
+    )
+
+    // 1. 按 (subjectKind, subjectId) 严格隔离同患者两次住院
+    const listA = agentActionListResponseSchema.parse(
+      await (await runtime.app.request(
+        `/api/his/v1/agent-actions/proposals?status=pending&subjectKind=inpatient&subjectId=${admissionA.id}`,
+        { headers: { cookie: inpatientDoctorCookie } },
+      )).json(),
+    )
+    expect(listA.items.map(item => item.proposalId).sort()).toEqual([aBatch1.proposalId, aBatch2.proposalId, aPerItem.proposalId].sort())
+
+    const listB = agentActionListResponseSchema.parse(
+      await (await runtime.app.request(
+        `/api/his/v1/agent-actions/proposals?status=pending&subjectKind=inpatient&subjectId=${admissionB.id}`,
+        { headers: { cookie: inpatientDoctorCookie } },
+      )).json(),
+    )
+    expect(listB.items.map(item => item.proposalId)).toEqual([bBatch.proposalId])
+
+    // 门诊医生无权批准住院提议 -> 403 ROLE_NOT_ALLOWED
+    const forbiddenApproveRes = await runtime.app.request('/api/his/v1/agent-actions/proposals/actions/approve', {
+      method: 'POST',
+      headers: commandHeaders(outpatientDoctorCookie),
+      body: JSON.stringify({ input: { proposalIds: [aBatch1.proposalId] } }),
+    })
+    expect(forbiddenApproveRes.status).toBe(403)
+    expect(apiErrorSchema.parse(await forbiddenApproveRes.json()).error.code).toBe('ROLE_NOT_ALLOWED')
+
+    // 2. 单项拒绝住院 A 的 per-item 提议，不影响同住院 batch 项与住院 B，且写入审计
+    const rejectRes = await runtime.app.request(
+      `/api/his/v1/agent-actions/proposals/${aPerItem.proposalId}/actions/reject`,
+      {
+        method: 'POST',
+        headers: commandHeaders(inpatientDoctorCookie),
+        body: JSON.stringify({ input: { decisionNote: '住院A暂不复查该待办' } }),
+      },
+    )
+    expect(rejectRes.status, await rejectRes.clone().text()).toBe(200)
+    const rejectBody = agentActionRejectResponseSchema.parse(await rejectRes.json())
+    expect(rejectBody.data.proposal).toMatchObject({
+      proposalId: aPerItem.proposalId,
+      status: 'rejected',
+      executionActorId: null,
+      decisionNote: '住院A暂不复查该待办',
+    })
+    const rejectAuditRow = runtime.database.driver.prepare(
+      'SELECT operation, actor_id FROM audit_log WHERE workspace_id = ? AND epoch = ? AND audit_id = ?',
+    ).get('workspace-demo', 'epoch-1', rejectBody.auditId) as { operation: string; actor_id: string } | undefined
+    expect(rejectAuditRow?.operation).toBe('agent-action.reject')
+
+    // 重复拒绝或批准已拒绝提议返回 409 PROPOSAL_NOT_PENDING
+    const reRejectRes = await runtime.app.request(
+      `/api/his/v1/agent-actions/proposals/${aPerItem.proposalId}/actions/reject`,
+      {
+        method: 'POST',
+        headers: commandHeaders(inpatientDoctorCookie),
+        body: JSON.stringify({ input: {} }),
+      },
+    )
+    expect(reRejectRes.status).toBe(409)
+    expect(apiErrorSchema.parse(await reRejectRes.json()).error.code).toBe('PROPOSAL_NOT_PENDING')
+
+    // 3. 住院 A 批量混合结果：第 1 条成功执行，第 2 条因版本推进失败（INPATIENT_DRG_REVIEW_STALE），原幂等键重放结果一致
+    const batchIdemKey = randomUUID()
+    const batchApproveRes = await runtime.app.request('/api/his/v1/agent-actions/proposals/actions/approve', {
+      method: 'POST',
+      headers: commandHeaders(inpatientDoctorCookie, batchIdemKey),
+      body: JSON.stringify({ input: { proposalIds: [aBatch1.proposalId, aBatch2.proposalId] } }),
+    })
+    expect(batchApproveRes.status, await batchApproveRes.clone().text()).toBe(200)
+    const batchResult = agentActionApproveResponseSchema.parse(await batchApproveRes.json())
+    expect(batchResult.data.results).toHaveLength(2)
+    expect(batchResult.data.results[0]).toMatchObject({
+      proposalId: aBatch1.proposalId,
+      ok: true,
+      error: null,
+      proposal: { status: 'executed' },
+    })
+    expect(batchResult.data.results[1]).toMatchObject({
+      proposalId: aBatch2.proposalId,
+      ok: false,
+      proposal: { status: 'failed' },
+      error: { code: 'EXPECTED_VERSION_CONFLICT', httpStatus: 409 },
+    })
+
+    // 原幂等键重放不重复执行，返回完全相同的混合结果
+    const batchReplayRes = await runtime.app.request('/api/his/v1/agent-actions/proposals/actions/approve', {
+      method: 'POST',
+      headers: commandHeaders(inpatientDoctorCookie, batchIdemKey),
+      body: JSON.stringify({ input: { proposalIds: [aBatch1.proposalId, aBatch2.proposalId] } }),
+    })
+    expect(batchReplayRes.status).toBe(200)
+    expect(agentActionApproveResponseSchema.parse(await batchReplayRes.json()).data).toEqual(batchResult.data)
+
+    // 4. 住院 A 离院不会使住院 B 的 pending 提议过期
+    const issueDischargeARes = await runtime.app.request(`/api/his/v1/inpatient/admissions/${admissionA.id}/discharge/issue`, {
+      method: 'POST',
+      headers: commandHeaders(inpatientDoctorCookie),
+      body: JSON.stringify({
+        input: { encounterVersion: admissionA.versionId, reason: '住院A恢复准予出院' },
+      }),
+    })
+    expect(issueDischargeARes.status).toBe(200)
+    const issuedA = inpatientDischargeResponseSchema.parse(await issueDischargeARes.json()).data.admission
+    const departARes = await runtime.app.request(`/api/his/v1/inpatient/admissions/${admissionA.id}/discharge/depart`, {
+      method: 'POST',
+      headers: commandHeaders(wardNurseCookie),
+      body: JSON.stringify({
+        input: { encounterVersion: issuedA.versionId, reason: '住院A办理离区', departureMethod: 'home' },
+      }),
+    })
+    expect(departARes.status).toBe(200)
+
+    const listBAfterDepartA = agentActionListResponseSchema.parse(
+      await (await runtime.app.request(
+        `/api/his/v1/agent-actions/proposals?status=pending&subjectKind=inpatient&subjectId=${admissionB.id}`,
+        { headers: { cookie: inpatientDoctorCookie } },
+      )).json(),
+    )
+    expect(listBAfterDepartA.items.map(item => item.proposalId)).toEqual([bBatch.proposalId])
+    expect(listBAfterDepartA.items[0]?.status).toBe('pending')
+  })
 })

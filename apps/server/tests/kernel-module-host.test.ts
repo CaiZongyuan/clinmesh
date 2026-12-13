@@ -226,6 +226,7 @@ describe('table-ownership manifest', () => {
       'local_ingestion_batch',
       'local_ingestion_quarantine',
       'local_ingestion_record',
+      'patient_document',
       'patient_pack_binding',
     ])
 

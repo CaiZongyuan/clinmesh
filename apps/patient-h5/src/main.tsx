@@ -1,6 +1,7 @@
 import { createFollowupController } from './followup-app.tsx'
 import { createPrevisitController } from './previsit-app.tsx'
 import { createResultsController } from './results-app.tsx'
+import { startRoleplay } from './roleplay.tsx'
 import './style.css'
 
 const main = document.querySelector('main')!
@@ -48,10 +49,14 @@ function clear() {
   activeController()?.clear()
 }
 
-window.addEventListener('popstate', navigate)
-// A fragment navigation may have already been consumed by popstate.
-window.addEventListener('hashchange', () => { if (location.hash) navigate() })
-window.addEventListener('pagehide', clear)
-window.addEventListener('pageshow', event => { if (event.persisted) restore() })
-document.addEventListener('visibilitychange', restore)
-navigate()
+if (location.pathname === '/p/roleplay') {
+  startRoleplay(main)
+} else {
+  window.addEventListener('popstate', navigate)
+  // A fragment navigation may have already been consumed by popstate.
+  window.addEventListener('hashchange', () => { if (location.hash) navigate() })
+  window.addEventListener('pagehide', clear)
+  window.addEventListener('pageshow', event => { if (event.persisted) restore() })
+  document.addEventListener('visibilitychange', restore)
+  navigate()
+}

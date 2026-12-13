@@ -164,6 +164,7 @@ export {
   type StoredOpenArtifactPendingWakesDoc,
   type StoredWorkspaceExecutionPolicy,
 } from './application/agent-session-service.ts'
+export { respondAsSimulatedPatient } from './application/simulated-patient.ts'
 export { ArtifactService } from './application/artifact-service.ts'
 export {
   ConsultationDialogueService,

@@ -18,6 +18,7 @@ import {
   type CareWorkItemTier,
   type WorkItemListInput,
   type WorkItemPatientReplyInput,
+  type WorkItemReplyItem,
   type WorkItemTriageResult,
 } from '@clinmesh/contracts/care-work-item'
 import type { ClinicalFactCategory } from '@clinmesh/contracts/clinical-fact-ledger'
@@ -45,6 +46,7 @@ import {
   computeReplyDeadlineIso,
   endOfHospitalDayIso,
   evaluateFollowUpAbnormalityRules,
+  evaluateFollowUpReplyCompleteness,
   isTerminalWorkItemStatus,
   isWithinQuietHoursAllowedWindow,
   maxWorkItemTier,
@@ -203,6 +205,70 @@ export function createWorkItemService(context: ModuleRegistrationContext) {
       }
     }
     return derivedValues
+  }
+
+  function evaluateReplyCompleteness(
+    actor: ActorContext,
+    item: CareWorkItem,
+  ): {
+    readonly complete: boolean
+    readonly pendingCollectionItemIds: readonly string[]
+  } {
+    if (item.replyPayload === null) {
+      const requiredIds = item.followupCard.collectionItems
+        .filter(cardItem => cardItem.required)
+        .map(cardItem => cardItem.id)
+      return {
+        complete: requiredIds.length === 0,
+        pendingCollectionItemIds: requiredIds,
+      }
+    }
+    const plan = item.carePlanId !== null && item.carePlanVersion !== null
+      ? store.readPlanRevisionSnapshot(actor, item.carePlanId, item.carePlanVersion)
+      : undefined
+    if (!plan) {
+      return { complete: true, pendingCollectionItemIds: [] }
+    }
+    const now = new Date(Date.parse(businessClock.now(actor))).toISOString()
+    const cardItemById = new Map(item.followupCard.collectionItems.map(cardItem => [cardItem.id, cardItem]))
+    const derivedValues = computeDerivedInputValues(
+      actor,
+      item.patientId,
+      item.workItemId,
+      plan.protocol,
+      cardItemById,
+      item.replyPayload.items.map(entry => ({
+        ...entry,
+        conceptCode: entry.conceptCode ?? cardItemById.get(entry.collectionItemId)?.conceptCode ?? '',
+      })),
+      now,
+    )
+    const completeness = evaluateFollowUpReplyCompleteness(
+      item.followupCard,
+      plan.protocol,
+      item.replyPayload.items,
+      derivedValues,
+    )
+    const pendingSet = new Set(completeness.missingItemIds)
+    if (completeness.missingDerivedInputIds.length > 0) {
+      const missingDerivedSet = new Set(completeness.missingDerivedInputIds)
+      const missingSourceCodes = new Set(
+        plan.protocol.derivedInputs
+          .filter(derived => missingDerivedSet.has(derived.id))
+          .flatMap(derived => derived.sourceCollectionConceptCodes),
+      )
+      for (const cardItem of item.followupCard.collectionItems) {
+        if (cardItem.required && missingSourceCodes.has(cardItem.conceptCode)) {
+          pendingSet.add(cardItem.id)
+        }
+      }
+    }
+    return {
+      complete: completeness.complete,
+      pendingCollectionItemIds: item.followupCard.collectionItems
+        .filter(cardItem => pendingSet.has(cardItem.id))
+        .map(cardItem => cardItem.id),
+    }
   }
 
   function list(actor: ActorContext, rawInput: WorkItemListInput) {
@@ -643,6 +709,23 @@ export function createWorkItemService(context: ModuleRegistrationContext) {
         throw new WorkItemError('WORKFLOW_CONFLICT', 409, '无法确定升级目标责任医生岗位')
       }
       team.assertPlanRole(actor, targetRoleId, 'outpatient-doctor', current.organizationId)
+      const targetSubjectDecision = access.evaluateSubjectAccess({
+        workspaceId: actor.workspaceId,
+        epoch: actor.epoch,
+        scenarioRunId: actor.scenarioRunId,
+        actorId: `escalation-target:${targetRoleId}`,
+        actorKind: 'human',
+        roleCode: 'outpatient-doctor',
+        practitionerRoleId: targetRoleId,
+        organizationId: current.organizationId,
+      }, store.subjectFor(current))
+      if (!targetSubjectDecision.canWrite) {
+        throw new WorkItemError(
+          'WORK_ITEM_ESCALATION_TARGET_UNAUTHORIZED',
+          403,
+          '升级目标医生不具备该随访主体的写权限，禁止静默扩大照护团队范围',
+        )
+      }
       const now = new Date(Date.parse(businessClock.now(actor))).toISOString()
       const nextTier: CareWorkItemTier = current.tier === 'routine' || current.tier === 'scheduled'
         ? 'same-day-manual'
@@ -733,8 +816,41 @@ export function createWorkItemService(context: ModuleRegistrationContext) {
         if (current.kind === 'in-person-followup') {
           throw new WorkItemError('WORK_ITEM_IN_PERSON_REQUIRED', 422, '面对面随访工作项禁止自动完成，须真实复诊核销或人工处置')
         }
-        if (current.tier !== 'routine' || current.repliedAt === null) {
+        if (current.tier !== 'routine' || current.repliedAt === null || current.replyPayload === null) {
           throw new WorkItemError('WORKFLOW_CONFLICT', 409, '仅已回复的常规随访工作项允许自动完成')
+        }
+        const plan = current.carePlanId !== null && current.carePlanVersion !== null
+          ? store.readPlanRevisionSnapshot(actor, current.carePlanId, current.carePlanVersion)
+          : undefined
+        if (!plan) {
+          throw new WorkItemError('WORKFLOW_CONFLICT', 409, '无法核验随访工作项对应的照护计划方案')
+        }
+        const cardItemById = new Map(current.followupCard.collectionItems.map(item => [item.id, item]))
+        const derivedValues = computeDerivedInputValues(
+          actor,
+          current.patientId,
+          current.workItemId,
+          plan.protocol,
+          cardItemById,
+          current.replyPayload.items.map(item => ({
+            ...item,
+            conceptCode: item.conceptCode ?? cardItemById.get(item.collectionItemId)?.conceptCode ?? '',
+          })),
+          now,
+        )
+        const completeness = evaluateFollowUpReplyCompleteness(
+          current.followupCard,
+          plan.protocol,
+          current.replyPayload.items,
+          derivedValues,
+        )
+        if (!completeness.complete) {
+          const missingTokens = [...completeness.missingItemIds, ...completeness.missingDerivedInputIds]
+          throw new WorkItemError(
+            'WORK_ITEM_INCOMPLETE_REPLY',
+            409,
+            `随访卡必答条目尚未补齐或存在不可用答案（${missingTokens.join('、')}），暂不可自动完成`,
+          )
         }
         const updated = store.updateResolve(actor, {
           workItemId,
@@ -870,17 +986,47 @@ export function createWorkItemService(context: ModuleRegistrationContext) {
       }
     })
 
-    const derivedValues = computeDerivedInputValues(
+    // 按 collectionItemId 累积多轮部分回复，后者覆盖同条目旧答案，避免补答冲掉先前已答条目。
+    const mergedItemsMap = new Map<string, WorkItemReplyItem>()
+    for (const previousItem of current.replyPayload?.items ?? []) {
+      const cardItem = cardItemById.get(previousItem.collectionItemId)
+      mergedItemsMap.set(previousItem.collectionItemId, {
+        ...previousItem,
+        ...(cardItem ? { conceptCode: previousItem.conceptCode ?? cardItem.conceptCode } : {}),
+      })
+    }
+    for (const item of enrichedItems) {
+      mergedItemsMap.set(item.collectionItemId, item)
+    }
+    const mergedItems = [...mergedItemsMap.values()]
+
+    const allDerivedValues = computeDerivedInputValues(
       actor,
       current.patientId,
       current.workItemId,
       plan.protocol,
       cardItemById,
-      enrichedItems,
+      mergedItems.map(item => ({
+        ...item,
+        conceptCode: item.conceptCode ?? cardItemById.get(item.collectionItemId)?.conceptCode ?? '',
+      })),
       now,
     )
-    const rawTriageResult = evaluateFollowUpAbnormalityRules(plan.protocol, enrichedItems, now, derivedValues)
+    const currentReplyConceptCodes = new Set(enrichedItems.map(item => item.conceptCode))
+    const triggeredDerivedValues = new Map<string, number>()
+    for (const derived of plan.protocol.derivedInputs) {
+      if (!derived.sourceCollectionConceptCodes.some(code => currentReplyConceptCodes.has(code))) continue
+      const score = allDerivedValues.get(derived.id)
+      if (score !== undefined) triggeredDerivedValues.set(derived.id, score)
+    }
+    const rawTriageResult = evaluateFollowUpAbnormalityRules(plan.protocol, enrichedItems, now, triggeredDerivedValues)
     const triageResult = mergeMonotonicTriageResult(current.triageResult, rawTriageResult)
+    const completeness = evaluateFollowUpReplyCompleteness(
+      current.followupCard,
+      plan.protocol,
+      mergedItems,
+      allDerivedValues,
+    )
     const nextTier = maxWorkItemTier(current.tier, triageResult.severity)
     let nextStatus: CareWorkItemStatus = current.status
     let assignedRoleId = current.assignedRoleId
@@ -915,7 +1061,7 @@ export function createWorkItemService(context: ModuleRegistrationContext) {
       && nextTier !== 'conflict-and-recall'
       && nextTier !== 'same-day-manual'
     ) {
-      nextStatus = 'in-progress'
+      nextStatus = completeness.complete ? 'in-progress' : 'awaiting-patient'
     }
 
     if (escalatedByReply && escalatedToRoleId) {
@@ -931,7 +1077,7 @@ export function createWorkItemService(context: ModuleRegistrationContext) {
       repliedAt: now,
       sourceReference: input.sourceReference,
       sourceVersion: input.sourceVersion,
-      items: enrichedItems,
+      items: mergedItems,
     }
     const updated = store.updateReplyAndTriage(actor, {
       workItemId: current.workItemId,
@@ -1034,6 +1180,7 @@ export function createWorkItemService(context: ModuleRegistrationContext) {
     assertAutomaticOutreachEligible,
     recordPatientReplyInTransaction,
     recordPatientReply,
+    evaluateReplyCompleteness,
   }
 }
 

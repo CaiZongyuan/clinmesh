@@ -30,6 +30,8 @@ export type WorkItemErrorCode =
   | 'PATIENT_CHANNEL_OPTED_OUT'
   | 'WORK_ITEM_QUIET_HOURS'
   | 'WORK_ITEM_IN_PERSON_REQUIRED'
+  | 'WORK_ITEM_INCOMPLETE_REPLY'
+  | 'WORK_ITEM_ESCALATION_TARGET_UNAUTHORIZED'
   | 'WORK_ITEM_INVALID_UNIT'
   | 'WORK_ITEM_NOT_FOUND'
   | 'WORKFLOW_CONFLICT'
@@ -37,7 +39,7 @@ export type WorkItemErrorCode =
 export class WorkItemError extends Error {
   constructor(
     readonly code: WorkItemErrorCode,
-    readonly status: 404 | 409 | 422,
+    readonly status: 403 | 404 | 409 | 422,
     message: string,
   ) {
     super(message)
@@ -325,5 +327,90 @@ export function evaluateFollowUpAbnormalityRules(
     rationalesZh,
     urgentBypassQuietHours: false,
     evaluatedAt: evaluatedAtIso,
+  }
+}
+
+export interface FollowUpReplyCompletenessResult {
+  readonly complete: boolean
+  readonly missingItemIds: readonly string[]
+  readonly missingDerivedInputIds: readonly string[]
+}
+
+function isFollowUpReplyItemUsable(
+  cardItem: FollowUpCollectionItem,
+  replyItem: WorkItemReplyItem | undefined,
+  directRules: readonly FollowUpAbnormalityRule[],
+): boolean {
+  if (!replyItem) return false
+  // 方案语义：“记不清 / 未查”（unknown）与未询问（not-asked）不触发异常规则且不参与派生计算，
+  // 不可按阴性或正常默认放行自动完成。
+  if (replyItem.presence === 'unknown' || replyItem.presence === 'not-asked') return false
+
+  if (cardItem.kind === 'measurement') {
+    return replyItem.presence === 'present'
+      && typeof replyItem.numericValue === 'number'
+      && Number.isFinite(replyItem.numericValue)
+  }
+
+  for (const rule of directRules) {
+    if (rule.operator === 'non-adherent' && replyItem.adherenceStatus === undefined) {
+      return false
+    }
+    if (
+      (rule.operator === 'lt' || rule.operator === 'lte' || rule.operator === 'gt' || rule.operator === 'gte')
+      && (replyItem.presence !== 'present' || typeof replyItem.numericValue !== 'number' || !Number.isFinite(replyItem.numericValue))
+    ) {
+      return false
+    }
+    if (
+      rule.operator === 'eq'
+      && replyItem.numericValue === undefined
+      && replyItem.booleanValue === undefined
+      && replyItem.adherenceStatus === undefined
+      && replyItem.textValue === undefined
+    ) {
+      return false
+    }
+  }
+
+  return true
+}
+
+export function evaluateFollowUpReplyCompleteness(
+  followupCard: FollowupCard,
+  protocol: DiseasePackFollowUpProtocol,
+  replyItems: readonly WorkItemReplyItem[],
+  derivedValues?: ReadonlyMap<string, number>,
+): FollowUpReplyCompletenessResult {
+  const replyById = new Map(replyItems.map(item => [item.collectionItemId, item]))
+  const requiredItems = followupCard.collectionItems.filter(item => item.required)
+  const missingItemIds: string[] = []
+
+  for (const cardItem of requiredItems) {
+    const directRules = protocol.abnormalityRules.filter(
+      rule => rule.inputSource.kind === 'collection-items' && rule.inputSource.collectionItemIds.includes(cardItem.id),
+    )
+    if (!isFollowUpReplyItemUsable(cardItem, replyById.get(cardItem.id), directRules)) {
+      missingItemIds.push(cardItem.id)
+    }
+  }
+
+  const requiredConceptCodes = new Set(requiredItems.map(item => item.conceptCode))
+  const missingDerivedInputIds: string[] = []
+  for (const derived of protocol.derivedInputs) {
+    const usedByRule = protocol.abnormalityRules.some(
+      rule => rule.inputSource.kind === 'derived-input' && rule.inputSource.derivedInputId === derived.id,
+    )
+    if (!usedByRule) continue
+    if (!derived.sourceCollectionConceptCodes.every(code => requiredConceptCodes.has(code))) continue
+    if (!derivedValues?.has(derived.id)) {
+      missingDerivedInputIds.push(derived.id)
+    }
+  }
+
+  return {
+    complete: missingItemIds.length === 0 && missingDerivedInputIds.length === 0,
+    missingItemIds,
+    missingDerivedInputIds,
   }
 }

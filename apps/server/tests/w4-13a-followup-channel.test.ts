@@ -39,7 +39,7 @@ const ORIGIN = 'http://localhost'
 
 async function setupFollowupPlan(
   harness: Awaited<ReturnType<typeof createPresetSmokeRuntime>>,
-  options?: { birthDate?: string; secondPlan?: boolean },
+  options?: { birthDate?: string; gender?: 'male' | 'female'; secondPlan?: boolean },
 ) {
   const { runtime } = harness
   const admin = await presetSmokeLogin(runtime, harness.adminEmail)
@@ -63,6 +63,7 @@ async function setupFollowupPlan(
     id: patientId,
     active: true,
     birthDate,
+    ...(options?.gender ? { gender: options.gender } : {}),
     name: [{ text: '合成随访患者' }],
   })
   const source = { subjectKind: 'patient' as const, subjectId: patientId }
@@ -1091,5 +1092,161 @@ it('W4-13a sandbox × full-hospital：7 天过期、5 次出生日期失败锁�
   } finally {
     await runtime.close()
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it('W4-13a 必答项选“记不清/没查过”保持 awaiting-patient 时允许患者补充提交测量值并累积答案，补齐完成后与终态均拒绝重复提交', async () => {
+  let wallMs = Date.parse('2026-06-01T02:00:00.000Z')
+  const harness = await createPresetSmokeRuntime('p-03', { now: () => new Date(wallMs) })
+  try {
+    const { runtime } = harness
+    const { nurseHeaders, actor, patientId, birthDate, secondPlanId } = await setupFollowupPlan(harness, { gender: 'male', secondPlan: true })
+    const clockCtx = { workspaceId: actor.workspaceId, epoch: actor.epoch, scenarioRunId: actor.scenarioRunId }
+    const postAs = (headers: Record<string, string>, path: string, body: unknown, key = randomUUID()) => runtime.app.request(path, {
+      method: 'POST',
+      headers: { ...headers, 'idempotency-key': key },
+      body: JSON.stringify(body),
+    })
+
+    const advanceTo = async (iso: string) => {
+      wallMs = Date.parse(iso)
+      if (runtime.businessClock instanceof WallBusinessClock) runtime.businessClock.triggerTick(clockCtx)
+      else runtime.businessClock.advanceTo(clockCtx, iso)
+      await runtime.businessClock.waitForDueWork(clockCtx)
+    }
+
+    await advanceTo(new Date(wallMs + 15 * 86_400_000).toISOString())
+
+    const items = workItemListOutput.parse(await (await runtime.app.request(
+      `/api/his/v1/longitudinal/work-items?patientId=${patientId}`, { headers: nurseHeaders },
+    )).json()).workItems
+    const t2dmT14 = items.find(i => i.carePlanId === secondPlanId && i.timepointId === 't-plus-14')!
+
+    const issued = issueEntryResponseSchema.parse(await (await postAs(nurseHeaders, '/api/his/v1/identity/patient-channel/entries', {
+      input: { scopeKind: 'followup', scopeId: t2dmT14.workItemId },
+    })).json())
+    const exchanged = await runtime.app.request('/api/patient-channel/exchange', {
+      method: 'POST',
+      headers: { origin: ORIGIN, 'content-type': 'application/json' },
+      body: JSON.stringify({ entryToken: issued.entryToken, birthDate }),
+    })
+    expect(exchanged.status).toBe(200)
+    const sessionHeaders = {
+      cookie: exchanged.headers.get('set-cookie')!.split(';')[0]!,
+      'x-patient-page': exchanged.headers.get('x-patient-page')!,
+      origin: ORIGIN,
+      'content-type': 'application/json',
+    }
+
+    expect((await runtime.app.request('/api/patient-channel/followup/consent', {
+      method: 'POST',
+      headers: sessionHeaders,
+      body: JSON.stringify({ agree: true }),
+    })).status).toBe(200)
+
+    // 1. 首次提交：血肌酐必答项选“没查过”，其余三项正常 -> 常规分档且保持 awaiting-patient
+    const firstReplyRes = await runtime.app.request('/api/patient-channel/followup/reply', {
+      method: 'POST',
+      headers: sessionHeaders,
+      body: JSON.stringify({
+        idempotencyKey: randomUUID(),
+        items: [
+          { collectionItemId: 't14-hypoglycemia-check', answerKind: 'option', presence: 'absent', rawAnswerText: '没有' },
+          { collectionItemId: 't14-serum-creatinine', answerKind: 'unknown', presence: 'unknown', unknownReason: 'not-checked', rawAnswerText: '没查过' },
+          { collectionItemId: 't14-systolic-bp', answerKind: 'measurement', presence: 'present', numericValue: 126, unit: 'mmHg', rawAnswerText: '126 mmHg' },
+          { collectionItemId: 't14-antidiabetic-adherence', answerKind: 'option', presence: 'present', adherenceStatus: 'adherent', rawAnswerText: '按医嘱规律服药' },
+        ],
+      }),
+    })
+    expect(firstReplyRes.status, await firstReplyRes.clone().text()).toBe(200)
+    expect(patientFollowupReplyResponseSchema.parse(await firstReplyRes.json())).toMatchObject({
+      triageSeverity: 'routine',
+      escalated: false,
+    })
+
+    // 2. 再次读取 H5 随访状态 -> 必须暴露可补充回复状态（canSubmitReply: true）
+    const afterUnknown = patientFollowupSchema.parse(await (await runtime.app.request(
+      '/api/patient-channel/followup', { headers: sessionHeaders },
+    )).json())
+    expect(afterUnknown.workItemStatus).toBe('awaiting-patient')
+    expect(afterUnknown.canSubmitReply).toBe(true)
+    expect(afterUnknown.pendingCollectionItemIds).toEqual(['t14-serum-creatinine'])
+    expect(afterUnknown.replySummary?.items.find(i => i.collectionItemId === 't14-serum-creatinine')?.answerText).toBe('没查过')
+
+    // 3. 患者仅补充提交血肌酐测量值 -> 成功累积合并先前 3 项答案，并流转至 in-progress
+    const supplementRes = await runtime.app.request('/api/patient-channel/followup/reply', {
+      method: 'POST',
+      headers: sessionHeaders,
+      body: JSON.stringify({
+        idempotencyKey: randomUUID(),
+        items: [
+          { collectionItemId: 't14-serum-creatinine', answerKind: 'measurement', presence: 'present', numericValue: 80, unit: 'umol/L', rawAnswerText: '80 umol/L' },
+        ],
+      }),
+    })
+    expect(supplementRes.status, await supplementRes.clone().text()).toBe(200)
+    expect(patientFollowupReplyResponseSchema.parse(await supplementRes.json())).toMatchObject({
+      triageSeverity: 'routine',
+      escalated: false,
+    })
+
+    const workItemAfterSupplement = workItemReadOutput.parse(await (await runtime.app.request(
+      `/api/his/v1/longitudinal/work-items/${t2dmT14.workItemId}`, { headers: nurseHeaders },
+    )).json()).workItem
+    expect(workItemAfterSupplement.status).toBe('in-progress')
+    expect(workItemAfterSupplement.replyPayload?.items).toHaveLength(4)
+    expect(workItemAfterSupplement.replyPayload?.items.find(i => i.collectionItemId === 't14-systolic-bp')).toMatchObject({
+      numericValue: 126,
+      unit: 'mmHg',
+    })
+    expect(workItemAfterSupplement.replyPayload?.items.find(i => i.collectionItemId === 't14-serum-creatinine')).toMatchObject({
+      presence: 'present',
+      numericValue: 80,
+      unit: 'umol/L',
+    })
+
+    const afterComplete = patientFollowupSchema.parse(await (await runtime.app.request(
+      '/api/patient-channel/followup', { headers: sessionHeaders },
+    )).json())
+    expect(afterComplete.workItemStatus).toBe('in-progress')
+    expect(afterComplete.canSubmitReply).toBe(false)
+    expect(afterComplete.pendingCollectionItemIds).toEqual([])
+    expect(afterComplete.history.filter(h => h.kind === 'reply')).toHaveLength(2)
+
+    // 4. 补齐完成进入 in-progress 后，再用新幂等键重复提交必须 409 WORKFLOW_CONFLICT 拒绝
+    const duplicateAfterComplete = await runtime.app.request('/api/patient-channel/followup/reply', {
+      method: 'POST',
+      headers: sessionHeaders,
+      body: JSON.stringify({
+        idempotencyKey: randomUUID(),
+        items: [
+          { collectionItemId: 't14-serum-creatinine', answerKind: 'measurement', presence: 'present', numericValue: 85, unit: 'umol/L', rawAnswerText: '85 umol/L' },
+        ],
+      }),
+    })
+    expect(duplicateAfterComplete.status).toBe(409)
+    expect(await duplicateAfterComplete.json()).toMatchObject({ error: { code: 'WORKFLOW_CONFLICT' } })
+
+    // 5. 补齐后允许自动完成进入终态 auto-completed，终态同样拒绝任何后续提交
+    const autoCompleteRes = await postAs(nurseHeaders, `/api/his/v1/longitudinal/work-items/${t2dmT14.workItemId}/resolve`, {
+      input: { expectedRevision: workItemAfterSupplement.revision, mode: 'auto-complete' },
+    })
+    expect(autoCompleteRes.status, await autoCompleteRes.clone().text()).toBe(200)
+    expect(workItemMutationOutput.parse(await autoCompleteRes.json()).data.workItem.status).toBe('auto-completed')
+
+    const replyAfterTerminal = await runtime.app.request('/api/patient-channel/followup/reply', {
+      method: 'POST',
+      headers: sessionHeaders,
+      body: JSON.stringify({
+        idempotencyKey: randomUUID(),
+        items: [
+          { collectionItemId: 't14-serum-creatinine', answerKind: 'measurement', presence: 'present', numericValue: 82, unit: 'umol/L', rawAnswerText: '82 umol/L' },
+        ],
+      }),
+    })
+    expect(replyAfterTerminal.status).toBe(409)
+    expect(await replyAfterTerminal.json()).toMatchObject({ error: { code: 'WORKFLOW_CONFLICT' } })
+  } finally {
+    await harness.close()
   }
 })

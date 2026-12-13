@@ -83,7 +83,7 @@ import type {
 import type {
   RoleCode,
   retryConsultationReplyResponseSchema,
-  sendConsultationMessageResponseSchema,
+  consultationQuestionResponseSchema,
 } from '@clinmesh/contracts/his'
 import type { ContractModuleId, WorldMode } from '@clinmesh/contracts/runtime-assembly'
 import type { z } from 'zod'
@@ -905,7 +905,7 @@ export interface ConsultationDialoguePort {
     idempotencyKey: string
     message: string
     llmHeaders?: Headers
-  }): Promise<z.infer<typeof sendConsultationMessageResponseSchema>>
+  }): Promise<z.infer<typeof consultationQuestionResponseSchema>>
   retryReply(input: {
     context: ActorContext
     encounterId: string

@@ -365,7 +365,7 @@ function DoctorCaseController({ onActiveCaseChange, returnTarget, onLocated, ...
       }
     },
   })
-  const getItemName = useSignItemName(changesetController.changeset, changesetController.previewResult, catalog.data, locale === 'zh-CN')
+  const getItemName = useSignItemName(changesetController.changeset, changesetController.previewResult, catalog.data, locale === 'zh-CN', catalog.isError)
   useEffect(() => {
     if (!returnTarget || activeCaseId !== returnTarget.subjectId) return
     setActiveCaseSection(returnTarget.section)
@@ -468,7 +468,7 @@ function DoctorCaseController({ onActiveCaseChange, returnTarget, onLocated, ...
           <WorkspaceActionBar
             summary={messages.status_awaitingDoctor}
             reason={locale === 'zh-CN' ? '轮到你：查看分诊摘要与主诉，点击开始首诊进入问诊与病历书写' : 'Next: review triage summary and start the first visit'}
-            action={<Button disabled={start.isPending && start.variables?.caseId === detail.data.caseId} onClick={() => start.mutate({ caseId: detail.data.caseId })} type="button">
+            action={<Button agentResponsibility disabled={start.isPending && start.variables?.caseId === detail.data.caseId} onClick={() => start.mutate({ caseId: detail.data.caseId })} type="button">
               <StethoscopeIcon data-icon="inline-start" />
               {messages.startFirstVisit}
             </Button>}
@@ -477,7 +477,7 @@ function DoctorCaseController({ onActiveCaseChange, returnTarget, onLocated, ...
           <WorkspaceActionBar
             summary={messages.status_awaitingRevisit}
             reason={locale === 'zh-CN' ? '轮到你：查看复诊结果，点击开始复诊' : 'Next: review revisit results and start the revisit'}
-            action={<Button disabled={beginRevisit.isPending && beginRevisit.variables?.caseId === detail.data.caseId} onClick={() => beginRevisit.mutate({ caseId: detail.data.caseId })} type="button">
+            action={<Button agentResponsibility disabled={beginRevisit.isPending && beginRevisit.variables?.caseId === detail.data.caseId} onClick={() => beginRevisit.mutate({ caseId: detail.data.caseId })} type="button">
               <StethoscopeIcon data-icon="inline-start" />
               {messages.startRevisit}
             </Button>}

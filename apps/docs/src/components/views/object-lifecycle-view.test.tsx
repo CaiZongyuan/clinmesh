@@ -154,9 +154,9 @@ afterEach(() => {
 })
 
 describe('ObjectLifecycleView state machine derivation', () => {
-  it('derives deterministic state machines or CRUD coordination matrices for all 18 outpatient objects', () => {
+  it('derives deterministic state machines or CRUD coordination matrices for all 19 outpatient objects', () => {
     const lookup = buildOntologyLookup(outpatientProjection)
-    expect(outpatientProjection.businessObjects).toHaveLength(18)
+    expect(outpatientProjection.businessObjects).toHaveLength(19)
     const workItem = outpatientProjection.businessObjects.find(obj => obj.id === 'AGG-CARE-WORK-ITEM')!
     expect(deriveStateMachine(workItem, lookup).nodes.map(node => node.id)).toEqual([
       'scheduled', 'pending-contact', 'dispatched', 'awaiting-patient', 'auto-completed',
@@ -191,7 +191,7 @@ describe('ObjectLifecycleView state machine derivation', () => {
     }
 
     expect(explicitCount).toBe(11)
-    expect(matrixCount).toBe(7)
+    expect(matrixCount).toBe(8)
   })
 })
 
@@ -204,10 +204,10 @@ describe('ObjectLifecycleView', () => {
       </MemoryRouter>,
     )
 
-    // PortalShell provenance & all 18 objects exposed in switcher pills
+    // PortalShell provenance & all 19 objects exposed in switcher pills
     expect(screen.getByLabelText('ClinMesh 交互投影视图：ontology-objects')).toBeTruthy()
-    const quickSwitch = screen.getByRole('group', { name: '全部 18 个业务对象快捷切换' })
-    expect(within(quickSwitch).getAllByRole('button')).toHaveLength(18)
+    const quickSwitch = screen.getByRole('group', { name: '全部 19 个业务对象快捷切换' })
+    expect(within(quickSwitch).getAllByRole('button')).toHaveLength(19)
 
     // Default Encounter state machine header, orthogonal secondary axis & SVG stage
     expect(screen.getByRole('heading', { name: /门诊就诊（Encounter）状态机与转换契约/ })).toBeTruthy()
@@ -300,10 +300,10 @@ describe('ObjectLifecycleView', () => {
     expect(lifecycleRadio.getAttribute('aria-checked')).toBe('true')
     expect(graphRadio.getAttribute('aria-checked')).toBe('false')
 
-    // Switch to Graph mode -> reuses ObjectExplorer showing Encounter & all 18 objects
+    // Switch to Graph mode -> reuses ObjectExplorer showing Encounter & all 19 objects
     await user.click(graphRadio)
     expect(graphRadio.getAttribute('aria-checked')).toBe('true')
-    expect(screen.getByText(/命中 18 \/ 18/)).toBeTruthy()
+    expect(screen.getByText(/命中 19 \/ 19/)).toBeTruthy()
     expect(screen.getByRole('region', { name: '业务对象详情：Encounter' })).toBeTruthy()
     expect(screen.getByTestId('mock-react-flow')).toBeTruthy()
 

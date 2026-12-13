@@ -11,6 +11,7 @@ export function useSignItemName(
   preview: ClinicalChangesetSignPreviewResult | null,
   catalog: ClinicalCatalog | undefined,
   zh: boolean,
+  catalogError: boolean,
 ): NonNullable<ClinicalSignBarProps['getItemName']> {
   const groups = changeset && preview && changeset.changesetId === preview.changesetId && changeset.rev === preview.rev
     ? changeset.groups.filter(group => preview.selectedGroupIds.includes(group.groupId))
@@ -33,7 +34,10 @@ export function useSignItemName(
       const item = items?.find(entry => entry.id === id)
       return zh ? item?.nameZh : item?.nameEn ?? item?.nameZh
     }
-    if (group.groupKind === 'prescription-sheet') return local(catalog?.medications) ?? medications.products.get(id)?.genericName ?? missing(medications)
+    if (group.groupKind === 'prescription-sheet') {
+      if (catalogError || medications.failedIds.has(id)) return null
+      return local(catalog?.medications) ?? medications.products.get(id)?.genericName ?? missing(medications)
+    }
     if (group.groupKind === 'diagnosis-set') return local(catalog?.diagnoses) ?? diagnoses.referenceById.get(id)?.display ?? missing(diagnoses)
     if (group.investigationKind === 'laboratory') return local(catalog?.laboratory) ?? local(labs.data?.items) ?? missing(labs)
     const services = group.investigationKind === 'examination' ? examination : group.investigationKind === 'imaging' ? imaging : pathology

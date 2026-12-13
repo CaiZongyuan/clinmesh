@@ -1,4 +1,6 @@
 import type { PatientPersonaContent, ScenarioProviderCapabilities } from '@clinmesh/contracts/scenario'
+import { startSyntheticCaseResultSchema } from '@clinmesh/contracts/scenario'
+import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
 import assert from 'node:assert/strict'
 import { registrationCatalogSchema, triageResponseSchema } from '@clinmesh/contracts/his'
@@ -190,12 +192,7 @@ export async function startConsultationCase(runtime: Awaited<ReturnType<typeof c
     },
   )
   assert.equal(startedResponse.status, 200)
-  const detail = await startedResponse.json() as { data: {
-    encounterId: string
-    outpatientCaseId: string
-    patientId: string
-    queueTaskId: string
-  } }
+  const detail = z.object({ data: startSyntheticCaseResultSchema }).parse(await startedResponse.json())
   const encounterId = detail.data.encounterId
 
   const triageCookie = await signIn(runtime, 'triage@demo.clinmesh.local', password, origin)
@@ -225,6 +222,7 @@ export async function startConsultationCase(runtime: Awaited<ReturnType<typeof c
     encounterId,
     encounterVersion: triageData.data.encounterVersion,
     outpatientCaseId: detail.data.outpatientCaseId,
+    registrationId: detail.data.registrationId,
     patientId: detail.data.patientId,
   }
 }
