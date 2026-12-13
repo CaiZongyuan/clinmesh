@@ -291,8 +291,13 @@ export function ClinicalSignBar({
   }, [])
 
   useEffect(() => {
-    if (confirmation && !activePreview) resetConfirmation()
-  }, [activePreview, confirmation, resetConfirmation])
+    if (!confirmation || activePreview) return
+    const { preview, source } = confirmation
+    if (previewPending && changeset && changeset.patientId === source?.patientId
+      && changeset.changesetId === preview.changesetId && changeset.rev < preview.rev
+      && changeset.subjectKind === preview.subjectKind && changeset.subjectId === preview.subjectId) return
+    resetConfirmation()
+  }, [activePreview, changeset, confirmation, previewPending, resetConfirmation])
 
   const [results, setResults] = useState<ApprovalFeedback[]>([])
   const [completed, setCompleted] = useState<ReadonlySet<string>>(() => new Set())
