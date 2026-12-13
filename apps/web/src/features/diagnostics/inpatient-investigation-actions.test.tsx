@@ -371,3 +371,62 @@ it.each([false, true])('W3-12 住院行内与批量取消／重试均不能被�
   await user.click(confirmButton)
   await waitFor(() => expect(state.posts).toHaveLength(2))
 })
+
+it('执行中第二项状态变化时不发送该项并显示明确变更提示，非在院态隐藏更多多选入口', async () => {
+  const s = fixture(2)
+  const user = userEvent.setup()
+  // 当第一项成功提交后，外部把第二项改为 accepted（触发执行前复检的 INVESTIGATION_REVIEW_CHANGED）
+  const baseRead = s.read
+  let mutatedSecond = false
+  const originalFetch = globalThis.fetch
+  const firstMount = s.mount()
+  await selectAll(user)
+  const dialog = await openConfirmation(user)
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const response = await originalFetch(input, init)
+    if (init?.method === 'POST' && !mutatedSecond) {
+      mutatedSecond = true
+      const current = baseRead()
+      s.update({
+        ...current,
+        laboratoryRequests: current.laboratoryRequests.map((item, idx) => idx === 1 ? { ...item, status: 'accepted' } : item),
+      })
+    }
+    return response
+  })
+  await user.click(within(dialog).getByRole('button', { name: '确认取消申请' }))
+  const outcomes = await screen.findByRole('region', { name: '取消申请逐项结果' })
+  await waitFor(() => expect(outcomes.textContent).toContain('申请内容或状态已变化'))
+  expect(outcomes.textContent).toContain('合成检验项目1：申请已取消')
+  expect(outcomes.textContent).toContain('合成检验项目2：申请内容或状态已变化')
+  expect(s.posts).toHaveLength(1)
+  firstMount.unmount()
+
+  // 非在院态（discharge-pending）即使存在 2 项未出结果记录也不显示可点击的「更多」多选入口
+  const discharging = fixture(2)
+  discharging.mount(session, { ...admission, status: 'discharge-pending' })
+  expect(await screen.findByText('合成检验项目1')).toBeDefined()
+  expect(screen.queryByRole('button', { name: '更多' })).toBeNull()
+})
+
+it('重试入口按 0/1/2 项可重试记录显隐，不足 2 项不提供多选失败重试', async () => {
+  const user = userEvent.setup()
+  for (const failedCount of [0, 1, 2]) {
+    const s = fixture(2)
+    s.update({
+      ...s.read(),
+      laboratoryRequests: s.read().laboratoryRequests.map((item, idx) => idx < failedCount
+        ? { ...item, status: 'generation-failed', generationError: { code: 'PROVIDER_UNAVAILABLE', message: '暂不可用' } }
+        : { ...item, status: 'accepted' }),
+    })
+    const view = s.mount()
+    expect(await screen.findByText('合成检验项目1')).toBeDefined()
+    if (failedCount < 2) {
+      expect(screen.queryByRole('button', { name: '更多' })).toBeNull()
+    } else {
+      await user.click(screen.getByRole('button', { name: '更多' }))
+      expect(await screen.findByRole('menuitem', { name: '多选失败重试' })).toBeDefined()
+    }
+    view.unmount()
+  }
+})

@@ -134,7 +134,11 @@ const APPROVAL_BATCH_LIMIT = 50
 function approvalReason(code: string | undefined, zh: boolean, operationId?: string) {
   switch (code) {
     case 'VERSION_CONFLICT':
-      if (operationId === 'inpatient.drg.review.todo.act') return zh ? '待办版本已变化' : 'Task version changed'
+    case 'EXPECTED_VERSION_CONFLICT':
+    case 'INPATIENT_DRG_REVIEW_STALE':
+      if (operationId === 'inpatient.drg.review.todo.act' || operationId === 'inpatient.drg.review.handoff') {
+        return zh ? '待办版本已变化' : 'Task version changed'
+      }
       return zh ? '记录版本变化，请重新核对' : 'Record version changed. Review again.'
     case 'PROPOSAL_NOT_BATCH_APPROVABLE':
       return zh ? '审批策略已变更，请逐条批准' : 'Approval policy changed. Approve individually.'
@@ -145,6 +149,7 @@ function approvalReason(code: string | undefined, zh: boolean, operationId?: str
     case 'PROPOSAL_NOT_FOUND':
       return zh ? '找不到该提议' : 'Proposal not found.'
     case 'FORBIDDEN':
+    case 'ROLE_NOT_ALLOWED':
       return zh ? '当前角色无审批权限' : 'Your role cannot approve this proposal.'
     default:
       return zh ? '审批未完成，请刷新后核对提议状态' : 'Approval incomplete. Refresh to check the proposal status.'
