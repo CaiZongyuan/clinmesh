@@ -4,6 +4,23 @@ version: "5.0"
 domain: clinmesh-outpatient-walkin
 
 screens:
+  - screenId: SCR-PREVISIT-DOCUMENTS
+    name: 诊前资料
+    screenType: FORM
+    route: /p/previsit
+    roleRefs: [ROLE-PATIENT-CHANNEL]
+    description: 患者使用挂号签发的受限入口上传资料，已核对的复诊患者可选定原件版本补件。
+    layout: "[btnUploadDocument]"
+    elements:
+      - { elementId: btnUploadDocument, name: 提交外院资料或补件, label: 上传资料, elementType: BUTTON, io: ACTION, actionType: SUBMIT, permissionRef: PERM-CHANNEL-UPLOAD }
+    events:
+      - eventId: EV-PREVISIT-UPLOAD-DOCUMENT
+        name: 上传资料或补件
+        triggerElementId: btnUploadDocument
+        triggerAction: CLICK
+        permissions: [PERM-CHANNEL-UPLOAD]
+        callChain:
+          - { stepOrder: 1, stepType: BEHAVIOR_CALL, refId: BEH-UPLOAD-EXTERNAL-DOCUMENT }
   - screenId: SCR-REGISTRAR-WORKBENCH
     name: 门诊挂号工作台
     screenType: LIST_MAINTENANCE
@@ -168,6 +185,7 @@ screens:
       | @tblDoctorQueue | [btnDirectIntake] [btnSearchCompletedCases]            |
       | [btnListCarePlans] [cmpCarePlanDetails]                                 |
       | [btnEditClosure] [btnPreviewClosure] [btnApplyClosure]                   |
+      | [btnExternalDocuments] [btnArchiveDocument]                             |
       | [btnAskConsultation] [btnSaveClinicalDocDraft] [btnPreviewClinicalDocSign] [btnSignClinicalDoc] [btnReviseClinicalDoc] |
       | [btnConfirmDiagnosis] [btnIssueLabRequest] [btnCancelLabRequest] [btnAckLabReport] [btnCorrectLabReport] |
       | [btnIssuePrescription] [btnConfirmNoMedication] [btnWithdrawPrescription] [btnPreviewCompletion] [btnCompleteEncounter] |
@@ -286,6 +304,8 @@ screens:
         actionType: DELETE
         required: false
         permissionRef: PERM-DOCTOR-INVESTIGATION
+      - { elementId: btnExternalDocuments, name: 查看外院资料, label: 外院资料, elementType: BUTTON, io: ACTION, permissionRef: PERM-DOCTOR-EXTERNAL-DOCUMENT }
+      - { elementId: btnArchiveDocument, name: 忽略归档外院资料, label: 忽略归档, elementType: BUTTON, io: ACTION, actionType: SUBMIT, permissionRef: PERM-DOCTOR-EXTERNAL-DOCUMENT }
       - elementId: btnListCarePlans
         name: 读取计划
         label: 读取计划
@@ -520,6 +540,20 @@ screens:
           - stepOrder: 1
             stepType: BEHAVIOR_CALL
             refId: BEH-LAB-CANCEL
+      - eventId: EV-DOC-LIST-EXTERNAL-DOCUMENTS
+        name: 列出外院资料
+        triggerElementId: btnExternalDocuments
+        triggerAction: CLICK
+        permissions: [PERM-DOCTOR-EXTERNAL-DOCUMENT]
+        callChain:
+          - { stepOrder: 1, stepType: BEHAVIOR_CALL, refId: BEH-QRY-EXTERNAL-DOCUMENTS }
+      - eventId: EV-DOC-ARCHIVE-EXTERNAL-DOCUMENT
+        name: 忽略归档外院资料
+        triggerElementId: btnArchiveDocument
+        triggerAction: CLICK
+        permissions: [PERM-DOCTOR-EXTERNAL-DOCUMENT]
+        callChain:
+          - { stepOrder: 1, stepType: BEHAVIOR_CALL, refId: BEH-ARCHIVE-EXTERNAL-DOCUMENT }
       - eventId: EV-DOC-CARE-PLAN-LIST
         name: 读取计划
         triggerElementId: btnListCarePlans

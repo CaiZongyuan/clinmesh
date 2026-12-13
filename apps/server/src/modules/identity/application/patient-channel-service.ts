@@ -203,6 +203,20 @@ export class PatientChannelService implements PatientChannelPort {
     }, { auditFailedCommand: true })
   }
 
+  withDocumentUpload<T>(cookie: string, page: string, execute: (actor: ActorContext, session: PatientChannelSession) => SyncTransactionResult<T>): T {
+    return this.unit.runInTransaction<T>(() => {
+      const session = this.authenticate(cookie)
+      if (session.scopeKind !== 'previsit' || session.sessionId !== page) denied()
+      const { workspaceId, epoch, patientId, sessionId } = session
+      const scenarioRunId = this.unit.workspaces.getActiveScenarioRunId(workspaceId, epoch) ?? denied()
+      const context = { workspaceId, epoch, scenarioRunId }
+      const operation = 'clinical.document.upload'
+      return withChannelScope(context, operation, { patientId, requestId: sessionId }, systemScope =>
+        execute(this.identity.resolveSystemActor({ ...context, actorId: 'system:patient-channel',
+          operation, resource: 'external-document', systemScope }), session))
+    })
+  }
+
   optOut(cookie: string) {
     return this.unit.runInTransaction(() => {
       const session = this.authenticate(cookie, undefined, 'write')
@@ -302,12 +316,12 @@ export class PatientChannelService implements PatientChannelPort {
     return channelConsentSchema.parse({ status })
   }
 
-  verify(cookie: string, birthDate: string, source: string) {
+  verify(cookie: string, birthDate: string, source: string, page?: string) {
     this.#limitVerification(source, cookie)
     const response = this.unit.runInTransaction(() => {
       const { session, subject } = this.#lookup(cookie, 'cookie')
       const { scopeKind, scopeId, expiresAt } = session
-      if (scopeKind !== 'previsit' || !subject.revisit) denied()
+      if (scopeKind !== 'previsit' || !subject.revisit || (page !== undefined && page !== session.sessionId)) denied()
       if (!session.verifiedAt) {
         if (!this.#matches(session, subject.now, subject.birthDate, birthDate)) return undefined
         this.#repository.verify(hash(cookie), subject.now)

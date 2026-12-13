@@ -26,6 +26,16 @@ function cloneJson<T>(value: T): T {
 }
 
 describe('ClinMesh ontology validation', () => {
+  it('外院资料按补件关系关联原件，责任医生可列出和忽略归档', () => {
+    const { suite, bindings } = loadClinMeshOntologyPackage(OUTPATIENT_DIR)
+    const document = suite.M1?.aggregates.find(item => item.id === 'AGG-EXTERNAL-DOCUMENT')
+    expect(document?.attributes).toContainEqual(expect.objectContaining({ name: 'supplements', targetAggregate: document?.id }))
+    expect(bindings?.operations).toEqual(expect.arrayContaining([
+      expect.objectContaining({ ontologyId: 'BEH-QRY-EXTERNAL-DOCUMENTS', operationId: 'evidence.document.list' }),
+      expect.objectContaining({ ontologyId: 'BEH-ARCHIVE-EXTERNAL-DOCUMENT', operationId: 'evidence.document.archive' }),
+    ]))
+  })
+
   it('validates the outpatient vertical slice with 0 hard errors across all 11 models', () => {
     const loaded = loadClinMeshOntologyPackage(OUTPATIENT_DIR)
     expect(loaded.parseErrors).toHaveLength(0)
@@ -48,6 +58,10 @@ describe('ClinMesh ontology validation', () => {
     expect(report.errorCount).toBe(0)
     expect(report.presentModels).toHaveLength(MODEL_CODES.length)
     expect(report.missingModels).toEqual([])
+    expect(report.summary).toMatchObject({
+      aggregates: 18, boundObjects: 18, behaviors: 45, boundOperations: 41, actors: 10,
+      roles: 9, permissions: 24, queryReports: 11, screens: 6,
+    })
     expect(report.summary.aggregates).toBeGreaterThanOrEqual(13)
     expect(report.summary.boundOperations).toBeGreaterThanOrEqual(20)
     expect(report.summary.fixtures).toBeGreaterThanOrEqual(6)

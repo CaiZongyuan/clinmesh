@@ -474,6 +474,13 @@ clinmesh command receipt get --operation-id evidence.patient.clinical-fact-verif
 }
 ```
 
+外院资料仅限当前责任门诊医生本人处理。`evidence.document.list` 返回本次挂号的来源和版本，原件只在接诊右栏检视。`evidence.document.archive` 为 `high-risk-write`。确认无关后，复用列表查询时传入的 `caseId`，连同选中 `documents` 条目的 `documentId` 和数字 `version` 写入 `archive.json`。遇到 `DOCUMENT_CONFLICT` 重新读取，失去责任即停止。仅回放同一意图时复用原键。
+
+```bash
+clinmesh evidence document list --case-id <case-id>
+clinmesh evidence document archive --input @archive.json --idempotency-key <key> --yes
+```
+
 跨期病灶关联（`clinical_finding_link`）用于记录前后两次不同 `Observation` 之间的确认同一病灶（`confirmed-same`）或明确不同病灶（`distinct`）定锚关系。查询入口 `evidence.finding-link.list`（`GET /api/his/v1/patients/:patientId/finding-links`）对执业医生开放只读并支持 `--limit`（默认 `50`、硬上限 `100`）与 `--offset`（默认 `0`）；写入／改判（`evidence.finding-link.record`）与撤销（`evidence.finding-link.revoke`）在 `hisOperationCatalog` 中为 `risk: 'high-risk-write'` 且 `identities: ['human']`，**仅限执业医生本人（`outpatient-doctor` / `inpatient-doctor`）在工作区确认**，所有智能体与非执业医生角色均会被服务端拒绝（403）。同一对 `Observation`（无论先后顺序）同时最多存在一条 `active` 定锚；改判须传入 `supersedesLinkId`，由服务端在同一事务内先将旧行置为 `superseded` 再插入新 `active` 行；若目标 `Observation` 或来源 `DiagnosticReport`/`DocumentReference` 状态为 `entered-in-error`、`cancelled` 等无效态则拒绝并报 `409 FINDING_REFERENCE_INVALID_STATUS`。
 
 ```bash
