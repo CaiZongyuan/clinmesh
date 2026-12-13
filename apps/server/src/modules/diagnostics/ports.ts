@@ -1279,7 +1279,7 @@ export interface DiagnosticsScopeLookupPort {
   findRequestScopeByServiceRequestId(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     serviceRequestId: string,
-  ): { readonly caseId: string } | undefined
+  ): { readonly caseId: string; readonly diagnosticReportId: string | null } | undefined
   findRequestScopeByRequestId(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     requestId: string,

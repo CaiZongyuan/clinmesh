@@ -1,5 +1,5 @@
 import type { FhirResource } from '@clinmesh/contracts/fhir'
-import { patientSummary } from './domain/outpatient-rules.ts'
+import { hasReturnOrigin, patientSummary } from './domain/outpatient-rules.ts'
 import { allocateRegistrationNumber } from '../../infrastructure/sqlite/registration-numbering.ts'
 import { WorkspaceRepository } from '../../infrastructure/sqlite/workspace-repository.ts'
 import {
@@ -86,6 +86,7 @@ import {
   OUTPATIENT_MEDICATION_CONCLUSION_EXTENSION_PORT,
   OUTPATIENT_MEDICATION_CONCLUSION_PORT,
   OUTPATIENT_PORT,
+  OUTPATIENT_RETURN_VISIT_PORT,
   OUTPATIENT_REPORT_CLOSURE_EXTENSION_PORT,
   OUTPATIENT_REPORT_CLOSURE_PORT,
   OUTPATIENT_SCOPE_LOOKUP_PORT,
@@ -116,6 +117,7 @@ const OUTPATIENT_MODULE_METADATA = {
   ownedTables: OUTPATIENT_OWNED_TABLES,
   providesPorts: [
     OUTPATIENT_PORT,
+    OUTPATIENT_RETURN_VISIT_PORT,
     OUTPATIENT_CHANGESET_EXECUTOR_PORT,
     OUTPATIENT_SUBJECT_RESOLVER_PORT,
     OUTPATIENT_MEDICATION_CONCLUSION_PORT,
@@ -552,6 +554,9 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
       })
 
       context.ports.register(OUTPATIENT_PORT, outpatient, { providerModuleId: 'outpatient' })
+      context.ports.register(OUTPATIENT_RETURN_VISIT_PORT, {
+        start: (actor, patientId, encounterId) => registration.returnVisit(actor, patientId, encounterId),
+      }, { providerModuleId: 'outpatient' })
       context.ports.register(
         OUTPATIENT_CHANGESET_EXECUTOR_PORT,
         outpatient.createChangesetExecutor(),
@@ -587,6 +592,12 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
       context.ports.register(
         BILLING_OUTPATIENT_PEER_PORT,
         {
+          isReturnRegistration(scope, patientId, caseId, encounterId) {
+            const visit = cases.findCaseById(scope, caseId)
+            if (visit?.patient_id !== patientId || visit.encounter_id !== encounterId) return false
+            const encounter = fhir.tryRead(scope, 'Encounter', encounterId)
+            return hasReturnOrigin(encounter?.extension)
+          },
           readCaseBinding: (scope, caseId) => cases.readBillingCaseBinding(scope, caseId),
           readCaseBindingsByIds: (scope, caseIds) => cases.readBillingCaseBindingsByIds(scope, caseIds),
           listCaseIdsForScenarioRun: (actor) => cases.listCaseIdsForScenarioRun(actor),

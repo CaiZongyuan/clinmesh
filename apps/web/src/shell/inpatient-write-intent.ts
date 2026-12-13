@@ -1,3 +1,4 @@
+import { abnormalFollowupSchema, claimOrphanSchema, issueExternalSchema, returnVisitSchema } from '@clinmesh/contracts/longitudinal-care'
 import { inpatientRiskAssessmentInputSchema, inpatientVitalSignsInputSchema } from '@clinmesh/contracts/clinical-scores'
 import { inpatientDrgExplainInputSchema } from '@clinmesh/contracts/inpatient-drg-explanation'
 import { inpatientMaterialEstimateRequestInputSchema, inpatientMaterialEstimateSaveInputSchema, inpatientMaterialEstimateConfirmInputSchema } from '@clinmesh/contracts/inpatient-material-estimate'
@@ -49,6 +50,10 @@ export function isHighRiskWriteOperation(operation: string): boolean {
 
 const cmd = <O extends string, I extends z.ZodTypeAny>(operation: O, input: I) => z.object({ operation: z.literal(operation), input }).strict()
 const commandSchema = z.discriminatedUnion('operation', [
+  cmd('longitudinal.closure.claim-orphan', claimOrphanSchema),
+  cmd('longitudinal.closure.issue-external', issueExternalSchema),
+  cmd('longitudinal.closure.abnormal-followup', abnormalFollowupSchema),
+  cmd('longitudinal.closure.return-visit', returnVisitSchema),
   outpatientStartCommandSchema,
   z.object({ operation: z.literal('payment.multi-charge.preview'), patientId: z.string().min(1), encounterId: z.string().min(1), input: multiChargePaymentPreviewOperationInputSchema }).strict(),
   z.object({ operation: z.literal('payment.multi-charge.confirm'), caseId: z.string().min(1), patientId: z.string().min(1), encounterId: z.string().min(1), input: multiChargePaymentConfirmOperationInputSchema }).strict(),
@@ -144,9 +149,13 @@ const commandSchema = z.discriminatedUnion('operation', [
   cmd('inpatient.transfer.cancel', inpatientTransferActionInputSchema),
   cmd('scenario.advance-time', advanceVirtualTimeInputSchema),
 ])
-const intentSchema = z.object({ version: z.literal(1), binding: bindingSchema,
+const closureScopeSchema = z.object({ patientId: z.string().min(1), encounterId: z.string().min(1) }).strict()
+const intentSchema = z.object({ version: z.literal(1), binding: bindingSchema, closureScope: closureScopeSchema.optional(),
   idempotencyKey: z.uuid(), command: commandSchema }).strict().refine(intent =>
   !('expectedEpoch' in intent.command.input) || intent.command.input.expectedEpoch === intent.binding.actor.epoch)
+  .refine(({ command, closureScope }) => closureScope === undefined ? !command.operation.startsWith('longitudinal.closure.')
+    : command.operation.startsWith('longitudinal.closure.') && 'patientId' in command.input && command.input.patientId === closureScope.patientId
+      && (!('encounterId' in command.input) || command.input.encounterId === closureScope.encounterId))
 type InpatientWriteCommand = z.infer<typeof commandSchema>
 // 身份未变化也可能已切走视图；发送前守卫不进入可恢复意图。
 type InpatientWriteAttempt = InpatientWriteCommand & { isCurrent?: () => boolean; canSend?: () => boolean; idempotencyKey?: string; recoverOriginal?: true; discardUnreadMultiChargeDraft?: true; discardUnreadContinuationDraft?: true }
@@ -169,6 +178,10 @@ export function isInpatientDraftSave(command: Pick<InpatientWriteCommand, 'opera
 
 function storageError() { return new ApiClientError(0, 'INPATIENT_INTENT_STORAGE_UNAVAILABLE', 'Inpatient intent storage unavailable') }
 
+function intentKey(binding: z.infer<typeof bindingSchema>, closureScope?: z.infer<typeof closureScopeSchema>) {
+  return inpatientIntentKey(binding) + (closureScope ? `:closure:${encodeURIComponent(JSON.stringify(closureScopeSchema.parse(closureScope)))}` : '')
+}
+
 function load(key: string, expectedBinding: z.infer<typeof bindingSchema>) {
   try {
     const value = sessionStorage.getItem(key)
@@ -179,16 +192,17 @@ function load(key: string, expectedBinding: z.infer<typeof bindingSchema>) {
       raw.command.operation = 'admin.authored-case-pack.prepare'
     }
     const intent = intentSchema.parse(raw)
-    if (JSON.stringify(intent.binding) !== JSON.stringify(expectedBinding)) throw storageError()
+    if (JSON.stringify(intent.binding) !== JSON.stringify(expectedBinding) || intentKey(intent.binding, intent.closureScope) !== key) throw storageError()
     return { key, intent, error: null }
   } catch { return { key, intent: null, error: storageError() } }
 }
 
 /** 保存当前受信会话的原始写意图，供住院及门诊财务恢复；查询结果继续由 TanStack Query 拥有。 */
-export function useInpatientWriteIntent(session: SessionContext, onSuccess: (command: InpatientWriteCommand, response: unknown) => void | Promise<void>) {
+export function useInpatientWriteIntent(session: SessionContext, onSuccess: (command: InpatientWriteCommand, response: unknown) => void | Promise<void>,
+  closureScope?: z.infer<typeof closureScopeSchema>) {
   const expectedBinding = binding(session)
   const scope = JSON.stringify(expectedBinding)
-  const key = inpatientIntentKey(expectedBinding)
+  const key = intentKey(expectedBinding, closureScope)
   const currentScope = useRef(scope)
   currentScope.current = scope
   const mounted = useRef(true)
@@ -229,7 +243,7 @@ export function useInpatientWriteIntent(session: SessionContext, onSuccess: (com
         if (raw?.discardUnreadContinuationDraft && (!raw.recoverOriginal || current.intent === null)) throw storageError()
         if (raw?.recoverOriginal && (raw.idempotencyKey === undefined || current.intent !== null
           && JSON.stringify(commandSchema.parse(submitted)) !== JSON.stringify(current.intent.command))) throw storageError()
-        intent = current.intent ?? intentSchema.parse({ version: 1, binding: expectedBinding,
+        intent = current.intent ?? intentSchema.parse({ version: 1, binding: expectedBinding, closureScope,
           idempotencyKey: raw?.idempotencyKey ?? newIdempotencyKey(), command: submitted })
       } catch { throw new ApiClientError(400, 'INVALID_INPUT', 'Invalid inpatient intent') }
       const assertCurrent = async () => {

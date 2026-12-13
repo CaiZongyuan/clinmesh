@@ -107,6 +107,12 @@ reference 参数只索引本地相对引用，写入时按注册表校验引用�
 
 ## 接口设计
 
+### 检查闭环命令与投影
+
+`POST /api/his/v1/longitudinal/closures/` 下的 `claim-orphan`、`abnormal-followup`、`issue-external`、`return-visit` 接收 `{ input }` 和 `Idempotency-Key`，仅限人类门诊医生。命令返回持久回执、审计编号和资源变更。权限与时限见[报告追踪](examinations-and-reports.md#医生认领异常随访与外送追踪)与[闭环回诊](outpatient-workflows.md#闭环回诊)。
+
+FHIR R5 `Task.basedOn` 保留原 `ServiceRequest`，`focus` 指向待回申请或已回 `DiagnosticReport`，`output.valueReference` 指向具体报告历史版本，`requestedPeriod.end` 表达有期限的追踪。新回诊 `Encounter` 的 `return-origin` 扩展引用原就诊，`payment-gate-policy` 扩展记录挂号免收。
+
 `identity.patient-channel.entry.issue` 的凭据只随首次成功响应返回，重放仅返回不含凭据的命令回执。患者接口独立于职工 Command：无效、已兑换或过期返回 `401 PATIENT_CHANNEL_ENTRY_INVALID`，核对失败或锁定返回 `401 PATIENT_CHANNEL_VERIFICATION_FAILED`，越域返回 `403 PATIENT_CHANNEL_SCOPE_DENIED`，超限返回 `429 PATIENT_CHANNEL_RATE_LIMITED`。见[患者通道认证](security-and-reliability.md#患者通道认证)。
 
 全院预设启用 FHIR 时，身份模块按患者 ID 投影只读 R5 `Consent`。首次显式变更建立资源，`subject` 指向 Patient，支持 `patient` 搜索。读取、搜索和历史均按患者权限裁决。待确认、已同意、已退订、死亡关闭分别编码为 `pending`、`consented`、`opted-out`、`death-closed`，保存在 `channel-consent-status` 扩展。仅已同意映射为 `active/permit`，待确认为 `draft/deny`，其余为 `inactive/deny`。依据标识保存在 `sourceReference.identifier`。

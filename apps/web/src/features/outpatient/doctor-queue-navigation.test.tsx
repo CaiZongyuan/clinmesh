@@ -483,6 +483,7 @@ it('闭环报告从本人列表与顶栏打开同一患者和版本，核对成�
     if (url.pathname.endsWith('/my-items')) return Response.json({ items: done ? [] : [item] })
     if (url.pathname.endsWith('/closures/loop')) return Response.json({ closure: {
       closureId: 'loop', taskId: 'loop', patientId: 'patient-A', originEncounterId: null, organizationId: 'org',
+      kind: 'external-order-tracking', dueAt: null, escalationDeadlineAt: null,
       ownerRoleId: 'role', status: 'partial-reported', contact: 'not-required', revision: 5,
       pendingRequestIds: ['other'], cancelledRequestIds: [], criticalAlerts: null, reports: [],
       reviewTasks: [{ title: '血常规', reportId: 'report', reportVersion: 2, reportStatus: 'final', conclusion: '合成结论', findings: [] }],
@@ -519,6 +520,7 @@ it('闭环影像报告展示所见，当前阅片器未显示时禁止本人核�
     if (url.pathname.endsWith('/my-items')) return Response.json({ items: [item] })
     if (url.pathname.endsWith('/closures/loop')) return Response.json({ closure: {
       closureId: 'loop', taskId: 'loop', patientId: 'patient-A', originEncounterId: 'visit', organizationId: 'org',
+      kind: 'in-flight-encounter', dueAt: null, escalationDeadlineAt: null,
       ownerRoleId: 'role', status: 'pending-review', contact: 'not-required', revision: 5,
       pendingRequestIds: [], cancelledRequestIds: [], criticalAlerts: null, reports: [],
       reviewTasks: [{ title: '合成检查', reportId: 'report', reportVersion: 1, reportStatus: 'final', localReport: {
