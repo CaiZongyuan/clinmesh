@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import '../../shell/workspace-catalogs.ts'
 import type { ClinicalChangesetView } from '@clinmesh/contracts/clinical-proposal'
 import type { SessionContext, ImagingRequest, PathologyRequest, PathologyServiceSnapshot } from '@clinmesh/contracts/his'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
