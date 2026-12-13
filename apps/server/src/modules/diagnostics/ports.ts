@@ -1,3 +1,4 @@
+import type { LaboratoryReport, ImagingReport, PathologyReport, ExaminationReport } from '@clinmesh/contracts/his'
 import type { ClinicalOverrideInput, ClinicalQualityReceipt } from '@clinmesh/contracts/clinical-quality'
 import type { FhirResource } from '@clinmesh/contracts/fhir'
 import type {
@@ -140,6 +141,11 @@ export const clinicalRequestStatusSchema = z.enum([
 ])
 
 // ── In-Transaction Hooks ────────────────────────────────────────────────────
+
+export const DIAGNOSTICS_REQUEST_CANCELLED_HOOK = createInTransactionHookToken<{
+  context: ActorContext
+  serviceRequestId: string
+}>('diagnostics.request.cancelled', { publisherModuleId: 'diagnostics', description: '院内检查退单' })
 
 export interface DiagnosticsReportPublishedHookPayload {
   readonly kind: ClinicalRequestKind
@@ -536,6 +542,13 @@ export interface DiagnosticsPort {
   ensureBaselineServices?(): void
 
   // Shared clinical request kernel helpers
+  supersededReportId(context: ActorContext, reportId: string): string | undefined
+  readReviewReport(context: ActorContext, reportId: string, version: number):
+    LaboratoryReport | ImagingReport | PathologyReport | ExaminationReport | undefined
+  prepareReportAcknowledgement(context: ActorContext, reportId: string, version: number):
+    Promise<((transaction: CommandTransaction) => CommandEffect[]) | undefined>
+  isReportAcknowledged(context: ActorContext, reportId: string, version: number): boolean
+  pendingServiceRequestIds(context: ActorContext, caseId: string): string[]
   openRequestStatuses(context: ActorContext, caseId: string): ClinicalRequestStatus[]
   assertDoctorCaseAccessible(context: ActorContext, caseId: string): void
   registerOutpatientRequestContext(

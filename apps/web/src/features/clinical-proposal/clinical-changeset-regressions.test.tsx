@@ -17,7 +17,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-function setup() {
+function setup(conflictCode = 'CHANGESET_REV_CONFLICT') {
   const router = createMockChangesetRouter({ initialBySubject: {
     'case-conflict': [createMockChangesetGroup({ groupKind: 'clinical-note', payload: { presentIllness: '原病历' } })],
   } })
@@ -27,7 +27,7 @@ function setup() {
     const url = new URL(String(input), 'http://localhost')
     if (init?.method === 'POST') {
       writes.push(url.pathname)
-      if (fail) return Response.json({ error: { code: 'CHANGESET_REV_CONFLICT', message: '病历已由其他医生修改，请核对后重试' } }, { status: 409 })
+      if (fail) return Response.json({ error: { code: conflictCode, message: '病历已由其他医生修改，请核对后重试' } }, { status: 409 })
     }
     return await router.handle(url, init) ?? Response.json({ items: [], total: 0 })
   })
@@ -40,8 +40,11 @@ function setup() {
   return { ...hook, router, writes, setFailure: (value: boolean) => { fail = value } }
 }
 
-it.each(['edit', 'adopt', 'dismiss'] as const)('修订冲突后重新读取但不自动重放 %s，保留其他医生内容', async (action) => {
-  const state = setup()
+it.each([
+  ['edit', 'CHANGESET_REV_CONFLICT'], ['adopt', 'CHANGESET_REV_CONFLICT'], ['dismiss', 'CHANGESET_REV_CONFLICT'],
+  ['edit', 'CLINICAL_FACT_VERSION_CONFLICT'], ['adopt', 'CLINICAL_FACT_VERSION_CONFLICT'],
+] as const)('修订冲突后重新读取但不自动重放 %s，保留其他医生内容 %s', async (action, code) => {
+  const state = setup(code)
   await waitFor(() => expect(state.result.current.changeset?.rev).toBe(1))
   const initial = state.router.getChangeset('case-conflict')!
   state.router.setChangeset('case-conflict', { ...initial, rev: 2, groups: initial.groups.map(group => ({ ...group, payload: { presentIllness: '另一位医生的新内容' } })) })
@@ -53,7 +56,7 @@ it.each(['edit', 'adopt', 'dismiss'] as const)('修订冲突后重新读取但�
       : action === 'adopt'
         ? controller.adoptMutation.mutateAsync({ scope: 'section', groupId: initial.groups[0]!.groupId })
         : controller.dismissMutation.mutateAsync({ mode: 'turn', turnId: 'turn-1' })
-    await expect(promise).rejects.toMatchObject({ code: 'CHANGESET_REV_CONFLICT' })
+    await expect(promise).rejects.toMatchObject({ code })
   })
   expect(state.writes).toHaveLength(1)
   await waitFor(() => expect(state.result.current.changeset?.groups[0]?.payload.presentIllness).toBe('另一位医生的新内容'))

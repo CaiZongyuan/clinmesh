@@ -160,6 +160,7 @@ describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governanc
       'inpatient',
       'case-simulation',
       'clinical-proposal',
+      'longitudinal-care',
       'agent-runtime',
       'fhir-interop',
       'imaging-viewer',
@@ -603,12 +604,13 @@ describe('M2 L1 modules, declarative hospital pack, Epoch freeze, data governanc
       'inpatient',
       'case-simulation',
       'clinical-proposal',
+      'longitudinal-care',
       'agent-runtime',
       'fhir-interop',
       'imaging-viewer',
       'voice',
     ])
-    expect(initial.availableModules).toHaveLength(21)
+    expect(initial.availableModules).toHaveLength(22)
 
     // 2. Toggle-off blocked with dependentChains when trying to disable `billing` while `inpatient`/`outpatient` remain enabled
     const blockedToggleResp = await runtime.app.request('/api/assembly/v1/profile', {

@@ -1107,7 +1107,7 @@ describe('Two-tier clinical quality gates HTTP integration', () => {
       timing: 'action', actionContext, cardId: 'pci-plan:quality:PCI_NON_ISCHEMIC_LESION',
       basedOnFactVersions: expect.arrayContaining([expect.objectContaining({ recordId: scheduledAngio.report_id })]),
     }))
-    await parsePciResponse(diseasePackToggleResponseSchema, await fixture.request('inpatient-doctor', `${stay.path}/disease-packs/coronary-cad/toggle`, { overrideMode: 'disabled', note: '合成测试：包停用不能放宽 PCI 质控' }))
+    await parsePciResponse(diseasePackToggleResponseSchema, await fixture.request('inpatient-doctor', `${stay.path}/disease-packs/coronary-cad/toggle`, { expectedVersion: 0, overrideMode: 'disabled', note: '合成测试：包停用不能放宽 PCI 质控' }))
     const disabledPrompts = await fixture.read('inpatient-doctor', promptPath, clinicalPromptBundleSchema)
     expect(disabledPrompts.cards).toContainEqual(expect.objectContaining({ cardId: 'pci-plan:quality:PCI_NON_ISCHEMIC_LESION', timing: 'action', actionContext }))
     const inpatientQueryOverrideRes = await fixture.request('inpatient-doctor', `${stay.path}/clinical-quality?gate=inpatient-pci-plan&admissionId=other-admission`)
@@ -1228,7 +1228,7 @@ describe('Two-tier clinical quality gates HTTP integration', () => {
         })],
       },
     })
-    await parsePciResponse(diseasePackToggleResponseSchema, await fixture.request('inpatient-doctor', `${stay.path}/disease-packs/coronary-cad/toggle`, { overrideMode: 'auto', note: '合成测试：恢复自动专病包' }))
+    await parsePciResponse(diseasePackToggleResponseSchema, await fixture.request('inpatient-doctor', `${stay.path}/disease-packs/coronary-cad/toggle`, { expectedVersion: 1, overrideMode: 'auto', note: '合成测试：恢复自动专病包' }))
     fixture.runtime.database.driver
       .prepare('DELETE FROM inpatient_angiography_report WHERE workspace_id=? AND epoch=? AND report_id=?')
       .run(scenario.workspaceId, scenario.epoch, scheduledAngio2.report_id)

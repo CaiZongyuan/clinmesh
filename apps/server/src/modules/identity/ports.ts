@@ -1,3 +1,4 @@
+import type { ChannelConsent, PatientChannelScope } from '@clinmesh/contracts/patient-channel'
 import type {
   DutyRosterCommandResponse, DutyRosterEntry, ListDutyRosterQuery, ListDutyRosterResponse,
   RevokeDutyRosterInput, SetDutyRosterInput,
@@ -42,6 +43,7 @@ import type { z } from 'zod'
 import {
   createPortToken,
   type ActorContext,
+  type SyncTransactionResult,
   type AutoProposalVerifierPort,
   type DelegatedSessionVerifierPort,
   type FhirAccessPredicatePort,
@@ -274,6 +276,9 @@ export interface IdentityPort {
     readonly workspaceId: string
   }): boolean
   setBootedModules?(modules: readonly ContractModuleId[]): void
+  activeStaffRoles(workspaceId: string, actorId: string): readonly {
+    practitionerId: string; practitionerRoleId: string; roleCode: string; organizationId: string
+  }[]
   listStaffAccounts(headers: Headers): Promise<StaffAccountListResponse>
   createStaffAccount(
     headers: Headers,
@@ -321,6 +326,37 @@ export interface DutyRosterServicePort extends DutyRosterPort {
   set(actor: ActorContext, input: SetDutyRosterInput, idempotencyKey: string): DutyRosterCommandResponse
   revoke(actor: ActorContext, input: RevokeDutyRosterInput, idempotencyKey: string): DutyRosterCommandResponse
 }
+
+export type PatientChannelTarget = PatientChannelScope & { workspaceId: string; epoch: string }
+export type PatientChannelResolver = (target: PatientChannelTarget, issuer?: ActorContext) => {
+  patientId: string
+  canIssue: boolean
+  visitDate?: string
+  revisit?: boolean
+} | undefined
+
+export type PatientChannelBinding = PatientChannelTarget & { patientId: string }
+export type PatientChannelSession = PatientChannelBinding & { sessionId: string; verified: boolean; expiresAt: string }
+export type ChannelPatient = Pick<PatientChannelBinding, 'workspaceId' | 'epoch' | 'patientId'>
+export type ChannelConsentChange = { expectedVersion: number } & (
+  | { status: 'consented'; basis: string }
+  | { status: 'pending' }
+)
+export interface PatientChannelPort {
+  withPrevisitIntake<T>(cookie: string, expected: PatientChannelSession, execute: (actor: ActorContext) => SyncTransactionResult<T>): T
+  consentState(patient: ChannelPatient): ChannelConsent & { version: number }
+  changeConsent(patient: ChannelPatient, change: ChannelConsentChange): void
+  closeForDeath(patient: ChannelPatient): void
+  assertAutomaticOutbound(patient: ChannelPatient): void
+  authenticate(cookie: string, expected?: PatientChannelBinding, usage?: 'write' | 'upload'): PatientChannelSession
+  revokePatient(target: Pick<PatientChannelBinding, 'workspaceId' | 'epoch' | 'patientId'>): void
+
+  registerResolver(kind: PatientChannelScope['scopeKind'], resolve: PatientChannelResolver): void
+}
+
+export const PATIENT_CHANNEL_PORT = createPortToken<PatientChannelPort>('identity.patient-channel', {
+  owner: 'identity', description: '单人单事会话校验与领域对象解析',
+})
 
 export const DUTY_ROSTER_PORT = createPortToken<DutyRosterPort>('identity.duty-roster', {
   owner: 'identity',
@@ -547,6 +583,8 @@ export type CareTeamTransferBlocker = (
 ) => CareTeamTransferBlockReason | void
 
 export interface CareTeamServicePort extends CareTeamWritePort {
+  activeClosureBackup(actor: ActorContext, closureId: string): string | undefined
+  findOutpatientCaseId(scope: Pick<ActorContext, 'workspaceId' | 'epoch'>, assignmentId: string): string | undefined
   listAssignments(
     actor: ActorContext,
     query: ListCareTeamAssignmentsQuery,

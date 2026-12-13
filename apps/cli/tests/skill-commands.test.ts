@@ -12,6 +12,28 @@ import { type Command, type Option } from 'commander'
 import { createCliProgram } from '../src/cli.ts'
 import { CliProblem, assertCliOperationPolicy } from '../src/operation-policy.ts'
 
+it('keeps ambient dictation out of the assistant and bound to the treating doctor', async () => {
+  const skill = await readTextFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
+  expect(skill).toContain('`voice ambient-scribe`')
+  expect(skill).toContain('助手不得调用、代点')
+  for (const action of ['read','start','pause','resume','decline','withdraw-decline','end','exam-lane.toggle','speaker']) {
+    expect(getHisOperation(`voice.ambient-scribe.${action}`)).toMatchObject({
+      cliPath: ['voice','ambient-scribe',action], identities: ['human'], roles: ['outpatient-doctor'], ownerModule: 'voice', skill: 'clinmesh-doctor',
+    })
+  }
+})
+
+it('checks ambientSource in the doctor proposal example and catalog', async () => {
+  const skill = await readTextFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
+  const example = skill.match(/clinmesh clinical-changeset propose --input '(\{[^\n]*"ambientSource"[^\n]*\})'/)
+  expect(example).not.toBeNull()
+  const propose = getHisOperation('clinical-changeset.propose')
+  expect(propose.summary).toContain('ambientSource')
+  expect(propose.input.parse(JSON.parse(example![1]!))).toMatchObject({ proposals: [{ entries: [{
+    fieldPath: 'clinicalNote.physicalExamination', ambientSource: { seq: 0, startMs: 10, endMs: 200 },
+  }] }] })
+})
+
 async function readFile(path: string, encoding: 'utf8') {
   return (await readTextFile(path, encoding)).replaceAll('\r\n', '\n')
 }
@@ -119,7 +141,16 @@ it('W3-15：三个退回操作的人类岗位、理由、版本与 Skill 示例�
   expect(doctor).toContain('return_resolution')
   expect(doctor).toContain('在替代组实际提交的同一事务内记录 `return_resolution=resubmitted` 与新组引用')
   expect(doctor).toContain('冻结、排队、失败和结果不明均不解除原退回，恢复确认提交后再关联')
-  expect(doctor).toContain('沿 `superseded_by_group_id` 保留重签来源')
+  expect(doctor).toContain('接手时复制 `returnSource`')
+  expect(doctor).toContain('returnHistory')
+  expect(getHisOperation('clinical-changeset.read').summary).toContain('returnHistory')
+  expect(getHisOperation('clinical-changeset.recover').summary).toContain('仅允许按原回执 confirmed-applied')
+  const edit = getHisOperation('clinical-changeset.edit')
+  expect(edit.summary).toContain('returnSource')
+  const replacement = doctor.match(/`changeset-return-edit\.json`[^]*?```json\n([^]*?)\n```/)
+  expect(replacement).not.toBeNull()
+  expect(edit.input.parse(JSON.parse(replacement![1]!))).toMatchObject({ edits: [
+    { returnSource: { changesetId: 'cs-1', groupId: 'lab-1', downstreamStatusSeq: 2 } }] })
   expect(getHisOperation('clinical-changeset.sign').summary).toContain('替代组实际提交的同一事务内')
   expect(getHisOperation('clinical-changeset.recover').summary).toContain('仅在最终承接组实际提交时解决原下游退回')
   const example = doctor.match(/`changeset-abandon-return\.json`[^]*?```json\n([^]*?)\n```/)
@@ -205,16 +236,40 @@ it('W5-4b：长期入组 CLI 示例、封闭依据、医生本人边界及恢复
   expect(confirm.input.safeParse(example).success).toBe(true)
   for (const key of ['packVersion', 'subjectId', 'trustLevel', 'departmentCode', 'status']) expect(confirm.input.safeParse({ ...(typeof example === 'object' && example !== null ? example : {}), [key]: 'forbidden' }).success).toBe(false)
   expect(() => assertCliOperationPolicy({ authMode: 'agent', grantOperationIds: [confirm.id], grantPurpose: 'evaluation', operation: confirm, worldMode: 'sandbox' })).toThrow(CliProblem)
-  for (const text of ['PACK_BINDING_REV_CONFLICT', 'PACK_BINDING_EVIDENCE_INVALID', 'PACK_BINDING_SUBJECT_MISMATCH', 'PACK_BINDING_REENROLLMENT_NOT_ALLOWED', '原医生岗位', '跨 Epoch', '患者可读不等于责任主体可写']) expect(skill).toContain(text)
+  for (const text of ['PACK_BINDING_REV_CONFLICT', 'PACK_BINDING_EVIDENCE_INVALID', 'PACK_BINDING_SUBJECT_MISMATCH', 'PACK_BINDING_IMPACT_CHANGED', 'PACK_BINDING_IMPACT_UNAVAILABLE', '原医生岗位', '跨 Epoch', '患者可读不等于责任主体可写']) expect(skill).toContain(text)
   expect(confirm.summary).toContain('factId 最长 512 字符')
   expect(skill).toContain('factId 最长 512 字符')
   const basis = { kind: 'clinical-fact', sourceReference: 'Condition/synthetic', sourceVersion: '1' }
   const input = typeof example === 'object' && example !== null ? example : {}
   expect(confirm.input.safeParse({ ...input, evidence: [{ ...basis, factId: 'a'.repeat(512) }] }).success).toBe(true)
   expect(confirm.input.safeParse({ ...input, evidence: [{ ...basis, factId: 'a'.repeat(513) }] }).success).toBe(false)
-  expect(confirm.summary).toContain('PACK_BINDING_REENROLLMENT_NOT_ALLOWED')
+  const exit = getHisOperation('doctor.patient.disease-pack-binding.exit')
+  const impact = getHisOperation('doctor.patient.disease-pack-binding.exit-impact.read')
+  for (const operation of [impact, exit]) expect(inspectExample(program, lines.find(line => line.startsWith(`clinmesh ${operation.cliPath.join(' ')} `))!).operation?.id).toBe(operation.id)
+  expect(exit).toMatchObject({ identities: ['human'], risk: 'high-risk-write' })
+  expect(exit.input.safeParse(JSON.parse(skill.match(/`patient-pack-exit\.json`[^]*?```json\n([^]*?)\n```/)![1]!)).success).toBe(true)
+  expect(() => assertCliOperationPolicy({ authMode: 'agent', grantOperationIds: [exit.id], grantPurpose: 'evaluation', operation: exit, worldMode: 'sandbox' })).toThrow(CliProblem)
+  expect(lines).toContain('clinmesh command receipt get --operation-id doctor.patient.disease-pack-binding.exit --idempotency-key <exit-key>')
   expect(lines).toContain('clinmesh command receipt get --operation-id doctor.patient.disease-pack-binding.confirm --idempotency-key <confirm-key>')
-  expect(listHisOperations().filter(op => op.id.startsWith('doctor.patient.disease-pack-binding.')).map(op => op.id).sort()).toEqual([confirm.id, read.id])
+  const subject = getHisOperation('doctor.patient.disease-pack-binding.subject.read')
+  expect(inspectExample(program, lines.find(line => line.startsWith('clinmesh doctor patient disease-pack-binding subject get '))!).operation?.id).toBe(subject.id)
+  const legacyEvidence: unknown = JSON.parse(skill.match(/`legacy-subject`[^]*?```json\n([^]*?)\n```/)?.[1] ?? 'null')
+  const key = { patientId: 'synthetic-patient', subjectKind: 'outpatient', subjectId: 'synthetic-case' }
+  const legacy = { ...key, bindingKind: 'subject', bindingId: 'legacy-case', packId: 'coronary-cad', packVersion: '2026-12-11.r1',
+    status: 'disabled', sourceKind: 'legacy-subject', decisionChoices: {}, evidence: [legacyEvidence], revision: 1,
+    createdByActorId: 'doctor', updatedByActorId: 'doctor', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' }
+  expect(subject.output.safeParse({ ...key, items: [legacy] }).success).toBe(true)
+  expect(subject.output.safeParse({ ...key, items: [{ ...legacy, sourceKind: 'clinician-confirm' }] }).success).toBe(false)
+  expect(skill).toContain('不代表患者长期退出')
+  const writes = [getHisOperation('doctor.patient.disease-pack-binding.adopt'), getHisOperation('doctor.patient.disease-pack-binding.disable')]
+  const payload: unknown = JSON.parse(skill.match(/`subject-pack\.json`[^]*?```json\n([^]*?)\n```/)![1]!)
+  for (const op of writes) {
+    expect(inspectExample(program, lines.find(line => line.startsWith(`clinmesh ${op.cliPath.join(' ')} `))!).operation?.id).toBe(op.id)
+    expect(op.input.safeParse(payload).success).toBe(true)
+    expect(op).toMatchObject({ identities: ['human'], risk: 'high-risk-write', ownerModule: 'clinical-evidence' })
+    expect(() => assertCliOperationPolicy({ authMode: 'agent', grantOperationIds: [op.id], grantPurpose: 'evaluation', operation: op, worldMode: 'sandbox' })).toThrow(CliProblem)
+  }
+  expect(listHisOperations().filter(op => op.id.startsWith('doctor.patient.disease-pack-binding.')).map(op => op.id).sort()).toEqual([confirm, read, subject, impact, exit, ...writes].map(op => op.id).sort())
 })
 
 const expectedSkills = [
@@ -228,6 +283,20 @@ const expectedSkills = [
   'clinmesh-shared',
   'clinmesh-triage',
 ]
+
+it('挂号 Skill 的一次性入口仅人类可签发，不允许指定患者或自报核对结果', async () => {
+  const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-registration/SKILL.md'), 'utf8')
+  const operation = getHisOperation('identity.patient-channel.entry.issue')
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const line = commandLines(skill).find(item => item.startsWith(`clinmesh ${operation.cliPath.join(' ')} `))
+  expect(line).toContain('--yes')
+  expect(inspectExample(program, line!).operation?.id).toBe(operation.id)
+  const input = { scopeKind: 'previsit', scopeId: 'registration-id' }
+  expect(operation.input.parse(input)).toEqual(input)
+  expect(operation.input.safeParse({ ...input, patientId: 'other', verified: true }).success).toBe(false)
+  expect(() => assertCliOperationPolicy({ authMode: 'agent', grantOperationIds: [operation.id],
+    grantPurpose: 'evaluation', operation, worldMode: 'sandbox' })).toThrow(CliProblem)
+})
 
 it('管理员排班 Skill 示例绑定真实目录、窗口输入、撤销原因和人类专属策略', async () => {
   const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
@@ -1662,6 +1731,10 @@ it('keeps concept vocabulary and disease-pack knowledge read-only Skill examples
   expect(doctorSkill).toContain('doctor case disease-packs toggle')
   expect(inpatientSkill).toContain('degradation')
   expect(inpatientSkill).toContain('inpatient disease-packs toggle')
+  for (const [skill, id] of [[doctorSkill, 'doctor.case.disease-packs.toggle'], [inpatientSkill, 'inpatient.disease-packs.toggle']] as const) {
+    expect(skill).toContain('toggle 新写入必须传 `expectedVersion`（创建为 0），缺失或过期均返回 `PACK_BINDING_REV_CONFLICT`')
+    expect(getHisOperation(id).summary).toContain('PACK_BINDING_REV_CONFLICT')
+  }
 
   for (const [skill, path, id] of [
     [doctorSkill, 'doctor case disease-packs list', 'doctor.case.disease-packs.read'],
@@ -1931,6 +2004,9 @@ it('documents sandbox evaluation-only Agent direct-write boundaries across all 8
     'inbound.dead-letters.list',
   ])
   const humanOnlyQueryIds = new Set([
+    'personal-item.list',
+    'voice.ambient-scribe.read',
+    'workspace.events',
     'admin.duty-roster.list',
     'admin.model-usage.feature-quotas.read',
   ])
@@ -2048,6 +2124,10 @@ it('documents workspace.clock.read in clinmesh-shared and reference-data catalog
     readFile(resolve(import.meta.dirname, '../skills/clinmesh-administrator/SKILL.md'), 'utf8'),
   ])
 
+  expect(getHisOperation('workspace.events')).toMatchObject({
+    http: { method: 'GET', path: '/api/his/v1/workspace/events' }, identities: ['human'], skill: 'clinmesh-shared',
+  })
+  expect(sharedSkill).toContain('clinmesh operations schema workspace.events')
   const clockOp = getHisOperation('workspace.clock.read')
   expect(clockOp.http).toMatchObject({ method: 'GET', path: '/api/his/v1/workspace/clock' })
   expect(clockOp.skill).toBe('clinmesh-shared')
@@ -2645,6 +2725,31 @@ it('documents admin.model-usage.feature-quotas.{read,update} in clinmesh-adminis
   }
 })
 
+it('闭环逐版复核示例仅绑定人类医生高风险命令', async () => {
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
+  const line = 'clinmesh longitudinal closure review --input @closure-review.json --idempotency-key <key>'
+  expect(commandLines(skill)).toContain(line)
+  expect(inspectExample(program, line).operation).toMatchObject({
+    id: 'longitudinal.closure.review', risk: 'high-risk-write', identities: ['human'], roles: ['outpatient-doctor'],
+    requirements: { expectedVersions: true, idempotency: 'required' },
+  })
+})
+
+it('检查结果闭环示例绑定纵向模块只读操作与查询参数', async () => {
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
+  for (const [verb, flag] of [['list', 'patient-id'], ['read', 'closure-id']] as const) {
+    const op = getHisOperation(`longitudinal.closure.${verb}`)
+    expect(op.ownerModule).toBe('longitudinal-care')
+    expect(op.risk).toBe('read')
+    expect(op.cliPath).toEqual(['longitudinal', 'closure', verb])
+    const line = `clinmesh longitudinal closure ${verb} --${flag} <${flag}>`
+    expect(commandLines(skill)).toContain(line)
+    expect(inspectExample(program, line).operation?.id).toBe(op.id)
+  }
+})
+
 it('documents clinical-changeset read/propose/edit/adopt/dismiss/sign.preview/sign/recover across clinmesh-doctor and clinmesh-inpatient with valid examples and error contracts', async () => {
   const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
   const [doctorSkill, inpatientSkill] = await Promise.all([
@@ -2687,6 +2792,17 @@ it('documents clinical-changeset read/propose/edit/adopt/dismiss/sign.preview/si
     }
   }
 
+  const preview = getHisOperation('clinical-changeset.sign.preview')
+  const sign = getHisOperation('clinical-changeset.sign')
+  expect(preview.summary).toContain('服务端预演基线')
+  expect(sign.requirements.expectedVersions).toBe(false)
+  for (const text of [sign.summary, doctorSkill]) {
+    expect(text).toContain('服务端预演基线')
+    expect(text).toMatch(/expectedVersions.{0,12}省略.{0,8}完整回显/)
+    expect(text).toMatch(/空表、缺键、增键或改值.{0,20}CHANGESET_PREVIEW_STALE/)
+    expect(text).toMatch(/EXPECTED_VERSION_CONFLICT.{0,60}重新预演.{0,40}payloadDigest.{0,20}previewDigest/)
+  }
+
   for (const [fileLabel, opId] of [
     ['changeset-propose.json', 'clinical-changeset.propose'],
     ['changeset-edit.json', 'clinical-changeset.edit'],
@@ -2702,6 +2818,10 @@ it('documents clinical-changeset read/propose/edit/adopt/dismiss/sign.preview/si
     expect(match, `JSON example for ${fileLabel}`).not.toBeNull()
     const parsedInput = JSON.parse(match![1]!)
     expect(getHisOperation(opId).input.safeParse(parsedInput).success, fileLabel).toBe(true)
+    if (opId === 'clinical-changeset.sign') {
+      expect(parsedInput).not.toHaveProperty('expectedVersions')
+      expect(parsedInput.previewDigest).toMatch(/^[a-f0-9]{64}$/)
+    }
   }
 
   for (const inlineCmd of [
@@ -2892,4 +3012,12 @@ it('documents Tier-2 agent-action.* and agent-write-approval.* operations and --
     operation: proposeOp,
     worldMode: 'sandbox',
   })).toThrow(CliProblem)
+})
+it('本人事项只允许职工按当前岗位查询，示例与受限参数同步', async () => {
+  const operation = getHisOperation('personal-item.list')
+  expect(operation).toMatchObject({ identities: ['human'], skill: 'clinmesh-doctor', cliPath: ['personal-item', 'list'], risk: 'read' })
+  expect(operation.input.safeParse({ patientId: 'foreign' }).success).toBe(false)
+  const skill = await readTextFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
+  expect(skill).toContain('clinmesh operations schema personal-item.list')
+  expect(skill).toContain('clinmesh personal-item list --key <item-key>')
 })

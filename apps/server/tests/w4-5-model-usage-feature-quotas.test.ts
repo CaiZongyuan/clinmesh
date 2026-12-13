@@ -1,3 +1,4 @@
+import { seedPatientChannelPrincipals } from './fixtures/patient-channel-migration.ts'
 import { randomUUID } from 'node:crypto'
 import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -248,6 +249,7 @@ describe('W4-5 model usage feature quotas migration and STRICT table constraints
     expect(plan.some(row => row.detail.includes('model_usage_attempt_in_flight_feature'))).toBe(true)
 
     seedLegacyUsageData(freshDb, { postRebuild: true })
+    seedPatientChannelPrincipals(freshDb)
     expect(freshDb.driver.pragma('foreign_key_check')).toEqual([])
     const freshHash = canonicalStateHash(freshDb)
 
@@ -361,7 +363,7 @@ describe('W4-5 model usage feature quotas migration and STRICT table constraints
     // 真实升级至最新版本
     const upgradeResult = applyMigrations(legacyDb)
     expect(upgradeResult).toEqual({
-      applied: [TARGET_MIGRATION, '0150_clinical-changeset.sql', '0151_agent-action-proposal.sql', '0152_clinician-assistant-actor.sql', '0153_care-team-longitudinal-sources.sql', '0154_bedside-questionnaire-subject-kinds.sql', '0155_duty-roster-entry.sql', '0156_clinical-prompt-action-context.sql', '0157_registration-authority-takeover.sql', '0158_drop-doctor-recommendations.sql', '0159_clinical-reported-facts.sql', '0160_disease-pack-version.sql', '0161_downstream-return.sql', '0162_disease-pack-enablement.sql', '0163_patient-pack-binding.sql'],
+      applied: [TARGET_MIGRATION, '0150_clinical-changeset.sql', '0151_agent-action-proposal.sql', '0152_clinician-assistant-actor.sql', '0153_care-team-longitudinal-sources.sql', '0154_bedside-questionnaire-subject-kinds.sql', '0155_duty-roster-entry.sql', '0156_clinical-prompt-action-context.sql', '0157_registration-authority-takeover.sql', '0158_drop-doctor-recommendations.sql', '0159_clinical-reported-facts.sql', '0160_disease-pack-version.sql', '0161_downstream-return.sql', '0162_disease-pack-enablement.sql', '0163_patient-pack-binding.sql', '0166_diagnostic-closure.sql', '0167_external-report-placer.sql', '0168_patient-channel-session.sql', '0169_patient-channel-consent.sql', '0170_ambient-scribe.sql', '0172_changeset-return-source.sql', '0173_subject-stage-audit.sql'],
       schemaVersion: expectedSchemaVersion(),
     })
     expect(legacyDb.diagnostics().foreignKeys).toBe(true)

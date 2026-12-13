@@ -80,6 +80,11 @@ export interface CareTeamServiceOptions {
  * - 暴露低层转交前置阻塞扩展点（`registerTransferBlocker`）供高层模块在 `link` 阶段注入守卫。
  */
 export class CareTeamService implements CareTeamServicePort {
+  findOutpatientCaseId(scope: Pick<ActorContext, 'workspaceId' | 'epoch'>, assignmentId: string) {
+    const assignment = this.#repository.findAssignmentById(scope, assignmentId)
+    return assignment?.subjectKind === 'outpatient' ? assignment.subjectId : undefined
+  }
+
   readonly #repository: CareTeamRepository
   readonly #fhir: FhirRepository
   readonly #commands: CommandExecutor
@@ -367,6 +372,12 @@ export class CareTeamService implements CareTeamServicePort {
       sourceReference: input.sourceReference,
       replaceExistingAssignmentId: existing?.assignmentId,
     })
+  }
+
+  activeClosureBackup(actor: ActorContext, closureId: string) {
+    return this.#repository.listAssignmentsBySubject(actor, {
+      subjectKind: 'diagnostic-closure', subjectId: closureId, status: 'active',
+    }).findLast(row => row.teamRole === 'backup-doctor')?.practitionerRoleId ?? undefined
   }
 
   recordBackupDoctorTakeover(

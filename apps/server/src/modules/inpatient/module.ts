@@ -185,6 +185,7 @@ function createInpatientSubjectResolver(
       const sourceCaseId = admissions.findAdmissionSourceCaseId(scope, admissionId)
       return {
         admissionId: row.admission_id,
+        writable: row.status === 'admitted' && admissions.findAdmissionRecordStatus(scope, admissionId) !== 'archived',
         departmentId: row.organization_id,
         wardId: row.ward_id,
         patientId: row.patient_id,

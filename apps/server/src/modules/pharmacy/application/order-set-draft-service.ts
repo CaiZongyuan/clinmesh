@@ -1,3 +1,4 @@
+import type { PharmacyActiveRuntimeSummary } from '../ports.ts'
 import type { ClinicalScoreBundle } from '@clinmesh/contracts/clinical-scores'
 import type { PackSourceSummary } from '@clinmesh/contracts/guideline-topics'
 import { laboratoryServiceSnapshotSchema } from '@clinmesh/contracts/his'
@@ -158,6 +159,12 @@ export class OrderSetDraftService {
     }
   }
 
+  #subjectRuntime(context: ActorContext, subject: { id: string; kind: 'outpatient' | 'inpatient'; patientId: string }, evaluatedAt: string) {
+    const activeRuntime = this.#diseasePacks?.activeRuntimeSummaryForSubject(context, subject, evaluatedAt)
+    const registry = activeRuntime?.registry ?? this.#diseasePacks?.registryForSubject?.(context, subject) ?? this.#diseasePacks?.registry
+    return { activeRuntime, registry }
+  }
+
   readOutpatient(context: ActorContext, caseId: string, templateId?: OrderSetTemplateId): OrderSetDraftBundle {
     const auditInput = templateId === undefined ? { caseId } : { caseId, templateId }
     try {
@@ -172,7 +179,7 @@ export class OrderSetDraftService {
         throw createPharmacyWorkflowError(this.#context, 'WORKFLOW_CONFLICT', '未找到门诊病例')
       }
       const evaluatedAt = this.#context.virtualTime(context)
-      const activeRuntime = this.#diseasePacks?.activeRuntimeSummaryForSubject(
+      const { activeRuntime, registry } = this.#subjectRuntime(
         context,
         { id: caseId, kind: 'outpatient', patientId: row.patient_id },
         evaluatedAt,
@@ -188,7 +195,7 @@ export class OrderSetDraftService {
           'ORDER_SET_SCOPE_NOT_APPLICABLE',
         ),
         activeRuntime,
-        this.#diseasePacks?.registryForSubject?.(context, { id: caseId, kind: 'outpatient' }) ?? this.#diseasePacks?.registry,
+        registry,
       )
       const scores = this.#cds.outpatientClinicalScoreSnapshot(context, caseId)
       const vitals = scores.vitalSigns
@@ -266,13 +273,12 @@ export class OrderSetDraftService {
         }
       }
       const evaluatedAt = this.#context.virtualTime(context)
-      const activeRuntime = this.#diseasePacks?.activeRuntimeSummaryForSubject(
+      const { activeRuntime, registry } = this.#subjectRuntime(
         context,
         { id: admissionId, kind: 'inpatient', patientId: binding.patientId },
         evaluatedAt,
       )
-      const entries = this.#inpatientTemplates(templateId, surgeryContext, activeRuntime,
-        this.#diseasePacks?.registryForSubject?.(context, { id: admissionId, kind: 'inpatient' }) ?? this.#diseasePacks?.registry)
+      const entries = this.#inpatientTemplates(templateId, surgeryContext, activeRuntime, registry)
       const scores = this.#cds.inpatientClinicalScoreSnapshot(context, admissionId)
       const weighted = this.#cds.latestInpatientVitalSignsWithWeight(context, admissionId)
       const facts = this.#facts(
@@ -408,7 +414,7 @@ export class OrderSetDraftService {
   #inpatientTemplates(
     templateId: OrderSetTemplateId | undefined,
     surgeryContext: { readonly procedureCode: string; readonly procedureDisplay: string } | undefined,
-    activeRuntime?: { readonly allowedPackOrderSetIds: readonly string[]; readonly hasStageScopeRestriction: boolean },
+    activeRuntime?: PharmacyActiveRuntimeSummary,
     registry = this.#diseasePacks?.registry,
   ): RegisteredOrderSetTemplateEntry[] {
     if (templateId === undefined) {
@@ -417,6 +423,7 @@ export class OrderSetDraftService {
         : undefined
       return listRegisteredOrderSetEntries(registry).filter(entry =>
         entry.template.scopes.includes('inpatient')
+        && (!entry.ownerPack || !activeRuntime?.blockedPackIds?.includes(entry.ownerPack.packId))
         && (entry.ownerPack === undefined || allowedPackIds === undefined || allowedPackIds.has(entry.template.id))
         && (surgeryContext === undefined
           ? entry.template.applicableProcedureCodes === undefined
@@ -454,7 +461,7 @@ export class OrderSetDraftService {
     scope: OrderSetScope,
     templateId: OrderSetTemplateId | undefined,
     conflict: (reason: string) => Error,
-    activeRuntime?: { readonly allowedPackOrderSetIds: readonly string[]; readonly hasStageScopeRestriction: boolean },
+    activeRuntime?: PharmacyActiveRuntimeSummary,
     registry = this.#diseasePacks?.registry,
   ): RegisteredOrderSetTemplateEntry[] {
     if (templateId === undefined) {
@@ -463,10 +470,14 @@ export class OrderSetDraftService {
         : undefined
       return listRegisteredOrderSetEntries(registry).filter(entry => (
         entry.template.scopes.includes(scope)
+        && (!entry.ownerPack || !activeRuntime?.blockedPackIds?.includes(entry.ownerPack.packId))
         && (entry.ownerPack === undefined || allowedPackIds === undefined || allowedPackIds.has(entry.template.id))
       ))
     }
     const entry = getOrderSetTemplateEntry(templateId, registry)
+    if (entry.ownerPack && activeRuntime?.blockedPackIds?.includes(entry.ownerPack.packId)) {
+      throw conflict('本次就诊未采用对应专病包，无法生成组套')
+    }
     if (!entry.template.scopes.includes(scope)) {
       throw conflict(`组套 ${entry.template.titleZh} 不适用于${scope === 'outpatient' ? '门诊' : '住院'}`)
     }

@@ -130,6 +130,11 @@ const CANONICAL_MODULE_METADATA: Readonly<Record<ClinMeshModuleId, CanonicalModu
     implementedInModuleHost: true,
     summary: 'Inpatient admission, ward/bed allocation, transfers, surgery/PCI workflows, discharge, and medical records',
   },
+  'longitudinal-care': {
+    dependsOn: ['identity'],
+    implementedInModuleHost: true,
+    summary: 'Diagnostic closure and pending outpatient report handoff',
+  },
   'clinical-proposal': {
     dependsOn: ['identity'],
     implementedInModuleHost: true,

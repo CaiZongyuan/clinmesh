@@ -120,6 +120,7 @@ const MODULE_LABELS: Readonly<Record<ClinMeshModuleId, { readonly zh: string; re
   'remote-distribution': { zh: '远端分发仓库（Local / S3 / HF）', en: 'Remote Distribution (Local / S3 / HF)' },
   outpatient: { zh: '门诊全流程工作台', en: 'Outpatient Workflows' },
   inpatient: { zh: '住院与手术工作台', en: 'Inpatient & Surgery Workflows' },
+  'longitudinal-care': { zh: '纵向照护', en: 'Longitudinal Care' },
   'clinical-proposal': { zh: '待签批变更与智能体提案', en: 'Clinical Changeset & Proposals' },
   'case-simulation': { zh: '病例仿真与患者代理引擎', en: 'Case Simulation & Personas' },
   'agent-runtime': { zh: '临床助手与持久化智能体', en: 'Clinician Agent Runtime' },

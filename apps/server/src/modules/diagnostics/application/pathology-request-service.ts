@@ -189,7 +189,7 @@ export class PathologyRequestService {
   }
 
   /**
-   * 阅片读取的授权：当前 Workspace/Epoch 内已发布且未取消的病理检查，执行者是门诊医生并且是该病例的责任医生。
+   * 阅片读取的授权：当前 Workspace/Epoch 内已发布且未取消的病理检查，执行者是门诊医生具备病例读取权或对应报告复核授权。
    * 岗位不符时抛出权限错误；不是病理检查时返回 undefined，交给其他影像来源判断；责任不符时抛出权限错误。
    */
   studyAccess(context: ActorContext, studyId: string) {
@@ -197,11 +197,10 @@ export class PathologyRequestService {
     this.#assertRole(context, ['outpatient-doctor'])
     const study = this.#repository.findPublishedPathologyStudy(context, studyId)
     if (study === undefined) return undefined
-    if (this.#host.assertCaseReadable !== undefined) {
-      this.#host.assertCaseReadable(context, study.case_id)
-    } else {
-      this.#host.assertCaseResponsibility(context, study.case_id)
-    }
+    this.#requests.assertStudyReadable(context, pathologyRequestPolicy, () => {
+      if (this.#host.assertCaseReadable) this.#host.assertCaseReadable(context, study.case_id)
+      else this.#host.assertCaseResponsibility(context, study.case_id)
+    }, () => this.#requiredRequest(context, study.request_id))
     return {
       assetId: study.asset_id,
       assetOutput: JSON.parse(study.asset_output_json) as unknown,
@@ -945,6 +944,38 @@ export class PathologyRequestService {
     })
   }
 
+  applyAcknowledgement(transaction: CommandTransaction, input: {
+    context: ActorContext; requestId: string; diagnosticReportId: string
+    expectedRequestVersion: number; expectedVersions: Record<string, string>; studyAvailable: boolean; validateExisting?: boolean
+  }) {
+    this.#assertRole(input.context, ['outpatient-doctor'])
+    this.#host.assertExpectedVersions(input.expectedVersions, [`DiagnosticReport/${input.diagnosticReportId}`])
+    const request = this.#requiredRequest(input.context, input.requestId)
+    return this.#requests.acknowledge(
+      pathologyRequestPolicy,
+      transaction,
+      input.context,
+      request,
+      {
+        validateExisting: input.validateExisting === true,
+        assertReportContent: () => {
+          this.#reportContent(input.context, input.diagnosticReportId)
+          // 切片丢失或损坏时保留报告，但不开放新的确认。
+          if (!input.studyAvailable) {
+            throw createDiagnosticsWorkflowError(
+              this.#contextPort,
+              'IMAGING_STUDY_UNAVAILABLE',
+              'The slide is not available for viewing; the report cannot be acknowledged',
+            )
+          }
+        },
+        diagnosticReportId: input.diagnosticReportId,
+        expectedRequestVersion: input.expectedRequestVersion,
+        now: this.#host.virtualTime(input.context),
+      },
+    )
+  }
+
   acknowledge(input: {
     context: ActorContext
     diagnosticReportId: string
@@ -989,31 +1020,7 @@ export class PathologyRequestService {
       },
       operation: 'pathology-report.acknowledge',
     }, (transaction) => {
-      this.#assertRole(input.context, ['outpatient-doctor'])
-      this.#host.assertExpectedVersions(input.expectedVersions, [`DiagnosticReport/${input.diagnosticReportId}`])
-      const request = this.#requiredRequest(input.context, input.requestId)
-      const acknowledgement = this.#requests.acknowledge(
-        pathologyRequestPolicy,
-        transaction,
-        input.context,
-        request,
-        {
-          assertReportContent: () => {
-            this.#reportContent(input.context, input.diagnosticReportId)
-            // 切片丢失或损坏时保留报告，但不开放新的确认。
-            if (!input.studyAvailable) {
-              throw createDiagnosticsWorkflowError(
-                this.#contextPort,
-                'IMAGING_STUDY_UNAVAILABLE',
-                'The slide is not available for viewing; the report cannot be acknowledged',
-              )
-            }
-          },
-          diagnosticReportId: input.diagnosticReportId,
-          expectedRequestVersion: input.expectedRequestVersion,
-          now: this.#host.virtualTime(input.context),
-        },
-      )
+      const acknowledgement = this.applyAcknowledgement(transaction, input)
       return {
         data: {
           acknowledgementId: acknowledgement.acknowledgementId,
@@ -1084,6 +1091,7 @@ export class PathologyRequestService {
           }
         : {}),
       operation: 'pathology-report.correct',
+      contextRequirement: 'current',
     }, (transaction) => {
       if ('error' in input.resolution) throw input.resolution.error
       const { result } = input.resolution
@@ -1391,6 +1399,10 @@ export class PathologyRequestService {
   }
 
   /** 从当前报告沿修订关系回溯到首份报告，按签发顺序返回。 */
+  readReviewReport(context: ActorContext, requestId: string, reportId: string) {
+    return this.#reportVersions(context, this.#requiredRequest(context, requestId), reportId).at(-1)
+  }
+
   #reportVersions(context: ActorContext, request: PathologyRequestRow, diagnosticReportId: string) {
     const requestId = request.request_id
     const sourceProcedure = pathologySourceProcedureSchema.parse(JSON.parse(request.source_procedure_json))
@@ -1418,7 +1430,7 @@ export class PathologyRequestService {
     return chain.reverse().map((entry, index) => {
       const content = this.#reportContent(context, entry.diagnosticReportId)
       const resource = this.#fhir.read(context, 'DiagnosticReport', entry.diagnosticReportId)
-      const acknowledgement = this.#repository.findReportAcknowledgement(context, entry.diagnosticReportId)
+      const acknowledgement = this.#repository.findReportAcknowledgement(context, entry.diagnosticReportId, Number(resource.meta!.versionId))
       return pathologyReportSchema.parse({
         ...(acknowledgement === undefined
           ? {}

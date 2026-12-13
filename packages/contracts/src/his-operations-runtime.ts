@@ -1,4 +1,7 @@
-import { confirmPatientPackBindingInputSchema, confirmPatientPackBindingResponseSchema, readPatientPackBindingsInputSchema, readPatientPackBindingsResponseSchema } from './patient-pack-binding.ts'
+import { reviewOperationSchema, reviewResponseSchema, closureListQuerySchema, closureListResponseSchema, closureReadQuerySchema, closureReadResponseSchema } from './longitudinal-care.ts'
+import { issueEntryInputSchema, issueEntryResponseSchema } from './patient-channel-issue.ts'
+import { subjectPackKeySchema, subjectPackWriteInputSchema, subjectPackWriteResponseSchema, subjectPackReadResponseSchema, confirmPatientPackBindingInputSchema, confirmPatientPackBindingResponseSchema, readPatientPackBindingsInputSchema, readPatientPackBindingsResponseSchema } from './patient-pack-binding.ts'
+import { exitImpactInputSchema, exitImpactResponseSchema, exitPatientPackBindingInputSchema } from './patient-pack-binding.ts'
 import {
   dutyRosterCommandResponseSchema, listDutyRosterQuerySchema, listDutyRosterResponseSchema,
   revokeDutyRosterInputSchema, setDutyRosterInputSchema,
@@ -61,6 +64,8 @@ import {
   proposeClinicalChangesetInputSchema,
   proposeClinicalChangesetResponseSchema,
   readClinicalChangesetQuerySchema,
+  personalItemsQuerySchema,
+  personalItemsResponseSchema,
   readClinicalChangesetResponseSchema,
   recoverClinicalChangesetInputSchema,
   recoverClinicalChangesetResponseSchema,
@@ -378,6 +383,7 @@ import {
   returnPrescriptionResponseSchema,
   prescriptionReviewResponseSchema,
   withdrawPrescriptionResponseSchema,
+  workspaceEventFrameSchema,
   workspaceClockSchema,
 } from './his.ts'
 import {
@@ -1101,6 +1107,10 @@ const bodyEncoders = {
       = retryLaboratoryResultGenerationOperationInputSchema.parse(rawInput)
     return commandBody({ [`Task/${taskId}`]: taskVersion }, input)
   },
+  'longitudinal.closure.review': (rawInput: unknown) => {
+    const { closureId: _closureId, ...input } = reviewOperationSchema.parse(rawInput)
+    return commandBody({ [`DiagnosticReport/${input.reportId}`]: String(input.reportVersion) }, input)
+  },
   'laboratory-report.acknowledge': (rawInput: unknown) => {
     const {
       diagnosticReportId: _diagnosticReportId,
@@ -1327,7 +1337,15 @@ export interface HisOperationRuntimeDefinition {
   output: z.ZodType
 }
 
+import { ambientActions, ambientControls, ambientQuerySchema, ambientSessionSchema, ambientViewSchema } from './voice.ts'
+
 const rawOperationRuntimeDefinitions = [
+  { id: 'voice.ambient-scribe.read', http: { method: 'GET', path: '/api/his/v1/voice/ambient-scribe' }, input: ambientQuerySchema, output: ambientViewSchema },
+  ...ambientActions.map(action => ({
+    id: `voice.ambient-scribe.${action}`,
+    http: { method: 'POST' as const, path: `/api/his/v1/voice/ambient-scribe/${action}`, encodeBody: (raw: unknown) => ({ input: ambientControls[action].parse(raw) }) },
+    input: ambientControls[action], output: commandResponseSchema(ambientSessionSchema),
+  })),
   {
     id: 'payment.multi-charge.confirm',
     http: { method: 'POST', path: '/api/his/v1/payments/:previewId/actions/confirm-multi-charge' },
@@ -1753,6 +1771,12 @@ const rawOperationRuntimeDefinitions = [
     output: createStaffAccountResponseSchema,
   },
   {
+    id: 'identity.patient-channel.entry.issue',
+    http: { method: 'POST', path: '/api/his/v1/identity/patient-channel/entries', encodeBody: raw => ({ input: issueEntryInputSchema.parse(raw) }) },
+    input: issueEntryInputSchema,
+    output: issueEntryResponseSchema,
+  },
+  {
     id: 'admin.duty-roster.list',
     http: { method: 'GET', path: '/api/his/v1/admin/duty-roster' },
     input: listDutyRosterQuerySchema,
@@ -1791,6 +1815,25 @@ const rawOperationRuntimeDefinitions = [
     id: 'care-team.transfer',
     input: transferCareTeamInputSchema,
     output: transferCareTeamResponseSchema,
+  },
+  hisOp('longitudinal.closure.review', 'POST', '/api/his/v1/longitudinal/closures/:closureId/actions/review', reviewOperationSchema, reviewResponseSchema),
+  {
+    http: { method: 'GET', path: '/api/his/v1/longitudinal/closures' },
+    id: 'longitudinal.closure.list',
+    input: closureListQuerySchema,
+    output: closureListResponseSchema,
+  },
+  {
+    http: { method: 'GET', path: '/api/his/v1/longitudinal/closures/:closureId' },
+    id: 'longitudinal.closure.read',
+    input: closureReadQuerySchema,
+    output: closureReadResponseSchema,
+  },
+  {
+    http: { method: 'GET', path: '/api/his/v1/clinical-changesets/my-items' },
+    id: 'personal-item.list',
+    input: personalItemsQuerySchema,
+    output: personalItemsResponseSchema,
   },
   {
     http: {
@@ -2021,6 +2064,22 @@ const rawOperationRuntimeDefinitions = [
     output: readPatientPackBindingsResponseSchema,
   },
   {
+    id: 'doctor.patient.disease-pack-binding.exit-impact.read',
+    http: { method: 'GET', path: '/api/his/v1/patients/:patientId/disease-pack-bindings/:packId/exit-impact' },
+    input: exitImpactInputSchema, output: exitImpactResponseSchema,
+  },
+  {
+    id: 'doctor.patient.disease-pack-binding.exit',
+    http: {
+      method: 'POST', path: '/api/his/v1/patients/:patientId/disease-pack-bindings/exit',
+      encodeBody: (raw: unknown) => {
+        const { patientId: _patientId, ...input } = exitPatientPackBindingInputSchema.parse(raw)
+        return { input }
+      },
+    },
+    input: exitPatientPackBindingInputSchema, output: confirmPatientPackBindingResponseSchema,
+  },
+  {
     id: 'doctor.patient.disease-pack-binding.confirm',
     http: {
       method: 'POST', path: '/api/his/v1/patients/:patientId/disease-pack-bindings/confirm',
@@ -2032,6 +2091,22 @@ const rawOperationRuntimeDefinitions = [
     input: confirmPatientPackBindingInputSchema,
     output: confirmPatientPackBindingResponseSchema,
   },
+  {
+    id: 'doctor.patient.disease-pack-binding.subject.read',
+    http: { method: 'GET', path: '/api/his/v1/patients/:patientId/disease-pack-bindings/subjects/:subjectKind/:subjectId' },
+    input: subjectPackKeySchema, output: subjectPackReadResponseSchema,
+  },
+  ...(['adopt', 'disable'] as const).map(action => ({
+    id: `doctor.patient.disease-pack-binding.${action}` as const,
+    http: {
+      method: 'POST' as const, path: `/api/his/v1/patients/:patientId/disease-pack-bindings/${action}` as const,
+      encodeBody: (raw: unknown) => {
+        const { patientId: _patientId, ...input } = subjectPackWriteInputSchema.parse(raw)
+        return { input }
+      },
+    },
+    input: subjectPackWriteInputSchema, output: subjectPackWriteResponseSchema,
+  })),
   {
     http: { method: 'GET', path: '/api/his/v1/outpatient/cases/:caseId/disease-packs' },
     id: 'doctor.case.disease-packs.read',
@@ -2443,6 +2518,15 @@ const rawOperationRuntimeDefinitions = [
     id: 'prescription.dispense',
     input: prescriptionDispenseOperationInputSchema,
     output: dispenseResponseSchema,
+  },
+  {
+    http: {
+      method: 'GET',
+      path: '/api/his/v1/workspace/events',
+    },
+    id: 'workspace.events',
+    input: emptyInputSchema,
+    output: workspaceEventFrameSchema,
   },
   {
     http: {

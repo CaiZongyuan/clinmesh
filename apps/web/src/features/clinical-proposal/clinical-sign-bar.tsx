@@ -1,4 +1,4 @@
-import type { AgentActionProposal } from '@clinmesh/contracts/agent-actions'
+import type { AgentActionApproveResponseData, AgentActionProposal, AgentActionRejectResponseData } from '@clinmesh/contracts/agent-actions'
 import {
   previewClinicalChangesetSignInputSchema,
   CLINICAL_PROPOSAL_ERROR_CODES,
@@ -41,6 +41,7 @@ import {
   XIcon,
 } from 'lucide-react'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { locateSignIssues, outpatientSignFacts, type SignItemName } from './outpatient-sign-facts.ts'
 import { ApiClientError } from '../../shell/api-client.ts'
 import { WorkspaceActionBar } from '../../shell/workspace-card-layout.tsx'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
@@ -122,6 +123,57 @@ function extractProposalSummary(proposal: AgentActionProposal, zh: boolean): str
   return zh ? `待批准操作（${proposal.operationId}）` : `Pending action (${proposal.operationId})`
 }
 
+// 与 agentActionApproveInputSchema 的单次提交上限一致。
+const APPROVAL_BATCH_LIMIT = 50
+
+function approvalReason(code: string | undefined, zh: boolean, operationId?: string) {
+  switch (code) {
+    case 'VERSION_CONFLICT':
+      if (operationId === 'inpatient.drg.review.todo.act') return zh ? '待办版本已变化' : 'Task version changed'
+      return zh ? '记录版本变化，请重新核对' : 'Record version changed. Review again.'
+    case 'PROPOSAL_NOT_BATCH_APPROVABLE':
+      return zh ? '审批策略已变更，请逐条批准' : 'Approval policy changed. Approve individually.'
+    case 'PROPOSAL_SELF_APPROVAL_FORBIDDEN':
+      return zh ? '不能审批本人提出的操作' : 'You cannot approve your own proposal.'
+    case 'PROPOSAL_NOT_PENDING':
+      return zh ? '提议已不在待批状态' : 'Proposal is no longer pending.'
+    case 'PROPOSAL_NOT_FOUND':
+      return zh ? '找不到该提议' : 'Proposal not found.'
+    case 'FORBIDDEN':
+      return zh ? '当前角色无审批权限' : 'Your role cannot approve this proposal.'
+    default:
+      return zh ? '审批未完成，请刷新后核对提议状态' : 'Approval incomplete. Refresh to check the proposal status.'
+  }
+}
+
+function approvalError(error: unknown, zh: boolean) {
+  return approvalReason(error instanceof ApiClientError ? error.code : undefined, zh)
+}
+
+interface ApprovalFeedback {
+  proposal: AgentActionProposal
+  success: boolean
+  terminal: boolean
+  message: string
+}
+
+function ProposalDetails({ proposal, zh }: { proposal: AgentActionProposal; zh: boolean }) {
+  const patientLevel = proposal.subjectKind === 'patient' || proposal.subjectKind === null
+  const parameters = proposal.input && typeof proposal.input === 'object' && !Array.isArray(proposal.input)
+    ? Object.entries(proposal.input).map(([key, value]) => `${key} = ${JSON.stringify(value)}`).join(' · ')
+    : JSON.stringify(proposal.input)
+  return (
+    <div className="min-w-0 flex-1 basis-48 space-y-1 wrap-anywhere">
+      <span className="font-medium">{extractProposalSummary(proposal, zh)}</span>
+      <p>{patientLevel
+        ? (zh ? `患者级 · ${proposal.patientId}` : `Patient · ${proposal.patientId}`)
+        : (zh ? `当前就诊 · ${proposal.subjectId}` : `Current visit · ${proposal.subjectId}`)}</p>
+      <p>{zh ? '参数' : 'Parameters'} · {parameters || '—'}</p>
+      <p className="whitespace-pre-wrap">{zh ? '理由' : 'Rationale'} · {proposal.rationale}</p>
+    </div>
+  )
+}
+
 export interface ClinicalSignBarProps {
   readonly changeset: ClinicalChangesetView | null
   readonly pendingActionProposals: readonly AgentActionProposal[]
@@ -137,13 +189,15 @@ export interface ClinicalSignBarProps {
     readonly expectedVersions: Record<string, string>
     readonly groupOverrides?: readonly ChangesetGroupClinicalOverrideInput[]
   }) => Promise<unknown>
-  readonly onApproveActionProposals: (proposalIds: readonly string[]) => Promise<unknown>
-  readonly onRejectActionProposal: (proposalId: string) => Promise<unknown>
+  readonly onApproveActionProposals: (proposalIds: readonly string[]) => Promise<AgentActionApproveResponseData>
+  readonly onRejectActionProposal: (proposalId: string) => Promise<AgentActionRejectResponseData>
   readonly onNavigateToSection?: ((section: OutpatientChangesetSection) => void) | undefined
   readonly onFocusRecovery?: (() => void) | undefined
   readonly onPreviewResultChange?: ((preview: ClinicalChangesetSignPreviewResult | null) => void) | undefined
   readonly ariaLabel?: string | undefined
+  readonly fallback?: ReactNode
   readonly center?: ReactNode
+  readonly getItemName?: SignItemName
   readonly getGroupLabel?: ((group: ClinicalChangesetGroupView) => string) | undefined
   readonly className?: string | undefined
 }
@@ -157,10 +211,10 @@ export interface ClinicalSignBarProps {
  */
 export function ClinicalSignBar({
   changeset,
-  pendingActionProposals,
+  pendingActionProposals: proposals,
   locale,
   previewPending = false,
-  signPending = false,
+  signPending: mutationPending = false,
   approvalPending = false,
   onPreviewSign,
   onSign,
@@ -169,9 +223,11 @@ export function ClinicalSignBar({
   onNavigateToSection,
   onFocusRecovery,
   onPreviewResultChange,
+  fallback,
   center,
   ariaLabel,
   getGroupLabel,
+  getItemName,
   className,
 }: ClinicalSignBarProps): React.JSX.Element | null {
   const zh = locale === 'zh-CN'
@@ -193,6 +249,8 @@ export function ClinicalSignBar({
   // 预演与确认状态
   const [activePreview, setActivePreview] = useState<ClinicalChangesetSignPreviewResult | null>(null)
   const [confirmationMode, setConfirmationMode] = useState<'idle' | 'inline' | 'summary'>('idle')
+  const [submitting, setSubmitting] = useState(false)
+  const signPending = submitting || mutationPending
   const [prerequisiteNotice, setPrerequisiteNotice] = useState<PrerequisiteUnsignedNotice | null>(null)
   const [overrideReasonCode, setOverrideReasonCode] = useState<ClinicalOverrideReason>('clinical-judgement')
   const [overrideNote, setOverrideNote] = useState('')
@@ -209,14 +267,39 @@ export function ClinicalSignBar({
     })
   }, [signableIdsKey, signableGroups])
 
-  // changeset rev 变化时清除过期的原位确认态，避免用旧 digest 误签
+  // 变更或修订切换时清除旧确认，避免用旧摘要签出新内容。
   useEffect(() => {
-    if (activePreview !== null && changeset !== null && activePreview.rev !== changeset.rev) {
+    if (activePreview !== null && (
+      activePreview.rev !== changeset?.rev
+      || (activePreview.subjectKind === 'outpatient' && activePreview.changesetId !== changeset.changesetId)
+    )) {
       setActivePreview(null)
       setConfirmationMode('idle')
       onPreviewResultChange?.(null)
     }
   }, [activePreview, changeset, onPreviewResultChange])
+
+  const [results, setResults] = useState<ApprovalFeedback[]>([])
+  const [completed, setCompleted] = useState<ReadonlySet<string>>(() => new Set())
+  const pendingActionProposals = proposals.filter(item => !completed.has(item.proposalId))
+  const feedback = results.length > 0 ? (
+    <section aria-live="polite" className="max-h-[30vh] overflow-y-auto rounded-md border bg-card p-2 text-xs">
+      <div className="flex items-center justify-between">
+        <strong>{zh ? '审批结果' : 'Approval results'}</strong>
+        <Button type="button" size="sm" variant="ghost" onClick={() => setResults([])}>
+          {zh ? '关闭结果' : 'Dismiss results'}
+        </Button>
+      </div>
+      <ul className="space-y-2">
+        {results.map(({ proposal, message, success }) => (
+          <li key={proposal.proposalId} className="border-t pt-1">
+            <strong className={success ? 'text-foreground' : 'text-destructive'}>{message}</strong>
+            <ProposalDetails proposal={proposal} zh={zh} />
+          </li>
+        ))}
+      </ul>
+    </section>
+  ) : null
 
   // 若无任何待批准项则自动收起审批展开区
   useEffect(() => {
@@ -229,10 +312,13 @@ export function ClinicalSignBar({
     () => signableGroups.filter(group => !unselectedIds.has(group.groupId)),
     [signableGroups, unselectedIds],
   )
-  const batchApprovableProposals = useMemo(
-    () => pendingActionProposals.filter(item => item.approvalMode === 'batch'),
-    [pendingActionProposals],
-  )
+  const batchApprovableProposals = pendingActionProposals.filter(item => item.approvalMode === 'batch')
+
+  const batch = batchApprovableProposals.slice(0, APPROVAL_BATCH_LIMIT)
+  const limited = batch.length < batchApprovableProposals.length
+  const batchLabel = limited
+    ? (zh ? `批准前 ${batch.length} 条可批项（共 ${batchApprovableProposals.length} 条）` : `Approve first ${batch.length} of ${batchApprovableProposals.length} eligible actions`)
+    : (zh ? `全部批准（${batch.length}）` : `Approve all (${batch.length})`)
 
   const signableCount = signableGroups.length
   const selectedCount = selectedGroups.length
@@ -242,7 +328,7 @@ export function ClinicalSignBar({
 
   // B1：无已采纳待签批内容且无待批准操作时不出现（不保留空栏）
   if (signableCount === 0 && pendingApprovalCount === 0) {
-    return null
+    return feedback || fallback ? <>{feedback}{fallback}</> : null
   }
 
   const toggleGroupSelection = (groupId: string, checked: boolean) => {
@@ -339,8 +425,24 @@ export function ClinicalSignBar({
   const trimmedOverrideNote = overrideNote.trim()
   const overrideReady = !requiresOverrideNote || trimmedOverrideNote.length >= 4
 
+  const factsByGroup = new Map<string, ReturnType<typeof outpatientSignFacts>>()
+  let namesReady = true
+  if (activePreview?.subjectKind === 'outpatient') {
+    for (const id of activePreview.selectedGroupIds) {
+      const selected = signableGroups.find(group => group.groupId === id)
+      if (!selected || changeset?.rev !== activePreview.rev || changeset.changesetId !== activePreview.changesetId) {
+        namesReady = false
+        continue
+      }
+      const facts = outpatientSignFacts(selected, zh, getItemName)
+      factsByGroup.set(id, facts)
+      if (facts.some(fact => fact.unresolved)) namesReady = false
+    }
+  }
+
   const executeSign = async () => {
-    if (activePreview === null || !activePreview.canSign || !overrideReady) return
+    if (signPending || activePreview === null || !activePreview.canSign || !namesReady || !overrideReady) return
+    setSubmitting(true)
     setActionError(null)
     const groupOverrides: ChangesetGroupClinicalOverrideInput[] = overridableGroupsInPreview.map(
       ({ group, alertCodes }) => ({
@@ -365,34 +467,43 @@ export function ClinicalSignBar({
       resetConfirmation()
     } catch (error) {
       setActionError(formatSignBarError(error, locale))
+    } finally {
+      setSubmitting(false)
     }
   }
 
-  const handleApproveOne = async (proposalId: string) => {
-    setActionError(null)
+  const recordResults = (entries: ApprovalFeedback[]) => {
+    const ids = new Set(entries.map(item => item.proposal.proposalId))
+    setResults(previous => [...entries, ...previous.filter(item => !ids.has(item.proposal.proposalId))])
+    setCompleted(previous => new Set([...previous, ...entries.filter(item => item.terminal).map(item => item.proposal.proposalId)]))
+  }
+
+  const approve = async (selected: readonly AgentActionProposal[]) => {
     try {
-      await onApproveActionProposals([proposalId])
+      const response = await onApproveActionProposals(selected.map(item => item.proposalId))
+      recordResults(selected.map(proposal => {
+        const matches = response.results.filter(item => item.proposalId === proposal.proposalId)
+        const result = matches.length === 1 ? matches[0] : undefined
+        const target = result?.proposal?.proposalId === proposal.proposalId ? result.proposal : null
+        const success = result?.ok === true && result.error === null && target?.status === 'executed'
+        const message = success ? (zh ? '已执行' : 'Executed')
+          : result?.error ? `${zh ? '执行失败' : 'Execution failed'} · ${approvalReason(result.error.code, zh, proposal.operationId)}`
+            : (zh ? '执行结果未确认' : 'Execution unconfirmed')
+        return { proposal, success, message, terminal: target !== null && target.status !== 'pending' }
+      }))
     } catch (error) {
-      setActionError(formatSignBarError(error, locale))
+      recordResults(selected.map(proposal => ({ proposal, success: false, terminal: false, message: approvalError(error, zh) })))
     }
   }
 
-  const handleApproveAllBatch = async () => {
-    if (batchApprovableProposals.length === 0) return
-    setActionError(null)
+  const reject = async (proposal: AgentActionProposal) => {
     try {
-      await onApproveActionProposals(batchApprovableProposals.map(item => item.proposalId))
+      const response = await onRejectActionProposal(proposal.proposalId)
+      const success = response.proposal.proposalId === proposal.proposalId && response.proposal.status === 'rejected'
+      recordResults([{ proposal, success, terminal: success, message: success
+        ? (zh ? '已拒绝' : 'Rejected') : (zh ? '拒绝结果未确认' : 'Rejection unconfirmed') }])
     } catch (error) {
-      setActionError(formatSignBarError(error, locale))
-    }
-  }
-
-  const handleRejectOne = async (proposalId: string) => {
-    setActionError(null)
-    try {
-      await onRejectActionProposal(proposalId)
-    } catch (error) {
-      setActionError(formatSignBarError(error, locale))
+      recordResults([{ proposal, success: false, terminal: false, message: approvalError(error, zh) }])
     }
   }
 
@@ -491,10 +602,11 @@ export function ClinicalSignBar({
         </div>
       ) : null}
 
+      {feedback}
       {approvalsExpanded && pendingApprovalCount > 0 ? (
         <div
           data-changeset-approvals-drawer="true"
-          className="flex flex-col gap-2 rounded-md border border-border bg-muted/30 p-2.5"
+          className="flex max-h-[40vh] flex-col gap-2 overflow-y-auto rounded-md border border-border bg-muted/30 p-2.5"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-medium text-foreground">
@@ -507,10 +619,10 @@ export function ClinicalSignBar({
                 variant="default"
                 data-agent-confirm
                 disabled={approvalPending}
-                onClick={() => { void handleApproveAllBatch() }}
+                onClick={() => { void approve(batch) }}
               >
                 <CheckIcon className="mr-1 size-3.5" aria-hidden="true" />
-                {zh ? `全部批准（${batchApprovableProposals.length}）` : `Approve all (${batchApprovableProposals.length})`}
+                {batchLabel}
               </Button>
             ) : null}
           </div>
@@ -521,16 +633,12 @@ export function ClinicalSignBar({
                 data-agent-action-proposal-id={proposal.proposalId}
                 className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/80 bg-card px-2.5 py-1.5 text-xs"
               >
-                <div className="flex min-w-0 flex-1 items-center gap-2">
-                  <span className="truncate font-medium text-foreground">
-                    {extractProposalSummary(proposal, zh)}
-                  </span>
-                  {proposal.approvalMode === 'batch' ? (
-                    <Badge variant="outline" className="shrink-0 text-[11px]">
-                      {zh ? '可批量' : 'Batch'}
-                    </Badge>
-                  ) : null}
-                </div>
+                <ProposalDetails proposal={proposal} zh={zh} />
+                <Badge variant="outline">
+                  {proposal.approvalMode !== 'batch' ? (zh ? '逐条批准' : 'Individual')
+                    : !limited ? (zh ? '可批量' : 'Batch')
+                      : batch.includes(proposal) ? (zh ? '本批批准' : 'This batch') : (zh ? '下批待审' : 'Later batch')}
+                </Badge>
                 <div className="flex shrink-0 items-center gap-1.5">
                   <Button
                     type="button"
@@ -538,7 +646,7 @@ export function ClinicalSignBar({
                     variant="default"
                     data-agent-confirm
                     disabled={approvalPending}
-                    onClick={() => { void handleApproveOne(proposal.proposalId) }}
+                    onClick={() => { void approve([proposal]) }}
                   >
                     <CheckIcon className="mr-1 size-3.5" aria-hidden="true" />
                     {zh ? '批准' : 'Approve'}
@@ -550,7 +658,7 @@ export function ClinicalSignBar({
                     agentResponsibility
                     aria-label={rejectLabel}
                     disabled={approvalPending}
-                    onClick={() => { void handleRejectOne(proposal.proposalId) }}
+                    onClick={() => { void reject(proposal) }}
                   >
                     <XIcon className="mr-1 size-3.5" aria-hidden="true" />
                     {/* SDK 将同一行的文本用于寻址，避免“批准”也匹配“拒绝”。 */}
@@ -596,6 +704,13 @@ export function ClinicalSignBar({
               {zh
                 ? `确认签批：${singleInlineGroup === undefined ? '所选变更' : labelForGroup(singleInlineGroup)}`
                 : `Confirm signing: ${singleInlineGroup === undefined ? 'selected change' : labelForGroup(singleInlineGroup)}`}
+              {singleInlineGroup && activePreview.subjectKind === 'outpatient' ? (
+                <span className="block max-h-[20vh] overflow-y-auto wrap-anywhere">
+                  {factsByGroup.get(singleInlineGroup.groupId)?.map(fact => (
+                    <span className="block" key={fact.rowId}>{fact.text}</span>
+                  ))}
+                </span>
+              ) : null}
               {activePreview.unadoptedAgentDraftCount > 0 ? (
                 <span className="ml-2 font-normal text-muted-foreground">
                   {zh
@@ -676,7 +791,7 @@ export function ClinicalSignBar({
                 type="button"
                 size="sm"
                 data-agent-confirm
-                disabled={signPending}
+                disabled={signPending || !namesReady}
                 onClick={() => { void executeSign() }}
               >
                 {signPending
@@ -719,11 +834,11 @@ export function ClinicalSignBar({
                 ? `签批确认（${activePreview?.groups.length ?? 0} 项）`
                 : `Confirm signing (${activePreview?.groups.length ?? 0})`}
             </AlertDialogTitle>
-            <AlertDialogDescription>
+            {activePreview?.subjectKind === 'outpatient' ? null : <AlertDialogDescription>
               {zh
                 ? '请核对以下已采纳临床记录与医嘱内容，确认后将按临床顺序执行签批。'
                 : 'Review the adopted clinical changes below before signing in clinical order.'}
-            </AlertDialogDescription>
+            </AlertDialogDescription>}
           </AlertDialogHeader>
 
           {activePreview !== null ? (
@@ -745,6 +860,8 @@ export function ClinicalSignBar({
               <ul className="flex flex-col gap-2">
                 {activePreview.groups.map((group) => {
                   const label = labelForGroup(group)
+                  const facts = factsByGroup.get(group.groupId) ?? []
+                  const { rows, groupIssues } = locateSignIssues(facts, group.issues)
                   const hardBlocks = group.issues.filter(issue => issue.severity === 'hard-block')
                   const warnings = group.issues.filter(issue => issue.severity === 'warning')
                   return (
@@ -765,23 +882,17 @@ export function ClinicalSignBar({
                       </div>
 
                       {group.groupKind === 'inpatient-order' || group.groupKind === 'inpatient-discharge' ? <p className="whitespace-pre-wrap text-xs text-muted-foreground">{Object.entries(changeset?.groups.find(item => item.groupId === group.groupId)?.payload ?? {}).filter(([key, value]) => ['reason', 'doseText', 'followUpPlan', 'dischargeSummary', 'medicationsNote', 'indication'].includes(key) && typeof value === 'string').map(([, value]) => String(value)).join(' · ')}</p> : null}
-                      {group.issues.length > 0 ? (
-                        <ul className="flex flex-col gap-1 text-xs">
-                          {group.issues.map((issue, index) => (
-                            <li
-                              key={`${issue.code}-${index}`}
-                              className={cn(
-                                'rounded px-2 py-1',
-                                issue.severity === 'hard-block'
-                                  ? 'bg-destructive/10 text-destructive'
-                                  : 'bg-warning/10 text-foreground',
-                              )}
-                            >
-                              {issue.message}
+                      {rows.length > 0 ? (
+                        <ul className="space-y-1 wrap-anywhere">
+                          {rows.map(row => (
+                            <li key={row.rowId}>
+                              <span>{row.text}</span>
+                              <SignIssues issues={row.issues} />
                             </li>
                           ))}
                         </ul>
                       ) : null}
+                      <SignIssues issues={groupIssues} />
                     </li>
                   )
                 })}
@@ -844,6 +955,7 @@ export function ClinicalSignBar({
               data-agent-confirm
               disabled={
                 activePreview === null
+                || !namesReady
                 || !activePreview.canSign
                 || !overrideReady
                 || signPending
@@ -858,5 +970,26 @@ export function ClinicalSignBar({
         </AlertDialogContent>
       </AlertDialog>
     </div>
+  )
+}
+
+function SignIssues({ issues }: { issues: ChangesetSignPreviewGroupResult['issues'] }) {
+  if (issues.length === 0) return null
+  return (
+    <ul className="flex flex-col gap-1 text-xs">
+      {issues.map((issue, index) => (
+        <li
+          key={`${issue.code}-${index}`}
+          className={cn(
+            'rounded px-2 py-1',
+            issue.severity === 'hard-block'
+              ? 'bg-destructive/10 text-destructive'
+              : 'bg-warning/10 text-foreground',
+          )}
+        >
+          {issue.message}
+        </li>
+      ))}
+    </ul>
   )
 }

@@ -1026,6 +1026,9 @@ export interface OutpatientInpatientPeerPort {
 }
 
 export interface OutpatientScopeLookupPort {
+  patientDisplayName(actor: ActorContext, patientId: string): string
+  isActiveResponsibleCase(actor: ActorContext, caseId: string): boolean
+  findCaseIdByComposition(context: RepositoryContext, compositionId: string): string | undefined
   findCaseScopeByCaseId(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     caseId: string,
@@ -1108,6 +1111,7 @@ export interface OutpatientMedicationConclusionExtensionPort {
 export type OutpatientReportClosureKind = 'laboratory' | 'imaging' | 'pathology' | 'examination'
 
 export interface OutpatientReportClosureEvaluation {
+  readonly handoffCount?: number | undefined
   readonly allClosed: boolean
   readonly firstUnclosedKind?: OutpatientReportClosureKind | undefined
   readonly pendingDraftTarget?: OutpatientReportClosureKind | undefined
@@ -1124,7 +1128,17 @@ export interface OutpatientReportClosurePort {
 }
 
 export interface OutpatientReportClosureExtensionPort {
+  wasHandedOff?(context: ActorContext, encounterId: string): boolean
+  hasOpenWork?(context: ActorContext): boolean
+  handoff?(context: ActorContext, input: {
+    caseId: string
+    encounterId: string
+    patientId: string
+    organizationId: string
+    completedAt: string
+  }): CommandEffect[]
   evaluate(context: ActorContext, caseId: string): {
+    readonly handoffCount?: number | undefined
     readonly inFlightClosureSatisfied?: boolean | undefined
     readonly hasUnclosedClosureTask?: boolean | undefined
     readonly firstUnclosedKind?: OutpatientReportClosureKind | undefined

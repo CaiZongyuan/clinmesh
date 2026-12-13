@@ -52,6 +52,12 @@ _Avoid_: Patient, Appointment, Episode
 某次 **Encounter** 在候诊、叫号或岗位工作队列中的待处理工作。
 _Avoid_: Appointment status, Encounter status
 
+**Ambient Scribe Session**:
+环境听写会话。接诊医生记录患者同意后持续转写，隐私暂停立即停采并计次；拒绝锁覆盖同一诊次，跨日仍有效。记录撤回拒绝只回到待知情，必须重新同意。医生主动按住口述属于本人编辑，不依赖环境听写授权。
+
+**Ambient Scribe Segment**:
+环境听写句段。按会话保留句序，同流同句原位修订，默认说话人待定。上游定稿与声学时间是否已知分别记录；未知时间尾句仅供人工查看，跨越或无法确定口述查体专道边界的句段不能作为查体出处。
+
 **Consultation Record**:
 一次 **Encounter** 中按发生顺序保存的医患对话轮次，包括医生发言、患者回答和患者持有的报告。它保留当时原文，不等同于医生整理和签署的临床文书。
 _Avoid_: Clinical Document, chat transcript, medical record
@@ -83,6 +89,9 @@ _Avoid_: Hard safety red-line block, document quality issue, DRG payment warning
 **Clinical Override**:
 负责医生针对特定 **Clinical Quality Alert** 选择受控临床原因并填写医学依据后，随原业务意图一并留存的正式越权决策记录。它与被确认的警示条目一同留痕，但不能绕过药事与生理安全红线。
 _Avoid_: Silent bypass, unreasoned force flag, red-line exemption
+
+**Diagnostic Closure**:
+检查结果闭环。门诊完诊后仍由责任岗位追踪的申请及报告版本集合。分批回报可逐批待复核，未回项目继续保留责任，已发送或已读不等于告知完成。
 
 **Report Acknowledgement**:
 当前有权执业医生确认已查看一份当前已签发诊断报告的业务事实，权限来自病例或住院记录写权限，或另行授予的报告复核授权。每份报告版本仅保留一条确认事实，不改变报告内容或签发状态；详细裁决与重复确认语义见[报告已阅与修订](../../architecture/examinations-and-reports.md#连续报告阅读集中已阅与不可变报告修订)。
@@ -159,7 +168,7 @@ _Avoid_: Clinical Request, Request Orchestration, automatic order execution
 _Avoid_: MedicationRequest, Request Orchestration
 
 **Downstream Return**:
-药师审方、病区护士校对、住院药师发药或医院系统在执行前退回临床请求的业务事实，须明确来源和理由。医生可在原位置继续已有草稿，或复制原内容修改后以新组重新签批，也可明确放弃；原签批事实不被覆盖。未处理退回阻止门诊完诊，完诊或离院后的迟到退回仅供历史回看。业务边界见[下游退回与新组重签](../../architecture/orders-and-pharmacy.md#下游退回与新组重签)。
+药师审方、病区护士校对、住院药师发药或医院系统在执行前退回临床请求的业务事实，须明确来源和理由。医生可在原位置继续已有草稿，或复制原内容修改后以新组重新签批，也可明确放弃；原签批事实不被覆盖。未处理退回阻止门诊完诊，完诊或离院后的迟到退回仅供历史回看。外部已完成组后续有效退回或取消仅作只读更正，医生可查看来源与理由，不能重签或放弃，不阻断完诊。业务边界见[下游退回与新组重签](../../architecture/orders-and-pharmacy.md#下游退回与新组重签)。
 _Avoid_: Execution failure, prescription withdrawal, refund
 
 **Execution Plan**:
@@ -273,7 +282,7 @@ _Avoid_: Lot number, product code
 ## 专病能力平台
 
 **Clinical Reported Fact**:
-诊前本人或家属陈述、环境听写、随访回复与外院手工录入形成的患者自报事实；保留真实机构范围、四态、原文、出处版本与登记主体，修正通过同患者取代链留痕。医生采纳引用它的原位草稿或单独采信后，满足原资格规则的明确值才可用于计算，未知和未问仍为缺项；采信不替代外院身份核对放行。见[患者自报事实合同](../../architecture/clinical-decision-support.md#患者自报事实与草稿采纳)。
+诊前本人或家属陈述、环境听写、随访回复与外院手工录入形成的患者自报事实；保留真实机构范围、四态、原文、出处版本与登记主体，修正通过同患者取代链留痕。医生采纳引用它的原位草稿或单独采信后，满足原资格规则的明确值才可用于计算，未知和未问仍为缺项；采信不替代外院身份核对放行。[口述查体专道](../../architecture/outpatient-workflows.md#门诊知情听写与医生口述)事实不能单独或批量采信，只能由医生在中栏核对原句后逐条采纳或指定草稿修改采纳。见[患者自报事实合同](../../architecture/clinical-decision-support.md#患者自报事实与草稿采纳)。
 
 **Clinical Fact Ledger**:
 只读、按需从本院 FHIR R5 正式记录、**Visible Source History**、**Clinical Risk Assessment** 与 **Clinical Reported Fact** 誊写生成的标准化患者临床事实视图。每条事实保留来源系统、时点、标本、方法、确定性质量标记及医生正式核实状态，并区分明确有、明确否、尚未询问与已问但不详四种存在态；后两态核实后仍属缺项（见[四态床旁答案合同](../../architecture/clinical-decision-support.md#四态床旁答案与确定性缺项)），供下游评分、质控与专病运行时读取，不覆盖原始正本，也不暴露 **Case Truth**。
@@ -281,6 +290,9 @@ _Avoid_: Mutable shadow database, free-text case summary, Case Truth
 
 **Patient Disease Pack Enrollment**:
 患者接受某一专病长期管理的责任事实，独立于某次就诊或计划采用的包版本和选择，保留建议、生效或退出状态及来源、依据、责任人与业务时间。医生确认须有当前责任主体写权，患者可读及就诊内停用均不等同于长期管理的变更。实现合同见[患者长期入组与主体绑定](../../architecture/clinical-decision-support.md#患者长期入组与主体绑定)。
+
+**Subject Disease Pack Adoption**:
+医生对特定就诊、患者或计划采用专病包的决定。锁定版本和明确选择仅属于该主体，停用不代表退出长期管理。
 
 **Disease Pack**:
 不含可执行代码的纯数据专病配置包，按固定结构声明激活条件、诊疗阶段、任务级就绪字段要求、公认平台公式引用、工具白名单及禁止动作，在公共层与医院本地适配层叠加后以只收紧不放宽的规则驱动临床运行时。

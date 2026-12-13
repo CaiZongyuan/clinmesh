@@ -82,11 +82,33 @@ const responsibleCaseRowSchema = z.object({
 export class OutpatientCaseRepository {
   readonly #database: ClinMeshDatabase
 
+  previsitRegistration(target: { workspaceId: string; epoch: string; scopeId: string }) {
+    const row = z.object({ patientId: z.string(), departmentId: z.string(), visitDate: z.iso.date(),
+      prior: z.number() }).optional().parse(this.#database.driver.prepare(`
+      SELECT r.patient_id AS patientId, c.department_id AS departmentId, r.visit_date AS visitDate,
+        EXISTS(SELECT 1 FROM registration p WHERE p.workspace_id=r.workspace_id AND p.epoch=r.epoch
+          AND p.patient_id=r.patient_id AND p.status='completed' AND p.registration_id<>r.registration_id) AS prior
+      FROM registration r JOIN outpatient_case c ON c.workspace_id=r.workspace_id AND c.epoch=r.epoch
+        AND c.registration_id=r.registration_id AND c.patient_id=r.patient_id AND c.case_id=r.case_id
+      WHERE r.workspace_id=? AND r.epoch=? AND r.registration_id=? AND r.status IN ('registered','triaged')
+        AND c.status IN ('awaiting-triage','awaiting-doctor')
+    `).get(target.workspaceId, target.epoch, target.scopeId))
+    return row && { ...row, revisit: row.prior === 1 }
+  }
+
   constructor(database: ClinMeshDatabase) {
     this.#database = database
   }
 
   // ── Case Lookups & Responsibility ──────────────────────────────────────────
+
+  isActiveResponsibleCase(context: RepositoryContext & { scenarioRunId: string; practitionerRoleId?: string }, caseId: string) {
+    return context.practitionerRoleId !== undefined && this.#database.driver.prepare(`
+      SELECT 1 FROM outpatient_case c JOIN outpatient_case_responsibility r USING(workspace_id,epoch,case_id)
+      WHERE c.workspace_id=? AND c.epoch=? AND c.case_id=? AND c.scenario_run_id=?
+        AND c.status!='completed' AND r.practitioner_role_id=?
+    `).get(context.workspaceId, context.epoch, caseId, context.scenarioRunId, context.practitionerRoleId) !== undefined
+  }
 
   findCaseById(context: RepositoryContext, caseId: string): OutpatientCaseRow | undefined {
     return caseEncounterRowSchema.optional().parse(
@@ -101,10 +123,12 @@ export class OutpatientCaseRepository {
   findSubjectBinding(context: RepositoryContext, caseId: string) {
     return z.object({
       case_id: z.string(), patient_id: z.string(), encounter_id: z.string(), department_id: z.string(),
+      visit_type_id: z.string().nullable(), status: z.string(),
       arrived_at: z.string(), source_case_id: z.string().min(1).nullable(),
     }).strict().optional().parse(this.#database.driver.prepare(`
-      SELECT visit.case_id, visit.patient_id, visit.encounter_id, visit.department_id, visit.arrived_at, source.source_case_id
+      SELECT visit.case_id, visit.patient_id, visit.encounter_id, visit.department_id, visit.arrived_at, source.source_case_id, visit.status, reg.visit_type_id
       FROM outpatient_case AS visit
+      LEFT JOIN registration AS reg ON reg.workspace_id=visit.workspace_id AND reg.epoch=visit.epoch AND reg.registration_id=visit.registration_id
       LEFT JOIN outpatient_case_source AS source
         ON source.workspace_id = visit.workspace_id AND source.epoch = visit.epoch AND source.outpatient_case_id = visit.case_id
       WHERE visit.workspace_id = ? AND visit.epoch = ? AND visit.case_id = ?

@@ -128,17 +128,20 @@ export function useRefetchDiseasePacksOnChange(target: DiseasePackTarget, scope:
 export function useToggleDiseasePack(target: DiseasePackTarget, scope: unknown) {
   const client = useQueryClient()
   return useMutation({
+    mutationKey: [...diseasePackKeys.subject(scope, target), 'toggle'],
     mutationFn: ({ packId, ...body }: DiseasePackToggleBody & { packId: string }) =>
       toggleDiseasePack(target, packId, body, newIdempotencyKey()),
     onSuccess: response => {
       const entry = response.data
+      void client.cancelQueries({ queryKey: [...diseasePackKeys.subject(scope, target), 'packs'] })
       client.setQueriesData<DiseasePackRuntimeBundle>(
         { queryKey: [...diseasePackKeys.subject(scope, target), 'packs'] },
         current => current === undefined
           ? current
           : {
               ...current,
-              packs: current.packs.map(item => item.packId === entry.packId ? entry : item),
+              packs: current.packs.map(item => item.packId === entry.packId
+                && (!item.bindingStatus || entry.manualOverrideVersion >= item.manualOverrideVersion) ? entry : item),
             },
       )
       // 不返回失效 Promise：按钮与表单在 toggle 返回后立即解阻收起，慢查询在后台非阻塞重拉。

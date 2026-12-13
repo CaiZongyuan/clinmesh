@@ -124,8 +124,10 @@ it('事实行末尾有「专病包 n」，打开后可关闭', async () => {
   mountSummary({ completion: completionView({ data: completionPreview() }) })
   const button = await screen.findByRole('button', { name: /专病包 1/ })
   expect(screen.queryByRole('button', { name: /完诊清单/ })).toBeNull()
-  await userEvent.setup().click(button)
-  expect(screen.getByRole('button', { name: '关闭' })).toBeTruthy()
+  const user = userEvent.setup()
+  await user.click(button)
+  await user.click(screen.getByRole('button', { name: '本次停用' }))
+  expect(screen.getByRole('button', { name: '确认关闭' }).hasAttribute('data-agent-responsibility')).toBe(true)
 })
 
 it('完诊后只读时专病包按钮仍在，但不提供关闭与手动启用', async () => {
@@ -135,5 +137,7 @@ it('完诊后只读时专病包按钮仍在，但不提供关闭与手动启用'
   await userEvent.setup().click(await screen.findByRole('button', { name: /专病包 1/ }))
   expect(screen.getByText('甲包')).toBeTruthy()
   expect(screen.queryByRole('button', { name: '关闭' })).toBeNull()
+  expect(screen.queryByRole('button', { name: '本次停用' })).toBeNull()
+  expect(screen.queryByRole('button', { name: '确认关闭' })).toBeNull()
   expect(screen.queryByRole('button', { name: /手动启用/ })).toBeNull()
 })

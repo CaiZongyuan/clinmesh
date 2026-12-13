@@ -115,6 +115,51 @@ export class DiagnosticsService implements DiagnosticsPort {
 
   // ── Shared ClinicalRequestKernel helpers ────────────────────────────────────
 
+  supersededReportId(context: ActorContext, reportId: string) {
+    return this.#requests.supersededReportId(context, reportId)
+  }
+
+  readReviewReport(context: ActorContext, reportId: string, version: number) {
+    const request = this.#requests.currentReportRequest(context, reportId)
+    if (!request) return undefined
+    const { kind, requestId, serviceRequestId } = request
+    const service = kind === 'laboratory' ? this.#laboratory : kind === 'imaging' ? this.#imaging
+      : kind === 'examination' ? this.#examination : this.#pathology
+    const report = service.readReviewReport(context, requestId, reportId, serviceRequestId)
+    return report?.diagnosticReportId === reportId && report.diagnosticReportVersion === String(version) ? report : undefined
+  }
+
+  async prepareReportAcknowledgement(context: ActorContext, diagnosticReportId: string, version: number) {
+    const request = this.#requests.currentReportRequest(context, diagnosticReportId)
+    if (!request) return undefined
+    const { requestId, kind } = request
+    const input = { context, requestId, diagnosticReportId, expectedRequestVersion: request.version,
+      expectedVersions: { [`DiagnosticReport/${diagnosticReportId}`]: String(version) } }
+    const studyAvailable = kind === 'imaging'
+      ? await this.#externalResolvers.imagingStudyAvailable(context.workspaceId, context.epoch, requestId)
+      : kind === 'pathology' && await this.#externalResolvers.pathologyStudyAvailable(context.workspaceId, context.epoch, requestId)
+    return (transaction: CommandTransaction) => {
+      const apply = () => {
+        switch (kind) {
+          case 'laboratory': return this.#laboratory.applyAcknowledgement(transaction, input)
+          case 'examination': return this.#examination.applyAcknowledgement(transaction, input)
+          case 'imaging': return this.#imaging.applyAcknowledgement(transaction, { ...input, studyAvailable, validateExisting: true })
+          case 'pathology': return this.#pathology.applyAcknowledgement(transaction, { ...input, studyAvailable, validateExisting: true })
+        }
+      }
+      const ack = apply()
+      return ack.created ? [{ kind: 'created' as const, reference: `ReportAcknowledgement/${ack.acknowledgementId}`, versionId: '1' }] : []
+    }
+  }
+
+  isReportAcknowledged(context: ActorContext, reportId: string, version: number) {
+    return this.#requests.isReportAcknowledged(context, reportId, version)
+  }
+
+  pendingServiceRequestIds(context: ActorContext, caseId: string) {
+    return this.#requests.pendingServiceRequestIds(context, caseId)
+  }
+
   openRequestStatuses(context: ActorContext, caseId: string) {
     return this.#requests.openRequestStatuses(context, caseId)
   }

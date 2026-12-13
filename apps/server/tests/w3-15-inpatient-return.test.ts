@@ -107,7 +107,7 @@ it('住院原组退回后以新组重签，重签关联可刷新读取且原医�
   expect(returned.status).toBe(200)
   const current = await s.read(), replacementId = `return-${original.createdSeq}-1`
   const edited = await s.post(s.doctor, '/api/his/v1/clinical-changesets/actions/edit', { subjectKind: 'inpatient', subjectId: s.admission.id, expectedRev: current.rev,
-    edits: [{ groupId: replacementId, groupKind: 'inpatient-order', orderAction: 'issue', operations: Object.entries({ ...original.payload, reason: '已核对说明' }).map(([key, value]) => ({ kind: 'set', fieldPath: `inpatientOrder.${key}`, value })) }] })
+    edits: [{ groupId: replacementId, returnSource: { changesetId: current.changesetId, groupId: original.groupId, downstreamStatusSeq: 1 }, groupKind: 'inpatient-order', orderAction: 'issue', operations: Object.entries({ ...original.payload, reason: '已核对说明' }).map(([key, value]) => ({ kind: 'set', fieldPath: `inpatientOrder.${key}`, value })) }] })
   expect(edited.status, await edited.clone().text()).toBe(200)
   const draft = editClinicalChangesetResponseSchema.parse(await edited.json()).data.changeset
   const input = { subjectKind: 'inpatient', subjectId: s.admission.id, expectedRev: draft.rev, selectedGroupIds: [replacementId] }
@@ -134,9 +134,10 @@ it.each([1, 2])('退回复制组失败后经 %i 次同事接手，最终提交�
   expect(activated.status).toBe(200)
   staffActivationCompleteResponseSchema.parse(await activated.json())
   const colleague = await signIn(s.runtime, 'return-takeover@demo.clinmesh.local', PASSWORD)
-  const replacementId = `return-${original.createdSeq}`
+  const replacementId = randomUUID()
+  const returnSource = { changesetId: (await s.read()).changesetId, groupId: original.groupId, downstreamStatusSeq: 1 }
   const edited = await s.post(s.doctor, '/api/his/v1/clinical-changesets/actions/edit', { subjectKind: 'inpatient', subjectId: s.admission.id, expectedRev: (await s.read()).rev,
-    edits: [{ groupId: replacementId, groupKind: 'inpatient-order', orderAction: 'issue', operations: Object.entries(original.payload).map(([key, value]) => ({ kind: 'set', fieldPath: `inpatientOrder.${key}`, value })) }] })
+    edits: [{ groupId: replacementId, returnSource, groupKind: 'inpatient-order', orderAction: 'issue', operations: Object.entries(original.payload).map(([key, value]) => ({ kind: 'set', fieldPath: `inpatientOrder.${key}`, value })) }] })
   expect(edited.status, await edited.clone().text()).toBe(200)
   const proposal = s.runtime.moduleHost.ports.resolve(CLINICAL_PROPOSAL_PORT)
   const sign = async (cookie: string, groupId: string, fail = false) => {
@@ -152,7 +153,7 @@ it.each([1, 2])('退回复制组失败后经 %i 次同事接手，最终提交�
     } finally { proposal.setTestHooks?.(undefined) }
   }
   expect((await sign(s.doctor, replacementId, true)).outcome).toBe('partial-attention-required')
-  let failedId = replacementId, signer = s.doctor
+  let failedId: string = replacementId, signer = s.doctor
   for (let index = 0; index < takeovers; index++) {
     signer = index % 2 === 0 ? colleague : s.doctor
     const takeoverResponse = await s.post(signer, '/api/his/v1/clinical-changesets/actions/recover', { subjectKind: 'inpatient', subjectId: s.admission.id,
@@ -163,10 +164,12 @@ it.each([1, 2])('退回复制组失败后经 %i 次同事接手，最终提交�
     expect(takeover.changeset.groups.find(group => group.groupId === failedId)).toMatchObject({ status: 'skipped', supersededByGroupId: takeover.supersededByGroupId })
     expect(takeover.changeset.groups.find(group => group.groupId === original.groupId)).toMatchObject({ returnResolution: null, returnResolvedByGroupId: null })
     failedId = takeover.supersededByGroupId!
+    expect(takeover.replacementGroup).toMatchObject({ returnSource })
     if (index < takeovers - 1) expect((await sign(signer, failedId, true)).outcome).toBe('partial-attention-required')
   }
   const result = await sign(signer, failedId)
   expect(result.outcome).toBe('committed')
+  expect(result.groups[0]!.executionIdempotencyKey).not.toBe(original.executionIdempotencyKey)
   expect((await s.read()).groups.find(group => group.groupId === original.groupId)).toMatchObject({ status: 'committed', returnResolution: 'resubmitted', returnResolvedByGroupId: failedId })
   expect(await s.read()).toMatchObject({ status: 'open', attentionReason: null })
   const orders = (await s.clinical()).orders

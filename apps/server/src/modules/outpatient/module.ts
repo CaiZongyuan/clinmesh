@@ -1,4 +1,5 @@
 import type { FhirResource } from '@clinmesh/contracts/fhir'
+import { patientSummary } from './domain/outpatient-rules.ts'
 import { allocateRegistrationNumber } from '../../infrastructure/sqlite/registration-numbering.ts'
 import { WorkspaceRepository } from '../../infrastructure/sqlite/workspace-repository.ts'
 import {
@@ -51,6 +52,7 @@ import {
   CARE_TEAM_WRITE_PORT,
   IDENTITY_PORT,
   OUTPATIENT_CARE_TEAM_RESPONSIBILITY_PORT,
+  PATIENT_CHANNEL_PORT,
   OUTPATIENT_LAUNCH_DIRECT_INTAKE_PORT,
 } from '../identity/ports.ts'
 import {
@@ -148,6 +150,8 @@ function createOutpatientSubjectResolver(
       if (row === undefined) return undefined
       return {
         caseId: row.case_id,
+        visitTypeId: row.visit_type_id ?? undefined,
+        writable: !['completed', 'cancelled', 'awaiting-triage', 'awaiting-doctor'].includes(row.status),
         departmentId: row.department_id,
         encounterId: row.encounter_id,
         patientId: row.patient_id,
@@ -261,6 +265,14 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
       const requestContexts = new ClinicalRequestContextRepository(database)
 
       const cases = new OutpatientCaseRepository(database)
+      context.ports.tryResolve(PATIENT_CHANNEL_PORT)?.registerResolver('previsit', (target, issuer) => {
+        const visit = cases.previsitRegistration(target)
+        if (!visit) return undefined
+        const canIssue = issuer?.roleCode === 'registrar'
+          || ((issuer?.roleCode === 'triage-nurse' || issuer?.roleCode === 'outpatient-doctor')
+            && issuer.organizationId === visit.departmentId)
+        return { ...visit, canIssue }
+      })
       const consultations = new OutpatientConsultationRepository(database)
       const diagnoses = new OutpatientDiagnosisRepository(database)
       const documents = new OutpatientDocumentRepository(database)
@@ -803,6 +815,9 @@ export function createOutpatientModule(options: CreateOutpatientModuleOptions = 
       context.ports.register(
         OUTPATIENT_SCOPE_LOOKUP_PORT,
         {
+          isActiveResponsibleCase: (actor, caseId) => cases.isActiveResponsibleCase(actor, caseId),
+          patientDisplayName: (actor, patientId) => patientSummary(fhir.read(actor, 'Patient', patientId), { omitAddress: true }).name,
+          findCaseIdByComposition: (scope, id) => documents.findSignedDocumentRevisionSourceByComposition(scope, id)?.case_id,
           findCaseScopeByCaseId: (scope, caseId) => {
             const row = cases.findCaseById(scope, caseId)
             if (row === undefined) return undefined

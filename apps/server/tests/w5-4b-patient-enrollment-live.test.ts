@@ -11,7 +11,7 @@ import { CARE_TEAM_WRITE_PORT } from '../src/modules/identity/ports.ts'
 import { createClinMeshRuntime } from '../src/runtime.ts'
 import { initializeLiveWorld } from '../src/live-init.ts'
 import { FAST_TEST_PASSWORD_HASHER } from './fixtures/test-runtime.ts'
-import { confirmEnrollmentCli } from './fixtures/patient-pack-cli.ts'
+import { writeEnrollmentCli } from './fixtures/patient-pack-cli.ts'
 
 it('live 空库真实岗位激活后，医生经 HTTP／CLI 确认无就诊患者责任入组，管理员不能代签', async () => {
   const root = mkdtempSync(join(tmpdir(), 'clinmesh-866-live-'))
@@ -60,7 +60,7 @@ it('live 空库真实岗位激活后，医生经 HTTP／CLI 确认无就诊患�
     const confirmed = await runtime.app.request(path, { method: 'POST', headers: headers(doctor), body: JSON.stringify({ input: body }) })
     expect(confirmed.status, await confirmed.clone().text()).toBe(200)
     expect(confirmPatientPackBindingResponseSchema.parse(await confirmed.json()).data.binding).toMatchObject({ status: 'active', revision: 1, patientId, packVersion: null })
-    const receipt = await confirmEnrollmentCli(runtime, doctor, { patientId, ...body, expectedRevision: 1 }, 'live-cli-866')
+    const receipt = await writeEnrollmentCli(runtime, doctor, { patientId, ...body, expectedRevision: 1 }, 'live-cli-866', 'confirm')
     expect(receipt.data.binding.revision).toBe(2)
     const read = await runtime.app.request(`/api/his/v1/patients/${patientId}/disease-pack-bindings`, { headers: headers(doctor) })
     expect(read.status).toBe(200)

@@ -14,6 +14,7 @@ export const CONTRACT_MODULE_IDS = [
   'outpatient',
   'inpatient',
   'clinical-proposal',
+  'longitudinal-care',
   'case-simulation',
   'agent-runtime',
   'voice',
@@ -67,6 +68,7 @@ const FULL_HOSPITAL_PRESET_DEFAULT_MODULES: readonly ContractModuleId[] = Object
   'outpatient',
   'inpatient',
   'clinical-proposal',
+  'longitudinal-care',
   'case-simulation',
   'agent-runtime',
   'voice',
@@ -82,6 +84,7 @@ const SPECIALIST_LITE_PRESET_DEFAULT_MODULES: readonly ContractModuleId[] = Obje
   'cds',
   'outpatient',
   'clinical-proposal',
+  'longitudinal-care',
   'agent-runtime',
   'case-simulation',
 ])
@@ -103,6 +106,8 @@ const LIVE_PILOT_P02_DEFAULT_MODULES: readonly ContractModuleId[] = Object.freez
   'data-governance',
   'clinical-evidence',
   'cds',
+  'clinical-proposal',
+  'longitudinal-care',
   'agent-runtime',
 ])
 

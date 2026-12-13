@@ -21,8 +21,8 @@ import type {
   DecisionCategory,
   DecisionModuleSummary,
   DecisionRecord,
-  DecisionsProjection,
 } from '../../../scripts/extractors/extract-decisions.ts'
+import { expandDecisions, type CompactDecisionsProjection } from '../../lib/decisions-projection.ts'
 import {
   PORTAL_ROUTES,
   readClientQueryParam,
@@ -40,7 +40,7 @@ import {
 } from './decisions/decision-helpers.tsx'
 
 export interface DecisionsTimelineProps {
-  readonly data: DecisionsProjection
+  readonly data: CompactDecisionsProjection
   readonly meta: PortalBuildMeta
 }
 
@@ -64,9 +64,10 @@ function pickInitialFocusDecision(
 }
 
 export function DecisionsTimeline({
-  data,
+  data: compact,
   meta,
 }: DecisionsTimelineProps): React.JSX.Element {
+  const data = React.useMemo(() => expandDecisions(compact), [compact])
   const incomingRefsById = React.useMemo(() => {
     const refsById = new Map<string, string[]>()
     for (const adr of data.decisions) {

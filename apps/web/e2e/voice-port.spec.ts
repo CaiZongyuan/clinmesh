@@ -187,7 +187,11 @@ test('采集中切患者释放问诊与助手资源，旧连接迟到定稿和�
     browserFallbackAllowed: false, serverTokenConfigured: false, defaultVoice: null, sampleRate: 16_000, ttsOptions: [], voices: [],
   } }))
   const connections: Array<{ socket: WebSocketRoute; controls: string[]; closed: boolean; audioFrames: number }> = []
+  const activeSlots = () => browserApp.runtime.voice!.limiter!.activeSttGlobal
   await page.routeWebSocket('**/api/voice/stt', socket => {
+    // Keep the real staff upgrade and concurrency lease; control recognition frames locally.
+    const server = socket.connectToServer()
+    const consultationInput = connections.length % 2 === 0
     const connection = { socket, controls: [] as string[], closed: false, audioFrames: 0 }
     connections.push(connection)
     socket.onMessage(data => {
@@ -195,9 +199,9 @@ test('采集中切患者释放问诊与助手资源，旧连接迟到定稿和�
       const message = JSON.parse(data) as { type: string; mode?: string }
       connection.controls.push(message.type)
       if (message.type === 'start') socket.send(JSON.stringify({ type: 'ready', provider: 'server', mode: message.mode, sampleRate: 16_000 }))
-      if (message.type === 'stop') socket.send(JSON.stringify({ type: 'empty' }))
+      if (message.type === 'stop' && !consultationInput) socket.send(JSON.stringify({ type: 'empty' }))
     })
-    socket.onClose(() => { connection.closed = true; socket.close() })
+    socket.onClose(() => { connection.closed = true; void server.close() })
   })
   const asked: Array<{ encounterId: string; text: string }> = []
   await page.route('**/api/his/v1/encounters/voice-switch-encounter-*/actions/ask-consultation-question', async route => {
@@ -246,6 +250,7 @@ test('采集中切患者释放问诊与助手资源，旧连接迟到定稿和�
   const input = page.getByLabel('向临床助手提问', { exact: true })
   await page.getByTestId('assistant-voice-dictate-btn').click()
   await expect.poll(() => connections[1]?.audioFrames ?? 0).toBeGreaterThan(0)
+  expect(connections[0]!.controls).toEqual(['start', 'stop'])
   emit(1, 'interim', '甲患者助手未提交尾句')
   await expect(page.getByTestId('assistant-voice-listening-banner')).toContainText('甲患者助手未提交尾句')
   expect(await page.evaluate(() => {
@@ -262,6 +267,7 @@ test('采集中切患者释放问诊与助手资源，旧连接迟到定稿和�
   await expect.poll(() => connections.map(item => ({ cancelled: item.controls.includes('cancel'), closed: item.closed }))).toEqual([
     { cancelled: true, closed: true }, { cancelled: true, closed: true },
   ])
+  await expect.poll(activeSlots).toBe(0)
   await expect.poll(() => page.evaluate(() => {
     const probe = window.__voiceCaptureProbe
     return { tracks: probe.tracks.map(track => track.readyState), contexts: probe.contexts.map(context => context.state),
@@ -276,6 +282,8 @@ test('采集中切患者释放问诊与助手资源，旧连接迟到定稿和�
   await expect.poll(() => connections[2]?.audioFrames ?? 0).toBeGreaterThan(0)
   await page.getByTestId('assistant-voice-dictate-btn').click()
   await expect.poll(() => connections[3]?.audioFrames ?? 0).toBeGreaterThan(0)
+  expect(connections[2]!.controls).toEqual(['start', 'stop'])
+  expect(activeSlots()).toBe(2)
   emit(2, 'interim', '乙患者问诊口述')
   emit(3, 'interim', '乙患者助手口述')
   await expect(consultation.getByTestId('voice-live-status')).toContainText('乙患者问诊口述')
@@ -299,9 +307,12 @@ test('采集中切患者释放问诊与助手资源，旧连接迟到定稿和�
   await expect(input).toHaveValue('乙患者助手口述')
   await expect(consultation).toContainText('乙患者受控合成回复。')
   await expect(consultation).not.toContainText('甲患者')
-  await consultation.getByTestId('voice-continuous-btn').click()
+  await expect.poll(() => connections[2]!.closed).toBe(true)
+  await expect.poll(activeSlots).toBe(1)
+  expect(connections[3]!.closed).toBe(false)
   await page.getByTestId('assistant-voice-dictate-btn').click()
   await expect.poll(() => connections.every(item => item.closed)).toBe(true)
+  await expect.poll(activeSlots).toBe(0)
   await expect.poll(() => page.evaluate(() => {
     const probe = window.__voiceCaptureProbe
     return probe.tracks.every(track => track.readyState === 'ended') && probe.contexts.every(context => context.state === 'closed')

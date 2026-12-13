@@ -4,6 +4,10 @@
 
 ## 认证与参与
 
+**Patient Channel Session**:
+患者凭一次性入口兑换的受限会话，仅覆盖特定工作区与轮次中一位患者的一个事项，不是职工会话或长期患者账号。
+_Avoid_: User Account, Agent Capability Grant
+
 **User Account**:
 可登录 ClinMesh 的人类认证身份。一个 **User Account** 可以加入多个工作空间，但不等于医院工作人员、岗位或权限。
 _Avoid_: User, Practitioner, role

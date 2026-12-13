@@ -36,7 +36,8 @@ import {
   type SignClinicalChangesetInput,
   type SignClinicalChangesetResponse,
 } from '@clinmesh/contracts/clinical-proposal'
-import { apiGet, apiMutation } from '../../shell/api-client.ts'
+import { commandReceiptLookupSchema } from '@clinmesh/contracts/his-operations'
+import { ApiClientError, apiGet, apiMutation } from '../../shell/api-client.ts'
 
 export const clinicalProposalQueryKeys = {
   all: ['clinical-proposal'] as const,
@@ -118,19 +119,28 @@ export function previewClinicalChangesetSign(
   )
 }
 
-export function signClinicalChangeset(
+export async function signClinicalChangeset(
   input: SignClinicalChangesetInput,
   idempotencyKey: string,
 ): Promise<SignClinicalChangesetResponse> {
-  return apiMutation(
-    '/api/his/v1/clinical-changesets/actions/sign',
-    signClinicalChangesetResponseSchema,
-    { input },
-    {
-      method: 'POST',
-      idempotencyKey,
-    },
-  )
+  try {
+    return await apiMutation(
+      '/api/his/v1/clinical-changesets/actions/sign',
+      signClinicalChangesetResponseSchema,
+      { input },
+      { method: 'POST', idempotencyKey },
+    )
+  } catch (error) {
+    if (!(error instanceof ApiClientError) || (error.code !== 'NETWORK_ERROR' && error.code !== 'REQUEST_TIMEOUT')) throw error
+    const operationId = 'clinical-changeset.sign'
+    const query = new URLSearchParams({ operationId, idempotencyKey })
+    const receipt = await apiGet(`/api/his/v1/command-receipts?${query}`, commandReceiptLookupSchema).catch(() => null)
+    if (receipt?.status !== 'completed' || receipt.operationId !== operationId || receipt.idempotencyKey !== idempotencyKey) throw error
+    const result = signClinicalChangesetResponseSchema.safeParse(receipt.response)
+    if (!result.success || result.data.data.changeset.subjectKind !== input.subjectKind
+      || result.data.data.changeset.subjectId !== input.subjectId) throw error
+    return result.data
+  }
 }
 
 export function recoverClinicalChangeset(

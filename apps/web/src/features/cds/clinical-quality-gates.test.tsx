@@ -303,7 +303,9 @@ describe('Clinical quality gates Web UI & AgentReviewProvider contracts', () => 
       const controller = useClinicalChangeset({ subjectKind: 'outpatient', subjectId: sampleOutpatientDetail.caseId, enabled: true })
       return <OutpatientChangesetProvider value={{ controller, previewResult: null, clinicalProposalEnabled: true, currentActorId: 'actor-outpatient-doctor' }}>
         <PrescriptionPage actions={actions} allowWithdrawal catalog={[sampleOutpatientMedication]} detail={sampleOutpatientDetail} elementId="prescription-page" locale="zh-CN" messages={getWorkspaceMessages('zh-CN')} readOnly={false} referenceSearch={{ data: undefined, error: null, isError: false, isFetching: false, isPending: false, onSearch: vi.fn() }} />
-        <ClinicalSignBar changeset={controller.changeset} pendingActionProposals={[]} locale="zh-CN" onPreviewSign={ids => controller.previewSignMutation.mutateAsync({ selectedGroupIds: [...ids] })} onSign={input => controller.signMutation.mutateAsync({ ...input, selectedGroupIds: [...input.selectedGroupIds], groupOverrides: input.groupOverrides?.map(override => ({ ...override })) })} onApproveActionProposals={vi.fn()} onRejectActionProposal={vi.fn()} />
+        <ClinicalSignBar
+          getItemName={(_, id) => id === sampleOutpatientMedication.id ? sampleOutpatientMedication.nameZh : null}
+          changeset={controller.changeset} pendingActionProposals={[]} locale="zh-CN" onPreviewSign={ids => controller.previewSignMutation.mutateAsync({ selectedGroupIds: [...ids] })} onSign={input => controller.signMutation.mutateAsync({ ...input, selectedGroupIds: [...input.selectedGroupIds], groupOverrides: input.groupOverrides?.map(override => ({ ...override })) })} onApproveActionProposals={vi.fn()} onRejectActionProposal={vi.fn()} />
       </OutpatientChangesetProvider>
     }
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
@@ -311,6 +313,7 @@ describe('Clinical quality gates Web UI & AgentReviewProvider contracts', () => 
     expect(await screen.findByText('合成盐酸二甲双胍片')).toBeTruthy()
     await user.click(await screen.findByRole('button', { name: '签批 (1)' }))
     let confirmation = within(await screen.findByRole('alertdialog'))
+    expect(confirmation.getByText('合成盐酸二甲双胍片 · 500 mg')).toBeTruthy()
     expect(confirmation.getByText('合成盐酸二甲双胍片命中明确过敏红线，不可越权开具。')).toBeTruthy()
     expect(confirmation.getByRole('button', { name: '确认签批' })).toHaveProperty('disabled', true)
     expect(confirmation.queryByLabelText('临床放行原因')).toBeNull()

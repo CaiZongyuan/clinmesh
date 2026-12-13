@@ -1,3 +1,4 @@
+import { DIAGNOSTICS_REQUEST_CANCELLED_HOOK } from '../ports.ts'
 import type { FhirResource } from '@clinmesh/contracts/fhir'
 import { signedDiagnosticReportStatusSchema, type SignedDiagnosticReportStatus } from '@clinmesh/contracts/his'
 import { v7 as uuidv7 } from 'uuid'
@@ -53,6 +54,26 @@ export class ClinicalRequestKernel {
     }
   }
 
+  assertStudyReadable(context: ActorContext, policy: ClinicalRequestPolicy, assertCaseRead: () => void,
+    loadRequest: () => ClinicalRequestRow) {
+    try {
+      assertCaseRead()
+    } catch (error) {
+      if (!(error instanceof Error) || !('code' in error) || error.code !== 'ROLE_NOT_ALLOWED') throw error
+      const request = loadRequest()
+      if (!this.#hasReviewAuthorization(context, policy, request, request.diagnostic_report_id)) throw error
+    }
+  }
+
+  #hasReviewAuthorization(context: ActorContext, policy: ClinicalRequestPolicy, request: ClinicalRequestRow,
+    diagnosticReportId: string | null) {
+    if (!context.practitionerId || !diagnosticReportId) return false
+    return [...this.#reviewAuthorizers].some(authorizer => authorizer({
+      context, requestKind: policy.kind, requestId: request.request_id, caseId: request.case_id,
+      diagnosticReportId, serviceRequestId: request.service_request_id,
+    }))
+  }
+
   /**
    * 裁决当前执业岗位是否允许对目标申请的报告执行已阅复核：
    * 1. 调用统一访问裁决端口判断对申请所属门诊病例或住院记录是否具备写权限（住院限 inpatient-doctor 角色）；
@@ -95,21 +116,7 @@ export class ClinicalRequestKernel {
     } else {
       authorized = request.authored_by === (context.practitionerId ?? context.actorId)
     }
-    if (!authorized) {
-      for (const authorizer of this.#reviewAuthorizers) {
-        if (authorizer({
-          context,
-          requestKind: policy.kind,
-          requestId: request.request_id,
-          caseId: request.case_id,
-          diagnosticReportId,
-          serviceRequestId: request.service_request_id,
-        })) {
-          authorized = true
-          break
-        }
-      }
-    }
+    if (!authorized) authorized = this.#hasReviewAuthorization(context, policy, request, diagnosticReportId)
     if (!authorized) {
       throw createDiagnosticsWorkflowError(
         this.#contextPort,
@@ -137,6 +144,22 @@ export class ClinicalRequestKernel {
         `Only the current signed ${policy.label} report can be acknowledged`,
       )
     }
+  }
+
+  supersededReportId(context: ActorContext, reportId: string) {
+    return this.#repository.findReportRevision(context, reportId)?.revision_of_diagnostic_report_id
+  }
+
+  currentReportRequest(context: ActorContext, reportId: string) {
+    return this.#repository.currentReportRequest(context, reportId)
+  }
+
+  isReportAcknowledged(context: ActorContext, reportId: string, version: number) {
+    return this.#repository.findReportAcknowledgement(context, reportId, version) !== undefined
+  }
+
+  pendingServiceRequestIds(context: ActorContext, caseId: string) {
+    return this.#repository.pendingServiceRequestIds(context, caseId)
   }
 
   /** 全部未取消申请的状态，与申请类型无关，供完诊门禁汇总。 */
@@ -288,6 +311,7 @@ export class ClinicalRequestKernel {
       cancelledAt: input.now,
     })
     if (!changed) throw this.#versionChanged(policy)
+    transaction.publishHook(DIAGNOSTICS_REQUEST_CANCELLED_HOOK, { context, serviceRequestId: request.service_request_id })
     return { serviceRequest: updatedServiceRequest, task: updatedTask, version, chargeEffects }
   }
 
@@ -528,6 +552,7 @@ export class ClinicalRequestKernel {
     context: ActorContext,
     request: ClinicalRequestRow,
     input: {
+      validateExisting?: boolean
       assertReportContent: (report: FhirResource) => void
       diagnosticReportId: string
       expectedRequestVersion: number
@@ -544,7 +569,9 @@ export class ClinicalRequestKernel {
         `Only the current signed ${policy.label} report can be acknowledged`,
       )
     }
-    const existing = this.#repository.findReportAcknowledgement(context, input.diagnosticReportId)
+    const report = transaction.fhir.read(context, 'DiagnosticReport', input.diagnosticReportId)
+    const reportVersion = Number(report.meta!.versionId)
+    const existing = this.#repository.findReportAcknowledgement(context, input.diagnosticReportId, reportVersion)
     if (existing !== undefined) {
       if (existing.request_id !== request.request_id) {
         throw createDiagnosticsWorkflowError(
@@ -553,6 +580,7 @@ export class ClinicalRequestKernel {
           `The ${policy.label} report acknowledgement is invalid`,
         )
       }
+      if (input.validateExisting) input.assertReportContent(report)
       return {
         acknowledgedAt: existing.acknowledged_at,
         acknowledgedBy: existing.acknowledged_by,
@@ -571,7 +599,6 @@ export class ClinicalRequestKernel {
       )
     }
     if (request.version !== input.expectedRequestVersion) throw this.#versionChanged(policy)
-    const report = transaction.fhir.read(context, 'DiagnosticReport', input.diagnosticReportId)
     if (!isSignedDiagnosticReportStatus(report.status)) {
       throw createDiagnosticsWorkflowError(
         this.#contextPort,
@@ -583,6 +610,7 @@ export class ClinicalRequestKernel {
     const acknowledgementId = uuidv7()
     const nextVersion = request.version + 1
     this.#repository.insertReportAcknowledgement(context, {
+      reportVersion,
       acknowledgementId,
       requestId: request.request_id,
       diagnosticReportId: input.diagnosticReportId,

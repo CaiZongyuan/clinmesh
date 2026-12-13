@@ -295,6 +295,8 @@ export interface PharmacyDiseasePackRegistryPort {
 }
 
 export interface PharmacyActiveRuntimeSummary {
+  readonly registry?: PharmacyDiseasePackRegistryPort
+  readonly blockedPackIds?: readonly string[]
   readonly allowedPackOrderSetIds: readonly string[]
   readonly hasStageScopeRestriction: boolean
   readonly primaryPack: PackSourceSummary | undefined
@@ -835,7 +837,8 @@ export interface PharmacyDrgOrderReviewPort {
 export interface PharmacyScopeLookupPort {
   findPrescriptionCaseId(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
-    prescriptionId: string,
+    resourceId: string,
+    resourceKind?: 'Prescription' | 'PrescriptionReview' | 'MedicationRequest',
   ): string | undefined
 }
 

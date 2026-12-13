@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
+import { act, cleanup, render, renderHook, waitFor } from '@testing-library/react'
+import { InpatientWriteRecovery } from './inpatient-write-recovery.tsx'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { SessionContext } from '@clinmesh/contracts/his'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -43,6 +44,8 @@ it.each([false, true])('原回执恢复在途可阻止本页身份切换，普�
   await act(async () => { sending = mounted.result.current.write.mutation.mutateAsync(command).catch(error => error) })
   await waitFor(() => expect(posts).toBe(1))
   expect(mounted.result.current.recovering).toBe(false)
+  const recoveryView = render(<InpatientWriteRecovery write={mounted.result.current.write} locale="zh-CN" />)
+  expect(recoveryView.queryByRole('button', { name: '恢复原住院操作' })).toBeNull()
   await act(async () => { releasePost(); await sending })
   const original = mounted.result.current.write.pending!
   let recovery: Promise<unknown> = Promise.resolve()
@@ -52,10 +55,14 @@ it.each([false, true])('原回执恢复在途可阻止本页身份切换，普�
     expect(mounted.result.current.recovering).toBe(true)
     expect(mounted.result.current.foreignRecovery).toBe(false)
     expect(mounted.result.current.foreignRoleRecovery).toBe(false)
+    recoveryView.rerender(<InpatientWriteRecovery write={mounted.result.current.write} locale="zh-CN" />)
+    expect(recoveryView.getByRole('button', { name: '恢复原住院操作' }).hasAttribute('disabled')).toBe(true)
     await act(async () => { releaseReceipt() })
     await waitFor(() => expect(mounted.result.current.write.pending).toBeNull())
     expect(mounted.result.current.write.mutation.isPending).toBe(true)
     expect(mounted.result.current.recovering).toBe(false)
+    recoveryView.rerender(<InpatientWriteRecovery write={mounted.result.current.write} locale="zh-CN" />)
+    expect(recoveryView.queryByRole('button', { name: '恢复原住院操作' })).toBeNull()
   } finally { await act(async () => { releaseReceipt(); releaseProjection(); await recovery }) }
   expect(mounted.result.current.recovering).toBe(false)
   expect(mounted.result.current.write.pending).toBeNull()

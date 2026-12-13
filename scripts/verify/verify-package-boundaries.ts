@@ -174,6 +174,7 @@ export const WEB_FEATURE_IDS: ReadonlySet<string> = new Set([
   'outpatient',
   'inpatient',
   'clinical-proposal',
+  'longitudinal-care',
   'diagnostics',
   'pharmacy',
   'billing-drg',

@@ -1,6 +1,9 @@
-import type { ClinicalChangesetSignPreviewResult } from '@clinmesh/contracts/clinical-proposal'
+import { useSignItemName } from './use-sign-item-name.ts'
+import type { ClinicalChangesetSignPreviewResult, PersonalReturn } from '@clinmesh/contracts/clinical-proposal'
+import { PersonalItems } from './personal-items.tsx'
 import { cn } from '@clinmesh/ui/lib/utils'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { subscribeDoctorEvents } from './workspace-events.ts'
 import { Badge } from '@clinmesh/ui/components/badge'
 import { getDoctorQueue, getDoctorCompletedCases } from '../../shell/api-client.ts'
 import {
@@ -12,7 +15,7 @@ import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from '@clinmesh/ui/compone
 import { Skeleton } from '@clinmesh/ui/components/skeleton'
 import { Tabs, TabsList, TabsTrigger } from '@clinmesh/ui/components/tabs'
 import { CheckCircleIcon, CheckIcon, ClipboardCheckIcon, ClipboardPenIcon, StethoscopeIcon } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { lazyWorkspace } from '../../shell/lazy-workspace.tsx'
 import { InpatientReferral } from '../inpatient/index.ts'
@@ -40,7 +43,7 @@ import { useActiveEncounterStore } from '../../shell/active-encounter-context.ts
 import { useModuleEnabled } from '../../shell/module-availability.ts'
 import {
   ClinicalSignBar,
-  listSignableDraftGroups,
+  clinicalProposalQueryKeys,
   scrollAndFlashProposalElement,
   useClinicalChangeset,
 } from '../clinical-proposal/index.ts'
@@ -86,6 +89,12 @@ function clearConsumedLaunchCaseParams(): void {
 
 export function DoctorWorkspace(props: DoctorWorkspaceProps): React.JSX.Element {
   const actor = props.session.actor
+  const outpatient = useModuleEnabled('outpatient', props.session)
+  const longitudinal = useModuleEnabled('longitudinal-care', props.session)
+  if (!outpatient && longitudinal) return <section className="p-4">
+    <h2>{props.locale === 'zh-CN' ? '检查结果闭环' : 'Diagnostic follow-up'}</h2>
+    <PersonalItems session={props.session} locale={props.locale} queueTab="reports" selectedCaseId={undefined} onOpen={() => {}} />
+  </section>
   const launchCaseId = readLaunchCaseIdFromUrl(actor.practitionerRoleId)
   return (
     <DoctorWorkspaceScope
@@ -105,7 +114,6 @@ function DoctorWorkspaceScope({
   // The business panes unmount independently; the shared tabs keep one indicator and DOM host.
   // Scoped slots/parking own host cleanup; React 18 replays effects without reattaching refs.
   const [navigationHost] = useState(() => document.createElement('div'))
-  const [navigationReady, setNavigationReady] = useState(false)
   const navigationParking = useRef<HTMLDivElement>(null)
   const mountNavigation = useCallback((element: HTMLDivElement | null) => {
     const target = element ?? navigationParking.current
@@ -113,16 +121,23 @@ function DoctorWorkspaceScope({
     // Park before the old pane is removed, then move into the new slot without resetting CSS or focus.
     if (target.isConnected && navigationHost.isConnected && 'moveBefore' in target && typeof target.moveBefore === 'function') target.moveBefore(navigationHost, null)
     else target.append(navigationHost)
-    if (element !== null) setNavigationReady(true)
   }, [navigationHost])
   const [activeTab, setActiveTab] = useState<DoctorQueueView | 'completed'>('active')
+  const [returnTarget, setReturnTarget] = useState<PersonalReturn['target']>()
   const [selectedCaseId, setSelectedCaseId] = useState<string | undefined>(() => launchCaseId)
   const lastAppliedLaunchCaseIdRef = useRef<string | undefined>(launchCaseId)
   const autoSwitchedLaunchTabRef = useRef<string | undefined>(undefined)
   const [correctionNavigation, setCorrectionNavigation] = useState<
     CompletedCaseCorrectionNavigation
   >()
-  const scope = [session.actor.workspaceId, session.actor.epoch, session.actor.actorId, session.actor.practitionerRoleId]
+  const queryClient = useQueryClient()
+  const activeCaseId = useRef<string | undefined>(undefined)
+  const setActiveCaseId = useCallback((caseId: string | undefined) => { activeCaseId.current = caseId }, [])
+  const { workspaceId, epoch, actorId, practitionerRoleId } = session.actor
+  const scope = useMemo(() => [workspaceId, epoch, actorId, practitionerRoleId] as const,
+    [workspaceId, epoch, actorId, practitionerRoleId])
+  useEffect(() => subscribeDoctorEvents(queryClient, session.user.id, session.actor, () => activeCaseId.current),
+    [queryClient, session.user.id, session.actor])
   const activeQueue = useQuery({ queryKey: ['doctor-queue', ...scope, 'active', 1], queryFn: ({ signal }) => getDoctorQueue(signal, 1, 'active') })
   const waitingQueue = useQuery({ queryKey: ['doctor-queue', ...scope, 'waiting', 1], queryFn: ({ signal }) => getDoctorQueue(signal, 1, 'waiting') })
   const completedQueue = useQuery({ queryKey: ['doctor-completed-cases', ...scope, {}, 1], queryFn: ({ signal }) => getDoctorCompletedCases({}, signal) })
@@ -152,6 +167,7 @@ function DoctorWorkspaceScope({
     }
   }, [activeQueue.data, launchCaseId, selectedCaseId, waitingQueue.data])
   const handleSelectedCaseIdChange = useCallback((nextCaseId: string | undefined) => {
+    setReturnTarget(undefined)
     if (nextCaseId !== lastAppliedLaunchCaseIdRef.current) {
       clearConsumedLaunchCaseParams()
     }
@@ -163,11 +179,20 @@ function DoctorWorkspaceScope({
   )
   const queueLabelClassName = locale === 'en-US' ? 'min-w-0 max-w-full wrap-anywhere whitespace-normal' : undefined
   const navigation = (
+    <>
     <TabsList data-view-switch="" aria-label={messages.consultation} className="grid h-auto! w-full grid-cols-3">
       <TabsTrigger aria-describedby={(activeQueue.data?.total ?? 0) > 0 ? 'doctor-queue-count-active' : undefined} aria-label={messages.doctorActiveQueue} className={queueTabClassName} value="active"><span className={queueLabelClassName}>{messages.doctorActiveQueue}</span>{(activeQueue.data?.total ?? 0) > 0 ? <Badge aria-label={messages.doctorQueueCount.replace('{count}', String(activeQueue.data?.total ?? '—'))} id="doctor-queue-count-active" className="px-1 tabular-nums" variant="secondary">{activeQueue.data?.total ?? '—'}</Badge> : null}</TabsTrigger>
       <TabsTrigger aria-describedby={(waitingQueue.data?.total ?? 0) > 0 ? 'doctor-queue-count-waiting' : undefined} aria-label={messages.doctorWaitingQueue} className={queueTabClassName} value="waiting"><span className={queueLabelClassName}>{messages.doctorWaitingQueue}</span>{(waitingQueue.data?.total ?? 0) > 0 ? <Badge aria-label={messages.doctorQueueCount.replace('{count}', String(waitingQueue.data?.total ?? '—'))} id="doctor-queue-count-waiting" className="px-1 tabular-nums" variant="secondary">{waitingQueue.data?.total ?? '—'}</Badge> : null}</TabsTrigger>
       <TabsTrigger aria-describedby={(completedQueue.data?.total ?? 0) > 0 ? 'doctor-queue-count-completed' : undefined} aria-label={messages.doctorCompletedQueue} className={queueTabClassName} value="completed"><span className={queueLabelClassName}>{messages.doctorCompletedQueue}</span>{(completedQueue.data?.total ?? 0) > 0 ? <Badge aria-label={messages.doctorQueueCount.replace('{count}', String(completedQueue.data?.total ?? '—'))} id="doctor-queue-count-completed" className="px-1 tabular-nums" variant="secondary">{completedQueue.data?.total ?? '—'}</Badge> : null}</TabsTrigger>
     </TabsList>
+    <PersonalItems session={session} locale={locale} queueTab={activeTab} selectedCaseId={selectedCaseId} onOpen={target => {
+      void queryClient.invalidateQueries({ queryKey: clinicalProposalQueryKeys.changeset('outpatient', target.subjectId) })
+      handleSelectedCaseIdChange(target.subjectId)
+      setCorrectionNavigation(undefined)
+      setActiveTab('active')
+      setReturnTarget(target)
+    }} />
+    </>
   )
   const navigationSlot = <div className="min-w-0" ref={mountNavigation} />
   return (
@@ -175,13 +200,17 @@ function DoctorWorkspaceScope({
       if (value !== 'active' && value !== 'waiting' && value !== 'completed') return
       clearConsumedLaunchCaseParams()
       setActiveTab(value)
+      setReturnTarget(undefined)
       setSelectedCaseId(undefined)
       setCorrectionNavigation(undefined)
     }} value={activeTab}>
       <div aria-hidden="true" className="pointer-events-none fixed -left-10000 top-0" ref={navigationParking} />
-      {navigationReady ? createPortal(navigation, navigationHost) : null}
+      {createPortal(navigation, navigationHost)}
       {activeTab !== 'completed' ? (
         <DoctorCaseController
+          returnTarget={returnTarget}
+          onLocated={() => setReturnTarget(undefined)}
+          onActiveCaseChange={setActiveCaseId}
           navigation={navigationSlot}
           queueView={activeTab}
           onQueueViewChange={setActiveTab}
@@ -197,6 +226,7 @@ function DoctorWorkspaceScope({
         />
       ) : (
         <DoctorCompletedCaseLibrary
+          onActiveCaseChange={setActiveCaseId}
           navigation={navigationSlot}
           locale={locale}
           onOpenCorrection={(caseId, target) => {
@@ -211,8 +241,14 @@ function DoctorWorkspaceScope({
   )
 }
 
-function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Element {
+function DoctorCaseController({ onActiveCaseChange, returnTarget, onLocated, ...props }: DoctorCaseControllerProps & {
+  returnTarget: PersonalReturn['target'] | undefined
+  onLocated: () => void
+  onActiveCaseChange: (caseId: string | undefined) => void
+}): React.JSX.Element {
   const model = useDoctorCaseModel(props)
+  const queryClient = useQueryClient()
+  useEffect(() => onActiveCaseChange(model.activeCaseId), [model.activeCaseId, onActiveCaseChange])
   const {
     navigation,
     queueView,
@@ -320,18 +356,32 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
   const changesetController = useClinicalChangeset({
     subjectKind: 'outpatient',
     subjectId: activeCaseId,
+    patientId: detail.data?.patient.id,
     enabled: consulting && clinicalProposalEnabled,
     onClinicalDataCommitted: async () => {
+      void queryClient.invalidateQueries({ queryKey: ['personal-items', session.actor.workspaceId, session.actor.epoch, session.actor.actorId, session.actor.practitionerRoleId] })
       if (activeCaseId !== undefined) {
         await refreshCaseById(activeCaseId)
       }
     },
   })
-  const signableGroups = listSignableDraftGroups(changesetController.changeset)
-  const pendingActionProposals = changesetController.pendingActionProposals
-  const showClinicalSignBar = consulting
-    && clinicalProposalEnabled
-    && (signableGroups.length > 0 || pendingActionProposals.length > 0)
+  const getItemName = useSignItemName(changesetController.changeset, activeSignPreview, catalog.data, locale === 'zh-CN')
+  useEffect(() => {
+    if (!returnTarget || activeCaseId !== returnTarget.subjectId) return
+    setActiveCaseSection(returnTarget.section)
+    if (returnTarget.investigationKind) selectInvestigation(returnTarget.investigationKind)
+  }, [activeCaseId, returnTarget, selectInvestigation, setActiveCaseSection])
+  useEffect(() => {
+    if (!returnTarget || activeCaseId !== returnTarget.subjectId || !consulting
+      || changesetController.changeset?.changesetId !== returnTarget.changesetId) return
+    const element = Array.from(caseDetailRoot.current?.querySelectorAll<HTMLElement>('[data-returned-group-id]') ?? []).find(node =>
+      node.dataset.returnedGroupId === returnTarget.groupId && node.dataset.returnedSeq === String(returnTarget.downstreamStatusSeq)
+      && !node.closest('details, [hidden]'))
+    if (element && scrollAndFlashProposalElement(element)) {
+      element.focus({ preventScroll: true })
+      onLocated()
+    }
+  })
   const completionAction: EncounterCompletionAction = {
     error: completeCaseEncounter.variables?.caseId === activeCaseId ? completeCaseEncounter.error : null,
     onSubmit: clinicalOverride => {
@@ -343,6 +393,21 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
     pending: completeCaseEncounter.isPending && completeCaseEncounter.variables?.caseId === activeCaseId,
     success: completeCaseEncounter.isSuccess && completeCaseEncounter.variables?.caseId === activeCaseId,
   }
+  const completionBar = (
+    <WorkspaceActionBar
+      center={floatingConsultationExpanded ? undefined : <div className="min-w-0" ref={setConsultationPillHost} />}
+      action={
+        <Button data-completion-trigger="" type="button"
+          ref={element => { if (element && restoreCompletionTrigger.current) { restoreCompletionTrigger.current = false; element.focus() } }}
+          disabled={completion.isPending || completion.isError || completion.data === undefined}
+          title={completion.isError ? messages.encounterCompletionUnavailable : undefined}
+          onClick={() => { if (activeCaseId !== undefined) setCompletionReview({ caseId: activeCaseId, signature: completionSignature }) }}>
+          <ClipboardCheckIcon aria-hidden="true" data-icon="inline-start" />
+          {messages.finishEncounter} {completion.data === undefined ? '' : `${completion.data.items.filter(item => item.status === 'complete').length}/${completion.data.items.length}`}
+        </Button>
+      }
+    />
+  )
   const dockConsultationPill = consulting && !completionAction.success
     && !(completionReview !== undefined && completionReview.caseId === activeCaseId && completion.data !== undefined)
   return (
@@ -365,8 +430,11 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
           action={completionAction} basisCurrent={!completion.isFetching && !completion.isError && completionReview.signature === completionSignature}
           locale={locale} messages={messages} onBack={closeCompletion}
           onNavigate={target => { completionNavigate?.(target); setCompletionReview(undefined) }} preview={completion.data} />
-        : showClinicalSignBar ? (
+        : consulting && clinicalProposalEnabled ? (
           <ClinicalSignBar
+            key={changesetController.approvalScope}
+            fallback={completionBar}
+            getItemName={getItemName}
             approvalPending={
               changesetController.approveActionProposalsMutation.isPending
               || changesetController.rejectActionProposalMutation.isPending
@@ -392,25 +460,11 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
               expectedVersions: input.expectedVersions,
               ...(input.groupOverrides === undefined ? {} : { groupOverrides: [...input.groupOverrides] }),
             })}
-            pendingActionProposals={pendingActionProposals}
+            pendingActionProposals={changesetController.pendingActionProposals}
             previewPending={changesetController.previewSignMutation.isPending}
             signPending={changesetController.signMutation.isPending}
           />
-        ) : consulting ? (
-          <WorkspaceActionBar
-            center={floatingConsultationExpanded ? undefined : <div className="min-w-0" ref={setConsultationPillHost} />}
-            action={
-              <Button data-completion-trigger="" type="button"
-                ref={element => { if (element && restoreCompletionTrigger.current) { restoreCompletionTrigger.current = false; element.focus() } }}
-                disabled={completion.isPending || completion.isError || completion.data === undefined}
-                title={completion.isError ? messages.encounterCompletionUnavailable : undefined}
-                onClick={() => { if (activeCaseId !== undefined) setCompletionReview({ caseId: activeCaseId, signature: completionSignature }) }}>
-                <ClipboardCheckIcon aria-hidden="true" data-icon="inline-start" />
-                {messages.finishEncounter} {completion.data === undefined ? '' : `${completion.data.items.filter(item => item.status === 'complete').length}/${completion.data.items.length}`}
-              </Button>
-            }
-          />
-        )
+        ) : consulting ? completionBar
         : !detailUnavailable && !handoffReadonly && detail.data !== undefined && detail.data.encounter.status === 'in-progress' && detail.data.status === 'awaiting-doctor' && (canClaim || canWrite) ? (
           <WorkspaceActionBar
             summary={messages.status_awaitingDoctor}

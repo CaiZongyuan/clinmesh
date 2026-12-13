@@ -1,6 +1,7 @@
 import type {
   ChangesetSignGroupError,
   ChangesetSignPreviewIssue,
+  EnabledChangesetGroupKind,
 } from '@clinmesh/contracts/clinical-proposal'
 import type { ClinicalQualityCheck } from '@clinmesh/contracts/clinical-quality'
 import {
@@ -10,7 +11,19 @@ import {
 import { ClinicalQualityError } from '../../cds/ports.ts'
 import { ClinicalProposalError } from '../domain/errors.ts'
 
+// 只使用执行器或质控返回的结构化标识，重复项目无法唯一定位时保留组级提示。
+export function issueLocation(kind: EnabledChangesetGroupKind, payload: Record<string, unknown>, catalogItemId?: string) {
+  const prefix = kind === 'prescription-sheet' ? 'prescription'
+    : kind === 'investigation-batch' ? 'investigation'
+    : kind === 'diagnosis-set' ? 'diagnosis' : undefined
+  if (!prefix || !catalogItemId || !Array.isArray(payload.items)) return {}
+  const matches = payload.items.filter(item => item && (item.catalogItemId ?? item.serviceId) === catalogItemId)
+  if (matches.length !== 1 || typeof matches[0].rowId !== 'string') return {}
+  return { fieldPath: `${prefix}.items[${matches[0].rowId}]` }
+}
+
 interface CodedErrorLike {
+  readonly catalogItemId?: string | undefined
   readonly clinicalQuality?: ClinicalQualityCheck | undefined
   readonly code: string
   readonly message: string
@@ -64,7 +77,10 @@ export function isHardSafetyBlockError(error: unknown): boolean {
   return false
 }
 
-export function classifyPreviewExecutionError(error: unknown): {
+export function classifyPreviewExecutionError(
+  error: unknown,
+  plan: { groupKind: EnabledChangesetGroupKind; payload: Record<string, unknown> },
+): {
   readonly rethrow?: boolean | undefined
   readonly issues: ChangesetSignPreviewIssue[]
 } {
@@ -85,6 +101,14 @@ export function classifyPreviewExecutionError(error: unknown): {
     return { rethrow: true, issues: [] }
   }
 
+  const location = (id?: string) => {
+    if (plan.groupKind === 'investigation-batch' && error instanceof Error
+      && 'investigationRowId' in error && typeof error.investigationRowId === 'string') {
+      return { fieldPath: `investigation.items[${error.investigationRowId}]` }
+    }
+    return issueLocation(plan.groupKind, plan.payload, id)
+  }
+
   if (error instanceof ClinicalQualityError) {
     const check = error.check
     if (error.code === 'CLINICAL_QUALITY_RED_LINE') {
@@ -93,12 +117,14 @@ export function classifyPreviewExecutionError(error: unknown): {
             severity: 'hard-block',
             code: item.code,
             message: item.message,
+            ...location(item.catalogItemId),
             overridable: false,
             source: 'cds',
           }))
         : [{
             severity: 'hard-block',
             code: error.code,
+            ...location(),
             message: error.message,
             overridable: false,
             source: 'cds',
@@ -110,12 +136,14 @@ export function classifyPreviewExecutionError(error: unknown): {
           severity: 'warning',
           code: item.code,
           message: item.message,
+          ...location(item.catalogItemId),
           overridable: true,
           source: 'cds',
         }))
       : [{
           severity: 'warning',
           code: error.code,
+          ...location(),
           message: error.message,
           overridable: true,
           source: 'cds',
@@ -129,6 +157,7 @@ export function classifyPreviewExecutionError(error: unknown): {
       issues: [{
         severity: 'hard-block',
         code,
+        ...location(error.catalogItemId),
         message: error.message,
         overridable: false,
         source: error.clinicalQuality !== undefined ? 'cds' : 'executor',
@@ -140,6 +169,7 @@ export function classifyPreviewExecutionError(error: unknown): {
     issues: [{
       severity: 'hard-block',
       code: 'CHANGESET_PREVIEW_EXECUTION_FAILED',
+      ...location(),
       message: error instanceof Error ? error.message : '签批预演执行失败',
       overridable: false,
       source: 'executor',

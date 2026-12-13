@@ -110,6 +110,10 @@ test('医生原位查看七项完诊清单、定位缺项并明确确认后才�
 })
 
 test('开始首诊的迟到回执不抢回已切换的待诊患者', async ({ page, browserApp }) => {
+  let subscriptions = 0
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === '/api/his/v1/workspace/events') subscriptions++
+  })
   const details = ['甲', '乙'].map((name, index) => doctorCaseDetailSchema.parse({
     registrationNumber: null, allergies: [], caseId: `late-start-${index}`,
     encounter: { id: `late-start-encounter-${index}`, status: 'in-progress', versionId: '1' },
@@ -150,8 +154,11 @@ test('开始首诊的迟到回执不抢回已切换的待诊患者', async ({ pa
     await expect(patient.getByRole('heading', { name: '合成待诊患者甲', exact: true })).toBeVisible()
     await page.getByRole('button', { name: '开始首诊', exact: true }).click()
     await expect.poll(() => submissions).toBe(1)
+    const beforeSwitch = subscriptions
+    expect(beforeSwitch).toBeGreaterThan(0)
     await page.getByRole('button', { name: '选择病例 合成待诊患者乙', exact: true }).click()
     await expect(patient.getByRole('heading', { name: '合成待诊患者乙', exact: true })).toBeVisible()
+    expect(subscriptions).toBe(beforeSwitch)
     const refreshed = Promise.all([
       page.waitForResponse(response => new URL(response.url()).pathname === '/api/his/v1/doctor/cases/late-start-0'),
       ...[null, 'waiting'].map(view => page.waitForResponse(async response => {

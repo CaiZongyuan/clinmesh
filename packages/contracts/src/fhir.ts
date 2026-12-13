@@ -35,6 +35,7 @@ export const supportedFhirResourceTypes = [
   'Provenance',
   'InventoryItem',
   'AuditEvent',
+  'Consent',
   'ImagingStudy',
 ] as const
 
@@ -116,7 +117,7 @@ export const fhirCapabilityRegistry = {
         'focus',
         'http://hl7.org/fhir/SearchParameter/Task-focus',
         ['focus'],
-        ['Encounter', 'ServiceRequest', 'MedicationRequest'],
+        ['Encounter', 'ServiceRequest', 'MedicationRequest', 'DiagnosticReport'],
       ),
     ]),
     resource('Account', 'fhir-native', [patientSearch('subject')]),
@@ -180,6 +181,7 @@ export const fhirCapabilityRegistry = {
     resource('Procedure', 'domain-projection', [patientSearch('subject'), encounterSearch()]),
     resource('InventoryItem', 'domain-projection'),
     resource('AuditEvent', 'domain-projection'),
+    resource('Consent', 'domain-projection', [patientSearch('subject')]),
     resource('ImagingStudy', 'domain-projection', [patientSearch('subject'), encounterSearch()]),
   ],
 } satisfies {
@@ -249,7 +251,7 @@ export const SIGNED_COMPOSITION_FHIR_STATUSES = ['final', 'amended'] as const
 const SIGNED_COMPOSITION_STATUS_SET = new Set<string>(SIGNED_COMPOSITION_FHIR_STATUSES)
 
 const FULL_HOSPITAL_MODULE_FHIR_RESOURCES: Readonly<Partial<Record<ContractModuleId, readonly SupportedFhirResourceType[]>>> = Object.freeze({
-  identity: ['Patient', 'Practitioner', 'PractitionerRole', 'Organization', 'AuditEvent'],
+  identity: ['Patient', 'Practitioner', 'PractitionerRole', 'Organization', 'AuditEvent', 'Consent'],
   'hospital-catalog': ['Organization', 'Location', 'Practitioner', 'PractitionerRole', 'Medication'],
   'clinical-evidence': [
     'Patient',

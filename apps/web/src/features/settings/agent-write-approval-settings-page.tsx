@@ -45,6 +45,7 @@ const OWNER_MODULE_LABELS: Readonly<Record<OperationOwnerModule, { readonly zh: 
   'remote-distribution': { zh: '远端分发', en: 'Remote Distribution' },
   outpatient: { zh: '门诊诊疗', en: 'Outpatient Clinical' },
   inpatient: { zh: '住院与手术', en: 'Inpatient & Surgery' },
+  'longitudinal-care': { zh: '纵向照护', en: 'Longitudinal Care' },
   'clinical-proposal': { zh: '待签批变更', en: 'Clinical Proposal' },
   'case-simulation': { zh: '病例演练与数据准备', en: 'Case Preparation' },
   'agent-runtime': { zh: '智能体运行时', en: 'Agent Runtime' },

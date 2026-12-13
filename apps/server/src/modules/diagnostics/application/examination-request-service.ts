@@ -888,6 +888,29 @@ export class ExaminationRequestService {
     )
   }
 
+  applyAcknowledgement(transaction: CommandTransaction, input: {
+    context: ActorContext; requestId: string; diagnosticReportId: string
+    expectedRequestVersion: number; expectedVersions: Record<string, string>
+  }) {
+    this.#assertRole(input.context, ['outpatient-doctor'])
+    this.#host.assertExpectedVersions(input.expectedVersions, [`DiagnosticReport/${input.diagnosticReportId}`])
+    const request = this.#requiredRequest(input.context, input.requestId)
+    return this.#requests.acknowledge(
+      examinationRequestPolicy,
+      transaction,
+      input.context,
+      request,
+      {
+        assertReportContent: () => {
+          this.#reportContent(input.context, input.diagnosticReportId)
+        },
+        diagnosticReportId: input.diagnosticReportId,
+        expectedRequestVersion: input.expectedRequestVersion,
+        now: this.#host.virtualTime(input.context),
+      },
+    )
+  }
+
   acknowledge(input: {
     context: ActorContext
     diagnosticReportId: string
@@ -932,23 +955,7 @@ export class ExaminationRequestService {
         operation: 'examination-report.acknowledge',
       },
       (transaction) => {
-        this.#assertRole(input.context, ['outpatient-doctor'])
-        this.#host.assertExpectedVersions(input.expectedVersions, [`DiagnosticReport/${input.diagnosticReportId}`])
-        const request = this.#requiredRequest(input.context, input.requestId)
-        const acknowledgement = this.#requests.acknowledge(
-          examinationRequestPolicy,
-          transaction,
-          input.context,
-          request,
-          {
-            assertReportContent: () => {
-              this.#reportContent(input.context, input.diagnosticReportId)
-            },
-            diagnosticReportId: input.diagnosticReportId,
-            expectedRequestVersion: input.expectedRequestVersion,
-            now: this.#host.virtualTime(input.context),
-          },
-        )
+        const acknowledgement = this.applyAcknowledgement(transaction, input)
         return {
           data: {
             acknowledgementId: acknowledgement.acknowledgementId,
@@ -1010,6 +1017,7 @@ export class ExaminationRequestService {
         idempotencyKey: input.idempotencyKey,
         input: commandInput,
         operation: 'examination-report.correct',
+        contextRequirement: 'current',
       },
       (transaction) => {
         this.#host.assertExpectedVersions(input.expectedVersions, [`DiagnosticReport/${input.diagnosticReportId}`])
@@ -1342,6 +1350,10 @@ export class ExaminationRequestService {
     })
   }
 
+  readReviewReport(context: ActorContext, requestId: string, reportId: string) {
+    return this.#reportVersions(context, requestId, reportId).at(-1)
+  }
+
   #reportVersions(context: ActorContext, requestId: string, diagnosticReportId: string) {
     const technique = examinationServiceSnapshotSchema.parse(
       JSON.parse(this.#requiredRequest(context, requestId).service_snapshot_json),
@@ -1374,7 +1386,7 @@ export class ExaminationRequestService {
       }
       const content = investigationResultContentSchema.parse(JSON.parse(row.content_json))
       const report = this.#fhir.read(context, 'DiagnosticReport', entry.diagnosticReportId)
-      const acknowledgement = this.#repository.findReportAcknowledgement(context, entry.diagnosticReportId)
+      const acknowledgement = this.#repository.findReportAcknowledgement(context, entry.diagnosticReportId, Number(report.meta!.versionId))
       return examinationReportSchema.parse({
         diagnosticReportId: entry.diagnosticReportId,
         diagnosticReportVersion: report.meta!.versionId,

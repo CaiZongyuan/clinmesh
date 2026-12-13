@@ -1,3 +1,4 @@
+import type { SubjectPackBinding, SubjectPackKey, SubjectPackWriteInput, PatientPackEnrollment } from '@clinmesh/contracts/patient-pack-binding'
 import type { packBindingPlanInventorySchema, packBindingPlanSnapshotSchema } from '@clinmesh/contracts/patient-pack-binding'
 import type { ClinicalReportedFact, ClinicalReportedFactInput, ClinicalReportedFactReference, PatientClinicalFactVerificationInput } from '@clinmesh/contracts/clinical-reported-fact'
 import type { DiseasePackTriggerCandidate } from '@clinmesh/contracts/disease-pack-declarations'
@@ -13,6 +14,7 @@ import type {
   IngestExternalReportResponse,
   ListClinicalFindingLinksQuery,
   ListClinicalFindingLinksResponse,
+  ExternalReportReceipt,
   ListExternalReportReceiptsQuery,
   ListExternalReportReceiptsResponse,
   RecordClinicalFindingLinkBody,
@@ -198,6 +200,8 @@ export const CLINICAL_REPORTED_FACTS_PORT = createPortToken<ClinicalReportedFact
 )
 
 export interface OutpatientSubjectResolution {
+  readonly visitTypeId?: string | undefined
+  readonly writable?: boolean
   readonly departmentId?: string | undefined
   readonly caseId: string
   readonly encounterId: string
@@ -218,6 +222,7 @@ export interface OutpatientSubjectResolverPort {
 }
 
 export interface InpatientSubjectResolution {
+  readonly writable?: boolean
   readonly wardId?: string | undefined
   readonly departmentId?: string | undefined
   readonly admissionId: string
@@ -291,6 +296,7 @@ export interface ClinicalEvidenceDiagnosticsReadPort {
 }
 
 export interface ClinicalEvidenceCdsReadPort {
+  listPromptPackVersions?(context: RepositoryContext, kind: 'outpatient' | 'inpatient', id: string, packId: string): readonly { version: string; asOf: string }[]
   listClinicalRiskAssessmentsByCaseIds(
     context: Pick<RepositoryContext, 'workspaceId' | 'epoch'>,
     caseIds: readonly string[],
@@ -577,6 +583,7 @@ export type ExecuteDiseasePackOperatorInput = {
 )
 
 export interface ClinicalEvidenceActiveRuntimeSummary {
+  readonly registry: ClinicalEvidenceDiseasePackRegistryPort
   readonly activePacks: readonly EffectiveDiseasePack[]
   readonly activeQuestionnaireItems: readonly DeduplicatedQuestionnaireItem[]
   readonly allowedPackOrderSetIds: readonly string[]
@@ -588,6 +595,7 @@ export interface ClinicalEvidenceActiveRuntimeSummary {
 }
 
 export interface ClinicalEvidenceDiseasePackRuntimePort {
+  declaresActionContext?(context: ActorContext, subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient' }, action: import('@clinmesh/contracts/clinical-prompt-context').ClinicalPromptActionContext): boolean
   registryForSubject?(context: ActorContext, subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient' }): ClinicalEvidenceDiseasePackRegistryPort
   registryForContext?(context: ActorContext): ClinicalEvidenceDiseasePackRegistryPort
   readonly registry: ClinicalEvidenceDiseasePackRegistryPort
@@ -596,7 +604,6 @@ export interface ClinicalEvidenceDiseasePackRuntimePort {
     subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient'; readonly patientId: string },
     asOf: string,
     precomputedLedger?: ClinicalFactLedger,
-    precomputedPacks?: readonly EffectiveDiseasePack[],
   ): ClinicalEvidenceActiveRuntimeSummary
   evaluateComparisonResults(
     context: ActorContext,
@@ -606,19 +613,6 @@ export interface ClinicalEvidenceDiseasePackRuntimePort {
     ledger: ClinicalFactLedger,
   ): Promise<ReadonlyMap<string, readonly DiseasePackComparisonResult[]>>
   executePackOperator(input: ExecuteDiseasePackOperatorInput): Promise<PlatformOperatorResult>
-  readExitMetadata(
-    context: Pick<ActorContext, 'workspaceId' | 'epoch'>,
-    subjectKind: ClinicalFactSubjectKind,
-    subjectId: string,
-    packId: string,
-    asOf?: string,
-  ): { exited: boolean; exitSummaryDelivered: boolean; matchedFactIds: string[] }
-  markExitSummaryDelivered(
-    context: Pick<ActorContext, 'workspaceId' | 'epoch'>,
-    subjectKind: ClinicalFactSubjectKind,
-    subjectId: string,
-    packId: string,
-  ): void
   resolvePatientEncounterMap(
     context: ActorContext,
     patientId: string,
@@ -807,7 +801,24 @@ export interface DiseasePackDeclarationContext {
 
 export type { DiseasePackTriggerCandidate } from '@clinmesh/contracts/disease-pack-declarations'
 
+export interface PlanPackSignatureOwner {
+  resolveForSignature(context: ActorContext, planId: string): { patientId: string; scope: DiseasePackDeclarationScope } | undefined
+}
+
+export interface SubjectPackTransactionPort {
+  adoptInTransaction(context: ActorContext, input: SubjectPackWriteInput & { subjectKind: 'care-plan' }, owner: PlanPackSignatureOwner,
+    choices?: SubjectPackBinding['decisionChoices']): SubjectPackBinding
+}
+
+export const SUBJECT_PACK_TRANSACTION_PORT = createPortToken<SubjectPackTransactionPort>(
+  'clinical-evidence.subject-pack-transaction', { owner: 'clinical-evidence', description: '计划签批事务内采用指定版本及医生明确选择' },
+)
+
 export interface DiseasePackDeclarationReadPort {
+  readSubjectBindings?(context: DiseasePackDeclarationContext, key: SubjectPackKey): {
+    enrollments: PatientPackEnrollment[]
+    items: Array<{ binding: SubjectPackBinding; declaration: DiseasePackDeclaration }>
+  }
   /** 按包 ID 与版本读取完整声明；版本不存在返回 undefined */
   getDeclaration(packId: string, version: string): DiseasePackDeclaration | undefined
   /** 列出某范围已启用包的声明 */
@@ -836,7 +847,15 @@ export const DISEASE_PACK_DECLARATION_READ_PORT = createPortToken<DiseasePackDec
   },
 )
 
+export interface ExternalOrderTracking {
+  resolve(actor: ActorContext, patient: string, no: string): string | undefined
+  publish(actor: ActorContext, receipt: ExternalReportReceipt): void
+}
+
 export interface ClinicalEvidencePort extends ClinicalEvidenceRouterPort {
+  reconcileOrder(actor: ActorContext, patient: string, no: string): void
+  registerOrderTracking(tracking: ExternalOrderTracking): () => void
+  matchFeedPatient(context: RepositoryContext, sourceSystem: string, externalId: string): string | undefined
   readonly factLedger: ClinicalEvidenceFactLedgerPort
   readonly diseasePacks: ClinicalEvidenceDiseasePackRuntimePort
   readonly packDeclarations: DiseasePackDeclarationReadPort

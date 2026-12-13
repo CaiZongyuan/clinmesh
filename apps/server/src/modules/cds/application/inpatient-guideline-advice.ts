@@ -97,7 +97,7 @@ export class InpatientGuidelineAdvice {
         patientId: binding.patientId,
         populationReferenceIso: referenceIso,
         referenceCutoffIso: referenceIso,
-        registry: this.#diseasePacks?.registryForSubject?.(context, { id: admissionId, kind: 'inpatient' }) ?? this.#diseasePacks?.registry,
+        registry: activeRuntime?.registry,
         scores,
         topicId,
       })

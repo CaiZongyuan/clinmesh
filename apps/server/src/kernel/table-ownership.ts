@@ -81,6 +81,8 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   care_team_assignment: { owner: 'identity' },
   duty_roster_entry: { owner: 'identity' },
   launch_ticket_jti: { owner: 'identity' },
+  patient_channel_consent: { owner: 'identity' },
+  patient_channel_session: { owner: 'identity' },
   membership_practitioner_role: { owner: 'identity' },
   practitioner_role_binding: { owner: 'identity' },
   session: { owner: 'identity' },
@@ -187,6 +189,8 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   disease_pack_activation_override: { owner: 'clinical-evidence' },
   disease_pack_exit_state: { owner: 'clinical-evidence' },
   disease_pack_registry_activation: { owner: 'clinical-evidence' },
+  ambient_scribe_session: { owner: 'voice' },
+  ambient_scribe_segment: { owner: 'voice' },
   patient_pack_binding: { owner: 'clinical-evidence' },
   disease_pack_enablement: { owner: 'clinical-evidence' },
   disease_pack_version: { owner: 'clinical-evidence' },
@@ -254,6 +258,8 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   clinical_changeset: { owner: 'clinical-proposal' },
   clinical_changeset_group: { owner: 'clinical-proposal' },
   clinical_directive_receipt: { owner: 'clinical-proposal' },
+  diagnostic_closure: { owner: 'longitudinal-care' },
+  diagnostic_closure_report_link: { owner: 'longitudinal-care' },
 
   // L3: case-simulation (scenarios, synthetic patients/cases, truth isolation, personas, simulator snapshots)
   imaging_case_binding: { owner: 'case-simulation' },

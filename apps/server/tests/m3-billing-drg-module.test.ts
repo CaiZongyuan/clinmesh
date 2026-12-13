@@ -586,6 +586,7 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
       'inpatient',
       'case-simulation',
       'clinical-proposal',
+      'longitudinal-care',
       'agent-runtime',
     ])
     expect(runtime.moduleHost.ports.has(BILLING_PORT)).toBe(true)
@@ -633,6 +634,7 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
       'inpatient',
       'case-simulation',
       'clinical-proposal',
+      'longitudinal-care',
       'agent-runtime',
     ])
     expect(profile.availableModules.find(m => m.id === 'billing')?.implementedInModuleHost).toBe(true)
@@ -1001,6 +1003,7 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
       'inpatient',
       'case-simulation',
       'clinical-proposal',
+      'longitudinal-care',
       'agent-runtime',
       'fhir-interop',
       'imaging-viewer',
@@ -1088,6 +1091,7 @@ describe('M3.2 L2 Billing (modules/billing) + Optional CHS-DRG 3.0 (modules/drg-
       'inpatient',
       'case-simulation',
       'clinical-proposal',
+      'longitudinal-care',
       'agent-runtime',
       'fhir-interop',
       'imaging-viewer',

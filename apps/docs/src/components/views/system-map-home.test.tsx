@@ -124,7 +124,7 @@ describe('extractSystemMapHomeProjection', () => {
     expect(first.product.notWhat).toContain('不是生产医院信息平台')
     expect(first.product.principles).toHaveLength(5)
 
-    // Real architecture modules, 4 apps/server sub-pillars, and 14 ontology objects
+    // Real architecture modules, 4 apps/server sub-pillars, and 15 ontology objects
     expect(first.blocks.some(b => b.id === 'apps/server' && b.status === 'implemented')).toBe(true)
     expect(first.blocks.some(b => b.id === 'apps/web' && b.status === 'implemented')).toBe(true)
     expect(first.blocks.some(b => b.id === 'packages/contracts' && b.operationCount === hisOperationCatalog.length)).toBe(true)
@@ -132,7 +132,7 @@ describe('extractSystemMapHomeProjection', () => {
     expect(first.blocks.some(b => b.status === 'planned')).toBe(true)
     expect(first.serverPillars).toHaveLength(4)
 
-    expect(first.objects).toHaveLength(14)
+    expect(first.objects).toHaveLength(15)
     expect(first.rules.length).toBeGreaterThanOrEqual(8)
     expect(first.workflow.swimlanes).toHaveLength(6)
     expect(first.workflow.steps.length).toBeGreaterThanOrEqual(20)

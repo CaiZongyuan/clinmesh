@@ -7,7 +7,7 @@ import { postopDraftKey } from './inpatient-postop-drafts.ts'
 import { pendingInpatientAction } from './pending-action.fixture.ts'
 import { clinicalChangesetViewSchema, editClinicalChangesetRequestSchema } from '@clinmesh/contracts/clinical-proposal'
 import { afterEach, expect, it } from 'vitest'
-import { admission, cleanupSingleTrack, mountSingleTrack, session } from './inpatient-single-track.fixture.tsx'
+import { admission, cleanupSingleTrack, mountSingleTrack, session, singleTrackSignResult } from './inpatient-single-track.fixture.tsx'
 import { clinmeshUiAgentBridge } from '../../shell/ui-agent-bridge.ts'
 
 afterEach(cleanupSingleTrack)
@@ -19,7 +19,7 @@ it('被退回的住院组原位显示来源与理由，复制为可编辑新组�
   await user.click(screen.getByRole('button', { name: '完成选择' }))
   const before = s.readChangeset()!, original = before.groups[0]!
   await s.updateChangeset({ ...before, rev: before.rev + 1, status: 'attention-required', attentionReason: 'downstream-returned', groups: [{ ...original,
-    status: 'committed', downstreamStatus: 'returned', downstreamSource: 'internal-ward-nurse-verification', downstreamReason: '请核对护理数量', returnResolution: null }] })
+    status: 'committed', downstreamStatusSeq: 1, downstreamStatus: 'returned', downstreamSource: 'internal-ward-nurse-verification', downstreamReason: '请核对护理数量', returnResolution: null }] })
   expect(await screen.findByText('请核对护理数量')).toBeTruthy()
   expect(screen.getByText('病区护士校对')).toBeTruthy()
   const start = s.requests.length
@@ -33,6 +33,7 @@ it('被退回的住院组原位显示来源与理由，复制为可编辑新组�
   expect(s.readChangeset()?.groups.map(group => group.status)).toEqual(['committed', 'draft'])
   await user.clear(quantity); await user.type(quantity, '2'); await user.tab()
   await waitFor(() => expect(s.readChangeset()?.groups.find(group => group.status === 'draft')?.payload.doseQuantity).toBe(2))
+  expect(s.readChangeset()?.groups.find(group => group.status === 'draft')?.returnSource).toEqual({ changesetId: before.changesetId, groupId: original.groupId, downstreamStatusSeq: 1 })
   await user.click(screen.getByRole('button', { name: '修改后重签' }))
   expect(quantity).toHaveProperty('value', '2')
   expect(s.readChangeset()?.groups.find(group => group.groupId === original.groupId)).toMatchObject({ status: 'committed', payload: original.payload })
@@ -47,7 +48,7 @@ it('离院后的真实诊疗组件读取关闭态历史并只读显示迟到退�
     createdAt: now, updatedAt: now, attentionReason: null, lastPreviewRev: null, lastPreviewAt: null,
     groups: [{ groupId: 'late-order', groupKind: 'inpatient-order', investigationKind: null, orderAction: 'issue', stepNo: 5, createdSeq: 1,
       status: 'committed', payload: { kind: 'service', duration: 'temporary', catalogItemId: 'service-2', catalogVersion: 1, doseQuantity: 1 },
-      lockedFieldPaths: [], agentDrafts: [], executionBinding: 'external-write-port', downstreamStatus: 'returned', downstreamSource: 'external-system',
+      lockedFieldPaths: [], agentDrafts: [], executionBinding: 'external-write-port', downstreamStatusSeq: 1, downstreamStatus: 'returned', downstreamSource: 'external-system',
       downstreamReason: '离院后医院系统退回', returnResolution: null, createdAt: now, updatedAt: '2026-08-24T02:00:00Z' }] })
   const s = mountSingleTrack('orders', { admission: { ...admission, status: 'departed', departedAt: now }, changeset })
   expect(await screen.findByText('离院后医院系统退回')).toBeTruthy()
@@ -389,6 +390,34 @@ it('住院检查选择只保存检查医嘱组，签批前不会直接开立申�
   expect(await screen.findByRole('region', { name: '待签批住院检查' })).toBeDefined()
   expect(readChangeset()?.groups[0]).toMatchObject({ groupKind: 'inpatient-order', orderAction: 'investigation-issue', payload: { investigationKind: 'laboratory', catalogItemId: 'lab-1', catalogVersion: 2, indicationCode: 'fever' } })
   expect(posts).toEqual(['/api/his/v1/clinical-changesets/actions/edit'])
+})
+
+it('住院检验签批响应丢失且变更读取失败时，按原键恢复已提交回执，不重复签批', async () => {
+  let key: string | null = null
+  const user = userEvent.setup()
+  const state = mountSingleTrack('investigations', { onRequest(path, init) {
+    if (path.endsWith('/clinical-changesets/actions/sign')) {
+      key = new Headers(init?.headers).get('idempotency-key')
+      throw new TypeError('签批响应丢失')
+    }
+    if (key && path.includes('/clinical-changesets?')) throw new TypeError('变更读取失败')
+    if (key && path.includes('/command-receipts?')) {
+      const params = new URL(path, 'http://localhost').searchParams
+      return Response.json({ operationId: params.get('operationId'), idempotencyKey: params.get('idempotencyKey'), status: 'completed', response: singleTrackSignResult(state.readChangeset()!) })
+    }
+    return undefined
+  } })
+  await user.click(await screen.findByRole('button', { name: '开立住院检查' }))
+  const composer = screen.getByRole('dialog', { name: '开立住院检查' })
+  await user.click(await within(composer).findByRole('button', { name: '选择血常规' }))
+  await user.click(within(composer).getByRole('button', { name: '完成选择' }))
+  await user.click(screen.getByRole('button', { name: '签批 (1)' }))
+  await user.click(await screen.findByRole('button', { name: '确认签批' }))
+  expect(state.requests.filter(r => r.path.endsWith('/actions/sign'))).toHaveLength(1)
+  expect(key).toBeTruthy()
+  expect(state.requests.filter(r => r.path.includes('/command-receipts?')).map(r => Object.fromEntries(new URL(r.path, 'http://localhost').searchParams))).toEqual([{ operationId: 'clinical-changeset.sign', idempotencyKey: key }])
+  expect(screen.queryByRole('button', { name: '签批中…' })).toBeNull()
+  expect(screen.queryByRole('region', { name: '待签批住院检查' })).toBeNull()
 })
 
 it('旧住院开立私稿只读提示，显式迁入后清除私稿且不直接开立', async () => {

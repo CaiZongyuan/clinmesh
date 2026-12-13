@@ -2,7 +2,7 @@
 import { cleanup, render as renderComponent, screen, waitFor, within } from '@testing-library/react'
 import { clinmeshUiAgentBridge } from '../../shell/ui-agent-bridge.ts'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import type { ReactElement } from 'react'
+import { useState, type ReactElement } from 'react'
 import userEvent from '@testing-library/user-event'
 import type { ClinicalDocumentContent, DoctorCaseDetail } from '@clinmesh/contracts/his'
 import { checkClinicalDocumentQualityRequestSchema, clinicalDocumentQualityControlStateSchema, type ClinicalDocumentQualityControlState } from '@clinmesh/contracts/his'
@@ -373,6 +373,37 @@ it.each(['替换', '追加', '忽略', '撤销本轮', '丢弃'] as const)('真�
       : { mode: 'entries', draftIds: [action === '忽略' ? 'd-suggest-cc' : 'd-fill-hpi'] }]))
     expect(recorder.current!.edits).toEqual([])
   }
+})
+
+it('editing one fill leaves the other unadopted and dismissing it restores blank text', async () => {
+  const { props } = setup()
+  const initial = assistantNoteChangeset()
+  const group = initial.groups[0]!
+  const user = userEvent.setup()
+  function WorkingRecord() {
+    const [document, setDocument] = useState(blankDocument)
+    return <ClinicalDocumentPage {...props} detail={{ ...inProgressDetail, clinicalDocument: { signed: [] } }}
+      workingDocument={document} onDocumentChange={setDocument} />
+  }
+  render(<WorkingRecord />, { initialChangeset: { ...initial, groups: [{ ...group, payload: {}, lockedFieldPaths: [],
+    agentDrafts: group.agentDrafts.slice(0, 2).map(entry => ({ ...entry, kind: 'fill' })),
+  }] } })
+  const history = screen.getByLabelText('现病史') as HTMLTextAreaElement
+  expect(history.value).toBe('助手起草现病史。')
+  await user.type(screen.getByLabelText('主诉'), '医生补充')
+  expect(history.closest('[data-changeset-field]')?.getAttribute('data-changeset-draft-mode')).toBe('fill')
+  await user.click(within(history.closest<HTMLElement>('[data-changeset-field]')!).getByRole('button', { name: '丢弃' }))
+  await waitFor(() => expect(history.value).toBe(''))
+})
+
+it('keeps a nonempty working field when a fill arrives and offers it for comparison', () => {
+
+  const { props } = setup()
+  render(<ClinicalDocumentPage {...props} detail={{ ...inProgressDetail, clinicalDocument: { signed: [] } }}
+    workingDocument={{ ...blankDocument, historyOfPresentIllness: '保留现病史' }} />,
+  { initialChangeset: assistantNoteChangeset() })
+  expect((screen.getByLabelText('现病史') as HTMLTextAreaElement).value).toBe('保留现病史')
+  expect(screen.getByTestId('draft-suggestion-trigger-clinicalNote.presentIllness')).toBeTruthy()
 })
 
 it('writes in-progress single-track edits to clinical-note changeset, handles assistant fills/suggestions and blocks non-allowed physicalExamination writes (B5)', async () => {

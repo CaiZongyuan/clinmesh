@@ -187,8 +187,6 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
       'admin.disease-packs.enable',
       'local-ingestion.batch.ingest',
       'identity-quarantine.confirm-merge',
-      'doctor.case.disease-packs.toggle',
-      'inpatient.disease-packs.toggle',
       'doctor.case.clinical-prompts.dismiss',
       'inpatient.clinical-prompts.dismiss',
       // W0-3a upgraded clinical facts, report acknowledgements, and patient identity/registration
@@ -215,8 +213,14 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
     // Human-only / no-agent-grant operations MUST be hard-blacklisted ('deny')
     // and completely excluded from built-in assistant manifests and external Grants (including sandbox evaluation).
     const humanOnlyBlacklistedHighRiskIds = [
+      'longitudinal.closure.review',
       'admin.disease-packs.dev-reload',
       'doctor.patient.disease-pack-binding.confirm',
+      'doctor.patient.disease-pack-binding.exit',
+      'doctor.patient.disease-pack-binding.adopt',
+      'doctor.patient.disease-pack-binding.disable',
+      'doctor.case.disease-packs.toggle',
+      'inpatient.disease-packs.toggle',
       'admin.disease-packs.install',
       'evidence.patient.clinical-fact-verification.record',
       'doctor.case.clinical-fact-verification.record',
@@ -229,10 +233,14 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
       'clinical-changeset.directive.acknowledge',
       'evidence.finding-link.record',
       'evidence.finding-link.revoke',
+      'identity.patient-channel.entry.issue',
       'identity.staff-account.create',
       'inbound.dead-letter.discard',
     ] as const
     const humanOnlyBlacklistedWriteIds = [
+      'voice.ambient-scribe.start', 'voice.ambient-scribe.pause', 'voice.ambient-scribe.resume',
+      'voice.ambient-scribe.decline', 'voice.ambient-scribe.withdraw-decline', 'voice.ambient-scribe.end',
+      'voice.ambient-scribe.exam-lane.toggle', 'voice.ambient-scribe.speaker',
       'prescription.return',
       'inpatient.order.return',
       'inpatient.dispense.return',
@@ -244,6 +252,7 @@ describe('Agent capabilities & Clinical Risk Tier single source of truth', () =>
       'agent-action.reject',
     ] as const
     const humanOnlyBlacklistedReadIds = [
+      'voice.ambient-scribe.read',
       'admin.duty-roster.list',
       'admin.model-usage.feature-quotas.read',
       'agent-write-approval.read',

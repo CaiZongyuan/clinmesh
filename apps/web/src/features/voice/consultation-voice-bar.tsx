@@ -318,7 +318,8 @@ export function ConsultationVoiceBar({
               aria-hidden="true"
               className={continuousActive ? 'size-3.5 animate-pulse motion-reduce:animate-none' : 'size-3.5'}
             />
-            <span>{continuousActive ? (zh ? '收音中…' : 'Listening…') : (zh ? '持续收音' : 'Hands-free')}</span>
+            <span>{continuousActive && capture.status === 'committing' ? (zh ? '结束识别' : 'Finish')
+              : continuousActive ? (zh ? '收音中…' : 'Listening…') : (zh ? '持续收音' : 'Hands-free')}</span>
           </Button>
 
           <Button

@@ -4,6 +4,8 @@
 
 ## 认证、授权与审计
 
+检查结果闭环与其 FHIR `Task` 共用编号。列表、详情、FHIR 搜索、实例、历史与指定版本读取均限制在当前工作区与 Epoch，并按当前岗位对 `diagnostic-closure` 主体的权限过滤。原就诊或患者可读不能替代闭环授权。失权后搜索不返回该项，实例与历史返回 404 `OperationOutcome`。其他 Task 仍以原就诊或患者规则裁决。
+
 <a id="111-认证"></a>
 
 ### 认证
@@ -15,6 +17,16 @@
 可选岗位和显式岗位切换要求当前 Workspace/Epoch 存在未删除的 FHIR PractitionerRole，并同时满足原 Membership 授权与有效岗位绑定。旧 Epoch 的岗位资源、Workspace 级绑定和原回执继续保留；reset 或重新安装场景不使尚未安装于新 Epoch 的旧岗位重新成为可选职责。显式选择缺少当前有效资源的岗位返回 `ROLE_NOT_ALLOWED`，不保存该选择；新 Agent Grant 只能绑定管理员当前可选的岗位。Location 名称仅是可选显示元数据，按当前 Workspace/Epoch LEFT JOIN 读取，位置不存在或已删除不会移除仍有效的岗位或改变 Actor 权限。
 
 当前不发布 OAuth/OIDC Provider、JWKS、SMART configuration 或 backend services。Web 工作台内置的临床助手（`/api/agents/*`）与语音接口（`/api/voice/*`）复用当前人类 Better Auth 会话与 `assertTrustedMutation` Origin 校验；任务 Agent 使用 ClinMesh 私有的短期 Capability Grant token，不将其声明为 OAuth、SMART 或可跨系统互操作的凭据。浏览器会话与 Grant 使用不同协议表面，但都解析为同一种 Actor context。
+
+#### 患者通道认证
+
+仅人类职工能签发一次性入口。身份模块通过所属领域解析工作区和当前 Epoch 内的对象及签发权限；诊前绑定待分诊或候诊挂号，其他作用域缺少解析器即拒绝，真人扮演仅限 sandbox。每次使用重查对象与患者。诊前按北京时间到就诊日次日零点失效，其他入口按业务时间七天失效。入口及独立 Cookie 仅存 SHA-256，恢复库时统一吊销。患者 Cookie 限 `/api/patient-channel`、HttpOnly、SameSite=Strict，live 强制 Secure；不授予职工或回调身份。患者写入必须来自受信 Origin。
+
+结果和随访必须通过出生日期核对，复诊可选，初诊和未核对会话不能解锁既往。同一工作区、Epoch、患者和事项沿用最近一次签发记录的核对状态：锁定前核对成功清零连续失败计数，连续五次失败后锁定该事项，不自动解锁。凭据过期、吊销、换领或恢复已锁定的备份均不解除锁定。兑换和核对按自然分钟限制每来源 60 次、每凭据 6 次；单会话写入每分钟 30 次、累计 300 次，上传每分钟 4 次、累计 20 次。分钟计数在服务进程内，失败、锁定和累计额度持久化。签发、展示、核对、换领与兑换均不登记通知交付或启动回复计时。
+
+患者通过独立 Cookie 访问 `GET /api/patient-channel/consent`，仅返回本人的通道状态。`POST /api/patient-channel/consent/opt-out` 要求受信 Origin 和空 JSON 对象。身份模块在同一事务内复核会话、领域对象与患者，以 `system:patient-channel` 全渠道退订。权限仅在同步命令内有效，模型和职工均无代写入口。退订不改变任何计划的签批。死亡关闭吊销会话并阻止再次签发。
+
+诊前直入沿用 `actor-previsit-intake-system`。身份模块复核诊前 Cookie、会话编号、挂号和患者，仅在同步调用期间授权。直入命令要求目标患者匹配且幂等键为该会话编号，仍拒绝重复建立活跃病例。随访主体 `system:followup` 操作白名单为空，未启用工作项解析器或代办动作。后台同步主体不代理退订。
 
 #### 诊间单点拉起上下文兑换（`/api/his/v1/launch/context-exchange`）
 
@@ -44,7 +56,7 @@ AND workflow state and target references
 
 当前没有 SMART/resource scope、标准 Patient compartment 或通用字段策略引擎。Agent Capability Grant 是 ClinMesh task authority，不等同于通用 delegation grant；未来引入标准 scope 或字段策略时只能继续收窄以上权限。
 
-人类医院岗位由 `RoleCode` 定义，典型角色包括 `registrar`、`outpatient-doctor`、`triage-nurse`、`pharmacist`、`cashier`、`inpatient-doctor`、`ward-nurse`、`medical-records`、`medical-insurance` 与 `administrator`。非人类系统主体使用与 `RoleCode` 分立的系统角色枚举（`system-background`、`lis-system`、`ris-system`、`pathology-system`、`previsit-intake-system`、`followup-care-system`、`patient-channel-system`），通过 `ActorContext.actorKind`（`'human' | 'agent' | 'system'`，省略时默认为 `'human'`）区分主体类别；当前工作区安装与迁移回填为每个工作区落库后台与检验、放射、病理四个 `workspace_actor(kind = 'system')` 主体（`actor-system-background`、`actor-lis-system`、`actor-ris-system`、`actor-pathology-system`），其中 `actor-system-background` 承担内核入站可靠性管线分派与受控后台入站处理。
+人类医院岗位由 `RoleCode` 定义，典型角色包括 `registrar`、`outpatient-doctor`、`triage-nurse`、`pharmacist`、`cashier`、`inpatient-doctor`、`ward-nurse`、`medical-records`、`medical-insurance` 与 `administrator`。非人类系统主体使用与 `RoleCode` 分立的系统角色枚举（`system-background`、`lis-system`、`ris-system`、`pathology-system`、`previsit-intake-system`、`followup-care-system`、`patient-channel-system`），通过 `ActorContext.actorKind`（`'human' | 'agent' | 'system'`，省略时默认为 `'human'`）区分主体类别；当前工作区安装与迁移回填为每个工作区落库后台与检验、放射、病理、诊前直入、随访、患者通道七个 `workspace_actor(kind = 'system')` 主体（`actor-system-background`、`actor-lis-system`、`actor-ris-system`、`actor-pathology-system`、`actor-previsit-intake-system`、`system:followup`、`system:patient-channel`），其中 `actor-system-background` 承担内核入站可靠性管线分派与受控后台入站处理。
 
 只有 `administrator` 能 reset Scenario、管理 Agent Client/Grant、触发入站补拉／死信处置或发起检验、放射与病理报告更正；报告更正直接以管理员本人及 `administrator` 角色执行并落库 `Provenance`、审计记录与命令回执（管理员可按本人身份查询该回执），不再改写为系统角色。`actor-system-background`、`lis-system`、`ris-system`、`pathology-system` 与 `previsit-intake-system` 等受控系统执行者不具有交互式登录、`PractitionerRole` 绑定或任意患者搜索能力；后台自动医技回报、入站数据流分派与外部同步门诊直入接诊（`outpatient.case.direct-intake`）等允许的系统操作必须经身份层显式系统主体入口校验 `workspace_actor` 中存在且满足 `kind = 'system'`、`status = 'active'` 及进程内操作与资源白名单，越权或未激活主体确定性拒绝。请求正文不能声明系统角色或提交任意 FHIR 内容。内置 `Clinician Assistant` 继承当前已登录人类岗位并受硬黑名单（`AGENT_HARD_BLACKLIST_RULES` 动态同步 `HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS`）与高危确认红线约束，任务 Agent 通过一个 Grant 承担现有单一 Practitioner Role；两者都不新增医院岗位代码。住院医生、病区护士、病案人员与医保办按[住院与手术流程](inpatient-workflows.md)参与当前闭环；完整库存、财务交账和独立审计员等尚未实现的岗位不进入 seed、导航或授权矩阵。
 

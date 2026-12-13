@@ -104,7 +104,21 @@ test('住院检验丢回执恢复、护士送检和转科三方交接通过真�
   const composer = page.getByRole('dialog', { name: '开立住院检查', exact: true })
   await composer.getByRole('button',{name:/^选择合成白细胞计数/}).click()
   let issuePosts=0
-  await page.route('**/api/his/v1/clinical-changesets/actions/sign', async route => { issuePosts += 1; const response = await route.fetch(); expect(response.status()).toBe(200); await route.abort('failed') }, { times: 1 })
+  let signKey: string | undefined
+  const receipts: { key: string | null; status: number }[] = []
+  page.on('response', response => {
+    const url = new URL(response.url())
+    if (url.pathname === '/api/his/v1/command-receipts' && url.searchParams.get('operationId') === 'clinical-changeset.sign') {
+      receipts.push({ key: url.searchParams.get('idempotencyKey'), status: response.status() })
+    }
+  })
+  await page.route('**/api/his/v1/clinical-changesets/actions/sign', async route => {
+    issuePosts += 1
+    signKey = route.request().headers()['idempotency-key']
+    const response = await route.fetch()
+    expect(response.status()).toBe(200)
+    await route.abort('failed')
+  }, { times: 1 })
   await finishInpatientDraftSelection(page, 1)
   await page.reload()
   await openQueue(page)
@@ -112,6 +126,8 @@ test('住院检验丢回执恢复、护士送检和转科三方交接通过真�
   await selectInpatientStage(page, "检查检验")
   await expect(page.getByRole('region',{name:'住院检查检验',exact:true})).toContainText('待执行')
   expect(issuePosts).toBe(1)
+  expect(signKey).toBeTruthy()
+  expect(receipts).toEqual([{ key: signKey, status: 200 }])
   await page.unroute('**/api/his/v1/clinical-changesets/actions/sign')
   await login('ward-nurse')
   await openQueue(page)

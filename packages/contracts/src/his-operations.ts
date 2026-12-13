@@ -42,6 +42,7 @@ export const hisOperationHandlerOwnerSchema = z.enum([
   'SyntheticCaseVisitService',
   'ScenarioDataService',
   'WorkflowService',
+  'AmbientScribeService',
   'InsuranceService',
   'InpatientService',
   'IdentityService',
@@ -115,7 +116,17 @@ interface HisOperationCliMetadata {
   worlds?: ReadonlyArray<z.infer<typeof hisOperationWorldSchema>>
 }
 
+import { ambientActions } from './voice.ts'
+
+const ambientMetadata = (['read', ...ambientActions] as const).map((action): HisOperationCliMetadata => ({
+  id: `voice.ambient-scribe.${action}`, cliPath: ['voice', 'ambient-scribe', action],
+  identities: ['human'], roles: ['outpatient-doctor'], version: 1,
+  summary: `门诊医生本人操作：环境听写 ${action}`,
+  mode: action === 'read' ? 'query' : 'command', risk: action === 'read' ? 'read' : 'write',
+  requirements: { expectedVersions: false, idempotency: action === 'read' ? 'none' : 'required' },
+}))
 const operationCliMetadataList = [
+  ...ambientMetadata,
   {
     cliPath: ['payment', 'confirm-multi-charge'],
     id: 'payment.multi-charge.confirm',
@@ -714,6 +725,15 @@ const operationCliMetadataList = [
     version: 1,
   },
   {
+    cliPath: ['identity', 'patient-channel', 'entry', 'issue'],
+    id: 'identity.patient-channel.entry.issue',
+    identities: ['human'], mode: 'command', risk: 'high-risk-write',
+    requirements: { expectedVersions: false, idempotency: 'required' },
+    roles: ['registrar', 'triage-nurse', 'outpatient-doctor', 'followup-nurse'],
+    summary: '人类职工为有权处理的事项签发一次性患者入口，回执不可恢复凭据',
+    version: 1,
+  },
+  {
     cliPath: ['admin', 'duty-roster', 'list'],
     id: 'admin.duty-roster.list',
     identities: ['human'],
@@ -775,6 +795,50 @@ const operationCliMetadataList = [
     version: 1,
   },
   {
+    cliPath: ['longitudinal', 'closure', 'list'],
+    id: 'longitudinal.closure.list',
+    identities: ['agent', 'human'],
+    mode: 'query',
+    requirements: { expectedVersions: false, idempotency: 'none' },
+    risk: 'read',
+    roles: ['outpatient-doctor', 'followup-nurse'],
+    summary: '查询有权访问的检查结果闭环',
+    version: 1,
+  },
+  {
+    cliPath: ['longitudinal', 'closure', 'read'],
+    id: 'longitudinal.closure.read',
+    identities: ['agent', 'human'],
+    mode: 'query',
+    requirements: { expectedVersions: false, idempotency: 'none' },
+    risk: 'read',
+    roles: ['outpatient-doctor', 'followup-nurse'],
+    summary: '读取检查结果闭环的待回申请与报告复核状态',
+    version: 1,
+  },
+  {
+    cliPath: ['longitudinal', 'closure', 'review'],
+    id: 'longitudinal.closure.review',
+    identities: ['human'],
+    mode: 'command',
+    requirements: { expectedVersions: true, idempotency: 'required' },
+    risk: 'high-risk-write',
+    roles: ['outpatient-doctor'],
+    summary: '责任医生本人核对指定版本的闭环报告',
+    version: 1,
+  },
+  {
+    cliPath: ['personal-item', 'list'],
+    id: 'personal-item.list',
+    identities: ['human'],
+    mode: 'query',
+    requirements: { expectedVersions: false, idempotency: 'none' },
+    risk: 'read',
+    roles: ['outpatient-doctor', 'triage-nurse', 'followup-nurse'],
+    summary: '查询当前执业岗位本人待处理事项，按事项键重新核对处理权限',
+    version: 1,
+  },
+  {
     cliPath: ['clinical-changeset', 'read'],
     id: 'clinical-changeset.read',
     identities: ['agent', 'human'],
@@ -785,7 +849,7 @@ const operationCliMetadataList = [
     },
     risk: 'read',
     roles: ['outpatient-doctor', 'inpatient-doctor'],
-    summary: '读取指定门诊或住院主体的未关闭待签批变更（含医生内容层、锁定字段集合与智能体草稿层）',
+    summary: '读取指定门诊或住院主体的未关闭待签批变更（含医生内容层、锁定字段集合、智能体草稿层和已归档退回记录 returnHistory）',
     version: 1,
   },
   {
@@ -799,7 +863,7 @@ const operationCliMetadataList = [
     },
     risk: 'write',
     roles: ['outpatient-doctor', 'inpatient-doctor'],
-    summary: '智能体向待签批变更的草稿层提出结构化填写、建议或列表增删；可附独立 reportedFactReferences 绑定自报事实及版本，仅提出不采信，继续拦截体格检查检查发现',
+    summary: '智能体向待签批变更的草稿层提出结构化填写、建议或列表增删；可附独立 reportedFactReferences 绑定自报事实及版本，仅提出不采信。门诊听写用 ambientSource 逐字引用定稿，查体发现仅限同诊次专道，失配返回 PHYSICAL_EXAM_SOURCE_NOT_ALLOWED',
     version: 1,
   },
   {
@@ -813,7 +877,7 @@ const operationCliMetadataList = [
     },
     risk: 'write',
     roles: ['outpatient-doctor', 'inpatient-doctor'],
-    summary: '医生编辑内容并锁定字段；直接修改草稿时同事务采信该草稿引用的确切自报事实和版本，核验失败整次回滚；首次编辑导入旧草稿，不触发预演',
+    summary: '医生编辑内容并锁定字段；直接修改草稿时同事务采信该草稿引用的确切自报事实和版本，核验失败整次回滚；普通首次编辑导入旧草稿，不触发预演；医生重签仅在新组传 returnSource（changesetId、groupId、downstreamStatusSeq），来源失效或已有草稿冲突返回 409 CHANGESET_GROUP_MISMATCH',
     version: 1,
   },
   {
@@ -855,7 +919,7 @@ const operationCliMetadataList = [
     },
     risk: 'read',
     roles: ['outpatient-doctor', 'inpatient-doctor'],
-    summary: '医生签批前预演所选待签批变更组：在单一写事务内按步次以嵌套保存点执行可预演内部命令、传导组间资源版本并无条件回滚；走外部写端口或结构化指令的组不进写事务预演，仅执行静态预检与前序门禁检查；工作区串行且超 80ms 熔断降级至静态预检；门诊未签病历或主诊断而仅选检查／处方返回 409 CHANGESET_PREREQUISITE_UNSIGNED',
+    summary: '医生签批前预演所选待签批变更组：保存完整 expectedVersions 作为服务端预演基线，与修订号及所选组载荷共同生成 payloadDigest；在单一写事务内按步次以嵌套保存点执行可预演内部命令、传导组间资源版本并无条件回滚；走外部写端口或结构化指令的组不进写事务预演，仅执行静态预检与前序门禁检查；工作区串行且超 80ms 熔断降级至静态预检；门诊未签病历或主诊断而仅选检查／处方返回 409 CHANGESET_PREREQUISITE_UNSIGNED',
     version: 1,
   },
   {
@@ -869,7 +933,7 @@ const operationCliMetadataList = [
     },
     risk: 'high-risk-write',
     roles: ['outpatient-doctor', 'inpatient-doctor'],
-    summary: '医生签批执行所选待签批变更组：校验修订号与预演载荷摘要（409 CHANGESET_PREVIEW_STALE），冻结运行时执行绑定（internal-command / external-write-port / structured-directive）与语义锁（执行期间返回 409 CHANGESET_EXECUTING），按步次且同阶内部先于外部顺序执行；外部写端口以冻结原幂等键与租约版本栅栏提交并在结果不明时先查回执、仍不明则进对账冻结；结构化指令生成回执并即提交；替代组实际提交的同一事务内将原下游退回标为 resubmitted 并指向替代组，冻结、失败或结果不明均不提前解除原退回',
+    summary: '医生签批执行所选待签批变更组：沿用服务端预演基线，expectedVersions 须省略或完整回显；修订号或摘要不符、空表、缺键、增键或改值均返回 409 CHANGESET_PREVIEW_STALE。冻结前资源版本漂移返回 409 EXPECTED_VERSION_CONFLICT。两者均须重新预演，以新结果的 payloadDigest 作为 previewDigest 再签批。冻结运行时执行绑定（internal-command / external-write-port / structured-directive）与语义锁（执行期间返回 409 CHANGESET_EXECUTING），按步次且同阶内部先于外部顺序执行；外部写端口以冻结原幂等键与租约版本栅栏提交并在结果不明时先查回执、仍不明则进对账冻结；结构化指令生成回执并即提交；替代组实际提交的同一事务内将原下游退回标为 resubmitted 并指向替代组，冻结、失败或结果不明均不提前解除原退回',
     version: 1,
   },
   {
@@ -883,7 +947,7 @@ const operationCliMetadataList = [
     },
     risk: 'high-risk-write',
     roles: ['outpatient-doctor', 'inpatient-doctor'],
-    summary: '医生按组状态并发校验恢复待签批变更异常组：内部失败组支持原键重试、就地回到草稿、放弃与同事接手，接手保留重签来源且仅在最终承接组实际提交时解决原下游退回；外部对账冻结组禁止重试、放弃或接手（409 CHANGESET_GROUP_RECONCILIATION_FROZEN），仅可经人工核实登记对账结论（confirmed-applied 或 confirmed-not-applied）离开冻结；外部失败组仅允许递增租约版本的原键重试或放弃；已提交且被下游退回或取消的组可用 discard 放弃，记录 abandoned 而保持 committed 历史',
+    summary: '医生按组状态并发校验恢复待签批变更异常组：内部失败组支持原键重试、就地回到草稿、放弃与同事接手，接手保留重签来源且仅在最终承接组实际提交时解决原下游退回；外部对账冻结组禁止重试、放弃或接手（409 CHANGESET_GROUP_RECONCILIATION_FROZEN），仅可经人工核实登记对账结论（confirmed-applied 或 confirmed-not-applied）离开冻结；重签在途来源失效且医院已受理时仅允许按原回执 confirmed-applied，不解除新退回；外部失败组仅允许递增租约版本的原键重试或放弃；已提交且被下游退回或取消的组可用 discard 放弃，记录 abandoned 而保持 committed 历史',
     version: 2,
   },
   {
@@ -1174,8 +1238,38 @@ const operationCliMetadataList = [
     identities: ['human'], mode: 'command', risk: 'high-risk-write',
     requirements: { expectedVersions: false, idempotency: 'required' },
     roles: ['outpatient-doctor', 'inpatient-doctor'],
-    summary: '仅当前责任人类医生确认患者长期入组；responsibility 必须解析为本患者且当前可写，患者责任须已建立；expectedRevision 创建为 0，变更携带已读修订，冲突 PACK_BINDING_REV_CONFLICT；封闭 evidence 仅接收医生判断或核验事实版本，factId 最长 512 字符，非法依据 PACK_BINDING_EVIDENCE_INVALID；不含包版本或主体选择，不支持退出，退出记录拒绝重新入组为 PACK_BINDING_REENROLLMENT_NOT_ALLOWED；原键先重放原回执再检查可变状态，原医生岗位可跨 Epoch 恢复回执',
+    summary: '仅当前责任人类医生确认患者长期入组或重新入组；responsibility 必须解析为本患者且当前可写，患者责任须已建立；expectedRevision 创建为 0，变更携带已读修订，冲突 PACK_BINDING_REV_CONFLICT；封闭 evidence 仅接收医生判断或核验事实版本，factId 最长 512 字符，非法依据 PACK_BINDING_EVIDENCE_INVALID；原医生岗位可跨 Epoch 恢复回执',
     version: 1,
+  },
+  {
+    cliPath: ['doctor', 'patient', 'disease-pack-binding', 'exit-impact', 'get'],
+    id: 'doctor.patient.disease-pack-binding.exit-impact.read',
+    mode: 'query', risk: 'read', requirements: { expectedVersions: false, idempotency: 'none' },
+    roles: ['outpatient-doctor', 'inpatient-doctor'], summary: '核验患者与全部计划责任后查看完整退出影响、入组修订和指纹；PACK_BINDING_IMPACT_UNAVAILABLE 时停止', version: 1,
+  },
+  {
+    cliPath: ['doctor', 'patient', 'disease-pack-binding', 'exit'],
+    id: 'doctor.patient.disease-pack-binding.exit',
+    identities: ['human'], mode: 'command', risk: 'high-risk-write', requirements: { expectedVersions: false, idempotency: 'required' },
+    roles: ['outpatient-doctor', 'inpatient-doctor'], summary: '责任医生本人按 expectedRevision、fingerprint 与理由退出长期管理，不改计划及本次采用；PACK_BINDING_IMPACT_CHANGED 或 PACK_BINDING_REV_CONFLICT 须重新预览，响应丢失原键恢复', version: 1,
+  },
+  {
+    cliPath: ['doctor', 'patient', 'disease-pack-binding', 'subject', 'get'],
+    id: 'doctor.patient.disease-pack-binding.subject.read',
+    mode: 'query', risk: 'read', requirements: { expectedVersions: false, idempotency: 'none' },
+    roles: ['outpatient-doctor', 'inpatient-doctor'], summary: '读取指定主体专病采用、锁版与修订，不回退至其他就诊', version: 1,
+  },
+  {
+    cliPath: ['doctor', 'patient', 'disease-pack-binding', 'adopt'],
+    id: 'doctor.patient.disease-pack-binding.adopt',
+    identities: ['human'], mode: 'command', risk: 'high-risk-write', requirements: { expectedVersions: false, idempotency: 'required' },
+    roles: ['outpatient-doctor', 'inpatient-doctor'], summary: '责任医生按明确版本采用本主体专病包，expectedRevision 创建为 0，冲突 PACK_BINDING_REV_CONFLICT', version: 1,
+  },
+  {
+    cliPath: ['doctor', 'patient', 'disease-pack-binding', 'disable'],
+    id: 'doctor.patient.disease-pack-binding.disable',
+    identities: ['human'], mode: 'command', risk: 'high-risk-write', requirements: { expectedVersions: false, idempotency: 'required' },
+    roles: ['outpatient-doctor', 'inpatient-doctor'], summary: '责任医生按明确版本停用本主体专病包，保留锁版与患者入组，冲突 PACK_BINDING_REV_CONFLICT', version: 1,
   },
   {
     cliPath: ['doctor', 'case', 'disease-packs', 'list'],
@@ -1190,11 +1284,12 @@ const operationCliMetadataList = [
   {
     cliPath: ['doctor', 'case', 'disease-packs', 'toggle'],
     id: 'doctor.case.disease-packs.toggle',
+    identities: ['human'],
     mode: 'command',
     requirements: { expectedVersions: false, idempotency: 'required' },
     risk: 'high-risk-write',
     roles: ['outpatient-doctor'],
-    summary: '受审计地手动开启、关闭或恢复门诊病例专病包激活覆写状态，并记录阶段转换审计',
+    summary: '门诊病例专病包采用、停用或恢复自动，记录阶段转换审计；新写入必须传 expectedVersion（创建为 0），缺失或过期返回 PACK_BINDING_REV_CONFLICT，旧回执按原键恢复',
     version: 1,
   },
   {
@@ -2157,6 +2252,17 @@ const operationCliMetadataList = [
     risk: 'high-risk-write',
     roles: ['pharmacist'],
     summary: 'Dispense a reviewed prescription from versioned inventory lots',
+    version: 1,
+  },
+  {
+    cliPath: ['workspace', 'events'],
+    id: 'workspace.events',
+    identities: ['human'],
+    mode: 'query',
+    requirements: { expectedVersions: false, idempotency: 'none' },
+    risk: 'read',
+    roles: roleCodeSchema.options,
+    summary: '职工按请求岗位订阅工作区查询失效流（NDJSON）',
     version: 1,
   },
   {
@@ -3494,11 +3600,12 @@ const operationCliMetadataList = [
   {
     cliPath: ['inpatient', 'disease-packs', 'toggle'],
     id: 'inpatient.disease-packs.toggle',
+    identities: ['human'],
     mode: 'command',
     requirements: { expectedVersions: false, idempotency: 'required' },
     risk: 'high-risk-write',
     roles: ['inpatient-doctor'],
-    summary: '受审计地手动开启、关闭或恢复住院患者专病包激活覆写状态，并记录阶段转换审计',
+    summary: '住院专病包采用、停用或恢复自动，记录阶段转换审计；新写入必须传 expectedVersion（创建为 0），缺失或过期返回 PACK_BINDING_REV_CONFLICT，旧回执按原键恢复',
     version: 1,
   },
   {
@@ -3813,6 +3920,7 @@ const commandOperationAliases: Readonly<Record<string, string>> = {
 }
 
 const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillSchema>>> = {
+  ...Object.fromEntries(ambientMetadata.map(({ id }) => [id, 'clinmesh-doctor' as const])),
   'admin.laboratory-services.candidates.search': 'clinmesh-administrator',
   'admin.laboratory-services.job.get': 'clinmesh-administrator',
   'admin.laboratory-services.publish': 'clinmesh-administrator',
@@ -3831,6 +3939,7 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
   'catalog.services.search': 'clinmesh-doctor',
   [clinicalDocumentOperationIds.revise]: 'clinmesh-doctor',
   'command.receipt.get': 'clinmesh-shared',
+  'workspace.events': 'clinmesh-shared',
   'workspace.clock.read': 'clinmesh-shared',
   'doctor.case.get': 'clinmesh-doctor',
   'doctor.case.bedside-questionnaire.read': 'clinmesh-doctor',
@@ -3843,6 +3952,11 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
   'doctor.case.disease-packs.read': 'clinmesh-doctor',
   'doctor.patient.disease-pack-binding.read': 'clinmesh-doctor',
   'doctor.patient.disease-pack-binding.confirm': 'clinmesh-doctor',
+  'doctor.patient.disease-pack-binding.exit-impact.read': 'clinmesh-doctor',
+  'doctor.patient.disease-pack-binding.exit': 'clinmesh-doctor',
+  'doctor.patient.disease-pack-binding.subject.read': 'clinmesh-doctor',
+  'doctor.patient.disease-pack-binding.adopt': 'clinmesh-doctor',
+  'doctor.patient.disease-pack-binding.disable': 'clinmesh-doctor',
   'doctor.case.disease-packs.toggle': 'clinmesh-doctor',
   'doctor.case.disease-pack-task-readiness.read': 'clinmesh-doctor',
   'doctor.case.disease-pack-task-facts.read': 'clinmesh-doctor',
@@ -3947,12 +4061,17 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
   'identity-quarantine.confirm-merge': 'clinmesh-registration',
   'identity.staff-account.list': 'clinmesh-administrator',
   'identity.staff-account.create': 'clinmesh-administrator',
+  'identity.patient-channel.entry.issue': 'clinmesh-registration',
   'admin.duty-roster.list': 'clinmesh-administrator',
   'admin.duty-roster.set': 'clinmesh-administrator',
   'admin.duty-roster.revoke': 'clinmesh-administrator',
   'care-team.list': 'clinmesh-doctor',
   'care-team.transfer': 'clinmesh-doctor',
+  'longitudinal.closure.list': 'clinmesh-doctor',
+  'longitudinal.closure.read': 'clinmesh-doctor',
+  'longitudinal.closure.review': 'clinmesh-doctor',
   'clinical-changeset.read': 'clinmesh-doctor',
+  'personal-item.list': 'clinmesh-doctor',
   'clinical-changeset.propose': 'clinmesh-doctor',
   'clinical-changeset.edit': 'clinmesh-doctor',
   'clinical-changeset.adopt': 'clinmesh-doctor',
@@ -4008,6 +4127,7 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
 function handlerOwnerFor(
   operation: HisOperationRuntimeDefinition,
 ): z.infer<typeof hisOperationHandlerOwnerSchema> {
+  if (operation.id.startsWith('voice.')) return 'AmbientScribeService'
   if (operation.id.startsWith('agent-action.')) return 'AgentActionProposalService'
   if (
     operation.id.startsWith('admin.deployment-policy.')
@@ -4126,6 +4246,7 @@ export function assertHisOperationPreviewableInvariants(
 }
 
 const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule>> = {
+  ...Object.fromEntries(ambientMetadata.map(({ id }) => [id, 'voice' as const])),
   // kernel
   'agent-action.propose': 'kernel',
   'agent-action.list': 'kernel',
@@ -4137,6 +4258,7 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   'inbound.backfill.trigger': 'kernel',
   'inbound.dead-letter.retry': 'kernel',
   'inbound.dead-letter.discard': 'kernel',
+  'workspace.events': 'kernel',
   'workspace.clock.read': 'kernel',
   // data-governance
   'admin.deployment-policy.read': 'data-governance',
@@ -4150,6 +4272,7 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   // identity
   'identity.staff-account.list': 'identity',
   'identity.staff-account.create': 'identity',
+  'identity.patient-channel.entry.issue': 'identity',
   'admin.duty-roster.list': 'identity',
   'admin.duty-roster.set': 'identity',
   'admin.duty-roster.revoke': 'identity',
@@ -4187,6 +4310,11 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   'doctor.case.disease-packs.read': 'clinical-evidence',
   'doctor.patient.disease-pack-binding.read': 'clinical-evidence',
   'doctor.patient.disease-pack-binding.confirm': 'clinical-evidence',
+  'doctor.patient.disease-pack-binding.exit-impact.read': 'clinical-evidence',
+  'doctor.patient.disease-pack-binding.exit': 'clinical-evidence',
+  'doctor.patient.disease-pack-binding.subject.read': 'clinical-evidence',
+  'doctor.patient.disease-pack-binding.adopt': 'clinical-evidence',
+  'doctor.patient.disease-pack-binding.disable': 'clinical-evidence',
   'doctor.case.disease-packs.toggle': 'clinical-evidence',
   'doctor.case.disease-pack-task-readiness.read': 'clinical-evidence',
   'doctor.case.disease-pack-task-facts.read': 'clinical-evidence',
@@ -4445,7 +4573,11 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   'admin.model-usage.feature-quotas.read': 'agent-runtime',
   'admin.model-usage.feature-quotas.update': 'agent-runtime',
   // clinical-proposal
+  'longitudinal.closure.list': 'longitudinal-care',
+  'longitudinal.closure.read': 'longitudinal-care',
+  'longitudinal.closure.review': 'longitudinal-care',
   'clinical-changeset.read': 'clinical-proposal',
+  'personal-item.list': 'clinical-proposal',
   'clinical-changeset.propose': 'clinical-proposal',
   'clinical-changeset.edit': 'clinical-proposal',
   'clinical-changeset.adopt': 'clinical-proposal',
@@ -4670,6 +4802,8 @@ const operationRoutes = hisOperationCatalog.map(operation => ({
 }))
 
 export const HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS: ReadonlySet<string> = new Set([
+  'longitudinal.closure.review',
+  ...ambientMetadata.map(({ id }) => id),
   'admin.disease-packs.dev-reload',
   'admin.disease-packs.install',
   'admin.integration-assessment.confirm',
@@ -4688,6 +4822,11 @@ export const HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS: ReadonlySet<string> = new 
   'catalog.concept-mappings.deprecate',
   'clinical-changeset.directive.acknowledge',
   'doctor.patient.disease-pack-binding.confirm',
+  'doctor.patient.disease-pack-binding.exit',
+  'doctor.patient.disease-pack-binding.adopt',
+  'doctor.patient.disease-pack-binding.disable',
+  'doctor.case.disease-packs.toggle',
+  'inpatient.disease-packs.toggle',
   'doctor.case.clinical-fact-verification.record',
   'evidence.patient.clinical-fact-verification.record',
   'inpatient.clinical-fact-verification.record',
@@ -4695,6 +4834,7 @@ export const HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS: ReadonlySet<string> = new 
   'evidence.finding-link.record',
   'evidence.finding-link.revoke',
   'identity.staff-account.create',
+  'identity.patient-channel.entry.issue',
   'inbound.dead-letter.discard',
   'prescription.return',
   'inpatient.order.return',

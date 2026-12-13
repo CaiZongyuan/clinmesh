@@ -1,8 +1,8 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { previewClinicalChangesetSignResponseSchema, signClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
-import { doctorCaseDetailSchema } from '@clinmesh/contracts/his'
+import { previewClinicalChangesetSignResponseSchema, readClinicalChangesetResponseSchema, signClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
+import { apiErrorSchema, doctorCaseDetailSchema } from '@clinmesh/contracts/his'
 import { z } from 'zod'
 import { sourceArtifactHash } from '../../server/src/modules/case-simulation/index.ts'
 import { CLINICAL_PROPOSAL_PORT } from '../../server/src/modules/clinical-proposal/index.ts'
@@ -214,7 +214,7 @@ test('does not duplicate a laboratory request when the sign response is dropped 
   expect(signPosts).toHaveLength(1)
 })
 
-test('recovers a failed laboratory changeset group after encounter version drift (409) via return-to-draft and signs cleanly', async ({ page, browserApp, investigationCase }) => {
+test('keeps the laboratory group in draft after a stale version echo (409) and signs cleanly after a fresh preview', async ({ page, browserApp, investigationCase }) => {
   await page.goto(`${browserApp.origin}/consultation`)
   await page.getByLabel('账户邮箱').fill('doctor@demo.clinmesh.local')
   await page.getByLabel('账户密码').fill(browserApp.password)
@@ -241,13 +241,14 @@ test('recovers a failed laboratory changeset group after encounter version drift
   const current = await readCase()
   expect(Number(current.encounter.versionId)).toBeGreaterThan(1)
   const staleVersion = String(Number(current.encounter.versionId) - 1)
-  let injectStale = true
+  const previews: Array<z.infer<typeof previewClinicalChangesetSignResponseSchema>> = []
+  let recoverPosts = 0
 
   await page.route('**/api/his/v1/clinical-changesets/actions/preview-sign', async route => {
     const response = await route.fetch()
-    if (!injectStale) return route.fulfill({ response })
-    injectStale = false
-    const body = await response.json() as { expectedVersions: Record<string, string> }
+    const body = previewClinicalChangesetSignResponseSchema.parse(await response.json())
+    previews.push(body)
+    if (previews.length > 1) return route.fulfill({ response })
     return route.fulfill({
       response,
       json: {
@@ -262,6 +263,7 @@ test('recovers a failed laboratory changeset group after encounter version drift
 
   const signPosts: Array<{ key: string | undefined; body: unknown }> = []
   page.on('request', request => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/his/v1/clinical-changesets/actions/recover') recoverPosts++
     if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/his/v1/clinical-changesets/actions/sign') {
       signPosts.push({ key: request.headers()['idempotency-key'], body: request.postDataJSON() })
     }
@@ -270,21 +272,32 @@ test('recovers a failed laboratory changeset group after encounter version drift
   try {
     const firstSign = await signChangesetInWorkspace(page, { expectedGroups: 1, expectSuccess: false })
     expect(firstSign.status()).toBe(409)
-    expect(await firstSign.json()).toMatchObject({ error: { code: 'EXPECTED_VERSION_CONFLICT' } })
+    expect(apiErrorSchema.parse(await firstSign.json()).error.code).toBe('CHANGESET_PREVIEW_STALE')
     expect((await readCase()).laboratoryRequests?.requests ?? []).toHaveLength(0)
 
     const recoveryPanel = page.locator('[data-changeset-recovery-panel]')
-    await expect(recoveryPanel).toBeVisible()
-    await expect(recoveryPanel.getByText('签批失败', { exact: true })).toBeVisible()
+    await expect(recoveryPanel).toHaveCount(0)
+    const summary = page.getByRole('alertdialog', { name: /^签批确认（/ })
+    const bar = page.locator('[data-changeset-sign-bar="true"]')
+    const confirmation = await summary.isVisible() ? summary : bar
+    await expect(confirmation.getByText(/请重新预演后再签批/)).toBeVisible()
+    await confirmation.getByRole('button', { name: /^返回(修改)?$/ }).click()
+    await expect(bar.getByRole('button', { name: '签批 (1)', exact: true })).toBeEnabled()
+    expect(previews).toHaveLength(1)
+    const query = new URLSearchParams({ subjectKind: 'outpatient', subjectId: investigationCase.outpatientCaseId })
+    const read = await page.request.get(`${browserApp.origin}/api/his/v1/clinical-changesets?${query}`)
+    expect(read.status()).toBe(200)
+    const draft = readClinicalChangesetResponseSchema.parse(await read.json()).changeset!
+    expect(draft).toMatchObject({ status: 'open', rev: previews[0]!.rev, attentionReason: null })
+    expect(draft.groups.filter(group => previews[0]!.selectedGroupIds.includes(group.groupId))).toMatchObject([
+      { status: 'draft', investigationKind: 'laboratory', executionBinding: null, executionIdempotencyKey: null, error: null },
+    ])
 
-    // 刷新页面后恢复面板仍存在；点击「回到草稿」调用 recover(return-to-draft) 恢复待签批检验行
+    const scope = { workspaceId: 'workspace-demo', epoch: 'epoch-1' }
+    const encounter = browserApp.runtime.fhir.read(scope, 'Encounter', current.encounter.id)
+    const updated = browserApp.runtime.fhir.update(scope, encounter, current.encounter.versionId)
     await page.reload()
     await openWorkspaceTab(page, '检验检查')
-    await expect(recoveryPanel).toBeVisible()
-    const recoverResp = page.waitForResponse(response => response.request().method() === 'POST'
-      && new URL(response.url()).pathname === '/api/his/v1/clinical-changesets/actions/recover')
-    await recoveryPanel.getByRole('button', { name: '回到草稿', exact: true }).click()
-    expect((await recoverResp).status()).toBe(200)
     await expect(recoveryPanel).toHaveCount(0)
     await expect(pending.locator('[data-changeset-row-mode="adopted"]')).toHaveCount(1)
     await expect(pending.getByText('合成白细胞计数', { exact: true })).toBeVisible()
@@ -294,8 +307,16 @@ test('recovers a failed laboratory changeset group after encounter version drift
     expect(issuedIds).toHaveLength(1)
     await expect.poll(async () => (await readCase()).laboratoryRequests?.requests.length).toBe(1)
     expect(signPosts).toHaveLength(2)
-    expect(signPosts[0]?.body).toMatchObject({ input: { expectedVersions: { [`Encounter/${current.encounter.id}`]: staleVersion } } })
-    expect(signPosts[1]?.body).toMatchObject({ input: { expectedVersions: { [`Encounter/${current.encounter.id}`]: current.encounter.versionId } } })
+    expect(recoverPosts).toBe(0)
+    expect(previews).toHaveLength(2)
+    expect(previews[1]!.selectedGroupIds).toEqual(previews[0]!.selectedGroupIds)
+    expect(previews[1]!.payloadDigest).not.toBe(previews[0]!.payloadDigest)
+    expect(previews[1]!.expectedVersions[`Encounter/${current.encounter.id}`]).toBe(updated.meta!.versionId)
+    expect(signPosts[0]?.body).toMatchObject({ input: { previewDigest: previews[0]!.payloadDigest, expectedVersions: { [`Encounter/${current.encounter.id}`]: staleVersion } } })
+    expect(signPosts[1]?.body).toEqual({ input: {
+      subjectKind: 'outpatient', subjectId: investigationCase.outpatientCaseId, expectedRev: draft.rev,
+      selectedGroupIds: previews[1]!.selectedGroupIds, previewDigest: previews[1]!.payloadDigest, expectedVersions: previews[1]!.expectedVersions,
+    } })
     expect(signPosts[1]?.key).not.toBe(signPosts[0]?.key)
     expect((await readCase()).laboratoryRequests?.requests[0]?.billing?.chargeItemId).toBeTruthy()
     await expect(pending.locator('[data-changeset-row-mode="adopted"]')).toHaveCount(0)

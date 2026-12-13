@@ -1,4 +1,6 @@
 import type {
+  AmbientSourceLocator,
+  AmbientDraftSource,
   ClinicalChangesetSubjectKind,
   AcknowledgeClinicalDirectiveInput,
   AcknowledgeClinicalDirectiveResponse,
@@ -13,6 +15,7 @@ import type {
   ProposeClinicalChangesetInput,
   ProposeClinicalChangesetResponse,
   ReadClinicalChangesetQuery,
+  PersonalItemsResponse,
   ReadClinicalChangesetResponse,
   RecoverClinicalChangesetInput,
   RecoverClinicalChangesetResponse,
@@ -21,6 +24,7 @@ import type {
 } from '@clinmesh/contracts/clinical-proposal'
 import { createPortToken, type ActorContext } from '../../kernel/index.ts'
 import { ClinicalProposalError, type ClinicalProposalErrorCode, type ClinicalProposalErrorStatus } from './domain/errors.ts'
+import type { PersonalItemSource } from './domain/personal-items.ts'
 
 export {
   ClinicalProposalError,
@@ -44,6 +48,8 @@ export interface ClinicalProposalTestHooks {
     readonly groupKind: string
     readonly index: number
   }) => void) | undefined
+  readonly onBeforeFreeze?: (() => Promise<void>) | undefined
+  readonly onBetweenGroups?: (() => void) | undefined
   readonly onAfterFreeze?: ((info: {
     readonly changesetId: string
     readonly runId: string
@@ -92,7 +98,17 @@ export interface SessionChangesetReference {
   readonly groupIds: readonly string[]
 }
 
+export interface AmbientSourcePort {
+  resolve(context: ActorContext, subject: { subjectId: string; patientId: string }, locator: AmbientSourceLocator): AmbientDraftSource | undefined
+  register(context: ActorContext, subject: { subjectId: string; patientId: string }, source: AmbientDraftSource): import('@clinmesh/contracts/clinical-reported-fact').ClinicalReportedFactReference
+}
+
+export { collectPersonalItems, type PersonalItemSource } from './domain/personal-items.ts'
+
 export interface ClinicalProposalPort {
+  attachAmbientSource?(port: AmbientSourcePort | undefined): void
+  registerPersonalItemSource(source: PersonalItemSource): () => void
+  personalItems(context: ActorContext, key?: string): PersonalItemsResponse
   readSessionReference?(scope: { workspaceId: string; epoch: string }, query:
     { changesetId: string } | { subjectKind: ClinicalChangesetSubjectKind; subjectId: string }
   ): SessionChangesetReference | undefined

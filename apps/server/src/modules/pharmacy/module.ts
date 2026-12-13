@@ -462,8 +462,8 @@ export function createPharmacyModule(options: CreatePharmacyModuleOptions = {}):
       context.ports.register(
         PHARMACY_SCOPE_LOOKUP_PORT,
         {
-          findPrescriptionCaseId: (scope, prescriptionId) => (
-            repository.findPrescriptionCaseId(scope, prescriptionId)
+          findPrescriptionCaseId: (scope, resourceId, resourceKind) => (
+            repository.findPrescriptionCaseId(scope, resourceId, resourceKind)
           ),
         },
         { providerModuleId: 'pharmacy' },

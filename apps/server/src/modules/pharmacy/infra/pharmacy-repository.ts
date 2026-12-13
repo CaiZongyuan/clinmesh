@@ -390,12 +390,22 @@ export class PharmacyRepository {
     )
   }
 
-  findPrescriptionCaseId(context: ScopeContext, prescriptionId: string): string | undefined {
+  findPrescriptionCaseId(
+    context: ScopeContext,
+    resourceId: string,
+    resourceKind: 'Prescription' | 'PrescriptionReview' | 'MedicationRequest' = 'Prescription',
+  ): string | undefined {
+    const sql = {
+      Prescription: 'SELECT case_id FROM prescription WHERE workspace_id = ? AND epoch = ? AND prescription_id = ?',
+      PrescriptionReview: `
+        SELECT case_id FROM prescription JOIN prescription_review USING (workspace_id, epoch, prescription_id)
+        WHERE workspace_id = ? AND epoch = ? AND review_id = ?`,
+      MedicationRequest: `
+        SELECT case_id FROM prescription JOIN prescription_item USING (workspace_id, epoch, prescription_id)
+        WHERE workspace_id = ? AND epoch = ? AND medication_request_id = ?`,
+    }[resourceKind]
     return z.object({ case_id: z.string().min(1) }).optional().parse(
-      this.#database.driver.prepare(`
-        SELECT case_id FROM prescription
-        WHERE workspace_id = ? AND epoch = ? AND prescription_id = ?
-      `).get(context.workspaceId, context.epoch, prescriptionId),
+      this.#database.driver.prepare(sql).get(context.workspaceId, context.epoch, resourceId),
     )?.case_id
   }
 

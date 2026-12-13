@@ -101,25 +101,6 @@ const localIngestionRecordProjectRowSchema = z.object({
 
 // ── Disease Pack Runtime & Activation Schemas ───────────────────────────────
 
-const diseasePackOverrideRowSchema = z.object({
-  note: z.string().nullable(),
-  override_mode: z.enum(['enabled', 'disabled']),
-  pack_id: z.string(),
-  updated_at: z.string(),
-  version: z.number().int().positive(),
-}).strict()
-
-const diseasePackExitStateRowSchema = z.object({
-  audit_id: z.string(),
-  exit_criterion_id: z.string(),
-  exit_reason_zh: z.string(),
-  exit_summary_delivered: z.number().int(),
-  exited_at: z.string(),
-  matched_fact_ids_json: z.string(),
-  pack_id: z.string(),
-  status: z.enum(['exited', 're-enabled']),
-}).strict()
-
 const stageAuditLatestSchema = z.object({
   to_stage_id: z.string(),
 }).strict()
@@ -137,6 +118,7 @@ const externalReportReceiptRowSchema = z.object({
   diagnostic_report_id: z.string().min(1),
   diagnostic_report_version: z.number().int().positive(),
   service_request_id: z.string().nullable(),
+  placer_order_no: z.string().nullable(),
   supersedes_receipt_id: z.string().nullable(),
   content_sha256: z.string().min(1),
   source_issued_at: z.string().nullable(),
@@ -172,18 +154,9 @@ export type LocalIngestionQuarantineRow = z.infer<typeof localIngestionQuarantin
 export type LinkedExternalIdRow = z.infer<typeof linkedExternalIdRowSchema>
 export type LocalIngestionRecordSubjectRow = z.infer<typeof localIngestionRecordSubjectRowSchema>
 export type LocalIngestionRecordProjectRow = z.infer<typeof localIngestionRecordProjectRowSchema>
-export type DiseasePackOverrideRow = z.infer<typeof diseasePackOverrideRowSchema>
-export type DiseasePackExitStateRow = z.infer<typeof diseasePackExitStateRowSchema>
 export type ExternalReportReceiptDbRow = z.infer<typeof externalReportReceiptRowSchema>
 export type ClinicalFindingLinkDbRow = z.infer<typeof clinicalFindingLinkRowSchema>
 
-/**
- * Infrastructure SQLite repository strictly scoped to the 11 `clinical-evidence`-owned tables:
- * `clinical_fact_verification`, `clinical_reported_fact`, `clinical_finding_link`, `external_report_receipt`,
- * `local_ingestion_batch`, `local_ingestion_quarantine`, `local_ingestion_record`,
- * `disease_pack_activation_override`, `disease_pack_exit_state`,
- * and `disease_pack_stage_audit`.
- */
 export class ClinicalEvidenceRepository {
   readonly #database: ClinMeshDatabase
 
@@ -795,203 +768,6 @@ export class ClinicalEvidenceRepository {
 
   // ── Disease Pack Runtime State ────────────────────────────────────────────
 
-  hasEnabledPackOverride(
-    context: Scope,
-    subjectKind: 'outpatient' | 'inpatient',
-    subjectId: string,
-  ): boolean {
-    return this.#database.driver.prepare(`
-      SELECT 1 AS found FROM disease_pack_activation_override
-      WHERE workspace_id = ? AND epoch = ? AND subject_kind = ? AND subject_id = ? AND override_mode = 'enabled'
-      LIMIT 1
-    `).get(context.workspaceId, context.epoch, subjectKind, subjectId) !== undefined
-  }
-
-  findPackOverride(
-    context: Scope,
-    subjectKind: 'outpatient' | 'inpatient',
-    subjectId: string,
-    packId: string,
-  ): DiseasePackOverrideRow | undefined {
-    return diseasePackOverrideRowSchema.optional().parse(
-      this.#database.driver.prepare(`
-        SELECT pack_id, override_mode, note, updated_at, version
-        FROM disease_pack_activation_override
-        WHERE workspace_id = ? AND epoch = ? AND subject_kind = ? AND subject_id = ? AND pack_id = ?
-      `).get(context.workspaceId, context.epoch, subjectKind, subjectId, packId),
-    )
-  }
-
-  deletePackOverride(
-    context: Scope,
-    subjectKind: 'outpatient' | 'inpatient',
-    subjectId: string,
-    packId: string,
-  ): void {
-    this.#database.driver.prepare(`
-      DELETE FROM disease_pack_activation_override
-      WHERE workspace_id = ? AND epoch = ? AND subject_kind = ? AND subject_id = ? AND pack_id = ?
-    `).run(context.workspaceId, context.epoch, subjectKind, subjectId, packId)
-  }
-
-  insertPackOverride(
-    context: Scope,
-    input: {
-      readonly subjectKind: 'outpatient' | 'inpatient'
-      readonly subjectId: string
-      readonly packId: string
-      readonly overrideMode: 'enabled' | 'disabled'
-      readonly note: string | null
-      readonly updatedByActorId: string
-      readonly updatedAt: string
-    },
-  ): void {
-    this.#database.driver.prepare(`
-      INSERT INTO disease_pack_activation_override (
-        workspace_id, epoch, subject_kind, subject_id, pack_id,
-        override_mode, note, updated_by_actor_id, updated_at, version
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
-    `).run(
-      context.workspaceId,
-      context.epoch,
-      input.subjectKind,
-      input.subjectId,
-      input.packId,
-      input.overrideMode,
-      input.note,
-      input.updatedByActorId,
-      input.updatedAt,
-    )
-  }
-
-  updatePackOverride(
-    context: Scope,
-    input: {
-      readonly subjectKind: 'outpatient' | 'inpatient'
-      readonly subjectId: string
-      readonly packId: string
-      readonly overrideMode: 'enabled' | 'disabled'
-      readonly note: string | null
-      readonly updatedByActorId: string
-      readonly updatedAt: string
-    },
-  ): void {
-    this.#database.driver.prepare(`
-      UPDATE disease_pack_activation_override
-      SET override_mode = ?, note = ?, updated_by_actor_id = ?, updated_at = ?, version = version + 1
-      WHERE workspace_id = ? AND epoch = ? AND subject_kind = ? AND subject_id = ? AND pack_id = ?
-    `).run(
-      input.overrideMode,
-      input.note,
-      input.updatedByActorId,
-      input.updatedAt,
-      context.workspaceId,
-      context.epoch,
-      input.subjectKind,
-      input.subjectId,
-      input.packId,
-    )
-  }
-
-  findPackExitState(
-    context: Scope,
-    subjectKind: 'outpatient' | 'inpatient',
-    subjectId: string,
-    packId: string,
-  ): DiseasePackExitStateRow | undefined {
-    return diseasePackExitStateRowSchema.optional().parse(
-      this.#database.driver.prepare(`
-        SELECT pack_id, status, exit_criterion_id, exit_reason_zh, matched_fact_ids_json,
-               audit_id, exit_summary_delivered, exited_at
-        FROM disease_pack_exit_state
-        WHERE workspace_id = ? AND epoch = ? AND subject_kind = ? AND subject_id = ? AND pack_id = ?
-      `).get(context.workspaceId, context.epoch, subjectKind, subjectId, packId),
-    )
-  }
-
-  deletePackExitState(
-    context: Scope,
-    subjectKind: 'outpatient' | 'inpatient',
-    subjectId: string,
-    packId: string,
-  ): void {
-    this.#database.driver.prepare(`
-      DELETE FROM disease_pack_exit_state
-      WHERE workspace_id = ? AND epoch = ? AND subject_kind = ? AND subject_id = ? AND pack_id = ?
-    `).run(context.workspaceId, context.epoch, subjectKind, subjectId, packId)
-  }
-
-  markPackExitReEnabled(
-    context: Scope,
-    input: {
-      readonly subjectKind: 'outpatient' | 'inpatient'
-      readonly subjectId: string
-      readonly packId: string
-      readonly reEnabledAt: string
-      readonly reEnabledByActorId: string
-    },
-  ): void {
-    this.#database.driver.prepare(`
-      UPDATE disease_pack_exit_state
-      SET status = 're-enabled', re_enabled_at = ?, re_enabled_by_actor_id = ?
-      WHERE workspace_id = ? AND epoch = ? AND subject_kind = ? AND subject_id = ? AND pack_id = ? AND status = 'exited'
-    `).run(
-      input.reEnabledAt,
-      input.reEnabledByActorId,
-      context.workspaceId,
-      context.epoch,
-      input.subjectKind,
-      input.subjectId,
-      input.packId,
-    )
-  }
-
-  markPackExitSummaryDelivered(
-    context: Scope,
-    subjectKind: 'outpatient' | 'inpatient',
-    subjectId: string,
-    packId: string,
-  ): void {
-    this.#database.driver.prepare(`
-      UPDATE disease_pack_exit_state
-      SET exit_summary_delivered = 1
-      WHERE workspace_id = ? AND epoch = ? AND subject_kind = ? AND subject_id = ? AND pack_id = ? AND status = 'exited'
-    `).run(context.workspaceId, context.epoch, subjectKind, subjectId, packId)
-  }
-
-  upsertPackExitStateExited(
-    context: Scope,
-    input: {
-      readonly subjectKind: 'outpatient' | 'inpatient'
-      readonly subjectId: string
-      readonly packId: string
-      readonly exitCriterionId: string
-      readonly exitReasonZh: string
-      readonly matchedFactIdsJson: string
-      readonly auditId: string
-      readonly exitedAt: string
-    },
-  ): void {
-    this.#database.driver.prepare(`
-      INSERT OR REPLACE INTO disease_pack_exit_state (
-        workspace_id, epoch, subject_kind, subject_id, pack_id,
-        status, exit_criterion_id, exit_reason_zh, matched_fact_ids_json,
-        audit_id, exit_summary_delivered, exited_at, re_enabled_at, re_enabled_by_actor_id
-      ) VALUES (?, ?, ?, ?, ?, 'exited', ?, ?, ?, ?, 0, ?, NULL, NULL)
-    `).run(
-      context.workspaceId,
-      context.epoch,
-      input.subjectKind,
-      input.subjectId,
-      input.packId,
-      input.exitCriterionId,
-      input.exitReasonZh,
-      input.matchedFactIdsJson,
-      input.auditId,
-      input.exitedAt,
-    )
-  }
-
   findLatestPackStageAuditToStageId(
     context: Scope,
     subjectKind: 'outpatient' | 'inpatient',
@@ -1054,7 +830,7 @@ export class ClinicalEvidenceRepository {
       this.#database.driver.prepare(`
         SELECT receipt_id, patient_id, ingestion_channel, source_system, filler_report_no,
                source_revision, report_status, diagnostic_report_id, diagnostic_report_version,
-               service_request_id, supersedes_receipt_id, content_sha256, source_issued_at, received_at
+               service_request_id, placer_order_no, supersedes_receipt_id, content_sha256, source_issued_at, received_at
         FROM external_report_receipt
         WHERE workspace_id = ? AND epoch = ?
           AND ingestion_channel = ?
@@ -1084,7 +860,7 @@ export class ClinicalEvidenceRepository {
       this.#database.driver.prepare(`
         SELECT receipt_id, patient_id, ingestion_channel, source_system, filler_report_no,
                source_revision, report_status, diagnostic_report_id, diagnostic_report_version,
-               service_request_id, supersedes_receipt_id, content_sha256, source_issued_at, received_at
+               service_request_id, placer_order_no, supersedes_receipt_id, content_sha256, source_issued_at, received_at
         FROM external_report_receipt
         WHERE workspace_id = ? AND epoch = ?
           AND ingestion_channel = ?
@@ -1109,12 +885,23 @@ export class ClinicalEvidenceRepository {
       this.#database.driver.prepare(`
         SELECT receipt_id, patient_id, ingestion_channel, source_system, filler_report_no,
                source_revision, report_status, diagnostic_report_id, diagnostic_report_version,
-               service_request_id, supersedes_receipt_id, content_sha256, source_issued_at, received_at
+               service_request_id, placer_order_no, supersedes_receipt_id, content_sha256, source_issued_at, received_at
         FROM external_report_receipt
         WHERE workspace_id = ? AND epoch = ? AND patient_id = ?
         ORDER BY diagnostic_report_id ASC, diagnostic_report_version ASC, receipt_id ASC
       `).all(context.workspaceId, context.epoch, patientId),
     )
+  }
+
+  attachUnclaimedReports(context: Scope, patient: string, no: string, request: string) {
+    const rows = this.#database.driver.prepare(`UPDATE external_report_receipt SET service_request_id=?
+      WHERE workspace_id=? AND epoch=? AND patient_id=? AND placer_order_no=?
+      AND ingestion_channel='diagnostic-report-feed' AND service_request_id IS NULL
+      RETURNING receipt_id, patient_id, ingestion_channel, source_system, filler_report_no, source_revision,
+        report_status, diagnostic_report_id, diagnostic_report_version, service_request_id, placer_order_no,
+        supersedes_receipt_id, content_sha256, source_issued_at, received_at`).all(request, context.workspaceId, context.epoch, patient, no)
+    return z.array(externalReportReceiptRowSchema).parse(rows)
+      .sort((a, b) => a.received_at.localeCompare(b.received_at) || a.diagnostic_report_version - b.diagnostic_report_version)
   }
 
   insertExternalReportReceipt(
@@ -1130,6 +917,7 @@ export class ClinicalEvidenceRepository {
       readonly diagnosticReportId: string
       readonly diagnosticReportVersion: number
       readonly serviceRequestId: string | null
+      readonly placerOrderNo: string | null
       readonly supersedesReceiptId: string | null
       readonly contentSha256: string
       readonly sourceIssuedAt: string | null
@@ -1141,8 +929,8 @@ export class ClinicalEvidenceRepository {
         workspace_id, epoch, receipt_id, patient_id, ingestion_channel,
         source_system, filler_report_no, source_revision, report_status,
         diagnostic_report_id, diagnostic_report_version, service_request_id,
-        supersedes_receipt_id, content_sha256, source_issued_at, received_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        placer_order_no, supersedes_receipt_id, content_sha256, source_issued_at, received_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       context.workspaceId,
       context.epoch,
@@ -1156,6 +944,7 @@ export class ClinicalEvidenceRepository {
       input.diagnosticReportId,
       input.diagnosticReportVersion,
       input.serviceRequestId,
+      input.placerOrderNo,
       input.supersedesReceiptId,
       input.contentSha256,
       input.sourceIssuedAt,
@@ -1235,7 +1024,7 @@ export class ClinicalEvidenceRepository {
       this.#database.driver.prepare(`
         SELECT r.receipt_id, r.patient_id, r.ingestion_channel, r.source_system, r.filler_report_no,
                r.source_revision, r.report_status, r.diagnostic_report_id, r.diagnostic_report_version,
-               r.service_request_id, r.supersedes_receipt_id, r.content_sha256, r.source_issued_at, r.received_at
+               r.service_request_id, r.placer_order_no, r.supersedes_receipt_id, r.content_sha256, r.source_issued_at, r.received_at
         FROM external_report_receipt AS r
         WHERE ${clauses.join(' AND ')}
         ORDER BY r.received_at ASC, r.diagnostic_report_version ASC, r.receipt_id ASC

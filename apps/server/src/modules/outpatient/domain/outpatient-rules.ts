@@ -94,6 +94,7 @@ export interface EncounterCompletionGateInput {
   readonly encounterVersion: string
   readonly primaryDiagnosisConfirmed: boolean
   readonly signedDocumentContent: ClinicalDocumentContent | undefined
+  readonly handoffCount?: number | undefined
   readonly requiredReportsAcknowledged: boolean
   readonly firstUnacknowledgedReportKind: 'laboratory' | 'imaging' | 'pathology' | 'examination' | undefined
   readonly medicationConclusionRecorded: boolean
@@ -137,7 +138,7 @@ export function evaluateEncounterCompletionGate(
       code: 'required-reports-acknowledged',
       status: input.requiredReportsAcknowledged ? 'complete' : 'incomplete',
       statusText: input.requiredReportsAcknowledged
-        ? '必要报告已全部确认已阅'
+        ? input.handoffCount ? `已出报告已阅，${input.handoffCount} 项在途检查完诊后由本人跟进` : '必要报告已全部确认已阅'
         : '待确认必要报告已阅',
       target: input.firstUnacknowledgedReportKind ?? 'laboratory',
     },

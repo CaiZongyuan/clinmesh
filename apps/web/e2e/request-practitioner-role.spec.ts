@@ -365,6 +365,10 @@ test('同一会话下双标签页独立持有不同执业岗位，零 POST /api/
 
   await expectCheckedRoleInUserMenu(pageA, '挂号员')
   await expectCheckedRoleInUserMenu(pageB, '门诊医生')
+  const disconnected = pageB.waitForEvent('requestfailed', request => request.url().endsWith('/api/his/v1/workspace/events'))
+  await switchRoleViaUserMenu(pageB, '挂号员')
+  expect((await disconnected).headers()[ROLE_HEADER_LOWER]).toBe(outpatientDoctorRole!.id)
+  await expectCheckedRoleInUserMenu(pageB, '挂号员')
   expect(legacyRoleSwitchCalls).toEqual([])
   expect(pageErrors).toEqual([])
 })

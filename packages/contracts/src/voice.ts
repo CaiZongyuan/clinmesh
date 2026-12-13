@@ -75,6 +75,29 @@ export const voiceSegmentSchema = z.object({
   timing: voiceSegmentTimingSchema,
 }).strict()
 export type VoiceSegment = z.infer<typeof voiceSegmentSchema>
+
+export const ambientQuerySchema = z.object({ caseId: voiceIdSchema }).strict()
+const control = ambientQuerySchema.extend({ revision: z.int().nonnegative() })
+const speaker = z.enum(['doctor', 'patient', 'other']).nullable()
+export const ambientControls = {
+  start: control, pause: control, resume: control, decline: control,
+  'withdraw-decline': control, end: control,
+  'exam-lane.toggle': control.extend({ active: z.boolean() }),
+  speaker: control.extend({ sessionId: voiceIdSchema, seq: z.int().nonnegative(), speaker }),
+}
+export type AmbientAction = keyof typeof ambientControls
+export type AmbientInput = z.infer<typeof ambientControls[AmbientAction]>
+export const ambientActions = Object.keys(ambientControls) as AmbientAction[]
+export const ambientSessionSchema = z.object({
+  sessionId: voiceIdSchema, caseId: voiceIdSchema, businessDate: z.iso.date(),
+  status: z.enum(['pending', 'recording', 'paused', 'declined', 'ended']),
+  pauseCount: z.int().nonnegative(), declinedAt: z.string().nullable(), examActive: z.boolean(), revision: z.int().positive(),
+}).strict()
+export type AmbientSession = z.infer<typeof ambientSessionSchema>
+export const ambientViewSchema = z.object({
+  session: ambientSessionSchema.nullable(),
+  segments: z.array(voiceSegmentSchema.extend({ sessionId: voiceIdSchema, seq: z.int().nonnegative(), streamId: voiceIdSchema, speaker, examLane: z.boolean() })),
+}).strict()
 export const voiceTranscriptSchema = z.object({
   text: z.string().min(1),
   segments: z.array(voiceSegmentSchema).min(1),
@@ -87,15 +110,20 @@ export function isVoiceSegmentCitable(segment: VoiceSegment): boolean {
   return segment.finalized && segment.timing.status === 'known'
 }
 
+export const ambientBindingSchema = control.extend({ sessionId: voiceIdSchema, browser: z.boolean().optional() })
+export type AmbientBinding = z.infer<typeof ambientBindingSchema>
 export const voiceSttClientMessageSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('start'),
+    ambient: ambientBindingSchema.optional(),
     mode: voiceCaptureModeSchema.default('continuous'),
     sampleRate: z.literal(VOICE_SAMPLE_RATE).default(VOICE_SAMPLE_RATE),
     languageHints: z.array(z.enum(['zh', 'en'])).min(1).max(4).optional(),
     apiKey: z.string().trim().min(1).max(512).optional(),
     workspace: z.string().trim().min(1).max(128).optional(),
   }).strict(),
+  z.strictObject({ type: z.literal('browser'), id: voiceIdSchema, text: z.string().trim().min(1).max(4000), finalized: z.boolean() }),
+  z.strictObject({ type: z.literal('exam-boundary'), revision: z.int().positive() }),
   z.object({ type: z.literal('commit') }).strict(),
   z.object({ type: z.literal('cancel') }).strict(),
   z.object({ type: z.literal('stop') }).strict(),

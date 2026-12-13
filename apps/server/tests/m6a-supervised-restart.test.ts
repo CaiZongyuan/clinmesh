@@ -21,7 +21,7 @@ describe('M6a supervised restart controller & enriched assembly profile metadata
     }
   })
 
-  it('flushes HTTP 200 supervised restart response, stops HTTP listener, closes runtime cleanly, and exits with code 75', async () => {
+  it.each([false, true])('flushes HTTP 200 supervised restart response, stops HTTP listener, closes runtime cleanly, and exits with code 75 (active stream: %s)', async activeStream => {
     const directory = await mkdtemp(join(tmpdir(), 'clinmesh-m6a-supervised-'))
     directories.push(directory)
     const password = `Test-${randomUUID()}-Aa1!`
@@ -128,6 +128,15 @@ describe('M6a supervised restart controller & enriched assembly profile metadata
     })
     expect(billingModule?.requiredBy).toEqual(expect.arrayContaining(['drg-cn', 'inpatient']))
 
+    const stream = activeStream ? await fetch(`${baseUrl}/api/his/v1/workspace/events`, {
+      headers: { cookie, 'x-clinmesh-practitioner-role': 'practitioner-role-administrator' },
+    }) : undefined
+    const reader = stream?.body?.getReader()
+    if (activeStream) {
+      expect(stream?.status).toBe(200)
+      expect(new TextDecoder().decode((await reader?.read())?.value)).toContain('"type":"ready"')
+    }
+
     // Trigger supervised restart over real HTTP and confirm response completes BEFORE exit(75)
     const restartResp = await fetch(`${baseUrl}/api/assembly/v1/restart`, {
       method: 'POST',
@@ -146,6 +155,8 @@ describe('M6a supervised restart controller & enriched assembly profile metadata
 
     await exited
 
+    if (activeStream) expect((await reader?.read())?.done).toBe(true)
+    expect(server.listening).toBe(false)
     expect(exitCode).toBe(SUPERVISED_RESTART_EXIT_CODE)
     expect(controller.isRestarting()).toBe(true)
     expect(events).toEqual([

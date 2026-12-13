@@ -134,6 +134,7 @@ import {
   CLINICAL_PROPOSAL_PORT,
   createClinicalProposalModule,
 } from './modules/clinical-proposal/index.ts'
+import { longitudinalCareModule } from './modules/longitudinal-care/index.ts'
 import {
   CASE_SIMULATION_PORT,
   CaseSimulationService,
@@ -152,6 +153,7 @@ import {
   CLINICAL_EVIDENCE_PORT,
   ClinicalEvidenceService,
   type DiseasePackDevDirectories,
+  type PackBindingPlanImpactPort,
   type DiseasePackTrustStore,
   PRIVATE_CLINICAL_OPERATORS_PORT,
   createClinicalEvidenceModule,
@@ -247,6 +249,7 @@ export interface ClinMeshSliceAssemblyOptions {
 }
 
 export interface CreateClinMeshRuntimeOptions {
+  readonly packBindingPlanImpact?: PackBindingPlanImpactPort | 'not-installed' | 'unavailable'
   modelUsageControl?: ModelUsagePolicyConfig
   modelPricing?: ModelPricingConfig
   devReflection?: DevReflectionConfig
@@ -1499,6 +1502,7 @@ async function bootClinMeshRuntime(
           ...clockOptions,
         }),
         createClinicalEvidenceModule({
+          packBindingPlanImpact: options.packBindingPlanImpact ?? 'not-installed',
           diseasePackDevDirectories: options.diseasePackDevDirectories,
           worldMode: configuredWorldMode,
           isDevelopmentMode: runtimeDevelopmentMode,
@@ -1557,6 +1561,7 @@ async function bootClinMeshRuntime(
           ...clockOptions,
         }),
         createInpatientModule(),
+        ...(desiredEnabledModules.includes('longitudinal-care') ? [longitudinalCareModule] : []),
         ...(desiredEnabledModules.includes('clinical-proposal')
           ? [createClinicalProposalModule({ ...clockOptions })]
           : []),
@@ -1793,6 +1798,7 @@ async function bootClinMeshRuntime(
     }
 
     const app = createApp({
+      dispatcher,
       agentActionProposals,
       businessClock,
       commands,
@@ -2003,6 +2009,7 @@ async function bootClinMeshRuntime(
     const close = (): Promise<void> => {
       if (closePromise !== undefined) return closePromise
       closed = true
+      app.closeWorkspaceEvents()
       let hasKernelStopError = false
       let kernelStopError: unknown
       try {

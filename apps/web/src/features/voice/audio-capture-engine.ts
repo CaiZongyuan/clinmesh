@@ -116,6 +116,7 @@ export interface Pcm16CaptureHandle {
 }
 
 export interface StartPcm16CaptureOptions {
+  signal?: AbortSignal
   deviceId?: string | undefined
   onChunk: (pcm16: ArrayBuffer, rms: number) => void
 }
@@ -143,10 +144,18 @@ export async function startPcm16Capture(
   }
 
   const stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints })
+  let released = false
+  const release = () => {
+    if (released) return
+    released = true
+    for (const track of stream.getTracks()) track.stop()
+  }
+  if (options.signal?.aborted) { release(); options.signal.throwIfAborted() }
+  options.signal?.addEventListener('abort', release, { once: true })
   const AudioContextCtor = window.AudioContext
     ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
   if (!AudioContextCtor) {
-    for (const track of stream.getTracks()) track.stop()
+    release()
     throw new Error('当前浏览器不支持 Web Audio API。')
   }
 
@@ -161,7 +170,7 @@ export async function startPcm16Capture(
       silentGain.connect(createdContext.destination)
       return { context: createdContext, source, silentGain }
     } catch (error) {
-      for (const track of stream.getTracks()) track.stop()
+      release()
       await createdContext?.close().catch(() => undefined)
       throw error
     }
@@ -187,9 +196,7 @@ export async function startPcm16Capture(
     }
     try { source.disconnect() } catch { /* ignore */ }
     try { silentGain.disconnect() } catch { /* ignore */ }
-    for (const track of stream.getTracks()) {
-      try { track.stop() } catch { /* ignore */ }
-    }
+    release()
     if (workletUrl !== null) {
       URL.revokeObjectURL(workletUrl)
       workletUrl = null

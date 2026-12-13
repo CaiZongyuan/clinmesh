@@ -45,6 +45,16 @@ ClinMesh 实现现场普通门诊闭环，同一个 `Encounter` 贯穿挂号、�
 
 `consultation.replyAttempt` 返回医生轮次、起止时间、`executing`/`blocked`/`succeeded`/`failed`/`unknown` 状态与安全错误码。控制或用量账本阻断返回 `409 MODEL_CONTROL_BLOCKED` 并保留问题，恢复后仅在原期限内且授权与病例有效时接续。刷新或新 retry key 在原尝试仍活动时加入等待，不切模型或延长期限；原尝试终止且问题仍待答时，须由医生以新幂等键发起明确补答意图才使用当前模型开启新尝试，不重复提交问题。HTTP 断连不取消已接受生成；runtime 关闭主动取消并等待收束，重启将已派发未确认的执行标为 `unknown`（`AI_TIMEOUT` / `CONSULTATION_REPLY_UNKNOWN`）且不自动补答，仅明确未派发的有效待办在原期限内恢复。复诊延续同一对话，完诊只读；Epoch reset 重放允许措辞变化（见[确定性与故障注入](simulation.md#104-确定性与故障注入)、[模型执行恢复](storage.md#模型执行恢复)与[模型请求控制与恢复决策](../decisions/implemented/architecture/2026-10-21-model-request-control-recovery.md)）。
 
+### 门诊知情听写与医生口述
+
+职工语音可用时，悬浮问诊的展开、紧凑与收起入口共用听写控制。仅当前责任门诊医生本人可以查看转写、标记说话人和变更知情状态。患者明确同意后开启，隐私暂停（P）立即停止本地采集并计次，恢复需本人操作。拒绝锁按病例跨业务日生效，重开返回 409 `AMBIENT_SCRIBE_DECLINED`；记录撤回拒绝后回到待知情，仍须重新同意。刷新和断连不自动恢复。查体专道需单独开启，限上游定稿、时间已知且完整落入专道采集区间的句段。只保存转写及其状态，未知时间尾句仅供人工查看。
+
+医生可将定稿且起止时间明确、时长为正的单句引用到同诊次助手输入框，核对后自行发送。助手只通过 `clinical-changeset.propose` 提交逐字原句与 `ambientSource`。普通听写限主诉、现病史、既往史、家族史和过敏史；查体发现仅接受专道原句。服务端核对患者、诊次、流、句序、原文和时间，查体失配或缺少核验端口返回 `422 PHYSICAL_EXAM_SOURCE_NOT_ALLOWED`。模型不可用时仍可查看转写、手工编辑。
+
+提议与 `clinmesh-ambient-scribe` 待核实事实在同一事务登记，重复引用复用事实。中栏字段可展开原句、句序、时间和版本。查体始终以建议展示，不随批量采纳、普通手填或通用自报事实按钮采信。医生逐条采纳或指定草稿修改时复核原句与事实版本，失败整批回滚；版本冲突刷新供核对，保留本地输入，须显式重试。丢弃不采信，未采信事实不参与评分或红线。
+
+按住口述独立于拒绝锁。医生聚焦病历字段后按住 Alt + 空格，松开后按原选区提交一次本人编辑，包括体格检查。换字段、切患者和取消放弃本次编辑；输入框不处理单键暂停。全页问诊、助手与口述共用一个麦克风。
+
 ## 十二字段结构化病历、专科病史策略与不可变签署修订
 
 <a id="页头主诉投影与病历完备性质控"></a>
@@ -65,6 +75,10 @@ ClinMesh 实现现场普通门诊闭环，同一个 `Encounter` 贯穿挂号、�
 
 ## 门诊工作面与次要入口
 
+门诊医生顶栏与队列共用本人事项查询 `GET /api/his/v1/clinical-changesets/my-items`。仅当前岗位负责且可读写的诊中病例显示未解决的处方、检验检查退回或取消。点击任一入口时以 `key` 重新查询，定位原病例、类别、签批组和下游状态序号。交班只读期不收件，已失效键返回 404。处理仍使用原组的修改后重签或放弃操作，提醒不提供处置动作，也不替代危急值提醒。
+
+闭环报告的本人事项按闭环、报告和版本生成，顶栏与列表点击后以事项键复查，再打开[同一版本的报告详情](examinations-and-reports.md#闭环报告逐版复核)。切换岗位、患者或队列时关闭旧详情。未启用门诊的纵向预设只显示本人事项，直接按闭环读取报告。
+
 门诊工作面保留可拖动、可收起的悬浮问诊，紧凑模式与外观设置继续可用，切换病历、诊断、检查或处方页签不关闭问诊。住院证、既往诊疗、专病组套、未命中专病包与心内评分通过二级入口访问。完诊清单只在底部与签批共用位置呈现；诊断与处方的小表完整展示记录，目录搜索仍在选取弹窗内。仅存在多个签署版本时提供历史入口，当前只读病历正文独立可见。检查行内动作、按需多选和报告已阅遵循[检验、检查与报告](examinations-and-reports.md#门诊检查操作入口)。取舍见[门诊减法与推荐批量确认退役](../decisions/implemented/simplification/2026-12-10-outpatient-subtraction-and-recommendation-retirement.md)。
 
 ## 门诊诊断草稿与线性确认修订
@@ -81,7 +95,7 @@ ClinMesh 实现现场普通门诊闭环，同一个 `Encounter` 贯穿挂号、�
 
 一个普通门诊 `Encounter` 同时只能有一名主接诊医生，由 `outpatient_case_responsibility` 按 `Workspace`、`Epoch` 与病例唯一记录首次分配的 `Practitioner Role` 与虚拟时间。无责任人的 `awaiting-doctor` 病例须先由接诊 Command 分配责任才开放临床写入，他人抢占接管返回权限冲突，完诊后纠错同样校验该持久责任。
 
-`GET /api/his/v1/encounters/{id}/completion` 返回主诊断已确认、结构化病历已签署、必要报告已阅（全部未取消医技申请须处于最新报告 `acknowledged`，无申请直接成立）、用药结论已记录（未撤回、未退回本院／外延处方或正式无需用药结论）、无未处理草稿（诊断、医技或处方草稿均已清空或确认，且已签根文书后的 `clinical_document_draft` 与最新已签 `Composition` 正文无未提交修订差异，否则以 `target = 'clinical-document'` 阻塞）、处置完整与随访完整七项稳定编码。`encounter.complete` 在 `BEGIN IMMEDIATE` 事务内忽略历史预览，重算七项门禁与急性胸痛完诊事中质控（见[临床决策支持与质控](clinical-decision-support.md#四大责任关口与红线警示双层规则)）并核对 `Encounter` expected version；任一缺失返回 `ENCOUNTER_COMPLETION_BLOCKED`，通过后仅更新 `Encounter.status=completed` 与 `actualPeriod.end`，不改动队列任务、挂号、收费、发药或 `Scenario Run`。取舍见[门诊完诊策略与病例库决策](../decisions/implemented/feature/2026-08-25-encounter-completion-policy.md)。未处理的下游退回处方使 `medication-conclusion-recorded` 不成立，未处理的退回或取消检查使 `required-reports-acknowledged` 不成立，沿用 `ENCOUNTER_COMPLETION_BLOCKED`。医生可在原位编辑新组重签或放弃退回，迟到退回在已完诊视图只读显示；流程见[下游退回与新组重签](orders-and-pharmacy.md#下游退回与新组重签)。
+`GET /api/his/v1/encounters/{id}/completion` 返回主诊断已确认、结构化病历已签署、必要报告已阅（已出报告均须已阅；启用 `longitudinal-care` 时预检展示可由本人承接的在途数量，提交同事务建立检查结果闭环、照护团队主诊和 FHIR Task，未启用时须全部出齐；无申请直接成立）、用药结论已记录（未撤回、未退回本院／外延处方或正式无需用药结论）、无未处理草稿（诊断、医技或处方草稿均已清空或确认，且已签根文书后的 `clinical_document_draft` 与最新已签 `Composition` 正文无未提交修订差异，否则以 `target = 'clinical-document'` 阻塞）、处置完整与随访完整七项稳定编码。`encounter.complete` 在 `BEGIN IMMEDIATE` 事务内忽略历史预览，重算七项门禁与急性胸痛完诊事中质控（见[临床决策支持与质控](clinical-decision-support.md#四大责任关口与红线警示双层规则)）并核对 `Encounter` expected version；任一缺失返回 `ENCOUNTER_COMPLETION_BLOCKED`，通过后仅更新 `Encounter.status=completed` 与 `actualPeriod.end`，不改动队列任务、挂号、收费、发药或 `Scenario Run`。取舍见[门诊完诊策略与病例库决策](../decisions/implemented/feature/2026-08-25-encounter-completion-policy.md)。未处理的下游退回处方使 `medication-conclusion-recorded` 不成立，未处理的退回或取消检查使 `required-reports-acknowledged` 不成立，沿用 `ENCOUNTER_COMPLETION_BLOCKED`。医生可在原位编辑新组重签或放弃退回，迟到退回在已完诊视图只读显示；流程见[下游退回与新组重签](orders-and-pharmacy.md#下游退回与新组重签)。
 
 ### 已完诊病例库、业务时间线与受控纠错回跳
 

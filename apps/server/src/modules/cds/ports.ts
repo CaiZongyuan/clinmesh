@@ -497,6 +497,7 @@ export interface CdsDiseasePackRegistryPort {
 }
 
 export interface CdsActiveRuntimeSummary {
+  readonly registry: CdsDiseasePackRegistryPort
   readonly activePacks: readonly EffectiveDiseasePack[]
   readonly activeQuestionnaireItems: readonly DeduplicatedQuestionnaireItem[]
   readonly allowedPackOrderSetIds: readonly string[]
@@ -509,6 +510,7 @@ export interface CdsActiveRuntimeSummary {
 
 export interface CdsDiseasePackRuntimePort {
   readonly registry: CdsDiseasePackRegistryPort
+  declaresActionContext?(context: ActorContext, subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient' }, action: import('@clinmesh/contracts/clinical-prompt-context').ClinicalPromptActionContext): boolean
   registryForSubject?(context: ActorContext, subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient' }): CdsDiseasePackRegistryPort
   registryForContext?(context: ActorContext): CdsDiseasePackRegistryPort
   activeRuntimeSummaryForSubject(
@@ -516,7 +518,6 @@ export interface CdsDiseasePackRuntimePort {
     subject: { readonly id: string; readonly kind: 'outpatient' | 'inpatient'; readonly patientId: string },
     asOf: string,
     precomputedLedger?: ClinicalFactLedger,
-    precomputedPacks?: readonly EffectiveDiseasePack[],
   ): CdsActiveRuntimeSummary
   resolvePatientEncounterMap(
     context: ActorContext,

@@ -32,32 +32,12 @@ export async function prepareOutpatientReportReader(page: Page, app: ReportApp, 
   }
   const issued = await readDoctorBillingCase(page, app)
   expect(issued.laboratoryRequests?.requests.every(request => request.status === 'issued' && request.report === undefined)).toBe(true)
-  await signIn(page, app, 'cashier')
-  const cashierRoleHeader = await currentRoleHeader(page, app.origin)
-  const billResponse = await page.request.get(`${app.origin}/api/his/v1/billing/cases/${app.caseId}`)
-  expect(billResponse.status()).toBe(200)
-  const bill = billingCaseSchema.parse(await billResponse.json())
-  for (const item of items) {
-    const charge = bill.charges.find(charge => charge.requestId === item.requestId)
-    if (!charge) throw new Error(`Missing original charge for ${item.name}`)
-    const expectedVersions = { [`ChargeItem/${charge.chargeItemId}`]: String(charge.chargeVersion) }
-    const headers = { origin: app.origin, 'idempotency-key': randomUUID(), ...cashierRoleHeader }
-    const previewResponse = await page.request.post(`${app.origin}/api/his/v1/payments/actions/preview`, { headers,
-      data: { expectedVersions, input: { caseId: app.caseId, category: item.kind, chargeItemId: charge.chargeItemId, simulatorRule: 'success' } } })
-    expect(previewResponse.status(), await previewResponse.text()).toBe(200)
-    const preview = paymentPreviewResponseSchema.parse(await previewResponse.json()).data
-    const confirmed = await page.request.post(`${app.origin}/api/his/v1/payments/${preview.previewId}/actions/confirm`, {
-      headers: { origin: app.origin, 'idempotency-key': randomUUID(), ...cashierRoleHeader }, data: { expectedVersions, input: { commitToken: preview.commitToken } },
-    })
-    expect(confirmed.status(), await confirmed.text()).toBe(200)
-    expect(paymentResponseSchema.parse(await confirmed.json()).data.outcome).toBe('success')
-  }
+  await payForReports(page, app, items)
   const kinds = (options.mixed ? ['laboratory', 'imaging', 'pathology'] : ['laboratory']).flatMap(kind => ['accept', 'start', 'report'].map(action => `${kind}.${action}-request`))
   for (let index = 0; index < 20; index++) {
     if (await app.runtime.dispatcher.dispatchOnce({ kinds }) === undefined) break
     if (index === 19) throw new Error('Synthetic report generation exceeded its bounded setup')
   }
-  await signIn(page, app, 'doctor')
   const before = await readDoctorBillingCase(page, app)
   expect(before.laboratoryRequests?.requests).toHaveLength(options.mixed ? 1 : 3)
   const reports = []
@@ -236,4 +216,29 @@ export async function runOutpatientReportReaderJourney(page: Page, subject: Read
   }
   await step('三份报告逐项确认完成；没有重复报告、执行、收费、诊断或摘要改写')
   return { posts: attempts.length, independentKeys: attempts.map(item => item.key), reportIds: subject.reports.map(item => item.diagnosticReportId), acknowledgements: requests.map(item => item.report!.acknowledgement!.id) }
+}
+
+export async function payForReports(page: Page, app: ReportApp,
+  items: Array<{ name: string; requestId: string; kind: 'laboratory' | 'imaging' | 'pathology' }>) {
+  await signIn(page, app, 'cashier')
+  const cashierRoleHeader = await currentRoleHeader(page, app.origin)
+  const billResponse = await page.request.get(`${app.origin}/api/his/v1/billing/cases/${app.caseId}`)
+  expect(billResponse.status()).toBe(200)
+  const bill = billingCaseSchema.parse(await billResponse.json())
+  for (const item of items) {
+    const charge = bill.charges.find(charge => charge.requestId === item.requestId)
+    if (!charge) throw new Error(`Missing original charge for ${item.name}`)
+    const expectedVersions = { [`ChargeItem/${charge.chargeItemId}`]: String(charge.chargeVersion) }
+    const headers = { origin: app.origin, 'idempotency-key': randomUUID(), ...cashierRoleHeader }
+    const previewResponse = await page.request.post(`${app.origin}/api/his/v1/payments/actions/preview`, { headers,
+      data: { expectedVersions, input: { caseId: app.caseId, category: item.kind, chargeItemId: charge.chargeItemId, simulatorRule: 'success' } } })
+    expect(previewResponse.status(), await previewResponse.text()).toBe(200)
+    const preview = paymentPreviewResponseSchema.parse(await previewResponse.json()).data
+    const confirmed = await page.request.post(`${app.origin}/api/his/v1/payments/${preview.previewId}/actions/confirm`, {
+      headers: { origin: app.origin, 'idempotency-key': randomUUID(), ...cashierRoleHeader }, data: { expectedVersions, input: { commitToken: preview.commitToken } },
+    })
+    expect(confirmed.status(), await confirmed.text()).toBe(200)
+    expect(paymentResponseSchema.parse(await confirmed.json()).data.outcome).toBe('success')
+  }
+  await signIn(page, app, 'doctor')
 }

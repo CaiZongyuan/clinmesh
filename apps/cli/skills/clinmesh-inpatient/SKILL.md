@@ -111,7 +111,7 @@ clinmesh command receipt get --operation-id inpatient.dispense.return --idempote
 }
 ```
 
-医生按[门诊与住院共享的退回处理](../clinmesh-doctor/SKILL.md#下游退回处理)修改新组后重签，或通过 `clinical-changeset.recover` 放弃。原组的 `return_resolution` 记录处理方式；失败或冻结组仍须先恢复。
+医生按[门诊与住院共享的退回处理](../clinmesh-doctor/SKILL.md#下游退回处理)在新医嘱组显式填写 `returnSource` 后修改重签，或通过 `clinical-changeset.recover` 放弃。原组的 `return_resolution` 记录处理方式，`returnHistory` 保留被后续状态替换的已处理记录；失败或冻结组仍须先恢复。
 
 ## 诊断、医嘱与执行
 
@@ -159,6 +159,10 @@ clinmesh inpatient administer --input @execution.json --idempotency-key <key>
 clinmesh inpatient complete-service --input @execution.json --idempotency-key <key>
 clinmesh inpatient reverse-charge --input @reversal.json --idempotency-key <key>
 ```
+
+`inpatient disease-packs toggle` 仅当前可写住院的人类医生可执行，不向助手授权。`expectedVersion` 传已读修订；`enabled` 本次采用，`disabled` 本次停用，`auto` 解除手工选择但保留锁版和递增修订，不影响患者长期入组。冲突后重新读取，响应丢失以原键恢复。
+
+toggle 新写入必须传 `expectedVersion`（创建为 0），缺失或过期均返回 `PACK_BINDING_REV_CONFLICT`。历史未传修订的请求只可用原键和原输入恢复回执。
 
 `inpatient bedside-questionnaire get` 返回的 `packMissing` 按已启用专病包汇总当前阶段还缺的床旁项（包 ID、包名、缺项数与缺项代码、中文名）；首份已签 12 导联心电图已有 ST 结论时 `st-segment-deviation` 不计缺项，与住院提示卡的缺项口径一致。开立前调用 `inpatient clinical-prompts get --admission-id <admission-id> --timing order-sign --catalog-item-id <item-id>` 可预检医嘱适应症，资料未齐返回不拦截的 `pendingIndications`、不满足条件返回带结构化 `indicationBasis`（`needZh`/`foundZh`/`judgementZh`）与 `ruleId` 的 `indication-alert` 卡片；`inpatient disease-packs authorize-tool` 在任务就绪处于缺次要项档时附带 `readinessAnnotations`；`inpatient disease-packs list` 在存在算子故障降级时以可选只读字段 `degradation` 呈现（进程内状态，不入库，也不进入 `inpatient disease-packs toggle` 写命令响应与持久回执）。
 

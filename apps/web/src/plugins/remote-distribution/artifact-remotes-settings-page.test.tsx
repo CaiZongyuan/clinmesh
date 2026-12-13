@@ -701,7 +701,11 @@ describe('ArtifactRemotesSettingsPage', () => {
     expect(pushBtn.disabled).toBe(true)
     expect(pushBtn.title).toContain('已被部署策略关闭')
 
-    await user.click(screen.getByTestId('discover-remote-versions-btn'))
+    const discoverBtn = screen.getByTestId('discover-remote-versions-btn') as HTMLButtonElement
+    await waitFor(() => {
+      expect(discoverBtn.disabled).toBe(false)
+    })
+    await user.click(discoverBtn)
     const pullBtn = await screen.findByTestId('pull-pack-cn-renhe-general-2026-12-01.r1') as HTMLButtonElement
     expect(pullBtn.disabled).toBe(true)
     expect(pullBtn.title).toContain('已被部署策略关闭')

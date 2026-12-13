@@ -1,3 +1,4 @@
+import { useImagingServices } from './outpatient-reference-queries.ts'
 import { investigationStatusLabels as statusLabels } from '../diagnostics/index.ts'
 import { OrderComposerLayout, OrderComposerFooter, OrderComposerSearch, OrderCatalogCandidate } from '../../shell/order-composer-layout.tsx'
 import { ListRowFieldDrafts } from '../clinical-proposal/index.ts'
@@ -25,7 +26,6 @@ import type { ImagingViewState } from './imaging-view-state.ts'
 import {
   ApiClientError,
   correctImagingReport,
-  getCaseImagingServices,
   getImagingStudy,
   getImagingStudyBlock,
   newIdempotencyKey,
@@ -49,7 +49,7 @@ import { OutpatientOrderGateGuidance, type OutpatientOrderPrerequisiteGate } fro
 import { PendingIndicationLine } from '../cds/index.ts'
 import {
   countSafeUnadoptedDraftsInGroup,
-  filterSafeAgentDrafts,
+  resolveListRowDisplayDrafts,
   findOpenDraftGroup,
 } from '../clinical-proposal/index.ts'
 import { buildSafeChangesetRowId, useOutpatientChangeset } from './outpatient-changeset-context.tsx'
@@ -441,7 +441,7 @@ export function ImagingPage({
   }, [imagingGroup?.payload.items])
 
   const safeDrafts = useMemo(
-    () => (imagingGroup === undefined ? [] : filterSafeAgentDrafts('investigation-batch', imagingGroup.agentDrafts)),
+    () => resolveListRowDisplayDrafts(imagingGroup),
     [imagingGroup],
   )
   const unadoptedCount = countSafeUnadoptedDraftsInGroup(imagingGroup)
@@ -456,11 +456,7 @@ export function ImagingPage({
   }
   const selectedRequest = state?.requests.find(request => request.id === (selectedRequestId ?? localSelectedRequestId)) ?? state?.requests[0]
   const recordRef = useRef<HTMLDivElement>(null)
-  const services = useQuery({
-    enabled: !effectiveReadOnly,
-    queryFn: ({ signal }) => getCaseImagingServices(caseId, signal),
-    queryKey: ['doctor-case-imaging-services', caseId],
-  })
+  const services = useImagingServices(caseId, !effectiveReadOnly)
   const serviceById = useMemo(
     () => new Map((services.data?.items ?? []).map(item => [item.service.id, item.service])),
     [services.data?.items],

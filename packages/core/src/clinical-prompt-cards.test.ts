@@ -1351,7 +1351,11 @@ describe('ClinicalPromptCard core engine', () => {
     expect(built.cards.some(c => ['recommendation', 'order-set-risk', 'medication-safety', 'guideline-advice'].includes(c.category))).toBe(false)
   })
 
-  it('emits recognition prompt card when an active recognition pack is triggered', () => {
+  it.each([
+    ['active', 'encounter-open'],
+    ['inactive', 'encounter-open'],
+    ['inactive', 'report-arrived'],
+  ] as const)('emits recognition prompt card for triggered %s pack at %s', (activationStatus, timing) => {
     const recPackRaw = validateAndParseDiseasePack({
       examSuite: { cases: [{ caseId: 'rec-1', expectedActive: true, titleZh: '识别测试' }], passThreshold: 0.8 },
       formulaRefs: [],
@@ -1414,7 +1418,8 @@ describe('ClinicalPromptCard core engine', () => {
         effective: recEffective,
         entry: {
           activationReason: 'trigger-matched',
-          activationStatus: 'active',
+          activationStatus,
+          ...(activationStatus === 'inactive' ? { bindingStatus: 'suggested' as const } : {}),
           allowedTools: [],
           currentStageId: null,
           forbiddenActions: [],
@@ -1439,10 +1444,11 @@ describe('ClinicalPromptCard core engine', () => {
         vocabulary: PUBLIC_CONCEPT_VOCABULARY,
       }],
       ledger,
-      timing: 'encounter-open',
+      timing,
     })
 
     const recCard = built.cards.find(c => c.category === 'recognition')
+    expect(recCard).toMatchObject({ timing, blockingTier: 'none' })
     expect(recCard?.summary).toContain('快速识别提示卡')
     expect(recCard?.detail).toContain('提示急诊科进一步检查排除高危病变')
     const filtered = filterPromptCardsBeforeDisplay({

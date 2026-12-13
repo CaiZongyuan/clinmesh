@@ -190,7 +190,7 @@ export class ImagingRequestService {
   }
 
   /**
-   * 阅片读取的授权：门诊医生、当前 Workspace/Epoch 内已发布且未取消的检查、并且是该病例的责任医生；
+   * 阅片读取的授权：门诊医生、当前 Workspace/Epoch 内已发布且未取消的检查、具备病例读取权或对应报告复核授权；
    * 住院检查则核对住院医生/病区护士科室与病区归属。
    * 检查不存在时返回 undefined；岗位或责任不符时抛出权限错误。
    */
@@ -199,11 +199,10 @@ export class ImagingRequestService {
     const study = this.#repository.findPublishedImagingStudy(context, studyId)
     if (study === undefined) return undefined
     if (context.roleCode === 'outpatient-doctor') {
-      if (this.#host.assertCaseReadable !== undefined) {
-        this.#host.assertCaseReadable(context, study.case_id)
-      } else {
-        this.#host.assertCaseResponsibility(context, study.case_id)
-      }
+      this.#requests.assertStudyReadable(context, imagingRequestPolicy, () => {
+        if (this.#host.assertCaseReadable) this.#host.assertCaseReadable(context, study.case_id)
+        else this.#host.assertCaseResponsibility(context, study.case_id)
+      }, () => this.#requiredRequest(context, study.request_id))
     } else {
       const admission = assertInpatientRequestScopeFromPort(
         this.#contextPort,
@@ -894,6 +893,38 @@ export class ImagingRequestService {
     })
   }
 
+  applyAcknowledgement(transaction: CommandTransaction, input: {
+    context: ActorContext; requestId: string; diagnosticReportId: string
+    expectedRequestVersion: number; expectedVersions: Record<string, string>; studyAvailable: boolean; validateExisting?: boolean
+  }) {
+    this.#assertRole(input.context, ['outpatient-doctor'])
+    this.#host.assertExpectedVersions(input.expectedVersions, [`DiagnosticReport/${input.diagnosticReportId}`])
+    const request = this.#requiredRequest(input.context, input.requestId)
+    return this.#requests.acknowledge(
+      imagingRequestPolicy,
+      transaction,
+      input.context,
+      request,
+      {
+        validateExisting: input.validateExisting === true,
+        assertReportContent: () => {
+          this.#reportContent(input.context, input.diagnosticReportId)
+          // 像素丢失或损坏时保留报告，但不开放新的确认。
+          if (!input.studyAvailable) {
+            throw createDiagnosticsWorkflowError(
+              this.#contextPort,
+              'IMAGING_STUDY_UNAVAILABLE',
+              'The imaging study is not available for viewing; the report cannot be acknowledged',
+            )
+          }
+        },
+        diagnosticReportId: input.diagnosticReportId,
+        expectedRequestVersion: input.expectedRequestVersion,
+        now: this.#host.virtualTime(input.context),
+      },
+    )
+  }
+
   acknowledge(input: {
     context: ActorContext
     diagnosticReportId: string
@@ -938,31 +969,7 @@ export class ImagingRequestService {
       },
       operation: 'imaging-report.acknowledge',
     }, (transaction) => {
-      this.#assertRole(input.context, ['outpatient-doctor'])
-      this.#host.assertExpectedVersions(input.expectedVersions, [`DiagnosticReport/${input.diagnosticReportId}`])
-      const request = this.#requiredRequest(input.context, input.requestId)
-      const acknowledgement = this.#requests.acknowledge(
-        imagingRequestPolicy,
-        transaction,
-        input.context,
-        request,
-        {
-          assertReportContent: () => {
-            this.#reportContent(input.context, input.diagnosticReportId)
-            // 像素丢失或损坏时保留报告，但不开放新的确认。
-            if (!input.studyAvailable) {
-              throw createDiagnosticsWorkflowError(
-                this.#contextPort,
-                'IMAGING_STUDY_UNAVAILABLE',
-                'The imaging study is not available for viewing; the report cannot be acknowledged',
-              )
-            }
-          },
-          diagnosticReportId: input.diagnosticReportId,
-          expectedRequestVersion: input.expectedRequestVersion,
-          now: this.#host.virtualTime(input.context),
-        },
-      )
+      const acknowledgement = this.applyAcknowledgement(transaction, input)
       return {
         data: {
           acknowledgementId: acknowledgement.acknowledgementId,
@@ -1033,6 +1040,7 @@ export class ImagingRequestService {
           }
         : {}),
       operation: 'imaging-report.correct',
+      contextRequirement: 'current',
     }, (transaction) => {
       if ('error' in input.resolution) throw input.resolution.error
       const { result } = input.resolution
@@ -1316,6 +1324,10 @@ export class ImagingRequestService {
   }
 
   /** 从当前报告沿修订关系回溯到首份报告，按签发顺序返回。 */
+  readReviewReport(context: ActorContext, requestId: string, reportId: string) {
+    return this.#reportVersions(context, requestId, reportId).at(-1)
+  }
+
   #reportVersions(context: ActorContext, requestId: string, diagnosticReportId: string) {
     const chain: Array<{ diagnosticReportId: string; revision?: ReportRevisionRow }> = []
     let currentId: string | undefined = diagnosticReportId
@@ -1341,7 +1353,7 @@ export class ImagingRequestService {
     return chain.reverse().map((entry, index) => {
       const content = this.#reportContent(context, entry.diagnosticReportId)
       const resource = this.#fhir.read(context, 'DiagnosticReport', entry.diagnosticReportId)
-      const acknowledgement = this.#repository.findReportAcknowledgement(context, entry.diagnosticReportId)
+      const acknowledgement = this.#repository.findReportAcknowledgement(context, entry.diagnosticReportId, Number(resource.meta!.versionId))
       return imagingReportSchema.parse({
         ...(acknowledgement === undefined
           ? {}

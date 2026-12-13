@@ -1582,7 +1582,8 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
 
     const isInapplicable = entry.activationStatus === 'inapplicable'
     const isActive = entry.activationStatus === 'active'
-    if (!isActive && !isInapplicable) continue
+    const suggested = entry.bindingStatus === 'suggested' && entry.activationReason === 'trigger-matched'
+    if (!isActive && !isInapplicable && !suggested) continue
 
     const isConfusableSuppressed = isActive && confusable.suppressedPackIds.has(packId)
     const activeRiskTags: ClinicalPromptRiskTag[] = []
@@ -1640,7 +1641,13 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
       ? undefined
       : effective.pack.stages.find(s => s.id === entry.currentStageId)
 
-    if (isActive && !isConfusableSuppressed && (input.timing === 'encounter-open' || input.timing === 'report-arrived')) {
+    if ((isActive || suggested) && !isConfusableSuppressed && (input.timing === 'encounter-open' || input.timing === 'report-arrived')) {
+      if (effective.pack.manifest.packType === 'recognition' && effective.pack.recognitionCard) {
+        cards.push(buildRecognitionPromptCard({
+          activeRiskTags, effective, entry, factsById, packKnowledgeStatus: packStatus,
+          resolveCatalogItemForCodes: input.resolveCatalogItemForCodes, snapshotVersion, timing: input.timing,
+        }))
+      }
       for (const comparison of entry.comparisons ?? []) {
         const declaration = effective.pack.manifest.comparisons?.find(ref => ref.id === comparison.declarationId)
         if (!declaration || comparison.packId !== packId || comparison.packVersion !== packVersion
@@ -1785,20 +1792,6 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
           ))
         }
 
-        // 6. Recognition cards for recognition packs
-        if (effective.pack.manifest.packType === 'recognition' && effective.pack.recognitionCard) {
-          cards.push(buildRecognitionPromptCard({
-            activeRiskTags,
-            effective,
-            entry,
-            factsById,
-            packKnowledgeStatus: packStatus,
-            resolveCatalogItemForCodes: input.resolveCatalogItemForCodes,
-            snapshotVersion,
-            timing: 'encounter-open',
-          }))
-        }
-
         // 7. Active knowledge snapshot claims scoped to active stage topics
         if (knowledgeEval) {
           const stageTopicIds = activeStage?.topicIds
@@ -1921,18 +1914,6 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
         }
       }
       if (isActive && !isConfusableSuppressed) {
-        if (effective.pack.manifest.packType === 'recognition' && effective.pack.recognitionCard) {
-          cards.push(buildRecognitionPromptCard({
-            activeRiskTags,
-            effective,
-            entry,
-            factsById,
-            packKnowledgeStatus: packStatus,
-            resolveCatalogItemForCodes: input.resolveCatalogItemForCodes,
-            snapshotVersion,
-            timing: 'report-arrived',
-          }))
-        }
         for (const tag of effective.pack.riskTags ?? []) {
           const evaluated = evaluateRiskTagsForPack(tag, input, evalOptions, combinedMedicationClasses)
           if (!evaluated.matched) continue
