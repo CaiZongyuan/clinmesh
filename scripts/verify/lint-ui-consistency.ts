@@ -6,7 +6,13 @@ import { fileURLToPath } from 'node:url'
 export interface UiConsistencyViolation {
   readonly file: string
   readonly line: number
-  readonly rule: 'no-bare-html-control' | 'no-direct-ui-sdk-import' | 'no-hardcoded-color' | 'no-clinical-internal-copy' | 'missing-agent-responsibility'
+  readonly rule:
+    | 'no-bare-html-control'
+    | 'no-direct-ui-sdk-import'
+    | 'no-hardcoded-color'
+    | 'no-clinical-internal-copy'
+    | 'missing-agent-responsibility'
+    | 'invalid-single-track-attr'
   readonly detail: string
 }
 
@@ -60,6 +66,67 @@ function stripCommentsPreserveLines(source: string): string {
     .replace(/(^|[^:\\])\/\/[^\r\n]*/g, (match, prefix: string) =>
       `${prefix}${' '.repeat(match.length - prefix.length)}`,
     )
+}
+
+const DIRECT_WRITE_HELPER_RE =
+  /\.mutate(?:Async)?\s*\(|\benqueueEdit\s*\(|\bclearOutpatientLegacyDrafts\s*\(|\bonMigrate\s*\(/
+
+function nodeReferencesIdentifier(root: ts.Node | undefined, names: ReadonlySet<string>): boolean {
+  if (root === undefined || names.size === 0) return false
+  let found = false
+  const walk = (node: ts.Node): void => {
+    if (found) return
+    if (ts.isIdentifier(node) && names.has(node.text)) {
+      const parent = node.parent
+      const isPropertyName = parent !== undefined && (
+        (ts.isPropertyAccessExpression(parent) && parent.name === node)
+        || (ts.isPropertyAssignment(parent) && parent.name === node)
+      )
+      if (!isPropertyName) {
+        found = true
+        return
+      }
+    }
+    ts.forEachChild(node, walk)
+  }
+  walk(root)
+  return found
+}
+
+function collectLocalWriteHelpers(source: ts.SourceFile): Set<string> {
+  const bodies = new Map<string, ts.Node>()
+  const collect = (node: ts.Node): void => {
+    if (ts.isFunctionDeclaration(node) && node.name !== undefined && node.body !== undefined) {
+      bodies.set(node.name.text, node.body)
+    } else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer !== undefined) {
+      let init: ts.Expression = node.initializer
+      if (ts.isCallExpression(init) && init.expression.getText(source) === 'useCallback' && init.arguments[0] !== undefined) {
+        init = init.arguments[0]
+      }
+      if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) {
+        bodies.set(node.name.text, init.body)
+      }
+    }
+    ts.forEachChild(node, collect)
+  }
+  collect(source)
+
+  const helpers = new Set<string>()
+  for (const [name, body] of bodies) {
+    if (DIRECT_WRITE_HELPER_RE.test(body.getText(source))) helpers.add(name)
+  }
+  let changed = true
+  while (changed) {
+    changed = false
+    for (const [name, body] of bodies) {
+      if (helpers.has(name)) continue
+      if (nodeReferencesIdentifier(body, helpers)) {
+        helpers.add(name)
+        changed = true
+      }
+    }
+  }
+  return helpers
 }
 
 export function scanUiConsistencySource(relPath: string, raw: string): UiConsistencyViolation[] {
@@ -122,29 +189,59 @@ export function scanUiConsistencySource(relPath: string, raw: string): UiConsist
 
   if (isTsx && !/\.test\.tsx?$/.test(relPath)) {
     const source = ts.createSourceFile(relPath, cleaned, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
+    const localWriteHelpers = collectLocalWriteHelpers(source)
     const visit = (node: ts.Node): void => {
       if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
         const opening = ts.isJsxElement(node) ? node.openingElement : node
         const tag = opening.tagName.getText(source)
-        if (['Button', 'HoldButton', 'DropdownMenuItem', 'AlertDialogAction'].includes(tag)) {
-          const attrs = opening.attributes.properties.filter(ts.isJsxAttribute)
+        const attrs = opening.attributes.properties.filter(ts.isJsxAttribute)
+
+        const singleTrackAttr = attrs.find(attr => attr.name.getText(source) === 'data-agent-single-track')
+        if (singleTrackAttr !== undefined) {
+          const singleTrackVal = singleTrackAttr.initializer?.getText(source) ?? ''
+          if (!/^["']true["']$|^\{\s*["']true["']\s*\}$/.test(singleTrackVal)) {
+            violations.push({
+              file: relPath,
+              line: source.getLineAndCharacterOfPosition(opening.getStart(source)).line + 1,
+              rule: 'invalid-single-track-attr',
+              detail: 'data-agent-single-track 必须固定设为 "true"，与 ui-agent-bridge 选择器保持一致。',
+            })
+          }
+        }
+
+        if (['Button', 'HoldButton', 'DropdownMenuItem', 'AlertDialogAction', 'OrderCatalogCandidate', 'InpatientOrderPicker'].includes(tag)) {
           const has = (name: string) => attrs.some(attr => attr.name.getText(source) === name)
-          const marked = (name: string) => attrs.some(attr => attr.name.getText(source) === name && !/^\{\s*(?:false|null|undefined)\s*\}$/.test(attr.initializer?.getText(source) ?? ''))
+          const marked = (name: string) => attrs.some(attr => {
+            if (attr.name.getText(source) !== name) return false
+            const init = attr.initializer?.getText(source) ?? ''
+            return !/^\{\s*(?:false|null|undefined)\s*\}$/.test(init)
+              && !/:\s*(?:false|null|undefined)\s*\}$/.test(init)
+              && !/\?\s*(?:false|null|undefined)\s*:/.test(init)
+          })
           const text = (ts.isJsxElement(node) ? node.children.map(child => child.getText(source)).join(' ') : '')
-            + attrs.filter(attr => ['aria-label', 'title'].includes(attr.name.getText(source))).map(attr => attr.initializer?.getText(source) ?? '').join(' ')
+            + attrs.filter(attr => ['aria-label', 'title', 'label'].includes(attr.name.getText(source))).map(attr => attr.initializer?.getText(source) ?? '').join(' ')
           const autoMarked = tag === 'Button' && attrs.some(attr => (attr.name.getText(source) === 'type' && attr.initializer?.getText(source) === '"submit"')
             || (attr.name.getText(source) === 'variant' && attr.initializer?.getText(source) === '"destructive"'))
-          const handlerText = attrs.filter(attr => ['onClick', 'onSelect'].includes(attr.name.getText(source))).map(attr => attr.initializer?.getText(source) ?? '').join(' ')
-          const writesState = /\b(?:edit|save|adopt|dismiss|recover)Mutation\.mutate(?:Async)?\s*\(|\bact\s*\([^)]*,\s*['"](?:recheck|in-progress|dismiss)['"]/.test(handlerText)
-            || /\bon(?:Adopt(?:All|Fill)?|UndoTurn|ReplaceWithSuggestion|AppendSuggestion|DismissDraft)\b/.test(handlerText)
+          const handlerAttrs = attrs.filter(attr => ['onClick', 'onSelect', 'onPick'].includes(attr.name.getText(source)))
+          const handlerText = handlerAttrs.map(attr => attr.initializer?.getText(source) ?? '').join(' ')
+          const callsLocalWriteHelper = handlerAttrs.some(attr => nodeReferencesIdentifier(attr.initializer, localWriteHelpers))
+          const writesState = callsLocalWriteHelper
+            || /\.mutate(?:Async)?\s*\(|\bact\s*\([^)]*,\s*['"](?:recheck|in-progress|dismiss)['"]/.test(handlerText)
+            || /\b(?:enqueueEdit|migrate|clearOutpatientLegacyDrafts|handleDiscardNoteGroup|addExaminationToChangeset|removeEntry|removeMedicationRow|onRemoveAdoptedRow|reestimate|savePci)\s*\(/.test(handlerText)
+            || /\bon(?:Adopt(?:All|Fill)?|UndoTurn|ReplaceWithSuggestion|AppendSuggestion|DismissDraft|Sign|PreviewSign|IssueLegacyOrder|Migrate|RemoveAdoptedRow)\b/.test(handlerText)
+            || (relPath === 'apps/web/src/features/pharmacy/inpatient-order-picker.tsx' && /\bpick\s*\(/.test(handlerText))
             || (relPath.startsWith('apps/web/src/features/clinical-proposal/')
               && /\b(?:handleRejectOne|onRejectActionProposal|rejectActionProposalMutation|onResubmit|resubmissionEdit)\b/.test(handlerText))
             || (relPath === 'apps/web/src/features/clinical-proposal/inline-draft-controls.tsx' && /\bonDismiss\b/.test(handlerText))
+          const responsibilityCopy = tag !== 'InpatientOrderPicker' && (
+            /提交|签署|签批|确认|作废|发送|批准|采纳|开立|停嘱|取消申请|重试|批量执行|开始首诊|开始复诊|迁入|套用专病组套|取消本次预计|重新预计，保留耗材清单|准备一次预计|预览收款|预览退款|预览后续|预览更正医保|预览医保待遇|预览合并收费|保存选型参数|保存耗材清单|清空未签草稿|放弃修订草稿|加入本类可开项目|加入检验|加入放射检查|加入病理会诊|添加功能检查|换回原耗材|换成这个/.test(text)
+            || /\bmessages\.(?:confirmClinicalSign|previewClinicalSign|startFirstVisit|startRevisit|previewPayment|issueLaboratoryOrder|confirmDiagnosis|updateDiagnosis|confirmMedication|updateMedication)\b/.test(text)
+          )
           const auxiliary = !writesState && (/多选|全选|选择签批|去签署|去确认|先处理未完成签批|待批准/.test(text)
             || (/setAttempt\(|setShowUnavailable\(|onSelectCall|onNavigateSection|onOpenStage|setOpen\(true\)/.test(handlerText) && !/mutate|submit|execute|confirm|approve|\.run\(/i.test(handlerText))
             || (/refetch|\.reload|search\.onSearch|\bonReload(?:Catalog|Scores|SurgeryRecords)\b|resolvedReferences\.retry/.test(handlerText) && !/mutate|\.run\(|save|submit/i.test(handlerText)))
-          if (!auxiliary && (has('onClick') || has('onSelect')) && (writesState || /提交|签署|签批|确认|作废|发送|批准|采纳|开立|停嘱|取消申请|重试|批量执行/.test(text))
-            && !marked('agentResponsibility') && !marked('data-agent-responsibility') && !marked('data-agent-confirm') && !(has('aria-haspopup') && !/mutate|submit|execute|confirm|approve|\.run\(/i.test(handlerText)) && !autoMarked) {
+          if (!auxiliary && (has('onClick') || has('onSelect') || (tag === 'InpatientOrderPicker' && has('onPick'))) && (writesState || responsibilityCopy)
+            && !marked('agentResponsibility') && !marked('data-agent-responsibility') && !marked('data-agent-confirm') && !(has('aria-haspopup') && !writesState && !/mutate|submit|execute|confirm|approve|\.run\(/i.test(handlerText)) && !autoMarked) {
             violations.push({ file: relPath, line: source.getLineAndCharacterOfPosition(opening.getStart(source)).line + 1,
               rule: 'missing-agent-responsibility', detail: '责任控件须声明 agentResponsibility 或 data-agent-responsibility，供桥接层强制拒绝。' })
           }

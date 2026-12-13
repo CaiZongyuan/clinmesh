@@ -124,7 +124,7 @@ function FinancialActions({ bill, admission, locale, write, fetching }: { bill: 
           </div>
         </details>
       </FieldGroup>
-      <Button disabled={busy || !!insurancePending || !adjustment || !value || (collecting ? cardValue > value || (card.trim() !== '' && card.trim() !== '0' && !cardValue) : !source)} onClick={() => {
+      <Button agentResponsibility disabled={busy || !!insurancePending || !adjustment || !value || (collecting ? cardValue > value || (card.trim() !== '' && card.trim() !== '0' && !cardValue) : !source)} onClick={() => {
         if (!adjustment) return
         if (collecting) write.mutation.mutate({ operation: 'inpatient.financial.payment.preview', input: { admissionId: admission.id, adjustmentId: adjustment.adjustmentId, amountFen: value, tenders, expectedFingerprint: bill.fingerprint, simulatorRule: rule } })
         else if (source) write.mutation.mutate({ operation: 'inpatient.financial.refund.preview', input: { admissionId: admission.id, adjustmentId: adjustment.adjustmentId, sourceKind: source.sourceKind, sourceId: source.sourceId, amountFen: value, expectedSourceVersion: source.version, expectedFingerprint: bill.fingerprint, simulatorRule: rule } })

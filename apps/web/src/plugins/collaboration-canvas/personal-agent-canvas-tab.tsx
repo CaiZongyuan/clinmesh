@@ -142,6 +142,7 @@ export function PersonalAgentCanvasTab({
             <div className="flex flex-wrap items-center gap-1.5">
               {oaStatus?.daemonState !== 'connected' ? (
                 <Button
+                  agentResponsibility
                   data-testid="studio-enable-start"
                   disabled={startOpenArtifactMutation.isPending || oaStatus?.runtimeAvailable === false || !pluginWriteAllowed}
                   onClick={() => startOpenArtifactMutation.mutate()}
@@ -156,6 +157,7 @@ export function PersonalAgentCanvasTab({
                 </Button>
               ) : (
                 <Button
+                  agentResponsibility
                   disabled={stopOpenArtifactMutation.isPending}
                   onClick={() => stopOpenArtifactMutation.mutate()}
                   size="xs"
@@ -267,6 +269,7 @@ export function PersonalAgentCanvasTab({
                   </p>
                   <div className="mt-auto flex items-center justify-end pt-1">
                     <Button
+                      agentResponsibility
                       disabled={!pluginWriteAllowed}
                       onClick={() => {
                         if (!pluginWriteAllowed) return
@@ -364,6 +367,7 @@ export function PersonalAgentCanvasTab({
                     <div className="mt-auto flex items-center justify-between gap-1 border-t pt-2">
                       <div className="flex items-center gap-1">
                         <Button
+                          agentResponsibility
                           aria-label={item.pinned ? (zh ? '取消置顶' : 'Unpin') : (zh ? '置顶' : 'Pin')}
                           disabled={pinOpenArtifactMutation.isPending || !pluginWriteAllowed}
                           onClick={() => pinOpenArtifactMutation.mutate({ id: item.id, pinned: !item.pinned })}
@@ -377,6 +381,7 @@ export function PersonalAgentCanvasTab({
                           <PinIcon aria-hidden="true" className="size-3" />
                         </Button>
                         <Button
+                          agentResponsibility
                           aria-label={zh ? `删除 ${item.title}` : `Delete ${item.title}`}
                           disabled={deleteOpenArtifactMutation.isPending || !pluginWriteAllowed}
                           onClick={() => deleteOpenArtifactMutation.mutate(item.id)}

@@ -431,6 +431,7 @@ export function ModelsSettingsPage({
                   </FieldDescription>
                 </div>
                 <Button
+                  agentResponsibility
                   aria-label={zh ? '重新扫描本地 CLI 服务商' : 'Rescan local CLI providers'}
                   disabled={!localCliAllowed || refreshCatalog.isPending || providerCatalog.isFetching}
                   onClick={() => refreshCatalog.mutate()}
@@ -925,6 +926,7 @@ export function ModelsSettingsPage({
 
             <div className="flex flex-wrap items-center gap-2">
               <Button
+                agentResponsibility
                 disabled={connectionTest.isPending}
                 onClick={() => connectionTest.mutate()}
                 type="button"

@@ -606,6 +606,7 @@ function ClinicalDocumentPageContent({
         <h3 className="text-sm font-semibold" id="structured-clinical-document-heading">{messages.structuredClinicalDocument}</h3>
         {!readOnly && latestSignedDocument === undefined && hasAdoptedNoteContent ? (
           <Button
+            agentResponsibility
             disabled={mutationPending}
             onClick={() => { void handleDiscardNoteGroup() }}
             size="xs"
@@ -653,6 +654,7 @@ function ClinicalDocumentPageContent({
                 <div className="flex flex-wrap items-center gap-2">
                   {isInProgress && hasPendingInProgressRevision ? (
                     <Button
+                      agentResponsibility
                       disabled={mutationPending}
                       onClick={() => { void handleDiscardNoteGroup() }}
                       size="sm"

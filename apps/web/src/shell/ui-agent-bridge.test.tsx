@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Button } from '@clinmesh/ui/components/button'
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@clinmesh/ui/components/collapsible'
 import { Checkbox } from '@clinmesh/ui/components/checkbox'
@@ -45,6 +46,7 @@ vi.mock('@ui-sdk/react/agent', async (importOriginal) => {
 
 let bridge: (typeof import('./ui-agent-bridge.ts'))['clinmeshUiAgentBridge']
 let clinmeshUiAgentBridge: typeof bridge
+let isElementOnSingleTrackSurface: (typeof import('./ui-agent-bridge.ts'))['isElementOnSingleTrackSurface']
 let useActiveEncounterStore: (typeof import('./active-encounter-context.tsx'))['useActiveEncounterStore']
 let previousModelContextDescriptor: PropertyDescriptor | undefined
 
@@ -61,6 +63,7 @@ beforeAll(async () => {
   const mod = await import('./ui-agent-bridge.ts')
   bridge = mod.clinmeshUiAgentBridge
   clinmeshUiAgentBridge = bridge
+  isElementOnSingleTrackSurface = mod.isElementOnSingleTrackSurface
   useActiveEncounterStore = (await import('./active-encounter-context.tsx')).useActiveEncounterStore
 })
 
@@ -144,6 +147,151 @@ describe('ui-agent-bridge WebMCP confirmation gate', () => {
     expect(approve).not.toHaveBeenCalled()
     fireEvent.click(button)
     expect(reject).toHaveBeenCalledExactlyOnceWith('00000000-0000-4000-8000-000000000001')
+  })
+
+  it('旧私稿横幅「迁入/丢弃」拒绝助手代点并高亮，人工点击才触发迁入或清除', async () => {
+    const { LegacyDraftMigrationBanner } = await import('../features/outpatient/legacy-draft-migration-banner.tsx')
+    const key = `clinmesh.outpatient-investigation.prescription:v1:${JSON.stringify(['actor', 'case-legacy-gate', 'enc-legacy-gate', 'prescription'])}`
+    sessionStorage.setItem(key, JSON.stringify({ version: 1, dirty: true, mode: 'no-medication', items: [] }))
+    const onMigrate = vi.fn().mockResolvedValue({})
+    try {
+      render(
+        <main>
+          <LegacyDraftMigrationBanner
+            caseId="case-legacy-gate"
+            encounterId="enc-legacy-gate"
+            changeset={null}
+            locale="zh-CN"
+            onMigrate={onMigrate}
+          />
+        </main>,
+      )
+      bridge.setConfirmPolicy('allow')
+      const migrateBtn = await expectDoctorOnly('迁入')
+      const discardBtn = await expectDoctorOnly('丢弃')
+      expect(onMigrate).not.toHaveBeenCalled()
+      expect(sessionStorage.getItem(key)).not.toBeNull()
+      fireEvent.click(migrateBtn)
+      await waitFor(() => expect(onMigrate).toHaveBeenCalledTimes(1))
+      await waitFor(() => expect(sessionStorage.getItem(key)).toBeNull())
+      expect(discardBtn).toBeTruthy()
+    } finally {
+      sessionStorage.removeItem(key)
+    }
+  })
+
+  it('门诊已采纳检查行「移除」与专病组套「套用专病组套」拒绝助手代点并高亮', async () => {
+    const { OutpatientInvestigationDraftList } = await import('../features/outpatient/outpatient-investigation-draft-list.tsx')
+    const { OrderSetSelectorBar } = await import('../features/pharmacy/order-set-selector.tsx')
+    const onRemove = vi.fn()
+    const onApply = vi.fn().mockResolvedValue({ addedCount: 0, reviewCount: 0 })
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+    try {
+      render(
+        <QueryClientProvider client={queryClient}>
+          <main>
+            <OutpatientInvestigationDraftList
+              adoptedRows={[{ rowId: 'row-cbc', title: '血常规' }]}
+              agentAddRows={[]}
+              emptyText="暂无"
+              group={undefined}
+              investigationKind="laboratory"
+              locale="zh-CN"
+              onAdoptAll={vi.fn()}
+              onAdoptDraft={vi.fn()}
+              onDismissDraft={vi.fn()}
+              onRemoveAdoptedRow={onRemove}
+              onUndoTurn={vi.fn()}
+              readOnly={false}
+              regionLabel="待签批检验"
+            />
+            <OrderSetSelectorBar
+              draftDestination="changeset"
+              itemKinds={['laboratory', 'examination']}
+              locale="zh-CN"
+              onApply={onApply}
+              target={{ scope: 'outpatient', caseId: 'case-order-set-gate' }}
+            />
+          </main>
+        </QueryClientProvider>,
+      )
+      bridge.setConfirmPolicy('allow')
+      const removeBtn = await expectDoctorOnly('移除 血常规')
+      expect(onRemove).not.toHaveBeenCalled()
+      fireEvent.click(removeBtn)
+      expect(onRemove).toHaveBeenCalledExactlyOnceWith('row-cbc')
+
+      const details = document.querySelector('details')
+      if (details !== null) details.open = true
+      await expectDoctorOnly('套用专病组套')
+      expect(onApply).not.toHaveBeenCalled()
+    } finally {
+      queryClient.clear()
+    }
+  })
+
+  it('住院医嘱目录候选拒绝助手代点并高亮，零 changeset.edit 写入，人工仍可加入', async () => {
+    const { mountSingleTrack, cleanupSingleTrack } = await import('../features/inpatient/inpatient-single-track.fixture.tsx')
+    const state = mountSingleTrack('orders', { medicationCatalog: true, diagnosed: true })
+    const user = userEvent.setup()
+    try {
+      await user.click(await screen.findByRole('button', { name: '开立医嘱' }))
+      await user.type(screen.getByRole('textbox', { name: '医嘱项目' }), '合成药品')
+      const candidate = await screen.findByRole('button', { name: '选择合成药品' })
+      await waitFor(() => expect(candidate).toHaveProperty('disabled', false))
+      const writesBefore = state.posts.length
+      bridge.setConfirmPolicy('allow')
+      await expectDoctorOnly('选择合成药品')
+      expect(state.posts).toHaveLength(writesBefore)
+      expect(state.readChangeset()).toBeNull()
+      await user.click(candidate)
+      await waitFor(() => expect(state.readChangeset()?.groups).toHaveLength(1))
+      expect(state.posts).toHaveLength(writesBefore + 1)
+    } finally {
+      cleanupSingleTrack()
+    }
+  })
+
+  it('住院出院草稿单轨属性与桥接选择器一致，阻断容器内字段代填', async () => {
+    const { InpatientDischargeDraft } = await import('../features/inpatient/inpatient-discharge-draft.tsx')
+    const { inpatientAdmissionSchema } = await import('@clinmesh/contracts/inpatient')
+    const admission = inpatientAdmissionSchema.parse({
+      id: 'adm-discharge-gate',
+      patientId: 'pat-1',
+      patientName: '合成患者',
+      inpatientNumber: 'ZY-998',
+      admissionRoute: 'direct',
+      wardId: 'ward-1',
+      organizationId: 'org-1',
+      status: 'admitted',
+      financialStatus: 'open',
+      recordStatus: 'open',
+      registeredAt: '2026-11-03T00:00:00Z',
+      depositFen: 0,
+      chargesFen: 0,
+      versionId: '1',
+    })
+    render(
+      <main>
+        <InpatientDischargeDraft admission={admission} disabled={false} locale="zh-CN" />
+      </main>,
+    )
+    const section = screen.getByRole('region', { name: '待签批出院医嘱' })
+    expect(section.getAttribute('data-agent-single-track')).toBe('true')
+    expect(isElementOnSingleTrackSurface(section)).toBe(true)
+
+    const extraInput = document.createElement('input')
+    extraInput.setAttribute('aria-label', '出院外层附加说明')
+    section.appendChild(extraInput)
+    const staged = await bridge.stage([{ ref: '出院外层附加说明', value: '助手尝试代填出院说明' }])
+    expect(staged.applied).toEqual([])
+    expect(staged.blockedBoundary).toEqual([
+      expect.objectContaining({
+        ref: '出院外层附加说明',
+        code: 'FORM_AUTOFILL_DISABLED_FOR_SINGLE_TRACK_SURFACE',
+      }),
+    ])
+    expect(extraInput.value).toBe('')
   })
 
   it('无同槽草稿时助手不能修改后重签，医生点击只创建一份新稿', async () => {

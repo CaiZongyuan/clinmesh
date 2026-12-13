@@ -230,8 +230,7 @@ function findVisibleElementInMain(targetText: string, preferRole?: 'tab' | 'fiel
 
   return (
     checkCandidates('[role="tab"]')
-    ?? checkCandidates('input, textarea, select, [role="combobox"], [role="switch"], [role="checkbox"]')
-    ?? checkCandidates('button, a, [role="button"]')
+    ?? checkCandidates('input, textarea, select, [role="combobox"], [role="switch"], [role="checkbox"], button, a, [role="button"]')
   )
 }
 

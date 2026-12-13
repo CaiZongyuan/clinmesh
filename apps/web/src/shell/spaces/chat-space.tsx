@@ -962,6 +962,7 @@ export function ChatSpace({
             {selectedSessionId ? (
               <>
                 {!isSessionReadOnly ? <Button
+                  agentResponsibility
                   aria-label={zh ? '创建对话分支' : 'Fork conversation'}
                   disabled={groupedMessages.length === 0 || isRunning || forkMutation.isPending}
                   onClick={() => forkMutation.mutate({ sourceSessionId: selectedSessionId })}
@@ -1450,6 +1451,7 @@ export function ChatSpace({
                           {zh ? '发送到对话' : 'Send to chat'}
                         </Button>
                         <Button
+                          agentResponsibility
                           disabled={dismissWakeMutation.isPending}
                           onClick={() => dismissWakeMutation.mutate({ sessionId: selectedSessionId, wakeId: wake.wakeId })}
                           size="xs"

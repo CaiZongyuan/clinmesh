@@ -70,6 +70,46 @@ describe('lint-ui-consistency core rules', () => {
     expect(scanUiConsistencySource(path, '<Button onClick={() => setComparisonOpen(true)}>有补充建议 · 查看</Button>')).toEqual([])
   })
 
+  it('检出间接写回调、通用 mutate、条件高危确认漏兜底与单轨属性值漂移，纯读取和已标控件通过', () => {
+    const path = 'apps/web/src/features/outpatient/doctor-case-detail.tsx'
+    for (const source of [
+      '<Button onClick={onSign}>{messages.confirmClinicalSign}</Button>',
+      '<Button onClick={onPreviewSign}>{messages.previewClinicalSign}</Button>',
+      '<Button onClick={() => start.mutate({ caseId })}>{messages.startFirstVisit}</Button>',
+      '<Button onClick={() => beginRevisit.mutate({ caseId })}>{messages.startRevisit}</Button>',
+      '<Button onClick={() => { void migrate() }}>迁入</Button>',
+      '<Button onClick={() => { clearOutpatientLegacyDrafts(keys) }}>丢弃</Button>',
+      '<Button onClick={() => removeEntry(rowId)}>移除</Button>',
+      '<Button onClick={() => removeMedicationRow(rowId)}>移除</Button>',
+      '<Button onClick={() => onRemoveAdoptedRow(rowId)}>移除</Button>',
+      '<Button onClick={() => run.mutate({ id, key })}>套用专病组套</Button>',
+      '<Button onClick={() => write.mutation.mutate({ operation: "inpatient.material-estimate.cancel", input })}>取消本次预计</Button>',
+      '<Button onClick={() => preview.mutate(submission)}>预览收款</Button>',
+      '<Button data-agent-confirm={highRisk ? "恢复原住院操作" : undefined} onClick={() => write.mutation.mutate(undefined)}>恢复原住院操作</Button>',
+      'function View() { const save = async () => write.mutation.mutateAsync(input); return <Button onClick={() => { void save() }}>继续</Button> }',
+      'function View() { const add = async (items: unknown[]) => controller.enqueueEdit(items); return <OrderCatalogCandidate onSelect={() => { void add([item]) }}>候选</OrderCatalogCandidate> }',
+      'function View() { const add = async (pick: unknown) => controller.enqueueEdit([pick]); return <InpatientOrderPicker onPick={pick => { void add(pick) }} /> }',
+    ]) expect(scanUiConsistencySource(path, source).map(v => v.rule), source).toContain('missing-agent-responsibility')
+
+    expect(
+      scanUiConsistencySource(
+        'apps/web/src/features/inpatient/inpatient-discharge-draft.tsx',
+        '<section data-agent-single-track="inpatient-discharge" />',
+      ).map(v => v.rule),
+    ).toEqual(['invalid-single-track-attr'])
+
+    for (const source of [
+      '<section data-agent-single-track="true" />',
+      '<Button agentResponsibility onClick={onSign}>{messages.confirmClinicalSign}</Button>',
+      '<Button data-agent-confirm={messages.confirmClinicalSign} onClick={onSign}>{messages.confirmClinicalSign}</Button>',
+      '<Button agentResponsibility data-agent-confirm={highRisk ? "恢复原住院操作" : undefined} onClick={() => write.mutation.mutate(undefined)}>恢复原住院操作</Button>',
+      'function View() { const add = async (items: unknown[]) => controller.enqueueEdit(items); return <OrderCatalogCandidate agentResponsibility onSelect={() => { void add([item]) }}>候选</OrderCatalogCandidate> }',
+      'function View() { const add = async (pick: unknown) => controller.enqueueEdit([pick]); return <InpatientOrderPicker agentResponsibility onPick={pick => { void add(pick) }} /> }',
+      '<OrderCatalogCandidate onSelect={() => select(item)}>纯本地选择</OrderCatalogCandidate>',
+      '<Button onClick={() => void estimate.recalculate()}>重新预计</Button>',
+    ]) expect(scanUiConsistencySource(path, source), source).toEqual([])
+  })
+
   it('住院医生医嘱与出院源码禁止免责、仿真与内部编号文案，不扩大到护士工作面', () => {
     for (const path of ['apps/web/src/features/inpatient/inpatient-clinical.tsx', 'apps/web/src/features/inpatient/inpatient-discharge.tsx', 'apps/web/src/features/pharmacy/inpatient-order-composer.tsx']) {
       const violations = scanUiConsistencySource(path, '<p>仿真环境 · 合成价目 · 内部编号</p>')

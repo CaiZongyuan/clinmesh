@@ -371,6 +371,7 @@ export function AssistantPreferencesMenu({
                         {zh ? '批准' : 'Approve'}
                       </Button>
                       <Button
+                        agentResponsibility
                         aria-label={zh ? `忽略记忆：${item.content}` : `Discard memory: ${item.content}`}
                         data-testid="memory-discard-btn"
                         disabled={updateMemMutation.isPending}

@@ -201,7 +201,7 @@ function LaboratoryComposerDialog({ locale, messages, onConfirm, onOpenChange, o
         <p className="text-sm" role="status">{zh ? `已加入 ${addedItems.length} 项：${addedItems.join('、') || '暂无'}` : `${addedItems.length} added: ${addedItems.join(', ') || 'None'}`}</p>
         <OrderComposerFooter hint={selected === undefined ? (zh ? '请先从左侧选择项目' : 'Choose an item first') : indicationCode === '' ? (zh ? '还差：检验适应证' : 'Complete the laboratory indication') : (zh ? '核对右侧信息后加入' : 'Review the fields before adding')}>
           <DialogClose render={<Button type="button" variant="outline" />}>{zh ? '关闭' : 'Close'}</DialogClose>
-          <Button data-unavailable={blocked || selected === undefined || indicationCode === '' ? '' : undefined} disabled={blocked || selected === undefined || indicationCode === ''} onClick={confirm} type="button">
+          <Button agentResponsibility data-unavailable={blocked || selected === undefined || indicationCode === '' ? '' : undefined} disabled={blocked || selected === undefined || indicationCode === ''} onClick={confirm} type="button">
             {zh ? '加入检验' : 'Add laboratory request'}
           </Button>
         </OrderComposerFooter>
@@ -312,6 +312,7 @@ export function LaboratoryPage({
               </Field>
               <div className="flex justify-end">
                 <Button
+                  agentResponsibility
                   disabled={firstVisitDraft === undefined || issueLegacyOrderPending}
                   onClick={onIssueLegacyOrder}
                   type="button"
