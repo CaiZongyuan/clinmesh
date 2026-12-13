@@ -115,6 +115,16 @@ P-02、P-03 由 `longitudinal-care` 消费 `service-request-feed`。患者须唯
 
 计划读取与历史按计划主体授权。退出长期管理须有患者长期责任和每一份相关计划的管理权。预览和提交查询同一工作区与 Epoch 下患者和包的全部计划，集合指纹包含计划编号、状态、版本、包版本及责任范围。缺少端口或任一责任时拒绝操作，集合变化须重新预览。退出保留计划、个体目标与主体绑定。参见[签批事务决策](../decisions/implemented/architecture/2026-12-13-care-plan-signature.md)。
 
+### 随访工作项与交付计时
+
+`longitudinal-care` 持有权威 `STRICT` 表 `care_work_item`，向 `BusinessClock.registerDueScanner` 注册到期扫描器 `longitudinal-care.followup-due`，按生效照护计划的 `effectiveAt + candidateTimepoints[i].offsetDays` 与业务时钟推进分页拉取（按优先级、到期时间与稳定键排序），在 `system:followup` 单项事务中幂等生成工作项并写入确定性结构化随访卡（`generationMode: 'deterministic-structured-card'`，不依赖模型配置或额度）。未终结工作项纳入 `hasOpenWork` 纵向工作探针阻止场景运行完成，相关读写与处置命令仅要求当前活动 Epoch。
+
+自动触达判定通过 `CARE_WORK_ITEM_PORT.assertAutomaticOutreachEligible` 在同事务复核生效计划与版本、患者死亡／通道死亡关闭（返回 `409 CARE_PLAN_PATIENT_DECEASED` 并阻断新工作项生成）、`PatientChannelPort.assertAutomaticOutbound`（未同意返回 `409 CARE_PLAN_CONSENT_REQUIRED`，全渠道退订返回 `409 PATIENT_CHANNEL_OPTED_OUT`）以及业务时间安静时段（`08:00–20:30 Asia/Shanghai`，窗外返回 `409 WORK_ITEM_QUIET_HOURS`）。通知端口默认 `unconnected` 时，到期工作项进入 `pending-contact`（待联系），绝不误记为已外发或失联。
+
+`longitudinal.work-item.list` 与 `longitudinal.work-item.read` 按照护团队访问裁决开放给 `outpatient-doctor`、`followup-nurse` 及受权只读助手（受 `LONGITUDINAL_SCOPE_LOOKUP_PORT` 绑定患者作用域约束）。`longitudinal.work-item.claim`、`longitudinal.work-item.record-contact`、`longitudinal.work-item.escalate` 与 `longitudinal.work-item.resolve` 仅限有权人类本人执行：随访护士认领同步写入 `followup-claim` 照护团队记录；`record-contact` 区分未接通、已通知未交付、入口已交付及电话核实摘要，未接通或未交付保持 `pending-contact` 且 `reply_deadline_at` 为空，仅首次实际交付登记按交付业务时间加方案窗口写入 `delivered_at` 与 `reply_deadline_at`，同键重放与后续联系绝不续期；面对面工作项（`in-person-followup`）由表级约束与命令层双重禁止自动完成并返回 `422 WORK_ITEM_IN_PERSON_REQUIRED`。
+
+同模块进程内端口 `CARE_WORK_ITEM_PORT.recordPatientReplyInTransaction` 与 `recordPatientReply` 在同一事务中记录患者回复出处并经 `CLINICAL_REPORTED_FACTS_PORT` 登记 `clinmesh-followup-reply` 待采信事实（`institutionScope: 'local'`，`provisional` + `reported-unverified`，采信前不参与临床评分与红线），并按计划 `abnormalityRules` 执行确定性分档：命中 `urgent-red-flag` 时独立于安静时段立即返回就医指引并置为 `urgent-red-flag` / `pending-escalation` 升级给护士与责任医生，非红旗归 `same-day-manual` 或 `routine`。医生在 `/consultation` 打开 `CarePlanPanel` 可查看该患者随访工作项的只读摘要列表（时点、状态、分档与到期时间）。参见[随访工作项与交付计时决策](../decisions/implemented/architecture/2026-12-13-followup-work-items.md)。
+
 ### 闭环逐版放行与更正追回
 
 闭环的 `revision` 覆盖回报、核对、签批和患者确认。待签批变更另有 `rev`，同一时刻只有一个可编辑的 `longitudinal-action` 组。编辑替换整组并使预演失效。预演绑定医生、岗位、版本与完整动作，签批在当前 Epoch 的命令事务内重新裁决责任与版本，按序执行整组。部分放行冻结本人逐版核对证据、当时待回申请、说明与下一步。后续放行追加独立记录。

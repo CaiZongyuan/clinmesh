@@ -166,7 +166,7 @@ screens:
       +-----------------------------------------------------------------------+
       | [cmpPatientBanner] [cmpOrderGateGuidance]                              |
       | @tblDoctorQueue | [btnDirectIntake] [btnSearchCompletedCases]            |
-      | [btnListCarePlans] [cmpCarePlanDetails]                                 |
+      | [btnListCarePlans] [cmpCarePlanDetails] [cmpCareWorkItemSummary] [cmpCareWorkItemDetail] |
       | [btnEditClosure] [btnPreviewClosure] [btnApplyClosure]                   |
       | [btnAskConsultation] [btnSaveClinicalDocDraft] [btnPreviewClinicalDocSign] [btnSignClinicalDoc] [btnReviseClinicalDoc] |
       | [btnConfirmDiagnosis] [btnIssueLabRequest] [btnCancelLabRequest] [btnAckLabReport] [btnCorrectLabReport] |
@@ -302,6 +302,22 @@ screens:
         actionType: QUERY
         required: false
         permissionRef: PERM-CARE-PLAN-READ
+      - elementId: cmpCareWorkItemSummary
+        name: 随访工作项摘要
+        label: 随访工作项摘要
+        elementType: OTHER
+        io: OUT
+        actionType: QUERY
+        required: false
+        permissionRef: PERM-WORK-ITEM-READ
+      - elementId: cmpCareWorkItemDetail
+        name: 随访工作项详情
+        label: 随访工作项详情
+        elementType: OTHER
+        io: OUT
+        actionType: QUERY
+        required: false
+        permissionRef: PERM-WORK-ITEM-READ
       - elementId: btnEditClosure
         name: 编辑闭环随访动作组
         label: 保存动作组
@@ -538,6 +554,24 @@ screens:
           - stepOrder: 1
             stepType: REPORT_CALL
             refId: RPT-CARE-PLAN-READ
+      - eventId: EV-DOC-WORK-ITEM-LIST
+        name: 读取随访工作项摘要
+        triggerElementId: cmpCareWorkItemSummary
+        triggerAction: LOAD
+        permissions: [PERM-WORK-ITEM-READ]
+        callChain:
+          - stepOrder: 1
+            stepType: REPORT_CALL
+            refId: RPT-WORK-ITEM-LIST
+      - eventId: EV-DOC-WORK-ITEM-READ
+        name: 读取随访工作项详情
+        triggerElementId: cmpCareWorkItemDetail
+        triggerAction: CLICK
+        permissions: [PERM-WORK-ITEM-READ]
+        callChain:
+          - stepOrder: 1
+            stepType: REPORT_CALL
+            refId: RPT-WORK-ITEM-READ
       - eventId: EV-DOC-CLOSURE-EDIT
         name: 保存完整闭环动作组
         triggerElementId: btnEditClosure

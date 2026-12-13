@@ -82,6 +82,7 @@ it('W4-8a 无门诊面板仅在医生打开并选择患者后读取计划与候�
   const paths: string[] = []
   vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
     const url = new URL(String(input), 'http://localhost')
+    if (url.pathname.endsWith('/work-items')) return Response.json({ workItems: [] })
     if (url.pathname.endsWith('/care-plans')) {
       paths.push(url.search)
       if (url.searchParams.get('patientId') === 'patient-B' && url.searchParams.has('subjectId')) {
@@ -124,6 +125,7 @@ it('W4-8a 后台刷新不能升级旧表单修订，保留输入直到医生核�
   const router = createMockChangesetRouter({ initialBySubject: { case: [group] } })
   vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), 'http://localhost')
+    if (url.pathname.endsWith('/work-items')) return Response.json({ workItems: [] })
     if (url.pathname.endsWith('/care-plans')) return Response.json({ plans: [], candidates: [
       { packId: action.packId, packVersion: action.packVersion, bindingRevision: 1, adopted: true, protocol },
     ] })

@@ -277,6 +277,7 @@ const expectedSkills = [
   'clinmesh-billing',
   'clinmesh-doctor',
   'clinmesh-fhir',
+  'clinmesh-followup',
   'clinmesh-inpatient',
   'clinmesh-pharmacy',
   'clinmesh-registration',
@@ -2733,6 +2734,46 @@ it('W4-8a 计划示例仅供有权的人类和智能体查询', async () => {
     expect(commandLines(skill)).toContain(line)
     expect(inspectExample(program, line).operation).toMatchObject({ id: `longitudinal.care-plan.${action}`,
       identities: ['agent', 'human'], roles: ['outpatient-doctor', 'followup-nurse'], risk: 'read' })
+  }
+})
+
+it('W4-9a 随访工作项 Skill 示例与操作目录及人类本人约束保持同步', async () => {
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-followup/SKILL.md'), 'utf8')
+  const lines = commandLines(skill)
+  for (const [action, flag] of [['list', '--patient-id <patient-id>'], ['read', '--work-item-id <work-item-id>']] as const) {
+    const line = `clinmesh longitudinal work-item ${action} ${flag}`
+    expect(lines).toContain(line)
+    expect(inspectExample(program, line).operation).toMatchObject({
+      id: `longitudinal.work-item.${action}`,
+      skill: 'clinmesh-followup',
+      ownerModule: 'longitudinal-care',
+      identities: ['agent', 'human'],
+      roles: ['outpatient-doctor', 'followup-nurse'],
+      mode: 'query',
+      risk: 'read',
+    })
+  }
+  for (const action of ['claim', 'record-contact', 'escalate', 'resolve'] as const) {
+    const line = lines.find(entry => entry.startsWith(`clinmesh longitudinal work-item ${action} `))
+    expect(line, `missing example for ${action}`).toBeDefined()
+    const inspected = inspectExample(program, line!)
+    expect(inspected.operation).toMatchObject({
+      id: `longitudinal.work-item.${action}`,
+      skill: 'clinmesh-followup',
+      ownerModule: 'longitudinal-care',
+      identities: ['human'],
+      roles: ['followup-nurse', 'outpatient-doctor'],
+      mode: 'command',
+      risk: 'write',
+    })
+    const inputMatch = line!.match(/--input '([^']+)'/)
+    expect(inputMatch).not.toBeNull()
+    const parsedInput = { workItemId: 'work-item-synthetic-1', ...JSON.parse(inputMatch![1]!) }
+    expect(inspected.operation!.input.safeParse(parsedInput).success).toBe(true)
+  }
+  for (const term of ['WORK_ITEM_IN_PERSON_REQUIRED', 'CARE_PLAN_PATIENT_DECEASED', 'PATIENT_CHANNEL_OPTED_OUT', 'followup-claim']) {
+    expect(skill).toContain(term)
   }
 })
 

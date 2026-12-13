@@ -16,6 +16,10 @@
 
 门诊医生查询候选时附加 `--subject-kind outpatient --subject-id <case-id>`。无当前就诊时可用 `--subject-kind patient --subject-id <patient-id>`。助手从已采用的候选中起草[计划建议](../architecture/agent-integration.md#照护计划查询与提议)，医生核对个体目标、日程、异常升级和责任分配后采纳或编辑。采纳后仍需责任医生本人单独预演并签批计划组。预演结果变化时重新核对摘要，助手和护士均不可代签。
 
+## 随访工作项
+
+门诊医生、随访护士及其获授权助手可用 `clinmesh longitudinal work-item list --patient-id <patient-id>` 与 `clinmesh longitudinal work-item read --work-item-id <work-item-id>` 只读查看随访工作项。认领（`claim`）、人工联系与入口交付登记（`record-contact`）、升级责任医生（`escalate`）与结案（`resolve`）均仅限有权人类本人执行，具体示例与错误合同见 `clinmesh-followup` Skill 与[随访工作项查询与人工处置边界](../architecture/agent-integration.md#随访工作项查询与人工处置边界)。
+
 ## 业务会话与能力策略
 
 患者入口须由有权处理该事项的人类职工签发。`clinmesh identity patient-channel entry issue` 不接受任何 Agent Grant。令牌丢失时，查回执或重试原幂等键都无法找回明文；请由职工重新签发，旧入口随即失效，原核对锁定仍然有效。见[患者通道认证](../architecture/security-and-reliability.md#患者通道认证)。

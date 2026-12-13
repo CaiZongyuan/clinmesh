@@ -121,7 +121,10 @@ export const WORKSPACE_SYSTEM_PRINCIPALS = [
     actorId: 'system:followup',
     roleCode: 'followup-care-system',
     organizationId: 'organization-clinmesh',
-    allowedOperationResources: {},
+    allowedOperationResources: {
+      'longitudinal.work-item.generate': ['care-work-item'],
+      'longitudinal.work-item.record-reply': ['care-work-item'],
+    },
   },
   {
     actorId: 'system:patient-channel',

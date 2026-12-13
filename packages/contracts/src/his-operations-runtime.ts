@@ -1,5 +1,10 @@
 import { planListInput, planListOutput, planReadInput, planReadOutput } from './care-plan.ts'
 import {
+  workItemClaimInput, workItemEscalateInput, workItemListInput, workItemListOutput,
+  workItemMutationOutput, workItemReadInput, workItemReadOutput,
+  workItemRecordContactInput, workItemResolveInput,
+} from './care-work-item.ts'
+import {
   actionOperations, closureCommandResponseSchema, reviewOperationSchema, reviewResponseSchema,
   abnormalFollowupSchema, claimOrphanSchema, closureCreatedSchema, closureListQuerySchema, closureListResponseSchema,
   closureReadQuerySchema, closureReadResponseSchema, externalIssuedSchema, issueExternalSchema, returnVisitSchema, returnVisitDataSchema,
@@ -1846,6 +1851,46 @@ const rawOperationRuntimeDefinitions = [
   {
     http: { method: 'GET', path: '/api/his/v1/longitudinal/care-plans/:planId' },
     id: 'longitudinal.care-plan.read', input: planReadInput, output: planReadOutput,
+  },
+  {
+    http: { method: 'GET', path: '/api/his/v1/longitudinal/work-items' },
+    id: 'longitudinal.work-item.list', input: workItemListInput, output: workItemListOutput,
+  },
+  {
+    http: { method: 'GET', path: '/api/his/v1/longitudinal/work-items/:workItemId' },
+    id: 'longitudinal.work-item.read', input: workItemReadInput, output: workItemReadOutput,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/longitudinal/work-items/:workItemId/claim',
+      encodeBody: (raw: unknown) => { const { workItemId: _id, ...input } = workItemClaimInput.parse(raw); return { input } },
+    },
+    id: 'longitudinal.work-item.claim', input: workItemClaimInput, output: workItemMutationOutput,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/longitudinal/work-items/:workItemId/record-contact',
+      encodeBody: (raw: unknown) => { const { workItemId: _id, ...input } = workItemRecordContactInput.parse(raw); return { input } },
+    },
+    id: 'longitudinal.work-item.record-contact', input: workItemRecordContactInput, output: workItemMutationOutput,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/longitudinal/work-items/:workItemId/escalate',
+      encodeBody: (raw: unknown) => { const { workItemId: _id, ...input } = workItemEscalateInput.parse(raw); return { input } },
+    },
+    id: 'longitudinal.work-item.escalate', input: workItemEscalateInput, output: workItemMutationOutput,
+  },
+  {
+    http: {
+      method: 'POST',
+      path: '/api/his/v1/longitudinal/work-items/:workItemId/resolve',
+      encodeBody: (raw: unknown) => { const { workItemId: _id, ...input } = workItemResolveInput.parse(raw); return { input } },
+    },
+    id: 'longitudinal.work-item.resolve', input: workItemResolveInput, output: workItemMutationOutput,
   },
   {
     http: { method: 'GET', path: '/api/his/v1/longitudinal/closures' },

@@ -938,6 +938,41 @@ aggregates:
         type: Integer
         required: true
 
+  - id: AGG-CARE-WORK-ITEM
+    name: CareWorkItem
+    alias: 随访工作项
+    aggregateType: AGGREGATE_ROOT
+    description: 按业务时钟与生效照护计划时点幂等生成的院后随访工作项，独立记录生成、首次人工交付计时、联系记录、回复分档与人类处置。
+    lifecycle: [scheduled, pending-contact, dispatched, awaiting-patient, auto-completed, pending-escalation, in-progress, resolved, cancelled-opt-out, superseded-by-revision, cancelled]
+    tags: [clinical-business, domain-native]
+    attributes:
+      - name: patientId
+        label: 所属患者
+        type: AggregateRootRef
+        targetAggregate: AGG-PATIENT
+        required: true
+      - name: carePlanId
+        label: 所属照护计划
+        type: AggregateRootRef
+        targetAggregate: AGG-CARE-PLAN
+        required: false
+      - name: tier
+        label: 分档
+        type: String
+        required: true
+      - name: status
+        label: 状态
+        type: String
+        required: true
+      - name: dueAt
+        label: 到期时间
+        type: DateTime
+        required: true
+      - name: revision
+        label: 修订版本
+        type: Integer
+        required: true
+
   - id: AGG-DIAGNOSTIC-CLOSURE
     name: DiagnosticClosure
     alias: 检查结果闭环

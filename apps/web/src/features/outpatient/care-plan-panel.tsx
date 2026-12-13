@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { planDraftSchema, planListOutput, type PlanCandidate, type PlanDraft, type PlanSource } from '@clinmesh/contracts/care-plan'
+import { workItemListOutput, type CareWorkItemStatus, type CareWorkItemTier } from '@clinmesh/contracts/care-work-item'
 import { subjectPackWriteResponseSchema } from '@clinmesh/contracts/patient-pack-binding'
 import { Button } from '@clinmesh/ui/components/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@clinmesh/ui/components/dialog'
@@ -12,6 +13,29 @@ import type { PlanProps } from './care-plan-actions.tsx'
 import { ProtocolFields } from './protocol-fields.tsx'
 
 type Activation = PlanDraft['actions'][number]
+
+const WORK_ITEM_STATUS_LABELS: Readonly<Record<CareWorkItemStatus, string>> = {
+  scheduled: '已排期',
+  'pending-contact': '待联系',
+  dispatched: '已外发',
+  'awaiting-patient': '等待患者',
+  'auto-completed': '自动完成',
+  'pending-escalation': '待认领升级',
+  'in-progress': '处理中',
+  resolved: '医护已处置',
+  'cancelled-opt-out': '退订取消',
+  'superseded-by-revision': '被修订取代',
+  cancelled: '已取消',
+}
+
+const WORK_ITEM_TIER_LABELS: Readonly<Record<CareWorkItemTier, string>> = {
+  'urgent-red-flag': '紧急红旗',
+  'conflict-and-recall': '冲突与追回',
+  'unreachable-overdue': '失联逾期',
+  'same-day-manual': '当日人工',
+  routine: '常规',
+  scheduled: '已排期',
+}
 
 export default function CarePlanPanel(props: PlanProps & { close: () => void }) {
   const [id, setId] = useState('')
@@ -36,6 +60,9 @@ function PatientPlans({ session, patientId, caseId, controller }: PlanProps & { 
   const query = useQuery({ queryKey: key, retry: false, queryFn: ({ signal }) => apiGet(`/api/his/v1/longitudinal/care-plans?${params}`, planListOutput, signal) })
   const readOnly = useQuery({ queryKey: [...key, 'read-only'], retry: false, enabled: query.isError,
     queryFn: ({ signal }) => apiGet(`/api/his/v1/longitudinal/care-plans?${new URLSearchParams({ patientId })}`, planListOutput, signal) })
+  const workItemsKey = ['care-work-items', session.actor, patientId]
+  const workItemsQuery = useQuery({ queryKey: workItemsKey, retry: false,
+    queryFn: ({ signal }) => apiGet(`/api/his/v1/longitudinal/work-items?${new URLSearchParams({ patientId })}`, workItemListOutput, signal) })
   const local = useClinicalChangeset({ ...source, enabled: !controller, patientId })
   const editor = controller ?? local
   const changes = editor.changesetQuery
@@ -84,13 +111,14 @@ function PatientPlans({ session, patientId, caseId, controller }: PlanProps & { 
   }, onSuccess: result => {
     if (result !== 'adopt') { setLocal(undefined); setSignatureKey(newIdempotencyKey()) }
   }, onSettled: async () => {
-    await Promise.all([client.invalidateQueries({ queryKey: key }), client.invalidateQueries({ queryKey: clinicalProposalQueryKeys.all }),
+    await Promise.all([client.invalidateQueries({ queryKey: key }), client.invalidateQueries({ queryKey: workItemsKey }), client.invalidateQueries({ queryKey: clinicalProposalQueryKeys.all }),
       client.invalidateQueries({ queryKey: ['patient-pack-management'] })])
   } })
   const data = query.isError ? readOnly.data : query.data
   if (query.isError && readOnly.isError) return <p role="alert">无法核验患者责任或方案，请检查编号及当前岗位。</p>
   if (!data || changes.isPending) return <p>正在核验患者责任…</p>
   const candidates = data.candidates ?? []
+  const workItems = workItemsQuery.data?.workItems ?? []
   return <section className="grid min-w-0 gap-3">
     <h3>患者 {patientId} · 已签批 {data.plans.length} 份</h3>
     {data.plans.map(plan => <details key={plan.planId} className="rounded-md border p-3">
@@ -99,6 +127,16 @@ function PatientPlans({ session, patientId, caseId, controller }: PlanProps & { 
       <p>签批岗位 {plan.authorRoleId} · 主诊 {plan.attendingRoleId} · {plan.goals.join('；')}</p>
       <ProtocolFields protocol={plan.protocol} />
     </details>)}
+    {workItems.length > 0 && <section aria-label="随访工作项摘要" className="grid gap-2 rounded-md border p-3">
+      <h4>随访工作项 · {workItems.length} 项</h4>
+      <ul className="grid gap-1.5 text-sm">
+        {workItems.map(item => <li key={item.workItemId} className="flex flex-wrap items-center justify-between gap-2 rounded border px-2.5 py-1.5">
+          <span>{item.followupCard.timepointLabelZh}</span>
+          <span>{WORK_ITEM_STATUS_LABELS[item.status]} · {WORK_ITEM_TIER_LABELS[item.tier]}</span>
+          <time dateTime={item.dueAt}>{item.dueAt.slice(0, 16).replace('T', ' ')}</time>
+        </li>)}
+      </ul>
+    </section>}
     {conflict && <div role="alert">其他窗口已更新变更，本地修改已保留。
       <Button variant="outline" onClick={() => setLocal(undefined)}>放弃本地修改并核对最新版</Button></div>}
     {query.isError || changes.isError ? <p>当前仅可查看获授权的计划，无法核验起草权限或方案。</p> : committed && !edited ? null :

@@ -768,6 +768,26 @@ behaviors:
     description: 以计划主体核验当前岗位责任，读取签批方案、个体目标及责任分配。
     requiredPermissions: [PERM-CARE-PLAN-READ]
 
+  - id: BEH-QRY-WORK-ITEM-LIST
+    name: 查询随访工作项列表
+    alias: 随访工作项列表
+    ownerEntity: AGG-CARE-WORK-ITEM
+    behaviorType: QUERY
+    queryReportRef: RPT-WORK-ITEM-LIST
+    uiEventRefs: [EV-DOC-WORK-ITEM-LIST]
+    description: 按照护团队访问裁决列出当前岗位有权访问的随访工作项摘要（时点、状态、分档与到期时间）。
+    requiredPermissions: [PERM-WORK-ITEM-READ]
+
+  - id: BEH-QRY-WORK-ITEM-READ
+    name: 读取随访工作项详情
+    alias: 随访工作项详情
+    ownerEntity: AGG-CARE-WORK-ITEM
+    behaviorType: QUERY
+    queryReportRef: RPT-WORK-ITEM-READ
+    uiEventRefs: [EV-DOC-WORK-ITEM-READ]
+    description: 读取单个随访工作项的确定性结构化随访卡、交付计时、联系记录与回复分档。
+    requiredPermissions: [PERM-WORK-ITEM-READ]
+
   - id: BEH-CLOSURE-EDIT
     name: 编辑检查结果闭环随访动作组
     alias: 编辑闭环动作组
