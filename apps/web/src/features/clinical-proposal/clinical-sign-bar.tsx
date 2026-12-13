@@ -41,6 +41,7 @@ import {
   XIcon,
 } from 'lucide-react'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { locateSignIssues, outpatientSignFacts, type SignItemName } from './outpatient-sign-facts.ts'
 import { ApiClientError } from '../../shell/api-client.ts'
 import { WorkspaceActionBar } from '../../shell/workspace-card-layout.tsx'
 import { getWorkspaceMessages, type WorkspaceLocale } from '../../shell/workspace-i18n.ts'
@@ -196,6 +197,7 @@ export interface ClinicalSignBarProps {
   readonly ariaLabel?: string | undefined
   readonly fallback?: ReactNode
   readonly center?: ReactNode
+  readonly getItemName?: SignItemName
   readonly getGroupLabel?: ((group: ClinicalChangesetGroupView) => string) | undefined
   readonly className?: string | undefined
 }
@@ -225,6 +227,7 @@ export function ClinicalSignBar({
   center,
   ariaLabel,
   getGroupLabel,
+  getItemName,
   className,
 }: ClinicalSignBarProps): React.JSX.Element | null {
   const zh = locale === 'zh-CN'
@@ -264,9 +267,12 @@ export function ClinicalSignBar({
     })
   }, [signableIdsKey, signableGroups])
 
-  // changeset rev 变化时清除过期的原位确认态，避免用旧 digest 误签
+  // 变更或修订切换时清除旧确认，避免用旧摘要签出新内容。
   useEffect(() => {
-    if (activePreview !== null && changeset !== null && activePreview.rev !== changeset.rev) {
+    if (activePreview !== null && (
+      activePreview.rev !== changeset?.rev
+      || (activePreview.subjectKind === 'outpatient' && activePreview.changesetId !== changeset.changesetId)
+    )) {
       setActivePreview(null)
       setConfirmationMode('idle')
       onPreviewResultChange?.(null)
@@ -419,8 +425,23 @@ export function ClinicalSignBar({
   const trimmedOverrideNote = overrideNote.trim()
   const overrideReady = !requiresOverrideNote || trimmedOverrideNote.length >= 4
 
+  const factsByGroup = new Map<string, ReturnType<typeof outpatientSignFacts>>()
+  let namesReady = true
+  if (activePreview?.subjectKind === 'outpatient') {
+    for (const id of activePreview.selectedGroupIds) {
+      const selected = signableGroups.find(group => group.groupId === id)
+      if (!selected || changeset?.rev !== activePreview.rev || changeset.changesetId !== activePreview.changesetId) {
+        namesReady = false
+        continue
+      }
+      const facts = outpatientSignFacts(selected, zh, getItemName)
+      factsByGroup.set(id, facts)
+      if (facts.some(fact => fact.unresolved)) namesReady = false
+    }
+  }
+
   const executeSign = async () => {
-    if (signPending || activePreview === null || !activePreview.canSign || !overrideReady) return
+    if (signPending || activePreview === null || !activePreview.canSign || !namesReady || !overrideReady) return
     setSubmitting(true)
     setActionError(null)
     const groupOverrides: ChangesetGroupClinicalOverrideInput[] = overridableGroupsInPreview.map(
@@ -683,6 +704,13 @@ export function ClinicalSignBar({
               {zh
                 ? `确认签批：${singleInlineGroup === undefined ? '所选变更' : labelForGroup(singleInlineGroup)}`
                 : `Confirm signing: ${singleInlineGroup === undefined ? 'selected change' : labelForGroup(singleInlineGroup)}`}
+              {singleInlineGroup && activePreview.subjectKind === 'outpatient' ? (
+                <span className="block max-h-[20vh] overflow-y-auto wrap-anywhere">
+                  {factsByGroup.get(singleInlineGroup.groupId)?.map(fact => (
+                    <span className="block" key={fact.rowId}>{fact.text}</span>
+                  ))}
+                </span>
+              ) : null}
               {activePreview.unadoptedAgentDraftCount > 0 ? (
                 <span className="ml-2 font-normal text-muted-foreground">
                   {zh
@@ -763,7 +791,7 @@ export function ClinicalSignBar({
                 type="button"
                 size="sm"
                 data-agent-confirm
-                disabled={signPending}
+                disabled={signPending || !namesReady}
                 onClick={() => { void executeSign() }}
               >
                 {signPending
@@ -806,11 +834,11 @@ export function ClinicalSignBar({
                 ? `签批确认（${activePreview?.groups.length ?? 0} 项）`
                 : `Confirm signing (${activePreview?.groups.length ?? 0})`}
             </AlertDialogTitle>
-            <AlertDialogDescription>
+            {activePreview?.subjectKind === 'outpatient' ? null : <AlertDialogDescription>
               {zh
                 ? '请核对以下已采纳临床记录与医嘱内容，确认后将按临床顺序执行签批。'
                 : 'Review the adopted clinical changes below before signing in clinical order.'}
-            </AlertDialogDescription>
+            </AlertDialogDescription>}
           </AlertDialogHeader>
 
           {activePreview !== null ? (
@@ -832,6 +860,8 @@ export function ClinicalSignBar({
               <ul className="flex flex-col gap-2">
                 {activePreview.groups.map((group) => {
                   const label = labelForGroup(group)
+                  const facts = factsByGroup.get(group.groupId) ?? []
+                  const { rows, groupIssues } = locateSignIssues(facts, group.issues)
                   const hardBlocks = group.issues.filter(issue => issue.severity === 'hard-block')
                   const warnings = group.issues.filter(issue => issue.severity === 'warning')
                   return (
@@ -852,23 +882,17 @@ export function ClinicalSignBar({
                       </div>
 
                       {group.groupKind === 'inpatient-order' || group.groupKind === 'inpatient-discharge' ? <p className="whitespace-pre-wrap text-xs text-muted-foreground">{Object.entries(changeset?.groups.find(item => item.groupId === group.groupId)?.payload ?? {}).filter(([key, value]) => ['reason', 'doseText', 'followUpPlan', 'dischargeSummary', 'medicationsNote', 'indication'].includes(key) && typeof value === 'string').map(([, value]) => String(value)).join(' · ')}</p> : null}
-                      {group.issues.length > 0 ? (
-                        <ul className="flex flex-col gap-1 text-xs">
-                          {group.issues.map((issue, index) => (
-                            <li
-                              key={`${issue.code}-${index}`}
-                              className={cn(
-                                'rounded px-2 py-1',
-                                issue.severity === 'hard-block'
-                                  ? 'bg-destructive/10 text-destructive'
-                                  : 'bg-warning/10 text-foreground',
-                              )}
-                            >
-                              {issue.message}
+                      {rows.length > 0 ? (
+                        <ul className="space-y-1 wrap-anywhere">
+                          {rows.map(row => (
+                            <li key={row.rowId}>
+                              <span>{row.text}</span>
+                              <SignIssues issues={row.issues} />
                             </li>
                           ))}
                         </ul>
                       ) : null}
+                      <SignIssues issues={groupIssues} />
                     </li>
                   )
                 })}
@@ -931,6 +955,7 @@ export function ClinicalSignBar({
               data-agent-confirm
               disabled={
                 activePreview === null
+                || !namesReady
                 || !activePreview.canSign
                 || !overrideReady
                 || signPending
@@ -945,5 +970,26 @@ export function ClinicalSignBar({
         </AlertDialogContent>
       </AlertDialog>
     </div>
+  )
+}
+
+function SignIssues({ issues }: { issues: ChangesetSignPreviewGroupResult['issues'] }) {
+  if (issues.length === 0) return null
+  return (
+    <ul className="flex flex-col gap-1 text-xs">
+      {issues.map((issue, index) => (
+        <li
+          key={`${issue.code}-${index}`}
+          className={cn(
+            'rounded px-2 py-1',
+            issue.severity === 'hard-block'
+              ? 'bg-destructive/10 text-destructive'
+              : 'bg-warning/10 text-foreground',
+          )}
+        >
+          {issue.message}
+        </li>
+      ))}
+    </ul>
   )
 }

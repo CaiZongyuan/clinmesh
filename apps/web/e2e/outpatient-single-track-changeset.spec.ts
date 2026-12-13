@@ -529,6 +529,14 @@ test('single-track inline draft lifecycle: B4 single-track marker, unadopted-onl
   await openWorkspaceTab(page, '检验检查')
   const labRegion = page.getByRole('region', { name: '待签批检验项目', exact: true })
   await expect(labRegion.locator('[data-changeset-row-mode="agent-add"]')).toHaveCount(1)
+  await signBar.getByRole('button', { name: '签批 (2)', exact: true }).click()
+  const preview = page.getByRole('alertdialog', { name: '签批确认（2 项）', exact: true })
+  await expect(preview).toContainText('阵发性咳嗽伴发热两天，夜间加重')
+  await expect(preview).toContainText(fever.nameZh)
+  await expect(preview).not.toContainText('咳嗽发热伴咽痛两天')
+  await expect(preview).not.toContainText(labItem.nameZh)
+  await expect(preview).toContainText('条未处理草稿')
+  await preview.getByRole('button', { name: '返回修改', exact: true }).click()
   await labRegion.getByRole('button', { name: '撤销本轮', exact: true }).click()
   await expect(labRegion.locator('[data-changeset-row-mode="agent-add"]')).toHaveCount(0)
   expect(pageErrors).toEqual([])
@@ -590,6 +598,8 @@ test('unsigned prerequisite notice offers bundle-signing clinical note, primary 
 
   const summaryDialog = page.getByRole('alertdialog', { name: '签批确认（3 项）', exact: true })
   await expect(summaryDialog).toBeVisible()
+  await expect(summaryDialog).toContainText(fever.nameZh)
+  await expect(summaryDialog).toContainText('常规十二导联心电图')
   const signResp = page.waitForResponse(response => response.request().method() === 'POST'
     && new URL(response.url()).pathname === '/api/his/v1/clinical-changesets/actions/sign')
   await summaryDialog.getByRole('button', { name: '确认签批', exact: true }).click()
@@ -603,6 +613,7 @@ test('unsigned prerequisite notice offers bundle-signing clinical note, primary 
   expect(detail.clinicalDocument?.signed.length).toBeGreaterThanOrEqual(1)
   expect(detail.diagnosis?.confirmation?.entries.some(entry => entry.role === 'primary')).toBe(true)
   expect(detail.examinationRequests?.requests).toHaveLength(1)
+  expect(detail.examinationRequests?.requests[0]?.service.name).toBe('常规十二导联心电图')
 })
 
 test('W3-20 同组只采纳评估，签批刷新后家族史只计一次且可继续采纳修订', async ({ page, singleTrackServer: server, outpatientCase }) => {

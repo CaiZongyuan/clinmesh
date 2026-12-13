@@ -103,6 +103,7 @@ export interface OutpatientPrescriptionServiceOptions {
 }
 
 interface CodedWorkflowLikeError extends Error {
+  readonly catalogItemId?: string
   readonly code: PharmacyWorkflowErrorCode
   readonly conflict?: ApiConflict | undefined
   readonly reason?: string | undefined
@@ -153,8 +154,11 @@ export class OutpatientPrescriptionService {
     conflict?: ApiConflict,
     reason?: string,
     clinicalQuality?: ClinicalQualityCheck,
+    catalogItemId?: string,
   ): Error {
-    return createPharmacyWorkflowError(this.#contextPort, code, message, conflict, reason, clinicalQuality)
+    const error = createPharmacyWorkflowError(this.#contextPort, code, message, conflict, reason, clinicalQuality)
+    if (catalogItemId && Object.isExtensible(error)) Object.defineProperty(error, 'catalogItemId', { value: catalogItemId })
+    return error
   }
 
   setDownstreamReturnExtension(extension: PharmacyDownstreamReturnExtension | undefined): void {
@@ -923,6 +927,8 @@ export class OutpatientPrescriptionService {
           `The confirmed diagnosis does not allow ${medication.catalogItemId}`,
           undefined,
           'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED',
+          undefined,
+          medication.catalogItemId,
         )
       }
     }
@@ -2228,6 +2234,7 @@ export class OutpatientPrescriptionService {
         undefined,
         reason,
         check.redLines.length > 0 ? check : undefined,
+        contraindicated.item_id,
       )
     }
   }
@@ -2246,6 +2253,7 @@ export class OutpatientPrescriptionService {
         throw this.#workflowError(
           'CATALOG_CONFLICT',
           `The medication ${medication.catalogItemId} is unavailable for outpatient care`,
+          undefined, undefined, undefined, medication.catalogItemId,
         )
       }
       const config = legacyMedicationCatalogConfigSchema.parse(rawConfig)
@@ -2260,6 +2268,8 @@ export class OutpatientPrescriptionService {
           `The route is not allowed for ${medication.catalogItemId}`,
           undefined,
           'PRESCRIPTION_ROUTE_NOT_ALLOWED',
+          undefined,
+          medication.catalogItemId,
         )
       }
       if (!medicationRegimenDoseAllowed(config, medication.doseText, medication.frequencyCode)) {
@@ -2268,6 +2278,8 @@ export class OutpatientPrescriptionService {
           `The dose or frequency is not allowed for ${medication.catalogItemId}`,
           undefined,
           dosageReason,
+          undefined,
+          medication.catalogItemId,
         )
       }
       if (
@@ -2286,6 +2298,8 @@ export class OutpatientPrescriptionService {
           `The course or quantity is not allowed for ${medication.catalogItemId}`,
           undefined,
           dosageReason ?? 'PRESCRIPTION_DOSAGE_NOT_ALLOWED',
+          undefined,
+          medication.catalogItemId,
         )
       }
       if (
@@ -2298,6 +2312,8 @@ export class OutpatientPrescriptionService {
           `The diagnosis does not allow ${medication.catalogItemId}`,
           undefined,
           'PRESCRIPTION_DIAGNOSIS_NOT_ALLOWED',
+          undefined,
+          medication.catalogItemId,
         )
       }
       const otherMedicationIds = medications
@@ -2378,7 +2394,7 @@ export class OutpatientPrescriptionService {
           medications: localMedications.map(medication => this.#qualityMedication(context, medication)),
         })
         if (check.redLines.length > 0) {
-          throw this.#workflowError(error.code, error.message, error.conflict, error.reason, check)
+          throw this.#workflowError(error.code, error.message, error.conflict, error.reason, check, error.catalogItemId)
         }
       }
       throw error
@@ -2402,6 +2418,8 @@ export class OutpatientPrescriptionService {
           `The route is not allowed for ${medication.catalogItemId}`,
           undefined,
           'PRESCRIPTION_ROUTE_NOT_ALLOWED',
+          undefined,
+          medication.catalogItemId,
         )
       }
     }
@@ -2426,6 +2444,7 @@ export class OutpatientPrescriptionService {
         throw this.#workflowError(
           'CATALOG_CONFLICT',
           `The medication ${medication.catalogItemId} is unavailable for outpatient care`,
+          undefined, undefined, undefined, medication.catalogItemId,
         )
       }
       const config = prescriptionMedicationCatalogConfigSchema.parse(rawConfig)
@@ -2438,6 +2457,8 @@ export class OutpatientPrescriptionService {
           `The course or quantity is not allowed for ${medication.catalogItemId}`,
           undefined,
           'PRESCRIPTION_DOSAGE_NOT_ALLOWED',
+          undefined,
+          medication.catalogItemId,
         )
       }
     }

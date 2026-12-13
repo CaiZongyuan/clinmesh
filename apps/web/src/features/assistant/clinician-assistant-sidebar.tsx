@@ -25,6 +25,7 @@ import { useActiveEncounterStore } from '../../shell/active-encounter-context.ts
 import { useAgentPresenceStore, type AgentPresenceRect } from '../../shell/agent-presence-store.ts'
 import { useLlmSettings } from '../../shell/llm-settings-storage.ts'
 import { useChatHandoffStore, type ChatHandoffArtifact, type ChatHandoffOpenArtifact } from '../../shell/spaces/chat-handoff.ts'
+import { receiveAmbientQuote } from './ambient-quote.ts'
 import type { WorkspaceLocale } from '../../shell/workspace-i18n.ts'
 import { clinicalProposalQueryKeys } from '../clinical-proposal/index.ts'
 import { submitAgentUiBridgeResult } from './agent-sessions-api.ts'
@@ -511,6 +512,13 @@ export function ClinicianAssistantSidebar({
     showSettingsLink, startNewDraftSession, isSessionReadOnly, sessionRecovery, statusNotice, stopMutation,
   } = controller
   useEffect(() => { onRunningChange?.(isRunning) }, [isRunning, onRunningChange])
+  useEffect(() => receiveAmbientQuote((caseId, prompt) => {
+    if (activeEncounter.caseId !== caseId || isSessionReadOnly || sendMutation.isPending
+      || (selectedSessionId !== null && activeDetail?.session.scope.caseId !== caseId)) return false
+    setComposerText(previous => previous ? `${previous}\n${prompt}` : prompt)
+    onExpand()
+    return true
+  }), [activeEncounter.caseId, activeDetail, isSessionReadOnly, onExpand, selectedSessionId, sendMutation.isPending, setComposerText])
   useEffect(() => {
     if (selectedSessionId === null || pendingUiRequests.length === 0) return
     for (const request of pendingUiRequests) {
