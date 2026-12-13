@@ -103,6 +103,16 @@ function getSessionScopeKey(data: SessionContext | undefined): string | null {
   ].join('::')
 }
 
+// 壳层只随身份重挂；开启新 Epoch 由 resetWorkspaceSessionScope 清理会话级状态，不卸载设置页以保留操作回执。
+function getWorkspaceShellKey(data: SessionContext): string {
+  return [
+    data.user.id,
+    data.actor.workspaceId,
+    data.actor.actorId,
+    data.actor.practitionerRoleId ?? data.actor.roleCode,
+  ].join('::')
+}
+
 function resetWorkspaceSessionScope(): void {
   useActiveEncounterStore.getState().clearActiveEncounter()
   resetFloatingConsultationSession()
@@ -235,7 +245,7 @@ function WorkspacePage({ activeSection }: { activeSection: AppSection }): React.
   return (
     <PluginRegistryProvider enabledModules={pluginEnabledModules}>
       <WorkspaceShell
-        key={getSessionScopeKey(session.data) ?? 'anonymous'}
+        key={getWorkspaceShellKey(session.data)}
         activeSection={effectiveSection}
         locale={preferences.locale}
         onJumpToSettingsAnchor={handleJump}

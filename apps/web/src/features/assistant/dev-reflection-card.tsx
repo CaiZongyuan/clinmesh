@@ -138,6 +138,7 @@ export function DevReflectionCard({
             {copied ? (zh ? '已复制简报' : 'Copied') : (zh ? '复制研发简报' : 'Copy brief')}
           </Button>
           <Button
+            agentResponsibility
             data-testid="assistant-dev-reflection-dismiss"
             disabled={pending}
             onClick={() => onAction(reflection.reflectionId, 'dismiss')}
@@ -149,6 +150,7 @@ export function DevReflectionCard({
           </Button>
           {reflection.status !== 'saved' ? (
             <Button
+              agentResponsibility
               data-testid="assistant-dev-reflection-save"
               disabled={pending}
               onClick={() => onAction(reflection.reflectionId, 'save')}

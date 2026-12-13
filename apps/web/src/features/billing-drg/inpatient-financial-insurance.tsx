@@ -51,7 +51,7 @@ export function InpatientFinancialInsurance({ bill, locale, write, fetching }: {
       {insurance.active && !cycle ? <Button variant="outline" disabled={busy} onClick={() => setCancel({ input: { admissionId: bill.admissionId,
         adjustmentId: latest.adjustmentId, settlementId: insurance.active!.id, expectedBalanceVersion: insurance.balance.version,
         expectedFingerprint: bill.fingerprint }, settlement: insurance.active! })}>{t('审阅原待遇补偿', 'Review original benefit compensation')}</Button> : null}
-      {cycle && !cycle.replacementSettlementId ? <Button variant="outline" disabled={busy} onClick={() => write.mutation.mutate({ operation: 'inpatient.financial.insurance.preview',
+      {cycle && !cycle.replacementSettlementId ? <Button agentResponsibility variant="outline" disabled={busy} onClick={() => write.mutation.mutate({ operation: 'inpatient.financial.insurance.preview',
         input: { admissionId: bill.admissionId, adjustmentId: latest.adjustmentId, expectedFingerprint: bill.fingerprint } })}>{t('预览更正医保', 'Preview revised insurance')}</Button> : null}
     </> : null}
     {cancel ? <InpatientConfirmation locale={locale} title={t('确认原待遇补偿', 'Confirm original benefit compensation')}
