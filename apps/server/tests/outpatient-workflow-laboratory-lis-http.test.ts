@@ -2474,14 +2474,13 @@ describe('outpatient workflow HTTP contract: laboratory requests, reports, and L
     expect(queueItem).toMatchObject({ caseId: testCase.caseId, status: 'awaiting-revisit' })
   })
 
-  it('auto-dispatches and reports hemoglobin from consultation fixture truth without duplicate charges (#983)', async () => {
+  it('dispatches and reports hemoglobin from consultation fixture truth without duplicate charges (#983)', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'clinmesh-hemoglobin-fixture-http-'))
     temporaryDirectories.push(directory)
     const password = `Test-${randomUUID()}-Aa1!`
     const runtime = await createClinMeshRuntime({
       authBaseUrl: 'http://localhost',
       authSecret: 'test-auth-secret-with-at-least-32-characters',
-      autoDispatchIntervalMs: 10,
       cursorSecret: 'test-cursor-secret-with-at-least-32-characters',
       databasePath: join(directory, 'clinmesh.sqlite'),
       demoPassword: password,
@@ -2605,21 +2604,22 @@ describe('outpatient workflow HTTP contract: laboratory requests, reports, and L
     )
     expect(payment.outcome).toBe('success')
 
-    const deadline = Date.now() + 5_000
-    let request:
-      | NonNullable<z.infer<typeof doctorCaseDetailSchema>['laboratoryRequests']>['requests'][number]
-      | undefined
-    while (Date.now() < deadline) {
-      const detailResponse = await runtime.app.request(
-        `/api/his/v1/doctor/cases/${visit.outpatientCaseId}`,
-        { headers: { cookie: doctorCookie } },
-      )
-      expect(detailResponse.status).toBe(200)
-      request = doctorCaseDetailSchema.parse(await detailResponse.json())
-        .laboratoryRequests?.requests.find(item => item.id === issued.request.id)
-      if (request?.status === 'reported' || request?.status === 'generation-failed') break
-      await new Promise(resolve => setTimeout(resolve, 25))
+    for (const kind of [
+      'laboratory.accept-request',
+      'laboratory.start-request',
+      'laboratory.report-request',
+    ]) {
+      expect(await dispatchAfterQualityChecks(runtime)).toMatchObject({ kind, status: 'completed' })
     }
+    expect(await dispatchAfterQualityChecks(runtime)).toBeUndefined()
+
+    const detailResponse = await runtime.app.request(
+      `/api/his/v1/doctor/cases/${visit.outpatientCaseId}`,
+      { headers: { cookie: doctorCookie } },
+    )
+    expect(detailResponse.status).toBe(200)
+    const request = doctorCaseDetailSchema.parse(await detailResponse.json())
+      .laboratoryRequests?.requests.find(item => item.id === issued.request.id)
 
     expect(request?.status, request?.generationError?.code).toBe('reported')
     expect(request?.generationError).toBeUndefined()
