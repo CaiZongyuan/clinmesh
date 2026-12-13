@@ -59,7 +59,7 @@ it('0163 保真升级旧覆盖／退出／阶段数据，新库与恢复具有�
   const legacyTables = ['disease_pack_activation_override', 'disease_pack_exit_state', 'disease_pack_stage_audit']
   db.driver.exec(`INSERT INTO disease_pack_stage_audit VALUES ('w866','e866','legacy','outpatient','old-case','independent-exam',NULL,'initial','doctor','${time}')`)
   const prior = legacyTables.map(table => db.driver.prepare(`SELECT * FROM ${table}`).all())
-  expect(applyMigrations(db)).toEqual({ applied: [migration, '0166_diagnostic-closure.sql', '0167_external-report-placer.sql', '0168_patient-channel-session.sql', '0169_patient-channel-consent.sql', '0170_ambient-scribe.sql', '0172_changeset-return-source.sql', '0173_subject-stage-audit.sql', '0176_closure-actions.sql', '0177_care-plan.sql', '0178_patient-document.sql', '0179_previsit-intake.sql', '0180_consultation-roleplay.sql', '0181_care-work-item.sql'], schemaVersion: expectedSchemaVersion() })
+  expect(applyMigrations(db)).toEqual({ applied: [migration, '0166_diagnostic-closure.sql', '0167_external-report-placer.sql', '0168_patient-channel-session.sql', '0169_patient-channel-consent.sql', '0170_ambient-scribe.sql', '0172_changeset-return-source.sql', '0173_subject-stage-audit.sql', '0176_closure-actions.sql', '0177_care-plan.sql', '0178_patient-document.sql', '0179_previsit-intake.sql', '0180_consultation-roleplay.sql', '0181_care-work-item.sql', '0182_care-outreach-attempt.sql'], schemaVersion: expectedSchemaVersion() })
   expect(legacyTables.map(table => db.driver.prepare(`SELECT * FROM ${table}`).all())).toEqual(prior)
   expect(db.driver.pragma('foreign_key_list(disease_pack_stage_audit)')).toEqual([])
   expect(db.driver.prepare("SELECT name FROM pragma_index_list('disease_pack_stage_audit') ORDER BY name").all()).toEqual([

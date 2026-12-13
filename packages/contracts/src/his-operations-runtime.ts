@@ -1,7 +1,8 @@
 import { planListInput, planListOutput, planReadInput, planReadOutput } from './care-plan.ts'
 import {
   workItemClaimInput, workItemEscalateInput, workItemListInput, workItemListOutput,
-  workItemMutationOutput, workItemReadInput, workItemReadOutput,
+  workItemMutationOutput, workItemOutreachListInput, workItemOutreachListOutput,
+  workItemReadInput, workItemReadOutput,
   workItemRecordContactInput, workItemResolveInput,
 } from './care-work-item.ts'
 import {
@@ -1881,6 +1882,10 @@ const rawOperationRuntimeDefinitions = [
   {
     http: { method: 'GET', path: '/api/his/v1/longitudinal/work-items/:workItemId' },
     id: 'longitudinal.work-item.read', input: workItemReadInput, output: workItemReadOutput,
+  },
+  {
+    http: { method: 'GET', path: '/api/his/v1/longitudinal/work-items/:workItemId/outreach-attempts' },
+    id: 'longitudinal.work-item.outreach.list', input: workItemOutreachListInput, output: workItemOutreachListOutput,
   },
   {
     http: {

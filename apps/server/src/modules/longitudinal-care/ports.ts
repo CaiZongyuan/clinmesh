@@ -63,6 +63,7 @@ export interface ClosureChangesets {
   read(actor: ActorContext, id: string): z.infer<typeof closureChangesetSchema> | undefined
   stage(actor: ActorContext, id: string, input: z.infer<typeof closureCommandSchema>, key: string): z.infer<typeof closureChangesetSchema>
   close(actor: ActorContext, id: string, cancelled: boolean): void
+  closeCarePlan(actor: ActorContext, planId: string, cancelled: boolean): void
   attachReceipt(actor: ActorContext, changesetId: string, key: string, receipt: { auditId: string; requestId: string }): void
 }
 export interface ClosureActionPort {

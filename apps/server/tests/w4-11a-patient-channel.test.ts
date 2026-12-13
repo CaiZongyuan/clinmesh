@@ -817,7 +817,11 @@ it('通道同意不从兑换推定，患者只能读本人状态', async () => {
 
 it('未接入拒绝签发；结果及随访从患者资源核对出生日期，失败跨请求，锁定不可换领绕过', async () => {
   const { channel, patient, issue, token, post } = await setup()
-  for (const kind of ['result', 'followup'] as const) {
+  // followup 已由 longitudinal-care 正式注册：无对应工作项拒绝签发，且重复注册 fail-closed
+  await rejected(await issue('followup', 'missing-work-item'), 403, 'PATIENT_CHANNEL_SCOPE_DENIED')
+  expect(() => channel.registerResolver('followup', () => ({ patientId: patient.id, canIssue: true })))
+    .toThrow('Duplicate patient channel resolver: followup')
+  for (const kind of ['result'] as const) {
     await rejected(await issue(kind, 'r'), 403, 'PATIENT_CHANNEL_SCOPE_DENIED')
     channel.registerResolver(kind, target => ({ patientId: patient.id, canIssue: target.scopeId !== 'forbidden' }))
     await rejected(await issue(kind, 'forbidden'), 403, 'PATIENT_CHANNEL_SCOPE_DENIED')
@@ -866,8 +870,8 @@ it('患者 Cookie 不作职工认证，会话绑定患者、事项与当前轮�
   }
   now.mockReturnValue(start + 600_000)
   expect(() => channel.authenticate(secret, session, 'write')).toThrowError(limit)
-  channel.registerResolver('followup', () => ({ patientId: patient.id, canIssue: true }))
-  const other = await post('exchange', { entryToken: await token('followup', 'second'), birthDate: '1990-05-10' })
+  channel.registerResolver('result', () => ({ patientId: patient.id, canIssue: true }))
+  const other = await post('exchange', { entryToken: await token('result', 'second'), birthDate: '1990-05-10' })
   await sessionData(other)
   const second = other.headers.get('set-cookie')!.split(';')[0]!.split('=')[1]!
   for (const usage of ['write', 'upload'] as const) expect(channel.authenticate(second, undefined, usage).scopeId).toBe('second')
@@ -890,8 +894,8 @@ it('入口与来源分别限流，伪造转发头不能切换来源', async () =
 it('0168 非权威哈希隔离，备份无可复用明文，恢复不复活入口及会话', async () => {
   const { runtime, registration, token, post, patient, channel } = await setup()
   expect(getTableOwner('patient_channel_session')).toBe('identity')
-  channel.registerResolver('followup', () => ({ patientId: patient.id, canIssue: true }))
-  const pending = await token('followup', 'sandbox')
+  channel.registerResolver('result', () => ({ patientId: patient.id, canIssue: true }))
+  const pending = await token('result', 'sandbox')
   const entryToken = await token('previsit', registration.registrationId)
   const before = canonicalStateHash(runtime.database)
   const response = await post('exchange', { entryToken })

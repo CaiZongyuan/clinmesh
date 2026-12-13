@@ -96,5 +96,18 @@ export function closureChangesets(database: ClinMeshDatabase, clock: BusinessClo
       db.prepare(`UPDATE clinical_changeset SET status='closed',closed_at=?,updated_at=?,closed_reason=?,rev=rev+1
         WHERE workspace_id=? AND epoch=? AND changeset_id=?`).run(now, now, cancelled ? 'encounter-cancelled' : 'encounter-completed', ...scope)
     },
+    closeCarePlan(actor, planId, cancelled) {
+      const row = z.object({ changesetId: z.string() }).optional().parse(db.prepare(
+        `SELECT changeset_id AS changesetId FROM clinical_changeset
+         WHERE workspace_id=? AND epoch=? AND subject_kind='care-plan' AND subject_id=? AND status='open'`,
+      ).get(actor.workspaceId, actor.epoch, planId))
+      if (!row) return
+      const now = clock.now(actor)
+      const scope = [actor.workspaceId, actor.epoch, row.changesetId]
+      db.prepare(`UPDATE clinical_changeset_group SET status='discarded',updated_at=? WHERE workspace_id=? AND epoch=?
+        AND changeset_id=? AND status='draft'`).run(now, ...scope)
+      db.prepare(`UPDATE clinical_changeset SET status='closed',closed_at=?,updated_at=?,closed_reason=?,rev=rev+1
+        WHERE workspace_id=? AND epoch=? AND changeset_id=?`).run(now, now, cancelled ? 'encounter-cancelled' : 'encounter-completed', ...scope)
+    },
   }
 }

@@ -853,6 +853,11 @@ const operationCliMetadataList = [
     risk: 'read', roles: ['outpatient-doctor', 'followup-nurse'], summary: '读取单个随访工作项的随访卡、交付计时、联系记录与回复分档', version: 1,
   },
   {
+    cliPath: ['longitudinal', 'work-item', 'outreach', 'list'], id: 'longitudinal.work-item.outreach.list',
+    identities: ['agent', 'human'], mode: 'query', requirements: { expectedVersions: false, idempotency: 'none' },
+    risk: 'read', roles: ['outpatient-doctor', 'followup-nurse'], summary: '按随访工作项查询人工联系交付证据、外发状态与患者原始问答记录（绝不返回明文入口令牌）', version: 1,
+  },
+  {
     cliPath: ['longitudinal', 'work-item', 'claim'], id: 'longitudinal.work-item.claim',
     identities: ['human'], mode: 'command', requirements: { expectedVersions: true, idempotency: 'required' },
     risk: 'write', roles: ['followup-nurse', 'outpatient-doctor'], summary: '人类本人认领随访工作项（随访护士认领同步写入 followup-claim 照护团队记录）', version: 1,
@@ -4169,6 +4174,7 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
   'longitudinal.care-plan.read': 'clinmesh-doctor',
   'longitudinal.work-item.list': 'clinmesh-followup',
   'longitudinal.work-item.read': 'clinmesh-followup',
+  'longitudinal.work-item.outreach.list': 'clinmesh-followup',
   'longitudinal.work-item.claim': 'clinmesh-followup',
   'longitudinal.work-item.record-contact': 'clinmesh-followup',
   'longitudinal.work-item.escalate': 'clinmesh-followup',
@@ -4694,6 +4700,7 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   'longitudinal.care-plan.read': 'longitudinal-care',
   'longitudinal.work-item.list': 'longitudinal-care',
   'longitudinal.work-item.read': 'longitudinal-care',
+  'longitudinal.work-item.outreach.list': 'longitudinal-care',
   'longitudinal.work-item.claim': 'longitudinal-care',
   'longitudinal.work-item.record-contact': 'longitudinal-care',
   'longitudinal.work-item.escalate': 'longitudinal-care',

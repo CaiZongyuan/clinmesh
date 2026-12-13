@@ -6,7 +6,17 @@ import { issueEntryDataSchema } from '@clinmesh/contracts/patient-channel-issue'
 import { resolveActorKind, type ActorContext, type SyncTransactionResult, type UnitOfWork } from '../../../kernel/index.ts'
 import { withChannelScope } from '../domain/system-principals.ts'
 import { IdentityError } from '../domain/accounts.ts'
-import type { ChannelPatient, ChannelConsentChange, IdentityPort, PatientChannelBinding, PatientChannelPort, PatientChannelResolver, PatientChannelSession, PatientChannelTarget } from '../ports.ts'
+import type {
+  ChannelPatient,
+  ChannelConsentChange,
+  FollowupChannelOperation,
+  IdentityPort,
+  PatientChannelBinding,
+  PatientChannelPort,
+  PatientChannelResolver,
+  PatientChannelSession,
+  PatientChannelTarget,
+} from '../ports.ts'
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 const credential = () => randomBytes(32).toString('base64url')
@@ -64,7 +74,8 @@ export class PatientChannelService implements PatientChannelPort {
     const ws = this.unit.workspaces.getWorkspaceState(workspaceId)
     if (ws?.activeEpoch !== epoch || (scopeKind === 'roleplay' && ws.worldMode !== 'sandbox')) return
     const kind = scopeKind === 'result' && target.scopeId.startsWith('closure/') ? 'closure-result' : scopeKind
-    const scenarioRunId = kind === 'closure-result' ? this.unit.workspaces.getCurrentScenarioRunId(workspaceId, epoch)
+    const scenarioRunId = (kind === 'closure-result' || kind === 'followup')
+      ? this.unit.workspaces.getCurrentScenarioRunId(workspaceId, epoch)
       : this.unit.workspaces.getActiveScenarioRunId(workspaceId, epoch)
     if (!scenarioRunId) return
     const context = { workspaceId, epoch, scenarioRunId }
@@ -85,9 +96,11 @@ export class PatientChannelService implements PatientChannelPort {
 
   issue(actor: ActorContext, input: PatientChannelScope, idempotencyKey: string) {
     let entryToken: string | undefined
+    const isClosureResult = input.scopeKind === 'result' && input.scopeId.startsWith('closure/')
+    const isFollowup = input.scopeKind === 'followup'
     const receipt = this.unit.commands.execute({
       context: actor, operation: 'identity.patient-channel.entry.issue', idempotencyKey, expectedVersions: {},
-      contextRequirement: input.scopeKind === 'result' && input.scopeId.startsWith('closure/') ? 'current' : 'active',
+      contextRequirement: isClosureResult || isFollowup ? 'current' : 'active',
       input, dataSchema: issueEntryDataSchema, authorize: () => {
         if (resolveActorKind(actor) !== 'human') denied()
       },
@@ -102,10 +115,11 @@ export class PatientChannelService implements PatientChannelPort {
         effects: [{ kind: 'created', reference: `PatientChannelSession/${sessionId}`, versionId: '1' }] }
     })
     if (!entryToken) return receipt
-    const result = input.scopeKind === 'result' && input.scopeId.startsWith('closure/')
-    if (input.scopeKind === 'roleplay') return { ...receipt, entryToken, entryPath: '/p/roleplay#' + entryToken }
-    if (input.scopeKind === 'previsit') return { ...receipt, entryToken, entryPath: '/p/previsit#' + entryToken }
-    return { ...receipt, entryToken, ...(result && { entryPath: '/p/results#' + entryToken }) }
+    const entryPath = isClosureResult ? '/p/results#' + entryToken
+      : input.scopeKind === 'previsit' ? '/p/previsit#' + entryToken
+      : input.scopeKind === 'roleplay' ? '/p/roleplay#' + entryToken
+      : isFollowup ? '/p/followup#' + entryToken : undefined
+    return { ...receipt, entryToken, ...(entryPath && { entryPath }) }
   }
 
   #lookup(secret: string, kind: 'entry' | 'cookie') {
@@ -172,6 +186,18 @@ export class PatientChannelService implements PatientChannelPort {
     }, { auditFailedCommand: true })
   }
 
+  activeEntrySessionId(target: PatientChannelBinding): string | undefined {
+    const ws = this.unit.workspaces.getWorkspaceState(target.workspaceId)
+    if (ws?.activeEpoch !== target.epoch) return undefined
+    const scenarioRunId = target.scopeKind === 'followup' || (target.scopeKind === 'result' && target.scopeId.startsWith('closure/'))
+      ? this.unit.workspaces.getCurrentScenarioRunId(target.workspaceId, target.epoch)
+      : this.unit.workspaces.getActiveScenarioRunId(target.workspaceId, target.epoch)
+    if (!scenarioRunId) return undefined
+    const at = this.unit.businessClock.tryNow({ workspaceId: target.workspaceId, epoch: target.epoch, scenarioRunId })
+    if (!at) return undefined
+    return this.#repository.findActiveSessionId(target, new Date(at).toISOString())
+  }
+
   revokeRoleplay(target: PatientChannelTarget) {
     this.#repository.revokeRoleplay(target.workspaceId, target.epoch, target.scopeId, this.unit.businessClock.now(target))
   }
@@ -200,6 +226,29 @@ export class PatientChannelService implements PatientChannelPort {
       return withChannelScope(context, operation, { patientId, requestId: sessionId }, systemScope =>
         execute(this.identity.resolveSystemActor({ ...context, actorId: 'system:patient-channel',
           operation, resource: 'diagnostic-closure', systemScope }), session))
+    }, { auditFailedCommand: true })
+  }
+
+  withFollowup<T>(cookie: string, operation: FollowupChannelOperation, execute: (actor: ActorContext, session: PatientChannelSession) => SyncTransactionResult<T>): T {
+    const resource = operation === 'longitudinal.followup.consent'
+      ? 'patient-channel-consent'
+      : operation === 'longitudinal.followup.withdraw-plan'
+        ? 'care-plan'
+        : 'care-work-item'
+    return this.unit.runInTransaction<T>(() => {
+      const session = this.authenticate(cookie, undefined, operation === 'longitudinal.followup.read' ? undefined : 'write')
+      if (!session.verified || session.scopeKind !== 'followup') denied()
+      const { workspaceId, epoch, patientId, sessionId } = session
+      const scenarioRunId = this.unit.workspaces.getCurrentScenarioRunId(workspaceId, epoch) ?? denied()
+      const context = { workspaceId, epoch, scenarioRunId }
+      return withChannelScope(context, operation, { patientId, requestId: sessionId }, systemScope =>
+        execute(this.identity.resolveSystemActor({
+          ...context,
+          actorId: 'system:patient-channel',
+          operation,
+          resource,
+          systemScope,
+        }), session))
     }, { auditFailedCommand: true })
   }
 
@@ -278,14 +327,14 @@ export class PatientChannelService implements PatientChannelPort {
     const operation = status === 'opted-out' ? 'identity.patient-channel.opt-out'
       : status === 'death-closed' ? 'identity.patient-channel.close-for-death' : 'identity.patient-channel.change-consent'
     const requestId = status === 'opted-out' ? change.sessionId : hash(JSON.stringify([patientId, current.version, operation]))
-    const scenarioRunId = this.unit.workspaces.getActiveScenarioRunId(workspaceId, epoch) ?? denied()
+    const scenarioRunId = this.unit.workspaces.getCurrentScenarioRunId(workspaceId, epoch) ?? denied()
     const context = { workspaceId, epoch, scenarioRunId }
     return withChannelScope(context, operation, { patientId, requestId }, systemScope => {
       const actor = this.identity.resolveSystemActor({
         ...context, actorId: 'system:patient-channel', operation, resource: 'patient-channel-consent', systemScope,
       })
       return this.unit.commands.execute({
-        context: actor, operation, idempotencyKey: hash(JSON.stringify([requestId, current.version])),
+        context: actor, contextRequirement: 'current', operation, idempotencyKey: hash(JSON.stringify([requestId, current.version])),
         input: { patientId, change }, expectedVersions: {}, dataSchema: z.strictObject(channelConsentSchema.shape),
       }, () => {
         const now = this.unit.businessClock.now(actor)

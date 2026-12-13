@@ -39,7 +39,7 @@ it('0181 建立 care_work_item STRICT 表并守卫归属、表级约束与新建
       seedPatientChannelPrincipals(database)
     }
 
-    expect(applyMigrations(legacy).applied).toEqual(['0181_care-work-item.sql'])
+    expect(applyMigrations(legacy).applied).toEqual(['0181_care-work-item.sql', '0182_care-outreach-attempt.sql'])
     expect(applyMigrations(legacy).applied).toEqual([])
 
     const seedWorkItem = (database: ReturnType<typeof open>) => {

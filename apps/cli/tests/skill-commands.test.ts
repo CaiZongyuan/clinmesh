@@ -2807,6 +2807,17 @@ it('W4-9a 随访工作项 Skill 示例与操作目录及人类本人约束保持
       risk: 'read',
     })
   }
+  const outreachLine = 'clinmesh longitudinal work-item outreach list --work-item-id <work-item-id>'
+  expect(lines).toContain(outreachLine)
+  expect(inspectExample(program, outreachLine).operation).toMatchObject({
+    id: 'longitudinal.work-item.outreach.list',
+    skill: 'clinmesh-followup',
+    ownerModule: 'longitudinal-care',
+    identities: ['agent', 'human'],
+    roles: ['outpatient-doctor', 'followup-nurse'],
+    mode: 'query',
+    risk: 'read',
+  })
   for (const action of ['claim', 'record-contact', 'escalate', 'resolve'] as const) {
     const line = lines.find(entry => entry.startsWith(`clinmesh longitudinal work-item ${action} `))
     expect(line, `missing example for ${action}`).toBeDefined()

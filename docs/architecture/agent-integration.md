@@ -22,7 +22,7 @@
 
 ## 随访工作项查询与人工处置边界
 
-启用 `longitudinal-care` 后，门诊医生、随访护士及其获授权智能体可调用 `longitudinal.work-item.list` 与 `longitudinal.work-item.read` 只读查询有权访问的随访工作项，助手会话经 `LONGITUDINAL_SCOPE_LOOKUP_PORT` 绑定当前患者作用域，跨患者访问返回 `AGENT_SCOPE_CONFLICT`。`longitudinal.work-item.claim`、`longitudinal.work-item.record-contact`、`longitudinal.work-item.escalate` 与 `longitudinal.work-item.resolve` 均限定人类本人执行（`identities: ['human']`），禁止助手代调或随访护士越权签批临床医嘱。命令示例归 `apps/cli/skills/clinmesh-followup/SKILL.md`，详见[随访工作项与交付计时](examinations-and-reports.md#随访工作项与交付计时)。
+启用 `longitudinal-care` 后，门诊医生、随访护士及其获授权智能体可调用 `longitudinal.work-item.list`、`longitudinal.work-item.read` 与 `longitudinal.work-item.outreach.list` 只读查询有权访问的随访工作项及外发／原始问答记录（绝不返回明文入口令牌），助手会话经 `LONGITUDINAL_SCOPE_LOOKUP_PORT` 绑定当前患者作用域，跨患者访问返回 `AGENT_SCOPE_CONFLICT`。`longitudinal.work-item.claim`、`longitudinal.work-item.record-contact`、`longitudinal.work-item.escalate` 与 `longitudinal.work-item.resolve` 均限定人类本人执行（`identities: ['human']`），禁止助手代调或随访护士越权签批临床医嘱。命令示例归 `apps/cli/skills/clinmesh-followup/SKILL.md`，详见[随访工作项与交付计时](examinations-and-reports.md#随访工作项与交付计时)。
 
 ## 内置临床助手运行时（`pi-durable`）
 

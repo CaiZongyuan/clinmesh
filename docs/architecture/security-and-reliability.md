@@ -36,7 +36,7 @@
 
 患者通过独立 Cookie 访问 `GET /api/patient-channel/consent`，仅返回本人的通道状态。`POST /api/patient-channel/consent/opt-out` 要求受信 Origin 和空 JSON 对象。身份模块在同一事务内复核会话、领域对象与患者，以 `system:patient-channel` 全渠道退订。权限仅在同步命令内有效，模型和职工均无代写入口。退订不改变任何计划的签批。死亡关闭吊销会话并阻止再次签发。
 
-诊前直入沿用 `actor-previsit-intake-system`。身份模块复核诊前 Cookie、会话编号、挂号和患者，仅在同步调用期间授权。直入命令要求目标患者匹配且幂等键为该会话编号，仍拒绝重复建立活跃病例。随访主体 `system:followup` 操作白名单为空，未启用工作项解析器或代办动作。后台同步主体不代理退订。
+诊前直入沿用 `actor-previsit-intake-system`。身份模块复核诊前 Cookie、会话编号、挂号和患者，仅在同步调用期间授权。直入命令要求目标患者匹配且幂等键为该会话编号，仍拒绝重复建立活跃病例。随访作用域 `followup` 绑定单个随访工作项，由 `longitudinal-care` 注册解析器并允许有权 `followup-nurse` 或责任 `outpatient-doctor` 签发或换领 7 天一次性入口 `/p/followup#<一次性令牌>`，兑换时下发 `X-Patient-Page`；患者对 `/api/patient-channel/followup*` 的全部读写经 `PatientChannelPort.withFollowup` 锁定单人单工作项与 `system:patient-channel` 进程内白名单执行并完整审计。后台同步主体不代理退订。
 
 #### 诊间单点拉起上下文兑换（`/api/his/v1/launch/context-exchange`）
 

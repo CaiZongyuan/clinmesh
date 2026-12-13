@@ -695,3 +695,45 @@ query_reports:
       parameterMappings: [workItemId]
       resultMappings: [workItemId, tier, status, revision]
     uiScreenRefs: [SCR-DOCTOR-CASE-WORKBENCH]
+
+  - id: RPT-WORK-ITEM-OUTREACH-LIST
+    name: 随访外发与原始问答记录视图
+    alias: 随访外发与原始问答
+    queryType: LIST_QUERY
+    behaviorRef: BEH-QRY-WORK-ITEM-OUTREACH-LIST
+    description: 按随访工作项读取人工联系交付证据、外发状态、通话摘要与患者原始问答快照，绝不返回明文入口令牌或 Cookie。
+    primarySource:
+      aggregateRef: AGG-CARE-WORK-ITEM
+      alias: wi
+    parameters:
+      - name: workItemId
+        label: 工作项标识
+        type: String
+        required: true
+    conditions:
+      - field: wi.workItemId
+        operator: "="
+        parameterRef: workItemId
+    resultColumns:
+      - name: attemptId
+        label: 外发记录标识
+        sourceExpr: oa.attemptId
+        dataType: String
+      - name: status
+        label: 外发状态
+        sourceExpr: oa.status
+        dataType: String
+      - name: channel
+        label: 触达渠道
+        sourceExpr: oa.channel
+        dataType: String
+      - name: deliveredAt
+        label: 实际交付时间
+        sourceExpr: oa.deliveredAt
+        dataType: DateTime
+    referenceSql:
+      dialect: SQLite
+      sql: "SELECT attempt_id AS attemptId, status, channel, delivered_at AS deliveredAt FROM care_outreach_attempt WHERE work_item_id = :workItemId ORDER BY created_at ASC, rowid ASC"
+      parameterMappings: [workItemId]
+      resultMappings: [attemptId, status, channel, deliveredAt]
+    uiScreenRefs: [SCR-DOCTOR-CASE-WORKBENCH]

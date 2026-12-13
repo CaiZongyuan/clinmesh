@@ -59,8 +59,8 @@ describe('ClinMesh ontology validation', () => {
     expect(report.presentModels).toHaveLength(MODEL_CODES.length)
     expect(report.missingModels).toEqual([])
     expect(report.summary).toMatchObject({
-      aggregates: 19, boundObjects: 19, behaviors: 47, boundOperations: 43, actors: 10,
-      roles: 9, permissions: 25, queryReports: 13, screens: 6,
+      aggregates: 19, boundObjects: 19, behaviors: 48, boundOperations: 44, actors: 10,
+      roles: 9, permissions: 25, queryReports: 14, screens: 6,
     })
     expect(report.summary.aggregates).toBeGreaterThanOrEqual(13)
     expect(report.summary.boundOperations).toBeGreaterThanOrEqual(20)

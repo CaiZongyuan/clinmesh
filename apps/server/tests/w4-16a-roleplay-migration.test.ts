@@ -32,7 +32,7 @@ it('0180 保留问诊轮次和回复尝试，新建、升级和恢复三路径�
     INSERT INTO consultation_reply_intent VALUES ('w','e','doctor','ask','key','attempt');
       `)
     }
-    expect(applyMigrations(legacy).applied).toEqual(['0180_consultation-roleplay.sql', '0181_care-work-item.sql'])
+    expect(applyMigrations(legacy).applied).toEqual(['0180_consultation-roleplay.sql', '0181_care-work-item.sql', '0182_care-outreach-attempt.sql'])
     for (const database of [legacy, fresh]) {
       expect(database.driver.prepare('SELECT mode, version FROM consultation').get()).toEqual({ mode: 'simulated-agent', version: 7 })
       expect(database.driver.pragma('foreign_key_check')).toEqual([])

@@ -281,6 +281,11 @@ export type CapabilityAccessLevel = z.infer<typeof capabilityAccessLevelSchema>
 
 export const DEFAULT_INTERNAL_CAPABILITY_SOURCE_LABEL_ZH = 'ClinMesh 内置模块'
 export const DEFAULT_UNCONNECTED_CAPABILITY_SOURCE_LABEL_ZH = '未接入'
+export const DEFAULT_UNCONNECTED_PATIENT_CHANNEL_SOURCE_LABEL_ZH = '未接入（采用人工触达）'
+
+export const CAPABILITY_OUTREACH_MODES = ['manual-contact', 'automatic-port'] as const
+export const capabilityOutreachModeSchema = z.enum(CAPABILITY_OUTREACH_MODES)
+export type CapabilityOutreachMode = z.infer<typeof capabilityOutreachModeSchema>
 
 export const capabilityBindingSchema = z.object({
   provider: capabilityProviderSchema,
@@ -306,6 +311,7 @@ export const capabilityMatrixItemSchema = z.object({
   readOnly: z.boolean(),
   sourceLabelZh: nonBlankStringSchema,
   syncStatus: capabilitySyncStatusSchema.optional(),
+  outreachMode: capabilityOutreachModeSchema.optional(),
 }).strict()
 
 export type CapabilityMatrixItem = z.infer<typeof capabilityMatrixItemSchema>

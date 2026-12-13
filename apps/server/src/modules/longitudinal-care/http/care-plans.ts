@@ -24,7 +24,7 @@ export function mountPlanQueries(context: ModuleRegistrationContext) {
         const plans = readCurrentPlanRows(database, actor, input)
           .filter(row => access.evaluateSubjectAccess(actor, { subjectKind: 'care-plan', subjectId: row.plan_id, patientId: row.patient_id }).canRead)
           .map(row => {
-            const plan = carePlanSchema.parse(JSON.parse(row.snapshot_json))
+            const plan = carePlanSchema.parse({ ...JSON.parse(row.snapshot_json), status: row.status })
             if (plan.patientId !== row.patient_id || plan.planId !== row.plan_id) throw new IdentityError('ROLE_NOT_ALLOWED', '计划主体不匹配')
             return plan
           })
