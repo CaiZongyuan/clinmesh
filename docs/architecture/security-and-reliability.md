@@ -20,6 +20,8 @@
 
 #### 患者通道认证
 
+诊前答题由身份模块锁定通道、页面、患者、挂号、工作区和 Epoch，复核后为同步调用签发专用进程内授权。`system:patient-channel` 提交 `outpatient.previsit.answer`，`actor-previsit-intake-system` 通过 `outpatient.previsit.record` 登记轮次和派生内容。两份审计与事实写入一同提交或回滚。命令键按会话、版本、操作区分，重复提交不能覆盖原答。患者页从不接受客户端指定的核对状态。
+
 检查结果签发绑定 `result` 和 `closure/<闭环 ID>`。首次成功返回的 `entryPath` 形如 `/p/results#<一次性令牌>`。浏览器启动即移除片段，仅在内存保留令牌用于核对出生日期。兑换成功后，页面历史状态只保存 `X-Patient-Page` 的会话标识和随机恢复标记。标签页的 sessionStorage 只存该随机标记，打开新链接即清除，核验失败或后退时旧页无法恢复。标签页存储不可用时刷新需重新取得入口。读取 `GET /api/patient-channel/results` 和确认 `POST /api/patient-channel/results/confirm` 均要求该标识和独立 Cookie 所认证的已核对会话一致，避免同浏览器其他标签换领后串读或代写。职工端一次性链接限本次弹窗使用，仅交给患者本人。再次签发会吊销同事项旧入口与旧会话。确认使用既有会话写入配额，仅允许受限主体 `system:patient-channel` 在本次同步事务内对 `diagnostic-closure` 执行 `longitudinal.result.confirm`。
 
 前后端通过 `@clinmesh/contracts/patient-channel` 的严格卡片合同校验当前进度及有效放行，前台每次完成读取后隔两秒刷新，单次等待四秒超时即清空。隐藏或离开页面先撤下内容，恢复时重新校验才显示。服务端依[闭环逐版放行与更正追回](examinations-and-reports.md#闭环逐版放行与更正追回)裁决可见说明，首次已读用于更正追回，不能推断交付、已告知或回复计时。

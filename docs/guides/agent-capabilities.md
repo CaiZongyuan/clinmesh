@@ -10,6 +10,12 @@
 
 核对后从工作列表或顶栏打开「闭环签批」，核对报告版本和待回申请，保存说明与下一步。预演后由医生本人签批。CLI 对应 `clinmesh longitudinal action edit`、`preview` 和 `apply`。版本变化时重新读取并核对，禁止将旧说明自动套用到新版。参见[逐版放行与更正追回](../architecture/examinations-and-reports.md#闭环逐版放行与更正追回)。
 
+## 照护计划
+
+门诊医生、随访护士及其获授权助手可用 `clinmesh longitudinal care-plan list --patient-id <patient-id>` 查询当前岗位有权读取的计划，用 `clinmesh longitudinal care-plan read --plan-id <plan-id>` 核对签批目标和方案。
+
+门诊医生查询候选时附加 `--subject-kind outpatient --subject-id <case-id>`。无当前就诊时可用 `--subject-kind patient --subject-id <patient-id>`。助手从已采用的候选中起草[计划建议](../architecture/agent-integration.md#照护计划查询与提议)，医生核对个体目标、日程、异常升级和责任分配后采纳或编辑。采纳后仍需责任医生本人单独预演并签批计划组。预演结果变化时重新核对摘要，助手和护士均不可代签。
+
 ## 业务会话与能力策略
 
 患者入口须由有权处理该事项的人类职工签发。`clinmesh identity patient-channel entry issue` 不接受任何 Agent Grant。令牌丢失时，查回执或重试原幂等键都无法找回明文；请由职工重新签发，旧入口随即失效，原核对锁定仍然有效。见[患者通道认证](../architecture/security-and-reliability.md#患者通道认证)。
@@ -58,6 +64,7 @@
 
 - **患者长期专病入组**：确认及退出只由责任医生本人执行。智能体可获授权读取入组、核验完整退出影响和定位入口，不可代点。责任、依据、修订及原键恢复规则见[患者长期入组合同](../architecture/clinical-decision-support.md#患者长期入组与主体绑定)，操作示例归[医生 CLI Skill](../../apps/cli/skills/clinmesh-doctor/SKILL.md#患者长期专病入组)。
 - **本次就诊专病采用**：助手可按授权读取指定主体的锁版与状态。本次采用、停用和恢复自动均由责任医生本人操作，不改变患者长期入组。
+- **诊前补充病史读取**：门诊医生与内置／获授权助手在接诊后可通过 `clinmesh doctor case previsit get --case-id <case-id>`（`outpatient.previsit.read`）按当前病例照护权限只读查看诊前小结、填写人、原话出处、红旗与待补问；接诊前返回 `WORKFLOW_CONFLICT`。诊前自报事实在采信或采纳草稿前不进入评分与红线，规则见[诊前补充病史](../architecture/outpatient-workflows.md#诊前补充病史)与[接入合同](../architecture/agent-integration.md#77-agent-cli-与-operation-catalog)，命令示例归[医生 CLI Skill](../../apps/cli/skills/clinmesh-doctor/SKILL.md)。
 
 <a id="反馈时序"></a>
 

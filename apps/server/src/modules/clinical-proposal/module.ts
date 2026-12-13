@@ -1,4 +1,4 @@
-import { CLOSURE_ACTION_PORT, CLOSURE_ITEMS_PORT } from '../longitudinal-care/ports.ts'
+import { CLOSURE_ACTION_PORT, CLOSURE_ITEMS_PORT, PLAN_ACTION_PORT } from '../longitudinal-care/ports.ts'
 import { closureChangesets } from './infra/closure-changesets.ts'
 import { z } from 'zod'
 import { externalClinicalWriteStatusEventPayloadSchema } from '@clinmesh/contracts/narrow-ports'
@@ -127,6 +127,7 @@ export function createClinicalProposalModule(
       return {
         link(linkContext) {
           const actions = linkContext.ports.tryResolve(CLOSURE_ACTION_PORT)
+          service.planActions = linkContext.ports.tryResolve(PLAN_ACTION_PORT)
           if (actions) {
             const groups = closureChangesets(database, businessClock)
             service.closureProposals = { actions, groups }
@@ -137,6 +138,7 @@ export function createClinicalProposalModule(
           const careTeam = linkContext.ports.tryResolve(CARE_TEAM_SERVICE_PORT)
           const cds = linkContext.ports.tryResolve(CDS_PORT)
           const outpatient = linkContext.ports.tryResolve(OUTPATIENT_PORT)
+          if (outpatient?.previsitItems) unregisterHooks.push(service.registerPersonalItemSource(outpatient.previsitItems))
           const outpatientExecutor = linkContext.ports.tryResolve(OUTPATIENT_CHANGESET_EXECUTOR_PORT)
           const outpatientScopeLookup = linkContext.ports.tryResolve(OUTPATIENT_SCOPE_LOOKUP_PORT)
           const inpatient = linkContext.ports.tryResolve(INPATIENT_PORT)

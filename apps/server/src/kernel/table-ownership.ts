@@ -210,6 +210,7 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   inpatient_guideline_advice: { owner: 'cds' },
 
   // L2: outpatient (registration, triage, consultation, structured clinical docs, recommendations, outpatient diagnosis)
+  previsit_intake_session: { owner: 'outpatient' },
   clinical_document_draft: { owner: 'outpatient' },
   clinical_document_quality: { owner: 'outpatient' },
   clinical_document_quality_review: { owner: 'outpatient' },
@@ -259,6 +260,8 @@ export const TABLE_OWNERSHIP_MANIFEST: Readonly<Record<string, TableOwnershipEnt
   clinical_changeset_group: { owner: 'clinical-proposal' },
   clinical_directive_receipt: { owner: 'clinical-proposal' },
   diagnostic_closure: { owner: 'longitudinal-care' },
+  care_plan: { owner: 'longitudinal-care' },
+  care_plan_revision: { owner: 'longitudinal-care' },
   diagnostic_closure_report_link: { owner: 'longitudinal-care' },
 
   // L3: case-simulation (scenarios, synthetic patients/cases, truth isolation, personas, simulator snapshots)

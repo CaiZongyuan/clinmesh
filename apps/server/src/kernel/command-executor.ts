@@ -214,6 +214,14 @@ export interface OuterTransactionPostCommitSink {
 
 export interface RunInTransactionOptions {
   readonly beforeCommit?: () => SyncTransactionResult<void>
+  readonly auditFailedCommand?: boolean
+}
+
+export interface PendingFailedCommandAttempt {
+  readonly context: ActorContext
+  readonly operation: string
+  readonly requestHash: string
+  readonly timestamp: string
 }
 
 export interface SilentPreviewResult<T> {
@@ -580,6 +588,7 @@ const previewReadVersionSchema = z.object({ version: z.number().int().nonnegativ
 interface CommandTransactionScopeFrame {
   fhirProjections?: Map<string, { sequence: number; rows: Record<string, unknown>[] }>
   previewReads?: { readonly version: number; readonly values: Map<object, Map<string, unknown>> }
+  pendingFailedAttempt?: PendingFailedCommandAttempt
   readonly callbacks: Array<() => void>
   readonly listenerNotifications: PendingListenerNotification[]
   outboxEnqueued: boolean
@@ -736,7 +745,32 @@ export class CommandExecutor {
     }
     const frame = this.#scopeStack.pop()
     if (frame === undefined) return []
+    const parent = this.#scopeStack[this.#scopeStack.length - 1]
+    if (!frame.silent && frame.pendingFailedAttempt !== undefined && parent !== undefined && !parent.silent) {
+      parent.pendingFailedAttempt = frame.pendingFailedAttempt
+    }
     return frame.silent ? frame.silentCollectedCallbacks : []
+  }
+
+  /** 内核内部：取出当前顶层事务帧暂存的嵌套失败尝试，供最外层回滚后按需统一登记失败审计。 */
+  takePendingFailedAttempt(): PendingFailedCommandAttempt | undefined {
+    const frame = this.#scopeStack[this.#scopeStack.length - 1]
+    if (frame === undefined) return undefined
+    const attempt = frame.pendingFailedAttempt
+    delete frame.pendingFailedAttempt
+    return attempt
+  }
+
+  /** 内核内部：在外层事务已彻底回滚后，经统一失败审计机制持久化单条失败尝试与操作轨迹。 */
+  persistFailedAttempt(attempt: PendingFailedCommandAttempt): void {
+    this.#recordFailedAttempt(attempt.context, attempt.operation, attempt.requestHash, attempt.timestamp)
+  }
+
+  #attachPendingFailedAttempt(attempt: PendingFailedCommandAttempt): void {
+    const frame = this.#scopeStack[this.#scopeStack.length - 1]
+    if (frame !== undefined && !frame.silent) {
+      frame.pendingFailedAttempt = attempt
+    }
   }
 
   #flushPostCommit(frame: CommandTransactionScopeFrame): void {
@@ -876,6 +910,7 @@ export class CommandExecutor {
       if (this.#database.driver.inTransaction) {
         this.#database.driver.exec('ROLLBACK')
       }
+      const pendingFailedAttempt = scopeOpen ? this.takePendingFailedAttempt() : undefined
       if (scopeOpen) {
         scopeOpen = false
         this.rollbackTransactionScope()
@@ -883,6 +918,9 @@ export class CommandExecutor {
       if (tickScopeOpen) {
         tickScopeOpen = false
         virtualClock!.rollbackTransactionTickScope()
+      }
+      if (options.auditFailedCommand === true && pendingFailedAttempt !== undefined) {
+        this.persistFailedAttempt(pendingFailedAttempt)
       }
       throw error
     }
@@ -1081,9 +1119,9 @@ export class CommandExecutor {
       }
       return
     }
-    this.#database.driver.transaction(() => {
+    this.#database.runReadAuditTransaction(() => {
       this.#appendAudit(context, operation, hashJson(input), uuidv7(), this.#now().toISOString(), outcome, [], 'R')
-    }).immediate()
+    })
   }
 
   recordAuditEvent(
@@ -1149,7 +1187,11 @@ export class CommandExecutor {
       }
       return auditId
     }
-    this.#database.driver.transaction(append).immediate()
+    if (options.action === 'R') {
+      this.#database.runReadAuditTransaction(append)
+    } else {
+      this.#database.driver.transaction(append).immediate()
+    }
     return auditId
   }
 
@@ -1814,9 +1856,19 @@ export class CommandExecutor {
         tickScopeOpen = false
         virtualClock!.rollbackTransactionTickScope()
       }
-      // 静默模式或嵌套保存点失败不单独写入失败尝试；仅最外层未提交的非静默命令失败时写失败审计与操作轨迹。
-      if (!isSilent && savepointName === undefined && !transactionFinalized) {
-        this.#recordFailedAttempt(context, invocation.operation, requestHash, now)
+      // 静默模式或嵌套保存点失败不单独写入失败尝试；最外层未提交的非静默命令失败时写失败审计与操作轨迹，
+      // 嵌套保存点则暂存失败尝试，由显式声明 auditFailedCommand 的外层托管事务在回滚后统一落盘。
+      if (!isSilent && !transactionFinalized) {
+        if (savepointName === undefined) {
+          this.#recordFailedAttempt(context, invocation.operation, requestHash, now)
+        } else {
+          this.#attachPendingFailedAttempt({
+            context,
+            operation: invocation.operation,
+            requestHash,
+            timestamp: now,
+          })
+        }
       }
       if (
         error instanceof ExpectedVersionConflictError

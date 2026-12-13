@@ -340,6 +340,13 @@ function buildFhirResourceAccessPredicate(
     )
   }
 
+  if (resourceType === 'CarePlan') {
+    return predicatePort.buildSubjectAccessPredicate(actor, {
+      workspaceIdExpr: ws, epochExpr: ep, subjectIdExpr: `json_extract(${json}, '$.id')`,
+      patientIdExpr: `substr(json_extract(${json}, '$.subject.reference'), 9)`,
+    }, { subjectKind: 'care-plan', mode: 'read' })
+  }
+
   if (resourceType === 'Task') {
     const encounterRefExpr = `COALESCE(
       CASE WHEN json_extract(${json}, '$.encounter.reference') LIKE 'Encounter/%'

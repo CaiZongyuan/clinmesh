@@ -822,6 +822,16 @@ const operationCliMetadataList = [
     requirements: { expectedVersions: false, idempotency: 'required' }, summary: '认领患者未关联的外部报告回执',
   },
   {
+    cliPath: ['longitudinal', 'care-plan', 'list'], id: 'longitudinal.care-plan.list',
+    identities: ['agent', 'human'], mode: 'query', requirements: { expectedVersions: false, idempotency: 'none' },
+    risk: 'read', roles: ['outpatient-doctor', 'followup-nurse'], summary: '列出当前岗位有权访问的患者照护计划', version: 1,
+  },
+  {
+    cliPath: ['longitudinal', 'care-plan', 'read'], id: 'longitudinal.care-plan.read',
+    identities: ['agent', 'human'], mode: 'query', requirements: { expectedVersions: false, idempotency: 'none' },
+    risk: 'read', roles: ['outpatient-doctor', 'followup-nurse'], summary: '读取照护计划及签批锁定的随访方案', version: 1,
+  },
+  {
     cliPath: ['longitudinal', 'closure', 'list'],
     id: 'longitudinal.closure.list',
     identities: ['agent', 'human'],
@@ -1167,6 +1177,11 @@ const operationCliMetadataList = [
     roles: ['outpatient-doctor'],
     summary: 'Read the active doctor case with its current Registration registrationNumber (null when unrecorded), incomplete draft and examinationRequests; consultation.replyAttempt exposes executing, blocked, succeeded, failed or unknown with the original deadline and safe error code, including MODEL_CONTROL_BLOCKED, CONSULTATION_CASE_NOT_FOUND and CONSULTATION_PERSONA_OUTDATED; a blocked reply retains the saved question and resumes only while valid within its original deadline, while unknown requests require an explicit clinician retry; presentation is null when no triage record exists and exposes optional vitalSigns.weightKg and heightCm; clinicalHistory.requiredFields, reason and showByDefault expose the shared menstrualHistory and obstetricHistory policy with the clinician-confirmed visitKind, which Agents may read but cannot change; qualityControl binds current twelve-field content and saved evidence to nonblocking completion and verification prompts; laboratory service definitions expose optional specimenContainer metadata plus criticalMinimum/criticalMaximum bounds, and quantitative report results expose optional critical flags; prescription draft and issued items expose required routeCode and optional administration instructions, and issued prescriptions expose optional authoredByName plus item strength, packageDescription and unit',
     version: 23,
+  },
+  {
+    cliPath: ['doctor', 'case', 'previsit', 'get'], id: 'outpatient.previsit.read', mode: 'query',
+    requirements: { expectedVersions: false, idempotency: 'none' }, risk: 'read', roles: ['outpatient-doctor'],
+    summary: '接诊后按照护权限读取诊前自述、填写人、原话出处、红旗与待补问，未经采信不可用于评分或红线', version: 1,
   },
   {
     cliPath: ['doctor', 'case', 'clinical-scores', 'get'],
@@ -3968,6 +3983,7 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
   'command.receipt.get': 'clinmesh-shared',
   'workspace.events': 'clinmesh-shared',
   'workspace.clock.read': 'clinmesh-shared',
+  'outpatient.previsit.read': 'clinmesh-doctor',
   'doctor.case.get': 'clinmesh-doctor',
   'doctor.case.bedside-questionnaire.read': 'clinmesh-doctor',
   'doctor.case.bedside-questionnaire.record': 'clinmesh-doctor',
@@ -4095,6 +4111,8 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
   'care-team.list': 'clinmesh-doctor',
   'care-team.transfer': 'clinmesh-doctor',
   'longitudinal.closure.list': 'clinmesh-doctor',
+  'longitudinal.care-plan.list': 'clinmesh-doctor',
+  'longitudinal.care-plan.read': 'clinmesh-doctor',
   'longitudinal.closure.abnormal-followup': 'clinmesh-doctor',
   'longitudinal.closure.issue-external': 'clinmesh-doctor',
   'longitudinal.closure.return-visit': 'clinmesh-doctor',
@@ -4529,6 +4547,7 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   'doctor.case.history.read': 'outpatient',
   'doctor.completed-cases.list': 'outpatient',
   'doctor.completed-cases.get': 'outpatient',
+  'outpatient.previsit.read': 'outpatient',
   'doctor.case.get': 'outpatient',
   'encounter.consultation.ask': 'outpatient',
   'encounter.consultation.reply.retry': 'outpatient',
@@ -4606,6 +4625,8 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   'admin.model-usage.feature-quotas.update': 'agent-runtime',
   // clinical-proposal
   'longitudinal.closure.list': 'longitudinal-care',
+  'longitudinal.care-plan.list': 'longitudinal-care',
+  'longitudinal.care-plan.read': 'longitudinal-care',
   'longitudinal.closure.abnormal-followup': 'longitudinal-care',
   'longitudinal.closure.issue-external': 'longitudinal-care',
   'longitudinal.closure.return-visit': 'longitudinal-care',

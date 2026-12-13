@@ -439,6 +439,12 @@ export function createOutpatientRouter(deps: OutpatientRouterDeps): Hono {
     }
   })
 
+  router.get('/api/his/v1/doctor/cases/:caseId/previsit', async context => {
+    try {
+      return context.json(outpatient.previsitSummary(await actor(context), context.req.param('caseId')))
+    } catch (error) { return outpatientErrorResponse(context, error) }
+  })
+
   router.get('/api/his/v1/doctor/cases/:caseId', async (context) => {
     try {
       return context.json(outpatient.doctorCaseDetail(

@@ -303,6 +303,12 @@ _Avoid_: Mutable shadow database, free-text case summary, Case Truth
 **Subject Disease Pack Adoption**:
 医生对特定就诊、患者或计划采用专病包的决定。锁定版本和明确选择仅属于该主体，停用不代表退出长期管理。
 
+**Care Plan**:
+照护计划。责任医生从门诊病例或患者主体选取随访方案，个体化目标、日程和处置条件后本人签批生效。随访方案是专病包中的可复用声明，主体采用锁定包版本与选择，照护计划独立记录患者的执行安排与责任范围。退出长期管理不终止计划。
+
+**Care Plan Revision**:
+照护计划修订。同一计划内版本号唯一的不可变完整快照，保存签批时的目标、个体化方案、来源主体、作者岗位与修订缘由。首次生效生成第 1 版，计划版本号与专病包版本、方案版本分别记录。
+
 **Disease Pack**:
 不含可执行代码的纯数据专病配置包，按固定结构声明激活条件、诊疗阶段、任务级就绪字段要求、公认平台公式引用、工具白名单及禁止动作，在公共层与医院本地适配层叠加后以只收紧不放宽的规则驱动临床运行时。
 _Avoid_: Hardcoded TypeScript specialty module, executable plugin script, hospital-only local catalog

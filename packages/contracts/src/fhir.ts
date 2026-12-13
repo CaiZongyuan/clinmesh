@@ -14,6 +14,7 @@ export const supportedFhirResourceTypes = [
   'Condition',
   'Encounter',
   'Task',
+  'CarePlan',
   'Account',
   'ChargeItem',
   'Observation',
@@ -111,6 +112,7 @@ export const fhirCapabilityRegistry = {
     resource('AllergyIntolerance', 'fhir-native', [patientSearch('patient')]),
     resource('Condition', 'fhir-native', [patientSearch('subject'), encounterSearch()]),
     resource('Encounter', 'fhir-native', [patientSearch('subject')]),
+    resource('CarePlan', 'domain-projection', [patientSearch('subject'), encounterSearch()]),
     resource('Task', 'fhir-native', [
       patientSearch('for'),
       referenceSearch(
@@ -237,6 +239,7 @@ export const P01_FHIR_EXPOSED_RESOURCES: readonly SupportedFhirResourceType[] = 
 
 /** P-02（检查结果闭环）对外可读 FHIR 资源白名单。 */
 export const P02_FHIR_EXPOSED_RESOURCES: readonly SupportedFhirResourceType[] = Object.freeze([
+  'CarePlan',
   'Patient',
   'Practitioner',
   'ServiceRequest',
@@ -251,6 +254,7 @@ export const SIGNED_COMPOSITION_FHIR_STATUSES = ['final', 'amended'] as const
 const SIGNED_COMPOSITION_STATUS_SET = new Set<string>(SIGNED_COMPOSITION_FHIR_STATUSES)
 
 const FULL_HOSPITAL_MODULE_FHIR_RESOURCES: Readonly<Partial<Record<ContractModuleId, readonly SupportedFhirResourceType[]>>> = Object.freeze({
+  'longitudinal-care': ['CarePlan'],
   identity: ['Patient', 'Practitioner', 'PractitionerRole', 'Organization', 'AuditEvent', 'Consent'],
   'hospital-catalog': ['Organization', 'Location', 'Practitioner', 'PractitionerRole', 'Medication'],
   'clinical-evidence': [
@@ -304,6 +308,7 @@ const FULL_HOSPITAL_MODULE_FHIR_RESOURCES: Readonly<Partial<Record<ContractModul
 })
 
 const SPECIALIST_LITE_MODULE_FHIR_RESOURCES: Readonly<Partial<Record<ContractModuleId, readonly SupportedFhirResourceType[]>>> = Object.freeze({
+  'longitudinal-care': ['CarePlan'],
   identity: ['Patient', 'Practitioner'],
   'clinical-evidence': ['ServiceRequest', 'DiagnosticReport', 'Observation', 'DocumentReference'],
   cds: ['Observation'],
@@ -336,7 +341,7 @@ export interface FhirSliceExposureInput {
 
 /**
  * 按当前装配切片（模块投影 + 预设显式边界）确定性计算对外可读的 FHIR R5 资源白名单。
- * 未传任何切片约束时保留全院 27 类资源，确保既有全院与独立路由测试零回退。
+ * 未传任何切片约束时保留全院 28 类资源，确保既有全院与独立路由测试零回退。
  */
 export function resolveExposedFhirResourceTypes(
   input?: FhirSliceExposureInput,

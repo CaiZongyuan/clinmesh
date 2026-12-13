@@ -357,7 +357,8 @@ export function listSignableDraftGroups(
 ): ClinicalChangesetGroupView[] {
   if (changeset === null || changeset === undefined || changeset.status === 'closed') return []
   return changeset.groups.filter(
-    group => group.status === 'draft' && hasAdoptedGroupContent(group.groupKind, group.payload),
+    group => group.status === 'draft' && group.groupKind !== 'longitudinal-action'
+      && hasAdoptedGroupContent(group.groupKind, group.payload),
   )
 }
 
