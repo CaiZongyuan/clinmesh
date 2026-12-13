@@ -21,6 +21,8 @@ Status: implemented
 
 衔接 [系统主体与管理员更正](2026-12-08-system-principals-and-admin-report-correction.md)、[诊疗责任团队、五层访问判定服务与 FHIR 作用域过滤](2026-12-09-care-team-access-judgment-and-fhir-scope.md) 与 [内核同事务领域钩子机制](2026-12-08-kernel-in-transaction-hooks.md)。
 
+[闭环复核](../../../../apps/server/src/modules/longitudinal-care/module.ts)通过医技端口在事务外准备素材可用性，在同一命令事务内重验当前权限和版本、复用医技已阅逻辑并追加本人事件。不同医生可能复用同一条医技已阅，签批依据须另按操作者和执业岗位查找。沿用 0166 的关联事件历史可以保留交接前的核对证据，且无须改写旧版已阅。本人事项由有效版本与当前责任推导，交接后无需搬移待办副本。备班接手保留原主诊团队记录，闭环按最近生效的接手岗位裁决本人核对，避免提前结束整个团队。医技原已阅可重放，新增本人事件仍须通过报告内容和素材门禁。阅片先按原病例权限读取，只有权限拒绝才查询该申请的报告复核授权，以保留常规读取的 SQL 预算。
+
 ## Alternatives considered
 
 - **在 `diagnostics` 内直接依赖高层复核闭环表判断是否放行完诊后已阅**：会造成下层领域模块反向依赖上层闭环模块，破坏分层边界；通过 `registerReportReviewAuthorizer` 反演依赖后，未安装闭环模块时保持默认空集合与既有访问裁决行为。

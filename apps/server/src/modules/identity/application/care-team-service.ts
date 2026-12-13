@@ -374,6 +374,12 @@ export class CareTeamService implements CareTeamServicePort {
     })
   }
 
+  activeClosureBackup(actor: ActorContext, closureId: string) {
+    return this.#repository.listAssignmentsBySubject(actor, {
+      subjectKind: 'diagnostic-closure', subjectId: closureId, status: 'active',
+    }).findLast(row => row.teamRole === 'backup-doctor')?.practitionerRoleId ?? undefined
+  }
+
   recordBackupDoctorTakeover(
     context: ActorContext,
     input: RecordBackupDoctorTakeoverInput,

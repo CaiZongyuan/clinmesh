@@ -2735,6 +2735,8 @@ it('W4-7b 闭环写命令只供门诊医生本人使用，示例绑定操作与�
   expect(follow.input.parse(input)).toEqual({ patientId: 'synthetic-patient', serviceRequestId: 'synthetic-order', reportId: 'synthetic-report', reportVersion: 1, priority: 'high' })
   expect(follow.input.safeParse({ ...input, closureId: 'other' }).success).toBe(false)
   expect(follow.summary).toContain('serviceRequestId')
+  expect(getHisOperation('longitudinal.closure.issue-external').summary).toContain('原输入和原键恢复回执')
+  expect(skill).toContain('原输入和原键恢复已签发的外送回执')
   for (const verb of ['claim-orphan', 'abnormal-followup', 'issue-external', 'return-visit'] as const) {
     const operation = getHisOperation(`longitudinal.closure.${verb}`)
     const line = `clinmesh longitudinal closure ${verb} --input @${verb}.json --idempotency-key <key>${verb === 'issue-external' ? ' --yes' : ''}`
@@ -2743,6 +2745,17 @@ it('W4-7b 闭环写命令只供门诊医生本人使用，示例绑定操作与�
     expect(operation).toMatchObject({ ownerModule: 'longitudinal-care', identities: ['human'], roles: ['outpatient-doctor'],
       requirements: { idempotency: 'required' }, risk: verb === 'issue-external' ? 'high-risk-write' : 'write' })
   }
+})
+
+it('闭环逐版复核示例仅绑定人类医生高风险命令', async () => {
+  const program = createCliProgram({ stdout: { write: () => undefined }, stderr: { write: () => undefined } })
+  const skill = await readFile(resolve(import.meta.dirname, '../skills/clinmesh-doctor/SKILL.md'), 'utf8')
+  const line = 'clinmesh longitudinal closure review --input @closure-review.json --idempotency-key <key>'
+  expect(commandLines(skill)).toContain(line)
+  expect(inspectExample(program, line).operation).toMatchObject({
+    id: 'longitudinal.closure.review', risk: 'high-risk-write', identities: ['human'], roles: ['outpatient-doctor'],
+    requirements: { expectedVersions: true, idempotency: 'required' },
+  })
 })
 
 it('检查结果闭环示例绑定纵向模块只读操作与查询参数', async () => {

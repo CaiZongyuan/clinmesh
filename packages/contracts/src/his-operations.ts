@@ -802,7 +802,7 @@ const operationCliMetadataList = [
   {
     cliPath: ['longitudinal', 'closure', 'issue-external'], id: 'longitudinal.closure.issue-external',
     identities: ['human'], roles: ['outpatient-doctor'], version: 1, mode: 'command', risk: 'high-risk-write',
-    requirements: { expectedVersions: false, idempotency: 'required' }, summary: '门诊责任医生签发并追踪院外检查或操作',
+    requirements: { expectedVersions: false, idempotency: 'required' }, summary: '门诊责任医生在诊时签发并追踪院外检查或操作，完诊后仅可用原输入和原键恢复回执',
   },
   {
     cliPath: ['longitudinal', 'closure', 'return-visit'], id: 'longitudinal.closure.return-visit',
@@ -834,6 +834,17 @@ const operationCliMetadataList = [
     risk: 'read',
     roles: ['outpatient-doctor', 'followup-nurse'],
     summary: '读取检查结果闭环的待回申请与报告复核状态',
+    version: 1,
+  },
+  {
+    cliPath: ['longitudinal', 'closure', 'review'],
+    id: 'longitudinal.closure.review',
+    identities: ['human'],
+    mode: 'command',
+    requirements: { expectedVersions: true, idempotency: 'required' },
+    risk: 'high-risk-write',
+    roles: ['outpatient-doctor'],
+    summary: '责任医生本人核对指定版本的闭环报告',
     version: 1,
   },
   {
@@ -4082,6 +4093,7 @@ const operationSkills: Readonly<Record<string, z.infer<typeof hisOperationSkillS
   'longitudinal.closure.return-visit': 'clinmesh-doctor',
   'longitudinal.closure.claim-orphan': 'clinmesh-doctor',
   'longitudinal.closure.read': 'clinmesh-doctor',
+  'longitudinal.closure.review': 'clinmesh-doctor',
   'clinical-changeset.read': 'clinmesh-doctor',
   'personal-item.list': 'clinmesh-doctor',
   'clinical-changeset.propose': 'clinmesh-doctor',
@@ -4591,6 +4603,7 @@ const OPERATION_OWNER_MODULE_BY_ID: Readonly<Record<string, OperationOwnerModule
   'longitudinal.closure.return-visit': 'longitudinal-care',
   'longitudinal.closure.claim-orphan': 'longitudinal-care',
   'longitudinal.closure.read': 'longitudinal-care',
+  'longitudinal.closure.review': 'longitudinal-care',
   'clinical-changeset.read': 'clinical-proposal',
   'personal-item.list': 'clinical-proposal',
   'clinical-changeset.propose': 'clinical-proposal',
@@ -4817,6 +4830,7 @@ const operationRoutes = hisOperationCatalog.map(operation => ({
 }))
 
 export const HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS: ReadonlySet<string> = new Set([
+  'longitudinal.closure.review',
   ...ambientMetadata.map(({ id }) => id),
   'admin.disease-packs.dev-reload',
   'admin.disease-packs.install',

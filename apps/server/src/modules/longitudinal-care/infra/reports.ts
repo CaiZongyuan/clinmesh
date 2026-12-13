@@ -27,6 +27,10 @@ export function abnormalPriority(fhir: FhirRepository, actor: ActorContext, pati
   }
   return high ? 'high' : undefined
 }
+export function isTerminalReport(report: { external: boolean; reportStatus: string }) {
+  return terminal.has(report.reportStatus) || (report.external && report.reportStatus === 'appended')
+}
+
 export const reportSchema = z.object({
   subject: z.object({ reference: z.string() }), encounter: z.object({ reference: z.string() }),
   basedOn: z.array(z.object({ reference: z.string().regex(/^ServiceRequest\/[^/]+$/) })).nonempty(),
@@ -44,7 +48,11 @@ const disposition = z.object({
   kind: z.literal('disposition'), contact: closureHeaderSchema.shape.contact,
   responsibility: z.enum(['open', 'resolved', 'transferred']),
 }).strict()
-const events = z.tuple([received], disposition)
+const review = z.object({
+  kind: z.literal('review'), actorId: z.string().min(1), reviewedByRoleId: z.string().min(1),
+  reviewedAt: z.iso.datetime({ offset: true }),
+}).strict()
+const events = z.tuple([received], z.discriminatedUnion('kind', [disposition, review]))
 
 export function reportTracking(database: ClinMeshDatabase, fhir: FhirRepository, team: CareTeamWritePort, clock: BusinessClock) {
   const db = database.driver
@@ -65,9 +73,10 @@ export function reportTracking(database: ClinMeshDatabase, fhir: FhirRepository,
       const [event, ...history] = events.parse(JSON.parse(row.events))
       if (!event.serviceRequestIds.length && !row.receiptId) throw new Error('报告缺少申请与回执')
       return [{ reportId: row.reportId!, reportVersion: row.reportVersion!, reportStatus: row.reportStatus!,
-        receiptId: row.receiptId, external: row.receiptId !== null, serviceRequestIds: event.serviceRequestIds, disposition: history.at(-1) }]
+        receiptId: row.receiptId, external: row.receiptId !== null, serviceRequestIds: event.serviceRequestIds, reviews: history.filter(e => e.kind === 'review'),
+        disposition: history.filter(e => e.kind === 'disposition').at(-1) }]
     })
-    const fulfilled = new Set(reports.flatMap(r => terminal.has(r.reportStatus) ? r.serviceRequestIds : []))
+    const fulfilled = new Set(reports.flatMap(r => isTerminalReport(r) ? r.serviceRequestIds : []))
     return {
       allCancelled: !reports.some(r => r.external) && rows.some(r => r.status === 'cancelled') && !rows.some(r => r.status === 'waiting'),
       pendingRequestIds: rows.filter(r => r.status === 'waiting' && !fulfilled.has(r.request!)).map(r => r.request!),
@@ -164,5 +173,26 @@ export function reportTracking(database: ClinMeshDatabase, fhir: FhirRepository,
       recordReport(actor, closure, [], receipt.diagnosticReportId, receipt.diagnosticReportVersion, receipt.reportStatus, receipt.receiptId)
     },
   }
-  return { publish, cancel, links, find, external, claims, recordReport }
+  function recordReview(actor: ActorContext, closureId: string, taskId: string, reportId: string, version: number) {
+    const now = clock.now(actor)
+    const event = review.parse({ kind: 'review', actorId: actor.actorId, reviewedByRoleId: actor.practitionerRoleId, reviewedAt: now })
+    const scope = [actor.workspaceId, actor.epoch, closureId]
+    const result = db.prepare(`UPDATE diagnostic_closure_report_link
+      SET reviewed_by_role_id=?, reviewed_at=?, events_json=json_insert(events_json,'$[#]',json(?))
+      WHERE workspace_id=? AND epoch=? AND closure_id=? AND report_id=? AND report_version=? AND status='reported'`)
+      .run(event.reviewedByRoleId, now, JSON.stringify(event), ...scope, reportId, version)
+    if (result.changes !== 1) throw new Error('复核报告关联已失效')
+    db.prepare(`UPDATE diagnostic_closure SET updated_at=?,revision=revision+1
+      WHERE workspace_id=? AND epoch=? AND closure_id=?`).run(now, ...scope)
+    const task = fhir.read(actor, 'Task', taskId)
+    const note = z.array(z.record(z.string(), z.unknown())).default([]).parse(task.note)
+    const updated = fhir.update(actor, {
+      ...task, lastModified: now, note: [...note, {
+        authorReference: { reference: `PractitionerRole/${event.reviewedByRoleId}` },
+        time: now, text: `已核对 DiagnosticReport/${reportId}/_history/${version}`,
+      }],
+    }, task.meta!.versionId!)
+    return { reviewedAt: now, effect: { kind: 'updated' as const, reference: `Task/${taskId}`, versionId: updated.meta!.versionId! } }
+  }
+  return { publish, cancel, links, find, external, claims, recordReport, recordReview }
 }
