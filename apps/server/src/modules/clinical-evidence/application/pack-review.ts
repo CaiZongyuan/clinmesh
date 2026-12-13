@@ -31,14 +31,16 @@ export class PackReview {
   }
 
   start() {
-    const { commands, fhir } = this.selection.bindings.options
+    const { commands, fhir, repository } = this.selection.bindings.options
     this.unsubscribe = commands.subscribe((context, effects) => {
       const patients = new Set<string>()
       for (const effect of effects) {
         const [type, id] = effect.reference.split('/')
         if (!id || !type) continue
-        if (type === 'ClinicalFactVerification') {
-          const patientId = this.verificationPatient(context, id)
+        if (type === 'ClinicalFactVerification' || type === 'PatientPackBinding') {
+          const patientId = type === 'PatientPackBinding'
+            ? repository.findEnrollmentPatient(context, id)
+            : this.verificationPatient(context, id)
           if (patientId) patients.add(patientId)
           continue
         }

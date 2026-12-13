@@ -97,7 +97,8 @@ export class InpatientAdmissionRepository {
   listOpenPackVisits(context: Scope, patientId?: string) {
     return z.array(z.object({ id: z.string(), patientId: z.string() })).parse(this.#database.driver.prepare(`
       SELECT admission_id AS id, patient_id AS patientId FROM inpatient_admission
-      WHERE workspace_id=? AND epoch=? AND status IN ('registered','admitted') AND record_status!='archived' AND (? IS NULL OR patient_id=?)
+      WHERE workspace_id=? AND epoch=? AND status IN ('registered','admitted','discharge-pending')
+        AND record_status!='archived' AND (? IS NULL OR patient_id=?)
     `).all(context.workspaceId, context.epoch, patientId ?? null, patientId ?? null))
   }
 

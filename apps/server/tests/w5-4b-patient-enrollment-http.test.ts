@@ -31,7 +31,9 @@ import { afterEach, expect, it } from 'vitest'
 import { createPatientResponseSchema, doctorQueueSchema, registrationCatalogSchema, registrationResponseSchema, triageResponseSchema, startVisitResponseSchema } from '@clinmesh/contracts/his'
 import { createClinMeshRuntime } from '../src/runtime.ts'
 import { FAST_TEST_PASSWORD_HASHER } from './fixtures/test-runtime.ts'
-import { createPciPaymentDrgFixture, preparePciPaymentDrgFixture } from './fixtures/pci-payment-drg.ts'
+import { inpatientDischargeResponseSchema } from '@clinmesh/contracts/inpatient-discharge'
+import { inpatientFullClinicalResponseSchema } from '@clinmesh/contracts/inpatient-clinical'
+import { createPciPaymentDrgFixture, parsePciResponse, preparePciPaymentDrgFixture } from './fixtures/pci-payment-drg.ts'
 import { artifactExamFixture } from './fixtures/artifact-exam.ts'
 import { installAndEnableFixturePack } from './fixtures/disease-pack-install.ts'
 import { assembleDiseasePackArtifact } from '../src/modules/clinical-evidence/index.ts'
@@ -298,6 +300,22 @@ it('W5-4e 登记号别按目录编码和版本自动采用', async () => {
   expect(entry?.manualOverrideNote).toBeUndefined()
 })
 
+it('W5-4e 进行中的门诊随长期入组确认、退出即时生成和撤回本次建议', async () => {
+  const world = await open()
+  const { patientId, caseId } = await startCase(world)
+  const declarations = world.runtime.moduleHost.ports.resolve(DISEASE_PACK_DECLARATION_READ_PORT)
+  const read = () => declarations.readSubjectBindings!(world.doctor.actor, { subjectKind: 'outpatient', subjectId: caseId, patientId })
+  expect(read().items).toEqual([])
+  expect((await world.confirm(patientId, confirmation(caseId))).status).toBe(200)
+  const active = read()
+  expect(active.items).toMatchObject([{ binding: { status: 'suggested', packId: 'coronary-cad',
+    evidence: [{ sourceReference: `PatientPackBinding/${active.enrollments[0]!.bindingId}`, sourceVersion: '1' }] } }])
+  world.assign(patientId)
+  const { fingerprint } = exitImpactResponseSchema.parse(await (await world.preview(patientId)).json())
+  expect((await world.exit(patientId, { packId: 'coronary-cad', expectedRevision: 1, fingerprint, reason: '患者转诊' })).status).toBe(200)
+  expect(read()).toMatchObject({ items: [], enrollments: [{ status: 'exited' }] })
+})
+
 it('W5-4e 长期入组在新就诊仅建议当前版本，历史采用保持原版', async () => {
   const world = await open()
   const admin = await world.login('admin@demo.clinmesh.local')
@@ -326,6 +344,31 @@ it('W5-4e 长期入组在新就诊仅建议当前版本，历史采用保持原�
   expect(read(second.caseId).enrollments).toEqual(first.enrollments)
   expect(read(second.caseId).items).toMatchObject([{ binding: { status: 'suggested', packVersion: '1.2.4',
     evidence: [{ sourceReference: `PatientPackBinding/${first.enrollments[0]!.bindingId}`, sourceVersion: '1' }] } }])
+})
+
+it('W5-4e 待出院时更正诊断保留自动采用并标记依据失效', async () => {
+  const fixture = await createPciPaymentDrgFixture(await preparePciPaymentDrgFixture())
+  try {
+    const base = artifactExamFixture()
+    const files = new Map(base.files)
+    files.set('manifest.json', Buffer.from(JSON.stringify({ ...base.manifest, platformVersionRange: '>=0.0.0', terminologyDependencies: [], referenceDataDependencies: [],
+      applicability: { departmentCodes: ['medicine'], autoActivateOn: { confirmedDiagnosisCodePrefixes: ['I10'] } } })))
+    await installAndEnableFixturePack(fixture.runtime, await fixture.login('admin'), assembleDiseasePackArtifact(files))
+    const stay = await fixture.admitSyntheticCase(['I10.x09'], 'bed-general-1')
+    const read = async () => (await fixture.read('inpatient-doctor', `${stay.path}/disease-packs`, diseasePackRuntimeBundleSchema))
+      .packs.find(pack => pack.packId === 'independent-exam')
+    expect(await read()).toMatchObject({ bindingStatus: 'adopted', bindingSource: 'confirmed-diagnosis' })
+    const issued = await parsePciResponse(inpatientDischargeResponseSchema, await fixture.request('inpatient-doctor', `${stay.path}/discharge/issue`, {
+      encounterVersion: stay.encounterVersion, reason: '合成病例治疗完成',
+    }))
+    expect(issued.data.admission.status).toBe('discharge-pending')
+    expect((await read())?.reviewReason).toBeUndefined()
+    await parsePciResponse(inpatientFullClinicalResponseSchema, await fixture.request('inpatient-doctor', `${stay.path}/diagnoses/confirm`, {
+      encounterVersion: issued.data.admission.versionId, expectedRevision: 1,
+      entries: [{ catalogItemId: 'nhsa-diagnosis:nhc-icd10-clinical@2022.r4:I50.900', role: 'primary', admissionCondition: '1' }],
+    }))
+    expect(await read()).toMatchObject({ bindingStatus: 'adopted', bindingSource: 'confirmed-diagnosis', reviewReason: 'source-invalid' })
+  } finally { await fixture.close() }
 })
 
 it('W5-4e 已安装的住院包仅在实际完成 PCI 后采用', async () => {
@@ -691,7 +734,7 @@ it('主体采用锁版、停用与长期入组独立，旧修订拒绝而原键�
   const { patientId, caseId } = await startCase(w)
   const base = `/api/his/v1/patients/${patientId}/disease-pack-bindings`
   const headers = { cookie: w.doctor.cookie, origin: 'http://localhost', 'content-type': 'application/json', 'x-clinmesh-practitioner-role': w.doctor.actor.practitionerRoleId! }
-  const body = { subjectKind: 'outpatient', subjectId: caseId, packId: 'coronary-cad', packVersion: '2026-12-11.r1', expectedRevision: 0, reason: '本次评估' }
+  const body = { subjectKind: 'outpatient', subjectId: caseId, packId: 'coronary-cad', packVersion: '2026-12-11.r1', expectedRevision: 1, reason: '本次评估' }
   const write = (action: string, input = body, key: string = randomUUID()) => w.runtime.app.request(`${base}/${action}`, { method: 'POST', headers: { ...headers, 'idempotency-key': key }, body: JSON.stringify({ input }) })
   const reject = async (response: Response, status: number, code: string) => {
     expect(response.status).toBe(status)
@@ -702,35 +745,37 @@ it('主体采用锁版、停用与长期入组独立，旧修订拒绝而原键�
   const enrollment = confirmPatientPackBindingResponseSchema.parse(await confirmed.json()).data.binding
   const before = readPatientPackBindingsResponseSchema.parse(await (await w.read(patientId)).json())
   expect(before.items).toEqual([enrollment])
+  const suggested = await w.runtime.app.request(`${base}/subjects/outpatient/${caseId}`, { headers })
+  expect(subjectPackReadResponseSchema.parse(await suggested.json()).items).toMatchObject([{ status: 'suggested', revision: 1 }])
   const adopted = await write('adopt', body, 'original-867')
   expect(adopted.status, await adopted.clone().text()).toBe(200)
   const receipt = subjectPackWriteResponseSchema.parse(await adopted.json())
-  expect(receipt).toMatchObject({ data: { binding: { status: 'adopted', revision: 1, packVersion: body.packVersion } } })
+  expect(receipt).toMatchObject({ data: { binding: { status: 'adopted', revision: 2, packVersion: body.packVersion } } })
   await reject(await write('disable'), 409, 'PACK_BINDING_REV_CONFLICT')
-  const disabledPack = await write('disable', { ...body, expectedRevision: 1 })
+  const disabledPack = await write('disable', { ...body, expectedRevision: 2 })
   expect(disabledPack.status).toBe(200)
   expect(subjectPackWriteResponseSchema.parse(await disabledPack.json()).data.binding.status).toBe('disabled')
   expect(subjectPackWriteResponseSchema.parse(await (await write('adopt', body, 'original-867')).json())).toEqual(receipt)
   const read = await w.runtime.app.request(`${base}/subjects/outpatient/${caseId}`, { headers })
-  expect(subjectPackReadResponseSchema.parse(await read.json())).toMatchObject({ patientId, items: [{ subjectId: caseId, status: 'disabled', revision: 2, packVersion: body.packVersion }] })
+  expect(subjectPackReadResponseSchema.parse(await read.json())).toMatchObject({ patientId, items: [{ subjectId: caseId, status: 'disabled', revision: 3, packVersion: body.packVersion }] })
   const packsPath = `/api/his/v1/outpatient/cases/${caseId}/disease-packs`
   const load = async () => diseasePackRuntimeBundleSchema.parse(await (await w.runtime.app.request(packsPath, { headers })).json()).packs.find(pack => pack.packId === body.packId)
-  expect(await load()).toMatchObject({ manualOverride: 'disabled', manualOverrideVersion: 2, activationStatus: 'inactive', currentStageId: null })
+  expect(await load()).toMatchObject({ manualOverride: 'disabled', manualOverrideVersion: 3, activationStatus: 'inactive', currentStageId: null })
   for (const suffix of ['tasks/pci-preop-guideline-advice/readiness', 'tasks/pci-preop-guideline-advice/facts', 'knowledge']) {
     await reject(await w.runtime.app.request(`${packsPath}/${body.packId}/${suffix}`, { headers }), 404, 'DISEASE_PACK_NOT_FOUND')
   }
   const togglePack = (expectedVersion?: number, key: string = randomUUID()) => w.runtime.app.request(`${packsPath}/${body.packId}/toggle`, {
     method: 'POST', headers: { ...headers, 'idempotency-key': key }, body: JSON.stringify({ overrideMode: 'auto', expectedVersion }),
   })
-  for (const expectedVersion of [undefined, 1]) {
+  for (const expectedVersion of [undefined, 1, 2]) {
     await reject(await togglePack(expectedVersion), 409, 'PACK_BINDING_REV_CONFLICT')
   }
   const toggleKey = randomUUID()
-  const toggle = await togglePack(2, toggleKey)
+  const toggle = await togglePack(3, toggleKey)
   expect(toggle.status, await toggle.clone().text()).toBe(200)
   const original = diseasePackToggleResponseSchema.parse(await toggle.json())
-  expect(original.data).toMatchObject({ manualOverrideVersion: 3, bindingStatus: 'suggested' })
-  expect(await load()).toMatchObject({ manualOverride: null, manualOverrideVersion: 3, activationStatus: 'inactive', currentStageId: null, stages: [], readinessTasks: [] })
+  expect(original.data).toMatchObject({ manualOverrideVersion: 4, bindingStatus: 'suggested' })
+  expect(await load()).toMatchObject({ manualOverride: null, manualOverrideVersion: 4, activationStatus: 'inactive', currentStageId: null, stages: [], readinessTasks: [] })
   expect(readPatientPackBindingsResponseSchema.parse(await (await w.read(patientId)).json())).toEqual(before)
   for (const extra of [{ subjectKind: 'care-plan' }, { subjectKind: 'diagnostic-closure' }, { subjectKind: 'patient' }]) {
     await reject(await write('adopt', { ...body, ...extra }), 422, 'PACK_BINDING_SUBJECT_MISMATCH')
@@ -739,10 +784,10 @@ it('主体采用锁版、停用与长期入组独立，旧修订拒绝而原键�
   await reject(await write('adopt', forged), 400, 'INVALID_INPUT')
   const draft = () => w.runtime.app.request(`/api/his/v1/doctor/cases/${caseId}/order-set-drafts?templateId=chest-pain-stat-workup`, { headers })
   await reject(await draft(), 409, 'WORKFLOW_CONFLICT')
-  const readopt = await write('adopt', { ...body, expectedRevision: 3 })
+  const readopt = await write('adopt', { ...body, expectedRevision: 4 })
   expect(readopt.status).toBe(200)
-  expect(subjectPackWriteResponseSchema.parse(await readopt.json()).data.binding.revision).toBe(4)
-  const currentReplay = await togglePack(2, toggleKey)
+  expect(subjectPackWriteResponseSchema.parse(await readopt.json()).data.binding.revision).toBe(5)
+  const currentReplay = await togglePack(3, toggleKey)
   expect(currentReplay.status).toBe(200)
   expect(diseasePackToggleResponseSchema.parse(await currentReplay.json())).toEqual(original)
   const legacyHash = commandRequestHash({ context: w.doctor.actor, expectedVersions: {}, operation: 'doctor.case.disease-packs.toggle',
@@ -757,7 +802,7 @@ it('主体采用锁版、停用与长期入组独立，旧修订拒绝而原键�
   const replay = await togglePack(undefined, toggleKey)
   expect(replay.status).toBe(200)
   expect(diseasePackToggleResponseSchema.parse(await replay.json())).toEqual(legacy)
-  expect(await load()).toMatchObject({ manualOverrideVersion: 4, bindingStatus: 'adopted' })
+  expect(await load()).toMatchObject({ manualOverrideVersion: 5, bindingStatus: 'adopted' })
   const generated = await draft()
   expect(generated.status).toBe(200)
   const bundle = orderSetDraftBundleSchema.parse(await generated.json())
@@ -1128,7 +1173,7 @@ it('获授权智能体可查询入组但不能确认或退出，跨工作区患�
   }))
   expect(await (await w.read(subject.patientId, other)).json()).toEqual({ patientId: subject.patientId, items: [] })
   database.driver.prepare(`INSERT INTO patient_pack_binding (workspace_id,epoch,binding_id,binding_kind,patient_id,pack_id,status,source_kind,evidence_json,revision,activated_at,activated_by_actor_id,created_by_actor_id,updated_by_actor_id,created_at,updated_at)
-    SELECT ?,epoch,binding_id,binding_kind,patient_id,pack_id,status,source_kind,json_set(evidence_json,'$[0].reason','另一工作区'),7,activated_at,activated_by_actor_id,created_by_actor_id,updated_by_actor_id,created_at,updated_at FROM patient_pack_binding WHERE workspace_id=? AND patient_id=?`).run(scope.workspaceId, original.workspaceId, subject.patientId)
+    SELECT ?,epoch,binding_id,binding_kind,patient_id,pack_id,status,source_kind,json_set(evidence_json,'$[0].reason','另一工作区'),7,activated_at,activated_by_actor_id,created_by_actor_id,updated_by_actor_id,created_at,updated_at FROM patient_pack_binding WHERE workspace_id=? AND patient_id=? AND binding_kind='enrollment'`).run(scope.workspaceId, original.workspaceId, subject.patientId)
   const otherRead = await w.read(subject.patientId, other)
   expect(otherRead.status).toBe(200)
   const isolated = readPatientPackBindingsResponseSchema.parse(await otherRead.json())
@@ -1147,16 +1192,16 @@ it('不同主体病例开关不覆盖入组；建议和退出记录可明确确�
   const confirmed = await w.confirm(subject.patientId, confirmation(subject.caseId))
   expect(confirmed.status).toBe(200)
   const original = readPatientPackBindingsResponseSchema.parse(await (await w.read(subject.patientId)).json())
-  const disableCasePack = async (caseId: string, note?: string) => {
+  const disableCasePack = async (caseId: string, expectedVersion: number, note?: string) => {
     const toggle = await w.runtime.app.request(`/api/his/v1/outpatient/cases/${caseId}/disease-packs/coronary-cad/toggle`, {
       method: 'POST', headers: { cookie: w.doctor.cookie, origin: 'http://localhost', 'content-type': 'application/json',
         'idempotency-key': randomUUID(), 'x-clinmesh-practitioner-role': w.doctor.actor.practitionerRoleId! },
-      body: JSON.stringify({ input: { overrideMode: 'disabled', expectedVersion: 0, note } }),
+      body: JSON.stringify({ input: { overrideMode: 'disabled', expectedVersion, note } }),
     })
     expect(toggle.status, await toggle.clone().text()).toBe(200)
     expect(diseasePackToggleResponseSchema.parse(await toggle.json()).data.bindingStatus).toBe('disabled')
   }
-  await disableCasePack(subject.caseId, '仅停用本次就诊')
+  await disableCasePack(subject.caseId, 1, '仅停用本次就诊')
   expect(await (await w.read(subject.patientId)).json()).toEqual(original)
   const catalog = registrationCatalogSchema.parse(await (await w.runtime.app.request('/api/his/v1/catalogs/registration', { headers: { cookie: (await w.login('registrar@demo.clinmesh.local')).cookie } })).json())
   const departmentId = 'department-other-866'
@@ -1169,7 +1214,7 @@ it('不同主体病例开关不覆盖入组；建议和退出记录可明确确�
   }, { ['Patient/' + subject.patientId]: '1' })).data
   expect(second.patientId).toBe(subject.patientId)
   expect(second.caseId).not.toBe(subject.caseId)
-  await disableCasePack(second.caseId)
+  await disableCasePack(second.caseId, 0)
   expect(await (await w.read(subject.patientId)).json()).toEqual(original)
   const candidate = w.runtime.moduleHost.ports.resolve(DISEASE_PACK_DECLARATION_READ_PORT).findTriggerCandidates({ context: w.doctor.actor, scope: { kind: 'hospital' }, chiefComplaintText: '胸痛' }).find(row => row.packId === 'coronary-cad')!
   expect(candidate).toBeDefined()

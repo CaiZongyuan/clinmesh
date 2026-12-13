@@ -9,6 +9,14 @@ type Scope = Pick<RepositoryContext, 'workspaceId' | 'epoch'>
 export class PatientPackBindingRepository {
   constructor(readonly database: ClinMeshDatabase) {}
 
+  findEnrollmentPatient(scope: Scope, bindingId: string): string | undefined {
+    const row = this.database.driver.prepare(`
+      SELECT patient_id AS patientId FROM patient_pack_binding
+      WHERE workspace_id=? AND epoch=? AND binding_id=? AND binding_kind='enrollment'
+    `).get(scope.workspaceId, scope.epoch, bindingId)
+    return z.object({ patientId: z.string() }).optional().parse(row)?.patientId
+  }
+
   listSubject(scope: Scope, key: Pick<SubjectPackKey, 'subjectKind' | 'subjectId'>): SubjectPackBinding[] {
     return this.database.driver.prepare(`
       SELECT binding_id AS bindingId, binding_kind AS bindingKind, patient_id AS patientId, pack_id AS packId,
