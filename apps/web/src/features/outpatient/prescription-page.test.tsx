@@ -723,6 +723,24 @@ describe('PrescriptionPage（门诊单轨待签批变更）', () => {
     return renderPage({}, { initialChangeset: makeChangesetWithGroups([group]) })
   }
 
+  it('无需用药核对后重试只确认本次说明', async () => {
+    const { recorder } = renderStaleReason()
+    recorder.current!.failNextEdit(Response.json({ error: {
+      code: 'CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED', message: '须核对', details: { draftId: 'reason-932' },
+    } }, { status: 409 }))
+    const input = screen.getByRole('textbox', { name: '无需用药说明（选填）' })
+    fireEvent.change(input, { target: { value: '医生修改' } })
+    await screen.findByText(/说明尚未保存/)
+    fireEvent.change(input, { target: { value: '医生继续修改' } })
+    await userEvent.click(screen.getByRole('button', { name: '核对后重试保存' }))
+    await waitFor(() => expect(recorder.current!.edits[1]?.[0]?.operations).toEqual([
+      { kind: 'set', fieldPath: 'medicationConclusion.decision', value: 'no-medication' },
+      { kind: 'set', fieldPath: 'medicationConclusion.reason', value: '医生继续修改', adoptedFromDraftId: 'reason-932', confirmStale: true },
+    ]))
+    await waitFor(() => expect(screen.queryByText(/说明尚未保存/)).toBeNull())
+    expect(input).toHaveProperty('value', '医生继续修改')
+  })
+
   it('无需用药预填拒绝后继续输入并重试仍需核对', async () => {
     const { recorder } = renderStaleReason()
     const reject = () => recorder.current!.failNextEdit(Response.json({ error: {

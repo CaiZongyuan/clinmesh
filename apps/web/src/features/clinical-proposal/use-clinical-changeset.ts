@@ -56,6 +56,13 @@ interface SubjectEditQueue {
   readonly failedEdits: Map<string, { edit: EditGroupInput; error: unknown }>
 }
 
+export function rejectedStaleDraftId(error: unknown): string | undefined {
+  if (!(error instanceof ApiClientError) || error.status !== 409
+    || error.code !== CLINICAL_PROPOSAL_ERROR_CODES.CHANGESET_DRAFT_STALE_CONFIRMATION_REQUIRED) return undefined
+  const id = error.details?.draftId
+  return typeof id === 'string' && id.length > 0 ? id : undefined
+}
+
 function editGroupKey(edit: EditGroupInput): string {
   return JSON.stringify([edit.groupId ?? null, edit.groupKind, edit.investigationKind ?? null, edit.orderAction ?? null])
 }
@@ -311,15 +318,27 @@ export function useClinicalChangeset(options: UseClinicalChangesetOptions) {
     return cached ?? settled
   }, [queryClient, safeSubjectId, subjectKind, editChainRef, editFailureRef, flushCallbacksRef, failedEdits, retainFailedEdits])
 
+  const staleRetry = Array.from(failedEdits.values()).find(({ edit, error }) => {
+    const operation = edit.operations?.[0]
+    return operation?.kind === 'set' && operation.adoptedFromDraftId !== undefined
+      && operation.adoptedFromDraftId === rejectedStaleDraftId(error)
+  })
   const retryFailedEdits = useCallback(async () => {
+    // 只确认医生刚看到的那一条，输入变动或刷新失败队列后需重新核对。
+    if (staleRetry && !Array.from(failedEdits.values()).includes(staleRetry)) return
     const grouped = new Map<string, EditGroupInput>()
-    for (const { edit } of failedEdits.values()) {
+    for (const failure of failedEdits.values()) {
+      const { edit } = failure
+      const operation = edit.operations?.[0]
+      const operations = failure === staleRetry && operation?.kind === 'set'
+        ? [{ ...operation, confirmStale: true }]
+        : edit.operations
       const key = editGroupKey(edit), prior = grouped.get(key)
-      grouped.set(key, { ...edit, ...(edit.operations ? { operations: [...prior?.operations ?? [], ...edit.operations] } : {}) })
+      grouped.set(key, { ...edit, ...(operations ? { operations: [...prior?.operations ?? [], ...operations] } : {}) })
     }
     const edits = [...grouped.values()]
     for (let index = 0; index < edits.length; index += 16) await enqueueEdit(edits.slice(index, index + 16), { expectedRev: latestRevRef.current })
-  }, [enqueueEdit, failedEdits, latestRevRef])
+  }, [enqueueEdit, failedEdits, latestRevRef, staleRetry])
 
   const adoptMutation = useMutation({
     mutationFn: async (
@@ -521,6 +540,7 @@ export function useClinicalChangeset(options: UseClinicalChangesetOptions) {
     refreshChangeset,
     registerBeforeSignFlush,
     readCachedChangeset,
+    staleRetry: staleRetry?.edit.operations?.[0],
     retryFailedEdits,
     hasPendingEditFailure: retainFailedEdits && failedEdits.size > 0,
     pendingEditError: retainFailedEdits ? failedEdits.values().next().value?.error : null,
