@@ -2,6 +2,7 @@ import type { CarePlan } from '@clinmesh/contracts/care-plan'
 import type {
   CareWorkItemKind,
   CareWorkItemStatus,
+  CareWorkItemTier,
   FollowupCard,
   WorkItemReplyItem,
   WorkItemTriageResult,
@@ -115,6 +116,67 @@ const SEVERITY_RANK: Readonly<Record<FollowUpAbnormalitySeverity, number>> = {
   'urgent-red-flag': 2,
 }
 
+const TIER_RANK: Readonly<Record<CareWorkItemTier, number>> = {
+  scheduled: 0,
+  routine: 1,
+  'same-day-manual': 2,
+  'unreachable-overdue': 3,
+  'conflict-and-recall': 4,
+  'urgent-red-flag': 5,
+}
+
+export function maxWorkItemTier(left: CareWorkItemTier, right: CareWorkItemTier): CareWorkItemTier {
+  return TIER_RANK[right] > TIER_RANK[left] ? right : left
+}
+
+export function mergeMonotonicTriageResult(
+  previous: WorkItemTriageResult | null,
+  current: WorkItemTriageResult,
+): WorkItemTriageResult {
+  if (!previous) return current
+  const severity: FollowUpAbnormalitySeverity = SEVERITY_RANK[current.severity] >= SEVERITY_RANK[previous.severity]
+    ? current.severity
+    : previous.severity
+  const matchedRuleIds = [...new Set([...previous.matchedRuleIds, ...current.matchedRuleIds])]
+  const rationalesZh = [...new Set([...previous.rationalesZh, ...current.rationalesZh])]
+  let medicalGuidanceZh: string | undefined
+  if (previous.medicalGuidanceZh && current.medicalGuidanceZh) {
+    medicalGuidanceZh = previous.medicalGuidanceZh === current.medicalGuidanceZh
+      ? current.medicalGuidanceZh
+      : SEVERITY_RANK[current.severity] > SEVERITY_RANK[previous.severity]
+        ? `${current.medicalGuidanceZh} ${previous.medicalGuidanceZh}`
+        : `${previous.medicalGuidanceZh} ${current.medicalGuidanceZh}`
+  } else {
+    medicalGuidanceZh = current.medicalGuidanceZh ?? previous.medicalGuidanceZh
+  }
+  return {
+    severity,
+    matchedRuleIds,
+    rationalesZh,
+    ...(medicalGuidanceZh ? { medicalGuidanceZh } : {}),
+    urgentBypassQuietHours: previous.urgentBypassQuietHours || current.urgentBypassQuietHours,
+    evaluatedAt: current.evaluatedAt,
+  }
+}
+
+function matchesDerivedNumericRule(rule: FollowUpAbnormalityRule, value: number): boolean {
+  if (!Number.isFinite(value) || typeof rule.thresholdValue !== 'number') return false
+  switch (rule.operator) {
+    case 'lt':
+      return value < rule.thresholdValue
+    case 'lte':
+      return value <= rule.thresholdValue
+    case 'gt':
+      return value > rule.thresholdValue
+    case 'gte':
+      return value >= rule.thresholdValue
+    case 'eq':
+      return value === rule.thresholdValue
+    default:
+      return false
+  }
+}
+
 function matchesAbnormalityRule(rule: FollowUpAbnormalityRule, item: WorkItemReplyItem): boolean {
   if (item.presence === 'unknown' || item.presence === 'not-asked') return false
   switch (rule.operator) {
@@ -150,6 +212,7 @@ export function evaluateFollowUpAbnormalityRules(
   protocol: DiseasePackFollowUpProtocol,
   replyItems: readonly WorkItemReplyItem[],
   evaluatedAtIso: string,
+  derivedValues?: ReadonlyMap<string, number>,
 ): WorkItemTriageResult {
   const itemById = new Map(replyItems.map(item => [item.collectionItemId, item]))
   let highest: FollowUpAbnormalitySeverity = 'routine'
@@ -157,11 +220,16 @@ export function evaluateFollowUpAbnormalityRules(
   const rationalesZh: string[] = []
 
   for (const rule of protocol.abnormalityRules) {
-    if (rule.inputSource.kind !== 'collection-items') continue
-    const matched = rule.inputSource.collectionItemIds.some((collectionItemId) => {
-      const replyItem = itemById.get(collectionItemId)
-      return replyItem !== undefined && matchesAbnormalityRule(rule, replyItem)
-    })
+    let matched = false
+    if (rule.inputSource.kind === 'collection-items') {
+      matched = rule.inputSource.collectionItemIds.some((collectionItemId) => {
+        const replyItem = itemById.get(collectionItemId)
+        return replyItem !== undefined && matchesAbnormalityRule(rule, replyItem)
+      })
+    } else if (rule.inputSource.kind === 'derived-input') {
+      const derivedValue = derivedValues?.get(rule.inputSource.derivedInputId)
+      matched = derivedValue !== undefined && matchesDerivedNumericRule(rule, derivedValue)
+    }
     if (!matched) continue
     matchedRuleIds.push(rule.id)
     rationalesZh.push(rule.rationaleZh)
@@ -172,6 +240,7 @@ export function evaluateFollowUpAbnormalityRules(
 
   if (highest === 'urgent-red-flag') {
     const emergencyReferral = protocol.referralConditions.find(ref => ref.urgency === 'emergency')?.descriptionZh
+      ?? protocol.referralConditions.find(ref => ref.urgency === 'urgent')?.descriptionZh
     const details = [
       '检测到紧急警示症状，请立即前往急诊科就诊或拨打 120，切勿等待常规随访回复。',
       ...rationalesZh,

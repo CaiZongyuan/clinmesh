@@ -8,6 +8,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Input } from '@clinmesh/ui/components/input'
 import { Textarea } from '@clinmesh/ui/components/textarea'
 import { apiGet, apiMutation, newIdempotencyKey } from '../../shell/api-client.ts'
+import { formatShanghaiMinute } from '../../shell/workspace-format.ts'
 import { clinicalProposalQueryKeys, previewClinicalChangesetSign, signClinicalChangeset, useClinicalChangeset } from '../clinical-proposal/index.ts'
 import type { PlanProps } from './care-plan-actions.tsx'
 import { ProtocolFields } from './protocol-fields.tsx'
@@ -133,7 +134,7 @@ function PatientPlans({ session, patientId, caseId, controller }: PlanProps & { 
         {workItems.map(item => <li key={item.workItemId} className="flex flex-wrap items-center justify-between gap-2 rounded border px-2.5 py-1.5">
           <span>{item.followupCard.timepointLabelZh}</span>
           <span>{WORK_ITEM_STATUS_LABELS[item.status]} · {WORK_ITEM_TIER_LABELS[item.tier]}</span>
-          <time dateTime={item.dueAt}>{item.dueAt.slice(0, 16).replace('T', ' ')}</time>
+          <time dateTime={item.dueAt}>{formatShanghaiMinute(item.dueAt)}</time>
         </li>)}
       </ul>
     </section>}

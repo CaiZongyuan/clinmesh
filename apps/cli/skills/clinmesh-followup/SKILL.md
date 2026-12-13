@@ -20,9 +20,9 @@ clinmesh longitudinal work-item read --work-item-id <work-item-id>
 
 ## 人类本人处置（禁止智能体代调）
 
-`longitudinal.work-item.claim`、`longitudinal.work-item.record-contact`、`longitudinal.work-item.escalate` 与 `longitudinal.work-item.resolve` 均为 `identities: ['human']`、`mode: 'command'`、`risk: 'write'`，要求提供 `expectedRevision` 与 `--idempotency-key`。直接 Agent CLI 写调用仅在 `sandbox` 世界持显式 `evaluation` Capability Grant 时经受控路径放行，CLI 在发包前按 `worldMode`、Grant 授权清单（Grant allowlist）与 `purpose` 本地三步预检并以退出码 `3` 拒绝（`OPERATION_WORLD_NOT_ALLOWED`、`OPERATION_NOT_ALLOWED`、`OPERATION_IDENTITY_NOT_ALLOWED`；`live` 拒绝 `evaluation` 令牌返回 `401 AGENT_TOKEN_INVALID`）。随访护士无临床医嘱或照护计划签批权限。
+`longitudinal.work-item.claim`、`longitudinal.work-item.record-contact`、`longitudinal.work-item.escalate` 与 `longitudinal.work-item.resolve` 均为 `identities: ['human']`、`mode: 'command'`、`risk: 'write'`，已列入 `HUMAN_ONLY_NO_AGENT_GRANT_OPERATION_IDS` 人类专属硬黑名单，要求提供 `expectedRevision` 与 `--idempotency-key`。内置助手与全部外部 Agent Capability Grant（含 `sandbox` `evaluation` Grant）均严格禁止调用或提议上述 4 条命令（本地预检与服务端均以 `OPERATION_IDENTITY_NOT_ALLOWED` 拒绝；随访护士无临床医嘱或照护计划签批权限）。
 
-- `claim`：认领本岗位有权读取或处于单元池中的工作项；随访护士认领同步写入 `followup-claim` 照护团队记录。
+- `claim`：随访护士可认领本岗位有权读取或处于单元池中的工作项，并同步写入 `followup-claim` 照护团队记录；门诊医生须已具备该照护计划的个人写权方可认领（仅具单元池读权的非责任医生被拒绝）。
 - `record-contact`：登记人工联系是否接通、是否已通知、是否已实际交付入口及交付依据与电话核实摘要。未接通或未交付时保持 `pending-contact` 且 `replyDeadlineAt` 为空；仅首次实际交付写入 `deliveredAt` 与 `replyDeadlineAt`，同幂等键重放或后续联系绝不续期。
 - `escalate`：将工作项升级给责任医生，提升至人工升级队列。
 - `resolve`：人工结案须填写 `resolutionKind` 与 `resolutionNote`；面对面随访工作项（`in-person-followup`）尝试自动完成返回 `422 WORK_ITEM_IN_PERSON_REQUIRED`。患者已死亡或通道死亡关闭阻断继续交付与自动外发（`409 CARE_PLAN_PATIENT_DECEASED`），全渠道退订阻断自动外发（`409 PATIENT_CHANNEL_OPTED_OUT`）。

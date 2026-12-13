@@ -6,19 +6,27 @@ import { expect, it } from 'vitest'
 import { signClinicalChangesetResponseSchema, previewClinicalChangesetSignResponseSchema, editClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
 import { workItemListOutput, workItemMutationOutput, workItemReadOutput } from '@clinmesh/contracts/care-work-item'
 import { clinicalFactLedgerSchema } from '@clinmesh/contracts/clinical-fact-ledger'
+import { issueEntryResponseSchema } from '@clinmesh/contracts/patient-channel-issue'
+import { channelConsentSchema } from '@clinmesh/contracts/patient-channel'
 import { createClinMeshRuntime } from '../src/runtime.ts'
 import { WallBusinessClock, bindInProcessDelegatedSessionRequest, getPresetDefaultEnabledModuleIds } from '../src/kernel/index.ts'
 import { createAgentScopeResolverFromPorts, createProductionHisToolsBundle } from '../src/modules/agent-runtime/index.ts'
 import { CARE_TEAM_WRITE_PORT, IDENTITY_PORT, PATIENT_CHANNEL_PORT } from '../src/modules/identity/ports.ts'
 import { OUTPATIENT_REPORT_CLOSURE_EXTENSION_PORT } from '../src/modules/outpatient/ports.ts'
 import { DISEASE_PACK_DECLARATION_READ_PORT } from '../src/modules/clinical-evidence/ports.ts'
-import { CARE_WORK_ITEM_PORT, LONGITUDINAL_SCOPE_LOOKUP_PORT } from '../src/modules/longitudinal-care/ports.ts'
+import { CARE_WORK_ITEM_PORT, LONGITUDINAL_SCOPE_LOOKUP_PORT, PLAN_ACTION_PORT } from '../src/modules/longitudinal-care/ports.ts'
 import { PRESET_SMOKE_PASSWORD, createPresetSmokeRuntime, presetSmokeDoctor, presetSmokeLogin } from './fixtures/preset-smoke.ts'
 import { createFollowupNurseAccountFixture } from './fixtures/followup-nurse.ts'
 
 async function activatePlanInP03(
   harness: Awaited<ReturnType<typeof createPresetSmokeRuntime>>,
-  options?: { unitPool?: boolean; assignNurse?: boolean },
+  options?: {
+    unitPool?: boolean
+    assignNurse?: boolean
+    pack?: { packId: string; packVersion: string }
+    gender?: 'male' | 'female'
+    birthDate?: string
+  },
 ) {
   const { runtime } = harness
   const admin = await presetSmokeLogin(runtime, harness.adminEmail)
@@ -33,13 +41,16 @@ async function activatePlanInP03(
   const actor = (await runtime.resolvePort(IDENTITY_PORT).resolveSessionContext(new Headers(doctor.headers))).actor
   const patientId = randomUUID()
   runtime.fhir.forModule('identity').create(actor, {
-    resourceType: 'Patient', id: patientId, active: true, birthDate: '1965-05-12', name: [{ text: '合成随访患者' }],
+    resourceType: 'Patient', id: patientId, active: true,
+    ...(options?.birthDate === undefined ? { birthDate: '1965-05-12' } : options.birthDate ? { birthDate: options.birthDate } : {}),
+    ...(options?.gender ? { gender: options.gender } : {}),
+    name: [{ text: '合成随访患者' }],
   })
   const source = { subjectKind: 'patient' as const, subjectId: patientId }
   runtime.commands.runInTransaction(() => runtime.resolvePort(CARE_TEAM_WRITE_PORT).recordBackupDoctorTakeover(actor, {
     ...source, patientId, organizationId: actor.organizationId!, practitionerRoleId: actor.practitionerRoleId!,
   }))
-  const pack = { packId: 'coronary-cad', packVersion: '2026-12-11.r1' }
+  const pack = options?.pack ?? { packId: 'coronary-cad', packVersion: '2026-12-11.r1' }
   const patientPacks = `/api/his/v1/patients/${patientId}/disease-pack-bindings`
   expect((await doctor.post(`${patientPacks}/confirm`, {
     input: { packId: pack.packId, responsibility: { kind: 'patient', id: patientId }, expectedRevision: 0, reason: '长期随访', evidence: [{ kind: 'clinician-assessment', note: '合成评估' }] },
@@ -140,7 +151,14 @@ it('W4-9a P-03 全链路：时钟快进幂等生成、重启重放、安全约�
     expect(nurseListRes.status).toBe(200)
     expect(workItemListOutput.parse(await nurseListRes.json()).workItems.map(i => i.workItemId)).toEqual([t7Item.workItemId])
 
-    // 同科室其他医生在单元池中可读但未认领不可写（record-contact -> 403），非临床岗位（管理员）连读取也被拒（403）
+    // 同科室其他医生在单元池中可读但无个人写权，claim 与 record-contact 均返回 403；非临床岗位（管理员）连读取也被拒（403）
+    const otherClaimForbidden = await runtime.app.request(`/api/his/v1/longitudinal/work-items/${t7Item.workItemId}/claim`, {
+      method: 'POST',
+      headers: { ...otherDoctor.headers, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': randomUUID() },
+      body: JSON.stringify({ input: { expectedRevision: 1 } }),
+    })
+    expect(otherClaimForbidden.status, await otherClaimForbidden.clone().text()).toBe(403)
+
     const otherWriteForbidden = await runtime.app.request(`/api/his/v1/longitudinal/work-items/${t7Item.workItemId}/record-contact`, {
       method: 'POST',
       headers: { ...otherDoctor.headers, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': randomUUID() },
@@ -162,7 +180,7 @@ it('W4-9a P-03 全链路：时钟快进幂等生成、重启重放、安全约�
     const t30Item = afterT31.workItems.find(i => i.timepointId === 't-plus-30')!
     expect(t30Item.kind).toBe('in-person-followup')
 
-    // 4. hasOpenWork 在存在未终结工作项时为 true（即使计划置为 completed）
+    // 4. hasOpenWork 隔离验证：将 care_plan 置为 completed 后仍因未终结工作项返回 true（待后续验证全结案后恢复 false）
     const hasWork = runtime.resolvePort(OUTPATIENT_REPORT_CLOSURE_EXTENSION_PORT).hasOpenWork!
     expect(hasWork(actor)).toBe(true)
 
@@ -313,12 +331,35 @@ it('W4-9a P-03 全链路：时钟快进幂等生成、重启重放、安全约�
     })
     expect(replyResult.reportedFactIds).toHaveLength(2)
 
+    // 二次常规回复单调不降级：保持 pending-escalation、urgent-red-flag 及历史命中规则与就医指引
+    const routineFollowupReply = workItemPort.recordPatientReply(clockCtx, {
+      workItemId: t7Item.workItemId,
+      replyId: randomUUID(),
+      sourceReference: `FollowUpReply/${t7Item.workItemId}/r2`,
+      sourceVersion: '2',
+      items: [
+        { collectionItemId: 't7-chest-pain', presence: 'absent', rawAnswerText: '目前胸痛略有缓解' },
+        { collectionItemId: 't7-major-bleeding', presence: 'absent', rawAnswerText: '无黑便呕血' },
+      ],
+    }, randomUUID())
+    expect(routineFollowupReply.workItem).toMatchObject({
+      tier: 'urgent-red-flag',
+      status: 'pending-escalation',
+      escalatedToRoleId: actor.practitionerRoleId,
+    })
+    expect(routineFollowupReply.triageResult.severity).toBe('urgent-red-flag')
+    expect(routineFollowupReply.triageResult.urgentBypassQuietHours).toBe(true)
+    expect(routineFollowupReply.triageResult.matchedRuleIds).toEqual(expect.arrayContaining(replyResult.triageResult.matchedRuleIds))
+    expect(routineFollowupReply.triageResult.medicalGuidanceZh).toContain('急诊')
+    expect(routineFollowupReply.workItem.triageResult?.severity).toBe('urgent-red-flag')
+    expect(routineFollowupReply.workItem.triageResult?.medicalGuidanceZh).toContain('急诊')
+
     // 验证事实登记为 clinmesh-followup-reply 待采信（provisional + reported-unverified，未采信不参与评分与红线）
     const ledgerRes = await runtime.app.request(`/api/his/v1/patients/${patientId}/clinical-fact-ledger?subjectKind=care-plan&subjectId=${planId}`, { headers: doctor.headers })
     expect(ledgerRes.status, await ledgerRes.clone().text()).toBe(200)
     const ledger = clinicalFactLedgerSchema.parse(await ledgerRes.json())
     const followupFacts = ledger.facts.filter(f => f.provenance.sourceSystemId === 'clinmesh-followup-reply')
-    expect(followupFacts).toHaveLength(2)
+    expect(followupFacts).toHaveLength(4)
     expect(followupFacts.every(f => f.verificationStatus === 'provisional' && f.qualityFlags.includes('reported-unverified'))).toBe(true)
 
     // 随访护士不得签批临床计划/医嘱（403）
@@ -367,18 +408,80 @@ it('W4-9a P-03 全链路：时钟快进幂等生成、重启重放、安全约�
       input: { expectedRevision: t14Claim.revision, reason: '患者电话反映牙龈轻微出血并询问是否停药' },
     })
     expect(escalatedRes.status, await escalatedRes.clone().text()).toBe(200)
-    expect(workItemMutationOutput.parse(await escalatedRes.json()).data.workItem).toMatchObject({
+    expect(workItemMutationOutput.parse(await escalatedRes.clone().json()).data.workItem).toMatchObject({
       status: 'pending-escalation', tier: 'same-day-manual', escalatedToRoleId: actor.practitionerRoleId,
     })
 
-    // 13. 全渠道退订阻断自动触达 409 PATIENT_CHANNEL_OPTED_OUT；死亡阻断返回 409 CARE_PLAN_PATIENT_DECEASED 且不生成新工作项
-    runtime.database.driver.prepare(
-      "UPDATE patient_channel_consent SET status='opted-out' WHERE workspace_id=? AND epoch=? AND patient_id=?",
-    ).run(actor.workspaceId, actor.epoch, patientId)
+    // 人工升级后（pending-escalation + same-day-manual）再收到常规回复不会降级
+    const t14RoutineAfterEscalate = workItemPort.recordPatientReply(clockCtx, {
+      workItemId: t14Item.workItemId,
+      replyId: randomUUID(),
+      sourceReference: `FollowUpReply/${t14Item.workItemId}/r2`,
+      sourceVersion: '2',
+      items: [
+        { collectionItemId: 't14-minor-bleeding', presence: 'absent', rawAnswerText: '目前牙龈已无渗血' },
+      ],
+    }, randomUUID())
+    expect(t14RoutineAfterEscalate.workItem).toMatchObject({
+      tier: 'same-day-manual',
+      status: 'pending-escalation',
+      escalatedToRoleId: actor.practitionerRoleId,
+    })
+    expect(t14RoutineAfterEscalate.triageResult.severity).toBe('same-day-manual')
+
+    // 13. 经公开患者通道接口完成全渠道退订（不直接改库）-> 阻断自动触达 409 PATIENT_CHANNEL_OPTED_OUT；死亡阻断返回 409 CARE_PLAN_PATIENT_DECEASED
+    channelPort.registerResolver('followup', (target) => (
+      target.scopeId === t7Item.workItemId ? { patientId, canIssue: true } : undefined
+    ))
+    const entryIssueRes = await runtime.app.request('/api/his/v1/identity/patient-channel/entries', {
+      method: 'POST',
+      headers: { ...doctor.headers, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': randomUUID() },
+      body: JSON.stringify({ input: { scopeKind: 'followup', scopeId: t7Item.workItemId } }),
+    })
+    expect(entryIssueRes.status, await entryIssueRes.clone().text()).toBe(200)
+    const { entryToken } = issueEntryResponseSchema.parse(await entryIssueRes.json())
+    expect(entryToken).toBeDefined()
+    const exchangeRes = await runtime.app.request('/api/patient-channel/exchange', {
+      method: 'POST',
+      headers: { origin: 'http://localhost', 'content-type': 'application/json' },
+      body: JSON.stringify({ entryToken: entryToken!, birthDate: '1965-05-12' }),
+    })
+    expect(exchangeRes.status, await exchangeRes.clone().text()).toBe(200)
+    const patientCookie = exchangeRes.headers.get('set-cookie')!.split(';', 1)[0]!
+    const optOutRes = await runtime.app.request('/api/patient-channel/consent/opt-out', {
+      method: 'POST',
+      headers: { origin: 'http://localhost', 'content-type': 'application/json', cookie: patientCookie },
+      body: JSON.stringify({}),
+    })
+    expect(optOutRes.status, await optOutRes.clone().text()).toBe(200)
+    expect(channelConsentSchema.parse(await optOutRes.json())).toEqual({ status: 'opted-out' })
     expect(() => workItemPort.assertAutomaticOutreachEligible(clockCtx, t7Item.workItemId)).toThrowError(expect.objectContaining({ status: 409, code: 'PATIENT_CHANNEL_OPTED_OUT' }))
 
     channelPort.closeForDeath({ workspaceId: actor.workspaceId, epoch: actor.epoch, patientId })
     expect(() => workItemPort.assertAutomaticOutreachEligible(clockCtx, t7Item.workItemId)).toThrowError(expect.objectContaining({ status: 409, code: 'CARE_PLAN_PATIENT_DECEASED' }))
+
+    // 14. hasOpenWork 真正隔离验证：将 care_plan 置为 completed，剩余未终结工作项使 hasOpenWork 为 true；全部结案后变为 false
+    runtime.database.driver.prepare(
+      "UPDATE care_plan SET status = 'completed', termination_reason = '已完成随访周期' WHERE workspace_id = ? AND epoch = ? AND plan_id = ?",
+    ).run(actor.workspaceId, actor.epoch, planId)
+    expect(hasWork(actor)).toBe(true)
+
+    const resolveT7 = await postNurse(`/api/his/v1/longitudinal/work-items/${t7Item.workItemId}/resolve`, {
+      input: { expectedRevision: routineFollowupReply.workItem.revision, mode: 'manual', resolutionKind: 'manual-resolved', resolutionNote: '急诊处置后随访结案' },
+    })
+    expect(resolveT7.status, await resolveT7.clone().text()).toBe(200)
+    const resolveT14Key = randomUUID()
+    const resolveT14Body = { input: { expectedRevision: t14RoutineAfterEscalate.workItem.revision, mode: 'manual', resolutionKind: 'manual-resolved', resolutionNote: '已由医生电话核实结案' } }
+    const resolveT14 = await postNurse(`/api/his/v1/longitudinal/work-items/${t14Item.workItemId}/resolve`, resolveT14Body, resolveT14Key)
+    expect(resolveT14.status, await resolveT14.clone().text()).toBe(200)
+    expect(hasWork(actor)).toBe(false)
+
+    // 15. 终态原处置人回执重放豁免：关闭计划照护团队后，原结案护士仍可凭原幂等键恢复 resolve 回执
+    runtime.commands.runInTransaction(() => runtime.resolvePort(CARE_TEAM_WRITE_PORT).closeLongitudinalSubject(actor, {
+      subjectKind: 'care-plan', subjectId: planId,
+    }))
+    const terminalReplay = await postNurse(`/api/his/v1/longitudinal/work-items/${t14Item.workItemId}/resolve`, resolveT14Body, resolveT14Key)
+    expect(terminalReplay.status, await terminalReplay.clone().text()).toBe(200)
   } finally {
     await harness.close()
   }
@@ -434,7 +537,7 @@ it('W4-9a sandbox × full-hospital：重放、重启恢复与死亡患者不生�
 
     const pack = { packId: 'coronary-cad', packVersion: '2026-12-11.r1' }
     const protocol = runtime.moduleHost.ports.resolve(DISEASE_PACK_DECLARATION_READ_PORT).getDeclaration(pack.packId, pack.packVersion)!.followUpProtocols[0]!
-    // 死亡患者无法签批生效照护计划
+    // 死亡患者无法制订/签批生效照护计划（真实 edit 请求校验 409 CARE_PLAN_PATIENT_DECEASED）
     for (const id of [alivePatientId, deceasedPatientId]) {
       const base = `/api/his/v1/patients/${id}/disease-pack-bindings`
       await runtime.app.request(`${base}/confirm`, {
@@ -446,6 +549,91 @@ it('W4-9a sandbox × full-hospital：重放、重启恢复与死亡患者不生�
         body: JSON.stringify({ input: { subjectKind: 'patient', subjectId: id, ...pack, expectedRevision: 0, reason: '随访' } }),
       })
     }
+
+    const deceasedSource = { subjectKind: 'patient' as const, subjectId: deceasedPatientId }
+    const deceasedDraftValue = { patientId: deceasedPatientId, actions: [{ ...pack, kind: 'activate' as const, bindingRevision: 1, decisionId: 'followup.main', protocol, goals: ['控制血脂'], reason: '随访', unitPool: true }] }
+    const deceasedEditRes = await runtime.app.request('/api/his/v1/clinical-changesets/actions/edit', {
+      method: 'POST', headers: { ...doctorHeaders, 'idempotency-key': randomUUID() },
+      body: JSON.stringify({ input: { ...deceasedSource, expectedRev: 0, edits: [{ groupKind: 'longitudinal-action', operations: [{ kind: 'set', fieldPath: 'longitudinal.actions', value: deceasedDraftValue }] }] } }),
+    })
+    expect(deceasedEditRes.status, await deceasedEditRes.clone().text()).toBe(409)
+    expect(await deceasedEditRes.json()).toMatchObject({ error: { code: 'CARE_PLAN_PATIENT_DECEASED' } })
+
+    // 另一名在世患者先生成草稿并预演，再标记死亡 -> preview-sign 与 sign 真实请求均返回 409 CARE_PLAN_PATIENT_DECEASED
+    const lateDeceasedPatientId = randomUUID()
+    runtime.fhir.forModule('identity').create(actor, {
+      resourceType: 'Patient', id: lateDeceasedPatientId, active: true, birthDate: '1962-03-03', name: [{ text: '预演后死亡患者' }],
+    })
+    runtime.commands.runInTransaction(() => runtime.moduleHost.ports.resolve(CARE_TEAM_WRITE_PORT).recordBackupDoctorTakeover(actor, {
+      subjectKind: 'patient', subjectId: lateDeceasedPatientId, patientId: lateDeceasedPatientId, organizationId: actor.organizationId!, practitionerRoleId: actor.practitionerRoleId!,
+    }))
+    const lateBase = `/api/his/v1/patients/${lateDeceasedPatientId}/disease-pack-bindings`
+    expect((await runtime.app.request(`${lateBase}/confirm`, {
+      method: 'POST', headers: { ...doctorHeaders, 'idempotency-key': randomUUID() },
+      body: JSON.stringify({ input: { packId: pack.packId, responsibility: { kind: 'patient', id: lateDeceasedPatientId }, expectedRevision: 0, reason: '随访', evidence: [{ kind: 'clinician-assessment', note: '合成' }] } }),
+    })).status).toBe(200)
+    expect((await runtime.app.request(`${lateBase}/adopt`, {
+      method: 'POST', headers: { ...doctorHeaders, 'idempotency-key': randomUUID() },
+      body: JSON.stringify({ input: { subjectKind: 'patient', subjectId: lateDeceasedPatientId, ...pack, expectedRevision: 0, reason: '随访' } }),
+    })).status).toBe(200)
+    const lateSource = { subjectKind: 'patient' as const, subjectId: lateDeceasedPatientId }
+    const lateValue = { patientId: lateDeceasedPatientId, actions: [{ ...pack, kind: 'activate' as const, bindingRevision: 1, decisionId: 'followup.main', protocol, goals: ['控制血脂'], reason: '随访' }] }
+    const lateEd = editClinicalChangesetResponseSchema.parse(await (await runtime.app.request('/api/his/v1/clinical-changesets/actions/edit', {
+      method: 'POST', headers: { ...doctorHeaders, 'idempotency-key': randomUUID() },
+      body: JSON.stringify({ input: { ...lateSource, expectedRev: 0, edits: [{ groupKind: 'longitudinal-action', operations: [{ kind: 'set', fieldPath: 'longitudinal.actions', value: lateValue }] }] } }),
+    })).json()).data.changeset
+    const lateGroupId = lateEd.groups[0]!.groupId
+    const latePv = previewClinicalChangesetSignResponseSchema.parse(await (await runtime.app.request('/api/his/v1/clinical-changesets/actions/preview-sign', {
+      method: 'POST', headers: { ...doctorHeaders, 'idempotency-key': randomUUID() },
+      body: JSON.stringify({ input: { ...lateSource, expectedRev: lateEd.rev, selectedGroupIds: [lateGroupId] } }),
+    })).json())
+    const latePatientRes = runtime.fhir.forModule('identity').read(actor, 'Patient', lateDeceasedPatientId)
+    runtime.fhir.forModule('identity').update(actor, { ...latePatientRes, deceasedBoolean: true }, latePatientRes.meta!.versionId!)
+    const latePreviewAfterDeath = await runtime.app.request('/api/his/v1/clinical-changesets/actions/preview-sign', {
+      method: 'POST', headers: { ...doctorHeaders, 'idempotency-key': randomUUID() },
+      body: JSON.stringify({ input: { ...lateSource, expectedRev: lateEd.rev, selectedGroupIds: [lateGroupId] } }),
+    })
+    expect(latePreviewAfterDeath.status, await latePreviewAfterDeath.clone().text()).toBe(409)
+    expect(await latePreviewAfterDeath.json()).toMatchObject({ error: { code: 'CARE_PLAN_PATIENT_DECEASED' } })
+    const lateSignAfterDeath = await runtime.app.request('/api/his/v1/clinical-changesets/actions/sign', {
+      method: 'POST', headers: { ...doctorHeaders, 'idempotency-key': randomUUID() },
+      body: JSON.stringify({ input: { ...lateSource, expectedRev: lateEd.rev, selectedGroupIds: [lateGroupId], previewDigest: latePv.payloadDigest, expectedVersions: latePv.expectedVersions } }),
+    })
+    expect(lateSignAfterDeath.status, await lateSignAfterDeath.clone().text()).toBe(409)
+    expect(await lateSignAfterDeath.json()).toMatchObject({ error: { code: 'CARE_PLAN_PATIENT_DECEASED' } })
+
+    // 另一位在世患者用于验证切换 Epoch 后旧世代仍有未到期时点时触发旧世代扫描也不产生脏写
+    const epochGuardPatientId = randomUUID()
+    runtime.fhir.forModule('identity').create(actor, {
+      resourceType: 'Patient', id: epochGuardPatientId, active: true, birthDate: '1963-04-04', name: [{ text: '切世代守卫患者' }],
+    })
+    runtime.commands.runInTransaction(() => runtime.moduleHost.ports.resolve(CARE_TEAM_WRITE_PORT).recordBackupDoctorTakeover(actor, {
+      subjectKind: 'patient', subjectId: epochGuardPatientId, patientId: epochGuardPatientId, organizationId: actor.organizationId!, practitionerRoleId: actor.practitionerRoleId!,
+    }))
+    const guardBase = `/api/his/v1/patients/${epochGuardPatientId}/disease-pack-bindings`
+    expect((await runtime.app.request(`${guardBase}/confirm`, {
+      method: 'POST', headers: { ...doctorHeaders, 'idempotency-key': randomUUID() },
+      body: JSON.stringify({ input: { packId: pack.packId, responsibility: { kind: 'patient', id: epochGuardPatientId }, expectedRevision: 0, reason: '随访', evidence: [{ kind: 'clinician-assessment', note: '合成' }] } }),
+    })).status).toBe(200)
+    expect((await runtime.app.request(`${guardBase}/adopt`, {
+      method: 'POST', headers: { ...doctorHeaders, 'idempotency-key': randomUUID() },
+      body: JSON.stringify({ input: { subjectKind: 'patient', subjectId: epochGuardPatientId, ...pack, expectedRevision: 0, reason: '随访' } }),
+    })).status).toBe(200)
+    const guardSource = { subjectKind: 'patient' as const, subjectId: epochGuardPatientId }
+    const guardValue = { patientId: epochGuardPatientId, actions: [{ ...pack, kind: 'activate' as const, bindingRevision: 1, decisionId: 'followup.main', protocol, goals: ['控制血脂'], reason: '随访' }] }
+    const guardEd = editClinicalChangesetResponseSchema.parse(await (await runtime.app.request('/api/his/v1/clinical-changesets/actions/edit', {
+      method: 'POST', headers: { ...doctorHeaders, 'idempotency-key': randomUUID() },
+      body: JSON.stringify({ input: { ...guardSource, expectedRev: 0, edits: [{ groupKind: 'longitudinal-action', operations: [{ kind: 'set', fieldPath: 'longitudinal.actions', value: guardValue }] }] } }),
+    })).json()).data.changeset
+    const guardGroupId = guardEd.groups[0]!.groupId
+    const guardPv = previewClinicalChangesetSignResponseSchema.parse(await (await runtime.app.request('/api/his/v1/clinical-changesets/actions/preview-sign', {
+      method: 'POST', headers: { ...doctorHeaders, 'idempotency-key': randomUUID() },
+      body: JSON.stringify({ input: { ...guardSource, expectedRev: guardEd.rev, selectedGroupIds: [guardGroupId] } }),
+    })).json())
+    expect((await runtime.app.request('/api/his/v1/clinical-changesets/actions/sign', {
+      method: 'POST', headers: { ...doctorHeaders, 'idempotency-key': randomUUID() },
+      body: JSON.stringify({ input: { ...guardSource, expectedRev: guardEd.rev, selectedGroupIds: [guardGroupId], previewDigest: guardPv.payloadDigest, expectedVersions: guardPv.expectedVersions } }),
+    })).status).toBe(200)
 
     // 为在世患者签批生效计划
     const source = { subjectKind: 'patient' as const, subjectId: alivePatientId }
@@ -508,7 +696,10 @@ it('W4-9a sandbox × full-hospital：重放、重启恢复与死亡患者不生�
     ).get(actor.workspaceId, actor.epoch, alivePatientId) as { total: number }).total
     expect(afterDeceasedCount).toBe(1)
 
-    // 切换 Epoch 后旧 Epoch 推进不产生脏写
+    // 切换 Epoch 后主动触发旧世代扫描（此时 epochGuardPatientId 尚有 T+30 未生成），验证旧世代与新世代均无脏写
+    const oldEpochCountBeforeReset = (runtime.database.driver.prepare(
+      'SELECT COUNT(*) AS total FROM care_work_item WHERE workspace_id=? AND epoch=?',
+    ).get(actor.workspaceId, actor.epoch) as { total: number }).total
     const resetRes = await runtime.app.request(`/api/sim/v1/scenario-runs/${actor.scenarioRunId}/actions/reset`, {
       method: 'POST',
       headers: { cookie: admin.cookie, 'x-clinmesh-practitioner-role': admin.context.actor.practitionerRoleId!, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': randomUUID() },
@@ -517,10 +708,154 @@ it('W4-9a sandbox × full-hospital：重放、重启恢复与死亡患者不生�
     expect(resetRes.status, await resetRes.clone().text()).toBe(200)
     const newEpoch = (runtime.database.driver.prepare('SELECT active_epoch FROM workspace WHERE workspace_id=?').get(actor.workspaceId) as { active_epoch: string }).active_epoch
     expect(newEpoch).not.toBe(actor.epoch)
+
+    // 在旧 Epoch 上推进超过 T+30 并等待到期扫描完成 -> 旧世代不应新增工作项，新世代亦为 0
+    const t45 = new Date(Date.parse(t15) + 30 * 86_400_000).toISOString()
+    try {
+      runtime.businessClock.advanceTo(clockCtx, t45)
+    } catch {
+      // 若时钟自身按活动世代拒绝旧 Epoch 推进，亦符合隔离预期；随后仍显式等待扫描队列
+    }
+    await runtime.businessClock.waitForDueWork(clockCtx)
+    const oldEpochCountAfterReset = (runtime.database.driver.prepare(
+      'SELECT COUNT(*) AS total FROM care_work_item WHERE workspace_id=? AND epoch=?',
+    ).get(actor.workspaceId, actor.epoch) as { total: number }).total
+    expect(oldEpochCountAfterReset).toBe(oldEpochCountBeforeReset)
     const newEpochCount = (runtime.database.driver.prepare('SELECT COUNT(*) AS total FROM care_work_item WHERE workspace_id=? AND epoch=?').get(actor.workspaceId, newEpoch) as { total: number }).total
     expect(newEpochCount).toBe(0)
   } finally {
     await runtime.close()
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it('W4-9a 安全回归：无权医生不可跨患者探测死亡状态；T2DM derived-input eGFR<30 触发红旗；beforeReplay 复核主体读权', async () => {
+  let wallMs = Date.parse('2026-06-01T02:00:00.000Z') // 10:00 Asia/Shanghai
+  const harness = await createPresetSmokeRuntime('p-03', { now: () => new Date(wallMs) })
+  try {
+    const { runtime } = harness
+    const { doctor, otherDoctor, nurse, nurseHeaders, actor, patientId, planId, protocol } = await activatePlanInP03(harness, {
+      unitPool: false,
+      assignNurse: true,
+      pack: { packId: 't2dm-renal-care', packVersion: '2026-12-11.r1' },
+      gender: 'male',
+      birthDate: '1956-05-12',
+    })
+    const clockCtx = { workspaceId: actor.workspaceId, epoch: actor.epoch, scenarioRunId: actor.scenarioRunId }
+    const advanceWallTo = async (iso: string) => {
+      wallMs = Date.parse(iso)
+      if (runtime.businessClock instanceof WallBusinessClock) {
+        runtime.businessClock.triggerTick(clockCtx)
+      } else {
+        runtime.businessClock.advanceTo(clockCtx, iso)
+      }
+      await runtime.businessClock.waitForDueWork(clockCtx)
+    }
+
+    // 1. P0：无权医生探测死亡患者应返回 403 ROLE_NOT_ALLOWED（不得泄露 409 CARE_PLAN_PATIENT_DECEASED），有权医生返回 409 CARE_PLAN_PATIENT_DECEASED
+    const deceasedPatientId = randomUUID()
+    runtime.fhir.forModule('identity').create(actor, {
+      resourceType: 'Patient', id: deceasedPatientId, active: true, birthDate: '1958-08-08', gender: 'male',
+      deceasedBoolean: true, name: [{ text: '合成死亡探测患者' }],
+    })
+    runtime.commands.runInTransaction(() => runtime.resolvePort(CARE_TEAM_WRITE_PORT).recordBackupDoctorTakeover(actor, {
+      subjectKind: 'patient', subjectId: deceasedPatientId, patientId: deceasedPatientId,
+      organizationId: actor.organizationId!, practitionerRoleId: actor.practitionerRoleId!,
+    }))
+    const deceasedDraft = {
+      patientId: deceasedPatientId,
+      actions: [{
+        packId: 't2dm-renal-care', packVersion: '2026-12-11.r1', kind: 'activate' as const,
+        bindingRevision: 1, decisionId: 'followup.main', protocol, goals: ['监测肾功能'], reason: '随访',
+      }],
+    }
+    const unauthorizedProbe = await otherDoctor.post('/api/his/v1/clinical-changesets/actions/edit', {
+      input: {
+        subjectKind: 'patient', subjectId: deceasedPatientId, expectedRev: 0,
+        edits: [{ groupKind: 'longitudinal-action', operations: [{ kind: 'set', fieldPath: 'longitudinal.actions', value: deceasedDraft }] }],
+      },
+    })
+    expect(unauthorizedProbe.status, await unauthorizedProbe.clone().text()).toBe(403)
+    expect(await unauthorizedProbe.json()).toMatchObject({ error: { code: 'ROLE_NOT_ALLOWED' } })
+
+    // 直接通过 PLAN_ACTION_PORT.validate 探测死亡患者，也必须先鉴权返回 403 ROLE_NOT_ALLOWED 而非泄露 409 CARE_PLAN_PATIENT_DECEASED
+    const otherActor = (await runtime.resolvePort(IDENTITY_PORT).resolveSessionContext(new Headers(otherDoctor.headers))).actor
+    const planActionsPort = runtime.resolvePort(PLAN_ACTION_PORT)
+    expect(() => planActionsPort.validate(otherActor, { subjectKind: 'patient', subjectId: deceasedPatientId }, deceasedDraft))
+      .toThrowError(expect.objectContaining({ status: 403, code: 'ROLE_NOT_ALLOWED' }))
+
+    const authorizedDeceased = await doctor.post('/api/his/v1/clinical-changesets/actions/edit', {
+      input: {
+        subjectKind: 'patient', subjectId: deceasedPatientId, expectedRev: 0,
+        edits: [{ groupKind: 'longitudinal-action', operations: [{ kind: 'set', fieldPath: 'longitudinal.actions', value: deceasedDraft }] }],
+      },
+    })
+    expect(authorizedDeceased.status, await authorizedDeceased.clone().text()).toBe(409)
+    expect(await authorizedDeceased.json()).toMatchObject({ error: { code: 'CARE_PLAN_PATIENT_DECEASED' } })
+
+    // 2. P1：T2DM 随访 T+14 derived-input 判定：unknown/not-asked 不触发，高肌酐 260 umol/L（eGFR < 30）触发 t2dm-fu-egfr-below-30 urgent-red-flag
+    const startMs = Date.parse(runtime.businessClock.now(clockCtx))
+    await advanceWallTo(new Date(startMs + 15 * 86_400_000).toISOString())
+    const items = workItemListOutput.parse(await (await runtime.app.request(
+      `/api/his/v1/longitudinal/work-items?patientId=${patientId}`, { headers: doctor.headers },
+    )).json()).workItems
+    const t14 = items.find(item => item.timepointId === 't-plus-14')!
+    expect(t14).toBeDefined()
+
+    const workItemPort = runtime.resolvePort(CARE_WORK_ITEM_PORT)
+    const unknownReply = workItemPort.recordPatientReply(clockCtx, {
+      workItemId: t14.workItemId,
+      replyId: randomUUID(),
+      sourceReference: `FollowUpReply/${t14.workItemId}/r-unknown`,
+      sourceVersion: '1',
+      items: [
+        { collectionItemId: 't14-serum-creatinine', presence: 'unknown', rawAnswerText: '尚未拿到化验单' },
+      ],
+    }, randomUUID())
+    expect(unknownReply.triageResult.severity).toBe('routine')
+    expect(unknownReply.triageResult.matchedRuleIds).toEqual([])
+
+    const highCreatinineReply = workItemPort.recordPatientReply(clockCtx, {
+      workItemId: t14.workItemId,
+      replyId: randomUUID(),
+      sourceReference: `FollowUpReply/${t14.workItemId}/r-egfr`,
+      sourceVersion: '2',
+      items: [
+        { collectionItemId: 't14-serum-creatinine', presence: 'present', numericValue: 260, rawAnswerText: '血肌酐 260 umol/L' },
+      ],
+    }, randomUUID())
+    expect(highCreatinineReply.triageResult.severity).toBe('urgent-red-flag')
+    expect(highCreatinineReply.triageResult.matchedRuleIds).toContain('t2dm-fu-egfr-below-30')
+    expect(highCreatinineReply.triageResult.urgentBypassQuietHours).toBe(true)
+    expect(highCreatinineReply.triageResult.medicalGuidanceZh).toContain('急诊')
+    expect(highCreatinineReply.workItem).toMatchObject({ tier: 'urgent-red-flag', status: 'pending-escalation' })
+
+    // 3. P2：beforeReplay 复核主体读权——非终态工作项在随访护士被移出照护团队后，重放原幂等键返回 403
+    const t7 = items.find(item => item.timepointId === 't-plus-7')!
+    const postNurse = (path: string, body: unknown, key: string) => runtime.app.request(path, {
+      method: 'POST',
+      headers: { ...nurseHeaders, origin: 'http://localhost', 'content-type': 'application/json', 'idempotency-key': key },
+      body: JSON.stringify(body),
+    })
+    const claimKey = randomUUID()
+    const claimBody = { input: { expectedRevision: t7.revision } }
+    expect((await postNurse(`/api/his/v1/longitudinal/work-items/${t7.workItemId}/claim`, claimBody, claimKey)).status).toBe(200)
+    const contactKey = randomUUID()
+    const contactBody = { input: { expectedRevision: t7.revision + 1, connected: false, notified: false, entryDelivered: false, outcome: 'unreachable' } }
+    expect((await postNurse(`/api/his/v1/longitudinal/work-items/${t7.workItemId}/record-contact`, contactBody, contactKey)).status).toBe(200)
+    const escalateKey = randomUUID()
+    const escalateBody = { input: { expectedRevision: t7.revision + 2, reason: '需责任医生核查' } }
+    expect((await postNurse(`/api/his/v1/longitudinal/work-items/${t7.workItemId}/escalate`, escalateBody, escalateKey)).status).toBe(200)
+
+    // 关闭该计划的照护团队授权（工作项仍非终态）-> 护士重放 claim/record-contact/escalate 均应 403
+    runtime.commands.runInTransaction(() => runtime.resolvePort(CARE_TEAM_WRITE_PORT).closeLongitudinalSubject(actor, {
+      subjectKind: 'care-plan', subjectId: planId,
+    }))
+    expect((await postNurse(`/api/his/v1/longitudinal/work-items/${t7.workItemId}/claim`, claimBody, claimKey)).status).toBe(403)
+    expect((await postNurse(`/api/his/v1/longitudinal/work-items/${t7.workItemId}/record-contact`, contactBody, contactKey)).status).toBe(403)
+    expect((await postNurse(`/api/his/v1/longitudinal/work-items/${t7.workItemId}/escalate`, escalateBody, escalateKey)).status).toBe(403)
+    expect(nurse.practitionerRoleId).toBeTruthy()
+  } finally {
+    await harness.close()
   }
 })
