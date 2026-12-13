@@ -96,6 +96,7 @@ export function planActions(context: ModuleRegistrationContext): PlanActions {
 
   function prepare(actor: ActorContext, source: PlanSource, draft: PlanDraft) {
     const { patientId } = draft
+    const { scope, transaction, bindings, enabled, organizationId, authorRoleId, originEncounterId, decisionFor } = resolve(actor, source, patientId)
     const patientResource = fhir.tryRead(actor, 'Patient', patientId)
     const channelStatus = ports.tryResolve(PATIENT_CHANNEL_PORT)?.consentState({
       workspaceId: actor.workspaceId, epoch: actor.epoch, patientId,
@@ -103,7 +104,6 @@ export function planActions(context: ModuleRegistrationContext): PlanActions {
     if (patientResource?.deceasedBoolean === true || Boolean(patientResource?.deceasedDateTime) || channelStatus === 'death-closed') {
       throw new WorkItemError('CARE_PLAN_PATIENT_DECEASED', 409, '患者已死亡，禁止创建或生效照护计划')
     }
-    const { scope, transaction, bindings, enabled, organizationId, authorRoleId, originEncounterId, decisionFor } = resolve(actor, source, patientId)
     const versions: Record<string, string> = {}
     const entries = draft.actions.map(action => {
       const { packId, packVersion, protocol, bindingRevision, nurseRoleId } = action

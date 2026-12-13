@@ -20,9 +20,12 @@ import {
   type WorkItemTriageResult,
 } from '@clinmesh/contracts/care-work-item'
 import type { ClinicalFactCategory } from '@clinmesh/contracts/clinical-fact-ledger'
-import type { FollowUpCollectionItem } from '@clinmesh/contracts/disease-pack-declarations'
+import type { DiseasePackFollowUpProtocol, FollowUpCollectionItem } from '@clinmesh/contracts/disease-pack-declarations'
+import type { ScorableFact } from '@clinmesh/contracts/disease-pack-operators'
+import { getPlatformOperator } from '@clinmesh/core/platform-operators'
 import {
   PATIENT_CHANNEL_PORT as OUTBOUND_NOTIFICATION_PORT,
+  ageAt,
   resolveActorKind,
   type ActorContext,
   type ModuleRegistrationContext,
@@ -43,6 +46,8 @@ import {
   evaluateFollowUpAbnormalityRules,
   isTerminalWorkItemStatus,
   isWithinQuietHoursAllowedWindow,
+  maxWorkItemTier,
+  mergeMonotonicTriageResult,
 } from '../domain/work-item-rules.ts'
 import { workItemStore, type DueFollowupCandidatePayload } from './work-item-store.ts'
 
@@ -93,6 +98,107 @@ export function createWorkItemService(context: ModuleRegistrationContext) {
       access.assertSubjectWrite(actor, subject)
     }
     return item
+  }
+
+  function assertReplayAccessible(
+    actor: ActorContext,
+    workItemId: string,
+    operation: 'claim' | 'record-contact' | 'escalate' | 'resolve',
+  ): void {
+    workspaces.assertCurrent(actor, actor.scenarioRunId)
+    const { practitionerRoleId } = assertHumanDispositionActor(actor)
+    const existing = store.get(actor, workItemId)
+    // 参照 longitudinal-care/module.ts 对终态原处置人的豁免：结案后若照护团队关闭，原处置人仍可凭原幂等键恢复终态回执。
+    if (
+      operation === 'resolve'
+      && existing
+      && isTerminalWorkItemStatus(existing.status)
+      && existing.resolvedByRoleId === practitionerRoleId
+    ) {
+      return
+    }
+    requireAccessibleItem(actor, workItemId, 'read')
+  }
+
+  function computeDerivedInputValues(
+    actor: ActorContext,
+    patientId: string,
+    workItemId: string,
+    protocol: DiseasePackFollowUpProtocol,
+    cardItemById: ReadonlyMap<string, FollowUpCollectionItem>,
+    replyItems: ReadonlyArray<{
+      readonly collectionItemId: string
+      readonly conceptCode: string
+      readonly presence: 'present' | 'absent' | 'unknown' | 'not-asked'
+      readonly numericValue?: number | undefined
+      readonly rawAnswerText: string
+      readonly reportedFactId?: string | undefined
+    }>,
+    nowIso: string,
+  ): ReadonlyMap<string, number> {
+    const derivedValues = new Map<string, number>()
+    if (protocol.derivedInputs.length === 0) return derivedValues
+    const patient = fhir.tryRead(actor, 'Patient', patientId)
+    const birthDate = typeof patient?.birthDate === 'string' ? patient.birthDate : undefined
+    const computedAge = birthDate ? ageAt(birthDate, nowIso) : undefined
+    const ageYears = computedAge && computedAge.ageYears >= 0 ? computedAge.ageYears : null
+    const sex: 'male' | 'female' | 'unknown' = patient?.gender === 'male' || patient?.gender === 'female'
+      ? patient.gender
+      : 'unknown'
+
+    for (const derived of protocol.derivedInputs) {
+      const operator = getPlatformOperator(derived.operatorId, derived.operatorVersion)
+      if (!operator) continue
+      const sourceCodes = new Set(derived.sourceCollectionConceptCodes)
+      const presentFactsByCode = new Map<string, ScorableFact[]>()
+      for (const replyItem of replyItems) {
+        if (!sourceCodes.has(replyItem.conceptCode)) continue
+        if (replyItem.presence !== 'present') continue
+        if (typeof replyItem.numericValue !== 'number' || !Number.isFinite(replyItem.numericValue)) continue
+        const cardItem = cardItemById.get(replyItem.collectionItemId)
+        if (!cardItem) continue
+        const fact: ScorableFact = {
+          factId: replyItem.reportedFactId ?? `${workItemId}:${replyItem.collectionItemId}`,
+          category: mapCollectionItemToFactCategory(cardItem),
+          itemCode: {
+            code: cardItem.conceptCode,
+            system: 'urn:clinmesh:followup-concept',
+            display: cardItem.labelZh,
+          },
+          presence: 'present',
+          value: {
+            rawText: replyItem.rawAnswerText,
+            normalizedValue: cardItem.unit
+              ? { value: replyItem.numericValue, unit: cardItem.unit }
+              : replyItem.numericValue,
+          },
+          effectiveAt: nowIso,
+          ingestedAt: nowIso,
+          reportedAt: nowIso,
+          institutionScope: 'local',
+          recordStatus: 'final',
+          eligibleForScoringAndRedLine: true,
+          specimenOrSite: null,
+        }
+        const bucket = presentFactsByCode.get(replyItem.conceptCode) ?? []
+        bucket.push(fact)
+        presentFactsByCode.set(replyItem.conceptCode, bucket)
+      }
+      if (!derived.sourceCollectionConceptCodes.every(code => (presentFactsByCode.get(code)?.length ?? 0) > 0)) {
+        continue
+      }
+      const facts = [...presentFactsByCode.values()].flat()
+      const evaluated = operator.evaluate({
+        asOf: nowIso,
+        facts,
+        params: {},
+        subject: { ageYears, sex },
+      })
+      if (evaluated.kind === 'score' && typeof evaluated.value === 'number' && Number.isFinite(evaluated.value)) {
+        derivedValues.set(derived.id, evaluated.value)
+      }
+    }
+    return derivedValues
   }
 
   function list(actor: ActorContext, rawInput: WorkItemListInput) {
@@ -260,9 +366,10 @@ export function createWorkItemService(context: ModuleRegistrationContext) {
   ) {
     const body = workItemClaimBodySchema.parse(rawBody)
     const input = { workItemId, ...body }
+    const claimAccessMode = actor.roleCode === 'followup-nurse' ? 'claim' : 'write'
     const authorize = () => {
       assertHumanDispositionActor(actor)
-      requireAccessibleItem(actor, workItemId, 'claim')
+      requireAccessibleItem(actor, workItemId, claimAccessMode)
     }
     return commands.execute({
       context: actor,
@@ -273,13 +380,10 @@ export function createWorkItemService(context: ModuleRegistrationContext) {
       idempotencyKey,
       dataSchema: workItemMutationDataSchema,
       authorize,
-      beforeReplay: () => {
-        workspaces.assertCurrent(actor, actor.scenarioRunId)
-        assertHumanDispositionActor(actor)
-      },
+      beforeReplay: () => assertReplayAccessible(actor, workItemId, 'claim'),
     }, () => {
       const { practitionerRoleId } = assertHumanDispositionActor(actor)
-      const current = requireAccessibleItem(actor, workItemId, 'claim')
+      const current = requireAccessibleItem(actor, workItemId, claimAccessMode)
       if (current.revision !== body.expectedRevision) {
         throw new WorkItemError('WORKFLOW_CONFLICT', 409, '工作项版本已变化，请刷新后重试')
       }
@@ -337,10 +441,7 @@ export function createWorkItemService(context: ModuleRegistrationContext) {
       idempotencyKey,
       dataSchema: workItemMutationDataSchema,
       authorize,
-      beforeReplay: () => {
-        workspaces.assertCurrent(actor, actor.scenarioRunId)
-        assertHumanDispositionActor(actor)
-      },
+      beforeReplay: () => assertReplayAccessible(actor, workItemId, 'record-contact'),
     }, () => {
       const { practitionerRoleId } = assertHumanDispositionActor(actor)
       const current = requireAccessibleItem(actor, workItemId, 'write')
@@ -428,10 +529,7 @@ export function createWorkItemService(context: ModuleRegistrationContext) {
       idempotencyKey,
       dataSchema: workItemMutationDataSchema,
       authorize,
-      beforeReplay: () => {
-        workspaces.assertCurrent(actor, actor.scenarioRunId)
-        assertHumanDispositionActor(actor)
-      },
+      beforeReplay: () => assertReplayAccessible(actor, workItemId, 'escalate'),
     }, () => {
       assertHumanDispositionActor(actor)
       const current = requireAccessibleItem(actor, workItemId, 'write')
@@ -496,10 +594,7 @@ export function createWorkItemService(context: ModuleRegistrationContext) {
       idempotencyKey,
       dataSchema: workItemMutationDataSchema,
       authorize,
-      beforeReplay: () => {
-        workspaces.assertCurrent(actor, actor.scenarioRunId)
-        assertHumanDispositionActor(actor)
-      },
+      beforeReplay: () => assertReplayAccessible(actor, workItemId, 'resolve'),
     }, () => {
       const { practitionerRoleId } = assertHumanDispositionActor(actor)
       const current = requireAccessibleItem(actor, workItemId, 'write')
@@ -637,31 +732,45 @@ export function createWorkItemService(context: ModuleRegistrationContext) {
       }
     })
 
-    const triageResult = evaluateFollowUpAbnormalityRules(plan.protocol, enrichedItems, now)
-    let nextTier: CareWorkItemTier = current.tier
+    const derivedValues = computeDerivedInputValues(
+      actor,
+      current.patientId,
+      current.workItemId,
+      plan.protocol,
+      cardItemById,
+      enrichedItems,
+      now,
+    )
+    const rawTriageResult = evaluateFollowUpAbnormalityRules(plan.protocol, enrichedItems, now, derivedValues)
+    const triageResult = mergeMonotonicTriageResult(current.triageResult, rawTriageResult)
+    const nextTier = maxWorkItemTier(current.tier, triageResult.severity)
     let nextStatus: CareWorkItemStatus = current.status
     let escalatedAt = current.escalatedAt
     let escalatedToRoleId = current.escalatedToRoleId
     let escalationReason = current.escalationReason
     let escalationDeadlineAt = current.escalationDeadlineAt
 
-    if (triageResult.severity === 'urgent-red-flag') {
-      nextTier = 'urgent-red-flag'
+    if (rawTriageResult.severity === 'urgent-red-flag') {
       nextStatus = 'pending-escalation'
-      escalatedAt = now
-      escalatedToRoleId = plan.attendingRoleId
-      escalationReason = triageResult.rationalesZh.join('；') || '命中方案紧急红旗规则'
-      escalationDeadlineAt = new Date(Date.parse(now) + 2 * 3600_000).toISOString()
-    } else if (triageResult.severity === 'same-day-manual') {
-      if (nextTier !== 'urgent-red-flag' && nextTier !== 'conflict-and-recall') {
-        nextTier = 'same-day-manual'
-      }
+      escalatedAt = current.tier === 'urgent-red-flag' && current.escalatedAt ? current.escalatedAt : now
+      escalatedToRoleId = current.escalatedToRoleId ?? plan.attendingRoleId
+      escalationReason = triageResult.rationalesZh.join('；') || current.escalationReason || '命中方案紧急红旗规则'
+      const urgentDeadline = new Date(Date.parse(now) + 2 * 3600_000).toISOString()
+      escalationDeadlineAt = current.escalationDeadlineAt && Date.parse(current.escalationDeadlineAt) < Date.parse(urgentDeadline)
+        ? current.escalationDeadlineAt
+        : urgentDeadline
+    } else if (rawTriageResult.severity === 'same-day-manual') {
       nextStatus = 'pending-escalation'
       escalatedAt = escalatedAt ?? now
       escalatedToRoleId = escalatedToRoleId ?? plan.attendingRoleId
-      escalationReason = triageResult.rationalesZh.join('；') || '命中当日人工复核规则'
+      escalationReason = triageResult.rationalesZh.join('；') || current.escalationReason || '命中当日人工复核规则'
       escalationDeadlineAt = escalationDeadlineAt ?? endOfHospitalDayIso(now)
-    } else {
+    } else if (
+      current.status !== 'pending-escalation'
+      && nextTier !== 'urgent-red-flag'
+      && nextTier !== 'conflict-and-recall'
+      && nextTier !== 'same-day-manual'
+    ) {
       nextStatus = 'in-progress'
     }
 
