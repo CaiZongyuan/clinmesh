@@ -130,6 +130,19 @@ it.each(['推送', '在途查询'])('完成推送后收到更高序号退回只�
     expect(edit.status).toBe(409)
     expect(apiErrorSchema.parse(await edit.json()).error.code).toBe('CHANGESET_GROUP_MISMATCH')
   }
+  const myItems = await s.runtime.app.request('/api/his/v1/clinical-changesets/my-items', { headers: { cookie: s.doctor } })
+  expect(myItems.status).toBe(200)
+  expect((await myItems.json() as { items: unknown[] }).items).toEqual([])
+  const discard = await s.post(s.doctor, '/api/his/v1/clinical-changesets/actions/recover', {
+    input: {
+      subjectKind: 'outpatient',
+      subjectId: s.encounter.caseId,
+      groupId: group.groupId,
+      expectedGroupStatus: 'committed',
+      action: 'discard',
+    },
+  })
+  expect(discard.status).toBe(409)
   expect(submit).not.toHaveBeenCalled()
 })
 
@@ -506,4 +519,56 @@ it('业务时钟驱动按原幂等键查询回执，迟到退回保留关闭态�
   const after = await s.read()
   expect(after.status).toBe('closed')
   expect(after.groups.find(group => group.groupId === s.group.groupId)).toMatchObject({ status: 'committed', downstreamStatus: 'returned', downstreamReason: '迟到退回' })
+})
+
+it('在途查询收到已完成后的更高序号取消更正（无退回方）且不重复执行；已完诊关闭态仍记录更正', async () => {
+  const s = await setup()
+  const key = s.group.executionIdempotencyKey!
+  const submit = vi.spyOn(s.adapter, 'submitCommand')
+  const completed = s.adapter.transitionDownstreamStatus(key, { status: 'completed', stateSequence: 3, updatedAt: '2026-08-24T03:00:00.000Z' })
+  s.adapter.transitionDownstreamStatus(key, { status: 'cancelled', reason: '发药完成后院内作废单据更正', stateSequence: 6, updatedAt: '2026-08-24T06:00:00.000Z' })
+  const lookup = s.adapter.lookupReceipt.bind(s.adapter)
+  vi.spyOn(s.adapter, 'lookupReceipt').mockImplementation(async input => {
+    const result = await lookup(input)
+    if (input.idempotencyKey === key) await s.ingest(completed.envelope)
+    return result
+  })
+  await advanceMinute(s)
+  const corrected = await s.read()
+  expect(corrected).toMatchObject({ status: 'open', attentionReason: null })
+  expect(corrected.groups.find(g => g.groupId === s.group.groupId)).toMatchObject({
+    status: 'committed',
+    downstreamStatus: 'completed',
+    downstreamStatusSeq: 3,
+    returnHistory: [{
+      downstreamStatus: 'cancelled',
+      downstreamStatusSeq: 6,
+      returnResolution: 'correction',
+      downstreamReason: '发药完成后院内作废单据更正',
+    }],
+  })
+  const firstHistory = corrected.groups.find(g => g.groupId === s.group.groupId)?.returnHistory?.[0]
+  expect(firstHistory).toBeDefined()
+  expect(firstHistory !== undefined && 'returnedBy' in firstHistory && firstHistory.returnedBy !== undefined).toBe(false)
+
+  // 完诊进入 closed 后再收到更高序号退回更正，保持 closed 态并保留更正历史
+  const completion = await s.runtime.app.request(`/api/his/v1/encounters/${s.encounter.encounterId}/completion`, { headers: { cookie: s.doctor } })
+  const ready = encounterCompletionPreviewSchema.parse(await completion.json())
+  expect(ready.canComplete).toBe(true)
+  const complete = await s.post(s.doctor, `/api/his/v1/encounters/${s.encounter.encounterId}/actions/complete`, {
+    expectedVersions: { [`Encounter/${s.encounter.encounterId}`]: ready.encounterVersion }, input: {},
+  })
+  expect(complete.status, await complete.clone().text()).toBe(200)
+  const laterReturn = s.adapter.returnSubmission(key, { returnReason: '完诊后迟到退回更正', returnedBy: '医院药房', stateSequence: 8 })
+  expect(await s.ingest(laterReturn.envelope)).toMatchObject({ outcome: 'accepted' })
+  const closed = await s.read()
+  expect(closed.status).toBe('closed')
+  expect(closed.groups.find(g => g.groupId === s.group.groupId)).toMatchObject({
+    downstreamStatus: 'completed',
+    returnHistory: [
+      { downstreamStatus: 'cancelled', downstreamStatusSeq: 6, returnResolution: 'correction' },
+      { downstreamStatus: 'returned', downstreamStatusSeq: 8, returnedBy: '医院药房', downstreamReason: '完诊后迟到退回更正', returnResolution: 'correction' },
+    ],
+  })
+  expect(submit).not.toHaveBeenCalled()
 })
