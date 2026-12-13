@@ -8,6 +8,7 @@ export interface ActiveEncounterContext {
   patientName: string | null
   targetKind?: 'outpatient' | 'inpatient' | null
   queryScope?: unknown
+  canWrite?: boolean
 }
 
 interface ActiveEncounterStore extends ActiveEncounterContext {
@@ -22,6 +23,7 @@ const EMPTY_ENCOUNTER: ActiveEncounterContext = {
   patientName: null,
   targetKind: null,
   queryScope: null,
+  canWrite: false,
 }
 
 function queryScopesEqual(left: unknown, right: unknown): boolean {
@@ -37,12 +39,14 @@ export const useActiveEncounterStore = create<ActiveEncounterStore>((set, get) =
   ...EMPTY_ENCOUNTER,
   setActiveEncounter: (next) => {
     const current = get()
+    const nextCanWrite = next.canWrite ?? true
     if (
       current.encounterId === next.encounterId
       && current.caseId === next.caseId
       && current.patientId === next.patientId
       && current.patientName === next.patientName
       && (current.targetKind ?? null) === (next.targetKind ?? null)
+      && (current.canWrite ?? true) === nextCanWrite
       && queryScopesEqual(current.queryScope, next.queryScope)
     ) {
       return
@@ -53,6 +57,7 @@ export const useActiveEncounterStore = create<ActiveEncounterStore>((set, get) =
       ...next,
       targetKind: next.targetKind ?? null,
       queryScope: next.queryScope ?? null,
+      canWrite: nextCanWrite,
     })
     if (scopeChanged) {
       clinmeshUiAgentBridge.resetScope()
@@ -68,6 +73,7 @@ export const useActiveEncounterStore = create<ActiveEncounterStore>((set, get) =
       || current.patientName !== null
       || (current.targetKind ?? null) !== null
       || (current.queryScope ?? null) !== null
+      || current.canWrite !== false
     ) {
       set(EMPTY_ENCOUNTER)
     }

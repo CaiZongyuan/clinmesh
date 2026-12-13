@@ -899,7 +899,10 @@ export function useDoctorCaseModel({
       }, newIdempotencyKey())
     },
     onError: async (_error, variables) => refreshCaseById(variables.caseId),
-    onSuccess: async (_response, variables) => refreshCaseById(variables.caseId),
+    onSuccess: async (_response, variables) => {
+      removePrescriptionDraft.reset()
+      await refreshCaseById(variables.caseId)
+    },
   })
   const removePrescriptionDraft = useMutation({
     mutationFn: ({ caseId }: { caseId: string }) => {
@@ -920,6 +923,9 @@ export function useDoctorCaseModel({
       await refreshCaseById(variables.caseId)
     },
   })
+  useEffect(() => {
+    removePrescriptionDraft.reset()
+  }, [activeCaseId])
   const issueCasePrescription = useMutation({
     mutationFn: ({ caseId, clinicalOverride }: { caseId: string; clinicalOverride?: ClinicalOverrideInput | undefined }) => {
       const current = detail.data

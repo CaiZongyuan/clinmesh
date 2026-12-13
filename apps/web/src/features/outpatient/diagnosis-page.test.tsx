@@ -144,6 +144,41 @@ async function openComposer(user: ReturnType<typeof userEvent.setup>, name: stri
 }
 
 describe('diagnosis workspace', () => {
+  it('adds a suggested diagnosis back after clearing an eight-entry revision', async () => {
+    const catalog = Array.from({ length: 8 }, (_, index) => ({
+      id: `diagnosis-${index + 1}`, code: `SYN-${index + 1}`, nameZh: `合成诊断${index + 1}`,
+      nameEn: `Synthetic diagnosis ${index + 1}`, system: 'https://clinmesh.example.com/icd-10', version: 1,
+    }))
+    const state = confirmedOnlyState()
+    state.confirmation!.entries = catalog.map((item, index) => ({
+      catalogItemId: item.id, code: item.code, display: item.nameZh, conditionId: `condition-${index + 1}`,
+      conditionVersion: '1', role: index === 0 ? 'primary' : 'secondary', system: item.system, verificationStatus: 'confirmed',
+    }))
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (!url.pathname.endsWith('/clinical-prompts')) return Response.json(recommendationState())
+      return Response.json({
+        blockedAuditCount: 0,
+        cards: url.searchParams.get('timing') === 'encounter-open' ? [{
+          cardId: 'recognition-synthetic', category: 'recognition', detail: '合成依据', diseaseNameZh: '合成诊断1', indicator: 'info',
+          knowledgeSnapshotVersion: null, knowledgeStatus: 'published', packId: 'synthetic-pack', packVersion: '1',
+          source: { label: '合成来源' }, summary: '核对合成诊断', timing: 'encounter-open',
+        }] : [],
+        evaluatedAt: '2026-10-10T10:00:00+08:00', historicalReplay: null, llmInvocationCount: 0,
+        sideBySideGroups: [], subjectId: 'synthetic-case', subjectKind: 'outpatient',
+      })
+    }))
+    const user = userEvent.setup()
+    render(<DiagnosisPage {...props({ catalog, state })} />)
+    await user.click(screen.getByRole('button', { name: '修改当前诊断' }))
+    for (const item of catalog.toReversed()) {
+      await user.click(screen.getByRole('button', { name: `移除${item.nameZh}` }))
+    }
+    await user.click(await screen.findByRole('button', { name: '加入待确认' }))
+    expect(await screen.findByRole('button', { name: '编辑诊断 合成诊断1' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '加入待确认' })).toBeNull()
+  })
+
   it('records a new preliminary primary diagnosis with its explicit state in the actual confirmation payload', async () => {
     const confirmations: unknown[] = []
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -1162,5 +1197,63 @@ describe('诊断页签弹窗双语与右列布局', () => {
     render(<DiagnosisPage {...props()} />)
     expect(screen.getAllByRole('region', { name: '待确认诊断' })).toHaveLength(1)
     expect(screen.queryByRole('region', { name: '诊断列表' })).toBeNull()
+  })
+
+  it('exits revision mode when clicking Back to current diagnoses after removing all cloned entries', async () => {
+    const page = props({ state: confirmedOnlyState() })
+    render(<DiagnosisPage {...page} />)
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: '修改当前诊断' }))
+    expect(screen.getByRole('region', { name: '待确认诊断' })).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: '移除合成诊断1' }))
+    await user.click(screen.getByRole('button', { name: '移除合成诊断2' }))
+    const backButton = screen.getByRole('button', { name: '返回当前诊断' })
+    await user.click(backButton)
+    expect(screen.getByRole('region', { name: '诊断列表' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '返回当前诊断' })).toBeNull()
+  })
+
+  it('allows switching back to secondary diagnosis in add mode when a primary already exists', async () => {
+    const page = props({ state: savedState() })
+    render(<DiagnosisPage {...page} catalog={[...page.catalog, {
+      id: 'diagnosis-3', code: 'SYN-3', nameZh: '合成诊断3', nameEn: 'Synthetic diagnosis 3',
+      system: 'https://clinmesh.example.com/icd-10', version: 1,
+    }]} referenceSearch={{ ...page.referenceSearch, isError: true, error: new Error('synthetic catalog failure') }} />)
+    const user = userEvent.setup()
+    const dialog = await openComposer(user, '添加诊断')
+    await user.click(dialog.getByRole('button', { name: '选择 合成诊断3 SYN-3' }))
+    const primaryBtn = dialog.getByRole('button', { name: '主诊断' })
+    const secondaryBtn = dialog.getByRole('button', { name: '次诊断' })
+    expect(secondaryBtn.getAttribute('aria-pressed')).toBe('true')
+    await user.click(primaryBtn)
+    expect(primaryBtn.getAttribute('aria-pressed')).toBe('true')
+    expect(secondaryBtn.hasAttribute('disabled')).toBe(false)
+    await user.click(secondaryBtn)
+    expect(secondaryBtn.getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('uses the English catalog name when adding a local pack diagnosis in en-US locale', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (!url.pathname.endsWith('/clinical-prompts')) return Response.json(recommendationState())
+      return Response.json({
+        blockedAuditCount: 0,
+        cards: url.searchParams.get('timing') === 'encounter-open' ? [{
+          cardId: 'recognition-synthetic', category: 'recognition', detail: 'Synthetic basis', diseaseNameZh: '合成诊断1', indicator: 'info',
+          knowledgeSnapshotVersion: null, knowledgeStatus: 'published', packId: 'synthetic-pack', packVersion: '1',
+          source: { label: 'Synthetic source' }, summary: 'Check synthetic diagnosis', timing: 'encounter-open',
+        }] : [],
+        evaluatedAt: '2026-10-10T10:00:00+08:00', historicalReplay: null, llmInvocationCount: 0,
+        sideBySideGroups: [], subjectId: 'synthetic-case', subjectKind: 'outpatient',
+      })
+    }))
+    const page = props({
+      locale: 'en-US',
+      messages: getWorkspaceMessages('en-US'),
+    })
+    render(<DiagnosisPage {...page} />)
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Add to diagnoses to confirm' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: /Edit diagnosis Synthetic diagnosis 1/ })).toBeTruthy())
   })
 })

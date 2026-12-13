@@ -222,6 +222,7 @@ function DoctorCaseController(props: DoctorCaseControllerProps): React.JSX.Eleme
       patientName: active.patient.name,
       targetKind: 'outpatient',
       queryScope: pageScope,
+      canWrite: active.encounter.status === 'in-progress' && active.status !== 'awaiting-doctor',
     })
   }, [clearActiveEncounter, detail.data, pageScope, setActiveEncounter])
   useEffect(() => () => clearActiveEncounter(), [clearActiveEncounter])

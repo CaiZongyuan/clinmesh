@@ -290,9 +290,10 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
     onSave: () => actions.save.onSubmit(currentEntries),
     revision: `${state?.draftVersion ?? 0}:${currentRevision}`,
   })
+  const hasRevisionDraft = entries.length > 0 || revisionMode || dirty || state?.draft !== undefined
   const editConfirmedEntries = () => {
     if (pending || readOnly || state?.confirmation === undefined) return false
-    if (entries.length > 0 || revisionMode || dirty || state.draft !== undefined) {
+    if (hasRevisionDraft) {
       setRevisionMode(true)
       return true
     }
@@ -367,7 +368,15 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
       })
       if (!parsed.success) {
         const field = parsed.error.issues[0]?.path[0]
-        reject(entry.key, field === 'note' || field === 'role' || field === 'verificationStatus' ? field : 'catalogItemId', messages.diagnosisPrimaryRequiredDescription)
+        if (field === 'note') {
+          reject(entry.key, 'note', zh ? '诊断备注最多 500 个字符。' : 'Diagnosis notes can contain up to 500 characters.')
+        } else if (field === 'role') {
+          reject(entry.key, 'role', zh ? '请选择有效的诊断类型。' : 'Select a valid diagnosis role.')
+        } else if (field === 'verificationStatus') {
+          reject(entry.key, 'verificationStatus', zh ? '请选择有效的诊断状态。' : 'Select a valid diagnosis status.')
+        } else {
+          reject(entry.key, 'catalogItemId', zh ? '请从诊断目录重新选择条目。' : 'Select the diagnosis again from the catalog.')
+        }
         return
       }
     }
@@ -403,21 +412,22 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
   const composerDefaultRole: DiagnosisDraftEntry['role'] = entries.some(entry => entry.role === 'primary') ? 'secondary' : 'primary'
   const zh = locale === 'zh-CN'
   const hasConfirmed = state?.confirmation !== undefined
-  const hasDraftActivity = entries.length > 0
+  const hasDraftActivity = hasRevisionDraft
     || composerDraft.value !== null
     || originalIntent.value !== null
     || privateDraft.failed
     || composerDraft.failed
     || preferences.failed
-  const isRevising = hasConfirmed && !readOnly && (revisionMode || hasDraftActivity)
+  const isRevising = hasConfirmed && !readOnly && hasDraftActivity
+  const confirmedPackEntries = hasRevisionDraft ? [] : state?.confirmation?.entries ?? []
   const hasPackDiagnosis = (name: string) => {
-    return entries.some(entry => diagnosisNameMatches(name, catalogById.get(entry.catalogItemId)?.nameZh ?? entryDisplay(entry).display))
-      || state?.confirmation?.entries.some(entry => diagnosisNameMatches(name, catalogById.get(entry.catalogItemId)?.nameZh ?? entry.display)) === true
+    return currentEntriesRef.current.some(entry => diagnosisNameMatches(name, catalogById.get(entry.catalogItemId)?.nameZh ?? entryDisplay(entry).display))
+      || confirmedPackEntries.some(entry => diagnosisNameMatches(name, catalogById.get(entry.catalogItemId)?.nameZh ?? entry.display))
   }
   const savePackDiagnosis = (name: string, selection: DiagnosisCatalogSelection) => {
-    if (hasPackDiagnosis(name) || state?.confirmation?.entries.some(entry => entry.catalogItemId === selection.catalogItemId)
+    if (hasPackDiagnosis(name) || confirmedPackEntries.some(entry => entry.catalogItemId === selection.catalogItemId)
       || currentEntriesRef.current.some(entry => entry.catalogItemId === selection.catalogItemId)) return
-    const count = currentEntriesRef.current.length || state?.confirmation?.entries.length || 0
+    const count = currentEntriesRef.current.length || confirmedPackEntries.length
     if (pending || readOnly || count >= 8 || (hasConfirmed && !editConfirmedEntries())) {
       throw new Error(zh ? '无法加入待确认诊断，请检查草稿状态和条数后重试。' : 'Check the draft state and limit before adding the diagnosis.')
     }
@@ -437,7 +447,7 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
     let selection: DiagnosisCatalogSelection
     if (local.length === 1) {
       const item = local[0]!
-      selection = { catalogItemId: item.id, code: item.code, display: item.nameZh }
+      selection = { catalogItemId: item.id, code: item.code, display: zh ? item.nameZh : item.nameEn }
     } else {
       const query = name.normalize('NFKC').replace(/\s*\([A-Z][A-Z0-9-]*\)$/, '').trim()
       const results = await searchReferenceDiagnoses(query)
@@ -462,7 +472,7 @@ export function DiagnosisPage({ actions, caseId, catalog, elementId, encounter, 
     </Button>
   )
   const discardOrReturnButton = isRevising && entries.length === 0 && composerDraft.value === null && state?.draft === undefined && !privateDraft.failed && !composerDraft.failed && !preferences.failed ? (
-    <Button disabled={operationPending || recoveryPending} onClick={() => setRevisionMode(false)} size="sm" type="button" variant="ghost">
+    <Button disabled={operationPending || recoveryPending} onClick={clearPrivateDraft} size="sm" type="button" variant="ghost">
       {zh ? '返回当前诊断' : 'Back to current diagnoses'}
     </Button>
   ) : (entries.length === 0 && composerDraft.value === null && !privateDraft.failed && !composerDraft.failed && !preferences.failed ? null : (

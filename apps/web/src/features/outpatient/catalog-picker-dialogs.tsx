@@ -759,8 +759,8 @@ export function DiagnosisComposerDialog({
                     }
                   }} size="sm" spacing={1} value={[role]} variant="outline">
                     <ToggleGroupItem value="primary">{messages.primaryDiagnosis}</ToggleGroupItem>
-                    {/* 已有主诊断仍保留保护；尚未保存的次诊断升主允许撤回。 */}
-                    <ToggleGroupItem disabled={role === 'primary' && target?.role !== 'secondary' && verificationStatus !== 'refuted'} value="secondary">{messages.secondaryDiagnosis}</ToggleGroupItem>
+                    {/* 已有主诊断仍保留保护；新增次诊断或尚未保存的次诊断升主允许撤回。 */}
+                    <ToggleGroupItem disabled={role === 'primary' && (target?.role ?? defaultRole) !== 'secondary' && verificationStatus !== 'refuted'} value="secondary">{messages.secondaryDiagnosis}</ToggleGroupItem>
                   </ToggleGroup>
                   <FieldDescription>{locale === 'zh-CN'
                     ? '整组诊断保留一条主诊断，其他诊断为次诊断。'
@@ -1068,27 +1068,27 @@ export function MedicationComposerDialog({
                 <Field data-invalid={invalidFields.has('doseText')}>
                   <FieldLabel htmlFor="medication-composer-dose">{messages.dose}</FieldLabel>
                   {selectedMedication === undefined || selectedMedication.safety ? <Input aria-invalid={invalidFields.has('doseText')} id="medication-composer-dose" maxLength={120} onChange={event => setDoseText(event.currentTarget.value)} value={doseText} />
-                    : <WorkspaceSelect id="medication-composer-dose" items={selectedMedication.allowedDoseTexts.map(value => ({ label: value, value }))}
+                    : <WorkspaceSelect ariaInvalid={invalidFields.has('doseText')} id="medication-composer-dose" items={selectedMedication.allowedDoseTexts.map(value => ({ label: value, value }))}
                       onValueChange={value => { if (value !== null) { if (value !== doseText) markEdited('medication-composer-dose'); setDoseText(value) } }}
                       placeholder={messages.choose} value={doseText || null} />}
                 </Field>
                 <Field data-invalid={invalidFields.has('frequencyCode')}>
                   <FieldLabel htmlFor="medication-composer-frequency">{messages.frequency}</FieldLabel>
                   {selectedMedication === undefined ? <Input aria-invalid={invalidFields.has('frequencyCode')} id="medication-composer-frequency" maxLength={32} onChange={event => setFrequencyCode(event.currentTarget.value)} value={frequencyCode} />
-                    : <WorkspaceSelect id="medication-composer-frequency" items={selectedMedication.allowedFrequencyCodes.map(value => ({ label: formatMedicationFrequency(value, locale), value }))}
+                    : <WorkspaceSelect ariaInvalid={invalidFields.has('frequencyCode')} id="medication-composer-frequency" items={selectedMedication.allowedFrequencyCodes.map(value => ({ label: formatMedicationFrequency(value, locale), value }))}
                       onValueChange={value => { if (value !== null) { if (value !== frequencyCode) markEdited('medication-composer-frequency'); setFrequencyCode(value) } }}
                       placeholder={messages.choose} value={frequencyCode || null} />}
                 </Field>
                 <Field data-invalid={invalidFields.has('routeCode')}>
                   <FieldLabel htmlFor="medication-composer-route">{messages.route}</FieldLabel>
-                  <WorkspaceSelect id="medication-composer-route" items={allowedRouteCodes.map(value => ({ label: formatMedicationRoute(value, locale), value }))}
+                  <WorkspaceSelect ariaInvalid={invalidFields.has('routeCode')} id="medication-composer-route" items={allowedRouteCodes.map(value => ({ label: formatMedicationRoute(value, locale), value }))}
                     onValueChange={value => { if (value !== null) { if (value !== routeCode) markEdited('medication-composer-route'); setRouteCode(value) } }}
                     placeholder={messages.choose} value={routeCode || null} />
                 </Field>
                 <Field data-invalid={invalidFields.has('courseDays')}>
                   <FieldLabel htmlFor="medication-composer-course">{messages.course}</FieldLabel>
                   {selectedMedication === undefined ? <Input aria-invalid={invalidFields.has('courseDays')} id="medication-composer-course" max={30} min={1} onChange={event => setCourseDays(event.currentTarget.value === '' ? null : Number(event.currentTarget.value))} step={1} type="number" value={courseDays ?? ''} />
-                    : <WorkspaceSelect id="medication-composer-course" items={selectedMedication.allowedCourseDays.map(value => ({ label: `${value} ${messages.days}`, value: String(value) }))}
+                    : <WorkspaceSelect ariaInvalid={invalidFields.has('courseDays')} id="medication-composer-course" items={selectedMedication.allowedCourseDays.map(value => ({ label: `${value} ${messages.days}`, value: String(value) }))}
                       onValueChange={value => { if (value !== null) { if (Number(value) !== courseDays) markEdited('medication-composer-course'); setCourseDays(Number(value)) } }}
                       placeholder={messages.choose} value={courseDays === null ? null : String(courseDays)} />}
                 </Field>
@@ -1100,7 +1100,7 @@ export function MedicationComposerDialog({
                       {selectedUnit ? <span className="shrink-0 text-sm text-muted-foreground">{selectedUnit}</span> : null}
                     </div>
                   ) : (
-                    <WorkspaceSelect id="medication-composer-quantity" items={selectedMedication.allowedQuantities.map(value => ({ label: selectedUnit ? `${value} ${selectedUnit}` : String(value), value: String(value) }))}
+                    <WorkspaceSelect ariaInvalid={invalidFields.has('quantity')} id="medication-composer-quantity" items={selectedMedication.allowedQuantities.map(value => ({ label: selectedUnit ? `${value} ${selectedUnit}` : String(value), value: String(value) }))}
                       onValueChange={value => { if (value !== null) { if (Number(value) !== quantity) markEdited('medication-composer-quantity'); setQuantity(Number(value)) } }}
                       placeholder={messages.choose} value={quantity === null ? null : String(quantity)} />
                   )}

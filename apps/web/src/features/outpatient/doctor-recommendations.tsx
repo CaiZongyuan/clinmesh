@@ -147,7 +147,7 @@ export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevisio
   /** 专病包建议行（排雷项、识别提示）与外院核实链接；缺省时面板行为不变。 */
   pack?: PackPanelSupport | undefined
   packDiagnosis?: { contains: (name: string) => boolean; add: (name: string) => Promise<void> }
-  onManualChange?: ((item: ManualPreparedItem) => boolean | void) | undefined
+  onManualChange?: ((item: ManualPreparedItem) => boolean | string | void) | undefined
   onManualEdit?: ((value: PreparationDraft) => void) | undefined
   onManualRemove?: ((value: PreparationDraft) => void) | undefined
   encounter?: { id: string; versionId: string } | undefined
@@ -178,8 +178,12 @@ export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevisio
     mutationFn: async ({ row }: { row: PackSuggestionRow; scope: string }) => {
       if (row.diseaseName !== undefined && packDiagnosis !== undefined) {
         await packDiagnosis.add(row.diseaseName)
-      } else if (row.value !== undefined && onManualChange?.({ label: row.label, value: bindReview(row.value) }) !== true) {
-        throw new Error(locale === 'zh-CN' ? '无法加入检验草稿，请检查清单后重试。' : 'Could not add the test. Check the draft list and retry.')
+      } else if (row.value !== undefined) {
+        const result = onManualChange?.({ label: row.label, value: bindReview(row.value) })
+        if (result !== true) {
+          throw new Error(typeof result === 'string' && result.length > 0 ? result : zh
+            ? '无法加入检验草稿，请检查清单后重试。' : 'Could not add the test. Check the draft list and retry.')
+        }
       }
     },
   })
@@ -691,7 +695,7 @@ export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevisio
       packDismiss.mutate({
         cardId: target.cardId,
         ...(target.packId === null ? {} : { packId: target.packId }),
-        note: '医生点击忽略专病提示',
+        note: zh ? '医生点击忽略专病提示' : 'Clinician dismissed the disease pack prompt.',
         reasonCode: 'recognition-ignored',
         timing: 'encounter-open',
       }, { onSuccess: onPackDismissed })
@@ -827,17 +831,17 @@ export function DoctorRecommendationsPanel({ caseId, kind, enabled, inputRevisio
                   )}
                   {itemDetails?.(row.value)}
                   {unavail === undefined ? null : <p className="mt-0.5 break-words text-xs text-destructive">{unavail}</p>}
-                  {pack === undefined || row.pack?.tipOnly ? null : <PackExternalVerify codes={verifyCodes} locale={locale} pack={pack} />}
+                  {pack === undefined ? null : <PackExternalVerify codes={verifyCodes} locale={locale} pack={pack} />}
                   {preferences.removed[row.key] !== undefined ? <p className="text-xs text-muted-foreground">{zh ? '已移除项目的依据或方案有变化，请核对。' : 'The evidence or plan for this removed item changed. Review it.'}</p> : conflicts.has(row.key) && needsReview(row.key) ? <p className="text-xs text-muted-foreground">{zh ? '新建议与医生填写内容不同，请核对。' : 'The new suggestion differs from your entry. Review this item.'}</p> : null}
                 </div>
               </div>
               <div className="flex shrink-0 flex-wrap items-center gap-1">
-                {row.pack === undefined ? null : <PackSourceTag purposeZh={row.pack.tipOnly ? zh ? '只提示' : 'Prompt only' : row.pack.purposeZh} titleZh={pack?.packTitle(row.pack.packId) ?? (zh ? '专病包' : 'Disease pack')} />}
+                {row.pack === undefined ? null : <PackSourceTag purposeZh={row.pack.purposeZh} titleZh={pack?.packTitle(row.pack.packId) ?? (zh ? '专病包' : 'Disease pack')} />}
                 {rowBadge === undefined ? null : <Badge variant="secondary">{rowBadge}</Badge>}
                 {itemActions?.(row.value)}
                 {canManualEdit ? <Button aria-label={`${zh ? (kind === 'diagnosis' ? '编辑诊断' : '编辑药品') : (kind === 'diagnosis' ? 'Edit diagnosis' : 'Edit medication')} ${row.label}`} disabled={disabled || submission.isPending} onClick={() => onManualEdit(row.value)} size="xs" type="button" variant="ghost">{hideDuplicateAdjustButton ? (zh ? '编辑' : 'Edit') : zh ? (kind === 'diagnosis' ? '编辑诊断' : '编辑药品') : (kind === 'diagnosis' ? 'Edit diagnosis' : 'Edit medication')}</Button> : null}
                 {showAdjustButton ? <Button onClick={() => openEditor(row)} size="xs" type="button" variant="ghost">{needsReview(row.key) ? zh ? '核对' : 'Review' : zh ? '调整' : 'Edit'}</Button> : null}
-                {row.pack !== undefined && !packDismissTarget ? null : <Button aria-label={`${removeLabel}${zh ? '' : ' '}${row.label}`} className="text-muted-foreground hover:text-destructive" data-agent-confirm={row.pack?.tipOnly ? removeLabel : undefined} disabled={submission.isPending || packDismiss.isPending} onClick={() => {
+                {row.pack !== undefined && !packDismissTarget ? null : <Button aria-label={`${removeLabel}${zh ? '' : ' '}${row.label}`} className="text-muted-foreground hover:text-destructive" disabled={submission.isPending || packDismiss.isPending} onClick={() => {
                   if (row.pack !== undefined) { dismissPackRow(row.key, row.pack); return }
                   if (row.value.source === 'manual' && manualKeys.has(row.key) && onManualRemove !== undefined) {
                     onManualRemove(row.value)

@@ -18,7 +18,8 @@ export function resolveOutpatientOrderPrerequisiteGate(
   onNavigateSection?: (section: DoctorCaseSection) => void,
   purpose: 'orders' | 'prescription' = 'orders',
 ): OutpatientOrderPrerequisiteGate {
-  if (detail === undefined || detail.consultation === undefined || detail.encounter.status !== 'in-progress') {
+  if (detail === undefined || detail.encounter.status !== 'in-progress'
+    || (detail.consultation === undefined && purpose === 'orders')) {
     return {
       blocked: false,
       purpose,
@@ -27,7 +28,7 @@ export function resolveOutpatientOrderPrerequisiteGate(
       onNavigateSection,
     }
   }
-  const missingSignedRecord = (detail.clinicalDocument?.signed.length ?? 0) === 0
+  const missingSignedRecord = detail.consultation !== undefined && (detail.clinicalDocument?.signed.length ?? 0) === 0
   const missingConfirmedDiagnosis = !detail.diagnosis?.confirmation?.entries.some(
     entry => entry.role === 'primary'
       && (purpose === 'prescription'

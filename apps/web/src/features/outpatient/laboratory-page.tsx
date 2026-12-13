@@ -487,13 +487,19 @@ function LaboratoryRequestEditor({
       } }], legacyVersion)
   })
   const [composerOpen, setComposerOpen] = useState(false)
-  const serviceFor = (id: string, recommendations?: DoctorRecommendationState) => [
-    recommendations?.laboratoryServices?.find(service => service.id === id),
-    referenceSearch.data?.items.find(service => service.id === id), catalogById.get(id),
+  const laboratorySnapshotsFor = (id: string) => [
+    referenceSearch.data?.items.find(service => service.id === id),
     selectedService?.id === id ? selectedService : undefined,
     state?.draft?.laboratoryService?.id === id ? state.draft.laboratoryService : undefined,
-  ].filter(service => service !== undefined).toSorted((left, right) => right.version - left.version
-    || (right.outpatientBilling?.version ?? 0) - (left.outpatientBilling?.version ?? 0))[0]
+  ] as const
+  const serviceFor = (id: string, recommendations?: DoctorRecommendationState) => {
+    const [reference, selected, draft] = laboratorySnapshotsFor(id)
+    return [
+      recommendations?.laboratoryServices?.find(service => service.id === id),
+      reference, catalogById.get(id), selected, draft,
+    ].filter(service => service !== undefined).toSorted((left, right) => right.version - left.version
+      || (right.outpatientBilling?.version ?? 0) - (left.outpatientBilling?.version ?? 0))[0]
+  }
   const recommendationUnavailableReason = (value: PreparationDraft | DoctorRecommendationSuggestion, recommendations?: DoctorRecommendationState): string | undefined => {
     if (actions.save.pending || actions.issue.pending || actions.deleteDraft.pending) {
       return messages.recommendationRequestTargetUnavailable
@@ -508,17 +514,22 @@ function LaboratoryRequestEditor({
   const handledIssueId = useRef<string | undefined>(actions.issue.successRequestId)
   const requests = state?.requests ?? []
   const activeRequests = requests.filter(request => request.status !== 'cancelled')
-  const coveredServices = [
+  const manualCatalogIds = manualDrafts.rows.flatMap(row => row.value.kind === 'laboratory' ? [row.value.catalogItemId] : [])
+  const manualSnapshots = manualCatalogIds.flatMap(id => laboratorySnapshotsFor(id)
+    .filter(service => service !== undefined).toSorted((left, right) => right.version - left.version).slice(0, 1))
+  const coveredSnapshots = [
     ...activeRequests.map(request => request.laboratoryService),
-    ...manualDrafts.rows.flatMap(row => row.value.kind === 'laboratory' ? [serviceFor(row.value.catalogItemId)] : []),
+    ...manualSnapshots,
   ].filter(service => service !== undefined)
   const coveredServiceIds = new Set([
     ...activeRequests.map(request => request.catalogItemId),
-    ...coveredServices.flatMap(service => [service.id, ...service.componentServiceIds]),
+    ...manualCatalogIds,
+    ...coveredSnapshots.flatMap(service => [service.id, ...service.componentServiceIds]),
   ])
   const coveredResultCodes = new Set([
     ...activeRequests.flatMap(request => [request.referenceConcept?.code, ...(request.report?.results.map(result => result.code) ?? [])]),
-    ...coveredServices.flatMap(service => [service.referenceConcept.code, ...service.reportDefinition.results.map(result => result.referenceConcept.code)]),
+    ...manualCatalogIds.map(id => catalogById.get(id)?.referenceConcept?.code),
+    ...coveredSnapshots.flatMap(service => [service.referenceConcept.code, ...service.reportDefinition.results.map(result => result.referenceConcept.code)]),
   ].filter(code => code !== undefined).map(resolveCanonicalItemCode))
   const pendingPack = { ...pack, rows: pack.rows.filter(row => {
     if (!row.tipOnly) return true
@@ -556,6 +567,7 @@ function LaboratoryRequestEditor({
     </Button>
   )
   const [notice, setNotice] = useState('')
+  const draftLimitMessage = locale === 'zh-CN' ? '最多保留 8 项，请先开立或移除项目。' : 'Keep at most eight tests; issue or remove a test first.'
   const [discardOpen, setDiscardOpen] = useState(false)
   const [discardTarget, setDiscardTarget] = useState<string>()
   useEffect(() => {
@@ -611,7 +623,8 @@ function LaboratoryRequestEditor({
       addedItems={manualDrafts.rows.map(row => row.label)}
       onConfirm={(selection, indication) => {
         if (manualDrafts.rows.length >= 8 && !manualDrafts.rows.some(row => row.value.kind === 'laboratory' && row.value.catalogItemId === selection.catalogItemId)) {
-          setNotice(locale === 'zh-CN' ? '最多保留 8 项，请先开立或移除项目。' : 'Keep at most eight tests; issue or remove a test first.'); return false
+          setNotice(draftLimitMessage)
+          return false
         }
         const reviewedService = reviewedInvestigationService(selection.laboratoryService ?? catalogById.get(selection.catalogItemId))
         const saved = manualDrafts.save(previous => [...previous.filter(row => row.value.kind !== 'laboratory' || row.value.catalogItemId !== selection.catalogItemId),
@@ -641,8 +654,17 @@ function LaboratoryRequestEditor({
       onManualChange={item => {
         if (item.value.kind !== 'laboratory' || item.value.source !== 'manual') return false
         const id = item.value.catalogItemId
-        if (manualDrafts.rows.length >= 8 && !manualDrafts.rows.some(row => row.value.kind === 'laboratory' && row.value.catalogItemId === id)) return false
-        return manualDrafts.save(previous => [...previous.filter(row => row.value.kind !== 'laboratory' || row.value.catalogItemId !== id), item])
+        let limitExceeded = false
+        const saved = manualDrafts.save(previous => {
+          const existingIds = previous.flatMap(row => row.value.kind === 'laboratory' ? [row.value.catalogItemId] : [])
+          if (existingIds.length >= 8 && !existingIds.includes(id)) {
+            limitExceeded = true
+            return previous
+          }
+          return [...previous.filter(row => row.value.kind !== 'laboratory' || row.value.catalogItemId !== id), item]
+        })
+        if (limitExceeded) return draftLimitMessage
+        return saved
       }}
       onConfirmed={(values, result) => {
         if (result.recordIds[0] !== undefined) selectRequest(result.recordIds[0])

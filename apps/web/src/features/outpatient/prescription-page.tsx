@@ -230,6 +230,7 @@ export function PrescriptionPage({
   const [pageInsertTarget, setPageInsertTarget] = useState<MedicationPackageInsertTarget | null>(null)
   const [clearPrivateDraftOpen, setClearPrivateDraftOpen] = useState(false)
   const [clearPrivateDraftFailed, setClearPrivateDraftFailed] = useState(false)
+  const [retainedDeletion, setRetainedDeletion] = useState<{ caseId: string; draftVersion: number }>()
   const [noMedicationOpen, setNoMedicationOpen] = useState(false)
   const [recordSearch, setRecordSearch] = useState('')
   const recordSearchRef = useRef<HTMLInputElement>(null)
@@ -266,18 +267,31 @@ export function PrescriptionPage({
     if (handledDeletionRef.current?.caseId === deletedCaseId && handledDeletionRef.current.draftVersion === deletedDraftVersion) return
     handledDeletionRef.current = { caseId: deletedCaseId, draftVersion: deletedDraftVersion }
     const deletion = draftDeletionRef.current
-    if ((dirty && deletion?.revision !== currentRevision) || (state?.draftVersion ?? 0) > deletedDraftVersion) return
-    if (deletion?.clearComposer && deletion.composerRevision !== composerRevision) return
     draftDeletionRef.current = undefined
+    const newerDraft = (state?.draftVersion ?? 0) > deletedDraftVersion || (dirty && deletion?.revision !== currentRevision)
+    const newerComposer = deletion === undefined
+      ? (pendingEditorChanges || composerDraft.value !== null)
+      : deletion.clearComposer && deletion.composerRevision !== composerRevision
+    if (newerDraft || newerComposer) {
+      if (items.length > 0) {
+        privateDraft.save(previous => ({ ...previous, items }))
+      }
+      if (deletion?.clearComposer) {
+        setClearPrivateDraftOpen(false)
+        setRetainedDeletion({ caseId: deletedCaseId, draftVersion: deletedDraftVersion })
+      }
+      return
+    }
     if (!setItems([])) { setClearPrivateDraftFailed(true); return }
     setDirty(false)
     if (deletion?.clearComposer && !composerDraft.clear()) { setClearPrivateDraftFailed(true); return }
     if (!preferences.save(previous => ({ ...previous, edits: Object.fromEntries(Object.entries(previous.edits).filter(([, edit]) => !edit.formOwned)) }))) {
       setClearPrivateDraftFailed(true); return
     }
+    setRetainedDeletion(undefined)
     setComposerEditIndex(undefined)
     setClearPrivateDraftOpen(false)
-  }, [composerRevision, currentRevision, deletedCaseId, deletedDraftVersion, detail.caseId, dirty, state?.draftVersion])
+  }, [composerDraft.value, composerRevision, currentRevision, deletedCaseId, deletedDraftVersion, detail.caseId, dirty, pendingEditorChanges, state?.draftVersion])
   const usedCatalogItemIds = new Set(items.map(item => item.catalogItemId))
   const canCombineWithCurrentItems = (
     candidate: PrescriptionMedicationCatalogItem,
@@ -573,6 +587,9 @@ export function PrescriptionPage({
         <Alert>
           <CheckIcon aria-hidden="true" />
           <AlertTitle>{messages.prescriptionDraftDeleted}</AlertTitle>
+          {retainedDeletion?.caseId === detail.caseId && retainedDeletion.draftVersion === deletedDraftVersion ? (
+            <AlertDescription>{locale === 'zh-CN' ? '已保留确认清空后新增或修改的输入。' : 'Input added or changed after you confirmed clearing was kept.'}</AlertDescription>
+          ) : null}
         </Alert>
       ) : null}
     </div>
@@ -728,13 +745,13 @@ export function PrescriptionPage({
                 else ready.add(c.catalogItemId)
               }
               if (addedCount > 0 || removedCount > 0) {
-                if (!setItems(next)) {
-                  return { addedCount: 0, error: locale === 'zh-CN' ? '处方待开清单保存失败，请检查浏览器存储后重试。' : 'Could not save prescription draft.', reviewCount: 0 }
-                }
                 if (!next.length && state?.draft !== undefined) {
                   draftDeletionRef.current = { revision: currentRevision, clearComposer: false }
                   actions.deleteDraft.onSubmit()
                 } else {
+                  if (!setItems(next)) {
+                    return { addedCount: 0, error: locale === 'zh-CN' ? '处方待开清单保存失败，请检查浏览器存储后重试。' : 'Could not save prescription draft.', reviewCount: 0 }
+                  }
                   setDirty(next.length > 0)
                 }
               }
@@ -973,6 +990,7 @@ export function PrescriptionPage({
               if (!preferences.save(previous => ({ ...previous, edits: Object.fromEntries(Object.entries(previous.edits).filter(([, edit]) => !edit.formOwned)) }))) {
                 setClearPrivateDraftFailed(true); return
               }
+              setRetainedDeletion(undefined)
               setComposerEditIndex(undefined)
               setClearPrivateDraftOpen(false)
             }}>{locale === 'zh-CN' ? '确认清空' : 'Clear draft'}</AlertDialogAction>

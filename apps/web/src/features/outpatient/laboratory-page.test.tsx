@@ -693,6 +693,21 @@ describe('laboratory investigation workspace', () => {
     expect(row.textContent).toContain('临床评估')
     expect(page.actions.save.onSubmit).not.toHaveBeenCalled()
   })
+  it('restores a manual draft from the hospital catalog without a reference snapshot', async () => {
+    const page = props({
+      laboratoryCatalog: [{
+        id: service.id, nameEn: service.nameEn!, nameZh: service.nameZh, version: service.version,
+        allowedIndicationCodes: service.allowedIndicationCodes, contraindicatedAllergyCodes: [],
+      }],
+      detail: { ...detail, laboratoryRequests: {
+        draftVersion: 1, reportingSupported: true, requests: [],
+        draft: { catalogItemId: service.id, indicationCode: 'clinical-evaluation' },
+      } },
+      referenceSearch: { ...props().referenceSearch, data: undefined },
+    })
+    render(<LaboratoryPage {...page} laboratoryItemId={service.id} indicationCode="clinical-evaluation" />)
+    expect(await screen.findByRole('group', { name: service.nameZh })).toBeTruthy()
+  })
   it('discards in-dialog input when closing without confirm and offers a fresh add next time', async () => {
     const page = props()
     render(<LaboratoryPage {...page} />)

@@ -230,11 +230,11 @@ async function openComposer(user: ReturnType<typeof userEvent.setup>, name: stri
 }
 
 describe('PrescriptionPage', () => {
-  it('requires a confirmed primary diagnosis for prescriptions while allowing a no-medication conclusion with a preliminary diagnosis', async () => {
+  it.each([true, false])('requires a confirmed primary diagnosis for prescriptions with consultation=%s', async (hasConsultation) => {
     const user = userEvent.setup()
     const preliminaryDetail: DoctorCaseDetail = {
       ...detail,
-      consultation: { turns: [], version: 1 },
+      ...(hasConsultation ? { consultation: { turns: [], version: 1 } } : {}),
       encounter: { ...detail.encounter, status: 'in-progress' },
       clinicalDocument: { signed: [{
         bundleId: 'bundle-prescription', compositionId: 'composition-prescription', compositionVersion: '1',
@@ -853,6 +853,58 @@ describe('PrescriptionPage', () => {
     }} detail={{ ...detail, medicationConclusion: { draftVersion: 2 } }} />)
     dialog = await openComposer(user, trigger)
     expect(dialog.getByRole('textbox', { name: '剂量' })).toHaveProperty('value', '150 mg（尚未合入）')
+  })
+
+  it('closes the clear confirmation and explains why newer composer input remains', async () => {
+    const user = userEvent.setup()
+    const mounted = renderPage({ detail: { ...detail, medicationConclusion: {
+      draft: { items: [{ catalogItemId: referenceProduct.id, courseDays: 5, doseText: '75 mg', frequencyCode: 'BID', routeCode: 'PO', quantity: 10, referenceProduct }] },
+      draftVersion: 1,
+    } } })
+    const trigger = /^编辑药品 合成参考药品/
+    const composer = await openComposer(user, trigger)
+    await user.click(composer.getByRole('button', { name: '取消' }))
+    await user.click(screen.getByRole('button', { name: '清空草稿' }))
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '确认清空' }))
+    const pendingActions = { ...mounted.props.actions, deleteDraft: { ...mounted.props.actions.deleteDraft, pending: true } }
+    mounted.rerender(<PrescriptionPage {...mounted.props} actions={pendingActions} />)
+
+    const key = Object.keys(sessionStorage).find(key => key.startsWith('clinmesh.outpatient-investigation.prescription-composer:'))!
+    const composerState = JSON.parse(sessionStorage.getItem(key)!)
+    composerState.editors[`saved:${referenceProduct.id}`].fields.doseText = '150 mg'
+    act(() => {
+      sessionStorage.setItem(key, JSON.stringify(composerState))
+      window.dispatchEvent(new Event('clinmesh-investigation-draft-changed'))
+    })
+
+    mounted.rerender(<PrescriptionPage {...mounted.props} actions={{ ...mounted.props.actions,
+      deleteDraft: { ...mounted.props.actions.deleteDraft, data: { caseId: detail.caseId, draftVersion: 2 } },
+    }} detail={{ ...detail, medicationConclusion: { draftVersion: 2 } }} />)
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+    expect(screen.getByText('已保留确认清空后新增或修改的输入。')).toBeTruthy()
+    const restored = await openComposer(user, trigger)
+    expect(restored.getByRole('textbox', { name: '剂量' })).toHaveProperty('value', '150 mg')
+    await user.click(restored.getByRole('button', { name: '取消' }))
+
+    // 切病例/重挂载时即使 deleteDraft.data 仍在，也不得静默销毁保留的弹窗编辑。
+    mounted.unmount()
+    const remounted = renderPage({
+      actions: {
+        ...mounted.props.actions,
+        deleteDraft: { ...mounted.props.actions.deleteDraft, data: { caseId: detail.caseId, draftVersion: 2 } },
+      },
+      detail: { ...detail, medicationConclusion: { draftVersion: 2 } },
+    })
+    const afterRemount = await openComposer(user, trigger)
+    expect(afterRemount.getByRole('textbox', { name: '剂量' })).toHaveProperty('value', '150 mg')
+    await user.click(afterRemount.getByRole('button', { name: '取消' }))
+
+    // 再次本地清空草稿后，旧的保留输入提示随之清除。
+    await user.click(screen.getByRole('button', { name: '清空草稿' }))
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '确认清空' }))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+    expect(screen.queryByText('已保留确认清空后新增或修改的输入。')).toBeNull()
+    remounted.unmount()
   })
 
   it('does not replay a deletion receipt after a new draft is saved and its owner version refreshes', async () => {

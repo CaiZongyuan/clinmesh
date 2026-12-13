@@ -74,6 +74,7 @@ function resolveSpecialtyScope(
 
 export interface AssistantSpecialtyContextData {
   readonly enabled: boolean
+  readonly canWrite: boolean
   readonly loading: boolean
   readonly summary: AssistantSpecialtySummary
   readonly starterPrompts: readonly AssistantStarterPromptItem[]
@@ -147,6 +148,7 @@ export function useAssistantSpecialtyContext(input: {
 
   return {
     enabled,
+    canWrite: input.activeEncounter.canWrite ?? true,
     loading: enabled && packsQuery.isPending && packsQuery.data === undefined,
     summary,
     starterPrompts,
@@ -227,30 +229,34 @@ export function AssistantSpecialtyDock({
               <span className="text-xs text-muted-foreground">
                 {zh ? '正在同步专病状态…' : 'Syncing specialty state…'}
               </span>
-            ) : context.summary.activePills.length > 0 ? (
-              context.summary.activePills.map(pill => (
-                <Badge
-                  className="max-w-full truncate text-[0.6875rem]"
-                  data-testid={`assistant-specialty-pill-${pill.packId}`}
-                  key={pill.packId}
-                  variant={pillVariant(pill.phase)}
-                >
-                  {zh ? pill.titleZh : pill.titleEn}
-                  {pill.phase === 'recognition'
-                    ? (zh ? ' · 早筛' : ' · Screening')
-                    : pill.phase === 'inapplicable'
-                      ? (zh ? ' · 超出范围' : ' · Out of scope')
-                      : null}
-                </Badge>
-              ))
-            ) : context.preloads.length > 0 ? (
-              <Badge className="text-[0.6875rem]" data-testid="assistant-specialty-preload-pill" variant="outline">
-                {zh ? `待排 ${context.preloads.length} 项` : `${context.preloads.length} possible pathways`}
-              </Badge>
             ) : (
-              <Badge className="text-[0.6875rem]" data-testid="assistant-specialty-empty-pill" variant="outline">
-                {zh ? '无启用专病' : 'No active packs'}
-              </Badge>
+              <>
+                {context.summary.activePills.map(pill => (
+                  <Badge
+                    className="max-w-full truncate text-[0.6875rem]"
+                    data-testid={`assistant-specialty-pill-${pill.packId}`}
+                    key={pill.packId}
+                    variant={pillVariant(pill.phase)}
+                  >
+                    {zh ? pill.titleZh : pill.titleEn}
+                    {pill.phase === 'recognition'
+                      ? (zh ? ' · 早筛' : ' · Screening')
+                      : pill.phase === 'inapplicable'
+                        ? (zh ? ' · 超出范围' : ' · Out of scope')
+                        : null}
+                  </Badge>
+                ))}
+                {context.preloads.length > 0 ? (
+                  <Badge className="text-[0.6875rem]" data-testid="assistant-specialty-preload-pill" variant="outline">
+                    {zh ? `待排 ${context.preloads.length} 项` : `${context.preloads.length} possible pathways`}
+                  </Badge>
+                ) : null}
+                {context.summary.activePills.length === 0 && context.preloads.length === 0 ? (
+                  <Badge className="text-[0.6875rem]" data-testid="assistant-specialty-empty-pill" variant="outline">
+                    {zh ? '无启用专病' : 'No active packs'}
+                  </Badge>
+                ) : null}
+              </>
             )}
           </div>
 
@@ -342,7 +348,7 @@ export function AssistantSpecialtyDock({
                   : 'Specialty context synced. Ask below or choose a quick prompt.'}
               </div>
             ) : null}
-            <DiseasePackPreloads canWrite expectedVersion={context.consultationCluesVersion} key={preloadSubjectId} locale={zh ? 'zh-CN' : 'en-US'} onOpenGuidelines={preload => setPreloadGuide({ subjectId: preloadSubjectId, packId: preload.packId })} preloads={context.preloads} scope={context.scope} target={context.target} />
+            <DiseasePackPreloads canWrite={context.canWrite} expectedVersion={context.consultationCluesVersion} key={preloadSubjectId} locale={zh ? 'zh-CN' : 'en-US'} onOpenGuidelines={preload => setPreloadGuide({ subjectId: preloadSubjectId, packId: preload.packId })} preloads={context.preloads} scope={context.scope} target={context.target} />
           </div>
         ) : null}
       </section>

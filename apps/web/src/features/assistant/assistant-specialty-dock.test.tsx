@@ -363,6 +363,48 @@ describe('Slice 3 (#673): Assistant specialty dock & dynamic starters', () => {
     expect(writes).toEqual([{ body: { input: { expectedVersion: 7, sourceRevision: 2 } }, url: '/api/his/v1/doctor/cases/case-1/disease-packs/pack-alpha/preload-dismiss' }])
   })
 
+  it('shows active formal pack pills alongside preload count and hides write actions on read-only encounters', async () => {
+    const preloads: DiseasePackPreload[] = [{
+      clueIds: ['clue-2'],
+      confusablePackIds: [],
+      hasConflictingEvidence: false,
+      packId: 'pack-beta',
+      packVersion: '1.0.0',
+      questionnaireItems: [{ code: 'pain-trigger', labelZh: '诱因是什么？', valueType: 'text' }],
+      reasonZh: '存在待排症状线索',
+      ruleOutChecklist: [],
+      sourceRefs: [{ quote: '偶尔气促', sequence: 3, speaker: 'patient', turnId: 'turn-3' }],
+      sourceRevision: 3,
+      titleEn: 'Dyspnea workup',
+      titleZh: '气促排查辅助',
+      topicIds: [],
+    }]
+    const packs = [makePack('pack-alpha', '冠心病包')]
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url.endsWith('/disease-packs')) {
+        return Response.json({ consultationCluesVersion: 2, evaluatedAt: AT, packs, preloads, subjectId: 'case-1', subjectKind: 'outpatient' })
+      }
+      if (url.includes('/clinical-prompts')) return Response.json({ ...makePrompts(), cards: [] })
+      if (url.endsWith('/clinical-scores')) return Response.json(makeScores())
+      if (url.includes('/guideline-topics')) return Response.json(makeGuidelineBundle('available'))
+      return new Response('{}', { status: 404 })
+    }))
+    const client = new QueryClient({ defaultOptions: { mutations: { retry: false }, queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <Harness encounter={{ ...ACTIVE_ENCOUNTER, canWrite: false }} />
+      </QueryClientProvider>,
+    )
+    const dock = await screen.findByTestId('assistant-specialty-dock')
+    await waitFor(() => {
+      expect(within(dock).getByTestId('assistant-specialty-pill-pack-alpha')).toBeTruthy()
+      expect(within(dock).getByTestId('assistant-specialty-preload-pill')).toBeTruthy()
+    })
+    expect(within(dock).getByTestId('assistant-specialty-preload-pill').textContent).toContain('待排 1 项')
+    expect(within(dock).queryByRole('button', { name: '本次忽略' })).toBeNull()
+    expect(within(dock).queryByRole('button', { name: '建议追问' })).toBeNull()
+  })
+
   it('derives dynamic specialty starters from runtime pack metadata and falls back when no active pack', () => {
     const emptyStarters = deriveDynamicStarterPrompts({
       fallbackStarters: FALLBACK_STARTERS,
