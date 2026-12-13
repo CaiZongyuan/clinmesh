@@ -3,7 +3,8 @@ import { currentRoleHeader } from './request-role.ts'
 import { selectInpatientStage } from './inpatient-ui.ts'
 import { addSecondaryInpatientWard } from '../../server/tests/fixtures/inpatient-secondary-ward.ts'
 import { randomUUID } from 'node:crypto'
-import { finishInpatientDraftSelection } from './inpatient-changeset.fixture.ts'
+import { reviewInpatientChangeset } from './inpatient-changeset.fixture.ts'
+import { commandReceiptLookupSchema } from '@clinmesh/contracts/his-operations'
 import { inpatientCommandResponseSchema } from '@clinmesh/contracts/inpatient'
 import { fhirResourceSchema } from '@clinmesh/contracts/fhir'
 import { sessionContextSchema } from '@clinmesh/contracts/his'
@@ -103,8 +104,11 @@ test('住院检验丢回执恢复、护士送检和转科三方交接通过真�
   await page.getByRole('button', { name: '开立住院检查', exact: true }).click()
   const composer = page.getByRole('dialog', { name: '开立住院检查', exact: true })
   await composer.getByRole('button',{name:/^选择合成白细胞计数/}).click()
-  let issuePosts=0
-  let signKey: string | undefined
+  const signPath = '/api/his/v1/clinical-changesets/actions/sign'
+  const posts: (string | undefined)[] = []
+  page.on('request', request => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname === signPath) posts.push(request.headers()['idempotency-key'])
+  })
   const receipts: { key: string | null; status: number }[] = []
   page.on('response', response => {
     const url = new URL(response.url())
@@ -112,21 +116,38 @@ test('住院检验丢回执恢复、护士送检和转科三方交接通过真�
       receipts.push({ key: url.searchParams.get('idempotencyKey'), status: response.status() })
     }
   })
-  await page.route('**/api/his/v1/clinical-changesets/actions/sign', async route => {
-    issuePosts += 1
-    signKey = route.request().headers()['idempotency-key']
+  let submitted!: (status: number) => void
+  const committed = new Promise<number>(resolve => { submitted = resolve })
+  await page.route(`**${signPath}`, async route => {
     const response = await route.fetch()
-    expect(response.status()).toBe(200)
+    const navigation = page.waitForEvent('framenavigated', frame => frame === page.mainFrame())
+    submitted(response.status())
+    await navigation
     await route.abort('failed')
   }, { times: 1 })
-  await finishInpatientDraftSelection(page, 1)
+  await composer.getByRole('button', { name: '完成选择', exact: true }).click()
+  await expect(composer).toHaveCount(0)
+  const { confirm, summary, bar } = await reviewInpatientChangeset(page, 1)
+  await expect(confirm).toBeEnabled()
+  await confirm.click()
+  expect(await committed).toBe(200)
+  const [signKey] = posts
+  expect(signKey).toBeTruthy()
+  expect(receipts).toEqual([])
+  const recovered = page.waitForResponse(response => {
+    const url = new URL(response.url())
+    return url.pathname === '/api/his/v1/command-receipts' && url.searchParams.get('operationId') === 'clinical-changeset.sign'
+  })
   await page.reload()
   await openQueue(page)
   await page.getByRole('button',{name:new RegExp(admission.patientName)}).click()
   await selectInpatientStage(page, "检查检验")
   await expect(page.getByRole('region',{name:'住院检查检验',exact:true})).toContainText('待执行')
-  expect(issuePosts).toBe(1)
-  expect(signKey).toBeTruthy()
+  expect(commandReceiptLookupSchema.parse(await (await recovered).json())).toMatchObject({ operationId: 'clinical-changeset.sign', idempotencyKey: signKey, status: 'completed' })
+  await expect(page.getByRole('button', { name: '重查签批回执' })).toHaveCount(0)
+  await expect(summary).toHaveCount(0)
+  await expect(bar.getByRole('button', { name: '签批中…', exact: true })).toHaveCount(0)
+  expect(posts).toEqual([signKey])
   expect(receipts).toEqual([{ key: signKey, status: 200 }])
   await page.unroute('**/api/his/v1/clinical-changesets/actions/sign')
   await login('ward-nurse')
@@ -206,5 +227,7 @@ test('住院检验丢回执恢复、护士送检和转科三方交接通过真�
   await incoming.getByRole('button',{name:'接收转科并分床',exact:true}).click()
   await openQueue(page)
   await expect(page.getByRole('button',{name:new RegExp(admission.patientName)})).toBeVisible()
+  expect(posts).toEqual([signKey])
+  expect(receipts).toEqual([{ key: signKey, status: 200 }])
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true)
 })
