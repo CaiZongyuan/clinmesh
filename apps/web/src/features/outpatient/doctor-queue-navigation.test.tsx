@@ -9,6 +9,8 @@ import { PluginRegistryProvider } from '../../shell/plugin-registry.tsx'
 import { DoctorWorkspace } from './doctor-case-controller.tsx'
 import { WorkspaceHeaderActionsSlot, WorkspaceHeaderProvider } from '../../shell/workspace-card-layout.tsx'
 import { examinationFixture } from './examination.test-support.ts'
+import { createMockChangesetGroup, createMockChangesetRouter, doctorSession } from '../../shell/role-workspaces.fixture.ts'
+import { readFileSync } from 'node:fs'
 
 const clients: QueryClient[] = []
 afterEach(() => {
@@ -74,6 +76,76 @@ function renderPersonalWorkspace(viewer = false, accountId = 'doc') {
     <DoctorWorkspace locale="zh-CN" session={session} /></WorkspaceHeaderProvider></PluginRegistryProvider></QueryClientProvider>)
   return userEvent.setup()
 }
+
+it('W4-8a 无门诊面板仅在医生打开并选择患者后读取计划与候选', async () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  const paths: string[] = []
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://localhost')
+    if (url.pathname.endsWith('/care-plans')) {
+      paths.push(url.search)
+      if (url.searchParams.get('patientId') === 'patient-B' && url.searchParams.has('subjectId')) {
+        return Response.json({ error: { code: 'ROLE_NOT_ALLOWED', message: '无起草权限' } }, { status: 403 })
+      }
+      return Response.json({ plans: [], candidates: [] })
+    }
+    if (url.pathname.endsWith('/clinical-changesets')) return Response.json({ subjectKind: 'patient', subjectId: 'patient-A', changeset: null })
+    if (url.pathname.endsWith('/closures')) return Response.json({ closures: [] })
+    return Response.json({ items: [] })
+  })
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  clients.push(client)
+  const session: SessionContext = { enabledModules: ['identity', 'clinical-proposal', 'clinical-evidence', 'longitudinal-care'],
+    actor: { actorId: 'doc', epoch: 'one', practitionerRoleId: 'role', roleCode: 'outpatient-doctor', scenarioRunId: 'run', workspaceId: 'demo' },
+    availableRoles: [], user: { id: 'doc', email: 'doctor@example.test', name: '合成医生' } }
+  render(<QueryClientProvider client={client}><DoctorWorkspace locale="zh-CN" session={session} /></QueryClientProvider>)
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: '照护计划' }))
+  await user.type(await screen.findByLabelText('患者编号'), 'patient-A')
+  expect(paths).toEqual([])
+  await user.click(screen.getByRole('button', { name: '读取计划' }))
+  expect(await screen.findByText('暂无可用随访方案')).toBeTruthy()
+  expect(paths).toEqual(['?patientId=patient-A&subjectKind=patient&subjectId=patient-A'])
+  await user.clear(screen.getByLabelText('患者编号'))
+  await user.type(screen.getByLabelText('患者编号'), 'patient-B')
+  await user.click(screen.getByRole('button', { name: '读取计划' }))
+  expect(await screen.findByText('当前仅可查看获授权的计划，无法核验起草权限或方案。')).toBeTruthy()
+  expect(screen.queryByText('选择随访方案')).toBeNull()
+  expect(paths.slice(1)).toEqual(['?patientId=patient-B&subjectKind=patient&subjectId=patient-B', '?patientId=patient-B'])
+})
+
+it('W4-8a 后台刷新不能升级旧表单修订，保留输入直到医生核对', async () => {
+  const { default: CarePlanPanel } = await import('./care-plan-panel.tsx')
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  const protocol = JSON.parse(readFileSync('../server/disease-packs/coronary-cad/data/follow-up-protocols.json', 'utf8')).followUpProtocols[0]
+  const action = { kind: 'activate', packId: 'coronary-cad', packVersion: 'v1', bindingRevision: 1, protocol,
+    decisionId: 'followup.coronary-cad.cad-secondary-prevention-followup', reason: '合成目的', goals: ['原目标'] }
+  const group = createMockChangesetGroup({ groupKind: 'longitudinal-action', payload: { patientId: 'patient-case', actions: [action] } })
+  const router = createMockChangesetRouter({ initialBySubject: { case: [group] } })
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), 'http://localhost')
+    if (url.pathname.endsWith('/care-plans')) return Response.json({ plans: [], candidates: [
+      { packId: action.packId, packVersion: action.packVersion, bindingRevision: 1, adopted: true, protocol },
+    ] })
+    return await router.handle(url, init) ?? Response.json({ items: [] })
+  })
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  clients.push(client)
+  render(<QueryClientProvider client={client}><CarePlanPanel session={doctorSession} locale="zh-CN" caseId="case" patientId="patient-case" close={() => {}} /></QueryClientProvider>)
+  const user = userEvent.setup()
+  const goals = await screen.findByDisplayValue('原目标')
+  expect(screen.getByRole('button', { name: '加入计划' }).matches(':disabled')).toBe(true)
+  await user.type(goals, '本地修改')
+  router.setChangeset('case', { ...router.getChangeset('case')!, rev: 2, groups: [{ ...group, groupId: 'replacement',
+    payload: { patientId: 'patient-case', actions: [{ ...action, goals: ['新窗口目标'] }] } }] })
+  await act(async () => { await client.invalidateQueries() })
+  expect(await screen.findByText(/其他窗口已更新/)).toBeTruthy()
+  expect(screen.getByDisplayValue('原目标本地修改')).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: '保存并预演' }))
+  expect(router.editHistory).toEqual([])
+  await user.click(screen.getByRole('button', { name: '放弃本地修改并核对最新版' }))
+  expect(await screen.findByDisplayValue('新窗口目标')).toBeTruthy()
+})
 
 it('本人事项顶栏与工作列表共享授权查询，过期后不打开病例且两处清零', async () => {
   const key = 'a'.repeat(64)

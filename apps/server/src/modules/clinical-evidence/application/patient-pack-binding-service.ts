@@ -12,6 +12,7 @@ import { PatientPackBindingRepository } from '../infra/patient-pack-binding-repo
 import type { ClinicalFactLedger } from '@clinmesh/contracts/clinical-fact-ledger'
 
 export interface PatientPackBindingServiceOptions {
+  planPatient?(context: ActorContext, id: string): string | undefined
   planImpact(): PackBindingPlanImpactPort | undefined
   declarations(): DiseasePackDeclarationReadPort
   commands: CommandExecutor
@@ -44,6 +45,7 @@ export class PatientPackBindingService {
     this.#assertDoctor(context, write)
     const { subjectKind, subjectId, patientId } = key
     const resolved = subjectKind === 'patient' ? { patientId: subjectId, writable: true }
+      : subjectKind === 'care-plan' && !write ? { patientId: this.options.planPatient?.(context, subjectId), writable: false }
       : subjectKind === 'outpatient' ? this.options.outpatient()?.resolveOutpatientSubject(context, subjectId)
         : subjectKind === 'inpatient' ? this.options.inpatient()?.resolveInpatientSubject(context, subjectId) : undefined
     if (resolved?.patientId !== patientId || !this.options.fhir.exists(context, 'Patient', patientId)) {

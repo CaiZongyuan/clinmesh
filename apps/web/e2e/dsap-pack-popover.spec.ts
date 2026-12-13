@@ -1,10 +1,80 @@
 import { randomUUID } from 'node:crypto'
 import { CARE_TEAM_WRITE_PORT } from '../../server/src/modules/identity/ports.ts'
 import { diseasePackToggleResponseSchema } from '@clinmesh/contracts/disease-pack'
+import { signClinicalChangesetResponseSchema } from '@clinmesh/contracts/clinical-proposal'
+import { exitImpactResponseSchema } from '@clinmesh/contracts/patient-pack-binding'
 import { doctorCompletedCaseDetailSchema, doctorCompletedCaseListSchema, doctorQueueSchema } from '@clinmesh/contracts/his'
 import { expect, openDsapScenario, readDsapPacksAndPrompts, selectDsapPatient, test } from './dsap.fixture.ts'
 
 test.describe.configure({ timeout: 180_000 })
+
+test('W4-8a 门诊医生从当前患者签批照护计划，退出长期管理后保留计划和本次采用', async ({ page, dsapApp }) => {
+  const visit = dsapApp.scenarios.cases.epigastricDiabetesRuleOut
+  const { runtime, origin } = dsapApp
+  const { patientId, caseId } = visit
+  await openDsapScenario(page, dsapApp, visit)
+  await selectDsapPatient(page, visit)
+  const cookie = (await page.context().cookies(origin)).map(entry => `${entry.name}=${entry.value}`).join('; ')
+  const { actor } = await runtime.identity.resolveSessionContext(new Headers({ cookie }))
+  runtime.commands.runInTransaction(() => runtime.moduleHost.ports.resolve(CARE_TEAM_WRITE_PORT).recordBackupDoctorTakeover(actor, {
+    subjectKind: 'patient', subjectId: patientId, patientId, organizationId: actor.organizationId!, practitionerRoleId: actor.practitionerRoleId!,
+  }))
+  const base = `${origin}/api/his/v1/patients/${patientId}/disease-pack-bindings`
+  const enrolled = await page.request.post(`${base}/confirm`, {
+    headers: { origin, 'idempotency-key': randomUUID(), 'x-clinmesh-practitioner-role': actor.practitionerRoleId! },
+    data: { input: { packId: 'coronary-cad', responsibility: { kind: 'outpatient', id: caseId }, expectedRevision: 0,
+      reason: '合成随访', evidence: [{ kind: 'clinician-assessment', note: '合成评估' }] } },
+  })
+  expect(enrolled.status(), await enrolled.text()).toBe(200)
+  const { packs } = await readDsapPacksAndPrompts(page, dsapApp, visit)
+  const coronary = packs.packs.find(pack => pack.packId === 'coronary-cad')!
+  const popover = page.getByRole('dialog', { name: '专病包' })
+  const openPacks = page.getByRole('button', { name: /^专病包 \d+$/ })
+  await openPacks.click()
+  const block = popover.getByRole('region', { name: coronary.titleZh })
+  await block.getByRole('button', { name: '本次采用' }).click()
+  await expect(block.getByRole('button', { name: '恢复自动' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(popover).toBeHidden()
+  const patient = page.getByRole('region', { name: '当前患者', exact: true })
+  await patient.locator('summary').filter({ hasText: /^更多$/ }).click()
+  const openPlans = patient.getByRole('button', { name: '照护计划', exact: true })
+  await openPlans.click()
+  const panel = page.getByRole('dialog', { name: '照护计划', exact: true })
+  const add = panel.getByRole('group', { name: /冠心病出院与门诊二级预防/ })
+    .getByRole('button', { name: '加入计划', exact: true })
+  await add.click()
+  await expect(add).toBeDisabled()
+  await panel.getByLabel('个体目标（每行一项）').fill('合成个体随访目标')
+  await panel.getByRole('button', { name: '保存并预演' }).click()
+  await expect(panel.getByText('预演通过 · 1 份计划将同时生效')).toBeVisible()
+  const sign = panel.getByRole('button', { name: '本人签批照护计划' })
+  await expect(sign).toHaveAttribute('data-agent-responsibility', '')
+  const signed = page.waitForResponse(response => response.url().endsWith('/clinical-changesets/actions/sign'))
+  await sign.click()
+  const receipt = signClinicalChangesetResponseSchema.parse(await (await signed).json())
+  expect(receipt.data.outcome).toBe('committed')
+  const planId = receipt.effects.find(effect => effect.reference.startsWith('CarePlan/'))!.reference.split('/')[1]!
+  await expect(panel.getByText('计划已生效')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(panel).toBeHidden()
+  await openPacks.click()
+  const impact = page.waitForResponse(response => response.url() === `${base}/coronary-cad/exit-impact`)
+  await popover.locator('section').filter({ hasText: `${coronary.titleZh} · 长期管理中` }).getByRole('button', { name: '退出长期管理' }).click()
+  expect(exitImpactResponseSchema.parse(await (await impact).json()).plans).toMatchObject([
+    { planId, version: '1', status: 'active', packVersion: coronary.version, responsibility: { organizationId: actor.organizationId } },
+  ])
+  await expect(popover.getByText(`${planId} · active · 版本 1 · 包 ${coronary.version} · ${actor.organizationId}`)).toBeVisible()
+  await popover.getByLabel('退出理由').fill('合成转诊交接')
+  await popover.getByRole('button', { name: '本人确认退出' }).click()
+  await expect(popover.getByText(/已退出长期管理/)).toBeVisible()
+  await expect(block.getByRole('button', { name: '本次停用' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await openPlans.click()
+  await panel.locator('summary').filter({ hasText: 'active · 第 1 版' }).click()
+  await expect(panel.getByText(`${planId} ·`, { exact: false })).toBeVisible()
+  await expect(panel.getByText(/合成个体随访目标/)).toBeVisible()
+})
 
 for (const adopted of [true, false]) test(adopted
   ? '门诊退出长期管理：先看影响再本人确认，不改变本次采用'

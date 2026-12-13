@@ -351,7 +351,7 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
     return dir
   }
 
-  it('Preset 1 (full-hospital: sandbox × full-hospital) boots with zero regression across all 27 FHIR resources, capabilities, clock, and disabled plugin guards', async () => {
+  it('Preset 1 (full-hospital: sandbox × full-hospital) boots with zero regression across all 28 FHIR resources, capabilities, clock, and disabled plugin guards', async () => {
     expect([...ASSEMBLY_PRESET_IDS]).toEqual(['full-hospital', 'specialist-lite', 'p-01', 'p-02', 'p-03'])
 
     const dir = await makeTempDir('clinmesh-w2-18-preset-1-')
@@ -446,7 +446,7 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
     expect(inpatientRes.status).toBe(200)
     inpatientListSchema.parse(await inpatientRes.json())
 
-    // FHIR metadata exposes ALL 27 resources with zero regression
+    // FHIR metadata exposes ALL 28 resources with zero regression
     const metadataRes = await runtime.app.request('/fhir/R5/metadata', { headers: { cookie: adminLogin.cookie } })
     expect(metadataRes.status).toBe(200)
     const statement = capabilityStatementSchema.parse(await metadataRes.json())
@@ -1626,7 +1626,7 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
     }
   })
 
-  it('Preset 4 (P-02: live × specialist-lite) boots initialized live DB, runs external report ingestion + fact ledger smoke, and exposes exact 6 P-02 FHIR resources with pruned encounter searchParam', async () => {
+  it('Preset 4 (P-02: live × specialist-lite) boots initialized live DB, runs external report ingestion + fact ledger smoke, and exposes exact 7 P-02 FHIR resources with pruned encounter searchParam', async () => {
     const dir = await makeTempDir('clinmesh-w2-18-preset-p02-')
     const dbPath = join(dir, 'live-p02.sqlite')
     const init = await initializeLiveWorld({
@@ -1800,7 +1800,7 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
       await runtime.close()
     }
 
-    // Reboot P-02 with fhir-interop enabled -> exact 6 P-02 FHIR resources & encounter searchParam pruned
+    // Reboot P-02 with fhir-interop enabled -> exact 7 P-02 FHIR resources & encounter searchParam pruned
     const p02Fhir = await createClinMeshRuntime({
       assembly: {
         preset: 'p-02',
@@ -1841,7 +1841,7 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
       expect(operationOutcomeSchema.parse(await rejectedEncounterSearch.json()).issue[0]?.code).toBe('not-supported')
     }
 
-    // All 6 P-02 resources are readable
+    // All 7 P-02 resources are readable
     for (const path of [
       `/fhir/R5/Patient/${patientId}`,
       `/fhir/R5/Practitioner/${doctorPractitionerId}`,
@@ -2012,7 +2012,7 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
       await baseRuntime.close()
     }
 
-    // Phase 5B: P-03 WITHOUT outpatient + fhir-interop -> exact 6 P-02 FHIR resources
+    // Phase 5B: P-03 WITHOUT outpatient + fhir-interop -> exact 7 P-02 FHIR resources
     const p03NoOutpatientFhir = await createClinMeshRuntime({
       assembly: {
         preset: 'p-03',
@@ -2045,7 +2045,7 @@ describe('W2-18: 5-preset real boot test matrix, FHIR slice pruning, and live wo
       await p03NoOutpatientFhir.close()
     }
 
-    // Phase 5C: P-03 WITH outpatient + fhir-interop -> exact P-02 ∪ P-01 (12 resources), outpatient workflow live, Task/Account still excluded
+    // Phase 5C: P-03 WITH outpatient + fhir-interop -> exact P-02 ∪ P-01 (13 resources), outpatient workflow live, Task/Account still excluded
     const p03OutpatientFhir = await createClinMeshRuntime({
       assembly: {
         preset: 'p-03',
