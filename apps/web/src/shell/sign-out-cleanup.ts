@@ -1,4 +1,4 @@
-import { createDraftDiscard, markDraftDiscard } from './draft-discard.ts'
+import { createDraftDiscard, markDraftDiscard, persistPendingDiscards } from './draft-discard.ts'
 
 type SignOutCleanupFn = () => void
 
@@ -81,4 +81,5 @@ export function runSignOutCleanups(): void {
       /* 服务端退出已生效，单个草稿清理失败不能阻止其他独立草稿清理。 */
     }
   }
+  try { persistPendingDiscards() } catch { /* 存储拒绝访问时保留内存标记。 */ }
 }

@@ -29,7 +29,7 @@ import { useEffect, useRef, useState } from 'react'
 import { trackReceiptRecovery } from './receipt-recovery.ts'
 export { useInpatientReceiptRecoveryPending } from './receipt-recovery.ts'
 import { ApiClientError, apiGet, apiMutation, getSession, newIdempotencyKey } from './api-client.ts'
-import { inpatientIntentBindingSchema as bindingSchema, inpatientIntentKey, inpatientLogoutRevision } from './inpatient-intent-storage.ts'
+import { inpatientIntentBinding as binding, inpatientIntentBindingSchema as bindingSchema, inpatientIntentKey, inpatientLogoutRevision } from './inpatient-intent-storage.ts'
 import { completeInpatientReviewDraft } from './inpatient-review-draft.ts'
 import { completeInpatientReviewQueue, InpatientReviewStorageUnreadable } from './inpatient-review-queue.ts'
 import {
@@ -167,7 +167,6 @@ export function isInpatientDraftSave(command: Pick<InpatientWriteCommand, 'opera
   return command?.operation === 'inpatient.material-estimate.save' || command?.operation === 'inpatient.pci-selection.save'
 }
 
-function binding(session: SessionContext) { return bindingSchema.parse({ accountId: session.user.id, actor: session.actor }) }
 function storageError() { return new ApiClientError(0, 'INPATIENT_INTENT_STORAGE_UNAVAILABLE', 'Inpatient intent storage unavailable') }
 
 function load(key: string, expectedBinding: z.infer<typeof bindingSchema>) {

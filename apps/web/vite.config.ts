@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { dirname, relative, resolve } from 'node:path'
+import { dirname, posix, relative, resolve } from 'node:path'
 import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import { defineConfig, type Plugin } from 'vite'
@@ -141,6 +141,37 @@ function widgetRuntimeDevCorsPlugin(): Plugin {
   }
 }
 
+// Some browsers cache failed module fetches by URL for the lifetime of the page.
+// Keep the static import for Vite preload analysis. Only a later call after failure
+// may use a new URL, always derived from the same Rollup output file.
+function retryFailedImports(): Plugin {
+  return {
+    name: 'clinmesh-retry-failed-imports',
+    apply: 'build',
+    renderDynamicImport({ format, chunk, targetChunk }) {
+      if (format !== 'es' || !targetChunk) return null
+      const path = posix.relative(posix.dirname(chunk.fileName), targetChunk.fileName)
+      return { left: `__cmLoadChunk(${JSON.stringify('./' + path)}, () => import(`, right: '))' }
+    },
+    renderChunk(code) {
+      if (!code.includes('__cmLoadChunk(')) return null
+      return {
+        code: `const __cmFailures = new Map()
+function __cmLoadChunk(path, load) {
+  const attempt = __cmFailures.get(path) ?? 0
+  const pending = attempt ? import(path + '?retry=' + attempt) : load()
+  return pending.catch(error => {
+    __cmFailures.set(path, attempt + 1)
+    throw error
+  })
+}
+${code}`,
+        map: null,
+      }
+    },
+  }
+}
+
 function staffModuleManifest(): Plugin {
   return {
     name: 'clinmesh-staff-module-manifest',
@@ -176,7 +207,7 @@ const declarationOnlyModules = new Set([
 ].map(path => resolve(import.meta.dirname, path).replaceAll('\\', '/')))
 
 export default defineConfig({
-  plugins: [react(), tailwindcss(), chartUmdRawPlugin(), uiSdkWebBundleRawPlugin(), widgetRuntimeDevCorsPlugin(), staffModuleManifest()],
+  plugins: [react(), tailwindcss(), chartUmdRawPlugin(), uiSdkWebBundleRawPlugin(), widgetRuntimeDevCorsPlugin(), retryFailedImports(), staffModuleManifest()],
   build: {
     manifest: true,
     rollupOptions: {

@@ -512,13 +512,19 @@ export function ClinicianAssistantSidebar({
     showSettingsLink, startNewDraftSession, isSessionReadOnly, sessionRecovery, statusNotice, stopMutation,
   } = controller
   useEffect(() => { onRunningChange?.(isRunning) }, [isRunning, onRunningChange])
-  useEffect(() => receiveAmbientQuote((caseId, prompt) => {
+  const quoteReady = open && controller.sessionsQuery.isSuccess
+    && (selectedSessionId === null ? sessions.length === 0 || controller.composingNewSession : activeDetail != null)
+  const loadingQuoteTarget = open && (controller.sessionsQuery.isPending
+    || (selectedSessionId === null && sessions.length > 0 && !controller.composingNewSession)
+    || (selectedSessionId !== null && controller.detailQuery.isPending))
+  useEffect(() => loadingQuoteTarget ? undefined : receiveAmbientQuote((caseId, prompt) => {
     if (activeEncounter.caseId !== caseId || isSessionReadOnly || sendMutation.isPending
-      || (selectedSessionId !== null && activeDetail?.session.scope.caseId !== caseId)) return false
+      || (selectedSessionId !== null && (activeDetail?.session.scope.caseId !== caseId
+        || activeDetail.session.scope.encounterId !== activeEncounter.encounterId))) return false
     setComposerText(previous => previous ? `${previous}\n${prompt}` : prompt)
     onExpand()
     return true
-  }), [activeEncounter.caseId, activeDetail, isSessionReadOnly, onExpand, selectedSessionId, sendMutation.isPending, setComposerText])
+  }, quoteReady), [loadingQuoteTarget, quoteReady, activeEncounter.caseId, activeEncounter.encounterId, activeDetail, isSessionReadOnly, onExpand, selectedSessionId, sendMutation.isPending, setComposerText])
   useEffect(() => {
     if (selectedSessionId === null || pendingUiRequests.length === 0) return
     for (const request of pendingUiRequests) {

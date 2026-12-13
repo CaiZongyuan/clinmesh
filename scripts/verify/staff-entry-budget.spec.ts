@@ -1,8 +1,9 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { measureStaffEntry, verifyStaffEntryBudget } from './staff-entry-budget.ts'
+import { observeStaffScripts } from './staff-entry-scripts.ts'
 
 const doctor = 'src/features/outpatient/doctor-case-controller.tsx'
 const observed = ['/assets/main.js', '/assets/doctor.js']
@@ -164,4 +165,33 @@ it('cannot use an empty shell as the workspace', () => {
     'index.html': { file: 'assets/main.js', isEntry: true },
   }))
   expect(() => verifyStaffEntryBudget(dist, ['/assets/main.js'])).toThrow(doctor)
+})
+
+it('counts late scripts through completion and resets the quiet window independently of SSE', async () => {
+  fixture(1_999_600)
+  vi.useFakeTimers()
+  try {
+    const origin = 'https://localhost'
+    const trace = observeStaffScripts(origin)
+    const script = (path: string, finished = async (): Promise<null> => null) => trace.observe({
+      url: () => origin + path, resourceType: () => 'script', response: async () => ({ ok: () => true, finished }),
+    })
+    trace.observe({ url: () => origin + '/events', resourceType: () => 'eventsource', response: () => new Promise(() => {}) })
+    for (const path of observed) script(path)
+    const result = trace.settled()
+    await vi.advanceTimersByTimeAsync(400)
+    let release!: () => void
+    const pending = new Promise<null>(resolve => { release = () => resolve(null) })
+    script('/assets/doctor.js?late', () => pending)
+    await vi.advanceTimersByTimeAsync(600)
+    release()
+    await vi.advanceTimersByTimeAsync(400)
+    script('/assets/editor.js')
+    await vi.runAllTimersAsync()
+    const urls = await result
+    expect(measureStaffEntry(dist, urls).bytes).toBe(2_000_000)
+    expect(() => verifyStaffEntryBudget(dist, urls)).toThrow('assets/editor.js')
+  } finally {
+    vi.useRealTimers()
+  }
 })

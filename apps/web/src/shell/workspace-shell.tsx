@@ -76,7 +76,7 @@ import clinmeshMarkUrl from '../assets/clinmesh-mark.webp'
 import clinmeshWordmarkUrl from '../assets/clinmesh-wordmark.webp'
 import { AppRail } from './app-rail.tsx'
 import { useAppearance } from './appearance-context.tsx'
-import { loadClinicianAssistantSidebar } from '../features/assistant/index.ts'
+import { deferAmbientQuotes, loadClinicianAssistantSidebar } from '../features/assistant/index.ts'
 import { lazyWorkspace } from './lazy-workspace.tsx'
 import { GlobalCommandPalette } from './command-palette.tsx'
 import { InboundSyncStatusBanner } from './inbound-sync-banner.tsx'
@@ -838,6 +838,11 @@ export function WorkspaceShell({
   const settingsMode = isSettingsSection(activeSection)
   const platformSpaceMode = isPlatformSpaceSection(activeSection)
   const clinicalMode = !settingsMode && !platformSpaceMode
+  const canQuote = clinicalMode && agentRuntimeEnabled && session.actor.roleCode === 'outpatient-doctor'
+    && !roleChangePending && !signOutPending
+  useEffect(() => {
+    if (canQuote) return deferAmbientQuotes(() => setAssistantOpen(true))
+  }, [canQuote, session.user.id, session.actor.workspaceId, session.actor.epoch, session.actor.practitionerRoleId])
   const activeSpace = sectionToAppSpace(activeSection)
   const workingRoles = session.availableRoles.filter(role => role.practitionerId === session.actor.practitionerId
     && role.code === session.actor.roleCode)
