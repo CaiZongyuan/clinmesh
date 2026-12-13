@@ -1,4 +1,8 @@
-import { reviewOperationSchema, reviewResponseSchema, closureListQuerySchema, closureListResponseSchema, closureReadQuerySchema, closureReadResponseSchema } from './longitudinal-care.ts'
+import {
+  reviewOperationSchema, reviewResponseSchema,
+  abnormalFollowupSchema, claimOrphanSchema, closureCreatedSchema, closureListQuerySchema, closureListResponseSchema,
+  closureReadQuerySchema, closureReadResponseSchema, externalIssuedSchema, issueExternalSchema, returnVisitSchema, returnVisitDataSchema,
+} from './longitudinal-care.ts'
 import { issueEntryInputSchema, issueEntryResponseSchema } from './patient-channel-issue.ts'
 import { subjectPackKeySchema, subjectPackWriteInputSchema, subjectPackWriteResponseSchema, subjectPackReadResponseSchema, confirmPatientPackBindingInputSchema, confirmPatientPackBindingResponseSchema, readPatientPackBindingsInputSchema, readPatientPackBindingsResponseSchema } from './patient-pack-binding.ts'
 import { exitImpactInputSchema, exitImpactResponseSchema, exitPatientPackBindingInputSchema } from './patient-pack-binding.ts'
@@ -1817,6 +1821,22 @@ const rawOperationRuntimeDefinitions = [
     output: transferCareTeamResponseSchema,
   },
   hisOp('longitudinal.closure.review', 'POST', '/api/his/v1/longitudinal/closures/:closureId/actions/review', reviewOperationSchema, reviewResponseSchema),
+  {
+    http: { method: 'POST', path: '/api/his/v1/longitudinal/closures/abnormal-followup', encodeBody: input => ({ input }) },
+    id: 'longitudinal.closure.abnormal-followup', input: abnormalFollowupSchema, output: commandResponseSchema(closureCreatedSchema),
+  },
+  {
+    http: { method: 'POST', path: '/api/his/v1/longitudinal/closures/issue-external', encodeBody: input => ({ input }) },
+    id: 'longitudinal.closure.issue-external', input: issueExternalSchema, output: commandResponseSchema(externalIssuedSchema),
+  },
+  {
+    http: { method: 'POST', path: '/api/his/v1/longitudinal/closures/return-visit', encodeBody: input => ({ input }) },
+    id: 'longitudinal.closure.return-visit', input: returnVisitSchema, output: commandResponseSchema(returnVisitDataSchema),
+  },
+  {
+    http: { method: 'POST', path: '/api/his/v1/longitudinal/closures/claim-orphan', encodeBody: input => ({ input }) },
+    id: 'longitudinal.closure.claim-orphan', input: claimOrphanSchema, output: commandResponseSchema(closureCreatedSchema),
+  },
   {
     http: { method: 'GET', path: '/api/his/v1/longitudinal/closures' },
     id: 'longitudinal.closure.list',
