@@ -330,6 +330,7 @@ export class OutpatientDiagnosisService {
     if (!changed) {
       throw new WorkflowError('WORKFLOW_CONFLICT', 'The diagnosis draft version has changed')
     }
+    const packEffects = this.#context.packSelection?.factsChanged(input.context, { kind: 'outpatient', id: outpatientCase.case_id, patientId: outpatientCase.patient_id }) ?? []
     const confirmation: DiagnosisConfirmation = {
       confirmedAt,
       entries: confirmedEntries.map(({ condition, entry }) => ({
@@ -355,6 +356,7 @@ export class OutpatientDiagnosisService {
         encounterVersion: updatedEncounter.meta?.versionId ?? '2',
       },
       effects: [
+        ...packEffects,
         ...supersededConditions.map(condition => ({
           kind: 'updated' as const,
           reference: `Condition/${condition.id}`,

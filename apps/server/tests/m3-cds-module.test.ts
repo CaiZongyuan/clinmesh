@@ -65,6 +65,7 @@ import {
 } from '../src/modules/identity/index.ts'
 import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
 import {
+  adoptVisitPack,
   createPciPaymentDrgFixture,
   parsePciResponse,
   preparePciPaymentDrgFixture,
@@ -428,7 +429,7 @@ describe('M3.1 L2 Clinical Decision Support (modules/cds) vertical module', () =
     expect(assembly.availableModules.find(m => m.id === 'cds')?.implementedInModuleHost).toBe(true)
 
     // 2. Inpatient CDS routes: vital-signs (routed via CdsInpatientDataPort.insertVitalSigns), risk-assessment, clinical-scores, guideline-topics, clinical-quality
-    const stay = await fixture.preparePciAdmission([])
+    const stay = await fixture.preparePciAdmission([], { adoptPackId: 'coronary-cad' })
     const clinicalBefore = await fixture.read('ward-nurse', `${stay.path}/clinical`, inpatientFullClinicalSchema)
 
     // Missing Origin on inpatient vital-signs POST -> 403 CSRF_REJECTED
@@ -634,6 +635,7 @@ describe('M3.1 L2 Clinical Decision Support (modules/cds) vertical module', () =
     expect(outpatientScores.riskAssessment.revision).toBe(1)
     expect(outpatientScores.vitalSigns?.pulseBpm).toBe(92)
 
+    await adoptVisitPack(fixture, `/api/his/v1/outpatient/cases/${doctorEntry.caseId}`, 'coronary-cad')
     const outpatientTopicsResp = await fixture.runtime.app.request(
       `/api/his/v1/doctor/cases/${doctorEntry.caseId}/guideline-topics?topicId=acute-chest-pain-acs`,
       { headers: { cookie: doctorCookie } },

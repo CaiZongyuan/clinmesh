@@ -1,3 +1,4 @@
+import { adoptClinicalPack } from './fixtures/dsap-browser.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { copyFile, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -765,6 +766,7 @@ describe('手术通知单停续术前医嘱策略与术后成套医嘱模板重�
       investigations: (current().database.driver.prepare('SELECT COUNT(*) AS c FROM inpatient_investigation WHERE admission_id = ?').get(stay.admission.id) as { c: number }).c,
       orders: (current().database.driver.prepare('SELECT COUNT(*) AS c FROM inpatient_order WHERE admission_id = ?').get(stay.admission.id) as { c: number }).c,
     }
+    await adoptClinicalPack(current(), cookies.doctor, stay.path)
     const postopBundleRes = await request(cookies.doctor, `${stay.path}/order-set-drafts?surgeryExecutionId=${execution.id}`)
     expect(postopBundleRes.status, await postopBundleRes.clone().text()).toBe(200)
     const postopBundle = orderSetDraftBundleSchema.parse(await postopBundleRes.json())

@@ -120,15 +120,26 @@ export class OutpatientCaseRepository {
     )
   }
 
+  listOpenPackVisits(context: RepositoryContext, patientId?: string) {
+    return z.array(z.object({ id: z.string(), patientId: z.string() })).parse(this.#database.driver.prepare(`
+      SELECT case_id AS id, patient_id AS patientId FROM outpatient_case
+      WHERE workspace_id=? AND epoch=? AND status NOT IN ('completed','cancelled') AND (? IS NULL OR patient_id=?)
+    `).all(context.workspaceId, context.epoch, patientId ?? null, patientId ?? null))
+  }
+
   findSubjectBinding(context: RepositoryContext, caseId: string) {
     return z.object({
       case_id: z.string(), patient_id: z.string(), encounter_id: z.string(), department_id: z.string(),
-      visit_type_id: z.string().nullable(), status: z.string(),
+      visit_type_id: z.string().nullable(), registration_id: z.string().nullable(), status: z.string(),
+      triage_id: z.string().nullable(), chief_complaint: z.string().nullable(), triage_version: z.number().nullable(),
       arrived_at: z.string(), source_case_id: z.string().min(1).nullable(),
     }).strict().optional().parse(this.#database.driver.prepare(`
-      SELECT visit.case_id, visit.patient_id, visit.encounter_id, visit.department_id, visit.arrived_at, source.source_case_id, visit.status, reg.visit_type_id
+      SELECT visit.case_id, visit.patient_id, visit.encounter_id, visit.department_id, visit.arrived_at, source.source_case_id, visit.status, reg.visit_type_id, reg.registration_id,
+        triage.triage_id, triage.chief_complaint, triage.version AS triage_version
       FROM outpatient_case AS visit
+      LEFT JOIN triage_record AS triage ON triage.workspace_id=visit.workspace_id AND triage.epoch=visit.epoch AND triage.case_id=visit.case_id AND triage.encounter_id=visit.encounter_id
       LEFT JOIN registration AS reg ON reg.workspace_id=visit.workspace_id AND reg.epoch=visit.epoch AND reg.registration_id=visit.registration_id
+        AND reg.case_id=visit.case_id AND reg.patient_id=visit.patient_id AND reg.encounter_id=visit.encounter_id
       LEFT JOIN outpatient_case_source AS source
         ON source.workspace_id = visit.workspace_id AND source.epoch = visit.epoch AND source.outpatient_case_id = visit.case_id
       WHERE visit.workspace_id = ? AND visit.epoch = ? AND visit.case_id = ?

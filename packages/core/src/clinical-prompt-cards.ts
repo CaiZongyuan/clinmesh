@@ -1582,7 +1582,18 @@ export function buildTimingPromptCards(input: BuildTimingPromptCardsInput): {
 
     const isInapplicable = entry.activationStatus === 'inapplicable'
     const isActive = entry.activationStatus === 'active'
-    const suggested = entry.bindingStatus === 'suggested' && entry.activationReason === 'trigger-matched'
+    const suggested = entry.bindingStatus === 'suggested' && !isInapplicable && (entry.activationReason === 'trigger-matched' || entry.bindingSource === 'trigger-suggestion')
+    if (input.timing === 'encounter-open' && (entry.reviewReason || (suggested && !effective.pack.recognitionCard))) {
+      const review = entry.reviewReason !== undefined
+      cards.push(clinicalPromptCardSchema.parse({
+        basedOnFactVersions: entry.matchedTriggers.flatMap(item => item.basedOnFactVersions), blockingTier: 'none',
+        cardId: `encounter-open:${review ? 'review' : 'suggestion'}:${packId}`, category: review ? 'exit-summary' : 'recognition',
+        deliveryMode: 'display', detail: review ? '请责任医生复查专病管理依据。当前入组和有效计划未变更。' : '仅为候选，采用前请核实临床依据。',
+        indicator: review ? 'warning' : 'info', knowledgeSnapshotVersion: snapshotVersion, knowledgeStatus: packStatus,
+        overrideReasons: [], packId, packVersion, riskTags: [], sideBySideGroupKey: null, source: { label: effective.pack.manifest.titleZh },
+        suggestions: [], summary: `${effective.pack.manifest.titleZh}：${review ? '管理依据待复查' : '建议采用，待医生确认'}`, timing: input.timing, ...packBadge,
+      }))
+    }
     if (!isActive && !isInapplicable && !suggested) continue
 
     const isConfusableSuppressed = isActive && confusable.suppressedPackIds.has(packId)

@@ -404,7 +404,7 @@ export function createPharmacyModule(options: CreatePharmacyModuleOptions = {}):
           }
         },
         recordDiagnosisConfirmation(actor, input) {
-          requireInpatientPeer('recordDiagnosisConfirmation').recordDiagnosisConfirmation(actor, input)
+          return requireInpatientPeer('recordDiagnosisConfirmation').recordDiagnosisConfirmation(actor, input)
         },
       }
 

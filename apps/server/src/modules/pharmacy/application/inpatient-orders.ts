@@ -1820,12 +1820,12 @@ export class InpatientOrders {
           }],
         }
       })
-      this.#inpatient.recordDiagnosisConfirmation(context, {
+      effects.push(...this.#inpatient.recordDiagnosisConfirmation(context, {
         admissionId: admission.id,
         revision: previous.revision + 1,
         recordedAt: now,
         entries: recordedEntries,
-      })
+      }))
       const encounter = transaction.fhir.read(context, 'Encounter', admission.id)
       const updated = transaction.fhir.update(context, { ...encounter, diagnosis: encounterDiagnoses }, input.encounterVersion)
       effects.push({ kind: 'updated', reference: `Encounter/${admission.id}`, versionId: updated.meta!.versionId! })

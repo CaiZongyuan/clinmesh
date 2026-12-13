@@ -1,5 +1,7 @@
 import type { DiseasePackDevDirectories } from './infra/disease-pack-dev-directory.ts'
 import { PatientPackBindingService } from './application/patient-pack-binding-service.ts'
+import { PackSelection } from './application/pack-selection.ts'
+import { PackReview } from './application/pack-review.ts'
 import { PatientPackBindingRepository } from './infra/patient-pack-binding-repository.ts'
 import { convertLegacySubjects } from './infra/legacy-subject-conversion.ts'
 import { dirname, join } from 'node:path'
@@ -86,6 +88,7 @@ import {
   CLINICAL_EVIDENCE_REPORT_INGESTED_HOOK,
   DISEASE_PACK_DEV_RELOAD_PORT,
   SUBJECT_PACK_TRANSACTION_PORT,
+  PACK_SELECTION_PORT,
   PACK_BINDING_PLAN_IMPACT_PORT,
   type PackBindingPlanImpactPort,
   DISEASE_PACK_DECLARATION_READ_PORT,
@@ -133,6 +136,7 @@ export interface CreateClinicalEvidenceSelfAssembleModuleOptions {
   readonly privateClinicalOperators?: PrivateClinicalOperatorsPort | undefined
   readonly registeredClinicianReviewers?: readonly ClinicalReviewerRecord[] | undefined
   readonly skipStartupExamVerification?: boolean | undefined
+  readonly beforePackReviewCommit?: ((taskKey: string) => Promise<void>) | undefined
   readonly tokenSecret: string
   readonly verifyStartupActivePacks?: boolean | undefined
 }
@@ -275,6 +279,9 @@ export function createClinicalEvidenceModule(
       let selfAssembledService: ClinicalEvidenceService | undefined
       let packInstall: DiseasePackInstallService | undefined
       let convertSubjects: (() => void) | undefined
+      let selection: PackSelection | undefined
+      let review: PackReview | undefined
+      let unregisterFeed: (() => void) | undefined
       let patientPackBindings: PatientPackBindingService | undefined
       let accessRef: import('../identity/ports.ts').AccessJudgmentPort | undefined
       let careTeamRef: import('../identity/ports.ts').CareTeamServicePort | undefined
@@ -650,6 +657,16 @@ export function createClinicalEvidenceModule(
         })
         patientPackBindings = bindings
         diseasePacks.attachSubjectBindings(bindings)
+        selection = new PackSelection(bindings, diseasePacks, externalReports.resolveFeedPatient.bind(externalReports),
+          (scope, id) => catalogRepo?.findActiveOutpatientCatalogItem(scope.workspaceId, scope.epoch, id, 'visit-type'))
+        review = new PackReview(selection, workspaces, evidenceRepo.verificationPatient.bind(evidenceRepo), (scope, scenarioRunId) => identity.tryResolveSystemActor({
+          workspaceId: scope.workspaceId, epoch: scope.epoch, scenarioRunId, actorId: 'actor-system-background',
+          operation: 'clinical-evidence.pack-review', resource: 'patient-pack-binding',
+        }), options.beforePackReviewCommit)
+        context.ports.register(PACK_SELECTION_PORT, {
+          registerOrdinaryPatientFeed: selection.registerOrdinaryPatientFeed,
+          factsChanged: selection.factsChanged.bind(selection), visitCreated: selection.visitCreated.bind(selection), suggest: review.suggest.bind(review),
+        }, { providerModuleId: 'clinical-evidence' })
         context.ports.register(SUBJECT_PACK_TRANSACTION_PORT, { adoptInTransaction: bindings.adoptInTransaction }, { providerModuleId: 'clinical-evidence' })
         selfAssembledService = new ClinicalEvidenceService({
           readSubjectBindings: (scope, key) => ({
@@ -695,6 +712,7 @@ export function createClinicalEvidenceModule(
 
       return {
         link(linkContext) {
+          if (selection) unregisterFeed = linkContext.kernel.inboundReliability?.registerMessageHandler('patient-encounter-feed', selection.ingest)
           if (
             clinicalEvidence.externalEvidenceSource.provider === 'internal' &&
             shouldRegisterInternalCapabilityPort({
@@ -755,8 +773,11 @@ export function createClinicalEvidenceModule(
             clinicalEvidence.verifyStartupActivePacks?.()
           }
           convertSubjects?.()
+          review?.start()
         },
         shutdown() {
+          unregisterFeed?.()
+          review?.close()
           conceptMappingsRef?.registerStandardDiagnosisConceptChecker?.(undefined)
           conceptMappingsRef = undefined
           accessRef = undefined

@@ -13,6 +13,7 @@ import {
 } from '@clinmesh/contracts/his'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createTestClinMeshRuntime as createClinMeshRuntime } from './fixtures/test-runtime.ts'
+import { DISEASE_PACK_DECLARATION_READ_PORT, OUTPATIENT_SUBJECT_RESOLVER_PORT, PACK_SELECTION_PORT } from '../src/modules/clinical-evidence/ports.ts'
 import { registrationCountersHash } from '../src/infrastructure/sqlite/registration-numbering.ts'
 import { WorkspaceRepository } from '../src/infrastructure/sqlite/workspace-repository.ts'
 import { persona, signIn, startConsultationCase, StubSyntheaProvider } from './fixtures/consultation.ts'
@@ -223,7 +224,8 @@ describe('durable registration numbers through HIS HTTP', () => {
     const { runtime, cookie } = await openRuntime()
     const patient = await createPatient(runtime, cookie)
     expect((await register(runtime, cookie, patient.id)).status).toBe(200)
-    const context = { ...(await runtime.identity.resolveSessionContext(new Headers({ cookie }))).actor,
+    const primary = (await runtime.identity.resolveSessionContext(new Headers({ cookie }))).actor
+    const context = { ...primary,
       workspaceId: 'workspace-second', epoch: 'epoch-second', scenarioRunId: 'run-second' }
     new WorkspaceRepository(runtime.database).install({ ...context, scenarioId: 'candidate-fever-outpatient-v3', workspaceName: '合成第二工作区' })
     runtime.database.driver.prepare(`
@@ -238,6 +240,21 @@ describe('durable registration numbers through HIS HTTP', () => {
     const other = runtime.workflow.register({ context, expectedVersions: { [`Patient/${otherPatient.id}`]: '1' }, idempotencyKey: randomUUID(), registration: {
       departmentId: 'department-general-medicine', locationId: 'location-outpatient', patientId: otherPatient.id, visitDate: '2026-08-24', visitTypeId: 'visit-general',
     } })
+    // Only the first workspace has a background principal. The same cue must stay pending in the second.
+    const { ports } = runtime.moduleHost
+    const suggest = (actor: typeof primary, patientId: string) => {
+      const visit = ports.resolve(OUTPATIENT_SUBJECT_RESOLVER_PORT).listOpenVisits!(actor, patientId)[0]!
+      ports.resolve(PACK_SELECTION_PORT).suggest(actor, visit, {
+        kind: 'candidate-preload', sourceId: 'synthetic-cue', version: '1', conceptCodes: ['I25.1'],
+      })
+      return ports.resolve(DISEASE_PACK_DECLARATION_READ_PORT).readSubjectBindings!(actor, {
+        subjectKind: 'outpatient', subjectId: visit.id, patientId,
+      }).items
+    }
+    expect(suggest(context, otherPatient.id)).toEqual([])
+    expect(suggest(primary, patient.id)).toContainEqual(expect.objectContaining({
+      binding: expect.objectContaining({ status: 'suggested', createdByActorId: 'actor-system-background' }),
+    }))
     expect(runtime.workflow.registrationQueue(context, 20).items.map(item => item.registrationNumber)).toEqual(['CM-OP-20260824-000002'])
     const search = await runtime.app.request('/api/his/v1/patients?query=CM-OP-20260824-000002', { headers: { cookie } })
     expect(patientSearchSchema.parse(await search.json())).toMatchObject({ items: [], total: 0 })

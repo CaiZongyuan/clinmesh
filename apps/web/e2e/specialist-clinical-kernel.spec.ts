@@ -1,3 +1,4 @@
+import { adoptCoronarySuggestion } from './clinical-pack.ts'
 import { randomUUID } from 'node:crypto'
 import type { Page } from '@playwright/test'
 import { bedsideQuestionnaireStateSchema, clinicalScoreBundleSchema } from '@clinmesh/contracts/clinical-scores'
@@ -255,6 +256,7 @@ test('专病临床内核最小前端入口回归：五例病例包准备、住�
   })
   expect(confirmedIpDiag.status(), await confirmedIpDiag.text()).toBe(200)
   inpatientFullClinicalResponseSchema.parse(await confirmedIpDiag.json())
+  await adoptCoronarySuggestion(page, origin, `/api/his/v1/inpatient/admissions/${startedIp.admissionId}`)
 
   await page.reload()
   await page.getByRole('button', { name: new RegExp(regAdm.patientName) }).click()

@@ -42,6 +42,7 @@ import {
   createPciPaymentDrgFixture,
   parsePciResponse,
   preparePciPaymentDrgFixture,
+  adoptVisitPack,
   type PciPaymentDrgFixture,
 } from './fixtures/pci-payment-drg.ts'
 import { insertSyntheticEcgReport } from './fixtures/synthetic-ecg-report.ts'
@@ -269,9 +270,13 @@ describe('Coronary Migration: Data Pack, Hospital Separation, Bedside Questionna
       patientId: p1.id,
       system: 'http://loinc.org',
     })
-    const packs1 = await fixture.read('doctor', `/api/his/v1/outpatient/cases/${v1.caseId}/disease-packs`, diseasePackRuntimeBundleSchema)
+    const visitPath = `/api/his/v1/outpatient/cases/${v1.caseId}`
+    const pending = await fixture.read('doctor', `${visitPath}/disease-packs`, diseasePackRuntimeBundleSchema)
+    expect(pending.packs.find(pack => pack.packId === 'coronary-cad')).toMatchObject({ bindingStatus: 'suggested', activationReason: 'trigger-matched', currentStageId: null })
+    await adoptVisitPack(fixture, visitPath, 'coronary-cad')
+    const packs1 = await fixture.read('doctor', `${visitPath}/disease-packs`, diseasePackRuntimeBundleSchema)
     expect(packs1.packs.find(p => p.packId === 'coronary-cad')).toMatchObject({
-      activationReason: 'trigger-matched',
+      activationReason: 'manual-enabled',
       activationStatus: 'active',
       currentStageId: 'initial-visit',
       matchedTriggerIds: expect.arrayContaining(['acute-chest-pain-workup']),
@@ -412,6 +417,7 @@ describe('Coronary Migration: Data Pack, Hospital Separation, Bedside Questionna
     expect(qualityBefore.redLines).toEqual([])
     expect(qualityBefore.alerts.map(a => a.code)).toContain('RENAL_CREATININE_MISSING')
 
+    await adoptVisitPack(fixture, `/api/his/v1/outpatient/cases/${visit.caseId}`, 'coronary-cad')
     const draftsBefore = await fixture.read(
       'doctor',
       `/api/his/v1/doctor/cases/${visit.caseId}/order-set-drafts?templateId=chest-pain-stat-workup`,
@@ -537,6 +543,7 @@ describe('Coronary Migration: Data Pack, Hospital Separation, Bedside Questionna
     const visit = stay === undefined ? await startOutpatientVisitForPatient(fixture, await createOutpatientPatient(fixture)) : undefined
     const role = kind === 'outpatient' ? 'doctor' : 'inpatient-doctor'
     const path = stay?.path ?? `/api/his/v1/outpatient/cases/${visit!.caseId}`
+    if (stay) await adoptVisitPack(fixture, path, 'coronary-cad')
     const read = () => fixture.read(role, `${path}/bedside-questionnaire`, bedsideQuestionnaireStateSchema)
     let state = await read()
     const write = async (answers: unknown[], key = randomUUID(), revision = state.revision) => {
@@ -681,6 +688,7 @@ describe('Coronary Migration: Data Pack, Hospital Separation, Bedside Questionna
   it.each(['outpatient', 'inpatient'] as const)('%s：空风险补丁与无关风险补丁保留不详、总账统计和缺项提示', async kind => {
     const { fixture } = await setupFixture()
     const stay = kind === 'inpatient' ? await fixture.admitSyntheticCase(['I25.103'], 'bed-general-2') : undefined
+    if (stay) await adoptVisitPack(fixture, stay.path, 'coronary-cad')
     const visit = stay === undefined ? await startOutpatientVisitForPatient(fixture, await createOutpatientPatient(fixture)) : undefined
     if (visit !== undefined) insertCondition(fixture, { code: 'I25.103', display: '冠状动脉粥样硬化性心脏病', encounterId: visit.encounterId, patientId: visit.patientId })
     const role = kind === 'outpatient' ? 'doctor' : 'inpatient-doctor'
@@ -843,6 +851,7 @@ describe('Coronary Migration: Data Pack, Hospital Separation, Bedside Questionna
   it('D2b: 住院床旁状态按包汇总缺项并与提示卡口径一致，首份已签心电图有 ST 结论时 ST 项不算缺', async () => {
     const { fixture } = await setupFixture()
     const stay = await fixture.admitSyntheticCase(['I25.103'], 'bed-general-2')
+    await adoptVisitPack(fixture, stay.path, 'coronary-cad')
     const initialStage = await fixture.read('inpatient-doctor', `${stay.path}/disease-packs`, diseasePackRuntimeBundleSchema)
     expect(initialStage.packs.find(p => p.packId === 'coronary-cad')?.currentStageId).toBe('initial-visit')
     const activationTriggers = initialStage.packs.find(p => p.packId === 'coronary-cad')!.matchedTriggers
@@ -906,6 +915,7 @@ describe('Coronary Migration: Data Pack, Hospital Separation, Bedside Questionna
 
     // Step 2: Inpatient admission for PCI -> PCI preop -> PCI execution -> postop -> discharge
     const stay = await fixture.preparePciAdmission([], { baselineCreatinineUmolL: 86 })
+    await adoptVisitPack(fixture, stay.path, 'coronary-cad')
     const inPatientId = stay.patientId
     // Seed NSTEMI + baseline LDL 3.6 mmol/L on the PCI stay patient as well for full inpatient->follow-up trajectory
     const stayDetail = await fixture.read('inpatient-doctor', stay.path, inpatientDetailSchema)
@@ -974,6 +984,7 @@ describe('Coronary Migration: Data Pack, Hospital Separation, Bedside Questionna
       value: 1.25,
     })
 
+    await adoptVisitPack(fixture, `/api/his/v1/outpatient/cases/${followUpVisit.caseId}`, 'coronary-cad')
     const followUpPacks = await fixture.read('doctor', `/api/his/v1/outpatient/cases/${followUpVisit.caseId}/disease-packs`, diseasePackRuntimeBundleSchema)
     const followUpCoronary = followUpPacks.packs.find(p => p.packId === 'coronary-cad')!
     expect(followUpCoronary.activationStatus).toBe('active')
@@ -989,7 +1000,7 @@ describe('Coronary Migration: Data Pack, Hospital Separation, Bedside Questionna
       WHERE workspace_id = ? AND epoch = ? AND subject_id = ? AND pack_id = 'coronary-cad'
       ORDER BY julianday(recorded_at) ASC, rowid ASC
     `).all(scopeBeforeAdvance.workspaceId, scopeBeforeAdvance.epoch, followUpVisit.caseId) as Array<{ to_stage_id: string }>
-    expect(stageAuditRows).toEqual([])
+    expect(stageAuditRows).toEqual([{ to_stage_id: 'follow-up' }])
 
     // Follow-up restricts pack topics & order sets to secondary prevention only
     const followUpTopics = await fixture.read('doctor', `/api/his/v1/doctor/cases/${followUpVisit.caseId}/guideline-topics`, guidelineTopicBundleSchema)

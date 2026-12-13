@@ -2,7 +2,7 @@ import { closureItemTargetSchema, reviewEvidenceSchema, reviewOperationSchema } 
 import { reviewDetail } from './infra/review-detail.ts'
 import { CLOSURE_REVIEW_PORT, CLOSURE_ITEMS_PORT, ReviewError } from './ports.ts'
 import { registerOrders, registerPatientFeed } from './inbound.ts'
-import { CLINICAL_EVIDENCE_PORT } from '../clinical-evidence/ports.ts'
+import { CLINICAL_EVIDENCE_PORT, PACK_SELECTION_PORT } from '../clinical-evidence/ports.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import {
   abnormalFollowupSchema, claimOrphanSchema, closureCreatedSchema, closurePrioritySchema,
@@ -440,7 +440,9 @@ export const longitudinalCareModule: ModuleDefinition = {
         }))
         const inbound = link.kernel.inboundReliability
         if (!diagnostics && evidence && inbound) {
-          if (!link.ports.tryResolve(OUTPATIENT_SCOPE_LOOKUP_PORT)) unsubscribe.push(registerPatientFeed(inbound, evidence))
+          if (!link.ports.tryResolve(OUTPATIENT_SCOPE_LOOKUP_PORT)) {
+            unsubscribe.push(registerPatientFeed(inbound, evidence, link.ports.tryResolve(PACK_SELECTION_PORT)))
+          }
           unsubscribe.push(registerOrders(inbound, evidence, identity, link.ports.resolve(STAFF_IDENTITY_PORT), fhir, open,
             (actor, serviceRequestId) => tracking.cancel({ context: actor, serviceRequestId }, 'external-order-tracking')))
         }

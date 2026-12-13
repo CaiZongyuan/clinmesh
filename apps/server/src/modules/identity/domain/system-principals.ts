@@ -25,6 +25,7 @@ export const BACKGROUND_SYSTEM_PRINCIPAL = {
     'inbound.external-clinical-write.status.ingest': ['inbound-event'],
     'inbound.patient-channel.callback.ingest': ['inbound-event'],
     'inbound.patient-encounter.ingest': ['inbound-event'],
+    'clinical-evidence.pack-review': ['patient-pack-binding'],
     'inbound.service-request.ingest': ['inbound-event'],
     'outpatient.case.direct-intake': ['outpatient-case'],
   },
